@@ -234,6 +234,9 @@ import { declIsExportedFn } from "./check_exp_obs"
 import {
   elabListParamSource,
   fnChoiceMisfitNote,
+  fnSlotKeysReset,
+  fnSlotSetNote,
+  fnSlotShared,
   fnTagFamilyOf,
   fnTagMembersWithin,
   fnTagRecHoldsListOfLists,
@@ -439,6 +442,7 @@ export function fnTagDecide(rootIx: i32) {
   ftNestedJoinsFollow()
   ftLeafTys = Map()
   ftShapeBuilt = false
+  ftSlotSetsBuild()
   const calls = fnTagCalls()
   const mint = mintFactRows()
   const sbTry = if ftLate { [] } else { setBindTrySets(P.nodes.length) }
@@ -861,6 +865,62 @@ function ftTry(rootIx: i32, s: i32, calls: i32[], mint: i32[]) {
   return 0
 }
 
+// Notes each function set a record literal's field stores, at the slot its record type's field
+// names and the field key (`fnSlotSetNote`): sets stored into one slot are one family.
+function ftSlotSetsBuild() {
+  fnSlotKeysReset()
+  let g = 0
+  while g < P.nodes.length {
+    const n = nodeAt(g)
+    const tt = if n is ObjLit { nodeTyIxOf(g) } else { -1 }
+    const to = if tt >= 0 && tt < T.tys.length { tyAt(tt) } else { null }
+    if to is TyObj {
+      const pre = ftFieldNamesKey(to.objFieldNames)
+      let i = 0
+      while i < to.objFieldNames.length {
+        const s = ftFieldStoredSetOf(to.objFieldTypes[i], 8)
+        if s >= 0 { fnSlotSetNote(pre + "." + to.objFieldNames[i], s) }
+        i = i + 1
+      }
+    }
+    g = g + 1
+  }
+  return 0
+}
+
+// Field names `ns` sorted and comma-joined: one key for every record type of those fields.
+function ftFieldNamesKey(ns: string[]): string {
+  const s = ns.slice(0)
+  let i = 1
+  while i < s.length {
+    const v = s[i]
+    let j = i - 1
+    while j >= 0 && s[j] > v {
+      s[j + 1] = s[j]
+      j = j - 1
+    }
+    s[j + 1] = v
+    i = i + 1
+  }
+  let out = ""
+  for n in s { out = if out == "" { n } else { out + "," + n } }
+  return out
+}
+
+// The function set type `t` stores, directly or as a map's value, a list's element or past a
+// `null`; -1 for none.
+function ftFieldStoredSetOf(t: i32, depth: i32): i32 {
+  if depth <= 0 || t < 0 || t >= T.tys.length { return -1 }
+  const x = tyAt(t)
+  return match x {
+    TyFunc => fnTagSetOfTy(t)
+    TyMap => ftFieldStoredSetOf(tyValOf(x), depth - 1)
+    TyArray => ftFieldStoredSetOf(tyElemOf(x), depth - 1)
+    TyNullable => ftFieldStoredSetOf(x.nInner, depth - 1)
+    TyObj | TyPrim | TyErr | TyUnion | TyVar | TyLit | TyNeg => -1
+  }
+}
+
 // `ftTry` reading facts `mint`.
 function ftTryWith(rootIx: i32, s: i32, calls: i32[], mint: i32[]) {
   if fnTagSetIsTagged(s) { return 0 }
@@ -871,10 +931,12 @@ function ftTryWith(rootIx: i32, s: i32, calls: i32[], mint: i32[]) {
   let ok = ftPlan(rootIx, s, calls, mint)
   let famIn = false
   let q = 0
-  while ok && (q < ftSubNeed.length || (ftForcedIds && !famIn)) {
+  const slotFam = fnSlotShared(s)
+  while ok && (q < ftSubNeed.length || ((ftForcedIds || slotFam) && !famIn)) {
     // A plan a member forced to ids (one not filling a closure bundle), its own or a subset's,
-    // plans the family whole: no value may flow from a closure holder into an id holder.
-    if ftForcedIds && !famIn {
+    // plans the family whole: no value may flow from a closure holder into an id holder. So does
+    // a set sharing a holder slot with another: one slot has one layout.
+    if (ftForcedIds || slotFam) && !famIn {
       famIn = true
       ftSubNeedFamily(s)
     }
@@ -2635,7 +2697,6 @@ function ftScan(
       // A value join of maps of the set holds each tail's map; a tail of a smaller set within it
       // is decided with it, as a list literal's element is (D15393).
       ftJoinMapTailsNote(x, s)
-      ftRecFieldReadsNote(x, s)
       // A holder read as the set's ids, not coerced to closures and not annotated, is stamped.
       const n0 = nodeAt(x)
       // A record literal holding a list of lists in a field is built at its rep, as a bound
@@ -6974,21 +7035,6 @@ function ftRetMapSubsNote(fn: i32, s: i32) {
     const vt = nodeTyIxOf(v)
     const vm = if vt >= 0 && vt < T.tys.length { tyAt(vt) } else { null }
     if vm is TyMap { ftSubsetNote(fnTagSetOfTy(tyValOf(vm)), s) }
-  }
-  return 0
-}
-
-// Notes, for record literal `x` holding set `s`, each set within `s` a field's binding read
-// carries: the read's holder is stored at the field, so its set is decided with `s` (D16242).
-function ftRecFieldReadsNote(x: i32, s: i32) {
-  const xn = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
-  if !(xn is ObjLit) || !ftHolds(x, s) { return 0 }
-  for f in xn.objFields {
-    const fn = nodeAt(f)
-    const v = if fn is FieldInit { parenPeelIx(fn.fiValue) } else { -1 }
-    if v >= 0 && v < P.nodes.length && nodeAt(v) is Ident {
-      ftSubsetsNoteIn(nodeTyIxOf(v), s, [])
-    }
   }
   return 0
 }
