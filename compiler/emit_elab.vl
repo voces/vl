@@ -24558,7 +24558,7 @@ export function elabHeldFnLitStamps() {
   g = 0
   while g < P.nodes.length {
     const n = nodeAt(g)
-    const k = if n is ArrayLit || n is ObjLit || n is IfStmt || n is MatchExpr { tyOpenFnLists(nodeRepTyIxOf(g), []) } else { 0 }
+    const k = if n is ObjLit { elabLitFieldsOpenFns(nodeRepTyIxOf(g)) } else if n is ArrayLit || n is IfStmt || n is MatchExpr { tyOpenFnLists(nodeRepTyIxOf(g), []) } else { 0 }
     const ks = if k == 1 || k == 2 { elabEnclosingKeys(g) } else { [] }
     // An instanced function's literal every instance types alike is one value in all.
     const top = ks.length == 1 && ks[0] == -1
@@ -24644,7 +24644,7 @@ function elabStampKeepsTagged(x: i32, t: i32): i32 {
     ) {
       const ok = if ot is TyObj && f is FieldInit { strListIndexOf(ot.objFieldNames, f.fiName) } else { -1 }
       const of = if ot is TyObj && ok >= 0 && ok < ot.objFieldTypes.length { ot.objFieldTypes[ok] } else { -1 }
-      tys[k] = if of >= 0 && !tyHasTyVar(of) { of } else { vt }
+      tys[k] = if of >= 0 && !tyHasTyVar(of) { of } else { elabTaggedFnClosed(vt) }
       moved = true
     }
   }
@@ -24756,6 +24756,27 @@ function elabStampLitTree(x: i32, t: i32) {
   return 0
 }
 
+// `tyOpenFnLists` of record type `t`'s fields, each by its own rep: a field holding a tagged set
+// is built as its ids, closed (`elabTaggedFnClosed`), so it leaves the class to the other fields.
+function elabLitFieldsOpenFns(t: i32): i32 {
+  const x = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if !(x is TyObj) { return tyOpenFnLists(t, []) }
+  let r = 0
+  for ft in x.objFieldTypes {
+    const f = if fnTagTyIsTagged(ft) { 0 } else { tyOpenFnLists(ft, []) }
+    if f > r { r = f }
+  }
+  return r
+}
+
+// Tagged function type `t` closed at its uncalled default, keeping its set, so a stamp holding it
+// is closed and still builds its ids; `t` itself where it does not close.
+function elabTaggedFnClosed(t: i32): i32 {
+  if !tyHasTyVar(t) { return t }
+  const c = elabHoleFnUncalled(t)
+  return if c >= 0 { fnSetTyKeep(t, c) } else { t }
+}
+
 // What the function positions of `t` hold, through lists, records, maps and nullables: 3 where
 // one holds a tagged set's id, else 2 where a list's element is a closure still open, else 1 where
 // a field or value is one, else 0. `seen` holds the types walked already, so a recursive type is
@@ -24809,6 +24830,8 @@ function elabUncalledFnsClosed(t: i32, seen: i32[]): i32 {
   path.push(t)
   match x {
     TyFunc => {
+      // A tagged set is built as its ids, which need no closing, whatever calls it.
+      if fnTagTyIsTagged(t) { return elabTaggedFnClosed(t) }
       const s = fnTagSetOfTy(t)
       if s >= 0 && fnSetCalledWithAny(fnTagMembers(s)) { return -1 }
       return elabHoleFnUncalled(t)
