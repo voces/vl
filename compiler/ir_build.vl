@@ -1,9 +1,13 @@
-import { valueTailLeaves } from "./check_num_adopt"
 import { fnTagMembers, fnTagSetIsTagged, fnTagSetOfTy } from "./check_elab_cap"
 import { irDce } from "./ir_dce"
 import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
 import { cgNoteLegacy, cgRecord, cgReset, cgSeal } from "./ir_callgraph"
-import { fnTagValueArmFn, ftValueConvertAt } from "./check_fn_tag"
+import {
+  fnTagValueArmCalleeOf,
+  fnTagValueArmFn,
+  fnTagValueArmSigOf,
+  ftValueConvertAt,
+} from "./check_fn_tag"
 import {
   irInlineCalls,
   irInlineReset,
@@ -16838,14 +16842,13 @@ function tagDispatchAt(b: i32[], ix: i32, read: boolean): Opnd {
 
 // Value `ix`, a tagged set's id, delivered into union `dst` of function types: the id kept, then a
 // valued `if` per member but the last, which takes the final `else`, as `tagDispatchAt` builds a
-// call; each arm is that member's own function value, built at the arm it fits (D17864).
+// call; each arm is that member's closure at the arm it fits, from the site's value arm (D17864).
 function tagBoxDispatch(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
-  const ids = tagValueIds(unwrapParen(ix))
-  const nodes = tagBoxMemberNodes(ix)
-  if nodes.length != ids.length { return irBMiss("tag box members") }
+  const site = unwrapParen(ix)
+  const ids = tagValueIds(site)
   const ty = if dstTy >= 0 { dstTy } else { repTyOf(dst) }
   if ty < 0 || irTyOpen(ty) { return irBMiss("open temp type") }
-  const f0 = tagCallee(b, unwrapParen(ix))
+  const f0 = tagCallee(b, site)
   if ibMiss != "" { return f0 }
   const f = if tagIdBoxRep(irBOpRep(f0)) { readNonNull(b, f0, ix) } else { f0 }
   if ibMiss != "" { return f }
@@ -16857,13 +16860,13 @@ function tagBoxDispatch(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   const thens: i32[][] = []
   let cb = b
   let k = 0
-  while k < nodes.length - 1 {
+  while k < ids.length - 1 {
     const cv = tagIsTemp(cb, ids[k], ix)
     const t = irVarNew(ib, dst, ty, "local", -1)
     const th: i32[] = []
-    const v = tagBoxMember(th, nodes[k], dst)
+    const v = tagBoxMember(th, site, ids[k], dst)
     if ibMiss != "" { return v }
-    irBNode(th, { asDst: t, asSrc: v }, -1, ibNoValue, nodes[k])
+    irBNode(th, { asDst: t, asSrc: v }, -1, ibNoValue, ix)
     bs.push(cb)
     conds.push(cv)
     outs.push(t)
@@ -16872,14 +16875,17 @@ function tagBoxDispatch(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
     cb = eb
     k = k + 1
   }
-  const last = nodes.length - 1
-  const lv = tagBoxMember(cb, nodes[last], dst)
+  const last = ids.length - 1
+  const lv = tagBoxMember(cb, site, ids[last], dst)
   if ibMiss != "" { return lv }
-  irBNode(cb, { asDst: outs[last - 1], asSrc: lv }, -1, ibNoValue, nodes[last])
+  irBNode(cb, { asDst: outs[last - 1], asSrc: lv }, -1, ibNoValue, ix)
   let elseB = cb
   let j = last - 1
   while j >= 0 {
-    irBNode(bs[j], sIf(conds[j], thens[j], elseB, outs[j], true), ty, dst, ix)
+    const si = sIf(conds[j], thens[j], elseB, outs[j], true)
+    // Each link is a box at the union, so it opens at the box's blocktype.
+    si.siAtDst = true
+    irBNode(bs[j], si, ty, dst, ix)
     if j == 0 { break }
     const inner: Opnd = { ov: outs[j] }
     irBNode(bs[j], { asDst: outs[j - 1], asSrc: inner }, -1, ibNoValue, ix)
@@ -16890,52 +16896,31 @@ function tagBoxDispatch(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   return o
 }
 
-// Member node `m` boxed into union `dst`: its function value built as a closure at the arm the
-// check stamped it with, then boxed under that arm (`cloBoxOwnFnTy`).
-function tagBoxMember(b: i32[], m: i32, dst: i32): Opnd {
-  const arm = elabStampAt(m, ibFnIx)
-  if arm < 0 || !tyIxIsFunc(arm) { return irBMiss("tag box member arm") }
-  const c = cloValue(b, m, repNodeOfTy(arm), arm)
+// Member `d` of the set site `site` delivers, boxed into union `dst`: the closure of its instance
+// at the arm the site's value arm calls it at (`fnTagValueArmSigOf`), boxed under that arm.
+function tagBoxMember(b: i32[], site: i32, d: i32, dst: i32): Opnd {
+  const sig = fnTagValueArmSigOf(site, d)
+  const fd = if sig >= 0 { fnTagValueArmFn(site, d, sig) } else { -1 }
+  const fe = if fd >= 0 { fnStmtsPosOf(fd) } else { -1 }
+  if fe < 0 || fnEnvIdxOf(fe) >= 0 { return irBMiss("tag box member instance") }
+  // The value arm's callee is the member's own node, stamped at its arm: the box tags by it.
+  const m = fnTagValueArmCalleeOf(site, d)
+  if m < 0 { return irBMiss("tag box member node") }
+  const c = irBLetTempTy(
+    b,
+    { mcFn: fe, mcEnv: [], mcAt: m },
+    m,
+    repNodeOfTy(sig),
+    sig,
+  )
   if ibMiss != "" { return c }
-  return boxTemp(b, c, m, dst)
+  return boxTempIn(b, c, m, dst, -1, repTyOf(dst))
 }
 
 // The member ids of the tagged set value read `u` holds, in member order; [] when it holds none.
 function tagValueIds(u: i32): i32[] {
   const st = fnTagSetOfTy(nodeTyAt(u, ibFnIx))
   return if fnTagSetIsTagged(st) { fnTagMembers(st) } else { [] }
-}
-
-// The node naming each member of the tagged set read `ix` holds, in member order: the arms of the
-// `const` choice it reads, which the check stamped at the union's arms; [] when `ix` reads none or
-// its set is untagged.
-function tagBoxMemberNodes(ix: i32): i32[] {
-  const out: i32[] = []
-  const u = unwrapParen(ix)
-  if u < 0 || u >= P.nodes.length || !(nodeAt(u) is Ident) { return out }
-  const ids = tagValueIds(u)
-  if ids.length < 2 { return out }
-  const bd = identDeclOf(u)
-  const bn = if bd >= 0 && bd < P.nodes.length { nodeAt(bd) } else { null }
-  if !(bn is LetDecl) || bn.letKw != "const" { return out }
-  const leaves = valueTailLeaves(unwrapParen(bn.letInit))
-  for d in ids {
-    let hit = -1
-    for lf in leaves {
-      const l = unwrapParen(lf)
-      if (
-        l >= 0
-        && l < P.nodes.length
-        && nodeAt(l) is Ident
-        && identDeclOf(l) == d
-      ) {
-        hit = l
-      }
-    }
-    if hit < 0 { return [] }
-    out.push(hit)
-  }
-  return out
 }
 
 // A tagged call's callee `f`, as `emitFnTagDispatch` writes it (`emitExpr`): where its checked rep
