@@ -13496,3 +13496,16 @@ at check, "this function fits more than one member of the union (A and B); its p
 type so one is chosen": a union value holds one function, so choosing an arm silently would be
 arbitrary, a design refusal rather than a capability gap. One that fits none keeps the assign
 refusal. The coordinator ruled it, lane START-2 built it.
+
+## An instance keyed at a delivered rep types its body from the key; a call has one key (coordinator ruling, 2026-11-28) — D17797
+
+A call whose argument the tag decision delivers as its closure is keyed at that closure, through
+the call's rep row (`cbaRowDelivered`). The instance types its body from the key, so D15172's
+transparency test, which kept a rep-keyed instance from changing any read in its body, is no
+longer required for such a row; it still guards record adoption. A call has exactly one instance
+key. Every other writer that would key the same call defers to the delivered one: the checker's
+hole-pin and maker rows, the D4551 default, the set-rep instance, the elaboration's tagged-set
+rebind and mono's demand binding. A second key for one call is refused loudly
+(`elabOneKeyAt`). The call's consumers (its result, a field read and a call through it) lower
+from the instance's result through the ordinary readers (`callTyAt`, `memberTyAt`). The checker's
+own types and diagnostics are untouched. The coordinator ruled it; lane COV-UNION built it.
