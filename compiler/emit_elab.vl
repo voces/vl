@@ -574,6 +574,36 @@ function elabKeyOf(decl: i32, names: string[], tys: i32[]): string {
   return i32ToStr(decl) + "|" + k
 }
 
+// The instance keys a call bind row minted at its rep row where that moved a binding from the
+// row's own types: an instance keyed at a delivered rep.
+let ekRepKeyed: {[i32]: boolean} = Map()
+
+// Whether row `r` instances its call at rep types that differ from its own.
+function elabRowRepMoved(r: i32): boolean {
+  if !callBindRepKeyedAt(r) { return false }
+  const own = callBindTysAt(r)
+  const reps = callBindRepTysAt(r)
+  let i = 0
+  while i < own.length && i < reps.length {
+    if !tySameSealed(own[i], reps[i]) { return true }
+    i = i + 1
+  }
+  return false
+}
+
+// Refuses literal `ix` in instance key `k` keyed at a delivered rep when the record solve's shared
+// stamp `stamp` is not the instance's own type there: the instance would read the literal at a
+// type it is not built at, so it refuses instead.
+function elabSharedStampGuard(ix: i32, fnIx: i32, k: i32, stamp: i32) {
+  if k < 0 || !(ekRepKeyed[k] ?? false) { return 0 }
+  const own = elabNodeTyAt(ix, fnIx)
+  if own < 0 || tySameSealed(own, stamp) { return 0 }
+  return emitFailAt(
+    "an instance keyed at a delivered rep would build this literal at the record the program's other instances share, not its own type",
+    ix,
+  )
+}
+
 // The types call bind row `r` instances its call at: its rep row (`callBindRepTysAt`) where the
 // checker keys the instance there (`callBindRepKeyedAt`); else its own.
 function elabRowTys(r: i32): i32[] {
@@ -11956,6 +11986,7 @@ export function elabRun() {
   elabListSigTys = []
   elabListSigReps = []
   ekDecl = []
+  ekRepKeyed = Map()
   ekNames = []
   ekTys = []
   ekSpecBase = Map()
@@ -12121,6 +12152,7 @@ export function elabRun() {
       elabSigAlting = elabRowAtSetRep(ix, d)
       const k = elabEnqueue(d, rn, rt, -1)
       elabSigAlting = false
+      if elabRowRepMoved(r) { ekRepKeyed[k] = true }
       elabReachNote(-1, k, ix)
       elabArgRows(ix, d, rn, rt, -1)
       // A call through a set reaches the called member through the direct call built for it;
@@ -19728,6 +19760,7 @@ export function litRepTyAt(ix: i32, fnIx: i32): i32 {
   // The record solve's closed stamp is where the literal is built; the parameter its call
   // closes is only where it is delivered (D15288).
   if nodeRepStamped(ix) && !tyHasTyVar(nodeRepTyIx[ix]) {
+    elabSharedStampGuard(ix, fnIx, k, nodeRepTyIx[ix])
     return nodeRepTyIx[ix]
   }
   const pa = elabArgTyAt(ix, k)
