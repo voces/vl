@@ -241,3 +241,55 @@ still need their own order, which `globalInitPrePass` already fixes.
 This is a checker redesign, not a unit. It changes source-order diagnostics into component order,
 which needs a sort key, and every pass-2 consumer of "a later declaration is not checked yet"
 (D7764, D5593) has to be re-read against the new order. Not scheduled.
+
+## After S2c-a (#10869): the profile is flat
+
+Measured 2026-11-28 on master `1b2da2bb` with S2c-a (`checkProgram` 46.12G → 44.98G, −2.5%). The
+node walk is recursive, so the shares below leave out the child-node checks a frame makes.
+
+| node handler | share | helper | share |
+|---|---|---|---|
+| `checkCallNode` | 19.3% | `callFtyCheckArg` | 10.8% |
+| `checkIfStmtNode` | 16.7% | `assignableExpr` | 9.7% |
+| `checkBinExprNode` | 14.7% | `ifCheckCondNarrows` | 6.4% |
+| `checkLetDeclNodeIn` | 10.1% | `collectThenNarrows` | 4.7% |
+| `checkFuncDeclNode` | 7.3% | `rcwRunPending` | 4.6% |
+| `checkMatchExprNode` | 6.5% | `recRunPending` | 4.2% |
+| outside any node check | 23.0% | `collectElseNarrows` | 3.2% |
+
+Self time is led by the arena accessors, `tyAt` 5.9% and `nodeAt` 5.4%. No single caller of
+them reaches 1%.
+
+### Memo ceilings under a stable epoch
+
+For each candidate the probe counted, per outermost call, the calls, the distinct keys under one
+`tyMutEpoch`, and the work of the repeats. Work is the `tyAt` and `nodeAt` calls made inside the
+call. Every repeat answered as the first call did.
+
+| candidate | calls | distinct | repeat share of its work | ceiling in `checkProgram` |
+|---|---|---|---|---|
+| argument fit (`assignableExpr`) | 336,087 | 335,732 | 0.16% | ~0.02% |
+| then-narrowing (`collectThenNarrows`) | 141,977 | 138,275 | 6.3% | ~0.3% |
+| else-narrowing (`collectElseNarrows`) | 127,853 | 124,475 | 0.28% | ~0.01% |
+| pending covariance operand (`rcwPendJoinOperand`) | 119,226 | 119,092 | 0% | 0 |
+| pending record (`recBindAssigned`) | 13,496 | 10,687 | 0% | 0 |
+| write-summary probe (`weSummaryUnsettled`) | 10,581 | 9,988 | 0% | 0 |
+
+None clears 3%: the checker's remaining time is first-time work, not repeats. Coordinator ruling,
+2026-11-28: the checker-cost series stops here.
+
+### Parked: inlining the tiny leaves of the published seed
+
+The published seed is binaryen `-O` with inlining off (DECISIONS.md), because an inlined seed
+needs about twice the V8 stack the playground has. On the S2c-a compiler's guest fuel:
+
+| build | total fuel | `checkProgram` |
+|---|---|---|
+| unoptimized (refresh, ratchets) | 156.31G | 44.98G |
+| published: `-O`, `--no-inline=*` | 151.22G (−3.3%) | 42.69G (−5.1%) |
+| `-O`, inlining functions of 12 instructions or fewer | 150.15G (−3.9%) | 42.32G (−5.9%) |
+| full `-O` | 147.07G (−5.9%) | 41.85G (−7.0%) |
+
+Inlining only the leaves buys 0.7 points of total over the published form. Leaves add no stack
+depth, but V8's stack use under that build is unmeasured. Parked until the playground stack
+constraint is revisited.
