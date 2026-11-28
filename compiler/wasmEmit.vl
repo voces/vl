@@ -13850,6 +13850,23 @@ function arrLitDataPut(ins: u8[], form: i32, out: u8[]): i32 {
   return w
 }
 
+// Whether the IR proved the access about to lower in bounds (`irBceOff`): set by the lowering of
+// its check, and taken by the one guard the access writes, or cleared once the access is written.
+let idxGuardOff = false
+
+// Arms or disarms the next list guard's skip.
+export function idxGuardOffArm(on: boolean) {
+  idxGuardOff = on
+  return 0
+}
+
+// Whether the guard being written is the proven one, disarming it either way.
+function idxGuardTake(): boolean {
+  if !idxGuardOff { return false }
+  idxGuardOff = false
+  return true
+}
+
 // Lower the `len`-bounds guard of a list `xs[i]` read/write: stack holds [wrapper,
 // index] on entry, leaves [backing, i]. One unsigned compare covers negative and past-len, and
 // a failing one traps (`emitListIdxTrap`) instead of reading the zero-init slack `.push` leaves
@@ -13857,6 +13874,13 @@ function arrLitDataPut(ins: u8[], form: i32, out: u8[]): i32 {
 export function emitListIdxGuard(wrapSlot: i32, lTy: i32) {
   const back = listBackOfWrap(lTy)
   const ix = listIdxStash(wrapSlot)
+  if back >= 0 && idxGuardTake() {
+    fbLocalSet(wrapSlot)
+    fbLocalGet(wrapSlot)
+    fbStructGet(lTy, 0) // field 0: backing
+    fbLocalGet(ix)
+    return 0
+  }
   if back >= 0 {
     fbLocalSet(wrapSlot)
     fbLocalGet(ix)
@@ -13979,7 +14003,8 @@ function emitListIdxTrap(back: i32) {
 export function emitListIdxGuardHoisted(row: i32, idxIx: i32) {
   const ix = listIdxStash(-1)
   const back = listBackOfWrap(hoistWrapTyOfRow(row))
-  if back >= 0 && !rangeProvenIndex(row, idxIx) {
+  const proven = idxGuardTake() || rangeProvenIndex(row, idxIx)
+  if back >= 0 && !proven {
     fbLocalGet(ix)
     fbLocalGet(lhLen[row])
     fbI32Bin(79) // 0x4f i32.ge_u
@@ -13991,7 +14016,7 @@ export function emitListIdxGuardHoisted(row: i32, idxIx: i32) {
     return 0
   }
   fbLocalGet(lhBack[row]) // the cached backing (was `struct.get` field 0)
-  if rangeProvenIndex(row, idxIx) {
+  if proven {
     fbLocalGet(ix)
     return 0
   }
