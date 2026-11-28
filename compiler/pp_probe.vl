@@ -1,0 +1,300 @@
+// Scratch probe (not for merge): which pre-pass function checks would stand in pass 2.
+import { i32ToStr } from "./ast"
+import { T, TY_ERR, tyEq, tyHasInferHole, tyToStr } from "./check_types"
+
+export let ppPhase = 0
+export function ppPhaseSet(v: i32): i32 {
+  if ppPhase == 1 && v == 0 {
+    for ix in ppPreTy.keys() {
+      const t = ppPreTy.get(ix) ?? -1
+      if t >= 0 && (tyHasInferHole(t) || tyToStr(t).includes("_")) { ppHoleU.set(ppPreUnit.get(ix) ?? -1, true) }
+    }
+  }
+  ppPhase = v
+  return 0
+}
+const ppHoleU: {[i32]: boolean} = Map()
+let ppWe = 0
+export function ppWeUnres(): i32 { ppWe = ppWe + 1; return 0 }
+const ppWe0: i32[] = []
+const ppKidWe: i32[] = []
+const ppWeU: {[i32]: boolean} = Map()
+const ppSelfTys: {[i32]: i32[]} = Map()
+const ppSelfU: {[i32]: boolean} = Map()
+export function ppSelfRead(t: i32): i32 {
+  if ppPhase != 1 { return 0 }
+  const u = ppUnitTop()
+  if u < 0 { return 0 }
+  const l = ppSelfTys.get(u) ?? []
+  l.push(t)
+  ppSelfTys.set(u, l)
+  return 0
+}
+export function ppSelfUnits(): i32[] {
+  const out: i32[] = []
+  for u in ppSelfTys.keys() { out.push(u) }
+  return out
+}
+export function ppSelfFinal(u: i32, fr: i32): i32 {
+  for t in ppSelfTys.get(u) ?? [] {
+    if t != fr && !(t >= 0 && fr >= 0 && tyEq(t, fr)) { ppSelfU.set(u, true) }
+  }
+  return 0
+}
+const ppErrU: {[i32]: boolean} = Map()
+
+// The open top-level function checks, innermost last, with the counters at their entry and
+// the counter deltas their nested units used.
+const ppStack: i32[] = []
+const ppCb0: i32[] = []
+const ppPr0: i32[] = []
+const ppDg0: i32[] = []
+const ppCw0: i32[] = []
+const ppKidCb: i32[] = []
+const ppKidPr: i32[] = []
+const ppKidDg: i32[] = []
+const ppKidCw: i32[] = []
+
+// Per unit (declaration node), from its last pre-pass check.
+const ppPreBits: {[i32]: string} = Map()
+const ppPreDiags: {[i32]: i32} = Map()
+const ppPreDone: {[i32]: boolean} = Map()
+const ppRefs: {[i32]: i32[]} = Map()
+const ppName: {[i32]: string} = Map()
+const ppReadsLet: {[i32]: boolean} = Map()
+// Per unit, from pass 2.
+const ppDirty: {[i32]: string} = Map()
+const ppDiffAt: {[i32]: string} = Map()
+let ppLastU = -1
+const ppVisits: {[i32]: i32} = Map()
+const ppPass2Diags: {[i32]: i32} = Map()
+const ppPass2Seen: {[i32]: boolean} = Map()
+// Per node, from the pre-pass.
+const ppPreTy: {[i32]: i32} = Map()
+const ppPreUnit: {[i32]: i32} = Map()
+
+export function ppUnitTop(): i32 {
+  if ppStack.length == 0 { return -1 }
+  return ppStack[ppStack.length - 1]
+}
+
+export function ppEnter(u: i32, name: string, cb: i32, pr: i32, cw: i32): i32 {
+  ppStack.push(u)
+  ppCb0.push(cb)
+  ppPr0.push(pr)
+  ppDg0.push(T.diags.length)
+  ppCw0.push(cw)
+  ppKidCb.push(0)
+  ppKidPr.push(0)
+  ppKidDg.push(0)
+  ppKidCw.push(0)
+  ppWe0.push(ppWe)
+  ppKidWe.push(0)
+  ppName.set(u, name)
+  if ppPhase == 1 { ppRefs.set(u, []) }
+  return 0
+}
+
+export function ppLeave(u: i32, cb: i32, pr: i32, cw: i32): i32 {
+  const k = ppStack.length - 1
+  const dCb = cb - ppCb0[k]
+  const dPr = pr - ppPr0[k]
+  const dDg = T.diags.length - ppDg0[k]
+  const dCw = cw - ppCw0[k]
+  const xCb = dCb - ppKidCb[k]
+  const xPr = dPr - ppKidPr[k]
+  const xDg = dDg - ppKidDg[k]
+  const xCw = dCw - ppKidCw[k]
+  const dWe = ppWe - ppWe0[k]
+  const xWe = dWe - ppKidWe[k]
+  ppWe0.pop()
+  ppKidWe.pop()
+  if k > 0 { ppKidWe[k - 1] = ppKidWe[k - 1] + dWe }
+  if ppPhase == 1 { ppWeU.set(u, xWe > 0) }
+  ppStack.pop()
+  ppCb0.pop()
+  ppPr0.pop()
+  ppDg0.pop()
+  ppCw0.pop()
+  ppKidCb.pop()
+  ppKidPr.pop()
+  ppKidDg.pop()
+  ppKidCw.pop()
+  if k > 0 {
+    ppKidCb[k - 1] = ppKidCb[k - 1] + dCb
+    ppKidPr[k - 1] = ppKidPr[k - 1] + dPr
+    ppKidDg[k - 1] = ppKidDg[k - 1] + dDg
+    ppKidCw[k - 1] = ppKidCw[k - 1] + dCw
+  }
+  if ppPhase == 1 {
+    let bits = ""
+    if xCb > 0 { bits = bits + "y" }
+    if xPr > 0 { bits = bits + "p" }
+    if ppReadsLet.get(u) ?? false { bits = bits + "b" }
+    let cu = false
+    let cn = false
+    for d in ppRefs.get(u) ?? [] {
+      if d != u && !(ppPreDone.get(d) ?? false) {
+        if ppReadsLet.get(d) != null { cu = true } else { cn = true }
+      }
+    }
+    if cu { bits = bits + "u" }
+    if cn { bits = bits + "n" }
+    if xDg > 0 { bits = bits + "d" }
+    if xCw > 0 { bits = bits + "e" }
+    ppPreBits.set(u, bits)
+    ppPreDiags.set(u, xDg)
+    ppPreDone.set(u, true)
+  } else if ppPreBits.get(u) != null {
+    ppPass2Diags.set(u, xDg)
+    ppPass2Seen.set(u, true)
+  }
+  return 0
+}
+
+// A reference from the open unit to top-level declaration `d` (-1: not one).
+export function ppRef(d: i32): i32 {
+  if ppPhase != 1 || d < 0 { return 0 }
+  const u = ppUnitTop()
+  if u < 0 { return 0 }
+  const rs = ppRefs.get(u) ?? []
+  rs.push(d)
+  ppRefs.set(u, rs)
+  return 0
+}
+
+// Whether unit `u`'s body reads a module `let`.
+export function ppLetMark(u: i32, reads: boolean): i32 {
+  ppReadsLet.set(u, reads)
+  return 0
+}
+
+// Node `ix` checked at `t`.
+export function ppNode(ix: i32, t: i32): i32 {
+  const u = ppUnitTop()
+  if u < 0 { return 0 }
+  if ppPhase == 1 {
+    if t == TY_ERR { ppErrU.set(u, true) }
+    ppPreTy.set(ix, t)
+    ppPreUnit.set(ix, u)
+    return 0
+  }
+  if ppPreBits.get(u) == null { return 0 }
+  ppVisits.set(u, (ppVisits.get(u) ?? 0) + 1)
+  ppP2Ty.set(ix, t)
+  ppP2Unit.set(ix, u)
+  return 0
+}
+
+const ppP2Ty: {[i32]: i32} = Map()
+const ppP2Unit: {[i32]: i32} = Map()
+
+// Each pass-2 node against its pre-pass type, once pass 2 has ended.
+function ppSettle(): i32 {
+  const tierN: {[string]: i32} = Map()
+  for ix in ppP2Ty.keys() {
+    const u = ppP2Unit.get(ix) ?? -1
+    const t = ppP2Ty.get(ix) ?? -1
+    const p = ppPreTy.get(ix)
+    let tier = ""
+    if p == null { tier = "new-node" }
+    else if (ppPreUnit.get(ix) ?? -1) != u { tier = "other-unit" }
+    else if p == t { tier = "" }
+    else if p >= 0 && t >= 0 && tyEq(p, t) { tier = "" }
+    else if p >= 0 && t >= 0 && tyToStr(p) == tyToStr(t) { tier = "render" }
+    else { tier = "type" }
+    const tk = if tier == "" { "same" } else { tier }
+    tierN.set(tk, (tierN.get(tk) ?? 0) + 1)
+    if tier != "" && tier != "render" && ppDirty.get(u) == null {
+      ppDirty.set(u, tier)
+      ppDiffAt.set(u, "@" + i32ToStr(ix) + " pre `" + (if p != null && p >= 0 { tyToStr(p) } else { "?" }) + "` now `" + (if t >= 0 { tyToStr(t) } else { i32ToStr(t) }) + "`")
+    }
+  }
+  for k in tierN.keys() { ppSettleRows.push("pp nodes " + k + " " + i32ToStr(tierN.get(k) ?? 0)) }
+  return 0
+}
+const ppSettleRows: string[] = []
+
+// The kind of the node whose type just made unit `ppLastU` dirty.
+export function ppDiffKind(k: string): i32 {
+  if ppLastU >= 0 { ppDiffAt.set(ppLastU, k + " " + (ppDiffAt.get(ppLastU) ?? "")) }
+  ppLastU = -1
+  return 0
+}
+
+const ppRetP: {[i32]: i32} = Map()
+const ppRetF: {[i32]: i32} = Map()
+export function ppRetPre(u: i32, r: i32): i32 { ppRetP.set(u, r); return 0 }
+export function ppRetFinal(u: i32, r: i32): i32 { ppRetF.set(u, r); return 0 }
+export function ppUnits(): i32[] {
+  const out: i32[] = []
+  for u in ppPreBits.keys() { out.push(u) }
+  return out
+}
+function ppRetMoved(u: i32): boolean {
+  const p = ppRetP.get(u) ?? -1
+  const f = ppRetF.get(u) ?? -1
+  if p == f { return false }
+  if p >= 0 && f >= 0 && tyEq(p, f) { return false }
+  return true
+}
+
+export function ppReport(): string[] {
+  ppSettle()
+  const out: string[] = []
+  for r in ppSettleRows { out.push(r) }
+  const agg: {[string]: i32} = Map()
+  const aggV: {[string]: i32} = Map()
+  const misses: string[] = []
+  // Rule seeds, then the closure over references to a rule-dirty unit.
+  const rule: {[i32]: string} = Map()
+  for u in ppPreBits.keys() {
+    const ob = ppPreBits.get(u) ?? ""
+    let r = ""
+    if ob.includes("y") { r = r + "y" }
+    if ppErrU.get(u) ?? false { r = r + "x" }
+    if ppHoleU.get(u) ?? false { r = r + "h" }
+    if ppSelfU.get(u) ?? false { r = r + "s" }
+    if ppWeU.get(u) ?? false { r = r + "w" }
+    if ob.includes("b") { r = r + "b" }
+    if ob.includes("d") { r = r + "d" }
+    if ob.includes("e") { r = r + "e" }
+    rule.set(u, r)
+  }
+  let grew = true
+  while grew {
+    grew = false
+    for u in ppPreBits.keys() {
+      if (rule.get(u) ?? "") != "" { continue }
+      for d in ppRefs.get(u) ?? [] {
+        if d != u && (rule.get(d) ?? "") != "" && ppRetMoved(d) {
+          rule.set(u, "t")
+          grew = true
+          break
+        }
+      }
+    }
+  }
+  for u in ppPreBits.keys() {
+    const bits = rule.get(u) ?? ""
+    if !(ppPass2Seen.get(u) ?? false) {
+      const k0 = "bits=" + bits + " pass2=absent"
+      agg.set(k0, (agg.get(k0) ?? 0) + 1)
+      continue
+    }
+    let dirty = ppDirty.get(u) ?? ""
+    if dirty == "" && (ppPass2Diags.get(u) ?? 0) != (ppPreDiags.get(u) ?? 0) { dirty = "diags" }
+    const meas = if dirty == "" { "clean" } else { "dirty:" + dirty }
+    const k = "bits=" + (if bits == "" { "-" } else { bits }) + " " + meas
+    agg.set(k, (agg.get(k) ?? 0) + 1)
+    aggV.set(k, (aggV.get(k) ?? 0) + (ppVisits.get(u) ?? 0))
+    if bits == "" && dirty != "" && misses.length < 160 {
+      misses.push("miss " + bits + " " + (ppName.get(u) ?? "?") + " @" + i32ToStr(u) + " " + dirty + " " + (ppDiffAt.get(u) ?? ""))
+    }
+  }
+  for k in agg.keys() {
+    out.push("pp " + k + " units " + i32ToStr(agg.get(k) ?? 0) + " visits " + i32ToStr(aggV.get(k) ?? 0))
+  }
+  for m in misses { out.push("pp " + m) }
+  return out
+}
