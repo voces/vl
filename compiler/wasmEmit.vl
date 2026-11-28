@@ -779,6 +779,8 @@ import {
   pkBackAt,
   pkWrapAt,
   pushFieldStorage,
+  rpDecl,
+  rpRow,
   urBase,
   urSlot,
   urVal,
@@ -13997,11 +13999,11 @@ function emitListIdxTrap(back: i32) {
 // The hoisted twin of `emitListIdxGuard`, for an access whose receiver is a binding
 // with a live cached header: the backing ref and `len` are already in locals, so the
 // receiver is never (re-)emitted and the stack holds only the index. Leaves the same
-// [backing, safeIndex] pair; an access `irBce` proved in bounds (`idxGuardTake`) skips the select.
+// [backing, safeIndex] pair; an index `idxIx` that `rangeProvenIndex` proves in bounds skips the select.
 export function emitListIdxGuardHoisted(row: i32, idxIx: i32) {
   const ix = listIdxStash(-1)
   const back = listBackOfWrap(hoistWrapTyOfRow(row))
-  const proven = idxGuardTake()
+  const proven = idxGuardTake() || rangeProvenIndex(row, idxIx)
   if back >= 0 && !proven {
     fbLocalGet(ix)
     fbLocalGet(lhLen[row])
@@ -14893,6 +14895,23 @@ export function hoistRowMark(row: i32) {
   return 0
 }
 
+// The live list (not raw-string) hoist row cached for receiver (`d`, `prop`), or -1.
+function liveListRowOf(d: i32, prop: string) {
+  let k = 0
+  while k < lhRoot.length {
+    if (
+      lhLive[k] > 0
+      && lhRoot[k] == d
+      && lhProp[k] == prop
+      && !hoistRowIsStr(k)
+    ) {
+      return k
+    }
+    k = k + 1
+  }
+  return 0 - 1
+}
+
 // Whether `ix` is a non-negative i32 integer literal.
 function exprIsNonNegIntLit(ix: i32) {
   if ix < 0 { return false }
@@ -14932,6 +14951,57 @@ function rangeTopLenOf(s: ForRange) {
     return m.memObj
   }
   return 0 - 1
+}
+
+// Open a range proof for `for v in A until xs.length` (or `to xs.length - 1`) with a constant
+// positive step, `A` a non-negative literal, `v` never rebound in the body, and `xs` served by
+// a live hoist row — whose `len` cannot move while the row is live. `sIx` is the loop, the
+// declaration of `v`. Returns the count pushed.
+export function rangeProofOpen(
+  s: ForRange,
+  sIx: i32,
+  stepK: i32,
+  dynStep: boolean,
+) {
+  if dynStep || stepK <= 0 { return 0 }
+  if !exprIsNonNegIntLit(s.frFrom) { return 0 }
+  const recv = rangeTopLenOf(s)
+  const d = hoistPathDecl(recv)
+  if d < 0 { return 0 }
+  const row = liveListRowOf(d, hoistPathProp(recv))
+  if row < 0 { return 0 }
+  const v = hoistDeclKey(sIx)
+  if blockRebindsDecl(s.frBody, v) { return 0 }
+  rpDecl.push(v)
+  rpRow.push(row)
+  return 1
+}
+
+export function rangeProofClose(n: i32) {
+  let i = 0
+  while i < n {
+    rpDecl.pop()
+    rpRow.pop()
+    i = i + 1
+  }
+  return 0
+}
+
+// Whether index expression `idxIx` over hoist row `row` is a range-proven loop variable.
+function rangeProvenIndex(row: i32, idxIx: i32) {
+  if idxIx < 0 { return false }
+  const e = nodeAt(idxIx)
+  if e is Ident {
+    const d = identDeclOf(idxIx)
+    if d < 0 { return false }
+    const v = hoistDeclKey(d)
+    let k = rpDecl.length - 1
+    while k >= 0 {
+      if rpDecl[k] == v { return rpRow[k] == row }
+      k = k - 1
+    }
+  }
+  return false
 }
 
 // Close the `n` rows this loop opened, innermost first.
@@ -27604,8 +27674,8 @@ export function forRangeUnrollPlan(s: ForRange, stmtIx: i32, fnIx: i32): i32[] {
 
 // What keeps a range loop of arm "rolled" or "unrolled" from the IR: a dynamic step, a wrap exit
 // (`rangeMayWrap`), then "proven" or "hoisted" for a range proof or header hoist the IR opens as
-// legacy does. Those two read only the tree, not the live rows `loopHoistOpen` consults at emit
-// time; each answers yes wherever legacy might. "" for none.
+// legacy does. Those two read only the tree, not the live rows `rangeProofOpen` and
+// `loopHoistOpen` consult at emit time; each answers yes wherever legacy might. "" for none.
 export function forRangeRolledBlock(
   s: ForRange,
   stmtIx: i32,

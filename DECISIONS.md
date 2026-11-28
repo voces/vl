@@ -13496,3 +13496,11 @@ at check, "this function fits more than one member of the union (A and B); its p
 type so one is chosen": a union value holds one function, so choosing an arm silently would be
 arbitrary, a design refusal rather than a capability gap. One that fits none keeps the assign
 refusal. The coordinator ruled it, lane START-2 built it.
+
+## A range loop's list guard keeps its legacy proof until I8 (coordinator ruling, 2026-11-28)
+
+`rangeProvenIndex` stays the one proof for `SRangeLoop`, at every rung; `ir_bce` proves every other
+list guard. Two reasons: it is the proof plain builds have (`ir_bce` runs under `-O` only), and an
+`SRangeLoop` copy reads `v + k` at an offset the IR does not carry. It retires with `SRangeLoop`
+at I8 (`ir-design-2026-11.md` §1.2), when range loops lower as native `SLoop`s with the copies
+as real `v + k` temps. The coordinator ruled it, lane COV-START built it.

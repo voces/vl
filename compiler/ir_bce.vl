@@ -1,13 +1,13 @@
 // List bounds-check elimination over one function's IR, under `-O`: when a list check has its index
 // already known to lie in `[0, len)` of that list, the read or store right after it is marked
 // proven (`lgProven`, `lsProven`) and lowers unguarded. A fact `(list, index)` holds after a check
-// of that pair, and inside a loop whose index starts at a non-negative constant, steps by a
-// positive constant, and is tested `< xs.length` each pass, or against a bound set to the length
-// before the loop (a range loop's `until xs.length` or `to xs.length - 1`), when nothing in the
-// loop can resize a list. A write of either variable, a call or writing right side (`ir_effect.vl`)
-// and a statement this does not model end the facts they may touch. The mark is on the access,
-// never the check: a temp lowers where it is used, so only the access knows its guard is next.
-// The next extension is value-numbering an index, so two `c[i * n + j]` are one check.
+// of that pair, and in a loop whose index starts at a non-negative constant, steps up by a
+// constant, and is tested `< xs.length` each pass, or against a bound set to the length before the
+// loop when nothing in the loop can resize a list. Any write of a fact's variable, a call or a
+// right side that may resize a list, and a statement this does not model end the facts they touch.
+// The mark is on the access, not the check: a temp lowers where it is used. A range loop built as
+// `SRangeLoop` is proved by legacy's `rangeProvenIndex` instead, since its copies read `v + k`
+// the IR does not carry. Next: value-numbering an index, so two `c[i * n + j]` are one check.
 import {
   IrFn,
   OImm,
@@ -169,7 +169,9 @@ function lenFactOf(f: IrFn, d: IrDu, a: SAssign): BceFact | null {
   }
   if !(r is RListLen) { return null }
   const xs = r.llV
-  if !(xs is OVar) || xs.ov < 0 || f.irVars[xs.ov].vKind == "temp" { return null }
+  if !(xs is OVar) || xs.ov < 0 || f.irVars[xs.ov].vKind == "temp" {
+    return null
+  }
   return { bfList: xs.ov, bfIx: a.asDst, bfLen: true, bfMinus: minus }
 }
 
@@ -276,14 +278,27 @@ function headFact(
   const ex = f.irNodes[lp.lpBody[at]]
   if !(ex is SIf) { return null }
   const c = rhsOfTemp(f, d, ex.siCond)
-  if !(c is RPrimOp) || c.poArgs.length != 2 || c.poOp != "lt" && c.poOp != "le" { return null }
+  if (
+    !(c is RPrimOp)
+    || c.poArgs.length != 2
+    || c.poOp != "lt" && c.poOp != "le"
+  ) {
+    return null
+  }
   const iv = c.poArgs[0]
   if !(iv is OVar) || iv.ov < 0 || !countsUp(f, d, iv.ov, id) { return null }
   // `i < len(xs)`, the length read again at each test.
   const len = rhsOfTemp(f, d, c.poArgs[1])
   if len is RListLen {
     const xs = len.llV
-    if c.poOp != "lt" || !(xs is OVar) || xs.ov < 0 || !notWrittenIn(f, d, xs.ov, id) { return null }
+    if (
+      c.poOp != "lt"
+      || !(xs is OVar)
+      || xs.ov < 0
+      || !notWrittenIn(f, d, xs.ov, id)
+    ) {
+      return null
+    }
     return { bfList: xs.ov, bfIx: iv.ov, bfLen: false, bfMinus: 0 }
   }
   // `i < n` or `i <= n` over a bound holding `len(xs)` or `len(xs) - 1` on entry: the length is
@@ -291,8 +306,14 @@ function headFact(
   const n = c.poArgs[1]
   if !(n is OVar) || n.ov < 0 { return null }
   for x in entry {
-    if x.bfLen && x.bfIx == n.ov && x.bfMinus == (if c.poOp == "lt" { 0 } else { 1 }) {
-      if !notWrittenIn(f, d, n.ov, id) || !notWrittenIn(f, d, x.bfList, id) { return null }
+    if (
+      x.bfLen
+      && x.bfIx == n.ov
+      && x.bfMinus == (if c.poOp == "lt" { 0 } else { 1 })
+    ) {
+      if !notWrittenIn(f, d, n.ov, id) || !notWrittenIn(f, d, x.bfList, id) {
+        return null
+      }
       const wrote: {[i32]: boolean} = Map()
       if !bodiesWriteOnly(f, id, wrote) { return null }
       return { bfList: x.bfList, bfIx: iv.ov, bfLen: false, bfMinus: 0 }
@@ -361,7 +382,11 @@ function stepsUp(f: IrFn, d: IrDu, v: i32, o: Opnd): boolean {
   if !(r is RPrimOp) || r.poOp != "add" || r.poArgs.length != 2 { return false }
   const a = r.poArgs[0]
   const b = r.poArgs[1]
-  if a is OVar && a.ov == v && b is OImm { return b.oiBits >= 1 && b.oiBits <= 2147483647 }
-  if b is OVar && b.ov == v && a is OImm { return a.oiBits >= 1 && a.oiBits <= 2147483647 }
+  if a is OVar && a.ov == v && b is OImm {
+    return b.oiBits >= 1 && b.oiBits <= 2147483647
+  }
+  if b is OVar && b.ov == v && a is OImm {
+    return a.oiBits >= 1 && a.oiBits <= 2147483647
+  }
   return false
 }
