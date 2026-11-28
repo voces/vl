@@ -95,6 +95,8 @@ export type TyObj = {
   objFieldTypes: i32[],
   objFieldIx: {[string]: i32},
   objFieldIxLen: i32,
+  objNameSet: i32,
+  objNameSetLen: i32,
 }
 
 // A function: parameter type indices and a return type index.
@@ -4866,9 +4868,48 @@ export function mkObjTy(names: string[], typeIxs: i32[]) {
     objFieldTypes: typeIxs,
     objFieldIx: Map(),
     objFieldIxLen: 0,
+    objNameSet: objNameSetOf(names),
+    objNameSetLen: names.length,
   }
   return addTy(t)
 }
+
+// Record `t`'s field-name set id. A record's names only grow, by a push on its own array or one
+// it shares with another row, so an id taken at a shorter length is taken again.
+export function objNameSetOfRow(t: TyObj): i32 {
+  if t.objNameSetLen != t.objFieldNames.length {
+    t.objNameSet = objNameSetOf(t.objFieldNames)
+    t.objNameSetLen = t.objFieldNames.length
+  }
+  return t.objNameSet
+}
+
+// The set of field names `names`, as an id interned by content: two records have the same id
+// exactly when they name the same fields, in any order. A writer that changes a record's names
+// in place sets the id again.
+export function objNameSetOf(names: string[]): i32 {
+  const sorted: string[] = []
+  for n in names {
+    let i = sorted.length
+    sorted.push(n)
+    while i > 0 && sorted[i - 1] > n {
+      sorted[i] = sorted[i - 1]
+      i = i - 1
+    }
+    sorted[i] = n
+  }
+  let key = ""
+  for n in sorted { key = key + i32ToStr(n.length) + ":" + n }
+  const hit = objNameSets.get(key)
+  if hit != null { return hit }
+  objNameSetCount = objNameSetCount + 1
+  objNameSets.set(key, objNameSetCount - 1)
+  return objNameSetCount - 1
+}
+
+// The field-name sets `objNameSetOf` has interned, by their sorted, length-prefixed names.
+let objNameSets: {[string]: i32} = Map()
+let objNameSetCount = 0
 
 // An open component: the element of an unpinned `[]`, the key or value of an unpinned `Map()`, the
 // inner type of an open nullable. Every type fits it until a write pins it. It is not -1, which
@@ -4998,6 +5039,8 @@ let tyInternKeyAt: string[] = []
 
 // Forgets every interned row, for a new arena.
 export function tyInternReset() {
+  objNameSets = Map()
+  objNameSetCount = 0
   tyIntern = Map()
   tyInternKeyAt = []
   tyAppScope = []
