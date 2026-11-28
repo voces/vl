@@ -81,11 +81,13 @@ import {
   elabMakerTwinParamTy,
   elabNodeTy,
   elabOpenFnArgDecl,
+  elabPinIsValueInstance,
   elabSlotHeldFns,
   elabSlotSrcFns,
   elabSlotUncalled,
   elabSlotUncalledOmitting,
   elabTwinLamSig,
+  elabTyParamValueOnly,
   elabUncalledSlotTy,
   elabValueAgreedCallTys,
   elabValueInstKey,
@@ -2553,11 +2555,13 @@ function monoBindCols(
   tyCol: i32[],
   bN: string[],
   bT: i32[],
+  fnDecl: i32,
 ) {
   let bi = 0
   while bi < params.length {
     const pp = nodeAt(params[bi])
-    if pp is Param {
+    // A value nothing reads is pinned at its own instance, which binds no type parameter (D17878).
+    if pp is Param && !elabPinIsValueInstance(fnDecl, bi) {
       let at = -1
       if bi < tyCol.length { at = tyCol[bi] }
       const decl = monoParamPatTy(params, bi, declTys)
@@ -6296,9 +6300,15 @@ function monoDefaultUnboundTyParams(
   tvT: i32[],
   body: i32,
   callIx: i32,
+  decl: i32,
 ) {
   for tp in typarams {
-    if !strListHas(tvN, tp) && elabTpDefaulted(body, tp) {
+    // A type parameter only an unread value's parameter names binds nothing from that value (D17878).
+    if (
+      !strListHas(tvN, tp)
+      && elabTpDefaulted(body, tp)
+      && !elabTyParamValueOnly(decl, tp)
+    ) {
       monoBindTyParamElab(callIx, tp, tvN, tvV, tvT)
     }
   }
@@ -10238,6 +10248,7 @@ function monoMakeInstanceGo(
         letTyCol,
         letBN,
         letBT,
+        monoOrigNode[origFe],
       )
     }
     monoShAliasBind(origFe, letBN, letBT)
@@ -10627,7 +10638,15 @@ function monoInstanceForReq(
     }
     // A type parameter the boundary binds nothing defaults as at an inferred call, so the
     // binding's instance is the direct call's.
-    monoDefaultUnboundTyParams(fn.fnTyParams, tvN, tvV, tvT, fn.fnBody, -1)
+    monoDefaultUnboundTyParams(
+      fn.fnTyParams,
+      tvN,
+      tvV,
+      tvT,
+      fn.fnBody,
+      -1,
+      monoOrigNode[origFe],
+    )
     const pinned: string[] = []
     let pj = 0
     for pn in pinnedNames {
@@ -20914,6 +20933,7 @@ function monoInstantiateCallIn(origFe: i32, callIx: i32, ctx: i32) {
         tvT,
         fn.fnBody,
         callIx,
+        monoOrigNode[origFe],
       )
       // The elaboration's binding replaces a closed one of another representation; one of the
       // same representation keeps mono's spelling, and one mono left open stays mono's.
@@ -22251,7 +22271,10 @@ function monoPinAnnotatedParam(
     const bound = strListHas(tvN, tp)
     // A `T` an earlier parameter bound: the type it is bound at, or -1 for a spelling alone.
     const boundTy = if bound { monoBindTyOf(tvN, tvT, tp) } else { -1 }
-    if !bound {
+    // A value nothing reads is pinned at its own instance, which binds no type parameter (D17878).
+    if tpBare && elabPinIsValueInstance(decl, i) {
+      // The parameter's slot takes the pin; `tp` takes only what the type's own facts bind.
+    } else if !bound {
       tvN.push(tp)
       tvV.push(bind)
       monoTvTyLast(tvN, tvT, bindTy)
