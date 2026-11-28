@@ -1,0 +1,257 @@
+// List bounds-check elimination over one function's IR, under `-O`: when a list check `SBoundsCheck`
+// has its index already known to lie in `[0, len)` of that list, the read or store right after it
+// is marked proven (`lgProven`, `lsProven`) and lowers unguarded. A fact `(list, index)` holds after a check of that pair,
+// and after a `while index < list.length` head whose index starts at a non-negative constant and
+// only steps by one inside the loop. Any write of either variable, any call or any write a right
+// side may make (`ir_effect.vl`), and any statement this does not model ends every fact it may
+// touch; a loop body starts from its head's fact alone, and a branch's facts never leave it. The
+// next extension is value-numbering an index expression, so two reads of `c[i * n + j]` are one.
+import {
+  IrFn,
+  OImm,
+  OVar,
+  Opnd,
+  RListGet,
+  RListLen,
+  RPrimOp,
+  Rhs,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SIf,
+  SLet,
+  SListSet,
+  SLoop,
+  irPushBodies,
+} from "./ir"
+import { IrDu, irDuDefKinds, irDuDefs, irDuOf, irDuParent } from "./ir_defuse"
+import { irRhsEffect } from "./ir_effect"
+
+// One fact: the list variable and the index variable a check of the pair would pass at.
+type BceFact = { bfList: i32, bfIx: i32 }
+
+// Marks the access after every provable list check of `f`; answers how many.
+export function irBce(f: IrFn): i32 {
+  const d = irDuOf(f)
+  return scanBody(f, d, f.irBody, [])
+}
+
+// Walks body `b` in order from the facts `facts` (copied, never shared); answers the checks
+// marked. A compound statement's own bodies see the facts that hold at it; afterwards, everything
+// it may write ends the facts it touches.
+function scanBody(f: IrFn, d: IrDu, b: i32[], from: BceFact[]): i32 {
+  let facts = from.slice(0, from.length)
+  let n = 0
+  let k = 0
+  while k < b.length {
+    const id = b[k]
+    const node = f.irNodes[id]
+    k = k + 1
+    if node is SBoundsCheck {
+      const fa = factOf(node.bcV, node.bcIx)
+      if fa != null {
+        if holds(facts, fa) {
+          if k < b.length && markAccess(f, b[k], fa) { n = n + 1 }
+        } else {
+          facts.push(fa)
+        }
+      }
+    } else if node is SLoop {
+      // The head fact holds only past the exit test: the condition's own nodes see none.
+      const at = exitAt(f, node)
+      const head = if at >= 0 { headFact(f, d, id, node, at) } else { null }
+      if head != null {
+        n = n + scanBody(f, d, node.lpBody.slice(0, at + 1), [])
+        n = n + scanBody(f, d, node.lpBody.slice(at + 1, node.lpBody.length), [head])
+      } else {
+        n = n + scanBody(f, d, node.lpBody, [])
+      }
+      facts = afterWrites(f, id, facts)
+    } else if node is SIf || node is SBlock {
+      const subs: i32[][] = []
+      const pos: i32[] = []
+      irPushBodies(f, id, subs, pos)
+      for s in subs { n = n + scanBody(f, d, s, facts) }
+      facts = afterWrites(f, id, facts)
+    } else {
+      // Every other statement holding bodies is a loop or an arm walk this does not model: its
+      // bodies start from nothing.
+      const subs: i32[][] = []
+      const pos: i32[] = []
+      irPushBodies(f, id, subs, pos)
+      for s in subs { n = n + scanBody(f, d, s, []) }
+      facts = afterWrites(f, id, facts)
+    }
+  }
+  return n
+}
+
+// Marks the read or store at node `id` proven when it is the access of the pair `fa` a check
+// just guarded; false for any other node.
+function markAccess(f: IrFn, id: i32, fa: BceFact): boolean {
+  const n = f.irNodes[id]
+  if n is SListSet {
+    if !sameFact(n.lsV, n.lsIx, fa) { return false }
+    n.lsProven = true
+    return true
+  }
+  if n is SLet {
+    const r = n.lRhs
+    if !(r is RListGet) || !sameFact(r.lgV, r.lgIx, fa) { return false }
+    r.lgProven = true
+    return true
+  }
+  return false
+}
+
+function sameFact(v: Opnd, ix: Opnd, fa: BceFact): boolean {
+  return v is OVar && v.ov == fa.bfList && ix is OVar && ix.ov == fa.bfIx
+}
+
+// The fact a check of list `v` at index `ix` stands for, when both are variables.
+function factOf(v: Opnd, ix: Opnd): BceFact | null {
+  if !(v is OVar) || !(ix is OVar) || v.ov < 0 || ix.ov < 0 { return null }
+  return { bfList: v.ov, bfIx: ix.ov }
+}
+
+function holds(facts: BceFact[], fa: BceFact): boolean {
+  for x in facts {
+    if x.bfList == fa.bfList && x.bfIx == fa.bfIx { return true }
+  }
+  return false
+}
+
+// The facts that survive statement `id` and every node it holds: a write of a fact's variable
+// ends it, and a call, a right side that writes, or a statement this does not model ends all.
+function afterWrites(f: IrFn, id: i32, facts: BceFact[]): BceFact[] {
+  if facts.length == 0 { return facts }
+  const wrote: {[i32]: boolean} = Map()
+  if !writesOnly(f, id, wrote) { return [] }
+  const out: BceFact[] = []
+  for x in facts {
+    if !(wrote[x.bfList] ?? false) && !(wrote[x.bfIx] ?? false) { out.push(x) }
+  }
+  return out
+}
+
+// Collects into `wrote` every variable node `id` (and each node it holds) writes; false when one of
+// them may change a list's length or a variable another way: a call, a right side that writes, a
+// variable another kind of statement defines, or a statement this does not model.
+function writesOnly(f: IrFn, id: i32, wrote: {[i32]: boolean}): boolean {
+  const node = f.irNodes[id]
+  if node is SLet {
+    const e = irRhsEffect(node.lRhs)
+    if e.rxCall || e.rxWrite { return false }
+    wrote[node.lDst] = true
+    return true
+  }
+  if node is SAssign {
+    wrote[node.asDst] = true
+    return true
+  }
+  if node is SBoundsCheck || node is SBr { return true }
+  if node is SIf || node is SBlock || node is SLoop {
+    const subs: i32[][] = []
+    const pos: i32[] = []
+    irPushBodies(f, id, subs, pos)
+    for s in subs {
+      for k in s {
+        if !writesOnly(f, k, wrote) { return false }
+      }
+    }
+    return true
+  }
+  return false
+}
+
+// The position in loop `lp`'s body of its exit test, an `if c {} else { break }` after nothing but
+// lets, or -1.
+function exitAt(f: IrFn, lp: SLoop): i32 {
+  const b = lp.lpBody
+  let k = 0
+  while k < b.length && f.irNodes[b[k]] is SLet { k = k + 1 }
+  if k >= b.length { return -1 }
+  const ex = f.irNodes[b[k]]
+  if !(ex is SIf) || ex.siThen.length != 0 || ex.siElse.length != 1 { return -1 }
+  if !(f.irNodes[ex.siElse[0]] is SBr) { return -1 }
+  return k
+}
+
+// The fact the head of loop `id` proves past its exit test at body position `at`: the test's `c`
+// is `i < len(xs)` over variables, `xs` is not written inside the loop, and `i` is written only by
+// non-negative constants before it and `i = i + 1` inside.
+function headFact(f: IrFn, d: IrDu, id: i32, lp: SLoop, at: i32): BceFact | null {
+  const ex = f.irNodes[lp.lpBody[at]]
+  if !(ex is SIf) { return null }
+  const lt = rhsOfTemp(f, d, ex.siCond)
+  if !(lt is RPrimOp) || lt.poOp != "lt" || lt.poArgs.length != 2 { return null }
+  const iv = lt.poArgs[0]
+  const len = rhsOfTemp(f, d, lt.poArgs[1])
+  if !(iv is OVar) || iv.ov < 0 || !(len is RListLen) { return null }
+  const xs = len.llV
+  if !(xs is OVar) || xs.ov < 0 { return null }
+  if !notWrittenIn(f, d, xs.ov, id) || !countsUp(f, d, iv.ov, id) { return null }
+  return { bfList: xs.ov, bfIx: iv.ov }
+}
+
+// The right side of the one let that defines temp `o`, or null.
+function rhsOfTemp(f: IrFn, d: IrDu, o: Opnd): Rhs | null {
+  if !(o is OVar) || o.ov < 0 || f.irVars[o.ov].vKind != "temp" { return null }
+  const defs = irDuDefs(d, o.ov)
+  if defs.length != 1 || defs[0] < 0 { return null }
+  const n = f.irNodes[defs[0]]
+  return if n is SLet { n.lRhs } else { null }
+}
+
+// Whether node `id` lies inside the body of loop `loop`.
+function inside(d: IrDu, id: i32, loop: i32): boolean {
+  let at = irDuParent(d, id)
+  while at >= 0 {
+    if at == loop { return true }
+    at = irDuParent(d, at)
+  }
+  return false
+}
+
+// Whether variable `v` is a local or parameter that loop `loop` never writes.
+function notWrittenIn(f: IrFn, d: IrDu, v: i32, loop: i32): boolean {
+  if f.irVars[v].vKind == "temp" { return false }
+  for w in irDuDefs(d, v) {
+    if w >= 0 && inside(d, w, loop) { return false }
+  }
+  return true
+}
+
+// Whether local `v` is written only by a non-negative constant outside loop `loop` and by
+// `v = v + 1` inside it, so it is never negative where the loop's head reads it.
+function countsUp(f: IrFn, d: IrDu, v: i32, loop: i32): boolean {
+  if f.irVars[v].vKind != "local" { return false }
+  const defs = irDuDefs(d, v)
+  const kinds = irDuDefKinds(d, v)
+  if defs.length == 0 { return false }
+  let k = 0
+  while k < defs.length {
+    if kinds[k] != "assign" || defs[k] < 0 { return false }
+    const a = f.irNodes[defs[k]]
+    if !(a is SAssign) { return false }
+    if inside(d, defs[k], loop) {
+      if !stepsByOne(f, d, v, a.asSrc) { return false }
+    } else if !(a.asSrc is OImm) || a.asSrc.oiBits < 0 || a.asSrc.oiBits > 2147483647 {
+      return false
+    }
+    k = k + 1
+  }
+  return true
+}
+
+// Whether `o` is a temp holding `v + 1`.
+function stepsByOne(f: IrFn, d: IrDu, v: i32, o: Opnd): boolean {
+  const r = rhsOfTemp(f, d, o)
+  if !(r is RPrimOp) || r.poOp != "add" || r.poArgs.length != 2 { return false }
+  const a = r.poArgs[0]
+  const b = r.poArgs[1]
+  if a is OVar && a.ov == v && b is OImm { return b.oiBits == 1 }
+  if b is OVar && b.ov == v && a is OImm { return a.oiBits == 1 }
+  return false
+}

@@ -137,6 +137,7 @@ import {
   strIsCharBoundaryTail,
   strListGetTail,
   strListHoistOf,
+  idxGuardOffArm,
   strListReadsNonNull,
   strOrderTail,
   strSiteCatTail,
@@ -196,9 +197,17 @@ function lowerList(r: Rhs): i32 {
   // A read the builder built at its storage is lowered at it, as legacy writes it there.
   const mark = storageReadEnter(if r.lgStored { r.lgAt } else { -1 })
   const got = lowerGet(r)
+  idxGuardOffArm(false)
   storageReadLeave(mark)
   irLIndexRow(r.lgAt, from)
   return got
+}
+
+// Arms the guard skip for read `r` once its operands are written, when `irBce` proved it: the
+// next guard written is its tail's own.
+function provenArm(r: RListGet) {
+  idxGuardOffArm(r.lgProven && !r.lgAgain)
+  return 0
 }
 
 // `RListGet`'s read, its element-read row banked around it by `lowerList`.
@@ -218,6 +227,7 @@ function lowerGet(r: RListGet): i32 {
     const lz = strListHoistOf(nd)
     irLRecvOpnd(r.lgV, nd.idxArr, lz >= 0, r.lgAgain)
     irLRecvOpnd(r.lgIx, nd.idxIndex, false, r.lgAgain)
+    provenArm(r)
     return strListGetTail(nd, lz, strListReadsNonNull(r.lgAt, arm == "nulstr"))
   }
   if arm == "ref" {
@@ -225,6 +235,7 @@ function lowerGet(r: RListGet): i32 {
     const rz = refListHoistOf(nd, rslot)
     irLRecvOpnd(r.lgV, nd.idxArr, rz >= 0, r.lgAgain)
     irLRecvOpnd(r.lgIx, nd.idxIndex, false, r.lgAgain)
+    provenArm(r)
     return refListGetTail(nd, r.lgAt, fnIx, rslot, rz)
   }
   const ek = scalarListElemKind(nd.idxArr, fnIx)
@@ -232,6 +243,7 @@ function lowerGet(r: RListGet): i32 {
   const hz = scalarListHoistOf(nd, ek, fnIx)
   irLRecvOpnd(r.lgV, nd.idxArr, hz >= 0, r.lgAgain)
   irLRecvOpnd(r.lgIx, nd.idxIndex, false, r.lgAgain)
+  provenArm(r)
   return scalarListGetTail(nd, ek, fnIx, hz)
 }
 
@@ -311,7 +323,9 @@ export function irLowerRefListSet(n: SListSet, at: i32): i32 {
   if hz >= 0 { irLSkip(n.lsV) } else { irLOpnd(n.lsV) }
   irLOpnd(n.lsIx)
   irLOpnd(n.lsSrc)
+  idxGuardOffArm(n.lsProven)
   idxStoreTail(t, st, hz)
+  idxGuardOffArm(false)
   return 0
 }
 
