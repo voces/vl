@@ -37,6 +37,7 @@ import {
   elabHoleRowMark,
   elabPinBindingIs,
   elabTyClosed,
+  fnChoiceMisfitOf,
   fnChoiceVetoed,
   fnChoiceWideNote,
   fnLetIsWide,
@@ -551,6 +552,7 @@ import {
   nwTyIxs,
   objFieldType,
   objLacksField,
+  objNameSetOfRow,
   objRowNamesDistinct,
   primNameStr,
   softenLitTy,
@@ -1325,7 +1327,11 @@ export function sameVariantTy(a: i32, b: i32) {
 // `assignable` false at its missing field. A set, not an order: `assignable` matches fields by
 // name. A direction an open `assignable` walk already assumes is answered true there.
 function svFieldsApart(a: i32, b: i32): boolean {
-  if !(tyAt(a) is TyObj && tyAt(b) is TyObj) { return false }
+  const ra = tyAt(a)
+  const rb = tyAt(b)
+  if !(ra is TyObj && rb is TyObj) { return false }
+  if objNameSetOfRow(ra) == objNameSetOfRow(rb) { return false }
+  if asgSrcStack.length == 0 { return true }
   if objLacksField(a, b) && !asgAssumes(a, b) { return true }
   return objLacksField(b, a) && !asgAssumes(b, a)
 }
@@ -5107,14 +5113,15 @@ let asgGuardHits = 0
 
 const asgMemo = pairMemoNew()
 
-// A union source `members` fits `dst` when every member does. A value box holding a numeric
-// member that only widens to a numeric target has no conversion yet (D2611).
+// A union source `members` fits `dst` when every member does, an open `dst` (a `let x = null`
+// no write has filled) taking each. A value box holding a numeric member that only widens to a
+// numeric target has no conversion yet (D2611).
 function assignableUnionSrc(members: i32[], dst: i32): boolean {
   const numDst = isNumericPrimTy(dst)
   let i = 0
   let ok = true
   while i < members.length {
-    if !assignable(members[i], dst) { ok = false }
+    if !assignableOrOpen(members[i], dst) { ok = false }
     if numDst && isNumericPrimTy(members[i]) && !tySame(members[i], dst) {
       ok = false
     }
@@ -6945,6 +6952,12 @@ function holeChoiceJudge(ix: i32, wp: i32[]): boolean {
         fnChoiceWideNote(nodeTyIxOf(ix), ix)
         return false
       }
+      // A delivery the decision found its destination does not take refuses as that delivery.
+      const mm = fnChoiceMisfitOf(nodeTyIxOf(ix))
+      if mm != "" {
+        tErr(mm, ix)
+        return true
+      }
       tErr(msg, vs[k])
       return true
     }
@@ -6997,6 +7010,11 @@ function holeSetJudge(ix: i32, wp: i32[]): boolean {
       if !holeJudgingCall && !fnChoiceVetoed(ix) {
         fnChoiceWideNote(nodeTyIxOf(ix), ix)
         return false
+      }
+      const mm = fnChoiceMisfitOf(nodeTyIxOf(ix))
+      if mm != "" {
+        tErr(mm, ix)
+        return true
       }
       tErr(msg, holeSetSite(ix, ds[k]))
       return true
@@ -7461,7 +7479,8 @@ function holeSetSite(ix: i32, d: i32): i32 {
 }
 
 // The `holeChoiceJudge` refusal: function `d` an arm chooses returns `r` at `wp`, where `d0`,
-// the first arm's, returns `r0`.
+// the first arm's, returns `r0`. A capability statement, not a rule: the design lets such a call
+// dispatch, its result the join.
 function holeChoiceDisagreeMsg(
   wp: i32[],
   d: i32,
@@ -7487,7 +7506,7 @@ function holeChoiceDisagreeMsg(
     + holeDeclName(d0)
     + ", also chosen here, returns "
     + tyToStr(r0)
-    + " — every function a call through the choice may run must return one type"
+    + " — a call through a choice whose functions return different types is not yet built here"
 }
 
 // Whether read `r` reads a list element, a map value, a record field or a `for` loop's element.
