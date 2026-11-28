@@ -11,6 +11,7 @@ import {
   Ident,
   IfStmt,
   LetDecl,
+  Member,
   NumLit,
   P,
   Param,
@@ -35,7 +36,9 @@ import { nodeTyIxOf, tyCarrySrcOf } from "./check_node_tys"
 import {
   T,
   TyNullable,
+  TyObj,
   tyAt,
+  tyFieldTyOf,
   tyIsNulValueUnionBox,
   tyScalarBasePrim,
 } from "./check_types"
@@ -566,6 +569,10 @@ export function copyReadIsUnnarrowed(ix: i32, srcIx: i32): boolean {
 // checker typed it at an open type (D15628), or at the template's result, which the instance's
 // own values widen (`elabTyWidensTo`).
 export function nodeTyAt(ix: i32, fnIx: i32): i32 {
+  return memberTyAt(ix, fnIx, nodeTyAtOwn(ix, fnIx))
+}
+
+function nodeTyAtOwn(ix: i32, fnIx: i32): i32 {
   if fnIx >= 0 { return scopeTyAt(ix, fnIx) }
   // A union-of-lists arm's override reads at module scope as inside a function.
   if luOvOn != 0 {
@@ -575,9 +582,26 @@ export function nodeTyAt(ix: i32, fnIx: i32): i32 {
   return callTyAt(ix, nodeTyIxOf(ix), -1)
 }
 
+// Field read `ix`'s type: the field of its receiver's type at `fnIx` where the emitter builds the
+// receiver at another record than the checker's (a keyed call's result), as every read lowers
+// from its operand; else `t`. The checker's own types are untouched.
+function memberTyAt(ix: i32, fnIx: i32, t: i32): i32 {
+  if ix < 0 || ix >= P.nodes.length { return t }
+  const n = nodeAt(ix)
+  if !(n is Member) { return t }
+  const o = parenPeelIx(n.memObj)
+  const ck = nodeTyIxOf(o)
+  const rt = nodeTyAt(o, fnIx)
+  if rt < 0 || rt >= T.tys.length || ck < 0 || tySameSealed(rt, ck) { return t }
+  if !(tyAt(rt) is TyObj) { return t }
+  const ft = tyFieldTyOf(rt, n.memProp)
+  return if ft >= 0 && !tyHasTyVar(ft) { ft } else { t }
+}
+
 // A call's type at `fnIx`: the result of the instance it calls where that closes and the instance
-// is keyed at its rep row, or the checker typed it at an open type (D15628), at the template's result the instance's values widen
-// (`elabTyWidensTo`), or at a hole's bound the instance's result is narrower than (D17851); else `raw`.
+// is keyed at its rep row, or the checker typed it at an open type (D15628), at the template's
+// result the instance's values widen (`elabTyWidensTo`), or at a hole's bound the instance's
+// result is narrower than (D17851); else `raw`.
 function callTyAt(ix: i32, raw: i32, fnIx: i32): i32 {
   if raw < 0 || raw >= T.tys.length { return raw }
   if !emitPhaseReached("monomorphized") || !(nodeAt(ix) is Call) { return raw }
