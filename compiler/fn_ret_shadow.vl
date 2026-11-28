@@ -99,6 +99,7 @@ import {
 } from "./emit_state"
 import { i32ListHas } from "./listutil"
 import {
+  callBuiltRowOf,
   elabTyClosed,
   fnTagCallSetOf,
   fnTagCalls,
@@ -185,9 +186,23 @@ function frsRecordedRetCore(fe: i32): i32 {
     r = elabResultOf(k)
     // The instance is built at the record the calls mono routes to it are stamped at, where they
     // agree, else at the record every call reaching its key is.
-    const cr = frsCallsBuiltRow(fx, r)
-    const dr = if cr >= 0 { cr } else { elabDeliveredRowOf(k) }
-    if dr >= 0 && r >= 0 && r < T.tys.length && tyAt(r) is TyObj { r = dr }
+    // A nullable record result is built as the nullable of its record's build.
+    const ri = if r >= 0 && r < T.tys.length { nonNullTy(r) } else { -1 }
+    const nul = ri >= 0 && ri != r
+    const cr = frsCallsBuiltRow(fx, ri)
+    // Past a `null`, only the calls' agreed build is the record's; the delivered row is a non-null
+    // result's alone.
+    const dr = if cr >= 0 { cr } else if !nul { elabDeliveredRowOf(k) } else { -1 }
+    if (
+      dr >= 0
+      && ri >= 0
+      && ri < T.tys.length
+      && tyAt(ri) is TyObj
+      && dr < T.tys.length
+      && tyAt(dr) is TyObj
+    ) {
+      r = if nul { mkNullableTy(dr) } else { dr }
+    }
   } else {
     r = frsFnRet(if k >= 0 { scopeTyAt(fx, fx) } else { elabCheckedTyOf(fx) })
     if r >= 0 && k < 0 {
@@ -477,6 +492,9 @@ function frsCallsBuiltRow(fx: i32, r: i32): i32 {
 function frsCallBuiltAt(c: i32, hops: i32): i32 {
   const st = nodeRepTyIxOf(c)
   if hops >= 16 || c < 0 || c >= P.nodes.length { return st }
+  // The record solve's built row answers first (`callBuiltRowsNote`), so the two never disagree.
+  const cb = callBuiltRowOf(c)
+  if cb >= 0 && cb < T.tys.length && tyAt(cb) is TyObj { return cb }
   const cn = nodeAt(c)
   if !(cn is Call) { return st }
   let a = recPassThroughArg(c)
