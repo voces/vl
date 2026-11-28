@@ -13485,3 +13485,19 @@ checker's `markValDiscard`, and the quiet fixture's two cells that pinned the ol
 (`unused-pure-expression-no-warn.vl`) now declare the warning. This reverses a pinned lint contract;
 the coordinator ruled it, lane START-2 built it. A value-if, a `return if …`, and a function or
 lambda tail stay exempt.
+
+## Functions whose results differ join covariantly (coordinator ruling, 2026-11-28) — D17862
+
+Two functions of one parameter list whose closed results differ join as one function type at the
+join of the results. A member without a set is delivered into that type through a T8.3 adapter;
+a set's members keep tag dispatch, as M1 built them (D17100). So a choice of two annotated
+functions, `if c { str } else { bo }`, is callable, and a call through it is an ordinary call at
+one signature. D15791 makes the program legal; the join only picks the representation.
+
+The adapter is the existing one, delivered at each position a choice reaches: a value `if` or
+`match` (and the records they join, and an `else if` chain or a nested join, adapted once at the
+outermost join), a list literal, an argument, and each return of an inferred result. A `??`
+reaches no adapter, so there the join still needs both sets and a set-less choice stays the
+check reject it was (D17894 is the annotated spelling's emit gap). Parameters that differ are
+not joined here; that needs a meet of the parameters. Ruled by the coordinator, built by lane
+COV-IS; the position matrix is `scripts/capability-probes/matrix/covariant-fn-join.matrix.vl`.
