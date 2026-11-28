@@ -17,14 +17,29 @@ import {
   RListLen,
   RPrimOp,
   Rhs,
+  SArmSite,
+  SArmWrite,
   SAssign,
   SBlock,
   SBoundsCheck,
   SBr,
+  SCellSet,
+  SCoalBox,
+  SDrop,
+  SEffect,
+  SForIn,
+  SGlobalSet,
   SIf,
+  SIntSwitch,
   SLet,
   SListSet,
   SLoop,
+  SRangeLoop,
+  SRawOp,
+  SReturn,
+  SSetField,
+  SSwitch,
+  STrap,
   irPushBodies,
 } from "./ir"
 import { IrDu, irDuDefKinds, irDuDefs, irDuOf, irDuParent } from "./ir_defuse"
@@ -65,7 +80,13 @@ function scanBody(f: IrFn, d: IrDu, b: i32[], from: BceFact[]): i32 {
       const head = if at >= 0 { headFact(f, d, id, node, at) } else { null }
       if head != null {
         n = n + scanBody(f, d, node.lpBody.slice(0, at + 1), [])
-        n = n + scanBody(f, d, node.lpBody.slice(at + 1, node.lpBody.length), [head])
+        n = n
+          + scanBody(
+          f,
+          d,
+          node.lpBody.slice(at + 1, node.lpBody.length),
+          [head],
+        )
       } else {
         n = n + scanBody(f, d, node.lpBody, [])
       }
@@ -93,18 +114,22 @@ function scanBody(f: IrFn, d: IrDu, b: i32[], from: BceFact[]): i32 {
 // just guarded; false for any other node.
 function markAccess(f: IrFn, id: i32, fa: BceFact): boolean {
   const n = f.irNodes[id]
-  if n is SListSet {
-    if !sameFact(n.lsV, n.lsIx, fa) { return false }
-    n.lsProven = true
-    return true
+  match n {
+    SListSet => {
+      if !sameFact(n.lsV, n.lsIx, fa) { return false }
+      n.lsProven = true
+      return true
+    }
+    SLet => {
+      const r = n.lRhs
+      if !(r is RListGet) || !sameFact(r.lgV, r.lgIx, fa) { return false }
+      r.lgProven = true
+      return true
+    }
+    SArmSite | SArmWrite | SAssign | SBlock | SBoundsCheck | SBr | SCellSet | SCoalBox | SDrop | SEffect | SForIn | SGlobalSet | SIf | SIntSwitch | SLoop | SRangeLoop | SRawOp | SReturn | SSetField | SSwitch | STrap => {
+      return false
+    }
   }
-  if n is SLet {
-    const r = n.lRhs
-    if !(r is RListGet) || !sameFact(r.lgV, r.lgIx, fa) { return false }
-    r.lgProven = true
-    return true
-  }
-  return false
 }
 
 function sameFact(v: Opnd, ix: Opnd, fa: BceFact): boolean {
@@ -142,29 +167,35 @@ function afterWrites(f: IrFn, id: i32, facts: BceFact[]): BceFact[] {
 // variable another kind of statement defines, or a statement this does not model.
 function writesOnly(f: IrFn, id: i32, wrote: {[i32]: boolean}): boolean {
   const node = f.irNodes[id]
-  if node is SLet {
-    const e = irRhsEffect(node.lRhs)
-    if e.rxCall || e.rxWrite { return false }
-    wrote[node.lDst] = true
-    return true
-  }
-  if node is SAssign {
-    wrote[node.asDst] = true
-    return true
-  }
-  if node is SBoundsCheck || node is SBr { return true }
-  if node is SIf || node is SBlock || node is SLoop {
-    const subs: i32[][] = []
-    const pos: i32[] = []
-    irPushBodies(f, id, subs, pos)
-    for s in subs {
-      for k in s {
-        if !writesOnly(f, k, wrote) { return false }
-      }
+  match node {
+    SLet => {
+      const e = irRhsEffect(node.lRhs)
+      if e.rxCall || e.rxWrite { return false }
+      wrote[node.lDst] = true
+      return true
     }
-    return true
+    SAssign => {
+      wrote[node.asDst] = true
+      return true
+    }
+    SBoundsCheck | SBr => {
+      return true
+    }
+    SIf | SBlock | SLoop => {
+      const subs: i32[][] = []
+      const pos: i32[] = []
+      irPushBodies(f, id, subs, pos)
+      for s in subs {
+        for k in s {
+          if !writesOnly(f, k, wrote) { return false }
+        }
+      }
+      return true
+    }
+    SArmSite | SArmWrite | SCellSet | SCoalBox | SDrop | SEffect | SForIn | SGlobalSet | SIntSwitch | SListSet | SRangeLoop | SRawOp | SReturn | SSetField | SSwitch | STrap => {
+      return false
+    }
   }
-  return false
 }
 
 // The position in loop `lp`'s body of its exit test, an `if c {} else { break }` after nothing but
@@ -175,7 +206,9 @@ function exitAt(f: IrFn, lp: SLoop): i32 {
   while k < b.length && f.irNodes[b[k]] is SLet { k = k + 1 }
   if k >= b.length { return -1 }
   const ex = f.irNodes[b[k]]
-  if !(ex is SIf) || ex.siThen.length != 0 || ex.siElse.length != 1 { return -1 }
+  if !(ex is SIf) || ex.siThen.length != 0 || ex.siElse.length != 1 {
+    return -1
+  }
   if !(f.irNodes[ex.siElse[0]] is SBr) { return -1 }
   return k
 }
@@ -183,17 +216,27 @@ function exitAt(f: IrFn, lp: SLoop): i32 {
 // The fact the head of loop `id` proves past its exit test at body position `at`: the test's `c`
 // is `i < len(xs)` over variables, `xs` is not written inside the loop, and `i` is written only by
 // non-negative constants before it and `i = i + 1` inside.
-function headFact(f: IrFn, d: IrDu, id: i32, lp: SLoop, at: i32): BceFact | null {
+function headFact(
+  f: IrFn,
+  d: IrDu,
+  id: i32,
+  lp: SLoop,
+  at: i32,
+): BceFact | null {
   const ex = f.irNodes[lp.lpBody[at]]
   if !(ex is SIf) { return null }
   const lt = rhsOfTemp(f, d, ex.siCond)
-  if !(lt is RPrimOp) || lt.poOp != "lt" || lt.poArgs.length != 2 { return null }
+  if !(lt is RPrimOp) || lt.poOp != "lt" || lt.poArgs.length != 2 {
+    return null
+  }
   const iv = lt.poArgs[0]
   const len = rhsOfTemp(f, d, lt.poArgs[1])
   if !(iv is OVar) || iv.ov < 0 || !(len is RListLen) { return null }
   const xs = len.llV
   if !(xs is OVar) || xs.ov < 0 { return null }
-  if !notWrittenIn(f, d, xs.ov, id) || !countsUp(f, d, iv.ov, id) { return null }
+  if !notWrittenIn(f, d, xs.ov, id) || !countsUp(f, d, iv.ov, id) {
+    return null
+  }
   return { bfList: xs.ov, bfIx: iv.ov }
 }
 
@@ -239,7 +282,11 @@ function countsUp(f: IrFn, d: IrDu, v: i32, loop: i32): boolean {
     if !(a is SAssign) { return false }
     if inside(d, defs[k], loop) {
       if !stepsByOne(f, d, v, a.asSrc) { return false }
-    } else if !(a.asSrc is OImm) || a.asSrc.oiBits < 0 || a.asSrc.oiBits > 2147483647 {
+    } else if (
+      !(a.asSrc is OImm)
+      || a.asSrc.oiBits < 0
+      || a.asSrc.oiBits > 2147483647
+    ) {
       return false
     }
     k = k + 1
