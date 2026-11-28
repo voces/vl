@@ -8,7 +8,7 @@ them.
 ## Population and how it was screened
 
 - **Rows:** the 155 rows `vl run scripts/inventory/ls.vl -- --status open` lists, plus
-  D17887 (I8-PREP, filed in #10871).
+  D17887 (I8-PREP, filed by #10871).
 - **Screen:** a text match over each row (`per instance`, `per node`, `stamped once`,
   `instance key`, `elabNodeReps`, `litRepTyAt`, `D17874`). It found 15 rows. This is a message
   screen, not an ablation: a row that does not use those words is not excluded by it. Each of the
