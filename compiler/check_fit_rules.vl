@@ -10911,7 +10911,7 @@ export function recordRepTyAdopt(srcExpr: i32, dstTy: i32) {
     // A generic or un-annotated function named at a closed function type, or at a union whose
     // one function member is closed, is built at that type.
     Ident => {
-      const ft = fnArmOf(dtix)
+      const ft = fnArmFitOf(dtix, nodeTyIxOf(srcExpr))
       if ft < 0 || !elabTyClosed(ft) { return 0 }
       if elabFnIdOf(nodeTyIxOf(srcExpr)) < 0 { return 0 }
       return repStamp(srcExpr, ft)
@@ -11444,6 +11444,54 @@ function recContainerDst(b: i32, dst: i32): i32 {
 
 // `t` itself when it is a function type, else the one function member of union `t`; -1 when
 // there is none or more than one.
+// The function arm of `t` a value of type `src` is held at: the one function type `fnArmOf` names,
+// else, over a union of function types, the one arm `src` fits (D17889); -1 when none or several.
+function fnArmFitOf(t: i32, src: i32): i32 {
+  const one = fnArmOf(t)
+  if one >= 0 || src < 0 { return one }
+  const fits = fnArmsFitting(t, src)
+  return if fits.length == 1 { fits[0] } else { -1 }
+}
+
+// The function arms of union `t` a value of type `src` is assignable to, in member order.
+function fnArmsFitting(t: i32, src: i32): i32[] {
+  const out: i32[] = []
+  const d = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if !(d is TyUnion) { return out }
+  for m in d.uMembers {
+    if m >= 0 && tyAt(m) is TyFunc && assignable(src, m) { out.push(m) }
+  }
+  return out
+}
+
+// Refuses function `x`, whose parameters are un-annotated, delivered to union `dstTy` of function
+// types that it fits more than one arm of: a union value holds one function, so its parameters
+// must be typed to choose one (coordinator ruling, D17889). 1 when refused.
+export function fnUnionArmAmbiguous(x: i32, dstTy: i32): i32 {
+  const nx = parenPeelIx(x)
+  if nx < 0 || nx >= P.nodes.length || !(nodeAt(nx) is Ident) { return 0 }
+  const d = identDeclOf(nx)
+  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(f is FuncDecl) { return 0 }
+  let open = false
+  for pi in f.fnParams {
+    const pn = nodeAt(pi)
+    if pn is Param && pn.parType < 0 { open = true }
+  }
+  if !open || fnArmOf(dstTy) >= 0 { return 0 }
+  const fits = fnArmsFitting(nonNullTy(dstTy), nodeTyIxOf(nx))
+  if fits.length < 2 { return 0 }
+  tErr(
+    "this function fits more than one member of the union ("
+      + tyToStr(fits[0])
+      + " and "
+      + tyToStr(fits[1])
+      + "); its parameters need a type so one is chosen",
+    x,
+  )
+  return 1
+}
+
 function fnArmOf(t: i32): i32 {
   const d = tyAt(t)
   if d is TyFunc { return t }
