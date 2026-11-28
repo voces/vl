@@ -1,6 +1,7 @@
 // The storage a value is built at, once a check pass's builds are known: the record every
 // result of a call or a binding of one is built at, and the field writes boxed at it.
 
+import { callBuiltRowNote, callBuiltRowsReset } from "./check_elab_cap"
 import { recHoleIdentityArg } from "./check_hole_identity"
 import {
   ArrayLit,
@@ -14,13 +15,13 @@ import {
   LetDecl,
   MatchExpr,
   Member,
+  NullLit,
   ObjLit,
   OptMember,
   P,
   Param,
   nodeAt,
   tailValueLeaves,
-  NullLit,
 } from "./ast"
 import { rcwCallSites } from "./check_record_writes"
 import { callRetRepTy } from "./check_bind_adopt"
@@ -143,15 +144,7 @@ export function callBuiltTy(x: i32, depth: i32): i32 {
     // A parameter handed back is the argument this call passes it (`recHoleIdentityArg`, per leaf).
     const pa = callParamArgOf(u, fd, l)
     const pr = if pa < 0 { callParamReadBuilt(u, fd, l) } else { -1 }
-    const s = if nodeAt(l) is ObjLit {
-      litRepTyAt(l, -1)
-    } else if pa >= 0 {
-      callBuiltTy(pa, depth - 1)
-    } else if pr >= 0 {
-      pr
-    } else {
-      callBuiltTy(l, depth - 1)
-    }
+    const s = if nodeAt(l) is ObjLit { litRepTyAt(l, -1) } else if pa >= 0 { callBuiltTy(pa, depth - 1) } else if pr >= 0 { pr } else { callBuiltTy(l, depth - 1) }
     if s < 0 || s >= T.tys.length || !(tyAt(s) is TyObj) { return -1 }
     if r < 0 { r = s }
     else if !tySame(r, s) { return -1 }
@@ -191,6 +184,27 @@ function callParamReadBuilt(u: i32, fd: i32, l: i32): i32 {
   const ad = if a >= 0 && nodeAt(unwrapParen(a)) is Ident { recHeldDecl(unwrapParen(a)) } else { -1 }
   const b = if ad >= 0 { recBuildElemTyOf(ad) } else { -1 }
   return if b >= 0 && b < T.tys.length { nonNullTy(b) } else { -1 }
+}
+
+// Records, for the emitter, the record each call of an un-annotated function builds its record
+// result at, past a `null` (`callBuiltTy`), once the pass's builds are known.
+export function callBuiltRowsNote() {
+  callBuiltRowsReset()
+  let c = 0
+  while c < P.nodes.length {
+    if nodeAt(c) is Call {
+      const fd = recInferredFnOf(c)
+      const own = if fd >= 0 { nonNullTy(nodeTyIxOf(c)) } else { -1 }
+      if own >= 0 && own < T.tys.length && tyAt(own) is TyObj {
+        const b = callBuiltTy(c, 8)
+        const bi = if b >= 0 && b < T.tys.length { nonNullTy(b) } else { -1 }
+        const known = bi >= 0 && bi < T.tys.length && tyAt(bi) is TyObj
+        callBuiltRowNote(c, fd, own, if known { bi } else { -1 })
+      }
+    }
+    c = c + 1
+  }
+  return 0
 }
 
 // The value `x` delivers once each generic identity it passes through (`recSolePinArg`) is peeled.
