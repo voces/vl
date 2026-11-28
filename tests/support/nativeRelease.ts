@@ -750,8 +750,11 @@ export const SHAPE_TABLE: Array<{ bench: string; axis: string; O: ShapePins; O3:
     // SP-056: a list index's guard branches to an out-of-line trap rather than a
     // `select` to -1, structure unchanged: `-O` 452 -> 473, `-O3` 407 -> 428 bytes.
     // The unused string types are no longer emitted: `-O` 473 -> 455.
-    O: { bytes: 455, fns: 1, allocs: 2, indirect: 0 },
-    O3: { bytes: 428, fns: 1, allocs: 2, indirect: 0 },
+    // A whole-element read held in a local reads only the lanes of the fields the local is
+    // read for, so the scan leaves no dropped `array.get` of `y` or `w`: `-O` 455 -> 436,
+    // `-O3` 436 -> 417 bytes.
+    O: { bytes: 436, fns: 1, allocs: 2, indirect: 0 },
+    O3: { bytes: 417, fns: 1, allocs: 2, indirect: 0 },
   },
   // THE TIGHT SCALAR LOOP — `LOOP_TABLE`'s `scalar-accum-3` is this kernel, and it is the 2.43x
   // loop-rotation row. At 203 bytes with a single loop and no allocation, this is the ONE row

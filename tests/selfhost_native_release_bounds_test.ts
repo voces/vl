@@ -17,6 +17,8 @@ const FIXTURES = [
   "flat-index-negative",
   "flat-readonly",
   "flat-empty",
+  "flat-local-no-field",
+  "flat-local-one-field",
 ];
 const WANT_OUT = ["12400"];
 
