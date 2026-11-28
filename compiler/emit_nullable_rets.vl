@@ -59,16 +59,12 @@ import {
   recordClonedNodeTyFb,
   recordClonedNodeTyKnown,
 } from "./check_emit_queries"
-import { inferRetBearsNull, inferRetTyIxOf } from "./check_infer_ret"
 import {
-  nodeTyBearsNull,
   nodeTyIsMap,
-  nodeTyIsNulLitUnion,
   nodeTyIxOf,
   nodeTyMapKeyKindSpan,
   nodeTyMapOrTwinIx,
 } from "./check_node_tys"
-import { inferRetFnKey } from "./check_side_rows"
 import { MAP_KEY_STR } from "./check_ty_rep"
 import {
   T,
@@ -78,9 +74,7 @@ import {
   TyObj,
   TyUnion,
   tyAt,
-  tyBearsNull,
   tyEmitEpoch,
-  tyIsNullableLitUnion,
   tyPrimNameOf,
 } from "./check_types"
 import {
@@ -90,11 +84,8 @@ import {
   structRowRecordingTy,
 } from "./emit_atom_kinds"
 import {
-  inferNicheNullByName,
-  nulCloFlag,
   retVoidAnnFlag,
   tyIsNulBareMap,
-  tyIsNulBool,
   unwrapParen,
 } from "./emit_base"
 import { nodeTyAt } from "./emit_capture_frames"
@@ -112,12 +103,10 @@ import {
 import {
   mvSlotOfTyKArm,
   nodeMapValTyIx,
-  nodeRepIs,
   repRowOfTyStruct,
   repShadowAddReason,
   repShadowOn,
   repVariantShapeRowOf,
-  valueBoxOfTy,
 } from "./emit_rep"
 import { repSlotOfKind } from "./emit_rep_slot"
 import {
@@ -137,8 +126,9 @@ import {
   LBK_V128_LIST,
   VKind,
   cboxReadsCell,
-  fRecRetTy,
+  fRetBearsNull,
   fRetKind,
+  fRetNulAtom,
   fnStmtsPosOf,
   localIsRef,
   localSlotOfDecl,
@@ -154,57 +144,25 @@ import { nonNullTy } from "./tyquery"
 import { parTyNode } from "./emit_query"
 
 // Whether function `fnIx` returns the nullable atom `K | null`, annotated or inferred, whose
-// fall-through null is the `-1` sentinel (D5340).
+// fall-through null is the `-1` sentinel (D5340), as its `buildFnMap` row stores it.
 export function fnRetIsNulAtom(fnIx: i32): boolean {
-  const fn = nodeAt(fnIx)
-  if !(fn is FuncDecl) { return false }
-  if fn.fnRet >= 0 { return nodeTyIsNulLitUnion(fn.fnRet) }
-  return tyIsNullableLitUnion(inferRetTyIxOf(inferRetFnKey(fnIx, fn.fnName)))
+  const fe = fnStmtsPosOf(fnIx)
+  return fe >= 0 && fe < fRetNulAtom.length && fRetNulAtom[fe] == 1
 }
 
-export function fnRetNullBearing(fnIx: i32) {
-  const fn = nodeAt(fnIx)
-  if !(fn is FuncDecl) { return false }
-  const r = fn.fnRet
-  const rk = vtKindOfType(r)
-  if tyIsNulBool(r) { return true }
-  if nodeRepIs(r, "nulstr", fnIx) { return true }
-  if nodeRepIs(r, "nulstruct", fnIx) { return true }
-  if rk == "nulvariant" { return true }
-  if nodeRepIs(r, "nullist", fnIx) { return true }
-  // Every list rep `emitNullForRet` has a `ref.null` for, not only the i32-backed one (D2495).
-  if nulScalarListKindOfNode(r) != null { return true }
-  if rk == "nulreflist" || rk == "nulmap" { return true }
-  // A nullable closure, whose `ref.null $cloStruct` `emitNullForRet` already emits (D4349).
-  if nulCloFlag(r) == 1 { return true }
-  if fnRetIsNulAtom(fnIx) { return true }
-  // The arena, not the render's `|`-split: `nodeTyBearsNull` covers both shapes the union
-  // box holds (a `TyUnion` with a `null` member and a `TyNullable` scalar).
-  if rk == "union" { return nodeTyBearsNull(r) }
-  if r < 0 {
-    const irk = inferRetFnKey(fnIx, fn.fnName)
-    if valueBoxOfTy(inferRetTyIxOf(irk)) {
-      // The arena, reached through the inferred-return table's own type column
-      // (`inferRetTyIxOf`), rather than splitting a rendered member set on `|`. The
-      // fallback below is unreachable and kept only as a total-function guard.
-      return inferRetBearsNull(irk)
-    }
-    if inferNicheNullByName(irk) != "" { return true }
-    // A nullable map is lowered as its own result kind, whose `null` `emitNullForRet` emits (D2498).
-    // So is the nullable list or struct its stored kind names (D1062, D1220).
-    const mp = fnStmtsPosOf(fnIx)
-    if mp >= 0 && mp < fRetKind.length && fRetKindIsNulRef(fRetKind[mp]) {
-      return true
-    }
-    // A clone the inferred-return table does not key (an instance's lambda) answers from its
-    // recorded result, where that is a nullable closure.
-    const rp = fnStmtsPosOf(fnIx)
-    const rr = if rp >= 0 && rp < fRecRetTy.length { fRecRetTy[rp] } else { -1 }
-    if rr >= 0 && rr < T.tys.length && tyBearsNull(rr) {
-      if tyAt(nonNullTy(rr)) is TyFunc { return true }
-    }
+// Whether function `fnIx`'s result has a `null`, read off its `buildFnMap` row as
+// `nullRetPlanOf` reads which one; a union box answers by its type. Mints nothing.
+export function fnRetNullBearing(fnIx: i32): boolean {
+  const fe = fnStmtsPosOf(fnIx)
+  if fe < 0 || fe >= fRetKind.length { return false }
+  if fRetNulAtom[fe] == 1 { return true }
+  const k = fRetKind[fe]
+  return match k {
+    "union" => fRetBearsNull[fe] == 1
+    "nulbool" | "nulstr" | "nulstruct" | "nulvariant" | "nullist" | "nulreflist" | "nulmap" | "nulclosure" | "nulstrlist" | "nulf64list" | "nuli64list" | "nulf32list" | "nulv128list" | "nulu8list" => true
+    // `nulnone` is a result that is only ever `null`, which has no rep to take one.
+    "i32" | "struct" | "list" | "str" | "reflist" | "map" | "strlist" | "variant" | "i64" | "f64" | "f64list" | "f32" | "closure" | "i64list" | "f32list" | "v128list" | "v128" | "nulnone" | "u8list" => false
   }
-  return false
 }
 
 // D1240 — a member call the checker typed non-void, which the emitter can deliver as a
