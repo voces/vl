@@ -49,6 +49,7 @@ import {
   elabListParamSource,
   elabMakerTwinNote,
   elabParamCopyOf,
+  elabParamUnreadOf,
   elabRestampNote,
   elabSlotWriteList,
   fnCallsBuiltRowOf,
@@ -584,6 +585,79 @@ function elabRowTys(r: i32): i32[] {
 // that traps.
 function elabDeliveredRowClassUnset(_ty: i32): string { return __trap__() }
 export let elabDeliveredRowClassFn: (ty: i32) => string = elabDeliveredRowClassUnset
+
+// Whether parameter `i` of `decl` holds a value the check found nothing reads: its pin is then the
+// value's own instance, the key's `#v.<i>` entry, never its type parameter's binding (D17878). Being
+// the only parameter that type parameter annotates, and the body naming it, narrow when it is written.
+export function elabPinIsValueInstance(decl: i32, i: i32): boolean {
+  const fd = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
+  if !(fd is FuncDecl) || i < 0 || i >= fd.fnParams.length { return false }
+  const pn = nodeAt(fd.fnParams[i])
+  const pt = if pn is Param && pn.parType >= 0 { nodeAt(pn.parType) } else { null }
+  if !(pt is TypeRef) || !strListHas(fd.fnTyParams, pt.tyName) { return false }
+  let j = 0
+  while j < fd.fnParams.length {
+    const qn = nodeAt(fd.fnParams[j])
+    const qt = if j != i && qn is Param && qn.parType >= 0 { nodeAt(qn.parType) } else { null }
+    if qt is TypeRef && qt.tyName == pt.tyName { return false }
+    j = j + 1
+  }
+  return elabParamUnreadOf(decl, pt.tyName)
+    && elabTyParamNamedInBody(fd, pt.tyName)
+}
+
+// Whether type parameter `tp` is named by a type annotation inside `fd`'s body.
+function elabTyParamNamedInBody(fd: FuncDecl, tp: string): boolean {
+  const todo: i32[] = [fd.fnBody]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < P.nodes.length {
+      const n = nodeAt(x)
+      if n is TypeRef && n.tyName == tp { return true }
+      for k in nodeChildren(x) { todo.push(k) }
+    }
+  }
+  return false
+}
+
+// The parameter of `decl` whose value instance type parameter `tp` would otherwise be bound by
+// (`elabPinIsValueInstance`), or -1.
+function elabValueParamOf(decl: i32, tp: string): i32 {
+  const fd = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
+  if !(fd is FuncDecl) { return -1 }
+  let i = 0
+  while i < fd.fnParams.length {
+    const pn = nodeAt(fd.fnParams[i])
+    const pt = if pn is Param && pn.parType >= 0 { nodeAt(pn.parType) } else { null }
+    if pt is TypeRef && pt.tyName == tp && elabPinIsValueInstance(decl, i) {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+// Whether every parameter of `decl` annotated with type parameter `tp` is a value instance
+// (`elabPinIsValueInstance`), and at least one is.
+export function elabTyParamValueOnly(decl: i32, tp: string): boolean {
+  const fd = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
+  if !(fd is FuncDecl) { return false }
+  let any = false
+  let i = 0
+  while i < fd.fnParams.length {
+    const pn = nodeAt(fd.fnParams[i])
+    const pt = if pn is Param && pn.parType >= 0 { nodeAt(pn.parType) } else { null }
+    if pt is TypeRef && pt.tyName == tp {
+      if !elabPinIsValueInstance(decl, i) { return false }
+      any = true
+    }
+    i = i + 1
+  }
+  return any
+}
+
+// The key entry naming the value instance of parameter `i` (`elabPinIsValueInstance`).
+function elabValueEntryName(i: i32): string { return "#v." + i32ToStr(i) }
 
 // Whether binding name `nm` is a delivered-row entry (`#r.<param>`), keyed by its record's row class.
 function elabIsRowEntry(nm: string): boolean {
@@ -1387,7 +1461,6 @@ function elabDrainWideRows() {
     // A key past this run's table belongs to an earlier run; the instance that banked the row
     // banks it again when this run re-checks it (D15407).
     if from >= ekDecl.length {
-      0
     } else if from >= 0 || elabParentFor(d, -1) != -2 {
       const k = elabEnqueue(d, elabWideRowN[r], elabWideRowT[r], from)
       const w = if k >= 0 { elabWidenedRet(elabRetOf(k), elabWideRowRet[r]) } else { -1 }
@@ -2631,8 +2704,18 @@ function elabDemandFrom(
   // checker instance at the set's rep has.
   const tagged = elabCallTaggedArgs(call, decl, from)
   const unheld = elabPinsUnheld(call, pTys)
+  // A value-instance pin is an entry the call's own key lacks, so that key is no answer (D17878).
+  let valPin = false
+  let vp = 0
+  while vp < pTys.length {
+    if elabPinIsValueInstance(decl, vp) && elabTyClosed(pTys[vp]) {
+      valPin = true
+    }
+    vp = vp + 1
+  }
   if (
     !tagged
+    && !valPin
     && (elabCkUsable(decl, call, from) >= 0
       || elabCkHeldUsable(decl, call, from, pTys, unheld))
     && elabCkTakesPins(ck, sig, unheld)
@@ -2671,6 +2754,9 @@ function elabDemandFrom(
             }
             j = j + 1
           }
+        } else if elabTyClosed(pTys[p]) && elabPinIsValueInstance(decl, p) {
+          names.push(elabValueEntryName(p))
+          tys.push(pTys[p])
         } else if elabTyClosed(pTys[p]) && !(p < byId.length && byId[p]) {
           bindGenWalk(f.fnParamTypes[p], pTys[p], names, tys)
         }
@@ -14154,6 +14240,8 @@ function elabSetRepRow(ix: i32, names: string[], tys: i32[], ck: i32) {
   const direct = cn0 is Call
     && identDeclOf(parenPeelIx(cn0.callFn)) == elabCallDeclOf(ix)
   const rep: i32[] = []
+  const valN: string[] = []
+  const valT: i32[] = []
   let moved = false
   elabRepStubbed = false
   let i0 = 0
@@ -14181,12 +14269,26 @@ function elabSetRepRow(ix: i32, names: string[], tys: i32[], ck: i32) {
     if rt < 0 { rt = elabSetRepTy(t, [], ck) }
     // A tagged set is keyed by itself, so it has no instance at its rep.
     if direct && fnTagSetIsTagged(fnTagSetOfTy(t)) { rt = t }
+    // A value nothing reads takes its rep as its own entry; its type parameter keeps its type.
+    const vp = if i0 < names.length { elabValueParamOf(elabCallDeclOf(ix), names[i0]) } else { -1 }
+    if vp >= 0 && rt != t {
+      valN.push(elabValueEntryName(vp))
+      valT.push(rt)
+      rt = t
+    }
     elabRepStubbed = elabRepStubbed || stubbed0
     if rt != t { moved = true }
     rep.push(rt)
     i0 = i0 + 1
   }
   const rowN = names.slice(0)
+  let vi = 0
+  while vi < valN.length {
+    rowN.push(valN[vi])
+    rep.push(valT[vi])
+    moved = true
+    vi = vi + 1
+  }
   if elabSeedReps(elabCallDeclOf(ix), rowN, tys, rep) { moved = true }
   if ck < 0 {
     elabListSigRows.push(ix)
@@ -21295,6 +21397,8 @@ export function elabCallParamTyOwn(ix: i32, i: i32): i32 {
 // values taking the instances that parameter itself carries; -1 where that does not close.
 export function elabParamTyOwnAt(k: i32, i: i32): i32 {
   if k < 0 || k >= ekDecl.length { return -1 }
+  const vt = bindOf(ekNames[k], ekTys[k], elabValueEntryName(i))
+  if vt >= 0 { return vt }
   const dn = nodeAt(ekDecl[k])
   if !(dn is FuncDecl) || i >= dn.fnParams.length { return -1 }
   const pt = nodeTyIxOf(dn.fnParams[i])
@@ -21314,9 +21418,11 @@ export function elabCopyTyOwn(d: i32): i32 {
   return elabParamTyOwnAt(k, pi)
 }
 
-// The closed type of parameter `i` of instance `k`, or -1.
+// The closed type of parameter `i` of instance `k`, or -1: its value entry where it has one.
 function elabParamTyOf(k: i32, i: i32): i32 {
   if k < 0 { return -1 }
+  const vt = bindOf(ekNames[k], ekTys[k], elabValueEntryName(i))
+  if vt >= 0 { return vt }
   const dn = nodeAt(ekDecl[k])
   if !(dn is FuncDecl) || i >= dn.fnParams.length { return -1 }
   const pt = nodeTyIxOf(dn.fnParams[i])
@@ -21835,7 +21941,8 @@ export function elabCallKeyBinding(
       if repN[r] == nm && repT[r] >= 0 { t = repT[r] }
       r = r + 1
     }
-    const pt = elabKeyGenericFnPin(callKey, ft, params, pinCol, nm)
+    // A value nothing reads pins its own instance, never the type parameter (D17878).
+    const pt = if elabTyParamValueOnly(decl, nm) { 0 - 1 } else { elabKeyGenericFnPin(callKey, ft, params, pinCol, nm) }
     if pt >= 0 { t = pt }
     if strListHas(tps, nm) {
       if !strListHas(bN, nm) {
@@ -24464,7 +24571,7 @@ export function elabHeldFnLitStamps() {
   g = 0
   while g < P.nodes.length {
     const n = nodeAt(g)
-    const k = if n is ArrayLit || n is ObjLit || n is IfStmt || n is MatchExpr { tyOpenFnLists(nodeRepTyIxOf(g), []) } else { 0 }
+    const k = if n is ObjLit { elabLitFieldsOpenFns(nodeRepTyIxOf(g)) } else if n is ArrayLit || n is IfStmt || n is MatchExpr { tyOpenFnLists(nodeRepTyIxOf(g), []) } else { 0 }
     const ks = if k == 1 || k == 2 { elabEnclosingKeys(g) } else { [] }
     // An instanced function's literal every instance types alike is one value in all.
     const top = ks.length == 1 && ks[0] == -1
@@ -24550,7 +24657,7 @@ function elabStampKeepsTagged(x: i32, t: i32): i32 {
     ) {
       const ok = if ot is TyObj && f is FieldInit { strListIndexOf(ot.objFieldNames, f.fiName) } else { -1 }
       const of = if ot is TyObj && ok >= 0 && ok < ot.objFieldTypes.length { ot.objFieldTypes[ok] } else { -1 }
-      tys[k] = if of >= 0 && !tyHasTyVar(of) { of } else { vt }
+      tys[k] = if of >= 0 && !tyHasTyVar(of) { of } else { elabTaggedFnClosed(vt) }
       moved = true
     }
   }
@@ -24662,6 +24769,27 @@ function elabStampLitTree(x: i32, t: i32) {
   return 0
 }
 
+// `tyOpenFnLists` of record type `t`'s fields, each by its own rep: a field holding a tagged set
+// is built as its ids, closed (`elabTaggedFnClosed`), so it leaves the class to the other fields.
+function elabLitFieldsOpenFns(t: i32): i32 {
+  const x = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if !(x is TyObj) { return tyOpenFnLists(t, []) }
+  let r = 0
+  for ft in x.objFieldTypes {
+    const f = if fnTagTyIsTagged(ft) { 0 } else { tyOpenFnLists(ft, []) }
+    if f > r { r = f }
+  }
+  return r
+}
+
+// Tagged function type `t` closed at its uncalled default, keeping its set, so a stamp holding it
+// is closed and still builds its ids; `t` itself where it does not close.
+function elabTaggedFnClosed(t: i32): i32 {
+  if !tyHasTyVar(t) { return t }
+  const c = elabHoleFnUncalled(t)
+  return if c >= 0 { fnSetTyKeep(t, c) } else { t }
+}
+
 // What the function positions of `t` hold, through lists, records, maps and nullables: 3 where
 // one holds a tagged set's id, else 2 where a list's element is a closure still open, else 1 where
 // a field or value is one, else 0. `seen` holds the types walked already, so a recursive type is
@@ -24715,6 +24843,8 @@ function elabUncalledFnsClosed(t: i32, seen: i32[]): i32 {
   path.push(t)
   match x {
     TyFunc => {
+      // A tagged set is built as its ids, which need no closing, whatever calls it.
+      if fnTagTyIsTagged(t) { return elabTaggedFnClosed(t) }
       const s = fnTagSetOfTy(t)
       if s >= 0 && fnSetCalledWithAny(fnTagMembers(s)) { return -1 }
       return elabHoleFnUncalled(t)

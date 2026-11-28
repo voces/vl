@@ -131,6 +131,7 @@ import { valueTailSplit } from "./check_num_adopt"
 import { collectRetValues } from "./check_nj_join"
 import { rcwInferredRetTy } from "./check_rcw"
 import {
+  assignable,
   ftArgIsParam,
   ftParamOnlyCalledAt,
   holeLamRetAt,
@@ -165,6 +166,7 @@ import {
   tyHasHole,
   tyKeyOf,
   tySame,
+  tyToStr,
   tyValOf,
 } from "./check_types"
 import { parenPeelIx } from "./check_places"
@@ -231,6 +233,7 @@ import { identFnDeclOf } from "./check_scopes"
 import { declIsExportedFn } from "./check_exp_obs"
 import {
   elabListParamSource,
+  fnChoiceMisfitNote,
   fnTagFamilyOf,
   fnTagMembersWithin,
   fnTagRecHoldsListOfLists,
@@ -493,7 +496,8 @@ export function fnTagDecide(rootIx: i32) {
       }
     }
     // A set a read hands to a generic's function-typed parameter: each instance coerces the id
-    // at its own instantiated parameter type (D16832, D16833). Check-time only.
+    // at its own instantiated parameter type (D16832, D16833). So does one delivered at a closed
+    // function type taking every member's result, by its adapter (D17104). Check-time only.
     if !ftLate {
       let ei = 0
       while ei < escTys.length && ei < ftEscapes.length {
@@ -504,12 +508,19 @@ export function fnTagDecide(rootIx: i32) {
           && one == (pass == 1)
           && !i32ListHas(seen, s)
           && !ftHandPartial(s)
-          && ftGenFnParamHand(ftEscapes[ei])
-          && ftHandFits(s, if ei < escDsts.length { escDsts[ei] } else { -1 })
+          && (ftGenFnParamHand(ftEscapes[ei])
+            && ftHandFits(s, if ei < escDsts.length { escDsts[ei] } else { -1 })
+            || ei < escDsts.length
+            && ftValueSiteTakes(ftEscapes[ei], escDsts[ei], s)
+            && ftMemberRetsDiffer(s, escDsts[ei]))
         ) {
           seen.push(s)
           ftTry(rootIx, s, calls, mint)
         }
+        // A delivery whose closed function type does not take one member's result owes a refusal
+        // naming the two.
+        const mf = if s >= 0 && ei < escDsts.length { ftValueSiteMisfit(ftEscapes[ei], escDsts[ei], s) } else { -2 }
+        if mf >= 0 { fnChoiceMisfitNote(s, ftMisfitMsg(escDsts[ei], mf)) }
         ei = ei + 1
       }
     }
@@ -1366,13 +1377,7 @@ function ftBuildValueArms(c: i32, dt: i32, s: i32, ds: i32[], leafTy: i32[]) {
   const so = tyAt(ct)
   const dob = tyAt(dn)
   if dob is TyFunc {
-    // A site its holes leave open here is typed at the set in the instance that reads it.
-    const open = fnTagSetOfTy(ct) < 0
-      && tyHasHole(ct)
-      && ftMembersTakeArity(s, dob)
-    if fnTagSetOfTy(ct) != s && !open || tyHasTyVar(dn) || tyHasHole(dn) {
-      return 0
-    }
+    if !ftValueSiteTakes(c, dt, s) { return 0 }
     return ftValueArmsAtSig(c, s, dn, ds, leafTy)
   }
   if !(so is TyObj) || !(dob is TyObj) { return 0 }
@@ -1393,6 +1398,67 @@ function ftBuildValueArms(c: i32, dt: i32, s: i32, ds: i32[], leafTy: i32[]) {
     i = i + 1
   }
   return 0
+}
+
+// Whether site `c`, a value carrying set `s` (or one its holes leave open, typed at the set in the
+// instance that reads it), delivered at closed function type `dt`, is built there by a value arm
+// per member: each member's result at `dt`'s parameters fits `dt`'s result.
+function ftValueSiteTakes(c: i32, dt: i32, s: i32): boolean {
+  return ftValueSiteMisfit(c, dt, s) == -1
+}
+
+// Whether two members of set `s` return different types at closed function type `dt`'s
+// parameters: a set whose members agree is built as one closure and needs no tag there.
+function ftMemberRetsDiffer(s: i32, dt: i32): boolean {
+  if dt < 0 { return false }
+  const f = tyAt(nonNullTy(dt))
+  if !(f is TyFunc) { return false }
+  let r0 = -1
+  for d in fnTagMembers(s) {
+    const r = ftMemberRetAt(d, f.fnParamTypes)
+    if r < 0 { return false }
+    if r0 < 0 { r0 = r }
+    else if !(assignable(r, r0) && assignable(r0, r)) { return true }
+  }
+  return false
+}
+
+// `ftValueSiteTakes`'s reason: -1 where the site takes the set, the member whose result at `dt`'s
+// parameters `dt`'s result does not take, or -2 where the site is no such delivery.
+function ftValueSiteMisfit(c: i32, dt: i32, s: i32): i32 {
+  const ct = if c >= 0 && c < P.nodes.length { nonNullTy(nodeTyIxOf(c)) } else { -1 }
+  const dn = if dt >= 0 { nonNullTy(dt) } else { -1 }
+  if ct < 0 || dn < 0 || ct >= T.tys.length || dn >= T.tys.length { return -2 }
+  const dob = tyAt(dn)
+  if !(dob is TyFunc) || tyHasTyVar(dn) || tyHasHole(dn) { return -2 }
+  const open = fnTagSetOfTy(ct) < 0
+    && tyHasHole(ct)
+    && ftMembersTakeArity(s, dob)
+  if fnTagSetOfTy(ct) != s && !open { return -2 }
+  for d in fnTagMembers(s) {
+    const r = ftMemberRetAt(d, dob.fnParamTypes)
+    if r < 0 { return -2 }
+    if !assignable(r, dob.fnRet) { return d }
+  }
+  return -1
+}
+
+// The refusal a choice delivered at closed function type `dt` owes where member `d`'s result there
+// does not fit `dt`'s.
+function ftMisfitMsg(dt: i32, d: i32): string {
+  const f = tyAt(nonNullTy(dt))
+  if !(f is TyFunc) { return "" }
+  const dn = nodeAt(d)
+  const nm = if dn is FuncDecl && dn.fnName != "" { "'" + dn.fnName + "'" } else { "a lambda" }
+  return "cannot deliver this choice as "
+    + tyToStr(nonNullTy(dt))
+    + ": "
+    + nm
+    + ", one of the functions it may hold, returns "
+    + tyToStr(ftMemberRetAt(d, f.fnParamTypes))
+    + " there, which "
+    + tyToStr(f.fnRet)
+    + " does not take"
 }
 
 // The value arms of set `s` at site `c` at closed function type `sig`.
@@ -2222,10 +2288,10 @@ function ftIsStore(b: BinExpr): boolean {
   return b.binOp == "=" && b.binCompound == ""
 }
 
-// Whether the result type of function `f` carries set `s`.
+// Whether the result slot of function `f` holds set `s` or its `F | null`.
 function ftRetCarries(f: i32, s: i32): boolean {
   if f < 0 { return false }
-  return fnTagSetOfTy(rcwInferredRetTy(f)) == s
+  return ftTyIsSetOrNul(rcwInferredRetTy(f), s)
 }
 
 // Whether binding `d` is a copy of a parameter of function `fn` (`fnTagParamCopyOf`).
@@ -2313,6 +2379,15 @@ function ftTyIsSetOrNul(t: i32, s: i32): boolean {
   return n is TyNullable && n.nInner >= 0 && fnTagSetOfTy(n.nInner) == s
 }
 
+// The set a slot of type `t` holds: `t`'s own, or its `F | null`'s; -1 for none.
+function ftSlotSetOf(t: i32): i32 {
+  if t < 0 || t >= T.tys.length { return -1 }
+  const o = fnTagSetOfTy(t)
+  if o >= 0 { return o }
+  const n = tyAt(t)
+  return if n is TyNullable && n.nInner >= 0 { fnTagSetOfTy(n.nInner) } else { -1 }
+}
+
 // Per wider set a member's `return` joins, the functions returning it, whose returned members
 // are its leaves when nothing calls them (D15457).
 let ftRetJoinFns: {[i32]: i32[]} = Map()
@@ -2326,7 +2401,7 @@ function ftOtherTail(x: i32, p: i32, g: i32, fn: i32, s: i32, ds: i32[]): i32 {
   const pn = nodeAt(p)
   if pn is RetStmt {
     if fn < 0 || pn.retArg != x || ftFnNeverNamed(fn) { return -1 }
-    const o = fnTagSetOfTy(rcwInferredRetTy(fn))
+    const o = ftSlotSetOf(rcwInferredRetTy(fn))
     if o == s { return -1 }
     if o >= 0 {
       const have = ftRetJoinFns[o] ?? []
@@ -2425,6 +2500,33 @@ function ftScan(
       }
       // A function nothing names never returns, so a member it returns is no leaf (D15070).
       const deadRet = p >= 0 && nodeAt(p) is RetStmt && ftFnNeverNamed(fn)
+      // A member named as the value of a `return` whose function's result slot holds the set, or
+      // its `F | null`, is that set's id there, as a list element at its slot is.
+      const rp = if p >= 0 { nodeAt(p) } else { null }
+      if (
+        rp is RetStmt
+        && rp.retArg == x
+        && !ftIsS(x, s)
+        && fn >= 0
+        && ftSlotSetOf(rcwInferredRetTy(fn)) == s
+      ) {
+        const md = ftLeafMember(x, ds)
+        if md >= 0 && !i32ListHas(leaves, x) {
+          leaves.push(x)
+          ids.push(md)
+        }
+      }
+      // A join typed at the set's `F | null` is a slot for its arms' values, not a value of the set:
+      // its arms are walked as the set's join, which takes the `null` (`ftJoinOk`).
+      const xk = nodeAt(x)
+      if (
+        (xk is IfStmt || xk is MatchExpr)
+        && !ftIsS(x, s)
+        && ftTyIsSetOrNul(nodeTyIxOf(x), s)
+      ) {
+        if xk is IfStmt && xk.ifElse < 0 { return false }
+        if !ok || !ftJoinOk(x, s, ds, leaves, ids) { return false }
+      }
       if ftIsS(x, s) && ot < 0 && !deadRet && !ftNamedAtClosed(x, p, g, s) {
         if !ok || !ftNodeOk(x, p, s, ds, leaves, ids) { return false }
         if !ftCtxOk(x, p, g, fn, s) { return false }
@@ -3329,6 +3431,23 @@ function ftNodeOk(
 
 // Whether the read `v`, or the call `v`, is of a set other than `s` whose members are all members
 // of `s`, noting that set for the decision in progress (`ftSubNeed`).
+function ftSubsetNulRead(v: i32, s: i32): boolean {
+  if (
+    v < 0
+    || v >= P.nodes.length
+    || !(nodeAt(v) is Ident || nodeAt(v) is Call)
+  ) {
+    return false
+  }
+  const t = nodeTyIxOf(v)
+  const n = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if !(n is TyNullable) || n.nInner < 0 { return false }
+  const o = fnTagSetOfTy(n.nInner)
+  if o < 0 || o == s || !fnTagMembersWithin(o, s) { return false }
+  if !i32ListHas(ftSubNeed, o) { ftSubNeed.push(o) }
+  return true
+}
+
 function ftSubsetRead(v: i32, s: i32): boolean {
   if (
     v < 0
@@ -4085,6 +4204,8 @@ function ftValuesOk(
       if d < 0 && v >= 0 && nodeAt(parenPeelIx(v)) is NullLit { continue }
       // So does a value already the set's `F | null`, a map read of it say: its null or its id.
       if d < 0 && ftTyIsSetOrNul(nodeTyIxOf(v), s) { continue }
+      // A read of a smaller set's `F | null` holds that set's ids or null, decided with `s`.
+      if d < 0 && ftSubsetNulRead(v, s) { continue }
       if d < 0 && ftSubsetRead(v, s) { continue }
       if d < 0 && ftParamHandedWithin(v, s) { continue }
       if d < 0 { return false }
@@ -5323,11 +5444,14 @@ function ftCtxOk(x: i32, p: i32, g: i32, fn: i32, s: i32): boolean {
     RetStmt => {
       return ftRetCarries(fn, s)
     }
+    // A join is a slot for its arms' values: the set's, or the set's `F | null`.
     IfStmt => {
-      return x != pn.ifCond && ftIsS(p, s)
+      return x != pn.ifCond && ftTyIsSetOrNul(nodeTyIxOf(p), s)
     }
     MatchExpr => {
-      return x != pn.matchScrut && i32ListHas(pn.matchBodies, x) && ftIsS(p, s)
+      return x != pn.matchScrut
+        && i32ListHas(pn.matchBodies, x)
+        && ftTyIsSetOrNul(nodeTyIxOf(p), s)
     }
     Block => {
       const st = pn.blkStmts
