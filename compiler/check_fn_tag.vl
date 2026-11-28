@@ -2424,6 +2424,17 @@ function ftScan(
       }
       // A function nothing names never returns, so a member it returns is no leaf (D15070).
       const deadRet = p >= 0 && nodeAt(p) is RetStmt && ftFnNeverNamed(fn)
+      // A join typed at the set's `F | null` is a slot for its arms' values, not a value of the set:
+      // its arms are walked as the set's join, which takes the `null` (`ftJoinOk`).
+      const xk = nodeAt(x)
+      if (
+        (xk is IfStmt || xk is MatchExpr)
+        && !ftIsS(x, s)
+        && ftTyIsSetOrNul(nodeTyIxOf(x), s)
+      ) {
+        if xk is IfStmt && xk.ifElse < 0 { return false }
+        if !ok || !ftJoinOk(x, s, ds, leaves, ids) { return false }
+      }
       if ftIsS(x, s) && ot < 0 && !deadRet && !ftNamedAtClosed(x, p, g, s) {
         if !ok || !ftNodeOk(x, p, s, ds, leaves, ids) { return false }
         if !ftCtxOk(x, p, g, fn, s) { return false }
@@ -3328,6 +3339,23 @@ function ftNodeOk(
 
 // Whether the read `v`, or the call `v`, is of a set other than `s` whose members are all members
 // of `s`, noting that set for the decision in progress (`ftSubNeed`).
+function ftSubsetNulRead(v: i32, s: i32): boolean {
+  if (
+    v < 0
+    || v >= P.nodes.length
+    || !(nodeAt(v) is Ident || nodeAt(v) is Call)
+  ) {
+    return false
+  }
+  const t = nodeTyIxOf(v)
+  const n = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if !(n is TyNullable) || n.nInner < 0 { return false }
+  const o = fnTagSetOfTy(n.nInner)
+  if o < 0 || o == s || !fnTagMembersWithin(o, s) { return false }
+  if !i32ListHas(ftSubNeed, o) { ftSubNeed.push(o) }
+  return true
+}
+
 function ftSubsetRead(v: i32, s: i32): boolean {
   if (
     v < 0
@@ -4084,6 +4112,8 @@ function ftValuesOk(
       if d < 0 && v >= 0 && nodeAt(parenPeelIx(v)) is NullLit { continue }
       // So does a value already the set's `F | null`, a map read of it say: its null or its id.
       if d < 0 && ftTyIsSetOrNul(nodeTyIxOf(v), s) { continue }
+      // A read of a smaller set's `F | null` holds that set's ids or null, decided with `s`.
+      if d < 0 && ftSubsetNulRead(v, s) { continue }
       if d < 0 && ftSubsetRead(v, s) { continue }
       if d < 0 && ftParamHandedWithin(v, s) { continue }
       if d < 0 { return false }
@@ -5322,11 +5352,14 @@ function ftCtxOk(x: i32, p: i32, g: i32, fn: i32, s: i32): boolean {
     RetStmt => {
       return ftRetCarries(fn, s)
     }
+    // A join is a slot for its arms' values: the set's, or the set's `F | null`.
     IfStmt => {
-      return x != pn.ifCond && ftIsS(p, s)
+      return x != pn.ifCond && ftTyIsSetOrNul(nodeTyIxOf(p), s)
     }
     MatchExpr => {
-      return x != pn.matchScrut && i32ListHas(pn.matchBodies, x) && ftIsS(p, s)
+      return x != pn.matchScrut
+        && i32ListHas(pn.matchBodies, x)
+        && ftTyIsSetOrNul(nodeTyIxOf(p), s)
     }
     Block => {
       const st = pn.blkStmts
