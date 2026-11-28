@@ -114,3 +114,130 @@ sites in 23 files.
 
 `tyEqGo` and `assignableGo` each ask it for both sides on every structural comparison, so the
 scan's length (one entry per brand row) is a per-comparison cost today.
+
+S2c proper's case is the identity shape, not fuel: the scan costs 0.62% of `checkProgram` on master
+`9c012e09` (125 of 20,068 profile samples; `assignableGo` 0.56%, `nomBinMixes` 0.04%, `tyEqGo`
+0.01%), below the 1% bar. S2c-a (the field-name-set id at intern time) goes ahead without it.
+
+## Keeping a clean pre-pass check: measured, not built
+
+Coordinator ruling, 2026-11-28: step 2 does not go ahead. About 8.7% of `checkProgram` would be
+bought by making quietness per function across the 180 functions below, with diagnostic order at
+risk on top. This section is the record, so the idea is not re-proposed without its cost.
+
+The probe (branch `cov-is-prepass-probe`, master `85292a3b`) took each top-level un-annotated
+function that `inferReturnsPrePass` checks as a unit: 3,709 units, 288,534 pass-2 node visits.
+A unit is dirty by measurement when any node of its pass-2 check ends pass 2 with a type other
+than its pre-pass type (index, then `tyEq`), when pass 2 visits a node the pre-pass did not, or
+when its diagnostic count differs. Comparing at visit time instead over-counts: an empty `[]` or
+`Map()` is an open hole when pass 2 visits it and is solved later by its destination. Measured:
+307 dirty units (16.5% of visits), 3,402 clean (83.5%).
+
+Each rule is a flag set during the unit's own last pre-pass check, exclusive of nested units:
+
+| rule | fires when |
+|---|---|
+| y | a mutual-recursion cycle break (`cycleBreakCount`) |
+| x | a node of the body is typed `TY_ERR`, a pending-return read |
+| s | a self-recursive call reads a provisional return other than the final pre-pass return |
+| h | a node type still holds an inference hole or an open component at pre-pass end |
+| w | a write summary was answered unsettled (`weUnresAt`) |
+| d | the body raised a diagnostic |
+| e | calleeWrite rows were written (never fired alone) |
+| t | the body references a rule-dirty unit whose return moved between pre-pass end and pass-2 end |
+
+The bar was no unit clean by rule but dirty by measurement, and it held at 0. Units clean by rule
+are 2,995 of 3,709, covering 67.7% of visits: about 8.7% of `checkProgram` against a ceiling of
+10.8% at measured-clean. Over-taint (dirty by rule, clean by measurement) by letter:
+
+| rule | over-taint units | share of visits | measured-dirty units it flags |
+|---|---|---|---|
+| w | 380 | 14.9% | 34 |
+| h | 22 | 0.8% | 10 |
+| x | 8 | 0.2% | 295 |
+| y, s, d, t | 0 | 0% | 259, 3, 2, 1 |
+
+Three refinements failed before these rules:
+
+- A rule for an annotated callee, or one not yet pre-checked, over-tainted 1,529 clean units to
+  catch 14 dirty ones.
+- A transitive rule over any reference to a rule-dirty unit had 0 misses, but its rule-clean
+  share was 28.1% of visits.
+- Hole detection by inference-hole rows alone missed 2 units with an open `-1` element.
+
+The dirty set by cause:
+
+| cause | units | share of dirty |
+|---|---|---|
+| pending or cycle (y, x, s) | 297 | 96.7% |
+| holes only | 6 | 2.0% |
+| check order only (w, t) | 3 | 1.0% |
+| diagnostics only | 1 | 0.3% |
+
+What a kept check must carry besides the families `RB_RETURNS` rolls back:
+
+- **The statement wrapper in `progCheckCalleeFirst`:** the done marks, `crAskForSet`,
+  `cstrProbeBefore`, `markValDiscard`, `crStmtEnter`/`crStmtLeave` and `daTopSettle`.
+- **`checkFuncDeclNode`'s frame:** `lpBase`, `scopeHide*` and `wsBodyErr`.
+- **`checkFuncDeclNodeReal`'s screens:** `storeFnPush`, the emitter-intrinsic and nested-operator
+  screens, and pass 2's own skip of a body inferred on demand.
+- **The node table `checkNodeDone` writes only when not quiet:** `nodeTySet`, the wide-literal,
+  join and narrowed-read notes, the null-leaf stamps, the join adaptation and `noteNestCstr`.
+- **Every quiet gate:** 228 non-import `inferQuiet` reads in 180 functions across 33 files.
+
+The real cost is that last list. Each read either suppresses a write the kept check would have to
+perform or makes a decision that differs when quiet:
+
+```
+check_assignable.vl (30): assignableExprIn×5, ctnWrittenCstrsAt×2, assignableSubWordSlot×2, assignableObjLitUnion×2, fsbNoteCall, validateTpIfJoins, arrowRule, assignableLitExpr, assignableObjLitFields, assignableArrLitElems, assignableArrLitArm, argCstrFitsAt, validateCompArgCstr, validateArgCstrs, adoptHoleLitArg, holeLitAdopt, holeLitCopyAt, fvaMapCbTyped, eqAtomListCopy, fvaListSetCopy, fvaRecFnCopy, fvaAdapt, fvaAliasNote
+check_calls.vl (28): checkCallOnFuncTy×15, callFtyPinCstrs×3, callFtyCheckArg×2, checkBoundsAtCall, callDefaultArgTyParams, callFtyHoleParamDemands, callFtyArgAssign, recPendBoundArgs, judgeFnArgHoleCalls, holeFieldCallAdopt, pinUnreadGenFnArgs
+check_relate_core.vl (19): holeSetCallRetOf×3, fillObjDeclFields×2, tErrWant, fnValVoidCoerce, joinFloatLitTails, annSameTypeNote, sameTypeTestNote, holeChoiceWaits, holeLetWritesDisagreeAt, holeChoiceJudge, holeSetJudge, holeLetJudge, holeSlotJudge, holeSlotDeliveryJudge, resolveCallTyArgs, fillUnionDeclMembers
+check_fit_rules.vl (15): constrainEmptyExpr×2, floatLitJoinOf, cexDeliver, listFieldWidenDst, radixLitAdoptWidth, radixLitAdoptDst, recBuildArmDropRefuse, objShapeAdapterlessErr, atomHitStamp, atomReadStamp, numExitsStamp, numInnerJoinsStamp, numSlotStamp, numBoxedStamp
+check_operators.vl (13): binRetTy×2, checkAssignBinNode, recEqFieldsAt, binWaitsOnOpenElem, binAsgPendingRt, checkCastNode, castRecordFitAt, castFitAt, checkUnaryNode, operandAtDeclared, isDeadByFlowWarn, checkIsExprAt
+check_fn_decl.vl (12): fnDeclResolveParams×3, fnDeclRefuseFallOff×2, fnDeclLeaveBody, fnDeclSkippedTy, fnDeclAlreadyInferred, fnDeclResolveRet, fnDeclCheckBody, fnDeclNoteRedundantRet, lamRetQueue
+check_elab_cap.vl (10): stampsStand, elabCbNote, elabEarlyCallNote, elabNestNote, elabPinQuiet, elabValueRowNote, elabWideRowNote, elabMakerRowNote, elabUnboundCallKeyNote, fnSlotCallNote
+check_demands.vl (9): validateRcwPins×2, bareBraceDeliver×2, cnhNullNote, ufcsRecvPinSeam, rcwPinWidthNote, cnhPinBmElem, holeCastPinCheck
+check_num_adopt.vl (9): tailParensSync×2, f32LitTailsAdopt, shiftLitAdopt, litTreeAdoptDst, floatTreeAdoptDst, numLitJoinSpineSync, numLitTailsAt, numLitRetype
+check_cursor.vl (8): quietEnter×2, quietEnterFlat×2, <top>, quietLeave, quietLeaveFlat, cursorReset
+check_member_call.vl (8): ufcsCallTy×3, ufcsCheckRecvSeam, ufcsPendRet, ufcsNoteRecv, ufcsU8RecvRefuses, checkListPushArgs
+check_access.vl (7): checkIndexNode×2, luLengthAt, luIndexAt, lmReadAt, checkOptMemberNode, optReadNullOnly
+check_inferred_return.vl (7): inferRetPublish×4, objRetWidenAdopt, inferRetAsAnnotation, finishInferredReturn
+check_node_rules.vl (7): checkNodeDone×2, fsbMark, fsbNoteStore, checkRetTyParamBound, checkFnValueRetTyParamBound, checkParamNestedFnClash
+check_match.vl (6): matchCondStamp, checkMatchIntArms, checkMatchTypeArms, matchTypePatCover, matchWildDeadWarn, checkMatchLitUnionArms
+check_narrow_flow.vl (6): crCaptureWiden×2, asgReadElemPin, crPathCallRetire, isOperandAtStorage, placeRecvTysNote
+check_statements.vl (6): checkForInNode×3, letDeclResolveAnnot, letDeclBoundRecord, ifCheckCondNarrows
+check_bind_rows.vl (4): instVecNote, instVecNoteNever, callBindNote, nolPushParts
+check_lbi_notes.vl (4): lbiNoteDelivery×2, lbiNoteUseTy, lbiNoteOperands
+check_null_holes.vl (3): noteNullHoleDelivery, noteExitArm, noteExitFirst
+check_call_resolve.vl (2): opSiteBank, opBinSiteTook
+check_if_value.vl (2): f32JoinRevert, noteExitFirstLet
+check_leaf_steps.vl (2): lbiNoteCoalDefault, noteEscJoin
+check_subst.vl (2): shMemoStampSame, shMemoSync
+check_annot_resolve.vl (1): resolveAnnotAt
+check_capture_widen.vl (1): crRootCaptureWiden
+check_container_lits.vl (1): checkArrayLitNode
+check_decl_scan.vl (1): lbiNoteRead
+check_getter_effects.vl (1): getLetBank
+check_literals.vl (1): recordElemRepArrayLit
+check_narrow_paths.vl (1): noteNullReadCstr
+check_obj_shape.vl (1): recordNullHoleObjAdopt
+check_rec_rows.vl (1): recInferRetPend
+```
+
+### Direction: check each function once, in callee-first SCC order
+
+The dirty set says the quiet-then-real split exists for its pending and cyclic reads: 96.7% of
+dirty units read a return that was still pending or a cycle member's provisional one. Ordering
+removes that cause. Condense the top-level call graph into its strongly connected components and
+check them in reverse topological order. A function outside a cycle is then checked once, after
+every callee's return is final, with diagnostics, symbols and node types live from the start, so
+it has no pre-pass and no rollback. Only a component with more than one member, or a
+self-recursive function whose provisional return moves, iterates to a fixpoint, and only that
+component's checks are quiet and rolled back, as `inferReturnsPrePass` does today for the whole
+program. The unsettled write summaries behind rule w go away by construction, since every callee's
+body is checked before its callers ask for its summary. Holes (h) and module `let` placeholders
+still need their own order, which `globalInitPrePass` already fixes.
+
+This is a checker redesign, not a unit. It changes source-order diagnostics into component order,
+which needs a sort key, and every pass-2 consumer of "a later declaration is not checked yet"
+(D7764, D5593) has to be re-read against the new order. Not scheduled.
