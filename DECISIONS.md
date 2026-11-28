@@ -13473,3 +13473,15 @@ for call arms.
 One maker wanted at several destinations of differing records needs one instance per distinct
 destination record, keyed in the intern key (maker × record), never in a side table. That part
 is open as D17228. Ruled by the coordinator.
+
+## A pure final statement of a discarded block has no effect (coordinator ruling, 2026-11-28) — D17877
+
+`unused-pure-expression` exempted every final statement, on the ground that a block's tail is its
+value. That holds only where something reads the block's value. The arms of an `if` that is itself
+a discarded statement, and a loop body, have no reader, so a pure tail there is as dead as a
+non-final one; the exemption hid `letAnnIsUninternedShape`'s always-false answer (D17877). The rule
+now treats the final statement of a discarded block as discarded, recursively, mirroring the
+checker's `markValDiscard`, and the quiet fixture's two cells that pinned the old exemption
+(`unused-pure-expression-no-warn.vl`) now declare the warning. This reverses a pinned lint contract;
+the coordinator ruled it, lane START-2 built it. A value-if, a `return if …`, and a function or
+lambda tail stay exempt.
