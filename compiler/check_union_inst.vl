@@ -4,20 +4,24 @@
 // never writes takes it; any other call keeps the union instance.
 import {
   BinExpr,
+  Block,
   Call,
   FuncDecl,
   Ident,
+  IfStmt,
   IsExpr,
   MatchExpr,
   P,
   Param,
+  Program,
   nodeAt,
 } from "./ast"
 import { recArgRepNote, recArgRepOf } from "./check_rec_rows"
 import { recEnclosingFn } from "./check_fit_rules"
+import { cwIxCovers, cwIxParent } from "./check_write_scan"
 import { nodeTyIxOf } from "./check_node_tys"
 import { parenPeelIx } from "./check_places"
-import { T, TY_NEVER, TyUnion, tyAt, tySame } from "./check_types"
+import { T, TY_NEVER, TyPrim, TyUnion, tyAt, tySame } from "./check_types"
 import { identDeclOf } from "./symbols"
 import { i32ListIndexOf } from "./listutil"
 
@@ -36,7 +40,15 @@ export function unionInstNote(on: boolean) {
   const tested: {[i32]: i32} = Map()
   const written: {[i32]: i32} = Map()
   const size: {[i32]: i32} = Map()
+  const operands: {[i32]: i32} = Map()
   let ix = 0
+  while ix < P.nodes.length {
+    const n = nodeAt(ix)
+    if n is IsExpr { operands[parenPeelIx(n.isObj)] = 1 }
+    if n is MatchExpr { operands[parenPeelIx(n.matchScrut)] = 1 }
+    ix = ix + 1
+  }
+  ix = 0
   while ix < P.nodes.length {
     const n = nodeAt(ix)
     const own = recEnclosingFn(ix)
@@ -44,6 +56,25 @@ export function unionInstNote(on: boolean) {
     if n is IsExpr { noteDecl(tested, n.isObj) }
     else if n is MatchExpr { noteDecl(tested, n.matchScrut) }
     else if n is BinExpr && n.binOp == "=" { noteDecl(written, n.binLeft) }
+    // A read typed at a union (an operator over it keeps the union's type) is out of reach of
+    // the copy's retype, unless it is the operand of a tag test.
+    if n is Ident && !operands.has(ix) {
+      const d = identDeclOf(ix)
+      if (
+        d >= 0
+        && d < P.nodes.length
+        && nodeAt(d) is Param
+        && !primMember(nodeTyIxOf(ix))
+      ) {
+        written[d] = 1
+      }
+    }
+    // A read that is the value of a valued `if`'s arm stays out: a copy where that arm is dead
+    // still lowers the `if` at its checked type.
+    if n is Ident && inValuedIfArm(ix) {
+      const d = identDeclOf(ix)
+      if d >= 0 && d < P.nodes.length && nodeAt(d) is Param { written[d] = 1 }
+    }
     // A read from inside a nested function captures the parameter, which the copy cannot hold
     // at its member; a read the write index does not place counts as one.
     if n is Ident {
@@ -121,10 +152,29 @@ function exactMemberOf(u: i32, t: i32): i32 {
   if u < 0 || u >= T.tys.length || t < 0 || t >= T.tys.length { return -1 }
   const un = tyAt(u)
   if !(un is TyUnion) || tyAt(t) is TyUnion { return -1 }
+  // Only a union of primitives: a literal, record or list member can be stored apart from its
+  // own type inside the union, which the copy would read wrong.
+  for m in un.uMembers {
+    if !primMember(m) { return -1 }
+  }
   for m in un.uMembers {
     if tySame(m, t) { return m }
   }
   return -1
+}
+
+// Whether `m` is a number, `boolean` or `string`, stored as itself in and out of a union.
+function primMember(m: i32): boolean {
+  if m < 0 || m >= T.tys.length { return false }
+  const p = tyAt(m)
+  if !(p is TyPrim) { return false }
+  const nm = p.primName
+  return nm == "i32"
+    || nm == "i64"
+    || nm == "f32"
+    || nm == "f64"
+    || nm == "boolean"
+    || nm == "string"
 }
 
 // The type read `ix` of a union-instanced parameter takes in frame `fnIx`, a copy that pins it at
@@ -150,7 +200,33 @@ export function unionPinReadTy(ix: i32, raw: i32, fnIx: i32): i32 {
   if pin < 0 || pin >= T.tys.length || tyAt(pin) is TyUnion { return -1 }
   if raw < 0 || raw >= T.tys.length { return -1 }
   if tySame(raw, pin) || exactMemberOf(raw, pin) >= 0 { return pin }
-  // A read narrowed away from the member is unreachable in this copy: `never`, as a dead arm's.
-  if n is Ident { return TY_NEVER }
+  // A read narrowed away from the member, to other primitives only, is unreachable in this copy:
+  // `never`, as a dead arm's. A narrowing within the member (a literal set of it) keeps its type.
+  if n is Ident && primsWithout(raw, pin) { return TY_NEVER }
   return -1
+}
+
+// Whether `t` is a primitive other than `pin`, or a union of primitives none of which is `pin`.
+function primsWithout(t: i32, pin: i32): boolean {
+  if primMember(t) { return !tySame(t, pin) }
+  const u = tyAt(t)
+  if !(u is TyUnion) { return false }
+  for m in u.uMembers {
+    if !primMember(m) || tySame(m, pin) { return false }
+  }
+  return true
+}
+
+// Whether node `x` is the last statement of a block that is an arm of an `if` used as a value
+// (its parent is no block or program); a node the write index does not place counts as one.
+function inValuedIfArm(x: i32): boolean {
+  if !cwIxCovers(x) { return true }
+  const b = cwIxParent[x]
+  if b < 0 || !cwIxCovers(b) || !(nodeAt(b) is Block) { return false }
+  const f = cwIxParent[b]
+  if f < 0 || !(nodeAt(f) is IfStmt) { return false }
+  const up = if cwIxCovers(f) { cwIxParent[f] } else { -1 }
+  if up < 0 { return true }
+  const un = nodeAt(up)
+  return !(un is Block) && !(un is Program)
 }
