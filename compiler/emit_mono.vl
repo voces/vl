@@ -110,6 +110,9 @@ import {
   eplSlotSig,
   eplValueSig,
   eplValueTy,
+  callInstKeyBind,
+  callInstKeyDelivered,
+  elabOneKeyCheck,
 } from "./emit_elab"
 import {
   mkNumTyped,
@@ -201,7 +204,6 @@ import { collectRetValues } from "./check_nj_join"
 import {
   callBindAgreedHoles,
   callBindHas,
-  callBindRepDeliveredAt,
   callBindRepMixedAt,
   callBindRepTyOf,
   callBindRowOf,
@@ -10261,24 +10263,19 @@ function monoMakeInstanceGo(
     // The worklist instance this one is: demanded here, its body checked once at this binding.
     const ekN0: string[] = []
     const ekT0: i32[] = []
-    // A call keyed at a delivered closure has one key, so its binding is that key's.
-    if fromKey && callBindRepDeliveredAt(callBindRowOf(tplCall)) {
-      monoJoinBinding(holeN, holeT, letBN, letBT, ekN0, ekT0)
-    } else {
-      monoJoinBinding(letBN, letBT, holeN, holeT, ekN0, ekT0)
-    }
+    monoJoinBinding(letBN, letBT, holeN, holeT, ekN0, ekT0)
     // A type-testing body's instance is demanded at the exact binding its key names, not the
     // rep its pin spells, which merges a literal-typed record field with its base (D4088).
     const ekN1: string[] = []
     const ekT1: i32[] = []
-    if fromKey && callBindRepDeliveredAt(callBindRowOf(tplCall)) {
-      monoJoinBinding(ekN0, ekT0, k.exSubN, k.exSubT, ekN1, ekT1)
-    } else {
-      monoJoinBinding(k.exSubN, k.exSubT, ekN0, ekT0, ekN1, ekT1)
-    }
+    monoJoinBinding(k.exSubN, k.exSubT, ekN0, ekT0, ekN1, ekT1)
+    const ekN2: string[] = []
+    const ekT2: i32[] = []
+    elabLamInheritedOwn(monoOrigNode[origFe], ekN1, ekT1, ekN2, ekT2)
+    // The call's one key decides the binding it demands (`callInstKeyBind`).
     const ekN: string[] = []
     const ekT: i32[] = []
-    elabLamInheritedOwn(monoOrigNode[origFe], ekN1, ekT1, ekN, ekT)
+    callInstKeyBind(tplCall, ekN2, ekT2, ekN, ekT)
     const ctk = instKeyCallTime(
       tplCall,
       calleeIx,
@@ -10294,6 +10291,7 @@ function monoMakeInstanceGo(
       req.retWidenTy,
     )
     const ek = ekDemand
+    elabOneKeyCheck(tplCall, elabWalkTop(), ek)
     // The parameter the body hands back whole, and the rep its call delivers it at (`-1` the type).
     const retParam = elabRetParamOf(monoOrigNode[origFe])
     const retRep = if retParam >= 0 && tplCall >= 0 { elabCallArgRep(tplCall, ek, elabWalkTop(), retParam) } else { -1 }
@@ -21556,7 +21554,11 @@ function monoPinHoleParam(
   // of a holder of them) takes the set's id rep (D15612).
   // A call keyed at a delivered closure is instanced at that closure: its parameter takes the
   // closed signature its key binds, and the member is instanced there (one key per call).
-  const cct = if callBindRepDeliveredAt(callBindRowOf(monoCallTplOf(callIx))) { fnCloCoerceTyOf(unwrapParen(args[i])) } else { -1 }
+  const cct = if callInstKeyDelivered(monoCallTplOf(callIx)) {
+    fnCloCoerceTyOf(unwrapParen(args[i]))
+  } else {
+    -1
+  }
   const ccn = if cct >= 0 { monoPinOfClosedTy(cct) } else { "" }
   if ccn != "" {
     if monoCoerceFnValueName(args[i], ctx, cct) < 0 { return -1 }
