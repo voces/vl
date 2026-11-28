@@ -1,4 +1,5 @@
 import { valueTailLeaves } from "./check_num_adopt"
+import { fnTagMembers, fnTagSetIsTagged, fnTagSetOfTy } from "./check_elab_cap"
 import { irDce } from "./ir_dce"
 import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
 import { cgNoteLegacy, cgRecord, cgReset, cgSeal } from "./ir_callgraph"
@@ -805,6 +806,7 @@ import {
   elabMakerLamOf,
   elabNodeRepAt,
   elabSpreadNote,
+  elabStampAt,
   elabStoreMemberOf,
   elabUnionCallMembersOf,
   elabUnionCallRecsOf,
@@ -1051,6 +1053,7 @@ import {
   mkObjTy,
   tyAt,
   tyIsRecord,
+  tyIxIsFunc,
   tyScalarBasePrim,
 } from "./check_types"
 import { declSlotPinned } from "./emit_collect"
@@ -11987,7 +11990,13 @@ function coalDefaultHoldsAt(n: BinExpr, dst: i32): boolean {
 // legacy's own literal writers, which the IR does not share yet, so each is a named miss.
 function deliver(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   // A tagged set's value delivered into a union of function types is boxed per member (D17864).
-  if dst >= 0 && repNodeAt(dst) is RBox && tagBoxMemberNodes(ix).length >= 2 {
+  if (
+    dst >= 0
+    && repNodeAt(dst) is RBox
+    && ix >= 0
+    && nodeAt(unwrapParen(ix)) is Ident
+    && tagValueIds(unwrapParen(ix)).length >= 2
+  ) {
     return tagBoxDispatch(b, ix, dst, dstTy)
   }
   // A reference an assignment used as a value stores is captured at the rep its store holds it.
@@ -16831,7 +16840,7 @@ function tagDispatchAt(b: i32[], ix: i32, read: boolean): Opnd {
 // valued `if` per member but the last, which takes the final `else`, as `tagDispatchAt` builds a
 // call; each arm is that member's own function value, built at the arm it fits (D17864).
 function tagBoxDispatch(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
-  const ids = tagDispatchIds(ix, ibFnIx)
+  const ids = tagValueIds(unwrapParen(ix))
   const nodes = tagBoxMemberNodes(ix)
   if nodes.length != ids.length { return irBMiss("tag box members") }
   const ty = if dstTy >= 0 { dstTy } else { repTyOf(dst) }
@@ -16852,7 +16861,7 @@ function tagBoxDispatch(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
     const cv = tagIsTemp(cb, ids[k], ix)
     const t = irVarNew(ib, dst, ty, "local", -1)
     const th: i32[] = []
-    const v = deliver(th, nodes[k], dst, ty)
+    const v = tagBoxMember(th, nodes[k], dst)
     if ibMiss != "" { return v }
     irBNode(th, { asDst: t, asSrc: v }, -1, ibNoValue, nodes[k])
     bs.push(cb)
@@ -16864,7 +16873,7 @@ function tagBoxDispatch(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
     k = k + 1
   }
   const last = nodes.length - 1
-  const lv = deliver(cb, nodes[last], dst, ty)
+  const lv = tagBoxMember(cb, nodes[last], dst)
   if ibMiss != "" { return lv }
   irBNode(cb, { asDst: outs[last - 1], asSrc: lv }, -1, ibNoValue, nodes[last])
   let elseB = cb
@@ -16881,6 +16890,22 @@ function tagBoxDispatch(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   return o
 }
 
+// Member node `m` boxed into union `dst`: its function value built as a closure at the arm the
+// check stamped it with, then boxed under that arm (`cloBoxOwnFnTy`).
+function tagBoxMember(b: i32[], m: i32, dst: i32): Opnd {
+  const arm = elabStampAt(m, ibFnIx)
+  if arm < 0 || !tyIxIsFunc(arm) { return irBMiss("tag box member arm") }
+  const c = cloValue(b, m, repNodeOfTy(arm), arm)
+  if ibMiss != "" { return c }
+  return boxTemp(b, c, m, dst)
+}
+
+// The member ids of the tagged set value read `u` holds, in member order; [] when it holds none.
+function tagValueIds(u: i32): i32[] {
+  const st = fnTagSetOfTy(nodeTyAt(u, ibFnIx))
+  return if fnTagSetIsTagged(st) { fnTagMembers(st) } else { [] }
+}
+
 // The node naming each member of the tagged set read `ix` holds, in member order: the arms of the
 // `const` choice it reads, which the check stamped at the union's arms; [] when `ix` reads none or
 // its set is untagged.
@@ -16888,7 +16913,7 @@ function tagBoxMemberNodes(ix: i32): i32[] {
   const out: i32[] = []
   const u = unwrapParen(ix)
   if u < 0 || u >= P.nodes.length || !(nodeAt(u) is Ident) { return out }
-  const ids = tagDispatchIds(u, ibFnIx)
+  const ids = tagValueIds(u)
   if ids.length < 2 { return out }
   const bd = identDeclOf(u)
   const bn = if bd >= 0 && bd < P.nodes.length { nodeAt(bd) } else { null }
