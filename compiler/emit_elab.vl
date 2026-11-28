@@ -881,21 +881,29 @@ function elabTestsTyVarIn(ix: i32): boolean {
 
 // One binding's spelling in a key; `canon` spells each union's members in sorted order.
 function elabBindStr(t: i32, canon: boolean): string {
-  // A function value stands for itself only while its type is not closed on its own, at any
-  // depth: a list of one is keyed by the functions it holds.
-  const fds = if tyHasTyVar(t) { elabFnSetOf(t) } else { elabFnNone }
-  if fds.length > 0 {
-    let fk = "Fn"
-    for fd in fds { fk = fk + "#" + i32ToStr(fd) }
-    return fk
-  }
+  // A function value stands for itself while its type is not closed on its own, at any depth: a
+  // list of one is keyed by the functions it holds. A closed value of two or more members may be
+  // tagged, so it keys apart from a closure of its signature; the member count is a fact at key
+  // time, where the tag may be decided only later (D17863).
+  const fs = elabFnSetOf(t)
+  const open = tyHasTyVar(t)
+  if open && fs.length > 0 { return elabFnIdsStr(fs) }
   let r = if canon { elabCanonStr(t, []) } else { tyToStructStr(t) }
-  if tyHasTyVar(t) {
+  // A closed one keys by its signature too, apart from an open one of the same members.
+  if !open && fs.length >= 2 { return elabFnIdsStr(fs) + "@" + r }
+  if open {
     const ds: i32[] = []
     elabFnIdsIn(t, ds, [])
     for d in ds { r = r + "#" + i32ToStr(d) }
   }
   return r
+}
+
+// The key spelling of a set of functions: `Fn` and each member's declaration.
+function elabFnIdsStr(fds: i32[]): string {
+  let fk = "Fn"
+  for fd in fds { fk = fk + "#" + i32ToStr(fd) }
+  return fk
 }
 
 // Type `t` spelled structurally with every union's members sorted, so two orders of one union
@@ -6315,30 +6323,15 @@ function elabAliasSourceGo(d: i32, fn: FuncDecl, k: i32, seen: i32[]): i32 {
   seen.push(d)
   const ln = nodeAt(d)
   if !(ln is LetDecl) || ln.letInit < 0 { return -1 }
-  // A binding annotated with `fn`'s own type parameter is a copy of a parameter annotated the same.
+  // A binding annotated with `fn`'s own type parameter holds the parameter it is initialised
+  // with, whichever type parameter that one is annotated with (D17324).
   const own = if ln.letType >= 0 { elabTyParamNameOf(fn, d) } else { "" }
   if ln.letType >= 0 && own == "" { return -1 }
   const ix = parenPeelIx(ln.letInit)
   if ix < 0 || !(nodeAt(ix) is Ident) { return -1 }
   const src = identDeclOf(ix)
   const r = if i32ListHas(fn.fnParams, src) { src } else { elabAliasSourceGo(src, fn, k, seen) }
-  if r >= 0 && own != "" && !elabOwnAgreesWith(fn, own, r, k) { return -1 }
   return r
-}
-
-// Whether own type parameter `own` names parameter `r`'s type at instance `k`: the type parameter
-// annotating `r` agrees with it, or `r` is un-annotated and `k` binds `own` to `r`'s closed type.
-function elabOwnAgreesWith(fn: FuncDecl, own: string, r: i32, k: i32): boolean {
-  // A type parameter no parameter names is inferred from the parameter its bindings copy.
-  if elabTyParamSeedParam(fn, own) == r { return true }
-  const pn = nodeAt(r)
-  if !(pn is Param) || pn.parType >= 0 {
-    return elabTyParamsAgreeAt(own, elabTyParamNameOf(fn, r), k)
-  }
-  if k < 0 || k >= ekDecl.length { return false }
-  const ta = bindOf(ekNames[k], ekTys[k], own)
-  const tr = elabNodeTy(r, k)
-  return ta >= 0 && tr >= 0 && tySameSealed(ta, tr) && elabTyClosed(ta)
 }
 
 // The parameter of `fn` whose value own type parameter `tp` is inferred from: `tp` annotates no
@@ -23655,6 +23648,10 @@ export function eplSlotSig(
   }
   return eplSlotSigAt(holder, path, k, omit)
 }
+
+// Whether `eplValueSig`'s answer `sig` is a conflict: the calls agree on two signatures, or split
+// by instance. No one signature settles it.
+export function eplSigConflicts(sig: i32): boolean { return sig == -4 }
 
 // The closed function type value node `v` is delivered at in instance `k`: the one signature the
 // calls through the class of the place it yields agree on, as `eplSlotSig` answers for a holder
