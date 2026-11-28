@@ -721,6 +721,7 @@ import {
   elabDeliveredBundles,
   elabDeliveredSlotTy,
   elabDemand,
+  elabFnUnionArmAt,
   elabHeldValTy,
   elabHoleContainerClosed,
   elabHoleFnClosed,
@@ -10882,6 +10883,10 @@ function monoCoerceFnValueTys(
       return 0
     }
     Ident => {
+      // At a union of function types the value is built at the arm the check stamped it with,
+      // the one it fits (D17889).
+      const arm = elabFnUnionArmAt(exprIx, ctx, tnameTy)
+      if arm >= 0 { return monoCoerceFnValueTys(exprIx, ctx, arm, delTys, arm) }
       // A bare function name, or a value binding holding a generic function (`const add =
       // (a,b) => a + b`, or `const g = named`) — resolve the binding to its lifted slot so an
       // escaping lambda binding materializes at the boundary type too.
@@ -26129,7 +26134,22 @@ function monoRetLitElemTy(
       vals.push([e, ctx])
     }
   }
-  if inner.length == 0 { return monoStoredSlotFnTy([ctx, x], path, vals) }
+  if inner.length == 0 {
+    // A slot is decided by its stored values: where each, read at its instance, is one tagged
+    // set's, the slot holds that set's ids, whatever signature a call through it is pinned at.
+    let ht = -1
+    let one = true
+    for v in vals {
+      const vt = monoPinSubTyOf(monoArgPinTyAt(v[0], ctx), ctx)
+      const vs = fnTagSetOfTy(vt)
+      if vs < 0 || !fnTagSetIsTagged(vs) || ht >= 0 && fnTagSetOfTy(ht) != vs {
+        one = false
+      }
+      if ht < 0 { ht = vt }
+    }
+    if one && ht >= 0 { return ht }
+    return monoStoredSlotFnTy([ctx, x], path, vals)
+  }
   if inner.length != vals.length { return -1 }
   const et = monoRetLitElemTy(x, inner, monoPathWith(path, "e"), ctx, depth + 1)
   if et < 0 { return et }

@@ -161,6 +161,7 @@ import {
   nodeTyPrimName,
 } from "./check_node_tys"
 import {
+  callBuiltRowOf,
   fnTagBindHolds,
   fnTagCallArms,
   fnTagHoldsTy,
@@ -2427,12 +2428,13 @@ export function letBindTy(letIx: i32, fnIx: i32): i32 {
     // A storage alias holds its storage (D17816).
     const ast = elabAliasStorageTy(letIx)
     if ast >= 0 { return ast }
-    if d.letType >= 0 {
-      const at = nodeTyAt(d.letType, fnIx)
-      if at >= 0 { return at }
-    } else {
+    // An annotation the instance leaves open holds the value written, as the check binds it (D17870).
+    const at = if d.letType >= 0 { nodeTyAt(d.letType, fnIx) } else { 0 - 1 }
+    if at >= 0 && !tyHasTyVar(at) { return at }
+    if d.letType < 0 || at >= 0 {
       const held = letHeldTyOf(letIx, d.letInit, fnIx)
       if held >= 0 { return held }
+      if at >= 0 { return at }
     }
   }
   return scopeTyAt(letIx, fnIx)
@@ -2693,7 +2695,9 @@ function letStoreHeldTy(init: i32): i32 {
   const own = nodeTyAt(u, emitCurFnIx)
   const own0 = nonNullTy(own)
   if own0 < 0 || own0 >= T.tys.length || !(tyAt(own0) is TyObj) { return -1 }
-  const r = storeLetBuiltOf(u)
+  // The record solve's one built row for a call (`callBuiltRowsNote`), else the store column's.
+  const r0 = callBuiltRowOf(u)
+  const r = if r0 < 0 { storeLetBuiltOf(u) } else { r0 }
   if r < 0 || tySameSealed(r, own0) { return -1 }
   // A nullable binding holds the record or `null`, as its read does.
   return if own0 != own { mkNullableTy(r) } else { r }

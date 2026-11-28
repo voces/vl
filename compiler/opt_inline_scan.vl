@@ -121,8 +121,9 @@ let gate = 0
 let flatWalked = false
 let scanWhy = ""
 // The flattening's sites over every body: per site its op, offset, reachability, array type,
-// kind and operands `[fsOLo, fsOHi)`, how an element read is used, and whether a
-// `ref.as_non_null` follows it; per body its sites `[fbLo, fbHi)`.
+// kind and operands `[fsOLo, fsOHi)`, how an element read is used, the fields a read held in a
+// plain local is read for (`fsMask`, -1 for all), and whether a `ref.as_non_null` follows it;
+// per body its sites `[fbLo, fbHi)`.
 let fsK: i32[] = []
 let fsOff: i32[] = []
 let fsReach: boolean[] = []
@@ -133,6 +134,7 @@ let fsOHi: i32[] = []
 let fsUse: i32[] = []
 let fsUA: i32[] = []
 let fsUB: i32[] = []
+let fsMask: i32[] = []
 let fsCast: boolean[] = []
 let foNull: boolean[] = []
 let foProd: i32[] = []
@@ -2032,6 +2034,7 @@ function flatPush(kind: i32, a: i32, k: i32, off: i32, reach: boolean) {
   fsUse.push(-1)
   fsUA.push(0)
   fsUB.push(0)
+  fsMask.push(-1)
   fsCast.push(false)
 }
 
@@ -2457,6 +2460,7 @@ function flatAfter(nonNull: boolean[]) {
       fsUse[g] = AU_LOCAL
       fsUA[g] = l
       fsUB[g] = if isPlain { 0 } else { 1 }
+      if isPlain { fsMask[g] = fieldsReadVia(l, v) }
     } else {
       const ag = argOfG[last]
       if ag != null {
@@ -2468,6 +2472,23 @@ function flatAfter(nonNull: boolean[]) {
       }
     }
   }
+}
+
+// The fields of record `v` local `l` is read for, one bit each, or -1 when a read of it takes
+// more than a field or `v` has more fields than a mask holds.
+function fieldsReadVia(l: i32, v: i32): i32 {
+  if recLen(v) > 30 { return -1 }
+  let mask = 0
+  let q = 0
+  while q < smK.length {
+    if smK[q] == SM_GET && smA[q] == l {
+      const n = afterCast(q)
+      if n < 0 || n >= smB.length || !fieldReadOf(n, v) { return -1 }
+      mask = mask | (1 << smB[n])
+    }
+    q = q + 1
+  }
+  return mask
 }
 
 // The locals (not parameters) an element read of a candidate array is set into that are never
@@ -3801,6 +3822,7 @@ function flatScanRun(stable: boolean, valid: boolean, walk: boolean): i32 {
   fsUse = []
   fsUA = []
   fsUB = []
+  fsMask = []
   fsCast = []
   foNull = []
   foProd = []
@@ -4260,12 +4282,26 @@ function flatGetCode(
     scale(code, n, ti)
     localOp(code, 0x21, tb)
     localOp(code, 0x21, tarr)
-    let j = 0
-    while j < n {
+    // A field its local is never read for takes a zero, not a lane read, so no read is left
+    // behind once the box is taken apart; any one lane read traps exactly when the element read
+    // would, so a read that reads no field keeps lane 0 as that trap.
+    const mask = if zeroable(M.types[v].params[0]) { fsMask[s] } else { -1 }
+    if mask == 0 {
       localOp(code, 0x20, tarr)
       localOp(code, 0x20, tb)
-      plus(code, j)
       gcOp(code, 11, a, -1)
+      code.push(0x1a)
+    }
+    let j = 0
+    while j < n {
+      if mask < 0 || (mask & (1 << j)) != 0 {
+        localOp(code, 0x20, tarr)
+        localOp(code, 0x20, tb)
+        plus(code, j)
+        gcOp(code, 11, a, -1)
+      } else {
+        zeroOf(code, M.types[v].params[0])
+      }
       j = j + 1
     }
     gcOp(code, 0, v, -1)
@@ -4483,6 +4519,32 @@ function plus(code: u8[], j: i32) {
   if j > 0 {
     i32Const(code, j)
     code.push(0x6a)
+  }
+}
+
+// Whether `zeroOf` has a constant for field type `t`: a number or a packed integer.
+function zeroable(t: i32): boolean {
+  return t == 0x7f
+    || t == 0x7e
+    || t == 0x7d
+    || t == 0x7c
+    || t == 0x78
+    || t == 0x77
+}
+
+// The zero of field type `t`, which `zeroable` admits.
+function zeroOf(code: u8[], t: i32) {
+  if t == 0x7e {
+    code.push(0x42)
+    code.push(0)
+  } else if t == 0x7d {
+    code.push(0x43)
+    for _ in [0, 0, 0, 0] { code.push(0) }
+  } else if t == 0x7c {
+    code.push(0x44)
+    for _ in [0, 0, 0, 0, 0, 0, 0, 0] { code.push(0) }
+  } else {
+    i32Const(code, 0)
   }
 }
 

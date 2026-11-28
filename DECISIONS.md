@@ -13485,3 +13485,14 @@ checker's `markValDiscard`, and the quiet fixture's two cells that pinned the ol
 (`unused-pure-expression-no-warn.vl`) now declare the warning. This reverses a pinned lint contract;
 the coordinator ruled it, lane START-2 built it. A value-if, a `return if …`, and a function or
 lambda tail stay exempt.
+
+## A hole function delivered to a union of function types is built at the one arm it fits (coordinator ruling, 2026-11-28) — D17889
+
+A function with an un-annotated parameter has no signature until something pins it, and a union of
+function types names several. Delivered to one, it is instanced at the one arm it fits: the check
+decides the arm and stamps the value with it, as a single closed function type is stamped, and the
+monomorphizer builds the instance at that stamp. A function that fits more than one arm is refused
+at check, "this function fits more than one member of the union (A and B); its parameters need a
+type so one is chosen": a union value holds one function, so choosing an arm silently would be
+arbitrary, a design refusal rather than a capability gap. One that fits none keeps the assign
+refusal. The coordinator ruled it, lane START-2 built it.

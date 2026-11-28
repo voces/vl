@@ -13,7 +13,14 @@ import { udMemberTyAt, udMemberTySet } from "./check_canon_raw"
 // checker (an operator's pending return, a `??` default) it calls `checkerForceFn`, which
 // `checkProgramPass` installs.
 
-import { BND_ARG, BND_BIN, BND_PRINT, bndAt, bndCount } from "./check_iface"
+import {
+  BND_ARG,
+  BND_BIN,
+  BND_LET,
+  BND_PRINT,
+  bndAt,
+  bndCount,
+} from "./check_iface"
 import {
   elabEncl,
   elabFnArmJoinNote,
@@ -545,9 +552,11 @@ import {
   nwTyIxs,
   objFieldType,
   objLacksField,
+  objNameSetOfRow,
   objRowNamesDistinct,
   primNameStr,
   softenLitTy,
+  strLitAsSet,
   structNameOfTy,
   tyAppScopeBegin,
   tyAppScopeEnd,
@@ -937,7 +946,9 @@ export function nhFillLinked(h: i32, inner: i32) {
   const t = tyAt(h)
   if t is TyNullable {
     if t.nInner >= 0 { return 0 }
-    t.nInner = inner
+    // The inner a nullable is minted with: one string literal is its one-member set, so a filled
+    // hole is the same `K | null` type the annotation spells (`strLitAsSet`, D17882).
+    t.nInner = strLitAsSet(inner)
     // A null hole filled in place, named so a hole a re-check minted moves no emit memo (D17844).
     tyMutBump(h, -1)
     fillCoalHoleNodes(h)
@@ -1319,7 +1330,11 @@ export function sameVariantTy(a: i32, b: i32) {
 // `assignable` false at its missing field. A set, not an order: `assignable` matches fields by
 // name. A direction an open `assignable` walk already assumes is answered true there.
 function svFieldsApart(a: i32, b: i32): boolean {
-  if !(tyAt(a) is TyObj && tyAt(b) is TyObj) { return false }
+  const ra = tyAt(a)
+  const rb = tyAt(b)
+  if !(ra is TyObj && rb is TyObj) { return false }
+  if objNameSetOfRow(ra) == objNameSetOfRow(rb) { return false }
+  if asgSrcStack.length == 0 { return true }
   if objLacksField(a, b) && !asgAssumes(a, b) { return true }
   return objLacksField(b, a) && !asgAssumes(b, a)
 }
@@ -5101,14 +5116,15 @@ let asgGuardHits = 0
 
 const asgMemo = pairMemoNew()
 
-// A union source `members` fits `dst` when every member does. A value box holding a numeric
-// member that only widens to a numeric target has no conversion yet (D2611).
+// A union source `members` fits `dst` when every member does, an open `dst` (a `let x = null`
+// no write has filled) taking each. A value box holding a numeric member that only widens to a
+// numeric target has no conversion yet (D2611).
 function assignableUnionSrc(members: i32[], dst: i32): boolean {
   const numDst = isNumericPrimTy(dst)
   let i = 0
   let ok = true
   while i < members.length {
-    if !assignable(members[i], dst) { ok = false }
+    if !assignableOrOpen(members[i], dst) { ok = false }
     if numDst && isNumericPrimTy(members[i]) && !tySame(members[i], dst) {
       ok = false
     }
@@ -5701,33 +5717,53 @@ export function holeBodyRet(vt: i32, inst: i32): i32 {
   return mkFuncTy(at.fnParamTypes, r)
 }
 
-// Whether `calleeFn`'s body hands a value of type variable `tv` to a closed function type that
-// instance `inst` does not fit, so the generic stays open and each use takes its own (D6741).
-function holeBindDeliveryMisfits(
-  tv: string,
-  inst: i32,
+// Each closed function type `calleeFn`'s body delivers a value of hole `vNames[k]` to, as an
+// argument or a named binding (a place write is neither), read at this call's `vTys`: an instance beside its calls,
+// so a delivery at another type than a call leaves the generic open (D6741, D17871).
+function holeBindDeliveries(
+  w: HoleBindWalk,
+  vNames: string[],
+  vTys: i32[],
+  k: i32,
   calleeFn: i32,
-): boolean {
-  let ci = 0
-  while ci < bndCount(BND_ARG) {
-    if (
-      cstrOwnedBy(bndAt(BND_ARG, ci).fn, calleeFn)
-      && bndAt(BND_ARG, ci).c == ACF_PLAIN
-    ) {
-      const at = bndAt(BND_ARG, ci).on
-      const ex = bndAt(BND_ARG, ci).a
-      if at >= 0 && at < T.tys.length && ex >= 0 && ex < T.tys.length {
-        const av = tyAt(at)
-        if av is TyVar {
-          if av.tvName == tv && tyAt(ex) is TyFunc && !tyHasTyVar(ex) {
-            if !assignable(inst, ex) { return true }
-          }
-        }
+  out: i32[],
+) {
+  for kind in [BND_ARG, BND_LET] {
+    let ci = 0
+    while ci < bndCount(kind) {
+      const row = bndAt(kind, ci)
+      if (
+        cstrOwnedBy(row.fn, calleeFn)
+        && (kind == BND_LET && row.s != "" || kind == BND_ARG && row.c == ACF_PLAIN)
+      ) {
+        holeBindDelivery(w, row.on, row.a, vNames, vTys, k, out)
       }
+      ci = ci + 1
     }
-    ci = ci + 1
   }
-  return false
+  return 0
+}
+
+// One delivery of `on` into `want`: counted when `on` is hole `vNames[k]` and `want` reads as a
+// closed function type at `vTys`; a destination still open there is no instance.
+function holeBindDelivery(
+  w: HoleBindWalk,
+  on: i32,
+  want: i32,
+  vNames: string[],
+  vTys: i32[],
+  k: i32,
+  out: i32[],
+) {
+  if on < 0 || on >= T.tys.length || want < 0 || want >= T.tys.length {
+    return 0
+  }
+  const av = tyAt(on)
+  if !(av is TyVar) || av.tvName != vNames[k] { return 0 }
+  const ex = substTyDeep(want, vNames, vTys)
+  if ex < 0 || !(tyAt(ex) is TyFunc) || tyHasTyVar(ex) { return 0 }
+  w.hbSeen = w.hbSeen + 1
+  return holeBindPush(ex, out)
 }
 
 // The calls in declared function `calleeFn`'s body, nested lambdas included, that call its hole
@@ -5930,9 +5966,9 @@ function holeBindInstanceIn(
 ): i32 {
   const out: i32[] = []
   holeBindInstsIn(w, vNames, vTys, k, vt, calleeFn, out)
+  holeBindDeliveries(w, vNames, vTys, k, calleeFn, out)
   if w.hbSeen == 0 { return HOLE_BIND_UNCALLED }
   if w.hbOpen > 0 || out.length != 1 { return -1 }
-  if holeBindDeliveryMisfits(vNames[k], out[0], calleeFn) { return -1 }
   return out[0]
 }
 
