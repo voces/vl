@@ -21,6 +21,8 @@ import { T, TY_NEVER, TyUnion, tyAt, tySame } from "./check_types"
 import { identDeclOf } from "./symbols"
 import { i32ListIndexOf } from "./listutil"
 
+const UNION_INST_CAP = 200
+
 // The parameters some call instances at a member.
 let unionInstParams: {[i32]: i32} = Map()
 // Their names, which a copy's own parameter is told by.
@@ -33,9 +35,12 @@ export function unionInstNote(on: boolean) {
   if !on { return 0 }
   const tested: {[i32]: i32} = Map()
   const written: {[i32]: i32} = Map()
+  const size: {[i32]: i32} = Map()
   let ix = 0
   while ix < P.nodes.length {
     const n = nodeAt(ix)
+    const own = recEnclosingFn(ix)
+    if own >= 0 { size[own] = (size[own] ?? 0) + 1 }
     if n is IsExpr { noteDecl(tested, n.isObj) }
     else if n is MatchExpr { noteDecl(tested, n.matchScrut) }
     else if n is BinExpr && n.binOp == "=" { noteDecl(written, n.binLeft) }
@@ -57,7 +62,7 @@ export function unionInstNote(on: boolean) {
   ix = 0
   while ix < P.nodes.length {
     const c = nodeAt(ix)
-    if c is Call { noteCall(c, tested, written) }
+    if c is Call { noteCall(c, tested, written, size) }
     ix = ix + 1
   }
   return 0
@@ -69,7 +74,12 @@ function noteDecl(m: {[i32]: i32}, x: i32) {
   if d >= 0 { m[d] = 1 }
 }
 
-function noteCall(c: Call, tested: {[i32]: i32}, written: {[i32]: i32}) {
+function noteCall(
+  c: Call,
+  tested: {[i32]: i32},
+  written: {[i32]: i32},
+  size: {[i32]: i32},
+) {
   if c.callFn < 0 { return 0 }
   for nm in c.callArgNames {
     if nm != "" { return 0 }
@@ -78,6 +88,8 @@ function noteCall(c: Call, tested: {[i32]: i32}, written: {[i32]: i32}) {
   if fd < 0 || fd >= P.nodes.length { return 0 }
   const f = nodeAt(fd)
   if !(f is FuncDecl) || f.fnTyParams.length > 0 { return 0 }
+  // A copy per member is bought only for a small callee: at most `UNION_INST_CAP` nodes.
+  if (size[fd] ?? UNION_INST_CAP + 1) > UNION_INST_CAP { return 0 }
   let i = 0
   while i < c.callArgs.length && i < f.fnParams.length {
     const par = f.fnParams[i]
