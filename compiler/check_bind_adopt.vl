@@ -98,6 +98,7 @@ import {
   recSpreadCallCopy,
   recordRepTyAdopt,
   repStampListBuilt,
+  repStampKeyedCall,
 } from "./check_fit_rules"
 import { isNullTy, nonNullTy, tyHasTyVar } from "./tyquery"
 import { recSolePinArg } from "./check_record_origins"
@@ -175,9 +176,16 @@ export function callBindAdoptReps() {
       const own = callBindTysAt(r)
       if (
         !mixed[0]
-        && cbaRowRepKeys(callBindIxAt(r), callBindNamesAt(r), own, tys)
+        && (cbaRowRepKeys(callBindIxAt(r), callBindNamesAt(r), own, tys)
+        || cbaRowDelivered(callBindIxAt(r), callBindNamesAt(r), own, tys))
       ) {
         callBindRepKeyedSet(r)
+        // The call is that instance's, so its value is the instance's result.
+        const cx = callBindIxAt(r)
+        if cbaRowDelivered(cx, callBindNamesAt(r), own, tys) {
+          const kt = callKeyedRetTy(cx, nodeTyIxOf(cx))
+          if kt >= 0 { repStampKeyedCall(cx, kt) }
+        }
       }
       cbaAdoptLits(callBindIxAt(r), callBindNamesAt(r), tys)
     }
@@ -232,6 +240,39 @@ function cbaRowRepKeys(
     q = q + 1
   }
   return true
+}
+
+// Whether every binding rep types `reps` move from `own` is one a parameter of call `ix` binds
+// from an argument delivered as a closure (`fnCloCoerceTyOf`): an instance keyed at a delivered
+// rep types its body from the key, so it needs no transparency (coordinator ruling, 2026-11-28).
+function cbaRowDelivered(ix: i32, names: string[], own: i32[], reps: i32[]): boolean {
+  const cn = nodeAt(ix)
+  const decl = elabCallDeclOf(ix)
+  const sig = if decl >= 0 { nodeTyIxOf(decl) } else { -1 }
+  const ft = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
+  if !(cn is Call) || !(ft is TyFunc) || ft.fnParamTypes.length != cn.callArgs.length {
+    return false
+  }
+  let any = false
+  let q = 0
+  while q < names.length && q < own.length && q < reps.length {
+    if !tySame(own[q], reps[q]) {
+      let from = false
+      let i = 0
+      while i < cn.callArgs.length {
+        const ct = fnCloCoerceTyOf(parenPeelIx(cn.callArgs[i]))
+        const pn: string[] = []
+        const pt: i32[] = []
+        if ct >= 0 { bindGenWalk(ft.fnParamTypes[i], ct, pn, pt) }
+        if ct >= 0 && strListHas(pn, names[q]) { from = true }
+        i = i + 1
+      }
+      if !from { return false }
+      any = true
+    }
+    q = q + 1
+  }
+  return any
 }
 
 // Whether parameter `par` of function `fd` only hands its value on: each read is a value `fd`
