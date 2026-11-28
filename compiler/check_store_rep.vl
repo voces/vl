@@ -20,6 +20,7 @@ import {
   Param,
   nodeAt,
   tailValueLeaves,
+  NullLit,
 } from "./ast"
 import { rcwCallSites } from "./check_record_writes"
 import { callRetRepTy } from "./check_bind_adopt"
@@ -137,12 +138,59 @@ export function callBuiltTy(x: i32, depth: i32): i32 {
   for lf in recFnValueLeaves(fd) {
     const l = solePinPeel(lf)
     if l < 0 { return -1 }
-    const s = if nodeAt(l) is ObjLit { litRepTyAt(l, -1) } else { callBuiltTy(l, depth - 1) }
+    // A `null` result is the nullable's null, which every caller rewraps: it names no record.
+    if nodeAt(l) is NullLit { continue }
+    // A parameter handed back is the argument this call passes it (`recHoleIdentityArg`, per leaf).
+    const pa = callParamArgOf(u, fd, l)
+    const pr = if pa < 0 { callParamReadBuilt(u, fd, l) } else { -1 }
+    const s = if nodeAt(l) is ObjLit {
+      litRepTyAt(l, -1)
+    } else if pa >= 0 {
+      callBuiltTy(pa, depth - 1)
+    } else if pr >= 0 {
+      pr
+    } else {
+      callBuiltTy(l, depth - 1)
+    }
     if s < 0 || s >= T.tys.length || !(tyAt(s) is TyObj) { return -1 }
     if r < 0 { r = s }
     else if !tySame(r, s) { return -1 }
   }
   return r
+}
+
+// The argument call `u` of `fd` passes for parameter `l` reads, where `l` names one; else -1.
+function callParamArgOf(u: i32, fd: i32, l: i32): i32 {
+  const c = nodeAt(u)
+  const f = nodeAt(fd)
+  if !(c is Call) || !(f is FuncDecl) || !(nodeAt(l) is Ident) { return -1 }
+  const d = identDeclOf(l)
+  let i = 0
+  while i < f.fnParams.length && i < c.callArgs.length {
+    if f.fnParams[i] == d { return c.callArgs[i] }
+    i = i + 1
+  }
+  return -1
+}
+
+// The record an element read of a parameter of `fd` returns at call `u`, through local bindings
+// of it: the build of the container `u` passes there (`recBuildElemTyOf`); else -1.
+function callParamReadBuilt(u: i32, fd: i32, l: i32): i32 {
+  let x = unwrapParen(l)
+  const seen: i32[] = []
+  while x >= 0 && nodeAt(x) is Ident && !i32ListHas(seen, x) {
+    seen.push(x)
+    const hd = recHeldDecl(x)
+    const hn = if hd >= 0 { nodeAt(hd) } else { null }
+    if !(hn is LetDecl) || hn.letInit < 0 { return -1 }
+    x = unwrapParen(hn.letInit)
+  }
+  const n = if x >= 0 { nodeAt(x) } else { null }
+  if !(n is Index) { return -1 }
+  const a = callParamArgOf(u, fd, unwrapParen(n.idxArr))
+  const ad = if a >= 0 && nodeAt(unwrapParen(a)) is Ident { recHeldDecl(unwrapParen(a)) } else { -1 }
+  const b = if ad >= 0 { recBuildElemTyOf(ad) } else { -1 }
+  return if b >= 0 && b < T.tys.length { nonNullTy(b) } else { -1 }
 }
 
 // The value `x` delivers once each generic identity it passes through (`recSolePinArg`) is peeled.
