@@ -159,6 +159,7 @@ import {
   elabCapTy,
   elabFnFieldWidenedAny,
   elabFnIdOf,
+  elabFnSetOf,
   elabFnSetTyMint,
   elabTyClosed,
   fnLetIsWide,
@@ -9722,9 +9723,26 @@ export function adoptFnNameAt(x: i32, dstTy: i32) {
   if !stampsStand() || x < 0 { return 0 }
   const nx = parenPeelIx(x)
   if nx < 0 || nx >= P.nodes.length { return 0 }
-  if nodeAt(nx) is Ident { return recordRepTyAdopt(nx, dstTy) }
-  // A choice's arms that name functions are each built at the arm they fit (D17864).
-  if valueJoinAt(nx) < 0 { return 0 }
+  if nodeAt(nx) is Ident {
+    recordRepTyAdopt(nx, dstTy)
+    // A `const` bound to a choice delivers that choice, so its arms are built at the union's arms.
+    const bd = identDeclOf(nx)
+    const bn = if bd >= 0 && bd < P.nodes.length { nodeAt(bd) } else { null }
+    if (
+      bn is LetDecl
+      && bn.letKw == "const"
+      && fnSetFitsUnionArms(nodeTyIxOf(nx), dstTy)
+    ) {
+      adoptFnChoiceArmsAt(parenPeelIx(bn.letInit), dstTy)
+    }
+    return 0
+  }
+  return adoptFnChoiceArmsAt(nx, dstTy)
+}
+
+// Stamps each arm of choice `nx` that names a function at the arm of `dstTy` it fits (D17864).
+function adoptFnChoiceArmsAt(nx: i32, dstTy: i32) {
+  if nx < 0 || nx >= P.nodes.length || valueJoinAt(nx) < 0 { return 0 }
   for lf in valueTailLeaves(nx) {
     const l = parenPeelIx(lf)
     const d = if l >= 0 && l < P.nodes.length && nodeAt(l) is Ident { identDeclOf(l) } else { -1 }
@@ -11462,13 +11480,39 @@ function recContainerDst(b: i32, dst: i32): i32 {
 function fnNameOwnTy(x: i32): i32 {
   const n = nodeAt(x)
   const d = if n is Ident { identDeclOf(x) } else { -1 }
-  if d >= 0 && d < P.nodes.length && nodeAt(d) is FuncDecl && n is Ident {
-    const t = moduleNameTyOf(n.identName)
-    if t >= 0 && t < T.tys.length && tyAt(t) is TyFunc {
-      return elabFnSetTyMint(t, [d])
-    }
+  const own = fnDeclOwnTy(d)
+  return if own >= 0 { own } else { nodeTyIxOf(x) }
+}
+
+// Module function `d`'s own type, carrying `d` alone as its set; -1 for any other node.
+function fnDeclOwnTy(d: i32): i32 {
+  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(f is FuncDecl) || f.fnName == "" { return -1 }
+  const t = moduleNameTyOf(f.fnName)
+  if t < 0 || t >= T.tys.length || !(tyAt(t) is TyFunc) { return -1 }
+  return elabFnSetTyMint(t, [d])
+}
+
+// The arm of union `dst` of function types that function `d` fits by its own type, or -1 when it
+// fits none or several: the one fit the check's delivery and the tag decision share (D17864).
+export function fnMemberArmOf(d: i32, dst: i32): i32 {
+  const u = if dst >= 0 && dst < T.tys.length { nonNullTy(dst) } else { -1 }
+  if u < 0 || !(tyAt(u) is TyUnion) || fnArmOf(u) >= 0 { return -1 }
+  const own = fnDeclOwnTy(d)
+  return if own >= 0 { fnArmFitOf(u, own) } else { -1 }
+}
+
+// Whether a value of function type `src`, carrying a set of two or more declared functions, fits
+// union `dst` of function types: each member fits one arm (`fnMemberArmOf`), so the set is tagged
+// and boxed per member there (D17864).
+export function fnSetFitsUnionArms(src: i32, dst: i32): boolean {
+  if src < 0 || src >= T.tys.length || !(tyAt(src) is TyFunc) { return false }
+  const ms = elabFnSetOf(src)
+  if ms.length < 2 { return false }
+  for d in ms {
+    if fnMemberArmOf(d, dst) < 0 { return false }
   }
-  return nodeTyIxOf(x)
+  return true
 }
 
 // The function arm of `t` a value of type `src` is held at: the one function type `fnArmOf` names,
