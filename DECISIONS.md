@@ -13507,3 +13507,9 @@ at check, "this function fits more than one member of the union (A and B); its p
 type so one is chosen": a union value holds one function, so choosing an arm silently would be
 arbitrary, a design refusal rather than a capability gap. One that fits none keeps the assign
 refusal. The coordinator ruled it, lane START-2 built it.
+
+## The eta re-check does not refuse a call through a set the first check tagged (coordinator ruling, 2026-11-28) — D17107, D17896
+
+- `fnTagDecide` runs twice when the eta re-check is asked for. The coordinator ruled the tag decisions monotone across that restart: a set the first check tagged is not un-tagged by the re-check, which applies the first check's plan for it (as the decision after the elaboration keeps the check's plans).
+- **Narrowed by CENSUS, approved by the coordinator 2026-11-28:** the re-check applies a first-check plan only where a call through that set would otherwise be refused. The broad form, applying every first-check plan before the re-check decides, lost 7 closures fixtures (runs → not-runs, among them `fn-choice-bound-as-callback.vl` and `written-let-of-hole-fns-results-agree-at-hole-arg.vl`).
+- The narrowed form is a fallback keyed on an outcome; it exists because the two checks still disagree (D17896). It retires when D17896 makes the re-check agree with the first check: then the broad form must run all 7 fixtures, and the narrowing is deleted.
