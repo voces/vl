@@ -159,6 +159,7 @@ import {
   elabCapTy,
   elabFnFieldWidenedAny,
   elabFnIdOf,
+  elabFnSetTyMint,
   elabTyClosed,
   fnLetIsWide,
   fnTagHeldRepOf,
@@ -437,7 +438,11 @@ import {
   recordListWidenRetag,
   unionElemMemberWidens,
 } from "./check_retag_rows"
-import { identBoundFnDeclOf, identFnDeclOf } from "./check_scopes"
+import {
+  identBoundFnDeclOf,
+  identFnDeclOf,
+  moduleNameTyOf,
+} from "./check_scopes"
 import { placeDecl } from "./check_place_ids"
 import {
   mapDeliveryRecordedSet,
@@ -9711,13 +9716,22 @@ function mapUnboxRecordLit(
   return 0
 }
 
-// Delivers `x` to `dstTy` where `x` names a generic function: it is built at the closed function
-// type it meets, each delivery stamping its own name node.
+// Delivers `x` to `dstTy` where `x` names a generic function, or is a choice whose arms do: each
+// is built at the closed function type it meets, each delivery stamping its own name node.
 export function adoptFnNameAt(x: i32, dstTy: i32) {
   if !stampsStand() || x < 0 { return 0 }
   const nx = parenPeelIx(x)
   if nx < 0 || nx >= P.nodes.length { return 0 }
-  if nodeAt(nx) is Ident { recordRepTyAdopt(nx, dstTy) }
+  if nodeAt(nx) is Ident { return recordRepTyAdopt(nx, dstTy) }
+  // A choice's arms that name functions are each built at the arm they fit (D17864).
+  if valueJoinAt(nx) < 0 { return 0 }
+  for lf in valueTailLeaves(nx) {
+    const l = parenPeelIx(lf)
+    const d = if l >= 0 && l < P.nodes.length && nodeAt(l) is Ident { identDeclOf(l) } else { -1 }
+    if d >= 0 && d < P.nodes.length && nodeAt(d) is FuncDecl {
+      recordRepTyAdopt(l, dstTy)
+    }
+  }
   return 0
 }
 
@@ -10911,9 +10925,10 @@ export function recordRepTyAdopt(srcExpr: i32, dstTy: i32) {
     // A generic or un-annotated function named at a closed function type, or at a union whose
     // one function member is closed, is built at that type.
     Ident => {
-      const ft = fnArmFitOf(dtix, nodeTyIxOf(srcExpr))
+      const own = fnNameOwnTy(srcExpr)
+      const ft = fnArmFitOf(dtix, own)
       if ft < 0 || !elabTyClosed(ft) { return 0 }
-      if elabFnIdOf(nodeTyIxOf(srcExpr)) < 0 { return 0 }
+      if elabFnIdOf(own) < 0 { return 0 }
       return repStamp(srcExpr, ft)
     }
     // A number literal takes the numeric width it is built at there.
@@ -11442,8 +11457,20 @@ function recContainerDst(b: i32, dst: i32): i32 {
   }
 }
 
-// `t` itself when it is a function type, else the one function member of union `t`; -1 when
-// there is none or more than one.
+// The type read `x` of a function has as itself: a module function's own declared type, though an
+// arm of a choice reads at the choice's join (D17864); else the read's own type.
+function fnNameOwnTy(x: i32): i32 {
+  const n = nodeAt(x)
+  const d = if n is Ident { identDeclOf(x) } else { -1 }
+  if d >= 0 && d < P.nodes.length && nodeAt(d) is FuncDecl && n is Ident {
+    const t = moduleNameTyOf(n.identName)
+    if t >= 0 && t < T.tys.length && tyAt(t) is TyFunc {
+      return elabFnSetTyMint(t, [d])
+    }
+  }
+  return nodeTyIxOf(x)
+}
+
 // The function arm of `t` a value of type `src` is held at: the one function type `fnArmOf` names,
 // else, over a union of function types, the one arm `src` fits (D17889); -1 when none or several.
 function fnArmFitOf(t: i32, src: i32): i32 {
@@ -11479,7 +11506,7 @@ export function fnUnionArmAmbiguous(x: i32, dstTy: i32): i32 {
     if pn is Param && pn.parType < 0 { open = true }
   }
   if !open || fnArmOf(dstTy) >= 0 { return 0 }
-  const fits = fnArmsFitting(nonNullTy(dstTy), nodeTyIxOf(nx))
+  const fits = fnArmsFitting(nonNullTy(dstTy), fnNameOwnTy(nx))
   if fits.length < 2 { return 0 }
   tErr(
     "this function fits more than one member of the union ("
@@ -11492,6 +11519,8 @@ export function fnUnionArmAmbiguous(x: i32, dstTy: i32): i32 {
   return 1
 }
 
+// `t` itself when it is a function type, else the one function member of union `t`; -1 when
+// there is none or more than one.
 function fnArmOf(t: i32): i32 {
   const d = tyAt(t)
   if d is TyFunc { return t }
