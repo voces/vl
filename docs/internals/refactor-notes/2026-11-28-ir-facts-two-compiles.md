@@ -102,3 +102,29 @@ Each missed site would gain an address folded into its memarg, since binaryen's 
 the call anyway, and no bench row has a leaf call to gain it. A few bytes in 2% of programs do
 not buy 2× guest fuel, so the switch stays off until a pass shows a measured need (coordinator
 ruling, 2026-11-28). A new proposal for this inliner brings new numbers.
+
+## Nor is DCE of calls to pure functions
+
+A second candidate reader would delete a direct call whose result nothing reads when the callee
+is pure across functions. A probe compiler marked a claimed function locally pure when every rhs
+is pure by `irRhsEffect` or a direct call, and its statements are only lets, effects, drops,
+ifs, blocks, branches, returns and local assigns; a loop makes it impure. Purity is the least
+fixpoint over callees, so a recursive function is never pure. Over 26,130 corpus programs
+(cases and distilled), plain builds:
+
+| call site | callee | sites | programs |
+|---|---|---|---|
+| call statement | impure | 56,537 | 4,792 |
+| call statement | pure | 780 | 698 |
+| dropped call result | impure | 33 | 16 |
+| dropped call result | pure | 12 | 7 |
+
+41,878 of 166,582 claimed functions are pure. Of the 698 programs with a pure-callee site, 666
+define a `sink`: an empty function a test calls to pin a type. The self-compile has 5 such
+statements against 20,737 impure ones, and the 50-program bench has none against 243. A
+deletion would also need the arguments pure, which only shrinks these counts. Calling an empty
+function costs little, and binaryen's `-O` removes it anyway. So the pass is not built
+(coordinator ruling, 2026-11-28).
+
+With the inliner's table, this says the corpus's calls are effectful: a cross-function pass does
+not pay yet, so the switch stays off until a measured runtime cost needs one.
