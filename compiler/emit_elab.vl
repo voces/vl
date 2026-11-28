@@ -6830,8 +6830,14 @@ function elabMintHandedIn(ix: i32, p: i32, decl: i32, k: i32, sc: i32) {
       if p >= 0 && nodeAt(p) is FieldInit && elabRecLitOfParam(p, dn, pd) {
         return 0
       }
-      // A `const` alias that is only ever called reads the set where its calls do.
-      if p >= 0 && nodeAt(p) is LetDecl && elabCallOnlyAlias(p, dn, k) == pd {
+      // A `const` alias that is only ever called reads the set where its calls do; one the instance
+      // annotates at a closed function type is a delivery there instead.
+      if (
+        p >= 0
+        && nodeAt(p) is LetDecl
+        && elabLetDestTy(ix, p, k) < 0
+        && elabCallOnlyAlias(p, dn, k) == pd
+      ) {
         // Its reads handed to a closed function type are deliveries of the parameter's set.
         if !elabAliasCloNote(p, pd, dn, k) {
           mintSetPartialNote(elabHeldSetOf(elabNodeTy(ix, k)))
@@ -7048,6 +7054,23 @@ function elabClosedDestTy(ix: i32, p: i32): i32 {
   return dt
 }
 
+// The closed function type of the binding `p` that read `ix` initialises, as instance `k` types its
+// annotation; -1 for any other read. A binding is a delivery as an argument is (D17871).
+function elabLetDestTy(ix: i32, p: i32, k: i32): i32 {
+  if p < 0 || p >= P.nodes.length || k < 0 || k >= ekDecl.length { return -1 }
+  const pn = nodeAt(p)
+  if !(pn is LetDecl) || pn.letType < 0 || parenPeelIx(pn.letInit) != ix {
+    return -1
+  }
+  // Substituting names the callee's holes; a probe pins none of them, as `elabArgRows`'s.
+  const held = holePinHeldSet(true)
+  const dt = substTyDeep(nodeTyIxOf(pn.letType), ekNames[k], ekTys[k])
+  holePinHeldSet(held)
+  if dt < 0 || dt >= T.tys.length || !(tyAt(dt) is TyFunc) { return -1 }
+  if tyHasTyVar(dt) || tyHoldsHole(dt) || fnTagTyIsTagged(dt) { return -1 }
+  return dt
+}
+
 // The closed function type of the elements of the untagged list `p` pushes read `ix` onto
 // (`xs.push(ix)`) at instance `k`: the element, or where that is open the signature calls through
 // a list binding of its set close (`elabListSigRow`); -1 for any other read or none closing.
@@ -7088,6 +7111,7 @@ function elabPushDestTy(ix: i32, p: i32, k: i32): i32 {
 // instance binds `pd` to, the same at every instance; it records that delivery (D6741).
 function elabCloNoteAt(ix: i32, p: i32, pd: i32, k: i32): boolean {
   let dt = elabClosedDestTy(ix, p)
+  if dt < 0 { dt = elabLetDestTy(ix, p, k) }
   if dt < 0 {
     dt = elabPushDestTy(ix, p, k)
     // A guess's or a representation's key is no instance a value reaches: its push is no delivery.
@@ -21662,6 +21686,21 @@ export function elabStampAt(ix: i32, fnIx: i32): i32 {
   if r >= 0 { return r }
   const s = if ix < nodeRepTyIx.length { nodeRepTyIx[ix] } else { -1 }
   return if s >= 0 && s < T.tys.length && !tyHasTyVar(s) { s } else { -1 }
+}
+
+// The closed function type the check stamps value `ix` with where its slot type `slot` is a
+// union of function types, the one arm the value fits (D17889); -1 for any other slot or stamp.
+export function elabFnUnionArmAt(ix: i32, fnIx: i32, slot: i32): i32 {
+  const u = if slot >= 0 && slot < T.tys.length { nonNullTy(slot) } else { -1 }
+  const un = if u >= 0 && u < T.tys.length { tyAt(u) } else { null }
+  if !(un is TyUnion) { return -1 }
+  let fns = 0
+  for m in un.uMembers {
+    if m >= 0 && tyAt(m) is TyFunc { fns = fns + 1 }
+  }
+  if fns < 2 { return -1 }
+  const st = elabStampAt(ix, fnIx)
+  return if st >= 0 && tyAt(st) is TyFunc { st } else { -1 }
 }
 
 // Gives the copy `to` of the read `from` the narrowings every instance recorded for `from`.
