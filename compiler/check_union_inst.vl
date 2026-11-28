@@ -18,7 +18,7 @@ import {
 } from "./ast"
 import { recArgRepNote, recArgRepOf } from "./check_rec_rows"
 import { recEnclosingFn } from "./check_fit_rules"
-import { cwIxCovers, cwIxParent } from "./check_write_scan"
+import { cwIxCoveredLen, cwIxParent } from "./check_write_scan"
 import { nodeTyIxOf } from "./check_node_tys"
 import { parenPeelIx } from "./check_places"
 import { T, TY_NEVER, TyPrim, TyUnion, tyAt, tySame } from "./check_types"
@@ -51,9 +51,20 @@ export function unionInstNote(
     if n is MatchExpr { operands[parenPeelIx(n.matchScrut)] = 1 }
     ix = ix + 1
   }
+  // Only the nodes the write index describes are asked about it; a parameter a later-minted
+  // node reads takes no instance.
+  const covered = cwIxCoveredLen()
   ix = 0
   while ix < P.nodes.length {
     const n = nodeAt(ix)
+    if ix >= covered {
+      if n is Ident {
+        const d = identDeclOf(ix)
+        if d >= 0 && d < P.nodes.length && nodeAt(d) is Param { written[d] = 1 }
+      }
+      ix = ix + 1
+      continue
+    }
     const own = recEnclosingFn(ix)
     if own >= 0 { size[own] = (size[own] ?? 0) + 1 }
     if n is IsExpr { noteDecl(tested, n.isObj) }
@@ -86,7 +97,9 @@ export function unionInstNote(
         d >= 0
         && d < P.nodes.length
         && nodeAt(d) is Param
-        && (recEnclosingFn(ix) != recEnclosingFn(d) || recEnclosingFn(d) < 0)
+        && (d >= covered
+          || recEnclosingFn(ix) != recEnclosingFn(d)
+          || recEnclosingFn(d) < 0)
       ) {
         written[d] = 1
       }
@@ -223,13 +236,14 @@ function primsWithout(t: i32, pin: i32): boolean {
 // Whether node `x` is the last statement of a block that is an arm of an `if` used as a value
 // (its parent is no block or program); a node the write index does not place counts as one.
 function inValuedIfArm(x: i32): boolean {
-  if !cwIxCovers(x) { return true }
+  const lim = cwIxCoveredLen()
+  if x >= lim { return true }
   const b = cwIxParent[x]
-  if b < 0 || !cwIxCovers(b) || !(nodeAt(b) is Block) { return false }
+  if b < 0 || b >= lim || !(nodeAt(b) is Block) { return false }
   const f = cwIxParent[b]
-  if f < 0 || !(nodeAt(f) is IfStmt) { return false }
-  const up = if cwIxCovers(f) { cwIxParent[f] } else { -1 }
-  if up < 0 { return true }
+  if f < 0 || f >= lim || !(nodeAt(f) is IfStmt) { return false }
+  const up = cwIxParent[f]
+  if up < 0 || up >= lim { return true }
   const un = nodeAt(up)
   return !(un is Block) && !(un is Program)
 }
