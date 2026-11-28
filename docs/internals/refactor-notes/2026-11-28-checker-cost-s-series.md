@@ -82,3 +82,35 @@ re-visit, is a root, and every nested visit is charged to that root. The expecte
   symbols and node types that the quiet pre-pass discards, so a memo that returns only a type
   cannot skip it. The lever is letting a clean root's pre-pass check stand, with its records
   kept.
+
+## S3a: the shallow key ahead of the frame (#10832)
+
+`tyEq` answers unequal on a kind mismatch (neither side a union) or a record's field names
+differing in count or order. `sameVariantTy` answers false on two records whose field-name
+sets differ in a direction the open `assignable` walk does not assume; it compares sets because
+`assignable` matches record fields by name. Graded on one self-compile with the full comparison
+behind every shortcut: `tyEq` 5,867,630 rejects with 0 equal, `sameVariantTy` 8,036,116 with 0
+the same variant. `checkProgram` 47.34G → 45.55G (−3.8%), L2 −2.39%. Left of the 9–10%
+ceiling: equality frames 4.83%, pair memos 1.97%, the shortcuts themselves about 1.3%; the
+largest remainder is `sameVariantTy` over union arms (`armSameAsAny` 2.02%), whose set test
+looks fields up by name. S2c-a makes that an integer compare.
+
+## Nominal identity: the readers S2c proper must move
+
+A brand is a second arena row over its base's payload (`nwBrandRow`, check_inline_lit_union.vl),
+and its name is found by `nomNameOfTy`, a linear scan of `nwTyIxs` for the row index: a side
+table on a row index. Writers: `nwBrandRow` only (`nwTyIxs`/`nwNames`/`nwBaseTyIxs`), with
+`nwDeclNames` filled by the hoist (check_top_level.vl). Readers on master `30d2f519`: 45 call
+sites in 23 files.
+
+| file | sites | file | sites |
+|---|---|---|---|
+| check_relate_core.vl | 6 | check_discarded.vl | 2 |
+| check_types.vl | 5 | check_overload.vl | 2 |
+| check_getter_effects.vl | 3 | check_type_shape.vl | 2 |
+| check_operators.vl | 3 | emit_shape_rows.vl | 2 |
+| emit_rep.vl | 3 | tyquery.vl | 2 |
+| emit_ty_seal.vl | 3 | one each: check_calls, check_decl_scan, check_json_shape, check_mismatch_notes, check_program, check_ty_relate, emit_collect, emit_mono, emit_shape_intern, emit_ty_canon, emit_union_tykey_text, emit_variant_sig | 12 |
+
+`tyEqGo` and `assignableGo` each ask it for both sides on every structural comparison, so the
+scan's length (one entry per brand row) is a per-comparison cost today.
