@@ -23,7 +23,7 @@ import { nodeTyIxOf } from "./check_node_tys"
 import { parenPeelIx } from "./check_places"
 import { T, TY_NEVER, TyPrim, TyUnion, tyAt, tySame } from "./check_types"
 import { identDeclOf } from "./symbols"
-import { i32ListIndexOf } from "./listutil"
+import { i32ListHas, i32ListIndexOf } from "./listutil"
 
 const UNION_INST_CAP = 200
 
@@ -33,7 +33,10 @@ let unionInstParams: {[i32]: i32} = Map()
 let unionInstNames: {[string]: i32} = Map()
 
 // Notes every such argument (`recArgRepNote`); `on` is the build's optimisation switch.
-export function unionInstNote(on: boolean) {
+export function unionInstNote(
+  on: boolean,
+  armsStoreMembers: (u: i32, members: i32[]) => boolean,
+) {
   unionInstParams = Map()
   unionInstNames = Map()
   if !on { return 0 }
@@ -93,7 +96,7 @@ export function unionInstNote(on: boolean) {
   ix = 0
   while ix < P.nodes.length {
     const c = nodeAt(ix)
-    if c is Call { noteCall(c, tested, written, size) }
+    if c is Call { noteCall(c, tested, written, size, armsStoreMembers) }
     ix = ix + 1
   }
   return 0
@@ -110,6 +113,7 @@ function noteCall(
   tested: {[i32]: i32},
   written: {[i32]: i32},
   size: {[i32]: i32},
+  armsStoreMembers: (u: i32, members: i32[]) => boolean,
 ) {
   if c.callFn < 0 { return 0 }
   for nm in c.callArgNames {
@@ -134,8 +138,12 @@ function noteCall(
       && !written.has(par)
       && recArgRepOf(x) < 0
     ) {
-      const m = exactMemberOf(nodeTyIxOf(par), nodeTyIxOf(x))
-      if m >= 0 {
+      const pt = nodeTyIxOf(par)
+      const m = exactMemberOf(pt, nodeTyIxOf(x))
+      // The union's box must hold every member at the member's own rep, one arm each: a member
+      // stored apart inside it (a literal set as an atom, a twin record) reads wrong in the copy.
+      const pu = if pt >= 0 && pt < T.tys.length { tyAt(pt) } else { null }
+      if m >= 0 && pu is TyUnion && armsStoreMembers(pt, pu.uMembers) {
         recArgRepNote(x, fd, m)
         unionInstParams[par] = i
         unionInstNames[pn.parName] = 1
@@ -152,11 +160,6 @@ function exactMemberOf(u: i32, t: i32): i32 {
   if u < 0 || u >= T.tys.length || t < 0 || t >= T.tys.length { return -1 }
   const un = tyAt(u)
   if !(un is TyUnion) || tyAt(t) is TyUnion { return -1 }
-  // Only a union of primitives: a literal, record or list member can be stored apart from its
-  // own type inside the union, which the copy would read wrong.
-  for m in un.uMembers {
-    if !primMember(m) { return -1 }
-  }
   for m in un.uMembers {
     if tySame(m, t) { return m }
   }
