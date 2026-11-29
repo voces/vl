@@ -1,4 +1,4 @@
-// `vl build`'s input is the first argument that is neither a flag nor a flag's value (D18023): a
+// `vl build`'s input is the first argument that is neither a flag nor a flag's value (D18024): a
 // flag may come before or after the file, and a path that begins with `-` is given after `--`.
 //
 // @test-timing native
