@@ -13508,6 +13508,20 @@ type so one is chosen": a union value holds one function, so choosing an arm sil
 arbitrary, a design refusal rather than a capability gap. One that fits none keeps the assign
 refusal. The coordinator ruled it, lane START-2 built it.
 
+## A function's result row stores its kind and slots; its type is derived at use (coordinator ruling, 2026-11-28) — D17891, D17906
+
+The readers of a function's result rep read its `buildFnMap` row: `fRetKind`, and the slot one
+derivation (`cloRetValSlot`) takes from the kind and the result type. The type itself is not stored.
+It is `cloRetResultTy`, the annotation's type or `fnRetBuiltTy`, read at use. The built type is a
+late fact: a stamped row or an open list's built type settles during emit, after the row is written,
+so a type snapshotted at the writer named an earlier type id than the one the function is built at
+(31 oracle cases). Its -1s were reads made before `buildFnMap` had built the row, not missing
+rows. A second writer is what the fold exists to remove. "Derived at use" is sound only
+once nothing reads the type before it settles, which is not true on master today: a signature key
+is read before the stamped and open-list types settle, and those paths mint. That is D17906, and
+until it lands this ruling holds the readers to one derivation, not to a settled one. The
+coordinator ruled it, amending an earlier ruling that stored the type; lane I8-PREP built it.
+
 ## The eta re-check does not refuse a call through a set the first check tagged (coordinator ruling, 2026-11-28) — D17107, D17896
 
 - `fnTagDecide` runs twice when the eta re-check is asked for. The coordinator ruled the tag decisions monotone across that restart: a set the first check tagged is not un-tagged by the re-check, which applies the first check's plan for it (as the decision after the elaboration keeps the check's plans).

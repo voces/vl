@@ -694,6 +694,15 @@ Source grew from 298,771 to 310,731 lines (+4.0%), and fuel grew 41.9%.
 - No other interval moved more than 1%. The baseline is rewritten at `1cadabfaa` (134.99G):
   the rise is attributed row by row, and D6130 stays open to carry the avoidable part.
 
+## An end-of-emit probe returns its failure
+
+A debug probe that compares a state at the end of emit runs after `emitProgramRun`. There an
+`emitFail` it ignores only empties the module: the oracle reports "the emitted module failed to
+validate" with no message, so the control looks quiet. Return it from `emitProgram`, as the
+`sealEpoch` check does (`if rc >= 0 && probe() < 0 { return -1 }`). Key a per-function record by
+the function's node, not its `fnStmts` position, which a phase re-points; and reset it at the top of
+`emitProgram`, which an aborted run leaves stale (measured on D17906).
+
 ## Guards
 
 Four, and they fire at different moments. Profiling is what you do AFTER one of them does.
