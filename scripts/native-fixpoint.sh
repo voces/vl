@@ -22,7 +22,7 @@ VL="${VL:-scripts/vl-host/target/release/vl}"
 # first heap, owned by scripts/self-compile-gc.sh (DECISIONS.md, "The self-compile runs under
 # copying from a 2 GiB heap").
 . scripts/self-compile-gc.sh
-SEED="${SEED:-build/vl-compiler.wasm}"
+SEED="${SEED:-$(scripts/fixpoint-seed.sh build/vl-compiler.wasm)}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 

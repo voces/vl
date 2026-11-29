@@ -6083,6 +6083,27 @@ fixpoint compiles `tests/cases/expressions/long-operator-chain.vl` in 600 KB, th
 needs over 984 KB (V8's default), and the oracle failed it plus three later cells that shared
 the overflowed instance. `--no-inline=*` gives back that stack for about 1.5G of the fuel.
 
+**CI and gate jobs refresh with `--optimized` (coordinator, 2026-11-29).** In those jobs, many
+compiles follow one refresh. There the working seed is this same published form: `refresh-compiler.sh --optimized`, through
+`scripts/optimize-seed.sh`, with the plain fixpoint kept beside it at
+`build/vl-compiler.fixpoint.wasm` and a marker naming its hash. Every tool that measures the seed
+itself (`seed-size`, `self-compile-time`, `plumb-shape-cost`, `late-demands`, `native-fixpoint`,
+`self-compile-pair`) reads the fixpoint through `scripts/fixpoint-seed.sh`, so no baseline moves.
+The local edit-refresh-run loop stays plain: the derivation costs 10.6 s wall and 33 CPU-s, and its
+compile-back check one more self-compile. Measured on master `3b693879f`, median of 3:
+
+| seed | size | L2 guest fuel | self-compile wall | peak live | collections |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| plain fixpoint | 7,109,909 B | 108.07G | 48.92 s | 1,321,070 KiB | 27 |
+| published (`-O`, no inline) | 5,859,279 B | 102.79G (−4.9%) | 45.20 s (−7.6%) | 1,317,934 KiB | 24 |
+
+With the published form standing as `build/vl-compiler.wasm`, the V8 corpus oracle passes (9,784 of
+9,784). Across all 26,130 corpus programs, the two forms emit byte-identical output and the same exit codes and errors. The per-PR L2
+deltas of #10938, #10939 and #10941 match within 0.002% under either form (an inlined `-O`
+candidate, measured the same day). The gate's verdicts would not move, so the gates keep
+measuring a plain candidate. `VL_SEED_PLAIN=1` keeps a machine without binaryen on the plain seed,
+and says so; nothing falls back silently.
+
 ## An unbounded `<T>` is an ENTIRELY OPEN HOLE, and its refusal is the hole's sentence (owner, 2026-09-03) — D1431, BUILT
 
 > VL's banner feature is inference. An explicit generic `T` should function the same as an

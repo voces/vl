@@ -60,7 +60,7 @@ VL="${VL:-scripts/vl-host/target/release/vl}"
 # scripts/self-compile-gc.sh, so this row times the build the other self-compile rows run.
 # Fuel does not depend on the collector; the heap headroom below does.
 . scripts/self-compile-gc.sh
-SEED="${SEED:-build/vl-compiler.wasm}"
+SEED="${SEED:-$(scripts/fixpoint-seed.sh build/vl-compiler.wasm)}"
 SRC="${SRC:-compiler/entry.vl}"
 BASELINE="${BASELINE:-scripts/self-compile-baseline.json}"
 LEDGER="${LEDGER:-scripts/self-compile-ledger.txt}"
