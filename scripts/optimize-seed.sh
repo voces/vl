@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Write the PUBLISHED form of a proven seed: binaryen 130 `-O` with inlining off.
 #
-#   scripts/optimize-seed.sh [<fixpoint>] [<out>]    # defaults build/vl-compiler.wasm, build/publish/vl-compiler.wasm
+#   scripts/optimize-seed.sh [<fixpoint>] [<out>]    # defaults the checkout's fixpoint (scripts/fixpoint-seed.sh), build/publish/vl-compiler.wasm
 #
 # <fixpoint> must already be proven (refresh-compiler.sh --prove-fixpoint, native-fixpoint.sh).
 # The output ships only when it compiles compiler/entry.vl back to <fixpoint> byte for byte, so
@@ -14,7 +14,7 @@ cd "$(dirname "$0")/.."
 
 VL="${VL:-scripts/vl-host/target/release/vl}"
 . scripts/self-compile-gc.sh
-IN="${1:-build/vl-compiler.wasm}"
+IN="${1:-$(scripts/fixpoint-seed.sh build/vl-compiler.wasm)}"
 OUT="${2:-build/publish/vl-compiler.wasm}"
 [ -x "$VL" ] || { echo "missing vl binary: $VL (cd scripts/vl-host && cargo build --release)"; exit 1; }
 [ -s "$IN" ] || { echo "missing fixpoint seed: $IN (scripts/refresh-compiler.sh --prove-fixpoint)"; exit 1; }
