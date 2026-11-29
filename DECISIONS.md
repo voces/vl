@@ -13626,6 +13626,19 @@ list guard. Two reasons: it is the proof plain builds have (`ir_bce` runs under 
 at I8 (`ir-design-2026-11.md` §1.2), when range loops lower as native `SLoop`s with the copies
 as real `v + k` temps. The coordinator ruled it, lane COV-START built it.
 
+## A delivered-keyed call has one key and one layout (coordinator ruling, 2026-11-29) — D17797
+
+A call whose argument the tag decision delivers as its closure (`ftCloFieldHand`, which replaces
+D16738's rung) is keyed at that closure through its rep row (`cbaRowDelivered`), and that is the
+call's one instance key: every writer of a key for the call reads one reader
+(`callInstKeyDelivered`, `callInstKeyBind`, `callInstKeyTyOf`), and a call reaching a second key is
+refused loudly (`elabOneKeyAt`, `elabOneKeyCheck`). The delivered value is the closure master's
+closure path hands the same parameter, so the instance is master's closure-path instance: one
+build fact in the record solve builds the call's result at that instance's result, with the
+`const` holding it and each field read off them, and emit reads those nodes as built
+(`builtAtKeyOf`). The checker's own types are untouched, and D15172's transparency test still
+guards record adoption. The coordinator ruled it; lane COV-UNION built it.
+
 ## Range loops lower as native loops, unrolled by a proven induction; `ir_bce` runs at every rung (coordinator ruling, 2026-11-29)
 
 This supersedes the entry above. Every range loop the IR builds is a native `SLoop`. A wrap exit
