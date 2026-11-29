@@ -786,6 +786,8 @@ the emitted allocation path: [D17919](inventory/D17919.md).
 
 Four, and they fire at different moments. Profiling is what you do AFTER one of them does.
 
+A wall-time claim under 10% must be paired and interleaved (base then candidate each round, on one seed pair), reporting each pair's sign and the median paired delta (coordinator ruling 2026-11-29). The self-compile's wall spread at one setting is 4.2–5.4 s on about 50 s, so a single run or a comparison of medians cannot read a smaller effect (`refactor-notes/2026-11-29-allocation-wall-ceiling.md`).
+
 A map `.delete` anywhere in compiler/*.vl reserves the map delete family for every map program-wide (emit_sections.vl's reservation), about +0.5% fuel; prefer a stack or a tombstone.
 
 * **`tests/vl_scaling_shape_test.ts`** — nine pairs, the same work reshaped along one axis
