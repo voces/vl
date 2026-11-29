@@ -9,19 +9,42 @@ import {
   OStr,
   OVar,
   Opnd,
+  RCopy,
   RGetField,
   RMakeRec,
+  RPrimOp,
+  SArmSite,
+  SArmWrite,
   SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SCellSet,
+  SCoalBox,
   SDrop,
+  SEffect,
+  SForIn,
+  SGlobalSet,
+  SIf,
+  SIntSwitch,
   SLet,
+  SListSet,
+  SLoop,
+  SRawOp,
+  SReturn,
   SSetField,
+  SSwitch,
+  STrap,
   irNodeNew,
   irPushBodies,
+  irRhsOpnds,
   irVarNew,
+  repIsScalar,
   repSubWord,
 } from "./ir"
 import { IrDu, irDuDefs, irDuOf, irDuUses } from "./ir_defuse"
 import { irNodeKeyed } from "./ir_dce"
+import { irEffectPure, irRhsEffect } from "./ir_effect"
 import { RRecord, repNodeAt, repNodeKids, repTyOf } from "./emit_rep"
 
 // Splits every local record of `f` that qualifies; answers how many alias classes it split.
@@ -37,7 +60,9 @@ export function irRecSroa(f: IrFn, noValue: i32): i32 {
     const mk = recordRoot(f, d, v)
     if mk >= 0 {
       const cls = recAliasClass(f, d, v, hidden)
-      if cls.length > 0 && splitClass(f, d, mk, cls, noValue) { n = n + 1 }
+      if cls.length > 0 && splitClass(f, d, mk, cls, noValue, hidden) {
+        n = n + 1
+      }
     }
     v = v + 1
   }
@@ -52,7 +77,8 @@ function holdsRecord(f: IrFn): boolean {
   return false
 }
 
-// The temps a side table consumes without an operand naming them (as `irDce` reads them).
+// The variables no class may hold: the temps a side table consumes without an operand naming
+// them (as `irDce` reads them), and every out-variable.
 function hiddenVars(f: IrFn): {[i32]: boolean} {
   const h: {[i32]: boolean} = Map()
   for k in f.irSkipBase.keys() {
@@ -61,12 +87,31 @@ function hiddenVars(f: IrFn): {[i32]: boolean} {
   }
   for k in f.irPushRecv.keys() { h[k] = true }
   for t in f.irNoTail { h[t] = true }
+  // A statement's out-variable is written once per arm, so no member may be one.
+  for n in f.irNodes {
+    const o = outVarOf(n)
+    if o >= 0 { h[o] = true }
+  }
   return h
+}
+
+function outVarOf(n: IrNode): i32 {
+  return match n {
+    SBlock => n.bkOut
+    SIf => n.siOut
+    SSwitch => n.swOut
+    SIntSwitch => n.isOut
+    SCoalBox => n.cbOut
+    SArmSite => n.saOut
+    // these kinds write no out-variable
+    SArmWrite | SAssign | SBoundsCheck | SBr | SCellSet | SDrop | SEffect | SForIn | SGlobalSet | SLet | SListSet | SLoop | SRawOp | SReturn | SSetField | STrap => -1
+  }
 }
 
 // The `SLet` node that defines `v` as a splittable record literal, else -1: its one definition,
 // a plain struct literal built by its fields (no stash, no variant) at a rep whose every kid is a
-// field the literal writes and no kid is a sub-word slot, which a `struct.set` truncates.
+// scalar field the literal writes: a local of that rep has a default, and no kid is a sub-word
+// slot, which a `struct.set` truncates.
 function recordRoot(f: IrFn, d: IrDu, v: i32): i32 {
   if f.irVars[v].vKind == "param" { return -1 }
   const defs = irDuDefs(d, v)
@@ -86,7 +131,13 @@ function recordRoot(f: IrFn, d: IrDu, v: i32): i32 {
   if kids.length == 0 || kids.length != r.mrFields.length { return -1 }
   let k = 0
   while k < kids.length {
-    if repSubWord(kids[k]) || opRep(f, r.mrFields[k]) != kids[k] { return -1 }
+    if (
+      !repIsScalar(kids[k])
+      || repSubWord(kids[k])
+      || opRep(f, r.mrFields[k]) != kids[k]
+    ) {
+      return -1
+    }
     k = k + 1
   }
   return id
@@ -148,7 +199,7 @@ function fieldUse(f: IrFn, n: IrNode, m: i32, kids: i32[]): boolean {
 }
 
 // Rewrites class `cls` whose literal is node `mk`: each field moves into a fresh local, a read
-// becomes a copy of its local (its destination held as a local), a store an assignment to it, and
+// becomes a copy of its local, a store an assignment to it, and
 // the literal and every copy between members a drop. True once the class is rewritten.
 function splitClass(
   f: IrFn,
@@ -156,12 +207,21 @@ function splitClass(
   mk: i32,
   cls: i32[],
   noValue: i32,
+  hidden: {[i32]: boolean},
 ): boolean {
   const let0 = f.irNodes[mk]
   if !(let0 is SLet) { return false }
   const r = let0.lRhs
   if !(r is RMakeRec) { return false }
   const kids = repNodeKids(f.irVars[cls[0]].vRep)
+  const body = bodyHolding(f, mk)
+  if body.length == 0 || !fieldsUnstaged(f, body, mk, r, hidden) {
+    return false
+  }
+  for k in r.mrLayout {
+    if k < 0 || k >= kids.length { return false }
+  }
+  if r.mrLayout.length != kids.length { return false }
   const locals: i32[] = []
   for k in kids { locals.push(irVarNew(f, k, repTyOf(k), "local", -1)) }
   // Every use, decided before any node changes, so the rewrite reads the use sets it proved.
@@ -175,17 +235,11 @@ function splitClass(
       }
     }
   }
-  const body = bodyHolding(f, mk)
-  if body.length == 0 { return false }
   const inits: IrNode[] = []
-  let k = 0
-  while k < kids.length {
-    inits.push({ asDst: locals[k], asSrc: r.mrFields[k] })
-    k = k + 1
-  }
+  for k in r.mrLayout { inits.push({ asDst: locals[k], asSrc: r.mrFields[k] }) }
   for u in uses {
     const n = f.irNodes[u]
-    f.irNodeRep[u] = noValue
+    if !(n is SLet) { f.irNodeRep[u] = noValue }
     if n is SSetField {
       f.irNodes[u] = { asDst: locals[n.sfIx], asSrc: n.sfSrc }
     } else if n is SAssign {
@@ -195,13 +249,71 @@ function splitClass(
     } else if n is SLet {
       const g = n.lRhs
       if g is RGetField {
-        f.irVars[n.lDst].vKind = "local"
-        f.irNodeTy[u] = -1
-        f.irNodes[u] = { asDst: n.lDst, asSrc: { ov: locals[g.gfIx] } }
+        const cp: RCopy = { cpV: { ov: locals[g.gfIx] } }
+        f.irNodes[u] = { lDst: n.lDst, lRhs: cp }
       }
     }
   }
   return spliceInits(f, body, mk, inits, noValue)
+}
+
+// Whether no field of literal `mk` is staged on the stack below another: every temp a field reads,
+// through its definition's operands, is defined earlier in `body`, and every statement from the
+// first of them up to the literal is a pure primitive `let`, which the lowering writes where read.
+function fieldsUnstaged(
+  f: IrFn,
+  body: i32[],
+  mk: i32,
+  r: RMakeRec,
+  hidden: {[i32]: boolean},
+): boolean {
+  let p = 0
+  while p < body.length && body[p] != mk { p = p + 1 }
+  if p >= body.length { return false }
+  let first = p
+  const todo: Opnd[] = []
+  for o in r.mrFields {
+    // An out-variable holds a valued statement's value, which the lowering may stage.
+    if o is OVar && (hidden[o.ov] ?? false) { return false }
+    todo.push(o)
+  }
+  let i = 0
+  while i < todo.length {
+    const o = todo[i]
+    i = i + 1
+    if (
+      o is OVar
+      && o.ov >= 0
+      && o.ov < f.irVars.length
+      && f.irVars[o.ov].vKind == "temp"
+    ) {
+      let q = 0
+      while q < p && !definesVar(f.irNodes[body[q]], o.ov) { q = q + 1 }
+      if q >= p { return false }
+      if q < first { first = q }
+      const dn = f.irNodes[body[q]]
+      if dn is SLet {
+        for x in irRhsOpnds(dn.lRhs) { todo.push(x) }
+      }
+    }
+  }
+  let q = first
+  while q < p {
+    const n = f.irNodes[body[q]]
+    if (
+      !(n is SLet)
+      || !(n.lRhs is RPrimOp)
+      || !irEffectPure(irRhsEffect(n.lRhs))
+    ) {
+      return false
+    }
+    q = q + 1
+  }
+  return true
+}
+
+function definesVar(n: IrNode, v: i32): boolean {
+  return n is SLet && n.lDst == v
 }
 
 // The body that lists node `id`, found by the walk `irDce` takes; empty where none does.
