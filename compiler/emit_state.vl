@@ -1291,14 +1291,15 @@ export let gMemLogIdx = 0
 // Shared runtime helpers: module functions synthesized once per module and `call`ed from every
 // lowering site that would otherwise inline them. `-1` = not emitted. The string, UTF-8, `s.bytes`
 // and string-keyed map helpers are tail rows: each takes its index when a site first calls it.
-export let gHelpStrHash = -1   // (str) -> i32: masked non-negative FNV-1a hash
-export let gHelpStrEq = -1     // (a, b) -> i32: element-wise string equality (0/1)
-export let gHelpStrConcat = -1 // (a, b) -> (ref str): fresh a+b string
-export let gHelpUtf8Dec = -1   // (back, i, end) -> i32: (width << 24) | code point
-export let gHelpUtf8Enc = -1   // (back, start, len) -> (ref str): UTF-8-encode code points
-export let gHelpUtf8CpLen = -1 // (str) -> i32: the code-point count of a view, O(n)
-export let gHelpStrBytes = -1  // (str) -> (ref u8[]): the view's bytes as a packed list
-export let gHelpMapProbe = -1  // (keyHash, index, hashes, live, keysBack, key) -> probe slot
+export let gHelpStrHash = -1    // (str) -> i32: masked non-negative FNV-1a hash
+export let gHelpBoxPayload = -1 // (union value) -> anyref: a payload box's field, else the value
+export let gHelpStrEq = -1      // (a, b) -> i32: element-wise string equality (0/1)
+export let gHelpStrConcat = -1  // (a, b) -> (ref str): fresh a+b string
+export let gHelpUtf8Dec = -1    // (back, i, end) -> i32: (width << 24) | code point
+export let gHelpUtf8Enc = -1    // (back, start, len) -> (ref str): UTF-8-encode code points
+export let gHelpUtf8CpLen = -1  // (str) -> i32: the code-point count of a view, O(n)
+export let gHelpStrBytes = -1   // (str) -> (ref u8[]): the view's bytes as a packed list
+export let gHelpMapProbe = -1   // (keyHash, index, hashes, live, keysBack, key) -> probe slot
 // The i32-KEYED probe and resize: a linear scan over the (key, entry) pair index, which compares
 // with `i32.eq` and never reads the entries. A tail row, minted on first call.
 export let gHelpMapProbeI32 = -1 // (index, key) -> probe slot
@@ -1389,6 +1390,8 @@ export const HELP_MAP_COMPACT = 13
 // The entry-answering probes (`gHelpMapEntry*`); map compaction rows stay below them.
 export const HELP_MAP_ENTRY = 524285
 export const HELP_MAP_ENTRY_I32 = 524286
+// The union payload reader (`boxPayload`); map compaction rows stay below it.
+export const HELP_BOX_PAYLOAD = 524284
 // A list grow helper `HELP_LIST_GROW + <grow row>`.
 export const HELP_LIST_GROW = 524288
 // A mono-valued map get helper `HELP_MAP_GET + <get row>`; grow rows stay below it.
@@ -1462,6 +1465,10 @@ function tailHelpPush(kind: i32): i32 {
 }
 
 // Each shared helper's function index, minted on first ask.
+export function helpBoxPayloadFn(): i32 {
+  if gHelpBoxPayload < 0 { gHelpBoxPayload = tailHelpPush(HELP_BOX_PAYLOAD) }
+  return gHelpBoxPayload
+}
 export function helpStrHashFn(): i32 {
   if gHelpStrHash < 0 { gHelpStrHash = tailHelpPush(HELP_STR_HASH) }
   return gHelpStrHash
@@ -1630,6 +1637,8 @@ export const SYNTH_CONST_LIST = 2
 // and that buffer's frontier (`(mut i32)`), minted as a pair, so they outlive one call (D2669).
 export const SYNTH_SITE_BUF = 3
 export const SYNTH_SITE_EDGE = 4
+// The one null-tagged union box every `null` of a boxed union reads (`boxNullNew`).
+export const SYNTH_NULL_BOX = 5
 export let gSynthBase = -1
 export let gSynthKind: i32[] = []
 export let gSynthArg: i32[] = []
@@ -1653,6 +1662,23 @@ export function synthGlobalIdx(kind: i32, arg: i32): i32 {
   gSynthArg.push(arg)
   gSynthInit.push([])
   return gSynthBase + gSynthKind.length - 1
+}
+
+// The shared null box's global, minted on first ask; -1 where no global can be read.
+let nullBoxSynth = -1
+export function synthNullBoxReset() {
+  nullBoxSynth = -1
+  return 0
+}
+export function synthNullBoxIdx(): i32 {
+  if gSynthBase < 0 || gConstExprEmit { return -1 }
+  if nullBoxSynth < 0 {
+    nullBoxSynth = gSynthKind.length
+    gSynthKind.push(SYNTH_NULL_BOX)
+    gSynthArg.push(uBoxPIdx)
+    gSynthInit.push([])
+  }
+  return gSynthBase + nullBoxSynth
 }
 
 // How many synthetic globals the bodies have minted so far.
@@ -1804,7 +1830,11 @@ export let cloSigTagNames: string[] = []
 // The canonical id of each slot's function type, parallel to `cloSigTagNames`: the slot's key.
 export let cloSigTagIds: i32[] = []
 export let uTags: i32[] = []
+// The union box root `(sub (struct i32))`, every union's valtype; a record arm whose heap carries
+// its tag as the id is its own box (`armSelfBoxed`). `uBoxPIdx` is the box of every other arm,
+// `(sub $uBox (struct i32 anyref))`.
 export let uBoxIdx = 0
+export let uBoxPIdx = 0
 // `uVarTwin` is the twin column (see `sTwin`) for the variant layer, collapsing the same
 // variant name pushed by two unions and structural twins (`Cat`/`Kot`) onto one heap type —
 // without it, two occurrences mint distinct rec-group types and a twin flowing where the other is expected fails validation.
@@ -2988,6 +3018,7 @@ export function emitStateReset() {
   svViewTy = []
   tailCallTable = -1
   uBoxIdx = 0
+  uBoxPIdx = 0
   unionSinkBase = 0
   vbF32Idx = 0
   vbF64Idx = 0
