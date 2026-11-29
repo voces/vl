@@ -133,7 +133,10 @@ Ranked by what the self-compile would lose; the benchmarks agree on 3 and add re
    bound is in the loop), and grow by doubling everywhere. Win: a share of the 4.0 GB, collector
    time first; measure growth copies before estimating.
 2. **List headers: 43.1% of count.** 106.5M headers for 60.4M backings: 46M more headers than
-   backings, so at least that many headers share a backing or have none.
+   backings, so at least that many headers share a backing or have none. The census cannot tell which: it
+   counts a header's `struct.new`, not where its backing came from, so a slice or view, a header
+   copy, a `map` result over a reused array, and a backing made once in a global initializer
+   (not counted) all read the same.
    Fixing items: one shared empty list, and scalar replacement of a header that does not escape
    the function (list-header hoisting). Win: up to about 46M allocations, 19% of count, from those
    headers alone.
