@@ -13,7 +13,13 @@
 # base's, and the COLLECTIONS at the pinned 2 GiB first heap past the base's + 2 (one collection is
 # about 5%, so +2 catches a doubling-class rise and lets an honest PR allocate a little more). Both
 # are counts the copying heap reports the same on every run; both are in the baseline, accepted like
-# fuel. The bytes allocated are not measured (D17919).
+# fuel.
+#
+# ALLOCATION, beside them: the count and the field bytes of every guest allocation the candidate
+# makes compiling the compiler (`scripts/alloc-census.ts --self`, counters the census rewrites into
+# the seed, so no engine, heap or load moves them). Each fails past the per-PR tier (+1%) on the
+# base's own reading; accepted like fuel. Whether an allocation cut is KEPT is decided by paired
+# wall runs, never here (profiling-the-compiler.md, Guards).
 #
 # It is a tripwire, not a measurement. A cost regression does not slow the SOURCE, it
 # slows the compiler BUILT from it — stage 3 runs the old compiler and stays fast, so an
@@ -38,6 +44,8 @@
 #   SELF_COMPILE_BASE_FUEL=<fuel>                  # that base's L2 fuel, when the caller measured it
 #   SELF_COMPILE_BASE_COLLECTIONS=<n>              # that base's collections at the pinned heap (else the baseline's)
 #   SELF_COMPILE_BASE_LIVE_KIB=<kib>               # that base's peak live set (else the baseline's)
+#   SELF_COMPILE_BASE_ALLOCS=<n>                   # that base's allocation count (else the baseline's)
+#   SELF_COMPILE_BASE_ALLOC_BYTES=<bytes>          # that base's allocated field bytes (else the baseline's)
 #   SELF_COMPILE_BASE_SEED=<wasm>                  # that base's fixpoint seed, saving its two rebuilds
 #
 # THE PHASE SPLIT is printed, never graded: the run's fuel shared out by guest-profile sample
@@ -120,6 +128,25 @@ LIVE_KIB=$(sed -n 's/.*peak live after a collection: \([0-9][0-9]*\) KiB.*/\1/p'
 [ -n "$LIVE_KIB" ] || { echo "this host prints no peak live set under \$VL_GC_STATS=1; rebuild scripts/vl-host"; exit 1; }
 COLL=$(sed -n 's/.*compile gc collections: \([0-9][0-9]*\),.*/\1/p' "$WORK/t")
 [ -n "$COLL" ] || { echo "this host prints no collection count under \$VL_GC_STATS=1; rebuild scripts/vl-host"; exit 1; }
+# The allocation census of seed $1 compiling $SRC, run from the checkout $2 (its compiler/ and
+# std/): "<count> <bytes>". The fuel run proves the output, so the census skips its reference run.
+# $ALLOC_CENSUS names the census command (a test's stand-in prints a canned row).
+ROOT=$(pwd)
+ALLOC_CENSUS="${ALLOC_CENSUS:-deno run -A --no-check $ROOT/scripts/alloc-census.ts}"
+alloc_of() {
+  local seed="$1" dir="$2" vl row n b
+  vl=$(realpath "$VL")
+  # shellcheck disable=SC2086
+  row=$(cd "$dir" && VL="$vl" timeout 900 $ALLOC_CENSUS \
+    --json --no-same-output --self "$seed" "$SRC" 2> "$WORK/ac.err" | tail -1) || return 1
+  n=$(printf '%s' "$row" | sed -n 's/.*"total_count":\([0-9][0-9]*\).*/\1/p')
+  b=$(printf '%s' "$row" | sed -n 's/.*"total_bytes":\([0-9][0-9]*\).*/\1/p')
+  [ -n "$n" ] && [ -n "$b" ] || return 1
+  echo "$n $b"
+}
+read -r ALLOCS ALLOC_BYTES <<< "$(alloc_of "$(realpath "$SEED")" "$ROOT")" \
+  || { echo "the allocation census of the candidate failed:"; cat "$WORK/ac.err"; exit 1; }
+[ -n "$ALLOC_BYTES" ] || { echo "the allocation census of the candidate failed:"; cat "$WORK/ac.err"; exit 1; }
 CAP_KIB=$((2 * 1024 * 1024))
 LIVE_PCT=$((100 * LIVE_KIB / CAP_KIB))
 echo "L2 self-compile peak live set $((LIVE_KIB / 1024)) MiB, ${LIVE_PCT}% of the 2 GiB a copying heap can hold (fails past 75%)"
@@ -132,10 +159,10 @@ fi
 
 if [ "$WRITE" = 1 ]; then
   COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
-  printf '{\n"fuel": %s,\n"collections": %s,\n"peak_live_kib": %s,\n"factor": %s,\n"tier": %s,\n"commit": "%s",\n"note": "candidate compiles the compiler, VL_FUEL=1 guest fuel: a count, so load cannot move it; collections at the pinned 2 GiB heap and the peak live set beside it. A rise past the tier is accepted with scripts/self-compile-time.sh --write-baseline and a line in scripts/self-compile-ledger.txt; write it from a fixpoint seed"\n}\n' \
-    "$FUEL" "$COLL" "$LIVE_KIB" "$FACTOR" "$TIER" "$COMMIT" > "$BASELINE"
-  echo "wrote $BASELINE: fuel $FUEL, collections $COLL, peak live $LIVE_KIB KiB (${CPU}s CPU, not recorded)"
-  echo "now add its line to $LEDGER: $FUEL<TAB>$COMMIT<TAB><PR><TAB><delta and mechanism>"
+  printf '{\n"fuel": %s,\n"collections": %s,\n"peak_live_kib": %s,\n"alloc_count": %s,\n"alloc_bytes": %s,\n"factor": %s,\n"tier": %s,\n"commit": "%s",\n"note": "candidate compiles the compiler, VL_FUEL=1 guest fuel: a count, so load cannot move it; collections at the pinned 2 GiB heap and the peak live set beside it; the count and field bytes of its allocations (scripts/alloc-census.ts). A rise past the tier is accepted with scripts/self-compile-time.sh --write-baseline and a line in scripts/self-compile-ledger.txt; write it from a fixpoint seed"\n}\n' \
+    "$FUEL" "$COLL" "$LIVE_KIB" "$ALLOCS" "$ALLOC_BYTES" "$FACTOR" "$TIER" "$COMMIT" > "$BASELINE"
+  echo "wrote $BASELINE: fuel $FUEL, collections $COLL, peak live $LIVE_KIB KiB, allocations $ALLOCS ($ALLOC_BYTES bytes) (${CPU}s CPU, not recorded)"
+  echo "now add its line to $LEDGER: $FUEL<TAB>$COMMIT<TAB><PR><TAB><delta and mechanism><TAB>$ALLOCS<TAB>$ALLOC_BYTES"
   exit 0
 fi
 
@@ -185,7 +212,8 @@ base_fuel() {
   local ref="$1" tree key cache dir fix
   tree=$(git rev-parse --verify --quiet "$ref:compiler") || { echo "base $ref: no compiler/ tree" >&2; return 1; }
   dir="$WORK/base"; mkdir -p "$dir"
-  git archive "$ref" compiler deno.json | tar -x -C "$dir" || return 1
+  # std/ too, which the census reads an import from; a base without one archives none.
+  git archive "$ref" compiler deno.json $(git ls-tree --name-only "$ref" std) | tar -x -C "$dir" || return 1
   # Built from inside the exported tree by the same relative path as the candidate's $SRC: the
   # path is compiled in, so another spelling of it costs other fuel.
   local vl seed; vl=$(realpath "$VL"); seed=$(realpath "$SEED")
@@ -201,10 +229,15 @@ base_fuel() {
   key=$( { echo "$tree"; sha256sum < "$fix"; sha256sum < "$VL"; echo "$SRC $VL_COMPILE_GC $VL_COMPILE_GC_HEAP"; } \
     | sha256sum | cut -c1-24 ) || return 1
   cache="${XDG_CACHE_HOME:-$HOME/.cache}/vl/base-fuel-seed/$key"
-  # An entry from before the memory readings has no collections or live set: measured again.
+  # An entry from before the memory readings has no collections or live set: measured again. One
+  # from before the allocation readings takes its census alone.
   if [ -s "$cache/fuel" ] && [ -s "$cache/collections" ] && [ -s "$cache/live" ]; then
     if cmp -s "$cache/seed.wasm" "$fix"; then
-      echo "$(cat "$cache/fuel") $(cat "$cache/collections") $(cat "$cache/live")"; return 0
+      if [ ! -s "$cache/allocs" ]; then
+        local am; am=$(alloc_of "$fix" "$dir") || return 1
+        read -r am1 am2 <<< "$am"; echo "$am1" > "$cache/allocs"; echo "$am2" > "$cache/alloc_bytes"
+      fi
+      echo "$(cat "$cache/fuel") $(cat "$cache/collections") $(cat "$cache/live") $(cat "$cache/allocs") $(cat "$cache/alloc_bytes")"; return 0
     fi
     echo "base $ref: cache entry $key holds another seed; measured again" >&2
   fi
@@ -218,9 +251,12 @@ base_fuel() {
   c=$(sed -n 's/.*compile gc collections: \([0-9][0-9]*\),.*/\1/p' "$WORK/bt")
   l=$(sed -n 's/.*peak live after a collection: \([0-9][0-9]*\) KiB.*/\1/p' "$WORK/bt")
   [ -n "$f" ] && [ -n "$c" ] && [ -n "$l" ] || return 1
+  local am a1 a2; am=$(alloc_of "$fix" "$dir") || return 1
+  read -r a1 a2 <<< "$am"
   mkdir -p "$cache" && cp "$fix" "$cache/seed.wasm" && echo "$f" > "$cache/fuel" \
-    && echo "$c" > "$cache/collections" && echo "$l" > "$cache/live"
-  echo "$f $c $l"
+    && echo "$c" > "$cache/collections" && echo "$l" > "$cache/live" \
+    && echo "$a1" > "$cache/allocs" && echo "$a2" > "$cache/alloc_bytes"
+  echo "$f $c $l $a1 $a2"
 }
 BASEREF="${SELF_COMPILE_BASE:-$(git merge-base HEAD origin/master 2>/dev/null || true)}"
 # A default base behind origin/master's tip grades this tree against the merges since too: warned,
@@ -233,6 +269,7 @@ if [ -z "${SELF_COMPILE_BASE:-}" ] && [ -n "$BASEREF" ] && [ -n "$TIP" ] \
 fi
 PRBASE="${SELF_COMPILE_BASE_FUEL:-}"; PRFROM="base fuel given"
 PRCOLL="${SELF_COMPILE_BASE_COLLECTIONS:-}"; PRLIVE="${SELF_COMPILE_BASE_LIVE_KIB:-}"
+PRALLOCS="${SELF_COMPILE_BASE_ALLOCS:-}"; PRALLOCB="${SELF_COMPILE_BASE_ALLOC_BYTES:-}"
 # A RISE THIS TREE ACCEPTS (coordinator ruling, 2026-11-29): its baseline is not its base's, and the
 # ledger's last line (which names that fuel, checked above) is one this tree adds, naming this PR
 # when the PR is known ($SELF_COMPILE_PR, else a pull request's $GITHUB_REF). The per-PR tier then
@@ -256,19 +293,20 @@ if [ -n "$BASEREF" ] && [ "$BASEREF" != none ]; then
       exit 1
     fi
     PRBASE="$BASE"; PRFROM="the baseline this tree accepts, ledgered by ${LASTPR:-its last line}"
-    PRCOLL=""; PRLIVE=""
+    PRCOLL=""; PRLIVE=""; PRALLOCS=""; PRALLOCB=""
   fi
 fi
 # A tree that is its own base (master itself, compiler/ unedited) is graded on its own reading.
 if [ -z "$PRBASE" ] && [ -n "$BASEREF" ] && [ "$BASEREF" != none ] \
   && [ "$(git rev-parse "$BASEREF" 2>/dev/null)" = "$(git rev-parse HEAD 2>/dev/null)" ] \
   && git diff --quiet HEAD -- compiler deno.json 2>/dev/null; then
-  PRBASE="$FUEL"; PRCOLL="$COLL"; PRLIVE="$LIVE_KIB"; PRFROM="the tree is its own base"
+  PRBASE="$FUEL"; PRCOLL="$COLL"; PRLIVE="$LIVE_KIB"; PRALLOCS="$ALLOCS"; PRALLOCB="$ALLOC_BYTES"
+  PRFROM="the tree is its own base"
 fi
 if [ -z "$PRBASE" ] && [ -n "$BASEREF" ] && [ "$BASEREF" != none ]; then
   [ -f "$WORK/warm.vl" ] || printf 'print(1)\n' > "$WORK/warm.vl"
   if BASEM=$(base_fuel "$BASEREF"); then
-    read -r PRBASE PRCOLL PRLIVE <<< "$BASEM"
+    read -r PRBASE PRCOLL PRLIVE PRALLOCS PRALLOCB <<< "$BASEM"
     PRFROM="base $(git rev-parse --short "$BASEREF")"
   else
     PRBASE=""
@@ -280,6 +318,8 @@ fi
 # A base given by fuel alone, or the ledgered fallback, grades memory on the baseline's readings.
 [ -n "$PRCOLL" ] || PRCOLL=$(awk -F'[:,]' '/"collections"/{gsub(/[^0-9]/, "", $2); print $2}' "$BASELINE")
 [ -n "$PRLIVE" ] || PRLIVE=$(awk -F'[:,]' '/"peak_live_kib"/{gsub(/[^0-9]/, "", $2); print $2}' "$BASELINE")
+[ -n "$PRALLOCS" ] || PRALLOCS=$(awk -F'[:,]' '/"alloc_count"/{gsub(/[^0-9]/, "", $2); print $2}' "$BASELINE")
+[ -n "$PRALLOCB" ] || PRALLOCB=$(awk -F'[:,]' '/"alloc_bytes"/{gsub(/[^0-9]/, "", $2); print $2}' "$BASELINE")
 PRPCT=$(awk -v c="$FUEL" -v b="$PRBASE" 'BEGIN{printf "%+.2f", 100 * (c - b) / b}')
 echo "L2 self-compile fuel per PR: ${PRPCT}% on $PRBASE ($PRFROM), per-PR tier +$(awk -v t="$TIER" 'BEGIN{printf "%g", 100 * t}')%"
 TIERLIM=$(awk -v b="$PRBASE" -v t="$TIER" 'BEGIN{printf "%.0f", b * (1 + t)}')
@@ -316,5 +356,28 @@ else
     MEMFAIL=1
   }
   [ "$MEMFAIL" = 0 ] || exit 1
+fi
+
+# ALLOCATION, on the same base: the count and the field bytes, each past +1%.
+ALLOC_TIER=0.01
+if [ -z "$PRALLOCS" ] || [ -z "$PRALLOCB" ]; then
+  echo "L2 self-compile allocations $ALLOCS ($ALLOC_BYTES bytes): no base reading, not graded"
+else
+  ALLOCFAIL=0
+  # One reading against its base: prints its line, and sets ALLOCFAIL past the tier.
+  alloc_row() {
+    local what="$1" now="$2" was="$3" pct
+    pct=$(awk -v c="$now" -v b="$was" 'BEGIN{printf "%+.2f", 100 * (c - b) / b}')
+    echo "L2 self-compile $what per PR: ${pct}% ($now on $was, $PRFROM), per-PR tier +$(awk -v t="$ALLOC_TIER" 'BEGIN{printf "%g", 100 * t}')%"
+    if awk -v c="$now" -v b="$was" -v t="$ALLOC_TIER" 'BEGIN{exit !(c > b * (1 + t))}'; then
+      echo "SELF-COMPILE $what ROSE ${pct}%: $now against $was ($PRFROM). Find the sites"
+      echo "  (scripts/alloc-census.ts --self <seed> compiler/entry.vl --sites) and fix it, or accept it"
+      echo "  here with --write-baseline from a fixpoint seed and a ledger line."
+      ALLOCFAIL=1
+    fi
+  }
+  alloc_row allocations "$ALLOCS" "$PRALLOCS"
+  alloc_row "allocated bytes" "$ALLOC_BYTES" "$PRALLOCB"
+  [ "$ALLOCFAIL" = 0 ] || exit 1
 fi
 echo "self-compile time ok"

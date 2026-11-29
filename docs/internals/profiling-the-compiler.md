@@ -786,6 +786,15 @@ the emitted allocation path: [D17919](inventory/D17919.md).
 
 Four, and they fire at different moments. Profiling is what you do AFTER one of them does.
 
+**The performance policy** (coordinator ruling 2026-11-29):
+- **Every per-PR gate is deterministic.** Guest fuel, plus the count and field bytes of every allocation, from `scripts/alloc-census.ts`'s counters. The census rewrites them into the module, so no engine, heap or box load moves them. Two runs of one seed are byte-identical.
+  - The self-compile rows are in `scripts/self-compile-time.sh`, at +1% each on the base master's own reading.
+  - The generated-code rows are in `scripts/bench-fuel.vl`, at +5% per benchmark, the same as its fuel.
+- **Fuel does not count allocation.** It is blind to allocation, zero-fill, collection and cache, so the allocation rows stand beside it rather than inside it.
+- **Paired wall runs decide whether an allocation optimisation is kept.** Use interleaved base and candidate runs, reporting each pair's sign. The same applies to any other change whose case is time.
+- **Wall time is never a per-PR gate.** Its spread is about ±10% on the self-compile.
+- **On the bench rows, a fall past a bar reds until the PR that earns it writes the baseline** (`--write-baseline`, from a fixpoint seed; coordinator ruling 2026-11-29). A fall left unrecorded leaves room under the bar for a later rise of the same size to pass green: struct-field's −44% did. The self-compile rows keep their ledger rule.
+
 A wall-time claim under 10% must be paired and interleaved (base then candidate each round, on one seed pair), reporting each pair's sign and the median paired delta (coordinator ruling 2026-11-29). The self-compile's wall spread at one setting is 4.2–5.4 s on about 50 s, so a single run or a comparison of medians cannot read a smaller effect (`refactor-notes/2026-11-29-allocation-wall-ceiling.md`).
 
 A map `.delete` anywhere in compiler/*.vl reserves the map delete family for every map program-wide (emit_sections.vl's reservation), about +0.5% fuel; prefer a stack or a tombstone.

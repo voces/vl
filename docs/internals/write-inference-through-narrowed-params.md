@@ -1,7 +1,7 @@
 # Write inference through an `is`-narrowed parameter (D17968, D17973)
 
 COV-CALL's design note, 2026-11-29. The coordinator accepted its direction the same day, with the
-conditions written into §The rule. Nothing here is built yet.
+conditions written into §The rule. The write inference is not built yet; D17973 is.
 
 ## The question
 An unwritten list (`const openList = []`) passed to a hole function whose `is f64[]` arm pushes
@@ -16,9 +16,11 @@ D16047 already has this rule inside one body. A write through a narrowed name pi
 collection as a direct write does (`noteNarPin`, check_narrow_flow.vl). The proposal carries the
 same pin from a hole parameter in one instance back to the argument that instance was made for.
 
-1. **The writes.** A write through a narrowed name is read from the checker's write population
-   (`cwDeclWriteValues`), the one the capture writes and D17970 read. It is not read from a walk
-   of its own.
+1. **The writes.** A write through a narrowed name is read from the checker's check-time record
+   of parameter writes (`fnParamWriteJoins`), or the cross-call pins run at check time. The live
+   write scan (`cwDeclWriteValues`, `cwDeclFnWrites`) is not the population: read during the
+   elaboration, it sees the arena after capture boxing has rewritten closure writes (found by
+   COV-CLOS-3; the coordinator's amendment).
 2. **Where the pin is recorded.** When an instance's re-check of a narrowed arm pins its
    parameter's row (`noteNarPin` on a parameter), the pin goes to that instance's call sites. At
    each site where the argument is an unwritten collection's root, the pin lands on that root,
@@ -57,19 +59,20 @@ describes. Its home is the store errors' builder, where `push: cannot add` and
 `cannot assign … to …` are written.
 
 ## D17973, beside it
-D17973 refuses one hole function handed both an unwritten list and a written `i32[]`: "one body
-cannot answer both yet". On master `76b1d9114` its repro still refuses with that sentence, in both
-drain orders, so it cannot close as "runs today". The refusal is a checker guard that predates
-per-instance arms.
+D17973 refused one hole function handed both an unwritten list and a written `i32[]`: "one body
+cannot answer both yet". Dropping the guard alone answered wrong (`5`, `6`): the unwritten list was
+keyed at its default `i32[]`, the same key as the written list, so one instance answered both.
 
-Since D17951 each instance decides its own arm (`isTestedTyAt`), so the guard is probably no
-longer owed. Under this rule, the unwritten list's instance would see the pin, if any, and the
-`[7]` instance its fixed row; each answers its own test.
+The coordinator ruled that the two bindings are different facts and get different keys. An
+unwritten list's binding is keyed apart from a written one of its default (`elabBindStr`), still
+lowered at the default rep, and its instance tests the list vacuously, as the program's end does at
+the root. The repro prints `10`, `6`.
 
-Its fix is its own small PR, ahead of the pin:
-- find the guard;
-- check that no shared per-node answer remains between the two instances;
-- drop the guard, with the D17973 repro (`10`, `6`) as its witness under both drain orders.
+Two spellings still share one binding, so the guard stays for them:
+- an empty literal handed straight to the parameter takes the parameter's own row, which the fixed
+  call writes; bound to a variable, it keys its own instance;
+- a parameter annotated with a type parameter keys its instance by that parameter's default, not
+  by the list.
 
 ## Measure before building
 - How many corpus programs today write through a narrowed hole parameter at an unwritten argument.
