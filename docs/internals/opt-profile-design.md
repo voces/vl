@@ -31,11 +31,11 @@ no flag set avoids it, and pins the shape it costs.
 `-O3` sits in the flag family that already exists (`-o`, `-O`), and it is the
 string that every measurement table in this repo is already headed with
 (`buffer-design.md` §L4, `newtype-design.md`, `index-operator-design.md` all say
-`-O3 --closed-world`). Unknown `vl build` flags are silently ignored — measured:
-`vl build f.vl -O3` before this change wrote an unoptimized module, printed
-`wrote f.wasm (N bytes)` and exited 0 — so any *other* spelling would have left
-`-O3` as a live rc=0 trap for the reader of those tables. Naming the flag after
-what people already type is what closes it.
+`-O3 --closed-world`). When this was written, `vl build` ignored a flag it did not
+know: `vl build f.vl -O3`, before `-O3` existed, wrote an unoptimized module, printed
+`wrote f.wasm (N bytes)` and exited 0, so any *other* spelling would have left `-O3`
+as a live rc=0 trap for the reader of those tables. Naming the flag after what people
+already type closed it then; `vl build` now refuses an unknown flag by name (D3574).
 
 **`-O3` is deliberately not a bare binaryen level, and the precedent is `-O`.**
 VL's `-O` has never been binaryen's `-O` either: it has always carried three

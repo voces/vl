@@ -212,6 +212,7 @@ import {
   mintStoreSetOf,
 } from "./check_mint"
 import {
+  arrowFactArgsSettled,
   arrowFactAt,
   arrowFactCallOf,
   arrowFactFnOf,
@@ -224,6 +225,7 @@ import {
   arrowParamTakesSets,
   arrowSeedBindsOf,
   arrowSeedHeldOf,
+  arrowSeedsEstablished,
   arrowSetOneShape,
   arrowSetOpen,
   arrowSetRowOpen,
@@ -516,6 +518,34 @@ export function fnTagDecide(rootIx: i32) {
       if !i32ListHas(seen, s) {
         seen.push(s)
         ftTry(rootIx, s, calls, mint)
+      }
+    }
+    // The check's retry also asks every set an arrow fact names whose facts are complete.
+    if !ftLate {
+      for f in ftCheckFacts {
+        const s = arrowFactSetOf(f)
+        const one = fnTagMembers(s).length == 1
+        let complete = true
+        for g in ftCheckFacts {
+          if (
+            arrowFactSetOf(g) == s
+            && !arrowSeedsEstablished(arrowFactFnOf(g))
+          ) {
+            complete = false
+          }
+          if arrowFactSetOf(g) == s && !arrowFactArgsSettled(g) {
+            complete = false
+          }
+          if arrowFactSetOf(g) == s && ftCalleeJoined(arrowFactCallOf(g)) {
+            complete = false
+          }
+        }
+        if arrowSetOpen(s) || arrowSetSplit(s) { complete = false }
+        if ftValueArmless(s) { complete = false }
+        if s >= 0 && complete && one == (pass == 1) && !i32ListHas(seen, s) {
+          seen.push(s)
+          ftTry(rootIx, s, calls, mint)
+        }
       }
     }
     // A set a read hands to a generic's function-typed parameter: each instance coerces the id
@@ -1310,6 +1340,58 @@ function ftCommit(rootIx: i32, k: i32, calls: i32[], mint: i32[]) {
   return 0
 }
 
+// Whether call `c`'s callee is read out of a join (`??`, `||`, `if`, `match`) or a list or record
+// literal, walked back through bindings, reads and method calls. A shape gate: the join's own set is
+// built after the check, and a value outside the row's set is held there as a closure (D18021).
+function ftCalleeJoined(c: i32): boolean {
+  const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+  if !(cn is Call) { return false }
+  let v = parenPeelIx(cn.callFn)
+  let n = 0
+  while n < 32 && v >= 0 && v < P.nodes.length {
+    n = n + 1
+    const vn = nodeAt(v)
+    if vn is BinExpr && (vn.binOp == "??" || vn.binOp == "||") { return true }
+    if vn is IfStmt || vn is MatchExpr || vn is ArrayLit || vn is ObjLit {
+      return true
+    }
+    if vn is Member {
+      v = parenPeelIx(vn.memObj)
+    } else if vn is Index {
+      v = parenPeelIx(vn.idxArr)
+    } else if vn is Call {
+      v = parenPeelIx(vn.callFn)
+    } else if vn is Ident {
+      const d = identDeclOf(v)
+      const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+      if !(dn is LetDecl) || dn.letInit < 0 { return false }
+      v = parenPeelIx(dn.letInit)
+    } else {
+      return false
+    }
+  }
+  return false
+}
+
+// Whether a member of set `s` has type parameters while a value of `s` is delivered at a closed
+// function type (`ftValueSiteOfSet`): `ftBuildValueArms` builds no value arm for such a member.
+function ftValueArmless(s: i32): boolean {
+  for m in fnTagMembers(s) {
+    const mf = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
+    if mf is FuncDecl && mf.fnTyParams.length > 0 { return ftValueSiteOfSet(s) }
+  }
+  return false
+}
+
+// Whether the check recorded a delivery of a value of set `s` at a closed function type: a holder
+// that holds the set's ids only through the value arms the check builds.
+function ftValueSiteOfSet(s: i32): boolean {
+  for c in fnTagValueSites() {
+    if ftValueSiteCarries(c, fnTagValueDstOf(c), s) { return true }
+  }
+  return false
+}
+
 // The closed signatures site `c`'s destination converts its value at: the destination itself, or
 // each closed function field of the record it is.
 function ftValueSigs(c: i32): i32[] {
@@ -1613,19 +1695,27 @@ function ftMemberRetsDiffer(s: i32, dt: i32): boolean {
   return false
 }
 
-// `ftValueSiteTakes`'s reason: -1 where the site takes the set, the member whose result at `dt`'s
-// parameters `dt`'s result does not take, or -2 where the site is no such delivery.
-function ftValueSiteMisfit(site: i32, dt: i32, s: i32): i32 {
+// Whether site `site` is a value carrying set `s` (or one its holes leave open, typed at the set in
+// the instance that reads it), delivered at closed function type `dt`.
+function ftValueSiteCarries(site: i32, dt: i32, s: i32): boolean {
   const c = fnTagEtaValue(site)
   const ct = if c >= 0 && c < P.nodes.length { nonNullTy(nodeTyIxOf(c)) } else { -1 }
   const dn = if dt >= 0 { nonNullTy(dt) } else { -1 }
-  if ct < 0 || dn < 0 || ct >= T.tys.length || dn >= T.tys.length { return -2 }
+  if ct < 0 || dn < 0 || ct >= T.tys.length || dn >= T.tys.length {
+    return false
+  }
   const dob = tyAt(dn)
-  if !(dob is TyFunc) || tyHasTyVar(dn) || tyHasHole(dn) { return -2 }
-  const open = fnTagSetOfTy(ct) < 0
-    && tyHasHole(ct)
-    && ftMembersTakeArity(s, dob)
-  if fnTagSetOfTy(ct) != s && !open { return -2 }
+  if !(dob is TyFunc) || tyHasTyVar(dn) || tyHasHole(dn) { return false }
+  if fnTagSetOfTy(ct) == s { return true }
+  return fnTagSetOfTy(ct) < 0 && tyHasHole(ct) && ftMembersTakeArity(s, dob)
+}
+
+// `ftValueSiteTakes`'s reason: -1 where the site takes the set, the member whose result at `dt`'s
+// parameters `dt`'s result does not take, or -2 where the site is no such delivery.
+function ftValueSiteMisfit(site: i32, dt: i32, s: i32): i32 {
+  if !ftValueSiteCarries(site, dt, s) { return -2 }
+  const dob = tyAt(nonNullTy(dt))
+  if !(dob is TyFunc) { return -2 }
   for d in fnTagMembers(s) {
     const r = ftMemberRetAt(d, dob.fnParamTypes)
     if r < 0 { return -2 }
