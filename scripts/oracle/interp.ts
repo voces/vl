@@ -317,6 +317,29 @@ function isConstTree(e: Expr): boolean {
   return e.k === "bin" && ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(e.op) && isConstTree(e.l) && isConstTree(e.r);
 }
 
+// A constant tree that may also hold an `if` whose arms are constant trees: a literal join, whose
+// value is a literal whatever its condition, so the tree folds at the width it is used at (4.3, Q9).
+function isJoinTree(e: Expr): boolean {
+  if (isConstTree(e)) return true;
+  if (e.k === "if") {
+    if (!pure(e.c)) return false;
+    const tail = (b: Stmt[] | null) => !!b && b.length === 1 && b[0].k === "expr" && isJoinTree(b[0].e);
+    return tail(e.t) && tail(e.f);
+  }
+  if (e.k === "un") return (e.op === "-" || e.op === "~") && isJoinTree(e.e);
+  return e.k === "bin" && ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(e.op) && isJoinTree(e.l) && isJoinTree(e.r);
+}
+
+// Whether evaluating `e` again can change nothing: no call, assignment or step.
+function pure(e: Expr): boolean {
+  switch (e.k) {
+    case "int": case "float": case "bool": case "null": case "id": case "str": return true;
+    case "un": return pure(e.e);
+    case "bin": return pure(e.l) && pure(e.r);
+    default: return false;
+  }
+}
+
 function negatedRadix(e: Expr): boolean {
   if (e.k === "un" && e.op === "-") return negatedRadix(e.e);
   return e.k === "int" && !!e.radix;
@@ -1510,7 +1533,10 @@ export class Interp {
         const joinTree = v instanceof Lit && v.f !== null && v.join && v.derived && numKind(peer) === "f32";
         if (joinTree) { /* folds below */ }
         else if (v instanceof Lit && v.f !== null && v.arm && numKind(peer) === "f32") te = v.arm;
-        else if (!(v instanceof Lit) || v.f === null || !this.foldsAt(te, env) || numKind(peer) !== "f32") return v;
+        // A tree over a literal join is a literal whatever context typed its value, so it folds too.
+        else if (numKind(peer) !== "f32") return v;
+        else if (!(v instanceof Lit && v.f !== null && this.foldsAt(te, env)) &&
+          !(v instanceof Flt && v.w === 64 && te.k === "bin" && !isConstTree(te) && isJoinTree(te))) return v;
         f32Fold = true;
         try { return this.eval(te, env, null); } finally { f32Fold = false; }
       };
@@ -1556,7 +1582,7 @@ export class Interp {
       const target = this.freeze(e.target, env);
       const cur = this.eval(target, env, null);
       // E9.1: a constant tree beside an `f32` target folds in f32 arithmetic, as at run time.
-      f32Fold = this.foldsAt(e.e, env) && numKind(cur) === "f32";
+      f32Fold = this.foldsAtJoin(e.e, env) && numKind(cur) === "f32";
       let rhs: Val;
       try { rhs = this.eval(e.e, env, null); } finally { f32Fold = false; }
       // Q9: a join's taken float constant arm beside an `f32` target folds there too.
@@ -1596,6 +1622,10 @@ export class Interp {
   // Whether `e` is a constant tree, or a read of a `const` holding one, which folds at its use.
   foldsAt(e: Expr, env: Env): boolean {
     return isConstTree(e) || (e.k === "id" && !!env.lookup(e.name)?.tree);
+  }
+  // `foldsAt`, or a tree over a literal join whose conditions are pure (4.3, Q9).
+  foldsAtJoin(e: Expr, env: Env): boolean {
+    return this.foldsAt(e, env) || isJoinTree(e);
   }
   // Whether `t`'s one number member is `f32` (`f32`, `f32 | null`, `F | string` with `F = f32`):
   // the member a constant tree adopts (E9.1). Each arm is resolved through its aliases.
