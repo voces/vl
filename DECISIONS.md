@@ -13685,3 +13685,15 @@ subtype is written `sub final`. Union unboxing step 2 measured it: union-member 
 non-final made the self-compile 34% slower in wall time, and `sub final` removed it. D622's
 prefix-subtype leaves are the one family still written non-final (D17954). Ruled by the
 coordinator, found by lane COV-IS.
+
+## Vacuity is a property of the value, so it survives a narrowing (coordinator ruling, 2026-11-29) — D18001, follows D16047
+
+A test over an unwritten collection passes even under an enclosing narrowing. `is` asks about the
+value, an unwritten collection holds no element, and an enclosing test that narrowed the static
+type has not changed the value, so `if o is f64[] { if o is i32[] { … } }` takes both arms for
+`const o = []`, at top level and in every instance. D16047 is bounded by D18013's ruling: an
+annotation is a write of the type, so an annotated empty list is not unwritten. A write through
+the narrowed name is still checked at the collection's own row. Where the compiler's static
+reasoning and the independent oracle (`scripts/oracle/`) disagree on a program's output, the
+oracle's value semantics decide unless an entry here says otherwise. Ruled by the coordinator on
+lane COV-CALL's finding, after the oracle contradicted the narrowing-first fix first proposed.
