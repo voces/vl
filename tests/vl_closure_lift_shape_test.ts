@@ -427,8 +427,10 @@ const READS_PARAM = (exported: boolean) =>
   [
     "function id<T>(x: T): T { return x }",
     `${exported ? "export " : ""}function run(f) {`,
+    // The record sits in a list, so scalar replacement leaves it built and its field read stays.
     "  const o = { g: f }",
-    "  return o.g(1)",
+    "  const box = [o]",
+    "  return box[0].g(1)",
     "}",
     "print(run(id))",
   ].join("\n");
