@@ -1,7 +1,9 @@
 // Allocation census (D17919): for each `.vl` program, builds it, instruments the module with
 // `scripts/alloc-census.vl`, runs both on V8, checks the outputs agree, and prints the
 // instrumented run's allocations by kind (count and field bytes; object headers excluded).
+// `--self` instead instruments a seed and compiles `entry` with it, checking the emitted bytes agree.
 //   deno run -A scripts/alloc-census.ts [--json] <program.vl>...      (from the checkout root)
+//   deno run -A scripts/alloc-census.ts [--json] --self <seed.wasm> <entry.vl>
 import { runWasm } from "../tests/support/runWasm.ts";
 
 const KINDS = [
@@ -17,7 +19,8 @@ const KINDS = [
   "other",
 ];
 const json = Deno.args.includes("--json");
-const files = Deno.args.filter((a) => a !== "--json");
+const selfAt = Deno.args.indexOf("--self");
+const files = selfAt >= 0 ? [] : Deno.args.filter((a) => a !== "--json");
 const vl = "./scripts/vl-host/target/release/vl";
 const sh = async (args: string[]) => {
   const o = await new Deno.Command(vl, {
@@ -32,7 +35,92 @@ const sh = async (args: string[]) => {
   }
 };
 const tmp = await Deno.makeTempDir({ prefix: "vl-alloc-" });
+
+type Exp = Record<string, (...a: number[]) => number>;
+// Compiles `entry` with one seed instance, staging every module it imports, as the corpus oracle
+// does; the emitted module's bytes.
+const compileWith = (exp: Exp, entry: string): Uint8Array => {
+  const push = (f: (c: number) => number, t: string) => {
+    for (const ch of t) f(ch.codePointAt(0)!);
+  };
+  const read = (key: string) => {
+    const std = key.startsWith("std:") ? `std/${key.slice(4)}.vl` : key;
+    try {
+      return Deno.readTextFileSync(std);
+    } catch {
+      return undefined;
+    }
+  };
+  exp.modReset();
+  const commit = (key: string, src: string | undefined) => {
+    push(exp.modKeyPush, key);
+    if (src !== undefined) push(exp.modSrcPush, src);
+    exp.modCommit(src !== undefined ? 1 : 0);
+  };
+  const src = Deno.readTextFileSync(entry);
+  commit(entry, src);
+  for (;;) {
+    const n = exp.modPendingCount();
+    if (n === 0) break;
+    const keys: string[] = [];
+    for (let i = 0; i < n; i++) {
+      let k = "";
+      const len = exp.modPendingLen(i);
+      for (let j = 0; j < len; j++) {
+        k += String.fromCodePoint(exp.modPendingAt(i, j));
+      }
+      keys.push(k);
+    }
+    for (const k of keys) commit(k, read(k));
+  }
+  exp.srcReset();
+  push(exp.srcPush, src);
+  const rc = exp.compileSrc();
+  if (rc !== 0) throw new Error(`compileSrc rc ${rc}`);
+  const len = exp.rbyteLen();
+  const out = new Uint8Array(len);
+  for (let i = 0; i < len; i++) out[i] = exp.rbyteAt(i);
+  return out;
+};
+const report = (name: string, same: boolean, ex: Record<string, unknown>) => {
+  const row: Record<string, unknown> = { program: name, sameOutput: same };
+  let tc = 0n;
+  let tb = 0n;
+  for (const k of KINDS) {
+    const c = (ex[`__ac_c_${k}`] as WebAssembly.Global).value as bigint;
+    const by = (ex[`__ac_b_${k}`] as WebAssembly.Global).value as bigint;
+    row[`${k}_count`] = Number(c);
+    row[`${k}_bytes`] = Number(by);
+    tc += c;
+    tb += by;
+  }
+  row.total_count = Number(tc);
+  row.total_bytes = Number(tb);
+  console.log(JSON.stringify(row));
+};
 try {
+  if (selfAt >= 0) {
+    const seed = Deno.args[selfAt + 1];
+    const entry = Deno.args[selfAt + 2];
+    const inst = `${tmp}/seed.wasm`;
+    await sh(["run", "scripts/alloc-census.vl", "--", seed, inst]);
+    const plain = new WebAssembly.Instance(
+      new WebAssembly.Module(await Deno.readFile(seed)),
+      {},
+    );
+    const ins = new WebAssembly.Instance(
+      new WebAssembly.Module(await Deno.readFile(inst)),
+      {},
+    );
+    const a = compileWith(plain.exports as unknown as Exp, entry);
+    const b = compileWith(ins.exports as unknown as Exp, entry);
+    const same = a.length === b.length && a.every((x, i) => x === b[i]);
+    report(
+      `self:${entry}`,
+      same,
+      ins.exports as unknown as Record<string, unknown>,
+    );
+  }
   for (const f of files) {
     const plain = `${tmp}/p.wasm`;
     const inst = `${tmp}/i.wasm`;
