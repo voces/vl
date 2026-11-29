@@ -17,7 +17,7 @@ route left. Design only, nothing built.
 | outcome | programs |
 | --- | ---: |
 | runs → not-runs | 3 (2 invalid modules, 1 emit refusal) |
-| not-runs → runs | 1 (`closures/error-set-of-split-results-held-as-closures.vl`, D16747's refusal, now correct) |
+| not-runs → runs | 1 (`closures/set-of-split-results-held-as-closures-copy-repointed.vl`, D16747's refusal, now correct) |
 
 The late-only sets on the candidate, by check-time class:
 

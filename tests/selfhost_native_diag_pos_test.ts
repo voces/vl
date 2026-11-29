@@ -185,7 +185,6 @@ const build = async (
         path,
         "-o",
         `${dir}/out.wasm`,
-        "--concise",
         "--compiler",
         COMPILER,
         ...flags,
