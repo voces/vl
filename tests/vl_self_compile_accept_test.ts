@@ -124,6 +124,9 @@ const grade = async (
         SEED: "seed.wasm",
         SELF_COMPILE_BASE: base,
         SELF_COMPILE_BASE_FUEL: String(BASE_FUEL),
+        // Hermetic: a CI runner's own pull request (GITHUB_REF) must not reach the script.
+        GITHUB_REF: "",
+        SELF_COMPILE_PR: "",
         PATH: Deno.env.get("PATH") ?? "",
         HOME: dir,
         ...env,
