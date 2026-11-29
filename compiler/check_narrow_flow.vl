@@ -253,7 +253,12 @@ import {
   tyIsTvWriteOf,
   tyIsWriteLandRead,
 } from "./check_hole_pins"
-import { calleeWriteGot, calleeWriteRow } from "./check_hole_rows"
+import {
+  calleeWriteDeliv,
+  calleeWriteGot,
+  calleeWriteRow,
+  noteNarHoleDelivery,
+} from "./check_hole_rows"
 import {
   lpArmPush,
   lpArmsTake,
@@ -1249,19 +1254,22 @@ export function arrDefPinHoleElem(ty: i32) {
   return -1
 }
 
-// The element a hole callee's first write gives an open list row handed to it as a binding,
-// directly or through a chain of hole links, or -1 when no callee wrote it (D3746).
+// The element hole callees give an open list row handed to them as a binding, directly or
+// through a chain of hole links: a delivery's fixed element when one delivers it (D18019), else
+// the first write's (D3746); -1 when no callee wrote or delivered it.
 function calleeWrittenElem(ty: i32): i32 {
   if calleeWriteRow.length == 0 { return -1 }
   const rows = holeLinkClosure(ty)
+  let first = -1
   let i = 0
   while i < calleeWriteRow.length {
     if i32ListHas(rows, calleeWriteRow[i]) {
-      return widenLitTy(calleeWriteGot[i])
+      if calleeWriteDeliv[i] >= 0 { return calleeWriteGot[i] }
+      if first < 0 { first = widenLitTy(calleeWriteGot[i]) }
     }
     i = i + 1
   }
-  return -1
+  return first
 }
 
 // Pin a still-open list binding at scope close to the element a hole callee's write gave it;
@@ -3518,6 +3526,30 @@ export function narConvListDelivery(srcExpr: i32, srcTy: i32, dstTy: i32): i32 {
     ix,
   )
   return 1
+}
+
+// In a hole function's own check, an un-annotated parameter an `is K[]` arm narrowed and delivered
+// to a fixed `K[]` (or `K[] | null`) is recorded under body `fn`, so a call handing it an unwritten
+// list pins that list at `K` (D18019). Any other delivery records nothing.
+export function narHoleListDeliveryNote(srcExpr: i32, srcTy: i32, dstTy: i32, fn: i32) {
+  if inferQuiet || elabCapLive() || fn < 0 || srcExpr < 0 || srcTy < 0 || dstTy < 0 {
+    return 0
+  }
+  if srcTy >= T.tys.length || tyHasHole(srcTy) { return 0 }
+  const st = tyAt(srcTy)
+  if !(st is TyArray) { return 0 }
+  const dn = nonNullTy(dstTy)
+  if dn < 0 || !tySame(dn, srcTy) { return 0 }
+  const ix = peelParenIx(srcExpr)
+  if ix < 0 || ix >= P.nodes.length || !(nodeAt(ix) is Ident) { return 0 }
+  const d = identDeclOf(ix)
+  if d < 0 || d >= P.nodes.length { return 0 }
+  const pn = nodeAt(d)
+  if !(pn is Param) || pn.parType >= 0 { return 0 }
+  const hole = nodeTyIxOf(d)
+  if hole < 0 || !tyIsHole(hole) { return 0 }
+  noteNarHoleDelivery(fn, hole, tyElemOf(st), ix)
+  return 0
 }
 
 // A list narrowed by its elements (`b is K[]`) narrows its reads only: delivered whole, or as a
