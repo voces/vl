@@ -453,6 +453,7 @@ import {
   cboxCellLits,
   cboxDeclKey,
   cboxWriteCells,
+  emitPhaseReached,
   fnChildHead,
   fnChildNext,
   fnInstOrigin,
@@ -615,6 +616,76 @@ function elabRowTys(r: i32): i32[] {
 // that traps.
 function elabDeliveredRowClassUnset(_ty: i32): string { return __trap__() }
 export let elabDeliveredRowClassFn: (ty: i32) => string = elabDeliveredRowClassUnset
+
+// The width a call mono builds at a closed numeric result (`cloCallSigKey`), "" else; installed
+// by the emitter, since the reader sits above this module in the import graph.
+function elabCallWidthUnset(_c: i32, _fnIx: i32): string { return __trap__() }
+export let elabCallWidthFn: (c: i32, fnIx: i32) => string = elabCallWidthUnset
+
+// Per frame, each open call result hole and the width its calls are built at (D17902).
+let elabFrameHoles: {[i32]: FrameHoles} = Map()
+
+type FrameHoles = { fhNames: string[], fhTys: i32[] }
+
+// Type `t` read in frame `fnIx` after mono, each open call result hole it holds at the width
+// that call is built at; `t` where a hole has no such call, or two calls disagree (D17902).
+export function elabFrameHoleTy(t: i32, fnIx: i32): i32 {
+  if t < 0 || t >= T.tys.length || fnIx < 0 || !tyHasHole(t) { return t }
+  if !emitPhaseReached("monomorphized") {
+    emitFail(
+      "emitProgram: a frame's open call hole was read before mono built its width",
+    )
+    return t
+  }
+  const fh = elabFrameHolesOf(fnIx)
+  if fh.fhNames.length == 0 { return t }
+  const r = substTyDeep(t, fh.fhNames, fh.fhTys)
+  return if r >= 0 { r } else { t }
+}
+
+function elabFrameHolesOf(fnIx: i32): FrameHoles {
+  const have = elabFrameHoles.get(fnIx)
+  if have != null { return have }
+  const fh: FrameHoles = { fhNames: [], fhTys: [] }
+  // Registered first: a width the walk reads reads this frame as it stood before (no hole closed).
+  const none: FrameHoles = { fhNames: [], fhTys: [] }
+  elabFrameHoles[fnIx] = none
+  const bad: string[] = []
+  const dn = if fnIx < P.nodes.length { nodeAt(fnIx) } else { null }
+  const todo: i32[] = if dn is FuncDecl { [dn.fnBody] } else { [] }
+  while todo.length > 0 {
+    const ix = todo.pop() ?? -1
+    if ix >= 0 && ix < P.nodes.length && !(nodeAt(ix) is FuncDecl) {
+      if nodeAt(ix) is Call { elabFrameHoleNote(ix, fnIx, fh, bad) }
+      for ch in nodeChildren(ix) { todo.push(ch) }
+    }
+  }
+  elabFrameHoles[fnIx] = fh
+  return fh
+}
+
+// Notes call `c`'s result hole at the width mono builds it at in frame `fnIx`; a hole two calls
+// build at different widths keeps no entry.
+function elabFrameHoleNote(c: i32, fnIx: i32, fh: FrameHoles, bad: string[]) {
+  const raw = nodeTyIxOf(c)
+  const rv = if raw >= 0 && raw < T.tys.length { tyAt(raw) } else { null }
+  if !(rv is TyVar) || !tyHasHole(raw) || strListHas(bad, rv.tvName) {
+    return 0
+  }
+  const w = elabCallWidthFn(c, fnIx)
+  if w == "" { return 0 }
+  const wt = primTyOfName(w)
+  const at = strListIndexOf(fh.fhNames, rv.tvName)
+  if at < 0 {
+    fh.fhNames.push(rv.tvName)
+    fh.fhTys.push(wt)
+  } else if fh.fhTys[at] != wt {
+    // An emptied name substitutes nothing, so the hole stays open.
+    fh.fhNames[at] = ""
+    bad.push(rv.tvName)
+  }
+  return 0
+}
 
 // Whether parameter `i` of `decl` holds a value the check found nothing reads: its pin is then the
 // value's own instance, the key's `#v.<i>` entry, never its type parameter's binding (D17878). Being
@@ -12042,6 +12113,7 @@ export function elabRun() {
   elabWalkKeys = []
   elabSlotKeys = Map()
   elabNodeTys = Map()
+  elabFrameHoles = Map()
   elabTyRowCol = []
   elabNarRowCol = []
   elabRowNegs = false
