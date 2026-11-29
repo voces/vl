@@ -319,8 +319,8 @@ function isConstTree(e: Expr): boolean {
 
 // A constant tree that may also hold an `if` whose arms are constant trees: a literal join, whose
 // value is a literal whatever its condition, so the tree folds at the width it is used at. DECISIONS:
-// "A numeric literal joined with a typed value adopts its type when it fits (2026-11-15)" and the
-// float-literal adoption of "A tree of integer literals takes a 64-bit destination's width" (4.3, Q9).
+// "A numeric literal joined with a typed value adopts its type when it fits (2026-11-15)" and "A
+// literal binding takes its type from its uses" (an f64 meeting an `f32` operand) (4.3, Q9).
 function isJoinTree(e: Expr): boolean {
   if (isConstTree(e)) return true;
   if (e.k === "if") {
