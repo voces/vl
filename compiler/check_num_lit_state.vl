@@ -310,6 +310,8 @@ export let lbiHoleKinds: {[i32]: i32[]} = Map()
 export let lbiHoleFields: {[i32]: string[]} = Map()
 // Per step of the recipe, whether it is a hole less `null` (the `!= null` narrow, D16566).
 export let lbiHoleLessNull: {[i32]: boolean[]} = Map()
+// The hole-typed leaves the hole was joined from, by annotation node (`elabHolePinLetTyAt`).
+export let lbiHoleWitness: {[i32]: i32[]} = Map()
 // The reads that hold a literal `const`'s literal, which a check about a literal the author wrote
 // (a shift count, a constant range, a newtype's brand) does not treat as one.
 export let lbiInlined: {[i32]: boolean} = Map()
@@ -340,6 +342,7 @@ export function lbiArenaReset() {
   lbiHoleKinds = Map()
   lbiHoleFields = Map()
   lbiHoleLessNull = Map()
+  lbiHoleWitness = Map()
   lbiInlined = Map()
   lbiInlinedName = Map()
   lbiInlinedDecl = Map()
@@ -1141,7 +1144,7 @@ export function lbiApplyPins(): i32 {
     const n = nodeAt(d)
     const root = tyToTs(lbiPinTy[i])
     if n is LetDecl && tyIsHole(lbiPinTy[i]) {
-      wrote = wrote + lbiApplyHolePin(n, d, lbiPinTy[i])
+      wrote = wrote + lbiApplyHolePin(n, d, lbiPinCand[i], lbiPinTy[i])
     } else if n is LetDecl && root >= 0 {
       wrote = wrote + 1
       const ann = mkTypeRef(tsToName(root), n.pos)
@@ -1162,9 +1165,20 @@ export function lbiApplyPins(): i32 {
   return wrote
 }
 
+// The hole-typed leaves stored into candidate `c`, each the node its hole row records.
+function lbiHoleLeavesOf(c: i32): i32[] {
+  const out: i32[] = []
+  let r = 0
+  while r < lbiRowCand.length {
+    if lbiRowCand[r] == c && lbiKind[r] == LBI_HOLE { out.push(lbiAt[r]) }
+    r = r + 1
+  }
+  return out
+}
+
 // Write hole `h` as `n`'s annotation by its recipe, which the re-check mints again since its arena
 // is new: the root hole and the derivations off it a name alone spells. 1 once written, else 0.
-function lbiApplyHolePin(n: LetDecl, d: i32, h: i32): i32 {
+function lbiApplyHolePin(n: LetDecl, d: i32, c: i32, h: i32): i32 {
   const kinds: i32[] = []
   const fields: string[] = []
   const lessNull: boolean[] = []
@@ -1187,6 +1201,7 @@ function lbiApplyHolePin(n: LetDecl, d: i32, h: i32): i32 {
   lbiHoleKinds[ann] = kinds
   lbiHoleFields[ann] = fields
   lbiHoleLessNull[ann] = lessNull
+  lbiHoleWitness[ann] = lbiHoleLeavesOf(c)
   lbiSynth[ann] = d
   markLetRetyped(d)
   const nn: Node = {
@@ -1508,21 +1523,22 @@ function lbiElemsPinned(ix: i32): boolean {
 
 // Split the arithmetic tree at `ix` into its leaves: candidates into `cands`, and the scalar type
 // of every leaf with one into `tys`, with the candidate it is read from (-1 for none, -2 for a
-// float literal) in `froms`. An un-annotated binding has no type of its own to give, and an
-// integer literal none at all.
-export function lbiLeaves(ix: i32, cands: i32[], tys: i32[], froms: i32[]) {
+// float literal, -3 for a hole) in `froms` and the leaf in `ats`. An un-annotated binding has no
+// type of its own to give, and an integer literal none at all.
+export function lbiLeaves(ix: i32, cands: i32[], tys: i32[], froms: i32[], ats: i32[]) {
   const leaves: i32[] = []
   lbiTreeLeaves(ix, leaves, 0)
-  for l in leaves { lbiLeaf(l, cands, tys, froms) }
+  for l in leaves { lbiLeaf(l, cands, tys, froms, ats) }
   return 0
 }
 
-function lbiLeaf(ix: i32, cands: i32[], tys: i32[], froms: i32[]) {
+function lbiLeaf(ix: i32, cands: i32[], tys: i32[], froms: i32[], ats: i32[]) {
   const n = nodeAt(ix)
   if n is NumLit {
     if numLexIsFloat(n.numText) {
       tys.push(TY_F64)
       froms.push(-2)
+      ats.push(ix)
     }
     return 0
   }
@@ -1532,6 +1548,7 @@ function lbiLeaf(ix: i32, cands: i32[], tys: i32[], froms: i32[]) {
     if lbiAnn[c] >= 0 {
       tys.push(lbiAnn[c])
       froms.push(c)
+      ats.push(ix)
     }
     return 0
   }
@@ -1540,16 +1557,18 @@ function lbiLeaf(ix: i32, cands: i32[], tys: i32[], froms: i32[]) {
   const args = lbiIntrArgs(ix)
   if args.length > 0 {
     const inner: i32[] = []
-    for a in args { lbiLeaves(a, inner, tys, froms) }
+    for a in args { lbiLeaves(a, inner, tys, froms, ats) }
     return 0
   }
   const t = nodeTyOf(ix)
   if lbiNumTy(t) {
     tys.push(t)
     froms.push(-1)
+    ats.push(ix)
   } else if tyIsHole(t) {
     tys.push(t)
     froms.push(-3)
+    ats.push(ix)
   }
   return 0
 }
@@ -1959,7 +1978,8 @@ export function lbiNoteStore(tc: i32, src: i32) {
   const cands: i32[] = []
   const tys: i32[] = []
   const froms: i32[] = []
-  lbiLeaves(src, cands, tys, froms)
+  const ats: i32[] = []
+  lbiLeaves(src, cands, tys, froms, ats)
   for c in cands {
     if c != tc && lbiAnn[c] < 0 { lbiPush(tc, LBI_EDGE, c, src) }
   }
@@ -1977,7 +1997,7 @@ export function lbiNoteStore(tc: i32, src: i32) {
   let i = 0
   while i < tys.length {
     if froms[i] == -2 { lbiPush(tc, LBI_FLOAT, TY_F64, src) }
-    else if froms[i] == -3 { lbiPush(tc, LBI_HOLE, tys[i], src) }
+    else if froms[i] == -3 { lbiPush(tc, LBI_HOLE, tys[i], ats[i]) }
     else if froms[i] != tc { lbiPush(tc, LBI_LO, tys[i], src) }
     i = i + 1
   }
