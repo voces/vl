@@ -706,6 +706,7 @@ import {
   instTyOrSelf,
   listCopyAtNode,
   narrowedArmNeedsUnbox,
+  recCopyCrossesTag,
   recCopyDstTyAt,
   recCopyRowAt,
 } from "./emit_plan_coerce"
@@ -17376,7 +17377,26 @@ function recCopied(b: i32[], ix: i32, cell: boolean): Opnd {
   }
   const v = exprAtPre(b, ix, cell, exprPrePathPastCoerce(ix, ibFnIx))
   if ibMiss != "" { return v }
+  // The copy's plan reads each field at its checker type; a source whose fields are held at other
+  // reps (a set's ids where the copy writes closures) goes through the one converter instead,
+  // every field by its own rung, or is a named miss: no copy converts only some fields.
+  if recCopyCrossesTag(irBOpRep(v), rep) {
+    const cv = recFreshConvertAt(b, v, rep, recCopySrcTy(ix), ty, ix)
+    if ibMiss != "" { return irBMiss(ibMiss) }
+    if cv == null || irBOpRep(cv) != rep {
+      return irBMiss("record copy field rep")
+    }
+    return cv
+  }
   return irBLetTempTy(b, { cvV: v, cvAt: ix }, ix, rep, ty)
+}
+
+// The type a record copy's source at `ix` is read at: the instance's result for a call (which
+// carries the sets its ids name), else the value's own type.
+function recCopySrcTy(ix: i32): i32 {
+  const u = unwrapParen(ix)
+  const ct = if u >= 0 && u < P.nodes.length && nodeAt(u) is Call { elabCallRetTyAt(u, ibFnIx) } else { -1 }
+  return if ct >= 0 { ct } else { heldTy(exprTyOf(ix)) }
 }
 
 // Whether fresh binding `letIx`'s initializer `init` is a read narrowed to `null` whose storage is
