@@ -53,9 +53,12 @@ const CHURN = 12_000_000
 const keep: Cell[] = []
 for i in 0 until LIVE { keep.push({ a: i, b: i + 1, c: i + 2 }) }
 
+// Each churn record goes into a one-slot list, so scalar replacement leaves it a heap allocation.
+const slot: Cell[] = [{ a: 0, b: 0, c: 0 }]
 let s = 0
 for i in 0 until CHURN {
-  const t: Cell = { a: i, b: i & 7, c: 1 }
+  slot[0] = { a: i, b: i & 7, c: 1 }
+  const t = slot[0]
   s += t.a + t.b + keep[i % LIVE].c
 }
 print("sum " + s.toString())

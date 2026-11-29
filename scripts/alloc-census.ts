@@ -3,7 +3,9 @@
 // instrumented run's allocations by kind (count and field bytes; object headers excluded).
 // `--self` instead instruments a seed and compiles `entry` with it, checking the emitted bytes agree.
 //   deno run -A scripts/alloc-census.ts [--json] <program.vl>...      (from the checkout root)
-//   deno run -A scripts/alloc-census.ts [--json] --self <seed.wasm> <entry.vl>
+//   deno run -A scripts/alloc-census.ts [--json] --self <seed.wasm> <entry.vl> [--by-fn]
+// `--by-fn` also prints, per function the seed's names section names, its list headers and
+// backings and their difference, the functions with the most headers first.
 import { runWasm } from "../tests/support/runWasm.ts";
 
 const KINDS = [
@@ -19,8 +21,11 @@ const KINDS = [
   "other",
 ];
 const json = Deno.args.includes("--json");
+const byFn = Deno.args.includes("--by-fn");
 const selfAt = Deno.args.indexOf("--self");
-const files = selfAt >= 0 ? [] : Deno.args.filter((a) => a !== "--json");
+const files = selfAt >= 0
+  ? []
+  : Deno.args.filter((a) => a !== "--json" && a !== "--by-fn");
 const vl = "./scripts/vl-host/target/release/vl";
 const sh = async (args: string[]) => {
   const o = await new Deno.Command(vl, {
@@ -98,12 +103,84 @@ const report = (name: string, same: boolean, ex: Record<string, unknown>) => {
   row.total_bytes = Number(tb);
   console.log(JSON.stringify(row));
 };
+// The function names of a module's `name` custom section, by function index.
+const fnNames = (b: Uint8Array): Map<number, string> => {
+  const names = new Map<number, string>();
+  let p = 8;
+  const u32 = () => {
+    let r = 0;
+    let shift = 0;
+    for (;;) {
+      const x = b[p++];
+      r |= (x & 0x7f) << shift;
+      if ((x & 0x80) === 0) return r >>> 0;
+      shift += 7;
+    }
+  };
+  const str = () => {
+    const n = u32();
+    const t = new TextDecoder().decode(b.subarray(p, p + n));
+    p += n;
+    return t;
+  };
+  while (p < b.length) {
+    const id = b[p++];
+    const size = u32();
+    const end = p + size;
+    if (id === 0 && str() === "name") {
+      while (p < end) {
+        const sub = b[p++];
+        const len = u32();
+        const subEnd = p + len;
+        if (sub === 1) {
+          const n = u32();
+          for (let i = 0; i < n; i++) {
+            const idx = u32();
+            names.set(idx, str());
+          }
+        }
+        p = subEnd;
+      }
+    }
+    p = end;
+  }
+  return names;
+};
+const reportByFn = (
+  seed: Uint8Array,
+  ex: Record<string, WebAssembly.Global>,
+) => {
+  const names = fnNames(seed);
+  const rows: { f: number; h: number; k: number }[] = [];
+  for (const key of Object.keys(ex)) {
+    if (!key.startsWith("__ac_fh_")) continue;
+    const f = Number(key.slice(8));
+    const h = Number(ex[key].value as bigint);
+    const k = Number(ex[`__ac_fk_${f}`].value as bigint);
+    if (h > 0 || k > 0) rows.push({ f, h, k });
+  }
+  rows.sort((a, b) => b.h - a.h);
+  const th = rows.reduce((a, r) => a + r.h, 0);
+  const tk = rows.reduce((a, r) => a + r.k, 0);
+  console.log(`by function: headers ${th}, backings ${tk}, surplus ${th - tk}`);
+  for (const r of (Deno.env.get("AC_ALL") ? rows : rows.slice(0, 60))) {
+    const nm = names.get(r.f) ?? `#${r.f}`;
+    console.log(`${r.h}\t${r.k}\t${r.h - r.k}\t${nm}`);
+  }
+};
 try {
   if (selfAt >= 0) {
     const seed = Deno.args[selfAt + 1];
     const entry = Deno.args[selfAt + 2];
     const inst = `${tmp}/seed.wasm`;
-    await sh(["run", "scripts/alloc-census.vl", "--", seed, inst]);
+    await sh([
+      "run",
+      "scripts/alloc-census.vl",
+      "--",
+      seed,
+      inst,
+      ...(byFn ? ["--by-fn"] : []),
+    ]);
     const plain = new WebAssembly.Instance(
       new WebAssembly.Module(await Deno.readFile(seed)),
       {},
@@ -120,6 +197,12 @@ try {
       same,
       ins.exports as unknown as Record<string, unknown>,
     );
+    if (byFn) {
+      reportByFn(
+        await Deno.readFile(seed),
+        ins.exports as unknown as Record<string, WebAssembly.Global>,
+      );
+    }
   }
   for (const f of files) {
     const plain = `${tmp}/p.wasm`;

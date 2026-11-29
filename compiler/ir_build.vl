@@ -1,4 +1,5 @@
 import { irDce } from "./ir_dce"
+import { irRecSroa } from "./ir_rec_sroa"
 import { irBce } from "./ir_bce"
 import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
 import { UNROLL_COPIES, UnrollFact, irUnrollFact } from "./ir_unroll"
@@ -1294,6 +1295,7 @@ function claimFn(fnIx: i32, fnPos: i32, out: u8[]): boolean {
   if built != "" || repNodeGen() != gen { return false }
   irInlineCalls(ib)
   irMemFoldAdds(ib)
+  for r in irRecSroa(ib, ibNoValue) { count(r) }
   dceNoted(irDce(ib))
   irBce(ib)
   if verifierRefused("this function") { return false }
@@ -1357,6 +1359,7 @@ function claimStart(
   if softRefused("start ") { return declineRefused(emitSoftMsg) }
   if claimBuildMinted(minted) { return false }
   if built != "" || repNodeGen() != gen { return false }
+  for r in irRecSroa(ib, ibNoValue) { count(r) }
   dceNoted(irDce(ib))
   irBce(ib)
   if verifierRefused("this top-level code") { return false }
@@ -10856,6 +10859,15 @@ function mapSetValue(
       if sr < 0 || dr < 0 || sr == dr { return p0 }
       return irConvertStored(b, p0, mr.rmVal, vt, val)
     }
+    // So does a record into a nullable-record-valued map, against its inner row.
+    const mn = if mr is RMap { repNodeAt(mr.rmVal) } else { null }
+    if mr is RMap && mn is RNullable && repNodeAt(mn.rnInner) is RRecord {
+      const q0 = irBExpr(b, val)
+      const qr = if ibMiss == "" { recStorageRow(irBOpRep(q0)) } else { -1 }
+      const ir = recStorageRow(mn.rnInner)
+      if qr < 0 || ir < 0 || qr == ir { return q0 }
+      return irConvertStored(b, q0, mr.rmVal, mvValTyIxAt(sh), val)
+    }
     return irBExpr(b, val)
   }
   if !(mr is RMap) { return irBMiss("map store receiver rep") }
@@ -11195,7 +11207,7 @@ function pushRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   const x = if irBOpRep(x0) != er { irConvertStored(b, x0, er, repTyOf(er), c.callArgs[0]) } else { x0 }
   if ibMiss != "" { return missRhs(ibMiss) }
   if irBOpRep(x) != er { return missRhs("push operand coercion") }
-  if nest && !pushNullableElemPlain(c.callArgs[0], er) {
+  if nest && x == x0 && !pushNullableElemPlain(c.callArgs[0], er) {
     return missRhs("push nullable element coercion")
   }
   // A receiver held in its own local is read by index after the value, as legacy reads it.
@@ -22991,6 +23003,20 @@ function recFreshConvert(
   // With no destination type given, the value's own checked type is where it is read: a closure
   // rep's type is a placeholder, so an open field there takes its member's own closure.
   const dt = if dstTy >= 0 { dstTy } else { heldTy(nodeTyAt(u, ibFnIx)) }
+  // Into a nullable record it converts to the inner record, then is retagged to the nullable.
+  const dn = repNodeAt(dst)
+  if dn is RNullable && repNodeAt(dn.rnInner) is RRecord {
+    const ic = recFreshConvertAt(
+      b,
+      v,
+      dn.rnInner,
+      heldTy(srcTy),
+      repTyOf(dn.rnInner),
+      at,
+    )
+    if ic == null || ibMiss != "" { return ic }
+    return repTempTy(b, { rgV: ic }, at, dst, dt)
+  }
   return recFreshConvertAt(b, v, dst, srcTy, dt, at)
 }
 
