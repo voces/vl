@@ -79,6 +79,20 @@ let bad = false
 let nTypes = 0
 let superOf: i32[] = []
 let hasSub: boolean[] = []
+// Whether `findCrossing` walks signatures alone (`direct`), for `boundary`.
+let bndDirect = false
+// Whether packed value type `v` is a reference to a box root.
+function isBoxRootVal(v: i32): boolean {
+  const lead = v & 0xff
+  if lead != 0x63 && lead != 0x64 { return false }
+  const h = v >> 8
+  if h < 0x100 { return false }
+  const t = (h - 0x100) >> 1
+  return t >= 0 && t < boxRoot.length && boxRoot[t]
+}
+// The union box root: a struct of one immutable `i32` that other types declare as supertype and
+// that has none. A value held at it is erased as an `anyref` is, so it reads as `H_ANY`.
+let boxRoot: boolean[] = []
 let comp: i32[] = []
 let recOk: boolean[] = []
 let single: boolean[] = []
@@ -283,6 +297,8 @@ let fbCur = 0
 // `--stable-layout`, `rebox` inlines a field whatever its whole-record reads, and `fault`
 // refuses every field.
 function decide(b: u8[], stable: boolean, rebox: boolean, fault: boolean) {
+  bndDirect = !stable
+  boxRoot = []
   if !readModule(b) || bad { bad = true; return }
   findCandidates()
   if potKeys.length == 0 && !anyRecord() { bad = true; return }
@@ -715,7 +731,8 @@ function holderOf(v: i32): i32 {
   if lead == 0x63 || lead == 0x64 {
     const h = v >> 8
     if h < 0x100 { return if isAnyHeap(h) { H_ANY } else { H_NONE } }
-    return (h - 0x100) >> 1
+    const t = (h - 0x100) >> 1
+    return if t >= 0 && t < boxRoot.length && boxRoot[t] { H_ANY } else { t }
   }
   return if isAnyHeap(lead) { H_ANY } else { H_NONE }
 }
@@ -726,6 +743,7 @@ function holderOfOperand(e: i32): i32 {
   const heap = (e - REF) >> 1
   if heap >= 0x100 {
     const t = heap - 0x100
+    if t >= 0 && t < boxRoot.length && boxRoot[t] { return H_ANY }
     return if t < nTypes && single[t] { t } else { H_ANY }
   }
   return if isAnyHeap(heap) { H_ANY } else { H_NONE }
@@ -751,6 +769,7 @@ function classify() {
   comp = []
   recOk = []
   for st in M.types {
+    // An edge to the box root is no subtyping the scan follows: the root erases.
     superOf.push(
       if st.supers.length == 1 && st.supers[0] < nTypes { st.supers[0] } else { -1 },
     )
@@ -764,6 +783,7 @@ function classify() {
     }
     recOk.push(ok)
   }
+  boxRootsCut()
   let t = 0
   while t < nTypes {
     const sup = superOf[t]
@@ -783,6 +803,45 @@ function classify() {
     t = t + 1
   }
   canon()
+}
+
+// Marks `boxRoot` and drops every `superOf` edge to a box root: the root erases, as `anyref` does.
+function boxRootsCut() {
+  boxRoot = []
+  const subbed: boolean[] = []
+  let t = 0
+  while t < nTypes {
+    boxRoot.push(rootShaped(t))
+    subbed.push(false)
+    t = t + 1
+  }
+  t = 0
+  while t < nTypes {
+    const s0 = superOf[t]
+    if s0 >= 0 { subbed[s0] = true }
+    t = t + 1
+  }
+  t = 0
+  while t < nTypes {
+    if !subbed[t] { boxRoot[t] = false }
+    t = t + 1
+  }
+  t = 0
+  while t < nTypes {
+    const s1 = superOf[t]
+    if s1 >= 0 && boxRoot[s1] { superOf[t] = -1 }
+    t = t + 1
+  }
+  return 0
+}
+
+// Whether type `t` has the box root's shape: a struct of one immutable `i32` and no supertype.
+function rootShaped(t: i32): boolean {
+  const st = M.types[t]
+  if st.form != 0x5f || st.supers.length != 0 || st.params.length != 1 {
+    return false
+  }
+  return st.params[0] == 0x7f && !st.mutable[0]
 }
 
 function root(t: i32): i32 {
@@ -943,6 +1002,9 @@ function anyRecord(): boolean {
 // ---- The module boundary ----
 
 function boundary(v: i32, w: i32) {
+  // A union value in a signature reaches its members' payloads only through their fields, so a
+  // direct walk (`findCrossing`'s) does not count it as an abstract reference crossing.
+  if bndDirect && isBoxRootVal(v) { return 0 }
   const h = holderOf(v)
   if h != H_NONE {
     bndH.push(h)
@@ -3797,6 +3859,8 @@ export function optInlineFlatScan(stable: i32, valid: i32, walk: i32): i32 {
 }
 
 function flatScanRun(stable: boolean, valid: boolean, walk: boolean): i32 {
+  bndDirect = !stable
+  boxRoot = []
   bad = false
   scanWhy = "the module does not parse"
   if !readModule(optInBytes()) || bad { return 0 }
