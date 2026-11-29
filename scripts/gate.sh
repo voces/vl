@@ -294,7 +294,7 @@ run "lint-self + fmt"          bash scripts/lint-self.sh
 run "seed size"                "$VL" run scripts/seed-size.vl --compiler "$SEED" -- --check
 # The late-demand RATCHET: elaboration keys minted after `elabRun` returned, per file,
 # against scripts/late-demands-baseline.txt. `$VL_BIN` makes the sweep use this host.
-run "late demands"             env VL_BIN="$VL" "$VL" run scripts/late-demands.vl --compiler "$SEED" -- --check --seed "$SEED"
+run "late demands"             env VL_BIN="$VL" "$VL" run scripts/late-demands.vl --compiler "$SEED" -- --check --seed "$(scripts/fixpoint-seed.sh "$SEED")"
 # The phase-state RATCHET (L5): hidden-argument globals, cross-phase tables and the checker
 # symbols other phases import, per module, against scripts/phase-state-baseline.txt.
 run "phase state"              "$VL" run scripts/phase-state-census.vl --compiler "$SEED" -- --check

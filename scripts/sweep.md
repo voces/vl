@@ -144,3 +144,10 @@ the distilled corpus. It is red when any program registers a union, struct or va
 (`unTyKeyPushRow`); the census also counts struct and variant rows and names each producer.
 
 `sweep-gate` requires both.
+
+A third job, `drain-order`, reports and gates nothing. It builds the head compiler with
+`ELAB_SETTLE_REVERSED` (the elaboration walks each settle's keys last first) and diffs that
+compiler's recording of `cases` and `distilled` against the head's own. Any behaviour difference is
+a decision that depends on which of two unrelated keys was walked first
+([drain-order-design.md](../docs/internals/drain-order-design.md)). The known movers are rows D17946
+and D17948.

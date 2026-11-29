@@ -75,6 +75,7 @@ const FIXTURES: [string, Want][] = [
   ["stable-export-union-list", "stable"],
   ["stable-export-union-holder", "stable"],
   ["stable-export-union-map", "stable"],
+  ["stable-export-union-beside-prefix-root", "stable"],
   ["flat-melts", "flat-melts"],
   ["flat-held-locals", "flat-melts"],
   ["flat-grid", "flat-grid"],
@@ -102,6 +103,9 @@ const EXPLAIN: Record<string, RegExp> = {
   "stable-reached-export --stable-layout":
     /refused: a value of it can cross the module boundary \(it is stored as an abstract reference .* export either\)/,
   "stable-export-union-record": /type \d+ field \d+ \(type \d+\): inlined/,
+  "stable-export-union-beside-prefix-root": /type \d+ field \d+ \(type \d+\): inlined/,
+  "stable-export-union-beside-prefix-root --stable-layout":
+    /refused: a value of it can cross the module boundary \(it is stored as an abstract reference .* export either\)/,
   "stable-export-union-parent --stable-layout":
     /can cross the module boundary \(it is stored as an abstract reference/,
   "stable-export-union-record --stable-layout":

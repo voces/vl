@@ -57,6 +57,8 @@ import { elabRelayResultAt, fvaIsMaker } from "./check_assignable"
 import { mintCallSoleSet, mintNestedPerEnclOf } from "./check_mint"
 import { fnTagValueArms, ftWithinInstancedFn } from "./check_fn_tag"
 import {
+  callInstKeyBind,
+  callInstKeyDelivered,
   elabArmFeOf,
   elabBindingFnSet,
   elabCallHoleParamTy,
@@ -80,6 +82,7 @@ import {
   elabLamParamTy,
   elabMakerTwinParamTy,
   elabNodeTy,
+  elabOneKeyCheck,
   elabOpenFnArgDecl,
   elabPinIsValueInstance,
   elabSlotHeldFns,
@@ -142,6 +145,7 @@ import {
   fnCloCoerceSetAt,
   fnCloCoerceSetNote,
   fnCloCoerceTyIx,
+  fnCloCoerceTyOf,
   njSetPinFn,
   nodeRepTyIxOf,
   recCopyTyOf,
@@ -688,6 +692,7 @@ import {
 } from "./emit_ty_canon"
 import {
   ELAB_REP_NO_ROW,
+  SET_MEMBERS_DIFFER_MSG,
   bundleRecordTyOf,
   ekNames,
   ekTys,
@@ -761,6 +766,7 @@ import {
   elabRetOf,
   elabRetParamOf,
   elabRetTaggedJoinTy,
+  elabSetCallArmParamTy,
   elabSigTyClosed,
   elabSlotFieldRecord,
   elabSlotNote,
@@ -10277,9 +10283,13 @@ function monoMakeInstanceGo(
     const ekN1: string[] = []
     const ekT1: i32[] = []
     monoJoinBinding(k.exSubN, k.exSubT, ekN0, ekT0, ekN1, ekT1)
+    const ekN2: string[] = []
+    const ekT2: i32[] = []
+    elabLamInheritedOwn(monoOrigNode[origFe], ekN1, ekT1, ekN2, ekT2)
+    // The call's one key decides the binding it demands (`callInstKeyBind`).
     const ekN: string[] = []
     const ekT: i32[] = []
-    elabLamInheritedOwn(monoOrigNode[origFe], ekN1, ekT1, ekN, ekT)
+    callInstKeyBind(tplCall, ekN2, ekT2, ekN, ekT)
     const ctk = instKeyCallTime(
       tplCall,
       calleeIx,
@@ -10295,6 +10305,7 @@ function monoMakeInstanceGo(
       req.retWidenTy,
     )
     const ek = ekDemand
+    elabOneKeyCheck(tplCall, elabWalkTop(), ek)
     // The parameter the body hands back whole, and the rep its call delivers it at (`-1` the type).
     const retParam = elabRetParamOf(monoOrigNode[origFe])
     const retRep = if retParam >= 0 && tplCall >= 0 { elabCallArgRep(tplCall, ek, elabWalkTop(), retParam) } else { -1 }
@@ -19230,7 +19241,10 @@ function monoGenArgsAtInstanceParams(n: Call, ix: i32, ctx: i32): i32 {
       && tyHasTyVar(pt)
       && monoNamesDeclaredGeneric(n.callArgs[i], ctx)
     ) {
-      const ip = if closes && g is TyFunc { g.fnParamTypes[i] } else { -1 }
+      // A call through a set at no instance of its own reads its members' arms (D17940).
+      const ip0 = if closes && g is TyFunc { g.fnParamTypes[i] } else { -1 }
+      const ip = if ip0 < 0 { elabSetCallArmParamTy(ix, i, if ctx >= 0 { elabKeyAt(ctx) } else { -1 }) } else { ip0 }
+      if ip == -2 { return emitFailAt(SET_MEMBERS_DIFFER_MSG, ix) }
       if (
         ip < 0
         || ip >= T.tys.length
@@ -19245,7 +19259,9 @@ function monoGenArgsAtInstanceParams(n: Call, ix: i32, ctx: i32): i32 {
           ix,
         )
       }
-      if monoCoerceFnValue(n.callArgs[i], ip, ctx) < 0 { return -1 }
+      // The members' agreed parameter is a type, not an annotation node.
+      const cr = if ip0 < 0 { monoCoerceFnValueName(n.callArgs[i], ctx, ip) } else { monoCoerceFnValue(n.callArgs[i], ip, ctx) }
+      if cr < 0 { return -1 }
     }
     i = i + 1
   }
@@ -20933,7 +20949,7 @@ function monoInstantiateCallIn(origFe: i32, callIx: i32, ctx: i32) {
       let ci = 0
       while ci < args.length {
         cbFnNames.push(
-          monoSpecializableCallbackName(callIx, fn.fnName, args[ci], ctx),
+          monoSpecializableCallbackName(callIx, fn, ci, args[ci], ctx),
         )
         ci = ci + 1
       }
@@ -21561,6 +21577,17 @@ function monoPinHoleParam(
   // hole, pinned by the i32 list or map it is stored as. A closed function type bound to an
   // argument holding a set in this frame (a parameter forwarding a `Fn#d`, or an element or field
   // of a holder of them) takes the set's id rep (D15612).
+
+  // A call keyed at a delivered closure is instanced at that closure: its parameter takes the
+  // closed signature its key binds, and the member is instanced there (one key per call).
+  const cct = if callInstKeyDelivered(monoCallTplOf(callIx)) { fnCloCoerceTyOf(unwrapParen(args[i])) } else { -1 }
+  const ccn = if cct >= 0 { monoPinOfClosedTy(cct) } else { "" }
+  if ccn != "" {
+    if monoCoerceFnValueName(args[i], ctx, cct) < 0 { return -1 }
+    pinned.push(ccn)
+    pinTys.push(cct)
+    return 0
+  }
   let bound = elabCallParamBoundTy(monoCallTplOf(callIx), decl, i)
   const bx = unwrapParen(args[i])
   if (
@@ -22913,16 +22940,28 @@ function monoPinTyParamComposite(
   return 0
 }
 
-// The one decision of callback specialization: the function call `callIx` (to `selfName`) bakes
-// for its argument `argIx` as a direct call, or "" to keep the `call_ref`. Baked only for a known,
-// non-capturing, non-generic function whose name means it at top level, on a call not made
-// through a written binding of another name (architecture-target §3.4).
+// The one decision of callback specialization: the call `callIx` to `callee` bakes for its
+// argument `argIx` at parameter `pi` as a direct call, or "" to keep the `call_ref`. Baked only for
+// a known, non-capturing, non-generic function whose name means it at top level, on a call not made
+// through a written binding of another name, into a parameter nothing assigns (§3.4, D17969).
 function monoSpecializableCallbackName(
   callIx: i32,
-  selfName: string,
+  callee: FuncDecl,
+  pi: i32,
   argIx: i32,
   ctx: i32,
 ) {
+  const selfName = callee.fnName
+  // A written parameter's calls answer the value written there, not the argument.
+  if pi >= 0 && pi < callee.fnParams.length {
+    const pp = nodeAt(callee.fnParams[pi])
+    if (
+      pp is Param
+      && monoDeclIsAssigned(pp.parName, monoDeclCanon(callee.fnParams[pi]))
+    ) {
+      return ""
+    }
+  }
   const ax = unwrapParen(argIx)
   if ax < 0 { return "" }
   const an = nodeAt(ax)
@@ -23035,7 +23074,7 @@ function monoSpecializeConcrete(callIx: i32, fe: i32, ctx: i32) {
       let i = 0
       while i < args.length {
         cbFnNames.push(
-          monoSpecializableCallbackName(callIx, fn.fnName, args[i], ctx),
+          monoSpecializableCallbackName(callIx, fn, i, args[i], ctx),
         )
         i = i + 1
       }

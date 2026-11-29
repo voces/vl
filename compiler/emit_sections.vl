@@ -112,6 +112,8 @@ import {
   elabMintFacts,
   elabReachRows,
   elabRun,
+  elabSetRepFactsTake,
+  elabSetRepKeysCheck,
   elabSlotBundleFacts,
   eplFreeze,
 } from "./emit_elab"
@@ -271,6 +273,7 @@ import {
 import {
   ByteChunk,
   ByteRope,
+  HELP_BOX_PAYLOAD,
   HELP_LIST_GROW,
   HELP_MAP_COMPACT,
   HELP_MAP_ENTRY,
@@ -297,6 +300,7 @@ import {
   SYNTH_CLOSURE,
   SYNTH_CONST_LIST,
   SYNTH_EMPTY_BACKING,
+  SYNTH_NULL_BOX,
   SYNTH_SITE_BUF,
   SYNTH_SITE_EDGE,
   TAIL_HELP,
@@ -434,6 +438,7 @@ import {
   gHeapLimit,
   gHeapUsed,
   gHelpAsFail,
+  gHelpBoxPayload,
   gHelpF64Rem,
   gHelpInitFail,
   gHelpMapCompact,
@@ -621,11 +626,13 @@ import {
   svPairOn,
   svPairs,
   svViewTy,
+  synthNullBoxReset,
   tailCallEnd,
   tailCallIdx,
   tailCallVoid,
   uBoxIdx,
   uBoxNewEnd,
+  uBoxPIdx,
   uFieldCount,
   uFieldStart,
   uSinkFired,
@@ -653,6 +660,8 @@ import {
   fbArrayNewFixed,
   fbBeginFunc,
   fbBlock,
+  fbBoxPayloadCode,
+  fbBoxPayloadFuncType,
   fbCall,
   fbDrop,
   fbEmitLocalsVec,
@@ -660,6 +669,7 @@ import {
   fbEndFunc,
   fbF32Const,
   fbF64Const,
+  fbFieldMutability,
   fbGlobalGet,
   fbGlobalSet,
   fbI32Const,
@@ -670,6 +680,7 @@ import {
   fbPushRetExtra,
   fbRefNull,
   fbRefNullForKind,
+  fbRefNullNone,
   fbRefNullStruct,
   fbRefNullValtype,
   fbRefValtype,
@@ -678,6 +689,10 @@ import {
   fbStrNew,
   fbStructNew,
   fbStructTypeHead,
+  fbSubFinalOf,
+  fbSubOf,
+  fbUnionBoxPayloadType,
+  fbUnionBoxRootType,
   fbUnreachable,
   fbV128ConstZero,
   fbValtype,
@@ -1289,7 +1304,7 @@ function emitFuncCode(out: u8[], fnIx: i32, fnPos: i32) {
       fbEnd() // 0x0b end — the exit block
       fbLocalGet(unionSinkBase)
       fbLocalGet(unionSinkBase + 1)
-      fbStructNew(uBoxIdx)
+      fbStructNew(uBoxPIdx)
     }
     fbPushRetExtra()
     fbRetExtra = []
@@ -2853,6 +2868,9 @@ function nameHelpers() {
 // Writes shared helper `kind`'s code entry to `out`; -1 on a refusal.
 function tailHelpFnCode(out: u8[], kind: i32): i32 {
   if kind == HELP_STR_HASH { return irStrHashFnCode(out) }
+  if kind == HELP_BOX_PAYLOAD {
+    return fbBoxPayloadCode(out, uBoxIdx, uBoxPIdx)
+  }
   if kind == HELP_STR_EQ { return irStrEqFnCode(out) }
   if kind == HELP_STR_CONCAT { return irStrConcatFnCode(out) }
   if kind == HELP_UTF8_DEC { return irUtf8DecFnCode(out) }
@@ -2884,6 +2902,7 @@ function tailHelpFnCode(out: u8[], kind: i32): i32 {
 // The name-section name of shared helper `kind`, a `HELP_*` row.
 function tailHelpName(kind: i32): string {
   if kind == HELP_STR_HASH { return "__str_hash__" }
+  if kind == HELP_BOX_PAYLOAD { return "__box_payload__" }
   if kind == HELP_STR_EQ { return "__str_eq__" }
   if kind == HELP_STR_CONCAT { return "__str_concat__" }
   if kind == HELP_UTF8_DEC { return "__utf8_dec__" }
@@ -3284,6 +3303,7 @@ function emitModule(_stmts: i32[]) {
   gSynthArg = []
   gSynthInit = []
   gSynthAt = Map()
+  synthNullBoxReset()
   cloAdapterCanon = Map()
   cloDeclAt = Map()
   envCacheKids = Map()
@@ -3499,6 +3519,7 @@ function assignSharedHelperIndices(helpBase: i32) {
   // decoder (so no other index shifts), in a fixed order keyed only on type-presence flags —
   // deterministic per program, so the self-compile fixpoint converges. An enabled-but-uncalled helper costs a few dozen bytes, never correctness.
   gHelpStrHash = -1
+  gHelpBoxPayload = -1
   gHelpStrEq = -1
   gHelpStrConcat = -1
   gHelpUtf8Dec = -1
@@ -4899,6 +4920,7 @@ export function elabPrepare(rootIx: i32) {
   if grew >= 10 { grew = grew - 10 }
   // A join that found instances missing has the next round mint them.
   if grew == 0 && elabJoinDemandsTake() { grew = 1 }
+  if grew == 0 && elabSetRepFactsTake() { grew = 1 }
   while grew == 1 && rounds < ELAB_TAG_ROUNDS {
     // The rows an earlier round's instances banked are its own, not the program's.
     elabHoleRowCut(hm)
@@ -4918,7 +4940,9 @@ export function elabPrepare(rootIx: i32) {
       grew = grew - 10
     }
     if grew == 0 && elabJoinDemandsTake() { grew = 1 }
+    if grew == 0 && elabSetRepFactsTake() { grew = 1 }
   }
+  elabSetRepKeysCheck()
   if keyless {
     emitFail(
       "emitProgram: internal: an instance call through a function set the check decided from the arrow facts meets a key those facts lacked",
@@ -5509,14 +5533,12 @@ function tsEntryAt(idx: i32, what: string) {
 // row in neither role, which is final.
 function tsSubHeader(si: i32) {
   const sup = sSuperAt(si)
-  if sup >= 0 {
-    wU8(80) // 0x50 sub
-    wULEB(1)
-    wULEB(sHeapIdx[sup])
-  } else if sSubbedAt(si) {
-    wU8(80) // 0x50 sub
-    wULEB(0)
+  if sup >= 0 { return fbSubOf(sHeapIdx[sup]) }
+  // A root that carries the variant id is a union box (`armSelfBoxed`).
+  if si >= 0 && si < sHeapIdx.length && vidHeapIs(sHeapIdx[si]) {
+    return if sSubbedAt(si) { fbSubOf(uBoxIdx) } else { fbSubFinalOf(uBoxIdx) }
   }
+  if sSubbedAt(si) { return fbSubOf(-1) }
   return 0
 }
 
@@ -5552,8 +5574,24 @@ function tsStruct(si: i32) {
         sFieldStorageSlot(si, fj),
       )
     }
-    wU8(1) // mutable
+    fbFieldMutability(recFieldMutable())
     fj = fj + 1
+  }
+  return boxRootGuard(sSuperAt(si) < 0 && sSubbedAt(si) && !vid, cnt)
+}
+
+// Whether a record field is written mutable. Every one is, and that is what keeps a record
+// from the union box root's shape: one immutable `i32`, no supertype, a subtype. The `-O`
+// field inliner finds the root by that shape alone (`rootShaped`, opt_inline_scan.vl).
+function recFieldMutable(): boolean { return true }
+
+// Refuses a record written with the box root's shape (`recFieldMutable`): a super-less row
+// something subtypes (`rootLike`), of one field, that field immutable.
+function boxRootGuard(rootLike: boolean, cnt: i32): i32 {
+  if rootLike && cnt == 1 && !recFieldMutable() {
+    return emitFail(
+      "emitProgram: internal: a record has the union box root's shape, which the -O field inliner reads as the root",
+    )
   }
   return 0
 }
@@ -5578,21 +5616,20 @@ function tsVariant(vi: i32) {
       variantFieldTypeAt(vi, fj),
       uFieldStorageSlot(vi, fj),
     )
-    wU8(1) // mutable
+    fbFieldMutability(recFieldMutable())
     fj = fj + 1
   }
-  return 0
+  const vr = variantRowOf(vi)
+  return boxRootGuard(sSuperAt(vr) < 0 && sSubbedAt(vr) && !vid, cnt)
 }
 
-function tsUnionBox() {
-  tsEntryAt(uBoxIdx, "union box")
-  wU8(95)  // 0x5f struct (union box)
-  wU8(2)   // 2 fields
-  wU8(127) // field 0 tag: 0x7f i32
-  wU8(0)   // immutable
-  wU8(110) // field 1 value: 0x6e anyref
-  wU8(0)   // immutable
-  return 0
+function tsUnionBox(slot: i32) {
+  if slot == 0 {
+    tsEntryAt(uBoxIdx, "union box")
+    return fbUnionBoxRootType()
+  }
+  tsEntryAt(uBoxPIdx, "union payload box")
+  return fbUnionBoxPayloadType(uBoxIdx)
 }
 
 // The per-rep value boxes — each a one-field immutable struct `{ rep }` carrying a scalar
@@ -5911,7 +5948,7 @@ function tsMvMap(mvs: i32) {
 function tsEmitEntry(kind: i32, slot: i32) {
   if kind == TSK_STRUCT { return tsStruct(slot) }
   if kind == TSK_VARIANT { return tsVariant(slot) }
-  if kind == TSK_UNION_BOX { return tsUnionBox() }
+  if kind == TSK_UNION_BOX { return tsUnionBox(slot) }
   if kind == TSK_VALUE_BOX { return tsValueBox(slot) }
   if kind == TSK_I32_ARRAY { return tsI32Array() }
   if kind == TSK_STR_BACK { return tsStrBack() }
@@ -6201,6 +6238,7 @@ function tsEmitHelperFuncTypes() {
 // Writes shared helper `kind`'s functype.
 function tailHelpFuncType(kind: i32) {
   if kind == HELP_STR_HASH { return helpFuncType("s", "i") }
+  if kind == HELP_BOX_PAYLOAD { return fbBoxPayloadFuncType(uBoxIdx) }
   if kind == HELP_STR_EQ { return helpFuncType("ss", "i") }
   if kind == HELP_STR_CONCAT { return helpFuncType("ss", "s") }
   // (strBacking, i, end) -> (width << 24) | cp
@@ -6751,6 +6789,10 @@ function frameGlobalSection() {
       fbI32Const(0)
     } else if gSynthKind[i] == SYNTH_EMPTY_BACKING {
       fbArrayNewFixed(ty, 0)
+    } else if gSynthKind[i] == SYNTH_NULL_BOX {
+      fbI32Const(nullBoxTag())
+      fbRefNullNone()
+      fbStructNew(ty)
     } else if gSynthKind[i] == SYNTH_CONST_LIST {
       wBytes(gSynthInit[i])
     } else {

@@ -231,7 +231,7 @@ import {
   arrowSetSplit,
 } from "./check_arrow_facts"
 import { fnDeclParent } from "./check_decl_scan"
-import { identDeclOf, identFromDecl } from "./symbols"
+import { declOrigOf, identDeclOf, identFromDecl } from "./symbols"
 import { recFnValueLeaves } from "./check_type_shape"
 import { identFnDeclOf } from "./check_scopes"
 import { declIsExportedFn } from "./check_exp_obs"
@@ -436,8 +436,10 @@ export function fnTagDecide(rootIx: i32) {
   if !ftLate {
     ftRetryRefused = []
     ftFactDecided = []
+    ftNeverTagged = []
     ftLateRan = false
     ftCheckTagged = []
+    ftFrozen = []
     ftRecsCheck = 0
   }
   ftDecideRoot = rootIx
@@ -495,11 +497,23 @@ export function fnTagDecide(rootIx: i32) {
         ftTry(rootIx, s, calls, mint)
       }
     }
-    // A call an instance makes through a set its parameter is bound to calls that set too.
+    // A call an instance makes through a set its parameter is bound to calls that set too, tried
+    // in the order of each set's first member, not the order the elaboration walked the instances.
+    const viaMint: i32[] = []
     for r in mint {
       const s = mintFactSetOf(r)
       const one = fnTagMembers(s).length == 1
-      if s >= 0 && one == (pass == 1) && !i32ListHas(seen, s) {
+      if (
+        s >= 0
+        && one == (pass == 1)
+        && !i32ListHas(seen, s)
+        && !i32ListHas(viaMint, s)
+      ) {
+        viaMint.push(s)
+      }
+    }
+    for s in ftByFirstMember(viaMint) {
+      if !i32ListHas(seen, s) {
         seen.push(s)
         ftTry(rootIx, s, calls, mint)
       }
@@ -734,6 +748,8 @@ let ftEscDstLast: i32[] = []
 // Whether the decision is the one after the elaboration, and the sets the check's had tagged.
 let ftLate = false
 let ftWas: i32[] = []
+// The late tags a later round kept over a set it found partial.
+let ftFrozen: i32[] = []
 
 // Decides again once the elaboration has noted each instance's calls through a set (`elabMintFacts`),
 // the check's sets kept: 0 when it tags no more sets, 1 when it tags more, 10 more when it tags a
@@ -741,6 +757,7 @@ let ftWas: i32[] = []
 // through a tagged set lacks an arm, 40 when one meets a key the check's facts lacked.
 export function fnTagRedecide(rootIx: i32): i32 {
   ftWas = fnTagTaggedSets()
+  const never0 = ftNeverTagged.length
   if !ftLateRan {
     ftCheckTagged = ftWas
     ftRecsCheck = ftRecs.length
@@ -752,10 +769,30 @@ export function fnTagRedecide(rootIx: i32): i32 {
   ftLate = false
   while T.diags.length > d0 { T.diags.pop() }
   const now = fnTagTaggedSets()
+  // A set the last round keyed tagged that this decision leaves a closure is never tagged again, so
+  // the next round keys it as the program ends with it, and the rounds cannot oscillate.
+  for w in ftWas {
+    if !i32ListHas(now, w) { ftNeverTag(w, FT_NEVER_UNTAGGED) }
+  }
   if !ftFactsCoverInstances(mintFactRows()) { return 40 }
   if !ftArmsCovered(mintFactRows()) { return 20 }
   const second = if ftLateOutsideExclusions() >= 0 { 10 } else { 0 }
-  return second + (if now.length > ftWas.length { 1 } else { 0 })
+  const fresh = ftNeverTagged.length > never0
+  return second + (if now.length > ftWas.length || fresh { 1 } else { 0 })
+}
+
+// Why a set is never tagged: the decision after an elaboration untagged it.
+const FT_NEVER_UNTAGGED = 1
+
+// The sets no later decision tags, each with the reason its producer gave; a fact only grows within
+// one compile, so the elaboration's rounds converge.
+let ftNeverTagged: i32[] = []
+
+// Records that no decision tags set `s` again, for reason `why`; the one writer every producer calls.
+function ftNeverTag(s: i32, why: i32) {
+  if s < 0 || why <= 0 || i32ListHas(ftNeverTagged, s) { return 0 }
+  ftNeverTagged.push(s)
+  return 0
 }
 
 // The sets the check decided from the arrow rule's facts.
@@ -798,13 +835,17 @@ let ftCheckTagged: i32[] = []
 let ftLateRan = false
 
 // One row per set the decisions after the elaboration tagged beyond the check's:
-// `tag <class> <members>`, the class `setBindTryClass`'s.
+// `tag <class> <members>`, the class `setBindTryClass`'s; then `freeze <class> <members>` per such
+// tag a later round kept over a set it found partial.
 export function fnTagLateRows(): string[] {
   const out: string[] = []
   if !ftLateRan { return out }
   const now = fnTagTaggedSets()
   for s in now {
     if !i32ListHas(ftCheckTagged, s) { out.push("tag " + ftLateRowOf(s)) }
+  }
+  for s in ftFrozen {
+    if i32ListHas(now, s) { out.push("freeze " + ftLateRowOf(s)) }
   }
   return out
 }
@@ -878,6 +919,30 @@ function ftTry(rootIx: i32, s: i32, calls: i32[], mint: i32[]) {
     }
   }
   return 0
+}
+
+// Sets `xs` ordered by their smallest member declaration.
+function ftByFirstMember(xs: i32[]): i32[] {
+  const out: i32[] = []
+  for x in xs {
+    out.push(x)
+    let i = out.length - 1
+    while i > 0 && ftFirstMember(out[i - 1]) > ftFirstMember(out[i]) {
+      const t = out[i - 1]
+      out[i - 1] = out[i]
+      out[i] = t
+      i = i - 1
+    }
+  }
+  return out
+}
+
+function ftFirstMember(s: i32): i32 {
+  let m = -1
+  for d in fnTagMembers(s) {
+    if m < 0 || d < m { m = d }
+  }
+  return m
 }
 
 // `ftTry` reading facts `mint`.
@@ -1308,6 +1373,15 @@ export function fnTagValueArms(c: i32): i32[] {
 export function ftValueConvertAt(c: i32): boolean {
   const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
   return cn is Call && fnTagValueDstOf(c) >= 0 && ftCallFreshLits(cn)
+}
+
+// How call `c`'s fresh record result converts at a closing destination: 1 where the checker noted
+// the delivery (`ftValueConvertAt`), 2 where it is fresh at every depth (`ftCallFreshDeep`) and is
+// noted nowhere, 0 for neither.
+export function ftValueConvertKind(c: i32): i32 {
+  if ftValueConvertAt(c) { return 1 }
+  const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+  return if cn is Call && ftCallFreshDeep(cn) { 2 } else { 0 }
 }
 
 // The callee node of site `c`'s value arm for member `d`, the member's own value there; -1 for none.
@@ -1854,10 +1928,7 @@ function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
   // A written `let`'s type makes its members agree on each parameter, so a record literal
   // handed through it is built at one row whichever member runs.
   for c in calls {
-    if (
-      fnTagCallSetOf(c) == s
-      && !ftPlainArgsIn(c, once || ftLitArgsAgree(c, s), ftWideSeen, s)
-    ) {
+    if fnTagCallSetOf(c) == s && !ftArgsAdmit(c, s, once, ftWideSeen) {
       return false
     }
   }
@@ -1873,8 +1944,13 @@ function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
     if ftFactSetOf(r) == s && !ftMintComplete(r, s) { return ftFactRefusal() }
   }
   // After the elaboration, a set the check left a closure is tagged only where every instance
-  // of a function calling through it binds it there.
-  if ftLate && !i32ListHas(ftWas, s) && mintSetPartial(s) { return false }
+  // of a function calling through it binds it there. An earlier round's tag stands; one that
+  // stands over a set this round finds partial is a frozen decision (`fnTagLateRows`).
+  if ftLate && mintSetPartial(s) && !i32ListHas(ftCheckTagged, s) {
+    if !i32ListHas(ftWas, s) { return false }
+    if !i32ListHas(ftFrozen, s) { ftFrozen.push(s) }
+  }
+  if i32ListHas(ftNeverTagged, s) { return false }
   ftP.s.push(s)
   ftP.leaves.push(leaves)
   ftP.ids.push(ids)
@@ -2112,9 +2188,11 @@ export function fnTagInstanceArms(ix: i32): i32[] {
   const have = fnTagArmsAt(ix, s)
   // A kept list is used as this walk bound it, so a restarted walk builds it again first.
   if have.length > 0 && fnTagArmsBoundIs(ix, s) { return have }
-  if !ftPlainArgs(ix, s) { return none }
-  const leafTy = ftLeafTys[s] ?? []
   const ds = fnTagMembers(s)
+  // An instance's arms are its set's own members, so a singleton's one arm evaluates the
+  // arguments once (D17965).
+  if !ftArgsAdmit(ix, s, ds.length == 1, false) { return none }
+  const leafTy = ftLeafTys[s] ?? []
   if leafTy.length != ds.length { return none }
   if fnTagCallSetOf(ix) < 0 { fnTagCallNote(ix, s, "", false, none) }
   ftBuildArms(ix, s, ds, leafTy)
@@ -2275,10 +2353,11 @@ function ftParamOnlyCalled(f: FuncDecl, par: i32): boolean {
   return true
 }
 
-// Whether call `c`'s arguments are safe to emit in each member call, of which one runs: none holds
-// a function, a literal that allocates, an assignment, or a block.
-function ftPlainArgs(c: i32, s: i32): boolean {
-  return ftPlainArgsIn(c, false, false, s)
+// Whether call `c`'s arguments may be emitted in each member call of set `s`: allocating literals
+// where `once` (one member's call evaluates them) or every member takes them at one rep, and
+// record literals where `recs`.
+function ftArgsAdmit(c: i32, s: i32, once: boolean, recs: boolean): boolean {
+  return ftPlainArgsIn(c, once || ftLitArgsAgree(c, s), recs, s)
 }
 
 // Whether every member of set `s` takes each positional argument of call `c` at one rep: its
@@ -2329,8 +2408,9 @@ function ftTyVarShaped(t: i32): boolean {
   }
 }
 
-// `ftPlainArgs`, where `lits` also admits the literals that allocate and nothing they hold calls,
-// and `recs` the record literals.
+// Whether call `c`'s arguments are safe to emit in each member call, of which one runs: none holds
+// a function, a literal that allocates, an assignment, or a block. `lits` also admits the literals
+// that allocate and nothing they hold calls, and `recs` the record literals.
 function ftPlainArgsIn(c: i32, lits: boolean, recs: boolean, s: i32): boolean {
   const cn = nodeAt(c)
   if !(cn is Call) { return false }
@@ -4768,13 +4848,15 @@ function ftHoleParamOf(c: Call, x: i32, s: i32): boolean {
       const pn = nodeAt(f.fnParams[i])
       // A parameter the body writes into a holder's slot lands in that holder's rep, which an
       // instance types and this decision does not see (D15065).
+      const clo: i32[] = []
       if (
         pn is Param
         && pn.parType < 0
-        && ftParamStored(f, f.fnParams[i], d, i, c, s, [d])
+        && ftParamStored(f, f.fnParams[i], d, i, c, s, [d], clo)
       ) {
         return false
       }
+      if clo.length > 0 { return ftCloFieldHand(x, s, clo) }
       return pn is Param
         && (pn.parType < 0
         || ftOwnTyParamJoins(d, f, i, c.callArgs)
@@ -4853,7 +4935,9 @@ function ftForwardStored(c: Call, x: i32, s: i32, seen: i32[]): boolean {
       const path: i32[] = []
       for e in seen { path.push(e) }
       path.push(d)
-      return ftParamStored(f, f.fnParams[i], d, i, c, s, path)
+      const clo: i32[] = []
+      return ftParamStored(f, f.fnParams[i], d, i, c, s, path, clo)
+        || clo.length > 0
     }
     i = i + 1
   }
@@ -4862,8 +4946,8 @@ function ftForwardStored(c: Call, x: i32, s: i32, seen: i32[]): boolean {
 
 // Whether `f`'s body writes a read of parameter `par`, or of a `const` copy of it, into a holder's
 // slot, as a `push` or `set` argument or through a list literal a copy reads element by element:
-// the holder's rep is an instance's, which a binding or literal of the body is not (D15130,
-// D15131).
+// the holder's rep is an instance's, which a binding or literal of the body is not (D15130).
+// A literal's field built with a closure is no store: its type goes on `clo`, to convert the id to.
 function ftParamStored(
   f: FuncDecl,
   par: i32,
@@ -4872,6 +4956,7 @@ function ftParamStored(
   c: Call,
   s: i32,
   seen: i32[],
+  clo: i32[],
 ): boolean {
   // The `const` lists whose literal holds a read of `par`.
   const lists: i32[] = []
@@ -4904,7 +4989,7 @@ function ftParamStored(
             && pn.fiValue == x
             && ftLitFieldClosure(g, pn.fiName)
           ) {
-            return true
+            clo.push(tyFieldTyOf(nodeRepTyIxOf(g), pn.fiName))
           }
           // Handed on to another function's un-annotated parameter that stores it (D17127).
           if pn is Call && ftForwardStored(pn, x, s, seen) { return true }
@@ -4942,6 +5027,21 @@ function ftParamStored(
     }
   }
   return false
+}
+
+// Whether argument `x`, read into closure fields of types `clo` by the parameter it binds, takes
+// the closure of `s`'s one named member at their one closed type, built at that delivery (D17797).
+function ftCloFieldHand(x: i32, s: i32, clo: i32[]): boolean {
+  const ms = fnTagMembers(s)
+  if ms.length != 1 || !ftNamedDecl(ms[0]) || !ftClosedFnTy(clo[0]) {
+    return false
+  }
+  for t in clo {
+    if t != clo[0] { return false }
+  }
+  ftP.cloAt.push(x)
+  ftP.cloTy.push(clo[0])
+  return true
 }
 
 // Whether field `name` of record literal `g` is, in the record its row is built at, a function
@@ -5779,6 +5879,50 @@ export function ftCallFreshLits(c: Call): boolean {
     const ln = if l >= 0 && l < P.nodes.length { nodeAt(l) } else { null }
     if !(ln is ObjLit) && !ftListOfRecLits(l) { return false }
   }
+  return true
+}
+
+// Whether call `c` names an un-annotated function, or an instance of one, every value of which is
+// a record literal whose record fields are record literals in their turn, at every depth: each
+// call hands back a record no other handle holds, so a field-by-field copy is seen by none.
+function ftCallFreshDeep(c: Call): boolean {
+  // A callee mono renamed to its instance resolves by declaration, not by scope.
+  const fs = identFnDeclOf(c.callFn)
+  const fd0 = if fs >= 0 { fs } else { identDeclOf(c.callFn) }
+  // A minted instance stands for its template, whose body is the one the checker typed.
+  const orig = if fd0 >= 0 { declOrigOf(fd0) } else { -1 }
+  const fd = if orig >= 0 { orig } else { fd0 }
+  const fn = if fd >= 0 && fd < P.nodes.length { nodeAt(fd) } else { null }
+  if !(fn is FuncDecl) || fn.fnRet >= 0 { return false }
+  const leaves = recFnValueLeaves(fd)
+  if leaves.length == 0 { return false }
+  for lf in leaves {
+    if !ftLitFreshDeep(parenPeelIx(lf), []) { return false }
+  }
+  return true
+}
+
+// Whether literal `l` writes every field holding a record as a record literal; `path` holds the
+// literals above it.
+function ftLitFreshDeep(l: i32, path: i32[]): boolean {
+  const n = if l >= 0 && l < P.nodes.length { nodeAt(l) } else { null }
+  if n is ArrayLit {
+    for e in n.arrElems {
+      if !ftLitFreshDeep(parenPeelIx(e), path) { return false }
+    }
+    return true
+  }
+  if !(n is ObjLit) || i32ListHas(path, l) { return false }
+  path.push(l)
+  for fi in n.objFields {
+    const f = nodeAt(fi)
+    if !(f is FieldInit) { return false }
+    const v = parenPeelIx(f.fiValue)
+    const vt = nodeTyIxOf(v)
+    const rec = vt >= 0 && vt < T.tys.length && tyAt(nonNullTy(vt)) is TyObj
+    if rec && !ftLitFreshDeep(v, path) { return false }
+  }
+  path.pop()
   return true
 }
 

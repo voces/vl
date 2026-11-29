@@ -59,7 +59,7 @@ const CI_RUNS: Record<string, string[]> = {
     "vl run scripts/seed-size.vl --compiler build/vl-compiler.wasm -- --check",
   ],
   "late demands": [
-    "vl run scripts/late-demands.vl --compiler build/vl-compiler.wasm -- --check --seed build/vl-compiler.wasm",
+    'vl run scripts/late-demands.vl --compiler build/vl-compiler.wasm -- --check --seed "$(scripts/fixpoint-seed.sh)"',
   ],
   "phase state": [
     "vl run scripts/phase-state-census.vl --compiler build/vl-compiler.wasm -- --check",

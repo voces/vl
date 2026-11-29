@@ -3,6 +3,8 @@ import { ckPassReset } from "./check_stats"
 // `check_elab_cap.vl` — what one elaboration records while it re-checks an instance body: each
 // node's type at the instance, and each call's closed bindings. Recording is live only at the
 // elaboration's own quiet depth, so a probe nested inside the body records nothing.
+// `elabPinCallNow` is ambient by choice: a hole pin is noted deep in the relate code, which has
+// no call to hand it, so the call check sets it and restores it (D17926 threads it instead).
 
 import { cwIxCovers } from "./check_write_scan"
 import { decDigitsOf } from "./strutil"
@@ -747,6 +749,20 @@ export function elabHoleDeclOf(name: string): i32 {
 // generic delivered as a value banks its instance here too (`elabValueRowNote`).
 export let elabHoleRowDecl: i32[] = []
 export let elabHoleRowFrom: i32[] = []
+// By row: the call whose check pinned it (`elabPinCallNow`), or -1 for a pin outside a call's check.
+export let elabHoleRowCall: i32[] = []
+// The call the checker is checking now, -1 outside one.
+let elabPinCallNow = -1
+
+// Whether no call's check holds `elabPinCallNow`: true outside every `elabPinCallSet` scope.
+export function elabPinCallClear(): boolean { return elabPinCallNow == -1 }
+
+// Sets the call being checked, returning the one it replaces.
+export function elabPinCallSet(ix: i32): i32 {
+  const was = elabPinCallNow
+  elabPinCallNow = ix
+  return was
+}
 export let elabHoleRowN: string[][] = []
 export let elabHoleRowT: i32[][] = []
 // By row: the binding its pins are substituted from (`elabPinBindingIs`), the whole call's, of
@@ -804,6 +820,7 @@ export function elabHoleRowCut(m: i32) {
   while elabHoleRowDecl.length > m {
     elabHoleRowDecl.pop()
     elabHoleRowFrom.pop()
+    elabHoleRowCall.pop()
     elabHoleRowEpoch.pop()
     elabHoleRowN.pop()
     elabHoleRowT.pop()
@@ -823,6 +840,7 @@ export function elabHoleRowDropDecl(m: i32, d: i32) {
     if elabHoleRowDecl[r] != d {
       elabHoleRowDecl[w] = elabHoleRowDecl[r]
       elabHoleRowFrom[w] = elabHoleRowFrom[r]
+      elabHoleRowCall[w] = elabHoleRowCall[r]
       elabHoleRowEpoch[w] = elabHoleRowEpoch[r]
       elabHoleRowN[w] = elabHoleRowN[r]
       elabHoleRowT[w] = elabHoleRowT[r]
@@ -924,6 +942,7 @@ export function elabHolePinNote(name: string, ty: i32) {
   }
   elabHoleRowDecl.push(d)
   elabHoleRowFrom.push(from)
+  elabHoleRowCall.push(elabPinCallNow)
   elabHoleRowEpoch.push(elabPinEpoch)
   elabHoleRowN.push([name])
   elabHoleRowT.push([ty])
@@ -942,6 +961,7 @@ export function elabValueRowNote(d: i32, names: string[], tys: i32[]) {
   }
   elabHoleRowDecl.push(d)
   elabHoleRowFrom.push(if live { elabCapKey } else { elabWalkNow })
+  elabHoleRowCall.push(elabPinCallNow)
   elabHoleRowEpoch.push(-1)
   elabHoleRowN.push(names.slice(0, names.length))
   elabHoleRowT.push(tys.slice(0, tys.length))
@@ -955,6 +975,8 @@ export function elabValueRowNote(d: i32, names: string[], tys: i32[]) {
 // built as it (D9282).
 export let elabWideRowDecl: i32[] = []
 export let elabWideRowFrom: i32[] = []
+// By row: the call whose check banked it (`elabPinCallNow`), or -1.
+export let elabWideRowCall: i32[] = []
 export let elabWideRowN: string[][] = []
 export let elabWideRowT: i32[][] = []
 export let elabWideRowRet: i32[] = []
@@ -974,6 +996,7 @@ export function elabWideRowNote(d: i32, names: string[], tys: i32[], ret: i32) {
   }
   elabWideRowDecl.push(d)
   elabWideRowFrom.push(if live { elabCapKey } else { -1 })
+  elabWideRowCall.push(elabPinCallNow)
   elabWideRowN.push(names.slice(0, names.length))
   elabWideRowT.push(tys.slice(0, tys.length))
   elabWideRowRet.push(ret)
@@ -1127,6 +1150,7 @@ export function elabMakerRowNote(d: i32, ret: i32) {
   if ((!live && inferQuiet) || d < 0 || !elabTyClosed(ret)) { return 0 }
   elabWideRowDecl.push(d)
   elabWideRowFrom.push(if live { elabCapKey } else { -1 })
+  elabWideRowCall.push(elabPinCallNow)
   elabWideRowN.push([])
   elabWideRowT.push([])
   elabWideRowRet.push(ret)
@@ -4035,6 +4059,7 @@ export function elabFnListClosedLit(lit: i32): boolean {
 function elabWideRowsKeep(base: i32) {
   const d: i32[] = []
   const f: i32[] = []
+  const c: i32[] = []
   const n: string[][] = []
   const t: i32[][] = []
   const rt: i32[] = []
@@ -4047,6 +4072,7 @@ function elabWideRowsKeep(base: i32) {
     if stable {
       d.push(elabWideRowDecl[r])
       f.push(elabWideRowFrom[r])
+      c.push(elabWideRowCall[r])
       n.push(elabWideRowN[r])
       t.push(elabWideRowT[r])
       rt.push(elabWideRowRet[r])
@@ -4055,6 +4081,7 @@ function elabWideRowsKeep(base: i32) {
   }
   elabWideRowDecl = d
   elabWideRowFrom = f
+  elabWideRowCall = c
   elabWideRowN = n
   elabWideRowT = t
   elabWideRowRet = rt
@@ -4068,6 +4095,7 @@ function elabHoleRowsKeepStable() {
   elabWideRowsKeep(base)
   const d: i32[] = []
   const f: i32[] = []
+  const c: i32[] = []
   const e: i32[] = []
   const n: string[][] = []
   const t: i32[][] = []
@@ -4082,6 +4110,7 @@ function elabHoleRowsKeepStable() {
     if stable {
       d.push(elabHoleRowDecl[r])
       f.push(elabHoleRowFrom[r])
+      c.push(elabHoleRowCall[r])
       e.push(-1)
       n.push(elabHoleRowN[r])
       t.push(elabHoleRowT[r])
@@ -4104,6 +4133,7 @@ function elabHoleRowsKeepStable() {
   }
   elabHoleRowDecl = d
   elabHoleRowFrom = f
+  elabHoleRowCall = c
   elabHoleRowEpoch = e
   elabHoleRowN = n
   elabHoleRowT = t
@@ -5344,6 +5374,8 @@ export function elabCapReset() {
   elabSnapStore = []
   elabHoleRowDecl = []
   elabHoleRowFrom = []
+  elabHoleRowCall = []
+  elabPinCallNow = -1
   elabPinsClosed = false
   qpKept = false
   qpMarks = []
