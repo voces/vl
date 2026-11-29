@@ -18160,8 +18160,9 @@ function monoCoerceAtValueParams(n: Call, dfe: i32, ctx: i32): i32 {
   const an = monoCalleeAnnNode(n.callFn, ctx)
   // An un-annotated callee (a list element, a field, a loop variable) spells its recorded type.
   const own = tyNameOf(an) == "" || fromElab
-  // An annotated callee's arity is its annotation's, which is a function type and not its nullable.
-  const at = nodeTyIxOf(an)
+  // An annotated callee's arity is its annotation's function type, read through a nullable.
+  const at0 = nodeTyIxOf(an)
+  const at = if at0 >= 0 && at0 < T.tys.length { nonNullTy(at0) } else { at0 }
   const af = if at >= 0 && at < T.tys.length { tyAt(at) } else { tyAt(0) }
   const nparts = if af is TyFunc { af.fnParamTypes.length } else { -1 }
   if !own && nparts < 0 { return 0 }
@@ -18172,16 +18173,21 @@ function monoCoerceAtValueParams(n: Call, dfe: i32, ctx: i32): i32 {
     && (own || i < nparts)
   ) {
     const pt = f.fnParamTypes[i]
-    // A nullable function slot takes a function value as a function slot does (D9820).
-    if (
-      pt >= 0
+    const closed = pt >= 0
       && pt < T.tys.length
-      && (tyAt(pt) is TyFunc || tyNulFuncInner(pt) >= 0)
       && !tyHasTyVar(pt)
       && !tyHoldsHole(pt)
+    // A nullable function slot takes a function value as a function slot does (D9820).
+    if (
+      closed
+      && (tyAt(pt) is TyFunc || tyNulFuncInner(pt) >= 0)
       && nodeAt(unwrapParen(n.callArgs[i])) is Ident
       && monoFnParamTypeAt(dfe, i) < 0
     ) {
+      if monoCoerceFnValueName(n.callArgs[i], ctx, pt) < 0 { return -1 }
+    } else if closed && monoFlowIsLit(unwrapParen(n.callArgs[i])) {
+      // A literal delivers its functions at the slots the flow table pins, as at a declared
+      // callee's annotated parameter (D17929).
       if monoCoerceFnValueName(n.callArgs[i], ctx, pt) < 0 { return -1 }
     }
     i = i + 1
