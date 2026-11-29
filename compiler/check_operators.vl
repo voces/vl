@@ -3208,6 +3208,9 @@ function isNeverWarn(
   return neverIsNote(ix, msg)
 }
 
+// The tests the program's end settled as `never`: no instance's vacuous answer reopens one.
+let neverIsSettled: i32[] = []
+
 // At the program's end, each never-matching test whose refusal survived is a warning instead,
 // tested as `never`, which the emitter answers false, and each arm it guards is dead (D16047).
 export function settleNeverIsTests() {
@@ -3223,6 +3226,7 @@ export function settleNeverIsTests() {
         ", so this test is always false here",
       )
     ) {
+      neverIsSettled.push(ix)
       if ix < isVarTyIxCap {
         while isVarTyIx.length <= ix { isVarTyIxPush(-1) }
         isVarTyIxSetAt(ix, TY_NEVER)
@@ -3246,6 +3250,7 @@ export function settleNeverIsTests() {
 
 // Tests `is` node `ix` as `never` and makes each arm it guards dead, with no further warning.
 function settleIsNever(ix: i32) {
+  if !i32ListHas(neverIsSettled, ix) { neverIsSettled.push(ix) }
   if ix < isVarTyIxCap {
     while isVarTyIx.length <= ix { isVarTyIxPush(-1) }
     isVarTyIxSetAt(ix, TY_NEVER)
@@ -3458,8 +3463,8 @@ export function settleListIsPins() {
     const mixed = listIsPinFixed[k] > 0
       && (listIsPinOther[k] > 0
       || openArg >= 0 && listApartMayBeEmpty(ix))
-    // An open call keys its own instance unless one binding serves both (a type parameter's
-    // default, an empty literal taking its parameter's row) or the test is nested (D18001).
+    // An open call keys its own instance unless one binding serves both: a type parameter's
+    // default, or an empty literal taking its parameter's row.
     const litAt = listTestOwnerEmptyLitArg(ix)
     const tpOwned = listTestOwnerTyParam(ix)
     if listIsPinFixed[k] > 0 && (noOpen || litAt < 0 && !tpOwned) {
@@ -3468,16 +3473,6 @@ export function settleListIsPins() {
     if allApart && noOpen {
       listIsNeverSet.push(ix)
       settleIsNever(ix)
-    } else if mixed && listTestOwnerNarrowed(ix) {
-      const openAt = if listIsPinOther[k] > 0 { listIsPinOtherAt[k] } else { openArg }
-      tErr(
-        "this call hands a list whose element type is fixed, which the `is` test at line "
-          + i32ToStr(nodeLineOf(ix))
-          + " can never match, while the call at line "
-          + i32ToStr(nodeLineOf(openAt))
-          + " hands a list nothing writes, which passes every list test; a list test under another list test of the same parameter is not answered per call yet (D18001) — annotate the parameter",
-        listIsPinAt[k],
-      )
     } else if mixed && tpOwned {
       const openAt = if listIsPinOther[k] > 0 { listIsPinOtherAt[k] } else { openArg }
       tErr(
@@ -3501,41 +3496,6 @@ export function settleListIsPins() {
     k = k + 1
   }
   return 0
-}
-
-// The list tests whose operand is a parameter an enclosing test already narrowed (D18001).
-let listIsNarrowedSet: i32[] = []
-
-// Whether operand `x`, typed `t`, is a parameter of the function being checked read at a type other
-// than the one its binding stores, as an enclosing test narrowed it.
-function listTestReadsNarrowedParam(x: i32, t: i32): boolean {
-  if curFnDeclIx < 0 || curFnDeclIx >= P.nodes.length { return false }
-  const dn = nodeAt(curFnDeclIx)
-  const r = parenPeelIx(x)
-  if r < 0 || r >= P.nodes.length { return false }
-  const rn = nodeAt(r)
-  if !(dn is FuncDecl) || !(rn is Ident) { return false }
-  if !i32ListHas(dn.fnParams, identDeclOf(r)) { return false }
-  const st = identStoreTyOf(r, rn.identName)
-  return st >= 0 && st != t
-}
-
-// Whether a list test over the parameter list test `ix` tests, in the same function, reads it
-// narrowed by an enclosing test.
-function listTestOwnerNarrowed(ix: i32): boolean {
-  const o = i32ListIndexOf(listIsOwnNode, ix)
-  if o < 0 || listIsOwnDecl[o] < 0 { return false }
-  for m in listIsNarrowedSet {
-    const q = i32ListIndexOf(listIsOwnNode, m)
-    if (
-      q >= 0
-      && listIsOwnDecl[q] == listIsOwnDecl[o]
-      && listIsOwnPos[q] == listIsOwnPos[o]
-    ) {
-      return true
-    }
-  }
-  return false
 }
 
 // The list tests a fixed list reaches, one at least disjoint, where every open call keys its own
@@ -3582,7 +3542,7 @@ export function neverIsReset() {
   listIsPinReset()
   listIsNeverSet = []
   listIsFixedReachSet = []
-  listIsNarrowedSet = []
+  neverIsSettled = []
   listIsPinDone = false
   neverIsNode.clear()
   neverIsMsg.clear()
@@ -3813,7 +3773,12 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
         if !pinNever { isVarTyIxSetAt(ix, rt) }
         isPatTyIxPut(ix, chkTy)
         // A test a fixed list reaches answers per instance by the instance's own element.
+        // A vacuous answer does not reopen a test the root settled `never`: that test reads a
+        // narrowing an enclosing test made, which an instance reaching it holds too (D18001).
         const instNever = pinNever
+          || elabCapLive()
+          && (settledNow || unwritten)
+          && i32ListHas(neverIsSettled, ix)
           || !unwritten
           && elabCapLive()
           && listIsFixedReached(ix)
@@ -3847,9 +3812,6 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
     if tyAt(chkTy) is TyArray && !elabCapLive() {
       neverIsWatchNote(ix)
       listIsOwnerNote(ix, curFnDeclIx, testParamPos(n.isObj, curFnDeclIx))
-      if listTestReadsNarrowedParam(n.isObj, objTy) {
-        listIsNarrowedSet.push(ix)
-      }
     }
     // Soundness: `x is T` is meaningful only when `T` is assignable to `x`'s type, since the
     // then branch narrows verbatim — an ungated test would launder invalid wasm through a newtype.
