@@ -4,7 +4,10 @@
 // also fails on a row it cannot grade, and `--gate` passes a row that now prints its `Want:`
 // block exactly, naming it for closure (a row with no `Want:` block never qualifies). The row
 // grammar is `scripts/lib/inventory.vl`. A repro's `// file: batch-*.vl` files are checked
-// before its entry in one `--batch --codegen` call.
+// before its entry in one `--batch --codegen` call. A repro whose first line is `// build: -O`
+// or `// build: -O3` is graded alone: checked, built by `vl build` with that flag, and the module
+// written run, given the words after a `--` on that line as its arguments; a refusal or invalid
+// module from that build is its outcome. No other flag is read.
 //
 //     vl run scripts/check-filed-witnesses.vl -- [--strict] [--gate] [--json OUT] [--shard K/N] <doc-or-dir>...
 //     vl run scripts/check-filed-witnesses.vl -- --self-test
@@ -265,6 +268,81 @@ function usesRefusalHook(dir: string): boolean {
   return contains(readText(dir + "/repro"), TEST_REFUSAL_HOOK)
 }
 
+// The build flags a repro's first line names (`// build: -O` or `// build: -O3`), for a defect
+// only a built module shows; none for any other first line.
+function buildFlagsOf(dir: string): string[] {
+  const lines = splitLines(readText(dir + "/repro"))
+  const head = if lines.length > 0 { stripWs(lines[0]) } else { "" }
+  if !startsWith(head, "// build:") { return [] }
+  const flags: string[] = []
+  for w in split(stripWs(head.slice(9, head.length)), " ") {
+    if w == "--" { break }
+    if w == "-O" || w == "-O3" { flags.push(w) }
+  }
+  return flags
+}
+
+// The program arguments a `// build:` line passes the built module's run, the words after `--`.
+function buildArgsOf(dir: string): string[] {
+  const lines = splitLines(readText(dir + "/repro"))
+  const head = if lines.length > 0 { stripWs(lines[0]) } else { "" }
+  const args: string[] = []
+  if !startsWith(head, "// build:") { return args }
+  let after = false
+  for w in split(stripWs(head.slice(9, head.length)), " ") {
+    if after && w != "" { args.push(w) }
+    if w == "--" { after = true }
+  }
+  return args
+}
+
+// Classify check-clean entry `f`, staged in `dir`, by the module `vl build` writes under
+// `flags`: a build the compiler refuses is graded by its refusal, a written one by its run.
+function classifyBuilt(dir: string, f: string, flags: string[]): Ran {
+  const out = dir + "/w.wasm"
+  const args = ["build", f]
+  for x in flags { args.push(x) }
+  for x in ["--compiler", COMPILER, "-o", out] { args.push(x) }
+  const bld = vl(args)
+  if wasKilled(bld) { return timedOut("build") }
+  if bld.code != 0 {
+    const diag = stripWs(bld.out + bld.err)
+    const detail = cpPrefix(diag, 200)
+    // An optimized build needs `wasm-opt`; a host without it cannot grade the row.
+    if contains(diag, "requires `wasm-opt`") {
+      return { outcome: "host_lacks_wasm_opt", detail: detail, stdout: "" }
+    }
+    if contains(diag, COMPILER_TRAPPED) {
+      return { outcome: "compiler_trap", detail: detail, stdout: "" }
+    }
+    if contains(diag, "emit error") {
+      return { outcome: "emit_reject", detail: detail, stdout: "" }
+    }
+    if anyIn(diag, INVALID_MARKERS) {
+      return { outcome: "silent_invalid_wasm", detail: detail, stdout: "" }
+    }
+    // A build that fails with no refusal and no invalid module wrote nothing a run could read.
+    return { outcome: "compiler_trap", detail: detail, stdout: "" }
+  }
+  const runArgs = ["run", out]
+  for a in buildArgsOf(dir) { runArgs.push(a) }
+  const run = vl(runArgs)
+  if wasKilled(run) { return timedOut("run") }
+  if run.code == 0 {
+    return {
+      outcome: "runs",
+      detail: cpPrefix(stripWs(run.out), 200),
+      stdout: run.out,
+    }
+  }
+  const err = stripWs(run.out + run.err)
+  const detail = cpPrefix(err, 200)
+  if anyIn(err, TRAP_MARKERS) {
+    return { outcome: "trap_loads", detail: detail, stdout: "" }
+  }
+  return { outcome: "silent_invalid_wasm", detail: detail, stdout: "" }
+}
+
 // Classify the witness staged in `dir` on the check, run and build channels.
 function classify(dir: string): Ran {
   const st = stageWitness(dir)
@@ -292,6 +370,8 @@ function classify(dir: string): Ran {
     }
     return { outcome: "check_reject", detail: cpPrefix(diag, 200), stdout: "" }
   }
+  const flags = buildFlagsOf(dir)
+  if flags.length > 0 { return classifyBuilt(dir, f, flags) }
   return classifyRun(dir, f)
 }
 
@@ -508,6 +588,7 @@ function gradeChunk(dirs: string[]) {
       staged[k].alone != ""
       && !exists(dirs[k] + "/" + HINT_ALONE)
       && !contains(staged[k].alone, TEST_REFUSAL_HOOK)
+      && buildFlagsOf(dirs[k]).length == 0
     ) {
       const name = "cfw-" + toString(k) + ".vl"
       writeText(dirs[k] + "/" + name, staged[k].alone)
@@ -578,12 +659,13 @@ function gradeChunk(dirs: string[]) {
   const rest: string[] = []
   k = 0
   while k < dirs.length {
-    // A row that needs its `batch-*.vl` files checked first, or the refusal hook on, is graded
-    // by `classify` alone.
+    // A row that needs its `batch-*.vl` files checked first, the refusal hook on, or build
+    // flags (`buildFlagsOf`), is graded by `classify` alone.
     if (
       exists(dirs[k] + "/" + HINT_ALONE)
       || staged[k].before.length > 0
       || usesRefusalHook(dirs[k])
+      || buildFlagsOf(dirs[k]).length > 0
     ) {
       bad[k] = true
     }
@@ -981,6 +1063,7 @@ type Verdict = { got: string, why: string }
 // The prefix of a row's reason when the native host lacks one of its witness's externs. Such a
 // row is listed but does not fail `--strict`: no witness this host can load would grade it.
 const EXTERN_WHY = "extern: "
+const WASM_OPT_WHY = "wasm-opt: "
 
 function grade(
   status: string,
@@ -997,6 +1080,13 @@ function grade(
       why: EXTERN_WHY
         + ran.detail
         + " — the native host does not provide it; grade it on a host that does",
+    }
+  }
+  if ran.outcome == "host_lacks_wasm_opt" {
+    return {
+      got: "",
+      why: WASM_OPT_WHY
+        + "the host has no wasm-opt for the row's `// build:` flags; grade it on a host that does",
     }
   }
   if ran.outcome == "witness_unparsed" {
@@ -1367,7 +1457,9 @@ function mainReport(
   }
   const blocking: Graded[] = []
   for g in ungradable {
-    if !startsWith(g.why, EXTERN_WHY) { blocking.push(g) }
+    if !startsWith(g.why, EXTERN_WHY) && !startsWith(g.why, WASM_OPT_WHY) {
+      blocking.push(g)
+    }
   }
   if blocking.length > 0 && strict {
     print(
