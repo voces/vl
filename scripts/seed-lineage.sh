@@ -59,13 +59,17 @@ check_file() {
   echo "$(grep -c '^L' <<< "$out") line(s), $(grep -c '^B' <<< "$out") recorded break(s), every other link holds"
 }
 
-# Build compiler/ of the tree at <dir> from <seed> to its fixpoint, written to <out>.
+# Build compiler/ of the tree at <dir> from <seed> to its fixpoint, written to <out>. Its log is
+# printed only when the build fails.
 fixpoint_in() {
   local dir="$1" seed="$2" out="$3" b; b="$(mktemp -d)"
   cp "$seed" "$b/seed.wasm"
-  ( cd "$dir" && VL="$VL" VL_STD="$dir/std" SEED="$b/seed.wasm" OUT="$b/out.wasm" \
-      scripts/refresh-compiler.sh --prove-fixpoint --no-fallback --no-fuel-sidecars ) \
-    || { rm -rf "${b:?}"; return 1; }
+  if ! ( cd "$dir" && VL="$VL" VL_STD="$dir/std" SEED="$b/seed.wasm" OUT="$b/out.wasm" \
+      scripts/refresh-compiler.sh --prove-fixpoint --no-fallback --no-fuel-sidecars ) > "$b/log" 2>&1; then
+    tail -20 "$b/log" >&2
+    rm -rf "${b:?}"
+    return 1
+  fi
   cp "$b/out.wasm" "$out"
   rm -rf "${b:?}"
 }
@@ -115,6 +119,9 @@ verify_last() {
   done
   S="$(mktemp -d)"
   trap 'rm -rf "${S:?}"' EXIT
+  # The replay's candidate seeds warm their compiled forms in a cache of its own, removed with it.
+  export VL_SEED_CACHE_DIR="$S/cache"
+  mkdir -p -m 700 "$VL_SEED_CACHE_DIR"
   if [ -z "$file" ]; then
     git -C "$ROOT" fetch -q origin "$BRANCH" || die "cannot fetch the $BRANCH branch"
     file="$S/lineage.txt"
@@ -146,7 +153,7 @@ verify_last() {
     || die "2. the head seed cannot build $p_commit's compiler/: no verdict on the link" 3
   [ "$(sha_of "$S/p-fix.wasm")" = "$p_fix" ] \
     || die "2. built from the head seed, $p_commit's fixpoint is $(sha_of "$S/p-fix.wasm"); its line says $p_fix"
-  ( cd "$S/prev" && VL="$VL" VL_STD="$S/prev/std" scripts/optimize-seed.sh "$S/p-fix.wasm" "$S/p-pub.wasm" > /dev/null ) \
+  ( cd "$S/prev" && VL="$VL" VL_STD="$S/prev/std" scripts/optimize-seed.sh "$S/p-fix.wasm" "$S/p-pub.wasm" > "$S/opt.log" 2>&1 ) \
     || die "2. $p_commit's fixpoint does not optimize to a seed"
   [ "$(sha_of "$S/p-pub.wasm")" = "$p_pub" ] \
     || die "2. $p_commit's published seed rebuilds as $(sha_of "$S/p-pub.wasm"); its line says $p_pub"
@@ -154,7 +161,7 @@ verify_last() {
   fixpoint_in "$S/head" "$S/p-pub.wasm" "$S/h-fix.wasm" || die "3. the parent cannot build $h_commit's compiler/"
   [ "$(sha_of "$S/h-fix.wasm")" = "$h_fix" ] \
     || die "3. built from its parent, $h_commit's fixpoint is $(sha_of "$S/h-fix.wasm"); its line says $h_fix"
-  ( cd "$S/head" && VL="$VL" VL_STD="$S/head/std" scripts/optimize-seed.sh "$S/h-fix.wasm" "$S/h-pub.wasm" > /dev/null ) \
+  ( cd "$S/head" && VL="$VL" VL_STD="$S/head/std" scripts/optimize-seed.sh "$S/h-fix.wasm" "$S/h-pub.wasm" > "$S/opt.log" 2>&1 ) \
     || die "3. $h_commit's fixpoint does not optimize to a seed"
   [ "$(sha_of "$S/h-pub.wasm")" = "$h_pub" ] \
     || die "3. $h_commit's published seed rebuilds as $(sha_of "$S/h-pub.wasm"); its line says $h_pub"
