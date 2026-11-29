@@ -649,6 +649,7 @@ import {
   unionSinkBase,
   variantHeap,
   variantRowOf,
+  synthNullBoxIdx,
 } from "./emit_state"
 import {
   catBackIdxOf,
@@ -3037,9 +3038,7 @@ function emitRecCopyLevel(
       fieldRowIsNulNone(sFieldStart[sRow] + sfi)
       && fieldRowIsUnionBox(dFieldRows[fj])
     ) {
-      fbI32Const(nullBoxTag())
-      fbRefNullNone()
-      boxNew(BOX_ARM_NONREC)
+      boxNullNew()
       fj = fj + 1
       continue
     }
@@ -7388,9 +7387,7 @@ export function emitOptLeafHead(exprIx: i32, fnIx: i32): i32 {
     "boxUnion" | "boxScalar" => {
       fbOpenIf()
       fbValtype("union", -1)
-      fbI32Const(nullBoxTag())
-      fbRefNullNone()
-      boxNew(BOX_ARM_NONREC)
+      boxNullNew()
       fbElse()
       if fieldRowKind(oRow) != "union" {
         fbI32Const(scalarTagOfKind(optLeafBoxKind(oRow)))
@@ -7842,9 +7839,7 @@ function nulMapArmBoxPresent() {
 }
 
 function nulMapArmBoxNull() {
-  fbI32Const(nullBoxTag())
-  fbRefNullNone()
-  boxNew(BOX_ARM_NONREC) // { null tag, unread }
+  boxNullNew() // { null tag, unread }
   return 0
 }
 
@@ -8041,6 +8036,15 @@ export function boxNew(arm: i32): i32 {
   return fbStructNew(uBoxPIdx)
 }
 
+// A null-tagged box: the module's one shared box, read from its global where a body can.
+export function boxNullNew(): i32 {
+  const g = synthNullBoxIdx()
+  if g >= 0 { return fbGlobalGet(g) }
+  fbI32Const(nullBoxTag())
+  fbRefNullNone()
+  return boxNew(BOX_ARM_NONREC)
+}
+
 // A union value's payload as `anyref`: the record itself for arm `arm` when it is its own box,
 // else the payload box's field. `BOX_ARM_ANY` tests which at run time, `BOX_ARM_NONREC` casts.
 export function boxPayload(arm: i32): i32 {
@@ -8067,10 +8071,7 @@ const BOX_PAYLOAD_HOLDER = 9601
 // What plan `p` writes ahead of its value; a `lit` plan writes its literal too.
 export function holeBoxHead(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
   return match p.hbArm {
-    "null" => {
-      fbI32Const(nullBoxTag())
-      fbRefNullNone() // the payload slot is unread under the null tag
-    }
+    "null" => 0
     "atom" | "atomAsStr" => fbI32Const(scalarTagOfKind(p.hbKind))
     "atomList" => fbI32Const(atomListArmTag())
     "rec" | "obj" | "recCopy" | "narrowBox" => boxHead(p.hbKind)
@@ -8096,7 +8097,8 @@ export function holeBoxHead(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
 export function holeBoxTail(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
   return match p.hbArm {
     "rec" | "obj" | "recCopy" => boxNew(p.hbKind)
-    "null" | "refList" | "armLit" | "map" | "clo" | "atomAsStr" => boxNew(BOX_ARM_NONREC)
+    "null" => boxNullNew()
+    "refList" | "armLit" | "map" | "clo" | "atomAsStr" => boxNew(BOX_ARM_NONREC)
     "narrowBox" => {
       boxPayload(BOX_ARM_ANY)
       if armSelfBoxed(p.hbKind) { fbRefCast(variantHeap(p.hbKind)) } else { boxNew(p.hbKind) }
@@ -10058,9 +10060,7 @@ function sharedArmNullTail(nk: i32): i32 {
   } else if nk == SHARED_NULL_DEAD {
     fbUnreachable()
   } else if nk == SHARED_NULL_BOX {
-    fbI32Const(nullBoxTag())
-    fbRefNullNone()
-    boxNew(BOX_ARM_NONREC)
+    boxNullNew()
   } else {
     return emitFail(
       "emitProgram: internal: a shared read's null arm names no constant",
@@ -10187,9 +10187,7 @@ function sharedArmNulSetBoxTail(vi: i32, fi: i32): i32 {
   fbI32Const(0 - 1)
   fbI32Bin(70) // 0x46 i32.eq — the niche's `null`
   fbIfRefNul(uBoxIdx, false)
-  fbI32Const(nullBoxTag())
-  fbRefNullNone()
-  boxNew(BOX_ARM_NONREC)
+  boxNullNew()
   fbElse()
   fbI32Const(scalarTagOfKind(2))
   if emitAtomToStrChain(texts, 0, idSlot) < 0 { return -1 }
@@ -11845,9 +11843,7 @@ export function mapGetOrUnionHead(mslot: i32) {
   fbArrayGet(cmValsBack())     // the stored (ref null $uBox) slot read
   fbLocalSet(stashL)
   fbElse()                     // miss = the read's null (a null-tagged box)
-  fbI32Const(nullBoxTag())
-  fbRefNullNone()
-  boxNew(BOX_ARM_NONREC)
+  boxNullNew()
   fbLocalSet(stashL)
   fbEnd()
   return 0
@@ -12143,9 +12139,7 @@ export function mapGetUnionBoxTail() {
   fbArrayGet(cmValsBack())     // the stored (ref null $uBoxIdx) slot read
   fbLocalSet(fnMvValStashLocal(mslot))
   fbElse()                     // else — a miss IS the read's `null`: the null-tagged box
-  fbI32Const(nullBoxTag())
-  fbRefNullNone()              // the payload slot is unread under the null tag
-  boxNew(BOX_ARM_NONREC)
+  boxNullNew()
   fbLocalSet(fnMvValStashLocal(mslot))
   fbEnd()                      // end (if)
   fbLocalGet(fnMvValStashLocal(mslot))
@@ -19806,9 +19800,7 @@ export function numExactCastHead(exprIx: i32, srcIn: string, fnIx: i32): i32 {
     boxNew(BOX_ARM_NONREC)
     fbElse()
     // The null-tagged box, not a null box ref — what `T | null` means for a boxed union.
-    fbI32Const(nullBoxTag())
-    fbRefNullNone() // the payload slot is unread under the null tag
-    boxNew(BOX_ARM_NONREC)
+    boxNullNew()
     fbEnd()
     return 0
   }
@@ -19998,9 +19990,7 @@ function emitAsUnionOpt(
     // the null-tagged box, what `T | null` means for a boxed union — a non-null box
     // carrying `nullBoxTag()`, not a null box ref: the rep the null test and
     // `emitUnionCoerce`'s `NullLit` both use, so a `!= null` on the result agrees.
-    fbI32Const(nullBoxTag())
-    fbRefNullNone() // the payload slot is unread under the null tag
-    boxNew(BOX_ARM_NONREC)
+    boxNullNew()
     fbEnd()
     return 0
   }
@@ -20682,9 +20672,7 @@ export function asNumLitScalarTail(exprIx: i32, fnIx: i32): i32 {
     fbStructNew(vb)
     boxNew(BOX_ARM_NONREC)
     fbElse()
-    fbI32Const(nullBoxTag())
-    fbRefNullNone()        // the payload slot is unread under the null tag
-    boxNew(BOX_ARM_NONREC)
+    boxNullNew()
     fbEnd()
     return 0
   }
@@ -24453,9 +24441,7 @@ function emitPopNulBox(
   fbStructNew(vb)                 // the per-rep value box
   boxNew(BOX_ARM_NONREC)            // { tag, value }
   fbElse()                        // 0x05 else — absent → the null-tagged box
-  fbI32Const(nullBoxTag())
-  fbRefNullNone()                 // the payload slot is unread under the null tag
-  boxNew(BOX_ARM_NONREC)
+  boxNullNew()
   fbEnd()                         // 0x0b end
   return 0
 }
@@ -24714,9 +24700,7 @@ function emitPopRefChecked(
     fbRefAsNonNull()
     if emitStaleBoxRetag(popRefSlot, callIx) < 0 { return -1 }
     fbElse() // 0x05 else — absent → the null-tagged box
-    fbI32Const(nullBoxTag())
-    fbRefNullNone()
-    boxNew(BOX_ARM_NONREC)
+    boxNullNew()
     fbEnd() // 0x0b end
     return 0
   }
@@ -25419,9 +25403,7 @@ function emitRefListWidenTop(srcSlot: i32, dstSlot: i32) {
     fbArrayGet(srcBack)
     fbRefIsNull()
     fbIfRefNul(uBoxIdx, false) // if (result (ref $uBox))
-    fbI32Const(nullBoxTag())
-    fbRefNullNone() // the payload slot is unread under the null tag
-    boxNew(BOX_ARM_NONREC)
+    boxNullNew()
     fbElse()
     fbI32Const(tag) // the arm's program-global tag
     fbLocalGet(sL)
@@ -25705,9 +25687,7 @@ function emitScalarListBoxTop(
       fbI32Bin(70) // i32.eq
     }
     fbIfRef(uBoxIdx)
-    fbI32Const(nullBoxTag())
-    fbRefNullNone()
-    boxNew(BOX_ARM_NONREC)
+    boxNullNew()
     fbElse()
   }
   fbI32Const(scalarTagOfKind(atomK))
@@ -27138,9 +27118,7 @@ export function emitNullRetTail(p: NullRet | null) {
     return emitFail("emitNullForRet: unsupported nullable return rep")
   }
   if p.nrBox {
-    fbI32Const(nullBoxTag())
-    fbRefNullNone() // payload slot unread under the null tag
-    boxNew(BOX_ARM_NONREC)
+    boxNullNew()
     return 0
   }
   if p.nrHeap >= 0 {
@@ -29091,9 +29069,7 @@ export function emitListUnionForElem(
     emitListUnionForRead(box, cur, heap)
     fbRefIsNull()
     fbIfRef(uBoxIdx)
-    fbI32Const(nullBoxTag())
-    fbRefNullNone()
-    boxNew(BOX_ARM_NONREC)
+    boxNullNew()
     fbElse()
   }
   if et == -4 && plan.destKind == "str" {
@@ -30417,9 +30393,7 @@ function ctxIsNulAtom(ix: i32, fnIx: i32): boolean {
 // Emits the null `own` names (`nullOwnAt`): the shared tail of every `null` value.
 export function emitNullOwn(own: i32) {
   if own == NULL_OWN_BOX {
-    fbI32Const(nullBoxTag())
-    fbRefNullNone() // the payload slot is unread under the null tag
-    return boxNew(BOX_ARM_NONREC)
+    return boxNullNew()
   }
   if own == NULL_OWN_BOOL { return fbI32Const(2) }
   if own == NULL_OWN_ATOM { return fbI32Const(-1) }
@@ -32312,9 +32286,7 @@ export function nulBoolBoxTail(): i32 {
   fbI32Const(2)
   fbI32Bin(70) // 0x46 i32.eq → null?
   fbIfRef(uBoxIdx) // 0x04 if, (ref $uBox) blocktype
-  fbI32Const(nullBoxTag())
-  fbRefNullNone()
-  boxNew(BOX_ARM_NONREC)
+  boxNullNew()
   fbElse()
   fbI32Const(scalarTagOfKind(1))
   fbLocalGet(bSlot)
@@ -32344,9 +32316,7 @@ export function nulNicheBoxTail(nnTag: i32): i32 {
   fbLocalTee(nnSlot)
   fbRefIsNull()
   fbIfRef(uBoxIdx) // 0x04 if, (ref $uBox) blocktype — the box is the result either way
-  fbI32Const(nullBoxTag())
-  fbRefNullNone()  // the payload slot is unread under the null tag
-  boxNew(BOX_ARM_NONREC)
+  boxNullNew()
   fbElse()         // 0x05 else — present → the niche's own ref, under its arm's tag
   fbI32Const(nnTag)
   fbLocalGet(nnSlot)
