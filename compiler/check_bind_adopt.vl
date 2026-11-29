@@ -24,14 +24,13 @@ import {
 } from "./ast"
 import {
   IV_CALL,
+  builtAtKeyNote,
+  builtAtKeyOf,
   callBindCount,
   callBindIxAt,
   callBindNamesAt,
-  builtAtKeyNote,
-  builtAtKeyOf,
   callBindRepDeliveredAt,
   callBindRepDeliveredSet,
-  callBindRepKeyedAt,
   callBindRepKeyedSet,
   callBindRepMixedAt,
   callBindRepMixedSet,
@@ -113,9 +112,9 @@ import { identBoundFnDeclOf } from "./check_scopes"
 import {
   CW_OCC_BIND,
   CW_OCC_USE,
-  CW_UP_LETINIT,
   CW_UP_ARG,
   CW_UP_ASG_LHS,
+  CW_UP_LETINIT,
   CW_UP_OBJ,
   cwIxBuild,
   cwIxKind,
@@ -129,7 +128,7 @@ import {
   cwPeelValue,
 } from "./check_write_scan"
 import { recFnValueLeaves } from "./check_type_shape"
-import { strListHas, strListIndexOf } from "./listutil"
+import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
 import {
   T,
   TyArray,
@@ -172,17 +171,22 @@ export function callBindAdoptReps() {
     r = r + 1
   }
   // A call handed a value a delivered-keyed call builds is decided once that build is known: a
-  // row the first pass left at its own types is asked again, to a fixed depth of hand-ons.
-  let round = 0
+  // row the first pass left at its own types is asked again until none adopts, and an adopted
+  // row has rep types, so it is never asked twice.
   let grew = true
-  while grew && round < 4 {
+  while grew {
     grew = false
     r = 0
     while r < n {
-      if callBindRepTysAt(r).length == 0 && cbaRowTakesBuilt(r) && cbaAdoptRow(r) { grew = true }
+      if (
+        callBindRepTysAt(r).length == 0
+        && cbaRowTakesBuilt(r)
+        && cbaAdoptRow(r)
+      ) {
+        grew = true
+      }
       r = r + 1
     }
-    round = round + 1
   }
   return 0
 }
@@ -200,20 +204,29 @@ function cbaRowTakesBuilt(r: i32): boolean {
 // Records row `r`'s rep at its arguments' adopted records; whether it recorded one.
 function cbaAdoptRow(r: i32): boolean {
   const mixed: boolean[] = [false]
-  const tys = cbaRow(callBindIxAt(r), callBindNamesAt(r), callBindTysAt(r), mixed)
+  const tys = cbaRow(
+    callBindIxAt(r),
+    callBindNamesAt(r),
+    callBindTysAt(r),
+    mixed,
+  )
   if tys.length == 0 { return false }
   callBindRepTysSet(r, tys)
   if mixed[0] { callBindRepMixedSet(r) }
   const own = callBindTysAt(r)
   const cx = callBindIxAt(r)
-  const delivered = !mixed[0] && cbaRowDelivered(cx, callBindNamesAt(r), own, tys)
-  if !mixed[0] && (delivered || cbaRowRepKeys(cx, callBindNamesAt(r), own, tys)) {
+  const delivered = !mixed[0]
+    && cbaRowDelivered(cx, callBindNamesAt(r), own, tys)
+  if (
+    !mixed[0]
+    && (delivered || cbaRowRepKeys(cx, callBindNamesAt(r), own, tys))
+  ) {
     callBindRepKeyedSet(r)
     // The call is that instance's, so its value is the instance's result.
     if delivered {
       callBindRepDeliveredSet(r)
       const kt = callKeyedRetTy(cx, nodeTyIxOf(cx))
-      if kt >= 0 { cbaStampBuiltReads(cx, kt, 8) }
+      if kt >= 0 { cbaStampBuiltReads(cx, kt, []) }
     }
   }
   cbaAdoptLits(cx, callBindNamesAt(r), tys)
@@ -278,9 +291,11 @@ function cbaDeliveredArgTy(a: i32): i32 {
 }
 
 // Stamps value `x`, built at `t` where its checker type is another, with `t`, and each field read
-// off it with its field's type there, to `depth` reads: the build is one layout, read as built.
-function cbaStampBuiltReads(x: i32, t: i32, depth: i32) {
-  if depth <= 0 || x < 0 || t < 0 { return 0 }
+// off it with its field's type there: the build is one layout, read as built. `seen` holds the
+// nodes stamped on this walk, so a revisit ends it.
+function cbaStampBuiltReads(x: i32, t: i32, seen: i32[]) {
+  if x < 0 || t < 0 || i32ListHas(seen, x) { return 0 }
+  seen.push(x)
   repStampKeyedCall(x, t)
   builtAtKeyNote(x, t)
   cwIxBuild()
@@ -294,7 +309,7 @@ function cbaStampBuiltReads(x: i32, t: i32, depth: i32) {
     const ow = cwOccWalk(d)
     while cwOccNext(ow) {
       const r = ow.row
-      if cwIxKind[r] == CW_OCC_USE { cbaStampBuiltReads(cwIxNode[r], t, depth - 1) }
+      if cwIxKind[r] == CW_OCC_USE { cbaStampBuiltReads(cwIxNode[r], t, seen) }
     }
     return 0
   }
@@ -304,12 +319,12 @@ function cbaStampBuiltReads(x: i32, t: i32, depth: i32) {
   if !(un is Member) || un.memObj != x { return 0 }
   const ft = if t < T.tys.length && tyAt(t) is TyObj { tyFieldTyOf(t, un.memProp) } else { -1 }
   if ft < 0 || tySame(ft, nodeTyIxOf(u)) { return 0 }
-  return cbaStampBuiltReads(u, ft, depth - 1)
+  return cbaStampBuiltReads(u, ft, seen)
 }
 
 // Whether every binding rep types `reps` move from `own` is one a parameter of call `ix` binds
 // from an argument delivered as a closure (`fnCloCoerceTyOf`): an instance keyed at a delivered
-// rep types its body from the key, so it needs no transparency (coordinator ruling, 2026-11-28).
+// rep types its body from the key, so it needs no transparency (DECISIONS, D17797).
 function cbaRowDelivered(
   ix: i32,
   names: string[],
