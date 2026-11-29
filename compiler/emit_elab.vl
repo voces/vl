@@ -55,6 +55,7 @@ import {
   elabSlotWriteList,
   fnCallsBuiltRowOf,
   fnSlotThroughCalls,
+  fnTagArmMemberOf,
   fnTagCallSetOf,
   fnTagCalls,
   fnTagHoldsTy,
@@ -2622,23 +2623,31 @@ function elabHoleRowSetSrc(
 }
 
 // The set argument `a` names for a producer's `setSrc`: its checked type where that names one, else,
-// in instance `from`'s re-check, the set `from` states for the parameter `a` reads (-2 where that is
-// ambiguous); -1 when neither names one.
+// in instance `from`'s re-check, the set stated for the parameter `a` reads by the instance of its
+// function that encloses `from` (`from` itself, or a parent a lambda captures it from); -2 where
+// that is ambiguous, -1 when neither names one.
 function elabArgSetSrc(a: i32, from: i32): i32 {
   const at = elabCheckedTyOf(a)
   if elabTyNamesSet(at) { return at }
-  if from < 0 || from >= ekDecl.length { return -1 }
-  const fd = nodeAt(ekDecl[from])
   const p = identDeclOf(a)
-  if !(fd is FuncDecl) || p < 0 { return -1 }
-  let j = 0
-  while j < fd.fnParams.length {
-    if fd.fnParams[j] == p {
-      const nm = elabParamTyVarName(fd, j)
-      if nm == "" { return -1 }
-      return elabBindSetOf(from, nm)
+  if p < 0 { return -1 }
+  const seen: i32[] = []
+  let k = from
+  while k >= 0 && k < ekDecl.length && !i32ListHas(seen, k) {
+    seen.push(k)
+    const fd = nodeAt(ekDecl[k])
+    if fd is FuncDecl {
+      let j = 0
+      while j < fd.fnParams.length {
+        if fd.fnParams[j] == p {
+          const nm = elabParamTyVarName(fd, j)
+          if nm == "" { return -1 }
+          return elabBindSetOf(k, nm)
+        }
+        j = j + 1
+      }
     }
-    j = j + 1
+    k = if k < ekParent.length { ekParent[k] } else { -1 }
   }
   return -1
 }
@@ -2654,6 +2663,28 @@ function elabHoleRowCallsDecl(pc: i32, decl: i32): boolean {
   const ds: i32[] = []
   elabFnIdsIn(elabCheckedTyOf(fx), ds, [])
   return i32ListHas(ds, decl)
+}
+
+// `setSrc` for call `ix` of `decl` in instance `k`'s body, binding `names` at `tys`: each type that
+// names a set, else the set the call's argument states in `k` (`elabCallSetSrc`).
+function elabInstCallSetSrc(
+  ix: i32,
+  decl: i32,
+  names: string[],
+  tys: i32[],
+  k: i32,
+): i32[] {
+  const via = elabCallSetSrc(ix, decl, names, k)
+  const out: i32[] = []
+  let i = 0
+  while i < names.length {
+    const t = if i < tys.length { tys[i] } else { -1 }
+    out.push(
+      if elabTyNamesSet(t) { t } else if i < via.length { via[i] } else { -1 },
+    )
+    i = i + 1
+  }
+  return out
 }
 
 // For each binding of `names`, the set call `ix`'s argument to the parameter `decl` binds by that
@@ -4679,7 +4710,13 @@ function elabOneAt(k: i32) {
       } else {
         elabReachNote(
           k,
-          elabEnqueue(elabCallD[c], cn, ct, k, ct),
+          elabEnqueue(
+            elabCallD[c],
+            cn,
+            ct,
+            k,
+            elabInstCallSetSrc(elabCallIx[c], elabCallD[c], cn, ct, k),
+          ),
           elabCallIx[c],
         )
       }
@@ -16190,6 +16227,55 @@ export function elabHoleFnClosed(t: i32): i32 {
   return mkFuncTy(ps, r)
 }
 
+// The one closed signature at which calls through a function value reach each member of `ds`
+// outside a guess; -1 where a member is reached by none, two reached instances differ, or a member
+// holds another instance some call other than a direct call of it by name reaches.
+function elabHeldValCallSig(ds: i32[]): i32 {
+  const via: {[i32]: boolean} = Map()
+  for f in elabValCalls.keys() {
+    const cs = elabValCalls[f] ?? []
+    let i = 1
+    while i < cs.length {
+      via[cs[i]] = true
+      i = i + 2
+    }
+  }
+  let sig = -1
+  for d in ds {
+    let seen = false
+    for k in ekByDecl[d] ?? [] {
+      if k < 0 || k >= ekDecl.length || (elabGuessKeys.get(k) ?? false) {
+        continue
+      }
+      if via.get(k) ?? false {
+        const st = elabSubstClosed(nodeTyIxOf(d), k)
+        if st < 0 || (sig >= 0 && !tySameSealed(sig, st)) { return -1 }
+        sig = st
+        seen = true
+      } else if !elabOnlyDirectCallsOf(k, d) {
+        return -1
+      }
+    }
+    if !seen { return -1 }
+  }
+  return sig
+}
+
+// Whether every call that reached instance `k` of `d` is a call of `d` by name, and one does.
+function elabOnlyDirectCallsOf(k: i32, d: i32): boolean {
+  const cs = elabKeyCalls[k] ?? []
+  if cs.length == 0 { return false }
+  for c in cs {
+    const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+    if !(cn is Call) { return false }
+    const cf = parenPeelIx(cn.callFn)
+    if cf < 0 || !(nodeAt(cf) is Ident) || identFnDeclOf(cf) != d {
+      return false
+    }
+  }
+  return true
+}
+
 // The one closed signature every function `ds` names is instanced at outside a guess, or the
 // D9100 default where none is instanced and no call reaches one of them; -1 where two
 // instances disagree, only some are instanced, or a call no instance answers reaches them.
@@ -16203,6 +16289,10 @@ function elabHeldFnTy(t: i32, ds: i32[], holder: i32, path: string[]): i32 {
     const r = elabHeldAtArgsOr(ds, own)
     if r != -1 { return if r >= 0 { r } else { -1 } }
   }
+  // The calls through a value decide where they reach every member at one closed signature: a
+  // member's other instances serve its calls by name, never the one closure the value stores.
+  const vs = elabHeldValCallSig(ds)
+  if vs >= 0 { return vs }
   let sig = -1
   let bare = 0
   const bares: i32[] = []
@@ -16878,8 +16968,10 @@ function elabSlotFacts() {
     // A root call handing a storage its callee is keyed by is that instance, planned here rather
     // than demanded late by mono (D17816).
     if n is Call { elabStorageRootAt(ix, n) }
-    // A call argument holding an open function is a holder, as a binding of it is (D16816).
-    const argCall = eplArgHoldsCallFn(ix)
+    // A call argument holding an open function is a holder, as a binding of it is (D16816). A set
+    // call's arm is no node's argument: it lives off the tree, in the arm table (D17981).
+    const argCall = fnTagArmMemberOf(ix) < 0
+      && eplArgHoldsCallFn(ix)
       && cwIxCovers(ix)
       && cwIxUpKind[ix] == CW_UP_ARG
     if argCall || n is LetDecl && n.letType < 0 && n.letInit >= 0 {

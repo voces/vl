@@ -100,6 +100,10 @@ field signature one tag. Two cases:
   warn is a language question, left for the owner (coordinator, 2026-11-29)
   (`is` by shape stays ambiguous to a reader); the emitter no longer needs it.
 
+**Outcome (2026-11-29, step 3):** tags stay per signature, so two arms nothing tells apart
+would share an id; the refusal is kept as an internal invariant, since no check-clean program
+reaches it (D15154).
+
 ## 5. The win on the compiler itself
 
 The compiler is the largest population: `Node` (39 members), `Rhs` (128),
