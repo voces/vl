@@ -215,6 +215,7 @@ import {
   fnTagHoleLambdaOfTy,
   fnTagSetOfTy,
   fnTagSetValueOfTy,
+  fnTagKeepClosuresNote,
   fnTagValueDstNote,
   stampsHeld,
   stampsHeldSet,
@@ -2475,6 +2476,9 @@ function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
       ) {
         return true
       }
+      // A set the destination closes at a closure where the converter does not reach stays at
+      // its closures: closures are a layout for every set, an id only where it converts.
+      fvaRecKeepUncovered(srcExpr, srcTy, dstTy)
       // A fresh record, or list of them, holding a set where the destination closes the
       // function fields is copied field by field there (D17764).
       if fvaRecFnCopy(srcExpr, srcTy, dstTy) {
@@ -5041,18 +5045,64 @@ function fvaRecFieldsClose(src: i32, dst: i32): boolean {
   while i < d.objFieldNames.length {
     const k = strListIndexOf(so.objFieldNames, d.objFieldNames[i])
     if k < 0 { return false }
-    const st = so.objFieldTypes[k]
-    const dt = d.objFieldTypes[i]
-    const dft = if dt >= 0 && dt < T.tys.length { tyAt(dt) } else { null }
-    const held = st >= 0
-      && st < T.tys.length
-      && (fnTagSetValueOfTy(st)
-      || fnTagSetOfTy(st) >= 0
-      || tyHasHole(st))
-    if dft is TyFunc && !tyHasHole(dt) && held && !tySame(st, dt) { any = true }
+    if fvaRecFieldConverts(so.objFieldTypes[k], d.objFieldTypes[i]) { any = true }
     i = i + 1
   }
   return any
+}
+
+// The converter's coverage: whether a delivered record's field of type `st`, holding a set or a
+// hole function, is one its destination's field `dt` closes where `fvaRecFnCopy` builds it, a
+// closed function field of the record itself.
+export function fvaRecFieldConverts(st: i32, dt: i32): boolean {
+  const dft = if dt >= 0 && dt < T.tys.length { tyAt(dt) } else { null }
+  const held = st >= 0
+    && st < T.tys.length
+    && (fnTagSetValueOfTy(st)
+    || fnTagSetOfTy(st) >= 0
+    || tyHasHole(st))
+  return dft is TyFunc && !tyHasHole(dt) && held && !tySame(st, dt)
+}
+
+// Notes call `site` when its record result, or list of them, of type `srcTy` holds a set or hole
+// function where `dstTy` closes it at a closure the converter does not reach, so the decision
+// keeps the sets its callee is handed untagged.
+function fvaRecKeepUncovered(site: i32, srcTy: i32, dstTy: i32) {
+  const sx = parenPeelIx(site)
+  if sx < 0 || sx >= P.nodes.length || !(nodeAt(sx) is Call) { return 0 }
+  if srcTy < 0 || dstTy < 0 || srcTy >= T.tys.length || dstTy >= T.tys.length { return 0 }
+  const sa = tyAt(nonNullTy(srcTy))
+  const da = tyAt(nonNullTy(dstTy))
+  const sr = if sa is TyArray && da is TyArray { tyElemOf(sa) } else { nonNullTy(srcTy) }
+  const dr = if sa is TyArray && da is TyArray { tyElemOf(da) } else { nonNullTy(dstTy) }
+  if fvaRecUncovered(sr, dr, false, []) { fnTagKeepClosuresNote(sx) }
+  return 0
+}
+
+// Whether record `src` holds a set or hole function at a function field `dst` closes where
+// `fvaRecFieldConverts` does not reach, a field of a nested record; `path` holds the records
+// above, so a recursive record ends where it revisits one.
+function fvaRecUncovered(src: i32, dst: i32, nested: boolean, path: i32[]): boolean {
+  if src < 0 || dst < 0 || src >= T.tys.length || dst >= T.tys.length { return false }
+  const so = tyAt(src)
+  const d = tyAt(dst)
+  if !(so is TyObj) || !(d is TyObj) || i32ListHas(path, src) { return false }
+  path.push(src)
+  let found = false
+  let i = 0
+  while i < d.objFieldNames.length && !found {
+    const k = strListIndexOf(so.objFieldNames, d.objFieldNames[i])
+    const st = if k >= 0 { so.objFieldTypes[k] } else { -1 }
+    const dt = d.objFieldTypes[i]
+    if nested && fvaRecFieldConverts(st, dt) {
+      found = true
+    } else if st >= 0 && dt >= 0 && tyAt(nonNullTy(dt)) is TyObj {
+      found = fvaRecUncovered(nonNullTy(st), nonNullTy(dt), true, path)
+    }
+    i = i + 1
+  }
+  path.pop()
+  return found
 }
 
 // The type a value of type `src` holds once delivered at `dst`: a set or hole function at a closed
