@@ -1859,7 +1859,7 @@ function elabCanon(
     ) {
       if !elabTyClosed(tys0[i0]) { return false }
       names.push(nm)
-      tys.push(if exact { tys0[i0] } else { widenLitTy(tys0[i0]) })
+      tys.push(elabSetRepCanon(if exact { tys0[i0] } else { widenLitTy(tys0[i0]) }))
     }
     i0 = i0 + 1
   }
@@ -10768,7 +10768,100 @@ let elabJoinDemTys: i32[][] = []
 let elabJoinDemNew = false
 
 // Clears the carried demands, once per preparation of a program.
+// An untagged set of named functions and its rep are one value, stored as one closure: a binding of
+// the set is keyed at the rep an earlier round carried once every member's instances agreed on it
+// (`elabSetRepFactsTake`), so no key is minted at a spelling the program does not end with. A set
+// holding a lambda keeps its binding, which the lambda's own calls type.
+function elabSetRepCanon(t: i32): i32 {
+  const s = fnTagSetOfTy(t)
+  if s < 0 || fnTagSetIsTagged(s) || !elabSetAllNamed(s) { return t }
+  if !i32ListHas(elabSetRepSeen, s) {
+    elabSetRepSeen.push(s)
+    elabSetRepSeenTy.push(t)
+  }
+  const carried = elabSetRepCarried.get(s) ?? -1
+  return if carried >= 0 && !i32ListHas(elabSetRepNever, s) { carried } else { t }
+}
+
+// Whether every member of set `s` is a named function.
+function elabSetAllNamed(s: i32): boolean {
+  for m in fnTagMembers(s) {
+    const mn = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
+    if !(mn is FuncDecl) || fnNameIsLambda(mn.fnName) { return false }
+  }
+  return true
+}
+
+// The one closed signature every root instance of every member of set `s` takes, or -1: two that
+// differ, or a member with none, leave the set without one rep.
+function elabSetOneRep(s: i32): i32 {
+  let r = -1
+  for m in fnTagMembers(s) {
+    let any = false
+    // A member no call instances is built at its default instance, a guess, which is then its rep.
+    let sure = false
+    for k in ekByDecl[m] ?? [] {
+      if k >= 0 && k < ekParent.length && ekParent[k] < 0 && !(elabGuessKeys[k] ?? false) {
+        sure = true
+      }
+    }
+    for k in ekByDecl[m] ?? [] {
+      if k >= 0 && k < ekParent.length && ekParent[k] < 0 && (!sure || !(elabGuessKeys[k] ?? false)) {
+        const ps = elabKeyParamTys(k)
+        const rt = elabResultOf(k)
+        if ps.length == 0 || rt < 0 { return -1 }
+        const ft = mkFuncTy(ps, rt)
+        if !tysClosed([ft]) { return -1 }
+        if r >= 0 && !tySameSealed(r, ft) { return -1 }
+        r = ft
+        any = true
+      }
+    }
+    if !any { return -1 }
+  }
+  return r
+}
+
+// The reps carried across rounds, by set; the sets a carried rep stopped serving, which never take
+// one again; and the sets the round keyed a binding of.
+let elabSetRepCarried: {[i32]: i32} = Map()
+let elabSetRepNever: i32[] = []
+let elabSetRepSeen: i32[] = []
+let elabSetRepSeenTy: i32[] = []
+
+// After a round: carries the one rep of each set the round keyed, and marks never a carried set
+// whose members' instances no longer agree on it; true when either fact is new, so the next round
+// keys at them. Facts only grow, so the rounds converge.
+export function elabSetRepFactsTake(): boolean {
+  let grew = false
+  for s in elabSetRepSeen {
+    if fnTagSetIsTagged(s) || i32ListHas(elabSetRepNever, s) { continue }
+    const r = elabSetOneRep(s)
+    const carried = elabSetRepCarried.get(s) ?? -1
+    if carried < 0 && r >= 0 {
+      elabSetRepCarried[s] = r
+      grew = true
+    } else if carried >= 0 && (r < 0 || !tySameSealed(r, carried)) {
+      elabSetRepNever.push(s)
+      grew = true
+    }
+  }
+  elabSetRepSeen = []
+  elabSetRepSeenTy = []
+  return grew
+}
+
+// The refusal a call through a set raises where its members take one argument at two types, so no
+// one value can be built for it (D17940, D17941).
+export const SET_MEMBERS_DIFFER_MSG = "emitProgram: the members of a function set called here take "
+  + "this argument at different types, so no one value can be built for it — annotate the "
+  + "members' parameters alike, or call one member directly"
+
 export function elabJoinDemandsReset() {
+  elabSetRepCarried = Map()
+  elabSetRepNever = []
+  elabSetRepSeen = []
+  elabSetRepSeenTy = []
   elabJoinDemDecls = []
   elabJoinDemTys = []
   elabJoinDemNew = false
@@ -22914,11 +23007,7 @@ function eplCallTargets(c: i32, fd: i32, k: i32): i32[] {
   const t = eplCallTarget(c, fd, k)
   if t != -2 || (elabCallKeys[c] ?? []).length > 0 { return [t] }
   // A call through a tagged set runs each member at the key its arm is demanded at (D17917).
-  const arms: i32[] = []
-  for a in fnTagCallArms(c) {
-    const ak = eplCallTarget(a, fd, k)
-    if ak >= 0 && !i32ListHas(arms, ak) { arms.push(ak) }
-  }
+  const arms = elabArmKeysOf(c, fd, k)
   if arms.length > 0 { return arms }
   const out: i32[] = []
   for kk in EPL.insts[fd] ?? [] {
@@ -22926,6 +23015,61 @@ function eplCallTargets(c: i32, fd: i32, k: i32): i32[] {
   }
   return out
 }
+
+// The keys the arms of call `c` through a tagged set run member `fd` at, from instance `k`.
+function elabArmKeysOf(c: i32, fd: i32, k: i32): i32[] {
+  const arms: i32[] = []
+  for a in fnTagCallArms(c) {
+    const ak = eplCallTarget(a, fd, k)
+    if ak >= 0 && !i32ListHas(arms, ak) { arms.push(ak) }
+  }
+  return arms
+}
+
+// The keys call `c` through a set runs member `fd` at from instance `k`: its arms' when the set is
+// tagged, else the instance the call through the value ran (`elabValCallInst`).
+function elabSetMemberKeysOf(c: i32, fd: i32, k: i32): i32[] {
+  const arms = elabArmKeysOf(c, fd, k)
+  if arms.length > 0 { return arms }
+  const vk = elabValCallInst(k, c, elabSrcDecl(fd))
+  if vk >= 0 { return [vk] }
+  // A root call no instance of its own ran reaches each member at the rep its row gives.
+  const out: i32[] = []
+  if k < 0 {
+    for kk in EPL.insts[fd] ?? [] {
+      if (
+        kk >= 0
+        && kk < EPL.limit
+        && !(elabGuessKeys[kk] ?? false)
+        && i32ListHas(elabRepRowCalls[kk] ?? [], c)
+      ) {
+        out.push(kk)
+      }
+    }
+  }
+  return out
+}
+
+// The type the members of call `c` through a set take parameter `i` at, read at their keys from
+// instance `k` (`elabSetMemberKeysOf`): the one every key gives; -1 where none does, -2 where two differ.
+export function elabSetCallArmParamTy(c: i32, i: i32, k: i32): i32 {
+  const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+  if !(cn is Call) { return -1 }
+  const s = fnTagSetOfTy(nodeTyIxOf(parenPeelIx(cn.callFn)))
+  if s < 0 { return -1 }
+  let t = -1
+  for m in fnTagMembers(s) {
+    for ak in elabSetMemberKeysOf(c, m, k) {
+      const pt = elabParamTyOf(ak, i)
+      if pt >= 0 {
+        if t >= 0 && !tySameSealed(t, pt) { return -2 }
+        t = pt
+      }
+    }
+  }
+  return t
+}
+
 
 // The instance of function `fd` read at node `x` (the function itself for a lambda, the name for
 // a named one) in instance `k`.
