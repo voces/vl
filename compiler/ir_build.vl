@@ -11226,12 +11226,15 @@ function pushRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   if nest && x == x0 && !pushNullableElemPlain(c.callArgs[0], er) {
     return missRhs("push nullable element coercion")
   }
-  // A receiver held in its own local is read by index after the value, as legacy reads it.
-  // A value holding a valued `if` stages the receiver below it, as does one holding only a boxed
-  // `??` (`coalBoxFrom`).
-  const vif = valuedIfFrom(b, xAt)
-  const cbx = !vif && (coalBoxFrom(b, xAt, true) || coalBoxFrom(b, xAt, false))
-  const recv: PushRecv = if pushRecvHeldAtRest(pp.ppRecv) || !vif && !cbx { v } else { pushStage(b, v, ix, at, xAt, clear, cbx) }
+  // A receiver held in its own local is read by index after the value, as legacy reads it. A value
+  // holding a statement `irBStageLeads` stages below (`stageLeadBelow`'s rule) stages the receiver
+  // below it; one with no valued `if` is staged as below a boxed `??`.
+  const stage = stagedBelowFrom(b, xAt) && !listStageFrom(b, xAt)
+  const cbx = stage && !valuedIfFrom(b, xAt)
+  // A receiver the lowering holds in a local (`listOpRecvHeld`, a narrowed one included) is read
+  // there after the value, so it is never staged.
+  const atUse = held || listOpRecvHeldPlan(pp.ppRecv, ibFnIx, ".push") >= 0
+  const recv: PushRecv = if atUse || !stage { v } else { pushStage(b, v, ix, at, xAt, clear, cbx) }
   if ibMiss != "" { return missRhs("push short-circuit operand") }
   // An unstaged receiver is written at its use, above any valued `if` the value builds; a receiver
   // holding its own branch is written whole before the value, as legacy writes it.
@@ -22597,6 +22600,9 @@ function globalInitValue(b: i32[], gi: i32, gst: i32, init: i32): Opnd {
   // A record on the cell's own struct heap, or a declared subtype's, is stored retagged; so is a
   // list or closure the body lanes' retags take, unless legacy already stores it as it stands.
   const dr0 = irBOpRep(d0)
+  // Unlike a function binding, an unannotated global's cell may store the call as it stands
+  // (`closures/hole-fn-list-member-also-called-directly-returning-a-record`), so the fresh rung
+  // waits for the miss below.
   const rc = if dr0 != rep { recFreshConvert(b, d0, rep, -1, init, false) } else { null }
   const d = if rc != null { rc } else { d0 }
   const dr = irBOpRep(d)
@@ -22629,7 +22635,14 @@ function globalInitValue(b: i32[], gi: i32, gst: i32, init: i32): Opnd {
     return v
   }
   if vr != rep && !stored && !bottom {
-    return irBMiss("global initializer coercion")
+    // A fresh call no rule stores converts here, where nothing else would take it.
+    const fc = if rc == null { recFreshConvert(b, d0, rep, -1, init, true) } else { null }
+    if ibMiss != "" { return irBMiss(ibMiss) }
+    if fc == null || irBOpRep(fc) != rep {
+      return irBMiss("global initializer coercion")
+    }
+    globalNoteAt(gi, gst, rep)
+    return fc
   }
   globalNoteAt(gi, gst, if bottom || viewed { rep } else { vr })
   if noted < 0 && vr == rep && globalHolderTy(gst) >= 0 {

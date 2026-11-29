@@ -353,7 +353,12 @@ import { monoRecheckEnd } from "./check_demands"
 import { callDstTyOf, cbExpMark, cbExpTruncate } from "./check_expected"
 import { rcwCallSites } from "./check_record_writes"
 import { RB_ALL, checkMark, checkRollback } from "./check_rollback"
-import { argIsLitAggregate, bindOf, i32TyIx } from "./check_leaf_steps"
+import {
+  argIsLitAggregate,
+  bindOf,
+  i32TyIx,
+  listTyUnwritten,
+} from "./check_leaf_steps"
 import { holePinHeldSet } from "./check_hole_pins"
 import { a20RetWalk } from "./check_nj_gate"
 import { collectRetValues, njFnIx, njFnIxSet } from "./check_nj_join"
@@ -1029,6 +1034,8 @@ function elabBindStr(t: i32, canon: boolean): string {
     elabFnIdsIn(t, ds, [])
     for d in ds { r = r + "#" + i32ToStr(d) }
   }
+  // A list nothing writes passes every list test, which a written one of its default does not.
+  if listTyUnwritten(t) { r = r + "~open" }
   return r
 }
 
@@ -4606,7 +4613,7 @@ function elabOneAt(k: i32) {
     if ix >= elabGenTy.length { continue }
     const ps = elabNodeTys[ix] ?? []
     ps.push(k)
-    ps.push(elabCapTy[ix] ?? -1)
+    ps.push(elabCapValueTy(ix, elabCapTy[ix] ?? -1))
     elabNodeTys[ix] = ps
     elabRowNote(elabTyRowCol, ix)
   }
@@ -12544,6 +12551,57 @@ function elabParamRowRoot(x: i32, fn: FuncDecl, depth: i32): i32 {
     steps = steps + 1
   }
   return -1
+}
+
+// Call `ix`'s type in the instance the walk just checked, `t` as captured: a call whose value is a
+// generic function left open takes the closed function type its destination names, else the one
+// every call through the un-annotated `const` it initialises makes in this instance (D17985).
+function elabCapValueTy(ix: i32, t: i32): i32 {
+  if t < 0 || t >= T.tys.length || !(tyAt(t) is TyFunc) { return t }
+  if !tyHasInferHole(t) && !tyHasTyVar(t) { return t }
+  if !(nodeAt(ix) is Call) { return t }
+  const cx = elabClosedFnCtx(ix)
+  if cx >= 0 { return elabCapValueAt(t, cx) }
+  if ix >= cwIxCoveredLen() || cwIxUpKind[ix] != CW_UP_LETINIT { return t }
+  const up = cwIxUp[ix]
+  const ln = if up >= 0 && up < P.nodes.length { nodeAt(up) } else { null }
+  if !(ln is LetDecl) || ln.letKw != "const" || ln.letType >= 0 { return t }
+  let r = -1
+  for c in elabSlotHolderCalls(up) {
+    const ct = elabCapCallFnTy(c)
+    if ct < 0 || r >= 0 && !tySameSealed(r, ct) { return t }
+    r = ct
+  }
+  return if r >= 0 { elabCapValueAt(t, r) } else { t }
+}
+
+// Closed type `r` a call's open function value `t` is decided at, each function `t` may hold demanded
+// there: its instance is the closure the value is built as.
+function elabCapValueAt(t: i32, r: i32): i32 {
+  const ro = tyAt(r)
+  if ro is TyFunc {
+    const ds: i32[] = []
+    elabFnIdsIn(t, ds, [])
+    for d in ds { elabEnqueueAtParams(d, ro.fnParamTypes) }
+  }
+  return r
+}
+
+// The function type call `c` is made at in the instance the walk just checked, or -1.
+function elabCapCallFnTy(c: i32): i32 {
+  const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+  if !(cn is Call) { return -1 }
+  const ps: i32[] = []
+  let i = 0
+  while i < cn.callArgs.length {
+    if i < cn.callArgNames.length && cn.callArgNames[i] != "" { return -1 }
+    const ax = parenPeelIx(cn.callArgs[i])
+    if ax < 0 || nodeAt(ax) is Spread { return -1 }
+    ps.push(widenLitTy(elabCapTy[ax] ?? nodeTyIxOf(ax)))
+    i = i + 1
+  }
+  const ft = mkFuncTy(ps, elabCapTy[c] ?? nodeTyIxOf(c))
+  return if ft >= 0 && elabTyClosed(ft) && !tyHasInferHole(ft) { ft } else { -1 }
 }
 
 // Records `t` as call `ix`'s type at instance `k` where the re-check left it open: a callee whose
@@ -25816,6 +25874,23 @@ export function eplSlotDeliveredTys(
   return kept
 }
 
+// The closed function type the binding callee `f` reads is annotated at, or -1.
+function eplCalleeAnnTy(f: i32): i32 {
+  const x = parenPeelIx(f)
+  const d = if x >= 0 && x < P.nodes.length && nodeAt(x) is Ident { identDeclOf(x) } else { -1 }
+  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  const annotated = dn is LetDecl && dn.letType >= 0
+    || dn is Param && dn.parType >= 0
+  if !annotated { return -1 }
+  const t = nodeTyIxOf(d)
+  const ok = t >= 0
+    && t < T.tys.length
+    && tyAt(t) is TyFunc
+    && !tyHasTyVar(t)
+    && !tyHoldsHole(t)
+  return if ok { t } else { -1 }
+}
+
 // Pushes onto `out` the closed function type of each call through slot `path` of `holder` or a copy
 // that `omit` does not list, in instance `k` (every instance at -1), at its arguments' and result's
 // types in the instance it ran; each type once.
@@ -25831,6 +25906,19 @@ function eplSlotCallTysInto(
     const cn = nodeAt(EPL.callNode[ci])
     const ck = EPL.callKey[ci]
     const admitted = k < 0 || ck < 0 || eplKeyAdmits(k, ck)
+    // A call through a binding annotated at a closed function type is checked against it, so the
+    // annotation is its delivery, not its own arguments.
+    const ann = if cn is Call { eplCalleeAnnTy(cn.callFn) } else { -1 }
+    if ann >= 0 {
+      if (
+        admitted
+        && !i32ListHas(omit, EPL.callNode[ci])
+        && !i32ListHas(out, ann)
+      ) {
+        out.push(ann)
+      }
+      continue
+    }
     // Read for every instance, a call is typed where all its instances agree, as the check left
     // its holes open.
     const agreed = if k < 0 && cn is Call { elabCallArgTysAgreed(EPL.callNode[ci]) } else { [] }
