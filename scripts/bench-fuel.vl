@@ -1,0 +1,250 @@
+// The generated-code cost ratchet (compiler review 2026-11-29, item 1): each benchmark's
+// `main.vl`, at the small sizes `scripts/bench-fuel-sizes.json` substitutes, built by `vl build`
+// and run under `VL_FUEL=1`. Its `[fuel] program` count is checked against
+// `scripts/bench-fuel-baseline.jsonl`, red past +5% on any benchmark, and its output must match.
+//
+//     vl run scripts/bench-fuel.vl -- [--check | --write-baseline] [--only <category/name>]
+//
+// Run it from the checkout root; `$BENCH_FUEL_SEED` names the seed the builds use. A `void`
+// benchmark is skipped. A benchmark with no sizes entry, or whose substitution no longer matches
+// its source exactly once, is an error: every one stays in.
+
+import { IoError, listDir, readTextFile, writeTextFile } from "std:fs"
+import { exit, runProgram } from "std:process"
+import { programArgs } from "std:args"
+import { Utf8Error, decodeUtf8Lossy } from "std:utf8"
+import { parseI64, toFixed } from "std:fmt"
+import { join, replaceAll, split, startsWith, trim } from "std:str"
+import { sorted } from "std:array"
+import { Json, parseJson } from "std:json"
+import {
+  JsonMap,
+  envOr,
+  hasFlag,
+  isDir,
+  isFile,
+  jsonStr,
+  mktempDirArgs,
+} from "./lib/common"
+
+const SIZES = "scripts/bench-fuel-sizes.json"
+const BASELINE = "scripts/bench-fuel-baseline.jsonl"
+const BAR = 0.05
+const REWRITE = "  vl run scripts/bench-fuel.vl -- --write-baseline   (from a fixpoint seed, in the PR that earns it)"
+
+let temps: string[] = []
+
+function cleanup() {
+  for t in temps { runProgram("rm", ["-rf", t]) }
+  temps = []
+}
+
+function die(msg: string): never {
+  print("bench-fuel: \{msg}")
+  cleanup()
+  exit(1)
+}
+
+type Ran = { out: string, err: string, code: i32 }
+
+function spawn(cmd: string, args: string[], env: string[]): Ran {
+  const argv: string[] = []
+  for e in env { argv.push(e) }
+  argv.push(cmd)
+  for a in args { argv.push(a) }
+  const r = runProgram("env", argv)
+  if r is IoError { die("cannot run \{cmd} (\{r.msg})") }
+  return {
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+    code: r.code,
+  }
+}
+
+// The text after `key` on the first line of `s` that starts with it, or "".
+function lineValue(s: string, key: string): string {
+  for line in split(s, "\n") {
+    if startsWith(line, key) {
+      return line.slice(key.length, line.length).trim()
+    }
+  }
+  return ""
+}
+
+function less(a: string, b: string): boolean { return a < b }
+
+// Every `<category>/<name>` under `bench/` with a `main.vl`, in sorted order.
+function benches(): string[] {
+  const out: string[] = []
+  const cats = listDir("bench")
+  if cats is IoError { die("cannot list bench/ (\{cats.msg})") }
+  for c in sorted(cats, less) {
+    if !isDir("bench/\{c}") { continue }
+    const names = listDir("bench/\{c}")
+    if names is IoError { continue }
+    for n in sorted(names, less) {
+      if isFile("bench/\{c}/\{n}/main.vl") { out.push("\{c}/\{n}") }
+    }
+  }
+  return out
+}
+
+function isVoid(b: string): boolean {
+  const t = readTextFile("bench/\{b}/meta.json")
+  if t is IoError { return false }
+  const m = parseJson(t)
+  if m is JsonMap {
+    const v = m["void"]
+    return v is string && v.length > 0
+  }
+  return false
+}
+
+// `src` with each `[from, to]` pair applied, `from` required to occur exactly once.
+function shrink(b: string, src: string, subs: Json): string {
+  if !(subs is Json[]) {
+    die("\{SIZES}: \{b} is not a list of [from, to] pairs")
+  }
+  let s = src
+  for p in subs {
+    if !(p is Json[]) || p.length != 2 {
+      die("\{SIZES}: \{b} has an entry that is not [from, to]")
+    }
+    const from = p[0]
+    const to = p[1]
+    if !(from is string) || !(to is string) {
+      die("\{SIZES}: \{b} has a non-string pair")
+    }
+    const at = s.indexOf(from)
+    if at < 0 || s.slice(at + 1, s.length).indexOf(from) >= 0 {
+      die("\{SIZES}: \{b}'s `\{from}` must occur exactly once in its main.vl")
+    }
+    s = s.slice(0, at) + to + s.slice(at + from.length, s.length)
+  }
+  return s
+}
+
+type Cell = { bench: string, fuel: i64, out: string }
+
+function cellLine(c: Cell): string {
+  return "{\"bench\": \{jsonStr(c.bench)}, \"fuel\": \{c.fuel}, \"out\": \{jsonStr(c.out)}}"
+}
+
+function loadBaseline(): Cell[] {
+  const t = readTextFile(BASELINE)
+  if t is IoError { return [] }
+  const out: Cell[] = []
+  for line in split(t, "\n") {
+    if line.trim().length == 0 { continue }
+    const j = parseJson(line)
+    if !(j is JsonMap) { die("\{BASELINE}: a line is not a JSON object") }
+    const b = j["bench"]
+    const f = j["fuel"]
+    const o = j["out"]
+    if !(b is string) || !(f is f64) || !(o is string) {
+      die("\{BASELINE}: a line lacks bench/fuel/out")
+    }
+    out.push({ bench: b, fuel: f as! i64, out: o })
+  }
+  return out
+}
+
+function measure(vl: string, work: string, b: string, subs: Json): Cell {
+  const src = readTextFile("bench/\{b}/main.vl")
+  if src is IoError { die("cannot read bench/\{b}/main.vl (\{src.msg})") }
+  const flat = b.replaceAll("/", "_")
+  const dir = "\{work}/\{flat}"
+  spawn("mkdir", ["-p", dir], [])
+  // The benchmark's own directory may hold modules it imports, so the shrunk copy sits beside them.
+  const path = "bench/\{b}/.bench-fuel-main.vl"
+  const w = writeTextFile(path, shrink(b, src, subs))
+  if w is IoError { die("cannot write \{path} (\{w.msg})") }
+  temps.push(path)
+  const wasm = "\{dir}/m.wasm"
+  const seed = envOr("BENCH_FUEL_SEED", "")
+  const bargs = if seed.length > 0 { ["build", path, "-o", wasm, "--compiler", seed] } else { ["build", path, "-o", wasm] }
+  const built = spawn(vl, bargs, [])
+  if built.code != 0 { die("\{b}: the build failed\n\{built.err}") }
+  const ran = spawn(vl, ["run", wasm], ["VL_FUEL=1"])
+  if ran.code != 0 { die("\{b}: the run failed (rc \{ran.code})\n\{ran.err}") }
+  const f = parseI64(lineValue(ran.err, "[fuel] program: "))
+  if f == null {
+    die(
+      "\{b}: no `[fuel] program` line; host predates #10922: build scripts/vl-host with an isolated --target-dir and copy it into this worktree's scripts/vl-host/target/release/vl",
+    )
+  }
+  return { bench: b, fuel: f, out: ran.out.trim() }
+}
+
+function main() {
+  const args = programArgs()
+  if args is Utf8Error { die("the arguments are not UTF-8") }
+  const write = hasFlag(args, "--write-baseline")
+  let only = ""
+  let i = 0
+  while i + 1 < args.length {
+    if args[i] == "--only" { only = args[i + 1] }
+    i = i + 1
+  }
+  const vl = envOr("VL", "scripts/vl-host/target/release/vl")
+  const st = readTextFile(SIZES)
+  if st is IoError { die("cannot read \{SIZES} (\{st.msg})") }
+  const sizes = parseJson(st)
+  if !(sizes is JsonMap) { die("\{SIZES} is not a JSON object") }
+  const tmp = spawn("mktemp", mktempDirArgs("bench-fuel"), [])
+  const work = tmp.out.trim()
+  temps.push(work)
+  const base = loadBaseline()
+  const cells: Cell[] = []
+  let bad = 0
+  for b in benches() {
+    if only.length > 0 && b != only { continue }
+    if isVoid(b) { continue }
+    const subs = sizes[b]
+    if subs == null {
+      die(
+        "\{SIZES} has no entry for \{b}: every benchmark stays in the ratchet",
+      )
+    }
+    const c = measure(vl, work, b, subs)
+    cells.push(c)
+    if write { continue }
+    let prev: Cell | null = null
+    for p in base {
+      if p.bench == b { prev = p }
+    }
+    if prev == null {
+      print("NEW   \{b}: fuel \{c.fuel}, no baseline")
+      bad = bad + 1
+      continue
+    }
+    const pct = 100.0 * ((c.fuel - prev.fuel) as f64) / (prev.fuel as f64)
+    const tag = if c.out != prev.out { "OUT  " } else if pct > 100.0 * BAR { "ROSE " } else if pct < -100.0 * BAR { "FELL " } else { "ok   " }
+    print("\{tag} \{b}: fuel \{c.fuel} (\{toFixed(pct, 2)}% on \{prev.fuel})")
+    if tag == "OUT  " || tag == "ROSE " { bad = bad + 1 }
+  }
+  if write {
+    const lines: string[] = []
+    for c in cells { lines.push(cellLine(c)) }
+    const w = writeTextFile(BASELINE, "\{join(lines, "\n")}\n")
+    if w is IoError { die("cannot write \{BASELINE} (\{w.msg})") }
+    print("bench-fuel: wrote \{BASELINE}: \{cells.length} benchmarks")
+    cleanup()
+    return 0
+  }
+  cleanup()
+  if bad > 0 {
+    print(
+      "bench-fuel: \{bad} benchmark(s) rose past +\{toFixed(100.0 * BAR, 0)}%, changed output, or have no baseline. Fix the",
+    )
+    print("  rise, or accept it in the PR that earns it:")
+    print(REWRITE)
+    exit(1)
+  }
+  print(
+    "bench-fuel ok: \{cells.length} benchmarks within +\{toFixed(100.0 * BAR, 0)}%",
+  )
+  return 0
+}
+
+main()
