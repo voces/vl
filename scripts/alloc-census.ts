@@ -2,8 +2,10 @@
 // `scripts/alloc-census.vl`, runs both on V8, checks the outputs agree, and prints the
 // instrumented run's allocations by kind (count and field bytes; object headers excluded).
 // `--self` instead instruments a seed and compiles `entry` with it, checking the emitted bytes agree.
-// `--sites` also prints the list-backing allocations of each allocating function, by bytes, named
-// from the module's name section (build it with `--names`; an unnamed function prints `#<index>`).
+// `--sites` also prints the list-backing allocations of each allocating function, by bytes, with
+// how many were under 8 elements (a grow helper's first backing), and the functions that call the
+// `__grow_*` helpers, by calls: which push spellings grow. Names come from the module's name
+// section (build it with `--names`; an unnamed function prints `#<index>`).
 //   deno run -A scripts/alloc-census.ts [--json] [--sites] <program.vl>...      (from the checkout root)
 //   deno run -A scripts/alloc-census.ts [--json] [--sites] --self <seed.wasm> <entry.vl>
 import { runWasm } from "../tests/support/runWasm.ts";
@@ -26,7 +28,8 @@ const selfAt = Deno.args.indexOf("--self");
 const files = selfAt >= 0
   ? []
   : Deno.args.filter((a) => a !== "--json" && a !== "--sites");
-const censusArgs = sites ? ["--sites"] : [];
+const censusArgs = (names: Map<number, string>) =>
+  sites ? ["--sites", "--calls-to", growIndices(names).join(",") || "-1"] : [];
 
 /** Function index → name, from a module's `name` custom section (subsection 1). */
 const funcNames = (mod: WebAssembly.Module): Map<number, string> => {
@@ -62,30 +65,60 @@ const funcNames = (mod: WebAssembly.Module): Map<number, string> => {
   return names;
 };
 
+type Site = {
+  fn: string;
+  count: number;
+  bytes: number;
+  smallCount: number;
+  smallBytes: number;
+};
+
+/** The indices of the `__grow_*` helpers, the functions `--calls-to` counts calls to. */
+const growIndices = (names: Map<number, string>) =>
+  [...names].filter(([, n]) => /^__grow_\d+__$/.test(n)).map(([i]) => i);
+
+/** Per calling function, its calls to the `__grow_*` helpers, most first. */
+const callerRows = (ex: Record<string, unknown>, names: Map<number, string>) =>
+  Object.keys(ex).flatMap((k) => {
+    const m = /^__ac_cc_(\d+)$/.exec(k);
+    if (!m) return [];
+    const calls = Number((ex[k] as WebAssembly.Global).value as bigint);
+    return calls > 0
+      ? [{ fn: names.get(Number(m[1])) ?? `#${m[1]}`, calls }]
+      : [];
+  }).sort((a, b) => b.calls - a.calls);
+
 /** The `--sites` rows of an instrumented instance: list-backing count and bytes per function. */
 const siteRows = (
   ex: Record<string, unknown>,
   names: Map<number, string>,
 ) => {
-  const rows: { fn: string; count: number; bytes: number }[] = [];
+  const rows: Site[] = [];
   for (const k of Object.keys(ex)) {
     const m = /^__ac_sc_(\d+)$/.exec(k);
     if (!m) continue;
     const idx = Number(m[1]);
     const count = Number((ex[k] as WebAssembly.Global).value as bigint);
-    const bytes = Number(
-      (ex[`__ac_sb_${idx}`] as WebAssembly.Global).value as bigint,
-    );
+    const g = (p: string) =>
+      Number((ex[`${p}${idx}`] as WebAssembly.Global).value as bigint);
+    const bytes = g("__ac_sb_");
     if (count > 0) {
-      rows.push({ fn: names.get(idx) ?? `#${idx}`, count, bytes });
+      rows.push({
+        fn: names.get(idx) ?? `#${idx}`,
+        count,
+        bytes,
+        smallCount: g("__ac_ss_"),
+        smallBytes: g("__ac_st_"),
+      });
     }
   }
   return rows.sort((a, b) => b.bytes - a.bytes);
 };
 const printSites = (
   label: string,
-  rows: { fn: string; count: number; bytes: number }[],
+  rows: Site[],
   ex: Record<string, unknown>,
+  names: Map<number, string>,
 ) => {
   const tb = rows.reduce((s, r) => s + r.bytes, 0);
   const tc = rows.reduce((s, r) => s + r.count, 0);
@@ -101,19 +134,37 @@ const printSites = (
       `${label}: the sites sum to ${tc} backings and ${tb} B; the kind total is ${kc} and ${kb} B`,
     );
   }
+  const callers = callerRows(ex, names);
   if (json) {
     for (const r of rows) console.log(JSON.stringify({ program: label, ...r }));
+    for (const r of callers) {
+      console.log(
+        JSON.stringify({ program: label, growCaller: r.fn, calls: r.calls }),
+      );
+    }
     return;
   }
   console.log(
-    `${label}: list backings by allocating function (${tc} allocations, ${tb} B)`,
+    `${label}: list backings by allocating function (${tc} allocations, ${tb} B); "first" is the under-8-element share`,
   );
   for (const r of rows) {
     const share = tb > 0 ? (100 * r.bytes / tb).toFixed(1) : "0.0";
     console.log(
       `  ${share.padStart(5)}%  ${String(r.bytes).padStart(13)} B  ${
         String(r.count).padStart(11)
-      }  ${r.fn}`,
+      }  first ${String(r.smallCount).padStart(10)} / ${
+        String(r.smallBytes).padStart(11)
+      } B  ${r.fn}`,
+    );
+  }
+  const calls = callers.reduce((s, r) => s + r.calls, 0);
+  console.log(
+    `${label}: calls to __grow_* by calling function (${calls} calls)`,
+  );
+  for (const r of callers.slice(0, 40)) {
+    const share = calls > 0 ? (100 * r.calls / calls).toFixed(1) : "0.0";
+    console.log(
+      `  ${share.padStart(5)}%  ${String(r.calls).padStart(11)}  ${r.fn}`,
     );
   }
 };
@@ -199,11 +250,14 @@ try {
     const seed = Deno.args[selfAt + 1];
     const entry = Deno.args[selfAt + 2];
     const inst = `${tmp}/seed.wasm`;
+    const seedNames = funcNames(
+      new WebAssembly.Module(await Deno.readFile(seed)),
+    );
     await sh([
       "run",
       "scripts/alloc-census.vl",
       "--",
-      ...censusArgs,
+      ...censusArgs(seedNames),
       seed,
       inst,
     ]);
@@ -224,25 +278,22 @@ try {
       ins.exports as unknown as Record<string, unknown>,
     );
     if (sites) {
-      printSites(
-        `self:${entry}`,
-        siteRows(
-          ins.exports as unknown as Record<string, unknown>,
-          funcNames(new WebAssembly.Module(await Deno.readFile(seed))),
-        ),
-        ins.exports as unknown as Record<string, unknown>,
-      );
+      const ex = ins.exports as unknown as Record<string, unknown>;
+      printSites(`self:${entry}`, siteRows(ex, seedNames), ex, seedNames);
     }
   }
   for (const f of files) {
     const plain = `${tmp}/p.wasm`;
     const inst = `${tmp}/i.wasm`;
     await sh(["build", f, "-o", plain, ...(sites ? ["--names"] : [])]);
+    const plainNames = funcNames(
+      new WebAssembly.Module(await Deno.readFile(plain)),
+    );
     await sh([
       "run",
       "scripts/alloc-census.vl",
       "--",
-      ...censusArgs,
+      ...censusArgs(plainNames),
       plain,
       inst,
     ]);
@@ -275,16 +326,7 @@ try {
         }`,
       );
     }
-    if (sites) {
-      printSites(
-        f,
-        siteRows(
-          ex,
-          funcNames(new WebAssembly.Module(await Deno.readFile(plain))),
-        ),
-        ex,
-      );
-    }
+    if (sites) printSites(f, siteRows(ex, plainNames), ex, plainNames);
   }
 } finally {
   await Deno.remove(tmp, { recursive: true });
