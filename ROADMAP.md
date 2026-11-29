@@ -72,7 +72,7 @@ unmeasured.
 | 5 document what -O/-O3 buy | adopted, corrected on the 2026-11-29 sweep (coordinator ruling 2026-11-29): they are not size rungs only. They shrink the module and usually speed it up (geomean 0.96× and 0.95× of the default build over 47 benchmarks), but `-O` slows seven by more than 10% ([cli-design.md](docs/internals/cli-design.md), "What the rungs buy in speed"), and map-string is a tie | START-2 |
 | 6 build all IR before lowering any | adopted, one serialized IR lane | COV-START, after range-loop PR 1 |
 | 7 DFE, then SCC inlining, then effect summaries, then LVN, then header hoist/LICM | adopted, in that order, each on the fuel ratchet | COV-START, after 6 |
-| 8 identical-body folding at lowering | adopted | COV-CALL, after D17894 |
+| 8 identical-body folding at lowering | adopted | COV-CALL, after the list-header surplus unit (coordinator re-prioritisation 2026-11-29) |
 | 9 never-written fields immutable | adopted | COV-CALL, after 8 |
 | 10, 11, 17 scalar replacement, unboxed nullable scalars, value types | adopted, after 7 | unassigned |
 | 12 checker structures | adopted. The profile (profiling-the-compiler.md, 2026-11-29) put the cross-query `assignable` memo first: it is built, with an epoch. Hash-consed types are re-sized to L and deferred, because a function row carries its declaration's identity (the in-place return patch, `elabFnSetTy`). Integer hole ids come next, then an expected type in `checkNode`; narrowing (31% of the check) is the likely target after them | CENSUS |
