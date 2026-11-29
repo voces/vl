@@ -301,6 +301,10 @@ for meta in $metas; do
         echo "      (note: -O module is byte-identical to -O0)"
       fi
       measure "$bench" "$cat_" "$nm" "vl-O" "vl" "$EX.main.expect" "$VL" run "$W/main.O.wasm"
+      # The same -O module under V8 (`V8←VL`): beside the deno column it says whether a gap to
+      # JavaScript is the compiler's code or the engine's (bench/v8-run.ts).
+      [ "$have_deno" = "1" ] && measure "$bench" "$cat_" "$nm" "v8-vl" "js" "$EX.main.expect" \
+        deno run --quiet --allow-read "$ROOT/bench/v8-run.ts" "$W/main.O.wasm"
     fi
     if build_step "$bench" "$cat_" "$nm" "vl-build-O3" "vl" \
          "$VL" build "$d/main.vl" -O3 -o "$W/main.O3.wasm"; then
