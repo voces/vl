@@ -1423,12 +1423,13 @@ function elabDrainHoleRows() {
       } else {
         // An instance only a D4551 default asks for is a guess, as the default instance is.
         elabGuessing = from < 0 && elabDefaultRowHas(d, elabHoleRowT[r])
+        // The row's closed types are a member's signature; the calls handing `d` its values name the set.
         let k0 = elabEnqueue(
           d,
           elabHoleRowN[r],
           elabHoleRowJoinTys(d, elabHoleRowN[r], elabHoleRowT[r]),
           from,
-          elabHoleRowJoinTys(d, elabHoleRowN[r], elabHoleRowT[r]),
+          elabHoleRowSetSrc(pc, d, elabHoleRowN[r]),
         )
         // A row binding a set that the epochs left short of a name its call binds is the
         // set-keyed instance at that binding.
@@ -2347,18 +2348,36 @@ let ekBindSetTy: {[string]: i32} = Map()
 // Records `t` as the type naming a function set that instance `k`'s binding `name` holds: the
 // writer every producer calls, the keying call here and the canonicalizer that erases a set.
 export function elabBindSetNote(k: i32, name: string, t: i32) {
-  if k < 0 || name == "" || !elabTyNamesSet(t, 0) { return 0 }
   const at = i32ToStr(k) + "|" + name
-  // Two producers naming two sets for one key's binding leave it ambiguous (-2): the shared key
-  // holds either, and naming one would be a guess.
-  const was = ekBindSetTy[at] ?? -1
-  if was == -2 { return 0 }
-  if was >= 0 && elabTySetIn(was, 0) != elabTySetIn(t, 0) {
+  if k >= 0 && name != "" && t == -2 {
     ekBindSetTy[at] = -2
     return 0
   }
+  if k < 0 || name == "" || !elabTyNamesSet(t, 0) { return 0 }
+  // Two producers naming nested sets for one key's binding leave the larger, which every value it
+  // holds is a member of; two sets neither holds leave it ambiguous (-2), as naming one would guess.
+  const was = ekBindSetTy[at] ?? -1
+  if was == -2 { return 0 }
+  if was >= 0 {
+    const ws = elabTySetIn(was, 0)
+    const ns = elabTySetIn(t, 0)
+    if ws == ns || elabSetWithin(ns, ws) { return 0 }
+    if !elabSetWithin(ws, ns) {
+      ekBindSetTy[at] = -2
+      return 0
+    }
+  }
   ekBindSetTy[at] = t
   return 0
+}
+
+// Whether every member of function set `a` is a member of set `b`.
+function elabSetWithin(a: i32, b: i32): boolean {
+  const bm = fnTagMembers(b)
+  for m in fnTagMembers(a) {
+    if !i32ListHas(bm, m) { return false }
+  }
+  return true
 }
 
 // Whether type `t` names a function set: itself, or past a null, a list's element, a union's member
@@ -2400,63 +2419,117 @@ function elabTySetIn(t: i32, depth: i32): i32 {
   }
 }
 
-// The function sets instance `k`'s keying bindings hold (`ekBindSetTy`), and those the arguments of
-// the calls reaching it name.
-function elabKeySets(k: i32): i32[] {
-  const out: i32[] = []
-  if k < 0 || k >= ekNames.length { return out }
-  for nm in ekNames[k] {
-    const t = ekBindSetTy[i32ToStr(k) + "|" + nm] ?? -1
-    const st = elabTySetIn(t, 0)
-    if st >= 0 && !i32ListHas(out, st) { out.push(st) }
+// Whether some instance of instance `k`'s declaration types node `ix` at a type naming a function
+// set: where `elabNodeSet(ix, k)` then answers -1, the fact has a gap.
+export function elabNodeNamesSetIn(ix: i32, k: i32): boolean {
+  if ix < 0 || ix >= P.nodes.length || k < 0 || k >= ekDecl.length { return false }
+  for kk in ekByDecl[ekDecl[k]] ?? [] {
+    const t = elabTyIn(ix, kk)
+    if t >= 0 && elabTySetIn(t, 0) >= 0 { return true }
   }
-  for c in elabKeyCalls[k] ?? [] {
-    const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
-    if cn is Call {
-      for a in cn.callArgs {
-        const st = elabTySetIn(elabCheckedTyOf(parenPeelIx(a)), 0)
-        if st >= 0 && !i32ListHas(out, st) { out.push(st) }
+  return false
+}
+
+// The function set whose value node `ix` holds in instance `k`, or -1: the set its type names
+// in `k`'s set twin (`elabSetTwin`), else the set the instance's call through a parameter goes
+// through (`elabCallInstSets`).
+export function elabNodeSet(ix: i32, k: i32): i32 {
+  if ix < 0 || ix >= P.nodes.length || k < 0 || k >= ekDecl.length { return -1 }
+  const tw = elabSetTwin(k)
+  const t = if tw >= 0 { elabTyIn(ix, tw) } else { -1 }
+  const s = if t >= 0 { elabTySetIn(t, 0) } else { -1 }
+  if s >= 0 { return s }
+  return elabCallInstSets[i32ToStr(k) + "|" + i32ToStr(ix)] ?? -1
+}
+
+// The instance whose re-check typed `k`'s body at the types naming its bindings' sets: `k` itself
+// when its own binding types name them, else the instance of its declaration keyed at exactly the
+// types `k`'s producers stated (`ekBindSetTy`); -1 when none was built, or a binding is ambiguous.
+function elabSetTwin(k: i32): i32 {
+  let any = false
+  let own = true
+  let i = 0
+  while i < ekNames[k].length && i < ekTys[k].length {
+    const st = ekBindSetTy[i32ToStr(k) + "|" + ekNames[k][i]] ?? -1
+    if st == -2 { return -1 }
+    if st >= 0 {
+      any = true
+      if st != ekTys[k][i] && elabTySetIn(ekTys[k][i], 0) != elabTySetIn(st, 0) { own = false }
+    }
+    i = i + 1
+  }
+  if !any { return -1 }
+  if own { return k }
+  for kk in ekByDecl[ekDecl[k]] ?? [] {
+    if kk != k && elabKeyAtSetTys(kk, k) { return kk }
+  }
+  return -1
+}
+
+// Whether instance `kk`'s binding types are those `k`'s producers stated where they stated one,
+// and `k`'s own elsewhere.
+function elabKeyAtSetTys(kk: i32, k: i32): boolean {
+  if ekNames[kk].length != ekNames[k].length { return false }
+  let i = 0
+  while i < ekNames[k].length && i < ekTys[k].length {
+    if ekNames[kk][i] != ekNames[k][i] || i >= ekTys[kk].length { return false }
+    const st = ekBindSetTy[i32ToStr(k) + "|" + ekNames[k][i]] ?? -1
+    if st >= 0 {
+      // The stated type, or another index of it: one naming the same set.
+      if ekTys[kk][i] != st && elabTySetIn(ekTys[kk][i], 0) != elabTySetIn(st, 0) { return false }
+    } else if ekTys[kk][i] != ekTys[k][i] {
+      return false
+    }
+    i = i + 1
+  }
+  return true
+}
+
+
+// `setSrc` for a hole row of `decl` pinned at call `pc`: that call's arguments where it is a call
+// of `decl`, else those of every call of `decl`, where they agree on one type (-2 where they differ).
+function elabHoleRowSetSrc(pc: i32, decl: i32, names: string[]): i32[] {
+  const pn = if pc >= 0 && pc < P.nodes.length { nodeAt(pc) } else { null }
+  if pn is Call && identDeclOf(parenPeelIx(pn.callFn)) == decl {
+    return elabCallSetSrc(pc, decl, names)
+  }
+  const out: i32[] = []
+  for nm in names { out.push(-1) }
+  for c in elabBindingCalls(decl) {
+    const one = elabCallSetSrc(c, decl, names)
+    let i = 0
+    while i < out.length && i < one.length {
+      if one[i] >= 0 {
+        if out[i] == -1 { out[i] = one[i] }
+        else if out[i] >= 0 && elabTySetIn(out[i], 0) != elabTySetIn(one[i], 0) { out[i] = -2 }
       }
+      i = i + 1
     }
   }
   return out
 }
 
-// Whether node `ix`'s checked type names a function set (`elabTyNamesSet`).
-export function elabNodeNamesSet(ix: i32): boolean {
-  return ix >= 0 && ix < P.nodes.length && elabTyNamesSet(elabCheckedTyOf(ix), 0)
-}
-
-// The function set whose value node `ix` holds in instance `k`, or -1: the set its checked type
-// names, where that is a set `k`'s keying bindings hold or the node names a declared function, else
-// the set the instance's call through a parameter goes through (`elabCallInstSets`).
-export function elabNodeSet(ix: i32, k: i32): i32 {
-  if ix < 0 || ix >= P.nodes.length { return -1 }
-  const s = elabTySetIn(elabCheckedTyOf(ix), 0)
-  if s >= 0 {
-    const u = parenPeelIx(ix)
-    if nodeAt(u) is FuncDecl || nodeAt(u) is Ident && identFnDeclOf(u) >= 0 { return s }
-    // The template is typed at the join of every caller's set; the instance holds the one its own
-    // keying bindings hand it, a subset of that join. Two such sets leave it unknown.
-    let hit = -1
-    for ks in elabKeySets(k) {
-      if ks == s || elabSetWithin(ks, s) {
-        if hit >= 0 && hit != ks { return -1 }
-        hit = ks
+// For each binding of `names`, the type call `ix`'s argument to the parameter `decl` binds by that
+// name has, where it names a function set, else -1: an `elabEnqueue` producer's `setSrc`.
+function elabCallSetSrc(ix: i32, decl: i32, names: string[]): i32[] {
+  const out: i32[] = []
+  const cn = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
+  const dn = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
+  for nm in names {
+    let t = -1
+    if cn is Call && dn is FuncDecl {
+      let i = 0
+      while i < cn.callArgs.length && i < dn.fnParams.length {
+        if elabParamTyVarName(dn, i) == nm {
+          const at = elabCheckedTyOf(parenPeelIx(cn.callArgs[i]))
+          if elabTyNamesSet(at, 0) { t = at }
+        }
+        i = i + 1
       }
     }
-    if hit >= 0 { return hit }
+    out.push(t)
   }
-  return elabCallInstSets[i32ToStr(k) + "|" + i32ToStr(ix)] ?? -1
-}
-
-// Whether every member of function set `a` is a member of set `b`.
-function elabSetWithin(a: i32, b: i32): boolean {
-  const bm = fnTagMembers(b)
-  for m in fnTagMembers(a) {
-    if !i32ListHas(bm, m) { return false }
-  }
-  return true
+  return out
 }
 
 // Notes, for each parameter of instance `k`'s declaration that call `ix` binds by its hole, the
@@ -14816,7 +14889,8 @@ function elabSetRepRowFor(
     elabGuessing = elabRepStubbed
     elabRepresenting = true
     elabSigAlting = direct
-    const rk = elabEnqueue(decl, rowN, rep, -1, rep)
+    // The rep erases the set the call's own binding names, so that binding states it.
+    const rk = elabEnqueue(decl, rowN, rep, -1, tys)
     elabSigAlting = false
     elabRepresenting = false
     elabReachNote(-1, rk, -1)
