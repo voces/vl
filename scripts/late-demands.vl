@@ -11,6 +11,7 @@
 // The same run holds the function sets the tag decision after the elaboration changed, one
 // `tag|untag <class> {members}` row each, against `scripts/late-tags-baseline.txt`: a row the
 // baseline does not hold fails `--check`, so that residue only shrinks (`setBindTryClass`).
+// A `freeze` row, a late tag a later round kept over a set it found partial, is listed and counted.
 //
 // Paths resolve against the working directory; run it from the checkout root. The seed measured
 // is `--seed`, else the checkout's `build/vl-compiler.wasm`; the host's embedded seed only when
@@ -40,7 +41,13 @@ const TAG_BASELINE = "scripts/late-tags-baseline.txt"
 const PREFIX = "[late] "
 
 // One file's late count, the declarations it minted late and its late tag rows.
-type Row = { path: string, n: i32, names: string[], tags: string[] }
+type Row = {
+  path: string,
+  n: i32,
+  names: string[],
+  tags: string[],
+  freezes: string[],
+}
 
 function die(msg: string, code: i32) {
   print(msg)
@@ -77,6 +84,9 @@ function measure(paths: string[], seed: string): Row[] {
         if startsWith(name, "tag ") || startsWith(name, "untag ") {
           row.tags.push(name)
           row.n = row.n - 1
+        } else if startsWith(name, "freeze ") {
+          row.freezes.push(name)
+          row.n = row.n - 1
         } else {
           row.names.push(name)
         }
@@ -85,7 +95,7 @@ function measure(paths: string[], seed: string): Row[] {
     }
     const n = parseI32(trim(tail))
     if n == null { continue }
-    rows.push({ path: path, n: n, names: [], tags: [] })
+    rows.push({ path: path, n: n, names: [], tags: [], freezes: [] })
   }
   if rows.length == 0 {
     die(
@@ -114,7 +124,13 @@ function loadBaseline(): Row[] {
     const n = parseI32(line.slice(0, t))
     if n == null { die("late-demands: \{BASELINE}: no count in `\{line}`", 1) }
     rows.push(
-      { path: line.slice(t + 1, line.length), n: n ?? 0, names: [], tags: [] },
+      {
+        path: line.slice(t + 1, line.length),
+        n: n ?? 0,
+        names: [],
+        tags: [],
+        freezes: [],
+      },
     )
   }
   return rows
@@ -228,11 +244,23 @@ function check(rows: Row[]) {
   }
   let tagGone = 0
   for l in tagBase {
-    if !has(tags, l) { tagGone = tagGone + 1 }
+    if !has(tags, l) {
+      tagGone = tagGone + 1
+      print("  gone late tag \{l}")
+    }
   }
   print(
     "late tag rows: \{tags.length}; baseline \{tagBase.length}; \{tagGone} gone",
   )
+  // A late tag a later round kept over a set it found partial: reported, not ratcheted.
+  let frozen = 0
+  for r in rows {
+    for f in r.freezes {
+      frozen = frozen + 1
+      print("  \{f.slice(0, 6)} \{r.path}\t\{f.slice(7, f.length)}")
+    }
+  }
+  print("frozen late tags: \{frozen} (reported, not gated)")
   if fell > 0 {
     print(
       "\{fell} file(s) fell below the baseline; lower it in the PR that earned the fall:\n  vl run scripts/late-demands.vl -- --write-baseline",
