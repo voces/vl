@@ -703,6 +703,36 @@ validate" with no message, so the control looks quiet. Return it from `emitProgr
 the function's node, not its `fnStmts` position, which a phase re-points; and reset it at the top of
 `emitProgram`, which an aborted run leaves stale (measured on D17906).
 
+## Measured 2026-11-29 — the collector's share of the self-compile, and what memory is gated
+
+The compiler review's item 2 (`compiler-review-2026-11-29.md` §5.1). `VL_FUEL=1` cannot see the
+collector: fuel counts guest instructions, and a collection is host work. Taken on the
+self-compile of master `f51da585e` plus #10898, warm sidecars, the same seed each run:
+
+| first heap (`VL_COMPILE_GC_HEAP`) | collections | wall |
+| --- | --: | --: |
+| 2G, the pinned self-compile heap | 20 | 37.6 s, 38.7 s |
+| 4G | 9 | 35.2 s |
+
+Fuel was 109,965,391,782 on every run, and peak live after a collection 1,292,261 KiB (2G) and
+1,291,159 KiB (4G). The 11 collections the larger heap saves cost about 3 s, so about 0.27 s per
+collection, and the collector's share of the 2G self-compile is about 5 s of 38, roughly 14%.
+That is an estimate from two heap sizes, not a timer around the collector.
+
+What is gated, in `scripts/self-compile-time.sh` beside fuel and on the same base master
+(coordinator ruling 2026-11-29):
+
+- **collections at the pinned 2 GiB heap**, past the base's + 2. One collection is about 5% of the
+  allocation, so a percentage tier would red on any honest growth.
+- **the peak live set after a collection**, past +3%.
+
+Both read the same on every run of a seed. Neither is the bytes allocated. `[alloc] guest` is
+resident-set growth, which is the heap's footprint under copying: 4,011,888,640 and
+4,034,621,440 on two identical runs, flat as allocation grows. The review's "4.03 GB allocated"
+is that footprint. The null collector, which would make it an allocation count, can no longer
+hold the self-compile (`allocation size too large`). True allocation volume needs a counter in
+the emitted allocation path: [D17919](inventory/D17919.md).
+
 ## Guards
 
 Four, and they fire at different moments. Profiling is what you do AFTER one of them does.
