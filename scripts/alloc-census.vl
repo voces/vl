@@ -1,0 +1,701 @@
+// Instruments a built module so each run counts its heap allocations by kind (D17919): before or
+// after every `struct.new*` and `array.new*` it adds one to a per-kind count and the object's
+// field bytes to a per-kind byte total, both exported `i64` globals (`__ac_c_<kind>`,
+// `__ac_b_<kind>`). The compiler is untouched; `scripts/alloc-census.ts` runs the result.
+//
+//     vl run scripts/alloc-census.vl -- <in.wasm> <out.wasm>
+//
+// A kind is read off the allocated type's shape, the layouts the emitter writes: the union box,
+// a scalar value box, a string header or its bytes, a list header or its backing, a map, a
+// closure, any other struct (a record, or a captured environment), and anything else.
+
+import { readFile, writeFile } from "std:fs"
+import { programArgs } from "std:args"
+import { exit } from "std:process"
+import {
+  WasmCursor,
+  wcByte,
+  wcNew,
+  wcOp,
+  wcPreamble,
+  wcU32,
+} from "../compiler/wasm_read"
+
+const KINDS = [
+  "union_box", "value_box", "string", "string_bytes", "list", "list_backing",
+  "map", "closure", "record", "other",
+]
+
+// One heap type of the module: 1 struct, 2 array, 3 func; its field storage codes (a value or
+// packed type byte, or 0x64 for any reference) and mutability; for a reference field, its target
+// type index (-1 for an abstract one, and `absAny` the byte of an abstract one).
+type HType = { form: i32, codes: i32[], muts: i32[], refs: i32[], abs: i32[] }
+
+let types: HType[] = []
+
+function u32At(b: u8[], pos: i32, out: i32[]): i32 {
+  let r = 0
+  let shift = 0
+  let p = pos
+  while p < b.length {
+    const x = b[p] as i32
+    r = r | ((x & 0x7f) << shift)
+    p = p + 1
+    if (x & 0x80) == 0 {
+      out.push(r)
+      return p
+    }
+    shift = shift + 7
+  }
+  out.push(r)
+  return p
+}
+
+function putU32(o: u8[], v0: i32) {
+  let v = v0
+  while true {
+    const x = v & 0x7f
+    v = v >>> 7
+    if v == 0 {
+      o.push(x as% u8)
+      return 0
+    }
+    o.push((x | 0x80) as% u8)
+  }
+  return 0
+}
+
+function putS64(o: u8[], v0: i64) {
+  let v = v0
+  while true {
+    const x = (v & 0x7f) as i32
+    v = v >> 7
+    const done = v == 0 && (x & 0x40) == 0 || v == -1 && (x & 0x40) != 0
+    if done {
+      o.push(x as% u8)
+      return 0
+    }
+    o.push((x | 0x80) as% u8)
+  }
+  return 0
+}
+
+// A heap type immediate (s33): a non-negative type index, or a negative abstract type.
+function heapAt(c: WasmCursor): i32 {
+  const first = c.b[c.pos] as i32
+  if first >= 0x40 && first < 0x80 {
+    c.pos = c.pos + 1
+    return 0 - first
+  }
+  return wcU32(c)
+}
+
+// A storage type: its code (0x64 for any reference), with its target type index or -1.
+function storageAt(c: WasmCursor, refs: i32[], abs: i32[]): i32 {
+  const t = wcByte(c)
+  if t == 0x63 || t == 0x64 {
+    const h = heapAt(c)
+    refs.push(if h >= 0 { h } else { -1 })
+    abs.push(if h < 0 { 0 - h } else { 0 })
+    return 0x64
+  }
+  if t >= 0x69 && t <= 0x74 {
+    refs.push(-1)
+    abs.push(t)
+    return 0x64
+  }
+  refs.push(-1)
+  abs.push(0)
+  return t
+}
+
+function readCompType(c: WasmCursor): HType {
+  const form = wcByte(c)
+  const codes: i32[] = []
+  const muts: i32[] = []
+  const refs: i32[] = []
+  const abs: i32[] = []
+  if form == 0x5f || form == 0x5e {
+    const n = if form == 0x5f { wcU32(c) } else { 1 }
+    let i = 0
+    while i < n {
+      codes.push(storageAt(c, refs, abs))
+      muts.push(wcByte(c))
+      i = i + 1
+    }
+    return {
+      form: if form == 0x5f { 1 } else { 2 },
+      codes: codes,
+      muts: muts,
+      refs: refs,
+      abs: abs,
+    }
+  }
+  const np = wcU32(c)
+  let i = 0
+  while i < np {
+    storageAt(c, refs, abs)
+    i = i + 1
+  }
+  const nr = wcU32(c)
+  i = 0
+  while i < nr {
+    storageAt(c, refs, abs)
+    i = i + 1
+  }
+  return { form: 3, codes: [], muts: [], refs: [], abs: [] }
+}
+
+function readSubType(c: WasmCursor) {
+  const b = c.b[c.pos] as i32
+  if b == 0x50 || b == 0x4f {
+    c.pos = c.pos + 1
+    const ns = wcU32(c)
+    let i = 0
+    while i < ns {
+      wcU32(c)
+      i = i + 1
+    }
+  }
+  types.push(readCompType(c))
+  return 0
+}
+
+function readTypes(b: u8[], start: i32, end: i32) {
+  const c = wcNew(b, start, end)
+  const n = wcU32(c)
+  let i = 0
+  while i < n && !c.failed {
+    if (c.b[c.pos] as i32) == 0x4e {
+      c.pos = c.pos + 1
+      const m = wcU32(c)
+      let j = 0
+      while j < m {
+        readSubType(c)
+        j = j + 1
+      }
+    } else {
+      readSubType(c)
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+function sizeOf(code: i32): i32 {
+  if code == 0x7e || code == 0x7c { return 8 }
+  if code == 0x7b { return 16 }
+  if code == 0x78 { return 1 }
+  if code == 0x77 { return 2 }
+  return 4
+}
+
+function isArrayOf(t: i32, code: i32): boolean {
+  if t < 0 || t >= types.length { return false }
+  const h = types[t]
+  return h.form == 2 && h.codes[0] == code
+}
+
+// Whether struct `h` is a list header: a mutable reference to an array, then two mutable `i32`s.
+function listHeader(h: HType): boolean {
+  return h.form == 1
+    && h.codes.length == 3
+    && h.codes[0] == 0x64
+    && h.refs[0] >= 0
+    && h.refs[0] < types.length
+    && types[h.refs[0]].form == 2
+    && h.codes[1] == 0x7f
+    && h.codes[2] == 0x7f
+}
+
+function kindOf(t: i32): i32 {
+  if t < 0 || t >= types.length { return 9 }
+  const h = types[t]
+  if h.form == 1 && (envTypes[t] ?? false) { return 7 }
+  if h.form == 1 {
+    const n = h.codes.length
+    if (
+      n == 2
+      && h.codes[0] == 0x7f
+      && h.muts[0] == 0
+      && h.codes[1] == 0x64
+      && h.abs[1] == 0x6e
+    ) {
+      return 0
+    }
+    if n == 1 && h.codes[0] != 0x64 && h.muts[0] == 0 { return 1 }
+    if (
+      n == 4
+      && h.codes[0] == 0x64
+      && isArrayOf(h.refs[0], 0x78)
+      && h.codes[1] == 0x7f
+    ) {
+      return 2
+    }
+    if listHeader(h) { return 4 }
+    if n == 3 && h.codes[0] == 0x64 && h.abs[0] == 0x6b && h.codes[1] == 0x7f {
+      return 7
+    }
+    let held = 0
+    for r in h.refs {
+      if (
+        r >= 0
+        && r < types.length
+        && (types[r].form == 2 || listHeader(types[r]))
+      ) {
+        held = held + 1
+      }
+    }
+    if held >= 4 { return 6 }
+    return 8
+  }
+  if h.form == 2 {
+    if h.codes[0] == 0x78 { return 3 }
+    return 5
+  }
+  return 9
+}
+
+// The field bytes of one struct of type `t`, or the element bytes of one array slot.
+function bytesOf(t: i32): i32 {
+  if t < 0 || t >= types.length { return 0 }
+  let s = 0
+  for code in types[t].codes { s = s + sizeOf(code) }
+  return s
+}
+
+// Appends `global.get g; i64.const v; i64.add; global.set g`.
+function addConst(o: u8[], g: i32, v: i64) {
+  o.push(0x23 as% u8)
+  putU32(o, g)
+  o.push(0x42 as% u8)
+  putS64(o, v)
+  o.push(0x7c as% u8)
+  o.push(0x24 as% u8)
+  putU32(o, g)
+  return 0
+}
+
+// Appends `global.get g; local.get l; i64.extend_i32_u; i64.const e; i64.mul; i64.add; global.set g`.
+function addScaled(o: u8[], g: i32, l: i32, e: i64) {
+  o.push(0x23 as% u8)
+  putU32(o, g)
+  o.push(0x20 as% u8)
+  putU32(o, l)
+  o.push(0xad as% u8)
+  o.push(0x42 as% u8)
+  putS64(o, e)
+  o.push(0x7e as% u8)
+  o.push(0x7c as% u8)
+  o.push(0x24 as% u8)
+  putU32(o, g)
+  return 0
+}
+
+// One function body, rewritten: the census local appended, each allocation counted.
+function rewriteBody(
+  b: u8[],
+  start: i32,
+  end: i32,
+  params: i32,
+  g0: i32,
+): u8[] {
+  const o: u8[] = []
+  const c = wcNew(b, start, end)
+  const ng = wcU32(c)
+  let nl = params
+  const groups: u8[] = []
+  let i = 0
+  while i < ng {
+    const cnt = wcU32(c)
+    nl = nl + cnt
+    putU32(groups, cnt)
+    const t0 = c.pos
+    const tc = wcByte(c)
+    if tc == 0x63 || tc == 0x64 { heapAt(c) }
+    let k = t0
+    while k < c.pos {
+      groups.push(b[k])
+      k = k + 1
+    }
+    i = i + 1
+  }
+  putU32(o, ng + 1)
+  for x in groups { o.push(x) }
+  o.push(1 as% u8)
+  o.push(0x7f as% u8)
+  const scratch = nl
+  while c.pos < end && !c.failed {
+    const at = c.pos
+    const op = wcOp(c)
+    const gc = op >> 16 == 0xfb
+    const sub = op & 0xffff
+    const arr = gc && (sub == 6 || sub == 7 || sub == 9 || sub == 10)
+    if arr { o.push(0x22 as% u8); putU32(o, scratch) }
+    let k = at
+    while k < c.pos {
+      o.push(b[k])
+      k = k + 1
+    }
+    if gc && (sub <= 1 || sub >= 6 && sub <= 10) {
+      const imm: i32[] = []
+      let p = u32At(b, at + 1, imm)
+      p = u32At(b, p, imm)
+      const t = imm[1]
+      const kind = kindOf(t)
+      addConst(o, g0 + kind * 2, 1)
+      if sub <= 1 {
+        addConst(o, g0 + kind * 2 + 1, bytesOf(t) as i64)
+      } else if sub == 8 {
+        p = u32At(b, p, imm)
+        addConst(o, g0 + kind * 2 + 1, (bytesOf(t) * imm[2]) as i64)
+      } else {
+        addScaled(o, g0 + kind * 2 + 1, scratch, bytesOf(t) as i64)
+      }
+    }
+  }
+  return o
+}
+
+function putName(o: u8[], s: string) {
+  putU32(o, s.length)
+  for ch in s { o.push(ch as% u8) }
+  return 0
+}
+
+function section(o: u8[], id: i32, body: u8[]) {
+  o.push(id as% u8)
+  putU32(o, body.length)
+  for x in body { o.push(x) }
+  return 0
+}
+
+// The section ids in their required order; a new section is placed by this rank.
+function rank(id: i32): i32 {
+  const order = [1, 2, 3, 4, 5, 13, 6, 7, 8, 9, 12, 10, 11]
+  let i = 0
+  while i < order.length {
+    if order[i] == id { return i }
+    i = i + 1
+  }
+  return 99
+}
+
+function rewrite(b: u8[]): u8[] {
+  const c = wcNew(b, 0, b.length)
+  wcPreamble(c)
+  const ids: i32[] = []
+  const starts: i32[] = []
+  const ends: i32[] = []
+  while c.pos < b.length && !c.failed {
+    const id = wcByte(c)
+    const sz = wcU32(c)
+    ids.push(id)
+    starts.push(c.pos)
+    ends.push(c.pos + sz)
+    c.pos = c.pos + sz
+  }
+  let globImports = 0
+  let nGlobals = 0
+  const funcTypes: i32[] = []
+  let nFuncImports = 0
+  let i = 0
+  while i < ids.length {
+    if ids[i] == 1 { readTypes(b, starts[i], ends[i]) }
+    i = i + 1
+  }
+  i = 0
+  while i < ids.length {
+    const s = wcNew(b, starts[i], ends[i])
+    if ids[i] == 2 {
+      const n = wcU32(s)
+      let j = 0
+      while j < n {
+        let len = wcU32(s)
+        s.pos = s.pos + len
+        len = wcU32(s)
+        s.pos = s.pos + len
+        const kd = wcByte(s)
+        if kd == 0 { wcU32(s); nFuncImports = nFuncImports + 1 }
+        if kd == 1 {
+          const rt = wcByte(s)
+          if rt == 0x63 || rt == 0x64 { heapAt(s) }
+          const fl = wcByte(s)
+          wcU32(s)
+          if (fl & 1) != 0 { wcU32(s) }
+        }
+        if kd == 2 {
+          const fl = wcByte(s)
+          wcU32(s)
+          if (fl & 1) != 0 { wcU32(s) }
+        }
+        if kd == 3 {
+          const vt = wcByte(s)
+          if vt == 0x63 || vt == 0x64 { heapAt(s) }
+          wcByte(s)
+          globImports = globImports + 1
+        }
+        if kd == 4 { wcByte(s); wcU32(s) }
+        j = j + 1
+      }
+    }
+    if ids[i] == 3 {
+      const n = wcU32(s)
+      let j = 0
+      while j < n {
+        funcTypes.push(wcU32(s))
+        j = j + 1
+      }
+    }
+    if ids[i] == 6 { nGlobals = wcU32(s) }
+    i = i + 1
+  }
+  const g0 = globImports + nGlobals
+  i = 0
+  while i < ids.length {
+    if ids[i] == 10 { scanEnvs(b, starts[i], ends[i], funcTypes) }
+    i = i + 1
+  }
+  const o: u8[] = [
+    0x00 as% u8,
+    0x61 as% u8,
+    0x73 as% u8,
+    0x6d as% u8,
+    0x01 as% u8,
+    0x00 as% u8,
+    0x00 as% u8,
+    0x00 as% u8,
+  ]
+  const newGlobals: u8[] = []
+  let k = 0
+  while k < KINDS.length * 2 {
+    newGlobals.push(0x7e as% u8)
+    newGlobals.push(1 as% u8)
+    newGlobals.push(0x42 as% u8)
+    newGlobals.push(0 as% u8)
+    newGlobals.push(0x0b as% u8)
+    k = k + 1
+  }
+  const newExports: u8[] = []
+  k = 0
+  while k < KINDS.length {
+    putName(newExports, "__ac_c_" + KINDS[k])
+    newExports.push(3 as% u8)
+    putU32(newExports, g0 + k * 2)
+    putName(newExports, "__ac_b_" + KINDS[k])
+    newExports.push(3 as% u8)
+    putU32(newExports, g0 + k * 2 + 1)
+    k = k + 1
+  }
+  let doneG = false
+  let doneE = false
+  i = 0
+  while i < ids.length {
+    const id = ids[i]
+    if !doneG && id != 0 && rank(id) > rank(6) {
+      const body: u8[] = []
+      putU32(body, KINDS.length * 2)
+      for x in newGlobals { body.push(x) }
+      section(o, 6, body)
+      doneG = true
+    }
+    if !doneE && id != 0 && rank(id) > rank(7) {
+      const body: u8[] = []
+      putU32(body, KINDS.length * 2)
+      for x in newExports { body.push(x) }
+      section(o, 7, body)
+      doneE = true
+    }
+    const s = wcNew(b, starts[i], ends[i])
+    if id == 6 {
+      const n = wcU32(s)
+      const body: u8[] = []
+      putU32(body, n + KINDS.length * 2)
+      let p = s.pos
+      while p < ends[i] {
+        body.push(b[p])
+        p = p + 1
+      }
+      for x in newGlobals { body.push(x) }
+      section(o, 6, body)
+      doneG = true
+    } else if id == 7 {
+      const n = wcU32(s)
+      const body: u8[] = []
+      putU32(body, n + KINDS.length * 2)
+      let p = s.pos
+      while p < ends[i] {
+        body.push(b[p])
+        p = p + 1
+      }
+      for x in newExports { body.push(x) }
+      section(o, 7, body)
+      doneE = true
+    } else if id == 10 {
+      const n = wcU32(s)
+      const body: u8[] = []
+      putU32(body, n)
+      let f = 0
+      while f < n {
+        const sz = wcU32(s)
+        const ft = if f < funcTypes.length { funcTypes[f] } else { -1 }
+        const params = if ft >= 0 && ft < types.length { ftParams(b, ft) } else { 0 }
+        const nb = rewriteBody(b, s.pos, s.pos + sz, params, g0)
+        putU32(body, nb.length)
+        for x in nb { body.push(x) }
+        s.pos = s.pos + sz
+        f = f + 1
+      }
+      section(o, 10, body)
+    } else {
+      o.push(id as% u8)
+      putU32(o, ends[i] - starts[i])
+      let p = starts[i]
+      while p < ends[i] {
+        o.push(b[p])
+        p = p + 1
+      }
+    }
+    i = i + 1
+  }
+  return o
+}
+
+// Collects `envTypes`: the `ref.cast` targets of every function whose first parameter is a
+// `structref`, the closure environment a lambda body reads its captures through.
+function scanEnvs(b: u8[], start: i32, end: i32, funcTypes: i32[]) {
+  const c = wcNew(b, start, end)
+  const n = wcU32(c)
+  let f = 0
+  while f < n && !c.failed {
+    const sz = wcU32(c)
+    const bodyEnd = c.pos + sz
+    const ft = if f < funcTypes.length { funcTypes[f] } else { -1 }
+    if ft >= 0 && ft < funcFirstAbs.length && funcFirstAbs[ft] == 0x6b {
+      const ng = wcU32(c)
+      let g = 0
+      while g < ng {
+        wcU32(c)
+        const tc = wcByte(c)
+        if tc == 0x63 || tc == 0x64 { heapAt(c) }
+        g = g + 1
+      }
+      while c.pos < bodyEnd && !c.failed {
+        const op = wcOp(c)
+        if (
+          op >> 16 == 0xfb
+          && ((op & 0xffff) == 22 || (op & 0xffff) == 23)
+          && c.imm >= 0
+        ) {
+          envTypes[c.imm] = true
+        }
+      }
+    }
+    c.pos = bodyEnd
+    f = f + 1
+  }
+  return 0
+}
+
+// The parameter count of function type `t`, re-read from the type section's bytes.
+let funcParamCounts: i32[] = []
+// Each function type's first parameter's abstract heap byte (0x6b structref), or 0.
+let funcFirstAbs: i32[] = []
+// The types a lambda body casts its `structref` environment parameter to.
+let envTypes: {[i32]: boolean} = Map()
+function ftParams(b: u8[], t: i32): i32 {
+  return if t < funcParamCounts.length { funcParamCounts[t] } else { 0 }
+}
+
+// Re-reads the type section for each function type's parameter count.
+function readParamCounts(b: u8[]) {
+  const c = wcNew(b, 0, b.length)
+  wcPreamble(c)
+  while c.pos < b.length && !c.failed {
+    const id = wcByte(c)
+    const sz = wcU32(c)
+    const end = c.pos + sz
+    if id == 1 {
+      const n = wcU32(c)
+      let i = 0
+      while i < n && !c.failed {
+        if (c.b[c.pos] as i32) == 0x4e {
+          c.pos = c.pos + 1
+          const m = wcU32(c)
+          let j = 0
+          while j < m {
+            readParamSub(c)
+            j = j + 1
+          }
+        } else {
+          readParamSub(c)
+        }
+        i = i + 1
+      }
+    }
+    c.pos = end
+  }
+  return 0
+}
+
+function readParamSub(c: WasmCursor) {
+  const b = c.b[c.pos] as i32
+  if b == 0x50 || b == 0x4f {
+    c.pos = c.pos + 1
+    const ns = wcU32(c)
+    let i = 0
+    while i < ns {
+      wcU32(c)
+      i = i + 1
+    }
+  }
+  const form = c.b[c.pos] as i32
+  const refs: i32[] = []
+  const abs: i32[] = []
+  if form == 0x60 {
+    c.pos = c.pos + 1
+    const np = wcU32(c)
+    let i = 0
+    while i < np {
+      storageAt(c, refs, abs)
+      i = i + 1
+    }
+    const first = if abs.length > 0 { abs[0] } else { 0 }
+    const nr = wcU32(c)
+    i = 0
+    while i < nr {
+      storageAt(c, refs, abs)
+      i = i + 1
+    }
+    funcParamCounts.push(np)
+    funcFirstAbs.push(first)
+    return 0
+  }
+  readCompType(c)
+  funcParamCounts.push(0)
+  funcFirstAbs.push(0)
+  return 0
+}
+
+function main(argv: string[]): i32 {
+  if argv.length != 2 {
+    print("usage: vl run scripts/alloc-census.vl -- <in.wasm> <out.wasm>")
+    return 2
+  }
+  const inp = readFile(argv[0])
+  if !(inp is u8[]) {
+    print("alloc-census: cannot read " + argv[0])
+    return 1
+  }
+  readParamCounts(inp)
+  const out = rewrite(inp)
+  const w = writeFile(argv[1], out)
+  if w != null {
+    print("alloc-census: cannot write " + argv[1])
+    return 1
+  }
+  return 0
+}
+
+const argv = programArgs()
+if argv is string[] { exit(main(argv)) }
