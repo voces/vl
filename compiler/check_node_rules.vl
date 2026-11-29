@@ -2,6 +2,8 @@
 // refusals, `if`-tail and `break` checks, duplicate keys, map-key and bound checks, and the
 // function-slot bookkeeping (`fsb*`) a stored function value is checked against.
 
+import { elabFnSetOf } from "./check_elab_cap"
+import { tyElemOf, tyMayHoldFn } from "./check_types"
 import { recInferRetPend } from "./check_rec_rows"
 import {
   identDepthOf,
@@ -223,7 +225,7 @@ import { nodeTyIx, nodeTyIxOf, nodeTyOf, nodeTySet } from "./check_node_tys"
 import { valueTailLeaves } from "./check_num_adopt"
 import { noteExitArm, noteExitFirst } from "./check_null_holes"
 import { bindMarkPush } from "./check_num_lit_state"
-import { joinWantAt } from "./check_expected"
+import { arrLitWantAt, joinWantAt } from "./check_expected"
 import { diagDataField } from "./check_overload"
 import { parenPeelIx } from "./check_places"
 import { rcwModOf } from "./check_record_writes"
@@ -1222,6 +1224,39 @@ export function checkParamNestedFnClash(n: FuncDecl, params: i32[]) {
 }
 
 // `checkNode`'s exit bookkeeping, shared with `checkIfStmtNode`'s walk of an `else if` chain.
+// Set while an `else if` link is done inside its chain: the chain's outermost `if` adapts every
+// leaf at its own join, which a link's narrower join would otherwise adapt first (D17862).
+let joinLinkDone = false
+export function joinLinkDoneSet(v: boolean) { return joinLinkDone = v }
+
+// Whether list literal `n` at `ix`, typed `lt`, has a destination and an element a set-less
+// covariant join widened: its elements are adapted at the destination, where a named function
+// can still be delivered as itself, not at the join (D17862).
+function fvaListWaitsForDst(ix: i32, n: ArrayLit, lt: i32): boolean {
+  if !arrLitWantAt.has(ix) || lt < 0 || lt >= T.tys.length { return false }
+  const la = tyAt(lt)
+  if !(la is TyArray) { return false }
+  const je = tyElemOf(la)
+  if je < 0 || je >= T.tys.length { return false }
+  const jf = tyAt(je)
+  if !(jf is TyFunc) || jf.fnRet < 0 { return false }
+  for el in n.arrElems {
+    const et = nodeTyIxOf(el)
+    if et >= 0 && et < T.tys.length {
+      const ef = tyAt(et)
+      if (
+        ef is TyFunc
+        && ef.fnRet >= 0
+        && !tyEq(ef.fnRet, jf.fnRet)
+        && elabFnSetOf(et).length == 0
+      ) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
 export function checkNodeDone(ix: i32, t: i32, savedTail: boolean) {
   retTailPosSet(savedTail)
   if joinClashMsg != "" {
@@ -1252,10 +1287,15 @@ export function checkNodeDone(ix: i32, t: i32, savedTail: boolean) {
       const jn = nodeAt(ix)
       if jn is Ident || jn is Member || jn is Index { noteNarrowedRead(ix, t) }
       if exprJoinsArms(jn) || jn is ArrayLit { stampNullLeaves(ix, wt) }
-      if exprJoinsArms(jn) {
+      if exprJoinsArms(jn) && !joinLinkDone {
         const jf = nonNullTy(wt)
-        if jf >= 0 && tyAt(jf) is TyFunc { checkerForceFn(2, ix, wt, -1) }
-      } else if jn is ArrayLit {
+        if (
+          jf >= 0
+          && (tyAt(jf) is TyFunc || tyAt(jf) is TyObj && tyMayHoldFn(jf))
+        ) {
+          checkerForceFn(2, ix, wt, -1)
+        }
+      } else if jn is ArrayLit && !fvaListWaitsForDst(ix, jn, wt) {
         checkerForceFn(2, ix, wt, -1)
       }
     }
