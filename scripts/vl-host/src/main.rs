@@ -552,9 +552,11 @@ program verbatim — the only way to pass one that starts with `-`.
                        and -0.0 are accepted as written). Every declared
                        extern global needs one, and each NAME must be one the
                        program declares. `vl test` and `--batch` take it too
-  {c}-O, -O3, --names, --wat, --no-validate{r}
-                       Accepted for symmetry with `vl build`; no effect here
-                       (run compiles in memory and writes no artifact)
+  {c}-O, -O3, --names, --no-validate{r}
+                       Run the module `vl build` writes with these flags, so
+                       `vl run -O p.vl` runs what `vl build -O p.vl` writes
+                       (a source file only; refused with -e, stdin or a .wasm)
+  {c}--wat{r}               Refused: `vl run` writes no module; use `vl build --wat`
 
 {b}Environment:{r}
   {c}VL_GC{r}               Collector for the program: auto (default) | tracing |
@@ -7999,10 +8001,76 @@ fn arg_error(msg: &str, token: Option<&str>) -> ! {
     eprintln!(
         "note: `vl run` itself takes -e <source>, --compiler <wasm>, --batch, \
 --color=<when>, --engine=<name>, {EXTERN_FLAG} NAME=VALUE, --shared-memory=<pages>, \
---initial-memory=<size>, --max-memory=<size>, -O/-O3, --names, --wat, --no-validate."
+--initial-memory=<size>, --max-memory=<size>, -O/-O3, --names, --no-validate."
     );
     eprintln!("note: `vl help run` shows the full flag list.");
     std::process::exit(EXIT_USAGE);
+}
+
+/// Set while `run_built`'s build runs, so the build's `wrote …` line stays off the run's stderr.
+static RUN_BUILD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The module `vl build` writes for source file `file` under `vl run`'s build flags (`-O`,
+/// `-O3`, `--names`, `--no-validate`) and its link flags, read back for the run. A build the
+/// compiler refuses fails here exactly as `vl build` does. `flag` names the first build flag
+/// for the refusal of a run with no source file to build (`-e`, stdin, a prebuilt module).
+fn run_built(
+    file: Option<&str>,
+    inline: bool,
+    flag: &str,
+    build_flags: &[String],
+    host: &[String],
+) -> Result<Vec<u8>> {
+    let Some(f) = file.filter(|_| !inline) else {
+        arg_error(
+            &format!(
+                "`{flag}` builds the module through `vl build`, which reads a source file — \
+                 write the source to a file and run `vl run <file.vl> {flag}`"
+            ),
+            None,
+        )
+    };
+    let head = std::fs::read(f).map_err(|e| Error::from(e).context(format!("reading `{f}`")))?;
+    if head.starts_with(b"\0asm") {
+        arg_error(
+            &format!("`{flag}` applies to the module `vl run` builds, and `{f}` is already built"),
+            None,
+        );
+    }
+    let out = std::env::temp_dir().join(format!(
+        "vl-run-{}-{}.wasm",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let mut argv: Vec<String> = vec!["vl".into(), "build".into(), f.into()];
+    argv.extend(build_flags.iter().cloned());
+    // The link flags shape the built module as they shape the in-memory compile.
+    let mut i = 0;
+    while i < host.len() {
+        let a = host[i].as_str();
+        if a == "--compiler" {
+            argv.extend(host[i..(i + 2).min(host.len())].iter().cloned());
+            i += 1;
+        } else if a == "--test-emit-refusal"
+            || a.starts_with("--shared-memory=")
+            || a.starts_with("--initial-memory=")
+            || a.starts_with("--max-memory=")
+        {
+            argv.push(a.into());
+        }
+        i += 1;
+    }
+    argv.push("-o".into());
+    argv.push(out.to_string_lossy().into_owned());
+    RUN_BUILD.store(true, std::sync::atomic::Ordering::Relaxed);
+    let built = build_cmd(&argv).and_then(|()| {
+        std::fs::read(&out).map_err(|e| Error::from(e).context("reading the built module"))
+    });
+    RUN_BUILD.store(false, std::sync::atomic::Ordering::Relaxed);
+    let _ = std::fs::remove_file(&out);
+    built
 }
 
 /// `vl run` — compile + run a VL program, matching the TS CLI's `run`. Source comes
@@ -8034,6 +8102,7 @@ fn run_cmd(args: &[String]) -> Result<()> {
     // `auto` unless the caller says otherwise — see `ColorChoice`.
     let mut color = ColorChoice::Auto;
     let mut defines: Vec<(String, String)> = Vec::new();
+    let mut build_flags: Vec<String> = Vec::new();
     // Positionals in order, before the file/argument split is made. The split cannot
     // be made DURING the walk because it depends on `-e`, which may arrive later:
     // with a `-e` snippet there is no source file, so `vl run -e <src> a b` has TWO
@@ -8051,13 +8120,14 @@ fn run_cmd(args: &[String]) -> Result<()> {
                 inline = Some(flag_value(host.get(i + 1), "-e"));
                 i += 1;
             }
-            // Flags `build`/`check` act on and `run` does not: it compiles in memory
-            // and writes nothing, so there is no artifact to optimize (`-O`/`-O3`),
-            // disassemble (`--wat`), name (`--names`), or skip validating
-            // (`--no-validate`). Accepted and INERT rather than rejected, because
-            // that is what they have always been on this path — turning a spelling
-            // that runs today into an error is the thing this change is avoiding.
-            "-O" | "-O3" | "--names" | "--wat" | "--no-validate" => {}
+            // Build flags: the module that runs is the one `vl build` writes with them
+            // (`run_built`), so `vl run -O p.vl` runs what `vl build -O p.vl` writes.
+            "-O" | "-O3" | "--names" | "--no-validate" => build_flags.push(host[i].clone()),
+            "--wat" => arg_error(
+                "`--wat` writes a .wat beside a built module, and `vl run` writes no module \
+                 — use `vl build <file.vl> --wat`",
+                None,
+            ),
             // Test harness only: the seed refuses a call to its test hooks, so a graded run can
             // pin an emit refusal no capability fix moves.
             "--test-emit-refusal" => link.test_emit_refusal = true,
@@ -8192,6 +8262,14 @@ fn run_cmd(args: &[String]) -> Result<()> {
     // stream the auto rule asks about — a `vl run p.vl > log` is escape-free even
     // when stderr is still a terminal.
     let palette = Palette::of(color.resolve(std::io::stdout().is_terminal()));
+
+    if let Some(flag) = build_flags.first() {
+        let built = run_built(file.as_deref(), inline.is_some(), flag, &build_flags, host)?;
+        if let Some(js) = &js {
+            return js_engine::run(js, &built);
+        }
+        return finish_gc_stats(gc_stats, run_program(&run_engine, &built, palette));
+    }
 
     // A file argument (no `-e`): a prebuilt wasm runs directly; else it's source.
     if inline.is_none() {
@@ -12406,7 +12484,10 @@ fn build_cmd(args: &[String]) -> Result<()> {
     // The buffer's own length, not a filesystem stat of the sink — `-o /dev/null`
     // (or any path that discards what it's given) reported "wrote ... (0 bytes)"
     // for a build that had in fact produced a full module (D1678).
-    eprintln!("wrote {out_label} ({} bytes)", final_bytes.len());
+    // A build `vl run` makes for its build flags writes a scratch module it then runs.
+    if !RUN_BUILD.load(std::sync::atomic::Ordering::Relaxed) {
+        eprintln!("wrote {out_label} ({} bytes)", final_bytes.len());
+    }
     if let Some(mp) = &map_path {
         eprintln!("wrote {mp}");
     }

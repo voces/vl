@@ -287,8 +287,7 @@ Deno.test({
       );
       // An EMPTY argument is a real argument and survives (`""` is not dash-led).
       expectArgs(await run([file, "", "x"]), ["", "x"], "empty arg preserved");
-      // `-O` is a build flag that `run` has always accepted and ignored — it must
-      // not become an error, and it must not enter argv.
+      // A build flag shapes the module that runs (`vl build` with it), and never enters argv.
       expectArgs(await run(["-O", file, "a"]), ["a"], "vl run -O p.vl a");
       expectArgs(await run(["-O3", file, "a"]), ["a"], "vl run -O3 p.vl a");
       expectArgs(
@@ -296,7 +295,11 @@ Deno.test({
         ["a"],
         "vl run --names p.vl a",
       );
-      expectArgs(await run([file, "--wat", "a"]), ["a"], "vl run p.vl --wat a");
+      // `--wat` writes beside a built module, and `vl run` writes none: refused.
+      const wat = await run([file, "--wat", "a"]);
+      if (wat.code === 0 || !wat.err.includes("vl build <file.vl> --wat")) {
+        throw new Error(`vl run p.vl --wat: want a refusal naming \`vl build --wat\`, got rc ${wat.code}: ${wat.err}`);
+      }
       expectArgs(
         await run([file, "--no-validate", "a"]),
         ["a"],
@@ -359,5 +362,45 @@ Deno.test({
         throw new Error(`expected 0 args under --batch, got: ${got.trim()}`);
       }
     });
+  },
+});
+
+Deno.test({
+  name: "run: `-O` runs the module `vl build -O` writes (D17995)",
+  ignore: !ENABLED,
+  fn: async () => {
+    // D17994's witness: its `-O` build differs from its plain one, so a `vl run -O` that
+    // built plain would print where `vl build -O` does not.
+    const dir = await Deno.makeTempDir({ prefix: "vl-run-opt-" });
+    try {
+      const file = `${dir}/w.vl`;
+      await Deno.writeTextFile(
+        file,
+        `import { toString } from "std:fmt"
+function inc(a) { return a + 1 }
+function boxed(h) { return { v: h(5) } }
+const r: { h: (n: i32) => i32 } = { h: inc }
+print("s" + toString(r.h(8)))
+print(boxed(inc).v)
+`,
+      );
+      for (const rung of ["-O", "-O3"]) {
+        const b = await new Deno.Command(VL, {
+          args: ["build", file, rung, "-o", `${dir}/w.wasm`],
+          stdout: "piped",
+          stderr: "piped",
+          env: nativeEnv({ NO_COLOR: "1" }),
+        }).output();
+        const want = b.code === 0 ? (await run([`${dir}/w.wasm`])).out : null;
+        const got = await run([rung, file]);
+        if (want === null ? got.code === 0 : got.code !== 0 || got.out !== want) {
+          throw new Error(
+            `vl run ${rung}: want ${want === null ? "the refusal vl build " + rung + " gives" : JSON.stringify(want)}, got rc ${got.code}: ${JSON.stringify(got.out)} ${got.err}`,
+          );
+        }
+      }
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
   },
 });
