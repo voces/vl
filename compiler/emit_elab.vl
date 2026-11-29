@@ -16158,33 +16158,52 @@ export function elabHoleFnClosed(t: i32): i32 {
 }
 
 // The one closed signature at which calls through a function value reach each member of `ds`
-// outside a guess; -1 where a member is reached by none, or two reached instances differ.
+// outside a guess; -1 where a member is reached by none, two reached instances differ, or a member
+// holds another instance some call other than a direct call of it by name reaches.
 function elabHeldValCallSig(ds: i32[]): i32 {
+  const via: {[i32]: boolean} = Map()
+  for f in elabValCalls.keys() {
+    const cs = elabValCalls[f] ?? []
+    let i = 1
+    while i < cs.length {
+      via[cs[i]] = true
+      i = i + 2
+    }
+  }
   let sig = -1
   for d in ds {
     let seen = false
-    for f in elabValCalls.keys() {
-      const cs = elabValCalls[f] ?? []
-      let i = 1
-      while i < cs.length {
-        const k = cs[i]
-        if (
-          k >= 0
-          && k < ekDecl.length
-          && ekDecl[k] == d
-          && !(elabGuessKeys.get(k) ?? false)
-        ) {
-          const st = elabSubstClosed(nodeTyIxOf(d), k)
-          if st < 0 || (sig >= 0 && !tySameSealed(sig, st)) { return -1 }
-          sig = st
-          seen = true
-        }
-        i = i + 2
+    for k in ekByDecl[d] ?? [] {
+      if k < 0 || k >= ekDecl.length || (elabGuessKeys.get(k) ?? false) {
+        continue
+      }
+      if via.get(k) ?? false {
+        const st = elabSubstClosed(nodeTyIxOf(d), k)
+        if st < 0 || (sig >= 0 && !tySameSealed(sig, st)) { return -1 }
+        sig = st
+        seen = true
+      } else if !elabOnlyDirectCallsOf(k, d) {
+        return -1
       }
     }
     if !seen { return -1 }
   }
   return sig
+}
+
+// Whether every call that reached instance `k` of `d` is a call of `d` by name, and one does.
+function elabOnlyDirectCallsOf(k: i32, d: i32): boolean {
+  const cs = elabKeyCalls[k] ?? []
+  if cs.length == 0 { return false }
+  for c in cs {
+    const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+    if !(cn is Call) { return false }
+    const cf = parenPeelIx(cn.callFn)
+    if cf < 0 || !(nodeAt(cf) is Ident) || identFnDeclOf(cf) != d {
+      return false
+    }
+  }
+  return true
 }
 
 // The one closed signature every function `ds` names is instanced at outside a guess, or the
