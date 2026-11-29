@@ -743,10 +743,11 @@ export class Interp {
   // T3.4 tests the value, but `is` on an empty container decides by the type it was built at
   // (owner ruling 4.4, #8222): its annotation, or the first union arm an empty literal reached.
   // A container never delivered at a declared type is fully open and matches vacuously (D16047).
-  isTest(v: Val, t: Ty, env: Env): boolean {
+  // `exact` asks for the type's record shapes exactly; without it a record conforms by width.
+  isTest(v: Val, t: Ty, env: Env, exact = true): boolean {
     // a type parameter is erased here, while the compiler tests the instance's type
     if (mentionsParam(t, env)) throw new Unsupported("`is` on a type parameter");
-    const r = this.fits(v, t, env, new Set(), true);
+    const r = this.fits(v, t, env, new Set(), exact);
     const empty = (Array.isArray(v) && v.length === 0) || ((v instanceof VMap || v instanceof VSet) && v.m.size === 0);
     const built = empty ? builtAt.get(v as object) : undefined;
     if (built) {
@@ -756,6 +757,20 @@ export class Interp {
       return arms.some((a) => this.canonTy(a, env) === want);
     }
     return r;
+  }
+
+  // `v is t`: the value fits `t` exactly (owner ruling D3885); a record that fits no arm of its
+  // static union exactly takes the first arm it conforms to by width, so a value of static type
+  // `U` always has an arm. The operand's static type is a variable's declared type.
+  isArm(v: Val, opnd: Expr, t: Ty, env: Env): boolean {
+    if (this.isTest(v, t, env, true)) return true;
+    const st = opnd.k === "id" ? env.lookup(opnd.name)?.ty ?? null : null;
+    const u = st ? this.resolve(st, env) : null;
+    if (!(v instanceof Rec) || this.resolve(t, env).k !== "rec") return false;
+    if (!u || u.k !== "union" || mentionsParam(u, env)) return false;
+    if (u.arms.some((a) => this.isTest(v, a, env, true))) return false;
+    const w = u.arms.find((a) => this.resolve(a, env).k === "rec" && this.isTest(v, a, env, false));
+    return w !== undefined && this.canonTy(w, env) === this.canonTy(t, env);
   }
 
   // A spelling of `t` that two equal types share: aliases resolved, union arms and record fields
@@ -1245,7 +1260,7 @@ export class Interp {
       case "as": return this.cast(e, env);
       case "is": {
         const v = this.eval(e.e, env, null);
-        const r = this.isTest(v, e.ty, env);
+        const r = this.isArm(v, e.e, e.ty, env);
         return e.neg ? !r : r;
       }
       case "lambda": return new Fn(e.fn, env);
@@ -2138,8 +2153,16 @@ export class Interp {
 
   match(e: Extract<Expr, { k: "match" }>, env: Env, exp: Ty | null): Val {
     const v = this.eval(e.e, env, null);
-    for (const arm of e.arms) {
-      const hit = arm.pats.some((p) => {
+    const isValuePat = (p: (typeof e.arms)[number]["pats"][number]) =>
+      p === "_" || ("k" in p && ["int", "str", "bool", "null", "un", "float"].includes(p.k)) ||
+      ("k" in p && p.k === "name" && !!env.lookup(p.name) && !env.lookupTy(p.name));
+    // A record no arm fits exactly takes the first record arm it conforms to by width.
+    const fitsAny = e.arms.some((a) => a.pats.some((p) => p === "_" || isValuePat(p) || this.isTest(v, p as Ty, env)));
+    const widthArm = !fitsAny && v instanceof Rec
+      ? e.arms.find((a) => a.pats.some((p) => !isValuePat(p) && this.resolve(p as Ty, env).k === "rec" && this.isTest(v, p as Ty, env, false)))
+      : undefined;
+    for (const arm of widthArm ? [widthArm] : e.arms) {
+      const hit = arm === widthArm || arm.pats.some((p) => {
         if (p === "_") return true;
         if ("k" in p && ["int", "str", "bool", "null", "un", "float"].includes(p.k)) return equal(v, this.eval(p as Expr, env, null));
         if ("k" in p && p.k === "name" && env.lookup(p.name) && !env.lookupTy(p.name)) return equal(v, env.lookup(p.name)!.v); // S7.6
