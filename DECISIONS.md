@@ -13706,6 +13706,28 @@ self-compile byte-identical with the guards on or off; L2 fuel +0.05%; every ben
 allocations unchanged, so the retry buys programs that run, not speed. Ruled by the coordinator,
 built by lane CENSUS.
 
+## Vacuity is a property of the value, so it survives a narrowing (coordinator ruling, 2026-11-29) — D18001, follows D16047
+
+A test over an unwritten collection passes even under an enclosing narrowing. `is` asks about the
+value, an unwritten collection holds no element, and an enclosing test that narrowed the static
+type has not changed the value, so `if o is f64[] { if o is i32[] { … } }` takes both arms for
+`const o = []`, at top level and in every instance. D16047 is bounded by D18013's ruling: an
+annotation is a write of the type, so an annotated empty list is not unwritten. A write through
+the narrowed name is still checked at the collection's own row. Where the compiler's static
+reasoning and the independent oracle (`scripts/oracle/`) disagree on a program's output, the
+oracle's value semantics decide unless an entry here says otherwise. Ruled by the coordinator on
+lane COV-CALL's finding, after the oracle contradicted the narrowing-first fix first proposed.
+
+## An empty list whose element type is fixed is not vacuous for `is` (coordinator ruling, 2026-11-29) — D18013, bounds D16970 by D16342
+
+An annotated empty list's element type is its annotation: `const e: f64[] = []` is an `f64[]`, so
+`e is i32[]` is false, at top level and in every instance a hole function makes for it. The
+vacuity of "an empty list fits every test of its kind" (D16047, D16970) applies only to an
+UNWRITTEN list, one no annotation and no write has fixed; an annotation is a write of the type
+(D16342). D4771's value fit for an empty list keeps the arm of an instance live only where the
+instance cannot tell a fixed list from an unwritten one, which today is a type parameter's
+default (D18003). Ruled by the coordinator on lane COV-CALL's finding.
+
 ## A record that fits no arm of its union exactly takes the arm it was delivered at (coordinator ruling, 2026-11-29) — D17977
 
 `is` and `match` over a record value of a union U assign it one arm, in three tiers. An arm that
