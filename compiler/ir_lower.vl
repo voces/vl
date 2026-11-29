@@ -55,6 +55,7 @@ import {
   luOvLocalEnter,
   luOvLocalLeave,
   optLeafArmOf,
+  boxPayloadHeapSet,
 } from "./wasmEmit"
 import {
   atomPayloadTail,
@@ -5514,6 +5515,29 @@ function nulNicheEq(r: RNulNicheEq) {
 // takes the payload from an `anyref` once-slot; one that writes nothing (a pass, a niche's slot)
 // follows the value. A `null` or a literal leaves its immediate unread.
 function boxOp(r: RToBox) {
+  // A box built inside this one's payload sets its own heap, so this box's is put back after.
+  const ph = payloadBuiltHeap(r.bxV)
+  const was = boxPayloadHeapSet(ph)
+  const out = boxOpIn(r)
+  boxPayloadHeapSet(was)
+  return out
+}
+
+// The heap a record literal payload `o` is built at, from the `RMakeRec` that defines it; -1 for
+// any other payload.
+function payloadBuiltHeap(o: Opnd): i32 {
+  if !(o is OVar) || !isTemp(o.ov) { return -1 }
+  const rhs = tempRhs(o.ov)
+  if !(rhs is RMakeRec) { return -1 }
+  const variant = recIsVariant(rhs)
+  // Only the row the IR recorded: resolving one here opens the stash slots `makeRec` opens.
+  const row = rhs.mrBuiltRow
+  if row < 0 { return -1 }
+  if variant { return variantHeap(row) }
+  return if row < sHeapIdx.length { sHeapIdx[row] } else { -1 }
+}
+
+function boxOpIn(r: RToBox) {
   const fnIx = lw.irAt
   const p = r.bxPlan
   if p.hbArm == "ladder" { return irLMiss("box plan") }
