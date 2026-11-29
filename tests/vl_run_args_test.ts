@@ -307,8 +307,8 @@ Deno.test({
           );
         }
       }
-      // `-O3` reading an argument traps today (D18014): the run must match `vl build -O3`'s
-      // module exactly, whatever that module does, and the flag must not enter argv.
+      // The run must match `vl build -O3`'s module exactly (D18014 was an `-O3`-only argument
+      // read), and the flag must not enter argv.
       const o3 = `${file}.o3.wasm`;
       const b3 = await new Deno.Command(VL, {
         args: ["build", file, "-O3", "-o", o3],
