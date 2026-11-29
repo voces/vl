@@ -58,22 +58,90 @@ export function irRecSroa(f: IrFn, noValue: i32): string[] {
   const nv = f.irVars.length
   while v < nv {
     recWhy = ""
-    const mk = recordRoot(f, d, v)
-    if mk >= 0 {
-      const cls = recAliasClass(f, d, v, hidden)
-      if cls.length > 0 && splitClass(f, d, mk, cls, noValue, hidden) {
+    // A literal that only fills another literal's field is weighed with that literal.
+    if !(v < f.irVars.length && fillsField(f, d, v) >= 0) {
+      const tree: RecNode[] = []
+      const t = recTree(f, d, v, [], -1, hidden, tree)
+      if (
+        t >= 0
+        && treeUnstaged(f, tree, hidden)
+        && splitTree(f, d, tree, noValue)
+      ) {
         rows.push("rec sroa: split")
         // The rewrite leaves `d` describing the old arena.
         d = irDuOf(f)
-      } else {
-        rows.push("rec sroa: kept: " + recWhy)
+      } else if t >= 0 || recWhy != "" {
+        rows.push(
+          "rec sroa: kept: "
+            + if recWhy == "" { "a field the lowering stages" } else { recWhy },
+        )
       }
-    } else if recWhy != "" {
-      rows.push("rec sroa: kept: " + recWhy)
     }
     v = v + 1
   }
   return rows
+}
+
+// One record of a split: its literal `rnMk`, its alias class, and per kid the tree index of the
+// nested record that fills it, or -1 for a scalar kid held in a local.
+type RecNode = { rnMk: i32, rnCls: i32[], rnChild: i32[] }
+
+// The literal node whose field temp `v` fills, where that literal is `v`'s only use; else -1.
+function fillsField(f: IrFn, d: IrDu, v: i32): i32 {
+  if f.irVars[v].vKind != "temp" { return -1 }
+  const us = irDuUses(d, v)
+  if us.length != 1 || us[0] < 0 || us[0] >= f.irNodes.length { return -1 }
+  const n = f.irNodes[us[0]]
+  if !(n is SLet) { return -1 }
+  const r = n.lRhs
+  if !(r is RMakeRec) { return -1 }
+  for o in r.mrFields {
+    if isVar(o, v) { return us[0] }
+  }
+  return -1
+}
+
+// The record rooted at `root` (with `extra` members, the reads of its field in an outer class) and
+// its nested records, appended to `tree` outermost first; its index, or -1 where any part is kept.
+function recTree(
+  f: IrFn,
+  d: IrDu,
+  root: i32,
+  extra: i32[],
+  parent: i32,
+  hidden: {[i32]: boolean},
+  tree: RecNode[],
+): i32 {
+  const mk = recordRoot(f, d, root)
+  if mk >= 0 {
+    const at = tree.length
+    tree.push({ rnMk: mk, rnCls: [], rnChild: [] })
+    const kids = repNodeKids(f.irVars[root].vRep)
+    const nested: i32[][] = []
+    for _k in kids { nested.push([]) }
+    const cls = recAliasClass(f, d, root, extra, parent, hidden, nested)
+    if cls.length == 0 { return -1 }
+    tree[at].rnCls = cls
+    const lit = f.irNodes[mk]
+    if !(lit is SLet) { return -1 }
+    const r = lit.lRhs
+    if !(r is RMakeRec) { return -1 }
+    let k = 0
+    while k < kids.length {
+      if repIsScalar(kids[k]) {
+        tree[at].rnChild.push(-1)
+      } else {
+        const o = r.mrFields[k]
+        if !(o is OVar) { return -1 }
+        const c = recTree(f, d, o.ov, nested[k], mk, hidden, tree)
+        if c < 0 { return -1 }
+        tree[at].rnChild.push(c)
+      }
+      k = k + 1
+    }
+    return at
+  }
+  return -1
 }
 
 // Why the record under test stays built, set where a check refuses it.
@@ -124,9 +192,9 @@ function outVarOf(n: IrNode): i32 {
 }
 
 // The `SLet` node that defines `v` as a splittable record literal, else -1: its one definition,
-// a plain struct literal built by its fields (no stash, no variant) at a rep whose every kid is a
-// scalar field the literal writes: a local of that rep has a default, and no kid is a sub-word
-// slot, which a `struct.set` truncates.
+// a plain struct literal built by its fields (no stash, no variant), each kid at its own rep and
+// either a scalar, which a local of that rep holds with a default, or a record literal only this
+// one holds. No kid is a sub-word slot, which a `struct.set` truncates.
 function recordRoot(f: IrFn, d: IrDu, v: i32): i32 {
   if f.irVars[v].vKind == "param" { return -1 }
   const defs = irDuDefs(d, v)
@@ -154,28 +222,38 @@ function recordRoot(f: IrFn, d: IrDu, v: i32): i32 {
   }
   let k = 0
   while k < kids.length {
-    if (
-      !repIsScalar(kids[k])
-      || repSubWord(kids[k])
-      || opRep(f, r.mrFields[k]) != kids[k]
-    ) {
-      why("a field not a scalar at its own rep")
+    if opRep(f, r.mrFields[k]) != kids[k] || repSubWord(kids[k]) {
+      why("a field not at its own rep")
       return -1
+    }
+    if !repIsScalar(kids[k]) {
+      const o = r.mrFields[k]
+      const kn = repNodeAt(kids[k])
+      if !(kn is RRecord) || !(o is OVar) || fillsField(f, d, o.ov) != id {
+        why("a field neither a scalar nor a literal record it alone holds")
+        return -1
+      }
     }
     k = k + 1
   }
   return id
 }
 
-// The alias class rooted at `root`, or empty where a member escapes: the root and every variable
-// whose only definition copies a member; each other read must be a field read or store.
+// The alias class rooted at `root`, or empty where a member escapes: the root, `extra`, and every
+// variable whose only definition copies a member; each other read must be a field read or store.
+// A read of a nested record's field lands in `nested[kid]`, which joins that record's class; the
+// root's use as `parent`'s field is the tree's own.
 function recAliasClass(
   f: IrFn,
   d: IrDu,
   root: i32,
+  extra: i32[],
+  parent: i32,
   hidden: {[i32]: boolean},
+  nested: i32[][],
 ): i32[] {
   const cls: i32[] = [root]
+  for e in extra { cls.push(e) }
   const kids = repNodeKids(f.irVars[root].vRep)
   let i = 0
   while i < cls.length {
@@ -204,7 +282,9 @@ function recAliasClass(
         why("a keyed use")
         return []
       }
-      if n is SAssign && isVar(n.asSrc, m) {
+      if u == parent && m == root {
+        // The outer literal of the same tree, which holds this one as its field.
+      } else if n is SAssign && isVar(n.asSrc, m) {
         const w = n.asDst
         if w < 0 || w >= f.irVars.length || f.irVars[w].vKind == "param" {
           why("a copy into a parameter")
@@ -216,6 +296,10 @@ function recAliasClass(
           return []
         }
         if !i32Has(cls, w) { cls.push(w) }
+      } else if nestedRead(f, n, m, kids) {
+        const g = if n is SLet { n.lDst } else { -1 }
+        const gr = if n is SLet { n.lRhs } else { null }
+        if gr is RGetField && g >= 0 { nested[gr.gfIx].push(g) }
       } else if !fieldUse(f, n, m, kids) {
         why("escapes")
         return []
@@ -226,13 +310,37 @@ function recAliasClass(
   return cls
 }
 
-// Whether `n` reads `m` only as the receiver of a plain field read or store whose value is held
-// at the field's own rep, so a local of that rep can stand in for the field.
+// Whether `n` reads record kid of `m` into a temp at the kid's rep, a temp that joins the kid's class.
+function nestedRead(f: IrFn, n: IrNode, m: i32, kids: i32[]): boolean {
+  if !(n is SLet) { return false }
+  const r = n.lRhs
+  if (
+    !(r is RGetField)
+    || !isVar(r.gfV, m)
+    || r.gfShared
+    || r.gfStored
+    || r.gfStr
+  ) {
+    return false
+  }
+  if r.gfIx < 0 || r.gfIx >= kids.length || repIsScalar(kids[r.gfIx]) {
+    return false
+  }
+  const t = n.lDst
+  return t >= 0
+    && t < f.irVars.length
+    && f.irVars[t].vKind == "temp"
+    && f.irVars[t].vRep == kids[r.gfIx]
+}
+
+// Whether `n` reads `m` only as the receiver of a plain field read or store of a scalar kid whose
+// value is held at the kid's own rep, so a local of that rep can stand in for the field.
 function fieldUse(f: IrFn, n: IrNode, m: i32, kids: i32[]): boolean {
   if n is SSetField {
     if !isVar(n.sfV, m) || isVar(n.sfSrc, m) || n.sfPark { return false }
     return n.sfIx >= 0
       && n.sfIx < kids.length
+      && repIsScalar(kids[n.sfIx])
       && opRep(f, n.sfSrc) == kids[n.sfIx]
   }
   if n is SDrop { return isVar(n.dpV, m) }
@@ -240,80 +348,157 @@ function fieldUse(f: IrFn, n: IrNode, m: i32, kids: i32[]): boolean {
   const r = n.lRhs
   if !(r is RGetField) { return false }
   if !isVar(r.gfV, m) || r.gfShared || r.gfStored || r.gfStr { return false }
-  if r.gfIx < 0 || r.gfIx >= kids.length { return false }
+  if r.gfIx < 0 || r.gfIx >= kids.length || !repIsScalar(kids[r.gfIx]) {
+    return false
+  }
   return n.lDst >= 0
     && n.lDst < f.irVars.length
     && f.irVars[n.lDst].vRep == kids[r.gfIx]
 }
 
-// Rewrites class `cls` whose literal is node `mk`: each field moves into a fresh local, a read
-// becomes a copy of its local, a store an assignment to it, and
-// the literal and every copy between members a drop. True once the class is rewritten.
-function splitClass(
+// Whether every literal of `tree` has its fields unstaged (`fieldsUnstaged`), where a nested
+// literal of the same tree may stand among the statements before its outer one.
+function treeUnstaged(
   f: IrFn,
-  d: IrDu,
-  mk: i32,
-  cls: i32[],
-  noValue: i32,
+  tree: RecNode[],
   hidden: {[i32]: boolean},
 ): boolean {
-  const let0 = f.irNodes[mk]
-  if !(let0 is SLet) { return false }
-  const r = let0.lRhs
-  if !(r is RMakeRec) { return false }
-  const kids = repNodeKids(f.irVars[cls[0]].vRep)
-  const body = bodyHolding(f, mk)
-  if body.length == 0 || !fieldsUnstaged(f, body, mk, r, hidden) {
-    return false
+  const mks: {[i32]: boolean} = Map()
+  for t in tree { mks[t.rnMk] = true }
+  for t in tree {
+    const lit = f.irNodes[t.rnMk]
+    if !(lit is SLet) { return false }
+    const r = lit.lRhs
+    if !(r is RMakeRec) { return false }
+    const body = bodyHolding(f, t.rnMk)
+    if body.length == 0 { return why("no body lists it") }
+    if r.mrLayout.length != t.rnChild.length {
+      return why("a layout unlike its row")
+    }
+    for k in r.mrLayout {
+      if k < 0 || k >= t.rnChild.length {
+        return why("a layout unlike its row")
+      }
+    }
+    if !fieldsUnstaged(f, body, t.rnMk, r, hidden, mks) {
+      return why("a field the lowering stages")
+    }
   }
-  for k in r.mrLayout {
-    if k < 0 || k >= kids.length { return false }
+  return true
+}
+
+// Rewrites every record of `tree`: each scalar kid moves into a fresh local, a read of it becomes
+// a copy of the local and a store an assignment to it; a read of a nested kid, a copy between
+// members and each literal with no scalar kid become drops. True once the tree is rewritten.
+function splitTree(f: IrFn, d: IrDu, tree: RecNode[], noValue: i32): boolean {
+  const locals: i32[][] = []
+  let any = -1
+  for t in tree {
+    const kids = repNodeKids(f.irVars[t.rnCls[0]].vRep)
+    const ls: i32[] = []
+    let k = 0
+    while k < kids.length {
+      if t.rnChild[k] < 0 {
+        const l = irVarNew(f, kids[k], repTyOf(kids[k]), "local", -1)
+        ls.push(l)
+        if any < 0 { any = l }
+      } else {
+        ls.push(-1)
+      }
+      k = k + 1
+    }
+    locals.push(ls)
   }
-  if r.mrLayout.length != kids.length { return false }
-  const locals: i32[] = []
-  for k in kids { locals.push(irVarNew(f, k, repTyOf(k), "local", -1)) }
+  if any < 0 { return false }
+  const drop: IrNode = { dpV: { ov: any } }
   // Every use, decided before any node changes, so the rewrite reads the use sets it proved.
-  const uses: i32[] = []
-  const seen: {[i32]: boolean} = Map()
-  for m in cls {
-    for u in irDuUses(d, m) {
-      if !(seen[u] ?? false) {
-        seen[u] = true
-        uses.push(u)
+  let ti = 0
+  while ti < tree.length {
+    const t = tree[ti]
+    const ls = locals[ti]
+    const seen: {[i32]: boolean} = Map()
+    for m in t.rnCls {
+      for u in irDuUses(d, m) {
+        if !(seen[u] ?? false) {
+          seen[u] = true
+          rewriteUse(f, u, ls, drop, noValue, t)
+        }
       }
     }
+    ti = ti + 1
   }
-  const inits: IrNode[] = []
-  for k in r.mrLayout { inits.push({ asDst: locals[k], asSrc: r.mrFields[k] }) }
-  for u in uses {
-    const n = f.irNodes[u]
-    if !(n is SLet) { f.irNodeRep[u] = noValue }
-    if n is SSetField {
-      f.irNodes[u] = { asDst: locals[n.sfIx], asSrc: n.sfSrc }
-    } else if n is SAssign {
-      f.irNodes[u] = { dpV: { ov: locals[0] } }
-    } else if n is SDrop {
-      f.irNodes[u] = { dpV: { ov: locals[0] } }
-    } else if n is SLet {
+  // Each literal, innermost first, so an outer literal's splice finds its body unchanged after it.
+  let j = tree.length - 1
+  while j >= 0 {
+    const t = tree[j]
+    const lit = f.irNodes[t.rnMk]
+    if !(lit is SLet) { return false }
+    const r = lit.lRhs
+    if !(r is RMakeRec) { return false }
+    const inits: IrNode[] = []
+    for k in r.mrLayout {
+      if t.rnChild[k] < 0 {
+        inits.push({ asDst: locals[j][k], asSrc: r.mrFields[k] })
+      }
+    }
+    if inits.length == 0 { inits.push(drop) }
+    const body = bodyHolding(f, t.rnMk)
+    if body.length == 0 || !spliceInits(f, body, t.rnMk, inits, noValue) {
+      return false
+    }
+    j = j - 1
+  }
+  return true
+}
+
+// Rewrites use `u` of a member of `t`, whose scalar kids `ls` holds: the outer literal reading a
+// nested one is left for that literal's own rewrite.
+function rewriteUse(
+  f: IrFn,
+  u: i32,
+  ls: i32[],
+  drop: IrNode,
+  noValue: i32,
+  t: RecNode,
+) {
+  const n = f.irNodes[u]
+  match n {
+    SSetField => {
+      f.irNodeRep[u] = noValue
+      f.irNodes[u] = { asDst: ls[n.sfIx], asSrc: n.sfSrc }
+    }
+    SAssign | SDrop => {
+      f.irNodeRep[u] = noValue
+      f.irNodes[u] = drop
+    }
+    SLet => {
       const g = n.lRhs
-      if g is RGetField {
-        const cp: RCopy = { cpV: { ov: locals[g.gfIx] } }
+      if g is RGetField && t.rnChild[g.gfIx] < 0 {
+        const cp: RCopy = { cpV: { ov: ls[g.gfIx] } }
         f.irNodes[u] = { lDst: n.lDst, lRhs: cp }
+      } else if g is RGetField {
+        f.irNodeRep[u] = noValue
+        f.irNodeTy[u] = -1
+        f.irNodes[u] = drop
       }
+      // The outer literal holding a nested one is rewritten as that literal, not as a use.
     }
+    // the class proved no member is read by these kinds
+    SArmSite | SArmWrite | SBlock | SBoundsCheck | SBr | SCellSet | SCoalBox | SEffect | SForIn | SGlobalSet | SIf | SIntSwitch | SListSet | SLoop | SRawOp | SReturn | SSwitch | STrap => {}
   }
-  return spliceInits(f, body, mk, inits, noValue)
+  return 0
 }
 
 // Whether no field of literal `mk` is staged on the stack below another: every temp a field reads,
 // through its definition's operands, is defined earlier in `body`, and every statement from the
-// first of them up to the literal is a pure primitive `let`, which the lowering writes where read.
+// first of them up to the literal is a pure primitive `let` or a literal in `mks`, also split.
 function fieldsUnstaged(
   f: IrFn,
   body: i32[],
   mk: i32,
   r: RMakeRec,
   hidden: {[i32]: boolean},
+  mks: {[i32]: boolean},
 ): boolean {
   let p = 0
   while p < body.length && body[p] != mk { p = p + 1 }
@@ -348,10 +533,12 @@ function fieldsUnstaged(
   let q = first
   while q < p {
     const n = f.irNodes[body[q]]
+    const nestedLit = mks[body[q]] ?? false
     if (
-      !(n is SLet)
-      || !(n.lRhs is RPrimOp)
-      || !irEffectPure(irRhsEffect(n.lRhs))
+      !nestedLit
+      && (!(n is SLet)
+        || !(n.lRhs is RPrimOp)
+        || !irEffectPure(irRhsEffect(n.lRhs)))
     ) {
       return false
     }
