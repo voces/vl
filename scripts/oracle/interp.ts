@@ -78,7 +78,8 @@ class Cont { constructor(public label: string | null) {} }
 class NullOut {} // a bare `as` that failed: the enclosing function returns null (E8.2)
 
 // `tree`: an un-annotated `const`'s float constant tree, folded again at each read's use type (E9.1).
-type Box = { v: Val; ty: Ty | null; mut: boolean; tree?: Expr };
+// `init`: an un-annotated binding's initializer, which `staticTy` reads its static type through.
+type Box = { v: Val; ty: Ty | null; mut: boolean; tree?: Expr; init?: Expr };
 type TyDef = { params: string[]; ty: Ty };
 
 export class Env {
@@ -761,16 +762,60 @@ export class Interp {
 
   // `v is t`: the value fits `t` exactly (owner ruling D3885); a record that fits no arm of its
   // static union exactly takes the first arm it conforms to by width, so a value of static type
-  // `U` always has an arm. The operand's static type is a variable's declared type.
+  // `U` always has an arm. The operand's static type is `staticTy`'s.
   isArm(v: Val, opnd: Expr, t: Ty, env: Env): boolean {
     if (this.isTest(v, t, env, true)) return true;
-    const st = opnd.k === "id" ? env.lookup(opnd.name)?.ty ?? null : null;
+    const st = this.staticTy(opnd, env);
     const u = st ? this.resolve(st, env) : null;
     if (!(v instanceof Rec) || this.resolve(t, env).k !== "rec") return false;
     if (!u || u.k !== "union" || mentionsParam(u, env)) return false;
-    if (u.arms.some((a) => this.isTest(v, a, env, true))) return false;
-    const w = u.arms.find((a) => this.resolve(a, env).k === "rec" && this.isTest(v, a, env, false));
+    const arms = this.unionArms(u, env);
+    if (arms.some((a) => this.isTest(v, a, env, true))) return false;
+    const w = arms.find((a) => a.k === "rec" && this.isTest(v, a, env, false));
     return w !== undefined && this.canonTy(w, env) === this.canonTy(t, env);
+  }
+
+  // Union `u`'s arms resolved, a nested union's in its place.
+  unionArms(u: Ty, env: Env, depth = 0): Ty[] {
+    const r = this.resolve(u, env);
+    if (r.k !== "union" || depth > 20) return [r];
+    return r.arms.flatMap((a) => this.unionArms(a, env, depth + 1));
+  }
+
+  // The declared type an operand reads at, where its spelling names one: a variable's, a field of
+  // a record so typed, a list element, a cast's target, a call's declared result; else null.
+  staticTy(e: Expr, env: Env, depth = 0): Ty | null {
+    if (depth > 20) return null;
+    switch (e.k) {
+      case "id": {
+        const b = env.lookup(e.name);
+        return b?.ty ?? (b?.init ? this.staticTy(b.init, env, depth + 1) : null);
+      }
+      case "as": return e.ty;
+      case "member": {
+        const o = this.staticTy(e.e, env, depth + 1);
+        if (!o || mentionsParam(o, env)) return null;
+        const r = this.resolve(o, env);
+        if (r.k !== "rec") return null;
+        const f = r.fields.find((x) => x.name === e.name);
+        return f && !f.opt ? f.ty : null;
+      }
+      case "index": {
+        const o = this.staticTy(e.e, env, depth + 1);
+        if (!o || mentionsParam(o, env)) return null;
+        const r = this.resolve(o, env);
+        return r.k === "list" ? r.el : null;
+      }
+      case "call": {
+        if (e.f.k !== "id") return null;
+        const fns = env.lookupFns(e.f.name);
+        const box = env.lookup(e.f.name);
+        const fn = fns && fns.length === 1 ? fns[0] : box && box.v instanceof Fn ? box.v : null;
+        if (!fn || fn.decl.tparams.length || !fn.decl.ret) return null;
+        return fn.decl.ret;
+      }
+      default: return null;
+    }
   }
 
   // A spelling of `t` that two equal types share: aliases resolved, union arms and record fields
@@ -934,7 +979,7 @@ export class Interp {
           else if (v === VOID) throw new TypeFault(`binding '${s.name}' to a void value`);
         } else if (!s.ty) throw new Unsupported("let without type or initialiser");
         const tree = s.kind === "const" && !s.ty && s.e && isConstTree(s.e) && (treeHas(s.e, "float") || treeHas(s.e, "radix")) ? s.e : undefined;
-        env.vars.set(s.name, { v, ty: s.ty, mut: s.kind === "let", tree });
+        env.vars.set(s.name, { v, ty: s.ty, mut: s.kind === "let", tree, init: s.ty || !s.e ? undefined : s.e });
         return;
       }
       case "fn": case "type": case "import": return;
