@@ -32,7 +32,7 @@ import {
 import { numLitDstTy } from "./check_num_lits"
 import { parenPeelIx } from "./check_places"
 import { tyIsNulLitUnionNiche, tyIsValueUnion } from "./check_ty_rep"
-import { narrowedFromTyOf, nodeTyIxOf, tyCarrySrcOf } from "./check_node_tys"
+import { nodeTyIxOf, tyCarrySrcOf } from "./check_node_tys"
 import {
   T,
   TY_NEVER,
@@ -42,10 +42,11 @@ import {
   tyScalarBasePrim,
 } from "./check_types"
 import { numLexIsFloat } from "./emit_bignum"
+import { emitFailAt } from "./emit_bytes"
 import {
   elabCheckedTyOf,
-  elabDeadAt,
   elabHoleContainerClosed,
+  elabKeyAt,
   elabNodeAtomSrcAt,
   elabNodeBoxAt,
   elabNodeCtxAt,
@@ -645,12 +646,19 @@ export function scopeTyAt(ix: i32, fnIx: i32): i32 {
   }
   const raw = nodeTyIxOf(ix)
   const gen = if raw >= 0 { raw } else { elabCheckedTyOf(ix) }
-  // A narrowed read the instance's re-check found in an arm or block rest it makes dead cannot run
-  // there; an unnarrowed one keeps its storage type, which that instance does hold.
-  if nodeAt(ix) is Ident && narrowedFromTyOf(ix) >= 0 && elabDeadAt(ix, fnIx) {
-    return TY_NEVER
-  }
   const up = unionPinReadTy(ix, gen, fnIx)
+  // A union-member copy's pin answers where no instance key does (D17931); where an instance's
+  // re-check also types the read, a disagreement is the compiler's error, never a silent pick.
+  if (
+    up >= 0
+    && elabKeyAt(fnIx) >= 0
+    && (up == TY_NEVER) != (elabNodeTyAt(ix, fnIx) == TY_NEVER)
+  ) {
+    emitFailAt(
+      "a union-member copy's pin and its instance disagree on a never read",
+      ix,
+    )
+  }
   if up >= 0 { return up }
   if (
     !emitPhaseReached("monomorphized") && raw >= 0

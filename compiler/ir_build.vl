@@ -4533,6 +4533,11 @@ function localStorage(d: i32): Storage {
   const ty1 = if dn is LetDecl { mapSlotHeldTy(ty0, dn.letInit) } else { ty0 }
   const fill = boundCopyFillTy(d, ty1)
   const ty = if fill >= 0 { fill } else { ty1 }
+  // A binding whose initialiser a dead `never` read feeds is never written: held at the scalar
+  // `deadNeverTemp` builds that read at.
+  if dn is LetDecl && dn.letInit >= 0 && exprReadsDeadNever(dn.letInit, ibFnIx) {
+    return storageAt(repNodeOfTy(TY_I32), TY_I32, -1)
+  }
   const rep = repNodeOfTy(ty)
   if isVoidTy(ty) || !valueRep(rep, ty) {
     // A list whose element nothing fixes is held at the list legacy declares its cell at.
@@ -10403,6 +10408,14 @@ function isPrintStmt(c: Call): boolean {
 // A `print` statement whose arm (`printArmOf`) is a string stream or a scalar import, its
 // argument at that arm's rep. Every other arm is a named miss.
 function printStmt(b: i32[], c: Call, ix: i32) {
+  // A print of an operand a dead `never` read feeds cannot run: the operand is legacy's
+  // `unreachable`, and nothing prints after it.
+  if exprReadsDeadNever(c.callArgs[0], ibFnIx) {
+    const dv = deadNeverTemp(b, c.callArgs[0], -1)
+    if ibMiss != "" { return 0 }
+    irBNode(b, { dpV: dv }, -1, ibNoValue, ix)
+    return 0
+  }
   const arm = printArmOf(c.callArgs[0], ibFnIx)
   if arm == "mapScalar" { return printMapScalar(b, c.callArgs[0], ix) }
   // A `null`-typed argument runs for its effect, then the word `null` (`emitNulNoneForEffect`).
