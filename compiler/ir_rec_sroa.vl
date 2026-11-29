@@ -47,26 +47,41 @@ import { irNodeKeyed } from "./ir_dce"
 import { irEffectPure, irRhsEffect } from "./ir_effect"
 import { RRecord, repNodeAt, repNodeKids, repTyOf } from "./emit_rep"
 
-// Splits every local record of `f` that qualifies; answers how many alias classes it split.
-// `noValue` is the rep `f` gives a statement.
-export function irRecSroa(f: IrFn, noValue: i32): i32 {
-  if !holdsRecord(f) { return 0 }
-  const d = irDuOf(f)
+// Splits every local record of `f` that qualifies; answers one row per record literal of a plain
+// struct row, `split` or the first reason it stays built. `noValue` is the rep `f` gives a statement.
+export function irRecSroa(f: IrFn, noValue: i32): string[] {
+  const rows: string[] = []
+  if !holdsRecord(f) { return rows }
+  let d = irDuOf(f)
   const hidden = hiddenVars(f)
-  let n = 0
   let v = 0
   const nv = f.irVars.length
   while v < nv {
+    recWhy = ""
     const mk = recordRoot(f, d, v)
     if mk >= 0 {
       const cls = recAliasClass(f, d, v, hidden)
       if cls.length > 0 && splitClass(f, d, mk, cls, noValue, hidden) {
-        n = n + 1
+        rows.push("rec sroa: split")
+        // The rewrite leaves `d` describing the old arena.
+        d = irDuOf(f)
+      } else {
+        rows.push("rec sroa: kept: " + recWhy)
       }
+    } else if recWhy != "" {
+      rows.push("rec sroa: kept: " + recWhy)
     }
     v = v + 1
   }
-  return n
+  return rows
+}
+
+// Why the record under test stays built, set where a check refuses it.
+let recWhy = ""
+
+function why(s: string): boolean {
+  if recWhy == "" { recWhy = s }
+  return false
 }
 
 // Whether `f` builds a record at all; most functions build none and pay one scan.
@@ -128,7 +143,10 @@ function recordRoot(f: IrFn, d: IrDu, v: i32): i32 {
   const rn = repNodeAt(f.irVars[v].vRep)
   if !(rn is RRecord) || rn.rrVariant { return -1 }
   const kids = repNodeKids(f.irVars[v].vRep)
-  if kids.length == 0 || kids.length != r.mrFields.length { return -1 }
+  if kids.length == 0 || kids.length != r.mrFields.length {
+    why("fields unlike its row")
+    return -1
+  }
   let k = 0
   while k < kids.length {
     if (
@@ -136,6 +154,7 @@ function recordRoot(f: IrFn, d: IrDu, v: i32): i32 {
       || repSubWord(kids[k])
       || opRep(f, r.mrFields[k]) != kids[k]
     ) {
+      why("a field not a scalar at its own rep")
       return -1
     }
     k = k + 1
@@ -156,20 +175,44 @@ function recAliasClass(
   let i = 0
   while i < cls.length {
     const m = cls[i]
-    if hidden[m] ?? false { return [] }
-    if f.irVars[m].vRep != f.irVars[root].vRep { return [] }
+    if hidden[m] ?? false {
+      why("a member a side table reads or an out-variable")
+      return []
+    }
+    if f.irVars[m].vRep != f.irVars[root].vRep {
+      why("a member at another rep")
+      return []
+    }
     for u in irDuUses(d, m) {
-      if u < 0 || u >= f.irNodes.length || irNodeKeyed(f, u) { return [] }
+      if u < 0 || u >= f.irNodes.length {
+        why("a use outside the arena")
+        return []
+      }
       const n = f.irNodes[u]
+      // A field read or store is rewritten in its own node, where a lowering table's key on it
+      // still names where its writing begins; any other keyed use keeps the record.
+      if (
+        irNodeKeyed(f, u)
+        && !(n is SSetField)
+        && !(n is SLet && n.lRhs is RGetField)
+      ) {
+        why("a keyed use")
+        return []
+      }
       if n is SAssign && isVar(n.asSrc, m) {
         const w = n.asDst
         if w < 0 || w >= f.irVars.length || f.irVars[w].vKind == "param" {
+          why("a copy into a parameter")
           return []
         }
         const wd = irDuDefs(d, w)
-        if wd.length != 1 || wd[0] != u { return [] }
+        if wd.length != 1 || wd[0] != u {
+          why("a copy into a variable written elsewhere")
+          return []
+        }
         if !i32Has(cls, w) { cls.push(w) }
       } else if !fieldUse(f, n, m, kids) {
+        why("escapes")
         return []
       }
     }
