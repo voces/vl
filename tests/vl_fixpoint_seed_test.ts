@@ -18,6 +18,7 @@ const READERS = [
   "scripts/optimize-seed.sh",
   "scripts/ci-proven-seed.sh",
   "scripts/seed-cache-trim.sh",
+  "scripts/gate.sh",
 ];
 
 const run = async (work: string) => {
