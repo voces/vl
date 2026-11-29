@@ -7,6 +7,7 @@ import { ckPassReset } from "./check_stats"
 // no call to hand it, so the call check sets it and restores it (D17926 threads it instead).
 
 import { cwIxCovers } from "./check_write_scan"
+
 import { decDigitsOf } from "./strutil"
 import { parenPeelIx } from "./check_places"
 import { recHoleIdentityArg } from "./check_hole_identity"
@@ -21,6 +22,8 @@ import {
   cwBindingOf,
   cwCalleeDeclOf,
   cwDeclFnWrites,
+  cwDeclWriteValues,
+  cwEnclosingFnOf,
   cwFnCalls,
   cwFnValueDeclOf,
   cwFnValueTargets,
@@ -5399,8 +5402,9 @@ export function elabCapReset() {
   elabFnSetTy = Map()
   fnSets = []
   fnParamWriteJoins = Map()
-  fnParamWritesAt = Map()
-  fnParamWritesFrozen = false
+  fnParamWriteVals = Map()
+  fnParamWriteFns = Map()
+  fnParamWriteValsFilled = false
   fnValGenerics = []
   fnSetByKey = Map()
   fnJoinMemo = Map()
@@ -5640,45 +5644,60 @@ export function fnTagListJoinSet(
 // The written parameters `fnTagParamWritesJoin` bound at each set.
 let fnParamWriteJoins: {[i32]: i32[]} = Map()
 
-// Each un-annotated parameter's writes as the check saw them, taken before the emit rewrites
-// (capture boxing turns a closure's write into a cell store), and read from then on.
-let fnParamWritesAt: {[i32]: i32[]} = Map()
-let fnParamWritesFrozen = false
-
-// The functions written to parameter `p` (`cwDeclFnWrites`): the scan's answer until the writes
-// are frozen, then the frozen one, so every reader after the check reads the check's view.
-function fnParamWritesOf(p: i32): i32[] {
-  if !fnParamWritesFrozen { return cwDeclFnWrites(p) }
-  return fnParamWritesAt.get(p) ?? []
-}
-
-// Freezes every un-annotated parameter's writes at the check's view; a second call keeps the
-// first. Called before the elaboration and the emit rewrites.
-export function fnTagParamWritesFreeze() {
-  if fnParamWritesFrozen { return 0 }
-  let i = 0
-  while i < P.nodes.length {
-    const n = nodeAt(i)
-    if n is Param && n.parType < 0 {
-      const ws = cwDeclFnWrites(i)
-      if ws.length > 0 { fnParamWritesAt[i] = ws }
-    }
-    i = i + 1
-  }
-  fnParamWritesFrozen = true
-  return 0
-}
-
 // The written parameters bound at the join of their hands and their writes that is set `s`.
 export function fnTagParamWriteJoinsOf(s: i32): i32[] {
   return fnParamWriteJoins[s] ?? []
 }
 
+// The value nodes of every `p = v` in the body of each un-annotated parameter `p`'s own function,
+// recorded once by `fnTagParamWriteValsFill` from the program the check pass saw. A write from a
+// nested function is left out: it stores through the capture's cell, unlowered at the stub (D17999).
+let fnParamWriteVals: {[i32]: i32[]} = Map()
+let fnParamWriteValsFilled = false
+// The functions every `p = v` writes to each un-annotated parameter, nested functions' writes
+// included (`cwDeclFnWrites`), from the same fill; `fnTagParamWritesJoin` reads it after the check.
+let fnParamWriteFns: {[i32]: i32[]} = Map()
+
+// Records the writes of every un-annotated parameter; the elaboration calls it first.
+export function fnTagParamWriteValsFill() {
+  fnParamWriteVals = Map()
+  fnParamWriteFns = Map()
+  let d = 0
+  while d < P.nodes.length {
+    const f = nodeAt(d)
+    if f is FuncDecl {
+      for p in f.fnParams {
+        const pn = nodeAt(p)
+        if pn is Param && pn.parType < 0 {
+          const own: i32[] = []
+          for v in cwDeclWriteValues(p) {
+            if cwEnclosingFnOf(v) == d { own.push(v) }
+          }
+          fnParamWriteVals[p] = own
+          const fs = cwDeclFnWrites(p)
+          if fs.length > 0 { fnParamWriteFns[p] = fs }
+        }
+      }
+    }
+    d = d + 1
+  }
+  fnParamWriteValsFilled = true
+  return 0
+}
+
+// `p`'s recorded write values; a read before the record is filled is an internal fault.
+export function fnTagParamWriteValsOf(p: i32): i32[] {
+  if !fnParamWriteValsFilled { return fnParamWriteValsUnfilled() }
+  return fnParamWriteVals[p] ?? []
+}
+
+function fnParamWriteValsUnfilled(): i32[] { return __trap__() }
+
 // `js`, or where it is -1 the set hand type `at` carries, joined with every function written to
 // parameter `p`, whose reads may hold either; `js` when nothing or a non-function is written, and
 // -1 where the join is the hand's own set.
 function fnTagParamWritesJoin(p: i32, at: i32, js: i32): i32 {
-  const ws = fnParamWritesOf(p)
+  const ws = if fnParamWriteValsFilled { fnParamWriteFns[p] ?? [] } else { cwDeclFnWrites(p) }
   if ws.length == 0 || ws[0] < 0 { return js }
   const base = if js >= 0 { js } else { fnTagSetOfTy(at) }
   if base < 0 || at < 0 || at >= T.tys.length || !(tyAt(at) is TyFunc) {
