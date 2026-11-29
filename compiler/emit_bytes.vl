@@ -1245,6 +1245,10 @@ let vidHeaps: {[i32]: i32} = Map()
 export function vidHeapsReset() {
   vidHeaps = Map()
   vidSplit = Map()
+  vidSubbed = Map()
+  vidFrozen = Map()
+  vidConstBoxed = false
+  vidAnyFrozen = false
   return 0
 }
 // Marks heap `heapIdx` as carrying the id; `id` is its union member's tag, or -1 for a heap that
@@ -1265,6 +1269,47 @@ export function vidHeapIdIs(heapIdx: i32, tag: i32): boolean {
 }
 export function vidHeapIs(heapIdx: i32): boolean {
   return (vidHeaps[heapIdx] ?? -2) != -2
+}
+// The id-carrying heaps some other heap declares its supertype, and those a static payload read
+// has relied on having none (`vidHeapStatic`).
+let vidSubbed: {[i32]: boolean} = Map()
+let vidFrozen: {[i32]: boolean} = Map()
+// Whether a constant initializer built a payload box, whose payload no helper canonicalized.
+let vidConstBoxed = false
+let vidAnyFrozen = false
+// Records that a constant initializer built a payload box. Initializers precede every body, so
+// no read has been made static yet; from here on none is.
+export function vidConstBoxSeen(): i32 {
+  if vidAnyFrozen {
+    return emitFail(
+      "emitProgram: internal: a constant initializer was boxed after a static payload read",
+    )
+  }
+  vidConstBoxed = true
+  return 0
+}
+// Records that heap `sub` declares heap `sup` its supertype. A heap a static read relied on
+// having no subtype refuses one, since that read cannot see a box holding the new row.
+export function vidHeapSubbed(sup: i32, sub: i32): i32 {
+  if sup == sub { return 0 }
+  if vidFrozen[sup] ?? false {
+    return emitFail(
+      "emitProgram: internal: a row subtypes a union arm whose payload reads were made static",
+    )
+  }
+  vidSubbed[sup] = true
+  return 0
+}
+// Whether every union value read as heap `heapIdx`'s record is that record itself: the heap
+// carries one tag and no heap subtypes it, so no wider record is boxed under that tag.
+export function vidHeapStatic(heapIdx: i32): boolean {
+  if vidConstBoxed || (vidHeaps[heapIdx] ?? -1) < 0 { return false }
+  if (vidSplit[heapIdx] ?? false) || (vidSubbed[heapIdx] ?? false) {
+    return false
+  }
+  vidFrozen[heapIdx] = true
+  vidAnyFrozen = true
+  return true
 }
 // A struct field's mutability byte.
 export function fbFieldMutability(mutable: boolean) {
@@ -1349,6 +1394,58 @@ export function fbBoxPayloadCode(out: u8[], root: i32, pbox: i32) {
   return 0
 }
 const GC_BR_ON_CAST = 0x18 // br_on_cast
+// The union box builder's functype, `(i32, anyref) -> (ref $root)`.
+export function fbBoxNewFuncType(root: i32) {
+  wU8(0x60) // func
+  wULEB(2)
+  wU8(0x7f) // i32
+  wU8(VT_ANYREF)
+  wULEB(1)
+  wU8(RT_REF)
+  wSLEB(root)
+  return 0
+}
+// The union box builder's code entry into `out`: a record whose id is the tag (a heap below root
+// `root` that is not payload box `pbox`) is its own box and is returned; any other payload is
+// boxed in `pbox` under the tag.
+export function fbBoxNewCode(out: u8[], root: i32, pbox: i32) {
+  const code: u8[] = []
+  const prev = wTarget(code)
+  wULEB(0) // no locals
+  fbLocalGet(1)
+  fbRefTest(root)
+  fbIf(0x40)
+  fbLocalGet(1)
+  fbRefTest(pbox)
+  wU8(0x45) // i32.eqz
+  fbIf(0x40)
+  fbLocalGet(1)
+  fbRefCast(root)
+  wU8(GC_PREFIX)
+  wU8(GC_STRUCT_GET)
+  wULEB(root)
+  wULEB(0) // the id
+  fbLocalGet(0)
+  wU8(0x46) // i32.eq
+  fbIf(0x40)
+  fbLocalGet(1)
+  fbRefCast(root)
+  fbReturnOp()
+  fbEnd()
+  fbEnd()
+  fbEnd()
+  fbLocalGet(0)
+  fbLocalGet(1)
+  wU8(GC_PREFIX)
+  wU8(GC_STRUCT_NEW)
+  wULEB(pbox)
+  fbEnd()
+  wTarget(out)
+  wULEB(code.length)
+  wBytes(code)
+  wTarget(prev)
+  return 0
+}
 // Before a `struct.new` of `heapIdx`'s fields: its id, when the heap carries one.
 export function fbStructNewHead(heapIdx: i32) {
   const id = vidHeaps[heapIdx] ?? -2

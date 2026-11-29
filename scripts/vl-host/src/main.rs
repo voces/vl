@@ -5641,6 +5641,28 @@ fn make_u8_list(
     at: &ArrayType,
     bytes: &[u8],
 ) -> Result<Val> {
+    // The module's own `__vl_u8_new__` allocates the list, so every value of the type is one the
+    // module made, as its `--closed-world` (`-O3`) build assumes (D18014). Its exported setter
+    // keeps the backing's contents unknown to that analysis, so writing them here is sound.
+    if let Some(ctor) = caller.get_export("__vl_u8_new__").and_then(|e| e.into_func()) {
+        let n = i32::try_from(bytes.len())
+            .map_err(|_| Error::msg("fs intrinsic: payload larger than i32 can index"))?;
+        let mut out = [Val::AnyRef(None)];
+        ctor.call(&mut *caller, &[Val::I32(n)], &mut out)?;
+        let Val::AnyRef(Some(list)) = &out[0] else {
+            bail!("fs intrinsic: `__vl_u8_new__` answered a null u8[]");
+        };
+        let wrapper = list.unwrap_struct(&*caller)?;
+        let Val::AnyRef(Some(backing)) = wrapper.field(&mut *caller, 0)? else {
+            bail!("fs intrinsic: `__vl_u8_new__` answered a u8[] with a null backing");
+        };
+        let arr = backing.unwrap_array(&*caller)?;
+        for (i, &b) in bytes.iter().enumerate() {
+            arr.set(&mut *caller, i as u32, Val::I32(i32::from(b)))?;
+        }
+        return Ok(out[0].clone());
+    }
+    // A module built before the exported constructor existed: the list is built here.
     let arr_pre = ArrayRefPre::new(&mut *caller, at.clone());
     let st_pre = StructRefPre::new(&mut *caller, st.clone());
     let n = i32::try_from(bytes.len())
@@ -12131,8 +12153,30 @@ fn unpack_opt_result(blob: &[u8]) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
 
 /// `vl build` — see the header comment and `vl help build`. Takes the FULL argv
 /// (flags are scanned across the whole command line, as they always were).
+/// `vl build`'s input: the first argument after `build` that is neither a flag nor the value of
+/// `-o` or `--compiler`, so a flag may come before or after it; a path that begins with `-` is
+/// given after `--`.
+fn build_input(args: &[String]) -> Option<&str> {
+    let mut i = 2;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--" {
+            return args.get(i + 1).map(String::as_str);
+        }
+        if a == "-o" || a == "--compiler" {
+            i += 2;
+            continue;
+        }
+        if !a.starts_with('-') {
+            return Some(a);
+        }
+        i += 1;
+    }
+    None
+}
+
 fn build_cmd(args: &[String]) -> Result<()> {
-    let Some(input) = args.get(2).map(String::as_str) else {
+    let Some(input) = build_input(args) else {
         let s = Style::stderr();
         let (c, r) = (s.cmd, s.reset);
         eprintln!("vl build: missing the <file.vl> input");
