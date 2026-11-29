@@ -4,7 +4,7 @@
 // Plumb's PL-014 lane L6: a `for b in xs` over `u8[]` re-read the wrapper's backing and `len`
 // every step, and `xs[i]` under `for i in 0 until xs.length` kept its `i u< len` guard though
 // the range proves it. A call-free body cannot push or pop through any alias, so
-// `emitForInStmt` now reads the header once and `rangeProofOpen` drops the guard. Each
+// `emitForInStmt` now reads the header once and `irBce`'s range fact drops the guard. Each
 // program is compiled, disassembled with `wasm-dis`, and the `struct.get`s and index guards
 // INSIDE its loops are counted — both directions, so an optimisation that stopped firing and
 // one that fired on a body that can push are each caught. Every output is asserted too.
