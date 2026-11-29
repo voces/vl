@@ -787,7 +787,7 @@ function elabStorageRootAt(ix: i32, c: Call) {
   const tys: i32[] = []
   elabStorageEntries(ix, d, names, tys, -1)
   if names.length == 0 { return 0 }
-  elabReachNote(-1, elabEnqueue(d, names, tys, -1), ix)
+  elabReachNote(-1, elabEnqueue(d, names, tys, -1, tys), ix)
   return 0
 }
 
@@ -1428,6 +1428,7 @@ function elabDrainHoleRows() {
           elabHoleRowN[r],
           elabHoleRowJoinTys(d, elabHoleRowN[r], elabHoleRowT[r]),
           from,
+          elabHoleRowJoinTys(d, elabHoleRowN[r], elabHoleRowT[r]),
         )
         // A row binding a set that the epochs left short of a name its call binds is the
         // set-keyed instance at that binding.
@@ -1435,7 +1436,7 @@ function elabDrainHoleRows() {
         const t1: i32[] = []
         if k0 < 0 && elabHoleRowHoldsSet(r) && elabHoleRowCompleted(r, n1, t1) {
           elabGuessing = from < 0 && elabDefaultRowHas(d, t1)
-          k0 = elabEnqueue(d, n1, elabHoleRowJoinTys(d, n1, t1), from)
+          k0 = elabEnqueue(d, n1, elabHoleRowJoinTys(d, n1, t1), from, elabHoleRowJoinTys(d, n1, t1))
         }
         if k0 < 0 {
           elabShortRows.push(r)
@@ -1470,7 +1471,7 @@ function elabDrainHoleRows() {
       un,
       ut,
     )
-    const uk = elabEnqueue(elabUnboundCallD[u], un, ut, uf)
+    const uk = elabEnqueue(elabUnboundCallD[u], un, ut, uf, ut)
     elabArgCallNote(elabUnboundCallIx[u])
     if uk >= 0 && !(elabGuessKeys[uk] ?? false) {
       elabReachNote(uf, uk, elabUnboundCallIx[u])
@@ -1507,7 +1508,7 @@ function elabDrainHoleRows() {
         ) {
           elabReachNote(
             b,
-            elabEnqueue(d, elabHoleRowN[r], elabHoleRowT[r], b),
+            elabEnqueue(d, elabHoleRowN[r], elabHoleRowT[r], b, elabHoleRowT[r]),
             -1,
           )
         }
@@ -1549,7 +1550,7 @@ function elabDrainWideRows() {
         for x in elabWideRowN[r] { wn.push(x) }
         for x in elabWideRowT[r] { wt.push(x) }
       }
-      const k = elabEnqueue(d, wn, wt, from)
+      const k = elabEnqueue(d, wn, wt, from, wt)
       const w = if k >= 0 { elabWidenedRet(elabRetOf(k), elabWideRowRet[r]) } else { -1 }
       if w >= 0 { elabWideTwin(k, w, from) }
     }
@@ -2095,7 +2096,13 @@ export function elabLateAt(i: i32, j: i32): i32 {
   return if i >= 0 && i < elabLateList.length && j >= 0 && j < elabLateList[i].length { elabLateList[i][j] } else { 0 }
 }
 
-function elabEnqueue(decl: i32, names0: string[], tys1: i32[], from: i32): i32 {
+// The explicit "no binding holds a function set" for `elabEnqueue`'s `setSrc`.
+const ELAB_NO_SETS: i32[] = []
+
+// Instance `decl` at binding `names0`/`tys1` under `from`, its index, or -1. `setSrc`, parallel to
+// `names0`, is each binding's type that still names the function set its value holds (`tys1` itself
+// where canonicalising may erase it), or `ELAB_NO_SETS`; the producer states it, the store keeps it.
+function elabEnqueue(decl: i32, names0: string[], tys1: i32[], from: i32, setSrc: i32[]): i32 {
   if decl < 0 || !(nodeAt(decl) is FuncDecl) { return -1 }
   const tys0 = elabHandBackDefaultTys(decl, names0, tys1)
   const names: string[] = []
@@ -2107,6 +2114,7 @@ function elabEnqueue(decl: i32, names0: string[], tys1: i32[], from: i32): i32 {
   const key = i32ToStr(parent) + "^" + elabKeyOf(decl, names, tys)
   const have = ekIndex[key] ?? -1
   if have >= 0 {
+    elabEnqueueSets(decl, have, names0, setSrc)
     for lam in closed { mintLamClosedNote(lam, have) }
     return have
   }
@@ -2160,7 +2168,21 @@ function elabEnqueue(decl: i32, names0: string[], tys1: i32[], from: i32): i32 {
   ekParent.push(parent)
   ekDone.push(false)
   ekReach.push([])
+  elabEnqueueSets(decl, k, names0, setSrc)
   return k
+}
+
+// Records, for instance `k` of `decl`, each binding of `names0` its producer's `setSrc` names a
+// function set at (`elabBindSetNote`), under the name the key spells it with.
+function elabEnqueueSets(decl: i32, k: i32, names0: string[], setSrc: i32[]) {
+  let i = 0
+  while i < names0.length && i < setSrc.length {
+    const al = names0[i]
+    const nm = if (elabAliasDecl.get(al) ?? -1) == decl { elabAliasOf[al] ?? al } else { al }
+    elabBindSetNote(k, nm, setSrc[i])
+    i = i + 1
+  }
+  return 0
 }
 
 // Binding `names`/`tys` of `decl` with the hole of the parameter it only hands back, where that
@@ -2391,6 +2413,11 @@ function elabKeySets(k: i32): i32[] {
   return out
 }
 
+// Whether node `ix`'s checked type names a function set (`elabTyNamesSet`).
+export function elabNodeNamesSet(ix: i32): boolean {
+  return ix >= 0 && ix < P.nodes.length && elabTyNamesSet(elabCheckedTyOf(ix), 0)
+}
+
 // The function set whose value node `ix` holds in instance `k`, or -1: the set its checked type
 // names, where that is a set `k`'s keying bindings hold or the node names a declared function, else
 // the set the instance's call through a parameter goes through (`elabCallInstSets`).
@@ -2398,11 +2425,29 @@ export function elabNodeSet(ix: i32, k: i32): i32 {
   if ix < 0 || ix >= P.nodes.length { return -1 }
   const s = elabTySetIn(elabCheckedTyOf(ix), 0)
   if s >= 0 {
-    if i32ListHas(elabKeySets(k), s) { return s }
     const u = parenPeelIx(ix)
     if nodeAt(u) is FuncDecl || nodeAt(u) is Ident && identFnDeclOf(u) >= 0 { return s }
+    // The template is typed at the join of every caller's set; the instance holds the one its own
+    // keying bindings hand it, a subset of that join. Two such sets leave it unknown.
+    let hit = -1
+    for ks in elabKeySets(k) {
+      if ks == s || elabSetWithin(ks, s) {
+        if hit >= 0 && hit != ks { return -1 }
+        hit = ks
+      }
+    }
+    if hit >= 0 { return hit }
   }
   return elabCallInstSets[i32ToStr(k) + "|" + i32ToStr(ix)] ?? -1
+}
+
+// Whether every member of function set `a` is a member of set `b`.
+function elabSetWithin(a: i32, b: i32): boolean {
+  const bm = fnTagMembers(b)
+  for m in fnTagMembers(a) {
+    if !i32ListHas(bm, m) { return false }
+  }
+  return true
 }
 
 // Notes, for each parameter of instance `k`'s declaration that call `ix` binds by its hole, the
@@ -2982,7 +3027,7 @@ function elabDemandFrom(
   elabNullOnlyBind(decl, call, names, tys)
   elabRowEntries(call, decl, names, tys)
   const n0 = ekDecl.length
-  const k = elabEnqueue(decl, names, tys, from)
+  const k = elabEnqueue(decl, names, tys, from, tys)
   if (
     k >= 0
     && k != ck
@@ -3194,7 +3239,7 @@ function elabNestedPerEncl() {
       const n = ekDecl.length
       while a < n {
         if ekDecl[a] == e && tysClosed(ekTys[a]) {
-          elabReachNote(a, elabEnqueue(d, ekNames[a], ekTys[a], a), -1)
+          elabReachNote(a, elabEnqueue(d, ekNames[a], ekTys[a], a, ekTys[a]), -1)
         }
         a = a + 1
       }
@@ -3213,7 +3258,7 @@ function elabNestedPerEncl() {
       const n = ekDecl.length
       while a < n {
         if ekDecl[a] == e && tysClosed(ekTys[a]) {
-          const nk = elabEnqueue(d, ekNames[a], ekTys[a], a)
+          const nk = elabEnqueue(d, ekNames[a], ekTys[a], a, ekTys[a])
           if nk >= 0 {
             elabPerEnclDecls[d] = true
             elabReachNote(a, nk, -1)
@@ -3371,6 +3416,7 @@ function elabRepRowInstances() {
         callBindNamesAt(rows[i]),
         callBindRepTysAt(rows[i]),
         -1,
+        callBindRepTysAt(rows[i]),
       )
       elabReachNote(-1, k, -1)
       grew = true
@@ -3387,6 +3433,7 @@ function elabRepRowInstances() {
           callBindNamesAt(rows[i]),
           callBindRepTysAt(rows[i]),
           -1,
+          callBindRepTysAt(rows[i]),
         )
         elabReachNote(-1, k, -1)
         grew = true
@@ -4047,7 +4094,7 @@ function elabCallDemand(ix: i32): i32 {
   if plainRoot || !tysClosed(ct) || elabParentFor(d, k) == 0 - 2 { return -1 }
   elabRowEntries(ix, d, cn, ct)
   elabStorageEntries(ix, d, cn, ct, k)
-  const ck = elabEnqueue(d, cn, ct, k)
+  const ck = elabEnqueue(d, cn, ct, k, ct)
   if ck < 0 || ck >= ekDecl.length { return -1 }
   if ekDone[ck] && !(ck < elabWalkedKeys.length && elabWalkedKeys[ck]) {
     elabDemandInProgress = elabDemandInProgress + 1
@@ -4360,7 +4407,7 @@ function elabOneAt(k: i32) {
       if elabParentFor(elabCallD[c], k) == 0 - 2 {
         elabHandedNote(k, elabCallD[c], elabCallIx[c], cn, ct, k)
       } else {
-        elabReachNote(k, elabEnqueue(elabCallD[c], cn, ct, k), elabCallIx[c])
+        elabReachNote(k, elabEnqueue(elabCallD[c], cn, ct, k, ct), elabCallIx[c])
       }
       elabArgRows(elabCallIx[c], elabCallD[c], cn, ct, k)
     }
@@ -4376,7 +4423,7 @@ function elabOneAt(k: i32) {
   let b = 0
   while b < elabCbD.length {
     if tysClosed(elabCbT[b]) {
-      const cbk = elabEnqueue(elabCbD[b], elabCbN[b], elabCbT[b], k)
+      const cbk = elabEnqueue(elabCbD[b], elabCbN[b], elabCbT[b], k, elabCbT[b])
       elabValueKeyNote(elabCbD[b], k, cbk)
       elabValueKeyNote(elabCbX[b], k, cbk)
       elabReachNote(k, cbk, -1)
@@ -4542,7 +4589,7 @@ function elabSetCallRows(
       i = i + 1
     }
     if mn.length > 0 {
-      const mk = elabEnqueue(m, mn, mt, from)
+      const mk = elabEnqueue(m, mn, mt, from, mt)
       elabReachNote(from, mk, -1)
       elabValCallNote(from, ix, mk)
       if !storedRead {
@@ -5006,7 +5053,7 @@ function elabValueRowsAtParams(p: i32, pts: i32[], from: i32) {
           j = j + 1
         }
         if mn.length > 0 {
-          const vk = elabEnqueue(m, mn, mt, from)
+          const vk = elabEnqueue(m, mn, mt, from, mt)
           elabValueKeyNote(p, from, vk)
           elabReachNote(from, vk, -1)
         }
@@ -12273,7 +12320,7 @@ function elabSolvedHoleCallAt(c: i32) {
   const none: string[] = []
   const noTys: i32[] = []
   const n0 = ekDecl.length
-  const k = elabEnqueue(ad, none, noTys, -1)
+  const k = elabEnqueue(ad, none, noTys, -1, noTys)
   if k < 0 { return 0 }
   elabReachNote(-1, k, c)
   if !ekDone[k] { elabOne(k) }
@@ -12520,7 +12567,7 @@ export function elabRun() {
       if elabRowByArms(ix, d) {
         // The row's own instance serves a set left untagged; no call reaches it.
         elabSigAlting = elabRowAtSetRep(ix, d)
-        elabReachNote(-1, elabEnqueue(d, rn, rt, -1), -1)
+        elabReachNote(-1, elabEnqueue(d, rn, rt, -1, rt), -1)
         elabSigAlting = false
         for a in fnTagCallArms(ix) {
           const an = nodeAt(a)
@@ -12538,7 +12585,7 @@ export function elabRun() {
       }
       // A row binding an untagged set's value at its rep is that rep's instance.
       elabSigAlting = elabRowAtSetRep(ix, d)
-      const k = elabEnqueue(d, rn, rt, -1)
+      const k = elabEnqueue(d, rn, rt, -1, rt)
       elabSigAlting = false
       if elabRowRepMoved(r) { ekRepKeyed[k] = true }
       elabReachNote(-1, k, ix)
@@ -12600,6 +12647,7 @@ export function elabRun() {
         elabCbRootN[cb],
         elabCbRootT[cb],
         -1,
+        elabCbRootT[cb],
       )
       elabValueKeyNote(elabCbRootX[cb], -1, cbk)
       elabReachNote(-1, cbk, -1)
@@ -12619,7 +12667,7 @@ export function elabRun() {
     if elabNestedOwnInstance(nd) {
       const none: string[] = []
       const noTys: i32[] = []
-      elabReachNote(-1, elabEnqueue(nd, none, noTys, -1), -1)
+      elabReachNote(-1, elabEnqueue(nd, none, noTys, -1, noTys), -1)
     }
   }
   // Each instance the checker typed a call through a set-bound parameter in, at its bindings.
@@ -12628,7 +12676,7 @@ export function elabRun() {
     if tysClosed(tys) {
       elabReachNote(
         -1,
-        elabEnqueue(mintScopeFnOf(sc), mintScopeNamesOf(sc), tys, -1),
+        elabEnqueue(mintScopeFnOf(sc), mintScopeNamesOf(sc), tys, -1, tys),
         -1,
       )
     }
@@ -12707,7 +12755,7 @@ export function elabRun() {
       const tys: i32[] = []
       for _tp in ms.fnTyParams { tys.push(TY_I32) }
       elabGuessing = true
-      const gk = elabEnqueue(m, ms.fnTyParams, tys, -1)
+      const gk = elabEnqueue(m, ms.fnTyParams, tys, -1, tys)
       elabGuessing = false
       elabReachNote(-1, gk, -1)
     }
@@ -12734,7 +12782,7 @@ export function elabRun() {
       }
       if moved && tysClosed(rep) {
         const n0 = ekDecl.length
-        const ck = elabEnqueue(d, elabCbRootN[cr], rep, -1)
+        const ck = elabEnqueue(d, elabCbRootN[cr], rep, -1, rep)
         if ck >= n0 { elabCbRepKeys[ck] = true }
         elabReachNote(-1, ck, -1)
       }
@@ -12753,7 +12801,7 @@ export function elabRun() {
       if ct.length == 0 { ct = elabRowEmptyListDefaults(ix, tys) }
       if ct.length > 0 {
         elabArgRows(ix, elabCallDeclOf(ix), callBindNamesAt(r), ct, -1)
-        const dk = elabEnqueue(elabCallDeclOf(ix), callBindNamesAt(r), ct, -1)
+        const dk = elabEnqueue(elabCallDeclOf(ix), callBindNamesAt(r), ct, -1, ct)
         elabReachNote(-1, dk, ix)
         elabSettle(0)
       }
@@ -13746,7 +13794,7 @@ function elabReturnCredits() {
       i = i + 1
     }
     if names.length > 0 {
-      elabReachNote(ik, elabEnqueue(lam, names, tys, ik), c)
+      elabReachNote(ik, elabEnqueue(lam, names, tys, ik, tys), c)
     }
   }
   elabSettle(0)
@@ -13790,7 +13838,7 @@ function elabClosedLamRootKeys() {
       if t >= 0 && elabTyClosed(t) {
         const none: string[] = []
         const noTys: i32[] = []
-        elabEnqueue(d, none, noTys, -1)
+        elabEnqueue(d, none, noTys, -1, noTys)
       }
     }
   }
@@ -14053,7 +14101,7 @@ function elabSoleRekey() {
             j = j + 1
           }
           const n0 = ekDecl.length
-          const k = elabEnqueue(d, names, tys, -1)
+          const k = elabEnqueue(d, names, tys, -1, tys)
           elabReachNote(-1, k, ix)
           if k >= 0 && !ekDone[k] { elabOne(k) }
           elabSettle(n0)
@@ -14222,7 +14270,7 @@ function elabEnqueueAtParams(d: i32, pts: i32[]) {
     i = i + 1
   }
   if names.length > 0 && tysClosed(tys) {
-    const k = elabEnqueue(d, names, tys, -1)
+    const k = elabEnqueue(d, names, tys, -1, tys)
     elabReachNote(-1, k, -1)
     return k
   }
@@ -14267,7 +14315,7 @@ function elabLamRepInstance(lam: i32) {
     pi = pi + 1
   }
   if names.length == 0 { return 0 }
-  elabReachNote(-1, elabEnqueue(lam, names, tys, -1), -1)
+  elabReachNote(-1, elabEnqueue(lam, names, tys, -1, tys), -1)
   return elabSettle(0)
 }
 
@@ -14576,7 +14624,7 @@ function elabListSigRow(ix: i32, names: string[], tys: i32[], rep: i32[]) {
   }
   if !tysClosed(out) { return 0 }
   elabCandidating = true
-  const k = elabEnqueue(d, names, out, -1)
+  const k = elabEnqueue(d, names, out, -1, out)
   elabCandidating = false
   elabReachNote(-1, k, -1)
   return elabSettle(0)
@@ -14759,7 +14807,7 @@ function elabSetRepRowFor(
     elabGuessing = elabRepStubbed
     elabRepresenting = true
     elabSigAlting = direct
-    const rk = elabEnqueue(decl, rowN, rep, -1)
+    const rk = elabEnqueue(decl, rowN, rep, -1, rep)
     elabSigAlting = false
     elabRepresenting = false
     elabReachNote(-1, rk, -1)
@@ -14797,7 +14845,7 @@ function elabSetRepRowFor(
     if tysClosed(alt) {
       elabRepresenting = true
       elabSigAlting = true
-      elabReachNote(-1, elabEnqueue(decl, names, alt, -1), -1)
+      elabReachNote(-1, elabEnqueue(decl, names, alt, -1, alt), -1)
       elabSigAlting = false
       elabRepresenting = false
     }
@@ -15260,7 +15308,7 @@ function elabLamGenResultTy(lam: i32): i32 {
   }
   if mn.length == 0 { return -1 }
   const n0 = ekDecl.length
-  const k = elabEnqueue(g, mn, mt, -1)
+  const k = elabEnqueue(g, mn, mt, -1, mt)
   elabReachNote(-1, k, -1)
   elabSettle(n0)
   const r = if k >= 0 { elabResultOf(k) } else { -1 }
@@ -15291,7 +15339,7 @@ function elabEarlyCallRows(ix: i32) {
         bindGenWalk(sf.fnParamTypes[i], ats[i], mn, mt)
         i = i + 1
       }
-      if mn.length > 0 { elabReachNote(-1, elabEnqueue(m, mn, mt, -1), -1) }
+      if mn.length > 0 { elabReachNote(-1, elabEnqueue(m, mn, mt, -1, mt), -1) }
     }
   }
   return 0
@@ -15567,7 +15615,7 @@ function elabArgResultAt(a: i32, pf: TyFunc, names: string[], tys: i32[]): i32 {
       i = i + 1
     }
     const n0 = ekDecl.length
-    const k = elabEnqueue(m, mn, mt, -1)
+    const k = elabEnqueue(m, mn, mt, -1, mt)
     elabReachNote(-1, k, -1)
     elabSettle(n0)
     const r = if k >= 0 { elabResultOf(k) } else { -1 }
@@ -17666,7 +17714,7 @@ function elabCbAtBuild(c: i32, from: i32) {
   }
   names.push("#r.0")
   tys.push(bt)
-  const k = elabEnqueue(fd, names, tys, from)
+  const k = elabEnqueue(fd, names, tys, from, tys)
   if k < 0 { return 0 }
   if p.parType >= 0 { elabCbAnnKeyed = true }
   elabValueKeyNote(ax, from, k)
@@ -21646,7 +21694,7 @@ function elabHandedAt(h: i32, a: i32, c: i32) {
       a,
     )
   }
-  const mk = elabEnqueue(d, elabHandedN[h], elabHandedT[h], a)
+  const mk = elabEnqueue(d, elabHandedN[h], elabHandedT[h], a, elabHandedT[h])
   if mk < 0 { return 0 }
   elabReachNote(elabHandedK[h], mk, elabHandedIx[h])
   const cn = nodeAt(c)
