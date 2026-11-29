@@ -29,6 +29,8 @@ type Case = {
   guardsAll?: "none" | "some";
   // Two functions whose loops, element reads and guards must match in the plain `--names` build.
   sameShape?: [string, string];
+  // Functions left rolled (one loop each in the plain `--names` build): no copy could be proven.
+  rolled?: string[];
 };
 
 const CASES: Case[] = [
@@ -79,6 +81,12 @@ const CASES: Case[] = [
     sameShape: ["rng", "wh"],
   },
   { fx: "slack-hand", out: ["500500"], traps: false, guardsAll: "none" },
+  {
+    fx: "unroll-refused",
+    out: ["499500", "4950", "4950", "4950", "990"],
+    traps: false,
+    rolled: ["wide", "bytes", "unrelated", "twoLists"],
+  },
   { fx: "slack-over", out: ["1"], traps: true, guardsAll: "some" },
 ];
 
@@ -172,7 +180,7 @@ for (const c of CASES) {
               );
             }
           }
-          if (rung === "" && c.sameShape !== undefined) {
+          if (rung === "" && (c.sameShape !== undefined || c.rolled !== undefined)) {
             const named = `${tmp}/n.wasm`;
             const nb = await vl([
               "build",
@@ -187,11 +195,17 @@ for (const c of CASES) {
               );
             }
             const wat = await watOf(named);
-            const [a, b] = c.sameShape.map((f) => shapeOf(wat, f));
+            for (const f of c.rolled ?? []) {
+              const sh = shapeOf(wat, f);
+              if (!sh.startsWith("loops 1 ")) {
+                throw new Error(`${c.fx}: want ${f} rolled (loops 1), got ${sh}`);
+              }
+            }
+            const [a, b] = c.sameShape?.map((f) => shapeOf(wat, f)) ?? ["", ""];
             if (a !== b) {
               throw new Error(
-                `${c.fx}: want ${c.sameShape[0]} and ${
-                  c.sameShape[1]
+                `${c.fx}: want ${c.sameShape?.[0]} and ${
+                  c.sameShape?.[1]
                 } alike\n  ${a}\n  ${b}`,
               );
             }

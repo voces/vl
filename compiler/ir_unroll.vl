@@ -1,9 +1,10 @@
 // The partial-unroll decision, read off a rolled loop's IR whatever source loop built it: a loop
 // unrolls when its induction is proven, not by its spelling. The fact is an exit test `v < b` or
 // `v <= b` after nothing but lets, a bound `b` the loop never writes, an `i32` variable `v` the
-// loop writes only by a closing `v = v + 1`, and a cheap body: at most `UNROLL_MAX_NODES`
-// statements of the kinds a copy lowers to a few instructions, no call, no loop and no resize. The
-// builder writes the copies (`unrolledMain`), each reading `v + k` as a temp; this module judges.
+// loop writes only by a closing `v = v + 1`, and a cheap body of at most `UNROLL_MAX_NODES`
+// statements with no call, loop or resize. Every bounded read in it must be one the copies'
+// proof removes: a checked access of one list at `v`, under that list's length (`ufLists`). The
+// builder writes the copies (`unrolledMain`), each reading `v + k`; this module only judges.
 import {
   IrFn,
   OImm,
@@ -41,6 +42,7 @@ import {
   SSwitch,
   STrap,
   irPushBodies,
+  repPrim,
 } from "./ir"
 import { irRhsEffect } from "./ir_effect"
 import { TY_I32 } from "./check_types"
@@ -51,19 +53,19 @@ export const UNROLL_COPIES = 4
 const UNROLL_MAX_NODES = 40
 
 // A proven induction: the variable, the bound, whether the test admits the bound (`<=`), and
-// whether the body indexes a list, whose copies are proven only under a length bound.
+// the lists the body accesses at `v`, each through its own check. The builder unrolls a body with
+// such a list only under that list's length, where `irBce`'s slack fact proves every copy.
 export type UnrollFact = {
   ufVar: i32,
   ufBound: Opnd,
   ufLe: boolean,
-  ufIndexes: boolean,
+  ufLists: i32[],
 }
 
 // `cheapCount`'s keys beside the variables it records: the loop's own label, offset by
-// `TOP_LABEL`, whether a branch reached it, and whether the body indexes a list.
+// `TOP_LABEL`, and whether a branch reached it.
 const TOP_LABEL = -1000
 const TOP_REACHED = -1
-const INDEXES = -2
 
 // The induction of the rolled loop body `body` of loop label `top`, or null when it is not proven
 // or the body is not cheap. `body` is the loop's own body: the exit test, the body, then the step
@@ -107,16 +109,13 @@ export function irUnrollFact(
   if !isVar(r.poArgs[0], v) || !isImm(r.poArgs[1], 1) { return null }
   const wrote: {[i32]: boolean} = Map()
   wrote[TOP_LABEL - top] = true
-  let cnt = 0
-  let k = at + 1
-  while k < n - 3 {
-    const c = cheapCount(f, body[k], wrote)
-    if c < 0 { return null }
-    cnt = cnt + c
-    if cnt > UNROLL_MAX_NODES { return null }
-    k = k + 1
-  }
+  const lists: i32[] = []
+  const cnt = cheapRun(f, body.slice(at + 1, n - 3), v, wrote, lists)
+  if cnt < 0 || cnt > UNROLL_MAX_NODES { return null }
   if wrote[v] ?? false { return null }
+  for l in lists {
+    if wrote[l] ?? false { return null }
+  }
   if (
     bound is OVar
     && (bound.ov < 0
@@ -127,12 +126,7 @@ export function irUnrollFact(
   }
   if wrote[TOP_REACHED] ?? false { return null }
   if !(bound is OVar) && !(bound is OImm) { return null }
-  return {
-    ufVar: v,
-    ufBound: bound,
-    ufLe: test.poOp == "le",
-    ufIndexes: wrote[INDEXES] ?? false,
-  }
+  return { ufVar: v, ufBound: bound, ufLe: test.poOp == "le", ufLists: lists }
 }
 
 // The right side of the let among `body[0..at)` that defines temp `c`, or null.
@@ -151,14 +145,85 @@ function isVar(o: Opnd, v: i32): boolean { return o is OVar && o.ov == v }
 
 function isImm(o: Opnd, k: i64): boolean { return o is OImm && o.oiBits == k }
 
+// The statements run `ids` holds, as `cheapCount` counts them, or -1. Every list access in it
+// must be a check of a named list at `v` followed by the access it guards, the pair `irBce`'s
+// slack fact proves in each copy; the list goes in `lists`. Any other access, and a string's
+// read, whose clamp no proof removes, is one no copy proves, so the loop stays rolled.
+function cheapRun(
+  f: IrFn,
+  ids: i32[],
+  v: i32,
+  wrote: {[i32]: boolean},
+  lists: i32[],
+): i32 {
+  const noList: Opnd = { ov: -1 }
+  let cnt = 0
+  let j = 0
+  while j < ids.length {
+    const node = f.irNodes[ids[j]]
+    if node is SBoundsCheck {
+      if (
+        j + 1 >= ids.length
+        || !isVar(node.bcIx, v)
+        || !namedList(f, node.bcV)
+      ) {
+        return -1
+      }
+      if isStr(f, node.bcV) || !accessOf(f, ids[j + 1], true, node.bcV, v) {
+        return -1
+      }
+      const l = node.bcV
+      if l is OVar && !hasVar(lists, l.ov) { lists.push(l.ov) }
+    } else if accessOf(f, ids[j], false, noList, v) {
+      if j == 0 || !(f.irNodes[ids[j - 1]] is SBoundsCheck) { return -1 }
+    }
+    const c = cheapCount(f, ids[j], v, wrote, lists)
+    if c < 0 { return -1 }
+    cnt = cnt + c
+    j = j + 1
+  }
+  return cnt
+}
+
+// Whether node `id` is a list read or store: any, or with `only` one of list `l` at index `v`.
+function accessOf(f: IrFn, id: i32, only: boolean, l: Opnd, v: i32): boolean {
+  const n = f.irNodes[id]
+  if n is SListSet { return !only || (sameVar(n.lsV, l) && isVar(n.lsIx, v)) }
+  if !(n is SLet) { return false }
+  const r = n.lRhs
+  if !(r is RListGet) { return false }
+  return !only || (sameVar(r.lgV, l) && isVar(r.lgIx, v))
+}
+
+// Whether list operand `o` is a string, whose byte read writes its clamp whatever `irBce` proves.
+function isStr(f: IrFn, o: Opnd): boolean {
+  return o is OVar && o.ov >= 0 && repPrim(f.irVars[o.ov].vRep) == "str"
+}
+
+function hasVar(xs: i32[], x: i32): boolean {
+  for y in xs {
+    if y == x { return true }
+  }
+  return false
+}
+
+function sameVar(a: Opnd, b: Opnd): boolean {
+  return a is OVar && b is OVar && a.ov == b.ov
+}
+
 // The statements node `id` holds, itself included, recording each variable it writes into
 // `wrote`; -1 when one of them is outside the cheap set.
-function cheapCount(f: IrFn, id: i32, wrote: {[i32]: boolean}): i32 {
+function cheapCount(
+  f: IrFn,
+  id: i32,
+  v: i32,
+  wrote: {[i32]: boolean},
+  lists: i32[],
+): i32 {
   const node = f.irNodes[id]
   match node {
     SLet => {
       if !cheapRhs(f, node.lRhs) { return -1 }
-      if node.lRhs is RListGet { wrote[INDEXES] = true }
       wrote[node.lDst] = true
       return 1
     }
@@ -170,18 +235,13 @@ function cheapCount(f: IrFn, id: i32, wrote: {[i32]: boolean}): i32 {
       return 1
     }
     SListSet => {
-      wrote[INDEXES] = true
       return if namedList(f, node.lsV) { 1 } else { -1 }
     }
     SBr => {
       if wrote[TOP_LABEL - node.brLabel] ?? false { wrote[TOP_REACHED] = true }
       return 1
     }
-    SBoundsCheck => {
-      wrote[INDEXES] = true
-      return 1
-    }
-    SSetField | SGlobalSet | SReturn | STrap => {
+    SBoundsCheck | SSetField | SGlobalSet | SReturn | STrap => {
       return 1
     }
     SIf | SBlock => {
@@ -190,11 +250,9 @@ function cheapCount(f: IrFn, id: i32, wrote: {[i32]: boolean}): i32 {
       irPushBodies(f, id, subs, pos)
       let cnt = 1
       for s in subs {
-        for k in s {
-          const c = cheapCount(f, k, wrote)
-          if c < 0 { return -1 }
-          cnt = cnt + c
-        }
+        const c = cheapRun(f, s, v, wrote, lists)
+        if c < 0 { return -1 }
+        cnt = cnt + c
       }
       return cnt
     }

@@ -19942,9 +19942,10 @@ function unrolledMain(
   const d = if fa.ufLe { UNROLL_COPIES - 2 } else { UNROLL_COPIES - 1 }
   const intMin = -2147483647 - 1
   const bo = fa.ufBound
-  // A copy's index is proven by the slack fact only under a length bound; otherwise each copy
-  // would keep its own guard.
-  if fa.ufIndexes && !boundIsLength(b, bo) { return 0 }
+  // A copy's access is proven by the slack fact only under its own list's length; otherwise each
+  // copy would keep its own guard.
+  if fa.ufLists.length > 1 { return 0 }
+  if fa.ufLists.length == 1 && boundListOf(b, bo) != fa.ufLists[0] { return 0 }
   let lim: Opnd = bo
   if bo is OImm {
     if bo.oiBits < (intMin + d) as i64 { return 0 }
@@ -20063,23 +20064,30 @@ function unrolledMain(
 // Whether `o` is a local that body `b` last set to a list's length, or that length less a
 // constant in `[0, 2^30]`: neither can wrap when a few more are subtracted.
 function boundIsLength(b: i32[], o: Opnd): boolean {
-  if !(o is OVar) { return false }
+  return boundListOf(b, o) != -1
+}
+
+// The list variable whose length, less a constant, bound `o` was last set to in `b`; -2 for the
+// length of a list that is not a variable; -1 when `o` is not such a length.
+function boundListOf(b: i32[], o: Opnd): i32 {
+  if !(o is OVar) { return -1 }
   let k = b.length - 1
   while k >= 0 {
     const a = ib.irNodes[b[k]]
     if a is SAssign && a.asDst == o.ov {
-      const r = letRhsIn(b, k, a.asSrc)
-      if r is RListLen { return true }
-      if !(r is RPrimOp) || r.poOp != "sub" || r.poArgs.length != 2 {
-        return false
+      let r = letRhsIn(b, k, a.asSrc)
+      if r is RPrimOp && r.poOp == "sub" && r.poArgs.length == 2 {
+        const m = r.poArgs[1]
+        if !(m is OImm) || m.oiBits < 0 || m.oiBits > 1073741824 { return -1 }
+        r = letRhsIn(b, k, r.poArgs[0])
       }
-      const m = r.poArgs[1]
-      if !(m is OImm) || m.oiBits < 0 || m.oiBits > 1073741824 { return false }
-      return letRhsIn(b, k, r.poArgs[0]) is RListLen
+      if !(r is RListLen) { return -1 }
+      const l = r.llV
+      return if l is OVar && l.ov >= 0 { l.ov } else { -2 }
     }
     k = k - 1
   }
-  return false
+  return -1
 }
 
 // The right side of the let among `b[0..at)` that defines temp `t`, or null.
