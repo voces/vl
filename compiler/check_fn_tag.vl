@@ -2577,11 +2577,19 @@ function ftIsStore(b: BinExpr): boolean {
 
 // Whether read `x`, an element of list literal `p` that a binding holds, is a leaf a plan tagged
 // for a set other than `s`: it is that set's id, which no closure holds, and the calls through it
-// are that set's dispatches (D18008). A read handed to a parameter is the instance's to type.
+// are that set's dispatches (D18008). A plan not yet committed answers false; a decision's tags
+// only grow (`fnTagMark`) until the next starts over. A list handed on is the instance's.
 function ftOtherTaggedRead(x: i32, p: i32, s: i32): boolean {
   if p < 0 || !(nodeAt(p) is ArrayLit) { return false }
   const up = if cwIxCovers(p) { cwIxUp[p] } else { -1 }
-  if up < 0 || !(nodeAt(up) is LetDecl) { return false }
+  const un = if up >= 0 && up < P.nodes.length { nodeAt(up) } else { null }
+  if !(un is LetDecl) || un.letKw != "const" || declHasExportKw(up) {
+    return false
+  }
+  // Read only as the base of a call through an element: no read hands the list on.
+  ftDirectCountsGrow()
+  const ecs = ftLetElemCalls[up] ?? []
+  if ecs.length == 0 || (ftLetRefs[up] ?? 0) != ecs.length { return false }
   for r in ftRecs {
     let j = 0
     while j < r.s.length && j < r.leaves.length {
@@ -2594,8 +2602,10 @@ function ftOtherTaggedRead(x: i32, p: i32, s: i32): boolean {
   return false
 }
 
-// Whether call `x` through another tagged set hands back only `s`'s values: each member's result
-// slot holds `s` and every value it returns is one (D18008). The dispatch's result is its arm's.
+// Whether call `x` through another set `cs` hands back only `s`'s values: each member's result
+// slot holds `s` and every value it returns is one (D18008). The dispatch's result is its arm's, so
+// `cs` is tagged with `s`, planned with it where no earlier plan of this decision tagged it; a
+// decision's tags only grow, so an earlier one stands while `s` does.
 function ftSetCallValuesOk(
   x: i32,
   s: i32,
@@ -2604,19 +2614,43 @@ function ftSetCallValuesOk(
   ids: i32[],
 ): boolean {
   const cs = fnTagCallSetOf(x)
-  if cs < 0 || cs == s || !fnTagSetIsTagged(cs) { return false }
-  const ms = fnTagMembers(cs)
-  for m in ms {
-    if !ftRetCarries(m, s) { return false }
+  if cs < 0 || cs == s { return false }
+  // Members returning calls through each other's sets reach this again: a revisit decides nothing.
+  if ftSetCallSeenHas(cs, s) { return false }
+  if (
+    !fnTagSetIsTagged(cs)
+    && !i32ListHas(ftAssume, cs)
+    && !i32ListHas(ftSubNeed, cs)
+  ) {
+    ftSubNeed.push(cs)
   }
-  for m in ms {
+  ftSetCallSeen.push(cs)
+  ftSetCallSeen.push(s)
+  let ok = true
+  for m in fnTagMembers(cs) {
     const f = nodeAt(m)
-    if !(f is FuncDecl) { return false }
-    const vs: i32[] = []
-    collectRetValues(f.fnBody, vs)
-    if !ftValuesOk(vs, s, ds, leaves, ids) { return false }
+    if ok && (!(f is FuncDecl) || !ftRetCarries(m, s)) { ok = false }
+    if ok && f is FuncDecl {
+      const vs: i32[] = []
+      collectRetValues(f.fnBody, vs)
+      ok = ftValuesOk(vs, s, ds, leaves, ids)
+    }
   }
-  return true
+  ftSetCallSeen.pop()
+  ftSetCallSeen.pop()
+  return ok
+}
+
+// The `(cs, s)` pairs `ftSetCallValuesOk` is reading, outermost first.
+let ftSetCallSeen: i32[] = []
+
+function ftSetCallSeenHas(cs: i32, s: i32): boolean {
+  let i = 0
+  while i + 1 < ftSetCallSeen.length {
+    if ftSetCallSeen[i] == cs && ftSetCallSeen[i + 1] == s { return true }
+    i = i + 2
+  }
+  return false
 }
 
 // Whether the result slot of function `f` holds set `s` or its `F | null`.
@@ -4433,7 +4467,8 @@ function ftDirectCountsGrow() {
         const cf = n.callFn
         const isId = cf >= 0 && cf < P.nodes.length && nodeAt(cf) is Ident
         // A dispatch's arm calls its member where the dispatch does, which the read the dispatch
-        // is made through already counts: its callee is no reference of its own (D18008).
+        // is made through already counts: its callee is no reference of its own, so a member
+        // `ftNeverRuns` reads is still named by that read (D18008). `ftArmBind` notes each arm.
         const arm = fnTagArmMemberOf(x) >= 0
         const d = if isId && !arm { identFnDeclOf(cf) } else { -1 }
         const armFn = if isId && arm { identFnDeclOf(cf) } else { -1 }
