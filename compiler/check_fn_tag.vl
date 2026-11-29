@@ -1,4 +1,3 @@
-import { ckLateNote } from "./check_stats"
 import { nodePos } from "./fmt_util"
 import { quietEnterFlat, quietLeaveFlat } from "./check_cursor"
 import { isFnArmNodes, isVarTyIxOf } from "./check_list_union"
@@ -218,7 +217,6 @@ import {
   arrowFactFnOf,
   arrowFactRsOf,
   arrowFactSetOf,
-  arrowFactFnOf,
   arrowSeedsEstablished,
   arrowFactArgsSettled,
   arrowFacts,
@@ -463,9 +461,6 @@ export function fnTagDecide(rootIx: i32) {
     arrowFactsBuild()
     ftCheckFacts = arrowFacts()
     for f in ftCheckFacts { ftCheckFactSets[arrowFactSetOf(f)] = true }
-    ftKeptFactSets = Map()
-    ftKeptTried = Map()
-    for f in ftCheckFacts { ftKeptFactSets[arrowFactSetOf(f)] = true }
   }
   // The decision after the elaboration sees the deliveries the check's decision took.
   // A delivery is noted at its site; an eta adapter built there is read as that delivery, its
@@ -525,7 +520,7 @@ export function fnTagDecide(rootIx: i32) {
         ftTry(rootIx, s, calls, mint)
       }
     }
-    // EXPERIMENT: the check's retry also asks every set an arrow fact names.
+    // The check's retry also asks every set an arrow fact names whose facts are complete.
     if !ftLate {
       for f in ftCheckFacts {
         const s = arrowFactSetOf(f)
@@ -781,67 +776,7 @@ let ftFrozen: i32[] = []
 // the check's sets kept: 0 when it tags no more sets, 1 when it tags more, 10 more when it tags a
 // set the check refused with every call's facts (a second decider), 20 when an instance call
 // through a tagged set lacks an arm, 40 when one meets a key the check's facts lacked.
-function ftLateNote(code: i32) {
-  const now = fnTagTaggedSets()
-  let grew = 0
-  for s in now {
-    if !i32ListHas(ftWas, s) {
-      grew = grew + 1
-      let why = "untried"
-      if i32ListHas(ftRetryRefused, s) {
-        why = "outside"
-      } else if arrowSetOpen(s) {
-        why = "open"
-      } else if arrowSetSplit(s) {
-        why = "split"
-      } else if ftKeptTried[s] ?? false {
-        why = "tried"
-      } else if (ftKeptFactSets[s] ?? false) || i32ListHas(setBindHandedSets(), s) {
-        why = "fact-not-tried"
-      }
-      ckLateNote("ftlate set " + why)
-      let mn = ""
-      for m in fnTagMembers(s) {
-        const mf = nodeAt(m)
-        if mf is FuncDecl { mn = mn + mf.fnName + "," }
-      }
-      let fs = ""
-      for f in ftCheckFacts { fs = fs + i32ToStr(arrowFactSetOf(f)) + "," }
-      ckLateNote("ftlate setid " + i32ToStr(s) + " members " + mn + " checkfacts " + fs)
-      if why == "untried" || why == "fact-not-tried" || why == "tried" {
-        const root = ftLateRootOf[s] ?? -1
-        let rk = "other"
-        if root == s { rk = "self" }
-        if root < 0 { rk = "none" }
-        ckLateNote("ftlate root " + rk)
-        let rs = s
-        if root >= 0 { rs = root }
-        const cs = ftLateCallsOf[rs] ?? []
-        if cs.length == 0 { ckLateNote("ftlate shape nocall") }
-        for c in cs {
-          ckLateNote("ftlate shape " + ftShapeOf(c))
-          const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
-          if cn is Call { ckLateNote("ftlate prov " + ftProvOf(cn.callFn)) }
-          if ftSelfApp(c) { ckLateNote("ftlate selfapp") }
-        }
-        let gen = false
-        for m in fnTagMembers(s) {
-          const mf = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
-          if mf is FuncDecl && mf.fnTyParams.length > 0 { gen = true }
-        }
-        if gen { ckLateNote("ftlate generic-member") }
-      }
-    }
-  }
-  ckLateNote("ftlate call code " + i32ToStr(code) + " grew " + i32ToStr(grew))
-  return 0
-}
 export function fnTagRedecide(rootIx: i32): i32 {
-  const r = fnTagRedecideGo(rootIx)
-  ftLateNote(r)
-  return r
-}
-function fnTagRedecideGo(rootIx: i32): i32 {
   ftWas = fnTagTaggedSets()
   const never0 = ftNeverTagged.length
   if !ftLateRan {
@@ -975,112 +910,7 @@ function ftStoredAt(v: i32, s: i32): boolean {
 // Tags set `s` when every node carrying it is a place an id can stand, and builds each call's
 // member calls. A read of a smaller set stored where `s` is held is decided with it: both are
 // tagged or neither, since the store hands the smaller set's id on as one of `s`.
-let ftLateCallsOf: {[i32]: i32[]} = Map()
-let ftKeptFactSets: {[i32]: boolean} = Map()
-let ftKeptTried: {[i32]: boolean} = Map()
-let ftLateRootOf: {[i32]: i32} = Map()
-function ftShapeOf(c: i32): string {
-  const n = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
-  if !(n is Call) { return "notcall" }
-  const x = parenPeelIx(n.callFn)
-  const e = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
-  if e is Index { return "elem" }
-  if e is Member { return "field" }
-  if e is Call { return "callres" }
-  if e is Ident {
-    const d = identDeclOf(x)
-    const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-    if dn is Param { return "param" }
-    if dn is LetDecl { return if dn.letKw == "let" { "let" } else { "const" } }
-    return "ident-other"
-  }
-  return "other"
-}
-function ftProvOf(x0: i32): string {
-  let x = parenPeelIx(x0)
-  let out = ""
-  let k = 0
-  while k < 10 {
-    k = k + 1
-    const e = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
-    if e is Index {
-      out = out + "idx>"
-      x = parenPeelIx(e.idxArr)
-    } else if e is Member {
-      out = out + "fld>"
-      x = parenPeelIx(e.memObj)
-    } else if e is Call {
-      const cf = parenPeelIx(e.callFn)
-      const cfn = if cf >= 0 && cf < P.nodes.length { nodeAt(cf) } else { null }
-      if cfn is Member && cfn.memProp == "get" {
-        out = out + "get>"
-        x = parenPeelIx(cfn.memObj)
-      } else {
-        return out + "callres"
-      }
-    } else if e is Ident {
-      const d = identDeclOf(x)
-      const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-      if dn is Param {
-        if dn.parType < 0 { return out + "hparam" }
-        return out + "aparam"
-      }
-      if dn is LetDecl {
-        if dn.letType >= 0 { return out + "annlet" }
-        if dn.letKw == "let" { out = out + "walias>" } else { out = out + "alias>" }
-        x = parenPeelIx(dn.letInit)
-      } else if dn is FuncDecl {
-        return out + "fn"
-      } else {
-        return out + "ident"
-      }
-    } else if e is ArrayLit {
-      out = out + "lit>"
-      let hit = -1
-      for el in e.arrElems {
-        if hit < 0 {
-          const pv = ftProvOf(el)
-          if pv.length >= 6 && pv.slice(pv.length - 6, pv.length) == "hparam" { hit = el }
-        }
-      }
-      if hit < 0 { return out + "closed" }
-      x = parenPeelIx(hit)
-    } else {
-      return out + "other"
-    }
-  }
-  return out + "deep"
-}
-function ftSelfApp(c: i32): boolean {
-  const n = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
-  if !(n is Call) { return false }
-  const f = parenPeelIx(n.callFn)
-  const fn0 = if f >= 0 && f < P.nodes.length { nodeAt(f) } else { null }
-  if !(fn0 is Ident) { return false }
-  const d = identDeclOf(f)
-  for a in n.callArgs {
-    const an = nodeAt(parenPeelIx(a))
-    if an is Call {
-      const g = parenPeelIx(an.callFn)
-      if nodeAt(g) is Ident && identDeclOf(g) == d { return true }
-    }
-  }
-  return false
-}
 function ftTry(rootIx: i32, s: i32, calls: i32[], mint: i32[]) {
-  if ftLate {
-    const mine: i32[] = []
-    for c in calls { if fnTagCallSetOf(c) == s { mine.push(c) } }
-    for r in mint {
-      if mintFactSetOf(r) == s { mine.push(mintFactCallOf(r)) }
-    }
-    ftLateCallsOf[s] = mine
-    ftTryWith(rootIx, s, calls, mint)
-    if fnTagSetIsTagged(s) {
-      for x in ftP.s { if (ftLateRootOf[x] ?? -1) < 0 { ftLateRootOf[x] = s } }
-    }
-    return 0
-  }
   ftTryWith(rootIx, s, calls, mint)
   // Before the elaboration, a set its own reading leaves undecided is asked again with the
   // arrow rule's facts, which stand for the instances' calls the elaboration has not yet made.
@@ -1092,7 +922,6 @@ function ftTry(rootIx: i32, s: i32, calls: i32[], mint: i32[]) {
   ) {
     ftUseArrow = true
     ftFactRefused = false
-    ftKeptTried[s] = true
     ftTryWith(rootIx, s, calls, ftCheckFacts)
     ftUseArrow = false
     if fnTagSetIsTagged(s) {
@@ -1502,9 +1331,9 @@ function ftCommit(rootIx: i32, k: i32, calls: i32[], mint: i32[]) {
   return 0
 }
 
-// Whether call `c`'s callee is derived from a join (`??`, `||`, `if`, `match`): walked back
-// through `const` and `let` inits, field and element reads and method calls to where its value is
-// made. A join can hold values outside the set the call's row names, held as closures there.
+// Whether call `c`'s callee is read out of a join (`??`, `||`, `if`, `match`) or a list or record
+// literal, walked back through bindings, reads and method calls. A shape gate: the join's own set is
+// built after the check, and a value outside the row's set is held there as a closure (D18021).
 function ftCalleeJoined(c: i32): boolean {
   const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
   if !(cn is Call) { return false }
@@ -1514,7 +1343,7 @@ function ftCalleeJoined(c: i32): boolean {
     n = n + 1
     const vn = nodeAt(v)
     if vn is BinExpr && (vn.binOp == "??" || vn.binOp == "||") { return true }
-    if vn is IfStmt || vn is MatchExpr { return true }
+    if vn is IfStmt || vn is MatchExpr || vn is ArrayLit || vn is ObjLit { return true }
     if vn is Member {
       v = parenPeelIx(vn.memObj)
     } else if vn is Index {
