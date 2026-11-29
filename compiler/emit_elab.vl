@@ -191,6 +191,7 @@ import {
   cwCalleeArgOff,
   cwCalleeDeclOf,
   cwDeclAssigned,
+  cwDeclFnWrites,
   cwFieldNameOf,
   cwFnCalls,
   cwFnValueDeclOf,
@@ -14836,6 +14837,22 @@ function elabWrittenRep(ix: i32, hole: string, t: i32): i32 {
   return elabReplaceFnTy(t, sig, 0)
 }
 
+// The signature every function a plain `p = f` write of parameter `pd` stores has, a generic one
+// at its D4551 default; -1 when nothing writes it, a write stores a non-function, or two disagree.
+function elabParamWriteSig(pd: i32): i32 {
+  const fns = cwDeclFnWrites(pd)
+  if fns.length == 0 || fns[0] < 0 { return -1 }
+  let sig = -1
+  for fd in fns {
+    let st = nodeTyIxOf(fd)
+    if st >= 0 && !elabTyClosed(st) { st = elabDefaultSig(fd) }
+    if st < 0 || !elabTyClosed(st) { return -1 }
+    if sig >= 0 && !tySameSealed(sig, st) { return -1 }
+    sig = st
+  }
+  return sig
+}
+
 // Appends to `out` each value the code under `ix`, outside a nested function, writes into the
 // parameter `pd`'s slots: `pd.push(v)`, `pd.unshift(v)`, `pd.set(k, v)` and `pd[i] = v`.
 function elabParamWrites(ix: i32, pd: i32, out: i32[]) {
@@ -17707,6 +17724,8 @@ function elabSetArgBind(ix: i32, names: string[], tys: i32[], k: i32): i32[] {
       && !fnTagTyIsTagged(st)
     ) {
       const hn = elabHoleRootName(nodeTyIxOf(f.fnParams[i]))
+      // A parameter the body writes holds the written functions too, so it binds their signature.
+      const ws = if tyAt(stub) is TyFunc { elabParamWriteSig(f.fnParams[i]) } else { -1 }
       let j = 0
       while j < names.length && j < out.length {
         if hn != "" && names[j] == hn && (tys[j] < 0 || tyHasTyVar(tys[j])) {
@@ -17714,7 +17733,7 @@ function elabSetArgBind(ix: i32, names: string[], tys: i32[], k: i32): i32[] {
             out = tys.slice(0, tys.length)
             copied = true
           }
-          out[j] = stub
+          out[j] = if ws >= 0 { ws } else { stub }
         }
         j = j + 1
       }
