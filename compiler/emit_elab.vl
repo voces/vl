@@ -2610,23 +2610,31 @@ function elabHoleRowSetSrc(
 }
 
 // The set argument `a` names for a producer's `setSrc`: its checked type where that names one, else,
-// in instance `from`'s re-check, the set `from` states for the parameter `a` reads (-2 where that is
-// ambiguous); -1 when neither names one.
+// in instance `from`'s re-check, the set stated for the parameter `a` reads by the instance of its
+// function that encloses `from` (`from` itself, or a parent a lambda captures it from); -2 where
+// that is ambiguous, -1 when neither names one.
 function elabArgSetSrc(a: i32, from: i32): i32 {
   const at = elabCheckedTyOf(a)
   if elabTyNamesSet(at) { return at }
-  if from < 0 || from >= ekDecl.length { return -1 }
-  const fd = nodeAt(ekDecl[from])
   const p = identDeclOf(a)
-  if !(fd is FuncDecl) || p < 0 { return -1 }
-  let j = 0
-  while j < fd.fnParams.length {
-    if fd.fnParams[j] == p {
-      const nm = elabParamTyVarName(fd, j)
-      if nm == "" { return -1 }
-      return elabBindSetOf(from, nm)
+  if p < 0 { return -1 }
+  const seen: i32[] = []
+  let k = from
+  while k >= 0 && k < ekDecl.length && !i32ListHas(seen, k) {
+    seen.push(k)
+    const fd = nodeAt(ekDecl[k])
+    if fd is FuncDecl {
+      let j = 0
+      while j < fd.fnParams.length {
+        if fd.fnParams[j] == p {
+          const nm = elabParamTyVarName(fd, j)
+          if nm == "" { return -1 }
+          return elabBindSetOf(k, nm)
+        }
+        j = j + 1
+      }
     }
-    j = j + 1
+    k = if k < ekParent.length { ekParent[k] } else { -1 }
   }
   return -1
 }
@@ -2642,6 +2650,28 @@ function elabHoleRowCallsDecl(pc: i32, decl: i32): boolean {
   const ds: i32[] = []
   elabFnIdsIn(elabCheckedTyOf(fx), ds, [])
   return i32ListHas(ds, decl)
+}
+
+// `setSrc` for call `ix` of `decl` in instance `k`'s body, binding `names` at `tys`: each type that
+// names a set, else the set the call's argument states in `k` (`elabCallSetSrc`).
+function elabInstCallSetSrc(
+  ix: i32,
+  decl: i32,
+  names: string[],
+  tys: i32[],
+  k: i32,
+): i32[] {
+  const via = elabCallSetSrc(ix, decl, names, k)
+  const out: i32[] = []
+  let i = 0
+  while i < names.length {
+    const t = if i < tys.length { tys[i] } else { -1 }
+    out.push(
+      if elabTyNamesSet(t) { t } else if i < via.length { via[i] } else { -1 },
+    )
+    i = i + 1
+  }
+  return out
 }
 
 // For each binding of `names`, the set call `ix`'s argument to the parameter `decl` binds by that
@@ -3797,7 +3827,7 @@ function elabCkHeldSetTy(ck: i32, decl: i32, p: i32, at: i32): i32 {
   const tys: i32[] = []
   let i = 0
   while i < ekNames[ck].length && i < ekTys[ck].length {
-    const st = ekBindSetTy.get(i32ToStr(ck) + "|" + ekNames[ck][i]) ?? -1
+    const st = elabBindSetOf(ck, ekNames[ck][i])
     tys.push(if st >= 0 { st } else { ekTys[ck][i] })
     i = i + 1
   }
@@ -4681,7 +4711,13 @@ function elabOneAt(k: i32) {
       } else {
         elabReachNote(
           k,
-          elabEnqueue(elabCallD[c], cn, ct, k, ct),
+          elabEnqueue(
+            elabCallD[c],
+            cn,
+            ct,
+            k,
+            elabInstCallSetSrc(elabCallIx[c], elabCallD[c], cn, ct, k),
+          ),
           elabCallIx[c],
         )
       }
@@ -5515,9 +5551,10 @@ function elabKeySpeculative(k: i32): boolean {
     || (elabSigAltKeys[k] ?? false)
 }
 
-// Whether every call reaching instance `k` names the function `d` itself and hands, at the
-// parameter `c` calls through, a member of `c`'s set by name: the set's decision re-keys that pin
-// to the set, so it binds the parameter to no other set (G2e).
+// Whether every call reaching instance `k` names the function `d` itself, or goes through a value
+// whose call set is `d` alone, and hands, at the parameter `c` calls through, a member of `c`'s set
+// by name: the set's decision re-keys that pin to the set, so it binds the parameter to no other
+// set (G2e). An empty or unknown call set is no such value.
 function elabKeyCallsHandSet(k: i32, c: i32, d: i32): boolean {
   const cs = elabKeyCalls[k] ?? []
   if cs.length == 0 || (elabRepRowCalls[k] ?? []).length > 0 { return false }
@@ -5530,7 +5567,10 @@ function elabKeyCallsHandSet(k: i32, c: i32, d: i32): boolean {
   for x in cs {
     const xn = nodeAt(x)
     if !(xn is Call) || pi >= xn.callArgs.length { return false }
-    if calleeNamesDecl(xn.callFn) != d { return false }
+    const xm = fnTagMembers(fnTagCallSetOf(x))
+    if calleeNamesDecl(xn.callFn) != d && !(xm.length == 1 && xm[0] == d) {
+      return false
+    }
     const a = parenPeelIx(xn.callArgs[pi])
     if a < 0 || !(nodeAt(a) is Ident) || !i32ListHas(ms, identDeclOf(a)) {
       return false
