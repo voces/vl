@@ -1,0 +1,138 @@
+// Scalar replacement of local lists (review item 10, step 1): a list a function builds empty and
+// only pushes onto, indexes, measures and stores into by index never leaves the function, so it
+// can be held as a backing and a length in locals, with no header. This module decides which
+// locals qualify, once per variable from its complete use set; anything not proven local escapes.
+import {
+  IrFn,
+  IrNode,
+  OVar,
+  Opnd,
+  RListGet,
+  RListLen,
+  RListPush,
+  RMakeList,
+  SAssign,
+  SBoundsCheck,
+  SEffect,
+  SLet,
+  SListSet,
+  irRhsOpnds,
+} from "./ir"
+import { IrDu, irDuDefs, irDuOf, irDuUses } from "./ir_defuse"
+
+// The local lists of `f` that `irListSroa` may split, each as its alias class: the variable an
+// empty list literal defines, then every variable whose only definition copies a member (the
+// local a `const xs = []` moves the literal's temp into is one). A class is split only when every read of every
+// member is a push, an index read or store, a length, a bounds check, or a copy into the class.
+export function irListSroaClasses(f: IrFn): i32[][] {
+  const d = irDuOf(f)
+  const out: i32[][] = []
+  const taken: {[i32]: boolean} = Map()
+  let v = 0
+  while v < f.irVars.length {
+    if !(taken.get(v) ?? false) && irListSroaSource(f, d, v) == v {
+      const cls = aliasClass(f, d, v)
+      if cls.length > 0 {
+        for m in cls { taken[m] = true }
+        out.push(cls)
+      }
+    }
+    v = v + 1
+  }
+  return out
+}
+
+// The alias class rooted at `root`, or empty where a member escapes. A member is the root or a
+// variable whose only definition is an `SAssign` from a member; any other read escapes the class.
+function aliasClass(f: IrFn, d: IrDu, root: i32): i32[] {
+  const cls: i32[] = [root]
+  let i = 0
+  while i < cls.length {
+    const m = cls[i]
+    for u in irDuUses(d, m) {
+      if u < 0 || u >= f.irNodes.length { return [] }
+      const n = f.irNodes[u]
+      if n is SAssign && isVar(n.asSrc, m) {
+        const w = n.asDst
+        if w < 0 || w >= f.irVars.length || f.irVars[w].vKind == "param" {
+          return []
+        }
+        const wd = irDuDefs(d, w)
+        if wd.length != 1 || wd[0] != u { return [] }
+        if !i32Has(cls, w) { cls.push(w) }
+      } else if !useStaysLocal(n, m) {
+        return []
+      }
+    }
+    i = i + 1
+  }
+  return cls
+}
+
+function i32Has(xs: i32[], x: i32): boolean {
+  for y in xs {
+    if y == x { return true }
+  }
+  return false
+}
+
+// The empty-literal temp that `v`'s one definition moves into it, `v` itself where that
+// definition is the literal, or -1.
+export function irListSroaSource(f: IrFn, d: IrDu, v: i32): i32 {
+  if v < 0 || v >= f.irVars.length || f.irVars[v].vKind == "param" { return -1 }
+  const defs = irDuDefs(d, v)
+  if defs.length != 1 || defs[0] < 0 || defs[0] >= f.irNodes.length {
+    return -1
+  }
+  const dn = f.irNodes[defs[0]]
+  if dn is SLet { return if emptyLiteral(dn) { v } else { -1 } }
+  if !(dn is SAssign) { return -1 }
+  const src = dn.asSrc
+  if !(src is OVar) || src.ov < 0 || src.ov >= f.irVars.length { return -1 }
+  const t = src.ov
+  // The temp is the literal's alone: defined by it, and read by this move and nothing else.
+  const tDefs = irDuDefs(d, t)
+  const tUses = irDuUses(d, t)
+  if (
+    tDefs.length != 1
+    || tDefs[0] < 0
+    || tUses.length != 1
+    || tUses[0] != defs[0]
+  ) {
+    return -1
+  }
+  const tn = f.irNodes[tDefs[0]]
+  return if tn is SLet && emptyLiteral(tn) { t } else { -1 }
+}
+
+function emptyLiteral(n: SLet): boolean {
+  const r = n.lRhs
+  return r is RMakeList && r.mlElems.length == 0
+}
+
+function isVar(o: Opnd, v: i32): boolean { return o is OVar && o.ov == v }
+
+// Whether statement `n` reads `v` only as a list receiver the split form keeps.
+function useStaysLocal(n: IrNode, v: i32): boolean {
+  if n is SBoundsCheck { return isVar(n.bcV, v) && !isVar(n.bcIx, v) }
+  if n is SListSet {
+    return isVar(n.lsV, v) && !isVar(n.lsIx, v) && !isVar(n.lsSrc, v)
+  }
+  const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+  if r is RListPush {
+    const rv = r.lpV
+    return rv is OVar && rv.ov == v && !isVar(r.lpX, v)
+  }
+  if r is RListGet { return isVar(r.lgV, v) && !isVar(r.lgIx, v) }
+  if r is RListLen { return isVar(r.llV, v) }
+  // Any other right-hand side that reads the list reads it as a value, so the list escapes; a
+  // statement with none (a return, a store, a branch) is a value read too.
+  return r != null && !readsVar(irRhsOpnds(r), v)
+}
+
+function readsVar(os: Opnd[], v: i32): boolean {
+  for o in os {
+    if isVar(o, v) { return true }
+  }
+  return false
+}
