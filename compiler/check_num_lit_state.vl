@@ -39,6 +39,7 @@ import {
   tailPushBlockTail,
   tailPushIfArms,
   tailPushMatchArms,
+  tailValueLeaves,
   tsToName,
   ufcsModOfNode,
 } from "./ast"
@@ -164,6 +165,7 @@ import {
   cexPatternHex,
   cexRem,
   cexShift,
+  cexShrUCarrier,
 } from "./const_exact"
 import {
   f32LitOverflows,
@@ -345,6 +347,7 @@ export function lbiArenaReset() {
   cexFoldedText = Map()
   cexF32Lex = Map()
   cexNotTree = Map()
+  shruCarrier32 = Map()
   cexKeptRoot = Map()
   lbiKeptPlain = Map()
   return 0
@@ -528,6 +531,10 @@ let cexFoldedText: {[i32]: string} = Map()
 let cexF32Lex: {[i32]: string} = Map()
 // The operators a walk below another found to be no constant tree, so their own check pays none.
 export let cexNotTree: {[i32]: boolean} = Map()
+// The `>>>` operators of a literal tree under an `as%` whose carrier is `i32`: each shifts its
+// operand's 32-bit pattern, whatever width the tree computes at (DECISIONS.md, "Under `as%`, a
+// literal tree's `>>>` acts at the target's carrier width").
+export let shruCarrier32: {[i32]: boolean} = Map()
 // Set while a module initializer is folded before any scope exists: a name is read only as the
 // module literal `const` it names.
 export let cexModScan = false
@@ -1732,12 +1739,12 @@ export function cexEvalAt(ix: i32, depth: i32): Cex {
     if e.unOp == "~" { return cexNot(cexEvalAt(e.unArg, depth + 1)) }
     return cexNotConst()
   }
-  if e is BinExpr { return cexEvalBin(e, depth) }
+  if e is BinExpr { return cexEvalBin(e, ix, depth) }
   if e is Ident { return cexEvalName(ix, e.identName, depth) }
   return cexLeafNotConst()
 }
 
-function cexEvalBin(e: BinExpr, depth: i32): Cex {
+function cexEvalBin(e: BinExpr, ix: i32, depth: i32): Cex {
   if e.binCompound.length > 0 || !lbiArithOp(e.binOp) { return cexNotConst() }
   const l = cexEvalAt(e.binLeft, depth + 1)
   if !cexOk(l) { return l }
@@ -1758,8 +1765,33 @@ function cexEvalBin(e: BinExpr, depth: i32): Cex {
   if op == "/" { return cexDiv(l, r) }
   if op == "%" { return cexRem(l, r) }
   if op == "&" || op == "|" || op == "^" { return cexBitwise(l, r, op) }
+  if op == ">>>" && (shruCarrier32[ix] ?? false) { return cexShrUCarrier(l, r, 32) }
   return cexShift(l, r, op)
 }
+
+// Marks each `>>>` of the literal tree at `ix`, joins' tails included, as one an `as%` of `i32`
+// carrier wraps: it shifts its operand's 32-bit pattern. A tree with a non-literal leaf is left as
+// it is: the rule is about literal trees, whose width is otherwise the exact value's.
+export function shruCarrierMark(ix: i32, depth: i32) {
+  if ix < 0 || ix >= P.nodes.length || depth > CEX_DEPTH || litTreeOps(ix) < 0 { return 0 }
+  const e = nodeAt(ix)
+  if e is Paren { return shruCarrierMark(e.parInner, depth + 1) }
+  if e is Unary { return shruCarrierMark(e.unArg, depth + 1) }
+  if e is BinExpr {
+    if e.binOp == ">>>" { shruCarrier32[ix] = true }
+    shruCarrierMark(e.binLeft, depth + 1)
+    return shruCarrierMark(e.binRight, depth + 1)
+  }
+  const tails: i32[] = []
+  tailValueLeaves(ix, tails)
+  for t in tails {
+    if t != ix { shruCarrierMark(t, depth + 1) }
+  }
+  return 0
+}
+
+// Whether `>>>` at `ix` shifts its operand's 32-bit pattern (`shruCarrierMark`).
+export function shruCarrier32At(ix: i32): boolean { return shruCarrier32[ix] ?? false }
 
 // Whether the literal tree at `ix` holds a decimal outside `i32`, a negation folded into it.
 function cexWideDecAt(ix: i32, depth: i32): boolean {
