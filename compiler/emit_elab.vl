@@ -275,11 +275,13 @@ import {
   elabHoleRootName,
   elabHoleRowBindN,
   elabHoleRowBindT,
+  elabHoleRowCall,
   elabHoleRowDecl,
   elabHoleRowFrom,
   elabHoleRowN,
   elabHoleRowT,
   elabMakerBlock,
+  elabPinCallClear,
   elabPinsClosedSet,
   elabSnapDeclare,
   elabSnapIx,
@@ -291,6 +293,7 @@ import {
   elabUnboundCallN,
   elabUnboundCallT,
   elabWalkNowSet,
+  elabWideRowCall,
   elabWideRowDecl,
   elabWideRowFrom,
   elabWideRowN,
@@ -327,6 +330,7 @@ import {
   callBindCount,
   callBindIxAt,
   callBindNamesAt,
+  callBindRepDeliveredAt,
   callBindRepKeyedAt,
   callBindRepMixedAt,
   callBindRepTysAt,
@@ -1387,9 +1391,25 @@ let elabHoleDeferredOwn: boolean[] = []
 // reads an enclosing declaration's open types is enqueued under each instance of that
 // enclosing declaration instead, as those instances appear.
 function elabDrainHoleRows() {
+  // A row's call is noted inside that call's check, which restores the ambient on leaving.
+  if !elabPinCallClear() {
+    emitFail(
+      "emitProgram: internal: the checked call is still set outside a call's check (read by elabDrainHoleRows)",
+    )
+  }
   while elabHoleCur < elabHoleRowDecl.length {
     const r = elabHoleCur
-    if tysClosed(elabHoleRowT[r]) && elabHoleRowFrom[r] < ekDecl.length {
+    // A root row pinned at a call whose one key is delivered is that key: the call's bind row
+    // writes it (`callInstKeyDelivered`), so the row mints none of its own.
+    const pc = if r < elabHoleRowCall.length { elabHoleRowCall[r] } else { -1 }
+    const delivered = pc >= 0
+      && elabHoleRowFrom[r] < 0
+      && callInstKeyDelivered(pc)
+    if (
+      !delivered
+      && tysClosed(elabHoleRowT[r])
+      && elabHoleRowFrom[r] < ekDecl.length
+    ) {
       const d = elabHoleRowDecl[r]
       const from = elabHoleRowFrom[r]
       if from >= 0 {
@@ -1423,6 +1443,7 @@ function elabDrainHoleRows() {
         }
         elabReachNote(from, k0, -1)
         elabGuessing = false
+        elabOneKeyCheck(pc, from, k0)
         // A lambda pinned by the template check is also keyed under each instance of its
         // encloser, which is where mono asks for it.
         if from < 0 && elabLamPerEncl(d) && elabEncl.has(d) {
@@ -1440,12 +1461,16 @@ function elabDrainHoleRows() {
   let u = 0
   while u < elabUnboundCallIx.length {
     const uf = elabUnboundCallFrom[u]
-    const uk = elabEnqueue(
-      elabUnboundCallD[u],
+    const un: string[] = []
+    const ut: i32[] = []
+    callInstKeyBind(
+      elabUnboundCallIx[u],
       elabUnboundCallN[u],
       elabUnboundCallT[u],
-      uf,
+      un,
+      ut,
     )
+    const uk = elabEnqueue(elabUnboundCallD[u], un, ut, uf)
     elabArgCallNote(elabUnboundCallIx[u])
     if uk >= 0 && !(elabGuessKeys[uk] ?? false) {
       elabReachNote(uf, uk, elabUnboundCallIx[u])
@@ -1512,9 +1537,19 @@ function elabDrainWideRows() {
     const d = elabWideRowDecl[r]
     // A key past this run's table belongs to an earlier run; the instance that banked the row
     // banks it again when this run re-checks it (D15407).
+    const wc = if r < elabWideRowCall.length { elabWideRowCall[r] } else { -1 }
     if from >= ekDecl.length {
     } else if from >= 0 || elabParentFor(d, -1) != -2 {
-      const k = elabEnqueue(d, elabWideRowN[r], elabWideRowT[r], from)
+      // A row banked at a call is keyed at that call's one key (`callInstKeyBind`).
+      const wn: string[] = []
+      const wt: i32[] = []
+      if from < 0 && wc >= 0 {
+        callInstKeyBind(wc, elabWideRowN[r], elabWideRowT[r], wn, wt)
+      } else {
+        for x in elabWideRowN[r] { wn.push(x) }
+        for x in elabWideRowT[r] { wt.push(x) }
+      }
+      const k = elabEnqueue(d, wn, wt, from)
       const w = if k >= 0 { elabWidenedRet(elabRetOf(k), elabWideRowRet[r]) } else { -1 }
       if w >= 0 { elabWideTwin(k, w, from) }
     }
@@ -2473,6 +2508,7 @@ function elabWideTwin(k: i32, w: i32, from: i32): i32 {
   if elabGuessKeys[k] ?? false { elabGuessKeys[k2] = true }
   if elabReprKeys[k] ?? false { elabReprKeys[k2] = true }
   if elabSigAltKeys[k] ?? false { elabSigAltKeys[k2] = true }
+  if ekRepKeyed[k] ?? false { ekRepKeyed[k2] = true }
   if elabRunDone && !elabSpecChecking {
     elabLateNames.push(elabLateName(ekDecl[k]))
   }
@@ -2672,6 +2708,7 @@ export function elabSpecInst(
   const k2 = ekDecl.length
   ekIndex[key] = k2
   ekSpecBase[k2] = base
+  if base >= 0 && (ekRepKeyed[base] ?? false) { ekRepKeyed[k2] = true }
   ekSpecPs[k2] = ps
   ekSpecDs[k2] = ds
   const names: string[] = []
@@ -2753,8 +2790,9 @@ function elabDemandFrom(
     return lk
   }
   // An argument holding a tagged set binds its hole parameter to the set itself, which no
-  // checker instance at the set's rep has.
-  const tagged = elabCallTaggedArgs(call, decl, from)
+  // checker instance at the set's rep has, unless the call's one key is a delivered closure.
+  const tagged = !callInstKeyDelivered(call)
+    && elabCallTaggedArgs(call, decl, from)
   const unheld = elabPinsUnheld(call, pTys)
   // A value-instance pin is an entry the call's own key lacks, so that key is no answer (D17878).
   let valPin = false
@@ -4981,13 +5019,19 @@ function elabMintFactsPass(): i32 {
   }
   elabBundleForwardsJoin()
   // A set one instance calls through a parameter that another instance of the same function
-  // binds to no set has no one rep there, so it is partial.
+  // binds to no set has no one rep there, so it is partial. A call only uncalled instances of a
+  // named function make is no instance's call: which of them the walk reached first is not the
+  // program's fact. A lambda's instance is called through a binding, which no call row records.
   for c in elabMintCalls.keys() {
     const at = elabMintCalls[c] ?? []
+    let called = false
+    for a in at {
+      if !elabKeyUncalled(a) || !elabKeyOfNamedFn(a) { called = true }
+    }
     const d = if at.length > 0 { ekDecl[at[0]] } else { -1 }
-    let all = d >= 0
+    let all = d >= 0 || !called
     let kk = 0
-    while all && kk < ekDecl.length {
+    while all && called && kk < ekDecl.length {
       if (
         ekDecl[kk] == d
         && !i32ListHas(at, kk)
@@ -5004,13 +5048,26 @@ function elabMintFactsPass(): i32 {
       }
       kk = kk + 1
     }
-    if !all { mintSetPartialNote(elabMintSets[c] ?? -1) }
+    // Each instance's own set for the call, not the last one walked.
+    if !all {
+      for a in at {
+        mintSetPartialNote(
+          elabCallInstSets[i32ToStr(a) + "|" + i32ToStr(c)] ?? -1,
+        )
+      }
+      mintSetPartialNote(elabMintSets[c] ?? -1)
+    }
   }
   // A delivery to a closed function type is a fact the decision reads too.
   return n + mintCloRows()
 }
 
 // Whether instance `k` is reached by no call, as a checker pin a later decision outdated is.
+function elabKeyOfNamedFn(k: i32): boolean {
+  const dn = nodeAt(ekDecl[k])
+  return dn is FuncDecl && !fnNameIsLambda(dn.fnName)
+}
+
 function elabKeyUncalled(k: i32): boolean {
   return (elabKeyCalls[k] ?? []).length == 0
     && (elabRepRowCalls[k] ?? []).length == 0
@@ -17092,6 +17149,16 @@ function elabSetArgBind(ix: i32, names: string[], tys: i32[], k: i32): i32[] {
     }
     i = i + 1
   }
+  // The call's one key decides the bindings it fixes (`callInstKeyTyOf`).
+  if callInstKeyDelivered(ix) {
+    if !copied { out = tys.slice(0, tys.length) }
+    let q = 0
+    while q < names.length && q < out.length {
+      const kt = callInstKeyTyOf(ix, names[q])
+      if kt >= 0 { out[q] = kt }
+      q = q + 1
+    }
+  }
   return elabHoleIdentityBind(ix, d, f, names, out)
 }
 
@@ -21253,6 +21320,93 @@ export function elabArgBuiltTy(arg: i32): i32 {
   return -1
 }
 
+// Whether call `ix`'s one instance key is its rep row's delivered closure (`cbaRowDelivered`):
+// the decision every writer of the call's key reads.
+export function callInstKeyDelivered(ix: i32): boolean {
+  return ix >= 0 && callBindRepDeliveredAt(callBindRowOf(ix))
+}
+
+// The type call `ix`'s one key binds `name` at where that key is delivered; -1 otherwise.
+export function callInstKeyTyOf(ix: i32, name: string): i32 {
+  if !callInstKeyDelivered(ix) { return -1 }
+  const r = callBindRowOf(ix)
+  const rn = callBindNamesAt(r)
+  const rt = callBindRepTysAt(r)
+  let i = 0
+  while i < rn.length && i < rt.length {
+    if rn[i] == name { return rt[i] }
+    i = i + 1
+  }
+  return -1
+}
+
+// The binding a writer keys call `ix` at, from its own binding `names`/`tys`, into `outN`/`outT`:
+// where the call's key is delivered, each name its rep row binds takes the row's type, so every
+// writer reaches the call's one key; else the writer's own.
+export function callInstKeyBind(
+  ix: i32,
+  names: string[],
+  tys: i32[],
+  outN: string[],
+  outT: i32[],
+) {
+  const r = if callInstKeyDelivered(ix) { callBindRowOf(ix) } else { -1 }
+  const rn = if r >= 0 { callBindNamesAt(r) } else { [] }
+  const rt = if r >= 0 { callBindRepTysAt(r) } else { [] }
+  let i = 0
+  while i < rn.length && i < rt.length {
+    outN.push(rn[i])
+    outT.push(rt[i])
+    i = i + 1
+  }
+  i = 0
+  while i < names.length && i < tys.length {
+    if !strListHas(rn, names[i]) {
+      outN.push(names[i])
+      outT.push(tys[i])
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// Refuses a second key `k` from `from` for call `ix`, keyed at a delivered closure, whose keys
+// `ks` already hold another from there: a call has one instance key.
+function elabOneKeyAt(ix: i32, ks: i32[], from: i32, k: i32) {
+  if !callInstKeyDelivered(ix) { return 0 }
+  let j = 0
+  while j + 1 < ks.length {
+    if ks[j] == from && ks[j + 1] != k {
+      return emitFailAt(
+        "a call has two instance keys, key "
+          + i32ToStr(ks[j + 1])
+          + " and key "
+          + i32ToStr(k),
+        ix,
+      )
+    }
+    j = j + 2
+  }
+  return 0
+}
+
+// Refuses key `k` a writer reached for call `pc` from `from` where it is not the key the call's bind
+// row gave it: a call has one instance key, and a second writer builds an instance its call never
+// reaches, at a rep the call does not deliver.
+export function elabOneKeyCheck(pc: i32, from: i32, k: i32) {
+  if pc < 0 || k < 0 || !callInstKeyDelivered(pc) { return 0 }
+  const ck = elabCallInstFrom(pc, from)
+  if ck < 0 || ck == k { return 0 }
+  return emitFailAt(
+    "a call has two instance keys: key "
+      + i32ToStr(ck)
+      + " from its bind row and key "
+      + i32ToStr(k)
+      + " from another writer",
+    pc,
+  )
+}
+
 // Unkeys each unbound call whose default instance does not check, so the call has no instance.
 function elabUnboundKeyDrop() {
   let u = 0
@@ -21287,6 +21441,7 @@ function elabReachNote(from: i32, k: i32, ix: i32) {
   if from >= 0 && from < ekReach.length { ekReach[from].push(k) }
   if ix >= 0 {
     const ks = elabCallKeys[ix] ?? []
+    elabOneKeyAt(ix, ks, from, k)
     ks.push(from)
     ks.push(k)
     elabCallKeys[ix] = ks

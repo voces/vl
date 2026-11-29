@@ -9,6 +9,11 @@ VL="${VL:-scripts/vl-host/target/release/vl}"
 SEED="${1:-build/vl-compiler.wasm}"
 dir="$("$VL" seed --cache-dir)"
 keep="$("$VL" seed --cache-files --compiler "$SEED")"
+# A derived working seed (`refresh-compiler.sh --optimized`) keeps its fixpoint's forms too: the
+# ratchets compile with the fixpoint.
+FIX="$(scripts/fixpoint-seed.sh "$SEED")"
+if [ "$FIX" != "$SEED" ]; then keep="$keep
+$("$VL" seed --cache-files --compiler "$FIX")"; fi
 for f in "$dir"/*.cwasm; do
   [ -e "$f" ] || continue
   if ! printf '%s\n' "$keep" | grep -qxF "$f"; then rm -f "$f" && echo "trimmed $(basename "$f")"; fi

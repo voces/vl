@@ -48,6 +48,15 @@
 # out is what ships, so the artifact downstream consumers use IS the proven
 # fixed point.
 #
+# --optimized: after the fixpoint is placed, keep it at build/vl-compiler.fixpoint.wasm and make
+# the WORKING seed its published form (scripts/optimize-seed.sh: binaryen 130 `-O`, inlining off,
+# refused unless it compiles the compiler back to the fixpoint byte for byte). A marker
+# `<seed>.optimized` names the fixpoint and its hash; every tool that measures the seed itself
+# reads the fixpoint through scripts/fixpoint-seed.sh. CI and the gate jobs refresh this way, where
+# many compiles follow one refresh; the local edit-refresh-run loop stays plain (DECISIONS.md, "The
+# published seed is binaryen `-O` without inlining"). VL_SEED_PLAIN=1 refuses the flag's work
+# loudly on a machine without binaryen and keeps the plain seed, never silently.
+#
 # --fuel-stash=<dir>: also warm the two `$VL_FUEL=1` sidecars of the seed that SHIPS, and leave
 # them in <dir> rather than in the seed cache, so a cache of the seed alone stays lean. Each rung's
 # candidate is warmed in the background while the next compile runs (single-threaded past its
@@ -67,6 +76,7 @@ ALLOW_REFETCH=0
 PROVE=0
 WARM_FUEL=--fuel
 FUEL_STASH=""
+OPTIMIZED=0
 for arg in "$@"; do
   case "$arg" in
     --no-fallback) FALLBACK=0 ;;
@@ -74,7 +84,8 @@ for arg in "$@"; do
     --prove-fixpoint) PROVE=1 ;;
     --no-fuel-sidecars) WARM_FUEL="" ;;
     --fuel-stash=*) FUEL_STASH="${arg#--fuel-stash=}" ;;
-    *) echo "usage: refresh-compiler.sh [--no-fallback] [--allow-refetch] [--prove-fixpoint] [--no-fuel-sidecars] [--fuel-stash=<dir>]" >&2; exit 2 ;;
+    --optimized) OPTIMIZED=1 ;;
+    *) echo "usage: refresh-compiler.sh [--no-fallback] [--allow-refetch] [--prove-fixpoint] [--no-fuel-sidecars] [--fuel-stash=<dir>] [--optimized]" >&2; exit 2 ;;
   esac
 done
 
@@ -110,6 +121,18 @@ fuel_warm() {
 FUEL_RUNG=next
 
 [ -x "$VL" ] || { echo "missing vl binary: $VL (cd scripts/vl-host && cargo build --release)"; exit 1; }
+FIX="$(dirname "$OUT")/$(basename "$OUT" .wasm).fixpoint.wasm"
+if [ "$OPTIMIZED" = 1 ] && [ "${VL_SEED_PLAIN:-0}" = 1 ]; then
+  echo "refresh-compiler: --optimized with VL_SEED_PLAIN=1: keeping the PLAIN working seed" >&2
+  OPTIMIZED=0
+fi
+if [ "$OPTIMIZED" = 1 ]; then
+  scripts/fetch-binaryen.sh > /dev/null || {
+    echo "ERROR: --optimized needs binaryen 130 (scripts/fetch-binaryen.sh failed)." >&2
+    echo "  Set VL_SEED_PLAIN=1 to refresh the plain seed instead; nothing falls back silently." >&2
+    exit 1
+  }
+fi
 # Missing seed: fetch the rolling `seed-latest` release, then fall through to the
 # self-compile below — the fetched seed need only compile current source.
 fetched=0
@@ -130,8 +153,17 @@ echo "== self-compile current compiler source with the seed =="
 # re-enter the TS stage-0 path. The fix is an explicit break-glass re-mint.
 selfcompile() { "$VL" build compiler/entry.vl -o "$WORK/next.wasm" --compiler "$SEED"; }
 
+# The seed's own plain fixpoint: the seed itself, or, for a working seed `--optimized` derived,
+# the fixpoint beside it. Every derived form compiles to the same bytes, so the ladder compares
+# against this file. A marker that no longer matches only costs the ladder a rung.
+. scripts/lib/fixpoint-seed.sh
+SEEDFIX="$SEED"
+if [ -f "$SEED.optimized" ]; then
+  SEEDFIX="$(fixpoint_seed "$SEED")" || SEEDFIX="$SEED"
+fi
+
 # With --prove-fixpoint the seed itself is the one-compile rung's ship.
-if [ "$PROVE" = 1 ] && [ -s "$SEED" ]; then fuel_warm "$SEED" seed; fi
+if [ "$PROVE" = 1 ] && [ -s "$SEEDFIX" ]; then fuel_warm "$SEEDFIX" seed; fi
 ok=0
 if selfcompile; then ok=1; fi
 # STALE CACHED SEED: a WARM seed (a pre-existing build/vl-compiler.wasm, e.g. a CI
@@ -195,9 +227,9 @@ if [ "$PROVE" = 0 ]; then fuel_warm "$SHIP" next; fi
 
 if [ "$PROVE" = 1 ]; then
   echo "== fixpoint ladder: find the first self-reproducing stage =="
-  if cmp -s "$WORK/next.wasm" "$SEED"; then
+  if cmp -s "$WORK/next.wasm" "$SEEDFIX"; then
     echo "compile(seed) == seed — the seed IS the fixpoint (1 compile)"
-    SHIP="$SEED"
+    SHIP="$SEEDFIX"
     FUEL_RUNG=seed
   else
     # The likely ship is `next` (the two-compile rung), so its other engine tags are warmed
@@ -276,8 +308,24 @@ if [ "$SHIP" = "$SEED" ]; then
   # One-compile rung: the seed already sits at $SEED with a fresh sidecar; only
   # copy when the caller directed output elsewhere.
   [ "$SEED" = "$OUT" ] || cp "$SEED" "$OUT"
+elif [ "$SHIP" = "$SEEDFIX" ]; then
+  # One-compile rung of a derived seed: the fixpoint beside it ships, and stays where it is.
+  cp "$SHIP" "$OUT.refresh-tmp" && mv "$OUT.refresh-tmp" "$OUT"
 else
   mv "$SHIP" "$OUT"
+fi
+# $OUT is now the plain fixpoint. --optimized keeps it at $FIX and derives the working seed from it,
+# each file landing by rename in this order so a reader of $OUT never meets a derived seed without
+# its marker; without the flag, any earlier derivation's marker and fixpoint copy are removed.
+if [ "$OPTIMIZED" = 1 ]; then
+  cp "$OUT" "$FIX.refresh-tmp" && mv "$FIX.refresh-tmp" "$FIX"
+  echo "== derive the working seed: the published form of the fixpoint =="
+  VL_WASM_OPT="$(scripts/fetch-binaryen.sh)/wasm-opt" VL="$VL" scripts/optimize-seed.sh "$FIX" "$WORK/optimized.wasm"
+  printf '%s %s\n' "$(basename "$FIX")" "$(sha256sum "$FIX" | cut -d' ' -f1)" > "$OUT.optimized.refresh-tmp"
+  mv "$OUT.optimized.refresh-tmp" "$OUT.optimized"
+  cp "$WORK/optimized.wasm" "$OUT.refresh-tmp" && mv "$OUT.refresh-tmp" "$OUT"
+else
+  rm -f "$OUT.optimized" "$FIX" "$FIX.key"
 fi
 
 # WARM EVERY ENGINE TAG, not just the one this script happened to make: each keeps its own
@@ -285,6 +333,8 @@ fi
 # (docs/internals/perf-opportunities-2026-09.md §A5, item 3). scripts/warm-seed.sh owns the list.
 # shellcheck disable=SC2086  # an empty $WARM_FUEL is no argument
 VL="$VL" scripts/warm-seed.sh $WARM_FUEL "$OUT"
+# shellcheck disable=SC2086  # an empty $WARM_FUEL is no argument
+if [ "$OPTIMIZED" = 1 ]; then VL="$VL" scripts/warm-seed.sh $WARM_FUEL "$FIX"; fi
 if [ -n "$FUEL_STASH" ]; then
   # shellcheck disable=SC2086  # one pid per word
   wait $FUEL_WARMS || true

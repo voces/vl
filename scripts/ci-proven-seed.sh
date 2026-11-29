@@ -27,16 +27,19 @@ SIDECAR_RE='seed-[0-9a-f]+-[0-9a-f]+\.cwasm'
 
 pack() {
   [ -f build/vl-compiler.wasm ] || { echo "pack: no build/vl-compiler.wasm" >&2; exit 1; }
-  local side
+  # The proven thing is the plain fixpoint: a working seed `refresh-compiler.sh --optimized`
+  # derived is packed as the fixpoint beside it, and the next refresh derives it again.
+  local side seed
+  seed=$(scripts/fixpoint-seed.sh build/vl-compiler.wasm)
   # Global, not local: the EXIT trap runs after this function has returned.
   STAGE=$(mktemp -d)
   trap 'rm -rf "$STAGE"' EXIT
   local stage=$STAGE
-  cp build/vl-compiler.wasm "$stage/"
+  cp "$seed" "$stage/vl-compiler.wasm"
   [ -f build/vl-compiler.wasm.src ] && cp build/vl-compiler.wasm.src "$stage/"
   while IFS= read -r side; do
     [ -f "$side" ] && cp "$side" "$stage/"
-  done < <("$VL" seed --cache-files --compiler build/vl-compiler.wasm)
+  done < <("$VL" seed --cache-files --compiler "$seed")
   (cd "$stage" && sha256sum * > "$MANIFEST" && cat "$MANIFEST" \
     && tar -I 'zstd -T0 -3' -cf "$BUNDLE" "$MANIFEST" $(ls | grep -vx "$MANIFEST"))
   mv "$stage/$BUNDLE" build/
@@ -94,7 +97,8 @@ fetch() { # <artifact name>
       echo "run $run: $(cat "$TMP/err")"; continue
     fi
     mkdir -p build
-    rm -f build/vl-compiler.wasm build/vl-compiler.wasm.src build/vl-compiler.wasm.*.cwasm
+    rm -f build/vl-compiler.wasm build/vl-compiler.wasm.src build/vl-compiler.wasm.*.cwasm \
+      build/vl-compiler.wasm.optimized build/vl-compiler.fixpoint.wasm
     local cache
     cache=$("$VL" seed --cache-dir 2>/dev/null || true)
     for f in $names; do
