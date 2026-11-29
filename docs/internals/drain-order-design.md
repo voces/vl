@@ -24,118 +24,76 @@ probing `fnTagRedecide`'s late rounds (each `ftTry`'s outcome, in sequence) unde
 
 | class | mechanism | count | prints today, fails reversed |
 | --- | --- | ---: | ---: |
-| M1 | a late tag decided from one round's partial instance set, then frozen | 13 | 3 |
-| M2 | the same tag plans, applied in another sequence, intern a duplicate record row | 1 | 1 (invalid module) |
+| M1 | the late partial guard read an order-dependent fact | 13 | 3 |
+| M2 | two literals interned at a duplicate record row (closed by #10941) | 1 | 1 (invalid module) |
 | M3 | mono refuses a handed-on bundle parameter | 6 | 6 |
 | R | the same decisions; the type and function indices are permuted | 38 | 0 |
 
 - **R** is acceptable (coordinator ruling). It is order-sensitive only in index assignment, and byte
   identity is not a gate.
 - **M3** is its own row, [D17946](inventory/D17946.md), outside this design (coordinator ruling).
+- One M1 program, `hole-fn-list-loop-in-hole-fn-at-two-value-types`, is its own row too,
+  [D17948](inventory/D17948.md): round 1's `ftScan` refuses its set under one order, below the tag
+  decision (coordinator ruling).
 
-## M1: a late tag from one round's partial view, frozen
+## M1: the partial guard read an order-dependent fact
 
-**Witness.** `scripts/silent-sweep/distilled/named/d15068_once2_first_let.vl`: `{add}` is held by
-`let k = h` and consumed by `m1`/`m3`. Twelve more programs share the mechanism (D17935 lists them).
+**Witness.** `tests/cases/closures/written-let-seeded-by-hole-param-handed-through-list-call.vl`
+prints today and refuses under the reversed walk ("cannot take the generic function `add` as a
+value"); `forwarded-hole-fn-to-list-element-value-param.vl` is its twin.
 
-**The chain.**
-1. After `elabRun`, `emit_sections` runs rounds: `elabMintFacts`, then `fnTagRedecide`, then
-   `elabSettle` if the decision grew.
-2. `elabMintFacts` marks a set partial (`mintSetPartialNote`, emit_elab.vl ~4930) where some
-   instance of a function calling through it binds it to no set. It counts the instances that exist
-   in that round.
-3. The late planner refuses a set the check left a closure when it is partial (`ftPlan`:
-   `ftLate && !i32ListHas(ftWas, s) && mintSetPartial(s)`). But a set an earlier round tagged is in
-   `ftWas` and skips that test.
+**The guard.** `ftPlan` refuses a late set that `mintSetPartial` names, unless an earlier round
+tagged it (`ftWas`). `elabMintFacts` names a set partial when an instance of function `d` calls
+through a parameter at set `s` while another, called, instance of `d` binds that parameter to no
+set (emit_elab `elabMintFacts`, the loop over `elabMintCalls`). The guard is real: without it two
+programs that run today stop (`hole-and-closed-function-handed-to-one-slot-through-a-list-runs`,
+`hole-param-passed-on-at-one-type-called-directly-at-another`, measured over tests/cases), because
+one body would be asked to hold the set's id and a closure in the same parameter.
 
-**The two orders.**
-- **Forward:** the instance of `m1` that makes `{add}` partial is created only in round 2. Round 1
-  tags `{add}`, round 2 notes it partial, and `ftWas` keeps the tag, so `m1` takes `(param i32)`.
-- **Reversed:** the instance exists in round 1, so `{add}` is refused there and `m1` takes a closure
-  record.
+**What moved with the order** (a probe at every `mintSetPartialNote` site naming the keys):
+1. Round 1 mints the same keys in both orders, among them `same(g = (f64, f64) => f64)`, called,
+   and `same(g = (_, _) => _)`, never called (`elabKeyUncalled`). Only the reversed walk records a
+   call through `{add, mul}` in the uncalled one; against the called one that names the set
+   partial in round 1, so it is refused. The forward walk records it only under the tag, in round
+   2, where `ftWas` exempts it.
+2. A call two instances record at different sets keeps one: `elabMintSets[c]`, the last instance
+   walked. The partial note read that slot, so `s2` was named under one order and `s0` under the
+   other (`list-element-handed-to-hole-at-two-types`, `hole-fn-arg-through-hole-callee`); each
+   instance's own set is already in `elabCallInstSets`.
 
-The final key set is the same in both orders. Only the round the instance first appears in differs.
+**Design (C).** Two changes to that one loop; the guard and `ftWas` stay as they are.
+- A call recorded only by uncalled instances is no instance's call, so it names no set partial.
+  The test already ignores uncalled instances on the other side (`!elabKeyUncalled(kk)`); this
+  makes the two sides agree.
+- A partial call names every set an instance recorded it at, not the last one.
 
-**Design: a monotone removal fixpoint, committed once (coordinator direction).**
-- The late rounds keep a candidate set, initially every set `ftTry` would tag.
-- Each round computes the instance set under the current candidates and removes every candidate
-  that set makes partial. A removed candidate never returns.
-- No late tag is committed, and nothing is built at a late tag's rep, until a round removes nothing.
-  Then the surviving candidates are tagged, once.
-- It terminates in at most |candidates| rounds, since the set only shrinks.
-- It is order-independent if each round's instance set is a function of the candidate set and the
-  program. That is what the witness shows at convergence (the same final key set), and the build
-  measures it on the 13.
+Both facts are now functions of the key set, which is the same under every order at each round.
 
-**The open questions.**
-1. *Can removing a candidate make another set non-partial?* Yes in principle: an instance that binds
-   no set may exist only because a candidate's tag demanded it. The greatest fixpoint never re-adds
-   a removed candidate, so it may refuse a set a different removal order would keep. That is a price
-   (a set built as a closure where an id would do), never a wrong answer. The build counts such sets
-   by comparing the fixpoint's tags with today's forward tags on the 13 and the corpus.
-2. *Cost.* Each round is one `elabMintFacts` + `fnTagRedecide` + `elabSettle`. Today the rounds stop
-   when the decision stops growing. The fixpoint adds at most one round per removed candidate. The
-   build reports rounds per program on the 59 and the L2 self-compile (the gate is +1% per PR).
-3. *`ftWas`'s exemption.* A set the CHECK tagged is decided from the arrow rule's facts before any
-   instance exists, and later work (the check's plans applied each round) is built on it. It stays
-   exempt: it is an earlier fact, not a late round's provisional view. Only sets a LATE round would
-   tag enter the candidate set. The exemption for late-round tags, which is what freezes M1, goes.
+**The removal fixpoint is withdrawn** (coordinator ruling). Measured, it converged two programs
+that run today onto the refused side in both orders, and lost nine across tests/cases. The
+variant without the partial test (B) lost the two the guard exists for.
 
-**Where it lives.** Inside `fnTagRedecide` (the late rounds) and its caller's round loop in
-`emit_sections`. That is S3.4d storage territory, so CENSUS reviews it.
+**Measured (fixpoint seeds from `8860a4636`):**
+- The 59, forward against reversed: the late tag rows differ in 1 (D17948), from 13. Behaviour
+  differs in 7, the 6 of D17946 and D17948, each running forward.
+- The ripple over tests/cases, both orders, and the census of programs where either change
+  alters a note: in the PR.
 
-## M2: a literal handed to a shared instance, interned at a duplicate row
+**Termination.** C adds no state to the rounds: `fnTagRedecide` and its loop are master's, bounded
+by `ELAB_TAG_ROUNDS` with its internal error.
 
-**Witness.** `tests/cases/functions/hole-handed-on-only-in-record-called-at-two-types.vl`. Under the
-reversed order it builds an invalid module: in `handQ`, "call param types must match".
+## M2: closed by #10941
 
-**What is and is not order-dependent.** Probing each late commit (`ftTryWith` after `ftPlan`) shows
-both orders commit the same plans for all five sets. Each is a singleton (`{6}`, `{66}`, `{99}`,
-`{134}`, `{183}`) with no closure, store or map rows. The instance keys are identical too: one `cq`,
-at `{f: (_) => _}`. Only the commit sequence differs (forward 0,3,1,2,4; reversed 0,3,4,2,1).
-
-**The invalid module, from the two disassemblies** (dumped before validation):
-
-    forward:   handQ: (return_call $cq (struct.new $9 (local.get $0)) (f64.const 2.5))
-               cq:    (param $0 (ref $9)) ...        ;; $9 heads a family: (type $19 (sub $9 ...))
-    reversed:  handQ: (return_call $cq (struct.new $10 (local.get $0)) (f64.const 2.5))
-               cq:    (param $0 (ref $9)) ...
-               (type $10 (struct (field (mut i32))))  ;; the same shape as $9, a separate nominal type
-
-`callQ` builds `struct.new $10` too. One shared `cq` instance is built at row `$9`. In the reversed
-order, `handQ`'s and `callQ`'s literals `{ f: g }` are interned at a fresh, structurally identical
-row `$10` outside `$9`'s subtype family. Nothing re-homes them to the row the shared instance takes.
-
-**So M2 is not in the tag decision.** It is the record-row choice for a literal delivered to a shared
-instance's parameter. The row is decided by which literal or instance claims a shape first. And the
-delivery, unlike a call whose stamps disagree, has no check that the literal's row is the
-parameter's (or a subtype of it).
-
-**Design.**
-1. *Soundness first.* A record literal whose delivery is a parameter of an instance takes that
-   parameter's row, the instance's own, not a row interned by first claim. Where the instance's row
-   is not decided yet when the literal is built, the literal's row is decided at the instance (one
-   writer: the instance's parameter row), and the literal reads it. This is the rule
-   `frsRecordedRetCore` applies to results ("built at the record the calls mono routes to it are
-   stamped at"), applied to parameters.
-2. *A refusal where the rule can't hold.* A literal delivered to a parameter whose row is not a
-   supertype of the literal's own is an `emitFail` naming both rows, never an invalid module.
-3. *Determinism, on top.* A canonical visit order for the late commits (by the set's smallest member
-   declaration node), only after 1 makes every order valid.
-
-**The bar for M2.** The witness validates and prints as today under forward, reversed, canonical
-and two random permutations of the late-commit sequence. The build adds the permutation as a second
-debug constant.
-
-**Where it lives.** The record-row decision for literals (the interning in collectAnonShapes /
-`frsCallsBuiltRow` and their parameter twin), not `fnTagDecide`. I'd own it, CENSUS copied, since the
-row decision is beside S3.4d's storage stage.
+The witness, `tests/cases/functions/hole-handed-on-only-in-record-called-at-two-types.vl`, built an
+invalid module under the reversed walk: two record literals interned at a fresh row `$10`, the same
+shape as the row `$9` the shared instance takes. #10941 ("a row's identity is its storage") makes
+both one row. On fixpoint seeds from `8860a4636` it validates and prints its pins under both
+orders. The witness stays a `@run` case; the reversed walk stays a lane instrument
+(`ELAB_SETTLE_REVERSED`), since gating it would build a second compiler per run.
 
 ## The bar for the build
 
-- The 14 M1 + M2 programs identical in behaviour under both orders, plus the M2 permutations.
+- The M1 programs identical in behaviour under both orders, outside D17946 and D17948.
 - Every module valid.
-- 0 runs → not-runs on the ripple.
-- The VL_INST_KEYS identity diff limited to the M1 sets whose fixpoint decision changes, and
-  counted.
+- 0 runs → not-runs over tests/cases, forward and reversed against today's forward.
 - Late tags and demands, rep-fuzz, the mono grid, L2 within +1%.
