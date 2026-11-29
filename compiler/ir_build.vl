@@ -1,4 +1,5 @@
 import { irDce } from "./ir_dce"
+import { irBce } from "./ir_bce"
 import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
 import { cgNoteLegacy, cgRecord, cgReset, cgSeal } from "./ir_callgraph"
 import { fnTagValueArmFn, ftValueConvertAt } from "./check_fn_tag"
@@ -950,6 +951,7 @@ import {
   gInitProgAfter,
   gInitProgIdx,
   gMemLogIdx,
+  gOptimized,
   gPromoInStart,
   gTestEmitRefusal,
   globalStmtOrd,
@@ -1286,6 +1288,7 @@ function claimFn(fnIx: i32, fnPos: i32, out: u8[]): boolean {
   irInlineCalls(ib)
   irMemFoldAdds(ib)
   dceNoted(irDce(ib))
+  if gOptimized != 0 { irBce(ib) }
   if verifierRefused("this function") { return false }
   const why = irLowerClaim(ib, globalCtxOf(fnPos), fnPos, out)
   if why != "" {
@@ -1348,6 +1351,7 @@ function claimStart(
   if claimBuildMinted(minted) { return false }
   if built != "" || repNodeGen() != gen { return false }
   dceNoted(irDce(ib))
+  if gOptimized != 0 { irBce(ib) }
   if verifierRefused("this top-level code") { return false }
   const why = irLowerClaim(ib, ibGlobalCtx(), -1, out)
   if why != "" {
@@ -4465,12 +4469,10 @@ function openLocalInitTy(d: i32, t: i32): i32 {
   if t >= 0 && !irTyOpen(t) { return t }
   const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   if !(dn is LetDecl) || dn.letType >= 0 || dn.letInit < 0 { return t }
-  // A `const` holding a call its frame types open is stored at the width legacy's one reader
-  // gives it, so the two never disagree (D17808).
-  if dn.letKw == "const" {
-    const w = letOpenCallTy(d, ibFnIx)
-    if w >= 0 { return w }
-  }
+  // A binding holding a call its frame types open is stored at the width legacy's one reader
+  // gives it, so the two never disagree (D17808, D17824).
+  const w = letOpenCallTy(d, ibFnIx)
+  if w >= 0 { return w }
   // Only a call through a binding the IR calls directly: a named function's call already reads.
   const c = unwrapParen(dn.letInit)
   const cn = if c >= 0 { nodeAt(c) } else { null }
@@ -19144,7 +19146,13 @@ function elemStore(b: i32[], n: BinExpr, t: Index, ix: i32) {
     return skip("if into an element store")
   }
   irBNode(b, { bcV: lead[0], bcIx: lead[1] }, -1, ibNoValue, ix)
-  irBNode(b, { lsV: lead[0], lsIx: lead[1], lsSrc: x }, -1, ibNoValue, ix)
+  irBNode(
+    b,
+    { lsV: lead[0], lsIx: lead[1], lsSrc: x, lsProven: false },
+    -1,
+    ibNoValue,
+    ix,
+  )
   return 0
 }
 
