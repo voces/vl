@@ -15338,9 +15338,10 @@ function elabSetRepRowFor(
   return elabSettle(0)
 }
 
-// Code 80's deliveries: one row per call argument whose value holds a tagged set's id in the
-// caller's instance (`elabNodeSet`) while the callee's instance stores that parameter as a closure,
-// with no rep conversion at the delivery. A value whose set the elaboration cannot name never fires.
+// Code 80's deliveries: one row per call argument whose caller-side type holds a tagged set's id at
+// a nested place (a list's element, a map's value, a record's field) where the callee's instance
+// types that place a closure. A top-level id crosses into a closure at the call; a nested one
+// cannot. A value whose set the elaboration cannot name never fires.
 export function elabCode80Rows(): string[] {
   const out: string[] = []
   for ix in elabCallKeys.keys() {
@@ -15352,32 +15353,29 @@ export function elabCode80Rows(): string[] {
       const from = ks[j]
       const k = ks[j + 1]
       const dn = if k >= 0 && k < ekDecl.length { nodeAt(ekDecl[k]) } else { null }
-      if dn is FuncDecl && from >= 0 {
+      if dn is FuncDecl {
         let i = 0
         while i < cn.callArgs.length && i < dn.fnParams.length {
-          const s = elabNodeSet(parenPeelIx(cn.callArgs[i]), from)
-          if s >= 0 && fnTagSetIsTagged(s) {
-            const pt = elabNodeTy(dn.fnParams[i], k)
-            const ps = if pt >= 0 { elabTySetIn(pt, []) } else { -1 }
-            const held = pt >= 0
-              && elabTyHoldsFn(pt, [])
-              && !(ps >= 0 && fnTagSetIsTagged(ps))
-            if held && elabArgRepFrom(ix, i, from) == -1 {
-              out.push(
-                "arg call "
-                  + i32ToStr(ix)
-                  + " #"
-                  + i32ToStr(i)
-                  + " set "
-                  + i32ToStr(s)
-                  + " from k"
-                  + i32ToStr(from)
-                  + " into k"
-                  + i32ToStr(k)
-                  + " "
-                  + dn.fnName,
-              )
-            }
+          const a = parenPeelIx(cn.callArgs[i])
+          const tw = if from >= 0 { elabSetTwin(from) } else { -1 }
+          const vt = if tw >= 0 { elabTyIn(a, tw) } else if from < 0 { elabCheckedTyOf(a) } else { -1 }
+          const pt = elabNodeTy(dn.fnParams[i], k)
+          const at = elabNestedSetCross(vt, pt, false, [])
+          if at != "" {
+            out.push(
+              "arg call "
+                + i32ToStr(ix)
+                + " #"
+                + i32ToStr(i)
+                + " "
+                + at
+                + " from k"
+                + i32ToStr(from)
+                + " into k"
+                + i32ToStr(k)
+                + " "
+                + dn.fnName,
+            )
           }
           i = i + 1
         }
@@ -15386,6 +15384,63 @@ export function elabCode80Rows(): string[] {
     }
   }
   return out
+}
+
+// Where value type `vt` holds a tagged set's id that holder type `pt` stores as a closure, below
+// the top level (`nested`): "elem", "val" or "field <name>", else "". A type seen once is not walked
+// again.
+function elabNestedSetCross(
+  vt: i32,
+  pt: i32,
+  nested: boolean,
+  seen: i32[],
+): string {
+  if (
+    vt < 0
+    || pt < 0
+    || vt >= T.tys.length
+    || pt >= T.tys.length
+    || i32ListHas(seen, vt)
+  ) {
+    return ""
+  }
+  seen.push(vt)
+  const vs = fnTagSetOfTy(vt)
+  if vs >= 0 {
+    if !nested || !fnTagSetIsTagged(vs) { return "" }
+    const ps = fnTagSetOfTy(pt)
+    return if tyAt(pt) is TyFunc && !(ps >= 0 && fnTagSetIsTagged(ps)) { "set " + i32ToStr(vs) } else { "" }
+  }
+  const v = tyAt(vt)
+  const p = tyAt(pt)
+  if v is TyNullable && p is TyNullable {
+    return elabNestedSetCross(v.nInner, p.nInner, nested, seen)
+  }
+  if v is TyArray && p is TyArray {
+    const r = elabNestedSetCross(tyElemOf(v), tyElemOf(p), true, seen)
+    return if r != "" { "elem " + r } else { "" }
+  }
+  if v is TyMap && p is TyMap {
+    const r = elabNestedSetCross(v.mVal, p.mVal, true, seen)
+    return if r != "" { "val " + r } else { "" }
+  }
+  if v is TyObj && p is TyObj {
+    let f = 0
+    while f < v.objFieldNames.length && f < v.objFieldTypes.length {
+      const pi = strListIndexOf(p.objFieldNames, v.objFieldNames[f])
+      if pi >= 0 && pi < p.objFieldTypes.length {
+        const r = elabNestedSetCross(
+          v.objFieldTypes[f],
+          p.objFieldTypes[pi],
+          true,
+          seen,
+        )
+        if r != "" { return "field " + v.objFieldNames[f] + " " + r }
+      }
+      f = f + 1
+    }
+  }
+  return ""
 }
 
 // Whether the build and the tag decision disagree on a set-judged record's field storage
