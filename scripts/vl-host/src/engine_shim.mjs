@@ -94,6 +94,9 @@ function errnoOf(row, e) {
     );
     process.exit(1);
   }
+  // A companion read of a list the engine will not take as its type is refused by name, never
+  // answered as an I/O error.
+  if (helper && e instanceof TypeError) refuseCompanion(e);
   const code = e && typeof e.code === "string" ? (ALIAS[e.code] ?? e.code) : "";
   return WASI[code] ?? WASI.EIO;
 }
