@@ -13576,7 +13576,9 @@ it moves 5 D17925 fixtures (+55 to +101 bytes) and no bench program.
 
 The build and the tag decision must agree on that field's storage. Today the build runs first
 (`pinSolve`, then `fnTagDecide`), and the decision reads the built closure type, so it does not tag
-the field's set; `elabBuiltFieldTagged` (emit_elab.vl) asserts the agreement after the decision.
+the field's set; `elabBuiltFieldTagged` (emit_elab.vl) asserts the agreement after the decision, over
+the literals the per-member judgment built (another literal may hold a tagged member through an
+adapter). The dependence is on phase order, which is fixed.
 The storage stage of L2 S3.4d may revisit this once the tag decision's inputs are decided before
 the build. Ruled by the coordinator, built by lane I8-PREP; the members-differ case stays loud
 (D17941).
