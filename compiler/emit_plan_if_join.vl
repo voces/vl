@@ -29,13 +29,18 @@ import { nulAtomWidenTexts } from "./emit_lit_atoms"
 import { ifJoinNarrowsPerArm } from "./emit_local_slots"
 import { ifArmValueExpr } from "./emit_query"
 import {
+  RNullable,
+  RRecord,
+  repNodeAt,
   repOfNode,
   repRowOfTyStruct,
   repScanLim,
+  repTyOf,
   tyRepsAsNulAtom,
 } from "./emit_rep"
+import { structRowOfRecordTy } from "./emit_shape_rows"
 import { vkNonNullTwin } from "./emit_list_rep"
-import { VKind } from "./emit_state"
+import { VKind, sHeapIdx, sSuperAt, sTwin } from "./emit_state"
 import { holeOperandTyOf } from "./emit_ty_canon"
 import { ifChainAllBareNull } from "./emit_if_arm_values"
 import { nodeTyIsNullType } from "./check_node_tys"
@@ -129,6 +134,51 @@ export function ifRefJoinOf(ifIx: i32, fnIx: i32): RefJoin {
     return { rjKind: rk, rjSlot: nulUnitJoinRecordRow(ifIx, fnIx) }
   }
   return { rjKind: rk, rjSlot: slot }
+}
+
+// The join a value `if` at `ifIx` held at rep `rep` opens at: `ifRefJoinOf`'s, but a record join
+// whose slot does not fit `rep` (`recJoinSlotFits`) opens at the row `rep` is stored at. The plan
+// is a fact of the node, read before a consumer picks the join's rep.
+export function ifRefJoinAtRep(ifIx: i32, fnIx: i32, rep: i32): RefJoin {
+  const rj = ifRefJoinOf(ifIx, fnIx)
+  if rj.rjKind != "struct" || recJoinSlotFits(rj.rjSlot, rep) { return rj }
+  return { rjKind: rj.rjKind, rjSlot: recJoinRepRow(rep) }
+}
+
+// Whether a record join opening at struct row `slot` fits its out held at rep `rep` (a record, or a
+// nullable record): `slot`'s heap is the heap of the row `rep` is stored at, or a declared subtype
+// of it. True where `rep` names no such row, which leaves the join as planned.
+export function recJoinSlotFits(slot: i32, rep: i32): boolean {
+  const sr = recJoinRepRow(rep)
+  return sr < 0 || slot >= 0 && rowHeapFits(slot, sr)
+}
+
+// The struct row record rep `rep`, or a nullable record's inner one, is stored at; -1 for none.
+function recJoinRepRow(rep: i32): i32 {
+  if rep < 0 { return -1 }
+  const n = repNodeAt(rep)
+  const inner = if n is RNullable { n.rnInner } else { rep }
+  const ir = repNodeAt(inner)
+  if !(ir is RRecord) || ir.rrVariant { return -1 }
+  return structRowOfRecordTy(repTyOf(inner))
+}
+
+// Whether a value of struct row `s` is one of row `d`'s heap: the same heap, or a declared
+// subtype's along `s`'s supertype chain.
+function rowHeapFits(s: i32, d: i32): boolean {
+  if s < 0 || d < 0 || s >= sHeapIdx.length || d >= sHeapIdx.length {
+    return false
+  }
+  const hd = sHeapIdx[d]
+  if sHeapIdx[s] == hd { return true }
+  let u = sSuperAt(if s < sTwin.length { sTwin[s] } else { s })
+  let hops = 0
+  while u >= 0 && u < sHeapIdx.length && hops < sHeapIdx.length {
+    if sHeapIdx[u] == hd { return true }
+    u = sSuperAt(u)
+    hops = hops + 1
+  }
+  return false
 }
 
 // Whether the `if` join at `ifIx`, typed `string | null` or `K | null`, is delivered into the
