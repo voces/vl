@@ -109,7 +109,9 @@ published.
 
 A failed proof, or a parent with no line, is a **break**. It does not hold back the publish. The
 line is still written, after a `# break: <why>` comment, so the next run links. The append step
-then fails and names it. `--check` reads a whole file, counts each recorded break as the start of
+then fails, and the run carries a `seed lineage break` annotation naming the reason. **A break
+needs a coordinator look**: it means a published seed is not proven to descend from the one
+before it. `--check` reads a whole file, counts each recorded break as the start of
 a new chain, and fails on an unrecorded one.
 
 `scripts/seed-lineage.sh --verify-last` replays the newest link from the bytes of `seed-latest`
