@@ -1,6 +1,7 @@
 # Write inference through an `is`-narrowed parameter (D17968, D17973)
 
-COV-CALL's design note for the coordinator's ruling, 2026-11-29. Nothing here is built yet.
+COV-CALL's design note, 2026-11-29. The coordinator accepted its direction the same day, with the
+conditions written into §The rule. Nothing here is built yet.
 
 ## The question
 An unwritten list (`const openList = []`) passed to a hole function whose `is f64[]` arm pushes
@@ -15,22 +16,29 @@ D16047 already has this rule inside one body. A write through a narrowed name pi
 collection as a direct write does (`noteNarPin`, check_narrow_flow.vl). The proposal carries the
 same pin from a hole parameter in one instance back to the argument that instance was made for.
 
-1. **Where the pin is recorded.** When an instance's re-check of a narrowed arm pins its
+1. **The writes.** A write through a narrowed name is read from the checker's write population
+   (`cwDeclWriteValues`), the one the capture writes and D17970 read. It is not read from a walk
+   of its own.
+2. **Where the pin is recorded.** When an instance's re-check of a narrowed arm pins its
    parameter's row (`noteNarPin` on a parameter), the pin goes to that instance's call sites. At
    each site where the argument is an unwritten collection's root, the pin lands on that root,
    exactly as a write at the call site would.
-2. **When it takes effect.** The pin must land before the default settles the root at `i32[]`.
-   The settle reads the pins the instances record; it does not read the default and then revisit
-   it. If a pin can only be known after the default has fired, the drain must be ordered so that
-   it cannot happen. That ordering is the part to build and measure first, under both drain
-   orders, the way D17951 was graded.
-3. **Conflicts.** Two pins of different element types on one root, from two instances or from an
-   instance and a direct write, are a type error. It is the same error two direct writes give, at
-   the second write, naming both.
-4. **The test after the pin.** Once the root is pinned at `f64[]`, `v is f64[]` in that instance
+3. **A phase, not a drain.** Every cross-call pin, over every call edge, is collected into one
+   complete fact before the default settles any unwritten root at `i32[]`. Only then does the
+   settle run, reading that fact. A pin that lands before the settle only because of queue order is
+   the order dependence being removed, so the phase is graded under both drain orders.
+4. **Conflicts.** Two pins of different element types on one root, from two instances or from an
+   instance and a direct write, give the existing two-direct-writes error, at the second write and
+   in the same contract sentence. The position matrix has one cell each for:
+   - one write;
+   - two agreeing writes;
+   - two conflicting writes;
+   - a write inside a closure;
+   - a write through a copy of the narrowed name.
+5. **The test after the pin.** Once the root is pinned at `f64[]`, `v is f64[]` in that instance
    is a real test, not a vacuous pass. The arm is taken because the list is an `f64[]`, and the
    program prints `11`, `1`, `13`.
-5. **What does not change.** An annotated list, a list some code writes by name, and a list that
+6. **What does not change.** An annotated list, a list some code writes by name, and a list that
    is never written anywhere all settle as they do today. A pin reaches only an unwritten root.
 
 ## Why this is owed
@@ -50,14 +58,18 @@ describes. Its home is the store errors' builder, where `push: cannot add` and
 
 ## D17973, beside it
 D17973 refuses one hole function handed both an unwritten list and a written `i32[]`: "one body
-cannot answer both yet". Since D17951 each instance decides its own arm (`isTestedTyAt`), so the
-two instances no longer share one answer, and the refusal is probably no longer owed. Under this
-rule, the unwritten list's instance would see the pin, if any, and the `[7]` instance its fixed
-row; each answers its own test.
+cannot answer both yet". On master `76b1d9114` its repro still refuses with that sentence, in both
+drain orders, so it cannot close as "runs today". The refusal is a checker guard that predates
+per-instance arms.
 
-The work: find the refusal's site, check that no shared per-node answer remains between the two
-instances, and drop the refusal with the D17973 repro (`10`, `6`) as its witness, under both drain
-orders. That is a smaller change than the pin, and can land first.
+Since D17951 each instance decides its own arm (`isTestedTyAt`), so the guard is probably no
+longer owed. Under this rule, the unwritten list's instance would see the pin, if any, and the
+`[7]` instance its fixed row; each answers its own test.
+
+Its fix is its own small PR, ahead of the pin:
+- find the guard;
+- check that no shared per-node answer remains between the two instances;
+- drop the guard, with the D17973 repro (`10`, `6`) as its witness under both drain orders.
 
 ## Measure before building
 - How many corpus programs today write through a narrowed hole parameter at an unwritten argument.
