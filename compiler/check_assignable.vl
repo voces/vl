@@ -6580,6 +6580,9 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   const setDst = fvaSetSlotsClosed(d)
   // A function already typed at the destination's own slots is delivered as it is.
   if !setSrc && fvaSameSlots(s, d) { return false }
+  // The eta re-check notes the delivery the first check noted, as its type, once built.
+  let etaEscTy = -1
+  let etaEscAt = -1
   if !fvaNamesGeneric(pe, parenPeelIx(site)) {
     // Any other hole is pinned later, where the value's use decides it.
     if (
@@ -6593,11 +6596,14 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
         fnTagEscapeNote(site, srcTy, dt)
         return false
       }
+      if holeInst < 0 { etaEscTy = srcTy }
     } else if (setSrc || setDst) && !fnTagEtaAt(site) {
       fnTagEscapeNote(site, if setSrc { srcTy } else { dt }, dt)
       return false
     } else if !setSrc && !fvaFnMayDiffer(srcTy, dt, 8) {
       return false
+    } else if setSrc || setDst {
+      etaEscTy = if setSrc { srcTy } else { dt }
     }
   }
   const pos = nodePos(site)
@@ -6649,11 +6655,12 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
       identFrom(callee, parenPeelIx(site))
     }
   } else if encSet {
+    etaEscAt = fvaMoveSite(site)
     snap = luDecl(
       "const",
       "$fv" + i32ToStr(site),
       -1,
-      fvaMoveSite(site),
+      etaEscAt,
       site,
       pos,
     )
@@ -6698,6 +6705,7 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
     fvaInstallIf(site, iff)
   } else {
     const moved = fvaMoveSite(site)
+    etaEscAt = moved
     const li = luAt(addNode(lam), site)
     const outerPs: i32[] = []
     outerPs.push(fvParam)
@@ -6705,6 +6713,11 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
     fvaCallInPlace(site, outer, moved, pos)
   }
   luGrow()
+  // Noted at the value the adapter calls, moved off `site`, which now holds the adapter.
+  if etaEscTy >= 0 {
+    const at = if etaEscAt >= 0 { etaEscAt } else if callee >= 0 { callee } else { site }
+    fnTagEscapeNote(at, etaEscTy, dt)
+  }
   const t = checkNodeHook(site)
   if T.diags.length > mark || !assignable(t, dstTy) {
     let why = ""
