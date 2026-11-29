@@ -1883,6 +1883,14 @@ it worked.
   them reaches `fbValtype`'s out-of-bounds guard and a loud reject. (#1938, D27 /
   D28 / D29; `docs/internals/silent-class-inventory.md`)
 
+- **A struct row's identity is its storage; a function set is never part of it** (coordinator
+  ruling, 2026-11-29, D17937). A tagged function leaf keys a row as the `i32` id it is stored
+  as, so records apart only in the set groups they hold, at any depth, are one row and one wasm
+  type. One instance serving two set members otherwise built a value at one twin and returned or
+  received it at the other (an invalid module). A row's recorded type then names whichever
+  member's sets interned it, so a pin never reads a set off a row: `monoPinRowTy` takes a closed
+  value type naming other groups over it, and an `emitFail` names a speller that does not.
+
 ## A `$fnsig` KEY must render the row whose HEAP TYPE the functype carries — and the token CHAR is a second contract
 
 `$fnsig` interning gives two closures one functype exactly when their keys match. The keys
