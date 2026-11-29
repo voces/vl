@@ -91,8 +91,8 @@ field signature one tag. Two cases:
   but different field types"). With the id on the record, they are
   discriminable: each variant row gets its own id and its own heap type
   (different layouts), so the refusal retires. Whether the checker should still
-  warn is a language question (`is` by shape stays ambiguous to a reader); the
-  emitter no longer needs it.
+  warn is a language question, left for the owner (coordinator, 2026-11-29)
+  (`is` by shape stays ambiguous to a reader); the emitter no longer needs it.
 
 ## 5. The win on the compiler itself
 
