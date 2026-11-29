@@ -81,6 +81,7 @@ unmeasured.
 | 15 compiler allocation | after item 2's gate exists | unassigned |
 | 16 native collector story | the native collector is not redesigned; `vl run` gains optional JS-engine executors (Deno, Node, Bun), wasmtime staying the default, after the frame probe (`bench/frame-probe/README.md`) (owner ruling 2026-11-29). Design: `docs/internals/js-engine-executor-design.md` | START-2 |
 | 24 nominal variants | the owner keeps the 2026-11-14 ruling, unions stay structural, to be revisited once L2 lands (owner ruling 2026-11-29) | — |
+| — L2 inferred interfaces | in progress. S0–S3.5 landed; S3.4d (the arrow rule's judge, then `fnTagRedecide`'s branches), S3.4e, the rest of S3.6, S4 and S5–S7 left; 13 of the 35 acceptance rows open ([l2 design §8.1](docs/internals/l2-inferred-interfaces-design.md)). Items 14 and 24 and type interning wait on it | CENSUS |
 | — union unboxing with hidden variant id | adopted (coordinator, 2026-11-29; owner delegated); design pending ([union-unboxing-design-2026-11.md](docs/internals/union-unboxing-design-2026-11.md)) | COV-IS |
 | 22, 26, 27 second engine in CI, arithmetic fuzz gate, chained seed | adopted | the next lane to free up |
 | 18–21, 23, 25 | noted, not scheduled | — |
