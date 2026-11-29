@@ -993,6 +993,7 @@ import {
 import { declOrigOf, identDeclOf, nodeSrc, sidOfNode } from "./symbols"
 import { regionSplitOf } from "./binding_regions"
 import { memOffsetLexValue } from "./check_intrinsics"
+import { shruCarrier32At } from "./check_num_lit_state"
 import {
   charLitCp,
   exprEffectFree,
@@ -17882,7 +17883,18 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
     // `emitBinOperandAs` widens it.
     const meetRep = dst < 0 && (repPrim(rep) == "f64" || repPrim(rep) == "i64")
     const lw0 = meetRep && irBOpRep(l) != rep && exprRepOf(n.binRight) == rep
-    const lm = if lw0 && ibMiss == "" { widenTo(b, l, n.binLeft, rep, -1) } else { l }
+    const lm0 = if lw0 && ibMiss == "" { widenTo(b, l, n.binLeft, rep, -1) } else { l }
+    // A literal tree's `>>>` under an `as%` of `i32` carrier shifts the 32-bit pattern: at `i64`,
+    // its operand masked to 32 bits and its count to the carrier's own 0..31 (`shruCarrier32At`).
+    const i64r = repNodeOfTy(TY_I64)
+    const c32 = n.binOp == ">>>" && shruCarrier32At(ix) && irBOpRep(lm0) == i64r
+    const lm = if c32 && ibMiss == "" { irBLetTempTy(
+      b,
+      { poOp: "and", poArgs: [lm0, { oiRep: i64r, oiBits: 0xFFFFFFFF }] },
+      n.binLeft,
+      i64r,
+      TY_I64,
+    ) } else { lm0 }
     const at = b.length
     const r0 = if rLit { signedLitAt(unwrapParen(n.binRight), dst) } else { widenTo(b, irBExpr(b, n.binRight), n.binRight, dst, -1) }
     if ibMiss != "" { return l }
@@ -17900,8 +17912,15 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
     const lead = [lm]
     if !stageLeftBelow(b, ls, at, lead, n.binLeft) { return l }
     const sl = lead[0]
-    const r1 = if meetRep && irBOpRep(sl) == rep && irBOpRep(r) != rep { widenTo(b, r, n.binRight, rep, -1) } else { r }
+    const r10 = if meetRep && irBOpRep(sl) == rep && irBOpRep(r) != rep { widenTo(b, r, n.binRight, rep, -1) } else { r }
     if ibMiss != "" { return sl }
+    const r1 = if c32 && irBOpRep(r10) == i64r { irBLetTempTy(
+      b,
+      { poOp: "and", poArgs: [r10, { oiRep: i64r, oiBits: 31 }] },
+      n.binRight,
+      i64r,
+      TY_I64,
+    ) } else { r10 }
     if irBOpRep(sl) != irBOpRep(r1) { return irBMiss("operand coercion") }
     if never {
       return irBLetTempTy(
