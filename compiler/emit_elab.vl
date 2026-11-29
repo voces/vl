@@ -2147,7 +2147,12 @@ function elabEnqueue(
   const realDemand = !elabGuessing
     && !(from >= 0 && (elabGuessKeys[from] ?? false))
   if have >= 0 {
-    if realDemand && (elabGuessKeys[have] ?? false) {
+    if (
+      realDemand
+      && elabCallSiteDepth > 0
+      && (elabGuessKeys[have] ?? false)
+      && !elabBindsStub(have)
+    ) {
       const st = ekStable.get(have) ?? ""
       if st != "" && !(elabRealReachCarried.get(st) ?? false) {
         elabRealReachNew[st] = true
@@ -4418,7 +4423,9 @@ function elabCallDemand(ix: i32): i32 {
   if plainRoot || !tysClosed(ct) || elabParentFor(d, k) == 0 - 2 { return -1 }
   elabRowEntries(ix, d, cn, ct)
   elabStorageEntries(ix, d, cn, ct, k)
+  elabCallSiteDepth = elabCallSiteDepth + 1
   const ck = elabEnqueue(d, cn, ct, k, ct)
+  elabCallSiteDepth = elabCallSiteDepth - 1
   if ck < 0 || ck >= ekDecl.length { return -1 }
   if ekDone[ck] && !(ck < elabWalkedKeys.length && elabWalkedKeys[ck]) {
     elabDemandInProgress = elabDemandInProgress + 1
@@ -4734,17 +4741,16 @@ function elabOneAt(k: i32) {
       if elabParentFor(elabCallD[c], k) == 0 - 2 {
         elabHandedNote(k, elabCallD[c], elabCallIx[c], cn, ct, k)
       } else {
-        elabReachNote(
+        elabCallSiteDepth = elabCallSiteDepth + 1
+        const ck = elabEnqueue(
+          elabCallD[c],
+          cn,
+          ct,
           k,
-          elabEnqueue(
-            elabCallD[c],
-            cn,
-            ct,
-            k,
-            elabInstCallSetSrc(elabCallIx[c], elabCallD[c], cn, ct, k),
-          ),
-          elabCallIx[c],
+          elabInstCallSetSrc(elabCallIx[c], elabCallD[c], cn, ct, k),
         )
+        elabCallSiteDepth = elabCallSiteDepth - 1
+        elabReachNote(k, ck, elabCallIx[c])
       }
       elabArgRows(elabCallIx[c], elabCallD[c], cn, ct, k)
     }
@@ -5013,7 +5019,9 @@ function elabArmAt(ix: i32, m: i32, from: i32, pts: i32[]) {
         const none: string[] = []
         const noTys: i32[] = []
         elabSigAlting = elabRowAtSetRep(a, m)
+        elabCallSiteDepth = elabCallSiteDepth + 1
         const k = elabDemandFrom(m, none, noTys, pTys, from, a)
+        elabCallSiteDepth = elabCallSiteDepth - 1
         elabSigAlting = false
         elabReachNote(from, k, a)
       }
@@ -11485,6 +11493,9 @@ let ekStable: {[i32]: string} = Map()
 // The default instances a non-guess demand reached, carried so a later round mints them real.
 let elabRealReachCarried: {[string]: boolean} = Map()
 let elabRealReachNew: {[string]: boolean} = Map()
+// How deep the elaboration is in a demand a call site originates (a call's own, or an arm's): only
+// such a demand's reuse of a default makes it real, never a rep row's or a value's default closing.
+let elabCallSiteDepth = 0
 
 // After a round: takes every carried fact, each whatever another found; true when any is new.
 export function elabRoundFactsTake(): boolean {
@@ -15177,6 +15188,15 @@ function elabSigOfMembers(ms: i32[]): i32 {
     i = i + 1
   }
   return -1
+}
+
+// Whether key `k` binds a name at the stub a set no member gives a signature reps as: a default
+// built at a stub stays one whatever calls it, since no member's body takes its arguments.
+function elabBindsStub(k: i32): boolean {
+  for t in ekTys[k] ?? [] {
+    if t >= 0 && t < T.tys.length && elabIsStubTy(t) { return true }
+  }
+  return false
 }
 
 // Whether `t` is the no-argument stub a set no member gives a signature reps as.
