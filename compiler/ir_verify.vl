@@ -231,7 +231,10 @@ import {
 import { tyHasTyVar } from "./tyquery"
 import { NICHE_NUL_LIT, NICHE_NUL_MAP } from "./emit_start_block"
 import { TY_BOOL, TY_I32, TY_STR, tyScalarBasePrim } from "./check_types"
-import { AsExpr, Call, P, i32ToStr, nodeAt } from "./ast"
+import { AsExpr, BinExpr, Call, P, i32ToStr, nodeAt } from "./ast"
+import { unwrapParen } from "./emit_base"
+import { ifRefJoinOf, recJoinSlotFits } from "./emit_plan_if_join"
+import { coerceKindAt, recCopyCrossesTag } from "./emit_plan_coerce"
 
 // A verdict: rule 0 with node -1 when `f` holds, else the first rule broken, at node `vfNode`
 // (-1 for a variable or the header), with the reason.
@@ -1416,7 +1419,23 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       0
     }
-    RCoerce => use(r.cvV, at)
+    RCoerce => {
+      use(r.cvV, at)
+      // A record copy's plan copies each field as its checker type holds it.
+      const ra = vf.irNodeAt[at] ?? -1
+      if (
+        ra >= 0
+        && coerceKindAt(ra, vf.irAt) == "recCopy"
+        && recCopyCrossesTag(opRep(r.cvV), dst)
+      ) {
+        return fail(
+          2,
+          at,
+          "a record copy reads a field at another rep than its plan",
+        )
+      }
+      0
+    }
     RCopy => {
       use(r.cpV, at)
       if opRep(r.cpV) != dst {
@@ -2760,6 +2779,26 @@ function atBoxOut(out: i32): boolean {
   return r is RBox || r is RNullable && r.rnDisc == 4
 }
 
+// Whether value `if` `h` at node `id`, its out a record or a nullable record, opens at a struct row
+// (its decided join's, else its plan's) that does not fit its out (`recJoinSlotFits`): one value
+// with two layouts. A call's or a `??`'s out opens elsewhere.
+function recIfRowOff(id: i32, h: SIf): boolean {
+  const out = h.siOut
+  if out < 0 || out >= vf.irVars.length || vf.irHelper || h.siAtDst {
+    return false
+  }
+  const r = vf.irVars[out].vRep
+  const rn = repNodeAt(r)
+  const inner = if rn is RNullable { rn.rnInner } else { r }
+  if !(repNodeAt(inner) is RRecord) { return false }
+  const at = vf.irNodeAt[id] ?? -1
+  if at < 0 || at >= P.nodes.length { return false }
+  const an = nodeAt(unwrapParen(at))
+  if an is Call || an is BinExpr && an.binOp == "??" { return false }
+  const rj = if h.siJoin.rjKind != null { h.siJoin } else { ifRefJoinOf(at, vf.irAt) }
+  return rj.rjKind == "struct" && !recJoinSlotFits(rj.rjSlot, r)
+}
+
 // An `if` and every `if` its `else` bodies hold, checked along the spine with one frame per open
 // `else` rather than by recursing (D1990): a link's test and `then`, its `else` in order, then its
 // arms' writes, as `nested` would order them.
@@ -2777,6 +2816,8 @@ function ifSpine(id0: i32) {
           fail(2, next, "an `if` tests a bool")
         } else if h.siAtDst && !atBoxOut(h.siOut) {
           fail(2, next, "an `if` written at a box writes no box")
+        } else if recIfRowOff(next, h) {
+          fail(2, next, "a record `if` opens at a row its out does not hold")
         } else {
           nested(h.siThen)
           links.push(next)

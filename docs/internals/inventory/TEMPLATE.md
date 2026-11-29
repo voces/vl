@@ -47,5 +47,7 @@ spelling, the second delivery position, the sibling row this was predicted to fi
     answer waits on a ruling (a value or a refusal).
   * `Repro:` then a 4-space-indented program. A multi-module witness splits with
     `// file: <name>.vl` markers; the LAST section is the entry.
+  * A defect only an optimized build shows starts its repro with `// build: -O` (or `-O3`):
+    the grader builds it with `vl build` under those flags and runs the module written.
   * At most three `####` sections, in this order: mechanism, ablation, grading list.
 -->

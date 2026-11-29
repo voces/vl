@@ -192,7 +192,6 @@ import {
   tyLitMemberTexts,
   tyMayHoldFn,
   tyNulLitUnionInner,
-  tyNulNumScalarValKind,
   tyPrimNameOf,
   tySame,
   tyScalarBasePrim,
@@ -2859,7 +2858,9 @@ function emitRecCopyIntoMember(
   const rows: i32[] = []
   variantRowFields(vi, names, rows)
   const st = rcFieldTy(rcPathTy(rcSrcTyOf(exprIx), pre), name)
-  fbI32Const(uTags[vi])
+  // The copy is built at the member's own heap, so it is its own box where the arm is.
+  const self = armSelfAtHeap(vi, variantHeap(vi))
+  boxHead(vi, self)
   rcElem.pathHeap.push(sHeapIdx[sRow])
   rcElem.pathField.push(sfi)
   const ps = rcElem.src
@@ -2884,7 +2885,7 @@ function emitRecCopyIntoMember(
   rcElem.pathField.pop()
   if r < 0 { return -1 }
   fbStructNew(variantHeap(vi))
-  boxNew(false)
+  boxNew(self)
   return 0
 }
 
@@ -8002,19 +8003,36 @@ export function armSelfBoxed(vi: i32): boolean {
   return vidHeapIdIs(variantHeap(vi), uTags[vi])
 }
 
+// Whether a record built at heap `heap` is its own box as arm `vi`: the arm is (`armSelfBoxed`)
+// and the record is the arm's own, not a wider one, which keeps its own id.
+export function armSelfAtHeap(vi: i32, heap: i32): boolean {
+  return armSelfBoxed(vi) && heap >= 0 && heap == variantHeap(vi)
+}
+
 // Whether plan `p` boxing `exprIx` builds nothing: a record arm that is its own box
 // (`armSelfBoxed`) given a record built at the arm's own heap. A wider record under the arm, or a
 // narrowed box's payload, keeps its own id and so is boxed under the arm's tag.
 export function boxPlanSelf(p: HoleBox, exprIx: i32, fnIx: i32): boolean {
-  if !armSelfBoxed(p.hbKind) { return false }
   return match p.hbArm {
-    "recCopy" => true
+    "recCopy" => armSelfAtHeap(p.hbKind, variantHeap(p.hbKind))
     "rec" | "obj" => {
-      const si = structIndexOfExpr(exprIx, fnIx)
-      si >= 0 && si < sHeapIdx.length && sHeapIdx[si] == variantHeap(p.hbKind)
+      if p.hbSrc >= 0 { return armSelfAtHeap(p.hbKind, p.hbSrc) }
+      const si = boxPayloadRowOf(exprIx, fnIx)
+      si >= 0 && si < sHeapIdx.length && armSelfAtHeap(p.hbKind, sHeapIdx[si])
     }
     "null" | "pass" | "memberBox" | "atom" | "atomList" | "lit" | "atomStr" | "atomAsStr" | "nulNiche" | "nulBool" | "numRebox" | "narrowBox" | "refList" | "armLit" | "mapScalar" | "mapBox" | "map" | "nulMap" | "clo" | "retag" | "wideRetag" | "ladder" => false
   }
+}
+
+// The struct row a record payload `exprIx` is built at: the expression's own, else its checked
+// type's. A record no prefix subtype of a union arm can be built (D17977), so the type names the
+// value's own row.
+function boxPayloadRowOf(exprIx: i32, fnIx: i32): i32 {
+  const si = structIndexOfExpr(exprIx, fnIx)
+  if si >= 0 { return si }
+  // At module scope a node's type is the one it is delivered at, not the value's own.
+  if fnIx < 0 { return -1 }
+  return rcRowOfTy(nodeTyAt(exprIx, fnIx))
 }
 
 // Before a record arm's payload: arm `vi`'s tag, unless the box is the record itself (`self`).
@@ -24328,14 +24346,6 @@ function emitPushAppend(
   if wantValue { pushListLen(lIdx, lTy) }
 }
 
-// Whether `t` is `F | null` for a function type `F` of a tagged set, whose value is a member id.
-function popNulTagId(t: i32): boolean {
-  if t < 0 || t >= T.tys.length { return false }
-  const n = tyAt(t)
-  if !(n is TyNullable) || n.nInner < 0 { return false }
-  return fnTagSetIsTagged(fnTagSetOfTy(n.nInner))
-}
-
 // A checked list read (`xs.pop()`/`xs.get(i)`) at a numeric-scalar element rep, delivered
 // as the `T | null` the checker gives it: the `{tag, anyref}` value-union box, absent →
 // the null tag. `vk` is the non-null member's kind. Mirrors the boolean arm one rep out —
@@ -24513,6 +24523,7 @@ export function popScalarTail(
   popBack: i32,
   getIdx: i32,
   nulBox: boolean,
+  boxKind: i32,
   fnIx: i32,
 ) {
   // A pop the checker typed as the element itself, under a `.length` test of its receiver
@@ -24527,13 +24538,10 @@ export function popScalarTail(
     return emitPopNicheChecked(lIdx, wrapTy, popBack, getIdx, fnIx, 2)
   }
   // i32/i64/f64/f32 have no spare bit pattern for absence, so at a value position their
-  // `T | null` is the shared value box; a statement keeps the raw form. A tagged set's member id
-  // is an `i32`, boxed as one.
-  if nulBox {
-    const pnk = if popNulTagId(nodeTyIxOf(callIx)) { 0 } else { tyNulNumScalarValKind(nodeTyIxOf(callIx)) }
-    if pnk >= 0 {
-      return emitPopNulBox(lIdx, wrapTy, popBack, pnk, getIdx, fnIx)
-    }
+  // `T | null` is the shared value box; a statement keeps the raw form. Which box, if any, is the
+  // IR destination's (`boxKind`), never the call's type.
+  if nulBox && boxKind >= 0 {
+    return emitPopNulBox(lIdx, wrapTy, popBack, boxKind, getIdx, fnIx)
   }
   // An atom list reads checked on the -1 sentinel below every interned id, at a statement too,
   // since the read itself traps (D1281).
