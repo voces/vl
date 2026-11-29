@@ -3448,6 +3448,9 @@ function callFtyPinCstrs(
     dhNames,
     dhArgNode,
   )
+  if cstrCallee == CSTR_NODECL && setOwners.length > 0 {
+    judgeSetMemberFieldCalls(setOwners, params, args, vNames, vTys)
+  }
   instGenFnHolePins(vNames, vTys, cstrCallee)
   pinUnreadGenFnArgs(vNames, vTys, cstrCallee, dhNames, dhArgNode)
   pinHoleLambdaVals(vNames, vTys, ix, cstrCallee, opFn)
@@ -4426,6 +4429,49 @@ function holeFieldRecOf(a: i32): i32 {
     if fnTyTakesHole(ft) { return t }
   }
   return -1
+}
+
+// The record arguments `args` of a call through the named members `ms` of a set, judged at each
+// member's own holes as a direct call of it judges them (`judgeHoleFieldCalls`), its holes bound
+// positionally from the call's parameter types `params`; a member whose arity differs takes none.
+function judgeSetMemberFieldCalls(
+  ms: i32[],
+  params: i32[],
+  args: i32[],
+  vNames: string[],
+  vTys: i32[],
+) {
+  if inferQuiet || params.length != args.length { return 0 }
+  for m in ms {
+    const mt = if m >= 0 && m < P.nodes.length && nodeAt(m) is FuncDecl { nodeTyOf(m) } else { -1 }
+    const mf = if mt >= 0 && mt < T.tys.length { tyAt(mt) } else { null }
+    if mf is TyFunc && mf.fnParamTypes.length == params.length {
+      const mNames: string[] = []
+      const mTys: i32[] = []
+      let i = 0
+      while i < params.length {
+        bindGenWalk(
+          mf.fnParamTypes[i],
+          substTyDeep(params[i], vNames, vTys),
+          mNames,
+          mTys,
+        )
+        i = i + 1
+      }
+      instGenFnHolePins(mNames, mTys, m)
+      i = 0
+      while i < args.length {
+        const pv = tyAt(mf.fnParamTypes[i])
+        const a = parenPeelIx(args[i])
+        const k = if pv is TyVar { strListIndexOf(mNames, pv.tvName) } else { -1 }
+        if k >= 0 && a >= 0 && holeFieldRecOf(a) >= 0 {
+          judgeHoleFieldCalls(a, mNames, mTys, k, m)
+        }
+        i = i + 1
+      }
+    }
+  }
+  return 0
 }
 
 // A field of the records argument `a` hands hole `vNames[k]`, holding a function with
