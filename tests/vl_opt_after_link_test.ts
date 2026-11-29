@@ -94,6 +94,9 @@ const FLAVOUR_READERS = [
   // `-O`; the two claim seams run the pass.
   "ir_build:claimFn gOptimized",
   "ir_build:claimStart gOptimized",
+  // A direct call handing a union parameter one known member instances the callee at it
+  // (`unionInstNote`, run before the elaboration).
+  "emit_sections:elabPrepareRun gOptimized",
   // `--low-memory-unused` (only with `-O`) folds an address's constant into the memarg.
   "wasmEmit:memLowFoldFits gLowMemUnused",
   "wasmEmit:memAddrPlanWith gLowMemUnused",
