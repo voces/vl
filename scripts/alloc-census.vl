@@ -3,7 +3,10 @@
 // field bytes to a per-kind byte total, both exported `i64` globals (`__ac_c_<kind>`,
 // `__ac_b_<kind>`). The compiler is untouched; `scripts/alloc-census.ts` runs the result.
 //
-//     vl run scripts/alloc-census.vl -- [--sites] <in.wasm> <out.wasm>
+//     vl run scripts/alloc-census.vl -- [--sites] [--calls-to <i,j,...>] [--by-fn] <in.wasm> <out.wasm>
+//
+// `--by-fn` counts each defined function's list headers and backings apart, in an exported pair
+// `__ac_fh_<f>` and `__ac_fk_<f>`, `f` its index in the function space.
 //
 // `--sites` also counts list backings per allocating function, exported as `__ac_sc_<func>` and
 // `__ac_sb_<func>` (count, field bytes), and those under 8 elements as `__ac_ss_<func>` and
@@ -44,6 +47,10 @@ let types: HType[] = []
 
 // The kind `--sites` counts per function: the list backing.
 const SITE_KIND = 5
+// The `KINDS` slots `--by-fn` counts per function: a list header, and a list's backing.
+const LIST = 4
+const LIST_BACKING = 5
+let byFn = false
 // A site's globals: count, bytes, and the count and bytes of allocations under `SMALL` elements.
 const SITE_GLOBALS = 4
 const SMALL = 8
@@ -334,6 +341,7 @@ function rewriteBody(
   g0: i32,
   sg: i32,
   cg: i32,
+  fslot: i32,
 ): u8[] {
   const o: u8[] = []
   const c = wcNew(b, start, end)
@@ -387,6 +395,10 @@ function rewriteBody(
       if sg >= 0 && kind == SITE_KIND { bases.push(sg) }
       for g in bases {
         addConst(o, g, 1)
+        if g == g0 + kind * 2 && fslot >= 0 {
+          if kind == LIST { addConst(o, fslot, 1) }
+          if kind == LIST_BACKING { addConst(o, fslot + 1, 1) }
+        }
         if sub <= 1 {
           addConst(o, g + 1, bytesOf(t) as i64)
         } else if sub == 8 {
@@ -589,10 +601,14 @@ function rewrite(b: u8[]): u8[] {
     }
     i = i + 1
   }
-  // The new globals: the kinds' pairs, then each site's `SITE_GLOBALS`, then each caller's one.
-  const gSites = g0 + KINDS.length * 2
+  // The new globals: the kinds' pairs, then `--by-fn`'s pair per defined function, then each
+  // site's `SITE_GLOBALS`, then each caller's one.
+  const nFn = if byFn { funcTypes.length } else { 0 }
+  const gByFn = g0 + KINDS.length * 2
+  const gSites = gByFn + nFn * 2
   const gCalls = gSites + siteFns.length * SITE_GLOBALS
   const nNew = KINDS.length * 2
+    + nFn * 2
     + siteFns.length * SITE_GLOBALS
     + callerFns.length
   const o: u8[] = [
@@ -624,6 +640,16 @@ function rewrite(b: u8[]): u8[] {
     putName(newExports, "__ac_b_" + KINDS[k])
     newExports.push(3 as% u8)
     putU32(newExports, g0 + k * 2 + 1)
+    k = k + 1
+  }
+  k = 0
+  while k < nFn {
+    putName(newExports, "__ac_fh_" + (nFuncImports + k).toString())
+    newExports.push(3 as% u8)
+    putU32(newExports, gByFn + k * 2)
+    putName(newExports, "__ac_fk_" + (nFuncImports + k).toString())
+    newExports.push(3 as% u8)
+    putU32(newExports, gByFn + k * 2 + 1)
     k = k + 1
   }
   const siteNames = ["__ac_sc_", "__ac_sb_", "__ac_ss_", "__ac_st_"]
@@ -661,7 +687,10 @@ function rewrite(b: u8[]): u8[] {
       const body: u8[] = []
       putU32(
         body,
-        KINDS.length * 2 + siteFns.length * SITE_GLOBALS + callerFns.length,
+        KINDS.length * 2
+          + nFn * 2
+          + siteFns.length * SITE_GLOBALS
+          + callerFns.length,
       )
       for x in newExports { body.push(x) }
       section(o, 7, body)
@@ -705,7 +734,8 @@ function rewrite(b: u8[]): u8[] {
         const sg = if si >= 0 { gSites + si * SITE_GLOBALS } else { -1 }
         const ri = if f < callers.length { callers[f] } else { -1 }
         const cg = if ri >= 0 { gCalls + ri } else { -1 }
-        const nb = rewriteBody(b, s.pos, s.pos + sz, params, g0, sg, cg)
+        const fslot = if byFn { gByFn + f * 2 } else { -1 }
+        const nb = rewriteBody(b, s.pos, s.pos + sz, params, g0, sg, cg, fslot)
         putU32(body, nb.length)
         for x in nb { body.push(x) }
         s.pos = s.pos + sz
@@ -849,6 +879,8 @@ function main(argv: string[]): i32 {
     const a = argv[i]
     if a == "--sites" {
       sitesOn = true
+    } else if a == "--by-fn" {
+      byFn = true
     } else if a == "--calls-to" && i + 1 < argv.length {
       callsOn = true
       for t in split(argv[i + 1], ",") {
@@ -863,7 +895,7 @@ function main(argv: string[]): i32 {
   }
   if rest.length != 2 {
     print(
-      "usage: vl run scripts/alloc-census.vl -- [--sites] [--calls-to <i,j,...>] <in.wasm> <out.wasm>",
+      "usage: vl run scripts/alloc-census.vl -- [--sites] [--calls-to <i,j,...>] [--by-fn] <in.wasm> <out.wasm>",
     )
     return 2
   }
