@@ -6,8 +6,7 @@ import { cgNoteLegacy, cgRecord, cgReset, cgSeal } from "./ir_callgraph"
 import {
   fnTagValueArmCalleeOf,
   fnTagValueArmFn,
-  ftCallFreshDeep,
-  ftValueConvertAt,
+  ftValueConvertKind,
 } from "./check_fn_tag"
 import {
   irInlineCalls,
@@ -1031,7 +1030,7 @@ import {
   parseI32,
   parseI64Pair,
 } from "./emit_bignum"
-import { isVoidTy, tyHoldsHole, tyMapValOf } from "./tyquery"
+import { isVoidTy, tyMapValOf } from "./tyquery"
 import { forInBindTy } from "./check_leaf_steps"
 import {
   fnHasUnannotatedParam,
@@ -22514,7 +22513,7 @@ function globalInitValue(b: i32[], gi: i32, gst: i32, init: i32): Opnd {
   // A record on the cell's own struct heap, or a declared subtype's, is stored retagged; so is a
   // list or closure the body lanes' retags take, unless legacy already stores it as it stands.
   const dr0 = irBOpRep(d0)
-  const rc = if dr0 != rep { recFreshConvert(b, d0, rep, -1, init) } else { null }
+  const rc = if dr0 != rep { recFreshConvert(b, d0, rep, -1, init, false) } else { null }
   const d = if rc != null { rc } else { d0 }
   const dr = irBOpRep(d)
   const v = if dr != rep
@@ -22925,28 +22924,31 @@ export function irConvert(
     }
     return irBLetTempTy(b, w, at, dst, repTyOf(dst))
   }
-  const rc = recFreshConvert(b, v, dst, dstTy, at)
+  const rc = recFreshConvert(b, v, dst, dstTy, at, true)
   if rc != null { return rc }
   return irBMiss("convert " + repWhat(irBOpRep(v)) + " -> " + repWhat(dst))
 }
 
-// Fresh record `v` (a call of a function returning only record literals, at `at`) taken to plain
-// record rep `dst` field by field: each field read and converted to the destination's, built at
-// `dst`'s row as a literal is (D17777). The call is one the checker noted at a closing destination,
-// or one fresh at every depth whose instance result names the sets its ids are of (D17938). Null
-// where `v` is no such value or a field converts by none.
+// Fresh record `v` (a call the checker noted at a closing destination, or one fresh at every
+// depth, D17938) taken to record rep `dst` field by field, built at `dst`'s row as a literal is
+// (D17777). Null where `v` is no such value or a field converts by none.
 function recFreshConvert(
   b: i32[],
   v: Opnd,
   dst: i32,
   dstTy: i32,
   at: i32,
+  missOtherwise: boolean,
 ): Opnd | null {
   const u = unwrapParen(at)
   const cn = if u >= 0 && u < P.nodes.length { nodeAt(u) } else { null }
   if !(cn is Call) { return null }
-  const noted = ftValueConvertAt(u)
-  const rt = if noted { -1 } else if ftCallFreshDeep(cn) { elabCallRetTyAt(u, ibFnIx) } else { -1 }
+  const kind = ftValueConvertKind(u)
+  const noted = kind == 1
+  // An unnoted fresh call converts only where no conversion is a miss; a cell stores it as it
+  // stands otherwise.
+  const fresh = missOtherwise && kind == 2
+  const rt = if fresh { elabCallRetTyAt(u, ibFnIx) } else { -1 }
   if !noted && rt < 0 { return null }
   const srcTy = if noted { heldTy(nodeTyAt(u, ibFnIx)) } else { rt }
   // With no destination type given, the value's own checked type is where it is read: a closure
@@ -23008,8 +23010,10 @@ function recFreshConvertAt(
     const sfi = if ri >= 0 && ri < sHeapIdx.length { sFieldIndex(ri, nm) } else { -1 }
     if sfi < 0 || sFieldIsUnionBox(ri, sfi) { return null }
     const g: Rhs = { rmbV: o, rmbHeap: sHeapIdx[ri], rmbField: sfi }
-    // The field is typed at the source's field type, which carries the set its ids name.
-    const ft0 = recFieldTyOf(srcTy, nm)
+    // The field is typed at the source's field type, which carries the set its ids name, where
+    // that type is stored at the field's rep.
+    const fs = recFieldTyOf(srcTy, nm)
+    const ft0 = if fs >= 0 && repNodeOfTy(fs) == fr { fs } else { -1 }
     const fv = irBLetTempTy(
       b,
       g,
@@ -23022,7 +23026,7 @@ function recFreshConvertAt(
     const nested = fr != dfr
       && repNodeAt(fr) is RRecord
       && repNodeAt(dfr) is RRecord
-    const cv = if fr == dfr { fv } else if nested { recFreshConvertAt(b, fv, dfr, ft0, dft, at) } else { irConvert(b, fv, dfr, if dft >= 0 { dft } else { repTyOf(dfr) }, at) }
+    const cv = if fr == dfr { fv } else if nested { recFreshConvertAt(b, fv, dfr, fs, dft, at) } else { irConvert(b, fv, dfr, if dft >= 0 { dft } else { repTyOf(dfr) }, at) }
     if cv == null { return null }
     if ibMiss != "" { return cv }
     fields[dk] = cv
@@ -23156,11 +23160,9 @@ function tagCloMemberFe(d: i32, at: i32, dst: i32, dstTy: i32): i32 {
   if id >= 0 { return fnStmtsPosOf(id) }
   const own = fnStmtsPosOf(d)
   // The closure's signature is its destination type's where that is a function, since a closure
-  // rep is shared by every signature; a destination typed open fixes none, so the member's own
-  // closure is the one.
+  // rep is shared by every signature.
   const tk = if dstTy >= 0 { cloNameSigKeyTy(dstTy) } else { "" }
-  const open = dstTy >= 0 && tk == "" && tyHoldsHole(dstTy)
-  const want = if tk != "" { tk } else if open { "" } else { cloNameSigKeyTy(repTyOf(dst)) }
+  const want = if tk != "" { tk } else { cloNameSigKeyTy(repTyOf(dst)) }
   return if want == "" || cloSigKeyExt(own) == want { own } else { -1 }
 }
 
