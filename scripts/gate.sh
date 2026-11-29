@@ -315,7 +315,7 @@ run "plumb-shape cost"         "$VL" run scripts/plumb-shape-cost.vl --compiler 
 # THE SPEED OF GENERATED CODE: each benchmark's `main.vl` at the small sizes
 # scripts/bench-fuel-sizes.json substitutes, built by $SEED and run under VL_FUEL=1; its
 # `[fuel] program`, and the count and bytes of its allocations, against
-# scripts/bench-fuel-baseline.jsonl, each +5% per benchmark, its output exact (compiler review
+# scripts/bench-fuel-baseline.jsonl, each red past 5% either way per benchmark, its output exact (compiler review
 # 2026-11-29, item 1). Counts, so the fan-out cannot move them: ~15 CPU-s.
 run "bench fuel"               env VL="$VL" BENCH_FUEL_SEED="$SEED" "$VL" run scripts/bench-fuel.vl --compiler "$SEED" -- --check
 # The kind-ladder RATCHET rides "lint-self + fmt"; this row re-derives the lint's copy of

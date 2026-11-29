@@ -793,7 +793,7 @@ Four, and they fire at different moments. Profiling is what you do AFTER one of 
 - **Fuel does not count allocation.** It is blind to allocation, zero-fill, collection and cache, so the allocation rows stand beside it rather than inside it.
 - **Paired wall runs decide whether an allocation optimisation is kept.** Use interleaved base and candidate runs, reporting each pair's sign. The same applies to any other change whose case is time.
 - **Wall time is never a per-PR gate.** Its spread is about ±10% on the self-compile.
-- **A fall past a bar is recorded in the PR that earns it.** That PR writes the baseline (`--write-baseline`, from a fixpoint seed), as the self-compile ledger already requires. A fall left unrecorded leaves room under the bar for a later rise of the same size to pass green.
+- **On the bench rows, a fall past a bar reds until the PR that earns it writes the baseline** (`--write-baseline`, from a fixpoint seed; coordinator ruling 2026-11-29). A fall left unrecorded leaves room under the bar for a later rise of the same size to pass green: struct-field's −44% did. The self-compile rows keep their ledger rule.
 
 A wall-time claim under 10% must be paired and interleaved (base then candidate each round, on one seed pair), reporting each pair's sign and the median paired delta (coordinator ruling 2026-11-29). The self-compile's wall spread at one setting is 4.2–5.4 s on about 50 s, so a single run or a comparison of medians cannot read a smaller effect (`refactor-notes/2026-11-29-allocation-wall-ceiling.md`).
 
