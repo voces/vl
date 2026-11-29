@@ -77,7 +77,12 @@ import { anyParamMentionsTyParam } from "./check_fn_lit_sites"
 import { valueTailLeaves } from "./check_num_adopt"
 import { paramHoleName } from "./check_tp_join"
 import { decDigitsOf } from "./strutil"
-import { constListFnElemDecl, elabNullOnlyTp, slotOfRead } from "./check_calls"
+import {
+  constListFnElemDecl,
+  elabNullOnlyTp,
+  setJudgedFieldTagged,
+  slotOfRead,
+} from "./check_calls"
 
 import { litMembersBaseTy } from "./check_literals"
 import { nomErasedTyIx, tyIsValueUnionBox } from "./check_ty_rep"
@@ -12416,6 +12421,7 @@ export function elabRun() {
       if ck >= 0 { elabSetRepRow(ix, callBindNamesAt(r), tys, ck) }
       elabSetRepRow(ix, callBindNamesAt(r), tys, -1)
     }
+    elabSetMemberRepRows(ix, callBindNamesAt(r), tys)
     if elabRepStubbed { stubRows.push(r) }
     r = r + 1
   }
@@ -14447,11 +14453,22 @@ function elabArgOwnTy(ix: i32, names: string[], i: i32, t: i32): i32 {
 // Enqueues call `ix`'s row `names`/`tys` with each set of functions taking its rep at `ck`
 // (`elabSetRepTy`), when one moves and the row closes.
 function elabSetRepRow(ix: i32, names: string[], tys: i32[], ck: i32) {
+  return elabSetRepRowFor(ix, elabCallDeclOf(ix), names, tys, ck)
+}
+
+// `elabSetRepRow` for declaration `decl` as the call's callee: the call's own, or one named member
+// of the set a call through a value holds (`elabSetMemberRepRows`).
+function elabSetRepRowFor(
+  ix: i32,
+  decl: i32,
+  names: string[],
+  tys: i32[],
+  ck: i32,
+) {
   // A direct call by name reaches the set-keyed instance once the set is tagged; a call through
   // a value reaches the function at its rep, whatever the set.
   const cn0 = nodeAt(ix)
-  const direct = cn0 is Call
-    && identDeclOf(parenPeelIx(cn0.callFn)) == elabCallDeclOf(ix)
+  const direct = cn0 is Call && identDeclOf(parenPeelIx(cn0.callFn)) == decl
   const rep: i32[] = []
   const valN: string[] = []
   const valT: i32[] = []
@@ -14483,7 +14500,7 @@ function elabSetRepRow(ix: i32, names: string[], tys: i32[], ck: i32) {
     // A tagged set is keyed by itself, so it has no instance at its rep.
     if direct && fnTagSetIsTagged(fnTagSetOfTy(t)) { rt = t }
     // A value nothing reads takes its rep as its own entry; its type parameter keeps its type.
-    const vp = if i0 < names.length { elabValueParamOf(elabCallDeclOf(ix), names[i0]) } else { -1 }
+    const vp = if i0 < names.length { elabValueParamOf(decl, names[i0]) } else { -1 }
     if vp >= 0 && rt != t {
       valN.push(elabValueEntryName(vp))
       valT.push(rt)
@@ -14502,7 +14519,7 @@ function elabSetRepRow(ix: i32, names: string[], tys: i32[], ck: i32) {
     moved = true
     vi = vi + 1
   }
-  if elabSeedReps(elabCallDeclOf(ix), rowN, tys, rep) { moved = true }
+  if elabSeedReps(decl, rowN, tys, rep) { moved = true }
   if ck < 0 {
     elabListSigRows.push(ix)
     elabListSigNames.push(rowN)
@@ -14514,7 +14531,7 @@ function elabSetRepRow(ix: i32, names: string[], tys: i32[], ck: i32) {
     elabGuessing = elabRepStubbed
     elabRepresenting = true
     elabSigAlting = direct
-    const rk = elabEnqueue(elabCallDeclOf(ix), rowN, rep, -1)
+    const rk = elabEnqueue(decl, rowN, rep, -1)
     elabSigAlting = false
     elabRepresenting = false
     elabReachNote(-1, rk, -1)
@@ -14541,25 +14558,66 @@ function elabSetRepRow(ix: i32, names: string[], tys: i32[], ck: i32) {
   }
   if at < 0 { return 0 }
   const ms = elabFnSetOf(tys[at])
-  if ms.length != 1 || !elabReturnsParam(elabCallDeclOf(ix), names[at]) {
-    return 0
-  }
+  if ms.length != 1 || !elabReturnsParam(decl, names[at]) { return 0 }
   // A tagged set is keyed by itself, so it has no instance per signature; nor has one the
   // parameter forwards into a list join, which is bound at the joined set (D15573).
   if fnTagSetIsTagged(fnTagSetOfTy(tys[at])) { return 0 }
-  if elabHoleFwdsListJoin(elabCallDeclOf(ix), names[at], tys[at]) { return 0 }
+  if elabHoleFwdsListJoin(decl, names[at], tys[at]) { return 0 }
   for f in elabMemberSigs(ms[0]) {
     const alt = tys.slice(0, tys.length)
     alt[at] = f
     if tysClosed(alt) {
       elabRepresenting = true
       elabSigAlting = true
-      elabReachNote(-1, elabEnqueue(elabCallDeclOf(ix), names, alt, -1), -1)
+      elabReachNote(-1, elabEnqueue(decl, names, alt, -1), -1)
       elabSigAlting = false
       elabRepresenting = false
     }
   }
   return elabSettle(0)
+}
+
+// Whether the build and the tag decision disagree on a set-judged record's field storage
+// (`setJudgedFieldTagged`).
+export function elabBuiltFieldTagged(): boolean {
+  return setJudgedFieldTagged()
+}
+
+// A call through a value holding a set of named functions, which declares no callee of its own: each
+// member is also the instance at the set's rep its binding gives, its holes bound positionally from
+// the call's parameter types, as a direct call of it is (D17917); a member the arms build is theirs.
+function elabSetMemberRepRows(ix: i32, names: string[], tys: i32[]) {
+  const cn = nodeAt(ix)
+  if !(cn is Call) || elabCallDeclOf(ix) >= 0 { return 0 }
+  const ct = nodeTyIxOf(parenPeelIx(cn.callFn))
+  const cs = fnTagSetOfTy(ct)
+  const cf = if ct >= 0 && ct < T.tys.length { tyAt(ct) } else { null }
+  if cs < 0 || !(cf is TyFunc) { return 0 }
+  for m in fnTagMembers(cs) {
+    const mn = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
+    const mt = if mn is FuncDecl && !fnNameIsLambda(mn.fnName) { nodeTyIxOf(m) } else { -1 }
+    const mf = if mt >= 0 && mt < T.tys.length { tyAt(mt) } else { null }
+    if (
+      mf is TyFunc
+      && mf.fnParamTypes.length == cf.fnParamTypes.length
+      && !elabRowByArms(ix, m)
+    ) {
+      const mNames: string[] = []
+      const mTys: i32[] = []
+      let i = 0
+      while i < cf.fnParamTypes.length {
+        bindGenWalk(
+          mf.fnParamTypes[i],
+          substTyDeep(cf.fnParamTypes[i], names, tys),
+          mNames,
+          mTys,
+        )
+        i = i + 1
+      }
+      if mNames.length > 0 { elabSetRepRowFor(ix, m, mNames, mTys, -1) }
+    }
+  }
+  return 0
 }
 
 // The name of declaration `d`'s parameter that hole or type parameter `nm` types, or "".
@@ -22715,6 +22773,13 @@ function eplCallTarget(c: i32, fd: i32, k: i32): i32 {
 function eplCallTargets(c: i32, fd: i32, k: i32): i32[] {
   const t = eplCallTarget(c, fd, k)
   if t != -2 || (elabCallKeys[c] ?? []).length > 0 { return [t] }
+  // A call through a tagged set runs each member at the key its arm is demanded at (D17917).
+  const arms: i32[] = []
+  for a in fnTagCallArms(c) {
+    const ak = eplCallTarget(a, fd, k)
+    if ak >= 0 && !i32ListHas(arms, ak) { arms.push(ak) }
+  }
+  if arms.length > 0 { return arms }
   const out: i32[] = []
   for kk in EPL.insts[fd] ?? [] {
     if kk >= 0 && kk < EPL.limit { out.push(kk) }

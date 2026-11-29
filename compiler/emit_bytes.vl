@@ -1236,6 +1236,37 @@ export function fbI32Load() {
 // Names declared now so the method set is coherent and self-documenting; their call
 // sites are not converted yet — they still push raw bytes. Each stub already emits
 // the exact bytes its family's sites emit, so converting a site later is a pure swap.
+
+// The struct heaps that carry the hidden variant id as field 0: every union member record's,
+// closed over the declared-supertype graph so a prefix stays a prefix. A field index handed to
+// `fbStructGet`/`fbStructSet` is the record's own; the shift past the id happens here.
+let vidHeaps: {[i32]: i32} = Map()
+export function vidHeapsReset() {
+  vidHeaps = Map()
+  return 0
+}
+// Marks heap `heapIdx` as carrying the id; `id` is its union member's tag, or -1 for a heap that
+// carries it only to keep a supertype edge (no union holds it). The first tag set stays.
+export function vidHeapSet(heapIdx: i32, id: i32) {
+  const was = vidHeaps[heapIdx] ?? -2
+  if was == -2 || (was == -1 && id >= 0) { vidHeaps[heapIdx] = id }
+  return 0
+}
+export function vidHeapIs(heapIdx: i32): boolean {
+  return (vidHeaps[heapIdx] ?? -2) != -2
+}
+// The id's field in a struct type: an immutable `i32`, ahead of the record's own fields.
+export function fbVidFieldDecl() {
+  wU8(0x7f) // i32
+  wU8(0) // immutable
+  return 0
+}
+// Before a `struct.new` of `heapIdx`'s fields: its id, when the heap carries one.
+export function fbStructNewHead(heapIdx: i32) {
+  const id = vidHeaps[heapIdx] ?? -2
+  if id != -2 { fbI32Const(if id < 0 { 0 } else { id }) }
+  return 0
+}
 export function fbStructNew(heapIdx: i32) {
   wU8(GC_PREFIX) // 0xfb GC prefix
   wU8(GC_STRUCT_NEW) // struct.new
@@ -1301,14 +1332,14 @@ export function fbStructGet(heapIdx: i32, field: i32) {
   const pk = packedFields[heapIdx * 65536 + field] ?? 0
   wU8(if pk == 0 { GC_STRUCT_GET } else { pk % 16 }) // struct.get, or a packed field's read
   wULEB(heapIdx)
-  wULEB(field)
+  wULEB(if vidHeapIs(heapIdx) { field + 1 } else { field })
   return 0
 }
 export function fbStructSet(heapIdx: i32, field: i32) {
   wU8(GC_PREFIX) // 0xfb GC prefix
   wU8(GC_STRUCT_SET) // struct.set
   wULEB(heapIdx)
-  wULEB(field)
+  wULEB(if vidHeapIs(heapIdx) { field + 1 } else { field })
   return 0
 }
 // GC array ops (Phase D):
@@ -1763,11 +1794,6 @@ export function fbResetLazyFrame() {
   lhScanRoot = []
   lhScanProp = []
   lhScanRep = []
-  rpDecl = []
-  rpRow = []
-  urSlot = []
-  urVal = []
-  urBase = []
   lbList = []
   lbEnd = []
   lbBack = []
@@ -1801,16 +1827,6 @@ export let lhOpen: i32[] = []
 export let lhScanRoot: i32[] = []
 export let lhScanProp: string[] = []
 export let lhScanRep: i32[] = []
-// Range-proven indices: while `for v in 0 until xs.length`, the loop declaring `rpDecl[k]`,
-// is open over live hoist row `rpRow[k]`, `xs[v]` is in bounds by construction and skips the guard.
-export let rpDecl: i32[] = []
-export let rpRow: i32[] = []
-// Unrolled range loops: while copy k of an unrolled loop is emitted, a read of local
-// `urSlot[j]` is the constant `urVal[j]`, or local `urBase[j]` plus `urVal[j]` when that base
-// is not -1 (a partially unrolled trip's first value), innermost last.
-export let urSlot: i32[] = []
-export let urVal: i32[] = []
-export let urBase: i32[] = []
 // List build regions (D3623): a fresh reserved list whose next uses are only `push`es keeps
 // its count in local `lbCnt[r]` and appends into local `lbBack[r]` while under `lbCap[r]`;
 // `lbEnd[r]` is the region's last statement, -1 once its length is written back. `lbPush`
