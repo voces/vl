@@ -541,8 +541,10 @@ let elabDeadKs: {[i32]: i32[]} = Map()
 
 // The cap past which an instance is not enqueued: polymorphic recursion grows without bound.
 const ELAB_MAX_KEYS = 20000
-// How deep a re-check may demand a callee's walk before the emitter refuses naming the chain.
-const ELAB_DEMAND_MAX = 64
+// How deep re-checks nest their demands before a demand answers open, as with no demand: the call
+// keeps the re-check's type and its key is walked after. A guard on the host stack only: each
+// nested demand walks a key not yet walked and a key in progress is skipped, so nesting ends.
+const ELAB_DEMAND_MAX = 512
 // Debug switches, off in every build: walk each settle's keys last first (order independence),
 // and leave the outer recording unrestored after a nested walk (the restore check's control).
 const ELAB_SETTLE_REVERSED = false
@@ -3864,6 +3866,8 @@ let elabDemanded: {[i32]: i32} = Map()
 let elabDemandChain: i32[] = []
 // Demands answered open because the key reached is still being walked: a recursion.
 export let elabDemandInProgress = 0
+// Demands answered open at the nesting bound.
+export let elabDemandAtBound = 0
 
 // The result of the key call `ix` of the instance being re-checked reaches, walking that key
 // first; -1 where the call binds nothing closed, the key is still being walked, or its result
@@ -3894,12 +3898,7 @@ function elabCallDemand(ix: i32): i32 {
   }
   if !ekDone[ck] {
     if elabDemandChain.length >= ELAB_DEMAND_MAX {
-      let chain = ""
-      for q in elabDemandChain { chain = chain + " " + elabDemandName(q) }
-      emitFail(
-        "emitProgram: the instances a re-check demands nest past their bound:"
-          + chain,
-      )
+      elabDemandAtBound = elabDemandAtBound + 1
       return -1
     }
     const sv = elabCapSave()
@@ -12092,6 +12091,7 @@ export function elabRun() {
   elabDemanded = Map()
   elabDemandChain = []
   elabDemandInProgress = 0
+  elabDemandAtBound = 0
   elabRunBody()
   elabCallDemandOff()
   return 0
