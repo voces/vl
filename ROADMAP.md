@@ -79,7 +79,7 @@ unmeasured.
 | 13 worklist | declined, coordinator 2026-11-29: item 3's reading has the self-compile and 92.0% of the corpus (8,798 of 9,563 `tests/cases` programs; 624 run 2 passes, 55 run 3, 2 run 7, 84 parse errors run 0) on one check pass, so a worklist has almost nothing to save; the re-check causes are `pin:literal` 248, `etaAgain` 207, `pin:lamRet` 176, `settle:literal` 40, `pin:width` 31, `deepIs` 19, `pin:slot` 8, `settle:slot` 2, `pin:expParam` 2 | — |
 | 14 incremental check by module | with L2 | unassigned |
 | 15 compiler allocation | after item 2's gate exists | unassigned |
-| 16 native collector story | deferred by the owner until item 4's frame probe has numbers on wasmtime `auto` and on V8; no lane works on it until then (owner ruling 2026-11-29) | — |
+| 16 native collector story | the native collector is not redesigned; `vl run` gains optional JS-engine executors (Deno, Node, Bun), wasmtime staying the default, after the frame probe (`bench/frame-probe/README.md`) (owner ruling 2026-11-29). Design: `docs/internals/js-engine-executor-design.md` | START-2 |
 | 24 nominal variants | the owner keeps the 2026-11-14 ruling, unions stay structural, to be revisited once L2 lands (owner ruling 2026-11-29) | — |
 | 22, 26, 27 second engine in CI, arithmetic fuzz gate, chained seed | adopted | the next lane to free up |
 | 18–21, 23, 25 | noted, not scheduled | — |
@@ -258,7 +258,8 @@ Each consumer keeps its own list. Re-run an ask before scheduling it.
 
 This track is secondary to the architecture refactor. Shrink the TS over time.
 - **J1.** Twelve test files execute emitted wasm under V8 via `support/runWasm.ts`. Move them to the
-  native runner.
+  native runner. This is the harness only: the product gains optional JS-engine executors
+  (owner ruling 2026-11-29, `docs/internals/js-engine-executor-design.md`).
 - **J2.** The behavioural corpus is still driven from Deno. Which runner hosts the surviving JS-side
   tests is an open ruling.
 - **J3.** Six `scripts/*.ts` remain. Port each to VL or delete it:
