@@ -192,7 +192,6 @@ import {
   tyLitMemberTexts,
   tyMayHoldFn,
   tyNulLitUnionInner,
-  tyNulNumScalarValKind,
   tyPrimNameOf,
   tySame,
   tyScalarBasePrim,
@@ -24347,14 +24346,6 @@ function emitPushAppend(
   if wantValue { pushListLen(lIdx, lTy) }
 }
 
-// Whether `t` is `F | null` for a function type `F` of a tagged set, whose value is a member id.
-function popNulTagId(t: i32): boolean {
-  if t < 0 || t >= T.tys.length { return false }
-  const n = tyAt(t)
-  if !(n is TyNullable) || n.nInner < 0 { return false }
-  return fnTagSetIsTagged(fnTagSetOfTy(n.nInner))
-}
-
 // A checked list read (`xs.pop()`/`xs.get(i)`) at a numeric-scalar element rep, delivered
 // as the `T | null` the checker gives it: the `{tag, anyref}` value-union box, absent →
 // the null tag. `vk` is the non-null member's kind. Mirrors the boolean arm one rep out —
@@ -24521,13 +24512,13 @@ export function popRefTail(
   )
 }
 
-// Whether the IR lowering's destination for the pop about to be written is the `i32 | null` box
-// of a tagged set's id (`popIdBoxSet`); read and cleared by `popScalarTail`.
-let popIdBoxFromIr = false
+// The value box the IR's destination gives the pop about to be written (`popBoxKindSet`): the
+// kind `emitPopNulBox` takes, or -1 for the bare element. Read and cleared by `popScalarTail`.
+let popBoxKindIr = -1
 
-// Sets `popIdBoxFromIr` for the next `popScalarTail`.
-export function popIdBoxSet(on: boolean) {
-  popIdBoxFromIr = on
+// Sets `popBoxKindIr` for the next `popScalarTail`.
+export function popBoxKindSet(k: i32) {
+  popBoxKindIr = k
   return 0
 }
 
@@ -24556,16 +24547,12 @@ export function popScalarTail(
     return emitPopNicheChecked(lIdx, wrapTy, popBack, getIdx, fnIx, 2)
   }
   // i32/i64/f64/f32 have no spare bit pattern for absence, so at a value position their
-  // `T | null` is the shared value box; a statement keeps the raw form. A tagged set's member id
-  // is an `i32`, boxed as one.
-  if nulBox {
-    const pnk0 = if popNulTagId(nodeTyIxOf(callIx)) { 0 } else { tyNulNumScalarValKind(nodeTyIxOf(callIx)) }
-    // The IR's destination decides where it names the id box and the call's type names none.
-    const pnk = if pnk0 < 0 && popIdBoxFromIr { 0 } else { pnk0 }
-    popIdBoxFromIr = false
-    if pnk >= 0 {
-      return emitPopNulBox(lIdx, wrapTy, popBack, pnk, getIdx, fnIx)
-    }
+  // `T | null` is the shared value box; a statement keeps the raw form. Which box, if any, is the
+  // IR destination's (`popBoxKindIr`), never the call's type.
+  const pnk = popBoxKindIr
+  popBoxKindIr = -1
+  if nulBox && pnk >= 0 {
+    return emitPopNulBox(lIdx, wrapTy, popBack, pnk, getIdx, fnIx)
   }
   // An atom list reads checked on the -1 sentinel below every interned id, at a statement too,
   // since the read itself traps (D1281).
