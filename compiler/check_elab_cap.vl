@@ -5399,6 +5399,8 @@ export function elabCapReset() {
   elabFnSetTy = Map()
   fnSets = []
   fnParamWriteJoins = Map()
+  fnParamWritesAt = Map()
+  fnParamWritesFrozen = false
   fnValGenerics = []
   fnSetByKey = Map()
   fnJoinMemo = Map()
@@ -5638,6 +5640,35 @@ export function fnTagListJoinSet(
 // The written parameters `fnTagParamWritesJoin` bound at each set.
 let fnParamWriteJoins: {[i32]: i32[]} = Map()
 
+// Each un-annotated parameter's writes as the check saw them, taken before the emit rewrites
+// (capture boxing turns a closure's write into a cell store), and read from then on.
+let fnParamWritesAt: {[i32]: i32[]} = Map()
+let fnParamWritesFrozen = false
+
+// The functions written to parameter `p` (`cwDeclFnWrites`): the scan's answer until the writes
+// are frozen, then the frozen one, so every reader after the check reads the check's view.
+function fnParamWritesOf(p: i32): i32[] {
+  if !fnParamWritesFrozen { return cwDeclFnWrites(p) }
+  return fnParamWritesAt.get(p) ?? []
+}
+
+// Freezes every un-annotated parameter's writes at the check's view; a second call keeps the
+// first. Called before the elaboration and the emit rewrites.
+export function fnTagParamWritesFreeze() {
+  if fnParamWritesFrozen { return 0 }
+  let i = 0
+  while i < P.nodes.length {
+    const n = nodeAt(i)
+    if n is Param && n.parType < 0 {
+      const ws = cwDeclFnWrites(i)
+      if ws.length > 0 { fnParamWritesAt[i] = ws }
+    }
+    i = i + 1
+  }
+  fnParamWritesFrozen = true
+  return 0
+}
+
 // The written parameters bound at the join of their hands and their writes that is set `s`.
 export function fnTagParamWriteJoinsOf(s: i32): i32[] {
   return fnParamWriteJoins[s] ?? []
@@ -5647,7 +5678,7 @@ export function fnTagParamWriteJoinsOf(s: i32): i32[] {
 // parameter `p`, whose reads may hold either; `js` when nothing or a non-function is written, and
 // -1 where the join is the hand's own set.
 function fnTagParamWritesJoin(p: i32, at: i32, js: i32): i32 {
-  const ws = cwDeclFnWrites(p)
+  const ws = fnParamWritesOf(p)
   if ws.length == 0 || ws[0] < 0 { return js }
   const base = if js >= 0 { js } else { fnTagSetOfTy(at) }
   if base < 0 || at < 0 || at >= T.tys.length || !(tyAt(at) is TyFunc) {
