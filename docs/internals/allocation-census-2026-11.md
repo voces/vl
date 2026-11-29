@@ -150,4 +150,70 @@ Below the top 3: records (5.9% of the self-compile, the benchmarks' first kind b
 replacement of non-escaping records) and strings (7.7% of count and 7.3% of bytes together; a string
 builder for concatenation in loops).
 
-The census is per kind only: it attributes nothing to a function or a pass.
+The per-kind tables above attribute nothing to a function; `--sites`, below, attributes list
+backings by allocating function.
+
+## List backings by site (2026-11-29)
+
+`alloc-census.vl --sites` gives every function that allocates a list backing its own counters, and
+`--calls-to` counts each function's calls to the `__grow_*` helpers; `alloc-census.ts --sites` names
+both from the module's name section. A grow helper allocates a list's first backing at 4 elements
+and doubles the capacity after that, so its allocations under 8 elements are its first backings
+and the rest are growth copies. Control: `tests/fixtures/alloc-census/grow.vl` (9 backings, 8,176
+B, one first backing, 9 calls from `build`), pinned by `tests/vl_alloc_census_sites_test.ts`.
+
+The self-compile, the master fixpoint seed (`--names` build) compiling `compiler/entry.vl`, read the
+same with its `-O` form (`--no-inline=* -O`, as `optimize-seed.sh` writes it, plus `-g` for names;
+`-g` leaves the code byte-identical). The two agree to within 4 allocations and 512 B of
+4,187,515,360: binaryen's `-O` removes no backing and no growth copy, so a fix here is not one the
+optimizer already makes.
+
+| list backings | allocations | bytes | share of backing bytes |
+| --- | ---: | ---: | ---: |
+| all | 63,548,568 | 4,187,515,360 | 100% |
+| `__grow_*`, first backings | 24,564,047 | 367,501,328 | 8.8% |
+| **`__grow_*`, growth copies** | **6,993,900** | **2,280,674,920** | **54.5%** |
+| map internals (`__map_set_*`, `__map_resize_*`) | 6,610,818 | 776,466,976 | 18.5% |
+| every other site | 25,379,803 | 762,872,136 | 18.2% |
+
+Growth copies are 2.28 GB, about a third of the self-compile's 6.76 GB of field bytes. Most lists
+that push never grow: the 24.6M first backings are four times the 7.0M copies, so the copy bytes
+come from a minority of lists that grow far.
+
+The largest single sites:
+
+| function | allocations | bytes | first |
+| --- | ---: | ---: | ---: |
+| `__grow_0__` | 28,851,547 | 2,370,204,056 | 22,514,046 |
+| `__map_set_1__` | 5,201,812 | 376,710,160 | 3,816,844 |
+| `__map_resize_i32__` | 242,320 | 264,003,072 | 0 |
+| `irFnNew` (ir.vl) | 851,725 | 109,020,800 | 0 |
+| `cwIxBuild` (check_write_scan.vl) | 15 | 102,807,460 | 0 |
+| `__grow_1__` | 1,153,832 | 97,830,984 | 754,195 |
+| `nodeKidsOf` (ast.vl) | 15,215,891 | 95,760,908 | 15,215,891 |
+
+The callers of the grow helpers, of 32,246,901 calls (first backings included):
+
+| function | calls | share |
+| --- | ---: | ---: |
+| `nodeKidsOf` (ast.vl) | 4,080,967 | 12.7% |
+| `elabResMayHoldAt` (emit_elab.vl) | 2,538,822 | 7.9% |
+| `flattenVariantsInto` (tyquery.vl) | 2,185,474 | 6.8% |
+| `unionMembersInto` (check_types.vl) | 1,377,865 | 4.3% |
+| `tyReachesEmptyHoleIn` (check_types.vl) | 997,372 | 3.1% |
+| `asvPassSlot` (emit_rewrite.vl) | 961,884 | 3.0% |
+| `elabKeyAtPos` (emit_elab.vl) | 888,269 | 2.8% |
+
+The rest is a long tail: the top 7 callers make 40.4% of the calls.
+
+What the split says for a fix:
+- **The lever is growth copies, not first backings.** A list presized to its final length skips
+  every copy; one whose length is not known pays them. The caller table is where the pushes
+  that grow are, but a call count is not a byte count: a caller's share of the 2.28 GB needs its
+  final lengths, which these counters do not record.
+- **`nodeKidsOf` is the first spelling to look at.** It allocates 15.2M small lists directly and
+  makes the most grow calls, building a node's children, whose count the node already knows.
+- **Map internals are their own lever** (18.5%): `__map_set_*` and `__map_resize_*`, a table that
+  grows by rehashing. A presize there is a map-capacity question, not a list one.
+- **The big direct sites are few allocations of huge backings** (`cwIxBuild`, 15 allocations,
+  103 MB): tables sized to the program, not growth.
