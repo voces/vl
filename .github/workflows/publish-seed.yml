@@ -247,6 +247,18 @@ jobs:
           rm -f build/vl-compiler.wasm.key
           deno test --preload tests/support/signal_guard.ts -A --parallel tests/cases_wasm_0_test.ts tests/cases_wasm_1_test.ts tests/cases_wasm_2_test.ts tests/cases_wasm_3_test.ts
 
+      # The seed lineage (docs/internals/genesis-design.md, "The seed lineage"): the seed this one
+      # replaces is the live `seed-latest`, kept before the publish overwrites it, and the link
+      # is proven here: compiler/, built from it, reaches this run's fixpoint byte for byte. A
+      # failed proof does not hold back the publish; the append step records it as a break.
+      - name: Prove the lineage link from the outgoing seed
+        run: |
+          SEED="$RUNNER_TEMP/lineage-parent.wasm" ./scripts/fetch-seed.sh
+          if ! ./scripts/seed-lineage.sh --link "$RUNNER_TEMP/lineage-parent.wasm" build/vl-compiler.wasm 2> "$RUNNER_TEMP/lineage-link.err"; then
+            cat "$RUNNER_TEMP/lineage-link.err" >&2
+            tail -1 "$RUNNER_TEMP/lineage-link.err" > "$RUNNER_TEMP/lineage-break.txt"
+          fi
+
       # The asset contract (docs/genesis-design.md): the seed, its checksum
       # sidecar (fetch-seed.sh fails closed on mismatch), and a fingerprint over
       # the producing source plus the producing commit SHA for provenance.
@@ -286,3 +298,27 @@ jobs:
             ${{ runner.temp }}/publish/seed-fingerprint.txt
         env:
           GITHUB_TOKEN: ${{ github.token }}
+
+      # One line on the `seed-lineage` branch, never master. A broken or unproven link is still
+      # recorded, after a `# break:` line, so the next run links; this step then fails, naming it.
+      - name: Append to the seed lineage
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898333+github-actions[bot]@users.noreply.github.com"
+          lin="$RUNNER_TEMP/lineage"
+          if git fetch -q origin seed-lineage; then
+            git worktree add -q -B seed-lineage "$lin" FETCH_HEAD
+          else
+            git worktree add -q --detach "$lin"
+            git -C "$lin" checkout -q --orphan seed-lineage
+            git -C "$lin" rm -rfq .
+          fi
+          rc=0
+          brk=()
+          [ -s "$RUNNER_TEMP/lineage-break.txt" ] && brk=(--break "link not proven: $(cat "$RUNNER_TEMP/lineage-break.txt")")
+          ./scripts/seed-lineage.sh --append "$lin/lineage.txt" "$RUNNER_TEMP/publish/vl-compiler.wasm" \
+            build/vl-compiler.wasm "$RUNNER_TEMP/lineage-parent.wasm" "$GITHUB_SHA" "${brk[@]}" || rc=$?
+          git -C "$lin" add lineage.txt
+          git -C "$lin" commit -q -m "seed lineage: $GITHUB_SHA"
+          git -C "$lin" push -q origin seed-lineage
+          exit "$rc"

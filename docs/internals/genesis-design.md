@@ -83,6 +83,56 @@ once via the (now-deleted) TS stage-0 emitter — **the last TS-genesis use ever
 `seed-latest`. Thereafter every master push compiles new source with the
 previously published seed and republishes; nothing TS is on any path.
 
+## The seed lineage
+
+The `.sha256` beside the rolling release proves only that a download is the asset the release
+holds now. It cannot say which seed came before, because the release is overwritten. The lineage
+records that in git. Each `publish-seed.yml` run appends one line to `lineage.txt` on the
+`seed-lineage` branch, after it publishes. The branch holds nothing else and master never gets
+a bot commit.
+
+    <published sha256> <fixpoint sha256> <parent sha256> <commit>
+
+- **published:** the `-O` release asset.
+- **fixpoint:** the unoptimized fixpoint that asset compiles the compiler back to.
+- **parent:** the `seed-latest` it replaced.
+- **commit:** the master commit.
+
+A link holds when a line's parent is the previous line's published hash.
+
+The workflow proves each link before it publishes (`seed-lineage.sh --link`): `compiler/`, built
+from the outgoing `seed-latest` to its fixpoint, must be this run's fixpoint byte for byte. The
+run's own seed comes from the cache it shares with `ci.yml`. That cached seed is often the
+fixpoint of a master commit that publish skipped, so it is not the parent. The fixpoint does not
+depend on which capable seed built it, so the proof costs a few compiles and changes nothing
+published.
+
+A failed proof, or a parent with no line, is a **break**. It does not hold back the publish. The
+line is still written, after a `# break: <why>` comment, so the next run links. The append step
+then fails and names it. `--check` reads a whole file, counts each recorded break as the start of
+a new chain, and fails on an unrecorded one.
+
+`scripts/seed-lineage.sh --verify-last` replays the newest link from the bytes of `seed-latest`
+alone, because those are the only seed bytes that survive:
+
+1. `seed-latest`'s sha256 is the head line's published hash.
+2. The previous commit's `compiler/`, built from `seed-latest` to its fixpoint, reproduces the
+   previous line's fixpoint hash. Its `-O` form reproduces that line's published hash. This
+   regenerates the parent's bytes, checked by hash. If `seed-latest` cannot compile that older
+   source, the script exits 3. That is no verdict on the link.
+3. The head commit's `compiler/`, built from that regenerated parent, reproduces the head
+   line's fixpoint and published hashes.
+
+`tests/vl_seed_lineage_test.ts` holds the two controls: a tampered hash fails `--verify-last`,
+and a broken parent link fails `--check`.
+
+**The chain starts at its first line, not at `seed-v0`.** The seeds published between `seed-v0`
+and the first appended line were overwritten, and nothing recorded their hashes. Their sources
+are in git, and `seed-v0` is pinned (`scripts/seed-v0.sha256`), so a replay from `seed-v0`
+forward could rebuild that stretch. There are no recorded hashes to check it against, so
+nothing proves that stretch matches what was published. The first line's parent is recorded but
+not linked.
+
 ## Implementation (ordered)
 
 1. **`scripts/fetch-seed.sh`** + this doc — the downloader and design. Inert
