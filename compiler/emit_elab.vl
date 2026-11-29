@@ -12043,6 +12043,7 @@ export function elabRun() {
   elabSlotKeys = Map()
   elabNodeTys = Map()
   ekResult = []
+  ekByValues = []
   elabTyRowCol = []
   elabNarRowCol = []
   elabRowNegs = false
@@ -18912,23 +18913,23 @@ function elabRetOfLive(k: i32): i32 {
 // one writer `elabKeyResultsSettle` fills after `elabRun` (D17907). The lattice per key only rises:
 // unvisited (-2), in progress (-3), open (-1), closed (a type); a closed result never changes.
 let ekResult: i32[] = []
-// Whether a key's result was closed by its values (not by `elabRetOf`'s own steps), and whether the
+// Whether its values close a key's result (`elabRetOf`'s own steps do not), and whether the
 // settle pass is verifying: a callee is then read at its settled result, never skipped.
 let ekByValues: boolean[] = []
 let ekVerify = false
 
-// Key `k`'s settled result, or -1: unset before the settle pass, so reads during `elabRun` see
-// today's answer.
+// Key `k`'s settled result, or -1: unset before the settle pass, so a read during `elabRun` sees
+// only `elabRetOf`'s own steps.
 export function elabKeyResultOf(k: i32): i32 {
   if k < 0 || k >= ekResult.length { return -1 }
   const r = ekResult[k]
   return if r >= 0 { r } else { -1 }
 }
 
-// Settles every key's result, callee keys first. A key reached again while in progress is a
-// recursion and its value is skipped; each result the values closed must then be reproduced with
-// every value read at the settled results, else its group did not converge and the emitter
-// refuses naming it.
+// Settles every key's result, callee first; a call into a key in progress is skipped, then each
+// result its values closed is re-read at the settled results and a mismatch is refused. The checker
+// refuses a group whose returns disagree, and one agreeing only at the template stays open, so the
+// refusal guards a wrong answer that no accepted program is known to reach.
 export function elabKeyResultsSettle() {
   ekResult = []
   ekByValues = []
@@ -18951,7 +18952,11 @@ export function elabKeyResultsSettle() {
       if b < 0 || !tySameSealed(a, b) {
         const dn = nodeAt(ekDecl[k])
         const nm = if dn is FuncDecl { dn.fnName } else { "?" }
-        emitFail("emitProgram: the result of `" + nm + "`'s instance does not settle: its recursion gives two results")
+        emitFail(
+          "emitProgram: the result of `"
+            + nm
+            + "`'s instance does not settle: its recursion gives two results",
+        )
       }
     }
     k = k + 1
@@ -18973,27 +18978,6 @@ function elabKeyResultGo(k: i32): i32 {
   }
   ekResult[k] = if r >= 0 { r } else { 0 - 1 }
   return ekResult[k]
-}
-
-// Keys of un-annotated, non-void results: how many, how many open before the settle pass, and how
-// many of those it closes. A census, read by the instance-key report.
-export function elabResultCensus(): i32[] {
-  let un = 0
-  let open = 0
-  let fixed = 0
-  let k = 0
-  while k < ekDecl.length {
-    const dn = nodeAt(ekDecl[k])
-    if dn is FuncDecl && dn.fnRet < 0 && dn.fnBody >= 0 {
-      un = un + 1
-      if elabRetOfOwn(k) < 0 {
-        open = open + 1
-        if elabKeyResultOf(k) >= 0 { fixed = fixed + 1 }
-      }
-    }
-    k = k + 1
-  }
-  return [un, open, fixed]
 }
 
 // The expression returned value `v` holds: a name bound once by an un-annotated `let` or `const`
