@@ -80,7 +80,7 @@ import { decDigitsOf } from "./strutil"
 import {
   constListFnElemDecl,
   elabNullOnlyTp,
-  setJudgedFieldTagged,
+  setJudgedLitsFault,
   slotOfRead,
 } from "./check_calls"
 
@@ -14562,11 +14562,15 @@ function elabSetRepRowFor(
   return elabSettle(0)
 }
 
-// Whether the build and the tag decision disagree on a set-judged record's field storage
-// (`setJudgedFieldTagged`).
-export function elabBuiltFieldTagged(): boolean {
-  return setJudgedFieldTagged()
-}
+// The refusal a call through a set raises where its members take one argument at two types, so no
+// one value can be built for it (D17940, D17941).
+export const SET_MEMBERS_DIFFER_MSG = "emitProgram: the members of a function set called here take "
+  + "this argument at different types, so no one value can be built for it — annotate the "
+  + "members' parameters alike, or call one member directly"
+
+// The set-judged literals' fault (`setJudgedLitsFault`): 2 members differ, 1 the build and the tag
+// decision disagree on a field's storage, 0 none.
+export function elabSetJudgedFault(): i32 { return setJudgedLitsFault() }
 
 // A call through a value holding a set of named functions, which declares no callee of its own: each
 // member is also the instance at the set's rep its binding gives, its holes bound positionally from
@@ -22759,17 +22763,52 @@ function eplCallTargets(c: i32, fd: i32, k: i32): i32[] {
   const t = eplCallTarget(c, fd, k)
   if t != -2 || (elabCallKeys[c] ?? []).length > 0 { return [t] }
   // A call through a tagged set runs each member at the key its arm is demanded at (D17917).
-  const arms: i32[] = []
-  for a in fnTagCallArms(c) {
-    const ak = eplCallTarget(a, fd, k)
-    if ak >= 0 && !i32ListHas(arms, ak) { arms.push(ak) }
-  }
+  const arms = elabArmKeysOf(c, fd, k)
   if arms.length > 0 { return arms }
   const out: i32[] = []
   for kk in EPL.insts[fd] ?? [] {
     if kk >= 0 && kk < EPL.limit { out.push(kk) }
   }
   return out
+}
+
+// The keys the arms of call `c` through a tagged set run member `fd` at, from instance `k`.
+function elabArmKeysOf(c: i32, fd: i32, k: i32): i32[] {
+  const arms: i32[] = []
+  for a in fnTagCallArms(c) {
+    const ak = eplCallTarget(a, fd, k)
+    if ak >= 0 && !i32ListHas(arms, ak) { arms.push(ak) }
+  }
+  return arms
+}
+
+// The keys call `c` through a set runs member `fd` at from instance `k`: its arms' when the set is
+// tagged, else the instance the call through the value ran (`elabValCallInst`).
+function elabSetMemberKeysOf(c: i32, fd: i32, k: i32): i32[] {
+  const arms = elabArmKeysOf(c, fd, k)
+  if arms.length > 0 { return arms }
+  const vk = elabValCallInst(k, c, elabSrcDecl(fd))
+  return if vk >= 0 { [vk] } else { [] }
+}
+
+// The type the members of call `c` through a set take parameter `i` at, read at their keys from
+// instance `k` (`elabSetMemberKeysOf`): the one every key gives; -1 where none does, -2 where two differ.
+export function elabSetCallArmParamTy(c: i32, i: i32, k: i32): i32 {
+  const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+  if !(cn is Call) { return -1 }
+  const s = fnTagSetOfTy(nodeTyIxOf(parenPeelIx(cn.callFn)))
+  if s < 0 { return -1 }
+  let t = -1
+  for m in fnTagMembers(s) {
+    for ak in elabSetMemberKeysOf(c, m, k) {
+      const pt = elabParamTyOf(ak, i)
+      if pt >= 0 {
+        if t >= 0 && !tySameSealed(t, pt) { return -2 }
+        t = pt
+      }
+    }
+  }
+  return t
 }
 
 // The instance of function `fd` read at node `x` (the function itself for a lambda, the name for
