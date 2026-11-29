@@ -12131,26 +12131,90 @@ fn unpack_opt_result(blob: &[u8]) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
 
 /// `vl build` — see the header comment and `vl help build`. Takes the FULL argv
 /// (flags are scanned across the whole command line, as they always were).
+/// `vl build`'s flags that take no value, and the `=` spellings that carry one (`--low-memory-unused`
+/// has both). `-o` and `--compiler` take the next argument.
+const BUILD_FLAGS: &[&str] = &[
+    "-O",
+    "-O3",
+    "--names",
+    "--wat",
+    "--no-validate",
+    "--source-map",
+    "--stable-layout",
+    "--low-memory-unused",
+    "--import-memory",
+    "--test-emit-refusal",
+];
+const BUILD_EQ_FLAGS: &[&str] = &[
+    "--low-memory-unused=",
+    "--import-memory=",
+    "--shared-memory=",
+    "--initial-memory=",
+    "--max-memory=",
+    "--heap-base=",
+    "--heap-limit=",
+];
+
 /// `vl build`'s input: the first argument after `build` that is neither a flag nor the value of
 /// `-o` or `--compiler`, so a flag may come before or after it; a path that begins with `-` is
-/// given after `--`.
+/// given after `--`. Any other argument is refused by name, never ignored (D3574).
 fn build_input(args: &[String]) -> Option<&str> {
+    let mut input: Option<&str> = None;
     let mut i = 2;
     while i < args.len() {
         let a = args[i].as_str();
         if a == "--" {
+            if input.is_some() || i + 2 < args.len() || i + 1 >= args.len() {
+                build_arg_error("`--` is followed by exactly the one input file", None);
+            }
             return args.get(i + 1).map(String::as_str);
         }
         if a == "-o" || a == "--compiler" {
+            if i + 1 >= args.len() {
+                build_arg_error(&format!("`{a}` needs a value after it"), None);
+            }
             i += 2;
             continue;
         }
-        if !a.starts_with('-') {
-            return Some(a);
+        if a.starts_with('-') && a != "-" {
+            let known = BUILD_FLAGS.contains(&a)
+                || BUILD_EQ_FLAGS.iter().any(|p| a.starts_with(p))
+                // A layout flag's bare or misspelled form is refused by `parse_link_opts`, in its
+                // own sentence.
+                || ["--heap", "--import", "--shared", "--initial", "--max-mem"]
+                    .iter()
+                    .any(|p| a.starts_with(p));
+            if !known {
+                build_arg_error(&format!("unknown flag `{a}`"), Some(a));
+            }
+        } else if input.is_some() {
+            build_arg_error(
+                &format!("a second input `{a}` — `vl build` takes one file"),
+                Some(a),
+            );
+        } else {
+            input = Some(a);
         }
         i += 1;
     }
-    None
+    input
+}
+
+/// Refuses a `vl build` argument line with `msg`, naming the flags it takes, and exits 2.
+fn build_arg_error(msg: &str, token: Option<&str>) -> ! {
+    eprintln!("vl build: {msg}");
+    if let Some(t) = token {
+        if t.contains(' ') {
+            eprintln!("note: `{t}` is one argument; give each flag as its own word");
+        }
+    }
+    eprintln!(
+        "note: `vl build` takes -o <file>, --compiler <wasm>, -O, -O3, --names, --wat, \
+--no-validate, --source-map, --stable-layout, --low-memory-unused[=<bytes>], --import-memory, \
+--shared-memory=<pages>, --initial-memory=<size>, --max-memory=<size>, --heap-base=<n> and \
+--heap-limit=<n>; `vl help build` shows each."
+    );
+    std::process::exit(EXIT_USAGE);
 }
 
 fn build_cmd(args: &[String]) -> Result<()> {
