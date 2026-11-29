@@ -76,6 +76,28 @@ main()
     out: "211",
   },
   {
+    name:
+      "a record holding record literals, read and stored through its nested fields",
+    src: `type V3 = { x: i32, y: i32, z: i32 }
+type Body = { pos: V3, vel: V3, mass: i32 }
+function main() {
+  const b: Body = { pos: { x: 1, y: 2, z: 3 }, vel: { x: 5, y: 7, z: 11 }, mass: 1 }
+  let acc = 0
+  let i = 0
+  while i < 10 {
+    b.pos.x = (b.pos.x + b.vel.x) & 1023
+    b.vel.x = (b.vel.x + 1) & 63
+    acc = acc + b.pos.x + b.pos.y + b.mass
+    i = i + 1
+  }
+  print(acc)
+}
+main()
+`,
+    sites: 0,
+    out: "480",
+  },
+  {
     name: "control: a returned record is built",
     src: `type P = { x: i32, y: i32 }
 function make(i: i32): P {
@@ -150,6 +172,7 @@ const FIXTURES = [
   "local-record-escapes",
   "local-record-escape-shapes",
   "local-record-in-union",
+  "local-record-nested",
 ];
 
 Deno.test({
