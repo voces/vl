@@ -13605,6 +13605,25 @@ list guard. Two reasons: it is the proof plain builds have (`ir_bce` runs under 
 at I8 (`ir-design-2026-11.md` §1.2), when range loops lower as native `SLoop`s with the copies
 as real `v + k` temps. The coordinator ruled it, lane COV-START built it.
 
+## Range loops lower as native loops, unrolled by a proven induction; `ir_bce` runs at every rung (coordinator ruling, 2026-11-29)
+
+This supersedes the entry above. Every range loop the IR builds is a native `SLoop`. A wrap exit
+and a dynamic step are plain IR tests. Partial unroll is decided by the induction the IR proves,
+not by the loop's spelling: an exit test `v < b` or `v <= b` over an invariant bound, an `i32`
+`v` written only by a closing `v = v + 1`, and a cheap body whose every bounded access is the
+pair the slack fact proves in each copy, a check of one named list at `v` under that list's
+length (`ir_unroll.vl`). So a `while` with the same induction unrolls alike, and a loop no copy
+would prove (a string's bytes, another bound, two lists) stays rolled, so no guard reappears.
+The copies read `v + k` as temps.
+
+`ir_bce` is the one proof site and runs at every rung, plain builds included. Its slack fact is
+one general rule: `i < len - m` proves `i + k` for `k <= m`, on any loop with that shape,
+hand-written or unrolled. It keys lists by variable or by a field or global path, which a field
+store, a write of the root or any resize ends. It keeps outer facts through a nested loop that
+ends none of them. Legacy's range proof (`rangeProvenIndex`) and copy slots (`urSlot`) are
+deleted with `SRangeLoop`. Plain bytes move behind the behaviour and cost gates; byte identity
+is not a gate. The coordinator ruled both questions, and lane COV-START built it.
+
 ## A record a set's dispatched calls judge at one field call is built at the closure rep (coordinator ruling, 2026-11-29) — D17917
 
 A call through a set of named members judges its record arguments at each member's own calls

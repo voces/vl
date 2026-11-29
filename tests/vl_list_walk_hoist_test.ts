@@ -4,7 +4,7 @@
 // Plumb's PL-014 lane L6: a `for b in xs` over `u8[]` re-read the wrapper's backing and `len`
 // every step, and `xs[i]` under `for i in 0 until xs.length` kept its `i u< len` guard though
 // the range proves it. A call-free body cannot push or pop through any alias, so
-// `emitForInStmt` now reads the header once and `rangeProofOpen` drops the guard. Each
+// `emitForInStmt` now reads the header once and `irBce`'s range fact drops the guard. Each
 // program is compiled, disassembled with `wasm-dis`, and the `struct.get`s and index guards
 // INSIDE its loops are counted — both directions, so an optimisation that stopped firing and
 // one that fired on a body that can push are each caught. Every output is asserted too.
@@ -106,8 +106,9 @@ print(f([4, 5, 6]))
     out: "15\n",
   },
   // Not proofs: an inclusive `to xs.length`, a bound that is not the receiver's length, and a
-  // loop variable the body reassigns. Each keeps its guard — in `range_to_len` on every one of
-  // the five body copies each loop carries (four per unrolled trip, one in the rolled rest).
+  // loop variable the body reassigns. In `range_to_len` the `to n` loop stays rolled with its one
+  // guard; the inclusive loop unrolls under `xs.length`, its copies 0-2 proven and copy 3 (which
+  // can read `xs[xs.length]`) and the rolled rest guarded.
   range_to_len: {
     src: `function f(xs: i32[], n: i32): i32 {
   let s = 0
@@ -118,7 +119,7 @@ print(f([4, 5, 6]))
 print(f([4, 5, 6], 2))
 `,
     gets: (n) => n === 0,
-    guards: 10,
+    guards: 3,
     out: "24\n",
   },
   range_rebound: {
