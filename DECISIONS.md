@@ -13515,7 +13515,8 @@ derivation (`cloRetValSlot`) takes from the kind and the result type. The type i
 It is `cloRetResultTy`, the annotation's type or `fnRetBuiltTy`, read at use. The built type is a
 late fact: a stamped row or an open list's built type settles during emit, after the row is written,
 so a type snapshotted at the writer named an earlier type id than the one the function is built at
-(31 oracle cases). A second writer is what the fold exists to remove. "Derived at use" is sound only
+(31 oracle cases). Its -1s were reads made before `buildFnMap` had built the row, not missing
+rows. A second writer is what the fold exists to remove. "Derived at use" is sound only
 once nothing reads the type before it settles, which is not true on master today: a signature key
 is read before the stamped and open-list types settle, and those paths mint. That is D17906, and
 until it lands this ruling holds the readers to one derivation, not to a settled one. The
