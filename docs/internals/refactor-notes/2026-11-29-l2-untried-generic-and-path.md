@@ -1,4 +1,4 @@
-# L2 S3.4d: the generic-member and path facts, which one first (lane CENSUS), 2026-11-29
+# L2 S3.4d: the retry's entry point, the generic member and the path fact (lane CENSUS), 2026-11-29
 
 This follows `2026-11-29-l2-untried-late-sets.md`. Its population is the 221 sets the late tag
 decision alone decides: 125 `tests/cases` programs at master `8860a4636`. Design only, nothing
@@ -19,7 +19,25 @@ list literal of the parameter), and whether the set has a generic member.
 The non-PATH generic 58 are: 51 direct calls through the parameter, 3 self-applied calls and 4
 declared type parameters.
 
-## The ablation: two independent facts
+## The check-time classes (corrected probe)
+
+An earlier probe read the check's fact sets from inside the late round, where `fnTagDecide` has
+already reset them. Its "no fact" class was therefore everything late-only that is not open, split
+or refused. The fixed probe snapshots the fact sets and records whether the retry ran, at check
+time:
+
+| check-time class | non-PATH, non-generic | non-PATH, generic | PATH, non-generic | PATH, generic | total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| fact-not-tried: an arrow fact names the set, but `ftTry`'s retry never visits it | 8 | 46 | 9 | 32 | 95 |
+| tried: the retry runs and leaves the set untagged without refusing it | 15 | 0 | 11 | 0 | 26 |
+| no fact | 29 | 12 | 29 | 30 | 100 |
+
+The retry's entry point is the call loop in `fnTagDecide`. It visits only the sets that a
+check-time call, a mint row or an escape goes through. A set whose calls all go through a hole
+parameter carries no check-time call set, so the retry never asks about it, even when the facts
+name it.
+
+## The ablation: the generic member and the path are independent ingredients
 
 Each program was graded with its generic members replaced by un-annotated twins
 (`function same<T>(k: T): T` → `function same(k)`), and nothing else changed.
@@ -33,37 +51,37 @@ Each program was graded with its generic members replaced by un-annotated twins
 | `closures/listed-hole-fn-called-at-two-types.vl` (PATH, list literal) | 2 | 1 |
 | `closures/list-of-hole-param-written-after-listing.vl` (PATH, list literal) | 2 | 2 |
 
-- **A direct set with a generic member is untried because of that member.** Remove it and the
+- **A direct set with a generic member is late-only because of that member.** Remove it and the
   check decides the set (4 of 4).
-- **A PATH set stays untried without it** (2 of 2). The path is its own ingredient.
+- **A PATH set stays late-only without it** (2 of 2). The path is its own ingredient.
 
-So (b), arrow facts that carry a generic member, and (a), the path fact, are not one fact.
+The generic member makes a direct set late-only, but not by lacking a fact: 78 of the 120 generic sets are fact-not-tried.
 
 ## Which single change closes the most
 
-- **(b) alone:** the generic member's arrow fact, an instance per call type. It closes the
-  direct generic sets, which is up to 58. Of those, 51 are D17957's family, ablated 4 of 4. The 3
-  self-applied and 4 type-parameter sets are not yet ablated. It closes none of the PATH 62 by
-  itself, because the path is still missing.
-- **(a) alone:** the path fact. It closes up to the 49 non-generic PATH sets. That needs the path
-  family's own ablation of its 7 sub-shapes, which isn't done yet. It closes none of the 62, whose
-  generic member is still missing.
-- **(a) + (b):** up to 49 + 62 + 58 = 169 of 221.
+**(c) The retry visits every set an arrow fact names**, not only the sets check-time calls go
+through.
+- An experiment adds that one loop.
+- Late-only sets fall from 221 to about 118 over the 125 programs.
+- It loses 10 runs:
+  - 8 of them are the written-`let` and parameter-seeded record shape (D17958's family). They
+    fail with "cannot yet lower" and "ref valtype with no interned shape".
+  - 1 is a mono "no reach" error.
+  - 1 trips the second-decider internal error.
 
-**Recommendation: (b) first.**
-- Its population (≈51 to 58) is about the same as (a)'s 49, and its mechanism is ablated where
-  (a)'s isn't.
-- It is a prerequisite for the 62 PATH sets: (a) built first leaves them untried until (b) lands.
-- The fact means the same thing it does for a non-generic member: a member's results at the
-  call's argument types. A generic member's results are asked per instance at those types.
+So the facts for a set that reaches a written binding the parameter seeds are not complete at
+check time.
 
-Then (a), which closes the 49 and, with (b), the 62. The composed edge's 6 sets fall inside (a)
-as a pin. The rest stay on their own rows: D17958–D17963, 52 sets.
+**Recommendation: (c) gated.** The retry visits fact-named sets, except a set that a written
+binding or record seeded by a hole parameter holds. The gate is measured first: how many of the
+95 it closes, and 0 runs → not-runs over all of `tests/cases` in both drain orders. The path fact
+(a) and a generic-member fact are not needed for the fact-not-tried sets. They remain for the
+100 sets with no fact.
 
-## The bar, for (b)
+## The bar, for (c)
 
 The bar is as in the untried-set note:
-- D17957's family moves from late to check, with each program's byte delta and output named;
+- the sets (c) closes move from late to check, with each program's byte delta and output named;
 - 0 runs → not-runs, in both drain orders;
 - the freeze census does not rise;
 - the codes 10/20/40 stay 0;
