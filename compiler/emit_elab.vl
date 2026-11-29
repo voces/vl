@@ -377,6 +377,7 @@ import {
   substTyDeep,
   substTyDeepOf,
   substTyDeepUnbanked,
+  tErr,
   widenLitTy,
 } from "./check_relate_core"
 import { topFnOwnerOf, tyMentionsOwnVarNamed } from "./check_subst"
@@ -455,6 +456,7 @@ import {
   tyMayHoldFn,
   tyMentionsErr,
   tyMentionsTyVarNamed,
+  tyToStr,
   tyToStructStr,
   tyValOf,
   tyValOpen,
@@ -4485,6 +4487,81 @@ function elabArmAt(ix: i32, m: i32, from: i32, pts: i32[]) {
     }
   }
   return 0
+}
+
+// The check's error at each call through a tagged set whose arms, in one instance, deliver results
+// of one shape holding closures of two signatures at one place: the call's result is read at one
+// signature, so the other closure is called at a type it was not built at (D17964). This is the
+// signature invariant at the arm-delivery position only.
+function elabArmClosureSigsCheck() {
+  for c in fnTagCalls() {
+    const arms = fnTagCallArms(c)
+    if arms.length < 2 { continue }
+    let from = 0 - 1
+    let raised = false
+    while from < ekDecl.length && !raised {
+      let r0 = -1
+      let at = -1
+      for a in arms {
+        const k = elabCallInstFrom(a, from)
+        const r = if k >= 0 { elabResultOf(k) } else { -1 }
+        if r < 0 || !tysClosed([r]) {
+          at = -2
+        } else if r0 < 0 {
+          r0 = r
+        } else if at == -1 && elabFnSlotDiff(r0, r, 0) > 0 {
+          at = r
+        }
+      }
+      if at >= 0 {
+        const d0 = T.diags.length
+        tErr(
+          "the members of the function set called here deliver closures of different signatures "
+            + "at one place in its result ("
+            + tyToStr(r0)
+            + " and "
+            + tyToStr(at)
+            + "), so the call's result has no one signature — annotate the closure's parameters "
+            + "alike in each member",
+          c,
+        )
+        while T.diags.length > d0 {
+          const dg = T.diags.pop()
+          if dg != null { elabErrorNote(dg) }
+        }
+        raised = true
+      }
+      from = from + 1
+    }
+  }
+  return 0
+}
+
+// 1 when `a` and `b` have one shape and differ only at function-typed places, 0 when they are the
+// same type, -1 when their shapes differ (a difference a conversion takes).
+function elabFnSlotDiff(a: i32, b: i32, depth: i32): i32 {
+  if depth > 8 { return -1 }
+  if tySameSealed(a, b) { return 0 }
+  const x = tyAt(a)
+  const y = tyAt(b)
+  if x is TyFunc && y is TyFunc { return 1 }
+  if x is TyObj && y is TyObj {
+    if x.objFieldNames.length != y.objFieldNames.length { return -1 }
+    let any = 0
+    let i = 0
+    while i < x.objFieldNames.length {
+      if x.objFieldNames[i] != y.objFieldNames[i] { return -1 }
+      const d = elabFnSlotDiff(x.objFieldTypes[i], y.objFieldTypes[i], depth + 1)
+      if d < 0 { return -1 }
+      if d > 0 { any = 1 }
+      i = i + 1
+    }
+    return any
+  }
+  if x is TyArray && y is TyArray {
+    return elabFnSlotDiff(tyElemOf(x), tyElemOf(y), depth + 1)
+  }
+  return -1
 }
 
 // Enqueues under `from` the instance of each generic function an argument of call `ix` (to `d`,
@@ -12410,6 +12487,7 @@ export function elabRun() {
     if elabRepStubbed { stubRows.push(r) }
     r = r + 1
   }
+  elabArmClosureSigsCheck()
   // A row whose set took the stub rep inside a container, a hole-function member of which no
   // instance reaches, takes the rep that member's default instance (its parameter holes at `i32`)
   // gives; a bare set value stays the stub, built as no body.
