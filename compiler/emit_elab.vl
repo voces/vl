@@ -1860,7 +1860,10 @@ function elabCanon(
       if !elabTyClosed(tys0[i0]) { return false }
       names.push(nm)
       const t0 = if exact { tys0[i0] } else { widenLitTy(tys0[i0]) }
-      tys.push(if nm.length > 1 && nm[0] == '?' { elabSetRepCanon(t0) } else { t0 })
+      elabSetMintNote(t0)
+      tys.push(
+        if nm.length > 1 && nm[0] == '?' { elabSetRepCanon(t0) } else { t0 },
+      )
     }
     i0 = i0 + 1
   }
@@ -10801,7 +10804,12 @@ function elabSetOneRep(s: i32): i32 {
     let any = false
     // A default instance is a guess built as no body, never a rep.
     for k in ekByDecl[m] ?? [] {
-      if k >= 0 && k < ekParent.length && ekParent[k] < 0 && !(elabGuessKeys[k] ?? false) {
+      if (
+        k >= 0
+        && k < ekParent.length
+        && ekParent[k] < 0
+        && !(elabGuessKeys[k] ?? false)
+      ) {
         const ps = elabKeyParamTys(k)
         const rt = elabResultOf(k)
         if ps.length == 0 || rt < 0 { return -1 }
@@ -10815,6 +10823,61 @@ function elabSetOneRep(s: i32): i32 {
     if !any { return -1 }
   }
   return r
+}
+
+// Notes the set binding `t` holds, if any, with its storage as the round keys it.
+function elabSetMintNote(t: i32) {
+  const s = fnTagSetOfTy(t)
+  if s >= 0 && !i32ListHas(elabSetMintSets, s) {
+    elabSetMintSets.push(s)
+    elabSetMintTagged.push(fnTagSetIsTagged(s))
+  }
+  return 0
+}
+
+// The sets a round keyed a binding of, each with whether it was tagged.
+let elabSetMintSets: i32[] = []
+let elabSetMintTagged: boolean[] = []
+
+// After the last round: the internal fault for a hole's key left at a set's spelling though its
+// members agree on a rep, or minted while the set's storage differed from the decision the program
+// ends with. The seeded rounds make both impossible by construction.
+export function elabSetRepKeysCheck(): i32 {
+  let k = 0
+  while k < ekDecl.length {
+    let i = 0
+    while i < ekNames[k].length && i < ekTys[k].length {
+      const nm = ekNames[k][i]
+      const st = fnTagSetOfTy(ekTys[k][i])
+      if (
+        nm.length > 1
+        && nm[0] == '?'
+        && st >= 0
+        && !fnTagSetIsTagged(st)
+        && elabSetAllNamed(st)
+        && !i32ListHas(elabSetRepNever, st)
+        && elabSetOneRep(st) >= 0
+      ) {
+        return emitFail(
+          "internal: emitProgram: an instance is keyed at an untagged function set whose members "
+            + "agree on one rep, not at that rep",
+        )
+      }
+      i = i + 1
+    }
+    k = k + 1
+  }
+  let j = 0
+  while j < elabSetMintSets.length {
+    if elabSetMintTagged[j] != fnTagSetIsTagged(elabSetMintSets[j]) {
+      return emitFail(
+        "internal: emitProgram: an instance was keyed while a function set's storage differed from "
+          + "the decision the program ends with",
+      )
+    }
+    j = j + 1
+  }
+  return 0
 }
 
 // The reps carried across rounds, by set; the sets a carried rep stopped serving, which never take
@@ -10853,6 +10916,8 @@ export const SET_MEMBERS_DIFFER_MSG = "emitProgram: the members of a function se
   + "members' parameters alike, or call one member directly"
 
 export function elabJoinDemandsReset() {
+  elabSetMintSets = []
+  elabSetMintTagged = []
   elabSetRepCarried = Map()
   elabSetRepNever = []
   elabSetRepSeen = []
@@ -12275,6 +12340,8 @@ export function elabRun() {
   elabListSigTys = []
   elabListSigReps = []
   ekDecl = []
+  elabSetMintSets = []
+  elabSetMintTagged = []
   ekRepKeyed = Map()
   ekNames = []
   ekTys = []
@@ -23064,7 +23131,6 @@ export function elabSetCallArmParamTy(c: i32, i: i32, k: i32): i32 {
   }
   return t
 }
-
 
 // The instance of function `fd` read at node `x` (the function itself for a lambda, the name for
 // a named one) in instance `k`.
