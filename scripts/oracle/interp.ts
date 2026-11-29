@@ -1868,7 +1868,91 @@ export class Interp {
     throw new TypeFault("call of " + show(f));
   }
 
+  // DECISIONS.md, "Under `as%`, a literal tree's `>>>` acts at the target's carrier width"
+  // (coordinator, 2026-11-29): under `as%` to an integer target, a literal tree with an operator is
+  // computed on exact values within the i64 envelope, and `>>>` shifts the operand's
+  // carrier-width pattern and yields that width's unsigned value. Null where `e` is no such tree.
+  wrapTree(e: Expr, env: Env, carrier: bigint): bigint | null {
+    const ops = (x: Expr): number => {
+      if (x.k === "int") return 0;
+      if (x.k === "un") return x.op === "-" || x.op === "~" ? ops(x.e) : -1;
+      if (x.k === "bin") {
+        if (!["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(x.op)) return -1;
+        const l = ops(x.l), r = ops(x.r);
+        return l < 0 || r < 0 ? -1 : 1 + l + r;
+      }
+      const tail = (b: Stmt[] | Expr | null): Expr | null =>
+        !b ? null : !Array.isArray(b) ? b : b.length === 1 && b[0].k === "expr" ? b[0].e : null;
+      if (x.k === "if") {
+        const t = tail(x.t), f = tail(x.f);
+        if (!t || !f) return -1;
+        const a = ops(t), c = ops(f);
+        return a < 0 || c < 0 ? -1 : Math.max(a, c);
+      }
+      if (x.k === "match") {
+        let m = 0;
+        for (const arm of x.arms) {
+          const t = tail(arm.body);
+          if (!t) return -1;
+          const k = ops(t);
+          if (k < 0) return -1;
+          m = Math.max(m, k);
+        }
+        return m;
+      }
+      return -1;
+    };
+    if (ops(e) < 1) return null;
+    const big = (v: Val): bigint | null =>
+      v instanceof Lit ? v.i : typeof v === "number" ? BigInt(v) : typeof v === "bigint" ? v : null;
+    const at = (x: Expr): bigint => {
+      const w = (v: bigint) => BigInt.asIntN(64, v);
+      if (x.k === "int") return x.v;
+      if (x.k === "un") return x.op === "-" ? w(-at(x.e)) : w(-at(x.e) - 1n);
+      if (x.k === "if") {
+        const c = this.eval(x.c, env, null);
+        const b = c === true ? x.t : x.f!;
+        return at((b[0] as Extract<Stmt, { k: "expr" }>).e);
+      }
+      if (x.k === "match") {
+        const v = big(this.eval(x.e, env, null));
+        for (const arm of x.arms) {
+          const hit = arm.pats.some((p) => p === "_" || (typeof p === "object" && "k" in p && p.k === "int" && p.v === v));
+          if (hit) {
+            const body = arm.body;
+            return at(Array.isArray(body) ? (body[0] as Extract<Stmt, { k: "expr" }>).e : body);
+          }
+        }
+        throw new Unsupported("spec gap: a match with no arm taken under as%");
+      }
+      if (x.k !== "bin") throw new Unsupported("spec gap: wrapTree leaf");
+      const p = at(x.l), q = at(x.r);
+      switch (x.op) {
+        case "+": return w(p + q);
+        case "-": return w(p - q);
+        case "*": return w(p * q);
+        case "/": if (q === 0n) throw new Trap("integer divide by zero"); return w(p / q);
+        case "%": if (q === 0n) throw new Trap("integer divide by zero"); return w(p % q);
+        case "&": return w(p & q);
+        case "|": return w(p | q);
+        case "^": return w(p ^ q);
+        case "<<": return w(p << q);
+        case ">>": return w(p >> q);
+        default: return BigInt.asUintN(Number(carrier), p) >> (q & (carrier - 1n));
+      }
+    };
+    return at(e);
+  }
+
   cast(e: Extract<Expr, { k: "as" }>, env: Env): Val {
+    if (e.mode === "as%" && e.ty.k === "name" && ["i32", "u8", "i64"].includes(e.ty.name)) {
+      const x = this.wrapTree(e.e, env, e.ty.name === "i64" ? 64n : 32n);
+      if (x !== null) {
+        if (e.ty.name === "i64") return BigInt.asIntN(64, x);
+        if (e.ty.name === "u8") return Number(BigInt.asUintN(8, x));
+        return Number(BigInt.asIntN(32, x));
+      }
+    }
     // T2.4: a radix constant tree takes a 64-bit cast target as its width (ruling 4.2); an `i32`
     // target reads a wide tree at i64 before its range check, below. `as% i64` reads it at its
     // exact value too (D16494).
