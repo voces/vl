@@ -530,6 +530,8 @@ import {
   gTailFnRows,
   globalStmtOrd,
   globalStmts,
+  gConstExprEmit,
+  helpBoxNewFn,
   helpBoxPayloadFn,
   helpListGrowFn,
   helpMapCompactFn,
@@ -785,6 +787,8 @@ import {
   pushFieldStorage,
   vidHeapIdIs,
   vidHeapIs,
+  vidConstBoxSeen,
+  vidHeapStatic,
   vkIsNonNullRef,
   wBytes,
   wDropBack,
@@ -8019,7 +8023,11 @@ export function boxPlanSelf(p: HoleBox, exprIx: i32, fnIx: i32): boolean {
     "rec" | "obj" => {
       if p.hbSrc >= 0 { return armSelfAtHeap(p.hbKind, p.hbSrc) }
       const si = boxPayloadRowOf(exprIx, fnIx)
-      si >= 0 && si < sHeapIdx.length && armSelfAtHeap(p.hbKind, sHeapIdx[si])
+      if si < 0 || si >= sHeapIdx.length {
+        // A payload under an arm no heap subtypes is that arm's own record.
+        return armSelfBoxed(p.hbKind) && vidHeapStatic(variantHeap(p.hbKind))
+      }
+      armSelfAtHeap(p.hbKind, sHeapIdx[si])
     }
     "null" | "pass" | "memberBox" | "atom" | "atomList" | "lit" | "atomStr" | "atomAsStr" | "nulNiche" | "nulBool" | "numRebox" | "narrowBox" | "refList" | "armLit" | "mapScalar" | "mapBox" | "map" | "nulMap" | "clo" | "retag" | "wideRetag" | "ladder" => false
   }
@@ -8045,10 +8053,18 @@ export function boxHead(vi: i32, self: boolean): i32 {
   return fbI32Const(uTags[vi])
 }
 
-// After a box's tag and payload: the payload box, unless the box is the record itself (`self`).
+// After a box's tag and payload: the union value, unless the box is the record itself (`self`).
+// `__box_new__` returns a record whose id is the tag as it is, so no route boxes an arm's own
+// record and a read of an arm no heap subtypes needs no test (`vidHeapStatic`).
 export function boxNew(self: boolean): i32 {
   if self { return 0 }
-  return fbStructNew(uBoxPIdx)
+  if gConstExprEmit {
+    vidConstBoxSeen()
+    return fbStructNew(uBoxPIdx)
+  }
+  fbCall(helpBoxNewFn())
+  uBoxNewEnd = wPos()
+  return 0
 }
 
 // A union value's payload as `anyref`. `BOX_ARM_ANY` tests at run time whether the value is a
@@ -8061,8 +8077,9 @@ export function boxPayload(arm: i32): i32 {
   return fbCall(helpBoxPayloadFn())
 }
 // `boxPayloadAs`: the payload cast to heap `h`, read without a test where `h` is no record that
-// can be its own box.
+// can be its own box, or one no union value can hold boxed (`vidHeapStatic`).
 export function boxPayloadAs(h: i32): i32 {
+  if vidHeapStatic(h) { return fbRefCast(h) }
   boxPayload(if vidHeapIs(h) { BOX_ARM_ANY } else { BOX_ARM_NONREC })
   return fbRefCast(h)
 }
