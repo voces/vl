@@ -38,10 +38,28 @@ import {
 } from "./emit_classify"
 import { elabInstTyAt } from "./emit_elab"
 import { narrowedStructArmVi } from "./emit_local_scope"
-import { repOfTy, repVariantShapeRowOf, valueBoxOfTy } from "./emit_rep"
-import { narrowedNulStructArm, structRowOfAnnTy } from "./emit_shape_rows"
+import {
+  RClosure,
+  RNullable,
+  RPrim,
+  RRecord,
+  repNodeAt,
+  repOfTy,
+  repRecordKidOf,
+  repTyOf,
+  repVariantShapeRowOf,
+  valueBoxOfTy,
+} from "./emit_rep"
+import {
+  narrowedNulStructArm,
+  structRowOfAnnTy,
+  structRowOfRecordTy,
+} from "./emit_shape_rows"
 import {
   VKind,
+  sFieldCount,
+  sFieldNames,
+  sFieldStart,
   sHeapIdx,
   uVarRow,
   unNames,
@@ -342,4 +360,60 @@ export function exprTyIsRecord(
   const ty = nodeTyAt(unwrapParen(exprIx), fnIx)
   if nullable { return ty >= 0 && tyIsRecord(nullableInnerOrNone(ty)) }
   return tyIsRecord(ty)
+}
+
+// Whether a record copy from record rep `src` into record rep `dst` crosses a set's ids: a field
+// both name held as an id (or a nullable id's box) where the destination holds a closure (or its
+// niche), at any depth. The copy's plan copies a field as its checker type holds it, so it would
+// write the id raw; every other difference (a number's width, a field the source lacks) it takes.
+export function recCopyCrossesTag(src: i32, dst: i32): boolean {
+  const a = repNodeAt(src)
+  const d = repNodeAt(dst)
+  if (
+    !(a is RRecord)
+    || !(d is RRecord)
+    || a.rrVariant
+    || d.rrVariant
+    || src == dst
+  ) {
+    return false
+  }
+  const dty = repTyOf(dst)
+  const sty = repTyOf(src)
+  const si = structRowOfRecordTy(dty)
+  if si < 0 || si >= sFieldStart.length { return false }
+  let fi = 0
+  while fi < sFieldCount[si] {
+    const nm = sFieldNames[sFieldStart[si] + fi]
+    const dk = repRecordKidOf(dst, dty, nm)
+    const sk = repRecordKidOf(src, sty, nm)
+    if dk >= 0 && sk >= 0 && dk < d.rrFields.length && sk < a.rrFields.length {
+      const fr = a.rrFields[sk]
+      const dfr = d.rrFields[dk]
+      if (
+        idRep(fr) && repNodeAt(dfr) is RClosure
+        || idBoxRep(fr) && cloNiche(dfr)
+      ) {
+        return true
+      }
+      if recCopyCrossesTag(fr, dfr) { return true }
+    }
+    fi = fi + 1
+  }
+  return false
+}
+
+function idRep(r: i32): boolean {
+  const n = repNodeAt(r)
+  return n is RPrim && n.rpPacked == 0 && n.rpK == "i32"
+}
+
+function idBoxRep(r: i32): boolean {
+  const n = repNodeAt(r)
+  return n is RNullable && n.rnDisc == 4 && idRep(n.rnInner)
+}
+
+function cloNiche(r: i32): boolean {
+  const n = repNodeAt(r)
+  return n is RNullable && n.rnDisc == 1 && repNodeAt(n.rnInner) is RClosure
 }
