@@ -589,6 +589,7 @@ import {
 import {
   RefJoin,
   ifJoinPlanOf,
+  ifRefJoinAtRep,
   ifRefJoinOf,
   noRefJoin,
   strJoinDropsNulAtom,
@@ -5136,8 +5137,11 @@ function ifValueJoin(b: i32[], n0: IfStmt, ix0: i32, rep: i32, ty0: i32): Opnd {
   if ibMiss != "" { return irBMiss(ibMiss) }
   // Innermost first: link `k` is written into its block, which is link `k - 1`'s `else`, and
   // its out is that link's value.
-  // A record join whose plan names another row than its rep's opens at its rep's (`joinRepRow`).
-  const jrr = joinRepRow(ifRefJoinOf(ix0, ibFnIx), rep)
+  // A record join whose plan names another row than its rep's is decided at its rep's
+  // (`ifRefJoinAtRep`); one the plan holds opens at the plan the lowering reads.
+  const pj = ifRefJoinOf(ix0, ibFnIx)
+  const aj = ifRefJoinAtRep(ix0, ibFnIx, rep)
+  const jrr = if aj.rjKind == "struct" && aj.rjSlot != pj.rjSlot { aj.rjSlot } else { -1 }
   while k >= 0 {
     const si = sIf(conds[k], thens[k], elseB, outs[k], true)
     const sd: SIf = {
@@ -5258,28 +5262,9 @@ function ifRefExpr(b: i32[], n: IfStmt, ix: i32, rep: i32, rj: RefJoin): Opnd {
     if us < 0 || repNodeOfTy(ut) != rep { return irBMiss("if record join row") }
     return refIfLink(b, n, ix, rep, ut, kind, us, false, false)
   }
-  const sj = if atRow { -1 } else { joinRepRow(rj, jr) }
-  return refIfLink(
-    b,
-    n,
-    ix,
-    jr,
-    ty,
-    kind,
-    if sj >= 0 { sj } else { rj.rjSlot },
-    false,
-    false,
-  )
-}
-
-// The row a record join held at rep `rep` opens at where its plan `rj` names another: the row the
-// rep (or a nullable's inner record) is stored at. The plan reads one arm's row, which another
-// arm's rep need not hold. -1 where the plan's slot holds it, or for a join of another kind.
-function joinRepRow(rj: RefJoin, rep: i32): i32 {
-  if rj.rjKind != "struct" { return -1 }
-  const n = repNodeAt(rep)
-  const sj = recStorageRow(if n is RNullable { n.rnInner } else { rep })
-  return if sj >= 0 && sj != rj.rjSlot { sj } else { -1 }
+  // A record join opens at the row its rep is stored at (`ifRefJoinAtRep`).
+  const slot = if atRow { rj.rjSlot } else { ifRefJoinAtRep(ix, ibFnIx, jr).rjSlot }
+  return refIfLink(b, n, ix, jr, ty, kind, slot, false, false)
 }
 
 // A `null`-typed value `if`, as legacy's `emitAllNullIf` writes it: the `if` for its effects alone,
