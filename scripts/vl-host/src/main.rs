@@ -5639,6 +5639,28 @@ fn make_u8_list(
     at: &ArrayType,
     bytes: &[u8],
 ) -> Result<Val> {
+    // The module's own `__vl_u8_new__` allocates the list, so every value of the type is one the
+    // module made, as its `--closed-world` (`-O3`) build assumes (D18014). Its exported setter
+    // keeps the backing's contents unknown to that analysis, so writing them here is sound.
+    if let Some(ctor) = caller.get_export("__vl_u8_new__").and_then(|e| e.into_func()) {
+        let n = i32::try_from(bytes.len())
+            .map_err(|_| Error::msg("fs intrinsic: payload larger than i32 can index"))?;
+        let mut out = [Val::AnyRef(None)];
+        ctor.call(&mut *caller, &[Val::I32(n)], &mut out)?;
+        let Val::AnyRef(Some(list)) = &out[0] else {
+            bail!("fs intrinsic: `__vl_u8_new__` answered a null u8[]");
+        };
+        let wrapper = list.unwrap_struct(&*caller)?;
+        let Val::AnyRef(Some(backing)) = wrapper.field(&mut *caller, 0)? else {
+            bail!("fs intrinsic: `__vl_u8_new__` answered a u8[] with a null backing");
+        };
+        let arr = backing.unwrap_array(&*caller)?;
+        for (i, &b) in bytes.iter().enumerate() {
+            arr.set(&mut *caller, i as u32, Val::I32(i32::from(b)))?;
+        }
+        return Ok(out[0].clone());
+    }
+    // A module built before the exported constructor existed: the list is built here.
     let arr_pre = ArrayRefPre::new(&mut *caller, at.clone());
     let st_pre = StructRefPre::new(&mut *caller, st.clone());
     let n = i32::try_from(bytes.len())

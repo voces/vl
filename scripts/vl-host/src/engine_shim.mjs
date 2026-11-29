@@ -504,6 +504,15 @@ try {
   throw e;
 }
 memory = inst.exports.memory ?? null;
+// The program's own constructor and setter build every `u8[]` handed in, so each is a value the
+// module allocated, as its `-O3` build assumes (D18014); the companion only reads one.
+if (helper && inst.exports.__vl_u8_new__) {
+  helper = {
+    ...helper,
+    new: inst.exports.__vl_u8_new__,
+    set: inst.exports.__vl_u8_set__,
+  };
+}
 try {
   if (inst.exports.__vl_start__) inst.exports.__vl_start__();
 } catch (e) {
