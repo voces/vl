@@ -12043,6 +12043,8 @@ export function elabRun() {
   elabWalkKeys = []
   elabSlotKeys = Map()
   elabNodeTys = Map()
+  ekResult = []
+  ekByValues = []
   elabTyRowCol = []
   elabNarRowCol = []
   elabRowNegs = false
@@ -18841,6 +18843,7 @@ export function elabRetOf(k: i32): i32 {
   let r = elabSubstClosed(f.fnRet, k)
   if r < 0 { r = elabRetOfValues(k) }
   if r < 0 { r = elabRetOfLive(k) }
+  if r < 0 { r = elabKeyResultOf(k) }
   if r < 0 { return -1 }
   // An un-annotated result is what the instance's own values are where they widen the template's
   // to a union holding it: a `??` whose default is the instance's record reads a nullable field.
@@ -18905,6 +18908,136 @@ function elabRetOfLive(k: i32): i32 {
     t = vt
   }
   return if dropped { t } else { -1 }
+}
+
+// Each key's result where its returned values are calls whose reached keys' results close, the
+// one writer `elabKeyResultsSettle` fills after `elabRun` (D17907). The lattice per key only rises:
+// unvisited (-2), in progress (-3), open (-1), closed (a type); a closed result never changes.
+let ekResult: i32[] = []
+// Whether its values close a key's result (`elabRetOf`'s own steps do not), and whether the
+// settle pass is verifying: a callee is then read at its settled result, never skipped.
+let ekByValues: boolean[] = []
+let ekVerify = false
+
+// Key `k`'s settled result, or -1: unset before the settle pass, so a read during `elabRun` sees
+// only `elabRetOf`'s own steps.
+export function elabKeyResultOf(k: i32): i32 {
+  if k < 0 || k >= ekResult.length { return -1 }
+  const r = ekResult[k]
+  return if r >= 0 { r } else { -1 }
+}
+
+// Settles every key's result, callee first; a call into a key in progress is skipped, then each
+// result its values closed is re-read at the settled results and a mismatch is refused. The checker
+// refuses a group whose returns disagree, and one agreeing only at the template stays open, so the
+// refusal guards a wrong answer that no accepted program is known to reach.
+export function elabKeyResultsSettle() {
+  ekResult = []
+  ekByValues = []
+  ekVerify = false
+  while ekResult.length < ekDecl.length {
+    ekResult.push(0 - 2)
+    ekByValues.push(false)
+  }
+  let k = 0
+  while k < ekDecl.length {
+    elabKeyResultGo(k)
+    k = k + 1
+  }
+  ekVerify = true
+  k = 0
+  while k < ekDecl.length {
+    const a = ekResult[k]
+    if a >= 0 && ekByValues[k] {
+      const b = elabKeyResultOfValues(k)
+      if b < 0 || !tySameSealed(a, b) {
+        const dn = nodeAt(ekDecl[k])
+        const nm = if dn is FuncDecl { dn.fnName } else { "?" }
+        emitFail(
+          "emitProgram: the result of `"
+            + nm
+            + "`'s instance does not settle: its recursion gives two results",
+        )
+      }
+    }
+    k = k + 1
+  }
+  ekVerify = false
+  return 0
+}
+
+function elabKeyResultGo(k: i32): i32 {
+  if k < 0 || k >= ekResult.length { return -1 }
+  const have = ekResult[k]
+  if have >= 0 || have == -1 { return have }
+  if have == -3 { return -3 }
+  ekResult[k] = 0 - 3
+  let r = elabRetOfOwn(k)
+  if r < 0 {
+    r = elabKeyResultOfValues(k)
+    ekByValues[k] = r >= 0
+  }
+  ekResult[k] = if r >= 0 { r } else { 0 - 1 }
+  return ekResult[k]
+}
+
+// The expression returned value `v` holds: a name bound once by an un-annotated `let` or `const`
+// is its initializer, followed through such names; anything else is `v` itself.
+function elabKeyValueSource(v: i32): i32 {
+  let cur = unwrapParen(v)
+  let n = 0
+  while n < 16 && cur >= 0 && cur < P.nodes.length && nodeAt(cur) is Ident {
+    const d = identDeclOf(cur)
+    const b = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+    if !(b is LetDecl) || b.letType >= 0 || b.letInit < 0 { return cur }
+    if b.letKw != "const" && elabLetAssigned(d) { return cur }
+    cur = unwrapParen(b.letInit)
+    n = n + 1
+  }
+  return cur
+}
+
+// `elabRetOf` without the settled result, the pass's own base.
+function elabRetOfOwn(k: i32): i32 {
+  if k < 0 || k >= ekDecl.length { return -1 }
+  const was = ekResult[k]
+  ekResult[k] = 0 - 1
+  const r = elabRetOf(k)
+  ekResult[k] = was
+  return r
+}
+
+// The one type every value key `k`'s un-annotated body returns has, a returned call read at the
+// result of the key it reaches; -1 where one stays open or two differ. A call into a key still in
+// progress is a recursion, skipped.
+function elabKeyResultOfValues(k: i32): i32 {
+  const dn = nodeAt(ekDecl[k])
+  if !(dn is FuncDecl) || dn.fnBody < 0 || dn.fnRet >= 0 { return -1 }
+  const vs: i32[] = []
+  collectRetValues(dn.fnBody, vs)
+  let t = -1
+  for v0 in vs {
+    const v = elabKeyValueSource(v0)
+    const vn = if v >= 0 && v < P.nodes.length { nodeAt(v) } else { nodeAt(dn.fnBody) }
+    let vt = -1
+    if vn is Call {
+      const ck = elabCallInstFrom(v, k)
+      if ck >= 0 {
+        const cr = if ekVerify { elabKeyResultOf(ck) } else { elabKeyResultGo(ck) }
+        if cr == -3 { continue }
+        vt = cr
+      }
+    }
+    if vt < 0 {
+      const nt = elabNodeTy(v, k)
+      vt = if nt >= 0 && !tyHasTyVar(nt) && !tyHasHole(nt) { nt } else { 0 - 1 }
+    }
+    if vt < 0 { return -1 }
+    const w = widenLitTy(vt)
+    if t >= 0 && !tySameSealed(t, w) { return -1 }
+    t = w
+  }
+  return t
 }
 
 // The type every value instance `k`'s body hands back has there, when each is a call through a
