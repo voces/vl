@@ -575,6 +575,7 @@ import {
   tyHasHole,
   tyHasInferHole,
   tyHoleJoin,
+  tyHoleLinks,
   tyIsDeclaredParam,
   tyIsHole,
   tyIsLitUnion,
@@ -604,6 +605,7 @@ import {
   tyToStructStrUser,
   tyValOf,
   tyValOpen,
+  tyVarRenames,
   wideLitMinted,
 } from "./check_types"
 import {
@@ -1310,12 +1312,7 @@ export function sameVariantTy(a: i32, b: i32) {
   // Asked outside any `assignable` walk, a pair of closed types is answered once per arena
   // state and literal relaxation: no assumed pair, hole pin or type parameter can move it.
   if asgSrcStack.length > 0 { return sameVariantGo(a, b) }
-  if svMemoEpoch != tyMutEpoch || svMemoVer != cUserTypesVer {
-    pairMemoClear(svMemo)
-    svClosedMemo = Map()
-    svMemoEpoch = tyMutEpoch
-    svMemoVer = cUserTypesVer
-  }
+  relMemoFresh()
   const tag = nomLitRelax
   const seen = pairMemoGet(svMemo, a, b, tag)
   if seen >= 0 { return seen == 1 }
@@ -1359,6 +1356,27 @@ let svMemoVer = -1
 let svClosedMemo: {[i32]: boolean} = Map()
 
 // Whether `t` holds no type parameter and no inference hole.
+// Drops the closed-pair memos (`svMemo`, `asgTopMemo`) and `svClosed`'s answers once a type row
+// is written in place, a hole is solved, a user type is declared, or (for `asgTopMemo`) two holes
+// are linked or a type variable row renamed.
+function relMemoFresh() {
+  if svMemoEpoch != tyMutEpoch || svMemoVer != cUserTypesVer {
+    pairMemoClear(svMemo)
+    pairMemoClear(asgTopMemo)
+    svClosedMemo = Map()
+    svMemoEpoch = tyMutEpoch
+    svMemoVer = cUserTypesVer
+  }
+  if asgTopLinks != tyHoleLinks || asgTopRenames != tyVarRenames {
+    pairMemoClear(asgTopMemo)
+    asgTopLinks = tyHoleLinks
+    asgTopRenames = tyVarRenames
+  }
+  return 0
+}
+let asgTopLinks = -1
+let asgTopRenames = -1
+
 function svClosed(t: i32): boolean {
   const hit = svClosedMemo.get(t)
   if hit != null { return hit }
@@ -5133,6 +5151,14 @@ export function assignable(src: i32, dst: i32) {
     gi = gi - 1
   }
   const tag = nomLitRelax
+  // An outermost call over two closed types is answered once per arena state, user types and
+  // literal relaxation, as `sameVariantTy`'s pairs are.
+  const top = asgSrcStack.length == 0 && tag >= 0
+  if top {
+    relMemoFresh()
+    const known = pairMemoGet(asgTopMemo, src, dst, tag)
+    if known >= 0 { return known == 1 }
+  }
   const seen = pairMemoGet(asgMemo, src, dst, tag)
   if seen >= 0 { return seen == 1 }
   const hits = asgGuardHits
@@ -5152,6 +5178,17 @@ export function assignable(src: i32, dst: i32) {
     pairMemoPut(asgMemo, src, dst, tag, ok)
   }
   if asgSrcStack.length == 0 { pairMemoClear(asgMemo) }
+  if (
+    top
+    && epoch == tyMutEpoch
+    && svMemoVer == cUserTypesVer
+    && asgTopLinks == tyHoleLinks
+    && asgTopRenames == tyVarRenames
+    && svClosed(src)
+    && svClosed(dst)
+  ) {
+    pairMemoPut(asgTopMemo, src, dst, tag, ok)
+  }
   return ok
 }
 
@@ -5161,6 +5198,9 @@ export function assignable(src: i32, dst: i32) {
 let asgGuardHits = 0
 
 const asgMemo = pairMemoNew()
+
+// `assignable`'s outermost answers over closed types, kept while `relMemoFresh` keeps them.
+const asgTopMemo = pairMemoNew()
 
 // A union source `members` fits `dst` when every member does, an open `dst` (a `let x = null`
 // no write has filled) taking each. A value box holding a numeric member that only widens to a
