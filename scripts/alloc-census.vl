@@ -3,16 +3,27 @@
 // field bytes to a per-kind byte total, both exported `i64` globals (`__ac_c_<kind>`,
 // `__ac_b_<kind>`). The compiler is untouched; `scripts/alloc-census.ts` runs the result.
 //
-//     vl run scripts/alloc-census.vl -- <in.wasm> <out.wasm> [--by-fn]
+//     vl run scripts/alloc-census.vl -- [--sites] [--calls-to <i,j,...>] [--by-fn] <in.wasm> <out.wasm>
+//
+// `--by-fn` counts each defined function's list headers and backings apart, in an exported pair
+// `__ac_fh_<f>` and `__ac_fk_<f>`, `f` its index in the function space.
+//
+// `--sites` also counts list backings per allocating function, exported as `__ac_sc_<func>` and
+// `__ac_sb_<func>` (count, field bytes), and those under 8 elements as `__ac_ss_<func>` and
+// `__ac_st_<func>`, with `<func>` the function's index in the module. A grow helper's first backing
+// is 4 elements and its copies 8 or more, so its small count is its first allocations.
+// `--calls-to <i,j,...>` counts each function's calls to those functions as `__ac_cc_<func>`: which
+// push spellings trigger the growth. The rewrite adds no function, so the indices are the input's.
 //
 // A kind is read off the allocated type's shape, the layouts the emitter writes: the union box,
 // a scalar value box, a string header or its bytes, a list header or its backing, a map, a
 // closure, any other struct (a record, or a captured environment), and anything else.
 
 import { readFile, writeFile } from "std:fs"
-import { toString } from "std:fmt"
 import { programArgs } from "std:args"
 import { exit } from "std:process"
+import { parseI32, toString } from "std:fmt"
+import { split } from "std:str"
 import {
   WasmCursor,
   wcByte,
@@ -34,13 +45,18 @@ type HType = { form: i32, codes: i32[], muts: i32[], refs: i32[], abs: i32[] }
 
 let types: HType[] = []
 
-// The `KINDS` slots `--by-fn` also counts per function: a list header, and a list's backing.
+// The kind `--sites` counts per function: the list backing.
+const SITE_KIND = 5
+// The `KINDS` slots `--by-fn` counts per function: a list header, and a list's backing.
 const LIST = 4
 const LIST_BACKING = 5
-
-// Whether `--by-fn` asked for each defined function's list headers and backings to be counted
-// apart, in an exported pair `__ac_fh_<f>` and `__ac_fk_<f>`, `f` its index in the function space.
 let byFn = false
+// A site's globals: count, bytes, and the count and bytes of allocations under `SMALL` elements.
+const SITE_GLOBALS = 4
+const SMALL = 8
+let sitesOn = false
+let callTargets: {[i32]: boolean} = Map()
+let callsOn = false
 
 function u32At(b: u8[], pos: i32, out: i32[]): i32 {
   let r = 0
@@ -301,6 +317,21 @@ function addScaled(o: u8[], g: i32, l: i32, e: i64) {
   return 0
 }
 
+// Appends `if (local l < SMALL) { g += 1; g+1 += l * e }`: the small allocations of a site.
+function addSmall(o: u8[], g: i32, l: i32, e: i64) {
+  o.push(0x20 as% u8)
+  putU32(o, l)
+  o.push(0x41 as% u8)
+  o.push(SMALL as% u8)
+  o.push(0x49 as% u8)
+  o.push(0x04 as% u8)
+  o.push(0x40 as% u8)
+  addConst(o, g, 1)
+  addScaled(o, g + 1, l, e)
+  o.push(0x0b as% u8)
+  return 0
+}
+
 // One function body, rewritten: the census local appended, each allocation counted.
 function rewriteBody(
   b: u8[],
@@ -308,6 +339,8 @@ function rewriteBody(
   end: i32,
   params: i32,
   g0: i32,
+  sg: i32,
+  cg: i32,
   fslot: i32,
 ): u8[] {
   const o: u8[] = []
@@ -347,22 +380,43 @@ function rewriteBody(
       o.push(b[k])
       k = k + 1
     }
+    if cg >= 0 && op == 0x10 {
+      const ci: i32[] = []
+      u32At(b, at + 1, ci)
+      if callTargets[ci[0]] ?? false { addConst(o, cg, 1) }
+    }
     if gc && (sub <= 1 || sub >= 6 && sub <= 10) {
       const imm: i32[] = []
       let p = u32At(b, at + 1, imm)
       p = u32At(b, p, imm)
       const t = imm[1]
       const kind = kindOf(t)
-      addConst(o, g0 + kind * 2, 1)
-      if fslot >= 0 && kind == LIST { addConst(o, fslot, 1) }
-      if fslot >= 0 && kind == LIST_BACKING { addConst(o, fslot + 1, 1) }
-      if sub <= 1 {
-        addConst(o, g0 + kind * 2 + 1, bytesOf(t) as i64)
-      } else if sub == 8 {
-        p = u32At(b, p, imm)
-        addConst(o, g0 + kind * 2 + 1, (bytesOf(t) * imm[2]) as i64)
-      } else {
-        addScaled(o, g0 + kind * 2 + 1, scratch, bytesOf(t) as i64)
+      const bases: i32[] = [g0 + kind * 2]
+      if sg >= 0 && kind == SITE_KIND { bases.push(sg) }
+      for g in bases {
+        addConst(o, g, 1)
+        if g == g0 + kind * 2 && fslot >= 0 {
+          if kind == LIST { addConst(o, fslot, 1) }
+          if kind == LIST_BACKING { addConst(o, fslot + 1, 1) }
+        }
+        if sub <= 1 {
+          addConst(o, g + 1, bytesOf(t) as i64)
+        } else if sub == 8 {
+          const imm2: i32[] = []
+          let q = u32At(b, at + 1, imm2)
+          q = u32At(b, q, imm2)
+          q = u32At(b, q, imm2)
+          addConst(o, g + 1, (bytesOf(t) * imm2[2]) as i64)
+          if g == sg && imm2[2] < SMALL {
+            addConst(o, g + 2, 1)
+            addConst(o, g + 3, (bytesOf(t) * imm2[2]) as i64)
+          }
+        } else {
+          addScaled(o, g + 1, scratch, bytesOf(t) as i64)
+          if g == sg && sub != 0 && sub != 1 {
+            addSmall(o, g + 2, scratch, bytesOf(t) as i64)
+          }
+        }
       }
     }
   }
@@ -391,6 +445,54 @@ function rank(id: i32): i32 {
     i = i + 1
   }
   return 99
+}
+
+// Whether the body at `start..end` allocates a list backing (`SITE_KIND`).
+function allocsSiteKind(b: u8[], start: i32, end: i32): boolean {
+  const c = wcNew(b, start, end)
+  const ng = wcU32(c)
+  let i = 0
+  while i < ng {
+    wcU32(c)
+    const tc = wcByte(c)
+    if tc == 0x63 || tc == 0x64 { heapAt(c) }
+    i = i + 1
+  }
+  while c.pos < end && !c.failed {
+    const at = c.pos
+    const op = wcOp(c)
+    const sub = op & 0xffff
+    if op >> 16 == 0xfb && sub >= 6 && sub <= 10 {
+      const imm: i32[] = []
+      let p = u32At(b, at + 1, imm)
+      p = u32At(b, p, imm)
+      if kindOf(imm[1]) == SITE_KIND { return true }
+    }
+  }
+  return false
+}
+
+// Whether the body at `start..end` calls one of `callTargets`.
+function callsTarget(b: u8[], start: i32, end: i32): boolean {
+  const c = wcNew(b, start, end)
+  const ng = wcU32(c)
+  let i = 0
+  while i < ng {
+    wcU32(c)
+    const tc = wcByte(c)
+    if tc == 0x63 || tc == 0x64 { heapAt(c) }
+    i = i + 1
+  }
+  while c.pos < end && !c.failed {
+    const at = c.pos
+    const op = wcOp(c)
+    if op == 0x10 {
+      const ci: i32[] = []
+      u32At(b, at + 1, ci)
+      if callTargets[ci[0]] ?? false { return true }
+    }
+  }
+  return false
 }
 
 function rewrite(b: u8[]): u8[] {
@@ -468,6 +570,47 @@ function rewrite(b: u8[]): u8[] {
     if ids[i] == 10 { scanEnvs(b, starts[i], ends[i], funcTypes) }
     i = i + 1
   }
+  // `--sites`: one count/bytes pair per function that allocates a list backing, after the kinds'.
+  const siteOf: i32[] = []
+  const siteFns: i32[] = []
+  const callers: i32[] = []
+  const callerFns: i32[] = []
+  i = 0
+  while i < ids.length {
+    if ids[i] == 10 && (sitesOn || callsOn) {
+      const s = wcNew(b, starts[i], ends[i])
+      const n = wcU32(s)
+      let f = 0
+      while f < n {
+        const sz = wcU32(s)
+        if sitesOn && allocsSiteKind(b, s.pos, s.pos + sz) {
+          siteOf.push(siteFns.length)
+          siteFns.push(nFuncImports + f)
+        } else {
+          siteOf.push(-1)
+        }
+        if callsOn && callsTarget(b, s.pos, s.pos + sz) {
+          callers.push(callerFns.length)
+          callerFns.push(nFuncImports + f)
+        } else {
+          callers.push(-1)
+        }
+        s.pos = s.pos + sz
+        f = f + 1
+      }
+    }
+    i = i + 1
+  }
+  // The new globals: the kinds' pairs, then `--by-fn`'s pair per defined function, then each
+  // site's `SITE_GLOBALS`, then each caller's one.
+  const nFn = if byFn { funcTypes.length } else { 0 }
+  const gByFn = g0 + KINDS.length * 2
+  const gSites = gByFn + nFn * 2
+  const gCalls = gSites + siteFns.length * SITE_GLOBALS
+  const nNew = KINDS.length * 2
+    + nFn * 2
+    + siteFns.length * SITE_GLOBALS
+    + callerFns.length
   const o: u8[] = [
     0x00 as% u8,
     0x61 as% u8,
@@ -478,8 +621,6 @@ function rewrite(b: u8[]): u8[] {
     0x00 as% u8,
     0x00 as% u8,
   ]
-  const nFn = if byFn { funcTypes.length } else { 0 }
-  const nNew = KINDS.length * 2 + nFn * 2
   const newGlobals: u8[] = []
   let k = 0
   while k < nNew {
@@ -503,13 +644,31 @@ function rewrite(b: u8[]): u8[] {
   }
   k = 0
   while k < nFn {
-    const fs = g0 + KINDS.length * 2 + k * 2
     putName(newExports, "__ac_fh_" + (nFuncImports + k).toString())
     newExports.push(3 as% u8)
-    putU32(newExports, fs)
+    putU32(newExports, gByFn + k * 2)
     putName(newExports, "__ac_fk_" + (nFuncImports + k).toString())
     newExports.push(3 as% u8)
-    putU32(newExports, fs + 1)
+    putU32(newExports, gByFn + k * 2 + 1)
+    k = k + 1
+  }
+  const siteNames = ["__ac_sc_", "__ac_sb_", "__ac_ss_", "__ac_st_"]
+  k = 0
+  while k < siteFns.length {
+    let j = 0
+    while j < SITE_GLOBALS {
+      putName(newExports, siteNames[j] + siteFns[k].toString())
+      newExports.push(3 as% u8)
+      putU32(newExports, gSites + k * SITE_GLOBALS + j)
+      j = j + 1
+    }
+    k = k + 1
+  }
+  k = 0
+  while k < callerFns.length {
+    putName(newExports, "__ac_cc_" + callerFns[k].toString())
+    newExports.push(3 as% u8)
+    putU32(newExports, gCalls + k)
     k = k + 1
   }
   let doneG = false
@@ -526,7 +685,13 @@ function rewrite(b: u8[]): u8[] {
     }
     if !doneE && id != 0 && rank(id) > rank(7) {
       const body: u8[] = []
-      putU32(body, nNew)
+      putU32(
+        body,
+        KINDS.length * 2
+          + nFn * 2
+          + siteFns.length * SITE_GLOBALS
+          + callerFns.length,
+      )
       for x in newExports { body.push(x) }
       section(o, 7, body)
       doneE = true
@@ -565,8 +730,12 @@ function rewrite(b: u8[]): u8[] {
         const sz = wcU32(s)
         const ft = if f < funcTypes.length { funcTypes[f] } else { -1 }
         const params = if ft >= 0 && ft < types.length { ftParams(b, ft) } else { 0 }
-        const fslot = if byFn { g0 + KINDS.length * 2 + f * 2 } else { -1 }
-        const nb = rewriteBody(b, s.pos, s.pos + sz, params, g0, fslot)
+        const si = if f < siteOf.length { siteOf[f] } else { -1 }
+        const sg = if si >= 0 { gSites + si * SITE_GLOBALS } else { -1 }
+        const ri = if f < callers.length { callers[f] } else { -1 }
+        const cg = if ri >= 0 { gCalls + ri } else { -1 }
+        const fslot = if byFn { gByFn + f * 2 } else { -1 }
+        const nb = rewriteBody(b, s.pos, s.pos + sz, params, g0, sg, cg, fslot)
         putU32(body, nb.length)
         for x in nb { body.push(x) }
         s.pos = s.pos + sz
@@ -704,23 +873,42 @@ function readParamSub(c: WasmCursor) {
 }
 
 function main(argv: string[]): i32 {
-  if argv.length == 3 && argv[2] == "--by-fn" { byFn = true }
-  if argv.length != 2 && !byFn {
+  const rest: string[] = []
+  let i = 0
+  while i < argv.length {
+    const a = argv[i]
+    if a == "--sites" {
+      sitesOn = true
+    } else if a == "--by-fn" {
+      byFn = true
+    } else if a == "--calls-to" && i + 1 < argv.length {
+      callsOn = true
+      for t in split(argv[i + 1], ",") {
+        const v = parseI32(t)
+        if v is i32 { callTargets[v] = true }
+      }
+      i = i + 1
+    } else {
+      rest.push(a)
+    }
+    i = i + 1
+  }
+  if rest.length != 2 {
     print(
-      "usage: vl run scripts/alloc-census.vl -- <in.wasm> <out.wasm> [--by-fn]",
+      "usage: vl run scripts/alloc-census.vl -- [--sites] [--calls-to <i,j,...>] [--by-fn] <in.wasm> <out.wasm>",
     )
     return 2
   }
-  const inp = readFile(argv[0])
+  const inp = readFile(rest[0])
   if !(inp is u8[]) {
-    print("alloc-census: cannot read " + argv[0])
+    print("alloc-census: cannot read " + rest[0])
     return 1
   }
   readParamCounts(inp)
   const out = rewrite(inp)
-  const w = writeFile(argv[1], out)
+  const w = writeFile(rest[1], out)
   if w != null {
-    print("alloc-census: cannot write " + argv[1])
+    print("alloc-census: cannot write " + rest[1])
     return 1
   }
   return 0
