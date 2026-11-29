@@ -1433,12 +1433,13 @@ function elabDrainHoleRows() {
         // An instance only a D4551 default asks for is a guess, as the default instance is.
         elabGuessing = from < 0 && elabDefaultRowHas(d, elabHoleRowT[r])
         // The row's closed types are a member's signature; the calls handing `d` its values name the set.
-        let k0 = elabEnqueue(
+        let k0 = elabEnqueueAt(
           d,
           elabHoleRowN[r],
           elabHoleRowJoinTys(d, elabHoleRowN[r], elabHoleRowT[r]),
           from,
           elabHoleRowSetSrc(pc, d, elabHoleRowN[r], from),
+          elabHoleRowSite(r),
         )
         // A row binding a set that the epochs left short of a name its call binds is the
         // set-keyed instance at that binding.
@@ -2128,6 +2129,19 @@ function elabEnqueue(
   from: i32,
   setSrc: i32[],
 ): i32 {
+  return elabEnqueueAt(decl, names0, tys1, from, setSrc, false)
+}
+
+// `elabEnqueue`, for a demand a call site originates when `site`: a call's own, or a hole row a set
+// call's arm recorded. Only such a demand's reuse of a default makes it real.
+function elabEnqueueAt(
+  decl: i32,
+  names0: string[],
+  tys1: i32[],
+  from: i32,
+  setSrc: i32[],
+  site: boolean,
+): i32 {
   if decl < 0 || !(nodeAt(decl) is FuncDecl) { return -1 }
   const tys0 = elabHandBackDefaultTys(decl, names0, tys1)
   const names: string[] = []
@@ -2138,7 +2152,20 @@ function elabEnqueue(
   if parent == 0 - 2 { return -1 }
   const key = i32ToStr(parent) + "^" + elabKeyOf(decl, names, tys)
   const have = ekIndex[key] ?? -1
+  const realDemand = !elabGuessing
+    && !(from >= 0 && (elabGuessKeys[from] ?? false))
   if have >= 0 {
+    if (
+      realDemand
+      && site
+      && (elabGuessKeys[have] ?? false)
+      && !elabBindsStub(have)
+    ) {
+      const st = ekStable.get(have) ?? ""
+      if st != "" && !(elabRealReachCarried.get(st) ?? false) {
+        elabRealReachNew[st] = true
+      }
+    }
     elabEnqueueSets(decl, have, names0, setSrc)
     for lam in closed { mintLamClosedNote(lam, have) }
     return have
@@ -2164,8 +2191,12 @@ function elabEnqueue(
   if !elabParamsClosed(decl, fn, ft) { return -1 }
   const k = ekDecl.length
   ekIndex[key] = k
+  const stable = (if parent >= 0 { ekStable.get(parent) ?? "?" } else { "" })
+    + ">"
+    + elabKeyOf(decl, names, tys)
+  ekStable[k] = stable
   for lam in closed { mintLamClosedNote(lam, k) }
-  if elabGuessing || (from >= 0 && (elabGuessKeys[from] ?? false)) {
+  if !realDemand && !(elabRealReachCarried.get(stable) ?? false) {
     elabGuessKeys[k] = true
   }
   if elabRepresenting || (from >= 0 && (elabReprKeys[from] ?? false)) {
@@ -4386,7 +4417,7 @@ function elabCallDemand(ix: i32): i32 {
   if plainRoot || !tysClosed(ct) || elabParentFor(d, k) == 0 - 2 { return -1 }
   elabRowEntries(ix, d, cn, ct)
   elabStorageEntries(ix, d, cn, ct, k)
-  const ck = elabEnqueue(d, cn, ct, k, ct)
+  const ck = elabEnqueueAt(d, cn, ct, k, ct, true)
   if ck < 0 || ck >= ekDecl.length { return -1 }
   if ekDone[ck] && !(ck < elabWalkedKeys.length && elabWalkedKeys[ck]) {
     elabDemandInProgress = elabDemandInProgress + 1
@@ -4702,17 +4733,15 @@ function elabOneAt(k: i32) {
       if elabParentFor(elabCallD[c], k) == 0 - 2 {
         elabHandedNote(k, elabCallD[c], elabCallIx[c], cn, ct, k)
       } else {
-        elabReachNote(
+        const ck = elabEnqueueAt(
+          elabCallD[c],
+          cn,
+          ct,
           k,
-          elabEnqueue(
-            elabCallD[c],
-            cn,
-            ct,
-            k,
-            elabInstCallSetSrc(elabCallIx[c], elabCallD[c], cn, ct, k),
-          ),
-          elabCallIx[c],
+          elabInstCallSetSrc(elabCallIx[c], elabCallD[c], cn, ct, k),
+          true,
         )
+        elabReachNote(k, ck, elabCallIx[c])
       }
       elabArgRows(elabCallIx[c], elabCallD[c], cn, ct, k)
     }
@@ -4981,7 +5010,9 @@ function elabArmAt(ix: i32, m: i32, from: i32, pts: i32[]) {
         const none: string[] = []
         const noTys: i32[] = []
         elabSigAlting = elabRowAtSetRep(a, m)
+        const w = elabSiteOpen()
         const k = elabDemandFrom(m, none, noTys, pTys, from, a)
+        elabSiteClose(w)
         elabSigAlting = false
         elabReachNote(from, k, a)
       }
@@ -11428,7 +11459,7 @@ let elabSetRepSeen: i32[] = []
 // After a round: carries the one rep of each set the round keyed, and marks never a carried set
 // whose members' instances now disagree on it; true when either fact is new, so the next round
 // keys at them. Facts only grow, so the rounds converge.
-export function elabSetRepFactsTake(): boolean {
+function elabSetRepFactsTake(): boolean {
   let grew = false
   for s in elabSetRepSeen {
     if fnTagSetIsTagged(s) || i32ListHas(elabSetRepNever, s) { continue }
@@ -11452,8 +11483,71 @@ export const SET_MEMBERS_DIFFER_MSG = "emitProgram: the members of a function se
   + "this argument at different types, so no one value can be built for it — annotate the "
   + "members' parameters alike, or call one member directly"
 
+// Each instance's spelling a round can mint again: its parent's, then its own key.
+let ekStable: {[i32]: string} = Map()
+// The default instances a non-guess demand reached, carried so a later round mints them real.
+let elabRealReachCarried: {[string]: boolean} = Map()
+let elabRealReachNew: {[string]: boolean} = Map()
+// The hole rows an arm's demand recorded: each closed window's rows, and the open one's from where it
+// opened, so a row's origin is fixed when it is recorded, whenever it is drained.
+let elabSiteRows: boolean[] = []
+let elabSiteFrom = -1
+let elabSiteNest = 0
+
+// Opens an arm demand's window over the hole rows it records; the token closes it.
+function elabSiteOpen(): i32 {
+  if elabSiteNest == 0 { elabSiteFrom = elabHoleRowDecl.length }
+  elabSiteNest = elabSiteNest + 1
+  return elabSiteNest
+}
+
+// Closes the window `w` opened, marking the rows recorded since the outermost one opened.
+function elabSiteClose(w: i32) {
+  elabSiteNest = w - 1
+  if elabSiteNest > 0 { return 0 }
+  while elabSiteRows.length < elabHoleRowDecl.length {
+    elabSiteRows.push(false)
+  }
+  let r = if elabSiteFrom >= 0 { elabSiteFrom } else { elabHoleRowDecl.length }
+  while r < elabHoleRowDecl.length {
+    elabSiteRows[r] = true
+    r = r + 1
+  }
+  elabSiteFrom = -1
+  return 0
+}
+
+// Whether an arm's demand recorded hole row `r`.
+function elabHoleRowSite(r: i32): boolean {
+  if r < elabSiteRows.length && elabSiteRows[r] { return true }
+  return elabSiteNest > 0 && elabSiteFrom >= 0 && r >= elabSiteFrom
+}
+
+// After a round: takes every carried fact, each whatever another found; true when any is new.
+export function elabRoundFactsTake(): boolean {
+  const j = elabJoinDemandsTake()
+  const r = elabRealReachTake()
+  const s = elabSetRepFactsTake()
+  return j || r || s
+}
+
+// After a round: carries each default instance a non-guess demand reached; true when one is new.
+function elabRealReachTake(): boolean {
+  let grew = false
+  for st in elabRealReachNew.keys() {
+    if !(elabRealReachCarried.get(st) ?? false) {
+      elabRealReachCarried[st] = true
+      grew = true
+    }
+  }
+  elabRealReachNew = Map()
+  return grew
+}
+
 // Clears the carried demands and set facts, once per preparation of a program.
 export function elabJoinDemandsReset() {
+  elabRealReachCarried = Map()
+  elabRealReachNew = Map()
   elabSetMintSets = []
   elabSetMintTagged = []
   elabSetRepCarried = Map()
@@ -11466,7 +11560,7 @@ export function elabJoinDemandsReset() {
 }
 
 // Whether the last join noted a demand no earlier round carried, which a further round makes.
-export function elabJoinDemandsTake(): boolean {
+function elabJoinDemandsTake(): boolean {
   const grew = elabJoinDemNew
   elabJoinDemNew = false
   return grew
@@ -12877,6 +12971,7 @@ export function elabRun() {
   elabListSigTys = []
   elabListSigReps = []
   ekDecl = []
+  ekStable = Map()
   elabSetMintSets = []
   elabSetMintTagged = []
   ekBindSetTy = Map()
@@ -12923,6 +13018,9 @@ export function elabRun() {
   elabAliasDecl = Map()
   elabAliases = []
   elabHoleCur = 0
+  elabSiteRows = []
+  elabSiteFrom = -1
+  elabSiteNest = 0
   elabShortRows = []
   elabShortFrom = []
   elabWideCur = 0
@@ -15137,6 +15235,15 @@ function elabSigOfMembers(ms: i32[]): i32 {
     i = i + 1
   }
   return -1
+}
+
+// Whether key `k` binds a name at the stub a set no member gives a signature reps as: a default
+// built at a stub stays one whatever calls it, since no member's body takes its arguments.
+function elabBindsStub(k: i32): boolean {
+  for t in ekTys[k] ?? [] {
+    if t >= 0 && t < T.tys.length && elabIsStubTy(t) { return true }
+  }
+  return false
 }
 
 // Whether `t` is the no-argument stub a set no member gives a signature reps as.
