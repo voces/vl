@@ -12131,8 +12131,30 @@ fn unpack_opt_result(blob: &[u8]) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
 
 /// `vl build` — see the header comment and `vl help build`. Takes the FULL argv
 /// (flags are scanned across the whole command line, as they always were).
+/// `vl build`'s input: the first argument after `build` that is neither a flag nor the value of
+/// `-o` or `--compiler`, so a flag may come before or after it; a path that begins with `-` is
+/// given after `--`.
+fn build_input(args: &[String]) -> Option<&str> {
+    let mut i = 2;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--" {
+            return args.get(i + 1).map(String::as_str);
+        }
+        if a == "-o" || a == "--compiler" {
+            i += 2;
+            continue;
+        }
+        if !a.starts_with('-') {
+            return Some(a);
+        }
+        i += 1;
+    }
+    None
+}
+
 fn build_cmd(args: &[String]) -> Result<()> {
-    let Some(input) = args.get(2).map(String::as_str) else {
+    let Some(input) = build_input(args) else {
         let s = Style::stderr();
         let (c, r) = (s.cmd, s.reset);
         eprintln!("vl build: missing the <file.vl> input");
