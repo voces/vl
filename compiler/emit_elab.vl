@@ -4613,7 +4613,7 @@ function elabOneAt(k: i32) {
     if ix >= elabGenTy.length { continue }
     const ps = elabNodeTys[ix] ?? []
     ps.push(k)
-    ps.push(elabCapTy[ix] ?? -1)
+    ps.push(elabCapValueTy(ix, elabCapTy[ix] ?? -1))
     elabNodeTys[ix] = ps
     elabRowNote(elabTyRowCol, ix)
   }
@@ -5021,6 +5021,48 @@ function elabArmAt(ix: i32, m: i32, from: i32, pts: i32[]) {
   return 0
 }
 
+// Two closed signatures at which the arms of a call through a tagged set, in instance `from`, reach
+// a member of a function set their arguments hold, where two arms reach it at different ones; else
+// none.
+// An arm reaching such a member at two signatures, or at none, decides nothing.
+function elabArmsReachedSigs(arms: i32[], from: i32): i32[] {
+  const none: i32[] = []
+  let first = -1
+  for a in arms {
+    const k = elabCallInstFrom(a, from)
+    if k < 0 || k >= ekDecl.length { return none }
+    const ms: i32[] = []
+    const an = nodeAt(a)
+    for x in if an is Call { an.callArgs } else { none } {
+      const st = fnTagSetOfTy(nodeTyIxOf(parenPeelIx(x)))
+      if st >= 0 && !fnTagSetIsTagged(st) {
+        for m in fnTagMembers(st) {
+          if !i32ListHas(ms, m) { ms.push(m) }
+        }
+      }
+    }
+    if ms.length == 0 { return none }
+    let sig = -1
+    for kk in ekReach[k] ?? [] {
+      if (
+        kk >= 0
+        && kk < ekDecl.length
+        && i32ListHas(ms, ekDecl[kk])
+        && !(elabGuessKeys[kk] ?? false)
+      ) {
+        const ft = elabSubstClosed(nodeTyIxOf(ekDecl[kk]), kk)
+        if ft < 0 || tyHasInferHole(ft) { return none }
+        if sig >= 0 && !tySameSealed(sig, ft) { return none }
+        sig = ft
+      }
+    }
+    if sig < 0 { return none }
+    if first < 0 { first = sig }
+    else if !tySameSealed(first, sig) { return [first, sig] }
+  }
+  return none
+}
+
 // The check's error at each call through a tagged set whose arms, in one instance, deliver results
 // of one shape holding closures of two signatures at one place: the call's result is read at one
 // signature, so the other closure is called at a type it does not take (D17964). This is the
@@ -5034,12 +5076,27 @@ function elabArmClosureSigsCheck() {
     while from < ekDecl.length && !raised {
       let r0 = -1
       let at = -1
+      let open = false
       for a in arms {
         const k = elabCallInstFrom(a, from)
         const r = if k >= 0 { elabResultOf(k) } else { -1 }
-        if r < 0 || !tysClosed([r]) { at = -2 }
-        else if r0 < 0 { r0 = r }
-        else if at == -1 && elabFnSlotDiff(r0, r) > 0 { at = r }
+        if r < 0 || !tysClosed([r]) || tyHasInferHole(r) {
+          at = -2
+          open = true
+        } else if r0 < 0 {
+          r0 = r
+        } else if at == -1 && elabFnSlotDiff(r0, r) > 0 {
+          at = r
+        }
+      }
+      // Arms keyed at a set binding they leave open still differ where each reaches a member of
+      // that set at its own closed signature: the call's one result cannot hold both.
+      if open && at == -2 {
+        const two = elabArmsReachedSigs(arms, from)
+        if two.length == 2 {
+          r0 = two[0]
+          at = two[1]
+        }
       }
       if at >= 0 {
         const d0 = T.diags.length
@@ -12551,6 +12608,57 @@ function elabParamRowRoot(x: i32, fn: FuncDecl, depth: i32): i32 {
     steps = steps + 1
   }
   return -1
+}
+
+// Call `ix`'s type in the instance the walk just checked, `t` as captured: a call whose value is a
+// generic function left open takes the closed function type its destination names, else the one
+// every call through the un-annotated `const` it initialises makes in this instance (D17985).
+function elabCapValueTy(ix: i32, t: i32): i32 {
+  if t < 0 || t >= T.tys.length || !(tyAt(t) is TyFunc) { return t }
+  if !tyHasInferHole(t) && !tyHasTyVar(t) { return t }
+  if !(nodeAt(ix) is Call) { return t }
+  const cx = elabClosedFnCtx(ix)
+  if cx >= 0 { return elabCapValueAt(t, cx) }
+  if ix >= cwIxCoveredLen() || cwIxUpKind[ix] != CW_UP_LETINIT { return t }
+  const up = cwIxUp[ix]
+  const ln = if up >= 0 && up < P.nodes.length { nodeAt(up) } else { null }
+  if !(ln is LetDecl) || ln.letKw != "const" || ln.letType >= 0 { return t }
+  let r = -1
+  for c in elabSlotHolderCalls(up) {
+    const ct = elabCapCallFnTy(c)
+    if ct < 0 || r >= 0 && !tySameSealed(r, ct) { return t }
+    r = ct
+  }
+  return if r >= 0 { elabCapValueAt(t, r) } else { t }
+}
+
+// Closed type `r` a call's open function value `t` is decided at, each function `t` may hold demanded
+// there: its instance is the closure the value is built as.
+function elabCapValueAt(t: i32, r: i32): i32 {
+  const ro = tyAt(r)
+  if ro is TyFunc {
+    const ds: i32[] = []
+    elabFnIdsIn(t, ds, [])
+    for d in ds { elabEnqueueAtParams(d, ro.fnParamTypes) }
+  }
+  return r
+}
+
+// The function type call `c` is made at in the instance the walk just checked, or -1.
+function elabCapCallFnTy(c: i32): i32 {
+  const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+  if !(cn is Call) { return -1 }
+  const ps: i32[] = []
+  let i = 0
+  while i < cn.callArgs.length {
+    if i < cn.callArgNames.length && cn.callArgNames[i] != "" { return -1 }
+    const ax = parenPeelIx(cn.callArgs[i])
+    if ax < 0 || nodeAt(ax) is Spread { return -1 }
+    ps.push(widenLitTy(elabCapTy[ax] ?? nodeTyIxOf(ax)))
+    i = i + 1
+  }
+  const ft = mkFuncTy(ps, elabCapTy[c] ?? nodeTyIxOf(c))
+  return if ft >= 0 && elabTyClosed(ft) && !tyHasInferHole(ft) { ft } else { -1 }
 }
 
 // Records `t` as call `ix`'s type at instance `k` where the re-check left it open: a callee whose
@@ -25823,6 +25931,23 @@ export function eplSlotDeliveredTys(
   return kept
 }
 
+// The closed function type the binding callee `f` reads is annotated at, or -1.
+function eplCalleeAnnTy(f: i32): i32 {
+  const x = parenPeelIx(f)
+  const d = if x >= 0 && x < P.nodes.length && nodeAt(x) is Ident { identDeclOf(x) } else { -1 }
+  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  const annotated = dn is LetDecl && dn.letType >= 0
+    || dn is Param && dn.parType >= 0
+  if !annotated { return -1 }
+  const t = nodeTyIxOf(d)
+  const ok = t >= 0
+    && t < T.tys.length
+    && tyAt(t) is TyFunc
+    && !tyHasTyVar(t)
+    && !tyHoldsHole(t)
+  return if ok { t } else { -1 }
+}
+
 // Pushes onto `out` the closed function type of each call through slot `path` of `holder` or a copy
 // that `omit` does not list, in instance `k` (every instance at -1), at its arguments' and result's
 // types in the instance it ran; each type once.
@@ -25838,6 +25963,19 @@ function eplSlotCallTysInto(
     const cn = nodeAt(EPL.callNode[ci])
     const ck = EPL.callKey[ci]
     const admitted = k < 0 || ck < 0 || eplKeyAdmits(k, ck)
+    // A call through a binding annotated at a closed function type is checked against it, so the
+    // annotation is its delivery, not its own arguments.
+    const ann = if cn is Call { eplCalleeAnnTy(cn.callFn) } else { -1 }
+    if ann >= 0 {
+      if (
+        admitted
+        && !i32ListHas(omit, EPL.callNode[ci])
+        && !i32ListHas(out, ann)
+      ) {
+        out.push(ann)
+      }
+      continue
+    }
     // Read for every instance, a call is typed where all its instances agree, as the check left
     // its holes open.
     const agreed = if k < 0 && cn is Call { elabCallArgTysAgreed(EPL.callNode[ci]) } else { [] }
