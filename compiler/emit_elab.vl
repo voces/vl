@@ -4390,8 +4390,10 @@ function elabSetCallRows(
       bindGenWalk(sf.fnParamTypes[i], pts[i], mn, mt)
       i = i + 1
     }
+    const rmt = if from < 0 && byValue { elabUntaggedRepTys(mt) } else { mt }
+    if rmt.length == 0 { continue }
     if mn.length > 0 {
-      const mk = elabEnqueue(m, mn, mt, from)
+      const mk = elabEnqueue(m, mn, rmt, from)
       elabReachNote(from, mk, -1)
       elabValCallNote(from, ix, mk)
       if !storedRead {
@@ -4411,6 +4413,23 @@ function elabSetCallRows(
     if from >= 0 && elabArmTakesSet(ix, m) { elabArmAt(ix, m, from, pts) }
   }
   return 0
+}
+
+// `tys` with each untagged set at its rep, where that closes every one: a member a root call
+// through a value binds to such a set is one function value, which carries one signature.
+function elabUntaggedRepTys(tys: i32[]): i32[] {
+  const rep: i32[] = []
+  const was = elabRepStubbed
+  elabRepStubbed = false
+  for t in tys {
+    const s = fnTagSetOfTy(t)
+    const rt = if s >= 0 && !fnTagSetIsTagged(s) { elabSetRepTy(t, [], -1) } else { t }
+    rep.push(if rt >= 0 { rt } else { t })
+  }
+  const stubbed = elabRepStubbed
+  elabRepStubbed = was
+  if stubbed { return [] }
+  return if tysClosed(rep) { rep } else { tys }
 }
 
 // Whether declared parameter types `pts` take call `ix`'s arguments as the instance being walked
@@ -22788,7 +22807,15 @@ function elabSetMemberKeysOf(c: i32, fd: i32, k: i32): i32[] {
   const arms = elabArmKeysOf(c, fd, k)
   if arms.length > 0 { return arms }
   const vk = elabValCallInst(k, c, elabSrcDecl(fd))
-  return if vk >= 0 { [vk] } else { [] }
+  if vk >= 0 { return [vk] }
+  // A root call no instance of its own ran reaches each member at the rep its row gives.
+  const out: i32[] = []
+  if k < 0 {
+    for kk in EPL.insts[fd] ?? [] {
+      if kk >= 0 && kk < EPL.limit && i32ListHas(elabRepRowCalls[kk] ?? [], c) { out.push(kk) }
+    }
+  }
+  return out
 }
 
 // The type the members of call `c` through a set take parameter `i` at, read at their keys from
