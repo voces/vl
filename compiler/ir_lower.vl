@@ -1630,7 +1630,7 @@ function rhs(r: Rhs, tail: boolean) {
       RListPushMany |
       RListSlice |
       RMapFilter |
-      RStrOp => irLowerListHook(r)
+      RStrOp => irLowerListHook(r, -1)
     RStructEq => structEq(r)
     REqHelp => eqHelp(r)
     RListClear => irLMiss("clear value")
@@ -6064,7 +6064,7 @@ function stashSetEffect(r: RStashSet, pending: i32[]) {
 // A discarded `.map`/`.filter`: its list built as the value builds it, then dropped. Kept out of
 // `node`, whose frame each level of a nested lowering pays.
 function mapFilterDropped(r: RMapFilter, pending: i32[]): i32 {
-  if irLowerListHook(r) < 0 { return -1 }
+  if irLowerListHook(r, -1) < 0 { return -1 }
   irLSettle(pending)
   fbDrop()
   return 0
@@ -6818,25 +6818,17 @@ function tempRhsWriteInl(v: i32) {
 function inlAtOf(at: i32): i32 { return if at >= 0 { at } else { lw.irInlOwn } }
 
 // Writes temp `v`'s definition, a `.push` receiver's with its list payload cast strict.
-// The rep of the temp whose right-hand side is being written (`tempRhsWrite`), -1 outside one; a
-// lowering that legacy shapes from the call's type reads the IR's destination here (`irLRhsTake`).
-let irLRhsDst = -1
-
-// The destination rep `tempRhsWrite` noted, taken once: a nested write reads -1.
-export function irLRhsTake(): i32 {
-  const d = irLRhsDst
-  irLRhsDst = -1
-  return d
-}
-
 function tempRhsWrite(v: i32) {
-  irLRhsDst = if v >= 0 && v < lw.irVars.length { lw.irVars[v].vRep } else { -1 }
   // Only the receiver's own global read leaves its recover out, never a read beneath it.
   const r0 = tempRhs(v)
   if v == lwNnElideV && r0 is RGlobalGet && !irPushRecvAt(lw, v) {
     lwNnElideV = -1
     lwNnElideNow = true
     return globalGetRhs(r0)
+  }
+  // A pop's box is its destination's rep, so it is written knowing the temp it defines.
+  if r0 is RListPop && !irPushRecvAt(lw, v) {
+    return irLowerListHook(r0, lw.irVars[v].vRep)
   }
   if !irPushRecvAt(lw, v) { return rhs(r0, false) }
   const was = pushRecvCastOn()
@@ -8398,7 +8390,11 @@ function kindOf(ix: i32): string {
   }
 }
 
-function listUnset(_r: Rhs): i32 { return irLMiss("list hook not installed") }
+function listUnset(_r: Rhs, _dst: i32): i32 {
+  return irLMiss("list hook not installed")
+}
+
+function effectUnset(_r: Rhs): i32 { return irLMiss("list hook not installed") }
 
 function listSetUnset(_n: SListSet, _at: i32): i32 {
   return irLMiss("list hook not installed")
@@ -8418,7 +8414,7 @@ function loopCloseNone(_n: LoopOpened): i32 { return 0 }
 
 // The list lowering's hooks (`ir_lower_ref.vl`), installed before emit; the defaults leave list
 // reads and bounds checks unlowered.
-export let irLowerListHook: (r: Rhs) => i32 = listUnset
+export let irLowerListHook: (r: Rhs, dst: i32) => i32 = listUnset
 // The start function's prologue (`emitStrFillCalls`), set by the emitter that owns it.
 export let irStartPrologueHook: () => i32 = noPrologue
 function noPrologue(): i32 { return irLMiss("start prologue unset") }
@@ -8428,7 +8424,7 @@ function noProgress(_ord: i32): i32 { return irLMiss("init progress unset") }
 // An element store, given its assignment node.
 export let irLowerListSetHook: (n: SListSet, at: i32) => i32 = listSetUnset
 // A list op in statement position, whose value is not wanted.
-export let irLowerEffectHook: (r: Rhs) => i32 = listUnset
+export let irLowerEffectHook: (r: Rhs) => i32 = effectUnset
 export let irLowerBoundsHook: (n: SBoundsCheck, pending: i32[]) => i32 = boundsUnset
 // Opens the list-header hoists and range proof of the loop statement at AST node `at`, and closes
 // what it opened; the defaults open none.

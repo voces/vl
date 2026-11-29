@@ -58,7 +58,6 @@ import {
   irLOpnd,
   irLReadAgain,
   irLRecvOpnd,
-  irLRhsTake,
   irLSkip,
   irLoopHoistOpen,
 } from "./ir_lower"
@@ -103,7 +102,6 @@ import {
   mfRecvTail,
   nullReadDstOwnOf,
   popAnyPlanOf,
-  popBoxKindSet,
   popRefTail,
   popScalarTail,
   pushAppendTail,
@@ -179,7 +177,7 @@ function refReadWhy(nd: Index, fnIx: i32): string {
 
 // `RListGet`: legacy's read arm, scalar or ref, its receiver and index the read's operands. A
 // receiver a live loop hoist holds is consumed without being written.
-function lowerList(r: Rhs): i32 {
+function lowerList(r: Rhs, dst: i32): i32 {
   if r is RListLen { return lowerLen(r) }
   if r is RStrOp { return lowerStr(r) }
   if r is RListEq { return lowerListEq(r) }
@@ -190,7 +188,7 @@ function lowerList(r: Rhs): i32 {
   }
   if r is RListPush { return lowerPush(r, true) }
   if r is RListPushMany { return lowerPushMany(r, true) }
-  if r is RListPop { return lowerPop(r, true) }
+  if r is RListPop { return lowerPop(r, true, dst) }
   if r is RMapFilter { return lowerMapFilter(r) }
   if r is RListSlice { return lowerListSlice(r) }
   if !(r is RListGet) { return irLMiss("list rhs") }
@@ -332,8 +330,7 @@ export function irLowerRefListSet(n: SListSet, at: i32): i32 {
 
 // `RListPop`: the receiver held or staged as for a push, then legacy's scalar or ref pop tail, at a
 // value position when `want`.
-function lowerPop(r: RListPop, want: boolean): i32 {
-  const dst = irLRhsTake()
+function lowerPop(r: RListPop, want: boolean, dst: i32): i32 {
   if r.lqIx.length > 0 {
     const sv = listGetStageEnter(r.lqAt)
     const got = lowerListGetCall(r, want, dst)
@@ -355,9 +352,17 @@ function lowerPop(r: RListPop, want: boolean): i32 {
   }
   // A statement drops what the tail left, as legacy's statement caller does.
   if want && !pq.pqElemRef && dst < 0 { return irLMiss("pop destination rep") }
-  popBoxKindSet(if pq.pqElemRef { -1 } else { popDstBoxKind(dst) })
-  const got = if pq.pqElemRef { popRefTail(r.lqAt, lIdx, pq.pqWrap, pq.pqBack, -1, pq.pqRefSlot, fnIx) } else { popScalarTail(r.lqAt, pq.pqRecv, lIdx, pq.pqWrap, pq.pqBack, -1, want, fnIx) }
-  popBoxKindSet(-1)
+  const got = if pq.pqElemRef { popRefTail(r.lqAt, lIdx, pq.pqWrap, pq.pqBack, -1, pq.pqRefSlot, fnIx) } else { popScalarTail(
+    r.lqAt,
+    pq.pqRecv,
+    lIdx,
+    pq.pqWrap,
+    pq.pqBack,
+    -1,
+    want,
+    popDstBoxKind(dst),
+    fnIx,
+  ) }
   if got < 0 { return -1 }
   if !want && got == 0 { fbDrop() }
   return 0
@@ -415,9 +420,17 @@ function lowerListGetCall(r: RListPop, want: boolean, dst: i32): i32 {
   if !hooked { irLSkip(r.lqIx[0]) }
   const gi = c.callArgs[0]
   if want && !pq.pqElemRef && dst < 0 { return irLMiss("pop destination rep") }
-  popBoxKindSet(if pq.pqElemRef { -1 } else { popDstBoxKind(dst) })
-  const got = if pq.pqElemRef { popRefTail(r.lqAt, lIdx, pq.pqWrap, pq.pqBack, gi, pq.pqRefSlot, fnIx) } else { popScalarTail(r.lqAt, pq.pqRecv, lIdx, pq.pqWrap, pq.pqBack, gi, true, fnIx) }
-  popBoxKindSet(-1)
+  const got = if pq.pqElemRef { popRefTail(r.lqAt, lIdx, pq.pqWrap, pq.pqBack, gi, pq.pqRefSlot, fnIx) } else { popScalarTail(
+    r.lqAt,
+    pq.pqRecv,
+    lIdx,
+    pq.pqWrap,
+    pq.pqBack,
+    gi,
+    true,
+    popDstBoxKind(dst),
+    fnIx,
+  ) }
   if hooked { irGetIdxEnd() }
   if got < 0 { return -1 }
   if !want && got == 0 { fbDrop() }
@@ -448,7 +461,7 @@ export function irLowerRefEffect(r: Rhs): i32 {
   if r is RListPushMany { return lowerPushMany(r, false) }
   if r is RListStage { return lowerListStage(r) }
   if r is RMapFilterHead { return lowerMapFilterHead(r) }
-  if r is RListPop { return lowerPop(r, false) }
+  if r is RListPop { return lowerPop(r, false, -1) }
   if r is RListClear { return lowerClear(r) }
   if r is RStrOp && r.soOp == "acc" { return lowerStr(r) }
   return irLMiss("effect outside I1")
@@ -674,7 +687,11 @@ function loopClose(n: LoopOpened): i32 { return loopHoistClose(n.loHoists) }
 // reads consume nothing, so the temps it names stay pending for that read.
 function lowerBounds(_n: SBoundsCheck, _pending: i32[]): i32 { return 0 }
 
-export function irLowerRefList(r: Rhs): i32 { return lowerList(r) }
+// The list lowering of `r` into a temp of rep `dst` (-1 where no temp is the destination): a value
+// pop's box is that rep.
+export function irLowerRefList(r: Rhs, dst: i32): i32 {
+  return lowerList(r, dst)
+}
 
 export function irLowerRefBounds(n: SBoundsCheck, pending: i32[]): i32 {
   return lowerBounds(n, pending)
