@@ -1,0 +1,501 @@
+// `vl run --engine=node|bun|deno`: runs a VL module on a JavaScript engine with the same host
+// imports `vl run` gives it on wasmtime (docs/internals/js-engine-executor-design.md). Plain JS on
+// `node:*`, so one copy serves all three engines. The host writes `config.json`, `program.wasm`
+// and, for a program that touches the host floor, `u8.wasm` into one directory and passes it as
+// the only argument; a trap is written to `trap.txt` there for the host to map and report.
+import * as fs from "node:fs";
+import * as path from "node:path";
+import * as child from "node:child_process";
+import * as os from "node:os";
+
+const dir = process.argv[process.argv.length - 1];
+const cfg = JSON.parse(fs.readFileSync(path.join(dir, "config.json"), "utf8"));
+const engineName = cfg.engine;
+const dec = new TextDecoder();
+const enc = new TextEncoder();
+
+// Output is buffered and written synchronously, so `__proc_exit__` and a trap lose no line.
+let outBuf = [];
+let outLen = 0;
+function flushOut() {
+  if (outLen === 0) return;
+  const all = Buffer.concat(outBuf.map((s) => Buffer.from(s, "utf8")));
+  outBuf = [];
+  outLen = 0;
+  let off = 0;
+  while (off < all.length) off += fs.writeSync(1, all, off);
+}
+function line(s) {
+  outBuf.push(s + "\n");
+  outLen += s.length + 1;
+  if (outLen > 1 << 16) flushOut();
+}
+
+// WASI preview1 errnos, the host's numbering (`mod wasi`, scripts/vl-host/src/main.rs).
+const WASI = {
+  EACCES: 2,
+  EAGAIN: 6,
+  EBADF: 8,
+  EBUSY: 10,
+  EDQUOT: 19,
+  EEXIST: 20,
+  EFAULT: 21,
+  EFBIG: 22,
+  EILSEQ: 25,
+  EINTR: 27,
+  EINVAL: 28,
+  EIO: 29,
+  EISDIR: 31,
+  ELOOP: 32,
+  EMFILE: 33,
+  EMLINK: 34,
+  ENAMETOOLONG: 37,
+  ENFILE: 41,
+  ENOENT: 44,
+  ENOMEM: 48,
+  ENOSPC: 51,
+  ENOSYS: 52,
+  ENOTDIR: 54,
+  ENOTEMPTY: 55,
+  ENOTSUP: 58,
+  EPERM: 63,
+  EROFS: 69,
+  ESPIPE: 70,
+  EXDEV: 75,
+};
+const ALIAS = { ETXTBSY: "EBUSY", EOPNOTSUPP: "ENOTSUP" };
+
+// A permission Deno withholds is refused by name, never answered as an errno.
+const NEEDS = {
+  __fs_read__: "--allow-read",
+  __fs_read_range__: "--allow-read",
+  __fs_read_into__: "--allow-read",
+  __fs_list__: "--allow-read",
+  __fs_stat__: "--allow-read",
+  __fs_size__: "--allow-read",
+  __fs_write__: "--allow-write",
+  __fs_write_at__: "--allow-write",
+  __fs_write_from__: "--allow-write",
+  __env_get__: "--allow-env",
+  __proc_run__: "--allow-run",
+};
+function errnoOf(row, e) {
+  if (e && (e.name === "NotCapable" || e.name === "PermissionDenied")) {
+    flushOut();
+    const why = cfg.denoFlagsOverridden
+      ? ", which $VL_DENO_FLAGS withholds"
+      : "";
+    process.stderr.write(
+      `vl run --engine=deno: \`${row}\` needs ${
+        NEEDS[row] ?? "a permission"
+      }${why}\n`,
+    );
+    process.exit(1);
+  }
+  const code = e && typeof e.code === "string" ? (ALIAS[e.code] ?? e.code) : "";
+  return WASI[code] ?? WASI.EIO;
+}
+
+let helper = null;
+let memory = null;
+function bytesOf(list) {
+  const n = helper.len(list);
+  const b = Buffer.alloc(n);
+  for (let i = 0; i < n; i++) b[i] = helper.get(list, i);
+  return b;
+}
+function listOf(bytes) {
+  const l = helper.new(bytes.length);
+  for (let i = 0; i < bytes.length; i++) helper.set(l, i, bytes[i]);
+  return l;
+}
+const EMPTY = new Uint8Array(0);
+let errno = 0;
+let procIo = [EMPTY, EMPTY];
+const progArgs = cfg.args.map((a) => enc.encode(a));
+
+function readAt(fd, buf, want, off) {
+  let filled = 0;
+  while (filled < want) {
+    const k = fs.readSync(fd, buf, filled, want - filled, off + filled);
+    if (k === 0) break;
+    filled += k;
+  }
+  return filled;
+}
+function writeMode(p, off, data, mode) {
+  if (off < 0n) return WASI.EINVAL;
+  let fd;
+  try {
+    if (mode === 0) fd = fs.openSync(p, "w");
+    else if (mode === 2) fd = fs.openSync(p, "a");
+    else if (mode === 1) {
+      try {
+        fd = fs.openSync(p, "r+");
+      } catch (e) {
+        if (e.code === "ENOENT" && off === 0n) fd = fs.openSync(p, "w");
+        else if (e.code === "ENOENT") return WASI.EINVAL;
+        else throw e;
+      }
+      if (off > BigInt(fs.fstatSync(fd).size)) return WASI.EINVAL;
+    } else return WASI.EINVAL;
+    let w = 0;
+    const pos = mode === 1 ? Number(off) : null;
+    while (w < data.length) {
+      w += fs.writeSync(
+        fd,
+        data,
+        w,
+        data.length - w,
+        pos === null ? null : pos + w,
+      );
+    }
+    return 0;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+const sigNum = (s) => os.constants.signals[s] ?? 0;
+
+const floor = {
+  __fs_errno__: () => errno,
+  __args_count__: () => progArgs.length,
+  __args_get__: (i) => {
+    if (i < 0 || i >= progArgs.length) {
+      errno = WASI.EINVAL;
+      return listOf(EMPTY);
+    }
+    errno = 0;
+    return listOf(progArgs[i]);
+  },
+  __env_get__: (n) => {
+    const name = bytesOf(n);
+    if (name.length === 0 || name.includes(0) || name.includes(0x3d)) {
+      errno = WASI.EINVAL;
+      return listOf(EMPTY);
+    }
+    let v;
+    try {
+      v = process.env[dec.decode(name)];
+    } catch (e) {
+      errno = errnoOf("__env_get__", e);
+      return listOf(EMPTY);
+    }
+    if (v === undefined) {
+      errno = WASI.ENOENT;
+      return listOf(EMPTY);
+    }
+    errno = 0;
+    return listOf(enc.encode(v));
+  },
+  __fs_read__: (p) => {
+    try {
+      const b = fs.readFileSync(bytesOf(p));
+      errno = 0;
+      return listOf(b);
+    } catch (e) {
+      errno = errnoOf("__fs_read__", e);
+      return listOf(EMPTY);
+    }
+  },
+  __fs_read_range__: (p, off, len) => {
+    if (off < 0n || len < 0) {
+      errno = WASI.EINVAL;
+      return listOf(EMPTY);
+    }
+    let fd;
+    try {
+      fd = fs.openSync(bytesOf(p), "r");
+      const buf = Buffer.alloc(len);
+      const got = readAt(fd, buf, len, Number(off));
+      errno = 0;
+      return listOf(buf.subarray(0, got));
+    } catch (e) {
+      errno = errnoOf("__fs_read_range__", e);
+      return listOf(EMPTY);
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
+    }
+  },
+  __fs_read_into__: (p, off, addr, cap) => {
+    if (off < 0n || addr < 0 || cap < 0) {
+      errno = WASI.EINVAL;
+      return -WASI.EINVAL;
+    }
+    let fd;
+    try {
+      fd = fs.openSync(bytesOf(p), "r");
+      if (cap === 0) {
+        errno = 0;
+        return 0;
+      }
+      if (addr + cap > memory.buffer.byteLength) {
+        errno = WASI.EFAULT;
+        return -WASI.EFAULT;
+      }
+      const dst = new Uint8Array(memory.buffer, addr, cap);
+      const got = readAt(fd, dst, cap, Number(off));
+      errno = 0;
+      return got;
+    } catch (e) {
+      errno = errnoOf("__fs_read_into__", e);
+      return -errno;
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
+    }
+  },
+  __fs_list__: (p) => {
+    try {
+      const names = fs.readdirSync(bytesOf(p), { encoding: "buffer" })
+        .filter((n) =>
+          !(n.equals(Buffer.from(".")) || n.equals(Buffer.from("..")))
+        );
+      const parts = [];
+      names.forEach((n, i) => {
+        if (i > 0) parts.push(Buffer.from([0]));
+        parts.push(n);
+      });
+      errno = 0;
+      return listOf(Buffer.concat(parts));
+    } catch (e) {
+      errno = errnoOf("__fs_list__", e);
+      return listOf(EMPTY);
+    }
+  },
+  __fs_stat__: (p) => {
+    try {
+      const d = fs.statSync(bytesOf(p)).isDirectory();
+      errno = 0;
+      return d ? 1 : 0;
+    } catch (e) {
+      errno = errnoOf("__fs_stat__", e);
+      return -errno;
+    }
+  },
+  __fs_size__: (p) => {
+    try {
+      const st = fs.statSync(bytesOf(p), { bigint: true });
+      if (st.isDirectory()) {
+        errno = WASI.EISDIR;
+        return -BigInt(WASI.EISDIR);
+      }
+      errno = 0;
+      return st.size;
+    } catch (e) {
+      errno = errnoOf("__fs_size__", e);
+      return -BigInt(errno);
+    }
+  },
+  __fs_write__: (p, d) => {
+    try {
+      fs.writeFileSync(bytesOf(p), bytesOf(d));
+      errno = 0;
+      return 0;
+    } catch (e) {
+      errno = errnoOf("__fs_write__", e);
+      return -errno;
+    }
+  },
+  __fs_write_at__: (p, off, d, mode) => {
+    try {
+      errno = writeMode(bytesOf(p), off, bytesOf(d), mode);
+    } catch (e) {
+      errno = errnoOf("__fs_write_at__", e);
+    }
+    return -errno;
+  },
+  __fs_write_from__: (p, off, addr, len, mode) => {
+    try {
+      if (addr < 0 || len < 0) errno = WASI.EINVAL;
+      else if (len === 0) errno = writeMode(bytesOf(p), off, EMPTY, mode);
+      else if (addr + len > memory.buffer.byteLength) errno = WASI.EFAULT;
+      else {
+        const src = new Uint8Array(memory.buffer, addr, len).slice();
+        errno = writeMode(bytesOf(p), off, src, mode);
+      }
+    } catch (e) {
+      errno = errnoOf("__fs_write_from__", e);
+    }
+    return -errno;
+  },
+  __proc_run__: (b) => {
+    const block = bytesOf(b);
+    const parts = [];
+    let start = 0;
+    for (let i = 0; i <= block.length; i++) {
+      if (i === block.length || block[i] === 0) {
+        parts.push(block.subarray(start, i));
+        start = i + 1;
+      }
+    }
+    procIo = [EMPTY, EMPTY];
+    if (parts.length === 0 || parts[0].length === 0) {
+      errno = WASI.EINVAL;
+      return -WASI.EINVAL;
+    }
+    flushOut();
+    let r;
+    try {
+      r = child.spawnSync(
+        dec.decode(parts[0]),
+        parts.slice(1).map((a) => dec.decode(a)),
+        {
+          stdio: ["ignore", "pipe", "pipe"],
+          maxBuffer: 1 << 30,
+        },
+      );
+    } catch (e) {
+      errno = errnoOf("__proc_run__", e);
+      return -errno;
+    }
+    if (r.error) {
+      errno = errnoOf("__proc_run__", r.error);
+      return -errno;
+    }
+    errno = 0;
+    procIo = [r.stdout ?? EMPTY, r.stderr ?? EMPTY];
+    if (r.status !== null) return r.status;
+    return r.signal ? 128 + sigNum(r.signal) : 128;
+  },
+  __proc_out__: () => listOf(procIo[0]),
+  __proc_err__: () => listOf(procIo[1]),
+  __proc_exit__: (code) => {
+    flushOut();
+    process.exit(code);
+  },
+};
+
+let chars = [];
+const prints = {
+  __print_i32__: (v) => line(String(v)),
+  __print_i64__: (v) => line(v.toString()),
+  __print_f32__: (v) => line(String(v)),
+  __print_f64__: (v) => line(String(v)),
+  __print_bool__: (v) => line(v ? "true" : "false"),
+  __print_char__: (c) => chars.push(c),
+  __print_str_flush__: () => {
+    line(dec.decode(new Uint8Array(chars)));
+    chars = [];
+  },
+};
+
+function engineVersion() {
+  if (globalThis.Deno?.version?.deno) {
+    return `deno ${globalThis.Deno.version.deno}`;
+  }
+  if (process.versions.bun) return `bun ${process.versions.bun}`;
+  return `node ${process.version}`;
+}
+function compile(bytes, what) {
+  try {
+    return new WebAssembly.Module(bytes);
+  } catch (e) {
+    process.stderr.write(
+      `vl run --engine=${engineName}: ${engineVersion()} cannot load ${what} (it needs WasmGC; ` +
+        `tested on Node 22, Bun 1.4, Deno 2.9): ${e.message}\n`,
+    );
+    process.exit(2);
+  }
+}
+
+// The trap kinds the host can explain (`trap_explanation`), from each engine's wording.
+const TRAP_KINDS = [
+  [/unreachable/i, "unreachable"],
+  [/divi(de|sion) by zero|remainder by zero/i, "div0"],
+  [/divide result unrepresentable|integer overflow/i, "overflow"],
+  [/float unrepresentable|out of bounds Truncation|truncat/i, "conversion"],
+  [
+    /array (element access|index)|out of bounds array|array.*out of bounds/i,
+    "array",
+  ],
+  [/memory access out of bounds|out of bounds memory/i, "memory"],
+  [/null|dereferenc/i, "null"],
+  [/cast/i, "cast"],
+  [/call stack|stack overflow/i, "stack"],
+  [/too large|out of memory|allocation/i, "alloc"],
+  [/table/i, "table"],
+];
+function reportTrap(e) {
+  flushOut();
+  const msg = String(e && e.message !== undefined ? e.message : e);
+  const kind = (TRAP_KINDS.find(([re]) => re.test(msg)) ?? [null, "other"])[1];
+  const frames = [];
+  for (const l of String(e && e.stack ? e.stack : "").split("\n")) {
+    const m = /wasm-function\[(\d+)\]:0x([0-9a-f]+)/i.exec(l);
+    if (m) frames.push({ func: Number(m[1]), offset: parseInt(m[2], 16) });
+  }
+  // One line each: the kind, the engine's message, then `<module offset>` per wasm frame.
+  const body = [
+    kind,
+    msg.replace(/\s+/g, " "),
+    ...frames.map((f) => String(f.offset)),
+  ];
+  fs.writeFileSync(path.join(dir, "trap.txt"), body.join("\n") + "\n");
+  process.exit(1);
+}
+
+const mod = compile(
+  fs.readFileSync(path.join(dir, "program.wasm")),
+  "this module",
+);
+if (cfg.helper) {
+  const h = compile(
+    fs.readFileSync(path.join(dir, "u8.wasm")),
+    "the u8[] companion module",
+  );
+  helper = new WebAssembly.Instance(h, {}).exports;
+}
+const ext = { nowMillis: () => BigInt(Date.now()) };
+for (const g of cfg.externs) {
+  let value;
+  if (g.type === "i32") value = Number(BigInt.asIntN(32, BigInt(g.value)));
+  else if (g.type === "i64") value = BigInt.asIntN(64, BigInt(g.value));
+  else {
+    const dv = new DataView(new ArrayBuffer(8));
+    if (g.type === "f32") {
+      dv.setUint32(0, Number(BigInt(g.value)));
+      value = dv.getFloat32(0);
+    } else {
+      dv.setBigUint64(0, BigInt(g.value));
+      value = dv.getFloat64(0);
+    }
+  }
+  ext[g.name] = new WebAssembly.Global(
+    { value: g.type, mutable: g.mutable },
+    value,
+  );
+}
+const imp = { imports: {}, extern: ext };
+for (const i of WebAssembly.Module.imports(mod)) {
+  if (i.module !== "imports") continue;
+  const f = prints[i.name] ?? floor[i.name];
+  if (f === undefined) {
+    process.stderr.write(
+      `vl run --engine=${engineName}: host import \`${i.name}\` is unknown\n`,
+    );
+    process.exit(70);
+  }
+  imp.imports[i.name] = f;
+}
+// The host moved the start function to the `__vl_start__` export, so `memory` is in hand
+// before the program's top level runs.
+let inst;
+try {
+  inst = new WebAssembly.Instance(mod, imp);
+} catch (e) {
+  if (e instanceof WebAssembly.LinkError) {
+    process.stderr.write(`vl run --engine=${engineName}: ${e.message}\n`);
+    process.exit(70);
+  }
+  throw e;
+}
+memory = inst.exports.memory ?? null;
+try {
+  if (inst.exports.__vl_start__) inst.exports.__vl_start__();
+} catch (e) {
+  if (e instanceof WebAssembly.RuntimeError || e instanceof RangeError) {
+    reportTrap(e);
+  }
+  throw e;
+}
+flushOut();
