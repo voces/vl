@@ -397,6 +397,48 @@ About every 25 merges the coordinator folds `changelog.d/` (`scripts/changelog-f
 index, in one docs PR. At each fold it also lists every open IR PR that is in no batch, with
 why (Q4).
 
+## Corpus files merge by cell
+
+The generated corpus files are written one cell per line:
+- `scripts/silent-sweep/distilled/baseline.jsonl`;
+- `scripts/silent-sweep/distilled/expected.jsonl`;
+- `distilled/named/sources.json`;
+- the named-set JSON under `scripts/silent-sweep/census/`.
+
+`.gitattributes` names the `vlcells` merge driver for them, and `scripts/merge-cells.vl` merges them by cell key.
+
+**Setup.** Each clone, and so each lane, turns it on once:
+
+    git config merge.vlcells.driver 'scripts/vl-host/target/release/vl run scripts/merge-cells.vl -- %O %A %B %P'
+
+Without that line, git falls back to a text merge for these files, the old behaviour.
+
+**What the driver does:**
+- **Keys from both sides are kept.** Two lanes adding or changing different cells never conflict.
+- **A cell one side changed takes that side's version**, and a cell one side deleted goes.
+- **A cell both sides changed differently is a conflict.** The driver writes the cells it could merge, then both versions of each conflicting cell between markers at the end of the file. It names them and exits 1, so git reports the file conflicted. It never picks a side.
+- **A `.jsonl` file is read and written by `loadCells`/`dumpCells`**, so its result is sorted by cell.
+- **A `.json` file keeps its header and other lines,** which must agree on every side. Its entries keep their order, or stay sorted if they were. Stray blank or comma-only lines between entries, left by old hand merges, are dropped.
+
+**By hand.** Two cases leave git on its text merge:
+- a branch that predates #11029, because git reads `.gitattributes` from the branch's own tree;
+- a session that may not write `git config`.
+
+When such a merge conflicts in one of these files, run the driver yourself on the three stages, from the checkout root:
+
+    S=<your scratchpad>; P=scripts/silent-sweep/distilled/baseline.jsonl   # the conflicted path
+    git show :1:$P > $S/base; git show :2:$P > $S/ours; git show :3:$P > $S/theirs
+    scripts/vl-host/target/release/vl run scripts/merge-cells.vl -- $S/base $S/ours $S/theirs $P
+    cp $S/ours $P && git add $P
+
+- **Exit 1:** the driver names the cells changed differently on both sides. Settle those between the markers in `$P` before the `git add`.
+- **A stage that is missing** (`git show` fails because a side added the file):
+  - for a `.jsonl` file, use an empty file for it;
+  - for a `.json` set, the driver refuses an empty side, because the lines around the entries differ. Merge that file by hand.
+- **Afterwards:** run `scripts/silent-sweep/distilled/regress.vl` and read its summary line.
+
+The coordinator ruled the driver on 2026-11-29, after a hand resolution doubled two `baseline.jsonl` rows.
+
 ## Fuel drift
 
 The per-PR fuel tier grades a candidate against its base master's own L2, so master's accumulated

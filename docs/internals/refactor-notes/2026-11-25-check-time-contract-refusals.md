@@ -13,7 +13,7 @@ attempt below was prototyped there and then discarded.
 
 `callRefSplitKind` returns 2 when `closureCallSetSplits(nodeTyAt(callee, fnIx), elabSrcDecl(fnIx))`
 holds at an emitted instance. At `elabPrepare`, the witness
-`closures/error-set-of-split-results-held-as-closures.vl` types its call's callee `(_) => _` under
+`closures/set-of-split-results-held-as-closures-copy-repointed.vl` types its call's callee `(_) => _` under
 its one elaboration key (`elabNodeTy`), and checks it as `_`. Only mono's substitution closes it, and
 `closureCallSetSplits` declines a type that holds a type variable. A check-time version would have
 to re-derive mono's instance closure.
