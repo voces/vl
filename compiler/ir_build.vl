@@ -1,4 +1,5 @@
 import { irDce } from "./ir_dce"
+import { irRecSroa } from "./ir_rec_sroa"
 import { irBce } from "./ir_bce"
 import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
 import { UNROLL_COPIES, UnrollFact, irUnrollFact } from "./ir_unroll"
@@ -1294,6 +1295,7 @@ function claimFn(fnIx: i32, fnPos: i32, out: u8[]): boolean {
   if built != "" || repNodeGen() != gen { return false }
   irInlineCalls(ib)
   irMemFoldAdds(ib)
+  for r in irRecSroa(ib, ibNoValue) { count(r) }
   dceNoted(irDce(ib))
   irBce(ib)
   if verifierRefused("this function") { return false }
@@ -1357,6 +1359,7 @@ function claimStart(
   if softRefused("start ") { return declineRefused(emitSoftMsg) }
   if claimBuildMinted(minted) { return false }
   if built != "" || repNodeGen() != gen { return false }
+  for r in irRecSroa(ib, ibNoValue) { count(r) }
   dceNoted(irDce(ib))
   irBce(ib)
   if verifierRefused("this top-level code") { return false }
@@ -9524,6 +9527,25 @@ function listStageRhs(r: Rhs): boolean {
   return r is RListStage || r is RMapFilterHead
 }
 
+// Whether a statement of class `c` is one `irBStageLeads` stages an earlier operand below: any
+// statement but a receiver's list stage, a plain effect or control flow.
+function stmtStagesBelow(c: StmtClass): boolean {
+  return match c {
+    "valuedIf" | "voidIf" | "coalStaged" | "coalInPlace" | "store" | "stash" | "tagStash" => true
+    "temp" | "listStage" | "effect" | "control" => false
+  }
+}
+
+// Whether body `b` from `at` on holds a statement `irBStageLeads` stages below (`stmtStagesBelow`).
+function stagedBelowFrom(b: i32[], at: i32): boolean {
+  let i = at
+  while i < b.length {
+    if stmtStagesBelow(stmtClassOf(ib.irNodes[b[i]])) { return true }
+    i = i + 1
+  }
+  return false
+}
+
 // Whether a statement of class `c` among an operand's later siblings has the operands before it
 // written below it, as `ifBelowLeadHas` reads it: a valued or void `if`, a `??` box, a store or a
 // literal's order stash.
@@ -9711,25 +9733,19 @@ function ifBelowLeadIn(b: i32[], at: i32, to: i32, why: string): boolean {
   return true
 }
 
-// A binary operator's left operand `lead[0]`, built into `b` from `ls`, staged below a right
-// operand built from `at` that holds a statement (an in-place `??` included) it must be written
-// below (`irBStageLeads`), as a later argument's earlier ones are. False, with a miss, where the
-// right operand holds a receiver stage, below which nothing is staged, or the stage cannot be made.
-function stageLeftBelow(
+// The one rule for an operand `lead[0]` built into `b` from `ls` and used after operands built
+// from `at` that hold a statement (an in-place `??` included): staged below it (`irBStageLeads`),
+// else spilled to a local, as a later argument's earlier ones are. False, with miss `why`, where
+// they hold a push receiver's list stage, below which nothing is staged, or the stage cannot be made.
+function stageLeadBelow(
   b: i32[],
   ls: i32,
   at: i32,
   lead: Opnd[],
   leftIx: i32,
+  why: string,
 ): boolean {
-  const below = valuedIfFrom(b, at)
-    || voidIfFrom(b, at)
-    || coalBoxFrom(b, at, true)
-    || storeFrom(b, at)
-    || stashSetFrom(b, at)
-    || tagStashFrom(b, at)
-  const stackable = (below || coalBoxFrom(b, at, false))
-    && !receiverStageFrom(b, at)
+  const stackable = stagedBelowFrom(b, at) && !listStageFrom(b, at)
   if stackable && irBStageLeads(b, at, [ls], lead, [leftIx]) { return true }
   // No stack stage holds the lead below the statement: it is spilled to a local of its own. A `??`
   // written in place, or a receiver stage, leaves its value on the stack at the use, below which a
@@ -9743,11 +9759,19 @@ function stageLeftBelow(
   ) {
     return true
   }
+  // A statement `irBStageLeads` stages below always holds a lead; a refusal here is a builder fault.
   if stackable {
+    emitFail(
+      "internal compiler error: `"
+        + ib.irName
+        + "` stages a lead below a statement no stack stage holds ("
+        + why
+        + ")",
+    )
     irBMiss("staged lead")
     return false
   }
-  return !ifBelowLeadOf(b, at, "short-circuit right operand", lead)
+  return !ifBelowLeadOf(b, at, why, lead)
 }
 
 // Whether the operands built into `b` from `at` up to `to` write a statement legacy would write
@@ -10825,9 +10849,24 @@ function mapSetValue(
     && arm != "boolNulNone"
     && !(nul && mr is RMap)
   ) {
-    // A record into a record-valued map is built at the map's value rep where it is fresh.
+    // A record into a record-valued map is built at the map's value rep where it is fresh; a
+    // record stored at another struct row goes into the value cell through the one converter.
     if mr is RMap && repNodeAt(mr.rmVal) is RRecord {
-      return builtAt(b, val, mr.rmVal, mvValTyIxAt(sh))
+      const vt = mvValTyIxAt(sh)
+      const p0 = builtAt(b, val, mr.rmVal, vt)
+      const sr = if ibMiss == "" { recStorageRow(irBOpRep(p0)) } else { -1 }
+      const dr = recStorageRow(mr.rmVal)
+      if sr < 0 || dr < 0 || sr == dr { return p0 }
+      return irConvertStored(b, p0, mr.rmVal, vt, val)
+    }
+    // So does a record into a nullable-record-valued map, against its inner row.
+    const mn = if mr is RMap { repNodeAt(mr.rmVal) } else { null }
+    if mr is RMap && mn is RNullable && repNodeAt(mn.rnInner) is RRecord {
+      const q0 = irBExpr(b, val)
+      const qr = if ibMiss == "" { recStorageRow(irBOpRep(q0)) } else { -1 }
+      const ir = recStorageRow(mn.rnInner)
+      if qr < 0 || ir < 0 || qr == ir { return q0 }
+      return irConvertStored(b, q0, mr.rmVal, mvValTyIxAt(sh), val)
     }
     return irBExpr(b, val)
   }
@@ -11168,7 +11207,7 @@ function pushRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   const x = if irBOpRep(x0) != er { irConvertStored(b, x0, er, repTyOf(er), c.callArgs[0]) } else { x0 }
   if ibMiss != "" { return missRhs(ibMiss) }
   if irBOpRep(x) != er { return missRhs("push operand coercion") }
-  if nest && !pushNullableElemPlain(c.callArgs[0], er) {
+  if nest && x == x0 && !pushNullableElemPlain(c.callArgs[0], er) {
     return missRhs("push nullable element coercion")
   }
   // A receiver held in its own local is read by index after the value, as legacy reads it.
@@ -11839,7 +11878,11 @@ function nicheBoolEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const r = irBExpr(b, n.binRight)
   if ibMiss != "" { return l0 }
   const lead = [l0]
-  if !stageLeftBelow(b, ls, at, lead, n.binLeft) { return l0 }
+  if (
+    !stageLeadBelow(b, ls, at, lead, n.binLeft, "short-circuit right operand")
+  ) {
+    return l0
+  }
   const l = lead[0]
   const lr = irBOpRep(l)
   const rr = irBOpRep(r)
@@ -13283,7 +13326,11 @@ function listEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const r = irBExpr(b, n.binRight)
   if ibMiss != "" { return r }
   const lead = [l0]
-  if !stageLeftBelow(b, ls, at, lead, n.binLeft) { return r }
+  if (
+    !stageLeadBelow(b, ls, at, lead, n.binLeft, "short-circuit right operand")
+  ) {
+    return r
+  }
   const l = lead[0]
   if (
     !(repNodeAt(irBOpRep(l)) is RList)
@@ -13303,7 +13350,11 @@ function listCat(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const r = irBExpr(b, n.binRight)
   if ibMiss != "" { return r }
   const lead = [l0]
-  if !stageLeftBelow(b, ls, at, lead, n.binLeft) { return r }
+  if (
+    !stageLeadBelow(b, ls, at, lead, n.binLeft, "short-circuit right operand")
+  ) {
+    return r
+  }
   const l = lead[0]
   // A widening concat's narrower side is a list at its own rep, widened by its tail (`catWidenTail`).
   const ws = if catWidenTakes(ix, ibFnIx) { catWidenSideOfBin(ix, ibFnIx) } else { 0 }
@@ -13324,7 +13375,11 @@ function unionEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const r = unionEqSide(b, n.binRight)
   if ibMiss != "" { return r }
   const lead = [l0]
-  if !stageLeftBelow(b, ls, at, lead, n.binLeft) { return r }
+  if (
+    !stageLeadBelow(b, ls, at, lead, n.binLeft, "short-circuit right operand")
+  ) {
+    return r
+  }
   const l = lead[0]
   // A boxed nullable is held as the box the staged compare reads.
   if !heldAsBox(irBOpRep(l)) || !heldAsBox(irBOpRep(r)) {
@@ -13918,7 +13973,11 @@ function atomCompare(
   const r = atomSide(b, n.binRight)
   if ibMiss != "" { return r }
   const lead = [l0]
-  if !stageLeftBelow(b, ls, at, lead, n.binLeft) { return l0 }
+  if (
+    !stageLeadBelow(b, ls, at, lead, n.binLeft, "short-circuit right operand")
+  ) {
+    return l0
+  }
   return irBLetTemp(
     b,
     { aeL: lead[0], aeR: r, aeStatic: 0, aeNe: ne, aeAt: ix },
@@ -15521,8 +15580,6 @@ function coalMapScalarJoin(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const sh = mapRecvShapeOf(rd.idxArr, ibFnIx)
   const ka = mapKeyArmOf(rd.idxArr, rd.idxIndex, ibFnIx, sh)
   if ka != "plain" && ka != "i64" { return irBMiss("map key " + ka) }
-  // A default the miss arm writes as a body leaves the read's value on the stack from here.
-  const clear = !endsInTemp(b)
   const rcv = mapRecvKeyOf(
     b,
     rd.idxArr,
@@ -15537,7 +15594,6 @@ function coalMapScalarJoin(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   if irBOpRep(dv) != rep { return irBMiss("map read default rep") }
   // A default that computes is the fused read's miss arm, which writes the out (`mapGetOrBox`).
   if !defaultSelfContained(db, 0, dv) {
-    if !clear { return irBMiss("map read default after an operand") }
     return mapGetOrBox(
       b,
       db,
@@ -15586,8 +15642,6 @@ function mapGetOrScalarBox(
   if ka != "plain" && ka != "i64" && ka != "atom" {
     return irBMiss("map key " + ka)
   }
-  // A default the miss arm writes as a body leaves the read's value on the stack from here.
-  const clear = !endsInTemp(b)
   const rcv = mapRecvKeyOf(
     b,
     rd.idxArr,
@@ -15602,7 +15656,6 @@ function mapGetOrScalarBox(
   if irBOpRep(dv) != rep { return irBMiss("map read default rep") }
   // A default that computes is the fused read's miss arm, which writes the out (`mapGetOrBox`).
   if !defaultSelfContained(db, 0, dv) {
-    if !clear { return irBMiss("map read default after an operand") }
     return mapGetOrBox(
       b,
       db,
@@ -16079,8 +16132,6 @@ function mapGetOr(b: i32[], n: BinExpr, ix: i32, repIn: i32): Opnd {
     || nz
     || bx }
   if !repOk { return irBMiss("map read rep") }
-  // A default the miss arm writes as a body leaves the read's value on the stack from here.
-  const clear = !endsInTemp(b)
   const rcv = mapRecvKeyOf(
     b,
     rd.idxArr,
@@ -16122,7 +16173,6 @@ function mapGetOr(b: i32[], n: BinExpr, ix: i32, repIn: i32): Opnd {
     return irBMiss("map read mv value rep")
   }
   if !defaultSelfContained(db, 0, dv) {
-    if !clear { return irBMiss("map read default after an operand") }
     // A fused read's default is its out, so the box arm fuses only at the value's own rep.
     if bx && bv != rep { return irBMiss("map read box default computes") }
     return mapGetOrBox(
@@ -17913,7 +17963,11 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
     ) } else { r0 }
     if ibMiss != "" { return l }
     const lead = [lm]
-    if !stageLeftBelow(b, ls, at, lead, n.binLeft) { return l }
+    if (
+      !stageLeadBelow(b, ls, at, lead, n.binLeft, "short-circuit right operand")
+    ) {
+      return l
+    }
     const sl = lead[0]
     const r10 = if meetRep && irBOpRep(sl) == rep && irBOpRep(r) != rep { widenTo(b, r, n.binRight, rep, -1) } else { r }
     if ibMiss != "" { return sl }
@@ -19451,13 +19505,8 @@ function fieldStore(b: i32[], n: BinExpr, t: Member, ix: i32) {
   // Legacy reads the receiver, then the value: a receiver variable is staged at its own start, so
   // the lowering writes it below a valued `if` the value wrote ahead of the store.
   const leads: Opnd[] = [v0]
-  const starts: i32[] = [vAt]
   const why = "field store short-circuit operand"
-  if !irBStageLeads(b, at, starts, leads, [t.memObj]) {
-    if ibMiss == "" { ifBelowLead(b, at, why) }
-    return 0
-  }
-  if ibMiss != "" || ifBelowLeadOf(b, at, why, leads) { return 0 }
+  if !stageLeadBelow(b, vAt, at, leads, t.memObj, why) { return 0 }
   const v = leads[0]
   if irBOpRep(v) != r { return skip("field store receiver rep") }
   irBNode(b, { sfV: v, sfIx: k, sfSrc: x, sfPark: false }, -1, ibNoValue, ix)
@@ -22954,6 +23003,20 @@ function recFreshConvert(
   // With no destination type given, the value's own checked type is where it is read: a closure
   // rep's type is a placeholder, so an open field there takes its member's own closure.
   const dt = if dstTy >= 0 { dstTy } else { heldTy(nodeTyAt(u, ibFnIx)) }
+  // Into a nullable record it converts to the inner record, then is retagged to the nullable.
+  const dn = repNodeAt(dst)
+  if dn is RNullable && repNodeAt(dn.rnInner) is RRecord {
+    const ic = recFreshConvertAt(
+      b,
+      v,
+      dn.rnInner,
+      heldTy(srcTy),
+      repTyOf(dn.rnInner),
+      at,
+    )
+    if ic == null || ibMiss != "" { return ic }
+    return repTempTy(b, { rgV: ic }, at, dst, dt)
+  }
   return recFreshConvertAt(b, v, dst, srcTy, dt, at)
 }
 

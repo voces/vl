@@ -7,10 +7,12 @@
 // collection leaving more than 75% of a semispace live (`SeedGcHeadroom`,
 // scripts/vl-host/src/main.rs; docs/internals/perf/gc-heap-policy-2026-09.md §4).
 //
-// The workload is `vl check compiler/emit_collect.vl` at the default first heap (128 MiB a
-// semispace), whose live set crosses the 96 MiB the policy grows at: 9 collections, and 46 to
-// 48 with the policy off on two seeds on 2026-11-16. `emit_mono.vl` was the workload until its
-// policy-off count fell from 52 to 28–30 against its 11; `emit_elab.vl`,
+// The workload is `vl check compiler/check_core_state.vl` at the default first heap (128 MiB a
+// semispace), whose live set crosses the 96 MiB the policy grows at: 8 and 9 collections, and 54
+// and 56 with the policy off, on two seeds on 2026-11-29. `emit_collect.vl` was the workload
+// until union unboxing step 2 shrank its live set and its default count rose to 13 against the
+// cap of 12 (master read 12); `emit_mono.vl` before it, until its policy-off count fell from 52
+// to 28–30 against its 11; `emit_elab.vl`,
 // `wasmEmit.vl`, `typecheck.vl`, `check_relate_core.vl` and `emit_base.vl` before it fell the
 // same way. A target whose live
 // set sits just under a semispace is a cliff, so each one is graded across seeds and sources,
@@ -39,11 +41,11 @@ if (!ENABLED) {
 
 // Relative, run from ROOT: the policy-off count moves with the checkout path's length, so the
 // test does not read its own path.
-const TARGET = "compiler/emit_collect.vl";
+const TARGET = "compiler/check_core_state.vl";
 
-// 9 at the time of writing; loose so a compiler change that moves the live set cannot red it.
+// 8–9 at the time of writing; loose so a compiler change that moves the live set cannot red it.
 const MAX_DEFAULT = 12;
-// 46–48 / 9 at the time of writing, on two seeds.
+// 54–56 / 8–9 at the time of writing, on two seeds.
 const MIN_SPREAD = 3;
 
 async function collections(grow: string, label: string): Promise<number> {
