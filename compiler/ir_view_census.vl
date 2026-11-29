@@ -1,0 +1,412 @@
+// The string-view census (D17967): for each string a `slice` defines, whether its alias class only
+// reads the view (a length, a unit or code point, a search, a compare, a concat operand, a slice of
+// it) or lets it out, and how. A measurement for the view's scalar replacement, read under
+// `$VL_IR_GRAPH`; it rewrites nothing.
+import {
+  IrFn,
+  IrNode,
+  OVar,
+  Opnd,
+  RAfterEffects,
+  RArmUnbox,
+  RAsTail,
+  RAsUnion,
+  RAsgParked,
+  RAsgUnwiden,
+  RAtomEq,
+  RAtomSole,
+  RAtomStr,
+  RAtomWide,
+  RAtomic,
+  RBoxField,
+  RBoxNarrow,
+  RBundlePick,
+  RCall,
+  RCallHost,
+  RCallRef,
+  RCallRefHead,
+  RCast,
+  RCellGet,
+  RCellNew,
+  RCloTag,
+  RClosureEq,
+  RCoalAtomStr,
+  RCoalStr,
+  RCoerce,
+  RCopy,
+  RDeadNever,
+  RDeadNullTest,
+  REnvDrop,
+  REnvGet,
+  REqHelp,
+  RFieldNull,
+  RFnId,
+  RGetField,
+  RGlobalGet,
+  RHandPick,
+  RHolderPick,
+  RHoleOptBox,
+  RIdentityEq,
+  RInitProgress,
+  RIsStaged,
+  RJoinNull,
+  RListCat,
+  RListClear,
+  RListCopy,
+  RListEmpty,
+  RListEmptyArms,
+  RListEq,
+  RListFitIs,
+  RListGet,
+  RListIsAcross,
+  RListLen,
+  RListNew,
+  RListNewDefault,
+  RListPop,
+  RListPush,
+  RListPushMany,
+  RListSlice,
+  RListStage,
+  RLitArms,
+  RMaFoldInit,
+  RMakeClo,
+  RMakeList,
+  RMakeRec,
+  RMapClear,
+  RMapDelete,
+  RMapEq,
+  RMapFilter,
+  RMapFilterHead,
+  RMapGet,
+  RMapGetOr,
+  RMapHas,
+  RMapIter,
+  RMapNew,
+  RMapOp,
+  RMapSet,
+  RMemAccess,
+  RMemOp,
+  RNicheRead,
+  RNulNicheEq,
+  RNulNoneBox,
+  RNulTest,
+  RNullOf,
+  RNumCast,
+  RNumIntr,
+  RNumIs,
+  RNumUnionBin,
+  RNumUnionConvert,
+  RNumWiden,
+  ROptRead,
+  RPrimOp,
+  RPrint,
+  RPrintOpen,
+  RRawOp,
+  RRecCopyPure,
+  RRecDown,
+  RRecMember,
+  RRecordFitIs,
+  RRecover,
+  RRel,
+  RResultPick,
+  RRetNull,
+  RRetag,
+  RSharedFieldSet,
+  RSharedRead,
+  RSimd,
+  RSpread,
+  RStage,
+  RStashSet,
+  RStrOp,
+  RStrToAtom,
+  RStrToAtomStaged,
+  RStructEq,
+  RTagClo,
+  RTagIs,
+  RTagOf,
+  RTagStash,
+  RTest,
+  RToBox,
+  RTruncSat,
+  RUnionConcreteEq,
+  RUnionEq,
+  RUnionNumCrossEq,
+  RUnionStage,
+  RUnionStagedEq,
+  RUnionVariantEq,
+  RVariantChain,
+  RVariantDiscrim,
+  Rhs,
+  SArmSite,
+  SArmWrite,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SCellSet,
+  SCoalBox,
+  SDrop,
+  SEffect,
+  SForIn,
+  SGlobalSet,
+  SIf,
+  SIntSwitch,
+  SLet,
+  SListSet,
+  SLoop,
+  SRawOp,
+  SReturn,
+  SSetField,
+  SSwitch,
+  STrap,
+  irRhsOpnds,
+} from "./ir"
+import { IrDu, irDuDefs, irDuOf, irDuUses } from "./ir_defuse"
+
+// One row per string `slice` in `f`: `view: local`, or `view: escapes: <how>` for its first use
+// that is not a read of the view.
+export function irViewCensus(f: IrFn): string[] {
+  const rows: string[] = []
+  let any = false
+  for n in f.irNodes {
+    if n is SLet {
+      const r = n.lRhs
+      if r is RStrOp && r.soOp == "slice" { any = true }
+    }
+  }
+  if !any { return rows }
+  const d = irDuOf(f)
+  let v = 0
+  while v < f.irVars.length {
+    if isSliceTemp(f, d, v) { rows.push("view: " + viewClass(f, d, v)) }
+    v = v + 1
+  }
+  return rows
+}
+
+function isSliceTemp(f: IrFn, d: IrDu, v: i32): boolean {
+  if f.irVars[v].vKind == "param" { return false }
+  const defs = irDuDefs(d, v)
+  if defs.length != 1 || defs[0] < 0 || defs[0] >= f.irNodes.length {
+    return false
+  }
+  const n = f.irNodes[defs[0]]
+  if !(n is SLet) { return false }
+  const r = n.lRhs
+  return r is RStrOp && r.soOp == "slice"
+}
+
+// `local`, or `escapes: <how>` for the first use of the class rooted at `root` that lets it out.
+function viewClass(f: IrFn, d: IrDu, root: i32): string {
+  const cls: i32[] = [root]
+  let i = 0
+  while i < cls.length {
+    const m = cls[i]
+    for u in irDuUses(d, m) {
+      if u < 0 || u >= f.irNodes.length {
+        return "escapes: a use outside the arena"
+      }
+      const n = f.irNodes[u]
+      if n is SAssign && isVar(n.asSrc, m) {
+        const w = n.asDst
+        const wd = irDuDefs(d, w)
+        if (
+          w < 0
+          || f.irVars[w].vKind == "param"
+          || wd.length != 1
+          || wd[0] != u
+        ) {
+          return "escapes: a copy into a variable written elsewhere"
+        }
+        if !i32Has(cls, w) { cls.push(w) }
+      } else {
+        const how = useOf(n, m)
+        if how != "" { return "escapes: " + how }
+      }
+    }
+    i = i + 1
+  }
+  return "local"
+}
+
+// "" where `n` only reads view `m`; else how it lets the view out.
+function useOf(n: IrNode, m: i32): string {
+  return match n {
+    SLet => rhsUse(n.lRhs, m)
+    SEffect => rhsUse(n.efRhs, m)
+    SDrop => ""
+    SReturn => "return"
+    SGlobalSet => "global"
+    SSetField => "record"
+    SListSet => "list"
+    SCellSet => "capture"
+    SAssign => "copy"
+    SArmSite | SArmWrite | SBlock | SBoundsCheck | SBr | SCoalBox | SForIn | SIf | SIntSwitch | SLoop | SRawOp | SSwitch | STrap => "statement"
+  }
+}
+
+// "" where right-hand side `r` only reads view `m`; else its kind.
+function rhsUse(r: Rhs, m: i32): string {
+  if r is RStrOp && viewRead(r, m) { return "" }
+  return rhsKind(r)
+}
+
+// Whether string op `r` reads `m` as a view only: as the receiver of a length, unit, code point,
+// search or slice, or as any operand of a concat, a compare or a search.
+function viewRead(r: RStrOp, m: i32): boolean {
+  const recv = r.soArgs.length > 0 && isVar(r.soArgs[0], m)
+  let others = false
+  let k = 1
+  while k < r.soArgs.length {
+    if isVar(r.soArgs[k], m) { others = true }
+    k = k + 1
+  }
+  return match r.soOp {
+    "len" | "at" | "charcode" | "cplen" | "cpat" | "charbound" | "slice" => recv && !others
+    "concat" | "eq" | "lt" | "indexof" | "includes" => true
+    "site" | "acc" | "fromcp" | "fromcps" | "frombytes" | "bytes" => false
+  }
+}
+
+function rhsKind(r: Rhs): string {
+  return match r {
+    RCall |
+      RCallHost |
+      RCallRef |
+      RCallRefHead => "call"
+    RCellNew |
+      REnvGet |
+      RMakeClo => "capture"
+    RListCat |
+      RListClear |
+      RListCopy |
+      RListEmpty |
+      RListEmptyArms |
+      RListEq |
+      RListFitIs |
+      RListGet |
+      RListIsAcross |
+      RListLen |
+      RListNew |
+      RListNewDefault |
+      RListPop |
+      RListPush |
+      RListPushMany |
+      RListSlice |
+      RListStage |
+      RMakeList |
+      RSpread => "list"
+    RMapClear |
+      RMapDelete |
+      RMapEq |
+      RMapFilter |
+      RMapFilterHead |
+      RMapGet |
+      RMapGetOr |
+      RMapHas |
+      RMapIter |
+      RMapNew |
+      RMapOp |
+      RMapSet => "map"
+    RMakeRec |
+      RRecCopyPure |
+      RSharedFieldSet |
+      RStashSet => "record"
+    RArmUnbox |
+      RAsUnion |
+      RBoxField |
+      RBoxNarrow |
+      RCast |
+      RCoerce |
+      RHoleOptBox |
+      RNulNoneBox |
+      RRetag |
+      RTagStash |
+      RToBox |
+      RUnionStage => "box"
+    RAfterEffects => "after effects"
+    RAsTail => "as tail"
+    RAsgParked => "asg parked"
+    RAsgUnwiden => "asg unwiden"
+    RAtomEq => "atom eq"
+    RAtomSole => "atom sole"
+    RAtomStr => "atom str"
+    RAtomWide => "atom wide"
+    RAtomic => "atomic"
+    RBundlePick => "bundle pick"
+    RCellGet => "cell get"
+    RCloTag => "clo tag"
+    RClosureEq => "closure eq"
+    RCoalAtomStr => "coal atom str"
+    RCoalStr => "coal str"
+    RCopy => "copy"
+    RDeadNever => "dead never"
+    RDeadNullTest => "dead null test"
+    REnvDrop => "env drop"
+    REqHelp => "eq help"
+    RFieldNull => "field null"
+    RFnId => "fn id"
+    RGetField => "get field"
+    RGlobalGet => "global get"
+    RHandPick => "hand pick"
+    RHolderPick => "holder pick"
+    RIdentityEq => "identity eq"
+    RInitProgress => "init progress"
+    RIsStaged => "is staged"
+    RJoinNull => "join null"
+    RLitArms => "lit arms"
+    RMaFoldInit => "ma fold init"
+    RMemAccess => "mem access"
+    RMemOp => "mem op"
+    RNicheRead => "niche read"
+    RNulNicheEq => "nul niche eq"
+    RNulTest => "nul test"
+    RNullOf => "null of"
+    RNumCast => "num cast"
+    RNumIntr => "num intr"
+    RNumIs => "num is"
+    RNumUnionBin => "num union bin"
+    RNumUnionConvert => "num union convert"
+    RNumWiden => "num widen"
+    ROptRead => "opt read"
+    RPrimOp => "prim op"
+    RPrint => "print"
+    RPrintOpen => "print open"
+    RRawOp => "raw op"
+    RRecDown => "rec down"
+    RRecMember => "rec member"
+    RRecordFitIs => "record fit is"
+    RRecover => "recover"
+    RRel => "rel"
+    RResultPick => "result pick"
+    RRetNull => "ret null"
+    RSharedRead => "shared read"
+    RSimd => "simd"
+    RStage => "stage"
+    RStrToAtom => "str to atom"
+    RStrToAtomStaged => "str to atom staged"
+    RStructEq => "struct eq"
+    RTagClo => "tag clo"
+    RTagIs => "tag is"
+    RTagOf => "tag of"
+    RTest => "test"
+    RTruncSat => "trunc sat"
+    RUnionConcreteEq => "union concrete eq"
+    RUnionEq => "union eq"
+    RUnionNumCrossEq => "union num cross eq"
+    RUnionStagedEq => "union staged eq"
+    RUnionVariantEq => "union variant eq"
+    RVariantChain => "variant chain"
+    RVariantDiscrim => "variant discrim"
+    RStrOp => "string " + r.soOp
+  }
+}
+
+function isVar(o: Opnd, v: i32): boolean { return o is OVar && o.ov == v }
+
+function i32Has(xs: i32[], x: i32): boolean {
+  for y in xs {
+    if y == x { return true }
+  }
+  return false
+}
