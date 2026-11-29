@@ -447,6 +447,7 @@ import {
   recordDeadNullTest,
   recordDeadTest,
   recordDeepRecordEq,
+  stubValueAt,
 } from "./check_side_rows"
 import { noteArrayWriteDemand } from "./check_subst"
 import {
@@ -819,7 +820,10 @@ function checkAssignStore(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   noteU8StoreRhs(n.binLeft, n.binRight)
   nlAsgTgt = n.binLeft
   nlAsgGot = rt
-  const asgFits = assignableExpr(n.binRight, rt, asgLt)
+  // A value keyed at the stub its uncalled-hole-function parameter binds is delivered there (D6881).
+  const asgStub = stubValueAt(n.binRight)
+  const asgFits = (asgStub >= 0 && asgLt >= 0 && tySame(asgStub, asgLt))
+    || assignableExpr(n.binRight, rt, asgLt)
   if asgFits { stampNullUnitCell(n.binRight, asgLt) }
   nlAsgTgt = -1
   const asgMem = nodeAt(n.binLeft)
@@ -1057,6 +1061,18 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
     }
     const arrT0 = tyAt(arrTy0)
     narPinWriteAt(arrTy0, ix)
+    // A string is immutable, so no index of it is a place a store can write (D17986).
+    // A hole is assignable to a string too, so only a string or a string literal type is asked.
+    const strRecv = isStringTy(arrTy0)
+      || tyLitMemberTexts(arrTy0).length > 0
+      && assignable(arrTy0, TY_STR)
+    if strRecv {
+      tErr(
+        "index assignment on a string: strings are immutable — build a new one with `slice` and `+`",
+        ix,
+      )
+      return TY_ERR
+    }
     if arrT0 is TyArray {
       // An index write is a write to the list's own shape, so a view refuses it. Ahead of
       // the element pin below, which would otherwise infer a hole from a store that never
