@@ -1,13 +1,13 @@
 // List bounds-check elimination over one function's IR, under `-O`: when a list check has its index
 // already known to lie in `[0, len)` of that list, the read or store right after it is marked
 // proven (`lgProven`, `lsProven`) and lowers unguarded. A fact `(list, index)` holds after a check
-// of that pair, and after a `while index < list.length` head whose index starts at a non-negative
-// constant and only steps by one. Any write of either variable, any call or writing right side
-// (`ir_effect.vl`), and any statement this does not model ends the facts it may touch; a loop body
-// starts from its head's fact alone, and a branch's facts never leave it. The mark is on the access,
-// never the check: a temp lowers where it is used, so only the access knows its guard is next. The
-// other proof site is legacy's `rangeProvenIndex` (`for v in 0 until xs.length`); the two prove
-// one contract. The next extension is value-numbering an index, so two `c[i * n + j]` are one.
+// of that pair, and in a loop whose index starts at a non-negative constant, steps up by a
+// constant, and is tested `< xs.length` each pass, or against a bound set to the length before the
+// loop when nothing in the loop can resize a list. Any write of a fact's variable, a call or a
+// right side that may resize a list, and a statement this does not model end the facts they touch.
+// The mark is on the access, not the check: a temp lowers where it is used. A range loop built as
+// `SRangeLoop` is proved by legacy's `rangeProvenIndex` instead, since its copies read `v + k`
+// the IR does not carry. Next: value-numbering an index, so two `c[i * n + j]` are one check.
 import {
   IrFn,
   OImm,
@@ -15,6 +15,7 @@ import {
   Opnd,
   RListGet,
   RListLen,
+  RMemAccess,
   RPrimOp,
   Rhs,
   SArmSite,
@@ -45,8 +46,9 @@ import {
 import { IrDu, irDuDefKinds, irDuDefs, irDuOf, irDuParent } from "./ir_defuse"
 import { irRhsEffect } from "./ir_effect"
 
-// One fact: the list variable and the index variable a check of the pair would pass at.
-type BceFact = { bfList: i32, bfIx: i32 }
+// One fact over list variable `bfList`: index variable `bfIx` lies in `[0, len)`, or, as a length
+// fact (`bfLen`), variable `bfIx` holds the list's length less `bfMinus` (0 or 1).
+type BceFact = { bfList: i32, bfIx: i32, bfLen: boolean, bfMinus: i32 }
 
 // Marks the access after every provable list check of `f`; answers how many.
 export function irBce(f: IrFn): i32 {
@@ -77,7 +79,7 @@ function scanBody(f: IrFn, d: IrDu, b: i32[], from: BceFact[]): i32 {
     } else if node is SLoop {
       // The head fact holds only past the exit test: the condition's own nodes see none.
       const at = exitAt(f, node)
-      const head = if at >= 0 { headFact(f, d, id, node, at) } else { null }
+      const head = if at >= 0 { headFact(f, d, id, node, at, facts) } else { null }
       if head != null {
         n = n + scanBody(f, d, node.lpBody.slice(0, at + 1), [])
         n = n
@@ -91,6 +93,10 @@ function scanBody(f: IrFn, d: IrDu, b: i32[], from: BceFact[]): i32 {
         n = n + scanBody(f, d, node.lpBody, [])
       }
       facts = afterWrites(f, id, facts)
+    } else if node is SAssign {
+      facts = afterWrites(f, id, facts)
+      const lf = lenFactOf(f, d, node)
+      if lf != null { facts.push(lf) }
     } else if node is SIf || node is SBlock {
       const subs: i32[][] = []
       const pos: i32[] = []
@@ -139,14 +145,34 @@ function sameFact(v: Opnd, ix: Opnd, fa: BceFact): boolean {
 // The fact a check of list `v` at index `ix` stands for, when both are variables.
 function factOf(v: Opnd, ix: Opnd): BceFact | null {
   if !(v is OVar) || !(ix is OVar) || v.ov < 0 || ix.ov < 0 { return null }
-  return { bfList: v.ov, bfIx: ix.ov }
+  return { bfList: v.ov, bfIx: ix.ov, bfLen: false, bfMinus: 0 }
 }
 
 function holds(facts: BceFact[], fa: BceFact): boolean {
   for x in facts {
-    if x.bfList == fa.bfList && x.bfIx == fa.bfIx { return true }
+    if !x.bfLen && x.bfList == fa.bfList && x.bfIx == fa.bfIx { return true }
   }
   return false
+}
+
+// The length fact assignment `a` makes: a local set to `len(xs)` or `len(xs) - 1` of a list
+// variable `xs`, as a range loop's bound is before its loop; else null.
+function lenFactOf(f: IrFn, d: IrDu, a: SAssign): BceFact | null {
+  if f.irVars[a.asDst].vKind != "local" { return null }
+  let minus = 0
+  let r = rhsOfTemp(f, d, a.asSrc)
+  if r is RPrimOp && r.poOp == "sub" && r.poArgs.length == 2 {
+    const one = r.poArgs[1]
+    if !(one is OImm) || one.oiBits != 1 { return null }
+    minus = 1
+    r = rhsOfTemp(f, d, r.poArgs[0])
+  }
+  if !(r is RListLen) { return null }
+  const xs = r.llV
+  if !(xs is OVar) || xs.ov < 0 || f.irVars[xs.ov].vKind == "temp" {
+    return null
+  }
+  return { bfList: xs.ov, bfIx: a.asDst, bfLen: true, bfMinus: minus }
 }
 
 // The facts that survive statement `id` and every node it holds: a write of a fact's variable
@@ -169,33 +195,59 @@ function writesOnly(f: IrFn, id: i32, wrote: {[i32]: boolean}): boolean {
   const node = f.irNodes[id]
   match node {
     SLet => {
-      const e = irRhsEffect(node.lRhs)
-      if e.rxCall || e.rxWrite { return false }
+      if mayResize(node.lRhs) { return false }
       wrote[node.lDst] = true
       return true
+    }
+    SEffect => {
+      return !mayResize(node.efRhs)
     }
     SAssign => {
       wrote[node.asDst] = true
       return true
     }
-    SBoundsCheck | SBr => {
+    // An element, field or global store, a drop and an exit resize no list.
+    SBoundsCheck | SBr | SListSet | SSetField | SGlobalSet | SDrop | SReturn | STrap => {
       return true
+    }
+    SForIn => {
+      wrote[node.xfVar] = true
+      if node.xfVar2 >= 0 { wrote[node.xfVar2] = true }
+      return bodiesWriteOnly(f, id, wrote)
+    }
+    SRangeLoop => {
+      wrote[node.rlVar] = true
+      return bodiesWriteOnly(f, id, wrote)
     }
     SIf | SBlock | SLoop => {
-      const subs: i32[][] = []
-      const pos: i32[] = []
-      irPushBodies(f, id, subs, pos)
-      for s in subs {
-        for k in s {
-          if !writesOnly(f, k, wrote) { return false }
-        }
-      }
-      return true
+      return bodiesWriteOnly(f, id, wrote)
     }
-    SArmSite | SArmWrite | SCellSet | SCoalBox | SDrop | SEffect | SForIn | SGlobalSet | SIntSwitch | SListSet | SRangeLoop | SRawOp | SReturn | SSetField | SSwitch | STrap => {
+    // No builder constructs a cell store yet, so it keeps the conservative kill.
+    SArmSite | SArmWrite | SCellSet | SCoalBox | SIntSwitch | SRawOp | SSwitch => {
       return false
     }
   }
+}
+
+// Whether every node in the bodies statement `id` holds passes `writesOnly`.
+function bodiesWriteOnly(f: IrFn, id: i32, wrote: {[i32]: boolean}): boolean {
+  const subs: i32[][] = []
+  const pos: i32[] = []
+  irPushBodies(f, id, subs, pos)
+  for s in subs {
+    for k in s {
+      if !writesOnly(f, k, wrote) { return false }
+    }
+  }
+  return true
+}
+
+// Whether right side `r` may change a list's length: a call, or a write other than to linear
+// memory, which holds no list.
+function mayResize(r: Rhs): boolean {
+  const e = irRhsEffect(r)
+  if e.rxCall { return true }
+  return e.rxWrite && !(r is RMemAccess)
 }
 
 // The position in loop `lp`'s body of its exit test, an `if c {} else { break }` after nothing but
@@ -222,22 +274,53 @@ function headFact(
   id: i32,
   lp: SLoop,
   at: i32,
+  entry: BceFact[],
 ): BceFact | null {
   const ex = f.irNodes[lp.lpBody[at]]
   if !(ex is SIf) { return null }
-  const lt = rhsOfTemp(f, d, ex.siCond)
-  if !(lt is RPrimOp) || lt.poOp != "lt" || lt.poArgs.length != 2 {
+  const c = rhsOfTemp(f, d, ex.siCond)
+  if (
+    !(c is RPrimOp)
+    || c.poArgs.length != 2
+    || c.poOp != "lt" && c.poOp != "le"
+  ) {
     return null
   }
-  const iv = lt.poArgs[0]
-  const len = rhsOfTemp(f, d, lt.poArgs[1])
-  if !(iv is OVar) || iv.ov < 0 || !(len is RListLen) { return null }
-  const xs = len.llV
-  if !(xs is OVar) || xs.ov < 0 { return null }
-  if !notWrittenIn(f, d, xs.ov, id) || !countsUp(f, d, iv.ov, id) {
-    return null
+  const iv = c.poArgs[0]
+  if !(iv is OVar) || iv.ov < 0 || !countsUp(f, d, iv.ov, id) { return null }
+  // `i < len(xs)`, the length read again at each test.
+  const len = rhsOfTemp(f, d, c.poArgs[1])
+  if len is RListLen {
+    const xs = len.llV
+    if (
+      c.poOp != "lt"
+      || !(xs is OVar)
+      || xs.ov < 0
+      || !notWrittenIn(f, d, xs.ov, id)
+    ) {
+      return null
+    }
+    return { bfList: xs.ov, bfIx: iv.ov, bfLen: false, bfMinus: 0 }
   }
-  return { bfList: xs.ov, bfIx: iv.ov }
+  // `i < n` or `i <= n` over a bound holding `len(xs)` or `len(xs) - 1` on entry: the length is
+  // read once, so nothing in the loop may resize a list, and neither `n` nor `xs` is written.
+  const n = c.poArgs[1]
+  if !(n is OVar) || n.ov < 0 { return null }
+  for x in entry {
+    if (
+      x.bfLen
+      && x.bfIx == n.ov
+      && x.bfMinus == (if c.poOp == "lt" { 0 } else { 1 })
+    ) {
+      if !notWrittenIn(f, d, n.ov, id) || !notWrittenIn(f, d, x.bfList, id) {
+        return null
+      }
+      const wrote: {[i32]: boolean} = Map()
+      if !bodiesWriteOnly(f, id, wrote) { return null }
+      return { bfList: x.bfList, bfIx: iv.ov, bfLen: false, bfMinus: 0 }
+    }
+  }
+  return null
 }
 
 // The right side of the one let that defines temp `o`, or null.
@@ -269,7 +352,7 @@ function notWrittenIn(f: IrFn, d: IrDu, v: i32, loop: i32): boolean {
 }
 
 // Whether local `v` is written only by a non-negative constant outside loop `loop` and by
-// `v = v + 1` inside it, so it is never negative where the loop's head reads it.
+// `v = v + k` (`k` a positive constant) inside it, so it is never negative at the loop's head.
 function countsUp(f: IrFn, d: IrDu, v: i32, loop: i32): boolean {
   if f.irVars[v].vKind != "local" { return false }
   const defs = irDuDefs(d, v)
@@ -281,7 +364,7 @@ function countsUp(f: IrFn, d: IrDu, v: i32, loop: i32): boolean {
     const a = f.irNodes[defs[k]]
     if !(a is SAssign) { return false }
     if inside(d, defs[k], loop) {
-      if !stepsByOne(f, d, v, a.asSrc) { return false }
+      if !stepsUp(f, d, v, a.asSrc) { return false }
     } else if (
       !(a.asSrc is OImm)
       || a.asSrc.oiBits < 0
@@ -294,13 +377,17 @@ function countsUp(f: IrFn, d: IrDu, v: i32, loop: i32): boolean {
   return true
 }
 
-// Whether `o` is a temp holding `v + 1`.
-function stepsByOne(f: IrFn, d: IrDu, v: i32, o: Opnd): boolean {
+// Whether `o` is a temp holding `v + k` for a positive constant `k`, a range loop's step.
+function stepsUp(f: IrFn, d: IrDu, v: i32, o: Opnd): boolean {
   const r = rhsOfTemp(f, d, o)
   if !(r is RPrimOp) || r.poOp != "add" || r.poArgs.length != 2 { return false }
   const a = r.poArgs[0]
   const b = r.poArgs[1]
-  if a is OVar && a.ov == v && b is OImm { return b.oiBits == 1 }
-  if b is OVar && b.ov == v && a is OImm { return a.oiBits == 1 }
+  if a is OVar && a.ov == v && b is OImm {
+    return b.oiBits >= 1 && b.oiBits <= 2147483647
+  }
+  if b is OVar && b.ov == v && a is OImm {
+    return a.oiBits >= 1 && a.oiBits <= 2147483647
+  }
   return false
 }
