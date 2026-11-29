@@ -765,7 +765,7 @@ lines read `-O hit`, `-O miss`, …. Off by default.
 |---|---|
 | `-o <out.wasm>` | output path (default: the input with `.vl` → `.wasm`) |
 | `-o -` | write the module BYTES to stdout and nothing to disk |
-| `-O` | **shrink rung** — one open-world `wasm-opt -O`, inlining functions up to size 16 (DECISIONS.md, "`-O` inlines leaf helpers", "`-O` inlines a fast path") |
+| `-O` | one open-world `wasm-opt -O`, inlining functions up to size 16 (DECISIONS.md, "`-O` inlines leaf helpers", "`-O` inlines a fast path"); shrinks the module and usually speeds it up, but slows some shapes (below) |
 | `-O3` | **release profile** — `wasm-opt --closed-world -O3 --gufa -O3` |
 | `--wat` | also dump a `.wat` beside the module (`wasm-dis`), AFTER optimization |
 | `--names` | embed the wasm `name` custom section (legible trap backtraces) |
@@ -912,6 +912,14 @@ Three rules hold across the two optimization rungs, and they are the contract:
   `$VL_WASM_DIS` override the PATH scan.
 - **`-O3` outranks `-O`** when both are given; it is a superset of `-O`'s effect
   on every measured shape.
+
+**What the rungs buy in speed** (the 2026-11-29 sweep, `bench/results/summary.md`; coordinator
+ruling 2026-11-29). Both rungs shrink every module. On speed, `-O` is 0.96× and `-O3` 0.95× the
+default build by geometric mean over the 47 benchmarks, but `-O` is more than 10% slower on seven:
+`arith/mixed-width` 2.25×, `recursion/treewalk` 2.02×, `collections/struct-array-scan` 1.40×,
+`strings/substr-search` 1.20×, `arith/bitcount` 1.19×, `arrays/struct-aos` 1.14× and
+`collections/map-i32` 1.12×. That family is [D17936](inventory/D17936.md). Nine are more than 10%
+faster. The rungs are not sold as speed rungs until that row closes.
 
 `-O3` is a PROFILE, not a level passed through — its load-bearing member,
 `--closed-world`, is a claim about the module boundary (scalar-only, DECISIONS H6)

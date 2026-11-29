@@ -582,11 +582,13 @@ program verbatim — the only way to pass one that starts with `-`.
 {b}Flags:{r}
   {c}-o{r} <out.wasm>       Output path (default: the input with `.wasm`)
   {c}-o -{r}                Write the module to stdout; no file is created
-  {c}-O{r}                  Optimize with wasm-opt — the shrink rung (one -O pass,
-                      which also inlines small functions)
+  {c}-O{r}                  Optimize with wasm-opt (one -O pass, which also inlines
+                      small functions). Shrinks the module and usually speeds it
+                      up, but slows some shapes: bench/results/summary.md
   {c}-O3{r}                 The release profile (closed-world + -O3; melts union
-                      boxes). Wins over -O when both are given. Both rungs
-                      require binaryen's wasm-opt and fail loudly without it
+                      boxes), with the same caveat. Wins over -O when both are
+                      given. Both rungs require binaryen's wasm-opt and fail
+                      loudly without it
   {c}--low-memory-unused{r}[=<bytes>] With -O/-O3: promise no access reaches the
                       first <bytes> of memory (default 1 KiB), so `p + C` and
                       `(p + C) as% i32` fold C into the access's offset when
