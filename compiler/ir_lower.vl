@@ -399,6 +399,7 @@ import {
   fbStructNew,
   fbStructSet,
   fbUnreachable,
+  vidHeapIs,
   wBytes,
   wPos,
   wSLEB,
@@ -675,6 +676,7 @@ import {
   objLitVariantLayoutAt,
   objLitVariantLayoutOf,
   objLitVariantStashAt,
+  objStructNewHead,
   objStructNewTail,
   optFieldIsOpen,
   optFieldIsTail,
@@ -795,6 +797,7 @@ import {
   variantCopyEmit,
   variantCopyReReads,
   variantFieldTail,
+  variantStructNewHead,
   variantStructNewTail,
   variantUnionBoxTail,
   voidTailCallee,
@@ -991,6 +994,7 @@ import {
   uVarRow,
   uVarTyIx,
   unionSinkBase,
+  variantHeap,
 } from "./emit_state"
 import { ListBuild } from "./emit_ref_list_kinds"
 import { identDeclOf, sidOfNode } from "./symbols"
@@ -2037,16 +2041,48 @@ function makeRec(r: RMakeRec) {
   if r.mrSet { return makeRecStashed(r, row, variant) }
   if r.mrFields.length == 0 { leaf() }
   if stash { return makeRecStashFields(r, row, variant) }
+  // A field already staged on the stack sits below anything written now, so the id goes under
+  // the fields through their slots instead.
+  const spill = lwLive.length > lwFloor
+  if !spill { recHead(row, variant) }
   for k in r.mrLayout {
     if k < 0 || k >= r.mrFields.length { return irLMiss("record layout") }
     irLOpnd(r.mrFields[k])
   }
+  if spill { recSpillHead(row, variant, r.mrLayout.length) }
   return if variant { variantStructNewTail(row) } else { objStructNewTail(row) }
+}
+
+// With `n` fields of `row` on the stack: the id under them, when its heap carries one, by
+// setting each into a fresh slot and reading them back above it.
+function recSpillHead(row: i32, variant: boolean, n: i32) {
+  const h = if variant { variantHeap(row) } else { if row >= 0 && row < sHeapIdx.length { sHeapIdx[row] } else { -1 } }
+  if h < 0 || !vidHeapIs(h) { return 0 }
+  const slots: i32[] = []
+  let fi = 0
+  while fi < n {
+    slots.push(stashSlotAt(row, fi, variant))
+    fi = fi + 1
+  }
+  fi = n - 1
+  while fi >= 0 {
+    fbLocalSet(slots[fi])
+    fi = fi - 1
+  }
+  recHead(row, variant)
+  for sl in slots { fbLocalGet(sl) }
+  return 0
+}
+
+// The variant id `row`'s `struct.new` takes before its fields, when its heap carries one.
+function recHead(row: i32, variant: boolean) {
+  return if variant { variantStructNewHead(row) } else { objStructNewHead(row) }
 }
 
 // `emitObj`'s and `emitVariantStruct`'s order stash read back: every slot its `RStashSet`s set,
 // in layout order, then the row's `struct.new`.
 function makeRecStashed(r: RMakeRec, row: i32, variant: boolean) {
+  recHead(row, variant)
   let fi = 0
   while fi < r.mrLayout.length {
     const s = stashSlotOf(r.mrAt, fi)
@@ -2073,6 +2109,7 @@ function makeRecStashFields(r: RMakeRec, row: i32, variant: boolean) {
     slots[fi] = slot
     fbLocalSet(slot)
   }
+  recHead(row, variant)
   for s in slots {
     if s < 0 { return irLMiss("record stash") }
     fbLocalGet(s)
