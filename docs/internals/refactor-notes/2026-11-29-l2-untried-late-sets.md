@@ -52,22 +52,45 @@ below reaches them is measured on their names.
   on, through the binding `h` seeds, to `m1`'s `g`. With no fact, the retry never tries `{add}`,
   and the late decision is its only decider.
 
-## The proposal: record the composed fact
+## The composed set-call edge reaches 5 of the 221
 
-The coordinator prefers recording a fact where it means the same thing. It does here.
-- A set-call row whose argument reads the caller's hole parameter, directly or through a
-  binding that parameter seeds (`afSeedBind`, STORE B2b), is recorded as an edge from that
-  parameter. That is `SetBind`'s `c` field, "the caller's parameter a handed-on argument reads",
-  which already exists for the `BND_INST` edge.
-- At each call that binds the caller's parameter to a set, the edge yields the same set-call
-  row the direct spelling `fs[0](add)` would. So its facts are the facts the check already reads
-  for that spelling, not a new kind.
-- A caller that is itself called through a hole parameter composes again. That is a fixpoint
-  over a finite edge set, and it stops when no new (call, set) pair appears.
+The witness's edge is a set call handing on the caller's hole parameter, directly or through a
+binding the parameter seeds. A probe at `arrowSetCallRows` counts that edge, and it fires on the
+witness (the control). Over the 125 programs with an untried set, it is present in 3 programs,
+which hold 5 untried sets:
+- `closures/forwarded-hole-fn-to-list-element-value-param.vl`
+- `closures/hole-param-copy-handed-on-and-called.vl`
+- `closures/written-let-seeded-by-hole-param-handed-through-list-call.vl`
 
-The second family (122 sets through a container or binding) is expected to be the same edge,
-with the set reaching the container through a seeded parameter. That is unverified. The first
-build step ablates 10 of them before claiming it.
+So recording the composed fact is correct for its shape, but it is not the precondition's fix.
+
+## The population is several mechanisms (ablation of 13)
+
+- **Ten of the 122 container, binding and field sets.**
+  - 7 are one mechanism: a hole call whose callee reads the function's own hole parameter, or a
+    parameter holding a container, through a path. Examples are `xs[0]` of `xs = [a]`,
+    `w = v = a`, `m.get("b")`, `r.f` and `v[i].f`. No hole-call row exists for such a callee,
+    because `arrowRule` records a call through the parameter itself.
+  - Of the other 3:
+    - one composes that path with a container handed on (`call0([g], x)`);
+    - one is a declared type parameter's value through a `let`;
+    - one has no parameter at all (a top-level map read, then called).
+- **Three of the 78 sets called only through a hole parameter.** None is the witness's edge:
+  - a generic function value forwarded by name and called at two types;
+  - a written `let` seeded by the parameter and reassigned;
+  - a hole call on its own result (`g(g(x))`).
+
+## What follows
+
+- **The largest measured family is the path mechanism:** a hole call through an alias, element,
+  map read or field of a hole parameter, 7 of 10 in the sample. Its fix records the hole-call
+  row at the path: the fact a call through the parameter itself already gets, for the slot the
+  path names. That is the next design to measure: the probe counts hole calls whose callee is
+  such a path, over the 221.
+- The composed edge (5 sets), generic function values at two types, reassigned written
+  bindings and self-applied hole calls are each their own row, sized by the same probe.
+- `fnTagRedecide`'s last branch goes only when every family has a check-time fact. This note
+  claims none of them yet.
 
 ## The bar
 
