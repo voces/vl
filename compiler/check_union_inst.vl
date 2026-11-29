@@ -15,15 +15,15 @@ import {
   Param,
   Program,
   nodeAt,
+  nodeChildrenPush,
 } from "./ast"
 import { recArgRepNote, recArgRepOf } from "./check_rec_rows"
-import { recEnclosingFn } from "./check_fit_rules"
 import { cwIxCoveredLen, cwIxParent } from "./check_write_scan"
 import { nodeTyIxOf } from "./check_node_tys"
 import { parenPeelIx } from "./check_places"
 import { T, TY_NEVER, TyPrim, TyUnion, tyAt, tySame } from "./check_types"
 import { identDeclOf } from "./symbols"
-import { i32ListHas, i32ListIndexOf } from "./listutil"
+import { i32ListIndexOf } from "./listutil"
 
 const UNION_INST_CAP = 200
 
@@ -31,6 +31,10 @@ const UNION_INST_CAP = 200
 let unionInstParams: {[i32]: i32} = Map()
 // Their names, which a copy's own parameter is told by.
 let unionInstNames: {[string]: i32} = Map()
+// Whether any call was noted, so the retype hooks answer at once when none was.
+export let unionInstAny = false
+// The callees of the candidates `unionInstNote` judges.
+let candFns: {[i32]: i32} = Map()
 
 // Notes every such argument (`recArgRepNote`); `on` is the build's optimisation switch.
 export function unionInstNote(
@@ -39,80 +43,104 @@ export function unionInstNote(
 ) {
   unionInstParams = Map()
   unionInstNames = Map()
+  unionInstAny = false
   if !on { return 0 }
+  // The tag-tested declarations, and the tag tests' operand reads.
   const tested: {[i32]: i32} = Map()
-  const written: {[i32]: i32} = Map()
-  const size: {[i32]: i32} = Map()
   const operands: {[i32]: i32} = Map()
   let ix = 0
   while ix < P.nodes.length {
     const n = nodeAt(ix)
-    if n is IsExpr { operands[parenPeelIx(n.isObj)] = 1 }
-    if n is MatchExpr { operands[parenPeelIx(n.matchScrut)] = 1 }
-    ix = ix + 1
-  }
-  // Only the nodes the write index describes are asked about it; a parameter a later-minted
-  // node reads takes no instance.
-  const covered = cwIxCoveredLen()
-  ix = 0
-  while ix < P.nodes.length {
-    const n = nodeAt(ix)
-    if ix >= covered {
-      if n is Ident {
-        const d = identDeclOf(ix)
-        if d >= 0 && d < P.nodes.length && nodeAt(d) is Param { written[d] = 1 }
-      }
-      ix = ix + 1
-      continue
-    }
-    const own = recEnclosingFn(ix)
-    if own >= 0 { size[own] = (size[own] ?? 0) + 1 }
-    if n is IsExpr { noteDecl(tested, n.isObj) }
-    else if n is MatchExpr { noteDecl(tested, n.matchScrut) }
-    else if n is BinExpr && n.binOp == "=" { noteDecl(written, n.binLeft) }
-    // A read typed at a union (an operator over it keeps the union's type) is out of reach of
-    // the copy's retype, unless it is the operand of a tag test.
-    if n is Ident && !operands.has(ix) {
-      const d = identDeclOf(ix)
-      if (
-        d >= 0
-        && d < P.nodes.length
-        && nodeAt(d) is Param
-        && !primMember(nodeTyIxOf(ix))
-      ) {
-        written[d] = 1
-      }
-    }
-    // A read that is the value of a valued `if`'s arm stays out: a copy where that arm is dead
-    // still lowers the `if` at its checked type.
-    if n is Ident && inValuedIfArm(ix) {
-      const d = identDeclOf(ix)
-      if d >= 0 && d < P.nodes.length && nodeAt(d) is Param { written[d] = 1 }
-    }
-    // A read from inside a nested function captures the parameter, which the copy cannot hold
-    // at its member; a read the write index does not place counts as one.
-    if n is Ident {
-      const d = identDeclOf(ix)
-      if (
-        d >= 0
-        && d < P.nodes.length
-        && nodeAt(d) is Param
-        && (d >= covered
-          || recEnclosingFn(ix) != recEnclosingFn(d)
-          || recEnclosingFn(d) < 0)
-      ) {
-        written[d] = 1
-      }
+    if n is IsExpr {
+      operands[parenPeelIx(n.isObj)] = 1
+      noteDecl(tested, n.isObj)
+    } else if n is MatchExpr {
+      operands[parenPeelIx(n.matchScrut)] = 1
+      noteDecl(tested, n.matchScrut)
     }
     ix = ix + 1
   }
+  // The candidates: a tag-tested annotated parameter some direct call hands one member of a
+  // union the copy can decide by the rep alone. Most programs have none and stop here.
+  const cand: {[i32]: i32} = Map()
+  candFns = Map()
   ix = 0
   while ix < P.nodes.length {
     const c = nodeAt(ix)
-    if c is Call { noteCall(c, tested, written, size, armsStoreMembers) }
+    if c is Call { noteCall(c, tested, cand, armsStoreMembers, false) }
+    ix = ix + 1
+  }
+  if cand.length == 0 { return 0 }
+  // What rules a candidate out, found by walking each candidate callee once: its size, and every
+  // read or write of its candidate parameters (a parameter is read only under its function).
+  const size: {[i32]: i32} = Map()
+  const out: {[i32]: i32} = Map()
+  for fd in candFns.keys() { judgeCallee(fd, cand, operands, size, out) }
+  ix = 0
+  while ix < P.nodes.length {
+    const c = nodeAt(ix)
+    if c is Call && !callOverCap(c, size) {
+      noteCall(c, tested, out, armsStoreMembers, true)
+    }
     ix = ix + 1
   }
   return 0
+}
+
+// Walks callee `fd`'s subtree once: its node count into `size` (stopping past the cap), and into
+// `out` each candidate parameter one of its reads or writes rules out. A read under a nested
+// function captures it, and a node minted after the write index is not asked about it.
+function judgeCallee(
+  fd: i32,
+  cand: {[i32]: i32},
+  operands: {[i32]: i32},
+  size: {[i32]: i32},
+  out: {[i32]: i32},
+) {
+  const covered = cwIxCoveredLen()
+  const stack: i32[] = [fd]
+  const nested: boolean[] = [false]
+  let count = 0
+  while stack.length > 0 {
+    const x = stack.pop()
+    const inner = nested.pop() ?? true
+    if x < 0 || x >= P.nodes.length { continue }
+    count = count + 1
+    if count > UNION_INST_CAP { break }
+    const n = nodeAt(x)
+    if n is BinExpr && n.binOp == "=" {
+      const w = identDeclOf(parenPeelIx(n.binLeft))
+      if cand.has(w) { out[w] = 1 }
+    }
+    if n is Ident {
+      const d = identDeclOf(x)
+      if (
+        cand.has(d)
+        && (inner
+          || x >= covered
+          || !operands.has(x) && !primMember(nodeTyIxOf(x))
+          || inValuedIfArm(x))
+      ) {
+        out[d] = 1
+      }
+    }
+    const k = nodeChildrenPush(x, stack)
+    let q = 0
+    while q < k {
+      nested.push(inner || x != fd && n is FuncDecl)
+      q = q + 1
+    }
+  }
+  size[fd] = count
+  return 0
+}
+
+// Whether call `c`'s callee is over the node cap, or names no declaration.
+function callOverCap(c: Call, size: {[i32]: i32}): boolean {
+  if c.callFn < 0 { return true }
+  const fd = identDeclOf(parenPeelIx(c.callFn))
+  // A copy per member is bought only for a small callee: at most `UNION_INST_CAP` nodes.
+  return fd < 0 || (size[fd] ?? UNION_INST_CAP + 1) > UNION_INST_CAP
 }
 
 // Marks the declaration operand `x` names, when it is a bare name.
@@ -121,12 +149,15 @@ function noteDecl(m: {[i32]: i32}, x: i32) {
   if d >= 0 { m[d] = 1 }
 }
 
+// Call `c`'s arguments a tag-tested annotated union parameter takes as one exact member of a
+// union decided by the rep alone: marked in `marks` as candidates, or, with `note`, each one
+// `marks` does not rule out noted for an instance at that member.
 function noteCall(
   c: Call,
   tested: {[i32]: i32},
-  written: {[i32]: i32},
-  size: {[i32]: i32},
+  marks: {[i32]: i32},
   armsStoreMembers: (u: i32, members: i32[]) => boolean,
+  note: boolean,
 ) {
   if c.callFn < 0 { return 0 }
   for nm in c.callArgNames {
@@ -136,8 +167,6 @@ function noteCall(
   if fd < 0 || fd >= P.nodes.length { return 0 }
   const f = nodeAt(fd)
   if !(f is FuncDecl) || f.fnTyParams.length > 0 { return 0 }
-  // A copy per member is bought only for a small callee: at most `UNION_INST_CAP` nodes.
-  if (size[fd] ?? UNION_INST_CAP + 1) > UNION_INST_CAP { return 0 }
   let i = 0
   while i < c.callArgs.length && i < f.fnParams.length {
     const par = f.fnParams[i]
@@ -148,18 +177,22 @@ function noteCall(
       && pn.parType >= 0
       && pn.parRest == 0
       && tested.has(par)
-      && !written.has(par)
+      && !(note && marks.has(par))
       && recArgRepOf(x) < 0
     ) {
       const pt = nodeTyIxOf(par)
       const m = exactMemberOf(pt, nodeTyIxOf(x))
-      // The union's box must hold every member at the member's own rep, one arm each: a member
-      // stored apart inside it (a literal set as an atom, a twin record) reads wrong in the copy.
       const pu = if pt >= 0 && pt < T.tys.length { tyAt(pt) } else { null }
       if m >= 0 && pu is TyUnion && armsStoreMembers(pt, pu.uMembers) {
-        recArgRepNote(x, fd, m)
-        unionInstParams[par] = i
-        unionInstNames[pn.parName] = 1
+        if note {
+          recArgRepNote(x, fd, m)
+          unionInstAny = true
+          unionInstParams[par] = i
+          unionInstNames[pn.parName] = 1
+        } else {
+          marks[par] = 1
+          candFns[fd] = 1
+        }
       }
     }
     i = i + 1
@@ -196,6 +229,7 @@ function primMember(m: i32): boolean {
 // The type read `ix` of a union-instanced parameter takes in frame `fnIx`, a copy that pins it at
 // a member: that member where the read's checked type `raw` holds it, else -1.
 export function unionPinReadTy(ix: i32, raw: i32, fnIx: i32): i32 {
+  if !unionInstAny { return -1 }
   if ix < 0 || ix >= P.nodes.length || fnIx < 0 || fnIx >= P.nodes.length {
     return -1
   }
@@ -203,12 +237,18 @@ export function unionPinReadTy(ix: i32, raw: i32, fnIx: i32): i32 {
   if !(f is FuncDecl) { return -1 }
   const n = nodeAt(ix)
   let i = -1
+  let read = false
   if n is Ident {
     const d = identDeclOf(ix)
     if d < 0 || !unionInstParams.has(d) { return -1 }
     i = unionInstParams[d] ?? -1
-  } else if n is Param && unionInstNames.has(n.parName) {
+    read = true
+  } else if n is Param {
+    if !unionInstNames.has(n.parName) { return -1 }
     i = i32ListIndexOf(f.fnParams, ix)
+  } else {
+    // Any other node is neither a read of a parameter nor one, and takes no pin.
+    return -1
   }
   if i < 0 || i >= f.fnParams.length { return -1 }
   const cp = nodeAt(f.fnParams[i])
@@ -218,7 +258,7 @@ export function unionPinReadTy(ix: i32, raw: i32, fnIx: i32): i32 {
   if tySame(raw, pin) || exactMemberOf(raw, pin) >= 0 { return pin }
   // A read narrowed away from the member, to other primitives only, is unreachable in this copy:
   // `never`, as a dead arm's. A narrowing within the member (a literal set of it) keeps its type.
-  if n is Ident && primsWithout(raw, pin) { return TY_NEVER }
+  if read && primsWithout(raw, pin) { return TY_NEVER }
   return -1
 }
 
