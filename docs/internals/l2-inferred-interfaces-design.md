@@ -404,9 +404,9 @@ provenance matches `compiler/*.vl`.
 | S1 | landed (G80) |
 | S2 | landed (#8500–#8545): the 11 tables are `Bound` kinds on `Iface` (`check_iface.vl`) |
 | S3.0–S3.5 | landed (`refactor-notes/2026-11-16-l2-s3-*.md`) |
-| S3.4d | open, and the critical path. `arrowRule` only records. `validateArgCstrs` (`check_assignable.vl`, 117 lines) is still the one whole-kind validator (`solveStep`), and it re-records and pins rows that the later kinds read. `fnTagRedecide` is still the second storage decider, called twice in `emit_sections.vl` |
+| S3.4d | the judge landed (#10938). Open: `fnTagRedecide` is still the second storage decider. Precondition for deleting its last branch: the check's fact retry must reach the sets only the late decision tags today (221 sets in 125 `tests/cases` programs at ac6e344bf, a hole function parameter's set reaching a written binding or container called at two types) |
 | S3.4e | open (contextual lambdas, after S3.4d) |
-| S3.6 | partial: 3.6a (two walks) and 3.6b (scoped substitution context) landed. `callFtyPinCstrs` (`check_calls.vl`) is 350 lines: 8 fixed pin steps, two walks split at `SS_ARG`, and 6 steps after. One walk needs S3.4d's judge first, because `solveRules` interleaves by `seq` |
+| S3.6 | 3.6a (two walks), 3.6b (scoped substitution context), the argument rule (#10938, the S3.4d judge) and 3.6c (one walk at the call) landed. `callFtyPinCstrs` keeps its fixed pin steps around the walk |
 | S4 | partial: D15041, D4173, D4883 and D3368 closed; D16272, D16423, D3286 and D4719 open |
 | S5 | not started; the `hole*` judges grew to 166 in `check_relate_core.vl` (145 at design) and 325 across `check_*.vl` |
 | S6, S7 | not started; `paramSolveProbe`, `cstrProbe`, `RB_SOLVE` and `RB_CSTR_PROBE` are live, and `inferQuiet` has 269 reads (214 at design) |
@@ -419,11 +419,6 @@ and 13 open. 22 output-checked rows match their `Want`.
 - A further 7 open rows name bucket (c) or L2: D16180, D16552, D16564, D16567, D16640, D16862,
   D16881.
 
-**Next unit.** The judge half of S3.4d: `validateArgCstrs`'s loop becomes a per-row rule on the
-`seq` walk, as S3.4 did for the other ten kinds. That interleaves `BND_ARG` rows with the first
-segment's kinds, so it is graded, with the identity readings first. It decides no storage. One walk
-at the call (S3.6c) follows it. `fnTagRedecide`'s last branch is measured against COV-CLOS-3's
-per-instance results (`per-instance-result-design.md` step 2) once they land.
 
 ## 9. Language-visible choices, settled
 

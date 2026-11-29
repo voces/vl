@@ -130,6 +130,11 @@ fixes. So the node's lowering drives legacy's split-out helpers around IR bodies
 does, and no `IrVar` carries a slot bound late. The copy count is legacy's plan
 (`rangePartialCopies`). It retires at I8 with `SForIn`.
 
+*Retired 2026-11-29* (coordinator ruling, lane COV-START): every range loop lowers as a native
+`SLoop`. `ir_unroll.vl` decides a partial unroll from a proven induction, a range loop or a
+`while` alike, and the copies read `v + k` as temps. `ir_bce` proves their guards at every rung
+(`docs/internals/refactor-notes/2026-11-29-range-forin-native-scope.md`). `SForIn` remains.
+
 **Signedness lives on the op, not the rep.** `u32` and `u64` share their valtype, and so their
 rep, with `i32` and `i64` (`unsigned-types-design.md`). So `PrimOp` carries signedness: `div`/`divu`,
 `rem`/`remu`, `lt`/`ltu`, `le`/`leu`, `gt`/`gtu`, `ge`/`geu` and `shr`/`shru`. The builder chooses

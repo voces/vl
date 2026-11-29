@@ -1,6 +1,7 @@
 import { irDce } from "./ir_dce"
 import { irBce } from "./ir_bce"
 import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
+import { UNROLL_COPIES, UnrollFact, irUnrollFact } from "./ir_unroll"
 import { cgNoteLegacy, cgRecord, cgReset, cgSeal } from "./ir_callgraph"
 import {
   fnTagValueArmCalleeOf,
@@ -196,6 +197,7 @@ import {
   RCallRef,
   RGetField,
   RGlobalGet,
+  RListLen,
   RListSlice,
   RListStage,
   RMakeClo,
@@ -204,6 +206,7 @@ import {
   RMapGet,
   RMapSet,
   ROptRead,
+  RPrimOp,
   RRecover,
   RStashSet,
   RStrOp,
@@ -226,7 +229,6 @@ import {
   SLet,
   SListSet,
   SLoop,
-  SRangeLoop,
   SRawOp,
   SReturn,
   SSetField,
@@ -423,7 +425,6 @@ import {
   forRangeArm,
   forRangeRolledBlock,
   forRangeStaticStep,
-  forRangeTestOf,
   forRangeUnrollPlan,
   globalCtxNow,
   globalReadRecovers,
@@ -518,8 +519,6 @@ import {
   pushManyRunBuild,
   pushManyRunLit,
   pushPlainWhy,
-  rangeMayWrap,
-  rangePartialCopies,
   recCopyReReads,
   recCopyReadsOnce,
   recMemberCallKey,
@@ -958,7 +957,6 @@ import {
   gInitProgAfter,
   gInitProgIdx,
   gMemLogIdx,
-  gOptimized,
   gPromoInStart,
   gTestEmitRefusal,
   globalStmtOrd,
@@ -993,6 +991,7 @@ import {
 import { declOrigOf, identDeclOf, nodeSrc, sidOfNode } from "./symbols"
 import { regionSplitOf } from "./binding_regions"
 import { memOffsetLexValue } from "./check_intrinsics"
+import { shruCarrier32At } from "./check_num_lit_state"
 import {
   charLitCp,
   exprEffectFree,
@@ -1295,7 +1294,7 @@ function claimFn(fnIx: i32, fnPos: i32, out: u8[]): boolean {
   irInlineCalls(ib)
   irMemFoldAdds(ib)
   dceNoted(irDce(ib))
-  if gOptimized != 0 { irBce(ib) }
+  irBce(ib)
   if verifierRefused("this function") { return false }
   const why = irLowerClaim(ib, globalCtxOf(fnPos), fnPos, out)
   if why != "" {
@@ -1358,7 +1357,7 @@ function claimStart(
   if claimBuildMinted(minted) { return false }
   if built != "" || repNodeGen() != gen { return false }
   dceNoted(irDce(ib))
-  if gOptimized != 0 { irBce(ib) }
+  irBce(ib)
   if verifierRefused("this top-level code") { return false }
   const why = irLowerClaim(ib, ibGlobalCtx(), -1, out)
   if why != "" {
@@ -1465,6 +1464,9 @@ let ibReservePushes: i32[][] = []
 let ibLinkIfTy: {[i32]: i32} = Map()
 let ibRangeImmAt: i32[] = []
 let ibRangeImmVal: i32[] = []
+// The variable a partial unroll's copy reads its loop variable off, as `base + val`; -1 where
+// `val` is a full unroll's constant.
+let ibRangeImmBase: i32[] = []
 let ibBool = -1
 let ibNoValue = -1
 
@@ -6131,10 +6133,18 @@ function identRead(b: i32[], n: Ident, ix: i32, rep: i32, cell: boolean): Opnd {
   // legacy slot, as a `let` it did not build, and its locals are checked against legacy's cells.
   const walkVar = dn is LoopVar && ((ibDeclVar[d] ?? -1) >= 0 || ib.irFragment)
   // A range loop's variable is the one its loop made, read as its copy's constant inside a full
-  // unroll; a range loop it did not build is legacy's.
-  const ri = if dn is ForRange { rangeImmAt(d) } else { -1 }
+  // unroll, and as its trip's base plus the copy's offset inside a partial one; a range loop it
+  // did not build is legacy's.
+  const ri = if dn is ForRange || dn is LetDecl { rangeImmAt(d) } else { -1 }
   if ri >= 0 {
     if rep != repNodeOfTy(TY_I32) { return irBMiss("range constant coercion") }
+    const base = ibRangeImmBase[ri]
+    if base >= 0 {
+      const bo: Opnd = { ov: base }
+      if ibRangeImmVal[ri] == 0 { return bo }
+      const ko: Opnd = { oiRep: rep, oiBits: ibRangeImmVal[ri] as i64 }
+      return irBLetTempTy(b, { poOp: "add", poArgs: [bo, ko] }, ix, rep, TY_I32)
+    }
     const o: Opnd = { oiRep: rep, oiBits: ibRangeImmVal[ri] as i64 }
     return o
   }
@@ -9483,7 +9493,7 @@ function stmtClassOf(n: IrNode): StmtClass {
     SAssign | SGlobalSet | SSetField | SListSet | SCellSet => "store"
     SEffect => effectStmtClassOf(n.efRhs)
     SArmWrite | SDrop | SBoundsCheck | SRawOp => "effect"
-    SBlock | SBr | SForIn | SIntSwitch | SLoop | SRangeLoop | SReturn | SSwitch | STrap => "control"
+    SBlock | SBr | SForIn | SIntSwitch | SLoop | SReturn | SSwitch | STrap => "control"
   }
 }
 
@@ -16564,13 +16574,6 @@ function nodeAssigns(ni: i32, v: i32): boolean {
     SBlock => bodyAssigns(n.bkBody, v)
     SLoop => bodyAssigns(n.lpBody, v)
     SForIn => n.xfVar == v || n.xfVar2 == v || bodyAssigns(n.xfBody, v)
-    SRangeLoop => {
-      if n.rlVar == v || bodyAssigns(n.rlTail, v) { return true }
-      for c in n.rlCopies {
-        if bodyAssigns(c, v) { return true }
-      }
-      false
-    }
     SSwitch => {
       for arm in n.swArms {
         if bodyAssigns(arm.swBody, v) { return true }
@@ -17882,7 +17885,18 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
     // `emitBinOperandAs` widens it.
     const meetRep = dst < 0 && (repPrim(rep) == "f64" || repPrim(rep) == "i64")
     const lw0 = meetRep && irBOpRep(l) != rep && exprRepOf(n.binRight) == rep
-    const lm = if lw0 && ibMiss == "" { widenTo(b, l, n.binLeft, rep, -1) } else { l }
+    const lm0 = if lw0 && ibMiss == "" { widenTo(b, l, n.binLeft, rep, -1) } else { l }
+    // A literal tree's `>>>` under an `as%` of `i32` carrier shifts the 32-bit pattern: at `i64`,
+    // its operand masked to 32 bits and its count to the carrier's own 0..31 (`shruCarrier32At`).
+    const i64r = repNodeOfTy(TY_I64)
+    const c32 = n.binOp == ">>>" && shruCarrier32At(ix) && irBOpRep(lm0) == i64r
+    const lm = if c32 && ibMiss == "" { irBLetTempTy(
+      b,
+      { poOp: "and", poArgs: [lm0, { oiRep: i64r, oiBits: 0xFFFFFFFF }] },
+      n.binLeft,
+      i64r,
+      TY_I64,
+    ) } else { lm0 }
     const at = b.length
     const r0 = if rLit { signedLitAt(unwrapParen(n.binRight), dst) } else { widenTo(b, irBExpr(b, n.binRight), n.binRight, dst, -1) }
     if ibMiss != "" { return l }
@@ -17900,8 +17914,15 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
     const lead = [lm]
     if !stageLeftBelow(b, ls, at, lead, n.binLeft) { return l }
     const sl = lead[0]
-    const r1 = if meetRep && irBOpRep(sl) == rep && irBOpRep(r) != rep { widenTo(b, r, n.binRight, rep, -1) } else { r }
+    const r10 = if meetRep && irBOpRep(sl) == rep && irBOpRep(r) != rep { widenTo(b, r, n.binRight, rep, -1) } else { r }
     if ibMiss != "" { return sl }
+    const r1 = if c32 && irBOpRep(r10) == i64r { irBLetTempTy(
+      b,
+      { poOp: "and", poArgs: [r10, { oiRep: i64r, oiBits: 31 }] },
+      n.binRight,
+      i64r,
+      TY_I64,
+    ) } else { r10 }
     if irBOpRep(sl) != irBOpRep(r1) { return irBMiss("operand coercion") }
     if never {
       return irBLetTempTy(
@@ -19809,15 +19830,11 @@ function forInListUnion(b: i32[], n: ForIn, ix: i32) {
 function forRangeStmt(b: i32[], n: ForRange, ix: i32) {
   const arm = forRangeArm(n, ix, ibFnIx)
   const why = forRangeRolledBlock(n, ix, ibFnIx)
-  // A partial loop, and a rolled one's wrap exit or dynamic step, are written by legacy's helpers
-  // (`SRangeLoop`), whose test picks a dynamic step's direction.
+  // Every loop not fully unrolled is written rolled: a dynamic step's test picks its direction by
+  // the step's sign, and a step that can leave the i32 range exits before it (D12181).
   const dyn = why == "dynamic step"
-  const helpers = arm == "partial"
-    || arm == "rolled" && (why == "wrap exit" || dyn)
-  const opened = why == "hoisted" || why == "proven"
-  if why != "" && !opened && !(helpers && (why == "wrap exit" || dyn)) {
-    return skip("for range " + why)
-  }
+  const wraps = why == "wrap exit" || dyn
+  if why == "step" { return skip("for range step") }
   const k = forRangeStaticStep(n)
   const s = declaredSlotOfDecl(ix)
   const vw = if s >= 0 { declaredIndexAt(ibFnIx, s) } else { -1 }
@@ -19856,6 +19873,8 @@ function forRangeStmt(b: i32[], n: ForRange, ix: i32) {
     bound = o
   }
   // A dynamic step is evaluated once, after the bounds, into the loop's third slot.
+  const zk: Opnd = { oiRep: ri, oiBits: k as i64 }
+  let stepO: Opnd = zk
   if dyn {
     const sw = declaredIndexAt(ibFnIx, s + 2)
     if sw < 0 || !again && localVarAt(sw) >= 0 { return skip("for range slot") }
@@ -19864,23 +19883,17 @@ function forRangeStmt(b: i32[], n: ForRange, ix: i32) {
     if irBOpRep(st) != ri { return skip("for range step rep") }
     const sv = if again && localVarAt(sw) >= 0 { localVarAt(sw) } else { irVarNew(ib, ri, TY_I32, "local", sw) }
     irBNode(b, { asDst: sv, asSrc: st }, -1, ibNoValue, ix)
+    const so: Opnd = { ov: sv }
+    stepO = so
   }
   if arm == "unrolled" { return forRangeUnrolled(b, n, ix, v) }
-  if helpers { return forRangeHelperLoop(b, n, ix, v, arm == "partial") }
   const brk = labelNew()
   const top = labelNew()
   const hasCont = blockHasContinueFor(n.frBody, n.frLabel, false)
   const cont = if hasCont { labelNew() } else { top }
   const loopBody: i32[] = []
   const vo: Opnd = { ov: v }
-  const cmp: PrimOp = if k > 0 && n.frExcl { "lt" } else if k > 0 { "le" } else if n.frExcl { "gt" } else { "ge" }
-  const c = irBLetTempTy(
-    loopBody,
-    { poOp: cmp, poArgs: [vo, bound] },
-    ix,
-    ibBool,
-    TY_BOOL,
-  )
+  const c = rangeTestTemp(loopBody, ix, vo, bound, stepO, k, n.frExcl)
   const exit: IrNode = { brLabel: brk, brHas: false, brVal: c }
   const exitBody = [irNodeNew(ib, exit, -1, ibNoValue, ix)]
   irBNode(loopBody, sIf(c, [], exitBody, -1, true), -1, ibNoValue, ix)
@@ -19910,10 +19923,22 @@ function forRangeStmt(b: i32[], n: ForRange, ix: i32) {
   } else {
     for x in fb { loopBody.push(x) }
   }
-  const kk: Opnd = { oiRep: ri, oiBits: k as i64 }
+  if wraps {
+    const w = rangeWrapTemp(loopBody, ix, vo, stepO, k)
+    const out = [
+      irNodeNew(
+        ib,
+        { brLabel: brk, brHas: false, brVal: w },
+        -1,
+        ibNoValue,
+        ix,
+      ),
+    ]
+    irBNode(loopBody, sIf(w, out, [], -1, false), -1, ibNoValue, ix)
+  }
   const nv = irBLetTempTy(
     loopBody,
-    { poOp: "add", poArgs: [vo, kk] },
+    { poOp: "add", poArgs: [vo, stepO] },
     ix,
     ri,
     TY_I32,
@@ -19921,9 +19946,354 @@ function forRangeStmt(b: i32[], n: ForRange, ix: i32) {
   irBNode(loopBody, { asDst: v, asSrc: nv }, -1, ibNoValue, ix)
   irBNode(loopBody, { brLabel: top, brHas: false, brVal: c }, -1, ibNoValue, ix)
   const blockBody: i32[] = []
+  const fact = irUnrollFact(ib, loopBody, top)
+  if fact != null && fact.ufVar == v {
+    unrolledMain(b, blockBody, fact, ix, n.frBody, n.frLabel, brk, ix, -1)
+    if ibMiss != "" { return 0 }
+  }
   irBNode(blockBody, { lpLabel: top, lpBody: loopBody }, -1, ibNoValue, ix)
   irBNode(b, { bkLabel: brk, bkBody: blockBody, bkOut: -1 }, -1, ibNoValue, ix)
   return 0
+}
+
+// A partial unroll's main loop (`irUnrollFact`) into `out`, before the rolled loop: while
+// `v < bound - d`, `UNROLL_COPIES` copies of `body`, copy `k` reading `v + k`, then `v` steps by
+// the copy count; `bound - d` is computed once, guarded where it could wrap. `break` leaves `brk`,
+// `continue` ends its copy; `skip`, when not -1, is the body's closing step, left out.
+function unrolledMain(
+  b: i32[],
+  out: i32[],
+  fa: UnrollFact,
+  decl: i32,
+  body: i32,
+  label: string,
+  brk: i32,
+  ix: i32,
+  skip: i32,
+): i32 {
+  const ri = repNodeOfTy(TY_I32)
+  const v = fa.ufVar
+  const d = if fa.ufLe { UNROLL_COPIES - 2 } else { UNROLL_COPIES - 1 }
+  const intMin = -2147483647 - 1
+  const bo = fa.ufBound
+  // A copy's access is proven by the slack fact only under its own list's length; otherwise each
+  // copy would keep its own guard.
+  if fa.ufLists.length > 1 { return 0 }
+  if fa.ufLists.length == 1 && boundListOf(b, bo) != fa.ufLists[0] { return 0 }
+  let lim: Opnd = bo
+  if bo is OImm {
+    if bo.oiBits < (intMin + d) as i64 { return 0 }
+    const lo: Opnd = { oiRep: ri, oiBits: bo.oiBits - d as i64 }
+    lim = lo
+  } else {
+    const lv = irVarNew(ib, ri, TY_I32, "local", -1)
+    const dk: Opnd = { oiRep: ri, oiBits: d as i64 }
+    if boundIsLength(b, bo) {
+      // A length is never negative, so `len - d` cannot wrap.
+      const t = irBLetTempTy(
+        b,
+        { poOp: "sub", poArgs: [bo, dk] },
+        ix,
+        ri,
+        TY_I32,
+      )
+      irBNode(b, { asDst: lv, asSrc: t }, -1, ibNoValue, ix)
+    } else {
+      const mn: Opnd = { oiRep: ri, oiBits: intMin as i64 }
+      irBNode(b, { asDst: lv, asSrc: mn }, -1, ibNoValue, ix)
+      const edge: Opnd = { oiRep: ri, oiBits: (intMin + d) as i64 }
+      const ok = irBLetTempTy(
+        b,
+        { poOp: "ge", poArgs: [bo, edge] },
+        ix,
+        ibBool,
+        TY_BOOL,
+      )
+      const th: i32[] = []
+      const t = irBLetTempTy(
+        th,
+        { poOp: "sub", poArgs: [bo, dk] },
+        ix,
+        ri,
+        TY_I32,
+      )
+      irBNode(th, { asDst: lv, asSrc: t }, -1, ibNoValue, ix)
+      irBNode(b, sIf(ok, th, [], -1, false), -1, ibNoValue, ix)
+    }
+    const lo: Opnd = { ov: lv }
+    lim = lo
+  }
+  const mOut = labelNew()
+  const mTop = labelNew()
+  const mb: i32[] = []
+  const vo: Opnd = { ov: v }
+  const c = irBLetTempTy(
+    mb,
+    { poOp: "lt", poArgs: [vo, lim] },
+    ix,
+    ibBool,
+    TY_BOOL,
+  )
+  const exit = [
+    irNodeNew(
+      ib,
+      { brLabel: mOut, brHas: false, brVal: c },
+      -1,
+      ibNoValue,
+      ix,
+    ),
+  ]
+  irBNode(mb, sIf(c, [], exit, -1, true), -1, ibNoValue, ix)
+  const hasCont = blockHasContinueFor(body, label, false)
+  ibLoopName.push(label)
+  ibLoopBrk.push(brk)
+  let k = 0
+  while k < UNROLL_COPIES && ibMiss == "" {
+    const cont = if hasCont { labelNew() } else { mTop }
+    ibLoopCont.push(cont)
+    ibRangeImmAt.push(decl)
+    ibRangeImmVal.push(k)
+    ibRangeImmBase.push(v)
+    const fb: i32[] = []
+    const bn = nodeAt(body)
+    if bn is Block {
+      const ss: i32[] = []
+      for x in bn.blkStmts {
+        if x != skip { ss.push(x) }
+      }
+      stmtRun(fb, ss)
+    } else {
+      stmt(fb, body, NO_SIBS, -1)
+    }
+    ibRangeImmAt.pop()
+    ibRangeImmVal.pop()
+    ibRangeImmBase.pop()
+    ibLoopCont.pop()
+    if hasCont {
+      irBNode(mb, { bkLabel: cont, bkBody: fb, bkOut: -1 }, -1, ibNoValue, body)
+    } else {
+      for x in fb { mb.push(x) }
+    }
+    k = k + 1
+  }
+  ibLoopName.pop()
+  ibLoopBrk.pop()
+  if ibMiss != "" { return 0 }
+  const step: Opnd = { oiRep: ri, oiBits: UNROLL_COPIES as i64 }
+  const nv = irBLetTempTy(
+    mb,
+    { poOp: "add", poArgs: [vo, step] },
+    ix,
+    ri,
+    TY_I32,
+  )
+  irBNode(mb, { asDst: v, asSrc: nv }, -1, ibNoValue, ix)
+  irBNode(mb, { brLabel: mTop, brHas: false, brVal: c }, -1, ibNoValue, ix)
+  const lb: i32[] = []
+  irBNode(lb, { lpLabel: mTop, lpBody: mb }, -1, ibNoValue, body)
+  irBNode(out, { bkLabel: mOut, bkBody: lb, bkOut: -1 }, -1, ibNoValue, body)
+  return 0
+}
+
+// Whether `o` is a local that body `b` last set to a list's length, or that length less a
+// constant in `[0, 2^30]`: neither can wrap when a few more are subtracted.
+function boundIsLength(b: i32[], o: Opnd): boolean {
+  return boundListOf(b, o) != -1
+}
+
+// The list variable whose length, less a constant, `b`'s last assignment of bound `o` reads; -2
+// for the length of a list that is not a variable; -1 when `o` is not such a length.
+function boundListOf(b: i32[], o: Opnd): i32 {
+  if !(o is OVar) { return -1 }
+  let k = b.length - 1
+  while k >= 0 {
+    const a = ib.irNodes[b[k]]
+    if a is SAssign && a.asDst == o.ov {
+      let r = letRhsIn(b, k, a.asSrc)
+      if r is RPrimOp && r.poOp == "sub" && r.poArgs.length == 2 {
+        const m = r.poArgs[1]
+        if !(m is OImm) || m.oiBits < 0 || m.oiBits > 1073741824 { return -1 }
+        r = letRhsIn(b, k, r.poArgs[0])
+      }
+      if !(r is RListLen) { return -1 }
+      const l = r.llV
+      return if l is OVar && l.ov >= 0 { l.ov } else { -2 }
+    }
+    k = k - 1
+  }
+  return -1
+}
+
+// The right side of the let among `b[0..at)` that defines temp `t`, or null.
+function letRhsIn(b: i32[], at: i32, t: Opnd): Rhs | null {
+  if !(t is OVar) { return null }
+  let j = at - 1
+  while j >= 0 {
+    const l = ib.irNodes[b[j]]
+    if l is SLet && l.lDst == t.ov { return l.lRhs }
+    j = j - 1
+  }
+  return null
+}
+
+// Range loop `ix`'s test of `v` against `bound` as a bool temp in `b`: by the static step `k`'s
+// sign, or for a dynamic step `step` (`k` then 1), the ascending test while it is positive and
+// the descending one while it is negative, so a zero step runs no trip.
+function rangeTestTemp(
+  b: i32[],
+  ix: i32,
+  v: Opnd,
+  bound: Opnd,
+  step: Opnd,
+  k: i32,
+  excl: boolean,
+): Opnd {
+  const asc: PrimOp = if excl { "lt" } else { "le" }
+  const desc: PrimOp = if excl { "gt" } else { "ge" }
+  if step is OImm {
+    const op = if k > 0 { asc } else { desc }
+    return irBLetTempTy(
+      b,
+      { poOp: op, poArgs: [v, bound] },
+      ix,
+      ibBool,
+      TY_BOOL,
+    )
+  }
+  const ri = repNodeOfTy(TY_I32)
+  const z: Opnd = { oiRep: ri, oiBits: 0 }
+  const up = irBLetTempTy(
+    b,
+    { poOp: "gt", poArgs: [step, z] },
+    ix,
+    ibBool,
+    TY_BOOL,
+  )
+  const a = irBLetTempTy(
+    b,
+    { poOp: asc, poArgs: [v, bound] },
+    ix,
+    ibBool,
+    TY_BOOL,
+  )
+  const ua = irBLetTempTy(
+    b,
+    { poOp: "and", poArgs: [up, a] },
+    ix,
+    ibBool,
+    TY_BOOL,
+  )
+  const down = irBLetTempTy(
+    b,
+    { poOp: "lt", poArgs: [step, z] },
+    ix,
+    ibBool,
+    TY_BOOL,
+  )
+  const d = irBLetTempTy(
+    b,
+    { poOp: desc, poArgs: [v, bound] },
+    ix,
+    ibBool,
+    TY_BOOL,
+  )
+  const dd = irBLetTempTy(
+    b,
+    { poOp: "and", poArgs: [down, d] },
+    ix,
+    ibBool,
+    TY_BOOL,
+  )
+  return irBLetTempTy(b, { poOp: "or", poArgs: [ua, dd] }, ix, ibBool, TY_BOOL)
+}
+
+// Whether range loop `ix`'s next step from `v` leaves the i32 range, as a bool temp in `b`:
+// `v > INT_MAX - k` for a positive step, `v < INT_MIN - k` for a negative one, and by the sign
+// of a dynamic step `step`.
+function rangeWrapTemp(b: i32[], ix: i32, v: Opnd, step: Opnd, k: i32): Opnd {
+  const ri = repNodeOfTy(TY_I32)
+  const intMax = 2147483647
+  const intMin = -2147483647 - 1
+  if step is OImm {
+    if k > 0 {
+      const top: Opnd = { oiRep: ri, oiBits: (intMax - k) as i64 }
+      return irBLetTempTy(
+        b,
+        { poOp: "gt", poArgs: [v, top] },
+        ix,
+        ibBool,
+        TY_BOOL,
+      )
+    }
+    const bot: Opnd = { oiRep: ri, oiBits: (intMin - k) as i64 }
+    return irBLetTempTy(
+      b,
+      { poOp: "lt", poArgs: [v, bot] },
+      ix,
+      ibBool,
+      TY_BOOL,
+    )
+  }
+  const mx: Opnd = { oiRep: ri, oiBits: intMax as i64 }
+  const mn: Opnd = { oiRep: ri, oiBits: intMin as i64 }
+  const z: Opnd = { oiRep: ri, oiBits: 0 }
+  const up = irBLetTempTy(
+    b,
+    { poOp: "gt", poArgs: [step, z] },
+    ix,
+    ibBool,
+    TY_BOOL,
+  )
+  const hi = irBLetTempTy(
+    b,
+    { poOp: "sub", poArgs: [mx, step] },
+    ix,
+    ri,
+    TY_I32,
+  )
+  const over = irBLetTempTy(
+    b,
+    { poOp: "gt", poArgs: [v, hi] },
+    ix,
+    ibBool,
+    TY_BOOL,
+  )
+  const a = irBLetTempTy(
+    b,
+    { poOp: "and", poArgs: [up, over] },
+    ix,
+    ibBool,
+    TY_BOOL,
+  )
+  const dn = irBLetTempTy(
+    b,
+    { poOp: "le", poArgs: [step, z] },
+    ix,
+    ibBool,
+    TY_BOOL,
+  )
+  const lo = irBLetTempTy(
+    b,
+    { poOp: "sub", poArgs: [mn, step] },
+    ix,
+    ri,
+    TY_I32,
+  )
+  const under = irBLetTempTy(
+    b,
+    { poOp: "lt", poArgs: [v, lo] },
+    ix,
+    ibBool,
+    TY_BOOL,
+  )
+  const d = irBLetTempTy(
+    b,
+    { poOp: "and", poArgs: [dn, under] },
+    ix,
+    ibBool,
+    TY_BOOL,
+  )
+  return irBLetTempTy(b, { poOp: "or", poArgs: [a, d] }, ix, ibBool, TY_BOOL)
 }
 
 // Legacy's full unroll of range loop `n` into variable `v` (`forRangeUnrollPlan`): in a block,
@@ -19947,6 +20317,7 @@ function forRangeUnrolled(b: i32[], n: ForRange, ix: i32, v: i32): i32 {
     ibLoopCont.push(cont)
     ibRangeImmAt.push(ix)
     ibRangeImmVal.push(val)
+    ibRangeImmBase.push(-1)
     const fb: i32[] = []
     const body = nodeAt(n.frBody)
     if body is Block {
@@ -19956,6 +20327,7 @@ function forRangeUnrolled(b: i32[], n: ForRange, ix: i32, v: i32): i32 {
     }
     ibRangeImmAt.pop()
     ibRangeImmVal.pop()
+    ibRangeImmBase.pop()
     ibLoopCont.pop()
     if hasCont {
       irBNode(
@@ -19976,78 +20348,6 @@ function forRangeUnrolled(b: i32[], n: ForRange, ix: i32, v: i32): i32 {
   if ibMiss != "" { return 0 }
   irBNode(b, { bkLabel: brk, bkBody: blockBody, bkOut: -1 }, -1, ibNoValue, ix)
   return 0
-}
-
-// Legacy's partial or wrapping range loop `n` into `v` (`SRangeLoop`): a partial one's main loop
-// holds `rangePartialCopies` copies of the body, as legacy's plan says, then the rolled loop's.
-function forRangeHelperLoop(
-  b: i32[],
-  n: ForRange,
-  ix: i32,
-  v: i32,
-  partial: boolean,
-): i32 {
-  const rt = forRangeTestOf(n, ix, ibFnIx)
-  const copies: i32[][] = []
-  const conts: i32[] = []
-  const brk = if partial { labelNew() } else { -1 }
-  const hasCont = blockHasContinueFor(n.frBody, n.frLabel, false)
-  if partial {
-    const nc = rangePartialCopies(rt, rangeMayWrap(n, rt))
-    ibLoopName.push(n.frLabel)
-    ibLoopBrk.push(brk)
-    let k = 0
-    while k < nc && ibMiss == "" {
-      const cont = if hasCont { labelNew() } else { brk }
-      ibLoopCont.push(cont)
-      copies.push(rangeBodyOf(n))
-      ibLoopCont.pop()
-      conts.push(cont)
-      k = k + 1
-    }
-    ibLoopName.pop()
-    ibLoopBrk.pop()
-  }
-  const tailBrk = labelNew()
-  const tailCont = labelNew()
-  ibLoopName.push(n.frLabel)
-  ibLoopBrk.push(tailBrk)
-  ibLoopCont.push(tailCont)
-  const tail = rangeBodyOf(n)
-  ibLoopName.pop()
-  ibLoopBrk.pop()
-  ibLoopCont.pop()
-  if ibMiss != "" { return 0 }
-  irBNode(
-    b,
-    {
-      rlAt: ix,
-      rlVar: v,
-      rlPartial: partial,
-      rlCopies: copies,
-      rlConts: conts,
-      rlBrk: brk,
-      rlTail: tail,
-      rlTailBrk: tailBrk,
-      rlTailCont: tailCont,
-    },
-    -1,
-    ibNoValue,
-    ix,
-  )
-  return 0
-}
-
-// The IR's body of range loop `n`, built afresh.
-function rangeBodyOf(n: ForRange): i32[] {
-  const fb: i32[] = []
-  const body = nodeAt(n.frBody)
-  if body is Block {
-    stmtRun(fb, body.blkStmts)
-  } else {
-    stmt(fb, n.frBody, NO_SIBS, -1)
-  }
-  return fb
 }
 
 // The innermost unrolled copy of range loop `d`, or of an instance's clone of it, or -1.
@@ -20097,15 +20397,47 @@ function whileStmt(b: i32[], n: WhileStmt, ix: i32) {
     ibNoValue,
     ix,
   )
-  const blockBody: i32[] = []
-  irBNode(blockBody, { lpLabel: cont, lpBody: loopBody }, -1, ibNoValue, ix)
   ibLoopName.pop()
   ibLoopBrk.pop()
   ibLoopCont.pop()
+  const blockBody: i32[] = []
+  // A `while` whose induction is proven unrolls as a range loop does (`irUnrollFact`); its copies
+  // leave out the body's closing step.
+  if lv < 0 && ibMiss == "" && wb is Block && wb.blkStmts.length > 0 {
+    const fact = irUnrollFact(ib, loopBody, cont)
+    const decl = whileVarDecl(n.whileCond)
+    if fact != null && decl >= 0 && (ibDeclVar[decl] ?? -1) == fact.ufVar {
+      const last = wb.blkStmts[wb.blkStmts.length - 1]
+      unrolledMain(
+        b,
+        blockBody,
+        fact,
+        decl,
+        n.whileBody,
+        n.whileLabel,
+        brk,
+        ix,
+        last,
+      )
+      if ibMiss != "" { return 0 }
+    }
+  }
+  irBNode(blockBody, { lpLabel: cont, lpBody: loopBody }, -1, ibNoValue, ix)
   // A valued frame is left only by a `break v`, so falling out of its loop cannot happen.
   if lv >= 0 { irBNode(blockBody, { tpWhy: 0 }, -1, ibNoValue, ix) }
   irBNode(b, { bkLabel: brk, bkBody: blockBody, bkOut: lv }, -1, ibNoValue, ix)
   return 0
+}
+
+// The `let` declaration test `c`'s left operand reads, for `i < n` or `i <= n` over a local; -1
+// otherwise.
+function whileVarDecl(c: i32): i32 {
+  const t = nodeAt(c)
+  if !(t is BinExpr) || t.binOp != "<" && t.binOp != "<=" { return -1 }
+  const l = nodeAt(t.binLeft)
+  if !(l is Ident) { return -1 }
+  const d = identDeclOf(t.binLeft)
+  return if d >= 0 && nodeAt(d) is LetDecl { d } else { -1 }
 }
 
 // A labelled block (`emitLabelBlock`): one block frame a `break` leaves, which takes no
@@ -21238,6 +21570,7 @@ function ibReset(fnIx: i32, name: string, fnPos: i32) {
   lbPlanDrop(null)
   ibRangeImmAt = []
   ibRangeImmVal = []
+  ibRangeImmBase = []
   ibLinkIfTy = Map()
   ibDeclVar = Map()
   ibAsgCapWant = Map()

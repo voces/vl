@@ -317,6 +317,31 @@ function isConstTree(e: Expr): boolean {
   return e.k === "bin" && ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(e.op) && isConstTree(e.l) && isConstTree(e.r);
 }
 
+// A constant tree that may also hold an `if` whose arms are constant trees: a literal join, whose
+// value is a literal whatever its condition, so the tree folds at the width it is used at. DECISIONS:
+// "A numeric literal joined with a typed value adopts its type when it fits (2026-11-15)" and "A
+// literal binding takes its type from its uses" (an f64 meeting an `f32` operand) (4.3, Q9).
+function isJoinTree(e: Expr): boolean {
+  if (isConstTree(e)) return true;
+  if (e.k === "if") {
+    if (!pure(e.c)) return false;
+    const tail = (b: Stmt[] | null) => !!b && b.length === 1 && b[0].k === "expr" && isJoinTree(b[0].e);
+    return tail(e.t) && tail(e.f);
+  }
+  if (e.k === "un") return (e.op === "-" || e.op === "~") && isJoinTree(e.e);
+  return e.k === "bin" && ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(e.op) && isJoinTree(e.l) && isJoinTree(e.r);
+}
+
+// Whether evaluating `e` again can change nothing: no call, assignment or step.
+function pure(e: Expr): boolean {
+  switch (e.k) {
+    case "int": case "float": case "bool": case "null": case "id": case "str": return true;
+    case "un": return pure(e.e);
+    case "bin": return pure(e.l) && pure(e.r);
+    default: return false;
+  }
+}
+
 function negatedRadix(e: Expr): boolean {
   if (e.k === "un" && e.op === "-") return negatedRadix(e.e);
   return e.k === "int" && !!e.radix;
@@ -1510,7 +1535,10 @@ export class Interp {
         const joinTree = v instanceof Lit && v.f !== null && v.join && v.derived && numKind(peer) === "f32";
         if (joinTree) { /* folds below */ }
         else if (v instanceof Lit && v.f !== null && v.arm && numKind(peer) === "f32") te = v.arm;
-        else if (!(v instanceof Lit) || v.f === null || !this.foldsAt(te, env) || numKind(peer) !== "f32") return v;
+        // A tree over a literal join is a literal whatever context typed its value, so it folds too.
+        else if (numKind(peer) !== "f32") return v;
+        else if (!(v instanceof Lit && v.f !== null && this.foldsAt(te, env)) &&
+          !(v instanceof Flt && v.w === 64 && te.k === "bin" && !isConstTree(te) && isJoinTree(te))) return v;
         f32Fold = true;
         try { return this.eval(te, env, null); } finally { f32Fold = false; }
       };
@@ -1556,7 +1584,7 @@ export class Interp {
       const target = this.freeze(e.target, env);
       const cur = this.eval(target, env, null);
       // E9.1: a constant tree beside an `f32` target folds in f32 arithmetic, as at run time.
-      f32Fold = this.foldsAt(e.e, env) && numKind(cur) === "f32";
+      f32Fold = this.foldsAtJoin(e.e, env) && numKind(cur) === "f32";
       let rhs: Val;
       try { rhs = this.eval(e.e, env, null); } finally { f32Fold = false; }
       // Q9: a join's taken float constant arm beside an `f32` target folds there too.
@@ -1596,6 +1624,10 @@ export class Interp {
   // Whether `e` is a constant tree, or a read of a `const` holding one, which folds at its use.
   foldsAt(e: Expr, env: Env): boolean {
     return isConstTree(e) || (e.k === "id" && !!env.lookup(e.name)?.tree);
+  }
+  // `foldsAt`, or a tree over a literal join whose conditions are pure (4.3, Q9).
+  foldsAtJoin(e: Expr, env: Env): boolean {
+    return this.foldsAt(e, env) || isJoinTree(e);
   }
   // Whether `t`'s one number member is `f32` (`f32`, `f32 | null`, `F | string` with `F = f32`):
   // the member a constant tree adopts (E9.1). Each arm is resolved through its aliases.
@@ -1836,7 +1868,91 @@ export class Interp {
     throw new TypeFault("call of " + show(f));
   }
 
+  // DECISIONS.md, "Under `as%`, a literal tree's `>>>` acts at the target's carrier width"
+  // (coordinator, 2026-11-29): under `as%` to an integer target, a literal tree with an operator is
+  // computed on exact values within the i64 envelope, and `>>>` shifts the operand's
+  // carrier-width pattern and yields that width's unsigned value. Null where `e` is no such tree.
+  wrapTree(e: Expr, env: Env, carrier: bigint): bigint | null {
+    const ops = (x: Expr): number => {
+      if (x.k === "int") return 0;
+      if (x.k === "un") return x.op === "-" || x.op === "~" ? ops(x.e) : -1;
+      if (x.k === "bin") {
+        if (!["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(x.op)) return -1;
+        const l = ops(x.l), r = ops(x.r);
+        return l < 0 || r < 0 ? -1 : 1 + l + r;
+      }
+      const tail = (b: Stmt[] | Expr | null): Expr | null =>
+        !b ? null : !Array.isArray(b) ? b : b.length === 1 && b[0].k === "expr" ? b[0].e : null;
+      if (x.k === "if") {
+        const t = tail(x.t), f = tail(x.f);
+        if (!t || !f) return -1;
+        const a = ops(t), c = ops(f);
+        return a < 0 || c < 0 ? -1 : Math.max(a, c);
+      }
+      if (x.k === "match") {
+        let m = 0;
+        for (const arm of x.arms) {
+          const t = tail(arm.body);
+          if (!t) return -1;
+          const k = ops(t);
+          if (k < 0) return -1;
+          m = Math.max(m, k);
+        }
+        return m;
+      }
+      return -1;
+    };
+    if (ops(e) < 1) return null;
+    const big = (v: Val): bigint | null =>
+      v instanceof Lit ? v.i : typeof v === "number" ? BigInt(v) : typeof v === "bigint" ? v : null;
+    const at = (x: Expr): bigint => {
+      const w = (v: bigint) => BigInt.asIntN(64, v);
+      if (x.k === "int") return x.v;
+      if (x.k === "un") return x.op === "-" ? w(-at(x.e)) : w(-at(x.e) - 1n);
+      if (x.k === "if") {
+        const c = this.eval(x.c, env, null);
+        const b = c === true ? x.t : x.f!;
+        return at((b[0] as Extract<Stmt, { k: "expr" }>).e);
+      }
+      if (x.k === "match") {
+        const v = big(this.eval(x.e, env, null));
+        for (const arm of x.arms) {
+          const hit = arm.pats.some((p) => p === "_" || (typeof p === "object" && "k" in p && p.k === "int" && p.v === v));
+          if (hit) {
+            const body = arm.body;
+            return at(Array.isArray(body) ? (body[0] as Extract<Stmt, { k: "expr" }>).e : body);
+          }
+        }
+        throw new Unsupported("spec gap: a match with no arm taken under as%");
+      }
+      if (x.k !== "bin") throw new Unsupported("spec gap: wrapTree leaf");
+      const p = at(x.l), q = at(x.r);
+      switch (x.op) {
+        case "+": return w(p + q);
+        case "-": return w(p - q);
+        case "*": return w(p * q);
+        case "/": if (q === 0n) throw new Trap("integer divide by zero"); return w(p / q);
+        case "%": if (q === 0n) throw new Trap("integer divide by zero"); return w(p % q);
+        case "&": return w(p & q);
+        case "|": return w(p | q);
+        case "^": return w(p ^ q);
+        case "<<": return w(p << q);
+        case ">>": return w(p >> q);
+        default: return BigInt.asUintN(Number(carrier), p) >> (q & (carrier - 1n));
+      }
+    };
+    return at(e);
+  }
+
   cast(e: Extract<Expr, { k: "as" }>, env: Env): Val {
+    if (e.mode === "as%" && e.ty.k === "name" && ["i32", "u8", "i64"].includes(e.ty.name)) {
+      const x = this.wrapTree(e.e, env, e.ty.name === "i64" ? 64n : 32n);
+      if (x !== null) {
+        if (e.ty.name === "i64") return BigInt.asIntN(64, x);
+        if (e.ty.name === "u8") return Number(BigInt.asUintN(8, x));
+        return Number(BigInt.asIntN(32, x));
+      }
+    }
     // T2.4: a radix constant tree takes a 64-bit cast target as its width (ruling 4.2); an `i32`
     // target reads a wide tree at i64 before its range check, below. `as% i64` reads it at its
     // exact value too (D16494).
