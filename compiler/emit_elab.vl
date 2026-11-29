@@ -3215,7 +3215,7 @@ function elabDemandFrom(
     if f is TyFunc {
       let p = 0
       while p < f.fnParamTypes.length && p < pTys.length {
-        const at = if tagged { elabCkHeldSetTy(ck, decl, p, elabCallArgSetTy(call, decl, p, from)) } else { -1 }
+        const at = if tagged { elabCkHeldSetTy(call, decl, p, elabCallArgSetTy(call, decl, p, from), from) } else { -1 }
         if at >= 0 {
           // The set's own type replaces the rep a caller's pin binds the same variable to.
           const an: string[] = []
@@ -3780,50 +3780,34 @@ function elabCkHeldUsable(
   return true
 }
 
-// Set type `at` of parameter `p` of `decl`, or the set checker instance `ck` binds that
-// un-annotated parameter to where it holds every member of `at` and more: the set the parameter
-// holds once the body writes it.
-function elabCkHeldSetTy(ck: i32, decl: i32, p: i32, at: i32): i32 {
+// Set type `at` of parameter `p` of `decl` at call `call` from instance `from`, or the set the
+// checker joins that un-annotated parameter at (`fnTagListJoinSet`: every hand and each function
+// the body writes to it) where that holds every member of `at` and more. An untagged join still
+// names the set the written parameter holds; no join, or one not wider, keeps `at`.
+function elabCkHeldSetTy(call: i32, decl: i32, p: i32, at: i32, from: i32): i32 {
   const dn = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
-  if (
-    !(dn is FuncDecl)
-    || at < 0
-    || ck < 0
-    || ekDecl[ck] != decl
-    || p >= dn.fnParams.length
-  ) {
+  const cn = if call >= 0 && call < P.nodes.length { nodeAt(call) } else { null }
+  if !(dn is FuncDecl) || !(cn is Call) || at < 0 || p >= dn.fnParams.length || p >= cn.callArgs.length {
     return at
   }
   const pn = nodeAt(dn.fnParams[p])
-  const sig = nodeTyIxOf(decl)
-  const f = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
-  if (
-    !(pn is Param)
-    || pn.parType >= 0
-    || !(f is TyFunc)
-    || p >= f.fnParamTypes.length
-  ) {
-    return at
+  if !(pn is Param) || pn.parType >= 0 { return at }
+  const ats: i32[] = []
+  for a in cn.callArgs {
+    const w = if from >= 0 { elabNodeTy(parenPeelIx(a), from) } else { -1 }
+    ats.push(if w >= 0 { w } else { nodeTyIxOf(parenPeelIx(a)) })
   }
-  // The binding as the keying call handed it, before the canonicalizer spelled a set as its rep.
-  const tys: i32[] = []
-  let i = 0
-  while i < ekNames[ck].length && i < ekTys[ck].length {
-    const st = elabBindSetOf(ck, ekNames[ck][i])
-    tys.push(if st >= 0 { st } else { ekTys[ck][i] })
-    i = i + 1
-  }
-  const bt = substTyDeep(f.fnParamTypes[p], ekNames[ck], tys)
-  if bt < 0 || bt >= T.tys.length || tyMentionsErr(bt) { return at }
+  const jt = fnTagSetTy(fnTagListJoinSet(decl, dn, p, ats))
+  if jt < 0 || jt >= T.tys.length { return at }
   const own: i32[] = []
   elabFnIdsIn(at, own, [])
   const held: i32[] = []
-  elabFnIdsIn(bt, held, [])
+  elabFnIdsIn(jt, held, [])
   if own.length == 0 || held.length <= own.length { return at }
   for d in own {
     if !i32ListHas(held, d) { return at }
   }
-  return bt
+  return jt
 }
 
 // `pTys` with each pin that is the rep call `call`'s argument is held as left open (-1): that is
