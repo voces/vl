@@ -203,7 +203,11 @@ The bar beside them:
 
 ## 7. Step 2: a call typed at its callee key's result when its caller is re-checked
 
-Status: design, 2026-11-29, COV-CLOS-3, for the coordinator's ruling. Nothing is built.
+Status: design approved 2026-11-29 (coordinator ruling), COV-CLOS-3; not built. The build's
+conditions: order independence measured by a debug switch that reverses the root keys' order
+(VL_INST_KEYS rows and emitted bytes identical over the ripple set); the outer state asserted equal
+after each nested walk, with a failing control; a nesting bound that refuses with the key chain;
+a count of call nodes left open by an in-progress key.
 
 ### Why step 1 leaves a call open in its caller's frame
 
@@ -250,9 +254,10 @@ A demand that reaches a key still in progress is a recursion. Its call stays ope
 and step 1's group pass settles the result. The in-progress hits are the call graph's strongly
 connected components.
 
-**One order for the IR too.** Recording each key's DFS index and low link as the walk runs (Tarjan
-over `ekReach`, at no extra pass) yields the bottom-up SCC order the review's IR item 7 needs. It is
-a by-product of the same walk.
+**One order for the IR too.** The same walk could record each key's DFS index and low link
+(Tarjan over `ekReach`, at no extra pass), which yields the bottom-up SCC order the review's IR
+item 7 needs. It is not recorded until that consumer exists; it lands with COV-START's IR item 7,
+or when they ask (coordinator ruling).
 
 **What it does not change.**
 - A call the re-check already closes never reaches the hook, so its key, its type and every
