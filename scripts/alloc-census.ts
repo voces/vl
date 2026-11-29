@@ -10,6 +10,9 @@
 //   deno run -A scripts/alloc-census.ts [--json] [--sites] --self <seed.wasm> <entry.vl> [--by-fn]
 // `--by-fn` also prints, per function the seed's names section names, its list headers and
 // backings and their difference, the functions with the most headers first.
+// `--wasm` takes already-built modules in place of programs. `--no-same-output` skips the
+// uninstrumented reference run and reports `sameOutput: null`: the gates use it where another
+// run already proves the output. `$VL` names the host binary.
 import { runWasm } from "../tests/support/runWasm.ts";
 
 const KINDS = [
@@ -27,12 +30,11 @@ const KINDS = [
 const json = Deno.args.includes("--json");
 const sites = Deno.args.includes("--sites");
 const byFn = Deno.args.includes("--by-fn");
+const noSame = Deno.args.includes("--no-same-output");
+const prebuilt = Deno.args.includes("--wasm");
 const selfAt = Deno.args.indexOf("--self");
-const files = selfAt >= 0
-  ? []
-  : Deno.args.filter((a) =>
-    a !== "--json" && a !== "--sites" && a !== "--by-fn"
-  );
+const FLAGS = ["--json", "--sites", "--by-fn", "--no-same-output", "--wasm"];
+const files = selfAt >= 0 ? [] : Deno.args.filter((a) => !FLAGS.includes(a));
 const censusArgs = (names: Map<number, string>) =>
   sites ? ["--sites", "--calls-to", growIndices(names).join(",") || "-1"] : [];
 
@@ -173,7 +175,8 @@ const printSites = (
     );
   }
 };
-const vl = "./scripts/vl-host/target/release/vl";
+const vl = Deno.env.get("VL") ?? "./scripts/vl-host/target/release/vl";
+const censusVl = new URL("./alloc-census.vl", import.meta.url).pathname;
 const sh = async (args: string[]) => {
   const o = await new Deno.Command(vl, {
     args,
@@ -234,7 +237,11 @@ const compileWith = (exp: Exp, entry: string): Uint8Array => {
   for (let i = 0; i < len; i++) out[i] = exp.rbyteAt(i);
   return out;
 };
-const report = (name: string, same: boolean, ex: Record<string, unknown>) => {
+const report = (
+  name: string,
+  same: boolean | null,
+  ex: Record<string, unknown>,
+) => {
   const row: Record<string, unknown> = { program: name, sameOutput: same };
   let tc = 0n;
   let tb = 0n;
@@ -282,14 +289,14 @@ try {
     );
     await sh([
       "run",
-      "scripts/alloc-census.vl",
+      censusVl,
       "--",
       ...censusArgs(seedNames),
       ...(byFn ? ["--by-fn"] : []),
       seed,
       inst,
     ]);
-    const plain = new WebAssembly.Instance(
+    const plain = noSame ? null : new WebAssembly.Instance(
       new WebAssembly.Module(await Deno.readFile(seed)),
       {},
     );
@@ -297,9 +304,13 @@ try {
       new WebAssembly.Module(await Deno.readFile(inst)),
       {},
     );
-    const a = compileWith(plain.exports as unknown as Exp, entry);
     const b = compileWith(ins.exports as unknown as Exp, entry);
-    const same = a.length === b.length && a.every((x, i) => x === b[i]);
+    const a = plain === null
+      ? null
+      : compileWith(plain.exports as unknown as Exp, entry);
+    const same = a === null
+      ? null
+      : a.length === b.length && a.every((x, i) => x === b[i]);
     report(
       `self:${entry}`,
       same,
@@ -317,23 +328,25 @@ try {
     }
   }
   for (const f of files) {
-    const plain = `${tmp}/p.wasm`;
+    const plain = prebuilt ? f : `${tmp}/p.wasm`;
     const inst = `${tmp}/i.wasm`;
-    await sh(["build", f, "-o", plain, ...(sites ? ["--names"] : [])]);
+    if (!prebuilt) {
+      await sh(["build", f, "-o", plain, ...(sites ? ["--names"] : [])]);
+    }
     const plainNames = funcNames(
       new WebAssembly.Module(await Deno.readFile(plain)),
     );
     await sh([
       "run",
-      "scripts/alloc-census.vl",
+      censusVl,
       "--",
       ...censusArgs(plainNames),
       plain,
       inst,
     ]);
-    const a = await runWasm(await Deno.readFile(plain));
     const b = await runWasm(await Deno.readFile(inst));
-    const same = a.logs.join("\n") === b.logs.join("\n");
+    const a = noSame ? null : await runWasm(await Deno.readFile(plain));
+    const same = a === null ? null : a.logs.join("\n") === b.logs.join("\n");
     const ex = b.exports as Record<string, WebAssembly.Global>;
     const row: Record<string, unknown> = { program: f, sameOutput: same };
     let tc = 0n;
@@ -355,9 +368,13 @@ try {
         `${k} ${row[`${k}_count`]}/${row[`${k}_bytes`]}B`
       );
       console.log(
-        `${f}: ${same ? "same output" : "OUTPUT DIFFERS"} · ${
-          parts.join(" · ")
-        }`,
+        `${f}: ${
+          same === null
+            ? "output not compared"
+            : same
+            ? "same output"
+            : "OUTPUT DIFFERS"
+        } · ${parts.join(" · ")}`,
       );
     }
     if (sites) printSites(f, siteRows(ex, plainNames), ex, plainNames);

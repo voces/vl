@@ -70,6 +70,12 @@ const grade = async (
     const vl = `${dir}/fake-vl`;
     await Deno.writeTextFile(vl, "#!/bin/sh\nexit 0\n");
     await Deno.chmod(vl, 0o755);
+    // A stand-in allocation census: one canned row, so the grade never builds or runs a seed.
+    await Deno.writeTextFile(
+      `${dir}/fake-census`,
+      `#!/bin/sh\nprintf '{"total_count":100,"total_bytes":1000}\\n'\n`,
+    );
+    await Deno.chmod(`${dir}/fake-census`, 0o755);
     await Deno.writeTextFile(`${dir}/seed.wasm`, "seed");
     await Deno.writeTextFile(
       `${dir}/scripts/self-compile-baseline.json`,
@@ -124,6 +130,7 @@ const grade = async (
         SEED: "seed.wasm",
         SELF_COMPILE_BASE: base,
         SELF_COMPILE_BASE_FUEL: String(BASE_FUEL),
+        ALLOC_CENSUS: `${dir}/fake-census`,
         // Hermetic: a CI runner's own pull request (GITHUB_REF) must not reach the script.
         GITHUB_REF: "",
         SELF_COMPILE_PR: "",
