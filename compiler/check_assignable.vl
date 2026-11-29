@@ -4639,6 +4639,18 @@ export function monoRecheckBegin(
 // outer join when that join's type is strictly wider, so a nested join's leaves reach it (D17862).
 let fvaJoinWidens = false
 
+// Whether function type `dst`'s closed result is a union or nullable other than `src`'s: the
+// widening an adapter makes, as the decision's `ftEscRetWidens` reads it.
+function fvaRetWidens(src: i32, dst: i32): boolean {
+  if src < 0 || dst < 0 || src >= T.tys.length || dst >= T.tys.length { return false }
+  const s = tyAt(src)
+  const d = tyAt(dst)
+  if !(s is TyFunc) || !(d is TyFunc) || d.fnRet < 0 || d.fnRet >= T.tys.length { return false }
+  if tyHasTyVar(d.fnRet) || tyHoldsHole(d.fnRet) || s.fnRet == d.fnRet { return false }
+  const r = tyAt(d.fnRet)
+  return r is TyUnion || r is TyNullable
+}
+
 // Whether `src` is assignable to `dst` and not back: a delivery that only widens.
 function fvaStrictlyWider(src: i32, dst: i32): boolean {
   return src != dst && assignable(src, dst) && !assignable(dst, src)
@@ -6609,7 +6621,9 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
       && (fnTyHasHole(srcTy) || tyHasTyVar(srcTy) || tyHoldsHole(srcTy))
     ) {
       holeInst = fvaHoleInstTy(site, dt)
-      if holeInst < 0 && !setSrc { return false }
+      // A named function delivered where the result is strictly wider waits, as a set's value
+      // does, for the adapter the decision asks the next check for (D17892).
+      if holeInst < 0 && !setSrc && !fvaRetWidens(srcTy, dt) { return false }
       // A choice is built here only once the decision has tagged its set.
       if holeInst < 0 && !fnTagEtaAt(site) {
         fnTagEscapeNote(site, srcTy, dt)

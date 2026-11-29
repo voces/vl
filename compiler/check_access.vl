@@ -175,6 +175,7 @@ import {
   tyAt,
   tyBuiltinIndexable,
   tyElemOf,
+  tyEq,
   tyElemOpen,
   tyIsDeclaredParam,
   tyIsHole,
@@ -606,6 +607,21 @@ function coalPinOpenVal(at: TyMap, ix: i32) {
   return 0
 }
 
+// Whether `t`, a constant-index place's narrowed type, is a function whose result is narrower than
+// the function element of list `arr`: a call through it dispatches over the list's set, which is
+// built at the element type, so the read keeps that type (D17892).
+function fnElemNarrowerThanList(t: i32, arr: i32): boolean {
+  if t < 0 || t >= T.tys.length || arr < 0 || arr >= T.tys.length { return false }
+  const a = tyAt(arr)
+  if !(a is TyArray) { return false }
+  const e = tyElemOf(a)
+  if e < 0 || e >= T.tys.length { return false }
+  const ef = tyAt(e)
+  const tf = tyAt(t)
+  if !(ef is TyFunc) || !(tf is TyFunc) || ef.fnRet < 0 || tf.fnRet < 0 { return false }
+  return !tyEq(ef.fnRet, tf.fnRet)
+}
+
 export function checkIndexNode(n: Index, ix: i32) {
   const arrTy0 = strLitRecvTy(checkNodeHook(n.idxArr))
   const idxTy = checkNodeHook(n.idxIndex)
@@ -629,7 +645,7 @@ export function checkIndexNode(n: Index, ix: i32) {
   if xKey != "" {
     const xp = placeAtKey(ix, xKey)
     const xOv = narrowedPathTy(xp)
-    if xOv >= 0 {
+    if xOv >= 0 && !fnElemNarrowerThanList(xOv, arrTy) {
       crNoteLoopRead(xp, ix)
       if !crIsTestedPlace(ix) { crNoteCaptureRead(xp) }
       return xOv
