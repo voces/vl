@@ -123,7 +123,31 @@ Adding it changes no key's identity, no instance count and no dedup.
   template substitution. Until it switches, its stamps rely on the substitution equalling the
   instance's result. COV-UNION asks that the result pass assert agreement with any stamp already
   written, a check, not a second writer.
-- **I8-PREP (D17906's settle order; unfiled: D17906).** Their paragraph is quoted below once it arrives.
+- **I8-PREP (D17906's settle order; unfiled: D17906).**
+  - **What it writes.** D17906's fix writes a function's built result type once per `fnStmts`
+    row, template and instance rows alike, at `fnRetColsFromRecorded`, inside
+    `recordedVoidFns#2`. That runs after `monomorphize`, `collectAnnShapes` and the synth passes,
+    and before the first signature-key reader (`collectCloSigs`). The type is `fnRetBuiltTy`.
+    After it, `cloRetResultTy` is a pure read.
+  - **Why that phase holds.** 29 of 31 "moving" result types never moved; only their ids churned.
+    Two are genuinely late:
+    `generics/generic-body-list-of-generic-fn-records-written-per-instance.vl` and
+    `generics/generic-maker-bound-list-of-generic-fn-records-walked.vl`. Their result changes
+    during `emitModule`, an instance's record row decided while a body is emitted. The
+    coordinator reads that as D17907's mechanism.
+  - **Composition.** Two phases, two facts, one writer each:
+    - the elaboration writes each KEY's result (this design), before mono;
+    - D17906's settle writer writes each ROW's built result at `recordedVoidFns#2`. For an
+      instance row it reads its key's result (`monoInstEk[fe]`) and reads the template row only
+      for a row with no key.
+    That keeps COV-UNION's read before mono, and keeps the settle writer a pure derivation that
+    recomputes nothing. I8-PREP notes that `fnRetColsFromRecorded` walks rows in position order;
+    a callee-before-caller order is not needed there, because the order lives in the
+    elaboration's pass, which the row writer only reads.
+  - **Cycles.** The settle writer has no guard of its own. Recursion and mutual calls are this
+    design's open question, answered in §2 by the per-group fixpoint.
+  - **The two late programs** join the acceptance set: their result should be settled at
+    `recordedVoidFns#2` once the key's result exists, instead of during body emission.
 
 ## 5. Acceptance set
 
@@ -136,6 +160,8 @@ Each must run and print the values shown, on the fixpoint of the built tree:
 - D17861's witness (`3`, `y`);
 - the two-lets program (`2.5`, `4`), the two-instance program through an `if` arm (`2.5`, `2`)
   and the `if` arm (`2.5`).
+- I8-PREP's two late programs, settled at `recordedVoidFns#2` (no result change during
+  `emitModule`).
 
 The bar beside them:
 - every pin D17117, D17878, D6761 and T9.1 already keep must still run;
