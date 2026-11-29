@@ -13685,3 +13685,15 @@ subtype is written `sub final`. Union unboxing step 2 measured it: union-member 
 non-final made the self-compile 34% slower in wall time, and `sub final` removed it. D622's
 prefix-subtype leaves are the one family still written non-final (D17954). Ruled by the
 coordinator, found by lane COV-IS.
+
+## A record that fits no arm of its union exactly takes the first arm it conforms to by width (coordinator ruling, 2026-11-29) — D17977
+
+`is` and `match` over a record value of a union U test exact fit first, as before: the owner's
+D3885 ruling ("`is` tests whether the value fits the type") stands, and so do D3235 and D17440.
+Only a value that fits no arm of its static union exactly takes the first record arm, in
+declaration order, it conforms to by width (it has every field of that arm, at a conforming
+type); `match` takes that arm and `is` is true for it alone. A value of static type U so always
+has an arm, where exact fit alone faulted (a `K2` held at `K` in `K | X` matched no arm). The
+evidence is the oracle over 26,562 corpus programs: 13 move, the 9 whose expectations already
+gave the width answer and 4 with none; none moves against its expectation. Ruled by the
+coordinator after two broader rules broke D3885; found by lane COV-IS.
