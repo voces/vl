@@ -1,8 +1,9 @@
 # The frame-time probe
 
 The compiler review's item 4 (`docs/internals/compiler-review-2026-11-29.md` §2.4). The owner's
-ruling on the native collector (ROADMAP, "Compiler review 2026-11-29: adopted items", row 16) waits
-on these numbers.
+ruling on the native collector (ROADMAP, "Compiler review 2026-11-29: adopted items", row 16) read
+these numbers: the collector is not redesigned, and `vl run` gains optional JS-engine executors
+(`docs/internals/js-engine-executor-design.md`).
 
 `probe.vl` holds 200,000 records and replaces each with a fresh one every frame, which is the
 immutable-update style, for 600 frames. It times each frame with `nowMillis` and prints the mean,
