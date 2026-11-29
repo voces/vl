@@ -532,7 +532,8 @@ program verbatim — the only way to pass one that starts with `-`.
                        or $VL_DENO, with the same host imports. Deno gets only
                        the permissions the program's imports need
                        ($VL_DENO_FLAGS replaces them). Bun reports no source
-                       lines for a trap. Not with --batch or --shared-memory
+                       lines for a trap. Not with --shared-memory; under
+                       --batch each case runs in its own engine process
   {c}--shared-memory={r}<pages>
                        Run the program over a SHARED linear memory with that
                        max, as `vl build --shared-memory` would define it
@@ -6964,12 +6965,18 @@ fn run_batch(args: &[String]) -> Result<()> {
     let mut compiler: Option<String> = None;
     let mut out_dir: Option<String> = None;
     let mut files: Vec<String> = Vec::new();
+    let mut engine = js_engine::EngineChoice::Wasmtime;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--compiler" => {
                 compiler = args.get(i + 1).cloned();
                 i += 1;
+            }
+            // Each case runs on that engine instead, one child process per case.
+            a if a.starts_with("--engine=") => {
+                engine = js_engine::parse_engine(&a["--engine=".len()..])
+                    .map_err(|m| Error::msg(format!("vl run --batch: {m}")))?;
             }
             "--out-dir" => {
                 out_dir = args.get(i + 1).cloned();
@@ -7015,6 +7022,7 @@ fn run_batch(args: &[String]) -> Result<()> {
     std::fs::create_dir_all(&out_dir)
         .map_err(|e| Error::from(e).context(format!("creating --out-dir `{out_dir}`")))?;
     let compiler = resolve_compiler(compiler);
+    let js = js_engine::resolve(engine);
 
     // The one-shot compile's collector, so a case compiles in the batch exactly as it would
     // alone: under null a large compile fills the heap and traps where `vl run` succeeds.
@@ -7084,6 +7092,24 @@ fn run_batch(args: &[String]) -> Result<()> {
             // `Palette::OFF`, and NOT the resolved one: a `.out` file is a machine
             // artifact the corpus compares byte-for-byte, so `--batch` output stays
             // escape-free even under `--color=always`.
+            if let Some(js) = &js {
+                let l = js_engine::launch(js, &bytes, true)?;
+                captured
+                    .lock()
+                    .unwrap()
+                    .push_str(&String::from_utf8_lossy(&l.stdout));
+                if let Some(t) = l.trap {
+                    bail!("{t}");
+                }
+                if l.code != 0 {
+                    bail!(
+                        "the program exited with code {}\n{}",
+                        l.code,
+                        String::from_utf8_lossy(&l.stderr)
+                    );
+                }
+                return Ok(());
+            }
             run_program_with(&run_engine, &bytes, sink.clone(), Palette::OFF)
         })();
         std::fs::write(
@@ -7892,12 +7918,6 @@ fn run_cmd(args: &[String]) -> Result<()> {
     let (host, tail) = args.split_at(sep);
     // `--batch` is its own arg shape (many files, --out-dir) — dispatch first.
     if host.iter().any(|a| a == "--batch") {
-        if host.iter().any(|a| a.starts_with("--engine")) {
-            arg_error(
-                "`--engine` runs one program; `vl run --batch` runs on wasmtime only",
-                None,
-            );
-        }
         return run_batch(args);
     }
     let mut engine = js_engine::EngineChoice::Wasmtime;
