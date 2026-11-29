@@ -3,7 +3,12 @@
 // field bytes to a per-kind byte total, both exported `i64` globals (`__ac_c_<kind>`,
 // `__ac_b_<kind>`). The compiler is untouched; `scripts/alloc-census.ts` runs the result.
 //
-//     vl run scripts/alloc-census.vl -- <in.wasm> <out.wasm>
+//     vl run scripts/alloc-census.vl -- [--sites] <in.wasm> <out.wasm>
+//
+// `--sites` also counts list backings per allocating function, exported as `__ac_sc_<func>` and
+// `__ac_sb_<func>` (count, field bytes) with `<func>` the function's index in the module, so a
+// growth copy reads as an allocation in the function that grows and a presize candidate as one in
+// the function that builds. The rewrite adds no function, so the indices are the input's.
 //
 // A kind is read off the allocated type's shape, the layouts the emitter writes: the union box,
 // a scalar value box, a string header or its bytes, a list header or its backing, a map, a
@@ -12,6 +17,7 @@
 import { readFile, writeFile } from "std:fs"
 import { programArgs } from "std:args"
 import { exit } from "std:process"
+import { toString } from "std:fmt"
 import {
   WasmCursor,
   wcByte,
@@ -32,6 +38,10 @@ const KINDS = [
 type HType = { form: i32, codes: i32[], muts: i32[], refs: i32[], abs: i32[] }
 
 let types: HType[] = []
+
+// The kind `--sites` counts per function: the list backing.
+const SITE_KIND = 5
+let sitesOn = false
 
 function u32At(b: u8[], pos: i32, out: i32[]): i32 {
   let r = 0
@@ -299,6 +309,7 @@ function rewriteBody(
   end: i32,
   params: i32,
   g0: i32,
+  sg: i32,
 ): u8[] {
   const o: u8[] = []
   const c = wcNew(b, start, end)
@@ -343,14 +354,21 @@ function rewriteBody(
       p = u32At(b, p, imm)
       const t = imm[1]
       const kind = kindOf(t)
-      addConst(o, g0 + kind * 2, 1)
-      if sub <= 1 {
-        addConst(o, g0 + kind * 2 + 1, bytesOf(t) as i64)
-      } else if sub == 8 {
-        p = u32At(b, p, imm)
-        addConst(o, g0 + kind * 2 + 1, (bytesOf(t) * imm[2]) as i64)
-      } else {
-        addScaled(o, g0 + kind * 2 + 1, scratch, bytesOf(t) as i64)
+      const bases: i32[] = [g0 + kind * 2]
+      if sg >= 0 && kind == SITE_KIND { bases.push(sg) }
+      for g in bases {
+        addConst(o, g, 1)
+        if sub <= 1 {
+          addConst(o, g + 1, bytesOf(t) as i64)
+        } else if sub == 8 {
+          const imm2: i32[] = []
+          let q = u32At(b, at + 1, imm2)
+          q = u32At(b, q, imm2)
+          q = u32At(b, q, imm2)
+          addConst(o, g + 1, (bytesOf(t) * imm2[2]) as i64)
+        } else {
+          addScaled(o, g + 1, scratch, bytesOf(t) as i64)
+        }
       }
     }
   }
@@ -379,6 +397,31 @@ function rank(id: i32): i32 {
     i = i + 1
   }
   return 99
+}
+
+// Whether the body at `start..end` allocates a list backing (`SITE_KIND`).
+function allocsSiteKind(b: u8[], start: i32, end: i32): boolean {
+  const c = wcNew(b, start, end)
+  const ng = wcU32(c)
+  let i = 0
+  while i < ng {
+    wcU32(c)
+    const tc = wcByte(c)
+    if tc == 0x63 || tc == 0x64 { heapAt(c) }
+    i = i + 1
+  }
+  while c.pos < end && !c.failed {
+    const at = c.pos
+    const op = wcOp(c)
+    const sub = op & 0xffff
+    if op >> 16 == 0xfb && sub >= 6 && sub <= 10 {
+      const imm: i32[] = []
+      let p = u32At(b, at + 1, imm)
+      p = u32At(b, p, imm)
+      if kindOf(imm[1]) == SITE_KIND { return true }
+    }
+  }
+  return false
 }
 
 function rewrite(b: u8[]): u8[] {
@@ -456,6 +499,30 @@ function rewrite(b: u8[]): u8[] {
     if ids[i] == 10 { scanEnvs(b, starts[i], ends[i], funcTypes) }
     i = i + 1
   }
+  // `--sites`: one count/bytes pair per function that allocates a list backing, after the kinds'.
+  const siteOf: i32[] = []
+  const siteFns: i32[] = []
+  i = 0
+  while i < ids.length {
+    if ids[i] == 10 && sitesOn {
+      const s = wcNew(b, starts[i], ends[i])
+      const n = wcU32(s)
+      let f = 0
+      while f < n {
+        const sz = wcU32(s)
+        if allocsSiteKind(b, s.pos, s.pos + sz) {
+          siteOf.push(g0 + KINDS.length * 2 + siteFns.length * 2)
+          siteFns.push(nFuncImports + f)
+        } else {
+          siteOf.push(-1)
+        }
+        s.pos = s.pos + sz
+        f = f + 1
+      }
+    }
+    i = i + 1
+  }
+  const nNew = KINDS.length * 2 + siteFns.length * 2
   const o: u8[] = [
     0x00 as% u8,
     0x61 as% u8,
@@ -468,7 +535,7 @@ function rewrite(b: u8[]): u8[] {
   ]
   const newGlobals: u8[] = []
   let k = 0
-  while k < KINDS.length * 2 {
+  while k < nNew {
     newGlobals.push(0x7e as% u8)
     newGlobals.push(1 as% u8)
     newGlobals.push(0x42 as% u8)
@@ -487,6 +554,16 @@ function rewrite(b: u8[]): u8[] {
     putU32(newExports, g0 + k * 2 + 1)
     k = k + 1
   }
+  k = 0
+  while k < siteFns.length {
+    putName(newExports, "__ac_sc_" + siteFns[k].toString())
+    newExports.push(3 as% u8)
+    putU32(newExports, siteOf[siteFns[k] - nFuncImports])
+    putName(newExports, "__ac_sb_" + siteFns[k].toString())
+    newExports.push(3 as% u8)
+    putU32(newExports, siteOf[siteFns[k] - nFuncImports] + 1)
+    k = k + 1
+  }
   let doneG = false
   let doneE = false
   i = 0
@@ -494,14 +571,14 @@ function rewrite(b: u8[]): u8[] {
     const id = ids[i]
     if !doneG && id != 0 && rank(id) > rank(6) {
       const body: u8[] = []
-      putU32(body, KINDS.length * 2)
+      putU32(body, nNew)
       for x in newGlobals { body.push(x) }
       section(o, 6, body)
       doneG = true
     }
     if !doneE && id != 0 && rank(id) > rank(7) {
       const body: u8[] = []
-      putU32(body, KINDS.length * 2)
+      putU32(body, nNew)
       for x in newExports { body.push(x) }
       section(o, 7, body)
       doneE = true
@@ -510,7 +587,7 @@ function rewrite(b: u8[]): u8[] {
     if id == 6 {
       const n = wcU32(s)
       const body: u8[] = []
-      putU32(body, n + KINDS.length * 2)
+      putU32(body, n + nNew)
       let p = s.pos
       while p < ends[i] {
         body.push(b[p])
@@ -522,7 +599,7 @@ function rewrite(b: u8[]): u8[] {
     } else if id == 7 {
       const n = wcU32(s)
       const body: u8[] = []
-      putU32(body, n + KINDS.length * 2)
+      putU32(body, n + nNew)
       let p = s.pos
       while p < ends[i] {
         body.push(b[p])
@@ -540,7 +617,8 @@ function rewrite(b: u8[]): u8[] {
         const sz = wcU32(s)
         const ft = if f < funcTypes.length { funcTypes[f] } else { -1 }
         const params = if ft >= 0 && ft < types.length { ftParams(b, ft) } else { 0 }
-        const nb = rewriteBody(b, s.pos, s.pos + sz, params, g0)
+        const sg = if f < siteOf.length { siteOf[f] } else { -1 }
+        const nb = rewriteBody(b, s.pos, s.pos + sz, params, g0, sg)
         putU32(body, nb.length)
         for x in nb { body.push(x) }
         s.pos = s.pos + sz
@@ -678,20 +756,24 @@ function readParamSub(c: WasmCursor) {
 }
 
 function main(argv: string[]): i32 {
-  if argv.length != 2 {
-    print("usage: vl run scripts/alloc-census.vl -- <in.wasm> <out.wasm>")
+  const rest: string[] = []
+  for a in argv {
+    if a == "--sites" { sitesOn = true } else { rest.push(a) }
+  }
+  if rest.length != 2 {
+    print("usage: vl run scripts/alloc-census.vl -- [--sites] <in.wasm> <out.wasm>")
     return 2
   }
-  const inp = readFile(argv[0])
+  const inp = readFile(rest[0])
   if !(inp is u8[]) {
-    print("alloc-census: cannot read " + argv[0])
+    print("alloc-census: cannot read " + rest[0])
     return 1
   }
   readParamCounts(inp)
   const out = rewrite(inp)
-  const w = writeFile(argv[1], out)
+  const w = writeFile(rest[1], out)
   if w != null {
-    print("alloc-census: cannot write " + argv[1])
+    print("alloc-census: cannot write " + rest[1])
     return 1
   }
   return 0
