@@ -1,4 +1,5 @@
 import { regionsReset } from "./binding_regions"
+import { unionInstNote } from "./check_union_inst"
 import { instVecDeliveryClose } from "./check_bind_adopt"
 import { repSlotOfKind } from "./emit_rep_slot"
 import { spellTyShadowSweep } from "./emit_union_atoms"
@@ -121,7 +122,14 @@ import { topLetScalarOf } from "./check_nj_join"
 import { nodeTyComparesAsString } from "./check_getter_effects"
 import { refViewDstTys, refViewSrcTys } from "./check_ref_list_view"
 import { lbiArenaReset, lbiKeptDeclUnread } from "./check_num_lit_state"
-import { T, TyLit, tyIsLitUnionOrLit, tyLitMemberTexts } from "./check_types"
+import {
+  T,
+  TyLit,
+  TyPrim,
+  tyAt,
+  tyIsLitUnionOrLit,
+  tyLitMemberTexts,
+} from "./check_types"
 import {
   ATOMIC_SIG_FENCE,
   SIMD_SIG_LOAD,
@@ -145,9 +153,11 @@ import {
   simdRowSig,
 } from "./check_intrinsics"
 import {
+  RBox,
   REP_SCAL_F32,
   REP_SCAL_F64,
   REP_SCAL_I64,
+  RPrim,
   fcHoldFnReset,
   hcReset,
   mapShapeKeyKind,
@@ -157,6 +167,8 @@ import {
   recordHeapFn,
   recordRowFn,
   repKindOfSigTok,
+  repNodeAt,
+  repNodeOfTy,
   repNodeScalarMask,
   repReset,
   repShadowSweep,
@@ -871,7 +883,7 @@ import {
   userGlobalIdx,
   wasmEmitStateReset,
 } from "./wasmEmit"
-import { strListHas, ulebWidth } from "./listutil"
+import { i32ListHas, strListHas, ulebWidth } from "./listutil"
 import { memoCompileReset, memoPassAdvance } from "./memo"
 import { MAP_KEY_I32, MAP_KEY_I64, MAP_KEY_STR } from "./check_ty_rep"
 import { daTopAssignedAt } from "./check_definite"
@@ -4970,6 +4982,7 @@ function elabPrepareRun(rootIx: i32) {
   canonShowWritten()
   recordRowsRun()
   elabDeliveredRowClassFn = recordRowClassOf
+  unionInstNote(gOptimized == 1, unionArmsStoreMembers)
   elabRun()
   repVariantShapesPrime(elabInstUnionArmTys())
   canonRepFinal(repTyIsVariant)
@@ -7543,4 +7556,24 @@ function unclaimedFlush(rc: i32): i32 {
   emitCurFnIx = unclaimedFn
   emitCurStmtIx = unclaimedStmt
   return emitFailAt(unclaimedMsg, unclaimedAt)
+}
+
+// Whether a copy pinned at any of union `u`'s `members` decides its `is` tests by the rep alone
+// (`unionInstNote`): one scalar arm per member, so the tag is the whole answer, and no literal
+// member, which a value refines without a rep of its own.
+function unionArmsStoreMembers(u: i32, members: i32[]): boolean {
+  // The rep is asked only of a union of primitive types: asked before the elaboration, a record
+  // member's rep would be fixed early. Any other member fails the scalar-arm test anyway.
+  for m in members {
+    if m < 0 || m >= T.tys.length || !(tyAt(m) is TyPrim) { return false }
+  }
+  const b = repNodeAt(repNodeOfTy(u))
+  if !(b is RBox) || b.rbArms.length != members.length { return false }
+  for a in b.rbArms {
+    if !(repNodeAt(a) is RPrim) { return false }
+  }
+  for m in members {
+    if !i32ListHas(b.rbArms, repNodeOfTy(m)) { return false }
+  }
+  return true
 }
