@@ -208,6 +208,7 @@ import {
 import { sidOf } from "./symbols"
 import {
   isNullTy,
+  nonNullTy,
   primIsSubWord,
   primNameOf,
   tyEmitElemNulPrimOf,
@@ -1887,12 +1888,13 @@ function hcRowHeldId(ft: i32, fm: RepKeyMode): i32 {
   return hcHeapLeafId(ft)
 }
 
-// The type a pin takes for a value of non-null type `valTy` (-1 for none) at a row's type `rt`. A
+// The type a pin takes for a value of type `valTyIn` (-1 for none) at a row's type `rt`. A
 // row is keyed by storage, so `rt` names the sets of whichever member interned it: a closed
 // `valTy` naming other set groups is the pin. A pin left naming another member's sets would
 // dispatch an id through the wrong table, so that is a failure naming `speller`.
-export function repPinTyOverRow(rt: i32, valTy: i32, speller: string): i32 {
+export function repPinTyOverRow(rt: i32, valTyIn: i32, speller: string): i32 {
   if rt < 0 || rt >= T.tys.length || !fnTagHoldsTy(rt) { return rt }
+  const valTy = if valTyIn >= 0 && valTyIn < T.tys.length { nonNullTy(valTyIn) } else { -1 }
   const t = if repSetGroupsDiffer(rt, valTy) { valTy } else { rt }
   if repSetGroupsDiffer(t, valTy) {
     emitFail(
@@ -1916,20 +1918,28 @@ function repSetGroupsDiffer(ty: i32, valTy: i32): boolean {
 function repTySetGroups(t: i32, path: i32[]): string {
   if t < 0 || t >= T.tys.length || i32ListHas(path, t) { return "" }
   const a = tyAt(t)
-  if a is TyFunc {
-    const s = fnTagSetOfTy(t)
-    return if fnTagTyIsTagged(t) && s >= 0 { i32ToStr(fnSetGroupRep(s)) + "," } else { "" }
-  }
   path.push(t)
-  let o = ""
-  if a is TyArray { o = "[" + repTySetGroups(tyElemOf(a), path) + "]" }
-  if a is TyNullable { o = repTySetGroups(a.nInner, path) }
-  if a is TyObj {
-    o = "{"
-    for f in a.objFieldTypes { o = o + repTySetGroups(f, path) + ";" }
-    o = o + "}"
+  const o = match a {
+    TyFunc => if fnTagTyIsTagged(t) && fnTagSetOfTy(t) >= 0 { i32ToStr(fnSetGroupRep(fnTagSetOfTy(t))) + "," } else { "" }
+    TyArray => "[" + repTySetGroups(tyElemOf(a), path) + "]"
+    TyNullable => repTySetGroups(a.nInner, path)
+    TyMap => "<" + repTySetGroups(a.mVal, path) + ">"
+    TyObj => repTySetGroupsOf(a.objFieldTypes, "{", path)
+    TyUnion => repTySetGroupsOf(a.uMembers, "(", path)
+    TyNeg => ""
+    TyPrim => ""
+    TyErr => ""
+    TyVar => ""
+    TyLit => ""
   }
   path.pop()
+  return o
+}
+
+// `repTySetGroups` over each of `tys`, after `open`.
+function repTySetGroupsOf(tys: i32[], open: string, path: i32[]): string {
+  let o = open
+  for f in tys { o = o + repTySetGroups(f, path) + ";" }
   return o
 }
 
