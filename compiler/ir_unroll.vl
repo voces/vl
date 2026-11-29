@@ -1,9 +1,9 @@
 // The partial-unroll decision, read off a rolled loop's IR whatever source loop built it: a loop
 // unrolls when its induction is proven, not by its spelling. The fact is an exit test `v < b` or
-// `v <= b` after nothing but lets, a bound `b` the loop never writes, a variable `v` the loop
-// writes only by a closing `v = v + 1`, and a cheap body: at most `UNROLL_MAX_NODES` statements
-// of the kinds a copy lowers to a few instructions, no call, no loop and no resize. The builder
-// writes the copies (`rangeUnrolledMain`), each reading `v + k` as a temp; this module only judges.
+// `v <= b` after nothing but lets, a bound `b` the loop never writes, an `i32` variable `v` the
+// loop writes only by a closing `v = v + 1`, and a cheap body: at most `UNROLL_MAX_NODES`
+// statements of the kinds a copy lowers to a few instructions, no call, no loop and no resize. The
+// builder writes the copies (`unrolledMain`), each reading `v + k` as a temp; this module judges.
 import {
   IrFn,
   OImm,
@@ -43,19 +43,27 @@ import {
   irPushBodies,
 } from "./ir"
 import { irRhsEffect } from "./ir_effect"
+import { TY_I32 } from "./check_types"
 
 // The copies per main-loop trip, and the most statements a body may hold to be copied; chosen in
 // DECISIONS.md, "Small variable-trip range loops are unrolled 4x".
 export const UNROLL_COPIES = 4
 const UNROLL_MAX_NODES = 40
 
-// A proven induction: the variable, the bound, and whether the test admits the bound (`<=`).
-export type UnrollFact = { ufVar: i32, ufBound: Opnd, ufLe: boolean }
+// A proven induction: the variable, the bound, whether the test admits the bound (`<=`), and
+// whether the body indexes a list, whose copies are proven only under a length bound.
+export type UnrollFact = {
+  ufVar: i32,
+  ufBound: Opnd,
+  ufLe: boolean,
+  ufIndexes: boolean,
+}
 
 // `cheapCount`'s keys beside the variables it records: the loop's own label, offset by
-// `TOP_LABEL`, and whether a branch reached it.
+// `TOP_LABEL`, whether a branch reached it, and whether the body indexes a list.
 const TOP_LABEL = -1000
 const TOP_REACHED = -1
+const INDEXES = -2
 
 // The induction of the rolled loop body `body` of loop label `top`, or null when it is not proven
 // or the body is not cheap. `body` is the loop's own body: the exit test, the body, then the step
@@ -82,6 +90,8 @@ export function irUnrollFact(
   if !(iv is OVar) || iv.ov < 0 || f.irVars[iv.ov].vKind != "local" {
     return null
   }
+  // The copies read `v + k` as an `i32`; a wider or narrower induction stays rolled.
+  if f.irVars[iv.ov].vTy != TY_I32 { return null }
   const v = iv.ov
   const n = body.length
   const step = f.irNodes[body[n - 3]]
@@ -117,7 +127,12 @@ export function irUnrollFact(
   }
   if wrote[TOP_REACHED] ?? false { return null }
   if !(bound is OVar) && !(bound is OImm) { return null }
-  return { ufVar: v, ufBound: bound, ufLe: test.poOp == "le" }
+  return {
+    ufVar: v,
+    ufBound: bound,
+    ufLe: test.poOp == "le",
+    ufIndexes: wrote[INDEXES] ?? false,
+  }
 }
 
 // The right side of the let among `body[0..at)` that defines temp `c`, or null.
@@ -143,6 +158,7 @@ function cheapCount(f: IrFn, id: i32, wrote: {[i32]: boolean}): i32 {
   match node {
     SLet => {
       if !cheapRhs(f, node.lRhs) { return -1 }
+      if node.lRhs is RListGet { wrote[INDEXES] = true }
       wrote[node.lDst] = true
       return 1
     }
@@ -154,13 +170,18 @@ function cheapCount(f: IrFn, id: i32, wrote: {[i32]: boolean}): i32 {
       return 1
     }
     SListSet => {
+      wrote[INDEXES] = true
       return if namedList(f, node.lsV) { 1 } else { -1 }
     }
     SBr => {
       if wrote[TOP_LABEL - node.brLabel] ?? false { wrote[TOP_REACHED] = true }
       return 1
     }
-    SBoundsCheck | SSetField | SGlobalSet | SReturn | STrap => {
+    SBoundsCheck => {
+      wrote[INDEXES] = true
+      return 1
+    }
+    SSetField | SGlobalSet | SReturn | STrap => {
       return 1
     }
     SIf | SBlock => {
