@@ -200,6 +200,8 @@ import {
   globalBeforeDecl,
   inferObserved,
   memSharedCalls,
+  nodeRepStamped,
+  nodeRepTyIxOf,
   optReadPartOf,
   optReadParts,
   pendRetCallNote,
@@ -392,6 +394,7 @@ import {
   unboundDefaultNote,
 } from "./check_mismatch_notes"
 import { nodeTyIxOf, nodeTyOf, nodeTySet } from "./check_node_tys"
+import { fnTagTyIsTagged } from "./check_fn_tag_facts"
 import { lbiNoDest } from "./check_num_lit_state"
 import { RB_CALL_REJOIN, checkMark, checkRollback } from "./check_rollback"
 import { floatIntrWidth, isFloatLitExpr } from "./check_num_lits"
@@ -2395,8 +2398,53 @@ function heldListRetTy(ix: i32, retTy: i32): i32 {
   return retTy
 }
 
-// Clears the held pins and the calls waiting on them, for a new pass.
+// The record literals a set call's per-member judgment queued to be built (`judgeSetMemberFieldCalls`),
+// whose built storage the tag decision must agree with (`elabBuiltFieldTagged`).
+let setJudgedLits: {[i32]: boolean} = Map()
+let setJudging = false
+
+const setJudgedLitList: i32[] = []
+
+function setJudgedLitNote(l: i32) {
+  if !(setJudgedLits.get(l) ?? false) {
+    setJudgedLits[l] = true
+    setJudgedLitList.push(l)
+  }
+  return 0
+}
+
+// Whether a record literal a set call's per-member judgment queued holds, at a field the build
+// stored a closure at, a function whose own set the tag decision tagged: the two must agree there.
+export function setJudgedFieldTagged(): boolean {
+  for g in setJudgedLitList {
+    const n = nodeAt(g)
+    const rt = if n is ObjLit && nodeRepStamped(g) { nodeRepTyIxOf(g) } else { -1 }
+    const ro = if rt >= 0 && rt < T.tys.length { tyAt(rt) } else { null }
+    if n is ObjLit && ro is TyObj {
+      for fx in n.objFields {
+        const f = nodeAt(fx)
+        const fi = if f is FieldInit { strListIndexOf(ro.objFieldNames, f.fiName) } else { -1 }
+        const ft = if fi >= 0 && fi < ro.objFieldTypes.length { ro.objFieldTypes[fi] } else { -1 }
+        const vt = if f is FieldInit { nodeTyIxOf(parenPeelIx(f.fiValue)) } else { -1 }
+        if (
+          ft >= 0
+          && tyAt(ft) is TyFunc
+          && !fnTagTyIsTagged(ft)
+          && vt >= 0
+          && fnTagTyIsTagged(vt)
+        ) {
+          return true
+        }
+      }
+    }
+  }
+  return false
+}
+
+// Clears the held pins, the calls waiting on them and the set-judged literals, for a new pass.
 export function heldPinsReset() {
+  setJudgedLits = Map()
+  while setJudgedLitList.length > 0 { setJudgedLitList.pop() }
   heldUnboundCalls = []
   return ceHeldReset()
 }
@@ -3458,6 +3506,9 @@ function callFtyPinCstrs(
     dhNames,
     dhArgNode,
   )
+  if cstrCallee == CSTR_NODECL && setOwners.length > 0 {
+    judgeSetMemberFieldCalls(setOwners, params, args, vNames, vTys)
+  }
   instGenFnHolePins(vNames, vTys, cstrCallee)
   pinUnreadGenFnArgs(vNames, vTys, cstrCallee, dhNames, dhArgNode)
   pinHoleLambdaVals(vNames, vTys, ix, cstrCallee, opFn)
@@ -4437,6 +4488,51 @@ function holeFieldRecOf(a: i32): i32 {
   return -1
 }
 
+// The record arguments `args` of a call through the named members `ms` of a set, judged at each
+// member's own holes as a direct call of it judges them (`judgeHoleFieldCalls`), its holes bound
+// positionally from the call's parameter types `params`; a member whose arity differs takes none.
+function judgeSetMemberFieldCalls(
+  ms: i32[],
+  params: i32[],
+  args: i32[],
+  vNames: string[],
+  vTys: i32[],
+) {
+  if inferQuiet || params.length != args.length { return 0 }
+  for m in ms {
+    const mt = if m >= 0 && m < P.nodes.length && nodeAt(m) is FuncDecl { nodeTyOf(m) } else { -1 }
+    const mf = if mt >= 0 && mt < T.tys.length { tyAt(mt) } else { null }
+    if mf is TyFunc && mf.fnParamTypes.length == params.length {
+      const mNames: string[] = []
+      const mTys: i32[] = []
+      let i = 0
+      while i < params.length {
+        bindGenWalk(
+          mf.fnParamTypes[i],
+          substTyDeep(params[i], vNames, vTys),
+          mNames,
+          mTys,
+        )
+        i = i + 1
+      }
+      instGenFnHolePins(mNames, mTys, m)
+      i = 0
+      while i < args.length {
+        const pv = tyAt(mf.fnParamTypes[i])
+        const a = parenPeelIx(args[i])
+        const k = if pv is TyVar { strListIndexOf(mNames, pv.tvName) } else { -1 }
+        if k >= 0 && a >= 0 && holeFieldRecOf(a) >= 0 {
+          setJudging = true
+          judgeHoleFieldCalls(a, mNames, mTys, k, m)
+          setJudging = false
+        }
+        i = i + 1
+      }
+    }
+  }
+  return 0
+}
+
 // A field of the records argument `a` hands hole `vNames[k]`, holding a function with
 // un-annotated parameters, is judged at the instance the callee's calls through that field ask,
 // as the function handed directly is (D13969). When each such field asks one, the records are
@@ -4521,6 +4617,10 @@ function judgeHoleFieldCalls(
       fields.push(ro.objFieldNames[fi])
     }
     fi = fi + 1
+  }
+  if setJudging {
+    for l in s.lits { setJudgedLitNote(l) }
+    for l in s.recs { setJudgedLitNote(l) }
   }
   hfbSrcs.push(s)
   hfbTys.push(mkObjTy(ro.objFieldNames, fTys))
