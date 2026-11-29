@@ -552,6 +552,23 @@ binaryen fixed this — and the golden update is the record of it.
 
 ---
 
+### 7.9 The IR's `while` unroll moved the scalar rows (2026-11-29, #10947)
+
+A `while` loop now unrolls by the range loop's proven-induction rule (`ir_unroll.vl`): a main loop
+of four copies, then the rolled rest. Both scalar fixtures went from 1 loop to 2 at every rung,
+with `none` still 0-rotated and `carried` unchanged, so §7.7's proxy reads the same severity. The
+gate's own pathology is gone on its kernel. Best of 15, interleaved, master seed -> branch:
+
+| program | plain | `-O` | guest fuel, `-O` |
+|---|--:|--:|--:|
+| `arith/mixed-width` | 275 -> 219 ms | **634 -> 271 ms** | 9.90e9 -> 7.20e9 |
+| `scalar-accum-1` kernel, n = 2e8 | | 67 -> 57 ms | |
+| `algorithms/lambda-hot` | 328 -> 318 ms | **224 -> 251 ms** | 7.10e9 -> 6.43e9 |
+
+`lambda-hot` is the one loss, and it is not the new rule's: with phase 1 spelled as a range loop,
+which master already unrolled, master pays the same (228 -> 245 ms), and phase 1 alone is flat.
+It is filed as D17949, the coordinator's named price for #10947.
+
 ## 8. The feature enables are a COMPATIBILITY CONTRACT, not a tuning knob
 
 `BINARYEN_FEATURES` is shared by `-O`, `-O3` and `--wat` (§6). Every other flag in

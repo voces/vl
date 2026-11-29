@@ -780,11 +780,6 @@ import {
   pkBackAt,
   pkWrapAt,
   pushFieldStorage,
-  rpDecl,
-  rpRow,
-  urBase,
-  urSlot,
-  urVal,
   vkIsNonNullRef,
   wBytes,
   wDropBack,
@@ -881,7 +876,6 @@ import {
   coalHoleNulNumRead,
   coalesceDefaultNullable,
   ctnArmsAt,
-  declaredIndexAt,
   elabKeyOfFn,
   exprArray,
   exprIsClosure,
@@ -14017,11 +14011,11 @@ function emitListIdxTrap(back: i32) {
 // The hoisted twin of `emitListIdxGuard`, for an access whose receiver is a binding
 // with a live cached header: the backing ref and `len` are already in locals, so the
 // receiver is never (re-)emitted and the stack holds only the index. Leaves the same
-// [backing, safeIndex] pair; an index `idxIx` that `rangeProvenIndex` proves in bounds skips the select.
-export function emitListIdxGuardHoisted(row: i32, idxIx: i32) {
+// [backing, safeIndex] pair; an index the IR proved in bounds (`idxGuardTake`) skips the select.
+export function emitListIdxGuardHoisted(row: i32) {
   const ix = listIdxStash(-1)
   const back = listBackOfWrap(hoistWrapTyOfRow(row))
-  const proven = idxGuardTake() || rangeProvenIndex(row, idxIx)
+  const proven = idxGuardTake()
   if back >= 0 && !proven {
     fbLocalGet(ix)
     fbLocalGet(lhLen[row])
@@ -14913,23 +14907,6 @@ export function hoistRowMark(row: i32) {
   return 0
 }
 
-// The live list (not raw-string) hoist row cached for receiver (`d`, `prop`), or -1.
-function liveListRowOf(d: i32, prop: string) {
-  let k = 0
-  while k < lhRoot.length {
-    if (
-      lhLive[k] > 0
-      && lhRoot[k] == d
-      && lhProp[k] == prop
-      && !hoistRowIsStr(k)
-    ) {
-      return k
-    }
-    k = k + 1
-  }
-  return 0 - 1
-}
-
 // Whether `ix` is a non-negative i32 integer literal.
 function exprIsNonNegIntLit(ix: i32) {
   if ix < 0 { return false }
@@ -14969,57 +14946,6 @@ function rangeTopLenOf(s: ForRange) {
     return m.memObj
   }
   return 0 - 1
-}
-
-// Open a range proof for `for v in A until xs.length` (or `to xs.length - 1`) with a constant
-// positive step, `A` a non-negative literal, `v` never rebound in the body, and `xs` served by
-// a live hoist row — whose `len` cannot move while the row is live. `sIx` is the loop, the
-// declaration of `v`. Returns the count pushed.
-export function rangeProofOpen(
-  s: ForRange,
-  sIx: i32,
-  stepK: i32,
-  dynStep: boolean,
-) {
-  if dynStep || stepK <= 0 { return 0 }
-  if !exprIsNonNegIntLit(s.frFrom) { return 0 }
-  const recv = rangeTopLenOf(s)
-  const d = hoistPathDecl(recv)
-  if d < 0 { return 0 }
-  const row = liveListRowOf(d, hoistPathProp(recv))
-  if row < 0 { return 0 }
-  const v = hoistDeclKey(sIx)
-  if blockRebindsDecl(s.frBody, v) { return 0 }
-  rpDecl.push(v)
-  rpRow.push(row)
-  return 1
-}
-
-export function rangeProofClose(n: i32) {
-  let i = 0
-  while i < n {
-    rpDecl.pop()
-    rpRow.pop()
-    i = i + 1
-  }
-  return 0
-}
-
-// Whether index expression `idxIx` over hoist row `row` is a range-proven loop variable.
-function rangeProvenIndex(row: i32, idxIx: i32) {
-  if idxIx < 0 { return false }
-  const e = nodeAt(idxIx)
-  if e is Ident {
-    const d = identDeclOf(idxIx)
-    if d < 0 { return false }
-    const v = hoistDeclKey(d)
-    let k = rpDecl.length - 1
-    while k >= 0 {
-      if rpDecl[k] == v { return rpRow[k] == row }
-      k = k - 1
-    }
-  }
-  return false
 }
 
 // Close the `n` rows this loop opened, innermost first.
@@ -15082,9 +15008,9 @@ export function strListHoistOf(nd: Index): i32 {
 
 // The half after the operands: the `i u< len` guard and the backing's `array.get`, then the
 // element recovered non-null when `nonNull`.
-export function strListGetTail(nd: Index, slHz: i32, nonNull: boolean): i32 {
+export function strListGetTail(slHz: i32, nonNull: boolean): i32 {
   if slHz >= 0 {
-    emitListIdxGuardHoisted(slHz, nd.idxIndex)
+    emitListIdxGuardHoisted(slHz)
   } else {
     emitListIdxGuard(listIdxWrapSlot("strlist", 0), mkListTy())
   }
@@ -15176,7 +15102,7 @@ export function refListGetTail(
   rlHz: i32,
 ): i32 {
   if rlHz >= 0 {
-    emitListIdxGuardHoisted(rlHz, nd.idxIndex)
+    emitListIdxGuardHoisted(rlHz)
     fbArrayGet(rlBackIdx[rslot]) // 0xfb 0x0b <this slot's ref backing array>
   } else if rvMayView(rslot) {
     emitRvIndexRead(rslot)
@@ -15247,7 +15173,7 @@ export function scalarListGetTail(
   const ixSv = svDstOfKind(ek)
   if ixSv >= 0 && hz < 0 { return emitSvIndexRead(ek, ixSv) }
   if hz >= 0 {
-    emitListIdxGuardHoisted(hz, nd.idxIndex)
+    emitListIdxGuardHoisted(hz)
   } else {
     emitListIdxGuard(
       listIdxWrapSlot(listIdxKindOf(ek), row),
@@ -23724,11 +23650,11 @@ export function idxStoreHoistOf(target: Index, st: IdxStore): i32 {
 
 // After a store's receiver, index and value: the value parked, the guard over the hoisted
 // header or the wrapper, then the backing's `array.set`. Returns the park slot.
-export function idxStoreTail(target: Index, st: IdxStore, stHz: i32): i32 {
+export function idxStoreTail(st: IdxStore, stHz: i32): i32 {
   const storeValSlot = listIdxValSlot(st.mfKind, st.slot)
   fbLocalSet(storeValSlot) // 0x21 — park the value under the guard operands
   if stHz >= 0 {
-    emitListIdxGuardHoisted(stHz, target.idxIndex)
+    emitListIdxGuardHoisted(stHz)
   } else {
     emitListIdxGuard(listIdxWrapSlot(st.mfKind, st.slot), st.lTy)
   }
@@ -27727,8 +27653,8 @@ export function forRangeUnrollPlan(s: ForRange, stmtIx: i32, fnIx: i32): i32[] {
 
 // What keeps a range loop of arm "rolled" or "unrolled" from the IR: a dynamic step, a wrap exit
 // (`rangeMayWrap`), then "proven" or "hoisted" for a range proof or header hoist the IR opens as
-// legacy does. Those two read only the tree, not the live rows `rangeProofOpen` and
-// `loopHoistOpen` consult at emit time; each answers yes wherever legacy might. "" for none.
+// legacy does. Those two read only the tree, not the live rows `loopHoistOpen` consults at emit
+// time; each answers yes wherever legacy might. "" for none.
 export function forRangeRolledBlock(
   s: ForRange,
   stmtIx: i32,
@@ -27762,26 +27688,6 @@ export function forRangeRolledBlock(
   return ""
 }
 
-// Range loop `s`'s test (statement `stmtIx` of `fnIx`) at the locals its collect pass declared:
-// the loop var, then the bound unless it is constant. A static step only.
-export function forRangeTestOf(s: ForRange, stmtIx: i32, fnIx: i32): RangeTest {
-  const slot = declaredSlotOfDecl(stmtIx)
-  const bConst = rangeConstIs(s.frTo, fnIx)
-  // A step no literal folds is read from the third slot, as `emitForRangeStmt` takes it.
-  const dyn = !forRangeStepIsConst(s.frStep)
-  const rt: RangeTest = {
-    vIdx: if slot >= 0 { declaredIndexAt(fnIx, slot) } else { -1 },
-    bIdx: if slot >= 0 { declaredIndexAt(fnIx, slot + 1) } else { -1 },
-    bConst: bConst,
-    bVal: if bConst { rangeConstVal(s.frTo, fnIx) } else { 0 },
-    sIdx: if dyn && slot >= 0 { declaredIndexAt(fnIx, slot + 2) } else { -1 },
-    dynStep: dyn,
-    stepK: if dyn { 1 } else { forRangeStaticStep(s) },
-    excl: s.frExcl,
-  }
-  return rt
-}
-
 // The static step of range loop `s`: 1 when it has none, else its folded integer literal; 0 when
 // none folds into an `i32`, a step the checker refuses.
 export function forRangeStaticStep(s: ForRange): i32 {
@@ -27812,43 +27718,6 @@ export type RangeTest = {
   excl: boolean,
 }
 
-// Pushes the i32 "`v` is still in range". A dynamic step picks the direction with a `select`,
-// and a zero step makes the loop empty, the answer a backwards constant range already gives.
-function emitRangeTest(rt: RangeTest) {
-  let ascCmp = 76 // 0x4c i32.le_s
-  let descCmp = 78 // 0x4e i32.ge_s
-  if rt.excl {
-    ascCmp = 72  // 0x48 i32.lt_s — half-open ascending
-    descCmp = 74 // 0x4a i32.gt_s — half-open descending
-  }
-  if rt.dynStep {
-    fbLocalGet(rt.vIdx)
-    emitRangeBound(rt)
-    fbI32Bin(ascCmp)  // the ascending test
-    fbLocalGet(rt.vIdx)
-    emitRangeBound(rt)
-    fbI32Bin(descCmp) // the descending test
-    fbLocalGet(rt.sIdx)
-    fbI32Const(0)
-    fbI32Bin(74)      // 0x4a i32.gt_s — is the step positive?
-    fbSelect()        // the ascending test iff the step is positive
-    fbLocalGet(rt.sIdx)
-    fbI32Eqz()
-    fbI32Eqz()        // step != 0
-    fbI32Bin(113)     // 0x71 i32.and
-    return 0
-  }
-  fbLocalGet(rt.vIdx)
-  emitRangeBound(rt)
-  if rt.stepK > 0 { fbI32Bin(ascCmp) } else { fbI32Bin(descCmp) }
-  return 0
-}
-
-function emitRangeBound(rt: RangeTest) {
-  if rt.bConst { fbI32Const(rt.bVal) } else { fbLocalGet(rt.bIdx) }
-  return 0
-}
-
 // The range test evaluated at compile time for `v`, for a constant bound and a static step.
 function rangeTestHolds(rt: RangeTest, v: i32): boolean {
   const b = rt.bVal
@@ -27877,88 +27746,6 @@ export function rangeMayWrap(s: ForRange, rt: RangeTest): boolean {
     last = if k > 0 { last - 1 } else { last + 1 }
   }
   return if k > 0 { last > intMax - k } else { last < intMin - k }
-}
-
-// Exits range loop `rt` when its next step would leave the i32 range: `v > INT_MAX - K` for a
-// positive step, `v < INT_MIN - K` for a negative one, chosen by the step's sign when dynamic.
-function emitRangeWrapExit(rt: RangeTest) {
-  const intMax = 2147483647
-  const intMin = -2147483647 - 1
-  if rt.dynStep {
-    fbLocalGet(rt.vIdx)
-    fbI32Const(intMax)
-    fbLocalGet(rt.sIdx)
-    fbI32Bin(107) // 0x6b i32.sub
-    fbI32Bin(74)  // 0x4a i32.gt_s — past the top for a positive step
-    fbLocalGet(rt.vIdx)
-    fbI32Const(intMin)
-    fbLocalGet(rt.sIdx)
-    fbI32Bin(107) // 0x6b i32.sub
-    fbI32Bin(72)  // 0x48 i32.lt_s — past the bottom for a negative step
-    fbLocalGet(rt.sIdx)
-    fbI32Const(0)
-    fbI32Bin(74)  // 0x4a i32.gt_s — is the step positive?
-    fbSelect()
-  } else if rt.stepK > 0 {
-    fbLocalGet(rt.vIdx)
-    fbI32Const(intMax - rt.stepK)
-    fbI32Bin(74) // 0x4a i32.gt_s
-  } else {
-    fbLocalGet(rt.vIdx)
-    fbI32Const(intMin - rt.stepK)
-    fbI32Bin(72) // 0x48 i32.lt_s
-  }
-  fbBrIf(1) // 0x0d br_if -> out of the range loop's block
-  return 0
-}
-
-// The rolled loop's block, loop and exit test, and the inner block a `continue` to it lands at
-// the end of, so it still steps; true when that block is open, for `emitRangeRolledTail`.
-export function emitRangeRolledHead(s: ForRange, rt: RangeTest): boolean {
-  fbBlock(64) // 0x02 block, void
-  loopBrkDepth.push(ctrlDepth)
-  loopBrkLabel.push(s.frLabel)
-  fbLoop(64)  // 0x03 loop, void
-  loopContDepth.push(ctrlDepth)
-  loopContLabel.push(s.frLabel)
-  emitRangeTest(rt)
-  fbI32Eqz()  // 0x45 invert: exit when out of range
-  fbBrIf(1)   // 0x0d br_if -> break out of block
-  const frHasCont = blockHasContinueFor(s.frBody, s.frLabel, false)
-  if frHasCont {
-    fbBlock(64) // continue block
-    loopContDepth.push(ctrlDepth)
-    loopContLabel.push(s.frLabel)
-  }
-  return frHasCont
-}
-
-// The rolled loop after its body: the continue block's end, the wrap exit where a step can leave
-// the i32 range (D12181), the step and the back edge.
-export function emitRangeRolledTail(
-  rt: RangeTest,
-  wraps: boolean,
-  frHasCont: boolean,
-) {
-  if frHasCont {
-    fbEnd() // end continue block — `continue` lands here
-    loopContDepth.pop()
-    loopContLabel.pop()
-  }
-  if wraps { emitRangeWrapExit(rt) }
-  // v = v + K
-  fbLocalGet(rt.vIdx)
-  if rt.dynStep { fbLocalGet(rt.sIdx) } else { fbI32Const(rt.stepK) }
-  fbI32Bin(106) // 0x6a i32.add
-  fbLocalSet(rt.vIdx)
-  fbBr(0)       // continue loop
-  fbEnd()       // end loop
-  loopContDepth.pop()
-  loopContLabel.pop()
-  fbEnd()       // end block
-  loopBrkDepth.pop()
-  loopBrkLabel.pop()
-  return 0
 }
 
 // The copies per trip of a partially unrolled range loop, and the most nodes its body may hold;
@@ -28028,121 +27815,6 @@ function partialUnrollCost(ix: i32, fnIx: i32): i32 {
   return cnt
 }
 
-// The block that is the `break` target of a partially unrolled range loop's main and rolled loops.
-export function rangePartialOuterOpen(s: ForRange) {
-  fbBlock(64) // 0x02 block, void
-  loopBrkDepth.push(ctrlDepth)
-  loopBrkLabel.push(s.frLabel)
-  return 0
-}
-
-export function rangePartialOuterClose() {
-  fbEnd()
-  loopBrkDepth.pop()
-  loopBrkLabel.pop()
-  return 0
-}
-
-// The main loop's last value before a trip, `d` below the bound: a trip whose last step could
-// reach past the i32 range stops one step short, leaving the rest to the guarded rolled loop
-// (D12181).
-function partialTripSpan(rt: RangeTest, wraps: boolean): i32 {
-  let d = PARTIAL_UNROLL_COPIES - 1
-  if !rt.excl && !wraps { d = d - 1 }
-  return d
-}
-
-// The copies a partially unrolled range loop's main loop runs its body in: `PARTIAL_UNROLL_COPIES`,
-// or none where a constant bound too low to subtract from runs no main trip.
-export function rangePartialCopies(rt: RangeTest, wraps: boolean): i32 {
-  const intMin = -2147483647 - 1
-  const mainRuns = !rt.bConst || rt.bVal >= intMin + partialTripSpan(rt, wraps)
-  return if mainRuns { PARTIAL_UNROLL_COPIES } else { 0 }
-}
-
-// The main loop's head where it runs (`rangePartialCopies`): its bound `lim` for a non-constant
-// bound, the trip base `u`, its block, loop and exit test, `u = v`; `u`'s local, else -1.
-export function rangePartialMainOpen(rt: RangeTest, wraps: boolean): i32 {
-  if rangePartialCopies(rt, wraps) == 0 { return -1 }
-  const d = partialTripSpan(rt, wraps)
-  const intMin = -2147483647 - 1
-  let limSlot = -1
-  if !rt.bConst {
-    // lim = bound >= INT_MIN + d ? bound - d : INT_MIN
-    limSlot = strI32Slot()
-    fbLocalGet(rt.bIdx)
-    fbI32Const(d)
-    fbI32Bin(107) // 0x6b i32.sub
-    fbI32Const(intMin)
-    fbLocalGet(rt.bIdx)
-    fbI32Const(intMin + d)
-    fbI32Bin(78)  // 0x4e i32.ge_s
-    fbSelect()
-    fbLocalSet(limSlot)
-  }
-  const uSlot = strI32Slot()
-  fbBlock(64)  // 0x02 block, void — the main loop's exit
-  fbLoop(64)   // 0x03 loop, void
-  fbLocalGet(rt.vIdx)
-  if rt.bConst { fbI32Const(rt.bVal - d) } else { fbLocalGet(limSlot) }
-  fbI32Bin(72) // 0x48 i32.lt_s
-  fbI32Eqz()
-  fbBrIf(1)    // leave the main loop
-  fbLocalGet(rt.vIdx)
-  fbLocalSet(uSlot)
-  return uSlot
-}
-
-// Copy `k` of the main loop's body: the loop var set to `u + k`, its reads made `u + k`
-// (`urLocalRead`), and the copy's continue block where a `continue` lands at its end.
-export function rangePartialCopyOpen(
-  s: ForRange,
-  rt: RangeTest,
-  uSlot: i32,
-  k: i32,
-  hasCont: boolean,
-) {
-  if k > 0 {
-    fbLocalGet(uSlot)
-    fbI32Const(k)
-    fbI32Bin(106) // 0x6a i32.add
-    fbLocalSet(rt.vIdx)
-  }
-  urSlot.push(rt.vIdx)
-  urVal.push(k)
-  urBase.push(uSlot)
-  if hasCont {
-    fbBlock(64) // this copy's continue block
-    loopContDepth.push(ctrlDepth)
-    loopContLabel.push(s.frLabel)
-  }
-  return 0
-}
-
-export function rangePartialCopyClose(hasCont: boolean) {
-  if hasCont {
-    fbEnd()
-    loopContDepth.pop()
-    loopContLabel.pop()
-  }
-  urSlot.pop()
-  urVal.pop()
-  urBase.pop()
-  return 0
-}
-
-// The main loop's step past its copies and back edge, then its loop's and block's ends.
-export function rangePartialMainClose(rt: RangeTest, uSlot: i32) {
-  fbLocalGet(uSlot)
-  fbI32Const(PARTIAL_UNROLL_COPIES)
-  fbI32Bin(106) // 0x6a i32.add
-  fbLocalSet(rt.vIdx)
-  fbBr(0)       // next main trip
-  fbEnd()       // end loop
-  fbEnd()       // end block
-  return 0
-}
-
 // The most trips, and the most body nodes summed over every copy, a range loop is fully unrolled
 // at; the two limits are chosen in DECISIONS.md, "Small constant range loops are unrolled".
 const UNROLL_MAX_TRIPS = 16
@@ -28162,38 +27834,6 @@ function getterRangeTrips(stmtIx: i32, fnIx: i32): i32 {
   const t = constRangeTrips(stmtIx, UNROLL_MAX_TRIPS + 1)
   if t > UNROLL_MAX_TRIPS { return -1 }
   return t
-}
-
-// Whether local `idx` is a range loop copy `urLocalRead` writes in its place.
-export function urSlotUnrolled(idx: i32): boolean {
-  return unrolledSlotAt(idx) >= 0
-}
-
-// Writes the read of local `idx` where an unrolled range loop's copy binds it: its constant in a
-// full unroll, its trip base plus the copy's offset in a partial one; false where none does.
-export function urLocalRead(idx: i32): boolean {
-  const urAt = unrolledSlotAt(idx)
-  if urAt < 0 { return false }
-  if urBase[urAt] < 0 {
-    fbI32Const(urVal[urAt])
-    return true
-  }
-  fbLocalGet(urBase[urAt])
-  if urVal[urAt] != 0 {
-    fbI32Const(urVal[urAt])
-    fbI32Bin(106) // 0x6a i32.add
-  }
-  return true
-}
-
-// The innermost unrolled copy whose loop var is local `idx`, or -1.
-function unrolledSlotAt(idx: i32) {
-  let j = urSlot.length - 1
-  while j >= 0 {
-    if urSlot[j] == idx { return j }
-    j = j - 1
-  }
-  return -1
 }
 
 // The trip count of a constant range loop worth unrolling, or -1. The rolled loop is simulated
