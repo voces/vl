@@ -13685,3 +13685,23 @@ subtype is written `sub final`. Union unboxing step 2 measured it: union-member 
 non-final made the self-compile 34% slower in wall time, and `sub final` removed it. D622's
 prefix-subtype leaves are the one family still written non-final (D17954). Ruled by the
 coordinator, found by lane COV-IS.
+
+## The (c) check-time tag retry ships, with its generic-member and join guards (coordinator ruling, 2026-11-29) — D18018, D18021
+
+Before the elaboration, the check's tag decision also asks every set an arrow fact names whose facts
+are complete: every seed binding in the fact's function is established, no fact's argument types
+reach an open element, and the set is neither open nor split. Two guards keep it to sets whose
+holders can all hold ids. A set with a member that has type parameters, delivered as a value at a
+closed function type, is left a closure, since no value arm is built for that member (`ftValueArmless`;
+the capability is D18018). A fact whose callee is read out of a join (`??`, `||`, `if`, `match`) or
+a list or record literal leaves its set a closure too (`ftCalleeJoined`). That second guard is a
+shape gate: the join's own set is built after the check, so no check-time fact names it, and a
+value outside the row's set is held there as a closure. D18021, the id-to-closure conversion at a
+mixed join, is the route that would replace it.
+
+The retry was vetoed until its control set (`c-retry-controls` in the distilled named cells) and
+tests/cases both showed 0 runs -> not-runs under it. The veto was lifted on that reading: over
+tests/cases, 0 lost and 1 gained, in both drain orders; the distilled corpus unchanged; the
+self-compile byte-identical with the guards on or off; L2 fuel +0.05%; every bench's fuel and
+allocations unchanged, so the retry buys programs that run, not speed. Ruled by the coordinator,
+built by lane CENSUS.
