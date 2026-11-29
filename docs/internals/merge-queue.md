@@ -420,6 +420,23 @@ Without that line, git falls back to a text merge for these files, the old behav
 - **A `.jsonl` file is read and written by `loadCells`/`dumpCells`**, so its result is sorted by cell.
 - **A `.json` file keeps its header and other lines,** which must agree on every side. Its entries keep their order, or stay sorted if they were. Stray blank or comma-only lines between entries, left by old hand merges, are dropped.
 
+**By hand.** Two cases leave git on its text merge:
+- a branch that predates #11029, because git reads `.gitattributes` from the branch's own tree;
+- a session that may not write `git config`.
+
+When such a merge conflicts in one of these files, run the driver yourself on the three stages, from the checkout root:
+
+    S=<your scratchpad>; P=scripts/silent-sweep/distilled/baseline.jsonl   # the conflicted path
+    git show :1:$P > $S/base; git show :2:$P > $S/ours; git show :3:$P > $S/theirs
+    scripts/vl-host/target/release/vl run scripts/merge-cells.vl -- $S/base $S/ours $S/theirs $P
+    cp $S/ours $P && git add $P
+
+- **Exit 1:** the driver names the cells changed differently on both sides. Settle those between the markers in `$P` before the `git add`.
+- **A stage that is missing** (`git show` fails because a side added the file):
+  - for a `.jsonl` file, use an empty file for it;
+  - for a `.json` set, the driver refuses an empty side, because the lines around the entries differ. Merge that file by hand.
+- **Afterwards:** run `scripts/silent-sweep/distilled/regress.vl` and read its summary line.
+
 The coordinator ruled the driver on 2026-11-29, after a hand resolution doubled two `baseline.jsonl` rows.
 
 ## Fuel drift
