@@ -11,7 +11,7 @@ backings. The surplus is empty lists, not headers sharing a backing:
 - the grow helpers allocate 29.51M backings;
 - so at least 35.90M headers (33.7%) belong to lists never pushed to.
 
-## The predicate (`compiler/ir_list_sroa.vl`)
+## The predicate (`compiler/ir_list_sroa.vl` at 8155c4f40, back with the rewrite)
 An **alias class**:
 - **root:** a variable an empty `RMakeList` defines;
 - **members:** the root, plus every variable whose only definition is an `SAssign` copy of a member. A `const xs = []` lowers as a temp plus that move.
