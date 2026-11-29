@@ -38,10 +38,26 @@ import {
 } from "./emit_classify"
 import { elabInstTyAt } from "./emit_elab"
 import { narrowedStructArmVi } from "./emit_local_scope"
-import { repOfTy, repVariantShapeRowOf, valueBoxOfTy } from "./emit_rep"
-import { narrowedNulStructArm, structRowOfAnnTy } from "./emit_shape_rows"
+import {
+  RPrim,
+  RRecord,
+  repNodeAt,
+  repOfTy,
+  repRecordKidOf,
+  repTyOf,
+  repVariantShapeRowOf,
+  valueBoxOfTy,
+} from "./emit_rep"
+import {
+  narrowedNulStructArm,
+  structRowOfAnnTy,
+  structRowOfRecordTy,
+} from "./emit_shape_rows"
 import {
   VKind,
+  sFieldCount,
+  sFieldNames,
+  sFieldStart,
   sHeapIdx,
   uVarRow,
   unNames,
@@ -342,4 +358,51 @@ export function exprTyIsRecord(
   const ty = nodeTyAt(unwrapParen(exprIx), fnIx)
   if nullable { return ty >= 0 && tyIsRecord(nullableInnerOrNone(ty)) }
   return tyIsRecord(ty)
+}
+
+// Whether a record copy from record rep `src` into record rep `dst` can take every field the
+// destination names field for field, as its plan copies it: each held at the same rep, a number's
+// widening, or a nested record that itself agrees. False where a field is missing or held at
+// another rep (a set's ids where the destination holds closures).
+export function recCopyFieldsAgree(src: i32, dst: i32): boolean {
+  const a = repNodeAt(src)
+  const d = repNodeAt(dst)
+  if (
+    !(a is RRecord)
+    || !(d is RRecord)
+    || a.rrVariant
+    || d.rrVariant
+    || src == dst
+  ) {
+    return true
+  }
+  const dty = repTyOf(dst)
+  const sty = repTyOf(src)
+  const si = structRowOfRecordTy(dty)
+  if si < 0 || si >= sFieldStart.length { return true }
+  let fi = 0
+  while fi < sFieldCount[si] {
+    const nm = sFieldNames[sFieldStart[si] + fi]
+    const dk = repRecordKidOf(dst, dty, nm)
+    const sk = repRecordKidOf(src, sty, nm)
+    if dk < 0 || sk < 0 || dk >= d.rrFields.length || sk >= a.rrFields.length {
+      return false
+    }
+    const fr = a.rrFields[sk]
+    const dfr = d.rrFields[dk]
+    const num = numRep(fr) && numRep(dfr)
+    const rec = repNodeAt(fr) is RRecord && repNodeAt(dfr) is RRecord
+    if fr != dfr && !num && (!rec || !recCopyFieldsAgree(fr, dfr)) {
+      return false
+    }
+    fi = fi + 1
+  }
+  return true
+}
+
+function numRep(r: i32): boolean {
+  const n = repNodeAt(r)
+  if !(n is RPrim) || n.rpPacked != 0 { return false }
+  const p = n.rpK
+  return p == "i32" || p == "i64" || p == "f32" || p == "f64"
 }
