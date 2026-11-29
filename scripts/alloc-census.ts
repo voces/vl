@@ -163,7 +163,7 @@ const reportByFn = (
   const th = rows.reduce((a, r) => a + r.h, 0);
   const tk = rows.reduce((a, r) => a + r.k, 0);
   console.log(`by function: headers ${th}, backings ${tk}, surplus ${th - tk}`);
-  for (const r of rows.slice(0, 60)) {
+  for (const r of (Deno.env.get("AC_ALL") ? rows : rows.slice(0, 60))) {
     const nm = names.get(r.f) ?? `#${r.f}`;
     console.log(`${r.h}\t${r.k}\t${r.h - r.k}\t${nm}`);
   }
