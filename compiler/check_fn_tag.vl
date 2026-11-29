@@ -1,8 +1,10 @@
 import { nodePos } from "./fmt_util"
 import { quietEnterFlat, quietLeaveFlat } from "./check_cursor"
+import { isFnArmNodes, isVarTyIxOf } from "./check_list_union"
 import {
   setBindHandedSets,
   setBindParamDeclsOf,
+  setBindReadSets,
   setBindSetPartial,
   setBindSetsOf,
   setBindTryClass,
@@ -23,6 +25,7 @@ import { demangleName } from "./check_suggest"
 // dispatches on the id to a direct call of each member, which this pass builds.
 import {
   fnMemberArmOf,
+  fnSetIsAnswers,
   numDeliverStamp,
   recAsgFnWidenedTy,
   recEnclosingFn,
@@ -444,6 +447,8 @@ export function fnTagDecide(rootIx: i32) {
   const calls = fnTagCalls()
   const mint = mintFactRows()
   const sbTry = if ftLate { [] } else { setBindTrySets(P.nodes.length) }
+  // Read after `setBindTrySets` built the rows `setBindReadSets` reads.
+  const isMixed = if ftLate { [] } else { ftIsMixedSets() }
   // The arrow rule's facts read the set-binding rows `setBindTrySets` just built.
   ftCheckFacts = []
   ftCheckFactSets = Map()
@@ -526,6 +531,14 @@ export function fnTagDecide(rootIx: i32) {
         const mf = if s >= 0 && ei < escDsts.length { ftValueSiteMisfit(ftEscapes[ei], escDsts[ei], s) } else { -2 }
         if mf >= 0 { fnChoiceMisfitNote(s, ftMisfitMsg(escDsts[ei], mf)) }
         ei = ei + 1
+      }
+    }
+    // A set an `is` test answers differently member by member: only its id tells them apart.
+    for s in isMixed {
+      const one = fnTagMembers(s).length == 1
+      if s >= 0 && one == (pass == 1) && !i32ListHas(seen, s) {
+        seen.push(s)
+        ftTry(rootIx, s, calls, mint)
       }
     }
     // A set the check's own rows find a call through, where a parameter is bound to it
@@ -1484,6 +1497,40 @@ function ftUnionSiteTakes(s: i32, dt: i32): boolean {
     if fnMemberArmOf(d, dt) < 0 { return false }
   }
   return true
+}
+
+// The sets an `is` test the check banked (`isFnArmNodes`) answers differently member by member:
+// the operand type's own set, or each set a parameter it names is bound to (`setBindReadSets`).
+function ftIsMixedSets(): i32[] {
+  const out: i32[] = []
+  for ix in isFnArmNodes {
+    const n = nodeAt(ix)
+    if !(n is IsExpr) { continue }
+    const t = isVarTyIxOf(ix)
+    const x = parenPeelIx(n.isObj)
+    const ss: i32[] = []
+    const own = if x >= 0 { fnTagSetOfTy(nodeTyIxOf(x)) } else { -1 }
+    if own >= 0 { ss.push(own) }
+    for s in setBindReadSets(x) {
+      if !i32ListHas(ss, s) { ss.push(s) }
+    }
+    for s in ss {
+      if !i32ListHas(out, s) && ftIsMixed(fnTagMembers(s), t) { out.push(s) }
+    }
+  }
+  return out
+}
+
+// Whether some of functions `ms` pass an `is` test against `t` and some fail, each answering.
+function ftIsMixed(ms: i32[], t: i32): boolean {
+  if ms.length < 2 { return false }
+  let n1 = 0
+  let n0 = 0
+  for a in fnSetIsAnswers(ms, t) {
+    if a < 0 { return false }
+    if a == 1 { n1 = n1 + 1 } else { n0 = n0 + 1 }
+  }
+  return n1 > 0 && n0 > 0
 }
 
 // Whether two members of set `s` return different types at closed function type `dt`'s
