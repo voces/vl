@@ -2090,30 +2090,13 @@ export function elabLateCount(): i32 {
   return elabLateList.length
 }
 
-// One `setgap <declaration>` row per instance with a gap in `elabNodeSet`: a node some instance of
-// its declaration types at a set, which this instance's record cannot name (the gap ratchet).
+// One `setgap <declaration>` row per instance minted at a set's rep with no set stated
+// (`elabKeyGap`): the gap ratchet.
 function elabSetGapRows(): string[] {
-  const gapK: {[i32]: boolean} = Map()
-  for ix in elabNodeTys.keys() {
-    const ps = elabNodeTys[ix] ?? []
-    let j = 0
-    while j + 1 < ps.length {
-      const k = ps[j]
-      if (
-        k >= 0
-        && !(gapK[k] ?? false)
-        && elabNodeSet(ix, k) < 0
-        && elabNodeNamesSetIn(ix, k)
-      ) {
-        gapK[k] = true
-      }
-      j = j + 2
-    }
-  }
   const out: string[] = []
   let k = 0
   while k < ekDecl.length {
-    if gapK[k] ?? false { out.push("setgap " + elabLateName(ekDecl[k])) }
+    if elabKeyGap(k) { out.push("setgap " + elabLateName(ekDecl[k])) }
     k = k + 1
   }
   return out
@@ -2449,18 +2432,58 @@ function elabTySetIn(t: i32, depth: i32): i32 {
   }
 }
 
-// Whether the template of instance `k`'s declaration, its instance keyed at open binding types,
-// types node `ix` at a type naming a function set: where `elabNodeSet(ix, k)` then answers -1, the
-// fact has a gap. A declaration with no open-keyed instance has no template and no gap.
-export function elabNodeNamesSetIn(ix: i32, k: i32): boolean {
-  if ix < 0 || ix >= P.nodes.length || k < 0 || k >= ekDecl.length { return false }
-  for kk in ekByDecl[ekDecl[k]] ?? [] {
-    if kk != k && !tysClosed(ekTys[kk]) {
-      const t = elabTyIn(ix, kk)
-      if t >= 0 && elabTySetIn(t, 0) >= 0 { return true }
+// Whether instance `k` was minted at a function set's rep with no set stated: a binding whose closed
+// type holds a function, with no set recorded, where another instance of its declaration records
+// one (or an ambiguous one) for that binding. That is a gap in `elabNodeSet` for every node the
+// binding types.
+export function elabKeyGap(k: i32): boolean {
+  if k < 0 || k >= ekDecl.length { return false }
+  let i = 0
+  while i < ekNames[k].length && i < ekTys[k].length {
+    const nm = ekNames[k][i]
+    const t = ekTys[k][i]
+    if (ekBindSetTy[i32ToStr(k) + "|" + nm] ?? -1) == -1 && elabTyClosed(t) && elabTyHoldsFn(t, []) {
+      for kk in ekByDecl[ekDecl[k]] ?? [] {
+        if kk != k && (ekBindSetTy[i32ToStr(kk) + "|" + nm] ?? -1) != -1 { return true }
+      }
     }
+    i = i + 1
   }
   return false
+}
+
+// Whether type `t` holds a function type: itself, or past a null, a list's element, a union's
+// member or a record's field; `seen` guards a recursive type.
+function elabTyHoldsFn(t: i32, seen: i32[]): boolean {
+  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return false }
+  seen.push(t)
+  const a = tyAt(t)
+  match a {
+    TyFunc => {
+      return true
+    }
+    TyNullable => {
+      return elabTyHoldsFn(a.nInner, seen)
+    }
+    TyArray => {
+      return elabTyHoldsFn(tyElemOf(a), seen)
+    }
+    TyUnion => {
+      for m in a.uMembers {
+        if elabTyHoldsFn(m, seen) { return true }
+      }
+      return false
+    }
+    TyObj => {
+      for f in a.objFieldTypes {
+        if elabTyHoldsFn(f, seen) { return true }
+      }
+      return false
+    }
+    TyPrim | TyLit | TyErr | TyVar | TyNeg | TyMap => {
+      return false
+    }
+  }
 }
 
 // The function set whose value node `ix` holds in instance `k`, or -1: the set its type names
