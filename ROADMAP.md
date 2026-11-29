@@ -69,7 +69,7 @@ unmeasured.
 | 2 gate guest allocation beside fuel; time the collector once | adopted | START-2 |
 | 3 count full check passes per build | adopted, first: it decides 12/13 | START-2 |
 | 4 frame-time probe in bench/ | adopted | START-2 |
-| 5 document -O/-O3 as size rungs, naming map-string and struct-aos | adopted | START-2 |
+| 5 document what -O/-O3 buy | adopted, corrected on the 2026-11-29 sweep (coordinator ruling 2026-11-29): they are not size rungs only. They shrink the module and usually speed it up (geomean 0.96× and 0.95× of the default build over 47 benchmarks), but `-O` slows seven by more than 10% ([cli-design.md](docs/internals/cli-design.md), "What the rungs buy in speed"), and map-string is a tie | START-2 |
 | 6 build all IR before lowering any | adopted, one serialized IR lane | COV-START, after range-loop PR 1 |
 | 7 DFE, then SCC inlining, then effect summaries, then LVN, then header hoist/LICM | adopted, in that order, each on the fuel ratchet | COV-START, after 6 |
 | 8 identical-body folding at lowering | adopted | COV-CALL, after D17894 |
@@ -79,8 +79,9 @@ unmeasured.
 | 13 worklist | declined, coordinator 2026-11-29: item 3's reading has the self-compile and 92.0% of the corpus (8,798 of 9,563 `tests/cases` programs; 624 run 2 passes, 55 run 3, 2 run 7, 84 parse errors run 0) on one check pass, so a worklist has almost nothing to save; the re-check causes are `pin:literal` 248, `etaAgain` 207, `pin:lamRet` 176, `settle:literal` 40, `pin:width` 31, `deepIs` 19, `pin:slot` 8, `settle:slot` 2, `pin:expParam` 2 | — |
 | 14 incremental check by module | with L2 | unassigned |
 | 15 compiler allocation | after item 2's gate exists | unassigned |
-| 16 native collector story | deferred by the owner until item 4's frame probe has numbers on wasmtime `auto` and on V8; no lane works on it until then (owner ruling 2026-11-29) | — |
+| 16 native collector story | the native collector is not redesigned; `vl run` gains optional JS-engine executors (Deno, Node, Bun), wasmtime staying the default, after the frame probe (`bench/frame-probe/README.md`) (owner ruling 2026-11-29). Design: `docs/internals/js-engine-executor-design.md` | START-2 |
 | 24 nominal variants | the owner keeps the 2026-11-14 ruling, unions stay structural, to be revisited once L2 lands (owner ruling 2026-11-29) | — |
+| — union unboxing with hidden variant id | adopted (coordinator, 2026-11-29; owner delegated); design pending ([union-unboxing-design-2026-11.md](docs/internals/union-unboxing-design-2026-11.md)) | COV-IS |
 | 22, 26, 27 second engine in CI, arithmetic fuzz gate, chained seed | adopted | the next lane to free up |
 | 18–21, 23, 25 | noted, not scheduled | — |
 
@@ -258,7 +259,8 @@ Each consumer keeps its own list. Re-run an ask before scheduling it.
 
 This track is secondary to the architecture refactor. Shrink the TS over time.
 - **J1.** Twelve test files execute emitted wasm under V8 via `support/runWasm.ts`. Move them to the
-  native runner.
+  native runner. This is the harness only: the product gains optional JS-engine executors
+  (owner ruling 2026-11-29, `docs/internals/js-engine-executor-design.md`).
 - **J2.** The behavioural corpus is still driven from Deno. Which runner hosts the surviving JS-side
   tests is an open ruling.
 - **J3.** Six `scripts/*.ts` remain. Port each to VL or delete it:
