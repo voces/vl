@@ -10,18 +10,34 @@
 // scripts/oracle/known.txt, 2 on a usage or budget failure, else 0. known.txt lists cells one per
 // line, and filed refusals as `D<id>  <message fragment>`, one line per row.
 
-import { emulating, Interp, Trap, TypeFault } from "./interp.ts";
-import { Unsupported } from "./syntax.ts";
+import { emulating, Interp, show, Trap, TypeFault, type Val } from "./interp.ts";
+import { parse, Unsupported } from "./syntax.ts";
 
 export type Outcome = { kind: "ok" | "trap" | "fault" | "unsupported"; out: string[]; msg: string };
 
 // `emulate` names filed rows whose compiled reading the run reproduces (`interp.ts` `emulating`).
 export function interpret(src: string, fuel = 2_000_000, emulate: string[] = []): Outcome {
-  const it = new Interp(fuel);
+  let it = new Interp(fuel);
   emulating.clear();
   for (const r of emulate) emulating.add(r);
   try {
-    it.run(src);
+    // An `is` over a list written after it answers, on a second run, by the first run's writes.
+    // A site whose writes that answer takes away (a write in the arm it chose) stays open.
+    const prog = parse(src);
+    const sig = (xs: Val[] | undefined) => (xs ?? []).map(show).join(",");
+    let prior: Map<object, Val[]> | null = null;
+    for (let pass = 0; pass < 3; pass++) {
+      if (pass > 0) it = new Interp(fuel, prior);
+      const done = pass === 2;
+      try {
+        it.run(src, prog);
+      } catch (e) {
+        if (done || !rerun(it, prior, sig)) throw e;
+      }
+      const next = done ? null : rerun(it, prior, sig);
+      if (!next) break;
+      prior = next;
+    }
     return { kind: "ok", out: it.out, msg: "" };
   } catch (e) {
     if (e instanceof Trap) return { kind: "trap", out: it.out, msg: e.message };
@@ -33,6 +49,16 @@ export function interpret(src: string, fuel = 2_000_000, emulate: string[] = [])
   } finally {
     emulating.clear();
   }
+}
+
+// The writes the next run answers by, or null when this run needs none: every site an `is` read
+// that this run wrote, except one whose writes differ from the ones this run answered by.
+function rerun(it: Interp, prior: Map<object, Val[]> | null, sig: (xs: Val[] | undefined) => string): Map<object, Val[]> | null {
+  const asked = [...it.asked].filter((s) => it.writes.has(s) || prior?.has(s));
+  if (!asked.length) return null;
+  if (!prior) return it.writes;
+  const keep = new Map([...prior].filter(([s]) => sig(it.writes.get(s)) === sig(prior.get(s))));
+  return keep.size === prior.size ? null : keep;
 }
 
 // One cell's verdict, from the oracle's outcome and the compiled side's.
