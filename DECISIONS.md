@@ -12446,6 +12446,40 @@ reading the code expects. A literal tree means what the `const` holding it means
 D3053's negation chains); computing a hex tree at 32 bits first would make the answer depend on
 the operator, which is what the defect showed.
 
+## Under `as%`, a literal tree's `>>>` acts at the target's carrier width (2026-11-29, ruled by the coordinator) — D17942, refines D16494
+
+**The rule.** Under `as% T`, a literal tree's width-independent operators (`+ - * / % << >> ~ & |
+^`) are exact. `>>>` and the rotates act at T's carrier width, on the operand's carrier-width
+two's-complement pattern. `>>>` yields an unsigned value, and the result continues exactly. No
+literal's own width or join membership enters a value. The carrier is the integer type `as% T`
+wraps from: `i32` for `i32`, `u8`, `i8`, `u16` and `i16`, and `i64` for `i64`. No 8- or 16-bit
+shift is invented, so `(0x1FF >>> 1) as% u8` is `255`.
+
+"Exact" means exact within the 64-bit envelope the tree computes in. A value that leaves it wraps
+at 64 bits, as it did before this ruling. `<<` and `>>` are exact at every count (`x·2^k`, and
+`floor(x/2^k)`). A `>>>` count at or past the carrier width takes the carrier's own masking, the
+answer the operation gives outside `as%`. Q8's refusal of a `<<` count past 63 is unchanged.
+
+The rule covers every literal tree with an operator, joins of literals included, and not only a
+radix tree as D16494 did. So `((if t { -1 } else { 0 }) + 2147483647 + 2) / 2` under
+`as% i32` is `1073741824`, the exact value's, where 32-bit arithmetic wrapped it to `-1073741824`.
+With no `as%`, every tree reads as before.
+
+**Why.** The alternative read a width-dependent operator at the narrowest width holding every
+literal of the tree. Then the value of the taken branch depends on a literal in the untaken one.
+With `t` true, `((if t { -1 } else { 0 }) >>> 9) as% i32` is `8388607`, but
+`((if t { -1 } else { 0xFFFFFFFF }) >>> 9) as% i32` was `-1`: changing an unrelated literal
+silently changed a computed value. That is a non-local dependence no reader can predict, even
+though a rule produced it. Under this ruling both are `8388607`. Under `as% i64` both are
+`36028797018963967`.
+
+**Where.** `checkCastNode` (check_operators.vl) marks the tree's `>>>` operators (`shruCarrierMark`)
+before its operand is checked and folded. The fold (`cexShrUCarrier`, const_exact.vl) and the IR
+(the masked `i64` shift, ir_build.vl) both read the mark. The capability matrices
+`lit-tree-wrap-{i32,i64,u8}-operators` and the control face `lit-tree-no-wrap-operators` grade
+every target × join × width × operator. The oracle models the rule independently (`wrapTree`,
+scripts/oracle/interp.ts).
+
 ## A hand-back is a bound kind in its owner's interface; a set binding is a call-keyed solver table (2026-11-16) — L2 S2/S3, storage decider
 
 **The rule.** A function's hand-back (a value it returns that the caller must store at the caller's
