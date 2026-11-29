@@ -565,6 +565,7 @@ import {
   tyAt,
   tyElemOf,
   tyElemOpen,
+  tyEq,
   tyEqSameHoles,
   tyHasHole,
   tyHasInferHole,
@@ -5331,14 +5332,28 @@ function forIterListLit(it: i32): i32 {
 }
 
 // The type of the function `xs[k]` names when `xs` is a literal `const` list, `k` an integer
-// literal and element `k` a hole-typed function's name: the call is judged against the element
-// it reads, not the list's element type (D10893). -1 otherwise.
+// literal, element `k` a hole-typed function's name and no closed result of it narrower than the
+// list element's: the call is judged against that element, not the list's element type. -1
+// otherwise; the rung's retirement is D17909.
 function constListFnElemTy(calleeIx: i32): i32 {
   const d = constListFnElemDecl(calleeIx)
   if d < 0 { return -1 }
   const t = nodeTyOf(d)
-  if t >= 0 && t < T.tys.length && tyHasTyVar(t) { return t }
-  return -1
+  if t < 0 || t >= T.tys.length || !tyHasTyVar(t) { return -1 }
+  return if constListElemResultNarrower(t, nodeTyIxOf(calleeIx)) { -1 } else { t }
+}
+
+// Whether element type `t` closes a narrower result than `lt`, the list's element type it is read
+// at: the list's members are joined, so a call through it dispatches at `lt` (D17892).
+function constListElemResultNarrower(t: i32, lt: i32): boolean {
+  if lt < 0 || lt >= T.tys.length { return false }
+  const a = tyAt(t)
+  const b = tyAt(lt)
+  if !(a is TyFunc) || !(b is TyFunc) || a.fnRet < 0 || b.fnRet < 0 {
+    return false
+  }
+  if tyHasTyVar(a.fnRet) || tyHasTyVar(b.fnRet) { return false }
+  return !tyEq(a.fnRet, b.fnRet)
 }
 
 // The module-scope declaration element `k` of `xs[k]` names, as `constListFnElemTy` reads it;
