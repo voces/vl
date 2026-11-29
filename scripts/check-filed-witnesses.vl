@@ -308,6 +308,10 @@ function classifyBuilt(dir: string, f: string, flags: string[]): Ran {
   if bld.code != 0 {
     const diag = stripWs(bld.out + bld.err)
     const detail = cpPrefix(diag, 200)
+    // An optimized build needs `wasm-opt`; a host without it cannot grade the row.
+    if contains(diag, "requires `wasm-opt`") {
+      return { outcome: "host_lacks_wasm_opt", detail: detail, stdout: "" }
+    }
     if contains(diag, COMPILER_TRAPPED) {
       return { outcome: "compiler_trap", detail: detail, stdout: "" }
     }
@@ -1059,6 +1063,7 @@ type Verdict = { got: string, why: string }
 // The prefix of a row's reason when the native host lacks one of its witness's externs. Such a
 // row is listed but does not fail `--strict`: no witness this host can load would grade it.
 const EXTERN_WHY = "extern: "
+const WASM_OPT_WHY = "wasm-opt: "
 
 function grade(
   status: string,
@@ -1075,6 +1080,13 @@ function grade(
       why: EXTERN_WHY
         + ran.detail
         + " — the native host does not provide it; grade it on a host that does",
+    }
+  }
+  if ran.outcome == "host_lacks_wasm_opt" {
+    return {
+      got: "",
+      why: WASM_OPT_WHY
+        + "the host has no wasm-opt for the row's `// build:` flags; grade it on a host that does",
     }
   }
   if ran.outcome == "witness_unparsed" {
@@ -1445,7 +1457,9 @@ function mainReport(
   }
   const blocking: Graded[] = []
   for g in ungradable {
-    if !startsWith(g.why, EXTERN_WHY) { blocking.push(g) }
+    if !startsWith(g.why, EXTERN_WHY) && !startsWith(g.why, WASM_OPT_WHY) {
+      blocking.push(g)
+    }
   }
   if blocking.length > 0 && strict {
     print(
