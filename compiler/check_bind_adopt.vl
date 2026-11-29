@@ -28,6 +28,7 @@ import {
   callBindIxAt,
   callBindNamesAt,
   builtAtKeyNote,
+  builtAtKeyOf,
   callBindRepDeliveredAt,
   callBindRepDeliveredSet,
   callBindRepKeyedAt,
@@ -167,36 +168,56 @@ export function callBindAdoptReps() {
   let r = 0
   const n = callBindCount()
   while r < n {
-    const mixed: boolean[] = [false]
-    const tys = cbaRow(
-      callBindIxAt(r),
-      callBindNamesAt(r),
-      callBindTysAt(r),
-      mixed,
-    )
-    if tys.length > 0 {
-      callBindRepTysSet(r, tys)
-      if mixed[0] { callBindRepMixedSet(r) }
-      const own = callBindTysAt(r)
-      if (
-        !mixed[0]
-        && (cbaRowRepKeys(callBindIxAt(r), callBindNamesAt(r), own, tys)
-          || cbaRowDelivered(callBindIxAt(r), callBindNamesAt(r), own, tys))
-      ) {
-        callBindRepKeyedSet(r)
-        // The call is that instance's, so its value is the instance's result.
-        const cx = callBindIxAt(r)
-        if cbaRowDelivered(cx, callBindNamesAt(r), own, tys) {
-          callBindRepDeliveredSet(r)
-          const kt = callKeyedRetTy(cx, nodeTyIxOf(cx))
-          if kt >= 0 { cbaStampBuiltReads(cx, kt, 8) }
-        }
-      }
-      cbaAdoptLits(callBindIxAt(r), callBindNamesAt(r), tys)
-    }
+    cbaAdoptRow(r)
     r = r + 1
   }
+  // A call handed a value a delivered-keyed call builds is decided once that build is known: a
+  // row the first pass left at its own types is asked again, to a fixed depth of hand-ons.
+  let round = 0
+  let grew = true
+  while grew && round < 4 {
+    grew = false
+    r = 0
+    while r < n {
+      if callBindRepTysAt(r).length == 0 && cbaRowTakesBuilt(r) && cbaAdoptRow(r) { grew = true }
+      r = r + 1
+    }
+    round = round + 1
+  }
   return 0
+}
+
+// Whether some argument of row `r`'s call is built at a delivered key (`builtAtKeyOf`).
+function cbaRowTakesBuilt(r: i32): boolean {
+  const cn = nodeAt(callBindIxAt(r))
+  if !(cn is Call) { return false }
+  for a in cn.callArgs {
+    if builtAtKeyOf(parenPeelIx(a)) >= 0 { return true }
+  }
+  return false
+}
+
+// Records row `r`'s rep at its arguments' adopted records; whether it recorded one.
+function cbaAdoptRow(r: i32): boolean {
+  const mixed: boolean[] = [false]
+  const tys = cbaRow(callBindIxAt(r), callBindNamesAt(r), callBindTysAt(r), mixed)
+  if tys.length == 0 { return false }
+  callBindRepTysSet(r, tys)
+  if mixed[0] { callBindRepMixedSet(r) }
+  const own = callBindTysAt(r)
+  const cx = callBindIxAt(r)
+  const delivered = !mixed[0] && cbaRowDelivered(cx, callBindNamesAt(r), own, tys)
+  if !mixed[0] && (delivered || cbaRowRepKeys(cx, callBindNamesAt(r), own, tys)) {
+    callBindRepKeyedSet(r)
+    // The call is that instance's, so its value is the instance's result.
+    if delivered {
+      callBindRepDeliveredSet(r)
+      const kt = callKeyedRetTy(cx, nodeTyIxOf(cx))
+      if kt >= 0 { cbaStampBuiltReads(cx, kt, 8) }
+    }
+  }
+  cbaAdoptLits(cx, callBindNamesAt(r), tys)
+  return true
 }
 
 // Whether call `ix`'s rep types `reps` can key its instance: every callee parameter whose type
@@ -245,6 +266,15 @@ function cbaRowRepKeys(
     q = q + 1
   }
   return true
+}
+
+// The type argument `a` is delivered at where that is not its checker type: the closure the tag
+// decision builds it as (`fnCloCoerceTyOf`), or the record a delivered-keyed call builds it at
+// (`builtAtKeyOf`); -1 otherwise.
+function cbaDeliveredArgTy(a: i32): i32 {
+  const x = parenPeelIx(a)
+  const c = fnCloCoerceTyOf(x)
+  return if c >= 0 { c } else { builtAtKeyOf(x) }
 }
 
 // Stamps value `x`, built at `t` where its checker type is another, with `t`, and each field read
@@ -304,7 +334,7 @@ function cbaRowDelivered(
       let from = false
       let i = 0
       while i < cn.callArgs.length {
-        const ct = fnCloCoerceTyOf(parenPeelIx(cn.callArgs[i]))
+        const ct = cbaDeliveredArgTy(cn.callArgs[i])
         const pn: string[] = []
         const pt: i32[] = []
         if ct >= 0 { bindGenWalk(ft.fnParamTypes[i], ct, pn, pt) }
@@ -1222,7 +1252,7 @@ function cbaRow(
     if (
       cbaHeldArg(ha)
       && recArgBuiltTyIn(ha, nodeTyIxOf(ha), bt) < 0
-      && fnCloCoerceTyOf(parenPeelIx(ha)) < 0
+      && cbaDeliveredArgTy(ha) < 0
     ) {
       bindGenWalk(f.fnParamTypes[h], nodeTyIxOf(ha), heldN, heldT)
     }
@@ -1235,7 +1265,7 @@ function cbaRow(
     const own = nodeTyIxOf(a)
     // A tagged member the tag decision delivers as its closure is built at that closed type.
     const rb = recArgBuiltTyIn(a, own, bt)
-    const rt = if rb >= 0 { rb } else { fnCloCoerceTyOf(parenPeelIx(a)) }
+    const rt = if rb >= 0 { rb } else { cbaDeliveredArgTy(a) }
     if rt >= 0 {
       const dN: string[] = []
       const dT: i32[] = []
