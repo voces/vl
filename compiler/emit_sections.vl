@@ -279,6 +279,7 @@ import {
 import {
   ByteChunk,
   ByteRope,
+  HELP_BOX_NEW,
   HELP_BOX_PAYLOAD,
   HELP_LIST_GROW,
   HELP_MAP_COMPACT,
@@ -444,6 +445,7 @@ import {
   gHeapLimit,
   gHeapUsed,
   gHelpAsFail,
+  gHelpBoxNew,
   gHelpBoxPayload,
   gHelpF64Rem,
   gHelpInitFail,
@@ -643,6 +645,7 @@ import {
   uBoxPIdx,
   uFieldCount,
   uFieldStart,
+  uSinkCanon,
   uSinkFired,
   uTags,
   uVarRow,
@@ -668,6 +671,8 @@ import {
   fbArrayNewFixed,
   fbBeginFunc,
   fbBlock,
+  fbBoxNewCode,
+  fbBoxNewFuncType,
   fbBoxPayloadCode,
   fbBoxPayloadFuncType,
   fbCall,
@@ -718,6 +723,7 @@ import {
   ropeReset,
   vidHeapIs,
   vidHeapSet,
+  vidHeapSubbed,
   vidHeapsReset,
   wBytes,
   wFuncTypeTag,
@@ -887,6 +893,7 @@ import {
   mapSetFnBody,
   mapSetFuncType,
   sFieldStorageSlot,
+  sinkBoxNew,
   strAccScanStart,
   stubWriteRhsReset,
   testHookNamed,
@@ -1242,6 +1249,7 @@ function emitFuncCode(out: u8[], fnIx: i32, fnPos: i32) {
     fnUses.unionSink = fnUnionRetSinkOk(fnIx)
     fnUses.unionLetSink = fnUnionLetSinkOk(fnIx)
     uSinkFired = 0
+    uSinkCanon = false
     uBoxNewEnd = -1
     tailCallEnd = -1
     tailCallIdx = -1
@@ -1312,7 +1320,7 @@ function emitFuncCode(out: u8[], fnIx: i32, fnPos: i32) {
       fbEnd() // 0x0b end — the exit block
       fbLocalGet(unionSinkBase)
       fbLocalGet(unionSinkBase + 1)
-      fbStructNew(uBoxPIdx)
+      sinkBoxNew()
     }
     fbPushRetExtra()
     fbRetExtra = []
@@ -1996,6 +2004,7 @@ function emitStartBodyCode(out: u8[], k: i32) {
   fnUses.unionSink = false
   fnUses.unionLetSink = false
   uSinkFired = 0
+  uSinkCanon = false
   envCacheOpen(-1)
   fbBeginFunc(0, nStartLocals)
   const ent = startMergeOrder()
@@ -2886,6 +2895,7 @@ function tailHelpFnCode(out: u8[], kind: i32): i32 {
   if kind == HELP_BOX_PAYLOAD {
     return fbBoxPayloadCode(out, uBoxIdx, uBoxPIdx)
   }
+  if kind == HELP_BOX_NEW { return fbBoxNewCode(out, uBoxIdx, uBoxPIdx) }
   if kind == HELP_STR_EQ { return irStrEqFnCode(out) }
   if kind == HELP_STR_CONCAT { return irStrConcatFnCode(out) }
   if kind == HELP_UTF8_DEC { return irUtf8DecFnCode(out) }
@@ -2918,6 +2928,7 @@ function tailHelpFnCode(out: u8[], kind: i32): i32 {
 function tailHelpName(kind: i32): string {
   if kind == HELP_STR_HASH { return "__str_hash__" }
   if kind == HELP_BOX_PAYLOAD { return "__box_payload__" }
+  if kind == HELP_BOX_NEW { return "__box_new__" }
   if kind == HELP_STR_EQ { return "__str_eq__" }
   if kind == HELP_STR_CONCAT { return "__str_concat__" }
   if kind == HELP_UTF8_DEC { return "__utf8_dec__" }
@@ -3535,6 +3546,7 @@ function assignSharedHelperIndices(helpBase: i32) {
   // deterministic per program, so the self-compile fixpoint converges. An enabled-but-uncalled helper costs a few dozen bytes, never correctness.
   gHelpStrHash = -1
   gHelpBoxPayload = -1
+  gHelpBoxNew = -1
   gHelpStrEq = -1
   gHelpStrConcat = -1
   gHelpUtf8Dec = -1
@@ -5454,6 +5466,12 @@ function buildVidHeaps() {
       c = c + 1
     }
   }
+  let c = 0
+  while c < sSuper.length && c < sHeapIdx.length {
+    const p = sSuper[c]
+    if p >= 0 && p < sHeapIdx.length { vidHeapSubbed(sHeapIdx[p], sHeapIdx[c]) }
+    c = c + 1
+  }
   return 0
 }
 
@@ -5483,6 +5501,7 @@ function structRowsLate(n: i32): i32 {
       if best >= 0 && best < rs {
         sSuper[rs] = best
         sSubbed[best] = true
+        vidHeapSubbed(sHeapIdx[best], sHeapIdx[rs])
         if vidHeapIs(sHeapIdx[best]) { vidHeapSet(sHeapIdx[rs], -1) }
       }
     }
@@ -6267,6 +6286,7 @@ function tsEmitHelperFuncTypes() {
 function tailHelpFuncType(kind: i32) {
   if kind == HELP_STR_HASH { return helpFuncType("s", "i") }
   if kind == HELP_BOX_PAYLOAD { return fbBoxPayloadFuncType(uBoxIdx) }
+  if kind == HELP_BOX_NEW { return fbBoxNewFuncType(uBoxIdx) }
   if kind == HELP_STR_EQ { return helpFuncType("ss", "i") }
   if kind == HELP_STR_CONCAT { return helpFuncType("ss", "s") }
   // (strBacking, i, end) -> (width << 24) | cp
