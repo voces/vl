@@ -22,6 +22,7 @@ import { demangleName } from "./check_suggest"
 // return, an `if`/`match` arm, or the callee of a call through it. A call through a tagged set
 // dispatches on the id to a direct call of each member, which this pass builds.
 import {
+  fnMemberArmOf,
   numDeliverStamp,
   recAsgFnWidenedTy,
   recEnclosingFn,
@@ -276,6 +277,7 @@ import {
   fnTagEscapesTake,
   fnTagEtaAt,
   fnTagEtaBuiltSets,
+  fnTagEtaRerun,
   fnTagEtaSetOf,
   fnTagEtaWant,
   fnTagHeldNote,
@@ -473,9 +475,10 @@ export function fnTagDecide(rootIx: i32) {
         ftApply(rootIx, calls, mint)
       }
     }
-  } else {
-    ftRecs = []
   }
+  // The first check's plans, which the eta re-check keeps for a set it would leave untagged.
+  const firstRecs = if !ftLate && fnTagEtaRerun() { ftRecs.slice(0, ftRecs.length) } else { [] }
+  if !ftLate { ftRecs = [] }
   let pass = 0
   while pass < 2 {
     for c in calls {
@@ -512,7 +515,8 @@ export function fnTagDecide(rootIx: i32) {
             && ftHandFits(s, if ei < escDsts.length { escDsts[ei] } else { -1 })
             || ei < escDsts.length
             && ftValueSiteTakes(ftEscapes[ei], escDsts[ei], s)
-            && ftMemberRetsDiffer(s, escDsts[ei]))
+            && ftMemberRetsDiffer(s, escDsts[ei])
+            || ei < escDsts.length && ftUnionSiteTakes(s, escDsts[ei]))
         ) {
           seen.push(s)
           ftTry(rootIx, s, calls, mint)
@@ -701,7 +705,19 @@ export function fnTagDecide(rootIx: i32) {
   for c in calls {
     const msg = fnTagCallMsgOf(c)
     if msg != "" && !fnTagSetIsTagged(fnTagCallSetOf(c)) {
-      tErr(msg, fnTagCallMsgAtOf(c))
+      // Tags are monotone: a set the first check tagged is not refused by its eta re-check, which
+      // applies that check's plan for it instead (D17896 is the re-check's own disagreement).
+      for r in firstRecs {
+        if (
+          !fnTagSetIsTagged(fnTagCallSetOf(c))
+          && i32ListHas(r.s, fnTagCallSetOf(c))
+        ) {
+          ftP = r
+          ftApply(rootIx, calls, mint)
+          ftRecs.push(r)
+        }
+      }
+      if !fnTagSetIsTagged(fnTagCallSetOf(c)) { tErr(msg, fnTagCallMsgAtOf(c)) }
     }
   }
   return 0
@@ -1235,6 +1251,18 @@ function ftValueSigs(c: i32): i32[] {
   const d = tyAt(dn)
   if d is TyFunc {
     out.push(dn)
+  } else if d is TyUnion {
+    // A union of function types converts each member at the arm it fits (D17864).
+    for m in d.uMembers {
+      if (
+        m >= 0
+        && m < T.tys.length
+        && tyAt(m) is TyFunc
+        && !i32ListHas(out, m)
+      ) {
+        out.push(m)
+      }
+    }
   } else if d is TyObj {
     for ft in d.objFieldTypes {
       if (
@@ -1277,6 +1305,20 @@ export function fnTagValueArms(c: i32): i32[] {
 export function ftValueConvertAt(c: i32): boolean {
   const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
   return cn is Call && fnTagValueDstOf(c) >= 0 && ftCallFreshLits(cn)
+}
+
+// The callee node of site `c`'s value arm for member `d`, the member's own value there; -1 for none.
+export function fnTagValueArmCalleeOf(c: i32, d: i32): i32 {
+  if fnTagValueDstOf(c) < 0 { return -1 }
+  for g in ftValueSigs(c) {
+    for s in fnTagTaggedSets() {
+      for a in fnTagValueArmsAt(c, s, g) {
+        const an = nodeAt(a)
+        if an is Call && fnTagArmMemberOf(a) == d { return an.callFn }
+      }
+    }
+  }
+  return -1
 }
 
 // The declaration site `c`'s value arm for member `d` at a signature `tySame` as `sig` calls,
@@ -1380,6 +1422,31 @@ function ftBuildValueArms(c: i32, dt: i32, s: i32, ds: i32[], leafTy: i32[]) {
     if !ftValueSiteTakes(c, dt, s) { return 0 }
     return ftValueArmsAtSig(c, s, dn, ds, leafTy)
   }
+  // Into a union of function types each member is called at the arm it fits (D17864).
+  if dob is TyUnion {
+    if !ftUnionSiteTakes(s, dt) { return 0 }
+    for sig in ftValueSigs(c) {
+      const gd: i32[] = []
+      const gl: i32[] = []
+      let i = 0
+      while i < ds.length && i < leafTy.length {
+        if fnMemberArmOf(ds[i], dt) == sig {
+          gd.push(ds[i])
+          gl.push(leafTy[i])
+        }
+        i = i + 1
+      }
+      if gd.length > 0 {
+        ftValueArmsAtSig(c, s, sig, gd, gl)
+        // Each arm's callee is the member's value at its arm, the node it is boxed by there.
+        for a in fnTagValueArmsAt(c, s, sig) {
+          const an = nodeAt(a)
+          if an is Call && an.callFn >= 0 { repStampHeldRead(an.callFn, sig) }
+        }
+      }
+    }
+    return 0
+  }
   if !(so is TyObj) || !(dob is TyObj) { return 0 }
   let i = 0
   while i < dob.objFieldNames.length {
@@ -1405,6 +1472,18 @@ function ftBuildValueArms(c: i32, dt: i32, s: i32, ds: i32[], leafTy: i32[]) {
 // per member: each member's result at `dt`'s parameters fits `dt`'s result.
 function ftValueSiteTakes(c: i32, dt: i32, s: i32): boolean {
   return ftValueSiteMisfit(c, dt, s) == -1
+}
+
+// Whether a value carrying set `s`, delivered into union `dt` of function types, is boxed per member:
+// each member fits one arm by the check's own fit (`fnMemberArmOf`), so the set is tagged and its
+// id switches to each arm's box (D17864).
+function ftUnionSiteTakes(s: i32, dt: i32): boolean {
+  const ms = fnTagMembers(s)
+  if ms.length < 2 || dt < 0 { return false }
+  for d in ms {
+    if fnMemberArmOf(d, dt) < 0 { return false }
+  }
+  return true
 }
 
 // Whether two members of set `s` return different types at closed function type `dt`'s

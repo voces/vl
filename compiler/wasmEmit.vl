@@ -69,6 +69,7 @@ import {
   elabSpreadRunHolderOf,
   elabSpreadRunNote,
   elabSrcDecl,
+  elabStampAt,
   elabStoreMemberOf,
   elabTypedReadMemberAt,
   elabValueSlotUncalled,
@@ -7700,10 +7701,13 @@ export function mapUnionUnboxTail(exprIx: i32, fnIx: i32) {
 // (`string[][] | string`, `i64[][] | boolean | null` — `unionNestedArrayArmSlot`): tag with the
 // arm's slot and build the literal at the arm's type, which the checker stamped on it.
 
-// The function type a closure carrier boxes under (`cloArmTagOfTy`): its own checked type, not the
-// union's arm, since several function arms would otherwise all tag as the first (D6). -1 when the
-// checker banked none, and the caller falls back to the union's first function arm.
+// The function type a closure carrier boxes under (`cloArmTagOfTy`): the function type the check
+// stamped it with (the arm a hole function is built at, D17889), else its own checked type, not
+// the union's first arm, since several function arms would otherwise all tag as the first (D6).
+// -1 when the checker banked none, and the caller falls back to the union's first function arm.
 function cloBoxOwnFnTy(exprIx: i32, fnIx: i32): i32 {
+  const st = elabStampAt(unwrapParen(exprIx), fnIx)
+  if st >= 0 && tyIxIsFunc(st) { return st }
   const vt = nodeTyAt(exprIx, fnIx)
   if tyIxIsFunc(vt) { return vt }
   const bt = nodeTyAt(unwrapParen(exprIx), fnIx)
@@ -13846,6 +13850,23 @@ function arrLitDataPut(ins: u8[], form: i32, out: u8[]): i32 {
   return w
 }
 
+// Whether the IR proved the access about to lower in bounds (`irBceOff`): set by the lowering of
+// its check, and taken by the one guard the access writes, or cleared once the access is written.
+let idxGuardOff = false
+
+// Arms or disarms the next list guard's skip.
+export function idxGuardOffArm(on: boolean) {
+  idxGuardOff = on
+  return 0
+}
+
+// Whether the guard being written is the proven one, disarming it either way.
+function idxGuardTake(): boolean {
+  if !idxGuardOff { return false }
+  idxGuardOff = false
+  return true
+}
+
 // Lower the `len`-bounds guard of a list `xs[i]` read/write: stack holds [wrapper,
 // index] on entry, leaves [backing, i]. One unsigned compare covers negative and past-len, and
 // a failing one traps (`emitListIdxTrap`) instead of reading the zero-init slack `.push` leaves
@@ -13853,6 +13874,13 @@ function arrLitDataPut(ins: u8[], form: i32, out: u8[]): i32 {
 export function emitListIdxGuard(wrapSlot: i32, lTy: i32) {
   const back = listBackOfWrap(lTy)
   const ix = listIdxStash(wrapSlot)
+  if back >= 0 && idxGuardTake() {
+    fbLocalSet(wrapSlot)
+    fbLocalGet(wrapSlot)
+    fbStructGet(lTy, 0) // field 0: backing
+    fbLocalGet(ix)
+    return 0
+  }
   if back >= 0 {
     fbLocalSet(wrapSlot)
     fbLocalGet(ix)
@@ -13975,7 +14003,8 @@ function emitListIdxTrap(back: i32) {
 export function emitListIdxGuardHoisted(row: i32, idxIx: i32) {
   const ix = listIdxStash(-1)
   const back = listBackOfWrap(hoistWrapTyOfRow(row))
-  if back >= 0 && !rangeProvenIndex(row, idxIx) {
+  const proven = idxGuardTake() || rangeProvenIndex(row, idxIx)
+  if back >= 0 && !proven {
     fbLocalGet(ix)
     fbLocalGet(lhLen[row])
     fbI32Bin(79) // 0x4f i32.ge_u
@@ -13987,7 +14016,7 @@ export function emitListIdxGuardHoisted(row: i32, idxIx: i32) {
     return 0
   }
   fbLocalGet(lhBack[row]) // the cached backing (was `struct.get` field 0)
-  if rangeProvenIndex(row, idxIx) {
+  if proven {
     fbLocalGet(ix)
     return 0
   }
@@ -22186,6 +22215,13 @@ export function tagDispatchArms(callIx: i32, fnIx: i32): i32[] {
   return fnTagArmsAt(callIx, emitTagSetAt(callIx, fnIx))
 }
 
+// The member ids of the tagged set value `ix` holds in `fnIx`, in id order; none when it holds no
+// tagged set.
+export function tagValueIds(ix: i32, fnIx: i32): i32[] {
+  const s = fnTagSetOfTy(nodeTyAt(ix, fnIx))
+  return if fnTagSetIsTagged(s) { fnTagMembers(s) } else { [] }
+}
+
 // The member ids of call `callIx`'s tagged set, one per arm.
 export function tagDispatchIds(callIx: i32, fnIx: i32): i32[] {
   return fnTagMembers(emitTagSetAt(callIx, fnIx))
@@ -26661,12 +26697,10 @@ function retNullIntoNonNullRef(retArg: i32, fnIx: i32, fnPos: i32): boolean {
   ) {
     return false
   }
-  let rk: VKind | null = null
-  const fn = nodeAt(fnIx)
-  if fn is FuncDecl {
-    if fn.fnRet >= 0 { rk = vtKindOfType(fn.fnRet) }
-    else if fnPos >= 0 && fnPos < fRetKind.length { rk = fRetKind[fnPos] }
+  if !(nodeAt(fnIx) is FuncDecl) || fnPos < 0 || fnPos >= fRetKind.length {
+    return false
   }
+  const rk = fRetKind[fnPos]
   return rk == "struct" || rk == "variant"
 }
 

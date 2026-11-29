@@ -24,7 +24,6 @@ import { identDeclOf } from "./symbols"
 import { arrLitDestTy } from "./check_bind_rows"
 import { ctxElemOwnerOf, nodeCtxTyIxOf } from "./check_core_state"
 import { nodeTyProvesNonNull } from "./check_emit_queries"
-import { inferRetTyIxOf } from "./check_infer_ret"
 import {
   nodeTyIsNulNumLitUnion,
   nodeTyIsNullable,
@@ -32,7 +31,6 @@ import {
 } from "./check_node_tys"
 import { parenPeelIx } from "./check_places"
 import { tyProvesNonNull } from "./check_relate_core"
-import { inferRetFnKey } from "./check_side_rows"
 import {
   T,
   TyArray,
@@ -52,12 +50,7 @@ import {
   fieldRowNumKind,
   sFieldFlatRow,
 } from "./emit_atom_kinds"
-import {
-  inferNicheNullByName,
-  nulCloFlag,
-  tyIsNulBool,
-  unwrapParen,
-} from "./emit_base"
+import { unwrapParen } from "./emit_base"
 import { emitFail, mapTypeIdxOf, nulScalarListWrapHeap } from "./emit_bytes"
 import {
   ctxTyAt,
@@ -112,15 +105,6 @@ import {
 import { elabNodeRepAt, readNarrowedStoreAt } from "./emit_elab"
 import { popTakesElem } from "./emit_list_rep"
 import { declaredNulString } from "./emit_local_scope"
-import {
-  annSlotOfKind,
-  fnRetIsNulAtom,
-  mapAnnShape,
-  nulScalarListKindOfNode,
-  nulVariantIndexOf,
-  tyAnnRefListSlot,
-  vtKindOfType,
-} from "./emit_nullable_rets"
 import { exprReReadable } from "./emit_obj_lit_fits"
 import { tyIsNullUnit } from "./check_ty_rep"
 import { boxDstNameAt, boxTyName } from "./emit_plan_coerce"
@@ -136,7 +120,6 @@ import {
   repDescIsNullRef,
   repOfNodeAt,
   repOfTy,
-  tyPackedRow,
 } from "./emit_rep"
 import {
   coalesceResultIsBox,
@@ -148,6 +131,7 @@ import {
   cboxReadTy,
   cloStructIdx,
   fRetKind,
+  fRetNulAtom,
   fRetStructIdx,
   lTy,
   rlWrapIdx,
@@ -1150,6 +1134,9 @@ function fRetNulHeapOf(fe: i32): i32 {
   if k == "nulreflist" {
     return if si >= 0 && si < rlWrapIdx.length { rlWrapIdx[si] } else { -1 }
   }
+  if k == "nulvariant" {
+    return if si >= 0 && si < uVarRow.length { variantHeap(si) } else { -1 }
+  }
   return nulScalarListWrapHeap(k, si)
 }
 
@@ -1158,67 +1145,24 @@ function fRetNulHeapOf(fe: i32): i32 {
 // Each field is -1 or false where another names it.
 export type NullRet = { nrOwn: i32, nrHeap: i32, nrBox: boolean }
 
-// Which null function `fnIx`'s fall-through returns, or null for a rep with none: each arm the
-// `NullLit` lowering for that rep, the annotation first, then an inferred return's stored kind.
-// A heap arm mints the type it names, at the point legacy's writer did.
+// Which null function `fnIx`'s fall-through returns, or null for a rep with none, read off its
+// `buildFnMap` row alone: each arm the `NullLit` lowering for that rep. A heap arm mints the
+// type it names, at the point legacy's writer did.
 export function nullRetPlanOf(fnIx: i32): NullRet | null {
-  const fn = nodeAt(fnIx)
-  if !(fn is FuncDecl) { return null }
-  const r = fn.fnRet
-  const rk = vtKindOfType(r)
-  if tyIsNulBool(r) { return nullRetOwn(NULL_OWN_BOOL) }
-  if rk == "nulstr" { return nullRetOwn(NULL_OWN_STR) }
-  if rk == "nulstruct" {
-    const rsi = annSlotOfKind("nulstruct", r)
-    if rsi >= 0 && rsi < sHeapIdx.length { return nullRetHeap(sHeapIdx[rsi]) }
+  if !(nodeAt(fnIx) is FuncDecl) { return null }
+  const fe = fnStmtsPosOf(fnIx)
+  if fe < 0 || fe >= fRetKind.length { return null }
+  const k = fRetKind[fe]
+  if k == "nulbool" { return nullRetOwn(NULL_OWN_BOOL) }
+  if k == "nulstr" { return nullRetOwn(NULL_OWN_STR) }
+  if k == "nulclosure" { return nullRetHeap(cloStructIdx) }
+  if fe < fRetNulAtom.length && fRetNulAtom[fe] == 1 {
+    return nullRetOwn(NULL_OWN_ATOM)
   }
-  if rk == "nulmap" { return nullRetHeap(mapTypeIdxOf(mapAnnShape(r))) }
-  // A record that is also a union's member is that member's variant struct, nullable.
-  if rk == "nulvariant" {
-    const nvi = nulVariantIndexOf(r)
-    if nvi >= 0 && nvi < uVarRow.length { return nullRetHeap(variantHeap(nvi)) }
-  }
-  if rk == "nullist" { return nullRetHeap(lTy()) }
-  // A distinct-backing nullable scalar list (`i64[] | null`, `string[] | null`): the leaf
-  // list's own wrapper, the heap a `return null` of the same function names.
-  const nslKind = nulScalarListKindOfNode(r)
-  if nslKind != null {
-    const nslHeap = nulScalarListWrapHeap(nslKind, tyPackedRow(nodeTyIxOf(r)))
-    if nslHeap >= 0 { return nullRetHeap(nslHeap) }
-  }
-  // A nullable ref-array return: the niche over the inner ref-list element wrapper.
-  if rk == "nulreflist" {
-    const rls = tyAnnRefListSlot(r)
-    if rls >= 0 && rls < rlWrapIdx.length { return nullRetHeap(rlWrapIdx[rls]) }
-  }
-  // A nullable-closure return, or an un-annotated function whose stored kind names one.
-  if nulCloFlag(r) == 1 { return nullRetHeap(cloStructIdx) }
-  if r < 0 {
-    const nfp = fnStmtsPosOf(fnIx)
-    if nfp >= 0 && nfp < fRetKind.length && fRetKind[nfp] == "nulclosure" {
-      return nullRetHeap(cloStructIdx)
-    }
-  }
-  if fnRetIsNulAtom(fnIx) { return nullRetOwn(NULL_OWN_ATOM) }
-  // A value-union box (annotated, or an inferred return widened to one): the null-tagged box,
-  // as `emitUnionCoerce`'s bare `null` builds it.
-  let isU = rk == "union"
-  if r < 0 {
-    // A function whose inferred result went unrecorded (a hole maker's join of a record and
-    // `null`) has no union to ask about; its stored kind names the null below.
-    const irTy = inferRetTyIxOf(inferRetFnKey(fnIx, fn.fnName))
-    if irTy >= 0 && isValueUnionOfSet(msSetOfTy(irTy), irTy) { isU = true }
-  }
-  if isU { return { nrOwn: -1, nrHeap: -1, nrBox: true } }
-  if r < 0 {
-    // An inferred nullable map, list or struct: the heap its stored kind and slot name (D2498).
-    const nh = fRetNulHeapOf(fnStmtsPosOf(fnIx))
-    if nh >= 0 { return nullRetHeap(nh) }
-    // An inferred niche nullable, recognized by name: the annotated niche's null.
-    const nn = inferNicheNullByName(inferRetFnKey(fnIx, fn.fnName))
-    if nn == "boolean|null" { return nullRetOwn(NULL_OWN_BOOL) }
-    if nn == "string|null" { return nullRetOwn(NULL_OWN_STR) }
-  }
+  // A value-union box: the null-tagged box, as `emitUnionCoerce`'s bare `null` builds it.
+  if k == "union" { return { nrOwn: -1, nrHeap: -1, nrBox: true } }
+  const h = fRetNulHeapOf(fe)
+  if h >= 0 { return nullRetHeap(h) }
   return null
 }
 

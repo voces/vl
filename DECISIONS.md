@@ -13454,6 +13454,17 @@ The same rule holds one layer down: a type parameter's binding in an instance ke
 facts about the TYPE; a value nothing reads gets its default or stub instance separately, keyed by
 the value, never by the type parameter (D17878). Ruled by the coordinator.
 
+A further sentence, ruled on 2026-11-28 for D17886, said "a type parameter closing at one instance
+of its argument's value is a key shortcut, never its contract type". It was withdrawn by the
+coordinator the same day, before it landed: it contradicts T9.1 (D17745) and D6761, and the D17886
+(b) ripple refuted it, 2 runs → not-runs
+(`tests/cases/generics/concrete-function-into-type-parameter-closed-at-its-type-runs.vl`,
+`tests/cases/generics/unread-param-forwarded-beside-a-binding-of-its-type-param.vl`), and its
+combined form also lost D6761's
+`tests/cases/generics/type-param-binding-called-and-handed-closed-fn-type.vl`. When nothing else
+constrains `F`, its sole call shape is its contract type. A binding annotated `F` has `F`'s
+contract type, which T9.1 defines.
+
 ## A maker's call is built at its destination's record (coordinator ruling, 2026-11-28) — D17226, D17228
 
 A maker's call is built at the record its destination stores. The destination's stored rep
@@ -13485,3 +13496,36 @@ checker's `markValDiscard`, and the quiet fixture's two cells that pinned the ol
 (`unused-pure-expression-no-warn.vl`) now declare the warning. This reverses a pinned lint contract;
 the coordinator ruled it, lane START-2 built it. A value-if, a `return if …`, and a function or
 lambda tail stay exempt.
+
+## A hole function delivered to a union of function types is built at the one arm it fits (coordinator ruling, 2026-11-28) — D17889
+
+A function with an un-annotated parameter has no signature until something pins it, and a union of
+function types names several. Delivered to one, it is instanced at the one arm it fits: the check
+decides the arm and stamps the value with it, as a single closed function type is stamped, and the
+monomorphizer builds the instance at that stamp. A function that fits more than one arm is refused
+at check, "this function fits more than one member of the union (A and B); its parameters need a
+type so one is chosen": a union value holds one function, so choosing an arm silently would be
+arbitrary, a design refusal rather than a capability gap. One that fits none keeps the assign
+refusal. The coordinator ruled it, lane START-2 built it.
+
+## The eta re-check does not refuse a call through a set the first check tagged (coordinator ruling, 2026-11-28) — D17107, D17896
+
+- `fnTagDecide` runs twice when the eta re-check is asked for. The coordinator ruled the tag decisions monotone across that restart: a set the first check tagged is not un-tagged by the re-check, which applies the first check's plan for it (as the decision after the elaboration keeps the check's plans).
+- **Narrowed by CENSUS, approved by the coordinator 2026-11-28:** the re-check applies a first-check plan only where a call through that set would otherwise be refused. The broad form, applying every first-check plan before the re-check decides, lost 7 closures fixtures (runs → not-runs, among them `fn-choice-bound-as-callback.vl` and `written-let-of-hole-fns-results-agree-at-hole-arg.vl`).
+- The narrowed form is a fallback keyed on an outcome; it exists because the two checks still disagree (D17896). It retires when D17896 makes the re-check agree with the first check: then the broad form must run all 7 fixtures, and the narrowing is deleted.
+
+## Functions whose results differ join covariantly (coordinator ruling, 2026-11-28) — D17862
+
+Two functions of one parameter list whose closed results differ join as one function type at the
+join of the results. A member without a set is delivered into that type through a T8.3 adapter;
+a set's members keep tag dispatch, as M1 built them (D17100). So a choice of two annotated
+functions, `if c { str } else { bo }`, is callable, and a call through it is an ordinary call at
+one signature. D15791 makes the program legal; the join only picks the representation.
+
+The adapter is the existing one, delivered at each position a choice reaches: a value `if` or
+`match` (and the records they join, and an `else if` chain or a nested join, adapted once at the
+outermost join), a list literal, an argument, and each return of an inferred result. A `??`
+reaches no adapter, so there the join still needs both sets and a set-less choice stays the
+check reject it was (D17897 is the annotated spelling's emit gap). Parameters that differ are
+not joined here; that needs a meet of the parameters. Ruled by the coordinator, built by lane
+COV-IS; the position matrix is `scripts/capability-probes/matrix/covariant-fn-join.matrix.vl`.

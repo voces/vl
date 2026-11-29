@@ -1,6 +1,7 @@
 // The storage a value is built at, once a check pass's builds are known: the record every
 // result of a call or a binding of one is built at, and the field writes boxed at it.
 
+import { callBuiltRowNote, callBuiltRowsReset } from "./check_elab_cap"
 import { recHoleIdentityArg } from "./check_hole_identity"
 import {
   ArrayLit,
@@ -14,6 +15,7 @@ import {
   LetDecl,
   MatchExpr,
   Member,
+  NullLit,
   ObjLit,
   OptMember,
   P,
@@ -137,12 +139,89 @@ export function callBuiltTy(x: i32, depth: i32): i32 {
   for lf in recFnValueLeaves(fd) {
     const l = solePinPeel(lf)
     if l < 0 { return -1 }
-    const s = if nodeAt(l) is ObjLit { litRepTyAt(l, -1) } else { callBuiltTy(l, depth - 1) }
+    // A `null` result is the nullable's null, which every caller rewraps: it names no record.
+    if nodeAt(l) is NullLit { continue }
+    // A parameter handed back is the argument this call passes it (`recHoleIdentityArg`, per leaf).
+    const pa = callParamArgOf(u, fd, l)
+    const pr = if pa < 0 { callParamReadBuilt(u, fd, l) } else { -1 }
+    const s = if nodeAt(l) is ObjLit { litRepTyAt(l, -1) } else if pa >= 0 { callBuiltTy(pa, depth - 1) } else if pr >= 0 { pr } else { callBuiltTy(l, depth - 1) }
     if s < 0 || s >= T.tys.length || !(tyAt(s) is TyObj) { return -1 }
     if r < 0 { r = s }
     else if !tySame(r, s) { return -1 }
   }
   return r
+}
+
+// The argument call `u` of `fd` passes for parameter `l` reads, where `l` names one; else -1.
+function callParamArgOf(u: i32, fd: i32, l: i32): i32 {
+  const c = nodeAt(u)
+  const f = nodeAt(fd)
+  if !(c is Call) || !(f is FuncDecl) || !(nodeAt(l) is Ident) { return -1 }
+  const d = identDeclOf(l)
+  let i = 0
+  while i < f.fnParams.length && i < c.callArgs.length {
+    if f.fnParams[i] == d { return c.callArgs[i] }
+    i = i + 1
+  }
+  return -1
+}
+
+// The record an element read of a parameter of `fd` returns at call `u`, through local bindings
+// of it: the build of the container `u` passes there (`recBuildElemTyOf`); else -1.
+function callParamReadBuilt(u: i32, fd: i32, l: i32): i32 {
+  let x = unwrapParen(l)
+  const seen: i32[] = []
+  while x >= 0 && nodeAt(x) is Ident && !i32ListHas(seen, x) {
+    seen.push(x)
+    const hd = recHeldDecl(x)
+    const hn = if hd >= 0 { nodeAt(hd) } else { null }
+    if !(hn is LetDecl) || hn.letInit < 0 { return -1 }
+    x = unwrapParen(hn.letInit)
+  }
+  const n = if x >= 0 { nodeAt(x) } else { null }
+  if !(n is Index) { return -1 }
+  const a = callParamArgOf(u, fd, unwrapParen(n.idxArr))
+  const ad = if a >= 0 && nodeAt(unwrapParen(a)) is Ident { recHeldDecl(unwrapParen(a)) } else { -1 }
+  const b = if ad >= 0 { recBuildElemTyOf(ad) } else { -1 }
+  return if b >= 0 && b < T.tys.length { nonNullTy(b) } else { -1 }
+}
+
+// Records, for the emitter, the record each call of an un-annotated function builds its record
+// result at, past a `null` (`callBuiltTy`), once the pass's builds are known.
+// The un-annotated functions this pass queued (`storeFnPush`), kept from `storeRetsResolve` past
+// the queues' clearing for `callBuiltRowsNote`.
+let callBuiltFns: i32[] = []
+
+export function callBuiltRowsNote() {
+  callBuiltRowsReset()
+  cwIxBuild()
+  let i = 0
+  while i < callBuiltFns.length {
+    const fd = callBuiltFns[i]
+    const sites: i32[] = []
+    // A function whose calls cannot all be enumerated leaves no record its calls agree on.
+    if rcwCallSites(fd, sites) < 0 {
+      for s in sites {
+        if s % 2 == 0 { callBuiltRowAt(s / 2, fd) }
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// Notes call `c` of function `fd` (`callBuiltRowNote`): its built record past a `null`, where its
+// result is a record; a call of any other result leaves `fd` no record its calls agree on.
+function callBuiltRowAt(c: i32, fd: i32) {
+  if recInferredFnOf(c) != fd { return 0 }
+  const own = nonNullTy(nodeTyIxOf(c))
+  if own >= 0 && own < T.tys.length && tyAt(own) is TyObj {
+    const b = callBuiltTy(c, 8)
+    const bi = if b >= 0 && b < T.tys.length { nonNullTy(b) } else { -1 }
+    const known = bi >= 0 && bi < T.tys.length && tyAt(bi) is TyObj
+    return callBuiltRowNote(c, fd, own, if known { bi } else { -1 })
+  }
+  return callBuiltRowNote(c, fd, own, -1)
 }
 
 // The value `x` delivers once each generic identity it passes through (`recSolePinArg`) is peeled.
@@ -643,7 +722,13 @@ function storeDefaultIsHoleParam(v: i32): boolean {
 // is a read, a call or a `??` `storeHeldAt` answers and all agree; the result is then built there
 // (D15127).
 export function storeRetsResolve() {
+  callBuiltFns = []
   let i = 0
+  while i < storeFnCount() {
+    callBuiltFns.push(storeFnAt(i))
+    i = i + 1
+  }
+  i = 0
   while i < storeFnCount() {
     const fd = storeFnAt(i)
     const lvs: i32[] = []

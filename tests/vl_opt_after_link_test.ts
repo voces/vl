@@ -90,6 +90,10 @@ const FLAVOUR_READERS = [
   // An optimised build that wants the IR facts compiles twice; compile 2 emits what one compile does
   // (tests/vl_ir_facts_twice_test.ts), so no artifact differs on it.
   "driver:compileSrc gOptimized",
+  // A list guard the IR proves redundant (`ir_bce`) is written in a plain build and dropped under
+  // `-O`; the two claim seams run the pass.
+  "ir_build:claimFn gOptimized",
+  "ir_build:claimStart gOptimized",
   // `--low-memory-unused` (only with `-O`) folds an address's constant into the memarg.
   "wasmEmit:memLowFoldFits gLowMemUnused",
   "wasmEmit:memAddrPlanWith gLowMemUnused",

@@ -1,7 +1,12 @@
 import { irDce } from "./ir_dce"
+import { irBce } from "./ir_bce"
 import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
 import { cgNoteLegacy, cgRecord, cgReset, cgSeal } from "./ir_callgraph"
-import { fnTagValueArmFn, ftValueConvertAt } from "./check_fn_tag"
+import {
+  fnTagValueArmCalleeOf,
+  fnTagValueArmFn,
+  ftValueConvertAt,
+} from "./check_fn_tag"
 import {
   irInlineCalls,
   irInlineReset,
@@ -552,6 +557,7 @@ import {
   tagDispatchIds,
   tagDispatchTy,
   tagDispatchTyIsVoid,
+  tagValueIds,
   tailArmStmtIsValue,
   tailIfPlainWhy,
   testHookNamed,
@@ -804,6 +810,7 @@ import {
   elabMakerLamOf,
   elabNodeRepAt,
   elabSpreadNote,
+  elabStampAt,
   elabStoreMemberOf,
   elabUnionCallMembersOf,
   elabUnionCallRecsOf,
@@ -950,6 +957,7 @@ import {
   gInitProgAfter,
   gInitProgIdx,
   gMemLogIdx,
+  gOptimized,
   gPromoInStart,
   gTestEmitRefusal,
   globalStmtOrd,
@@ -1286,6 +1294,7 @@ function claimFn(fnIx: i32, fnPos: i32, out: u8[]): boolean {
   irInlineCalls(ib)
   irMemFoldAdds(ib)
   dceNoted(irDce(ib))
+  if gOptimized != 0 { irBce(ib) }
   if verifierRefused("this function") { return false }
   const why = irLowerClaim(ib, globalCtxOf(fnPos), fnPos, out)
   if why != "" {
@@ -1348,6 +1357,7 @@ function claimStart(
   if claimBuildMinted(minted) { return false }
   if built != "" || repNodeGen() != gen { return false }
   dceNoted(irDce(ib))
+  if gOptimized != 0 { irBce(ib) }
   if verifierRefused("this top-level code") { return false }
   const why = irLowerClaim(ib, ibGlobalCtx(), -1, out)
   if why != "" {
@@ -4465,12 +4475,10 @@ function openLocalInitTy(d: i32, t: i32): i32 {
   if t >= 0 && !irTyOpen(t) { return t }
   const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   if !(dn is LetDecl) || dn.letType >= 0 || dn.letInit < 0 { return t }
-  // A `const` holding a call its frame types open is stored at the width legacy's one reader
-  // gives it, so the two never disagree (D17808).
-  if dn.letKw == "const" {
-    const w = letOpenCallTy(d, ibFnIx)
-    if w >= 0 { return w }
-  }
+  // A binding holding a call its frame types open is stored at the width legacy's one reader
+  // gives it, so the two never disagree (D17808, D17824).
+  const w = letOpenCallTy(d, ibFnIx)
+  if w >= 0 { return w }
   // Only a call through a binding the IR calls directly: a named function's call already reads.
   const c = unwrapParen(dn.letInit)
   const cn = if c >= 0 { nodeAt(c) } else { null }
@@ -11985,6 +11993,9 @@ function coalDefaultHoldsAt(n: BinExpr, dst: i32): boolean {
 
 // legacy's own literal writers, which the IR does not share yet, so each is a named miss.
 function deliver(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
+  // A tagged set's value delivered into a union of function types is boxed per member (D17864).
+  const boxTy = if dstTy >= 0 { dstTy } else if dst >= 0 { repTyOf(dst) } else { -1 }
+  if tagBoxReady(ix, dst, boxTy) { return tagBoxDispatch(b, ix, dst, boxTy) }
   // A reference an assignment used as a value stores is captured at the rep its store holds it.
   if (ibAsgCapWant[ix] ?? false) && !asgCapBeforeStore(ix) {
     ibAsgCapWant.delete(ix)
@@ -16822,6 +16833,102 @@ function tagDispatchAt(b: i32[], ix: i32, read: boolean): Opnd {
   return o
 }
 
+// Value `ix`, a tagged set's id, delivered into union `dst` of function types: the id kept, then a
+// valued `if` per member but the last, which takes the final `else`, as `tagDispatchAt` builds a
+// call; each arm is that member's closure at the arm it fits, from the site's value arm (D17864).
+function tagBoxDispatch(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
+  const site = unwrapParen(ix)
+  const ids = tagValueIds(site, ibFnIx)
+  const f0 = tagCallee(b, site)
+  if ibMiss != "" { return f0 }
+  const f = if tagIdBoxRep(irBOpRep(f0)) { readNonNull(b, f0, ix) } else { f0 }
+  if ibMiss != "" { return f }
+  irBNode(b, { efRhs: { tgsV: f } }, -1, ibNoValue, ix)
+  const bs: i32[][] = []
+  const conds: Opnd[] = []
+  const outs: i32[] = []
+  const thens: i32[][] = []
+  let cb = b
+  let k = 0
+  while k < ids.length - 1 {
+    const cv = tagIsTemp(cb, ids[k], ix)
+    const t = irVarNew(ib, dst, dstTy, "local", -1)
+    const th: i32[] = []
+    const v = tagBoxMember(th, fnTagValueArmCalleeOf(site, ids[k]), dst)
+    if ibMiss != "" { return v }
+    irBNode(th, { asDst: t, asSrc: v }, -1, ibNoValue, ix)
+    bs.push(cb)
+    conds.push(cv)
+    outs.push(t)
+    thens.push(th)
+    const eb: i32[] = []
+    cb = eb
+    k = k + 1
+  }
+  const last = ids.length - 1
+  const lv = tagBoxMember(cb, fnTagValueArmCalleeOf(site, ids[last]), dst)
+  if ibMiss != "" { return lv }
+  irBNode(cb, { asDst: outs[last - 1], asSrc: lv }, -1, ibNoValue, ix)
+  let elseB = cb
+  let j = last - 1
+  while j >= 0 {
+    const si = sIf(conds[j], thens[j], elseB, outs[j], true)
+    // Each link is a box at the union, so it opens at the box's blocktype.
+    si.siAtDst = true
+    irBNode(bs[j], si, dstTy, dst, ix)
+    if j == 0 { break }
+    const inner: Opnd = { ov: outs[j] }
+    irBNode(bs[j], { asDst: outs[j - 1], asSrc: inner }, -1, ibNoValue, ix)
+    elseB = bs[j]
+    j = j - 1
+  }
+  const o: Opnd = { ov: outs[0] }
+  return o
+}
+
+// Whether value `ix` delivered into union `dst` (typed `dstTy`) is boxed per member: its read holds
+// a tagged set's id, and each member's value arm at the site names an instance at its arm.
+function tagBoxReady(ix: i32, dst: i32, dstTy: i32): boolean {
+  const site = if ix >= 0 { unwrapParen(ix) } else { -1 }
+  if (site < 0 || dst < 0 || !(repNodeAt(dst) is RBox)) { return false }
+  if dstTy < 0 || irTyOpen(dstTy) || repPrim(exprRepOf(site)) != "i32" {
+    return false
+  }
+  const ids = tagValueIds(site, ibFnIx)
+  if ids.length < 2 { return false }
+  for d in ids {
+    if tagBoxMemberFe(fnTagValueArmCalleeOf(site, d)) < 0 { return false }
+  }
+  return true
+}
+
+// The capture-free instance value arm callee `m` names, or -1.
+function tagBoxMemberFe(m: i32): i32 {
+  const fd = if m >= 0 { identDeclOf(m) } else { -1 }
+  const fe = if fd >= 0 && nodeAt(fd) is FuncDecl { fnStmtsPosOf(fd) } else { -1 }
+  return if fe >= 0 && fnEnvIdxOf(fe) < 0 && tagBoxArmIsClo(elabStampAt(m, ibFnIx)) { fe } else { -1 }
+}
+
+// Whether stamp `t` is a function type whose rep is a closure.
+function tagBoxArmIsClo(t: i32): boolean {
+  return t >= 0 && repNodeAt(repNodeOfTy(t)) is RClosure
+}
+
+// The member value arm callee `m` names, boxed into union `dst`: the closure of its instance at the
+// arm the check stamped it with, boxed by `m`, so it tags under that arm.
+function tagBoxMember(b: i32[], m: i32, dst: i32): Opnd {
+  const sig = elabStampAt(m, ibFnIx)
+  const c = irBLetTempTy(
+    b,
+    { mcFn: tagBoxMemberFe(m), mcEnv: [], mcAt: m },
+    m,
+    repNodeOfTy(sig),
+    sig,
+  )
+  if ibMiss != "" { return c }
+  return boxTempIn(b, c, m, dst, -1, repTyOf(dst))
+}
+
 // A tagged call's callee `f`, as `emitFnTagDispatch` writes it (`emitExpr`): where its checked rep
 // differs from its storage's, a module global that is no function value (`emitIdentNonLocalRead`)
 // or a capture of an unlifted closure (`emitCapturedRead`) is read as stored, the member id.
@@ -19144,7 +19251,13 @@ function elemStore(b: i32[], n: BinExpr, t: Index, ix: i32) {
     return skip("if into an element store")
   }
   irBNode(b, { bcV: lead[0], bcIx: lead[1] }, -1, ibNoValue, ix)
-  irBNode(b, { lsV: lead[0], lsIx: lead[1], lsSrc: x }, -1, ibNoValue, ix)
+  irBNode(
+    b,
+    { lsV: lead[0], lsIx: lead[1], lsSrc: x, lsProven: false },
+    -1,
+    ibNoValue,
+    ix,
+  )
   return 0
 }
 

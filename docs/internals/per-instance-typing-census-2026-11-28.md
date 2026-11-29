@@ -8,7 +8,7 @@ them.
 ## Population and how it was screened
 
 - **Rows:** the 155 rows `vl run scripts/inventory/ls.vl -- --status open` lists, plus
-  unfiled: D17887 (I8-PREP, on branch `d17114-nullable-built-row`, not yet on master).
+  D17887 (I8-PREP, filed by #10871).
 - **Screen:** a text match over each row (`per instance`, `per node`, `stamped once`,
   `instance key`, `elabNodeReps`, `litRepTyAt`, `D17874`). It found 15 rows. This is a message
   screen, not an ablation: a row that does not use those words is not excluded by it. Each of the
@@ -25,7 +25,7 @@ them.
 | --- | --- | --- | --- | --- |
 | [D17797](inventory/D17797.md) | emit reject | maker literal `{f: f}` stamped at the set's id record; call `mk(inc0)`'s rep the same | `litRepTyAt`'s closed-stamp branch; the call node's `nodeRepTyIxOf` | traced (probe below) |
 | [D17874](inventory/D17874.md) | check reject | maker literal stamped at one record (`recordRepTyAdopt`) | `recGenericOneInstance`, `recGenericLandsApart` | traced by I8-PREP |
-| unfiled: D17887 | emit reject | hole instance keyed at the container's checker type, not its build | `cbaRow` does not read a `Map()` binding's build | traced by I8-PREP |
+| D17887 | emit reject | hole instance keyed at the container's checker type, not its build | `cbaRow` does not read a `Map()` binding's build | traced by I8-PREP |
 | [D16213](inventory/D16213.md) | emit reject | literal `{ f: half }` stamped once (`repStampHeldRead`), two sets across instances | `mintStoreNote` marks it `-2` | traced in row |
 | [D5472](inventory/D5472.md) | check reject | one type row for the template literal `{ x: 1, ys: [] }` | `objFieldHolesToI32` / `calleeWrittenElem`; the clone keeps the shared row | traced in row |
 | [D16976](inventory/D16976.md) | check reject | the elaboration types a template's allocation from the template node | `instAllocsOf` excludes these | measured in row |
@@ -43,6 +43,12 @@ only if its key carries the delivered type.
 | [D16923](inventory/D16923.md) | emit reject | the result (twins share a parameter list) |
 | [D14888](inventory/D14888.md) | emit reject | the enclosing generic's instance, for a hole lambda delivered inside it |
 | [D16926](inventory/D16926.md) | emit reject | the callee it calls, re-instanced per twin |
+
+Beside these, a fact the key cannot carry:
+
+| row | today | why the delivered-rep key does not close it |
+| --- | --- | --- |
+| [D17773](inventory/D17773.md) | emit reject | the map's closed slot type exists only inside mono, after the last tag decision; it needs that slot fact earlier, or a post-mono redecide (I8-PREP's probe) |
 
 ## Out of the family
 
@@ -81,7 +87,7 @@ No distilled or corpus cell is counted here; I8-PREP's census found 0 for D17874
 1. **The key carries the delivered rep.** This is the rep row (`callBindRepTys`), keyed via
    `callBindRepKeyed` and read by `elabRowTys`. Its writer `cbaRow` adds two delivered types: a
    closure delivery (`fnCloCoerceTyOf`; WIP on `cov-union-d17797a`), and a container binding's
-   build (for unfiled: D17887). No side table.
+   build (for D17887). No side table.
 2. **A keyed instance's reads go through its key.** In an instance whose key moved a binding, a
    node the moved type variable reaches reads `(node × key)` before any shared stamp. The readers
    that change:
