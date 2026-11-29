@@ -1,7 +1,7 @@
 # The elaboration's drain order: what it decides today, and the design to make it decide nothing
 
-Status: design note for the coordinator's ruling, 2026-11-29, COV-CLOS-3. CENSUS reviews it.
-Nothing is built. The row is [D17935](inventory/D17935.md).
+Status: built, 2026-11-29, COV-CLOS-3; the coordinator ruled the design (C, below), CENSUS
+reviewed it. The row is [D17935](inventory/D17935.md).
 
 ## The instrument
 
@@ -61,26 +61,48 @@ one body would be asked to hold the set's id and a closure in the same parameter
    other (`list-element-handed-to-hole-at-two-types`, `hole-fn-arg-through-hole-callee`); each
    instance's own set is already in `elabCallInstSets`.
 
-**Design (C).** Two changes to that one loop; the guard and `ftWas` stay as they are.
-- A call recorded only by uncalled instances is no instance's call, so it names no set partial.
-  The test already ignores uncalled instances on the other side (`!elabKeyUncalled(kk)`); this
-  makes the two sides agree.
+**Design (C), the coordinator's ruling.** Two changes to that one loop, plus an order for the
+late tries. The guard and `ftWas` stay as they are.
+- A call recorded only by uncalled instances of a NAMED function is no instance's call, so it names
+  no set partial. The test already ignores uncalled instances on the other side
+  (`!elabKeyUncalled(kk)`). A lambda's instance is called through a binding, which no call row
+  records, so a lambda key never counts as uncalled. Without that restriction C lost 6 programs,
+  all lambdas held in a `let`.
 - A partial call names every set an instance recorded it at, not the last one.
+- The late decision tries the sets it reaches through mint rows in the order of each set's smallest
+  member declaration, not the order the elaboration walked the instances.
 
 Both facts are now functions of the key set, which is the same under every order at each round.
 
-**The removal fixpoint is withdrawn** (coordinator ruling). Measured, it converged two programs
-that run today onto the refused side in both orders, and lost nine across tests/cases. The
-variant without the partial test (B) lost the two the guard exists for.
-
-**Measured (fixpoint seeds from `8860a4636`):**
-- The 59, forward against reversed: the late tag rows differ in 1 (D17948), from 13. Behaviour
-  differs in 7, the 6 of D17946 and D17948, each running forward.
-- The ripple over tests/cases, both orders, and the census of programs where either change
-  alters a note: in the PR.
+**Measured** (fixpoint seeds from `8860a4636`; the sweep is `scripts/sweep.vl` over its 32,046
+programs, cases, distilled and inventory witnesses):
+- Forward, master against C: 0 runs → not-runs, 0 output movers, 10 bytes-only movers.
+- Reversed: C runs every program master's reversed walk runs, plus
+  `forwarded-hole-fn-to-list-element-value-param` and `written-let-seeded-…`. What C's reversed
+  walk still loses is D17946's six, D17948, and D17951.
+- The 59, forward against reversed: the late tag rows differ in 0, from 13.
+- Frozen decisions (a late tag kept by `ftWas` over a set a later round finds partial; census
+  over cases and distilled, both orders): master 20 programs, C 4, the same 4 under both orders,
+  each running and matching its pins. They are row D17956. `late-demands.vl --check` lists them.
+- L2 self-compile fuel: +0.02% per PR.
 
 **Termination.** C adds no state to the rounds: `fnTagRedecide` and its loop are master's, bounded
 by `ELAB_TAG_ROUNDS` with its internal error.
+
+### Rejected alternatives
+
+- **A removal fixpoint** (a late set found partial is removed for good, rounds until no removal).
+  It converged two programs that run today onto the refused side in both orders, where the closure
+  path refuses them, and lost nine across tests/cases. Withdrawn by the coordinator.
+- **B, no partial test for late sets.** It lost the two programs the guard exists for:
+  `hole-and-closed-function-handed-to-one-slot-through-a-list-runs` and
+  `hole-param-passed-on-at-one-type-called-directly-at-another`.
+- **C+, withdrawing a late tag whose skipped set a later round finds partial.** A round's applied
+  tag leaves mono state the withdrawal cannot undo. Withdrawn,
+  `hof-param-handed-fn-choice-and-lambda-at-two-calls` refuses with "monomorphize: a function
+  delivered to a declared function type has no instance there". A future withdrawal must first
+  say what removes that state. D17956 records the alternative: decide the set before any round tags
+  it.
 
 ## M2: closed by #10941
 
@@ -88,8 +110,9 @@ The witness, `tests/cases/functions/hole-handed-on-only-in-record-called-at-two-
 invalid module under the reversed walk: two record literals interned at a fresh row `$10`, the same
 shape as the row `$9` the shared instance takes. #10941 ("a row's identity is its storage") makes
 both one row. On fixpoint seeds from `8860a4636` it validates and prints its pins under both
-orders. The witness stays a `@run` case; the reversed walk stays a lane instrument
-(`ELAB_SETTLE_REVERSED`), since gating it would build a second compiler per run.
+orders. The witness stays a `@run` case. The reversed walk is not a per-PR gate, since that would
+build a second compiler per run. It is the `drain-order` leg of the `sweep`-label run
+(`scripts/sweep.md`), which reports every behaviour difference against the forward walk.
 
 ## The bar for the build
 
