@@ -1699,8 +1699,7 @@ function ifaceSolveSteps(at: SolveAt, from: i32, to: i32) {
   let walked = false
   while st <= to {
     if (at.kinds & (1 << st)) != 0 {
-      if ruleKindOfStep(st) < 0 { solveStep(at, st) }
-      if walkKindsOfStep(st).length > 0 && !walked {
+      if ruleKindOfStep(st) >= 0 && !walked {
         solveRules(at, from, to)
         walked = true
       }
@@ -1711,25 +1710,6 @@ function ifaceSolveSteps(at: SolveAt, from: i32, to: i32) {
   return 0
 }
 
-// The one step of `ifaceSolveAt` that still runs its validator: `SS_ARG`, whose rule is the arrow
-// rule (S3.4d, lane STORE).
-function solveStep(at: SolveAt, st: i32) {
-  if st == SS_ARG {
-    const c = atSelfCtx(at, at.argOwner)
-    const w = substCtxEnter(c)
-    validateArgCstrs(
-      at.bNames,
-      at.bTys,
-      at.ix,
-      at.callee,
-      at.hNames,
-      at.hArgNode,
-    )
-    substCtxLeave(w, c)
-  }
-  return 0
-}
-
 // The modes a step of `at` runs under: `owner` as the self owner when `at` toggles it, else the
 // modes as they stand.
 function atSelfCtx(at: SolveAt, owner: string): SubstCtx {
@@ -1737,8 +1717,7 @@ function atSelfCtx(at: SolveAt, owner: string): SubstCtx {
   return substCtxNow()
 }
 
-// The bound kind answered by a per-row rule whose home is solve step `st`, or -1 for a step that
-// still runs its validator (`solveStep`). A kind joins when its rule replaces its validator (S3.4).
+// The bound kind whose per-row rule has its home at solve step `st`, or -1 for no step.
 function ruleKindOfStep(st: i32): i32 {
   if st == SS_BIN { return BND_BIN }
   if st == SS_PRINT { return BND_PRINT }
@@ -1748,18 +1727,10 @@ function ruleKindOfStep(st: i32): i32 {
   if st == SS_LET { return BND_LET }
   if st == SS_BM { return BND_BM }
   if st == SS_IS { return BND_IS }
+  if st == SS_ARG { return BND_ARG }
   if st == SS_MEM { return BND_MEM }
   if st == SS_UFCS { return BND_UFCS }
   return -1
-}
-
-// The bound kinds the walk visits at solve step `st`: its rule kind, and `BND_ARG` beside the
-// `SS_ARG` validator, whose arrow rule only records (`check_arrow.vl`) and judges nothing.
-function walkKindsOfStep(st: i32): i32[] {
-  const k = ruleKindOfStep(st)
-  if k >= 0 { return [k] }
-  if st == SS_ARG { return [BND_ARG] }
-  return []
 }
 
 // Applies the per-row rule of every bound of `at.callee` whose kind's home step lies in `from` to
@@ -1769,7 +1740,8 @@ function solveRules(at: SolveAt, from: i32, to: i32) {
   let st = from
   while st <= to {
     if (at.kinds & (1 << st)) != 0 {
-      for k in walkKindsOfStep(st) { ks.push(k) }
+      const k = ruleKindOfStep(st)
+      if k >= 0 { ks.push(k) }
     }
     st = st + 1
   }
@@ -1854,7 +1826,10 @@ function solveRule(at: SolveAt, k: i32, ci: i32, told0: i32[]): i32 {
   if k == BND_ARRDEF {
     return arrDefRule(at.bNames, at.bTys, at.ix, at.callee, at.who, row)
   }
-  if k == BND_ARG { return arrowRule(at, row) }
+  if k == BND_ARG {
+    arrowRule(at, row)
+    return argRule(at, ci)
+  }
   if k == BND_MEM {
     return memRule(
       at.bNames,
@@ -1880,7 +1855,7 @@ function solveRule(at: SolveAt, k: i32, ci: i32, told0: i32[]): i32 {
 }
 
 // The arrow rule at call `at` for an argument row: an argument of a call through a hole callee
-// is recorded at the types the call's bindings close it to. `SS_ARG` still judges the row.
+// is recorded at the types the call's bindings close it to. `argRule` judges the row.
 function arrowRule(at: SolveAt, row: Bound) {
   // A quiet probe's solve is rolled back, so only the pass that stands records.
   if inferQuiet || row.c < 1 || row.b < 0 || row.b >= P.nodes.length {
@@ -3175,130 +3150,140 @@ function argCstrFixedErr(
   return false
 }
 
-// Re-validates every deferred call-argument constraint this call's callee owns
-// (`cstrOwnedBy`), substituting the hole to the call's argument type. A hole that substitutes
-// to another hole is re-recorded under it for the outer call that pins it, and only where the
-// callee is named, as `binRule` does.
-export function validateArgCstrs(
+// The judge of call-argument row `ci` that call `at`'s callee owns (`cstrOwnedBy`), substituting
+// the hole to the call's argument type. A hole that substitutes to another hole is re-recorded under
+// it for the outer call that pins it, and only where the callee is named, as `binRule` does.
+function argRule(at: SolveAt, ci: i32): i32 {
+  const c = atSelfCtx(at, at.argOwner)
+  const w = substCtxEnter(c)
+  const cvWas = cvNow
+  argJudgeRow(
+    at.bNames,
+    at.bTys,
+    at.ix,
+    at.callee,
+    at.hNames,
+    at.hArgNode,
+    ci,
+    cvWas,
+  )
+  cvNow = cvWas
+  substCtxLeave(w, c)
+  return 0
+}
+
+function argJudgeRow(
   bNames: string[],
   bTys: i32[],
   ix: i32,
   calleeFn: i32,
   hNames: string[],
   hArgNode: i32[],
+  ci: i32,
+  cvWas: i32,
 ) {
-  const cvWas = cvNow
-  const n = bndCount(BND_ARG)
-  let ci = bndNextRow(BND_ARG, calleeFn, -1, n)
-  while ci < n {
-    if (
-      !cstrOwnedBy(bndAt(BND_ARG, ci).fn, calleeFn)
-      || gnotDeadAtPin(bndAt(BND_ARG, ci).on, bNames, bTys)
-      || bndAt(BND_ARG, ci).fn < 0 && cstrSiteOfOtherCall(argCstrFromOf(ci), ix)
-    ) {
-      ci = bndNextRow(BND_ARG, calleeFn, ci, n)
-      continue
-    }
-    cvNow = cvPick(CV_ARG, ci, cvWas)
-    const rat = substTyDeep(bndAt(BND_ARG, ci).on, bNames, bTys)
-    const rexp = substTyDeep(bndAt(BND_ARG, ci).a, bNames, bTys)
-    // Two type parameters an outer generic's own parameters substitute to stay apart for its pin.
-    if (
-      calleeFn >= 0
-      && rat != bndAt(BND_ARG, ci).on
-      && tyParamsApartIn(rat, rexp, cstrOwnerTop())
-    ) {
-      noteArgCstrAt(
-        rat,
-        rexp,
-        bndAt(BND_ARG, ci).s,
-        bndAt(BND_ARG, ci).c,
-        bndAt(BND_ARG, ci).site,
-        bndAt(BND_ARG, ci).b,
-      )
-    }
-    if bndAt(BND_ARG, ci).c == ACF_COMP {
-      validateCompArgCstr(ci, rat, rexp, bNames, bTys, ix)
-      ci = bndNextRow(BND_ARG, calleeFn, ci, n)
-      continue
-    }
-    if bndAt(BND_ARG, ci).c == ACF_CHOICE {
-      validateChoiceCstr(ci, rat, calleeFn)
-      ci = bndNextRow(BND_ARG, calleeFn, ci, n)
-      continue
-    }
-    if rat != bndAt(BND_ARG, ci).on && calleeFn >= 0 {
-      if tyIsHole(rat) || tyIsDeferredJoin(rat) {
-        if !tyIsHole(rexp) {
-          noteArgCstrAt(
-            rat,
-            rexp,
-            bndAt(BND_ARG, ci).s,
-            bndAt(BND_ARG, ci).c,
-            -1,
-            bndAt(BND_ARG, ci).b,
-          )
-        }
-      }
-    }
-    // A hole callee's parameter still unpinned here moves out to the caller's hole with its
-    // argument, whichever side this call resolved.
-    if (
-      (calleeFn >= 0 || calleeFn == CSTR_NODECL)
-      && bndAt(BND_ARG, ci).c > 0
-      && hdKindIs(rexp, HD_PARAM)
-    ) {
-      if rat != bndAt(BND_ARG, ci).on || rexp != bndAt(BND_ARG, ci).a {
-        let mvNode = -1
-        if !tyIsHole(rat) { mvNode = holeArgOriginNode(ci, hNames, hArgNode) }
-        if mvNode >= 0 && !inferQuiet { holeLitMovedSet(parenPeelIx(mvNode)) }
+  if (
+    !cstrOwnedBy(bndAt(BND_ARG, ci).fn, calleeFn)
+    || gnotDeadAtPin(bndAt(BND_ARG, ci).on, bNames, bTys)
+    || bndAt(BND_ARG, ci).fn < 0 && cstrSiteOfOtherCall(argCstrFromOf(ci), ix)
+  ) {
+    return 0
+  }
+  cvNow = cvPick(CV_ARG, ci, cvWas)
+  const rat = substTyDeep(bndAt(BND_ARG, ci).on, bNames, bTys)
+  const rexp = substTyDeep(bndAt(BND_ARG, ci).a, bNames, bTys)
+  // Two type parameters an outer generic's own parameters substitute to stay apart for its pin.
+  if (
+    calleeFn >= 0
+    && rat != bndAt(BND_ARG, ci).on
+    && tyParamsApartIn(rat, rexp, cstrOwnerTop())
+  ) {
+    noteArgCstrAt(
+      rat,
+      rexp,
+      bndAt(BND_ARG, ci).s,
+      bndAt(BND_ARG, ci).c,
+      bndAt(BND_ARG, ci).site,
+      bndAt(BND_ARG, ci).b,
+    )
+  }
+  if bndAt(BND_ARG, ci).c == ACF_COMP {
+    validateCompArgCstr(ci, rat, rexp, bNames, bTys, ix)
+    return 0
+  }
+  if bndAt(BND_ARG, ci).c == ACF_CHOICE {
+    validateChoiceCstr(ci, rat, calleeFn)
+    return 0
+  }
+  if rat != bndAt(BND_ARG, ci).on && calleeFn >= 0 {
+    if tyIsHole(rat) || tyIsDeferredJoin(rat) {
+      if !tyIsHole(rexp) {
         noteArgCstrAt(
           rat,
           rexp,
           bndAt(BND_ARG, ci).s,
           bndAt(BND_ARG, ci).c,
-          mvNode,
+          -1,
           bndAt(BND_ARG, ci).b,
         )
       }
     }
-    // A side still carrying a hole — bare, or as a deferred-join arm — is undecided at this
-    // site and defers to the call that pins it.
-    if !tyIsHole(rat) && !tyIsDeferredJoin(rat) {
-      // A declared generic's parameter, a bare variable among them, is asked at the argument as
-      // its direct call asks it.
-      const gWant = holeGenericParamAt(
-        bndAt(BND_ARG, ci).a,
+  }
+  // A hole callee's parameter still unpinned here moves out to the caller's hole with its
+  // argument, whichever side this call resolved.
+  if (
+    (calleeFn >= 0 || calleeFn == CSTR_NODECL)
+    && bndAt(BND_ARG, ci).c > 0
+    && hdKindIs(rexp, HD_PARAM)
+  ) {
+    if rat != bndAt(BND_ARG, ci).on || rexp != bndAt(BND_ARG, ci).a {
+      let mvNode = -1
+      if !tyIsHole(rat) { mvNode = holeArgOriginNode(ci, hNames, hArgNode) }
+      if mvNode >= 0 && !inferQuiet { holeLitMovedSet(parenPeelIx(mvNode)) }
+      noteArgCstrAt(
         rat,
-        bndAt(BND_ARG, ci).site,
-        calleeFn,
-        bNames,
-        bTys,
+        rexp,
+        bndAt(BND_ARG, ci).s,
+        bndAt(BND_ARG, ci).c,
+        mvNode,
+        bndAt(BND_ARG, ci).b,
       )
-      if gWant >= 0 && !assignable(rat, gWant) {
-        if !argCstrFixedErr(rat, gWant, ci, ix, calleeFn, bNames, bTys) {
-          argCstrErr(litPinnedOr(rat, ci, hNames, hArgNode), gWant, ci, ix)
-        }
-      } else if !tyIsHole(rexp) && !tyIsDeferredJoin(rexp) {
-        // An argument still open here (a lambda's `Map()` result) is built at the parameter it
-        // reaches, as the direct spelling's delivery pins it.
-        if tyReachesEmptyHole(rat) { constrainEmpty(rat, rexp) }
-        if (
-          !argCstrFitsAt(rat, rexp, ci, hNames, hArgNode)
-          && !argCstrFixedErr(rat, rexp, ci, ix, calleeFn, bNames, bTys)
-        ) {
-          argCstrErr(litPinnedOr(rat, ci, hNames, hArgNode), rexp, ci, ix)
-        }
+    }
+  }
+  // A side still carrying a hole — bare, or as a deferred-join arm — is undecided at this
+  // site and defers to the call that pins it.
+  if !tyIsHole(rat) && !tyIsDeferredJoin(rat) {
+    // A declared generic's parameter, a bare variable among them, is asked at the argument as
+    // its direct call asks it.
+    const gWant = holeGenericParamAt(
+      bndAt(BND_ARG, ci).a,
+      rat,
+      bndAt(BND_ARG, ci).site,
+      calleeFn,
+      bNames,
+      bTys,
+    )
+    if gWant >= 0 && !assignable(rat, gWant) {
+      if !argCstrFixedErr(rat, gWant, ci, ix, calleeFn, bNames, bTys) {
+        argCstrErr(litPinnedOr(rat, ci, hNames, hArgNode), gWant, ci, ix)
+      }
+    } else if !tyIsHole(rexp) && !tyIsDeferredJoin(rexp) {
+      // An argument still open here (a lambda's `Map()` result) is built at the parameter it
+      // reaches, as the direct spelling's delivery pins it.
+      if tyReachesEmptyHole(rat) { constrainEmpty(rat, rexp) }
+      if (
+        !argCstrFitsAt(rat, rexp, ci, hNames, hArgNode)
+        && !argCstrFixedErr(rat, rexp, ci, ix, calleeFn, bNames, bTys)
+      ) {
+        argCstrErr(litPinnedOr(rat, ci, hNames, hArgNode), rexp, ci, ix)
       }
     }
-    ci = bndNextRow(BND_ARG, calleeFn, ci, n)
   }
-  cvNow = cvWas
   return 0
 }
 
 // Moves each demand `calleeFn` owns on a hole parameter, under the binding `bNames`/`bTys`, out
-// to the caller's hole it substitutes to: `validateArgCstrs`'s move for a list element other
+// to the caller's hole it substitutes to: `argRule`'s move for a list element other
 // than the one the call is typed at, judging nothing (D12701).
 export function moveElemArgCstrs(bNames: string[], bTys: i32[], calleeFn: i32) {
   const nOrig = bndCount(BND_ARG)

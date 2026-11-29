@@ -1883,6 +1883,14 @@ it worked.
   them reaches `fbValtype`'s out-of-bounds guard and a loud reject. (#1938, D27 /
   D28 / D29; `docs/internals/silent-class-inventory.md`)
 
+- **A struct row's identity is its storage; a function set is never part of it** (coordinator
+  ruling, 2026-11-29, D17937). A tagged function leaf keys a row as the `i32` id it is stored
+  as, so records apart only in the set groups they hold, at any depth, are one row and one wasm
+  type. One instance serving two set members otherwise built a value at one twin and returned or
+  received it at the other (an invalid module). A row's recorded type then names whichever
+  member's sets interned it, so a pin never reads a set off a row: `monoPinRowTy` takes a closed
+  value type naming other groups over it, and an `emitFail` names a speller that does not.
+
 ## A `$fnsig` KEY must render the row whose HEAP TYPE the functype carries — and the token CHAR is a second contract
 
 `$fnsig` interning gives two closures one functype exactly when their keys match. The keys
@@ -13567,15 +13575,37 @@ as real `v + k` temps. The coordinator ruled it, lane COV-START built it.
 
 This supersedes the entry above. Every range loop the IR builds is a native `SLoop`. A wrap exit
 and a dynamic step are plain IR tests. Partial unroll is decided by the induction the IR proves,
-not by the loop's spelling: an exit test `v < b` or `v <= b` over an invariant bound, `v`
-written only by a closing `v = v + 1`, and a cheap body that reads lists only through named
-variables (`ir_unroll.vl`). So a `while` with the same induction unrolls alike. The copies read
-`v + k` as temps.
+not by the loop's spelling: an exit test `v < b` or `v <= b` over an invariant bound, an `i32`
+`v` written only by a closing `v = v + 1`, and a cheap body whose every bounded access is the
+pair the slack fact proves in each copy, a check of one named list at `v` under that list's
+length (`ir_unroll.vl`). So a `while` with the same induction unrolls alike, and a loop no copy
+would prove (a string's bytes, another bound, two lists) stays rolled, so no guard reappears.
+The copies read `v + k` as temps.
 
 `ir_bce` is the one proof site and runs at every rung, plain builds included. Its slack fact is
 one general rule: `i < len - m` proves `i + k` for `k <= m`, on any loop with that shape,
 hand-written or unrolled. It keys lists by variable or by a field or global path, which a field
 store, a write of the root or any resize ends. It keeps outer facts through a nested loop that
-ends none of them. Legacy's `rangeProvenIndex` and `urSlot` remain only for the functions legacy
-writes. Plain bytes move behind the behaviour and cost gates; byte identity is not a gate. The
-coordinator ruled both questions, and lane COV-START built it.
+ends none of them. Legacy's range proof (`rangeProvenIndex`) and copy slots (`urSlot`) are
+deleted with `SRangeLoop`. Plain bytes move behind the behaviour and cost gates; byte identity
+is not a gate. The coordinator ruled both questions, and lane COV-START built it.
+
+## A record a set's dispatched calls judge at one field call is built at the closure rep (coordinator ruling, 2026-11-29) — D17917
+
+A call through a set of named members judges its record arguments at each member's own calls
+through the record's function field, the reader a direct call of a member uses
+(`judgeSetMemberFieldCalls`, holes bound positionally as a set call binds a member's result). When
+every member asks one instance the record is built there, and the elaboration keys each member at
+the set's rep from the same binding (`elabSetMemberRepRows`). So a record whose function field only
+dispatched calls reach is now built with a closure at that field, not stored as a tagged set's id:
+`y2`'s module grows 506 → 607 bytes, with the same output. That is the named price; over the corpus
+it moves 5 D17925 fixtures (+55 to +101 bytes) and no bench program.
+
+The build and the tag decision must agree on that field's storage. Today the build runs first
+(`pinSolve`, then `fnTagDecide`), and the decision reads the built closure type, so it does not tag
+the field's set; `elabBuiltFieldTagged` (emit_elab.vl) asserts the agreement after the decision, over
+the literals the per-member judgment built (another literal may hold a tagged member through an
+adapter). The dependence is on phase order, which is fixed.
+The storage stage of L2 S3.4d may revisit this once the tag decision's inputs are decided before
+the build. Ruled by the coordinator, built by lane I8-PREP; the members-differ case stays loud
+(D17941).
