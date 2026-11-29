@@ -1,18 +1,20 @@
-// List bounds-check elimination over one function's IR, under `-O`: when a list check has its index
+// List bounds-check elimination over one function's IR: when a list check has its index
 // already known to lie in `[0, len)` of that list, the read or store right after it is marked
 // proven (`lgProven`, `lsProven`) and lowers unguarded. A fact `(list, index)` holds after a check
 // of that pair, and in a loop whose index starts at a non-negative constant, steps up by a
 // constant, and is tested `< xs.length` each pass, or against a bound set to the length before the
 // loop when nothing in the loop can resize a list. Any write of a fact's variable, a call or a
 // right side that may resize a list, and a statement this does not model end the facts they touch.
-// The mark is on the access, not the check: a temp lowers where it is used. A range loop built as
-// `SRangeLoop` is proved by legacy's `rangeProvenIndex` instead, since its copies read `v + k`
-// the IR does not carry. Next: value-numbering an index, so two `c[i * n + j]` are one check.
+// A loop's body also keeps every fact nothing in the loop ends. The mark is on the access, not the
+// check: a temp lowers where it is used. It runs at every rung: it is the one proof site, range
+// loops included. Next: value-numbering an index, so two `c[i * n + j]` are one check.
 import {
   IrFn,
   OImm,
   OVar,
   Opnd,
+  RGetField,
+  RGlobalGet,
   RListGet,
   RListLen,
   RMemAccess,
@@ -35,7 +37,6 @@ import {
   SLet,
   SListSet,
   SLoop,
-  SRangeLoop,
   SRawOp,
   SReturn,
   SSetField,
@@ -45,14 +46,30 @@ import {
 } from "./ir"
 import { IrDu, irDuDefKinds, irDuDefs, irDuOf, irDuParent } from "./ir_defuse"
 import { irRhsEffect } from "./ir_effect"
+import { i32ToStr } from "./ast"
 
-// One fact over list variable `bfList`: index variable `bfIx` lies in `[0, len)`, or, as a length
-// fact (`bfLen`), variable `bfIx` holds the list's length less `bfMinus` (0 or 1).
+// One fact over list variable `bfList`: `bfIx + k` lies in `[0, len)` for every `k` in
+// `[0, bfMinus]`, the slack; or, as a length fact (`bfLen`), variable `bfIx` holds the list's
+// length less `bfMinus`. A loop tested `i < len - m` proves `i` with slack `m`, so a body reading
+// `xs[i + k]` for `k <= m` is proved by the one rule, unrolled or written by hand.
 type BceFact = { bfList: i32, bfIx: i32, bfLen: boolean, bfMinus: i32 }
+
+// The list paths `base.field…` of the function being scanned, interned as list keys from the
+// variable count up; each path's root variable. Reset by `irBce`.
+let bcePaths: string[] = []
+let bceRoots: i32[] = []
+let bceVars = 0
+// The `wrote` key a field store sets: it ends every path fact, whatever record it writes. A
+// global root's key is `GLOBAL_ROOT - sym`, set by a store to that global.
+const FIELD_STORE = -2
+const GLOBAL_ROOT = -1000
 
 // Marks the access after every provable list check of `f`; answers how many.
 export function irBce(f: IrFn): i32 {
   const d = irDuOf(f)
+  bcePaths = []
+  bceRoots = []
+  bceVars = f.irVars.length
   return scanBody(f, d, f.irBody, [])
 }
 
@@ -68,34 +85,33 @@ function scanBody(f: IrFn, d: IrDu, b: i32[], from: BceFact[]): i32 {
     const node = f.irNodes[id]
     k = k + 1
     if node is SBoundsCheck {
-      const fa = factOf(node.bcV, node.bcIx)
+      const fa = factOf(f, d, node.bcV, node.bcIx)
       if fa != null {
-        if holds(facts, fa) {
-          if k < b.length && markAccess(f, b[k], fa) { n = n + 1 }
+        if holds(facts, fa) || slackProves(f, d, facts, fa) {
+          if k < b.length && markAccess(f, d, b[k], fa) { n = n + 1 }
         } else {
           facts.push(fa)
         }
       }
     } else if node is SLoop {
-      // The head fact holds only past the exit test: the condition's own nodes see none.
+      // A fact nothing in the loop ends holds on every pass; the head fact holds only past the
+      // exit test, so the condition's own nodes see the others alone.
+      const inv = afterWrites(f, id, facts)
       const at = exitAt(f, node)
       const head = if at >= 0 { headFact(f, d, id, node, at, facts) } else { null }
       if head != null {
-        n = n + scanBody(f, d, node.lpBody.slice(0, at + 1), [])
+        n = n + scanBody(f, d, node.lpBody.slice(0, at + 1), inv)
+        const past = inv.slice(0, inv.length)
+        past.push(head)
         n = n
-          + scanBody(
-          f,
-          d,
-          node.lpBody.slice(at + 1, node.lpBody.length),
-          [head],
-        )
+          + scanBody(f, d, node.lpBody.slice(at + 1, node.lpBody.length), past)
       } else {
-        n = n + scanBody(f, d, node.lpBody, [])
+        n = n + scanBody(f, d, node.lpBody, inv)
       }
-      facts = afterWrites(f, id, facts)
+      facts = inv
     } else if node is SAssign {
       facts = afterWrites(f, id, facts)
-      const lf = lenFactOf(f, d, node)
+      const lf = lenFactOf(f, d, node, facts)
       if lf != null { facts.push(lf) }
     } else if node is SIf || node is SBlock {
       const subs: i32[][] = []
@@ -118,35 +134,73 @@ function scanBody(f: IrFn, d: IrDu, b: i32[], from: BceFact[]): i32 {
 
 // Marks the read or store at node `id` proven when it is the access of the pair `fa` a check
 // just guarded; false for any other node.
-function markAccess(f: IrFn, id: i32, fa: BceFact): boolean {
+function markAccess(f: IrFn, d: IrDu, id: i32, fa: BceFact): boolean {
   const n = f.irNodes[id]
   match n {
     SListSet => {
-      if !sameFact(n.lsV, n.lsIx, fa) { return false }
+      if !sameFact(f, d, n.lsV, n.lsIx, fa) { return false }
       n.lsProven = true
       return true
     }
     SLet => {
       const r = n.lRhs
-      if !(r is RListGet) || !sameFact(r.lgV, r.lgIx, fa) { return false }
+      if !(r is RListGet) || !sameFact(f, d, r.lgV, r.lgIx, fa) { return false }
       r.lgProven = true
       return true
     }
-    SArmSite | SArmWrite | SAssign | SBlock | SBoundsCheck | SBr | SCellSet | SCoalBox | SDrop | SEffect | SForIn | SGlobalSet | SIf | SIntSwitch | SLoop | SRangeLoop | SRawOp | SReturn | SSetField | SSwitch | STrap => {
+    SArmSite | SArmWrite | SAssign | SBlock | SBoundsCheck | SBr | SCellSet | SCoalBox | SDrop | SEffect | SForIn | SGlobalSet | SIf | SIntSwitch | SLoop | SRawOp | SReturn | SSetField | SSwitch | STrap => {
       return false
     }
   }
 }
 
-function sameFact(v: Opnd, ix: Opnd, fa: BceFact): boolean {
-  return v is OVar && v.ov == fa.bfList && ix is OVar && ix.ov == fa.bfIx
+function sameFact(f: IrFn, d: IrDu, v: Opnd, ix: Opnd, fa: BceFact): boolean {
+  return listKey(f, d, v) == fa.bfList && ix is OVar && ix.ov == fa.bfIx
 }
 
-// The fact a check of list `v` at index `ix` stands for, when both are variables.
-function factOf(v: Opnd, ix: Opnd): BceFact | null {
-  if !(v is OVar) || !(ix is OVar) || v.ov < 0 || ix.ov < 0 { return null }
-  return { bfList: v.ov, bfIx: ix.ov, bfLen: false, bfMinus: 0 }
+// The fact a check of list `v` at index `ix` stands for, when the list has a key and the index
+// is a variable.
+function factOf(f: IrFn, d: IrDu, v: Opnd, ix: Opnd): BceFact | null {
+  const k = listKey(f, d, v)
+  if k < 0 || !(ix is OVar) || ix.ov < 0 { return null }
+  return { bfList: k, bfIx: ix.ov, bfLen: false, bfMinus: 0 }
 }
+
+// The key of list operand `o`: a local or parameter's variable, or the interned path of a field
+// read `base.field…` off one (a shared field, which another record can write, has none); -1 for
+// any other list.
+function listKey(f: IrFn, d: IrDu, o: Opnd): i32 {
+  if !(o is OVar) || o.ov < 0 { return -1 }
+  if f.irVars[o.ov].vKind != "temp" { return o.ov }
+  const r = rhsOfTemp(f, d, o)
+  if r is RGlobalGet {
+    return intern("g" + i32ToStr(r.ggSym), GLOBAL_ROOT - r.ggSym)
+  }
+  if !(r is RGetField) || r.gfShared { return -1 }
+  const base = listKey(f, d, r.gfV)
+  if base < 0 { return -1 }
+  return intern(i32ToStr(base) + "." + i32ToStr(r.gfIx), rootOf(base))
+}
+
+// The key of list path `path` read off root `root`, interned on first sight.
+function intern(path: string, root: i32): i32 {
+  let k = 0
+  while k < bcePaths.length {
+    if bcePaths[k] == path { return bceVars + k }
+    k = k + 1
+  }
+  bcePaths.push(path)
+  bceRoots.push(root)
+  return bceVars + bcePaths.length - 1
+}
+
+// The variable list key `k` is read off: itself, or its path's root.
+function rootOf(k: i32): i32 {
+  return if k < bceVars { k } else { bceRoots[k - bceVars] }
+}
+
+// Whether list key `k` is a path rather than a variable.
+function isPath(k: i32): boolean { return k >= bceVars }
 
 function holds(facts: BceFact[], fa: BceFact): boolean {
   for x in facts {
@@ -155,24 +209,67 @@ function holds(facts: BceFact[], fa: BceFact): boolean {
   return false
 }
 
-// The length fact assignment `a` makes: a local set to `len(xs)` or `len(xs) - 1` of a list
-// variable `xs`, as a range loop's bound is before its loop; else null.
-function lenFactOf(f: IrFn, d: IrDu, a: SAssign): BceFact | null {
+// The length fact assignment `a` sets: its local takes `len(xs) - m`, or `n - m` for a local `n`
+// holding `len(xs) - m0` among `facts`, each `m` a constant in `[0, 2^30]`.
+function lenFactOf(
+  f: IrFn,
+  d: IrDu,
+  a: SAssign,
+  facts: BceFact[],
+): BceFact | null {
   if f.irVars[a.asDst].vKind != "local" { return null }
   let minus = 0
-  let r = rhsOfTemp(f, d, a.asSrc)
+  let src = a.asSrc
+  let r = rhsOfTemp(f, d, src)
   if r is RPrimOp && r.poOp == "sub" && r.poArgs.length == 2 {
-    const one = r.poArgs[1]
-    if !(one is OImm) || one.oiBits != 1 { return null }
-    minus = 1
-    r = rhsOfTemp(f, d, r.poArgs[0])
+    const m = r.poArgs[1]
+    if !(m is OImm) || m.oiBits < 0 || m.oiBits > 1073741824 { return null }
+    minus = m.oiBits as i32
+    src = r.poArgs[0]
+    r = rhsOfTemp(f, d, src)
   }
-  if !(r is RListLen) { return null }
-  const xs = r.llV
-  if !(xs is OVar) || xs.ov < 0 || f.irVars[xs.ov].vKind == "temp" {
+  if r is RListLen {
+    const xs = listKey(f, d, r.llV)
+    if xs < 0 { return null }
+    return { bfList: xs, bfIx: a.asDst, bfLen: true, bfMinus: minus }
+  }
+  if !(src is OVar) || src.ov < 0 || f.irVars[src.ov].vKind != "local" {
     return null
   }
-  return { bfList: xs.ov, bfIx: a.asDst, bfLen: true, bfMinus: minus }
+  for x in facts {
+    if x.bfLen && x.bfIx == src.ov && x.bfMinus + minus <= 1073741824 {
+      return {
+        bfList: x.bfList,
+        bfIx: a.asDst,
+        bfLen: true,
+        bfMinus: x.bfMinus + minus,
+      }
+    }
+  }
+  return null
+}
+
+// Whether a check of pair `fa`, over an index temp holding `i + k`, is proved by an index fact on
+// `i` whose slack covers `k`.
+function slackProves(f: IrFn, d: IrDu, facts: BceFact[], fa: BceFact): boolean {
+  const r = rhsOfTemp(f, d, { ov: fa.bfIx })
+  if !(r is RPrimOp) || r.poOp != "add" || r.poArgs.length != 2 { return false }
+  const a = r.poArgs[0]
+  const b = r.poArgs[1]
+  const iv = if a is OVar { a } else { b }
+  const kk = if a is OVar { b } else { a }
+  if !(iv is OVar) || !(kk is OImm) || kk.oiBits < 0 { return false }
+  for x in facts {
+    if (
+      !x.bfLen
+      && x.bfList == fa.bfList
+      && x.bfIx == iv.ov
+      && kk.oiBits <= x.bfMinus as i64
+    ) {
+      return true
+    }
+  }
+  return false
 }
 
 // The facts that survive statement `id` and every node it holds: a write of a fact's variable
@@ -183,9 +280,22 @@ function afterWrites(f: IrFn, id: i32, facts: BceFact[]): BceFact[] {
   if !writesOnly(f, id, wrote) { return [] }
   const out: BceFact[] = []
   for x in facts {
-    if !(wrote[x.bfList] ?? false) && !(wrote[x.bfIx] ?? false) { out.push(x) }
+    if !keyWritten(x.bfList, wrote) && !(wrote[x.bfIx] ?? false) { out.push(x) }
   }
   return out
+}
+
+// Whether list key `k` is ended by the writes `wrote`: its variable, or a path's root or any
+// field store.
+function keyWritten(k: i32, wrote: {[i32]: boolean}): boolean {
+  if !isPath(k) { return wrote[k] ?? false }
+  return (wrote[rootOf(k)] ?? false)
+    || pathHasField(k) && (wrote[FIELD_STORE] ?? false)
+}
+
+// Whether path key `k` reads a field: a global itself is not moved by a field store.
+function pathHasField(k: i32): boolean {
+  return bcePaths[k - bceVars].includes(".")
 }
 
 // Collects into `wrote` every variable node `id` (and each node it holds) writes; false when one of
@@ -206,17 +316,23 @@ function writesOnly(f: IrFn, id: i32, wrote: {[i32]: boolean}): boolean {
       wrote[node.asDst] = true
       return true
     }
-    // An element, field or global store, a drop and an exit resize no list.
-    SBoundsCheck | SBr | SListSet | SSetField | SGlobalSet | SDrop | SReturn | STrap => {
+    // A field store resizes no list, but may move a list a path reads (`FIELD_STORE`).
+    SSetField => {
+      wrote[FIELD_STORE] = true
+      return true
+    }
+    // A global store resizes no list, but ends a path read off that global.
+    SGlobalSet => {
+      wrote[GLOBAL_ROOT - node.gsSym] = true
+      return true
+    }
+    // An element store, a drop and an exit resize no list.
+    SBoundsCheck | SBr | SListSet | SDrop | SReturn | STrap => {
       return true
     }
     SForIn => {
       wrote[node.xfVar] = true
       if node.xfVar2 >= 0 { wrote[node.xfVar2] = true }
-      return bodiesWriteOnly(f, id, wrote)
-    }
-    SRangeLoop => {
-      wrote[node.rlVar] = true
       return bodiesWriteOnly(f, id, wrote)
     }
     SIf | SBlock | SLoop => {
@@ -291,33 +407,26 @@ function headFact(
   // `i < len(xs)`, the length read again at each test.
   const len = rhsOfTemp(f, d, c.poArgs[1])
   if len is RListLen {
-    const xs = len.llV
-    if (
-      c.poOp != "lt"
-      || !(xs is OVar)
-      || xs.ov < 0
-      || !notWrittenIn(f, d, xs.ov, id)
-    ) {
+    const xs = listKey(f, d, len.llV)
+    if c.poOp != "lt" || xs < 0 || !keyNotWrittenIn(f, d, xs, id) {
       return null
     }
-    return { bfList: xs.ov, bfIx: iv.ov, bfLen: false, bfMinus: 0 }
+    return { bfList: xs, bfIx: iv.ov, bfLen: false, bfMinus: 0 }
   }
   // `i < n` or `i <= n` over a bound holding `len(xs)` or `len(xs) - 1` on entry: the length is
   // read once, so nothing in the loop may resize a list, and neither `n` nor `xs` is written.
   const n = c.poArgs[1]
   if !(n is OVar) || n.ov < 0 { return null }
   for x in entry {
-    if (
-      x.bfLen
-      && x.bfIx == n.ov
-      && x.bfMinus == (if c.poOp == "lt" { 0 } else { 1 })
-    ) {
-      if !notWrittenIn(f, d, n.ov, id) || !notWrittenIn(f, d, x.bfList, id) {
+    // `i < len - m` leaves slack `m`, `i <= len - m` slack `m - 1`.
+    const slack = if c.poOp == "lt" { x.bfMinus } else { x.bfMinus - 1 }
+    if x.bfLen && x.bfIx == n.ov && slack >= 0 {
+      if !notWrittenIn(f, d, n.ov, id) || !keyNotWrittenIn(f, d, x.bfList, id) {
         return null
       }
       const wrote: {[i32]: boolean} = Map()
       if !bodiesWriteOnly(f, id, wrote) { return null }
-      return { bfList: x.bfList, bfIx: iv.ov, bfLen: false, bfMinus: 0 }
+      return { bfList: x.bfList, bfIx: iv.ov, bfLen: false, bfMinus: slack }
     }
   }
   return null
@@ -342,6 +451,18 @@ function inside(d: IrDu, id: i32, loop: i32): boolean {
   return false
 }
 
+// Whether list key `k` is one loop `loop` never writes: its variable, or a path's root with no
+// field store in the loop.
+function keyNotWrittenIn(f: IrFn, d: IrDu, k: i32, loop: i32): boolean {
+  if !isPath(k) { return notWrittenIn(f, d, k, loop) }
+  const root = rootOf(k)
+  if root >= 0 && !notWrittenIn(f, d, root, loop) { return false }
+  const wrote: {[i32]: boolean} = Map()
+  bodiesWriteOnly(f, loop, wrote)
+  if root < 0 && (wrote[root] ?? false) { return false }
+  return !pathHasField(k) || !(wrote[FIELD_STORE] ?? false)
+}
+
 // Whether variable `v` is a local or parameter that loop `loop` never writes.
 function notWrittenIn(f: IrFn, d: IrDu, v: i32, loop: i32): boolean {
   if f.irVars[v].vKind == "temp" { return false }
@@ -351,8 +472,8 @@ function notWrittenIn(f: IrFn, d: IrDu, v: i32, loop: i32): boolean {
   return true
 }
 
-// Whether local `v` is written only by a non-negative constant outside loop `loop` and by
-// `v = v + k` (`k` a positive constant) inside it, so it is never negative at the loop's head.
+// Whether local `v` is written only by non-negative constants outside loop `loop` and by steps
+// `v = v + k` (`k` a positive constant), so it is never negative at the loop's head.
 function countsUp(f: IrFn, d: IrDu, v: i32, loop: i32): boolean {
   if f.irVars[v].vKind != "local" { return false }
   const defs = irDuDefs(d, v)
@@ -363,7 +484,9 @@ function countsUp(f: IrFn, d: IrDu, v: i32, loop: i32): boolean {
     if kinds[k] != "assign" || defs[k] < 0 { return false }
     const a = f.irNodes[defs[k]]
     if !(a is SAssign) { return false }
-    if inside(d, defs[k], loop) {
+    // A step of `v` outside the loop (another loop's, an unroll's main trip) keeps it
+    // non-negative as one inside does.
+    if inside(d, defs[k], loop) || stepsUp(f, d, v, a.asSrc) {
       if !stepsUp(f, d, v, a.asSrc) { return false }
     } else if (
       !(a.asSrc is OImm)

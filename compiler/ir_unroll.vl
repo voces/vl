@@ -1,0 +1,212 @@
+// The partial-unroll decision, read off a rolled loop's IR whatever source loop built it: a loop
+// unrolls when its induction is proven, not by its spelling. The fact is an exit test `v < b` or
+// `v <= b` after nothing but lets, a bound `b` the loop never writes, a variable `v` the loop
+// writes only by a closing `v = v + 1`, and a cheap body: at most `UNROLL_MAX_NODES` statements
+// of the kinds a copy lowers to a few instructions, no call, no loop and no resize. The builder
+// writes the copies (`rangeUnrolledMain`), each reading `v + k` as a temp; this module only judges.
+import {
+  IrFn,
+  OImm,
+  OVar,
+  Opnd,
+  RGetField,
+  RGlobalGet,
+  RListGet,
+  RListLen,
+  RMemAccess,
+  RNumCast,
+  RNumWiden,
+  RPrimOp,
+  Rhs,
+  SArmSite,
+  SArmWrite,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SCellSet,
+  SCoalBox,
+  SDrop,
+  SEffect,
+  SForIn,
+  SGlobalSet,
+  SIf,
+  SIntSwitch,
+  SLet,
+  SListSet,
+  SLoop,
+  SRawOp,
+  SReturn,
+  SSetField,
+  SSwitch,
+  STrap,
+  irPushBodies,
+} from "./ir"
+import { irRhsEffect } from "./ir_effect"
+
+// The copies per main-loop trip, and the most statements a body may hold to be copied; chosen in
+// DECISIONS.md, "Small variable-trip range loops are unrolled 4x".
+export const UNROLL_COPIES = 4
+const UNROLL_MAX_NODES = 40
+
+// A proven induction: the variable, the bound, and whether the test admits the bound (`<=`).
+export type UnrollFact = { ufVar: i32, ufBound: Opnd, ufLe: boolean }
+
+// `cheapCount`'s keys beside the variables it records: the loop's own label, offset by
+// `TOP_LABEL`, and whether a branch reached it.
+const TOP_LABEL = -1000
+const TOP_REACHED = -1
+
+// The induction of the rolled loop body `body` of loop label `top`, or null when it is not proven
+// or the body is not cheap. `body` is the loop's own body: the exit test, the body, then the step
+// `t = v + 1`, `v = t` and the back edge; no other branch may reach `top`, since one would skip
+// the step. The bound is a constant or a variable, never a temp read afresh each pass.
+export function irUnrollFact(
+  f: IrFn,
+  body: i32[],
+  top: i32,
+): UnrollFact | null {
+  let at = 0
+  while at < body.length && f.irNodes[body[at]] is SLet { at = at + 1 }
+  if at >= body.length || body.length < at + 4 { return null }
+  const ex = f.irNodes[body[at]]
+  if !(ex is SIf) || ex.siThen.length != 0 || ex.siElse.length != 1 {
+    return null
+  }
+  if !(f.irNodes[ex.siElse[0]] is SBr) { return null }
+  const test = letRhs(f, body, at, ex.siCond)
+  if !(test is RPrimOp) || test.poArgs.length != 2 { return null }
+  if test.poOp != "lt" && test.poOp != "le" { return null }
+  const iv = test.poArgs[0]
+  const bound = test.poArgs[1]
+  if !(iv is OVar) || iv.ov < 0 || f.irVars[iv.ov].vKind != "local" {
+    return null
+  }
+  const v = iv.ov
+  const n = body.length
+  const step = f.irNodes[body[n - 3]]
+  const set = f.irNodes[body[n - 2]]
+  if !(f.irNodes[body[n - 1]] is SBr) || !(step is SLet) || !(set is SAssign) {
+    return null
+  }
+  if set.asDst != v || !(set.asSrc is OVar) || set.asSrc.ov != step.lDst {
+    return null
+  }
+  const r = step.lRhs
+  if !(r is RPrimOp) || r.poOp != "add" || r.poArgs.length != 2 { return null }
+  if !isVar(r.poArgs[0], v) || !isImm(r.poArgs[1], 1) { return null }
+  const wrote: {[i32]: boolean} = Map()
+  wrote[TOP_LABEL - top] = true
+  let cnt = 0
+  let k = at + 1
+  while k < n - 3 {
+    const c = cheapCount(f, body[k], wrote)
+    if c < 0 { return null }
+    cnt = cnt + c
+    if cnt > UNROLL_MAX_NODES { return null }
+    k = k + 1
+  }
+  if wrote[v] ?? false { return null }
+  if (
+    bound is OVar
+    && (bound.ov < 0
+      || f.irVars[bound.ov].vKind == "temp"
+      || (wrote[bound.ov] ?? false))
+  ) {
+    return null
+  }
+  if wrote[TOP_REACHED] ?? false { return null }
+  if !(bound is OVar) && !(bound is OImm) { return null }
+  return { ufVar: v, ufBound: bound, ufLe: test.poOp == "le" }
+}
+
+// The right side of the let among `body[0..at)` that defines temp `c`, or null.
+function letRhs(f: IrFn, body: i32[], at: i32, c: Opnd): Rhs | null {
+  if !(c is OVar) { return null }
+  let k = 0
+  while k < at {
+    const l = f.irNodes[body[k]]
+    if l is SLet && l.lDst == c.ov { return l.lRhs }
+    k = k + 1
+  }
+  return null
+}
+
+function isVar(o: Opnd, v: i32): boolean { return o is OVar && o.ov == v }
+
+function isImm(o: Opnd, k: i64): boolean { return o is OImm && o.oiBits == k }
+
+// The statements node `id` holds, itself included, recording each variable it writes into
+// `wrote`; -1 when one of them is outside the cheap set.
+function cheapCount(f: IrFn, id: i32, wrote: {[i32]: boolean}): i32 {
+  const node = f.irNodes[id]
+  match node {
+    SLet => {
+      if !cheapRhs(f, node.lRhs) { return -1 }
+      wrote[node.lDst] = true
+      return 1
+    }
+    SEffect => {
+      return if cheapRhs(f, node.efRhs) { 1 } else { -1 }
+    }
+    SAssign => {
+      wrote[node.asDst] = true
+      return 1
+    }
+    SListSet => {
+      return if namedList(f, node.lsV) { 1 } else { -1 }
+    }
+    SBr => {
+      if wrote[TOP_LABEL - node.brLabel] ?? false { wrote[TOP_REACHED] = true }
+      return 1
+    }
+    SBoundsCheck | SSetField | SGlobalSet | SReturn | STrap => {
+      return 1
+    }
+    SIf | SBlock => {
+      const subs: i32[][] = []
+      const pos: i32[] = []
+      irPushBodies(f, id, subs, pos)
+      let cnt = 1
+      for s in subs {
+        for k in s {
+          const c = cheapCount(f, k, wrote)
+          if c < 0 { return -1 }
+          cnt = cnt + c
+        }
+      }
+      return cnt
+    }
+    // A loop, a walk, a cell or arm write, a switch, a drop or a raw op is not copied.
+    SArmSite | SArmWrite | SCellSet | SCoalBox | SDrop | SForIn | SIntSwitch | SLoop | SRawOp | SSwitch => {
+      return -1
+    }
+  }
+}
+
+// Whether right side `r` is one a copy lowers to a few instructions: a primitive op, a cast or
+// widening, a list read or length through a named list (`namedList`), a field or global read, or
+// a memory access.
+function cheapRhs(f: IrFn, r: Rhs): boolean {
+  if r is RListGet { return namedList(f, r.lgV) }
+  if r is RListLen { return namedList(f, r.llV) }
+  const ok = r is RPrimOp
+    || r is RNumCast
+    || r is RNumWiden
+    || r is RListGet
+    || r is RListLen
+    || r is RGetField
+    || r is RGlobalGet
+    || r is RMemAccess
+  if !ok { return false }
+  const e = irRhsEffect(r)
+  return !e.rxCall && !e.rxWrite
+}
+
+// Whether list operand `o` is a local or parameter: a list read through a global, a field or a
+// fresh value re-reads its header in every copy, which costs more than the copies save.
+function namedList(f: IrFn, o: Opnd): boolean {
+  if !(o is OVar) || o.ov < 0 { return false }
+  const k = f.irVars[o.ov].vKind
+  return k == "local" || k == "param"
+}

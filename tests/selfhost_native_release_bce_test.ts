@@ -25,6 +25,10 @@ type Case = {
   guardsAtO?: "none" | "some";
   // The exact guard count at `-O`/`-O3`: the store's read is proven, the control's kept.
   dropsAtO?: number;
+  // Checked at every rung, plain included: `irBce` runs at all of them.
+  guardsAll?: "none" | "some";
+  // Two functions whose loops, element reads and guards must match in the plain `--names` build.
+  sameShape?: [string, string];
 };
 
 const CASES: Case[] = [
@@ -67,9 +71,18 @@ const CASES: Case[] = [
     dropsAtO: 3,
   },
   { fx: "kill-cell-store", out: ["14"], traps: true, guardsAtO: "some" },
+  {
+    fx: "while-unrolled",
+    out: ["1507509", "1507509"],
+    traps: false,
+    guardsAll: "none",
+    sameShape: ["rng", "wh"],
+  },
+  { fx: "slack-hand", out: ["500500"], traps: false, guardsAll: "none" },
+  { fx: "slack-over", out: ["1"], traps: true, guardsAll: "some" },
 ];
 
-const guardsOf = async (wasm: string): Promise<number> => {
+const watOf = async (wasm: string): Promise<string> => {
   const r = await new Deno.Command(WASM_DIS, {
     args: [wasm],
     stdout: "piped",
@@ -79,8 +92,25 @@ const guardsOf = async (wasm: string): Promise<number> => {
   if (!r.success) {
     throw new Error(`wasm-dis ${wasm}: want exit 0, got ${r.code}`);
   }
-  const wat = new TextDecoder().decode(r.stdout);
-  return (wat.match(/\(i32\.(?:ge_u|le_u)$/gm) ?? []).length;
+  return new TextDecoder().decode(r.stdout);
+};
+
+const guardsOf = async (wasm: string): Promise<number> =>
+  ((await watOf(wasm)).match(/\(i32\.(?:ge_u|le_u)$/gm) ?? []).length;
+
+// Function `name`'s loops, element reads and guards in a `--names` build's text.
+const shapeOf = (wat: string, name: string): string => {
+  const at = wat.search(new RegExp(`^ \\(func \\$${name}@`, "m"));
+  if (at < 0) {
+    throw new Error(`want function ${name} in the --names build, got none`);
+  }
+  const rest = wat.slice(at + 1);
+  const end = rest.search(/^ \(func /m);
+  const body = end < 0 ? rest : rest.slice(0, end);
+  const n = (re: RegExp) => (body.match(re) ?? []).length;
+  return `loops ${n(/\(loop/g)} reads ${n(/array\.get/g)} guards ${
+    n(/\(i32\.(?:ge_u|le_u)$/gm)
+  }`;
 };
 
 for (const c of CASES) {
@@ -128,6 +158,43 @@ for (const c of CASES) {
             throw new Error(
               `${c.fx} ${rung}: want exit 0, got ${r.code}: ${r.err.trim()}`,
             );
+          }
+          if (c.guardsAll !== undefined) {
+            const g = await guardsOf(out);
+            if (c.guardsAll === "none" && g !== 0) {
+              throw new Error(
+                `${c.fx} ${rung || "plain"}: want no list guard, got ${g}`,
+              );
+            }
+            if (c.guardsAll === "some" && g === 0) {
+              throw new Error(
+                `${c.fx} ${rung || "plain"}: want its guard kept, got none`,
+              );
+            }
+          }
+          if (rung === "" && c.sameShape !== undefined) {
+            const named = `${tmp}/n.wasm`;
+            const nb = await vl([
+              "build",
+              `${DIR}/${c.fx}.vl`,
+              "--names",
+              "-o",
+              named,
+            ]);
+            if (nb.code !== 0) {
+              throw new Error(
+                `${c.fx}: --names build failed: ${nb.err.trim()}`,
+              );
+            }
+            const wat = await watOf(named);
+            const [a, b] = c.sameShape.map((f) => shapeOf(wat, f));
+            if (a !== b) {
+              throw new Error(
+                `${c.fx}: want ${c.sameShape[0]} and ${
+                  c.sameShape[1]
+                } alike\n  ${a}\n  ${b}`,
+              );
+            }
           }
           if (rung !== "" && c.guardsAtO !== undefined) {
             const g = await guardsOf(out);
