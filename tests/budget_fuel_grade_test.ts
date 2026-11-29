@@ -12,7 +12,19 @@ const BASE_UNSET = {
   SELF_COMPILE_BASE_FUEL: "",
   SELF_COMPILE_BASE_COLLECTIONS: "",
   SELF_COMPILE_BASE_LIVE_KIB: "",
+  SELF_COMPILE_BASE_ALLOCS: "",
+  SELF_COMPILE_BASE_ALLOC_BYTES: "",
 };
+
+// A stand-in for the allocation census: prints one row of $FAKE_ALLOCS allocations and
+// $FAKE_ALLOC_BYTES bytes, whatever it is asked.
+const FAKE_CENSUS = `#!/bin/sh
+printf '{"total_count":%s,"total_bytes":%s}\\n' "\${FAKE_ALLOCS:-100}" "\${FAKE_ALLOC_BYTES:-1000}"
+`;
+async function fakeCensus(dir: string): Promise<string> {
+  await Deno.writeTextFile(`${dir}/census.sh`, FAKE_CENSUS);
+  return `sh ${dir}/census.sh`;
+}
 
 // The host's own `$VL_GC_STATS=1` line, as the copying collector prints it.
 function gcLine(coll: number, live: number): string {
@@ -27,6 +39,10 @@ type Case = {
   live?: number;
   baseColl?: number;
   baseLive?: number;
+  allocs?: number;
+  allocBytes?: number;
+  baseAllocs?: number;
+  baseAllocBytes?: number;
 };
 
 async function grade(c: Case): Promise<{ code: number; out: string }> {
@@ -53,7 +69,16 @@ async function grade(c: Case): Promise<{ code: number; out: string }> {
       BASELINE: `${dir}/baseline.json`,
       LEDGER: `${dir}/ledger.txt`,
       ...BASE_UNSET,
+      ALLOC_CENSUS: await fakeCensus(dir),
+      FAKE_ALLOCS: String(c.allocs ?? 100),
+      FAKE_ALLOC_BYTES: String(c.allocBytes ?? 1000),
     };
+    if (c.baseAllocs !== undefined) {
+      env.SELF_COMPILE_BASE_ALLOCS = String(c.baseAllocs);
+    }
+    if (c.baseAllocBytes !== undefined) {
+      env.SELF_COMPILE_BASE_ALLOC_BYTES = String(c.baseAllocBytes);
+    }
     if (c.base === "none") env.SELF_COMPILE_BASE = "none";
     else env.SELF_COMPILE_BASE_FUEL = c.base;
     if (c.baseColl !== undefined) {
@@ -159,6 +184,41 @@ Deno.test("fuel grade: collections and peak live are graded on the base", async 
   );
 });
 
+// ALLOCATION, on the same base: the count and the field bytes, each past +1%.
+Deno.test("fuel grade: allocations and allocated bytes are graded on the base", async () => {
+  const at = {
+    fuel: G,
+    base: String(G),
+    baseline: G,
+    baseAllocs: 1000000,
+    baseAllocBytes: 50000000,
+  };
+  expect(
+    "under the tier",
+    await grade({ ...at, allocs: 1009000, allocBytes: 50400000 }),
+    0,
+    "allocations per PR: +0.90%",
+  );
+  expect(
+    "count past the tier",
+    await grade({ ...at, allocs: 1011000, allocBytes: 50000000 }),
+    1,
+    "SELF-COMPILE allocations ROSE +1.10%",
+  );
+  expect(
+    "bytes past the tier",
+    await grade({ ...at, allocs: 1000000, allocBytes: 50600000 }),
+    1,
+    "SELF-COMPILE allocated bytes ROSE +1.20%",
+  );
+  expect(
+    "no base reading",
+    await grade({ fuel: G, base: String(G), baseline: G }),
+    0,
+    "no base reading, not graded",
+  );
+});
+
 // THE BASE CACHE. A throwaway checkout (the script and the file it sources, then two commits of
 // compiler/) and a stand-in host whose every build writes $FAKE_SEED and, fueled, prints
 // $FAKE_FUEL, so the base's L2 is measured and cached with no real build.
@@ -253,6 +313,7 @@ async function gradeOnBase(
       XDG_CACHE_HOME: `${co}/cache`,
       FAKE_SEED: seed,
       FAKE_FUEL: String(fuel),
+      ALLOC_CENSUS: await fakeCensus(dir),
     },
     stdout: "piped",
     stderr: "piped",
