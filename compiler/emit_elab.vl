@@ -5021,6 +5021,48 @@ function elabArmAt(ix: i32, m: i32, from: i32, pts: i32[]) {
   return 0
 }
 
+// Two closed signatures at which the arms of a call through a tagged set, in instance `from`, reach
+// a member of a function set their arguments hold, where two arms reach it at different ones; else
+// none.
+// An arm reaching such a member at two signatures, or at none, decides nothing.
+function elabArmsReachedSigs(arms: i32[], from: i32): i32[] {
+  const none: i32[] = []
+  let first = -1
+  for a in arms {
+    const k = elabCallInstFrom(a, from)
+    if k < 0 || k >= ekDecl.length { return none }
+    const ms: i32[] = []
+    const an = nodeAt(a)
+    for x in if an is Call { an.callArgs } else { none } {
+      const st = fnTagSetOfTy(nodeTyIxOf(parenPeelIx(x)))
+      if st >= 0 && !fnTagSetIsTagged(st) {
+        for m in fnTagMembers(st) {
+          if !i32ListHas(ms, m) { ms.push(m) }
+        }
+      }
+    }
+    if ms.length == 0 { return none }
+    let sig = -1
+    for kk in ekReach[k] ?? [] {
+      if (
+        kk >= 0
+        && kk < ekDecl.length
+        && i32ListHas(ms, ekDecl[kk])
+        && !(elabGuessKeys[kk] ?? false)
+      ) {
+        const ft = elabSubstClosed(nodeTyIxOf(ekDecl[kk]), kk)
+        if ft < 0 || tyHasInferHole(ft) { return none }
+        if sig >= 0 && !tySameSealed(sig, ft) { return none }
+        sig = ft
+      }
+    }
+    if sig < 0 { return none }
+    if first < 0 { first = sig }
+    else if !tySameSealed(first, sig) { return [first, sig] }
+  }
+  return none
+}
+
 // The check's error at each call through a tagged set whose arms, in one instance, deliver results
 // of one shape holding closures of two signatures at one place: the call's result is read at one
 // signature, so the other closure is called at a type it does not take (D17964). This is the
@@ -5034,12 +5076,27 @@ function elabArmClosureSigsCheck() {
     while from < ekDecl.length && !raised {
       let r0 = -1
       let at = -1
+      let open = false
       for a in arms {
         const k = elabCallInstFrom(a, from)
         const r = if k >= 0 { elabResultOf(k) } else { -1 }
-        if r < 0 || !tysClosed([r]) { at = -2 }
-        else if r0 < 0 { r0 = r }
-        else if at == -1 && elabFnSlotDiff(r0, r) > 0 { at = r }
+        if r < 0 || !tysClosed([r]) || tyHasInferHole(r) {
+          at = -2
+          open = true
+        } else if r0 < 0 {
+          r0 = r
+        } else if at == -1 && elabFnSlotDiff(r0, r) > 0 {
+          at = r
+        }
+      }
+      // Arms keyed at a set binding they leave open still differ where each reaches a member of
+      // that set at its own closed signature: the call's one result cannot hold both.
+      if open && at == -2 {
+        const two = elabArmsReachedSigs(arms, from)
+        if two.length == 2 {
+          r0 = two[0]
+          at = two[1]
+        }
       }
       if at >= 0 {
         const d0 = T.diags.length
