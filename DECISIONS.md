@@ -13562,3 +13562,11 @@ list guard. Two reasons: it is the proof plain builds have (`ir_bce` runs under 
 `SRangeLoop` copy reads `v + k` at an offset the IR does not carry. It retires with `SRangeLoop`
 at I8 (`ir-design-2026-11.md` §1.2), when range loops lower as native `SLoop`s with the copies
 as real `v + k` temps. The coordinator ruled it, lane COV-START built it.
+
+## Emitted struct types are `final` unless something subtypes them (coordinator ruling, 2026-11-29) — D17954
+
+A cast or test against a non-final type cannot be one exact type-id compare, so a type with no
+subtype is written `sub final`. Union unboxing step 2 measured it: union-member records emitted
+non-final made the self-compile 34% slower in wall time, and `sub final` removed it. D622's
+prefix-subtype leaves are the one family still written non-final (D17954). Ruled by the
+coordinator, found by lane COV-IS.
