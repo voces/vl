@@ -16,7 +16,7 @@ import {
   idSlotHeldTy,
   idSlotTaggedTy,
 } from "./elab_fn_id"
-import { elabFnSetOf, elabTyClosed, fnSetGroupRep } from "./check_elab_cap"
+import { elabFnSetOf, elabTyClosed } from "./check_elab_cap"
 import { recEnclosingFn, recRetSoleCall } from "./check_fit_rules"
 import {
   elabReadNames,
@@ -659,6 +659,7 @@ import {
 } from "./emit_bundle"
 import {
   repCanonId,
+  repPinTyOverRow,
   repRowId,
   repRowOfTyStruct,
   repShadowOn,
@@ -1931,9 +1932,9 @@ function monoArgTyNameRep(ix: i32, fnIx: i32, cax: i32, tyOut: i32[]): string {
       if own != "" { return own }
     }
     if si >= 0 {
-      tyOut[0] = monoPinRowTy(
-        si,
-        monoPinValTy(unwrapParen(ix), fnIx),
+      tyOut[0] = repPinTyOverRow(
+        if si < sTyIx.length { sTyIx[si] } else { -1 },
+        elabNodeTyOrChecked(unwrapParen(ix), fnIx),
         "monoArgTyNameRep",
       )
       return sNames[si]
@@ -1969,68 +1970,6 @@ function monoArgTyNameRep(ix: i32, fnIx: i32, cax: i32, tyOut: i32[]): string {
   const up = monoPinAnnSpelling(ut)
   if up != "" { tyOut[0] = ut }
   return up
-}
-
-// The type a pin takes for a value of type `valTy` stored at row `si`. A row is keyed by storage,
-// so its type names the sets of whichever member interned it: a closed `valTy` holding other sets
-// is the pin. An open `valTy` leaves the row's type, the only one there is.
-function monoPinRowTy(si: i32, valTy: i32, speller: string): i32 {
-  const rt = if si >= 0 && si < sTyIx.length { sTyIx[si] } else { -1 }
-  if rt < 0 || rt >= T.tys.length || !fnTagHoldsTy(rt) { return rt }
-  const t = if monoPinSetsDiffer(rt, valTy) { valTy } else { rt }
-  monoPinSetsCheck(t, valTy, speller)
-  return t
-}
-
-// `monoPinRowTy` for field `fi` of row `si`, read by a value of type `valTy`.
-function monoPinFieldTy(si: i32, fi: i32, valTy: i32, speller: string): i32 {
-  const ft = sFieldElemTyIxAt(si, fi)
-  if ft < 0 || ft >= T.tys.length || !fnTagHoldsTy(ft) { return ft }
-  const t = if monoPinSetsDiffer(ft, valTy) { valTy } else { ft }
-  monoPinSetsCheck(t, valTy, speller)
-  return t
-}
-
-// The non-null type value `ix` has in instance `fnIx`.
-function monoPinValTy(ix: i32, fnIx: i32): i32 {
-  const t = elabNodeTyOrChecked(ix, fnIx)
-  return if t >= 0 && t < T.tys.length { nonNullTy(t) } else { -1 }
-}
-
-// Whether closed `valTy` names other function sets than `rowTy` does, by set group.
-function monoPinSetsDiffer(rowTy: i32, valTy: i32): boolean {
-  if valTy < 0 || valTy >= T.tys.length || tyHasTyVar(valTy) { return false }
-  return monoTySetGroups(rowTy, 0) != monoTySetGroups(valTy, 0)
-}
-
-// The pin a speller chose names the value's own sets: a pin naming another member's sets would
-// dispatch an id through the wrong table, so it is a failure naming the speller.
-function monoPinSetsCheck(pin: i32, valTy: i32, speller: string) {
-  if monoPinSetsDiffer(pin, valTy) {
-    emitFail(
-      speller
-        + ": a pin spelled from a row's type names another member's function sets",
-    )
-  }
-  return 0
-}
-
-// The set groups the tagged function leaves of `t` name, in field order, as text.
-function monoTySetGroups(t: i32, depth: i32): string {
-  if t < 0 || t >= T.tys.length || depth > 8 { return "" }
-  const a = tyAt(t)
-  if a is TyFunc {
-    const s = fnTagSetOfTy(t)
-    return if fnTagTyIsTagged(t) && s >= 0 { i32ToStr(fnSetGroupRep(s)) + "," } else { "" }
-  }
-  if a is TyArray { return "[" + monoTySetGroups(tyElemOf(a), depth + 1) + "]" }
-  if a is TyNullable { return monoTySetGroups(a.nInner, depth + 1) }
-  if a is TyObj {
-    let o = "{"
-    for f in a.objFieldTypes { o = o + monoTySetGroups(f, depth + 1) + ";" }
-    return o + "}"
-  }
-  return ""
 }
 
 // Whether row `si` boxes, as a union or nullable, a field record type `ty` holds as a bare
@@ -2143,10 +2082,9 @@ function monoArgTyNameProjected(
       if fi >= 0 && sFieldTypeAt(rsi, fi) == FC_STRUCT {
         // The field's recorded record type, when a struct row holds it: the pin is its type,
         // spelled by the naming rule.
-        const fet = monoPinFieldTy(
-          rsi,
-          fi,
-          monoPinValTy(ix, fnIx),
+        const fet = repPinTyOverRow(
+          sFieldElemTyIxAt(rsi, fi),
+          elabNodeTyOrChecked(ix, fnIx),
           "monoArgTyNameProjected",
         )
         const et = if fet >= 0 { nonNullTy(fet) } else { -1 }
@@ -5549,7 +5487,11 @@ function monoAnonRowListTy(name: string, listTy: i32): i32 {
   if base[0] != '#' { return -1 }
   const si = structIndexByName(base)
   if si < 0 || si >= sTyIx.length || sTyIx[si] < 0 { return -1 }
-  let ty = monoPinRowTy(si, monoPinClosedOrNone(t), "monoAnonRowListTy")
+  let ty = repPinTyOverRow(
+    sTyIx[si],
+    monoPinClosedOrNone(t),
+    "monoAnonRowListTy",
+  )
   while depth > 0 {
     ty = mkArrayTy(ty)
     depth = depth - 1
@@ -18240,8 +18182,9 @@ function monoCoerceAtValueParams(n: Call, dfe: i32, ctx: i32): i32 {
   const an = monoCalleeAnnNode(n.callFn, ctx)
   // An un-annotated callee (a list element, a field, a loop variable) spells its recorded type.
   const own = tyNameOf(an) == "" || fromElab
-  // An annotated callee's arity is its annotation's, which is a function type and not its nullable.
-  const at = nodeTyIxOf(an)
+  // An annotated callee's arity is its annotation's function type, read through a nullable.
+  const at0 = nodeTyIxOf(an)
+  const at = if at0 >= 0 && at0 < T.tys.length { nonNullTy(at0) } else { at0 }
   const af = if at >= 0 && at < T.tys.length { tyAt(at) } else { tyAt(0) }
   const nparts = if af is TyFunc { af.fnParamTypes.length } else { -1 }
   if !own && nparts < 0 { return 0 }
@@ -18252,16 +18195,21 @@ function monoCoerceAtValueParams(n: Call, dfe: i32, ctx: i32): i32 {
     && (own || i < nparts)
   ) {
     const pt = f.fnParamTypes[i]
-    // A nullable function slot takes a function value as a function slot does (D9820).
-    if (
-      pt >= 0
+    const closed = pt >= 0
       && pt < T.tys.length
-      && (tyAt(pt) is TyFunc || tyNulFuncInner(pt) >= 0)
       && !tyHasTyVar(pt)
       && !tyHoldsHole(pt)
+    // A nullable function slot takes a function value as a function slot does (D9820).
+    if (
+      closed
+      && (tyAt(pt) is TyFunc || tyNulFuncInner(pt) >= 0)
       && nodeAt(unwrapParen(n.callArgs[i])) is Ident
       && monoFnParamTypeAt(dfe, i) < 0
     ) {
+      if monoCoerceFnValueName(n.callArgs[i], ctx, pt) < 0 { return -1 }
+    } else if closed && monoFlowIsLit(unwrapParen(n.callArgs[i])) {
+      // A literal delivers its functions at the slots the flow table pins, as at a declared
+      // callee's annotated parameter (D17929).
       if monoCoerceFnValueName(n.callArgs[i], ctx, pt) < 0 { return -1 }
     }
     i = i + 1
