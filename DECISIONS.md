@@ -13685,3 +13685,13 @@ subtype is written `sub final`. Union unboxing step 2 measured it: union-member 
 non-final made the self-compile 34% slower in wall time, and `sub final` removed it. D622's
 prefix-subtype leaves are the one family still written non-final (D17954). Ruled by the
 coordinator, found by lane COV-IS.
+
+## An empty list whose element type is fixed is not vacuous for `is` (coordinator ruling, 2026-11-29) — D18013, bounds D16970 by D16342
+
+An annotated empty list's element type is its annotation: `const e: f64[] = []` is an `f64[]`, so
+`e is i32[]` is false, at top level and in every instance a hole function makes for it. The
+vacuity of "an empty list fits every test of its kind" (D16047, D16970) applies only to an
+UNWRITTEN list, one no annotation and no write has fixed; an annotation is a write of the type
+(D16342). D4771's value fit for an empty list keeps the arm of an instance live only where the
+instance cannot tell a fixed list from an unwritten one, which today is a type parameter's
+default (D18003). Ruled by the coordinator on lane COV-CALL's finding.
