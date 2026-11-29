@@ -13562,3 +13562,21 @@ list guard. Two reasons: it is the proof plain builds have (`ir_bce` runs under 
 `SRangeLoop` copy reads `v + k` at an offset the IR does not carry. It retires with `SRangeLoop`
 at I8 (`ir-design-2026-11.md` §1.2), when range loops lower as native `SLoop`s with the copies
 as real `v + k` temps. The coordinator ruled it, lane COV-START built it.
+
+## A record a set's dispatched calls judge at one field call is built at the closure rep (coordinator ruling, 2026-11-29) — D17917
+
+A call through a set of named members judges its record arguments at each member's own calls
+through the record's function field, the reader a direct call of a member uses
+(`judgeSetMemberFieldCalls`, holes bound positionally as a set call binds a member's result). When
+every member asks one instance the record is built there, and the elaboration keys each member at
+the set's rep from the same binding (`elabSetMemberRepRows`). So a record whose function field only
+dispatched calls reach is now built with a closure at that field, not stored as a tagged set's id:
+`y2`'s module grows 506 → 607 bytes, with the same output. That is the named price; over the corpus
+it moves 5 D17925 fixtures (+55 to +101 bytes) and no bench program.
+
+The build and the tag decision must agree on that field's storage. Today the build runs first
+(`pinSolve`, then `fnTagDecide`), and the decision reads the built closure type, so it does not tag
+the field's set; `elabBuiltFieldTagged` (emit_elab.vl) asserts the agreement after the decision.
+The storage stage of L2 S3.4d may revisit this once the tag decision's inputs are decided before
+the build. Ruled by the coordinator, built by lane I8-PREP; the members-differ case stays loud
+(D17941).
