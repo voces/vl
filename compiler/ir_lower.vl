@@ -55,7 +55,6 @@ import {
   luOvLocalEnter,
   luOvLocalLeave,
   optLeafArmOf,
-  boxPayloadHeapSet,
 } from "./wasmEmit"
 import {
   atomPayloadTail,
@@ -813,6 +812,7 @@ import {
   structFieldPlain,
   tagIsArmOf,
   variantFieldPlain,
+  HoleBox,
 } from "./emit_plan_union"
 import {
   CoalBoxArm,
@@ -5515,12 +5515,10 @@ function nulNicheEq(r: RNulNicheEq) {
 // takes the payload from an `anyref` once-slot; one that writes nothing (a pass, a niche's slot)
 // follows the value. A `null` or a literal leaves its immediate unread.
 function boxOp(r: RToBox) {
-  // A box built inside this one's payload sets its own heap, so this box's is put back after.
-  const ph = payloadBuiltHeap(r.bxV)
-  const was = boxPayloadHeapSet(ph)
-  const out = boxOpIn(r)
-  boxPayloadHeapSet(was)
-  return out
+  const p = r.bxPlan
+  if p.hbArm != "rec" && p.hbArm != "obj" { return boxOpIn(r, p) }
+  const built: HoleBox = { hbArm: p.hbArm, hbKind: p.hbKind, hbSrc: payloadBuiltHeap(r.bxV) }
+  return boxOpIn(r, built)
 }
 
 // The heap a record literal payload `o` is built at, from the `RMakeRec` that defines it; -1 for
@@ -5537,9 +5535,8 @@ function payloadBuiltHeap(o: Opnd): i32 {
   return if row < sHeapIdx.length { sHeapIdx[row] } else { -1 }
 }
 
-function boxOpIn(r: RToBox) {
+function boxOpIn(r: RToBox, p: HoleBox) {
   const fnIx = lw.irAt
-  const p = r.bxPlan
   if p.hbArm == "ladder" { return irLMiss("box plan") }
   // A numeric union re-boxed member by member: its box stashed, then legacy's dispatch.
   if p.hbArm == "numRebox" {
