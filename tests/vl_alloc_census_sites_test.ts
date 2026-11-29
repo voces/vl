@@ -3,9 +3,17 @@
 // backing), and counts each function's calls to the `__grow_*` helpers. The control is
 // tests/fixtures/alloc-census/grow.vl, counted by hand in its header. No assertion library.
 
-import { ROOT } from "./support/tree.ts";
+import { exists, ROOT, seedPresent } from "./support/tree.ts";
 
-Deno.test("alloc-census --sites: the hand-counted growth of 1,000 pushes", async () => {
+// It builds and runs through the vl binary and the seed, so it skips without them, as the
+// seed-backed suites do (and a SELFHOST_NATIVE_ALIGN=1 run without the seed throws).
+const ENABLED = exists(`${ROOT}/scripts/vl-host/target/release/vl`) &&
+  seedPresent(`${ROOT}/build/vl-compiler.wasm`);
+
+Deno.test({
+  name: "alloc-census --sites: the hand-counted growth of 1,000 pushes",
+  ignore: !ENABLED,
+}, async () => {
   const { code, stdout, stderr } = await new Deno.Command("deno", {
     args: [
       "run",
