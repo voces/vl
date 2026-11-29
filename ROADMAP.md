@@ -69,7 +69,7 @@ unmeasured.
 | 2 gate guest allocation beside fuel; time the collector once | adopted | START-2 |
 | 3 count full check passes per build | adopted, first: it decides 12/13 | START-2 |
 | 4 frame-time probe in bench/ | adopted | START-2 |
-| 5 document -O/-O3 as size rungs, naming map-string and struct-aos | adopted | START-2 |
+| 5 document what -O/-O3 buy | adopted, corrected on the 2026-11-29 sweep (coordinator ruling 2026-11-29): they are not size rungs only. They shrink the module and usually speed it up (geomean 0.96× and 0.95× of the default build over 47 benchmarks), but `-O` slows seven by more than 10% ([cli-design.md](docs/internals/cli-design.md), "What the rungs buy in speed"), and map-string is a tie | START-2 |
 | 6 build all IR before lowering any | adopted, one serialized IR lane | COV-START, after range-loop PR 1 |
 | 7 DFE, then SCC inlining, then effect summaries, then LVN, then header hoist/LICM | adopted, in that order, each on the fuel ratchet | COV-START, after 6 |
 | 8 identical-body folding at lowering | adopted | COV-CALL, after D17894 |
