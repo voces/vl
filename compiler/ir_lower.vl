@@ -32,6 +32,7 @@ import {
 } from "./emit_rep"
 import { luOvEnter, luOvLeave } from "./emit_elab"
 import {
+  BOX_ARM_ANY,
   armIndexWriteArmsOf,
   armIndexWriteDrop,
   armIndexWritePayload,
@@ -40,6 +41,9 @@ import {
   asgParkedFieldTail,
   asgParkedMapTail,
   asgWiderRowTail,
+  boxNew,
+  boxPayload,
+  boxPlanSelf,
   coalFieldPlanOfOpt,
   emitInitGuard,
   emitOptLeafHead,
@@ -976,6 +980,7 @@ import {
   sTy,
   uBoxIdx,
   uBoxNewEnd,
+  uDeclared,
   uFieldCount,
   uVarRow,
   uVarTyIx,
@@ -1857,8 +1862,8 @@ function rawOp(r: RRawOp) {
   for a in r.rwArgs { irLOpnd(a) }
   const h = r.rwHeap
   match r.rwOp {
-    "struct.get" => fbStructGet(h, r.rwImm)
-    "struct.new" => fbStructNew(h)
+    "struct.get" => if uDeclared && h == uBoxIdx && r.rwImm == 1 { boxPayload(BOX_ARM_ANY) } else { fbStructGet(h, r.rwImm) }
+    "struct.new" => if uDeclared && h == uBoxIdx { boxNew(false) } else { fbStructNew(h) }
     "array.get" => fbArrayGet(h)
     "array.new_default" => fbArrayNewDefault(h)
     "array.len" => fbArrayLen()
@@ -5550,16 +5555,17 @@ function boxOp(r: RToBox) {
     return holeBoxTail(p, r.bxAt, fnIx)
   }
   if lead { return holeBoxTail(p, r.bxAt, fnIx) }
+  // A record arm that is its own box is the value just written; no tag or box goes round it.
+  if boxPlanSelf(p, r.bxAt, fnIx) { return holeBoxTail(p, r.bxAt, fnIx) }
   if p.hbArm == "atom" || p.hbArm == "atomList" { atomPayloadTail(p.hbKind) }
-  if p.hbArm == "narrowBox" { fbStructGet(uBoxIdx, 1) }
+  if p.hbArm == "narrowBox" { boxPayload(BOX_ARM_ANY) }
   const any: u8[] = [VT_ANYREF]
   const s = irOnceSlot(any)
   fbLocalSet(s)
   if holeBoxHead(p, r.bxAt, fnIx) < 0 { return -1 }
   fbLocalGet(s)
   if p.hbArm == "nulMap" { return holeBoxTail(p, r.bxAt, fnIx) }
-  fbStructNew(uBoxIdx)
-  return 0
+  return boxNew(boxPlanSelf(p, r.bxAt, fnIx))
 }
 
 // Whether payload `v` may be written after a head pushed ahead of it: an immediate, a variable read
@@ -8275,7 +8281,7 @@ function sinkClose() {
   fbEnd()
   fbLocalGet(unionSinkBase)
   fbLocalGet(unionSinkBase + 1)
-  fbStructNew(uBoxIdx)
+  boxNew(false)
   return 0
 }
 

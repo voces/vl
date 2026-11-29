@@ -231,7 +231,7 @@ import {
   arrowSetSplit,
 } from "./check_arrow_facts"
 import { fnDeclParent } from "./check_decl_scan"
-import { identDeclOf, identFromDecl } from "./symbols"
+import { declOrigOf, identDeclOf, identFromDecl } from "./symbols"
 import { recFnValueLeaves } from "./check_type_shape"
 import { identFnDeclOf } from "./check_scopes"
 import { declIsExportedFn } from "./check_exp_obs"
@@ -436,6 +436,7 @@ export function fnTagDecide(rootIx: i32) {
   if !ftLate {
     ftRetryRefused = []
     ftFactDecided = []
+    ftNeverTagged = []
     ftLateRan = false
     ftCheckTagged = []
     ftFrozen = []
@@ -756,6 +757,7 @@ let ftFrozen: i32[] = []
 // through a tagged set lacks an arm, 40 when one meets a key the check's facts lacked.
 export function fnTagRedecide(rootIx: i32): i32 {
   ftWas = fnTagTaggedSets()
+  const never0 = ftNeverTagged.length
   if !ftLateRan {
     ftCheckTagged = ftWas
     ftRecsCheck = ftRecs.length
@@ -767,10 +769,30 @@ export function fnTagRedecide(rootIx: i32): i32 {
   ftLate = false
   while T.diags.length > d0 { T.diags.pop() }
   const now = fnTagTaggedSets()
+  // A set the last round keyed tagged that this decision leaves a closure is never tagged again, so
+  // the next round keys it as the program ends with it, and the rounds cannot oscillate.
+  for w in ftWas {
+    if !i32ListHas(now, w) { ftNeverTag(w, FT_NEVER_UNTAGGED) }
+  }
   if !ftFactsCoverInstances(mintFactRows()) { return 40 }
   if !ftArmsCovered(mintFactRows()) { return 20 }
   const second = if ftLateOutsideExclusions() >= 0 { 10 } else { 0 }
-  return second + (if now.length > ftWas.length { 1 } else { 0 })
+  const fresh = ftNeverTagged.length > never0
+  return second + (if now.length > ftWas.length || fresh { 1 } else { 0 })
+}
+
+// Why a set is never tagged: the decision after an elaboration untagged it.
+const FT_NEVER_UNTAGGED = 1
+
+// The sets no later decision tags, each with the reason its producer gave; a fact only grows within
+// one compile, so the elaboration's rounds converge.
+let ftNeverTagged: i32[] = []
+
+// Records that no decision tags set `s` again, for reason `why`; the one writer every producer calls.
+function ftNeverTag(s: i32, why: i32) {
+  if s < 0 || why <= 0 || i32ListHas(ftNeverTagged, s) { return 0 }
+  ftNeverTagged.push(s)
+  return 0
 }
 
 // The sets the check decided from the arrow rule's facts.
@@ -1353,6 +1375,15 @@ export function ftValueConvertAt(c: i32): boolean {
   return cn is Call && fnTagValueDstOf(c) >= 0 && ftCallFreshLits(cn)
 }
 
+// How call `c`'s fresh record result converts at a closing destination: 1 where the checker noted
+// the delivery (`ftValueConvertAt`), 2 where it is fresh at every depth (`ftCallFreshDeep`) and is
+// noted nowhere, 0 for neither.
+export function ftValueConvertKind(c: i32): i32 {
+  if ftValueConvertAt(c) { return 1 }
+  const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+  return if cn is Call && ftCallFreshDeep(cn) { 2 } else { 0 }
+}
+
 // The callee node of site `c`'s value arm for member `d`, the member's own value there; -1 for none.
 export function fnTagValueArmCalleeOf(c: i32, d: i32): i32 {
   if fnTagValueDstOf(c) < 0 { return -1 }
@@ -1919,6 +1950,7 @@ function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
     if !i32ListHas(ftWas, s) { return false }
     if !i32ListHas(ftFrozen, s) { ftFrozen.push(s) }
   }
+  if i32ListHas(ftNeverTagged, s) { return false }
   ftP.s.push(s)
   ftP.leaves.push(leaves)
   ftP.ids.push(ids)
@@ -5847,6 +5879,50 @@ export function ftCallFreshLits(c: Call): boolean {
     const ln = if l >= 0 && l < P.nodes.length { nodeAt(l) } else { null }
     if !(ln is ObjLit) && !ftListOfRecLits(l) { return false }
   }
+  return true
+}
+
+// Whether call `c` names an un-annotated function, or an instance of one, every value of which is
+// a record literal whose record fields are record literals in their turn, at every depth: each
+// call hands back a record no other handle holds, so a field-by-field copy is seen by none.
+function ftCallFreshDeep(c: Call): boolean {
+  // A callee mono renamed to its instance resolves by declaration, not by scope.
+  const fs = identFnDeclOf(c.callFn)
+  const fd0 = if fs >= 0 { fs } else { identDeclOf(c.callFn) }
+  // A minted instance stands for its template, whose body is the one the checker typed.
+  const orig = if fd0 >= 0 { declOrigOf(fd0) } else { -1 }
+  const fd = if orig >= 0 { orig } else { fd0 }
+  const fn = if fd >= 0 && fd < P.nodes.length { nodeAt(fd) } else { null }
+  if !(fn is FuncDecl) || fn.fnRet >= 0 { return false }
+  const leaves = recFnValueLeaves(fd)
+  if leaves.length == 0 { return false }
+  for lf in leaves {
+    if !ftLitFreshDeep(parenPeelIx(lf), []) { return false }
+  }
+  return true
+}
+
+// Whether literal `l` writes every field holding a record as a record literal; `path` holds the
+// literals above it.
+function ftLitFreshDeep(l: i32, path: i32[]): boolean {
+  const n = if l >= 0 && l < P.nodes.length { nodeAt(l) } else { null }
+  if n is ArrayLit {
+    for e in n.arrElems {
+      if !ftLitFreshDeep(parenPeelIx(e), path) { return false }
+    }
+    return true
+  }
+  if !(n is ObjLit) || i32ListHas(path, l) { return false }
+  path.push(l)
+  for fi in n.objFields {
+    const f = nodeAt(fi)
+    if !(f is FieldInit) { return false }
+    const v = parenPeelIx(f.fiValue)
+    const vt = nodeTyIxOf(v)
+    const rec = vt >= 0 && vt < T.tys.length && tyAt(nonNullTy(vt)) is TyObj
+    if rec && !ftLitFreshDeep(v, path) { return false }
+  }
+  path.pop()
   return true
 }
 

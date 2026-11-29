@@ -73,6 +73,12 @@ sites).
 | union-member instancing (COV-CALL, check_union_inst.vl, #10914) | gated on `RBox` arms all `RPrim` (`unionArmsStoreMembers`)                                                                                                                                                                     | unchanged for primitive members; D17899's aggregate members become cheaper: the instance's statically decided `is` reads the id or nothing                                           | nothing; D17899 simplifies                                                                                                                                                                                                   |
 | adapters                                                        | retag chains between unions (`emitWideRetagChain`, `emitBoxAtomRetagMembers`, `emitMapRetagTail`, `emitAsUnionOpt`); T8.3 function adapters (`fvaAdapt`) never touch records                                                   | widening between all-record unions is identity                                                                                                                                       | the record cases of the retag chains                                                                                                                                                                                         |
 
+**Built differently (coordinator, 2026-11-29):** no `RRecUnion` rep kind. Every union keeps the
+`(ref null $uBox)` valtype; `$uBox` became the tag-only root that each id-carrying record subtypes,
+so a record built at its arm's own heap is its own box and every other payload sits in `$uBoxP`.
+That moves no rep-layer kind, leaves every tag read alone, and unboxes mixed unions' record arms
+too.
+
 ## 4. Same-shape twins
 
 `buildVariantTwins` (emit_union_atoms.vl) collapses members whose layouts are
