@@ -13701,6 +13701,7 @@ mixed join, is the route that would replace it.
 
 The retry was vetoed until its control set (`c-retry-controls` in the distilled named cells) and
 tests/cases both showed 0 runs -> not-runs under it. The veto was lifted on that reading: over
-tests/cases' 11,809 programs, 0 lost and 1 gained; the distilled corpus unchanged; the self-compile
-byte-identical with the guards on or off; L2 fuel +0.13%. Ruled by the coordinator, built by lane
-CENSUS.
+tests/cases, 0 lost and 1 gained, in both drain orders; the distilled corpus unchanged; the
+self-compile byte-identical with the guards on or off; L2 fuel +0.05%; every bench's fuel and
+allocations unchanged, so the retry buys programs that run, not speed. Ruled by the coordinator,
+built by lane CENSUS.
