@@ -624,6 +624,7 @@ import {
   tailCallIdx,
   tailCallVoid,
   uBoxIdx,
+  uBoxPIdx,
   uBoxNewEnd,
   uFieldCount,
   uFieldStart,
@@ -710,6 +711,9 @@ import {
   wULEB,
   wValI32,
   wValRef,
+  fbSubOf,
+  fbUnionBoxRootType,
+  fbUnionBoxPayloadType,
 } from "./emit_bytes"
 import { modIdOrderNames } from "./modid"
 import {
@@ -1288,7 +1292,7 @@ function emitFuncCode(out: u8[], fnIx: i32, fnPos: i32) {
       fbEnd() // 0x0b end — the exit block
       fbLocalGet(unionSinkBase)
       fbLocalGet(unionSinkBase + 1)
-      fbStructNew(uBoxIdx)
+      fbStructNew(uBoxPIdx)
     }
     fbPushRetExtra()
     fbRetExtra = []
@@ -5503,14 +5507,12 @@ function tsEntryAt(idx: i32, what: string) {
 // row in neither role, which is final.
 function tsSubHeader(si: i32) {
   const sup = sSuperAt(si)
-  if sup >= 0 {
-    wU8(80) // 0x50 sub
-    wULEB(1)
-    wULEB(sHeapIdx[sup])
-  } else if sSubbedAt(si) {
-    wU8(80) // 0x50 sub
-    wULEB(0)
+  if sup >= 0 { return fbSubOf(sHeapIdx[sup]) }
+  // A root that carries the variant id is a union box (`armSelfBoxed`).
+  if si >= 0 && si < sHeapIdx.length && vidHeapIs(sHeapIdx[si]) {
+    return fbSubOf(uBoxIdx)
   }
+  if sSubbedAt(si) { return fbSubOf(-1) }
   return 0
 }
 
@@ -5578,15 +5580,13 @@ function tsVariant(vi: i32) {
   return 0
 }
 
-function tsUnionBox() {
-  tsEntryAt(uBoxIdx, "union box")
-  wU8(95)  // 0x5f struct (union box)
-  wU8(2)   // 2 fields
-  wU8(127) // field 0 tag: 0x7f i32
-  wU8(0)   // immutable
-  wU8(110) // field 1 value: 0x6e anyref
-  wU8(0)   // immutable
-  return 0
+function tsUnionBox(slot: i32) {
+  if slot == 0 {
+    tsEntryAt(uBoxIdx, "union box")
+    return fbUnionBoxRootType()
+  }
+  tsEntryAt(uBoxPIdx, "union payload box")
+  return fbUnionBoxPayloadType(uBoxIdx)
 }
 
 // The per-rep value boxes — each a one-field immutable struct `{ rep }` carrying a scalar
@@ -5905,7 +5905,7 @@ function tsMvMap(mvs: i32) {
 function tsEmitEntry(kind: i32, slot: i32) {
   if kind == TSK_STRUCT { return tsStruct(slot) }
   if kind == TSK_VARIANT { return tsVariant(slot) }
-  if kind == TSK_UNION_BOX { return tsUnionBox() }
+  if kind == TSK_UNION_BOX { return tsUnionBox(slot) }
   if kind == TSK_VALUE_BOX { return tsValueBox(slot) }
   if kind == TSK_I32_ARRAY { return tsI32Array() }
   if kind == TSK_STR_BACK { return tsStrBack() }

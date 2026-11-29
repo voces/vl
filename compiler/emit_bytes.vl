@@ -185,6 +185,7 @@ import {
   strCatSlotIx,
   strTrioMinted,
   uBoxIdx,
+  uBoxPIdx,
   uBoxNewEnd,
   uDeclared,
   unionSinkBase,
@@ -1243,6 +1244,7 @@ export function fbI32Load() {
 let vidHeaps: {[i32]: i32} = Map()
 export function vidHeapsReset() {
   vidHeaps = Map()
+  vidSplit = Map()
   return 0
 }
 // Marks heap `heapIdx` as carrying the id; `id` is its union member's tag, or -1 for a heap that
@@ -1250,7 +1252,14 @@ export function vidHeapsReset() {
 export function vidHeapSet(heapIdx: i32, id: i32) {
   const was = vidHeaps[heapIdx] ?? -2
   if was == -2 || (was == -1 && id >= 0) { vidHeaps[heapIdx] = id }
+  if was >= 0 && id >= 0 && id != was { vidSplit[heapIdx] = true }
   return 0
+}
+// The heaps two members of different tags share, whose id names neither alone.
+let vidSplit: {[i32]: boolean} = Map()
+// Whether heap `heapIdx` carries `tag` as its id, and only that tag's members sit on it.
+export function vidHeapIdIs(heapIdx: i32, tag: i32): boolean {
+  return (vidHeaps[heapIdx] ?? -2) == tag && tag >= 0 && !(vidSplit[heapIdx] ?? false)
 }
 export function vidHeapIs(heapIdx: i32): boolean {
   return (vidHeaps[heapIdx] ?? -2) != -2
@@ -1258,6 +1267,34 @@ export function vidHeapIs(heapIdx: i32): boolean {
 // The id's field in a struct type: an immutable `i32`, ahead of the record's own fields.
 export function fbVidFieldDecl() {
   wU8(0x7f) // i32
+  wU8(0) // immutable
+  return 0
+}
+// A `sub` header: non-final, with supertype `sup`, or none when `sup` is -1.
+export function fbSubOf(sup: i32) {
+  wU8(0x50) // sub
+  if sup >= 0 {
+    wULEB(1)
+    wULEB(sup)
+  } else {
+    wULEB(0)
+  }
+  return 0
+}
+// The union box root, `(sub (struct (field i32)))`: the tag alone.
+export function fbUnionBoxRootType() {
+  fbSubOf(-1)
+  wU8(0x5f) // struct
+  wULEB(1)
+  return fbVidFieldDecl()
+}
+// The box of an arm that is not its own box, `(sub $root (struct (field i32) (field anyref)))`.
+export function fbUnionBoxPayloadType(root: i32) {
+  fbSubOf(root)
+  wU8(0x5f) // struct
+  wULEB(2)
+  fbVidFieldDecl()
+  wU8(0x6e) // anyref
   wU8(0) // immutable
   return 0
 }
@@ -1273,7 +1310,8 @@ export function fbStructNew(heapIdx: i32) {
   wULEB(heapIdx)
   // Leave the return sink's cursor on a UNION-box construction (see `uBoxNewEnd`): the
   // rewrite is legal only while this instruction is still the last one written.
-  if heapIdx == uBoxIdx { uBoxNewEnd = wPos() }
+  if heapIdx == uBoxPIdx { uBoxNewEnd = wPos() }
+  if heapIdx == uBoxIdx { emitFail("emitProgram: internal: the union box root was built") }
   return 0
 }
 // ── string header accessors ───────────────────────────────────────────────────
@@ -1327,6 +1365,9 @@ export function fbStructGet(heapIdx: i32, field: i32) {
       )
     }
     fbNnElideEnd = -1
+  }
+  if heapIdx == uBoxIdx && field != 0 {
+    emitFail("emitProgram: internal: a box payload was read off the root")
   }
   wU8(GC_PREFIX) // 0xfb GC prefix
   const pk = packedFields[heapIdx * 65536 + field] ?? 0

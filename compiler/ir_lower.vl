@@ -52,6 +52,11 @@ import {
   luOvLocalEnter,
   luOvLocalLeave,
   optLeafArmOf,
+  boxNew,
+  boxPayload,
+  BOX_ARM_ANY,
+  BOX_ARM_NONREC,
+  armSelfBoxed,
 } from "./wasmEmit"
 import {
   atomPayloadTail,
@@ -823,6 +828,7 @@ import {
   structFieldPlain,
   tagIsArmOf,
   variantFieldPlain,
+  HoleBox,
 } from "./emit_plan_union"
 import {
   CoalBoxArm,
@@ -989,6 +995,7 @@ import {
   sHeapIdx,
   sTy,
   uBoxIdx,
+  uBoxPIdx,
   uBoxNewEnd,
   uFieldCount,
   uVarRow,
@@ -1871,8 +1878,8 @@ function rawOp(r: RRawOp) {
   for a in r.rwArgs { irLOpnd(a) }
   const h = r.rwHeap
   match r.rwOp {
-    "struct.get" => fbStructGet(h, r.rwImm)
-    "struct.new" => fbStructNew(h)
+    "struct.get" => if h == uBoxIdx && r.rwImm == 1 { boxPayload(BOX_ARM_ANY) } else { fbStructGet(h, r.rwImm) }
+    "struct.new" => if h == uBoxIdx { boxNew(BOX_ARM_NONREC) } else { fbStructNew(h) }
     "array.get" => fbArrayGet(h)
     "array.new_default" => fbArrayNewDefault(h)
     "array.len" => fbArrayLen()
@@ -5618,16 +5625,25 @@ function boxOp(r: RToBox) {
     return holeBoxTail(p, r.bxAt, fnIx)
   }
   if lead { return holeBoxTail(p, r.bxAt, fnIx) }
+  // A record arm that is its own box is the value just written; no tag or box goes round it.
+  if armSelfBoxed(boxArmOfPlan(p)) { return holeBoxTail(p, r.bxAt, fnIx) }
   if p.hbArm == "atom" || p.hbArm == "atomList" { atomPayloadTail(p.hbKind) }
-  if p.hbArm == "narrowBox" { fbStructGet(uBoxIdx, 1) }
+  if p.hbArm == "narrowBox" { boxPayload(BOX_ARM_ANY) }
   const any: u8[] = [VT_ANYREF]
   const s = irOnceSlot(any)
   fbLocalSet(s)
   if holeBoxHead(p, r.bxAt, fnIx) < 0 { return -1 }
   fbLocalGet(s)
   if p.hbArm == "nulMap" { return holeBoxTail(p, r.bxAt, fnIx) }
-  fbStructNew(uBoxIdx)
-  return 0
+  return boxNew(boxArmOfPlan(p))
+}
+
+// The box arm plan `p` builds: its variant for a record arm, else `BOX_ARM_NONREC`.
+function boxArmOfPlan(p: HoleBox): i32 {
+  return match p.hbArm {
+    "rec" | "obj" | "recCopy" | "narrowBox" => p.hbKind
+    "null" | "pass" | "memberBox" | "atom" | "atomList" | "lit" | "atomStr" | "atomAsStr" | "nulNiche" | "nulBool" | "numRebox" | "refList" | "armLit" | "mapScalar" | "mapBox" | "map" | "nulMap" | "clo" | "retag" | "wideRetag" | "ladder" => BOX_ARM_NONREC
+  }
 }
 
 // Whether payload `v` may be written after a head pushed ahead of it: an immediate, a variable read
@@ -8345,7 +8361,7 @@ function sinkClose() {
   fbEnd()
   fbLocalGet(unionSinkBase)
   fbLocalGet(unionSinkBase + 1)
-  fbStructNew(uBoxIdx)
+  boxNew(BOX_ARM_NONREC)
   return 0
 }
 
