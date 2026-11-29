@@ -938,6 +938,7 @@ import {
 } from "./emit_if_arm_values"
 import { ArrLitArm, forInLoopAt, forInPairSlotOf } from "./emit_plan_list"
 import {
+  FC_F32,
   ListKind,
   bankSpanRow,
   bankedRowsDrop,
@@ -1444,11 +1445,28 @@ function primOp(r: RPrimOp) {
 
 function floatRem(a: Opnd[], atF32: boolean) {
   if gHelpF64Rem < 0 || a.length != 2 { return irLMiss("float rem helper") }
+  // A right operand staged on the stack is taken before the left is widened, so the left is
+  // widened under it through a slot (`spillTop`).
+  if atF32 && stackValOf(a[1]) {
+    irLOpnd(a[0])
+    irLOpnd(a[1])
+    const slots = [objOrderStashSlot("f32", FC_F32, 0)]
+    spillTop(slots)
+    f64RemOperandTail(true)
+    reloadTop(slots)
+    f64RemOperandTail(true)
+    return f64RemCallTail(true)
+  }
   for x in a {
     irLOpnd(x)
     f64RemOperandTail(atF32)
   }
   return f64RemCallTail(atF32)
+}
+
+// Whether operand `o` is a value staged on the stack (`lwStackVal`), taken only from the top.
+function stackValOf(o: Opnd): boolean {
+  return o is OVar && o.ov >= 0 && o.ov < lwStackVal.length && lwStackVal[o.ov]
 }
 
 // Whether global `g` has the cell a pre-pass assigns before any body is emitted, or is an
@@ -2048,14 +2066,24 @@ function recSpillHead(row: i32, variant: boolean, n: i32) {
     slots.push(stashSlotAt(row, fi, variant))
     fi = fi + 1
   }
-  fi = n - 1
+  spillTop(slots)
+  recHead(row, variant)
+  reloadTop(slots)
+  return 0
+}
+
+// With one value per slot of `slots` on the stack, the last on top: each set into its slot, top
+// first, so what is written next lands below them; `reloadTop` reads them back in order.
+function spillTop(slots: i32[]) {
+  let fi = slots.length - 1
   while fi >= 0 {
     fbLocalSet(slots[fi])
     fi = fi - 1
   }
-  recHead(row, variant)
+}
+
+function reloadTop(slots: i32[]) {
   for sl in slots { fbLocalGet(sl) }
-  return 0
 }
 
 // The variant id `row`'s `struct.new` takes before its fields, when its heap carries one.
