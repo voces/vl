@@ -783,7 +783,8 @@ export class Interp {
   }
 
   // The declared type an operand reads at, where its spelling names one: a variable's, a field of
-  // a record so typed, a list element, a cast's target, a call's declared result; else null.
+  // a record so typed, a list element or map value, a cast's target, a call's declared result;
+  // else null.
   staticTy(e: Expr, env: Env, depth = 0): Ty | null {
     if (depth > 20) return null;
     switch (e.k) {
@@ -804,7 +805,8 @@ export class Interp {
         const o = this.staticTy(e.e, env, depth + 1);
         if (!o || mentionsParam(o, env)) return null;
         const r = this.resolve(o, env);
-        return r.k === "list" ? r.el : null;
+        if (r.k === "list") return r.el;
+        return r.k === "map" ? { k: "union", arms: [r.val, { k: "null" }] } as Ty : null;
       }
       case "call": {
         if (e.f.k !== "id") return null;
