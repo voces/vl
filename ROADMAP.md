@@ -56,6 +56,30 @@ that owns each one. The detail lives in that doc, and each fact has one home.
 8. **`Buf` memory safety:** fix or accept (open-rulings §E,
    [Track B](docs/roadmap/track-b-codegen.md)).
 
+## Compiler review 2026-11-29: adopted items
+
+From [the review](docs/internals/compiler-review-2026-11-29.md), §5. Coordinator ruling, 2026-11-29.
+
+| item | ruling | owner |
+|---|---|---|
+| 1 bench sweep (+ -O, V8←VL columns) and per-benchmark guest-fuel ratchet | adopted | START-2 |
+| 2 gate guest allocation beside fuel; time the collector once | adopted | START-2 |
+| 3 count full check passes per build | adopted, first: it decides 12/13 | START-2 |
+| 4 frame-time probe in bench/ | adopted | START-2 |
+| 5 document -O/-O3 as size rungs, naming map-string and struct-aos | adopted | START-2 |
+| 6 build all IR before lowering any | adopted, one serialized IR lane | COV-START, after range-loop PR 1 |
+| 7 DFE, then SCC inlining, then effect summaries, then LVN, then header hoist/LICM | adopted, in that order, each on the fuel ratchet | COV-START, after 6 |
+| 8 identical-body folding at lowering | adopted | COV-CALL, after D17894 |
+| 9 never-written fields immutable | adopted | COV-CALL, after 8 |
+| 10, 11, 17 scalar replacement, unboxed nullable scalars, value types | adopted, after 7 | unassigned |
+| 12, 13 checker structures, worklist | waiting on item 3's reading | unassigned |
+| 14 incremental check by module | with L2 | unassigned |
+| 15 compiler allocation | after item 2's gate exists | unassigned |
+| 16 native collector story | owner's call (product direction) | owner |
+| 24 nominal variants | owner's call (L4 was the owner's ruling 2026-11-14) | owner |
+| 22, 26, 27 second engine in CI, arithmetic fuzz gate, chained seed | adopted | the next lane to free up |
+| 18–21, 23, 25 | noted, not scheduled | — |
+
 ## Parked: ruled low priority, or built on ask
 
 - `vl test --trace` inline run values, and `vl compile` to a standalone executable.
