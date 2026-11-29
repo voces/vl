@@ -160,6 +160,16 @@ function skipReasons(rows: Row[]) {
   for (const [k, n] of [...c].sort((a, b) => b[1] - a[1]).slice(0, 25)) console.log(`  ${String(n).padStart(6)}  ${k}`);
 }
 
+// A manifest expectation is the cell's stdout with leading and trailing whitespace stripped, the
+// form the corpus grader compares (`stripWs`, scripts/lib/common.vl: Python's `isspace` set); the
+// oracle's lines are put in that form before they meet it, so a final `print("")` is not a
+// difference the expectation could have recorded.
+const WS = "[\\t\\n\\v\\f\\r\\x1c-\\x1f \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]+";
+const EDGE_WS = new RegExp(`^${WS}|${WS}$`, "g");
+export function asExpectation(out: string[]): string[] {
+  const text = (out.length ? out.join("\n") + "\n" : "").replace(EDGE_WS, "");
+  return text === "" ? [] : text.split("\n");
+}
 function distilled(args: string[]): number {
   const root = "scripts/silent-sweep/distilled";
   const gradesPath = flag(args, "--grades") ?? root + "/baseline.jsonl";
@@ -182,7 +192,7 @@ function distilled(args: string[]): number {
       const cls = grades.get(cell);
       const o = interpret(src);
       if (!cls) { rows.push({ cell, verdict: "SKIP", why: "no grade" }); continue; }
-      const j = judge(o, { cls: classOf(cls), out: null }, expect);
+      const j = judge(o.kind === "ok" ? { ...o, out: asExpectation(o.out) } : o, { cls: classOf(cls), out: null }, expect);
       rows.push({ cell, verdict: j.v, why: j.why });
     }
   }
