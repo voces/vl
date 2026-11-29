@@ -4588,7 +4588,7 @@ function elabOneAt(k: i32) {
     if ix >= elabGenTy.length { continue }
     const ps = elabNodeTys[ix] ?? []
     ps.push(k)
-    ps.push(elabCapTy[ix] ?? -1)
+    ps.push(elabCapValueTy(ix, elabCapTy[ix] ?? -1))
     elabNodeTys[ix] = ps
     elabRowNote(elabTyRowCol, ix)
   }
@@ -12463,6 +12463,45 @@ function elabParamRowRoot(x: i32, fn: FuncDecl, depth: i32): i32 {
     steps = steps + 1
   }
   return -1
+}
+
+// Call `ix`'s type in the instance the walk just checked, `t` as captured: a call whose value is a
+// generic function left open takes the closed function type its destination names, else the one
+// every call through the un-annotated `const` it initialises makes in this instance (D17985).
+function elabCapValueTy(ix: i32, t: i32): i32 {
+  if t < 0 || t >= T.tys.length || !(tyAt(t) is TyFunc) { return t }
+  if !tyHasInferHole(t) && !tyHasTyVar(t) { return t }
+  if !(nodeAt(ix) is Call) { return t }
+  const cx = elabClosedFnCtx(ix)
+  if cx >= 0 { return cx }
+  if ix >= cwIxCoveredLen() || cwIxUpKind[ix] != CW_UP_LETINIT { return t }
+  const up = cwIxUp[ix]
+  const ln = if up >= 0 && up < P.nodes.length { nodeAt(up) } else { null }
+  if !(ln is LetDecl) || ln.letKw != "const" || ln.letType >= 0 { return t }
+  let r = -1
+  for c in elabSlotHolderCalls(up) {
+    const ct = elabCapCallFnTy(c)
+    if ct < 0 || r >= 0 && !tySameSealed(r, ct) { return t }
+    r = ct
+  }
+  return if r >= 0 { r } else { t }
+}
+
+// The function type call `c` is made at in the instance the walk just checked, or -1.
+function elabCapCallFnTy(c: i32): i32 {
+  const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+  if !(cn is Call) { return -1 }
+  const ps: i32[] = []
+  let i = 0
+  while i < cn.callArgs.length {
+    if i < cn.callArgNames.length && cn.callArgNames[i] != "" { return -1 }
+    const ax = parenPeelIx(cn.callArgs[i])
+    if ax < 0 || nodeAt(ax) is Spread { return -1 }
+    ps.push(widenLitTy(elabCapTy[ax] ?? nodeTyIxOf(ax)))
+    i = i + 1
+  }
+  const ft = mkFuncTy(ps, elabCapTy[c] ?? nodeTyIxOf(c))
+  return if ft >= 0 && elabTyClosed(ft) && !tyHasInferHole(ft) { ft } else { -1 }
 }
 
 // Records `t` as call `ix`'s type at instance `k` where the re-check left it open: a callee whose
