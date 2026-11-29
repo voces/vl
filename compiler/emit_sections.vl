@@ -1,7 +1,6 @@
 import { regionsReset } from "./binding_regions"
 import { unionInstNote } from "./check_union_inst"
 import { instVecDeliveryClose } from "./check_bind_adopt"
-import { repSlotOfKind } from "./emit_rep_slot"
 import { spellTyShadowSweep } from "./emit_union_atoms"
 import { monoPinSpellShaped } from "./pin_spell"
 import { tagRepNameFn } from "./emit_shape_intern"
@@ -173,7 +172,6 @@ import {
   repReset,
   repShadowSweep,
   repTyIsVariant,
-  repVariantShapeRowOf,
   repVariantShapesPrime,
   rlElemKindAt,
   rowFieldStorageFn,
@@ -390,7 +388,7 @@ import {
   envCacheFes,
   envCacheTys,
   externIdxAt,
-  fRetStructIdx,
+  fRetKind,
   fRetVoid,
   fa128Ty,
   fa32Ty,
@@ -743,20 +741,14 @@ import {
   envSlotShift,
   fnHasEnvParam,
   fnRecordedRetTyFn,
-  fnRetRefListSlot,
   fnReturnsClosure,
   globalCellKind,
-  inferredRetMapSlot,
   letCellSlot,
   rsResetUseIx,
 } from "./emit_classify"
 import { fnSigIdxOfFn, fnSigIsClosure } from "./emit_closure_sites"
 import { rowBoolI32Agree } from "./emit_field_codes"
-import {
-  callsByCalleeReset,
-  globalIndexOf,
-  inferredRetKindCore,
-} from "./emit_fn_ret_kinds"
+import { callsByCalleeReset, globalIndexOf } from "./emit_fn_ret_kinds"
 import { fnUnionRetSinkOk } from "./emit_fn_scans"
 import {
   resetLitAtoms,
@@ -772,16 +764,11 @@ import { scopePop, scopePush, scopeUnbind } from "./emit_mv_slots"
 import { addLocalSlot } from "./emit_local_slots"
 import {
   fnUnionLetSinkOk,
-  mapAnnShape,
-  nulVariantIndexOf,
   paramStructIdxOf,
   repLadderABSweep,
   resetAnonPinLitTy,
   resetRetMapFlight,
-  retStructRowIndex,
-  tyAnnRefListSlot,
   vtKindOfParam,
-  vtKindOfType,
 } from "./emit_nullable_rets"
 import { registerSharedReadUnion } from "./emit_obj_lit_fits"
 import { binRemFloatNeed } from "./emit_ref_list_kinds"
@@ -5271,86 +5258,18 @@ function emitOneFuncType(ti: i32) {
       // A function VALUE return (un-annotated; its tail is a function value) — kind 14.
       wU8(1 + nRetCaps)
       fbValtype("closure", -1)
-    } else if fn.fnRet < 0 {
-      // UN-ANNOTATED return: the INFERRED kind (fnRetColsFromRecorded set the same
-      // stored `fRetKind` slot the annotation path fills). i32 when nothing matched.
-      wU8(1 + nRetCaps) // 1 result
-      // The inferred result kind from the single shared mapping (`inferredRetKindCore`), so this
-      // site and `cloRetValKind` cannot drift on a scalar/list/ref kind. The slot follows the kind:
-      // struct index for a struct/nullable-struct ref, the element wrapper for a ref list, the map
-      // shape for a map; every other kind needs no per-function slot.
-      const infKind = inferredRetKindCore(ti)
-      let infSlot = -1
-      if (
-        infKind == "struct"
-        || infKind == "nulstruct"
-        || infKind == "nulreflist"
-        || infKind == "u8list"
-        || infKind == "nulu8list"
-      ) {
-        infSlot = fRetStructIdx[ti]
-      }
-      if infKind == "reflist" {
-        infSlot = fnRetRefListSlot(ti)
-        // The returned lists are built at rows, or hold function sets, no one list row joins.
-        if infSlot == -2 {
-          emitFail(
-            "emitProgram: the lists this function returns are built at different rows, so its inferred list result has none",
-          )
-        }
-      }
-      // A concrete-variant inferred result (kind 8) — the variant index, from the same companion
-      // column the struct kinds read. The annotated path below has carried the variant through
-      // its own arm all along; the inferred half had no arm and resolved -1, which
-      // `fbValtype`'s bounds guard would turn into a loud `ref valtype with no interned shape` rather than a wrong heap type.
-      if infKind == "variant" { infSlot = fRetStructIdx[ti] }
-      // D1562 — the nullable-variant twin, from the same companion column, and the signature half
-      // of the pair `cloRetValSlot` answers at the call site. The annotated ladder further down carries it through `nulVariantIndexOf`; the inferred half had no arm, so `fbValtype` took -1 and refused the module at check rc 0.
-      if infKind == "nulvariant" { infSlot = fRetStructIdx[ti] }
-      // A map/nullable-map result carries its value shape, from the one home that also seeds the
-      // constructor inside the body (`inferredRetMapSlot`): the assignment cell's shape for an
-      // implicit-return assignment, the return expression's otherwise. The `nulmap` half had no arm and defaulted to -1.
-      if infKind == "map" || infKind == "nulmap" {
-        infSlot = inferredRetMapSlot(ti)
-      }
-      fbValtype(infKind, infSlot)
     } else {
-      wU8(1 + nRetCaps) // 1 result
-      // A `T[]` return is kind 5 — its second `fbValtype` arg is the ref-list TABLE
-      // SLOT for the element type (`retStructRowIndex` is -1 for a ref array), so the
-      // result valtype selects THIS function's element wrapper, not slot 0's.
-      const retKind = vtKindOfType(fn.fnRet)
-      // A record result is emitted at the row `buildFnMap` stored for the annotation.
-      const isRec = retKind == "struct" || retKind == "nulstruct"
-      let retSlot = if isRec && ti < fRetStructIdx.length { fRetStructIdx[ti] } else { retStructRowIndex(fn.fnRet) }
-      if retKind == "reflist" { retSlot = tyAnnRefListSlot(fn.fnRet) }
-      // A packed list's slot is its row.
-      if retKind == "u8list" || retKind == "nulu8list" {
-        retSlot = repSlotOfKind(retKind, nodeTyIxOf(fn.fnRet))
+      // The result row's kind, at the slot `cloRetValSlot` derives from its kind and type.
+      wU8(1 + nRetCaps)
+      const rk = fRetKind[ti]
+      const rs = cloRetValSlot(ti)
+      // The returned lists are built at rows, or hold function sets, no one list row joins.
+      if rk == "reflist" && rs == -2 {
+        emitFail(
+          "emitProgram: the lists this function returns are built at different rows, so its inferred list result has none",
+        )
       }
-      // A NULLABLE ref-array return (`<ref-array> | null`, kind 18) — its slot is the INNER
-      // ref-list element wrapper (`tyAnnRefListSlot` strips the `| null` before resolving), so the
-      // `(ref null $wrapper)` result valtype selects THIS function's element wrapper.
-      if retKind == "nulreflist" { retSlot = tyAnnRefListSlot(fn.fnRet) }
-      // A string-keyed MAP return's slot is the map SHAPE (mono ⇒ -1, or the value type's mv
-      // slot for a `string`-valued map), so the result valtype selects THIS map's `$mapStruct`.
-      if retKind == "map" { retSlot = mapAnnShape(fn.fnRet) }
-      // A NULLABLE map return (`{[string]: V} | null`, kind `nulmap`) — the SAME map SHAPE selects
-      // its `(ref null $mapStruct)` result valtype (`mapAnnShape` is `| null`-aware).
-      if retKind == "nulmap" { retSlot = mapAnnShape(fn.fnRet) }
-      // A `: Cat` concrete-variant return is kind 8 — its `fbValtype` slot is the VARIANT
-      // index (`variantHeap(vi)`), which `retStructRowIndex` (struct rows only) misses.
-      // The row follows `vtKindOfType`'s kind, so a structural twin of an arm takes that arm's
-      // row, read off the recorded type rather than the rendered annotation.
-      if retKind == "variant" {
-        retSlot = repVariantShapeRowOf(nodeTyIxOf(fn.fnRet))
-      }
-      // A `Circle | null` return (kind `nulvariant`) — the VARIANT index under the null,
-      // which the `(ref null $variantHeap(vi))` result valtype indexes. `retStructRowIndex` is
-      // -1 for it (`collectS` gives a variant no struct row), the same reason every
-      // nullable sibling above carries its own line in this ladder.
-      if retKind == "nulvariant" { retSlot = nulVariantIndexOf(fn.fnRet) }
-      fbValtype(retKind, retSlot)
+      fbValtype(rk, rs)
     }
     let rci = 0
     while rci < nRetCaps {

@@ -13508,11 +13508,35 @@ type so one is chosen": a union value holds one function, so choosing an arm sil
 arbitrary, a design refusal rather than a capability gap. One that fits none keeps the assign
 refusal. The coordinator ruled it, lane START-2 built it.
 
+## A function's result row stores its kind and slots; its type is derived at use (coordinator ruling, 2026-11-28) — D17891, D17906
+
+The readers of a function's result rep read its `buildFnMap` row: `fRetKind`, and the slot one
+derivation (`cloRetValSlot`) takes from the kind and the result type. The type itself is not stored.
+It is `cloRetResultTy`, the annotation's type or `fnRetBuiltTy`, read at use. The built type is a
+late fact: a stamped row or an open list's built type settles during emit, after the row is written,
+so a type snapshotted at the writer named an earlier type id than the one the function is built at
+(31 oracle cases). Its -1s were reads made before `buildFnMap` had built the row, not missing
+rows. A second writer is what the fold exists to remove. "Derived at use" is sound only
+once nothing reads the type before it settles, which is not true on master today: a signature key
+is read before the stamped and open-list types settle, and those paths mint. That is D17906, and
+until it lands this ruling holds the readers to one derivation, not to a settled one. The
+coordinator ruled it, amending an earlier ruling that stored the type; lane I8-PREP built it.
+
+Amended by D17906 (coordinator ruling, 2026-11-29): the type is now stored, minted once at the
+row's recorded writer (`fRetTy`, filled in `fnRetColsFromRecorded`), and `cloRetResultTy` reads it.
+The objection above is withdrawn for these: the type was not late, only re-minted. In 29 of the 31
+cases every reading from `recordedVoidFns#2` on is `tyEqSealed` to the final type, and two calls in
+a row already gave different ids, because the derivation adds a fresh copy for an open,
+tie-moving or function-holding list element. A read made before the row is complete still derives.
+The 2 cases whose type does change during body emission take the row's copy; they are D17906's open
+half.
+
 ## The eta re-check does not refuse a call through a set the first check tagged (coordinator ruling, 2026-11-28) — D17107, D17896
 
 - `fnTagDecide` runs twice when the eta re-check is asked for. The coordinator ruled the tag decisions monotone across that restart: a set the first check tagged is not un-tagged by the re-check, which applies the first check's plan for it (as the decision after the elaboration keeps the check's plans).
 - **Narrowed by CENSUS, approved by the coordinator 2026-11-28:** the re-check applies a first-check plan only where a call through that set would otherwise be refused. The broad form, applying every first-check plan before the re-check decides, lost 7 closures fixtures (runs → not-runs, among them `fn-choice-bound-as-callback.vl` and `written-let-of-hole-fns-results-agree-at-hole-arg.vl`).
 - The narrowed form is a fallback keyed on an outcome; it exists because the two checks still disagree (D17896). It retires when D17896 makes the re-check agree with the first check: then the broad form must run all 7 fixtures, and the narrowing is deleted.
+- **Superseded by "decide once from run 2's attributed facts" (coordinator ruling, 2026-11-28).** Run 1 is provisional; the re-check, which has the eta adapters and the let-wide retype, makes the one decision, reading each adapter node as the delivery it replaces. The broad form is not reinstated: run 1's plans carry stale leaf types (D17896's classification), so no run-1 plan reaches run 2, and the narrowed fallback is deleted when D17896 builds that attribution.
 
 ## Functions whose results differ join covariantly (coordinator ruling, 2026-11-28) — D17862
 
@@ -13529,3 +13553,11 @@ reaches no adapter, so there the join still needs both sets and a set-less choic
 check reject it was (D17897 is the annotated spelling's emit gap). Parameters that differ are
 not joined here; that needs a meet of the parameters. Ruled by the coordinator, built by lane
 COV-IS; the position matrix is `scripts/capability-probes/matrix/covariant-fn-join.matrix.vl`.
+
+## A range loop's list guard keeps its legacy proof until I8 (coordinator ruling, 2026-11-28)
+
+`rangeProvenIndex` stays the one proof for `SRangeLoop`, at every rung; `ir_bce` proves every other
+list guard. Two reasons: it is the proof plain builds have (`ir_bce` runs under `-O` only), and an
+`SRangeLoop` copy reads `v + k` at an offset the IR does not carry. It retires with `SRangeLoop`
+at I8 (`ir-design-2026-11.md` §1.2), when range loops lower as native `SLoop`s with the copies
+as real `v + k` temps. The coordinator ruled it, lane COV-START built it.

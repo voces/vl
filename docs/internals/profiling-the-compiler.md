@@ -694,6 +694,44 @@ Source grew from 298,771 to 310,731 lines (+4.0%), and fuel grew 41.9%.
 - No other interval moved more than 1%. The baseline is rewritten at `1cadabfaa` (134.99G):
   the rise is attributed row by row, and D6130 stays open to carry the avoidable part.
 
+## Measured 2026-11-29 — full check passes per build, across the corpus
+
+The compiler review's item 3 (`compiler-review-2026-11-29.md` §5.1): whether the checker's cost is
+the re-check loop or the single pass. `VL_CHECK_COST=1` already counts the passes (above), so this
+is a reading, not a new counter. Taken with the fixpoint seed of master `f51da585e` plus #10898 (D17905):
+
+    find tests/cases -name '*.vl' ! -path '*/modules/*' | while read f; do
+      VL_CHECK_COST=1 vl build "$f" -o /tmp/c.wasm 2>&1 | grep -E '^\[check-cost\] .*: pass(es)? '
+    done
+
+The self-compile (`compiler/entry.vl`) runs **one** pass, cause `first`, in 39.6 s wall; its arena
+holds 110,638 rows, 27,298 distinct and 10,857 solved. Over the 9,563 programs:
+
+| full check passes | programs |
+| --: | --: |
+| 0 (a parse error stops before the check) | 84 |
+| 1 | 8,798 (92.0%) |
+| 2 | 624 |
+| 3 | 55 |
+| 7 | 2 (`objects/error-width-record-slot-two-layouts`, `objects/width-record-through-forwarding-chain-runs`) |
+
+The re-check passes by cause: `pin:literal` 248, `etaAgain` 207, `pin:lamRet` 176,
+`settle:literal` 40, `pin:width` 31, `deepIs` 19, `pin:slot` 8, `settle:slot` 2, `pin:expParam` 2.
+
+So the checker's cost is the one pass's own structures, not the loop around it: the review's item 13
+(a worklist) was declined on this reading and item 12 (checker structures) adopted, coordinator
+ruling 2026-11-29 (ROADMAP, "Compiler review 2026-11-29: adopted items"). Report-only: no gate reads
+the pass count.
+
+## An end-of-emit probe returns its failure
+
+A debug probe that compares a state at the end of emit runs after `emitProgramRun`. There an
+`emitFail` it ignores only empties the module: the oracle reports "the emitted module failed to
+validate" with no message, so the control looks quiet. Return it from `emitProgram`, as the
+`sealEpoch` check does (`if rc >= 0 && probe() < 0 { return -1 }`). Key a per-function record by
+the function's node, not its `fnStmts` position, which a phase re-points; and reset it at the top of
+`emitProgram`, which an aborted run leaves stale (measured on D17906).
+
 ## Guards
 
 Four, and they fire at different moments. Profiling is what you do AFTER one of them does.

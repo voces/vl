@@ -727,7 +727,6 @@ import {
   drwFieldClosure,
   enclosingLoopVarBinds,
   fnBlockShadowsAt,
-  fnRetVariantIndexSid,
   frameBodyEnd,
   identBindingOfRead,
   identFnTypeAnnNodeOfRead,
@@ -823,6 +822,7 @@ import {
   fRetLitAtom,
   fRetRListRow,
   fRetStructIdx,
+  fRetTy,
   fRetVoid,
   fnIndexBySid,
   fnInstOrigin,
@@ -1151,21 +1151,17 @@ export function fieldValueFeOfIn(valIx: i32, fnIx: i32) {
   return -1
 }
 
-// The result valtype kind of lifted function `fe`'s functype, `null` for a void result: a
-// declared result's annotation, else the return columns, where a closure the columns key `i32`
-// reads as one off the recorded result's rep. The slot comes from `cloRetValSlot`.
+// The result valtype kind of lifted function `fe`'s functype, `null` for a void result: its
+// return row's kind, where a closure the row keys `i32` reads as one off the row's type. The slot
+// comes from `cloRetValSlot`.
 export function cloRetValKind(fe: i32): VKind | null {
   if fe < 0 || fe >= fnStmts.length || fe >= fRetVoid.length { return null }
   if fRetVoid[fe] == 1 { return null }
-  const fn = nodeAt(fnStmts[fe])
-  if !(fn is FuncDecl) { return null }
-  if fn.fnRet >= 0 {
-    if tyIsFuncType(fn.fnRet) { return "closure" }
-    return vtKindOfType(fn.fnRet)
-  }
+  if !(nodeAt(fnStmts[fe]) is FuncDecl) || fe >= fRetKind.length { return null }
   const k = fRetKind[fe]
+  // A closure result is stored as `i32`; its type says it is one.
   if k == "i32" {
-    const rt = fnRecordedRetTyFn(fe)
+    const rt = cloRetResultTy(fe)
     if rt >= 0 && repOfTy(rt).rdKind == "closure" { return "closure" }
   }
   return k
@@ -1186,8 +1182,10 @@ export function fnRetIsRecordRow(fe: i32): boolean {
   return k == "struct" || k == "nulstruct"
 }
 
-// `fe`'s result type: a declared one at its annotation's type, else the recorded one.
+// `fe`'s result type: its row's, minted once (`fRetTy`). A read before the row is complete derives
+// it: the annotation's type, else the built one.
 function cloRetResultTy(fe: i32): i32 {
+  if fe >= 0 && fe < fRetTy.length && fRetTy[fe] >= 0 { return fRetTy[fe] }
   const fd = nodeAt(fnStmts[fe])
   const at = if fd is FuncDecl && fd.fnRet >= 0 { nodeRepTyIxOf(fd.fnRet) } else { -1 }
   return if at >= 0 { at } else { fnRetBuiltTy(fe) }
@@ -1300,6 +1298,19 @@ export function cloRetValSlot(fe: i32): i32 {
     if vi >= 0 { return vi }
   }
   return repSlotOfKind(k, repSigSlotTyOf(t))
+}
+
+// The union-variant row a function `name` in scope at `at` returns, the row its result slot
+// names (`cloRetValSlot`), or -1 where its result is not a variant.
+export function fnRetVariantIndexSid(
+  sid: i32,
+  name: string,
+  fnIx: i32,
+  at: i32,
+): i32 {
+  const fe = fnIndexOfInScopeAt(sid, name, fnIx, at)
+  if fe < 0 || fe >= fRetKind.length || fRetKind[fe] != "variant" { return -1 }
+  return cloRetValSlot(fe)
 }
 
 // The `>X` result suffix of `fe`'s extended `$fnsig` key, read from its result type, so two
