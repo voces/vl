@@ -209,6 +209,7 @@ import {
   fnTagChoiceAt,
   fnTagEscapeNote,
   fnTagEtaAt,
+  fnTagEtaBuiltNote,
   fnTagEtaInner,
   fnTagHoleLambdaOfTy,
   fnTagSetOfTy,
@@ -6598,21 +6599,26 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
     ) {
       holeInst = fvaHoleInstTy(site, dt)
       if holeInst < 0 && !setSrc { return false }
-      // A choice is built here only once the decision has tagged its set.
-      if holeInst < 0 && !fnTagEtaAt(site) {
-        fnTagEscapeNote(site, srcTy, dt)
-        return false
-      }
+      // A choice is noted for the decision at the site, and built here only once the decision
+      // has tagged its set.
+      if holeInst < 0 { fnTagEscapeNote(site, srcTy, dt) }
+      if holeInst < 0 && !fnTagEtaAt(site) { return false }
     } else if (setSrc || setDst) && !fnTagEtaAt(site) {
       fnTagEscapeNote(site, if setSrc { srcTy } else { dt }, dt)
       return false
     } else if !setSrc && !fvaFnMayDiffer(srcTy, dt, 8) {
       return false
+    } else if setSrc || setDst {
+      fnTagEscapeNote(site, if setSrc { srcTy } else { dt }, dt)
     }
   }
   const pos = nodePos(site)
   const params: i32[] = []
   const args: i32[] = []
+  // The adapter's nodes, from here on, stand for the delivery at `site` (`fnTagEtaBuiltNote`).
+  const built0 = P.nodes.length
+  const inner: i32[] = []
+  let value = -1
   let i = 0
   while i < d.fnParamTypes.length {
     // A parameter of a set of functions has no spelling; it is annotated by the type itself.
@@ -6634,6 +6640,7 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
       && s.fnParamTypes[i] != dp
     ) {
       fnTagEtaInner(args[i])
+      inner.push(args[i])
     }
     i = i + 1
   }
@@ -6657,16 +6664,11 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
     if pe is Ident {
       callee = luAt(mkIdent(pe.identName, pos), site)
       identFrom(callee, parenPeelIx(site))
+      value = callee
     }
   } else if encSet {
-    snap = luDecl(
-      "const",
-      "$fv" + i32ToStr(site),
-      -1,
-      fvaMoveSite(site),
-      site,
-      pos,
-    )
+    value = fvaMoveSite(site)
+    snap = luDecl("const", "$fv" + i32ToStr(site), -1, value, site, pos)
     callee = luRef(snap, site, pos)
   } else {
     let held = srcTy
@@ -6708,6 +6710,7 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
     fvaInstallIf(site, iff)
   } else {
     const moved = fvaMoveSite(site)
+    value = moved
     const li = luAt(addNode(lam), site)
     const outerPs: i32[] = []
     outerPs.push(fvParam)
@@ -6715,6 +6718,7 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
     fvaCallInPlace(site, outer, moved, pos)
   }
   luGrow()
+  if fnTagEtaAt(site) { fnTagEtaBuiltNote(site, built0, value, inner) }
   const t = checkNodeHook(site)
   if T.diags.length > mark || !assignable(t, dstTy) {
     let why = ""
