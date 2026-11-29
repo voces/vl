@@ -27,7 +27,7 @@ set -u
 cd "$(dirname "$0")/.."
 VL="${VL:-scripts/vl-host/target/release/vl}"
 . scripts/self-compile-gc.sh
-SEED="${SEED:-build/vl-compiler.wasm}"
+SEED="${SEED:-$(scripts/fixpoint-seed.sh build/vl-compiler.wasm)}"
 export VL_STD="${VL_STD:-$PWD/std}"
 
 build_pair() {  # $1: the directory the pair is written into

@@ -133,6 +133,8 @@ jobs:
           path: |
             build/vl-compiler.wasm
             build/vl-compiler.wasm.src
+            build/vl-compiler.wasm.optimized
+            build/vl-compiler.fixpoint.wasm
             ${{ runner.temp }}/vl-seed-cache
           key: ${{ steps.keys.outputs.seed }}
           restore-keys: |
@@ -473,6 +475,53 @@ jobs:
           cat census.txt
           { echo "## Registration census (exit $rc)"; echo; echo '```'; tail -c 200000 census.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
+
+  # The elaboration's drain order (docs/internals/drain-order-design.md): the head compiler built
+  # with `ELAB_SETTLE_REVERSED`, graded against the head itself over the cases and the distilled
+  # corpus. It reports each behaviour difference and is not part of `sweep-gate`: the movers
+  # D17946 and D17948 name are known.
+  drain-order:
+    needs: [plan, record]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Seed cache location
+        run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+
+      - uses: actions/download-artifact@v5
+        with:
+          name: sweep-side-head
+
+      - name: Record both orders and diff them
+        run: |
+          mkdir -p sides/head scripts/vl-host/target/release build
+          tar -I zstd -xf side.tar.zst -C sides/head --strip-components=1
+          cp sides/head/vl scripts/vl-host/target/release/vl
+          cp sides/head/vl-compiler.wasm build/
+          mkdir -p -m 700 "$VL_SEED_CACHE_DIR" && cp sides/head/seed-*.cwasm "$VL_SEED_CACHE_DIR"/ 2>/dev/null || true
+          vl=scripts/vl-host/target/release/vl
+          grep -q '^const ELAB_SETTLE_REVERSED = false$' compiler/emit_elab.vl
+          sed -i 's/^const ELAB_SETTLE_REVERSED = false$/const ELAB_SETTLE_REVERSED = true/' compiler/emit_elab.vl
+          VL_STD=$PWD/std VL_COMPILER_WASM=build/vl-compiler.wasm $vl build compiler/entry.vl -o "$RUNNER_TEMP/rev.wasm"
+          git checkout compiler/emit_elab.vl
+          set +e
+          for p in cases distilled; do
+            for side in fwd rev; do
+              w=build/vl-compiler.wasm; [ "$side" = rev ] && w="$RUNNER_TEMP/rev.wasm"
+              $vl run scripts/sweep.vl -- record --population "$p" --compiler "$w" --std "$PWD/std" --vl "$vl" --out "$RUNNER_TEMP/$p-$side.jsonl"
+            done
+            $vl run scripts/sweep.vl -- diff "$RUNNER_TEMP/$p-fwd.jsonl" "$RUNNER_TEMP/$p-rev.jsonl" > "drain-$p.txt"
+            echo "$p: diff exit $?" >> drain-exits.txt
+          done
+          set -e
+          cat drain-exits.txt drain-*.txt
+          { echo "## Drain order: reversed against forward (report only)"; echo; echo '```'; cat drain-exits.txt; for p in cases distilled; do tail -c 100000 "drain-$p.txt"; done; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          JOBS: "4"
 
   # The required status. A pull_request run's checks attach to the PR head SHA. `always()`, not
   # `!cancelled()`: a skipped job counts as passing, so a cancelled labelled sweep must fail.
