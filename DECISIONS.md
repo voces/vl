@@ -13522,6 +13522,15 @@ is read before the stamped and open-list types settle, and those paths mint. Tha
 until it lands this ruling holds the readers to one derivation, not to a settled one. The
 coordinator ruled it, amending an earlier ruling that stored the type; lane I8-PREP built it.
 
+Amended by D17906 (coordinator ruling, 2026-11-29): the type is now stored, minted once at the
+row's recorded writer (`fRetTy`, filled in `fnRetColsFromRecorded`), and `cloRetResultTy` reads it.
+The objection above is withdrawn for these: the type was not late, only re-minted. In 29 of the 31
+cases every reading from `recordedVoidFns#2` on is `tyEqSealed` to the final type, and two calls in
+a row already gave different ids, because the derivation adds a fresh copy for an open,
+tie-moving or function-holding list element. A read made before the row is complete still derives.
+The 2 cases whose type does change during body emission take the row's copy; they are D17906's open
+half.
+
 ## The eta re-check does not refuse a call through a set the first check tagged (coordinator ruling, 2026-11-28) — D17107, D17896
 
 - `fnTagDecide` runs twice when the eta re-check is asked for. The coordinator ruled the tag decisions monotone across that restart: a set the first check tagged is not un-tagged by the re-check, which applies the first check's plan for it (as the decision after the elaboration keeps the check's plans).
@@ -13544,3 +13553,11 @@ reaches no adapter, so there the join still needs both sets and a set-less choic
 check reject it was (D17897 is the annotated spelling's emit gap). Parameters that differ are
 not joined here; that needs a meet of the parameters. Ruled by the coordinator, built by lane
 COV-IS; the position matrix is `scripts/capability-probes/matrix/covariant-fn-join.matrix.vl`.
+
+## A range loop's list guard keeps its legacy proof until I8 (coordinator ruling, 2026-11-28)
+
+`rangeProvenIndex` stays the one proof for `SRangeLoop`, at every rung; `ir_bce` proves every other
+list guard. Two reasons: it is the proof plain builds have (`ir_bce` runs under `-O` only), and an
+`SRangeLoop` copy reads `v + k` at an offset the IR does not carry. It retires with `SRangeLoop`
+at I8 (`ir-design-2026-11.md` §1.2), when range loops lower as native `SLoop`s with the copies
+as real `v + k` temps. The coordinator ruled it, lane COV-START built it.

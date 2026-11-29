@@ -190,7 +190,14 @@ import {
   exprIsBoolList,
   refArrBoxTagOf,
 } from "./emit_closure_sites"
-import { elabIsTyIn, elabKeyAt, readNarrowedStoreAt } from "./emit_elab"
+import {
+  elabFnSetIsOf,
+  elabFnSetIsPassing,
+  elabFnSetIsSet,
+  elabIsTyIn,
+  elabKeyAt,
+  readNarrowedStoreAt,
+} from "./emit_elab"
 import {
   eqKindIsRecord,
   eqVariantListKind,
@@ -468,6 +475,9 @@ export function monoStaticIsResult(isIx: i32, fnIx: i32) {
       return -1
     }
     if exprUnion(nd.isObj, fnIx) { return -1 }
+    // A function set answers member by member, by the fit the check reads each with (D17905).
+    const fsTy = isFnSetOperandTy(nd.isObj, fnIx)
+    if fsTy >= 0 { return elabFnSetIsOf(fsTy, isVarTyIxOf(isIx)) }
     const objTy = nodeTyAt(unwrapParen(nd.isObj), fnIx)
     if isWholeOfOneListUnion(objTy, isVarTyIxOf(isIx)) { return 1 }
 
@@ -505,6 +515,23 @@ export function monoStaticIsResult(isIx: i32, fnIx: i32) {
     return isTestAnswer(pin, cmpTy)
   }
   return -1
+}
+
+// The type `is` operand `x` reads in `fnIx` when it carries a function set of two or more, or -1.
+function isFnSetOperandTy(x: i32, fnIx: i32): i32 {
+  const pin = instanceReadTyOf(x, fnIx)
+  if elabFnSetIsSet(pin) { return pin }
+  const t = nodeTyAt(unwrapParen(x), fnIx)
+  return if elabFnSetIsSet(t) { t } else { -1 }
+}
+
+// The members of tagged set operand `x` an `is` test `isIx` passes where they differ: the ids the
+// `fnSetId` rung tests the operand against; [] where that rung does not answer.
+export function isFnSetIdPassing(isIx: i32, fnIx: i32): i32[] {
+  const nd = nodeAt(isIx)
+  if !(nd is IsExpr) { return [] }
+  const fsTy = isFnSetOperandTy(nd.isObj, fnIx)
+  return if fsTy >= 0 { elabFnSetIsPassing(fsTy, isVarTyIxOf(isIx)) } else { [] }
 }
 
 // Whether `xTy` is the one list a union of one-list members `recvTy` reps as, with a plain
@@ -1540,6 +1567,7 @@ export type IsArm = "optNull"
   | "litMember"
   | "nulTest"
   | "noMembership"
+  | "fnSetId"
   | "static"
   | "nulClosure"
   | "noUnion"
@@ -1598,8 +1626,9 @@ export function isArmOf(
   if from <= 12 && isTestedLitLex(t) != "" { return "litMember" }
   if from <= 13 && isNulTestAnswers(isIx, nd, fnIx) { return "nulTest" }
   if from <= 14 && isNoMembershipRecv(isIx, nd, fnIx) { return "noMembership" }
-  if from <= 15 && monoStaticIsResult(isIx, fnIx) >= 0 { return "static" }
-  if from <= 16 && tyDenotesFunc(t) && exprNulClosure(nd.isObj, fnIx) {
+  if from <= 15 && isFnSetIdPassing(isIx, fnIx).length > 0 { return "fnSetId" }
+  if from <= 16 && monoStaticIsResult(isIx, fnIx) >= 0 { return "static" }
+  if from <= 17 && tyDenotesFunc(t) && exprNulClosure(nd.isObj, fnIx) {
     return "nulClosure"
   }
   if !uDeclared { return "noUnion" }

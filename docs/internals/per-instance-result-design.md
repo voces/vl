@@ -124,7 +124,7 @@ Adding it changes no key's identity, no instance count and no dedup.
   template substitution. Until it switches, its stamps rely on the substitution equalling the
   instance's result. COV-UNION asks that the result pass assert agreement with any stamp already
   written, a check, not a second writer.
-- **I8-PREP (D17906's settle order; unfiled: D17906).**
+- **I8-PREP (D17906's settle order).**
   - **What it writes.** D17906's fix writes a function's built result type once per `fnStmts`
     row, template and instance rows alike, at `fnRetColsFromRecorded`, inside
     `recordedVoidFns#2`. That runs after `monomorphize`, `collectAnnShapes` and the synth passes,
