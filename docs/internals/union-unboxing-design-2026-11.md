@@ -124,6 +124,10 @@ construction 1.6–1.9× on wasmtime; an `is` one dependent load shorter):
   read through a narrowed union. Without a dynamic count of those sites this is
   an estimate of **1–3%** of the 109.8 G L2 fuel, not a measurement.
 
+**Outcome (2026-11-29, D17955):** with every payload box built by `__box_new__`, a read of an
+arm no heap subtypes is one `ref.cast`. Step 2's +1.30% L2 fuel is paid back: this step is
+−1.40% per PR, and 29,201 `__box_payload__` calls in the compiler's module fall to 3,638.
+
 Both numbers are order-of-magnitude, from source size and the harness: the
 **allocation census** (adopted 2026-11-29, next in this lane's queue, closing
 D17919) measures the self-compile's union-box count and bytes directly, and is
