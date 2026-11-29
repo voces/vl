@@ -6,10 +6,12 @@
 // @test-timing native
 
 import {
+  binaryen,
   COMPILER,
   exists,
   hostWasmDis,
   nativeEnv,
+  ROOT,
   VL,
 } from "./support/tree.ts";
 
@@ -133,6 +135,55 @@ Deno.test({
               JSON.stringify(out)
             }`,
           );
+        }
+      }
+      if (bad.length > 0) throw new Error(bad.join("\n"));
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});
+
+// The record fixtures at `-O`, where binaryen runs over the split locals: each prints its `@log`.
+const FIXTURES = [
+  "local-record-stays-local",
+  "local-record-escapes",
+  "local-record-escape-shapes",
+  "local-record-in-union",
+];
+
+Deno.test({
+  name: "rec sroa: the record fixtures print their logs at -O",
+  ignore: !ENABLED || !exists(binaryen("wasm-opt")),
+  fn: async () => {
+    const dir = await Deno.makeTempDir({ prefix: "vl_rec_sroa_o_" });
+    try {
+      const bad: string[] = [];
+      for (const name of FIXTURES) {
+        const src = `${ROOT}/tests/cases/records/${name}.vl`;
+        const want = (await Deno.readTextFile(src)).split("\n")
+          .filter((l) => l.startsWith("// @log "))
+          .map((l) => l.slice("// @log ".length)).join("\n");
+        const wasm = `${dir}/${name}.wasm`;
+        const b = await new Deno.Command(VL, {
+          args: ["build", src, "-O", "--compiler", COMPILER, "-o", wasm],
+          env: nativeEnv({ VL_WASM_OPT: binaryen("wasm-opt") }),
+          stdout: "piped",
+          stderr: "piped",
+        }).output();
+        if (b.code !== 0) {
+          bad.push(`${name}: the -O build failed:\n${dec.decode(b.stderr)}`);
+          continue;
+        }
+        const r = await new Deno.Command(VL, {
+          args: ["run", wasm],
+          env: nativeEnv(),
+          stdout: "piped",
+          stderr: "piped",
+        }).output();
+        const got = dec.decode(r.stdout).trim();
+        if (got !== want) {
+          bad.push(`${name} at -O: want\n${want}\ngot\n${got}`);
         }
       }
       if (bad.length > 0) throw new Error(bad.join("\n"));
