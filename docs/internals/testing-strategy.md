@@ -60,6 +60,9 @@ The mutants live in `scripts/kill-matrix/mutants/`, and they are of two kinds:
   * a superlinear emit pass, for `scaling shape` and the self-compile fuel;
   * weakened escape inlining, for the release-shape suites;
   * a wrong union box tag, for `rep-fuzz`.
+  * a record boxed past `__box_new__` (`boxdirect`), for `scripts/box-direct-check.vl`. The
+    corpus oracle and the distilled corpus both catch it, so the instrument is not a gate row
+    (coordinator ruling, 2026-11-29).
 
   A cheap fixture that catches everything a 26 s test catches makes the 26 s test the
   deletion, even though each fixture is unique. A hand mutant is written `vl fmt`-clean,
