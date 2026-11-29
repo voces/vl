@@ -152,6 +152,7 @@ jobs:
   #          ├── ci-release-shape (1) the binaryen-backed suites
   #          ├── ci-cost (2)         fuel/RSS cost ratchets
   #          ├── ci-distilled         the distilled census corpus (no working cell stops running)
+  #          ├── ci-engine (2)        every @run case on Node and on Bun against wasmtime
   #          └── ci-witnesses (2)     every filed inventory row's witness, graded as filed
   #
   # `seed` is the only job that builds anything: the vl-host binary (on a binary-cache miss)
@@ -1100,6 +1101,62 @@ jobs:
         run: scripts/vl-host/target/release/vl run scripts/silent-sweep/distilled/regress.vl --compiler build/vl-compiler.wasm -- build/vl-compiler.wasm
         env:
           JOBS: "4"
+
+  # ---------------------------------------------------------------------------
+  # ci-engine — the JS-engine parity gate (scripts/engine-parity.vl, compiler review item 22):
+  # every `@run` case built by the seed and run on wasmtime and on Node (V8) or Bun
+  # (JavaScriptCore) through `vl run --batch --engine`, its stdout and failure compared exactly.
+  # `--require` makes a missing engine a failure here; locally it is a printed skip.
+  # ---------------------------------------------------------------------------
+  ci-engine:
+    needs: seed
+    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [node, bun]
+    steps:
+      - name: Seed cache location
+        run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v5
+
+      - if: matrix.engine == 'node'
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - if: matrix.engine == 'bun'
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Restore vl-host binary
+        uses: actions/cache/restore@v5
+        with:
+          path: scripts/vl-host/target/release/vl
+          key: ${{ needs.seed.outputs.bin_key }}
+          fail-on-cache-miss: true
+
+      - name: Restore the proven seed
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            build/vl-compiler.wasm
+            build/vl-compiler.wasm.src
+            ${{ runner.temp }}/vl-seed-cache
+          key: ${{ needs.seed.outputs.seed_key }}
+          fail-on-cache-miss: true
+
+      - name: Warm the seed's sidecars
+        run: bash scripts/warm-seed.sh
+
+      - name: Engine parity (every @run case, wasmtime against ${{ matrix.engine }})
+        run: scripts/vl-host/target/release/vl run scripts/engine-parity.vl --compiler build/vl-compiler.wasm -- --engine=${{ matrix.engine }} --require
+        env:
+          VL_JOBS: "4"
 
   # ---------------------------------------------------------------------------
   # ci-witnesses — every filed inventory row's own witness, graded against its status line

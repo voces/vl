@@ -229,6 +229,31 @@ const tyFreshHoleMark: i32[] = []
 // Advances the epochs for an in-place write to arena row `row` or hole `hole` (-1 for neither):
 // the one writer of `tyMutEpoch` and `tyEmitEpoch`.
 export function tyMutBump(row: i32, hole: i32) {
+  tyOverwriteGen = tyOverwriteGen + 1
+  return tyFillBump(row, hole)
+}
+
+// The in-place writes that may change a closed type (`tyClosedDeep`): every `tyMutBump`, so every
+// write but a fill, and each checker init. Only rises.
+export let tyOverwriteGen = 0
+
+// `tyMutBump` for a fill: a write over an open child (-1, `TY_OPEN` or a pending -2), which no
+// closed type reaches, so `tyOverwriteGen` holds. `was` is the value written over; anything else
+// is an overwrite, counted as one and named in `tyFillMisuse` for the check to report.
+export function tyFillAt(row: i32, hole: i32, was: i32, writer: string) {
+  if was == -1 || was == -2 || was == TY_OPEN { return tyFillBump(row, hole) }
+  if tyFillMisuse == "" { tyFillMisuse = writer }
+  return tyMutBump(row, hole)
+}
+
+// The first writer that called `tyFillAt` over a set value, or ""; reset per program.
+export let tyFillMisuse = ""
+export function tyFillMisuseReset() {
+  tyFillMisuse = ""
+  return 0
+}
+
+function tyFillBump(row: i32, hole: i32) {
   tyMutEpoch = tyMutEpoch + 1
   const n = tyFreshRowMark.length
   const fresh = n > 0
@@ -3365,6 +3390,74 @@ function tyHasInferHoleIn(tyIx: i32, seen: i32[]): boolean {
   }
 }
 
+// Whether `tyIx` reaches no open child at any depth: no -1 element, key, value or inner, no
+// unsolved hole (`TY_OPEN`), no pending -2 return and no type variable. A fill can only close a
+// type, so an answer stays true until `tyOverwriteGen` moves; a false may go stale, never a true.
+export function tyClosedDeep(tyIx: i32): boolean {
+  if tyIx < 0 || tyIx >= T.tys.length { return false }
+  if tcdGen != tyOverwriteGen || tcdLen > T.tys.length {
+    tcdAns = Map()
+    tcdGen = tyOverwriteGen
+  }
+  tcdLen = T.tys.length
+  const hit = tcdAns.get(tyIx)
+  if hit != null { return hit }
+  const seen: i32[] = []
+  const ok = tyClosedDeepIn(tyIx, seen)
+  if ok { tcdAns.set(tyIx, true) }
+  return ok
+}
+let tcdAns: {[i32]: boolean} = Map()
+let tcdGen = -1
+let tcdLen = 0
+
+function tyClosedDeepIn(tyIx: i32, seen: i32[]): boolean {
+  if tyIx < 0 || tyIx >= T.tys.length { return false }
+  const t = tyAt(tyIx)
+  match t {
+    TyVar => {
+      return false
+    }
+    TyArray => {
+      return tyClosedDeepIn(tyElemOf(t), seen)
+    }
+    TyNullable => {
+      return tyClosedDeepIn(t.nInner, seen)
+    }
+    TyMap => {
+      return tyClosedDeepIn(tyKeyOf(t), seen)
+        && tyClosedDeepIn(tyValOf(t), seen)
+    }
+    TyNeg => {
+      return tyClosedDeepIn(t.negTy, seen)
+    }
+    TyObj => {
+      if !tyWalkEnter(tyIx, seen) { return true }
+      for ft in t.objFieldTypes {
+        if !tyClosedDeepIn(ft, seen) { return false }
+      }
+      return true
+    }
+    TyFunc => {
+      if !tyWalkEnter(tyIx, seen) { return true }
+      for pt in t.fnParamTypes {
+        if !tyClosedDeepIn(pt, seen) { return false }
+      }
+      return tyClosedDeepIn(t.fnRet, seen)
+    }
+    TyUnion => {
+      if !tyWalkEnter(tyIx, seen) { return true }
+      for m in t.uMembers {
+        if !tyClosedDeepIn(m, seen) { return false }
+      }
+      return true
+    }
+    TyPrim | TyErr | TyLit => {
+      return true
+    }
+  }
+}
+
 // Each arena index keeps its answer, stamped with `tyMutEpoch`: a sub-type shared within one walk
 // or asked again by a later one is walked once. `HH_OPEN` marks a type the walk is inside; meeting
 // one answers `HH_CUT`, a false that is not kept, as the cycle's other members may answer true.
@@ -5527,9 +5620,16 @@ function tvSlotShownAs(binder: i32, idx: i32): i32 {
 // list row's element after its mint, so every pin invalidates the epoch-stamped memos.
 export function tyPinElem(t: TyArray, v: i32) {
   const h = holeIxOf(t.aElem)
+  const was = holeView(t.aElem)
   if !holeSolve(t.aElem, v) { t.aElem = v }
-  tyMutBump(-1, h)
+  tyPinBump(h, was, "tyPinElem")
   return 0
+}
+
+// A pin over an open element, key or value is a fill; over a set one, an overwrite.
+function tyPinBump(h: i32, was: i32, writer: string) {
+  if was == -1 || was == TY_OPEN { return tyFillAt(-1, h, was, writer) }
+  return tyMutBump(-1, h)
 }
 
 // `tyPinElem` for a map row's key; a lone string literal is stored as its one-member set, as
@@ -5537,16 +5637,18 @@ export function tyPinElem(t: TyArray, v: i32) {
 export function tyPinKey(t: TyMap, v: i32) {
   const h = holeIxOf(t.mKey)
   const s = strLitAsSet(v)
+  const was = holeView(t.mKey)
   if !holeSolve(t.mKey, s) { t.mKey = s }
-  tyMutBump(-1, h)
+  tyPinBump(h, was, "tyPinKey")
   return 0
 }
 
 // `tyPinElem` for a map row's value.
 export function tyPinVal(t: TyMap, v: i32) {
   const h = holeIxOf(t.mVal)
+  const was = holeView(t.mVal)
   if !holeSolve(t.mVal, v) { t.mVal = v }
-  tyMutBump(-1, h)
+  tyPinBump(h, was, "tyPinVal")
   return 0
 }
 
