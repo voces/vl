@@ -2144,7 +2144,15 @@ function elabEnqueue(
   if parent == 0 - 2 { return -1 }
   const key = i32ToStr(parent) + "^" + elabKeyOf(decl, names, tys)
   const have = ekIndex[key] ?? -1
+  const realDemand = !elabGuessing
+    && !(from >= 0 && (elabGuessKeys[from] ?? false))
   if have >= 0 {
+    if realDemand && (elabGuessKeys[have] ?? false) {
+      const st = ekStable.get(have) ?? ""
+      if st != "" && !(elabRealReachCarried.get(st) ?? false) {
+        elabRealReachNew[st] = true
+      }
+    }
     elabEnqueueSets(decl, have, names0, setSrc)
     for lam in closed { mintLamClosedNote(lam, have) }
     return have
@@ -2170,8 +2178,12 @@ function elabEnqueue(
   if !elabParamsClosed(decl, fn, ft) { return -1 }
   const k = ekDecl.length
   ekIndex[key] = k
+  const stable = (if parent >= 0 { ekStable.get(parent) ?? "?" } else { "" })
+    + ">"
+    + elabKeyOf(decl, names, tys)
+  ekStable[k] = stable
   for lam in closed { mintLamClosedNote(lam, k) }
-  if elabGuessing || (from >= 0 && (elabGuessKeys[from] ?? false)) {
+  if !realDemand && !(elabRealReachCarried.get(stable) ?? false) {
     elabGuessKeys[k] = true
   }
   if elabRepresenting || (from >= 0 && (elabReprKeys[from] ?? false)) {
@@ -11444,7 +11456,7 @@ let elabSetRepSeen: i32[] = []
 // After a round: carries the one rep of each set the round keyed, and marks never a carried set
 // whose members' instances now disagree on it; true when either fact is new, so the next round
 // keys at them. Facts only grow, so the rounds converge.
-export function elabSetRepFactsTake(): boolean {
+function elabSetRepFactsTake(): boolean {
   let grew = false
   for s in elabSetRepSeen {
     if fnTagSetIsTagged(s) || i32ListHas(elabSetRepNever, s) { continue }
@@ -11468,8 +11480,37 @@ export const SET_MEMBERS_DIFFER_MSG = "emitProgram: the members of a function se
   + "this argument at different types, so no one value can be built for it — annotate the "
   + "members' parameters alike, or call one member directly"
 
+// Each instance's spelling a round can mint again: its parent's, then its own key.
+let ekStable: {[i32]: string} = Map()
+// The default instances a non-guess demand reached, carried so a later round mints them real.
+let elabRealReachCarried: {[string]: boolean} = Map()
+let elabRealReachNew: {[string]: boolean} = Map()
+
+// After a round: takes every carried fact, each whatever another found; true when any is new.
+export function elabRoundFactsTake(): boolean {
+  const j = elabJoinDemandsTake()
+  const r = elabRealReachTake()
+  const s = elabSetRepFactsTake()
+  return j || r || s
+}
+
+// After a round: carries each default instance a non-guess demand reached; true when one is new.
+function elabRealReachTake(): boolean {
+  let grew = false
+  for st in elabRealReachNew.keys() {
+    if !(elabRealReachCarried.get(st) ?? false) {
+      elabRealReachCarried[st] = true
+      grew = true
+    }
+  }
+  elabRealReachNew = Map()
+  return grew
+}
+
 // Clears the carried demands and set facts, once per preparation of a program.
 export function elabJoinDemandsReset() {
+  elabRealReachCarried = Map()
+  elabRealReachNew = Map()
   elabSetMintSets = []
   elabSetMintTagged = []
   elabSetRepCarried = Map()
@@ -11482,7 +11523,7 @@ export function elabJoinDemandsReset() {
 }
 
 // Whether the last join noted a demand no earlier round carried, which a further round makes.
-export function elabJoinDemandsTake(): boolean {
+function elabJoinDemandsTake(): boolean {
   const grew = elabJoinDemNew
   elabJoinDemNew = false
   return grew
@@ -12893,6 +12934,7 @@ export function elabRun() {
   elabListSigTys = []
   elabListSigReps = []
   ekDecl = []
+  ekStable = Map()
   elabSetMintSets = []
   elabSetMintTagged = []
   ekBindSetTy = Map()
