@@ -64,20 +64,43 @@ let bceVars = 0
 const FIELD_STORE = -2
 const GLOBAL_ROOT = -1000
 
-// Marks the access after every provable list check of `f`; answers how many.
+// A body still to scan and the facts that hold at its start, owned by the task.
+type BceTask = { btBody: i32[], btFacts: BceFact[] }
+
+// Marks the access after every provable list check of `f`; answers how many. Bodies are scanned
+// from a work list, not by recursion, so nesting depth costs no stack.
 export function irBce(f: IrFn): i32 {
   const d = irDuOf(f)
   bcePaths = []
   bceRoots = []
   bceVars = f.irVars.length
-  return scanBody(f, d, f.irBody, [])
+  const work: BceTask[] = [{ btBody: f.irBody, btFacts: [] }]
+  let n = 0
+  while work.length > 0 {
+    const t = work[work.length - 1]
+    work.pop()
+    n = n + scanBody(f, d, t.btBody, t.btFacts, work)
+  }
+  return n
 }
 
-// Walks body `b` in order from the facts `facts` (copied, never shared); answers the checks
-// marked. A compound statement's own bodies see the facts that hold at it; afterwards, everything
-// it may write ends the facts it touches.
-function scanBody(f: IrFn, d: IrDu, b: i32[], from: BceFact[]): i32 {
-  let facts = from.slice(0, from.length)
+// Queues body `b` to be scanned from a copy of `facts`.
+function queueBody(work: BceTask[], b: i32[], facts: BceFact[]) {
+  work.push({ btBody: b, btFacts: facts.slice(0, facts.length) })
+  return 0
+}
+
+// Walks body `b` in order from the facts `facts`, which it owns; answers the checks marked. A
+// compound statement's own bodies are queued on `work` with the facts that hold at it, which they
+// cannot change; afterwards, everything it may write ends the facts it touches.
+function scanBody(
+  f: IrFn,
+  d: IrDu,
+  b: i32[],
+  from: BceFact[],
+  work: BceTask[],
+): i32 {
+  let facts = from
   let n = 0
   let k = 0
   while k < b.length {
@@ -100,13 +123,12 @@ function scanBody(f: IrFn, d: IrDu, b: i32[], from: BceFact[]): i32 {
       const at = exitAt(f, node)
       const head = if at >= 0 { headFact(f, d, id, node, at, facts) } else { null }
       if head != null {
-        n = n + scanBody(f, d, node.lpBody.slice(0, at + 1), inv)
+        queueBody(work, node.lpBody.slice(0, at + 1), inv)
         const past = inv.slice(0, inv.length)
         past.push(head)
-        n = n
-          + scanBody(f, d, node.lpBody.slice(at + 1, node.lpBody.length), past)
+        queueBody(work, node.lpBody.slice(at + 1, node.lpBody.length), past)
       } else {
-        n = n + scanBody(f, d, node.lpBody, inv)
+        queueBody(work, node.lpBody, inv)
       }
       facts = inv
     } else if node is SAssign {
@@ -117,7 +139,7 @@ function scanBody(f: IrFn, d: IrDu, b: i32[], from: BceFact[]): i32 {
       const subs: i32[][] = []
       const pos: i32[] = []
       irPushBodies(f, id, subs, pos)
-      for s in subs { n = n + scanBody(f, d, s, facts) }
+      for s in subs { queueBody(work, s, facts) }
       facts = afterWrites(f, id, facts)
     } else {
       // Every other statement holding bodies is a loop or an arm walk this does not model: its
@@ -125,7 +147,7 @@ function scanBody(f: IrFn, d: IrDu, b: i32[], from: BceFact[]): i32 {
       const subs: i32[][] = []
       const pos: i32[] = []
       irPushBodies(f, id, subs, pos)
-      for s in subs { n = n + scanBody(f, d, s, []) }
+      for s in subs { queueBody(work, s, []) }
       facts = afterWrites(f, id, facts)
     }
   }
@@ -314,6 +336,44 @@ function pathHasField(k: i32): boolean {
 // them may change a list's length or a variable another way: a call, a right side that writes, a
 // variable another kind of statement defines, or a statement this does not model.
 function writesOnly(f: IrFn, id: i32, wrote: {[i32]: boolean}): boolean {
+  return allWriteOnly(f, [id], wrote)
+}
+
+// Whether every node in the bodies statement `id` holds passes `writesOnly`.
+function bodiesWriteOnly(f: IrFn, id: i32, wrote: {[i32]: boolean}): boolean {
+  const stack: i32[] = []
+  pushBodyNodes(f, id, stack)
+  return allWriteOnly(f, stack, wrote)
+}
+
+// `writesOnly` over every node of `stack` and the nodes they hold, from a work stack, so nesting
+// depth costs no call stack; consumes `stack`.
+function allWriteOnly(f: IrFn, stack: i32[], wrote: {[i32]: boolean}): boolean {
+  while stack.length > 0 {
+    const id = stack[stack.length - 1]
+    stack.pop()
+    if !writeStep(f, id, wrote, stack) { return false }
+  }
+  return true
+}
+
+function pushBodyNodes(f: IrFn, id: i32, stack: i32[]) {
+  const subs: i32[][] = []
+  const pos: i32[] = []
+  irPushBodies(f, id, subs, pos)
+  for s in subs {
+    for k in s { stack.push(k) }
+  }
+  return 0
+}
+
+// One node of `allWriteOnly`: its own writes into `wrote`, and its bodies' nodes onto `stack`.
+function writeStep(
+  f: IrFn,
+  id: i32,
+  wrote: {[i32]: boolean},
+  stack: i32[],
+): boolean {
   const node = f.irNodes[id]
   match node {
     SLet => {
@@ -345,29 +405,18 @@ function writesOnly(f: IrFn, id: i32, wrote: {[i32]: boolean}): boolean {
     SForIn => {
       wrote[node.xfVar] = true
       if node.xfVar2 >= 0 { wrote[node.xfVar2] = true }
-      return bodiesWriteOnly(f, id, wrote)
+      pushBodyNodes(f, id, stack)
+      return true
     }
     SIf | SBlock | SLoop => {
-      return bodiesWriteOnly(f, id, wrote)
+      pushBodyNodes(f, id, stack)
+      return true
     }
     // No builder constructs a cell store yet, so it keeps the conservative kill.
     SArmSite | SArmWrite | SCellSet | SCoalBox | SIntSwitch | SRawOp | SSwitch => {
       return false
     }
   }
-}
-
-// Whether every node in the bodies statement `id` holds passes `writesOnly`.
-function bodiesWriteOnly(f: IrFn, id: i32, wrote: {[i32]: boolean}): boolean {
-  const subs: i32[][] = []
-  const pos: i32[] = []
-  irPushBodies(f, id, subs, pos)
-  for s in subs {
-    for k in s {
-      if !writesOnly(f, k, wrote) { return false }
-    }
-  }
-  return true
 }
 
 // Whether right side `r` may change a list's length: a call, or a write other than to linear

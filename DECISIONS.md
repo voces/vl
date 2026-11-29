@@ -1883,6 +1883,14 @@ it worked.
   them reaches `fbValtype`'s out-of-bounds guard and a loud reject. (#1938, D27 /
   D28 / D29; `docs/internals/silent-class-inventory.md`)
 
+- **A struct row's identity is its storage; a function set is never part of it** (coordinator
+  ruling, 2026-11-29, D17937). A tagged function leaf keys a row as the `i32` id it is stored
+  as, so records apart only in the set groups they hold, at any depth, are one row and one wasm
+  type. One instance serving two set members otherwise built a value at one twin and returned or
+  received it at the other (an invalid module). A row's recorded type then names whichever
+  member's sets interned it, so a pin never reads a set off a row: `monoPinRowTy` takes a closed
+  value type naming other groups over it, and an `emitFail` names a speller that does not.
+
 ## A `$fnsig` KEY must render the row whose HEAP TYPE the functype carries — and the token CHAR is a second contract
 
 `$fnsig` interning gives two closures one functype exactly when their keys match. The keys
@@ -12446,6 +12454,40 @@ reading the code expects. A literal tree means what the `const` holding it means
 D3053's negation chains); computing a hex tree at 32 bits first would make the answer depend on
 the operator, which is what the defect showed.
 
+## Under `as%`, a literal tree's `>>>` acts at the target's carrier width (2026-11-29, ruled by the coordinator) — D17942, refines D16494
+
+**The rule.** Under `as% T`, a literal tree's width-independent operators (`+ - * / % << >> ~ & |
+^`) are exact. `>>>` and the rotates act at T's carrier width, on the operand's carrier-width
+two's-complement pattern. `>>>` yields an unsigned value, and the result continues exactly. No
+literal's own width or join membership enters a value. The carrier is the integer type `as% T`
+wraps from: `i32` for `i32`, `u8`, `i8`, `u16` and `i16`, and `i64` for `i64`. No 8- or 16-bit
+shift is invented, so `(0x1FF >>> 1) as% u8` is `255`.
+
+"Exact" means exact within the 64-bit envelope the tree computes in. A value that leaves it wraps
+at 64 bits, as it did before this ruling. `<<` and `>>` are exact at every count (`x·2^k`, and
+`floor(x/2^k)`). A `>>>` count at or past the carrier width takes the carrier's own masking, the
+answer the operation gives outside `as%`. Q8's refusal of a `<<` count past 63 is unchanged.
+
+The rule covers every literal tree with an operator, joins of literals included, and not only a
+radix tree as D16494 did. So `((if t { -1 } else { 0 }) + 2147483647 + 2) / 2` under
+`as% i32` is `1073741824`, the exact value's, where 32-bit arithmetic wrapped it to `-1073741824`.
+With no `as%`, every tree reads as before.
+
+**Why.** The alternative read a width-dependent operator at the narrowest width holding every
+literal of the tree. Then the value of the taken branch depends on a literal in the untaken one.
+With `t` true, `((if t { -1 } else { 0 }) >>> 9) as% i32` is `8388607`, but
+`((if t { -1 } else { 0xFFFFFFFF }) >>> 9) as% i32` was `-1`: changing an unrelated literal
+silently changed a computed value. That is a non-local dependence no reader can predict, even
+though a rule produced it. Under this ruling both are `8388607`. Under `as% i64` both are
+`36028797018963967`.
+
+**Where.** `checkCastNode` (check_operators.vl) marks the tree's `>>>` operators (`shruCarrierMark`)
+before its operand is checked and folded. The fold (`cexShrUCarrier`, const_exact.vl) and the IR
+(the masked `i64` shift, ir_build.vl) both read the mark. The capability matrices
+`lit-tree-wrap-{i32,i64,u8}-operators` and the control face `lit-tree-no-wrap-operators` grade
+every target × join × width × operator. The oracle models the rule independently (`wrapTree`,
+scripts/oracle/interp.ts).
+
 ## A hand-back is a bound kind in its owner's interface; a set binding is a call-keyed solver table (2026-11-16) — L2 S2/S3, storage decider
 
 **The rule.** A function's hand-back (a value it returns that the caller must store at the caller's
@@ -13567,15 +13609,37 @@ as real `v + k` temps. The coordinator ruled it, lane COV-START built it.
 
 This supersedes the entry above. Every range loop the IR builds is a native `SLoop`. A wrap exit
 and a dynamic step are plain IR tests. Partial unroll is decided by the induction the IR proves,
-not by the loop's spelling: an exit test `v < b` or `v <= b` over an invariant bound, `v`
-written only by a closing `v = v + 1`, and a cheap body that reads lists only through named
-variables (`ir_unroll.vl`). So a `while` with the same induction unrolls alike. The copies read
-`v + k` as temps.
+not by the loop's spelling: an exit test `v < b` or `v <= b` over an invariant bound, an `i32`
+`v` written only by a closing `v = v + 1`, and a cheap body whose every bounded access is the
+pair the slack fact proves in each copy, a check of one named list at `v` under that list's
+length (`ir_unroll.vl`). So a `while` with the same induction unrolls alike, and a loop no copy
+would prove (a string's bytes, another bound, two lists) stays rolled, so no guard reappears.
+The copies read `v + k` as temps.
 
 `ir_bce` is the one proof site and runs at every rung, plain builds included. Its slack fact is
 one general rule: `i < len - m` proves `i + k` for `k <= m`, on any loop with that shape,
 hand-written or unrolled. It keys lists by variable or by a field or global path, which a field
 store, a write of the root or any resize ends. It keeps outer facts through a nested loop that
-ends none of them. Legacy's `rangeProvenIndex` and `urSlot` remain only for the functions legacy
-writes. Plain bytes move behind the behaviour and cost gates; byte identity is not a gate. The
-coordinator ruled both questions, and lane COV-START built it.
+ends none of them. Legacy's range proof (`rangeProvenIndex`) and copy slots (`urSlot`) are
+deleted with `SRangeLoop`. Plain bytes move behind the behaviour and cost gates; byte identity
+is not a gate. The coordinator ruled both questions, and lane COV-START built it.
+
+## A record a set's dispatched calls judge at one field call is built at the closure rep (coordinator ruling, 2026-11-29) — D17917
+
+A call through a set of named members judges its record arguments at each member's own calls
+through the record's function field, the reader a direct call of a member uses
+(`judgeSetMemberFieldCalls`, holes bound positionally as a set call binds a member's result). When
+every member asks one instance the record is built there, and the elaboration keys each member at
+the set's rep from the same binding (`elabSetMemberRepRows`). So a record whose function field only
+dispatched calls reach is now built with a closure at that field, not stored as a tagged set's id:
+`y2`'s module grows 506 → 607 bytes, with the same output. That is the named price; over the corpus
+it moves 5 D17925 fixtures (+55 to +101 bytes) and no bench program.
+
+The build and the tag decision must agree on that field's storage. Today the build runs first
+(`pinSolve`, then `fnTagDecide`), and the decision reads the built closure type, so it does not tag
+the field's set; `elabBuiltFieldTagged` (emit_elab.vl) asserts the agreement after the decision, over
+the literals the per-member judgment built (another literal may hold a tagged member through an
+adapter). The dependence is on phase order, which is fixed.
+The storage stage of L2 S3.4d may revisit this once the tag decision's inputs are decided before
+the build. Ruled by the coordinator, built by lane I8-PREP; the members-differ case stays loud
+(D17941).

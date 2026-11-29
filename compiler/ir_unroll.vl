@@ -110,7 +110,14 @@ export function irUnrollFact(
   const wrote: {[i32]: boolean} = Map()
   wrote[TOP_LABEL - top] = true
   const lists: i32[] = []
-  const cnt = cheapRun(f, body.slice(at + 1, n - 3), v, wrote, lists)
+  const cnt = cheapRun(
+    f,
+    body.slice(at + 1, n - 3),
+    v,
+    wrote,
+    lists,
+    UNROLL_MAX_NODES,
+  )
   if cnt < 0 || cnt > UNROLL_MAX_NODES { return null }
   if wrote[v] ?? false { return null }
   for l in lists {
@@ -145,17 +152,19 @@ function isVar(o: Opnd, v: i32): boolean { return o is OVar && o.ov == v }
 
 function isImm(o: Opnd, k: i64): boolean { return o is OImm && o.oiBits == k }
 
-// The statements run `ids` holds, as `cheapCount` counts them, or -1. Every list access in it
-// must be a check of a named list at `v` followed by the access it guards, the pair `irBce`'s
-// slack fact proves in each copy; the list goes in `lists`. Any other access, and a string's
-// read, whose clamp no proof removes, is one no copy proves, so the loop stays rolled.
+// The statements run `ids` holds, as `cheapCount` counts them, or -1, also past `room`, the budget
+// left, which each nesting level spends. Each list access must be a check of a named list at `v`
+// then its access, the pair `irBce`'s slack fact proves in each copy (the list goes in `lists`);
+// any other access, or a string's read, whose clamp no proof removes, leaves the loop rolled.
 function cheapRun(
   f: IrFn,
   ids: i32[],
   v: i32,
   wrote: {[i32]: boolean},
   lists: i32[],
+  room: i32,
 ): i32 {
+  if ids.length > room { return -1 }
   const noList: Opnd = { ov: -1 }
   let cnt = 0
   let j = 0
@@ -177,7 +186,7 @@ function cheapRun(
     } else if accessOf(f, ids[j], false, noList, v) {
       if j == 0 || !(f.irNodes[ids[j - 1]] is SBoundsCheck) { return -1 }
     }
-    const c = cheapCount(f, ids[j], v, wrote, lists)
+    const c = cheapCount(f, ids[j], v, wrote, lists, room - cnt)
     if c < 0 { return -1 }
     cnt = cnt + c
     j = j + 1
@@ -219,6 +228,7 @@ function cheapCount(
   v: i32,
   wrote: {[i32]: boolean},
   lists: i32[],
+  room: i32,
 ): i32 {
   const node = f.irNodes[id]
   match node {
@@ -250,7 +260,7 @@ function cheapCount(
       irPushBodies(f, id, subs, pos)
       let cnt = 1
       for s in subs {
-        const c = cheapRun(f, s, v, wrote, lists)
+        const c = cheapRun(f, s, v, wrote, lists, room - cnt)
         if c < 0 { return -1 }
         cnt = cnt + c
       }

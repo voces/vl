@@ -373,6 +373,7 @@ import {
   nlAsgTgt,
   nlCmpdInner,
   nlCmpdTgt,
+  shruCarrierMark,
 } from "./check_num_lit_state"
 import { cexLexeme, cexOk } from "./const_exact"
 import {
@@ -386,6 +387,7 @@ import {
   isExactF64IntLitExpr,
   isF32AdoptingLitExpr,
   isFloatLitExpr,
+  litTreeOps,
   numCastCanFail,
   numJoinPrim,
   numLitOwnTy,
@@ -2588,6 +2590,16 @@ function binTyOfSides(n: BinExpr, ix: i32, lt0: i32, rt0: i32, ltOut: i32[]) {
 }
 
 export function checkCastNode(n: AsExpr, ix: i32) {
+  // Marked before the operand's check, which folds it: under an `as%` whose carrier is `i32`,
+  // a literal tree's `>>>` shifts the 32-bit pattern (DECISIONS.md, "Under `as%`, a literal tree's
+  // `>>>` acts at the target's carrier width").
+  const t = n.asTy
+  const carrier32 = t == "i32"
+    || t == "u8"
+    || t == "i8"
+    || t == "u16"
+    || t == "i16"
+  if n.asMode == "wrap" && carrier32 { shruCarrierMark(n.asObj) }
   let arg = checkNodeHook(n.asObj)
   let target = nameToTyAt(n.asTy, ix)
   const targetClash = if target < 0 { unkTyClash } else { "" }
@@ -2607,8 +2619,10 @@ export function checkCastNode(n: AsExpr, ix: i32) {
   if target == TY_NULL { return checkCastToNull(n, ix) }
   // A literal tree cast exactly to `i64` is computed there, as one delivered to an `i64` is
   // (D2709). A wrap cast of a radix tree applies to the tree's exact value, at any integer target,
-  // so it is computed at `i64` and wrapped from there (D16494).
-  const radixWrap = n.asMode == "wrap" && radixLitTreeAt(n.asObj)
+  // so it is computed at `i64` and wrapped from there (D16494). So is any literal tree with an
+  // operator: its width-independent operators are exact under `as%` (D17942).
+  const radixWrap = n.asMode == "wrap"
+    && (radixLitTreeAt(n.asObj) || litTreeOps(n.asObj) >= 1)
   const wrapTo = target == TY_I64 || radixWrap && target == TY_I32
   if wrapTo && arg == TY_I32 && (n.asMode != "wrap" || radixWrap) {
     if litTreeAdoptDst(n.asObj, TY_I64) >= 0 { arg = TY_I64 }
