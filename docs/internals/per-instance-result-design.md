@@ -200,3 +200,85 @@ The bar beside them:
   the caller's frame (a capture, a field, a list element, a local `if`) do not: `elabRun` typed
   that call node before the settle. Step 2 is to elaborate keys callee first, in call-graph SCC
   order, so the call node is typed once from the settled result (coordinator ruling).
+
+## 7. Step 2: a call typed at its callee key's result when its caller is re-checked
+
+Status: design, 2026-11-29, COV-CLOS-3, for the coordinator's ruling. Nothing is built.
+
+### Why step 1 leaves a call open in its caller's frame
+
+`elabOneAt(k)` re-checks key `k`'s whole body through `monoRecheckBegin`. It then banks every node's
+type at once (`elabCapTy` into `elabNodeTys`). Only after that does `elabCallInst(c, k)` key each
+call and walk the callee key it reaches (`elabOne`), depth first.
+
+So a callee key is walked after its caller's types are banked. A call whose result the template
+leaves open (the hole) is banked open, and so is every type derived from it in that body: `v`,
+`[v]`, `{ f: v }`, an `if` arm reading it. Step 1's settle runs after `elabRun`, so it can close the
+key's result but none of those node types.
+
+### Is there a call graph over keys before `elabRun`?
+
+No. Keys are discovered while elaborating. A callee key is a function of the call's argument types
+in the caller's frame. Those come from the caller's re-check, and they can depend on an earlier
+call's result:
+
+    const v = run(1.25)
+    const w = app2(h, v)    // app2's key binds its parameter at v's type, run's result
+
+A discovery pre-pass that runs before typing cannot key `app2`. Any pre-pass that could would be a
+full elaboration with the banking left out: the elaboration run twice. Its cost is the
+elaboration's own fuel. On the L2 self-compile that is 7.79G (`5e elabPrepare`, which also holds the step-1 settle), out of 109.84G (7.1%, so a pre-pass would add about that much), measured
+by `scripts/self-compile-time.sh --phases`. A pre-pass that ran first and then re-typed the body
+would also be the refused second decision over one node.
+
+### The proposal: demand the callee key inside the caller's re-check
+
+When the re-check of key `k` types a call whose result it leaves open, it asks the elaboration
+through a checker hook, in the pattern of `checkerForceFn`, `quietPinFn` and `cwCallRetsFn`:
+
+1. **Key.** The callee key is computed from the arguments already typed (they precede the call).
+   This is `elabCallInst`'s rule, read at the re-check's argument types rather than the banked ones.
+2. **Walk.** That key is walked if not done (`elabOne`). This nests a re-check inside a re-check.
+   `monoRecheckDepth` already counts nesting, and `elabOneAt` already saves and restores
+   `T.curRet`, `curFnDeclIx`, the scopes and the checker mark.
+3. **Result.** The call is typed at the key's result, by step 1's rule (`elabKeyResultOf`, computed
+   on demand and memoised). The re-check then derives `v`, `[v]` and the rest from it, so each node
+   is typed once, at its key's single re-check.
+
+**Order.** The demand is a depth-first walk, so callees are typed before their callers (post-order).
+A demand that reaches a key still in progress is a recursion. Its call stays open, exactly as today,
+and step 1's group pass settles the result. The in-progress hits are the call graph's strongly
+connected components.
+
+**One order for the IR too.** Recording each key's DFS index and low link as the walk runs (Tarjan
+over `ekReach`, at no extra pass) yields the bottom-up SCC order the review's IR item 7 needs. It is
+a by-product of the same walk.
+
+**What it does not change.**
+- A call the re-check already closes never reaches the hook, so its key, its type and every
+  instance key stay as today.
+- The VL_INST_KEYS identity diff moves only for keys whose arguments depend on a newly closed
+  result, like `app2` above. Those keys are counted, not assumed.
+- Step 1's settle stays the one writer of a key's result; the hook only reads it earlier.
+
+### Risks
+
+- **Re-entrancy.** A nested re-check started mid-body:
+  - the re-check's quiet run and diagnostic marks must nest. `quietRunOpen` and `checkMark` are
+    stack-shaped;
+  - so must `elabCapTy`, the capture buffer of the outer key. It is a single map today, so the
+    outer capture must be saved and restored around the nested walk;
+  - a key minted mid-re-check appends to `ekDecl` while the outer walk's loops iterate it.
+- **Memo coherence.** A result read during the walk must equal the one the settle writes. The
+  settle's verify pass compares them, and a mismatch is its emitFail.
+- **Cost.** No pass is added and the same keys are walked, some earlier. The expected fuel delta is
+  the hook's call overhead only. The build's bar measures it.
+
+### Bar for the build
+
+- D17907's capture and field spellings, D17902's list, map and `if` spellings, twolets and twoinst
+  all run.
+- 0 runs→not-runs on the ripple.
+- VL_INST_KEYS: the identity rows that move are listed, each a key whose argument reads a newly
+  closed result.
+- rep-fuzz, the mono grid, fuel and plumb cost, late demands and late tags.
