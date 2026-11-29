@@ -3,7 +3,11 @@
 
 import { rowSettledByDefault } from "./check_hole_links"
 import { nodeLineOf } from "./check_capture_loss"
-import { isOpenMemberOf, openMemberRows } from "./check_leaf_steps"
+import {
+  isOpenMemberOf,
+  openMemberRows,
+  unresolvedHole,
+} from "./check_leaf_steps"
 import { arrDefRowServed, noteVacuousIs } from "./check_hole_links"
 import {
   litSetSplitBuild,
@@ -3295,6 +3299,38 @@ function listTestOwnerOpenArg(ix: i32, apartOnly: boolean): i32 {
   return -1
 }
 
+// Whether list test `ix` tests a parameter its function annotates, which a type parameter binds.
+function listTestOwnerTyParam(ix: i32): boolean {
+  const o = i32ListIndexOf(listIsOwnNode, ix)
+  if o < 0 || listIsOwnDecl[o] < 0 { return false }
+  const dn = nodeAt(listIsOwnDecl[o])
+  const pos = listIsOwnPos[o]
+  if !(dn is FuncDecl) || pos < 0 || pos >= dn.fnParams.length { return false }
+  const pn = nodeAt(dn.fnParams[pos])
+  return pn is Param && pn.parType >= 0
+}
+
+// The first empty list literal a call of the function owning list test `ix` hands at the tested
+// parameter, or -1.
+function listTestOwnerEmptyLitArg(ix: i32): i32 {
+  const o = i32ListIndexOf(listIsOwnNode, ix)
+  if o < 0 || listIsOwnDecl[o] < 0 { return -1 }
+  const pos = listIsOwnPos[o]
+  let c = 0
+  while c < listCallDecl.length {
+    if (
+      listCallDecl[c] == listIsOwnDecl[o]
+      && (pos < 0 || listCallPos[c] == pos || listCallPos[c] < 0)
+      && !callHasTyArgs(listCallIx[c])
+    ) {
+      const an = nodeAt(parenPeelIx(listCallArg[c]))
+      if an is ArrayLit && an.arrElems.length == 0 { return listCallArg[c] }
+    }
+    c = c + 1
+  }
+  return -1
+}
+
 // Whether a disjoint pin of list test `ix` may hand an empty list: any but a direct call handing
 // a non-empty literal at the tested parameter, whose answer no rule changes.
 function listApartMayBeEmpty(ix: i32): boolean {
@@ -3359,9 +3395,9 @@ function testParamPos(ix: i32, decl: i32): i32 {
 let listIsPinDone = false
 
 // At the program's end, a list test over a parameter that every pin hands a fixed list never
-// meeting the tested element is tested as `never`, as the annotated spelling is; one fixed meeting
-// lists also reach answers per instance (`listIsFixedOnly`). One an open list also reaches cannot
-// be answered per instance yet, and is refused at the fixed call, naming the open one.
+// meeting the tested element is tested as `never`, as the annotated spelling is; any other a fixed
+// list reaches answers per instance (`listIsFixedReached`). One an empty literal also reaches is
+// refused at the fixed call, naming the literal.
 export function settleListIsPins() {
   listIsPinDone = true
   // A disjoint pin whose list the unbound default settled is an open list after all.
@@ -3403,15 +3439,18 @@ export function settleListIsPins() {
       && listIsPinMeet[k] == 0
     const noOpen = listIsPinOther[k] == 0 && listTestOwnerOpenArg(ix, false) < 0
     const openArg = listTestOwnerOpenArg(ix, true)
-    const openAt = if listIsPinOther[k] > 0 { listIsPinOtherAt[k] } else { openArg }
-    if listIsPinFixed[k] > 0 && noOpen { listIsFixedOnlySet.push(ix) }
+    if listIsPinFixed[k] > 0 { listIsFixedReachSet.push(ix) }
+    const mixed = listIsPinFixed[k] > 0
+      && (listIsPinOther[k] > 0
+      || openArg >= 0 && listApartMayBeEmpty(ix))
+    // An open call keys its own instance unless one binding serves both: a type parameter's
+    // default, or an empty literal taking its parameter's row.
+    const litAt = listTestOwnerEmptyLitArg(ix)
     if allApart && noOpen {
       listIsNeverSet.push(ix)
       settleIsNever(ix)
-    } else if (
-      listIsPinFixed[k] > 0
-      && (listIsPinOther[k] > 0 || openArg >= 0 && listApartMayBeEmpty(ix))
-    ) {
+    } else if mixed && listTestOwnerTyParam(ix) {
+      const openAt = if listIsPinOther[k] > 0 { listIsPinOtherAt[k] } else { openArg }
       tErr(
         "this call hands a list whose element type is fixed, which the `is` test at line "
           + i32ToStr(nodeLineOf(ix))
@@ -3420,19 +3459,28 @@ export function settleListIsPins() {
           + " hands one it can; one body cannot answer both yet — annotate the parameter",
         listIsPinAt[k],
       )
+    } else if mixed && litAt >= 0 {
+      tErr(
+        "this call hands a list whose element type is fixed, which the `is` test at line "
+          + i32ToStr(nodeLineOf(ix))
+          + " can never match, while the call at line "
+          + i32ToStr(nodeLineOf(litAt))
+          + " hands an empty list literal, which shares the parameter's binding with it; bind the empty list to a variable or annotate the parameter",
+        listIsPinAt[k],
+      )
     }
     k = k + 1
   }
   return 0
 }
 
-// The list tests every pin of which hands a fixed list, one at least disjoint: an instance whose
-// own list is disjoint answers `never` there (`listApartAt`).
-let listIsFixedOnlySet: i32[] = []
+// The list tests a fixed list reaches, one at least disjoint: an instance whose own list is
+// disjoint answers `never` there (`listApartAt`).
+let listIsFixedReachSet: i32[] = []
 
-// Whether `settleListIsPins` found list test `ix` reached by fixed lists alone.
-function listIsFixedOnly(ix: i32): boolean {
-  return listIsPinDone && i32ListHas(listIsFixedOnlySet, ix)
+// Whether `settleListIsPins` found list test `ix` reached by a fixed list.
+function listIsFixedReached(ix: i32): boolean {
+  return listIsPinDone && i32ListHas(listIsFixedReachSet, ix)
 }
 
 // Whether operand type `t` is a list of a type parameter, alone or as the one list member of a
@@ -3469,7 +3517,7 @@ export function neverIsReset() {
   flowDeadIs = []
   listIsPinReset()
   listIsNeverSet = []
-  listIsFixedOnlySet = []
+  listIsFixedReachSet = []
   listIsPinDone = false
   neverIsNode.clear()
   neverIsMsg.clear()
@@ -3690,15 +3738,22 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
         if om >= 0 { openMemberRows(om, omRows) }
         const settledNow = om >= 0 && omRows.length == 0
         // A float tested against integer literals compares each by value (D3689).
-        const rt = if settledNow { om } else if isFloatIntLitTest(objTy, chkTy) { chkTy } else { isRecvMemberOf(objTy, tested) }
+        // An instance handed a list nothing writes tests it vacuously, as the program's end does.
+        const unwritten = elabCapLive()
+          && objTy >= 0
+          && tyAt(chkTy) is TyArray
+          && tyAt(objTy) is TyArray
+          && (unresolvedHole(objTy) || rowSettledByDefault(objTy))
+        const rt = if settledNow { om } else if unwritten { objTy } else if isFloatIntLitTest(objTy, chkTy) { chkTy } else { isRecvMemberOf(objTy, tested) }
         // A list test every pin settled as `never` stays so through an instance's recheck.
         const pinNever = listIsPinNever(ix)
         if !pinNever { isVarTyIxSetAt(ix, rt) }
         isPatTyIxPut(ix, chkTy)
-        // A test only fixed lists reach answers per instance by the instance's own element.
+        // A test a fixed list reaches answers per instance by the instance's own element.
         const instNever = pinNever
-          || elabCapLive()
-          && listIsFixedOnly(ix)
+          || !unwritten
+          && elabCapLive()
+          && listIsFixedReached(ix)
           && listApartAt(objTy, chkTy)
         elabCapIsNote(ix, if instNever { TY_NEVER } else { rt }, chkTy)
         if om >= 0 && !settledNow { noteVacuousIs(ix, om, omRows) }
