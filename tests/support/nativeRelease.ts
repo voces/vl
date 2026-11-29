@@ -216,10 +216,15 @@ export const LOOP_TABLE: Array<{
 }> = [
   // The CONTROL: rotated at both rungs and measured harmless (1.00x), which is why
   // `rotated` alone is not the alarm — `carried` is what grades it.
-  { fixture: "scalar-accum-1", none: [1, 0, 2], O: [1, 1, 2], O3: [1, 1, 2] },
+  //
+  // Both scalar rows went 1 -> 2 loops when a `while` began to unroll by the range loop's proven
+  // induction (#10947): a main loop of four copies, then the rolled rest. `none` stays 0-rotated;
+  // `carried` is unchanged. Measured best of 15, master seed -> branch: `mixed-width` `-O`
+  // 634 -> 271 ms, the 2.4x this row guards gone; the one-accumulator kernel at n = 2e8 67 -> 57 ms.
+  { fixture: "scalar-accum-1", none: [2, 0, 2], O: [2, 2, 2], O3: [2, 2, 2] },
   // `bench/arith/mixed-width`'s kernel: the 2.43x row. One loop, rotated at both
   // rungs, four carried values.
-  { fixture: "scalar-accum-3", none: [1, 0, 4], O: [1, 1, 4], O3: [1, 1, 4] },
+  { fixture: "scalar-accum-3", none: [2, 0, 4], O: [2, 2, 4], O3: [2, 2, 4] },
   // `bench/arrays/binsearch`'s kernel: the 1.23x row, and the nested case. The two
   // already-rotated loops at `none` are list-growth helpers, not user loops; both
   // rungs inline them away and rotate all three that remain.
@@ -405,9 +410,10 @@ export const SHAPE_TABLE: Array<{ bench: string; axis: string; O: ShapePins; O3:
     // into one type; `-O` 351 -> 329 bytes is the type section alone, code and counts unchanged.
     // D3663: `f3` and `f4` are called only directly, so they are lambda-lifted and build no
     // closure; `-O` now melts phases 3 and 4 as `-O3` does — 329 -> 258 bytes, 3 -> 1 fns,
-    // 1 -> 0 allocs.
-    O: { bytes: 258, fns: 1, allocs: 0, indirect: 0 },
-    O3: { bytes: 269, fns: 1, allocs: 0, indirect: 0 },
+    // 1 -> 0 allocs. #10947: phase 1's `while` unrolls, 258 -> 338 (`-O3` 269 -> 338); its `-O`
+    // wall-time price is D17949.
+    O: { bytes: 338, fns: 1, allocs: 0, indirect: 0 },
+    O3: { bytes: 338, fns: 1, allocs: 0, indirect: 0 },
   },
   // HIGHER-ORDER BUILTINS. `xs.map(f).filter(g)` plus a `reduce`: the one shape where
   // `meta.json` records reaching for the builtin costing VL 2.01x against its own hand-written
@@ -771,12 +777,13 @@ export const SHAPE_TABLE: Array<{ bench: string; axis: string; O: ShapePins; O3:
   // where the byte band is fine-grained enough to notice work added per iteration: 16 bytes of
   // slack against a loop body of a few dozen. Everywhere else that sensitivity is honestly
   // absent, which is why it is claimed only here.
-  // SHOULD MOVE IF: scalar arithmetic lowering or width conversion changes.
+  // SHOULD MOVE IF: scalar arithmetic lowering or width conversion changes. #10947: the loop's
+  // `while` unrolls, four copies plus the rolled rest, 208 -> 396 (`-O3` 203 -> 396).
   {
     bench: "arith/mixed-width",
     axis: "mixed i32/i64/f64 accumulators in one tight loop",
-    O: { bytes: 208, fns: 1, allocs: 0, indirect: 0 },
-    O3: { bytes: 203, fns: 1, allocs: 0, indirect: 0 },
+    O: { bytes: 396, fns: 1, allocs: 0, indirect: 0 },
+    O3: { bytes: 396, fns: 1, allocs: 0, indirect: 0 },
   },
 ];
 

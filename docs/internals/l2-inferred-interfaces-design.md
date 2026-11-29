@@ -393,6 +393,33 @@ alphabet is incomplete. S0 names the missing kind before any table moves. Before
 D4719, D3286 and D16342 are re-ablated (§6.2). S0 also counts the corpus programs that run today and
 recurse polymorphically through an un-annotated function: choice 3's condition (§9).
 
+### 8.1 Status, 2026-11-29
+
+Read from the tree at master `fcc12ee59`. The witnesses were re-graded with a seed whose
+provenance matches `compiler/*.vl`.
+
+| step | state |
+|---|---|
+| S0 | landed (G76–G78 notes). Its printer, `check_iface_shadow.vl`, was deleted with the other shadow modules in #10728, so re-reading coverage means restoring it |
+| S1 | landed (G80) |
+| S2 | landed (#8500–#8545): the 11 tables are `Bound` kinds on `Iface` (`check_iface.vl`) |
+| S3.0–S3.5 | landed (`refactor-notes/2026-11-16-l2-s3-*.md`) |
+| S3.4d | the judge landed (#10938). Open: `fnTagRedecide` is still the second storage decider. Precondition for deleting its last branch: the check's fact retry must reach the sets only the late decision tags today (221 sets in 125 `tests/cases` programs at ac6e344bf, a hole function parameter's set reaching a written binding or container called at two types) |
+| S3.4e | open (contextual lambdas, after S3.4d) |
+| S3.6 | 3.6a (two walks), 3.6b (scoped substitution context), the argument rule (#10938, the S3.4d judge) and 3.6c (one walk at the call) landed. `callFtyPinCstrs` keeps its fixed pin steps around the walk |
+| S4 | partial: D15041, D4173, D4883 and D3368 closed; D16272, D16423, D3286 and D4719 open |
+| S5 | not started; the `hole*` judges grew to 166 in `check_relate_core.vl` (145 at design) and 325 across `check_*.vl` |
+| S6, S7 | not started; `paramSolveProbe`, `cstrProbe`, `RB_SOLVE` and `RB_CSTR_PROBE` are live, and `inferQuiet` has 269 reads (214 at design) |
+
+**§6.1's acceptance set.** All 35 rows grade as filed (`check-filed-witnesses --strict`): 22 closed
+and 13 open. 22 output-checked rows match their `Want`.
+- Open: D16272, D16423, D3286, D4719 (instance, S4); D3216 (narrowing); D16368 (order, no
+  parameter); D15771, D16291, D16295 (contextual lambda, S3.4e); D16336, D3183, D16411 (arrow,
+  S3.4d); D1968 (nested return recursion).
+- A further 7 open rows name bucket (c) or L2: D16180, D16552, D16564, D16567, D16640, D16862,
+  D16881.
+
+
 ## 9. Language-visible choices, settled
 
 Each choice follows from an existing ruling or from the review's text (coordinator, 2026-11-15). Only

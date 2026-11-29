@@ -655,6 +655,7 @@ import {
 } from "./emit_bundle"
 import {
   repCanonId,
+  repPinTyOverRow,
   repRowId,
   repRowOfTyStruct,
   repShadowOn,
@@ -1927,7 +1928,11 @@ function monoArgTyNameRep(ix: i32, fnIx: i32, cax: i32, tyOut: i32[]): string {
       if own != "" { return own }
     }
     if si >= 0 {
-      tyOut[0] = if si < sTyIx.length { sTyIx[si] } else { -1 }
+      tyOut[0] = repPinTyOverRow(
+        if si < sTyIx.length { sTyIx[si] } else { -1 },
+        elabNodeTyOrChecked(unwrapParen(ix), fnIx),
+        "monoArgTyNameRep",
+      )
       return sNames[si]
     }
     // No `sNames` row, but a good spelling — the checker's recorded shape, routed through
@@ -2073,7 +2078,11 @@ function monoArgTyNameProjected(
       if fi >= 0 && sFieldTypeAt(rsi, fi) == FC_STRUCT {
         // The field's recorded record type, when a struct row holds it: the pin is its type,
         // spelled by the naming rule.
-        const fet = sFieldElemTyIxAt(rsi, fi)
+        const fet = repPinTyOverRow(
+          sFieldElemTyIxAt(rsi, fi),
+          elabNodeTyOrChecked(ix, fnIx),
+          "monoArgTyNameProjected",
+        )
         const et = if fet >= 0 { nonNullTy(fet) } else { -1 }
         if et >= 0 && structRowOfRecordTy(et) >= 0 {
           tyOut[0] = et
@@ -5474,7 +5483,11 @@ function monoAnonRowListTy(name: string, listTy: i32): i32 {
   if base[0] != '#' { return -1 }
   const si = structIndexByName(base)
   if si < 0 || si >= sTyIx.length || sTyIx[si] < 0 { return -1 }
-  let ty = sTyIx[si]
+  let ty = repPinTyOverRow(
+    sTyIx[si],
+    monoPinClosedOrNone(t),
+    "monoAnonRowListTy",
+  )
   while depth > 0 {
     ty = mkArrayTy(ty)
     depth = depth - 1
@@ -18160,8 +18173,9 @@ function monoCoerceAtValueParams(n: Call, dfe: i32, ctx: i32): i32 {
   const an = monoCalleeAnnNode(n.callFn, ctx)
   // An un-annotated callee (a list element, a field, a loop variable) spells its recorded type.
   const own = tyNameOf(an) == "" || fromElab
-  // An annotated callee's arity is its annotation's, which is a function type and not its nullable.
-  const at = nodeTyIxOf(an)
+  // An annotated callee's arity is its annotation's function type, read through a nullable.
+  const at0 = nodeTyIxOf(an)
+  const at = if at0 >= 0 && at0 < T.tys.length { nonNullTy(at0) } else { at0 }
   const af = if at >= 0 && at < T.tys.length { tyAt(at) } else { tyAt(0) }
   const nparts = if af is TyFunc { af.fnParamTypes.length } else { -1 }
   if !own && nparts < 0 { return 0 }
@@ -18172,16 +18186,21 @@ function monoCoerceAtValueParams(n: Call, dfe: i32, ctx: i32): i32 {
     && (own || i < nparts)
   ) {
     const pt = f.fnParamTypes[i]
-    // A nullable function slot takes a function value as a function slot does (D9820).
-    if (
-      pt >= 0
+    const closed = pt >= 0
       && pt < T.tys.length
-      && (tyAt(pt) is TyFunc || tyNulFuncInner(pt) >= 0)
       && !tyHasTyVar(pt)
       && !tyHoldsHole(pt)
+    // A nullable function slot takes a function value as a function slot does (D9820).
+    if (
+      closed
+      && (tyAt(pt) is TyFunc || tyNulFuncInner(pt) >= 0)
       && nodeAt(unwrapParen(n.callArgs[i])) is Ident
       && monoFnParamTypeAt(dfe, i) < 0
     ) {
+      if monoCoerceFnValueName(n.callArgs[i], ctx, pt) < 0 { return -1 }
+    } else if closed && monoFlowIsLit(unwrapParen(n.callArgs[i])) {
+      // A literal delivers its functions at the slots the flow table pins, as at a declared
+      // callee's annotated parameter (D17929).
       if monoCoerceFnValueName(n.callArgs[i], ctx, pt) < 0 { return -1 }
     }
     i = i + 1

@@ -203,11 +203,12 @@ The bar beside them:
 
 ## 7. Step 2: a call typed at its callee key's result when its caller is re-checked
 
-Status: design approved 2026-11-29 (coordinator ruling), COV-CLOS-3; not built. The build's
-conditions: order independence measured by a debug switch that reverses the root keys' order
-(VL_INST_KEYS rows and emitted bytes identical over the ripple set); the outer state asserted equal
-after each nested walk, with a failing control; a nesting bound that refuses with the key chain;
-a count of call nodes left open by an in-progress key.
+Status: built 2026-11-29, COV-CLOS-3 (`elabCallDemand`, emit_elab.vl; the hook `elabCallDemandFn`,
+check_elab_cap.vl, asked at the end of `checkCallNode`). Built to the coordinator's conditions:
+order independence is measured by a debug switch reversing the settle's key order; the outer
+recording is asserted equal after each nested walk, with a failing control; the nesting bound is a
+stack guard that answers as master does ([D17934](inventory/D17934.md)); the in-progress and bound
+hits are counted. The walk order is not recorded until the IR's SCC order reads it.
 
 ### Why step 1 leaves a call open in its caller's frame
 

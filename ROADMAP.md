@@ -72,17 +72,19 @@ unmeasured.
 | 5 document what -O/-O3 buy | adopted, corrected on the 2026-11-29 sweep (coordinator ruling 2026-11-29): they are not size rungs only. They shrink the module and usually speed it up (geomean 0.96× and 0.95× of the default build over 47 benchmarks), but `-O` slows seven by more than 10% ([cli-design.md](docs/internals/cli-design.md), "What the rungs buy in speed"), and map-string is a tie | START-2 |
 | 6 build all IR before lowering any | adopted, one serialized IR lane | COV-START, after range-loop PR 1 |
 | 7 DFE, then SCC inlining, then effect summaries, then LVN, then header hoist/LICM | adopted, in that order, each on the fuel ratchet | COV-START, after 6 |
-| 8 identical-body folding at lowering | adopted | COV-CALL, after D17894 |
+| 8 identical-body folding at lowering | adopted | COV-CALL, after the list-header surplus unit (coordinator re-prioritisation 2026-11-29) |
 | 9 never-written fields immutable | adopted | COV-CALL, after 8 |
 | 10, 11, 17 scalar replacement, unboxed nullable scalars, value types | adopted, after 7 | unassigned |
-| 12 checker structures | adopted. The profile (profiling-the-compiler.md, 2026-11-29) put the cross-query `assignable` memo first: it is built, with an epoch. Hash-consed types are re-sized to L and deferred, because a function row carries its declaration's identity (the in-place return patch, `elabFnSetTy`). Integer hole ids come next, then an expected type in `checkNode`; narrowing (31% of the check) is the likely target after them | CENSUS |
+| 12 checker structures | adopted. The profile (profiling-the-compiler.md, 2026-11-29) put the cross-query `assignable` memo first: it is built, with an epoch. Hash-consed types were measured (`refactor-notes/2026-11-29-type-hashcons-function-rows.md`): the duplicates are function rows, which are rarely compared, so interning wins under 0.1% of fuel and allocations. It is not a fuel unit; it waits for L2, which needs id equality. The prepass dedup and the single if-condition walk were measured below the 3% bar (−0.04% and ≈0.6% of build). Integer hole ids come next, then an expected type in `checkNode` | CENSUS |
 | 13 worklist | declined, coordinator 2026-11-29: item 3's reading has the self-compile and 92.0% of the corpus (8,798 of 9,563 `tests/cases` programs; 624 run 2 passes, 55 run 3, 2 run 7, 84 parse errors run 0) on one check pass, so a worklist has almost nothing to save; the re-check causes are `pin:literal` 248, `etaAgain` 207, `pin:lamRet` 176, `settle:literal` 40, `pin:width` 31, `deepIs` 19, `pin:slot` 8, `settle:slot` 2, `pin:expParam` 2 | — |
 | 14 incremental check by module | with L2 | unassigned |
 | 15 compiler allocation | after item 2's gate exists | unassigned |
 | 16 native collector story | the native collector is not redesigned; `vl run` gains optional JS-engine executors (Deno, Node, Bun), wasmtime staying the default, after the frame probe (`bench/frame-probe/README.md`) (owner ruling 2026-11-29). Design: `docs/internals/js-engine-executor-design.md` | START-2 |
 | 24 nominal variants | the owner keeps the 2026-11-14 ruling, unions stay structural, to be revisited once L2 lands (owner ruling 2026-11-29) | — |
+| — L2 inferred interfaces | in progress. S0–S3.5 landed; S3.4d (the arrow rule's judge, then `fnTagRedecide`'s branches), S3.4e, the rest of S3.6, S4 and S5–S7 left; 13 of the 35 acceptance rows open ([l2 design §8.1](docs/internals/l2-inferred-interfaces-design.md)). Items 14 and 24 and type interning wait on it | CENSUS |
 | — union unboxing with hidden variant id | adopted (coordinator, 2026-11-29; owner delegated); design pending ([union-unboxing-design-2026-11.md](docs/internals/union-unboxing-design-2026-11.md)) | COV-IS |
-| 22, 26, 27 second engine in CI, arithmetic fuzz gate, chained seed | adopted | the next lane to free up |
+| 22 second engine in CI | done: `ci-engine` runs every `@run` case on Node (V8) and Bun (JavaScriptCore) against wasmtime, stdout and failure compared exactly (`scripts/engine-parity.vl`, docs/internals/js-engine-executor-design.md §3) | START-2 |
+| 26, 27 arithmetic fuzz gate, chained seed | adopted | the next lane to free up |
 | 18–21, 23, 25 | noted, not scheduled | — |
 
 ## Parked: ruled low priority, or built on ask

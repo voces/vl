@@ -1,6 +1,7 @@
 // `vl run --engine=node|bun|deno` (docs/internals/js-engine-executor-design.md): the program runs
 // on a JavaScript engine with the host imports wasmtime gives it. Pins the two refusals (a missing
-// engine, a permission Deno withholds), the launch-time refusals, a floor program's stdout and exit
+// engine, a permission Deno withholds), the launch-time refusals, `--batch` on an engine, a floor
+// program's stdout and exit
 // code against wasmtime's on every engine installed, and a trap's source line on V8. An engine
 // that is not installed is a printed skip, never a pass. The corpus-wide parity gate is
 // `ci-engine` in ci.yml.
@@ -212,7 +213,7 @@ Deno.test({
 
 Deno.test({
   name:
-    "vl run --engine: --batch, --shared-memory and an unknown engine are refused at launch",
+    "vl run --engine: --shared-memory and an unknown engine are refused at launch",
   ignore: !ENABLED,
   async fn() {
     await withDir(async (dir) => {
@@ -221,10 +222,6 @@ Deno.test({
         [
           ["--engine=node", "--shared-memory=2"],
           "`--shared-memory` builds a module that runs on wasmtime only",
-        ],
-        [
-          ["--engine=node", "--batch", "--out-dir", dir],
-          "`vl run --batch` runs on wasmtime only",
         ],
         [["--engine=rhino"], "--engine takes wasmtime, node, bun, deno or js"],
       ];
@@ -429,6 +426,54 @@ Deno.test({
         "stderr",
         dec.decode(stderr),
         "did not accept the u8[] companion's type as the program's own",
+      );
+    });
+  },
+});
+
+Deno.test({
+  name:
+    "vl run --batch --engine=deno: each case's .out and .err agree with wasmtime's batch",
+  ignore: !ENABLED,
+  async fn() {
+    await withDir(async (dir) => {
+      await Deno.writeTextFile(`${dir}/a.vl`, 'print(1)\nprint("two")\n');
+      await Deno.writeTextFile(
+        `${dir}/b.vl`,
+        "const xs: i32[] = [1]\nprint(0)\nprint(xs[3])\n",
+      );
+      for (const face of ["wasmtime", "deno"]) {
+        const r = await run(
+          [
+            "run",
+            "--batch",
+            `--engine=${face}`,
+            "--out-dir",
+            `${dir}/${face}`,
+            `${dir}/a.vl`,
+            `${dir}/b.vl`,
+            "--compiler",
+            COMPILER,
+          ],
+          { VL_DENO: Deno.execPath() },
+        );
+        expect(`${face} batch exit code (stderr: ${r.err})`, r.code, 0);
+      }
+      for (const name of ["a.vl", "b.vl"]) {
+        const w = await Deno.readTextFile(`${dir}/wasmtime/${name}.out`);
+        const d = await Deno.readTextFile(`${dir}/deno/${name}.out`);
+        expect(`${name}.out`, d, w);
+        expect(
+          `${name}.err exists`,
+          exists(`${dir}/deno/${name}.err`),
+          exists(`${dir}/wasmtime/${name}.err`),
+        );
+      }
+      expect("b.vl traps", exists(`${dir}/deno/b.vl.err`), true);
+      expectHas(
+        "b.vl.err",
+        await Deno.readTextFile(`${dir}/deno/b.vl.err`),
+        "wasm trap: out of bounds array access",
       );
     });
   },

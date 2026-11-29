@@ -39,12 +39,15 @@ const WANT_DU = [
   "2 du outOf param def 0:param use 24",
   "1 du outOf local def 24:assign use 25",
   "1 du outOf local def 24:assign^24,24:assign^24 use 24",
-  // The range loop's body is lowered as five copies (the partial loop's four, then the tail),
-  // and its bound's local is read by the loop's own lowering, not through an operand.
+  // The range loop is two native loops: a main loop of four copies while `i < lim`, then the
+  // rolled loop. `i` is set by its start and each loop's step, and read by both tests, the five
+  // copies and both steps; the bound's local by the wrap test, `lim`'s `n - 3` and the rolled
+  // test; `lim` is the wrap-safe start value, then `n - 3` under the test, read by the main test.
   "1 du rangeSum param def 0:param use 29",
   "1 du rangeSum local def 28:assign,29:assign^29,29:assign^29,29:assign^29,29:assign^29,29:assign^29 use 29@29,29@29,29@29,29@29,29@29,30",
-  "1 du rangeSum local def 29:assign,29:loopVar use 29@29,29@29,29@29,29@29,29@29",
-  "1 du rangeSum local def 29:assign use ",
+  "1 du rangeSum local def 29:assign,29:assign^29,29:assign^29 use 29@29,29@29,29@29,29@29,29@29,29@29,29@29,29@29,29@29",
+  "1 du rangeSum local def 29:assign use 29,29,29@29",
+  "1 du rangeSum local def 29:assign,29:assign^29 use 29@29",
   // Each call of `inc` passes `m` as a capture and writes it back after.
   "1 du bump local def 33:assign,37:writeBack,38:writeBack use 37,38,39",
   "1 du __lambda_0 param def 0:param,35:assign use 35",
