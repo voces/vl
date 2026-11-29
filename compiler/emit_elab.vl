@@ -2644,20 +2644,16 @@ function elabArgSetSrc(a: i32, from: i32): i32 {
 }
 
 // Whether call `pc`, whose check pinned a row of `decl`, is a call of `decl`: its callee names `decl`,
-// or reaches it through a value (an element, a field, a binding) with one argument per parameter
-// and `decl` itself not among them, as it is where `pc` hands `decl` on (`xs.map(decl)`).
+// or is a value (an element, a field, a binding) whose checked type carries `decl` among its
+// functions. A call that only encloses the row's pin, such as one in `decl`'s own body, is not.
 function elabHoleRowCallsDecl(pc: i32, decl: i32): boolean {
   const pn = if pc >= 0 && pc < P.nodes.length { nodeAt(pc) } else { null }
-  const dn = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
-  if !(pn is Call) || !(dn is FuncDecl) { return false }
-  const callee = identDeclOf(parenPeelIx(pn.callFn))
-  if callee == decl { return true }
-  if callee >= 0 && nodeAt(callee) is FuncDecl { return false }
-  if pn.callArgs.length != dn.fnParams.length { return false }
-  for a in pn.callArgs {
-    if identDeclOf(parenPeelIx(a)) == decl { return false }
-  }
-  return true
+  if !(pn is Call) { return false }
+  const fx = parenPeelIx(pn.callFn)
+  if identDeclOf(fx) == decl { return true }
+  const ds: i32[] = []
+  elabFnIdsIn(elabCheckedTyOf(fx), ds, [])
+  return i32ListHas(ds, decl)
 }
 
 // `setSrc` for call `ix` of `decl` in instance `k`'s body, binding `names` at `tys`: each type that
@@ -3241,7 +3237,7 @@ function elabDemandFrom(
     if f is TyFunc {
       let p = 0
       while p < f.fnParamTypes.length && p < pTys.length {
-        const at = if tagged { elabCallArgSetTy(call, decl, p, from) } else { -1 }
+        const at = if tagged { elabCkHeldSetTy(ck, decl, p, elabCallArgSetTy(call, decl, p, from)) } else { -1 }
         if at >= 0 {
           // The set's own type replaces the rep a caller's pin binds the same variable to.
           const an: string[] = []
@@ -3804,6 +3800,52 @@ function elabCkHeldUsable(
     if t < 0 || t >= T.tys.length || tyMentionsErr(t) { return false }
   }
   return true
+}
+
+// Set type `at` of parameter `p` of `decl`, or the set checker instance `ck` binds that
+// un-annotated parameter to where it holds every member of `at` and more: the set the parameter
+// holds once the body writes it.
+function elabCkHeldSetTy(ck: i32, decl: i32, p: i32, at: i32): i32 {
+  const dn = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
+  if (
+    !(dn is FuncDecl)
+    || at < 0
+    || ck < 0
+    || ekDecl[ck] != decl
+    || p >= dn.fnParams.length
+  ) {
+    return at
+  }
+  const pn = nodeAt(dn.fnParams[p])
+  const sig = nodeTyIxOf(decl)
+  const f = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
+  if (
+    !(pn is Param)
+    || pn.parType >= 0
+    || !(f is TyFunc)
+    || p >= f.fnParamTypes.length
+  ) {
+    return at
+  }
+  // The binding as the keying call handed it, before the canonicalizer spelled a set as its rep.
+  const tys: i32[] = []
+  let i = 0
+  while i < ekNames[ck].length && i < ekTys[ck].length {
+    const st = ekBindSetTy.get(i32ToStr(ck) + "|" + ekNames[ck][i]) ?? -1
+    tys.push(if st >= 0 { st } else { ekTys[ck][i] })
+    i = i + 1
+  }
+  const bt = substTyDeep(f.fnParamTypes[p], ekNames[ck], tys)
+  if bt < 0 || bt >= T.tys.length || tyMentionsErr(bt) { return at }
+  const own: i32[] = []
+  elabFnIdsIn(at, own, [])
+  const held: i32[] = []
+  elabFnIdsIn(bt, held, [])
+  if own.length == 0 || held.length <= own.length { return at }
+  for d in own {
+    if !i32ListHas(held, d) { return at }
+  }
+  return bt
 }
 
 // `pTys` with each pin that is the rep call `call`'s argument is held as left open (-1): that is
@@ -20576,10 +20618,31 @@ function elabPathTo(at: i32, x: i32, out: string[], depth: i32): boolean {
   return false
 }
 
-// The result of the instance call `ix` reaches from the root; -1 for any other node.
+// The result of the instance call `ix` reaches from the root; for a call through a set's value, the
+// one result its members' instances record (D17952); -1 for any other node, or members that differ.
 function elabRootCallTy(ix: i32): i32 {
   if ix < 0 || !(nodeAt(ix) is Call) { return -1 }
-  return elabResultOf(elabCallInstFrom(ix, -1))
+  const k = elabCallInstFrom(ix, -1)
+  if k >= 0 { return elabResultOf(k) }
+  // Only where every member of the callee's set has its instance there: a call one member answers
+  // is that member's, which the call's own key types.
+  const cn = nodeAt(ix)
+  const ms = if cn is Call { fnTagMembers(fnTagSetOfTy(nodeTyIxOf(parenPeelIx(cn.callFn)))) } else { [] }
+  const cs = elabValCalls[-1] ?? []
+  const seen: i32[] = []
+  let r = -1
+  let j = 0
+  while j + 1 < cs.length {
+    if cs[j] == ix {
+      const t = elabResultOf(cs[j + 1])
+      if t < 0 || (r >= 0 && !tySameSealed(r, t)) { return -1 }
+      r = t
+      const d = ekDecl[cs[j + 1]]
+      if !i32ListHas(seen, d) { seen.push(d) }
+    }
+    j = j + 2
+  }
+  return if ms.length >= 2 && seen.length == ms.length { r } else { -1 }
 }
 
 // The result of declaration `decl0`'s instance at parameter types `pTys`, found or checked now
