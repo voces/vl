@@ -13528,6 +13528,7 @@ coordinator ruled it, amending an earlier ruling that stored the type; lane I8-P
 - **Narrowed by CENSUS, approved by the coordinator 2026-11-28:** the re-check applies a first-check plan only where a call through that set would otherwise be refused. The broad form, applying every first-check plan before the re-check decides, lost 7 closures fixtures (runs → not-runs, among them `fn-choice-bound-as-callback.vl` and `written-let-of-hole-fns-results-agree-at-hole-arg.vl`).
 - The narrowed form is a fallback keyed on an outcome; it exists because the two checks still disagree (D17896). It retires when D17896 makes the re-check agree with the first check: then the broad form must run all 7 fixtures, and the narrowing is deleted.
 - **Superseded by "decide once from run 2's attributed facts" (coordinator ruling, 2026-11-28).** Run 1 is provisional; the re-check, which has the eta adapters and the let-wide retype, makes the one decision, reading each adapter node as the delivery it replaces. The broad form is not reinstated: run 1's plans carry stale leaf types (D17896's classification), so no run-1 plan reaches run 2, and the narrowed fallback is deleted when D17896 builds that attribution.
+- **Built 2026-11-29 by CENSUS (D17896):** one map, written once in `fvaAdapt`, records each eta adapter node against the delivery it replaces; the decision's readers consult it, and the narrowed fallback and `fnTagEtaRerun` are deleted.
 
 ## Functions whose results differ join covariantly (coordinator ruling, 2026-11-28) — D17862
 
