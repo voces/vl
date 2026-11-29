@@ -126,7 +126,7 @@ construction 1.6–1.9× on wasmtime; an `is` one dependent load shorter):
 
 **Outcome (2026-11-29, D17955):** with every payload box built by `__box_new__`, a read of an
 arm no heap subtypes is one `ref.cast`. Step 2's +1.30% L2 fuel is paid back: this step is
-−1.40% per PR, and 29,201 `__box_payload__` calls in the compiler's module fall to 3,638.
+−1.43% per PR, and 29,201 `__box_payload__` calls in the compiler's module fall to 3,638.
 
 Both numbers are order-of-magnitude, from source size and the harness: the
 **allocation census** (adopted 2026-11-29, next in this lane's queue, closing

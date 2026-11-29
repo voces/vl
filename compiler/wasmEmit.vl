@@ -640,11 +640,13 @@ import {
   tailCallTable,
   tailCallVoid,
   uBoxIdx,
+  uBoxNewCanon,
   uBoxNewEnd,
   uBoxPIdx,
   uDeclared,
   uFieldCount,
   uFieldStart,
+  uSinkCanon,
   uSinkFired,
   uTags,
   uVarRow,
@@ -7818,7 +7820,7 @@ function nulMapArmBoxHead(tag: i32): i32 {
 // After the value: on a map, its arm's box out of the outer block; on null, the tag dropped.
 function nulMapArmBoxPresent() {
   fbBrOnNull(0)
-  boxNew(false) // { tag, map struct ref }
+  boxNewDirect() // { tag, map struct ref }
   fbBr(1)
   fbEnd()
   fbDrop()
@@ -7856,7 +7858,7 @@ function atomNulStrTail(nlTexts: string[]): i32 {
   fbElse()
   if emitAtomToStrChain(nlTexts, 0, strScr() + 3) < 0 { return -1 }
   fbEnd()
-  boxNew(false)
+  boxNewDirect()
   return 0
 }
 
@@ -7864,7 +7866,7 @@ function atomNulStrTail(nlTexts: string[]): i32 {
 // string or list rides the anyref as itself), then the box.
 function atomBoxTail(cak: i32): i32 {
   if atomPayloadTail(cak) < 0 { return -1 }
-  boxNew(false) // { tag, payload }
+  boxNewDirect() // { tag, payload }
   return 0
 }
 
@@ -7930,7 +7932,7 @@ export function nulNoneBoxHead() {
 
 // The tail of a `null`-typed value's box, once its payload is written: the box itself.
 export function nulNoneBoxTail() {
-  boxNew(false)
+  boxNewDirect()
   return 0
 }
 
@@ -8056,11 +8058,24 @@ export function boxNew(self: boolean): i32 {
   if self { return 0 }
   if gConstExprEmit {
     vidConstBoxSeen()
-    return fbStructNew(uBoxPIdx)
+    return boxNewDirect()
   }
   fbCall(helpBoxNewFn())
   uBoxNewEnd = wPos()
+  uBoxNewCanon = true
   return 0
+}
+// After a box's tag and a payload no record is (a scalar's value box, a string, list, map,
+// closure or null): the payload box, built directly.
+export function boxNewDirect(): i32 {
+  fbStructNew(uBoxPIdx)
+  uBoxNewCanon = false
+  return 0
+}
+// A sink's one box from its pair: built directly unless a box it holds may be a record.
+export function sinkBoxNew(): i32 {
+  if uSinkCanon { return boxNew(false) }
+  return boxNewDirect()
 }
 
 // A union value's payload as `anyref`. `BOX_ARM_ANY` tests at run time whether the value is a
@@ -8086,7 +8101,7 @@ export function boxNullNew(): i32 {
   if g >= 0 { return fbGlobalGet(g) }
   fbI32Const(nullBoxTag())
   fbRefNullNone()
-  return boxNew(false)
+  return boxNewDirect()
 }
 
 // What plan `p` writes ahead of its value; a `lit` plan writes its literal too.
@@ -8119,7 +8134,7 @@ export function holeBoxTail(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
   return match p.hbArm {
     "rec" | "obj" | "recCopy" => boxNew(boxPlanSelf(p, exprIx, fnIx))
     "null" => boxNullNew()
-    "refList" | "armLit" | "map" | "clo" | "atomAsStr" => boxNew(false)
+    "refList" | "armLit" | "map" | "clo" | "atomAsStr" => boxNewDirect()
     "narrowBox" => {
       boxPayload(BOX_ARM_ANY)
       boxNew(false)
@@ -12183,7 +12198,7 @@ export function emitMapGetScalarBoxTail(atomKind: i32) {
   fbElse()
   fbRefNullNone()
   fbEnd()
-  boxNew(false)
+  boxNewDirect()
   return 0
 }
 
@@ -12230,7 +12245,7 @@ export function mapScalarJoinOpen(ak: i32): i32 {
   fbI32Const(scalarTagOfKind(ak))
   pushMapScalarHit()
   fbStructNew(vbHeapIdxOfKind(ak))
-  boxNew(false)
+  boxNewDirect()
   fbElse()         // 0x05 else — a miss → the default, boxed
   return 0
 }
@@ -19052,7 +19067,7 @@ function emitBoxAtomRetagMembers(ft: i32[], tt: i32[], at: i32) {
       if emitUnionUnboxTail(fk) < 0 { return -1 }
       wU8(atomConvOp(fk, k))
       fbStructNew(vb)
-      boxNew(false)
+      boxNewDirect()
       fbElse()
       arms = arms + 1
     }
@@ -19386,6 +19401,7 @@ export function unionBoxToPairTail(idx: i32) {
     uBoxSinkToPair()
     return 0
   }
+  uSinkCanon = true
   fbLocalSet(idx)
   fbLocalGet(idx)
   fbStructGet(uBoxIdx, 0) // field 0: tag
@@ -19410,7 +19426,7 @@ export function emitUnionNullToPair() {
 export function unionLetSinkClose(idx: i32) {
   fbLocalGet(unionSinkBase)
   fbLocalGet(unionSinkBase + 1)
-  boxNew(false) // the binding's ONE box
+  sinkBoxNew() // the binding's ONE box
   return fbLocalSet(idx)
 }
 
@@ -19755,7 +19771,7 @@ export function numExactCastHead(exprIx: i32, srcIn: string, fnIx: i32): i32 {
     fbI32Const(scalarTagOfKind(nck))
     if emitNumExactConvert(src, tgt) < 0 { return -1 }
     fbStructNew(nvb) // wrap the scalar payload
-    boxNew(false)
+    boxNewDirect()
     fbElse()
     // The null-tagged box, not a null box ref — what `T | null` means for a boxed union.
     boxNullNew()
@@ -20623,7 +20639,7 @@ export function asNumLitScalarTail(exprIx: i32, fnIx: i32): i32 {
     fbI32Const(scalarTagOfKind(k))
     fbLocalGet(s)
     fbStructNew(vb)
-    boxNew(false)
+    boxNewDirect()
     fbElse()
     boxNullNew()
     fbEnd()
@@ -20637,7 +20653,7 @@ export function asNumLitScalarTail(exprIx: i32, fnIx: i32): i32 {
     fbI32Const(scalarTagOfKind(k))
     fbLocalGet(s)
     fbStructNew(vbHeapIdxOfKind(k))
-    boxNew(false)
+    boxNewDirect()
     fbReturn()
   } else {
     fbLocalGet(s)
@@ -24392,7 +24408,7 @@ function emitPopNulBox(
   fbI32Const(scalarTagOfKind(vk)) // the present arm's atom tag
   if pushTakeElem(lIdx, lTy, aTy, idxIx, fnIx) < 0 { return -1 }
   fbStructNew(vb)                 // the per-rep value box
-  boxNew(false)                   // { tag, value }
+  boxNewDirect()                  // { tag, value }
   fbElse()                        // 0x05 else — absent → the null-tagged box
   boxNullNew()
   fbEnd()                         // 0x0b end
@@ -25651,7 +25667,7 @@ function emitScalarListBoxTop(
   if nul == SPREAD_NUL_REF { fbRefAsNonNull() }
   if conv >= 0 { wU8(conv) }
   if vb >= 0 { fbStructNew(vb) }
-  boxNew(false)
+  boxNewDirect()
   if nul != SPREAD_NUL_NONE { fbEnd() }
   fbArraySet(dstBack)
   emitCopyLoopClose(iL, dL, nL, dstWrap)
@@ -26878,9 +26894,13 @@ function retStorageMismatch(retArg: i32, fnIx: i32): boolean {
 // instruction it matches if the encoding (or `uBoxIdx`'s ULEB width) ever changes.
 function unionBoxNewBytes() {
   const probe: u8[] = []
+  const end = uBoxNewEnd
+  const canon = uBoxNewCanon
   const prev = wTarget(probe)
-  boxNew(false)
+  if canon { boxNew(false) } else { boxNewDirect() }
   wTarget(prev)
+  uBoxNewEnd = end
+  uBoxNewCanon = canon
   return probe
 }
 
@@ -27024,6 +27044,7 @@ export function uBoxNewIsLast() {
 // restoring the wasm stack to before the box's operands pushed. Valid only immediately
 // after `uBoxNewIsLast()` answers true.
 export function uBoxSinkToPair() {
+  if uBoxNewCanon { uSinkCanon = true }
   wDropBack(unionBoxNewBytes().length)
   fbLocalSet(unionSinkBase + 1) // the anyref payload — top of stack
   fbLocalSet(unionSinkBase) // the i32 tag — beneath it
@@ -31950,7 +31971,7 @@ export function nulBoolBoxTail(): i32 {
   fbI32Const(scalarTagOfKind(1))
   fbLocalGet(bSlot)
   fbStructNew(vbHeapIdxOfKind(1))
-  boxNew(false)
+  boxNewDirect()
   fbEnd()
   return 1
 }
@@ -32058,7 +32079,7 @@ export function coalNulBoolJoinPresent(): i32 {
   fbI32Const(scalarTagOfKind(1))
   fbLocalGet(widenTmpSlot(4000))
   fbStructNew(vbHeapIdxOfKind(1))
-  boxNew(false)
+  boxNewDirect()
   fbEnd()  // 0x0b end
   return 0
 }
@@ -33301,7 +33322,7 @@ export function coalNulAtomJoinPresent(texts: string[], slot: i32) {
   fbElse()
   fbI32Const(scalarTagOfKind(2))
   if emitAtomToStrChain(texts, 0, slot) < 0 { return -1 }
-  boxNew(false)
+  boxNewDirect()
   fbEnd()
   return 0
 }
