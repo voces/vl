@@ -589,6 +589,7 @@ import {
 import {
   RefJoin,
   ifJoinPlanOf,
+  ifRefJoinAtRep,
   ifRefJoinOf,
   noRefJoin,
   strJoinDropsNulAtom,
@@ -5136,14 +5137,24 @@ function ifValueJoin(b: i32[], n0: IfStmt, ix0: i32, rep: i32, ty0: i32): Opnd {
   if ibMiss != "" { return irBMiss(ibMiss) }
   // Innermost first: link `k` is written into its block, which is link `k - 1`'s `else`, and
   // its out is that link's value.
+  // A record join whose plan names another row than its rep's is decided at its rep's
+  // (`ifRefJoinAtRep`); one the plan holds opens at the plan the lowering reads.
+  const pj = ifRefJoinOf(ix0, ibFnIx)
+  const aj = ifRefJoinAtRep(ix0, ibFnIx, rep)
+  const jrr = if aj.rjKind == "struct" && aj.rjSlot != pj.rjSlot { aj.rjSlot } else { -1 }
   while k >= 0 {
-    irBNode(
-      bs[k],
-      sIf(conds[k], thens[k], elseB, outs[k], true),
-      ty,
-      rep,
-      ixs[k],
-    )
+    const si = sIf(conds[k], thens[k], elseB, outs[k], true)
+    const sd: SIf = {
+      siCond: si.siCond,
+      siThen: si.siThen,
+      siElse: si.siElse,
+      siOut: si.siOut,
+      siElseKw: si.siElseKw,
+      siJoin: if jrr >= 0 { { rjKind: "struct", rjSlot: jrr } } else { si.siJoin },
+      siJoinNul: if jrr >= 0 { ifLinkYieldsNull(ixs[k], ibFnIx) } else { si.siJoinNul },
+      siAtDst: si.siAtDst,
+    }
+    irBNode(bs[k], sd, ty, rep, ixs[k])
     if k == 0 { break }
     const inner: Opnd = { ov: outs[k] }
     irBNode(bs[k], { asDst: outs[k - 1], asSrc: inner }, -1, ibNoValue, ixs[k])
@@ -5251,7 +5262,9 @@ function ifRefExpr(b: i32[], n: IfStmt, ix: i32, rep: i32, rj: RefJoin): Opnd {
     if us < 0 || repNodeOfTy(ut) != rep { return irBMiss("if record join row") }
     return refIfLink(b, n, ix, rep, ut, kind, us, false, false)
   }
-  return refIfLink(b, n, ix, jr, ty, kind, rj.rjSlot, false, false)
+  // A record join opens at the row its rep is stored at (`ifRefJoinAtRep`).
+  const slot = if atRow { rj.rjSlot } else { ifRefJoinAtRep(ix, ibFnIx, jr).rjSlot }
+  return refIfLink(b, n, ix, jr, ty, kind, slot, false, false)
 }
 
 // A `null`-typed value `if`, as legacy's `emitAllNullIf` writes it: the `if` for its effects alone,
@@ -5973,7 +5986,9 @@ function ifArmAt(blockIx: i32, t: i32, rep: i32, ty: i32): i32[] {
     if ibMiss == "" && !irBodyLeaves(ib, body) { irBMiss("never arm") }
     return body
   }
-  const v = deliver(body, tv, rep, ty)
+  const v0 = deliver(body, tv, rep, ty)
+  // A value at another rep goes into the out through the one converter.
+  const v = if ibMiss == "" && irBOpRep(v0) != rep { irConvertStored(body, v0, rep, ty, tv) } else { v0 }
   if ibMiss == "" && irBOpRep(v) != rep { irBMiss("if arm coercion") }
   if ibMiss == "" {
     irBNode(body, { asDst: t, asSrc: v }, -1, ibNoValue, blockIx)
@@ -23037,7 +23052,8 @@ function recFreshConvertAt(
   if !(a is RRecord) || !(d is RRecord) || a.rrVariant || d.rrVariant {
     return null
   }
-  if a.rrFields.length != d.rrFields.length { return null }
+  // A destination may be a width supertype: each of its fields is read from the source by name.
+  if a.rrFields.length < d.rrFields.length { return null }
   const si = recStorageRow(dst)
   const ri = recStorageRow(src)
   const sty = repTyOf(src)
