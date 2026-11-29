@@ -150,7 +150,12 @@ import { resolveAnnot } from "./check_annot_resolve"
 import { nodeTyIsUnionAlias, primTyOfName } from "./check_decl_scan"
 import { nodeHoleElemOf } from "./check_side_rows"
 import { boxRowMembersInto } from "./check_program"
-import { fnTagHoldsTy, fnTagSetOfTy, fnTagTyIsTagged } from "./check_elab_cap"
+import {
+  fnSetGroupRep,
+  fnTagHoldsTy,
+  fnTagSetOfTy,
+  fnTagTyIsTagged,
+} from "./check_elab_cap"
 import { recNarrowArmOf } from "./check_bind_adopt"
 import {
   PrimName,
@@ -1880,6 +1885,52 @@ function hcRowHeldId(ft: i32, fm: RepKeyMode): i32 {
     return repIdOf(ft, fm)
   }
   return hcHeapLeafId(ft)
+}
+
+// The type a pin takes for a value of non-null type `valTy` (-1 for none) at a row's type `rt`. A
+// row is keyed by storage, so `rt` names the sets of whichever member interned it: a closed
+// `valTy` naming other set groups is the pin. A pin left naming another member's sets would
+// dispatch an id through the wrong table, so that is a failure naming `speller`.
+export function repPinTyOverRow(rt: i32, valTy: i32, speller: string): i32 {
+  if rt < 0 || rt >= T.tys.length || !fnTagHoldsTy(rt) { return rt }
+  const t = if repSetGroupsDiffer(rt, valTy) { valTy } else { rt }
+  if repSetGroupsDiffer(t, valTy) {
+    emitFail(
+      speller
+        + ": a pin spelled from a row's type names another member's function sets",
+    )
+  }
+  return t
+}
+
+// Whether closed `valTy` names other function-set groups than `ty` does.
+function repSetGroupsDiffer(ty: i32, valTy: i32): boolean {
+  if valTy < 0 || valTy >= T.tys.length || tyHasTyVar(valTy) { return false }
+  const p: i32[] = []
+  const q: i32[] = []
+  return repTySetGroups(ty, p) != repTySetGroups(valTy, q)
+}
+
+// The set groups the tagged function leaves of `t` name, in field order, as text; `path` holds
+// the types above it, so a recursive record ends where it revisits one.
+function repTySetGroups(t: i32, path: i32[]): string {
+  if t < 0 || t >= T.tys.length || i32ListHas(path, t) { return "" }
+  const a = tyAt(t)
+  if a is TyFunc {
+    const s = fnTagSetOfTy(t)
+    return if fnTagTyIsTagged(t) && s >= 0 { i32ToStr(fnSetGroupRep(s)) + "," } else { "" }
+  }
+  path.push(t)
+  let o = ""
+  if a is TyArray { o = "[" + repTySetGroups(tyElemOf(a), path) + "]" }
+  if a is TyNullable { o = repTySetGroups(a.nInner, path) }
+  if a is TyObj {
+    o = "{"
+    for f in a.objFieldTypes { o = o + repTySetGroups(f, path) + ";" }
+    o = o + "}"
+  }
+  path.pop()
+  return o
 }
 
 // `hcRowHeldId`'s storage twin: the tagged function leaf keys as the `i32` id it is stored as.
