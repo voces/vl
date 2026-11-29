@@ -1,0 +1,257 @@
+// The JS-engine parity gate (docs/internals/js-engine-executor-design.md §3, compiler review item
+// 22): every `@run` case under `tests/cases`, built by the seed and run on wasmtime and on one
+// JavaScript engine through `vl run --batch [--engine=<e>]`. A case's stdout must be identical,
+// and it must fail on both or on neither. A difference the design owns is listed, with its reason,
+// in `scripts/engine-parity-divergences.txt`; any other fails, and so does a listed one that agrees.
+//
+//     vl run scripts/engine-parity.vl -- --engine=<node|bun|deno> [--shard <i>/<n>] [--require]
+//
+// Run it from the checkout root; `$VL` names the binary and `$VL_JOBS` the batches run at once.
+// An engine that is not installed is a printed skip, exit 0, unless `--require` makes it a failure.
+
+import { IoError, listDir, readTextFile, writeTextFile } from "std:fs"
+import { exit, runProgram } from "std:process"
+import { programArgs } from "std:args"
+import { decodeUtf8Lossy } from "std:utf8"
+import { parseI64 } from "std:fmt"
+import { endsWith, join, split, startsWith, trim } from "std:str"
+import { includes, sorted } from "std:array"
+import {
+  envOr,
+  fanOutArgv,
+  hasFlag,
+  isDir,
+  isFile,
+  mktempDirArgs,
+} from "./lib/common"
+
+const CASES = "tests/cases"
+const EXPECTED = "scripts/engine-parity-divergences.txt"
+
+let temps: string[] = []
+
+function cleanup() {
+  for t in temps { runProgram("rm", ["-rf", t]) }
+  temps = []
+}
+
+function die(msg: string): never {
+  print("engine-parity: \{msg}")
+  cleanup()
+  exit(1)
+}
+
+type Ran = { out: string, err: string, code: i32 }
+
+function spawn(cmd: string, args: string[]): Ran {
+  const r = runProgram(cmd, args)
+  if r is IoError { die("cannot run \{cmd} (\{r.msg})") }
+  return {
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+    code: r.code,
+  }
+}
+
+function less(a: string, b: string): boolean { return a < b }
+
+// True when some line of `src` is a `// @run` directive.
+function hasRun(src: string): boolean {
+  for line in split(src, "\n") {
+    if startsWith(line, "// @run") { return true }
+  }
+  return false
+}
+
+// Every directory under `dir` holding a `@run` case, each with its cases in sorted order. A
+// `modules` directory holds the parts of multi-file cases, not cases.
+function collect(dir: string, dirs: string[], cases: string[][]) {
+  const names = listDir(dir)
+  if names is IoError { die("cannot list \{dir} (\{names.msg})") }
+  const here: string[] = []
+  for n in sorted(names, less) {
+    const p = "\{dir}/\{n}"
+    if isDir(p) {
+      if n != "modules" { collect(p, dirs, cases) }
+    } else if endsWith(n, ".vl") {
+      const src = readTextFile(p)
+      if src is string && hasRun(src) { here.push(p) }
+    }
+  }
+  if here.length > 0 {
+    dirs.push(dir)
+    cases.push(here)
+  }
+}
+
+// The value after `flag` (`--flag v` or `--flag=v`), or "".
+function flagValue(args: readonly string[], flag: string): string {
+  let i = 0
+  while i < args.length {
+    if args[i] == flag && i + 1 < args.length { return args[i + 1] }
+    if startsWith(args[i], flag + "=") {
+      return args[i].slice(flag.length + 1, args[i].length)
+    }
+    i = i + 1
+  }
+  return ""
+}
+
+// True when `s` is a row id: `D` and one or more digits.
+function isRowId(s: string): boolean {
+  if s.length < 2 || s[0] != 68 { return false }
+  let i = 1
+  while i < s.length {
+    if s[i] < 48 || s[i] > 57 { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// The expected divergences for `engine`: each case path the list names for it. Every entry is
+// `<engine> <case> <D-id> <reason>`, citing the filed row that owns the difference.
+function expected(engine: string): string[] {
+  const out: string[] = []
+  const text = readTextFile(EXPECTED)
+  if text is IoError { return out }
+  for line in split(text, "\n") {
+    const t = line.trim()
+    if t == "" || startsWith(t, "#") { continue }
+    const parts = split(t, " ")
+    if parts.length < 4 || !isRowId(parts[2]) {
+      die("\{EXPECTED}: `\{t}` is not `<engine> <case> <D-id> <reason>`")
+    }
+    if parts[0] == engine { out.push(parts[1]) }
+  }
+  return out
+}
+
+function readOr(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError { return "\u{0}missing" }
+  return t
+}
+
+function main() {
+  const args = programArgs()
+  if !(args is string[]) { die("cannot read the arguments") }
+  const engine = flagValue(args, "--engine")
+  if engine != "node" && engine != "bun" && engine != "deno" {
+    die("--engine=<node|bun|deno> is required")
+  }
+  const vl = envOr("VL", "scripts/vl-host/target/release/vl")
+  const jobs = envOr("VL_JOBS", "4")
+  let shard: i64 = 0
+  let shards: i64 = 1
+  const sh = flagValue(args, "--shard")
+  if sh != "" {
+    const p = split(sh, "/")
+    if p.length != 2 { die("--shard takes <i>/<n>, 1 <= i <= n") }
+    const a = parseI64(p[0])
+    const b = parseI64(p[1])
+    if a == null || b == null || b < 1 || a < 1 || a > b {
+      die("--shard takes <i>/<n>, 1 <= i <= n")
+    }
+    shard = a - 1
+    shards = b
+  }
+
+  // The engine is checked once, on a program that prints, before any batch runs.
+  const tmp = spawn("mktemp", mktempDirArgs("engine-parity"))
+  const work = tmp.out.trim()
+  if tmp.code != 0 || work == "" { die("mktemp failed: \{tmp.err}") }
+  temps.push(work)
+  writeTextFile("\{work}/probe.vl", "print(1)\n")
+  const probe = spawn(vl, ["run", "--engine=\{engine}", "\{work}/probe.vl"])
+  if probe.code == 2 {
+    print(
+      "engine-parity: \{engine} is not installed, so its parity is SKIPPED, not passed: \{probe.err.trim()}",
+    )
+    cleanup()
+    exit(if hasFlag(args, "--require") { 1 } else { 0 })
+  }
+  if probe.out != "1\n" {
+    die("\{engine} does not run a program that prints: \{probe.err}")
+  }
+
+  const dirs: string[] = []
+  const cases: string[][] = []
+  collect(CASES, dirs, cases)
+  // Each directory's cases are one batch per face, so a file name is unique within its out dir.
+  const lists: string[] = []
+  let total = 0
+  let d = 0
+  while d < dirs.length {
+    if (d as i64) % shards == shard {
+      const list = "\{work}/lists/\{d}.txt"
+      if lists.length == 0 { spawn("mkdir", ["-p", "\{work}/lists"]) }
+      writeTextFile(list, cases[d].join("\n") + "\n")
+      lists.push(list)
+      total = total + cases[d].length
+    }
+    d = d + 1
+  }
+  writeTextFile("\{work}/lists.txt", lists.join("\n") + "\n")
+  for face in ["wasmtime", engine] {
+    const flag = if face == "wasmtime" { "" } else { "--engine=\{face}" }
+    const script = "n=$(basename \"$1\" .txt); \"\{vl}\" run --batch \{flag} --out-dir \"\{work}/\{face}/$n\" $(cat \"$1\")"
+    const r = spawn(
+      "sh",
+      fanOutArgv(
+        "\{work}/lists.txt",
+        jobs,
+        ["sh", "-c", script, "batch"],
+      ),
+    )
+    if r.code != 0 { die("a \{face} batch failed (rc \{r.code}):\n\{r.err}") }
+  }
+
+  const allowed = expected(engine)
+  const seen: string[] = []
+  let agree = 0
+  const bad: string[] = []
+  d = 0
+  while d < dirs.length {
+    if (d as i64) % shards == shard {
+      for c in cases[d] {
+        const parts = split(c, "/")
+        const base = parts[parts.length - 1]
+        const w = "\{work}/wasmtime/\{d}/\{base}"
+        const e = "\{work}/\{engine}/\{d}/\{base}"
+        let why = ""
+        if readOr(w + ".out") != readOr(e + ".out") {
+          why = "stdout differs"
+        } else if isFile(w + ".err") != isFile(e + ".err") {
+          why = if isFile(w + ".err") { "fails on wasmtime only" } else { "fails on \{engine} only" }
+        }
+        if why == "" { agree = agree + 1 }
+        else if allowed.includes(c) { seen.push(c) }
+        else { bad.push("\{c}: \{why}") }
+      }
+    }
+    d = d + 1
+  }
+  for a in allowed {
+    if !seen.includes(a) && isFile(a) {
+      let inShard = false
+      d = 0
+      while d < dirs.length {
+        if (d as i64) % shards == shard && cases[d].includes(a) {
+          inShard = true
+        }
+        d = d + 1
+      }
+      if inShard {
+        bad.push("\{a}: listed in \{EXPECTED} but now agrees; delete its line")
+      }
+    }
+  }
+  print(
+    "engine-parity \{engine}: \{total} cases, \{agree} agree, \{seen.length} expected divergences, \{bad.length} unexpected",
+  )
+  for b in bad { print("  \{b}") }
+  cleanup()
+  if bad.length > 0 { exit(1) }
+}
+
+main()

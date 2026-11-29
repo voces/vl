@@ -1,7 +1,7 @@
 # `vl run --engine`: running a program on an external JS engine
 
-**Status:** built in `vl run --engine` (`scripts/vl-host/src/js_engine.rs`, `engine_shim.mjs`);
-the corpus parity gate is still to come (§3). The owner's ruling of 2026-11-29 on the compiler
+**Status:** built in `vl run --engine` (`scripts/vl-host/src/js_engine.rs`, `engine_shim.mjs`),
+and gated in CI on Node and Bun over the whole corpus (§3). The owner's ruling of 2026-11-29 on the compiler
 review's row 16: the native collector is not to be redesigned. Game clients run in the browser and
 already get its generational collector, and a server has no 60 fps budget. Instead `vl run` can
 execute a program on an external JS engine when asked, with wasmtime staying the default. The frame
@@ -120,23 +120,30 @@ scratch directory, which it is granted by path.
 
 ## 3. Behaviour parity, as a gate
 
-**The gate** is the corpus oracle on each engine, compared with wasmtime: every `@run` case built
-once by the seed, run on wasmtime and on the engine, with stdout and exit code compared exactly. A
-case whose difference is the design's goes in an `EXPECTED_ENGINE_DIVERGENCES` list beside the oracle's
-existing one, with its reason.
+**The gate** is `scripts/engine-parity.vl`, run by CI's `ci-engine` jobs. It takes every `@run`
+case under `tests/cases`, 8,071 of them. Each directory's cases go through
+`vl run --batch --out-dir`, once on wasmtime and once with `--engine=<e>`. Every case's stdout
+must be identical, and it must fail on both faces or on neither. A difference the design owns goes
+in `scripts/engine-parity-divergences.txt`. Each entry cites a filed row and a reason. The list
+only shrinks: an entry whose case agrees again fails the gate. The list starts empty. `--require`
+makes a missing engine a failure in CI; locally it is a printed skip.
 
 **Which engines run in CI: Node and Bun.**
 - Node is V8, the engine of Chrome, and Bun is JavaScriptCore, the engine of Safari. Together they
-  are the two browser engines a game client meets, and they give the review's item 22 its second
-  and third engine.
+  are the two browser engines a game client meets, and they are the review's item 22, a second and
+  third engine in CI.
 - Deno is V8 too, so in CI it would repeat Node at a higher cost. It stays a supported `--engine`,
-  checked only by a smoke row: hello-world plus one floor program.
+  pinned by `tests/vl_engine_test.ts`: the floor program, the trap, the permission refusal and a
+  batch.
 
-**Cost.** Measured per run on 134 prebuilt corpus modules: wasmtime about 3 ms, Bun 9 ms, Node 29 ms,
-Deno 40 ms. The corpus holds about 9,500 `@run` programs, so serially Bun is about 1.4 min and Node
-about 4.6 min. On a 4-core CI shard each is a minute or two. They are two new `ci-engine` jobs beside
-`ci-native`, each building the corpus once. Neither job enters `scripts/gate.sh`'s CPU budget: CI
-runs them, and they are listed in `ci_proof_test.ts`.
+**Measured, 2026-11-29**, 4 cores, `VL_JOBS=4`, both faces of every case:
+
+| engine | cases | agree | wall | CPU (user + sys) |
+| --- | --: | --: | --: | --: |
+| Bun 1.4.4 | 8,071 | 8,071 | 120 s | 356 s |
+| Node 22.23.5 | 8,071 | 8,071 | 141 s | 422 s |
+
+Neither job enters `scripts/gate.sh`'s CPU budget. CI runs them, and a lane does not.
 
 ## 4. Traps and error reporting
 
@@ -173,4 +180,4 @@ The parity gate compares stdout and the exit code, never the stderr text.
 ## Order of work
 
 1. `vl run --engine`, the shim, the companion module and the pinned refusals (host only). Built.
-2. The `ci-engine` jobs for Node and Bun over the corpus, with the divergence list.
+2. The `ci-engine` jobs for Node and Bun over the corpus, with the divergence list. Built.

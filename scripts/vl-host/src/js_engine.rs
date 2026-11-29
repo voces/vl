@@ -459,15 +459,47 @@ impl Drop for Scratch {
 
 const SHIM: &str = include_str!("engine_shim.mjs");
 
+/// What one run on an engine left: its exit code, what it printed when captured, and the trap
+/// report (`render_trap`) when it trapped.
+pub(crate) struct Launched {
+    pub(crate) code: i32,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
+    pub(crate) trap: Option<String>,
+}
+
 /// Run `bytes` on `engine` with the program arguments `vl run` collected, and exit with the
 /// child's code. A trap the shim reports is printed the way wasmtime's would be, mapped to source
 /// lines through the module's `vl-src` rows.
 pub(crate) fn run(engine: &JsEngine, bytes: &[u8]) -> Result<()> {
+    if read_facts(bytes)?.shared_memory {
+        eprintln!(
+            "vl run --engine={}: a --shared-memory module runs on wasmtime only",
+            engine.name
+        );
+        std::process::exit(EXIT_USAGE);
+    }
+    let l = launch(engine, bytes, false)?;
+    use std::io::Write;
+    if let Some(t) = l.trap {
+        eprint!("{t}");
+        std::io::stdout().flush().ok();
+        std::process::exit(1);
+    }
+    if l.code != 0 {
+        std::io::stdout().flush().ok();
+        std::process::exit(l.code);
+    }
+    Ok(())
+}
+
+/// Run `bytes` on `engine` once. `capture` pipes the program's stdout and stderr into the answer
+/// (`vl run --batch`); otherwise they are this process's own.
+pub(crate) fn launch(engine: &JsEngine, bytes: &[u8], capture: bool) -> Result<Launched> {
     let name = engine.name;
     let facts = read_facts(bytes)?;
     if facts.shared_memory {
-        eprintln!("vl run --engine={name}: a --shared-memory module runs on wasmtime only");
-        std::process::exit(EXIT_USAGE);
+        bail!("vl run --engine={name}: a --shared-memory module runs on wasmtime only");
     }
     for f in &facts.ext_funcs {
         if f != "nowMillis" {
@@ -593,17 +625,23 @@ pub(crate) fn run(engine: &JsEngine, bytes: &[u8]) -> Result<()> {
         _ => {}
     }
     cmd.arg(dir.join("shim.mjs")).arg(&dir);
-    let status = cmd.status().map_err(|e| {
+    let started = |e: std::io::Error| {
         Error::msg(format!(
             "vl run --engine={name}: could not start `{}`: {e}",
             engine.bin.display()
         ))
-    })?;
-    let trap = std::fs::read_to_string(dir.join("trap.txt")).ok();
+    };
+    let (status, stdout, stderr) = if capture {
+        cmd.stdin(std::process::Stdio::null());
+        let out = cmd.output().map_err(started)?;
+        (out.status, out.stdout, out.stderr)
+    } else {
+        (cmd.status().map_err(started)?, Vec::new(), Vec::new())
+    };
+    let trap = std::fs::read_to_string(dir.join("trap.txt"))
+        .ok()
+        .map(|t| render_trap(name, bytes, &t, delta));
     drop(scratch);
-    if let Some(t) = trap {
-        report_trap(name, bytes, &t, delta);
-    }
     let code = status.code().unwrap_or_else(|| {
         #[cfg(unix)]
         {
@@ -615,12 +653,12 @@ pub(crate) fn run(engine: &JsEngine, bytes: &[u8]) -> Result<()> {
             1
         }
     });
-    if code != 0 {
-        use std::io::Write;
-        std::io::stdout().flush().ok();
-        std::process::exit(code);
-    }
-    Ok(())
+    Ok(Launched {
+        code,
+        stdout,
+        stderr,
+        trap,
+    })
 }
 
 /// The trap kinds the shim names, as wasmtime's `Trap` so the note is the one wasmtime prints.
@@ -641,16 +679,19 @@ fn trap_of(kind: &str) -> Option<Trap> {
     })
 }
 
-fn report_trap(engine: &str, bytes: &[u8], text: &str, delta: i64) -> ! {
+/// The report `vl run` prints for a trap on wasmtime, from the shim's `trap.txt`.
+fn render_trap(engine: &str, bytes: &[u8], text: &str, delta: i64) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
     let mut lines = text.lines();
     let kind = lines.next().unwrap_or("other");
     let message = lines.next().unwrap_or("");
     let trap = trap_of(kind);
     match trap {
-        Some(t) => eprintln!("Error: {t}"),
-        None => eprintln!("Error: the program trapped"),
-    }
-    eprintln!("    ({engine}: {message})");
+        Some(t) => writeln!(out, "Error: {t}").ok(),
+        None => writeln!(out, "Error: the program trapped").ok(),
+    };
+    writeln!(out, "    ({engine}: {message})").ok();
     let map = parse_vl_src(bytes);
     let mut frames = String::new();
     for l in lines {
@@ -676,16 +717,18 @@ fn report_trap(engine: &str, bytes: &[u8], text: &str, delta: i64) -> ! {
         }
     }
     if !frames.is_empty() {
-        eprintln!("\nvl source frames (innermost first):");
-        eprint!("{frames}");
+        writeln!(out, "\nvl source frames (innermost first):").ok();
+        out.push_str(&frames);
     } else if map.is_some() {
         // JavaScriptCore (Bun) names every wasm frame `unknown`, with no offset to map.
-        eprintln!("\nnote: {engine} reports no wasm frame offsets, so no source line is shown");
+        writeln!(
+            out,
+            "\nnote: {engine} reports no wasm frame offsets, so no source line is shown"
+        )
+        .ok();
     }
     if let Some(note) = trap.and_then(trap_explanation) {
-        eprintln!("\nnote: {note}");
+        writeln!(out, "\nnote: {note}").ok();
     }
-    use std::io::Write;
-    std::io::stdout().flush().ok();
-    std::process::exit(1);
+    out
 }
