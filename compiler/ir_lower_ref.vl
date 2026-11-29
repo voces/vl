@@ -21,9 +21,11 @@ import {
   nodeAt,
 } from "./ast"
 import { fbDrop } from "./emit_bytes"
+import { RList, RNullable, repNodeAt } from "./emit_rep"
 import { storageReadEnter, storageReadLeave } from "./emit_elab"
 import {
   OImm,
+  Opnd,
   PStaged,
   RCoerce,
   RListCat,
@@ -42,6 +44,7 @@ import {
   Rhs,
   SBoundsCheck,
   SListSet,
+  repPrim,
 } from "./ir"
 import {
   LoopOpened,
@@ -53,9 +56,11 @@ import {
   irLIndexRow,
   irLMakeClo,
   irLMiss,
+  irLOpRepAt,
   irLOpnd,
   irLReadAgain,
   irLRecvOpnd,
+  irLRhsTake,
   irLSkip,
   irLoopHoistOpen,
 } from "./ir_lower"
@@ -100,6 +105,7 @@ import {
   mfRecvTail,
   nullReadDstOwnOf,
   popAnyPlanOf,
+  popIdBoxSet,
   popRefTail,
   popScalarTail,
   pushAppendTail,
@@ -329,9 +335,10 @@ export function irLowerRefListSet(n: SListSet, at: i32): i32 {
 // `RListPop`: the receiver held or staged as for a push, then legacy's scalar or ref pop tail, at a
 // value position when `want`.
 function lowerPop(r: RListPop, want: boolean): i32 {
+  const dst = irLRhsTake()
   if r.lqIx.length > 0 {
     const sv = listGetStageEnter(r.lqAt)
-    const got = lowerListGetCall(r, want)
+    const got = lowerListGetCall(r, want, dst)
     listGetStageRestore(sv)
     return got
   }
@@ -349,16 +356,31 @@ function lowerPop(r: RListPop, want: boolean): i32 {
     lIdx = sb + 3
   }
   // A statement drops what the tail left, as legacy's statement caller does.
+  popIdBoxSet(!pq.pqElemRef && popDstIdBox(r.lqV, dst))
   const got = if pq.pqElemRef { popRefTail(r.lqAt, lIdx, pq.pqWrap, pq.pqBack, -1, pq.pqRefSlot, fnIx) } else { popScalarTail(r.lqAt, pq.pqRecv, lIdx, pq.pqWrap, pq.pqBack, -1, want, fnIx) }
+  popIdBoxSet(false)
   if got < 0 { return -1 }
   if !want && got == 0 { fbDrop() }
   return 0
 }
 
+// Whether destination rep `dst` of a pop from list `v` is the boxed `i32 | null` of the list's
+// `i32` element: the box a tagged set's id is read into.
+function popDstIdBox(v: Opnd, dst: i32): boolean {
+  const lr = irLOpRepAt(v)
+  const ln = if lr >= 0 { repNodeAt(lr) } else { null }
+  const dn = if dst >= 0 { repNodeAt(dst) } else { null }
+  return ln is RList
+    && dn is RNullable
+    && dn.rnDisc == 4
+    && dn.rnInner == ln.rlsElem
+    && repPrim(ln.rlsElem) == "i32"
+}
+
 // `RListPop` with an index, a `.get(i)`: the receiver as for a pop, the view sync, then legacy's
 // tail, which writes the index from the call; the index operand is consumed without being written.
 // The tail leaves `T | null` as at a value; a statement drops it.
-function lowerListGetCall(r: RListPop, want: boolean): i32 {
+function lowerListGetCall(r: RListPop, want: boolean, dst: i32): i32 {
   const fnIx = irLFn().irAt
   const pq = popAnyPlanOf(r.lqAt, fnIx)
   if pq == null { return irLMiss("get plan") }
@@ -389,7 +411,9 @@ function lowerListGetCall(r: RListPop, want: boolean): i32 {
   const hooked = irGetIdxBegin(r.lqIx[0])
   if !hooked { irLSkip(r.lqIx[0]) }
   const gi = c.callArgs[0]
+  popIdBoxSet(!pq.pqElemRef && popDstIdBox(r.lqV, dst))
   const got = if pq.pqElemRef { popRefTail(r.lqAt, lIdx, pq.pqWrap, pq.pqBack, gi, pq.pqRefSlot, fnIx) } else { popScalarTail(r.lqAt, pq.pqRecv, lIdx, pq.pqWrap, pq.pqBack, gi, true, fnIx) }
+  popIdBoxSet(false)
   if hooked { irGetIdxEnd() }
   if got < 0 { return -1 }
   if !want && got == 0 { fbDrop() }
