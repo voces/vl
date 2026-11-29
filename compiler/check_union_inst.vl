@@ -31,8 +31,8 @@ const UNION_INST_CAP = 200
 let unionInstParams: {[i32]: i32} = Map()
 // Their names, which a copy's own parameter is told by.
 let unionInstNames: {[string]: i32} = Map()
-// Whether any call was noted, so the retype hooks answer at once when none was.
-export let unionInstAny = false
+// Whether any call is noted, so the retype hooks answer at once when none is.
+let unionInstAny = false
 // The callees of the candidates `unionInstNote` judges.
 let candFns: {[i32]: i32} = Map()
 
@@ -183,7 +183,12 @@ function noteCall(
       const pt = nodeTyIxOf(par)
       const m = exactMemberOf(pt, nodeTyIxOf(x))
       const pu = if pt >= 0 && pt < T.tys.length { tyAt(pt) } else { null }
-      if m >= 0 && pu is TyUnion && armsStoreMembers(pt, pu.uMembers) {
+      if (
+        m >= 0
+        && pu is TyUnion
+        && allPrim(pu.uMembers)
+        && armsStoreMembers(pt, pu.uMembers)
+      ) {
         if note {
           recArgRepNote(x, fd, m)
           unionInstAny = true
@@ -227,7 +232,7 @@ function primMember(m: i32): boolean {
 }
 
 // The type read `ix` of a union-instanced parameter takes in frame `fnIx`, a copy that pins it at
-// a member: that member where the read's checked type `raw` holds it, else -1.
+// a member: that member where the read's checked type `raw` (-1 for its own) holds it, else -1.
 export function unionPinReadTy(ix: i32, raw: i32, fnIx: i32): i32 {
   if !unionInstAny { return -1 }
   if ix < 0 || ix >= P.nodes.length || fnIx < 0 || fnIx >= P.nodes.length {
@@ -254,11 +259,12 @@ export function unionPinReadTy(ix: i32, raw: i32, fnIx: i32): i32 {
   const cp = nodeAt(f.fnParams[i])
   const pin = if cp is Param && cp.parType >= 0 { nodeTyIxOf(cp.parType) } else { -1 }
   if pin < 0 || pin >= T.tys.length || tyAt(pin) is TyUnion { return -1 }
-  if raw < 0 || raw >= T.tys.length { return -1 }
-  if tySame(raw, pin) || exactMemberOf(raw, pin) >= 0 { return pin }
+  const t = if raw < 0 { nodeTyIxOf(ix) } else { raw }
+  if t < 0 || t >= T.tys.length { return -1 }
+  if tySame(t, pin) || exactMemberOf(t, pin) >= 0 { return pin }
   // A read narrowed away from the member, to other primitives only, is unreachable in this copy:
   // `never`, as a dead arm's. A narrowing within the member (a literal set of it) keeps its type.
-  if read && primsWithout(raw, pin) { return TY_NEVER }
+  if read && primsWithout(t, pin) { return TY_NEVER }
   return -1
 }
 
@@ -286,4 +292,14 @@ function inValuedIfArm(x: i32): boolean {
   if up < 0 || up >= lim { return true }
   const un = nodeAt(up)
   return !(un is Block) && !(un is Program)
+}
+
+// Whether every member is a primitive type: the rep layer is asked only of such a union, since a
+// record member's rep asked before the elaboration would be fixed early, and any other member
+// fails the scalar-arm test anyway.
+function allPrim(members: i32[]): boolean {
+  for m in members {
+    if m < 0 || m >= T.tys.length || !(tyAt(m) is TyPrim) { return false }
+  }
+  return true
 }
