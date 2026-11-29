@@ -2318,6 +2318,118 @@ export function elabWalkPop() {
   return 0
 }
 
+// By `instance|binding`, the type of the value its keying call handed that binding, where that type
+// still names a function set and the key's own type, substituted, may not.
+let ekBindSetTy: {[string]: i32} = Map()
+
+// Records `t` as the type naming a function set that instance `k`'s binding `name` holds: the
+// writer every producer calls, the keying call here and the canonicalizer that erases a set.
+export function elabBindSetNote(k: i32, name: string, t: i32) {
+  if k < 0 || name == "" || !elabTyNamesSet(t, 0) { return 0 }
+  ekBindSetTy[i32ToStr(k) + "|" + name] = t
+  return 0
+}
+
+// Whether type `t` names a function set: itself, or past a null, a list's element, a union's member
+// or a record's field.
+function elabTyNamesSet(t: i32, depth: i32): boolean {
+  return elabTySetIn(t, depth) >= 0
+}
+
+// The first function set type `t` names (`elabTyNamesSet`), or -1.
+function elabTySetIn(t: i32, depth: i32): i32 {
+  if t < 0 || t >= T.tys.length || depth > 8 { return -1 }
+  const own = fnTagSetOfTy(t)
+  if own >= 0 { return own }
+  const a = tyAt(t)
+  match a {
+    TyNullable => {
+      return elabTySetIn(a.nInner, depth + 1)
+    }
+    TyArray => {
+      return elabTySetIn(tyElemOf(a), depth + 1)
+    }
+    TyUnion => {
+      for m in a.uMembers {
+        const s = elabTySetIn(m, depth + 1)
+        if s >= 0 { return s }
+      }
+      return -1
+    }
+    TyObj => {
+      for f in a.objFieldTypes {
+        const s = elabTySetIn(f, depth + 1)
+        if s >= 0 { return s }
+      }
+      return -1
+    }
+    TyFunc | TyPrim | TyLit | TyErr | TyVar | TyNeg | TyMap => {
+      return -1
+    }
+  }
+}
+
+// The function sets instance `k`'s keying bindings hold (`ekBindSetTy`), and those the arguments of
+// the calls reaching it name.
+function elabKeySets(k: i32): i32[] {
+  const out: i32[] = []
+  if k < 0 || k >= ekNames.length { return out }
+  for nm in ekNames[k] {
+    const t = ekBindSetTy[i32ToStr(k) + "|" + nm] ?? -1
+    const st = elabTySetIn(t, 0)
+    if st >= 0 && !i32ListHas(out, st) { out.push(st) }
+  }
+  for c in elabKeyCalls[k] ?? [] {
+    const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+    if cn is Call {
+      for a in cn.callArgs {
+        const st = elabTySetIn(elabCheckedTyOf(parenPeelIx(a)), 0)
+        if st >= 0 && !i32ListHas(out, st) { out.push(st) }
+      }
+    }
+  }
+  return out
+}
+
+// The function set whose value node `ix` holds in instance `k`, or -1: the set its checked type
+// names, where that is a set `k`'s keying bindings hold or the node names a declared function, else
+// the set the instance's call through a parameter goes through (`elabCallInstSets`).
+export function elabNodeSet(ix: i32, k: i32): i32 {
+  if ix < 0 || ix >= P.nodes.length { return -1 }
+  const s = elabTySetIn(elabCheckedTyOf(ix), 0)
+  if s >= 0 {
+    if i32ListHas(elabKeySets(k), s) { return s }
+    const u = parenPeelIx(ix)
+    if nodeAt(u) is FuncDecl || nodeAt(u) is Ident && identFnDeclOf(u) >= 0 { return s }
+  }
+  return elabCallInstSets[i32ToStr(k) + "|" + i32ToStr(ix)] ?? -1
+}
+
+// Notes, for each parameter of instance `k`'s declaration that call `ix` binds by its hole, the
+// set the argument's type names (`elabBindSetNote`), its own type or its type in instance `from`.
+function elabCallBindSets(from: i32, k: i32, ix: i32) {
+  if k < 0 || k >= ekDecl.length || ix < 0 || ix >= P.nodes.length { return 0 }
+  const cn = nodeAt(ix)
+  const dn = nodeAt(ekDecl[k])
+  if !(cn is Call) || !(dn is FuncDecl) { return 0 }
+  let i = 0
+  while i < cn.callArgs.length && i < dn.fnParams.length {
+    const nm = elabParamTyVarName(dn, i)
+    if nm != "" && strListHas(ekNames[k], nm) {
+      const a = parenPeelIx(cn.callArgs[i])
+      const at = elabCheckedTyOf(a)
+      if elabTyNamesSet(at, 0) {
+        elabBindSetNote(k, nm, at)
+      } else if from >= 0 {
+        const fs = elabNodeSet(a, from)
+        if fs >= 0 { elabBindSetNote(k, nm, fnTagSetTy(fs)) }
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
 // By `instance|call`, the set each instance's call through a parameter goes through, as
 // `elabMintFactAt` notes it (nested-per-encloser-2026-11.md, slice 1).
 let elabCallInstSets: {[string]: i32} = Map()
@@ -12259,6 +12371,7 @@ export function elabRun() {
   elabListSigTys = []
   elabListSigReps = []
   ekDecl = []
+  ekBindSetTy = Map()
   ekRepKeyed = Map()
   ekNames = []
   ekTys = []
@@ -21437,6 +21550,7 @@ function elabUnboundKeyDrop() {
 
 function elabReachNote(from: i32, k: i32, ix: i32) {
   if k < 0 { return 0 }
+  elabCallBindSets(from, k, ix)
   if ix >= 0 { elabGuessKeys[k] = false }
   if from >= 0 && from < ekReach.length { ekReach[from].push(k) }
   if ix >= 0 {

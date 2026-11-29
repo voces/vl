@@ -50,7 +50,7 @@ import { nodeTyIxOf } from "./check_node_tys"
 import { setMemberRetAt, substTyDeepUnbanked } from "./check_relate_core"
 import { T, TY_NEVER, TY_VOID, TyFunc, mkFuncTy, tyAt } from "./check_types"
 import { tyHasTyVar } from "./tyquery"
-import { ekDecl, ekNames, ekTys, elabKeyStrFor, elabKeyStrs } from "./emit_elab"
+import { ekDecl, ekNames, ekTys, elabKeyStrFor, elabKeyStrs, elabNodeSet, elabNodeTys } from "./emit_elab"
 import { MONO_NEST_MAX } from "./emit_mono"
 import { parenPeelIx } from "./check_places"
 import { identDeclOf } from "./symbols"
@@ -661,6 +661,7 @@ function ikSetCallRows() {
     }
     r = r + 1
   }
+  ikNodeSetRows()
   ikRows.push(
     "setcall summary rows="
       + i32ToStr(rows)
@@ -717,6 +718,45 @@ function ikJoinStrs(xs: string[]): string {
 
 // Set `s`'s members by name, `{a,b}`.
 function ikSetNames(s: i32): string { return ikMembersNames(fnTagMembers(s)) }
+
+// Per instance, the function sets its nodes' values hold (`elabNodeSet`), and how many nodes hold
+// one: the instances whose substituted types name no set are where this fact is the only record.
+function ikNodeSetRows() {
+  const perK: {[i32]: i32} = Map()
+  const setsK: {[i32]: i32[]} = Map()
+  for ix in elabNodeTys.keys() {
+    const ps = elabNodeTys[ix] ?? []
+    let j = 0
+    while j + 1 < ps.length {
+      const k = ps[j]
+      const st = if k >= 0 { elabNodeSet(ix, k) } else { -1 }
+      if st >= 0 {
+        perK[k] = (perK[k] ?? 0) + 1
+        const ss = setsK[k] ?? []
+        if !i32ListHas(ss, st) { ss.push(st) }
+        setsK[k] = ss
+      }
+      j = j + 2
+    }
+  }
+  let n = 0
+  let k = 0
+  while k < ekDecl.length {
+    if (perK[k] ?? 0) > 0 {
+      n = n + 1
+      let names = ""
+      for st in setsK[k] ?? [] { names = names + " " + ikSetNames(st) }
+      const dn = nodeAt(ekDecl[k])
+      const fname = if dn is FuncDecl { dn.fnName } else { "?" }
+      ikRows.push(
+        "nodeset k" + i32ToStr(k) + " " + fname + " nodes=" + i32ToStr(perK[k] ?? 0) + " sets:" + names,
+      )
+    }
+    k = k + 1
+  }
+  ikRows.push("nodeset summary instances=" + i32ToStr(n) + " of " + i32ToStr(ekDecl.length))
+  return 0
+}
 
 // Declarations `ms` by name in declaration order, `{a,b}`.
 function ikMembersNames(ms: i32[]): string {
