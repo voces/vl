@@ -723,6 +723,26 @@ So the checker's cost is the one pass's own structures, not the loop around it: 
 ruling 2026-11-29 (ROADMAP, "Compiler review 2026-11-29: adopted items"). Report-only: no gate reads
 the pass count.
 
+## Measured 2026-11-29 — the single check pass's structures (review item 12)
+
+Self-compile on master `e1c939f15`: `[fuel] guest` 109.7G, `[alloc] guest` 4.03 GB; `checkProgram`
+45.8G of it (`profile-phases.vl --weighted`). Inside the check, by inclusive fuel: narrowing 31.2%,
+`assignable` 19.9%, `inferReturnsPrePass` 12.8%, the write scan 10.6%, map/hash helpers 9.6%, holes 7.3%.
+
+* **`assignable` repeats.** 5,837,887 outermost calls over 121,973 distinct (src, dst) pairs, and the
+  per-query `asgMemo` is cleared after each one. A cross-query memo over closed pairs (`asgTopMemo`,
+  check_relate_core.vl), dropped with `svMemo` on `tyMutEpoch` or `cUserTypesVer` and on a hole link or a
+  type-variable rename, answers 3,316,886 of 5,137,007 outermost calls; the misses are its 20,435 clears
+  over 30,013 epoch bumps. Total fuel 109.89G → 107.70G. Without the epoch the cases suite, which checks
+  many programs on one instance, fails 933 of 2,445 in one shard.
+* **Hash-consing is not a cache here.** The arena's 4× duplication is function types: 84,948 rows,
+  4,101 distinct (records 2,617 → 676; unions, lists, maps and nullables already intern). 84,444 of
+  them come from four mint sites, each a declaration's own type (check_fn_decl.vl's `symDeclInOuter`
+  site, its expression type and its `declareDecl`, and check_top_level.vl's hoist), one row per
+  declaration per site. A function row carries its declaration's identity: the inferred return is
+  patched into it in place, and `elabFnSetTy` keys the function-set tag by row. Equal signatures
+  sharing a row would retype or merge them, so hash-consing needs those two facts moved off the row first.
+
 ## An end-of-emit probe returns its failure
 
 A debug probe that compares a state at the end of emit runs after `emitProgramRun`. There an
