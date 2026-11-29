@@ -35,5 +35,5 @@ Self-compile from base b451cd693, 3 interleaved runs per seed, quiet box, median
   `2026-11-29-nodekids-shared-stack.md`.
 
 ## If it comes back
-Re-measure wall on both seeds. It may matter where most lists sit past the first backing; the
-census says most `nodeKidsOf` lists do not.
+Re-measure wall on both seeds first. It could matter only on input where most call and function
+lists outgrow their first backing.
