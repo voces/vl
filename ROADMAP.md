@@ -58,7 +58,10 @@ that owns each one. The detail lives in that doc, and each fact has one home.
 
 ## Compiler review 2026-11-29: adopted items
 
-From [the review](docs/internals/compiler-review-2026-11-29.md), §5. Coordinator ruling, 2026-11-29.
+From [the review](docs/internals/compiler-review-2026-11-29.md), §5. Coordinator ruling, 2026-11-29, except rows 16 and
+24, which are the owner's. The review's §2.1 "guest bytes allocated 4.03 GB" is the self-compile's
+4.0 GB heap footprint (`[alloc] guest` is resident-set growth); true allocation volume is
+unmeasured.
 
 | item | ruling | owner |
 |---|---|---|
@@ -72,12 +75,12 @@ From [the review](docs/internals/compiler-review-2026-11-29.md), §5. Coordinato
 | 8 identical-body folding at lowering | adopted | COV-CALL, after D17894 |
 | 9 never-written fields immutable | adopted | COV-CALL, after 8 |
 | 10, 11, 17 scalar replacement, unboxed nullable scalars, value types | adopted, after 7 | unassigned |
-| 12 checker structures | adopted: first a profile of the single pass picks which of the three (integer hole ids, hash-consed types with an `assignable` memo, expected type in `checkNode`) goes first, graded on fuel and allocation | CENSUS, after D17896 |
+| 12 checker structures | adopted: first a profile of the single pass picks which of the three (integer hole ids, hash-consed types with an `assignable` memo, expected type in `checkNode`) goes first, graded on fuel and allocation | CENSUS, after its tag-decision rework (decide once, from run 2's facts) |
 | 13 worklist | declined, coordinator 2026-11-29: item 3's reading has the self-compile and 92.0% of the corpus (8,798 of 9,563 `tests/cases` programs; 624 run 2 passes, 55 run 3, 2 run 7, 84 parse errors run 0) on one check pass, so a worklist has almost nothing to save; the re-check causes are `pin:literal` 248, `etaAgain` 207, `pin:lamRet` 176, `settle:literal` 40, `pin:width` 31, `deepIs` 19, `pin:slot` 8, `settle:slot` 2, `pin:expParam` 2 | — |
 | 14 incremental check by module | with L2 | unassigned |
 | 15 compiler allocation | after item 2's gate exists | unassigned |
-| 16 native collector story | owner's call (product direction) | owner |
-| 24 nominal variants | owner's call (L4 was the owner's ruling 2026-11-14) | owner |
+| 16 native collector story | deferred by the owner until item 4's frame probe has numbers on wasmtime `auto` and on V8; no lane works on it until then (owner ruling 2026-11-29) | — |
+| 24 nominal variants | the owner keeps the 2026-11-14 ruling, unions stay structural, to be revisited once L2 lands (owner ruling 2026-11-29) | — |
 | 22, 26, 27 second engine in CI, arithmetic fuzz gate, chained seed | adopted | the next lane to free up |
 | 18–21, 23, 25 | noted, not scheduled | — |
 
