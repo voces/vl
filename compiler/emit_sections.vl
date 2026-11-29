@@ -625,6 +625,7 @@ import {
   tailCallVoid,
   uBoxIdx,
   uBoxNewEnd,
+  uTags,
   uFieldCount,
   uFieldStart,
   uSinkFired,
@@ -705,6 +706,8 @@ import {
   wULEB,
   wValI32,
   wValRef,
+  vidHeapSet,
+  vidHeapIs,
 } from "./emit_bytes"
 import { modIdOrderNames } from "./modid"
 import {
@@ -3294,6 +3297,7 @@ function emitModule(_stmts: i32[]) {
   // The two facts the bodies read that the type section's rows decide: each struct row's
   // supertype, and the `$fnsig` pool's twins. The section itself is written after the bodies.
   buildStructSupers()
+  buildVidHeaps()
   sLateRowsOn(structRowsLate)
   cloSigTwinsBuild()
   // A dry render reports the section's refusals ahead of the bodies', as before the split.
@@ -5363,6 +5367,37 @@ function structSuperPick(c: i32): i32 {
   return best
 }
 
+// Marks every union member record's heap as carrying the variant id, then every heap joined to
+// one by a declared-supertype edge, either way, until none changes: a sub's fields start with
+// its super's, so both carry the id or neither does.
+function buildVidHeaps() {
+  let vi = 0
+  while vi < uVarRow.length {
+    const r = variantRowOf(vi)
+    if r >= 0 { vidHeapSet(sHeapIdx[r], if vi < uTags.length { uTags[vi] } else { -1 }) }
+    vi = vi + 1
+  }
+  let moved = true
+  while moved {
+    moved = false
+    let c = 0
+    while c < sSuper.length && c < sHeapIdx.length {
+      const p = sSuper[c]
+      if p >= 0 && p < sHeapIdx.length {
+        const hc = sHeapIdx[c]
+        const hp = sHeapIdx[p]
+        if vidHeapIs(hc) != vidHeapIs(hp) {
+          vidHeapSet(hc, -1)
+          vidHeapSet(hp, -1)
+          moved = true
+        }
+      }
+      c = c + 1
+    }
+  }
+  return 0
+}
+
 // The struct rows below `n` that the heap assignment and `buildStructSupers` did not cover: each
 // takes its twin, its heap index (its twin's, or a fresh one) and a supertype among the rows
 // already indexed, which all sit below it. A row minted here is a supertype of no earlier row.
@@ -5389,6 +5424,7 @@ function structRowsLate(n: i32): i32 {
       if best >= 0 && best < rs {
         sSuper[rs] = best
         sSubbed[best] = true
+        if vidHeapIs(sHeapIdx[best]) { vidHeapSet(sHeapIdx[rs], -1) }
       }
     }
   }
@@ -5485,7 +5521,12 @@ function tsStruct(si: i32) {
   tsSubHeader(si)
   wU8(95) // 0x5f struct
   const cnt = sFieldCount[si]
-  wULEB(cnt)
+  const vid = vidHeapIs(sHeapIdx[si])
+  wULEB(if vid { cnt + 1 } else { cnt })
+  if vid {
+    wU8(127) // the variant id: 0x7f i32
+    wU8(0) // immutable
+  }
   let fj = 0
   while fj < cnt {
     // A sub-word field is packed storage (D15978); every other field its valtype.
@@ -5518,7 +5559,12 @@ function tsVariant(vi: i32) {
   tsSubHeader(variantRowOf(vi))
   wU8(95) // 0x5f struct
   const cnt = uFieldCount[vi]
-  wULEB(cnt)
+  const vid = vidHeapIs(variantHeap(vi))
+  wULEB(if vid { cnt + 1 } else { cnt })
+  if vid {
+    wU8(127) // the variant id: 0x7f i32
+    wU8(0) // immutable
+  }
   let fj = 0
   while fj < cnt {
     // The struct loop's rule, one table over — `uFieldStorageSlot`.
