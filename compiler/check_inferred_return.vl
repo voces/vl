@@ -1,6 +1,8 @@
 // The return type an un-annotated function infers from its returns, once its body is
 // checked, with the object-literal returns widened to the record they adopt.
 
+import { collectRetValues } from "./check_nj_join"
+import { fvaAdapt } from "./check_assignable"
 import { fvaAnnot } from "./check_annot_resolve"
 import { inferRetWroteNote } from "./check_infer_ret"
 import { noteOpenUnionRows } from "./check_hole_links"
@@ -1308,6 +1310,25 @@ function inferRetPublish(
   }
 }
 
+// Each function value the body returns whose result is narrower than its inferred function
+// result `ret`, delivered at `ret` through the T8.3 adapter, as a declared result's are (D17862).
+function retTailsWidenAdapt(body: i32, ret: i32) {
+  if ret < 0 || ret >= T.tys.length { return 0 }
+  const rf = tyAt(ret)
+  if !(rf is TyFunc) || rf.fnRet < 0 { return 0 }
+  const rets: i32[] = []
+  collectRetValues(body, rets)
+  for r in rets {
+    const t = nodeTyIxOf(r)
+    if t < 0 || t == ret || t >= T.tys.length { continue }
+    const tf = tyAt(t)
+    if tf is TyFunc && tf.fnRet >= 0 && !tyEq(tf.fnRet, rf.fnRet) {
+      fvaAdapt(r, t, ret)
+    }
+  }
+  return 0
+}
+
 // The un-annotated return, decided after the body is checked and its scope popped: the
 // observed returns join into one type, a contextual expected return may adopt it, and the
 // hoisted `TyFunc` is patched so existing references see the result. Restores the
@@ -1445,6 +1466,7 @@ export function finishInferredReturn(
   ret = inferred
   if stampsStand() { adoptRetLits(n, inferred) }
   inferRetPublish(n, fnIx, paramTys, inferred, objRetAdopted)
+  retTailsWidenAdapt(n.fnBody, inferred)
   inferObservedSet(savedObserved)
   inferSawErrSet(savedSawErr)
   fnSawValueRetSet(savedValueRet)
