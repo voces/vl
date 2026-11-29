@@ -6,7 +6,8 @@
 // grammar is `scripts/lib/inventory.vl`. A repro's `// file: batch-*.vl` files are checked
 // before its entry in one `--batch --codegen` call. A repro whose first line is `// build: -O`
 // or `// build: -O3` is graded alone: checked, built by `vl build` with that flag, and the module
-// written run; a refusal or invalid module from that build is its outcome. No other flag is read.
+// written run, given the words after a `--` on that line as its arguments; a refusal or invalid
+// module from that build is its outcome. No other flag is read.
 //
 //     vl run scripts/check-filed-witnesses.vl -- [--strict] [--gate] [--json OUT] [--shard K/N] <doc-or-dir>...
 //     vl run scripts/check-filed-witnesses.vl -- --self-test
@@ -275,9 +276,24 @@ function buildFlagsOf(dir: string): string[] {
   if !startsWith(head, "// build:") { return [] }
   const flags: string[] = []
   for w in split(stripWs(head.slice(9, head.length)), " ") {
+    if w == "--" { break }
     if w == "-O" || w == "-O3" { flags.push(w) }
   }
   return flags
+}
+
+// The program arguments a `// build:` line passes the built module's run, the words after `--`.
+function buildArgsOf(dir: string): string[] {
+  const lines = splitLines(readText(dir + "/repro"))
+  const head = if lines.length > 0 { stripWs(lines[0]) } else { "" }
+  const args: string[] = []
+  if !startsWith(head, "// build:") { return args }
+  let after = false
+  for w in split(stripWs(head.slice(9, head.length)), " ") {
+    if after && w != "" { args.push(w) }
+    if w == "--" { after = true }
+  }
+  return args
 }
 
 // Classify check-clean entry `f`, staged in `dir`, by the module `vl build` writes under
@@ -304,7 +320,9 @@ function classifyBuilt(dir: string, f: string, flags: string[]): Ran {
     // A build that fails with no refusal and no invalid module wrote nothing a run could read.
     return { outcome: "compiler_trap", detail: detail, stdout: "" }
   }
-  const run = vl(["run", out])
+  const runArgs = ["run", out]
+  for a in buildArgsOf(dir) { runArgs.push(a) }
+  const run = vl(runArgs)
   if wasKilled(run) { return timedOut("run") }
   if run.code == 0 {
     return {

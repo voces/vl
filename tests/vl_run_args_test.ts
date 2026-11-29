@@ -38,7 +38,7 @@
 //
 // @test-timing native
 
-import { COMPILER, VL, exists, nativeEnv } from "./support/tree.ts";
+import { COMPILER, exists, nativeEnv, VL } from "./support/tree.ts";
 
 const GATED = Deno.env.get("SELFHOST_NATIVE_ALIGN") === "1";
 const ENABLED = GATED && exists(VL) && exists(COMPILER);
@@ -289,7 +289,28 @@ Deno.test({
       expectArgs(await run([file, "", "x"]), ["", "x"], "empty arg preserved");
       // A build flag shapes the module that runs (`vl build` with it), and never enters argv.
       expectArgs(await run(["-O", file, "a"]), ["a"], "vl run -O p.vl a");
-      expectArgs(await run(["-O3", file, "a"]), ["a"], "vl run -O3 p.vl a");
+      // `-O3` reading an argument traps today (D18014): the run must match `vl build -O3`'s
+      // module exactly, whatever that module does, and the flag must not enter argv.
+      const o3 = `${file}.o3.wasm`;
+      const b3 = await new Deno.Command(VL, {
+        args: ["build", file, "-O3", "-o", o3],
+        stdout: "piped",
+        stderr: "piped",
+        env: nativeEnv({ NO_COLOR: "1" }),
+      }).output();
+      if (b3.code !== 0) {
+        throw new Error(`vl build -O3 p.vl: want a module, got rc ${b3.code}`);
+      }
+      const want3 = await run([o3, "a"]);
+      const got3 = await run(["-O3", file, "a"]);
+      if (got3.code !== want3.code || got3.out !== want3.out) {
+        throw new Error(
+          `vl run -O3 p.vl a: want vl build -O3's module (rc ${want3.code}, ${
+            JSON.stringify(want3.out)
+          }), got rc ${got3.code}, ${JSON.stringify(got3.out)}`,
+        );
+      }
+      await Deno.remove(o3);
       expectArgs(
         await run(["--names", file, "a"]),
         ["a"],
@@ -298,7 +319,9 @@ Deno.test({
       // `--wat` writes beside a built module, and `vl run` writes none: refused.
       const wat = await run([file, "--wat", "a"]);
       if (wat.code === 0 || !wat.err.includes("vl build <file.vl> --wat")) {
-        throw new Error(`vl run p.vl --wat: want a refusal naming \`vl build --wat\`, got rc ${wat.code}: ${wat.err}`);
+        throw new Error(
+          `vl run p.vl --wat: want a refusal naming \`vl build --wat\`, got rc ${wat.code}: ${wat.err}`,
+        );
       }
       expectArgs(
         await run([file, "--no-validate", "a"]),
@@ -393,9 +416,15 @@ print(boxed(inc).v)
         }).output();
         const want = b.code === 0 ? (await run([`${dir}/w.wasm`])).out : null;
         const got = await run([rung, file]);
-        if (want === null ? got.code === 0 : got.code !== 0 || got.out !== want) {
+        if (
+          want === null ? got.code === 0 : got.code !== 0 || got.out !== want
+        ) {
           throw new Error(
-            `vl run ${rung}: want ${want === null ? "the refusal vl build " + rung + " gives" : JSON.stringify(want)}, got rc ${got.code}: ${JSON.stringify(got.out)} ${got.err}`,
+            `vl run ${rung}: want ${
+              want === null
+                ? "the refusal vl build " + rung + " gives"
+                : JSON.stringify(want)
+            }, got rc ${got.code}: ${JSON.stringify(got.out)} ${got.err}`,
           );
         }
       }
