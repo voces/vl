@@ -233,6 +233,32 @@ if [ -z "${SELF_COMPILE_BASE:-}" ] && [ -n "$BASEREF" ] && [ -n "$TIP" ] \
 fi
 PRBASE="${SELF_COMPILE_BASE_FUEL:-}"; PRFROM="base fuel given"
 PRCOLL="${SELF_COMPILE_BASE_COLLECTIONS:-}"; PRLIVE="${SELF_COMPILE_BASE_LIVE_KIB:-}"
+# A RISE THIS TREE ACCEPTS (coordinator ruling, 2026-11-29): its baseline is not its base's, and the
+# ledger's last line (which names that fuel, checked above) is one this tree adds, naming this PR
+# when the PR is known ($SELF_COMPILE_PR, else a pull request's $GITHUB_REF). The per-PR tier then
+# grades the readings it accepted, ahead of any base reading; a changed baseline that fails this reds.
+if [ -n "$BASEREF" ] && [ "$BASEREF" != none ]; then
+  BASEBL=$(git show "$BASEREF:$BASELINE" 2>/dev/null | awk -F'[:,]' '/"fuel"/{gsub(/[^0-9]/, "", $2); print $2}' || true)
+  if [ -n "$BASEBL" ] && [ "$BASEBL" != "$BASE" ]; then
+    LASTLINE=$(awk -F'\t' '!/^#/ && NF >= 4 {l = $0} END {print l}' "$LEDGER")
+    LASTPR=$(printf '%s\n' "$LASTLINE" | cut -f3)
+    PRNUM="${SELF_COMPILE_PR:-$(printf '%s' "${GITHUB_REF:-}" | sed -n 's|^refs/pull/\([0-9][0-9]*\)/.*|\1|p')}"
+    WHY=""
+    if git show "$BASEREF:$LEDGER" 2>/dev/null | grep -qxF -- "$LASTLINE"; then
+      WHY="the ledger's last line is already on the base, so this tree adds none"
+    elif [ -n "$PRNUM" ] && [ "$LASTPR" != "#$PRNUM" ]; then
+      WHY="the ledger's last line names $LASTPR, and this is #$PRNUM"
+    fi
+    if [ -n "$WHY" ]; then
+      echo "SELF-COMPILE BASELINE: this tree moves $BASELINE from fuel $BASEBL to $BASE, but $WHY."
+      echo "  A rise is accepted in the PR that owns it: --write-baseline from a fixpoint seed, and a"
+      echo "  new last line in $LEDGER naming the PR and the mechanism."
+      exit 1
+    fi
+    PRBASE="$BASE"; PRFROM="the baseline this tree accepts, ledgered by ${LASTPR:-its last line}"
+    PRCOLL=""; PRLIVE=""
+  fi
+fi
 # A tree that is its own base (master itself, compiler/ unedited) is graded on its own reading.
 if [ -z "$PRBASE" ] && [ -n "$BASEREF" ] && [ "$BASEREF" != none ] \
   && [ "$(git rev-parse "$BASEREF" 2>/dev/null)" = "$(git rev-parse HEAD 2>/dev/null)" ] \
