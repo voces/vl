@@ -59,6 +59,13 @@ import {
   fnTagHoldsTy,
 } from "./check_elab_cap"
 import {
+  elabCallDemandFn,
+  elabCallDemandOff,
+  elabCapIsSaved,
+  elabCapRestore,
+  elabCapSave,
+} from "./check_elab_cap"
+import {
   Ty,
   tyArrayElemIx,
   tyChildrenOf,
@@ -534,6 +541,12 @@ let elabDeadKs: {[i32]: i32[]} = Map()
 
 // The cap past which an instance is not enqueued: polymorphic recursion grows without bound.
 const ELAB_MAX_KEYS = 20000
+// How deep a re-check may demand a callee's walk before the emitter refuses naming the chain.
+const ELAB_DEMAND_MAX = 64
+// Debug switches, off in every build: walk each settle's keys last first (order independence),
+// and leave the outer recording unrestored after a nested walk (the restore check's control).
+const ELAB_SETTLE_REVERSED = false
+const ELAB_DEMAND_SKIP_RESTORE = false
 
 // The key `decl` would be instanced at for binding `names0`/`tys0`, canonicalized as `elabEnqueue`
 // does, without its parent; "" when the binding does not close it.
@@ -3844,6 +3857,82 @@ function elabCalleeDeclOf(cf: i32): i32 {
   const d = identDeclOf(cf)
   const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   return if dn is LetDecl && dn.letType < 0 { parenPeelIx(dn.letInit) } else { d }
+}
+
+// Each key a re-check demanded, at the result it was typed at; the settle checks it agrees.
+let elabDemanded: {[i32]: i32} = Map()
+let elabDemandChain: i32[] = []
+// Demands answered open because the key reached is still being walked: a recursion.
+export let elabDemandInProgress = 0
+
+// The result of the key call `ix` of the instance being re-checked reaches, walking that key
+// first; -1 where the call binds nothing closed, the key is still being walked, or its result
+// stays open. The key is the one the re-check's own call note enqueues after the walk.
+function elabCallDemand(ix: i32): i32 {
+  const k = elabCapKey
+  if k < 0 || k >= ekDecl.length { return -1 }
+  let c = elabCallIx.length - 1
+  while c >= 0 && elabCallIx[c] != ix { c = c - 1 }
+  if c < 0 || elabCallD[c] < 0 { return -1 }
+  const d = elabCallD[c]
+  const cn: string[] = []
+  const ct0: i32[] = []
+  if !elabSelfRow(k, ix, d, cn, ct0) {
+    for x in elabCallN[c] { cn.push(x) }
+    for x in elabCallT[c] { ct0.push(x) }
+  }
+  const ct = elabSetArgBind(ix, cn, ct0, k)
+  const plainRoot = cn.length == 0 && elabBindsNothing(d)
+  if plainRoot || !tysClosed(ct) || elabParentFor(d, k) == 0 - 2 { return -1 }
+  elabRowEntries(ix, d, cn, ct)
+  elabStorageEntries(ix, d, cn, ct, k)
+  const ck = elabEnqueue(d, cn, ct, k)
+  if ck < 0 || ck >= ekDecl.length { return -1 }
+  if ekDone[ck] && !(ck < elabWalkedKeys.length && elabWalkedKeys[ck]) {
+    elabDemandInProgress = elabDemandInProgress + 1
+    return -1
+  }
+  if !ekDone[ck] {
+    if elabDemandChain.length >= ELAB_DEMAND_MAX {
+      let chain = ""
+      for q in elabDemandChain { chain = chain + " " + elabDemandName(q) }
+      emitFail("emitProgram: the instances a re-check demands nest past their bound:" + chain)
+      return -1
+    }
+    const sv = elabCapSave()
+    const keyWas = elabCapKey
+    elabDemandChain.push(ck)
+    elabOne(ck)
+    elabDemandChain.pop()
+    elabCapRestore(sv, ELAB_DEMAND_SKIP_RESTORE)
+    elabCapKeySet(keyWas)
+    if !elabCapIsSaved(sv) {
+      emitFail("emitProgram: the re-check of `" + elabDemandName(k) + "` lost its recording after walking `" + elabDemandName(ck) + "`")
+      return -1
+    }
+  }
+  const r = elabRetOf(ck)
+  if r < 0 || r >= T.tys.length || !elabTyClosed(r) || tyHasInferHole(r) { return -1 }
+  elabDemanded[ck] = r
+  return r
+}
+
+function elabDemandName(k: i32): string {
+  if k < 0 || k >= ekDecl.length { return "?" }
+  const dn = nodeAt(ekDecl[k])
+  return if dn is FuncDecl { dn.fnName } else { "?" }
+}
+
+// Refuses where a result a re-check was typed at is not the key's settled one.
+function elabDemandedAgree() {
+  for ck in elabDemanded.keys() {
+    const a = elabDemanded[ck] ?? -1
+    const b = elabRetOf(ck)
+    if a >= 0 && (b < 0 || !tySameSealed(a, b)) {
+      emitFail("emitProgram: the result `" + elabDemandName(ck) + "`'s caller was typed at is not its instance's settled result")
+    }
+  }
+  return 0
 }
 
 // Walks key `k`, with `k` the key every hole row its walk banks records.
@@ -11967,6 +12056,16 @@ function elabArmHandsSet(a: i32, ad: i32): boolean {
 
 // Runs the worklist from the generic pass's closed calls.
 export function elabRun() {
+  elabCallDemandFn = elabCallDemand
+  elabDemanded = Map()
+  elabDemandChain = []
+  elabDemandInProgress = 0
+  elabRunBody()
+  elabCallDemandOff()
+  return 0
+}
+
+function elabRunBody() {
   elabRunDone = false
   elabRunKeyEnd = -1
   elabHoleLamClosed = Map()
@@ -17056,6 +17155,14 @@ function elabParamTyVarName(f: FuncDecl, i: i32): string {
 function elabSettle(k0: i32) {
   let k = k0
   elabDrainHoleRows()
+  if ELAB_SETTLE_REVERSED {
+    let r = ekDecl.length - 1
+    while r >= k0 {
+      elabDrainHoleRows()
+      if !ekDone[r] { elabOne(r) }
+      r = r - 1
+    }
+  }
   while k < ekDecl.length {
     elabDrainHoleRows()
     if !ekDone[k] { elabOne(k) }
@@ -18977,6 +19084,7 @@ export function elabKeyResultsSettle() {
     k = k + 1
   }
   ekVerify = false
+  elabDemandedAgree()
   return 0
 }
 
