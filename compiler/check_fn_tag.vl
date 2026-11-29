@@ -438,6 +438,7 @@ export function fnTagDecide(rootIx: i32) {
     ftFactDecided = []
     ftLateRan = false
     ftCheckTagged = []
+    ftFrozen = []
     ftRecsCheck = 0
   }
   ftDecideRoot = rootIx
@@ -495,11 +496,18 @@ export function fnTagDecide(rootIx: i32) {
         ftTry(rootIx, s, calls, mint)
       }
     }
-    // A call an instance makes through a set its parameter is bound to calls that set too.
+    // A call an instance makes through a set its parameter is bound to calls that set too, tried
+    // in the order of each set's first member, not the order the elaboration walked the instances.
+    const viaMint: i32[] = []
     for r in mint {
       const s = mintFactSetOf(r)
       const one = fnTagMembers(s).length == 1
-      if s >= 0 && one == (pass == 1) && !i32ListHas(seen, s) {
+      if s >= 0 && one == (pass == 1) && !i32ListHas(seen, s) && !i32ListHas(viaMint, s) {
+        viaMint.push(s)
+      }
+    }
+    for s in ftByFirstMember(viaMint) {
+      if !i32ListHas(seen, s) {
         seen.push(s)
         ftTry(rootIx, s, calls, mint)
       }
@@ -734,6 +742,8 @@ let ftEscDstLast: i32[] = []
 // Whether the decision is the one after the elaboration, and the sets the check's had tagged.
 let ftLate = false
 let ftWas: i32[] = []
+// The late tags a later round kept over a set it found partial.
+let ftFrozen: i32[] = []
 
 // Decides again once the elaboration has noted each instance's calls through a set (`elabMintFacts`),
 // the check's sets kept: 0 when it tags no more sets, 1 when it tags more, 10 more when it tags a
@@ -798,13 +808,17 @@ let ftCheckTagged: i32[] = []
 let ftLateRan = false
 
 // One row per set the decisions after the elaboration tagged beyond the check's:
-// `tag <class> <members>`, the class `setBindTryClass`'s.
+// `tag <class> <members>`, the class `setBindTryClass`'s; then `freeze <class> <members>` per such
+// tag a later round kept over a set it found partial.
 export function fnTagLateRows(): string[] {
   const out: string[] = []
   if !ftLateRan { return out }
   const now = fnTagTaggedSets()
   for s in now {
     if !i32ListHas(ftCheckTagged, s) { out.push("tag " + ftLateRowOf(s)) }
+  }
+  for s in ftFrozen {
+    if i32ListHas(now, s) { out.push("freeze " + ftLateRowOf(s)) }
   }
   return out
 }
@@ -878,6 +892,30 @@ function ftTry(rootIx: i32, s: i32, calls: i32[], mint: i32[]) {
     }
   }
   return 0
+}
+
+// Sets `xs` ordered by their smallest member declaration.
+function ftByFirstMember(xs: i32[]): i32[] {
+  const out: i32[] = []
+  for x in xs {
+    out.push(x)
+    let i = out.length - 1
+    while i > 0 && ftFirstMember(out[i - 1]) > ftFirstMember(out[i]) {
+      const t = out[i - 1]
+      out[i - 1] = out[i]
+      out[i] = t
+      i = i - 1
+    }
+  }
+  return out
+}
+
+function ftFirstMember(s: i32): i32 {
+  let m = -1
+  for d in fnTagMembers(s) {
+    if m < 0 || d < m { m = d }
+  }
+  return m
 }
 
 // `ftTry` reading facts `mint`.
@@ -1873,8 +1911,12 @@ function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
     if ftFactSetOf(r) == s && !ftMintComplete(r, s) { return ftFactRefusal() }
   }
   // After the elaboration, a set the check left a closure is tagged only where every instance
-  // of a function calling through it binds it there.
-  if ftLate && !i32ListHas(ftWas, s) && mintSetPartial(s) { return false }
+  // of a function calling through it binds it there. An earlier round's tag stands; one that
+  // stands over a set this round finds partial is a frozen decision (`fnTagLateRows`).
+  if ftLate && mintSetPartial(s) && !i32ListHas(ftCheckTagged, s) {
+    if !i32ListHas(ftWas, s) { return false }
+    if !i32ListHas(ftFrozen, s) { ftFrozen.push(s) }
+  }
   ftP.s.push(s)
   ftP.leaves.push(leaves)
   ftP.ids.push(ids)
