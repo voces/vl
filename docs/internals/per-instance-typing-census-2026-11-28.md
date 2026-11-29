@@ -44,6 +44,12 @@ only if its key carries the delivered type.
 | [D14888](inventory/D14888.md) | emit reject | the enclosing generic's instance, for a hole lambda delivered inside it |
 | [D16926](inventory/D16926.md) | emit reject | the callee it calls, re-instanced per twin |
 
+Beside these, a fact the key cannot carry:
+
+| row | today | why the delivered-rep key does not close it |
+| --- | --- | --- |
+| [D17773](inventory/D17773.md) | emit reject | the map's closed slot type exists only inside mono, after the last tag decision; it needs that slot fact earlier, or a post-mono redecide (I8-PREP's probe) |
+
 ## Out of the family
 
 | row | why not |
