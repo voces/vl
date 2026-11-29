@@ -13706,15 +13706,18 @@ self-compile byte-identical with the guards on or off; L2 fuel +0.05%; every ben
 allocations unchanged, so the retry buys programs that run, not speed. Ruled by the coordinator,
 built by lane CENSUS.
 
-## A record that fits no arm of its union exactly takes the first arm it conforms to by width (coordinator ruling, 2026-11-29) — D17977
+## A record that fits no arm of its union exactly takes the arm it was delivered at (coordinator ruling, 2026-11-29) — D17977
 
-`is` and `match` over a record value of a union U test exact fit first, as before: the owner's
-D3885 ruling ("`is` tests whether the value fits the type") stands, and so do D3235 and D17440.
-Only a value that fits no arm of its static union exactly takes the first record arm, in
-declaration order, it conforms to by width (it has every field of that arm, at a conforming
-type); `match` takes that arm and `is` is true for it alone. A value of static type U so always
-has an arm, where exact fit alone faulted (a `K2` held at `K` in `K | X` matched no arm). This
-applies where the tested value's static type is a union; outside a union, `is` remains exact fit. The
-evidence is the oracle over 26,562 corpus programs: 13 move, the 9 whose expectations already
-gave the width answer and 4 with none; none moves against its expectation. Ruled by the
-coordinator after two broader rules broke D3885; found by lane COV-IS.
+`is` and `match` over a record value of a union U assign it one arm, in three tiers. An arm that
+fits the value exactly wins, as before: the owner's D3885 ruling ("`is` tests whether the value
+fits the type") stands, and so do D3235 and D17440. Otherwise the value takes the arm its static
+type was where it was delivered into U (a `K2` held at `K` and handed to `K | X` is `K`). Only a
+delivery whose static type names no arm of U (a hole, a wider literal, a union into a union) takes
+the first record arm, in declaration order, the value conforms to by width. `match` takes that arm
+and `is` is true for it alone, so a value of static type U always has an arm, where exact fit
+alone faulted. A field the static type never named does not pick the arm (`{ v }` before `{ id }`
+does not take a `K` carrying `v`). This applies where the tested value's static type is a union;
+outside a union, `is` remains exact fit. The evidence is the oracle over 26,562 corpus programs:
+13 move, the 9 whose expectations already gave this answer and 4 with none; none moves against its
+expectation. Ruled by the coordinator after three broader rules broke D3885 or read unnamed
+fields; found by lane COV-IS.

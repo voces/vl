@@ -67,6 +67,9 @@ export class VSet { m = new Map<string, Val>(); }
 // The type a container was built at (ruling 4.4): set where it is first delivered at a declared
 // type; `is` on an empty container reads it.
 const builtAt = new WeakMap<object, { t: Ty; env: Env }>();
+// The record type each record value was last delivered at: the static type a union it reaches
+// next was handed it at (coordinator ruling, DECISIONS.md, D17977).
+const deliveredAt = new WeakMap<object, string>();
 export class Fn { constructor(public decl: FnDecl, public env: Env) {} }
 export class Bi { constructor(public name: string, public call: (args: Val[], ctx: Interp) => Val) {} }
 export const VOID = Symbol("void");
@@ -771,8 +774,17 @@ export class Interp {
     if (!u || u.k !== "union" || mentionsParam(u, env)) return false;
     const arms = this.unionArms(u, env);
     if (arms.some((a) => this.isTest(v, a, env, true))) return false;
-    const w = arms.find((a) => a.k === "rec" && this.isTest(v, a, env, false));
-    return w !== undefined && this.canonTy(w, env) === this.canonTy(t, env);
+    const w = this.fallbackArm(v, arms, env);
+    return w !== null && this.canonTy(w, env) === this.canonTy(t, env);
+  }
+
+  // The arm of `arms` a record that fits none exactly takes: the record type it was delivered at,
+  // when that is one of them; else the first record arm it conforms to by width.
+  fallbackArm(v: Rec, arms: Ty[], env: Env): Ty | null {
+    const at = deliveredAt.get(v);
+    const own = at === undefined ? undefined : arms.find((a) => this.canonTy(a, env) === at);
+    if (own) return own;
+    return arms.find((a) => this.resolve(a, env).k === "rec" && this.isTest(v, a, env, false)) ?? null;
   }
 
   // Union `u`'s arms resolved, a nested union's in its place.
@@ -873,6 +885,7 @@ export class Interp {
     if (!t) return v instanceof Lit ? litDefault(v) : v;
     v = this.convert(v, t, env);
     if (!this.fits(v, t, env)) throw new TypeFault(`${what}: ${show(v)} does not fit ${showTy(t)}`);
+    if (v instanceof Rec && !mentionsParam(t, env) && this.resolve(t, env).k === "rec") deliveredAt.set(v, this.canonTy(t, env));
     return v instanceof Lit ? litDefault(v) : v;
   }
   convert(v: Val, t: Ty, env: Env, depth = 0): Val {
@@ -2203,10 +2216,12 @@ export class Interp {
     const isValuePat = (p: (typeof e.arms)[number]["pats"][number]) =>
       p === "_" || ("k" in p && ["int", "str", "bool", "null", "un", "float"].includes(p.k)) ||
       ("k" in p && p.k === "name" && !!env.lookup(p.name) && !env.lookupTy(p.name));
-    // A record no arm fits exactly takes the first record arm it conforms to by width.
+    // A record no arm fits exactly takes its delivered arm, else its first width-conforming one.
     const fitsAny = e.arms.some((a) => a.pats.some((p) => p === "_" || isValuePat(p) || this.isTest(v, p as Ty, env)));
-    const widthArm = !fitsAny && v instanceof Rec
-      ? e.arms.find((a) => a.pats.some((p) => !isValuePat(p) && this.resolve(p as Ty, env).k === "rec" && this.isTest(v, p as Ty, env, false)))
+    const patTys = e.arms.flatMap((a) => a.pats.filter((p) => !isValuePat(p)).map((p) => this.resolve(p as Ty, env)));
+    const fb = !fitsAny && v instanceof Rec ? this.fallbackArm(v, patTys, env) : null;
+    const widthArm = fb
+      ? e.arms.find((a) => a.pats.some((p) => !isValuePat(p) && this.canonTy(p as Ty, env) === this.canonTy(fb, env)))
       : undefined;
     for (const arm of widthArm ? [widthArm] : e.arms) {
       const hit = arm === widthArm || arm.pats.some((p) => {
