@@ -312,6 +312,11 @@ run "no-python"                "$VL" run scripts/no-python.vl
 # CPU-s quiet, plus ~25 CPU-s once per new seed while the sidecars compile. #3108, #3112,
 # D2335 and D2336 are what it holds.
 run "plumb-shape cost"         "$VL" run scripts/plumb-shape-cost.vl --compiler "$SEED" -- --check
+# THE SPEED OF GENERATED CODE: each benchmark's `main.vl` at the small sizes
+# scripts/bench-fuel-sizes.json substitutes, built by $SEED and run under VL_FUEL=1; its
+# `[fuel] program` against scripts/bench-fuel-baseline.jsonl, +5% per benchmark, its output
+# exact (compiler review 2026-11-29, item 1). A count, so the fan-out cannot move it: ~5 CPU-s.
+run "bench fuel"               env VL="$VL" BENCH_FUEL_SEED="$SEED" "$VL" run scripts/bench-fuel.vl --compiler "$SEED" -- --check
 # The kind-ladder RATCHET rides "lint-self + fmt"; this row re-derives the lint's copy of
 # every closed set from the `export type` that declares it and FAILS on drift.
 run "kind-ladder sets"         "$VL" run scripts/ladder-sets.vl --compiler "$SEED"

@@ -48,6 +48,7 @@ import {
   fnTagCallRsOf,
   fnTagCallRsSet,
   fnTagCallSplitOf,
+  fnTagJoinFromNote,
   fnTagMembers,
   fnTagSetIsTagged,
   fnTagSetOfMembers,
@@ -563,6 +564,7 @@ import {
   tyArrayElemIx,
   tyAt,
   tyBearsNull,
+  tyClosedDeep,
   tyElemOf,
   tyElemOpen,
   tyElseBase,
@@ -575,6 +577,7 @@ import {
   tyHasHole,
   tyHasInferHole,
   tyHoleJoin,
+  tyHoleLinks,
   tyIsDeclaredParam,
   tyIsHole,
   tyIsLitUnion,
@@ -593,6 +596,7 @@ import {
   tyMutBump,
   tyMutEpoch,
   tyNulInnerTy,
+  tyOverwriteGen,
   tyPinElem,
   tyPinKey,
   tyPinVal,
@@ -604,6 +608,7 @@ import {
   tyToStructStrUser,
   tyValOf,
   tyValOpen,
+  tyVarRenames,
   wideLitMinted,
 } from "./check_types"
 import {
@@ -1310,12 +1315,7 @@ export function sameVariantTy(a: i32, b: i32) {
   // Asked outside any `assignable` walk, a pair of closed types is answered once per arena
   // state and literal relaxation: no assumed pair, hole pin or type parameter can move it.
   if asgSrcStack.length > 0 { return sameVariantGo(a, b) }
-  if svMemoEpoch != tyMutEpoch || svMemoVer != cUserTypesVer {
-    pairMemoClear(svMemo)
-    svClosedMemo = Map()
-    svMemoEpoch = tyMutEpoch
-    svMemoVer = cUserTypesVer
-  }
+  relMemoFresh()
   const tag = nomLitRelax
   const seen = pairMemoGet(svMemo, a, b, tag)
   if seen >= 0 { return seen == 1 }
@@ -1359,6 +1359,35 @@ let svMemoVer = -1
 let svClosedMemo: {[i32]: boolean} = Map()
 
 // Whether `t` holds no type parameter and no inference hole.
+// Drops `svMemo` and `svClosed`'s answers once a type row is written in place, a hole is solved or
+// a user type is declared; drops `asgTopMemo`, which holds only `tyClosedDeep` pairs, on an
+// overwrite (a fill reaches no closed type), a user type, a hole link or a type variable rename.
+function relMemoFresh() {
+  if svMemoEpoch != tyMutEpoch || svMemoVer != cUserTypesVer {
+    pairMemoClear(svMemo)
+    svClosedMemo = Map()
+    svMemoEpoch = tyMutEpoch
+    svMemoVer = cUserTypesVer
+  }
+  if (
+    asgTopGen != tyOverwriteGen
+    || asgTopVer != cUserTypesVer
+    || asgTopLinks != tyHoleLinks
+    || asgTopRenames != tyVarRenames
+  ) {
+    pairMemoClear(asgTopMemo)
+    asgTopGen = tyOverwriteGen
+    asgTopVer = cUserTypesVer
+    asgTopLinks = tyHoleLinks
+    asgTopRenames = tyVarRenames
+  }
+  return 0
+}
+let asgTopGen = -1
+let asgTopVer = -1
+let asgTopLinks = -1
+let asgTopRenames = -1
+
 function svClosed(t: i32): boolean {
   const hit = svClosedMemo.get(t)
   if hit != null { return hit }
@@ -5133,6 +5162,14 @@ export function assignable(src: i32, dst: i32) {
     gi = gi - 1
   }
   const tag = nomLitRelax
+  // An outermost call over two closed types is answered once per arena state, user types and
+  // literal relaxation, as `sameVariantTy`'s pairs are.
+  const top = asgSrcStack.length == 0 && tag >= 0
+  if top {
+    relMemoFresh()
+    const known = pairMemoGet(asgTopMemo, src, dst, tag)
+    if known >= 0 { return known == 1 }
+  }
   const seen = pairMemoGet(asgMemo, src, dst, tag)
   if seen >= 0 { return seen == 1 }
   const hits = asgGuardHits
@@ -5152,6 +5189,18 @@ export function assignable(src: i32, dst: i32) {
     pairMemoPut(asgMemo, src, dst, tag, ok)
   }
   if asgSrcStack.length == 0 { pairMemoClear(asgMemo) }
+  if (
+    top
+    && epoch == tyMutEpoch
+    && asgTopGen == tyOverwriteGen
+    && asgTopVer == cUserTypesVer
+    && asgTopLinks == tyHoleLinks
+    && asgTopRenames == tyVarRenames
+    && tyClosedDeep(src)
+    && tyClosedDeep(dst)
+  ) {
+    pairMemoPut(asgTopMemo, src, dst, tag, ok)
+  }
   return ok
 }
 
@@ -5161,6 +5210,9 @@ export function assignable(src: i32, dst: i32) {
 let asgGuardHits = 0
 
 const asgMemo = pairMemoNew()
+
+// `assignable`'s outermost answers over closed types, kept while `relMemoFresh` keeps them.
+const asgTopMemo = pairMemoNew()
 
 // A union source `members` fits `dst` when every member does, an open `dst` (a `let x = null`
 // no write has filled) taking each. A value box holding a numeric member that only widens to a
@@ -7110,6 +7162,44 @@ function holeSetBindingWider(cx: i32, cs: i32): i32 {
   return if grew { fnTagSetOfMembers(ms) } else { -1 }
 }
 
+// Whether argument type `t` is open outside the function sets it holds: a set's members are
+// instanced at their own calls, so a record, list or union of sets is closed as a bare set is, and
+// a cycle reads closed. A map stays open: elaboration does not foresee its members (D17928).
+function holeArgOpenOutsideSets(t: i32, seen: i32[]): boolean {
+  if t < 0 || t >= T.tys.length || fnTagSetOfTy(t) >= 0 || !tyHasTyVar(t) {
+    return false
+  }
+  if i32ListHas(seen, t) { return false }
+  seen.push(t)
+  const d = tyAt(t)
+  match d {
+    TyObj => {
+      for ft in d.objFieldTypes {
+        if holeArgOpenOutsideSets(ft, seen) { return true }
+      }
+      return false
+    }
+    TyUnion => {
+      for m in d.uMembers {
+        if holeArgOpenOutsideSets(m, seen) { return true }
+      }
+      return false
+    }
+    TyArray => {
+      return holeArgOpenOutsideSets(tyElemOf(d), seen)
+    }
+    TyNullable => {
+      return holeArgOpenOutsideSets(d.nInner, seen)
+    }
+    TyPrim | TyLit | TyErr => {
+      return false
+    }
+    TyFunc | TyVar | TyNeg | TyMap => {
+      return true
+    }
+  }
+}
+
 // `holeSetCallRet` for set `s`, noting the call for `fnTagDecide` only when `note`: an
 // instance's re-check types its calls through the set its parameter is bound to and notes none.
 export function holeSetCallRetOf(
@@ -7125,8 +7215,8 @@ export function holeSetCallRetOf(
   let open = false
   for pt in pts {
     if pt < 0 { return -1 }
-    // A set of functions is a closed argument, its members instanced at their own calls.
-    if tyHasTyVar(pt) && fnTagSetOfTy(pt) < 0 {
+    // A set of functions, or a holder of sets, is a closed argument (`holeArgOpenOutsideSets`).
+    if holeArgOpenOutsideSets(pt, []) {
       // An open function type is a hole function handed on, which no instance closes; so is any
       // open argument where nothing enclosing the call has an instance (D15777).
       if !holeSetCursorInstanced() || tyAt(pt) is TyFunc { return -1 }
@@ -10373,7 +10463,8 @@ function holeLamRetIn(
   let k = 0
   while k < pc.fnParamTypes.length {
     const pk = pc.fnParamTypes[k]
-    if tyHasTyVar(pk) && (!sets || fnTagSetOfTy(pk) < 0) { return -1 }
+    const open = if sets { holeArgOpenOutsideSets(pk, []) } else { tyHasTyVar(pk) }
+    if open { return -1 }
     bindGenWalk(lf.fnParamTypes[k], pk, hN, hT)
     k = k + 1
   }
@@ -11271,6 +11362,40 @@ function bgJoinsSets(a: i32, b: i32): boolean {
   return sa >= 0 && sb >= 0 && sa != sb
 }
 
+// Whether function types `a` and `b` differ and neither is generic: two arguments a variable
+// joins by value. Generic members keep `bgJoinsSets`' union of their sets, which a call through the
+// binding at two types needs (D15465).
+function bgFnValueJoins(a: i32, b: i32): boolean {
+  if a == b || !(tyAt(a) is TyFunc) || !(tyAt(b) is TyFunc) { return false }
+  return !tyHasTypeParam(a, []) && !tyHasTypeParam(b, [])
+}
+
+// Rebinds `name` from `have` to its join with `at`, the union noted as holding each one's set;
+// false, binding nothing, where the join is no function type other than `have`. The join mints a
+// row and notes the arms, so it is taken once.
+function bgFnValueRebind(
+  bNames: string[],
+  bTys: i32[],
+  name: string,
+  have: i32,
+  at: i32,
+): boolean {
+  const j = joinArmTys(have, at)
+  if j < 0 || j == have || !(tyAt(j) is TyFunc) { return false }
+  bgJoinFromNote(j, have)
+  bgJoinFromNote(j, at)
+  bgRebind(bNames, bTys, name, j)
+  return true
+}
+
+// Notes that the set of join `j` holds the set of `t`'s values, where the two differ.
+function bgJoinFromNote(j: i32, t: i32) {
+  const js = fnTagSetOfTy(j)
+  const ts = fnTagSetOfTy(t)
+  if js >= 0 && ts >= 0 && js != ts { fnTagJoinFromNote(js, ts) }
+  return 0
+}
+
 // Replaces the binding of `name` in `bNames`/`bTys` with `t`.
 function bgRebind(bNames: string[], bTys: i32[], name: string, t: i32) {
   let i = 0
@@ -11334,6 +11459,14 @@ export function bindGenWalk(
       // variable no enclosing body declares (a phantom one an instance's result kept, D17575), is
       // no binding; a later argument's closed type fixes the variable.
       bgRebind(bNames, bTys, e.tvName, widenLitTy(atIx))
+    } else if (
+      bgCallArg
+      && !inferQuiet
+      && bgFnValueJoins(have, atIx)
+      && bgFnValueRebind(bNames, bTys, e.tvName, have, atIx)
+    ) {
+      // Two arguments at one variable are a value join, as two arms of an `if` are, and the
+      // union holds each argument's id, so their sets are decided with it (D17884).
     } else if bgCallArg && bgJoinsSets(have, atIx) {
       // Two arguments of two function sets bind one variable to their union, as two arms do.
       bgRebind(bNames, bTys, e.tvName, elabFnJoinDeepTy(have, have, atIx))

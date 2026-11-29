@@ -597,8 +597,12 @@ export const SHAPE_TABLE: Array<{ bench: string; axis: string; O: ShapePins; O3:
     // a caller of it; every caller left is run-once code, one of them in a loop, and `bnLen` has a
     // loop, so the run-once rule keeps it out (DECISIONS.md, "`-O3` keeps hot callees out of
     // run-once code"). Bytes 8549 -> 8333, allocation sites unchanged, `-O3` byte-identical.
-    O: { bytes: 8333, fns: 16, allocs: 71, indirect: 0, refEq: 1 },
-    O3: { bytes: 2292, fns: 6, allocs: 20, indirect: 0, refEq: 1 },
+    // Union-member instancing: `toString(i)` is called with a known `i32`, so `-O` builds
+    // `toString`'s copy at `i32`, whose other arms (`renderF64` among them) are dead: `-O`
+    // 8333 -> 2428 bytes, fns 16 -> 6, allocs 71 -> 17. `-O3` already dropped that code.
+    O: { bytes: 2428, fns: 6, allocs: 17, indirect: 0, refEq: 1 },
+    // At `-O3` the copy's dead arms take their boxes with them: allocs 20 -> 16, 2292 -> 2262.
+    O3: { bytes: 2262, fns: 6, allocs: 16, indirect: 0, refEq: 1 },
   },
   // MAP PROBE WITHOUT THE STRING COST. i32 keys, so this isolates the bucket walk and the
   // `?? -1` sentinel path from hashing and content compare — the two rows differ by exactly
@@ -680,8 +684,12 @@ export const SHAPE_TABLE: Array<{ bench: string; axis: string; O: ShapePins; O3:
     // `ref.eq`s that leave are D2625's site-cache guards in `main` (`backing == cached`), not
     // `__str_eq__`'s: the map probe keeps its one. `refEq` 3 -> 1 at both rungs, bytes
     // 9356 -> 9270 and 3554 -> 3452. Timed interleaved: -O 0.726 -> 0.701 s, -O3 0.716 -> 0.720 s (medians).
-    O: { bytes: 9270, fns: 17, allocs: 82, indirect: 0, refEq: 1 },
-    O3: { bytes: 3452, fns: 5, allocs: 30, indirect: 0, refEq: 1 },
+    // Union-member instancing, as `collections/map-string` above: `-O` 9270 -> 3588 bytes,
+    // fns 17 -> 6, allocs 82 -> 30.
+    O: { bytes: 3588, fns: 6, allocs: 30, indirect: 0, refEq: 1 },
+    // At `-O3`: allocs 30 -> 28, 3452 -> 3434 bytes, and fns 5 -> 6, the `toString` copy
+    // binaryen keeps as a function. Timed at `-O3`, min of 7: 835/885 -> 866/888 ms, noise.
+    O3: { bytes: 3434, fns: 6, allocs: 28, indirect: 0, refEq: 1 },
   },
   // ARRAY ELEMENT WRITE + READ, 400M of each, with the allocation hoisted out of the steady
   // state by construction. `fns: 1` is the load-bearing pin: every element accessor has been

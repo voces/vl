@@ -3,6 +3,12 @@
 **North star:** remove Deno from the project entirely. No `deno test`, `deno run`, `deno compile`,
 `deno check`, `deno lint`; no `deno.json` / `deno.lock`; no `denoland/setup-deno` in CI.
 
+**Scope (owner ruling, 2026-11-29):** this is about the project's own build and tests. The product
+gains optional JS-engine executors, `vl run --engine=deno|node|bun`, for a user who has one
+installed (`docs/internals/js-engine-executor-design.md`). That makes Deno a runtime a user may
+choose, not a dependency of the project, and it supersedes J1's "Deno never executes wasm" for the
+product only.
+
 **Priority order matters.** The *active* top goal is **killing the two compilers** (ROADMAP Next) —
 Deno removal is the destination that goal is on the road to, not a parallel effort. Killing the TS
 host deletes Deno's single largest role (the TS-oracle brain) for free; everything in this doc is
@@ -68,8 +74,9 @@ already removes it; spend effort only on the genuinely Deno-specific residue (J1
   `vl_reexport_abi_test.ts`. Move those onto the native runner. `cases_wasm_test.ts` is the **sole
   behavioral corpus oracle** and its `EXPECTED_DIVERGENCES` list is load-bearing, so it is a
   re-host, not a delete. Fold the deno-side CHECK verdicts the same way when the native checker
-  gates message/span parity. After this Deno never *executes* wasm — it only *orchestrates*
-  `Deno.test`, which J2 removes.
+  gates message/span parity. After this the project's tests never execute wasm on
+  Deno; it only *orchestrates* `Deno.test`, which J2 removes. A user's `vl run --engine=deno` is
+  the product's, not the harness's, and stays (owner ruling 2026-11-29, see Scope).
 
 ### J2 — the test harness (the hard core)
 All 51 `tests/*.ts` are `Deno.test` (`cases_test.ts` is gone — it was a TS-parity suite, deleted

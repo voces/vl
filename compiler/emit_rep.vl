@@ -150,12 +150,7 @@ import { resolveAnnot } from "./check_annot_resolve"
 import { nodeTyIsUnionAlias, primTyOfName } from "./check_decl_scan"
 import { nodeHoleElemOf } from "./check_side_rows"
 import { boxRowMembersInto } from "./check_program"
-import {
-  fnSetGroupRep,
-  fnTagHoldsTy,
-  fnTagSetOfTy,
-  fnTagTyIsTagged,
-} from "./check_elab_cap"
+import { fnTagHoldsTy, fnTagSetOfTy, fnTagTyIsTagged } from "./check_elab_cap"
 import { recNarrowArmOf } from "./check_bind_adopt"
 import {
   PrimName,
@@ -1493,7 +1488,6 @@ const HC_RLI32 = 14 // `"$rlI32L"` — elem key only
 const HC_RLSTR = 15 // `"$rlStrL"` — elem key only
 const HC_NAME = 16 // the unresolvable-spelling key `"name:<nm>"`, arg = the name's sid
 const HC_FIELDSET = 17 // a shape row's (field name sid, field code) multiset, name-sorted
-const HC_FNGRP = 18 // a tagged function position in a row's field, arg = its set group's representative
 
 // Reset the identity table. Called where `sidReset` is called and for the same reason:
 // `HC_PRIM` and `HC_OBJ` carry `sidOf` ids for the primitive keyword and the field names,
@@ -1723,7 +1717,7 @@ function repIdGo(ty: i32, mode: RepKeyMode): i32 {
       return hcPrimId(t.primName)
     }
     TyObj => {
-      if repKeyIsCanon(mode) { return hcCanonObjId(t, mode, false, 0) }
+      if repKeyIsCanon(mode) { return hcCanonObjId(t, mode, false) }
       const ds = if mode == "mv" { -1 } else { repSlotOfElemTy(ty, mode) }
       if ds >= 0 {
         const a: i32[] = []
@@ -1839,12 +1833,7 @@ function repIdGo(ty: i32, mode: RepKeyMode): i32 {
 // `{a: i32, b: string}` and `{b: string, a: i32}` are one type and keying them by declaration
 // order minted two heap types for one shape. Field names are unique, so ordering by sid is a
 // bijection: it can merge twins and never collide distinct types.
-function hcCanonObjId(
-  t: TyObj,
-  mode: RepKeyMode,
-  foldTagged: boolean,
-  deep: i32,
-): i32 {
+function hcCanonObjId(t: TyObj, mode: RepKeyMode, foldTagged: boolean): i32 {
   const sortedSid: i32[] = []
   const sortedIx: i32[] = []
   let si2 = 0
@@ -1874,8 +1863,7 @@ function hcCanonObjId(
     const ft = hcRowFieldTy(repCanonFieldTy(t.objFieldTypes[fx]), mode)
     const asSet = repFieldLitAsSet(ft)
     const fm = hcRowFieldMode(ft, mode)
-    const nested = if deep > 0 && ft >= 0 && ft < T.tys.length { tyAt(ft) } else { null }
-    const c = if nested is TyObj { hcCanonObjId(nested, "row", true, deep - 1) } else if asSet.length > 0 { hcUnionId(asSet, fm) } else if foldTagged && hcHoldsTaggedLeaf(ft) { hcHeapLeafId(ft) } else if mode == "row" { hcRowHeldId(ft, fm) } else { repIdOf(ft, fm) }
+    const c = if asSet.length > 0 { hcUnionId(asSet, fm) } else if foldTagged && hcHoldsTaggedLeaf(ft) { hcHeapLeafId(ft) } else if mode == "row" { hcRowHeldId(ft, fm) } else { repIdOf(ft, fm) }
     a.push(sortedSid[i])
     a.push(c)
     len = len + t.objFieldNames[fx].length + 1 + internLen(c) + 1
@@ -1884,33 +1872,14 @@ function hcCanonObjId(
   return internId(HC_OBJ, a, len)
 }
 
-// A row field's id where the field is a list (or nullable list) whose leaf is a tagged function:
-// the leaf keys as its set group, since the sets of one group share one row (D15560). Any other
+// A row field's id: a tagged function leaf, under list and nullable layers, keys as the `i32` id
+// it is stored as, so a row's identity is its storage and never names a set group. Any other
 // field is `repIdOf` in `fm`.
 function hcRowHeldId(ft: i32, fm: RepKeyMode): i32 {
   if ft < 0 || ft >= T.tys.length || !hcHoldsTaggedLeaf(ft) {
     return repIdOf(ft, fm)
   }
-  const t = tyAt(ft)
-  if t is TyFunc {
-    const a: i32[] = []
-    const g = fnSetGroupRep(fnTagSetOfTy(ft))
-    a.push(g)
-    return internId(HC_FNGRP, a, 3 + hcDigits(g))
-  }
-  if t is TyArray {
-    const c = hcRowHeldId(tyElemOf(t), fm)
-    const a: i32[] = []
-    a.push(c)
-    return internId(HC_ARRAY, a, internLen(c) + 2)
-  }
-  if t is TyNullable {
-    const c = hcRowHeldId(t.nInner, fm)
-    const a: i32[] = []
-    a.push(c)
-    return internId(HC_NUL, a, internLen(c) + 1)
-  }
-  return repIdOf(ft, fm)
+  return hcHeapLeafId(ft)
 }
 
 // `hcRowHeldId`'s storage twin: the tagged function leaf keys as the `i32` id it is stored as.
@@ -1937,40 +1906,11 @@ function repHeapId(ty: i32): i32 {
   if t is TyObj {
     for f in t.objFieldTypes {
       if hcHoldsTaggedLeaf(repCanonFieldTy(f)) {
-        return hcCanonObjId(t, "row", true, 0)
+        return hcCanonObjId(t, "row", true)
       }
     }
   }
   return repRowId(ty)
-}
-
-// A record's storage identity: `repHeapId` with each nested record keyed by its own storage
-// identity, to depth 4, so records apart only in the set groups they hold at any depth agree.
-function repStoreId(ty: i32): i32 {
-  if ty < 0 || ty >= T.tys.length { return -1 }
-  const t = tyAt(ty)
-  if t is TyObj { return hcCanonObjId(t, "row", true, 4) }
-  return repRowId(ty)
-}
-
-// The one struct row stored as record `ty` is (`repStoreId`) below `lim`, or -1 for none or for
-// twins whose emitted layouts differ.
-export function repRowOfTyStore(ty: i32, lim: i32): i32 {
-  if ty < 0 || ty >= T.tys.length || !(tyAt(ty) is TyObj) { return -1 }
-  const key = repStoreId(ty)
-  let bound = lim
-  if bound > sNames.length { bound = sNames.length }
-  let best = -1
-  let si = 0
-  while si < bound {
-    const rt = slotRowTyOf(si)
-    if rt >= 0 && !sIsRefRow(si) && tyAt(rt) is TyObj && repStoreId(rt) == key {
-      if best < 0 { best = si }
-      else if structFieldCodesEq(best, si) == 0 { return -1 }
-    }
-    si = si + 1
-  }
-  return best
 }
 
 // Whether `ft` is a tagged function type under list and non-union nullable layers.
