@@ -433,8 +433,10 @@ export const SHAPE_TABLE: Array<{ bench: string; axis: string; O: ShapePins; O3:
     // `select` to -1, structure unchanged: `-O` 790 -> 834, `-O3` 697 -> 741 bytes.
     // D3068 (owner ruling A): `.map` and `.filter` test the current length each step, a cut-off
     // index trapping or skipped, structure unchanged: `-O` 834 -> 865, `-O3` 741 -> 770 bytes.
-    O: { bytes: 865, fns: 4, allocs: 6, indirect: 0 },
-    O3: { bytes: 770, fns: 1, allocs: 6, indirect: 0 },
+    // `ir_bce`: the IR proves the pipeline's list reads in bounds and drops their guards, structure
+    // unchanged and the loop still runs (same output): `-O` 865 -> 817, `-O3` 770 -> 705 bytes.
+    O: { bytes: 817, fns: 4, allocs: 6, indirect: 0 },
+    O3: { bytes: 705, fns: 1, allocs: 6, indirect: 0 },
   },
   // THE CONTROL FOR THE TWO ABOVE. A four-way dispatch table is genuinely dynamic, so
   // `meta.json` records that `-O3` does NOT help here (1.469s vs 1.331s) — binaryen cannot
