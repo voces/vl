@@ -3215,7 +3215,7 @@ function elabDemandFrom(
     if f is TyFunc {
       let p = 0
       while p < f.fnParamTypes.length && p < pTys.length {
-        const at = if tagged { elabCkHeldSetTy(call, decl, p, elabCallArgSetTy(call, decl, p, from), from) } else { -1 }
+        const at = if tagged { elabCkHeldSetTy(decl, p, elabCallArgSetTy(call, decl, p, from)) } else { -1 }
         if at >= 0 {
           // The set's own type replaces the rep a caller's pin binds the same variable to.
           const an: string[] = []
@@ -3780,34 +3780,36 @@ function elabCkHeldUsable(
   return true
 }
 
-// Set type `at` of parameter `p` of `decl` at call `call` from instance `from`, or the set the
-// checker joins that un-annotated parameter at (`fnTagListJoinSet`: every hand and each function
-// the body writes to it) where that holds every member of `at` and more. An untagged join still
-// names the set the written parameter holds; no join, or one not wider, keeps `at`.
-function elabCkHeldSetTy(call: i32, decl: i32, p: i32, at: i32, from: i32): i32 {
+// Set type `at` of parameter `p` of `decl`, or the set the check bound that written un-annotated
+// parameter at, the join of its hands and the functions its body writes to it
+// (`fnTagParamWriteJoinsOf`), where that holds every member of `at` and more. The check records
+// it before emit rewrites a write a closure makes; no such set, or two, keeps `at`.
+function elabCkHeldSetTy(decl: i32, p: i32, at: i32): i32 {
   const dn = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
-  const cn = if call >= 0 && call < P.nodes.length { nodeAt(call) } else { null }
-  if !(dn is FuncDecl) || !(cn is Call) || at < 0 || p >= dn.fnParams.length || p >= cn.callArgs.length {
-    return at
-  }
-  const pn = nodeAt(dn.fnParams[p])
+  if !(dn is FuncDecl) || at < 0 || p >= dn.fnParams.length { return at }
+  const pd = dn.fnParams[p]
+  const pn = nodeAt(pd)
   if !(pn is Param) || pn.parType >= 0 { return at }
-  const ats: i32[] = []
-  for a in cn.callArgs {
-    const w = if from >= 0 { elabNodeTy(parenPeelIx(a), from) } else { -1 }
-    ats.push(if w >= 0 { w } else { nodeTyIxOf(parenPeelIx(a)) })
-  }
-  const jt = fnTagSetTy(fnTagListJoinSet(decl, dn, p, ats))
-  if jt < 0 || jt >= T.tys.length { return at }
   const own: i32[] = []
   elabFnIdsIn(at, own, [])
-  const held: i32[] = []
-  elabFnIdsIn(jt, held, [])
-  if own.length == 0 || held.length <= own.length { return at }
-  for d in own {
-    if !i32ListHas(held, d) { return at }
+  if own.length == 0 { return at }
+  let found = -1
+  let s = 0
+  while s < fnTagSetCount() {
+    if i32ListHas(fnTagParamWriteJoinsOf(s), pd) && fnTagSetTy(s) >= 0 {
+      const held = fnTagMembers(s)
+      let all = held.length > own.length
+      for d in own {
+        if !i32ListHas(held, d) { all = false }
+      }
+      if all {
+        if found >= 0 && found != s { return at }
+        found = s
+      }
+    }
+    s = s + 1
   }
-  return jt
+  return if found >= 0 { fnTagSetTy(found) } else { at }
 }
 
 // `pTys` with each pin that is the rep call `call`'s argument is held as left open (-1): that is
