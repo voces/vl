@@ -6,7 +6,8 @@
 //! a COPY of the module whose start function is the export `__vl_start__` (so the shim holds the
 //! exported `memory` before the top level runs), and, for a program that touches the host floor,
 //! a companion module holding the program's own type section and four `u8[]` accessors. WasmGC
-//! types are canonical across modules, so the companion's `u8[]` is the program's.
+//! types are canonical across modules, so the companion's `u8[]` is the program's. Both are built
+//! on every run from the module being run, and nothing is cached across programs.
 
 use super::*;
 use std::path::{Path, PathBuf};
@@ -520,12 +521,17 @@ pub(crate) fn run(engine: &JsEngine, bytes: &[u8]) -> Result<()> {
         }
     }
 
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!("vl-engine-{}-{stamp}", std::process::id()));
+    // `$VL_ENGINE_DIR` keeps the files the engine was given, for a test or a bug report.
+    let kept = std::env::var_os("VL_ENGINE_DIR").map(PathBuf::from);
+    let dir = kept.clone().unwrap_or_else(|| {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        std::env::temp_dir().join(format!("vl-engine-{}-{stamp}", std::process::id()))
+    });
     std::fs::create_dir_all(&dir)?;
-    let scratch = Scratch(dir.clone());
+    let _ = std::fs::remove_file(dir.join("trap.txt"));
+    let scratch = kept.is_none().then(|| Scratch(dir.clone()));
     let (program, delta) = start_as_export(bytes)?;
     std::fs::write(dir.join("program.wasm"), &program)?;
     let helper = match (&facts.types, facts.u8_list) {

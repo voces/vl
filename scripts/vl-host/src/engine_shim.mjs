@@ -3,6 +3,8 @@
 // `node:*`, so one copy serves all three engines. The host writes `config.json`, `program.wasm`
 // and, for a program that touches the host floor, `u8.wasm` into one directory and passes it as
 // the only argument; a trap is written to `trap.txt` there for the host to map and report.
+// `u8.wasm` is built by the host on every run from THIS program's type section, never cached: its
+// `u8[]` is the program's only because WasmGC types are canonical across modules.
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as child from "node:child_process";
@@ -479,6 +481,17 @@ for (const i of WebAssembly.Module.imports(mod)) {
 }
 // The host moved the start function to the `__vl_start__` export, so `memory` is in hand
 // before the program's top level runs.
+// A `u8[]` the engine will not take from the companion as the program's is refused by name, never
+// worked around: it would mean the engine does not canonicalise types across modules.
+function refuseCompanion(e) {
+  flushOut();
+  process.stderr.write(
+    `vl run --engine=${engineName}: ${engineVersion()} did not accept the u8[] companion's type ` +
+      `as the program's own (${e.message}), so it cannot run a program that uses std:fs, ` +
+      `std:args, std:env or std:process\n`,
+  );
+  process.exit(70);
+}
 let inst;
 try {
   inst = new WebAssembly.Instance(mod, imp);
@@ -487,6 +500,7 @@ try {
     process.stderr.write(`vl run --engine=${engineName}: ${e.message}\n`);
     process.exit(70);
   }
+  if (helper && e instanceof TypeError) refuseCompanion(e);
   throw e;
 }
 memory = inst.exports.memory ?? null;
@@ -496,6 +510,7 @@ try {
   if (e instanceof WebAssembly.RuntimeError || e instanceof RangeError) {
     reportTrap(e);
   }
+  if (helper && e instanceof TypeError) refuseCompanion(e);
   throw e;
 }
 flushOut();

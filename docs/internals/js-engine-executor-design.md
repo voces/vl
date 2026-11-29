@@ -82,6 +82,13 @@ pass. The module `vl build` writes is untouched, so a default build, the seed an
 size are what they were. An earlier draft of this note asked the emitter for four exports; the
 companion makes them unnecessary.
 
+The companion is built on every run from the program being run, and never cached across
+programs. Cross-module canonicalisation is the assumption everything rests on, so it is pinned
+(`tests/vl_engine_test.ts`): a program whose types include a self-recursive record, a mutually
+recursive pair and several rec groups runs on every installed engine, and a program handed
+another program's companion is refused with exit 70, naming the engine, rather than worked
+around.
+
 A second thing differs from wasmtime and is also prepared on the host side, in a copy of the module
 only the engine sees. A program's top level is its start function, which runs inside
 instantiation, before JavaScript holds the exported `memory` that `__fs_read_into__` and

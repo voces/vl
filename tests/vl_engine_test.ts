@@ -314,3 +314,122 @@ Deno.test({
     });
   },
 });
+
+// The companion's `u8[]` is the program's only because WasmGC types are canonical across modules.
+// A self-recursive record, a mutually recursive pair and a list of records put several rec groups
+// and back-references in the type section the companion copies.
+const RECURSIVE_PROGRAM = `
+import { readTextFile, writeTextFile, IoError } from "std:fs"
+import { programArgs } from "std:args"
+import { toString } from "std:fmt"
+type Node = { v: i32, next: Node | null }
+type Tree = { label: string, kids: Tree[] }
+function sum(n: Node | null): i32 {
+  if n == null { return 0 }
+  return n.v + sum(n.next)
+}
+function count(t: Tree): i32 {
+  let c = 1
+  for k in t.kids { c = c + count(k) }
+  return c
+}
+const a = programArgs()
+if a is string[] {
+  const list: Node = { v: 1, next: { v: 2, next: { v: 3, next: null } } }
+  const t: Tree = { label: "r", kids: [{ label: "a", kids: [] }, { label: "b", kids: [] }] }
+  print(writeTextFile(a[0], "rec " + toString(sum(list)) + " " + toString(count(t))) is IoError)
+  const back = readTextFile(a[0])
+  if back is string { print(back) }
+}
+`;
+
+Deno.test({
+  name:
+    "vl run --engine: a program with recursive types takes the companion's u8[] on each engine",
+  ignore: !ENABLED,
+  async fn() {
+    await withDir(async (dir) => {
+      await Deno.writeTextFile(`${dir}/rec.vl`, RECURSIVE_PROGRAM);
+      for (const [engine, bin] of Object.entries(ENGINES)) {
+        if (bin === null) {
+          console.warn(
+            `[vl-engine] ${engine} is not installed — its recursive-types row is skipped, not passed`,
+          );
+          continue;
+        }
+        const r = await run(
+          [
+            "run",
+            `--engine=${engine}`,
+            `${dir}/rec.vl`,
+            "--compiler",
+            COMPILER,
+            "--",
+            `${dir}/${engine}.txt`,
+          ],
+          { [ENGINE_VAR[engine]]: bin },
+        );
+        expect(
+          `${engine} stdout (stderr: ${r.err})`,
+          r.out,
+          "false\nrec 6 3\n",
+        );
+        expect(`${engine} exit code`, r.code, 0);
+      }
+    });
+  },
+});
+
+Deno.test({
+  name:
+    "vl run --engine: a companion whose types are not the program's is refused by name",
+  ignore: !ENABLED,
+  async fn() {
+    await withDir(async (dir) => {
+      await Deno.writeTextFile(`${dir}/rec.vl`, RECURSIVE_PROGRAM);
+      await Deno.writeTextFile(
+        `${dir}/other.vl`,
+        'import { programArgs } from "std:args"\nconst a = programArgs()\nif a is string[] { print(a.length) }\n',
+      );
+      // Each run keeps its files; then the recursive program is handed the other one's companion.
+      for (const name of ["rec", "other"]) {
+        const r = await run(
+          [
+            "run",
+            "--engine=deno",
+            `${dir}/${name}.vl`,
+            "--compiler",
+            COMPILER,
+            "--",
+            `${dir}/out.txt`,
+          ],
+          { VL_DENO: Deno.execPath(), VL_ENGINE_DIR: `${dir}/kept-${name}` },
+        );
+        expect(`${name} exit code (stderr: ${r.err})`, r.code, 0);
+      }
+      await Deno.copyFile(
+        `${dir}/kept-other/u8.wasm`,
+        `${dir}/kept-rec/u8.wasm`,
+      );
+      const { code, stdout, stderr } = await new Deno.Command(Deno.execPath(), {
+        args: [
+          "run",
+          "-A",
+          "--quiet",
+          `${dir}/kept-rec/shim.mjs`,
+          `${dir}/kept-rec`,
+        ],
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      const dec = new TextDecoder();
+      expect("exit code", code, 70);
+      expect("stdout", dec.decode(stdout), "");
+      expectHas(
+        "stderr",
+        dec.decode(stderr),
+        "did not accept the u8[] companion's type as the program's own",
+      );
+    });
+  },
+});
