@@ -13677,3 +13677,11 @@ adapter). The dependence is on phase order, which is fixed.
 The storage stage of L2 S3.4d may revisit this once the tag decision's inputs are decided before
 the build. Ruled by the coordinator, built by lane I8-PREP; the members-differ case stays loud
 (D17941).
+
+## Emitted struct types are `final` unless something subtypes them (coordinator ruling, 2026-11-29) — D17954
+
+A cast or test against a non-final type cannot be one exact type-id compare, so a type with no
+subtype is written `sub final`. Union unboxing step 2 measured it: union-member records emitted
+non-final made the self-compile 34% slower in wall time, and `sub final` removed it. D622's
+prefix-subtype leaves are the one family still written non-final (D17954). Ruled by the
+coordinator, found by lane COV-IS.
