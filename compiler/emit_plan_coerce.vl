@@ -39,6 +39,8 @@ import {
 import { elabInstTyAt } from "./emit_elab"
 import { narrowedStructArmVi } from "./emit_local_scope"
 import {
+  RClosure,
+  RNullable,
   RPrim,
   RRecord,
   repNodeAt,
@@ -360,11 +362,11 @@ export function exprTyIsRecord(
   return tyIsRecord(ty)
 }
 
-// Whether a record copy from record rep `src` into record rep `dst` can take every field the
-// destination names field for field, as its plan copies it: each held at the same rep, a number's
-// widening, or a nested record that itself agrees. False where a field is missing or held at
-// another rep (a set's ids where the destination holds closures).
-export function recCopyFieldsAgree(src: i32, dst: i32): boolean {
+// Whether a record copy from record rep `src` into record rep `dst` crosses a set's ids: a field
+// both name held as an id (or a nullable id's box) where the destination holds a closure (or its
+// niche), at any depth. The copy's plan copies a field as its checker type holds it, so it would
+// write the id raw; every other difference (a number's width, a field the source lacks) it takes.
+export function recCopyCrossesTag(src: i32, dst: i32): boolean {
   const a = repNodeAt(src)
   const d = repNodeAt(dst)
   if (
@@ -374,35 +376,44 @@ export function recCopyFieldsAgree(src: i32, dst: i32): boolean {
     || d.rrVariant
     || src == dst
   ) {
-    return true
+    return false
   }
   const dty = repTyOf(dst)
   const sty = repTyOf(src)
   const si = structRowOfRecordTy(dty)
-  if si < 0 || si >= sFieldStart.length { return true }
+  if si < 0 || si >= sFieldStart.length { return false }
   let fi = 0
   while fi < sFieldCount[si] {
     const nm = sFieldNames[sFieldStart[si] + fi]
     const dk = repRecordKidOf(dst, dty, nm)
     const sk = repRecordKidOf(src, sty, nm)
-    if dk < 0 || sk < 0 || dk >= d.rrFields.length || sk >= a.rrFields.length {
-      return false
-    }
-    const fr = a.rrFields[sk]
-    const dfr = d.rrFields[dk]
-    const num = numRep(fr) && numRep(dfr)
-    const rec = repNodeAt(fr) is RRecord && repNodeAt(dfr) is RRecord
-    if fr != dfr && !num && (!rec || !recCopyFieldsAgree(fr, dfr)) {
-      return false
+    if dk >= 0 && sk >= 0 && dk < d.rrFields.length && sk < a.rrFields.length {
+      const fr = a.rrFields[sk]
+      const dfr = d.rrFields[dk]
+      if (
+        idRep(fr) && repNodeAt(dfr) is RClosure
+        || idBoxRep(fr) && cloNiche(dfr)
+      ) {
+        return true
+      }
+      if recCopyCrossesTag(fr, dfr) { return true }
     }
     fi = fi + 1
   }
-  return true
+  return false
 }
 
-function numRep(r: i32): boolean {
+function idRep(r: i32): boolean {
   const n = repNodeAt(r)
-  if !(n is RPrim) || n.rpPacked != 0 { return false }
-  const p = n.rpK
-  return p == "i32" || p == "i64" || p == "f32" || p == "f64"
+  return n is RPrim && n.rpPacked == 0 && n.rpK == "i32"
+}
+
+function idBoxRep(r: i32): boolean {
+  const n = repNodeAt(r)
+  return n is RNullable && n.rnDisc == 4 && idRep(n.rnInner)
+}
+
+function cloNiche(r: i32): boolean {
+  const n = repNodeAt(r)
+  return n is RNullable && n.rnDisc == 1 && repNodeAt(n.rnInner) is RClosure
 }
