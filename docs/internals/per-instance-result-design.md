@@ -1,9 +1,10 @@
 # An instance's result, typed per instance
 
-Status: design only, 2026-11-29, COV-CLOS-3, at the coordinator's request. Who builds it is the
-coordinator's call. Rows waiting on it: [D17886](inventory/D17886.md),
-[D17861](inventory/D17861.md), [D17902](inventory/D17902.md)'s remainder and
-[D17907](inventory/D17907.md).
+Status: step 1 built (the key result writer `elabKeyResultsSettle` and its `elabRetOf` read),
+2026-11-29, COV-CLOS-3. Rows waiting on step 2: [D17902](inventory/D17902.md)'s remainder and
+[D17907](inventory/D17907.md)'s capture and field spellings. [D17886](inventory/D17886.md) and
+[D17861](inventory/D17861.md) are refused by mono on a held value, not by a result (coordinator
+ruling).
 
 ## The gap, in one program
 
@@ -176,3 +177,26 @@ The bar beside them:
   exists.
 - Whether a `??` or a widened result (`ekRetWide`) is already a per-key result the pass must
   read first. `elabRetOf` checks `ekRetWide` before anything else, so the pass inherits it.
+
+## 6. Step 1, as built
+
+- **Population.** Over 26,395 programs (the distilled cells and named sets, deduplicated, and
+  `tests/cases`), 130 keys of un-annotated declarations in 48 programs have a result that
+  `elabRetOf` leaves open. The settle closes all 130.
+- **The writer.** `elabKeyResultsSettle` runs once after `elabRun`. A key's result is its own
+  `elabRetOf` answer, else the one type its returned values have, each returned call read at the
+  result of the key it reaches (callee first, memoised). A returned name bound once by an
+  un-annotated `let` or `const` is read at its initializer. Lattice: unvisited, in progress,
+  open, closed; a closed result never changes.
+- **Recursion.** A call into a key in progress is skipped. Then each result its values closed is
+  re-read with every callee at its settled result, and a mismatch is an `emitFail` naming the
+  function. No accepted program is known to reach it: the checker refuses a group whose returns
+  disagree, and a group agreeing only at the template stays open. Its pin is an agreeing pair
+  (`functions/mutually-recursive-hole-fn-pair-results-settle.vl`).
+- **The reader.** `elabRetOf` reads the settled result last. Its callers gain it: `elabResultOf`,
+  and with it `frsRecordedRetCore` for a keyed row after mono, plus mono's `cad` signature,
+  `monoCadNoteInstance` and the wide twins.
+- **What moved.** D17907's `return v` spelling runs. The spellings that read the call's type in
+  the caller's frame (a capture, a field, a list element, a local `if`) do not: `elabRun` typed
+  that call node before the settle. Step 2 is to elaborate keys callee first, in call-graph SCC
+  order, so the call node is typed once from the settled result (coordinator ruling).

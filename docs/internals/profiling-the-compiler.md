@@ -694,6 +694,35 @@ Source grew from 298,771 to 310,731 lines (+4.0%), and fuel grew 41.9%.
 - No other interval moved more than 1%. The baseline is rewritten at `1cadabfaa` (134.99G):
   the rise is attributed row by row, and D6130 stays open to carry the avoidable part.
 
+## Measured 2026-11-29 — full check passes per build, across the corpus
+
+The compiler review's item 3 (`compiler-review-2026-11-29.md` §5.1): whether the checker's cost is
+the re-check loop or the single pass. `VL_CHECK_COST=1` already counts the passes (above), so this
+is a reading, not a new counter. Taken with the fixpoint seed of master `f51da585e` plus #10898 (D17905):
+
+    find tests/cases -name '*.vl' ! -path '*/modules/*' | while read f; do
+      VL_CHECK_COST=1 vl build "$f" -o /tmp/c.wasm 2>&1 | grep -E '^\[check-cost\] .*: pass(es)? '
+    done
+
+The self-compile (`compiler/entry.vl`) runs **one** pass, cause `first`, in 39.6 s wall; its arena
+holds 110,638 rows, 27,298 distinct and 10,857 solved. Over the 9,563 programs:
+
+| full check passes | programs |
+| --: | --: |
+| 0 (a parse error stops before the check) | 84 |
+| 1 | 8,798 (92.0%) |
+| 2 | 624 |
+| 3 | 55 |
+| 7 | 2 (`objects/error-width-record-slot-two-layouts`, `objects/width-record-through-forwarding-chain-runs`) |
+
+The re-check passes by cause: `pin:literal` 248, `etaAgain` 207, `pin:lamRet` 176,
+`settle:literal` 40, `pin:width` 31, `deepIs` 19, `pin:slot` 8, `settle:slot` 2, `pin:expParam` 2.
+
+So the checker's cost is the one pass's own structures, not the loop around it: the review's item 13
+(a worklist) was declined on this reading and item 12 (checker structures) adopted, coordinator
+ruling 2026-11-29 (ROADMAP, "Compiler review 2026-11-29: adopted items"). Report-only: no gate reads
+the pass count.
+
 ## An end-of-emit probe returns its failure
 
 A debug probe that compares a state at the end of emit runs after `emitProgramRun`. There an
@@ -702,6 +731,36 @@ validate" with no message, so the control looks quiet. Return it from `emitProgr
 `sealEpoch` check does (`if rc >= 0 && probe() < 0 { return -1 }`). Key a per-function record by
 the function's node, not its `fnStmts` position, which a phase re-points; and reset it at the top of
 `emitProgram`, which an aborted run leaves stale (measured on D17906).
+
+## Measured 2026-11-29 — the collector's share of the self-compile, and what memory is gated
+
+The compiler review's item 2 (`compiler-review-2026-11-29.md` §5.1). `VL_FUEL=1` cannot see the
+collector: fuel counts guest instructions, and a collection is host work. Taken on the
+self-compile of master `f51da585e` plus #10898, warm sidecars, the same seed each run:
+
+| first heap (`VL_COMPILE_GC_HEAP`) | collections | wall |
+| --- | --: | --: |
+| 2G, the pinned self-compile heap | 20 | 37.6 s, 38.7 s |
+| 4G | 9 | 35.2 s |
+
+Fuel was 109,965,391,782 on every run, and peak live after a collection 1,292,261 KiB (2G) and
+1,291,159 KiB (4G). The 11 collections the larger heap saves cost about 3 s, so about 0.27 s per
+collection, and the collector's share of the 2G self-compile is about 5 s of 38, roughly 14%.
+That is an estimate from two heap sizes, not a timer around the collector.
+
+What is gated, in `scripts/self-compile-time.sh` beside fuel and on the same base master
+(coordinator ruling 2026-11-29):
+
+- **collections at the pinned 2 GiB heap**, past the base's + 2. One collection is about 5% of the
+  allocation, so a percentage tier would red on any honest growth.
+- **the peak live set after a collection**, past +3%.
+
+Both read the same on every run of a seed. Neither is the bytes allocated. `[alloc] guest` is
+resident-set growth, which is the heap's footprint under copying: 4,011,888,640 and
+4,034,621,440 on two identical runs, flat as allocation grows. The review's "4.03 GB allocated"
+is that footprint. The null collector, which would make it an allocation count, can no longer
+hold the self-compile (`allocation size too large`). True allocation volume needs a counter in
+the emitted allocation path: [D17919](inventory/D17919.md).
 
 ## Guards
 

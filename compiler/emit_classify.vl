@@ -384,6 +384,7 @@ import {
   elabHoleFnClosed,
   elabKeyAtPos,
   elabLetAssigned,
+  elabLetAssignedValues,
   elabListFnElemTy,
   elabNarrowedFromAt,
   elabNodeTyAt,
@@ -822,6 +823,7 @@ import {
   fRetLitAtom,
   fRetRListRow,
   fRetStructIdx,
+  fRetTy,
   fRetVoid,
   fnIndexBySid,
   fnInstOrigin,
@@ -1181,8 +1183,10 @@ export function fnRetIsRecordRow(fe: i32): boolean {
   return k == "struct" || k == "nulstruct"
 }
 
-// `fe`'s result type: a declared one at its annotation's type, else the recorded one.
+// `fe`'s result type: its row's, minted once (`fRetTy`). A read before the row is complete derives
+// it: the annotation's type, else the built one.
 function cloRetResultTy(fe: i32): i32 {
+  if fe >= 0 && fe < fRetTy.length && fRetTy[fe] >= 0 { return fRetTy[fe] }
   const fd = nodeAt(fnStmts[fe])
   const at = if fd is FuncDecl && fd.fnRet >= 0 { nodeRepTyIxOf(fd.fnRet) } else { -1 }
   return if at >= 0 { at } else { fnRetBuiltTy(fe) }
@@ -1224,16 +1228,58 @@ export function fnRetOpenListBuiltTy(fe: i32): i32 {
 }
 
 // The closed list type returned value `v` of `fnIx` is built at, its row interned or not: its
-// ref-list row's, else the type the binding it reads holds; -1 for an open one or any other.
+// ref-list row's, else the type the binding it reads holds, else, where that is open, the row of
+// the `const` literal initialising it, the build the IR holds that binding at (`builtHeldTy`).
 function retValBuiltListTy(v: i32, fnIx: i32): i32 {
-  const s = refListSlotOfExpr(v, fnIx)
+  const s0 = refListSlotOfExpr(v, fnIx)
+  const li = if s0 < 0 { identLetOfRead(v, fnIx) } else { -1 }
+  const bt = if li >= 0 { letBindTy(li, fnIx) } else { -1 }
+  const s = if s0 < 0 && li >= 0 && retTyOpen(bt) { retBindInitSlot(v, li, fnIx) } else { s0 }
   const se = rlElemTyIxAt(s)
-  const li = if s < 0 { identLetOfRead(v, fnIx) } else { -1 }
-  const t = if se >= 0 { mkArrayTy(se) } else if li >= 0 { letBindTy(li, fnIx) } else { -1 }
+  const t = if se >= 0 { mkArrayTy(se) } else { bt }
   if t < 0 || !(tyAt(t) is TyArray) || tyHasTyVar(t) || tyHasInferHole(t) {
     return -1
   }
   return t
+}
+
+// Whether type `t` is absent or still open: a hole or a type variable.
+function retTyOpen(t: i32): boolean {
+  return t < 0 || t >= T.tys.length || tyHasTyVar(t) || tyHasInferHole(t)
+}
+
+// The ref-list slot of the list literal initialising binding `li` read at `v` in `fnIx`, or -1. A
+// `const`, or a `let` of `fnIx`'s own body every write of which agrees with that build, is stored
+// there, so the result and the local's storage name one rep.
+function retBindInitSlot(v: i32, li: i32, fnIx: i32): i32 {
+  const d = nodeAt(li)
+  if !(d is LetDecl) || d.letType >= 0 || d.letInit < 0 { return -1 }
+  if d.letKw != "const" {
+    const fn = if fnIx >= 0 && fnIx < P.nodes.length { nodeAt(fnIx) } else { null }
+    if !(fn is FuncDecl) { return -1 }
+    if bodyLetReadAtSid(fn.fnBody, sidOfNode(v), readPosIn(v, fnIx)) != li {
+      return -1
+    }
+  }
+  const x = unwrapParen(d.letInit)
+  if x < 0 || x >= P.nodes.length || !(nodeAt(x) is ArrayLit) { return -1 }
+  const sl = refListSlotOfExpr(x, fnIx)
+  if d.letKw != "const" && !retLetWritesAgree(li, rlElemTyIxAt(sl), fnIx) {
+    return -1
+  }
+  return sl
+}
+
+// Whether every assignment of `let` `li` stores a list literal built at element type `se`.
+function retLetWritesAgree(li: i32, se: i32, fnIx: i32): boolean {
+  if se < 0 { return false }
+  for x0 in elabLetAssignedValues(li) {
+    const x = if x0 >= 0 { unwrapParen(x0) } else { -1 }
+    if x < 0 || x >= P.nodes.length || !(nodeAt(x) is ArrayLit) { return false }
+    const xe = rlElemTyIxAt(refListSlotOfExpr(x, fnIx))
+    if xe < 0 || !tySameSealed(xe, se) { return false }
+  }
+  return true
 }
 
 // The record row an un-annotated function `fe` returns at where its recorded result is a record
