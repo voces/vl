@@ -13544,3 +13544,11 @@ reaches no adapter, so there the join still needs both sets and a set-less choic
 check reject it was (D17897 is the annotated spelling's emit gap). Parameters that differ are
 not joined here; that needs a meet of the parameters. Ruled by the coordinator, built by lane
 COV-IS; the position matrix is `scripts/capability-probes/matrix/covariant-fn-join.matrix.vl`.
+
+## A range loop's list guard keeps its legacy proof until I8 (coordinator ruling, 2026-11-28)
+
+`rangeProvenIndex` stays the one proof for `SRangeLoop`, at every rung; `ir_bce` proves every other
+list guard. Two reasons: it is the proof plain builds have (`ir_bce` runs under `-O` only), and an
+`SRangeLoop` copy reads `v + k` at an offset the IR does not carry. It retires with `SRangeLoop`
+at I8 (`ir-design-2026-11.md` §1.2), when range loops lower as native `SLoop`s with the copies
+as real `v + k` temps. The coordinator ruled it, lane COV-START built it.
