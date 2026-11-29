@@ -21,7 +21,7 @@ over 11 interleaved rounds.
 together across the family. The fuel coefficient absorbed the allocation cost, and `a` came out
 negative (−10 ns).
 
-**The fuel coefficient fixed from the 30 benchmarks that allocate nothing** (both seeds, 60
+**The fuel coefficient fixed from the 30 benchmarks that allocate fewer than 1,000 objects** (both seeds, 60
 points) gives 0.056 ns per fuel unit, with a residual SD of 0.197 s on runs of about a second.
 The fit then gives:
 - **a ≈ 9.1 ns per allocation**;
@@ -51,7 +51,7 @@ about a second each, over 5 interleaved pairs (new − old):
 - **live-set-churn:** 56.3M allocations became 50K. The charge over-predicts the saving by 60%.
 - **struct-field:** has no allocation delta (4 allocations became 0). Its fuel fell 40% and its
   wall 67%, so the miss is fuel's own conversion to time. The cost of a fuel unit is not one
-  number. Across the zero-allocation benchmarks it spans about 0.05 to 0.40 ns, an 8× range set
+  number. Across those near-zero-allocation benchmarks it spans about 0.05 to 0.40 ns, an 8× range set
   by instruction mix and memory access.
 - **The self-compile pair** was not run. Neither benchmark could pass the bar, so a third point
   could not change the verdict.
