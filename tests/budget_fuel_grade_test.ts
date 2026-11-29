@@ -10,16 +10,33 @@ const BASE_UNSET = {
   SELF_COMPILE_BASE: "",
   SELF_COMPILE_BASE_SEED: "",
   SELF_COMPILE_BASE_FUEL: "",
+  SELF_COMPILE_BASE_COLLECTIONS: "",
+  SELF_COMPILE_BASE_LIVE_KIB: "",
 };
 
-type Case = { fuel: number; base: string; baseline: number };
+// The host's own `$VL_GC_STATS=1` line, as the copying collector prints it.
+function gcLine(coll: number, live: number): string {
+  return `vl: compile gc collections: ${coll}, peak live after a collection: ${live} KiB, live at compile end: ${live} KiB`;
+}
+
+type Case = {
+  fuel: number;
+  base: string;
+  baseline: number;
+  coll?: number;
+  live?: number;
+  baseColl?: number;
+  baseLive?: number;
+};
 
 async function grade(c: Case): Promise<{ code: number; out: string }> {
   const dir = await Deno.makeTempDir({ prefix: "fuel_grade_" });
   try {
     await Deno.writeTextFile(
       `${dir}/stage4.time`,
-      `[fuel] guest: ${c.fuel}\n[gc] peak live after a collection: 1048576 KiB\nuser 40.0\nsys 1.0\n`,
+      `[fuel] guest: ${c.fuel}\n${
+        gcLine(c.coll ?? 20, c.live ?? 1048576)
+      }\nuser 40.0\nsys 1.0\n`,
     );
     await Deno.writeTextFile(
       `${dir}/baseline.json`,
@@ -39,6 +56,12 @@ async function grade(c: Case): Promise<{ code: number; out: string }> {
     };
     if (c.base === "none") env.SELF_COMPILE_BASE = "none";
     else env.SELF_COMPILE_BASE_FUEL = c.base;
+    if (c.baseColl !== undefined) {
+      env.SELF_COMPILE_BASE_COLLECTIONS = String(c.baseColl);
+    }
+    if (c.baseLive !== undefined) {
+      env.SELF_COMPILE_BASE_LIVE_KIB = String(c.baseLive);
+    }
     const p = await new Deno.Command("bash", {
       args: [`${ROOT}scripts/self-compile-time.sh`, "--pair", dir],
       env,
@@ -107,6 +130,35 @@ Deno.test("fuel grade: with no base, the per-PR tier falls back to the ledgered 
   );
 });
 
+// MEMORY, on the same base as fuel: collections past the base's + 2, peak live past +3%.
+Deno.test("fuel grade: collections and peak live are graded on the base", async () => {
+  const at = {
+    fuel: G,
+    base: String(G),
+    baseline: G,
+    baseColl: 20,
+    baseLive: 1000000,
+  };
+  expect(
+    "two more collections",
+    await grade({ ...at, coll: 22, live: 1000000 }),
+    0,
+    "self-compile time ok",
+  );
+  expect(
+    "three more collections",
+    await grade({ ...at, coll: 23, live: 1000000 }),
+    1,
+    "SELF-COMPILE COLLECTIONS ROSE",
+  );
+  expect(
+    "live +4%",
+    await grade({ ...at, coll: 20, live: 1040000 }),
+    1,
+    "SELF-COMPILE PEAK LIVE ROSE",
+  );
+});
+
 // THE BASE CACHE. A throwaway checkout (the script and the file it sources, then two commits of
 // compiler/) and a stand-in host whose every build writes $FAKE_SEED and, fueled, prints
 // $FAKE_FUEL, so the base's L2 is measured and cached with no real build.
@@ -115,6 +167,7 @@ out=""
 while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done
 [ -n "$out" ] && printf '%s' "$FAKE_SEED" > "$out"
 [ "$VL_FUEL" = 1 ] && echo "[fuel] guest: $FAKE_FUEL" >&2
+[ "$VL_GC_STATS" = 1 ] && echo "vl: compile gc collections: 20, peak live after a collection: 1048576 KiB, live at compile end: 1048576 KiB" >&2
 exit 0
 `;
 
@@ -180,7 +233,7 @@ async function gradeOnBase(
   const dir = await Deno.makeTempDir({ prefix: "fuel_grade_", dir: co });
   await Deno.writeTextFile(
     `${dir}/stage4.time`,
-    `[fuel] guest: ${G}\n[gc] peak live after a collection: 1048576 KiB\nuser 40.0\nsys 1.0\n`,
+    `[fuel] guest: ${G}\n${gcLine(20, 1048576)}\nuser 40.0\nsys 1.0\n`,
   );
   await Deno.writeTextFile(
     `${dir}/baseline.json`,
