@@ -7150,6 +7150,44 @@ function holeSetBindingWider(cx: i32, cs: i32): i32 {
   return if grew { fnTagSetOfMembers(ms) } else { -1 }
 }
 
+// Whether argument type `t` is open outside the function sets it holds: a set's members are
+// instanced at their own calls, so a record, list or union of sets is closed as a bare set is, and
+// a cycle reads closed. A map stays open: elaboration does not foresee its members (D17928).
+function holeArgOpenOutsideSets(t: i32, seen: i32[]): boolean {
+  if t < 0 || t >= T.tys.length || fnTagSetOfTy(t) >= 0 || !tyHasTyVar(t) {
+    return false
+  }
+  if i32ListHas(seen, t) { return false }
+  seen.push(t)
+  const d = tyAt(t)
+  match d {
+    TyObj => {
+      for ft in d.objFieldTypes {
+        if holeArgOpenOutsideSets(ft, seen) { return true }
+      }
+      return false
+    }
+    TyUnion => {
+      for m in d.uMembers {
+        if holeArgOpenOutsideSets(m, seen) { return true }
+      }
+      return false
+    }
+    TyArray => {
+      return holeArgOpenOutsideSets(tyElemOf(d), seen)
+    }
+    TyNullable => {
+      return holeArgOpenOutsideSets(d.nInner, seen)
+    }
+    TyPrim | TyLit | TyErr => {
+      return false
+    }
+    TyFunc | TyVar | TyNeg | TyMap => {
+      return true
+    }
+  }
+}
+
 // `holeSetCallRet` for set `s`, noting the call for `fnTagDecide` only when `note`: an
 // instance's re-check types its calls through the set its parameter is bound to and notes none.
 export function holeSetCallRetOf(
@@ -7165,8 +7203,8 @@ export function holeSetCallRetOf(
   let open = false
   for pt in pts {
     if pt < 0 { return -1 }
-    // A set of functions is a closed argument, its members instanced at their own calls.
-    if tyHasTyVar(pt) && fnTagSetOfTy(pt) < 0 {
+    // A set of functions, or a holder of sets, is a closed argument (`holeArgOpenOutsideSets`).
+    if holeArgOpenOutsideSets(pt, []) {
       // An open function type is a hole function handed on, which no instance closes; so is any
       // open argument where nothing enclosing the call has an instance (D15777).
       if !holeSetCursorInstanced() || tyAt(pt) is TyFunc { return -1 }
@@ -10413,7 +10451,8 @@ function holeLamRetIn(
   let k = 0
   while k < pc.fnParamTypes.length {
     const pk = pc.fnParamTypes[k]
-    if tyHasTyVar(pk) && (!sets || fnTagSetOfTy(pk) < 0) { return -1 }
+    const open = if sets { holeArgOpenOutsideSets(pk, []) } else { tyHasTyVar(pk) }
+    if open { return -1 }
     bindGenWalk(lf.fnParamTypes[k], pk, hN, hT)
     k = k + 1
   }
