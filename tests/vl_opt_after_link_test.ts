@@ -90,10 +90,6 @@ const FLAVOUR_READERS = [
   // An optimised build that wants the IR facts compiles twice; compile 2 emits what one compile does
   // (tests/vl_ir_facts_twice_test.ts), so no artifact differs on it.
   "driver:compileSrc gOptimized",
-  // A list guard the IR proves redundant (`ir_bce`) is written in a plain build and dropped under
-  // `-O`; the two claim seams run the pass.
-  "ir_build:claimFn gOptimized",
-  "ir_build:claimStart gOptimized",
   // A direct call handing a union parameter one known member instances the callee at it
   // (`unionInstNote`, run before the elaboration).
   "emit_sections:elabPrepareRun gOptimized",

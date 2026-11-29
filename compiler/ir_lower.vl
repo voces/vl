@@ -1,5 +1,4 @@
 import { mapShapeOfTyPeeled } from "./emit_union_atoms"
-import { blockHasContinueFor } from "./emit_query"
 // The IR lowering (ir-design-2026-11.md §1.6): a claimed function's IR is lowered to a code
 // entry, beside its statement spans. A temp goes back onto the stack at its one use, which holds
 // only when the temps are consumed in their definition order; the lowering checks that, and any
@@ -318,7 +317,6 @@ import {
   SLet,
   SListSet,
   SLoop,
-  SRangeLoop,
   SRawOp,
   SReturn,
   SSetField,
@@ -510,8 +508,6 @@ import {
   emitNullRetTail,
   emitOmittedFieldNull,
   emitPrintNullWord,
-  emitRangeRolledHead,
-  emitRangeRolledTail,
   emitRecordArmsUnboxTo,
   emitStrLitAt,
   emitUnionNullToPair,
@@ -550,7 +546,6 @@ import {
   forLitHoistable,
   forLitStrForm,
   forLitStrPooled,
-  forRangeTestOf,
   hoistCandRow,
   hoistReadTail,
   hoistRowMark,
@@ -692,14 +687,6 @@ import {
   printStrTail,
   printUnionTail,
   promoSlotIn,
-  rangeMayWrap,
-  rangePartialCopies,
-  rangePartialCopyClose,
-  rangePartialCopyOpen,
-  rangePartialMainClose,
-  rangePartialMainOpen,
-  rangePartialOuterClose,
-  rangePartialOuterOpen,
   recCopyPureEmit,
   refArrayUnionUnboxTail,
   sFieldStorageSlot,
@@ -787,8 +774,6 @@ import {
   unionUnionBoxesTail,
   unionVariantEqHead,
   unionVariantEqTail,
-  urLocalRead,
-  urSlotUnrolled,
   userGlobalIdx,
   userGlobalReadClass,
   userGlobalWriteClass,
@@ -1286,8 +1271,7 @@ export function irLOpnd(o: Opnd) {
       if s < 0 { return irLMiss("unmapped slot") }
       leaf()
       const rf = wPos()
-      // A range loop copy's variable reads as legacy's copy reads it (`urLocalRead`).
-      if !urLocalRead(s) { fbLocalGet(s) }
+      fbLocalGet(s)
       // A boxed nullable's local is declared nullable for its default; its value, a box whose
       // null is a tag, never is, and every other place holds it non-null.
       if boxNulLocal(v) || rowlessRecLocal(v) { fbRefAsNonNull() }
@@ -3548,13 +3532,13 @@ function adoptBankedRows(sp: i32) {
   return bankedRowsDrop(sp)
 }
 
-// The local a named variable `o` is read from with a plain `local.get`, or -1: a temp, a staged
-// value or a range loop copy is read otherwise.
+// The local a named variable `o` is read from with a plain `local.get`, or -1: a temp or a staged
+// value is read otherwise.
 function plainVarLocal(o: Opnd): i32 {
   if !(o is OVar) || isTemp(o.ov) { return -1 }
   if o.ov < lwStackVal.length && lwStackVal[o.ov] { return -1 }
   const s = varSlot(o.ov)
-  if s < 0 || urSlotUnrolled(s) { return -1 }
+  if s < 0 { return -1 }
   return s
 }
 
@@ -4182,60 +4166,6 @@ function forIn(n: SForIn, pending: i32[]) {
   forInLoopClose(s, lp, seq)
   loopHoistClose(h)
   if pair { scopeUnbind() }
-  scopeUnbind()
-  return 0
-}
-
-// `SRangeLoop`: legacy's partial or wrapping range loop in `emitForRangeStmt`'s order, its blocks
-// and loops written by legacy's helpers around the IR's bodies, the scratch slots taken in order.
-function rangeLoop(n: SRangeLoop, pending: i32[]) {
-  const fnIx = lw.irAt
-  if n.rlAt < 0 { return irLMiss("range node") }
-  const s = nodeAt(n.rlAt)
-  if !(s is ForRange) { return irLMiss("range node") }
-  const rt = forRangeTestOf(s, n.rlAt, fnIx)
-  if rt.vIdx < 0 || rt.vIdx != varSlot(n.rlVar) { return irLMiss("range slot") }
-  const wraps = rangeMayWrap(s, rt)
-  irLSettle(pending)
-  const hoists = irLoopOpenHook(n.rlAt)
-  if hoists.loHoists < 0 { return irLMiss("loop hoist prologue") }
-  scopeBind(s.frVar, declaredSlotOfDecl(n.rlAt))
-  let kb = 0
-  if n.rlPartial {
-    if n.rlCopies.length != rangePartialCopies(rt, wraps) {
-      return irLMiss("range copies")
-    }
-    let d0 = ctrlDepth
-    rangePartialOuterOpen(s)
-    kb = loopFrames(n.rlBrk, -1, d0)
-    d0 = ctrlDepth
-    const u = rangePartialMainOpen(rt, wraps)
-    const km = loopFrames(n.rlBrk, -1, d0)
-    const hasCont = blockHasContinueFor(s.frBody, s.frLabel, false)
-    let k = 0
-    while k < n.rlCopies.length {
-      d0 = ctrlDepth
-      rangePartialCopyOpen(s, rt, u, k, hasCont)
-      const kc = loopFrames(n.rlBrk, n.rlConts[k], d0)
-      body(n.rlCopies[k], false, -1, false)
-      framesPop(kc)
-      rangePartialCopyClose(hasCont)
-      k = k + 1
-    }
-    if u >= 0 { rangePartialMainClose(rt, u) }
-    framesPop(km)
-  }
-  const d1 = ctrlDepth
-  const hasTailCont = emitRangeRolledHead(s, rt)
-  const kt = loopFrames(n.rlTailBrk, n.rlTailCont, d1)
-  body(n.rlTail, false, -1, false)
-  framesPop(kt)
-  emitRangeRolledTail(rt, wraps, hasTailCont)
-  if n.rlPartial {
-    framesPop(kb)
-    rangePartialOuterClose()
-  }
-  irLoopCloseHook(hoists)
   scopeUnbind()
   return 0
 }
@@ -6085,7 +6015,6 @@ function storeLeadOpnds(n: IrNode, armOut: i32): Opnd[] {
       SIntSwitch |
       SLet |
       SLoop |
-      SRangeLoop |
       SRawOp |
       SReturn |
       SSwitch |
@@ -6328,7 +6257,6 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
       fbEnd()
     }
     SForIn => forIn(n, pending)
-    SRangeLoop => rangeLoop(n, pending)
     SIf => irLMiss("an `if` outside a body walk")
     SBr => {
       if n.brHas {
@@ -8371,13 +8299,11 @@ function boundsUnset(_n: SBoundsCheck, _p: i32[]): i32 {
   return irLMiss("bounds hook not installed")
 }
 
-// What a loop's prologue opened: its list-header hoists (-1 on a failed prologue) and its range
-// proofs, each closed by `irLoopCloseHook`.
-export type LoopOpened = { loHoists: i32, loProofs: i32 }
+// What a loop's prologue opened: its list-header hoists (-1 on a failed prologue), closed by
+// `irLoopCloseHook`.
+export type LoopOpened = { loHoists: i32 }
 
-function loopOpenNone(_at: i32): LoopOpened {
-  return { loHoists: 0, loProofs: 0 }
-}
+function loopOpenNone(_at: i32): LoopOpened { return { loHoists: 0 } }
 
 function loopCloseNone(_n: LoopOpened): i32 { return 0 }
 
