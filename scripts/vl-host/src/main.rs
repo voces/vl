@@ -259,7 +259,7 @@ const COMMANDS: &[&str] = &[
 /// value for `--help` (`vl run -e --help` compiles the snippet `--help`).
 fn value_flags(cmd: &str) -> &'static [&'static str] {
     match cmd {
-        "run" => &["-e", "--compiler", "--out-dir", "--extern"],
+        "run" => &["-e", "--compiler", "--out-dir", "--extern", "--case-timeout"],
         "build" => &["-o", "--compiler"],
         "check" => &[
             "--compiler",
@@ -520,8 +520,11 @@ program verbatim — the only way to pass one that starts with `-`.
   {c}--batch{r}              Run many files in one process (the fuzz loop's shape);
                        requires --out-dir. Per input, writes <name>.out and, on
                        failure, <name>.err; exits 0 unless the batch itself
-                       cannot run
+                       cannot run. Two inputs with one file name are refused
   {c}--out-dir{r} <dir>      (--batch) Where the per-case .out/.err files land
+  {c}--key-by-path{r}        (--batch) Name each case's files by its path, `/` as `__`
+  {c}--case-timeout{r} <s>   (--batch) Stop a case after <s> seconds of wall time;
+                       it gets a .err and the batch goes on
   {c}--color={r}<when>       always | never | auto (default). Colors PRINTED VALUES
                        — numbers and booleans, never a bare string — and only
                        when stdout is a terminal; --batch output is never
@@ -1172,6 +1175,11 @@ fn embedded_std_hash() -> String {
 /// 1,248 collections). The price: committed memory tracks TOTAL allocation up to
 /// `initial`, per store. Sizes and measurements: docs/internals/perf-decoder-gap-2026-09.md.
 fn gc_engine(collector: Collector, initial: u64) -> Result<Engine> {
+    Engine::new(&gc_engine_config(collector, initial)?)
+}
+
+/// `gc_engine`'s configuration, for a caller that adds to it (`--case-timeout`'s epoch).
+fn gc_engine_config(collector: Collector, initial: u64) -> Result<Config> {
     let mut cfg = gc_config(collector);
     cfg.gc_heap_initial_size(initial);
     // `$VL_FUEL=1` meters the program too (`[fuel] program`); the engine's cache tag keys a fuel
@@ -1186,7 +1194,7 @@ fn gc_engine(collector: Collector, initial: u64) -> Result<Engine> {
     // shared memory — no codegen, no engine hash — so a module without one pays nothing.
     cfg.wasm_threads(true);
     cfg.shared_memory(true);
-    Engine::new(&cfg)
+    Ok(cfg)
 }
 
 /// `vl run`: one store per process. wasmtime grows a copying heap only when the live set
@@ -4479,6 +4487,32 @@ fn resident_bytes() -> u64 {
         .map_or(0, |pages| pages * 4096)
 }
 
+thread_local! {
+    // The wall-clock instant `vl run --batch --case-timeout` stops the running case at, `None`
+    // outside such a case. Read by the deadline callbacks of the case's compile and run stores.
+    static CASE_DEADLINE: std::cell::Cell<Option<std::time::Instant>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The error a store past `CASE_DEADLINE` traps with, or `None` while the case has time left.
+fn case_deadline_passed() -> Option<Error> {
+    let d = CASE_DEADLINE.with(|c| c.get())?;
+    (std::time::Instant::now() >= d).then(|| Error::msg("the case ran past --case-timeout"))
+}
+
+/// Arms a program `store` to stop at `CASE_DEADLINE`, on an engine with epoch interruption.
+/// A no-op outside a timed case, so `vl run` and `vl test` stores are untouched.
+fn arm_case_deadline(store: &mut Store<()>) {
+    if CASE_DEADLINE.with(|c| c.get()).is_none() {
+        return;
+    }
+    store.set_epoch_deadline(1);
+    store.epoch_deadline_callback(|_| match case_deadline_passed() {
+        Some(e) => Err(e),
+        None => Ok(UpdateDeadline::Continue(1)),
+    });
+}
+
 /// Arm a seed `store` so each epoch bump takes a profile sample, on a profiled run, and
 /// checks the heap's headroom, on a copying engine. A NO-OP for a store needing neither.
 ///
@@ -4506,6 +4540,9 @@ fn arm_seed_store(store: &mut Store<()>) {
     let mut last = resident_bytes();
     let stop_on_sigint = prof.is_some() && guest_sigint_stop_arm();
     store.epoch_deadline_callback(move |mut cx| {
+        if let Some(e) = case_deadline_passed() {
+            return Err(e);
+        }
         if stop_on_sigint && GUEST_SIGINT.load(Ordering::Relaxed) {
             return Err(Error::msg("stopped by SIGINT ($VL_PROFILE_GUEST_SIGINT)"));
         }
@@ -6862,6 +6899,7 @@ fn instantiate_program(
 ) -> Result<(Store<()>, Instance)> {
     let chars: Arc<Mutex<Vec<u8>>> = Arc::default();
     let mut store = Store::new(engine, ());
+    arm_case_deadline(&mut store);
     // All the fuel there is, so metering never traps; an engine without fuel refuses, harmlessly.
     if guest_fuel_on() {
         let _ = store.set_fuel(u64::MAX);
@@ -6941,6 +6979,35 @@ fn instantiate_program(
     Ok((store, instance))
 }
 
+/// Each input's output name in `--batch`'s DIR: its file name, or under `--key-by-path` its path
+/// with each `/` spelled `__`. Two inputs with one name would overwrite each other's `.out` and
+/// `.err`, so the batch refuses them rather than lose a case's result.
+fn batch_out_names(files: &[String], key_by_path: bool) -> Result<Vec<String>> {
+    let names: Vec<String> = files
+        .iter()
+        .map(|f| {
+            if key_by_path {
+                f.trim_start_matches("./").replace('/', "__")
+            } else {
+                std::path::Path::new(f)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| f.clone())
+            }
+        })
+        .collect();
+    let mut first: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    for (f, n) in files.iter().zip(&names) {
+        if let Some(prev) = first.insert(n.as_str(), f.as_str()) {
+            let hint = if key_by_path { "" } else { "; pass --key-by-path to name outputs by path" };
+            bail!(
+                "vl run --batch: `{prev}` and `{f}` both write `{n}.out`, so one would overwrite the other{hint}"
+            );
+        }
+    }
+    Ok(names)
+}
+
 /// `vl run --batch --out-dir DIR <file.vl>... [--compiler seed]` — run MANY
 /// programs in ONE process. The per-invocation fixed costs a `vl run` pays —
 /// process spawn, two engine builds, deserializing + relocating the multi-MB
@@ -6953,7 +7020,7 @@ fn instantiate_program(
 /// compiler instance and the program, so no state leaks between cases — only
 /// the immutable engine-level Modules are shared.
 ///
-/// Per input `<name>`, writes into DIR:
+/// Per input `<name>` (`batch_out_names`), writes into DIR:
 ///   <name>.out — the program's print output (always written, even on failure)
 ///   <name>.err — the same rendered error a failing `vl run` prints to stderr
 ///                (compiler diagnostics / invalid-wasm / trap), only on failure
@@ -6966,6 +7033,8 @@ fn run_batch(args: &[String]) -> Result<()> {
     let mut out_dir: Option<String> = None;
     let mut files: Vec<String> = Vec::new();
     let mut engine = js_engine::EngineChoice::Wasmtime;
+    let mut key_by_path = false;
+    let mut case_timeout: Option<u64> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -6983,6 +7052,17 @@ fn run_batch(args: &[String]) -> Result<()> {
                 i += 1;
             }
             "--batch" => {}
+            "--key-by-path" => key_by_path = true,
+            "--case-timeout" => {
+                let Some(v) = args.get(i + 1) else {
+                    bail!("vl run --batch: `--case-timeout` requires a number of seconds")
+                };
+                case_timeout = match v.parse::<u64>() {
+                    Ok(n) if n > 0 => Some(n),
+                    _ => bail!("vl run --batch: `--case-timeout {v}` — a whole number of seconds, at least 1"),
+                };
+                i += 1;
+            }
             // `--extern NAME=VALUE`, as `vl run` takes it; one command line serves every case.
             a if a == EXTERN_FLAG => {
                 let Some(spec) = args.get(i + 1) else {
@@ -7017,6 +7097,7 @@ fn run_batch(args: &[String]) -> Result<()> {
     let Some(out_dir) = out_dir else {
         bail!("usage: vl run --batch --out-dir <dir> <file.vl>...")
     };
+    let names = batch_out_names(&files, key_by_path)?;
     STRICT_DEFINES.store(false, Ordering::Relaxed);
     *GLOBAL_DEFINES.lock().unwrap() = defines;
     std::fs::create_dir_all(&out_dir)
@@ -7030,7 +7111,31 @@ fn run_batch(args: &[String]) -> Result<()> {
         Collector::Copying => copying_seed_engine()?,
         other => seed_engine(other)?,
     };
-    let run_engine = gc_engine(run_collector()?, gc_heap_initial(BATCH_GC_HEAP_INITIAL)?)?;
+    // A timed case is stopped by an epoch deadline: the copying compile engine already ticks
+    // one, and the run engine gets its own clock here.
+    if case_timeout.is_some() {
+        if js.is_some() {
+            bail!("vl run --batch: `--case-timeout` runs on the wasmtime engine only");
+        }
+        if !matches!(compile_collector()?, Collector::Copying) {
+            bail!("vl run --batch: `--case-timeout` needs the copying compile collector ($VL_COMPILE_GC)");
+        }
+    }
+    let mut run_cfg = gc_engine_config(run_collector()?, gc_heap_initial(BATCH_GC_HEAP_INITIAL)?)?;
+    if case_timeout.is_some() {
+        run_cfg.epoch_interruption(true);
+    }
+    let run_engine = Engine::new(&run_cfg)?;
+    if case_timeout.is_some() {
+        let weak = run_engine.weak();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            match weak.upgrade() {
+                Some(engine) => engine.increment_epoch(),
+                None => break,
+            }
+        });
+    }
     let module = load_compiler_module(&compile_engine, &compiler)?;
     // Pre-link once; `instantiate_pre` re-checks nothing per case.
     let pre = from_compiler(Linker::new(&compile_engine).instantiate_pre(&module))?;
@@ -7048,11 +7153,10 @@ fn run_batch(args: &[String]) -> Result<()> {
         check_seed_abi(&mut probe, &inst, &compiler)?;
     }
 
-    for f in &files {
-        let name = std::path::Path::new(f)
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| f.clone());
+    for (f, name) in files.iter().zip(&names) {
+        let deadline = case_timeout
+            .map(|t| std::time::Instant::now() + std::time::Duration::from_secs(t));
+        CASE_DEADLINE.with(|c| c.set(deadline));
         let captured: Arc<Mutex<String>> = Arc::default();
         let sink = {
             let buf = captured.clone();
@@ -7112,6 +7216,7 @@ fn run_batch(args: &[String]) -> Result<()> {
             }
             run_program_with(&run_engine, &bytes, sink.clone(), Palette::OFF)
         })();
+        CASE_DEADLINE.with(|c| c.set(None));
         std::fs::write(
             format!("{out_dir}/{name}.out"),
             captured.lock().unwrap().as_bytes(),
