@@ -5,6 +5,15 @@ attempt) reaches every set the late decision tags today: the precondition record
 `l2-inferred-interfaces-design.md` §8.1. This note measures that population and names its
 mechanism. Design only, nothing built. The coordinator rules on the order against D17935.
 
+## Correction
+
+"untried" below was read from inside the late round, where `fnTagDecide` has already reset the
+check's fact sets. So it means late-only and not open, split or refused, not "no arrow fact".
+`2026-11-29-l2-untried-generic-and-path.md` gives the check-time classes:
+- 95 sets fact-not-tried;
+- 26 tried;
+- 100 with no fact.
+
 ## The population
 
 Probe: master `8860a4636`, built from one fixpoint seed, over all 9,570 `tests/cases` programs
