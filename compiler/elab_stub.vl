@@ -18,7 +18,8 @@ import {
 import { collectRetValues } from "./check_nj_join"
 import { TY_VOID, mkArrayTy, mkFuncTy } from "./check_types"
 import { monoIsGenericDecl, unwrapParen } from "./emit_base"
-import { elabStubArgReset, elabStubArgSet } from "./emit_elab"
+import { stubValueSet } from "./check_side_rows"
+import { fnTagParamWriteValsOf } from "./check_elab_cap"
 import { identDeclOf } from "./symbols"
 import {
   vrIndex,
@@ -31,7 +32,6 @@ import {
 // Records, per `<call>:<argument>`, the stub an argument of only uncalled hole functions is keyed
 // at: a hole function nothing calls has no instance and takes `() => void` (D4551, D15494).
 export function elabStubArgsPrime(stmts: i32[]) {
-  elabStubArgReset()
   elabStubStmts = stmts
   elabStubIndexed = false
   let d = 0
@@ -41,7 +41,10 @@ export function elabStubArgsPrime(stmts: i32[]) {
       let k = 0
       while k < fn.callArgs.length {
         const st = elabInertStubTy(fn.callArgs[k])
-        if st >= 0 { elabStubArgSet(d, k, st) }
+        if st >= 0 {
+          stubValueSet(fn.callArgs[k], st)
+          elabStubWrites(fn, k, st)
+        }
         k = k + 1
       }
     }
@@ -50,6 +53,27 @@ export function elabStubArgsPrime(stmts: i32[]) {
   if elabStubIndexed { vrUnstash() }
   elabStubIndexed = false
   elabStubStmts = []
+  return 0
+}
+
+// A parameter handed the stub that its callee only ever writes with more uncalled hole functions
+// holds those at the stub too, so each written value is keyed at it. A list's stub holds none.
+function elabStubWrites(c: Call, k: i32, st: i32) {
+  if (
+    nodeAt(unwrapParen(c.callArgs[k])) is ArrayLit
+    || (k < c.callArgNames.length && c.callArgNames[k] != "")
+  ) {
+    return 0
+  }
+  const d = identDeclOf(unwrapParen(c.callFn))
+  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { nodeAt(0) }
+  if !(f is FuncDecl) || d < 0 || k >= f.fnParams.length { return 0 }
+  const vs = fnTagParamWriteValsOf(f.fnParams[k])
+  if vs.length == 0 { return 0 }
+  for v in vs {
+    if !elabInertFnsAt(unwrapParen(v), 0) { return 0 }
+  }
+  for v in vs { stubValueSet(v, st) }
   return 0
 }
 

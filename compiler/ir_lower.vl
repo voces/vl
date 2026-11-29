@@ -944,6 +944,7 @@ import {
 } from "./emit_if_arm_values"
 import { ArrLitArm, forInLoopAt, forInPairSlotOf } from "./emit_plan_list"
 import {
+  FC_F32,
   ListKind,
   bankSpanRow,
   bankedRowsDrop,
@@ -1451,12 +1452,28 @@ function primOp(r: RPrimOp) {
 
 function floatRem(a: Opnd[], atF32: boolean) {
   if gHelpF64Rem < 0 || a.length != 2 { return irLMiss("float rem helper") }
+  // With a value staged on the stack, as `makeRec` reads it, the operands are taken before the
+  // left is widened, so the left is widened under the right through a slot (`spillTop`).
+  if atF32 && stagedLive() {
+    irLOpnd(a[0])
+    irLOpnd(a[1])
+    const slots = [objOrderStashSlot("f32", FC_F32, 0)]
+    spillTop(slots)
+    f64RemOperandTail(true)
+    reloadTop(slots)
+    f64RemOperandTail(true)
+    return f64RemCallTail(true)
+  }
   for x in a {
     irLOpnd(x)
     f64RemOperandTail(atF32)
   }
   return f64RemCallTail(atF32)
 }
+
+// Whether a value is staged on the stack above the floor, taken only while nothing is written
+// after it (`liveTakeOk`).
+function stagedLive(): boolean { return lwLive.length > lwFloor }
 
 // Whether global `g` has the cell a pre-pass assigns before any body is emitted, or is an
 // `extern` binding whose import index the parse fixed (`userGlobalIdx`).
@@ -1613,7 +1630,7 @@ function rhs(r: Rhs, tail: boolean) {
       RListPushMany |
       RListSlice |
       RMapFilter |
-      RStrOp => irLowerListHook(r)
+      RStrOp => irLowerListHook(r, -1)
     RStructEq => structEq(r)
     REqHelp => eqHelp(r)
     RListClear => irLMiss("clear value")
@@ -2035,7 +2052,7 @@ function makeRec(r: RMakeRec) {
   if stash { return makeRecStashFields(r, row, variant) }
   // A field already staged on the stack sits below anything written now, so the id goes under
   // the fields through their slots instead.
-  const spill = lwLive.length > lwFloor
+  const spill = stagedLive()
   if !spill { recHead(row, variant) }
   for k in r.mrLayout {
     if k < 0 || k >= r.mrFields.length { return irLMiss("record layout") }
@@ -2056,14 +2073,24 @@ function recSpillHead(row: i32, variant: boolean, n: i32) {
     slots.push(stashSlotAt(row, fi, variant))
     fi = fi + 1
   }
-  fi = n - 1
+  spillTop(slots)
+  recHead(row, variant)
+  reloadTop(slots)
+  return 0
+}
+
+// With one value per slot of `slots` on the stack, the last on top: each set into its slot, top
+// first, so what is written next lands below them; `reloadTop` reads them back in order.
+function spillTop(slots: i32[]) {
+  let fi = slots.length - 1
   while fi >= 0 {
     fbLocalSet(slots[fi])
     fi = fi - 1
   }
-  recHead(row, variant)
+}
+
+function reloadTop(slots: i32[]) {
   for sl in slots { fbLocalGet(sl) }
-  return 0
 }
 
 // The variant id `row`'s `struct.new` takes before its fields, when its heap carries one.
@@ -6037,7 +6064,7 @@ function stashSetEffect(r: RStashSet, pending: i32[]) {
 // A discarded `.map`/`.filter`: its list built as the value builds it, then dropped. Kept out of
 // `node`, whose frame each level of a nested lowering pays.
 function mapFilterDropped(r: RMapFilter, pending: i32[]): i32 {
-  if irLowerListHook(r) < 0 { return -1 }
+  if irLowerListHook(r, -1) < 0 { return -1 }
   irLSettle(pending)
   fbDrop()
   return 0
@@ -6798,6 +6825,10 @@ function tempRhsWrite(v: i32) {
     lwNnElideV = -1
     lwNnElideNow = true
     return globalGetRhs(r0)
+  }
+  // A pop's box is its destination's rep, so it is written knowing the temp it defines.
+  if r0 is RListPop && !irPushRecvAt(lw, v) {
+    return irLowerListHook(r0, lw.irVars[v].vRep)
   }
   if !irPushRecvAt(lw, v) { return rhs(r0, false) }
   const was = pushRecvCastOn()
@@ -8359,7 +8390,11 @@ function kindOf(ix: i32): string {
   }
 }
 
-function listUnset(_r: Rhs): i32 { return irLMiss("list hook not installed") }
+function listUnset(_r: Rhs, _dst: i32): i32 {
+  return irLMiss("list hook not installed")
+}
+
+function effectUnset(_r: Rhs): i32 { return irLMiss("list hook not installed") }
 
 function listSetUnset(_n: SListSet, _at: i32): i32 {
   return irLMiss("list hook not installed")
@@ -8379,7 +8414,7 @@ function loopCloseNone(_n: LoopOpened): i32 { return 0 }
 
 // The list lowering's hooks (`ir_lower_ref.vl`), installed before emit; the defaults leave list
 // reads and bounds checks unlowered.
-export let irLowerListHook: (r: Rhs) => i32 = listUnset
+export let irLowerListHook: (r: Rhs, dst: i32) => i32 = listUnset
 // The start function's prologue (`emitStrFillCalls`), set by the emitter that owns it.
 export let irStartPrologueHook: () => i32 = noPrologue
 function noPrologue(): i32 { return irLMiss("start prologue unset") }
@@ -8389,7 +8424,7 @@ function noProgress(_ord: i32): i32 { return irLMiss("init progress unset") }
 // An element store, given its assignment node.
 export let irLowerListSetHook: (n: SListSet, at: i32) => i32 = listSetUnset
 // A list op in statement position, whose value is not wanted.
-export let irLowerEffectHook: (r: Rhs) => i32 = listUnset
+export let irLowerEffectHook: (r: Rhs) => i32 = effectUnset
 export let irLowerBoundsHook: (n: SBoundsCheck, pending: i32[]) => i32 = boundsUnset
 // Opens the list-header hoists and range proof of the loop statement at AST node `at`, and closes
 // what it opened; the defaults open none.
