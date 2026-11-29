@@ -1425,6 +1425,7 @@ function elabDrainHoleRows() {
         // An instance only a D4551 default asks for is a guess, as the default instance is.
         elabGuessing = from < 0 && elabDefaultRowHas(d, elabHoleRowT[r])
         // The row's closed types are a member's signature; the calls handing `d` its values name the set.
+        elabSiteEnqueue = elabHoleRowSite(r)
         let k0 = elabEnqueue(
           d,
           elabHoleRowN[r],
@@ -2134,6 +2135,8 @@ function elabEnqueue(
   from: i32,
   setSrc: i32[],
 ): i32 {
+  const site = elabSiteEnqueue
+  elabSiteEnqueue = false
   if decl < 0 || !(nodeAt(decl) is FuncDecl) { return -1 }
   const tys0 = elabHandBackDefaultTys(decl, names0, tys1)
   const names: string[] = []
@@ -2149,7 +2152,7 @@ function elabEnqueue(
   if have >= 0 {
     if (
       realDemand
-      && elabCallSiteDepth > 0
+      && site
       && (elabGuessKeys[have] ?? false)
       && !elabBindsStub(have)
     ) {
@@ -4423,9 +4426,8 @@ function elabCallDemand(ix: i32): i32 {
   if plainRoot || !tysClosed(ct) || elabParentFor(d, k) == 0 - 2 { return -1 }
   elabRowEntries(ix, d, cn, ct)
   elabStorageEntries(ix, d, cn, ct, k)
-  elabCallSiteDepth = elabCallSiteDepth + 1
+  elabSiteEnqueue = true
   const ck = elabEnqueue(d, cn, ct, k, ct)
-  elabCallSiteDepth = elabCallSiteDepth - 1
   if ck < 0 || ck >= ekDecl.length { return -1 }
   if ekDone[ck] && !(ck < elabWalkedKeys.length && elabWalkedKeys[ck]) {
     elabDemandInProgress = elabDemandInProgress + 1
@@ -4741,7 +4743,7 @@ function elabOneAt(k: i32) {
       if elabParentFor(elabCallD[c], k) == 0 - 2 {
         elabHandedNote(k, elabCallD[c], elabCallIx[c], cn, ct, k)
       } else {
-        elabCallSiteDepth = elabCallSiteDepth + 1
+        elabSiteEnqueue = true
         const ck = elabEnqueue(
           elabCallD[c],
           cn,
@@ -4749,7 +4751,6 @@ function elabOneAt(k: i32) {
           k,
           elabInstCallSetSrc(elabCallIx[c], elabCallD[c], cn, ct, k),
         )
-        elabCallSiteDepth = elabCallSiteDepth - 1
         elabReachNote(k, ck, elabCallIx[c])
       }
       elabArgRows(elabCallIx[c], elabCallD[c], cn, ct, k)
@@ -5019,9 +5020,9 @@ function elabArmAt(ix: i32, m: i32, from: i32, pts: i32[]) {
         const none: string[] = []
         const noTys: i32[] = []
         elabSigAlting = elabRowAtSetRep(a, m)
-        elabCallSiteDepth = elabCallSiteDepth + 1
+        const w = elabSiteOpen()
         const k = elabDemandFrom(m, none, noTys, pTys, from, a)
-        elabCallSiteDepth = elabCallSiteDepth - 1
+        elabSiteClose(w)
         elabSigAlting = false
         elabReachNote(from, k, a)
       }
@@ -11493,9 +11494,44 @@ let ekStable: {[i32]: string} = Map()
 // The default instances a non-guess demand reached, carried so a later round mints them real.
 let elabRealReachCarried: {[string]: boolean} = Map()
 let elabRealReachNew: {[string]: boolean} = Map()
-// How deep the elaboration is in a demand a call site originates (a call's own, or an arm's): only
-// such a demand's reuse of a default makes it real, never a rep row's or a value's default closing.
-let elabCallSiteDepth = 0
+// Whether the enqueue about to run is a demand a call site originates: a call's own, or a hole row a
+// set call's arm recorded. Only such a demand's reuse of a default makes it real, never a rep row's
+// or a value's default closing. Each enqueue reads and clears it.
+let elabSiteEnqueue = false
+// The hole rows an arm's demand recorded: each closed window's rows, and the open one's from where it
+// opened, so a row's origin is fixed when it is recorded, whenever it is drained.
+let elabSiteRows: boolean[] = []
+let elabSiteFrom = -1
+let elabSiteNest = 0
+
+// Opens an arm demand's window over the hole rows it records; the token closes it.
+function elabSiteOpen(): i32 {
+  if elabSiteNest == 0 { elabSiteFrom = elabHoleRowDecl.length }
+  elabSiteNest = elabSiteNest + 1
+  return elabSiteNest
+}
+
+// Closes the window `w` opened, marking the rows recorded while the outermost one was open.
+function elabSiteClose(w: i32) {
+  elabSiteNest = w - 1
+  if elabSiteNest > 0 { return 0 }
+  while elabSiteRows.length < elabHoleRowDecl.length {
+    elabSiteRows.push(false)
+  }
+  let r = if elabSiteFrom >= 0 { elabSiteFrom } else { elabHoleRowDecl.length }
+  while r < elabHoleRowDecl.length {
+    elabSiteRows[r] = true
+    r = r + 1
+  }
+  elabSiteFrom = -1
+  return 0
+}
+
+// Whether hole row `r` was recorded by an arm's demand.
+function elabHoleRowSite(r: i32): boolean {
+  if r < elabSiteRows.length && elabSiteRows[r] { return true }
+  return elabSiteNest > 0 && elabSiteFrom >= 0 && r >= elabSiteFrom
+}
 
 // After a round: takes every carried fact, each whatever another found; true when any is new.
 export function elabRoundFactsTake(): boolean {
@@ -12992,6 +13028,9 @@ export function elabRun() {
   elabAliasDecl = Map()
   elabAliases = []
   elabHoleCur = 0
+  elabSiteRows = []
+  elabSiteFrom = -1
+  elabSiteNest = 0
   elabShortRows = []
   elabShortFrom = []
   elabWideCur = 0
