@@ -27,6 +27,10 @@ import {
   callBindCount,
   callBindIxAt,
   callBindNamesAt,
+  builtAtKeyNote,
+  callBindRepDeliveredAt,
+  callBindRepDeliveredSet,
+  callBindRepKeyedAt,
   callBindRepKeyedSet,
   callBindRepMixedAt,
   callBindRepMixedSet,
@@ -42,6 +46,7 @@ import {
   instVecSetTyAt,
 } from "./check_bind_rows"
 import {
+  fnCloCoerceTyOf,
   nodeCtxTyIxOf,
   nodeRepStamped,
   nodeRepTyIxOf,
@@ -95,6 +100,7 @@ import {
   recReachTvAt,
   recSpreadCallCopy,
   recordRepTyAdopt,
+  repStampKeyedCall,
   repStampListBuilt,
 } from "./check_fit_rules"
 import { isNullTy, nonNullTy, tyHasTyVar } from "./tyquery"
@@ -106,6 +112,7 @@ import { identBoundFnDeclOf } from "./check_scopes"
 import {
   CW_OCC_BIND,
   CW_OCC_USE,
+  CW_UP_LETINIT,
   CW_UP_ARG,
   CW_UP_ASG_LHS,
   CW_UP_OBJ,
@@ -173,9 +180,17 @@ export function callBindAdoptReps() {
       const own = callBindTysAt(r)
       if (
         !mixed[0]
-        && cbaRowRepKeys(callBindIxAt(r), callBindNamesAt(r), own, tys)
+        && (cbaRowRepKeys(callBindIxAt(r), callBindNamesAt(r), own, tys)
+          || cbaRowDelivered(callBindIxAt(r), callBindNamesAt(r), own, tys))
       ) {
         callBindRepKeyedSet(r)
+        // The call is that instance's, so its value is the instance's result.
+        const cx = callBindIxAt(r)
+        if cbaRowDelivered(cx, callBindNamesAt(r), own, tys) {
+          callBindRepDeliveredSet(r)
+          const kt = callKeyedRetTy(cx, nodeTyIxOf(cx))
+          if kt >= 0 { cbaStampBuiltReads(cx, kt, 8) }
+        }
       }
       cbaAdoptLits(callBindIxAt(r), callBindNamesAt(r), tys)
     }
@@ -230,6 +245,78 @@ function cbaRowRepKeys(
     q = q + 1
   }
   return true
+}
+
+// Stamps value `x`, built at `t` where its checker type is another, with `t`, and each field read
+// off it with its field's type there, to `depth` reads: the build is one layout, read as built.
+function cbaStampBuiltReads(x: i32, t: i32, depth: i32) {
+  if depth <= 0 || x < 0 || t < 0 { return 0 }
+  repStampKeyedCall(x, t)
+  builtAtKeyNote(x, t)
+  cwIxBuild()
+  if !cwIxCovers(x) { return 0 }
+  // A `const` the value initialises holds it as built, and so does each read of it.
+  if cwIxUpKind[x] == CW_UP_LETINIT {
+    const d = cwIxUp[x]
+    const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+    if !(dn is LetDecl) || dn.letKw != "const" || dn.letInit != x { return 0 }
+    builtAtKeyNote(d, t)
+    const ow = cwOccWalk(d)
+    while cwOccNext(ow) {
+      const r = ow.row
+      if cwIxKind[r] == CW_OCC_USE { cbaStampBuiltReads(cwIxNode[r], t, depth - 1) }
+    }
+    return 0
+  }
+  if cwIxUpKind[x] != CW_UP_OBJ { return 0 }
+  const u = cwIxUp[x]
+  const un = if u >= 0 && u < P.nodes.length { nodeAt(u) } else { null }
+  if !(un is Member) || un.memObj != x { return 0 }
+  const ft = if t < T.tys.length && tyAt(t) is TyObj { tyFieldTyOf(t, un.memProp) } else { -1 }
+  if ft < 0 || tySame(ft, nodeTyIxOf(u)) { return 0 }
+  return cbaStampBuiltReads(u, ft, depth - 1)
+}
+
+// Whether every binding rep types `reps` move from `own` is one a parameter of call `ix` binds
+// from an argument delivered as a closure (`fnCloCoerceTyOf`): an instance keyed at a delivered
+// rep types its body from the key, so it needs no transparency (coordinator ruling, 2026-11-28).
+function cbaRowDelivered(
+  ix: i32,
+  names: string[],
+  own: i32[],
+  reps: i32[],
+): boolean {
+  const cn = nodeAt(ix)
+  const decl = elabCallDeclOf(ix)
+  const sig = if decl >= 0 { nodeTyIxOf(decl) } else { -1 }
+  const ft = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
+  if (
+    !(cn is Call)
+    || !(ft is TyFunc)
+    || ft.fnParamTypes.length != cn.callArgs.length
+  ) {
+    return false
+  }
+  let any = false
+  let q = 0
+  while q < names.length && q < own.length && q < reps.length {
+    if !tySame(own[q], reps[q]) {
+      let from = false
+      let i = 0
+      while i < cn.callArgs.length {
+        const ct = fnCloCoerceTyOf(parenPeelIx(cn.callArgs[i]))
+        const pn: string[] = []
+        const pt: i32[] = []
+        if ct >= 0 { bindGenWalk(ft.fnParamTypes[i], ct, pn, pt) }
+        if ct >= 0 && strListHas(pn, names[q]) { from = true }
+        i = i + 1
+      }
+      if !from { return false }
+      any = true
+    }
+    q = q + 1
+  }
+  return any
 }
 
 // Whether parameter `par` of function `fd` only hands its value on: each read is a value `fd`
@@ -388,8 +475,8 @@ export function cbaArgHoldsHeld(ix: i32, i: i32): boolean {
   return hN.length > 0
 }
 
-// The record generic call `ix`'s result is built at: its result type under the call's rep row, where
-// that is a wider record than `own`, the call's type; else -1.
+// The type generic call `ix`'s result is built at: its result under the call's rep row, where the
+// instance is keyed there or that is a wider record than `own`, the call's type; else -1.
 export function callRetRepTy(ix: i32, own: i32): i32 {
   const r = callBindRowOf(ix)
   if r < 0 || callBindRepTysAt(r).length == 0 { return -1 }
@@ -404,6 +491,21 @@ export function callRetRepTy(ix: i32, own: i32): i32 {
   const rt = substTyDeep(f.fnRet, callBindNamesAt(r), callBindRepTysAt(r))
   quietLeaveFlat(q)
   return if recRepWidens(own, rt) { rt } else { -1 }
+}
+
+// The result generic call `ix` is built at where its one key is a delivered closure: its result
+// under the rep row, where that is not the call's own type `own`; else -1.
+export function callKeyedRetTy(ix: i32, own: i32): i32 {
+  const r = callBindRowOf(ix)
+  if r < 0 || !callBindRepDeliveredAt(r) { return -1 }
+  const decl = elabCallDeclOf(ix)
+  const sig = if decl >= 0 && decl < P.nodes.length { nodeTyIxOf(decl) } else { -1 }
+  const f = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
+  if !(f is TyFunc) { return -1 }
+  const q = quietEnterFlat()
+  const rt = substTyDeep(f.fnRet, callBindNamesAt(r), callBindRepTysAt(r))
+  quietLeaveFlat(q)
+  return if rt >= 0 && !tySame(own, rt) { rt } else { -1 }
 }
 
 // Whether list `wide` holds records `recRepWidens` builds the elements of list `narrow` at.
@@ -1117,7 +1219,11 @@ function cbaRow(
   let h = 0
   while h < cn.callArgs.length {
     const ha = cn.callArgs[h]
-    if cbaHeldArg(ha) && recArgBuiltTyIn(ha, nodeTyIxOf(ha), bt) < 0 {
+    if (
+      cbaHeldArg(ha)
+      && recArgBuiltTyIn(ha, nodeTyIxOf(ha), bt) < 0
+      && fnCloCoerceTyOf(parenPeelIx(ha)) < 0
+    ) {
       bindGenWalk(f.fnParamTypes[h], nodeTyIxOf(ha), heldN, heldT)
     }
     cbaHeldInLit(parenPeelIx(ha), ix, bt, heldLN, heldLT, 8)
@@ -1127,7 +1233,9 @@ function cbaRow(
   while i < cn.callArgs.length {
     const a = cn.callArgs[i]
     const own = nodeTyIxOf(a)
-    const rt = recArgBuiltTyIn(a, own, bt)
+    // A tagged member the tag decision delivers as its closure is built at that closed type.
+    const rb = recArgBuiltTyIn(a, own, bt)
+    const rt = if rb >= 0 { rb } else { fnCloCoerceTyOf(parenPeelIx(a)) }
     if rt >= 0 {
       const dN: string[] = []
       const dT: i32[] = []
