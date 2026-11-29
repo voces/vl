@@ -1402,21 +1402,19 @@ function elabDrainHoleRows() {
       } else {
         // An instance only a D4551 default asks for is a guess, as the default instance is.
         elabGuessing = from < 0 && elabDefaultRowHas(d, elabHoleRowT[r])
-        let k0 = elabEnqueue(
-          d,
-          elabHoleRowN[r],
-          elabHoleRowJoinTys(d, elabHoleRowN[r], elabHoleRowT[r]),
-          from,
-        )
+        const jt = elabHoleRowJoinTys(d, elabHoleRowN[r], elabHoleRowT[r])
+        const own = from < 0 && elabRowBindsOwnUntaggedSet(d, jt)
+        const rt = if own { elabUntaggedRepTys(d, elabHoleRowN[r], jt) } else { jt }
+        let k0 = if own && elabUntaggedDeferred { -1 } else { elabEnqueue(d, elabHoleRowN[r], rt, from) }
         // A row binding a set that the epochs left short of a name its call binds is the
         // set-keyed instance at that binding.
         const n1: string[] = []
         const t1: i32[] = []
-        if k0 < 0 && elabHoleRowHoldsSet(r) && elabHoleRowCompleted(r, n1, t1) {
+        if k0 < 0 && !own && elabHoleRowHoldsSet(r) && elabHoleRowCompleted(r, n1, t1) {
           elabGuessing = from < 0 && elabDefaultRowHas(d, t1)
           k0 = elabEnqueue(d, n1, elabHoleRowJoinTys(d, n1, t1), from)
         }
-        if k0 < 0 {
+        if k0 < 0 && !own {
           elabShortRows.push(r)
           elabShortFrom.push(from)
         }
@@ -4390,22 +4388,18 @@ function elabSetCallRows(
       bindGenWalk(sf.fnParamTypes[i], pts[i], mn, mt)
       i = i + 1
     }
-    const rmt = if from < 0 && byValue { elabUntaggedRepTys(mt) } else { mt }
-    if rmt.length == 0 { continue }
+    const rmt = if from < 0 && byValue { elabUntaggedRepTys(m, mn, mt) } else { mt }
+    if elabUntaggedDeferred {
+      elabDeferredCall[elabDeferredCall.length - 1] = ix
+      continue
+    }
     if mn.length > 0 {
       const mk = elabEnqueue(m, mn, rmt, from)
-      elabReachNote(from, mk, -1)
-      elabValCallNote(from, ix, mk)
       if !storedRead {
         stored = elabCalleeStoredValues(cn.callFn)
         storedRead = true
       }
-      for v in stored {
-        if cwFnValueDeclOf(v) == m { elabValueKeyNoteOnce(v, from, mk) }
-      }
-      elabValueInstCall(from, ix, mk, openParam)
-      elabValueInstViaNote(mk, from, ix)
-      elabArgRows(ix, m, mn, mt, from)
+      elabSetMemberCallNotes(ix, m, mn, mt, mk, from, openParam, stored)
     } else if byValue && elabMemberTakesArgs(ix, sf.fnParamTypes) {
       // A declared member with nothing to bind still types the lambdas the call hands it.
       elabArgRows(ix, m, mn, mt, from)
@@ -4415,21 +4409,133 @@ function elabSetCallRows(
   return 0
 }
 
-// `tys` with each untagged set at its rep, where that closes every one: a member a root call
-// through a value binds to such a set is one function value, which carries one signature.
-function elabUntaggedRepTys(tys: i32[]): i32[] {
+// The notes a call `ix` through a set's value makes for member `m`'s instance `mk` at binding
+// `mn`/`mt` under `from`: the call and each stored value of `m` reach it, as do the lambdas the
+// call hands it.
+function elabSetMemberCallNotes(
+  ix: i32,
+  m: i32,
+  mn: string[],
+  mt: i32[],
+  mk: i32,
+  from: i32,
+  openParam: boolean,
+  stored: i32[],
+) {
+  elabReachNote(from, mk, -1)
+  elabValCallNote(from, ix, mk)
+  for v in stored {
+    if cwFnValueDeclOf(v) == m { elabValueKeyNoteOnce(v, from, mk) }
+  }
+  elabValueInstCall(from, ix, mk, openParam)
+  elabValueInstViaNote(mk, from, ix)
+  elabArgRows(ix, m, mn, mt, from)
+  return 0
+}
+
+// Member `m`'s root binding `names`/`tys` with each untagged set at its rep, where that closes
+// every one: a member stored in such a set is one function value, which carries one signature.
+// Where a rep is still the stub, `elabUntaggedDeferred` is set and the binding is recorded for
+// the per-member rep rows to cover (`elabUntaggedDeferredCheck`).
+function elabUntaggedRepTys(m: i32, names: string[], tys: i32[]): i32[] {
+  elabUntaggedDeferred = false
   const rep: i32[] = []
+  let moved = false
   const was = elabRepStubbed
   elabRepStubbed = false
   for t in tys {
     const s = fnTagSetOfTy(t)
     const rt = if s >= 0 && !fnTagSetIsTagged(s) { elabSetRepTy(t, [], -1) } else { t }
+    if rt >= 0 && rt != t { moved = true }
     rep.push(if rt >= 0 { rt } else { t })
   }
   const stubbed = elabRepStubbed
   elabRepStubbed = was
-  if stubbed { return [] }
-  return if tysClosed(rep) { rep } else { tys }
+  if stubbed {
+    elabUntaggedDeferred = true
+    elabDeferredDecl.push(m)
+    elabDeferredCall.push(-1)
+    elabDeferredN.push(names.slice(0))
+    elabDeferredT.push(tys.slice(0))
+    return tys
+  }
+  return if moved && tysClosed(rep) { rep } else { tys }
+}
+
+// Whether the last `elabUntaggedRepTys` deferred its binding, and the bindings deferred so far.
+let elabUntaggedDeferred = false
+let elabDeferredDecl: i32[] = []
+let elabDeferredCall: i32[] = []
+let elabDeferredN: string[][] = []
+let elabDeferredT: i32[][] = []
+
+// Whether declaration `d`, a member of an untagged set, has a root row binding an untagged set:
+// the row of a call through that set's value, spelled with a member's holes.
+function elabRowBindsOwnUntaggedSet(d: i32, tys: i32[]): boolean {
+  let binds = false
+  for t in tys {
+    const s = fnTagSetOfTy(t)
+    if s >= 0 && !fnTagSetIsTagged(s) { binds = true }
+  }
+  if !binds { return false }
+  let s = 0
+  while s < fnTagSetCount() {
+    if !fnTagSetIsTagged(s) && fnTagMembers(s).length >= 2 && i32ListHas(fnTagMembers(s), d) {
+      return true
+    }
+    s = s + 1
+  }
+  return false
+}
+
+// Covers each deferred binding: a set whose rep stays the stub, which no instance closes, takes the
+// binding as it was; one whose rep closed must have its instance from the per-member rep rows, so a
+// missing one is an internal fault.
+function elabUntaggedDeferredCheck() {
+  const n = elabDeferredDecl.length
+  let grew = false
+  let i = 0
+  while i < n {
+    const d = elabDeferredDecl[i]
+    elabUntaggedRepTys(d, elabDeferredN[i], elabDeferredT[i])
+    const stub = elabUntaggedDeferred
+    const k = if stub { elabEnqueue(d, elabDeferredN[i], elabDeferredT[i], -1) } else { elabRootKeyOutsideUntagged(d) }
+    if !stub && k < 0 {
+      return emitFail(
+        "internal: emitProgram: a member of an untagged function set deferred at a call through "
+          + "its value has no instance at the set's rep",
+      )
+    }
+    // The deferred call through the value reaches the member at that instance.
+    const c = elabDeferredCall[i]
+    const cn = if c >= 0 { nodeAt(c) } else { null }
+    if cn is Call && k >= 0 {
+      const none: i32[] = []
+      const stored = elabCalleeStoredValues(cn.callFn)
+      elabSetMemberCallNotes(c, d, elabDeferredN[i], elabDeferredT[i], k, -1, false, stored)
+    } else if k >= 0 {
+      elabReachNote(-1, k, -1)
+    }
+    grew = true
+    i = i + 1
+  }
+  if grew { elabSettle(0) }
+  return 0
+}
+
+// `d`'s root instance whose binding holds no untagged set, one at the sets' rep, or -1.
+function elabRootKeyOutsideUntagged(d: i32): i32 {
+  for k in ekByDecl[d] ?? [] {
+    if k >= 0 && k < ekParent.length && ekParent[k] < 0 {
+      let holds = false
+      for t in ekTys[k] {
+        const s = fnTagSetOfTy(t)
+        if s >= 0 && !fnTagSetIsTagged(s) { holds = true }
+      }
+      if !holds { return k }
+    }
+  }
+  return -1
 }
 
 // Whether declared parameter types `pts` take call `ix`'s arguments as the instance being walked
@@ -12144,6 +12250,10 @@ export function elabRun() {
   elabCandKeys = Map()
   elabPerEnclDecls = Map()
   elabListSigRows = []
+  elabDeferredDecl = []
+  elabDeferredCall = []
+  elabDeferredN = []
+  elabDeferredT = []
   elabListSigOfSet = Map()
   elabListSigNames = []
   elabListSigTys = []
@@ -12429,6 +12539,7 @@ export function elabRun() {
     if elabRepStubbed { stubRows.push(r) }
     r = r + 1
   }
+  elabUntaggedDeferredCheck()
   // A row whose set took the stub rep inside a container, a hole-function member of which no
   // instance reaches, takes the rep that member's default instance (its parameter holes at `i32`)
   // gives; a bare set value stays the stub, built as no body.
