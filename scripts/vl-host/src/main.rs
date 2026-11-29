@@ -1163,6 +1163,11 @@ fn embedded_std_hash() -> String {
 fn gc_engine(collector: Collector, initial: u64) -> Result<Engine> {
     let mut cfg = gc_config(collector);
     cfg.gc_heap_initial_size(initial);
+    // `$VL_FUEL=1` meters the program too (`[fuel] program`); the engine's cache tag keys a fuel
+    // module apart from a plain one.
+    if guest_fuel_on() {
+        cfg.consume_fuel(true);
+    }
     // A program module cached under a pinned level loads on any runner that has it, as the
     // seed's sidecar does; without it the cache key names this CPU and a CI cache misses.
     pin_seed_isa(&mut cfg)?;
@@ -5303,8 +5308,20 @@ fn run_compiled(
     // The instance is dropped: `vl run` runs the start function (the program's top
     // level) and exits. `vl test` needs the instance back to call exports on it, so
     // it goes through `instantiate_program` directly.
-    let _ = instantiate_program(engine, &module, &extern_bool_names(bytes), sink, palette)?;
+    let (store, _) = instantiate_program(engine, &module, &extern_bool_names(bytes), sink, palette)?;
+    report_program_fuel(&store);
     Ok(())
+}
+
+/// Under `$VL_FUEL=1`, print `[fuel] program: <n>` to stderr: the fuel the program's own store
+/// burned running its start function, about one unit per guest instruction, the same on every run
+/// of the same module (`scripts/bench-fuel.vl` ratchets it).
+fn report_program_fuel(store: &Store<()>) {
+    if guest_fuel_on() {
+        if let Ok(left) = store.get_fuel() {
+            eprintln!("[fuel] program: {}", u64::MAX - left);
+        }
+    }
 }
 
 // ── the host floor (`std:fs`, `std:args`, `std:process`, `std:env`) ──────────
@@ -6834,6 +6851,10 @@ fn instantiate_program(
 ) -> Result<(Store<()>, Instance)> {
     let chars: Arc<Mutex<Vec<u8>>> = Arc::default();
     let mut store = Store::new(engine, ());
+    // All the fuel there is, so metering never traps; an engine without fuel refuses, harmlessly.
+    if guest_fuel_on() {
+        let _ = store.set_fuel(u64::MAX);
+    }
     let mut linker = Linker::new(engine);
 
     let s = sink.clone();
