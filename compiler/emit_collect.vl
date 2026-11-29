@@ -1457,10 +1457,29 @@ export function collectFns(stmts: i32[]) {
 // below is idempotent. The paired push is what keeps the two columns the same length.
 function internCloSigKey(key: string, rep: i32) {
   if key == "" { return 0 }
-  if cloSigPosOfKey(key) >= 0 { return 0 }
+  const at = cloSigPosOfKey(key)
+  // A concrete lambda's rep supersedes the synth sentinel, whichever loop interned the key first.
+  if at >= 0 {
+    if rep >= 0 && at < cloSigRepFn.length && cloSigRepFn[at] < 0 {
+      return cloSigRepRefine(at, rep, key)
+    }
+    return 0
+  }
   cloSigPosBy[key] = cloSigKeys.length
   cloSigKeys.push(key)
   cloSigRepFn.push(rep)
+  return 0
+}
+
+// The one write of a key's rep after its push: the synth sentinel refined to a concrete lambda.
+// Monotone by contract: a concrete rep is never replaced, and a second write is an internal fault.
+function cloSigRepRefine(at: i32, rep: i32, key: string) {
+  if at < 0 || at >= cloSigRepFn.length || cloSigRepFn[at] >= 0 {
+    return emitFail(
+      "internal: the $fnsig rep of key " + key + " is written twice",
+    )
+  }
+  cloSigRepFn[at] = rep
   return 0
 }
 
@@ -1578,46 +1597,6 @@ export function collectCloSigs() {
       valSlots.push(v)
     }
   }
-  let fe = 0
-  while fe < fnStmts.length {
-    if valSlots.length > 0 && valSlots[fe] == 0 {
-      fe = fe + 1
-      continue
-    }
-    collectLiftedCloSig(fe, fnStmts[fe])
-    // A closure-returning-closure result: the lambda keys its own sig as the collapsed `>c` but
-    // the inner closure's sig is never minted from a concrete lambda, so `g()(1)` has no
-    // interned signature. Walk the result chain off the lambda's checker type — the same source
-    // the call site reads — and synthesize each result closure's key at rep -1.
-    if cloRetValKind(fe) == "closure" {
-      internCloResultChainTy(nodeTyIxOf(fnStmts[fe]))
-    }
-    fe = fe + 1
-  }
-  // Extended field-closure signatures for index and operator-trap dispatch: an object-field
-  // closure may be void or struct-returning, sigs the value ABI above excludes. Intern each
-  // such field closure's extended key so the member-call site can `ref.cast` to the callee's
-  // real functype. Only fires where the sig is not already value-eligible.
-  let ai = 0
-  while ai < P.nodes.length {
-    const an = nodeAt(ai)
-    if an is ObjLit {
-      const fs = an.objFields
-      let fi = 0
-      while fi < fs.length {
-        const f = nodeAt(fs[fi])
-        if f is FieldInit {
-          const ffe = fieldValueFeOf(f.fiValue)
-          if ffe >= 0 {
-            // The field closure is concrete, so its rep is the lifted function `ffe`.
-            if fnSigKeyOf(ffe) == "" { internCloSigKey(cloSigKeyExt(ffe), ffe) }
-          }
-        }
-        fi = fi + 1
-      }
-    }
-    ai = ai + 1
-  }
   // Closure-arm union signatures: a union with a function-type arm whose program has no
   // concrete closure of that arm's type still needs the arm's `$fnsig` interned, since the
   // narrowed call `call_indirect`s at it. `unionArmSigKeyTy` normalizes to the same key
@@ -1697,6 +1676,49 @@ export function collectCloSigs() {
       return -1
     }
     lf = lf + 1
+  }
+  // The lifted and field closures' sigs come last: the loops above assign the rows their keys name.
+  // A lifted function's key is read right after its own `forceParamMapSlots`, never later: forcing
+  // and reading stay together, or the key names a slot another function forced (D17906).
+  let fe = 0
+  while fe < fnStmts.length {
+    if valSlots.length > 0 && valSlots[fe] == 0 {
+      fe = fe + 1
+      continue
+    }
+    collectLiftedCloSig(fe, fnStmts[fe])
+    // A closure-returning-closure result: the lambda keys its own sig as the collapsed `>c` but
+    // the inner closure's sig is never minted from a concrete lambda, so `g()(1)` has no
+    // interned signature. Walk the result chain off the lambda's checker type — the same source
+    // the call site reads — and synthesize each result closure's key at rep -1.
+    if cloRetValKind(fe) == "closure" {
+      internCloResultChainTy(nodeTyIxOf(fnStmts[fe]))
+    }
+    fe = fe + 1
+  }
+  // Extended field-closure signatures for index and operator-trap dispatch: an object-field
+  // closure may be void or struct-returning, sigs the value ABI above excludes. Intern each
+  // such field closure's extended key so the member-call site can `ref.cast` to the callee's
+  // real functype. Only fires where the sig is not already value-eligible.
+  let ai = 0
+  while ai < P.nodes.length {
+    const an = nodeAt(ai)
+    if an is ObjLit {
+      const fs = an.objFields
+      let fi = 0
+      while fi < fs.length {
+        const f = nodeAt(fs[fi])
+        if f is FieldInit {
+          const ffe = fieldValueFeOf(f.fiValue)
+          if ffe >= 0 {
+            // The field closure is concrete, so its rep is the lifted function `ffe`.
+            if fnSigKeyOf(ffe) == "" { internCloSigKey(cloSigKeyExt(ffe), ffe) }
+          }
+        }
+        fi = fi + 1
+      }
+    }
+    ai = ai + 1
   }
   return 0
 }
@@ -5485,9 +5507,11 @@ function mintPinnedObjLit(objIx: i32, fnIx: i32) {
       internShapeDeepTy(lr)
       return 0
     }
-    // Another literal's row already denoting the instance's record type is this one's too.
+    // The record already has a row at its rep, and this literal is built there: one value, one
+    // layout. Another literal's row denoting the instance's record type is that row too.
     const lro = lr >= 0 && lr < T.tys.length && tyAt(lr) is TyObj
     let known = if lro { structIndexOfTy(lr) } else { -1 }
+    if known < 0 && lro { known = repRowOfTyStruct(lr, sScanLim()) }
     // So is the row a literal of the same record type in another function is built at.
     if known < 0 && lro && !sLitIdRow.has(objIx) {
       known = litIdRowOfSameTy(lr)

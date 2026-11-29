@@ -5,15 +5,15 @@
 set -euo pipefail
 pr=$1
 root=$(git rev-parse --show-toplevel); cd "$root"
-# The host and the seed, from this checkout or, in a worktree that has neither, the main checkout.
+# The host from this checkout or, in a worktree that has none, the main checkout. The seed only
+# from this checkout: another checkout's may predate this tree's compiler/, and a seed that cannot
+# build master would read as the PR's build failure.
 main=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
 pick() { for r in "$root" "$main"; do [ -e "$r/$1" ] && { echo "$r/$1"; return; }; done; }
 vl=$(pick scripts/vl-host/target/release/vl || true)
-seed=$(pick build/vl-compiler.wasm || true)
-[ -n "$vl" ] && [ -n "$seed" ] || {
-  echo "LAND-NO: missing scripts/vl-host/target/release/vl or build/vl-compiler.wasm (in $root or $main)"
-  exit 1
-}
+[ -n "$vl" ] || { echo "LAND-NO: missing scripts/vl-host/target/release/vl (in $root or $main)"; exit 1; }
+seed="$root/build/vl-compiler.wasm"
+[ -e "$seed" ] || { echo "LAND-NO: no seed for this tree (run refresh-compiler.sh)"; exit 1; }
 # Run from copies taken now: a ready-check rebuilding the seed mid-run would otherwise be read
 # half-written. The verdict waits on the originals still matching them.
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
@@ -62,6 +62,13 @@ if printf '%s\n' "$out" | grep -q "Found 0 errors"; then
     [ -e "$main/node_modules" ] && ln -s "$main/node_modules" "$t/node_modules"
     if ! (cd "$t" && VL_STD="$t/std" timeout 600 "$d/host/vl" build compiler/entry.vl \
         -o build/vl-compiler.wasm --compiler "$d/host/seed.wasm" > "$d/build.log" 2>&1); then
+      # A seed that cannot build master either is stale, not evidence against the PR.
+      m="$d/master"; mkdir -p "$m"; git archive origin/master compiler std | tar -x -C "$m"
+      if ! (cd "$m" && VL_STD="$m/std" timeout 600 "$d/host/vl" build compiler/entry.vl \
+          -o "$d/master.wasm" --compiler "$d/host/seed.wasm" > /dev/null 2>&1); then
+        echo "LAND-NO: the seed builds neither master nor the merged tree (stale seed: run refresh-compiler.sh)"
+        exit 1
+      fi
       echo "LAND-NO: the merged tree's compiler does not build:"; tail -5 "$d/build.log" | sed 's/^/  /'
       exit 1
     fi
@@ -75,6 +82,13 @@ if printf '%s\n' "$out" | grep -q "Found 0 errors"; then
   fi
   echo "LAND-OK $sha"
 else
+  # A seed that cannot check master either is stale, not evidence against the PR.
+  m="$d/master-src"; mkdir -p "$m"; git archive origin/master compiler std | tar -x -C "$m"
+  if ! VL_STD="$m/std" "$d/host/vl" check "$m/compiler/entry.vl" --compiler "$d/host/seed.wasm" 2>&1 \
+      | grep -q "Found 0 errors"; then
+    echo "LAND-NO: the seed checks neither master nor the merged tree (stale seed: run refresh-compiler.sh)"
+    exit 1
+  fi
   echo "LAND-NO: master+PR does not typecheck:"
   # Each error block (its message and source lines, not the warnings), then the summary line.
   printf '%s\n' "$out" | awk '/^\[ERROR\]/ { e = 1 } /^\[WARNING\]/ { e = 0 } e' | head -20 | sed 's/^/  /'
