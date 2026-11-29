@@ -1,3 +1,6 @@
+import { tyToStr } from "./check_types"
+import { tyReachesEmptyHole } from "./check_types"
+import { ckLateNote } from "./check_stats"
 // `check_arrow_facts.vl` — the arrow rule's rows (`check_arrow.vl`) read as the facts the storage
 // decision takes at check time: each call through a hole callee, per set the callee holds there,
 // with each member's result at the call's closed argument types. One fact per (call, set); a set
@@ -6,6 +9,8 @@
 
 import {
   ArrayLit,
+  FieldInit,
+  ObjLit,
   BinExpr,
   Call,
   FuncDecl,
@@ -151,6 +156,13 @@ export function arrowFactsBuild(): i32 {
         )
         typed = rs.length > 0
       }
+      let why = "fact"
+      if !closed { why = "notclosed" }
+      if closed && !typed { why = "untyped" }
+      if !arrowArgsClosed(arrowArgsOf(r)) { why = why + "/args-open" }
+      if !arrowPerSetBody(arrowEnclosingFn(hole)) { why = why + "/generic-or-lambda-body" }
+      if !named { why = why + "/unnamed-member" }
+      ckLateNote("ftlate arrowrow " + why + " set " + i32ToStr(st))
       if closed && typed {
         arrowFactNote(hole, st, rs, arrowArgsOf(r))
       } else if covered[rowKey] ?? false {
@@ -162,6 +174,69 @@ export function arrowFactsBuild(): i32 {
     r = r + 1
   }
   return afCall.length
+}
+
+// EXPERIMENT: whether every binding a parameter of declaration `fd` seeds has an established seed
+// fact (every call row joins alike), so the facts for calls in `fd` are complete.
+export function arrowSeedsEstablished(fd: i32): boolean {
+  const f = if fd >= 0 && fd < P.nodes.length { nodeAt(fd) } else { null }
+  if !(f is FuncDecl) { return true }
+  for b in arrowSeedBindsIn(f) {
+    if !i32ListHas(afSeedBind, b) { return false }
+  }
+  return !arrowSeededSlotWritten(f)
+}
+
+// Whether `f` writes a slot of a container a parameter seeds (the parameter, or a list or record
+// literal naming one). A shape test: the slot store's fact is built after check (D17966).
+function arrowSeededSlotWritten(f: FuncDecl): boolean {
+  const xs: i32[] = [f.fnBody]
+  while xs.length > 0 {
+    const x = xs.pop() ?? -1
+    if x < 0 || x >= P.nodes.length { continue }
+    const n = nodeAt(x)
+    if n is BinExpr && n.binOp == "=" {
+      const l = parenPeelIx(n.binLeft)
+      const ln = nodeAt(l)
+      let base = -1
+      if ln is Index { base = parenPeelIx(ln.idxArr) }
+      if ln is Member { base = parenPeelIx(ln.memObj) }
+      if base >= 0 && nodeAt(base) is Ident && arrowSeededByParam(identDeclOf(base), f) { return true }
+    }
+    for c in nodeChildren(x) { xs.push(c) }
+  }
+  return false
+}
+
+function arrowSeededByParam(d: i32, f: FuncDecl): boolean {
+  if d < 0 || d >= P.nodes.length { return false }
+  if i32ListHas(f.fnParams, d) { return true }
+  const dn = nodeAt(d)
+  if !(dn is LetDecl) { return false }
+  const iv = parenPeelIx(dn.letInit)
+  const ivn = if iv >= 0 && iv < P.nodes.length { nodeAt(iv) } else { null }
+  const parts: i32[] = []
+  if ivn is ArrayLit { for e in ivn.arrElems { parts.push(e) } }
+  if ivn is ObjLit {
+    for fi in ivn.objFields {
+      const fn0 = nodeAt(fi)
+      if fn0 is FieldInit { parts.push(fn0.fiValue) }
+    }
+  }
+  for e in parts {
+    const ex = parenPeelIx(e)
+    if ex >= 0 && nodeAt(ex) is Ident && i32ListHas(f.fnParams, identDeclOf(ex)) { return true }
+  }
+  return false
+}
+
+// EXPERIMENT: whether fact `f`'s argument types are settled: none still reaches an open element.
+export function arrowFactArgsSettled(f: i32): boolean {
+  if f < 0 || f >= afArgs.length { return false }
+  for a in afArgs[f] {
+    if a >= 0 && tyReachesEmptyHole(a) { return false }
+  }
+  return true
 }
 
 // The fact ids, in the order built.
@@ -1041,6 +1116,26 @@ function arrowSetCallRows() {
   for c in fnTagCalls() {
     const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
     const s = fnTagCallSetOf(c)
+    if cn is Call && s >= 0 && !arrowHandsSet(cn) {
+      for a in cn.callArgs {
+        const x = parenPeelIx(a)
+        const xn = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
+        if xn is Ident {
+          const d = identDeclOf(x)
+          const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+          if dn is Param && dn.parType < 0 { ckLateNote("ftlate edge param") }
+          if dn is LetDecl {
+            const iv = parenPeelIx(dn.letInit)
+            const ivn = if iv >= 0 && iv < P.nodes.length { nodeAt(iv) } else { null }
+            if ivn is Ident {
+              const d2 = identDeclOf(iv)
+              const d2n = if d2 >= 0 && d2 < P.nodes.length { nodeAt(d2) } else { null }
+              if d2n is Param && d2n.parType < 0 { ckLateNote("ftlate edge seeded") }
+            }
+          }
+        }
+      }
+    }
     if cn is Call && s >= 0 && arrowHandsSet(cn) {
       for m in fnTagMembers(s) {
         const f = nodeAt(m)
