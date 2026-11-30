@@ -6,7 +6,7 @@ import { mapShapeOfTyPeeled } from "./emit_union_atoms"
 // into its own buffer and leaves the emitter's state as found.
 import { irEffectPure, irRhsEffect } from "./ir_effect"
 import { fnEnvIdxOf, readNarrowedBoxToNull } from "./emit_capture_frames"
-import { heapFits, recIsVariant, valtypeHeapIdx } from "./ir_verify"
+import { heapFits, recIsVariant, valtypeFits, valtypeHeapIdx } from "./ir_verify"
 import { rlSlotOfTyOrTwin } from "./emit_shape_rows"
 import { tyRefArrElemOf } from "./emit_map_value_slots"
 import { refRepValtype } from "./ir_verify_facts"
@@ -851,6 +851,7 @@ import {
   emitFail,
   fbOpenIf,
   fbRefNullValtype,
+  fbRefValtype,
   fbValtype,
   fbValtypeNullable,
 } from "./emit_bytes"
@@ -1575,8 +1576,8 @@ function tempAsLocal(v: i32): boolean {
   if r is RGlobalGet && irGlobalReadMiss(r.ggSym, lwGlobalCtx) != "" {
     return false
   }
-  const s = tempSlotFor(v)
-  if s < 0 { return false }
+  // The local is chosen once the writer has built the value (`tempBuiltValtype`).
+  if tempNoLocal(v) { return false }
   tempOpenNote(v)
   // The `let` leaves the stack as it found it, so a value waiting on top stays on top.
   const at0 = wPos()
@@ -1587,7 +1588,7 @@ function tempAsLocal(v: i32): boolean {
   lwTempWriting.pop()
   irLSettle([])
   if !irEffectPure(irRhsEffect(tempRhs(v))) { lwEffLets.push(v) }
-  const ok = tempSlotSet(v, s)
+  const ok = tempSlotTake(v)
   if top && lwLiveEnd.length > 0 { lwLiveEnd[lwLiveEnd.length - 1] = wPos() }
   return ok
 }
@@ -1623,12 +1624,18 @@ function tempGlobalValtype(v: i32): u8[] {
   return out
 }
 
+// Whether temp `v` takes no local under `IR_TEMPS_AS_LOCALS` (`tempSlotFor`), asked before its
+// writer runs.
+function tempNoLocal(v: i32): boolean {
+  if !IR_TEMPS_AS_LOCALS || gConstExprEmit || lwNoTempLocals { return true }
+  if v < 0 || v >= lw.irVars.length || tempNulOf(v) == 6 { return true }
+  return tempRepValtype(v).length == 0
+}
+
 // The local temp `v` would take under `IR_TEMPS_AS_LOCALS`, else -1.
 function tempSlotFor(v: i32): i32 {
-  if !IR_TEMPS_AS_LOCALS || gConstExprEmit || lwNoTempLocals { return -1 }
-  if v < 0 || v >= lw.irVars.length || tempNulOf(v) == 6 { return -1 }
-  const gv = tempGlobalValtype(v)
-  const vt = if gv.length > 0 { gv } else { repLocalValtype(lw.irVars[v].vRep, lw.irVars[v].vTy) }
+  if tempNoLocal(v) { return -1 }
+  const vt = tempBuiltValtype(v, tempRepValtype(v))
   if vt.length == 0 { return -1 }
   const tag = tempTagFor(vt)
   while lwTempTagOf.length <= v {
@@ -1638,6 +1645,29 @@ function tempSlotFor(v: i32): i32 {
   lwTempTagOf[v] = tag
   lwTempVtOf[v] = vt
   return irOnceSlotAt(vt, tag)
+}
+
+// The valtype temp `v`'s local takes by its rep (a plain global's read by its cell's), else empty.
+function tempRepValtype(v: i32): u8[] {
+  const gv = tempGlobalValtype(v)
+  return if gv.length > 0 { gv } else { repLocalValtype(lw.irVars[v].vRep, lw.irVars[v].vTy) }
+}
+
+// Rep valtype `vt`, at the heap type temp `v`'s producer built it at where that does not fit
+// `vt`'s (`irLowerTempBuilt`): the local holds what the writer left, as the stack would.
+function tempBuiltValtype(v: i32, vt: u8[]): u8[] {
+  const h = irLowerTempBuilt(v)
+  if h < 0 || vt.length < 2 || valtypeFits(vt, builtValtype(vt, h)) { return vt }
+  return builtValtype(vt, h)
+}
+
+// Heap type `h` at reference valtype `vt`'s nullability.
+function builtValtype(vt: u8[], h: i32): u8[] {
+  const out: u8[] = []
+  const p = wTarget(out)
+  if vt[0] == 0x64 { fbRefValtype(h) } else { fbRefNullValtype(h) }
+  wTarget(p)
+  return out
 }
 
 // A holder tag for a temp local of valtype `vt`: one a read already freed, else a new one. A tag
