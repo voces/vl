@@ -1825,10 +1825,54 @@ function tempBuiltValtype(v: i32, vt: u8[]): u8[] {
   const h0 = irLowerTempBuilt(v)
   const h1 = if h0 >= 0 { h0 } else { i32At(lwTempLeft, v) }
   const h = if h1 >= 0 { h1 } else { tempTwinFieldHeap(v, vt) }
+  // A map held at another map struct than its type's base: what its source holds.
+  const mv = if h < 0 { tempMapSourceValtype(v) } else { [] }
+  if mv.length > 0 && !valtypeFits(vt, mv) { return mv }
   if h < 0 || vt.length < 2 || valtypeFits(vt, builtValtype(vt, h)) {
     return vt
   }
   return builtValtype(vt, h)
+}
+
+// For map temp `v`, the valtype its writer leaves (D18077): a retag's operand's local, a direct
+// call's declared result; empty for any other temp.
+function tempMapSourceValtype(v: i32): u8[] {
+  if v < 0 || v >= lw.irVars.length { return [] }
+  const k = repOfTy(lw.irVars[v].vTy).rdKind
+  if k != "map" && k != "nulmap" { return [] }
+  const r = tempRhs(v)
+  if r is RRetag && r.rgV is OVar { return varLocalValtype(r.rgV.ov) }
+  if r is RCall { return calleeResultValtype(r.caCallee) }
+  return []
+}
+
+// The valtype variable `u`'s value is held at: a temp's local, a variable's declared local.
+function varLocalValtype(u: i32): u8[] {
+  if u < 0 || u >= lw.irVars.length { return [] }
+  if tempSlotOf(u) >= 0 && u < lwTempVtOf.length { return lwTempVtOf[u] }
+  if isTemp(u) { return [] }
+  const s = varSlot(u)
+  return if s >= 0 { irSlotValtype(s) } else { [] }
+}
+
+// The valtype function `ti` declares its result at (`fRetKind`, `cloRetValSlot`), for a map
+// result; empty for any other.
+function calleeResultValtype(ti: i32): u8[] {
+  if (
+    ti < 0
+    || ti >= fRetVoid.length
+    || ti >= fRetKind.length
+    || fRetVoid[ti] == 1
+  ) {
+    return []
+  }
+  const k = fRetKind[ti]
+  if k != "map" && k != "nulmap" { return [] }
+  const out: u8[] = []
+  const p = wTarget(out)
+  fbValtype(k, cloRetValSlot(ti))
+  wTarget(p)
+  return out
 }
 
 // For field read temp `v`, the struct row its value is stored at (`structIndexOfExpr`) where that
