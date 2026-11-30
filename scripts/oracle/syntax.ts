@@ -149,7 +149,7 @@ export type Expr =
   | { k: "match"; e: Expr; arms: { pats: (Expr | Ty | "_")[]; body: Expr | Stmt[] }[] };
 
 export type Stmt =
-  | { k: "let"; kind: "let" | "const"; name: string; ty: Ty | null; e: Expr | null }
+  | { k: "let"; kind: "let" | "const"; name: string; ty: Ty | null; e: Expr | null; line?: number }
   | { k: "fn"; fn: FnDecl }
   | { k: "type"; name: string; params: string[]; ty: Ty }
   | { k: "expr"; e: Expr }
@@ -219,7 +219,7 @@ export class Parser {
           const name = this.ident();
           const ty = this.eat(":") ? this.ty() : null;
           const e = this.eat("=") ? this.expr() : null;
-          return { k: "let", kind: t.v as "let" | "const", name, ty, e };
+          return { k: "let", kind: t.v as "let" | "const", name, ty, e, line: t.line };
         }
         case "function": {
           this.i++;

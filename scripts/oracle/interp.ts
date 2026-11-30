@@ -3,6 +3,9 @@
 // run ends besides normal output: `Trap` (the spec says the program traps), `TypeFault`
 // (a value reached a place its type forbids, so the checker accepted an unsound program
 // or this interpreter is wrong) and `Unsupported` (outside the subset: no verdict).
+// One fact comes from the checker, not this file: whether a literal binding's adoption stood
+// (`undoneAdoptions`, `keptAdoptions`). D2996 makes that depend on whether the program checks
+// again under the adopted type, which an interpreter cannot decide. Every type it reads is its own.
 
 import { Expr, FnDecl, parse, Stmt, Ty, Unsupported } from "./syntax.ts";
 
@@ -75,6 +78,25 @@ const declaredFields = new WeakMap<object, Set<string>>();
 // Records a binding holds: shared, so a delivery into a wider record type cannot rebuild their
 // numbers in place; a read through each handle converts at that handle's type instead.
 const held = new WeakSet<object>();
+// The one fact the oracle takes from the checker: the literal bindings whose adoption D2996's
+// re-check undid, as `<line>:<name>` (scripts/oracle/adoptions.txt). Whether a binding adopts
+// depends on whether the rest of the program checks under the adopted type, which an
+// interpreter cannot decide; every type the oracle reads is still its own.
+export const undoneAdoptions = new Set<string>();
+// The kept ones, `<line>:<name>` to the delivery type the binding adopted, which is its type from
+// its declaration on, as if written as its annotation (D3339 (A): "before the delivery and after").
+export const keptAdoptions = new Map<string, string>();
+const adoptedTys = new Map<string, Ty | null>();
+function adoptedTy(spelling: string): Ty | null {
+  if (!adoptedTys.has(spelling)) {
+    let t: Ty | null = null;
+    // A spelling with an internal name (`Ob$m…`) names no type the program declares: not read.
+    if (spelling.includes("$")) { adoptedTys.set(spelling, null); return null; }
+    try { const p = parse(`type __Adopted = ${spelling}`); if (p[0]?.k === "type") t = p[0].ty; } catch { /* unparsed: no annotation */ }
+    adoptedTys.set(spelling, t);
+  }
+  return adoptedTys.get(spelling)!;
+}
 // The empty literal a list was built from: the program's writes into it fix its element (D18027).
 const siteOf = new WeakMap<object, object>();
 export class Fn { constructor(public decl: FnDecl, public env: Env) {} }
@@ -922,7 +944,9 @@ export class Interp {
         const o = this.staticTy(e.e, env, depth + 1);
         if (!o || mentionsParam(o, env)) return null;
         // Through a union, the one record arm that names the field (a read under `is` reaches it).
-        const recs = this.unionArms(o, env).filter((a) => a.k === "rec" && a.fields.some((x) => x.name === e.name));
+        let arms: Ty[];
+        try { arms = this.unionArms(o, env); } catch { return null; }
+        const recs = arms.filter((a) => a.k === "rec" && a.fields.some((x) => x.name === e.name));
         if (recs.length !== 1) return null;
         const r = recs[0] as Extract<Ty, { k: "rec" }>;
         const f = r.fields.find((x) => x.name === e.name);
@@ -1126,6 +1150,8 @@ export class Interp {
     this.tick();
     switch (s.k) {
       case "let": {
+        const adopted = !s.ty && s.e && s.e.k === "obj" ? keptAdoptions.get(`${s.line}:${s.name}`) : undefined;
+        if (adopted) { const t = adoptedTy(adopted); if (t) s = { ...s, ty: t }; }
         if (env.vars.has(s.name) && env.vars.get(s.name)!.v !== undefined) {
           // S3.3 refuses a redeclaration in one scope; a hoisted std import is the one exception.
         }
@@ -1140,8 +1166,9 @@ export class Interp {
         const tree = s.kind === "const" && !s.ty && s.e && isConstTree(s.e) && (treeHas(s.e, "float") || treeHas(s.e, "radix")) ? s.e : undefined;
         env.pending.delete(s.name);
         // A binding that holds only a literal adopts its deliveries' record type (DECISIONS.md "Record
-        // covariance: only a fresh value widens", D3339 (A)), so it is rebuilt in place; any other is held.
-        if (v instanceof Rec && !(s.e && s.e.k === "obj")) held.add(v);
+        // covariance: only a fresh value widens", D3339 (A)), so it is rebuilt in place, unless the
+        // checker undid the adoption (`undoneAdoptions`); any other record is held.
+        if (v instanceof Rec && (!(s.e && s.e.k === "obj") || undoneAdoptions.has(`${s.line}:${s.name}`))) held.add(v);
         const unset = !s.e && s.kind === "let";
         env.vars.set(s.name, { v, ty: s.ty, mut: s.kind === "let", tree, init: s.ty || !s.e ? undefined : s.e, unset, modUnset: unset && this.depth === 0 });
         return;
