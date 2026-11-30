@@ -255,7 +255,32 @@ or are listed as a disagreement between P3 and the shadow, which is read before 
    a parameter, a field and a list element of a two-member set; a `sig2` variant calls one value at
    two signatures, so Bundle's dispatch is priced too. It lands before R2a with its baseline
    written on master as it stands, so R2a's change on it is a graded number.
+5. **A compile-cost case R2 must measure: [D18100](inventory/D18100.md)** (coordinator,
+   2026-11-30). One function-typed value anywhere raises every function's build fuel by about
+   16%, and the self-compile's L2 by 6.5 to 7.5%. R2 reads the row's two programs and its
+   200/400/800 ratio before and after, beside the value-call bench's runtime reading.
 
 Each PR carries the `sweep` label as a compiler change. None needs a fuel ledger line, because the
 pass does not run unarmed. Say so in the PR body, with `self-compile-time.sh`'s reading as the
 proof.
+
+## 9. Code outside the corpus that relies on `sig2`
+
+The review asks how much code outside the corpus calls one function value at two signatures: a
+class with |S| ≥ 2, which Bundle's dispatch carries today and all-closure storage traps on (P3's
+688). This is input for the owner's trade-off, not a ruling (coordinator, 2026-11-30). Measured on
+master `f5fcd887e`, by inspection of every function-typed place.
+
+| code | function-typed places | calls through them | `sig2` classes | programs that change or are refused |
+| --- | --- | --- | --- | --- |
+| `std/` (20 modules, 365 functions, 32 generic) | 7 callback parameters of generic `array.vl` functions (`some`, `every`, `reduce`, `mapIndexed`, `retain`, `sort`, `sorted`); `test.vl`'s `body` parameters and its three `(() => void)[]` lists | 11 in `array.vl`, 5 in `test.vl` | **0** | **0** |
+| emoji-sheep-tag | not measured | — | — | — |
+
+- **`std/`:** every function-typed place has one written signature at each instance: a callback
+  parameter is `(T) => boolean`, `(A, T) => A` and the like inside a generic, and `test.vl` holds only
+  `() => void`. No function is held in a binding and called at a second signature, so no class has
+  |S| ≥ 2. A caller can still build one from std, by handing one held function value to two
+  instances, but that is the caller's program, and the corpus and P3 count it, not std.
+- **emoji-sheep-tag** (`voces/emoji-sheep-tag`, the Track B consumer): not measured, because this
+  session could not attach the repository. The measurement is the same inspection over its `.vl`
+  files once the owner adds the repository to a session, or R1's shadow once it runs (coordinator ruling: the shadow), `verdict=sig2` per class (§5), counted per program.
