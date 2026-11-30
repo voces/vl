@@ -2,11 +2,10 @@
 // operator function), `in`, unary operators, `as` casts and `is` tests.
 
 import { wsSlotTestNote } from "./check_width"
-import { rowSettledByDefault } from "./check_hole_links"
 import { nodeLineOf } from "./check_capture_loss"
 import {
   isOpenMemberOf,
-  listTyUnwritten,
+  listElemUnbound,
   openMemberRows,
 } from "./check_leaf_steps"
 import { arrDefRowServed, noteVacuousIs } from "./check_hole_links"
@@ -89,6 +88,7 @@ import {
 import {
   elabCallDeclNote,
   elabCapAlwaysTestNote,
+  elabCapAtDefault,
   elabCapDeadTestNote,
   elabCapIsNote,
   elabCapKey,
@@ -187,12 +187,7 @@ import {
   tySoleListMember,
 } from "./check_cstr_rows"
 import { curFnDeclIx, inferQuiet, tpEnvNames, tpEnvTys } from "./check_cursor"
-import {
-  ctnBindingDeclOf,
-  ctnWrRecvPut,
-  unboundDefaultTy,
-  wrDstDeclPut,
-} from "./check_decl_scan"
+import { ctnBindingDeclOf, ctnWrRecvPut, wrDstDeclPut } from "./check_decl_scan"
 import {
   daIsUnassignedSid,
   daLive,
@@ -3215,21 +3210,19 @@ function isFixedListApartInInstance(
   ) {
     return false
   }
-  if !(tyAt(ot) is TyArray) || !(tyAt(chk) is TyArray) || listTyUnwritten(ot) {
+  if !(tyAt(ot) is TyArray) || !(tyAt(chk) is TyArray) || listElemUnbound(ot) {
     return false
   }
   const keyed = keyedParamOf(obj, ot)
   if tyHasHole(ot) || tyHasTyVar(ot) || keyed == 0 { return false }
-  if keyed == 1 && listTestOwnerEmptyLitArg(ix) >= 0 { return false }
-  // An unwritten list may reach a generic instance away from the default, through a pin the
-  // narrowing made, so a generic parameter answers only where no call hands it an open list.
-  if keyed == 2 && listTestOwnerOpenArg(ix, false) >= 0 { return false }
+  // An empty literal shares the instance its parameter's binding keys, so its call answers there.
+  if listTestOwnerEmptyLitArg(ix) >= 0 { return false }
   return tyTestApart(ot, chk)
 }
 
 // How `x` reads a parameter whose instance is keyed by the list `ot` it is handed: 1 an
-// un-annotated one, 2 one a type parameter types unless `ot`'s element is the unbound default (the
-// key an unwritten list leaves it at too, D18003), else 0.
+// un-annotated one, 2 one a type parameter types at an instance no call reaches at its default,
+// else 0. A list nothing writes keys its own instance at its row (`elabOpenArgEntries`).
 function keyedParamOf(x: i32, ot: i32): i32 {
   const r = parenPeelIx(x)
   if r < 0 || r >= P.nodes.length || !(nodeAt(r) is Ident) { return 0 }
@@ -3239,13 +3232,12 @@ function keyedParamOf(x: i32, ot: i32): i32 {
   if !(dn is Param) { return 0 }
   if dn.parType < 0 { return 1 }
   const o = tyAt(ot)
-  if !(o is TyArray) || !tyHasTyVar(nodeTyIxOf(d)) { return 0 }
-  return if tySame(tyElemOf(o), unboundDefaultTy()) { 0 } else { 2 }
+  return if o is TyArray && tyHasTyVar(nodeTyIxOf(d)) && !elabCapAtDefault() { 2 } else { 0 }
 }
 
-// The storage of `x`, a read an enclosing test narrowed, where it is an unwritten list or an
-// un-annotated parameter's hole that may hold one, tested by list type `chk`; else -1. Vacuity is a
-// property of the value, so the narrowing does not make such a test impossible (D18001).
+// The storage of `x`, a read an enclosing test narrowed, where it is an unwritten list, or a
+// parameter a hole or a type parameter types that may hold one, tested by list type `chk`; else -1.
+// Vacuity is a property of the value, so the narrowing does not make such a test impossible.
 function narrowedUnwrittenStore(x: i32, chk: i32): i32 {
   if (
     elabCapLive()
@@ -3259,14 +3251,14 @@ function narrowedUnwrittenStore(x: i32, chk: i32): i32 {
   if r < 0 || r >= P.nodes.length { return -1 }
   const st = operandDeclaredTy(r)
   if st < 0 || st >= T.tys.length { return -1 }
-  if tyIsParamHole(st) { return st }
-  return if listTyUnwritten(st) { st } else { -1 }
+  if tyIsParamHole(st) || tyListOfTyVar(st) { return st }
+  return if tyAt(st) is TyArray && listElemUnbound(st) { st } else { -1 }
 }
 
 // Tests `is` node `ix` over the narrowed read `x` of unwritten storage `st` as the storage itself:
-// vacuously, once the program's end finds it still unwritten; a hole's instances answer for it.
+// vacuously, once the program's end finds it still unwritten; a parameter's instances answer for it.
 function isVacuousUnderNarrowing(x: i32, ix: i32, st: i32, chk: i32) {
-  if tyIsParamHole(st) { return 0 }
+  if tyIsParamHole(st) || tyListOfTyVar(st) { return 0 }
   operandAtDeclared(x, st)
   const om = isOpenMemberOf(st, chk)
   if om < 0 { return 0 }
@@ -3413,17 +3405,6 @@ function listTestOwnerOpenArg(ix: i32, apartOnly: boolean): i32 {
   return -1
 }
 
-// Whether list test `ix` tests a parameter its function annotates, which a type parameter binds.
-function listTestOwnerTyParam(ix: i32): boolean {
-  const o = i32ListIndexOf(listIsOwnNode, ix)
-  if o < 0 || listIsOwnDecl[o] < 0 { return false }
-  const dn = nodeAt(listIsOwnDecl[o])
-  const pos = listIsOwnPos[o]
-  if !(dn is FuncDecl) || pos < 0 || pos >= dn.fnParams.length { return false }
-  const pn = nodeAt(dn.fnParams[pos])
-  return pn is Param && pn.parType >= 0
-}
-
 // The first empty list literal a call of the function owning list test `ix` hands at the tested
 // parameter, or -1.
 function listTestOwnerEmptyLitArg(ix: i32): i32 {
@@ -3453,7 +3434,7 @@ function listApartMayBeEmpty(ix: i32): boolean {
   const pos = if o >= 0 { listIsOwnPos[o] } else { -1 }
   let q = 0
   while q < listIsApartIx.length {
-    if listIsApartIx[q] == ix && !rowSettledByDefault(listIsApartRow[q]) {
+    if listIsApartIx[q] == ix && !listElemUnbound(listIsApartRow[q]) {
       if !callHandsFilledList(listIsApartCall[q], d, pos) { return true }
     }
     q = q + 1
@@ -3484,7 +3465,7 @@ function listArgOpen(a: i32): boolean {
   if an is ArrayLit && an.arrElems.length == 0 { return true }
   const at = nodeTyIxOf(a)
   if at < 0 || at >= T.tys.length || !(tyAt(at) is TyArray) { return false }
-  return !tyHasTyVar(at) && (tyHasHole(at) || rowSettledByDefault(at))
+  return !tyHasTyVar(at) && (tyHasHole(at) || listElemUnbound(at))
 }
 
 // The position of the parameter of function `decl` that operand `ix` reads, through field reads;
@@ -3517,7 +3498,7 @@ export function settleListIsPins() {
   // A disjoint pin whose list the unbound default settled is an open list after all.
   let q = 0
   while q < listIsApartIx.length {
-    if rowSettledByDefault(listIsApartRow[q]) {
+    if listElemUnbound(listIsApartRow[q]) {
       let k = 0
       while k < listIsPinIx.length && listIsPinIx[k] != listIsApartIx[q] {
         k = k + 1
@@ -3534,7 +3515,7 @@ export function settleListIsPins() {
   // The refusal names a disjoint pin that stayed one.
   q = 0
   while q < listIsApartIx.length {
-    if !rowSettledByDefault(listIsApartRow[q]) {
+    if !listElemUnbound(listIsApartRow[q]) {
       let k = 0
       while k < listIsPinIx.length && listIsPinIx[k] != listIsApartIx[q] {
         k = k + 1
@@ -3556,26 +3537,15 @@ export function settleListIsPins() {
     const mixed = listIsPinFixed[k] > 0
       && (listIsPinOther[k] > 0
       || openArg >= 0 && listApartMayBeEmpty(ix))
-    // An open call keys its own instance unless one binding serves both: a type parameter's
-    // default, or an empty literal taking its parameter's row.
+    // An open call keys its own instance, at its own row, unless an empty literal takes its
+    // parameter's row and so shares the fixed call's binding.
     const litAt = listTestOwnerEmptyLitArg(ix)
-    const tpOwned = listTestOwnerTyParam(ix)
-    if listIsPinFixed[k] > 0 && (noOpen || litAt < 0 && !tpOwned) {
+    if listIsPinFixed[k] > 0 && (noOpen || litAt < 0) {
       listIsFixedReachSet.push(ix)
     }
     if allApart && noOpen {
       listIsNeverSet.push(ix)
       settleIsNever(ix)
-    } else if mixed && tpOwned {
-      const openAt = if listIsPinOther[k] > 0 { listIsPinOtherAt[k] } else { openArg }
-      tErr(
-        "this call hands a list whose element type is fixed, which the `is` test at line "
-          + i32ToStr(nodeLineOf(ix))
-          + " can never match, while the call at line "
-          + i32ToStr(nodeLineOf(openAt))
-          + " hands one it can; one body cannot answer both yet — annotate the parameter",
-        listIsPinAt[k],
-      )
     } else if mixed && litAt >= 0 {
       tErr(
         "this call hands a list whose element type is fixed, which the `is` test at line "
@@ -3862,7 +3832,8 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
         // An instance handed a list nothing writes tests it vacuously, as the program's end does.
         const unwritten = elabCapLive()
           && tyAt(chkTy) is TyArray
-          && listTyUnwritten(objTy)
+          && tyAt(objTy) is TyArray
+          && listElemUnbound(objTy)
         const rt = if settledNow { om } else if unwritten { objTy } else if isFloatIntLitTest(objTy, chkTy) { chkTy } else { isRecvMemberOf(objTy, tested) }
         // A list test every pin settled as `never` stays so through an instance's recheck.
         const pinNever = listIsPinNever(ix)

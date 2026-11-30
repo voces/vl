@@ -3,7 +3,8 @@
 # compiles and runs it, the oracle grades it, and fnval_report.ts groups what does not agree by axis
 # tuple.
 #
-#   scripts/oracle/fnval-check.sh [--set pairwise|all] [--keep DIR] [--gate] [--write-baseline]
+#   scripts/oracle/fnval-check.sh [--set pairwise|all|none] [--compose N] [--seed S] [--keep DIR]
+#                                 [--gate] [--write-baseline] [--nightly]
 #
 # Without `--gate` it reports and exits 0. `--gate` is the gate.sh row, rep-fuzz-check.sh's
 # contract over the axis tuples: the failing cells known.txt does not track, as `CLASS<TAB>tuple`,
@@ -12,6 +13,9 @@
 # clause-1 find, filed and tracked in known.txt or fixed. A CHECK cell (a check refusal of a
 # program the oracle runs) is not baselined; their share is capped at FNVAL_CHECK_MAX_PCT.
 # `--write-baseline` rewrites the baseline from this run, refusing while an unsound line is new.
+# `--nightly` (fuzz-nightly.yml, with `--set all --compose N --seed S`) has no baseline: it fails on
+# a MISMATCH, TRAP or INVALID-WASM cell known.txt does not track, or on a shape rule matching past
+# max(2n, n + 4) of its last reading `n`, and reports the rest.
 # Exit 0 green, 1 red, 2 on setup failure. Requires a fresh seed (scripts/refresh-compiler.sh).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -20,12 +24,18 @@ SET=pairwise
 KEEP=""
 GATE=0
 WRITE=0
+NIGHTLY=0
+COMPOSE=0
+GSEED=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --set) SET="$2"; shift 2 ;;
     --keep) KEEP="$2"; shift 2 ;;
     --gate) GATE=1; shift ;;
     --write-baseline) GATE=1; WRITE=1; shift ;;
+    --nightly) NIGHTLY=1; shift ;;
+    --compose) COMPOSE="$2"; shift 2 ;;
+    --seed) GSEED="$2"; shift 2 ;;
     *) echo "unknown arg: $1"; exit 2 ;;
   esac
 done
@@ -51,13 +61,32 @@ WORK="${KEEP:-$(mktemp -d)}"
 [ -n "$KEEP" ] || trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/cases" "$WORK/out"
 
-deno run -A scripts/oracle/gen_fnval.ts "$WORK/cases" --set "$SET" || exit 2
+deno run -A scripts/oracle/gen_fnval.ts "$WORK/cases" --set "$SET" --compose "$COMPOSE" --seed "$GSEED" || exit 2
 find "$WORK/cases" -maxdepth 1 -name '*.vl' -print0 | sort -z \
   | xargs -0 -n 2000 "$VL" run --batch --out-dir "$WORK/out" --compiler "$SEED_WASM" >/dev/null \
   || { echo "fnval: vl run --batch failed"; exit 2; }
 deno run -A scripts/oracle/oracle.ts diff "$WORK/cases" "$WORK/out" --json "$WORK/verdicts.jsonl" >/dev/null
 deno run -A scripts/oracle/fnval_report.ts "$WORK/cases" "$WORK/out" "$WORK/verdicts.jsonl" \
-  --tsv "$WORK/failing.tsv" --classes "$WORK/classes.tsv" || exit 2
+  --tsv "$WORK/failing.tsv" --classes "$WORK/classes.tsv" | tee "$WORK/report.txt"
+[ "${PIPESTATUS[0]}" = 0 ] || exit 2
+if [ "$NIGHTLY" = 1 ]; then
+  unsound=$(grep -E $'^(MISMATCH|TRAP|INVALID-WASM)\t' "$WORK/classes.tsv" || true)
+  echo "fnval nightly: composition seed $GSEED, $(grep -c . "$WORK/classes.tsv" || true) failing cell(s) known.txt does not track"
+  rc=0
+  if [ -n "$unsound" ]; then
+    echo "fnval nightly: clause-1 cell(s) no row tracks: file each and list it in known.txt:"
+    echo "$unsound" | sed 's/^/    ! /'
+    rc=1
+  fi
+  # A shape rule that grew past its last reading may be absorbing a new mechanism: ablate its new
+  # cells, then file them or raise the rule's reading in known.txt.
+  if grep -q ' GREW$' "$WORK/report.txt"; then
+    echo "fnval nightly: shape rule(s) grew past their last reading in known.txt:"
+    grep ' GREW$' "$WORK/report.txt" | sed 's/^/    ! /'
+    rc=1
+  fi
+  exit "$rc"
+fi
 [ "$GATE" = 1 ] || exit 0
 
 total=$(find "$WORK/cases" -maxdepth 1 -name 'fv_*.vl' | wc -l)

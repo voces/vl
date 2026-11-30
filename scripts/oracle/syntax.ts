@@ -136,7 +136,7 @@ export type Expr =
   | { k: "obj"; fields: { name: string; e: Expr }[] }
   | { k: "un"; op: string; e: Expr }
   | { k: "bin"; op: string; l: Expr; r: Expr }
-  | { k: "assign"; op: string; target: Expr; e: Expr }
+  | { k: "assign"; op: string; target: Expr; e: Expr; line: number }
   | { k: "incdec"; op: string; prefix: boolean; target: Expr }
   | { k: "call"; f: Expr; args: { name: string | null; e: Expr }[]; line: number }
   | { k: "member"; e: Expr; name: string; opt: boolean }
@@ -149,9 +149,9 @@ export type Expr =
   | { k: "match"; e: Expr; arms: { pats: (Expr | Ty | "_")[]; body: Expr | Stmt[] }[] };
 
 export type Stmt =
-  | { k: "let"; kind: "let" | "const"; name: string; ty: Ty | null; e: Expr | null }
+  | { k: "let"; kind: "let" | "const"; name: string; ty: Ty | null; e: Expr | null; line?: number }
   | { k: "fn"; fn: FnDecl }
-  | { k: "type"; name: string; params: string[]; ty: Ty }
+  | { k: "type"; name: string; params: string[]; ty: Ty; nominal?: boolean }
   | { k: "expr"; e: Expr }
   | { k: "return"; e: Expr | null }
   | { k: "break"; label: string | null }
@@ -219,7 +219,7 @@ export class Parser {
           const name = this.ident();
           const ty = this.eat(":") ? this.ty() : null;
           const e = this.eat("=") ? this.expr() : null;
-          return { k: "let", kind: t.v as "let" | "const", name, ty, e };
+          return { k: "let", kind: t.v as "let" | "const", name, ty, e, line: t.line };
         }
         case "function": {
           this.i++;
@@ -234,9 +234,10 @@ export class Parser {
           const name = this.ident();
           const params = this.tparams();
           this.want("=");
-          // T10.2: a nominal type is erased, so at run time it is its representation.
-          this.eat("new");
-          return { k: "type", name, params, ty: this.ty() };
+          // T10.2: a nominal type is erased, so at run time it is its representation; only a
+          // union's width arm reads that it was declared `new`.
+          const nominal = this.eat("new");
+          return { k: "type", name, params, ty: this.ty(), nominal };
         }
         case "flat": case "class": case "interface": case "enum": case "async": case "try": case "throw":
           throw new Unsupported(t.v);
@@ -430,8 +431,8 @@ export class Parser {
     const l = this.binary(0);
     for (const op of ["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", ">>>="]) {
       if (this.at(op) && this.peek().k === "p") {
-        this.i++;
-        return { k: "assign", op, target: l, e: this.expr() };
+        const line = this.t[this.i++].line;
+        return { k: "assign", op, target: l, e: this.expr(), line };
       }
     }
     return l;
