@@ -1268,16 +1268,35 @@ function tempSlotOf(v: i32): i32 {
 // of its rep's valtype, which a use reads back (`irLOpnd`). False, writing nothing, at a rep with
 // no valtype, which stays on the stack.
 function tempAsLocal(v: i32): boolean {
-  // A boxed nullable's value may be the box's non-null ref, which its local cannot say.
-  if lwNoTempLocals || tempNulOf(v) == 4 { return false }
-  const vt = repLocalValtype(lw.irVars[v].vRep, lw.irVars[v].vTy)
-  if vt.length == 0 { return false }
-  const s = irOnceSlotAt(vt, -2 - lwTempTagN)
-  lwTempTagN = lwTempTagN + 1
+  // A read of a global no index holds is one its consumer writes in its own way (a literal's).
+  const r = tempRhs(v)
+  if r is RGlobalGet && irGlobalReadMiss(r.ggSym, lwGlobalCtx) != "" { return false }
+  const s = tempSlotFor(v)
+  if s < 0 { return false }
   tempOpenNote(v)
   lwSeq = []
   if lw.irInlOwn < 0 { tempRhsWrite(v) } else { tempRhsWriteInl(v) }
   irLSettle([])
+  return tempSlotSet(v, s)
+}
+
+// The local temp `v` would take under `IR_TEMPS_AS_LOCALS`, else -1. A boxed nullable's value may
+// be the box's non-null ref, which its local cannot say.
+function tempSlotFor(v: i32): i32 {
+  if !IR_TEMPS_AS_LOCALS || gConstExprEmit || lwNoTempLocals { return -1 }
+  if tempNulOf(v) == 4 { return -1 }
+  const vt = repLocalValtype(lw.irVars[v].vRep, lw.irVars[v].vTy)
+  if vt.length == 0 { return -1 }
+  const s = irOnceSlotAt(vt, -2 - lwTempTagN)
+  lwTempTagN = lwTempTagN + 1
+  return s
+}
+
+// Sets the value just written for temp `v` into its local; false, writing nothing, without one.
+function tempSlotTake(v: i32): boolean { return tempSlotSet(v, tempSlotFor(v)) }
+
+function tempSlotSet(v: i32, s: i32): boolean {
+  if s < 0 { return false }
   fbLocalSet(s)
   while lwTempSlot.length <= v { lwTempSlot.push(-1) }
   lwTempSlot[v] = s
@@ -1343,6 +1362,13 @@ export function irLOpnd(o: Opnd) {
         if !takeUse(v) { return irLMiss("non-stack temp: used twice") }
         if !liveTake(v) { return irLMiss("stack value read out of order") }
         lwSeq.push(v)
+        return 0
+      }
+      // A valued statement's value its local holds (`livePush`).
+      if !isTemp(v) && tempSlotOf(v) >= 0 {
+        if !takeUse(v) { return irLMiss("non-stack temp: used twice") }
+        fbLocalGet(tempSlotOf(v))
+        if tempNonNull(v) { fbRefAsNonNull() }
         return 0
       }
       if isTemp(v) {
@@ -1446,7 +1472,7 @@ let lwRootRuns: i32[] = []
 // Whether variable `v` is on the stack already, or a temp defined ahead of every effect in `effs`.
 function aheadOfEffects(v: i32, effs: Opnd[]): boolean {
   if v < 0 || v >= lwStackVal.length { return false }
-  if lwStackVal[v] { return true }
+  if lwStackVal[v] || tempSlotOf(v) >= 0 { return true }
   if !isTemp(v) { return false }
   for e in effs {
     if e is OVar && e.ov <= v { return false }
@@ -1454,8 +1480,9 @@ function aheadOfEffects(v: i32, effs: Opnd[]): boolean {
   return true
 }
 
-// Puts value `v`, just written, on the live stack.
+// Puts value `v`, just written, on the live stack; under `IR_TEMPS_AS_LOCALS`, into its local.
 function livePush(v: i32) {
+  if tempSlotTake(v) { return 0 }
   lwStackVal[v] = true
   lwLive.push(v)
   lwLiveEnd.push(wPos())
@@ -3695,6 +3722,7 @@ function adoptBankedRows(sp: i32) {
 function plainVarLocal(o: Opnd): i32 {
   if !(o is OVar) || isTemp(o.ov) { return -1 }
   if o.ov < lwStackVal.length && lwStackVal[o.ov] { return -1 }
+  if tempSlotOf(o.ov) >= 0 { return -1 }
   const s = varSlot(o.ov)
   if s < 0 { return -1 }
   return s
@@ -5591,6 +5619,7 @@ function structEqOnceSide(o: Opnd): boolean { return o is OVar && isTemp(o.ov) }
 function structEqSideLocal(o: Opnd): i32 {
   if !(o is OVar) || isTemp(o.ov) { return -1 }
   if o.ov < lwStackVal.length && lwStackVal[o.ov] { return -1 }
+  if tempSlotOf(o.ov) >= 0 { return -1 }
   return varSlot(o.ov)
 }
 
@@ -5738,6 +5767,7 @@ function payReadsAfterHeadAt(v: Opnd, seen: i32[]): boolean {
   if i32ListHas(seen, v.ov) { return true }
   seen.push(v.ov)
   if v.ov >= 0 && v.ov < lwStackVal.length && lwStackVal[v.ov] { return false }
+  if tempSlotOf(v.ov) >= 0 { return true }
   if !isTemp(v.ov) { return varSlot(v.ov) >= 0 }
   // A temp is written where it is read; its operands, in turn, must hold no statement.
   for o in irRhsOpnds(tempRhs(v.ov)) {
@@ -5935,7 +5965,13 @@ function cond(o: Opnd, pending: i32[]) {
 
 // The stack-order precondition: the temps a node's operands consumed are the ones its body
 // defined since the previous node, in definition order.
-export function irLSettle(pending: i32[]) {
+export function irLSettle(pending0: i32[]) {
+  // A temp in its local was consumed by a read the order does not constrain.
+  const pending: i32[] = []
+  for v in pending0 {
+    if tempSlotOf(v) < 0 { pending.push(v) }
+  }
+  while pending0.length > 0 { pending0.pop() }
   if lwSeq.length != pending.length {
     irLMiss("non-stack temp: out of order")
   } else {
@@ -5945,7 +5981,6 @@ export function irLSettle(pending: i32[]) {
       i = i + 1
     }
   }
-  while pending.length > 0 { pending.pop() }
   lwSeq = []
   return 0
 }
@@ -6838,7 +6873,7 @@ function stageLeadOf(cs: Opnd[], pending: i32[]): i32[] {
   for c in cs { condTemps(c, inCond) }
   // A temp another pending temp's definition reads is written inside that one, not staged.
   for v in pending {
-    if v >= 0 && v < lwStackVal.length && !lwStackVal[v] {
+    if v >= 0 && v < lwStackVal.length && !lwStackVal[v] && tempSlotOf(v) < 0 {
       for o in irRhsOpnds(lwTempRhs[v]) {
         if o is OVar { readBy[o.ov] = true }
       }
@@ -6860,7 +6895,7 @@ function stageLeadOf(cs: Opnd[], pending: i32[]): i32[] {
     const v = pending[i]
     if !readBy.has(v) {
       roots.push(v)
-      if !lwStackVal[v] {
+      if !lwStackVal[v] && tempSlotOf(v) < 0 {
         // A root's definition reads above the roots already staged below it, which stay there.
         lwRootRuns.push(lwRootRun)
         lwRootRun = rootsFloor(lwLive, lwFloor, roots) - lwFloor
@@ -6963,7 +6998,7 @@ function condTemps(c: Opnd, into: {[i32]: boolean}) {
   }
   into[c.ov] = true
   if c.ov < lwStackVal.length && lwStackVal[c.ov] { return 0 }
-  if !isTemp(c.ov) { return 0 }
+  if tempSlotOf(c.ov) >= 0 || !isTemp(c.ov) { return 0 }
   for o in irRhsOpnds(lwTempRhs[c.ov]) { condTemps(o, into) }
   return 0
 }
