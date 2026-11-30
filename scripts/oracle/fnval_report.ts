@@ -29,6 +29,16 @@ function knownCells(): Set<string> {
   return new Set(lines.map((l) => l.split("#")[0].trim()).filter((l) => /^f[vc]_/.test(l)));
 }
 
+// The filed shapes known.txt states as `fnval <row> <CLASS> <cell-regex> [<message-regex>]`: a
+// composed cell (`fc_`) is named by its seed, so its row is found by its shape, not its name.
+function knownRules(): { row: string; cls: string; cell: RegExp; msg: RegExp }[] {
+  const lines = Deno.readTextFileSync(new URL("./known.txt", import.meta.url)).split("\n");
+  return lines.map((l) => l.split("#")[0].trim()).filter((l) => l.startsWith("fnval ")).map((l) => {
+    const [, row, cls, cell, msg] = l.split(/\s+/);
+    return { row, cls, cell: new RegExp(cell), msg: new RegExp(msg ?? "") };
+  });
+}
+
 // The gate's class of a failing cell, from its verdict and the compiler's first message.
 function classOf(verdict: string, msg: string): string {
   if (verdict === "DISAGREE" || verdict === "UNSOUND" || verdict === "FILED-WRONG") return "MISMATCH";
@@ -75,8 +85,11 @@ if (rows.length > 0) {
 const classes = flag("--classes");
 if (classes) {
   const known = knownCells();
-  const lines = rows.filter((r) => !known.has(r.cell)).map((r) => `${classOf(r.verdict, r.msg)}\t${r.cell.startsWith("fc_") ? r.cell : r.tuple}`);
-  const tracked = rows.filter((r) => known.has(r.cell)).length;
+  const rules = knownRules();
+  const filed = (r: { cell: string; verdict: string; msg: string }) =>
+    known.has(r.cell) || rules.some((u) => u.cls === classOf(r.verdict, r.msg) && u.cell.test(r.cell) && u.msg.test(r.msg));
+  const lines = rows.filter((r) => !filed(r)).map((r) => `${classOf(r.verdict, r.msg)}\t${r.cell.startsWith("fc_") ? r.cell : r.tuple}`);
+  const tracked = rows.filter(filed).length;
   console.log(`fnval: ${tracked} failing cell(s) known.txt tracks`);
   Deno.writeTextFileSync(classes, lines.sort().join("\n") + (lines.length ? "\n" : ""));
 }
