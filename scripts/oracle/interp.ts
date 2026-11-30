@@ -10,6 +10,7 @@
 // such a function's arm in a union of function types. Every other type it reads is its own.
 
 import { Expr, FnDecl, parse, Stmt, Ty, Unsupported } from "./syntax.ts";
+import { type T25Resolver, useJoin } from "./t25.ts";
 
 export class Trap extends Error {}
 export class TypeFault extends Error {}
@@ -130,6 +131,9 @@ const deliveredAs = new WeakMap<object, Set<string>>();
 export const instanceLog: { on: boolean; sites: { callee: string; key: string; site: string; obj: object; interp: Interp }[] } = { on: false, sites: [] };
 // The declared type of an assignment target's receiver, kept when `freeze` evaluates it.
 const frozenTy = new WeakMap<object, Ty>();
+// T2.5's settled type per literal `let` (t25.ts), and the bodies the pass has read.
+const t25Ty = new WeakMap<Stmt, string>();
+const t25Done = new WeakSet<Stmt[]>();
 // The field names of the record type a record was last delivered at, which an `is` reads.
 const declaredFields = new WeakMap<object, Set<string>>();
 // Records a binding holds: shared, so a delivery into a wider record type cannot rebuild their
@@ -820,6 +824,9 @@ function litArith(op: string, a: Lit, b: Lit, expK: string | null = null): Val {
 // peer computes at a wider destination instead, the peer widened (DECISIONS D3043: an i64
 // binding, return, argument or operator peer adopts the literal tree).
 function arith(op: string, a: Val, b: Val, expK: string | null = null): Val {
+  // A typed count never types the operand (Q8, D16378): an `i64` count shifts an `i32` value by
+  // the count modulo 32, as the wasm shift takes it.
+  if (["<<", ">>", ">>>"].includes(op) && typeof a === "number" && typeof b === "bigint") b = Number(BigInt.asUintN(5, b));
   if (a instanceof Lit && b instanceof Lit && (a.join || b.join)) {
     // A literal join beside a constant, with no use yet, stays an untyped join: the tree is typed
     // where it is used, as a constant tree is (4.3, one rule for every join form).
@@ -1836,6 +1843,10 @@ export class Interp {
   }
 
   hoist(body: Stmt[], env: Env) {
+    if (!t25Done.has(body)) {
+      t25Done.add(body);
+      if (body.some((s) => s.k === "let" && !s.ty)) for (const [s, k] of useJoin(body, this.t25Resolver(env))) t25Ty.set(s, k);
+    }
     const letAt = new Map<string, number>();
     body.forEach((s, i) => { if (s.k === "let") { env.pending.set(s.name, s); letAt.set(s.name, i); } });
     body.forEach((s, i) => {
@@ -1885,6 +1896,9 @@ export class Interp {
     switch (s.k) {
       case "let": {
         const adopted = !s.ty && s.e && (s.e.k === "obj" || s.e.k === "list") ? keptAdoptions.get(`${s.line}:${s.name}`) : undefined;
+        // T2.5: a literal `let` is typed by its deliveries and stores (t25.ts).
+        const t25 = !s.ty ? t25Ty.get(s) : undefined;
+        if (t25) s = { ...s, ty: { k: "name", name: t25, args: [] } };
         if (adopted) { const t = adoptedTy(adopted); if (t) s = { ...s, ty: t }; }
         if (env.vars.has(s.name) && env.vars.get(s.name)!.v !== undefined) {
           // S3.3 refuses a redeclaration in one scope; a hoisted std import is the one exception.
@@ -2101,6 +2115,59 @@ export class Interp {
       if (!arms.every((a) => a.k === "lit" && typeof a.v === "bigint")) return null;
       return arms.every((a) => (a as { v: bigint }).v >= BigInt(I32_MIN) && (a as { v: bigint }).v <= BigInt(I32_MAX)) ? "i32" : "i64";
     } catch { return null; }
+  }
+  // What the T2.5 pass reads through the interpreter: callees, declared types, literal consts.
+  t25Resolver(env: Env): T25Resolver {
+    const numK = (t: Ty): string | null => {
+      try {
+        const x = this.resolve(t, env);
+        const arms = x.k === "union" ? x.arms.map((a) => this.resolve(a, env)) : [x];
+        const nums = arms.filter((a) => a.k === "name" && NUMERIC.has(a.name));
+        return nums.length === 1 && arms.every((a) => a === nums[0] || a.k === "null") ? (nums[0] as Extract<Ty, { k: "name" }>).name : null;
+      } catch { return null; }
+    };
+    return {
+      paramTy: (call, i, name) => {
+        if (call.f.k !== "id") return null;
+        const box = env.lookup(call.f.name);
+        let d: FnDecl | null = null;
+        if (!box || !nearerVar(env, call.f.name)) { const fns = env.lookupFns(call.f.name); if (fns && fns.length === 1) d = fns[0].decl; }
+        else if (box.v instanceof Fn) d = box.v.decl;
+        if (!d || d.tparams.length) return null;
+        const p = name ? d.params.find((q) => q.name === name) : d.params[i] ?? (d.params.at(-1)?.rest ? d.params.at(-1) : undefined);
+        if (!p?.ty) return null;
+        return p.rest && p.ty.k === "list" ? p.ty.el : p.ty;
+      },
+      kindOf: numK,
+      resolve: (t) => { try { return this.resolve(t, env); } catch { return t; } },
+      staticKind: (e) => {
+        try { const k = this.staticKind(e, env); if (k) return k; } catch { /* below */ }
+        // A call of an unannotated function whose every `return` is a constant tree is that
+        // tree's default type (T2.4).
+        if (e.k !== "call" || e.f.k !== "id") return null;
+        const fns = env.lookupFns(e.f.name);
+        const d = fns && fns.length === 1 ? fns[0].decl : null;
+        if (!d || d.ret || d.tparams.length || !Array.isArray(d.body)) return null;
+        const rs: Expr[] = [];
+        const walk = (ss: Stmt[]): boolean => ss.every((x) => {
+          if (x.k === "return") { if (!x.e) return false; rs.push(x.e); return true; }
+          if (x.k === "while" || x.k === "forIn" || x.k === "forRange") return walk(x.body);
+          if (x.k === "expr" && x.e.k === "if") return walk(x.e.t) && (!x.e.f || walk(x.e.f));
+          return true;
+        });
+        if (!walk(d.body) || !rs.length || !rs.every(isConstTree)) return null;
+        const ks = new Set(rs.map((x) => { try { const v = this.eval(x, env, null); return v instanceof Lit ? numKind(litDefault(v)) : null; } catch { return null; } }));
+        if (ks.has(null)) return null;
+        if (ks.size === 1) return [...ks][0];
+        return ks.has("i64") && ks.has("i32") && ks.size === 2 ? "i64" : null;
+      },
+      constLitKind: (n) => {
+        const b = env.lookup(n);
+        if (!b || b.mut) return null;
+        const v = b.v;
+        return v instanceof Lit ? (v.i !== null ? "int" : "float") : null;
+      },
+    };
   }
   retTy(env: Env): Ty | null {
     for (let e: Env | null = env; e; e = e.parent) { const b = e.vars.get(" ret"); if (b) return (b.v as unknown as { ty: Ty | null }).ty; }
