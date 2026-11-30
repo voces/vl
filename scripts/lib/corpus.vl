@@ -303,23 +303,47 @@ function sourceNames(): Map<string, boolean> {
   return out
 }
 
-// Where directory `part`'s cells and its `manifest.json` `expect` keys disagree: `noExpect` holds the
-// cells the grader never runs, and `noCell` the expectations it would grade with no program behind them.
-function manifestGaps(part: string): { noExpect: string[], noCell: string[] } {
-  const noExpect: string[] = []
-  const noCell: string[] = []
-  const cells = cellsIn(HERE + "/" + part)
-  const path = HERE + "/" + part + "/manifest.json"
-  const known: Map<string, boolean> = Map()
+// Each cell's expected stdout in cell directory `dir`: the `expect` map of its `manifest.json`,
+// which a generated directory has, and each `<cell>.out` beside a cell, which `named/` has, its
+// one trailing newline dropped. Empty when the directory has neither.
+export function cellExpect(dir: string): Map<string, string> {
+  const out: Map<string, string> = Map()
+  const path = dir + "/manifest.json"
   if exists(path) {
     const j = parseOrDie(readText(path), path)
     if j is JsonMap {
       const e = j["expect"]
       if e is JsonMap {
-        for k in e.keys() { known[k] = true }
+        for k, v in e {
+          if v is string { out[k] = v }
+        }
       }
     }
   }
+  if !isDir(dir) { return out }
+  const names = listDir(dir)
+  if names is IoError { return out }
+  for n in names {
+    if (
+      n.length > 4
+      && !startsWith(n, ".")
+      && n.slice(n.length - 4, n.length) == ".out"
+    ) {
+      const t = readText(dir + "/" + n)
+      out[n.slice(0, n.length - 4)] = if t.length > 0 && t[t.length - 1] == '\n' { t.slice(0, t.length - 1) } else { t }
+    }
+  }
+  return out
+}
+
+// Where directory `part`'s cells and its expectations (`cellExpect`) disagree: `noExpect` holds the
+// cells the grader never runs, and `noCell` the expectations it would grade with no program behind them.
+function manifestGaps(part: string): { noExpect: string[], noCell: string[] } {
+  const noExpect: string[] = []
+  const noCell: string[] = []
+  const cells = cellsIn(HERE + "/" + part)
+  const known: Map<string, boolean> = Map()
+  for k in cellExpect(HERE + "/" + part).keys() { known[k] = true }
   const onDisk: Map<string, boolean> = Map()
   for c in cells {
     onDisk[c] = true
@@ -421,20 +445,20 @@ export function complaint(a: Gaps): string {
   }
   if a.unexpected.length > 0 {
     out.push(
-      "  \{toString(a.unexpected.length)} cell(s) with no `manifest.json` expectation, which the grader never runs: "
+      "  \{toString(a.unexpected.length)} cell(s) with no expectation, which the grader never runs: "
         + firstEight(a.unexpected),
     )
     out.push(
-      "    fix: add each cell's correct stdout under `expect` in its directory's manifest.json.",
+      "    fix: write each cell's correct stdout to `named/<cell>.out`, or under `expect` in `cells/manifest.json`.",
     )
   }
   if a.unbacked.length > 0 {
     out.push(
-      "  \{toString(a.unbacked.length)} `manifest.json` expectation(s) with NO cell: "
+      "  \{toString(a.unbacked.length)} expectation(s) with NO cell: "
         + firstEight(a.unbacked),
     )
     out.push(
-      "    fix: delete the `expect` entry, or restore the missing `.vl`.",
+      "    fix: delete the `<cell>.out` or the `expect` entry, or restore the missing `.vl`.",
     )
   }
   return join(out, "\n")
