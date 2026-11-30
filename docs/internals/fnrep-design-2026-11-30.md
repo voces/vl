@@ -287,7 +287,7 @@ programs are expected to sit in, pending CENSUS's attribution.
 
 | decider | reads | writes | deleted at |
 | --- | --- | --- | --- |
-| `convertKindOf` → `tagCrossOf` / `tagCrossTakes` (`ir_build.vl:23260`, `:23293`, `:23318`) | `repPrim == "i32"` vs `RClosure`; `tagSetTyPast` (`wasmEmit.vl:2271`) checks only that a set exists | `CONVERT_TAGCLO` / `CONVERT_CLOTAG` → `RTagClo` / `RCloTag`, lowered at `ir_lower.vl:2281`, `:2317` | R2d. A move inside a class is the identity (§1.4) |
+| `convertKindOf` → `tagCrossOf` / `tagCrossTakes` (`ir_build.vl:23260`, `:23292`, `:23317`) | `repPrim == "i32"` vs `RClosure`; `tagSetTyPast` (`wasmEmit.vl:2271`) checks only that a set exists | `CONVERT_TAGCLO` / `CONVERT_CLOTAG` → `RTagClo` / `RCloTag`, lowered at `ir_lower.vl:2281`, `:2317` | R2d. A move inside a class is the identity (§1.4) |
 | `recFreshConvert` / `recFreshConvertAt` (`ir_build.vl:23101`, `:23143`; 3 + 4 call sites) | `ftValueConvertKind` (`check_fn_tag.vl:1468`), row layouts | a field-by-field copy through `irConvert`, so its id arms are the TAGCLO ones above | R2b (fields), R2c (elements) |
 | `recCopyCrossesTag` (`emit_plan_coerce.vl:369`), `boxRecordIsTagSet` (`:147`) | `idRep(fr)` vs `RClosure`; `rdKind == "i32"` | routes to `recFreshConvertAt`; a nullable `i32` union | R2b |
 | `tagCallee` (`ir_build.vl:17114`) | a variable's, capture's or global's rep against `exprRepOf`; an `Index` planned as `RClosure` read at i32 (`:17178`) | the callee read as an id | R2a–R2d, per the place kind it reads |
