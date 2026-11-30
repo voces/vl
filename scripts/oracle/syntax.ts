@@ -136,7 +136,7 @@ export type Expr =
   | { k: "obj"; fields: { name: string; e: Expr }[] }
   | { k: "un"; op: string; e: Expr }
   | { k: "bin"; op: string; l: Expr; r: Expr }
-  | { k: "assign"; op: string; target: Expr; e: Expr }
+  | { k: "assign"; op: string; target: Expr; e: Expr; line: number }
   | { k: "incdec"; op: string; prefix: boolean; target: Expr }
   | { k: "call"; f: Expr; args: { name: string | null; e: Expr }[]; line: number }
   | { k: "member"; e: Expr; name: string; opt: boolean }
@@ -413,8 +413,10 @@ export class Parser {
     const args: Ty[] = [];
     if (this.at("<") && !this.peek().nl) {
       this.i++;
-      while (!this.eat(">")) {
+      for (;;) {
+        // `>>` closes this list and the one around it: split it before testing for the close
         if (this.at(">>")) { this.t[this.i] = { ...this.peek(), v: ">" }; this.t.splice(this.i, 0, { ...this.peek() }); }
+        if (this.eat(">")) break;
         args.push(this.ty());
         this.eat(",");
       }
@@ -428,8 +430,8 @@ export class Parser {
     const l = this.binary(0);
     for (const op of ["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", ">>>="]) {
       if (this.at(op) && this.peek().k === "p") {
-        this.i++;
-        return { k: "assign", op, target: l, e: this.expr() };
+        const line = this.t[this.i++].line;
+        return { k: "assign", op, target: l, e: this.expr(), line };
       }
     }
     return l;
@@ -527,7 +529,12 @@ export class Parser {
       if (t.v === "<" && e.k === "id" && this.looksLikeTypeArgs()) {
         // explicit type arguments on a call: f<i32>(x) — erased
         this.i++;
-        while (!this.eat(">")) { this.ty(); this.eat(","); }
+        for (;;) {
+          if (this.at(">>")) { this.t[this.i] = { ...this.peek(), v: ">" }; this.t.splice(this.i, 0, { ...this.peek() }); }
+          if (this.eat(">")) break;
+          this.ty();
+          this.eat(",");
+        }
         continue;
       }
       return e;
@@ -540,6 +547,8 @@ export class Parser {
       const t = this.t[j];
       if (t.k === "p" && t.v === "<") depth++;
       else if (t.k === "p" && t.v === ">") depth--;
+      // nested arguments close together: `f<Set<i32>>(x)`
+      else if (t.k === "p" && (t.v === ">>" || t.v === ">>>")) { depth -= t.v.length; if (depth < 0) return false; }
       // a function type (`(a: i32) => i32`) is a type argument too (D18032)
       else if (t.k === "p" && !["[", "]", "|", ",", "{", "}", ":", "(", ")", "=>"].includes(t.v)) return false;
       j++;
