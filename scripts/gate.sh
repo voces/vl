@@ -150,7 +150,6 @@ row_mem() {
     "capability probes"|"kind-ladder sets") echo 800 ;;
     "dead-export budget"|"render-parse budget") echo 600 ;;
     "late demands"|"phase state") echo 500 ;;
-    "self ir misses") echo 4400 ;;
     "lsp typecheck"|"inventory refs") echo 400 ;;
     *) echo 200 ;;
   esac
