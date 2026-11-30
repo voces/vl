@@ -732,6 +732,7 @@ import {
   primNameOf,
   tyAdmitsNull,
   tyExcludesNull,
+  tyFloatIntLitTest,
   tyHasNullMember,
   tyHasTyVar,
   tyHoldsHole,
@@ -4388,6 +4389,13 @@ export function tyTestMembers(t: i32): i32[] {
   return ms
 }
 
+// Whether a test of `chk` over `obj` can never be true: no member of `chk` may fit one of `obj`,
+// save a float operand under integer literals, which may hold one by value (D3689). A widening
+// assignment between them is no fit.
+export function tyTestApart(obj: i32, chk: i32): boolean {
+  return !tyTestMayFit(obj, chk) && !tyFloatIntLitTest(obj, chk)
+}
+
 // Whether a test of `chk` over `obj` can be true: each member of `chk` may fit some member of
 // `obj`, or `obj`, one type, is covered by `chk`.
 export function tyTestMayFit(obj: i32, chk: i32): boolean {
@@ -7228,7 +7236,11 @@ export function holeSetCallRetOf(
     key = key + tyToStr(w) + ","
   }
   for d in ds {
-    if !setMemberDecl(d, open) && (open || !setMemberFixedFits(d, wp)) {
+    if (
+      !setMemberDecl(d, open)
+      && (open || !setMemberFixedFits(d, wp))
+      && setMemberOpenFnRet(d, wp.length) < 0
+    ) {
       return -1
     }
   }
@@ -7249,6 +7261,7 @@ export function holeSetCallRetOf(
   for d in ds {
     let rd = setMemberRetAt(d, ft)
     if rd < 0 && setMemberInfer(d) { rd = setMemberRetAt(d, ft) }
+    if rd < 0 { rd = setMemberOpenFnRet(d, wp.length) }
     // A lambda written after this call is not checked yet: the call is typed by the members that
     // are, and the lambda's result is judged against that type once it is checked (D17000).
     if rd < 0 && setMemberUnchecked(d) {
@@ -7257,13 +7270,15 @@ export function holeSetCallRetOf(
       rs.push(-1)
       continue
     }
-    if rd < 0 || tyHasTyVar(rd) { return -1 }
+    if rd < 0 || tyHasTyVar(rd) && !holeSetOpenFnRet(rd) { return -1 }
     const w = widenLitTy(rd)
     rs.push(w)
     if r0 < 0 {
       r0 = w
       r = w
     } else if !tySame(w, r0) {
+      // Open results join only where every arm hands back the one generic.
+      if tyHasTyVar(w) || tyHasTyVar(r0) { return -1 }
       split = true
       r = joinRetTys(r, w)
     }
@@ -7285,7 +7300,7 @@ export function holeSetCallRetOf(
 
 // Whether a function enclosing the checker's cursor may have instances: it takes a type parameter
 // or an un-annotated parameter. A lambda body the cursor cannot see past answers yes.
-function holeSetCursorInstanced(): boolean {
+export function holeSetCursorInstanced(): boolean {
   if curFnDeclIx < 0 { return false }
   const cn = nodeAt(curFnDeclIx)
   const lam = cn is FuncDecl && fnNameIsLambda(cn.fnName)
@@ -7551,6 +7566,44 @@ export function setMemberRetsQuiet(ms: i32[], ft: i32): i32[] {
   quietRunEnd(q)
   quietRunDrop(q, RB_ALL, "set-member-rets")
   return if typed { rs } else { [] }
+}
+
+// What un-annotated named member `d` of `n` parameters returns where its signature's result is a
+// generic function's value it hands back by name (`holeSetOpenFnRet`), left open at that
+// generic's own holes so the calls through the result pin it, as through a direct call; else -1.
+function setMemberOpenFnRet(d: i32, n: i32): i32 {
+  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if (
+    !(f is FuncDecl)
+    || f.fnName == ""
+    || f.fnRet >= 0
+    || f.fnTyParams.length > 0
+  ) {
+    return -1
+  }
+  const sig = nodeTyOf(d)
+  const sf = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
+  if !(sf is TyFunc) || sf.fnParamTypes.length != n { return -1 }
+  return if holeSetOpenFnRet(sf.fnRet) { sf.fnRet } else { -1 }
+}
+
+// Whether open type `t` is the value of named functions declared at top level: a function type
+// whose set's every member is one, so its holes are those functions' own.
+function holeSetOpenFnRet(t: i32): boolean {
+  if t < 0 || t >= T.tys.length || !(tyAt(t) is TyFunc) { return false }
+  const ms = fnTagMembers(fnTagSetOfTy(t))
+  if ms.length == 0 { return false }
+  for m in ms {
+    const md = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
+    if (
+      !(md is FuncDecl)
+      || md.fnName == ""
+      || (fnDeclIx[md.fnName] ?? -1) != m
+    ) {
+      return false
+    }
+  }
+  return true
 }
 
 // What set member `d` returns at function type `ft`'s parameters, as its direct call there does;
@@ -10457,6 +10510,21 @@ function holeLamRetIn(
   bTys: i32[],
   sets: boolean,
 ): i32 {
+  const r = holeLamRetOpenIn(lx, pt, bNames, bTys, sets)
+  if r == HOLE_RET_VOID { return r }
+  if r < 0 || tyHasTyVar(r) { return -1 }
+  return r
+}
+
+// `holeLamRetIn`'s result before it refuses one left open: `HOLE_RET_VOID` for a body yielding
+// nothing, else -1 where it has none.
+function holeLamRetOpenIn(
+  lx: i32,
+  pt: i32,
+  bNames: string[],
+  bTys: i32[],
+  sets: boolean,
+): i32 {
   if lx < 0 || lx >= P.nodes.length || pt < 0 || pt >= T.tys.length {
     return -1
   }
@@ -10479,9 +10547,7 @@ function holeLamRetIn(
     bindGenWalk(lf.fnParamTypes[k], pk, hN, hT)
     k = k + 1
   }
-  const r = holeRetTyOf(lx, hN, hT)
-  if r < 0 || tyHasTyVar(r) { return -1 }
-  return r
+  return holeRetTyOf(lx, hN, hT)
 }
 
 // The call in declared function `calleeFn`'s body whose argument `pj` is node `a`, or -1.

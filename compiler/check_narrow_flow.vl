@@ -253,7 +253,12 @@ import {
   tyIsTvWriteOf,
   tyIsWriteLandRead,
 } from "./check_hole_pins"
-import { calleeWriteGot, calleeWriteRow } from "./check_hole_rows"
+import {
+  calleeWriteDeliv,
+  calleeWriteGot,
+  calleeWriteRow,
+  noteNarHoleDelivery,
+} from "./check_hole_rows"
 import {
   lpArmPush,
   lpArmsTake,
@@ -463,6 +468,7 @@ import {
   elabCapNarrowNote,
   elabFnLetMembers,
   elabFnWriteTy,
+  letCopySourceOf,
 } from "./check_elab_cap"
 import {
   flushNullHoles,
@@ -1249,19 +1255,22 @@ export function arrDefPinHoleElem(ty: i32) {
   return -1
 }
 
-// The element a hole callee's first write gives an open list row handed to it as a binding,
-// directly or through a chain of hole links, or -1 when no callee wrote it (D3746).
+// The element hole callees give an open list row handed to them as a binding, directly or
+// through a chain of hole links: the one element every delivery fixes when any delivers it, each
+// write then checked against it (D18019); with none, the first write's (D3746); else -1.
 function calleeWrittenElem(ty: i32): i32 {
   if calleeWriteRow.length == 0 { return -1 }
   const rows = holeLinkClosure(ty)
+  let first = -1
   let i = 0
   while i < calleeWriteRow.length {
     if i32ListHas(rows, calleeWriteRow[i]) {
-      return widenLitTy(calleeWriteGot[i])
+      if calleeWriteDeliv[i] >= 0 { return calleeWriteGot[i] }
+      if first < 0 { first = widenLitTy(calleeWriteGot[i]) }
     }
     i = i + 1
   }
-  return -1
+  return first
 }
 
 // Pin a still-open list binding at scope close to the element a hole callee's write gave it;
@@ -3518,6 +3527,66 @@ export function narConvListDelivery(srcExpr: i32, srcTy: i32, dstTy: i32): i32 {
     ix,
   )
   return 1
+}
+
+// In a hole function's own check, an un-annotated parameter an `is K[]` arm narrowed and delivered
+// to a fixed `K[]` (or `K[] | null`) is recorded under body `fn`, so a call handing it an unwritten
+// list pins that list at `K` (D18019): delivered whole, as an arm's value, or inside a literal.
+export function narHoleListDeliveryNote(
+  srcExpr: i32,
+  srcTy: i32,
+  dstTy: i32,
+  fn: i32,
+) {
+  if inferQuiet || elabCapLive() || fn < 0 || srcExpr < 0 || dstTy < 0 {
+    return 0
+  }
+  const ix = peelParenIx(srcExpr)
+  if ix < 0 || ix >= P.nodes.length { return 0 }
+  const leaves: i32[] = []
+  tailValueLeaves(ix, leaves)
+  if leaves.length > 1 || (leaves.length == 1 && leaves[0] != ix) {
+    for l in leaves { narHoleListDeliveryNote(l, nodeTyOf(l), dstTy, fn) }
+    return 0
+  }
+  const dn = nonNullTy(dstTy)
+  if dn < 0 || dn >= T.tys.length { return 0 }
+  const s = nodeAt(ix)
+  if s is ObjLit {
+    for fx in s.objFields {
+      const f = nodeAt(fx)
+      if f is FieldInit {
+        const ft = tyFieldTyOf(dn, f.fiName)
+        if ft >= 0 {
+          narHoleListDeliveryNote(f.fiValue, nodeTyOf(f.fiValue), ft, fn)
+        }
+      }
+    }
+    return 0
+  }
+  const da = tyAt(dn)
+  if s is ArrayLit {
+    if da is TyArray {
+      for e in s.arrElems {
+        narHoleListDeliveryNote(e, nodeTyOf(e), tyElemOf(da), fn)
+      }
+    }
+    return 0
+  }
+  if !(s is Ident) || !(da is TyArray) || srcTy < 0 || srcTy >= T.tys.length {
+    return 0
+  }
+  if tyHasHole(srcTy) || !tySame(dn, srcTy) { return 0 }
+  // A `let` copy of the parameter (its copy family) stands for it.
+  let d = identDeclOf(ix)
+  while letCopySourceOf(d) >= 0 { d = letCopySourceOf(d) }
+  if d < 0 || d >= P.nodes.length { return 0 }
+  const pn = nodeAt(d)
+  if !(pn is Param) || pn.parType >= 0 { return 0 }
+  const hole = nodeTyIxOf(d)
+  if hole < 0 || !tyIsHole(hole) { return 0 }
+  noteNarHoleDelivery(fn, hole, tyElemOf(da), ix)
+  return 0
 }
 
 // A list narrowed by its elements (`b is K[]`) narrows its reads only: delivered whole, or as a
