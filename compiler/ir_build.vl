@@ -1,4 +1,13 @@
 import { irDce } from "./ir_dce"
+import {
+  fnPosHeader,
+  fnPosHeaderOn,
+  gInstShadow,
+  instSlotOfKey,
+} from "./inst_src"
+import { instCallKeyFrom } from "./inst_ty"
+import { tyToStr } from "./check_types"
+import { nodePos } from "./fmt_util"
 import { irRecSroa } from "./ir_rec_sroa"
 import { irBce } from "./ir_bce"
 import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
@@ -1088,11 +1097,16 @@ let ibRowN: i32[] = []
 // the atom table's mark, so a claim that falls back leaves what legacy then writes as legacy alone
 // would. Seams never nest: an inner claim that wrote inside an outer one that fell back would keep
 // bytes naming atoms the outer rollback forgets, so a second open scope is a compiler bug.
-type ClaimScope = { sfWas: boolean, sfMsg: string, sfAt: i32, csAtoms: i32 }
+export type ClaimScope = {
+  sfWas: boolean,
+  sfMsg: string,
+  sfAt: i32,
+  csAtoms: i32,
+}
 
 let claimScopeOpen = false
 
-function claimScopeBegin(): ClaimScope {
+export function claimScopeBegin(): ClaimScope {
   // Hard, not the open scope's soft refusal: the nesting is the compiler's bug, not the claim's.
   if claimScopeOpen {
     emitSoftFail = false
@@ -1114,7 +1128,7 @@ function claimScopeBegin(): ClaimScope {
 // Closes scope `s` for a claim that wrote (`ok`) or fell back: a fallback forgets the atoms it
 // interned and the read reps it remembered (D17241, D17243). Answers the refusal a shared legacy
 // helper raised inside it, or "".
-function claimScopeEnd(s: ClaimScope, ok: boolean): string {
+export function claimScopeEnd(s: ClaimScope, ok: boolean): string {
   claimScopeOpen = false
   const m = emitSoftMsg
   emitSoftFail = s.sfWas
@@ -1266,8 +1280,112 @@ type PreDecline = {
 export function irPrebuildReset() {
   preKept = Map()
   preDecl = Map()
+  preShadowRows = Map()
   irFnrepReset()
   return 0
+}
+
+// Each declared instance's IR rows (`irShadowRows`) as its prebuild left them before compaction,
+// by `fnStmts` slot, for INST B0's shadow to compare; filled only under `gInstShadow`.
+let preShadowRows: {[i32]: string[]} = Map()
+
+// The rows INST B0 compares two builds of one instance by: one per IR node (its template source
+// node, rep and type), one per variable (rep and kind), then the body. A copy's node reads as the
+// template node it copies, so a clone's build and a header's build compare node for node.
+export function irShadowRows(f: IrFn): string[] {
+  const rows: string[] = []
+  irShadowAst = []
+  let i = 0
+  while i < f.irNodes.length {
+    irShadowAst.push(if i < f.irNodeAt.length { f.irNodeAt[i] } else { -1 })
+    const at = if i < f.irNodeAt.length { irShadowPos(f.irNodeAt[i]) } else { -1 }
+    const rep = if i < f.irNodeRep.length { f.irNodeRep[i] } else { -1 }
+    const ty = if i < f.irNodeTy.length { f.irNodeTy[i] } else { -1 }
+    rows.push(
+      "n"
+        + i32ToStr(i)
+        + " at "
+        + i32ToStr(at)
+        + " rep "
+        + repWhat(rep)
+        + " ty "
+        + (if ty >= 0 { tyToStr(ty) } else { "-" }),
+    )
+    i = i + 1
+  }
+  for v in f.irVars { rows.push("v " + repWhat(v.vRep) + " " + v.vKind) }
+  let body = "body"
+  for x in f.irBody { body = body + " " + i32ToStr(x) }
+  rows.push(body)
+  return rows
+}
+
+// The source position of the template node `ix` copies, which a clone's node and a header's share
+// even where a copy records no `nodeSrc`; -1 for none.
+function irShadowPos(ix: i32): i32 {
+  const x = irShadowSrc(ix)
+  return if x >= 0 && x < P.nodes.length { nodePos(x) } else { -1 }
+}
+
+// The template node `ix` copies through `nodeSrc`, or `ix`.
+function irShadowSrc(ix: i32): i32 {
+  let x = ix
+  const seen: i32[] = []
+  while x >= 0 && !i32ListHas(seen, x) {
+    seen.push(x)
+    const s = nodeSrc[x] ?? -1
+    if s < 0 { return x }
+    x = s
+  }
+  return x
+}
+
+// The AST node of each node row `irShadowRows` last produced, by row, for INST B0's attribution.
+export let irShadowAst: i32[] = []
+
+// The rows slot `fnPos`'s prebuild recorded, or null where it declined or the shadow is off.
+export function irShadowRowsOf(fnPos: i32): string[] | null {
+  return preShadowRows[fnPos]
+}
+
+// The instance key of the header being built (INST B0's shadow), else -1: its calls resolve by key.
+let ibHeaderKey = -1
+
+// The `fnStmts` slot of the instance the elaboration keyed call `ix` to under the header being built,
+// or -1 where it keyed none or no slot holds that key.
+function headerCallSlot(ix: i32): i32 {
+  const k = instCallKeyFrom(ix, ibHeaderKey)
+  return if k >= 0 { instSlotOfKey.get(k) ?? -1 } else { -1 }
+}
+
+// Counts one INST B0 shadow row under `key`, beside the IR's census rows.
+export function irShadowNote(key: string) { return count(key) }
+
+// INST B0: builds `fnIx` (a declared instance's header in slot `fnPos`) as the prebuild does, through
+// the verifier, and answers its rows, keeping nothing: the scope closes as a fallback. A decline
+// answers one row naming it.
+export function irShadowBuild(fnIx: i32, fnPos: i32, key: i32): string[] {
+  const s = claimScopeBegin()
+  const gen = repNodeGen()
+  const minted = synthMintCount()
+  ibHeaderKey = key
+  const built = build(fnIx, fnPos)
+  ibHeaderKey = -1
+  let why = if built != "" { "built " + built } else if emitSoftMsg != "" { "soft " + emitSoftMsg } else { "" }
+  if why == "" && repNodeGen() != gen { why = "interned a rep" }
+  if why == "" && synthMintCount() != minted { why = "minted" }
+  if why == "" {
+    irInlineCalls(ib)
+    irMemFoldAdds(ib)
+    for r in irRecSroa(ib, ibNoValue) { count(r) }
+    dceNoted(irDce(ib))
+    irBce(ib)
+    const ice = verifyIce("this function")
+    if ice != "" { why = "ice " + ice }
+  }
+  const rows = if why == "" { irShadowRows(ib) } else { ["declined: " + why] }
+  claimScopeEnd(s, false)
+  return rows
 }
 
 // Builds function `fnIx` (slot `fnPos`) in the frame `fnFrameLayout` laid out, runs its passes and
@@ -1293,6 +1411,7 @@ export function irPrebuildFn(fnIx: i32, fnPos: i32): boolean {
     ok = ice == ""
   }
   if ok {
+    if gInstShadow == 1 { preShadowRows[fnPos] = irShadowRows(ib) }
     // The shadow reads the unit's node reps, which compaction drops on a non-leaf.
     if gFnrepShadow == 1 { irFnrepUnit(fnPos, ib) }
     irLeafNote(fnPos, ib)
@@ -8161,6 +8280,9 @@ function callRhs(b: i32[], c: Call, ix: i32): Rhs {
   }
   // A loop variable holding a function value is a closure call too.
   if d >= 0 && nodeAt(d) is LoopVar { return closureCallRhs(b, c, ix) }
+  // In a header's build (INST B0/B1), a call the elaboration keyed reaches the slot built for its key.
+  const hs = if lf < 0 && ibHeaderKey >= 0 { headerCallSlot(ix) } else { -1 }
+  if hs >= 0 { return directCallAt(b, c, ix, hs) }
   if lf < 0 && (d < 0 || !(nodeAt(d) is FuncDecl)) {
     callSplitRefuse(c, ix)
     return missRhs("call of a non-declaration")
@@ -8201,9 +8323,10 @@ function constLambdaPos(d: i32): i32 {
     return -1
   }
   const pos = fnStmtsPosOf(init)
+  const viaHeader = fnPosHeaderOn && (fnPosHeader.get(init) ?? -1) == pos
   if (
     pos < 0
-    || fnStmts[pos] != init
+    || fnStmts[pos] != init && !viaHeader
     || captureCountOf(pos) > 0
     || fnHasUnannotatedParam(pos)
   ) {
@@ -21340,6 +21463,14 @@ function stmtNode(b: i32[], ix: i32, sibs: i32[], pos: i32) {
   if n is LetDecl {
     // A `const` bound to a lambda-lifted function holds no value: every use calls it directly.
     if n.letInit >= 0 && cloLiftLetFe(cloLiftFramePos(ibFnIx), ix) >= 0 {
+      return 0
+    }
+    // In a header's build, the same `const` over the template's lambda, which mono lifted per instance.
+    if (
+      n.letKw == "const"
+      && fnPosHeaderOn
+      && (fnPosHeader.get(unwrapParen(n.letInit)) ?? -1) >= 0
+    ) {
       return 0
     }
     const fresh = (ibDeclVar[ix] ?? -1) < 0
