@@ -889,20 +889,55 @@ function rowStatus(id: string): string {
   return ""
 }
 
-// The outcome an owed entry lists: a check refusal, or a trap where it names a sentence.
+// The outcome an owed entry lists: a check refusal, or a trap where it names a sentence or an
+// `as!` site.
 function owedTarget(says: string): string {
   if says == "" { return "check_reject" }
   return "trap"
 }
 
+// An `as!-trap:` entry's `says`: the marker, then the 1-based source line of the `as!` whose
+// miss traps with no sentence (an `as!` miss is a silent `unreachable` by design).
+const AS_TRAP = "as! line "
+
+// The cells the oracle traps on (`--oracle-traps`, one key a line), read for `as!-trap:` entries
+// only: a bare `unreachable` is accepted where the oracle traps too, never on the compiler's word.
+function readKeys(path: string): string[] {
+  const out: string[] = []
+  if path == "" || !exists(path) { return out }
+  for l in splitLines(univNl(readText(path))) {
+    const t = lstripWs(l)
+    if t != "" && !startsWith(t, "#") { out.push(t) }
+  }
+  return out
+}
+
+// Whether line `n` (1-based) of the program at cell key `key` holds an `as!`.
+function asSiteAt(key: string, n: i32): boolean {
+  if n < 1 || findFrom(key, "#", 0) >= 0 || !exists(key) { return false }
+  const ls = splitLines(univNl(readText(key)))
+  return n <= ls.length && findFrom(ls[n - 1], "as!", 0) >= 0
+}
+
 // Whether recording line `y` is the outcome an owed entry naming `says` allows: a check
 // refusal, or a `__trap__` (the wasm `unreachable` it lowers to) whose last printed line holds
 // `says`. Any other trap is what a compiler defect looks like, so it still blocks.
-function owedReached(says: string, y: JsonMap): boolean {
+function owedReached(
+  says: string,
+  y: JsonMap,
+  key: string,
+  oracleTraps: string[],
+): boolean {
   const yo = strField(y, "outcome")
   if says == "" { return yo == "check_reject" }
   if yo != "trap" || findFrom(strField(y, "msg"), "unreachable", 0) < 0 {
     return false
+  }
+  // An `as!` miss prints no sentence: the oracle must trap on the same program, and the entry
+  // must name a line that holds an `as!` (coordinator ruled 2026-11-30).
+  if startsWith(says, AS_TRAP) {
+    const n = parseI32(says.slice(AS_TRAP.length, says.length)) ?? -1
+    return hasStr(oracleTraps, key) && asSiteAt(key, n)
   }
   return findFrom(strField(y, "said"), says, 0) >= 0
 }
@@ -916,11 +951,15 @@ function hasStr(xs: string[], x: string): boolean {
 
 function diff(argsIn: string[]): i32 {
   let owedPath = OWED
+  let oraclePath = ""
   const args: string[] = []
   let ai = 0
   while ai < argsIn.length {
     if argsIn[ai] == "--owed" && ai + 1 < argsIn.length {
       owedPath = argsIn[ai + 1]
+      ai = ai + 2
+    } else if argsIn[ai] == "--oracle-traps" && ai + 1 < argsIn.length {
+      oraclePath = argsIn[ai + 1]
       ai = ai + 2
     } else {
       args.push(argsIn[ai])
@@ -943,17 +982,22 @@ function diff(argsIn: string[]): i32 {
       if t == "" || startsWith(t, "#") { continue }
       let says = ""
       const tp = findFrom(t, " trap: ", 0)
+      const ap = findFrom(t, " as!-trap: ", 0)
       if tp >= 0 {
         says = lstripWs(t.slice(tp + 7, t.length))
         t = t.slice(0, tp)
+      } else if ap >= 0 {
+        const ln = lstripWs(t.slice(ap + 11, t.length))
+        says = if (parseI32(ln) ?? -1) > 0 { AS_TRAP + ln } else { "" }
+        t = t.slice(0, ap)
       }
       const parts: string[] = []
       for w in split(t, " ") {
         if w != "" { parts.push(w) }
       }
-      if parts.length != 2 || (tp >= 0 && says == "") {
+      if parts.length != 2 || ((tp >= 0 || ap >= 0) && says == "") {
         owedBad.push(
-          "    \{lstripWs(l)}  (want `<cell key> <D-id>` or `<cell key> <D-id> trap: <sentence>`)",
+          "    \{lstripWs(l)}  (want `<cell key> <D-id>`, `<cell key> <D-id> trap: <sentence>` or `<cell key> <D-id> as!-trap: <line>`)",
         )
         continue
       }
@@ -973,6 +1017,7 @@ function diff(argsIn: string[]): i32 {
   }
   const owedUsed: string[] = []
   const owedLanded: string[] = []
+  const oracleTraps = readKeys(oraclePath)
   const a = loadCells(args[0])
   const b = loadCells(args[1])
   let same = 0
@@ -1006,7 +1051,7 @@ function diff(argsIn: string[]): i32 {
     if xo == "runs" && yo != "runs" {
       // A listed clause-1 witness may stop running only into a check refusal, or into the
       // `__trap__` whose sentence it lists.
-      if oi >= 0 && owedReached(owedSays[oi], y) {
+      if oi >= 0 && owedReached(owedSays[oi], y, c, oracleTraps) {
         owedUsed.push("    \{c}  (\{owedRow[oi]})  \{ch}")
       } else {
         lost.push("    \{c}  \{ch}")
@@ -1086,7 +1131,7 @@ function diff(argsIn: string[]): i32 {
   return 0
 }
 
-const USAGE = "usage: vl run scripts/sweep.vl -- record --compiler <seed> --out <file.jsonl> [--shard K/N]\n           [--population all|cases|distilled|inventory] [--std <dir>] [--vl <bin>]\n       vl run scripts/sweep.vl -- merge --out <file.jsonl> [--population P] <shard.jsonl>...\n       vl run scripts/sweep.vl -- diff <base.jsonl> <cand.jsonl> [--owed <file>]\n       vl run scripts/sweep.vl -- list [--population P] [--shard K/N]\nRun from the checkout root (scripts/sweep.md)."
+const USAGE = "usage: vl run scripts/sweep.vl -- record --compiler <seed> --out <file.jsonl> [--shard K/N]\n           [--population all|cases|distilled|inventory] [--std <dir>] [--vl <bin>]\n       vl run scripts/sweep.vl -- merge --out <file.jsonl> [--population P] <shard.jsonl>...\n       vl run scripts/sweep.vl -- diff <base.jsonl> <cand.jsonl> [--owed <file>] [--oracle-traps <file>]\n       vl run scripts/sweep.vl -- list [--population P] [--shard K/N]\nRun from the checkout root (scripts/sweep.md)."
 
 function main(args: string[]): i32 {
   if args.length == 2 && args[0] == "--grade-chunk" {
