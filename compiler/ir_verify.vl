@@ -18,6 +18,7 @@ import {
   PStaged,
   RAfterEffects,
   RArmUnbox,
+  RAsHit,
   RAsTail,
   RAsUnion,
   RAsgParked,
@@ -205,7 +206,8 @@ import {
   repTyIsLoneStrLit,
   repTyOf,
 } from "./emit_rep"
-import { sHeapIdx } from "./emit_state"
+import { sHeapIdx, sSuperAt, sTwin } from "./emit_state"
+import { wcNew, wcValIdx } from "./wasm_read"
 import {
   boxListRetag,
   boxRetag,
@@ -864,6 +866,29 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       if !(repNodeAt(opRep(r.vdV)) is RBox) {
         return fail(2, at, "a variant discriminant test's operand is a box")
+      }
+      0
+    }
+    RAsHit => {
+      use(r.ahV, at)
+      const hv = r.ahV
+      if (
+        !(hv is OVar)
+        || hv.ov < 0
+        || hv.ov >= vf.irVars.length
+        || vf.irVars[hv.ov].vKind == "temp"
+      ) {
+        return fail(
+          2,
+          at,
+          "a cast's hit test reads its box again, so a variable",
+        )
+      }
+      if dst >= 0 && dst != vfBool {
+        return fail(2, at, "a cast's hit test yields bool")
+      }
+      if !(repNodeAt(opRep(r.ahV)) is RBox) {
+        return fail(2, at, "a cast's hit test's operand is a box")
       }
       0
     }
@@ -3559,6 +3584,7 @@ function rhsReadsList(r: Rhs): boolean {
     RListGet => true
     RAfterEffects |
       RArmUnbox |
+      RAsHit |
       RAsTail |
       RAsUnion |
       RAsgParked |
@@ -3790,22 +3816,55 @@ function vfNicheTakes(r: i32, v: i32): boolean {
     && (n.rnInner == v || vfStoresAs(n.rnInner, v))
 }
 
-// Whether a value of rep `src` stands where rep `dst` is asked: both are stored at the valtype the
-// builder noted for them (`irRepValtype`).
+// Whether a value of rep `src` stands where rep `dst` is asked, by the valtypes the builder noted
+// for them (`irRepValtype`, `valtypeFits`).
 function vfStoresAs(dst: i32, src: i32): boolean {
-  const a = vf.irRepValtype[dst] ?? []
-  const c = vf.irRepValtype[src] ?? []
-  if a.length > 0 && u8sSame(a, c) { return true }
-  // A `(ref ht)` is a value of `(ref null ht)`, wasm's subtyping.
-  if a.length < 2 || a.length != c.length || a[0] != 0x63 || c[0] != 0x64 {
+  return valtypeFits(vf.irRepValtype[dst] ?? [], vf.irRepValtype[src] ?? [])
+}
+
+// Whether a value of valtype `src` is one of valtype `dst`: the same bytes, or references whose
+// nullability `dst` admits and whose heap types `heapFits`. Neither empty is either.
+export function valtypeFits(dst: u8[], src: u8[]): boolean {
+  if dst.length > 0 && u8sSame(dst, src) { return true }
+  if dst.length < 2 || src.length < 2 { return false }
+  if dst[0] != 0x63 && dst[0] != 0x64 || src[0] != 0x63 && src[0] != 0x64 {
     return false
   }
-  let i = 1
-  while i < a.length {
-    if a[i] != c[i] { return false }
+  // A `(ref null ht)` is no value of a `(ref ht)`.
+  if dst[0] == 0x64 && src[0] == 0x63 { return false }
+  return heapFits(valtypeHeapIdx(src), valtypeHeapIdx(dst))
+}
+
+// The concrete type index valtype `b` references, or -1 for a scalar, an abstract heap or none.
+export function valtypeHeapIdx(b: u8[]): i32 {
+  if b.length < 2 { return -1 }
+  const i = wcValIdx(wcNew(b, 0, b.length))
+  return if i >= 0 { i } else { -1 }
+}
+
+// Whether a value of heap type `sub` is one of heap type `sup`: the same index, or a struct row
+// whose declared supertypes (`sSuperAt`) reach `sup`'s.
+export function heapFits(sub: i32, sup: i32): boolean {
+  if sub < 0 || sup < 0 { return false }
+  if sub == sup { return true }
+  let s = structRowOfHeap(sub)
+  let n = 0
+  while s >= 0 && n < sHeapIdx.length {
+    s = sSuperAt(s)
+    if s >= 0 && s < sHeapIdx.length && sHeapIdx[s] == sup { return true }
+    n = n + 1
+  }
+  return false
+}
+
+// The representative struct row declared at heap type `h` (`sTwin`), or -1 for none.
+function structRowOfHeap(h: i32): i32 {
+  let i = 0
+  while i < sHeapIdx.length {
+    if sHeapIdx[i] == h { return if i < sTwin.length { sTwin[i] } else { i } }
     i = i + 1
   }
-  return true
+  return -1
 }
 
 // Whether a closure list at rep `src` that writes no valtype is the closure list at `dst` that

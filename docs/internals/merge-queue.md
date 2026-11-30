@@ -439,6 +439,17 @@ When such a merge conflicts in one of these files, run the driver yourself on th
 
 The coordinator ruled the driver on 2026-11-29, after a hand resolution doubled two `baseline.jsonl` rows.
 
+## Filed lists and regenerated baselines
+
+- **The oracle's filed lists are one file per key:** `scripts/oracle/known/D<id>.txt` per row and
+  `scripts/oracle/cases-known/<family>.txt` per family, so two lanes filing different keys never
+  conflict. A branch that still adds to `known.txt` or `cases-known.txt` gets a modify/delete
+  conflict: take master's deletion and put its lines in the row's or family's file.
+- **A baseline a tool writes whole is resolved by regenerating it, never by hand-merging it.**
+  `scripts/phase-state-baseline.txt` is one: after the merge, run
+  `vl run scripts/phase-state-census.vl -- --write-baseline` on the merged tree. The coordinator
+  ruled both on 2026-11-30.
+
 ## Fuel drift
 
 The per-PR fuel tier grades a candidate against its base master's own L2, so master's accumulated

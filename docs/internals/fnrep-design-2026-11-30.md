@@ -485,6 +485,42 @@ is the expected shape, not the contract.
 | **R2c elements** | list element and map value rows | P3's element and map rows; holder = elem, delivery ∈ {index, forin, map}; d17997's set | `elabMakerSlotSigs`, the bundle-map union (D17106, D17573), the element arms of `recFreshConvert*` |
 | **R2d cells** | capture cells and module globals | P3's capture rows; holder = modlet, and any holder with write ∈ {closure, nested, twoclos}; D18030, D18034–D18036, D18041 | `monoCell*` storage arms, `elabResScanSlots`, the `fva*` adapters, the remaining `RTagClo`/`RCloTag` arms |
 
+**R2's sets and INST, by program.** Joined with INST-P4's substitution census (branch
+`inst-p4-census-data`, master `296145af`). Its group **A3** (a function-typed reference no
+producer closes) is FNREP's own population, storage, which §1.4's instancing at S closes. Its
+group **A1** (an instance framed at an open arrow key, `?m1.0=(_, _) => _`, while the
+elaboration's closed twin key is computed and not emitted) is INST's. Of P3's 617 `sig2`
+`tests/cases` programs, 181 are in A1 and 239 in A3 without A1; 197 are in neither. Of the 26
+closure-path residue programs, 8 are A1. Of the 143 gaps, 26 are A1. So a step's red members in
+A1 wait on the open-key fix (mono framing the closed twin, INST's), and a step's PR names them.
+The rest are R2's. Regress cells are not in this join: the census graded them by file, and a
+cell's name does not always match its file.
+
+**D18056 has no interim, and four invariants R2 must not lean on** (CLAUSE1-B, measured on
+`clause1b-fnval` at `ffe0a9bd6`, not landed; the row is parked on R2). A check at the module's end
+that refused a closure call no agreeing build reached (`eplReachCallNodes`, `cloClass*`) refused
+135 of D18056's 144 cells and lost no generator cell. It left 9 (`{copy,field}` snapshots taken
+before a later write, which the flow-insensitive graph also sends to the snapshot's calls), and it
+refused two programs that run, which R2 must keep running:
+`tests/cases/generics/capturing-const-lambda-to-two-type-params.vl` and
+`tests/cases/closures/hole-lambda-called-first-at-another-type-into-unannotated-container.vl`. In
+both, master builds two instance closures that `cloSigKeyExt` and `instanceClosureRep` attribute to
+one signature. Each of these candidate invariants refuses programs that run, so no R2 step may use
+one as a gate or verifier rule as stated:
+1. a closure built from slot fe is at its destination rep's signature (400 generator cells:
+   generic core closures, and closures built and never called);
+2. a `call_ref`'s key agrees with its callee's closure rep (6 distilled cells: a never-typed
+   argument, and a shared record row whose closure field is read at another row's rep, dord013);
+3. a `call_ref`'s value is at its key's result kind (about 40 `tests/cases`: a literal-union or
+   niche result whose key kind is not its rep's class);
+4. two closure reps that disagree on a scalar slot do not store as one another (`repStoresAs`,
+   `vfStoresAs`, the record-field and niche retags; about 25 `tests/cases`: shared rows move
+   closures across signatures by design).
+
+Under FNREP the class gives each of these its sound form: one class has one rep, so 1, 2 and 4
+hold by construction inside a class, and 3 holds once the class's result is its signature's. Each
+becomes a verifier rule only at the step that makes it true, with its counted population at 0.
+
 Three acceptance sets are explicit and split across the steps by holder, from CENSUS's final
 run (holder × consumer):
 

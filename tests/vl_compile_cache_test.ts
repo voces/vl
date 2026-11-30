@@ -895,6 +895,8 @@ testOpt(
 // never keyed; `uncached` is used only on a path no cached action runs or stores (the
 // `vl test`/`vl fmt` pump, test collect/run, a write or a stdin read, which a `check` run
 // never stores, and the rep-shadow, check-stats and keep-modules paths, which are bypasses).
+// The census readers (`instKeys*`, `tyCensus*`) run after the module is final, only under their
+// bypass variables ($VL_INST_KEYS, $VL_TY_CENSUS), so they are not cache inputs.
 // A new export or command joins this table only by someone deciding which it is.
 const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   asgNegCount: "uncached",
@@ -1014,6 +1016,8 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   setIdShadow: "uncached",
   setIrFactsTwice: "input",
   setIrGraph: "uncached",
+  setIrShadow: "uncached",
+  setIrPrebuild: "uncached",
   setOpaqueSNames: "input",
   clsCensusAt: "uncached",
   clsCensusCount: "uncached",
@@ -1021,6 +1025,9 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   setClsCensus: "uncached",
   touchDumpAt: "uncached",
   touchDumpBuild: "uncached",
+  tyCensusAt: "uncached",
+  tyCensusBuild: "uncached",
+  tyCensusLen: "uncached",
   irShadowRowAt: "uncached",
   irShadowRowCount: "uncached",
   irShadowRowLen: "uncached",

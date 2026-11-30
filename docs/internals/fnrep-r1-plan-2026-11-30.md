@@ -100,12 +100,32 @@ A member is a source declaration: an instance unit's member is `monoInstOrig` of
 lambda instance lifted in two enclosing instances is two units with one member (design §1.3,
 column `env`).
 
+**A lambda clone is its template's member** (D18092). Inside an instanced body a lambda is mono's
+clone, a lifted `FuncDecl` with no `nodeSrc` entry and no `monoOrigNode` / `monoInstFe` slot, so
+member identity by node splits one generic body's lambda into one class per instance. Map a clone
+to its template before taking identity: `monoLamTplOf(ix)` (**new**, `emit_mono.vl`) follows a
+clone back to the first template, as `monoCallTplOf` does for calls (D6743), from a map filled at
+the four sites that already call `fnTagLeafCarry(clone, template)`: `monoLamInstallClone` and
+`monoCloneLambdaPinned`'s installs among them. The tag id is already carried that way, so a test
+by tag id is clone-safe; a test by node is not. Control (§6): one generic body's lambda at two
+instances is one member, and D18092's repro keeps printing its want. R2 deletes D18081's interim
+decider, which asks membership at emit.
+
 `inst(m, s)`: the unit of member m at s, from the same registry. Mono keys a generic or hole
 member's instances by type arguments, not by call signature, so two signatures that seal to one
 instance key are one unit. `inst` maps s to that key through the callee's parameter binding,
 with `widenLitTy` applied to **both sides**, never by comparing the unit's `TyFunc` to s as
 written: a literal-widened s must find an `i32` unit. It is keyed **new** by (member, instance
 key) at the hook. Missing means no unit exists.
+
+**Open framed keys.** INST-P4's substitution census (branch `inst-p4-ty-census`, master
+`296145af`) finds 23,727 (node, instance) pairs in 2,212 programs whose substituted type stays
+open, 95% of them function-typed. Half sit under an open framed instance key: a hole function
+argument keys the instance at its open arrow (`?m1.0=(_, _) => _`), and the closed twin key is
+computed but not emitted. `inst(m, s)` misses those units, so it reads the pair as missing. R1
+prints each missing pair whose member has a unit at an open key as `openkey`, apart from `inst`,
+`stub` and `open`, and its first run compares the `open` and `openkey` populations with INST-P4's
+by program. 23 of the 25 compiling F1c rows sit in that group, 18 under an open key (INST-P4).
 
 ### 4.2 Signatures
 
@@ -170,7 +190,7 @@ flag → `Direct`; members none capturing, no extern or open flag → `Tag(n)`; 
 fnrep class <id> places=<kind>:<n>,… members=<name>,… S=<sig>;… rep=<direct|tag:n|closure> k=<k> today=<tag:n,closure:n,bundle:n> inst=<n> stub=<n> open=<n> verdict=<lost,mixed-today,sig2,demote,promote,env,mixed>
 fnrep lost class=<id> place=<key> today-set=<names> missing=<names> at=<file:line>
 fnrep kind <param|local|result|global|field|element|map|arm|env|cell> classes=<n> sig2=<n> demote=<n> lost=<n>
-fnrep summary classes=<n> direct=<n> tag=<n> closure=<n> bundle=<n> inst=<n> stub=<n> open=<n> open-classes=<n> open-programs=<n> lost=<n> demote=<n> promote=<n> env=<n> mixed=<n>
+fnrep summary classes=<n> direct=<n> tag=<n> closure=<n> bundle=<n> inst=<n> stub=<n> open=<n> openkey=<n> open-classes=<n> open-programs=<n> lost=<n> demote=<n> promote=<n> env=<n> mixed=<n>
 ```
 
 A class row is printed only for a class with a call through a value or a container place. Other
@@ -191,6 +211,7 @@ CLAUDE.md: never trust a probe until a control that must trigger it does.
 | a capture witness | `rep=closure`, and `demote` where today tags |
 | the cross-instance env witness (`run(hdbl)`, `run(gid)` with a nested lambda stored into one list, design §1.3); its generator half is member kind `encl` (`mk(hdbl)`, `mk(gid)`, a lambda capturing `mk`'s parameter), the generator's step 2 | `env=1` |
 | a cell aliased through two closures: one `let h = inc` captured and written by one lambda and read by another, both stored in a list | the cell's content, both lambdas' env slots and the writer's source in **one class** |
+| one generic body's lambda stored at two instances (D18092's repro, `mk("a", 4)`, `mk(2.5, 4)`) | the clones are **one member**; with `monoLamTplOf` bypassed, two |
 | one program with no function value | no class rows, all-zero summary |
 | any program, flag off vs on | byte-identical module (`cmp`) |
 
@@ -234,7 +255,32 @@ or are listed as a disagreement between P3 and the shadow, which is read before 
    a parameter, a field and a list element of a two-member set; a `sig2` variant calls one value at
    two signatures, so Bundle's dispatch is priced too. It lands before R2a with its baseline
    written on master as it stands, so R2a's change on it is a graded number.
+5. **A compile-cost case R2 must measure: [D18100](inventory/D18100.md)** (coordinator,
+   2026-11-30). One function-typed value anywhere raises every function's build fuel by about
+   16%, and the self-compile's L2 by 6.5 to 7.5%. R2 reads the row's two programs and its
+   200/400/800 ratio before and after, beside the value-call bench's runtime reading.
 
 Each PR carries the `sweep` label as a compiler change. None needs a fuel ledger line, because the
 pass does not run unarmed. Say so in the PR body, with `self-compile-time.sh`'s reading as the
 proof.
+
+## 9. Code outside the corpus that relies on `sig2`
+
+The review asks how much code outside the corpus calls one function value at two signatures: a
+class with |S| ≥ 2, which Bundle's dispatch carries today and all-closure storage traps on (P3's
+688). This is input for the owner's trade-off, not a ruling (coordinator, 2026-11-30). Measured on
+master `f5fcd887e`, by inspection of every function-typed place.
+
+| code | function-typed places | calls through them | `sig2` classes | programs that change or are refused |
+| --- | --- | --- | --- | --- |
+| `std/` (20 modules, 365 functions, 32 generic) | 7 callback parameters of generic `array.vl` functions (`some`, `every`, `reduce`, `mapIndexed`, `retain`, `sort`, `sorted`); `test.vl`'s `body` parameters and its three `(() => void)[]` lists | 11 in `array.vl`, 5 in `test.vl` | **0** | **0** |
+| emoji-sheep-tag | not measured | — | — | — |
+
+- **`std/`:** every function-typed place has one written signature at each instance: a callback
+  parameter is `(T) => boolean`, `(A, T) => A` and the like inside a generic, and `test.vl` holds only
+  `() => void`. No function is held in a binding and called at a second signature, so no class has
+  |S| ≥ 2. A caller can still build one from std, by handing one held function value to two
+  instances, but that is the caller's program, and the corpus and P3 count it, not std.
+- **emoji-sheep-tag** (`voces/emoji-sheep-tag`, the Track B consumer): not measured, because this
+  session could not attach the repository. The measurement is the same inspection over its `.vl`
+  files once the owner adds the repository to a session, or R1's shadow once it runs (coordinator ruling: the shadow), `verdict=sig2` per class (§5), counted per program.

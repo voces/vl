@@ -1,0 +1,242 @@
+// The oracle over `tests/cases`: each single-file `@run` case is interpreted and compared with its
+// own `@log` lines, or with its `@trap`. CI proves the compiled program prints those pins
+// (`tests/cases_wasm_*_test.ts`), so a difference here is a pin, the oracle or the spec at fault.
+//
+//   deno run -A scripts/oracle/oracle.ts cases [--write-baseline] [--json OUT]
+//
+// The divergences on file are `cases-known/`, one `<case>\t<verdict>\t<family>` line each. A
+// divergence not on file fails, so does a line whose case no longer diverges that way (the list
+// only shrinks), and so does a line whose family is UNFILED.
+
+import { interpret } from "./oracle.ts";
+import { fnTys, fnTysAsked, keptAdoptions, undoneAdoptions } from "./interp.ts";
+import { parseDirectives } from "../../tests/support/caseDirectives.ts";
+import { CASES_KNOWN_DIR, listFile, listLines } from "./lists.ts";
+
+export type CaseRow = { name: string; v: "AGREE" | "DISAGREE" | "UNSOUND" | "SKIP"; why: string };
+
+const ROOT = "tests/cases";
+
+// Every single-file case; a directory holding an `entry.vl` is one multi-file case, outside the
+// oracle's subset (it has no module loader).
+function* walk(dir: string): Generator<{ path: string; multi: boolean }> {
+  const ents = [...Deno.readDirSync(dir)].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  if (ents.some((e) => e.isFile && e.name === "entry.vl")) { yield { path: `${dir}/entry.vl`, multi: true }; return; }
+  for (const e of ents) {
+    if (e.isDirectory) yield* walk(`${dir}/${e.name}`);
+    else if (e.name.endsWith(".vl")) yield { path: `${dir}/${e.name}`, multi: false };
+  }
+}
+
+// The function-type keys each case's run looks up, by case (`fnTysAsked`).
+export const askedFnTys = new Map<string, Set<string>>();
+
+export function caseVerdicts(): CaseRow[] {
+  const rows: CaseRow[] = [];
+  askedFnTys.clear();
+  const adoptions = loadAdoptions();
+  const tys = loadFnTys();
+  for (const { path, multi } of walk(ROOT)) {
+    const name = path.slice(ROOT.length + 1);
+    const src = Deno.readTextFileSync(path);
+    const d = parseDirectives(src);
+    if (d.mode !== "run" || d.skip || d.errors.length || d.errorsAt.length || d.emitErrors.length || d.noInstantiate.length) continue;
+    if (multi) { rows.push({ name, v: "SKIP", why: "multi-file case" }); continue; }
+    undoneAdoptions.clear();
+    keptAdoptions.clear();
+    for (const a of adoptions.get(name) ?? []) {
+      if (!a.kept) undoneAdoptions.add(`${a.line}:${a.name}`);
+      else if (a.ty) keptAdoptions.set(`${a.line}:${a.name}`, a.ty);
+    }
+    fnTys.clear();
+    fnTysAsked.clear();
+    for (const [k, t] of tys.get(name) ?? []) fnTys.set(k, t);
+    const o = interpret(src);
+    undoneAdoptions.clear();
+    fnTys.clear();
+    if (fnTysAsked.size) askedFnTys.set(name, new Set(fnTysAsked));
+    const traps = d.trap.length > 0;
+    let v: CaseRow["v"] = "AGREE", why = "";
+    if (o.kind === "unsupported") { v = "SKIP"; why = o.msg; }
+    else if (o.kind === "fault") { v = "UNSOUND"; why = o.msg; }
+    else if (o.kind === "trap") { if (!traps) { v = "DISAGREE"; why = "oracle traps: " + o.msg; } }
+    else if (traps) { v = "DISAGREE"; why = "the pin traps; the oracle prints " + JSON.stringify(o.out).slice(0, 200); }
+    // `@log` text is trimmed by the directive parser, so the oracle's lines are too.
+    else if (o.out.map((l) => l.trim()).join("\n") !== d.logs.join("\n")) {
+      v = "DISAGREE";
+      const i = o.out.findIndex((l, k) => l.trim() !== d.logs[k]);
+      const at = i < 0 ? o.out.length : i;
+      why = `line ${at + 1}: oracle ${JSON.stringify(o.out[at] ?? "(end)")}, pin ${JSON.stringify(d.logs[at] ?? "(end)")}`;
+    }
+    rows.push({ name, v, why });
+  }
+  return rows;
+}
+
+// The checker's adoption verdicts (`adoptions.txt`, one `<case>\t<line>\t<name>\tkept|undone`
+// line per literal binding an adoption reached): the one checker-sourced fact (interp.ts
+// `undoneAdoptions`). `--write-adoptions` regenerates it from the compiler, `--check-adoptions`
+// reds when it is stale; both need the host binary and the seed.
+export const ADOPTIONS = new URL("./adoptions.txt", import.meta.url);
+type Adoption = { line: number; name: string; kept: boolean; ty: string };
+export function loadAdoptions(): Map<string, Adoption[]> {
+  const m = new Map<string, Adoption[]>();
+  let text = "";
+  try { text = Deno.readTextFileSync(ADOPTIONS); } catch { return m; }
+  for (const l of text.split("\n")) {
+    if (!l.trim() || l.startsWith("#")) continue;
+    const [c, line, name, how, ty] = l.split("\t");
+    const xs = m.get(c) ?? [];
+    xs.push({ line: Number(line), name, kept: how === "kept", ty: ty ?? "" });
+    m.set(c, xs);
+  }
+  return m;
+}
+
+// The checker's type for each function with an unwritten parameter or result (`fntys.txt`, one
+// `<case>\t<line>\t<col>\t<name>\t<type>` line each): checker-sourced fact 2 (interp.ts `fnTys`).
+// A named function is keyed `<line>:<name>`, a lambda `<line>:<col>:<lambda>`; a key the compiler
+// reports twice at different types is dropped, so no read guesses between them.
+export const FNTYS = new URL("./fntys.txt", import.meta.url);
+export function loadFnTys(): Map<string, Map<string, string>> {
+  const m = new Map<string, Map<string, string>>();
+  let text = "";
+  try { text = Deno.readTextFileSync(FNTYS); } catch { return m; }
+  const bad = new Set<string>();
+  for (const l of text.split("\n")) {
+    if (!l.trim() || l.startsWith("#")) continue;
+    const [c, line, col, name, ty] = l.split("\t");
+    const k = name === "<lambda>" ? `${line}:${col}:${name}` : `${line}:${name}`;
+    const xs = m.get(c) ?? new Map<string, string>();
+    if (xs.has(k) && xs.get(k) !== ty) bad.add(c + "\t" + k);
+    xs.set(k, ty);
+    m.set(c, xs);
+  }
+  for (const b of bad) { const [c, k] = b.split("\t"); m.get(c)!.delete(k); }
+  return m;
+}
+
+// The adoption and function-type rows the compiler reports over the single-file @run cases that
+// can read them, as each file's lines.
+function compilerFacts(): { adoptions: string[]; fnTys: string[] } {
+  // The cases whose run looks a function's type up, and only those keys, are what fntys.txt holds.
+  caseVerdicts();
+  const paths = [...walk(ROOT)].filter(({ path, multi }) => {
+    if (multi) return false;
+    const src = Deno.readTextFileSync(path);
+    // Only a binding of an object or list literal reads the verdict (interp.ts `held`), and only a
+    // case whose run looked a function's type up reads that (interp.ts `fnTys`).
+    if (!/\b(const|let)\s+\w+\s*=\s*[{[]/.test(src) && !askedFnTys.has(path.slice(ROOT.length + 1))) return false;
+    const d = parseDirectives(src);
+    return d.mode === "run" && !d.skip && !d.errors.length && !d.errorsAt.length && !d.emitErrors.length && !d.noInstantiate.length;
+  }).map(({ path }) => path);
+  const out = Deno.makeTempDirSync({ prefix: "oracle-adopt-" });
+  try {
+    const r = new Deno.Command("scripts/vl-host/target/release/vl", {
+      args: ["run", "--compiler", "build/vl-compiler.wasm", "--batch", "--key-by-path", "--case-timeout", "30", "--out-dir", out, ...paths],
+      env: { VL_CHECK_COST: "1", VL_STD: Deno.cwd() + "/std" },
+      stdout: "piped",
+      stderr: "piped",
+    }).outputSync();
+    const text = new TextDecoder().decode(r.stdout) + new TextDecoder().decode(r.stderr);
+    const lines: string[] = [], tys: string[] = [];
+    for (const m of text.matchAll(/^\[check-cost\] (\S+): adopt (kept|undone) (\d+) (\S+)(?: (.*))?$/gm)) {
+      lines.push(`${m[1].slice(ROOT.length + 1)}\t${m[3]}\t${m[4]}\t${m[2]}` + (m[2] === "kept" && m[5] ? `\t${m[5].trim()}` : ""));
+    }
+    // Only a row whose key the oracle looks up is kept, so the table holds what it reads.
+    for (const m of text.matchAll(/^\[check-cost\] (\S+): fnty (\d+) (\d+) (\S+) (.*)$/gm)) {
+      const c = m[1].slice(ROOT.length + 1), k = m[4] === "<lambda>" ? `${m[2]}:${m[3]}:${m[4]}` : `${m[2]}:${m[4]}`;
+      if (!askedFnTys.get(c)?.has(k)) continue;
+      tys.push(`${m[1].slice(ROOT.length + 1)}\t${m[2]}\t${m[3]}\t${m[4]}\t${m[5].trim()}`);
+    }
+    return { adoptions: [...new Set(lines)].sort(), fnTys: [...new Set(tys)].sort() };
+  } finally {
+    Deno.removeSync(out, { recursive: true });
+  }
+}
+
+const FNTY_HEADER = `# The checker's type for each function with an unwritten parameter or result type, one
+# \`<case>\\t<line>\\t<col>\\t<name>\\t<type>\` line each (a lambda is \`<lambda>\`, at its first token).
+# Checker-sourced fact 2 (interp.ts \`fnTys\`); written by \`oracle.ts cases --write-adoptions\`.
+`;
+
+const ADOPT_HEADER = `# The checker's adoption verdict per literal binding (D2996: a fresh binding adopts its delivery's
+# record type unless the re-check undoes it), one \`<case>\\t<line>\\t<name>\\tkept|undone[\\t<type>]\` line
+# each: a kept one names the delivery's type the binding adopted.
+# The one fact the oracle takes from the checker; written by \`oracle.ts cases --write-adoptions\`.
+`;
+
+type Known = { name: string; v: string; family: string };
+export function loadKnown(): Known[] {
+  return listLines(CASES_KNOWN_DIR).filter((l) => !l.startsWith("#")).map((l) => {
+    const [name, v, family] = l.split("\t");
+    return { name, v, family: family ?? "" };
+  });
+}
+
+// The problems, one sentence each; empty when the run matches the file.
+export function checkCases(rows: CaseRow[], known: Known[]): string[] {
+  const bad: string[] = [];
+  const byName = new Map(rows.map((r) => [r.name, r]));
+  const filed = new Map(known.map((k) => [k.name, k]));
+  for (const r of rows) {
+    if (r.v !== "DISAGREE" && r.v !== "UNSOUND") continue;
+    const k = filed.get(r.name);
+    if (!k) bad.push(`${r.v} ${r.name} is not in scripts/oracle/cases-known/: ${r.why}`);
+    else if (k.v !== r.v) bad.push(`${r.name} is filed as ${k.v} but is now ${r.v}: ${r.why}`);
+  }
+  for (const k of known) {
+    const r = byName.get(k.name);
+    if (!r || r.v !== k.v) bad.push(`${k.name} is filed as ${k.v} but is now ${r ? r.v : "gone"}: delete its line`);
+    if (!k.family || k.family === "UNFILED") bad.push(`${k.name}: its line names no family`);
+  }
+  return bad;
+}
+
+export function cases(args: string[]): number {
+  if (args.includes("--write-adoptions") || args.includes("--check-adoptions")) {
+    const facts = compilerFacts();
+    if (args.includes("--write-adoptions")) {
+      Deno.writeTextFileSync(ADOPTIONS, ADOPT_HEADER + facts.adoptions.join("\n") + "\n");
+      Deno.writeTextFileSync(FNTYS, FNTY_HEADER + facts.fnTys.join("\n") + "\n");
+      console.log(`oracle cases: wrote ${facts.adoptions.length} adoption line(s), ${facts.fnTys.length} function type line(s)`);
+      return 0;
+    }
+    let red = 0;
+    for (const [file, url, want] of [["adoptions.txt", ADOPTIONS, facts.adoptions], ["fntys.txt", FNTYS, facts.fnTys]] as const) {
+      const have = Deno.readTextFileSync(url).split("\n").filter((l) => l.trim() && !l.startsWith("#"));
+      const a = new Set(have), b = new Set(want);
+      const stale = [...want.filter((l) => !a.has(l)).map((l) => "missing: " + l), ...have.filter((l) => !b.has(l)).map((l) => "stale: " + l)];
+      for (const l of stale) console.log(l);
+      console.log(`oracle cases: ${file} ${stale.length ? "is stale; run --write-adoptions" : "matches the compiler"} (${want.length} line(s))`);
+      if (stale.length) red = 1;
+    }
+    return red;
+  }
+  const t0 = Date.now();
+  const rows = caseVerdicts();
+  const json = args.indexOf("--json");
+  if (json >= 0) Deno.writeTextFileSync(args[json + 1], rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+  const known = loadKnown();
+  if (args.includes("--write-baseline")) {
+    const fam = new Map(known.map((k) => [k.name, k]));
+    const files = new Map<string, string[]>();
+    for (const r of rows.filter((r) => r.v === "DISAGREE" || r.v === "UNSOUND")) {
+      const k = fam.get(r.name);
+      const family = k && k.v === r.v ? k.family : "UNFILED";
+      const f = listFile(family.split(" ")[0]);
+      files.set(f, [...files.get(f) ?? [], `${r.name}\t${r.v}\t${family}`]);
+    }
+    for (const e of Deno.readDirSync(CASES_KNOWN_DIR)) {
+      if (e.isFile && e.name.endsWith(".txt")) Deno.removeSync(new URL(e.name, CASES_KNOWN_DIR));
+    }
+    for (const [f, ls] of files) Deno.writeTextFileSync(new URL(f, CASES_KNOWN_DIR), ls.join("\n") + "\n");
+  }
+  const bad = checkCases(rows, args.includes("--write-baseline") ? loadKnown() : known);
+  for (const b of bad) console.log(b);
+  const counts = new Map<string, number>();
+  for (const r of rows) counts.set(r.v, (counts.get(r.v) ?? 0) + 1);
+  console.log(`oracle cases: ${rows.length} @run cases, ` + [...counts].sort().map(([v, n]) => `${v} ${n}`).join(", ") +
+    `; ${bad.length} problem(s); ${Date.now() - t0} ms`);
+  return bad.length ? 1 : 0;
+}

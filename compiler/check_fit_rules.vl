@@ -319,6 +319,7 @@ import {
 } from "./check_num_lits"
 import {
   objFieldWidthPair,
+  objWidthLiftNote,
   objWidthPrefix,
   recNestedWidthPair,
 } from "./check_obj_shape"
@@ -8290,6 +8291,7 @@ function objShapeAdapterless(
           // conversion — `emitTypeSection` declares a `(sub)` edge, only at a `direct` position.
           // An object literal is not lifted: `emitObj` builds it at the destination's field list, so an excess field's initializer never runs.
           if direct && !litShapeDropSrcExpr(cx) && objWidthPrefix(src, dst) {
+            objWidthLiftNote(src, dst, cx)
             return false
           }
           return objShapeAdaptNote(src, dst, cx, false, false)
@@ -9193,7 +9195,8 @@ export function matchArmTally(
 // `T | null`; a type parameter, or a `null` the seed left in a union, keeps the join's own type.
 export function litJoinOf(ix: i32, join: i32, arms: i32[], tys: i32[]): i32 {
   const jw = joinWantAt.get(ix) ?? -1
-  if jw < 0 || join < 0 || tyHasTyVar(jw) || assignable(join, jw) { return -1 }
+  if jw < 0 || join < 0 || tyHasTyVar(jw) { return -1 }
+  if assignable(join, jw) && !joinWidensAMember(jw, join, tys) { return -1 }
   if tyHasNullMember(jw) { return -1 }
   let nul = false
   let i = 0
@@ -9211,6 +9214,29 @@ export function litJoinOf(ix: i32, join: i32, arms: i32[], tys: i32[]): i32 {
   }
   if nul { return mkNullableTy(jw) }
   return jw
+}
+
+// Whether a non-null arm of `tys` is a member of union `jw` but not of `join`: the join fits
+// `jw` only by widening that arm, and a union destination delivers each arm at its member.
+function joinWidensAMember(jw: i32, join: i32, tys: i32[]): boolean {
+  if jw >= T.tys.length || !(tyAt(jw) is TyUnion) { return false }
+  const ms: i32[] = []
+  flattenVariantsInto(jw, ms)
+  const js: i32[] = []
+  flattenVariantsInto(join, js)
+  for t in tys {
+    if t < 0 || t == TY_NULL || tyInMembers(t, js) { continue }
+    if tyInMembers(t, ms) { return true }
+  }
+  return false
+}
+
+// Whether `t` is one of `ms` by sealed identity.
+function tyInMembers(t: i32, ms: i32[]): boolean {
+  for m in ms {
+    if tySame(m, t) { return true }
+  }
+  return false
 }
 
 // The record type every held arm of a join holds, when each fresh record-literal arm fits it,

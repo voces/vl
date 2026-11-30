@@ -4710,6 +4710,21 @@ fn compile_vl_instance(
             set.call(&mut store, 1)?;
         }
     }
+    // `$VL_IR_SHADOW`: the rows are collected, so lowering also computes the census rows only
+    // their reader needs (`row fit`, D18077). A seed without the export ignores it.
+    if ir_shadow_on() {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setIrShadow") {
+            set.call(&mut store, 1)?;
+        }
+    }
+    // `$VL_IR_PREBUILD=1`: every function's IR is built before any is emitted and each claim
+    // compares its build with that one (W1a's shadow, `setIrPrebuild`); its rows print under
+    // `$VL_IR_SHADOW`. A seed without the export ignores it.
+    if std::env::var("VL_IR_PREBUILD").is_ok_and(|v| v == "1") {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setIrPrebuild") {
+            set.call(&mut store, 1)?;
+        }
+    }
     // `$VL_IR_FACTS_TWICE=1`: an optimised build compiles twice, compile 1 gathering the IR's
     // facts for compile 2 (`setIrFactsTwice`), as a fact-reading pass will. Measures what that
     // costs before any pass reads them. A seed without the export ignores it.
@@ -4814,6 +4829,7 @@ fn compile_vl_instance(
     report_late_demands(inst, store, source_path);
     report_check_cost(inst, store, source_path);
     report_inst_keys(inst, store, source_path);
+    report_ty_census(inst, store, source_path);
     report_touch_set(inst, store, source_path);
     report_cls_census(inst, store, source_path);
     report_ir_shadow(inst, store, source_path);
@@ -5095,6 +5111,38 @@ fn report_inst_keys(inst: &Instance, store: &mut Store<()>, path: &str) {
             .map(|j| char::from_u32(at.call(&mut *store, (i, j)).unwrap_or(63) as u32).unwrap_or('?'))
             .collect();
         rows.push_str(&format!("[inst] {path}: {row}\n"));
+    }
+    eprint!("{rows}");
+}
+
+/// Whether `$VL_TY_CENSUS=1` asked for each compile's substitution census (INST P4).
+fn ty_census_on() -> bool {
+    std::env::var("VL_TY_CENSUS").ok().as_deref() == Some("1")
+}
+
+/// Under `$VL_TY_CENSUS=1`, print one `[tyat] <path>: <row>` line to stderr per row of the
+/// guest's substitution census: per (node, instance), the template's type substituted at the
+/// instance, the elaboration's record and mono's clone. A seed without `tyCensusBuild` prints
+/// nothing.
+fn report_ty_census(inst: &Instance, store: &mut Store<()>, path: &str) {
+    if !ty_census_on() {
+        return;
+    }
+    let (Ok(build), Ok(len), Ok(at)) = (
+        inst.get_typed_func::<(), i32>(&mut *store, "tyCensusBuild"),
+        inst.get_typed_func::<i32, i32>(&mut *store, "tyCensusLen"),
+        inst.get_typed_func::<(i32, i32), i32>(&mut *store, "tyCensusAt"),
+    ) else {
+        return;
+    };
+    let n = build.call(&mut *store, ()).unwrap_or(0);
+    let mut rows = String::new();
+    for i in 0..n {
+        let l = len.call(&mut *store, i).unwrap_or(0);
+        let row: String = (0..l)
+            .map(|j| char::from_u32(at.call(&mut *store, (i, j)).unwrap_or(63) as u32).unwrap_or('?'))
+            .collect();
+        rows.push_str(&format!("[tyat] {path}: {row}\n"));
     }
     eprint!("{rows}");
 }
@@ -10428,6 +10476,12 @@ fn pump_session(
     stage_vl_root_and_cwd(&mut store, &inst)?;
     let keep_dir = keep_modules_dir(&mut store, &inst)?;
     arm_cls_census(&inst, &mut store);
+    // `$VL_IR_SHADOW`: as `compile_vl_instance` sets it, for the rows this pump reports.
+    if ir_shadow_on() {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setIrShadow") {
+            set.call(&mut store, 1)?;
+        }
+    }
     arm_opaque_snames(&inst, &mut store);
     // $VL_REP_SHADOW under the pump arms the shadow's check-time half; the disagreement report
     // stays a build's.
@@ -10804,6 +10858,10 @@ fn pump_session(
                 if inst_keys_on() {
                     let p = cmd_path.read(&mut store)?;
                     report_inst_keys(&inst, &mut store, &p);
+                }
+                if ty_census_on() {
+                    let p = cmd_path.read(&mut store)?;
+                    report_ty_census(&inst, &mut store, &p);
                 }
                 if touch_set_on() {
                     let p = cmd_path.read(&mut store)?;

@@ -5,7 +5,8 @@
 
 export class Unsupported extends Error {}
 
-export type Tok = { k: string; v: string; nl: boolean; line: number; parts?: (string | Tok[])[] };
+// `col` is 0-based from the line's start, as the compiler counts it.
+export type Tok = { k: string; v: string; nl: boolean; line: number; col?: number; parts?: (string | Tok[])[] };
 
 const PUNCT = [
   ">>>=", "<<=", ">>=", "...", "===", ">>>", "as%", "&&", "||", "??", "?.", "==", "!=", "<=", ">=",
@@ -16,14 +17,15 @@ const PUNCT = [
 
 export function lex(src: string): Tok[] {
   const out: Tok[] = [];
-  let i = 0, line = 1, nl = true;
+  let i = 0, line = 1, nl = true, lineAt = 0, at = 0;
   const push = (k: string, v: string, extra?: Partial<Tok>) => {
-    out.push({ k, v, nl, line, ...extra });
+    out.push({ k, v, nl, line, col: at - lineAt, ...extra });
     nl = false;
   };
   while (i < src.length) {
     const c = src[i];
-    if (c === "\n") { nl = true; line++; i++; continue; }
+    at = i;
+    if (c === "\n") { nl = true; line++; i++; lineAt = i; continue; }
     if (c === " " || c === "\t" || c === "\r") { i++; continue; }
     if (c === "/" && src[i + 1] === "/") { while (i < src.length && src[i] !== "\n") i++; continue; }
     if (c === "/" && src[i + 1] === "*") throw new Unsupported("block comment");
@@ -120,7 +122,8 @@ export type Ty =
   | { k: "null" };
 
 export type Param = { name: string; ty: Ty | null; def: Expr | null; opt: boolean; rest: boolean };
-export type FnDecl = { name: string; tparams: string[]; params: Param[]; ret: Ty | null; body: Stmt[] | Expr; line: number };
+// `col`: a lambda's first token's column, which keys the checker's fact about it (interp.ts `fnTys`).
+export type FnDecl = { name: string; tparams: string[]; params: Param[]; ret: Ty | null; body: Stmt[] | Expr; line: number; col?: number };
 
 export type Expr =
   | { k: "int"; v: bigint; radix: boolean }
@@ -136,7 +139,7 @@ export type Expr =
   | { k: "obj"; fields: { name: string; e: Expr }[] }
   | { k: "un"; op: string; e: Expr }
   | { k: "bin"; op: string; l: Expr; r: Expr }
-  | { k: "assign"; op: string; target: Expr; e: Expr }
+  | { k: "assign"; op: string; target: Expr; e: Expr; line: number }
   | { k: "incdec"; op: string; prefix: boolean; target: Expr }
   | { k: "call"; f: Expr; args: { name: string | null; e: Expr }[]; line: number }
   | { k: "member"; e: Expr; name: string; opt: boolean }
@@ -149,9 +152,9 @@ export type Expr =
   | { k: "match"; e: Expr; arms: { pats: (Expr | Ty | "_")[]; body: Expr | Stmt[] }[] };
 
 export type Stmt =
-  | { k: "let"; kind: "let" | "const"; name: string; ty: Ty | null; e: Expr | null }
+  | { k: "let"; kind: "let" | "const"; name: string; ty: Ty | null; e: Expr | null; line?: number }
   | { k: "fn"; fn: FnDecl }
-  | { k: "type"; name: string; params: string[]; ty: Ty }
+  | { k: "type"; name: string; params: string[]; ty: Ty; nominal?: boolean }
   | { k: "expr"; e: Expr }
   | { k: "return"; e: Expr | null }
   | { k: "break"; label: string | null }
@@ -219,7 +222,7 @@ export class Parser {
           const name = this.ident();
           const ty = this.eat(":") ? this.ty() : null;
           const e = this.eat("=") ? this.expr() : null;
-          return { k: "let", kind: t.v as "let" | "const", name, ty, e };
+          return { k: "let", kind: t.v as "let" | "const", name, ty, e, line: t.line };
         }
         case "function": {
           this.i++;
@@ -234,9 +237,10 @@ export class Parser {
           const name = this.ident();
           const params = this.tparams();
           this.want("=");
-          // T10.2: a nominal type is erased, so at run time it is its representation.
-          this.eat("new");
-          return { k: "type", name, params, ty: this.ty() };
+          // T10.2: a nominal type is erased, so at run time it is its representation; only a
+          // union's width arm reads that it was declared `new`.
+          const nominal = this.eat("new");
+          return { k: "type", name, params, ty: this.ty(), nominal };
         }
         case "flat": case "class": case "interface": case "enum": case "async": case "try": case "throw":
           throw new Unsupported(t.v);
@@ -345,6 +349,20 @@ export class Parser {
     return ps;
   }
 
+  // A function type's parameters: each `name: T`, `name?: T`, `...name: T` or a bare type `T`.
+  fnTyParams(): Ty[] {
+    this.want("(");
+    const ps: Ty[] = [];
+    while (!this.eat(")")) {
+      this.eat("...");
+      const named = this.peek().k === "id" && (this.at(":", 1) || (this.at("?", 1) && this.at(":", 2)));
+      if (named) { this.ident(); this.eat("?"); this.want(":"); }
+      ps.push(this.ty());
+      this.eat(",");
+    }
+    return ps;
+  }
+
   // ── types ──
   ty(): Ty {
     this.eat("|");
@@ -376,9 +394,9 @@ export class Parser {
       }
       if (this.t[j]?.v === "=>") {
         this.i = save - 1;
-        const ps = this.params();
+        const ps = this.fnTyParams();
         this.want("=>");
-        return { k: "fn", params: ps.map((p) => p.ty ?? { k: "name", name: "any", args: [] }), ret: this.ty() };
+        return { k: "fn", params: ps, ret: this.ty() };
       }
       const inner = this.ty();
       this.want(")");
@@ -413,8 +431,10 @@ export class Parser {
     const args: Ty[] = [];
     if (this.at("<") && !this.peek().nl) {
       this.i++;
-      while (!this.eat(">")) {
+      for (;;) {
+        // `>>` closes this list and the one around it: split it before testing for the close
         if (this.at(">>")) { this.t[this.i] = { ...this.peek(), v: ">" }; this.t.splice(this.i, 0, { ...this.peek() }); }
+        if (this.eat(">")) break;
         args.push(this.ty());
         this.eat(",");
       }
@@ -428,8 +448,8 @@ export class Parser {
     const l = this.binary(0);
     for (const op of ["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", ">>>="]) {
       if (this.at(op) && this.peek().k === "p") {
-        this.i++;
-        return { k: "assign", op, target: l, e: this.expr() };
+        const line = this.t[this.i++].line;
+        return { k: "assign", op, target: l, e: this.expr(), line };
       }
     }
     return l;
@@ -527,7 +547,12 @@ export class Parser {
       if (t.v === "<" && e.k === "id" && this.looksLikeTypeArgs()) {
         // explicit type arguments on a call: f<i32>(x) — erased
         this.i++;
-        while (!this.eat(">")) { this.ty(); this.eat(","); }
+        for (;;) {
+          if (this.at(">>")) { this.t[this.i] = { ...this.peek(), v: ">" }; this.t.splice(this.i, 0, { ...this.peek() }); }
+          if (this.eat(">")) break;
+          this.ty();
+          this.eat(",");
+        }
         continue;
       }
       return e;
@@ -540,6 +565,8 @@ export class Parser {
       const t = this.t[j];
       if (t.k === "p" && t.v === "<") depth++;
       else if (t.k === "p" && t.v === ">") depth--;
+      // nested arguments close together: `f<Set<i32>>(x)`
+      else if (t.k === "p" && (t.v === ">>" || t.v === ">>>")) { depth -= t.v.length; if (depth < 0) return false; }
       // a function type (`(a: i32) => i32`) is a type argument too (D18032)
       else if (t.k === "p" && !["[", "]", "|", ",", "{", "}", ":", "(", ")", "=>"].includes(t.v)) return false;
       j++;
@@ -589,7 +616,7 @@ export class Parser {
           this.noBrace = 0;
           const body = this.at("{") && !this.objAhead() ? this.block() : this.expr();
           this.noBrace = saved;
-          return { k: "lambda", fn: { name: "<lambda>", tparams: [], params, ret, body, line } };
+          return { k: "lambda", fn: { name: "<lambda>", tparams: [], params, ret, body, line, col: t.col } };
         }
         this.i++;
         const saved = this.noBrace;
@@ -676,7 +703,7 @@ export class Parser {
         const name = this.ident();
         this.i++;
         const body = this.at("{") && !this.objAhead() ? this.block() : this.expr();
-        return { k: "lambda", fn: { name: "<lambda>", tparams: [], params: [{ name, ty: null, def: null, opt: false, rest: false }], ret: null, body, line: t.line } };
+        return { k: "lambda", fn: { name: "<lambda>", tparams: [], params: [{ name, ty: null, def: null, opt: false, rest: false }], ret: null, body, line: t.line, col: t.col } };
       }
       this.i++;
       return { k: "id", name: t.v, line: t.line };

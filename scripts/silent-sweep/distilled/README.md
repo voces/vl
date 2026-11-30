@@ -150,6 +150,10 @@ work now has not regressed in the sense a gate should stop the world for. `-> si
 printed, and still matters — it is the class this whole project exists to remove — but outside
 a floor set it is a thing to read, not a thing to block on.
 
+A curated cell's expected stdout is `named/<cell>.out` beside `named/<cell>.vl`, one file per
+cell, so two lanes adding cells never edit one file; a landing that adds a cell writes both.
+`scripts/lib/corpus.vl`'s `cellExpect` is the one reader, of both halves.
+
 `cells/manifest.json` carries the GENERATOR's expectation for each cell, never a compiler's,
 so `runs` still means "printed what the generator said it should" and a wrong-value cell is
 still visible as one. Grading shares `scripts/lib/census-grade.vl` with `census/gradecensus.vl` rather than

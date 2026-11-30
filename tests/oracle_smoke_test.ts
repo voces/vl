@@ -169,6 +169,11 @@ Deno.test("oracle: pinned regressions", () => {
     // a mutating built-in has the checker's type: `push` is the new length, `delete` a boolean
     ["const q: i32[] = []\nconst n = q.push(5)\nprint(n)\nprint(q.push(6, 7))", "1\n3"],
     ["const s = Set<i32>()\ns.add(1)\nprint(s.delete(1))\nconst p = [4]\nprint(p.pop())", "true\n4"],
+    // D18043: a write that never runs pins an unwritten container, as the checker reads the text
+    ["function f(v) {\n  if v is f64[] {\n    const k = () => { v.push(1.5) }\n  }\n  return v.length\n}\nconst o = []\nprint(f(o))\no.push(3)\nprint(o[0] / 2)", "0\n1.5"],
+    ["const o = []\nlet c = false\nwhile c { o.push(1.5) }\no.push(3)\nprint(o[0] / 2)", "1.5"],
+    ["const m = Map()\nconst k = () => { m.set(\"a\", 1.5) }\nm.set(\"b\", 3)\nprint((m.get(\"b\") ?? 0) / 2)", "1.5"],
+    ["function f(v) {\n  if v is Set<i32> { return 1 }\n  return 2\n}\nconst s = Set()\nconst k = () => { s.add(\"x\") }\nprint(f(s))", "2"],
   ];
   for (const [src, want] of pins) {
     const o = interpret(src + "\n");
@@ -217,16 +222,16 @@ Deno.test("oracle: a known wrong-value cell in a recording is not a disagreement
   }
 });
 
-Deno.test("oracle: a known.txt row line files a refusal; a cell line does not", () => {
+Deno.test("oracle: a known/ row line files a refusal; a cell line does not", () => {
   const got = JSON.stringify(knownRefusals(["ar_s1_0001", "D16412  monomorphize: unsupported argument type for `", "D1  x  y"]));
   const want = JSON.stringify([{ row: "D16412", fragment: "monomorphize: unsupported argument type for `" }, { row: "D1", fragment: "x  y" }]);
   if (got !== want) throw new Error(`want ${want}, got ${got}`);
 });
 
 // An emulation reproduces an OPEN row's compiled reading; the PR that closes the row deletes it.
-Deno.test("oracle: every `(emulated)` known.txt row is open", () => {
+Deno.test("oracle: every `(emulated)` known/ row is open", () => {
   for (const row of knownEmulations()) {
     const head = Deno.readTextFileSync(new URL(`../docs/internals/inventory/${row}.md`, import.meta.url)).split("\n")[2] ?? "";
-    if (/^\*\*closed\b/.test(head)) throw new Error(`${row} is closed: delete its emulation in interp.ts and its known.txt line`);
+    if (/^\*\*closed\b/.test(head)) throw new Error(`${row} is closed: delete its emulation in interp.ts and its known/ line`);
   }
 });

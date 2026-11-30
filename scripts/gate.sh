@@ -143,6 +143,8 @@ row_mem() {
     "distilled corpus") echo 4800 ;;
     "rep-fuzz") echo 1600 ;;
     "fnval generator") echo 1200 ;;
+    "oracle adoptions") echo 1200 ;;
+    "inst generator") echo 1200 ;;
     "deno task test") echo 4300 ;;
     "plumb-shape cost") echo 1400 ;;
     "lsp suites (ci list)") echo 1100 ;;
@@ -150,6 +152,7 @@ row_mem() {
     "capability probes"|"kind-ladder sets") echo 800 ;;
     "dead-export budget"|"render-parse budget") echo 600 ;;
     "late demands"|"phase state") echo 500 ;;
+    "row fit") echo 1500 ;;
     "lsp typecheck"|"inventory refs") echo 400 ;;
     *) echo 200 ;;
   esac
@@ -298,6 +301,10 @@ run "late demands"             env VL_BIN="$VL" "$VL" run scripts/late-demands.v
 # The phase-state RATCHET (L5): hidden-argument globals, cross-phase tables and the checker
 # symbols other phases import, per module, against scripts/phase-state-baseline.txt.
 run "phase state"              "$VL" run scripts/phase-state-census.vl --compiler "$SEED" -- --check
+# The IR lowering's row checks (V1): a `row invalid` row, a value built at a row its consumer
+# or its local does not hold, fails; `row fit` rows (D18077) may only fall against
+# scripts/row-fit-baseline.txt. The sweep runs it over the census population (`--all`).
+run "row fit"                  env VL="$VL" scripts/row-fit-check.sh --compiler "$SEED"
 # The architecture RATCHETS (review P2): five counts of code the lanes retire, against
 # scripts/arch-ratchets-baseline.txt; any count that rises fails. `$VL_BIN` is the host it spawns.
 run "arch ratchets"            env VL_BIN="$VL" "$VL" run scripts/arch-ratchets.vl --compiler "$SEED" -- --check
@@ -355,8 +362,15 @@ run "rep-fuzz"                 bash scripts/rep-fuzz-check.sh
 # THE FUNCTION-VALUE GENERATOR (review 2026-11-30 §4.5): `vl check` accepts ⇒ it builds and prints
 # what the oracle prints, over gen_fnval.ts's pairwise set of function-holding places (~2 CPU-s).
 # rep-fuzz's contract by axis tuple: only an emit refusal is baselined; a wrong value is filed and
-# listed in scripts/oracle/known.txt.
+# listed in scripts/oracle/known/.
 run "fnval generator"          bash scripts/oracle/fnval-check.sh --gate
+# The oracle's two checker-sourced facts, whether a literal binding's adoption stood (D2996) and
+# the type a function with an unwritten parameter or result checked at: scripts/oracle/adoptions.txt
+# and fntys.txt against the compiler, over the @run cases that read them.
+run "oracle adoptions"         deno run -A scripts/oracle/oracle.ts cases --check-adoptions
+# Its twin over generic instances and union delivery (gen_inst.ts), against its own baseline; the
+# pairwise set reaches each census group substitution cannot express (A1, C2, C5, C6, C7).
+run "inst generator"           bash scripts/oracle/fnval-check.sh --gen inst --gate
 # THE DIRECTORY, not the monolith: the inventory is one file per row
 # (`docs/internals/inventory/D1042.md`). The checker reads either form and a directory
 # holding no rows yet falls back to the monolith named in its own README, so this line is

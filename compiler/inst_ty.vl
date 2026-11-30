@@ -1,0 +1,158 @@
+// `inst_ty.vl` — one reader of a node's type at an elaboration instance (INST I1): `tyAt`, and under
+// a mono frame `tyAtIn`, which every frame read goes through. Each answers today's producer;
+// `tyAtWould*` is the order I2 gives every reader family at once, which the census measures
+// against today's answer and no reader takes yet.
+
+import {
+  nodeTyFrameRead,
+  nodeTyInstKeyFn,
+  nodeTyInstReadFn,
+  nodeTyIsReadFn,
+} from "./check_node_tys"
+import {
+  ekDecl,
+  elabIsTyIn,
+  elabKeyAt,
+  elabNodeTy,
+  elabTyIn,
+} from "./emit_elab"
+import { nodeSrc } from "./symbols"
+import { FuncDecl, P, nodeAt } from "./ast"
+import { elabTyClosed } from "./check_elab_cap"
+import { tyHasTyVar } from "./tyquery"
+
+// The producer an arm names: a frame's closed read, a hole function's frame read (I3's), the
+// elaboration's closed record, its derivation from the template (`elabNodeTy`), and the frame's
+// or column's read left open.
+export const TYAT_FRAME = 0
+export const TYAT_HOLE_FN = 1
+export const TYAT_ELAB = 2
+export const TYAT_SUBST = 3
+export const TYAT_COLUMN = 4
+
+// Node `ix`'s type at instance `inst` (an elaboration key, -1 for none), with no frame: the
+// elaboration's closed record, else its derivation, else the column.
+export function tyAt(ix: i32, inst: i32): i32 {
+  const a = tyAtArm(ix, inst)
+  if a == TYAT_ELAB { return tyAtElab(ix, inst) }
+  if a == TYAT_SUBST { return tyAtSubst(ix, inst) }
+  return nodeTyFrameRead(ix, -1)
+}
+
+// Which producer `tyAt` answers node `ix` at instance `inst` from.
+export function tyAtArm(ix: i32, inst: i32): i32 {
+  if inst >= 0 && tyAtElab(ix, inst) >= 0 { return TYAT_ELAB }
+  if inst >= 0 && tyAtSubst(ix, inst) >= 0 { return TYAT_SUBST }
+  return TYAT_COLUMN
+}
+
+// Node `ix`'s type in mono frame `fx` of instance `inst`: the frame's read, which every read under
+// a frame answers today.
+export function tyAtIn(ix: i32, _inst: i32, fx: i32): i32 {
+  return nodeTyFrameRead(ix, fx)
+}
+
+// What I2's order answers node `ix` in frame `fx` of instance `inst`: the arm `tyAtWouldArm`
+// names.
+export function tyAtWouldIn(ix: i32, inst: i32, fx: i32): i32 {
+  const a = tyAtWouldArm(ix, inst, fx)
+  if a == TYAT_ELAB { return tyAtElab(ix, inst) }
+  if a == TYAT_SUBST { return tyAtSubst(ix, inst) }
+  return nodeTyFrameRead(ix, fx)
+}
+
+// I2's order under a frame: the frame's read where it is closed, or where the instance is a hole
+// function's, else the elaboration's closed record, else its derivation, else the read left open.
+export function tyAtWouldArm(ix: i32, inst: i32, fx: i32): i32 {
+  const f = nodeTyFrameRead(ix, fx)
+  if f >= 0 && !tyHasTyVar(f) { return TYAT_FRAME }
+  if inst >= 0 && !tyAtDeclaredInst(inst) { return TYAT_HOLE_FN }
+  if inst >= 0 && tyAtElab(ix, inst) >= 0 { return TYAT_ELAB }
+  if inst >= 0 && tyAtSubst(ix, inst) >= 0 { return TYAT_SUBST }
+  return TYAT_COLUMN
+}
+
+// Whether `inst` is an instance of a declaration with type parameters of its own.
+function tyAtDeclaredInst(inst: i32): boolean {
+  if inst < 0 || inst >= ekDecl.length { return false }
+  const d = ekDecl[inst]
+  if d < 0 || d >= P.nodes.length { return false }
+  const f = nodeAt(d)
+  return f is FuncDecl && f.fnTyParams.length > 0
+}
+
+// Makes frame reads answer through `tyAtIn` under the frame's instance, once the elaboration has
+// run.
+export function tyAtInstall() {
+  nodeTyInstKeyFn = elabKeyAt
+  nodeTyInstReadFn = tyAtIn
+  nodeTyIsReadFn = tyAtIsIn
+  return 0
+}
+
+// The type `is` test `ix` checks against in frame `fx` of instance `inst`, given the `is`
+// column's answer `col`: that answer, which every `is` read under a frame takes today.
+export function tyAtIsIn(_ix: i32, _inst: i32, _fx: i32, col: i32): i32 {
+  return col
+}
+
+// What I2's order answers `is` test `ix` at instance `inst`, given the column's `col`: the arm
+// `tyAtIsWouldArm` names.
+export function tyAtIsWould(ix: i32, inst: i32, col: i32): i32 {
+  return if tyAtIsWouldArm(ix, inst, col) == TYAT_ELAB { tyAtIsRec(ix, inst) } else { col }
+}
+
+// I2's order for an `is` test: the column where it is closed or the instance is a hole
+// function's, else the elaboration's closed record of the test at the instance, else the column.
+export function tyAtIsWouldArm(ix: i32, inst: i32, col: i32): i32 {
+  if col >= 0 && !tyHasTyVar(col) { return TYAT_FRAME }
+  if inst >= 0 && !tyAtDeclaredInst(inst) { return TYAT_HOLE_FN }
+  const r = tyAtIsRec(ix, inst)
+  if r >= 0 && !tyHasTyVar(r) { return TYAT_ELAB }
+  return TYAT_COLUMN
+}
+
+// The elaboration's record of the type `is` test `ix` checks against at instance `inst`, at the
+// test or the template test a clone copies; -1 for none.
+function tyAtIsRec(ix: i32, inst: i32): i32 {
+  if inst < 0 { return -1 }
+  const own = elabIsTyIn(ix, inst)
+  if own >= 0 { return own }
+  const src = nodeSrc.get(ix) ?? -1
+  return if src >= 0 { elabIsTyIn(src, inst) } else { -1 }
+}
+
+// The elaboration's closed record of node `ix` at instance `inst`; -1 for none, an open one, or
+// one closed only as a function value's own signature (its rep, not the instance's type).
+function tyAtElab(ix: i32, inst: i32): i32 {
+  const r = tyAtElabRec(ix, inst)
+  return if r >= 0 && elabTyClosed(r) && !tyHasTyVar(r) { r } else { -1 }
+}
+
+// The elaboration's derivation of node `ix` at instance `inst` (`elabNodeTy`), under the elab
+// arm's rule: -1 where it is still open in a type variable.
+function tyAtSubst(ix: i32, inst: i32): i32 {
+  const t = elabNodeTy(ix, inst)
+  return if t >= 0 && !tyHasTyVar(t) { t } else { -1 }
+}
+
+// Whether the elaboration's record of node `ix` at instance `inst` is closed only as a function
+// value's own signature, so a later arm answers.
+export function tyAtElabHoles(ix: i32, inst: i32): boolean {
+  const r = tyAtElabRec(ix, inst)
+  return r >= 0 && elabTyClosed(r) && tyHasTyVar(r)
+}
+
+// Whether the elaboration recorded node `ix` at instance `inst` with a type still open, so a later
+// arm answers.
+export function tyAtElabOpen(ix: i32, inst: i32): boolean {
+  const r = tyAtElabRec(ix, inst)
+  return r >= 0 && !elabTyClosed(r)
+}
+
+// The elaboration's record of node `ix` at instance `inst`, at the node or the template node a
+// clone copies; -1 for none or one the emitter has retyped the node past (`elabTyIn`).
+function tyAtElabRec(ix: i32, inst: i32): i32 {
+  const r = elabTyIn(ix, inst)
+  return if r >= 0 { r } else { -1 }
+}
