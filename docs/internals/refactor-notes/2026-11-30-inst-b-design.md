@@ -108,10 +108,29 @@ The audit of the build path, with verdicts for the header design:
 | `olTagFieldTy` (`emit_atom_kinds.vl:1203`, written at `emit_classify.vl:4929` from `nodeTyAt(objIx, emitCurFnIx)`) | node alone | **needs an instance key** |
 | `litKeptMemo` (`emit_elab.vl:22074`), `elabSpreadInner` (`~22072`), `builtAtKey` (`check_bind_rows.vl:650`) | node alone | **unsure**. The B0 shadow decides |
 | `ibOwnByOrig`'s twin lookup in `liftCapDecl` (`ir_build.vl:8722`) | clone → template | goes quiet on shared nodes. B0 confirms |
+| `arrLitMintDone`, `heldRepOf`'s memo, `nodeMintOnRead` (literal minting in `fnFrameFirst`) | node alone, minted frameless | **B0 list**. B1 mints per slot under its frame |
 
 The audit covered the build path and the readers it calls by name, not every transitive legacy
 callee. **B0 (§7) is the instrument that finds the rest:** a table keyed by node alone shows up as
 an IR difference between the clone build and the template build of the same instance.
+
+**Frame layout on the shared body** (COV-START, checked against W1b):
+- A header is a real FuncDecl in `fnStmts`, so `fnFrameFirst`/`fnFrameLayout` take it as they take
+  any slot. `nodeTyInstEnter(fnIx)` in `fnFrameCursor` is the seam: `nodeTyInstKeyFn(header)`
+  answers `slotKey[pos]`.
+- **Literal minting.** `fnFrameFirst` calls `arrLitMintTrees([fnIx], true)`, which mints frameless
+  and once per node (`arrLitMintDone`, through `nodeMintOnRead` and `heldRepOf`'s memo,
+  `emit_collect.vl` ~2300). Today a literal an instance shares reads its template's types. Under
+  (b) every generic body is shared, so a literal whose element type depends on `T` would get the
+  template's rows for every instance. These three are on B0's list. B1 mints such a literal per
+  slot, under the slot's frame.
+- **Nested functions** get headers too, one per enclosing instance. Its `fnParent` is the enclosing
+  instance's header slot, and its `slotKey` is the nested key the elaboration makes under the
+  enclosing one (`ekParent`). This is what mono's lambda clones give today, one slot per enclosing
+  instance, without the copy. `envCacheOpen` and `envCacheKids` stay keyed by slot.
+- **`fnUses` and sink predictions** (`letIfInitSinks`, `fnUnionLetSinkOk`) are keyed by `fnIx`. A
+  header gets its own row, computed by walking the shared body under the header's frame. The pass
+  that computes them runs per `fnStmts` entry, not once per body node; B1 checks this.
 
 ## 5. COV-START's other constraints
 
@@ -180,7 +199,14 @@ pinning) that move into the builder. Done this way, I3's oracle (CENSUS, #11165)
 - **B0: shadow, no behaviour change.**
   - For each declared instance slot, build its IR twice: from the clone, as today, and from a
     header plus `instTy`.
-  - Compare the compacted IR (W1b's kept unit) node by node and rep by rep.
+  - Compare in `irPrebuildFn` after `verifyIce`, before `irLeafNote`/`irCompact`. Compaction
+    drops what an instance difference shows up in first: the fact tables, `irSigParams`, and
+    `irNodeRep`/`irNodeTy` on non-leaf units. Reuse W1a's digest (`cov-start-w1a` 42cf15d3a,
+    `ir_build.vl`), extended with `irNodeTy`. It hashes node and variable counts, reps, source
+    positions, variable kinds and the body. Because it hashes positions rather than node ids, a
+    clone build (fresh ids) and a header build (shared ids) compare structurally.
+  - Also compare each slot's lowered code bytes, which catches a divergence in lowering at no
+    extra build cost.
   - A mismatch prints the slot, the IR node and the first differing fact. It also prints which
     reader answered, through I1's `instSrc` source.
   - Graded on the corpus: the list of mismatching slots, grouped by reader. Every row in §4 marked
