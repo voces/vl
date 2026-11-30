@@ -1057,10 +1057,8 @@ let lwGlobalCtx: GlobalCtx = {
 let lwMiss = ""
 let lwTempRhs: Rhs[] = []
 let lwTempDef: boolean[] = []
-// With this on, a statement keeps its temps on the stack, and one whose stack lowering misses is
-// lowered again with each temp written at its `let` into a local of its own (`localRun`).
-const IR_TEMPS_AS_LOCALS = true
-// By temp, the local its `let` wrote it into under `IR_TEMPS_AS_LOCALS`, else -1.
+// A statement keeps its temps on the stack; one whose stack lowering misses is lowered again with
+// each temp written at its `let` into a local of its own (`localRun`). By temp, that local, else -1.
 let lwTempSlot: i32[] = []
 // The next temp local's holder tag, unique across nested fragments in one frame.
 let lwTempTagN = 0
@@ -1076,7 +1074,7 @@ let lwTempKept: boolean[] = []
 let lwTempSkipped: i32[] = []
 // The kept temps of the bodies a fragment lowers inside, outermost first.
 const lwTempKeptOuter: boolean[][] = []
-// By temp, the temp whose `let` consumed it under `IR_TEMPS_AS_LOCALS`, else -1; and the temps
+// By temp, the temp whose `let` consumed it, else -1; and the temps
 // whose `let`s are being written, innermost last, -1 opening a fragment's.
 let lwTempOwner: i32[] = []
 const lwTempWriting: i32[] = []
@@ -1807,7 +1805,7 @@ function stmtLocal(id: i32): boolean {
 // Moves the outermost statement of the node being lowered to locals for the next try, where its
 // stack lowering missed: temps stay on the stack wherever its order carries them.
 function localRun() {
-  if !IR_TEMPS_AS_LOCALS || lwCurNode < 0 { return 0 }
+  if lwCurNode < 0 { return 0 }
   if !lwMarked {
     lwFullRuns = Map()
     lwLocalRuns = Map()
@@ -1909,7 +1907,7 @@ function tempSlotOf(v: i32): i32 {
   return if v >= 0 && v < lwTempSlot.length { lwTempSlot[v] } else { -1 }
 }
 
-// Under `IR_TEMPS_AS_LOCALS`: temp `v`'s right-hand side written at its `let` and set into a local
+// Temp `v`'s right-hand side written at its `let` and set into a local
 // of its rep's valtype, which a use reads back (`irLOpnd`). False, writing nothing, at a rep with
 // no valtype, which stays on the stack.
 function tempAsLocal(v: i32): boolean {
@@ -1971,12 +1969,10 @@ function tempGlobalValtype(v: i32): u8[] {
   return out
 }
 
-// Whether temp `v` takes no local under `IR_TEMPS_AS_LOCALS` (`tempSlotFor`), asked before its
+// Whether temp `v` takes no local (`tempSlotFor`), asked before its
 // writer runs.
 function tempNoLocal(v: i32): boolean {
-  if !IR_TEMPS_AS_LOCALS || gConstExprEmit || lwNoTempLocals || lwStackStmt {
-    return true
-  }
+  if gConstExprEmit || lwNoTempLocals || lwStackStmt { return true }
   if v < 0 || v >= lw.irVars.length { return true }
   // A closure call's head leaves its env on the stack for its `RCallRef`, no value of its own.
   if isTemp(v) && tempRhs(v) is RCallRefHead { return true }
@@ -1989,7 +1985,7 @@ function tempNoLocal(v: i32): boolean {
   return tempRepValtype(v).length == 0
 }
 
-// The local temp `v` would take under `IR_TEMPS_AS_LOCALS`, else -1.
+// The local temp `v` would take, else -1.
 function tempSlotFor(v: i32): i32 {
   if tempNoLocal(v) { return -1 }
   const vt = tempBuiltValtype(v, tempRepValtype(v))
@@ -2213,12 +2209,7 @@ function tempRhs(v: i32): Rhs {
 function takeUse(v: i32): boolean {
   if v < 0 || v >= lwTempUsed.length || lwTempUsed[v] {
     // A legacy tail re-reading what a temp's `let` consumed keeps that temp on the next try.
-    if (
-      IR_TEMPS_AS_LOCALS
-      && v >= 0
-      && v < lwTempOwner.length
-      && lwTempOwner[v] >= 0
-    ) {
+    if (v >= 0 && v < lwTempOwner.length && lwTempOwner[v] >= 0) {
       lwTempSkipped.push(lwTempOwner[v])
       return true
     }
@@ -2226,8 +2217,7 @@ function takeUse(v: i32): boolean {
   }
   lwTempUsed[v] = true
   if (
-    IR_TEMPS_AS_LOCALS
-    && lwTempWriting.length > 0
+    lwTempWriting.length > 0
     && lwTempWriting[lwTempWriting.length - 1] >= 0
   ) {
     while lwTempOwner.length <= v { lwTempOwner.push(-1) }
@@ -2398,7 +2388,7 @@ function aheadOfEffects(v: i32, effs: Opnd[]): boolean {
   return true
 }
 
-// Puts value `v`, just written, on the live stack; under `IR_TEMPS_AS_LOCALS`, into its local.
+// Puts value `v`, just written, on the live stack, or into its local.
 function livePush(v: i32) {
   // Set into its local, the value leaves the stack as it found it, so the value waiting on top
   // stays on top (as `tempAsLocal`'s `let`).
@@ -2407,7 +2397,7 @@ function livePush(v: i32) {
     return 0
   }
   lwStackVal[v] = true
-  if IR_TEMPS_AS_LOCALS { lwLiveRun[v] = lwCurNode }
+  lwLiveRun[v] = lwCurNode
   lwLive.push(v)
   lwLiveEnd.push(wPos())
   return 0
@@ -2547,7 +2537,7 @@ function call(c: RCall, tail: boolean) {
   } else {
     fbCall(fnIdx(c.caCallee))
     // The call leaves its callee's declared result row (D18077).
-    if IR_TEMPS_AS_LOCALS && c.caWb.length == 0 {
+    if c.caWb.length == 0 {
       const rh = calleeStructRetHeap(c.caCallee)
       if rh >= 0 { noteLastHeap(rh) }
     }
@@ -7008,11 +6998,9 @@ function cond(o: Opnd, pending: i32[]) {
 // defined since the previous node, in definition order.
 export function irLSettle(pending0: i32[]) {
   // A temp in its local is consumed by a read the order does not constrain.
-  const pending: i32[] = if IR_TEMPS_AS_LOCALS { [] } else { pending0 }
-  if IR_TEMPS_AS_LOCALS {
-    for v in pending0 {
-      if tempSlotOf(v) < 0 { pending.push(v) }
-    }
+  const pending: i32[] = []
+  for v in pending0 {
+    if tempSlotOf(v) < 0 { pending.push(v) }
   }
   if lwSeq.length != pending.length {
     irLMiss("non-stack temp: out of order")
@@ -7326,8 +7314,7 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
       lwTempDef[n.lDst] = true
       tempOpenMark(id, n.lDst)
       if (
-        IR_TEMPS_AS_LOCALS
-        && !gConstExprEmit
+        !gConstExprEmit
         && pending.length == 0
         && !tempKept(n.lDst)
         && !(n.lRhs is RRawOp && n.lRhs.rwOp == "push")
@@ -7937,14 +7924,12 @@ function stageLead(c: Opnd, pending: i32[]): i32[] {
 function stageLeadOf(cs: Opnd[], pending: i32[]): i32[] {
   const roots: i32[] = []
   // A temp in its local waits nowhere, so it is no lead to stage.
-  if IR_TEMPS_AS_LOCALS {
-    const kept: i32[] = []
-    for v in pending {
-      if tempSlotOf(v) < 0 { kept.push(v) }
-    }
-    while pending.length > 0 { pending.pop() }
-    for v in kept { pending.push(v) }
+  const kept: i32[] = []
+  for v in pending {
+    if tempSlotOf(v) < 0 { kept.push(v) }
   }
+  while pending.length > 0 { pending.pop() }
+  for v in kept { pending.push(v) }
   if pending.length == 0 { return roots }
   // Keyed by the pending temps alone: every valued `if` of a function asks, so it costs theirs.
   const inCond: {[i32]: boolean} = Map()
@@ -9451,7 +9436,7 @@ export function irLowerFragment(
   // the marks of the function whose lowering it interrupts).
   lwMarked = false
   lwFullFresh = false
-  if IR_TEMPS_AS_LOCALS { lwLiveRun = Map() }
+  lwLiveRun = Map()
   lwReset(f, ctx, cur)
   fragmentBody(f.irBody, out)
   while tempsRetry() {
