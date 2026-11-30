@@ -111,7 +111,9 @@ records has nothing to hold).
   new member builds a new value, as today's bundle record does. The allocation is a creation's,
   not a write's: a copy between two places of the class (`b = a`) is the identity and allocates
   nothing. For a member with no captures the value is the same every time, so it is a module
-  constant, one immutable global per (member, k), and the creation allocates nothing. Only a
+  constant, one immutable global per (member, S), and the creation allocates nothing. The key is
+  S, not k: the fields are `table(m@s₀ … m@s₍ₖ₋₁₎)`, so two classes with one k and different S
+  hold different ids. Its initialiser is a constant `struct.new` with a null env. Only a
   capturing member allocates, once per creation, which today's closure also does. Tag and Direct
   classes never allocate. So whether a class is re-pointed is not the axis that costs; whether its
   members capture is, and that cost is today's.
@@ -139,12 +141,24 @@ records has nothing to hold).
   `call_indirect $fnsig(sᵢ)` with `env`. The index i is static, because S was collected from these
   calls.
 - **Equality** (`==` on function values, `RClosureEq`): Tag compares indices; Closure compares
-  `env` and `decl`, as today; Direct is the presence flags. Components never enter it.
+  `env` and `decl`, as today; Direct is the presence flags. Components never enter it. A Tag
+  index is per class (m can be index 0 in one class and 2 in another), so the two operands of a
+  function-value `==` are a move (§3.2): they are always in one class, and the compare is sound
+  by construction. The alternative, comparing Tag values by `decl` through a per-class table, costs
+  a load per operand and keeps the classes finer; it is the fallback if R1 shows the join demotes
+  a class that matters to fuel.
 - **Leaving the class.** Only an extern, or a place ruled open, has a rep the class does not
   choose. Such a class is `Closure` (rule above), and an extern's parameter is `$closure_1` at its
   own signature, so the class's call set includes it and the boundary is the identity when k = 1.
   A Closure class with k ≥ 2 that reaches an extern projects: at s₀ it is an upcast (the
-  subtype prefix), at any other sᵢ `struct.new $closure_1 (env, id_i, decl)`. That is the one conversion the design keeps, at one place kind.
+  subtype prefix), at any other sᵢ `struct.new $closure_1 (env, id_i, decl)`.
+- **Into a union with several function arms** (§1.6). The arm depends on which member is held
+  at run time, so the move picks per member: Tag dispatches on the index, Closure maps `decl` to
+  the arm, and each arm's payload is built at that arm's rep. That is today's `tagBoxReady` /
+  `tagBoxDispatch`, kept and read off `fnRep`.
+
+The extern projection and the union-arm injection are the two conversions the design keeps,
+each at one place kind.
 
 ### 1.5 Cost model
 
@@ -172,19 +186,24 @@ tag-only `$uBox` root, and every other payload sits in `$uBoxP`
 ([union-unboxing-design-2026-11.md](union-unboxing-design-2026-11.md) §3, "Built differently").
 A function arm is a non-record arm, so:
 
-- A Closure class's value in a union is a payload in `$uBoxP`, as a closure is today. The arm's
-  box tag (`cloSigSlotTag`'s band) is keyed by the **class's** S, not one signature, since `is`
-  tests the arm's type and the value's rep is the class's.
-- A Tag or Direct class's value in a union boxes its `i32` as an `i32` payload does.
+- **Each function arm of a union is its own place**, a field of the box, with its own class. Its
+  box tag stays the arm type's (`cloSigSlotTag`'s band), so `is ((i32) => i32)` tests the arm, as
+  today.
+- With **one function arm**, putting a value in it is a move: the value's class and the arm's
+  are one, and the payload is the class's rep.
+- With **several function arms** (`((i32) => i32) | ((string) => string)`), putting a value in
+  is the union-arm injection of §1.4. Each arm's class receives the members that can land in it.
+- A Closure class's payload is in `$uBoxP`, as a closure is today. A Tag or Direct class's `i32`
+  payload is boxed under **the function arm's tag**, never the scalar `i32` tag, so `F | i32`
+  still tells a member index from a number under `is`.
 - `$closure_k` does not subtype `$uBox` and carries no variant id. Making it a direct subtype
   (saving the payload box) is possible later, with the same field-0 discipline records follow, and
   it is not part of R2.
 - `F | null` is not a union box in any rep (§1.2's null column), so FNREP retires the `i32 | null`
   box that `RTagClo.tcBox` and `RCloTag.ckBox` carry today.
 
-No change to COV-IS's ids, layouts or steps is needed. The two touch at one fact: the union arm's
-signature key for a function arm becomes a class key. That is R2b's (fields), since a union arm is
-a field of the box.
+No change to COV-IS's ids, layouts or steps is needed. The two meet at the union-arm injection,
+which flips with fields (R2b), since a union arm is a field of the box.
 
 ## 2. Hidden deciders
 
@@ -262,7 +281,7 @@ programs are expected to sit in, pending CENSUS's attribution.
 | `recFreshConvert` / `recFreshConvertAt` (`ir_build.vl:23101`, `:23143`; 3 + 4 call sites) | `ftValueConvertKind` (`check_fn_tag.vl:1468`), row layouts | a field-by-field copy through `irConvert`, so its id arms are the TAGCLO ones above | R2b (fields), R2c (elements) |
 | `recCopyCrossesTag` (`emit_plan_coerce.vl:369`), `boxRecordIsTagSet` (`:147`) | `idRep(fr)` vs `RClosure`; `rdKind == "i32"` | routes to `recFreshConvertAt`; a nullable `i32` union | R2b |
 | `tagCallee` (`ir_build.vl:17114`) | a variable's, capture's or global's rep against `exprRepOf`; an `Index` planned as `RClosure` read at i32 (`:17178`) | the callee read as an id | R2a–R2d, per the place kind it reads |
-| `tagBoxReady` (`ir_build.vl:17070`) | `tagValueIds`; excludes a singleton (`ids.length < 2`, `:17077`), unlike `fnTagDecide` | `tagBoxDispatch` | R2d (the `i32 \| null` box goes, §1.2) |
+| `tagBoxReady` (`ir_build.vl:17070`) | `repNodeAt(dst) is RBox`, two or more ids, and each member's value arm naming an instance at its arm; excludes a singleton (`:17077`), unlike `fnTagDecide` | `tagBoxDispatch`: a tagged set delivered into a union with several function arms | not deleted: it becomes the union-arm injection (§1.4), reading `fnRep`, at R2b |
 | `exprPrePathWhy` (`wasmEmit.vl:19259`), `taggedNameCloValue` (`ir_build.vl:22963`) | `fnTagArmsAt`; `exprTypedTagId` plus a leaf check | the pre-path tag dispatch; a tagged name read as a closure | R2a; R2d |
 | `repIdGo`'s `TyFunc` arm (`emit_rep.vl:1786`) | `fnTagTyIsTagged` in mode `mv` only; other modes key a tagged function by its spelling (unverified) | the rep hash key | R4. Flagged for R1: a key that disagrees with the rep is a hidden decider if it is real |
 
@@ -287,9 +306,9 @@ one class, so it has nothing to adapt. Deleted at R2d, with the last `RTagClo`.
 | --- | --- |
 | R1 | nothing (shadow) |
 | R2a | `fnTagRet`, `fnTagArms*` and `fnTagBind` for uncaptured locals; the parameter and returned bundle deciders; `constLambdaPos`'s own Direct rule; the callback bake's `exprIsClosure` key |
-| R2b | `recCopyCrossesTag`, `boxRecordIsTagSet`, `recFreshConvert*`'s field arms, `elabBuiltFieldTagged` |
+| R2b | `recCopyCrossesTag`, `boxRecordIsTagSet` (and `tagBoxReady` is rewritten as the union-arm injection), `recFreshConvert*`'s field arms, `elabBuiltFieldTagged` |
 | R2c | `recFreshConvert*`'s element arms, `elabSlotBundleFacts`, the map bundle union |
-| R2d | `tagCrossOf` / `tagCrossTakes` and the TAGCLO/CLOTAG convert kinds, `tagBoxReady`, the `fva*` adapters, `bundleRecordTyOf`, `fnTagBind`'s cell half, `monoCell*`'s storage arms |
+| R2d | `tagCrossOf` / `tagCrossTakes` and the TAGCLO/CLOTAG convert kinds, the `fva*` adapters, `bundleRecordTyOf`, `fnTagBind`'s cell half, `monoCell*`'s storage arms |
 | R3 | `fnTagRedecide`, the 16-round loop, the 17 `elabMint*`, the 13 `mint*Note`, `late-tags-baseline.txt` |
 | R4 | `fnTagDecide`'s storage half, `fnTagged` and `fnTagMark`, the response re-typing, `ftLeafTys`, `ikStorageRows` |
 
@@ -309,7 +328,7 @@ Union-find over places, with lazy call edges (a Steensgaard-style flow analysis;
 1. **Seed.** Each `RFnId` and `RMakeClo` adds its declaration to the members of its place's class.
 2. **Moves** join two places: a copy or `let` initialiser; an argument with the parameter of a
    direct callee's instance; a `return` with its function's result, and that result with each of
-   its direct calls; a store and a load of one field, element or map-value row; a capture with its
+   its direct calls; the two operands of a function-value `==` (§1.4); a store and a load of one field, element or map-value row; a capture with its
    cell; a global's writes with its reads; every `irConvert` and eta adapter, both ends.
 3. **Calls through a value.** A call at signature s through a place adds s to its class's S and
    records itself on the class as pending. Each member m of the class, at s, joins its parameter
