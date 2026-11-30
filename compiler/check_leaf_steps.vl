@@ -1,4 +1,4 @@
-import { rowSettledByDefault } from "./check_hole_links"
+import { holeLinkClosure, rowSettledByDefault } from "./check_hole_links"
 import {
   BND_ARG,
   BND_BIN,
@@ -133,6 +133,9 @@ import {
   tyIsTvWriteOf,
 } from "./check_hole_pins"
 import {
+  calleeWriteDeliv,
+  calleeWriteGot,
+  calleeWriteRow,
   holeAltHoleIx,
   holeAltNames,
   holeAltTys,
@@ -426,6 +429,51 @@ export function unresolvedHole(ty: i32) {
 export function listTyUnwritten(t: i32): boolean {
   if t < 0 || t >= T.tys.length || !(tyAt(t) is TyArray) { return false }
   return unresolvedHole(t) || rowSettledByDefault(t)
+}
+
+// The element every `is K[]` delivery of list row `t` pins it at (the callee-write record's
+// delivery rows); -1 for a row that is not a list or that no delivery pins.
+export function unwrittenListPin(t: i32): i32 {
+  if t < 0 || t >= T.tys.length || !(tyAt(t) is TyArray) { return -1 }
+  const rows = holeLinkClosure(t)
+  let i = 0
+  while i < calleeWriteRow.length {
+    if calleeWriteDeliv[i] >= 0 && i32ListHas(rows, calleeWriteRow[i]) {
+      return calleeWriteGot[i]
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+// Whether `t` holds a list or map that nothing writes and no delivery pins: itself, a nullable's
+// inner, a union member, a record field or a list's element. `seen` holds the rows already asked.
+export function tyHoldsUnwrittenRow(t: i32, seen: i32[]): boolean {
+  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return false }
+  seen.push(t)
+  const r = tyAt(t)
+  return match r {
+    TyArray => listTyUnwritten(t) && unwrittenListPin(t) < 0
+      || tyHoldsUnwrittenRow(tyElemOf(r), seen)
+    TyMap => unresolvedHole(t) || rowSettledByDefault(t)
+    TyNullable => tyHoldsUnwrittenRow(r.nInner, seen)
+    TyUnion => {
+      let hit = false
+      for m in r.uMembers {
+        if tyHoldsUnwrittenRow(m, seen) { hit = true }
+      }
+      hit
+    }
+    TyObj => {
+      let hit = false
+      for f in r.objFieldTypes {
+        if tyHoldsUnwrittenRow(f, seen) { hit = true }
+      }
+      hit
+    }
+    // No other row holds a collection.
+    TyPrim | TyErr | TyFunc | TyVar | TyLit | TyNeg => false
+  }
 }
 
 // The member of `cur` (itself, a nullable's inner, or a union arm) whose shape fits `target`
