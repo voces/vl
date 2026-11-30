@@ -193,8 +193,10 @@ export type RRecover = { rcV: Opnd, rcAt: i32, rcNn: i32 }
 // `auMissed`: the IR returned the cast's miss itself (`asMissReturned`), so the tail traps there.
 export type RAsUnion = { auV: Opnd, auAt: i32, auMissed: boolean }
 // The literal-union cast `akAt` over operand `akV`, by legacy's staged member test and tail
-// (`asLitAtomTail`, `asNumLitScalarTail`): the hit, and by mode the trap, return or `as?` null.
-export type RAsTail = { akV: Opnd, akAt: i32 }
+// (`asLitAtomTail`, `asNumLitScalarTail`), as `akPart` names: the whole tail (the hit, and by mode
+// the trap or `as?` null), the member test alone (a bool), or the hit whose miss the IR returned.
+export type RAsTail = { akV: Opnd, akAt: i32, akPart: AsTailPart }
+export type AsTailPart = "whole" | "test" | "hit"
 // Value `aeV` of node `aeAt` after operands `aeEff`, each written for its effect and dropped where
 // the value is read, as legacy writes a `??` whose left is typed `null` (`emitNulNoneForEffect`).
 export type RAfterEffects = { aeEff: Opnd[], aeV: Opnd, aeAt: i32 }
@@ -1258,6 +1260,8 @@ export type IrFn = {
   irInlOwn: i32,
   // Whether the builder built a direct call of a leaf claimed so far (`irIsLeaf`).
   irCallsLeaf: boolean,
+  // The node-keyed side tables once `irCompact` packed them (`pkPack`); null before.
+  irPacked: IrPacked | null,
 }
 
 // Whether effect node `id` is one `irNoTailEff` names.
@@ -1280,6 +1284,290 @@ export function irNoTailHas(f: IrFn, v: i32): boolean {
 // the builder found has one instance (`irBuiltOnce`).
 export function irFnBuiltOnce(f: IrFn): boolean {
   return f.irName == "@start" || f.irName == "@init" || f.irBuiltOnce
+}
+
+// A compacted unit's read-only side tables: the two keyed by IR node as arrays by node, the others
+// as their keys ascending beside their values.
+export type IrPacked = {
+  pkVarK: i32[],
+  pkVarV: i32[],
+  pkSpans: i32[][],
+  pkEnds: i32[],
+  pkAgainK: i32[],
+  pkAgainV: Rhs[],
+  pkFieldK: i32[],
+  pkFieldV: i32[],
+  pkElemK: i32[],
+  pkElemV: Rhs[],
+  pkArmK: i32[],
+  pkArmV: i32[],
+}
+
+// The order that sorts `ks` ascending, by merging runs of doubling width; null when `ks` already is.
+function pkOrder(ks: i32[]): i32[] | null {
+  let up = true
+  for i in 1 until ks.length {
+    if ks[i - 1] > ks[i] { up = false }
+  }
+  if up { return null }
+  let ord: i32[] = []
+  for i in 0 until ks.length { ord.push(i) }
+  let w = 1
+  while w < ks.length {
+    const next: i32[] = []
+    let lo = 0
+    while lo < ks.length {
+      const mid = if lo + w < ks.length { lo + w } else { ks.length }
+      const hi = if lo + 2 * w < ks.length { lo + 2 * w } else { ks.length }
+      let i = lo
+      let j = mid
+      while i < mid || j < hi {
+        if j >= hi || (i < mid && ks[ord[i]] <= ks[ord[j]]) {
+          next.push(ord[i])
+          i = i + 1
+        } else {
+          next.push(ord[j])
+          j = j + 1
+        }
+      }
+      lo = hi
+    }
+    ord = next
+    w = w * 2
+  }
+  return ord
+}
+
+// The keys of `ks` in order `ord`, `ks` itself for none.
+function pkKeys(ks: i32[], ord: i32[] | null): i32[] {
+  if ord == null { return ks }
+  const out: i32[] = []
+  for o in ord { out.push(ks[o]) }
+  return out
+}
+
+// The position of the `i`th key of `ks` in order `ord`.
+function pkAt(ord: i32[] | null, i: i32): i32 {
+  return if ord == null { i } else { ord[i] }
+}
+
+// One empty column, shared by every packed table with no entries; nothing writes a packed column.
+const pkNone: i32[] = []
+const pkNoRhs: Rhs[] = []
+const pkNoSpans: i32[] = []
+
+// Where key `k` sits in ascending `ks`, or -1 when it is absent.
+function pkFind(ks: i32[], k: i32): i32 {
+  let lo = 0
+  let hi = ks.length
+  while lo < hi {
+    const mid = lo + (hi - lo) / 2
+    if ks[mid] < k { lo = mid + 1 } else { hi = mid }
+  }
+  return if lo < ks.length && ks[lo] == k { lo } else { -1 }
+}
+
+function pkI32(m: {[i32]: i32}): i32[][] {
+  if m.length == 0 { return [pkNone, pkNone] }
+  const ks: i32[] = []
+  for k in m.keys() { ks.push(k) }
+  const ord = pkOrder(ks)
+  const vs: i32[] = []
+  for i in 0 until ks.length { vs.push(m[ks[pkAt(ord, i)]] ?? 0) }
+  return [pkKeys(ks, ord), vs]
+}
+
+// Map `m`'s keys and its values in that order, ascending.
+function pkRhsCols(m: {[i32]: Rhs}): IrRhsCols {
+  if m.length == 0 {
+    const e: IrRhsCols = { rhK: pkNone, rhV: pkNoRhs }
+    return e
+  }
+  const ks: i32[] = []
+  for k in m.keys() { ks.push(k) }
+  const ord = pkOrder(ks)
+  const vs: Rhs[] = []
+  for i in 0 until ks.length {
+    const r = m[ks[pkAt(ord, i)]]
+    if r != null { vs.push(r) }
+  }
+  const c: IrRhsCols = { rhK: pkKeys(ks, ord), rhV: vs }
+  return c
+}
+
+type IrRhsCols = { rhK: i32[], rhV: Rhs[] }
+
+// Node-keyed map `m` as an array by node: `none` where it has no entry, sized past its last key.
+function pkByNodeI32(m: {[i32]: i32}, none: i32): i32[] {
+  const out: i32[] = []
+  if m.length == 0 { return pkNone }
+  for k in m.keys() {
+    if k >= 0 {
+      while out.length <= k { out.push(none) }
+      out[k] = m[k] ?? none
+    }
+  }
+  return out
+}
+
+function pkPack(f: IrFn): IrPacked {
+  const rv = pkI32(f.irReadVar)
+  const rf = pkI32(f.irReadField)
+  const ra = pkI32(f.irSiteArmAt)
+  const ga = pkRhsCols(f.irReadAgain)
+  const ge = pkRhsCols(f.irReadElem)
+  const spans: i32[][] = []
+  for k in f.irSpansAt.keys() {
+    if k >= 0 {
+      while spans.length <= k { spans.push(pkNoSpans) }
+      spans[k] = f.irSpansAt[k] ?? pkNoSpans
+    }
+  }
+  const p: IrPacked = {
+    pkVarK: rv[0],
+    pkVarV: rv[1],
+    pkSpans: spans,
+    pkEnds: pkByNodeI32(f.irSpanEnds, 0),
+    pkAgainK: ga.rhK,
+    pkAgainV: ga.rhV,
+    pkFieldK: rf[0],
+    pkFieldV: rf[1],
+    pkElemK: ge.rhK,
+    pkElemV: ge.rhV,
+    pkArmK: ra[0],
+    pkArmV: ra[1],
+  }
+  return p
+}
+
+// The variable node `ix`'s read is bound to (`irReadVar`), or -1.
+export function irReadVarOf(f: IrFn, ix: i32): i32 {
+  const p = f.irPacked
+  if p == null { return f.irReadVar[ix] ?? -1 }
+  const at = pkFind(p.pkVarK, ix)
+  return if at >= 0 { p.pkVarV[at] } else { -1 }
+}
+
+// The spans opening at node `id` (`irSpansAt`), in note order; empty for none.
+export function irSpansAtOf(f: IrFn, id: i32): i32[] {
+  const p = f.irPacked
+  if p == null { return f.irSpansAt[id] ?? [] }
+  return if id >= 0 && id < p.pkSpans.length { p.pkSpans[id] } else { pkNoSpans }
+}
+
+// How many spans end at node `id` (`irSpanEnds`), 0 for none.
+export function irSpanEndsOf(f: IrFn, id: i32): i32 {
+  const p = f.irPacked
+  if p == null { return f.irSpanEnds[id] ?? 0 }
+  return if id >= 0 && id < p.pkEnds.length { p.pkEnds[id] } else { 0 }
+}
+
+// The right side node `ix` reads again (`irReadAgain`), or null.
+export function irReadAgainOf(f: IrFn, ix: i32): Rhs | null {
+  const p = f.irPacked
+  if p == null { return f.irReadAgain[ix] }
+  const at = pkFind(p.pkAgainK, ix)
+  return if at >= 0 { p.pkAgainV[at] } else { null }
+}
+
+// Whether node `ix` reads a field the builder noted (`irReadField`).
+export function irReadFieldHas(f: IrFn, ix: i32): boolean {
+  const p = f.irPacked
+  if p == null { return f.irReadField.has(ix) }
+  return pkFind(p.pkFieldK, ix) >= 0
+}
+
+// The element read node `ix` stands for (`irReadElem`), or null.
+export function irReadElemOf(f: IrFn, ix: i32): Rhs | null {
+  const p = f.irPacked
+  if p == null { return f.irReadElem[ix] }
+  const at = pkFind(p.pkElemK, ix)
+  return if at >= 0 { p.pkElemV[at] } else { null }
+}
+
+// The site arm node `id` lowers at (`irSiteArmAt`), or -1.
+export function irSiteArmAtOf(f: IrFn, id: i32): i32 {
+  const p = f.irPacked
+  if p == null { return f.irSiteArmAt[id] ?? -1 }
+  const at = pkFind(p.pkArmK, id)
+  return if at >= 0 { p.pkArmV[at] } else { -1 }
+}
+
+// One empty map per side-table type, shared by every compacted `IrFn` (`irCompact`).
+const noI32: {[i32]: i32} = Map()
+const noBool: {[i32]: boolean} = Map()
+const noI32s: {[i32]: i32[]} = Map()
+const noBytes: {[i32]: u8[]} = Map()
+const noSpread: {[i32]: SpreadPairNote} = Map()
+const noRhs: {[i32]: Rhs} = Map()
+const noOptRead: {[i32]: ROptRead} = Map()
+
+// Whether every shared empty table and column is still empty: a write that reached one through a
+// compacted unit would land in every unit holding it (`irCompact`).
+export function irSharedEmptiesHeld(): boolean {
+  return noI32.length == 0
+    && noBool.length == 0
+    && noI32s.length == 0
+    && noBytes.length == 0
+    && noSpread.length == 0
+    && noRhs.length == 0
+    && noOptRead.length == 0
+    && pkNone.length == 0
+    && pkNoRhs.length == 0
+    && pkNoSpans.length == 0
+}
+
+// Compacts unit `f` once its passes and verifier are done: the tables only the builder, the passes
+// and the verifier read are emptied, and every empty map is the shared one of its type. Nothing
+// writes `f`'s maps after this, so the shared maps stay empty.
+export function irCompact(f: IrFn) {
+  f.irSigParams = []
+  f.irGlobalRep = []
+  f.irRecSub = []
+  f.irSpanFirst = []
+  f.irGlobalAt = noI32
+  f.irCloFieldRetag = noBool
+  f.irGlobalStoreTy = noI32
+  f.irFactTy = noI32
+  f.irFactInt = noI32
+  f.irFactKidTy = noI32s
+  f.irRepValtype = noBytes
+  f.irVarHeldIds = noBool
+  f.irVarPlaceHeld = noBool
+  f.irGlobalHeld = noBool
+  // Only `irVarNew` reads it, which runs on a unit still being built or passed.
+  f.irLocalAt = noI32
+  // The node-keyed tables a lowering reads go to their sorted columns.
+  f.irPacked = pkPack(f)
+  f.irSpansAt = noI32s
+  f.irSpanEnds = noI32
+  f.irSiteArmAt = noI32
+  f.irReadVar = noI32
+  f.irReadAgain = noRhs
+  f.irReadElem = noRhs
+  f.irReadField = noI32
+  if f.irRecHeap.length == 0 { f.irRecHeap = noI32 }
+  if f.irVarHeap.length == 0 { f.irVarHeap = noI32 }
+  if f.irVarRow.length == 0 { f.irVarRow = noI32 }
+  if f.irRowRep.length == 0 { f.irRowRep = noI32 }
+  if f.irPushRecv.length == 0 { f.irPushRecv = noBool }
+  if f.irIdxRowAt.length == 0 { f.irIdxRowAt = noI32 }
+  if f.irRowOpens.length == 0 { f.irRowOpens = noBool }
+  if f.irSpreadPair.length == 0 { f.irSpreadPair = noSpread }
+  if f.irReadBoxed.length == 0 { f.irReadBoxed = noRhs }
+  if f.irSkipBase.length == 0 { f.irSkipBase = noI32 }
+  if f.irReadOpt.length == 0 { f.irReadOpt = noOptRead }
+  if f.irInlTemp.length == 0 { f.irInlTemp = noI32 }
+  if f.irInlEff.length == 0 { f.irInlEff = noI32 }
+  return 0
+}
+
+// Drops the per-node rep and type of compacted unit `f`, which only the builder, the passes, the
+// verifier and an inliner copying `f` as a callee read: for a unit no caller inlines.
+export function irCompactNonLeaf(f: IrFn) {
+  f.irNodeRep = []
+  f.irNodeTy = []
+  return 0
 }
 
 export function irFnNew(at: i32, name: string): IrFn {
@@ -1356,6 +1644,7 @@ export function irFnNew(at: i32, name: string): IrFn {
     irInlEff: Map(),
     irInlOwn: -1,
     irCallsLeaf: false,
+    irPacked: null,
   }
   return f
 }

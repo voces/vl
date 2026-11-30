@@ -331,11 +331,17 @@ Deno.test("every filed inventory row carries a witness the checker can run", asy
               `      got:  ${r.status ?? "(no **bold** status line at all)"}`,
           );
         }
-        if (r.families.length > 1 || r.families.some((f) => !families.includes(f))) {
+        if (
+          r.families.length > 1 || r.families.some((f) => !families.includes(f))
+        ) {
           bad.push(
             `${doc}:${r.line}  ${r.id} — \`Family:\` names no one known family\n` +
-              `      want: one \`Family:\` line naming one of [${families.join(", ")}]\n` +
-              `      got:  ${r.families.map((f) => JSON.stringify(f)).join(", ")}`,
+              `      want: one \`Family:\` line naming one of [${
+                families.join(", ")
+              }]\n` +
+              `      got:  ${
+                r.families.map((f) => JSON.stringify(f)).join(", ")
+              }`,
           );
         }
         if (r.wantLabels > 1) {
@@ -469,7 +475,12 @@ const WANT_SPECIMENS: Array<[string, boolean, number, string]> = [
   ["one line", true, 1, "Want:\n\n    4\n"],
   ["several lines", true, 1, "Want:\n\n    4\n    x\n"],
   // A block pinned mechanically from a master run is labelled so, and reads as a `Want:`.
-  ["a pinned-from-master label", true, 1, "Want (pinned from master 379a43721359):\n\n    4\n"],
+  [
+    "a pinned-from-master label",
+    true,
+    1,
+    "Want (pinned from master 379a43721359):\n\n    4\n",
+  ],
   ["a label with no block", false, 1, "Want:\n\nprose\n"],
   // `Repro`'s lead-in may wrap onto prose; `Want`'s may not, so prose then a block is no block.
   ["prose between label and block", false, 1, "Want:\nprose\n\n    4\n"],
@@ -626,13 +637,33 @@ function movedUnsaid(status: string, words: string[]): boolean {
 }
 
 const MOVED_SPECIMENS: Array<[string, boolean, string]> = [
-  ["now a loud check reject · filed 2026-09-06", true, "a move that says nothing"],
-  ["loud check reject · by design (the getter contract)", true, "a verdict that says nothing"],
+  [
+    "now a loud check reject · filed 2026-09-06",
+    true,
+    "a move that says nothing",
+  ],
+  [
+    "loud check reject · by design (the getter contract)",
+    true,
+    "a verdict that says nothing",
+  ],
   ["closed 2026-09-06 · now a loud check reject", false, "closed first"],
-  ["now a loud check reject (fixed) — the program stays illegal", false, "fixed first clause"],
+  [
+    "now a loud check reject (fixed) — the program stays illegal",
+    false,
+    "fixed first clause",
+  ],
   ["open · now a loud emit reject · clause 2", false, "open first"],
-  ["now a loud emit reject · clause 2 · open · silently wrong before", false, "open later"],
-  ["loud check reject · clause 2 · filed 2026-10-01", false, "no move, no verdict"],
+  [
+    "now a loud emit reject · clause 2 · open · silently wrong before",
+    false,
+    "open later",
+  ],
+  [
+    "loud check reject · clause 2 · filed 2026-10-01",
+    false,
+    "no move, no verdict",
+  ],
 ];
 
 Deno.test("a status that records a moved outcome says whether the row closed", async () => {
@@ -641,7 +672,9 @@ Deno.test("a status that records a moved outcome says whether the row closed", a
     const got = movedUnsaid(status, words);
     if (got !== want) {
       throw new Error(
-        `specimen (${why}): want ${want}, got ${got} for ${JSON.stringify(status)}`,
+        `specimen (${why}): want ${want}, got ${got} for ${
+          JSON.stringify(status)
+        }`,
       );
     }
   }
@@ -660,7 +693,9 @@ Deno.test("a status that records a moved outcome says whether the row closed", a
     }
   }
   if (bad.length > 0) {
-    throw new Error(`${bad.length} row(s) leave their state unsaid:\n${bad.join("\n")}`);
+    throw new Error(
+      `${bad.length} row(s) leave their state unsaid:\n${bad.join("\n")}`,
+    );
   }
 });
 
@@ -885,7 +920,7 @@ function declaredOutcomeOf(src: string): (status: string) => string {
       `${CHECKER}: DECLARED_NEEDLE has ${needles.length} phrases, DECLARED_OUTCOME ${outcomes.length}`,
     );
   }
-  return (status: string) => {
+  const within = (status: string): string => {
     const low = status.toLowerCase();
     for (let k = 0; k < needles.length; k++) {
       const pos = low.indexOf(needles[k]);
@@ -900,7 +935,59 @@ function declaredOutcomeOf(src: string): (status: string) => string {
     }
     return "";
   };
+  return (status: string) => {
+    const fields = status.split("·");
+    if (fields.length > 1) {
+      const first = within(fields[0]);
+      if (first !== "" && first !== "runs") return first;
+    }
+    return within(status);
+  };
 }
+
+const FIRST_FIELD_SPECIMENS: Array<[string, string, string]> = [
+  [
+    "loud emit reject · clause 2 · parked on a step whose reader lets closed values win",
+    "emit_reject",
+    "a later clause saying `closed` in passing (D18078)",
+  ],
+  [
+    "closed 2026-09-06 · now a loud check reject",
+    "check_reject",
+    "closed first, then how",
+  ],
+  [
+    "open · loud check reject · clause 2",
+    "check_reject",
+    "an open first field names nothing",
+  ],
+  [
+    "runs, prints `4` — CLOSED 2026-11-28 by a lane",
+    "runs",
+    "closed mid-field",
+  ],
+  ["loud check reject", "check_reject", "one field"],
+];
+
+Deno.test("a status's first field, where it names a refusal, is the row's outcome", async () => {
+  const declared = declaredOutcomeOf(await Deno.readTextFile(CHECKER));
+  for (const [status, want, why] of FIRST_FIELD_SPECIMENS) {
+    const got = declared(status);
+    if (got !== want) {
+      throw new Error(
+        `specimen (${why}): want ${want}, got ${got} for ${
+          JSON.stringify(status)
+        }`,
+      );
+    }
+  }
+  const src = await Deno.readTextFile(CHECKER);
+  if (!/const first = declaredOutcomeIn\(fields\[0\]\)/.test(src)) {
+    throw new Error(
+      `${CHECKER}: want declaredOutcome to grade a first field that names a refusal, as this test's mirror does; got no such line`,
+    );
+  }
+});
 
 Deno.test("a running row declares its output in a `Want:` block, or is on the baseline", async () => {
   const declared = declaredOutcomeOf(await Deno.readTextFile(CHECKER));
