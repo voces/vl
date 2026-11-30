@@ -80,7 +80,7 @@ today, except those marked as bugs.
 | shift counts | masked to the width at run time, a constant count `< width` | E6.2 |
 | numeric widening | i32→i64, i32→f64, f32→f64 at deliveries and in mixed arithmetic; nothing else | E2.2, T2.6 |
 | constant arithmetic | exact, one rounding at the use; `0.1 + 0.2` prints `0.3` | E9.1; DECISIONS §"Exact constant arithmetic" |
-| a constant's type | from its context, else the T2.1/T2.2 default; a cast's target is a context | T2.1–T2.4 |
+| a constant's type | from its context, else the T2.1/T2.2 default; a cast gives its operand no context, so `1.00000017881393432617187 as f32` rounds through f64 (coordinator ruling 2026-11-30, DECISIONS.md) | T2.1–T2.4 |
 | a constant tree at an i64 destination | the tree computes at 64 bits and its i32 peer widens | DECISIONS D3043 (§"A negation chain … is a literal tree") |
 | radix literals | a bit pattern at the use's width; a pattern over 32 bits is i64 | T2.3, E9.1 |
 | a constant at a one-member join | adapts to the other side, or the join widens | T3.6 |
