@@ -633,6 +633,7 @@ import {
   mapKeysFrameOf,
   mapLengthPlain,
   mapListStep,
+  mapNewShapeOf,
   mapPrepProbeTail,
   mapRecvIsSet,
   mapRecvKeyTail,
@@ -864,6 +865,7 @@ import {
   fbRefValtype,
   fbValtype,
   fbValtypeNullable,
+  mapTypeIdxOf,
 } from "./emit_bytes"
 import {
   EmptyFitArmsPlan,
@@ -1361,6 +1363,20 @@ function lwSlotHeapAt(slot: i32): i32 {
 // By temp, the heap type its producer built it at (`lwRowBuilt`), else -1 (`irLowerTempBuilt`).
 let lwTempBuilt: i32[] = []
 
+// By temp, the map struct its `Map()` / `Set()` construction built it at, else -1: the shape
+// its destination keys, which its own type's base map need not be (D18077).
+let lwTempMapBuilt: i32[] = []
+
+// Notes map struct `heap` as the open temp's construction shape.
+function mapNewBuilt(heap: i32) {
+  const n = lwBuildDst.length
+  const t = if n > 0 { lwBuildDst[n - 1] } else { -1 }
+  if t < 0 { return 0 }
+  while lwTempMapBuilt.length <= t { lwTempMapBuilt.push(-1) }
+  lwTempMapBuilt[t] = heap
+  return 0
+}
+
 // The heap type temp `v`'s producer built it at, or -1 where no row reader chose one.
 export function irLowerTempBuilt(v: i32): i32 { return i32At(lwTempBuilt, v) }
 
@@ -1803,7 +1819,8 @@ function tempRepValtype(v: i32): u8[] {
 // `vt`'s (`irLowerTempBuilt`): the local holds what the writer left, as the stack would. It works
 // around a rep naming another row than the one built (D18077).
 function tempBuiltValtype(v: i32, vt: u8[]): u8[] {
-  const h = irLowerTempBuilt(v)
+  const h0 = irLowerTempBuilt(v)
+  const h = if h0 >= 0 { h0 } else { i32At(lwTempMapBuilt, v) }
   if h < 0 || vt.length < 2 || valtypeFits(vt, builtValtype(vt, h)) {
     return vt
   }
@@ -2598,6 +2615,7 @@ function rhs(r: Rhs, tail: boolean) {
     RMapNew => {
       leaf()
       emitMapNew(r.mnAt, lw.irAt)
+      mapNewBuilt(mapTypeIdxOf(mapNewShapeOf(r.mnAt, lw.irAt)))
     }
     RRawOp => rawOp(r)
     RRel => {
@@ -8820,6 +8838,7 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwBuildDst = []
   lwBuiltNow = []
   lwTempBuilt = []
+  lwTempMapBuilt = []
   lwVarHeaps = []
   lwRepHeaps = Map()
   lwSlotHeaps = []
@@ -8917,6 +8936,7 @@ type LwFrame = {
   lfBuildDst: i32[],
   lfBuiltNow: i32[],
   lfTempBuilt: i32[],
+  lfTempMapBuilt: i32[],
   lfVarHeaps: i32[],
   lfRepHeaps: {[i32]: {[i32]: i32}},
   lfSlotHeaps: i32[],
@@ -8961,6 +8981,7 @@ function lwSave(): LwFrame {
     lfBuildDst: lwBuildDst,
     lfBuiltNow: lwBuiltNow,
     lfTempBuilt: lwTempBuilt,
+    lfTempMapBuilt: lwTempMapBuilt,
     lfVarHeaps: lwVarHeaps,
     lfRepHeaps: lwRepHeaps,
     lfSlotHeaps: lwSlotHeaps,
@@ -9006,6 +9027,7 @@ function lwRestore(f: LwFrame) {
   lwBuildDst = f.lfBuildDst
   lwBuiltNow = f.lfBuiltNow
   lwTempBuilt = f.lfTempBuilt
+  lwTempMapBuilt = f.lfTempMapBuilt
   lwVarHeaps = f.lfVarHeaps
   lwRepHeaps = f.lfRepHeaps
   lwSlotHeaps = f.lfSlotHeaps
