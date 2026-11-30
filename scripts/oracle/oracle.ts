@@ -8,11 +8,12 @@
 //
 // `run` exits 0 on a clean run, 3 on a trap, 4 on a type fault and 5 outside the subset.
 // `distilled` and `diff` exit 1 when any DISAGREE or UNSOUND verdict is not in
-// scripts/oracle/known.txt, 2 on a usage or budget failure, else 0. known.txt lists cells one per
-// line, and filed refusals as `D<id>  <message fragment>`, one line per row.
+// scripts/oracle/known/, 2 on a usage or budget failure, else 0. known/ lists cells one per line,
+// and filed refusals as `D<id>  <message fragment>`, one file per row.
 
 import { emulating, Interp, KV, show, Trap, TypeFault, type Val, writeSig } from "./interp.ts";
 import { parse, Unsupported } from "./syntax.ts";
+import { KNOWN_DIR, listLines } from "./lists.ts";
 import { cases } from "./cases.ts";
 
 export type Outcome = { kind: "ok" | "trap" | "fault" | "unsupported"; out: string[]; msg: string };
@@ -94,7 +95,7 @@ function rerun(it: Interp, prior: Map<object, Val[]> | null, sig: (xs: Val[] | u
 //   ORACLE-RUNS-REJECTED  `vl check` refused it, the oracle ran it to the expected output (clause-2 evidence)
 //   REFUSED      `vl check` refused it and the oracle ran it (no expectation to compare): counted,
 //                never agreement; fuzz.sh bounds a generator's share of these
-//   REFUSED-FILED the compile failed with a refusal a known.txt row names (`diff` only): loud, filed,
+//   REFUSED-FILED the compile failed with a refusal a known/ row names (`diff` only): loud, filed,
 //                 counted per row, not a miscompile
 //   FILED-WRONG  a DISAGREE the oracle reproduces under exactly one `(emulated)` row's reading
 //                (`diff` only): a filed wrong value, counted per row, whatever the seed
@@ -150,9 +151,7 @@ function classOf(s: string): Compiled["cls"] {
   return "invalid"; // compiler trap
 }
 function knownLines(): string[] {
-  try {
-    return Deno.readTextFileSync(new URL("./known.txt", import.meta.url)).split("\n").map((l) => l.split("#")[0].trim()).filter((l) => l);
-  } catch { return []; }
+  return listLines(KNOWN_DIR).map((l) => l.split("#")[0].trim()).filter((l) => l);
 }
 const ROW_LINE = /^(D\d+)\s+(.+)$/;
 function known(): Set<string> {
