@@ -1545,6 +1545,8 @@ function tempNulOf(v: i32): i32 {
 // Whether temp `v`'s value is a non-null ref, which its local, declared nullable, reads back as: a
 // non-null rep's, or a boxed nullable's, whose null is a tag of its box.
 function tempNonNull(v: i32): boolean {
+  const rr = repNodeAt(lw.irVars[v].vRep)
+  if rr is RRaw { return !rr.rwNull }
   if v < lwTempGlobalNn.length && lwTempGlobalNn[v] >= 0 {
     return lwTempGlobalNn[v] == 1
   }
@@ -1628,7 +1630,9 @@ function tempGlobalValtype(v: i32): u8[] {
 // writer runs.
 function tempNoLocal(v: i32): boolean {
   if !IR_TEMPS_AS_LOCALS || gConstExprEmit || lwNoTempLocals { return true }
-  if v < 0 || v >= lw.irVars.length || tempNulOf(v) == 6 { return true }
+  if v < 0 || v >= lw.irVars.length { return true }
+  // A raw heap reference is held at its own heap whatever its type's rep names.
+  if tempNulOf(v) == 6 && !(repNodeAt(lw.irVars[v].vRep) is RRaw) { return true }
   return tempRepValtype(v).length == 0
 }
 
@@ -1653,7 +1657,9 @@ function tempRepValtype(v: i32): u8[] {
   if gv.length > 0 { return gv }
   // An atom rep typed at a lone string literal (a field's atom read) holds the atom's `i32`, not
   // the string its type's rep names.
-  if repNodeAt(lw.irVars[v].vRep) is RAtom { return [127] }
+  const rr = repNodeAt(lw.irVars[v].vRep)
+  if rr is RAtom { return [127] }
+  if rr is RRaw && rr.rwHeap >= 0 { return builtValtype([0x63], rr.rwHeap) }
   return repLocalValtype(lw.irVars[v].vRep, lw.irVars[v].vTy)
 }
 
@@ -1706,7 +1712,9 @@ function u8sSame(a: u8[], b: u8[]): boolean {
 // Reads temp `v` from its local, which its one read leaves free.
 function tempLocalRead(v: i32) {
   fbLocalGet(tempSlotOf(v))
-  if tempNonNull(v) { fbRefAsNonNull() }
+  // Only a nullable reference local is recovered; an atom's `i32` is no reference.
+  const vt = if v < lwTempVtOf.length { lwTempVtOf[v] } else { [] }
+  if tempNonNull(v) && vt.length > 0 && vt[0] == 0x63 { fbRefAsNonNull() }
   if v < lwTempTagOf.length && lwTempTagOf[v] < 0 {
     lwFreeTag.push(lwTempTagOf[v])
     lwFreeVt.push(lwTempVtOf[v])
@@ -1927,7 +1935,12 @@ function aheadOfEffects(v: i32, effs: Opnd[]): boolean {
 
 // Puts value `v`, just written, on the live stack; under `IR_TEMPS_AS_LOCALS`, into its local.
 function livePush(v: i32) {
-  if tempSlotTake(v) { return 0 }
+  // Set into its local, the value leaves the stack as it found it, so the value waiting on top
+  // stays on top (as `tempAsLocal`'s `let`).
+  if tempSlotTake(v) {
+    if lwLiveEnd.length > 0 { lwLiveEnd[lwLiveEnd.length - 1] = wPos() }
+    return 0
+  }
   lwStackVal[v] = true
   lwLive.push(v)
   lwLiveEnd.push(wPos())
