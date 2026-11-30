@@ -7634,11 +7634,10 @@ function prebuildFns(n: i32) {
   preFrames = Map()
   instSlotTable(n)
   if gInstShadow == 1 { instShadowTables(n) }
-  let ci = 0
-  while ci < n {
+  for ci in prebuildOrder(n) {
     const fnIx = fnStmts[ci]
     const fn = nodeAt(fnIx)
-    if fn is FuncDecl && !fnIsDead(ci) {
+    if fn is FuncDecl {
       const nLocals = fnFrameFirst(fnIx, ci)
       if nLocals >= 0 {
         fnFrameLayout(fn, fnIx, ci, nLocals, null)
@@ -7648,7 +7647,6 @@ function prebuildFns(n: i32) {
         if gInstShadow == 1 { instShadowSlot(fnIx, ci) }
       }
     }
-    ci = ci + 1
   }
   // No body has been emitted yet, so the cursor goes back to the program reset's -1.
   emitCurFnIx = -1
@@ -7996,12 +7994,54 @@ let dfeTag: string[] = []
 // Where the next held entry's calls begin in `dfeCallee`.
 let dfeEdgeAt = 0
 
+// Each slot's callees by name, as `dfeLiveSlots` read them; empty when it kept every slot.
+let dfeEdges: i32[][] = []
+
+// The kept slots of the first `n`, each after every slot it names (a depth-first postorder from
+// slot 0 up), so a callee is prebuilt before its callers outside its cycle. Slot order when
+// `dfeLiveSlots` kept every slot.
+function prebuildOrder(n: i32): i32[] {
+  const order: i32[] = []
+  const seen: boolean[] = []
+  for _ in 0 until n { seen.push(false) }
+  const stk: i32[] = []
+  const at: i32[] = []
+  for r in 0 until n {
+    if !seen[r] && !fnIsDead(r) {
+      seen[r] = true
+      stk.push(r)
+      at.push(0)
+      while stk.length > 0 {
+        const top = stk.length - 1
+        const fe = stk[top]
+        const es = if fe < dfeEdges.length { dfeEdges[fe] } else { [] }
+        const i = at[top]
+        if i < es.length {
+          at[top] = i + 1
+          const c = es[i]
+          if c >= 0 && c < n && !seen[c] && !fnIsDead(c) {
+            seen[c] = true
+            stk.push(c)
+            at.push(0)
+          }
+        } else {
+          order.push(fe)
+          stk.pop()
+          at.pop()
+        }
+      }
+    }
+  }
+  return order
+}
+
 // The `fnStmts` slots kept, over the AST before any index is assigned. Roots: exports, functions a
 // top-level statement names, functions the compiler minted (absent from the tree `stmts`). A kept
 // body keeps each function an identifier names (by stem; operators, getters and methods are named
 // calls once rewritten) or it declares. Every slot is kept when one is no FuncDecl.
 function dfeLiveSlots(n: i32, stmts: i32[]): boolean[] {
   const live: boolean[] = []
+  dfeEdges = []
   const byName: {[string]: i32[]} = Map()
   const slotOf: {[i32]: i32} = Map()
   let all = false
@@ -8025,6 +8065,7 @@ function dfeLiveSlots(n: i32, stmts: i32[]): boolean[] {
     for fe in 0 until n { live[fe] = true }
     return live
   }
+  for _ in 0 until n { dfeEdges.push([]) }
   const work: i32[] = []
   const parsed: {[i32]: boolean} = Map()
   const walk: i32[] = []
@@ -8043,10 +8084,11 @@ function dfeLiveSlots(n: i32, stmts: i32[]): boolean[] {
   const tops: i32[] = []
   for st in startStmts { tops.push(st) }
   for st in globalStmts { tops.push(st) }
-  for st in tops { dfeScan(st, -1, live, work, byName, slotOf) }
+  const unused: i32[] = []
+  for st in tops { dfeScan(st, -1, live, work, byName, slotOf, unused) }
   while work.length > 0 {
     const fe = work.pop() ?? -1
-    if fe >= 0 { dfeScan(fnStmts[fe], fnStmts[fe], live, work, byName, slotOf) }
+    if fe >= 0 { dfeScan(fnStmts[fe], fnStmts[fe], live, work, byName, slotOf, dfeEdges[fe]) }
   }
   return live
 }
@@ -8072,7 +8114,7 @@ function dfeReach(live: boolean[], work: i32[], fe: i32) {
 }
 
 // Reaches every function the subtree at `root` names or declares, `self` (the function whose body
-// this is, or -1) excepted.
+// this is, or -1) excepted, and pushes each slot it names onto `out`.
 function dfeScan(
   root: i32,
   self: i32,
@@ -8080,6 +8122,7 @@ function dfeScan(
   work: i32[],
   byName: {[string]: i32[]},
   slotOf: {[i32]: i32},
+  out: i32[],
 ) {
   const todo: i32[] = [root]
   while todo.length > 0 {
@@ -8090,9 +8133,16 @@ function dfeScan(
       let name = ""
       if nd is Ident { name = nd.identName }
       if name != "" {
-        for fe in byName[dfeNameStem(name)] ?? [] { dfeReach(live, work, fe) }
+        for fe in byName[dfeNameStem(name)] ?? [] {
+          dfeReach(live, work, fe)
+          out.push(fe)
+        }
         const d = identDeclOf(at)
-        if d >= 0 { dfeReach(live, work, slotOf[d] ?? -1) }
+        const ds = if d >= 0 { slotOf[d] ?? -1 } else { -1 }
+        if ds >= 0 {
+          dfeReach(live, work, ds)
+          out.push(ds)
+        }
       }
       nodeChildrenPush(at, todo)
     }
