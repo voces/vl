@@ -736,7 +736,10 @@ import {
   fbValtypeNullable,
   fbVidFieldDecl,
   fbResvDefault,
+  vidResvCount,
+  vidResvIs,
   vidResvReset,
+  vidResvRowOf,
   vidResvSet,
   mapTypeIdxOf,
   mvValElemHeapOf,
@@ -5499,7 +5502,7 @@ function structRowIsProperPrefix(p: i32, c: i32): boolean {
   const pn = rowEffCount(p)
   if pn == 0 { return false }
   // A row reserving a lead's fields is narrower than a shape lifted to it at the same length.
-  const resv = resvRowOf.has(p) && !resvRowOf.has(c)
+  const resv = rowResvRow(p) >= 0 && rowResvRow(c) < 0
   if pn > rowEffCount(c) || pn == rowEffCount(c) && !resv { return false }
   let k = 0
   while k < pn {
@@ -5520,31 +5523,32 @@ function structRowIsProperPrefix(p: i32, c: i32): boolean {
   return true
 }
 
-// Row to the arm row whose fields its heap reserves after the id (`armLeadResvOf`).
-let resvRowOf: {[i32]: i32} = Map()
+// The arm row whose fields row `r`'s heap reserves after the id (`vidResvRowOf`), or -1.
+function rowResvRow(r: i32): i32 {
+  return if r >= 0 && r < sHeapIdx.length { vidResvRowOf(sHeapIdx[r]) } else { -1 }
+}
 
 // Row `r`'s fields as its heap lays them out: the reserved arm row's, then its own.
 function rowEffCount(r: i32): i32 {
-  const lr = resvRowOf[r] ?? -1
-  return sFieldCount[r] + (if lr >= 0 { sFieldCount[lr] } else { 0 })
+  const n = if r >= 0 && r < sHeapIdx.length { vidResvCount(sHeapIdx[r]) } else { 0 }
+  return sFieldCount[r] + n
 }
 
 // The row that holds row `r`'s laid-out field `k`, and that field's index in it.
 function rowEffRow(r: i32, k: i32): i32 {
-  const lr = resvRowOf[r] ?? -1
+  const lr = rowResvRow(r)
   return if lr >= 0 && k < sFieldCount[lr] { lr } else { r }
 }
 
 function rowEffK(r: i32, k: i32): i32 {
-  const lr = resvRowOf[r] ?? -1
+  const lr = rowResvRow(r)
   if lr < 0 { return k }
   return if k < sFieldCount[lr] { k } else { k - sFieldCount[lr] }
 }
 
-// Fills `resvRowOf` for every row on the heap of an arm that reserves a lead arm's fields, and
-// hands the byte writer each such heap's slot count and the defaults its constructions push.
+// Sets each reservation once per heap (`vidResvSet`): the heap of an arm that reserves a lead
+// arm's fields, the lead's row, and the defaults its constructions push.
 function resvRowsBuild() {
-  resvRowOf = Map()
   vidResvReset()
   const byHeap: {[i32]: i32} = Map()
   let vi = 0
@@ -5556,15 +5560,9 @@ function resvRowsBuild() {
     if lr >= 0 && r < sHeapIdx.length { byHeap[sHeapIdx[r]] = lr }
     vi = vi + 1
   }
-  let c = 0
-  while c < sNames.length && c < sHeapIdx.length {
-    const lr = byHeap[sHeapIdx[c]] ?? -1
-    if lr >= 0 { resvRowOf[c] = lr }
-    c = c + 1
-  }
   for h in byHeap.keys() {
     const lr = byHeap[h] ?? -1
-    vidResvSet(h, sFieldCount[lr], resvDefaultsOf(lr))
+    vidResvSet(h, lr, sFieldCount[lr], resvDefaultsOf(lr))
   }
   return 0
 }
@@ -5595,9 +5593,9 @@ function chainRowOf(c: i32): i32 {
   const via = if t >= 0 { armLeadViaOf(t) } else { -1 }
   if via < 0 { return -1 }
   const vr = armRowOfShape(armLeadKey(via))
-  if vr >= 0 && resvRowOf.has(vr) { return vr }
+  if vr >= 0 && rowResvRow(vr) >= 0 { return vr }
   const lr = armRowOfShape(armLeadKey(armLeadOf(t)))
-  return if lr >= 0 && resvRowOf.has(lr) { lr } else { -1 }
+  return if lr >= 0 && rowResvRow(lr) >= 0 { lr } else { -1 }
 }
 
 // The code pushing a default for each field of arm row `lr` as its heap declares it: zero for a
@@ -5710,7 +5708,7 @@ function structSuperPick(c: i32): i32 {
   // (D18089); a reserving arm row takes the row whose fields it reserves.
   const ch = chainRowOf(c)
   if ch >= 0 && structRowIsProperPrefix(ch, c) { best = ch }
-  const lr = resvRowOf[c] ?? -1
+  const lr = rowResvRow(c)
   if lr >= 0 && structRowIsProperPrefix(lr, c) { best = lr }
   return best
 }
@@ -5931,7 +5929,7 @@ function tsStruct(si: i32) {
 // The slots row `r`'s heap reserves after its id: its reserved arm row's fields as that arm's
 // heap declares them.
 function resvFieldDecls(r: i32) {
-  const lr = resvRowOf[r] ?? -1
+  const lr = rowResvRow(r)
   if lr < 0 { return 0 }
   const vi = variantOfArmRow(lr)
   let fj = 0
