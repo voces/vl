@@ -79,6 +79,22 @@ const deliveredAt = new WeakMap<object, string>();
 const intArmOf = new WeakMap<object, boolean>();
 // The instance-typed oracle's recorder (design note 2026-11-30-oracle-instance-typing.md): off
 // unless `oracle.ts instances` asks, so the graded runs pay nothing.
+// How many scopes hold a rebound place, so a place read looks only while one does.
+let activePlaces = 0;
+// A place's spelling, for a rebound deep-`is` subject: a name, a field of one, or an element at a
+// constant or named index; null for anything else.
+function placeKey(e: Expr): string | null {
+  if (e.k === "id") return e.name;
+  if (e.k === "member") { const b = placeKey(e.e); return b === null ? null : b + "." + e.name; }
+  if (e.k === "index") {
+    const b = placeKey(e.e);
+    const i = e.i.k === "int" ? String(e.i.v) : e.i.k === "str" ? JSON.stringify(e.i.v) : e.i.k === "id" ? "@" + e.i.name : null;
+    return b === null || i === null ? null : b + "[" + i + "]";
+  }
+  return null;
+}
+// A matched deep `is`'s built copy, by its `is` node, for the then-branch's rebinding (S1).
+const deepCopies = new WeakMap<object, { v: Val }>();
 // The function types each lambda was delivered at (the table's lambda rows; recorded only then).
 const deliveredAs = new WeakMap<object, Set<string>>();
 export const instanceLog: { on: boolean; sites: { callee: string; key: string; site: string; obj: object; interp: Interp }[] } = { on: false, sites: [] };
@@ -290,6 +306,11 @@ export class Env {
   pending = new Map<string, Extract<Stmt, { k: "let" }>>();
   // Block-local functions whose declaration has not run yet (D3608).
   pendingFns = new Set<string>();
+  // Places a matched deep `is` rebinds in this scope, by spelling (S1).
+  places = new Map<string, Val>();
+  lookupPlace(k: string): Val | undefined {
+    return this.places.has(k) ? this.places.get(k) : this.parent?.lookupPlace(k);
+  }
   constructor(public parent: Env | null) {}
   lookup(n: string): Box | null {
     return this.vars.get(n) ?? this.parent?.lookup(n) ?? null;
@@ -1168,6 +1189,97 @@ export class Interp {
   }
   fnDeclTy(d: FnDecl): string {
     return "(" + d.params.map((p) => p.ty ? showTy(p.ty) : "_").join(", ") + ") => " + (d.ret ? showTy(d.ret) : "_");
+  }
+
+  // A read of `e` that honours a place a deep `is` rebound (S1), else an ordinary read.
+  placeRead(e: Expr, env: Env): Val {
+    const pk = placeKey(e);
+    const pv = pk === null ? undefined : env.lookupPlace(pk);
+    return pv !== undefined ? pv : this.eval(e, env, null);
+  }
+  // Whether `t` is one of the arms `x`'s static type names: then `is` is an arm-tag test, not a
+  // shape walk (`d: J | i32` holding `9` is not a `J`).
+  isOwnArm(x: Expr, t: Ty, env: Env): boolean {
+    try {
+      const st = this.staticTy(x, env);
+      if (!st) return false;
+      const want = this.canonTy(t, env);
+      const top = st.k === "union" ? st.arms : this.resolve(st, env).k === "union" ? (this.resolve(st, env) as Extract<Ty, { k: "union" }>).arms : [st];
+      return top.some((a) => this.canonTy(a, env) === want);
+    } catch { return false; }
+  }
+  // Whether `x`'s static type is a `Json`-shaped union: a string-keyed map arm, a list arm and a
+  // float arm (serde-design.md, "Deep `is` / `as` over a `Json` value").
+  jsonSubject(x: Expr, env: Env): boolean {
+    let st: Ty | null;
+    try { st = this.staticTy(x, env); } catch { return false; }
+    if (!st) return false;
+    let arms: Ty[];
+    try { const r = this.resolve(st, env); if (r.k !== "union") return false; arms = this.unionArms(r, env).map((a) => this.resolve(a, env)); } catch { return false; }
+    const strMap = arms.some((a) => a.k === "map" && a.key.k === "name" && a.key.name === "string");
+    const list = arms.some((a) => a.k === "list");
+    const f = arms.some((a) => a.k === "name" && a.name === "f64");
+    return strMap && list && f;
+  }
+  // The shape walk: whether `v` matches `t` and, if so, the copy built at `t` (S1). An integer
+  // field takes an integral, in-range number only (S2); an absent key matches a field that
+  // admits `null` and reads as `null` (S3); a record matches a map by its keys.
+  deepWalk(v: Val, t: Ty, env: Env, depth: number): { ok: boolean; v: Val } {
+    const no = { ok: false, v: null as Val };
+    if (depth > 64) return no;
+    let r: Ty;
+    try { r = this.resolve(t, env); } catch { return no; }
+    const num = v instanceof Flt ? v.v : typeof v === "number" ? v : typeof v === "bigint" ? Number(v) : v instanceof Lit ? Number(v.i ?? v.f) : null;
+    switch (r.k) {
+      case "null": return v === null ? { ok: true, v: null } : no;
+      case "lit": return this.fits(v, r, env, new Set(), true) ? { ok: true, v } : no;
+      case "union": {
+        for (const a of r.arms) { const w = this.deepWalk(v, a, env, depth + 1); if (w.ok) return w; }
+        return no;
+      }
+      case "name": {
+        if (r.name === "string") return typeof v === "string" ? { ok: true, v } : no;
+        if (r.name === "boolean") return typeof v === "boolean" ? { ok: true, v } : no;
+        if (r.name === "f64" || r.name === "f32") return num !== null ? { ok: true, v: new Flt(r.name === "f32" ? Math.fround(num) : num, r.name === "f32" ? 32 : 64) } : no;
+        if (r.name === "i32" || r.name === "i64") {
+          if (num === null || !Number.isInteger(num)) return no;
+          if (r.name === "i32") return num >= I32_MIN && num <= I32_MAX ? { ok: true, v: num } : no;
+          const b = BigInt(num);
+          return b >= I64_MIN && b <= I64_MAX && Number.isSafeInteger(num) ? { ok: true, v: b } : no;
+        }
+        return this.fits(v, r, env, new Set(), true) ? { ok: true, v } : no;
+      }
+      case "list": {
+        if (!Array.isArray(v)) return no;
+        const out: Val[] = [];
+        for (const x of v) { const w = this.deepWalk(x, r.el, env, depth + 1); if (!w.ok) return no; out.push(w.v); }
+        builtAt.set(out, { t: r, env });
+        return { ok: true, v: out };
+      }
+      case "map": {
+        if (!(v instanceof VMap)) return no;
+        const m = new VMap();
+        for (const [key, [k, x]] of v.m) { const w = this.deepWalk(x, r.val, env, depth + 1); if (!w.ok) return no; m.m.set(key, [k, w.v]); }
+        builtAt.set(m, { t: r, env });
+        return { ok: true, v: m };
+      }
+      case "rec": {
+        if (v instanceof Rec) return this.fits(v, r, env, new Set(), true) ? { ok: true, v } : no;
+        if (!(v instanceof VMap)) return no;
+        const f = new Map<string, Val>();
+        for (const fd of r.fields) {
+          const e = v.m.get(keyOf(fd.name));
+          if (!e) { if (fd.opt || this.fits(null, fd.ty, env)) { f.set(fd.name, null); continue; } return no; }
+          const w = this.deepWalk(e[1], fd.ty, env, depth + 1);
+          if (!w.ok) return no;
+          f.set(fd.name, w.v);
+        }
+        const rec = new Rec(f);
+        deliveredAt.set(rec, this.canonTy(r, env));
+        return { ok: true, v: rec };
+      }
+      default: return no;
+    }
   }
 
   // Whether an `is` compares a float with an integer literal type by value (D3689).
@@ -2069,7 +2181,8 @@ export class Interp {
         return e.prefix ? nv : cur;
       }
       case "member": {
-        const o = this.eval(e.e, env, null);
+        if (activePlaces > 0) { const pk = placeKey(e); const pv = pk === null ? undefined : env.lookupPlace(pk); if (pv !== undefined) return pv; }
+        const o = activePlaces > 0 ? this.placeRead(e.e, env) : this.eval(e.e, env, null);
         // One `?.` guards the whole chain to its right (D1815): `o?.y.z` is null when `o` is.
         if (o === null && (e.opt || optBelow(e.e))) return null;
         const raw = this.member(o, e.name);
@@ -2082,7 +2195,8 @@ export class Interp {
         return raw;
       }
       case "index": {
-        const o = this.eval(e.e, env, null);
+        if (activePlaces > 0) { const pk = placeKey(e); const pv = pk === null ? undefined : env.lookupPlace(pk); if (pv !== undefined) return pv; }
+        const o = activePlaces > 0 ? this.placeRead(e.e, env) : this.eval(e.e, env, null);
         // A record carrying a `"[]"` field is indexed by calling it.
         if (o instanceof Rec && o.f.get("[]") instanceof Fn) return this.callValue(o.f.get("[]")!, [{ name: null, e: e.i }], env, 0);
         // A list, string or map index never consults a declared `"[]"` (D5590).
@@ -2113,7 +2227,13 @@ export class Interp {
       case "as": return this.cast(e, env);
       case "is": {
         const v = this.eval(e.e, env, null);
-        const r = this.isArm(v, e.e, e.ty, env);
+        deepCopies.delete(e);
+        let r = this.isArm(v, e.e, e.ty, env);
+        // Deep `is` over a `Json` value: a runtime shape walk (serde-design.md, S1-S3).
+        if (!r && this.jsonSubject(e.e, env) && !this.isOwnArm(e.e, e.ty, env)) {
+          const w = this.deepWalk(v, e.ty, env, 0);
+          if (w.ok) { r = true; deepCopies.set(e, { v: w.v }); }
+        }
         return e.neg ? !r : r;
       }
       case "lambda": { const f = new Fn(e.fn, env); this.instSite("lambda", e.fn.line, e.fn.col, f); return f; }
@@ -2124,7 +2244,17 @@ export class Interp {
         const other = c ? e.f : e.t;
         const ok = other && other.length ? other[other.length - 1] : null;
         const taken = c ? e.t : e.f, tk = taken && taken.length ? taken[taken.length - 1] : null;
-        const v = taken ? this.blockValue(taken, env, this.radixArmCtx(tk, ok, env, exp)) : null;
+        // S1 (serde-design.md, deep `is` over a `Json` value): a matched deep `is` rebinds its
+        // subject, in the then-branch only, to the copy the walk built.
+        let armEnv = env;
+        const dc = c && e.c.k === "is" && !e.c.neg ? deepCopies.get(e.c) : undefined;
+        if (dc && e.c.k === "is") {
+          armEnv = new Env(env);
+          if (e.c.e.k === "id") armEnv.vars.set(e.c.e.name, { v: dc.v, ty: e.c.ty, mut: true });
+          else { const pk = placeKey(e.c.e); if (pk) { armEnv.places.set(pk, dc.v); activePlaces++; } }
+        }
+        let v: Val;
+        try { v = taken ? this.blockValue(taken, armEnv, this.radixArmCtx(tk, ok, env, exp)) : null; } finally { if (armEnv.places.size) activePlaces -= 1; }
         return this.litJoin(v, tk, ok, env, exp);
       }
       case "block": return this.execBlock(e.body, new Env(env));
