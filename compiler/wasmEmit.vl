@@ -4031,48 +4031,9 @@ function emitFailNoMembershipRecv() {
   )
 }
 
-// `<recv>.<field fi of arm vi> == <lex>`, leaving an i32 — the one comparison D1023's
-// membership chain is built from, reading the discriminant off the union box. The read is the
-// narrow's own three steps, sound here for the reason the tag test that precedes it is: this
-// runs only inside the `tag == …` conjunction, so the payload is the arm's struct.
-
-// The compare is picked by the field's storage, not by the lexeme's looks. A string literal
-// set has two reps — the interned i32 atom when the field's annotation is a registered alias,
-// a `(ref $string)` when it is inline — and the lexeme is `"circle"` either way. The code
-// column is what makes the answer independent of the arm's spelling.
-function emitDiscrimFieldEq(
-  recvIx: i32,
-  vi: i32,
-  fi: i32,
-  lex: string,
-  fnIx: i32,
-) {
-  if vi < 0 || vi >= uVarRow.length {
-    return emitFail(
-      "emitProgram: discriminant test on an arm with no heap type",
-    )
-  }
-  if guardVariantFieldSpan(vi, "emitDiscrimFieldEq") < 0 { return -1 }
-  // The FIELD index is the second half of the same read, and it arrives from a caller's
-  // loop rather than from the table — bound it here so the row this reads is provably
-  // inside the arm's own span, not merely inside the flat store.
-  if fi < 0 || fi >= uFieldCount[vi] {
-    return emitFail(
-      "emitProgram: emitDiscrimFieldEq: field "
-        + i32ToStr(fi)
-        + " is outside union-variant "
-        + i32ToStr(vi)
-        + "'s "
-        + i32ToStr(uFieldCount[vi])
-        + " fields",
-    )
-  }
-  if fitRecvRead(recvIx, fnIx) < 0 { return -1 }
-  return discrimFieldEqTail(vi, fi, lex, fnIx)
-}
-
-// `emitDiscrimFieldEq` past its receiver read: the box on the stack, field `fi` of arm `vi`
-// compared with `lex`.
+// Field `fi` of arm `vi`, read off the box on the stack, compared with `lex`, leaving an i32: the
+// one comparison D1023's membership chain is built from. The compare is picked by the field's
+// storage (an interned atom or a string ref), not by the lexeme's looks.
 export function discrimFieldEqTail(vi: i32, fi: i32, lex: string, fnIx: i32) {
   boxPayloadAs(variantHeap(vi))
   fbStructGet(variantHeap(vi), fi)
@@ -5683,13 +5644,26 @@ function unionArmTagsOfTy(
 // arm and would run on every other arm's values too, trapping once a third arm differs.
 function emitVariantDiscrimTest(recvIx: i32, vi: i32, fnIx: i32) {
   if vi < 0 || vi >= uFieldCount.length || !variantNeedsDiscrim(vi) { return 0 }
-  const cnt = uFieldCount[vi]
   if !unionEqOperandOk(recvIx) { return emitFailNoMembershipRecv() }
+  return variantMembershipTail(vi, () => fitRecvRead(recvIx, fnIx), fnIx)
+}
+
+// Arm `vi`'s membership on its tag test's result, the one predicate `is` and every cast answer
+// (D1023): in an `if`, each needed field's literals or'd within the field and and'd across fields,
+// `push` putting the box on the stack before each; 0 where the tag misses. Nothing for an arm no
+// field needs testing. 0, or -1 failed.
+export function variantMembershipTail(
+  vi: i32,
+  push: () => i32,
+  fnIx: i32,
+): i32 {
+  if vi < 0 || vi >= uFieldCount.length || !variantNeedsDiscrim(vi) { return 0 }
+  if guardVariantFieldSpan(vi, "variantMembershipTail") < 0 { return -1 }
   // <tag test> if (result i32) { <membership> } else { 0 }
   fbIf(127) // 0x04 if, i32 result
   let first = true
   let fi = 0
-  while fi < cnt {
+  while fi < uFieldCount[vi] {
     if variantDiscrimFieldNeeded(vi, fi) {
       const lexes = variantFieldLitLexes(vi, fi)
       if lexes.length == 0 {
@@ -5699,14 +5673,14 @@ function emitVariantDiscrimTest(recvIx: i32, vi: i32, fnIx: i32) {
       }
       let li = 0
       while li < lexes.length {
-        if emitDiscrimFieldEq(recvIx, vi, fi, lexes[li], fnIx) < 0 { return -1 }
+        if push() < 0 { return -1 }
+        if discrimFieldEqTail(vi, fi, lexes[li], fnIx) < 0 { return -1 }
         if li > 0 {
           fbI32Bin(114) // 0x72 i32.or — membership across the set
         }
         li = li + 1
       }
-      // Every literal field of the tested type must hold: `is A` is membership in ALL of
-      // `A`'s literal sets, not in one of them.
+      // Every literal field of the tested type must hold: membership in ALL of its sets.
       if !first {
         fbI32Bin(113) // 0x71 i32.and
       }
@@ -20223,6 +20197,7 @@ function asUnionTagPlanOf(e: AsExpr, tty: i32, fnIx: i32): AsUnionTag | null {
   }
   const p: AsUnionTag = {
     atTags: wantTags,
+    atVis: wantVis,
     atSub: subUnion,
     atVi: armVi,
     atK: ak,
@@ -20231,25 +20206,54 @@ function asUnionTagPlanOf(e: AsExpr, tty: i32, fnIx: i32): AsUnionTag | null {
   return p
 }
 
+// The cast's box slot read, for each compare.
+function asBoxSlotGet(): i32 {
+  fbLocalGet(unionAsBoxSlot())
+  return 0
+}
+
 // The tag test plan `p` names and the cast's tail, its union box operand on the stack.
-function emitAsUnionTagTail(e: AsExpr, p: AsUnionTag, missTrap: boolean) {
-  const wantTags = p.atTags
+function emitAsUnionTagTail(
+  e: AsExpr,
+  p: AsUnionTag,
+  missTrap: boolean,
+  fnIx: i32,
+) {
   fbLocalSet(unionAsBoxSlot())
-  // `tag == w0 || tag == w1 || …` — one compare for a single arm, a chain for a sub-union.
-  // The tag is re-read per arm rather than stashed in a second i32 slot: it is a
-  // `struct.get` off a local, two instructions, and costs no frame.
+  if asArmsTest(p, () => asBoxSlotGet(), fnIx) < 0 { return -1 }
+  return emitAsUnionTail(e, p.atSub, p.atVi, p.atK, p.atHeap, missTrap)
+}
+
+// Whether the box `push` puts on the stack is one of plan `p`'s arms, as `is` answers it: each
+// arm's tag compared, then its membership (`variantMembershipTail`, which tells a record from a
+// twin sharing its tag), or'd across a sub-union's arms. The box is read again per compare.
+function asArmsTest(p: AsUnionTag, push: () => i32, fnIx: i32): i32 {
   let wi = 0
-  while wi < wantTags.length {
-    fbLocalGet(unionAsBoxSlot())
+  while wi < p.atTags.length {
+    if push() < 0 { return -1 }
     fbStructGet(uBoxIdx, 0) // field 0: the tag
-    fbI32Const(wantTags[wi])
+    fbI32Const(p.atTags[wi])
     fbI32Bin(70)            // 0x46 i32.eq
+    const vi = if wi < p.atVis.length { p.atVis[wi] } else { -1 }
+    if variantMembershipTail(vi, push, fnIx) < 0 { return -1 }
     if wi > 0 {
       fbI32Bin(114) // 0x72 i32.or
     }
     wi = wi + 1
   }
-  return emitAsUnionTail(e, p.atSub, p.atVi, p.atK, p.atHeap, missTrap)
+  return 0
+}
+
+// `RAsHit`: cast `exprIx`'s hit test (`asArmsTest`) over the box `push` reads, at the plan the
+// cast's own tail takes. 0, or -1 failed.
+export function asHitTestTail(exprIx: i32, push: () => i32, fnIx: i32): i32 {
+  const e = nodeAt(exprIx)
+  if !(e is AsExpr) {
+    return emitFail("emitProgram: internal: a cast's hit test at no cast")
+  }
+  const p = asUnionTagPlanOf(e, asUnionArmTyOf(exprIx), fnIx)
+  if p == null { return -1 }
+  return asArmsTest(p, push, fnIx)
 }
 
 // A union-operand cast's tag-test arm: the plan `asUnionTagPlanOf` makes for cast `exprIx` in
@@ -20288,7 +20292,7 @@ export function emitAsUnionTagged(exprIx: i32, fnIx: i32, missTrap: boolean) {
   }
   const p = asUnionTagPlanOf(e, asUnionArmTyOf(exprIx), fnIx)
   if p == null { return -1 }
-  return emitAsUnionTagTail(e, p, missTrap)
+  return emitAsUnionTagTail(e, p, missTrap, fnIx)
 }
 
 // Why the union-operand cast `exprIx` in `fnIx` takes a lowering other than the tag test, or "":
@@ -20319,6 +20323,7 @@ function asUnionArmTyOf(exprIx: i32): i32 {
 // (the box itself), and the single arm's variant row, value kind or payload heap (-1 for none).
 type AsUnionTag = {
   atTags: i32[],
+  atVis: i32[],
   atSub: boolean,
   atVi: i32,
   atK: i32,

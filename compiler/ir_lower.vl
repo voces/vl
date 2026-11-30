@@ -184,6 +184,7 @@ import {
   Opnd,
   RAfterEffects,
   RArmUnbox,
+  RAsHit,
   RAsTail,
   RAsUnion,
   RAsgParked,
@@ -855,14 +856,11 @@ import {
   fbValtypeNullable,
 } from "./emit_bytes"
 import {
-  variantDiscrimFieldNeeded,
-  variantFieldLitLexes,
-} from "./emit_map_twins"
-import {
   EmptyFitArmsPlan,
   OptBoxLeafPlan,
   arrLitUnionLongSlot,
   arrLitVariantLongSlot,
+  asHitTestTail,
   atomFoldSideTail,
   atomFoldTail,
   atomHookArmOf,
@@ -887,7 +885,6 @@ import {
   coalOptLeafPlanOf,
   coalOptLeafRead,
   coalOptRecLeafPlanAt,
-  discrimFieldEqTail,
   emitListEmptyLoop,
   emitRecordFitPlaced,
   emptyFitArmBody,
@@ -937,6 +934,7 @@ import {
   unionLitNeverTail,
   unionLitPayloadTail,
   unionLitTagHead,
+  variantMembershipTail,
   variantRowChainTail,
   variantTagTail,
 } from "./wasmEmit"
@@ -2325,6 +2323,7 @@ function rhs(r: Rhs, tail: boolean) {
       leaf()
       emitNullRetTail(plan)
     }
+    RAsHit => asHitTestTail(r.ahAt, () => opndAgain(r.ahV, asObjOf(r.ahAt)), lw.irAt)
     RTest => {
       irLOpnd(r.teV)
       boxTagIsTail(r.teTag)
@@ -3429,38 +3428,24 @@ function irFitTail(o: Opnd, isIx: i32, vi: i32, record: boolean): i32 {
   return rc
 }
 
-// `RVariantDiscrim` as `emitIsTestVariantRow` writes a `discrim` row: the variable and the arm's
-// tag, then in an `if` each needed field's literals, or'd within a field and and'd across fields.
+// `RVariantDiscrim` as `emitIsTestVariantRow` writes a `discrim` row, for an `is` or a cast's test:
+// the variable and the arm's tag, then the arm's membership (`variantMembershipTail`).
 function variantDiscrim(r: RVariantDiscrim): i32 {
   const n = nodeAt(r.vdAt)
-  if !(n is IsExpr) { return irLMiss("variant discriminant node") }
+  const recv = if n is IsExpr { n.isObj } else if n is AsExpr { n.asObj } else { -1 }
+  if recv < 0 { return irLMiss("variant discriminant node") }
   if r.vdVi < 0 || r.vdVi >= uFieldCount.length {
     return irLMiss("variant discriminant row")
   }
   irLOpnd(r.vdV)
   variantTagTail(r.vdVi)
-  fbIf(127)
-  let first = true
-  let fi = 0
-  while fi < uFieldCount[r.vdVi] {
-    if variantDiscrimFieldNeeded(r.vdVi, fi) {
-      const lexes = variantFieldLitLexes(r.vdVi, fi)
-      let li = 0
-      while li < lexes.length {
-        if opndAgain(r.vdV, n.isObj) < 0 { return -1 }
-        if discrimFieldEqTail(r.vdVi, fi, lexes[li], lw.irAt) < 0 { return -1 }
-        if li > 0 { fbI32Bin(114) }
-        li = li + 1
-      }
-      if !first { fbI32Bin(113) }
-      first = false
-    }
-    fi = fi + 1
-  }
-  fbElse()
-  fbI32Const(0)
-  fbEnd()
-  return 0
+  return variantMembershipTail(r.vdVi, () => opndAgain(r.vdV, recv), lw.irAt)
+}
+
+// The operand of cast `ix`, or -1 where `ix` is no cast.
+function asObjOf(ix: i32): i32 {
+  const n = nodeAt(ix)
+  return if n is AsExpr { n.asObj } else { -1 }
 }
 
 // The once-slot `litArmsAt` stores a receiver waiting on the stack into, or -1.
