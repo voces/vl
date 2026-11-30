@@ -133,7 +133,10 @@ export type Ty =
   | { k: "rec"; fields: { name: string; ty: Ty; opt: boolean }[] }
   | { k: "fn"; params: Ty[]; ret: Ty }
   | { k: "lit"; v: string | bigint | boolean }
-  | { k: "null" };
+  | { k: "null" }
+  // T3.5: `A & B` (the interpreter reduces it) and `!T`, written only inside one.
+  | { k: "inter"; arms: Ty[] }
+  | { k: "not"; t: Ty };
 
 export type Param = { name: string; ty: Ty | null; def: Expr | null; opt: boolean; rest: boolean };
 // `col`: a lambda's first token's column, which keys the checker's fact about it (interp.ts `fnTys`).
@@ -163,6 +166,8 @@ export type Expr =
   | { k: "lambda"; fn: FnDecl }
   | { k: "if"; c: Expr; t: Stmt[]; f: Stmt[] | null }
   | { k: "block"; body: Stmt[] }
+  | { k: "lblock"; label: string; body: Stmt[] }
+  | { k: "loop"; s: Stmt }
   | { k: "match"; e: Expr; arms: { pats: (Expr | Ty | "_")[]; body: Expr | Stmt[]; binds?: string[] }[] };
 
 export type Stmt =
@@ -171,7 +176,7 @@ export type Stmt =
   | { k: "type"; name: string; params: string[]; ty: Ty; nominal?: boolean }
   | { k: "expr"; e: Expr }
   | { k: "return"; e: Expr | null }
-  | { k: "break"; label: string | null }
+  | { k: "break"; label: string | null; e?: Expr | null }
   | { k: "continue"; label: string | null }
   | { k: "while"; c: Expr; body: Stmt[]; label: string | null }
   | { k: "forIn"; v: string; v2: string | null; e: Expr; body: Stmt[]; label: string | null }
@@ -277,7 +282,9 @@ export class Parser {
           this.i++;
           let lab: string | null = null;
           if (this.at("@") && !this.peek().nl) { this.i++; lab = this.ident(); }
-          if (!this.peek().nl && !this.at("}") && !this.at(";") && this.peek().k !== "eof") throw new Unsupported("break with value");
+          // S6.4: `break v` leaves a loop (or `break @B v` a labelled block) with the value `v`.
+          if (t.v === "break" && !this.peek().nl && !this.at("}") && !this.at(";") && this.peek().k !== "eof") return { k: "break", label: lab, e: this.expr() };
+          if (!this.peek().nl && !this.at("}") && !this.at(";") && this.peek().k !== "eof") throw new Unsupported("continue with value");
           return { k: t.v as "break", label: lab };
         }
         case "while": {
@@ -307,7 +314,8 @@ export class Parser {
         }
       }
     }
-    if (label && this.at("{")) throw new Unsupported("labelled block");
+    // S6.3, E13.4: `@B { … }` is a labelled block.
+    if (label && this.at("{")) return { k: "expr", e: { k: "lblock", label, body: this.block() } };
     if (this.at("{") && !this.objAhead()) return { k: "expr", e: { k: "block", body: this.block() } };
     return { k: "expr", e: this.expr() };
   }
@@ -404,8 +412,11 @@ export class Parser {
     this.eat("|");
     const arms = [this.tyPostfix()];
     while (this.eat("|")) arms.push(this.tyPostfix());
-    if (this.at("&")) throw new Unsupported("intersection type");
-    return arms.length === 1 ? arms[0] : { k: "union", arms };
+    const first: Ty = arms.length === 1 ? arms[0] : { k: "union", arms };
+    if (!this.at("&")) return first;
+    const parts: Ty[] = [first];
+    while (this.eat("&")) parts.push(this.eat("!") ? { k: "not", t: this.tyPostfix() } : this.tyPostfix());
+    return { k: "inter", arms: parts };
   }
   tyPostfix(): Ty {
     let t = this.tyAtom();
@@ -706,12 +717,23 @@ export class Parser {
         }
         return { k: "obj", fields, line: t.line, col: t.col };
       }
-      if (t.v === "@") throw new Unsupported("labelled block expression");
+      // E13.4, S6.4: a labelled block or a loop in value position.
+      if (t.v === "@") {
+        const s = this.stmt();
+        if (s.k === "expr" && s.e.k === "lblock") return s.e;
+        if (s.k === "while" || s.k === "forIn" || s.k === "forRange") return { k: "loop", s };
+        throw new Unsupported("label here");
+      }
     }
     if (t.k === "id") {
       switch (t.v) {
         case "true": case "false": this.i++; return { k: "bool", v: t.v === "true" };
         case "null": this.i++; return { k: "null" };
+        // S6.4: a loop in value position is an expression, its value the `break v` that left it.
+        case "for": case "while": {
+          const s = this.stmt();
+          return { k: "loop", s };
+        }
         case "if": {
           this.i++;
           this.noBrace++;
