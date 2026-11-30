@@ -55,6 +55,29 @@ signature and the rep decisions at conversions and call arguments. Both are buil
 types, outside `nodeTyIxOf`, `isVarTyIxOf` and `elabNodeTyAt`. That is the stop-and-report the
 design note's ruling 1 names: a reader that cannot yet take the instance's type.
 
+## Cross-frame reads (follow-up)
+
+The I2-0 findings named one class precisely. **A read of another function's node is keyed by the
+current frame's instance.** `scopeTyAt(ix, fnIx)` knows the owner function `fnIx`, but reads
+`nodeTyIxOf(ix)` at the current frame. Under the flip, a callee's parameter read while the caller
+is emitted gets the caller's instance key, so its derivation substitutes the caller's bindings.
+When both name `T`, as in `recursion-at-same-type-runs.vl`, that answer is another instance's type.
+
+| flip | acceptance (34) | guard (37) |
+| --- | --- | --- |
+| `scope-owner`: `scopeTyAt` reads at its owner's frame, identical arms | unchanged | unchanged |
+| `all+scope-owner`: every I1 family flipped, plus `scope-owner` | 14 reject, 10 invalid, 6 fail, 1 differs, 1 now runs | 9 reject, 1 invalid |
+
+Keying by the owner removes the four `convert str -> i32` and two `bool -> i32` failures. Three
+`print operand rep` refusals appear and invalid modules rise from 6 to 10. The 9 `callee signature`
+refusals do not move. So the owner key is a real reader class, and it is safe to route, since it
+leaves every program identical. It is not the only one. Mono's instance signature (`calleeSig`:
+`calleeParamTy`, `resultTy` through `fRecRetTy`/`fnCheckedRetTy`) is the next to attribute.
+
+D18078 moves under no flip, so it is outside INST's routed readers. Its reject is at `-l[0]` over
+the literal `[x, 7]`, whose element rep is a build stamp, not a type read, which makes it BUILT's
+(B1, `builtTy`) as far as this instrument can tell. That is not yet verified.
+
 ## The table
 
 `same` means the flip prints what the base seed prints. `now-runs` means a program the base
