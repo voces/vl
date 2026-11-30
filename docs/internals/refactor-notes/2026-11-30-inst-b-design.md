@@ -244,6 +244,11 @@ Each stage proves on its own: identity where it claims identity (B0, B2), and th
   - every `tests/cases` program;
   - the corpus: `regress.vl` 0 runs → not-runs, 0 → silent.
 - **D18078 (B1):** the result-signature row of §3 (C5 at the result reader; coordinator ruling 2026-11-30, option (c)). It must print `-2.5`, and its grading list keeps running.
+- **Not (b)'s, though it rides its sweep:** a constant shift count at or above the width in a generic
+  body (`(x & 0x7FFFFFFF) >>> 33` in `h<T>`, at `T = i32`) must refuse as the `x: i32` spelling
+  does (coordinator ruling 2026-11-30; COV-CALL's F11 row). The demand at the instantiation owns
+  that refusal (an `OP_SHIFTFIT` row each pin judges), not the IR build; the per-instance re-check
+  (`monoRecheck`, which (b) keeps) cannot, because it rolls its diagnostics back.
 - **I3's, marked I3, not B1's:**
   - D18062, D18098 and D18098a;
   - CENSUS's `maker-row-per-call.matrix.vl`: the `one_instance` cell flips with the two-instance
@@ -280,3 +285,48 @@ Each stage proves on its own: identity where it claims identity (B0, B2), and th
 4. **Staging B0 → B1 → B2 → B3,** with B0 a shadow that changes no behaviour, like W1a. Each stage
    reports peak live memory against the 67 MiB headroom, and the self-compile's own cost, which
    should barely move. B0's code starts after W1b lands.
+
+## 10. B0's reading (2026-11-30)
+
+**What B0 is.** `$VL_INST_SHADOW=1`, with rows printed under `$VL_IR_SHADOW=1`. After each
+declared instance's prebuild:
+- a header sharing its template's parameters and body is built again in the same slot, under
+  `instTyIn`;
+- its IR is compared with the clone's before compaction, node by node, keyed by source position;
+- a differing slot's row names what the closed record, the derivation and the column answer at
+  the instance (`instTyWhy`).
+
+With the shadow on, the module can change (a header's frame registers types), and no program's
+outcome does. With it off, the compiler is byte-identical.
+
+**Coverage.** Over the 2,051 `tests/cases` programs with a declared instance, after B1 item 1 in
+the shadow (calls by key, and template lambdas to the copies mono lifted):
+
+| slots | count |
+| --- | --- |
+| same | 7,059 |
+| differ | 432 |
+| header declines | 588 |
+| both decline | 2 |
+
+The first B0 reading, before item 1 and with function values excluded, was 6,678 same, 434 differ
+and 967 declines.
+
+**The differences, by attribution.** Each counts the first difference in its slot, on the first
+reading (384 slots); the B1 work list follows these rows:
+
+| group | slots | cause | B1 item |
+| --- | --- | --- | --- |
+| the readers close to another type | 140 | the elaboration's record is the template's at a cast or join (`as?` over `T = boolean`: `i32 \| null` against the clone's `i32`) | 2: the instance's own values over a contradicted closed template type, at nodes as at results (D18078) |
+| a different node, or no type | 141 | mono's AST rewrites: operator and member re-dispatch, calls the clone rewrote | 3: moved into the builder |
+| no reader closes it | 74 | a generic function value or call in the body takes its instance by node (`[id]`) | 1: the instance by key (`elabCallInstFrom` → slot) |
+| a variable or body shape | 16 | bundle-record parameters | 3 |
+| a reader answers, the build took another | 13 | builder paths past the frame hook (`for-in` variables) | 5 |
+
+**The header declines.**
+- **191 at the frame:** a type parameter bound to a hole function value (`take<F>(f: F)` at `t5`),
+  which mono pins with a signature annotation on the clone's parameter. This is B1 item 4, which
+  carries that pin. Any new typing for hole-function values is I3's (coordinator ruling
+  2026-11-30).
+- **The rest:** conversions, bundle arguments, tag-dispatch lambda arms and closure captures.
+  They are re-attributed after each item lands.
