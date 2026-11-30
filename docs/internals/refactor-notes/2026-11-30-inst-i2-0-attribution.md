@@ -124,9 +124,11 @@ since every program runs on master:
 3. a function value's rep at a hole callee's parameter is I3/FNREP's. It is indexed as COV-CLOS-3's
    `inst-x-fnrep` family: R2a takes the lambda's signature from the callee's place.
 
-D18078 moves under no flip: **outside INST; likely BUILT (B1), unverified** (coordinator ruling
-2026-11-30, routed once I8-PREP is free). Its reject is at `-l[0]` over the literal `[x, 7]`, whose
-element rep is a build stamp, not a type read.
+D18078 moves under no flip. Its reader is outside the three I1 families: the result signature.
+Traced after this note (`inventory/D18078.md`), the instance's minted return annotation is the
+template's closed `i32` result, which the `f64` instance's own values contradict. That is C5 at the
+result reader, INST (b) B1's (coordinator ruling 2026-11-30). An earlier line here read it as
+BUILT's, which was wrong.
 
 ## The table
 
