@@ -1750,6 +1750,9 @@ export class Interp {
       for (const f of r.fields) {
         const x = v.f.get(f.name);
         if (held.has(v) && (typeof x === "number" || typeof x === "bigint" || x instanceof Flt)) continue;
+        // A held record's constant field was typed where the record was built, at its default; a
+        // later view reads it without re-typing it (D3339 (A): only a fresh literal adopts).
+        if (held.has(v) && x instanceof Lit) { v.f.set(f.name, litDefault(x)); continue; }
         if (v.f.has(f.name)) v.f.set(f.name, this.convert(v.f.get(f.name)!, f.ty, env, depth + 1));
         else if (!f.opt && this.fits(null, f.ty, env)) v.f.set(f.name, null); // completion (D2223)
       }
@@ -2257,6 +2260,23 @@ export class Interp {
     per.set(key, k);
     return k;
   }
+  // The map type an `if` arm's tail has statically (an assignment's is its right side's).
+  mapArmTy(x: Expr, env: Env): Ty | null {
+    try {
+      const t = this.staticTy(x.k === "assign" && x.op === "=" ? x.e : x, env);
+      return t && !mentionsParam(t, env) && this.resolve(t, env).k === "map" ? t : null;
+    } catch { return null; }
+  }
+  // Whether two map types store their keys or values differently: a scalar beside a boxed
+  // (nullable or union) one, or two scalar widths (D2666).
+  mapRepsDiffer(a: Ty, b: Ty, env: Env): boolean {
+    const ra = this.resolve(a, env) as Extract<Ty, { k: "map" }>, rb = this.resolve(b, env) as Extract<Ty, { k: "map" }>;
+    const rep = (t: Ty): string => {
+      const x = this.resolve(t, env);
+      return x.k === "name" && (NUMERIC.has(x.name) || x.name === "boolean") ? x.name : "ref";
+    };
+    return rep(ra.key) !== rep(rb.key) || rep(ra.val) !== rep(rb.val);
+  }
   retTy(env: Env): Ty | null {
     for (let e: Env | null = env; e; e = e.parent) { const b = e.vars.get(" ret"); if (b) return (b.v as unknown as { ty: Ty | null }).ty; }
     return null;
@@ -2629,6 +2649,12 @@ export class Interp {
         }
         let v: Val;
         try { v = taken ? this.blockValue(taken, armEnv, this.radixArmCtx(tk, ok, env, exp)) : null; } finally { if (armEnv.places.size) activePlaces -= 1; }
+        // D2666: a join of two map types whose key or value reps differ is their union, so the
+        // value is tagged with the arm it came from and `is` answers by that arm.
+        if (v instanceof VMap && !exp && tk?.k === "expr" && ok?.k === "expr") {
+          const a = this.mapArmTy(tk.e, env), b = this.mapArmTy(ok.e, env);
+          if (a && b && this.mapRepsDiffer(a, b, env)) { const c = this.canonTy(a, env), w = this.mapHandle(v, c, c); mapArm.set(w, c); v = w; }
+        }
         return this.litJoin(v, tk, ok, env, exp);
       }
       case "block": return this.execBlock(e.body, new Env(env));
