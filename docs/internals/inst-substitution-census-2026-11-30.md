@@ -54,6 +54,21 @@ as "one reader that is subst" until A1, C2, C5, C6 and C7 are closed in the temp
   that retyped a clone reads as mono's answer. `retyped` marks the template-side form of that.
   637 pairs carry it.
 
+  **Erratum (frame key).** The mono walks read `nodeTyIxIn(ix, fe)` with `fe` a `fnStmts`
+  position, where per-frame records are keyed by the function node (`fnStmts[fe]`); corrected in
+  #11106. Measured on master 1b2e02853 over 26,804 programs with both keys and a counting probe: of
+  219,180 mono-frame reads, the old key never matched a per-frame record, and the corrected key
+  matches 48 reads, in 5 named cells (d15293_bare_record, d15293_called_two,
+  d15293_two_instances, d15296_two_instances, d15549_list_field). All 48 are on nodes an instance
+  body shares with its template, and the census takes mono's answer only from clone nodes, whose
+  own column either key reached. Every group is unchanged to the pair (A3 23,931 vs 23,932, from
+  interleaved output). #11106's own figure, 15 moved `tyat` rows in one program
+  (`tests/cases/closures/hole-fn-list-alias-in-generic-at-instance-type.vl`), counts a different
+  unit over a different corpus: rows deduplicated by program, node, key and place, over
+  `distilled/` and `tests/cases`. That program is the key's control,
+  `tests/vl_inst_ty_census_frame_test.ts`, which reads the census's `frameown` rows: a shared
+  node a frame records apart from the template's column.
+
 ## Population
 
 | reading | value |

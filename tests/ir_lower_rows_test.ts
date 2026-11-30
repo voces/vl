@@ -197,6 +197,7 @@ const TABLE: Record<string, string> = {
   gHelpF64Rem: "the f64 remainder helper's index",
   gImports: "the import count",
   gTestClaimRefusal: "the claim refusal a test injects",
+  gIrShadow: "whether the host collects the shadow rows, which turns the `row fit` census on",
   globalStmts: "the top-level statement table",
   isRecvStagedIx: "the staged `is` receiver's node",
   isRecvStagedNonNull: "whether the staged `is` receiver is non-null",
