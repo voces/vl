@@ -1906,7 +1906,7 @@ export class Interp {
             if (site) { const ws = this.writes.get(site) ?? []; ws.push(w); this.writes.set(site, ws); }
             o.push(w);
           }
-          return VOID;
+          return o.length; // the checker types `push` as i32, the new length (coordinator ruling)
         }
         case "pop": return o.length ? o.pop()! : null; // narrowing.md: `pop` is `T | null`
         case "clear": o.length = 0; return VOID;

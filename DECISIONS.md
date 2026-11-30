@@ -13750,3 +13750,12 @@ outside a union, `is` remains exact fit. The evidence is the oracle over 26,562 
 13 move, the 9 whose expectations already gave this answer and 4 with none; none moves against its
 expectation. Ruled by the coordinator after three broader rules broke D3885 or read unnamed
 fields; found by lane COV-IS.
+
+## A mutating built-in method's value is the checker's in the oracle too: `push` is the new length (coordinator ruling, 2026-11-30)
+
+`xs.push(a, ...)` evaluates to the list's length after the append, an `i32`, as the checker
+(`builtinSigOf`) and codegen give it (D1592's fixture). The oracle typed it `void`, so
+`const n = q.push(5)` faulted there while it runs in VL. Every other mutating built-in already
+agreed: `pop` is `T | null`, `clear`, map `set` and set `add` are `void`, map and set `delete` are
+`boolean`, and std's `insert`, `fill` and `extend` are `void`. Ruled by the coordinator in lane
+GATES's brief.
