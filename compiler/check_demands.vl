@@ -3,6 +3,9 @@
 // overload resolution, cast pins, bare-brace delivery and the inferred-return notes. Each
 // reads what the core checker recorded and reports through the relation core.
 
+import { OP_SHIFTFIT } from "./check_leaf_steps"
+import { shiftCountMsg } from "./check_num_lits"
+import { shiftFitWidth } from "./check_relate_core"
 import {
   BND_ARG,
   BND_BIN,
@@ -3263,6 +3266,9 @@ function binCstrRefusalText(ci: i32, clt: i32, crt: i32): string {
   if bndAt(BND_BIN, ci).s == OP_LITFIT {
     refusal = tyToStr(clt) + " cannot hold the 64-bit operand it meets"
   }
+  if bndAt(BND_BIN, ci).s == OP_SHIFTFIT {
+    refusal = shiftFitRefusal(ci, clt, crt)
+  }
   // An ordering over a gradual union is refused in the direct spelling's words.
   const cop = bndAt(BND_BIN, ci).s
   if (
@@ -3321,6 +3327,7 @@ function binCstrBodyTail(
   if op == OP_NEG { what = "negates " + it }
   if op == OP_BNOT { what = "flips the bits of " + it }
   if op == OP_LITFIT { what = "computes with " + it + " and a 64-bit value" }
+  if op == OP_SHIFTFIT { what = "shifts " + it + " by a constant count" }
   return " (" + subj + " " + what + siteAtSuffix(site, ix, "") + ")"
 }
 
@@ -3511,11 +3518,13 @@ export function binRule(
       }
     }
     let litHolds = false
-    if !tyHasHole(clt) && !tyHasHole(crt) {
+    // A shift-count row's literal is the count itself, graded as written (`shiftFitWidth`).
+    if !tyHasHole(clt) && !tyHasHole(crt) && row.s != OP_SHIFTFIT {
       litHolds = binCstrLitHolds(ci, clt, crt, who, ix)
       clt = softenBareLitTy(clt)
       crt = softenBareLitTy(crt)
     }
+    if row.s == OP_SHIFTFIT { clt = softenBareLitTy(clt) }
     if !tyHasHole(clt) && !litHolds && !tyHasHole(crt) {
       if row.s == "===" || row.s == "!==" {
         // Identity: no operator table answers it, the identity rule does (DECISIONS A15).
@@ -5048,4 +5057,16 @@ function instKeepsSplitSet(inst: i32, vt: i32): i32 {
   const j = holeSetCallRetOf(-1, s, it.fnParamTypes, false)
   if j < 0 || tySame(j, it.fnRet) { return inst }
   return elabFnSetTyMint(inst, ms)
+}
+
+// The plain spelling's refusal for shift-count constraint `ci` pinned at operand `clt`, count `crt`.
+function shiftFitRefusal(ci: i32, clt: i32, crt: i32): string {
+  const w = shiftFitWidth(clt, crt)
+  const site = bndAt(BND_BIN, ci).site
+  const sn = if site >= 0 && site < P.nodes.length { nodeAt(site) } else { null }
+  const r = if crt >= 0 && crt < T.tys.length { tyAt(crt) } else { null }
+  if w < 0 || !(sn is BinExpr) || !(r is TyLit) { return "" }
+  const neg = r.litText.length > 0 && r.litText.slice(0, 1) == "-"
+  const lex = if neg { r.litText.slice(1, r.litText.length) } else { r.litText }
+  return shiftCountMsg(sn.binOp, lex, neg, w)
 }
