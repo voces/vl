@@ -155,6 +155,7 @@ import {
   fvaAliasConflictAt,
   fvaRetRowsNote,
   instFreshSwap,
+  instReturnsOwnAlloc,
   monoRecheckBegin,
 } from "./check_assignable"
 import { deliveredSlotTyOf, stubValueAt } from "./check_side_rows"
@@ -821,6 +822,27 @@ function elabStorageRootAt(ix: i32, c: Call) {
   return 0
 }
 
+// The entry that keys a call of a plain function at the copy of its returned allocation the check
+// gave that call (D18098).
+const ELAB_RET_ENTRY = "$ret"
+
+// Adds `$ret` for `call` to `decl` when `decl` returns one of its own allocations: the entry is
+// the call's copy of it (the template's own for the first call), so each call is its own instance,
+// whose re-check builds the returned literal there.
+function elabRetCopyEntry(call: i32, decl: i32, names: string[], tys: i32[]) {
+  if strListHas(names, ELAB_RET_ENTRY) { return 0 }
+  const ft = if decl >= 0 && decl < P.nodes.length { nodeTyIxOf(decl) } else { -1 }
+  const f = if ft >= 0 && ft < T.tys.length { tyAt(ft) } else { null }
+  if !(f is TyFunc) { return 0 }
+  const was = instFreshSwap([call], Map())
+  const cp = substTyDeep(f.fnRet, [], [])
+  instFreshSwap([], was)
+  if cp < 0 || !instReturnsOwnAlloc(decl) { return 0 }
+  names.push(ELAB_RET_ENTRY)
+  tys.push(cp)
+  return 0
+}
+
 // Adds a storage entry to `names`/`tys` for each argument of `call` to `decl`, made inside
 // instance `from`, held at another storage than its readonly list parameter: the callee is
 // instanced there (D17816).
@@ -833,6 +855,7 @@ function elabStorageEntries(
 ) {
   const cn = if call >= 0 && call < P.nodes.length { nodeAt(call) } else { null }
   if !(cn is Call) { return 0 }
+  elabRetCopyEntry(call, decl, names, tys)
   let ai = 0
   while ai < cn.callArgs.length {
     const nm = "$rep." + i32ToStr(ai)
@@ -4312,7 +4335,7 @@ export function elabInstSpelling(k: i32): string {
       if x == nm { has = true }
     }
     const open = elabIsRepEntry(nm) && tyHoldsUnwrittenRow(ekTys[k][i], [])
-    if !has && (elabDeclReads(decl, nm) || open) {
+    if !has && (elabDeclReads(decl, nm) || open || nm == ELAB_RET_ENTRY) {
       names.push(nm)
       tys.push(ekTys[k][i])
     }
@@ -4693,6 +4716,12 @@ function elabOneAt(k: i32) {
       const r = substTyDeep(f.fnRet, names, tys)
       if r >= 0 && !tyHasTyVar(r) { ret = r }
     }
+  }
+  // A call keyed at its own copy of the allocation the callee returns builds that literal there.
+  let rj = 0
+  while rj < names.length && rj < tys.length {
+    if names[rj] == ELAB_RET_ENTRY { ret = tys[rj] }
+    rj = rj + 1
   }
   const savedRet = T.curRet
   const savedFn = curFnDeclIx
