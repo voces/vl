@@ -67,8 +67,28 @@ The steps:
 - **S0.** (c) and the structural destination. 4 cells.
 - **S1.** The scalar pass (a). 8 cells.
   - Two cells (a) named are filed elsewhere. One is per-call pin typing (D16293), which goes with (d). The other is a record literal field typed by a later view (D3339).
-- **S2.** List-literal candidates (b). The D2411 live view is the risk, so a control
-  aliases the candidate list and mutates it through the alias, and the oracle must match VL's pin
-  before S2 is claimed.
+- **S2.** The cells (b) named turned out not to be list-literal use-joins. A list stored into a
+  `readonly` list binding is a live view of it, read at the binding's element type, whether the
+  source is a fresh literal or a typed list; the assignment yields its right side (D2411, D2394).
+  It is never a converted copy: a typed source written after the store shows through the view.
+  The parser keeps `readonly` on a list type as a flag. The control aliases a list, stores it into
+  a readonly place and mutates it through the alias, from an untyped literal and from an `i32[]`;
+  the oracle prints what VL prints. The third cell was a dead `??` default over a parameter
+  pinned at a never-null number (D9870, D9910, D9914).
 - **S3.** Hole-parameter literals (d). The cache hit rate is reported across tests/cases with the
   cost; a low rate means the key is wrong.
+
+## Results
+
+All four steps landed with no AGREE lost and the distilled corpus unchanged; tests/cases went to
+one DISAGREE and one UNSOUND, both other mechanisms (D2666, D3339).
+
+- S1 corrected step 2 in practice: a binding delivered to both `i32` and `i64` stays `i32` (the
+  narrowest every delivery takes), and an integer literal binding joins a float stored into it
+  (D16293).
+- S3's cache over tests/cases: 4239 hits and 3690 misses; 109 misses (3%) repeat an answer
+  another key already gave for the same parameter, so the key is not too fine. The misses are
+  first calls, since each case parses afresh. The use-join pass read 13044 bodies once and 18
+  again per call (`oracle.ts cases --t25-stats`).
+- Cost: the `oracle adoptions` row, after one warm-up run per arm excluded in both, measured 80.3
+  CPU-s on master and 81.4 with S0-S3 (medians of 3 interleaved runs).

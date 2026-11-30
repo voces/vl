@@ -11,8 +11,10 @@ import { MemoGen, memoGenNew } from "./memo"
 import {
   fieldNameOf,
   fieldTypeTextOf,
+  groupInnerOf,
   listElemNameOf,
   nameIsBraceSpanEnds,
+  nameIsQuotedWhole,
   nameIsShapeOpen,
   nameStripSpaces,
   tyTopIndexOf,
@@ -591,6 +593,7 @@ import {
   tyIxIsView,
   tyKeyOf,
   tyKeyOpen,
+  tyLitMemberTexts,
   tyMutEpoch,
   tyNameAtoms,
   tyReachesEmptyHole,
@@ -9189,12 +9192,19 @@ export function matchArmTally(
   return joinArmLit(acc, accLit, v, lit)
 }
 
-// The type a valued `if` or `match` at `ix` joined to `join` takes instead, or -1: the
-// destination banked for `ix` when every arm fits it (DV-1207). A `T | null` destination is
-// banked as `T` (`seedExpected`), so the non-null arms adopt `T` and a `null` arm makes the join
-// `T | null`; a type parameter, or a `null` the seed left in a union, keeps the join's own type.
+// The type a valued `if` or `match` at `ix` joined to `join` takes instead, or -1: the banked
+// destination, else the arms' own literal union (`ownLitUnionOf`), when every arm fits it. A
+// `T | null` destination is banked as `T`, so a `null` arm makes the join `T | null`; a type
+// parameter, or a `null` the seed left in a union, keeps the join's own type.
 export function litJoinOf(ix: i32, join: i32, arms: i32[], tys: i32[]): i32 {
-  const jw = joinWantAt.get(ix) ?? -1
+  const banked = joinWantAt.get(ix) ?? -1
+  const own = ownLitUnionOf(arms, tys)
+  // A destination other than the arms' own union types the join, so its annotation is not
+  // redundant (`joinTypedByWant`).
+  if banked >= 0 && own >= 0 && !tySame(own, banked) {
+    joinByWant.set(ix, true)
+  }
+  const jw = if banked >= 0 { banked } else { own }
   if jw < 0 || join < 0 || tyHasTyVar(jw) { return -1 }
   if assignable(join, jw) && !joinWidensAMember(jw, join, tys) { return -1 }
   if tyHasNullMember(jw) { return -1 }
@@ -9214,6 +9224,79 @@ export function litJoinOf(ix: i32, join: i32, arms: i32[], tys: i32[]): i32 {
   }
   if nul { return mkNullableTy(jw) }
   return jw
+}
+
+// The string literal union U a join with no destination takes (D4037): its non-literal, non-null
+// arms are all typed U, and every other non-null arm's value is string literals, each a member of
+// U; -1 otherwise.
+function ownLitUnionOf(arms: i32[], tys: i32[]): i32 {
+  let u = -1
+  const texts: string[] = []
+  let i = 0
+  while i < arms.length {
+    if tys[i] != TY_NULL && !armStrLitTexts(arms[i], texts) {
+      if u < 0 && tyIsLitUnion(tys[i]) { u = tys[i] }
+      else if u < 0 || !tySame(u, tys[i]) { return -1 }
+    }
+    i = i + 1
+  }
+  if u < 0 || !litTextsIn(texts, u) { return -1 }
+  return u
+}
+
+// The union an `else if` link `linkIx` is banked at before it is checked (`seedJoinWant`), so
+// it types as its `if` at `ifIx` will: the `if` has no destination, its then arm is typed a string
+// literal union U, and every value the link yields is a string literal member of U; -1 otherwise.
+export function linkOwnLitUnion(ifIx: i32, thenTy: i32, linkIx: i32): i32 {
+  if (joinWantAt.get(ifIx) ?? -1) >= 0 || !tyIsLitUnion(thenTy) { return -1 }
+  const texts: string[] = []
+  if !armStrLitTexts(linkIx, texts) || !litTextsIn(texts, thenTy) { return -1 }
+  return thenTy
+}
+
+// Whether `texts` is non-empty and each is a member text of literal union `u`.
+function litTextsIn(texts: string[], u: i32): boolean {
+  if texts.length == 0 { return false }
+  const ms = tyLitMemberTexts(u)
+  for t in texts {
+    let found = false
+    for m in ms {
+      if m == t { found = true }
+    }
+    if !found { return false }
+  }
+  return true
+}
+
+// Whether every value arm `arm` yields is a string literal or `null`, through a valued `if` or
+// `match` tail; each string literal's text is pushed onto `out`.
+function armStrLitTexts(arm: i32, out: string[]): boolean {
+  const tail = joinArmTail(arm)
+  if tail < 0 { return false }
+  const n = nodeAt(tail)
+  if n is IfStmt {
+    return n.ifElse >= 0
+      && armStrLitTexts(n.ifThen, out)
+      && armStrLitTexts(n.ifElse, out)
+  }
+  if n is MatchExpr {
+    if n.matchBodies.length == 0 { return false }
+    for body in n.matchBodies {
+      if !armStrLitTexts(body, out) { return false }
+    }
+    return true
+  }
+  return leafStrLitText(tail, out)
+}
+
+// Whether node `ix` is `null` or a string literal; a literal's text is pushed onto `out`, its
+// inner text, as a literal type's member text is (`litMemberTy`).
+function leafStrLitText(ix: i32, out: string[]): boolean {
+  const n = nodeAt(ix)
+  if n is NullLit { return true }
+  if !(n is StrLit) || !nameIsQuotedWhole(n.strText) { return false }
+  out.push(groupInnerOf(n.strText))
+  return true
 }
 
 // Whether a non-null arm of `tys` is a member of union `jw` but not of `join`: the join fits
