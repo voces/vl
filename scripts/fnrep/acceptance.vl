@@ -1,0 +1,321 @@
+// FNREP R2's acceptance-set index: which generator tuples, P3 programs and cells, and inventory
+// rows each R2 step must turn green (docs/internals/fnrep-design-2026-11-30.md §4).
+//
+//     vl run scripts/fnrep/acceptance.vl -- --build --gen <verdicts.tsv> [--cases <f>] [--regress <f>]
+//     vl run scripts/fnrep/acceptance.vl -- --step R2b --results <f>... [--keep <verdicts.tsv>]
+//     vl run scripts/fnrep/acceptance.vl -- --shadow <steps.tsv> [--write]
+//
+// `--build` prints the index: a step per member from the design's place-kind rules, the expected
+// shape. `--step` fails on any member of that step or an earlier one that is not green, and
+// with `--keep` on any tuple green in the base and not in the results. `--shadow` reads the
+// step R1 computes per member and prints where the rules disagree; `--write` adopts it.
+// Run from the checkout root.
+
+import { IoError, readFile, writeTextFile } from "std:fs"
+import { exit } from "std:process"
+import { programArgs } from "std:args"
+import { Utf8Error, decodeUtf8Lossy } from "std:utf8"
+import { toString } from "std:fmt"
+import { join, split, startsWith } from "std:str"
+import { die, univNl } from "../lib/common"
+
+const INDEX = "scripts/fnrep/acceptance.tsv"
+const ROWS = "scripts/fnrep/rows.tsv"
+const HEADER = "source\tkey\tfamily\tstep\trule"
+const STEPS = ["R2a", "R2b", "R2c", "R2d"]
+
+function readText(path: string): string {
+  const raw = readFile(path)
+  if raw is IoError {
+    die("acceptance.vl: cannot read \{path} (\{raw.msg})", 1)
+    return ""
+  }
+  return univNl(decodeUtf8Lossy(raw))
+}
+
+// The lines of `path` after its header, blank lines dropped.
+function bodyLines(path: string): string[] {
+  const out: string[] = []
+  let first = true
+  for line in split(readText(path), "\n") {
+    if first {
+      first = false
+      continue
+    }
+    if line.length > 0 { out.push(line) }
+  }
+  return out
+}
+
+function stepIx(s: string): i32 {
+  let i = 0
+  while i < STEPS.length {
+    if STEPS[i] == s { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+// The step a generator tuple's classes close at, and the axis that set it: the latest place kind
+// any of them touches (design §4's boundary rule), read off the tuple's axes.
+function genStep(ax: string[]): string[] {
+  const holder = ax[0]
+  const kind = ax[2]
+  const write = ax[3]
+  const delivery = ax[4]
+  const frame = ax[6]
+  let s = 0
+  if holder == "field" { s = 1 }
+  if holder == "elem" { s = 2 }
+  if holder == "modlet" { s = 3 }
+  let why = "holder=" + holder
+  if delivery == "field" || delivery == "fields2" || delivery == "nested" {
+    if s < 1 {
+      s = 1
+      why = "delivery=" + delivery
+    }
+  }
+  if delivery == "index" || delivery == "forin" || delivery == "map" {
+    if s < 2 {
+      s = 2
+      why = "delivery=" + delivery
+    }
+  }
+  if frame == "top" && (holder == "copy" || holder == "local") {
+    if s < 3 {
+      s = 3
+      why = "frame=top"
+    }
+  }
+  if write == "closure" || write == "nested" || write == "twoclos" {
+    if s < 3 {
+      s = 3
+      why = "write=" + write
+    }
+  }
+  if kind == "encl" {
+    if s < 3 {
+      s = 3
+      why = "kind=encl"
+    }
+  }
+  return [STEPS[s], why]
+}
+
+function genFamily(cls: string): string {
+  if cls == "MISMATCH" { return "clause1-mismatch" }
+  if cls == "TRAP" { return "clause1-trap" }
+  if cls == "INVALID-WASM" { return "clause1-invalid-wasm" }
+  if cls == "REJECT" { return "gap-reject" }
+  // AGREE is kept green by `--keep`, and CHECK is a check-time refusal (L2's), so neither is a
+  // member.
+  return ""
+}
+
+function genKey(ax: string[]): string {
+  const k: string[] = []
+  let i = 0
+  while i < 7 {
+    k.push(ax[i])
+    i = i + 1
+  }
+  return join(k, ",")
+}
+
+// A P3 list line's key and bucket.
+function listKey(line: string): string { return split(line, "\t")[0] }
+
+function listBucket(line: string): string {
+  const p = split(line, "\t")
+  if p.length > 1 { return p[1] }
+  return "?"
+}
+
+function build(gen: string, cases: string, regress: string): i32 {
+  const out: string[] = [HEADER]
+  for line in bodyLines(gen) {
+    const ax = split(line, "\t")
+    if ax.length < 9 { die("acceptance.vl: \{gen}: a row has fewer than 9 columns: " + line, 1) }
+    const fam = genFamily(ax[8])
+    if fam == "" { continue }
+    const st = genStep(ax)
+    out.push(join(["gen", genKey(ax), fam, st[0], st[1]], "\t"))
+  }
+  // A P3 list is `key<TAB>bucket`. No holder is recorded for a program or cell, so its step is
+  // `?` until R1's shadow computes it.
+  if cases != "" {
+    for line in bodyLines(cases) {
+      out.push(join(["cases", listKey(line), "p3-" + listBucket(line), "?", "shadow"], "\t"))
+    }
+  }
+  if regress != "" {
+    for line in bodyLines(regress) {
+      out.push(join(["regress", listKey(line), "p3-" + listBucket(line), "?", "shadow"], "\t"))
+    }
+  }
+  for line in bodyLines(ROWS) {
+    const p = split(line, "\t")
+    if p.length < 4 { die("acceptance.vl: \{ROWS}: a row has fewer than 4 columns: " + line, 1) }
+    out.push(join(["row", p[0], p[1], p[2], p[3]], "\t"))
+  }
+  for l in out { print(l) }
+  return 0
+}
+
+// Results: a generator verdict file (by its header), green where `class` is AGREE; or
+// `source<TAB>key<TAB>outcome` lines, green where the outcome is `runs`.
+function loadResults(paths: string[], green: Map<string, boolean>) {
+  for path in paths {
+    const text = readText(path)
+    if startsWith(text, "holder\t") {
+      for line in bodyLines(path) {
+        const ax = split(line, "\t")
+        if ax.length >= 9 { green["gen\t" + genKey(ax)] = ax[8] == "AGREE" }
+      }
+    } else {
+      for line in split(text, "\n") {
+        const p = split(line, "\t")
+        if p.length >= 3 { green[p[0] + "\t" + p[1]] = p[2] == "runs" }
+      }
+    }
+  }
+}
+
+function grade(step: string, results: string[], keep: string): i32 {
+  const upto = stepIx(step)
+  if upto < 0 { die("acceptance.vl: --step takes one of R2a R2b R2c R2d, got " + step, 2) }
+  const green: Map<string, boolean> = Map()
+  loadResults(results, green)
+  let owned = 0
+  let red = 0
+  let unread = 0
+  for line in bodyLines(INDEX) {
+    const p = split(line, "\t")
+    if p.length < 5 { continue }
+    const at = stepIx(p[3])
+    if at < 0 || at > upto { continue }
+    owned = owned + 1
+    const g = green[p[0] + "\t" + p[1]]
+    if g == null {
+      unread = unread + 1
+      print("unread  \{p[3]}  \{p[0]}  \{p[1]}  \{p[2]}")
+    } else if !g {
+      red = red + 1
+      print("red     \{p[3]}  \{p[0]}  \{p[1]}  \{p[2]}")
+    }
+  }
+  let lost = 0
+  if keep != "" {
+    for line in bodyLines(keep) {
+      const ax = split(line, "\t")
+      if ax.length < 9 || ax[8] != "AGREE" { continue }
+      const g = green["gen\t" + genKey(ax)]
+      if g != null && !g {
+        lost = lost + 1
+        print("lost    gen  \{genKey(ax)}  was AGREE")
+      }
+    }
+  }
+  print(
+    "acceptance \{step}: \{toString(owned)} owned, \{toString(red)} red, \{toString(unread)} unread, \{toString(lost)} lost",
+  )
+  return if red + unread + lost > 0 { 1 } else { 0 }
+}
+
+// `steps` is `source<TAB>key<TAB>step`, the step R1 computes per member.
+function shadow(steps: string, write: boolean): i32 {
+  const computed: Map<string, string> = Map()
+  for line in split(readText(steps), "\n") {
+    const p = split(line, "\t")
+    if p.length >= 3 { computed[p[0] + "\t" + p[1]] = p[2] }
+  }
+  const out: string[] = [HEADER]
+  let differ = 0
+  for line in bodyLines(INDEX) {
+    const p = split(line, "\t")
+    if p.length < 5 { continue }
+    const c = computed[p[0] + "\t" + p[1]]
+    if c != null && c != p[3] {
+      differ = differ + 1
+      print("differ  \{p[0]}  \{p[1]}  rules \{p[3]}  shadow \{c}  (\{p[4]})")
+      out.push(join([p[0], p[1], p[2], c, "shadow"], "\t"))
+    } else {
+      out.push(line)
+    }
+  }
+  print("acceptance shadow: \{toString(differ)} members differ from the rules")
+  if write {
+    const r = writeTextFile(INDEX, join(out, "\n") + "\n")
+    if r is IoError { die("acceptance.vl: cannot write \{INDEX} (\{r.msg})", 1) }
+  }
+  return 0
+}
+
+function main(argv: string[]): i32 {
+  let mode = ""
+  let gen = ""
+  let cases = ""
+  let regress = ""
+  let step = ""
+  let keep = ""
+  let steps = ""
+  let write = false
+  const results: string[] = []
+  let i = 0
+  while i < argv.length {
+    const a = argv[i]
+    const v = if i + 1 < argv.length { argv[i + 1] } else { "" }
+    if a == "--build" {
+      mode = "build"
+    } else if a == "--write" {
+      write = true
+    } else if a == "--gen" {
+      gen = v
+      i = i + 1
+    } else if a == "--cases" {
+      cases = v
+      i = i + 1
+    } else if a == "--regress" {
+      regress = v
+      i = i + 1
+    } else if a == "--step" {
+      mode = "step"
+      step = v
+      i = i + 1
+    } else if a == "--keep" {
+      keep = v
+      i = i + 1
+    } else if a == "--shadow" {
+      mode = "shadow"
+      steps = v
+      i = i + 1
+    } else if a == "--results" {
+      // Every following argument up to the next flag is a results file.
+      while i + 1 < argv.length && !startsWith(argv[i + 1], "--") {
+        results.push(argv[i + 1])
+        i = i + 1
+      }
+    } else {
+      die("acceptance.vl: unknown argument " + a, 2)
+    }
+    i = i + 1
+  }
+  if mode == "build" {
+    if gen == "" { die("acceptance.vl: --build needs --gen <verdicts.tsv>", 2) }
+    return build(gen, cases, regress)
+  }
+  if mode == "step" {
+    if results.length == 0 { die("acceptance.vl: --step needs --results <file>...", 2) }
+    return grade(step, results, keep)
+  }
+  if mode == "shadow" { return shadow(steps, write) }
+  die("acceptance.vl: give --build, --step or --shadow", 2)
+  return 2
+}
+
+const argv = programArgs()
+if argv is Utf8Error {
+  die("acceptance.vl: an argument is not UTF-8: " + argv.msg, 2)
+} else {
+  exit(main(argv))
+}
