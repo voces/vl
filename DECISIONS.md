@@ -13771,6 +13771,10 @@ outside a union, `is` remains exact fit. The evidence is the oracle over 26,562 
 expectation. Ruled by the coordinator after three broader rules broke D3885 or read unnamed
 fields; found by lane COV-IS.
 
+Tier 2 reads the declared type of the binding or parameter, not its flow-narrowed type
+(coordinator ruling, 2026-11-30): `const z: A = x` delivers `z` at `A` even where the check reads
+it as `x`'s wider record, as the oracle answers.
+
 ## Function-value storage is decided once over the whole-program IR, with `Bundle` as the fallback (coordinator ruling, 2026-11-30) — FNREP, P3
 
 **The rule.** A function value's storage (`Direct`, `Tag`, `Closure`, `Bundle`) is decided once, by one
@@ -13874,3 +13878,38 @@ by `tySame` yet two `TyId`s, which is the same question.
 
 **Ruled by** the coordinator on the S4 plan (lane CENSUS); the owner may overrule.
 
+
+## A type parameter named only by the return type is solved per call from the result's uses; until I2, a maker's list filled per instance is refused (coordinator rulings, 2026-11-30) — L2 S4, D18098
+
+**The rule.** A type parameter named only by the return type is solved per call from the result's
+uses, after settle. An un-annotated maker is the same case: in `function mk() { return [] }` the
+returned list's element is a per-call scheme variable. So `const p = mk(); p.push(0.5)` and
+`const q = mk(); q.push("s")` are two instances. The "cannot infer type parameter `T`: … a call has
+nothing to bind it from" refusal names a mechanism, not a contract, and is retired by this rule.
+That is clause-2 work the design owes, in two PRs: the un-annotated maker first (branch
+`census-d18098a`), then the declared `<T>` spelling with both of its return-only refusals.
+
+**Until INST I2.** Building each call's list at its own type needs the emitter to read the list
+literal's per-instance type, which I2 makes live for every reader together. Until then, a call of a
+plain maker inside a hole function, whose list that function's instances fill at their own types, is
+refused at check (`refuseSharedMakerRows`, `check_maker_rows.vl`). Today it checks clean and fails to
+build (clause 1), even for one call of the hole function. The refusal is removed when I2 makes the
+allocation's lowering read its instance type, and the maker PR is in I2's acceptance list.
+
+**Ruled by** the coordinator on lane CENSUS's D18098 questions: option (a), and staging option (1).
+The owner may overrule.
+
+## Until I2, a maker's hole lambda delivered at a function type that boxes its parameter and result is refused (coordinator ruling, 2026-11-30) — D18070
+
+A hole lambda an un-annotated maker returns, such as `function deliver() { return (x) => x }`, takes
+its instance at the function type it is delivered at. That is S3.4d's rule, and the instance key
+already holds it. But the instance parameter's lowering reads the template, so a delivery at a type
+boxing both the parameter and the result, such as `(x: i32 | string) => i32 | string` or
+`(x: i32 | null) => i32 | null`, checks clean and builds an invalid module. Until INST I2 makes that
+lowering read the binding, the check refuses exactly that shape (`refuseMakerLambdaBoxDeliveries`,
+`check_maker_lambdas.vl`). The refusal names the two annotations that run today: the lambda's
+parameter, or the maker's result type. The refusal is removed when I2 lands, and the five refused
+cells of `maker-lambda-at-delivered-fn-type.matrix.vl` must then run.
+
+**Ruled by** the coordinator on lane CENSUS's D18070 report, as the same pair as D18098. The owner may
+overrule.

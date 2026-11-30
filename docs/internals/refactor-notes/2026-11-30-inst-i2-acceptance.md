@@ -1,0 +1,142 @@
+# INST I2: the acceptance list from I1b's measurement (2026-11-30)
+
+INST I1b first routed mono frame reads through `tyAtIn` with I2's arm order: a closed frame read
+stands, else the elaboration's closed record (no type variable), else its derivation, else the read.
+It moved only reads a frame leaves open: S0, 50,115 census rows. Hole functions' frames were left
+alone, as `TYAT_HOLE_FN`.
+
+The distilled corpus stayed byte-identical: 13,432 of 13,432 modules, 0 runs lost. But **34
+`tests/cases` broke**, because one reader family moved alone. A node shared across instances read
+the instance's closed type through `nodeTyIxOf`. The other readers of that node, `isVarTyIxOf`,
+`elabNodeTyAt` and the rep stamps, still answered as the template did. For example, in
+`as-type-param-boolean-pin.vl`, `x as? i32` at `T = boolean` read the operand as `boolean`, but the
+result's union box was decided from the open `T`.
+
+## Ruling
+
+Coordinator, 2026-11-30, option 1:
+- **I1b–I1d** route each family through `tyAtIn` with arms that reproduce today's answer,
+  byte-identical. The census measures I2's order (`tyAtWouldIn`/`tyAtWouldArm`).
+- **I2** flips the order once, for every family together. Every case below must reach the
+  oracle's answer.
+- **D18078** waits for I2.
+
+## The list: 34 cases
+
+| outcome under the one-family flip | cases |
+| --- | --: |
+| loud emit reject | 19 |
+| runtime trap: function signature mismatch | 7 |
+| invalid module | 6 |
+| output differs | 1 |
+| refusal now compiles | 1 |
+
+Plus **D18078** (COV-CLOS-3's row):
+```
+function g<T>(x: T) {
+  const l = [x, 7]
+  return -l[0]
+}
+print(g(2.5))
+```
+It is a loud emit reject today (`convert f64 -> i32`); the oracle prints `-2.5`.
+
+Plus **D18098** (CENSUS's row): a plain maker returning `[]`, called inside a hole
+function.
+```
+function mk() { return [] }
+function g(x) { const l = mk(); l.push(x) }
+```
+It checks clean and fails to build (`convert list -> i32`), even at one call of `g`. Until I2, a
+check refusal stands in (`refuseSharedMakerRows`, `check_maker_rows.vl`). The capability waits on
+CENSUS's branch `census-d18098a`: each maker call gets its own copy of the returned allocation, and
+the elaboration keys every call with a `$ret` entry. It goes green when the allocation's lowering
+reads its instance type. Today every keyed re-check stamps one template column, so the last key
+wins. Its cells: the witness, the top-level `const p = mk(); const q = mk()` spelling, and
+`list_elem_call` in `body-local-row-through-hole-param.matrix.vl`.
+
+Plus **D18062** (coordinator, 2026-11-30): an uncalled hole function returning a lambda that
+calls its parameter fails the whole program's emit (`call of a non-declaration`). With no instance
+binding `g`, the lifted lambda's `g(x)` has no plain call key.
+```
+function mk(g) { return (x: i32) => g(x) }
+print(1)
+```
+It must print `1`.
+
+Plus **D18094** (CLAUSE1-B, #11120), which runs today and must keep running: the closure a
+lambda shared by two instances writes is built at each instance's own type.
+```
+function other<V>(v: V) { print("O"); print(v) }
+function third<Z>(z: Z) { print("T"); print(z) }
+function viaClosure<T>(x: T, inner: (t: T) => void) {
+  let k = inner
+  const w = () => { return k = other }
+  k(x)
+  w()
+  k(x)
+}
+viaClosure(1, third)
+viaClosure(true, third)
+```
+It prints `T 1 O 1 T true O true`.
+
+| case | outcome |
+| --- | --- |
+| `tests/cases/arrays/spread-source-retag-positions.vl` | loud emit reject (convert closure -> closure) |
+| `tests/cases/closures/captured-cell-shared-writer-instance-calls-instance.vl` | loud emit reject (convert str -> i32) |
+| `tests/cases/closures/captured-cell-shared-writer-recursion-two-representations.vl` | loud emit reject (convert str -> i32) |
+| `tests/cases/closures/captured-cell-shared-writer-recursive-instances.vl` | loud emit reject (convert bool -> i32) |
+| `tests/cases/closures/hole-fn-list-in-generic-handed-hole-lambda.vl` | runtime trap: function signature mismatch |
+| `tests/cases/closures/hole-fn-list-in-generic-handed-lambda-beside-lambda-call.vl` | runtime trap: function signature mismatch |
+| `tests/cases/closures/hole-fn-list-in-generic-handed-lambda-beside-void-function.vl` | runtime trap: function signature mismatch |
+| `tests/cases/closures/hole-fn-list-in-generic-indexed-handed-lambda-beside-void-function.vl` | runtime trap: function signature mismatch |
+| `tests/cases/closures/hole-fn-list-in-generic-looped-twice-at-two-instances.vl` | runtime trap: function signature mismatch |
+| `tests/cases/generics/as-opt-over-type-parameter.vl` | invalid module |
+| `tests/cases/generics/as-pin-miss-positions.vl` | loud emit reject (operand at string) |
+| `tests/cases/generics/as-trap-type-param-non-number.vl` | loud emit reject (operand at string) |
+| `tests/cases/generics/as-type-param-boolean-pin.vl` | invalid module |
+| `tests/cases/generics/as-type-param-exact-at-pin.vl` | invalid module |
+| `tests/cases/generics/as-type-param-pin-exact.vl` | loud emit reject (operand at string) |
+| `tests/cases/generics/coalesce-cast-int-default-returns-box.vl` | invalid module |
+| `tests/cases/generics/coalesce-cast-returned-from-instance.vl` | invalid module |
+| `tests/cases/generics/fn-choice-in-generic-same-typaram.vl` | loud emit reject (convert i32 -> str) |
+| `tests/cases/generics/fn-set-generic-members-into-open-slots.vl` | loud emit reject (convert i32 -> str) |
+| `tests/cases/generics/fn-typed-binding-type-params-same-type-instances.vl` | loud emit reject (convert str -> i32) |
+| `tests/cases/generics/generic-body-spread-binding-push-of-generic-fn-two-instances.vl` | runtime trap: function signature mismatch |
+| `tests/cases/generics/hole-call-generic-lambda-arg.vl` | runtime trap: function signature mismatch |
+| `tests/cases/generics/instance-recheck-agrees-with-template.vl` | invalid module |
+| `tests/cases/generics/nested-generic-bound-per-declaration.vl` | loud emit reject (callee signature) |
+| `tests/cases/generics/nested-generic-capture-callers-that-run.vl` | loud emit reject (captured call argument rep) |
+| `tests/cases/generics/nested-generic-named-like-enclosing-function.vl` | loud emit reject (convert bool -> i32) |
+| `tests/cases/generics/nested-generic-redeclaring-type-parameter.vl` | loud emit reject (convert i32 -> bool) |
+| `tests/cases/generics/nested-generic-shadowed-param-capture.vl` | loud emit reject (captured call argument rep) |
+| `tests/cases/generics/pin-exact-key-derived-is.vl` | output differs |
+| `tests/cases/generics/recursion-at-same-type-runs.vl` | loud emit reject (convert str -> i32) |
+| `tests/cases/generics/spread-of-generic-fn-list-in-generic-instances.vl` | loud emit reject (indirect call) |
+| `tests/cases/generics/unbound-type-param-reaching-is-stays-unbound.vl` | refusal now compiles |
+| `tests/cases/generics/union-of-records-arm-holding-type-param-built-at-instance.vl` | loud emit reject (convert f64 -> i32) |
+| `tests/cases/objects/width-record-param-specialized-per-record-runs.vl` | loud emit reject (convert record -> record) |
+
+## Instance types read from the template (L2 S4, lane CENSUS)
+
+Five L2 cases converge on one reader class: **an instance's type, of an allocation or of a
+parameter, is read from the template node, not from the instance**. In each case the check or the
+key already holds the instance's type, so each is a reader that I2's flip should move, not a
+separate arm.
+- **D18098a** (branch `census-d18098a`): a plain maker's returned `[]`, one instance per call. The
+  emitter builds the returned literal from its template column, which every keyed re-check stamps.
+  Meanwhile the check refuses the clause-1 shape (`refuseSharedMakerRows`, #11131).
+- **D9073's step**, "call-site hole → settled type in the key": a declared `mk<T>(): T[]` whose
+  result's uses bind `T`. The elaboration keys `mk<T>` at the unresolved call-site hole (#11136).
+- **S4-2 step (i)'s record-held exclusion** (`recordHeldInto`, `check_assignable.vl`): an
+  allocation held in a record literal stays shared, because the emitter builds it from the template.
+  The witness is D16976's.
+- **D18101**: a callee's allocation reached through one call node of a hole function. Mono's
+  handed-on-parameter check reads the template row.
+- **D18070**: a hole lambda an un-annotated maker returns, delivered at a function type that boxes
+  its parameter and result. The instance key binds the parameter at `i32 | string`, but
+  `vtKindOfParam` lowers it from the template (`_`, so `i32`). Meanwhile the check refuses the
+  shape (`refuseMakerLambdaBoxDeliveries`).
+
+Each one's witness must run under I2, and its interim refusal or exclusion must then be deleted.

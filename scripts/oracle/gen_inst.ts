@@ -9,7 +9,7 @@
 import { pairwiseBy } from "./gen_fnval.ts";
 
 export const AXES = {
-  generic: ["gdecl", "hole", "glist", "gmk"],
+  generic: ["gdecl", "hole", "glist", "gmk", "gfnval", "glitw", "glitneg", "gjoin", "gnarrow", "gempty", "gemptymap"],
   instances: ["one", "two", "three", "same"],
   itype: ["i32", "f64", "string", "rec", "wide", "wider", "nom"],
   union: ["null", "prim", "width", "nominal", "three"],
@@ -81,21 +81,51 @@ export function legal(t: Tuple): boolean {
   if (t.test === "fieldread" && !ts.some((x) => IS_REC[x])) return false;
   // `gmk`'s value is a record's field, `.v`: a nominal value is not a literal there.
   if (t.generic === "gmk" && ts.includes("nom")) return false;
+  // A literal joins `[x, 7]` only at a numeric instance; `gjoin`'s value is `T | string`.
+  if ((t.generic === "glitw" || t.generic === "glitneg") && !ts.every((x) => x === "i32" || x === "f64")) return false;
+  if (t.generic === "gjoin" && !ts.every((x) => armsOf(t.union, x).includes("string"))) return false;
+  // A re-delivery holds the value at its instance type first, which `T | string` is not.
+  if (t.generic === "gjoin" && t.delivery === "redeliver") return false;
   return true;
 }
 
+// The last seven reach the template facts substitution cannot express, each named by its census
+// group (inst-substitution-census-2026-11-30.md): a hole function value argument (A1), a literal
+// beside `T` in one list (C2, and C5 under arithmetic), a valued join of `T[]` with `string[]` (C6),
+// a narrowing over a hole list handed an unwritten `[]` (C7), and an unwritten `[]` or `Map()`
+// beside an annotated twin at the same element.
 const GENERIC: Record<Tuple["generic"], string> = {
   gdecl: "function g<T>(x: T): T { return x }",
   hole: "function g(x) { return x }",
   glist: "function g<T>(xs: T[]): T { return xs[0] }",
   gmk: "function g<T>(x: T): { v: T } { return { v: x } }",
+  gfnval: "function g(f, x) { return f(x) }",
+  glitw: "function g<T>(x: T) {\n  const l = [x, 7]\n  return l[0]\n}",
+  glitneg: "function g(x) {\n  const l = [x, 7]\n  return -l[0]\n}",
+  gjoin: "function g<T>(xs: T[], ys: string[], k: i32) {\n  return match k { 0 => ys, _ => xs }\n}",
+  gnarrow: "function g(v, y) {\n  if v is string[] { if v.length > 0 { return y } }\n  return y\n}",
+  gempty: "function g<T>(xs: T[], y: T): T {\n  if xs.length > 0 { return xs[0] }\n  return y\n}",
+  gemptymap: "function g<T>(m: {[string]: T}, y: T): T { return m[\"k\"] ?? y }",
 };
-function valueOf(t: Tuple, ty: IType): string {
+function valueOf(t: Tuple, ty: IType, k: number): string {
   const l = LIT[ty];
   switch (t.generic) {
-    case "gdecl": case "hole": return `g(${l})`;
+    case "gdecl": case "hole": case "glitw": case "glitneg": return `g(${l})`;
     case "glist": return `g([${l}])`;
     case "gmk": return `g(${l}).v`;
+    case "gfnval": return `g((a) => a, ${l})`;
+    case "gjoin": return `g([${l}], ["j"], 1)[0]`;
+    case "gnarrow": case "gempty": case "gemptymap": return `g(e${k}, g(f${k}, ${l}))`;
+  }
+}
+// The statements a value needs first: the unwritten container and its written twin.
+function preludeOf(t: Tuple, ty: IType, k: number): string[] {
+  switch (t.generic) {
+    case "gnarrow": return [`const e${k} = []`, `const f${k} = ["x"]`];
+    case "gempty": return [`const e${k} = []`, `const f${k}: ${STATIC[ty]}[] = [${LIT[ty]}]`];
+    case "gemptymap":
+      return [`const e${k} = Map()`, `const f${k}: {[string]: ${STATIC[ty]}} = Map()`, `f${k}["k"] = ${LIT[ty]}`];
+    default: return [];
   }
 }
 
@@ -122,10 +152,12 @@ function test(t: Tuple, u: string, arms: string[], ind: string): string[] {
 function block(t: Tuple, ty: IType, k: number, ind: string): { decls: string[]; body: string[] } {
   const arms = armsOf(t.union, ty);
   const U = arms.join(" | ");
-  const v = valueOf(t, ty);
+  const v = valueOf(t, ty, k);
   const u = `u${k}`;
   const decls: string[] = [];
-  const body: string[] = [];
+  const pre = preludeOf(t, ty, k);
+  // A returned value's prelude is the returning function's; every other one precedes its use.
+  const body: string[] = t.delivery === "ret" ? [] : pre.map((l) => ind + l);
   switch (t.delivery) {
     case "bind": body.push(`${ind}const ${u}: ${U} = ${v}`, ...test(t, u, arms, ind)); break;
     case "arg":
@@ -133,7 +165,7 @@ function block(t: Tuple, ty: IType, k: number, ind: string): { decls: string[]; 
       body.push(`${ind}use${k}(${v})`);
       break;
     case "ret":
-      decls.push(`function mk${k}(): ${U} { return ${v} }`);
+      decls.push(pre.length ? [`function mk${k}(): ${U} {`, ...pre.map((l) => "  " + l), `  return ${v}`, "}"].join("\n") : `function mk${k}(): ${U} { return ${v} }`);
       body.push(`${ind}const ${u} = mk${k}()`, ...test(t, u, arms, ind));
       break;
     case "field":

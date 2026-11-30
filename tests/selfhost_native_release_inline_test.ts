@@ -66,6 +66,7 @@ const FIXTURES: [string, Want][] = [
   ["kept-written", "kept"],
   ["kept-nullable", "kept"],
   ["kept-subtype", "kept"],
+  ["kept-component-written", "kept"],
   ["kept-identity", "kept"],
   ["kept-export", "kept"],
   ["kept-export-nullable", "kept"],
@@ -95,6 +96,10 @@ const EXPLAIN: Record<string, RegExp> = {
   "stored-fields": /type \d+ field \d+ \(type \d+\): inlined; 2 store\(s\)/,
   "global-initializer": /type \d+ field 1 \(type \d+\): inlined; 1 store\(s\) \(1 taken apart at the producer/,
   "kept-written": /refused: its fields are written \(struct\.set/,
+  "kept-component-written": /refused: type \d+, in its subtyping component, is written \(struct\.set/,
+  // A record with a width subtype is no candidate at all (the scan's `hasSub`), so with no other
+  // field the step finds nothing to decide.
+  "kept-subtype": /step skipped: no struct field or array element holds a leaf record/,
   "kept-nullable": /not inlined: a value whose type admits null is stored into it/,
   "kept-identity": /refused: its identity is observable \(ref\.eq or extern\.convert_any in /,
   "kept-export": /refused: a value of it can cross the module boundary \(export /,

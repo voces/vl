@@ -144,6 +144,7 @@ row_mem() {
     "rep-fuzz") echo 1600 ;;
     "fnval generator") echo 1200 ;;
     "oracle adoptions") echo 1200 ;;
+    "inst generator") echo 1200 ;;
     "deno task test") echo 4300 ;;
     "plumb-shape cost") echo 1400 ;;
     "lsp suites (ci list)") echo 1100 ;;
@@ -152,7 +153,6 @@ row_mem() {
     "dead-export budget"|"render-parse budget") echo 600 ;;
     "late demands"|"phase state") echo 500 ;;
     "row fit") echo 1500 ;;
-    "self ir misses") echo 4400 ;;
     "lsp typecheck"|"inventory refs") echo 400 ;;
     *) echo 200 ;;
   esac
@@ -364,9 +364,13 @@ run "rep-fuzz"                 bash scripts/rep-fuzz-check.sh
 # rep-fuzz's contract by axis tuple: only an emit refusal is baselined; a wrong value is filed and
 # listed in scripts/oracle/known/.
 run "fnval generator"          bash scripts/oracle/fnval-check.sh --gate
-# The oracle's one checker-sourced fact, whether a literal binding's adoption stood (D2996):
-# scripts/oracle/adoptions.txt against the compiler, over the @run cases holding one (~15 CPU-s).
+# The oracle's two checker-sourced facts, whether a literal binding's adoption stood (D2996) and
+# the type a function with an unwritten parameter or result checked at: scripts/oracle/adoptions.txt
+# and fntys.txt against the compiler, over the @run cases that read them.
 run "oracle adoptions"         deno run -A scripts/oracle/oracle.ts cases --check-adoptions
+# Its twin over generic instances and union delivery (gen_inst.ts), against its own baseline; the
+# pairwise set reaches each census group substitution cannot express (A1, C2, C5, C6, C7).
+run "inst generator"           bash scripts/oracle/fnval-check.sh --gen inst --gate
 # THE DIRECTORY, not the monolith: the inventory is one file per row
 # (`docs/internals/inventory/D1042.md`). The checker reads either form and a directory
 # holding no rows yet falls back to the monolith named in its own README, so this line is

@@ -1,0 +1,99 @@
+// A lambda an un-annotated maker returns is built where its parameter's own instance is lowered,
+// and that lowering reads the template, not the function type the call delivers it at. Delivered
+// at a type that boxes both its parameter and its result, the built lambda does not fit: the check
+// refuses it, removed when I2 makes the instance parameter's lowering read its binding (D18070).
+import { Call, FuncDecl, P, Param, nodeAt, nodeChildrenPush } from "./ast"
+import {
+  T,
+  TyFunc,
+  TyNullable,
+  TyUnion,
+  tyAt,
+  tyIsLitUnion,
+  tyToStr,
+} from "./check_types"
+import { nodeCtxTyIxOf } from "./check_core_state"
+import { tErr } from "./check_relate_core"
+import { a20RetWalk } from "./check_nj_gate"
+import { identFnDeclOf } from "./check_scopes"
+import { parenPeelIx } from "./check_places"
+
+// Refuses each call of an un-annotated maker that returns a lambda with an un-annotated parameter,
+// delivered at a function type whose parameter and result both need a box.
+export function refuseMakerLambdaBoxDeliveries(rootIx: i32) {
+  return makerLambdaCallsIn(rootIx)
+}
+
+// Asks each call in `rootIx`'s subtree, on one shared stack.
+function makerLambdaCallsIn(rootIx: i32) {
+  const todo: i32[] = [rootIx]
+  const seen: Map<i32, boolean> = Map()
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < P.nodes.length {
+      const n = nodeAt(x)
+      if n is Call && n.callFn >= 0 { makerLambdaCallAt(x, n, seen) }
+      nodeChildrenPush(x, todo)
+    }
+  }
+  return 0
+}
+
+// `seen` holds each callee's answer to `returnsHoleLambda`, asked once per declaration.
+function makerLambdaCallAt(ix: i32, c: Call, seen: Map<i32, boolean>) {
+  const d = identFnDeclOf(c.callFn)
+  if d < 0 || d >= P.nodes.length { return 0 }
+  const known = seen.get(d)
+  const hole = if known == null { returnsHoleLambda(d) } else { known }
+  seen.set(d, hole)
+  if !hole { return 0 }
+  const dst = nodeCtxTyIxOf(ix)
+  const df = if dst >= 0 && dst < T.tys.length { tyAt(dst) } else { null }
+  if !(df is TyFunc) || !boxed(df.fnRet) { return 0 }
+  let boxedParam = false
+  for p in df.fnParamTypes {
+    if boxed(p) { boxedParam = true }
+  }
+  if !boxedParam { return 0 }
+  const fd = nodeAt(d)
+  const who = if fd is FuncDecl { fd.fnName } else { "" }
+  tErr(
+    "the lambda `"
+      + who
+      + "` returns is built at the type its calls pass, but this delivers it at `"
+      + tyToStr(dst)
+      + "`; annotate the lambda's parameter, or `"
+      + who
+      + "`'s result type",
+    ix,
+  )
+  return 0
+}
+
+// Whether `t` needs a box: a union other than a literal one, or a nullable.
+function boxed(t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
+  const r = tyAt(t)
+  if r is TyNullable { return true }
+  return r is TyUnion && !tyIsLitUnion(t)
+}
+
+// Whether `d`, with no declared result, returns a lambda literal one of whose parameters is
+// un-annotated.
+function returnsHoleLambda(d: i32): boolean {
+  const f = nodeAt(d)
+  if !(f is FuncDecl) || f.fnRet >= 0 { return false }
+  const vals: i32[] = []
+  a20RetWalk(f.fnBody, true, vals)
+  for v in vals {
+    const lv = parenPeelIx(v)
+    const ln = if lv >= 0 && lv < P.nodes.length { nodeAt(lv) } else { null }
+    if ln is FuncDecl {
+      for p in ln.fnParams {
+        const pn = nodeAt(p)
+        if pn is Param && pn.parType < 0 { return true }
+      }
+    }
+  }
+  return false
+}
