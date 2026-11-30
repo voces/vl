@@ -91,3 +91,26 @@ the acceptance sets for I2/I3 and U2 are read off its tuples.
   its name (`const n: N = { a: a }`), not with `as`.
 - 15,792 legal tuples; the pairwise set is 58. The first pairwise run found D18073: a value whose
   static type names no arm takes the widest conforming arm, not the first in declared order.
+
+## As built (step 2)
+
+- **Coverage of INST's census groups** (coordinator ruling: at least one cell per group, read with
+  INST-P4's `classify.py`). The first build reached A3, B1 and C3 only. Seven `generic` values now
+  reach the template facts substitution cannot express:
+
+  | value | group | shape |
+  | --- | --- | --- |
+  | `gfnval` | A1 | a hole function value argument, `g((a) => a, L)` |
+  | `glitw` | C2 | `const l = [x, 7]` in a `<T>` function, read back |
+  | `glitneg` | C5 | the same in a hole function, negated (D18078 at `f64`) |
+  | `gjoin` | C6 | `match k { 0 => ys, _ => xs }` over `T[]` and `string[]` |
+  | `gnarrow` | C7 | `v is string[]` over a hole list handed an unwritten `[]` |
+  | `gempty`, `gemptymap` | — | an unwritten `[]` or `Map()` beside an annotated twin (D18037's class) |
+
+  The pairwise set (83 cells) reaches A1 in 8 cells, C2 in 5, C5 in 3, C6 in 3 and C7 in 7.
+- **Template rules learned:**
+  - `<T>(xs: T[])` with `xs is string[]` is check-refused at the instance, so C7 is the hole form.
+  - `gjoin`'s value is `T | string`, so it has no re-delivery at the instance type.
+  - `gemptymap` reads by index, because a method key is D18079.
+- **The gate row** `inst generator`: `fnval-check.sh --gen inst --gate` against its own baseline,
+  `scripts/oracle/inst-baseline.txt`.

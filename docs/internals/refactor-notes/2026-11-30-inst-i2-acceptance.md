@@ -31,7 +31,7 @@ Coordinator, 2026-11-30, option 1:
 | output differs | 1 |
 | refusal now compiles | 1 |
 
-Plus **D18078** (unfiled: D18078, COV-CLOS-3's row):
+Plus **D18078** (COV-CLOS-3's row):
 ```
 function g<T>(x: T) {
   const l = [x, 7]
