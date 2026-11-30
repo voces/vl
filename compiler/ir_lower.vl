@@ -1026,6 +1026,10 @@ let lwNoTempLocals = false
 // The temps a legacy tail re-derives (`irLSkip`), kept on the stack on the lowering's next try.
 let lwTempKept: boolean[] = []
 let lwTempSkipped: i32[] = []
+// By temp, the temp whose `let` consumed it under `IR_TEMPS_AS_LOCALS`, else -1; and the one whose
+// `let` is being written.
+let lwTempOwner: i32[] = []
+let lwTempWriting = -1
 let lwTempUsed: boolean[] = []
 // The receiver temp a field read is about to write, whose `struct.get` follows it directly, so a
 // global read it stands for owes no non-null recover (`getField`); -1 when none. `lwNnElideNow`
@@ -1258,6 +1262,13 @@ function tempNulOf(v: i32): i32 {
 // Whether temp `v`'s rep is a non-null ref, which its local, declared nullable, reads back as.
 function tempNonNull(v: i32): boolean { return tempNulOf(v) == 0 }
 
+// Notes that a legacy tail writes temp `v` from its right-hand side: one its `let` wrote is kept
+// on the stack on the next try.
+function tempReread(v: i32) {
+  if tempSlotOf(v) >= 0 { lwTempSkipped.push(v) }
+  return 0
+}
+
 function tempKept(v: i32): boolean { return v >= 0 && v < lwTempKept.length && lwTempKept[v] }
 
 function tempSlotOf(v: i32): i32 {
@@ -1275,7 +1286,10 @@ function tempAsLocal(v: i32): boolean {
   if s < 0 { return false }
   tempOpenNote(v)
   lwSeq = []
+  const was = lwTempWriting
+  lwTempWriting = v
   if lw.irInlOwn < 0 { tempRhsWrite(v) } else { tempRhsWriteInl(v) }
+  lwTempWriting = was
   irLSettle([])
   return tempSlotSet(v, s)
 }
@@ -1316,8 +1330,19 @@ function tempRhs(v: i32): Rhs {
 
 // Marks `v`'s one use; false when its use is already taken.
 function takeUse(v: i32): boolean {
-  if v < 0 || v >= lwTempUsed.length || lwTempUsed[v] { return false }
+  if v < 0 || v >= lwTempUsed.length || lwTempUsed[v] {
+    // A legacy tail re-reading what a temp's `let` consumed keeps that temp on the next try.
+    if v >= 0 && v < lwTempOwner.length && lwTempOwner[v] >= 0 {
+      lwTempSkipped.push(lwTempOwner[v])
+      return true
+    }
+    return false
+  }
   lwTempUsed[v] = true
+  if lwTempWriting >= 0 {
+    while lwTempOwner.length <= v { lwTempOwner.push(-1) }
+    lwTempOwner[v] = lwTempWriting
+  }
   return true
 }
 
@@ -7728,6 +7753,7 @@ function ret(n: SReturn, pending: i32[]) {
   if callee >= 0 && !(inner is OVar && irNoTailHas(lw, inner.ov)) {
     const t = inner
     if t is OVar {
+      tempReread(t.ov)
       if outer >= 0 { takeUse(outer) }
       takeUse(t.ov)
       const r = tempRhs(t.ov)
@@ -7771,6 +7797,7 @@ function retAfterEffectsTail(v: Opnd, pending: i32[]): boolean {
     irLOpnd(e)
     fbDrop()
   }
+  tempReread(iv.ov)
   takeUse(iv.ov)
   const r = tempRhs(iv.ov)
   if r is RCall { call(r, true) }
@@ -8109,6 +8136,8 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwTempUsed = []
   lwTempSlot = []
   lwTempSkipped = []
+  lwTempOwner = []
+  lwTempWriting = -1
   lwStackVal = []
   lwNnElideV = -1
   lwNnElideNow = false
@@ -8161,6 +8190,8 @@ type LwFrame = {
   lfTempUsed: boolean[],
   lfTempSlot: i32[],
   lfTempSkipped: i32[],
+  lfTempOwner: i32[],
+  lfTempWriting: i32,
   lfStackVal: boolean[],
   lfLive: i32[],
   lfLiveEnd: i32[],
@@ -8195,6 +8226,8 @@ function lwSave(): LwFrame {
     lfTempUsed: lwTempUsed,
     lfTempSlot: lwTempSlot,
     lfTempSkipped: lwTempSkipped,
+    lfTempOwner: lwTempOwner,
+    lfTempWriting: lwTempWriting,
     lfStackVal: lwStackVal,
     lfLive: lwLive,
     lfLiveEnd: lwLiveEnd,
@@ -8230,6 +8263,8 @@ function lwRestore(f: LwFrame) {
   lwTempUsed = f.lfTempUsed
   lwTempSlot = f.lfTempSlot
   lwTempSkipped = f.lfTempSkipped
+  lwTempOwner = f.lfTempOwner
+  lwTempWriting = f.lfTempWriting
   lwStackVal = f.lfStackVal
   lwLive = f.lfLive
   lwLiveEnd = f.lfLiveEnd
@@ -8278,7 +8313,7 @@ export function irLowerFragment(
   lwReset(f, ctx, cur)
   fragmentBody(f.irBody, out)
   let tries = 0
-  while lwMiss == "" && tempsRetry() && tries < 4 {
+  while tempsRetry() && tries < 4 {
     while cur.length > at { cur.pop() }
     while dfeCallee.length > callees0 { dfeCallee.pop() }
     ctrlDepth = depth0
@@ -8381,7 +8416,7 @@ export function irLowerClaim(
   }
   let got = entry(f, ctx)
   let tries = 0
-  while lwMiss == "" && tempsRetry() && tries < 4 {
+  while tempsRetry() && tries < 4 {
     while dfeCallee.length > callees0 { dfeCallee.pop() }
     fbResetLazyFrame()
     got = entry(f, ctx)
