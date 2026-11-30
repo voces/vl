@@ -41,7 +41,7 @@ print(g(2.5))
 ```
 It is a loud emit reject today (`convert f64 -> i32`); the oracle prints `-2.5`.
 
-Plus **D18094** (unfiled: D18094, CLAUSE1-B's row in #11120), which runs today and must keep running: the closure a
+Plus **D18094** (CLAUSE1-B, #11120), which runs today and must keep running: the closure a
 lambda shared by two instances writes is built at each instance's own type.
 ```
 function other<V>(v: V) { print("O"); print(v) }
