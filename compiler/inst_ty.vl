@@ -22,11 +22,18 @@ import {
 } from "./emit_elab"
 import { instTemplateOf, nodeSrc } from "./symbols"
 import { fnStmts } from "./emit_state"
-import { instReadFn, instReadOn } from "./inst_src"
+import { instReadFn, instReadOn, instSlotOfKey } from "./inst_src"
 import { FuncDecl, P, nodeAt } from "./ast"
 import { elabTyClosed } from "./check_elab_cap"
 import { tyHasTyVar } from "./tyquery"
-import { T, TyFunc, tyAt as tyArenaAt, tyHasHole, tySame, tyToStr } from "./check_types"
+import {
+  T,
+  TyFunc,
+  tyAt as tyArenaAt,
+  tyHasHole,
+  tySame,
+  tyToStr,
+} from "./check_types"
 
 // The producer an arm names: a frame's closed read, a hole function's frame read (I3's), the
 // elaboration's closed record, its derivation from the template (`elabNodeTy`), and the frame's
@@ -224,25 +231,41 @@ export function instCallKeyFrom(ix: i32, from: i32): i32 {
   return elabCallInstFrom(ix, from)
 }
 
-// The slot holding slot `fe`'s function instanced at signature `sig`: the slot the elaboration
-// keyed at `sig`'s parameters for `fe`'s template, whatever `fe`'s own instance; `fe` when `sig` is
-// open or no function type, or no such key exists and `fe`'s own signature is `sig` or unread; -1
-// when `fe`'s instance has another signature and none is keyed at `sig` (D18116).
+// The slot holding declared instance `fe`'s template instanced at signature `sig`, whatever `fe`'s
+// own instance; `fe` for a slot that is no declared instance, for an open or non-function `sig`, or
+// where none is keyed at `sig` and `fe`'s signature is `sig` or unread; else -1 (D18116).
 export function instSlotAtSig(fe: i32, sig: i32): i32 {
   if fe < 0 || fe >= fnStmts.length { return -1 }
   if sig < 0 || sig >= T.tys.length { return fe }
   const f = tyArenaAt(sig)
   if !(f is TyFunc) || tyHasTyVar(sig) || tyHasHole(sig) { return fe }
+  // Only a declared instance's slot reads its own key; any other keeps the call it has.
   const tpl = instTemplateOf(fnStmts[fe])
-  const k = if tpl >= 0 { elabMemberKeyAtTys(f.fnParamTypes, tpl) } else { -1 }
-  const ks = elabKeySig(k)
-  if k >= 0 && ks >= 0 && tySame(ks, sig) {
-    let p = 0
-    while p < fnStmts.length {
-      if elabKeyAtPos(p) == k { return p }
-      p = p + 1
-    }
-  }
+  if tpl < 0 { return fe }
+  const k = elabMemberKeyAtTys(f.fnParamTypes, tpl)
+  const at = if k >= 0 && instSigSame(elabKeySig(k), sig) { instSlotOfKey.get(k) ?? -1 } else { -1 }
+  if at >= 0 { return at }
   const own = elabKeySig(elabKeyAtPos(fe))
-  return if own < 0 || tySame(own, sig) { fe } else { -1 }
+  return if own < 0 || instSigSame(own, sig) { fe } else { -1 }
+}
+
+// Whether function types `a` and `b` take the same parameter types and return the same type,
+// whatever their parameters are named.
+function instSigSame(a: i32, b: i32): boolean {
+  if a < 0 || a >= T.tys.length || b < 0 || b >= T.tys.length { return false }
+  const fa = tyArenaAt(a)
+  const fb = tyArenaAt(b)
+  if !(fa is TyFunc) || !(fb is TyFunc) { return false }
+  if (
+    fa.fnParamTypes.length != fb.fnParamTypes.length
+    || !tySame(fa.fnRet, fb.fnRet)
+  ) {
+    return false
+  }
+  let i = 0
+  while i < fa.fnParamTypes.length {
+    if !tySame(fa.fnParamTypes[i], fb.fnParamTypes[i]) { return false }
+    i = i + 1
+  }
+  return true
 }
