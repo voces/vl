@@ -8,9 +8,14 @@ oracle lacks a rule the compiler implements by a ruling, `spec:` the spec is sil
 filed row, `pin:` a wrong pin). A `msg:` family is grouped by the oracle's fault message, not by
 an ablation.
 
-No family is filed: every `@run` case the oracle runs agrees with its pin. A new divergence is
+Two families are filed; every other `@run` case the oracle runs agrees with its pin. A new divergence is
 delta-debugged to a minimal witness (a line stays removed only while VL still runs and the
 oracle's fault message holds) and confirmed by a one-line probe before its family is named.
+
+| family | what VL does that the oracle does not | VL follows | probe |
+|---|---|---|---|
+| `generic-function-value-typed-by-destination` | a generic function stored at a function-typed destination is instantiated at the destination's types, so `T` is `i64` under `(x: i64) => i64` | D16410 | `function id<T>(x: T): T { return x + 2147483647 }`, `const f: (x: i64) => i64 = id`, `print(f(1))` |
+| `is-on-type-parameter-read-off-values` | `is T` (N2.7) and a value pattern a local const spells over a type's name read the instance the checker bound; the oracle reads the instance off the argument's value | N2.7, D3271 | the filed cases, e.g. `match/const-arm-precedence.vl` |
 
 ## Scope: what the oracle skips on purpose
 
@@ -20,5 +25,6 @@ spell wasm-level memory and lane semantics, and the oracle exists to state the l
 above that level; a case that needs them stays SKIP. Every other SKIP reason is coverage still to
 add, in the coordinator's order: builtin methods and parser gaps, then the language features
 (intersection types, labelled blocks, `is` on a type parameter, `break` with a value), then the
-std modules, then a multi-file harness once its cost is measured. A newly run case that disagrees
+std modules (`interp.ts` `STD_SOURCE` names those read off their own source), then multi-file
+cases, which run from their `entry.vl`. A newly run case that disagrees
 is triaged; where the compiler is wrong it is a clause-1 row, and its pin is never moved to fit.
