@@ -192,12 +192,14 @@ import {
   mintCloTyOf,
   mintFactCallOf,
   mintFactFnOf,
+  mintFactHolderOf,
   mintFactInScope,
   mintFactRows,
   mintFactRsOf,
   mintFactSetOf,
   mintFwdFieldSetsOf,
   mintLamClosed,
+  mintMultiSigHas,
   mintParamFwdInsOf,
   mintParamHeldSets,
   mintParamSetsOf,
@@ -515,6 +517,7 @@ export function fnTagDecide(rootIx: i32) {
         && one == (pass == 1)
         && !i32ListHas(seen, s)
         && !i32ListHas(viaMint, s)
+        && ftMintTries(s, mint)
       ) {
         viaMint.push(s)
       }
@@ -867,6 +870,12 @@ function ftArmsCovered(mint: i32[]): boolean {
 
 // The sets the check tagged, as the first decision after the elaboration found them.
 let ftCheckTagged: i32[] = []
+
+// Whether the check tagged set `s`: the first decision after the elaboration records it, and
+// before that decision runs every tag is the check's.
+export function fnTagCheckTaggedHas(s: i32): boolean {
+  return if ftLateRan { i32ListHas(ftCheckTagged, s) } else { fnTagSetIsTagged(s) }
+}
 let ftLateRan = false
 
 // One row per set the decisions after the elaboration tagged beyond the check's:
@@ -954,6 +963,17 @@ function ftTry(rootIx: i32, s: i32, calls: i32[], mint: i32[]) {
     }
   }
   return 0
+}
+
+// Whether the decision tries set `s` from facts `mint`: a fact a call through a parameter or slot
+// noted, or, where only calls through a `const` holding a call's result reach it, one of those
+// holders called at two signatures in one instance (D18011); a single signature keeps its closure.
+function ftMintTries(s: i32, mint: i32[]): boolean {
+  if mintMultiSigHas(s) { return true }
+  for r in mint {
+    if mintFactSetOf(r) == s && !mintFactHolderOf(r) { return true }
+  }
+  return false
 }
 
 // Sets `xs` ordered by their smallest member declaration.
@@ -1390,7 +1410,7 @@ function ftValueArmless(s: i32): boolean {
 
 // Whether the check recorded a delivery of a value of set `s` at a closed function type: a holder
 // that holds the set's ids only through the value arms the check builds.
-function ftValueSiteOfSet(s: i32): boolean {
+export function ftValueSiteOfSet(s: i32): boolean {
   for c in fnTagValueSites() {
     if ftValueSiteCarries(c, fnTagValueDstOf(c), s) { return true }
   }
@@ -1871,6 +1891,16 @@ function ftSeedBindValues(b: i32): i32[] {
 // Whether set `s` may be tagged, planning it in a new row when so.
 function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
   const ds = fnTagMembers(s)
+  // A set tried for a holder called at two signatures holds ids only where no value of it is
+  // delivered at a closed function type; a set the check tagged has its value arms from the check.
+  if (
+    ftLate
+    && mintMultiSigHas(s)
+    && !i32ListHas(ftCheckTagged, s)
+    && ftValueSiteOfSet(s)
+  ) {
+    return false
+  }
   // A member the elaboration closed at its delivery is built as a closure, so no id stands for it.
   if ftLate {
     for d in ds {
@@ -2658,6 +2688,21 @@ function ftSetCallSeenHas(cs: i32, s: i32): boolean {
   return false
 }
 
+// Whether read `x`, after the elaboration, is handed by call `p` as an id of another tagged set,
+// where a holder of `s` is called at two signatures in one instance (D18011): no closure holds it,
+// and the calls through it are that set's dispatches, whose arms the instances' facts cover.
+function ftLateHandToBinder(x: i32, p: i32, s: i32): boolean {
+  if !ftLate || !mintMultiSigHas(s) || p < 0 || p >= P.nodes.length {
+    return false
+  }
+  const pn = nodeAt(p)
+  if !(pn is Call) || pn.callFn == x || !i32ListHas(pn.callArgs, x) {
+    return false
+  }
+  const o = fnTagLeafSetOf(x)
+  return o >= 0 && o != s && fnTagSetIsTagged(o)
+}
+
 // Whether the result slot of function `f` holds set `s` or its `F | null`.
 function ftRetCarries(f: i32, s: i32): boolean {
   if f < 0 { return false }
@@ -2886,6 +2931,7 @@ function ftScan(
           !ftRetAtOwn(x, p, g, fn)
           && !ftConstFnOnlyCalled(x, p)
           && !ftMakerTwinServes(x)
+          && !ftLateHandToBinder(x, p, s)
           && !ftOtherTaggedRead(x, p, s)
           && (!(cn is Call)
             || cn.callFn != x
