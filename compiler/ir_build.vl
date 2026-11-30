@@ -13674,6 +13674,19 @@ function boxLocalRead(ix: i32): boolean {
   return v >= 0 && heldAsBox(ib.irVars[v].vRep)
 }
 
+// A union compare's box side, read twice: a temp no read writes again is parked once in a local,
+// where it is evaluated; any other side as it stands.
+function unionEqParkedSide(b: i32[], bx: Opnd, boxIx: i32): Opnd {
+  if !(bx is OVar) || bx.ov < 0 || bx.ov >= ib.irVars.length { return bx }
+  if ib.irVars[bx.ov].vKind != "temp" || recvReadsAgain(unwrapParen(boxIx)) {
+    return bx
+  }
+  const lv = irVarNew(ib, irBOpRep(bx), ib.irVars[bx.ov].vTy, "local", -1)
+  irBNode(b, { asDst: lv, asSrc: bx }, -1, ibNoValue, boxIx)
+  const o: Opnd = { ov: lv }
+  return o
+}
+
 // A union compare on the null legs with a side that is no place, as legacy stages it: the level
 // opened, an operand left of a staged box parked first, a staged box parked, then the legs over
 // the rest (`unionNulEq`).
@@ -13720,9 +13733,10 @@ function unionNulStagedEq(
       ix,
     )
   }
-  const bx = irBExpr(b, boxIx)
-  if ibMiss != "" { return bx }
-  if !heldAsBox(irBOpRep(bx)) { return irBMiss("union staged compare box") }
+  const bx0 = irBExpr(b, boxIx)
+  if ibMiss != "" { return bx0 }
+  if !heldAsBox(irBOpRep(bx0)) { return irBMiss("union staged compare box") }
+  const bx = if boxSt { bx0 } else { unionEqParkedSide(b, bx0, boxIx) }
   let again = false
   if boxSt {
     irBNode(
@@ -13735,9 +13749,6 @@ function unionNulStagedEq(
   } else if !(bx is OVar) || bx.ov < 0 || bx.ov >= ib.irVars.length {
     return irBMiss("union compare box")
   } else if ib.irVars[bx.ov].vKind == "temp" {
-    if !recvReadsAgain(unwrapParen(boxIx)) {
-      return irBMiss("union compare box")
-    }
     again = true
   }
   if boxSt && !opFirst {
@@ -14012,9 +14023,10 @@ function unionConcreteEq(
   if stash { qp = unionEqStashPlanOf(boxIx, otherIx, ibFnIx) }
   if qp.uqKind < 0 { return irBMiss("union compare plan") }
   if rep != ibBool { return irBMiss("union compare rep") }
-  const bx = unionEqSide(b, boxIx)
-  if ibMiss != "" { return bx }
-  if stash && !heldAsBox(irBOpRep(bx)) { return irBMiss("union compare box") }
+  const bx0 = unionEqSide(b, boxIx)
+  if ibMiss != "" { return bx0 }
+  if !heldAsBox(irBOpRep(bx0)) { return irBMiss("union compare box") }
+  const bx = if stash { bx0 } else { unionEqParkedSide(b, bx0, boxIx) }
   // Read twice, so a parameter or local, or a read the lowering writes again (`irHoistRecv`).
   const again = bx is OVar
     && bx.ov >= 0
