@@ -2272,7 +2272,11 @@ export class Interp {
     // A record no arm fits exactly takes its delivered arm, else its first width-conforming one.
     const fitsAny = e.arms.some((a) => a.pats.some((p) => p === "_" || isValuePat(p) || this.isTest(v, p as Ty, env)));
     const patTys = e.arms.flatMap((a) => a.pats.filter((p) => !isValuePat(p)).map((p) => this.resolve(p as Ty, env)));
-    const fb = !fitsAny && v instanceof Rec ? this.fallbackArm(v, patTys, env, e.e) : null;
+    // Tier 3 reads the scrutinee's union in its declared order, as `is` does.
+    const sst = this.staticTy(e.e, env);
+    const su = sst && !mentionsParam(sst, env) ? this.resolve(sst, env) : null;
+    const order = su && su.k === "union" ? this.unionArms(su, env).filter((a) => patTys.some((p) => this.canonTy(p, env) === this.canonTy(a, env))) : patTys;
+    const fb = !fitsAny && v instanceof Rec ? this.fallbackArm(v, order, env, e.e) : null;
     const widthArm = fb
       ? e.arms.find((a) => a.pats.some((p) => !isValuePat(p) && this.canonTy(p as Ty, env) === this.canonTy(fb, env)))
       : undefined;
