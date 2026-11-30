@@ -87,8 +87,18 @@ The `env` is shared by every component. That requires the instances of one lambd
 signatures to read one env struct: the env is keyed by the lifted declaration, not its instance.
 Captures come from the enclosing frame, which is at one instance, so a capture's type does not
 vary with the lambda's own signature. The maker ruling (2026-11-16) already says "environment
-captured once". R1 counts any class where two instances' env types differ (§3.3, column `env`);
-the expected count is 0.
+captured once".
+
+That holds within one **enclosing** instance, not across them (COV-CLOS-3's review). A lambda
+nested in a hole or generic function is lifted once per enclosing instance, and its capture types
+differ between those: in `function run(a) { const f = (x: i32) => a(x); … }` called as
+`run(hdbl)` and `run(gid)`, `a` is a tag in one instance and a closure in the other. The two
+lambda instances' values join one class wherever they meet a context-insensitive row (one field,
+element or map-value row). The class then holds two instances of one lifted declaration with
+different env struct types. `$closure_k`'s `env` is `structref`, so the value is well-typed. Only
+a reader that casts the env to a concrete type keyed by the **declaration** instead of the
+instance would be wrong. So the lowering casts an env by the instance its `id` names, never by
+`decl`, and R1 counts these classes (§3.3, column `env`). A non-zero count is expected.
 
 Today's anonymous bundle record (`{c0, …}`) is retired by this layout at R2, along with its row in
 the union (`bundle-map-union-2026-11.md`'s map of bundle records of different signature sets: under
@@ -368,7 +378,7 @@ for Tag, the bake for Direct, else Closure. The verdict columns:
 | `promote` | today Closure, class Tag or Direct | counted |
 | `inst` | validated member/signature pairs with no instance today | counted; compared with P3's 481 `sig1` losses |
 | `stubs` | unvalidated member/signature pairs | counted per class |
-| `env` | two instances of one lambda with different env types | expected 0; a nonzero count is a design question for the coordinator before R2 |
+| `env` | two instances of one lifted declaration in one class with different env types | expected non-zero (§1.3); each one is checked against the rule that an env is cast by its instance, never by `decl` |
 | `mixed` | a class that would want different kinds per signature | expected 0; see §1.2 |
 
 R1's acceptance (review §5.1): the output is identical with the flag off and on; `lost` is 0 on
@@ -379,7 +389,7 @@ and on the corpus.
 
 The generator (lane 8's `gen_fnval.ts`, under `oracle/` on branch `cov-clos-fngen`, design
 `refactor-notes/2026-11-30-fnval-generator-design.md` on `cov-clos-fngen`) is the acceptance set
-for R1 and R2 (#11060). For R1, run the shadow over the full filtered product (21,910 tuples,
+for R1 and R2 (#11060). For R1, run the shadow over the full filtered product (20,979 tuples,
 about 187 CPU-s per #11060) and join each tuple's oracle verdict with its classes' lines:
 
 - Every failing tuple (303 on master `62747f910`: 132 wrong values, 144 indirect-call traps, 27
@@ -387,11 +397,33 @@ about 187 CPU-s per #11060) and join each tuple's oracle verdict with its classe
   as **residue**: a failure the class rule does not explain. Residue is not a storage defect, it is
   P3's residue list's sibling (#11060), and it goes to L2 or INST.
 - Every passing tuple has `lost` = 0.
-- The generator's `consumer = never called` axis is the stub axis: a stub never runs in any tuple
-  the oracle runs.
+- The generator's `consumer = inert` axis is the stub axis: a stub never runs in any tuple the
+  oracle runs.
 
-The report is by axis tuple (holder, delivery, consumer, member kind), with `sig2` separate, so R2's
-steps can each name the tuples they own.
+The axes, as the generator's files spell them: holder ∈ {param, copy, local, modlet, field, elem};
+members ∈ {one, two, mixed2, mixed3, same}; kind ∈ {hole, generic, closed, lambda, capture};
+write ∈ {none, direct, closure, nested, twoclos, after, value}; delivery ∈ {call, bind, index,
+forin, field, fields2, nested, map, ret, handed, nullable, accum}; consumer ∈ {sig1, sig2, inert};
+frame ∈ {top, fn, fn2}. The report is by axis tuple, with `sig2` separate.
+
+**Each step's acceptance set is computed, not assigned.** `fnval_report.ts` joins each tuple's
+verdict with its classes' `places=` from the shadow, and assigns the tuple to the step that flips
+its **last** class: the latest place kind any of its classes touches, under §4's boundary rule.
+The holder axis does not name the place kind. A `copy` or `local` tuple with write ∈ {closure,
+nested, twoclos} is a capture cell (R2d). Every `elem` tuple's class includes a list element row
+(R2c), even when the failing read is a local. A `modlet` tuple is a global. So §4's per-step
+columns are the expected shape, and the report's computed sets are the contract.
+
+**A missing axis, before R1.** The generator's `capture` members capture a module `const`, so no
+tuple reaches §1.3's cross-instance env. COV-CLOS-3 adds an axis before R1: a capture of the
+enclosing function's parameter, in a function called at two keys.
+
+**The interim lost-write fix.** COV-CLOS-3's fix for the generator's lost-write family (a written
+`let` whose trace is incomplete is opaque: it names no set, is held as a Closure, and a call
+through it refuses loudly) turns 132 silent cells loud before R1. On those tuples `lost` then
+reads 0, because they are no longer Tag. They read `mixed-today` (a Tag initialiser, Closure
+reads) and belong to R2c by their element row. Their `runs` half is one of P3's closure-path gaps
+("call of a non-declaration"), parked on R2.
 
 ## 4. R2: staging
 
@@ -415,14 +447,15 @@ when |S| = 1: P3's 481 `sig1` losses.
 so far. Any other class keeps today's storage untouched. So no step needs a converter between a
 flipped place and an unflipped one, and no step adds an arm under P1. The cost is that a class
 touching a cell waits for R2d. Each step's acceptance set is therefore the tuples and tests whose
-classes become closed at that step.
+classes become closed at that step, as the report computes (§3.4). The table's acceptance column
+is the expected shape, not the contract.
 
 | step | flips | acceptance set | retires when its last class flips |
 | --- | --- | --- | --- |
-| **R2a parameters** | call-boundary places: parameters, results, and local bindings that are not captured | P3's `sig2` tests whose classes are call-boundary only; gen_fnval holder ∈ {param, copy, local}, delivery ∈ {direct, binding, return, handed on}; D17933, D17941, D18011, D18039 re-graded | the parameter bundle facts (`elabCallBundleSigs`, `monoBundlePin`, `bundleSigsOfParam`, `emitBundleCall`), mono's callback bake for a non-Direct class |
-| **R2b fields** | record field rows, including a union box's function arm | P3's field rows; holder = field (one, two, nested); `distilled/named/` d3204 | the field arms of `recFreshConvert*`, `elabSlotRecordNote`, the returned-record member pick |
-| **R2c elements** | list element and map value rows | P3's element and map rows; holder = elem, delivery ∈ {index, `for`-in}, and map values; d17997's set | `elabMakerSlotSigs`, the bundle-map union (D17106, D17573), the element arms of `recFreshConvert*` |
-| **R2d cells** | capture cells and module globals | P3's capture rows; holder = modlet, and any holder with write ∈ {from a capturing closure, nested two deep}; D18030, D18034–D18036, D18041 | `monoCell*` storage arms, `elabResScanSlots`, the `fva*` adapters, the remaining `RTagClo`/`RCloTag` arms |
+| **R2a parameters** | call-boundary places: parameters, results, and local bindings that are not captured | P3's `sig2` tests whose classes are call-boundary only; gen_fnval holder ∈ {param, copy, local} with write ∉ {closure, nested, twoclos}, delivery ∈ {call, bind, ret, handed}; D17933, D17941, D18011, D18039 re-graded | the parameter bundle facts (`elabCallBundleSigs`, `monoBundlePin`, `bundleSigsOfParam`, `emitBundleCall`), mono's callback bake for a non-Direct class |
+| **R2b fields** | record field rows, including a union box's function arm | P3's field rows; holder = field, delivery ∈ {field, fields2, nested}; `distilled/named/` d3204 | the field arms of `recFreshConvert*`, `elabSlotRecordNote`, the returned-record member pick |
+| **R2c elements** | list element and map value rows | P3's element and map rows; holder = elem, delivery ∈ {index, forin, map}; d17997's set | `elabMakerSlotSigs`, the bundle-map union (D17106, D17573), the element arms of `recFreshConvert*` |
+| **R2d cells** | capture cells and module globals | P3's capture rows; holder = modlet, and any holder with write ∈ {closure, nested, twoclos}; D18030, D18034–D18036, D18041 | `monoCell*` storage arms, `elabResScanSlots`, the `fva*` adapters, the remaining `RTagClo`/`RCloTag` arms |
 
 Three acceptance sets are explicit and split across the steps by holder, from CENSUS's final
 run (holder × consumer):
