@@ -454,6 +454,7 @@ import {
   holeLetWritesDisagreeAtCall,
   holeSlotDeliveryJudge,
   instFreshSet,
+  instFreshTy,
   joinLitsFitAt,
   litLeafFitting,
   substTyDeep,
@@ -1570,49 +1571,57 @@ function instFreshOf(fn: i32, ix: i32): Map<i32, i32> {
   const had = instFreshByCall.get(ix)
   if had != null { return had }
   const m: Map<i32, i32> = Map()
-  for t in a.tys { m.set(t, instFreshTy(t)) }
+  for t in a.tys { m.set(t, instFreshCopy(t)) }
   instFreshByCall.set(ix, m)
   return m
 }
 
-// Every empty `[]`, `Map()` or `Set()` allocated in `fn`'s body, still open, that reaches only
-// direct arguments of calls through `fn`'s own parameters: the allocation itself, or an un-annotated
-// binding of it read nowhere else. The other conditions exist only because the elaboration types a
-// nested or relayed allocation from the template (D16976); they stay shared until it builds them.
+// Installs the fresh copies the check solved the first of `calls` that has any at, or `back` when
+// `calls` is empty, and returns the copies it replaced: an instance re-check of those calls' callee
+// builds its allocations at the rows the check read them at.
+export function instFreshSwap(
+  calls: i32[],
+  back: Map<i32, i32>,
+): Map<i32, i32> {
+  const was = instFreshTy
+  if calls.length == 0 {
+    instFreshSet(back)
+    return was
+  }
+  for c in calls {
+    const m = instFreshByCall.get(c)
+    if m != null && m.length > 0 {
+      instFreshSet(m)
+      return was
+    }
+  }
+  return was
+}
+
+// Every open empty `[]`, `Map()` or `Set()` in `fn`'s own frame: each later call reads it at a fresh
+// copy the instance re-check builds at too (`instFreshSwap`, D16976). One held in a record literal
+// stays shared: the emitter builds it from the template until record literals build at
+// `tyAt(node, inst)` (INST I1b+).
 function instAllocsOf(fn: i32, first: i32): InstAllocs {
   const r: InstAllocs = { first: first, tys: [] }
   const f = nodeAt(fn)
   if !(f is FuncDecl) { return r }
-  const own = instFrameNodes(f)
-  const argReads: Map<i32, i32> = Map()
-  const bound: i32[] = []
-  for ix in own {
-    const c = nodeAt(ix)
-    if c is Call && c.callFn >= 0 {
-      if i32ListHas(f.fnParams, identDeclOf(c.callFn)) {
-        for a in c.callArgs {
-          const ax = parenPeelIx(a)
-          if instOpenEmptyList(ax) { r.tys.push(nodeTyIxOf(ax)) }
-          const d = if ax >= 0 && nodeAt(ax) is Ident { identDeclOf(ax) } else { -1 }
-          if d >= 0 && i32ListHas(own, d) && instOpenListBinding(d) {
-            argReads.set(d, (argReads.get(d) ?? 0) + 1)
-            if !i32ListHas(bound, d) { bound.push(d) }
-          }
-        }
-      }
-    }
-  }
-  for d in bound {
-    let reads = 0
-    for j in own {
-      if nodeAt(j) is Ident && identDeclOf(j) == d { reads = reads + 1 }
-    }
-    const ld = nodeAt(d)
-    if ld is LetDecl && reads == (argReads.get(d) ?? 0) {
-      r.tys.push(nodeTyIxOf(parenPeelIx(ld.letInit)))
-    }
+  for ix in instFrameNodes(f) {
+    if instOpenEmptyList(ix) && !inRecordLit(ix) { r.tys.push(nodeTyIxOf(ix)) }
   }
   return r
+}
+
+// Whether node `ix` sits in a record literal through list literals and field initialisers only.
+function inRecordLit(ix: i32): boolean {
+  let cur = if cwIxCovers(ix) { cwIxParent[ix] } else { -1 }
+  while cur >= 0 && cur < P.nodes.length {
+    const c = nodeAt(cur)
+    if c is ObjLit { return true }
+    if !(c is ArrayLit || c is FieldInit || c is Paren) { return false }
+    cur = if cwIxCovers(cur) { cwIxParent[cur] } else { -1 }
+  }
+  return false
 }
 
 // The nodes of `f`'s own frame in arena order: its parameters and body, a nested function's node
@@ -1683,19 +1692,10 @@ function instOpenEmptyCtor(ix: i32, t: i32): boolean {
 }
 
 // A fresh open copy of the container type `t` one of `instAllocsOf`'s allocations has.
-function instFreshTy(t: i32): i32 {
+function instFreshCopy(t: i32): i32 {
   const tt = tyAt(t)
   if tt is TyMap { return mkMapTy(TY_OPEN, TY_OPEN, tt.mSet) }
   return mkArrayTy(TY_OPEN)
-}
-
-// Whether declaration `d` is an un-annotated binding initialised by an open empty `[]`.
-function instOpenListBinding(d: i32): boolean {
-  if d < 0 || d >= P.nodes.length { return false }
-  const n = nodeAt(d)
-  return n is LetDecl
-    && n.letType < 0
-    && instOpenEmptyList(parenPeelIx(n.letInit))
 }
 
 function ifaceSolveSteps(at: SolveAt, from: i32, to: i32) {

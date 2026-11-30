@@ -328,6 +328,7 @@ import {
   irLowerEqHelper,
   irLowerFragment,
   irLowerHelper,
+  irLowerRowFitsTake,
   irSlotRowTy,
   irSlotRunAgrees,
   irSlotValtype,
@@ -1040,6 +1041,7 @@ import {
   parseI64Pair,
 } from "./emit_bignum"
 import { isVoidTy, tyMapValOf } from "./tyquery"
+import { subtractTy } from "./check_relate_core"
 import { forInBindTy } from "./check_leaf_steps"
 import {
   fnHasUnannotatedParam,
@@ -1404,6 +1406,7 @@ function claimKept(fnIx: i32, fnPos: i32, kept: IrFn, out: u8[]): boolean {
   preRows.delete(fnPos)
   declinePending(fnIx, "", "this function")
   const why = irLowerClaim(ib, globalCtxOf(fnPos), fnPos, out)
+  for r in irLowerRowFitsTake() { count(r) }
   if !irSharedEmptiesHeld() {
     emitSoftFail = false
     emitFail(
@@ -1481,6 +1484,7 @@ function claimStart(
   irBce(ib)
   if verifierRefused("this top-level code") { return false }
   const why = irLowerClaim(ib, ibGlobalCtx(), -1, out)
+  for r in irLowerRowFitsTake() { count(r) }
   if why != "" {
     declineWhy("this top-level code", why)
     count("claim fell back: " + why)
@@ -1500,6 +1504,7 @@ function dceNoted(gone: i32) {
 
 // Starts a compile's report.
 export function irShadowBegin() {
+  irLowerRowFitsTake()
   irInlineReset()
   cgReset()
   ibRowKey = []
@@ -1527,6 +1532,8 @@ function count(key: string) {
 // Closes the claim pass for the call graph once every unit's code is written; under `gIrGraph`
 // banks the graph's rows.
 export function irClaimsSealed() {
+  // A row a fragment's lowering noted after the last claim is this program's.
+  for r in irLowerRowFitsTake() { count(r) }
   if gIrGraph != 1 { return 0 }
   cgSeal()
   for r in irCgRows() { count(r) }
@@ -11371,8 +11378,9 @@ function pushRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   const stage = stagedBelowFrom(b, xAt) && !listStageFrom(b, xAt)
   const cbx = stage && !valuedIfFrom(b, xAt)
   // A receiver the lowering holds in a local (`listOpRecvHeld`, a narrowed one included) is read
-  // there after the value, so it is never staged.
-  const atUse = held || listOpRecvHeldPlan(pp.ppRecv, ibFnIx, ".push") >= 0
+  // there after the value, so it is never staged, unless the value assigns that local.
+  const atUse = (held || listOpRecvHeldPlan(pp.ppRecv, ibFnIx, ".push") >= 0)
+    && !pushValueAssignsRecv(b, v, xAt)
   const recv: PushRecv = if atUse || !stage { v } else { pushStage(b, v, ix, at, xAt, clear, cbx) }
   if ibMiss != "" { return missRhs("push short-circuit operand") }
   // An unstaged receiver is written at its use, above any valued `if` the value builds; a receiver
@@ -11401,7 +11409,7 @@ function pushRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
 // at any depth, whose read is moved after them.
 function pushRecvReadAtUse(b: i32[], v: Opnd, at: i32): boolean {
   if !(v is OVar) || v.ov < 0 || v.ov >= ib.irVars.length { return false }
-  if ib.irVars[v.ov].vKind != "temp" { return true }
+  if ib.irVars[v.ov].vKind != "temp" { return !pushValueAssignsRecv(b, v, at) }
   let k = -1
   let src = -1
   let i = 0
@@ -11430,6 +11438,37 @@ function pushRecvReadAtUse(b: i32[], v: Opnd, at: i32): boolean {
   }
   b[b.length - 1] = id
   return true
+}
+
+// Whether a statement the push value built into `b` from `at` on assigns the local push receiver
+// `v` reads: itself, or the local a recovering temp (`RRecover`) defined before `at` reads. A call
+// writes no plain local (a captured one is a cell), so the local's assignments are all there are.
+function pushValueAssignsRecv(b: i32[], v: Opnd, at: i32): boolean {
+  if !(v is OVar) || v.ov < 0 || v.ov >= ib.irVars.length { return false }
+  let src = v.ov
+  if ib.irVars[v.ov].vKind == "temp" {
+    src = -1
+    let i = 0
+    while i < at && i < b.length {
+      const n = ib.irNodes[b[i]]
+      if (
+        n is SLet
+        && n.lDst == v.ov
+        && n.lRhs is RRecover
+        && n.lRhs.rcV is OVar
+      ) {
+        src = n.lRhs.rcV.ov
+      }
+      i = i + 1
+    }
+    if src < 0 { return false }
+  }
+  let i = at
+  while i < b.length {
+    if nodeAssigns(b[i], src) { return true }
+    i = i + 1
+  }
+  return false
 }
 
 // A `.push` `ix` whose value stages a list receiver of its own: the value at the receiver's element
@@ -12653,7 +12692,13 @@ function deliver(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
       if repPrim(irBOpRep(sv)) != "str" {
         return irBMiss("staged atom value rep")
       }
-      return irBLetTempTy(b, { zsV: sv, zsAt: unwrapParen(ix) }, ix, dst, jt)
+      return irBLetTempTy(
+        b,
+        { zsV: sv, zsAt: unwrapParen(ix), zsTy: -1 },
+        ix,
+        dst,
+        jt,
+      )
     }
   }
   // A string literal legacy writes as an atom (`strLitTakesAtom`) into an atom destination is that
@@ -13052,6 +13097,24 @@ function boxPlanOfRep(rep: i32, unionTy: i32): HoleBox {
   return ladder
 }
 
+// A number no member of union `unionTy` stores, boxed under the one number member it widens to
+// exactly (an `i32` into `f64 | string`). Declines to the ladder, which refuses it as a box atom: a
+// rep that is no number, no member it widens to exactly, or two (an `i32` into `i64 | f64`).
+function boxWidenPlanOfRep(rep: i32, unionTy: i32): HoleBox {
+  const ladder: HoleBox = { hbArm: "ladder", hbKind: -1, hbSrc: -1 }
+  const mems: i32[] = []
+  const sk = numKindOf(rep)
+  if sk < 0 || unionTy < 0 || !unionTyMemberTys(unionTy, mems) { return ladder }
+  const wks: i32[] = []
+  for mt in mems {
+    const k = boxAtomKindOfMemberTy(mt)
+    if k >= 3 && k <= 5 && numWidensExactly(sk, k) { wks.push(k) }
+  }
+  if wks.length != 1 { return ladder }
+  const wp: HoleBox = { hbArm: "atom", hbKind: wks[0], hbSrc: sk }
+  return wp
+}
+
 // A box's source with no effect: `exprEffectFree`, plus a value-if (and an operator over one)
 // whose condition and every arm statement are free, as a `??` folded to its default reads one.
 function boxSrcFree(ix: i32): boolean {
@@ -13184,7 +13247,9 @@ function boxTempIn(
   // own rep under the union member it is (`boxPlanOfRep`).
   if boxPlanWhy(p, v, ix) != "" {
     const dp = boxPlanOfRep(irBOpRep(v), repTyOf(dst))
-    const rp = if dp.hbArm != "ladder" { dp } else { boxPlanOfRep(irBOpRep(v), uTy) }
+    const rp0 = if dp.hbArm != "ladder" { dp } else { boxPlanOfRep(irBOpRep(v), uTy) }
+    // A wide atom plan is the value's own width below (`wide`); only another plan widens by rep.
+    const rp = if rp0.hbArm == "ladder" && !wideAtomPlan(p) { boxWidenPlanOfRep(irBOpRep(v), repTyOf(dst)) } else { rp0 }
     if rp.hbArm != "ladder" {
       p = rp
       pAt = ix
@@ -13192,11 +13257,7 @@ function boxTempIn(
   }
   // An assignment boxed as a wide atom (`widenPlanOf`'s `asgLit`, `radix`) is its value at the
   // atom's number kind first, as legacy's `emitWidened` writes it; its span then ends there.
-  const wide = p.hbArm == "atom"
-    && p.hbSrc < 0
-    && p.hbKind >= 3
-    && p.hbKind <= 5
-    && numKindOf(irBOpRep(v)) != p.hbKind
+  const wide = wideAtomPlan(p) && numKindOf(irBOpRep(v)) != p.hbKind
   const wv = if wide { asgAtomValue(b, v, ix, p.hbKind) } else { v }
   if ibMiss != "" { return wv }
   const why = boxPlanWhy(p, wv, ix)
@@ -13234,6 +13295,12 @@ function boxTempIn(
     ix,
     dst,
   )
+}
+
+// Whether plan `p` boxes at a wide number atom with no source kind: the value is taken to the
+// atom's width first (`asgAtomValue`).
+function wideAtomPlan(p: HoleBox): boolean {
+  return p.hbArm == "atom" && p.hbSrc < 0 && p.hbKind >= 3 && p.hbKind <= 5
 }
 
 // Assignment value `v` at `ix` widened to number kind `k` (3 i64, 4 f64, 5 f32) by its widen
@@ -18404,7 +18471,83 @@ function asUnion(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
   if !(repNodeAt(irBOpRep(v)) is RBox) && !boxedNullable(irBOpRep(v)) {
     return irBMiss("union cast operand rep")
   }
-  return irBLetTemp(b, { auV: v, auAt: ix }, ix, rep)
+  const bx = if n.asMode == "prop" { asMissReturned(b, n, ix, v, ty) } else { -1 }
+  if ibMiss != "" { return v }
+  const bv: Opnd = if bx >= 0 { { ov: bx } } else { v }
+  return irBLetTemp(b, { auV: bv, auAt: ix, auMissed: bx >= 0 }, ix, rep)
+}
+
+// A propagating cast's miss returns its remainder `R` as `return` of an `R` is delivered
+// (`irConvert` at the result), unless the result holds the box as it stands: the box is held
+// in a local, its target tag tested, and the cast then reads the local; -1 where nothing is.
+function asMissReturned(b: i32[], n: AsExpr, ix: i32, v: Opnd, tgt: i32): i32 {
+  const opTy = nodeTyAt(unwrapParen(n.asObj), ibFnIx)
+  const rest = if opTy >= 0 && tgt >= 0 { subtractTy(opTy, tgt) } else { -1 }
+  const vr = irBOpRep(v)
+  if rest < 0 || ib.irRetRep < 0 || boxReturnsAsIs(vr, rest) { return -1 }
+  const tag = memberBoxTagOf(repNodeOfTy(tgt), vr)
+  // A literal set stored as one atom (`"a" | "b"`), its members boxed as strings, is narrowed as
+  // one member is.
+  const lit = repNodeAt(repNodeOfTy(rest)) is RAtom && boxTagOfTy(rest) == 2
+  const one = lit || tyMembersOrSelf(rest).length == 1
+  const rr = if one { repNodeOfTy(rest) } else { -1 }
+  const isRec = rr >= 0 && repNodeAt(rr) is RRecord
+  const ak = if lit { 2 } else if one && !isRec { boxAtomKindOfMemberTy(rest) } else { -1 }
+  if tag < 0 || one && (rr < 0 || !isRec && ak < 0) { return -1 }
+  const bx = irVarNew(ib, vr, opTy, "local", -1)
+  irBNode(b, { asDst: bx, asSrc: v }, -1, ibNoValue, ix)
+  const bo: Opnd = { ov: bx }
+  const hit = irBLetTempTy(b, { teV: bo, teTag: tag }, ix, ibBool, TY_BOOL)
+  const miss: i32[] = []
+  // One member is narrowed to its own rep; several are the box, which the result's conversion
+  // takes or names.
+  // A literal set's member is boxed as its string, which the unbox leaves (`unboxAtomTemp`).
+  const nr: RBoxNarrow = { bnV: bo, bnAt: ix, bnRep: rr, bnAtom: ak, bnCon: -1 }
+  const r = if lit { litAtomOfBox(miss, nr, ix, rr, rest) } else if one { irBLetTempTy(miss, nr, ix, rr, rest) } else { bo }
+  const c = irConvert(miss, r, ib.irRetRep, ib.irRetTy, ix)
+  if ibMiss != "" { return -1 }
+  irBNode(miss, { rtHas: true, rtV: c }, -1, ibNoValue, ix)
+  irBNode(b, sIf(hit, [], miss, -1, true), -1, ibNoValue, ix)
+  return bx
+}
+
+// Box narrow `nr` to literal set `lit` at its atom rep `rr`: its member's string (the unbox at
+// the string kind), then, for a result that holds ids, that string's id among `lit`'s members.
+function litAtomOfBox(
+  b: i32[],
+  nr: RBoxNarrow,
+  ix: i32,
+  rr: i32,
+  lit: i32,
+): Opnd {
+  const sv = unboxAtomTemp(b, nr, ix, rr)
+  if !atomIdRep(ib.irRetRep) { return sv }
+  return irBLetTempTy(b, { zsV: sv, zsAt: ix, zsTy: lit }, ix, rr, lit)
+}
+
+// Whether box rep `vr`, holding remainder `rest`, is the result as it stands: the result is a box
+// too, and every member of `rest` stored at a member's rep of its type, which tags it alike.
+function boxReturnsAsIs(vr: i32, rest: i32): boolean {
+  if vr != ib.irRetRep && !(heldAsBox(vr) && heldAsBox(ib.irRetRep)) {
+    return false
+  }
+  if ib.irRetTy < 0 { return vr == ib.irRetRep }
+  const ms = tyMembersOrSelf(ib.irRetTy)
+  for t in tyMembersOrSelf(rest) {
+    let found = false
+    for m in ms {
+      if repNodeOfTy(m) == repNodeOfTy(t) { found = true }
+    }
+    if !found { return false }
+  }
+  return true
+}
+
+// The member types of union type `t` (`unionTyMemberTys`), or `t` alone where it is no union.
+function tyMembersOrSelf(t: i32): i32[] {
+  const out: i32[] = []
+  if !unionTyMemberTys(t, out) || out.length == 0 { return [t] }
+  return out
 }
 
 // An infallible `as` over a numeric union's box (`asCastArmOf`'s `numUnion`), as
@@ -18605,7 +18748,7 @@ function asOneList(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
   const vn = repNodeAt(irBOpRep(v))
   const inner = if vn is RNullable { repNodeAt(vn.rnInner) } else { vn }
   if !(inner is RList) { return irBMiss("union cast one list operand rep") }
-  return irBLetTemp(b, { auV: v, auAt: ix }, ix, rep)
+  return irBLetTemp(b, { auV: v, auAt: ix, auMissed: false }, ix, rep)
 }
 
 // The propagating `as` over a niche-repped `T | null` operand: the operand built inside the block,
@@ -21209,13 +21352,16 @@ function stmtNode(b: i32[], ix: i32, sibs: i32[], pos: i32) {
     // An annotated binding of a bundle holder's read takes the member its type names, as legacy's
     // `emitTypedHolderInit` picks it ahead of every other initializer.
     if typedHolderMember(ix, ibFnIx) >= 0 { return holderPickLet(b, n, ix, v) }
-    // Legacy writes a nullable or union binding's `if` initializer in each arm.
+    // Legacy writes a nullable binding's `if` initializer in each arm; a union box binding takes the
+    // valued `if`, whose arms the checker delivers at their members (`litJoinOf`).
     const pa = letIfInitPerArmRep(ix, ibFnIx)
+    // A sinking initializer writes the result's sink pair in each arm, the box built once after.
     if pa == 0 && letIfInitSinks(n.letInit, ibFnIx) {
       return letIfSinkArms(b, n.letInit, v, letIfInitTy(n, ibFnIx))
     }
-    if pa > 0 { return letIfArms(b, n.letInit, v, pa, -1) }
-    if pa == 0 { return letIfArms(b, n.letInit, v, pa, letIfInitTy(n, ibFnIx)) }
+    const cell = pa > 0 || pa == 0 && !(repNodeAt(ib.irVars[v].vRep) is RBox)
+    if cell && pa > 0 { return letIfArms(b, n.letInit, v, pa, -1) }
+    if cell { return letIfArms(b, n.letInit, v, pa, letIfInitTy(n, ibFnIx)) }
     // Legacy's own binding arm reads a union-valued map's box past `emitExpr`, banking no
     // element-read row (`letNulMapReadUnionBox`).
     // A `const` legacy keeps the bounded part of for later memory addresses (`emitLetPlainInit`).
@@ -23538,8 +23684,12 @@ function numWidensExactly(sk: i32, dk: i32): boolean {
 // value, or retags to it, with the operand's pre-path clear.
 function nicheIntoTakes(v: Opnd, dst: i32, at: i32): boolean {
   const dn = repNodeAt(dst)
-  if !(dn is RNullable) || dn.rnDisc != 1 || irBOpRep(v) == dst { return false }
-  if exprPrePathWhy(at, ibFnIx) != "" { return false }
+  if !(dn is RNullable) || irBOpRep(v) == dst { return false }
+  // A literal set's id is its `K | null` niche's bits, the `-1` left for `null`.
+  if dn.rnDisc == 3 {
+    return irBOpRep(v) == dn.rnInner && exprPrePathWhy(at, ibFnIx) == ""
+  }
+  if dn.rnDisc != 1 || exprPrePathWhy(at, ibFnIx) != "" { return false }
   const k = convertKindOf(v, dn.rnInner, repTyOf(dn.rnInner), at)
   return irBOpRep(v) == dn.rnInner
     || cloNicheTakes(v, dst, at)

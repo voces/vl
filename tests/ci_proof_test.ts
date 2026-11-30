@@ -41,6 +41,8 @@ const LOCAL: Record<string, string> = {
     "ci-distilled runs its runs-lost check; on master gate.sh adds --verify-fresh",
   "bench fuel":
     "ci.yml does not run it: the merge queue's gate.sh does, on the host that prints `[fuel] program`",
+  "row fit":
+    "ci.yml does not run it yet: the merge queue's gate.sh does, and the sweep runs it over the census population (--all)",
 };
 
 // What ci.yml must run for each covered row: fragments of the same command, on the seed.
@@ -91,6 +93,8 @@ const CI_RUNS: Record<string, string[]> = {
   "conflict markers": [],
   "corpus oracle": ["- name: Corpus oracle on the wasm compiler"],
   "rep-fuzz": ["run: bash scripts/rep-fuzz-check.sh"],
+  "fnval generator": ["run: bash scripts/oracle/fnval-check.sh --gate"],
+  "oracle adoptions": ["run: deno run -A scripts/oracle/oracle.ts cases --check-adoptions"],
   "ir debt": [
     "vl run scripts/ir-debt.vl --compiler build/vl-compiler.wasm -- --check",
   ],

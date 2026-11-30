@@ -1,0 +1,448 @@
+// FNREP R2's acceptance-set index: per family (one mechanism, or one P3 bucket), the generator
+// tuples, P3 programs and cells, and inventory rows R2 must turn green
+// (docs/internals/fnrep-design-2026-11-30.md §4). One JSON object per cell,
+// `scripts/fnrep/acceptance.jsonl`, read and written through `loadCells`/`dumpCells`.
+//
+//     vl run scripts/fnrep/acceptance.vl -- --build <gen2> <p3-master> <p3-allclosure> <p3-cases> <p3-regress>
+//     vl run scripts/fnrep/acceptance.vl -- --grade <results>... [--step R2b]
+//     vl run scripts/fnrep/acceptance.vl -- --shadow <steps.tsv> [--write]
+//
+// `--grade` reads results taken on one seed and prints, per family, its runs, refused and
+// clause-1 counts. It fails only on a new clause 1 or a `runs` lost against `master`, as
+// regress does; with `--step` also on a member of that step or an earlier one that is not
+// green. `--shadow` adopts the step R1 computes per cell. Run from the checkout root.
+
+import { exit } from "std:process"
+import { programArgs } from "std:args"
+import { Utf8Error } from "std:utf8"
+import { toString } from "std:fmt"
+import { join, split, startsWith } from "std:str"
+import { JsonMap, die } from "../lib/common"
+import {
+  dumpCells,
+  loadCells,
+  readText,
+  sortStrings,
+  strField,
+} from "../lib/corpus"
+
+const INDEX = "scripts/fnrep/acceptance.jsonl"
+const ROWS = "scripts/fnrep/rows.tsv"
+const STEPS = ["R2a", "R2b", "R2c", "R2d"]
+
+// The lines of `path` after its header, blank lines dropped.
+function bodyLines(path: string): string[] {
+  const out: string[] = []
+  let first = true
+  for line in split(readText(path), "\n") {
+    if first {
+      first = false
+      continue
+    }
+    if line.length > 0 { out.push(line) }
+  }
+  return out
+}
+
+function stepIx(s: string): i32 {
+  let i = 0
+  while i < STEPS.length {
+    if STEPS[i] == s { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+// The axes `ax[from]`…`ax[from + 6]`, comma-joined: a generator tuple's key.
+function axisKey(ax: string[], from: i32): string {
+  const k: string[] = []
+  let i = from
+  while i < from + 7 {
+    k.push(ax[i])
+    i = i + 1
+  }
+  return join(k, ",")
+}
+
+// The step a generator tuple's classes close at, and the axis that set it: the latest place kind
+// any of them touches (design §4's boundary rule), read off its axes. R1's shadow replaces it.
+function genStep(ax: string[]): string[] {
+  const holder = ax[0]
+  const kind = ax[2]
+  const write = ax[3]
+  const delivery = ax[4]
+  const frame = ax[6]
+  let s = 0
+  if holder == "field" { s = 1 }
+  if holder == "elem" { s = 2 }
+  if holder == "modlet" { s = 3 }
+  let why = "holder=" + holder
+  if (
+    (delivery == "field" || delivery == "fields2" || delivery == "nested")
+    && s < 1
+  ) {
+    s = 1
+    why = "delivery=" + delivery
+  }
+  if (
+    (delivery == "index" || delivery == "forin" || delivery == "map")
+    && s < 2
+  ) {
+    s = 2
+    why = "delivery=" + delivery
+  }
+  if frame == "top" && (holder == "copy" || holder == "local") && s < 3 {
+    s = 3
+    why = "frame=top"
+  }
+  if (write == "closure" || write == "nested" || write == "twoclos") && s < 3 {
+    s = 3
+    why = "write=" + write
+  }
+  if kind == "encl" && s < 3 {
+    s = 3
+    why = "kind=encl"
+  }
+  return [STEPS[s], why]
+}
+
+// A generator class as an outcome: runs, refused (at check or emit), or clause 1.
+function outcomeOf(cls: string): string {
+  if cls == "AGREE" { return "runs" }
+  if cls == "REJECT" || cls == "CHECK" { return "refused" }
+  return "clause1"
+}
+
+// The family of a failing tuple on master, by its mechanism's axis shape (CLAUSE1-B's families),
+// or "" for a tuple that runs or that the checker refuses (L2's, not R2's).
+function genFamily(ax: string[]): string {
+  const holder = ax[0]
+  const members = ax[1]
+  const kind = ax[2]
+  const delivery = ax[4]
+  const consumer = ax[5]
+  const cls = ax[8]
+  const msg = if ax.length > 9 { ax[9] } else { "" }
+  if cls == "MISMATCH" { return "D18057" }
+  // D18057's invalid-module face (`hinc$1`), on a map-held element at two signatures.
+  if (
+    cls == "INVALID-WASM"
+    && holder == "elem"
+    && kind == "hole"
+    && delivery == "map"
+    && consumer == "sig2"
+  ) {
+    return "D18057"
+  }
+  if cls == "TRAP" && msg.indexOf("indirect") >= 0 && consumer == "sig2" {
+    return "D18056"
+  }
+  if (
+    cls == "TRAP"
+    && msg.indexOf("unreachable") >= 0
+    && consumer == "sig2"
+    && holder == "param"
+    && members == "two"
+    && delivery == "handed"
+  ) {
+    return "D18058"
+  }
+  if (
+    cls == "INVALID-WASM"
+    && holder == "local"
+    && delivery == "ret"
+    && members == "one"
+  ) {
+    return "D18055"
+  }
+  if (
+    cls == "INVALID-WASM"
+    && holder == "field"
+    && members == "mixed2"
+    && kind == "hole"
+    && consumer == "sig2"
+  ) {
+    return "D18059"
+  }
+  if (
+    cls == "INVALID-WASM"
+    && holder == "param"
+    && members == "mixed3"
+    && kind == "capture"
+  ) {
+    return "D18072"
+  }
+  if (
+    cls == "TRAP"
+    && holder == "elem"
+    && kind == "encl"
+    && delivery == "nullable"
+    && consumer == "sig1"
+  ) {
+    return "D18071"
+  }
+  if cls == "REJECT" { return "gen-gap" }
+  if cls == "TRAP" { return "unfiled-trap" }
+  if cls == "INVALID-WASM" { return "unfiled-invalid-wasm" }
+  return ""
+}
+
+// A family whose contract refusal counts as green for its interim PRs (CLAUSE1-B's `interim`).
+function interimOf(family: string): boolean {
+  // None today: D18056's interim refusal was measured and not landed (it is parked on R2).
+  return family == ""
+}
+
+// A P3 bucket's family.
+function bucketFamily(b: string): string {
+  if b == "sig2" { return "p3-sig2" }
+  if startsWith(b, "gap:") { return "p3-gap" }
+  if b == "clause1-residue" { return "closure-path-residue" }
+  if b == "tag-expectation" { return "p3-tag-expectation" }
+  return "p3-other"
+}
+
+function add(
+  cells: Map<string, JsonMap>,
+  source: string,
+  id: string,
+  family: string,
+  master: string,
+  row: string,
+  step: string,
+  rule: string,
+) {
+  const cell = source + ":" + id
+  if cells[cell] != null { return }
+  const m: JsonMap = Map()
+  m["cell"] = cell
+  m["family"] = family
+  m["interim"] = interimOf(family)
+  m["master"] = master
+  m["row"] = row
+  m["rule"] = rule
+  m["source"] = source
+  m["step"] = step
+  m["want"] = "runs"
+  cells[cell] = m
+}
+
+// The index from COV-CLOS-3's step-2 verdicts on master, CENSUS's P3 generator arms (master
+// and all-closure, on one commit), its `tests/cases` and regress lists, and `rows.tsv`.
+function build(
+  gen2: string,
+  p3m: string,
+  p3a: string,
+  cases: string,
+  regress: string,
+): i32 {
+  const cells: Map<string, JsonMap> = Map()
+  for line in bodyLines(gen2) {
+    const ax = split(line, "\t")
+    if ax.length < 9 {
+      die("acceptance.vl: \{gen2}: a row has fewer than 9 columns", 1)
+    }
+    const f = genFamily(ax)
+    if f == "" { continue }
+    const st = genStep(ax)
+    const row = if startsWith(f, "D") { f } else { "" }
+    add(cells, "fnval", axisKey(ax, 0), f, outcomeOf(ax[8]), row, st[0], st[1])
+  }
+  // P3's losses: AGREE on its master arm and not under all-closure. Columns are
+  // `cell holder … frame verdict why`.
+  const master: Map<string, string> = Map()
+  for line in bodyLines(p3m) {
+    const p = split(line, "\t")
+    if p.length >= 9 { master[axisKey(p, 1)] = p[8] }
+  }
+  for line in bodyLines(p3a) {
+    const p = split(line, "\t")
+    if p.length < 9 { continue }
+    const key = axisKey(p, 1)
+    if (master[key] ?? "") != "AGREE" || p[8] == "AGREE" { continue }
+    const why = if p.length > 9 { p[9] } else { "" }
+    let f = "p3-sig1-instance"
+    if p[6] == "sig2" { f = "p3-sig2" }
+    if p[6] == "sig2" && startsWith(why, "compiled trap") {
+      f = "D18056/tag-off"
+    }
+    const ax: string[] = []
+    let i = 1
+    while i < 8 {
+      ax.push(p[i])
+      i = i + 1
+    }
+    const st = genStep(ax)
+    const row = if f == "D18056/tag-off" { "D18056" } else { "" }
+    add(cells, "fnval", key, f, "runs", row, st[0], st[1])
+  }
+  // No holder is recorded for a program or cell, so its step waits for R1's shadow.
+  for line in bodyLines(cases) {
+    const p = split(line, "\t")
+    if p.length >= 2 {
+      add(cells, "case", p[0], bucketFamily(p[1]), "runs", "", "?", "shadow")
+    }
+  }
+  for line in bodyLines(regress) {
+    const p = split(line, "\t")
+    if p.length >= 3 {
+      add(cells, "regress", p[0], bucketFamily(p[2]), "runs", "", "?", "shadow")
+    }
+  }
+  for line in bodyLines(ROWS) {
+    const p = split(line, "\t")
+    if p.length < 5 {
+      die("acceptance.vl: \{ROWS}: a row has fewer than 5 columns", 1)
+    }
+    add(cells, "row", p[0], p[1], p[2], p[0], p[3], p[4])
+  }
+  dumpCells(INDEX, cells)
+  print("acceptance: wrote \{toString(cells.keys().length)} cells to \{INDEX}")
+  return 0
+}
+
+// Results on one seed: a generator verdict file (by its `holder` header, outcome from its
+// `class`), or `source<TAB>id<TAB>outcome` lines with outcome `runs`, `refused` or `clause1`.
+function loadResults(paths: string[], got: Map<string, string>) {
+  for path in paths {
+    const text = readText(path)
+    if startsWith(text, "holder\t") {
+      for line in bodyLines(path) {
+        const ax = split(line, "\t")
+        if ax.length >= 9 { got["fnval:" + axisKey(ax, 0)] = outcomeOf(ax[8]) }
+      }
+    } else {
+      for line in split(text, "\n") {
+        const p = split(line, "\t")
+        if p.length >= 3 { got[p[0] + ":" + p[1]] = p[2] }
+      }
+    }
+  }
+}
+
+function grade(results: string[], step: string): i32 {
+  const upto = if step == "" { -1 } else { stepIx(step) }
+  if step != "" && upto < 0 {
+    die("acceptance.vl: --step takes R2a, R2b, R2c or R2d", 2)
+  }
+  const got: Map<string, string> = Map()
+  loadResults(results, got)
+  const cells = loadCells(INDEX)
+  // Per family: runs, refused, clause1, unread.
+  const counts: Map<string, i32[]> = Map()
+  let fails = 0
+  for c in sortStrings(cells.keys()) {
+    const rec = cells[c]
+    if rec == null { continue }
+    const fam = strField(rec, "family")
+    const was = strField(rec, "master")
+    const now = got[c] ?? "unread"
+    const n = counts[fam] ?? [0, 0, 0, 0]
+    if now == "runs" { n[0] = n[0] + 1 }
+    if now == "refused" { n[1] = n[1] + 1 }
+    if now == "clause1" { n[2] = n[2] + 1 }
+    if now == "unread" { n[3] = n[3] + 1 }
+    counts[fam] = n
+    if now == "clause1" && was != "clause1" {
+      fails = fails + 1
+      print("new clause 1   \{fam}  \{c}")
+    }
+    if was == "runs" && now != "runs" && now != "unread" {
+      fails = fails + 1
+      print("runs lost      \{fam}  \{c}  now \{now}")
+    }
+    const at = stepIx(strField(rec, "step"))
+    if upto >= 0 && at >= 0 && at <= upto {
+      const iv = rec["interim"]
+      const interim = iv is boolean && iv
+      const green = now == "runs" || (interim && now == "refused")
+      if !green {
+        fails = fails + 1
+        print(
+          "not green      \{strField(rec, "step")}  \{fam}  \{c}  now \{now}",
+        )
+      }
+    }
+  }
+  print("family                        runs  refused  clause1  unread")
+  for f in sortStrings(counts.keys()) {
+    const n = counts[f] ?? [0, 0, 0, 0]
+    print(
+      "\{f}  \{toString(n[0])}  \{toString(n[1])}  \{toString(n[2])}  \{toString(n[3])}",
+    )
+  }
+  print("acceptance: \{toString(fails)} failing")
+  return if fails > 0 { 1 } else { 0 }
+}
+
+// `steps` is `source:id<TAB>step`, the step R1 computes per cell.
+function shadow(steps: string, write: boolean): i32 {
+  const computed: Map<string, string> = Map()
+  for line in split(readText(steps), "\n") {
+    const p = split(line, "\t")
+    if p.length >= 2 { computed[p[0]] = p[1] }
+  }
+  const cells = loadCells(INDEX)
+  let differ = 0
+  for c in sortStrings(cells.keys()) {
+    const rec = cells[c]
+    if rec == null { continue }
+    const s = computed[c]
+    if s != null && s != strField(rec, "step") {
+      differ = differ + 1
+      print(
+        "differ  \{c}  rules \{strField(rec, "step")} (\{strField(rec, "rule")})  shadow \{s}",
+      )
+      rec["step"] = s
+      rec["rule"] = "shadow"
+    }
+  }
+  print("acceptance shadow: \{toString(differ)} cells differ from the rules")
+  if write { dumpCells(INDEX, cells) }
+  return 0
+}
+
+function main(argv: string[]): i32 {
+  if argv.length == 0 {
+    die("acceptance.vl: give --build, --grade or --shadow", 2)
+  }
+  if argv[0] == "--build" {
+    if argv.length != 6 {
+      die(
+        "acceptance.vl: --build <gen2> <p3-master> <p3-allclosure> <p3-cases> <p3-regress>",
+        2,
+      )
+    }
+    return build(argv[1], argv[2], argv[3], argv[4], argv[5])
+  }
+  if argv[0] == "--grade" {
+    const results: string[] = []
+    let step = ""
+    let i = 1
+    while i < argv.length {
+      if argv[i] == "--step" && i + 1 < argv.length {
+        step = argv[i + 1]
+        i = i + 2
+      } else {
+        results.push(argv[i])
+        i = i + 1
+      }
+    }
+    if results.length == 0 {
+      die("acceptance.vl: --grade needs a results file", 2)
+    }
+    return grade(results, step)
+  }
+  if argv[0] == "--shadow" && argv.length >= 2 {
+    return shadow(argv[1], argv.length > 2 && argv[2] == "--write")
+  }
+  die("acceptance.vl: give --build, --grade or --shadow", 2)
+  return 2
+}
+
+const argv = programArgs()
+if argv is Utf8Error {
+  die("acceptance.vl: an argument is not UTF-8: " + argv.msg, 2)
+} else {
+  exit(main(argv))
+}

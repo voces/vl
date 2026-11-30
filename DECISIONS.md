@@ -11749,6 +11749,13 @@ two storage types, and a silent copy is the lossy operation std and this file re
 The same refinement the records section below names would relax this rule too: a delivery that
 no later write can reach needs no copy (D14827, low priority).
 
+As of D18037 the rule holds by construction (coordinator ruling, 2026-11-30). A list an annotation
+or a write fixed answers `is K[]` by its element at every instance (D18013), and an unwritten one
+keys its own instance at its row, where the test is vacuous and its delivery is a pin (D18019).
+No instance reads a value-fit list as a fresh `K[]`, so the refusal's site (`narConvListDelivery`)
+is an internal invariant, "a value-fit list arm reached at an instance". A spelling that reaches it
+is a defect in that keying, not a program to refuse.
+
 ## A record narrowed by `is` is read at the narrowed type, not delivered as it (owner ruling, 2026-11-01) — D4084
 
 **The rule.** Records follow list ruling (c) (D4928). A record narrowed by `is B` (or tested
@@ -11945,6 +11952,12 @@ error names a copy. A key read still answers `V2 | null`, since a key can be abs
 cannot answer it.
 
 
+
+**Over a union of map types (coordinator ruling, 2026-11-30).** Over a union of map types, `is` reads
+the delivered arm (the box tag), as records and function values do; D2701's value test applies to a
+map-typed operand. Mutable maps are invariant, so a map is not the wider arm it was not delivered at.
+The owner may overrule.
+
 ## How step 7's classifier half finishes (orchestrator ruling, 2026-11-10)
 
 Input: `docs/internals/refactor-notes/2026-11-09-step7-classifiers-remaining.md` (42 classifiers, grouped by the fact each would need).
@@ -12079,9 +12092,9 @@ over a union drops an arm whose element type is fixed apart from the test's, so 
 **Ruled by the coordinator 2026-11-30 (D17968).** A write pins an unwritten list's element whether
 or not the code holding it executes (an uncalled closure included); typing does not depend on
 reachability. Whether a closure is called is not a fact the type system has, and an element type
-that followed control flow is what this section's flow-insensitive rule declines. The oracle's
-reading by executed writes agrees whenever every write runs; the uncalled-closure cell is its
-recorded divergence (`scripts/oracle/known.txt`, D18043).
+that followed control flow is what this section's flow-insensitive rule declines. The oracle
+reads every write in the text of each scope a run enters, so it agrees (D18043, closed by lane
+GATES).
 
 ## An `is` that can never match is a warning, and its branch reads the operand as `never` (2026-11-14) — D16047
 
@@ -13718,6 +13731,8 @@ built by lane CENSUS.
 
 ## Vacuity is a property of the value, so it survives a narrowing (coordinator ruling, 2026-11-29) — D18001, follows D16047
 
+**Superseded 2026-11-30** by "An `is` over a collection asks one fact: whether its row was ever written" (L2 S4-1). Kept for the record.
+
 A test over an unwritten collection passes even under an enclosing narrowing. `is` asks about the
 value, an unwritten collection holds no element, and an enclosing test that narrowed the static
 type has not changed the value, so `if o is f64[] { if o is i32[] { … } }` takes both arms for
@@ -13729,6 +13744,8 @@ oracle's value semantics decide unless an entry here says otherwise. Ruled by th
 lane COV-CALL's finding, after the oracle contradicted the narrowing-first fix first proposed.
 
 ## An empty list whose element type is fixed is not vacuous for `is` (coordinator ruling, 2026-11-29) — D18013, bounds D16970 by D16342
+
+**Superseded 2026-11-30** by "An `is` over a collection asks one fact: whether its row was ever written" (L2 S4-1). Kept for the record.
 
 An annotated empty list's element type is its annotation: `const e: f64[] = []` is an `f64[]`, so
 `e is i32[]` is false, at top level and in every instance a hole function makes for it. The
@@ -13778,4 +13795,82 @@ the round loop that a check-time decision needs.
 
 **Ruled by** the coordinator, on P3's measurement (lane CENSUS) and the architecture review's §4.1; the
 owner may overrule.
+
+## A mutating built-in method's value is the checker's in the oracle too: `push` is the new length (coordinator ruling, 2026-11-30)
+
+`xs.push(a, ...)` evaluates to the list's length after the append, an `i32`, as the checker
+(`builtinSigOf`) and codegen give it (D1592's fixture). The oracle typed it `void`, so
+`const n = q.push(5)` faulted there while it runs in VL. Every other mutating built-in already
+agreed: `pop` is `T | null`, `clear`, map `set` and set `add` are `void`, map and set `delete` are
+`boolean`, and std's `insert`, `fill` and `extend` are `void`. Ruled by the coordinator in lane
+GATES's brief.
+
+## An anonymous lambda's un-annotated parameter is a hole wherever the literal sits (coordinator ruling, 2026-11-30) — L2 S3.4e
+
+**The rule.** An un-annotated parameter of an anonymous lambda literal with no contextual type is an
+inference hole keyed by the lambda's node, the one a lambda bound to an un-annotated `const`/`let` already
+took. Its type comes from the calls its value reaches, solved per call shape. A lambda nothing calls takes
+the default (§9 choice 2 of `l2-inferred-interfaces-design.md`: no bound → `i32`). It is never refused. A
+lambda handed to a hole callee whose calls fix no one instance at the check is instanced the same way. The
+checker's "cannot infer a type for parameter" refusals for an anonymous literal (the comment called it
+"genuinely uninferable … host parity") and for such an argument lambda (`holeLambdaUninferable`) are
+retired.
+
+**Why.** The refusal named a mechanism, not a contract. The same lambda bound to a `const` first ran, and
+a lambda that nothing calls has no observable parameter type, so the default cannot produce a wrong
+value. `anon-lambda-param-by-use.matrix.vl` moves from 49 to 54 of 56 cells running. D14880 and D15771
+close. `functions/lambda-param-typed-by-call-through-hand-back.vl` (formerly `lambda-uninferable-param.vl`,
+an `@error` case) runs.
+
+**Ruled by** the coordinator, on the S3.4e plan (lane CENSUS); the owner may overrule.
+
+## A union destination delivers a join per arm at every position (coordinator ruling, 2026-11-30) — D18064
+
+A value `if` or `match` delivered to a union destination builds each arm at the member that arm
+fits. This holds at a binding, a return, an argument, a field and an element alike. So
+`if r != null { r } else { 2.5 }` (with `r: i32`) into `i32 | f64` is the `i32` member when `r`
+is taken, and the literal builds at `f64`. A join widens to `f64` (T3.6: a literal that cannot
+take the runtime arm's type widens the join) only where there is no destination, or where the
+destination has no arm the operands fit. Reasons: this is D3345's "runtime numbers of different
+types join as a union", and it is build-at-destination. Above all, an `is` answer must not depend
+on the delivery position: today the annotated binding answers per arm and the other positions
+answer widened (D18064). Ruled by the coordinator on lane ORACLE-AUDIT's (c) question.
+
+## `as` gives its operand no context (coordinator ruling, 2026-11-30)
+
+A literal operand of `as` takes its T2.1 default, and the cast converts that value. So
+`1.00000017881393432617187 as f32` is the f64 nearest the decimal, then the f32 nearest that, which
+is 0x3F800002 (tests/cases/numerics/f32-literal-single-round.vl). A literal written at an f32
+destination, `const x: f32 = 1.00000017881393432617187`, rounds once from the exact value (E9.1),
+to 0x3F800001. Reasons: if a cast's target were its operand's context, `300 as u8` would make `300`
+an out-of-range `u8` literal, a check error, where it is a conversion (44), and one rule must hold
+for every cast. `as` converts a value; it does not annotate a literal. Ruled by the coordinator on
+lane ORACLE-AUDIT's question; the oracle had taken the other reading.
+
+## An `is` over a collection asks one fact: whether its row was ever written (coordinator ruling, 2026-11-30) — L2 S4-1, D18001, D18013, D18027
+
+**The rule.** A collection row whose element (a map's key or value) no write and no annotation fixed is
+*never written*. That is one query, `listElemUnbound(row)` (`check_leaf_steps.vl`), asked of the row's
+identity and not of an equal type. It holds while the element is still open and after the unbound
+default settles it. Such a list fits every `is K[]` of its kind, in every instance alike and under any
+enclosing narrowing, because the value holds no element. A row an annotation fixed (an annotation is a
+write of the type) answers by that type, and so does a row a write fixed, even a write later in the
+program. A fresh list iterated in place, a literal or a call's result, that is never written binds its
+loop variable at the read-only default, as a binding of it does (D16272).
+
+**It replaces three 2026-11-29 rulings:** "Vacuity is a property of the value, so it survives a
+narrowing" (D18001), "An empty list whose element type is fixed is not vacuous for `is`" (D18013), and
+D18027's "an `is` over an empty list a program writes later answers by its writes" (#11044). It also
+removes their two queries, `listTyUnwritten` and `rowSettledByDefault`, which twelve readers asked
+differently. The pins these rulings created still pass unchanged: the `d18001_*`, `d18013_*` and
+`d18022_*` named distilled cells, `narrowing/list-test-nested-beside-a-fixed-call.vl`,
+`narrowing/is-annotated-empty-list-answers-by-its-annotation.vl`,
+`generics/is-annotated-empty-list-through-a-type-parameter.vl` and
+`arrays/is-list-of-numeric-literals-over-wide-list-arm.vl`.
+
+**Deferred.** A distinct "none yet" element type would let `tySame` tell an unwritten list from a written
+one with no side table. It is deferred to type hash-consing: INST-P4's census measures 13,216 pairs equal
+by `tySame` yet two `TyId`s, which is the same question.
+
+**Ruled by** the coordinator on the S4 plan (lane CENSUS); the owner may overrule.
 

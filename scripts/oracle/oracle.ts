@@ -4,14 +4,17 @@
 //   deno run -A scripts/oracle/oracle.ts distilled [--grades <regress.json>] [--json OUT] [--budget-ms N]
 //   deno run -A scripts/oracle/oracle.ts diff <cases-dir> <vl-batch-out-dir> [--json OUT]
 //   deno run -A scripts/oracle/oracle.ts recording <head.jsonl> [--base <base.jsonl>] [--population P] [--budget-ms N]
+//   deno run -A scripts/oracle/oracle.ts cases [--write-baseline] [--json OUT]   (cases.ts)
 //
 // `run` exits 0 on a clean run, 3 on a trap, 4 on a type fault and 5 outside the subset.
 // `distilled` and `diff` exit 1 when any DISAGREE or UNSOUND verdict is not in
-// scripts/oracle/known.txt, 2 on a usage or budget failure, else 0. known.txt lists cells one per
-// line, and filed refusals as `D<id>  <message fragment>`, one line per row.
+// scripts/oracle/known/, 2 on a usage or budget failure, else 0. known/ lists cells one per line,
+// and filed refusals as `D<id>  <message fragment>`, one file per row.
 
-import { emulating, Interp, show, Trap, TypeFault, type Val } from "./interp.ts";
+import { emulating, Interp, KV, show, Trap, TypeFault, type Val, writeSig } from "./interp.ts";
 import { parse, Unsupported } from "./syntax.ts";
+import { KNOWN_DIR, listLines } from "./lists.ts";
+import { cases } from "./cases.ts";
 
 export type Outcome = { kind: "ok" | "trap" | "fault" | "unsupported"; out: string[]; msg: string };
 
@@ -24,19 +27,29 @@ export function interpret(src: string, fuel = 2_000_000, emulate: string[] = [])
     // An `is` over a list written after it answers, on a second run, by the first run's writes.
     // A site whose writes that answer takes away (a write in the arm it chose) stays open.
     const prog = parse(src);
-    const sig = (xs: Val[] | undefined) => (xs ?? []).map(show).join(",");
+    const sig = (xs: Val[] | undefined) => (xs ?? []).map((w: Val | KV) => w instanceof KV ? show(w.k) + "=>" + show(w.v) : show(w)).join(",");
+    // A write the run did not execute pins its list too (D18043). The first run, where every
+    // unwritten list is open, reads the text's writes; a site they say something new about that
+    // the run tested or fed a literal runs again. A later run never re-reads them (D17951).
     let prior: Map<object, Val[]> | null = null;
+    let pins: Map<object, Val[]> | null = null;
     for (let pass = 0; pass < 3; pass++) {
-      if (pass > 0) it = new Interp(fuel, prior);
+      if (pass > 0) it = new Interp(fuel, prior, pins);
       const done = pass === 2;
+      let err: unknown = null;
       try {
         it.run(src, prog);
       } catch (e) {
-        if (done || !rerun(it, prior, sig)) throw e;
+        err = e;
       }
-      const next = done ? null : rerun(it, prior, sig);
-      if (!next) break;
-      prior = next;
+      const found: Map<object, Val[]> | null = pass === 0 ? newPins(it) : null;
+      const next: Map<object, Val[]> | null = done ? null : rerun(it, prior, sig);
+      if (!next && !found) {
+        if (err !== null) throw err;
+        break;
+      }
+      if (next) prior = next;
+      if (found) pins = found;
     }
     return { kind: "ok", out: it.out, msg: "" };
   } catch (e) {
@@ -49,6 +62,18 @@ export function interpret(src: string, fuel = 2_000_000, emulate: string[] = [])
   } finally {
     emulating.clear();
   }
+}
+
+// The text's writes, when one a run did not execute is news about a site that run tested or fed
+// a literal: a written kind no executed write into that site had.
+function newPins(it: Interp): Map<object, Val[]> | null {
+  const pins = it.textPins();
+  for (const [site, xs] of pins) {
+    if (!it.asked.has(site) && !it.litFed.has(site)) continue;
+    const ran = new Set((it.writes.get(site) ?? []).map(writeSig));
+    if (xs.some((v) => !ran.has(writeSig(v)))) return pins;
+  }
+  return null;
 }
 
 // The writes the next run answers by, or null when this run needs none: every site an `is` read
@@ -70,7 +95,7 @@ function rerun(it: Interp, prior: Map<object, Val[]> | null, sig: (xs: Val[] | u
 //   ORACLE-RUNS-REJECTED  `vl check` refused it, the oracle ran it to the expected output (clause-2 evidence)
 //   REFUSED      `vl check` refused it and the oracle ran it (no expectation to compare): counted,
 //                never agreement; fuzz.sh bounds a generator's share of these
-//   REFUSED-FILED the compile failed with a refusal a known.txt row names (`diff` only): loud, filed,
+//   REFUSED-FILED the compile failed with a refusal a known/ row names (`diff` only): loud, filed,
 //                 counted per row, not a miscompile
 //   FILED-WRONG  a DISAGREE the oracle reproduces under exactly one `(emulated)` row's reading
 //                (`diff` only): a filed wrong value, counted per row, whatever the seed
@@ -126,9 +151,7 @@ function classOf(s: string): Compiled["cls"] {
   return "invalid"; // compiler trap
 }
 function knownLines(): string[] {
-  try {
-    return Deno.readTextFileSync(new URL("./known.txt", import.meta.url)).split("\n").map((l) => l.split("#")[0].trim()).filter((l) => l);
-  } catch { return []; }
+  return listLines(KNOWN_DIR).map((l) => l.split("#")[0].trim()).filter((l) => l);
 }
 const ROW_LINE = /^(D\d+)\s+(.+)$/;
 function known(): Set<string> {
@@ -206,7 +229,7 @@ function distilled(args: string[]): number {
   const t0 = Date.now();
   const rows: Row[] = [];
   for (const sub of ["cells", "named"]) {
-    const man = JSON.parse(Deno.readTextFileSync(`${root}/${sub}/manifest.json`)).expect as Record<string, string>;
+    const man = cellExpect(`${root}/${sub}`);
     for (const cell of Object.keys(man).sort()) {
       if (only && !cell.startsWith(only)) continue;
       if (budget && Date.now() - t0 > budget) {
@@ -302,15 +325,29 @@ async function recording(args: string[]): Promise<number> {
 
 function sigOf(r: Row): string { return `${r.cell}\t${r.verdict}\t${r.sig ?? ""}`; }
 
+// Each cell's expected stdout in a distilled directory, as scripts/lib/corpus.vl's `cellExpect`
+// reads it: `manifest.json`'s `expect` map, and each `<cell>.out` with its one trailing newline dropped.
+function cellExpect(dir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  try {
+    Object.assign(out, JSON.parse(Deno.readTextFileSync(`${dir}/manifest.json`)).expect ?? {});
+  } catch { /* no manifest */ }
+  try {
+    for (const e of Deno.readDirSync(dir)) {
+      if (!e.isFile || !e.name.endsWith(".out") || e.name.startsWith(".")) continue;
+      const t = Deno.readTextFileSync(`${dir}/${e.name}`).replace(/\r\n/g, "\n");
+      out[e.name.slice(0, -4)] = t.endsWith("\n") ? t.slice(0, -1) : t;
+    }
+  } catch { /* no directory */ }
+  return out;
+}
+
 // Every distilled cell's expected stdout, keyed by its path from the checkout root.
 export function distilledExpectations(): Map<string, string> {
   const m = new Map<string, string>();
   const root = "scripts/silent-sweep/distilled";
   for (const sub of ["cells", "named"]) {
-    try {
-      const man = JSON.parse(Deno.readTextFileSync(`${root}/${sub}/manifest.json`)).expect as Record<string, string>;
-      for (const [cell, want] of Object.entries(man)) m.set(`${root}/${sub}/${cell}.vl`, want);
-    } catch { /* no manifest: no expectations */ }
+    for (const [cell, want] of Object.entries(cellExpect(`${root}/${sub}`))) m.set(`${root}/${sub}/${cell}.vl`, want);
   }
   return m;
 }
@@ -357,8 +394,9 @@ if (import.meta.main) {
   } else if (cmd === "distilled") Deno.exit(distilled(rest));
   else if (cmd === "diff") Deno.exit(diff(rest));
   else if (cmd === "recording") Deno.exit(await recording(rest));
+  else if (cmd === "cases") Deno.exit(cases(rest));
   else {
-    console.error("usage: oracle.ts run <file.vl> | distilled [--grades F] [--json OUT] [--budget-ms N] | diff <cases> <outdir>");
+    console.error("usage: oracle.ts run <file.vl> | distilled [--grades F] [--json OUT] [--budget-ms N] | diff <cases> <outdir> | cases [--write-baseline]");
     Deno.exit(2);
   }
 }
