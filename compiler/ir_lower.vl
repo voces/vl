@@ -55,6 +55,7 @@ import {
   luOvLocalEnter,
   luOvLocalLeave,
   optLeafArmOf,
+  recBoxNew,
   sinkBoxNew,
 } from "./wasmEmit"
 import {
@@ -667,6 +668,7 @@ import {
   numUnionSideLit,
   numUnionStashEnter,
   numUnionStashLeave,
+  numUnionStashSlot,
   numUnionStashTail,
   numWidenTail,
   objLitDropStashRowAt,
@@ -1456,10 +1458,8 @@ function floatRem(a: Opnd[], atF32: boolean) {
   // With a value staged on the stack, as `makeRec` reads it, the operands are taken before the
   // left is widened, so the left is widened under the right through a slot (`spillTop`).
   if atF32 && stagedLive() {
-    irLOpnd(a[0])
-    irLOpnd(a[1])
     const slots = [objOrderStashSlot("f32", FC_F32, 0)]
-    spillTop(slots)
+    takeThenSpill(a, slots)
     f64RemOperandTail(true)
     reloadTop(slots)
     f64RemOperandTail(true)
@@ -1470,6 +1470,14 @@ function floatRem(a: Opnd[], atF32: boolean) {
     f64RemOperandTail(atF32)
   }
   return f64RemCallTail(atF32)
+}
+
+// With a value staged on the stack, every operand is taken first, in order, and only then is the
+// top `slots.length` of them set into `slots`, top first: nothing is written between the staged
+// value and an operand's read (`liveTakeOk`), and evaluation order is the operands'.
+function takeThenSpill(a: Opnd[], slots: i32[]) {
+  for x in a { irLOpnd(x) }
+  spillTop(slots)
 }
 
 // Whether a value is staged on the stack above the floor, taken only while nothing is written
@@ -5095,6 +5103,8 @@ function numUnionBin(r: RNumUnionBin) {
   let k = 0
   const sides = [n.binLeft, n.binRight]
   const slots: i32[] = []
+  const ops: Opnd[] = []
+  const set: i32[] = []
   let j = 0
   while j < 2 {
     const ix = sides[j]
@@ -5106,11 +5116,23 @@ function numUnionBin(r: RNumUnionBin) {
         numUnionStashLeave()
         return irLMiss("numeric union operands")
       }
-      irLOpnd(r.nbArgs[k])
+      ops.push(r.nbArgs[k])
       k = k + 1
-      slots.push(numUnionStashTail(isU, numUnionSideKindOf(ix), key + j))
+      set.push(numUnionStashSlot(isU, numUnionSideKindOf(ix), key + j))
+      slots.push(set[set.length - 1])
     }
     j = j + 1
+  }
+  // Each side stashed as it is read, or with a value staged below, all read and then stashed.
+  if stagedLive() {
+    takeThenSpill(ops, set)
+  } else {
+    let i = 0
+    while i < ops.length {
+      irLOpnd(ops[i])
+      fbLocalSet(set[i])
+      i = i + 1
+    }
   }
   numUnionStashLeave()
   if numUnionBinTail(n, r.nbAt, fnIx, slots[0], slots[1]) < 0 {
@@ -5618,7 +5640,11 @@ function boxOpIn(r: RToBox, p: HoleBox) {
   if holeBoxHead(p, r.bxAt, fnIx) < 0 { return -1 }
   fbLocalGet(s)
   if p.hbArm == "nulMap" { return holeBoxTail(p, r.bxAt, fnIx) }
-  return boxNew(boxPlanSelf(p, r.bxAt, fnIx))
+  const self = boxPlanSelf(p, r.bxAt, fnIx)
+  if p.hbArm == "rec" || p.hbArm == "obj" || p.hbArm == "recCopy" {
+    return recBoxNew(p.hbKind, self)
+  }
+  return boxNew(self)
 }
 
 // Whether payload `v` may be written after a head pushed ahead of it: an immediate, a variable read

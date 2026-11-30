@@ -13727,3 +13727,19 @@ UNWRITTEN list, one no annotation and no write has fixed; an annotation is a wri
 (D16342). D4771's value fit for an empty list keeps the arm of an instance live only where the
 instance cannot tell a fixed list from an unwritten one, which today is a type parameter's
 default (D18003). Ruled by the coordinator on lane COV-CALL's finding.
+
+## A record that fits no arm of its union exactly takes the arm it was delivered at (coordinator ruling, 2026-11-29) — D17977
+
+`is` and `match` over a record value of a union U assign it one arm, in three tiers. An arm that
+fits the value exactly wins, as before: the owner's D3885 ruling ("`is` tests whether the value
+fits the type") stands, and so do D3235 and D17440. Otherwise the value takes the arm its static
+type was where it was delivered into U (a `K2` held at `K` and handed to `K | X` is `K`). Only a
+delivery whose static type names no arm of U (a hole, a wider literal, a union into a union) takes
+the first record arm, in declaration order, the value conforms to by width. `match` takes that arm
+and `is` is true for it alone, so a value of static type U always has an arm, where exact fit
+alone faulted. A field the static type never named does not pick the arm (`{ v }` before `{ id }`
+does not take a `K` carrying `v`). This applies where the tested value's static type is a union;
+outside a union, `is` remains exact fit. The evidence is the oracle over 26,562 corpus programs:
+13 move, the 9 whose expectations already gave this answer and 4 with none; none moves against its
+expectation. Ruled by the coordinator after three broader rules broke D3885 or read unnamed
+fields; found by lane COV-IS.
