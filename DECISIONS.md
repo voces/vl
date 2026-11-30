@@ -11749,6 +11749,13 @@ two storage types, and a silent copy is the lossy operation std and this file re
 The same refinement the records section below names would relax this rule too: a delivery that
 no later write can reach needs no copy (D14827, low priority).
 
+As of D18037 the rule holds by construction (coordinator ruling, 2026-11-30). A list an annotation
+or a write fixed answers `is K[]` by its element at every instance (D18013), and an unwritten one
+keys its own instance at its row, where the test is vacuous and its delivery is a pin (D18019).
+No instance reads a value-fit list as a fresh `K[]`, so the refusal's site (`narConvListDelivery`)
+is an internal invariant, "a value-fit list arm reached at an instance". A spelling that reaches it
+is a defect in that keying, not a program to refuse.
+
 ## A record narrowed by `is` is read at the narrowed type, not delivered as it (owner ruling, 2026-11-01) — D4084
 
 **The rule.** Records follow list ruling (c) (D4928). A record narrowed by `is B` (or tested
@@ -12079,9 +12086,9 @@ over a union drops an arm whose element type is fixed apart from the test's, so 
 **Ruled by the coordinator 2026-11-30 (D17968).** A write pins an unwritten list's element whether
 or not the code holding it executes (an uncalled closure included); typing does not depend on
 reachability. Whether a closure is called is not a fact the type system has, and an element type
-that followed control flow is what this section's flow-insensitive rule declines. The oracle's
-reading by executed writes agrees whenever every write runs; the uncalled-closure cell is its
-recorded divergence (`scripts/oracle/known.txt`, D18043).
+that followed control flow is what this section's flow-insensitive rule declines. The oracle
+reads every write in the text of each scope a run enters, so it agrees (D18043, closed by lane
+GATES).
 
 ## An `is` that can never match is a warning, and its branch reads the operand as `never` (2026-11-14) — D16047
 
@@ -12935,6 +12942,9 @@ for an order dependence that loses no `runs`.
 
 ## Storage is decided per (KeyId, parameter), and the written-binding join moves to check (2026-11-17, chosen under the owner's delegation) — STORE B0–B3
 
+**Superseded 2026-11-30** by "Function-value storage is decided once over the whole-program IR" (coordinator ruling,
+FNREP). Kept for the record.
+
 **The rule.** A function-holding parameter's storage (`RDirect`, `RSetId`, `RClosure`) is decided once, at
 check, per instance key and parameter; a set's tag is derived from those rows. Three rulings stand with it:
 - **The written-binding join moves to check.** The join of a parameter's set and the writes to a binding it
@@ -13750,3 +13760,79 @@ outside a union, `is` remains exact fit. The evidence is the oracle over 26,562 
 13 move, the 9 whose expectations already gave this answer and 4 with none; none moves against its
 expectation. Ruled by the coordinator after three broader rules broke D3885 or read unnamed
 fields; found by lane COV-IS.
+
+## Function-value storage is decided once over the whole-program IR, with `Bundle` as the fallback (coordinator ruling, 2026-11-30) — FNREP, P3
+
+**The rule.** A function value's storage (`Direct`, `Tag`, `Closure`, `Bundle`) is decided once, by one
+pass over the whole program's IR after every function is built and before any is lowered
+(`docs/internals/fnrep-design-2026-11-30.md`, #11067). The always-correct fallback is `Bundle(S)`, one
+component per call signature in the class, not a single-signature `Closure`. The check decides no storage.
+This supersedes STORE B0–B3 (2026-11-17), which moved the decision into the check. The late decision
+(`fnTagRedecide`) is deleted by FNREP R3, not by L2 S3.4d, whose storage steps are withdrawn.
+
+**Why.** P3 (`docs/internals/refactor-notes/2026-11-30-p3-all-closure.md`) ran master `8fe1c97da` with no
+set tagged, no callee fold and no baked callback, validated against a switch-off control. A
+single-signature closure cannot stand in for a tag:
+- 816 `tests/cases` programs lose `runs`, 617 of them holding one value at two or more signatures;
+- 731 distilled classes lose `runs` (445 of them that shape), with none going silent;
+- COV-CLOS-3's generator moves 2,483 agreeing cells, 2,002 of them at two signatures, all of
+  hole or generic kind.
+
+The same run shows the tag is the cause of a silent family: 121 of the generator's 132 wrong values agree
+with no tag. It also shows the check's commit writes storage through five stores, not only `fnTagged`.
+Deciding on the IR, where every instance exists, removes the per-instance key, the arrow-fact retry and
+the round loop that a check-time decision needs.
+
+**Ruled by** the coordinator, on P3's measurement (lane CENSUS) and the architecture review's §4.1; the
+owner may overrule.
+
+## A mutating built-in method's value is the checker's in the oracle too: `push` is the new length (coordinator ruling, 2026-11-30)
+
+`xs.push(a, ...)` evaluates to the list's length after the append, an `i32`, as the checker
+(`builtinSigOf`) and codegen give it (D1592's fixture). The oracle typed it `void`, so
+`const n = q.push(5)` faulted there while it runs in VL. Every other mutating built-in already
+agreed: `pop` is `T | null`, `clear`, map `set` and set `add` are `void`, map and set `delete` are
+`boolean`, and std's `insert`, `fill` and `extend` are `void`. Ruled by the coordinator in lane
+GATES's brief.
+
+## An anonymous lambda's un-annotated parameter is a hole wherever the literal sits (coordinator ruling, 2026-11-30) — L2 S3.4e
+
+**The rule.** An un-annotated parameter of an anonymous lambda literal with no contextual type is an
+inference hole keyed by the lambda's node, the one a lambda bound to an un-annotated `const`/`let` already
+took. Its type comes from the calls its value reaches, solved per call shape. A lambda nothing calls takes
+the default (§9 choice 2 of `l2-inferred-interfaces-design.md`: no bound → `i32`). It is never refused. A
+lambda handed to a hole callee whose calls fix no one instance at the check is instanced the same way. The
+checker's "cannot infer a type for parameter" refusals for an anonymous literal (the comment called it
+"genuinely uninferable … host parity") and for such an argument lambda (`holeLambdaUninferable`) are
+retired.
+
+**Why.** The refusal named a mechanism, not a contract. The same lambda bound to a `const` first ran, and
+a lambda that nothing calls has no observable parameter type, so the default cannot produce a wrong
+value. `anon-lambda-param-by-use.matrix.vl` moves from 49 to 54 of 56 cells running. D14880 and D15771
+close. `functions/lambda-param-typed-by-call-through-hand-back.vl` (formerly `lambda-uninferable-param.vl`,
+an `@error` case) runs.
+
+**Ruled by** the coordinator, on the S3.4e plan (lane CENSUS); the owner may overrule.
+
+## A union destination delivers a join per arm at every position (coordinator ruling, 2026-11-30) — D18064
+
+A value `if` or `match` delivered to a union destination builds each arm at the member that arm
+fits. This holds at a binding, a return, an argument, a field and an element alike. So
+`if r != null { r } else { 2.5 }` (with `r: i32`) into `i32 | f64` is the `i32` member when `r`
+is taken, and the literal builds at `f64`. A join widens to `f64` (T3.6: a literal that cannot
+take the runtime arm's type widens the join) only where there is no destination, or where the
+destination has no arm the operands fit. Reasons: this is D3345's "runtime numbers of different
+types join as a union", and it is build-at-destination. Above all, an `is` answer must not depend
+on the delivery position: today the annotated binding answers per arm and the other positions
+answer widened (D18064). Ruled by the coordinator on lane ORACLE-AUDIT's (c) question.
+
+## `as` gives its operand no context (coordinator ruling, 2026-11-30)
+
+A literal operand of `as` takes its T2.1 default, and the cast converts that value. So
+`1.00000017881393432617187 as f32` is the f64 nearest the decimal, then the f32 nearest that, which
+is 0x3F800002 (tests/cases/numerics/f32-literal-single-round.vl). A literal written at an f32
+destination, `const x: f32 = 1.00000017881393432617187`, rounds once from the exact value (E9.1),
+to 0x3F800001. Reasons: if a cast's target were its operand's context, `300 as u8` would make `300`
+an out-of-range `u8` literal, a check error, where it is a conversion (44), and one rule must hold
+for every cast. `as` converts a value; it does not annotate a literal. Ruled by the coordinator on
+lane ORACLE-AUDIT's question; the oracle had taken the other reading.

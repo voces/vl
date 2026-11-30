@@ -9,7 +9,7 @@
 // import std. `--names` and `--low-memory-unused=` each change both the compile and argv.
 //
 // GATING: `SELFHOST_NATIVE_ALIGN=1` + the vl binary + the seed + binaryen.js, which needs
-// node_modules (`npm ci`) — ci-native has none, so there this file ignores itself.
+// node_modules (`npm ci`), so CI runs it in ci-release-shape (ci-native has none).
 //
 // @test-timing opt
 

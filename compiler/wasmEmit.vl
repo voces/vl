@@ -35,7 +35,7 @@ import {
   bundleRetParamOf,
   bundleSigsOfParam,
 } from "./emit_bundle"
-import { mintCallSoleSet } from "./check_mint"
+import { mintCallSoleSet, mintCallSplitSet } from "./check_mint"
 import {
   nodeArrayElemIsNulLitUnion,
   nodeEqCmpKind,
@@ -12405,7 +12405,7 @@ export function scalarMapEqPlanOf(e: BinExpr, fnIx: i32): ScalarMapEqPlan {
 function scalarMapBoxEqOk(boxIx: i32, k: i32, fnIx: i32): boolean {
   if !unionEqOperandOk(boxIx) { return false }
   if nodeAt(unwrapParen(boxIx)) is Index { return false }
-  const bxs = msSetOfTy(unionBoxTyOfRead(boxIx, fnIx))
+  const bxs = msSetOfUnionBox(boxIx, fnIx)
   if !exprUnion(boxIx, fnIx) || bxs < 0 || !msHasNull(bxs) { return false }
   return scalarAtomNameOfKind(k) != "" && msSetHasPrimKind(bxs, k)
 }
@@ -20123,6 +20123,7 @@ function emitAsBoxToLitUnionTail(
   texts: string[],
   k: i32,
   fnIx: i32,
+  missTrap: boolean,
 ) {
   const st = unionAsBoxSlot()
   fbLocalSet(st)
@@ -20163,7 +20164,7 @@ function emitAsBoxToLitUnionTail(
   }
   fbI32Eqz() // 0x45
   fbIf(64)   // if, void
-  if e.asMode == "trap" {
+  if e.asMode == "trap" || missTrap {
     fbUnreachable()
   } else {
     fbLocalGet(st)
@@ -20231,7 +20232,7 @@ function asUnionTagPlanOf(e: AsExpr, tty: i32, fnIx: i32): AsUnionTag | null {
 }
 
 // The tag test plan `p` names and the cast's tail, its union box operand on the stack.
-function emitAsUnionTagTail(e: AsExpr, p: AsUnionTag) {
+function emitAsUnionTagTail(e: AsExpr, p: AsUnionTag, missTrap: boolean) {
   const wantTags = p.atTags
   fbLocalSet(unionAsBoxSlot())
   // `tag == w0 || tag == w1 || …` — one compare for a single arm, a chain for a sub-union.
@@ -20248,25 +20249,25 @@ function emitAsUnionTagTail(e: AsExpr, p: AsUnionTag) {
     }
     wi = wi + 1
   }
-  return emitAsUnionTail(e, p.atSub, p.atVi, p.atK, p.atHeap)
+  return emitAsUnionTail(e, p.atSub, p.atVi, p.atK, p.atHeap, missTrap)
 }
 
 // A union-operand cast's tag-test arm: the plan `asUnionTagPlanOf` makes for cast `exprIx` in
 // `fnIx`, then its test and tail, with its box operand already on the stack.
-export function emitAsUnionTagged(exprIx: i32, fnIx: i32) {
+export function emitAsUnionTagged(exprIx: i32, fnIx: i32, missTrap: boolean) {
   const e = nodeAt(exprIx)
   if !(e is AsExpr) { return -1 }
   if !exprUnion(e.asObj, fnIx) {
     const ol = asOneListOf(e, exprIx, fnIx)
     if ol == null { return -1 }
-    return if emitAsOneListTail(e, exprIx, ol, fnIx) < 0 { -1 } else { 0 }
+    return if emitAsOneListTail(e, exprIx, ol, fnIx, missTrap) < 0 { -1 } else { 0 }
   }
   if asUnionTagWhy(exprIx, fnIx) == "literal union" {
     const lt = asUnionArmTyOf(exprIx)
     const texts = asBoxToLitUnionTexts(lt)
     const k = asBoxToLitUnionKind(lt)
     if texts.length == 0 || k < 0 { return -1 }
-    return emitAsBoxToLitUnionTail(e, exprIx, texts, k, fnIx)
+    return emitAsBoxToLitUnionTail(e, exprIx, texts, k, fnIx, missTrap)
   }
   if asUnionTagWhy(exprIx, fnIx) == "list across reps" {
     const tty = asUnionArmTyOf(exprIx)
@@ -20274,11 +20275,20 @@ export function emitAsUnionTagged(exprIx: i32, fnIx: i32) {
     const fits: i32[] = []
     const slotsAt: i32[][] = []
     const heap = asListAcrossRepsOf(e, tty, fnIx, tags, fits, slotsAt)
-    return emitAsListAcrossTail(e, tty, heap, tags, fits, slotsAt, fnIx)
+    return emitAsListAcrossTail(
+      e,
+      tty,
+      heap,
+      tags,
+      fits,
+      slotsAt,
+      fnIx,
+      missTrap,
+    )
   }
   const p = asUnionTagPlanOf(e, asUnionArmTyOf(exprIx), fnIx)
   if p == null { return -1 }
-  return emitAsUnionTagTail(e, p)
+  return emitAsUnionTagTail(e, p, missTrap)
 }
 
 // Why the union-operand cast `exprIx` in `fnIx` takes a lowering other than the tag test, or "":
@@ -20369,6 +20379,7 @@ function emitAsOneListTail(
   exprIx: i32,
   ol: AsOneList,
   fnIx: i32,
+  missTrap: boolean,
 ): i32 {
   const obj = e.asObj
   const nullable = ol.olNullable
@@ -20409,7 +20420,7 @@ function emitAsOneListTail(
   }
   fbI32Eqz()
   fbIf(64)
-  if e.asMode == "trap" {
+  if e.asMode == "trap" || missTrap {
     fbUnreachable()
   } else {
     fbLocalGet(st)
@@ -20464,6 +20475,7 @@ function emitAsListAcrossTail(
   fits: i32[],
   slotsAt: i32[][],
   fnIx: i32,
+  missTrap: boolean,
 ): i32 {
   if heap < 0 { return -1 }
   fbLocalSet(unionAsBoxSlot())
@@ -20476,7 +20488,7 @@ function emitAsListAcrossTail(
     fnIx,
   )
   if r < 0 { return -1 }
-  return emitAsUnionTail(e, false, -1, -1, heap)
+  return emitAsUnionTail(e, false, -1, -1, heap, missTrap)
 }
 
 // The heap of list type `ty`'s wrapper in a union box, or -1 when it has none.
@@ -20500,6 +20512,7 @@ function emitAsUnionTail(
   armVi: i32,
   ak: i32,
   mapHeap: i32,
+  missTrap: boolean,
 ) {
   const tgt = e.asTy
   // `as?` yields a value on both paths (a value-producing `if`, not the early exit `as`/
@@ -20513,7 +20526,7 @@ function emitAsUnionTail(
   fbIf(64)   // if, void
   // the sad path, and the only place `as` and `as!` differ: `as` hands the whole box to
   // the caller, `as!` traps and needs no value at all.
-  if e.asMode == "trap" {
+  if e.asMode == "trap" || missTrap {
     fbUnreachable()
   } else {
     fbLocalGet(unionAsBoxSlot())
@@ -23421,6 +23434,7 @@ function callRefPlainArgsTail(
   if (
     fnTagCallSplits(callIx) && !fnTagSetIsTagged(fnTagCallSetOf(callIx))
     || closureCallSetSplits(nodeTyAt(c.callFn, fnIx), elabSrcDecl(fnIx))
+    || callInstSplitUntagged(callIx)
   ) {
     return ""
   }
@@ -31272,7 +31286,18 @@ export function callRefSplitKind(callIx: i32, calleeIx: i32, fnIx: i32): i32 {
   if closureCallSetSplits(nodeTyAt(calleeIx, fnIx), elabSrcDecl(fnIx)) {
     return 2
   }
+  // So is one an instance's call fact found splitting where the set stayed closures (D18063).
+  if callInstSplitUntagged(callIx) { return 2 }
   return 0
+}
+
+// Whether an instance's fact for call `callIx` (or the template call an instance's copy of it
+// came from) found its set's members returning different types there and the set stayed
+// closures: no one closure signature serves the call (D18063).
+function callInstSplitUntagged(callIx: i32): boolean {
+  const own = mintCallSplitSet(callIx)
+  const s = if own >= 0 { own } else { mintCallSplitSet(nodeSrc[callIx] ?? -1) }
+  return s >= 0 && !fnTagSetIsTagged(s)
 }
 
 // Whether identity compare `e` lowers to `ref.eq`: not when an operand is `null` or holds a

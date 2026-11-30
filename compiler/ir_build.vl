@@ -1036,6 +1036,7 @@ import {
   parseI64Pair,
 } from "./emit_bignum"
 import { isVoidTy, tyMapValOf } from "./tyquery"
+import { subtractTy } from "./check_relate_core"
 import { forInBindTy } from "./check_leaf_steps"
 import {
   fnHasUnannotatedParam,
@@ -11264,15 +11265,22 @@ function pushRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   if ibMiss != "" { return missRhs("push short-circuit operand") }
   // An unstaged receiver is written at its use, above any valued `if` the value builds; a receiver
   // holding its own branch is written whole before the value, as legacy writes it.
+  const atRest = recv is PStaged || pushRecvHeldAtRest(pp.ppRecv)
+  const readLate = !atRest && pushRecvReadAtUse(b, v, xAt)
   if (
-    !(recv is PStaged)
-    && !pushRecvHeldAtRest(pp.ppRecv)
-    && !pushRecvReadAtUse(b, v, xAt)
+    !atRest
+    && !readLate
     && ifBelowLeadIn(b, xAt, b.length, "push short-circuit operand")
   ) {
     return missRhs("push short-circuit operand")
   }
-  const r: Rhs = { lpV: recv, lpX: x, lpAt: ix }
+  // A temp receiver read at its use sits after the value's statements (`pushRecvReadAtUse`).
+  const r: Rhs = {
+    lpV: recv,
+    lpX: x,
+    lpAt: ix,
+    lpRecvLast: readLate && opndsAreTemps([v]),
+  }
   return r
 }
 
@@ -11331,7 +11339,7 @@ function pushLateRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   if ifBelowLead(b, at, "push short-circuit operand") {
     return missRhs("push short-circuit operand")
   }
-  const r: Rhs = { lpV: v, lpX: x, lpAt: ix }
+  const r: Rhs = { lpV: v, lpX: x, lpAt: ix, lpRecvLast: true }
   return r
 }
 
@@ -18284,7 +18292,70 @@ function asUnion(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
   if !(repNodeAt(irBOpRep(v)) is RBox) && !boxedNullable(irBOpRep(v)) {
     return irBMiss("union cast operand rep")
   }
-  return irBLetTemp(b, { auV: v, auAt: ix }, ix, rep)
+  const bx = if n.asMode == "prop" { asMissReturned(b, n, ix, v, ty) } else { -1 }
+  if ibMiss != "" { return v }
+  const bv: Opnd = if bx >= 0 { { ov: bx } } else { v }
+  return irBLetTemp(b, { auV: bv, auAt: ix, auMissed: bx >= 0 }, ix, rep)
+}
+
+// A propagating cast's miss returns its remainder `R` as `return` of an `R` is delivered
+// (`irConvert` at the result), unless the result holds the box as it stands: the box is held
+// in a local, its target tag tested, and the cast then reads the local; -1 where nothing is.
+function asMissReturned(b: i32[], n: AsExpr, ix: i32, v: Opnd, tgt: i32): i32 {
+  const opTy = nodeTyAt(unwrapParen(n.asObj), ibFnIx)
+  const rest = if opTy >= 0 && tgt >= 0 { subtractTy(opTy, tgt) } else { -1 }
+  const vr = irBOpRep(v)
+  if rest < 0 || ib.irRetRep < 0 || boxReturnsAsIs(vr, rest) { return -1 }
+  const tag = memberBoxTagOf(repNodeOfTy(tgt), vr)
+  const one = tyMembersOrSelf(rest).length == 1
+  const rr = if one { repNodeOfTy(rest) } else { -1 }
+  const isRec = rr >= 0 && repNodeAt(rr) is RRecord
+  const ak = if one && !isRec { boxAtomKindOfMemberTy(rest) } else { -1 }
+  if tag < 0 || one && (rr < 0 || !isRec && ak < 0) { return -1 }
+  const bx = irVarNew(ib, vr, opTy, "local", -1)
+  irBNode(b, { asDst: bx, asSrc: v }, -1, ibNoValue, ix)
+  const bo: Opnd = { ov: bx }
+  const hit = irBLetTempTy(b, { teV: bo, teTag: tag }, ix, ibBool, TY_BOOL)
+  const miss: i32[] = []
+  // One member is narrowed to its own rep; several are the box, which the result's conversion
+  // takes or names.
+  const r = if one { irBLetTempTy(
+    miss,
+    { bnV: bo, bnAt: ix, bnRep: rr, bnAtom: ak, bnCon: -1 },
+    ix,
+    rr,
+    rest,
+  ) } else { bo }
+  const c = irConvert(miss, r, ib.irRetRep, ib.irRetTy, ix)
+  if ibMiss != "" { return -1 }
+  irBNode(miss, { rtHas: true, rtV: c }, -1, ibNoValue, ix)
+  irBNode(b, sIf(hit, [], miss, -1, true), -1, ibNoValue, ix)
+  return bx
+}
+
+// Whether box rep `vr`, holding remainder `rest`, is the result as it stands: the result is a box
+// too, and every member of `rest` stored at a member's rep of its type, which tags it alike.
+function boxReturnsAsIs(vr: i32, rest: i32): boolean {
+  if vr != ib.irRetRep && !(heldAsBox(vr) && heldAsBox(ib.irRetRep)) {
+    return false
+  }
+  if ib.irRetTy < 0 { return vr == ib.irRetRep }
+  const ms = tyMembersOrSelf(ib.irRetTy)
+  for t in tyMembersOrSelf(rest) {
+    let found = false
+    for m in ms {
+      if repNodeOfTy(m) == repNodeOfTy(t) { found = true }
+    }
+    if !found { return false }
+  }
+  return true
+}
+
+// The member types of union type `t` (`unionTyMemberTys`), or `t` alone where it is no union.
+function tyMembersOrSelf(t: i32): i32[] {
+  const out: i32[] = []
+  if !unionTyMemberTys(t, out) || out.length == 0 { return [t] }
+  return out
 }
 
 // An infallible `as` over a numeric union's box (`asCastArmOf`'s `numUnion`), as
@@ -18485,7 +18556,7 @@ function asOneList(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
   const vn = repNodeAt(irBOpRep(v))
   const inner = if vn is RNullable { repNodeAt(vn.rnInner) } else { vn }
   if !(inner is RList) { return irBMiss("union cast one list operand rep") }
-  return irBLetTemp(b, { auV: v, auAt: ix }, ix, rep)
+  return irBLetTemp(b, { auV: v, auAt: ix, auMissed: false }, ix, rep)
 }
 
 // The propagating `as` over a niche-repped `T | null` operand: the operand built inside the block,

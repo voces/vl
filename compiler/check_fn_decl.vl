@@ -258,6 +258,7 @@ import {
   inDeadArm,
   isValBindLambda,
   noteRetBareLambda,
+  noteValBindLambda,
   noteVoidCtxLambda,
   recordTestWarning,
 } from "./check_side_rows"
@@ -629,13 +630,7 @@ function checkFuncDeclNodeReal(n: FuncDecl, fnIx: i32) {
   // arm (D1048's second hint)? Recorded where the annotation resolves, and read in the
   // declare loop, which is where the binding — and so the scope depth the mark is keyed by — comes into existence.
   const paramCollapsed: boolean[] = []
-  const paramUninferable = fnDeclResolveParams(
-    n,
-    fnIx,
-    params,
-    paramTys,
-    paramCollapsed,
-  )
+  fnDeclResolveParams(n, fnIx, params, paramTys, paramCollapsed)
   // Parameter DEFAULTS (`a: i32 = 0`, and the `a?: T` spelling the parser
   // desugars into one), checked once the annotations have resolved.
   checkParamDefaults(n, params, paramTys)
@@ -694,8 +689,7 @@ function checkFuncDeclNodeReal(n: FuncDecl, fnIx: i32) {
       n,
       fnIx,
       paramTys,
-      paramUninferable
-        || bareBraceCount > saved.bareBraces
+      bareBraceCount > saved.bareBraces
         || oerDeclRefusals > saved.oerRefusals
         || rtpRefusals > saved.rtpRefusals
         || fnDeclBodyReported(saved),
@@ -1092,20 +1086,19 @@ function fnDeclAlreadyInferred(
 
 // Resolves each parameter's type of declaration `fnIx` into `paramTys`, and whether its
 // annotation collapsed a literal arm into `paramCollapsed` (both caller-owned, one row per
-// parameter, `TY_ERR` where it cannot resolve). True when an anonymous literal's parameter is uninferable.
+// parameter, `TY_ERR` where it cannot resolve).
 function fnDeclResolveParams(
   n: FuncDecl,
   fnIx: i32,
   params: i32[],
   paramTys: i32[],
   paramCollapsed: boolean[],
-): boolean {
+) {
   // The contextual expected param types recorded for this lambda node (`seedExpected` at a
   // call arg, a `.map`/`.filter` receiver, or an annotated let/return/field/element). Keyed by
   // node index, so a composite's many lambdas each read their own — no single-shot leak.
   const cbExpect = cbExpectedFor(fnIx)
   const cbExpectUsable = cbExpect.length == params.length
-  let paramUninferable = false
   let pi = 0
   while pi < params.length {
     const pNode = nodeAt(params[pi])
@@ -1149,22 +1142,12 @@ function fnDeclResolveParams(
         // the body bind the same hole. Each call site pins it independently, and the emitter
         // monomorphizes one instance per shape; the body sees it as opaque unless its own usage pinned it (`unannotParamTy`).
         pt = unannotParamTy(paramHoleName(n.fnName, fnIx, pi))
-      } else if isValBindLambda(fnIx) {
-        // A lambda bound to an UN-annotated `const`/`let` (`const add = (a, b) => a + b`): its
-        // un-annotated param is a fresh inference HOLE, exactly like a named function's — the
-        // emitter value-flow-monomorphizes one instance per call shape (env and all). Keyed by NODE
-        // index (the lambda is anonymous), the dual of the named branch above.
-        pt = unannotParamTy(paramHoleName("", fnIx, pi))
       } else {
-        // An ANONYMOUS literal with no annotation and no contextual type is genuinely uninferable —
-        // its value-typed binding demands a concrete signature NOW (host parity).
-        tErr(
-          "cannot infer a type for parameter `" + pNode.parName + "`",
-          params[pi],
-        )
-        // The body can't be typed once a param is unknown — don't also cascade a "cannot infer a
-        // return type" from the resulting error-only return.
-        paramUninferable = true
+        // An anonymous literal's parameter is a hole keyed by the lambda's node, wherever it sits:
+        // the emitter instances it per call shape its value reaches, as a named function's, and one
+        // nothing calls takes the default (L2 S3.4e).
+        if !isValBindLambda(fnIx) { noteValBindLambda(fnIx) }
+        pt = unannotParamTy(paramHoleName("", fnIx, pi))
       }
     }
     // A `void` result cannot be bound (spec T1.4), so no argument can reach a `void` parameter.
@@ -1186,7 +1169,7 @@ function fnDeclResolveParams(
     paramCollapsed.push(ptCollapsed)
     pi = pi + 1
   }
-  return paramUninferable
+  return 0
 }
 
 // The return type of declaration `fnIx`: `-2` (pending) while inferring, else its resolved

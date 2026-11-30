@@ -26,6 +26,8 @@ let mintFactCall: i32[] = []
 let mintFactSet: i32[] = []
 let mintFactRs: i32[][] = []
 let mintFactPrev: i32[] = []
+// By fact row: whether a call through a `const` holding a call's result noted it (D18011).
+let mintFactHolder: boolean[] = []
 
 // Forgets every row; once per check, and again on each restart of it.
 // The nested declarations the elaboration built once per instance of their encloser, so a read
@@ -62,6 +64,7 @@ export function mintReset() {
   mintFactSet = []
   mintFactRs = []
   mintFactPrev = []
+  mintFactHolder = []
   mintPartial = []
   mintParamSets = Map()
   mintSeedDecl = []
@@ -451,6 +454,21 @@ export function mintScopeAt(
 // Records that call `call`, typed in scope row `scope`, goes through set `s`, its members
 // returning `rs` at its parameter types. A later note of the same scope and call replaces it.
 export function mintFactNote(scope: i32, call: i32, s: i32, rs: i32[]) {
+  return mintFactNoteBy(scope, call, s, rs, false)
+}
+
+// `mintFactNote` for a call through a `const` holding a call's result, the row marked as one.
+export function mintHolderFactNote(scope: i32, call: i32, s: i32, rs: i32[]) {
+  return mintFactNoteBy(scope, call, s, rs, true)
+}
+
+function mintFactNoteBy(
+  scope: i32,
+  call: i32,
+  s: i32,
+  rs: i32[],
+  holder: boolean,
+) {
   if scope < 0 || scope >= mintScopeFacts.length { return 0 }
   const at = mintScopeFacts[scope]
   mintFactPrev.push(at[call] ?? -1)
@@ -459,6 +477,7 @@ export function mintFactNote(scope: i32, call: i32, s: i32, rs: i32[]) {
   mintFactCall.push(call)
   mintFactSet.push(s)
   mintFactRs.push(rs)
+  mintFactHolder.push(holder)
   return 0
 }
 
@@ -478,6 +497,7 @@ export function mintFactsTruncate(n: i32) {
     mintFactSet.pop()
     mintFactRs.pop()
     mintFactPrev.pop()
+    mintFactHolder.pop()
   }
   return 0
 }
@@ -516,6 +536,45 @@ export function mintFactSetOf(r: i32): i32 {
   return mintFactSet[r]
 }
 
+// Whether a call through a `const` holding a call's result noted fact row `r`.
+export function mintFactHolderOf(r: i32): boolean {
+  return r >= 0 && r < mintFactHolder.length && mintFactHolder[r]
+}
+
+// The sets a `const` holding a call's result holds where one instance calls it at two closed
+// signatures: each round's notes, and those carried from earlier rounds of the compile (D18011).
+let mintMultiSigNew: i32[] = []
+let mintMultiSigCarried: i32[] = []
+
+export function mintMultiSigNote(s: i32) {
+  if s >= 0 && !i32ListHas(mintMultiSigNew, s) { mintMultiSigNew.push(s) }
+  return 0
+}
+
+// After a round: carries the round's notes; true when one is new. Facts only grow.
+export function mintMultiSigTake(): boolean {
+  let grew = false
+  for s in mintMultiSigNew {
+    if !i32ListHas(mintMultiSigCarried, s) {
+      mintMultiSigCarried.push(s)
+      grew = true
+    }
+  }
+  mintMultiSigNew = []
+  return grew
+}
+
+export function mintMultiSigHas(s: i32): boolean {
+  return i32ListHas(mintMultiSigCarried, s)
+}
+
+// Forgets the carried sets, once per preparation of a program.
+export function mintMultiSigReset() {
+  mintMultiSigNew = []
+  mintMultiSigCarried = []
+  return 0
+}
+
 // What each member of fact row `r`'s set returns at its call, in set order.
 export function mintFactRsOf(r: i32): i32[] {
   const none: i32[] = []
@@ -534,6 +593,22 @@ export function mintCallSoleSet(call: i32): i32 {
     }
   }
   return s
+}
+
+// The set a standing fact for call `call` goes through where its members return different
+// types at the call's argument types, or -1.
+export function mintCallSplitSet(call: i32): i32 {
+  for r in mintFactRows() {
+    if mintFactCall[r] == call {
+      const rs = mintFactRs[r]
+      let i = 1
+      while i < rs.length {
+        if rs[i] != rs[0] { return mintFactSet[r] }
+        i = i + 1
+      }
+    }
+  }
+  return -1
 }
 
 // The fact row standing for call `call` in the scope of fact row `r`, or -1.

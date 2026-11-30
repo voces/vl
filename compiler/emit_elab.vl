@@ -90,6 +90,7 @@ import {
 import { litMembersBaseTy } from "./check_literals"
 import { nomErasedTyIx, tyIsValueUnionBox } from "./check_ty_rep"
 import {
+  fnTagCheckTaggedHas,
   fnTagLateRows,
   fnTagValueArmsAll,
   ftParamListCopied,
@@ -264,6 +265,7 @@ import {
   elabCbRootX,
   elabCbT,
   elabCbX,
+  elabDefaultReachedNote,
   elabDefaultRowHas,
   elabEarlyCalls,
   elabEncl,
@@ -282,6 +284,7 @@ import {
   elabHoleRowFrom,
   elabHoleRowN,
   elabHoleRowT,
+  elabKeyAtDefault,
   elabMakerBlock,
   elabPinCallClear,
   elabPinsClosedSet,
@@ -359,6 +362,7 @@ import {
   bindOf,
   i32TyIx,
   listTyUnwritten,
+  tyHoldsUnwrittenRow,
 } from "./check_leaf_steps"
 import { holePinHeldSet } from "./check_hole_pins"
 import { a20RetWalk } from "./check_nj_gate"
@@ -408,8 +412,12 @@ import {
   mintFactNote,
   mintFwdFieldSetNote,
   mintFwdFieldSetsOf,
+  mintHolderFactNote,
   mintLamClosedNote,
   mintLamsClosedReset,
+  mintMultiSigNote,
+  mintMultiSigReset,
+  mintMultiSigTake,
   mintNestedPerEnclNote,
   mintParamFwdInsOf,
   mintParamFwdNote,
@@ -554,8 +562,21 @@ let elabNodeIsPats: {[i32]: i32[]} = Map()
 // node the emitter has since retyped, or minted, reads none.
 let elabGenTy: i32[] = []
 
+// Node `ix`'s `elabGenTy` entry; -1 for a node minted after the elaboration took the column.
+export function elabGenTyOf(ix: i32): i32 {
+  return if ix >= 0 && ix < elabGenTy.length { elabGenTy[ix] } else { -1 }
+}
+
 // The instances under which each node sits in the arm of a test the instance makes dead.
 let elabDeadKs: {[i32]: i32[]} = Map()
+
+// Whether node `ix` sits, at instance `k`, in the arm of a test that instance makes dead.
+export function elabDeadAt(ix: i32, k: i32): boolean {
+  for d in elabDeadKs.get(ix) ?? [] {
+    if d == k { return true }
+  }
+  return false
+}
 
 // The cap past which an instance is not enqueued: polymorphic recursion grows without bound.
 const ELAB_MAX_KEYS = 20000
@@ -1040,6 +1061,106 @@ function elabBindStr(t: i32, canon: boolean): string {
   return r
 }
 
+// Adds a storage entry (`$rep.<i>`) at its own row for each argument of call `ix` to generic `d`
+// that holds a list or map nothing writes (D16047) and the default settled, where the call leaves a
+// type parameter of that argument's parameter at the default: the instance is keyed and checked at
+// the unwritten row, not at the default a written list of that element shares.
+function elabOpenArgEntries(ix: i32, d: i32, names: string[], tys: i32[]) {
+  if ix < 0 || ix >= P.nodes.length || d < 0 || d >= P.nodes.length { return 0 }
+  const c = nodeAt(ix)
+  const f = nodeAt(d)
+  if !(c is Call) || !(f is FuncDecl) { return 0 }
+  let a = 0
+  while a < c.callArgs.length && a < f.fnParams.length {
+    const nm = "$rep." + i32ToStr(a)
+    const at = nodeTyIxOf(c.callArgs[a])
+    if (
+      !strListHas(names, nm)
+      && elabTyClosed(at)
+      && tyHoldsUnwrittenRow(at, [])
+      && elabParamTakesRow(nodeTyIxOf(f.fnParams[a]))
+      && elabParamDefaulted(f, a, names, tys)
+    ) {
+      names.push(nm)
+      tys.push(at)
+    }
+    a = a + 1
+  }
+  return 0
+}
+
+// Whether call `ix`, made in instance `from` a call reaches at a type parameter's default, hands
+// an argument that parameter types: the callee's binding is that default too.
+function elabArgsAtDefault(from: i32, ix: i32): boolean {
+  if from < 0 || from >= ekDecl.length || ix < 0 || ix >= P.nodes.length {
+    return false
+  }
+  if !elabKeyAtDefault(from) { return false }
+  const c = nodeAt(ix)
+  const f = nodeAt(ekDecl[from])
+  if !(c is Call) || !(f is FuncDecl) { return false }
+  let i = 0
+  while i < ekNames[from].length && i < ekTys[from].length {
+    const tp = ekNames[from][i]
+    if strListHas(f.fnTyParams, tp) && ekTys[from][i] == unboundDefaultTy() {
+      for a in c.callArgs {
+        if tyMentionsTyVarNamed(nodeTyIxOf(a), tp) { return true }
+      }
+    }
+    i = i + 1
+  }
+  return false
+}
+
+// Whether a parameter of type `pt` holds its argument's own row: a list or a map, or a nullable of
+// one. A union boxes the argument, so its storage is the box, not the row.
+function elabParamTakesRow(pt: i32): boolean {
+  if pt < 0 || pt >= T.tys.length { return false }
+  const t = tyAt(pt)
+  const inner = if t is TyNullable { t.nInner } else { pt }
+  if inner < 0 || inner >= T.tys.length { return false }
+  const r = tyAt(inner)
+  return r is TyArray || r is TyMap
+}
+
+// Whether binding `names`/`tys` leaves one of generic `d`'s own type parameters at the default.
+function elabKeysAtDefault(d: i32, names: string[], tys: i32[]): boolean {
+  if d < 0 || d >= P.nodes.length { return false }
+  const f = nodeAt(d)
+  if !(f is FuncDecl) { return false }
+  let i = 0
+  while i < names.length && i < tys.length {
+    if strListHas(f.fnTyParams, names[i]) && tys[i] == unboundDefaultTy() {
+      return true
+    }
+    i = i + 1
+  }
+  return false
+}
+
+// Whether parameter `a` of `f` is typed by a type parameter binding `names`/`tys` leaves at the
+// default.
+function elabParamDefaulted(
+  f: FuncDecl,
+  a: i32,
+  names: string[],
+  tys: i32[],
+): boolean {
+  const pt = nodeTyIxOf(f.fnParams[a])
+  let i = 0
+  while i < names.length && i < tys.length {
+    if (
+      strListHas(f.fnTyParams, names[i])
+      && tys[i] == unboundDefaultTy()
+      && tyMentionsTyVarNamed(pt, names[i])
+    ) {
+      return true
+    }
+    i = i + 1
+  }
+  return false
+}
+
 // The key spelling of a set of functions: `Fn` and each member's declaration.
 function elabFnIdsStr(fds: i32[]): string {
   let fk = "Fn"
@@ -1489,7 +1610,12 @@ function elabDrainHoleRows() {
       un,
       ut,
     )
+    // A default only an unwritten argument reaches keys apart, at that argument's row.
+    elabOpenArgEntries(elabUnboundCallIx[u], elabUnboundCallD[u], un, ut)
     const uk = elabEnqueue(elabUnboundCallD[u], un, ut, uf, ut)
+    if elabKeysAtDefault(elabUnboundCallD[u], un, ut) {
+      elabDefaultReachedNote(uk)
+    }
     elabArgCallNote(elabUnboundCallIx[u])
     if uk >= 0 && !(elabGuessKeys[uk] ?? false) {
       elabReachNote(uf, uk, elabUnboundCallIx[u])
@@ -2136,6 +2262,32 @@ function elabEnqueue(
 // `elabEnqueue`, for a demand a call site originates when `site`: a call's own, or a hole row a set
 // call's arm recorded. Only such a demand's reuse of a default makes it real.
 function elabEnqueueAt(
+  decl: i32,
+  names0: string[],
+  tys1: i32[],
+  from: i32,
+  setSrc: i32[],
+  site: boolean,
+): i32 {
+  const k = elabEnqueueOne(decl, names0, tys1, from, setSrc, site)
+  if k >= 0 && elabFillsDefault(decl, names0, tys1) {
+    elabDefaultReachedNote(k)
+  }
+  return k
+}
+
+// Whether `elabCanon` gives one of `decl`'s type parameters the D4551 default for binding
+// `names0`/`tys1`: one it leaves unbound that no annotated binding seeds.
+function elabFillsDefault(decl: i32, names0: string[], tys1: i32[]): boolean {
+  for tp in elabTpDefaults[decl] ?? [] {
+    if !strListHas(names0, tp) && elabTpSeedTy(decl, tp, names0, tys1) < 0 {
+      return true
+    }
+  }
+  return false
+}
+
+function elabEnqueueOne(
   decl: i32,
   names0: string[],
   tys1: i32[],
@@ -4142,8 +4294,8 @@ function elabLitBaseTy(t: i32, depth: i32): i32 {
 }
 
 // Instance `k`'s elaboration, spelled without its parent: the bindings of the type variables its
-// declaration reads, each once and with union members in sorted order. Two instances it agrees
-// on check alike.
+// declaration reads, and a storage entry at a row nothing writes, which tests apart from a written
+// one; each once, with union members in sorted order. Two instances it agrees on check alike.
 export function elabInstSpelling(k: i32): string {
   if k < 0 || k >= ekDecl.length { return "" }
   const decl = ekDecl[k]
@@ -4156,7 +4308,8 @@ export function elabInstSpelling(k: i32): string {
     for x in names {
       if x == nm { has = true }
     }
-    if !has && elabDeclReads(decl, nm) {
+    const open = elabIsRepEntry(nm) && tyHoldsUnwrittenRow(ekTys[k][i], [])
+    if !has && (elabDeclReads(decl, nm) || open) {
       names.push(nm)
       tys.push(ekTys[k][i])
     }
@@ -4821,7 +4974,7 @@ function elabOpenParamRead(x: i32): boolean {
 }
 
 // Whether node `d` is a function declaration with no type parameters of its own.
-function elabIsHoleFn(d: i32): boolean {
+export function elabIsHoleFn(d: i32): boolean {
   if d < 0 || d >= P.nodes.length { return false }
   const f = nodeAt(d)
   return f is FuncDecl && f.fnTyParams.length == 0
@@ -11602,7 +11755,8 @@ export function elabRoundFactsTake(): boolean {
   const j = elabJoinDemandsTake()
   const r = elabRealReachTake()
   const s = elabSetRepFactsTake()
-  return j || r || s
+  const m = mintMultiSigTake()
+  return j || r || s || m
 }
 
 // After a round: carries each default instance a non-guess demand reached; true when one is new.
@@ -11620,6 +11774,8 @@ function elabRealReachTake(): boolean {
 
 // Clears the carried demands and set facts, once per preparation of a program.
 export function elabJoinDemandsReset() {
+  elabHolderSig = Map()
+  mintMultiSigReset()
   elabRealReachCarried = Map()
   elabRealReachNew = Map()
   elabSetMintSets = []
@@ -12212,6 +12368,7 @@ function elabMintFactAt(c: Call, ix: i32, decl: i32, k: i32, sc: i32): boolean {
   const pd = elabCalleeParam(root, decl, k)
   if pd < 0 || pd >= P.nodes.length || !(nodeAt(pd) is Param) {
     if elabMintOuterSlotFactAt(c, ix, k, sc) { return true }
+    if elabMintHolderFactAt(c, ix, k, sc) { return true }
     return elabMintParamRowFactAt(c, ix, decl, k, sc)
   }
   const dn = nodeAt(decl)
@@ -12224,24 +12381,14 @@ function elabMintFactAt(c: Call, ix: i32, decl: i32, k: i32, sc: i32): boolean {
   const st = if root != cf && fnTagSetOfTy(elabNodeTy(cf, k)) < 0 { elabHeldFnTyOf(elabNodeTy(root, k)) } else { elabNodeTy(cf, k) }
   const ds = elabFnSetOf(st)
   if ds.length == 0 || fnTagSetOfTy(st) < 0 { return false }
-  const wp: i32[] = []
-  for a in c.callArgs {
-    const at = elabNodeTy(a, k)
-    if at < 0 || !elabTyClosed(at) { return false }
-    const w = widenLitTy(at)
-    wp.push(w)
-  }
-  const rs: i32[] = []
-  let split = false
-  for d in ds {
-    const r = elabMemberResultAt(d, wp)
-    if r < 0 { return false }
-    const w = widenLitTy(r)
-    if rs.length > 0 && !tySameSealed(w, rs[0]) { split = true }
-    rs.push(w)
-  }
-  mintFactNote(sc, ix, fnTagSetOfTy(st), rs)
-  if !split { elabNodeTyFill(ix, k, rs[0]) }
+  const args = elabMintArgTys(c, k)
+  if !args.ok { return false }
+  const wp = args.tys
+  const rets = elabMintRetsAt(ds, wp, MINT_INST_NONE)
+  if !rets.ok { return false }
+  const rs = rets.tys
+  const split = rets.split
+  elabMintNoteAt(sc, ix, k, fnTagSetOfTy(st), rets, false)
   // An element of a list literal of the parameter is the parameter's value, so its call goes
   // through the parameter's set too.
   if root != cf && elabHolderParamSource(identDeclOf(root), dn) == pd {
@@ -12265,9 +12412,6 @@ function elabMintFactAt(c: Call, ix: i32, decl: i32, k: i32, sc: i32): boolean {
       elabBundleSigNote(k, i32ListIndexOf(dn.fnParams, pd), ds, wp, rs[0])
     }
   }
-  const at = elabMintCalls[ix] ?? []
-  at.push(k)
-  elabMintCalls[ix] = at
   // One call through two sets in two instances takes each instance's own arms; a callee read
   // out of a holder, a lambda's element, or a caller held beside another function, shares the
   // call's arms with the other, so both stay closures. A list literal of the parameter is typed
@@ -12325,35 +12469,172 @@ function elabMintOuterSlotFactAt(c: Call, ix: i32, k: i32, sc: i32): boolean {
       return false
     }
   }
-  const wp: i32[] = []
+  const args = elabMintArgTys(c, k)
+  if !args.ok { return false }
+  const wp = args.tys
+  const rets = elabMintRetsAt(ds, wp, MINT_INST_LAMBDA)
+  if !rets.ok { return false }
+  elabMintNoteAt(sc, ix, k, set, rets, false)
+  return true
+}
+
+// Notes the fact for call `c` at `ix` in instance `k` through any other place: the set its callee
+// holds there, which the check left untagged, each member at the call's closed argument types
+// (D18011). Two calls through one place at differing signatures note the set.
+function elabMintHolderFactAt(c: Call, ix: i32, k: i32, sc: i32): boolean {
+  const cf = parenPeelIx(c.callFn)
+  if cf < 0 || cf >= P.nodes.length || !elabOneSourcePlace(cf) { return false }
+  const set = fnTagSetOfTy(nonNullTy(elabNodeTy(cf, k)))
+  const ds = fnTagMembers(set)
+  if set < 0 || ds.length == 0 || fnTagCheckTaggedHas(set) { return false }
+  for d in ds {
+    const dn = nodeAt(d)
+    if !(dn is FuncDecl) || dn.fnName == "" { return false }
+  }
+  const args = elabMintArgTys(c, k)
+  if !args.ok { return false }
+  const rets = elabMintRetsAt(ds, args.tys, MINT_INST_NONE)
+  if !rets.ok { return false }
+  elabMintNoteAt(sc, ix, k, set, rets, true)
+  // Members returning different types at one call are served only by dispatch, never by one
+  // closure signature, as two signatures are.
+  if rets.split { mintMultiSigNote(set) }
+  elabHolderSigNote(
+    elabPlaceKeyOf(cf, []),
+    k,
+    set,
+    mkFuncTy(args.tys, rets.tys[0]),
+  )
+  return true
+}
+
+// The closed types a mint fact reads: each argument's or member result's, widened; `ok` false
+// where one is open or missing, `split` where two member results differ.
+type MintTys = { ok: boolean, tys: i32[], split: boolean }
+
+// How a member with no instance at a call's types gets one: not at all, a lambda's, or a hole
+// function's (D15647).
+const MINT_INST_NONE = 0
+const MINT_INST_LAMBDA = 1
+const MINT_INST_HOLE = 2
+
+// The closed argument types of call `c` in instance `k`.
+function elabMintArgTys(c: Call, k: i32): MintTys {
+  const tys: i32[] = []
   for a in c.callArgs {
     const at = elabNodeTy(a, k)
-    if at < 0 || !elabTyClosed(at) { return false }
-    const w = widenLitTy(at)
-    wp.push(w)
+    if at < 0 || !elabTyClosed(at) {
+      return { ok: false, tys: tys, split: false }
+    }
+    tys.push(widenLitTy(at))
   }
-  const rs: i32[] = []
+  return { ok: true, tys: tys, split: false }
+}
+
+// What each member of `ds` returns at argument types `wp`, in set order; a member mode `inst`
+// admits with no instance there is instanced at them first.
+function elabMintRetsAt(ds: i32[], wp: i32[], inst: i32): MintTys {
+  const tys: i32[] = []
   let split = false
   for d in ds {
     let r = elabMemberResultAt(d, wp)
     const dn = nodeAt(d)
-    if r < 0 && dn is FuncDecl && dn.fnName == "" {
+    const lam = inst == MINT_INST_LAMBDA && dn is FuncDecl && dn.fnName == ""
+    if r < 0 && (lam || inst == MINT_INST_HOLE && elabHoleFnDecl(d)) {
       const n0 = ekDecl.length
       elabEnqueueAtParams(d, wp)
       elabSettle(n0)
       r = elabMemberResultAt(d, wp)
     }
-    if r < 0 { return false }
+    if r < 0 { return { ok: false, tys: tys, split: false } }
     const w = widenLitTy(r)
-    if rs.length > 0 && !tySameSealed(w, rs[0]) { split = true }
-    rs.push(w)
+    if tys.length > 0 && !tySameSealed(w, tys[0]) { split = true }
+    tys.push(w)
   }
-  mintFactNote(sc, ix, set, rs)
-  if !split { elabNodeTyFill(ix, k, rs[0]) }
+  return { ok: true, tys: tys, split: split }
+}
+
+// Notes the fact for call `ix` in instance `k` through set `set` with member results `rets`: its
+// row (marked a holder's when `holder`), the call's type where the members agree, and the instance.
+function elabMintNoteAt(
+  sc: i32,
+  ix: i32,
+  k: i32,
+  set: i32,
+  rets: MintTys,
+  holder: boolean,
+) {
+  if holder {
+    mintHolderFactNote(sc, ix, set, rets.tys)
+  } else {
+    mintFactNote(sc, ix, set, rets.tys)
+  }
+  if !rets.split { elabNodeTyFill(ix, k, rets.tys[0]) }
   const at = elabMintCalls[ix] ?? []
   at.push(k)
   elabMintCalls[ix] = at
-  return true
+  return 0
+}
+
+// Whether callee `x` reads a place one computed value stands in: a call's result or a join, read
+// in place or through a slot of an un-annotated `const` initialised by one (or by a list literal,
+// or another such `const`). A written binding, a field, or a function's own name is tracked apart.
+function elabOneSourcePlace(x: i32): boolean {
+  const seen: i32[] = []
+  return elabOneSourceAt(elabSlotRoot(x), seen)
+}
+
+function elabOneSourceAt(r: i32, seen: i32[]): boolean {
+  const rn = if r >= 0 && r < P.nodes.length { nodeAt(r) } else { null }
+  if rn is Call || rn is IfStmt || rn is MatchExpr || rn is BinExpr {
+    return true
+  }
+  if rn is ArrayLit { return seen.length > 0 }
+  if !(rn is Ident) || i32ListHas(seen, r) {
+    // Any other node (a field read, a literal, a function's name) or a revisit holds no one
+    // computed value.
+    return false
+  }
+  seen.push(r)
+  const d = identDeclOf(r)
+  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(dn is LetDecl) || dn.letKw != "const" || dn.letType >= 0 { return false }
+  return elabOneSourceAt(parenPeelIx(dn.letInit), seen)
+}
+
+// The place callee `x` reads its value from: the declaration its slot root names, else, for a
+// call's result, its callee's place; `x` itself otherwise.
+function elabPlaceKeyOf(x: i32, seen: i32[]): i32 {
+  const r = elabSlotRoot(x)
+  if r >= 0 && r < P.nodes.length && nodeAt(r) is Ident {
+    const d = identDeclOf(r)
+    return if d >= 0 { d } else { r }
+  }
+  const inner = elabCalleeOfCall(r)
+  if inner >= 0 && !i32ListHas(seen, r) {
+    seen.push(r)
+    return elabPlaceKeyOf(inner, seen)
+  }
+  return r
+}
+
+// The callee of call node `r`, parens peeled, or -1 where `r` is no call.
+function elabCalleeOfCall(r: i32): i32 {
+  const rn = if r >= 0 && r < P.nodes.length { nodeAt(r) } else { null }
+  return if rn is Call { parenPeelIx(rn.callFn) } else { -1 }
+}
+
+// Per holder and instance, the first closed signature a call through it is made at.
+let elabHolderSig: {[string]: i32} = Map()
+
+// Records call signature `sig` through holder `bd` in instance `k`; a second that differs notes
+// the holder's set as called at two signatures.
+function elabHolderSigNote(bd: i32, k: i32, set: i32, sig: i32) {
+  const key = i32ToStr(bd) + ":" + i32ToStr(k)
+  const first = elabHolderSig.get(key) ?? -1
+  if first < 0 { elabHolderSig[key] = sig }
+  else if !tySameSealed(first, sig) { mintMultiSigNote(set) }
+  return 0
 }
 
 // Notes, for a call through a field of a `let` alias of a parameter at set `set`, each record
@@ -12431,34 +12712,12 @@ function elabMintParamRowFactAt(
   elabMintStoresAt(cf, set)
   const ds = fnTagMembers(set)
   if ds.length == 0 { return false }
-  const wp: i32[] = []
-  for a in c.callArgs {
-    const at = elabNodeTy(a, k)
-    if at < 0 || !elabTyClosed(at) { return false }
-    const w = widenLitTy(at)
-    wp.push(w)
-  }
-  const rs: i32[] = []
-  let split = false
-  for d in ds {
-    let r = elabMemberResultAt(d, wp)
-    // A hole function with no instance at these types takes one here, as a lambda does (D15647).
-    if r < 0 && elabHoleFnDecl(d) {
-      const n0 = ekDecl.length
-      elabEnqueueAtParams(d, wp)
-      elabSettle(n0)
-      r = elabMemberResultAt(d, wp)
-    }
-    if r < 0 { return false }
-    const w = widenLitTy(r)
-    if rs.length > 0 && !tySameSealed(w, rs[0]) { split = true }
-    rs.push(w)
-  }
-  mintFactNote(sc, ix, set, rs)
-  if !split { elabNodeTyFill(ix, k, rs[0]) }
-  const at = elabMintCalls[ix] ?? []
-  at.push(k)
-  elabMintCalls[ix] = at
+  const args = elabMintArgTys(c, k)
+  if !args.ok { return false }
+  const wp = args.tys
+  const rets = elabMintRetsAt(ds, wp, MINT_INST_HOLE)
+  if !rets.ok { return false }
+  elabMintNoteAt(sc, ix, k, set, rets, false)
   elabCallInstSets[i32ToStr(k) + "|" + i32ToStr(ix)] = set
   elabMintSets[ix] = set
   if nodeAt(cf) is Member {
@@ -12633,6 +12892,8 @@ function elabParamRowRoot(x: i32, fn: FuncDecl, depth: i32): i32 {
 function elabCapValueTy(ix: i32, t: i32): i32 {
   if t < 0 || t >= T.tys.length || !(tyAt(t) is TyFunc) { return t }
   if !tyHasInferHole(t) && !tyHasTyVar(t) { return t }
+  // A value of a tagged set is its id, which every call through it dispatches (D18011).
+  if fnTagSetIsTagged(fnTagSetOfTy(t)) { return t }
   if !(nodeAt(ix) is Call) { return t }
   const cx = elabClosedFnCtx(ix)
   if cx >= 0 { return elabCapValueAt(t, cx) }
@@ -20067,7 +20328,7 @@ export function elabSubstClosed(t: i32, k: i32): i32 {
 
 // `t` with instance `k`'s bindings (and its chain's) substituted, open or not; -1 for a bad type
 // or key.
-function elabSubstOpen(t: i32, k: i32): i32 {
+export function elabSubstOpen(t: i32, k: i32): i32 {
   if t < 0 || t >= T.tys.length || k < 0 || k >= ekNames.length { return -1 }
   let names = ekNames[k]
   let tys = ekTys[k]
@@ -21066,6 +21327,22 @@ export function elabNodeCtxAt(ix: i32, fnIx: i32): i32 {
 }
 
 // The union node `ix` is delivered into in emitted function `fnIx`'s instance, or -1.
+// Every instance's box delivery as triples onto `out`: the node, the union it is boxed into, and
+// the node's own type in that instance (-1 where the instance banked none).
+export function elabBoxDeliveriesInto(out: i32[]) {
+  for ix in elabNodeBoxs.keys() {
+    const bs = elabNodeBoxs[ix] ?? []
+    let i = 0
+    while i + 1 < bs.length {
+      out.push(ix)
+      out.push(bs[i + 1])
+      out.push(elabPairIn(elabNodeTys, ix, bs[i]))
+      i = i + 2
+    }
+  }
+  return 0
+}
+
 export function elabNodeBoxAt(ix: i32, fnIx: i32): i32 {
   if ix < 0 || !elabBankHolds(elabNodeBoxs, ix) { return -1 }
   return elabPairIn(elabNodeBoxs, ix, elabKeyAt(fnIx))
@@ -21749,6 +22026,11 @@ export function elabNestedCopyOnChain(decl: i32, fnIx: i32): i32 {
 
 // The instances each instance's body reached, by its calls and its hole pins.
 let ekReach: i32[][] = []
+
+// The instances instance `k`'s body reached (`ekReach`); none for a bad key.
+export function elabKeyReachOf(k: i32): i32[] {
+  return if k >= 0 && k < ekReach.length { ekReach[k] } else { [] }
+}
 // The calls through a function value in each instance's body: instance → [call, key, ...].
 let elabValCalls: {[i32]: i32[]} = Map()
 // Each function value argument or callback the elaboration instanced: node → [from, key, ...].
@@ -22299,6 +22581,11 @@ function elabValCallNote(from: i32, ix: i32, k: i32) {
 let elabUnboundOnly: {[i32]: boolean} = Map()
 let elabUnboundFailed: {[i32]: boolean} = Map()
 
+// Whether instance `k` is a default only unbound calls key.
+export function elabKeyUnboundOnly(k: i32): boolean {
+  return elabUnboundOnly.get(k) ?? false
+}
+
 // Each argument of an unbound call, mapped to that call.
 let elabArgCall: {[i32]: i32} = Map()
 
@@ -22460,6 +22747,7 @@ function elabUnboundKeyDrop() {
 
 function elabReachNote(from: i32, k: i32, ix: i32) {
   if k < 0 { return 0 }
+  if elabArgsAtDefault(from, ix) { elabDefaultReachedNote(k) }
   elabCallBindSets(from, k, ix)
   if ix >= 0 { elabGuessKeys[k] = false }
   if from >= 0 && from < ekReach.length { ekReach[from].push(k) }

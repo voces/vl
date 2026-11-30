@@ -192,12 +192,14 @@ import {
   mintCloTyOf,
   mintFactCallOf,
   mintFactFnOf,
+  mintFactHolderOf,
   mintFactInScope,
   mintFactRows,
   mintFactRsOf,
   mintFactSetOf,
   mintFwdFieldSetsOf,
   mintLamClosed,
+  mintMultiSigHas,
   mintParamFwdInsOf,
   mintParamHeldSets,
   mintParamSetsOf,
@@ -463,6 +465,7 @@ export function fnTagDecide(rootIx: i32) {
   ftCheckFacts = []
   ftCheckFactSets = Map()
   if !ftLate {
+    ftRetryGate = Map()
     arrowFactsBuild()
     ftCheckFacts = arrowFacts()
     for f in ftCheckFacts { ftCheckFactSets[arrowFactSetOf(f)] = true }
@@ -515,6 +518,7 @@ export function fnTagDecide(rootIx: i32) {
         && one == (pass == 1)
         && !i32ListHas(seen, s)
         && !i32ListHas(viaMint, s)
+        && ftMintTries(s, mint)
       ) {
         viaMint.push(s)
       }
@@ -547,6 +551,7 @@ export function fnTagDecide(rootIx: i32) {
         }
         if arrowSetOpen(s) || arrowSetSplit(s) { complete = false }
         if ftValueArmless(s) { complete = false }
+        if !ftRetryGate.has(s) { ftRetryGate[s] = ftRetryGateOf(s) }
         if s >= 0 && complete && one == (pass == 1) && !i32ListHas(seen, s) {
           seen.push(s)
           ftTry(rootIx, s, calls, mint)
@@ -867,11 +872,17 @@ function ftArmsCovered(mint: i32[]): boolean {
 
 // The sets the check tagged, as the first decision after the elaboration found them.
 let ftCheckTagged: i32[] = []
+
+// Whether the check tagged set `s`: the first decision after the elaboration records it, and
+// before that decision runs every tag is the check's.
+export function fnTagCheckTaggedHas(s: i32): boolean {
+  return if ftLateRan { i32ListHas(ftCheckTagged, s) } else { fnTagSetIsTagged(s) }
+}
 let ftLateRan = false
 
 // One row per set the decisions after the elaboration tagged beyond the check's:
-// `tag <class> <members>`, the class `setBindTryClass`'s; then `freeze <class> <members>` per such
-// tag a later round kept over a set it found partial.
+// `tag <class> <members> why=<gate>`, the class `setBindTryClass`'s and the gate `ftRetryGate`'s;
+// then `freeze …` alike per such tag a later round kept over a set it found partial.
 export function fnTagLateRows(): string[] {
   const out: string[] = []
   if !ftLateRan { return out }
@@ -892,7 +903,31 @@ function ftLateRowOf(s: i32): string {
     const nm = if mn is FuncDecl && !fnNameIsLambda(mn.fnName) { mn.fnName } else { "<lambda>" }
     names = if names == "" { nm } else { names + "," + nm }
   }
-  return setBindTryClass(s) + " {" + names + "}"
+  return setBindTryClass(s)
+    + " {"
+    + names
+    + "} why="
+    + (ftRetryGate[s] ?? "nofact")
+}
+
+// Per set an arrow fact names at the check, the first condition the check's fact retry found
+// unmet (`ftRetryGateOf`); a late tag row of a set with none reads `nofact`.
+let ftRetryGate: {[i32]: string} = Map()
+
+// The first unmet condition of the check's fact retry for set `s`, in the retry's order, or
+// `complete` when every one holds.
+function ftRetryGateOf(s: i32): string {
+  for g in ftCheckFacts {
+    if arrowFactSetOf(g) == s {
+      if !arrowSeedsEstablished(arrowFactFnOf(g)) { return "seeds" }
+      if !arrowFactArgsSettled(g) { return "args" }
+      if ftCalleeJoined(arrowFactCallOf(g)) { return "joined" }
+    }
+  }
+  if arrowSetOpen(s) { return "open" }
+  if arrowSetSplit(s) { return "split" }
+  if ftValueArmless(s) { return "armless" }
+  return "complete"
 }
 
 // Whether a declaration a parameter of which takes set `s` is itself a member of a set some call
@@ -954,6 +989,17 @@ function ftTry(rootIx: i32, s: i32, calls: i32[], mint: i32[]) {
     }
   }
   return 0
+}
+
+// Whether the decision tries set `s` from facts `mint`: a fact a call through a parameter or slot
+// noted, or, where only calls through a `const` holding a call's result reach it, one of those
+// holders called at two signatures in one instance (D18011); a single signature keeps its closure.
+function ftMintTries(s: i32, mint: i32[]): boolean {
+  if mintMultiSigHas(s) { return true }
+  for r in mint {
+    if mintFactSetOf(r) == s && !mintFactHolderOf(r) { return true }
+  }
+  return false
 }
 
 // Sets `xs` ordered by their smallest member declaration.
@@ -1390,7 +1436,7 @@ function ftValueArmless(s: i32): boolean {
 
 // Whether the check recorded a delivery of a value of set `s` at a closed function type: a holder
 // that holds the set's ids only through the value arms the check builds.
-function ftValueSiteOfSet(s: i32): boolean {
+export function ftValueSiteOfSet(s: i32): boolean {
   for c in fnTagValueSites() {
     if ftValueSiteCarries(c, fnTagValueDstOf(c), s) { return true }
   }
@@ -1871,6 +1917,16 @@ function ftSeedBindValues(b: i32): i32[] {
 // Whether set `s` may be tagged, planning it in a new row when so.
 function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
   const ds = fnTagMembers(s)
+  // A set tried for a holder called at two signatures holds ids only where no value of it is
+  // delivered at a closed function type; a set the check tagged has its value arms from the check.
+  if (
+    ftLate
+    && mintMultiSigHas(s)
+    && !i32ListHas(ftCheckTagged, s)
+    && ftValueSiteOfSet(s)
+  ) {
+    return false
+  }
   // A member the elaboration closed at its delivery is built as a closure, so no id stands for it.
   if ftLate {
     for d in ds {
@@ -2595,16 +2651,14 @@ function ftOtherTaggedRead(x: i32, p: i32, s: i32): boolean {
   ftDirectCountsGrow()
   const ecs = ftLetElemCalls[up] ?? []
   if ecs.length == 0 || (ftLetRefs[up] ?? 0) != ecs.length { return false }
-  for r in ftRecs {
-    let j = 0
-    while j < r.s.length && j < r.leaves.length {
-      if r.s[j] != s && fnTagSetIsTagged(r.s[j]) && i32ListHas(r.leaves[j], x) {
-        return true
-      }
-      j = j + 1
-    }
-  }
-  return false
+  return ftLeafOfOtherTagged(x, s)
+}
+
+// Whether read `x` is a leaf a committed plan tagged for a set other than `s` (`fnTagMark` records
+// it): that set's id. `ftOtherTaggedRead` and `ftLateHandToBinder` each ask it where they admit one.
+function ftLeafOfOtherTagged(x: i32, s: i32): boolean {
+  const o = fnTagLeafSetOf(x)
+  return o >= 0 && o != s && fnTagSetIsTagged(o)
 }
 
 // Whether call `x` through another set `cs` hands back only `s`'s values: each member's result
@@ -2656,6 +2710,20 @@ function ftSetCallSeenHas(cs: i32, s: i32): boolean {
     i = i + 2
   }
   return false
+}
+
+// Whether read `x`, after the elaboration, is handed by call `p` as an id of another tagged set,
+// where a holder of `s` is called at two signatures in one instance (D18011): no closure holds it,
+// and the calls through it are that set's dispatches, whose arms the instances' facts cover.
+function ftLateHandToBinder(x: i32, p: i32, s: i32): boolean {
+  if !ftLate || !mintMultiSigHas(s) || p < 0 || p >= P.nodes.length {
+    return false
+  }
+  const pn = nodeAt(p)
+  if !(pn is Call) || pn.callFn == x || !i32ListHas(pn.callArgs, x) {
+    return false
+  }
+  return ftLeafOfOtherTagged(x, s)
 }
 
 // Whether the result slot of function `f` holds set `s` or its `F | null`.
@@ -2886,6 +2954,7 @@ function ftScan(
           !ftRetAtOwn(x, p, g, fn)
           && !ftConstFnOnlyCalled(x, p)
           && !ftMakerTwinServes(x)
+          && !ftLateHandToBinder(x, p, s)
           && !ftOtherTaggedRead(x, p, s)
           && (!(cn is Call)
             || cn.callFn != x

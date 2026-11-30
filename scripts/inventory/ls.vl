@@ -1,7 +1,7 @@
 // List the filed inventory rows (id, declared outcome, title) in id order, reading the
 // status vocabulary `scripts/check-filed-witnesses.vl` grades against.
 //
-//     vl run scripts/inventory/ls.vl -- [<doc-or-dir>...] [--status S] [--tail N]
+//     vl run scripts/inventory/ls.vl -- [<doc-or-dir>...] [--status S] [--family F] [--tail N]
 //     vl run scripts/inventory/ls.vl -- --next
 //     vl run scripts/inventory/ls.vl -- --reserve D<lo>-D<hi> <holder> [<note>]
 //     vl run scripts/inventory/ls.vl -- --release D<lo>-D<hi>
@@ -26,7 +26,14 @@ import { exit, runProgram } from "std:process"
 import { programArgs } from "std:args"
 import { Utf8Error, decodeUtf8Lossy } from "std:utf8"
 import { parseI32, toString } from "std:fmt"
-import { endsWith, join, split, startsWith, toLowerAscii } from "std:str"
+import {
+  endsWith,
+  join,
+  split,
+  startsWith,
+  toLowerAscii,
+  trimStart,
+} from "std:str"
 import {
   die,
   findFrom,
@@ -54,13 +61,18 @@ import {
 
 const TARGETS = ["docs/internals/inventory", "docs/internals/inventory-2"]
 const RESERVED_DIR = "docs/internals/inventory/reserved"
-const USAGE = "usage: vl run scripts/inventory/ls.vl -- [<doc-or-dir>...] [--status S] [--tail N]\n       vl run scripts/inventory/ls.vl -- --next\n       vl run scripts/inventory/ls.vl -- --reserve D<lo>-D<hi> <holder> [<note>]\n       vl run scripts/inventory/ls.vl -- --release D<lo>-D<hi>\n`--status` takes open, closed, silent, loud, or any canonical outcome by name."
+const USAGE = "usage: vl run scripts/inventory/ls.vl -- [<doc-or-dir>...] [--status S] [--family F] [--tail N]\n       vl run scripts/inventory/ls.vl -- --next\n       vl run scripts/inventory/ls.vl -- --reserve D<lo>-D<hi> <holder> [<note>]\n       vl run scripts/inventory/ls.vl -- --release D<lo>-D<hi>\n`--status` takes open, closed, silent, loud, or any canonical outcome by name.\n`--family` takes a family a row's `Family:` line names, or `none`."
+
+// The mechanism families a row's `Family:` line may name (soundness-architecture-review-2026-11-30.md
+// §1.2); `tests/vl_inventory_rows_test.ts` reads this list.
+const FAMILIES = ["F1a", "F1b", "F1c", "F2", "F4", "F5", "F6", "F7", "F8"]
 
 // One listed row; `key.path` carries the row's index into the list it came from.
 type Listed = {
   id: string,
   outcome: string,
   settled: boolean,
+  family: string,
   title: string,
   key: IdKey,
 }
@@ -167,6 +179,23 @@ function wordByte(b: i32): boolean {
   return isAlpha(b) || isDigit(b) || b == 45 || b == 95
 }
 
+// Whether `--family` may name `f`: a listed family, or `none` for rows that name none.
+function isFamily(f: string): boolean {
+  if f == "none" { return true }
+  for k in FAMILIES {
+    if k == f { return true }
+  }
+  return false
+}
+
+// The family a row's `Family: <F>` line names, or "" when it has none.
+function rowFamily(body: string[]): string {
+  for ln in body {
+    if startsWith(ln, "Family: ") { return trimStart(ln.slice(8, ln.length)) }
+  }
+  return ""
+}
+
 // Every row of `doc`: a row runs from its heading to the next row or `#`/`##` heading.
 function rowsOfDoc(doc: string, out: Listed[]) {
   const lines = split(readText(doc), "\n")
@@ -192,6 +221,7 @@ function rowsOfDoc(doc: string, out: Listed[]) {
         id: m.id,
         outcome: rowOutcome(status),
         settled: rowSettled(status),
+        family: rowFamily(lines.slice(i, j)),
         title: m.title,
         key: key,
       },
@@ -741,12 +771,22 @@ function nextId(rows: Listed[]): i32 {
 
 function main(args: string[]): i32 {
   let want = ""
+  let fam = ""
   let tail = 0
   let nxt = false
   const targets: string[] = []
   let i = 0
   while i < args.length {
     const a = args[i]
+    if a == "--family" {
+      if i + 1 >= args.length || !isFamily(args[i + 1]) {
+        print(USAGE)
+        return 2
+      }
+      fam = args[i + 1]
+      i = i + 2
+      continue
+    }
     if a == "--status" || a == "--tail" {
       if i + 1 >= args.length {
         print(USAGE)
@@ -796,7 +836,11 @@ function main(args: string[]): i32 {
   }
   let picked: Listed[] = []
   for r in rows {
-    if want == "" || wanted(want, r.outcome, r.settled) { picked.push(r) }
+    const famOk = fam == ""
+      || r.family == (if fam == "none" { "" } else { fam })
+    if famOk && (want == "" || wanted(want, r.outcome, r.settled)) {
+      picked.push(r)
+    }
   }
   if tail > 0 && tail < picked.length {
     picked = picked.slice(picked.length - tail, picked.length)
@@ -814,6 +858,7 @@ function main(args: string[]): i32 {
   }
   let sum = "\n\{toString(picked.length)} of \{toString(rows.length)} rows"
   if want != "" { sum = sum + " · --status " + want }
+  if fam != "" { sum = sum + " · --family " + fam }
   print(sum + " · " + join(targets, ", "))
   return 0
 }
