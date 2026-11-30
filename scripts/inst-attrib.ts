@@ -59,6 +59,24 @@ const ELAB_CALLEE_KEY: Edit = {
   to: "  const k = if ak >= 0 { ak } else if fk != -1 { fk } else { ak }",
 };
 
+// `scopeTyAt` reads the node at the frame of the function that owns it, not the current frame.
+const SCOPE_OWNER_FRAME: Edit[] = [
+  {
+    file: "compiler/emit_capture_frames.vl",
+    from: 'import { nodeTyIxOf, tyCarrySrcOf } from "./check_node_tys"',
+    to:
+      'import { nodeTyInstEnter, nodeTyIxOf, tyCarrySrcOf } from "./check_node_tys"',
+  },
+  {
+    file: "compiler/emit_capture_frames.vl",
+    from:
+      "  const raw = nodeTyIxOf(ix)\n  const gen = if raw >= 0 { raw } else { elabCheckedTyOf(ix) }",
+    to:
+      "  const was = nodeTyInstEnter(fnIx)\n  const raw = nodeTyIxOf(ix)\n  nodeTyInstEnter(was)\n" +
+      "  const gen = if raw >= 0 { raw } else { elabCheckedTyOf(ix) }",
+  },
+];
+
 const FLIPS: Flip[] = [
   {
     name: "frame-closed-stands",
@@ -93,6 +111,17 @@ const FLIPS: Flip[] = [
     name: "frame+elab",
     what: "frame-instance and elab-tyat together",
     edits: [FRAME_INSTANCE, ELAB_TYAT],
+  },
+  {
+    name: "scope-owner",
+    what:
+      "scopeTyAt reads its node at its owner function's frame (identical-arm routing)",
+    edits: SCOPE_OWNER_FRAME,
+  },
+  {
+    name: "all+scope-owner",
+    what: "every I1 family flipped, and scopeTyAt read at its owner's frame",
+    edits: [FRAME_INSTANCE, ELAB_TYAT, IS_ORDER, ...SCOPE_OWNER_FRAME],
   },
   {
     name: "frame+elab+is",
