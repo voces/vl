@@ -1906,7 +1906,7 @@ export class Interp {
             if (site) { const ws = this.writes.get(site) ?? []; ws.push(w); this.writes.set(site, ws); }
             o.push(w);
           }
-          return VOID;
+          return o.length; // the checker types `push` as i32, the new length (coordinator ruling)
         }
         case "pop": return o.length ? o.pop()! : null; // narrowing.md: `pop` is `T | null`
         case "clear": o.length = 0; return VOID;
@@ -2240,8 +2240,14 @@ export class Interp {
     const isValuePat = (p: (typeof e.arms)[number]["pats"][number]) =>
       p === "_" || ("k" in p && ["int", "str", "bool", "null", "un", "float"].includes(p.k)) ||
       ("k" in p && p.k === "name" && !!env.lookup(p.name) && !env.lookupTy(p.name));
+    // A value pattern fits only when it equals the value, by the arm loop's own equality.
+    const valueHit = (p: (typeof e.arms)[number]["pats"][number]) => {
+      if (p === "_") return true;
+      if ("k" in p && ["int", "str", "bool", "null", "un", "float"].includes(p.k)) return equal(v, this.eval(p as Expr, env, null));
+      return "k" in p && p.k === "name" && equal(v, env.lookup(p.name)!.v);
+    };
     // A record no arm fits exactly takes its delivered arm, else its first width-conforming one.
-    const fitsAny = e.arms.some((a) => a.pats.some((p) => p === "_" || isValuePat(p) || this.isTest(v, p as Ty, env)));
+    const fitsAny = e.arms.some((a) => a.pats.some((p) => isValuePat(p) ? valueHit(p) : this.isTest(v, p as Ty, env)));
     const patTys = e.arms.flatMap((a) => a.pats.filter((p) => !isValuePat(p)).map((p) => this.resolve(p as Ty, env)));
     const fb = !fitsAny && v instanceof Rec ? this.fallbackArm(v, patTys, env) : null;
     const widthArm = fb
