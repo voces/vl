@@ -7108,14 +7108,14 @@ function cloValue(b: i32[], ix: i32, rep: i32, ty: i32): Opnd {
   return irBLetTempTy(b, { mcFn: fe, mcEnv: env, mcAt: ix }, ix, rep, ty)
 }
 
-// Per call node (its template's, for an instance's clone), the signatures of the closures that
+// Per call (its template's node and its instance key), the signatures of the closures that
 // reach it, those built at an open rep, and the signatures and nodes of the closure calls
 // made at it. A signature is its parameters' valtype classes then its result's (`cloSigOfKey`).
 // Checked once every body is built (`cloClassKeysCheck`), so no build order decides the answer.
-let cloCallBuildSigs: {[i32]: i32[][]} = Map()
-let cloCallOpenSigs: {[i32]: i32[][]} = Map()
-let cloCallSigs: {[i32]: i32[][]} = Map()
-let cloCallAts: {[i32]: i32[]} = Map()
+let cloCallBuildSigs: {[string]: i32[][]} = Map()
+let cloCallOpenSigs: {[string]: i32[][]} = Map()
+let cloCallSigs: {[string]: i32[][]} = Map()
+let cloCallAts: {[string]: i32[]} = Map()
 
 // The value nodes `cloValue` built as a generic's core closure.
 let cloCoreAt: {[i32]: boolean} = Map()
@@ -7137,9 +7137,12 @@ function cloSigNoteBuilds(f: IrFn) {
   return 0
 }
 
-// Notes a function's own closure `r` builds at rep `dst`, unless it is a generic's core closure.
+// Notes a function's own closure `r` builds at rep `dst`; a generic's core closure takes any call.
 function cloNoteMakeClo(r: Rhs, dst: i32) {
-  if r is RMakeClo && !(cloCoreAt[r.mcAt] ?? false) {
+  if r is RMakeClo {
+    if cloCoreAt[r.mcAt] ?? false {
+      return cloClassBuiltAt(r.mcAt, [CLO_ANY], false)
+    }
     return cloClassBuilt(r.mcAt, r.mcFn, dst)
   }
   return 0
@@ -7174,7 +7177,11 @@ function cloClassBuilt(ix: i32, fe: i32, rep: i32) {
 // it reaches.
 function cloClassBuiltAt(ix: i32, sig: i32[], open: boolean) {
   if sig.length == 0 { return 0 }
-  for cn in eplReachCallNodes(nodeSrc[ix] ?? ix, elabKeyOfFn(ibFnIx)) {
+  const rc = eplReachCallNodes(nodeSrc[ix] ?? ix, elabKeyOfFn(ibFnIx))
+  let ri = 0
+  while ri + 1 < rc.length {
+    const cn = cloCallSlot(rc[ri], rc[ri + 1])
+    ri = ri + 2
     const ks = cloCallBuildSigs[cn] ?? []
     ks.push(sig)
     cloCallBuildSigs[cn] = ks
@@ -7187,11 +7194,16 @@ function cloClassBuiltAt(ix: i32, sig: i32[], open: boolean) {
   return 0
 }
 
+// The key a call at node `cn` (its template's) made under instance key `k` is noted at.
+function cloCallSlot(cn: i32, k: i32): string {
+  return i32ToStr(cn) + ":" + i32ToStr(k)
+}
+
 // Notes that closure call `ix` is made at key `key`.
 function cloClassCalled(ix: i32, key: string) {
   const sig = cloSigOfKey(key)
   if sig.length == 0 { return 0 }
-  const cn = nodeSrc[ix] ?? ix
+  const cn = cloCallSlot(nodeSrc[ix] ?? ix, elabKeyOfFn(ibFnIx))
   const ks = cloCallSigs[cn] ?? []
   const ats = cloCallAts[cn] ?? []
   ks.push(sig)
@@ -7254,6 +7266,8 @@ function cloSigOfRep(rep: i32): i32[] {
 }
 
 const CLO_VOID = 9
+// A signature that takes any call: a generic's core closure.
+const CLO_ANY = -2
 
 // `cloSlotClass`'s class of a `$fnsig` slot kind: a scalar's own, 0 for any reference, -1 unknown.
 function cloKindClass(k: VKind | null): i32 {
@@ -7274,6 +7288,7 @@ function cloParamsMatch(a: i32[], b: i32[]): boolean {
 
 // Whether two signatures call at one wasm signature: slot by slot alike, an unknown slot agreeing.
 function cloSigsMatch(a: i32[], b: i32[]): boolean {
+  if a.length == 1 && a[0] == CLO_ANY { return true }
   if a.length != b.length { return false }
   let i = 0
   while i < a.length {
