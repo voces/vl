@@ -1,3 +1,4 @@
+import { recArmDeliveredTy } from "./check_union_arm"
 import { cloLiftCalleeOf } from "./ir_lift_scan"
 import { cloLiftWriteCount, cloLifted, cloLiftedFes } from "./ir_lift"
 import {
@@ -7,7 +8,7 @@ import {
   letOpenCallWidth,
   nulTagIdRepTy,
 } from "./emit_classify"
-import { lexOpcode, primOpcode } from "./ir"
+import { AsTailPart, lexOpcode, primOpcode } from "./ir"
 import { bodyEndsInReturn, identityBinIsMixed } from "./emit_fn_scans"
 import { identityArmSlot } from "./emit_if_arm_values"
 import {
@@ -48,7 +49,6 @@ import {
   nodeTyIsNulLitUnion,
   nodeTyIsNullType,
   nodeTyIsNullable,
-  nodeTyIsStringPrim,
   nodeTyIsVariant,
   nodeTyIxOf,
   nodeTyPrimName,
@@ -929,7 +929,6 @@ import {
   fnIndexOf,
   fnIndexOfAt,
   fnIndexOfNode,
-  fnReturnsLitAtom,
   fnSigParamOpen,
   forInElemKind,
   forInPairValsSlot,
@@ -1559,6 +1558,7 @@ import {
   LIST_ARM_RECS,
   LIST_ARM_WIDE,
   LitIsArm,
+  armsHoldHeap,
   arrLitVariantSlot,
   atomEqPlanOf,
   boxAtomRetagKind,
@@ -1584,6 +1584,7 @@ import {
   mapSoftTwinClashOf,
   memReadArmOf,
   memberLengthArmOf,
+  misarmedBoxFail,
   monoStaticIsResult,
   msSetOfUnionBox,
   neverBinWidth,
@@ -1597,6 +1598,7 @@ import {
   nulRecvNeedsRecover,
   numPrimOfKind,
   readMayBeNulUnit,
+  ruledArmOfRow,
   sFieldElemTyIxOfRow,
   scalarAtomNameOfKind,
   strLexSameValue,
@@ -1613,7 +1615,6 @@ import {
   variantNeedsDiscrim,
   variantNestedRow,
   variantRefListFieldSlot,
-  wideArmOfRow,
   wideRetagPairs,
   widenPlanOf,
 } from "./emit_plan_union"
@@ -20604,27 +20605,21 @@ function emitAsUnionTail(
   return emitUnionUnboxTail(ak)
 }
 
-// Why legacy refuses the literal-atom cast at `exprIx`, or "": a propagated miss leaves as the
-// id into a literal-union result, or as its member text into a `string` one, and no other way.
-export function asLitAtomWhy(exprIx: i32, fnIx: i32): string {
-  const e = nodeAt(exprIx)
-  if !(e is AsExpr) { return asCastNotCastWhy() }
-  if e.asMode != "prop" || fnReturnsLitAtom(fnIx) { return "" }
-  const fd = nodeAt(fnIx)
-  let retStr = false
-  if fd is FuncDecl { retStr = fd.fnRet >= 0 && nodeTyIsStringPrim(fd.fnRet) }
-  if retStr && tyLitMemberTexts(nodeTyIxOf(e.asObj)).length > 0 { return "" }
-  return "emitProgram: `as "
-    + e.asTy
-    + "` over a literal-union atom propagates its miss, and this function returns neither a literal union nor a string — write `as!` or `as?`"
+// A propagating literal-union cast's miss is the IR's return (`asLitProp`), which takes the
+// "test" and "hit" parts; the whole tail is never asked for it.
+function asLitPropWholeFail(): i32 {
+  return emitFail(
+    "emitProgram: a propagating literal-union cast reached the whole tail",
+  )
 }
 
 // The tail after a literal-union cast's operand, for the two arms whose operand is the cast's own
 // `emitExpr`: the atom id's (`asLitAtomTail`) and the numeric literal's (`asNumLitScalarTail`).
-export function asLitTail(exprIx: i32, fnIx: i32): i32 {
+// `part` "test" leaves the member test's bool, "hit" the value of an operand known to be a member.
+export function asLitTail(exprIx: i32, fnIx: i32, part: AsTailPart): i32 {
   return match asCastArmOf(exprIx, fnIx) {
-    "litAtom" => asLitAtomTail(exprIx, fnIx)
-    "numLitScalar" => asNumLitScalarTail(exprIx, fnIx)
+    "litAtom" => asLitAtomTail(exprIx, fnIx, part)
+    "numLitScalar" => asNumLitScalarTail(exprIx, part)
     "zextLoad" | "v128" | "wrap" | "instMiss" | "numUnion" | "mapProbeTrap" => asLitTailMiss()
     "mapOptBox" | "mapOptRead" | "holeMiss" | "holeExact" | "holeOpt" => asLitTailMiss()
     "exact" | "union" | "plain" | "notCast" => asLitTailMiss()
@@ -20644,18 +20639,21 @@ function asCastNotCastWhy(): string {
 
 // After the literal-atom cast's operand (`asLitAtomWhy` ""): the staged id's member test, then
 // the hit, or by mode the trap, the propagated return, or the `-1` sentinel.
-export function asLitAtomTail(exprIx: i32, fnIx: i32): i32 {
+export function asLitAtomTail(exprIx: i32, fnIx: i32, part: AsTailPart): i32 {
   const e = nodeAt(exprIx)
   if !(e is AsExpr) { return emitFail(asCastNotCastWhy()) }
   let tty = nodeTyIxOf(exprIx)
   if e.asMode == "null" { tty = tyPeelNul(tty) }
   const texts = tyLitMemberTexts(tty)
-  const retAtom = e.asMode == "prop" && fnReturnsLitAtom(fnIx)
-  const missTexts = tyLitMemberTexts(nodeTyIxOf(e.asObj))
-  const s = litAtomCastSlot()
-  fbLocalSet(s)
   // A lone literal target (`as! "a"`) yields that literal's string, not the id (D5289).
   const strOut = !asExprLitAtomYieldsAtom(exprIx, fnIx)
+  if part == "hit" {
+    if !strOut { return 0 }
+    fbDrop()
+    return emitStr(mkStr(quoteLex(texts[0]), -1), -1)
+  }
+  const s = litAtomCastSlot()
+  fbLocalSet(s)
   if e.asMode == "null" && !strOut {
     fbLocalGet(s)
     fbI32Const(-1)
@@ -20670,6 +20668,7 @@ export function asLitAtomTail(exprIx: i32, fnIx: i32): i32 {
     }
     i = i + 1
   }
+  if part == "test" { return 0 }
   if e.asMode == "null" && strOut {
     fbIfRefNul(sTy(), true)
     if emitStr(mkStr(quoteLex(texts[0]), -1), -1) < 0 { return -1 }
@@ -20684,15 +20683,8 @@ export function asLitAtomTail(exprIx: i32, fnIx: i32): i32 {
   }
   fbI32Eqz()
   fbIf(64)
-  if e.asMode == "trap" {
-    fbUnreachable()
-  } else if retAtom {
-    fbLocalGet(s)
-    fbReturn()
-  } else {
-    if emitAtomToStrChain(missTexts, 0, s) < 0 { return -1 }
-    fbReturn()
-  }
+  if e.asMode != "trap" { return asLitPropWholeFail() }
+  fbUnreachable()
   fbEnd()
   if strOut { return emitStr(mkStr(quoteLex(texts[0]), -1), -1) }
   fbLocalGet(s)
@@ -20705,20 +20697,9 @@ function numLitCastTargetTy(e: AsExpr, exprIx: i32): i32 {
   return if e.asMode == "null" { tyPeelNul(tty) } else { tty }
 }
 
-// The value kind of function `fnIx`'s result, as a propagated numeric-literal miss leaves at it:
-// its annotation's, else the collected return kind; "" when neither is known.
-function numLitPropRetKind(fnIx: i32): string {
-  if fnIx < 0 || fnIx >= P.nodes.length { return "" }
-  const fd = nodeAt(fnIx)
-  if !(fd is FuncDecl) { return "" }
-  if fd.fnRet >= 0 { return vtKindOfType(fd.fnRet) }
-  const fp = fnStmtsPosOf(fnIx)
-  return if fp >= 0 && fp < fRetKind.length { fRetKind[fp] } else { "" }
-}
-
-// Why legacy refuses the numeric-literal cast at `exprIx`, or "": the target has members of an
-// i32 or i64 base, and a propagated miss leaves at that scalar or under its tag in a union box.
-export function asNumLitScalarWhy(exprIx: i32, fnIx: i32): string {
+// Why the numeric-literal cast at `exprIx` is refused, or "": the target has members of an i32 or
+// i64 base.
+export function asNumLitScalarWhy(exprIx: i32): string {
   const e = nodeAt(exprIx)
   if !(e is AsExpr) { return asCastNotCastWhy() }
   const tty = numLitCastTargetTy(e, exprIx)
@@ -20728,18 +20709,12 @@ export function asNumLitScalarWhy(exprIx: i32, fnIx: i32): string {
       + e.asTy
       + "` names a literal union with no members"
   }
-  if e.asMode != "prop" { return "" }
-  const rk = numLitPropRetKind(fnIx)
-  const sk: ListKind = if k == 3 { "i64list" } else { "list" }
-  if rk == "union" || rk == listKindElemKind(sk) { return "" }
-  return "emitProgram: `as "
-    + e.asTy
-    + "` over a numeric literal union propagates its miss, and this function returns neither that number type nor a union — write `as!` or `as?`"
+  return ""
 }
 
 // After the numeric-literal cast's operand (`asNumLitScalarWhy` ""): the staged scalar's member
-// test, then the scalar, or by mode the trap, the propagated return, or the `as?` box.
-export function asNumLitScalarTail(exprIx: i32, fnIx: i32): i32 {
+// test, then the scalar, or by mode the trap or the `as?` box.
+export function asNumLitScalarTail(exprIx: i32, part: AsTailPart): i32 {
   const e = nodeAt(exprIx)
   if !(e is AsExpr) { return emitFail(asCastNotCastWhy()) }
   const tty = numLitCastTargetTy(e, exprIx)
@@ -20747,7 +20722,7 @@ export function asNumLitScalarTail(exprIx: i32, fnIx: i32): i32 {
   const k = boxTagOfTy(numLitUnionBaseTy(tty))
   let sk: ListKind = "list"
   if k == 3 { sk = "i64list" }
-  const retBox = e.asMode == "prop" && numLitPropRetKind(fnIx) == "union"
+  if part == "hit" { return 0 }
   const s = numLitCastSlot(sk)
   fbLocalSet(s)
   let i = 0
@@ -20759,6 +20734,7 @@ export function asNumLitScalarTail(exprIx: i32, fnIx: i32): i32 {
     }
     i = i + 1
   }
+  if part == "test" { return 0 }
   if e.asMode == "null" {
     const vb = vbHeapIdxOfKind(k)
     if vb < 0 {
@@ -20777,18 +20753,8 @@ export function asNumLitScalarTail(exprIx: i32, fnIx: i32): i32 {
   }
   fbI32Eqz()
   fbIf(64) // if, void
-  if e.asMode == "trap" {
-    fbUnreachable()
-  } else if retBox {
-    fbI32Const(scalarTagOfKind(k))
-    fbLocalGet(s)
-    fbStructNew(vbHeapIdxOfKind(k))
-    boxNewDirect()
-    fbReturn()
-  } else {
-    fbLocalGet(s)
-    fbReturn()
-  }
+  if e.asMode != "trap" { return asLitPropWholeFail() }
+  fbUnreachable()
   fbEnd()
   fbLocalGet(s)
   return 0
@@ -32118,10 +32084,16 @@ export function nulNicheBoxTagOf(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
   if t >= 0 || exprUnion(exprIx, fnIx) || !tyBearsNull(nodeTyAt(nnIx, fnIx)) {
     return t
   }
-  // A nullable record wider than an arm boxes under that arm (`emitUnionWideArmBox`).
+  // A nullable record wider than an arm boxes under the arm the union's rule assigns it.
   const arms: i32[] = []
   unionArmRowsOfTy(unionTy, arms)
-  const w = wideArmOfRow(structIndexOfExpr(exprIx, fnIx), arms)
+  const row = structIndexOfExpr(exprIx, fnIx)
+  if row < 0 || row >= sHeapIdx.length || armsHoldHeap(arms, sHeapIdx[row]) {
+    return -1
+  }
+  const st = nonNullTy(recArmDeliveredTy(nnIx, nodeTyAt(nnIx, fnIx)))
+  const w = ruledArmOfRow(row, st, arms, unionTy)
+  if w == -2 { misarmedBoxFail(st, unionTy, exprIx) }
   return if w >= 0 && w < uTags.length { uTags[w] } else { -1 }
 }
 

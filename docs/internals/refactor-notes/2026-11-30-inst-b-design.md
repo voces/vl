@@ -80,7 +80,7 @@ them.
 | a node's type | `nodeTyIxOf` on the clone (mono recorded each clone node's type: `monoPinnedTyOf`, `monoExprMake`) | `instTy` through the frame hook |
 | `is` target | `isVarTyIxOf` on a reminted `is` (`monoReIsExpr`, `monoSubstIsExpr`) | `instTy` on the template's `is` through `nodeTyIsReadFn` |
 | the cast arm | `asCastArmOf(ix, ibFnIx)` and `numCastKindOf` over the clone's operand | the same functions, with the operand read through `instTy` |
-| result signature | `resultTy`: `fRecRetTy[pos]` / `fnCheckedRetTy(pos)`, recorded per slot from the clone | the slot's key's settled result (`elabKeyResultOf(slotKey[pos])`), else the substituted declared result |
+| result signature | `resultTy`: `fRecRetTy[pos]` / `fnCheckedRetTy(pos)`, recorded per slot from the clone; for an un-annotated result, the return annotation mono mints from `elabRetOf` (`monoInstanceRet`) | the instance's own closed values (`elabValuesResultOf`) where they contradict a closed substituted template result, the same rule `instTy` follows for nodes; else the key's settled result (`elabKeyResultOf(slotKey[pos])`); else the substituted declared result. D18078 is this row: the template's `-l[0]` over `(T \| i32)` is a closed `i32`, and the `f64` instance's own values are refused against it |
 | parameter types | `calleeParamTy` → `paramCheckedTy` → `scopeTyAt` | `instTy(p, calleePos)`, class 1's owner frame |
 | argument and print conversions | the plan reads both sides' clone types | both sides through `instTy` at their own slots |
 | call targets | `monoCloneGenericCalls`, `monoCallInstByName`: each instance's own `Call` node renamed to `f$N` | a call in a template body resolves to the slot of the instance its elaboration key names (`elabWalkKeyOf` at the call, mapped by a new `slotOfKey`, the inverse of `slotKey`); no node is renamed |
@@ -243,7 +243,7 @@ Each stage proves on its own: identity where it claims identity (B0, B2), and th
   - D18094;
   - every `tests/cases` program;
   - the corpus: `regress.vl` 0 runs → not-runs, 0 → silent.
-- **D18078** stays outside INST (likely BUILT B1, unverified; coordinator ruling).
+- **D18078 (B1):** the result-signature row of §3 (C5 at the result reader; coordinator ruling 2026-11-30, option (c)). It must print `-2.5`, and its grading list keeps running.
 - **I3's, marked I3, not B1's:**
   - D18062, D18098 and D18098a;
   - CENSUS's `maker-row-per-call.matrix.vl`: the `one_instance` cell flips with the two-instance

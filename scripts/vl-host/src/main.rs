@@ -4717,22 +4717,6 @@ fn compile_vl_instance(
             set.call(&mut store, 1)?;
         }
     }
-    // `$VL_IR_PREBUILD=1`: every function's IR is built before any is emitted and each claim
-    // compares its build with that one (W1a's shadow, `setIrPrebuild`); its rows print under
-    // `$VL_IR_SHADOW`. A seed without the export ignores it.
-    if std::env::var("VL_IR_PREBUILD").is_ok_and(|v| v == "1") {
-        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setIrPrebuild") {
-            set.call(&mut store, 1)?;
-        }
-    }
-    // `$VL_IR_FACTS_TWICE=1`: an optimised build compiles twice, compile 1 gathering the IR's
-    // facts for compile 2 (`setIrFactsTwice`), as a fact-reading pass will. Measures what that
-    // costs before any pass reads them. A seed without the export ignores it.
-    if std::env::var("VL_IR_FACTS_TWICE").is_ok_and(|v| v == "1") {
-        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setIrFactsTwice") {
-            set.call(&mut store, 1)?;
-        }
-    }
     // `$VL_IR_REQUIRE_CLAIM=1`: a function or start body the IR does not claim fails instead of
     // lowering through legacy. Refused on an old seed, which would build legacy's bytes and pass.
     if std::env::var("VL_IR_REQUIRE_CLAIM").is_ok_and(|v| !v.is_empty() && v != "0") {
