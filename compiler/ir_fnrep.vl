@@ -170,6 +170,8 @@ import {
 import { Call, Ident, LetDecl, P, Param, i32ToStr, nodeAt } from "./ast"
 import { identDeclOf } from "./symbols"
 import { tyReachesFuncD } from "./emit_obj_lit_fits"
+import { tyMapValOfHeld, tyPeelNul, tyStepElem } from "./tyquery"
+import { tyFieldTyOf } from "./check_types"
 import {
   RAtom,
   RBox,
@@ -201,6 +203,7 @@ let ufParent: i32[] = []
 let ufSize: i32[] = []
 let ufPtee: i32[] = []
 let unitsWalked = 0
+let startsWalked = 0
 let holdsFnMemo: {[i32]: boolean} = Map()
 let repPairDone: {[string]: boolean} = Map()
 // What the walk records for the fixpoint: function creations, calls through a value, direct calls
@@ -235,6 +238,7 @@ export function irFnrepReset() {
   ufSize = []
   ufPtee = []
   unitsWalked = 0
+  startsWalked = 0
   holdsFnMemo = Map()
   repPairDone = Map()
   crPlace = []
@@ -365,9 +369,13 @@ function leafRep(r: i32): boolean {
   return repNodeAt(s) is RClosure || holdsFn(repTyOf(s)) || holdsFn(repTyOf(r))
 }
 
-// The place for `key` holding a value at rep `r`, or -1 where that value is no place.
-function slot(key: string, r: i32): i32 {
-  return if leafRep(r) { placeOf(key) } else { -1 }
+// The place for `key` holding a value at rep `r` and type `ty` (-1 unknown), or -1 where that
+// value is no place. A tagged id's rep is a bare `i32`, so the type, or a move's other side
+// being a place (`otherP`), decides.
+function slot(key: string, r: i32, ty: i32, otherP: i32): i32 {
+  if isContainer(r) { return -1 }
+  if leafRep(r) || otherP >= 0 || holdsFn(ty) { return placeOf(key) }
+  return -1
 }
 
 function keyN(tag: string, a: i32): string { return tag + " " + i32ToStr(a) }
@@ -459,8 +467,18 @@ function varKey(fnPos: i32, v: i32): string { return keyNN("v", fnPos, v) }
 function varPlace(fnPos: i32, f: IrFn, v: i32): i32 {
   if v < 0 || v >= f.irVars.length { return -1 }
   const iv = f.irVars[v]
-  if !holdsFn(iv.vTy) || isContainer(iv.vRep) { return -1 }
+  if isContainer(iv.vRep) || !(holdsFn(iv.vTy) || leafRep(iv.vRep)) {
+    return -1
+  }
   return placeOf(varKey(fnPos, v))
+}
+
+function varTy(f: IrFn, v: i32): i32 {
+  return if v >= 0 && v < f.irVars.length { f.irVars[v].vTy } else { -1 }
+}
+
+function globalTy(f: IrFn, sym: i32): i32 {
+  return f.irGlobalStoreTy[sym] ?? -1
 }
 
 function varRep(f: IrFn, v: i32): i32 {
@@ -481,12 +499,10 @@ function opPlace(fnPos: i32, f: IrFn, o: Opnd): i32 {
 
 // Operand `o` moved into variable `dst`.
 function flowVO(fnPos: i32, f: IrFn, dst: i32, o: Opnd) {
-  return flow(
-    varRep(f, dst),
-    varPlace(fnPos, f, dst),
-    opRep(f, o),
-    opPlace(fnPos, f, o),
-  )
+  const dP = varPlace(fnPos, f, dst)
+  flow(varRep(f, dst), dP, opRep(f, o), opPlace(fnPos, f, o))
+  immCreation(dP, o)
+  return 0
 }
 
 function globalRep(f: IrFn, sym: i32): i32 {
@@ -534,19 +550,58 @@ function armsOf(b: RBox, lists: boolean): i32[] {
   return out
 }
 
-// Reads an element of the list (or box of lists) at `lRep` into `dRep`/`dP`.
-function elemRead(dRep: i32, dP: i32, lRep: i32) {
-  for l in listsOf(lRep) {
+// A read of slot `key` (rep `r`, type `ty`) into `dRep`/`dP`.
+function readSlot(dRep: i32, dP: i32, key: string, r: i32, ty: i32) {
+  return flow(dRep, dP, r, slot(key, r, ty, dP))
+}
+
+// A write of operand `o` into slot `key` (rep `r`, type `ty`); an immediate landing in a function
+// slot is a tagged id's creation.
+function writeSlot(key: string, r: i32, ty: i32, fnPos: i32, f: IrFn, o: Opnd) {
+  const sP = opPlace(fnPos, f, o)
+  const p = slot(key, r, ty, sP)
+  flow(r, p, opRep(f, o), sP)
+  immCreation(p, o)
+  return 0
+}
+
+function immCreation(p: i32, o: Opnd) {
+  if p >= 0 && o is OImm { creation(p, keyN("i", o.oiBits as% i32), false) }
+  return 0
+}
+
+function opTy(f: IrFn, o: Opnd): i32 {
+  return if o is OVar && o.ov >= 0 && o.ov < f.irVars.length { f.irVars[o.ov].vTy } else { -1 }
+}
+
+// The element type of a list held at type `ty`, or -1.
+function elemTy(ty: i32): i32 {
+  return if ty < 0 { -1 } else { tyStepElem(tyPeelNul(ty)) }
+}
+
+function fieldTy(ty: i32, rec: i32, k: i32): i32 {
+  const names = repRecordFieldNames(rec)
+  if ty < 0 || k < 0 || k >= names.length { return -1 }
+  return tyFieldTyOf(tyPeelNul(ty), names[k])
+}
+
+// Reads an element of the list (or box of lists) at `lRep`, type `lTy`, into `dRep`/`dP`.
+function elemRead(dRep: i32, dP: i32, lRep: i32, lTy: i32) {
+  const ls = listsOf(lRep)
+  for l in ls {
     const n = repNodeAt(l)
-    if n is RList { flow(dRep, dP, n.rlsElem, slot(keyN("e", l), n.rlsElem)) }
+    const t = if ls.length == 1 && l == strip(lRep) { elemTy(lTy) } else { -1 }
+    if n is RList { readSlot(dRep, dP, keyN("e", l), n.rlsElem, t) }
   }
   return 0
 }
 
-function elemWrite(lRep: i32, sRep: i32, sP: i32) {
-  for l in listsOf(lRep) {
+function elemWrite(lRep: i32, lTy: i32, fnPos: i32, f: IrFn, o: Opnd) {
+  const ls = listsOf(lRep)
+  for l in ls {
     const n = repNodeAt(l)
-    if n is RList { flow(n.rlsElem, slot(keyN("e", l), n.rlsElem), sRep, sP) }
+    const t = if ls.length == 1 && l == strip(lRep) { elemTy(lTy) } else { -1 }
+    if n is RList { writeSlot(keyN("e", l), n.rlsElem, t, fnPos, f, o) }
   }
   return 0
 }
@@ -556,44 +611,48 @@ function mapVal(mRep: i32): i32 {
   return if n is RMap { n.rmVal } else { -1 }
 }
 
-function valRead(dRep: i32, dP: i32, mRep: i32) {
+function valRead(dRep: i32, dP: i32, mRep: i32, mTy: i32) {
   const v = mapVal(mRep)
-  if v >= 0 { flow(dRep, dP, v, slot(keyN("m", strip(mRep)), v)) }
+  const t = if mTy < 0 { -1 } else { tyMapValOfHeld(mTy) }
+  if v >= 0 { readSlot(dRep, dP, keyN("m", strip(mRep)), v, t) }
   return 0
 }
 
-function valWrite(mRep: i32, sRep: i32, sP: i32) {
+function valWrite(mRep: i32, mTy: i32, fnPos: i32, f: IrFn, o: Opnd) {
   const v = mapVal(mRep)
-  if v >= 0 { flow(v, slot(keyN("m", strip(mRep)), v), sRep, sP) }
+  const t = if mTy < 0 { -1 } else { tyMapValOfHeld(mTy) }
+  if v >= 0 { writeSlot(keyN("m", strip(mRep)), v, t, fnPos, f, o) }
   return 0
 }
 
-function fieldRead(dRep: i32, dP: i32, rec: i32, k: i32) {
+function fieldRead(dRep: i32, dP: i32, rec: i32, k: i32, rTy: i32) {
   const ks = repNodeKids(rec)
   if k >= 0 && k < ks.length {
-    flow(dRep, dP, ks[k], slot(keyNN("f", rec, k), ks[k]))
+    readSlot(dRep, dP, keyNN("f", rec, k), ks[k], fieldTy(rTy, rec, k))
   }
   return 0
 }
 
-function fieldWrite(rec: i32, k: i32, sRep: i32, sP: i32) {
+function fieldWrite(rec: i32, k: i32, rTy: i32, fnPos: i32, f: IrFn, o: Opnd) {
   const ks = repNodeKids(rec)
   if k >= 0 && k < ks.length {
-    flow(ks[k], slot(keyNN("f", rec, k), ks[k]), sRep, sP)
+    writeSlot(keyNN("f", rec, k), ks[k], fieldTy(rTy, rec, k), fnPos, f, o)
   }
   return 0
 }
 
 // A field read whose field the IR does not name (a bundle pick, a shared or narrowed read): every
 // field of the record arms of `cRep` at the destination's rep.
-function fieldReadByRep(dRep: i32, dP: i32, cRep: i32, kind: string) {
+function fieldReadByRep(dRep: i32, dP: i32, cRep: i32, cTy: i32, kind: string) {
   let hit = false
-  for rec in recordsOf(cRep) {
+  const rs = recordsOf(cRep)
+  for rec in rs {
+    const t = if rs.length == 1 && rec == strip(cRep) { cTy } else { -1 }
     const ks = repNodeKids(rec)
     let k = 0
     while k < ks.length {
       if strip(ks[k]) == strip(dRep) {
-        fieldRead(dRep, dP, rec, k)
+        fieldRead(dRep, dP, rec, k, t)
         hit = true
       }
       k = k + 1
@@ -603,26 +662,41 @@ function fieldReadByRep(dRep: i32, dP: i32, cRep: i32, kind: string) {
   return 0
 }
 
-function fieldWriteByRep(cRep: i32, sRep: i32, sP: i32, kind: string) {
+function fieldWriteByRep(
+  cRep: i32,
+  cTy: i32,
+  fnPos: i32,
+  f: IrFn,
+  o: Opnd,
+  kind: string,
+) {
   let hit = false
-  for rec in recordsOf(cRep) {
+  const sRep = opRep(f, o)
+  const rs = recordsOf(cRep)
+  for rec in rs {
+    const t = if rs.length == 1 && rec == strip(cRep) { cTy } else { -1 }
     const ks = repNodeKids(rec)
     let k = 0
     while k < ks.length {
       if strip(ks[k]) == strip(sRep) {
-        fieldWrite(rec, k, sRep, sP)
+        fieldWrite(rec, k, t, fnPos, f, o)
         hit = true
       }
       k = k + 1
     }
   }
-  if !hit && sP >= 0 { unkeyed(kind) }
+  if !hit && opPlace(fnPos, f, o) >= 0 { unkeyed(kind) }
   return 0
 }
 
-// Records a call through the value in operand `fo`, `today` saying how it is lowered now.
+// Records a call through the value in operand `fo`, `today` saying how it is lowered now. A tag
+// dispatch's operand is a function id whatever type its temp carries.
 function valueCall(fnPos: i32, f: IrFn, fo: Opnd, today: string) {
-  const p = opPlace(fnPos, f, fo)
+  const tagVar = today == "tag"
+    && fo is OVar
+    && fo.ov >= 0
+    && fo.ov < f.irVars.length
+  const p = if tagVar && fo is OVar { placeOf(varKey(fnPos, fo.ov)) } else { opPlace(fnPos, f, fo) }
   if p < 0 {
     unkeyed(today + " call callee")
     return 0
@@ -740,11 +814,11 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
       while i < r.mcEnv.length {
         const o = r.mcEnv[i]
         const sr = opRep(f, o)
-        flow(sr, slot(keyNN("s", r.mcFn, i), sr), sr, opPlace(fnPos, f, o))
+        writeSlot(keyNN("s", r.mcFn, i), sr, opTy(f, o), fnPos, f, o)
         i = i + 1
       }
     }
-    REnvGet => flow(dRep, dP, dRep, slot(keyNN("s", fnPos, r.evSlot), dRep))
+    REnvGet => readSlot(dRep, dP, keyNN("s", fnPos, r.evSlot), dRep, varTy(f, dst))
     // Calls.
     RCall => directCall(fnPos, f, id, dst, r)
     RCallRef => valueCall(fnPos, f, r.crFn, "value")
@@ -789,15 +863,15 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     }
     RGlobalGet => {
       const g = globalRep(f, r.ggSym)
-      flow(dRep, dP, g, slot(keyN("g", r.ggSym), g))
+      readSlot(dRep, dP, keyN("g", r.ggSym), g, globalTy(f, r.ggSym))
     }
     // Records.
     RGetField => {
       const rec = strip(opRep(f, r.gfV))
       if repNodeAt(rec) is RRecord {
-        fieldRead(dRep, dP, rec, r.gfIx)
+        fieldRead(dRep, dP, rec, r.gfIx, opTy(f, r.gfV))
       } else {
-        fieldReadByRep(dRep, dP, rec, "RGetField")
+        fieldReadByRep(dRep, dP, rec, opTy(f, r.gfV), "RGetField")
       }
     }
     RMakeRec => {
@@ -810,12 +884,7 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
         let i = 0
         while i < stashAt.length {
           if stashAt[i] == r.mrAt {
-            fieldWrite(
-              rec,
-              stashFi[i],
-              opRep(f, stashOp[i]),
-              opPlace(fnPos, f, stashOp[i]),
-            )
+            fieldWrite(rec, stashFi[i], varTy(f, dst), fnPos, f, stashOp[i])
           }
           i = i + 1
         }
@@ -824,7 +893,7 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
         while i < r.mrFields.length {
           const k = if i < r.mrLayout.length { r.mrLayout[i] } else { i }
           const o = r.mrFields[i]
-          fieldWrite(rec, k, opRep(f, o), opPlace(fnPos, f, o))
+          fieldWrite(rec, k, varTy(f, dst), fnPos, f, o)
           i = i + 1
         }
       }
@@ -837,30 +906,28 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     RRecMember => {
       const rec = strip(opRep(f, r.rmbV))
       if repNodeAt(rec) is RRecord {
-        fieldRead(dRep, dP, rec, r.rmbField)
+        fieldRead(dRep, dP, rec, r.rmbField, opTy(f, r.rmbV))
       } else {
-        fieldReadByRep(dRep, dP, rec, "RRecMember")
+        fieldReadByRep(dRep, dP, rec, opTy(f, r.rmbV), "RRecMember")
       }
     }
-    RBoxField => fieldReadByRep(dRep, dP, opRep(f, r.bfV), "RBoxField")
+    RBoxField => fieldReadByRep(dRep, dP, opRep(f, r.bfV), -1, "RBoxField")
     RSharedRead => {
       const c = if r.srGlobal >= 0 { globalRep(f, r.srGlobal) } else { opRep(f, r.srV) }
-      fieldReadByRep(dRep, dP, c, "RSharedRead")
+      fieldReadByRep(dRep, dP, c, -1, "RSharedRead")
     }
     RSharedFieldSet => {
       const c = if r.shGlobal >= 0 { globalRep(f, r.shGlobal) } else { opRep(f, r.shR) }
-      for o in r.shVs {
-        fieldWriteByRep(c, opRep(f, o), opPlace(fnPos, f, o), "RSharedFieldSet")
-      }
+      for o in r.shVs { fieldWriteByRep(c, -1, fnPos, f, o, "RSharedFieldSet") }
     }
     // Today's bundle: a field read of the bundle record.
-    RBundlePick => fieldReadByRep(dRep, dP, opRep(f, r.bpV), "RBundlePick")
-    RHandPick => fieldReadByRep(dRep, dP, opRep(f, r.hpV), "RHandPick")
-    RHolderPick => fieldReadByRep(dRep, dP, opRep(f, r.hkV), "RHolderPick")
-    RResultPick => fieldReadByRep(dRep, dP, opRep(f, r.rkV), "RResultPick")
+    RBundlePick => fieldReadByRep(dRep, dP, opRep(f, r.bpV), opTy(f, r.bpV), "RBundlePick")
+    RHandPick => fieldReadByRep(dRep, dP, opRep(f, r.hpV), opTy(f, r.hpV), "RHandPick")
+    RHolderPick => fieldReadByRep(dRep, dP, opRep(f, r.hkV), opTy(f, r.hkV), "RHolderPick")
+    RResultPick => fieldReadByRep(dRep, dP, opRep(f, r.rkV), opTy(f, r.rkV), "RResultPick")
     // Lists.
-    RListGet => elemRead(dRep, dP, opRep(f, r.lgV))
-    RListPop => elemRead(dRep, dP, opRep(f, r.lqV))
+    RListGet => elemRead(dRep, dP, opRep(f, r.lgV), opTy(f, r.lgV))
+    RListPop => elemRead(dRep, dP, opRep(f, r.lqV), opTy(f, r.lqV))
     RListPush => {
       const lr = match r.lpV {
         PStaged => stagedRep(f, r.lpV.pstNode)
@@ -868,7 +935,12 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
         OImm => r.lpV.oiRep
         OStr => r.lpV.osRep
       }
-      elemWrite(lr, opRep(f, r.lpX), opPlace(fnPos, f, r.lpX))
+      const lt = match r.lpV {
+        PStaged => stagedTy(f, r.lpV.pstNode)
+        OVar => varTy(f, r.lpV.ov)
+        OImm | OStr => -1
+      }
+      elemWrite(lr, lt, fnPos, f, r.lpX)
     }
     RListPushMany => joinReps(opRep(f, r.pmV), opRep(f, r.pmL))
     RListCat => {
@@ -880,9 +952,9 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     }
     RListSlice => joinReps(dRep, opRep(f, r.scV))
     RMakeList => {
-      for o in r.mlElems { elemWrite(dRep, opRep(f, o), opPlace(fnPos, f, o)) }
+      for o in r.mlElems { elemWrite(dRep, varTy(f, dst), fnPos, f, o) }
     }
-    RListNew => elemWrite(dRep, opRep(f, r.lnFill), opPlace(fnPos, f, r.lnFill))
+    RListNew => elemWrite(dRep, varTy(f, dst), fnPos, f, r.lnFill)
     RSpread => {
       for o in r.spSrcs {
         const sr = opRep(f, o)
@@ -890,29 +962,32 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
         if ls.length > 0 {
           for l in ls { joinReps(dRep, l) }
         } else {
-          elemWrite(dRep, sr, opPlace(fnPos, f, o))
+          elemWrite(dRep, varTy(f, dst), fnPos, f, o)
         }
       }
     }
     // Maps.
     RMapGet => {
       const m = if r.mtSym >= 0 { globalRep(f, r.mtSym) } else { opRep(f, r.mtLoc) }
-      valRead(dRep, dP, m)
+      const mt = if r.mtSym >= 0 { globalTy(f, r.mtSym) } else { opTy(f, r.mtLoc) }
+      valRead(dRep, dP, m, mt)
     }
     RMapGetOr => {
       const m = if r.mgSym >= 0 { globalRep(f, r.mgSym) } else { opRep(f, r.mgLoc) }
-      valRead(dRep, dP, m)
+      const mt = if r.mgSym >= 0 { globalTy(f, r.mgSym) } else { opTy(f, r.mgLoc) }
+      valRead(dRep, dP, m, mt)
       flowVO(fnPos, f, dst, r.mgDef)
     }
     RMapSet => {
       const m = if r.msSym >= 0 { globalRep(f, r.msSym) } else { opRep(f, r.msLoc) }
-      valWrite(m, opRep(f, r.msVal), opPlace(fnPos, f, r.msVal))
+      const mt = if r.msSym >= 0 { globalTy(f, r.msSym) } else { opTy(f, r.msLoc) }
+      valWrite(m, mt, fnPos, f, r.msVal)
       if r.msPark { park(fnPos, f, r.msVal) }
     }
     RMapOp => {
       if r.mpOp == "set" && r.mpArgs.length >= 3 {
         const o = r.mpArgs[2]
-        valWrite(opRep(f, r.mpArgs[0]), opRep(f, o), opPlace(fnPos, f, o))
+        valWrite(opRep(f, r.mpArgs[0]), opTy(f, r.mpArgs[0]), fnPos, f, o)
       }
     }
     RMapIter => {
@@ -924,7 +999,9 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
             const n = repNodeAt(l)
             if n is RList {
               const e = n.rlsElem
-              flow(e, slot(keyN("e", l), e), v, slot(keyN("m", strip(m)), v))
+              const vt = tyMapValOfHeld(opTy(f, r.miV))
+              const vp = slot(keyN("m", strip(m)), v, vt, -1)
+              flow(e, slot(keyN("e", l), e, vt, vp), v, vp)
             }
           }
         }
@@ -1008,6 +1085,12 @@ function stagedRep(f: IrFn, nd: i32): i32 {
   return if n is SLet { varRep(f, n.lDst) } else { -1 }
 }
 
+function stagedTy(f: IrFn, nd: i32): i32 {
+  if nd < 0 || nd >= f.irNodes.length { return -1 }
+  const n = f.irNodes[nd]
+  return if n is SLet { varTy(f, n.lDst) } else { -1 }
+}
+
 // Statement `n` at node `id`; nested bodies are walked by the caller.
 function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
   match n {
@@ -1016,17 +1099,15 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
     SAssign => flowVO(fnPos, f, n.asDst, n.asSrc)
     SSetField => {
       const rec = strip(opRep(f, n.sfV))
-      const sr = opRep(f, n.sfSrc)
-      const sp = opPlace(fnPos, f, n.sfSrc)
       if repNodeAt(rec) is RRecord {
-        fieldWrite(rec, n.sfIx, sr, sp)
+        fieldWrite(rec, n.sfIx, opTy(f, n.sfV), fnPos, f, n.sfSrc)
       } else {
-        fieldWriteByRep(rec, sr, sp, "SSetField")
+        fieldWriteByRep(rec, opTy(f, n.sfV), fnPos, f, n.sfSrc, "SSetField")
       }
       if n.sfPark { park(fnPos, f, n.sfSrc) }
     }
     SListSet => {
-      elemWrite(opRep(f, n.lsV), opRep(f, n.lsSrc), opPlace(fnPos, f, n.lsSrc))
+      elemWrite(opRep(f, n.lsV), opTy(f, n.lsV), fnPos, f, n.lsSrc)
       park(fnPos, f, n.lsSrc)
     }
     SCellSet => {
@@ -1036,22 +1117,12 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
     }
     SGlobalSet => {
       const g = globalRep(f, n.gsSym)
-      flow(
-        g,
-        slot(keyN("g", n.gsSym), g),
-        opRep(f, n.gsSrc),
-        opPlace(fnPos, f, n.gsSrc),
-      )
+      writeSlot(keyN("g", n.gsSym), g, globalTy(f, n.gsSym), fnPos, f, n.gsSrc)
     }
     SReturn => {
       if n.rtHas {
         const rr = f.irRetRep
-        flow(
-          rr,
-          slot(keyN("r", fnPos), rr),
-          opRep(f, n.rtV),
-          opPlace(fnPos, f, n.rtV),
-        )
+        writeSlot(keyN("r", fnPos), rr, f.irRetTy, fnPos, f, n.rtV)
       }
     }
     SBlock => {
@@ -1063,13 +1134,14 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
     }
     SForIn => {
       const lr = opRep(f, n.xfList)
+      const lt = opTy(f, n.xfList)
       const m = mapVal(lr)
       if m >= 0 {
         for v in [n.xfVar, n.xfVar2] {
-          valRead(varRep(f, v), varPlace(fnPos, f, v), lr)
+          valRead(varRep(f, v), varPlace(fnPos, f, v), lr, lt)
         }
       } else {
-        elemRead(varRep(f, n.xfVar), varPlace(fnPos, f, n.xfVar), lr)
+        elemRead(varRep(f, n.xfVar), varPlace(fnPos, f, n.xfVar), lr, lt)
       }
     }
     SCoalBox => {
@@ -1145,6 +1217,13 @@ function varSlot(f: IrFn, v: i32): i32 {
   return if v >= 0 && v < f.irVars.length { f.irVars[v].vSlot } else { -1 }
 }
 
+// Walks a claimed start body (the single start or an init function's), each at its own negative
+// position, so no two share a variable's place.
+export function irFnrepStart(f: IrFn) {
+  startsWalked = startsWalked + 1
+  return irFnrepUnit(0 - startsWalked, f)
+}
+
 // The shadow's rows once every unit is walked.
 export function irFnrepFinish(): string[] {
   let classes = 0
@@ -1189,7 +1268,9 @@ export function irFnrepFinish(): string[] {
   const rows: string[] = []
   rows.push(
     "fnrep summary units="
-      + i32ToStr(unitsWalked)
+      + i32ToStr(unitsWalked - startsWalked)
+      + " starts="
+      + i32ToStr(startsWalked)
       + " places="
       + i32ToStr(ufParent.length)
       + " classes="
