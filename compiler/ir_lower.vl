@@ -348,6 +348,7 @@ import {
   irFnNew,
   irNoTailEffHas,
   irNoTailHas,
+  irPushBodies,
   irPushRecvAt,
   irRhsOpnds,
   irSigOf,
@@ -1666,6 +1667,91 @@ function retPassedVar(r: Rhs): i32 {
   return if next != null && next is OVar { next.ov } else { -1 }
 }
 
+// By node, whether its statement keeps K1's stack path: one holding a node that stages the temps
+// pending below what it writes (`stagesLeads`). The debt D18105 holds until a per-statement
+// staging plan reads a temp's local in that order.
+let lwStackStmtAt: boolean[] = []
+// Whether the node being lowered is in such a statement.
+let lwStackStmt = false
+
+// Marks each node of `f` whose statement holds a staging node (`stagesLeads`), nested bodies
+// included.
+function markStackStmts(f: IrFn) {
+  lwStackStmtAt = []
+  for _n in f.irNodes { lwStackStmtAt.push(false) }
+  return markRuns(f, f.irBody, false)
+}
+
+// Marks body `b` statement by statement: a run from a node where a statement span opens to that
+// span's last node, staged when `inherit` or any node in it (or below it) stages.
+function markRuns(f: IrFn, b: i32[], inherit: boolean) {
+  let i = 0
+  while i < b.length {
+    let j = i
+    for s in f.irSpansAt[b[i]] ?? [] {
+      const last = if s < f.irSpanLast.length { f.irSpanLast[s] } else { -1 }
+      let k = i
+      while k < b.length && b[k] != last { k = k + 1 }
+      if k < b.length && k > j { j = k }
+    }
+    let staged = inherit
+    let x = i
+    while x <= j && !staged {
+      staged = stagesDeep(f, b[x])
+      x = x + 1
+    }
+    x = i
+    while x <= j {
+      markDeep(f, b[x], staged)
+      x = x + 1
+    }
+    i = j + 1
+  }
+  return 0
+}
+
+// Whether node `id` or any node in the bodies it holds stages (`stagesLeads`).
+function stagesDeep(f: IrFn, id: i32): boolean {
+  if id < 0 || id >= f.irNodes.length { return false }
+  if stagesLeads(f.irNodes[id]) { return true }
+  const bodies: i32[][] = []
+  const pos: i32[] = []
+  irPushBodies(f, id, bodies, pos)
+  for bd in bodies {
+    for c in bd {
+      if stagesDeep(f, c) { return true }
+    }
+  }
+  return false
+}
+
+// Marks node `id` and the nodes it holds: all staged when `staged`, else each held body by its
+// own statements.
+function markDeep(f: IrFn, id: i32, staged: boolean) {
+  if id < 0 || id >= lwStackStmtAt.length { return 0 }
+  lwStackStmtAt[id] = staged
+  const bodies: i32[][] = []
+  const pos: i32[] = []
+  irPushBodies(f, id, bodies, pos)
+  for bd in bodies { markRuns(f, bd, staged) }
+  return 0
+}
+
+// Whether node `n` stages the temps pending below what it writes (`stageLeadOf`): an `if`, a `??`
+// box, an int switch, an arm site, a stash or stage effect, a store with lead operands.
+function stagesLeads(n: IrNode): boolean {
+  if n is SIf || n is SCoalBox || n is SIntSwitch || n is SArmSite {
+    return true
+  }
+  if n is SEffect && stagingEffect(n.efRhs) { return true }
+  return storeLeadOpnds(n, -1).length > 0
+}
+
+// Whether effect right-hand side `r` stages the temps pending below it.
+function stagingEffect(r: Rhs): boolean {
+  return r is RTagStash || r is RUnionStage || r is RStashSet
+}
+
 // Whether a try left temps a legacy tail re-derived that no earlier try kept; each is marked kept
 // for the next try. The kept set only grows, so the tries end.
 function tempsRetry(): boolean {
@@ -1793,7 +1879,9 @@ function tempGlobalValtype(v: i32): u8[] {
 // Whether temp `v` takes no local under `IR_TEMPS_AS_LOCALS` (`tempSlotFor`), asked before its
 // writer runs.
 function tempNoLocal(v: i32): boolean {
-  if !IR_TEMPS_AS_LOCALS || gConstExprEmit || lwNoTempLocals { return true }
+  if !IR_TEMPS_AS_LOCALS || gConstExprEmit || lwNoTempLocals || lwStackStmt {
+    return true
+  }
   if v < 0 || v >= lw.irVars.length { return true }
   // A closure call's head leaves its env on the stack for its `RCallRef`, no value of its own.
   if isTemp(v) && tempRhs(v) is RCallRefHead { return true }
@@ -6912,10 +7000,12 @@ function body(b0: i32[], tail0: boolean, out0: i32, keepTop: boolean): i32[] {
       // A valueless `return` after a call in its tail form writes nothing.
       if !(i > 0 && callReturns(b, i - 1)) {
         const tl = ft[top] && i == b.length - 1 || callReturns(b, i)
+        lwStackStmt = id < lwStackStmtAt.length && lwStackStmtAt[id]
         const k = ifOpen(id, pending, tl)
         if k == IF_NOT {
           node(id, pending, tl, if i == b.length - 1 { fo[top] } else { -1 })
         }
+        lwStackStmt = false
         if k == IF_ELSE || k == IF_VALUED {
           const n = lw.irNodes[id]
           if n is SIf {
@@ -8979,6 +9069,7 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwBuiltNow = []
   lwTempBuilt = []
   lwTempLeft = []
+  lwStackStmt = false
   lwVarHeaps = []
   lwRepHeaps = Map()
   lwSlotHeaps = []
@@ -9297,7 +9388,10 @@ export function irLowerClaim(
   if gTestClaimRefusal == 1 {
     emitFail("emitProgram: test claim refusal before the body")
   }
-  if IR_TEMPS_AS_LOCALS { keepTailCallTemps(f) }
+  if IR_TEMPS_AS_LOCALS {
+    keepTailCallTemps(f)
+    markStackStmts(f)
+  }
   let got = entry(f, ctx)
   while tempsRetry() {
     while dfeCallee.length > callees0 { dfeCallee.pop() }
