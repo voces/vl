@@ -1,0 +1,54 @@
+// The report over one gen_fnval.ts run: every cell the oracle does not AGREE with, by verdict, its
+// axis tuple and the compiler's first message, then how often each axis value is in a failing cell.
+//
+//   deno run -A scripts/oracle/fnval_report.ts <cases> <out> <verdicts.jsonl> [--tsv FILE]
+// `--tsv` writes `verdict<TAB>tuple<TAB>message` per failing cell, sorted, for a baseline to read.
+
+import { AXES, type Axis } from "./gen_fnval.ts";
+
+const [cases, out, verdicts] = Deno.args;
+const flag = (n: string) => { const i = Deno.args.indexOf(n); return i >= 0 ? Deno.args[i + 1] : ""; };
+const names = Object.keys(AXES) as Axis[];
+
+// A compiler message without its path and position, so two cells failing alike read alike.
+function messageOf(cell: string): string {
+  let err = "";
+  try { err = Deno.readTextFileSync(`${out}/${cell}.vl.err`); } catch { return ""; }
+  const lines = err.split("\n").map((l) => l.trim());
+  const line = lines.find((l) => /\.vl:\d+:\d+: /.test(l)) ?? lines.find((l) => /^(emitProgram:|wasm trap:)/.test(l)) ?? lines[0];
+  return line.replace(/^.*?\.vl:\d+:\d+: /, "").replace(/inside `[^`]+`/, "inside _").slice(0, 160);
+}
+
+const rows: { verdict: string; tuple: string; msg: string }[] = [];
+let total = 0;
+for (const l of Deno.readTextFileSync(verdicts).split("\n").filter((l) => l.trim())) {
+  const r = JSON.parse(l);
+  const cell = String(r.cell);
+  if (!cell.startsWith("fv_")) continue;
+  total++;
+  if (r.verdict === "AGREE") continue;
+  rows.push({ verdict: String(r.verdict), tuple: cell.slice(3), msg: messageOf(cell) });
+}
+rows.sort((a, b) => (a.verdict + a.tuple).localeCompare(b.verdict + b.tuple));
+
+const by = new Map<string, number>();
+for (const r of rows) by.set(r.verdict, (by.get(r.verdict) ?? 0) + 1);
+console.log(`fnval: ${total} cells, ${total - rows.length} AGREE, ` + [...by].map(([v, n]) => `${v} ${n}`).join(", "));
+for (const r of rows) console.log(`  ${r.verdict.padEnd(13)} ${r.tuple}\n    ${r.msg}`);
+
+// Each axis value's share of the failing cells, against its share of all cells.
+if (rows.length > 0) {
+  const all = new Map<string, number>(), bad = new Map<string, number>();
+  for (const e of Deno.readDirSync(cases)) {
+    if (!e.name.startsWith("fv_")) continue;
+    e.name.slice(3, -3).split("-").forEach((v, i) => { const k = `${names[i]}=${v}`; all.set(k, (all.get(k) ?? 0) + 1); });
+  }
+  for (const r of rows) r.tuple.split("-").forEach((v, i) => { const k = `${names[i]}=${v}`; bad.set(k, (bad.get(k) ?? 0) + 1); });
+  console.log("fnval: failing cells per axis value (failing / cells)");
+  for (const a of names) {
+    const vs = AXES[a].map((v) => `${v} ${bad.get(`${a}=${v}`) ?? 0}/${all.get(`${a}=${v}`) ?? 0}`);
+    console.log(`  ${a.padEnd(9)} ${vs.join("  ")}`);
+  }
+}
+const tsv = flag("--tsv");
+if (tsv) Deno.writeTextFileSync(tsv, rows.map((r) => `${r.verdict}\t${r.tuple}\t${r.msg}`).join("\n") + (rows.length ? "\n" : ""));
