@@ -223,7 +223,7 @@ class NullOut { constructor(public v: Val = null) {} }
 // `unset`: a `let` with no initialiser not yet assigned, whose read traps (D14360, D16023); a
 // module one is assigned only by a top-level statement (`modUnset`), not by a function it calls.
 type Box = { v: Val; ty: Ty | null; mut: boolean; tree?: Expr; init?: Expr; arm?: string; unset?: boolean; modUnset?: boolean };
-type TyDef = { params: string[]; ty: Ty; nominal?: boolean };
+type TyDef = { params: string[]; ty: Ty; nominal?: boolean; bound?: boolean };
 
 // Whether a body holds a `return` with a value, outside the lambdas and functions it declares.
 const valueReturns = new WeakMap<object, boolean>();
@@ -1099,6 +1099,24 @@ export class Interp {
     }
   }
 
+  // The arm of `st` that is a type parameter bound to a map or record type `v` belongs to, when
+  // `st` is a union holding one.
+  boundParamArm(st: Ty | null, v: Val, env: Env): Ty | null {
+    if (!st || st.k !== "union" || !(v instanceof VMap || v instanceof Rec)) return null;
+    // Only where it is the union's one arm of the value's kind; with two, the value's own tag decides.
+    let kinds: Ty[];
+    try { kinds = this.unionArms(st, env).map((a) => this.resolve(a, env)).filter((r) => (r.k === "map" && v instanceof VMap) || (r.k === "rec" && v instanceof Rec)); } catch { return null; }
+    if (kinds.length !== 1) return null;
+    for (const a of st.arms) {
+      if (a.k !== "name" || a.args.length) continue;
+      const d = env.lookupTy(a.name);
+      if (!d || d === "param" || d.params.length || !d.bound) continue;
+      const r = this.resolve(d.ty, env);
+      if ((r.k === "map" && v instanceof VMap) || (r.k === "rec" && v instanceof Rec)) return d.ty;
+    }
+    return null;
+  }
+
   // Whether an `is` compares a float with an integer literal type by value (D3689).
   litByValue = true;
 
@@ -1189,12 +1207,18 @@ export class Interp {
       intArmOf.set(opnd, intArm);
     }
     this.litByValue = !intArm;
+    // Over a box whose arm is a bound type parameter, a map or record answers by that arm's tag:
+    // a structurally fitting type that is not the arm is not it (the instance's exact key).
+    const rv = v instanceof VMap || v instanceof Rec;
+    const st = rv ? this.staticTy(opnd, env) : null;
+    const boxArm = rv ? this.boundParamArm(st, v, env) : null;
+    if (boxArm) { try { return this.canonTy(boxArm, env) === this.canonTy(t, env); } catch { /* by value */ } }
     let hit: boolean;
     try { hit = this.isTest(v, t, env, true); } finally { this.litByValue = true; }
     if (hit) return true;
-    const st = this.staticTy(opnd, env);
-    const u = st ? this.resolve(st, env) : null;
     if (!(v instanceof Rec) || this.resolve(t, env).k !== "rec") return false;
+    const stv = st ?? this.staticTy(opnd, env);
+    const u = stv ? this.resolve(stv, env) : null;
     if (!u || u.k !== "union" || mentionsParam(u, env)) return false;
     const arms = this.unionArms(u, env);
     if (arms.some((a) => this.isTest(v, a, env, true))) return false;
@@ -1747,7 +1771,7 @@ export class Interp {
     try {
       const env = new Env(fn.env);
       // A type parameter the destination binds (D3539) is that type in the body.
-      for (const p of d.tparams) env.types.set(p, bind?.has(p) ? { params: [], ty: bind.get(p)! } : "param");
+      for (const p of d.tparams) env.types.set(p, bind?.has(p) ? { params: [], ty: bind.get(p)!, bound: true } : "param");
       // An argument is typed in the caller's scope, where the callee's type parameters are erased.
       const erased = new Map(d.tparams.map((p) => [p, bind?.get(p) ?? ANY]));
       const argTy = (t: Ty | null) => t && erased.size ? subst(t, erased) : t;
@@ -2451,7 +2475,16 @@ export class Interp {
       // A name with no static type binds by what it holds: a list built at a type, or one whose
       // elements share one numeric width.
       if (!concrete(st) && a.e.k === "id") st = this.heldTy(env.lookup(a.e.name)?.v);
-      if (!concrete(st) || d.tparams.some((t) => mentions(st!, t))) { open(); continue; }
+      // A list literal of constants is its elements' default type's list (`[1]` an `i32[]`).
+      if (!concrete(st) && a.e.k === "list" && a.e.items.length && a.e.items.every((x) => x.k !== "spread" && isConstTree(x))) {
+        const ks = new Set(a.e.items.map((x) => { try { const v = this.eval(x, env, null); return v instanceof Lit ? numKind(litDefault(v)) : null; } catch { return null; } }));
+        const k = ks.size === 1 ? [...ks][0] : null;
+        if (k) st = { k: "list", el: { k: "name", name: k, args: [] } };
+      }
+      // Read in the caller's scope first, so a caller's own bound `V` is not the callee's `V`.
+      const closed = concrete(st) ? this.closeTy(st, env, []) : null;
+      if (!closed) { open(); continue; }
+      st = closed;
       const one = new Map<string, Ty>();
       this.unifyTy(p.ty, st, d.tparams, one, env);
       for (const t of named) if (!one.has(t)) clash.add(t);
