@@ -90,6 +90,8 @@ const TABLE: Record<string, string> = {
   nulTestArmOf: "the arm a null test takes",
   ifJoinPlanOf: "whether a join is a union box (its arm)",
   noRefJoin: "the join of no reference, a constant",
+  spreadWrapIdx: "the wrapper heap of a list kind and row the spread plan already chose",
+  spreadBackIdx: "the backing heap of a list kind and row the spread plan already chose",
   ifLinkYieldsNull: "whether an `if` link's join is nullable",
   coerceKindAt: "the coercion kind at a delivery",
   readOwesNonNullRecover: "whether a read recovers its value non-null",
