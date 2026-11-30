@@ -1,15 +1,14 @@
 // The arm-set shadow (union-unboxing design, U1; compiler/emit_arm_set.vl): the pre-body pass
 // assigns each record delivered into a union its arm by `recArmOf`, and the shadow reports a
-// delivery whose arm differs from the heap-prefix arm the box uses today.
+// delivery whose arm differs from the heap-prefix arm the box uses.
 //
-//   fires  — D18028's witness: `C` into `A | B` takes `A` by the ruling and `B` by heap prefix;
-//            D18073's: `{a, b, c}` into `P | W` takes `P` by the ruling and `W`, its longest
-//            prefix, by heap prefix, plain, through `match` and through a generic.
-//   silent — the same program with fields whose name order makes `A` the prefix, and a `C`
-//            delivered at its declared arm through a width-rewritten return (D16401).
+//   silent — D18028's witness (`C` into `A | B`) and D18073's nested prefix (`{a, b, c}` into
+//            `P | W`): each shape's rows lead with the arm the rule assigns (U2), so the box's arm
+//            is the rule's; likewise a name-order prefix and a width-rewritten return (D16401).
+//   fires  — D18028's witness with the lead turned off (`armLeadOffSet`), the rows back at name
+//            order: the control that keeps the shadow a working detector.
 //
 // Loads the real seed (`build/vl-compiler.wasm`); absent, the suite self-ignores.
-// unfiled: D18073 (filed on COV-CLOS-3's branch; this marker goes when the row lands)
 
 import { COMPILER, exists } from "./support/tree.ts";
 
@@ -19,10 +18,11 @@ const compiled = ignore
   ? undefined
   : new WebAssembly.Module(Deno.readFileSync(COMPILER));
 
-const diffs = (src: string): string[] => {
+const diffs = (src: string, leadOff = false): string[] => {
   const exp = new WebAssembly.Instance(compiled!, {})
     .exports as unknown as Exports;
   exp.armSetShadowSet(1);
+  if (leadOff) exp.armLeadOffSet(1);
   exp.modReset();
   exp.srcReset();
   for (const ch of src) exp.srcPush(ch.codePointAt(0)!);
@@ -45,21 +45,6 @@ print(f(x))
 print(f({ s: "b" }))
 `;
 
-Deno.test({
-  name: "arm-set shadow: fires where the ruled arm is not the heap-prefix arm",
-  ignore,
-  fn() {
-    const got = diffs(WITNESS);
-    if (
-      got.length === 0 || !got.every((d) => d.includes("C into A | B: arm A"))
-    ) {
-      throw new Error(
-        `want rows naming C into A | B at arm A, got ${JSON.stringify(got)}`,
-      );
-    }
-  },
-});
-
 const NESTED = `type P = { a: i32 }
 type W = { a: i32, b: string }
 function arm(u: P | W): string { return match u { P => "P" W => "W" } }
@@ -72,13 +57,28 @@ print(arm(id(c)))
 
 Deno.test({
   name:
-    "arm-set shadow: fires on the nested prefix, the ruled arm a shorter prefix (D18073)",
+    "arm-set shadow: silent where each shape leads with its ruled arm (D18028, D18073)",
   ignore,
   fn() {
-    const got = diffs(NESTED);
-    if (got.length < 2 || !got.every((d) => d.includes("into P | W: arm P"))) {
+    for (const src of [WITNESS, NESTED]) {
+      const got = diffs(src);
+      if (got.length !== 0) {
+        throw new Error(`want no rows, got ${JSON.stringify(got)}`);
+      }
+    }
+  },
+});
+
+Deno.test({
+  name: "arm-set shadow: fires on D18028's witness with the lead turned off",
+  ignore,
+  fn() {
+    const got = diffs(WITNESS, true);
+    if (
+      got.length === 0 || !got.every((d) => d.includes("C into A | B: arm A"))
+    ) {
       throw new Error(
-        `want rows naming P | W at arm P, got ${JSON.stringify(got)}`,
+        `want rows naming C into A | B at arm A, got ${JSON.stringify(got)}`,
       );
     }
   },

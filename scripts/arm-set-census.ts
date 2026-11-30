@@ -35,7 +35,9 @@ const text = (n: number, at: (j: number) => number) => {
   return new TextDecoder().decode(b);
 };
 
-let built = 0, skipped = 0, deliveries = 0;
+let built = 0, skipped = 0, deliveries = 0, conflicts = 0;
+const byCause = [0, 0, 0, 0];
+const conflictFiles: string[] = [];
 const rows: string[] = [];
 for (const f of files) {
   const src = Deno.readTextFileSync(f);
@@ -57,6 +59,12 @@ for (const f of files) {
   }
   built++;
   deliveries += exp.armSetDeliveryCount();
+  const cn = exp.armLeadConflictCount(0);
+  for (let c = 1; c <= 3; c++) byCause[c] += exp.armLeadConflictCount(c);
+  if (cn > 0) {
+    conflicts += cn;
+    conflictFiles.push(`${f}: ${cn}`);
+  }
   for (let i = 0; i < exp.armSetDiffCount(); i++) {
     rows.push(
       `${f}: ${text(exp.armSetDiffLen(i), (j) => exp.armSetDiffAt(i, j))}`,
@@ -64,6 +72,7 @@ for (const f of files) {
   }
 }
 for (const r of rows) console.log(r);
+for (const c of conflictFiles) console.log(`conflict shapes ${c}`);
 console.log(
-  `arm-set census: ${built} built, ${skipped} not built, ${deliveries} record deliveries, ${rows.length} differ from the heap-prefix arm`,
+  `arm-set census: ${built} built, ${skipped} not built, ${deliveries} record deliveries, ${rows.length} differ from the heap-prefix arm, ${conflicts} conflict-set shapes in ${conflictFiles.length} programs (two arms ${byCause[1]}, lifted ${byCause[2]}, itself an arm ${byCause[3]})`,
 );
