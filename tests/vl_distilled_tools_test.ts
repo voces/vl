@@ -616,6 +616,25 @@ Deno.test({
           reps.map((c) => `  "${c}": "out ${c}"`).join(",\n") +
           '\n },\n "generated": 6,\n "meta": {\n  "note": "one representative per behavioural equivalence class of the census; rebuilt by redistil.vl"\n }\n}',
       );
+      // One of the two snapshots that formed block A's six classes splits it only in two: the
+      // corpus would lose representatives, so the rebuild is refused unless it is asked for.
+      const fewer =
+        "block A: 104 cells, 1 snapshots -> 2 representatives (98.08% redundant)\n\n" +
+        "TOTAL: 104 cells -> 2 representatives (98.08% redundant, 52x)\n" +
+        "block A: 2 representatives where the corpus has 6: these snapshots cover fewer runs than formed its classes\n";
+      want(
+        "a re-distil from fewer snapshots",
+        await redistil(["--snapshots", `${census}/g1/a.json`]),
+        1,
+        fewer +
+          "redistil: REFUSED: 1 block(s) would lose representatives. Re-distil only with the covering snapshots the classes were formed from; grade a single new snapshot with regress.vl. --allow-fewer overrides.\n",
+      );
+      want(
+        "--allow-fewer",
+        await redistil(["--snapshots", `${census}/g1/a.json`, "--allow-fewer", "--dry-run"]),
+        0,
+        fewer + "--dry-run: nothing written\n",
+      );
       want(
         "every block skipped",
         await redistil(["--snapshots", `${census}/g1/b.json`]),

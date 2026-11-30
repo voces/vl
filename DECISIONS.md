@@ -13771,6 +13771,10 @@ outside a union, `is` remains exact fit. The evidence is the oracle over 26,562 
 expectation. Ruled by the coordinator after three broader rules broke D3885 or read unnamed
 fields; found by lane COV-IS.
 
+Tier 2 reads the declared type of the binding or parameter, not its flow-narrowed type
+(coordinator ruling, 2026-11-30): `const z: A = x` delivers `z` at `A` even where the check reads
+it as `x`'s wider record, as the oracle answers.
+
 ## Function-value storage is decided once over the whole-program IR, with `Bundle` as the fallback (coordinator ruling, 2026-11-30) — FNREP, P3
 
 **The rule.** A function value's storage (`Direct`, `Tag`, `Closure`, `Bundle`) is decided once, by one
@@ -13894,3 +13898,18 @@ allocation's lowering read its instance type, and the maker PR is in I2's accept
 
 **Ruled by** the coordinator on lane CENSUS's D18098 questions: option (a), and staging option (1).
 The owner may overrule.
+
+## Until I2, a maker's hole lambda delivered at a function type that boxes its parameter and result is refused (coordinator ruling, 2026-11-30) — D18070
+
+A hole lambda an un-annotated maker returns, such as `function deliver() { return (x) => x }`, takes
+its instance at the function type it is delivered at. That is S3.4d's rule, and the instance key
+already holds it. But the instance parameter's lowering reads the template, so a delivery at a type
+boxing both the parameter and the result, such as `(x: i32 | string) => i32 | string` or
+`(x: i32 | null) => i32 | null`, checks clean and builds an invalid module. Until INST I2 makes that
+lowering read the binding, the check refuses exactly that shape (`refuseMakerLambdaBoxDeliveries`,
+`check_maker_lambdas.vl`). The refusal names the two annotations that run today: the lambda's
+parameter, or the maker's result type. The refusal is removed when I2 lands, and the five refused
+cells of `maker-lambda-at-delivered-fn-type.matrix.vl` must then run.
+
+**Ruled by** the coordinator on lane CENSUS's D18070 report, as the same pair as D18098. The owner may
+overrule.

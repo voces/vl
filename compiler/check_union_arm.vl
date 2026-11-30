@@ -1,11 +1,14 @@
 // The arm a union of records assigns a record delivered into it (DECISIONS, the three-tier
 // ruling of D17977): one rule, read by the checker's `is` and `match` and by the emitter's
 // pre-body arm sets.
-import { Call, i32ToStr, nodeAt } from "./ast"
+import { Call, Ident, LetDecl, P, Param, i32ToStr, nodeAt } from "./ast"
 import { wsOrigRetTyOf } from "./check_demands"
 import { nodeTyIxOf } from "./check_node_tys"
 import { assignable } from "./check_relate_core"
 import { rowSlotBound } from "./check_row_param"
+import { peelParenIx } from "./check_write_effects"
+import { identDeclOf } from "./symbols"
+import { slotDroppedAnnTyOf } from "./check_width_slot"
 import {
   T,
   TyArray,
@@ -41,10 +44,13 @@ export function recArmOf(st: i32, unionTy: i32): i32 {
 }
 
 // The static type node `ix`, typed `inst` where it is delivered (-1 for the checker's own type),
-// is delivered at: the record a width rewrite's row slot stands for, or a call's declared return
-// where the rewrite respelled it at the instance's row (D16401), else its type.
+// is delivered at: a name's declared record (tier 2, DECISIONS), the record a width rewrite's row
+// slot stands for, or a call's declared return the rewrite respelled at the instance's row
+// (D16401); else its type.
 export function recArmDeliveredTy(ix: i32, inst: i32): i32 {
   const own = nodeTyIxOf(ix)
+  const decl = recArmDeclaredTy(ix, own)
+  if decl >= 0 { return decl }
   const b = rowSlotBound(own)
   if b >= 0 { return b }
   const n = nodeAt(ix)
@@ -107,4 +113,33 @@ export function recArmMembers(t: i32, out: i32[]) {
       return 0
     }
   }
+}
+
+// The record the binding or parameter name `ix` reads is declared at, where it is another record
+// than `own`, the type the check gave the read; else -1.
+function recArmDeclaredTy(ix: i32, own: i32): i32 {
+  const rx = peelParenIx(ix)
+  if rx < 0 || !(nodeAt(rx) is Ident) || !recArmIsRec(own) { return -1 }
+  const d = identDeclOf(rx)
+  if d < 0 || d >= P.nodes.length { return -1 }
+  const dn = nodeAt(d)
+  const own0 = if dn is LetDecl { dn.letType } else if dn is Param { dn.parType } else { -1 }
+  // A width slot's binding is read at the record it took; its dropped annotation is the declared one.
+  const t = if own0 >= 0 { nodeTyIxOf(own0) } else { slotDroppedAnnTyOf(d) }
+  if !recArmIsRec(t) || t == own || tySame(t, own) { return -1 }
+  return t
+}
+
+function recArmIsRec(t: i32): boolean {
+  return t >= 0 && t < T.tys.length && tyAt(t) is TyObj
+}
+
+// The refusal of a box whose value's layout extends another arm of `u` than `arm`, the one the
+// union's rule assigns it.
+export function recArmMisarmedBoxText(arm: i32, u: i32): string {
+  return "a value delivered at `"
+    + tyToStr(arm)
+    + "` is held as a record whose layout extends another arm of `"
+    + tyToStr(u)
+    + "`, so its box would carry that arm and a test of the union would answer by layout, not by the union's rule"
 }
