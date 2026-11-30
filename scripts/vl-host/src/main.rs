@@ -4710,6 +4710,13 @@ fn compile_vl_instance(
             set.call(&mut store, 1)?;
         }
     }
+    // `$VL_FNREP_SHADOW=1`: FNREP R1's shadow walks every kept unit's function-value places and
+    // banks its class rows, which `$VL_IR_SHADOW` prints. A seed without the export ignores it.
+    if std::env::var("VL_FNREP_SHADOW").is_ok_and(|v| v == "1") {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setFnrepShadow") {
+            set.call(&mut store, 1)?;
+        }
+    }
     // `$VL_IR_SHADOW`: the rows are collected, so lowering also computes the census rows only
     // their reader needs (`row fit`, D18077). A seed without the export ignores it.
     if ir_shadow_on() {

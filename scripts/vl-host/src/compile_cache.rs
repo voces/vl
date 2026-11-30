@@ -58,8 +58,8 @@ const INERT: &[&str] = &[
 /// `VL_ID_SHADOW` prints the identity shadow's rows (its mode 2 also moves the output),
 /// `VL_CHECK_COST` the checker's passes and arena size,
 /// `VL_CLS_CENSUS` prints the classifier phase census, `VL_IR_SHADOW` the IR shadow's rows, and
-/// `VL_IR_GRAPH` adds the IR analyses' rows to them; `VL_INST_SHADOW` adds INST B0's, and moves
-/// the output.
+/// `VL_IR_GRAPH` adds the IR analyses' rows to them, as `VL_FNREP_SHADOW` adds FNREP R1's and
+/// `VL_INST_SHADOW` INST B0's (which also moves the output).
 fn is_bypass(k: &str) -> bool {
     matches!(
         k,
@@ -81,6 +81,7 @@ fn is_bypass(k: &str) -> bool {
             | "VL_IR_SHADOW"
             | "VL_IR_GRAPH"
             | "VL_INST_SHADOW"
+            | "VL_FNREP_SHADOW"
     ) || k.starts_with("VL_PROFILE")
         || k.ends_with("_DUMP")
         || k.ends_with("_EXPLAIN")

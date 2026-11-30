@@ -420,11 +420,14 @@ import {
   fmSeenFns,
   fnAddrTakenAt,
   fnDispNames,
+  fnIdx,
+  fnIdxEnd,
   fnIndexBySid,
   fnMemAddrFoldCount,
   fnNestUsed,
   fnParent,
   fnStmts,
+  fnTableSlot,
   fnUses,
   fnUsesForStart,
   fnUsesNone,
@@ -2122,7 +2125,7 @@ function emitStartFnCode(out: u8[], n: i32) {
   emitStrFillCalls()
   let k = 0
   while k < gInitMods.length {
-    fbCall(gImports + n + 1 + k)
+    fbCall(fnIdxEnd(n) + 1 + k)
     k = k + 1
   }
   fbEnd()
@@ -2897,7 +2900,7 @@ function fnLocSuffix(nodeIx: i32, anchorOk: boolean): string {
 // The function-name subsection's entry count for `n` user functions: the imports, the users,
 // the start function when there is one, and each helper the module emits.
 function nameMapCount(n: i32): i32 {
-  let count = gImports + n
+  let count = fnIdxEnd(n)
   if startStmts.length > 0 { count = count + 1 }
   count = count + gInitMods.length
   if memLogUsed { count = count + 1 }
@@ -2994,7 +2997,7 @@ function nameUserFns(n: i32) {
   while fi < n {
     const fn = nodeAt(fnStmts[fi])
     if fn is FuncDecl {
-      wULEB(gImports + fi)
+      wULEB(fnIdx(fi))
       wName(fnSymName(fi))
     }
     fi = fi + 1
@@ -3160,7 +3163,7 @@ function emitNameSection(n: i32) {
   // one frame the backtrace still reports as `<wasm function N>`, which is the whole of what
   // a reader of `print(a[7])` sees.
   if startStmts.length > 0 {
-    wULEB(gImports + n)
+    wULEB(fnIdxEnd(n))
     // Top-level statements have no declaration of their own, so the start frame names the
     // ENTRY file at line 1 — the file a reader opens, which is what the frame is for. With
     // init functions the start holds no source code and names no file, so its name does not
@@ -3174,7 +3177,7 @@ function emitNameSection(n: i32) {
   // Each init function names its own module, so a trap in its top level names that file.
   let ik = 0
   while ik < gInitMods.length {
-    wULEB(gImports + n + 1 + ik)
+    wULEB(fnIdxEnd(n) + 1 + ik)
     wName("__start__@" + srcmapPathOf(gInitMods[ik]) + ":1")
     ik = ik + 1
   }
@@ -3495,7 +3498,7 @@ function emitModule(_stmts: i32[]) {
   // The synthetic start function's index (last, after all `n` user functions, which
   // themselves sit after any imports) and its `()->()` functype index (one past the
   // user functypes). Both unused when no start.
-  const startFnIdx = gImports + n
+  const startFnIdx = fnIdxEnd(n)
   // The synthetic `__log__` decoder (memory intrinsics) is the LAST function index —
   // after the imports, the user functions, AND the start fn — so no other function
   // index shifts. `memFn` (0 or 1) feeds the function/code section counts.
@@ -3504,9 +3507,9 @@ function emitModule(_stmts: i32[]) {
   // The per-module init functions the start calls sit right after it.
   computeInitFns(hasStart)
   const nStartFns = hasStart + gInitMods.length
-  gMemLogIdx = gImports + n + nStartFns
+  gMemLogIdx = fnIdxEnd(n) + nStartFns
 
-  const nHelpers = assignSharedHelperIndices(gImports + n + nStartFns + memFn)
+  const nHelpers = assignSharedHelperIndices(fnIdxEnd(n) + nStartFns + memFn)
 
   // Placed by `emitGlobalSection`, which runs before any function body is emitted.
   gHeapGlobalIdx = -1
@@ -3665,10 +3668,10 @@ function printFnTypeCount() {
 function emitTableSection(n: i32) {
   const tabPayload: u8[] = []
   const tabPrev = wTarget(tabPayload)
-  wULEB(1)            // 1 table
-  wU8(112)            // 0x70 funcref element type
-  wU8(0)              // limits flag 0x00: min only
-  wULEB(gImports + n) // min: every user function, at its own index
+  wULEB(1)              // 1 table
+  wU8(112)              // 0x70 funcref element type
+  wU8(0)                // limits flag 0x00: min only
+  wULEB(fnTableSlot(n)) // min: every user function's slot
   wTarget(tabPrev)
   wSection(4, tabPayload)
 }
@@ -3709,7 +3712,7 @@ function emitElementSection(n: i32) {
       const de = elemRunEnd(di, n)
       wU8(0)         // flags 0x00: active, table 0, offset expr + func-index vec
       wU8(65)        // 0x41 i32.const — the offset expr
-      wSLEB(gImports + di)
+      wSLEB(fnTableSlot(di))
       wU8(11)        // 0x0b end
       wULEB(de - di) // count of table entries this run writes
       while di < de {
@@ -6737,7 +6740,7 @@ function emitMemoryLimits() {
 // function's index. Its entries are written by `frameFunctionSection`, after the bodies.
 function fnSectionCounts(n: i32, hasStart: i32, memFn: i32, nHelpers: i32) {
   gFuncFixedN = n + hasStart + gInitMods.length + memFn + nHelpers
-  gMapSetFnBase = gImports + gFuncFixedN
+  gMapSetFnBase = fnIdxEnd(gFuncFixedN)
   gFuncRopeAt = W.chunks.length
   return 0
 }
@@ -6782,7 +6785,7 @@ function tableEntryFnIdx(fe: i32): i32 {
   if fe >= 0 && fe < cloThunkOf.length && cloThunkOf[fe] >= 0 {
     return cloThunkOf[fe]
   }
-  return gImports + fe
+  return fnIdx(fe)
 }
 
 // Function section (id 3): function `fi` uses functype `typeOffset + fi`, or its `$fnsig` when
@@ -6864,7 +6867,7 @@ function emitCloThunkCode(out: u8[], fe: i32) {
       pi = pi + 1
     }
   }
-  fbReturnCall(gImports + fe)
+  fbReturnCall(fnIdx(fe))
   fbEnd()
   wTarget(prev)
   helpFrameBody(out, body)
@@ -7062,9 +7065,9 @@ function frameGlobalSection() {
       wBytes(gSynthInit[i])
     } else {
       fbRefNullStruct()
-      fbI32Const(gImports + gSynthArg[i])
+      fbI32Const(fnTableSlot(gSynthArg[i]))
       const decl = cloDeclAt[gSynthArg[i]] ?? gSynthArg[i]
-      fbI32Const(gImports + decl)
+      fbI32Const(fnTableSlot(decl))
       fbStructNew(ty)
     }
     fbEnd()
@@ -7338,7 +7341,7 @@ function emitExportSection(_n: i32) {
     }
     wName(reExpNm[rei])
     wU8(0) // export kind: func
-    wULEB(gImports + reExpEi[rei])
+    wULEB(fnIdx(reExpEi[rei]))
     rei = rei + 1
   }
   let gxe = 0
@@ -7401,7 +7404,7 @@ function elemRunEnd(s: i32, n: i32): i32 {
   while e < n {
     const nxt = elemNextTaken(e, n)
     if nxt >= n { return e }
-    if (nxt - e) * ulebWidth(gImports + nxt) > 5 { return e }
+    if (nxt - e) * ulebWidth(fnTableSlot(nxt)) > 5 { return e }
     e = nxt + 1
   }
   return e
@@ -7708,7 +7711,7 @@ function buildCodePayload(
   const nSet = gTailFnRows.length
   // The thunk bodies last, in the order the function section declares them. A thunk's row
   // carries its target's slot and node, so its name and position are the target's.
-  collectCloThunks(n, gImports + fixedN + nSet)
+  collectCloThunks(n, fnIdxEnd(fixedN) + nSet)
   let tci = 0
   while tci < cloThunkFes.length {
     const rows = emitFnSpanStart.length
