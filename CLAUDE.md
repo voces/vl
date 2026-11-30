@@ -38,7 +38,7 @@ comments are not part of the job"). A refactor note, when written, is a new date
 
 Why: [evidence](docs/internals/working-rules-evidence.md#std-review).
 
-## Function-storage arms are frozen (coordinator ruling, 2026-11-30)
+## Function-storage arms are frozen (coordinator ruling, 2026-11-30; plan #11060)
 
 * **No new holder-position, delivery-position or per-reader fallback arm** in `check_fn_tag.vl`,
   `emit_elab.vl`, `emit_mono.vl` or `recFreshConvert*` unless the row is clause 1 (wrong value,
