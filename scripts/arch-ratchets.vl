@@ -1,5 +1,6 @@
-// The architecture ratchets: five counts of code the review's lanes retire, each allowed only
-// to fall (soundness-architecture-review-2026-11-30.md §5.0, P2).
+// The architecture ratchets: counts of code the review's lanes retire or have frozen (P1's
+// arms, I1a's type producers, the late tag rows), each allowed only to fall
+// (soundness-architecture-review-2026-11-30.md §5.0; merge-queue.md, "Architecture ratchets").
 //
 //     vl run scripts/arch-ratchets.vl [-- --check | --write-baseline]
 //
@@ -18,12 +19,16 @@ import { parseI32, toString } from "std:fmt"
 import { endsWith, split, startsWith, trim } from "std:str"
 import { findFrom } from "./lib/common"
 import { sortStrings } from "./lib/corpus"
+import { concat } from "std:array"
 
 const BASELINE = "scripts/arch-ratchets-baseline.txt"
 const USAGE = "usage: vl run scripts/arch-ratchets.vl [-- --check | --write-baseline]"
 
 // The prefixes of the operand-staging helpers lane 5 (STACK) deletes.
 const STAGING = ["irBStage", "ifBelowLead", "takeThenSpill"]
+
+// The files whose arms review P1 freezes; their function counts may only fall.
+const FROZEN = ["check_fn_tag.vl", "emit_elab.vl", "emit_mono.vl"]
 
 type Count = { name: string, n: i32, what: string }
 
@@ -75,6 +80,58 @@ function identCount(text: string, prefix: string, whole: boolean): i32 {
     if openL && openR { n = n + 1 }
     at = findFrom(text, prefix, end)
   }
+  return n
+}
+
+// Functions declared in `text` (a line starting `function ` or `export function `) whose name
+// starts with `prefix`.
+function fnsIn(text: string, prefix: string): i32 {
+  let n = 0
+  for ln in split(text, "\n") {
+    if (
+      startsWith(ln, "function " + prefix)
+      || startsWith(ln, "export function " + prefix)
+    ) {
+      n = n + 1
+    }
+  }
+  return n
+}
+
+// Functions named `recFreshConvert*` anywhere in `compiler/*.vl` (P1's fourth frozen place).
+function recFreshConvertFns(): i32 {
+  let n = 0
+  for f in compilerFiles("") { n = n + fnsIn(readText(f), "recFreshConvert") }
+  return n
+}
+
+// The late tag rows `scripts/late-tags-baseline.txt` holds (comments and blank lines aside).
+function lateTagRows(): i32 {
+  let n = 0
+  for ln in split(readText("scripts/late-tags-baseline.txt"), "\n") {
+    if ln != "" && !startsWith(ln, "#") { n = n + 1 }
+  }
+  return n
+}
+
+// Identifiers in `text` that start with `prefix` and end with `suffix`.
+function identsWith(text: string, prefix: string, suffix: string): i32 {
+  let n = 0
+  let at = findFrom(text, prefix, 0)
+  while at >= 0 {
+    let end = at + prefix.length
+    while end < text.length && identByte(text[end]) { end = end + 1 }
+    const openL = at == 0 || !identByte(text[at - 1])
+    if openL && endsWith(text.slice(at, end), suffix) { n = n + 1 }
+    at = findFrom(text, prefix, end)
+  }
+  return n
+}
+
+// References in `compiler/*.vl` to an identifier starting `prefix` and ending `suffix`.
+function compilerRefs(prefix: string, suffix: string): i32 {
+  let n = 0
+  for f in compilerFiles("") { n = n + identsWith(readText(f), prefix, suffix) }
   return n
 }
 
@@ -189,7 +246,60 @@ function counts(): Count[] {
       n: stagingRefs(),
       what: "irBStage*/ifBelowLead*/takeThenSpill references",
     },
-  ]
+  ].concat(
+    frozenCounts(),
+  )
+}
+
+// P1's frozen places, the late tag rows and I1a's three type producers, read outside the one
+// reader INST makes (`tyAt(node, inst)`); none of these may rise.
+function frozenCounts(): Count[] {
+  const out: Count[] = []
+  for f in FROZEN {
+    out.push(
+      {
+        name: "frozen-fns:" + f,
+        n: fnsIn(readText("compiler/" + f), ""),
+        what: "functions in compiler/\{f} (P1 freeze)",
+      },
+    )
+  }
+  out.push(
+    {
+      name: "frozen-fns:recFreshConvert",
+      n: recFreshConvertFns(),
+      what: "recFreshConvert* functions in compiler/*.vl (P1 freeze)",
+    },
+  )
+  out.push(
+    {
+      name: "late-tag-rows",
+      n: lateTagRows(),
+      what: "rows in scripts/late-tags-baseline.txt",
+    },
+  )
+  out.push(
+    {
+      name: "type-producer:nodeTyIx",
+      n: compilerRefs("nodeTyIx", ""),
+      what: "nodeTyIx* references in compiler/*.vl (I1a, the template column)",
+    },
+  )
+  out.push(
+    {
+      name: "type-producer:elabTyAt",
+      n: compilerRefs("elab", "TyAt"),
+      what: "elab*TyAt references in compiler/*.vl (I1a, the elaboration's re-check)",
+    },
+  )
+  out.push(
+    {
+      name: "type-producer:monoRecheck",
+      n: compilerRefs("monoRecheckDepth", ""),
+      what: "monoRecheckDepth references in compiler/*.vl (I1a, mono's clone re-check)",
+    },
+  )
+  return out
 }
 
 // The baseline's `name<TAB>count` rows; a `#` line is a comment.
