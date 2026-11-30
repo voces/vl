@@ -277,7 +277,7 @@ class NullOut { constructor(public v: Val = null) {} }
 // its static type there or a union binding's it was handed on from (DECISIONS, D17977).
 // `unset`: a `let` with no initialiser not yet assigned, whose read traps (D14360, D16023); a
 // module one is assigned only by a top-level statement (`modUnset`), not by a function it calls.
-type Box = { v: Val; ty: Ty | null; mut: boolean; tree?: Expr; init?: Expr; arm?: string; unset?: boolean; modUnset?: boolean };
+type Box = { v: Val; ty: Ty | null; mut: boolean; tree?: Expr; init?: Expr; arm?: string; unset?: boolean; modUnset?: boolean; neverNull?: boolean };
 type TyDef = { params: string[]; ty: Ty; nominal?: boolean; bound?: boolean };
 
 // Whether a body holds a `return` with a value, outside the lambdas and functions it declares.
@@ -2211,7 +2211,16 @@ export class Interp {
           else throw new TypeFault(`missing argument '${p.name}' to ${d.name}`);
           v = this.deliver(a?.e ? this.litSetAtFloat(v, a.e, p.ty, callerEnv!) : v, p.ty, env, `argument '${p.name}' of ${d.name}`);
         }
-        env.vars.set(p.name, { v, ty: p.ty, mut: true, arm: callerEnv ? this.entryArm(v, argSrc, callerEnv, p.ty, env) : undefined });
+        // A parameter pinned at a never-null type makes a `??` over it dead (D9870, D9910, D9914).
+        let neverNull = false;
+        if (argSrc && callerEnv && v !== null) {
+          try {
+            const st = p.ty && !mentionsParam(p.ty, env) ? p.ty : this.staticTy(argSrc, callerEnv);
+            const rt = st && !mentionsParam(st, p.ty ? env : callerEnv) ? this.resolve(st, p.ty ? env : callerEnv) : null;
+            neverNull = !!rt && rt.k === "name" && NUMERIC.has(rt.name);
+          } catch { neverNull = false; }
+        }
+        env.vars.set(p.name, { v, ty: p.ty, mut: true, arm: callerEnv ? this.entryArm(v, argSrc, callerEnv, p.ty, env) : undefined, neverNull });
         argSrc = null;
       }
       if (pi < pos.length) throw new TypeFault(`too many arguments to ${d.name}`);
@@ -2458,6 +2467,9 @@ export class Interp {
         const i = this.asI32(this.eval(e.i, env, null), "index");
         if (Array.isArray(o)) {
           if (i < 0 || i >= o.length) throw new Trap(`index ${i} out of range for length ${o.length}`);
+          // A read through a `readonly` list view converts the element to the view's type (D2411).
+          const ro = e.e.k === "id" ? env.lookup(e.e.name)?.ty : null;
+          if (ro?.k === "list" && ro.ro) return this.convert(num(o[i]), ro.el, env);
           return num(o[i]);
         }
         if (typeof o === "string") {
@@ -2706,6 +2718,9 @@ export class Interp {
       return this.asBool(this.eval(e.r, env, null), `right of ${op}`);
     }
     if (op === "??") {
+      // D9870: a `??` over a parameter pinned at a never-null number is that parameter; its
+      // default is dead, so it widens nothing.
+      if (e.l.k === "id") { const b = env.lookup(e.l.name); if (b?.neverNull && b.v !== null) return this.eval(e.l, env, null); }
       // T3.6: a numeric literal on the right adapts to the left's type; one that cannot (2.5
       // against i32) makes the join the wider type, and a non-null left value widens to it.
       const litR = isNumLit(e.r);
@@ -2885,6 +2900,19 @@ export class Interp {
     if (e.op === "=") {
       // E10.1: the place's own operands (object, index) are evaluated before the value
       const target = this.freeze(e.target, env);
+      // A list stored into a `readonly` list binding is a live view of it, read at the binding's
+      // element type (D2411), and the assignment yields its right side (D2394).
+      const roBox = target.k === "id" ? env.lookup(target.name) : null;
+      const roTy = roBox?.ty?.k === "list" && roBox.ty.ro ? roBox.ty : null;
+      if (roTy && roBox && roBox.mut && e.e.k !== "list") {
+        const src = this.eval(e.e, env, null);
+        if (Array.isArray(src)) {
+          roBox.v = src;
+          return src;
+        }
+        this.store(target, src, env);
+        return src;
+      }
       v = this.eval(e.e, env, this.targetTy(target, env));
       this.store(target, v, env);
       if (e.target.k === "id") {
