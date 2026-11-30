@@ -38,6 +38,16 @@ comments are not part of the job"). A refactor note, when written, is a new date
 
 Why: [evidence](docs/internals/working-rules-evidence.md#std-review).
 
+## Function-storage arms are frozen (coordinator ruling, 2026-11-30)
+
+* **No new holder-position, delivery-position or per-reader fallback arm** in `check_fn_tag.vl`,
+  `emit_elab.vl`, `emit_mono.vl` or `recFreshConvert*` unless the row is clause 1 (wrong value,
+  trap, invalid module). A merge of existing arms into one enumeration is allowed.
+* A non-clause-1 F1 or F2 row is filed parked against the step that closes it, with its
+  `Family:` line (`docs/internals/soundness-architecture-review-2026-11-30.md` §6).
+* Why (coordinator's reasoning): each arm is code FNREP and INST delete, and about half of them
+  have filed a row of their own.
+
 ## Agent concurrency — no fixed cap; refill on measured load, memory and token spend
 
 * No fixed number of concurrent worktree agents. At each agent completion, start another lane while
@@ -137,6 +147,10 @@ The parts:
   `scripts/self-compile-ledger.txt` (fuel, commit, PR, mechanism); a baseline the ledger's last line
   does not name reds. The coordinator rules on a drift refresh; past **+3%** cumulative it first
   attributes the rise to PRs by measurement and names that in the line (`merge-queue.md` §Fuel drift).
+* **Architecture ratchets are gated:** `vl run scripts/arch-ratchets.vl -- --check` against
+  `scripts/arch-ratchets-baseline.txt`: `hole*` functions, `inferQuiet` references, IR decline
+  templates, names `ir_build.vl` imports from legacy, staging-helper references. Each may only
+  fall; the PR that lowers one runs `--write-baseline`.
 * **Late demands are gated:** `vl run scripts/late-demands.vl -- --check` against
   `scripts/late-demands-baseline.txt`. A rise fails; a fall passes and is named, and the PR that
   earned it runs `--write-baseline`, **written from a FIXPOINT seed** (refresh until a second
