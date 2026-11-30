@@ -1750,7 +1750,10 @@ export class Interp {
       }
       case "list": {
         const r = exp ? this.resolve(exp, env) : null;
-        const el = r && r.k === "list" ? r.el : null;
+        // At a union with one list arm, the literal is built at that arm's element.
+        let la: Ty[] = [];
+        if (r && r.k === "union" && !mentionsParam(r, env)) { try { la = this.unionArms(r, env).filter((a) => a.k === "list"); } catch { /* none */ } }
+        const el = r && r.k === "list" ? r.el : la.length === 1 ? (la[0] as Extract<Ty, { k: "list" }>).el : null;
         const out: Val[] = [];
         for (const it of e.items) {
           if (it.k === "spread") {
