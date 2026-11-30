@@ -922,8 +922,9 @@ import { i32ListHas, strListHas, ulebWidth } from "./listutil"
 import { memoCompileReset, memoPassAdvance } from "./memo"
 import { MAP_KEY_I32, MAP_KEY_I64, MAP_KEY_STR } from "./check_ty_rep"
 import { daTopAssignedAt } from "./check_definite"
-import { instShadowReaders, tyAtInstall } from "./inst_ty"
-import { irShadowBuild, irShadowNote, irShadowRowsOf } from "./ir_build"
+import { instShadowReaders, instTyWhy, tyAtInstall } from "./inst_ty"
+import { elabKeyAt } from "./emit_elab"
+import { irShadowAst, irShadowBuild, irShadowNote, irShadowRowsOf } from "./ir_build"
 import { instTemplateNote, instTemplateOf } from "./symbols"
 import { mkFunc } from "./ast"
 import { fnPosIndexDrop, gInstShadow } from "./emit_state"
@@ -7397,8 +7398,10 @@ function instShadowSlot(fnIx: i32, ci: i32) {
   const noTp: string[] = []
   const hdr = mkFunc(inst.fnName, noTp, t.fnParams, inst.fnRet, t.fnBody, t.pos)
   instTemplateNote(hdr, tpl)
+  const cloneKey = elabKeyAt(fnIx)
   fnStmts[ci] = hdr
   fnPosIndexDrop()
+  if elabKeyAt(hdr) != cloneKey { irShadowNote("inst shadow header key differs") }
   instShadowReaders(true)
   // The header's frame entry refuses softly: its refusal is the shadow's row, not the program's.
   const wasSoft = emitSoftFail
@@ -7421,12 +7424,12 @@ function instShadowSlot(fnIx: i32, ci: i32) {
   instShadowReaders(false)
   fnStmts[ci] = fnIx
   fnPosIndexDrop()
-  instShadowCompare(inst.fnName, irShadowRowsOf(ci), got)
+  instShadowCompare(inst.fnName, irShadowRowsOf(ci), got, cloneKey)
   return 0
 }
 
 // One shadow row for a slot: same, both declined, one side declined, or the first row that differs.
-function instShadowCompare(name: string, want: string[] | null, got: string[]) {
+function instShadowCompare(name: string, want: string[] | null, got: string[], key: i32) {
   const gotDecl = got.length == 1 && got[0].length >= 8 && got[0].slice(0, 8) == "declined"
   if want == null {
     irShadowNote(if gotDecl { "inst shadow both declined" } else { "inst shadow clone declined, header built" })
@@ -7441,7 +7444,9 @@ function instShadowCompare(name: string, want: string[] | null, got: string[]) {
   while i < want.length && i < got.length {
     if want[i] != got[i] {
       irShadowNote("inst shadow differs")
-      irShadowNote("inst shadow differs in " + name + ": clone " + want[i] + " | header " + got[i])
+      const ast = if i < irShadowAst.length { irShadowAst[i] } else { -1 }
+      const why = if ast >= 0 { " [" + instTyWhy(ast, key) + "]" } else { "" }
+      irShadowNote("inst shadow differs in " + name + ": clone " + want[i] + " | header " + got[i] + why)
       return 0
     }
     i = i + 1
