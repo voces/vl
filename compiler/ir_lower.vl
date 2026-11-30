@@ -1030,6 +1030,10 @@ let lwTempSkipped: i32[] = []
 // `let` is being written.
 let lwTempOwner: i32[] = []
 let lwTempWriting = -1
+// By temp, the control depth its local was set at: a read deeper is one a construct's arm defers.
+let lwTempDepth: i32[] = []
+// The effectful temps written at their `let` since the last node settled.
+let lwEffLets: i32[] = []
 let lwTempUsed: boolean[] = []
 // The receiver temp a field read is about to write, whose `struct.get` follows it directly, so a
 // global read it stands for owes no non-null recover (`getField`); -1 when none. `lwNnElideNow`
@@ -1291,6 +1295,7 @@ function tempAsLocal(v: i32): boolean {
   if lw.irInlOwn < 0 { tempRhsWrite(v) } else { tempRhsWriteInl(v) }
   lwTempWriting = was
   irLSettle([])
+  if !irEffectPure(irRhsEffect(tempRhs(v))) { lwEffLets.push(v) }
   return tempSlotSet(v, s)
 }
 
@@ -1314,6 +1319,8 @@ function tempSlotSet(v: i32, s: i32): boolean {
   fbLocalSet(s)
   while lwTempSlot.length <= v { lwTempSlot.push(-1) }
   lwTempSlot[v] = s
+  while lwTempDepth.length <= v { lwTempDepth.push(0) }
+  lwTempDepth[v] = ctrlDepth
   return true
 }
 
@@ -1401,6 +1408,7 @@ export function irLOpnd(o: Opnd) {
         if !takeUse(v) { return irLMiss("non-stack temp: used twice") }
         const ts = tempSlotOf(v)
         if ts >= 0 {
+          if ctrlDepth > lwTempDepth[v] { lwTempSkipped.push(v) }
           fbLocalGet(ts)
           if tempNonNull(v) { fbRefAsNonNull() }
           return 0
@@ -1412,6 +1420,8 @@ export function irLOpnd(o: Opnd) {
       }
       const s = varSlot(v)
       if s < 0 { return irLMiss("unmapped slot") }
+      // A variable read after an effectful `let` this node's later operand made reads late.
+      for e in lwEffLets { lwTempSkipped.push(e) }
       leaf()
       const rf = wPos()
       fbLocalGet(s)
@@ -6007,6 +6017,7 @@ export function irLSettle(pending0: i32[]) {
     }
   }
   lwSeq = []
+  lwEffLets = []
   return 0
 }
 
@@ -8138,6 +8149,8 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwTempSkipped = []
   lwTempOwner = []
   lwTempWriting = -1
+  lwTempDepth = []
+  lwEffLets = []
   lwStackVal = []
   lwNnElideV = -1
   lwNnElideNow = false
@@ -8192,6 +8205,8 @@ type LwFrame = {
   lfTempSkipped: i32[],
   lfTempOwner: i32[],
   lfTempWriting: i32,
+  lfTempDepth: i32[],
+  lfEffLets: i32[],
   lfStackVal: boolean[],
   lfLive: i32[],
   lfLiveEnd: i32[],
@@ -8228,6 +8243,8 @@ function lwSave(): LwFrame {
     lfTempSkipped: lwTempSkipped,
     lfTempOwner: lwTempOwner,
     lfTempWriting: lwTempWriting,
+    lfTempDepth: lwTempDepth,
+    lfEffLets: lwEffLets,
     lfStackVal: lwStackVal,
     lfLive: lwLive,
     lfLiveEnd: lwLiveEnd,
@@ -8265,6 +8282,8 @@ function lwRestore(f: LwFrame) {
   lwTempSkipped = f.lfTempSkipped
   lwTempOwner = f.lfTempOwner
   lwTempWriting = f.lfTempWriting
+  lwTempDepth = f.lfTempDepth
+  lwEffLets = f.lfEffLets
   lwStackVal = f.lfStackVal
   lwLive = f.lfLive
   lwLiveEnd = f.lfLiveEnd
