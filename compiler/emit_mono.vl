@@ -416,6 +416,7 @@ import {
   identDeclOf,
   identFrom,
   identFromDecl,
+  instTemplateNote,
   memberIsTypeBound,
   memberMethodOf,
   nodeSrc,
@@ -748,6 +749,7 @@ import {
   elabLamPinsUnderWalk,
   elabLamProducerList,
   elabLamProducerSigs,
+  elabListFnElemTyAt,
   elabMakerLamOf,
   elabMakerTwinHeld,
   elabMemberKeyAt,
@@ -758,6 +760,7 @@ import {
   elabNodeTyAt,
   elabNodeTyOrChecked,
   elabNodeTys,
+  elabParamReadTyAt,
   elabParamSeedsOtherTyParam,
   elabParamTyOwnAt,
   elabParamsMention,
@@ -9962,6 +9965,7 @@ function monoMakeInstanceFunc(
   // token would rename the instance in the name section.
   if origFe >= 0 && origFe < monoOrigNode.length {
     const tpl = monoOrigNode[origFe]
+    instTemplateNote(nfn, tpl)
     adoptNodeTok(nfn, tpl)
     const nt = declNameTokOf(tpl)
     if nt >= 0 && nfn < nodeToks.length { nodeToks[nfn] = nt }
@@ -17745,6 +17749,9 @@ function monoCellValueTakeAt(
       }
     }
   }
+  // A read of the frame's un-annotated parameter holds what its instance delivers there.
+  const pt = elabParamReadTyAt(x, ctx)
+  if pt >= 0 { return monoCellConcreteTake(pt, 2, tnameTy) }
   // A read a test narrowed from a nullable binding keeps that binding's representation.
   return monoCellConcreteTake(nodeTyIxOf(x), 2, tnameTy)
 }
@@ -24222,7 +24229,18 @@ function monoWalk(ix: i32, ctx: i32) {
           && monoListMayHoldFn(ix)
           && monoNamesCellAlias(es[i3], ctx)
         ) {
-          return monoCellAliasListFail(es[i3])
+          // Where the instance holds every element at one closed function type, the cell is
+          // coerced at it, as a typed delivery coerces it.
+          const et = elabListFnElemTyAt(ix, ctx)
+          if et < 0 { return monoCellAliasListFail(es[i3]) }
+          const etf = tyAt(et)
+          const eps: i32[] = if etf is TyFunc { etf.fnParamTypes } else { [] }
+          const ex = unwrapParen(es[i3])
+          if monoCellReadName(ex) != "" {
+            monoCoerceWrittenCell(ex, ctx, eps, et)
+          } else {
+            monoCoerceAliasOfCell(ex, ctx, eps, et)
+          }
         }
         if monoWalk(es[i3], ctx) < 0 { return -1 }
         // An element naming a generic no pin reached is delivered at the signature its place's
@@ -24303,9 +24321,13 @@ function monoWalkLetDecl(n: LetDecl, ix: i32, ctx: i32): i32 {
       n.letKw != "const"
       || !monoListOnlyCalled(ctx, n.letName, ix, monoListLitLength(n.letInit))
     ) {
-      return monoCellAliasListFail(n.letInit)
+      // One closed element type at this instance is taken by the literal's own walk.
+      if elabListFnElemTyAt(n.letInit, ctx) < 0 {
+        return monoCellAliasListFail(n.letInit)
+      }
+    } else {
+      monoCellAliasListOk = n.letInit
     }
-    monoCellAliasListOk = n.letInit
   }
   // An un-annotated list of function values takes the one type the calls through its elements
   // give it, as an annotation would (D3977).

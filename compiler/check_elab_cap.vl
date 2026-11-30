@@ -1451,19 +1451,9 @@ export function elabFnValWanted(t: i32): boolean {
 
 // Record type `held`, the value an un-annotated container's first store filled, joined with the
 // record `stored` a later store writes: each function field's set takes the stored field's
-// members too, so a call through it dispatches on every function written (D15929, D15806).
-// `held` where no field's set grows.
+// members too, a nested record's in its turn, so a call through it dispatches on every function
+// written (D15929, D15806, D16829). Every store spelling joins here. `held` where no set grows.
 export function elabFnRecJoin(held: i32, stored: i32): i32 {
-  return elabFnRecJoinIn(held, stored, false)
-}
-
-// `elabFnRecJoin` through nested records too, for a map's `set`, whose literals the join regrows
-// (`elabSlotLitsRegrow`, D16829).
-export function elabFnRecJoinDeep(held: i32, stored: i32): i32 {
-  return elabFnRecJoinIn(held, stored, true)
-}
-
-function elabFnRecJoinIn(held: i32, stored: i32, deep: boolean): i32 {
   const h = if held >= 0 && held < T.tys.length { tyAt(held) } else { null }
   const w = if stored >= 0 && stored < T.tys.length { tyAt(stored) } else { null }
   if !(h is TyObj) || !(w is TyObj) { return held }
@@ -1477,8 +1467,8 @@ function elabFnRecJoinIn(held: i32, stored: i32, deep: boolean): i32 {
     const sa = elabFnSetTy[ft] ?? -1
     const sb = if j >= 0 { elabFnSetTy[w.objFieldTypes[j]] ?? -1 } else { -1 }
     // A nested record's function fields join as the record's own do (D16829).
-    if deep && hf is TyObj && j >= 0 {
-      const nj = elabFnRecJoinIn(ft, w.objFieldTypes[j], true)
+    if hf is TyObj && j >= 0 {
+      const nj = elabFnRecJoin(ft, w.objFieldTypes[j])
       if nj != ft {
         ft = nj
         changed = true
@@ -5649,13 +5639,13 @@ export function fnTagParamWriteJoinsOf(s: i32): i32[] {
   return fnParamWriteJoins[s] ?? []
 }
 
-// The value nodes of every `p = v` in the body of each un-annotated parameter `p`'s own function,
-// recorded once by `fnTagParamWriteValsFill` from the program the check pass saw. A write from a
-// nested function is left out: it stores through the capture's cell, unlowered at the stub (D17999).
+// The values that reach each un-annotated parameter's type family: its own writes and its `let`
+// copies' writes, in its own function; the stub reader keys them (D17970, D18000). A write from a
+// nested function is left out: it stores through a capture's cell, unlowered at the stub (D17999).
 let fnParamWriteVals: {[i32]: i32[]} = Map()
 let fnParamWriteValsFilled = false
-// The functions every `p = v` writes to each un-annotated parameter, nested functions' writes
-// included (`cwDeclFnWrites`), from the same fill; `fnTagParamWritesJoin` reads it after the check.
+// The functions each un-annotated parameter itself holds by its own writes, nested functions'
+// included (`cwDeclFnWrites`); a copy's writes are not its own (D15456). `fnTagParamWritesJoin` reads it.
 let fnParamWriteFns: {[i32]: i32[]} = Map()
 
 // Records the writes of every un-annotated parameter; the elaboration calls it first.
@@ -5680,6 +5670,29 @@ export function fnTagParamWriteValsFill() {
       }
     }
     d = d + 1
+  }
+  // An un-annotated `let` initialised from a parameter, or from such a copy, is typed at the stub the
+  // parameter binds, so its writes join the stub record (D18000). They stay out of the held-set
+  // record: a copy holds its own set, and the parameter does not hold what the copy is given (D15456).
+  const rootOf: {[i32]: i32} = Map()
+  let x = 0
+  while x < P.nodes.length {
+    const n = nodeAt(x)
+    if n is LetDecl && n.letType < 0 && n.letInit >= 0 {
+      const iv = parenPeelIx(n.letInit)
+      const src = if iv >= 0 && nodeAt(iv) is Ident { identDeclOf(iv) } else { -1 }
+      const root = if src >= 0 && fnParamWriteVals.has(src) { src } else { rootOf.get(src) ?? -1 }
+      if root >= 0 { rootOf[x] = root }
+    }
+    x = x + 1
+  }
+  for c, p in rootOf {
+    const fd = cwEnclosingFnOf(p)
+    const vals = fnParamWriteVals[p] ?? []
+    for v in cwDeclWriteValues(c) {
+      if cwEnclosingFnOf(v) == fd && !i32ListHas(vals, v) { vals.push(v) }
+    }
+    fnParamWriteVals[p] = vals
   }
   fnParamWriteValsFilled = true
   return 0

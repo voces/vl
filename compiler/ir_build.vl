@@ -809,6 +809,8 @@ import {
   elabFnWrapSigs,
   elabHasHolderRecords,
   elabHasRetRecords,
+  elabHolePinLetTyAt,
+  elabHolePinLitTyAt,
   elabInstTyAt,
   elabLamProducerSigs,
   elabMakerLamOf,
@@ -3705,6 +3707,14 @@ function letSharedFieldAtomTy(d: i32): i32 {
   return if m is Member { sharedFieldAtomTy(m, iv) } else { -1 }
 }
 
+// The rep literal `ix` (a negation peeled) has as a store into a hole-pinned binding, or -1.
+function holePinLitRep(ix: i32): i32 {
+  const n = nodeAt(ix)
+  const l = if n is Unary && n.unOp == "-" { unwrapParen(n.unArg) } else { ix }
+  const t = elabHolePinLitTyAt(l, ibFnIx)
+  return if t >= 0 { repNodeOfTy(t) } else { -1 }
+}
+
 // The rep of `openCoalMapTy`'s type, or -1.
 function openCoalMapRep(ix: i32): i32 {
   const t = openCoalMapTy(ix)
@@ -4499,10 +4509,13 @@ function openListLocalTy(d: i32): i32 {
   return if valueRep(repNodeOfTy(t), t) { t } else { -1 }
 }
 
-// The type un-annotated local `d`, typed `t` in this frame, is held at: where `t` is open and `d` is
-// a call the IR makes directly through a binding, the type that call is built at; else `t`.
+// The type local `d`, typed `t` in this frame, is held at: a hole-pinned one at its type in this
+// instance; an un-annotated one whose `t` is open and that is a call the IR makes directly through
+// a binding, at the type that call is built at; else `t`.
 function openLocalInitTy(d: i32, t: i32): i32 {
   if t >= 0 && !irTyOpen(t) { return t }
+  const ht = elabHolePinLetTyAt(d, ibFnIx)
+  if ht >= 0 { return ht }
   const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   if !(dn is LetDecl) || dn.letType >= 0 || dn.letInit < 0 { return t }
   // A binding holding a call its frame types open is stored at the width legacy's one reader
@@ -11392,13 +11405,16 @@ function pushStage(
 // dispatch. A side legacy converts at the stash is a named miss.
 function numUnionBin(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const args: Opnd[] = []
-  const at = b.length
+  const starts: i32[] = []
+  const ixs: i32[] = []
   for side in [n.binLeft, n.binRight] {
     const isU = numUnionIsUnionSide(side, ibFnIx)
     if isU && !numUnionSideBoxed(side, ibFnIx) {
       return irBMiss("numeric union side box")
     }
     if !isU && numUnionSideLit(side) { continue }
+    starts.push(b.length)
+    ixs.push(side)
     const o = irBExpr(b, side)
     if ibMiss != "" { return o }
     if isU && !(repNodeAt(irBOpRep(o)) is RBox) {
@@ -11413,9 +11429,10 @@ function numUnionBin(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
     }
     args.push(o)
   }
+  // The right side's own statements stage the left below them, as any n-ary node's do.
   if (
     args.length == 2
-    && ifBelowLeadOf(b, at, "numeric union right side", [args[0]])
+    && !irBStageOperands(b, starts, args, ixs, true, "numeric union right side")
   ) {
     return irBMiss("numeric union right side")
   }
@@ -17635,6 +17652,8 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
   const pr = if own < 0 && !nv { irBOpenLocalReadRep(ix) } else { -1 }
   // An arithmetic operator whose own type has no rep computes at legacy's width (`binNumWidth`).
   const br = if own < 0 && !nv && pr < 0 { openBinRep(ix) } else { -1 }
+  // A literal stored into a hole-pinned binding is at that binding's type in this instance.
+  const hr = if own < 0 && (n is NumLit || n is Unary) { holePinLitRep(ix) } else { -1 }
   // An array literal whose own type has no rep is at the type legacy builds it at.
   const ar = if own < 0 && n is ArrayLit { openArrLitRep(ix) } else { -1 }
   // A shared field read off a hole receiver is at its arms' one storage type (`ir_build_ref`).
@@ -17653,7 +17672,7 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
     && !nv
     && n is NullLit
     && nullOwnAt(ix, ibFnIx) == NULL_OWN_NONE
-  const rep = if un { repNodeOfNullUnit() } else if nv { repNodeOfTy(TY_I32) } else if pr >= 0 { pr } else if br >= 0 { br } else if ar >= 0 { ar } else if mr >= 0 { mr } else if cr >= 0 { cr } else if ir >= 0 { ir } else if xr >= 0 { xr } else { own }
+  const rep = if un { repNodeOfNullUnit() } else if nv { repNodeOfTy(TY_I32) } else if pr >= 0 { pr } else if br >= 0 { br } else if hr >= 0 { hr } else if ar >= 0 { ar } else if mr >= 0 { mr } else if cr >= 0 { cr } else if ir >= 0 { ir } else if xr >= 0 { xr } else { own }
   // A direct call whose own type has no rep is at its callee's result rep.
   if rep < 0 && n is Call && !nv { return openCallValue(b, n, ix) }
   // A desugared optional call's minted callee has no type: it is the field the plain `.f` call reads

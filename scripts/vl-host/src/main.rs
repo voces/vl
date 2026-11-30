@@ -5641,6 +5641,28 @@ fn make_u8_list(
     at: &ArrayType,
     bytes: &[u8],
 ) -> Result<Val> {
+    // The module's own `__vl_u8_new__` allocates the list, so every value of the type is one the
+    // module made, as its `--closed-world` (`-O3`) build assumes (D18014). Its exported setter
+    // keeps the backing's contents unknown to that analysis, so writing them here is sound.
+    if let Some(ctor) = caller.get_export("__vl_u8_new__").and_then(|e| e.into_func()) {
+        let n = i32::try_from(bytes.len())
+            .map_err(|_| Error::msg("fs intrinsic: payload larger than i32 can index"))?;
+        let mut out = [Val::AnyRef(None)];
+        ctor.call(&mut *caller, &[Val::I32(n)], &mut out)?;
+        let Val::AnyRef(Some(list)) = &out[0] else {
+            bail!("fs intrinsic: `__vl_u8_new__` answered a null u8[]");
+        };
+        let wrapper = list.unwrap_struct(&*caller)?;
+        let Val::AnyRef(Some(backing)) = wrapper.field(&mut *caller, 0)? else {
+            bail!("fs intrinsic: `__vl_u8_new__` answered a u8[] with a null backing");
+        };
+        let arr = backing.unwrap_array(&*caller)?;
+        for (i, &b) in bytes.iter().enumerate() {
+            arr.set(&mut *caller, i as u32, Val::I32(i32::from(b)))?;
+        }
+        return Ok(out[0].clone());
+    }
+    // A module built before the exported constructor existed: the list is built here.
     let arr_pre = ArrayRefPre::new(&mut *caller, at.clone());
     let st_pre = StructRefPre::new(&mut *caller, st.clone());
     let n = i32::try_from(bytes.len())
@@ -12131,8 +12153,94 @@ fn unpack_opt_result(blob: &[u8]) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
 
 /// `vl build` — see the header comment and `vl help build`. Takes the FULL argv
 /// (flags are scanned across the whole command line, as they always were).
+/// `vl build`'s flags that take no value, and the `=` spellings that carry one (`--low-memory-unused`
+/// has both). `-o` and `--compiler` take the next argument.
+const BUILD_FLAGS: &[&str] = &[
+    "-O",
+    "-O3",
+    "--names",
+    "--wat",
+    "--no-validate",
+    "--source-map",
+    "--stable-layout",
+    "--low-memory-unused",
+    "--import-memory",
+    "--test-emit-refusal",
+];
+const BUILD_EQ_FLAGS: &[&str] = &[
+    "--low-memory-unused=",
+    "--import-memory=",
+    "--shared-memory=",
+    "--initial-memory=",
+    "--max-memory=",
+    "--heap-base=",
+    "--heap-limit=",
+];
+
+/// `vl build`'s input: the first argument after `build` that is neither a flag nor the value of
+/// `-o` or `--compiler`, so a flag may come before or after it; a path that begins with `-` is
+/// given after `--`. Any other argument is refused by name, never ignored (D3574).
+fn build_input(args: &[String]) -> Option<&str> {
+    let mut input: Option<&str> = None;
+    let mut i = 2;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--" {
+            if input.is_some() || i + 2 < args.len() || i + 1 >= args.len() {
+                build_arg_error("`--` is followed by exactly the one input file", None);
+            }
+            return args.get(i + 1).map(String::as_str);
+        }
+        if a == "-o" || a == "--compiler" {
+            if i + 1 >= args.len() {
+                build_arg_error(&format!("`{a}` needs a value after it"), None);
+            }
+            i += 2;
+            continue;
+        }
+        if a.starts_with('-') && a != "-" {
+            let known = BUILD_FLAGS.contains(&a)
+                || BUILD_EQ_FLAGS.iter().any(|p| a.starts_with(p))
+                // A layout flag's bare or misspelled form is refused by `parse_link_opts`, in its
+                // own sentence.
+                || ["--heap", "--import", "--shared", "--initial", "--max-mem"]
+                    .iter()
+                    .any(|p| a.starts_with(p));
+            if !known {
+                build_arg_error(&format!("unknown flag `{a}`"), Some(a));
+            }
+        } else if input.is_some() {
+            build_arg_error(
+                &format!("a second input `{a}` — `vl build` takes one file"),
+                Some(a),
+            );
+        } else {
+            input = Some(a);
+        }
+        i += 1;
+    }
+    input
+}
+
+/// Refuses a `vl build` argument line with `msg`, naming the flags it takes, and exits 2.
+fn build_arg_error(msg: &str, token: Option<&str>) -> ! {
+    eprintln!("vl build: {msg}");
+    if let Some(t) = token {
+        if t.contains(' ') {
+            eprintln!("note: `{t}` is one argument; give each flag as its own word");
+        }
+    }
+    eprintln!(
+        "note: `vl build` takes -o <file>, --compiler <wasm>, -O, -O3, --names, --wat, \
+--no-validate, --source-map, --stable-layout, --low-memory-unused[=<bytes>], --import-memory, \
+--shared-memory=<pages>, --initial-memory=<size>, --max-memory=<size>, --heap-base=<n> and \
+--heap-limit=<n>; `vl help build` shows each."
+    );
+    std::process::exit(EXIT_USAGE);
+}
+
 fn build_cmd(args: &[String]) -> Result<()> {
-    let Some(input) = args.get(2).map(String::as_str) else {
+    let Some(input) = build_input(args) else {
         let s = Style::stderr();
         let (c, r) = (s.cmd, s.reset);
         eprintln!("vl build: missing the <file.vl> input");
