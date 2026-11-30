@@ -75,6 +75,8 @@ import {
   nulLitAtomTexts,
   nulVariantIdxOfExpr,
   optChainStructIdxOf,
+  globalCellKind,
+  letCellSlot,
 } from "./emit_classify"
 import {
   RAtom,
@@ -936,7 +938,7 @@ import {
   variantRowChainTail,
   variantTagTail,
 } from "./wasmEmit"
-import { coalLhsStashes } from "./emit_query"
+import { coalLhsStashes, globalIsNonConst } from "./emit_query"
 import { ifJoinPlanOf, ifRefJoinOf, noRefJoin } from "./emit_plan_if_join"
 import {
   identityArmSlot,
@@ -1272,6 +1274,7 @@ function tempNulOf(v: i32): i32 {
 // Whether temp `v`'s value is a non-null ref, which its local, declared nullable, reads back as: a
 // non-null rep's, or a boxed nullable's, whose null is a tag of its box.
 function tempNonNull(v: i32): boolean {
+  if v < lwTempGlobalNn.length && lwTempGlobalNn[v] >= 0 { return lwTempGlobalNn[v] == 1 }
   const nul = tempNulOf(v)
   return nul == 0 || nul == 4
 }
@@ -1314,11 +1317,36 @@ function tempAsLocal(v: i32): boolean {
   return ok
 }
 
+// By temp, for a plain global's read in its local, whether the read was non-null (1) or not (0),
+// else -1.
+let lwTempGlobalNn: i32[] = []
+
+// A plain global's read is at its cell's valtype, nullable, which its temp's rep need not name;
+// empty for any other temp.
+function tempGlobalValtype(v: i32): u8[] {
+  const out: u8[] = []
+  if !isTemp(v) || v >= lwTempRhs.length { return out }
+  const r = lwTempRhs[v]
+  if !(r is RGlobalGet) || r.ggSym < 0 || r.ggSym >= globalStmts.length { return out }
+  if userGlobalReadClass(r.ggSym, lwGlobalCtx) != "plain" || !globalMinted(r.ggSym) { return out }
+  const st = globalStmts[r.ggSym]
+  const ck = globalCellKind(st)
+  if !vkIsNonNullRef(ck) { return out }
+  const p = wTarget(out)
+  fbValtypeNullable(ck, letCellSlot(st, -1, ck))
+  wTarget(p)
+  while lwTempGlobalNn.length <= v { lwTempGlobalNn.push(-1) }
+  const nn = !globalIsNonConst(st) || r.ggNonNull || r.ggNn > 0
+  lwTempGlobalNn[v] = if nn { 1 } else { 0 }
+  return out
+}
+
 // The local temp `v` would take under `IR_TEMPS_AS_LOCALS`, else -1.
 function tempSlotFor(v: i32): i32 {
   if !IR_TEMPS_AS_LOCALS || gConstExprEmit || lwNoTempLocals { return -1 }
   if tempNulOf(v) == 6 { return -1 }
-  const vt = repLocalValtype(lw.irVars[v].vRep, lw.irVars[v].vTy)
+  const gv = tempGlobalValtype(v)
+  const vt = if gv.length > 0 { gv } else { repLocalValtype(lw.irVars[v].vRep, lw.irVars[v].vTy) }
   if vt.length == 0 { return -1 }
   const s = irOnceSlotAt(vt, -2 - lwTempTagN)
   lwTempTagN = lwTempTagN + 1
@@ -8174,6 +8202,7 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwTempWriting = -1
   lwTempDepth = []
   lwEffLets = []
+  lwTempGlobalNn = []
   lwStackVal = []
   lwNnElideV = -1
   lwNnElideNow = false
@@ -8230,6 +8259,7 @@ type LwFrame = {
   lfTempWriting: i32,
   lfTempDepth: i32[],
   lfEffLets: i32[],
+  lfTempGlobalNn: i32[],
   lfStackVal: boolean[],
   lfLive: i32[],
   lfLiveEnd: i32[],
@@ -8268,6 +8298,7 @@ function lwSave(): LwFrame {
     lfTempWriting: lwTempWriting,
     lfTempDepth: lwTempDepth,
     lfEffLets: lwEffLets,
+    lfTempGlobalNn: lwTempGlobalNn,
     lfStackVal: lwStackVal,
     lfLive: lwLive,
     lfLiveEnd: lwLiveEnd,
@@ -8307,6 +8338,7 @@ function lwRestore(f: LwFrame) {
   lwTempWriting = f.lfTempWriting
   lwTempDepth = f.lfTempDepth
   lwEffLets = f.lfEffLets
+  lwTempGlobalNn = f.lfTempGlobalNn
   lwStackVal = f.lfStackVal
   lwLive = f.lfLive
   lwLiveEnd = f.lfLiveEnd
