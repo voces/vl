@@ -41,6 +41,29 @@ print(g(2.5))
 ```
 It is a loud emit reject today (`convert f64 -> i32`); the oracle prints `-2.5`.
 
+Plus **D18098** (CENSUS's row): a plain maker returning `[]`, called inside a hole
+function.
+```
+function mk() { return [] }
+function g(x) { const l = mk(); l.push(x) }
+```
+It checks clean and fails to build (`convert list -> i32`), even at one call of `g`. Until I2, a
+check refusal stands in (`refuseSharedMakerRows`, `check_maker_rows.vl`). The capability waits on
+CENSUS's branch `census-d18098a`: each maker call gets its own copy of the returned allocation, and
+the elaboration keys every call with a `$ret` entry. It goes green when the allocation's lowering
+reads its instance type. Today every keyed re-check stamps one template column, so the last key
+wins. Its cells: the witness, the top-level `const p = mk(); const q = mk()` spelling, and
+`list_elem_call` in `body-local-row-through-hole-param.matrix.vl`.
+
+Plus **D18062** (coordinator, 2026-11-30): an uncalled hole function returning a lambda that
+calls its parameter fails the whole program's emit (`call of a non-declaration`). With no instance
+binding `g`, the lifted lambda's `g(x)` has no plain call key.
+```
+function mk(g) { return (x: i32) => g(x) }
+print(1)
+```
+It must print `1`.
+
 Plus **D18094** (CLAUSE1-B, #11120), which runs today and must keep running: the closure a
 lambda shared by two instances writes is built at each instance's own type.
 ```
@@ -95,11 +118,12 @@ It prints `T 1 O 1 T true O true`.
 | `tests/cases/generics/union-of-records-arm-holding-type-param-built-at-instance.vl` | loud emit reject (convert f64 -> i32) |
 | `tests/cases/objects/width-record-param-specialized-per-record-runs.vl` | loud emit reject (convert record -> record) |
 
-## Allocations read from the template (L2 S4, lane CENSUS)
+## Instance types read from the template (L2 S4, lane CENSUS)
 
-Four L2 S4 steps converge on one mechanism: **an allocation's type is read from the template node,
-not from the instance**. The check can already give each call or instance its own copy, so each of
-them is a reader that I2's flip should move, not a separate arm.
+Five L2 cases converge on one reader class: **an instance's type, of an allocation or of a
+parameter, is read from the template node, not from the instance**. In each case the check or the
+key already holds the instance's type, so each is a reader that I2's flip should move, not a
+separate arm.
 - **D18098a** (branch `census-d18098a`): a plain maker's returned `[]`, one instance per call. The
   emitter builds the returned literal from its template column, which every keyed re-check stamps.
   Meanwhile the check refuses the clause-1 shape (`refuseSharedMakerRows`, #11131).
@@ -110,5 +134,9 @@ them is a reader that I2's flip should move, not a separate arm.
   The witness is D16976's.
 - **D18101**: a callee's allocation reached through one call node of a hole function. Mono's
   handed-on-parameter check reads the template row.
+- **D18070**: a hole lambda an un-annotated maker returns, delivered at a function type that boxes
+  its parameter and result. The instance key binds the parameter at `i32 | string`, but
+  `vtKindOfParam` lowers it from the template (`_`, so `i32`). Meanwhile the check refuses the
+  shape (`refuseMakerLambdaBoxDeliveries`).
 
 Each one's witness must run under I2, and its interim refusal or exclusion must then be deleted.
