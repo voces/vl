@@ -3521,7 +3521,8 @@ export class Interp {
         }
         case "includes": return o.some((x) => equal(x, a[0]));
         case "indexOf": return o.findIndex((x) => equal(x, a[0]));
-        case "get": throw new Unsupported("list.get");
+        // B6: the checked accessor is `T | null`: the element in range, else null, never a trap.
+        case "get": { const i = this.asI32(a[0], "get index"); return i >= 0 && i < o.length ? num(o[i]) : null; }
       }
     }
     if (o instanceof VMap) {
