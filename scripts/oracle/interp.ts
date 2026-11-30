@@ -82,7 +82,9 @@ export type Val = number | bigint | Flt | Lit | boolean | string | null | Val[] 
 class Ret { constructor(public v: Val) {} }
 class Brk { constructor(public label: string | null) {} }
 class Cont { constructor(public label: string | null) {} }
-class NullOut {} // a bare `as` that failed: the enclosing function returns null (E8.2)
+// A bare `as` that failed: the enclosing function returns null (E8.2), or, for a cast selecting a
+// member of a union, the operand itself, the remainder (DECISIONS.md "a union `as` puts its remainder").
+class NullOut { constructor(public v: Val = null) {} }
 
 // `tree`: an un-annotated `const`'s float constant tree, folded again at each read's use type (E9.1).
 // `init`: an un-annotated binding's initializer, which `staticTy` reads its static type through.
@@ -1267,7 +1269,7 @@ export class Interp {
         else if (r === VOID && !d.ret && Array.isArray(d.body) && returnsValue(d.body)) r = null;
       } catch (x) {
         if (x instanceof Ret) r = x.v;
-        else if (x instanceof NullOut) r = null;
+        else if (x instanceof NullOut) r = x.v;
         else throw x;
       }
       if (d.ret) {
@@ -2234,7 +2236,11 @@ export class Interp {
       // E8.6: a cast whose operand is a union selects a member.
       const ok = this.fits(v, t, env);
       if (ok) return v instanceof Lit ? this.deliver(v, t, env, "cast") : v;
-      return this.castFail(e, "not a member");
+      // The remainder propagates where the operand is a union; over a bare type parameter the
+      // miss is the function's null (as-pin-miss-positions).
+      const st = this.declTy(e.e, env);
+      const overUnion = (() => { try { return !st || this.resolve(st, env).k === "union"; } catch { return true; } })();
+      return this.castFail(e, "not a member", overUnion ? v : null);
     }
     const k = t.name;
     // E8.4: `as%` wraps between integer widths; a float on either side is refused.
@@ -2309,10 +2315,10 @@ export class Interp {
     if (x === null || x < lo || x > hi) return this.castFail(e, "not exact");
     return k === "i64" ? x : Number(x);
   }
-  castFail(e: Extract<Expr, { k: "as" }>, why: string): Val {
+  castFail(e: Extract<Expr, { k: "as" }>, why: string, remainder: Val = null): Val {
     if (e.mode === "as?") return null;
     if (e.mode === "as!") throw new Trap(`as! ${showTy(e.ty)}: ${why}`);
-    throw new NullOut();
+    throw new NullOut(remainder);
   }
 
   // T3.6 at a value join (`if` or `match`): the taken arm's value `v` beside the other arm's
