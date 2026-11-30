@@ -13771,6 +13771,10 @@ outside a union, `is` remains exact fit. The evidence is the oracle over 26,562 
 expectation. Ruled by the coordinator after three broader rules broke D3885 or read unnamed
 fields; found by lane COV-IS.
 
+Tier 2 reads the declared type of the binding or parameter, not its flow-narrowed type
+(coordinator ruling, 2026-11-30): `const z: A = x` delivers `z` at `A` even where the check reads
+it as `x`'s wider record, as the oracle answers.
+
 ## Function-value storage is decided once over the whole-program IR, with `Bundle` as the fallback (coordinator ruling, 2026-11-30) — FNREP, P3
 
 **The rule.** A function value's storage (`Direct`, `Tag`, `Closure`, `Bundle`) is decided once, by one
