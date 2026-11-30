@@ -13750,3 +13750,15 @@ outside a union, `is` remains exact fit. The evidence is the oracle over 26,562 
 13 move, the 9 whose expectations already gave this answer and 4 with none; none moves against its
 expectation. Ruled by the coordinator after three broader rules broke D3885 or read unnamed
 fields; found by lane COV-IS.
+
+## A union destination delivers a join per arm at every position (coordinator ruling, 2026-11-30) — D18064
+
+A value `if` or `match` delivered to a union destination builds each arm at the member that arm
+fits. This holds at a binding, a return, an argument, a field and an element alike. So
+`if r != null { r } else { 2.5 }` (with `r: i32`) into `i32 | f64` is the `i32` member when `r`
+is taken, and the literal builds at `f64`. A join widens to `f64` (T3.6: a literal that cannot
+take the runtime arm's type widens the join) only where there is no destination, or where the
+destination has no arm the operands fit. Reasons: this is D3345's "runtime numbers of different
+types join as a union", and it is build-at-destination. Above all, an `is` answer must not depend
+on the delivery position: today the annotated binding answers per arm and the other positions
+answer widened (D18064). Ruled by the coordinator on lane ORACLE-AUDIT's (c) question.

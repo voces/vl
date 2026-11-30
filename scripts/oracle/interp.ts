@@ -2303,10 +2303,12 @@ export class Interp {
         return (o.i < BigInt(I32_MIN) || o.i > BigInt(I32_MAX)) && o.i >= I64_MIN && o.i <= I64_MAX;
       });
     };
-    if (exp && !(exp.k === "name" && exp.name === "any") && v instanceof Lit) {
+    if (exp && !(exp.k === "name" && exp.name === "any")) {
       if (wideOther()) return litTo(v as Lit, "i64");
-      if (kOther && joinFits(v, kOther)) { try { return litTo(v, kOther); } catch { /* the join */ } }
-      return asJoin(v);
+      if (v instanceof Lit && kOther && joinFits(v, kOther)) { try { return litTo(v, kOther); } catch { /* the join */ } }
+      // A destination delivers a runtime arm by its own member (coordinator ruling, DECISIONS.md
+      // "A union destination delivers a join per arm at every position").
+      return v instanceof Lit ? asJoin(v) : v;
     }
     if (v instanceof Lit) {
       // A float arm makes the join a float context, where a radix arm is its digits' value (4.1).
