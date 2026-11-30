@@ -9,6 +9,7 @@
 // only shrinks), and so does a line whose family is UNFILED.
 
 import { interpret } from "./oracle.ts";
+import { keptAdoptions, undoneAdoptions } from "./interp.ts";
 import { parseDirectives } from "../../tests/support/caseDirectives.ts";
 
 export type CaseRow = { name: string; v: "AGREE" | "DISAGREE" | "UNSOUND" | "SKIP"; why: string };
@@ -29,13 +30,21 @@ function* walk(dir: string): Generator<{ path: string; multi: boolean }> {
 
 export function caseVerdicts(): CaseRow[] {
   const rows: CaseRow[] = [];
+  const adoptions = loadAdoptions();
   for (const { path, multi } of walk(ROOT)) {
     const name = path.slice(ROOT.length + 1);
     const src = Deno.readTextFileSync(path);
     const d = parseDirectives(src);
     if (d.mode !== "run" || d.skip || d.errors.length || d.errorsAt.length || d.emitErrors.length || d.noInstantiate.length) continue;
     if (multi) { rows.push({ name, v: "SKIP", why: "multi-file case" }); continue; }
+    undoneAdoptions.clear();
+    keptAdoptions.clear();
+    for (const a of adoptions.get(name) ?? []) {
+      if (!a.kept) undoneAdoptions.add(`${a.line}:${a.name}`);
+      else if (a.ty) keptAdoptions.set(`${a.line}:${a.name}`, a.ty);
+    }
     const o = interpret(src);
+    undoneAdoptions.clear();
     const traps = d.trap.length > 0;
     let v: CaseRow["v"] = "AGREE", why = "";
     if (o.kind === "unsupported") { v = "SKIP"; why = o.msg; }
@@ -53,6 +62,61 @@ export function caseVerdicts(): CaseRow[] {
   }
   return rows;
 }
+
+// The checker's adoption verdicts (`adoptions.txt`, one `<case>\t<line>\t<name>\tkept|undone`
+// line per literal binding an adoption reached): the one checker-sourced fact (interp.ts
+// `undoneAdoptions`). `--write-adoptions` regenerates it from the compiler, `--check-adoptions`
+// reds when it is stale; both need the host binary and the seed.
+export const ADOPTIONS = new URL("./adoptions.txt", import.meta.url);
+type Adoption = { line: number; name: string; kept: boolean; ty: string };
+export function loadAdoptions(): Map<string, Adoption[]> {
+  const m = new Map<string, Adoption[]>();
+  let text = "";
+  try { text = Deno.readTextFileSync(ADOPTIONS); } catch { return m; }
+  for (const l of text.split("\n")) {
+    if (!l.trim() || l.startsWith("#")) continue;
+    const [c, line, name, how, ty] = l.split("\t");
+    const xs = m.get(c) ?? [];
+    xs.push({ line: Number(line), name, kept: how === "kept", ty: ty ?? "" });
+    m.set(c, xs);
+  }
+  return m;
+}
+
+// The adoption rows the compiler reports over every single-file @run case, as file lines.
+function compilerAdoptions(): string[] {
+  const paths = [...walk(ROOT)].filter(({ path, multi }) => {
+    if (multi) return false;
+    const src = Deno.readTextFileSync(path);
+    // Only a binding of an object literal reads the verdict (interp.ts `held`).
+    if (!/\b(const|let)\s+\w+\s*=\s*\{/.test(src)) return false;
+    const d = parseDirectives(src);
+    return d.mode === "run" && !d.skip && !d.errors.length && !d.errorsAt.length && !d.emitErrors.length && !d.noInstantiate.length;
+  }).map(({ path }) => path);
+  const out = Deno.makeTempDirSync({ prefix: "oracle-adopt-" });
+  try {
+    const r = new Deno.Command("scripts/vl-host/target/release/vl", {
+      args: ["run", "--compiler", "build/vl-compiler.wasm", "--batch", "--key-by-path", "--case-timeout", "30", "--out-dir", out, ...paths],
+      env: { VL_CHECK_COST: "1", VL_STD: Deno.cwd() + "/std" },
+      stdout: "piped",
+      stderr: "piped",
+    }).outputSync();
+    const text = new TextDecoder().decode(r.stdout) + new TextDecoder().decode(r.stderr);
+    const lines: string[] = [];
+    for (const m of text.matchAll(/^\[check-cost\] (\S+): adopt (kept|undone) (\d+) (\S+)(?: (.*))?$/gm)) {
+      lines.push(`${m[1].slice(ROOT.length + 1)}\t${m[3]}\t${m[4]}\t${m[2]}` + (m[2] === "kept" && m[5] ? `\t${m[5].trim()}` : ""));
+    }
+    return [...new Set(lines)].sort();
+  } finally {
+    Deno.removeSync(out, { recursive: true });
+  }
+}
+
+const ADOPT_HEADER = `# The checker's adoption verdict per literal binding (D2996: a fresh binding adopts its delivery's
+# record type unless the re-check undoes it), one \`<case>\\t<line>\\t<name>\\tkept|undone[\\t<type>]\` line
+# each: a kept one names the delivery's type the binding adopted.
+# The one fact the oracle takes from the checker; written by \`oracle.ts cases --write-adoptions\`.
+`;
 
 type Known = { name: string; v: string; family: string };
 export function loadKnown(): Known[] {
@@ -91,6 +155,20 @@ const HEADER = `# Divergences between the oracle and tests/cases' pins, one \`<c
 `;
 
 export function cases(args: string[]): number {
+  if (args.includes("--write-adoptions") || args.includes("--check-adoptions")) {
+    const want = compilerAdoptions();
+    if (args.includes("--write-adoptions")) {
+      Deno.writeTextFileSync(ADOPTIONS, ADOPT_HEADER + want.join("\n") + "\n");
+      console.log(`oracle cases: wrote ${want.length} adoption line(s)`);
+      return 0;
+    }
+    const have = Deno.readTextFileSync(ADOPTIONS).split("\n").filter((l) => l.trim() && !l.startsWith("#"));
+    const a = new Set(have), b = new Set(want);
+    const stale = [...want.filter((l) => !a.has(l)).map((l) => "missing: " + l), ...have.filter((l) => !b.has(l)).map((l) => "stale: " + l)];
+    for (const l of stale) console.log(l);
+    console.log(`oracle cases: adoptions.txt ${stale.length ? "is stale; run --write-adoptions" : "matches the compiler"} (${want.length} line(s))`);
+    return stale.length ? 1 : 0;
+  }
   const t0 = Date.now();
   const rows = caseVerdicts();
   const json = args.indexOf("--json");
