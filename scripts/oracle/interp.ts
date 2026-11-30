@@ -2434,7 +2434,7 @@ export class Interp {
         case "set": {
           const key = keyOf(a[0]);
           const old = o.m.get(key);
-          const k = old ? old[0] : (a[0] instanceof Lit ? litDefault(a[0]) : a[0]), v = this.settleOne(o, this.pinLit(o, a[1]));
+          const k = old ? old[0] : (a[0] instanceof Lit ? litDefault(a[0]) : a[0]), v = this.atElem(o, this.settleOne(o, this.pinLit(o, a[1])));
           this.wrote(o, new KV(k, v) as unknown as Val);
           o.m.set(key, [k, v]);
           return VOID;
