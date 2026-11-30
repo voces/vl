@@ -13806,3 +13806,26 @@ close. `functions/lambda-param-typed-by-call-through-hand-back.vl` (formerly `la
 an `@error` case) runs.
 
 **Ruled by** the coordinator, on the S3.4e plan (lane CENSUS); the owner may overrule.
+
+## A union destination delivers a join per arm at every position (coordinator ruling, 2026-11-30) — D18064
+
+A value `if` or `match` delivered to a union destination builds each arm at the member that arm
+fits. This holds at a binding, a return, an argument, a field and an element alike. So
+`if r != null { r } else { 2.5 }` (with `r: i32`) into `i32 | f64` is the `i32` member when `r`
+is taken, and the literal builds at `f64`. A join widens to `f64` (T3.6: a literal that cannot
+take the runtime arm's type widens the join) only where there is no destination, or where the
+destination has no arm the operands fit. Reasons: this is D3345's "runtime numbers of different
+types join as a union", and it is build-at-destination. Above all, an `is` answer must not depend
+on the delivery position: today the annotated binding answers per arm and the other positions
+answer widened (D18064). Ruled by the coordinator on lane ORACLE-AUDIT's (c) question.
+
+## `as` gives its operand no context (coordinator ruling, 2026-11-30)
+
+A literal operand of `as` takes its T2.1 default, and the cast converts that value. So
+`1.00000017881393432617187 as f32` is the f64 nearest the decimal, then the f32 nearest that, which
+is 0x3F800002 (tests/cases/numerics/f32-literal-single-round.vl). A literal written at an f32
+destination, `const x: f32 = 1.00000017881393432617187`, rounds once from the exact value (E9.1),
+to 0x3F800001. Reasons: if a cast's target were its operand's context, `300 as u8` would make `300`
+an out-of-range `u8` literal, a check error, where it is a conversion (44), and one rule must hold
+for every cast. `as` converts a value; it does not annotate a literal. Ruled by the coordinator on
+lane ORACLE-AUDIT's question; the oracle had taken the other reading.
