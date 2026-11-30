@@ -554,6 +554,8 @@ function floatJoinTree(e: Expr): boolean {
 
 function isConstTree(e: Expr): boolean {
   if (isNumLit(e)) return true;
+  // A name whose only declaration is a `const` of a constant tree is that constant (T2.4, Q8).
+  if (e.k === "id") return constNames.has(e.name);
   if (e.k === "un") return (e.op === "-" || e.op === "~") && isConstTree(e.e);
   return e.k === "bin" && ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(e.op) && isConstTree(e.l) && isConstTree(e.r);
 }
@@ -600,6 +602,7 @@ function radixShaped(e: Expr): boolean {
 function treeHas(e: Expr, what: "radix" | "float"): boolean {
   if (e.k === "int") return what === "radix" && !!e.radix;
   if (e.k === "float") return what === "float";
+  if (e.k === "id") { const d = constInits.get(e.name); return !!d && treeHas(d, what); }
   if (e.k === "un") return treeHas(e.e, what);
   return e.k === "bin" && (treeHas(e.l, what) || treeHas(e.r, what));
 }
@@ -1523,6 +1526,7 @@ export class Interp {
   // ── programs ──
   run(src: string, prog = parse(src)): string[] {
     // The ambient names live a scope above the module, so a declaration of one shadows it.
+    collectConstNames(prog);
     const ambient = new Env(null);
     installBuiltins(ambient);
     const env = new Env(ambient);
@@ -1611,7 +1615,13 @@ export class Interp {
         let v: Val = null;
         if (s.e) {
           f32Fold = !!s.ty && this.foldsAt(s.e, env) && this.isF32(s.ty, env);
-          try { v = this.eval(s.e, env, s.ty); } finally { f32Fold = false; }
+          // A radix-tree `const` computes nothing where it is declared: every read computes the
+          // tree at its own width and traps there if it must (D15001).
+          const lazy = s.kind === "const" && !s.ty && isConstTree(s.e) && treeHas(s.e, "radix") && !treeHas(s.e, "float");
+          try { v = this.eval(s.e, env, s.ty); } catch (x) {
+            if (!lazy || !(x instanceof Trap)) throw x;
+            v = new Lit(0n, null, 32);
+          } finally { f32Fold = false; }
           // T2.4: an unannotated literal `const` stays an exact constant; a `let` takes i32/f64.
           if (s.ty) v = this.deliver(v, s.ty, env, `binding '${s.name}'`);
           else if (v === VOID) throw new TypeFault(`binding '${s.name}' to a void value`);
@@ -2304,6 +2314,11 @@ export class Interp {
       const v = this.eval(x, env, null);
       return v instanceof Lit && v.i !== null && !litHolds(v, "i32") ? null : kTy;
     };
+    // A comparison of a radix tree with a float constant reads the tree at that f64 (D16390).
+    const cmpOp = ["<", "<=", ">", ">=", "==", "!="].includes(op);
+    const cmpConst = cmpOp && isConstTree(e.l) && isConstTree(e.r);
+    const lF64 = cmpConst && treeHas(e.l, "radix") && !treeHas(e.l, "float") && treeHas(e.r, "float");
+    const rF64 = cmpConst && treeHas(e.r, "radix") && !treeHas(e.r, "float") && treeHas(e.l, "float");
     let l: Val, r: Val;
     const rExp = arithOp && !["<<", ">>", ">>>"].includes(op) ? exp : null;
     if (arithOp && peerTyped(e.l) && !peerTyped(e.r) && (!exp || (intExp && !["<<", ">>", ">>>"].includes(op)))) {
@@ -2312,11 +2327,11 @@ export class Interp {
       const kTy: Ty | null = k ? { k: "name", name: k, args: [] } : null;
       l = this.eval(e.l, env, !exp ? peerCtx(e.l, kTy) : atPeer(e.l, k) ? kTy : exp);
     } else {
-      l = this.eval(e.l, env, arithOp ? exp : null);
+      l = lF64 ? this.convert(this.eval(e.l, env, F64_TY), F64_TY, env) : this.eval(e.l, env, arithOp ? exp : null);
       const k = numKind(l);
       const kTy: Ty | null = k ? { k: "name", name: k, args: [] } : null;
       const shiftOp = ["<<", ">>", ">>>"].includes(op);
-      r = this.eval(e.r, env, arithOp && !shiftOp && !(l instanceof Lit) && atPeer(e.r, k) ? kTy : rExp ?? (arithOp && !exp && k && peerTyped(e.r) && !shiftOp ? peerCtx(e.r, kTy) : null));
+      r = rF64 ? this.convert(this.eval(e.r, env, F64_TY), F64_TY, env) : this.eval(e.r, env, arithOp && !shiftOp && !(l instanceof Lit) && atPeer(e.r, k) ? kTy : rExp ?? (arithOp && !exp && k && peerTyped(e.r) && !shiftOp ? peerCtx(e.r, kTy) : null));
     }
     if (constCount instanceof Lit && constCount.i !== null && constCount.i > 31n && !(l instanceof Lit) && numKind(l) === "i32" && !constShift(e.l)) {
       throw new TypeFault(`shift count ${constCount.i} is out of range for an i32 operand`);
@@ -3079,6 +3094,35 @@ function mentionsParam(t: Ty, env: Env): boolean {
     case "fn": return t.params.some((a) => mentionsParam(a, env)) || mentionsParam(t.ret, env);
     default: return false;
   }
+}
+
+// The names a module declares only as a top-level `const` bound to a constant tree; any other declaration
+// of the name (a `let`, a parameter, a function) leaves it out, so shadowing never misreads one.
+let constNames = new Set<string>();
+const constInits = new Map<string, Expr>();
+function collectConstNames(prog: Stmt[]) {
+  const good = new Set<string>(), bad = new Set<string>();
+  const walk = (x: unknown): void => {
+    if (Array.isArray(x)) { for (const y of x) walk(y); return; }
+    if (!x || typeof x !== "object") return;
+    const o = x as { k?: string; kind?: string; name?: string; e?: Expr | null; ty?: unknown; params?: { name: string }[]; v?: string; v2?: string | null };
+    if (o.k === "let" && o.name && !top.has(x as object)) bad.add(o.name);
+    if (o.params) for (const p of o.params) bad.add(p.name);
+    if ((o.k === "forIn" || o.k === "forRange") && o.v) { bad.add(o.v); if (o.v2) bad.add(o.v2); }
+    if (o.k === "fn" && (o as { fn?: { name: string } }).fn) bad.add((o as { fn: { name: string } }).fn.name);
+    for (const y of Object.values(o)) if (y && typeof y === "object") walk(y);
+  };
+  constNames = new Set();
+  // Only a module's own `const`s: a block-local one is read in its scope's order.
+  const top = new Set<object>(prog);
+  for (const st of prog) {
+    if (st.k !== "let") continue;
+    if (st.kind === "const" && !st.ty && st.e && isConstTree(st.e)) good.add(st.name); else bad.add(st.name);
+  }
+  walk(prog);
+  constNames = new Set([...good].filter((n) => !bad.has(n)));
+  constInits.clear();
+  for (const st of prog) if (st.k === "let" && constNames.has(st.name) && st.e) constInits.set(st.name, st.e);
 }
 
 function isNumLit(e: Expr): boolean {
