@@ -2,7 +2,9 @@
 // assigns each record delivered into a union its arm by `recArmOf`, and the shadow reports a
 // delivery whose arm differs from the heap-prefix arm the box uses today.
 //
-//   fires  — D18028's witness: `C` into `A | B` takes `A` by the ruling and `B` by heap prefix.
+//   fires  — D18028's witness: `C` into `A | B` takes `A` by the ruling and `B` by heap prefix;
+//            D18073's: `{a, b, c}` into `P | W` takes `P` by the ruling and `W`, its longest
+//            prefix, by heap prefix, plain, through `match` and through a generic.
 //   silent — the same program with fields whose name order makes `A` the prefix, and a `C`
 //            delivered at its declared arm through a width-rewritten return (D16401).
 //
@@ -52,6 +54,30 @@ Deno.test({
     ) {
       throw new Error(
         `want rows naming C into A | B at arm A, got ${JSON.stringify(got)}`,
+      );
+    }
+  },
+});
+
+const NESTED = `type P = { a: i32 }
+type W = { a: i32, b: string }
+function arm(u: P | W): string { return match u { P => "P" W => "W" } }
+function id<T>(x: T): T { return x }
+const c = { a: 3, b: "c", c: 9 }
+const u: P | W = c
+if u is P { print("P") } else if u is W { print("W") }
+print(arm(id(c)))
+`;
+
+Deno.test({
+  name:
+    "arm-set shadow: fires on the nested prefix, the ruled arm a shorter prefix (D18073)",
+  ignore,
+  fn() {
+    const got = diffs(NESTED);
+    if (got.length < 2 || !got.every((d) => d.includes("into P | W: arm P"))) {
+      throw new Error(
+        `want rows naming P | W at arm P, got ${JSON.stringify(got)}`,
       );
     }
   },
