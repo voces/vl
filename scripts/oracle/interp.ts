@@ -1046,6 +1046,13 @@ export class Interp {
         const key = [v, t];
         if ([...memo].some((m) => (m as unknown[])[0] === v && (m as unknown[])[1] === t)) return true;
         memo.add(key);
+        // An `is` over an empty list at any depth reads the type it was built at (ruling 4.4),
+        // passing where either element type holds the other's (D4771, D16989).
+        const bl = exact && v.length === 0 ? builtAt.get(v) : undefined;
+        if (bl) {
+          const bt = this.resolve(bl.t, bl.env);
+          if (bt.k === "list") return this.subTy(t.el, env, bt.el, bl.env) || this.subTy(bt.el, bl.env, t.el, env);
+        }
         return v.every((x) => this.fits(x, t.el, env, memo, exact));
       }
       case "map":
@@ -1248,7 +1255,7 @@ export class Interp {
         const b = env.lookup(e.name);
         return b?.ty ?? (b?.init ? this.staticTy(b.init, env, depth + 1) : null);
       }
-      case "as": return e.ty;
+      case "as": return e.mode === "as?" ? { k: "union", arms: [e.ty, { k: "null" }] } : e.ty;
       // An object literal is a record of its fields' static types, when every one has one.
       case "obj": {
         const fields = e.fields.map((f) => ({ name: f.name, ty: this.staticTy(f.e, env, depth + 1), opt: false }));
@@ -1440,17 +1447,21 @@ export class Interp {
     // parameter takes the destination's parameter type and an unwritten result its result. Each
     // delivery is its own value, so two handles delivered at two signatures keep apart.
     if (r.k === "fn" && v instanceof Fn) {
+      // The lambda runs in its own scope, so a type the destination names through a bound type
+      // parameter is spelled out first.
+      const rc0 = this.closeTy(r, env, []);
+      const rf = rc0 && rc0.k === "fn" ? rc0 : r;
       let w: Fn = v;
-      const fill = !mentionsParam(r, env) && (!v.decl.ret || v.decl.params.some((p, i) => !p.ty && !p.rest && i < r.params.length));
+      const fill = !mentionsParam(rf, env) && (!v.decl.ret || v.decl.params.some((p, i) => !p.ty && !p.rest && i < rf.params.length));
       if (fill) {
         try {
-          const params = v.decl.params.map((p, i) => !p.ty && !p.rest && i < r.params.length && !mentions(r.params[i], "any") ? { ...p, ty: r.params[i] } : p);
+          const params = v.decl.params.map((p, i) => !p.ty && !p.rest && i < rf.params.length && !mentions(rf.params[i], "any") ? { ...p, ty: rf.params[i] } : p);
           for (const p of params) if (p.ty) this.resolve(p.ty, v.env);
-          this.resolve(r.ret, v.env);
-          w = new Fn({ ...v.decl, params, ret: v.decl.ret ?? r.ret }, v.env);
+          this.resolve(rf.ret, v.env);
+          w = new Fn({ ...v.decl, params, ret: v.decl.ret ?? rf.ret }, v.env);
         } catch { /* as it is */ }
       }
-      if (!mentionsParam(r, env)) { try { deliveredFn.set(w, this.canonTy(r, env)); } catch { /* untagged */ } }
+      if (!mentionsParam(rf, env)) { try { deliveredFn.set(w, this.canonTy(rf, env)); } catch { /* untagged */ } }
       return w;
     }
     if (r.k === "list" && Array.isArray(v)) {
@@ -2413,6 +2424,102 @@ export class Interp {
   // D3539: a generic whose result is its bare type parameter `T`, every argument at a bare `T`
   // a constant tree of the destination's kind (a float tree at a float, an integer one at an
   // integer, D4024), takes `T` from a numeric destination, as a literal written there would.
+  // A call's type-parameter bindings: the destination's (D3539), then explicit type arguments,
+  // then each parameter annotation matched against its argument's static type, so an instance
+  // types its body at its own arguments (`const q: V[] = []` in `g<P>` is a `P[]`).
+  callBind(d: FnDecl, e: Extract<Expr, { k: "call" }>, exp: Ty | null, env: Env): Map<string, Ty> | null {
+    const m = new Map(this.dstBindLits(d, e.args, exp, env) ?? []);
+    if (!d.tparams.length) return m.size ? m : null;
+    const concrete = (t: Ty | null): t is Ty => { try { return !!t && !mentionsParam(t, env) && !mentions(t, "any"); } catch { return false; } };
+    const targs = e.f.k === "id" ? e.f.targs : undefined;
+    if (targs && targs.length === d.tparams.length) {
+      d.tparams.forEach((p, i) => { if (!m.has(p) && concrete(targs[i]) && !d.tparams.some((t) => mentions(targs[i], t))) m.set(p, targs[i]); });
+    }
+    const pos = e.args.filter((a) => a.name === null);
+    let pi = 0;
+    const fromArgs = new Map<string, Ty>(), clash = new Set<string>();
+    for (const p of d.params) {
+      const a = e.args.find((x) => x.name === p.name) ?? (p.rest ? null : pos[pi++] ?? null);
+      if (!a || !p.ty || a.e.k === "spread") continue;
+      // A `T` an argument cannot pin (a constant, `null`, a lambda, an untyped value) is left to
+      // the checker's join of every argument naming it (T2.5): it stays unbound here.
+      const named = d.tparams.filter((t) => mentions(p.ty!, t));
+      const open = () => { for (const t of named) clash.add(t); };
+      if (a.e.k === "null" || isConstTree(a.e)) { open(); continue; }
+      let st: Ty | null = null;
+      try { st = this.staticTy(a.e, env); } catch { st = null; }
+      // A name with no static type binds by what it holds: a list built at a type, or one whose
+      // elements share one numeric width.
+      if (!concrete(st) && a.e.k === "id") st = this.heldTy(env.lookup(a.e.name)?.v);
+      if (!concrete(st) || d.tparams.some((t) => mentions(st!, t))) { open(); continue; }
+      const one = new Map<string, Ty>();
+      this.unifyTy(p.ty, st, d.tparams, one, env);
+      for (const t of named) if (!one.has(t)) clash.add(t);
+      for (const [k, t] of one) {
+        const prev = fromArgs.get(k);
+        if (prev && this.canonTy(prev, env) !== this.canonTy(t, env)) clash.add(k);
+        else fromArgs.set(k, t);
+      }
+    }
+    // Arguments that disagree leave `T` to the checker's join: it stays unbound here.
+    for (const [k, t] of fromArgs) if (!m.has(k) && !clash.has(k)) m.set(k, t);
+    // A bound type is read in the callee's scope: names only the caller sees are spelled out.
+    for (const [k, t] of m) { const c = this.closeTy(t, env, d.tparams); if (c) m.set(k, c); else m.delete(k); }
+    return m.size ? m : null;
+  }
+  // `t` with each name bound in `env` (an alias, or a type parameter the caller binds) replaced by
+  // its definition, so it means the same in another scope; null where a name is open there.
+  closeTy(t: Ty, env: Env, own: string[], depth = 0): Ty | null {
+    if (depth > 12) return null;
+    const c = (x: Ty) => this.closeTy(x, env, own, depth + 1);
+    switch (t.k) {
+      case "name": {
+        if (BUILTIN_TY.has(t.name) || t.name === "Set" && !env.lookupTy("Set")) {
+          const args = t.args.map(c);
+          return args.some((a) => !a) ? null : { ...t, args: args as Ty[] };
+        }
+        if (own.includes(t.name)) return null;
+        const def = env.lookupTy(t.name);
+        if (!def || def === "param") return null;
+        if (def.nominal) return t;
+        if (!def.params.length) return c(def.ty);
+        const args = t.args.map(c);
+        if (args.some((a) => !a)) return null;
+        return c(subst(def.ty, new Map(def.params.map((p, i) => [p, (args[i] ?? ANY) as Ty]))));
+      }
+      case "list": { const el = c(t.el); return el ? { k: "list", el } : null; }
+      case "map": { const key = c(t.key), val = c(t.val); return key && val ? { k: "map", key, val } : null; }
+      case "union": { const arms = t.arms.map(c); return arms.some((a) => !a) ? null : { k: "union", arms: arms as Ty[] }; }
+      case "rec": {
+        const fs = t.fields.map((f) => ({ ...f, ty: c(f.ty) }));
+        return fs.some((f) => !f.ty) ? null : { k: "rec", fields: fs as { name: string; ty: Ty; opt: boolean }[] };
+      }
+      case "fn": { const ps = t.params.map(c), r = c(t.ret); return r && !ps.some((x) => !x) ? { k: "fn", params: ps as Ty[], ret: r } : null; }
+      default: return t;
+    }
+  }
+  heldTy(v: Val | undefined): Ty | null {
+    if (!Array.isArray(v)) return null;
+    const b = builtAt.get(v);
+    if (b && !mentionsParam(b.t, b.env)) return b.t;
+    if (!v.length) return null;
+    const ks = new Set(v.map((x) => x instanceof Lit ? numKind(litDefault(x)) : numKind(x)));
+    const k = ks.size === 1 ? [...ks][0] : null;
+    return k ? { k: "list", el: { k: "name", name: k, args: [] } } : null;
+  }
+  // Binds each of `ps` that `pat` names at the matching position of `t` (lists, maps, records).
+  unifyTy(pat: Ty, t: Ty, ps: string[], m: Map<string, Ty>, env: Env, depth = 0) {
+    if (depth > 8) return;
+    if (pat.k === "name" && !pat.args.length && ps.includes(pat.name)) { if (!m.has(pat.name)) m.set(pat.name, t); return; }
+    let r: Ty;
+    try { r = this.resolve(t, env); } catch { return; }
+    if (pat.k === "list" && r.k === "list") return this.unifyTy(pat.el, r.el, ps, m, env, depth + 1);
+    if (pat.k === "map" && r.k === "map") { this.unifyTy(pat.key, r.key, ps, m, env, depth + 1); this.unifyTy(pat.val, r.val, ps, m, env, depth + 1); return; }
+    if (pat.k === "rec" && r.k === "rec") {
+      for (const f of pat.fields) { const g = r.fields.find((x) => x.name === f.name); if (g) this.unifyTy(f.ty, g.ty, ps, m, env, depth + 1); }
+    }
+  }
+
   dstBindLits(d: FnDecl, args: { name: string | null; e: Expr }[], exp: Ty | null, env: Env): Map<string, Ty> | null {
     if (!exp || !d.ret || d.ret.k !== "name" || !d.tparams.includes(d.ret.name)) return null;
     const t = d.ret.name;
@@ -2597,13 +2704,13 @@ export class Interp {
             return this.callFn(f, [{ name: null, v: first, e: null }, ...e.args.slice(1).map((a) => ({ name: a.name, v: null, e: a.e }))], env, e.line);
           }
           this.unboundTyParam(f.decl, e.args, exp);
-          return this.callFn(f, e.args.map((a) => ({ name: a.name, v: null, e: a.e })), env, e.line, this.dstBindLits(f.decl, e.args, exp, env));
+          return this.callFn(f, e.args.map((a) => ({ name: a.name, v: null, e: a.e })), env, e.line, this.callBind(f.decl, e, exp, env));
         }
       }
     }
     const f = this.eval(e.f, env, null);
     if (f instanceof Fn) this.unboundTyParam(f.decl, e.args, exp);
-    const bind = f instanceof Fn ? this.dstBindLits(f.decl, e.args, exp, env) : null;
+    const bind = f instanceof Fn ? this.callBind(f.decl, e, exp, env) : null;
     // E2.7 keeps an operand's width, and E9.1 does not make min/max/abs of constants a
     // constant: a constant argument adapts to a typed one, else takes its own default; the
     // destination does not reach it.
