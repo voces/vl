@@ -78,6 +78,7 @@ it lists the cell in `scripts/sweep-owed.txt`, one line each, naming the outcome
 docs/internals/inventory/D16044.md#D16044 D16044
 docs/internals/inventory/D16023.md#D16023 D16023 trap: read before it is assigned
 tests/cases/traps/twin-record-cast-bang-miss.vl D18086 as!-trap: 8
+docs/internals/inventory/D18103.md#D18103 D18103 refused-wrong: emitProgram: a value delivered at
 ```
 
 `diff` then accepts that cell's `runs → not-runs` only when **all** of these hold:
@@ -92,6 +93,14 @@ tests/cases/traps/twin-record-cast-bang-miss.vl D18086 as!-trap: 8
   `<line>` of the program (the cell key is its path) holds an `as!`, **and** the oracle traps on
   the same program: CI writes the cells it traps on to `out/oracle-traps.txt` before the diff, and
   `diff --oracle-traps <file>` reads them. A bare trap the oracle does not trap still blocks
+  (coordinator ruled 2026-11-30);
+* a `refused-wrong: <message prefix>` entry is for a clause-1 close made loud: the base ran and
+  printed a wrong answer, and the fix refuses the program. It allows only an emit or check refusal
+  whose message starts with the prefix, **and** only where the oracle ran the program and printed
+  other than the base: CI writes the oracle's stdout per listed key before the diff (an inventory
+  witness's `Repro:` block, for a `#` key), and `diff --oracle-out <file>` reads `key<TAB>file`
+  lines, hashed as a recording hashes stdout. A refusal of a program whose base printed the
+  oracle's answer still blocks, and so does a row whose status names no loud refusal
   (coordinator ruled 2026-11-30);
 * the cited row exists in `docs/internals/inventory/` or `inventory-2/`, and its status line says
   `clause 1`;

@@ -346,7 +346,10 @@ Deno.test({
       const UNREACHABLE = "wasm trap: wasm `unreachable` instruction executed";
       // The cell key is the program's path, whose line 2 holds the `as!`.
       const key = `${dir}/miss.vl`;
-      Deno.writeTextFileSync(key, "const u: i32 | string = \"s\"\nprint(u as! i32)\n");
+      Deno.writeTextFileSync(
+        key,
+        'const u: i32 | string = "s"\nprint(u as! i32)\n',
+      );
       const base = write(dir, "base.jsonl", {
         [key]: { outcome: "runs" },
         still: { outcome: "runs" },
@@ -395,17 +398,166 @@ Deno.test({
         }
       };
       // The seeded kill: a bare trap the oracle does NOT trap still vetoes.
-      await blocks("the oracle does not trap", bare, ENTRY, file("none.txt", "other\n"));
+      await blocks(
+        "the oracle does not trap",
+        bare,
+        ENTRY,
+        file("none.txt", "other\n"),
+      );
       await blocks("no oracle verdicts", bare, ENTRY, null);
-      await blocks("a line with no as!", bare, `${key} D10042 as!-trap: 1\n`, traps);
+      await blocks(
+        "a line with no as!",
+        bare,
+        `${key} D10042 as!-trap: 1\n`,
+        traps,
+      );
       await blocks(
         "another wasm trap",
-        rec({ outcome: "trap", exit: 1, msg: "wasm trap: out of bounds memory access" }),
+        rec({
+          outcome: "trap",
+          exit: 1,
+          msg: "wasm trap: out of bounds memory access",
+        }),
         ENTRY,
         traps,
       );
       await blocks("unlisted", bare, "", traps);
-      await blocks("a line that is no number", bare, `${key} D10042 as!-trap: x\n`, traps);
+      await blocks(
+        "a line that is no number",
+        bare,
+        `${key} D10042 as!-trap: x\n`,
+        traps,
+      );
+    } finally {
+      Deno.removeSync(dir, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "sweep diff: an owed refused-wrong passes only where the base printed other than the oracle",
+  ignore: !ENABLED,
+  async fn() {
+    const dir = Deno.makeTempDirSync();
+    try {
+      const key = "inv.md#D18103";
+      const MSG = "emitProgram: a value delivered at `A` is held as a record";
+      const file = (name: string, text: string) => {
+        const p = `${dir}/${name}`;
+        Deno.writeTextFileSync(p, text);
+        return p;
+      };
+      // The oracle's stdout, and its hash as a recording writes one (sha256, 16 hex digits).
+      const oracleFile = file("oracle-stdout.txt", "A\n");
+      const digest = await crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode("A\n"),
+      );
+      const oracleHash = [...new Uint8Array(digest)]
+        .map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 16);
+      const oracleOut = file("oracle-out.txt", `${key}\t${oracleFile}\n`);
+      const base = (stdout: string) =>
+        write(dir, `b${Math.random()}.jsonl`, {
+          [key]: { outcome: "runs", stdout },
+          still: { outcome: "runs" },
+        });
+      const head = (r: Rec) =>
+        write(dir, `h${Math.random()}.jsonl`, {
+          [key]: r,
+          still: { outcome: "runs" },
+        });
+      const refused = head({
+        outcome: "emit_reject",
+        exit: 1,
+        stdout: "",
+        msg: `${MSG} ...`,
+      });
+      const ENTRY =
+        `${key} D18103 refused-wrong: emitProgram: a value delivered at\n`;
+      const diff = (b: string, h: string, list: string, out: string | null) =>
+        sweep([
+          "diff",
+          b,
+          h,
+          "--owed",
+          file("owed.txt", list),
+          ...(out === null ? [] : ["--oracle-out", out]),
+        ]);
+
+      // The base ran and printed `B`, which the oracle does not: the refusal closes it.
+      const ok = await diff(
+        base("bbbbbbbbbbbbbbbb"),
+        refused,
+        ENTRY,
+        oracleOut,
+      );
+      if (ok.code !== 0) {
+        throw new Error(`want exit 0, got ${ok.code}:\n${ok.out}`);
+      }
+      want(ok.out, "runs -> not-runs  (blocking)", 0);
+      want(ok.out, "owed refusals accepted", 1);
+
+      const blocks = async (
+        what: string,
+        b: string,
+        h: string,
+        list: string,
+        out: string | null,
+      ) => {
+        const r = await diff(b, h, list, out);
+        if (r.code !== 1) {
+          throw new Error(`${what}: want exit 1, got ${r.code}:\n${r.out}`);
+        }
+      };
+      // The seeded kill: a refusal of a program whose base printed the oracle's answer still vetoes.
+      await blocks(
+        "the base printed the oracle's answer",
+        base(oracleHash),
+        refused,
+        ENTRY,
+        oracleOut,
+      );
+      await blocks(
+        "no oracle output",
+        base("bbbbbbbbbbbbbbbb"),
+        refused,
+        ENTRY,
+        null,
+      );
+      await blocks(
+        "another refusal message",
+        base("bbbbbbbbbbbbbbbb"),
+        head({
+          outcome: "emit_reject",
+          exit: 1,
+          stdout: "",
+          msg: "emitProgram: something else",
+        }),
+        ENTRY,
+        oracleOut,
+      );
+      await blocks(
+        "a trap, not a refusal",
+        base("bbbbbbbbbbbbbbbb"),
+        head({ outcome: "trap", exit: 1, msg: `${MSG} ...` }),
+        ENTRY,
+        oracleOut,
+      );
+      await blocks(
+        "a row whose status names no refusal",
+        base("bbbbbbbbbbbbbbbb"),
+        refused,
+        `${key} D10042 refused-wrong: emitProgram: a value delivered at\n`,
+        oracleOut,
+      );
+      await blocks(
+        "unlisted",
+        base("bbbbbbbbbbbbbbbb"),
+        refused,
+        "",
+        oracleOut,
+      );
     } finally {
       Deno.removeSync(dir, { recursive: true });
     }
