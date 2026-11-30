@@ -1,0 +1,117 @@
+// A plain function that returns its own empty list hands every call the same list type. A call of
+// it inside a hole function, filled at a type that function's instances choose, cannot be built
+// from that one type: the check refuses it, removed when I2 makes the allocation's lowering read
+// its instance type (D18098).
+import { ArrayLit, Call, FuncDecl, P, nodeAt, nodeChildren } from "./ast"
+import { i32ListHas } from "./listutil"
+import {
+  instVecCalleeAt,
+  instVecCount,
+  instVecNamesAt,
+} from "./check_bind_rows"
+import {
+  T,
+  TyArray,
+  TyFunc,
+  tyAt,
+  tyElemOf,
+  tyMentionsTyVarNamed,
+} from "./check_types"
+import { nodeTyIxOf } from "./check_node_tys"
+import { tErr } from "./check_relate_core"
+import { a20RetWalk } from "./check_nj_gate"
+import { recEnclosingFn } from "./check_fit_rules"
+import { identFnDeclOf } from "./check_scopes"
+import { parenPeelIx } from "./check_places"
+
+// Refuses each call of a plain maker, inside a hole function, whose returned list's element names
+// one of that function's holes: no single list type serves every instance.
+export function refuseSharedMakerRows() {
+  const hosts: i32[] = []
+  let i = 0
+  while i < instVecCount() {
+    const h = instVecCalleeAt(i)
+    if h >= 0 && h < P.nodes.length && !i32ListHas(hosts, h) { hosts.push(h) }
+    i = i + 1
+  }
+  for h in hosts {
+    const f = nodeAt(h)
+    if f is FuncDecl { makerCallsIn(f.fnBody) }
+  }
+  return 0
+}
+
+// Asks each call in `ix`'s subtree, a nested function's body excepted.
+function makerCallsIn(ix: i32) {
+  if ix < 0 || ix >= P.nodes.length { return 0 }
+  const n = nodeAt(ix)
+  if n is FuncDecl { return 0 }
+  if n is Call && n.callFn >= 0 { sharedMakerRowAt(ix, n) }
+  for k in nodeChildren(ix) { makerCallsIn(k) }
+  return 0
+}
+
+function sharedMakerRowAt(ix: i32, c: Call) {
+  const d = identFnDeclOf(c.callFn)
+  if d < 0 || d >= P.nodes.length { return 0 }
+  const r = makerOwnListRow(d)
+  if r < 0 { return 0 }
+  const h = recEnclosingFn(ix)
+  if h < 0 || h == d { return 0 }
+  const lr = tyAt(r)
+  if !(lr is TyArray) { return 0 }
+  const elem = tyElemOf(lr)
+  let i = 0
+  while i < instVecCount() {
+    if instVecCalleeAt(i) == h {
+      for nm in instVecNamesAt(i) {
+        if tyMentionsTyVarNamed(elem, nm) {
+          const fd = nodeAt(d)
+          const hd = nodeAt(h)
+          const who = if fd is FuncDecl { fd.fnName } else { "" }
+          const host = if hd is FuncDecl { hd.fnName } else { "" }
+          tErr(
+            "the list `"
+              + who
+              + "` returns has one element type for every call of `"
+              + who
+              + "`, but this call fills it at a type each call of `"
+              + host
+              + "` chooses; annotate the list `"
+              + who
+              + "` returns, or build the list here",
+            ix,
+          )
+          return 0
+        }
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// The row of the empty list literal plain function `d` returns as its result, or -1.
+function makerOwnListRow(d: i32): i32 {
+  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(f is FuncDecl) || f.fnTyParams.length > 0 || f.fnParams.length > 0 {
+    return -1
+  }
+  const ft = nodeTyIxOf(d)
+  const ftt = if ft >= 0 && ft < T.tys.length { tyAt(ft) } else { null }
+  if !(ftt is TyFunc) { return -1 }
+  const vals: i32[] = []
+  a20RetWalk(f.fnBody, true, vals)
+  for v in vals {
+    const lv = parenPeelIx(v)
+    const ln = if lv >= 0 && lv < P.nodes.length { nodeAt(lv) } else { null }
+    if (
+      ln is ArrayLit
+      && ln.arrElems.length == 0
+      && nodeTyIxOf(lv) == ftt.fnRet
+    ) {
+      return ftt.fnRet
+    }
+  }
+  return -1
+}

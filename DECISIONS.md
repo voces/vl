@@ -13874,3 +13874,23 @@ by `tySame` yet two `TyId`s, which is the same question.
 
 **Ruled by** the coordinator on the S4 plan (lane CENSUS); the owner may overrule.
 
+
+## A type parameter named only by the return type is solved per call from the result's uses; until I2, a maker's list filled per instance is refused (coordinator rulings, 2026-11-30) — L2 S4, D18098
+
+**The rule.** A type parameter named only by the return type is solved per call from the result's
+uses, after settle. An un-annotated maker is the same case: in `function mk() { return [] }` the
+returned list's element is a per-call scheme variable. So `const p = mk(); p.push(0.5)` and
+`const q = mk(); q.push("s")` are two instances. The "cannot infer type parameter `T`: … a call has
+nothing to bind it from" refusal names a mechanism, not a contract, and is retired by this rule.
+That is clause-2 work the design owes, in two PRs: the un-annotated maker first (branch
+`census-d18098a`), then the declared `<T>` spelling with both of its return-only refusals.
+
+**Until INST I2.** Building each call's list at its own type needs the emitter to read the list
+literal's per-instance type, which I2 makes live for every reader together. Until then, a call of a
+plain maker inside a hole function, whose list that function's instances fill at their own types, is
+refused at check (`refuseSharedMakerRows`, `check_maker_rows.vl`). Today it checks clean and fails to
+build (clause 1), even for one call of the hole function. The refusal is removed when I2 makes the
+allocation's lowering read its instance type, and the maker PR is in I2's acceptance list.
+
+**Ruled by** the coordinator on lane CENSUS's D18098 questions: option (a), and staging option (1).
+The owner may overrule.
