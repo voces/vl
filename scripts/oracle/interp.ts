@@ -131,6 +131,8 @@ const deliveredAs = new WeakMap<object, Set<string>>();
 export const instanceLog: { on: boolean; sites: { callee: string; key: string; site: string; obj: object; interp: Interp }[] } = { on: false, sites: [] };
 // The declared type of an assignment target's receiver, kept when `freeze` evaluates it.
 const frozenTy = new WeakMap<object, Ty>();
+// An intersection's reduced type (T3.5), by the intersection.
+const meetOf = new WeakMap<object, Ty>();
 // The function value an adapter was made from: identity is the original's (A15).
 const fnOrigin = new WeakMap<Fn, Fn>();
 // `===`: the same record or list object, the same map or set storage (a handle shares it), the
@@ -280,7 +282,9 @@ export const VOID = Symbol("void");
 export type Val = number | bigint | Flt | Lit | boolean | string | null | Val[] | Rec | VMap | VSet | Fn | Bi | typeof VOID;
 
 class Ret { constructor(public v: Val) {} }
-class Brk { constructor(public label: string | null) {} }
+class Brk { constructor(public label: string | null, public v: Val | undefined = undefined) {} }
+// The value a `break v` left a loop with, by the loop's body (S6.4).
+const brkVals = new WeakMap<Stmt[], Val>();
 class Cont { constructor(public label: string | null) {} }
 // A bare `as` that failed: the enclosing function returns null (E8.2), or, for a cast selecting a
 // member of a union, the operand itself, the remainder (DECISIONS.md "a union `as` puts its remainder").
@@ -443,6 +447,8 @@ function showTy(t: Ty): string {
     case "fn": return "(" + t.params.map(showTy).join(", ") + ") => " + showTy(t.ret);
     case "lit": return typeof t.v === "string" ? JSON.stringify(t.v) : String(t.v);
     case "null": return "null";
+    case "inter": return t.arms.map(showTy).join(" & ");
+    case "not": return "!" + showTy(t.t);
   }
 }
 
@@ -1087,6 +1093,12 @@ export class Interp {
 
   // ── types: resolution, conformance, delivery ──
   resolve(t: Ty, env: Env, seen = 0): Ty {
+    if (t.k === "inter") {
+      // One reduced type per intersection, so the walks that memoise by type see the same object.
+      let m = meetOf.get(t);
+      if (!m) { m = this.meet(t, env); meetOf.set(t, m); }
+      return this.resolve(m, env, seen + 1);
+    }
     if (t.k !== "name") return t;
     if (BUILTIN_TY.has(t.name)) return t;
     // A declared `type Set` names the declaration, not the builtin (D3605).
@@ -1101,6 +1113,32 @@ export class Interp {
     const m = new Map(d.params.map((p, i) => [p, t.args[i] ?? ANY] as [string, Ty]).filter(([p]) => !BUILTIN_TY.has(p)));
     return this.resolve(subst(d.ty, m), env, seen + 1);
   }
+  // T3.5: an intersection reduced to the type it names: records merge their fields (a field
+  // both name takes the meet of its types), and a literal union keeps the members no `!T` names.
+  meet(t: Extract<Ty, { k: "inter" }>, env: Env): Ty {
+    const pos = t.arms.filter((a) => a.k !== "not").map((a) => this.resolve(a, env));
+    const neg = t.arms.filter((a) => a.k === "not").map((a) => this.canonTy((a as Extract<Ty, { k: "not" }>).t, env));
+    let out: Ty;
+    if (pos.length && pos.every((a) => a.k === "rec")) {
+      const fields: { name: string; ty: Ty; opt: boolean }[] = [];
+      for (const r of pos as Extract<Ty, { k: "rec" }>[]) {
+        for (const f of r.fields) {
+          const i = fields.findIndex((g) => g.name === f.name);
+          if (i < 0) fields.push({ ...f });
+          else {
+            const same = (() => { try { return this.canonTy(fields[i].ty, env) === this.canonTy(f.ty, env); } catch { return false; } })();
+            fields[i] = { name: f.name, ty: same ? f.ty : { k: "inter", arms: [fields[i].ty, f.ty] }, opt: fields[i].opt && f.opt };
+          }
+        }
+      }
+      out = { k: "rec", fields };
+    } else if (pos.length === 1) out = pos[0];
+    else if (pos.length === 2 && this.canonTy(pos[0], env) === this.canonTy(pos[1], env)) out = pos[0];
+    else throw new Unsupported("intersection of " + pos.map((a) => a.k).join(" & "));
+    if (!neg.length) return out;
+    const arms = out.k === "union" ? this.unionArms(out, env) : [out];
+    return { k: "union", arms: arms.filter((a) => !neg.includes(this.canonTy(a, env))) };
+  }
   withParams(env: Env, ps: string[]): Env {
     const e = new Env(env);
     for (const p of ps) e.types.set(p, "param");
@@ -1111,6 +1149,9 @@ export class Interp {
   // `exact` is the `is` test: a record's field set must be the type's (OPEN-QUESTIONS Q2, today's
   // behaviour and its recommendation (b)); a delivery allows extra fields (T4.6).
   fits(v: Val, t: Ty, env: Env, memo = new Set<unknown>(), exact = false): boolean {
+    // A container's walk costs fuel, so a long chain re-checked at each delivery ends in the
+    // step budget rather than hanging the run.
+    if (typeof v === "object" && v !== null) this.tick();
     t = this.resolve(t, env);
     switch (t.k) {
       case "name":
@@ -1130,6 +1171,9 @@ export class Interp {
         }
         throw new Unsupported("type " + t.name);
       case "null": return v === null;
+      // `resolve` reduces an intersection, so only a bare negation reaches here.
+      case "inter": return t.arms.every((a) => this.fits(v, a, env, memo, exact));
+      case "not": return !this.fits(v, t.t, env, memo, exact);
       case "lit":
         if (typeof t.v === "bigint") {
           if (((typeof v === "number" || typeof v === "bigint") && BigInt(v) === t.v) || (v instanceof Lit && v.i === t.v)) return true;
@@ -1394,8 +1438,13 @@ export class Interp {
   // program writes it: then it answers by what is written there (D16047). `exact` asks for the
   // type's record shapes exactly; without it a record conforms by width.
   isTest(v: Val, t: Ty, env: Env, exact = true): boolean {
-    // a type parameter is erased here, while the compiler tests the instance's type
-    if (mentionsParam(t, env)) throw new Unsupported("`is` on a type parameter");
+    // N2.7: `y is T` tests against the type `T` is instantiated at, read off a parameter declared
+    // `T` that holds a scalar or a list of known type; otherwise the instance is not known here.
+    if (mentionsParam(t, env)) {
+      const inst = this.instanceOfParams(t, env);
+      if (!inst) throw new Unsupported("`is` on a type parameter");
+      t = inst;
+    }
     const r = this.fits(v, t, env, new Set(), exact);
     const empty = (Array.isArray(v) && v.length === 0) || ((v instanceof VMap || v instanceof VSet) && v.m.size === 0);
     const lb = empty && !builtAt.has(v as object) ? literalBuilt.get(v as object) : undefined;
@@ -1667,6 +1716,9 @@ export class Interp {
   }
   convert(v: Val, t: Ty, env: Env, depth = 0): Val {
     if (depth > 40) return v;
+    // A container's walk costs fuel, so a quadratic rebuild (a long chain re-delivered each step)
+    // ends in the step budget rather than hanging the run.
+    if (typeof v === "object" && v !== null) this.tick();
     // the first declared type a container meets is the type it is built at (ruling 4.4)
     // A callee's type parameter is erased to `any` while an argument is built in the caller's scope:
     // a type that mentions one fixes nothing (D18083).
@@ -1909,7 +1961,12 @@ export class Interp {
       const s = body[i];
       last = VOID;
       if (s.k === "expr") last = this.eval(s.e, env, i === body.length - 1 ? expLast : null);
-      else this.exec(s, env);
+      // A loop ending a block is the block's value, as a loop expression is (S6.4, D3222).
+      else if (i === body.length - 1 && (s.k === "while" || s.k === "forIn" || s.k === "forRange")) {
+        brkVals.delete(s.body);
+        this.exec(s, env);
+        last = brkVals.has(s.body) ? brkVals.get(s.body)! : VOID;
+      } else this.exec(s, env);
     }
     return last;
   }
@@ -1961,7 +2018,7 @@ export class Interp {
         const rt = this.retTy(env);
         throw new Ret(this.litSetAtFloat(this.eval(s.e, env, rt), s.e, rt, env));
       }
-      case "break": throw new Brk(s.label);
+      case "break": throw new Brk(s.label, s.e ? this.eval(s.e, env, null) : undefined);
       case "continue": throw new Cont(s.label);
       case "while": {
         for (;;) {
@@ -2038,7 +2095,7 @@ export class Interp {
     try {
       this.execBlock(body, e);
     } catch (x) {
-      if (x instanceof Brk && (x.label === null || x.label === label)) return true;
+      if (x instanceof Brk && (x.label === null || x.label === label)) { if (x.v !== undefined) brkVals.set(body, x.v); return true; }
       if (x instanceof Cont && (x.label === null || x.label === label)) return false;
       throw x;
     }
@@ -2673,6 +2730,20 @@ export class Interp {
         return this.litJoin(v, tk, ok, env, exp);
       }
       case "block": return this.execBlock(e.body, new Env(env));
+      // E13.4: a labelled block's value is its last expression, or a `break @B v` that leaves it.
+      case "lblock": {
+        try { return this.blockValue(e.body, env, exp); } catch (x) {
+          if (x instanceof Brk && x.label === e.label) return x.v === undefined ? null : x.v;
+          throw x;
+        }
+      }
+      // S6.4: a loop's value is the `break v` that left it; a loop that ends otherwise is null.
+      case "loop": {
+        const body = (e.s as { body: Stmt[] }).body;
+        brkVals.delete(body);
+        this.exec(e.s, env);
+        return brkVals.has(body) ? brkVals.get(body)! : null;
+      }
       case "match": return this.match(e, env, exp);
       case "spread": throw new Unsupported("spread here");
       case "val": return e.v as Val;
@@ -3197,6 +3268,32 @@ export class Interp {
       case "fn": { const ps = t.params.map(c), r = c(t.ret); return r && !ps.some((x) => !x) ? { k: "fn", params: ps as Ty[], ret: r } : null; }
       default: return t;
     }
+  }
+  // `t` with each type parameter it names replaced by the type a parameter declared bare `T`
+  // holds in `env`, or null when one is not known.
+  instanceOfParams(t: Ty, env: Env): Ty | null {
+    const m = new Map<string, Ty>();
+    const want = new Set<string>();
+    const walk = (x: Ty): void => {
+      if (x.k === "name") { if (env.lookupTy(x.name) === "param") want.add(x.name); x.args.forEach(walk); }
+      else if (x.k === "list") walk(x.el);
+      else if (x.k === "map") { walk(x.key); walk(x.val); }
+      else if (x.k === "union") x.arms.forEach(walk);
+      else if (x.k === "rec") x.fields.forEach((f) => walk(f.ty));
+      else if (x.k === "fn") { x.params.forEach(walk); walk(x.ret); }
+    };
+    walk(t);
+    for (let e: Env | null = env; e && m.size < want.size; e = e.parent) {
+      for (const b of e.vars.values()) {
+        if (!b.ty || b.ty.k !== "name" || !want.has(b.ty.name) || m.has(b.ty.name) || b.v === null) continue;
+        const v = b.v instanceof Lit ? litDefault(b.v) : b.v;
+        const k = numKind(v);
+        const ty: Ty | null = k ? { k: "name", name: k, args: [] } : typeof v === "string" ? { k: "name", name: "string", args: [] }
+          : typeof v === "boolean" ? { k: "name", name: "boolean", args: [] } : this.heldTy(v);
+        if (ty) m.set(b.ty.name, ty);
+      }
+    }
+    return m.size === want.size ? subst(t, m) : null;
   }
   heldTy(v: Val | undefined): Ty | null {
     if (!Array.isArray(v)) return null;
@@ -3999,6 +4096,8 @@ function mentionsParam(t: Ty, env: Env): boolean {
     case "union": return t.arms.some((a) => mentionsParam(a, env));
     case "rec": return t.fields.some((f) => mentionsParam(f.ty, env));
     case "fn": return t.params.some((a) => mentionsParam(a, env)) || mentionsParam(t.ret, env);
+    case "inter": return t.arms.some((a) => mentionsParam(a, env));
+    case "not": return mentionsParam(t.t, env);
     default: return false;
   }
 }
@@ -4046,6 +4145,8 @@ function mentions(t: Ty, name: string): boolean {
     case "rec": return t.fields.some((f) => mentions(f.ty, name));
     case "fn": return t.params.some((a) => mentions(a, name)) || mentions(t.ret, name);
     case "lit": case "null": return false;
+    case "inter": return t.arms.some((a) => mentions(a, name));
+    case "not": return mentions(t.t, name);
   }
 }
 
@@ -4057,6 +4158,8 @@ function subst(t: Ty, m: Map<string, Ty>): Ty {
     case "union": return { k: "union", arms: t.arms.map((a) => subst(a, m)) };
     case "rec": return { k: "rec", fields: t.fields.map((f) => ({ ...f, ty: subst(f.ty, m) })) };
     case "fn": return { k: "fn", params: t.params.map((a) => subst(a, m)), ret: subst(t.ret, m) };
+    case "inter": return { k: "inter", arms: t.arms.map((a) => subst(a, m)) };
+    case "not": return { k: "not", t: subst(t.t, m) };
     default: return t;
   }
 }
