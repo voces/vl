@@ -1023,6 +1023,11 @@ const IR_TEMPS_AS_LOCALS = false
 let lwTempSlot: i32[] = []
 // The next temp local's holder tag, unique across nested fragments in one frame.
 let lwTempTagN = 0
+// By temp, its local's holder tag and valtype; and the tags reads have freed, by valtype.
+let lwTempTagOf: i32[] = []
+let lwTempVtOf: u8[][] = []
+let lwFreeTag: i32[] = []
+let lwFreeVt: u8[][] = []
 // Set while a runtime helper lowers: its locals are its own variables', so no temp takes one.
 let lwNoTempLocals = false
 // The temps a legacy tail re-derives (`irLSkip`), kept on the stack on the lowering's next try.
@@ -1243,15 +1248,17 @@ function tempDefined(v: i32): boolean {
   return v >= 0 && v < lwTempDef.length && lwTempDef[v]
 }
 
-// Whether a try left temps a legacy tail re-derived; each is marked kept for the next try.
+// Whether a try left temps a legacy tail re-derived that no earlier try kept; each is marked kept
+// for the next try. The kept set only grows, so the tries end.
 function tempsRetry(): boolean {
-  if lwTempSkipped.length == 0 { return false }
+  let fresh = false
   for v in lwTempSkipped {
     while lwTempKept.length <= v { lwTempKept.push(false) }
+    if !lwTempKept[v] { fresh = true }
     lwTempKept[v] = true
   }
   lwTempSkipped = []
-  return true
+  return fresh
 }
 
 // Temp `v`'s rep's null discipline: -1 for a rep of no kind, 5 a non-null scalar, 6 one no local
@@ -1348,9 +1355,55 @@ function tempSlotFor(v: i32): i32 {
   const gv = tempGlobalValtype(v)
   const vt = if gv.length > 0 { gv } else { repLocalValtype(lw.irVars[v].vRep, lw.irVars[v].vTy) }
   if vt.length == 0 { return -1 }
-  const s = irOnceSlotAt(vt, -2 - lwTempTagN)
+  const tag = tempTagFor(vt)
+  while lwTempTagOf.length <= v {
+    lwTempTagOf.push(0)
+    lwTempVtOf.push([])
+  }
+  lwTempTagOf[v] = tag
+  lwTempVtOf[v] = vt
+  return irOnceSlotAt(vt, tag)
+}
+
+// A holder tag for a temp local of valtype `vt`: one a read already freed, else a new one. A tag
+// names a slot of each frame afresh, so a freed one is free in every frame.
+function tempTagFor(vt: u8[]): i32 {
+  let i = lwFreeTag.length - 1
+  while i >= 0 {
+    if u8sSame(lwFreeVt[i], vt) {
+      const tag = lwFreeTag[i]
+      lwFreeTag[i] = lwFreeTag[lwFreeTag.length - 1]
+      lwFreeVt[i] = lwFreeVt[lwFreeVt.length - 1]
+      lwFreeTag.pop()
+      lwFreeVt.pop()
+      return tag
+    }
+    i = i - 1
+  }
   lwTempTagN = lwTempTagN + 1
-  return s
+  return -1 - lwTempTagN
+}
+
+function u8sSame(a: u8[], b: u8[]): boolean {
+  if a.length != b.length { return false }
+  let i = 0
+  while i < a.length {
+    if a[i] != b[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// Reads temp `v` from its local, which its one read leaves free.
+function tempLocalRead(v: i32) {
+  fbLocalGet(tempSlotOf(v))
+  if tempNonNull(v) { fbRefAsNonNull() }
+  if v < lwTempTagOf.length && lwTempTagOf[v] < 0 {
+    lwFreeTag.push(lwTempTagOf[v])
+    lwFreeVt.push(lwTempVtOf[v])
+    lwTempTagOf[v] = 0
+  }
+  return 0
 }
 
 // Sets the value just written for temp `v` into its local; false, writing nothing, without one.
@@ -1441,9 +1494,7 @@ export function irLOpnd(o: Opnd) {
       // A valued statement's value its local holds (`livePush`).
       if !isTemp(v) && tempSlotOf(v) >= 0 {
         if !takeUse(v) { return irLMiss("non-stack temp: used twice") }
-        fbLocalGet(tempSlotOf(v))
-        if tempNonNull(v) { fbRefAsNonNull() }
-        return 0
+        return tempLocalRead(v)
       }
       if isTemp(v) {
         if !tempDefined(v) { return irLMiss("temp used before its definition") }
@@ -1451,9 +1502,7 @@ export function irLOpnd(o: Opnd) {
         const ts = tempSlotOf(v)
         if ts >= 0 {
           if ctrlDepth > lwTempDepth[v] { lwTempSkipped.push(v) }
-          fbLocalGet(ts)
-          if tempNonNull(v) { fbRefAsNonNull() }
-          return 0
+          return tempLocalRead(v)
         }
         tempOpenNote(v)
         if lw.irInlOwn < 0 { tempRhsWrite(v) } else { tempRhsWriteInl(v) }
@@ -8389,16 +8438,13 @@ export function irLowerFragment(
   lwTempKept = []
   lwReset(f, ctx, cur)
   fragmentBody(f.irBody, out)
-  let tries = 0
-  while tempsRetry() && tries < 4 {
+  while tempsRetry() {
     while cur.length > at { cur.pop() }
     while dfeCallee.length > callees0 { dfeCallee.pop() }
     ctrlDepth = depth0
     lwReset(f, ctx, cur)
     fragmentBody(f.irBody, out)
-    tries = tries + 1
   }
-  if lwMiss == "" && lwTempSkipped.length > 0 { irLMiss("skipped temp written at its let") }
   lwTempKept = kept0
   softMiss(f.irName)
   if lwSinkFired > 0 { irLMiss("fragment return") }
@@ -8492,14 +8538,11 @@ export function irLowerClaim(
     emitFail("emitProgram: test claim refusal before the body")
   }
   let got = entry(f, ctx)
-  let tries = 0
-  while tempsRetry() && tries < 4 {
+  while tempsRetry() {
     while dfeCallee.length > callees0 { dfeCallee.pop() }
     fbResetLazyFrame()
     got = entry(f, ctx)
-    tries = tries + 1
   }
-  if lwMiss == "" && lwTempSkipped.length > 0 { irLMiss("skipped temp written at its let") }
   lwTempKept = []
   if gTestClaimRefusal == 2 {
     emitFail("emitProgram: test claim refusal after the body")
