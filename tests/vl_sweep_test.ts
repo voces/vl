@@ -441,7 +441,7 @@ Deno.test({
   async fn() {
     const dir = Deno.makeTempDirSync();
     try {
-      const key = "inv.md#D18103";
+      const key = "witness#D13201";
       const MSG = "emitProgram: a value delivered at `A` is held as a record";
       const file = (name: string, text: string) => {
         const p = `${dir}/${name}`;
@@ -474,7 +474,7 @@ Deno.test({
         msg: `${MSG} ...`,
       });
       const ENTRY =
-        `${key} D18103 refused-wrong: emitProgram: a value delivered at\n`;
+        `${key} D13201 refused-wrong: emitProgram: a value delivered at\n`;
       const diff = (b: string, h: string, list: string, out: string | null) =>
         sweep([
           "diff",
