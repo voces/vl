@@ -431,6 +431,8 @@ import {
   coalNullTestIfs,
   ctrlDepth,
   curBuf,
+  dfeCallee,
+  dfeOn,
   emitCurFnPos,
   emitFailed,
   emitLetCursor,
@@ -530,6 +532,7 @@ import {
   gTailFnRows,
   globalStmtOrd,
   globalStmts,
+  helpBoxArmFn,
   helpBoxNewFn,
   helpBoxPayloadFn,
   helpListGrowFn,
@@ -622,6 +625,7 @@ import {
   sFieldStart,
   sHeapIdx,
   sIsRefRow,
+  sSuperAt,
   sTy,
   startStmts,
   strCatSlotIx,
@@ -651,6 +655,8 @@ import {
   uVarRow,
   uVarTyIx,
   uVariants,
+  unVarCount,
+  unVarStart,
   unionSinkBase,
   variantHeap,
   variantRowOf,
@@ -787,6 +793,7 @@ import {
   pkWrapAt,
   pushFieldStorage,
   vidConstBoxSeen,
+  vidHeapHasSub,
   vidHeapIdIs,
   vidHeapIs,
   vidHeapStatic,
@@ -8023,6 +8030,8 @@ export function boxPlanSelf(p: HoleBox, exprIx: i32, fnIx: i32): boolean {
     "recCopy" => armSelfAtHeap(p.hbKind, variantHeap(p.hbKind))
     "rec" | "obj" => {
       if p.hbSrc >= 0 { return armSelfAtHeap(p.hbKind, p.hbSrc) }
+      // A value typed at an arm some row subtypes may be that row's record (D17977).
+      if vidHeapHasSub(variantHeap(p.hbKind)) { return false }
       const si = boxPayloadRowOf(exprIx, fnIx)
       si >= 0 && si < sHeapIdx.length && armSelfAtHeap(p.hbKind, sHeapIdx[si])
     }
@@ -8071,6 +8080,57 @@ export function boxNew(self: boolean): i32 {
 export function boxNewDirect(): i32 {
   fbStructNew(uBoxPIdx)
   uBoxNewCanon = false
+  return 0
+}
+// The tags of the arms of record arm `vi`'s union whose rows declare `vi`'s heap a supertype and
+// that are their own boxes: a record that is one of them keeps its own arm under `vi` (D17977).
+export function boxArmSubTags(vi: i32): i32[] {
+  const out: i32[] = []
+  const h = variantHeap(vi)
+  if h < 0 || !vidHeapHasSub(h) { return out }
+  let u = 0
+  while u < unVarStart.length && u < unVarCount.length {
+    const lo = unVarStart[u]
+    if vi >= lo && vi < lo + unVarCount[u] {
+      let vj = lo
+      while vj < lo + unVarCount[u] {
+        if (
+          vj != vi
+          && armSelfBoxed(vj)
+          && rowReachesHeap(variantRowOf(vj), h)
+          && !i32ListHas(out, uTags[vj])
+        ) {
+          out.push(uTags[vj])
+        }
+        vj = vj + 1
+      }
+      return out
+    }
+    u = u + 1
+  }
+  return out
+}
+// Whether row `r`'s declared-supertype chain, past `r` itself, reaches a row on heap `h`.
+function rowReachesHeap(r: i32, h: i32): boolean {
+  if r < 0 || r >= sHeapIdx.length || sHeapIdx[r] == h { return false }
+  let s = sSuperAt(r)
+  let hops = 0
+  while s >= 0 && s < sHeapIdx.length && hops < sHeapIdx.length {
+    if sHeapIdx[s] == h { return true }
+    s = sSuperAt(s)
+    hops = hops + 1
+  }
+  return false
+}
+// After record arm `vi`'s tag and payload: the union value. A record of a subtype arm of the same
+// union keeps that arm (`boxArmSubTags`); any other goes to `boxNew`.
+export function recBoxNew(vi: i32, self: boolean): i32 {
+  if self { return 0 }
+  if boxArmSubTags(vi).length == 0 { return boxNew(false) }
+  fbCall(helpBoxArmFn(vi))
+  // The builder calls `__box_new__` from a tail body, which dead-function elimination never reads.
+  if dfeOn { dfeCallee.push(helpBoxNewFn()) }
+  uBoxNewCanon = true
   return 0
 }
 // A sink's one box from its pair, for every sink close: built directly unless a box it holds may
@@ -8134,7 +8194,7 @@ export function holeBoxHead(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
 // What plan `p` for `exprIx` writes after its value (an `atom` plan's widening already applied).
 export function holeBoxTail(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
   return match p.hbArm {
-    "rec" | "obj" | "recCopy" => boxNew(boxPlanSelf(p, exprIx, fnIx))
+    "rec" | "obj" | "recCopy" => recBoxNew(p.hbKind, boxPlanSelf(p, exprIx, fnIx))
     "null" => boxNullNew()
     "refList" | "armLit" | "map" | "clo" | "atomAsStr" => boxNewDirect()
     "narrowBox" => {

@@ -67,6 +67,9 @@ export class VSet { m = new Map<string, Val>(); }
 // The type a container was built at (ruling 4.4): set where it is first delivered at a declared
 // type; `is` on an empty container reads it.
 const builtAt = new WeakMap<object, { t: Ty; env: Env }>();
+// The record type each record value was last delivered at: the static type a union it reaches
+// next was handed it at (coordinator ruling, DECISIONS.md, D17977).
+const deliveredAt = new WeakMap<object, string>();
 // The empty literal a list was built from: the program's writes into it fix its element (D18027).
 const siteOf = new WeakMap<object, object>();
 export class Fn { constructor(public decl: FnDecl, public env: Env) {} }
@@ -80,7 +83,8 @@ class Cont { constructor(public label: string | null) {} }
 class NullOut {} // a bare `as` that failed: the enclosing function returns null (E8.2)
 
 // `tree`: an un-annotated `const`'s float constant tree, folded again at each read's use type (E9.1).
-type Box = { v: Val; ty: Ty | null; mut: boolean; tree?: Expr };
+// `init`: an un-annotated binding's initializer, which `staticTy` reads its static type through.
+type Box = { v: Val; ty: Ty | null; mut: boolean; tree?: Expr; init?: Expr };
 type TyDef = { params: string[]; ty: Ty };
 
 export class Env {
@@ -749,11 +753,12 @@ export class Interp {
   // T3.4 tests the value, but `is` on an empty container decides by the type it was built at
   // (owner ruling 4.4, #8222): its annotation, or the first union arm an empty literal reached.
   // A container never delivered at a declared type is open and matches vacuously, unless the
-  // program writes it: then it answers by what is written there (D16047).
-  isTest(v: Val, t: Ty, env: Env): boolean {
+  // program writes it: then it answers by what is written there (D16047). `exact` asks for the
+  // type's record shapes exactly; without it a record conforms by width.
+  isTest(v: Val, t: Ty, env: Env, exact = true): boolean {
     // a type parameter is erased here, while the compiler tests the instance's type
     if (mentionsParam(t, env)) throw new Unsupported("`is` on a type parameter");
-    const r = this.fits(v, t, env, new Set(), true);
+    const r = this.fits(v, t, env, new Set(), exact);
     const empty = (Array.isArray(v) && v.length === 0) || ((v instanceof VMap || v instanceof VSet) && v.m.size === 0);
     const built = empty ? builtAt.get(v as object) : undefined;
     if (built) {
@@ -771,6 +776,75 @@ export class Interp {
       if (xs && xs.length && x.k === "list") return xs.every((w) => this.fits(w instanceof Lit ? litDefault(w) : w, x.el, env, new Set(), true));
     }
     return r;
+  }
+
+  // `v is t`: the value fits `t` exactly (owner ruling D3885); a record that fits no arm of its
+  // static union exactly takes the first arm it conforms to by width, so a value of static type
+  // `U` always has an arm. The operand's static type is `staticTy`'s.
+  isArm(v: Val, opnd: Expr, t: Ty, env: Env): boolean {
+    if (this.isTest(v, t, env, true)) return true;
+    const st = this.staticTy(opnd, env);
+    const u = st ? this.resolve(st, env) : null;
+    if (!(v instanceof Rec) || this.resolve(t, env).k !== "rec") return false;
+    if (!u || u.k !== "union" || mentionsParam(u, env)) return false;
+    const arms = this.unionArms(u, env);
+    if (arms.some((a) => this.isTest(v, a, env, true))) return false;
+    const w = this.fallbackArm(v, arms, env);
+    return w !== null && this.canonTy(w, env) === this.canonTy(t, env);
+  }
+
+  // The arm of `arms` a record that fits none exactly takes: the record type it was delivered at,
+  // when that is one of them; else the first record arm it conforms to by width.
+  fallbackArm(v: Rec, arms: Ty[], env: Env): Ty | null {
+    const at = deliveredAt.get(v);
+    const own = at === undefined ? undefined : arms.find((a) => this.canonTy(a, env) === at);
+    if (own) return own;
+    return arms.find((a) => this.resolve(a, env).k === "rec" && this.isTest(v, a, env, false)) ?? null;
+  }
+
+  // Union `u`'s arms resolved, a nested union's in its place.
+  unionArms(u: Ty, env: Env, depth = 0): Ty[] {
+    const r = this.resolve(u, env);
+    if (r.k !== "union" || depth > 20) return [r];
+    return r.arms.flatMap((a) => this.unionArms(a, env, depth + 1));
+  }
+
+  // The declared type an operand reads at, where its spelling names one: a variable's, a field of
+  // a record so typed, a list element or map value, a cast's target, a call's declared result;
+  // else null.
+  staticTy(e: Expr, env: Env, depth = 0): Ty | null {
+    if (depth > 20) return null;
+    switch (e.k) {
+      case "id": {
+        const b = env.lookup(e.name);
+        return b?.ty ?? (b?.init ? this.staticTy(b.init, env, depth + 1) : null);
+      }
+      case "as": return e.ty;
+      case "member": {
+        const o = this.staticTy(e.e, env, depth + 1);
+        if (!o || mentionsParam(o, env)) return null;
+        const r = this.resolve(o, env);
+        if (r.k !== "rec") return null;
+        const f = r.fields.find((x) => x.name === e.name);
+        return f && !f.opt ? f.ty : null;
+      }
+      case "index": {
+        const o = this.staticTy(e.e, env, depth + 1);
+        if (!o || mentionsParam(o, env)) return null;
+        const r = this.resolve(o, env);
+        if (r.k === "list") return r.el;
+        return r.k === "map" ? { k: "union", arms: [r.val, { k: "null" }] } as Ty : null;
+      }
+      case "call": {
+        if (e.f.k !== "id") return null;
+        const fns = env.lookupFns(e.f.name);
+        const box = env.lookup(e.f.name);
+        const fn = fns && fns.length === 1 ? fns[0] : box && box.v instanceof Fn ? box.v : null;
+        if (!fn || fn.decl.tparams.length || !fn.decl.ret) return null;
+        return fn.decl.ret;
+      }
+      default: return null;
+    }
   }
 
   // A spelling of `t` that two equal types share: aliases resolved, union arms and record fields
@@ -826,6 +900,7 @@ export class Interp {
     if (!t) return v instanceof Lit ? litDefault(v) : v;
     v = this.convert(v, t, env);
     if (!this.fits(v, t, env)) throw new TypeFault(`${what}: ${show(v)} does not fit ${showTy(t)}`);
+    if (v instanceof Rec && !mentionsParam(t, env) && this.resolve(t, env).k === "rec") deliveredAt.set(v, this.canonTy(t, env));
     return v instanceof Lit ? litDefault(v) : v;
   }
   convert(v: Val, t: Ty, env: Env, depth = 0): Val {
@@ -933,7 +1008,7 @@ export class Interp {
           else if (v === VOID) throw new TypeFault(`binding '${s.name}' to a void value`);
         } else if (!s.ty) throw new Unsupported("let without type or initialiser");
         const tree = s.kind === "const" && !s.ty && s.e && isConstTree(s.e) && (treeHas(s.e, "float") || treeHas(s.e, "radix")) ? s.e : undefined;
-        env.vars.set(s.name, { v, ty: s.ty, mut: s.kind === "let", tree });
+        env.vars.set(s.name, { v, ty: s.ty, mut: s.kind === "let", tree, init: s.ty || !s.e ? undefined : s.e });
         return;
       }
       case "fn": case "type": case "import": return;
@@ -1261,7 +1336,7 @@ export class Interp {
       case "as": return this.cast(e, env);
       case "is": {
         const v = this.eval(e.e, env, null);
-        const r = this.isTest(v, e.ty, env);
+        const r = this.isArm(v, e.e, e.ty, env);
         return e.neg ? !r : r;
       }
       case "lambda": return new Fn(e.fn, env);
@@ -2162,8 +2237,18 @@ export class Interp {
 
   match(e: Extract<Expr, { k: "match" }>, env: Env, exp: Ty | null): Val {
     const v = this.eval(e.e, env, null);
-    for (const arm of e.arms) {
-      const hit = arm.pats.some((p) => {
+    const isValuePat = (p: (typeof e.arms)[number]["pats"][number]) =>
+      p === "_" || ("k" in p && ["int", "str", "bool", "null", "un", "float"].includes(p.k)) ||
+      ("k" in p && p.k === "name" && !!env.lookup(p.name) && !env.lookupTy(p.name));
+    // A record no arm fits exactly takes its delivered arm, else its first width-conforming one.
+    const fitsAny = e.arms.some((a) => a.pats.some((p) => p === "_" || isValuePat(p) || this.isTest(v, p as Ty, env)));
+    const patTys = e.arms.flatMap((a) => a.pats.filter((p) => !isValuePat(p)).map((p) => this.resolve(p as Ty, env)));
+    const fb = !fitsAny && v instanceof Rec ? this.fallbackArm(v, patTys, env) : null;
+    const widthArm = fb
+      ? e.arms.find((a) => a.pats.some((p) => !isValuePat(p) && this.canonTy(p as Ty, env) === this.canonTy(fb, env)))
+      : undefined;
+    for (const arm of widthArm ? [widthArm] : e.arms) {
+      const hit = arm === widthArm || arm.pats.some((p) => {
         if (p === "_") return true;
         if ("k" in p && ["int", "str", "bool", "null", "un", "float"].includes(p.k)) return equal(v, this.eval(p as Expr, env, null));
         if ("k" in p && p.k === "name" && env.lookup(p.name) && !env.lookupTy(p.name)) return equal(v, env.lookup(p.name)!.v); // S7.6
