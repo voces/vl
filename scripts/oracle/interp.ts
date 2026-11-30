@@ -853,6 +853,9 @@ function equal(a: Val, b: Val): boolean {
   throw new TypeFault(`== on ${show(a)} and ${show(b)}`);
 }
 
+// A written key: a constant no declared key type reached takes its default.
+function litDefault1(v: Val): Val { return v instanceof Lit ? litDefault(v) : v; }
+
 function keyOf(v: Val): string {
   if (v instanceof Lit) v = litDefault(v);
   if (typeof v === "string") return "s" + v;
@@ -2275,7 +2278,7 @@ export class Interp {
         const k = this.eval(t.i, env, null);
         const key = keyOf(k);
         const old = o.m.get(key);
-        const kk = old ? old[0] : (k instanceof Lit ? litDefault(k) : k);
+        const kk = old ? old[0] : litDefault1(this.atElem(o, k, undefined, true));
         const vv = this.atElem(o, old ? adopt(old[1], v) : this.settleOne(o, this.pinLit(o, v)));
         this.wrote(o, new KV(kk, vv) as unknown as Val);
         o.m.set(key, [kk, vv]);
@@ -2293,11 +2296,13 @@ export class Interp {
   }
   // A value written into a container built at a declared type meets that type's element (or the
   // field's type), so an empty container written there is built at it (ruling 4.4).
-  atElem(o: Val, v: Val, field?: string): Val {
+  // A map's key is written at `t.key` (`key`), a set's element at its one type argument.
+  atElem(o: Val, v: Val, field?: string, key = false): Val {
     const b = builtAt.get(o as object);
     if (!b) return v;
     const t = b.t;
-    const el = t.k === "list" ? t.el : t.k === "map" ? t.val : t.k === "rec" ? t.fields.find((f) => f.name === field)?.ty : undefined;
+    const el = t.k === "list" ? t.el : t.k === "map" ? (key ? t.key : t.val) : t.k === "rec" ? t.fields.find((f) => f.name === field)?.ty
+      : t.k === "name" && t.name === "Set" ? t.args[0] : undefined;
     // A constant stored there is typed at the element (T2.4). A value is converted only: an alias
     // may hold the container at another declared type, so the built type is no fit check.
     if (!el) return v;
@@ -2451,7 +2456,7 @@ export class Interp {
         case "set": {
           const key = keyOf(a[0]);
           const old = o.m.get(key);
-          const k = old ? old[0] : (a[0] instanceof Lit ? litDefault(a[0]) : a[0]), v = this.atElem(o, this.settleOne(o, this.pinLit(o, a[1])));
+          const k = old ? old[0] : litDefault1(this.atElem(o, a[0], undefined, true)), v = this.atElem(o, this.settleOne(o, this.pinLit(o, a[1])));
           this.wrote(o, new KV(k, v) as unknown as Val);
           o.m.set(key, [k, v]);
           return VOID;
@@ -2466,7 +2471,7 @@ export class Interp {
     if (o instanceof VSet) {
       switch (name) {
         case "add": {
-          const x = this.pinLit(o, a[0]), v = x instanceof Lit ? litDefault(x) : x;
+          const x = this.atElem(o, this.pinLit(o, a[0])), v = x instanceof Lit ? litDefault(x) : x;
           this.wrote(o, v);
           o.m.set(keyOf(v), v);
           return VOID;
