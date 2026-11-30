@@ -1278,8 +1278,10 @@ export class Interp {
     if (r.k === "union" && v instanceof Fn && !mentionsParam(r, env)) {
       let arms: Ty[] = [];
       try { arms = this.unionArms(r, env).filter((a) => a.k === "fn"); } catch { /* none */ }
-      const arm = arms.find((a) => this.sigFits(v, a as Extract<Ty, { k: "fn" }>, env));
-      if (arm) return this.convert(v, arm, env, depth + 1);
+      const fit = arms.filter((a) => this.sigFits(v, a as Extract<Ty, { k: "fn" }>, env));
+      // An unwritten result fitting two arms takes the one its body checks at: the checker's.
+      if (fit.length > 1 && !v.decl.ret) return v;
+      if (fit.length) return this.convert(v, fit[0], env, depth + 1);
     }
     if (r.k === "union" && v instanceof VMap && !mentionsParam(r, env)) {
       let arms: Ty[] = [];
