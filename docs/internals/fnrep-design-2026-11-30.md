@@ -485,14 +485,16 @@ is the expected shape, not the contract.
 | **R2c elements** | list element and map value rows | P3's element and map rows; holder = elem, delivery ∈ {index, forin, map}; d17997's set | `elabMakerSlotSigs`, the bundle-map union (D17106, D17573), the element arms of `recFreshConvert*` |
 | **R2d cells** | capture cells and module globals | P3's capture rows; holder = modlet, and any holder with write ∈ {closure, nested, twoclos}; D18030, D18034–D18036, D18041 | `monoCell*` storage arms, `elabResScanSlots`, the `fva*` adapters, the remaining `RTagClo`/`RCloTag` arms |
 
-**R2's sets overlap INST.** Joined by program with INST-P4's substitution census (group A3: a
-function-typed instance type stays open and no producer closes it; 2,212 programs, master
-`296145af`, branch `inst-p4-census-data`): 418 of P3's 617 `sig2` `tests/cases` programs, 22 of
-its 26 closure-path residue programs and 91 of its 143 gaps are in A3. Regress matches fewer by
-this join (48 of 445 `sig2` cells), since cells are matched by file name only. So most of R2's
-`sig2` set also needs its member's instance closed at the signature (§1.4's instancing), which INST
-I3 owns where the key itself is open. A step's PR names which of its red members are A3, and
-those wait on I3 rather than counting against the step.
+**R2's sets and INST, by program.** Joined with INST-P4's substitution census (branch
+`inst-p4-census-data`, master `296145af`). Its group **A3** (a function-typed reference no
+producer closes) is FNREP's own population, storage, which §1.4's instancing at S closes. Its
+group **A1** (an instance framed at an open arrow key, `?m1.0=(_, _) => _`, while the
+elaboration's closed twin key is computed and not emitted) is INST's. Of P3's 617 `sig2`
+`tests/cases` programs, 181 are in A1 and 239 in A3 without A1; 197 are in neither. Of the 26
+closure-path residue programs, 8 are A1. Of the 143 gaps, 26 are A1. So a step's red members in
+A1 wait on the open-key fix (mono framing the closed twin, INST's), and a step's PR names them.
+The rest are R2's. Regress cells are not in this join: the census graded them by file, and a
+cell's name does not always match its file.
 
 Three acceptance sets are explicit and split across the steps by holder, from CENSUS's final
 run (holder × consumer):
