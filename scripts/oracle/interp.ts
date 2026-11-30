@@ -70,6 +70,8 @@ const builtAt = new WeakMap<object, { t: Ty; env: Env }>();
 // The record type each record value was last delivered at: the static type a union it reaches
 // next was handed it at (coordinator ruling, DECISIONS.md, D17977).
 const deliveredAt = new WeakMap<object, string>();
+// The field names of the record type a record was last delivered at, which an `is` reads.
+const declaredFields = new WeakMap<object, Set<string>>();
 // The empty `[]`, `Map()` or `Set()` a container was built from: the program's writes into it fix
 // its element (D18027). A map's write is its key and value, as a `KV`.
 const siteOf = new WeakMap<object, object>();
@@ -173,13 +175,69 @@ class NullOut {} // a bare `as` that failed: the enclosing function returns null
 
 // `tree`: an un-annotated `const`'s float constant tree, folded again at each read's use type (E9.1).
 // `init`: an un-annotated binding's initializer, which `staticTy` reads its static type through.
-type Box = { v: Val; ty: Ty | null; mut: boolean; tree?: Expr; init?: Expr };
+// `unset`: a `let` with no initialiser not yet assigned, whose read traps (D14360, D16023); a
+// module one is assigned only by a top-level statement (`modUnset`), not by a function it calls.
+type Box = { v: Val; ty: Ty | null; mut: boolean; tree?: Expr; init?: Expr; unset?: boolean; modUnset?: boolean };
 type TyDef = { params: string[]; ty: Ty };
+
+// Whether a body holds a `return` with a value, outside the lambdas and functions it declares.
+const valueReturns = new WeakMap<object, boolean>();
+function returnsValue(body: Stmt[]): boolean {
+  const memo = valueReturns.get(body);
+  if (memo !== undefined) return memo;
+  const walk = (x: unknown): boolean => {
+    if (!x || typeof x !== "object") return false;
+    if (Array.isArray(x)) return x.some(walk);
+    const o = x as { k?: string; e?: unknown };
+    if (o.k === "lambda" || o.k === "fn") return false;
+    if (o.k === "return" && o.e) return true;
+    return Object.values(o).some(walk);
+  };
+  const r = walk(body);
+  valueReturns.set(body, r);
+  return r;
+}
+
+// The storage operations each receiver kind carries (E11.4); `length` is a property, not here.
+const BUILTIN_METHODS = {
+  list: new Set(["push", "pop", "clear", "slice", "map", "filter", "includes", "indexOf", "get"]),
+  map: new Set(["set", "get", "has", "delete", "keys", "values"]),
+  set: new Set(["add", "has", "delete"]),
+  string: new Set(["slice", "includes", "indexOf"]),
+};
+function builtinMethod(o: Val, name: string): boolean {
+  const k = Array.isArray(o) ? "list" : o instanceof VMap ? "map" : o instanceof VSet ? "set" : typeof o === "string" ? "string" : null;
+  return k !== null && BUILTIN_METHODS[k].has(name);
+}
+// Whether a member, index or call chain holds a `?.` link.
+function optBelow(e: Expr): boolean {
+  for (let x: Expr = e;;) {
+    if (x.k === "member") { if (x.opt) return true; x = x.e; }
+    else if (x.k === "index") x = x.e;
+    else if (x.k === "call") x = x.f;
+    else return false;
+  }
+}
+function pendingIn(env: Env | null, name: string): boolean {
+  for (let e = env; e; e = e.parent) if (e.pending.has(name)) return true;
+  return false;
+}
+// Whether the scope that declares `name` nearest declares it as a binding, not a function.
+function nearerVar(env: Env | null, name: string): boolean {
+  for (let e = env; e; e = e.parent) {
+    if (e.vars.has(name)) return true;
+    if (e.fns.has(name)) return false;
+  }
+  return false;
+}
 
 export class Env {
   vars = new Map<string, Box>();
   types = new Map<string, TyDef | "param">();
   fns = new Map<string, Fn[]>(); // overloads by first-parameter type (E11.4 O1)
+  // The bindings this scope's body declares further down, not yet run: a read of one before its
+  // declaration traps, except a literal `const`, which is its value wherever it stands (D3246).
+  pending = new Map<string, Extract<Stmt, { k: "let" }>>();
   constructor(public parent: Env | null) {}
   lookup(n: string): Box | null {
     return this.vars.get(n) ?? this.parent?.lookup(n) ?? null;
@@ -282,7 +340,7 @@ function litTo(l: Lit, k: string): Val {
     const f = l.f!;
     switch (k) {
       case "f64": return new Flt(f, 64);
-      case "f32": return new Flt(f32Finite(f, Math.fround(f)), 32);
+      case "f32": return new Flt(f32Finite(f, l.q && l.q[0] !== 0n ? ratToF32(l.q[0], l.q[1]) : Math.fround(f)), 32);
       case "i32": case "i64":
         if (!Number.isInteger(f)) throw new LitFault(`literal typed from uses: constant ${f} is not a whole number`);
         return litTo(new Lit(BigInt(f), null, false), k);
@@ -343,6 +401,27 @@ export function ratToDouble(n: bigint, d: bigint): number {
   e++;
   if (guard === 1n && (rem || (q & 1n) === 1n)) { q += 1n; if (q === (1n << 53n)) { q >>= 1n; e++; } }
   if (e > 971 || e < -1074) return (neg ? -1 : 1) * (Number(n) / Number(d));
+  const v = Number(q) * Math.pow(2, e);
+  return neg ? -v : v;
+}
+
+// The f32 nearest n/d (d > 0), ties to even, rounded once from the exact value (E9.1); a
+// subnormal or out-of-range result goes through the double, where one rounding is not at stake.
+export function ratToF32(n: bigint, d: bigint): number {
+  if (n === 0n) return 0;
+  const neg = n < 0n;
+  if (neg) n = -n;
+  const bl = (x: bigint) => x.toString(2).length;
+  let e = bl(n) - bl(d) - 26;
+  let q: bigint, rem: boolean;
+  if (e >= 0) { const dd = d << BigInt(e); q = n / dd; rem = n % dd !== 0n; }
+  else { const nn = n << BigInt(-e); q = nn / d; rem = nn % d !== 0n; }
+  while (q >= (1n << 25n)) { rem = rem || (q & 1n) === 1n; q >>= 1n; e++; }
+  const guard = q & 1n;
+  q >>= 1n;
+  e++;
+  if (guard === 1n && (rem || (q & 1n) === 1n)) { q += 1n; if (q === (1n << 24n)) { q >>= 1n; e++; } }
+  if (e > 104 || e < -149) return Math.fround(ratToDouble(neg ? -n : n, d));
   const v = Number(q) * Math.pow(2, e);
   return neg ? -v : v;
 }
@@ -898,7 +977,10 @@ export class Interp {
         memo.add([v, t]);
         // T4.6: extra fields are allowed (width subtyping); a nullable field may be absent (T4.4).
         if (exact && [...v.f.keys()].some((k) => !t.fields.some((f) => f.name === k))) return false;
-        return t.fields.every((f) => v.f.has(f.name) ? this.fits(v.f.get(f.name)!, f.ty, env, memo, exact) : (f.opt || this.fits(null, f.ty, env, memo, exact)));
+        // An `is` asks the exact field set: completion fills an absent nullable field only at a
+        // record literal's delivery to a type naming it, never in a test (field-completion-coercion).
+        const had = exact ? declaredFields.get(v) : undefined;
+        return t.fields.every((f) => v.f.has(f.name) ? this.fits(v.f.get(f.name)!, f.ty, env, memo, exact) : (f.opt || ((!had || had.has(f.name)) && this.fits(null, f.ty, env, memo, exact))));
       }
       case "fn": return v instanceof Fn || v instanceof Bi;
     }
@@ -1064,7 +1146,10 @@ export class Interp {
     if (!t) return v instanceof Lit ? litDefault(v) : v;
     v = this.convert(v, t, env);
     if (!this.fits(v, t, env)) throw new TypeFault(`${what}: ${show(v)} does not fit ${showTy(t)}`);
-    if (v instanceof Rec && !mentionsParam(t, env) && this.resolve(t, env).k === "rec") deliveredAt.set(v, this.canonTy(t, env));
+    if (v instanceof Rec && !mentionsParam(t, env) && this.resolve(t, env).k === "rec") {
+      deliveredAt.set(v, this.canonTy(t, env));
+      declaredFields.set(v, new Set((this.resolve(t, env) as Extract<Ty, { k: "rec" }>).fields.map((f) => f.name)));
+    }
     return v instanceof Lit ? litDefault(v) : v;
   }
   convert(v: Val, t: Ty, env: Env, depth = 0): Val {
@@ -1075,6 +1160,8 @@ export class Interp {
       if (arm) builtAt.set(v, { t: arm, env });
     }
     const r = this.resolve(t, env);
+    // A computed value stored at a `u8` keeps its low 8 bits (DECISIONS.md, D3428).
+    if (r.k === "name" && r.name === "u8" && typeof v === "number") return v & 0xff;
     const nk = (v instanceof Lit || numKind(v)) ? this.numTarget(v, r, env) : null;
     if (nk) return toKind(v, nk);
     if (v instanceof Lit) return v;
@@ -1094,7 +1181,10 @@ export class Interp {
     if (r.k === "list" && Array.isArray(v)) {
       for (let i = 0; i < v.length; i++) v[i] = this.convert(v[i], r.el, env, depth + 1);
     } else if (r.k === "rec" && v instanceof Rec) {
-      for (const f of r.fields) if (v.f.has(f.name)) v.f.set(f.name, this.convert(v.f.get(f.name)!, f.ty, env, depth + 1));
+      for (const f of r.fields) {
+        if (v.f.has(f.name)) v.f.set(f.name, this.convert(v.f.get(f.name)!, f.ty, env, depth + 1));
+        else if (!f.opt && this.fits(null, f.ty, env)) v.f.set(f.name, null); // completion (D2223)
+      }
     } else if (r.k === "map" && v instanceof VMap) {
       const es = [...v.m.values()];
       v.m.clear();
@@ -1108,8 +1198,10 @@ export class Interp {
 
   // ── programs ──
   run(src: string, prog = parse(src)): string[] {
-    const env = new Env(null);
-    installBuiltins(env);
+    // The ambient names live a scope above the module, so a declaration of one shadows it.
+    const ambient = new Env(null);
+    installBuiltins(ambient);
+    const env = new Env(ambient);
     try {
       this.execBlock(prog, env);
     } catch (x) {
@@ -1120,8 +1212,26 @@ export class Interp {
     return this.out;
   }
 
+  // A name declared further down an enclosing scope, read before its declaration ran: a literal
+  // `const` (or a `const` copying one) is its value, anything else traps (D3246, D14360).
+  earlyRead(name: string, env: Env): Val | undefined {
+    for (let e: Env | null = env; e; e = e.parent) {
+      const s = e.pending.get(name);
+      if (!s) continue;
+      // A `null` const has one value, so it is that value wherever it is read (D17160).
+      const lit = (x: Expr | null): boolean => !!x && (isConstTree(x) || x.k === "null" || (x.k === "id" && (
+        e!.pending.has(x.name) ? lit(e!.pending.get(x.name)!.e) : (() => { const b = e!.lookup(x.name); return !!b && !b.mut && (b.v instanceof Lit || b.v === null); })()
+      )));
+      // A copy of a constant is that constant as written, read at its use's width (D14990).
+      if (s.kind === "const" && !s.ty && lit(s.e)) return s.e!.k === "id" ? (e.pending.has(s.e!.name) ? this.earlyRead(s.e!.name, e)! : e.lookup(s.e!.name)!.v) : this.eval(s.e!, e, null);
+      throw new Trap(`'${name}' is read before its declaration`);
+    }
+    return undefined;
+  }
+
   hoist(body: Stmt[], env: Env) {
     for (const s of body) {
+      if (s.k === "let") env.pending.set(s.name, s);
       if (s.k === "type") env.types.set(s.name, { params: s.params, ty: s.ty });
       if (s.k === "fn") {
         const fn = new Fn(s.fn, env);
@@ -1174,7 +1284,9 @@ export class Interp {
           else if (v === VOID) throw new TypeFault(`binding '${s.name}' to a void value`);
         } else if (!s.ty) throw new Unsupported("let without type or initialiser");
         const tree = s.kind === "const" && !s.ty && s.e && isConstTree(s.e) && (treeHas(s.e, "float") || treeHas(s.e, "radix")) ? s.e : undefined;
-        env.vars.set(s.name, { v, ty: s.ty, mut: s.kind === "let", tree, init: s.ty || !s.e ? undefined : s.e });
+        env.pending.delete(s.name);
+        const unset = !s.e && s.kind === "let";
+        env.vars.set(s.name, { v, ty: s.ty, mut: s.kind === "let", tree, init: s.ty || !s.e ? undefined : s.e, unset, modUnset: unset && this.depth === 0 });
         return;
       }
       case "fn": case "type": case "import": return;
@@ -1195,7 +1307,7 @@ export class Interp {
         const a = this.asI32(this.eval(s.a, env, null), "range start");
         const b = this.asI32(this.eval(s.b, env, null), "range end");
         const step = s.step ? this.asI32(this.eval(s.step, env, null), "range step") : 1;
-        if (step === 0) throw new TypeFault("range step 0");
+        if (step === 0) return; // a step of zero advances nothing, so the body never runs (for-step-expression)
         for (let i = a; step > 0 ? (s.incl ? i <= b : i < b) : (s.incl ? i >= b : i > b);) {
           this.tick();
           const box = { v: i as Val, ty: null, mut: true };
@@ -1317,6 +1429,8 @@ export class Interp {
         // spec gap (owner question): S8.1 says every path returns; the compiler lets a body whose
         // return type admits null fall off its end, and the result is null.
         else if (r === VOID && d.ret && this.fits(null, d.ret, env)) r = null;
+        // An un-annotated body with a value `return` that falls off its end returns `null` (D2499).
+        else if (r === VOID && !d.ret && Array.isArray(d.body) && returnsValue(d.body)) r = null;
       } catch (x) {
         if (x instanceof Ret) r = x.v;
         else if (x instanceof NullOut) r = null;
@@ -1348,7 +1462,9 @@ export class Interp {
       if (!p.ty || !got.length) continue;
       for (const t of d.tparams) if (mentions(p.ty, t)) bound.add(t);
     }
-    const free = d.tparams.find((t) => !bound.has(t));
+    // Otherwise it defaults at the call (D4551 (b), D4961): only a declared result naming it needs
+    // a binding.
+    const free = d.tparams.find((t) => !bound.has(t) && !!d.ret && mentions(d.ret, t));
     if (free) throw new TypeFault(`cannot infer type parameter \`${free}\` of ${d.name}: no argument binds it and the call has no destination type`);
   }
 
@@ -1403,10 +1519,14 @@ export class Interp {
           try { return this.eval(b.tree, env, null); } finally { f32Fold = false; }
         }
         if (b?.tree && f32Fold) return this.eval(b.tree, env, null);
+        if (b?.unset) throw new Trap(`'${e.name}' is read before its assignment`);
+        if (b && !nearerVar(env, e.name)) { const fns = env.lookupFns(e.name); if (fns && fns.length === 1) return fns[0]; }
         if (b) return b.mut && b.v instanceof Lit ? litDefault(b.v) : b.v instanceof Lit ? constRead(b.v) : b.v;
         const fns = env.lookupFns(e.name);
         if (fns) { if (fns.length > 1) throw new Unsupported("overloaded function as a value"); return fns[0]; }
         if (e.name.startsWith("__")) throw new Unsupported("intrinsic " + e.name);
+        const early = this.earlyRead(e.name, env);
+        if (early !== undefined) return early;
         throw new TypeFault(`undeclared '${e.name}' at line ${e.line}`);
       }
       case "list": {
@@ -1424,7 +1544,7 @@ export class Interp {
           }
         }
         // E15.2: no context, the elements join; a constant takes the join's numeric type.
-        const lv = this.settleLits(out);
+        const lv = this.settleLits(out, e.items.some((x) => x.k === "spread"));
         if (e.items.length === 0 && Array.isArray(lv)) siteOf.set(lv, e);
         return lv;
       }
@@ -1475,11 +1595,14 @@ export class Interp {
       }
       case "member": {
         const o = this.eval(e.e, env, null);
-        if (o === null && e.opt) return null;
+        // One `?.` guards the whole chain to its right (D1815): `o?.y.z` is null when `o` is.
+        if (o === null && (e.opt || optBelow(e.e))) return null;
         return this.member(o, e.name);
       }
       case "index": {
         const o = this.eval(e.e, env, null);
+        // A record carrying a `"[]"` field is indexed by calling it.
+        if (o instanceof Rec && o.f.get("[]") instanceof Fn) return this.callValue(o.f.get("[]")!, [{ name: null, e: e.i }], env, 0);
         const opFns = env.lookupFns("[]");
         if (opFns) return this.callFn(this.pickOverload(opFns, o, env), [{ name: null, v: o, e: null }, { name: null, v: null, e: e.i }], env, 0);
         if (o instanceof VMap) {
@@ -1545,6 +1668,11 @@ export class Interp {
         const fs = arms.flatMap((a) => a.k === "rec" ? a.fields.filter((f) => f.name === e.name).map((f) => f.ty) : []);
         return fs.length === 1 ? fs[0] : fs.length ? { k: "union", arms: fs } : null;
       }
+      if (e.k === "index") {
+        const o = this.declTy(e.e, env);
+        const r = o ? this.resolve(o, env) : null;
+        if (r && r.k === "list") return r.el;
+      }
       if (e.k === "call" && e.f.k === "id" && !env.lookup(e.f.name)) {
         const fns = env.lookupFns(e.f.name);
         if (fns && fns.length === 1 && !fns[0].decl.tparams.length) return fns[0].decl.ret;
@@ -1555,9 +1683,18 @@ export class Interp {
 
   // The numeric type an expression has without running it, where its spelling says, else null.
   staticKind(e: Expr, env: Env): string | null {
+    // A `T | null` binding is read where flow has narrowed it to `T` (a join arm under `!= null`).
     const one = (t: Ty | null): string | null => {
       if (!t) return null;
-      try { const r = this.resolve(t, env); return r.k === "name" && NUMERIC.has(r.name) ? r.name : null; } catch { return null; }
+      try {
+        let r = this.resolve(t, env);
+        if (r.k === "union") {
+          const arms = r.arms.map((a) => this.resolve(a, env)).filter((a) => a.k !== "null");
+          if (arms.length !== 1) return null;
+          r = arms[0];
+        }
+        return r.k === "name" && NUMERIC.has(r.name) ? r.name : null;
+      } catch { return null; }
     };
     switch (e.k) {
       case "as": return one(e.ty);
@@ -1624,7 +1761,7 @@ export class Interp {
     return this.execBlock(body, e);
   }
 
-  settleLits(xs: Val[]): Val[] {
+  settleLits(xs: Val[], spread = false): Val[] {
     if (!xs.some((x) => x instanceof Lit)) return xs;
     const kinds = new Set(xs.filter((x) => !(x instanceof Lit)).map(numKind).filter((k) => k));
     // T3.6 (ruling 4.3): a literal element beside one typed member adopts it when it fits. With
@@ -1638,8 +1775,21 @@ export class Interp {
       const into = WIDENS[dk]?.find((w) => kinds.has(w));
       return into ? toKind(d, into) : d;
     };
-    if (kinds.size) return xs.map((x) => x instanceof Lit ? fit(x) : x);
-    return xs; // all constants: each waits for its delivery, a read sees its default
+    if (kinds.size) {
+      const ys = xs.map((x) => x instanceof Lit ? fit(x) : x);
+      // T3.6: a literal that cannot take the one runtime type widens the join, and that member with it.
+      const k = kinds.size === 1 ? [...kinds][0]! : null;
+      const up = k ? ys.map((y, i) => xs[i] instanceof Lit ? numKind(y) : null).find((dk) => dk && dk !== k && WIDENS[k]?.includes(dk)) : null;
+      return up ? ys.map((y, i) => xs[i] instanceof Lit ? y : toKind(y, up)) : ys;
+    }
+    // All constants: each waits for its delivery, a read sees its default; an integer constant
+    // beside a float one is a float constant, as the join `if c { 2.5 } else { 5 }` is f64 (T3.6).
+    if (spread || !xs.every((x) => x instanceof Lit)) return xs;
+    const lits = xs as Lit[];
+    if (lits.some((l) => l.f !== null) && lits.some((l) => l.i !== null && !l.radix)) {
+      return lits.map((l) => l.i !== null && !l.radix ? new Lit(null, Number(l.i), false, [l.i, 1n]) : l);
+    }
+    return xs;
   }
 
   pickRecArm(t: Ty, names: string[], env: Env): Extract<Ty, { k: "rec" }> | null {
@@ -1920,9 +2070,11 @@ export class Interp {
     };
     if (t.k === "id") {
       const b = env.lookup(t.name);
+      if (!b && pendingIn(env, t.name)) throw new Trap(`'${t.name}' is written before its declaration`);
       if (!b) throw new TypeFault(`assignment to undeclared '${t.name}'`);
       if (!b.mut) throw new TypeFault(`assignment to const '${t.name}'`);
       b.v = b.ty ? this.deliver(v, b.ty, env, `assignment to '${t.name}'`) : adopt(b.v, v);
+      if (!b.modUnset || this.depth === 0) b.unset = b.modUnset = false;
       return;
     }
     if (t.k === "member") {
@@ -1933,6 +2085,7 @@ export class Interp {
     }
     if (t.k === "index") {
       const o = this.eval(t.e, env, null);
+      if (o instanceof Rec && o.f.get("[]=") instanceof Fn) { this.apply(o.f.get("[]=")!, [this.eval(t.i, env, null), v]); return; }
       const opFns = env.lookupFns("[]=");
       if (opFns) { this.callFn(this.pickOverload(opFns, o, env), [{ name: null, v: o, e: null }, { name: null, v: null, e: t.i }, { name: null, v, e: null }], env, 0); return; }
       if (o instanceof VMap) {
@@ -1994,8 +2147,14 @@ export class Interp {
       if (recv === null && e.f.opt) return null;
       if (recv instanceof Rec && recv.f.has(name)) return this.callValue(recv.f.get(name)!, e.args, env, e.line);
       // E11.4: a function in scope whose first parameter is `self`, then the storage operations.
+      // D2476: a receiver whose type has a built-in method of that name calls the built-in.
+      if (builtinMethod(recv, name)) return this.method(recv, name, this.evalArgs(e.args, env));
       const fns = env.lookupFns(name);
       const box = env.lookup(name);
+      // A binding nearer than the function shadows it, and a function value there dispatches.
+      if (box && box.v instanceof Fn && nearerVar(env, name)) {
+        return this.callFn(box.v, [{ name: null, v: recv, e: null }, ...e.args.map((a) => ({ name: a.name, v: null, e: a.e }))], env, e.line);
+      }
       if (fns && fns.some((f) => f.decl.params[0]?.name === "self")) {
         const f = this.pickOverload(fns.filter((f) => f.decl.params[0]?.name === "self"), recv, env);
         return this.callFn(f, [{ name: null, v: recv, e: null }, ...e.args.map((a) => ({ name: a.name, v: null, e: a.e }))], env, e.line);
@@ -2005,7 +2164,7 @@ export class Interp {
     }
     if (e.f.k === "id") {
       const box = env.lookup(e.f.name);
-      if (!box) {
+      if (!box || !nearerVar(env, e.f.name)) {
         const fns = env.lookupFns(e.f.name);
         if (fns) {
           let f = fns[0];
@@ -2088,8 +2247,17 @@ export class Interp {
           if (s < 0 || t > o.length || s > t) throw new Unsupported("spec gap: list slice out of range");
           return o.slice(s, t);
         }
-        case "map": return o.map((x) => this.apply(a[0], [x]));
-        case "filter": return o.filter((x) => { const r = this.apply(a[0], [x]); return this.asBool(r, "filter predicate"); });
+        // D3068: the length is fixed at entry; an index the callback has since cut off traps.
+        case "map": case "filter": {
+          const n = o.length, r: Val[] = [];
+          for (let i = 0; i < n; i++) {
+            if (i >= o.length) throw new Trap("array index out of bounds");
+            const x = o[i], y = this.apply(a[0], [x]);
+            if (name === "map") r.push(y);
+            else if (this.asBool(y, "filter predicate")) r.push(x);
+          }
+          return r;
+        }
         case "includes": return o.some((x) => equal(x, a[0]));
         case "indexOf": return o.findIndex((x) => equal(x, a[0]));
         case "get": throw new Unsupported("list.get");
@@ -2262,6 +2430,10 @@ export class Interp {
     // a radix tree as wide as i64 (a pattern over 32 bits, or a decimal leaf outside i32) is read
     // at i64 before an integer cast checks its range
     if (v instanceof Lit && v.radix && (v.radix === 64 || v.wideDec) && k !== "f64" && k !== "f32" && e.mode !== "as%") v = litTo(v, "i64");
+    // `as` gives its operand no context: a float constant is its f64 default, which `as f32`
+    // then converts, rounding twice (coordinator ruling, DECISIONS.md "`as` gives its operand
+    // no context").
+    if (v instanceof Lit && v.f !== null && k === "f32") return new Flt(f32Finite(v.f, Math.fround(v.f)), 32);
     // 4.1 / D1890: `as f32` / `as f64` rounds an integer constant to the nearest float, once.
     if (v instanceof Lit && v.i !== null && !v.radix && (k === "f32" || k === "f64")) return k === "f64" ? new Flt(Number(v.i), 64) : new Flt(bigToF32(v.i), 32);
     if (v instanceof Lit && e.mode !== "as%") {
@@ -2385,6 +2557,8 @@ export class Interp {
     if (exp && !(exp.k === "name" && exp.name === "any")) {
       if (wideOther()) return litTo(v as Lit, "i64");
       if (v instanceof Lit && kOther && joinFits(v, kOther)) { try { return litTo(v, kOther); } catch { /* the join */ } }
+      // A destination delivers a runtime arm by its own member (coordinator ruling, DECISIONS.md
+      // "A union destination delivers a join per arm at every position").
       return v instanceof Lit ? asJoin(v) : v;
     }
     if (v instanceof Lit) {
@@ -2394,6 +2568,12 @@ export class Interp {
       }
       if (wideOther()) return litTo(v, "i64");
       if (!kOther && ok && ok.k === "expr" && isConstTree(ok.e)) {
+        // An integer constant beside a float one is a float: `if c { 3 } else { 2.5 }` is f64 (T3.6).
+        if (v.i !== null && !v.radix && treeHas(ok.e, "float")) {
+          const f = new Lit(null, Number(v.i), false, [v.i, 1n]);
+          f.join = true;
+          return f;
+        }
         const j = asJoin(v);
         if (v.f !== null && tk && tk.k === "expr" && isConstTree(tk.e)) j.arm = tk.e;
         return j;
@@ -2409,8 +2589,8 @@ export class Interp {
       try { lit = this.eval(ok.e, env, null) as Lit; } catch (x) { if (x instanceof Trap) return v; throw x; }
       if (!joinFits(lit, kv)) { const dk = numKind(litDefault(lit))!; if (WIDENS[kv]?.includes(dk)) return toKind(v, dk); }
     }
-    // T3.6: a typed arm beside a wider typed arm widens to it, whichever arm ran
-    if (kv && kOther && kOther !== kv && WIDENS[kv]?.includes(kOther)) return toKind(v, kOther);
+    // Two runtime numbers of different types join as their union, each keeping its own type
+    // (DECISIONS.md "Runtime numbers of different types join as a union", D3345): no widening.
     return v;
   }
 
@@ -2531,7 +2711,9 @@ function installBuiltins(env: Env) {
   def("Map", () => new VMap());
   def("Set", () => new VSet());
   const fl = (g: (x: number) => number) => (a: Val[]) => {
-    const v = num(a[0]);
+    // An integer operand widens into the f64 operation, as it does for `/` (float-opcodes-f64).
+    let v = num(a[0]);
+    if (typeof v === "number") v = new Flt(v, 64);
     if (!(v instanceof Flt)) throw new TypeFault("float intrinsic on " + show(v));
     return new Flt(v.w === 32 ? Math.fround(g(v.v)) : g(v.v), v.w);
   };
@@ -2558,12 +2740,55 @@ function installBuiltins(env: Env) {
     if (x instanceof Flt) {
       const p = x.v, q = (y as Flt).v;
       if (Number.isNaN(p) || Number.isNaN(q)) return new Flt(NaN, x.w);
+      // f64.min/max order the zeros: min(0, -0) is -0, max(-0, 0) is 0.
+      if (p === 0 && q === 0) return new Flt(pick(true) ? (Object.is(p, -0) || Object.is(q, -0) ? -0 : 0) : (Object.is(p, -0) && Object.is(q, -0) ? -0 : 0), x.w);
       return pick(compare("<", x, y)) ? x : y;
     }
     return pick(compare("<", x, y)) ? x : y;
   };
   def("min", mm((lt) => lt));
   def("max", mm((lt) => !lt));
+  // The ambient integer intrinsics (M5.3), at their operand's width: i32 or i64.
+  const int = (name: string, n: number, f32: (x: number[]) => number | boolean, f64: (x: bigint[]) => bigint | boolean) =>
+    def(name, (a) => {
+      if (a.length !== n) throw new TypeFault(`${name} takes ${n} argument(s)`);
+      const v = a.map(num);
+      if (v.every((x) => typeof x === "number")) { const r = f32(v as number[]); return typeof r === "boolean" ? r : r | 0; }
+      if (v.every((x) => typeof x === "bigint" || typeof x === "number")) { const r = f64(v.map((x) => BigInt(x as number | bigint))); return typeof r === "boolean" ? r : wrap64(r); }
+      throw new TypeFault(`${name} of ${v.map(show).join(", ")}`);
+    });
+  const u32 = (x: number) => x >>> 0, u64 = (x: bigint) => BigInt.asUintN(64, x);
+  const bits64 = (x: bigint) => u64(x).toString(2).padStart(64, "0");
+  int("clz", 1, ([x]) => Math.clz32(x), ([x]) => BigInt(bits64(x).indexOf("1") < 0 ? 64 : bits64(x).indexOf("1")));
+  int("ctz", 1, ([x]) => x === 0 ? 32 : 31 - Math.clz32(x & -x), ([x]) => { const b = bits64(x), i = b.lastIndexOf("1"); return BigInt(i < 0 ? 64 : 63 - i); });
+  int("popcnt", 1, ([x]) => u32(x).toString(2).replace(/0/g, "").length, ([x]) => BigInt(bits64(x).replace(/0/g, "").length));
+  int("rotl", 2, ([x, k]) => (x << (k & 31)) | (x >>> ((32 - (k & 31)) & 31)), ([x, k]) => { const r = k & 63n; return u64(x << r) | (u64(x) >> ((64n - r) & 63n)); });
+  int("rotr", 2, ([x, k]) => (x >>> (k & 31)) | (x << ((32 - (k & 31)) & 31)), ([x, k]) => { const r = k & 63n; return (u64(x) >> r) | u64(x << ((64n - r) & 63n)); });
+  const div0 = (d: number | bigint) => { if (d === 0 || d === 0n) throw new Trap("integer divide by zero"); };
+  int("divU", 2, ([x, y]) => { div0(y); return Math.floor(u32(x) / u32(y)); }, ([x, y]) => { div0(y); return u64(x) / u64(y); });
+  int("remU", 2, ([x, y]) => { div0(y); return u32(x) % u32(y); }, ([x, y]) => { div0(y); return u64(x) % u64(y); });
+  int("ltU", 2, ([x, y]) => u32(x) < u32(y), ([x, y]) => u64(x) < u64(y));
+  int("leU", 2, ([x, y]) => u32(x) <= u32(y), ([x, y]) => u64(x) <= u64(y));
+  int("gtU", 2, ([x, y]) => u32(x) > u32(y), ([x, y]) => u64(x) > u64(y));
+  int("geU", 2, ([x, y]) => u32(x) >= u32(y), ([x, y]) => u64(x) >= u64(y));
+  def("copysign", (a) => {
+    const x = num(a[0]), y = num(a[1]);
+    if (!(x instanceof Flt) || !(y instanceof Flt)) throw new TypeFault("copysign of " + show(x));
+    const neg = y.v < 0 || Object.is(y.v, -0);
+    return new Flt(neg ? -Math.abs(x.v) : Math.abs(x.v), x.w);
+  });
+  // A float's bit pattern and back (docs/guide/bytes.md).
+  const dv = new DataView(new ArrayBuffer(8));
+  // A constant argument rounds once, at the parameter's type (E9.1).
+  const at = (v: Val, k: string) => v instanceof Lit ? litTo(v, k) : v;
+  def("f32bits", (a) => { const x = at(a[0], "f32"); if (!(x instanceof Flt) || x.w !== 32) throw new TypeFault("f32bits of " + show(x)); dv.setFloat32(0, x.v); return dv.getInt32(0); });
+  def("f64bits", (a) => { const x = at(a[0], "f64"); if (!(x instanceof Flt)) throw new TypeFault("f64bits of " + show(x)); dv.setFloat64(0, x.v); return dv.getBigInt64(0); });
+  def("f32fromBits", (a) => { const x = at(a[0], "i32"); if (typeof x !== "number") throw new TypeFault("f32fromBits of " + show(x)); dv.setInt32(0, x); return new Flt(dv.getFloat32(0), 32); });
+  def("f64fromBits", (a) => { const x = at(a[0], "i64"); if (typeof x !== "bigint" && typeof x !== "number") throw new TypeFault("f64fromBits of " + show(x)); dv.setBigInt64(0, BigInt(x)); return new Flt(dv.getFloat64(0), 64); });
+  // A code point, or a list of them, as the UTF-8 string they spell (M5.3).
+  const cps = (xs: Val[]) => String.fromCodePoint(...xs.map((x) => { const n = num(x); if (typeof n !== "number") throw new TypeFault("code point " + show(n)); return n; }));
+  def("fromCodePoint", (a) => cps([a[0]]));
+  def("fromCodePoints", (a) => { if (!Array.isArray(a[0])) throw new TypeFault("fromCodePoints of " + show(a[0])); return cps(a[0]); });
 }
 
 const STD: Record<string, Record<string, (a: Val[], c: Interp) => Val>> = {

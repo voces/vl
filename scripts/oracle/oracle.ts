@@ -4,6 +4,7 @@
 //   deno run -A scripts/oracle/oracle.ts distilled [--grades <regress.json>] [--json OUT] [--budget-ms N]
 //   deno run -A scripts/oracle/oracle.ts diff <cases-dir> <vl-batch-out-dir> [--json OUT]
 //   deno run -A scripts/oracle/oracle.ts recording <head.jsonl> [--base <base.jsonl>] [--population P] [--budget-ms N]
+//   deno run -A scripts/oracle/oracle.ts cases [--write-baseline] [--json OUT]   (cases.ts)
 //
 // `run` exits 0 on a clean run, 3 on a trap, 4 on a type fault and 5 outside the subset.
 // `distilled` and `diff` exit 1 when any DISAGREE or UNSOUND verdict is not in
@@ -12,6 +13,7 @@
 
 import { emulating, Interp, KV, show, Trap, TypeFault, type Val, writeSig } from "./interp.ts";
 import { parse, Unsupported } from "./syntax.ts";
+import { cases } from "./cases.ts";
 
 export type Outcome = { kind: "ok" | "trap" | "fault" | "unsupported"; out: string[]; msg: string };
 
@@ -379,8 +381,9 @@ if (import.meta.main) {
   } else if (cmd === "distilled") Deno.exit(distilled(rest));
   else if (cmd === "diff") Deno.exit(diff(rest));
   else if (cmd === "recording") Deno.exit(await recording(rest));
+  else if (cmd === "cases") Deno.exit(cases(rest));
   else {
-    console.error("usage: oracle.ts run <file.vl> | distilled [--grades F] [--json OUT] [--budget-ms N] | diff <cases> <outdir>");
+    console.error("usage: oracle.ts run <file.vl> | distilled [--grades F] [--json OUT] [--budget-ms N] | diff <cases> <outdir> | cases [--write-baseline]");
     Deno.exit(2);
   }
 }

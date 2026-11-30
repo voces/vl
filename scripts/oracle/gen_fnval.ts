@@ -14,7 +14,7 @@ import { Rng } from "./gen_hof.ts";
 export const AXES = {
   holder: ["param", "copy", "local", "modlet", "field", "elem"],
   members: ["one", "two", "mixed2", "mixed3", "same"],
-  kind: ["hole", "generic", "closed", "lambda", "capture"],
+  kind: ["hole", "generic", "closed", "lambda", "capture", "encl"],
   write: ["none", "direct", "closure", "nested", "twoclos", "after", "value"],
   delivery: ["call", "bind", "index", "forin", "field", "fields2", "nested", "map", "ret", "handed", "nullable", "accum"],
   consumer: ["sig1", "sig2", "inert"],
@@ -33,18 +33,30 @@ const MEMBERS: Record<Kind, [string, string]> = {
   closed: ["cdbl", "cinc"],
   lambda: ["(x: i32) => x * 3", "(x: i32) => x - 4"],
   capture: ["(x: i32) => x + kc", "(x: i32) => x * kc"],
+  // A lambda capturing its maker's parameter, the maker instanced at two keys (a hole and a
+  // generic argument), so one lifted lambda has two envs (fnrep-design §1.3's `env` column).
+  encl: ["mk(hdbl)", "mk(gid)"],
 };
 const LIB = [
   "function hdbl(x) { return x + x }",
   "function hinc(x) { return x + 1 }",
   "function gid<A>(x: A): A { return x }",
-  "function gsame<A>(x: A): A { const y = x\n  return y }",
+  // Prints, so a write that swaps `gid` for it is seen: two identities would hide a lost write.
+  "function gsame<A>(x: A): A {\n  print(\"g\")\n  return x\n}",
   "function cdbl(x: i32): i32 { return x * 2 }",
   "function cinc(x: i32): i32 { return x + 10 }",
   "function hcall(f, x) { return f(x) }",
+  "function mk(g) { return (x: i32) => g(x) }",
 ];
 // A kind is legal at f64 only if every member of it is.
-const AT_F64: Record<Kind, boolean> = { hole: true, generic: true, closed: false, lambda: false, capture: false };
+const AT_F64: Record<Kind, boolean> = {
+  hole: true,
+  generic: true,
+  closed: false,
+  lambda: false,
+  capture: false,
+  encl: false,
+};
 
 // The members a tuple hands in, then the members its writes use, as source expressions.
 function kindsOf(t: Tuple): Kind[] {
@@ -199,7 +211,10 @@ export function program(t: Tuple): string {
       break;
     }
   }
-  return [...top, ...body].join("\n") + "\n";
+  // `mk` only where a member uses it: uncalled, its lambda's call of `g` is refused (D18062).
+  const src = body.join("\n") + top.slice(LIB.length + 2).join("\n")
+  const keep = top.filter((l) => !l.startsWith("function mk(") || src.includes("mk("));
+  return [...keep, ...body].join("\n") + "\n";
 }
 
 export function allTuples(): Tuple[] {
