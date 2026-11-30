@@ -67,4 +67,6 @@ Neither message is a capability refusal:
 
 Closing them is plan work, family by family: a witness and a lowering each, never a relabel.
 
-`takeThenSpill`, `stageLeadOf` and the order misses stay as the stack path's machinery. A miss is now a retry, not a refusal. Deleting them belongs to a stackify pass that marks a `let` stack-carried up front (review §4.4's end state), which stack first no longer requires.
+`takeThenSpill`, `stageLeadOf` and the order misses stay as the stack path's machinery. A miss is now a retry, not a refusal.
+
+**Optional follow-up (waits): the stackify pass.** Deleting that machinery belongs to a pass that marks a `let` stack-carried up front (review §4.4's end state). Under stack first it is an optimisation, not a soundness need, so it waits behind the staging-plan reach pass (coordinator ruling, 2026-11-30).
