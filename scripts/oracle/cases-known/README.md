@@ -8,22 +8,6 @@ oracle lacks a rule the compiler implements by a ruling, `spec:` the spec is sil
 filed row, `pin:` a wrong pin). A `msg:` family is grouped by the oracle's fault message, not by
 an ablation.
 
-## Families ablated out of `msg:oracle-delivery-conversion`
-
-Each cell was delta-debugged to a minimal witness (a line stays removed only while VL still runs
-and the oracle's fault message holds), then each family was confirmed by the probe below, which VL
-runs and the oracle faults on. VL is right in every one; the row or ruling it follows is named.
-
-| family | what VL does that the oracle does not | VL follows | probe |
-|---|---|---|---|
-| `type-parameter-bound-by-destination` | (added cells) a call's `T` is bound by its destination | the existing family | `const hs: f32[] = filled(4, 0.0)` |
-
-`record-literal-field-typed-by-later-view` is a record literal's field typed by a later view
-(D3339): `const o = mk2()` with `f: 7`, then `const d: J = o` where `J = { f: i64 | null }`.
-
-## Families reached once the oracle parsed map-type `match` arms and `for x, i in`
-
-These cells were SKIP until then; each is confirmed by the probe, which VL runs as pinned.
-
-| family | what VL does that the oracle does not | VL follows | probe |
-|---|---|---|---|
+No family is filed: every `@run` case the oracle runs agrees with its pin. A new divergence is
+delta-debugged to a minimal witness (a line stays removed only while VL still runs and the
+oracle's fault message holds) and confirmed by a one-line probe before its family is named.

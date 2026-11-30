@@ -1750,6 +1750,9 @@ export class Interp {
       for (const f of r.fields) {
         const x = v.f.get(f.name);
         if (held.has(v) && (typeof x === "number" || typeof x === "bigint" || x instanceof Flt)) continue;
+        // A held record's constant field was typed where the record was built, at its default; a
+        // later view reads it without re-typing it (D3339 (A): only a fresh literal adopts).
+        if (held.has(v) && x instanceof Lit) { v.f.set(f.name, litDefault(x)); continue; }
         if (v.f.has(f.name)) v.f.set(f.name, this.convert(v.f.get(f.name)!, f.ty, env, depth + 1));
         else if (!f.opt && this.fits(null, f.ty, env)) v.f.set(f.name, null); // completion (D2223)
       }
