@@ -1016,6 +1016,7 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   setIdShadow: "uncached",
   setIrGraph: "uncached",
   setIrShadow: "uncached",
+  setInstShadow: "uncached",
   setFnrepShadow: "uncached",
   setOpaqueSNames: "input",
   clsCensusAt: "uncached",
