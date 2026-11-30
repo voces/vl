@@ -151,6 +151,7 @@ row_mem() {
     "capability probes"|"kind-ladder sets") echo 800 ;;
     "dead-export budget"|"render-parse budget") echo 600 ;;
     "late demands"|"phase state") echo 500 ;;
+    "row fit") echo 1500 ;;
     "self ir misses") echo 4400 ;;
     "lsp typecheck"|"inventory refs") echo 400 ;;
     *) echo 200 ;;
@@ -300,6 +301,10 @@ run "late demands"             env VL_BIN="$VL" "$VL" run scripts/late-demands.v
 # The phase-state RATCHET (L5): hidden-argument globals, cross-phase tables and the checker
 # symbols other phases import, per module, against scripts/phase-state-baseline.txt.
 run "phase state"              "$VL" run scripts/phase-state-census.vl --compiler "$SEED" -- --check
+# The IR lowering's row checks (V1): a `row invalid` row, a value built at a row its consumer
+# or its local does not hold, fails; `row fit` rows (D18077) may only fall against
+# scripts/row-fit-baseline.txt. The sweep runs it over the census population (`--all`).
+run "row fit"                  env VL="$VL" scripts/row-fit-check.sh --compiler "$SEED"
 # The architecture RATCHETS (review P2): five counts of code the lanes retire, against
 # scripts/arch-ratchets-baseline.txt; any count that rises fails. `$VL_BIN` is the host it spawns.
 run "arch ratchets"            env VL_BIN="$VL" "$VL" run scripts/arch-ratchets.vl --compiler "$SEED" -- --check
