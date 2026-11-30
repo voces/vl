@@ -120,6 +120,15 @@ function builtinMethod(o: Val, name: string): boolean {
   const k = Array.isArray(o) ? "list" : o instanceof VMap ? "map" : o instanceof VSet ? "set" : typeof o === "string" ? "string" : null;
   return k !== null && BUILTIN_METHODS[k].has(name);
 }
+// Whether a member, index or call chain holds a `?.` link.
+function optBelow(e: Expr): boolean {
+  for (let x: Expr = e;;) {
+    if (x.k === "member") { if (x.opt) return true; x = x.e; }
+    else if (x.k === "index") x = x.e;
+    else if (x.k === "call") x = x.f;
+    else return false;
+  }
+}
 function pendingIn(env: Env | null, name: string): boolean {
   for (let e = env; e; e = e.parent) if (e.pending.has(name)) return true;
   return false;
@@ -1132,7 +1141,7 @@ export class Interp {
         const a = this.asI32(this.eval(s.a, env, null), "range start");
         const b = this.asI32(this.eval(s.b, env, null), "range end");
         const step = s.step ? this.asI32(this.eval(s.step, env, null), "range step") : 1;
-        if (step === 0) throw new TypeFault("range step 0");
+        if (step === 0) return; // a step of zero advances nothing, so the body never runs (for-step-expression)
         for (let i = a; step > 0 ? (s.incl ? i <= b : i < b) : (s.incl ? i >= b : i > b);) {
           this.tick();
           const box = { v: i as Val, ty: null, mut: true };
@@ -1420,7 +1429,8 @@ export class Interp {
       }
       case "member": {
         const o = this.eval(e.e, env, null);
-        if (o === null && e.opt) return null;
+        // One `?.` guards the whole chain to its right (D1815): `o?.y.z` is null when `o` is.
+        if (o === null && (e.opt || optBelow(e.e))) return null;
         return this.member(o, e.name);
       }
       case "index": {
@@ -2506,7 +2516,9 @@ function installBuiltins(env: Env) {
   def("Map", () => new VMap());
   def("Set", () => new VSet());
   const fl = (g: (x: number) => number) => (a: Val[]) => {
-    const v = num(a[0]);
+    // An integer operand widens into the f64 operation, as it does for `/` (float-opcodes-f64).
+    let v = num(a[0]);
+    if (typeof v === "number") v = new Flt(v, 64);
     if (!(v instanceof Flt)) throw new TypeFault("float intrinsic on " + show(v));
     return new Flt(v.w === 32 ? Math.fround(g(v.v)) : g(v.v), v.w);
   };
