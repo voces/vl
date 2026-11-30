@@ -1947,8 +1947,13 @@ export class Interp {
   importStd(s: Extract<Stmt, { k: "import" }>, env: Env) {
     const lib = STD[s.from];
     for (const n of s.names) {
+      // A name two modules export overloads by its first parameter (E11.4 O1), which needs both
+      // as functions, so a table entry already bound under it is read off its source instead.
+      const had = env.vars.get(n.as)?.v, hb = had instanceof Bi ? had : null;
+      const fm = hb && stdBiFrom.has(hb) ? this.stdModule(stdBiFrom.get(hb)!) : null;
+      if (hb && fm?.fns.has(hb.name)) { env.vars.delete(n.as); env.fns.set(n.as, [...(env.fns.get(n.as) ?? []), ...fm.fns.get(hb.name)!]); }
       const f = lib?.[n.name];
-      if (f) { env.vars.set(n.as, { v: new Bi(n.name, f), ty: null, mut: false }); continue; }
+      if (f && !fm && !env.fns.has(n.as)) { const b = new Bi(n.name, f); stdBiFrom.set(b, s.from); env.vars.set(n.as, { v: b, ty: null, mut: false }); continue; }
       // A std name the table does not hold is read off the module's own source: its meaning is
       // its body, run by the same rules as the program's.
       const m = this.stdModule(s.from);
@@ -2516,16 +2521,21 @@ export class Interp {
     let st: Ty | null = null;
     try { st = !recv ? null : recv.k === "val" ? frozenTy.get(recv) ?? null : this.declTy(recv, env); } catch { st = null; }
     const brand = st && st.k === "name" && this.nominalTy(st, env) ? st.name : null;
+    // A generic candidate's first parameter is tested with its type parameters erased.
+    const firstTy = (f: Fn): Ty | null => {
+      const t = f.decl.params[0]?.ty ?? null;
+      return t && f.decl.tparams.length ? subst(t, new Map(f.decl.tparams.map((n) => [n, { k: "name", name: "any", args: [] } as Ty]))) : t;
+    };
     for (const f of fns) {
-      const p = f.decl.params[0];
-      if (!p || !p.ty) continue;
-      const pb = p.ty.k === "name" && this.nominalTy(p.ty, f.env) ? p.ty.name : null;
+      const t = firstTy(f);
+      if (!t) continue;
+      const pb = t.k === "name" && this.nominalTy(t, f.env) ? t.name : null;
       if (pb !== brand) continue;
-      if (this.fits(first, p.ty, f.env)) return f;
+      if (this.fits(first, t, f.env)) return f;
     }
     for (const f of fns) {
-      const p = f.decl.params[0];
-      if (p && p.ty && this.fits(first, p.ty, f.env)) return f;
+      const t = firstTy(f);
+      if (t && this.fits(first, t, f.env)) return f;
     }
     throw new Unsupported("overload resolution");
   }
@@ -4114,8 +4124,10 @@ export class Interp {
 
 // ── builtins and the std subset ────────────────────────────────────────────────────
 
+// The std module a table entry was imported from.
+const stdBiFrom = new WeakMap<Bi, string>();
 // The std modules read off their source, in the coordinator's coverage order (cases-known README).
-const STD_SOURCE = new Set(["std:array"]);
+const STD_SOURCE = new Set(["std:array", "std:str"]);
 const STD_METHOD = new Set(["reverse", "concat", "insert", "indexOf", "includes", "lastIndexOf", "toString", "filled"]);
 
 function mentionsParam(t: Ty, env: Env): boolean {
