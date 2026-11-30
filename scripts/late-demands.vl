@@ -9,8 +9,10 @@
 // `scripts/late-demands-baseline.txt` or a file the baseline does not list has one;
 // `--write-baseline` records the current counts. A count that FELL prints and passes.
 // The same run holds the function sets the tag decision after the elaboration changed, one
-// `tag|untag <class> {members}` row each, against `scripts/late-tags-baseline.txt`: a row the
-// baseline does not hold fails `--check`, so that residue only shrinks (`setBindTryClass`).
+// `tag|untag <class> {members} why=<gate>` row each, against `scripts/late-tags-baseline.txt`: a
+// row the baseline does not hold fails `--check`, so that residue only shrinks (`setBindTryClass`).
+// The gate is the check's first unmet fact-retry condition; rows compare without it, and the
+// count per gate is printed against the baseline's.
 // A `freeze` row, a late tag a later round kept over a set it found partial, is listed and counted.
 // A `setgap` row, an instance whose record of the function set a value holds has a gap, is counted
 // per file against `scripts/set-gaps-baseline.txt`, which may only fall (`elabSetGapRows`).
@@ -225,6 +227,49 @@ function summary(rows: Row[]): string {
   return "late demands: \{total(l)} in \{l.length} files, of \{rows.length} built"
 }
 
+// A tag row without its ` why=<gate>` suffix: the ratchet keys on the set, so a row whose gate
+// moves is neither new nor gone.
+function tagKey(l: string): string {
+  const i = l.indexOf(" why=")
+  return if i >= 0 { l.slice(0, i) } else { l }
+}
+
+// The gate a tag row names, or `none` for a row written before rows carried one.
+function tagWhy(l: string): string {
+  const i = l.indexOf(" why=")
+  return if i >= 0 { l.slice(i + 5, l.length) } else { "none" }
+}
+
+function keysOf(ls: string[]): string[] {
+  const out: string[] = []
+  for l in ls { out.push(tagKey(l)) }
+  return out
+}
+
+// One line per gate: its row count now and in the baseline.
+function printGates(tags: string[], base: string[]) {
+  const gates: string[] = []
+  for l in tags {
+    if !has(gates, tagWhy(l)) { gates.push(tagWhy(l)) }
+  }
+  for l in base {
+    if !has(gates, tagWhy(l)) { gates.push(tagWhy(l)) }
+  }
+  sort(gates, (a: string, b: string) => a < b)
+  for g in gates {
+    let n = 0
+    let b = 0
+    for l in tags {
+      if tagWhy(l) == g { n = n + 1 }
+    }
+    for l in base {
+      if tagWhy(l) == g { b = b + 1 }
+    }
+    print("  gate \{g}: \{n}; baseline \{b}")
+  }
+  return 0
+}
+
 // Each late tag row as `<path>\t<row>`, sorted.
 function tagLines(rows: Row[]): string[] {
   const out: string[] = []
@@ -310,16 +355,18 @@ function check(rows: Row[]) {
   print("\{summary(rows)}; baseline \{total(base)}")
   const tags = tagLines(rows)
   const tagBase = loadTagBaseline()
+  const tagKeys = keysOf(tags)
+  const baseKeys = keysOf(tagBase)
   let tagNew = 0
   for l in tags {
-    if !has(tagBase, l) {
+    if !has(baseKeys, tagKey(l)) {
       tagNew = tagNew + 1
       print("  NEW late tag \{l}")
     }
   }
   let tagGone = 0
   for l in tagBase {
-    if !has(tags, l) {
+    if !has(tagKeys, tagKey(l)) {
       tagGone = tagGone + 1
       print("  gone late tag \{l}")
     }
@@ -327,6 +374,7 @@ function check(rows: Row[]) {
   print(
     "late tag rows: \{tags.length}; baseline \{tagBase.length}; \{tagGone} gone",
   )
+  printGates(tags, tagBase)
   // A late tag a later round kept over a set it found partial: reported, not ratcheted.
   let frozen = 0
   for r in rows {
