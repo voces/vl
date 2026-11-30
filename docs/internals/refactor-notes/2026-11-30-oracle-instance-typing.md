@@ -80,3 +80,26 @@ median.
    whose result mentions a hole (D18070's lambda)? The oracle's key should be no finer than the
    compiler's.
 2. Which grading form, (a) or (b)?
+
+## Resolved (COV-CALL, 2026-11-30)
+
+- **Key:** (declaration, argument types). The delivered type is added only where the elaboration
+  adds a binding for it (the `#r.<param>` delivered-row entries and the delivered-rep paths of
+  `emit_elab.vl`), so the oracle is never finer than the compiler.
+- **Grading:** (b) first, the capability-matrix templates `maker-row-per-call` (D18098a),
+  `call-node-shared-allocation` (D18101) and `maker-lambda-at-delivered-fn-type` (D18070). Then
+  (a), a `$VL_INSTANCES=1` dump at elaboration, once I3 is scheduled.
+
+**The table.** `oracle.ts instances <file.vl>` prints one line per (instance, site), and the
+compiler's dump uses the same columns, tab-separated:
+
+```
+<callee>@<decl line>   <key>   <site kind>@<line>:<col>   <built-at type>
+```
+
+- The key is the `;`-joined `name=type` bindings: each type parameter the call binds, then each
+  un-annotated parameter at its argument's type.
+- A site kind is `list`, `map`, `set`, `record` or `lambda`. A lambda's type is each function
+  type it was delivered at.
+- Two lines for one (callee, key, site) are an instance the key is too coarse for, as in
+  D18098a. There, `mk`'s one key builds both `(f64)[]` and `(string)[]`.
