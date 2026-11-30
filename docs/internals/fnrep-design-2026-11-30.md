@@ -371,7 +371,7 @@ for Tag, the bake for Direct, else Closure. The verdict columns:
 
 | column | meaning | gate |
 | --- | --- | --- |
-| `lost` | a place today stores as Tag, and its set lacks a member that flows into its class | **0 outside filed rows.** Each one is a lost write (the generator's lost-write family, filed on `cov-clos-fngen`), a clause-1 candidate, reported to the coordinator with its program |
+| `lost` | a place today stores as Tag, and its set lacks a member that flows into its class | **0 outside filed rows.** Each one is a lost write (the generator's lost-write family), a clause-1 candidate, reported to the coordinator with its program |
 | `mixed-today` | one class whose places today take two storages, joined by a conversion | counted; each is a conversion R2 deletes |
 | `sig2` | \|S\| ≥ 2 | counted; compared with P3's 559 |
 | `demote` | today Tag or Direct, class Closure | counted; it is the fuel price |
@@ -387,8 +387,8 @@ and on the corpus.
 
 ### 3.4 Grading against the generator
 
-The generator (lane 8's `gen_fnval.ts`, under `oracle/` on branch `cov-clos-fngen`, design
-`refactor-notes/2026-11-30-fnval-generator-design.md` on `cov-clos-fngen`) is the acceptance set
+The generator (lane 8's `scripts/oracle/gen_fnval.ts`, design
+[`refactor-notes/2026-11-30-fnval-generator-design.md`](refactor-notes/2026-11-30-fnval-generator-design.md)) is the acceptance set
 for R1 and R2 (#11060). For R1, run the shadow over the full filtered product (20,979 tuples,
 about 187 CPU-s per #11060) and join each tuple's oracle verdict with its classes' lines:
 
