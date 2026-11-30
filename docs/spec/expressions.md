@@ -323,9 +323,10 @@ integer type cannot fail.
 | --- | --- | --- |
 | `x as! T` | `T` | traps, with `as! T at <line>:<col>: not exact` |
 | `x as? T` | `T \| null` | gives `null` |
-| `x as T` | `T` | returns `null` from the enclosing function |
+| `x as T` | `T` | returns `null` from the enclosing function; over a union, returns the operand (E8.6) |
 
-A bare `as` that can fail is legal only in a function whose return type admits `null`.
+A bare `as` that can fail is legal only in a function whose return type admits what it returns:
+`null`, or, over a union, the operand's other members.
 
 ```vl
 function q(d: f64): i32 | null { return d as? i32 }
@@ -413,6 +414,23 @@ function f(u: string | i32): i32 { return (u as? i32) ?? -1 }
 print(f(4))     // prints 4
 print(f("x"))   // prints -1
 ```
+
+A bare `u as T` over a union propagates the remainder. When the value is not a `T`, the enclosing
+function returns the operand itself, so its return type must admit the operand's other members.
+Over a bare type parameter, a miss propagates `null` as E8.2 says.
+
+```vl
+function name(u: string | i32): string {
+  const n = u as i32   // a string returns from name as it is
+  return "#\{n}"
+}
+print(name(7))     // prints #7
+print(name("x"))   // prints x
+```
+
+> Ruling: owner 2026-09-02, DECISIONS.md §"Numeric `as` to an INTEGER target is exact-or-fail
+> under the trio; a float target rounds; nothing ships in std" ("the same place a union `as`
+> puts its remainder").
 
 **E8.7** `as` converts numbers only. Any other operand is refused.
 
