@@ -243,6 +243,7 @@ import {
   irBodyLeaves,
   irCloFieldRetagNote,
   cloSigsAgree,
+  cloRepOpen,
   irFnBuiltOnce,
   irFnNew,
   irGlobalNote,
@@ -827,6 +828,8 @@ import {
   readNarrowedStoreAt,
   storageReadEnter,
   storageReadLeave,
+  eplSigConflicts,
+  eplValueSig,
 } from "./emit_elab"
 import {
   ifJoinAdaptsScalar,
@@ -7096,10 +7099,20 @@ function cloValue(b: i32[], ix: i32, rep: i32, ty: i32): Opnd {
     emitFailAt(why, ix)
   }
   if why != "" { return irBMiss("closure value refused") }
+  // A closure built into a place left open keeps no signature there, so every read would take it
+  // at its own: the calls through the place must agree on one (D18056).
+  if cloRepOpen(rep) && eplSigConflicts(eplValueSig(ix, elabKeyOfFn(ibFnIx))) {
+    if emitSoftFail { emitFailAt(CLO_TWO_SIG_REFUSAL, ix) }
+    return irBMiss("closure value read at two signatures")
+  }
   const env: Opnd[] = if fnEnvIdxOf(fe) >= 0 { cloEnvOf(b, fe, ix) } else { [] }
   if ibMiss != "" { return irBMiss(ibMiss) }
   return irBLetTempTy(b, { mcFn: fe, mcEnv: env, mcAt: ix }, ix, rep, ty)
 }
+
+const CLO_TWO_SIG_REFUSAL = "emitProgram: this function value is called at more than one argument type — "
+  + "a function value carries one closure signature, and the calls through the places it reaches "
+  + "want two. Annotate the parameters, or bind a separate value per type"
 
 // A function value returned at another closure rep, with no coercion recorded at it, built at the
 // function's result: legacy returns the same closure ref whatever signature its type names.
