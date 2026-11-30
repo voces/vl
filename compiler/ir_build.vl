@@ -1,4 +1,6 @@
 import { irDce } from "./ir_dce"
+import { gInstShadow } from "./emit_state"
+import { tyToStr } from "./check_types"
 import { irRecSroa } from "./ir_rec_sroa"
 import { irBce } from "./ir_bce"
 import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
@@ -1314,7 +1316,81 @@ type PreDecline = {
 export function irPrebuildReset() {
   preKept = Map()
   preDecl = Map()
+  preShadowRows = Map()
   return 0
+}
+
+// Each declared instance's IR rows (`irShadowRows`) as its prebuild left them before compaction,
+// by `fnStmts` slot, for INST B0's shadow to compare; filled only under `gIrShadow`.
+let preShadowRows: {[i32]: string[]} = Map()
+
+// The rows INST B0 compares two builds of one instance by: one per IR node (its template source
+// node, rep and type), one per variable (rep and kind), then the body. A copy's node reads as the
+// template node it copies, so a clone's build and a header's build compare node for node.
+export function irShadowRows(f: IrFn): string[] {
+  const rows: string[] = []
+  let i = 0
+  while i < f.irNodes.length {
+    const at = if i < f.irNodeAt.length { irShadowSrc(f.irNodeAt[i]) } else { -1 }
+    const rep = if i < f.irNodeRep.length { f.irNodeRep[i] } else { -1 }
+    const ty = if i < f.irNodeTy.length { f.irNodeTy[i] } else { -1 }
+    rows.push(
+      "n" + i32ToStr(i) + " src " + i32ToStr(at) + " rep " + repWhat(rep) + " ty "
+        + (if ty >= 0 { tyToStr(ty) } else { "-" }),
+    )
+    i = i + 1
+  }
+  for v in f.irVars { rows.push("v " + repWhat(v.vRep) + " " + v.vKind) }
+  let body = "body"
+  for x in f.irBody { body = body + " " + i32ToStr(x) }
+  rows.push(body)
+  return rows
+}
+
+// The template node `ix` copies through `nodeSrc`, or `ix`.
+function irShadowSrc(ix: i32): i32 {
+  let x = ix
+  let hops = 0
+  while x >= 0 && hops < 64 {
+    const s = nodeSrc[x] ?? -1
+    if s < 0 { return x }
+    x = s
+    hops = hops + 1
+  }
+  return x
+}
+
+// The rows slot `fnPos`'s prebuild recorded, or null where it declined or the shadow is off.
+export function irShadowRowsOf(fnPos: i32): string[] | null {
+  return preShadowRows[fnPos]
+}
+
+// Counts one INST B0 shadow row under `key`, beside the IR's census rows.
+export function irShadowNote(key: string) { return count(key) }
+
+// INST B0: builds `fnIx` (a declared instance's header in slot `fnPos`) as the prebuild does, through
+// the verifier, and answers its rows, keeping nothing: the scope closes as a fallback. A decline
+// answers one row naming it.
+export function irShadowBuild(fnIx: i32, fnPos: i32): string[] {
+  const s = claimScopeBegin()
+  const gen = repNodeGen()
+  const minted = synthMintCount()
+  const built = build(fnIx, fnPos)
+  let why = if built != "" { "built " + built } else if emitSoftMsg != "" { "soft " + emitSoftMsg } else { "" }
+  if why == "" && repNodeGen() != gen { why = "interned a rep" }
+  if why == "" && synthMintCount() != minted { why = "minted" }
+  if why == "" {
+    irInlineCalls(ib)
+    irMemFoldAdds(ib)
+    for r in irRecSroa(ib, ibNoValue) { count(r) }
+    dceNoted(irDce(ib))
+    irBce(ib)
+    const ice = verifyIce("this function")
+    if ice != "" { why = "ice " + ice }
+  }
+  const rows = if why == "" { irShadowRows(ib) } else { ["declined: " + why] }
+  claimScopeEnd(s, false)
+  return rows
 }
 
 // Builds function `fnIx` (slot `fnPos`) in the frame `fnFrameLayout` laid out, runs its passes and
@@ -1340,6 +1416,7 @@ export function irPrebuildFn(fnIx: i32, fnPos: i32): boolean {
     ok = ice == ""
   }
   if ok {
+    if gInstShadow == 1 { preShadowRows[fnPos] = irShadowRows(ib) }
     irLeafNote(fnPos, ib)
     irCompact(ib)
     if !irIsLeaf(fnPos) && gIrGraph != 1 { irCompactNonLeaf(ib) }

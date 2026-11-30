@@ -21,6 +21,7 @@ import { instReadFn, instReadOn } from "./inst_src"
 import { FuncDecl, P, nodeAt } from "./ast"
 import { elabTyClosed } from "./check_elab_cap"
 import { tyHasTyVar } from "./tyquery"
+import { tyIsFuncArena } from "./check_types"
 
 // The producer an arm names: a frame's closed read, a hole function's frame read (I3's), the
 // elaboration's closed record, its derivation from the template (`elabNodeTy`), and the frame's
@@ -165,3 +166,36 @@ function tyAtElabRec(ix: i32, inst: i32): i32 {
   const r = elabTyIn(ix, inst)
   return if r >= 0 { r } else { -1 }
 }
+
+// INST (b)'s reader of node `ix` in frame `fx` of instance `inst`, which B0's shadow installs: in a
+// declared instance, the elaboration's closed record, else its derivation; a function value, or a
+// node neither closes, keeps the frame's read (I3/FNREP's).
+export function instTyIn(ix: i32, inst: i32, fx: i32): i32 {
+  if !tyAtDeclaredInst(inst) { return nodeTyFrameRead(ix, fx) }
+  const e = tyAtElab(ix, inst)
+  const s = if e >= 0 { e } else { tyAtSubst(ix, inst) }
+  return if s >= 0 && !tyIsFuncArena(s) { s } else { nodeTyFrameRead(ix, fx) }
+}
+
+// `instTyIn` for the elaboration's per-frame read: the closed record in a declared instance where
+// it is no function value, else the derivation `elabNodeTy` answers today.
+export function instTyElabIn(ix: i32, inst: i32): i32 {
+  if !tyAtDeclaredInst(inst) { return elabNodeTy(ix, inst) }
+  const e = tyAtElab(ix, inst)
+  return if e >= 0 && !tyIsFuncArena(e) { e } else { elabNodeTy(ix, inst) }
+}
+
+// Installs `instTyIn` and its `is` and elaboration readers for a shadow build, and `tyAtInstall`'s
+// again after it.
+export function instShadowReaders(on: boolean) {
+  nodeTyInstReadFn = if on { instTyIn } else { tyAtIn }
+  nodeTyIsReadFn = if on { tyAtIsWouldIn } else { tyAtIsIn }
+  instReadFn = if on { instTyElabIn } else { tyAtElabIn }
+  return 0
+}
+
+// The `is` reader's I2 order with the frame reader's signature.
+function tyAtIsWouldIn(ix: i32, inst: i32, _fx: i32, col: i32): i32 {
+  return tyAtIsWould(ix, inst, col)
+}
+

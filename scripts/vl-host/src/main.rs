@@ -4717,6 +4717,13 @@ fn compile_vl_instance(
             set.call(&mut store, 1)?;
         }
     }
+    // `$VL_INST_SHADOW=1`: INST B0 builds each declared generic's instance again from its template
+    // and reports how it compares (rows print under `$VL_IR_SHADOW`). A seed without the export ignores it.
+    if std::env::var("VL_INST_SHADOW").is_ok_and(|v| v == "1") {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setInstShadow") {
+            set.call(&mut store, 1)?;
+        }
+    }
     // `$VL_IR_FACTS_TWICE=1`: an optimised build compiles twice, compile 1 gathering the IR's
     // facts for compile 2 (`setIrFactsTwice`), as a fact-reading pass will. Measures what that
     // costs before any pass reads them. A seed without the export ignores it.
@@ -10471,6 +10478,13 @@ fn pump_session(
     // `$VL_IR_SHADOW`: as `compile_vl_instance` sets it, for the rows this pump reports.
     if ir_shadow_on() {
         if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setIrShadow") {
+            set.call(&mut store, 1)?;
+        }
+    }
+    // `$VL_INST_SHADOW=1`: INST B0 builds each declared generic's instance again from its template
+    // and reports how it compares (rows print under `$VL_IR_SHADOW`). A seed without the export ignores it.
+    if std::env::var("VL_INST_SHADOW").is_ok_and(|v| v == "1") {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setInstShadow") {
             set.call(&mut store, 1)?;
         }
     }

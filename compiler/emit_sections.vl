@@ -922,7 +922,11 @@ import { i32ListHas, strListHas, ulebWidth } from "./listutil"
 import { memoCompileReset, memoPassAdvance } from "./memo"
 import { MAP_KEY_I32, MAP_KEY_I64, MAP_KEY_STR } from "./check_ty_rep"
 import { daTopAssignedAt } from "./check_definite"
-import { tyAtInstall } from "./inst_ty"
+import { instShadowReaders, tyAtInstall } from "./inst_ty"
+import { irShadowBuild, irShadowNote, irShadowRowsOf } from "./ir_build"
+import { instTemplateNote, instTemplateOf } from "./symbols"
+import { mkFunc } from "./ast"
+import { fnPosIndexDrop, gInstShadow } from "./emit_state"
 
 // Host opt-in for the name section (see `gEmitNames`). The driver does NOT call
 // this, so every golden/fixpoint emit leaves names OFF; only the native tool
@@ -7371,6 +7375,7 @@ function prebuildFns(n: i32) {
         fnFrameLayout(fn, fnIx, ci, nLocals)
         preFrames[ci] = localFrameTake(nLocals, irPrebuildFn(fnIx, ci))
         fbEndFunc()
+        if gInstShadow == 1 { instShadowSlot(fnIx, ci) }
       }
     }
     ci = ci + 1
@@ -7378,6 +7383,66 @@ function prebuildFns(n: i32) {
   // No body has been emitted yet, so the cursor goes back to the program reset's -1.
   emitCurFnIx = -1
   emitCurFnPos = -1
+  return 0
+}
+
+// INST B0: slot `ci`, a declared generic's instance `fnIx`, built again from a header that shares
+// its template's parameters and body, under `instTyIn`, and compared with the rows its own build
+// left (`irShadowRowsOf`). The slot, the frame and the readers are restored; nothing is kept.
+function instShadowSlot(fnIx: i32, ci: i32) {
+  const tpl = instTemplateOf(fnIx)
+  const t = if tpl >= 0 { nodeAt(tpl) } else { null }
+  const inst = nodeAt(fnIx)
+  if !(t is FuncDecl) || t.fnTyParams.length == 0 || !(inst is FuncDecl) { return 0 }
+  const noTp: string[] = []
+  const hdr = mkFunc(inst.fnName, noTp, t.fnParams, inst.fnRet, t.fnBody, t.pos)
+  instTemplateNote(hdr, tpl)
+  fnStmts[ci] = hdr
+  fnPosIndexDrop()
+  instShadowReaders(true)
+  const n = fnFrameFirst(hdr, ci)
+  let got: string[] = ["declined: frame"]
+  const h = nodeAt(hdr)
+  if n >= 0 && h is FuncDecl {
+    fnFrameLayout(h, hdr, ci, n)
+    got = irShadowBuild(hdr, ci)
+    localFrameTake(n, false)
+    fbEndFunc()
+  }
+  instShadowReaders(false)
+  fnStmts[ci] = fnIx
+  fnPosIndexDrop()
+  instShadowCompare(inst.fnName, irShadowRowsOf(ci), got)
+  return 0
+}
+
+// One shadow row for a slot: same, both declined, one side declined, or the first row that differs.
+function instShadowCompare(name: string, want: string[] | null, got: string[]) {
+  const gotDecl = got.length == 1 && got[0].length >= 8 && got[0].slice(0, 8) == "declined"
+  if want == null {
+    irShadowNote(if gotDecl { "inst shadow both declined" } else { "inst shadow clone declined, header built" })
+    return 0
+  }
+  if gotDecl {
+    irShadowNote("inst shadow header " + got[0])
+    irShadowNote("inst shadow header declined in " + name + ": " + got[0])
+    return 0
+  }
+  let i = 0
+  while i < want.length && i < got.length {
+    if want[i] != got[i] {
+      irShadowNote("inst shadow differs")
+      irShadowNote("inst shadow differs in " + name + ": clone " + want[i] + " | header " + got[i])
+      return 0
+    }
+    i = i + 1
+  }
+  if want.length != got.length {
+    irShadowNote("inst shadow differs")
+    irShadowNote("inst shadow differs in " + name + ": length")
+    return 0
+  }
+  irShadowNote("inst shadow same")
   return 0
 }
 
