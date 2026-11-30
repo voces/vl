@@ -3560,6 +3560,7 @@ export class Interp {
         case "delete": return o.m.delete(keyOf(a[0]));
         case "keys": return [...o.m.values()].map((e) => e[0]);
         case "values": return [...o.m.values()].map((e) => e[1]);
+        case "clear": o.m.clear(); return VOID;
       }
     }
     if (o instanceof VSet) {
@@ -3572,6 +3573,9 @@ export class Interp {
         }
         case "has": return o.m.has(keyOf(a[0]));
         case "delete": return o.m.delete(keyOf(a[0]));
+        // A set's values (and keys) in insertion order (builtin-methods-to-std.md).
+        case "values": case "keys": return [...o.m.values()];
+        case "clear": o.m.clear(); return VOID;
       }
     }
     if (typeof o === "string") {
@@ -3584,7 +3588,35 @@ export class Interp {
           try { return utf8d.decode(b.slice(s, t)); } catch { throw new Unsupported("spec gap: slice inside a code point"); }
         }
         case "includes": return o.includes(a[0] as string);
-        case "indexOf": throw new Unsupported("string indexOf (byte offset)");
+        // The string built-ins (std.md STD1 status note; builtin-methods-to-std.md's table): byte
+        // offsets throughout, as `s[i]` reads a byte.
+        case "indexOf": {
+          const b = bytes(o), n = bytes(a[0] as string);
+          outer: for (let i = 0; i + n.length <= b.length; i++) {
+            for (let j = 0; j < n.length; j++) if (b[i + j] !== n[j]) continue outer;
+            return i;
+          }
+          return -1;
+        }
+        case "bytes": { const r: Val[] = [...bytes(o)]; builtAt.set(r, { t: { k: "list", el: { k: "name", name: "u8", args: [] } }, env: new Env(null) }); return r; }
+        case "charCodeAt": {
+          const b = bytes(o), i = this.asI32(a[0], "index");
+          if (i < 0 || i >= b.length) throw new Trap(`string index ${i} out of range`);
+          return b[i];
+        }
+        case "cpLen": return [...o].length;
+        case "isCharBoundary": {
+          const b = bytes(o), i = this.asI32(a[0], "index");
+          if (i === b.length) return true;
+          return i >= 0 && i < b.length && (b[i] & 0xc0) !== 0x80;
+        }
+        case "cpAt": {
+          const b = bytes(o), i = this.asI32(a[0], "index");
+          if (i < 0 || i >= b.length) throw new Trap(`string index ${i} out of range`);
+          if ((b[i] & 0xc0) === 0x80) return 0xfffd;
+          const n = b[i] < 0x80 ? 1 : b[i] < 0xe0 ? 2 : b[i] < 0xf0 ? 3 : 4;
+          try { return utf8d.decode(b.slice(i, i + n)).codePointAt(0)!; } catch { return 0xfffd; }
+        }
       }
     }
     throw new Unsupported(`method '${name}' on ${show(o).slice(0, 40)}`);
