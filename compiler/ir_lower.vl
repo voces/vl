@@ -1046,9 +1046,10 @@ let lwGlobalCtx: GlobalCtx = {
 let lwMiss = ""
 let lwTempRhs: Rhs[] = []
 let lwTempDef: boolean[] = []
-// With this on, every temp is written at its `let` into a local of its own and read back from it,
-// so evaluation order is the `let`s' and no value waits on the stack (STACK K1, off by default).
-const IR_TEMPS_AS_LOCALS = false
+// Every temp is written at its `let` into a local of its own and read back from it, so evaluation
+// order is the `let`s' and no value waits on the stack; a statement that stages keeps the stack
+// path up to its staging node (`lwStackStmtAt`, D18105).
+const IR_TEMPS_AS_LOCALS = true
 // By temp, the local its `let` wrote it into under `IR_TEMPS_AS_LOCALS`, else -1.
 let lwTempSlot: i32[] = []
 // The next temp local's holder tag, unique across nested fragments in one frame.
@@ -1768,6 +1769,35 @@ function markDeep(f: IrFn, id: i32, staged: boolean, run: i32) {
 // `??` box.
 function stagesLeads(n: IrNode): boolean {
   return n is SIf && n.siOut >= 0 || n is SCoalBox
+}
+
+// Whether the `let` being lowered is read first by the node right after it, which takes it off the
+// stack where a local would add a set and a get.
+let lwReadNext = false
+
+// Whether `b[i]` is a `let` whose temp is the first operand of `b[i + 1]`.
+function readByNext(b: i32[], i: i32): boolean {
+  if i + 1 >= b.length { return false }
+  const n = lw.irNodes[b[i]]
+  if !(n is SLet) { return false }
+  return firstRead(lw.irNodes[b[i + 1]]) == n.lDst
+}
+
+// The variable node `n` reads first, for a `let`, an effect, an assignment or a return; else -1.
+function firstRead(n: IrNode): i32 {
+  const o: Opnd | null = match n {
+    SLet => firstOpnd(irRhsOpnds(n.lRhs))
+    SEffect => firstOpnd(irRhsOpnds(n.efRhs))
+    SAssign => n.asSrc
+    SReturn => if n.rtHas { n.rtV } else { null }
+    SArmSite | SArmWrite | SBlock | SBoundsCheck | SBr | SCellSet | SCoalBox | SDrop | SForIn |
+      SGlobalSet | SIf | SIntSwitch | SListSet | SLoop | SRawOp | SSetField | SSwitch | STrap => null
+  }
+  return if o != null && o is OVar { o.ov } else { -1 }
+}
+
+function firstOpnd(os: Opnd[]): Opnd | null {
+  return if os.length > 0 { os[0] } else { null }
 }
 
 // Escalates the outermost statement of the node being lowered (`lwFullRuns`) for the next try:
@@ -7043,6 +7073,7 @@ function body(b0: i32[], tail0: boolean, out0: i32, keepTop: boolean): i32[] {
         const tl = ft[top] && i == b.length - 1 || callReturns(b, i)
         lwStackStmt = id < lwStackStmtAt.length && lwStackStmtAt[id]
         lwCurNode = id
+        lwReadNext = IR_TEMPS_AS_LOCALS && readByNext(b, i)
         const k = ifOpen(id, pending, tl)
         if k == IF_NOT {
           node(id, pending, tl, if i == b.length - 1 { fo[top] } else { -1 })
@@ -7236,6 +7267,7 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
         && !gConstExprEmit
         && pending.length == 0
         && !tempKept(n.lDst)
+        && !lwReadNext
         && !(n.lRhs is RRawOp && n.lRhs.rwOp == "push")
       ) {
         if tempAsLocal(n.lDst) { return 0 }
@@ -9112,6 +9144,7 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwTempBuilt = []
   lwTempLeft = []
   lwStackStmt = false
+  lwReadNext = false
   lwCurNode = -1
   lwVarHeaps = []
   lwRepHeaps = Map()
