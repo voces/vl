@@ -1105,6 +1105,7 @@ export class Interp {
       try { return this.fits(this.convert(new Lit(ra.v, null, 0), rb, eb), rb, eb); } catch { return false; }
     }
     if (rb.k === "union") return rb.arms.some((y) => this.subTy(ra, ea, y, eb, depth + 1));
+    if (ra.k === "list" && rb.k === "list") return this.subTy(ra.el, ea, rb.el, eb, depth + 1);
     if (ra.k === "rec" && rb.k === "rec") {
       return rb.fields.every((g) => { const f = ra.fields.find((x) => x.name === g.name); return f ? this.subTy(f.ty, ea, g.ty, eb, depth + 1) : g.opt; });
     }
@@ -1132,7 +1133,10 @@ export class Interp {
       // element of the list as built (D4771, D16970, D16989).
       const bt = this.resolve(built.t, built.env);
       if (Array.isArray(v) && bt.k === "list") {
-        return arms.some((a) => { const ra = this.resolve(a, env); return ra.k === "list" && this.subTy(ra.el, env, bt.el, built.env); });
+        return arms.some((a) => {
+          const ra = this.resolve(a, env);
+          return ra.k === "list" && (this.subTy(ra.el, env, bt.el, built.env) || this.subTy(bt.el, built.env, ra.el, env));
+        });
       }
       return false;
     }
@@ -1169,7 +1173,8 @@ export class Interp {
         const st = this.staticTy(opnd, env);
         const rs = st ? this.resolve(st, env) : null;
         const arms = !rs ? [] : rs.k === "union" ? this.unionArms(rs, env) : [rs];
-        intArm = arms.some((a) => a.k === "name" && ["i32", "i64", "u8", "u16", "u32", "i8", "i16"].includes(a.name));
+        // An integer literal arm owns its literal too (D2221).
+        intArm = arms.some((a) => (a.k === "name" && ["i32", "i64", "u8", "u16", "u32", "i8", "i16"].includes(a.name)) || (a.k === "lit" && typeof a.v === "bigint"));
       } catch { intArm = false; }
       intArmOf.set(opnd, intArm);
     }
@@ -1337,7 +1342,9 @@ export class Interp {
   // The numeric member a value delivered to `t` converts to, or null for none (T2.6).
   numTarget(v: Val, t: Ty, env: Env): string | null {
     t = this.resolve(t, env);
-    const arms = t.k === "union" ? t.arms.map((a) => this.resolve(a, env)) : [t];
+    // A union alias nested as an arm contributes its own members (Q58).
+    let arms: Ty[];
+    try { arms = t.k === "union" ? this.unionArms(t, env).map((a) => this.resolve(a, env)) : [t]; } catch { arms = t.k === "union" ? t.arms.map((a) => this.resolve(a, env)) : [t]; }
     const names = arms.filter((a) => a.k === "name" && NUMERIC.has(a.name)).map((a) => (a as { name: string }).name);
     // An arm that is an erased type parameter binds to the value's own type (D16899): no conversion.
     if (t.k === "union" && arms.some((a) => a.k === "name" && a.name === "any")) return null;
@@ -1379,6 +1386,9 @@ export class Interp {
     const r = this.resolve(t, env);
     // A computed value stored at a `u8` keeps its low 8 bits (DECISIONS.md, D3428).
     if (r.k === "name" && r.name === "u8" && typeof v === "number") return v & 0xff;
+    // An integer constant delivered at a union holding its own literal type stays in that arm
+    // (D2221), not the union's float member.
+    if (v instanceof Lit && v.i !== null && r.k === "union" && r.arms.some((a) => { const x = this.resolve(a, env); return x.k === "lit" && x.v === v.i; })) return v;
     const nk = (v instanceof Lit || numKind(v)) ? this.numTarget(v, r, env) : null;
     if (nk) return toKind(v, nk);
     if (v instanceof Lit) return v;
