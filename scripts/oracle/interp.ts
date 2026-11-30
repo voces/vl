@@ -9,7 +9,7 @@
 // unwritten parameter or result checks at (`fnTys`), which is inference; it is read only to pick
 // such a function's arm in a union of function types. Every other type it reads is its own.
 
-import { Expr, FnDecl, parse, Stmt, Ty, Unsupported } from "./syntax.ts";
+import { Expr, FnDecl, lex, parse, Parser, Stmt, Ty, Unsupported } from "./syntax.ts";
 import { type T25Resolver, useJoin } from "./t25.ts";
 
 export class Trap extends Error {}
@@ -989,6 +989,8 @@ function equal(a: Val, b: Val): boolean {
     return true;
   }
   if (na || nb || Array.isArray(a) || Array.isArray(b) || a instanceof Rec || b instanceof Rec) return false;
+  // T8.4 refuses `==` on functions, but that is not built: today it compares references.
+  if (a instanceof Fn && b instanceof Fn) return sameRef(a, b);
   throw new TypeFault(`== on ${show(a)} and ${show(b)}`);
 }
 
@@ -1944,12 +1946,36 @@ export class Interp {
 
   importStd(s: Extract<Stmt, { k: "import" }>, env: Env) {
     const lib = STD[s.from];
-    if (!lib) throw new Unsupported("import " + s.from);
     for (const n of s.names) {
-      const f = lib[n.name];
-      if (!f) throw new Unsupported(`import ${n.name} from ${s.from}`);
-      env.vars.set(n.as, { v: new Bi(n.name, f), ty: null, mut: false });
+      const f = lib?.[n.name];
+      if (f) { env.vars.set(n.as, { v: new Bi(n.name, f), ty: null, mut: false }); continue; }
+      // A std name the table does not hold is read off the module's own source: its meaning is
+      // its body, run by the same rules as the program's.
+      const m = this.stdModule(s.from);
+      if (m?.fns.has(n.name)) env.fns.set(n.as, [...(env.fns.get(n.as) ?? []), ...m.fns.get(n.name)!]);
+      else if (m?.vars.has(n.name)) env.vars.set(n.as, m.vars.get(n.name)!);
+      else if (m?.types.has(n.name)) env.types.set(n.as, m.types.get(n.name)!);
+      else throw new Unsupported(`import ${n.name} from ${s.from}`);
     }
+  }
+
+  // A std module's top level, run once per run in its own scope. Its lines are offset past any
+  // program's, so the checker facts keyed by a case's line never match a std body.
+  stdMods = new Map<string, Env | null>();
+  stdModule(from: string): Env | null {
+    if (this.stdMods.has(from)) return this.stdMods.get(from)!;
+    this.stdMods.set(from, null);
+    if (!STD_SOURCE.has(from)) return null;
+    let src: string;
+    try { src = Deno.readTextFileSync(new URL("../../std/" + from.slice(4) + ".vl", import.meta.url)); } catch { return null; }
+    const off = 1_000_000 * (this.stdMods.size);
+    const prog = new Parser(lex(src).map((t) => ({ ...t, line: t.line + off }))).program();
+    const ambient = new Env(null);
+    installBuiltins(ambient);
+    const m = new Env(ambient);
+    this.execBlock(prog, m);
+    this.stdMods.set(from, m);
+    return m;
   }
 
   // S1.1 / E13.1: run the statements; the value is the last expression statement's.
@@ -3626,11 +3652,12 @@ export class Interp {
           if (s < 0 || t > o.length || s > t) throw new Unsupported("spec gap: list slice out of range");
           return o.slice(s, t);
         }
-        // D3068: the length is fixed at entry; an index the callback has since cut off traps.
+        // D3068: the length is fixed at entry; an index the callback has since cut off ends `map`
+        // with the out-of-range trap and is skipped by `filter`.
         case "map": case "filter": {
           const n = o.length, r: Val[] = [];
           for (let i = 0; i < n; i++) {
-            if (i >= o.length) throw new Trap("array index out of bounds");
+            if (i >= o.length) { if (name === "filter") continue; throw new Trap("array index out of bounds"); }
             const x = o[i], y = this.apply(a[0], [x]);
             if (name === "map") r.push(y);
             else if (this.asBool(y, "filter predicate")) r.push(x);
@@ -4087,6 +4114,8 @@ export class Interp {
 
 // ── builtins and the std subset ────────────────────────────────────────────────────
 
+// The std modules read off their source, in the coordinator's coverage order (cases-known README).
+const STD_SOURCE = new Set(["std:array"]);
 const STD_METHOD = new Set(["reverse", "concat", "insert", "indexOf", "includes", "lastIndexOf", "toString", "filled"]);
 
 function mentionsParam(t: Ty, env: Env): boolean {
