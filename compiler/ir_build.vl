@@ -19983,6 +19983,37 @@ function mapRecvRepOk(r: i32, mr: i32): boolean {
     && exprNullableMap(mr, ibFnIx)
 }
 
+// Whether map walk iterable `iter` is a `.values()` call; a bare map and `.keys()` walk keys.
+function mapWalkReadsValues(iter: i32): boolean {
+  const e = nodeAt(unwrapParen(iter))
+  if !(e is Call) || e.callFn < 0 { return false }
+  const c = nodeAt(e.callFn)
+  return c is Member && c.memProp == "values"
+}
+
+// The value type a values walk of map receiver `mr` holds its variable at, where `mr` reads a map
+// local held at its slot's map (`slotMapHeldVar`) whose record value is not rep `er`; else -1.
+function slotMapWalkValTy(mr: i32, er: i32): i32 {
+  const u = unwrapParen(mr)
+  if u < 0 || !(nodeAt(u) is Ident) || !(repNodeAt(er) is RRecord) { return -1 }
+  const v = boundVarOf(u)
+  if v < 0 || !slotMapHeldVar(identDeclOf(u), v) { return -1 }
+  const vt = tyMapValOf(ib.irVars[v].vTy)
+  return if vt >= 0 && repNodeOfTy(vt) != er && repNodeAt(repNodeOfTy(vt)) is RRecord { vt } else { -1 }
+}
+
+// `slotMapWalkValTy` of a global map receiver `mr`: the value type of the map its slot holds
+// (`mapSlotHeldTy`) where that is another record than element rep `er`'s, else -1.
+function globalSlotMapWalkValTy(mr: i32, er: i32): i32 {
+  const u = unwrapParen(mr)
+  if u < 0 || !(nodeAt(u) is Ident) || !(repNodeAt(er) is RRecord) { return -1 }
+  const ty = scopeTyAt(identDeclOf(u), -1)
+  const ht = mapSlotHeldTy(ty, u)
+  if repNodeOfTy(ht) == repNodeOfTy(ty) { return -1 }
+  const vt = tyMapValOf(ht)
+  return if vt >= 0 && repNodeOfTy(vt) != er && repNodeAt(repNodeOfTy(vt)) is RRecord { vt } else { -1 }
+}
+
 // A walk of a union of maps' box (`emitMapUnionFor`): per arm, the walk built over the arm's
 // payload variable, the iterable read as it and typed at the arm (`SArmWrite`).
 function forInMapUnion(b: i32[], n: ForIn, ix: i32) {
@@ -20090,11 +20121,30 @@ function forInStmtAt(
   if lpr != null && lpr == "str" { er = repNodeOfTy(TY_I32) }
   if mr >= 0 { er = repNodeOfTy(forInElemTyOf(n.fiIter, ibFnIx)) }
   if er < 0 { return skip("for in operand coercion") }
-  // A map walks its keys at the key rep legacy declares the variable at (`forInElemTyOf`), which
+  // A map walks its values into an i32 or a string, or at the rep its receiver's map stores them
+  // at (`rmVal`); its keys at the key rep legacy declares the variable at (`forInElemTyOf`), which
   // the walk records, as a map rep holds no key. The verifier's rule.
-  const keyRep = if mr >= 0 { er } else { -1 }
+  const vals = mr >= 0 && mapWalkReadsValues(n.fiIter)
+  // A map local held at its slot's map (`slotMapHeldTy`) walks its values at that map's value.
+  const sv = if !vals { -1 } else if g < 0 { slotMapWalkValTy(mr, er) } else { globalSlotMapWalkValTy(mr, er) }
+  if sv >= 0 { er = repNodeOfTy(sv) }
+  // A variable holding a returned record whole (`holderRecordTy`) walks the values at that record.
+  const hv = if vals && n.fiVar2 == "" { holderRecordTy(n.fiDecl1, ibFnIx) } else { -1 }
+  if hv >= 0 { er = repNodeOfTy(hv) }
+  // A values walk over closures reads each at the closure rep the map stores it at.
+  const mvr = if vals && hv < 0 && sv < 0 && repNodeAt(er) is RClosure { mapWalkValRep(if g >= 0 { irGlobalRepOf(ib, g) } else { lr }) } else { -1 }
+  if mvr >= 0 && repNodeAt(mvr) is RClosure { er = mvr }
+  const keyRep = if mr >= 0 && !vals { er } else { -1 }
   if keyRep >= 0 && !mapKeyRep(keyRep) { return skip("for in map element rep") }
-  const v = irBLoopVar(n.fiDecl1, er, repTyOf(er))
+  if mr >= 0 && vals && er != repNodeOfTy(TY_I32) && repPrim(er) != "str" {
+    const mrep = if g >= 0 { irGlobalRepOf(ib, g) } else { irBOpRep(l) }
+    if er != mapWalkValRep(mrep) { return skip("for in map element rep") }
+  }
+  const v = irBLoopVar(
+    n.fiDecl1,
+    er,
+    if hv >= 0 { hv } else if sv >= 0 { sv } else { repTyOf(er) },
+  )
   if v < 0 || ib.irVars[v].vRep != er { return skip("for in variable rep") }
   // A list's record element is laid out at its ref-list slot's row, which the variable takes.
   const erow = if mr < 0 && repNodeAt(er) is RRecord { listElemStructRow(src) } else { -1 }
@@ -20141,6 +20191,7 @@ function forInStmtAt(
       xfCont: cont,
       xfMap: g,
       xfMapNonNull: mr >= 0 && globalReadRecovers(sidOfNode(mr), mr, ibFnIx),
+      xfVals: vals,
       xfKeyRep: keyRep,
       xfLu: false,
     },
@@ -20204,6 +20255,7 @@ function forInListUnion(b: i32[], n: ForIn, ix: i32) {
       xfCont: cont,
       xfMap: -1,
       xfMapNonNull: false,
+      xfVals: false,
       xfKeyRep: -1,
       xfLu: true,
     },
