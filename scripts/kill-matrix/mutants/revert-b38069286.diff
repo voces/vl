@@ -1,0 +1,78 @@
+diff --git a/compiler/ir.vl b/compiler/ir.vl
+index feb1ad5f1..22e87cc4b 100644
+--- a/compiler/ir.vl
++++ b/compiler/ir.vl
+@@ -477,13 +477,7 @@ export type PStaged = { pstNode: i32 }
+ // A push's receiver: an operand it reads, or the stage that holds it.
+ export type PushRecv = OVar | OImm | OStr | PStaged
+ // A one-argument `.push` of `lpX` onto list `lpV`, its call `lpAt`; as a value, the new length.
+-// `lpRecvLast`: the receiver's read is defined after the value's, as a reader consumes them.
+-export type RListPush = {
+-  lpV: PushRecv,
+-  lpX: Opnd,
+-  lpAt: i32,
+-  lpRecvLast: boolean,
+-}
++export type RListPush = { lpV: PushRecv, lpX: Opnd, lpAt: i32 }
+ // A variadic `.push` (several arguments, or a spread) onto list `pmV`, its call `pmAt`: the run
+ // `pmL`, legacy's own literal of the arguments, appended in bulk; as a value, the new length.
+ export type RListPushMany = { pmV: Opnd, pmL: Opnd, pmAt: i32 }
+diff --git a/compiler/ir_build.vl b/compiler/ir_build.vl
+index c1662a8c3..d31f92f56 100644
+--- a/compiler/ir_build.vl
++++ b/compiler/ir_build.vl
+@@ -11345,22 +11345,15 @@ function pushRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
+   if ibMiss != "" { return missRhsKept() }
+   // An unstaged receiver is written at its use, above any valued `if` the value builds; a receiver
+   // holding its own branch is written whole before the value, as legacy writes it.
+-  const atRest = recv is PStaged || pushRecvHeldAtRest(pp.ppRecv)
+-  const readLate = !atRest && pushRecvReadAtUse(b, v, xAt)
+   if (
+-    !atRest
+-    && !readLate
++    !(recv is PStaged)
++    && !pushRecvHeldAtRest(pp.ppRecv)
++    && !pushRecvReadAtUse(b, v, xAt)
+     && ifBelowLeadIn(b, xAt, b.length, "push short-circuit operand")
+   ) {
+     return missRhs("push short-circuit operand")
+   }
+-  // A temp receiver read at its use sits after the value's statements (`pushRecvReadAtUse`).
+-  const r: Rhs = {
+-    lpV: recv,
+-    lpX: x,
+-    lpAt: ix,
+-    lpRecvLast: readLate && opndsAreTemps([v]),
+-  }
++  const r: Rhs = { lpV: recv, lpX: x, lpAt: ix }
+   return r
+ }
+ 
+@@ -11450,7 +11443,7 @@ function pushLateRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
+   if ifBelowLead(b, at, "push short-circuit operand") {
+     return missRhs("push short-circuit operand")
+   }
+-  const r: Rhs = { lpV: v, lpX: x, lpAt: ix, lpRecvLast: true }
++  const r: Rhs = { lpV: v, lpX: x, lpAt: ix }
+   return r
+ }
+ 
+diff --git a/compiler/ir_lower_ref.vl b/compiler/ir_lower_ref.vl
+index 9af5315f8..700d4a5d8 100644
+--- a/compiler/ir_lower_ref.vl
++++ b/compiler/ir_lower_ref.vl
+@@ -308,14 +308,6 @@ function lowerPush(r: RListPush, want: boolean): i32 {
+   if v is PStaged {
+     lIdx = pp.ppSlot.base + 3
+   } else if lIdx >= 0 {
+-    // A receiver the lowering reads from its local writes nothing here; it is consumed in the
+-    // order the builder defined it (`lpRecvLast`).
+-    if r.lpRecvLast {
+-      irLOpnd(r.lpX)
+-      pushValueTail(pp, fnIx)
+-      irLSkip(v)
+-      return pushAppendTail(r.lpAt, pp, lIdx, want)
+-    }
+     irLSkip(v)
+   } else if (exprPopBits(pp.ppArg, fnIx) & 512) != 0 {
+     // A late receiver is staged after the value (`pushLateRhs`).
