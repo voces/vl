@@ -11259,8 +11259,9 @@ function pushRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   const stage = stagedBelowFrom(b, xAt) && !listStageFrom(b, xAt)
   const cbx = stage && !valuedIfFrom(b, xAt)
   // A receiver the lowering holds in a local (`listOpRecvHeld`, a narrowed one included) is read
-  // there after the value, so it is never staged.
-  const atUse = held || listOpRecvHeldPlan(pp.ppRecv, ibFnIx, ".push") >= 0
+  // there after the value, so it is never staged, unless the value assigns that local.
+  const atUse = (held || listOpRecvHeldPlan(pp.ppRecv, ibFnIx, ".push") >= 0)
+    && !pushValueAssignsRecv(b, v, xAt)
   const recv: PushRecv = if atUse || !stage { v } else { pushStage(b, v, ix, at, xAt, clear, cbx) }
   if ibMiss != "" { return missRhs("push short-circuit operand") }
   // An unstaged receiver is written at its use, above any valued `if` the value builds; a receiver
@@ -11289,7 +11290,7 @@ function pushRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
 // at any depth, whose read is moved after them.
 function pushRecvReadAtUse(b: i32[], v: Opnd, at: i32): boolean {
   if !(v is OVar) || v.ov < 0 || v.ov >= ib.irVars.length { return false }
-  if ib.irVars[v.ov].vKind != "temp" { return true }
+  if ib.irVars[v.ov].vKind != "temp" { return !pushValueAssignsRecv(b, v, at) }
   let k = -1
   let src = -1
   let i = 0
@@ -11318,6 +11319,32 @@ function pushRecvReadAtUse(b: i32[], v: Opnd, at: i32): boolean {
   }
   b[b.length - 1] = id
   return true
+}
+
+// Whether a statement the push value built into `b` from `at` on assigns the local push receiver
+// `v` reads: itself, or the local a recovering temp (`RRecover`) defined before `at` reads. A call
+// writes no plain local (a captured one is a cell), so the local's assignments are all there are.
+function pushValueAssignsRecv(b: i32[], v: Opnd, at: i32): boolean {
+  if !(v is OVar) || v.ov < 0 || v.ov >= ib.irVars.length { return false }
+  let src = v.ov
+  if ib.irVars[v.ov].vKind == "temp" {
+    src = -1
+    let i = 0
+    while i < at && i < b.length {
+      const n = ib.irNodes[b[i]]
+      if n is SLet && n.lDst == v.ov && n.lRhs is RRecover && n.lRhs.rcV is OVar {
+        src = n.lRhs.rcV.ov
+      }
+      i = i + 1
+    }
+    if src < 0 { return false }
+  }
+  let i = at
+  while i < b.length {
+    if nodeAssigns(b[i], src) { return true }
+    i = i + 1
+  }
+  return false
 }
 
 // A `.push` `ix` whose value stages a list receiver of its own: the value at the receiver's element
