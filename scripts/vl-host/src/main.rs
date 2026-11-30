@@ -10468,6 +10468,12 @@ fn pump_session(
     stage_vl_root_and_cwd(&mut store, &inst)?;
     let keep_dir = keep_modules_dir(&mut store, &inst)?;
     arm_cls_census(&inst, &mut store);
+    // `$VL_IR_SHADOW`: as `compile_vl_instance` sets it, for the rows this pump reports.
+    if ir_shadow_on() {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setIrShadow") {
+            set.call(&mut store, 1)?;
+        }
+    }
     arm_opaque_snames(&inst, &mut store);
     // $VL_REP_SHADOW under the pump arms the shadow's check-time half; the disagreement report
     // stays a build's.
