@@ -1,5 +1,6 @@
 import { irDce } from "./ir_dce"
 import { gInstShadow } from "./emit_state"
+import { elabCallInstFrom, elabKeyAtPos } from "./emit_elab"
 import { tyToStr } from "./check_types"
 import { nodePos } from "./fmt_util"
 import { irRecSroa } from "./ir_rec_sroa"
@@ -1378,6 +1379,22 @@ export function irShadowRowsOf(fnPos: i32): string[] | null {
   return preShadowRows[fnPos]
 }
 
+// The instance key of the header being built (INST B0's shadow), else -1: its calls resolve by key.
+let ibHeaderKey = -1
+
+// The `fnStmts` slot of the instance the elaboration keyed call `ix` to under the header being built,
+// or -1 where it keyed none or no slot holds that key.
+function headerCallSlot(ix: i32): i32 {
+  const k = elabCallInstFrom(ix, ibHeaderKey)
+  if k < 0 { return -1 }
+  let pos = 0
+  while pos < fnStmts.length {
+    if elabKeyAtPos(pos) == k { return pos }
+    pos = pos + 1
+  }
+  return -1
+}
+
 // Counts one INST B0 shadow row under `key`, beside the IR's census rows.
 export function irShadowNote(key: string) { return count(key) }
 
@@ -1388,7 +1405,9 @@ export function irShadowBuild(fnIx: i32, fnPos: i32): string[] {
   const s = claimScopeBegin()
   const gen = repNodeGen()
   const minted = synthMintCount()
+  ibHeaderKey = elabKeyAtPos(fnPos)
   const built = build(fnIx, fnPos)
+  ibHeaderKey = -1
   let why = if built != "" { "built " + built } else if emitSoftMsg != "" { "soft " + emitSoftMsg } else { "" }
   if why == "" && repNodeGen() != gen { why = "interned a rep" }
   if why == "" && synthMintCount() != minted { why = "minted" }
@@ -8281,6 +8300,9 @@ function callRhs(b: i32[], c: Call, ix: i32): Rhs {
   }
   // A loop variable holding a function value is a closure call too.
   if d >= 0 && nodeAt(d) is LoopVar { return closureCallRhs(b, c, ix) }
+  // In a header's build (INST B0/B1), a call the elaboration keyed reaches the slot built for its key.
+  const hs = if lf < 0 && ibHeaderKey >= 0 { headerCallSlot(ix) } else { -1 }
+  if hs >= 0 { return directCallAt(b, c, ix, hs) }
   if lf < 0 && (d < 0 || !(nodeAt(d) is FuncDecl)) {
     callSplitRefuse(c, ix)
     return missRhs("call of a non-declaration")
