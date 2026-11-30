@@ -108,6 +108,7 @@ import {
   fbLastGen,
   fbLastHeap,
   fbLastHeapAt,
+  fbLastHeapBack,
   fbLastHeapGen,
   fbLastOp,
   fbNnElideEnd,
@@ -1695,6 +1696,8 @@ export function fbArrayGet(heapIdx: i32) {
   wU8(GC_PREFIX) // 0xfb GC prefix
   wU8(GC_ARRAY_GET) // 0x0b array.get
   wULEB(heapIdx)
+  noteLastHeap(heapIdx)
+  fbLastHeapBack = true
   return 0
 }
 export function fbArraySet(heapIdx: i32) {
@@ -1736,7 +1739,8 @@ export function fbRefCast(heapIdx: i32) {
   return 0
 }
 // Notes concrete heap type `h` as the last one an instruction ending here wrote (`fbLastHeap`).
-function noteLastHeap(h: i32) {
+export function noteLastHeap(h: i32) {
+  fbLastHeapBack = false
   fbLastHeap = h
   fbLastHeapAt = curBuf.length
   fbLastHeapGen = curBufGen
@@ -1752,7 +1756,16 @@ export function fbLastHeapHere(): i32 {
   ) {
     return -1
   }
-  return fbLastHeap
+  if !fbLastHeapBack { return fbLastHeap }
+  // An element read off a ref list's backing array leaves that list's element heap.
+  let s = 0
+  while s < rlBackIdx.length {
+    if rlBackIdx[s] == fbLastHeap {
+      return if s < rlElemHeap.length { rlElemHeap[s] } else { -1 }
+    }
+    s = s + 1
+  }
+  return -1
 }
 // `call_indirect <typeidx> <tableidx>` (0x11): calls through the function-index i32
 // popped off the stack, after the env and args. `typeidx` is the `$fnsig` functype,
@@ -1794,7 +1807,10 @@ export function fbRefNull(heapIdx: i32) {
 }
 // `ref.as_non_null` (0xd4) — recover the non-null ref a nullable slot holds.
 export function fbRefAsNonNull() {
+  const kept = fbLastHeapGen == curBufGen && fbLastHeapAt == curBuf.length
   wU8(OP_REF_AS_NON_NULL) // 0xd4 ref.as_non_null
+  // The recover keeps the heap type of the value under it.
+  if kept { fbLastHeapAt = curBuf.length }
   return 0
 }
 // `ref.is_null` (0xd1): `[ref] -> [i32]`, 1 when the ref is null.
