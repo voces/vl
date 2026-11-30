@@ -8,7 +8,7 @@ fixture ratified was invisible. That is how `d16377_is_declared` was found.
 **The instrument.** `deno run -A scripts/oracle/oracle.ts cases` interprets every single-file
 `@run` case and compares it with its own `@log` or `@trap`. It needs no compile, and takes about
 10 s. `tests/oracle_cases_test.ts` makes it a gate in `deno task test`. It fails on a divergence
-not listed in `scripts/oracle/cases-known.txt`, and on a listed line that no longer diverges, so
+not listed in `scripts/oracle/cases-known/`, and on a listed line that no longer diverges, so
 the list only shrinks. Each line names its family.
 
 ## Readings (single-file `@run` cases)

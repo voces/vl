@@ -9,7 +9,6 @@
 //            delivered at its declared arm through a width-rewritten return (D16401).
 //
 // Loads the real seed (`build/vl-compiler.wasm`); absent, the suite self-ignores.
-// unfiled: D18073 (filed on COV-CLOS-3's branch; this marker goes when the row lands)
 
 import { COMPILER, exists } from "./support/tree.ts";
 
