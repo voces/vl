@@ -10,7 +10,7 @@
 // `--stmts 1` makes one statement a program, so a failure names its case (the `// case` line);
 // `--omit 7,8` leaves cases out, to look past a filed family.
 
-class Rng {
+export class Rng {
   constructor(private s: number) {}
   next(): number {
     this.s = (this.s + 0x6d2b79f5) | 0;
