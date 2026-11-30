@@ -1,0 +1,243 @@
+# INST (b): a declared generic's instance built from its template under a substitution (2026-11-30)
+
+The coordinator ruled on 2026-11-30 that INST moves to option (b), after I2-0
+(`2026-11-30-inst-i2-0-attribution.md`) measured the per-reader flip as not sufficient. With every
+reader family flipped, and classes 1 to 3 named and removed, 23 of 31 acceptance programs still
+break. Each per-site flip trades one inconsistency for another.
+
+(b) replaces "clone the template's AST per instance, then patch each reader" with "build the
+instance's IR from the template's AST, with one function answering every node's type at the
+instance". This note is the design. No code is written until it is reviewed, and the code waits
+on W1b (#11141). Reference tree: `cov-start-w1b` at 06b74b5f4.
+
+## 1. What exists today
+
+- **One pipeline for both generic kinds.** `monoIsGenericDecl` (`emit_base.vl:2565`) is true for a
+  declared `<T>` and for a hole function (an un-annotated parameter). Both go through
+  `monoInstantiate` → `monoMakeInstance` → `monoMakeInstanceGo` (`emit_mono.vl:10018`), which clones
+  the body per instance. The first instance takes the template's `fnStmts` slot
+  (`monoMakeInstanceFirst`); each later one appends a slot named `name$N`
+  (`monoMakeInstanceLater`).
+- **The IR builds only clones.** `build()` refuses a FuncDecl with type parameters
+  (`ir_build.vl:21948`, `"template"`). `ibFnIx` is always an instance clone.
+- **Readers name an instance by its FuncDecl.**
+  - `elabKeyAt(fnIx)` = `elabKeyAtPos(fnStmtsPosOf(fnIx))` (`emit_elab.vl:21881`).
+  - The memos `readRep`, `readTypeVerdict` and `structIndexOfObjCtx` key on (node, `fnIx`), and so
+    does `ibCalleeParamAt`/`Fn`.
+  - So a FuncDecl node per instance is what keeps instances apart.
+- **The substitution environment already exists:** the elaboration key. `ekDecl`, `ekNames` and
+  `ekTys` (`emit_elab.vl:531`) hold a declaration and its type-parameter bindings, deduplicated by
+  substitution when the key is minted.
+- **I1's hooks already route every frame read through one installed reader:**
+  - `nodeTyInstReadFn` for `nodeTyIxOf`;
+  - `nodeTyIsReadFn` for `isVarTyIxOf`;
+  - `instReadFn` for `elabNodeTyAt`.
+
+## 2. The shape
+
+**An instance is a header plus an environment, not a copy.**
+
+- Each declared instance keeps its own `fnStmts` slot (COV-START constraint 1) and its own
+  **header** FuncDecl node: minted, with no type parameters, sharing the template's parameter and
+  body nodes. Its name is the one mono mints today (`name$N`).
+- `nodeSrc[header]` is the template.
+- `slotKey[pos]` is the instance's elaboration key.
+- `fnIx` still names exactly one instance, so every (node, `fnIx`) key, `fnStmtsPosOf`, `LocalFrame`
+  and the lazy-frame rows stay correct as they are.
+
+**One function answers a node's type in an instance:** `instTy(ix, pos)`, in `inst_ty.vl` beside
+`tyAt`.
+1. The elaboration's closed record of `ix` at `slotKey[pos]` (`tyAtElab`).
+2. Otherwise, the template's checked type of `ix` with `ekNames`/`ekTys` substituted, when that
+   closes.
+3. Otherwise -1.
+
+It **never answers the template column's open type** (I2-0 class 2). A -1 must reach the caller's
+own fallbacks.
+
+**How the builder reads it.** The builder opens the instance's frame (`nodeTyInstEnter`) for the
+whole build and installs `instTy` as the frame's reader. Every read that goes through
+`nodeTyIxOf`, `isVarTyIxOf` or `elabNodeTyAt` under the frame, including legacy helpers the
+builder calls, then answers the instance's type. That is "one function" in practice. The readers
+that bypass the hooks are listed in §3 and are wired to `instTy` by name.
+
+**Class 1: a read keeps its owner's frame.** A read of a node owned by another function (a
+callee's parameter, `scopeTyAt(ix, fnIx)` with `fnIx` ≠ the frame) enters `fnIx`'s frame for that
+read. The callee's instance is the slot the call resolves to (§3, call targets).
+
+**Class 3: a function value delivered to a hole callee** takes its signature from the callee's
+parameter place, not from the generic frame's instance. That is FNREP R2a's rule (COV-CLOS-3's
+`inst-x-fnrep` family, #11163). Until R2a lands, `instTy` leaves a function-typed answer at the
+frame's read, which I2-0 measured as keeping those 6 programs running.
+
+## 3. What it replaces in the emitter
+
+These are the per-site readers that mix template and instance today. I2-0's unexplained 23 sit on
+them.
+
+| decision | today's reader | under (b) |
+| --- | --- | --- |
+| a node's type | `nodeTyIxOf` on the clone (mono recorded each clone node's type: `monoPinnedTyOf`, `monoExprMake`) | `instTy` through the frame hook |
+| `is` target | `isVarTyIxOf` on a reminted `is` (`monoReIsExpr`, `monoSubstIsExpr`) | `instTy` on the template's `is` through `nodeTyIsReadFn` |
+| the cast arm | `asCastArmOf(ix, ibFnIx)` and `numCastKindOf` over the clone's operand | the same functions, with the operand read through `instTy` |
+| result signature | `resultTy`: `fRecRetTy[pos]` / `fnCheckedRetTy(pos)`, recorded per slot from the clone | the slot's key's settled result (`elabKeyResultOf(slotKey[pos])`), else the substituted declared result |
+| parameter types | `calleeParamTy` → `paramCheckedTy` → `scopeTyAt` | `instTy(p, calleePos)`, class 1's owner frame |
+| argument and print conversions | the plan reads both sides' clone types | both sides through `instTy` at their own slots |
+| call targets | `monoCloneGenericCalls`, `monoCallInstByName`: each instance's own `Call` node renamed to `f$N` | a call in a template body resolves to the slot of the instance its elaboration key names (`elabWalkKeyOf` at the call, mapped by a new `slotOfKey`, the inverse of `slotKey`); no node is renamed |
+| operator and member re-dispatch | `monoPinBinOps`, `monoPinMemberCall`, `monoPinBin`: AST rewrites of the clone | **moved, not deleted:** the builder dispatches an operator on `instTy`'s operand types |
+| `T.size` / `T.field` layout folds | `monoFoldLayoutAt` and the rest (rewrites of the clone) | moved: the builder folds on `instTy` |
+| explicit type arguments in calls | `monoSubstTyArgNodes` | read from the environment |
+
+Three groups are semantic decisions today made as AST rewrites, and their logic moves into the
+builder: operator re-dispatch (about 450 lines), layout folds (about 280) and lambda pinning (§6).
+This is the largest single piece of (b), and the staging (§7) keeps it measurable.
+
+## 4. Node-keyed state on the build path (COV-START constraint 2)
+
+The headers keep `fnIx` per instance, so state keyed by (node, `fnIx`) stays instance-correct.
+These are the readRep memo (`rrStamp`/`rrFn`, `emit_classify.vl:15774`), the `readTypeVerdict`
+memo (`rtv*`, `:2292`), the `structIndexOfObjCtx` memo (`sio*`, `emit_atom_kinds.vl:1199`),
+`ibCalleeParamAt`/`Fn` (`ir_build.vl:22054`), the elaboration banks and `cellHeapMemo`.
+
+The audit of the build path, with verdicts for the header design:
+
+| state | key | verdict |
+| --- | --- | --- |
+| `ibDeclVar`, `ibAsgCap*`, `ibLinkIfTy`, `ibOwnDecls`/`ibOwnByOrig`, `ibLiftCapDecl`, `ibRangeImm*`, `lbPlanned`, IR-owned side tables, `rrQ*`, `luOv*`, `nodeTyInst*`, `envCache*`, `nfd*` | node, but reset per build; or slot | safe |
+| readRep, rtv and sio memos, `ibCalleeParamAt/Fn`, `cellHeapMemo` | (node, `fnIx`) | safe with headers; each needs an instance key without them |
+| `olTagFieldTy` (`emit_atom_kinds.vl:1203`, written at `emit_classify.vl:4929` from `nodeTyAt(objIx, emitCurFnIx)`) | node alone | **needs an instance key** |
+| `litKeptMemo` (`emit_elab.vl:22074`), `elabSpreadInner` (`~22072`), `builtAtKey` (`check_bind_rows.vl:650`) | node alone | **unsure**. The B0 shadow decides |
+| `ibOwnByOrig`'s twin lookup in `liftCapDecl` (`ir_build.vl:8722`) | clone → template | goes quiet on shared nodes. B0 confirms |
+
+The audit covered the build path and the readers it calls by name, not every transitive legacy
+callee. **B0 (§7) is the instrument that finds the rest:** a table keyed by node alone shows up as
+an IR difference between the clone build and the template build of the same instance.
+
+## 5. COV-START's other constraints
+
+1. **One `fnStmts` slot per instance:** adopted. `preKept`, `preDecl`, `preFrames`, the decline
+   replay, `irLeafNote` and `claimFn` stay keyed by slot.
+3. **`LocalFrame` and the lazy-frame rows stay per slot:** this holds by 1. A header's frame is
+   laid out by `fnFrameFirst`/`fnFrameLayout` like any slot's.
+4. **The inliner per instance:** this holds by 1. A call to an instance inlines that slot's kept
+   IR. The shared template nodes are never the inliner's key.
+5. **Memory.**
+   - The self-compile declares **no** generics: every `function f<` in `compiler/` is in a
+     comment. So (b) adds no instance there, and the 67 MiB headroom is not touched.
+   - Over `tests/cases` (10,287 programs, `$VL_TY_CENSUS` key rows):
+     - 8,744 declared-instance keys in 2,060 programs, at most 42 in one program;
+     - 14,700 hole-function keys, at most 134 in one program.
+   - Keys are already deduplicated by substitution when minted, and no body is built per call
+     site.
+   - (b) removes each declared instance's AST copy and adds one header node and a slot key, so
+     peak memory falls. It is measured at B2 on `plumb-shape-cost`'s peak RSS.
+
+## 6. What it deletes
+
+**Measured on `cov-start-w1b`.** Line counts run from a function's start to the next function's
+start, so they read 10–20% high.
+
+- **(b) for declared generics alone deletes little.** The declared-only part of mono's clone path
+  is about 380 lines, and even that is marked unsure, because each piece is reachable from a hole
+  function nested in a `<T>` frame:
+  - `monoFoldLayout*` and `monoLayoutConstOf`, about 280 lines, which move (§3);
+  - `monoSubstIsExpr` (38);
+  - `monoSubstTyArgNodes` (17);
+  - `monoLamSlotIsTyParamTemplate`, `monoLamNodeIsTemplate` and `monoEnclosingTyParams` (47).
+- **The shared clone path is about 3,040 lines in `emit_mono.vl`, plus about 83 in helpers that
+  copy side tables onto clones.** It serves hole functions too, so it stays until hole instances
+  are built the same way. Its parts, with approximate lines:
+
+  | part | lines |
+  | --- | --- |
+  | body spine clone | 288 |
+  | if-chain rebuild | 126 |
+  | expression remint and retype | 335 |
+  | clone → template maps | 39 |
+  | lambda clones | 962 |
+  | per-instance generic-call copies | 496 |
+  | `is` remint | 42 |
+  | operator re-dispatch, which moves | 453 |
+  | orchestration | 143 |
+  | clone-identity lookups | 154 |
+
+  The helpers outside `emit_mono.vl` are `recordClonedCallRetire`, `elabNarrowedCarry`,
+  `callMarksCarry`, `ufcsSiteCarry`, `fnTagLeafCarry`, `fnTagCallCopy`, `voidCtxLambdaCarry` and
+  `instTemplateNote`.
+- **`nodeSrc` has 95 read sites in 17 files** (`emit_elab.vl` 31, `wasmEmit.vl` 14,
+  `emit_classify.vl` 10, `ir_build.vl` 9). Most have the shape `t[x] ?? t[nodeSrc[x]]`.
+  `emit_rewrite.vl` writes it as well, so only mono's share goes.
+
+**Recommendation:** make I3 the same mechanism. A hole function's instance is also a header plus
+an elaboration key, and `instTy` already answers a hole key's substitution. Only then does the
+deletion that justifies (b) happen: about 3,100 lines of clone path, most of the `nodeSrc` reads,
+and `monoCallTpl` with its 46 uses, less the roughly 730 lines (operator dispatch, layout, lambda
+pinning) that move into the builder. Done this way, I3's oracle (CENSUS, #11165) grades the same
+`instTy` that I2's cases do.
+
+## 7. Staging
+
+- **B0: shadow, no behaviour change.**
+  - For each declared instance slot, build its IR twice: from the clone, as today, and from a
+    header plus `instTy`.
+  - Compare the compacted IR (W1b's kept unit) node by node and rep by rep.
+  - A mismatch prints the slot, the IR node and the first differing fact. It also prints which
+    reader answered, through I1's `instSrc` source.
+  - Graded on the corpus: the list of mismatching slots, grouped by reader. Every row in §4 marked
+    "needs an instance key" or "unsure" is decided here.
+  - Off by default, like W1a's shadow (`$VL_INST_SHADOW=1`).
+  - B0 also counts the declared instances the IR declines today under `$VL_IR_REQUIRE_CLAIM=1`. Of
+    the 72 programs in `cases.txt`, 70 are fully claimed; the other 2 are refused on master
+    anyway. A declined instance still needs its clone for legacy's fallback, so B2 waits for that
+    count to reach 0 on the corpus.
+- **B1: switch the build of declared instances to header plus `instTy`.**
+  - Clones are still minted, because the elaboration, the census and legacy's fallback read them.
+  - §3's decisions are wired, and the operator, layout and type-argument logic moves into the
+    builder.
+  - Acceptance is §8.
+- **B2: stop cloning declared instances.**
+  - Only headers are minted. Delete the declared-only rows of §6 and those generics' `nodeSrc`
+    writes.
+  - Gated on B0's decline count being 0, and on the elaboration keying everything B1 reads.
+- **B3 (= I3): hole functions by the same mechanism.**
+  - Delete the shared clone path (§6), less what moved.
+  - Graded by CENSUS's instance oracle (`2026-11-30-oracle-instance-typing.md`): matrix templates
+    first, then the `$VL_INSTANCES=1` dump in CENSUS's line format.
+
+Each stage proves on its own: identity where it claims identity (B0, B2), and the corpus
+`regress.vl` (0 runs → not-runs) and the capability probes everywhere.
+
+## 8. Acceptance
+
+- **Must run with the oracle's output (B1):** the 31 acceptance programs in
+  `scripts/inst-attrib/cases.txt`, graded by `scripts/inst-attrib.ts`. This includes the 23 no
+  reader family explains, and the 8 that classes 1 and 3 explain must stay running.
+- **Must keep running:**
+  - the 37 guards in `cases.txt` (the 25 guard cells among them);
+  - D18094;
+  - every `tests/cases` program;
+  - the corpus: `regress.vl` 0 runs → not-runs, 0 → silent.
+- **D18078** stays outside INST (likely BUILT B1, unverified; coordinator ruling).
+- **I3's, marked I3, not B1's:**
+  - D18062, D18098 and D18098a;
+  - CENSUS's `maker-row-per-call.matrix.vl`: the `one_instance` cell flips with the two-instance
+    positions, and the `guard_annotated_maker` and `guard_list_here` guards keep running;
+  - D18101 and CENSUS's `call-node-shared-allocation.matrix.vl`: the `direct_calls` cell, and the
+    `guard_one_parent_instance` guard keeps running;
+  - D18070 (5 matrix positions);
+  - the 7 hole-lambda traps;
+  - the 5 `closures/hole-fn-list-in-generic-*` programs and `generics/hole-call-generic-lambda-arg`
+    (class 3, `inst-x-fnrep`).
+- **Cost:** self-compile L2 fuel within +1% (no declared generics, so about zero). Plumb-shape
+  guest fuel and peak RSS within their gates, expected to fall at B2.
+
+## 9. Open questions for review
+
+1. **Headers versus a per-instance key on every (node, `fnIx`) table.** Headers keep §4's tables
+   as they are, and cost one node per instance. The alternative re-keys about 6 memos and every
+   `fnStmtsPosOf` caller by slot. Headers are recommended.
+2. **The elaboration as the only source of instance facts.** B2 needs the elaboration to key
+   everything the builder reads (narrowings, fn-tag rows, call marks). These are the `*Carry`
+   helpers, whose copies the clones carry today. B0 lists which ones the builder reads.
+3. **Whether I3 rides (b).** That is §6's recommendation. If it is ruled out, (b)'s deletion is the
+   unsure ~380 lines, and the shared clone path stays for hole functions.
