@@ -13779,3 +13779,22 @@ the round loop that a check-time decision needs.
 **Ruled by** the coordinator, on P3's measurement (lane CENSUS) and the architecture review's §4.1; the
 owner may overrule.
 
+
+## An anonymous lambda's un-annotated parameter is a hole wherever the literal sits (coordinator ruling, 2026-11-30) — L2 S3.4e
+
+**The rule.** An un-annotated parameter of an anonymous lambda literal with no contextual type is an
+inference hole keyed by the lambda's node, the one a lambda bound to an un-annotated `const`/`let` already
+took. Its type comes from the calls its value reaches, solved per call shape. A lambda nothing calls takes
+the default (§9 choice 2 of `l2-inferred-interfaces-design.md`: no bound → `i32`). It is never refused. A
+lambda handed to a hole callee whose calls fix no one instance at the check is instanced the same way. The
+checker's "cannot infer a type for parameter" refusals for an anonymous literal (the comment called it
+"genuinely uninferable … host parity") and for such an argument lambda (`holeLambdaUninferable`) are
+retired.
+
+**Why.** The refusal named a mechanism, not a contract. The same lambda bound to a `const` first ran, and
+a lambda that nothing calls has no observable parameter type, so the default cannot produce a wrong
+value. `anon-lambda-param-by-use.matrix.vl` moves from 49 to 54 of 56 cells running. D14880 and D15771
+close. `functions/lambda-param-typed-by-call-through-hand-back.vl` (formerly `lambda-uninferable-param.vl`,
+an `@error` case) runs.
+
+**Ruled by** the coordinator, on the S3.4e plan (lane CENSUS); the owner may overrule.

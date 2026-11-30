@@ -119,19 +119,31 @@ Deno.test({
 
 Deno.test({
   name:
-    "native-diag-pos: corpus lambda-uninferable-param pins the parameter token",
+    "native-diag-pos: a check refusal of a parameter pins the parameter token",
   ignore: !ENABLED,
   fn: async () => {
-    // The real corpus file: a lambda passed to an un-annotated HOF param its callee only returns,
-    // `ident((n) => n * 2)` on line 11 — the uninferable parameter `n` sits at col 13 (0-based),
-    // shown 1-based as [11:14].
-    const path = `${ROOT}/tests/cases/functions/lambda-uninferable-param.vl`;
-    const r = await check(path);
-    if (r.code === 0) throw new Error("expected rejection, vl check exited 0");
-    const needle =
-      `${path}: error [11:14] cannot infer a type for parameter \`n\``;
-    if (!r.err.includes(needle)) {
-      throw new Error(`expected stderr to contain "${needle}", got:\n${r.err}`);
+    // A `void` parameter is refused at the parameter: `n` starts at line 1, col 11 (0-based),
+    // shown 1-based as [1:12]. An un-annotated lambda parameter no longer pins this: it is a hole
+    // wherever the literal sits (L2 S3.4e).
+    const dir = await makeTempDir({ prefix: "vl_diag_pos_" });
+    try {
+      const path = `${dir}/case.vl`;
+      await Deno.writeTextFile(
+        path,
+        "function f(n: void) { return 0 }\nprint(1)\n",
+      );
+      const r = await check(path);
+      if (r.code === 0) {
+        throw new Error("expected rejection, vl check exited 0");
+      }
+      const needle = `${path}: error [1:12] a parameter cannot be \`void\``;
+      if (!r.err.includes(needle)) {
+        throw new Error(
+          `expected stderr to contain "${needle}", got:\n${r.err}`,
+        );
+      }
+    } finally {
+      await Deno.remove(dir, { recursive: true });
     }
   },
 });
