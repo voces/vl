@@ -1,0 +1,98 @@
+// The arm a union of records assigns a record delivered into it (DECISIONS, the three-tier
+// ruling of D17977): one rule, read by the checker's `is` and `match` and by the emitter's
+// pre-body arm sets.
+import { Call, i32ToStr, nodeAt } from "./ast"
+import { wsOrigRetTyOf } from "./check_demands"
+import { nodeTyIxOf } from "./check_node_tys"
+import { assignable } from "./check_relate_core"
+import { rowSlotBound } from "./check_row_param"
+import {
+  T,
+  TyArray,
+  TyErr,
+  TyFunc,
+  TyLit,
+  TyMap,
+  TyNeg,
+  TyNullable,
+  TyObj,
+  TyPrim,
+  TyUnion,
+  TyVar,
+  tyAt,
+  tySame,
+  tyToStr,
+} from "./check_types"
+
+// The member of union `unionTy` a record delivered at static type `st` takes: `st` itself when it
+// is a member, else the first member in declared order `st` conforms to by width (a nominal one
+// never does); -1 when `st` is no record or no member takes it.
+export function recArmOf(st: i32, unionTy: i32): i32 {
+  if st < 0 || st >= T.tys.length || !(tyAt(st) is TyObj) { return -1 }
+  const mems: i32[] = []
+  recArmMembers(unionTy, mems)
+  for m in mems {
+    if m == st || tySame(m, st) { return m }
+  }
+  for m in mems {
+    if assignable(st, m) { return m }
+  }
+  return -1
+}
+
+// The static type node `ix`, typed `inst` where it is delivered (-1 for the checker's own type),
+// is delivered at: the record a width rewrite's row slot stands for, or a call's declared return
+// where the rewrite respelled it at the instance's row (D16401), else its type.
+export function recArmDeliveredTy(ix: i32, inst: i32): i32 {
+  const own = nodeTyIxOf(ix)
+  const b = rowSlotBound(own)
+  if b >= 0 { return b }
+  const n = nodeAt(ix)
+  if n is Call {
+    const r = wsOrigRetTyOf(n)
+    if r >= 0 { return r }
+  }
+  return if inst >= 0 { inst } else { own }
+}
+
+// The shadow's line for node `ix`, of static type `st`, delivered into `u` at arm `arm` where the
+// heap-prefix walk picks variant `today`.
+export function recArmDiffText(
+  ix: i32,
+  st: i32,
+  u: i32,
+  arm: i32,
+  today: i32,
+): string {
+  return "node "
+    + i32ToStr(ix)
+    + " "
+    + tyToStr(st)
+    + " into "
+    + tyToStr(u)
+    + ": arm "
+    + tyToStr(arm)
+    + ", heap prefix "
+    + i32ToStr(today)
+}
+
+// Pushes the record members of union `t` onto `out` in declared order, through a `| null`.
+function recArmMembers(t: i32, out: i32[]) {
+  if t < 0 || t >= T.tys.length { return 0 }
+  const tt = tyAt(t)
+  match tt {
+    TyNullable => {
+      return recArmMembers(tt.nInner, out)
+    }
+    TyUnion => {
+      for m in tt.uMembers {
+        if m >= 0 && m < T.tys.length && tyAt(m) is TyObj { out.push(m) }
+      }
+      return 0
+    }
+    // No other type has record members.
+    TyObj | TyVar | TyPrim | TyErr | TyFunc | TyMap | TyLit | TyNeg | TyArray => {
+      return 0
+    }
+  }
+}
