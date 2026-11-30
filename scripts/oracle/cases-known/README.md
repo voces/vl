@@ -24,3 +24,12 @@ runs and the oracle faults on. VL is right in every one; the row or ruling it fo
 `literal-typed-by-later-uses`, `literal-through-hole-param-at-callee-type` and
 `numeric-literal-union-converts-exactly-to-float` need the oracle to read T2.5 typing; they are
 larger and wait on a ruling.
+
+## Families reached once the oracle parsed map-type `match` arms and `for x, i in`
+
+These cells were SKIP until then; each is confirmed by the probe, which VL runs as pinned.
+
+| family | what VL does that the oracle does not | VL follows | probe |
+|---|---|---|---|
+| `literal-set-element-converted-from-list-arm` | inside `is K[]` over a list arm stored apart from `K[]`, a `for` binds each element as a `K` converted from the arm's element | the case pins | `type K = 1 \| 2`, `q: u8[] \| K[]`, `if q is K[] { for x in q { kv(x) } }` |
+| `join-of-map-types-of-differing-rep-is-tagged` | a join of two map types whose value reps differ is their union, tagged per arm, so `is` answers by the arm, not by the values | D2666 | `if c { ga = mkA() } else { gb = mkB() }` with `{[string]: i32}` and `{[string]: i32 \| null}` |

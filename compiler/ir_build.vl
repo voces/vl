@@ -2,6 +2,12 @@ import { irDce } from "./ir_dce"
 import { irRecSroa } from "./ir_rec_sroa"
 import { irBce } from "./ir_bce"
 import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
+import {
+  gFnrepShadow,
+  irFnrepFinish,
+  irFnrepReset,
+  irFnrepUnit,
+} from "./ir_fnrep"
 import { UNROLL_COPIES, UnrollFact, irUnrollFact } from "./ir_unroll"
 import { cgNoteLegacy, cgRecord, cgReset, cgSeal } from "./ir_callgraph"
 import {
@@ -1235,62 +1241,7 @@ export function irClaimFn(fnIx: i32, fnPos: i32, out: u8[]): boolean {
   const ok = claimFn(fnIx, fnPos, out)
   claimScopeEnd(s, ok)
   if !ok && gIrGraph == 1 { cgNoteLegacy() }
-  factsAgree(fnPos, if ok { ib.irNodes.length } else { -1 })
   return ok
-}
-
-// The facts compile 1 of an optimised build gathers for compile 2 (`irFactsBegin`), by `fnStmts`
-// slot: the node count of the IR each claim lowered, -1 for a claim that fell back. They live
-// outside every per-compile reset, and `irFactsDrop` forgets them once compile 2 ends.
-let factsGathering = false
-let factsHeld = false
-let factNodes: {[i32]: i32} = Map()
-
-// Opens compile 1: the claims it makes are recorded as the facts compile 2 is held to.
-export function irFactsBegin() {
-  factNodes = Map()
-  factsGathering = true
-  factsHeld = false
-  return 0
-}
-
-// Closes compile 1: compile 2's claims must agree with what it recorded.
-export function irFactsEnd() {
-  factsGathering = false
-  factsHeld = true
-  return 0
-}
-
-// Forgets the facts once compile 2 is done, so no later compile is held to them.
-export function irFactsDrop() {
-  factNodes = Map()
-  factsGathering = false
-  factsHeld = false
-  return 0
-}
-
-// Records claim outcome `n` of slot `fnPos` in compile 1, or holds compile 2's to it: compile 2 is
-// the same compile, so an outcome that differs is a build that is not deterministic, and every
-// fact compile 1 gathered may describe IR compile 2 does not build.
-function factsAgree(fnPos: i32, n: i32) {
-  if fnPos < 0 { return 0 }
-  if factsGathering {
-    factNodes[fnPos] = n
-    return 0
-  }
-  if !factsHeld { return 0 }
-  const was = factNodes[fnPos] ?? -2
-  if was == n { return 0 }
-  emitFail(
-    "internal compiler error: the claim of `"
-      + ib.irName
-      + "` differs between the two compiles of an optimised build ("
-      + i32ToStr(was)
-      + " nodes, then "
-      + i32ToStr(n)
-      + ")",
-  )
-  return 0
 }
 
 // Each function's IR, built, passed, verified and compacted before any body is written, by
@@ -1313,6 +1264,7 @@ type PreDecline = {
 export function irPrebuildReset() {
   preKept = Map()
   preDecl = Map()
+  irFnrepReset()
   return 0
 }
 
@@ -1339,6 +1291,8 @@ export function irPrebuildFn(fnIx: i32, fnPos: i32): boolean {
     ok = ice == ""
   }
   if ok {
+    // The shadow reads the unit's node reps, which compaction drops on a non-leaf.
+    if gFnrepShadow == 1 { irFnrepUnit(fnPos, ib) }
     irLeafNote(fnPos, ib)
     irCompact(ib)
     if !irIsLeaf(fnPos) && gIrGraph != 1 { irCompactNonLeaf(ib) }
@@ -1524,6 +1478,9 @@ function count(key: string) {
 export function irClaimsSealed() {
   // A row a fragment's lowering noted after the last claim is this program's.
   for r in irLowerRowFitsTake() { count(r) }
+  if gFnrepShadow == 1 {
+    for r in irFnrepFinish() { count(r) }
+  }
   if gIrGraph != 1 { return 0 }
   cgSeal()
   for r in irCgRows() { count(r) }
@@ -13717,6 +13674,19 @@ function boxLocalRead(ix: i32): boolean {
   return v >= 0 && heldAsBox(ib.irVars[v].vRep)
 }
 
+// A union compare's box side, read twice: a temp no read writes again is parked once in a local,
+// where it is evaluated; any other side as it stands.
+function unionEqParkedSide(b: i32[], bx: Opnd, boxIx: i32): Opnd {
+  if !(bx is OVar) || bx.ov < 0 || bx.ov >= ib.irVars.length { return bx }
+  if ib.irVars[bx.ov].vKind != "temp" || recvReadsAgain(unwrapParen(boxIx)) {
+    return bx
+  }
+  const lv = irVarNew(ib, irBOpRep(bx), ib.irVars[bx.ov].vTy, "local", -1)
+  irBNode(b, { asDst: lv, asSrc: bx }, -1, ibNoValue, boxIx)
+  const o: Opnd = { ov: lv }
+  return o
+}
+
 // A union compare on the null legs with a side that is no place, as legacy stages it: the level
 // opened, an operand left of a staged box parked first, a staged box parked, then the legs over
 // the rest (`unionNulEq`).
@@ -13763,9 +13733,10 @@ function unionNulStagedEq(
       ix,
     )
   }
-  const bx = irBExpr(b, boxIx)
-  if ibMiss != "" { return bx }
-  if !heldAsBox(irBOpRep(bx)) { return irBMiss("union staged compare box") }
+  const bx0 = irBExpr(b, boxIx)
+  if ibMiss != "" { return bx0 }
+  if !heldAsBox(irBOpRep(bx0)) { return irBMiss("union staged compare box") }
+  const bx = if boxSt { bx0 } else { unionEqParkedSide(b, bx0, boxIx) }
   let again = false
   if boxSt {
     irBNode(
@@ -13778,9 +13749,6 @@ function unionNulStagedEq(
   } else if !(bx is OVar) || bx.ov < 0 || bx.ov >= ib.irVars.length {
     return irBMiss("union compare box")
   } else if ib.irVars[bx.ov].vKind == "temp" {
-    if !recvReadsAgain(unwrapParen(boxIx)) {
-      return irBMiss("union compare box")
-    }
     again = true
   }
   if boxSt && !opFirst {
@@ -14055,9 +14023,10 @@ function unionConcreteEq(
   if stash { qp = unionEqStashPlanOf(boxIx, otherIx, ibFnIx) }
   if qp.uqKind < 0 { return irBMiss("union compare plan") }
   if rep != ibBool { return irBMiss("union compare rep") }
-  const bx = unionEqSide(b, boxIx)
-  if ibMiss != "" { return bx }
-  if stash && !heldAsBox(irBOpRep(bx)) { return irBMiss("union compare box") }
+  const bx0 = unionEqSide(b, boxIx)
+  if ibMiss != "" { return bx0 }
+  if !heldAsBox(irBOpRep(bx0)) { return irBMiss("union compare box") }
+  const bx = if stash { bx0 } else { unionEqParkedSide(b, bx0, boxIx) }
   // Read twice, so a parameter or local, or a read the lowering writes again (`irHoistRecv`).
   const again = bx is OVar
     && bx.ov >= 0
@@ -18479,7 +18448,8 @@ function asUnion(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
   if !(repNodeAt(irBOpRep(v)) is RBox) && !boxedNullable(irBOpRep(v)) {
     return irBMiss("union cast operand rep")
   }
-  const bx = if n.asMode == "prop" { asMissReturned(b, n, ix, v, ty) } else { -1 }
+  const lit = why == "literal union"
+  const bx = if n.asMode == "prop" { asMissReturned(b, n, ix, v, ty, lit) } else { -1 }
   if ibMiss != "" { return v }
   const bv: Opnd = if bx >= 0 { { ov: bx } } else { v }
   return irBLetTemp(b, { auV: bv, auAt: ix, auMissed: bx >= 0 }, ix, rep)
@@ -18487,13 +18457,23 @@ function asUnion(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
 
 // A propagating cast's miss returns its remainder `R` as `return` of an `R` is delivered
 // (`irConvert` at the result), unless the result holds the box as it stands: the box is held
-// in a local, its target tag tested, and the cast then reads the local; -1 where nothing is.
-function asMissReturned(b: i32[], n: AsExpr, ix: i32, v: Opnd, tgt: i32): i32 {
+// in a local, its target tested, and the cast then reads the local; -1 where nothing is. A
+// literal target's test is its payload compare, so its miss is always returned here.
+function asMissReturned(
+  b: i32[],
+  n: AsExpr,
+  ix: i32,
+  v: Opnd,
+  tgt: i32,
+  litTgt: boolean,
+): i32 {
   const opTy = nodeTyAt(unwrapParen(n.asObj), ibFnIx)
   const rest = if opTy >= 0 && tgt >= 0 { subtractTy(opTy, tgt) } else { -1 }
   const vr = irBOpRep(v)
-  if rest < 0 || ib.irRetRep < 0 || boxReturnsAsIs(vr, rest) { return -1 }
-  const tag = memberBoxTagOf(repNodeOfTy(tgt), vr)
+  if rest < 0 || ib.irRetRep < 0 || !litTgt && boxReturnsAsIs(vr, rest) {
+    return -1
+  }
+  const tag = if litTgt { 0 } else { memberBoxTagOf(repNodeOfTy(tgt), vr) }
   // A literal set stored as one atom (`"a" | "b"`), its members boxed as strings, is narrowed as
   // one member is.
   const lit = repNodeAt(repNodeOfTy(rest)) is RAtom && boxTagOfTy(rest) == 2
@@ -18508,7 +18488,7 @@ function asMissReturned(b: i32[], n: AsExpr, ix: i32, v: Opnd, tgt: i32): i32 {
   // The hit is the cast's own arm test, membership included (D18086), as `is` answers it.
   const hit = irBLetTempTy(
     b,
-    { ahV: bo, ahTy: tgt, ahRecvTy: opTy },
+    { ahV: bo, ahTy: tgt, ahRecvTy: opTy, ahLit: litTgt },
     ix,
     ibBool,
     TY_BOOL,

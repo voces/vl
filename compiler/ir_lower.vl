@@ -490,6 +490,8 @@ import {
   atomicPlanOf,
   atomicResultPrim,
   atomicTail,
+  boxKindTagIs,
+  boxLitPayloadIs,
   boxTagIsTail,
   bundleHandMemberAt,
   bundleMemberPickOf,
@@ -882,6 +884,8 @@ import {
   OptBoxLeafPlan,
   arrLitUnionLongSlot,
   arrLitVariantLongSlot,
+  asBoxToLitUnionKind,
+  asBoxToLitUnionTexts,
   asHitArms,
   atomFoldSideTail,
   atomFoldTail,
@@ -1001,6 +1005,7 @@ import {
   fRetVoid,
   fbEagerScratch,
   fbFrameParams,
+  fnIdx,
   fnStmts,
   fnStmtsPosOf,
   fnUses,
@@ -1008,7 +1013,6 @@ import {
   gCellIdx,
   gConstExprEmit,
   gHelpF64Rem,
-  gImports,
   gIrShadow,
   gTestClaimRefusal,
   globalStmts,
@@ -2490,9 +2494,9 @@ function call(c: RCall, tail: boolean) {
   // A call whose callee hands captures back is followed by their sets, so it is never a tail,
   // except a lifted function's call of itself (`liftSelfTail`).
   if tail && !c.caNever && (c.caWb.length == 0 || liftSelfTail(c)) {
-    fbReturnCall(gImports + c.caCallee)
+    fbReturnCall(fnIdx(c.caCallee))
   } else {
-    fbCall(gImports + c.caCallee)
+    fbCall(fnIdx(c.caCallee))
     // The call leaves its callee's declared result row (D18077).
     if IR_TEMPS_AS_LOCALS && c.caWb.length == 0 {
       const rh = calleeStructRetHeap(c.caCallee)
@@ -3957,6 +3961,7 @@ function memberStepsOver(v: Opnd, at: i32, vi: i32): i32 {
 // `RAsHit`: each of the cast's arms (`asHitArms`), its tag compared and its membership tested over
 // the box variable, read again per compare, or'd across the arms.
 function asHitTail(r: RAsHit): i32 {
+  if r.ahLit { return asHitLitTail(r) }
   const tags: i32[] = []
   const vis: i32[] = []
   // A cast naming no arm is refused where its plan is made (`asUnionTagPlanOfTys`).
@@ -3974,6 +3979,28 @@ function asHitTail(r: RAsHit): i32 {
     if wi > 0 { fbI32Bin(114) }
     wi = wi + 1
   }
+  return 0
+}
+
+// `RAsHit` to a literal set, as the literal cast's own tail tests it: the box's base tag, then
+// under it each member's payload compare over the box variable read again, or'd.
+function asHitLitTail(r: RAsHit): i32 {
+  const texts = asBoxToLitUnionTexts(r.ahTy)
+  const k = asBoxToLitUnionKind(r.ahTy)
+  if texts.length == 0 || k < 0 { return -1 }
+  irLOpnd(r.ahV)
+  boxKindTagIs(k)
+  fbIf(127) // the payload is read only under its own tag
+  let i = 0
+  while i < texts.length {
+    irLOpnd(r.ahV)
+    if boxLitPayloadIs(k, texts[i], lw.irAt) < 0 { return -1 }
+    if i > 0 { fbI32Bin(114) }
+    i = i + 1
+  }
+  fbElse()
+  fbI32Const(0)
+  fbEnd()
   return 0
 }
 

@@ -1,3 +1,4 @@
+import { recArmDeliveredTy } from "./check_union_arm"
 import { cloLiftCalleeOf } from "./ir_lift_scan"
 import { cloLiftWriteCount, cloLifted, cloLiftedFes } from "./ir_lift"
 import {
@@ -459,10 +460,13 @@ import {
   fl32Ty,
   fl64Ty,
   fnDispNames,
+  fnIdx,
   fnInstOrigin,
   fnNestUsed,
   fnParent,
+  fnSlotOfIdx,
   fnStmts,
+  fnTableSlot,
   fnUses,
   fsIdxAt,
   gCellIdx,
@@ -1557,6 +1561,7 @@ import {
   LIST_ARM_RECS,
   LIST_ARM_WIDE,
   LitIsArm,
+  armsHoldHeap,
   arrLitVariantSlot,
   atomEqPlanOf,
   boxAtomRetagKind,
@@ -1582,6 +1587,7 @@ import {
   mapSoftTwinClashOf,
   memReadArmOf,
   memberLengthArmOf,
+  misarmedBoxFail,
   monoStaticIsResult,
   msSetOfUnionBox,
   neverBinWidth,
@@ -1595,6 +1601,7 @@ import {
   nulRecvNeedsRecover,
   numPrimOfKind,
   readMayBeNulUnit,
+  ruledArmOfRow,
   sFieldElemTyIxOfRow,
   scalarAtomNameOfKind,
   strLexSameValue,
@@ -1611,7 +1618,6 @@ import {
   variantNeedsDiscrim,
   variantNestedRow,
   variantRefListFieldSlot,
-  wideArmOfRow,
   wideRetagPairs,
   widenPlanOf,
 } from "./emit_plan_union"
@@ -2256,7 +2262,7 @@ function emitClosureEnvOf(fe: i32, fnIx: i32, envIdx: i32) {
 export function cloDeclConstTail(fe: i32) {
   markFnAddrTaken(fe)
   const decl = cloDeclOf(fe)
-  fbI32Const(gImports + decl)
+  fbI32Const(fnTableSlot(decl))
   return 0
 }
 
@@ -2294,9 +2300,9 @@ export function emitClosureIds(fe: i32) {
   // address-taken set is recorded: the element section lists exactly these entries, and an
   // id no expression here produces cannot reach a `call_indirect`.
   markFnAddrTaken(fe)
-  fbI32Const(gImports + fe)
+  fbI32Const(fnTableSlot(fe))
   const decl = cloDeclOf(fe)
-  fbI32Const(gImports + decl)
+  fbI32Const(fnTableSlot(decl))
   fbStructNew(cloStructIdx)
   return 0
 }
@@ -17088,7 +17094,7 @@ function emitListEqGCore(kind: i32, slot: i32, fnIx: i32) {
     }
     // A recursive record element, through its minted compare function, which leaves EQUALITY.
     "call" => {
-      fbCall(gImports + eqgCoreFeOfSlot(slot))
+      fbCall(fnIdx(eqgCoreFeOfSlot(slot)))
       fbI32Eqz() // 0x45
     }
     "scalar" => {
@@ -20108,18 +20114,32 @@ function emitAsUnionOpt(
 
 // The member texts a box-to-literal-union cast to `tty` tests: its numeric literals, else its
 // string literals.
-function asBoxToLitUnionTexts(tty: i32): string[] {
+export function asBoxToLitUnionTexts(tty: i32): string[] {
   const nums = tyNumLitMemberTexts(tty)
   return if nums.length > 0 { nums } else { tyLitMemberTexts(tty) }
 }
 
 // The box kind whose payload a box-to-literal-union cast to `tty` tests: its numeric base's, else
 // the string kind (2).
-function asBoxToLitUnionKind(tty: i32): i32 {
+export function asBoxToLitUnionKind(tty: i32): i32 {
   if tyNumLitMemberTexts(tty).length > 0 {
     return boxTagOfTy(numLitUnionBaseTy(tty))
   }
   return 2
+}
+
+// With a box on the stack, whether its tag is value kind `k`'s (an i32).
+export function boxKindTagIs(k: i32): i32 {
+  return boxTagIsTail(scalarTagOfKind(k))
+}
+
+// With a box of kind `k` on the stack, whether its payload is literal `text`: the unbox at that
+// kind, then the string or number compare (an i32).
+export function boxLitPayloadIs(k: i32, text: string, fnIx: i32): i32 {
+  boxPayload(BOX_ARM_ANY) // field 1: value (anyref)
+  if emitUnionPayloadUnbox(k) < 0 { return -1 }
+  if k == 2 { return emitStrEqLit(mkStr(quoteLex(text), -1), fnIx) }
+  return emitNumLitConstEq(valueAtomNameOfKind(k), text)
 }
 
 // `emitAsBoxToLitUnion` after its operand box: the box into the cast's slot, the base tag and
@@ -20142,13 +20162,7 @@ function emitAsBoxToLitUnionTail(
   let i = 0
   while i < texts.length {
     fbLocalGet(st)
-    boxPayload(BOX_ARM_ANY) // field 1: value (anyref)
-    if emitUnionPayloadUnbox(k) < 0 { return -1 }
-    if k == 2 {
-      if emitStrEqLit(mkStr(quoteLex(texts[i]), -1), fnIx) < 0 { return -1 }
-    } else {
-      if emitNumLitConstEq(valueAtomNameOfKind(k), texts[i]) < 0 { return -1 }
-    }
+    if boxLitPayloadIs(k, texts[i], fnIx) < 0 { return -1 }
     if i > 0 {
       fbI32Bin(114) // 0x72 i32.or
     }
@@ -20169,14 +20183,15 @@ function emitAsBoxToLitUnionTail(
     }
     return emitAsUnionOpt(false, -1, k, -1, e.asTy)
   }
+  // A propagating miss is the IR's return (`asMissReturned`), which tests the hit itself.
+  if e.asMode != "trap" && !missTrap {
+    return emitFail(
+      "emitProgram: a propagating literal cast over a box reached its miss tail",
+    )
+  }
   fbI32Eqz() // 0x45
   fbIf(64)   // if, void
-  if e.asMode == "trap" || missTrap {
-    fbUnreachable()
-  } else {
-    fbLocalGet(st)
-    fbReturn()
-  }
+  fbUnreachable()
   fbEnd()
   if atom { return emitStashedStrToAtomChain(st, texts, 0, fnIx) }
   fbLocalGet(st)
@@ -27056,7 +27071,7 @@ export function emitVoidTailCall(fnIx: i32) {
     tailCallRewrite(0)
     return true
   }
-  if !voidTailCallee(tailCallIdx - gImports) { return false }
+  if !voidTailCallee(fnSlotOfIdx(tailCallIdx)) { return false }
   if !tailCallEndsAt(0) { return false }
   tailCallRewrite(0)
   return true
@@ -27077,7 +27092,7 @@ function emitLiftSelfTailRet(fnIx: i32) {
   if fnUses.unionSink || tailCallIdx < 0 || tailCallEnd < 0 { return false }
   if tailCallTable >= 0 || liftWbEnd != wLen() { return false }
   const fnPos = fnStmtsPosOf(fnIx)
-  if fnPos < 0 || tailCallIdx != gImports + fnPos { return false }
+  if fnPos < 0 || tailCallIdx != fnIdx(fnPos) { return false }
   const wb = wLen() - tailCallEnd
   if !tailCallEndsAt(wb) { return false }
   tailCallRewrite(wb)
@@ -32081,10 +32096,16 @@ export function nulNicheBoxTagOf(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
   if t >= 0 || exprUnion(exprIx, fnIx) || !tyBearsNull(nodeTyAt(nnIx, fnIx)) {
     return t
   }
-  // A nullable record wider than an arm boxes under that arm (`emitUnionWideArmBox`).
+  // A nullable record wider than an arm boxes under the arm the union's rule assigns it.
   const arms: i32[] = []
   unionArmRowsOfTy(unionTy, arms)
-  const w = wideArmOfRow(structIndexOfExpr(exprIx, fnIx), arms)
+  const row = structIndexOfExpr(exprIx, fnIx)
+  if row < 0 || row >= sHeapIdx.length || armsHoldHeap(arms, sHeapIdx[row]) {
+    return -1
+  }
+  const st = nonNullTy(recArmDeliveredTy(nnIx, nodeTyAt(nnIx, fnIx)))
+  const w = ruledArmOfRow(row, st, arms, unionTy)
+  if w == -2 { misarmedBoxFail(st, unionTy, exprIx) }
   return if w >= 0 && w < uTags.length { uTags[w] } else { -1 }
 }
 
