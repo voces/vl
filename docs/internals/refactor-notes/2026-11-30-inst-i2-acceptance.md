@@ -95,7 +95,7 @@ key that answers differently**, and 3,480 one key with no answer.
 | outcome under the one-family flip | cases |
 | --- | --: |
 | loud emit reject | 19 |
-| runtime trap: function signature mismatch | 7 |
+| runtime trap: function signature mismatch (hole lambdas: **INST I3**, coordinator ruling 2026-11-30) | 7 |
 | invalid module | 6 |
 | output differs | 1 |
 | refusal now compiles | 1 |
@@ -110,7 +110,7 @@ print(g(2.5))
 ```
 It is a loud emit reject today (`convert f64 -> i32`); the oracle prints `-2.5`.
 
-Plus **D18098** (CENSUS's row): a plain maker returning `[]`, called inside a hole
+Plus **D18098** (CENSUS's row; **INST I3**, a hole function's): a plain maker returning `[]`, called inside a hole
 function.
 ```
 function mk() { return [] }
@@ -124,7 +124,7 @@ reads its instance type. Today every keyed re-check stamps one template column, 
 wins. Its cells: the witness, the top-level `const p = mk(); const q = mk()` spelling, and
 `list_elem_call` in `body-local-row-through-hole-param.matrix.vl`.
 
-Plus **D18062** (coordinator, 2026-11-30): an uncalled hole function returning a lambda that
+Plus **D18062** (coordinator, 2026-11-30; **INST I3**, a hole function's): an uncalled hole function returning a lambda that
 calls its parameter fails the whole program's emit (`call of a non-declaration`). With no instance
 binding `g`, the lifted lambda's `g(x)` has no plain call key.
 ```
@@ -156,11 +156,11 @@ It prints `T 1 O 1 T true O true`.
 | `tests/cases/closures/captured-cell-shared-writer-instance-calls-instance.vl` | loud emit reject (convert str -> i32) |
 | `tests/cases/closures/captured-cell-shared-writer-recursion-two-representations.vl` | loud emit reject (convert str -> i32) |
 | `tests/cases/closures/captured-cell-shared-writer-recursive-instances.vl` | loud emit reject (convert bool -> i32) |
-| `tests/cases/closures/hole-fn-list-in-generic-handed-hole-lambda.vl` | runtime trap: function signature mismatch |
-| `tests/cases/closures/hole-fn-list-in-generic-handed-lambda-beside-lambda-call.vl` | runtime trap: function signature mismatch |
-| `tests/cases/closures/hole-fn-list-in-generic-handed-lambda-beside-void-function.vl` | runtime trap: function signature mismatch |
-| `tests/cases/closures/hole-fn-list-in-generic-indexed-handed-lambda-beside-void-function.vl` | runtime trap: function signature mismatch |
-| `tests/cases/closures/hole-fn-list-in-generic-looped-twice-at-two-instances.vl` | runtime trap: function signature mismatch |
+| `tests/cases/closures/hole-fn-list-in-generic-handed-hole-lambda.vl` | runtime trap: function signature mismatch — **INST I3** |
+| `tests/cases/closures/hole-fn-list-in-generic-handed-lambda-beside-lambda-call.vl` | runtime trap: function signature mismatch — **INST I3** |
+| `tests/cases/closures/hole-fn-list-in-generic-handed-lambda-beside-void-function.vl` | runtime trap: function signature mismatch — **INST I3** |
+| `tests/cases/closures/hole-fn-list-in-generic-indexed-handed-lambda-beside-void-function.vl` | runtime trap: function signature mismatch — **INST I3** |
+| `tests/cases/closures/hole-fn-list-in-generic-looped-twice-at-two-instances.vl` | runtime trap: function signature mismatch — **INST I3** |
 | `tests/cases/generics/as-opt-over-type-parameter.vl` | invalid module |
 | `tests/cases/generics/as-pin-miss-positions.vl` | loud emit reject (operand at string) |
 | `tests/cases/generics/as-trap-type-param-non-number.vl` | loud emit reject (operand at string) |
@@ -172,8 +172,8 @@ It prints `T 1 O 1 T true O true`.
 | `tests/cases/generics/fn-choice-in-generic-same-typaram.vl` | loud emit reject (convert i32 -> str) |
 | `tests/cases/generics/fn-set-generic-members-into-open-slots.vl` | loud emit reject (convert i32 -> str) |
 | `tests/cases/generics/fn-typed-binding-type-params-same-type-instances.vl` | loud emit reject (convert str -> i32) |
-| `tests/cases/generics/generic-body-spread-binding-push-of-generic-fn-two-instances.vl` | runtime trap: function signature mismatch |
-| `tests/cases/generics/hole-call-generic-lambda-arg.vl` | runtime trap: function signature mismatch |
+| `tests/cases/generics/generic-body-spread-binding-push-of-generic-fn-two-instances.vl` | runtime trap: function signature mismatch — **INST I3** |
+| `tests/cases/generics/hole-call-generic-lambda-arg.vl` | runtime trap: function signature mismatch — **INST I3** |
 | `tests/cases/generics/instance-recheck-agrees-with-template.vl` | invalid module |
 | `tests/cases/generics/nested-generic-bound-per-declaration.vl` | loud emit reject (callee signature) |
 | `tests/cases/generics/nested-generic-capture-callers-that-run.vl` | loud emit reject (captured call argument rep) |
@@ -193,7 +193,7 @@ Five L2 cases converge on one reader class: **an instance's type, of an allocati
 parameter, is read from the template node, not from the instance**. In each case the check or the
 key already holds the instance's type, so each is a reader that I2's flip should move, not a
 separate arm.
-- **D18098a** (branch `census-d18098a`): a plain maker's returned `[]`, one instance per call. The
+- **D18098a** (branch `census-d18098a`; **INST I3**): a plain maker's returned `[]`, one instance per call. The
   emitter builds the returned literal from its template column, which every keyed re-check stamps.
   Meanwhile the check refuses the clause-1 shape (`refuseSharedMakerRows`, #11131).
 - **D9073's step**, "call-site hole → settled type in the key": a declared `mk<T>(): T[]` whose
@@ -201,11 +201,11 @@ separate arm.
 - **S4-2 step (i)'s record-held exclusion** (`recordHeldInto`, `check_assignable.vl`): an
   allocation held in a record literal stays shared, because the emitter builds it from the template.
   The witness is D16976's.
-- **D18101**: a callee's allocation reached through one call node of a hole function. Mono's
+- **D18101** (**INST I3**): a callee's allocation reached through one call node of a hole function. Mono's
   handed-on-parameter check reads the template row.
-- **D18070**: a hole lambda an un-annotated maker returns, delivered at a function type that boxes
+- **D18070** (**INST I3**): a hole lambda an un-annotated maker returns, delivered at a function type that boxes
   its parameter and result. The instance key binds the parameter at `i32 | string`, but
   `vtKindOfParam` lowers it from the template (`_`, so `i32`). Meanwhile the check refuses the
   shape (`refuseMakerLambdaBoxDeliveries`).
 
-Each one's witness must run under I2, and its interim refusal or exclusion must then be deleted.
+Each one's witness must run under the step that takes it, and its interim refusal or exclusion must then be deleted. D18098a, D18101 and D18070 are hole functions' and move to INST I3 under `TYAT_HOLE_FN` (coordinator ruling 2026-11-30, `2026-11-30-inst-i2-design.md`); D9073's step and S4-2 (i)'s record-held exclusion stay I2's.

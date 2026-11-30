@@ -1,6 +1,7 @@
 // The independent oracle's command line (docs/internals/refactor-notes/2026-11-14-oracle-design.md).
 //
 //   deno run -A scripts/oracle/oracle.ts run <file.vl>
+//   deno run -A scripts/oracle/oracle.ts instances <file.vl>   (the per-instance built-at table)
 //   deno run -A scripts/oracle/oracle.ts distilled [--grades <regress.json>] [--json OUT] [--budget-ms N]
 //   deno run -A scripts/oracle/oracle.ts diff <cases-dir> <vl-batch-out-dir> [--json OUT]
 //   deno run -A scripts/oracle/oracle.ts recording <head.jsonl> [--base <base.jsonl>] [--population P] [--budget-ms N]
@@ -11,7 +12,7 @@
 // scripts/oracle/known/, 2 on a usage or budget failure, else 0. known/ lists cells one per line,
 // and filed refusals as `D<id>  <message fragment>`, one file per row.
 
-import { emulating, Interp, KV, show, Trap, TypeFault, type Val, writeSig } from "./interp.ts";
+import { emulating, instanceLog, Interp, KV, show, Trap, TypeFault, type Val, writeSig } from "./interp.ts";
 import { parse, Unsupported } from "./syntax.ts";
 import { KNOWN_DIR, listLines } from "./lists.ts";
 import { cases } from "./cases.ts";
@@ -19,7 +20,10 @@ import { cases } from "./cases.ts";
 export type Outcome = { kind: "ok" | "trap" | "fault" | "unsupported"; out: string[]; msg: string };
 
 // `emulate` names filed rows whose compiled reading the run reproduces (`interp.ts` `emulating`).
+// The interpreter of the last run `interpret` finished cleanly (`instances` reads its table).
+let lastInterp: Interp | null = null;
 export function interpret(src: string, fuel = 2_000_000, emulate: string[] = []): Outcome {
+  lastInterp = null;
   let it = new Interp(fuel);
   emulating.clear();
   for (const r of emulate) emulating.add(r);
@@ -51,6 +55,7 @@ export function interpret(src: string, fuel = 2_000_000, emulate: string[] = [])
       if (next) prior = next;
       if (found) pins = found;
     }
+    lastInterp = it;
     return { kind: "ok", out: it.out, msg: "" };
   } catch (e) {
     if (e instanceof Trap) return { kind: "trap", out: it.out, msg: e.message };
@@ -391,12 +396,20 @@ if (import.meta.main) {
     for (const l of o.out) console.log(l);
     if (o.kind !== "ok") console.error(`oracle: ${o.kind}: ${o.msg}`);
     Deno.exit({ ok: 0, trap: 3, fault: 4, unsupported: 5 }[o.kind]);
+  } else if (cmd === "instances") {
+    // The per-instance built-at table: `<callee>@<line>\t<key>\t<site kind>@<line>:<col>\t<type>`.
+    instanceLog.on = true;
+    instanceLog.sites = [];
+    const o = interpret(Deno.readTextFileSync(rest[0]));
+    if (o.kind !== "ok" || !lastInterp) { console.error(`oracle: ${o.kind}: ${o.msg}`); Deno.exit(1); }
+    for (const l of lastInterp.instTable()) console.log(l);
+    Deno.exit(0);
   } else if (cmd === "distilled") Deno.exit(distilled(rest));
   else if (cmd === "diff") Deno.exit(diff(rest));
   else if (cmd === "recording") Deno.exit(await recording(rest));
   else if (cmd === "cases") Deno.exit(cases(rest));
   else {
-    console.error("usage: oracle.ts run <file.vl> | distilled [--grades F] [--json OUT] [--budget-ms N] | diff <cases> <outdir> | cases [--write-baseline]");
+    console.error("usage: oracle.ts run <file.vl> | instances <file.vl> | distilled [--grades F] [--json OUT] [--budget-ms N] | diff <cases> <outdir> | cases [--write-baseline]");
     Deno.exit(2);
   }
 }

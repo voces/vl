@@ -133,10 +133,10 @@ export type Expr =
   | { k: "bool"; v: boolean }
   | { k: "null" }
   | { k: "id"; name: string; line: number; targs?: Ty[] }
-  | { k: "list"; items: Expr[] } // items may hold spread
+  | { k: "list"; items: Expr[]; line?: number; col?: number } // items may hold spread
   | { k: "spread"; e: Expr }
   | { k: "val"; v: unknown } // an already-evaluated operand (the interpreter's own, never parsed)
-  | { k: "obj"; fields: { name: string; e: Expr }[] }
+  | { k: "obj"; fields: { name: string; e: Expr }[]; line?: number; col?: number }
   | { k: "un"; op: string; e: Expr }
   | { k: "bin"; op: string; l: Expr; r: Expr }
   | { k: "assign"; op: string; target: Expr; e: Expr; line: number }
@@ -641,7 +641,7 @@ export class Parser {
           else items.push(this.expr());
           this.eat(",");
         }
-        return { k: "list", items };
+        return { k: "list", items, line: t.line, col: t.col };
       }
       if (t.v === "{" && this.noBrace === 0) {
         this.i++;
@@ -653,7 +653,7 @@ export class Parser {
           else fields.push({ name, e: { k: "id", name, line: nt.line } });
           this.eat(",");
         }
-        return { k: "obj", fields };
+        return { k: "obj", fields, line: t.line, col: t.col };
       }
       if (t.v === "@") throw new Unsupported("labelled block expression");
     }
