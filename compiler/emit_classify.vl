@@ -6791,12 +6791,12 @@ function coalPinTyOf(ix: i32, fnIx: i32): i32 {
 // when the iterable is not a map keys/values walk. Drives the tombstone-aware skip in
 // the for-in loop (the map's `live` array is consulted per entry).
 export function forInMapRecv(iterIx: i32, fnIx: i32) {
-  // A held map's values head is still walked live, at the held record (D18110, D18109).
+  // A bundle map's values head is still walked live, at its slot's record (D18111).
   const e = nodeAt(iterIx)
   if e is Call && e.callFn >= 0 {
     const callee = nodeAt(e.callFn)
     if callee is Member && callee.memProp == "values" {
-      if mapValuesHeldApart(callee.memObj, fnIx) { return callee.memObj }
+      if mapValuesHeldBundles(callee.memObj, fnIx) { return callee.memObj }
     }
   }
   // A bare map iterable (`for k in m`) is its own receiver — the live-skip walks it.
@@ -6813,6 +6813,15 @@ function mapValuesHeldApart(recv: i32, fnIx: i32): boolean {
   const mt = mapTyPeel(nodeTyAt(recv, fnIx))
   const vt = if mt >= 0 { tyMapValOf(mt) } else { -1 }
   return st >= 0 && vt >= 0 && st != vt
+}
+
+// Whether map `recv` holds bundles at its slot's record (`mapValuesHeldApart` with a value that
+// is no record): its `values()` copy cannot be built yet (D18111), so a walk over it stays live.
+function mapValuesHeldBundles(recv: i32, fnIx: i32): boolean {
+  if !mapValuesHeldApart(recv, fnIx) { return false }
+  const mt = mapTyPeel(nodeTyAt(recv, fnIx))
+  const vt = if mt >= 0 { tyMapValOf(mt) } else { -1 }
+  return vt >= 0 && !(tyAt(vt) is TyObj)
 }
 
 // Whether the name assignment `asgIx` writes a named record into a name stored at another record,
@@ -12762,12 +12771,33 @@ function listIsRecvTysIn(ix: i32, name: string, fnIx: i32, out: i32[]) {
 // The ref-list row the expression at `exprIx` is built as in function `fnIx`: the row of its
 // rep type (`exprRepTy`), as `listBuildOfTy` builds that type; -1 where it is no ref list.
 export function listRowOfExpr(exprIx: i32, fnIx: i32): i32 {
+  const hv = heldValuesListRow(exprIx, fnIx)
+  if hv >= 0 { return hv }
   const t = exprRepTy(exprIx, fnIx, 8)
   if t < 0 { return arrLitOwnRow(exprIx, fnIx) }
   if recListRowTy(t) < 0 { return callRetListRow(exprIx, fnIx) }
   const r = listRowOfRepTy(t)
   if r >= 0 { return r }
   return arrLitOwnRow(exprIx, fnIx)
+}
+
+// The vals-list row of the record-valued map whose `values()` call `exprIx` is, where the map's
+// slot holds its records at another row than its checked value (D18109): the row its copy is
+// built at. -1 for any other expression; a bundle-valued map is D18111's.
+function heldValuesListRow(exprIx: i32, fnIx: i32): i32 {
+  const cx = unwrapParen(exprIx)
+  const c = if cx >= 0 && cx < P.nodes.length { nodeAt(cx) } else { null }
+  if !(c is Call) || c.callFn < 0 || c.callArgs.length != 0 { return -1 }
+  const m = nodeAt(c.callFn)
+  if !(m is Member) || m.memProp != "values" { return -1 }
+  if !mapValuesHeldApart(m.memObj, fnIx) { return -1 }
+  const mt = mapTyPeel(nodeTyAt(m.memObj, fnIx))
+  const vt = if mt >= 0 { tyMapValOf(mt) } else { -1 }
+  if vt < 0 || !(tyAt(vt) is TyObj) { return -1 }
+  const sh = mapShapeOfExpr(m.memObj, fnIx)
+  if sh < 0 || sh >= mvValRep.length { return -1 }
+  const rs = mvValRep[sh].mrSlot
+  return if rs >= 0 && rs < rlElemName.length { rs } else { -1 }
 }
 
 // The row a ref-list literal whose type keys none is built at: the row the intern pass minted
