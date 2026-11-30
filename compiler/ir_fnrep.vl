@@ -169,6 +169,10 @@ import {
 } from "./ir"
 import { Call, Ident, LetDecl, P, Param, i32ToStr, nodeAt } from "./ast"
 import { identDeclOf } from "./symbols"
+import { i32ListHas } from "./listutil"
+import { monoLamTplOf } from "./emit_lam_tpl"
+import { fnTagSlotMembers } from "./check_elab_cap"
+import { fnStmts, monoInstFe, monoInstOrig, monoOrigNode } from "./emit_state"
 import {
   tyElemIn,
   tyFieldIn,
@@ -217,6 +221,17 @@ let crMember: string[] = []
 let crCapturing: boolean[] = []
 let vcPlace: i32[] = []
 let vcToday: string[] = []
+// Each value call's argument places (-1 where an argument is no place) and destination place.
+let vcArgs: i32[][] = []
+let vcDst: i32[] = []
+// The `fnStmts` slot each creation makes a closure of, -1 for a tagged id or a function id.
+let crSlot: i32[] = []
+// Container slots at a rep that is not a closure (a tagged id's bare `i32`): every list, map or
+// field of that rep shares them, so a class holding one may merge sets of unrelated lists.
+let sharedSlot: {[i32]: boolean} = Map()
+// Each instance slot's template slot (mono's registry, inverted once per compile).
+let instOrigOf: {[i32]: i32} = Map()
+let instOrigBuilt = false
 let dcCallee: i32[] = []
 let dcArity: i32[] = []
 let unitArity: {[i32]: i32} = Map()
@@ -249,6 +264,12 @@ export function irFnrepReset() {
   crCapturing = []
   vcPlace = []
   vcToday = []
+  vcArgs = []
+  vcDst = []
+  crSlot = []
+  sharedSlot = Map()
+  instOrigOf = Map()
+  instOrigBuilt = false
   dcCallee = []
   dcArity = []
   unitArity = Map()
@@ -377,8 +398,10 @@ function leafRep(r: i32): boolean {
 // being a place (`otherP`), decides.
 function slot(key: string, r: i32, ty: i32, otherP: i32): i32 {
   if isContainer(r) { return -1 }
-  if leafRep(r) || otherP >= 0 || holdsFn(ty) { return placeOf(key) }
-  return -1
+  if !(leafRep(r) || otherP >= 0 || holdsFn(ty)) { return -1 }
+  const p = placeOf(key)
+  if !(repNodeAt(strip(r)) is RClosure) { sharedSlot[p] = true }
+  return p
 }
 
 function keyN(tag: string, a: i32): string { return tag + " " + i32ToStr(a) }
@@ -504,7 +527,7 @@ function opPlace(fnPos: i32, f: IrFn, o: Opnd): i32 {
 function flowVO(fnPos: i32, f: IrFn, dst: i32, o: Opnd) {
   const dP = varPlace(fnPos, f, dst)
   flow(varRep(f, dst), dP, opRep(f, o), opPlace(fnPos, f, o))
-  immCreation(dP, o)
+  immCreation(dP, o, varTy(f, dst))
   return 0
 }
 
@@ -564,13 +587,39 @@ function writeSlot(key: string, r: i32, ty: i32, fnPos: i32, f: IrFn, o: Opnd) {
   const sP = opPlace(fnPos, f, o)
   const p = slot(key, r, ty, sP)
   flow(r, p, opRep(f, o), sP)
-  immCreation(p, o)
+  immCreation(p, o, ty)
   return 0
 }
 
-function immCreation(p: i32, o: Opnd) {
-  if p >= 0 && o is OImm { creation(p, keyN("i", o.oiBits as% i32), false) }
+// Immediate `o` landing in place `p` of type `ty`: a tagged id, whose member is the set's member
+// at that id. An id the set does not hold (a null sentinel) creates nothing.
+function immCreation(p: i32, o: Opnd, ty: i32) {
+  if p < 0 || !(o is OImm) { return 0 }
+  const ms = if ty < 0 { [] } else { fnTagSlotMembers(ty, []) }
+  const id = o.oiBits as% i32
+  if id >= 0 && id < ms.length {
+    creation(p, keyN("n", monoLamTplOf(ms[id])), false)
+  } else if ms.length == 0 {
+    unkeyed("immediate in a function slot with no set")
+  }
   return 0
+}
+
+// The source declaration unit `fnStmts` slot `fe` is of (plan §4.1): an instance's template, a
+// lambda clone's template, else the slot's own declaration.
+function memberOfSlot(fe: i32): i32 {
+  if fe < 0 || fe >= fnStmts.length { return -1 }
+  if !instOrigBuilt {
+    let i = 0
+    while i < monoInstFe.length && i < monoInstOrig.length {
+      instOrigOf[monoInstFe[i]] = monoInstOrig[i]
+      i = i + 1
+    }
+    instOrigBuilt = true
+  }
+  const orig = instOrigOf[fe] ?? -1
+  const node = if orig >= 0 && orig < monoOrigNode.length { monoOrigNode[orig] } else { fnStmts[fe] }
+  return monoLamTplOf(node)
 }
 
 function opTy(f: IrFn, o: Opnd): i32 {
@@ -694,7 +743,14 @@ function fieldWriteByRep(
 
 // Records a call through the value in operand `fo`, `today` saying how it is lowered now. A tag
 // dispatch's operand is a function id whatever type its temp carries.
-function valueCall(fnPos: i32, f: IrFn, fo: Opnd, today: string) {
+function valueCall(
+  fnPos: i32,
+  f: IrFn,
+  fo: Opnd,
+  args: Opnd[],
+  dst: i32,
+  today: string,
+) {
   const tagVar = today == "tag"
     && fo is OVar
     && fo.ov >= 0
@@ -706,6 +762,10 @@ function valueCall(fnPos: i32, f: IrFn, fo: Opnd, today: string) {
   }
   vcPlace.push(p)
   vcToday.push(today)
+  const ps: i32[] = []
+  for a in args { ps.push(opPlace(fnPos, f, a)) }
+  vcArgs.push(ps)
+  vcDst.push(varPlace(fnPos, f, dst))
   return 0
 }
 
@@ -717,6 +777,7 @@ function creation(dP: i32, member: string, capturing: boolean) {
   crPlace.push(dP)
   crMember.push(member)
   crCapturing.push(capturing)
+  crSlot.push(-1)
   return 0
 }
 
@@ -812,7 +873,8 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     // Creations.
     RFnId => creation(dP, keyN("t", r.fiMember), false)
     RMakeClo => {
-      creation(dP, keyN("f", r.mcFn), r.mcEnv.length > 0)
+      creation(dP, keyN("n", memberOfSlot(r.mcFn)), r.mcEnv.length > 0)
+      if dP >= 0 { crSlot[crSlot.length - 1] = r.mcFn }
       let i = 0
       while i < r.mcEnv.length {
         const o = r.mcEnv[i]
@@ -824,8 +886,8 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     REnvGet => readSlot(dRep, dP, keyNN("s", fnPos, r.evSlot), dRep, varTy(f, dst))
     // Calls.
     RCall => directCall(fnPos, f, id, dst, r)
-    RCallRef => valueCall(fnPos, f, r.crFn, "value")
-    RTagStash => valueCall(fnPos, f, r.tgsV, "tag")
+    RCallRef => valueCall(fnPos, f, r.crFn, r.crArgs, dst, "value")
+    RTagStash => valueCall(fnPos, f, r.tgsV, [], -1, "tag")
     RCallHost => {
       for o in r.chArgs {
         const p = opPlace(fnPos, f, o)
@@ -842,7 +904,7 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     }
     RMapFilter => {
       joinReps(dRep, opRep(f, r.hfV))
-      valueCall(fnPos, f, r.hfC, "value")
+      valueCall(fnPos, f, r.hfC, [], -1, "value")
     }
     // Equality joins its operands (design §1.4).
     RClosureEq => {
@@ -1227,8 +1289,56 @@ export function irFnrepStart(f: IrFn) {
   return irFnrepUnit(0 - startsWalked, f)
 }
 
+// The worklist (plan §4.3) over closure members, each one unit at every signature: a value call
+// joins its arguments with each member unit's parameters and its destination with its result,
+// re-swept until a sweep joins nothing new. Answers the pairs joined and those off in arity.
+function closeOverMembers(): i32[] {
+  const done: {[string]: boolean} = Map()
+  let pairs = 0
+  let arityOff = 0
+  let grew = true
+  while grew {
+    grew = false
+    // Each class root's closure members, as the classes stand at the start of this sweep.
+    const slots: {[i32]: i32[]} = Map()
+    let c = 0
+    while c < crPlace.length {
+      if crSlot[c] >= 0 {
+        const r = find(crPlace[c])
+        const ms = slots[r] ?? []
+        if !i32ListHas(ms, crSlot[c]) { ms.push(crSlot[c]) }
+        slots[r] = ms
+      }
+      c = c + 1
+    }
+    let v = 0
+    while v < vcPlace.length {
+      for m in slots[find(vcPlace[v])] ?? [] {
+        const k = keyNN("w", v, m)
+        if !(done[k] ?? false) {
+          done[k] = true
+          pairs = pairs + 1
+          grew = true
+          const as = vcArgs[v]
+          const want = unitArity[m] ?? -1
+          if want >= 0 && want != as.length { arityOff = arityOff + 1 }
+          let i = 0
+          while i < as.length {
+            if as[i] >= 0 { join(as[i], placeOf(keyNN("p", m, i))) }
+            i = i + 1
+          }
+          if vcDst[v] >= 0 { join(vcDst[v], placeOf(keyN("r", m))) }
+        }
+      }
+      v = v + 1
+    }
+  }
+  return [pairs, arityOff]
+}
+
 // The shadow's rows once every unit is walked.
 export function irFnrepFinish(): string[] {
+  const closed = closeOverMembers()
   let classes = 0
   let p = 0
   while p < ufParent.length {
@@ -1261,6 +1371,21 @@ export function irFnrepFinish(): string[] {
     }
     c = c + 1
   }
+  // Multi-member classes holding a shared `i32` slot: the merges keying by rep may account for.
+  const sharedRoot: {[i32]: boolean} = Map()
+  for sp in sharedSlot.keys() { sharedRoot[find(sp)] = true }
+  let multiShared = 0
+  for mr in multi.keys() {
+    if sharedRoot[mr] ?? false { multiShared = multiShared + 1 }
+  }
+  const distinct: {[string]: boolean} = Map()
+  let members = 0
+  for m in crMember {
+    if !(distinct[m] ?? false) {
+      distinct[m] = true
+      members = members + 1
+    }
+  }
   let arityOff = 0
   let i = 0
   while i < dcCallee.length {
@@ -1277,7 +1402,21 @@ export function irFnrepFinish(): string[] {
       + " places="
       + i32ToStr(ufParent.length)
       + " classes="
-      + i32ToStr(classes),
+      + i32ToStr(classes)
+      + " members="
+      + i32ToStr(members)
+      + " member-classes="
+      + i32ToStr(memberClasses)
+      + " multi-member="
+      + i32ToStr(multiClasses)
+      + " multi-shared-rep="
+      + i32ToStr(multiShared),
+  )
+  rows.push(
+    "fnrep fixpoint member-call-pairs="
+      + i32ToStr(closed[0])
+      + " member-arity-off="
+      + i32ToStr(closed[1]),
   )
   rows.push(
     "fnrep walk creations="

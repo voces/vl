@@ -606,9 +606,11 @@ export const SHAPE_TABLE: Array<{ bench: string; axis: string; O: ShapePins; O3:
     // Union-member instancing: `toString(i)` is called with a known `i32`, so `-O` builds
     // `toString`'s copy at `i32`, whose other arms (`renderF64` among them) are dead: `-O`
     // 8333 -> 2428 bytes, fns 16 -> 6, allocs 71 -> 17. `-O3` already dropped that code.
-    O: { bytes: 2428, fns: 6, allocs: 17, indirect: 0, refEq: 1 },
+    // 2026-11-30: `for v in m.values()` walks its copied list (S5.5), one allocation more at
+    // both rungs: allocs 17 -> 18 and 16 -> 17, bytes 2428 -> 2569 and 2262 -> 2394.
+    O: { bytes: 2569, fns: 6, allocs: 18, indirect: 0, refEq: 1 },
     // At `-O3` the copy's dead arms take their boxes with them: allocs 20 -> 16, 2292 -> 2262.
-    O3: { bytes: 2262, fns: 6, allocs: 16, indirect: 0, refEq: 1 },
+    O3: { bytes: 2394, fns: 6, allocs: 17, indirect: 0, refEq: 1 },
   },
   // MAP PROBE WITHOUT THE STRING COST. i32 keys, so this isolates the bucket walk and the
   // `?? -1` sentinel path from hashing and content compare — the two rows differ by exactly
@@ -627,8 +629,10 @@ export const SHAPE_TABLE: Array<{ bench: string; axis: string; O: ShapePins; O3:
     // 2026-10-06, shared constants (sunpa SP-043): an empty `[]` or `Map()` reads its type's one
     // zero-length backing from a global, and a capture-free lambda its one constant closure,
     // so those sites leave the function bodies: allocs 9 -> 7 at both rungs, bytes 1367 -> 1372 and 1283 -> 1288.
-    O: { bytes: 1372, fns: 3, allocs: 7, indirect: 0 },
-    O3: { bytes: 1288, fns: 3, allocs: 7, indirect: 0 },
+    // 2026-11-30: `for v in m.values()` walks its copied list (S5.5): allocs 7 -> 8 at both
+    // rungs, bytes 1372 -> 1515 and 1288 -> 1430.
+    O: { bytes: 1515, fns: 3, allocs: 8, indirect: 0 },
+    O3: { bytes: 1430, fns: 3, allocs: 8, indirect: 0 },
   },
   // MIXED MAP + STRING, the realistic one: tokenize by code-point scan and slice, then a
   // read-modify-write upsert. `meta.json` decomposes VL's cost as ~64% map upsert and ~21%
