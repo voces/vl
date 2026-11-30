@@ -189,8 +189,11 @@ compiler holds few function values, and P3 measured it: all-closure moves L2 by 
 does not price FNREP's demotions. Nor does `bench/algorithms/lambda-hot`: P3 found it
 byte-identical under all-closure, because SP-037 lambda lifting (`ir_lift.vl`) turns its `const`
 lambda into a plain function, so no value call remains. **No bench prices a value call today.**
-R1 adds one before R2a: a program whose hot loop calls through a parameter, a field and a list
-element of a two-member set, read on program fuel.
+One lands in `bench/`, under its per-benchmark fuel ratchet, before R2a (coordinator,
+2026-11-30): a hot loop calling through a parameter, a field and a list element of a two-member
+set, and a `sig2` variant calling one value at two signatures, so Bundle's dispatch is priced too.
+Its baseline is written on master as it stands, so each R2 step's change on it is a graded
+number.
 Restoring a demoted class to Tag or Direct is later work, an optimization graded by fuel, never a
 capability: Closure is a correct rep for every class.
 
