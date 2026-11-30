@@ -75,6 +75,8 @@ const builtAt = new WeakMap<object, { t: Ty; env: Env }>();
 // The record type each record value was last delivered at: the static type a union it reaches
 // next was handed it at (coordinator ruling, DECISIONS.md, D17977).
 const deliveredAt = new WeakMap<object, string>();
+// The declared type of an assignment target's receiver, kept when `freeze` evaluates it.
+const frozenTy = new WeakMap<object, Ty>();
 // The field names of the record type a record was last delivered at, which an `is` reads.
 const declaredFields = new WeakMap<object, Set<string>>();
 // Records a binding holds: shared, so a delivery into a wider record type cannot rebuild their
@@ -279,12 +281,14 @@ export class Env {
   // The bindings this scope's body declares further down, not yet run: a read of one before its
   // declaration traps, except a literal `const`, which is its value wherever it stands (D3246).
   pending = new Map<string, Extract<Stmt, { k: "let" }>>();
+  // Block-local functions whose declaration has not run yet (D3608).
+  pendingFns = new Set<string>();
   constructor(public parent: Env | null) {}
   lookup(n: string): Box | null {
     return this.vars.get(n) ?? this.parent?.lookup(n) ?? null;
   }
   lookupFns(n: string): Fn[] | null {
-    return this.fns.get(n) ?? this.parent?.lookupFns(n) ?? null;
+    return (this.pendingFns.has(n) ? undefined : this.fns.get(n)) ?? this.parent?.lookupFns(n) ?? null;
   }
   lookupTy(n: string): TyDef | "param" | null {
     return this.types.get(n) ?? this.parent?.lookupTy(n) ?? null;
@@ -298,6 +302,20 @@ const NUMERIC = new Set(["i32", "i64", "f64", "f32", "u8", "u16", "u32", "i8", "
 function builtinIndexable(o: Val): boolean {
   return Array.isArray(o) || typeof o === "string" || o instanceof VMap;
 }
+// Whether a body with no declared result returns, on every `return` it has (at least one), the
+// `null` literal: its result is the `null` type.
+function returnsOnlyNull(body: Stmt[]): boolean {
+  let seen = 0;
+  const walk = (ss: Stmt[]): boolean => ss.every((x) => {
+    if (x.k === "return") { seen++; return !!x.e && x.e.k === "null"; }
+    if (x.k === "while" || x.k === "forIn" || x.k === "forRange") return walk(x.body);
+    if (x.k === "expr" && x.e.k === "if") return walk(x.e.t) && (!x.e.f || walk(x.e.f));
+    if (x.k === "expr" && x.e.k === "block") return walk(x.e.body);
+    return true;
+  });
+  return walk(body) && seen > 0;
+}
+
 // The type names VL builds in: a type parameter spelled as one binds nothing.
 const BUILTIN_TY = new Set([...NUMERIC, "boolean", "string", "void", "never", "any", "unknown"]);
 const WIDENS: Record<string, string[]> = { i32: ["i64", "f64"], f32: ["f64"] };
@@ -1245,6 +1263,25 @@ export class Interp {
     return null;
   }
 
+  // `l + r`: a numeric element of one side widens to the element type the other side was built
+  // at, when that type holds every element so converted (D4858, D16880).
+  concatLists(l: Val[], r: Val[]): Val[] {
+    const scalar = (x: Val) => typeof x === "number" || typeof x === "bigint" || x instanceof Flt || x instanceof Lit;
+    const at = (into: Val[], from: Val[]): Val[] | null => {
+      const b = builtAt.get(into);
+      if (!b || b.t.k !== "list" || mentionsParam(b.t, b.env)) return null;
+      const el = b.t.el;
+      const out = from.map((x) => scalar(x) ? this.convert(x, el, b.env) : x);
+      return out.every((x) => this.fits(x, el, b.env)) ? out : null;
+    };
+    const rr = at(l, r), ll = at(r, l);
+    const widens = (out: Val[] | null, from: Val[]) => !!out && out.some((x, i) => x !== from[i]);
+    if (widens(ll, l) && !widens(rr, r)) return [...ll!, ...r];
+    if (rr) return [...l, ...rr];
+    if (ll) return [...ll, ...r];
+    return [...l, ...r];
+  }
+
   // The numeric member a value delivered to `t` converts to, or null for none (T2.6).
   numTarget(v: Val, t: Ty, env: Env): string | null {
     t = this.resolve(t, env);
@@ -1353,6 +1390,8 @@ export class Interp {
     }
     if (r.k === "list" && Array.isArray(v)) {
       for (let i = 0; i < v.length; i++) v[i] = this.convert(v[i], r.el, env, depth + 1);
+      // A list whose constants fit only once converted is built at the type they converted to.
+      if (!builtAt.has(v) && !mentionsParam(t, env) && !mentions(t, "any") && this.fits(v, r, env)) builtAt.set(v, { t: r, env });
     } else if (r.k === "rec" && v instanceof Rec) {
       for (const f of r.fields) {
         const x = v.f.get(f.name);
@@ -1378,6 +1417,16 @@ export class Interp {
   }
 
   // The type the checker reports function `d` checked at (`fnTys`), parsed; null when it names none.
+  // Whether `x` calls a named function whose result is the `null` type, declared or as checked.
+  callsNullFn(x: Expr | null, env: Env): boolean {
+    if (!x || x.k !== "call" || x.f.k !== "id") return false;
+    const fns = env.lookupFns(x.f.name);
+    if (!fns || fns.length !== 1) return false;
+    const d = fns[0].decl;
+    if (!d.ret) return Array.isArray(d.body) && returnsOnlyNull(d.body);
+    try { return this.resolve(d.ret, fns[0].env).k === "null"; } catch { return false; }
+  }
+
   checkedFnTy(d: FnDecl): Ty | null {
     const k = d.name === "<lambda>" ? `${d.line}:${d.col}:<lambda>` : `${d.line}:${d.name}`;
     fnTysAsked.add(k);
@@ -1437,6 +1486,9 @@ export class Interp {
       )));
       // A copy of a constant is that constant as written, read at its use's width (D14990).
       if (s.kind === "const" && !s.ty && lit(s.e)) return s.e!.k === "id" ? (e.pending.has(s.e!.name) ? this.earlyRead(s.e!.name, e)! : e.lookup(s.e!.name)!.v) : this.eval(s.e!, e, null);
+      // A `const` whose initializer is a call of a function returning the `null` type holds that one
+      // value too, so it reads null before its call has run.
+      if (s.kind === "const" && !s.ty && this.callsNullFn(s.e, e)) return null;
       throw new Trap(`'${name}' is read before its declaration`);
     }
     return undefined;
@@ -1446,14 +1498,18 @@ export class Interp {
     for (const s of body) {
       if (s.k === "let") env.pending.set(s.name, s);
       if (s.k === "type") env.types.set(s.name, { params: s.params, ty: s.ty, nominal: s.nominal });
-      if (s.k === "fn") {
-        const fn = new Fn(s.fn, env);
-        const prev = env.fns.get(s.fn.name) ?? [];
-        prev.push(fn);
-        env.fns.set(s.fn.name, prev);
-      }
+      // A block-local function is in scope from its declaration on, as a `let` is (D3608): it is
+      // hoisted pending, so a sibling's body can call it, and a read above it skips it.
+      if (s.k === "fn") this.declareFn(s.fn, env, env.parent?.parent != null);
       if (s.k === "import") this.importStd(s, env);
     }
+  }
+
+  declareFn(d: Extract<Stmt, { k: "fn" }>["fn"], env: Env, pending: boolean) {
+    const prev = env.fns.get(d.name) ?? [];
+    prev.push(new Fn(d, env));
+    env.fns.set(d.name, prev);
+    if (pending) env.pendingFns.add(d.name);
   }
 
   importStd(s: Extract<Stmt, { k: "import" }>, env: Env) {
@@ -1511,7 +1567,8 @@ export class Interp {
         env.vars.set(s.name, { v, ty: s.ty, mut: s.kind === "let", tree, init: s.ty || !s.e ? undefined : s.e, unset, modUnset: unset && this.depth === 0, arm: this.entryArm(v, s.e, env, s.ty, env) });
         return;
       }
-      case "fn": case "type": case "import": return;
+      case "fn": env.pendingFns.delete(s.fn.name); return;
+      case "type": case "import": return;
       case "expr": this.eval(s.e, env, null); return;
       case "return": throw new Ret(s.e ? this.eval(s.e, env, this.retTy(env)) : VOID);
       case "break": throw new Brk(s.label);
@@ -1711,8 +1768,20 @@ export class Interp {
   }
 
   // Overloads of one name are told apart by their first parameter (E11.4, O1).
-  pickOverload(fns: Fn[], first: Val, _env: Env): Fn {
+  pickOverload(fns: Fn[], first: Val, env: Env, recv: Expr | null = null): Fn {
     if (fns.length === 1) return fns[0];
+    // An operator dispatches on the receiver's declared type: a `new` brand takes only its own
+    // operator, and a structural receiver never takes a brand's.
+    let st: Ty | null = null;
+    try { st = !recv ? null : recv.k === "val" ? frozenTy.get(recv) ?? null : this.declTy(recv, env); } catch { st = null; }
+    const brand = st && st.k === "name" && this.nominalTy(st, env) ? st.name : null;
+    for (const f of fns) {
+      const p = f.decl.params[0];
+      if (!p || !p.ty) continue;
+      const pb = p.ty.k === "name" && this.nominalTy(p.ty, f.env) ? p.ty.name : null;
+      if (pb !== brand) continue;
+      if (this.fits(first, p.ty, f.env)) return f;
+    }
     for (const f of fns) {
       const p = f.decl.params[0];
       if (p && p.ty && this.fits(first, p.ty, f.env)) return f;
@@ -1762,6 +1831,11 @@ export class Interp {
         let la: Ty[] = [];
         if (r && r.k === "union" && !mentionsParam(r, env)) { try { la = this.unionArms(r, env).filter((a) => a.k === "list"); } catch { /* none */ } }
         const el = r && r.k === "list" ? r.el : la.length === 1 ? (la[0] as Extract<Ty, { k: "list" }>).el : null;
+        // `[...a, ...b]` with no context is `a + b`.
+        if (!el && e.items.length === 2 && e.items.every((x) => x.k === "spread")) {
+          const [xa, xb] = e.items.map((x) => this.eval((x as Extract<Expr, { k: "spread" }>).e, env, null));
+          if (Array.isArray(xa) && Array.isArray(xb)) return this.settleLits(this.concatLists(xa, xb), true);
+        }
         const out: Val[] = [];
         for (const it of e.items) {
           if (it.k === "spread") {
@@ -1842,7 +1916,7 @@ export class Interp {
         if (o instanceof Rec && o.f.get("[]") instanceof Fn) return this.callValue(o.f.get("[]")!, [{ name: null, e: e.i }], env, 0);
         // A list, string or map index never consults a declared `"[]"` (D5590).
         const opFns = builtinIndexable(o) ? null : env.lookupFns("[]");
-        if (opFns) return this.callFn(this.pickOverload(opFns, o, env), [{ name: null, v: o, e: null }, { name: null, v: null, e: e.i }], env, 0);
+        if (opFns) return this.callFn(this.pickOverload(opFns, o, env, e.e), [{ name: null, v: o, e: null }, { name: null, v: null, e: e.i }], env, 0);
         if (o instanceof VMap) {
           const k = this.eval(e.i, env, null);
           return num(o.m.get(keyOf(k))?.[1] ?? null);
@@ -2215,7 +2289,7 @@ export class Interp {
       case "<": case "<=": case ">": case ">=": return compare(op, l, r);
       case "+":
         if (typeof l === "string" && typeof r === "string") return l + r;
-        if (Array.isArray(l) && Array.isArray(r)) return [...l, ...r];
+        if (Array.isArray(l) && Array.isArray(r)) return this.concatLists(l, r);
     }
     let expK: string | null = null;
     if (exp) { try { const x = this.resolve(exp, env); if (x.k === "name" && NUMERIC.has(x.name)) expK = x.name; } catch { /* no destination */ } }
@@ -2302,7 +2376,11 @@ export class Interp {
     } catch { return false; }
   }
   freeze(t: Expr, env: Env): Expr {
-    if (t.k === "index") return { k: "index", e: { k: "val", v: this.eval(t.e, env, null) }, i: { k: "val", v: this.eval(t.i, env, null) } };
+    if (t.k === "index") {
+      const recv: Expr = { k: "val", v: this.eval(t.e, env, null) };
+      try { const st = this.declTy(t.e, env); if (st) frozenTy.set(recv, st); } catch { /* undeclared */ }
+      return { k: "index", e: recv, i: { k: "val", v: this.eval(t.i, env, null) } };
+    }
     if (t.k === "member") return { k: "member", e: { k: "val", v: this.eval(t.e, env, null) }, name: t.name, opt: t.opt };
     return t;
   }
@@ -2353,7 +2431,7 @@ export class Interp {
       const o = this.eval(t.e, env, null);
       if (o instanceof Rec && o.f.get("[]=") instanceof Fn) { this.apply(o.f.get("[]=")!, [this.eval(t.i, env, null), v]); return; }
       const opFns = builtinIndexable(o) ? null : env.lookupFns("[]=");
-      if (opFns) { this.callFn(this.pickOverload(opFns, o, env), [{ name: null, v: o, e: null }, { name: null, v: null, e: t.i }, { name: null, v, e: null }], env, 0); return; }
+      if (opFns) { this.callFn(this.pickOverload(opFns, o, env, t.e), [{ name: null, v: o, e: null }, { name: null, v: null, e: t.i }, { name: null, v, e: null }], env, 0); return; }
       if (o instanceof VMap) {
         const k = this.eval(t.i, env, null);
         const key = keyOf(k);
