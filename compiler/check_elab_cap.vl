@@ -40,8 +40,8 @@ import {
   cwKeyOfDecl,
   cwKeyOfRoot,
   cwLetCalledFnTargets,
-  cwLetFnStoreTargets,
   cwLetFnTargets,
+  CwLetFns,
   cwLetRepointFnTargets,
   cwLetSlotFnTargets,
   cwLetUnwritten,
@@ -149,6 +149,8 @@ import {
 } from "./check_mint"
 import {
   elabFnSetTy,
+  fnLetOpenedNote,
+  fnLetOpenedReset,
   fnSetRep,
   fnTagged,
   fvaListCopyReset,
@@ -1431,6 +1433,8 @@ export function fnLetReadTyOf(bd: i32): i32 { return fnLetReadTy[bd] ?? -1 }
 // By re-pointed `let` node: the set of every function it may hold, or -1 when one is not a
 // function. Kept across a restart, as `fnSlotSet` is: a set id names declarations, not types.
 let fnLetSet: {[i32]: i32} = Map()
+// By `let` node, whether `fnLetSetOf`'s trace was incomplete over a binding its scope assigns.
+let fnLetOpaque: {[i32]: boolean} = Map()
 let fnSlotSet: {[i32]: i32} = Map()
 
 // Set while the global-init pre-pass types a module binding's initializer: the function set that
@@ -2102,15 +2106,23 @@ function elabFnSetsWidenAt(own: i32, dst: i32, path: i32[]): boolean {
 }
 
 // The set of every function the `let` node `bd` may hold: its initialiser and each value its
-// own scope writes to it, read from the source; -1 when one is not a function.
+// own scope writes to it, read from the source; -1 when the trace is incomplete or holds none.
 function fnLetSetOf(bd: i32): i32 {
   const have = fnLetSet[bd] ?? -2
   if have != -2 { return have }
   let s = -1
   const ts = cwLetFnTargets(bd)
-  if ts.length > 0 && ts[0] >= 0 { s = fnSetIntern(fnSetSorted(ts)) }
+  fnLetOpaque[bd] = !ts.complete && ts.stored
+  if ts.complete && ts.fns.length > 0 { s = fnSetIntern(fnSetSorted(ts.fns)) }
   fnLetSet[bd] = s
   return s
+}
+
+// Adds what `let` trace `lf` names to `out`, when it is the whole of what the binding holds; an
+// incomplete one adds nothing, and the reader's other sources answer for it.
+function elabLetFnsAdd(out: i32[], lf: CwLetFns) {
+  if lf.complete { elabTargetsAdd(out, lf.fns) }
+  return 0
 }
 
 // Every `let` node whose set of functions has been read, in no set order.
@@ -2150,16 +2162,11 @@ export function elabFnLetTy(bd: i32, t: i32): i32 {
   const s = elabFnSetTy[t] ?? -1
   if s < 0 { return t }
   if i32ListHas(fnLetVeto, bd) { return t }
-  let w = fnLetSetOf(bd)
-  // An initialiser source tracing cannot name holds a member of its own type's set, `s`; a store
-  // it cannot name leaves the reads no set to dispatch over (D18057).
-  if w < 0 {
-    const st = cwLetFnStoreTargets(bd)
-    if st.length > 0 && st[0] < 0 { return elabFnLetOpenTy(bd, t) }
-    if st.length == 0 { return t }
-    w = fnSetIntern(fnSetSorted(st))
-  }
-  if w == s { return t }
+  const w = fnLetSetOf(bd)
+  // A written binding whose values the trace cannot all name is opaque: no set, so no read
+  // devirtualizes to the one its initialiser names (D18057).
+  if w < 0 && (fnLetOpaque[bd] ?? false) { return elabFnLetOpenTy(bd, t) }
+  if w < 0 || w == s { return t }
   const key = "let" + i32ToStr(bd) + "," + i32ToStr(t)
   const memo = fnJoinMemo[key] ?? -1
   if memo >= 0 && memo < T.tys.length {
@@ -2182,9 +2189,10 @@ export function elabFnLetTy(bd: i32, t: i32): i32 {
   return fresh
 }
 
-// A written `let` node `bd`'s read type where a store names no function the scan follows: `t`
-// with no set, so no read devirtualizes to a member its initialiser alone names.
+// A written `let` node `bd`'s read type where its trace is incomplete: `t` with no set, so its
+// value is a closure and a call through it is indirect.
 function elabFnLetOpenTy(bd: i32, t: i32): i32 {
+  fnLetOpenedNote(bd)
   const key = "open" + i32ToStr(bd) + "," + i32ToStr(t)
   const memo = fnJoinMemo[key] ?? -1
   if memo >= 0 && memo < T.tys.length {
@@ -3306,7 +3314,7 @@ export function elabCalleeTargets(callFn: i32): i32[] {
   // A read of a `let`: every function its scope writes to it.
   const bd = identDeclOf(p)
   if bd >= 0 {
-    elabTargetsAdd(out, cwLetFnTargets(bd))
+    elabLetFnsAdd(out, cwLetFnTargets(bd))
     elabTargetsAdd(out, cwLetCalledFnTargets(bd))
     elabTargetsAdd(out, cwFnValueTargets(cwBindingOf(p)))
     // A binding initialized from a field or element read holds what that read reaches.
@@ -3346,7 +3354,7 @@ export function elabCalleeTargets(callFn: i32): i32[] {
       if d < 0 {
         const vb = identDeclOf(parenPeelIx(v))
         if vb >= 0 && nodeAt(vb) is LetDecl {
-          elabTargetsAdd(out, cwLetFnTargets(vb))
+          elabLetFnsAdd(out, cwLetFnTargets(vb))
         }
       }
     }
@@ -3432,7 +3440,7 @@ function elabValueFnTargets(e: i32): i32[] {
   const bd = identDeclOf(p)
   if bd < 0 || !(nodeAt(bd) is LetDecl) { return [-1] }
   const out: i32[] = []
-  elabTargetsAdd(out, cwLetFnTargets(bd))
+  elabLetFnsAdd(out, cwLetFnTargets(bd))
   elabTargetsAdd(out, cwFnValueTargets(cwBindingOf(p)))
   return if out.length == 0 { [-1] } else { out }
 }
@@ -5432,6 +5440,8 @@ export function elabCapReset() {
   fnLetReadTy = Map()
   fnRetLeaves = Map()
   fnLetSet = Map()
+  fnLetOpaque = Map()
+  fnLetOpenedReset()
   fnSlotSet = Map()
   fnSetCallees = []
   fnSetCalleeArgs = []

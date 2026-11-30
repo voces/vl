@@ -9,6 +9,7 @@ import {
   fnTagValueArmFn,
   ftValueConvertKind,
 } from "./check_fn_tag"
+import { fnLetIsOpaque } from "./check_fn_tag_facts"
 import {
   irInlineCalls,
   irInlineReset,
@@ -8070,6 +8071,7 @@ function callRhs(b: i32[], c: Call, ix: i32): Rhs {
   if d >= 0 && nodeAt(d) is LoopVar { return closureCallRhs(b, c, ix) }
   if lf < 0 && (d < 0 || !(nodeAt(d) is FuncDecl)) {
     callSplitRefuse(c, ix)
+    opaqueLetCallRefuse(c, ix)
     return missRhs("call of a non-declaration")
   }
   // The function `emitCallCoreUserFn` calls, unless a binding of the name routes it to a closure.
@@ -8885,6 +8887,20 @@ function callSplitRefuse(c: Call, ix: i32) {
   return 0
 }
 
+// A call `ix` through a binding the check left opaque (`fnLetIsOpaque`) whose instance still
+// holds its initialiser's set member is refused with that contract (D18057).
+function opaqueLetCallRefuse(c: Call, ix: i32) {
+  const fn = unwrapParen(c.callFn)
+  const d = if fn >= 0 && fn < P.nodes.length && nodeAt(fn) is Ident { identDeclOf(fn) } else { -1 }
+  if d >= 0 && emitSoftFail && fnLetIsOpaque(d) {
+    emitFailAt(
+      "emitProgram: a function binding re-pointed after it was given a value the compiler cannot trace to named functions (a parameter's element, a call's result, a loop variable) is called through a closure this instance does not build — annotate the binding's function type",
+      ix,
+    )
+  }
+  return 0
+}
+
 // A call `ix` through a closure binding that legacy writes plainly (`callRefPlainKey`): the
 // closure, then each argument at its parameter's scalar, string or record rep.
 function closureCallRhs(b: i32[], c: Call, ix: i32): Rhs {
@@ -8892,6 +8908,7 @@ function closureCallRhs(b: i32[], c: Call, ix: i32): Rhs {
   const tfe = if key == "" { topLambdaRecordFe(unwrapParen(c.callFn)) } else { -1 }
   if tfe >= 0 { return lambdaRecordCall(b, c, ix, tfe) }
   if key == "" { callSplitRefuse(c, ix) }
+  if key == "" { opaqueLetCallRefuse(c, ix) }
   if key == "" { return missRhs("call of a non-declaration") }
   const cf = if c.callFn >= 0 && c.callFn < P.nodes.length { nodeAt(c.callFn) } else { null }
   const f = if cf is Member && nodeTyAt(c.callFn, ibFnIx) < 0 { sharedFieldCallee(b, cf, c.callFn) } else { irBExpr(b, c.callFn) }
