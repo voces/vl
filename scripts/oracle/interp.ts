@@ -1220,7 +1220,9 @@ export class Interp {
   convert(v: Val, t: Ty, env: Env, depth = 0): Val {
     if (depth > 40) return v;
     // the first declared type a container meets is the type it is built at (ruling 4.4)
-    if ((Array.isArray(v) || v instanceof VMap || v instanceof VSet || v instanceof Rec) && !builtAt.has(v) && !mentionsParam(t, env)) {
+    // A callee's type parameter is erased to `any` while an argument is built in the caller's scope:
+    // a type that mentions one fixes nothing (D18083).
+    if ((Array.isArray(v) || v instanceof VMap || v instanceof VSet || v instanceof Rec) && !builtAt.has(v) && !mentionsParam(t, env) && !mentions(t, "any")) {
       const arm = this.containerArm(v, t, env);
       if (arm) builtAt.set(v, { t: arm, env });
     }
