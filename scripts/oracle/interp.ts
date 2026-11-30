@@ -2078,7 +2078,7 @@ export class Interp {
             this.wrote(o, w);
             o.push(w);
           }
-          return VOID;
+          return o.length; // the checker types `push` as i32, the new length (coordinator ruling)
         }
         case "pop": return o.length ? o.pop()! : null; // narrowing.md: `pop` is `T | null`
         case "clear": o.length = 0; return VOID;
