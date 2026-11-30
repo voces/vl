@@ -294,6 +294,12 @@ export class Env {
 const I32_MIN = -2147483648, I32_MAX = 2147483647;
 const I64_MIN = -(1n << 63n), I64_MAX = (1n << 63n) - 1n;
 const NUMERIC = new Set(["i32", "i64", "f64", "f32", "u8", "u16", "u32", "i8", "i16"]);
+// Whether `o` is a list, string or map, which index natively whatever `"[]"` is declared.
+function builtinIndexable(o: Val): boolean {
+  return Array.isArray(o) || typeof o === "string" || o instanceof VMap;
+}
+// The type names VL builds in: a type parameter spelled as one binds nothing.
+const BUILTIN_TY = new Set([...NUMERIC, "boolean", "string", "void", "never", "any", "unknown"]);
 const WIDENS: Record<string, string[]> = { i32: ["i64", "f64"], f32: ["f64"] };
 const ANY: Ty = { k: "name", name: "any", args: [] };
 
@@ -961,15 +967,17 @@ export class Interp {
   // ── types: resolution, conformance, delivery ──
   resolve(t: Ty, env: Env, seen = 0): Ty {
     if (t.k !== "name") return t;
-    if (NUMERIC.has(t.name) || ["boolean", "string", "void", "never", "any", "unknown"].includes(t.name)) return t;
-    if (t.name === "Set") return t;
+    if (BUILTIN_TY.has(t.name)) return t;
+    // A declared `type Set` names the declaration, not the builtin (D3605).
     const d = env.lookupTy(t.name);
+    if (t.name === "Set" && !d) return t;
     if (d === "param") return ANY;
     if (!d) throw new Unsupported("unknown type " + t.name);
     if (seen > 50) throw new Unsupported("alias depth");
     // T9.4: an alias's parameters are substituted by its arguments, or erased to `any`.
     if (!d.params.length) return this.resolve(d.ty, env, seen + 1);
-    const m = new Map(d.params.map((p, i) => [p, t.args[i] ?? ANY]));
+    // A parameter spelled as a builtin type binds nothing: `type B<i32> = { v: i32 }` keeps `i32`.
+    const m = new Map(d.params.map((p, i) => [p, t.args[i] ?? ANY] as [string, Ty]).filter(([p]) => !BUILTIN_TY.has(p)));
     return this.resolve(subst(d.ty, m), env, seen + 1);
   }
   withParams(env: Env, ps: string[]): Env {
@@ -1771,7 +1779,7 @@ export class Interp {
         return lv;
       }
       case "obj": {
-        const r = exp ? this.pickRecArm(exp, e.fields.map((f) => f.name), env) : null;
+        const r = exp ? this.pickRecArm(exp, e.fields.map((f) => f.name), env, e.fields) : null;
         const m = new Map<string, Val>();
         for (const f of e.fields) {
           const ft = r ? r.fields.find((x) => x.name === f.name)?.ty ?? null : null;
@@ -1832,7 +1840,8 @@ export class Interp {
         const o = this.eval(e.e, env, null);
         // A record carrying a `"[]"` field is indexed by calling it.
         if (o instanceof Rec && o.f.get("[]") instanceof Fn) return this.callValue(o.f.get("[]")!, [{ name: null, e: e.i }], env, 0);
-        const opFns = env.lookupFns("[]");
+        // A list, string or map index never consults a declared `"[]"` (D5590).
+        const opFns = builtinIndexable(o) ? null : env.lookupFns("[]");
         if (opFns) return this.callFn(this.pickOverload(opFns, o, env), [{ name: null, v: o, e: null }, { name: null, v: null, e: e.i }], env, 0);
         if (o instanceof VMap) {
           const k = this.eval(e.i, env, null);
@@ -2021,14 +2030,23 @@ export class Interp {
     return xs;
   }
 
-  pickRecArm(t: Ty, names: string[], env: Env): Extract<Ty, { k: "rec" }> | null {
+  pickRecArm(t: Ty, names: string[], env: Env, fields: { name: string; e: Expr }[] = []): Extract<Ty, { k: "rec" }> | null {
     const r = this.resolve(t, env);
     if (r.k === "rec") return r;
     if (r.k !== "union") return null;
-    const recs = r.arms.map((a) => this.resolve(a, env)).filter((a) => a.k === "rec") as Extract<Ty, { k: "rec" }>[];
+    let recs = r.arms.map((a) => this.resolve(a, env)).filter((a) => a.k === "rec") as Extract<Ty, { k: "rec" }>[];
+    // A literal field the literal spells picks the arm whose literal type it is: the tag (D14540).
+    const tagged = recs.filter((a) => a.fields.every((f) => f.ty.k !== "lit" || this.tagFits(fields.find((x) => x.name === f.name), f.ty, env)));
+    if (tagged.length) recs = tagged;
     const exact = recs.filter((a) => a.fields.length === names.length && a.fields.every((f) => names.includes(f.name)));
     if (exact.length >= 1) return exact[0];
     return recs.find((a) => names.every((n) => a.fields.some((f) => f.name === n))) ?? null;
+  }
+
+  // Whether a field expression is a constant of literal type `t`; a non-constant one may be.
+  tagFits(f: { name: string; e: Expr } | undefined, t: Ty, env: Env): boolean {
+    if (!f || !["str", "int", "bool", "float"].includes(f.e.k)) return true;
+    try { return this.fits(this.eval(f.e, env, null), t, env); } catch { return true; }
   }
 
   render(v: Val): string {
@@ -2288,6 +2306,20 @@ export class Interp {
     if (t.k === "member") return { k: "member", e: { k: "val", v: this.eval(t.e, env, null) }, name: t.name, opt: t.opt };
     return t;
   }
+  // Whether a slot of `o` (field `field`, else its element or map value) is built at a union
+  // with two or more numeric arms: a constant written there takes the arm its own type names,
+  // not the width of the value it replaces (D2627, D2629).
+  numUnionSlot(o: Val, field?: string): boolean {
+    const b = builtAt.get(o as object);
+    if (!b) return false;
+    const t = b.t;
+    const el = t.k === "list" ? t.el : t.k === "map" ? t.val : t.k === "rec" ? t.fields.find((f) => f.name === field)?.ty : undefined;
+    if (!el) return false;
+    try {
+      const u = this.resolve(el, b.env);
+      return u.k === "union" && this.unionArms(u, b.env).filter((a) => a.k === "name" && NUMERIC.has(a.name)).length >= 2;
+    } catch { return false; }
+  }
   targetTy(t: Expr, env: Env): Ty | null {
     if (t.k === "id") return env.lookup(t.name)?.ty ?? null;
     return null;
@@ -2313,20 +2345,21 @@ export class Interp {
     if (t.k === "member") {
       const o = this.eval(t.e, env, null);
       if (!(o instanceof Rec)) throw new TypeFault("field store into " + show(o));
-      o.f.set(t.name, this.atElem(o, o.f.has(t.name) ? adopt(o.f.get(t.name)!, v) : (v instanceof Lit ? litDefault(v) : v), t.name));
+      const keep = v instanceof Lit && this.numUnionSlot(o, t.name);
+      o.f.set(t.name, this.atElem(o, o.f.has(t.name) && !keep ? adopt(o.f.get(t.name)!, v) : (v instanceof Lit && !keep ? litDefault(v) : v), t.name));
       return;
     }
     if (t.k === "index") {
       const o = this.eval(t.e, env, null);
       if (o instanceof Rec && o.f.get("[]=") instanceof Fn) { this.apply(o.f.get("[]=")!, [this.eval(t.i, env, null), v]); return; }
-      const opFns = env.lookupFns("[]=");
+      const opFns = builtinIndexable(o) ? null : env.lookupFns("[]=");
       if (opFns) { this.callFn(this.pickOverload(opFns, o, env), [{ name: null, v: o, e: null }, { name: null, v: null, e: t.i }, { name: null, v, e: null }], env, 0); return; }
       if (o instanceof VMap) {
         const k = this.eval(t.i, env, null);
         const key = keyOf(k);
         const old = o.m.get(key);
         const kk = old ? old[0] : litDefault1(this.atElem(o, k, undefined, true));
-        const vv = this.atElem(o, old ? adopt(old[1], v) : this.settleOne(o, this.pinLit(o, v)));
+        const vv = this.atElem(o, v instanceof Lit && this.numUnionSlot(o) ? v : old ? adopt(old[1], v) : this.settleOne(o, this.pinLit(o, v)));
         this.wrote(o, new KV(kk, vv) as unknown as Val);
         o.m.set(key, [kk, vv]);
         return;
@@ -2334,7 +2367,7 @@ export class Interp {
       const i = this.asI32(this.eval(t.i, env, null), "index");
       if (Array.isArray(o)) {
         if (i < 0 || i >= o.length) throw new Trap(`index ${i} out of range for length ${o.length}`);
-        o[i] = this.atElem(o, adopt(o[i], v));
+        o[i] = this.atElem(o, v instanceof Lit && this.numUnionSlot(o) ? v : adopt(o[i], v));
         return;
       }
       throw new TypeFault("index store into " + show(o));
@@ -2646,7 +2679,8 @@ export class Interp {
     const t = this.resolve(e.ty, env);
     if (t.k !== "name" || !NUMERIC.has(t.name) || (typeof v !== "boolean" && !(v instanceof Lit) && !numKind(v))) {
       // E8.6: a cast whose operand is a union selects a member.
-      const ok = this.fits(v, t, env);
+      // A function target tests the arm the value was delivered at, as `is` does (D4018).
+      const ok = this.fits(v, t, env, new Set<unknown>(), t.k === "fn");
       if (ok) return v instanceof Lit ? this.deliver(v, t, env, "cast") : v;
       // The remainder propagates where the operand is a union; over a bare type parameter the
       // miss is the function's null (as-pin-miss-positions).
