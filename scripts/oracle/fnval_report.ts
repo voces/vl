@@ -6,8 +6,9 @@
 //                                             [--classes FILE] [--gen fnval|inst]
 // `--tsv` writes `verdict<TAB>tuple<TAB>message` per failing cell, sorted. `--classes` writes
 // `CLASS<TAB>tuple` per failing cell `known.txt` does not list, sorted, in rep-fuzz-check.sh's
-// classes: REJECT (an emit refusal), INVALID-WASM, TRAP, MISMATCH (a wrong value), and CHECK (a
-// check refusal of a program the oracle runs, which no baseline holds).
+// classes: REJECT (an emit refusal), INVALID-WASM, TRAP, MISMATCH (a wrong value), CHECK (a
+// check refusal of a program the oracle runs, which no baseline holds), and GENERATOR (a cell
+// both sides refuse: a template fault).
 
 import * as fnval from "./gen_fnval.ts";
 import * as inst from "./gen_inst.ts";
@@ -49,6 +50,7 @@ function knownRules(): { row: string; cls: string; last: number; cell: RegExp; m
 
 // The gate's class of a failing cell, from its verdict and the compiler's first message.
 function classOf(verdict: string, msg: string): string {
+  if (verdict === "GEN-FAULT") return "GENERATOR";
   if (verdict === "DISAGREE" || verdict === "UNSOUND" || verdict === "FILED-WRONG") return "MISMATCH";
   if (verdict === "REFUSED" || verdict === "ORACLE-RUNS-REJECTED") return "CHECK";
   if (verdict === "REFUSED-FILED") return "REJECT";
@@ -66,8 +68,11 @@ for (const l of Deno.readTextFileSync(verdicts).split("\n").filter((l) => l.trim
   const cell = String(r.cell);
   if (!CELL.test(cell)) continue;
   total++;
-  if (r.verdict === "AGREE") continue;
-  rows.push({ verdict: String(r.verdict), cell, tuple: cell.slice(3), msg: messageOf(cell) });
+  // A generated program is well-typed by construction, so a cell both sides refuse is a template
+  // the generator wrote wrong, not an agreement: it tests nothing and fails as GENERATOR.
+  const genFault = r.verdict === "AGREE" && String(r.why ?? "").startsWith("checker refused; oracle faulted");
+  if (r.verdict === "AGREE" && !genFault) continue;
+  rows.push({ verdict: genFault ? "GEN-FAULT" : String(r.verdict), cell, tuple: cell.slice(3), msg: messageOf(cell) });
 }
 rows.sort((a, b) => (a.verdict + a.tuple).localeCompare(b.verdict + b.tuple));
 

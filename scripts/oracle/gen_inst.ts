@@ -110,7 +110,9 @@ function test(t: Tuple, u: string, arms: string[], ind: string): string[] {
     case "nullchk":
       return [`${ind}if ${u} != null { print("some") } else { print("none") }`];
     case "fieldread": {
+      // An instance with no record arm has no field to read: it prints its fallback directly.
       const rec = arms.filter((a) => a !== "null" && a !== "i32" && a !== "string" && a !== "f64");
+      if (rec.length === 0) return [`${ind}print(${name("other")})`];
       return [ind + [...rec.map((a, i) => `${i ? "else " : ""}if ${u} is ${a} { print(${u}.a) }`), `else { print(${name("other")}) }`].join(" ")];
     }
   }

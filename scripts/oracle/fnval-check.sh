@@ -12,13 +12,14 @@
 # Without `--gate` it reports and exits 0. `--gate` is the gate.sh row, rep-fuzz-check.sh's
 # contract over the axis tuples: the failing cells known.txt does not track, as `CLASS<TAB>tuple`,
 # must EQUAL scripts/oracle/fnval-baseline.txt. A NEW line is a regression, a STALE one a fix to
-# graduate. Only REJECT (an emit refusal) may be baselined: a MISMATCH, TRAP or INVALID-WASM is a
-# clause-1 find, filed and tracked in known.txt or fixed. A CHECK cell (a check refusal of a
-# program the oracle runs) is not baselined; their share is capped at FNVAL_CHECK_MAX_PCT.
+# graduate. Only REJECT (an emit refusal) may be baselined: a MISMATCH, TRAP, INVALID-WASM or
+# GENERATOR (a cell both sides refuse, a template fault) is a find, filed and tracked in known.txt
+# or fixed. A CHECK cell (a check refusal of a program the oracle runs) is not baselined; their
+# share is capped at FNVAL_CHECK_MAX_PCT.
 # `--write-baseline` rewrites the baseline from this run, refusing while an unsound line is new.
 # `--nightly` (fuzz-nightly.yml, with `--set all --compose N --seed S`) has no baseline: it fails on
-# a MISMATCH, TRAP or INVALID-WASM cell known.txt does not track, or on a shape rule matching past
-# max(2n, n + 4) of its last reading `n`, and reports the rest.
+# a MISMATCH, TRAP, INVALID-WASM or GENERATOR cell known.txt does not track, or on a shape rule
+# matching past max(2n, n + 4) of its last reading `n`, and reports the rest.
 # Exit 0 green, 1 red, 2 on setup failure. Requires a fresh seed (scripts/refresh-compiler.sh).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -79,7 +80,7 @@ deno run -A scripts/oracle/fnval_report.ts "$WORK/cases" "$WORK/out" "$WORK/verd
   --tsv "$WORK/failing.tsv" --classes "$WORK/classes.tsv" --gen "$GEN" | tee "$WORK/report.txt"
 [ "${PIPESTATUS[0]}" = 0 ] || exit 2
 if [ "$NIGHTLY" = 1 ]; then
-  unsound=$(grep -E $'^(MISMATCH|TRAP|INVALID-WASM)\t' "$WORK/classes.tsv" || true)
+  unsound=$(grep -E $'^(MISMATCH|TRAP|INVALID-WASM|GENERATOR)\t' "$WORK/classes.tsv" || true)
   echo "fnval nightly: composition seed $GSEED, $(grep -c . "$WORK/classes.tsv" || true) failing cell(s) known.txt does not track"
   rc=0
   if [ -n "$unsound" ]; then
