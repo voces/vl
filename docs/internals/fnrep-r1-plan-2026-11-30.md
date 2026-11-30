@@ -107,6 +107,15 @@ with `widenLitTy` applied to **both sides**, never by comparing the unit's `TyFu
 written: a literal-widened s must find an `i32` unit. It is keyed **new** by (member, instance
 key) at the hook. Missing means no unit exists.
 
+**Open framed keys.** INST-P4's substitution census (branch `inst-p4-ty-census`, master
+`296145af`) finds 23,727 (node, instance) pairs in 2,212 programs whose substituted type stays
+open, 95% of them function-typed. Half sit under an open framed instance key: a hole function
+argument keys the instance at its open arrow (`?m1.0=(_, _) => _`), and the closed twin key is
+computed but not emitted. `inst(m, s)` misses those units, so it reads the pair as missing. R1
+prints each missing pair whose member has a unit at an open key as `openkey`, apart from `inst`,
+`stub` and `open`, and its first run compares the `open` and `openkey` populations with INST-P4's
+by program. 23 of the 25 compiling F1c rows sit in that group, 18 under an open key (INST-P4).
+
 ### 4.2 Signatures
 
 `s` is an interned id of the call's sealed, literal-widened `TyFunc` (design §1.1): the parameter
@@ -170,7 +179,7 @@ flag → `Direct`; members none capturing, no extern or open flag → `Tag(n)`; 
 fnrep class <id> places=<kind>:<n>,… members=<name>,… S=<sig>;… rep=<direct|tag:n|closure> k=<k> today=<tag:n,closure:n,bundle:n> inst=<n> stub=<n> open=<n> verdict=<lost,mixed-today,sig2,demote,promote,env,mixed>
 fnrep lost class=<id> place=<key> today-set=<names> missing=<names> at=<file:line>
 fnrep kind <param|local|result|global|field|element|map|arm|env|cell> classes=<n> sig2=<n> demote=<n> lost=<n>
-fnrep summary classes=<n> direct=<n> tag=<n> closure=<n> bundle=<n> inst=<n> stub=<n> open=<n> open-classes=<n> open-programs=<n> lost=<n> demote=<n> promote=<n> env=<n> mixed=<n>
+fnrep summary classes=<n> direct=<n> tag=<n> closure=<n> bundle=<n> inst=<n> stub=<n> open=<n> openkey=<n> open-classes=<n> open-programs=<n> lost=<n> demote=<n> promote=<n> env=<n> mixed=<n>
 ```
 
 A class row is printed only for a class with a call through a value or a container place. Other
