@@ -9,6 +9,8 @@ import { i32ListHas } from "./listutil"
 // builder, and trap order (rule 9) with the first pass that moves a check. Until steps I2-I7
 // build them, the arms for records, lists, casts, tags, maps and closures have no input.
 import {
+  cloSigsAgree,
+  cloSlotClass,
   IrFn,
   IrNode,
   OImm,
@@ -205,7 +207,11 @@ import {
   repTyIsLoneStrLit,
   repTyOf,
 } from "./emit_rep"
-import { sHeapIdx } from "./emit_state"
+import { VKind, cloSigKeys, sHeapIdx } from "./emit_state"
+import { cloSigTypeIdxAt } from "./emit_fn_ret_kinds"
+import { cloSigKeyExt } from "./emit_classify"
+import { sigParamKindAt, sigTakesParams } from "./emit_closure_callee"
+import { sigKeyRetIsVoid, sigKeyRetKind } from "./emit_sig_tokens"
 import {
   boxListRetag,
   boxRetag,
@@ -690,6 +696,13 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       uses(r.crArgs, at)
       if !(repNodeAt(opRep(r.crFn)) is RClosure) {
         return fail(2, at, "call_ref of a non-closure")
+      }
+      if !cloKeyAgrees(cloSigKeyOfIdx(r.crSig), opRep(r.crFn)) {
+        return fail(2, at, "a call_ref calls at its closure's own signature")
+      }
+      const rk = cloSigKeyOfIdx(r.crSig)
+      if rk != "" && !r.crVoid && dst >= 0 && !cloKindAgrees(sigKeyRetKind(rk), dst) {
+        return fail(2, at, "a call_ref's value is at its signature's result")
       }
       0
     }
@@ -2053,6 +2066,9 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       uses(r.mcEnv, at)
       if dst >= 0 && !(repNodeAt(dst) is RClosure) {
         return fail(2, at, "a closure of a non-closure rep")
+      }
+      if dst >= 0 && !cloFeAgrees(r.mcFn, dst) {
+        return fail(2, at, "a closure is built at its function's own signature")
       }
       0
     }
@@ -3793,6 +3809,7 @@ function vfNicheTakes(r: i32, v: i32): boolean {
 // Whether a value of rep `src` stands where rep `dst` is asked: both are stored at the valtype the
 // builder noted for them (`irRepValtype`).
 function vfStoresAs(dst: i32, src: i32): boolean {
+  if !cloSigsAgree(dst, src) { return false }
   const a = vf.irRepValtype[dst] ?? []
   const c = vf.irRepValtype[src] ?? []
   if a.length > 0 && u8sSame(a, c) { return true }
@@ -4177,4 +4194,41 @@ function cloRepOrNullable(r: i32, nul: boolean): boolean {
 function tagIdBoxed(r: i32): boolean {
   const n = repNodeAt(r)
   return n is RNullable && n.rnDisc == 4 && repPrim(n.rnInner) == "i32"
+}
+
+// Whether `$fnsig` key `key` calls at closure rep `rep`'s signature: its arity, void-ness and each
+// scalar slot's valtype class (`cloSlotClass`). An empty key, or a rep that is no closure, agrees.
+function cloKeyAgrees(key: string, rep: i32): boolean {
+  const n = repNodeAt(rep)
+  if key == "" || !(n is RClosure) { return true }
+  if !sigTakesParams(key, n.rcParams.length) { return false }
+  if sigKeyRetIsVoid(key) != n.rcVoid { return false }
+  let i = 0
+  while i < n.rcParams.length {
+    if !cloKindAgrees(sigParamKindAt(key, i), n.rcParams[i]) { return false }
+    i = i + 1
+  }
+  return n.rcVoid || cloKindAgrees(sigKeyRetKind(key), n.rcRet)
+}
+
+// Whether function slot `fe`'s closure is built at closure rep `rep`'s signature.
+function cloFeAgrees(fe: i32, rep: i32): boolean {
+  return cloKeyAgrees(cloSigKeyExt(fe), rep)
+}
+
+function cloKindAgrees(k: VKind | null, r: i32): boolean {
+  const c = cloSlotClass(r)
+  if k == null || c < 0 { return true }
+  const kc = if k == "i32" { 1 } else if k == "i64" { 2 } else if k == "f32" { 3 } else if k == "f64" { 4 } else if k == "v128" { 5 } else { 0 }
+  return kc == c
+}
+
+// The `$fnsig` key whose functype is type index `ti`, or "".
+function cloSigKeyOfIdx(ti: i32): string {
+  let i = 0
+  while i < cloSigKeys.length {
+    if cloSigTypeIdxAt(i) == ti { return cloSigKeys[i] }
+    i = i + 1
+  }
+  return ""
 }
