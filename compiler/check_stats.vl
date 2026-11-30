@@ -1,10 +1,24 @@
 // The checker's cost facts for `$VL_CHECK_COST`: each full check pass the build ran, by cause, and
 // the type arena's size beside its structurally distinct rows: by children as minted, the share
 // hash-consing can merge, and by children read through solved holes; and each literal binding's
-// adoption, kept or undone (the one fact the oracle takes from the checker, D2996).
+// adoption, kept or undone, and each function with an unwritten parameter or result type, at the
+// type it checked at (the two facts the oracle takes from the checker, D2996).
 // Computed only when the host asks, after the compile; nothing in a build reads it.
 
-import { i32ToStr, letNameAt } from "./ast"
+import {
+  FuncDecl,
+  P,
+  Param,
+  fnNameIsLambda,
+  funcDeclNodes,
+  i32ToStr,
+  letNameAt,
+  nodeAt,
+} from "./ast"
+import { moduleDeclOf } from "./bind"
+import { nodeStartTok } from "./fmt_util"
+import { nodeTyIxOf } from "./check_node_tys"
+import { moduleNameTyOf } from "./check_scopes"
 import { nodeLineOf } from "./check_capture_loss"
 import { recAdProg } from "./check_rec_adopt_rows"
 import {
@@ -24,6 +38,7 @@ import {
   tyElemMinted,
   tyElemOf,
   tyInternStale,
+  tyToStr,
   tyKeyMinted,
   tyKeyOf,
   tyValMinted,
@@ -110,7 +125,33 @@ export function checkStatsCount(): i32 {
   for d in recAdProg.noAdopt.keys() {
     csRows.push("adopt undone " + i32ToStr(nodeLineOf(d)) + " " + letNameAt(d))
   }
+  for d in funcDeclNodes {
+    csFnTyRow(d)
+  }
   return csRows.length
+}
+
+// The `fnty <line> <col> <name> <type>` row of function `d` when a parameter or its result is
+// unwritten: a module function's checked type, else the type of its node; a lambda is `<lambda>`.
+function csFnTyRow(d: i32) {
+  const n = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(n is FuncDecl) { return 0 }
+  let hole = n.fnRet < 0
+  for p in n.fnParams {
+    const pn = if p >= 0 && p < P.nodes.length { nodeAt(p) } else { null }
+    if pn is Param && pn.parType < 0 { hole = true }
+  }
+  if !hole { return 0 }
+  const lam = fnNameIsLambda(n.fnName)
+  const t = if !lam && moduleDeclOf(n.fnName) == d { moduleNameTyOf(n.fnName) } else { nodeTyIxOf(d) }
+  if t < 0 || t >= T.tys.length || !(tyAt(t) is TyFunc) { return 0 }
+  const tk = nodeStartTok(d)
+  if tk < 0 || tk >= P.toks.length { return 0 }
+  const name = if lam { "<lambda>" } else { n.fnName }
+  csRows.push(
+    "fnty " + i32ToStr(P.toks[tk].line) + " " + i32ToStr(P.toks[tk].col) + " " + name + " " + tyToStr(t),
+  )
+  return 0
 }
 
 export function checkStatsLen(i: i32): i32 {
