@@ -3,6 +3,13 @@
 // instance. Roots are the generic pass's closed calls; an instance's own closed calls enqueue.
 
 import { unionPinReadTy } from "./check_union_inst"
+import {
+  instReadFn,
+  instReadOn,
+  instSrcNote,
+  instSrcOf,
+  instSrcReset,
+} from "./inst_src"
 import { handBackCalledWiderIx } from "./check_fn_tag"
 import {
   regionCandidates,
@@ -533,12 +540,6 @@ let ekRetWide: {[i32]: i32} = Map()
 let ekKids: {[string]: i32[]} = Map()
 // Node → [key, type, key, type, ...] over every elaborated instance.
 export let elabNodeTys: {[i32]: i32[]} = Map()
-// Answered `elabNodeTyAt` reads by source (`INST_*`), this compile.
-export let elabInstSrcN: i32[] = [0, 0, 0, 0]
-// Node `ix`'s elaboration type at instance `k`, the read `elabNodeTyAt` makes once the emitter
-// installs `tyAtElabIn` (which answers as `elabNodeTy` does) and sets `elabInstReadOn`.
-export let elabInstReadFn: (ix: i32, k: i32) => i32 = elabInstReadNone
-export let elabInstReadOn = false
 // Which nodes `elabNodeTys` and `elabNodeNarrowed` hold a row for, by node (`elabRowNote`), so a
 // reader asks a column rather than a map. A negative key is the maps' alone.
 let elabTyRowCol: boolean[] = []
@@ -13443,8 +13444,7 @@ export function elabRun() {
   elabWalkKeys = []
   elabSlotKeys = Map()
   elabNodeTys = Map()
-  elabInstSrcN = [0, 0, 0, 0]
-  elabInstReadOn = false
+  instSrcReset()
   ekResult = []
   ekByValues = []
   elabTyRowCol = []
@@ -20699,12 +20699,15 @@ export function elabNodeTyAt(ix: i32, fnIx: i32): i32 {
   if ct >= 0 { return ct }
   // An open argument the frame's own key does not type reads at the instance its callee reaches,
   // at module scope and in a function alike (D17679).
-  const fk = if fnIx >= 0 { elabFrameKey(fnIx) } else { -1 }
+  // The frame being read reads at its explicit instance, any other at the key its position
+  // derives; each answered read is counted by its source (`inst_src.vl`).
+  const now = if fnIx >= 0 { nodeTyInstOf(fnIx) } else { -2 }
+  const fk = if fnIx < 0 { -1 } else if now != -2 { now } else { elabKeyAt(fnIx) }
   const ak = elabKeyAtPos(monoArgInstFe.get(ix) ?? -1)
   const k = if fk != -1 { fk } else { ak }
-  const t0 = if k >= 0 { elabInstRead(ix, k) } else if k == -1 { elabRootCallTy(ix) } else { -1 }
-  const t = if t0 < 0 && k != ak && ak >= 0 { elabInstRead(ix, ak) } else { t0 }
-  if t >= 0 { elabInstSrcNote(elabInstSrcOf(fnIx, fk, k, t0)) }
+  const t0 = if k < 0 { (if k == -1 { elabRootCallTy(ix) } else { -1 }) } else if instReadOn { instReadFn(ix, k) } else { elabNodeTy(ix, k) }
+  const t = if t0 >= 0 || k == ak || ak < 0 { t0 } else if instReadOn { instReadFn(ix, ak) } else { elabNodeTy(ix, ak) }
+  if t >= 0 { instSrcNote(instSrcOf(fnIx, fk, k, t0)) }
   if t >= 0 || ix < 0 || ix >= P.nodes.length { return t }
   const n = nodeAt(ix)
   if n is LetDecl && n.letType < 0 && n.letInit >= 0 {
@@ -20714,42 +20717,6 @@ export function elabNodeTyAt(ix: i32, fnIx: i32): i32 {
     return elabHolePinLetTyAt(ix, fnIx)
   }
   return -1
-}
-
-// Frame `fnIx`'s instance key: the explicit instance when it is the frame being read, else the
-// key its position derives (another function's frame, or a read before mono enters one).
-function elabFrameKey(fnIx: i32): i32 {
-  const now = nodeTyInstOf(fnIx)
-  return if now != -2 { now } else { elabKeyAt(fnIx) }
-}
-
-// Where `elabNodeTyAt`'s instance came from: the frame being read, another function's frame (or a
-// read before mono enters one), the instance an argument's callee reaches (D17679), or the root.
-export const INST_FRAME = 0
-export const INST_OTHER_FN = 1
-export const INST_ARG_CALLEE = 2
-export const INST_ROOT = 3
-
-// The source of an answered read of `elabNodeTyAt` in function `fnIx` (frame key `fk`, key `k`,
-// first answer `t0`): a fallback to the argument's callee instance when the first key gave none.
-function elabInstSrcOf(fnIx: i32, fk: i32, k: i32, t0: i32): i32 {
-  if t0 < 0 || fk == -1 && k >= 0 { return INST_ARG_CALLEE }
-  if fk == -1 { return INST_ROOT }
-  return if nodeTyInstOf(fnIx) != -2 { INST_FRAME } else { INST_OTHER_FN }
-}
-
-function elabInstSrcNote(src: i32) {
-  if src >= 0 && src < elabInstSrcN.length {
-    elabInstSrcN[src] = elabInstSrcN[src] + 1
-  }
-  return 0
-}
-
-function elabInstReadNone(_ix: i32, _k: i32): i32 { return -1 }
-
-// `elabNodeTyAt`'s read of node `ix` at instance `k`: the installed reader, else `elabNodeTy`.
-function elabInstRead(ix: i32, k: i32): i32 {
-  return if elabInstReadOn { elabInstReadFn(ix, k) } else { elabNodeTy(ix, k) }
 }
 
 // Whether annotation `ann` is the literal solve's pin of an open hole, which names no type of
