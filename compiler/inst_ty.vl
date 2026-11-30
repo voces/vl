@@ -1,7 +1,7 @@
 // `inst_ty.vl` — one reader of a node's type at an elaboration instance (INST I1): `tyAt`, and under
-// a mono frame `tyAtIn`. They answer from today's producers in a fixed order, each a named arm the
-// substitution reader (I2) shrinks. Under a frame a closed type the frame already reads stands, so
-// only a read the frame leaves open takes the instance's type.
+// a mono frame `tyAtIn`, which every frame read goes through. Each answers today's producer;
+// `tyAtWould*` is the order I2 gives every reader family at once, which the census measures
+// against today's answer and no reader takes yet.
 
 import {
   nodeTyFrameRead,
@@ -14,12 +14,14 @@ import { FuncDecl, P, nodeAt } from "./ast"
 import { elabTyClosed } from "./check_elab_cap"
 import { tyHasTyVar } from "./tyquery"
 
-// The producer an arm names: a frame's closed read, the elaboration's closed record, its
-// derivation from the template (`elabNodeTy`), and the frame's or column's read left open.
+// The producer an arm names: a frame's closed read, a hole function's frame read (I3's), the
+// elaboration's closed record, its derivation from the template (`elabNodeTy`), and the frame's
+// or column's read left open.
 export const TYAT_FRAME = 0
-export const TYAT_ELAB = 1
-export const TYAT_SUBST = 2
-export const TYAT_COLUMN = 3
+export const TYAT_HOLE_FN = 1
+export const TYAT_ELAB = 2
+export const TYAT_SUBST = 3
+export const TYAT_COLUMN = 4
 
 // `tyAtOpen`'s answers by type, kept while no type is mutated in place; one compile's.
 let tyAtOpenMemo: {[i32]: boolean} = Map()
@@ -41,30 +43,29 @@ export function tyAtArm(ix: i32, inst: i32): i32 {
   return TYAT_COLUMN
 }
 
-// Node `ix`'s type in mono frame `fx` of instance `inst`, the read under a frame: the frame's read
-// where it is closed or the instance is a hole function's (I3's), else the elaboration's closed
-// record, else its derivation, else that read.
-export function tyAtIn(ix: i32, inst: i32, fx: i32): i32 {
-  const f = nodeTyFrameRead(ix, fx)
-  if !tyAtDeclaredInst(inst) || f >= 0 && !tyAtOpen(f) { return f }
-  const e = tyAtElab(ix, inst)
-  const t = if e >= 0 { e } else { tyAtSubst(ix, inst) }
-  if t < 0 { return f }
-  tyAtMoved = tyAtMoved + 1
-  return t
+// Node `ix`'s type in mono frame `fx` of instance `inst`: the frame's read, which every read under
+// a frame answers today.
+export function tyAtIn(ix: i32, _inst: i32, fx: i32): i32 {
+  return nodeTyFrameRead(ix, fx)
 }
 
-// How many reads `tyAtIn` answered from the elaboration over the frame's open read, this compile.
-export let tyAtMoved = 0
+// What I2's order answers node `ix` in frame `fx` of instance `inst`: the arm `tyAtWouldArm`
+// names.
+export function tyAtWouldIn(ix: i32, inst: i32, fx: i32): i32 {
+  const a = tyAtWouldArm(ix, inst, fx)
+  if a == TYAT_ELAB { return tyAtElab(ix, inst) }
+  if a == TYAT_SUBST { return tyAtSubst(ix, inst) }
+  return nodeTyFrameRead(ix, fx)
+}
 
-// Which producer `tyAtIn` answers node `ix` in frame `fx` of instance `inst` from.
-export function tyAtArmIn(ix: i32, inst: i32, fx: i32): i32 {
+// I2's order under a frame: the frame's read where it is closed, or where the instance is a hole
+// function's, else the elaboration's closed record, else its derivation, else the read left open.
+export function tyAtWouldArm(ix: i32, inst: i32, fx: i32): i32 {
   const f = nodeTyFrameRead(ix, fx)
-  if inst < 0 || f >= 0 && !tyAtOpen(f) {
-    return if f >= 0 { TYAT_FRAME } else { TYAT_COLUMN }
-  }
-  if tyAtElab(ix, inst) >= 0 { return TYAT_ELAB }
-  if tyAtSubst(ix, inst) >= 0 { return TYAT_SUBST }
+  if f >= 0 && !tyAtOpen(f) { return TYAT_FRAME }
+  if inst >= 0 && !tyAtDeclaredInst(inst) { return TYAT_HOLE_FN }
+  if inst >= 0 && tyAtElab(ix, inst) >= 0 { return TYAT_ELAB }
+  if inst >= 0 && tyAtSubst(ix, inst) >= 0 { return TYAT_SUBST }
   return TYAT_COLUMN
 }
 
@@ -77,11 +78,11 @@ function tyAtDeclaredInst(inst: i32): boolean {
   return f is FuncDecl && f.fnTyParams.length > 0
 }
 
-// Makes frame reads answer through `tyAtIn`, once the elaboration has run.
+// Makes frame reads answer through `tyAtIn` under the frame's instance, once the elaboration has
+// run.
 export function tyAtInstall() {
   tyAtOpenMemo = Map()
   tyAtOpenEpoch = tyMutEpoch
-  tyAtMoved = 0
   nodeTyInstKeyFn = elabKeyAt
   nodeTyInstReadFn = tyAtIn
   return 0
