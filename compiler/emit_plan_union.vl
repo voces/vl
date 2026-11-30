@@ -5,6 +5,12 @@
 
 import { armMisarmedOf } from "./emit_arm_lead"
 import {
+  recArmDeliveredTy,
+  recArmMisarmedBoxText,
+  recArmOf,
+} from "./check_union_arm"
+import { recordHeapOfTy } from "./emit_shape_intern"
+import {
   ArrayLit,
   BinExpr,
   Call,
@@ -2224,7 +2230,7 @@ export function holeBoxPlanOf(exprIx: i32, unionTy: i32, fnIx: i32): HoleBox {
   // below box once, as legacy's ladder reaches them past its if rung (`unionCoerceIfArmOf`).
   if bare is IfStmt && !ifJoinAdaptsScalar(bareIx, fnIx) {
     const iv = recArmPlainOf(unionTy, exprIx, fnIx)
-    return if iv >= 0 { holeBox("rec", iv, -1) } else { ladder }
+    return if iv >= 0 { recBoxPlan(iv, unionTy, exprIx) } else { ladder }
   }
   // `emitUnionBoxArgGo`'s map-get rung: a map read delivers its miss as the union's own box. A
   // read of no union value, which that rung leaves to the ladder, takes the rungs below, as
@@ -2266,7 +2272,7 @@ export function holeBoxPlanOf(exprIx: i32, unionTy: i32, fnIx: i32): HoleBox {
   }
   // `emitUnionArmValueBox`'s two plain rungs: a record boxed as itself under its arm.
   const rv = recArmPlainOf(unionTy, exprIx, fnIx)
-  if rv >= 0 { return holeBox("rec", rv, -1) }
+  if rv >= 0 { return recBoxPlan(rv, unionTy, exprIx) }
   // `emitUnionCoerceRecord`'s literal rung: an object literal built as the arm the union's
   // context picks for it (`emitUnionBoxAs`).
   // Reached only where `emitUnionArmValueBox` declines: a literal with no variant of its own.
@@ -2305,7 +2311,7 @@ export function holeBoxPlanOf(exprIx: i32, unionTy: i32, fnIx: i32): HoleBox {
     && !nodeTyIsNullable(bareIx)
     && !tyBearsNull(nodeTyAt(bareIx, fnIx))
   ) {
-    return holeBox("rec", sv, -1)
+    return recBoxPlan(sv, unionTy, exprIx)
   }
   // `emitUnionCoerceRecord`'s copy rungs: a record at another row, copied field by field onto the
   // arm it matches or lands on (`emitStructExprAsVariantBox`), then boxed under that arm.
@@ -4427,4 +4433,16 @@ export function neverBinWidth(e: BinExpr, fnIx: i32): string {
   const one = if lt == TY_NEVER { rt } else if rt == TY_NEVER { lt } else { -1 }
   if one < 0 || one == TY_NEVER { return "" }
   return tyScalarBasePrim(one) ?? ""
+}
+
+// The plan boxing record `exprIx` as itself under variant `vi` of `unionTy`, refused where the
+// arm the union's rule assigns its declared type (`recArmOf`) is another arm: the box would carry
+// the heap's arm and every test of the union would answer by layout (D18089).
+function recBoxPlan(vi: i32, unionTy: i32, exprIx: i32): HoleBox {
+  const arm = recArmOf(recArmDeliveredTy(unwrapParen(exprIx), -1), unionTy)
+  const h = if arm >= 0 { recordHeapOfTy(arm) } else { -1 }
+  if h >= 0 && vi >= 0 && vi < uTags.length && variantHeap(vi) != h {
+    emitFailAt("emitProgram: " + recArmMisarmedBoxText(arm, unionTy), exprIx)
+  }
+  return holeBox("rec", vi, -1)
 }
