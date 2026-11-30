@@ -10,15 +10,16 @@
 # gen_fnval.ts (function values); it has no `--compose`, and no gate row yet.
 #
 # Without `--gate` it reports and exits 0. `--gate` is the gate.sh row, rep-fuzz-check.sh's
-# contract over the axis tuples: the failing cells known.txt does not track, as `CLASS<TAB>tuple`,
+# contract over the axis tuples: the failing cells known/ does not track, as `CLASS<TAB>tuple`,
 # must EQUAL scripts/oracle/fnval-baseline.txt. A NEW line is a regression, a STALE one a fix to
 # graduate. Only REJECT (an emit refusal) may be baselined: a MISMATCH, TRAP or INVALID-WASM is a
-# find, filed and tracked in known.txt or fixed; a PARSE (a cell that does not parse) or GENERATOR
-# (one both sides refuse) is a template fault, fixed in the generator. A CHECK cell (a check refusal of a program the oracle runs) is not baselined; their
-# share is capped at FNVAL_CHECK_MAX_PCT.
+# find, filed and tracked in known/ or fixed; a PARSE (a cell that does not parse) or GENERATOR
+# (one both sides refuse) is a template fault, fixed in the generator. A CHECK cell (a check
+# refusal of a program the oracle runs) is not baselined; their share is capped at
+# FNVAL_CHECK_MAX_PCT.
 # `--write-baseline` rewrites the baseline from this run, refusing while an unsound line is new.
 # `--nightly` (fuzz-nightly.yml, with `--set all --compose N --seed S`) has no baseline: it fails on
-# a MISMATCH, TRAP, INVALID-WASM, GENERATOR or PARSE cell known.txt does not track, or on a shape rule
+# a MISMATCH, TRAP, INVALID-WASM, GENERATOR or PARSE cell known/ does not track, or on a shape rule
 # matching past max(2n, n + 4) of its last reading `n`, and reports the rest.
 # Exit 0 green, 1 red, 2 on setup failure. Requires a fresh seed (scripts/refresh-compiler.sh).
 set -uo pipefail
@@ -57,7 +58,7 @@ command -v deno >/dev/null || { echo "fnval: deno is required"; exit 2; }
 if [ "$GATE" = 1 ] && [ -f "$BASELINE" ]; then
   unsound=$(grep -vE $'^(REJECT\t|#|$)' "$BASELINE" || true)
   if [ -n "$unsound" ]; then
-    echo "fnval: only REJECT lines may be baselined; a wrong value, trap or invalid module is filed and tracked in known.txt:"
+    echo "fnval: only REJECT lines may be baselined; a wrong value, trap or invalid module is filed and tracked in known/:"
     echo "$unsound" | sed 's/^/    ! /'
     exit 1
   fi
@@ -81,17 +82,17 @@ deno run -A scripts/oracle/fnval_report.ts "$WORK/cases" "$WORK/out" "$WORK/verd
 [ "${PIPESTATUS[0]}" = 0 ] || exit 2
 if [ "$NIGHTLY" = 1 ]; then
   unsound=$(grep -E $'^(MISMATCH|TRAP|INVALID-WASM|GENERATOR|PARSE)\t' "$WORK/classes.tsv" || true)
-  echo "fnval nightly: composition seed $GSEED, $(grep -c . "$WORK/classes.tsv" || true) failing cell(s) known.txt does not track"
+  echo "fnval nightly: composition seed $GSEED, $(grep -c . "$WORK/classes.tsv" || true) failing cell(s) known/ does not track"
   rc=0
   if [ -n "$unsound" ]; then
-    echo "fnval nightly: clause-1 cell(s) no row tracks: file each and list it in known.txt:"
+    echo "fnval nightly: clause-1 cell(s) no row tracks: file each and list it in known/:"
     echo "$unsound" | sed 's/^/    ! /'
     rc=1
   fi
   # A shape rule that grew past its last reading may be absorbing a new mechanism: ablate its new
-  # cells, then file them or raise the rule's reading in known.txt.
+  # cells, then file them or raise the rule's reading in known/.
   if grep -q ' GREW$' "$WORK/report.txt"; then
-    echo "fnval nightly: shape rule(s) grew past their last reading in known.txt:"
+    echo "fnval nightly: shape rule(s) grew past their last reading in known/:"
     grep ' GREW$' "$WORK/report.txt" | sed 's/^/    ! /'
     rc=1
   fi
@@ -105,7 +106,7 @@ grep -v $'^CHECK\t' "$WORK/classes.tsv" > "$WORK/now.tsv" || true
 if [ "$WRITE" = 1 ]; then
   bad=$(grep -vE $'^REJECT\t' "$WORK/now.tsv" || true)
   if [ -n "$bad" ]; then
-    echo "fnval: not writing the baseline: these are clause-1 finds, to file and list in known.txt:"
+    echo "fnval: not writing the baseline: these are clause-1 finds, to file and list in known/:"
     echo "$bad" | sed 's/^/    ! /'
     exit 1
   fi

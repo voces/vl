@@ -47,7 +47,7 @@ As `fnval-check.sh`, with one script per generator family (`inst-check.sh` shari
 - **Fail and never baseline:** MISMATCH, TRAP, INVALID-WASM.
 - **Ratchet:** REJECT, as `CLASS<TAB>tuple` in a may-only-fall baseline.
 - **Cap:** CHECK, a check refusal of a program the oracle runs.
-- **Track:** a filed clause-1 cell lives in `known.txt` under its row.
+- **Track:** a filed clause-1 cell lives in `known/D<id>.txt`, its row's file.
 
 The oracle must narrow as the language does, so the first build PR adds what the oracle lacks:
 `is` and `match` on record width and on nominal twins. It runs the controls first and reports any
@@ -66,7 +66,7 @@ The oracle must narrow as the language does, so the first build PR adds what the
 
 1. **The generator and its pairwise set**, report-only, plus the oracle's narrowing additions.
    Every clause-1 find goes to the coordinator at once, with the shrunk program and its ablation.
-2. **The gate row** with its REJECT baseline, `known.txt` entries for what step 1 filed, and the
+2. **The gate row** with its REJECT baseline, `known/` entries for what step 1 filed, and the
    CI step.
 3. **The nightly leg**, beside fnval's.
 

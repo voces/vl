@@ -5,13 +5,14 @@
 //   deno run -A scripts/oracle/fnval_report.ts <cases> <out> <verdicts.jsonl> [--tsv FILE]
 //                                             [--classes FILE] [--gen fnval|inst]
 // `--tsv` writes `verdict<TAB>tuple<TAB>message` per failing cell, sorted. `--classes` writes
-// `CLASS<TAB>tuple` per failing cell `known.txt` does not list, sorted, in rep-fuzz-check.sh's
+// `CLASS<TAB>tuple` per failing cell `known/` does not list, sorted, in rep-fuzz-check.sh's
 // classes: REJECT (an emit refusal), INVALID-WASM, TRAP, MISMATCH (a wrong value), CHECK (a
 // check refusal of a program the oracle runs, which no baseline holds), PARSE (a cell that does not
 // parse) and GENERATOR (a cell both sides refuse): the last two are template faults.
 
 import * as fnval from "./gen_fnval.ts";
 import * as inst from "./gen_inst.ts";
+import { KNOWN_DIR, listLines } from "./lists.ts";
 
 const [cases, out, verdicts] = Deno.args;
 const flag = (n: string) => { const i = Deno.args.indexOf(n); return i >= 0 ? Deno.args[i + 1] : ""; };
@@ -36,17 +37,17 @@ function parsesNot(cell: string): boolean {
   try { return Deno.readTextFileSync(`${out}/${cell}.vl.err`).startsWith("parse error"); } catch { return false; }
 }
 
-// The cells `known.txt` files: tracked by their rows, not baselined (D18057's ruling).
+// The cells `known/` files: tracked by their rows, not baselined (D18057's ruling).
 function knownCells(): Set<string> {
-  const lines = Deno.readTextFileSync(new URL("./known.txt", import.meta.url)).split("\n");
+  const lines = listLines(KNOWN_DIR);
   return new Set(lines.map((l) => l.split("#")[0].trim()).filter((l) => CELL.test(l)));
 }
 
-// The filed shapes known.txt states as `fnval <row> <CLASS> <n> <cell-regex> [<message-regex>]`:
+// The filed shapes known/ states as `fnval <row> <CLASS> <n> <cell-regex> [<message-regex>]`:
 // a composed cell (`fc_`) is named by its seed, so its row is found by its shape, not its name; `n`
 // is the rule's last reading.
 function knownRules(): { row: string; cls: string; last: number; cell: RegExp; msg: RegExp }[] {
-  const lines = Deno.readTextFileSync(new URL("./known.txt", import.meta.url)).split("\n");
+  const lines = listLines(KNOWN_DIR);
   return lines.map((l) => l.split("#")[0].trim()).filter((l) => l.startsWith("fnval ")).map((l) => {
     const [, row, cls, last, cell, msg] = l.split(/\s+/);
     return { row, cls, last: Number(last), cell: new RegExp(cell), msg: new RegExp(msg ?? "") };
@@ -123,7 +124,7 @@ if (classes) {
   });
   const lines = rows.filter((r) => !filed(r)).map((r) => `${classOf(r.verdict, r.msg)}\t${r.cell.startsWith("fc_") ? r.cell : r.tuple}`);
   const tracked = rows.filter(filed).length;
-  console.log(`fnval: ${tracked} failing cell(s) known.txt tracks`);
+  console.log(`fnval: ${tracked} failing cell(s) known/ tracks`);
   Deno.writeTextFileSync(classes, lines.sort().join("\n") + (lines.length ? "\n" : ""));
 }
 const tsv = flag("--tsv");
