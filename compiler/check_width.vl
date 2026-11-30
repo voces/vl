@@ -57,7 +57,7 @@ import {
 } from "./check_write_scan"
 import { i32ListHas } from "./listutil"
 import { identDeclOf } from "./symbols"
-import { rowParamName } from "./check_row_param"
+import { rowParamIsSlot, rowParamName, rowParamRecordOf } from "./check_row_param"
 
 // D3992 — a wider record to a declared record parameter is legal (no field changes type) and is
 // lowered by re-checking the function with the parameter at its row slot (`check_row_param.vl`):
@@ -119,7 +119,51 @@ export function wsReset() {
   wsTpName = []
   wsTpSpell = []
   wsNoDecl = []
+  wsSlotTest = Map()
   return wsPassReset()
+}
+
+// The `is` tests and type patterns naming the record a row slot stands for, on an operand the slot
+// types: each tests the slot, so an instance tests the row it was handed (D18028).
+let wsSlotTest: {[i32]: string} = Map()
+
+// Notes test `ix` spelled `name` when operand type `objTy` holds a row slot standing for `name`.
+export function wsSlotTestNote(ix: i32, objTy: i32, name: string) {
+  if ix < 0 || wsTpName.length == 0 || !wsIsIdent(name) { return 0 }
+  const root = annTsOf(ix)
+  if root >= 0 && tsKind[root] != TS_NAME { return 0 }
+  // A bare slot is no union: its test stays exact fit (DECISIONS, D17977).
+  if objTy < 0 || objTy >= T.tys.length || tyAt(objTy) is TyVar { return 0 }
+  const slot = wsSlotFor(objTy, name)
+  if slot != "" { wsSlotTest[ix] = slot }
+  return 0
+}
+
+// The live row slot test `ix` reads as, or "" for a test `wsSlotTestNote` did not note.
+export function wsSlotTestOf(ix: i32): string {
+  const slot = wsSlotTest[ix] ?? ""
+  if slot == "" { return "" }
+  for nm in wsTpName {
+    if nm == slot { return slot }
+  }
+  return ""
+}
+
+// The row slot standing for record `name` that `t` is, or holds as a nullable's or union's member.
+function wsSlotFor(t: i32, name: string): string {
+  if t < 0 || t >= T.tys.length { return "" }
+  const tt = tyAt(t)
+  if tt is TyVar {
+    return if rowParamIsSlot(tt.tvName) && rowParamRecordOf(tt.tvName) == name { tt.tvName } else { "" }
+  }
+  if tt is TyNullable { return wsSlotFor(tt.nInner, name) }
+  if tt is TyUnion {
+    for m in tt.uMembers {
+      const s = wsSlotFor(m, name)
+      if s != "" { return s }
+    }
+  }
+  return ""
 }
 
 export function wsPassReset() {
