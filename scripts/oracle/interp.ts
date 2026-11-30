@@ -999,6 +999,11 @@ export class Interp {
       }
       case "map":
         if (!(v instanceof VMap)) return false;
+        // An `is` over an empty map, at any depth, reads the type it was built at (ruling 4.4).
+        if (exact && v.m.size === 0 && builtAt.has(v)) {
+          const bt = builtAt.get(v)!;
+          try { return this.canonTy(bt.t, bt.env) === this.canonTy(t, env); } catch { /* by value */ }
+        }
         return [...v.m.values()].every(([k, x]) => this.fits(k, t.key, env, memo, exact) && this.fits(x, t.val, env, memo, exact));
       case "rec": {
         if (!(v instanceof Rec)) return false;
