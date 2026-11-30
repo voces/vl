@@ -14,15 +14,19 @@ import {
   elabCallInstFrom,
   elabIsTyIn,
   elabKeyAt,
+  elabKeyAtPos,
+  elabKeySig,
+  elabMemberKeyAtTys,
   elabNodeTy,
   elabTyIn,
 } from "./emit_elab"
-import { nodeSrc } from "./symbols"
+import { instTemplateOf, nodeSrc } from "./symbols"
+import { fnStmts } from "./emit_state"
 import { instReadFn, instReadOn } from "./inst_src"
 import { FuncDecl, P, nodeAt } from "./ast"
 import { elabTyClosed } from "./check_elab_cap"
 import { tyHasTyVar } from "./tyquery"
-import { tyToStr } from "./check_types"
+import { T, TyFunc, tyAt as tyArenaAt, tyHasHole, tySame, tyToStr } from "./check_types"
 
 // The producer an arm names: a frame's closed read, a hole function's frame read (I3's), the
 // elaboration's closed record, its derivation from the template (`elabNodeTy`), and the frame's
@@ -218,4 +222,27 @@ function instTyIdStr(t: i32): string {
 // The instance key call `ix` reaches from instance `from`'s body (`elabCallInstFrom`), or -1.
 export function instCallKeyFrom(ix: i32, from: i32): i32 {
   return elabCallInstFrom(ix, from)
+}
+
+// The slot holding slot `fe`'s function instanced at signature `sig`: the slot the elaboration
+// keyed at `sig`'s parameters for `fe`'s template, whatever `fe`'s own instance; `fe` when `sig` is
+// open or no function type, or no such key exists and `fe`'s own signature is `sig` or unread; -1
+// when `fe`'s instance has another signature and none is keyed at `sig` (D18116).
+export function instSlotAtSig(fe: i32, sig: i32): i32 {
+  if fe < 0 || fe >= fnStmts.length { return -1 }
+  if sig < 0 || sig >= T.tys.length { return fe }
+  const f = tyArenaAt(sig)
+  if !(f is TyFunc) || tyHasTyVar(sig) || tyHasHole(sig) { return fe }
+  const tpl = instTemplateOf(fnStmts[fe])
+  const k = if tpl >= 0 { elabMemberKeyAtTys(f.fnParamTypes, tpl) } else { -1 }
+  const ks = elabKeySig(k)
+  if k >= 0 && ks >= 0 && tySame(ks, sig) {
+    let p = 0
+    while p < fnStmts.length {
+      if elabKeyAtPos(p) == k { return p }
+      p = p + 1
+    }
+  }
+  const own = elabKeySig(elabKeyAtPos(fe))
+  return if own < 0 || tySame(own, sig) { fe } else { -1 }
 }
