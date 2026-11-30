@@ -34,7 +34,7 @@ as "one reader that is subst" until A1, C2, C5, C6 and C7 are closed in the temp
   under `$VL_TY_CENSUS=1` as `[tyat] <path>: <row>` and bypasses the compile cache for it.
 - It runs after the module is final and reads what the compile leaves: the instances
   (`ekDecl`/`ekNames`/`ekTys`), each instance's node records (`elabNodeTys`), the template column as
-  the elaboration took it (`elabGenTy`), mono's frames (`elabSlotKeys` over `fnStmts`) and the clone
+  the elaboration took it (`elabGenTy`), mono's frames (each `fnStmts` slot's key, `elabKeyAtPos`) and the clone
   nodes' column (through `nodeSrc` back to the template node).
 - Per (template node `t`, key `k`): **S** = `elabSubstOpen(elabGenTy[t], k)`; **E** = the
   elaboration's record at `k`, and **R** = its reader `elabNodeTy(t, k)`; **M** = the column of a mono
@@ -100,7 +100,7 @@ the third pass, which carries every tag.
 
 Also measured:
 
-- **`is` tests** (COV-IS's D18061 shape, on #11068; unfiled: D18061): 218 (test, key) pairs in 93 programs where the
+- **`is` tests** (COV-IS's D18061 shape): 218 (test, key) pairs in 93 programs where the
   `isVarTyIx` column holds one check's concrete type (`f64[]`) and the instance's own test is another
   (`i32[]`, `never`). Subst of the column is the column, so subst cannot answer these either; the
   template's tested type must be the parameter's.
@@ -160,7 +160,7 @@ Graded by running every F1c and F2 row's witness (review §1.2) under the census
 - **D18028**: no key and no mono frame at all, plain or `-O`. One instance of a non-generic
   `f(a: A | B)`; it is not an instance-typing defect, and INST does not reach it (UNION's layout).
 - **D18002, D18003, D18020, D18040**: check rejects, so the census does not see them.
-- **D18061** (COV-IS; unfiled: D18061): the 218 `is` rows.
+- **D18061** (COV-IS): the 218 `is` rows.
 
 ## D18037's branch (COV-CALL), measured the same way
 
