@@ -200,7 +200,7 @@ with none. Run over the full product, 20,979 tuples (#11066).
 **R1's acceptance** (design §3.3, review §5.1): flag off vs on is byte-identical on the
 self-compile and the corpus; every control passes; `lost` is 0 outside `lost-allow.txt` on
 the corpus, `tests/cases` and self; and the summary and per-kind rows are reported for self, the
-corpus and the generator's product. P3's 559 `sig2` `tests/cases` files each show a `sig2` class,
+corpus and the generator's product. P3's 617 `sig2` `tests/cases` files each show a `sig2` class,
 or are listed as a disagreement between P3 and the shadow, which is read before R2.
 
 ## 8. Order of work (one PR each, after W1b)
@@ -213,6 +213,10 @@ or are listed as a disagreement between P3 and the shadow, which is read before 
    only on the distilled cells and the rest stays on demand.
 3. **The generator join** (COV-CLOS-3). Its per-tuple step column becomes R2's computed
    acceptance sets.
+4. **A value-call bench.** P3 found `bench/algorithms/lambda-hot` byte-identical under
+   all-closure (lambda lifting leaves no value call), so no bench prices FNREP's demotions. Add one
+   whose hot loop calls through a parameter, a field and a list element of a two-member set, read
+   on program fuel, before R2a.
 
 Each PR carries the `sweep` label as a compiler change. None needs a fuel ledger line, because the
 pass does not run unarmed. Say so in the PR body, with `self-compile-time.sh`'s reading as the
