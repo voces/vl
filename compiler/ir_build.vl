@@ -2,6 +2,7 @@ import { irDce } from "./ir_dce"
 import { irRecSroa } from "./ir_rec_sroa"
 import { irBce } from "./ir_bce"
 import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
+import { nodeStartTok } from "./fmt_util"
 import { UNROLL_COPIES, UnrollFact, irUnrollFact } from "./ir_unroll"
 import { cgNoteLegacy, cgRecord, cgReset, cgSeal } from "./ir_callgraph"
 import {
@@ -1316,11 +1317,18 @@ export function irPrebuildFn(fnIx: i32, fnPos: i32) {
   const gen = repNodeGen()
   const minted = synthMintCount()
   const built = build(fnIx, fnPos)
-  const ok = built == "" && emitSoftMsg == "" && repNodeGen() == gen && synthMintCount() == minted
+  const ok = built == ""
+    && emitSoftMsg == ""
+    && repNodeGen() == gen
+    && synthMintCount() == minted
   if repNodeGen() != gen { count("w1a prebuild interned a rep") }
-  if synthMintCount() != minted { count("w1a prebuild minted a synthetic global") }
+  if synthMintCount() != minted {
+    count("w1a prebuild minted a synthetic global")
+  }
   if !ok && built != "" { count("w1a prebuild declined: " + built) }
-  if !ok && built == "" && emitSoftMsg != "" { count("w1a prebuild refused: " + emitSoftMsg) }
+  if !ok && built == "" && emitSoftMsg != "" {
+    count("w1a prebuild refused: " + emitSoftMsg)
+  }
   preDigest[fnPos] = if ok { irDigest(ib) } else { "" }
   if ok { preKept[fnPos] = ib }
   claimScopeEnd(s, false)
@@ -1341,9 +1349,52 @@ function prebuildAgree(fnPos: i32, ok: boolean) {
   } else if was == "" || now == "" {
     count("w1a disagree: one side declined " + ib.irName)
   } else {
-    count("w1a disagree " + ib.irName + " " + was + " then " + now)
+    count(
+      "w1a disagree " + ib.irName + " " + was + " then " + now + firstDiff(fnPos),
+    )
   }
   return 0
+}
+
+// Where the prebuilt and the claim's IR of slot `fnPos` first part: the node index and the source
+// line each builds there.
+function firstDiff(fnPos: i32): string {
+  const k = preKept[fnPos]
+  if k == null { return "" }
+  const a = k.irNodeAt
+  const b = ib.irNodeAt
+  let i = 0
+  while (
+    i < a.length
+    && i < b.length
+    && a[i] == b[i]
+    && k.irNodeRep[i] == ib.irNodeRep[i]
+  ) {
+    i = i + 1
+  }
+  let reps = ""
+  let j = i
+  while j < i + 3 {
+    reps = reps
+      + " | "
+      + (if j < a.length { repWhat(k.irNodeRep[j]) } else { "-" })
+      + " / "
+      + (if j < b.length { repWhat(ib.irNodeRep[j]) } else { "-" })
+    j = j + 1
+  }
+  return reps
+    + " at node "
+    + i32ToStr(i)
+    + ": line "
+    + i32ToStr(atLine(if i < a.length { a[i] } else { -1 }))
+    + " then line "
+    + i32ToStr(atLine(if i < b.length { b[i] } else { -1 }))
+}
+
+function atLine(n: i32): i32 {
+  if n < 0 { return 0 }
+  const tk = nodeStartTok(n)
+  return if tk >= 0 && tk < P.toks.length { P.toks[tk].line } else { 0 }
 }
 
 // A structural digest of `f`: its node, variable and body counts, then every node's rep and
@@ -1359,17 +1410,26 @@ function irDigest(f: IrFn): string {
     h = digestMix(h, v.vKind.length)
   }
   for x in f.irBody { h = digestMix(h, x) }
-  return i32ToStr(f.irNodes.length) + "/" + i32ToStr(f.irVars.length) + "/" + i32ToStr(h)
+  return i32ToStr(f.irNodes.length)
+    + "/"
+    + i32ToStr(f.irVars.length)
+    + "/"
+    + i32ToStr(h)
 }
 
 // One step of `irDigest`'s hash, kept under 2^24 so no product overflows.
-function digestMix(h: i32, x: i32): i32 { return (h * 31 + (x & 1048575)) & 16777215 }
+function digestMix(h: i32, x: i32): i32 {
+  return (h * 31 + (x & 1048575)) & 16777215
+}
 
 function claimFn(fnIx: i32, fnPos: i32, out: u8[]): boolean {
   const gen = repNodeGen()
   const minted = synthMintCount()
   const built = build(fnIx, fnPos)
-  prebuildAgree(fnPos, built == "" && repNodeGen() == gen && synthMintCount() == minted)
+  prebuildAgree(
+    fnPos,
+    built == "" && repNodeGen() == gen && synthMintCount() == minted,
+  )
   declinePending(fnIx, built, "this function")
   if softRefused("") { return declineRefused(emitSoftMsg) }
   if claimBuildMinted(minted) { return false }
