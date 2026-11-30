@@ -241,3 +241,16 @@ Each stage proves on its own: identity where it claims identity (B0, B2), and th
    helpers, whose copies the clones carry today. B0 lists which ones the builder reads.
 3. **Whether I3 rides (b).** That is §6's recommendation. If it is ruled out, (b)'s deletion is the
    unsure ~380 lines, and the shared clone path stays for hole functions.
+
+## Rulings (coordinator, 2026-11-30)
+
+1. **I3 rides the same mechanism.** Hole instances also become a header plus a key. The deletion
+   happens only if both kinds go, and one mechanism for both is the class fix. Every report counts
+   the roughly 730 lines that move into the builder as moved, not deleted.
+2. **Headers, not re-keying.** `olTagFieldTy` gets its instance key. B0's shadow decides
+   `litKeptMemo`, `elabSpreadInner` and `builtAtKey`.
+3. **`instTy` is the single reader,** installed through I1's hooks, and never answers the open
+   column.
+4. **Staging B0 → B1 → B2 → B3,** with B0 a shadow that changes no behaviour, like W1a. Each stage
+   reports peak live memory against the 67 MiB headroom, and the self-compile's own cost, which
+   should barely move. B0's code starts after W1b lands.
