@@ -6,7 +6,12 @@ import { mapShapeOfTyPeeled } from "./emit_union_atoms"
 // into its own buffer and leaves the emitter's state as found.
 import { irEffectPure, irRhsEffect } from "./ir_effect"
 import { fnEnvIdxOf, readNarrowedBoxToNull } from "./emit_capture_frames"
-import { heapFits, recIsVariant, valtypeFits, valtypeHeapIdx } from "./ir_verify"
+import {
+  heapFits,
+  recIsVariant,
+  valtypeFits,
+  valtypeHeapIdx,
+} from "./ir_verify"
 import { rlSlotOfTyOrTwin } from "./emit_shape_rows"
 import { cloRetValSlot, fnReturnsClosure } from "./emit_classify"
 import { fnSigIsClosure } from "./emit_closure_sites"
@@ -1561,15 +1566,16 @@ function tempDefined(v: i32): boolean {
 }
 
 // Whether right-hand side `r` reads a variable no local holds yet, itself or through a temp that
-// waits on the stack to be written at its use; `depth` bounds the walk.
-function rhsReadsUnmapped(r: Rhs, depth: i32): boolean {
-  if depth > 8 { return true }
+// waits on the stack to be written at its use; `seen` holds the temps walked.
+function rhsReadsUnmapped(r: Rhs, seen: {[i32]: boolean}): boolean {
   for o in irRhsOpnds(r) {
     if !(o is OVar) || o.ov < 0 || o.ov >= lw.irVars.length { continue }
     const v = o.ov
     if v < lwStackVal.length && lwStackVal[v] || tempSlotOf(v) >= 0 { continue }
     if isTemp(v) {
-      if tempDefined(v) && rhsReadsUnmapped(tempRhs(v), depth + 1) { return true }
+      if seen.has(v) { continue }
+      seen[v] = true
+      if tempDefined(v) && rhsReadsUnmapped(tempRhs(v), seen) { return true }
     } else if varSlot(v) < 0 {
       return true
     }
@@ -1588,16 +1594,12 @@ function tempRhsWritesVar(e: i32, v: i32): boolean {
 // Marks kept, ahead of the first try, each call temp a `return` may write in its tail form
 // (`ret`), through a retag or after its effects: its `let` would hand it back for a retry.
 function keepTailCallTemps(f: IrFn) {
-  const rhsOf: {[i32]: Rhs} = Map()
-  const rets: i32[] = []
-  for n in f.irNodes {
-    if n is SLet { rhsOf[n.lDst] = n.lRhs }
-    if n is SReturn && n.rtHas && n.rtV is OVar { rets.push(n.rtV.ov) }
-  }
-  for v0 in rets {
+  const rhsOf = letRhsOf(f)
+  for v0 in returnedVars(f) {
+    const seen: {[i32]: boolean} = Map()
     let v = v0
-    let hops = 0
-    while v >= 0 && hops < 4 {
+    while v >= 0 && !seen.has(v) {
+      seen[v] = true
       const r = rhsOf[v] ?? null
       if r == null { break }
       if r is RCall || r is RCallRef {
@@ -1605,12 +1607,34 @@ function keepTailCallTemps(f: IrFn) {
         lwTempKept[v] = true
         break
       }
-      const next = if r is RRetag { r.rgV } else if r is RAfterEffects { r.aeV } else { null }
-      v = if next != null && next is OVar { next.ov } else { -1 }
-      hops = hops + 1
+      v = retPassedVar(r)
     }
   }
   return 0
+}
+
+// By temp, the right-hand side its `let` in `f` defines.
+function letRhsOf(f: IrFn): {[i32]: Rhs} {
+  const out: {[i32]: Rhs} = Map()
+  for n in f.irNodes {
+    if n is SLet { out[n.lDst] = n.lRhs }
+  }
+  return out
+}
+
+// The variables `f`'s valued returns read.
+function returnedVars(f: IrFn): i32[] {
+  const out: i32[] = []
+  for n in f.irNodes {
+    if n is SReturn && n.rtHas && n.rtV is OVar { out.push(n.rtV.ov) }
+  }
+  return out
+}
+
+// The variable a returned retag or after-effects value passes on as its tail call, else -1.
+function retPassedVar(r: Rhs): i32 {
+  const next = if r is RRetag { r.rgV } else if r is RAfterEffects { r.aeV } else { null }
+  return if next != null && next is OVar { next.ov } else { -1 }
 }
 
 // Whether a try left temps a legacy tail re-derived that no earlier try kept; each is marked kept
@@ -1688,7 +1712,7 @@ function tempAsLocal(v: i32): boolean {
   if tempNoLocal(v) { return false }
   // A read of a variable no slot holds yet (a staged `is` receiver's, mapped by `isStaged`) waits
   // for its owner on the stack.
-  if rhsReadsUnmapped(r, 0) { return false }
+  if rhsReadsUnmapped(r, Map()) { return false }
   tempOpenNote(v)
   // The `let` leaves the stack as it found it, so a value waiting on top stays on top.
   const at0 = wPos()
@@ -1741,7 +1765,9 @@ function tempNoLocal(v: i32): boolean {
   if !IR_TEMPS_AS_LOCALS || gConstExprEmit || lwNoTempLocals { return true }
   if v < 0 || v >= lw.irVars.length { return true }
   // A raw heap reference is held at its own heap whatever its type's rep names.
-  if tempNulOf(v) == 6 && !(repNodeAt(lw.irVars[v].vRep) is RRaw) { return true }
+  if tempNulOf(v) == 6 && !(repNodeAt(lw.irVars[v].vRep) is RRaw) {
+    return true
+  }
   return tempRepValtype(v).length == 0
 }
 
@@ -1762,6 +1788,7 @@ function tempSlotFor(v: i32): i32 {
 
 // The valtype temp `v`'s local takes by its rep (a plain global's read by its cell's), else empty.
 function tempRepValtype(v: i32): u8[] {
+  if v < 0 || v >= lw.irVars.length { return [] }
   const gv = tempGlobalValtype(v)
   if gv.length > 0 { return gv }
   // An atom rep typed at a lone string literal (a field's atom read) holds the atom's `i32`, not
@@ -1776,7 +1803,9 @@ function tempRepValtype(v: i32): u8[] {
 // `vt`'s (`irLowerTempBuilt`): the local holds what the writer left, as the stack would.
 function tempBuiltValtype(v: i32, vt: u8[]): u8[] {
   const h = irLowerTempBuilt(v)
-  if h < 0 || vt.length < 2 || valtypeFits(vt, builtValtype(vt, h)) { return vt }
+  if h < 0 || vt.length < 2 || valtypeFits(vt, builtValtype(vt, h)) {
+    return vt
+  }
   return builtValtype(vt, h)
 }
 
@@ -3286,7 +3315,7 @@ function litArmsAt(r: RLitArms) {
   litRecvSlot = -1
   const n = nodeAt(r.liAt)
   if !(n is IsExpr) || !litArmsPlanHolds(r, n) {
-    // A rung written at its `let` runs outside the staged receiver it was planned under
+    // A rung written at its `let` runs outside the staged receiver its plan assumes
     // (`isStaged`); the next try keeps the temps being written on the stack.
     for w in lwTempWriting {
       if w >= 0 { lwTempSkipped.push(w) }
