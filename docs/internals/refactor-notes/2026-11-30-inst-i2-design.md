@@ -1,12 +1,11 @@
-# INST I2: design — declared `<T>` instances read by substitution (draft, 2026-11-30)
+# INST I2: design — declared `<T>` instances read by substitution (2026-11-30)
 
 Review §4.2 says I2 makes a declared generic's instance a substitution: a node's type at an
 instance is the template's type with the instance's arguments substituted, and every reader takes
 it. I1 (#11106, #11125, #11135, #11156) routed the three reader families through one installed
 reader each, all still answering today's producer: frame reads (`tyAtIn`), `is` tests (`tyAtIsIn`)
 and the elaboration's per-frame read (`tyAtElabIn`). I2 flips them, for every family at once
-(coordinator ruling 2026-11-30, option 1). This note proposes how, and says what is not yet known.
-It goes to the coordinator before any code.
+(coordinator ruling 2026-11-30, option 1). This note says how, and what is not yet known. The coordinator's rulings on it are at the end.
 
 ## What the flip experiment showed
 
@@ -90,11 +89,16 @@ refusal stays until its step lands.
   its row. It should gate I3, whose hole-function instances the current oracle grades only through
   the whole program's output.
 
-## Open questions for the coordinator
+## Rulings (coordinator, 2026-11-30)
 
-1. I2-0 before I2-1: an instrument PR with no behaviour change, landing the attribution table.
-2. Mechanism 1 removes the "closed frame read stands" rule for declared instances. That moves
-   B2 and the C groups, not only S0: about 27,896 frame reads by I1b's census. I2-0 measures the
-   new population.
-3. D9073's step needs its key settled before I2 can close it. Is that CENSUS's, ahead of I2, or
-   part of I2?
+1. **I2-0 lands first:** an instrument with no behaviour change, with the reader × case table for
+   the 34 cases and the 25 guard cells. A reader that cannot take the instance's type stops the
+   work and is reported.
+2. **D9073's key is part of I2**, a step after I2-1, unless I2-0's table shows it must come first.
+   CENSUS keeps the oracle.
+3. **D18098 (D18098a), D18101, D18070 and the 7 hole-lambda traps move to INST I3** under
+   `TYAT_HOLE_FN`. Their rows' parked-on lines say so. The acceptance note marks them when
+   #11156, which edits that note, has landed.
+4. **The instance-typed oracle gates I3, not I2.**
+5. Removing "a closed frame read stands" for declared instances moves B2 and the C groups, not only
+   S0 (about 27,896 frame reads by I1b's census). I2-0 measures the new population.
