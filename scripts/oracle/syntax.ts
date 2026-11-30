@@ -54,7 +54,7 @@ export function lex(src: string): Tok[] {
         if (/[eE]/.test(src[j] ?? "") && /[-+0-9]/.test(src[j + 1] ?? "")) {
           isFloat = true;
           j += 2;
-          while (j < src.length && /[0-9]/.test(src[j])) j++;
+          while (j < src.length && /[0-9_]/.test(src[j])) j++;
         }
         push(isFloat ? "float" : "int", src.slice(i, j).replace(/_/g, ""));
       }
@@ -113,7 +113,7 @@ export function lex(src: string): Tok[] {
 
 export type Ty =
   | { k: "name"; name: string; args: Ty[] }
-  | { k: "list"; el: Ty }
+  | { k: "list"; el: Ty; ro?: boolean }
   | { k: "map"; key: Ty; val: Ty }
   | { k: "union"; arms: Ty[] }
   | { k: "rec"; fields: { name: string; ty: Ty; opt: boolean }[] }
@@ -429,7 +429,9 @@ export class Parser {
     const name = this.ident();
     if (name === "null") return { k: "null" };
     if (name === "true" || name === "false") return { k: "lit", v: name === "true" };
-    if (name === "readonly") return this.tyPostfix();
+    // A `readonly` type is its type, marked: a store of a typed list into a readonly list place
+    // converts a copy, and of a fresh literal makes a live view (D2398, D2411).
+    if (name === "readonly") { const t = this.tyPostfix(); return t.k === "list" ? { ...t, ro: true } : t; }
     const args: Ty[] = [];
     if (this.at("<") && !this.peek().nl) {
       this.i++;
@@ -503,7 +505,12 @@ export class Parser {
     const t = this.peek();
     if (t.k === "p" && ["-", "!", "~", "+"].includes(t.v)) {
       this.i++;
-      return { k: "un", op: t.v, e: t.v === "!" ? this.castChain() : this.unary() }; // E1.4: `!x is T` is `!(x is T)`
+      if (t.v !== "!") return { k: "un", op: t.v, e: this.unary() };
+      // E1.4: `!x is T` is `!(x is T)`; otherwise `!` binds tighter than `as` (D3629).
+      const at = this.i, test = this.castChain();
+      if (test.k === "is") return { k: "un", op: t.v, e: test };
+      this.i = at;
+      return { k: "un", op: t.v, e: this.unary() };
     }
     if (t.k === "p" && (t.v === "++" || t.v === "--")) {
       this.i++;
@@ -686,7 +693,7 @@ export class Parser {
             const pats: (Expr | Ty | "_")[] = [];
             do {
               if (this.eat("_")) pats.push("_");
-              else if (this.peek().k === "id" && !["null", "true", "false"].includes(this.peek().v)) pats.push(this.tyPostfix());
+              else if ((this.peek().k === "id" && !["null", "true", "false"].includes(this.peek().v)) || this.at("{")) pats.push(this.tyPostfix());
               else pats.push(this.unary());
             } while (this.eat("|"));
             if (this.at("if")) throw new Unsupported("match guard");
