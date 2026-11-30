@@ -27,4 +27,3 @@ These cells were SKIP until then; each is confirmed by the probe, which VL runs 
 
 | family | what VL does that the oracle does not | VL follows | probe |
 |---|---|---|---|
-| `join-of-map-types-of-differing-rep-is-tagged` | a join of two map types whose value reps differ is their union, tagged per arm, so `is` answers by the arm, not by the values | D2666 | `if c { ga = mkA() } else { gb = mkB() }` with `{[string]: i32}` and `{[string]: i32 \| null}` |
