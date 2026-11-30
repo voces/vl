@@ -1,0 +1,93 @@
+// FNREP R1's shadow: over every kept unit's IR, the places that hold a function value, joined by
+// the moves between them into classes, each class's members and the signatures it is called at,
+// and the rep a whole-program decision would give it, beside today's (fnrep-r1-plan). Report-only:
+// it runs only under `gFnrepShadow` and changes no byte of any output.
+import { IrFn } from "./ir"
+import { i32ToStr } from "./ast"
+import { tyReachesFuncD } from "./emit_obj_lit_fits"
+
+export let gFnrepShadow = 0
+export function setFnrepShadow(k: i32) {
+  gFnrepShadow = if k == 1 { 1 } else { 0 }
+  return 0
+}
+
+// Places by key, and the union-find over them: a place is a node, a root is a class.
+let placeKey: {[string]: i32} = Map()
+let ufParent: i32[] = []
+let unitsWalked = 0
+let holdsFnMemo: {[i32]: boolean} = Map()
+
+export function irFnrepReset() {
+  placeKey = Map()
+  ufParent = []
+  unitsWalked = 0
+  holdsFnMemo = Map()
+  return 0
+}
+
+// The place for `key`, interned as its own class the first time it is asked for.
+function placeOf(key: string): i32 {
+  const got = placeKey[key] ?? -1
+  if got >= 0 { return got }
+  const p = ufParent.length
+  ufParent.push(p)
+  placeKey[key] = p
+  return p
+}
+
+// The root of place `p`'s class, halving the path on the way.
+function find(p: i32): i32 {
+  let x = p
+  while ufParent[x] != x {
+    ufParent[x] = ufParent[ufParent[x]]
+    x = ufParent[x]
+  }
+  return x
+}
+
+// Whether a value of type `ty` holds a function at any depth: the places the pass tracks.
+function holdsFn(ty: i32): boolean {
+  if ty < 0 { return false }
+  const got = holdsFnMemo[ty]
+  if got != null { return got }
+  const r = tyReachesFuncD(ty)
+  holdsFnMemo[ty] = r
+  return r
+}
+
+function varKey(fnPos: i32, v: i32): string {
+  return "v " + i32ToStr(fnPos) + " " + i32ToStr(v)
+}
+
+// Walks unit `f`, kept at `fnStmts` slot `fnPos`, before its compaction drops the tables the
+// walk reads.
+export function irFnrepUnit(fnPos: i32, f: IrFn) {
+  unitsWalked = unitsWalked + 1
+  let i = 0
+  while i < f.irVars.length {
+    if holdsFn(f.irVars[i].vTy) { placeOf(varKey(fnPos, i)) }
+    i = i + 1
+  }
+  return 0
+}
+
+// The shadow's rows once every unit is walked.
+export function irFnrepFinish(): string[] {
+  let classes = 0
+  let p = 0
+  while p < ufParent.length {
+    if find(p) == p { classes = classes + 1 }
+    p = p + 1
+  }
+  const rows: string[] = []
+  rows.push(
+    "fnrep summary units="
+      + i32ToStr(unitsWalked)
+      + " places="
+      + i32ToStr(ufParent.length)
+      + " classes="
+      + i32ToStr(classes),
+  )
+  return rows
+}
