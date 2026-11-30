@@ -8,6 +8,10 @@ import { irEffectPure, irRhsEffect } from "./ir_effect"
 import { fnEnvIdxOf, readNarrowedBoxToNull } from "./emit_capture_frames"
 import { heapFits, recIsVariant, valtypeHeapIdx } from "./ir_verify"
 import { rlSlotOfTyOrTwin } from "./emit_shape_rows"
+import { cloRetValSlot, fnReturnsClosure } from "./emit_classify"
+import { fnSigIsClosure } from "./emit_closure_sites"
+import { paramStructIdxOf, vtKindOfParam } from "./emit_nullable_rets"
+import { cloLifted } from "./ir_lift"
 import { tyRefArrElemOf } from "./emit_map_value_slots"
 import { refRepValtype } from "./ir_verify_facts"
 import { printUnionPlan } from "./emit_fn_scans"
@@ -974,11 +978,14 @@ import {
   emitFnSpanStart,
   emitRootIx,
   emitSoftMsg,
+  fRetKind,
+  fRetVoid,
   fbEagerScratch,
   fbFrameParams,
   fnStmts,
   fnStmtsPosOf,
   fnUses,
+  fnValUsed,
   gCellIdx,
   gConstExprEmit,
   gHelpF64Rem,
@@ -1387,6 +1394,59 @@ function lwVarHeap(v: i32): i32 {
     lwVarHeaps[v] = h
   }
   return lwVarHeaps[v]
+}
+
+// Direct call `c`'s arguments, each checked against the heap type its callee declares the
+// parameter at, and its result's heap noted as the one the open temp is built at. Asked only
+// under `gIrShadow`: the callee's declared types are its cost, and only a row reader needs them.
+function lwRowCallArgs(c: RCall) {
+  if gIrShadow != 1 { return 0 }
+  let i = 0
+  while i < c.caArgs.length {
+    lwRowValid(
+      opndBuilt(c.caArgs[i]),
+      lwCalleeParamHeap(c.caCallee, i),
+      "call arg",
+    )
+    i = i + 1
+  }
+  return lwNoteBuilt(lwCalleeRetHeap(c.caCallee))
+}
+
+// Notes heap type `heap` as the one the open temp's value is built at, where no reader built it.
+function lwNoteBuilt(heap: i32) {
+  const n = lwBuiltNow.length
+  if n > 0 && lwBuiltNow[n - 1] < 0 { lwBuiltNow[n - 1] = heap }
+  return 0
+}
+
+// The heap type function `ti` declares its parameter `i` at, as its function type reads it
+// (`emitOneFuncType`: `vtKindOfParam`, `paramStructIdxOf`), or -1.
+function lwCalleeParamHeap(ti: i32, i: i32): i32 {
+  if ti < 0 || ti >= fnStmts.length { return -1 }
+  const fn = nodeAt(fnStmts[ti])
+  if !(fn is FuncDecl) || i < 0 || i >= fn.fnParams.length { return -1 }
+  const p = fn.fnParams[i]
+  return lwKindHeap(vtKindOfParam(p), paramStructIdxOf(p))
+}
+
+// The heap type function `ti` declares its result at (`emitOneFuncType`'s row arm), or -1 for a
+// void result, a closure signature's or a function value's.
+function lwCalleeRetHeap(ti: i32): i32 {
+  if (
+    ti < 0
+    || ti >= fnStmts.length
+    || ti >= fRetVoid.length
+    || ti >= fRetKind.length
+  ) {
+    return -1
+  }
+  if fRetVoid[ti] == 1 { return -1 }
+  if fnValUsed && !cloLifted(ti) && fnSigIsClosure(ti) { return -1 }
+  const fn = nodeAt(fnStmts[ti])
+  if !(fn is FuncDecl) { return -1 }
+  if fn.fnRet < 0 && fnReturnsClosure(ti) { return -1 }
+  return lwKindHeap(fRetKind[ti], cloRetValSlot(ti))
 }
 
 // The reference join legacy's plan opens valued node `at` at (`ifRefJoinOf`); `lwRowJoinOpen`
@@ -2015,6 +2075,7 @@ function call(c: RCall, tail: boolean) {
   if c.caEnv { fbRefNullStruct() }
   for a in c.caCaps { irLOpnd(a) }
   for a in c.caArgs { irLOpnd(a) }
+  lwRowCallArgs(c)
   // A call whose callee hands captures back is followed by their sets, so it is never a tail,
   // except a lifted function's call of itself (`liftSelfTail`).
   if tail && !c.caNever && (c.caWb.length == 0 || liftSelfTail(c)) {
