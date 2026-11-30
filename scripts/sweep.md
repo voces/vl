@@ -159,9 +159,16 @@ the distilled corpus. It is red when any program registers a union, struct or va
 `registerReachRows` has made the rows final. Every compile already refuses a late union row
 (`unTyKeyPushRow`); the census also counts struct and variant rows and names each producer.
 
-`sweep-gate` requires both.
+A `shared-instance` job runs `scripts/shared-instance-diff.ts` on the head seed: every import-free
+case, compiled right after each of three predecessors on one instance (two that declare the most
+of its type and field names, one seeded random), must match its compile on a fresh instance in rc,
+every diagnostic and module bytes. The LSP, the playground and the case suite reuse one instance,
+so a checker global no per-compile reset reaches is a defect there ([D18108](../docs/internals/inventory/D18108.md)).
+The gate runs every 40th case (`tests/vl_shared_instance_diff_test.ts`).
 
-A third job, `drain-order`, reports and gates nothing. It builds the head compiler with
+`sweep-gate` requires all three.
+
+Another job, `drain-order`, reports and gates nothing. It builds the head compiler with
 `ELAB_SETTLE_REVERSED` (the elaboration walks each settle's keys last first) and diffs that
 compiler's recording of `cases` and `distilled` against the head's own. Any behaviour difference is
 a decision that depends on which of two unrelated keys was walked first
