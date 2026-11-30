@@ -113,7 +113,7 @@ export function lex(src: string): Tok[] {
 
 export type Ty =
   | { k: "name"; name: string; args: Ty[] }
-  | { k: "list"; el: Ty }
+  | { k: "list"; el: Ty; ro?: boolean }
   | { k: "map"; key: Ty; val: Ty }
   | { k: "union"; arms: Ty[] }
   | { k: "rec"; fields: { name: string; ty: Ty; opt: boolean }[] }
@@ -429,7 +429,9 @@ export class Parser {
     const name = this.ident();
     if (name === "null") return { k: "null" };
     if (name === "true" || name === "false") return { k: "lit", v: name === "true" };
-    if (name === "readonly") return this.tyPostfix();
+    // A `readonly` type is its type, marked: a store of a typed list into a readonly list place
+    // converts a copy, and of a fresh literal makes a live view (D2398, D2411).
+    if (name === "readonly") { const t = this.tyPostfix(); return t.k === "list" ? { ...t, ro: true } : t; }
     const args: Ty[] = [];
     if (this.at("<") && !this.peek().nl) {
       this.i++;
