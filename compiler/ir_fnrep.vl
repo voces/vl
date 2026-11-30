@@ -170,6 +170,9 @@ import {
 import { Call, Ident, LetDecl, P, Param, i32ToStr, nodeAt } from "./ast"
 import { identDeclOf } from "./symbols"
 import { i32ListHas } from "./listutil"
+import { monoLamTplOf } from "./emit_lam_tpl"
+import { fnTagSlotMembers } from "./check_elab_cap"
+import { fnStmts, monoInstFe, monoInstOrig, monoOrigNode } from "./emit_state"
 import {
   tyElemIn,
   tyFieldIn,
@@ -226,6 +229,9 @@ let crSlot: i32[] = []
 // Container slots at a rep that is not a closure (a tagged id's bare `i32`): every list, map or
 // field of that rep shares them, so a class holding one may merge sets of unrelated lists.
 let sharedSlot: {[i32]: boolean} = Map()
+// Each instance slot's template slot (mono's registry, inverted once per compile).
+let instOrigOf: {[i32]: i32} = Map()
+let instOrigBuilt = false
 let dcCallee: i32[] = []
 let dcArity: i32[] = []
 let unitArity: {[i32]: i32} = Map()
@@ -262,6 +268,8 @@ export function irFnrepReset() {
   vcDst = []
   crSlot = []
   sharedSlot = Map()
+  instOrigOf = Map()
+  instOrigBuilt = false
   dcCallee = []
   dcArity = []
   unitArity = Map()
@@ -519,7 +527,7 @@ function opPlace(fnPos: i32, f: IrFn, o: Opnd): i32 {
 function flowVO(fnPos: i32, f: IrFn, dst: i32, o: Opnd) {
   const dP = varPlace(fnPos, f, dst)
   flow(varRep(f, dst), dP, opRep(f, o), opPlace(fnPos, f, o))
-  immCreation(dP, o)
+  immCreation(dP, o, varTy(f, dst))
   return 0
 }
 
@@ -579,13 +587,39 @@ function writeSlot(key: string, r: i32, ty: i32, fnPos: i32, f: IrFn, o: Opnd) {
   const sP = opPlace(fnPos, f, o)
   const p = slot(key, r, ty, sP)
   flow(r, p, opRep(f, o), sP)
-  immCreation(p, o)
+  immCreation(p, o, ty)
   return 0
 }
 
-function immCreation(p: i32, o: Opnd) {
-  if p >= 0 && o is OImm { creation(p, keyN("i", o.oiBits as% i32), false) }
+// Immediate `o` landing in place `p` of type `ty`: a tagged id, whose member is the set's member
+// at that id. An id the set does not hold (a null sentinel) creates nothing.
+function immCreation(p: i32, o: Opnd, ty: i32) {
+  if p < 0 || !(o is OImm) { return 0 }
+  const ms = if ty < 0 { [] } else { fnTagSlotMembers(ty, []) }
+  const id = o.oiBits as% i32
+  if id >= 0 && id < ms.length {
+    creation(p, keyN("n", monoLamTplOf(ms[id])), false)
+  } else if ms.length == 0 {
+    unkeyed("immediate in a function slot with no set")
+  }
   return 0
+}
+
+// The source declaration unit `fnStmts` slot `fe` is of (plan §4.1): an instance's template, a
+// lambda clone's template, else the slot's own declaration.
+function memberOfSlot(fe: i32): i32 {
+  if fe < 0 || fe >= fnStmts.length { return -1 }
+  if !instOrigBuilt {
+    let i = 0
+    while i < monoInstFe.length && i < monoInstOrig.length {
+      instOrigOf[monoInstFe[i]] = monoInstOrig[i]
+      i = i + 1
+    }
+    instOrigBuilt = true
+  }
+  const orig = instOrigOf[fe] ?? -1
+  const node = if orig >= 0 && orig < monoOrigNode.length { monoOrigNode[orig] } else { fnStmts[fe] }
+  return monoLamTplOf(node)
 }
 
 function opTy(f: IrFn, o: Opnd): i32 {
@@ -839,7 +873,7 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     // Creations.
     RFnId => creation(dP, keyN("t", r.fiMember), false)
     RMakeClo => {
-      creation(dP, keyN("f", r.mcFn), r.mcEnv.length > 0)
+      creation(dP, keyN("n", memberOfSlot(r.mcFn)), r.mcEnv.length > 0)
       if dP >= 0 { crSlot[crSlot.length - 1] = r.mcFn }
       let i = 0
       while i < r.mcEnv.length {
@@ -1344,6 +1378,14 @@ export function irFnrepFinish(): string[] {
   for mr in multi.keys() {
     if sharedRoot[mr] ?? false { multiShared = multiShared + 1 }
   }
+  const distinct: {[string]: boolean} = Map()
+  let members = 0
+  for m in crMember {
+    if !(distinct[m] ?? false) {
+      distinct[m] = true
+      members = members + 1
+    }
+  }
   let arityOff = 0
   let i = 0
   while i < dcCallee.length {
@@ -1361,6 +1403,8 @@ export function irFnrepFinish(): string[] {
       + i32ToStr(ufParent.length)
       + " classes="
       + i32ToStr(classes)
+      + " members="
+      + i32ToStr(members)
       + " member-classes="
       + i32ToStr(memberClasses)
       + " multi-member="
