@@ -26,7 +26,7 @@ function messageOf(cell: string): string {
 // The cells `known.txt` files: tracked by their rows, not baselined (D18057's ruling).
 function knownCells(): Set<string> {
   const lines = Deno.readTextFileSync(new URL("./known.txt", import.meta.url)).split("\n");
-  return new Set(lines.map((l) => l.split("#")[0].trim()).filter((l) => l.startsWith("fv_")));
+  return new Set(lines.map((l) => l.split("#")[0].trim()).filter((l) => /^f[vc]_/.test(l)));
 }
 
 // The gate's class of a failing cell, from its verdict and the compiler's first message.
@@ -40,15 +40,16 @@ function classOf(verdict: string, msg: string): string {
   return "TRAP";
 }
 
-const rows: { verdict: string; tuple: string; msg: string }[] = [];
+// `fv_` cells are the product's tuples, `fc_` the composed programs (`--compose`).
+const rows: { verdict: string; cell: string; tuple: string; msg: string }[] = [];
 let total = 0;
 for (const l of Deno.readTextFileSync(verdicts).split("\n").filter((l) => l.trim())) {
   const r = JSON.parse(l);
   const cell = String(r.cell);
-  if (!cell.startsWith("fv_")) continue;
+  if (!/^f[vc]_/.test(cell)) continue;
   total++;
   if (r.verdict === "AGREE") continue;
-  rows.push({ verdict: String(r.verdict), tuple: cell.slice(3), msg: messageOf(cell) });
+  rows.push({ verdict: String(r.verdict), cell, tuple: cell.slice(3), msg: messageOf(cell) });
 }
 rows.sort((a, b) => (a.verdict + a.tuple).localeCompare(b.verdict + b.tuple));
 
@@ -64,7 +65,7 @@ if (rows.length > 0) {
     if (!e.name.startsWith("fv_")) continue;
     e.name.slice(3, -3).split("-").forEach((v, i) => { const k = `${names[i]}=${v}`; all.set(k, (all.get(k) ?? 0) + 1); });
   }
-  for (const r of rows) r.tuple.split("-").forEach((v, i) => { const k = `${names[i]}=${v}`; bad.set(k, (bad.get(k) ?? 0) + 1); });
+  for (const r of rows.filter((x) => x.cell.startsWith("fv_"))) r.tuple.split("-").forEach((v, i) => { const k = `${names[i]}=${v}`; bad.set(k, (bad.get(k) ?? 0) + 1); });
   console.log("fnval: failing cells per axis value (failing / cells)");
   for (const a of names) {
     const vs = AXES[a].map((v) => `${v} ${bad.get(`${a}=${v}`) ?? 0}/${all.get(`${a}=${v}`) ?? 0}`);
@@ -74,8 +75,8 @@ if (rows.length > 0) {
 const classes = flag("--classes");
 if (classes) {
   const known = knownCells();
-  const lines = rows.filter((r) => !known.has("fv_" + r.tuple)).map((r) => `${classOf(r.verdict, r.msg)}\t${r.tuple}`);
-  const tracked = rows.filter((r) => known.has("fv_" + r.tuple)).length;
+  const lines = rows.filter((r) => !known.has(r.cell)).map((r) => `${classOf(r.verdict, r.msg)}\t${r.cell.startsWith("fc_") ? r.cell : r.tuple}`);
+  const tracked = rows.filter((r) => known.has(r.cell)).length;
   console.log(`fnval: ${tracked} failing cell(s) known.txt tracks`);
   Deno.writeTextFileSync(classes, lines.sort().join("\n") + (lines.length ? "\n" : ""));
 }
