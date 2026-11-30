@@ -1030,12 +1030,51 @@ export function fbIf(blockType: i32) {
 export function fbOpenIf() {
   wU8(OP_IF) // 0x04 if
   ctrlDepth = ctrlDepth + 1
+  noteFrameType()
   return 0
 }
 export function fbOpenBlock() {
   wU8(OP_BLOCK) // 0x02 block
   ctrlDepth = ctrlDepth + 1
+  noteFrameType()
   return 0
+}
+// By open frame depth, where its blocktype starts and that buffer's generation (`fbEnd` reads a
+// concrete ref result off it for `fbLastHeapHere`).
+let fbFrameTyAt: i32[] = []
+let fbFrameTyGen: i32[] = []
+function noteFrameType() {
+  const d = ctrlDepth - 1
+  if d < 0 { return 0 }
+  while fbFrameTyAt.length <= d {
+    fbFrameTyAt.push(-1)
+    fbFrameTyGen.push(-1)
+  }
+  fbFrameTyAt[d] = curBuf.length
+  fbFrameTyGen[d] = curBufGen
+  return 0
+}
+// The concrete heap type the frame at depth `d` results in, read off its blocktype bytes; else -1.
+function frameResultHeap(d: i32): i32 {
+  if d < 0 || d >= fbFrameTyAt.length || fbFrameTyGen[d] != curBufGen {
+    return -1
+  }
+  const at = fbFrameTyAt[d]
+  if at < 0 || at + 1 >= curBuf.length { return -1 }
+  const b = curBuf[at]
+  if b != RT_REF && b != RT_REF_NULL { return -1 }
+  // The heap type's signed LEB128, a non-negative index.
+  let h = 0
+  let shift = 0
+  let i = at + 1
+  while i < curBuf.length && shift < 28 {
+    const x = curBuf[i] as i32
+    h = h | (x & 127) << shift
+    shift = shift + 7
+    i = i + 1
+    if (x & 128) == 0 { return if (x & 64) == 0 { h } else { -1 } }
+  }
+  return -1
 }
 export function fbElse() {
   wU8(OP_ELSE) // 0x05 else
@@ -1076,6 +1115,7 @@ export function fbBlock(blockType: i32) {
 export function fbLoop(blockType: i32) {
   wU8(OP_LOOP) // 0x03 loop
   ctrlDepth = ctrlDepth + 1
+  noteFrameType()
   wU8(blockType)
   return 0
 }
@@ -1112,8 +1152,10 @@ export function fbBrOnNonNull(depth: i32) {
 }
 // end: 0x0b, closing the innermost frame (or a function body, whose depth resets per function).
 export function fbEnd() {
+  const h = frameResultHeap(ctrlDepth - 1)
   wU8(OP_END) // 0x0b end
   ctrlDepth = ctrlDepth - 1
+  if h >= 0 { noteLastHeap(h) }
   return 0
 }
 export function fbDrop() {
