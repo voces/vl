@@ -338,11 +338,14 @@ group, 37 are open in the VALUE's own type parameter (`id`'s `T` read as `[id]` 
 - A value open only in its own parameters is instanced downstream, by flow: `[...src]` meeting
   `nU<T>`'s parameter decides `id`'s instance, not the read. The clone closes it only by mono's
   substitution by name (`T` against `T`); with `id<U>` the clone leaves it open too. The shadow
-  counts such a slot as "equivalent (value-own binder, flow-instanced)", apart from "same".
+  counts such a slot as "flow-instanced (unverified)", its own column and never "same": D18116
+  shows a flow-instanced read can emit an invalid module today.
+- A read open in a hole (36 rows, un-annotated lambda parameters) is counted "I3 (hole binder)".
 - Flow-based value instancing is the checker's inference, and the input of B2/B3, where the IR reads
   the checker's instantiation facts directly; not B1's. Its witness is D18116, which emits an
   invalid module today: `const f = inc` in a generic body, then read at `(x: i64) => i64`.
-- Only a read open in the enclosing instance's own parameter is B1 item 1's: substitute the
-  instance's bindings, unify the referenced function's signature, and take that key's slot.
+- B1 drops item 1's value half (coordinator ruling 2026-11-30): one row in 81, a read open in the
+  enclosing instance's own parameter (`nested-generic-tail-recursion-void.vl`, `inner`), does not
+  pay for a rule. It is fixed in B1 only if substitution handles it with no new arm, else in B2.
 - The hazard of mono's substitution by name is pinned by D18117 (runs today and must keep running);
   the hunt for it found the checker's own capture, D18115.

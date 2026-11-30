@@ -12,16 +12,14 @@ import {
 import {
   ekDecl,
   elabCallInstFrom,
-  elabKeySig,
   elabIsTyIn,
   elabKeyAt,
   elabNodeTy,
   elabTyIn,
-  elabValueInstKey,
 } from "./emit_elab"
 import { nodeSrc } from "./symbols"
 import { instReadFn, instReadOn } from "./inst_src"
-import { FuncDecl, P, i32ToStr, nodeAt } from "./ast"
+import { FuncDecl, P, nodeAt } from "./ast"
 import { elabTyClosed } from "./check_elab_cap"
 import { tyHasTyVar } from "./tyquery"
 import { T, TyArray, TyFunc, TyMap, TyNullable, TyObj, TyUnion, TyVar, tyAt as tyArenaAt, tyToStr } from "./check_types"
@@ -177,20 +175,7 @@ export function instTyIn(ix: i32, inst: i32, fx: i32): i32 {
   if !tyAtDeclaredInst(inst) { return nodeTyFrameRead(ix, fx) }
   const e = tyAtElab(ix, inst)
   const s = if e >= 0 { e } else { tyAtSubst(ix, inst) }
-  if s >= 0 && tyHasTyVar(s) {
-    const v = instValueSig(ix, inst)
-    if v >= 0 { return v }
-  }
   return if s >= 0 { s } else { nodeTyFrameRead(ix, fx) }
-}
-
-// The closed signature of the one member instance function-holding value `ix` names under
-// instance `inst` (`elabValueInstKey`), or -1 for none, several, or one still open.
-function instValueSig(ix: i32, inst: i32): i32 {
-  const ks = elabValueInstKey(ix, inst)
-  if ks.length != 1 { return -1 }
-  const sg = elabKeySig(ks[0])
-  return if sg >= 0 && !tyHasTyVar(sg) { sg } else { -1 }
 }
 
 // `instTyIn` for the elaboration's per-frame read: the closed record in a declared instance, else
@@ -224,10 +209,6 @@ export function instTyWhy(ix: i32, inst: i32): string {
     + instTyIdStr(elabNodeTy(ix, inst))
     + " c="
     + instTyIdStr(nodeTyFrameRead(ix, -1))
-    + " v="
-    + i32ToStr(elabValueInstKey(ix, inst).length)
-    + "@"
-    + i32ToStr(inst)
 }
 
 function instTyIdStr(t: i32): string {
@@ -239,43 +220,56 @@ export function instCallKeyFrom(ix: i32, from: i32): i32 {
   return elabCallInstFrom(ix, from)
 }
 
-// Whether node `ix`'s record at instance `inst` is open only in type variables some function
-// other than template `tpl` binds: a generic function value whose instance flow picks downstream.
-// A hole (no binder) or one of `tpl`'s own parameters answers false.
-export function instTyValueOwnOnly(ix: i32, inst: i32, tpl: i32): boolean {
+// The open read at node `ix` in instance `inst`, by whose type variables its record holds:
+// INST_OPEN_OWN one of template `tpl`'s own (B1's), INST_OPEN_FLOW only other functions' (a
+// generic function value instanced downstream by flow), INST_OPEN_HOLE a hole (I3's).
+export const INST_OPEN_OWN = 0
+export const INST_OPEN_FLOW = 1
+export const INST_OPEN_HOLE = 2
+
+export function instTyOpenKind(ix: i32, inst: i32, tpl: i32): i32 {
   const t = tyAtElabRec(ix, inst)
-  if t < 0 || !tyHasTyVar(t) { return false }
-  return instTyVarsBoundElsewhere(t, tpl, 32)
+  if t < 0 || !tyHasTyVar(t) { return INST_OPEN_OWN }
+  const seen = [false, false, false]
+  instTyOpenWalk(t, tpl, 32, seen)
+  if seen[INST_OPEN_OWN] { return INST_OPEN_OWN }
+  return if seen[INST_OPEN_HOLE] { INST_OPEN_HOLE } else { INST_OPEN_FLOW }
 }
 
-function instTyVarsBoundElsewhere(ty: i32, tpl: i32, depth: i32): boolean {
-  if ty < 0 || ty >= T.tys.length { return true }
-  if depth <= 0 { return false }
+// Marks in `seen` each kind of type variable `ty` holds; past `depth` it marks OWN, which keeps
+// the slot B1's.
+function instTyOpenWalk(ty: i32, tpl: i32, depth: i32, seen: boolean[]) {
+  if ty < 0 || ty >= T.tys.length { return 0 }
+  if depth <= 0 {
+    seen[INST_OPEN_OWN] = true
+    return 0
+  }
   const t = tyArenaAt(ty)
-  if t is TyVar { return t.tvBinder >= 0 && t.tvBinder != tpl }
-  if t is TyFunc {
-    for p in t.fnParamTypes {
-      if !instTyVarsBoundElsewhere(p, tpl, depth - 1) { return false }
+  if t is TyVar {
+    const k = if t.tvBinder < 0 {
+      INST_OPEN_HOLE
+    } else if t.tvBinder == tpl {
+      INST_OPEN_OWN
+    } else {
+      INST_OPEN_FLOW
     }
-    return instTyVarsBoundElsewhere(t.fnRet, tpl, depth - 1)
+    seen[k] = true
+  } else if t is TyFunc {
+    for p in t.fnParamTypes { instTyOpenWalk(p, tpl, depth - 1, seen) }
+    instTyOpenWalk(t.fnRet, tpl, depth - 1, seen)
+  } else if t is TyArray {
+    instTyOpenWalk(t.aElem, tpl, depth - 1, seen)
+  } else if t is TyNullable {
+    instTyOpenWalk(t.nInner, tpl, depth - 1, seen)
+  } else if t is TyUnion {
+    for m in t.uMembers { instTyOpenWalk(m, tpl, depth - 1, seen) }
+  } else if t is TyObj {
+    for f in t.objFieldTypes { instTyOpenWalk(f, tpl, depth - 1, seen) }
+  } else if t is TyMap {
+    instTyOpenWalk(t.mKey, tpl, depth - 1, seen)
+    instTyOpenWalk(t.mVal, tpl, depth - 1, seen)
+  } else if tyHasTyVar(ty) {
+    seen[INST_OPEN_OWN] = true
   }
-  if t is TyArray { return instTyVarsBoundElsewhere(t.aElem, tpl, depth - 1) }
-  if t is TyNullable { return instTyVarsBoundElsewhere(t.nInner, tpl, depth - 1) }
-  if t is TyUnion {
-    for m in t.uMembers {
-      if !instTyVarsBoundElsewhere(m, tpl, depth - 1) { return false }
-    }
-    return true
-  }
-  if t is TyObj {
-    for f in t.objFieldTypes {
-      if !instTyVarsBoundElsewhere(f, tpl, depth - 1) { return false }
-    }
-    return true
-  }
-  if t is TyMap {
-    return instTyVarsBoundElsewhere(t.mKey, tpl, depth - 1)
-      && instTyVarsBoundElsewhere(t.mVal, tpl, depth - 1)
-  }
-  return !tyHasTyVar(ty)
+  return 0
 }
