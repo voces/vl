@@ -1,10 +1,192 @@
 // FNREP R1's shadow: over every kept unit's IR, the places that hold a function value, joined by
 // the moves between them into classes, each class's members and the signatures it is called at,
 // and the rep a whole-program decision would give it, beside today's (fnrep-r1-plan). Report-only:
-// it runs only under `gFnrepShadow` and changes no byte of any output.
-import { IrFn } from "./ir"
-import { i32ToStr } from "./ast"
+// it runs only under `gFnrepShadow` and changes no byte of any output. Container places are keyed
+// by rep (records by rep and kid, lists and maps by rep, box arms by box and arm rep), so moving a
+// record, list, map or box joins the places of the reps involved, never a place of its own.
+import {
+  IrFn,
+  IrNode,
+  OImm,
+  OStr,
+  OVar,
+  Opnd,
+  PStaged,
+  RAfterEffects,
+  RArmUnbox,
+  RAsHit,
+  RAsTail,
+  RAsUnion,
+  RAsgParked,
+  RAsgUnwiden,
+  RAtomEq,
+  RAtomSole,
+  RAtomStr,
+  RAtomWide,
+  RAtomic,
+  RBoxField,
+  RBoxNarrow,
+  RBundlePick,
+  RCall,
+  RCallHost,
+  RCallRef,
+  RCallRefHead,
+  RCast,
+  RCellGet,
+  RCellNew,
+  RCloTag,
+  RClosureEq,
+  RCoalAtomStr,
+  RCoalStr,
+  RCoerce,
+  RCopy,
+  RDeadNever,
+  RDeadNullTest,
+  REnvDrop,
+  REnvGet,
+  REqHelp,
+  RFieldNull,
+  RFnId,
+  RGetField,
+  RGlobalGet,
+  RHandPick,
+  RHolderPick,
+  RHoleOptBox,
+  RIdentityEq,
+  RInitProgress,
+  RIsStaged,
+  RJoinNull,
+  RListCat,
+  RListClear,
+  RListCopy,
+  RListEmpty,
+  RListEmptyArms,
+  RListEq,
+  RListFitIs,
+  RListGet,
+  RListIsAcross,
+  RListLen,
+  RListNew,
+  RListNewDefault,
+  RListPop,
+  RListPush,
+  RListPushMany,
+  RListSlice,
+  RListStage,
+  RLitArms,
+  RMaFoldInit,
+  RMakeClo,
+  RMakeList,
+  RMakeRec,
+  RMapClear,
+  RMapDelete,
+  RMapEq,
+  RMapFilter,
+  RMapFilterHead,
+  RMapGet,
+  RMapGetOr,
+  RMapHas,
+  RMapIter,
+  RMapNew,
+  RMapOp,
+  RMapSet,
+  RMemAccess,
+  RMemOp,
+  RNicheRead,
+  RNulNicheEq,
+  RNulNoneBox,
+  RNulTest,
+  RNullOf,
+  RNumCast,
+  RNumIntr,
+  RNumIs,
+  RNumUnionBin,
+  RNumUnionConvert,
+  RNumWiden,
+  ROptRead,
+  RPrimOp,
+  RPrint,
+  RPrintOpen,
+  RRawOp,
+  RRecCopyPure,
+  RRecDown,
+  RRecMember,
+  RRecordFitIs,
+  RRecover,
+  RRel,
+  RResultPick,
+  RRetNull,
+  RRetag,
+  RSharedFieldSet,
+  RSharedRead,
+  RSimd,
+  RSpread,
+  RStage,
+  RStashSet,
+  RStrOp,
+  RStrToAtom,
+  RStrToAtomStaged,
+  RStructEq,
+  RTagClo,
+  RTagIs,
+  RTagOf,
+  RTagStash,
+  RTest,
+  RToBox,
+  RTruncSat,
+  RUnionConcreteEq,
+  RUnionEq,
+  RUnionNumCrossEq,
+  RUnionStage,
+  RUnionStagedEq,
+  RUnionVariantEq,
+  RVariantChain,
+  RVariantDiscrim,
+  Rhs,
+  SArmSite,
+  SArmWrite,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SCellSet,
+  SCoalBox,
+  SDrop,
+  SEffect,
+  SForIn,
+  SGlobalSet,
+  SIf,
+  SIntSwitch,
+  SLet,
+  SListSet,
+  SLoop,
+  SRawOp,
+  SReturn,
+  SSetField,
+  SSwitch,
+  STrap,
+  irPushBodies,
+} from "./ir"
+import { Call, Ident, LetDecl, P, Param, i32ToStr, nodeAt } from "./ast"
+import { identDeclOf } from "./symbols"
 import { tyReachesFuncD } from "./emit_obj_lit_fits"
+import {
+  RAtom,
+  RBox,
+  RClosure,
+  RList,
+  RMap,
+  RNoValue,
+  RNullable,
+  RPrim,
+  RRaw,
+  RRecord,
+  RUnsup,
+  repNodeAt,
+  repNodeKids,
+  repRecordFieldNames,
+  repTyOf,
+} from "./emit_rep"
 
 export let gFnrepShadow = 0
 export function setFnrepShadow(k: i32) {
@@ -12,29 +194,77 @@ export function setFnrepShadow(k: i32) {
   return 0
 }
 
-// Places by key, and the union-find over them: a place is a node, a root is a class.
+// Places by key, and the union-find over them: a place is a node, a root is a class. A class's
+// pointee (`ufPtee`, -1 for none) is its cell content's place (plan §2, Steensgaard).
 let placeKey: {[string]: i32} = Map()
 let ufParent: i32[] = []
 let ufSize: i32[] = []
+let ufPtee: i32[] = []
 let unitsWalked = 0
 let holdsFnMemo: {[i32]: boolean} = Map()
+let repPairDone: {[string]: boolean} = Map()
+// What the walk records for the fixpoint: function creations, calls through a value, direct calls
+// (to check their arity against the callee's parameters), calls a binding devirtualized, and
+// places handed to the host.
+let crPlace: i32[] = []
+let crMember: string[] = []
+let crCapturing: boolean[] = []
+let vcPlace: i32[] = []
+let vcToday: string[] = []
+let dcCallee: i32[] = []
+let dcArity: i32[] = []
+let unitArity: {[i32]: i32} = Map()
+let dvDecl: i32[] = []
+let exPlace: i32[] = []
+// The kinds whose operand the walk could not key, each with how often (`unkeyedKinds` in first-
+// seen order), so the summary names where the shadow is blind.
+let unkeyedKinds: string[] = []
+let unkeyedN: {[string]: i32} = Map()
+// Per unit: each labelled block's out variable, the stash slots an order-stashed literal's
+// `RMakeRec` reads back, and the value the last parked store keeps.
+let labelOut: {[i32]: i32} = Map()
+let stashAt: i32[] = []
+let stashFi: i32[] = []
+let stashOp: Opnd[] = []
+let parkRep = -1
+let parkPlace = -1
 
 export function irFnrepReset() {
   placeKey = Map()
   ufParent = []
   ufSize = []
+  ufPtee = []
   unitsWalked = 0
   holdsFnMemo = Map()
+  repPairDone = Map()
+  crPlace = []
+  crMember = []
+  crCapturing = []
+  vcPlace = []
+  vcToday = []
+  dcCallee = []
+  dcArity = []
+  unitArity = Map()
+  dvDecl = []
+  exPlace = []
+  unkeyedKinds = []
+  unkeyedN = Map()
   return 0
+}
+
+function newPlace(): i32 {
+  const p = ufParent.length
+  ufParent.push(p)
+  ufSize.push(1)
+  ufPtee.push(-1)
+  return p
 }
 
 // The place for `key`, interned as its own class the first time it is asked for.
 function placeOf(key: string): i32 {
   const got = placeKey[key] ?? -1
   if got >= 0 { return got }
-  const p = ufParent.length
-  ufParent.push(p)
-  ufSize.push(1)
+  const p = newPlace()
   placeKey[key] = p
   return p
 }
@@ -49,19 +279,57 @@ function find(p: i32): i32 {
   return x
 }
 
-// Merges the classes of `a` and `b`, the smaller under the larger; answers the new root.
-function join(a: i32, b: i32): i32 {
-  const ra = find(a)
-  const rb = find(b)
-  if ra == rb { return ra }
-  if ufSize[ra] < ufSize[rb] {
-    ufParent[ra] = rb
-    ufSize[rb] = ufSize[rb] + ufSize[ra]
-    return rb
+// Merges the classes of `a` and `b`, the smaller under the larger, and then their pointees.
+function join(a: i32, b: i32) {
+  if a < 0 || b < 0 { return 0 }
+  // Pairs still to merge, in order: a merge of two pointed classes queues their pointees.
+  const ws: i32[] = [a, b]
+  let i = 0
+  while i + 1 < ws.length {
+    const ra = find(ws[i])
+    const rb = find(ws[i + 1])
+    i = i + 2
+    if (
+      ra == rb
+      || ra < 0
+      || rb < 0
+      || ra >= ufSize.length
+      || rb >= ufSize.length
+    ) {
+      continue
+    }
+    const big = if ufSize[ra] < ufSize[rb] { rb } else { ra }
+    const small = if big == ra { rb } else { ra }
+    ufParent[small] = big
+    ufSize[big] = ufSize[big] + ufSize[small]
+    const pb = ufPtee[big]
+    const ps = ufPtee[small]
+    if pb < 0 {
+      ufPtee[big] = ps
+    } else if ps >= 0 {
+      ws.push(pb)
+      ws.push(ps)
+    }
   }
-  ufParent[rb] = ra
-  ufSize[ra] = ufSize[ra] + ufSize[rb]
-  return ra
+  return 0
+}
+
+// The place of the content of the cell whose reference is in place `p`'s class.
+function pointeeOf(p: i32): i32 {
+  const r = find(p)
+  if r < 0 || r >= ufPtee.length { return -1 }
+  if ufPtee[r] < 0 {
+    const q = newPlace()
+    ufPtee[r] = q
+  }
+  return ufPtee[r]
+}
+
+function unkeyed(kind: string) {
+  const n = unkeyedN[kind] ?? 0
+  if n == 0 { unkeyedKinds.push(kind) }
+  unkeyedN[kind] = n + 1
+  return 0
 }
 
 // Whether a value of type `ty` holds a function at any depth: the places the pass tracks.
@@ -74,20 +342,807 @@ function holdsFn(ty: i32): boolean {
   return r
 }
 
-function varKey(fnPos: i32, v: i32): string {
-  return "v " + i32ToStr(fnPos) + " " + i32ToStr(v)
+// Rep `r` under its nullable, if it is one.
+function strip(r: i32): i32 {
+  const n = repNodeAt(r)
+  if n is RNullable { return n.rnInner }
+  return r
+}
+
+// Whether rep `r` is a record, list, map or box: a value whose places are its rep's, not its own.
+function isContainer(r: i32): boolean {
+  const n = repNodeAt(strip(r))
+  return n is RRecord || n is RList || n is RMap || n is RBox
+}
+
+function isBox(r: i32): boolean { return repNodeAt(strip(r)) is RBox }
+
+// Whether a value at rep `r` is a place of its own: a closure, or a scalar of a function type
+// (a tagged function id), never a container.
+function leafRep(r: i32): boolean {
+  if r < 0 || isContainer(r) { return false }
+  const s = strip(r)
+  return repNodeAt(s) is RClosure || holdsFn(repTyOf(s)) || holdsFn(repTyOf(r))
+}
+
+// The place for `key` holding a value at rep `r`, or -1 where that value is no place.
+function slot(key: string, r: i32): i32 {
+  return if leafRep(r) { placeOf(key) } else { -1 }
+}
+
+function keyN(tag: string, a: i32): string { return tag + " " + i32ToStr(a) }
+
+function keyNN(tag: string, a: i32, b: i32): string {
+  return tag + " " + i32ToStr(a) + " " + i32ToStr(b)
+}
+
+// The place of function arm `arm` of box rep `box`.
+function armPlace(box: i32, arm: i32): i32 {
+  return placeOf(keyNN("a", strip(box), arm))
+}
+
+// Joins the places two reps of one value share: field by name, element, map value, function arm.
+function joinReps(a0: i32, b0: i32) {
+  const a = strip(a0)
+  const b = strip(b0)
+  if a < 0 || b < 0 || a == b { return 0 }
+  const pk = keyNN("j", a, b)
+  if repPairDone[pk] ?? false { return 0 }
+  repPairDone[pk] = true
+  const na = repNodeAt(a)
+  const nb = repNodeAt(b)
+  if na is RList && nb is RList {
+    kidJoin(keyN("e", a), keyN("e", b), na.rlsElem, nb.rlsElem)
+  } else if na is RMap && nb is RMap {
+    kidJoin(keyN("m", a), keyN("m", b), na.rmVal, nb.rmVal)
+  } else if na is RRecord && nb is RRecord {
+    const an = repRecordFieldNames(a)
+    const bn = repRecordFieldNames(b)
+    let i = 0
+    while i < an.length && i < na.rrFields.length {
+      let j = 0
+      while j < bn.length && bn[j] != an[i] { j = j + 1 }
+      if j < bn.length && j < nb.rrFields.length {
+        kidJoin(
+          keyNN("f", a, i),
+          keyNN("f", b, j),
+          na.rrFields[i],
+          nb.rrFields[j],
+        )
+      }
+      i = i + 1
+    }
+  } else if na is RBox && nb is RBox {
+    for arm in na.rbArms {
+      if leafRep(arm) {
+        for other in nb.rbArms {
+          if other == arm { join(armPlace(a, arm), armPlace(b, arm)) }
+        }
+      }
+    }
+  }
+  return 0
+}
+
+function kidJoin(ka: string, kb: string, ra: i32, rb: i32) {
+  if leafRep(ra) && leafRep(rb) {
+    join(placeOf(ka), placeOf(kb))
+  } else {
+    joinReps(ra, rb)
+  }
+  return 0
+}
+
+// A move of a value at rep `sRep` (place `sP`, -1 for none) to one at `dRep` (place `dP`): into a
+// box joins the arm's place, out of one reads it, between containers joins their reps' places.
+function flow(dRep: i32, dP: i32, sRep: i32, sP: i32) {
+  const dBox = isBox(dRep)
+  const sBox = isBox(sRep)
+  if dBox && sBox {
+    joinReps(dRep, sRep)
+  } else if dBox {
+    if sP >= 0 { join(sP, armPlace(dRep, strip(sRep))) }
+  } else if sBox {
+    if dP >= 0 { join(dP, armPlace(sRep, strip(dRep))) }
+  } else if isContainer(dRep) || isContainer(sRep) {
+    joinReps(dRep, sRep)
+  } else if dP >= 0 && sP >= 0 {
+    join(dP, sP)
+  }
+  return 0
+}
+
+function varKey(fnPos: i32, v: i32): string { return keyNN("v", fnPos, v) }
+
+// The place of variable `v` of unit `f` at `fnPos`, or -1: a variable is a place when its type
+// holds a function and its rep is no container.
+function varPlace(fnPos: i32, f: IrFn, v: i32): i32 {
+  if v < 0 || v >= f.irVars.length { return -1 }
+  const iv = f.irVars[v]
+  if !holdsFn(iv.vTy) || isContainer(iv.vRep) { return -1 }
+  return placeOf(varKey(fnPos, v))
+}
+
+function varRep(f: IrFn, v: i32): i32 {
+  return if v >= 0 && v < f.irVars.length { f.irVars[v].vRep } else { -1 }
+}
+
+function opRep(f: IrFn, o: Opnd): i32 {
+  return match o {
+    OVar => varRep(f, o.ov)
+    OImm => o.oiRep
+    OStr => o.osRep
+  }
+}
+
+function opPlace(fnPos: i32, f: IrFn, o: Opnd): i32 {
+  return if o is OVar { varPlace(fnPos, f, o.ov) } else { -1 }
+}
+
+// Operand `o` moved into variable `dst`.
+function flowVO(fnPos: i32, f: IrFn, dst: i32, o: Opnd) {
+  return flow(
+    varRep(f, dst),
+    varPlace(fnPos, f, dst),
+    opRep(f, o),
+    opPlace(fnPos, f, o),
+  )
+}
+
+function globalRep(f: IrFn, sym: i32): i32 {
+  let i = 0
+  while i < f.irGlobalSym.length {
+    if f.irGlobalSym[i] == sym && i < f.irGlobalRep.length {
+      return f.irGlobalRep[i]
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+// The list reps a value at rep `r` may be: the list, or a box's list arms.
+function listsOf(r: i32): i32[] {
+  const s = strip(r)
+  const n = repNodeAt(s)
+  if n == null { return [] }
+  return match n {
+    RList => [s]
+    RBox => armsOf(n, true)
+    RAtom | RClosure | RMap | RNoValue | RNullable | RPrim | RRaw | RRecord | RUnsup => []
+  }
+}
+
+// The record reps a value at rep `r` may be: the record, or a box's record arms.
+function recordsOf(r: i32): i32[] {
+  const s = strip(r)
+  const n = repNodeAt(s)
+  if n == null { return [] }
+  return match n {
+    RRecord => [s]
+    RBox => armsOf(n, false)
+    RAtom | RClosure | RList | RMap | RNoValue | RNullable | RPrim | RRaw | RUnsup => []
+  }
+}
+
+// Box `b`'s list arms (`lists`) or record arms.
+function armsOf(b: RBox, lists: boolean): i32[] {
+  const out: i32[] = []
+  for a in b.rbArms {
+    const n = repNodeAt(strip(a))
+    if (lists && n is RList) || (!lists && n is RRecord) { out.push(strip(a)) }
+  }
+  return out
+}
+
+// Reads an element of the list (or box of lists) at `lRep` into `dRep`/`dP`.
+function elemRead(dRep: i32, dP: i32, lRep: i32) {
+  for l in listsOf(lRep) {
+    const n = repNodeAt(l)
+    if n is RList { flow(dRep, dP, n.rlsElem, slot(keyN("e", l), n.rlsElem)) }
+  }
+  return 0
+}
+
+function elemWrite(lRep: i32, sRep: i32, sP: i32) {
+  for l in listsOf(lRep) {
+    const n = repNodeAt(l)
+    if n is RList { flow(n.rlsElem, slot(keyN("e", l), n.rlsElem), sRep, sP) }
+  }
+  return 0
+}
+
+function mapVal(mRep: i32): i32 {
+  const n = repNodeAt(strip(mRep))
+  return if n is RMap { n.rmVal } else { -1 }
+}
+
+function valRead(dRep: i32, dP: i32, mRep: i32) {
+  const v = mapVal(mRep)
+  if v >= 0 { flow(dRep, dP, v, slot(keyN("m", strip(mRep)), v)) }
+  return 0
+}
+
+function valWrite(mRep: i32, sRep: i32, sP: i32) {
+  const v = mapVal(mRep)
+  if v >= 0 { flow(v, slot(keyN("m", strip(mRep)), v), sRep, sP) }
+  return 0
+}
+
+function fieldRead(dRep: i32, dP: i32, rec: i32, k: i32) {
+  const ks = repNodeKids(rec)
+  if k >= 0 && k < ks.length {
+    flow(dRep, dP, ks[k], slot(keyNN("f", rec, k), ks[k]))
+  }
+  return 0
+}
+
+function fieldWrite(rec: i32, k: i32, sRep: i32, sP: i32) {
+  const ks = repNodeKids(rec)
+  if k >= 0 && k < ks.length {
+    flow(ks[k], slot(keyNN("f", rec, k), ks[k]), sRep, sP)
+  }
+  return 0
+}
+
+// A field read whose field the IR does not name (a bundle pick, a shared or narrowed read): every
+// field of the record arms of `cRep` at the destination's rep.
+function fieldReadByRep(dRep: i32, dP: i32, cRep: i32, kind: string) {
+  let hit = false
+  for rec in recordsOf(cRep) {
+    const ks = repNodeKids(rec)
+    let k = 0
+    while k < ks.length {
+      if strip(ks[k]) == strip(dRep) {
+        fieldRead(dRep, dP, rec, k)
+        hit = true
+      }
+      k = k + 1
+    }
+  }
+  if !hit && dP >= 0 { unkeyed(kind) }
+  return 0
+}
+
+function fieldWriteByRep(cRep: i32, sRep: i32, sP: i32, kind: string) {
+  let hit = false
+  for rec in recordsOf(cRep) {
+    const ks = repNodeKids(rec)
+    let k = 0
+    while k < ks.length {
+      if strip(ks[k]) == strip(sRep) {
+        fieldWrite(rec, k, sRep, sP)
+        hit = true
+      }
+      k = k + 1
+    }
+  }
+  if !hit && sP >= 0 { unkeyed(kind) }
+  return 0
+}
+
+// Records a call through the value in operand `fo`, `today` saying how it is lowered now.
+function valueCall(fnPos: i32, f: IrFn, fo: Opnd, today: string) {
+  const p = opPlace(fnPos, f, fo)
+  if p < 0 {
+    unkeyed(today + " call callee")
+    return 0
+  }
+  vcPlace.push(p)
+  vcToday.push(today)
+  return 0
+}
+
+function creation(dP: i32, member: string, capturing: boolean) {
+  if dP < 0 {
+    unkeyed("creation")
+    return 0
+  }
+  crPlace.push(dP)
+  crMember.push(member)
+  crCapturing.push(capturing)
+  return 0
+}
+
+// A direct call whose source is a call of a `let` or parameter binding: the IR called the member
+// the binding holds, so the call is a value call `today=direct` (plan §3).
+function devirtNote(f: IrFn, id: i32) {
+  if id >= f.irNodeAt.length { return 0 }
+  const at = f.irNodeAt[id]
+  if at < 0 || at >= P.nodes.length { return 0 }
+  const cn = nodeAt(at)
+  if !(cn is Call) || cn.callFn < 0 || cn.callFn >= P.nodes.length { return 0 }
+  if !(nodeAt(cn.callFn) is Ident) { return 0 }
+  const d = identDeclOf(cn.callFn)
+  if d < 0 || d >= P.nodes.length { return 0 }
+  const dn = nodeAt(d)
+  if !(dn is LetDecl || dn is Param) { return 0 }
+  dvDecl.push(d)
+  return 0
+}
+
+function directCall(fnPos: i32, f: IrFn, id: i32, dst: i32, r: RCall) {
+  const ops: Opnd[] = []
+  for o in r.caCaps { ops.push(o) }
+  for o in r.caArgs { ops.push(o) }
+  let i = 0
+  while i < ops.length {
+    const p = opPlace(fnPos, f, ops[i])
+    if p >= 0 { join(p, placeOf(keyNN("p", r.caCallee, i))) }
+    i = i + 1
+  }
+  // A capture the callee assigns comes back to its variable after the call.
+  for w in r.caWb {
+    const wp = varPlace(fnPos, f, w)
+    if wp >= 0 {
+      let k = 0
+      while k < r.caCaps.length {
+        if opPlace(fnPos, f, r.caCaps[k]) >= 0 {
+          join(wp, placeOf(keyNN("p", r.caCallee, k)))
+        }
+        k = k + 1
+      }
+    }
+  }
+  const dp = varPlace(fnPos, f, dst)
+  if dp >= 0 { join(dp, placeOf(keyN("r", r.caCallee))) }
+  dcCallee.push(r.caCallee)
+  dcArity.push(ops.length)
+  devirtNote(f, id)
+  return 0
+}
+
+function park(fnPos: i32, f: IrFn, o: Opnd) {
+  parkRep = opRep(f, o)
+  parkPlace = opPlace(fnPos, f, o)
+  return 0
+}
+
+// Right-hand side `r` of node `id`, its value landing in variable `dst` (-1 for none). Every kind
+// is classified (plan §3): a new kind does not compile until it is.
+function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
+  const dRep = varRep(f, dst)
+  const dP = varPlace(fnPos, f, dst)
+  match r {
+    // Moves, out of and into boxes and nullables included: `flow` reads the reps.
+    RAfterEffects => flowVO(fnPos, f, dst, r.aeV)
+    RArmUnbox => flowVO(fnPos, f, dst, r.uaV)
+    RAsHit => flowVO(fnPos, f, dst, r.ahV)
+    RAsTail => flowVO(fnPos, f, dst, r.akV)
+    RAsUnion => flowVO(fnPos, f, dst, r.auV)
+    RAsgUnwiden => flowVO(fnPos, f, dst, r.uwV)
+    RCallRefHead => flowVO(fnPos, f, dst, r.chFn)
+    RCast => flowVO(fnPos, f, dst, r.ctV)
+    RCloTag => flowVO(fnPos, f, dst, r.ckV)
+    RCoerce => flowVO(fnPos, f, dst, r.cvV)
+    RCopy => flowVO(fnPos, f, dst, r.cpV)
+    RHoleOptBox => flowVO(fnPos, f, dst, r.hxV)
+    RListStage => flowVO(fnPos, f, dst, r.rsgV)
+    RNicheRead => flowVO(fnPos, f, dst, r.nrV)
+    RNulNoneBox => flowVO(fnPos, f, dst, r.nnV)
+    ROptRead => flowVO(fnPos, f, dst, r.orV)
+    RRecDown => flowVO(fnPos, f, dst, r.rdV)
+    RRecover => flowVO(fnPos, f, dst, r.rcV)
+    RRetag => flowVO(fnPos, f, dst, r.rgV)
+    RStage => flowVO(fnPos, f, dst, r.sgV)
+    RTagClo => flowVO(fnPos, f, dst, r.tcV)
+    RToBox => flowVO(fnPos, f, dst, r.bxV)
+    RUnionStage => flowVO(fnPos, f, dst, r.usV)
+    RVariantChain => flowVO(fnPos, f, dst, r.vcV)
+    RRecCopyPure => {
+      for o in r.rpV { flowVO(fnPos, f, dst, o) }
+    }
+    RAsgParked => flow(dRep, dP, parkRep, parkPlace)
+    // Creations.
+    RFnId => creation(dP, keyN("t", r.fiMember), false)
+    RMakeClo => {
+      creation(dP, keyN("f", r.mcFn), r.mcEnv.length > 0)
+      let i = 0
+      while i < r.mcEnv.length {
+        const o = r.mcEnv[i]
+        const sr = opRep(f, o)
+        flow(sr, slot(keyNN("s", r.mcFn, i), sr), sr, opPlace(fnPos, f, o))
+        i = i + 1
+      }
+    }
+    REnvGet => flow(dRep, dP, dRep, slot(keyNN("s", fnPos, r.evSlot), dRep))
+    // Calls.
+    RCall => directCall(fnPos, f, id, dst, r)
+    RCallRef => valueCall(fnPos, f, r.crFn, "value")
+    RTagStash => valueCall(fnPos, f, r.tgsV, "tag")
+    RCallHost => {
+      for o in r.chArgs {
+        const p = opPlace(fnPos, f, o)
+        if p >= 0 { exPlace.push(p) }
+        if (
+          p < 0
+          && o is OVar
+          && isContainer(opRep(f, o))
+          && holdsFn(f.irVars[o.ov].vTy)
+        ) {
+          unkeyed("RCallHost container argument")
+        }
+      }
+    }
+    RMapFilter => {
+      joinReps(dRep, opRep(f, r.hfV))
+      valueCall(fnPos, f, r.hfC, "value")
+    }
+    // Equality joins its operands (design §1.4).
+    RClosureEq => {
+      const a = opPlace(fnPos, f, r.cqL)
+      const b = opPlace(fnPos, f, r.cqR)
+      if a >= 0 && b >= 0 { join(a, b) }
+    }
+    RIdentityEq => {
+      const a = opPlace(fnPos, f, r.ieL)
+      const b = opPlace(fnPos, f, r.ieR)
+      if a >= 0 && b >= 0 { join(a, b) }
+    }
+    // Cells.
+    RCellNew => {
+      const s = opPlace(fnPos, f, r.cnInit)
+      if dP >= 0 && s >= 0 { join(pointeeOf(dP), s) }
+    }
+    RCellGet => {
+      const c = opPlace(fnPos, f, r.cgCell)
+      if dP >= 0 && c >= 0 { join(dP, pointeeOf(c)) }
+    }
+    RGlobalGet => {
+      const g = globalRep(f, r.ggSym)
+      flow(dRep, dP, g, slot(keyN("g", r.ggSym), g))
+    }
+    // Records.
+    RGetField => {
+      const rec = strip(opRep(f, r.gfV))
+      if repNodeAt(rec) is RRecord {
+        fieldRead(dRep, dP, rec, r.gfIx)
+      } else {
+        fieldReadByRep(dRep, dP, rec, "RGetField")
+      }
+    }
+    RMakeRec => {
+      const rec = strip(dRep)
+      if !(repNodeAt(rec) is RRecord) {
+        if dP >= 0 || r.mrFields.length > 0 {
+          unkeyed("RMakeRec off a record rep")
+        }
+      } else if r.mrSet {
+        let i = 0
+        while i < stashAt.length {
+          if stashAt[i] == r.mrAt {
+            fieldWrite(
+              rec,
+              stashFi[i],
+              opRep(f, stashOp[i]),
+              opPlace(fnPos, f, stashOp[i]),
+            )
+          }
+          i = i + 1
+        }
+      } else {
+        let i = 0
+        while i < r.mrFields.length {
+          const k = if i < r.mrLayout.length { r.mrLayout[i] } else { i }
+          const o = r.mrFields[i]
+          fieldWrite(rec, k, opRep(f, o), opPlace(fnPos, f, o))
+          i = i + 1
+        }
+      }
+    }
+    RStashSet => {
+      stashAt.push(r.ssAt)
+      stashFi.push(r.ssFi)
+      stashOp.push(r.ssV)
+    }
+    RRecMember => {
+      const rec = strip(opRep(f, r.rmbV))
+      if repNodeAt(rec) is RRecord {
+        fieldRead(dRep, dP, rec, r.rmbField)
+      } else {
+        fieldReadByRep(dRep, dP, rec, "RRecMember")
+      }
+    }
+    RBoxField => fieldReadByRep(dRep, dP, opRep(f, r.bfV), "RBoxField")
+    RSharedRead => {
+      const c = if r.srGlobal >= 0 { globalRep(f, r.srGlobal) } else { opRep(f, r.srV) }
+      fieldReadByRep(dRep, dP, c, "RSharedRead")
+    }
+    RSharedFieldSet => {
+      const c = if r.shGlobal >= 0 { globalRep(f, r.shGlobal) } else { opRep(f, r.shR) }
+      for o in r.shVs {
+        fieldWriteByRep(c, opRep(f, o), opPlace(fnPos, f, o), "RSharedFieldSet")
+      }
+    }
+    // Today's bundle: a field read of the bundle record.
+    RBundlePick => fieldReadByRep(dRep, dP, opRep(f, r.bpV), "RBundlePick")
+    RHandPick => fieldReadByRep(dRep, dP, opRep(f, r.hpV), "RHandPick")
+    RHolderPick => fieldReadByRep(dRep, dP, opRep(f, r.hkV), "RHolderPick")
+    RResultPick => fieldReadByRep(dRep, dP, opRep(f, r.rkV), "RResultPick")
+    // Lists.
+    RListGet => elemRead(dRep, dP, opRep(f, r.lgV))
+    RListPop => elemRead(dRep, dP, opRep(f, r.lqV))
+    RListPush => {
+      const lr = match r.lpV {
+        PStaged => stagedRep(f, r.lpV.pstNode)
+        OVar => varRep(f, r.lpV.ov)
+        OImm => r.lpV.oiRep
+        OStr => r.lpV.osRep
+      }
+      elemWrite(lr, opRep(f, r.lpX), opPlace(fnPos, f, r.lpX))
+    }
+    RListPushMany => joinReps(opRep(f, r.pmV), opRep(f, r.pmL))
+    RListCat => {
+      joinReps(dRep, opRep(f, r.ljL))
+      joinReps(dRep, opRep(f, r.ljR))
+    }
+    RListCopy => {
+      for o in r.lcArgs { joinReps(dRep, opRep(f, o)) }
+    }
+    RListSlice => joinReps(dRep, opRep(f, r.scV))
+    RMakeList => {
+      for o in r.mlElems { elemWrite(dRep, opRep(f, o), opPlace(fnPos, f, o)) }
+    }
+    RListNew => elemWrite(dRep, opRep(f, r.lnFill), opPlace(fnPos, f, r.lnFill))
+    RSpread => {
+      for o in r.spSrcs {
+        const sr = opRep(f, o)
+        const ls = listsOf(sr)
+        if ls.length > 0 {
+          for l in ls { joinReps(dRep, l) }
+        } else {
+          elemWrite(dRep, sr, opPlace(fnPos, f, o))
+        }
+      }
+    }
+    // Maps.
+    RMapGet => {
+      const m = if r.mtSym >= 0 { globalRep(f, r.mtSym) } else { opRep(f, r.mtLoc) }
+      valRead(dRep, dP, m)
+    }
+    RMapGetOr => {
+      const m = if r.mgSym >= 0 { globalRep(f, r.mgSym) } else { opRep(f, r.mgLoc) }
+      valRead(dRep, dP, m)
+      flowVO(fnPos, f, dst, r.mgDef)
+    }
+    RMapSet => {
+      const m = if r.msSym >= 0 { globalRep(f, r.msSym) } else { opRep(f, r.msLoc) }
+      valWrite(m, opRep(f, r.msVal), opPlace(fnPos, f, r.msVal))
+      if r.msPark { park(fnPos, f, r.msVal) }
+    }
+    RMapOp => {
+      if r.mpOp == "set" && r.mpArgs.length >= 3 {
+        const o = r.mpArgs[2]
+        valWrite(opRep(f, r.mpArgs[0]), opRep(f, o), opPlace(fnPos, f, o))
+      }
+    }
+    RMapIter => {
+      if r.miVals {
+        const m = opRep(f, r.miV)
+        const v = mapVal(m)
+        if v >= 0 {
+          for l in listsOf(dRep) {
+            const n = repNodeAt(l)
+            if n is RList {
+              const e = n.rlsElem
+              flow(e, slot(keyN("e", l), e), v, slot(keyN("m", strip(m)), v))
+            }
+          }
+        }
+      }
+    }
+    RMapFilterHead => joinReps(dRep, opRep(f, r.mhV))
+    // No function value moves: tests, arithmetic, strings, atoms, the equality helpers, nulls,
+    // box narrowing (a record or an atom), and the map and list ops that read no value.
+    RAtomEq |
+      RAtomSole |
+      RAtomStr |
+      RAtomWide |
+      RAtomic |
+      RBoxNarrow |
+      RCoalAtomStr |
+      RCoalStr |
+      RDeadNever |
+      RDeadNullTest |
+      REnvDrop |
+      REqHelp |
+      RFieldNull |
+      RInitProgress |
+      RIsStaged |
+      RJoinNull |
+      RListClear |
+      RListEmpty |
+      RListEmptyArms |
+      RListEq |
+      RListFitIs |
+      RListIsAcross |
+      RListLen |
+      RListNewDefault |
+      RLitArms |
+      RMaFoldInit |
+      RMapClear |
+      RMapDelete |
+      RMapEq |
+      RMapHas |
+      RMapNew |
+      RMemAccess |
+      RMemOp |
+      RNulNicheEq |
+      RNulTest |
+      RNullOf |
+      RNumCast |
+      RNumIntr |
+      RNumIs |
+      RNumUnionBin |
+      RNumUnionConvert |
+      RNumWiden |
+      RPrimOp |
+      RPrint |
+      RPrintOpen |
+      RRawOp |
+      RRecordFitIs |
+      RRel |
+      RRetNull |
+      RSimd |
+      RStrOp |
+      RStrToAtom |
+      RStrToAtomStaged |
+      RStructEq |
+      RTagIs |
+      RTagOf |
+      RTest |
+      RTruncSat |
+      RUnionConcreteEq |
+      RUnionEq |
+      RUnionNumCrossEq |
+      RUnionStagedEq |
+      RUnionVariantEq |
+      RVariantDiscrim => {}
+  }
+  return 0
+}
+
+// The rep of the list the `RListStage` at node `nd` staged.
+function stagedRep(f: IrFn, nd: i32): i32 {
+  if nd < 0 || nd >= f.irNodes.length { return -1 }
+  const n = f.irNodes[nd]
+  return if n is SLet { varRep(f, n.lDst) } else { -1 }
+}
+
+// Statement `n` at node `id`; nested bodies are walked by the caller.
+function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
+  match n {
+    SLet => rhs(fnPos, f, id, n.lDst, n.lRhs)
+    SEffect => rhs(fnPos, f, id, -1, n.efRhs)
+    SAssign => flowVO(fnPos, f, n.asDst, n.asSrc)
+    SSetField => {
+      const rec = strip(opRep(f, n.sfV))
+      const sr = opRep(f, n.sfSrc)
+      const sp = opPlace(fnPos, f, n.sfSrc)
+      if repNodeAt(rec) is RRecord {
+        fieldWrite(rec, n.sfIx, sr, sp)
+      } else {
+        fieldWriteByRep(rec, sr, sp, "SSetField")
+      }
+      if n.sfPark { park(fnPos, f, n.sfSrc) }
+    }
+    SListSet => {
+      elemWrite(opRep(f, n.lsV), opRep(f, n.lsSrc), opPlace(fnPos, f, n.lsSrc))
+      park(fnPos, f, n.lsSrc)
+    }
+    SCellSet => {
+      const c = opPlace(fnPos, f, n.csCell)
+      const s = opPlace(fnPos, f, n.csSrc)
+      if c >= 0 && s >= 0 { join(pointeeOf(c), s) }
+    }
+    SGlobalSet => {
+      const g = globalRep(f, n.gsSym)
+      flow(
+        g,
+        slot(keyN("g", n.gsSym), g),
+        opRep(f, n.gsSrc),
+        opPlace(fnPos, f, n.gsSrc),
+      )
+    }
+    SReturn => {
+      if n.rtHas {
+        const rr = f.irRetRep
+        flow(
+          rr,
+          slot(keyN("r", fnPos), rr),
+          opRep(f, n.rtV),
+          opPlace(fnPos, f, n.rtV),
+        )
+      }
+    }
+    SBlock => {
+      if n.bkOut >= 0 { labelOut[n.bkLabel] = n.bkOut }
+    }
+    SBr => {
+      const out = labelOut[n.brLabel] ?? -1
+      if n.brHas && out >= 0 { flowVO(fnPos, f, out, n.brVal) }
+    }
+    SForIn => {
+      const lr = opRep(f, n.xfList)
+      const m = mapVal(lr)
+      if m >= 0 {
+        for v in [n.xfVar, n.xfVar2] {
+          valRead(varRep(f, v), varPlace(fnPos, f, v), lr)
+        }
+      } else {
+        elemRead(varRep(f, n.xfVar), varPlace(fnPos, f, n.xfVar), lr)
+      }
+    }
+    SCoalBox => {
+      if n.cbOut >= 0 { flowVO(fnPos, f, n.cbOut, n.cbL) }
+    }
+    SArmSite => {
+      for v in n.saVars {
+        for o in n.saOps { flowVO(fnPos, f, v, o) }
+      }
+    }
+    SArmWrite => {
+      for v in n.awVars { flowVO(fnPos, f, v, n.awV) }
+    }
+    // Control and effects that move no function value; their bodies are walked as nodes.
+    SBoundsCheck | SDrop | SIf | SIntSwitch | SLoop | SRawOp | SSwitch | STrap => {}
+  }
+  return 0
 }
 
 // Walks unit `f`, kept at `fnStmts` slot `fnPos`, before its compaction drops the tables the
 // walk reads.
 export function irFnrepUnit(fnPos: i32, f: IrFn) {
   unitsWalked = unitsWalked + 1
-  let i = 0
-  while i < f.irVars.length {
-    if holdsFn(f.irVars[i].vTy) { placeOf(varKey(fnPos, i)) }
+  labelOut = Map()
+  stashAt = []
+  stashFi = []
+  stashOp = []
+  parkRep = -1
+  parkPlace = -1
+  // Parameters in wasm order (captures first, then arguments), as a call passes them.
+  const ps: i32[] = []
+  for v in f.irParams { ps.push(v) }
+  let i = 1
+  while i < ps.length {
+    let j = i
+    while j > 0 && varSlot(f, ps[j - 1]) > varSlot(f, ps[j]) {
+      const t = ps[j]
+      ps[j] = ps[j - 1]
+      ps[j - 1] = t
+      j = j - 1
+    }
     i = i + 1
   }
+  unitArity[fnPos] = ps.length
+  let k = 0
+  while k < ps.length {
+    const p = varPlace(fnPos, f, ps[k])
+    if p >= 0 { join(p, placeOf(keyNN("p", fnPos, k))) }
+    k = k + 1
+  }
+  const bodies: i32[][] = [f.irBody]
+  const pos: i32[] = [0]
+  while bodies.length > 0 {
+    const top = bodies.length - 1
+    const b = bodies[top]
+    const at = pos[top]
+    if at >= b.length {
+      bodies.pop()
+      pos.pop()
+      continue
+    }
+    pos[top] = at + 1
+    const id = b[at]
+    if id >= 0 && id < f.irNodes.length {
+      stmt(fnPos, f, id, f.irNodes[id])
+      irPushBodies(f, id, bodies, pos)
+    }
+  }
   return 0
+}
+
+function varSlot(f: IrFn, v: i32): i32 {
+  return if v >= 0 && v < f.irVars.length { f.irVars[v].vSlot } else { -1 }
 }
 
 // The shadow's rows once every unit is walked.
@@ -98,10 +1153,68 @@ export function irFnrepFinish(): string[] {
     if find(p) == p { classes = classes + 1 }
     p = p + 1
   }
+  let capturing = 0
+  for c in crCapturing {
+    if c { capturing = capturing + 1 }
+  }
+  let tagCalls = 0
+  for t in vcToday {
+    if t == "tag" { tagCalls = tagCalls + 1 }
+  }
+  // Classes a function is created into, and those created into from two members or more.
+  const firstMember: {[i32]: string} = Map()
+  const multi: {[i32]: boolean} = Map()
+  let memberClasses = 0
+  let multiClasses = 0
+  let c = 0
+  while c < crPlace.length {
+    const r = find(crPlace[c])
+    const m = firstMember[r]
+    if m == null {
+      firstMember[r] = crMember[c]
+      memberClasses = memberClasses + 1
+    } else if m != crMember[c] && !(multi[r] ?? false) {
+      multi[r] = true
+      multiClasses = multiClasses + 1
+    }
+    c = c + 1
+  }
+  let arityOff = 0
+  let i = 0
+  while i < dcCallee.length {
+    const want = unitArity[dcCallee[i]] ?? -1
+    if want >= 0 && want != dcArity[i] { arityOff = arityOff + 1 }
+    i = i + 1
+  }
   const rows: string[] = []
   rows.push(
-    "fnrep summary units=" + i32ToStr(unitsWalked) + " places=" + i32ToStr(ufParent.length)
-      + " classes=" + i32ToStr(classes),
+    "fnrep summary units="
+      + i32ToStr(unitsWalked)
+      + " places="
+      + i32ToStr(ufParent.length)
+      + " classes="
+      + i32ToStr(classes),
   )
+  rows.push(
+    "fnrep walk creations="
+      + i32ToStr(crPlace.length)
+      + " capturing="
+      + i32ToStr(capturing)
+      + " value-calls="
+      + i32ToStr(vcPlace.length - tagCalls)
+      + " tag-calls="
+      + i32ToStr(tagCalls)
+      + " direct-calls="
+      + i32ToStr(dcCallee.length)
+      + " devirtualized="
+      + i32ToStr(dvDecl.length)
+      + " extern="
+      + i32ToStr(exPlace.length)
+      + " arity-off="
+      + i32ToStr(arityOff),
+  )
+  for kind in unkeyedKinds {
+    rows.push("fnrep unkeyed " + kind + " " + i32ToStr(unkeyedN[kind] ?? 0))
+  }
   return rows
 }
