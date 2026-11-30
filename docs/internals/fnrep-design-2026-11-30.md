@@ -331,6 +331,25 @@ one class, so it has nothing to adapt. Deleted at R2d, with the last `RTagClo`.
 holds every function's IR, and the analysis has nothing to run over. R1 lands after W1 merges.
 It is a read-only pass: it reads the IR, writes its own tables, and changes no byte of the output.
 
+**What W1 leaves lazy, and why R1 does not need it** (W1, #11069). Phase 2 builds functions,
+start and init bodies and const cells. Closure thunks (`collectCloThunks`) and tail helper rows
+(`gTailFnRows`) are still built after the bodies. R1 runs on W1b's IR as it stands, with no
+"demand thunks in phase 2" step first:
+
+- **A thunk** (`emit_sections.vl:6561`) forwards a table call to an address-taken function that
+  takes no env parameter. Its parameters are its target's, and its result is its target's. In
+  §3.2 it is the edge "a call through a value at s joins m@s's parameters and result", which the
+  pass adds from the call and the member directly. The thunk holds no place of its own. What the
+  pass does need is the address-taken set, `fnAddrTakenAt`, and the bodies record that in phase 2.
+- **A tail helper row** is a runtime helper over one rep (a copy, a compare, a map operation). It
+  moves a function value only within one container row, so it adds no edge between two places.
+  The one thing a helper does that the pass models is a function-value `==` over two fields of one
+  row, and those operands are in one class already.
+- **The order is also R2's.** Under R2 the table entries are `m@sᵢ` and the stubs, both chosen by
+  the pass, so thunks must be built **after** `ir_fnrep`. That is the lazy order W1 keeps. A thunk
+  becomes one per (member, signature) that has no env parameter, not one per address-taken
+  function. COV-START's W1a count of the thunk population is R2's baseline for that growth.
+
 ### 3.2 The unification
 
 Union-find over places, with lazy call edges (a Steensgaard-style flow analysis; near-linear):
