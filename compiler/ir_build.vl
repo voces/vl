@@ -9,7 +9,7 @@ import {
   fnTagValueArmFn,
   ftValueConvertKind,
 } from "./check_fn_tag"
-import { fnLetIsOpaque } from "./check_fn_tag_facts"
+import { fnClosureTyOf, fnLetIsOpaque } from "./check_fn_tag_facts"
 import {
   irInlineCalls,
   irInlineReset,
@@ -1060,6 +1060,7 @@ import {
   TY_NEVER,
   TY_NUL_STR,
   TY_STR,
+  TyFunc,
   TyObj,
   mkNullableTy,
   mkObjTy,
@@ -4539,6 +4540,14 @@ function openLocalInitTy(d: i32, t: i32): i32 {
   return if it >= 0 && !irTyOpen(it) { it } else { t }
 }
 
+// The closure type an opaque `let` node `dn` is held at: its initialiser's closed type in this
+// instance without its set; `t` where that type is open or not a function's.
+function opaqueLetHeldTy(dn: LetDecl, t: i32): i32 {
+  const it = exprTyOf(dn.letInit)
+  if it < 0 || irTyOpen(it) || !(tyAt(it) is TyFunc) { return t }
+  return fnClosureTyOf(it)
+}
+
 // The storage of local binding `d` in the frame being built: a returned record's holder, a map
 // held at its slot's map, a binding legacy's cell holds as an atom, or one held at a row its read
 // type does not record; else its type's own rep (row -2).
@@ -4554,7 +4563,10 @@ function localStorage(d: i32): Storage {
   const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   const ty1 = if dn is LetDecl { mapSlotHeldTy(ty0, dn.letInit) } else { ty0 }
   const fill = boundCopyFillTy(d, ty1)
-  const ty = if fill >= 0 { fill } else { ty1 }
+  const ty2 = if fill >= 0 { fill } else { ty1 }
+  // A binding the check left opaque (`fnLetIsOpaque`) is held as a closure at its initialiser's
+  // signature in this instance: a Tag initialiser converts at the store (D18057).
+  const ty = if dn is LetDecl && fnLetIsOpaque(d) { opaqueLetHeldTy(dn, ty2) } else { ty2 }
   // A binding whose initialiser a dead `never` read feeds is never written: held at the scalar
   // `deadNeverTemp` builds that read at.
   if (
