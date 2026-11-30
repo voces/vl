@@ -5,7 +5,11 @@
 //   deno run -A scripts/shared-instance-diff.ts [--compiler <seed>] [--every N] [--k K] [--seed S]
 //
 // `--every N` takes every Nth program (the gate's sample is the test's); the default is all.
-import { corpus, diffAfter, predecessors } from "../tests/support/sharedInstanceDiff.ts";
+import {
+  corpus,
+  diffAfter,
+  predecessors,
+} from "../tests/support/sharedInstanceDiff.ts";
 
 const args = [...Deno.args];
 const opt = (name: string, dflt: string): string => {
@@ -25,7 +29,9 @@ let checked = 0;
 const bad: string[] = [];
 for (let i = 0; i < progs.length; i += every) {
   checked++;
-  for (const d of diffAfter(module, progs, i, predecessors(progs, i, k, seed))) {
+  for (
+    const d of diffAfter(module, progs, i, predecessors(progs, i, k, seed))
+  ) {
     bad.push(d);
     console.log(`DIFF ${d}`);
   }

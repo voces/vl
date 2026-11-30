@@ -16,7 +16,8 @@ const fnsOf = (): Map<string, Fn[]> => {
   for (const e of Deno.readDirSync(`${ROOT}/compiler`)) {
     if (!e.name.endsWith(".vl")) continue;
     const s = Deno.readTextFileSync(`${ROOT}/compiler/${e.name}`);
-    const re = /^(?:export )?function (\w+)\s*\([^)]*\)[^{\n]*\{\n([\s\S]*?)^\}/gm;
+    const re =
+      /^(?:export )?function (\w+)\s*\([^)]*\)[^{\n]*\{\n([\s\S]*?)^\}/gm;
     for (const m of s.matchAll(re)) {
       const list = fns.get(m[1]) ?? [];
       list.push({ file: e.name, body: m[2] });
@@ -26,22 +27,28 @@ const fnsOf = (): Map<string, Fn[]> => {
   return fns;
 };
 
-const isReset = (n: string) => /Reset$|^reset|Reset[A-Z]|^initChecker$|^checkerReset/.test(n);
-const callsIn = (body: string) => [...body.matchAll(/\b([A-Za-z_]\w*)\s*\(/g)].map((m) => m[1]);
+const isReset = (n: string) =>
+  /Reset$|^reset|Reset[A-Z]|^initChecker$|^checkerReset/.test(n);
+const callsIn = (body: string) =>
+  [...body.matchAll(/\b([A-Za-z_]\w*)\s*\(/g)].map((m) => m[1]);
 
 /** The reset surface: the functions whose own bodies may reset checker state. */
 export const surface = (fns: Map<string, Fn[]>): Set<string> => {
   const seen = new Set<string>();
   const work = ["initChecker"];
   for (const e of ["compileSrc", "checkSrc", "checkSrcSym"]) {
-    for (const f of fns.get(e) ?? []) for (const c of callsIn(f.body)) if (isReset(c)) work.push(c);
+    for (const f of fns.get(e) ?? []) {
+      for (const c of callsIn(f.body)) if (isReset(c)) work.push(c);
+    }
   }
   while (work.length > 0) {
     const n = work.pop()!;
     if (seen.has(n) || !fns.has(n)) continue;
     seen.add(n);
     for (const f of fns.get(n)!) {
-      for (const c of callsIn(f.body)) if (isReset(c) && !seen.has(c)) work.push(c);
+      for (const c of callsIn(f.body)) {
+        if (isReset(c) && !seen.has(c)) work.push(c);
+      }
     }
   }
   return seen;
@@ -54,25 +61,38 @@ export const unreset = (): string[] => {
   const bodies: Fn[] = [];
   for (const n of surf) bodies.push(...fns.get(n)!);
   const out: string[] = [];
-  for (const e of [...Deno.readDirSync(`${ROOT}/compiler`)].sort((a, b) => a.name < b.name ? -1 : 1)) {
+  for (
+    const e of [...Deno.readDirSync(`${ROOT}/compiler`)].sort((a, b) =>
+      a.name < b.name ? -1 : 1
+    )
+  ) {
     if (!/^check_.*\.vl$/.test(e.name)) continue;
     const s = Deno.readTextFileSync(`${ROOT}/compiler/${e.name}`);
     const globals: [string, boolean][] = [];
-    for (const m of s.matchAll(/^(export )?let (\w+)\b/gm)) globals.push([m[2], !!m[1]]);
-    const cre = /^(export )?const (\w+)\s*(?::\s*(?:\{\[|[\w<>]*\[\]|Map<)[^=]*)?=\s*(?:Map\(\)|\[\])/gm;
+    for (const m of s.matchAll(/^(export )?let (\w+)\b/gm)) {
+      globals.push([m[2], !!m[1]]);
+    }
+    const cre =
+      /^(export )?const (\w+)\s*(?::\s*(?:\{\[|[\w<>]*\[\]|Map<)[^=]*)?=\s*(?:Map\(\)|\[\])/gm;
     for (const m of s.matchAll(cre)) globals.push([m[2], !!m[1]]);
     for (const [name, exported] of globals) {
       const write = new RegExp(
         `(?<![\\w.])(${name}(\\s*=(?!=)|\\.length\\s*=|\\.clear\\(\\))|${name}Set\\()`,
       );
-      const reset = bodies.some((b) => (exported || b.file === e.name) && write.test(b.body));
+      const reset = bodies.some((b) =>
+        (exported || b.file === e.name) && write.test(b.body)
+      );
       if (!reset) out.push(`${e.name} ${name}`);
     }
   }
   return out.sort();
 };
 
-const REASONS = [/^content-keyed cache$/, /^rebuilt by (\w+) at pass start$/, /^constant after init$/];
+const REASONS = [
+  /^content-keyed cache$/,
+  /^rebuilt by (\w+) at pass start$/,
+  /^constant after init$/,
+];
 
 /** The opt-out file's entries, `file name` to reason; throws on a line with no allowed reason. */
 export const optOuts = (): Map<string, string> => {
@@ -87,10 +107,18 @@ export const optOuts = (): Map<string, string> => {
   for (const line of text.split("\n")) {
     if (line.trim() === "" || line.startsWith("#")) continue;
     const m = line.match(/^(\S+) (\S+)\s{2,}(.+)$/);
-    if (!m) throw new Error(`opt-out line is not \`file name  reason\`: ${line}`);
+    if (!m) {
+      throw new Error(`opt-out line is not \`file name  reason\`: ${line}`);
+    }
     const why = REASONS.map((r) => m[3].match(r)).find((x) => x);
-    if (!why) throw new Error(`opt-out reason is not one of the allowed three: ${line}`);
-    if (why[1] !== undefined && !fns.has(why[1])) throw new Error(`no function ${why[1]}: ${line}`);
+    if (!why) {
+      throw new Error(
+        `opt-out reason is not one of the allowed three: ${line}`,
+      );
+    }
+    if (why[1] !== undefined && !fns.has(why[1])) {
+      throw new Error(`no function ${why[1]}: ${line}`);
+    }
     out.set(`${m[1]} ${m[2]}`, m[3]);
   }
   return out;
@@ -100,5 +128,7 @@ if (import.meta.main && Deno.args.includes("--write-baseline")) {
   const opt = optOuts();
   const rows = unreset().filter((r) => !opt.has(r));
   Deno.writeTextFileSync(BASELINE, rows.join("\n") + "\n");
-  console.log(`checker-state: wrote ${rows.length} unreset globals to ${BASELINE}`);
+  console.log(
+    `checker-state: wrote ${rows.length} unreset globals to ${BASELINE}`,
+  );
 }

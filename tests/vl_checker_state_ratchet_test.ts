@@ -23,7 +23,9 @@ Deno.test("checker state: no global outside the reset surface beyond the baselin
   if (gone.length > 0) {
     throw new Error(
       `the baseline names ${gone.length} global(s) now reset or gone — lower it with ` +
-        `\`deno run -A tests/support/checkerState.ts --write-baseline\`:\n  ${gone.join("\n  ")}`,
+        `\`deno run -A tests/support/checkerState.ts --write-baseline\`:\n  ${
+          gone.join("\n  ")
+        }`,
     );
   }
 });

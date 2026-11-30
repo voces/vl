@@ -16,7 +16,9 @@ const pushString = (push: (cp: number) => number, text: string) => {
 /** The declared names a leak keys on: type names and the field names their bodies declare. */
 export const declaredNames = (src: string): Set<string> => {
   const out = new Set<string>();
-  for (const m of src.matchAll(/\btype\s+(\w+)\s*(?:<[^>]*>)?\s*=\s*([^\n]*)/g)) {
+  for (
+    const m of src.matchAll(/\btype\s+(\w+)\s*(?:<[^>]*>)?\s*=\s*([^\n]*)/g)
+  ) {
     out.add(`T:${m[1]}`);
     for (const f of m[2].matchAll(/(\w+)\s*\??:/g)) out.add(`F:${f[1]}`);
   }
@@ -27,7 +29,11 @@ export const declaredNames = (src: string): Set<string> => {
 export const corpus = (casesDir: string): Prog[] => {
   const files: string[] = [];
   const walk = (d: string) => {
-    for (const e of [...Deno.readDirSync(d)].sort((a, b) => a.name < b.name ? -1 : 1)) {
+    for (
+      const e of [...Deno.readDirSync(d)].sort((a, b) =>
+        a.name < b.name ? -1 : 1
+      )
+    ) {
       const p = `${d}/${e.name}`;
       if (e.isDirectory) walk(p);
       else if (p.endsWith(".vl")) files.push(p);
@@ -44,7 +50,12 @@ export const corpus = (casesDir: string): Prog[] => {
 };
 
 /** The `k - 1` programs sharing the most declared names with `progs[i]`, then one seeded random. */
-export const predecessors = (progs: Prog[], i: number, k: number, seed: number): number[] => {
+export const predecessors = (
+  progs: Prog[],
+  i: number,
+  k: number,
+  seed: number,
+): number[] => {
   const me = progs[i].names;
   const scored: [number, number][] = [];
   if (me.size > 0) {
@@ -79,7 +90,9 @@ export const compileSig = (exp: Exports, src: string): string => {
   for (let i = 0; i < n; i++) {
     const b = new Uint8Array(exp.diagMsgLen(i));
     for (let j = 0; j < b.length; j++) b[j] = exp.diagMsgAt(i, j);
-    parts.push(`${exp.diagLine(i)}:${exp.diagCol(i)} ${new TextDecoder().decode(b)}`);
+    parts.push(
+      `${exp.diagLine(i)}:${exp.diagCol(i)} ${new TextDecoder().decode(b)}`,
+    );
   }
   if (rc === 0) {
     const len = exp.rbyteLen();
@@ -97,7 +110,8 @@ export const diffAfter = (
   i: number,
   preds: number[],
 ): string[] => {
-  const fresh = () => new WebAssembly.Instance(module, {}).exports as unknown as Exports;
+  const fresh = () =>
+    new WebAssembly.Instance(module, {}).exports as unknown as Exports;
   const want = compileSig(fresh(), progs[i].src);
   const out: string[] = [];
   for (const j of preds) {
