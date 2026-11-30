@@ -17,8 +17,8 @@ export type CaseRow = { name: string; v: "AGREE" | "DISAGREE" | "UNSOUND" | "SKI
 
 const ROOT = "tests/cases";
 
-// Every single-file case; a directory holding an `entry.vl` is one multi-file case, outside the
-// oracle's subset (it has no module loader).
+// Every case; a directory holding an `entry.vl` is one multi-file case, run from its entry,
+// whose relative imports load the sibling files (interp.ts `importFile`).
 function* walk(dir: string): Generator<{ path: string; multi: boolean }> {
   const ents = [...Deno.readDirSync(dir)].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   if (ents.some((e) => e.isFile && e.name === "entry.vl")) { yield { path: `${dir}/entry.vl`, multi: true }; return; }
@@ -41,7 +41,6 @@ export function caseVerdicts(): CaseRow[] {
     const src = Deno.readTextFileSync(path);
     const d = parseDirectives(src);
     if (d.mode !== "run" || d.skip || d.errors.length || d.errorsAt.length || d.emitErrors.length || d.noInstantiate.length) continue;
-    if (multi) { rows.push({ name, v: "SKIP", why: "multi-file case" }); continue; }
     undoneAdoptions.clear();
     keptAdoptions.clear();
     for (const a of adoptions.get(name) ?? []) {
@@ -51,7 +50,7 @@ export function caseVerdicts(): CaseRow[] {
     fnTys.clear();
     fnTysAsked.clear();
     for (const [k, t] of tys.get(name) ?? []) fnTys.set(k, t);
-    const o = interpret(src);
+    const o = interpret(src, undefined, [], multi ? "file://" + Deno.cwd() + "/" + path.slice(0, path.lastIndexOf("/")) : null);
     undoneAdoptions.clear();
     fnTys.clear();
     if (fnTysAsked.size) askedFnTys.set(name, new Set(fnTysAsked));
