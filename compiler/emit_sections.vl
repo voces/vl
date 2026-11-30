@@ -3469,7 +3469,7 @@ function emitModule(_stmts: i32[]) {
 
   const n = fnStmts.length
   // Every index below counts only the functions reachability keeps.
-  fnLiveSet(dfeLiveSlots(n))
+  fnLiveSet(dfeLiveSlots(n, _stmts))
 
   // ── start-function model (non-const module-global initializers) ──
   // A module global whose initializer is not a WasmGC constant expression cannot be emitted
@@ -7664,12 +7664,11 @@ let dfeTag: string[] = []
 let dfeEdgeAt = 0
 
 // The `fnStmts` slots the module keeps, decided over the AST before any index is assigned. Roots:
-// the exported functions and every function a top-level statement names (the start's statements,
-// global and const-cell initializers). A kept function keeps every function its body names, by an
-// identifier or a member name (each slot carrying it), and every function declared inside it. A
-// call no name shows is caught where it asks an index (`fnDeadAsked`); every slot is kept when
-// one is not a `FuncDecl`.
-function dfeLiveSlots(n: i32): boolean[] {
+// the exported functions, every function a top-level statement names, and every function the
+// compiler minted (one not in the program's tree `stmts`, which only lowering may call). A kept
+// function keeps every function its body names, by identifier or member name (each slot sharing
+// the name's stem), and every one declared inside it; every slot is kept when one is no FuncDecl.
+function dfeLiveSlots(n: i32, stmts: i32[]): boolean[] {
   const live: boolean[] = []
   const byName: {[string]: i32[]} = Map()
   const slotOf: {[i32]: i32} = Map()
@@ -7695,6 +7694,19 @@ function dfeLiveSlots(n: i32): boolean[] {
     return live
   }
   const work: i32[] = []
+  const parsed: {[i32]: boolean} = Map()
+  const walk: i32[] = []
+  for st in stmts { walk.push(st) }
+  while walk.length > 0 {
+    const at = walk.pop() ?? -1
+    if at >= 0 && at < P.nodes.length {
+      if nodeAt(at) is FuncDecl { parsed[at] = true }
+      nodeChildrenPush(at, walk)
+    }
+  }
+  for fe in 0 until n {
+    if !(parsed[fnStmts[fe]] ?? false) { dfeReach(live, work, fe) }
+  }
   for x in exportTargetSlots() { dfeReach(live, work, x) }
   const tops: i32[] = []
   for st in startStmts { tops.push(st) }
@@ -7711,7 +7723,9 @@ function dfeLiveSlots(n: i32): boolean[] {
 function dfeNameStem(name: string): string {
   let i = 0
   while i < name.length {
-    if name.charCodeAt(i) == 36 { return name.slice(0, i) } // `$`
+    if name.charCodeAt(i) == 36 {
+      return name.slice(0, i) // `$`
+    }
     i = i + 1
   }
   return name
@@ -7745,7 +7759,7 @@ function dfeScan(
       if nd is Ident { name = nd.identName }
       if nd is Member { name = nd.memProp }
       if name != "" {
-        for fe in byName[name] ?? [] { dfeReach(live, work, fe) }
+        for fe in byName[dfeNameStem(name)] ?? [] { dfeReach(live, work, fe) }
         const d = identDeclOf(at)
         if d >= 0 { dfeReach(live, work, slotOf[d] ?? -1) }
       }
@@ -7788,7 +7802,7 @@ function dfeFlush(code: ByteRope, n: i32) {
     if dfeKind[e] == 4 { dfeMark(live, work, e) }
     e = e + 1
   }
-  for x in exportTargetSlots() { dfeMark(live, work, x) }
+  for x in exportTargetSlots() { dfeMark(live, work, fnIdx(x) - gImports) }
   // The host's `u8[]` constructor and setter are exports too (`emitExportSection`).
   if gHelpU8New >= 0 {
     dfeMark(live, work, gHelpU8New - gImports)
@@ -7796,8 +7810,8 @@ function dfeFlush(code: ByteRope, n: i32) {
   }
   let fe = 0
   while fe < n {
-    if fnAddrTakenAt(fe) {
-      dfeMark(live, work, fe)
+    if fnAddrTakenAt(fe) && !fnIsDead(fe) {
+      dfeMark(live, work, fnIdx(fe) - gImports)
       dfeMark(live, work, tableEntryFnIdx(fe) - gImports)
     }
     fe = fe + 1
