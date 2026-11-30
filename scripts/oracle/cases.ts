@@ -234,7 +234,12 @@ export function cases(args: string[]): number {
   const bad = checkCases(rows, args.includes("--write-baseline") ? loadKnown() : known);
   for (const b of bad) console.log(b);
   const counts = new Map<string, number>();
-  for (const r of rows) counts.set(r.v, (counts.get(r.v) ?? 0) + 1);
+  // A multi-file case runs without the checker facts (none are generated for one), so its AGREE
+  // is counted apart: both sides may have fallen into the same default.
+  for (const r of rows) {
+    const k = r.v === "AGREE" && r.name.endsWith("/entry.vl") ? "AGREE (multi-file, no checker facts)" : r.v;
+    counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
   console.log(`oracle cases: ${rows.length} @run cases, ` + [...counts].sort().map(([v, n]) => `${v} ${n}`).join(", ") +
     `; ${bad.length} problem(s); ${Date.now() - t0} ms`);
   // The T2.5 pass's counters (refactor note 2026-11-30-oracle-t25-use-join.md, S3).
