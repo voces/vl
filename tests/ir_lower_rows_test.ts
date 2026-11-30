@@ -5,7 +5,8 @@
 const FILES = ["compiler/ir_lower.vl", "compiler/ir_lower_ref.vl"];
 
 // `row`: chooses a row a value is built or read at, called only inside an `lwRow*` function.
-// Any other entry names what the import decides, which no row check applies to.
+// `unchecked: <why>`: chooses a row whose value has no comparand at the call. Any other entry
+// names what the import decides, which no row check applies to.
 const TABLE: Record<string, string> = {
   // Rows checked by an accessor.
   structIndexOfExpr: "row",
@@ -24,8 +25,12 @@ const TABLE: Record<string, string> = {
   arrLitRefShortSlot: "row",
   arrLitRefLongSlot: "row",
   arrLitVariantSlot: "row",
-  mapShapeOfExpr: "row",
-  fnEnvIdxOf: "row",
+
+  // A row reader whose value has no IR operand to compare: listed, and counted in the PR.
+  mapShapeOfExpr: "unchecked: the map shape whose value row a `?.` over a map read takes; the receiver is that read's own result",
+
+  // An inner value, not a destination's.
+  fnEnvIdxOf: "the env struct a closure's captures are built in, held in the closure's own env field",
 
   // A cast target: `ref.cast` validates against any receiver in its hierarchy, so a wrong row
   // traps and never invalidates the module.
