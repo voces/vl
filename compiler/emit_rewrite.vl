@@ -1,3 +1,4 @@
+import { stubValueAt } from "./check_side_rows"
 import { emitFail } from "./emit_bytes"
 
 // `emit_rewrite.vl` — the emitter's pre-emit AST rewrites: in-place arena mutations
@@ -2948,6 +2949,15 @@ function cpRecvReReadable(u: i32, ctx: i32): boolean {
   return exprReReadable(u)
 }
 
+// The type value `v` is held at where a rewrite stores it: the stub it is delivered at where
+// it is one (D17999), else its own.
+function rwValueHeldTy(v: i32): i32 {
+  const u = unwrapParen(v)
+  if u < 0 { return -1 }
+  const st = stubValueAt(u)
+  return if st >= 0 { st } else { nodeTyIxOf(u) }
+}
+
 // Pushes `const asg#<asgIx>#<tag> = <ix>` onto `out` and answers a read of it, both typed as `ix`.
 function spillLocal(
   ix: i32,
@@ -2960,6 +2970,8 @@ function spillLocal(
   const decl = mkLet("const", name, -1, ix, pos)
   mintDeclAnchorNote(decl, asgIx)
   nodeTyCarry(decl, ix)
+  // A value delivered at a stub is held there.
+  if stubValueAt(unwrapParen(ix)) >= 0 { nodeTyRecord(decl, rwValueHeldTy(ix)) }
   // A record literal is built at the record the checker stored it as, so its spill holds that;
   // the read keeps the literal's own type.
   const held = spillHeldTy(ix)
@@ -4289,6 +4301,8 @@ function cboxYieldWrite(tx: i32, boxed: i32[]): i32[] {
   const elemTy = tyArrayElemIx(cboxCellTy[bd] ?? -1)
   const valTy = nodeTyIxOf(tx)
   if elemTy < 0 || valTy < 0 || tySameSealed(elemTy, valTy) { return [] }
+  // A value delivered at the cell's own element type is stored there as it stands.
+  if tySameSealed(elemTy, rwValueHeldTy(tn.binRight)) { return [] }
   if tyIsLitUnionOrLit(elemTy) { return [] }
   const lit = cboxLitCopy(tn.binRight)
   if lit >= 0 {
@@ -4302,7 +4316,7 @@ function cboxYieldWrite(tx: i32, boxed: i32[]): i32[] {
   cboxWriteLets[tlet] = 1
   cboxWriteCells[tlet] = bd
   // The temp holds the value as written, which a literal adapts to the cell (`0xfffffffe` into `i64`).
-  const initTy = nodeTyIxOf(unwrapParen(tn.binRight))
+  const initTy = rwValueHeldTy(tn.binRight)
   const heldTy = if initTy >= 0 { initTy } else { valTy }
   nodeTyRecord(tlet, heldTy)
   const store = mkIdent(tname, -1)
