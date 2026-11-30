@@ -37,10 +37,10 @@ A place is an `i32` id interned from a key. Every place is a node of the union-f
 | variable | (unit, var) | `irVars`; `vKind` says param, local or temp |
 | result | (unit) | `irRetRep`; every `SReturn{rtV}` joins it |
 | global | sym | `RGlobalGet{ggSym}`, `SGlobalSet{gsSym}` |
-| field | (record rep, field index) | `RGetField{gfV, gfIx}`, `SSetField`, `RMakeRec`; the rep is `opRep(gfV)` past its nullable (`irVarRow` where the builder noted a row) |
+| field | (storage row, field index) | `RGetField{gfV, gfIx}`, `SSetField`, `RMakeRec`, and `RBoxField` (a field of the narrowed arm's record); the row is the slot's storage row (`recStorageRow`), never the rep: declared twin record types share one rep and keep separate rows, so one key per storage slot |
 | element | list rep | `RListGet`, `SListSet`, `RListPush`, `RListPushMany`, `RMakeList`, `RListPop`, `SForIn`'s element |
 | map value | map rep | `RMapGet`, `RMapGetOr`, `RMapSet`, `RMapIter`'s value |
-| union arm | (box rep, arm tag) | `RAsUnion`, `RBoxField`, `RArmUnbox`, `RBoxNarrow` |
+| union arm | (box rep, arm tag), function arms only | a move into an `RBox` destination (injection), `RArmUnbox` (projection), and box-to-box moves (below) |
 | env slot | (lifted unit, slot) | `REnvGet{evSlot}` in the lifted unit; `RMakeClo{mcFn, mcEnv}` writes slot i of `mcFn`'s unit |
 | cell content | the pointee of the cell reference's class | `RCellNew{cnInit}`, `RCellGet`, `SCellSet` |
 
@@ -74,11 +74,14 @@ missed move would make the shadow lie. Each kind falls in one class:
 | direct call | `RCall{caCallee, caArgs, caCaps}` | join each argument with the callee unit's parameter i, each capture with its capture parameter, and the call's destination with the callee's result |
 | call through a value | `RCallRef{crFn, crArgs}`; the tag dispatch (`RTagStash{tgsV}` then its `RTagIs` arms) | record a pending call on `crFn`'s or `tgsV`'s class at signature s (§4.2). A tag dispatch's arms are direct `RCall`s and are walked as such, so the pass also sees today's member set |
 | extern | `RCallHost` | each function-holding argument's class is marked extern |
-| container | the field, element, map and union-arm kinds of §2 | join the operand with the row's place |
+| container | the field, element and map kinds of §2 | join the operand with the row's place |
+| into a box | any move (`RCoerce`, `RStage`, `RCopy`, …) whose destination rep is `RBox` with a function arm | join the operand with the (box rep, arm) place for the operand's arm. With several function arms this is design §1.4's injection: each member joins its own arm's place, not one. A box-typed variable carries no function class of its own; copying a box moves nothing the arm places do not already share, like a record variable |
+| out of a box | `RArmUnbox` at a function arm | join the destination with the (box rep, arm) place |
+| box to box | `RAsUnion` (the box at a sub-union) and a widening coerce between two `RBox` reps (`emitWideRetagChain`'s shape) | for each function arm, join the source's (rep, arm) place with the destination's matching arm: the reps differ in `rbArms`, so the keys do |
 | cell, env, global | §2's kinds | join with the pointee, the env slot or the global |
 | equality | `RClosureEq{cqL, cqR}`, `RIdentityEq` on function values | join the two operands (design §1.4) |
 | today's bundle | `RBundlePick`, `RHolderPick`, `RHandPick` | the record read is a field read of the bundle record's row, so it joins like `RGetField` |
-| no function value | arithmetic, strings, atoms, bounds checks, `STrap`, the map and list ops on non-function rows | nothing |
+| no function value | arithmetic, strings, atoms, bounds checks, `STrap`, `RBoxNarrow` (a record or an atom, never a function), the map and list ops on non-function rows | nothing |
 
 Exported function values, and globals an export reaches, are marked open, as an extern is.
 
@@ -133,7 +136,7 @@ flag → `Direct`; members none capturing, no extern or open flag → `Tag(n)`; 
 
 | today | when |
 | --- | --- |
-| `tag` | the place's type is tagged (`fnTagTyIsTagged`, `check_fn_tag_facts.vl:28`), or its rep is `i32` with a function type |
+| `tag` | the place's type is tagged (`fnTagTyIsTagged`, `check_fn_tag_facts.vl:28`), or its rep is `i32` with a function type, or it is a tagged id's `i32 \| null` box (`RTagClo.tcBox`, `RCloTag.ckBox`), whose rep is a box |
 | `closure` | its rep is `RClosure` or its nullable |
 | `bundle` | its type is a bundle record (`elabPinIsBundleOf`) or a field of one |
 | `direct` | no place: a baked callback call has no value. It is counted from the call side, as a direct call to an instance whose declaration is a function-typed parameter's sole member |
@@ -213,10 +216,12 @@ or are listed as a disagreement between P3 and the shadow, which is read before 
    only on the distilled cells and the rest stays on demand.
 3. **The generator join** (COV-CLOS-3). Its per-tuple step column becomes R2's computed
    acceptance sets.
-4. **A value-call bench.** P3 found `bench/algorithms/lambda-hot` byte-identical under
-   all-closure (lambda lifting leaves no value call), so no bench prices FNREP's demotions. Add one
-   whose hot loop calls through a parameter, a field and a list element of a two-member set, read
-   on program fuel, before R2a.
+4. **A value-call bench, in `bench/` under its per-benchmark fuel ratchet** (coordinator,
+   2026-11-30). P3 found `bench/algorithms/lambda-hot` byte-identical under all-closure (lambda
+   lifting leaves no value call), so no bench prices FNREP's demotions. One hot loop calls through
+   a parameter, a field and a list element of a two-member set; a `sig2` variant calls one value at
+   two signatures, so Bundle's dispatch is priced too. It lands before R2a with its baseline
+   written on master as it stands, so R2a's change on it is a graded number.
 
 Each PR carries the `sweep` label as a compiler change. None needs a fuel ledger line, because the
 pass does not run unarmed. Say so in the PR body, with `self-compile-time.sh`'s reading as the
