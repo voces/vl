@@ -5,7 +5,7 @@ import {
   gInstShadow,
   instSlotOfKey,
 } from "./inst_src"
-import { instCallKeyFrom } from "./inst_ty"
+import { instCallKeyFrom, instSlotAtSig } from "./inst_ty"
 import { tyToStr } from "./check_types"
 import { nodePos } from "./fmt_util"
 import { irRecSroa } from "./ir_rec_sroa"
@@ -8281,10 +8281,35 @@ function callRhs(b: i32[], c: Call, ix: i32): Rhs {
     return missRhs("call routed through a closure")
   }
   if pos < 0 || pos >= fnStmts.length { return missRhs("call target") }
+  // A binding declared at a closed function type calls the instance at that type: its arguments
+  // convert to the declared parameters, and do not pick among the value's instances (D18116).
+  const dt = declaredCalleeTy(c.callFn, ix)
+  if dt >= 0 {
+    const at = instSlotAtSig(pos, dt)
+    if at < 0 { return closureCallRhs(b, c, ix) }
+    if at != pos { return directCallAt(b, c, ix, at) }
+  }
   if lf >= 0 && directCallInstanceArgMisfit(c.callArgs, lf, ibFnIx) >= 0 {
     return missRhs("binding call misfit")
   }
   return directCallAt(b, c, ix, pos)
+}
+
+// The type the binding callee `cf` of call `call` reads is declared at, in this instance; -1 for an
+// un-annotated binding or a read of a function. `instSlotAtSig` keeps the slot for an open or non-function type.
+function declaredCalleeTy(cf: i32, call: i32): i32 {
+  let li = identLetOfRead(cf, ibFnIx)
+  // Mono re-points a clone's call through an alias at the instance it picked; the template call
+  // still reads the binding.
+  if li < 0 {
+    const src = nodeSrc[call] ?? -1
+    const sc = if src >= 0 && src < P.nodes.length { nodeAt(src) } else { null }
+    const sf = if sc is Call && sc.callFn >= 0 { unwrapParen(sc.callFn) } else { -1 }
+    li = if sf >= 0 && nodeAt(sf) is Ident { identDeclOf(sf) } else { -1 }
+  }
+  const l = if li >= 0 && li < P.nodes.length { nodeAt(li) } else { null }
+  if !(l is LetDecl) || l.letType < 0 { return -1 }
+  return nodeTyAt(li, ibFnIx)
 }
 
 // The lambda `constLambdaPos` names for callee read `cf`, declared at `d`: the binding this
