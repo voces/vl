@@ -899,7 +899,6 @@ import {
   coalesceStaysNullable,
   elabClosedTyAt,
   fnInPinnedInstance,
-  forInWalksMapValues,
   holeOperandTyOf,
   instanceTyOf,
   mapArmShapeOfTy,
@@ -6346,13 +6345,7 @@ export function instanceOperandTyOf(exprIx: i32, fnIx: i32): i32 {
 // The kind a `for`'s loop variable binds at in `fnIx`: the rep of the element its iterable's type
 // yields there (a map's key, a string's code unit). Null where the iterable binds no element.
 export function forInElemKind(iterIx: i32, fnIx: i32): VKind | null {
-  const k = repSigKindOfTy(forInBindTy(forInIterTyAt(iterIx, fnIx), false))
-  // A `.values()` walk over a vals slot holding a bundle's record binds that record (D17094).
-  if k == "closure" {
-    const mvs = forInMapValsSlot(iterIx, fnIx)
-    if mvs >= 0 && mvValIsRecord(mvs) { return "struct" }
-  }
-  return k
+  return repSigKindOfTy(forInBindTy(forInIterTyAt(iterIx, fnIx), false))
 }
 
 // The kind of the value a `for` over `iterIx` walks in `fnIx`: the iterable's own rep when that is a
@@ -6383,18 +6376,6 @@ function forInIterTyAt(iterIx: i32, fnIx: i32): i32 {
   const el = elabClosedTyAt(r, fnIx)
   if el >= 0 && elabNarrowedFromAt(r, fnIx) == -1 { return el }
   return readContainerTyAt(iterIx, fnIx)
-}
-
-// The mv slot of a `for v in m.values()` walk over a ref-valued map, or -1 (not a
-// map walk / a mono map / a set). The values walk then types its loop var + list
-// temp off the slot's value type instead of a ref-array's element.
-export function forInMapValsSlot(iterIx: i32, fnIx: i32) {
-  if !forInWalksMapValues(iterIx, fnIx) { return -1 }
-  // A MONO-value map interns no slot — its shape is one of the negative sentinels
-  // (`-1` mono, `-4` i32-keyed mono), and every one of them answers "no slot" here.
-  const sl = mapShapeOfExpr(forInMapRecv(iterIx, fnIx), fnIx)
-  if sl < 0 { return -1 }
-  return sl
 }
 
 // The kind a `for`'s SECOND name binds at: a sequence's index (`i32`), or the value a map's
@@ -6441,13 +6422,6 @@ export function forInVarStructIdx(iterIx: i32, fnIx: i32): i32 {
   const e = tyRefArrElemOf(nodeTyAt(iterIx, fnIx))
   match fk {
     "struct" | "nulstruct" => {
-      const mvs = forInMapValsSlot(iterIx, fnIx)
-      if mvs >= 0 {
-        // An arm-valued map's walk has no struct row; its layout is a variant row (D34).
-        if mvValVariantOf(mvs) >= 0 { return -1 }
-        if mvValIsRecord(mvs) { return mvValStructIdxOf(mvs) }
-        return -1
-      }
       if !exprRefArray(iterIx, fnIx) { return -1 }
       // The row the list's element heap is built from (its storage), when it has a row; else
       // the ref-list slot the list is emitted at, as an element read of it asks (a list a
@@ -6458,8 +6432,6 @@ export function forInVarStructIdx(iterIx: i32, fnIx: i32): i32 {
       return repSlotOfKind(fk, e)
     }
     "variant" | "nulvariant" => {
-      const mvs = forInMapValsSlot(iterIx, fnIx)
-      if mvs >= 0 { return mvValVariantOf(mvs) }
       if !exprRefArray(iterIx, fnIx) { return -1 }
       const rv = rlElemVariantRow(listRowOfExpr(iterIx, fnIx))
       if rv >= 0 { return rv }
@@ -6477,11 +6449,8 @@ export function forInVarStructIdx(iterIx: i32, fnIx: i32): i32 {
         if ds >= 0 { ds } else { refListSlotOfExpr(iterIx, fnIx) },
       )
     }
-    // A map element or a nested-map value: the vals slot of a `.values()` walk, else the
-    // element row of a map list.
+    // A map element: the element row of a map list.
     "map" | "nulmap" => {
-      const mvs = forInMapValsSlot(iterIx, fnIx)
-      if mvs >= 0 { return mvInnerMapShape(mvs) }
       const rs = listRowOfExpr(iterIx, fnIx)
       if rs >= 0 && rs < rlElemTyIx.length { return rlElemMapShape(rs) }
       return -1
@@ -6787,11 +6756,9 @@ function coalPinTyOf(ix: i32, fnIx: i32): i32 {
   return instanceOperandTyOf(ix, fnIx)
 }
 
-// The map receiver arena index of a `for v in m.keys()` / `m.values()` iterable, or -1
-// when the iterable is not a map keys/values walk. Drives the tombstone-aware skip in
-// the for-in loop (the map's `live` array is consulted per entry).
+// The map a `for` over `iterIx` walks live, or -1: only a bare map (`for k in m`, S5.6). A
+// `m.keys()` or `m.values()` head is its copied list, evaluated once (S5.5, Q2).
 export function forInMapRecv(iterIx: i32, fnIx: i32) {
-  // A bare map iterable (`for k in m`) is its own receiver — the live-skip walks it.
   if exprMap(iterIx, fnIx) { return iterIx }
   return -1
 }
@@ -15100,11 +15067,6 @@ function loopVarCloSigKey(name: string, fnIx: i32, atIx: i32) {
     }
   }
   if iter < 0 { return "" }
-  const mvs = forInMapValsSlot(iter, fnIx)
-  if mvs >= 0 {
-    if mvs >= mvValRep.length { return "" }
-    return cloArrSlotSigKey(mvValRep[mvs].mrSlot)
-  }
   if !exprRefArray(iter, fnIx) { return "" }
   return arrSlotSigKeyOf(iter, fnIx)
 }
