@@ -12,12 +12,14 @@ import { sTyIx } from "./emit_state"
 let armLeadArm: {[i32]: i32} = Map()
 // Shapes asked to lead two arms, or lifted to a record that is not their lead arm: no lead,
 // counted as the conflict set.
-let armLeadConflict: {[i32]: boolean} = Map()
+// The cause: 1 two arms, 2 a lift to a record that is not the arm, 3 itself a union arm.
+let armLeadConflict: {[i32]: i32} = Map()
 
 export function armLeadReset() {
   armLeadArm = Map()
   armLeadConflict = Map()
   armLeadIsArm = Map()
+  armMisarmed = Map()
   return 0
 }
 
@@ -30,7 +32,7 @@ export function armLeadNote(st: i32, arm: i32) {
   if prev < 0 {
     armLeadArm[key] = arm
   } else if repRowId(prev) != repRowId(arm) {
-    armLeadConflict[key] = true
+    armLeadConflict[key] = 1
     armLeadArm.delete(key)
   }
   return 0
@@ -42,7 +44,7 @@ export function armLeadLiftNote(src: i32, dst: i32) {
   const key = armLeadKey(src)
   const lead = if key < 0 { -1 } else { armLeadArm[key] ?? -1 }
   if lead < 0 || repRowId(lead) == armLeadKey(dst) { return 0 }
-  armLeadConflict[key] = true
+  armLeadConflict[key] = 2
   armLeadArm.delete(key)
   return 0
 }
@@ -65,14 +67,42 @@ export function armLeadSettle() {
     if armLeadIsArm.has(key) { drop.push(key) }
   }
   for key in drop {
-    armLeadConflict[key] = true
+    armLeadConflict[key] = 3
     armLeadArm.delete(key)
   }
   return 0
 }
 
-// How many shapes were asked to lead two arms.
-export function armLeadConflictCount() { return armLeadConflict.length }
+// Whether record type `ty`'s shape is in the conflict set, its rows left at name order.
+export function armLeadConflictOf(ty: i32): boolean {
+  const key = armLeadKey(ty)
+  return key >= 0 && armLeadConflict.has(key)
+}
+
+// Union registry rows a conflict-set record is boxed into under an arm the union's rule does not
+// assign it, to the type name a refusal names: an `is` over one answers by the heap, not the rule.
+let armMisarmed: {[i32]: string} = Map()
+
+export function armMisarmedNote(unionRow: i32, what: string) {
+  if unionRow >= 0 && !armMisarmed.has(unionRow) { armMisarmed[unionRow] = what }
+  return 0
+}
+
+// The record type name a test over union registry row `unionRow` cannot answer by its rule for,
+// or "".
+export function armMisarmedOf(unionRow: i32): string {
+  return if unionRow < 0 { "" } else { armMisarmed[unionRow] ?? "" }
+}
+
+// How many shapes are in the conflict set for cause `cause` (1, 2 or 3; 0 for all).
+export function armLeadConflictCount(cause: i32) {
+  if cause == 0 { return armLeadConflict.length }
+  let n = 0
+  for k in armLeadConflict.keys() {
+    if (armLeadConflict[k] ?? 0) == cause { n = n + 1 }
+  }
+  return n
+}
 
 // The arm record type `ty`'s rows lead with, or -1.
 export function armLeadOf(ty: i32): i32 {
