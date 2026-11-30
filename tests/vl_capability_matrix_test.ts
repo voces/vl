@@ -35,6 +35,7 @@ const VERDICTS = [
   "emit refuses",
   "SILENT",
   "COMPILER TRAP",
+  "COMPILER FAULT",
   "TRAP (program)",
   "TIMEOUT",
 ];
@@ -330,6 +331,36 @@ Deno.test({
     }
     if (cells.length !== 2) {
       throw new Error(`want the 2 local_assign cells, got ${cells.length}`);
+    }
+  },
+});
+
+// STAGING ASSERTS STAY UNREACHED. The staging-plan builder and lowering sites and the lead-guard
+// sites are internal-compiler-error asserts; a check-clean spelling that reaches one grades
+// COMPILER FAULT and fails the matrix. The gate runs the lead-guard positions a fused read and a
+// valued `if` reach (the map store #11229 converted among them); the Sweep's `staging-matrix` job
+// runs all fourteen templates at every position.
+const STAGING_SUBSET: [string, string][] = [
+  ["lead-guard-fused-get.matrix.vl", "map_set,map_value,array_push,struct_field_assign,field_after"],
+  ["lead-guard-valued-if.matrix.vl", "map_set,array_push,arg_after,record_compare"],
+];
+Deno.test({
+  name: "matrix: staging asserts — the lead-guard positions run, and none is a COMPILER FAULT",
+  ignore: !ENABLED,
+  fn: async () => {
+    for (const [t, only] of STAGING_SUBSET) {
+      const { code, cells, out } = await runMatrix(t, only);
+      const faults = cells.filter((c) => verdictOf(c.grade) === "COMPILER FAULT");
+      if (faults.length > 0) {
+        throw new Error(`${t}: want 0 COMPILER FAULT cells, got ${faults.map((c) => `${c.position}/${c.face}`).join(", ")}`);
+      }
+      const notRuns = cells.filter((c) => verdictOf(c.grade) !== "RUNS");
+      if (notRuns.length > 0 || code !== 0) {
+        throw new Error(`${t}: want every cell RUNS and exit 0, got exit ${code}: ${notRuns.map((c) => `${c.position}/${c.face} ${c.grade}`).join("; ")}\n${out.slice(-400)}`);
+      }
+      if (cells.length !== only.split(",").length * 2) {
+        throw new Error(`${t}: want ${only.split(",").length * 2} cells, got ${cells.length}`);
+      }
     }
   },
 });
