@@ -117,6 +117,17 @@ function statusJoinContinues(line: string): boolean {
   return !(SEC.test(line) || ANYHEAD.test(line));
 }
 
+/** The families a `Family:` line may name, read from `ls.vl` so the two cannot drift. */
+function familyList(src: string): string[] {
+  const block = src.split("const FAMILIES = [")[1];
+  if (block === undefined) {
+    throw new Error(
+      `${LS}: no \`const FAMILIES = [\` list found; this test reads the families from there`,
+    );
+  }
+  return [...block.split("]")[0].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+}
+
 /** The declared-status vocabulary, read from the grader so the two cannot drift. */
 function vocabulary(src: string): string[] {
   const block = src.split("export const DECLARED_NEEDLE = [")[1];
@@ -195,6 +206,7 @@ type Row = {
   wantLabels: number;
   hasWant: boolean;
   wantBeforeRepro: boolean;
+  families: string[];
 };
 
 /** Rows and the two properties that make one gradeable — the grader's own rules. */
@@ -215,6 +227,7 @@ function parseRows(text: string): Row[] {
         wantLabels: 0,
         hasWant: false,
         wantBeforeRepro: false,
+        families: [],
       };
       continue;
     }
@@ -249,6 +262,7 @@ function parseRows(text: string): Row[] {
     // label alone here would pass a row the grader reports as `no Repro block` — the exact
     // drift this test exists to prevent. Found by sabotage: deleting a row's program while
     // leaving its `Repro (…):` line made this pass and the grader fail.
+    if (ln.startsWith("Family:")) cur.families.push(ln.slice(7).trim());
     if (WANT.test(ln)) {
       cur.wantLabels++;
       if (cur.wantLabels === 1) {
@@ -268,6 +282,7 @@ function parseRows(text: string): Row[] {
 
 Deno.test("every filed inventory row carries a witness the checker can run", async () => {
   const phrases = vocabulary(await Deno.readTextFile(CHECKER));
+  const families = familyList(await Deno.readTextFile(LS));
   const bad: string[] = [];
   let total = 0;
 
@@ -314,6 +329,13 @@ Deno.test("every filed inventory row carries a witness the checker can run", asy
                 phrases.join(", ")
               }]\n` +
               `      got:  ${r.status ?? "(no **bold** status line at all)"}`,
+          );
+        }
+        if (r.families.length > 1 || r.families.some((f) => !families.includes(f))) {
+          bad.push(
+            `${doc}:${r.line}  ${r.id} — \`Family:\` names no one known family\n` +
+              `      want: one \`Family:\` line naming one of [${families.join(", ")}]\n` +
+              `      got:  ${r.families.map((f) => JSON.stringify(f)).join(", ")}`,
           );
         }
         if (r.wantLabels > 1) {
