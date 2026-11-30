@@ -1031,7 +1031,7 @@ export class Interp {
           if (((typeof v === "number" || typeof v === "bigint") && BigInt(v) === t.v) || (v instanceof Lit && v.i === t.v)) return true;
           // `is` tests an integer literal type by value, so a float holding it fits.
           const f = v instanceof Flt ? v.v : v instanceof Lit && v.f !== null ? v.f : null;
-          return exact && f !== null && Number.isInteger(f) && BigInt(f) === t.v;
+          return exact && this.litByValue && f !== null && Number.isInteger(f) && BigInt(f) === t.v;
         }
         if (typeof t.v === "string" && t.v.startsWith("\u0000float:")) return v instanceof Flt && v.v === Number(t.v.slice(7));
         return v === t.v;
@@ -1086,6 +1086,9 @@ export class Interp {
       }
     }
   }
+
+  // Whether an `is` compares a float with an integer literal type by value (D3689).
+  litByValue = true;
 
   // Whether every value of `a` is a value of `b`: a literal type or a union of them by its
   // members, a record by its fields (width), anything else by its canonical spelling.
@@ -1156,8 +1159,19 @@ export class Interp {
   // static union exactly takes the first arm it conforms to by width, so a value of static type
   // `U` always has an arm. The operand's static type is `staticTy`'s.
   isArm(v: Val, opnd: Expr, t: Ty, env: Env): boolean {
-    if (this.isTest(v, t, env, true)) return true;
     const st = this.staticTy(opnd, env);
+    // A subject with an integer arm tests that arm against an integer literal; only one with no
+    // integer arm compares a float by value (D3689).
+    let intArm = false;
+    try {
+      const rs = st ? this.resolve(st, env) : null;
+      const arms = !rs ? [] : rs.k === "union" ? this.unionArms(rs, env) : [rs];
+      intArm = arms.some((a) => a.k === "name" && ["i32", "i64", "u8", "u16", "u32", "i8", "i16"].includes(a.name));
+    } catch { intArm = false; }
+    this.litByValue = !intArm;
+    let hit: boolean;
+    try { hit = this.isTest(v, t, env, true); } finally { this.litByValue = true; }
+    if (hit) return true;
     const u = st ? this.resolve(st, env) : null;
     if (!(v instanceof Rec) || this.resolve(t, env).k !== "rec") return false;
     if (!u || u.k !== "union" || mentionsParam(u, env)) return false;
