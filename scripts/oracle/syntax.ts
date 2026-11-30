@@ -132,7 +132,7 @@ export type Expr =
   | { k: "interp"; parts: (string | Expr)[] }
   | { k: "bool"; v: boolean }
   | { k: "null" }
-  | { k: "id"; name: string; line: number }
+  | { k: "id"; name: string; line: number; targs?: Ty[] }
   | { k: "list"; items: Expr[] } // items may hold spread
   | { k: "spread"; e: Expr }
   | { k: "val"; v: unknown } // an already-evaluated operand (the interpreter's own, never parsed)
@@ -463,6 +463,9 @@ export class Parser {
     for (;;) {
       const t = this.peek();
       if (t.k !== "p" || !BIN[level].includes(t.v)) return l;
+      // A line-leading `-` with no space after it starts a statement; `- b` continues (D3698).
+      const nx = this.peek(1);
+      if (t.v === "-" && t.nl && nx && !nx.nl && nx.line === t.line && nx.col === (t.col ?? -2) + 1) return l;
       this.i++;
       l = { k: "bin", op: t.v, l, r: this.binary(level + 1) };
     }
@@ -547,14 +550,16 @@ export class Parser {
         continue;
       }
       if (t.v === "<" && e.k === "id" && this.looksLikeTypeArgs()) {
-        // explicit type arguments on a call: f<i32>(x) — erased
+        // explicit type arguments on a call: f<i32>(x), kept on the callee's name
         this.i++;
+        const targs: Ty[] = [];
         for (;;) {
           if (this.at(">>")) { this.t[this.i] = { ...this.peek(), v: ">" }; this.t.splice(this.i, 0, { ...this.peek() }); }
           if (this.eat(">")) break;
-          this.ty();
+          targs.push(this.ty());
           this.eat(",");
         }
+        e = { ...e, targs };
         continue;
       }
       return e;
