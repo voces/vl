@@ -509,6 +509,43 @@ jobs:
           { echo "## Registration census (exit $rc)"; echo; echo '```'; tail -c 200000 census.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
 
+  # The shared-instance differential over the whole corpus (scripts/shared-instance-diff.ts): each
+  # import-free case compiled after its colliding predecessors on one instance against its fresh
+  # compile. The gate runs a sample (tests/vl_shared_instance_diff_test.ts).
+  shared-instance:
+    needs: [plan, record]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+
+      - uses: actions/download-artifact@v5
+        with:
+          name: sweep-side-head
+
+      - id: setup-deno
+        continue-on-error: true
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version-file: .dvmrc
+      - if: steps.setup-deno.outcome == 'failure'
+        run: npm i -g deno@$(tr -d ' \r\nv' < .dvmrc) && deno --version
+
+      - name: Shared-instance differential
+        run: |
+          mkdir -p sides/head build
+          tar -I zstd -xf side.tar.zst -C sides/head --strip-components=1
+          cp sides/head/vl-compiler.wasm build/
+          set +e
+          deno run -A scripts/shared-instance-diff.ts > shared.txt
+          rc=$?
+          set -e
+          tail -c 200000 shared.txt
+          { echo "## Shared-instance differential (exit $rc)"; echo; echo '```'; tail -c 100000 shared.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
   # The elaboration's drain order (docs/internals/drain-order-design.md): the head compiler built
   # with `ELAB_SETTLE_REVERSED`, graded against the head itself over the cases and the distilled
   # corpus. It reports each behaviour difference and is not part of `sweep-gate`: the movers
@@ -559,7 +596,7 @@ jobs:
   # The required status. A pull_request run's checks attach to the PR head SHA. `always()`, not
   # `!cancelled()`: a skipped job counts as passing, so a cancelled labelled sweep must fail.
   sweep-gate:
-    needs: [diff, census]
+    needs: [diff, census, shared-instance]
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -570,10 +607,11 @@ jobs:
             echo "sweep-gate: no \`sweep\` label on PR #$PR, nothing to wait for"
             exit 0
           fi
-          echo "sweep-gate: \`sweep\` label on PR #$PR, diff $DIFF, census $CENSUS"
-          [ "$DIFF" = success ] && [ "$CENSUS" = success ]
+          echo "sweep-gate: \`sweep\` label on PR #$PR, diff $DIFF, census $CENSUS, shared-instance $SHARED"
+          [ "$DIFF" = success ] && [ "$CENSUS" = success ] && [ "$SHARED" = success ]
         env:
           LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'sweep') }}
           DIFF: ${{ needs.diff.result }}
           CENSUS: ${{ needs.census.result }}
+          SHARED: ${{ needs.shared-instance.result }}
           PR: ${{ github.event.pull_request.number }}

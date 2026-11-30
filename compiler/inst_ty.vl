@@ -14,15 +14,26 @@ import {
   elabCallInstFrom,
   elabIsTyIn,
   elabKeyAt,
+  elabKeyAtPos,
+  elabKeySig,
+  elabMemberKeyAtTys,
   elabNodeTy,
   elabTyIn,
 } from "./emit_elab"
-import { nodeSrc } from "./symbols"
-import { instReadFn, instReadOn } from "./inst_src"
+import { instTemplateOf, nodeSrc } from "./symbols"
+import { fnParent, fnStmts } from "./emit_state"
+import { instReadFn, instReadOn, instSlotOfKey } from "./inst_src"
 import { FuncDecl, P, nodeAt } from "./ast"
 import { elabTyClosed } from "./check_elab_cap"
 import { tyHasTyVar } from "./tyquery"
-import { tyToStr } from "./check_types"
+import {
+  T,
+  TyFunc,
+  tyAt as tyArenaAt,
+  tyHasHole,
+  tySame,
+  tyToStr,
+} from "./check_types"
 
 // The producer an arm names: a frame's closed read, a hole function's frame read (I3's), the
 // elaboration's closed record, its derivation from the template (`elabNodeTy`), and the frame's
@@ -218,4 +229,52 @@ function instTyIdStr(t: i32): string {
 // The instance key call `ix` reaches from instance `from`'s body (`elabCallInstFrom`), or -1.
 export function instCallKeyFrom(ix: i32, from: i32): i32 {
   return elabCallInstFrom(ix, from)
+}
+
+// The slot holding declared instance `fe`'s template instanced at signature `sig`: the first slot
+// keyed at `sig` (for a nested generic, the copy under `fe`'s encloser), else `fe` when its
+// signature is `sig` or unread; `fe` for no declared instance or an open or non-function `sig`;
+// else -1 (D18116).
+export function instSlotAtSig(fe: i32, sig: i32): i32 {
+  if fe < 0 || fe >= fnStmts.length { return -1 }
+  if sig < 0 || sig >= T.tys.length { return fe }
+  const f = tyArenaAt(sig)
+  if !(f is TyFunc) || tyHasTyVar(sig) || tyHasHole(sig) { return fe }
+  // Only a declared instance's slot reads its own key; any other keeps the call it has.
+  const tpl = instTemplateOf(fnStmts[fe])
+  if tpl < 0 { return fe }
+  const k = elabMemberKeyAtTys(f.fnParamTypes, tpl)
+  const at = if k >= 0 && instSigSame(elabKeySig(k), sig) { instSlotOfKey.get(k) ?? -1 } else { -1 }
+  // A nested generic's copy holds its own frame's captures: only one under `fe`'s encloser serves.
+  if at >= 0 && (instParentOf(at) < 0 || instParentOf(at) == instParentOf(fe)) {
+    return at
+  }
+  const own = elabKeySig(elabKeyAtPos(fe))
+  return if own < 0 || instSigSame(own, sig) { fe } else { -1 }
+}
+
+// The slot of the function slot `fe` is nested in, -1 at module scope.
+function instParentOf(fe: i32): i32 {
+  return if fe >= 0 && fe < fnParent.length { fnParent[fe] } else { -1 }
+}
+
+// Whether function types `a` and `b` take the same parameter types and return the same type,
+// whatever their parameters are named.
+function instSigSame(a: i32, b: i32): boolean {
+  if a < 0 || a >= T.tys.length || b < 0 || b >= T.tys.length { return false }
+  const fa = tyArenaAt(a)
+  const fb = tyArenaAt(b)
+  if !(fa is TyFunc) || !(fb is TyFunc) { return false }
+  if (
+    fa.fnParamTypes.length != fb.fnParamTypes.length
+    || !tySame(fa.fnRet, fb.fnRet)
+  ) {
+    return false
+  }
+  let i = 0
+  while i < fa.fnParamTypes.length {
+    if !tySame(fa.fnParamTypes[i], fb.fnParamTypes[i]) { return false }
+    i = i + 1
+  }
+  return true
 }
