@@ -1,0 +1,199 @@
+// INST I2-0's attribution instrument (docs/internals/refactor-notes/2026-11-30-inst-i2-design.md):
+// for each candidate flip of an instance reader, builds a probe seed from a scratch copy of
+// `compiler/` with that one change, runs every program in `scripts/inst-attrib/cases.txt` under
+// the base seed and the probe, and prints a table of outcomes per flip and program. The probe seeds
+// live in a temporary directory removed on exit; `build/vl-compiler.wasm` is only read.
+//
+//   deno run -A scripts/inst-attrib.ts [--flips a,b] [--cases FILE] [--json OUT]
+//
+// Run it from the checkout root with a fresh seed (scripts/refresh-compiler.sh) and `$VL_STD` set
+// to the checkout's `std`.
+
+const ROOT = Deno.cwd();
+const VL = `${ROOT}/scripts/vl-host/target/release/vl`;
+const SEED = `${ROOT}/build/vl-compiler.wasm`;
+
+// A flip is one exact replacement in one compiler file; its `from` text must occur exactly once.
+type Flip = {
+  name: string;
+  what: string;
+  file: string;
+  from: string;
+  to: string;
+};
+
+const FLIPS: Flip[] = [
+  {
+    name: "frame-closed-stands",
+    what:
+      "frame reads take I2's draft order: a closed frame read stands, else the elaboration's",
+    file: "compiler/inst_ty.vl",
+    from:
+      "export function tyAtIn(ix: i32, _inst: i32, fx: i32): i32 {\n  return nodeTyFrameRead(ix, fx)\n}",
+    to:
+      "export function tyAtIn(ix: i32, inst: i32, fx: i32): i32 {\n  return tyAtWouldIn(ix, inst, fx)\n}",
+  },
+  {
+    name: "frame-instance",
+    what:
+      "frame reads in a declared instance take the elaboration's closed record, else its derivation",
+    file: "compiler/inst_ty.vl",
+    from:
+      "export function tyAtIn(ix: i32, _inst: i32, fx: i32): i32 {\n  return nodeTyFrameRead(ix, fx)\n}",
+    to: "export function tyAtIn(ix: i32, inst: i32, fx: i32): i32 {\n" +
+      "  if !tyAtDeclaredInst(inst) { return nodeTyFrameRead(ix, fx) }\n" +
+      "  const e = tyAtElab(ix, inst)\n  if e >= 0 { return e }\n" +
+      "  const s = tyAtSubst(ix, inst)\n  return if s >= 0 { s } else { nodeTyFrameRead(ix, fx) }\n}",
+  },
+  {
+    name: "is-order",
+    what: "is tests take I2's order (tyAtIsWould)",
+    file: "compiler/inst_ty.vl",
+    from:
+      "export function tyAtIsIn(_ix: i32, _inst: i32, _fx: i32, col: i32): i32 {\n  return col\n}",
+    to:
+      "export function tyAtIsIn(ix: i32, inst: i32, _fx: i32, col: i32): i32 {\n  return tyAtIsWould(ix, inst, col)\n}",
+  },
+  {
+    name: "elab-tyat",
+    what:
+      "the elaboration's per-frame read takes tyAt's order (closed record, derivation, column)",
+    file: "compiler/inst_ty.vl",
+    from:
+      "export function tyAtElabIn(ix: i32, inst: i32): i32 {\n  return elabNodeTy(ix, inst)\n}",
+    to:
+      "export function tyAtElabIn(ix: i32, inst: i32): i32 {\n  return tyAt(ix, inst)\n}",
+  },
+  {
+    name: "elab-callee-key",
+    what:
+      "the elaboration's per-frame read prefers the argument's callee instance where it has one",
+    file: "compiler/emit_elab.vl",
+    from: "  const k = if fk != -1 { fk } else { ak }",
+    to: "  const k = if ak >= 0 { ak } else if fk != -1 { fk } else { ak }",
+  },
+];
+
+function flag(name: string): string | null {
+  const i = Deno.args.indexOf(name);
+  return i >= 0 && i + 1 < Deno.args.length ? Deno.args[i + 1] : null;
+}
+
+async function sh(
+  cmd: string[],
+  cwd = ROOT,
+): Promise<{ code: number; out: string }> {
+  const r = await new Deno.Command(cmd[0], {
+    args: cmd.slice(1),
+    cwd,
+    stdout: "piped",
+    stderr: "piped",
+  }).output();
+  const t = new TextDecoder();
+  return { code: r.code, out: t.decode(r.stdout) + t.decode(r.stderr) };
+}
+
+// A run's outcome: its stdout when it ran, else the class of its failure and the first message.
+async function runOutcome(seed: string, prog: string): Promise<string> {
+  const r = await sh(["timeout", "60", VL, "run", prog, "--compiler", seed]);
+  const lines = r.out.split("\n").filter((l) =>
+    !/^\s+at |^ +\d+:|backtrace/i.test(l)
+  );
+  if (r.code === 0) return "out:" + lines.join("\n").trim();
+  const msg =
+    lines.find((l) =>
+      /cannot yet lower|failed to validate|runtime error|error/i.test(l)
+    ) ?? lines[0] ?? "";
+  if (/failed to validate/.test(msg)) return "INVALID " + msg.trim();
+  if (/runtime error|RuntimeError/.test(r.out)) return "TRAP " + msg.trim();
+  return "REJECT " + msg.trim();
+}
+
+function kind(base: string, got: string): string {
+  if (got === base) return "same";
+  if (got.startsWith("out:")) {
+    return base.startsWith("out:") ? "runs-differs" : "now-runs";
+  }
+  return got.split(" ")[0].toLowerCase();
+}
+
+async function buildProbe(dir: string, flip: Flip): Promise<string> {
+  const src = `${dir}/${flip.name}`;
+  await sh(["cp", "-r", `${ROOT}/compiler`, src]);
+  const f = `${src}/${flip.file.replace(/^compiler\//, "")}`;
+  const text = await Deno.readTextFile(f);
+  const at = text.indexOf(flip.from);
+  if (at < 0 || text.indexOf(flip.from, at + 1) >= 0) {
+    throw new Error(
+      `flip ${flip.name}: want its text once in ${flip.file}, got ${
+        at < 0 ? 0 : "2+"
+      }`,
+    );
+  }
+  await Deno.writeTextFile(f, text.replace(flip.from, flip.to));
+  const seed = `${dir}/${flip.name}.wasm`;
+  const b = await sh([
+    VL,
+    "build",
+    `${src}/entry.vl`,
+    "--compiler",
+    SEED,
+    "-o",
+    seed,
+  ]);
+  if (b.code !== 0) {
+    throw new Error(
+      `flip ${flip.name}: the probe seed does not build\n${b.out}`,
+    );
+  }
+  return seed;
+}
+
+const only = (flag("--flips") ?? "").split(",").filter((x) => x);
+const flips = only.length ? FLIPS.filter((f) => only.includes(f.name)) : FLIPS;
+const casesFile = flag("--cases") ?? `${ROOT}/scripts/inst-attrib/cases.txt`;
+const cases = (await Deno.readTextFile(casesFile)).split("\n")
+  .filter((l) => l && !l.startsWith("#"))
+  .map((l) => {
+    const [group, prog] = l.split("\t");
+    return { group, prog };
+  });
+const dir = await Deno.makeTempDir({ prefix: "inst-attrib-" });
+try {
+  const base: Record<string, string> = {};
+  for (const c of cases) base[c.prog] = await runOutcome(SEED, c.prog);
+  const rows: Record<string, Record<string, string>> = {};
+  for (const flip of flips) {
+    const seed = await buildProbe(dir, flip);
+    for (const c of cases) {
+      const got = await runOutcome(seed, c.prog);
+      (rows[c.prog] ??= {})[flip.name] = kind(base[c.prog], got) +
+        (got.startsWith("out:") || got === base[c.prog]
+          ? ""
+          : " — " + got.slice(got.indexOf(" ") + 1, 140));
+    }
+    console.error(`flip ${flip.name} done`);
+  }
+  console.log(
+    `| group | program | base | ${flips.map((f) => f.name).join(" | ")} |`,
+  );
+  console.log(`| --- | --- | --- | ${flips.map(() => "---").join(" | ")} |`);
+  for (const c of cases) {
+    const b = base[c.prog].startsWith("out:")
+      ? "runs"
+      : base[c.prog].split(" ")[0].toLowerCase();
+    const cells = flips.map((f) =>
+      (rows[c.prog][f.name] ?? "").split(" — ")[0]
+    );
+    console.log(`| ${c.group} | \`${c.prog}\` | ${b} | ${cells.join(" | ")} |`);
+  }
+  const out = flag("--json");
+  if (out) {
+    await Deno.writeTextFile(
+      out,
+      JSON.stringify({ flips, base, rows }, null, 1) + "\n",
+    );
+  }
+} finally {
+  await Deno.remove(dir, { recursive: true });
+}
