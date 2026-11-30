@@ -64,8 +64,6 @@ const TABLE: Record<string, string> = {
   nulVariantFieldPlain: "a narrowed `V | null` read's field index",
   narrowedFieldPlain: "a narrowed box read's variant field index",
   narrowedVariantRepIs: "whether a variant's record is a given rep",
-  variantDiscrimFieldNeeded: "whether an `is` test reads a discriminating field",
-  variantFieldLitLexes: "a variant field's literal-set members",
 
   // An arm, a kind or a flag.
   atomEqPlanOf: "the arm an atom compare takes",
