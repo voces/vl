@@ -2929,9 +2929,7 @@ function objLitAt(
       )
     } else if oi > 0 && omitRow < 0 && stashRow < 0 {
       // An earlier field is staged below a later one's valued `if`, as an earlier argument is.
-      if !irBStageLeads(b, mark, starts, vals, valIxs) {
-        return irBMiss("short-circuit field after another")
-      }
+      if !irBStageLeads(b, mark, starts, vals, valIxs) { return missKept() }
       let j = 0
       while j < vals.length {
         fields[kids[j]] = vals[j]
@@ -2945,9 +2943,7 @@ function objLitAt(
     ) {
       // Off the stash, each earlier field is staged below this one's valued `if`, as an earlier
       // argument is.
-      if !irBStageLeads(b, mark, starts, vals, valIxs) {
-        return irBMiss("staged field")
-      }
+      if !irBStageLeads(b, mark, starts, vals, valIxs) { return missKept() }
       let j = 0
       while j < vals.length {
         fields[kids[j]] = vals[j]
@@ -3699,7 +3695,7 @@ function missRhs(why: string): Rhs {
 }
 
 // The operand of a build that has already missed; records nothing (the first miss is kept).
-function missKept(): Opnd {
+export function missKept(): Opnd {
   const o: Opnd = { ov: -1 }
   return o
 }
@@ -8675,7 +8671,7 @@ function directCallAt(b: i32[], c: Call, ix: i32, pos: i32): Rhs {
       const a = if fresh != null { fresh } else if fu >= 0 && nodeAt(unwrapParen(cargs[i])) is NullLit { boxTempIn(b, { oiRep: ibNoValue, oiBits: 0 }, cargs[i], pr, -1, fu) } else { deliver(b, cargs[i], pr, fu) }
       if ibMiss != "" { return missRhsKept() }
       if i > 0 && !leadsWritten && !irBStageLeads(b, at, starts, args, cargs) {
-        return missRhs("short-circuit argument after another")
+        return missRhsKept()
       }
       // A value its parameter takes as it stands or retagged is converted first (`irConvert`).
       const ra = if convertKindOf(a, pr, pt, cargs[i]) >= 0 { irConvert(b, a, pr, pt, cargs[i]) } else { a }
@@ -9354,7 +9350,7 @@ function closureCallAt(b: i32[], c: Call, ix: i32, key: string, f: Opnd): Rhs {
       }
       const argIxs = c.callArgs.slice(0, args.length)
       if !irBStageLeads(b, starts[args.length], starts, args, argIxs) {
-        return missRhs("short-circuit closure argument")
+        return missRhsKept()
       }
     }
     if wt >= 0 && irBOpRep(a) != repNodeOfTy(wt) {
@@ -9512,7 +9508,8 @@ function opndsAreTemps(os: Opnd[]): boolean {
 
 // For an argument built into `b` from `at` on that holds a valued `if`: makes each earlier
 // argument in `args` that is a variable or immediate a staged temp at its own start (`starts`),
-// so the lowering writes them all below the `if` in order. False, with a miss, when one cannot be.
+// so the lowering writes them all below the `if` in order. False, with the temp's miss, when one
+// cannot be built; a lead with no stage at all is the compiler's fault (`leadBelowFault`).
 export function irBStageLeads(
   b: i32[],
   at: i32,
@@ -9536,8 +9533,7 @@ export function irBStageLeads(
     const a = args[j]
     // A valued `if`'s out is already on the stack, in its order.
     if a is OVar && (a.ov < 0 || a.ov >= ib.irVars.length) {
-      irBMiss("staged lead")
-      return false
+      return leadBelowFault("staged lead variable")
     }
     const held = a is OVar
       && (ib.irVars[a.ov].vKind == "temp"
@@ -9545,16 +9541,11 @@ export function irBStageLeads(
       || coal && coalBoxOut(b, a.ov))
     if !held {
       const ty = stageTyOf(a, argIxs[j])
-      if ty < 0 {
-        irBMiss("staged literal type")
-        return false
-      }
+      if ty < 0 { return leadBelowFault("staged literal type") }
       const one: i32[] = []
       const t = irBLetTempTy(one, { sgV: a }, argIxs[j], irBOpRep(a), ty)
-      if ibMiss != "" || one.length != 1 {
-        irBMiss("staged lead")
-        return false
-      }
+      if ibMiss != "" { return false }
+      if one.length != 1 { return leadBelowFault("staged lead temp") }
       insertAt(b, starts[j], one[0])
       let k = j + 1
       while k < starts.length {
@@ -9987,8 +9978,22 @@ function heldOperand(
 // `ifBelowLead` over the operands built into `b` from `at` up to `to`.
 function ifBelowLeadIn(b: i32[], at: i32, to: i32, why: string): boolean {
   if !ifBelowLeadHas(b, at, to) { return false }
-  irBMiss(why)
+  leadBelowFault(why)
   return true
+}
+
+// A lead read after a statement that may assign it, where no stage holds it below: the one lead
+// rule stages every lead (`irBStageLeads`), so this is the compiler's fault, never a refusal.
+// `why` names the construct. False, with the build missed.
+function leadBelowFault(why: string): boolean {
+  emitSoftFail = false
+  emitFail(
+    "internal compiler error: a lead below a statement no stage holds ("
+      + why
+      + ")",
+  )
+  if ibMiss == "" { ibMiss = "lead below a statement" }
+  return false
 }
 
 // The one rule for an operand `lead[0]` built into `b` from `ls` and used after operands built
@@ -10243,7 +10248,7 @@ function numIntrRhs(b: i32[], c: Call, f: Ident, ix: i32): Rhs {
     const v = if dst >= 0 { deliver(b, a, dst, -1) } else { irBExpr(b, a) }
     if ibMiss != "" { return missRhsKept() }
     if args.length > 0 && !irBStageLeads(b, at, starts, args, c.callArgs) {
-      return missRhs("short-circuit argument after another")
+      return missRhsKept()
     }
     const p = repPrim(irBOpRep(v))
     if p == null || p != want { return missRhs("intrinsic operand coercion") }
@@ -10409,16 +10414,7 @@ function listSliceRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   if ibMiss != "" { return missRhsKept() }
   if !(repNodeAt(irBOpRep(v)) is RList) { return missRhs("slice receiver rep") }
   const ops = [v]
-  if (
-    !stagedOperands(
-      b,
-      ops,
-      starts,
-      [m.memObj],
-      c.callArgs,
-      "slice short-circuit operand",
-    )
-  ) {
+  if (!stagedOperands(b, ops, starts, [m.memObj], c.callArgs)) {
     return missRhs(ibMiss)
   }
   const args = ops.slice(1)
@@ -10431,24 +10427,20 @@ function listSliceRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
 
 // Builds the operands `ixs` after `ops` (built from `starts`, for nodes `opIxs`), each earlier
 // operand staged below a later one that holds a valued `if`, a `??`, a store or a stash, as a
-// call's arguments are (`irBStageLeads`). False, with `why` the miss, when one cannot be.
+// call's arguments are (`irBStageLeads`). False, with the build's miss, when one cannot be.
 function stagedOperands(
   b: i32[],
   ops: Opnd[],
   starts: i32[],
   opIxs: i32[],
   ixs: i32[],
-  why: string,
 ): boolean {
   for a in ixs {
     const at = b.length
     starts.push(at)
     const o = irBExpr(b, a)
     if ibMiss != "" { return false }
-    if !irBStageLeads(b, at, starts, ops, opIxs) {
-      irBMiss(why)
-      return false
-    }
+    if !irBStageLeads(b, at, starts, ops, opIxs) { return false }
     ops.push(o)
     opIxs.push(a)
   }
@@ -10547,16 +10539,7 @@ function methodRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   const starts = [b.length]
   const args: Opnd[] = [irBExpr(b, m.memObj)]
   if ibMiss != "" { return missRhsKept() }
-  if (
-    !stagedOperands(
-      b,
-      args,
-      starts,
-      [m.memObj],
-      c.callArgs,
-      "method short-circuit operand",
-    )
-  ) {
+  if (!stagedOperands(b, args, starts, [m.memObj], c.callArgs)) {
     return missRhs(ibMiss)
   }
   // The receiver is a string, a needle a string, and every other argument an i32.
@@ -11118,8 +11101,7 @@ function mapSetStageLeads(
   const keyHolds = ifBelowLeadHas(b, keyAt, vAt)
   if !valHolds && !keyHolds { return !ifBelowLead(b, keyAt, why) }
   if exprNullableMap(recv, ibFnIx) {
-    irBMiss("map store nullable receiver below a short-circuit")
-    return false
+    return leadBelowFault("map store nullable receiver below a short-circuit")
   }
   const starts: i32[] = [recvAt, keyAt]
   let valAt = vAt
@@ -11150,10 +11132,7 @@ function mapSetStageLeads(
     valAt = valAt + b.length - n0
   }
   if !valHolds { return ibMiss == "" }
-  if !irBStageLeads(b, valAt, starts, leads, [recv, key]) {
-    if ibMiss == "" { ifBelowLead(b, valAt, why) }
-    return false
-  }
+  if !irBStageLeads(b, valAt, starts, leads, [recv, key]) { return false }
   // A stage holds below a valued `if` or a store; an in-place `??` or a receiver stage it does not.
   if coalBoxFrom(b, valAt, false) || receiverStageFrom(b, valAt) {
     return ibMiss == "" && !ifBelowLeadOf(b, valAt, why, leads)
@@ -11582,7 +11561,7 @@ function pushStage(
   clear: boolean,
   coal: boolean,
 ): PushRecv {
-  if !clear { irBMiss("push stage after an operand") }
+  if !clear { leadBelowFault("push stage after an operand") }
   let i = at
   while ibMiss == "" && i < xAt {
     const n = ib.irNodes[b[i]]
@@ -11593,7 +11572,7 @@ function pushStage(
     ibMiss == ""
     && (if coal { receiverStageFrom(b, xAt) } else { inPlaceFrom(b, xAt) })
   ) {
-    irBMiss("push stage below a boxed coalesce")
+    leadBelowFault("push stage below a boxed coalesce")
   }
   if ibMiss != "" { return v }
   const one: i32[] = []
@@ -11788,7 +11767,7 @@ function structEqOpAt(
     && ls.length == 1
     && !irBStageLeads(b, at, [lAt], leads, [n.binLeft])
   ) {
-    return irBMiss("record compare right operand")
+    return missKept()
   }
   if (
     rS
@@ -15135,7 +15114,7 @@ function arrayLit(
       && elems.length > 0
       && !irBStageLeads(b, at, starts, elems, n.arrElems)
     ) {
-      return irBMiss("short-circuit array element after another")
+      return missKept()
     }
     elems.push(vc)
   }
@@ -17969,9 +17948,7 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
     ) {
       const zero: Opnd = { oiRep: rep, oiBits: 0 }
       const lead = [zero]
-      if !irBStageLeads(b, aat, [aat], lead, [ix]) {
-        return irBMiss("integer negation of a valued if")
-      }
+      if !irBStageLeads(b, aat, [aat], lead, [ix]) { return missKept() }
       return irBLetTempTy(
         b,
         { poOp: "sub", poArgs: [lead[0], a] },
@@ -18014,7 +17991,7 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
         if ibMiss != "" { return e2 }
         const lead: Opnd[] = [tt]
         if ls == at || !irBStageLeads(b, at, [ls], lead, [ix]) {
-          return irBMiss("null name test of a non-name null side")
+          return missKept()
         }
         if effs2.length == 0 { return lead[0] }
         return irBLetTemp(b, { aeEff: effs2, aeV: lead[0], aeAt: ix }, ix, rep)
@@ -19133,7 +19110,7 @@ function accAppend(b: i32[], n: BinExpr, ix: i32) {
     const a = strPartAt(b, parts[i])
     if ibMiss != "" { return 0 }
     if args.length > 0 && !irBStageLeads(b, from, starts, args, ixs) {
-      return skip("string operand after another")
+      return 0
     }
     starts.push(from)
     ixs.push(parts[i])
@@ -19726,7 +19703,6 @@ function elemStore(b: i32[], n: BinExpr, t: Index, ix: i32) {
     ifBelowLeadHas(b, at, xat)
     && !irBStageLeads(b, at, [vat], rv, [t.idxArr])
   ) {
-    if ibMiss == "" { irBMiss("store short-circuit operand") }
     return 0
   }
   const sh = b.length - n0
@@ -19737,7 +19713,7 @@ function elemStore(b: i32[], n: BinExpr, t: Index, ix: i32) {
   // the store's tail is their one consumer (a hoisted receiver's skip misses at the lowering).
   const lead = [rv[0], i]
   if !irBStageLeads(b, xat + sh, [vat, at + sh], lead, [t.idxArr, t.idxIndex]) {
-    return skip("if into an element store")
+    return 0
   }
   irBNode(b, { bcV: lead[0], bcIx: lead[1] }, -1, ibNoValue, ix)
   irBNode(
