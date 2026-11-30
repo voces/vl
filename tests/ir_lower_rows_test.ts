@@ -27,7 +27,7 @@ const TABLE: Record<string, string> = {
   arrLitVariantSlot: "row",
 
   // A row reader whose value has no IR operand to compare: listed, and counted in the PR.
-  letCellSlot: "unchecked: the slot a global's cell is declared at, which declares a temp's local for that global's read under IR_TEMPS_AS_LOCALS; the read is that cell's own value",
+  letCellSlot: "unchecked: the slot a global's cell is declared at, which declares a temp's local for that global's read; the read is that cell's own value",
   mapShapeOfExpr: "unchecked: the map shape whose value row a `?.` over a map read takes; the receiver is that read's own result",
 
   // An inner value, not a destination's.
