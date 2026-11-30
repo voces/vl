@@ -377,7 +377,11 @@ export class Env {
   fns = new Map<string, Fn[]>(); // overloads by first-parameter type (E11.4 O1)
   // A module's directory, as a file URL, which its relative imports resolve against.
   dir: string | null = null;
-  lookupDir(): string { for (let e: Env | null = this; e; e = e.parent) if (e.dir) return e.dir; throw new Unsupported("relative import outside a multi-file case"); }
+  lookupDir(): string {
+    if (this.dir) return this.dir;
+    if (this.parent) return this.parent.lookupDir();
+    throw new Unsupported("relative import outside a multi-file case");
+  }
   // The bindings this scope's body declares further down, not yet run: a read of one before its
   // declaration traps, except a literal `const`, which is its value wherever it stands (D3246).
   pending = new Map<string, Extract<Stmt, { k: "let" }>>();
