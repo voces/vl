@@ -1784,12 +1784,25 @@ function stagesLeads(n: IrNode): boolean {
 
 // The outermost statements whose stack lowering missed, which take locals on the next try.
 let lwLocalRuns: {[i32]: boolean} = Map()
+// By value on the live stack, the outermost statement that left it there.
+let lwLiveRun: {[i32]: i32} = Map()
+
+// Whether node `id`'s outermost statement has moved to locals (`localRun`).
+function stmtLocal(id: i32): boolean {
+  return id < lwOuterRunOf.length && lwLocalRuns.has(lwOuterRunOf[id])
+}
 
 // Moves the outermost statement of the node being lowered to locals for the next try, where its
 // stack lowering missed: temps stay on the stack wherever its order carries them.
 function localRun() {
   if !IR_TEMPS_AS_LOCALS || lwCurNode < 0 || lwCurNode >= lwOuterRunOf.length { return 0 }
-  const r = lwOuterRunOf[lwCurNode]
+  localMark(lwOuterRunOf[lwCurNode])
+  // A value left waiting on the stack by an earlier statement moves with it.
+  for v in lwLive { localMark(lwLiveRun[v] ?? -1) }
+  return 0
+}
+
+function localMark(r: i32) {
   if r >= 0 && !lwLocalRuns.has(r) {
     lwLocalRuns[r] = true
     lwFullFresh = true
@@ -2376,6 +2389,9 @@ function livePush(v: i32) {
     return 0
   }
   lwStackVal[v] = true
+  if IR_TEMPS_AS_LOCALS && lwCurNode >= 0 && lwCurNode < lwOuterRunOf.length {
+    lwLiveRun[v] = lwOuterRunOf[lwCurNode]
+  }
   lwLive.push(v)
   lwLiveEnd.push(wPos())
   return 0
@@ -7110,8 +7126,9 @@ function body(b0: i32[], tail0: boolean, out0: i32, keepTop: boolean): i32[] {
     fif.pop()
     fk.pop()
     if ifId >= 0 {
-      // The `if` closes in its own statement's mode, as it opened.
-      lwStackStmt = ifId < lwStackStmtAt.length && lwStackStmtAt[ifId]
+      // The `if` closes on the stack while its whole statement is there; a statement moved to
+      // locals (`localRun`) closes it into its local.
+      lwStackStmt = ifId < lwStackStmtAt.length && lwStackStmtAt[ifId] && !stmtLocal(ifId)
       lwCurNode = ifId
       ifClose(ifId, k, fp[top - 1])
       lwStackStmt = false
@@ -9363,14 +9380,40 @@ export function irLowerFragment(
   lwTempKeptOuter.push(lwTempKept)
   lwTempKept = []
   lwTempWriting.push(-1)
+  // The fragment's statements are marked as a claimed function's are, over the marks of the
+  // function whose lowering it interrupts.
+  const stackAt = lwStackStmtAt
+  const outerOf = lwOuterRunOf
+  const deepAt = lwStagesDeep
+  const fullRuns = lwFullRuns
+  const localRuns = lwLocalRuns
+  const fullFresh = lwFullFresh
+  const liveRun = lwLiveRun
+  if IR_TEMPS_AS_LOCALS {
+    lwFullRuns = Map()
+    lwLocalRuns = Map()
+    lwLiveRun = Map()
+    lwFullFresh = false
+    markStackStmts(f)
+  }
   lwReset(f, ctx, cur)
   fragmentBody(f.irBody, out)
   while tempsRetry() {
+    if IR_TEMPS_AS_LOCALS { markStackStmts(f) }
     while cur.length > at { cur.pop() }
     while dfeCallee.length > callees0 { dfeCallee.pop() }
     ctrlDepth = depth0
     lwReset(f, ctx, cur)
     fragmentBody(f.irBody, out)
+  }
+  if IR_TEMPS_AS_LOCALS {
+    lwStackStmtAt = stackAt
+    lwOuterRunOf = outerOf
+    lwStagesDeep = deepAt
+    lwFullRuns = fullRuns
+    lwLocalRuns = localRuns
+    lwFullFresh = fullFresh
+    lwLiveRun = liveRun
   }
   lwTempKept = lwTempKeptOuter.pop() ?? []
   lwTempWriting.pop()
@@ -9467,6 +9510,7 @@ export function irLowerClaim(
   }
   lwFullRuns = Map()
   lwLocalRuns = Map()
+  lwLiveRun = Map()
   lwFullFresh = false
   if IR_TEMPS_AS_LOCALS {
     keepTailCallTemps(f)
