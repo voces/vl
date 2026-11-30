@@ -48,6 +48,20 @@ const ENGINES: Record<string, string | null> = {
   bun: onPath("bun"),
   deno: Deno.execPath(),
 };
+// Engines a job installs and must not skip, comma-separated (ci-engine's bun leg sets `bun`).
+const REQUIRED = (Deno.env.get("VL_ENGINE_REQUIRE") ?? "").split(",").filter((
+  e,
+) => e);
+const skipOrFail = (engine: string, row: string): void => {
+  if (REQUIRED.includes(engine)) {
+    throw new Error(
+      `${engine} is required ($VL_ENGINE_REQUIRE) and is not installed`,
+    );
+  }
+  console.warn(
+    `[vl-engine] ${engine} is not installed — its ${row} row is skipped, not passed`,
+  );
+};
 const ENGINE_VAR: Record<string, string> = {
   node: "VL_NODE",
   bun: "VL_BUN",
@@ -272,9 +286,7 @@ Deno.test({
       expect("wasmtime exit code", want.code, 3);
       for (const [engine, bin] of Object.entries(ENGINES)) {
         if (bin === null) {
-          console.warn(
-            `[vl-engine] ${engine} is not installed — its parity row is skipped, not passed`,
-          );
+          skipOrFail(engine, "parity");
           continue;
         }
         const got = await go(engine, { [ENGINE_VAR[engine]]: bin });
@@ -349,9 +361,7 @@ Deno.test({
       await Deno.writeTextFile(`${dir}/rec.vl`, RECURSIVE_PROGRAM);
       for (const [engine, bin] of Object.entries(ENGINES)) {
         if (bin === null) {
-          console.warn(
-            `[vl-engine] ${engine} is not installed — its recursive-types row is skipped, not passed`,
-          );
+          skipOrFail(engine, "recursive-types");
           continue;
         }
         const r = await run(

@@ -330,7 +330,7 @@ one class, so it has nothing to adapt. Deleted at R2d, with the last `RTagClo`.
 | R2a | `fnTagRet`, `fnTagArms*` and `fnTagBind` for uncaptured locals; the parameter and returned bundle deciders; `constLambdaPos`'s own Direct rule; the callback bake's `exprIsClosure` key |
 | R2b | `recCopyCrossesTag`, `boxRecordIsTagSet` (and `tagBoxReady` is rewritten as the union-arm injection), `recFreshConvert*`'s field arms, `elabBuiltFieldTagged` |
 | R2c | `recFreshConvert*`'s element arms, `elabSlotBundleFacts`, the map bundle union |
-| R2d | `tagCrossOf` / `tagCrossTakes` and the TAGCLO/CLOTAG convert kinds, the `fva*` adapters, `bundleRecordTyOf`, `fnTagBind`'s cell half, `monoCell*`'s storage arms |
+| R2d | `tagCrossOf` / `tagCrossTakes` and the TAGCLO/CLOTAG convert kinds, the `fva*` adapters, `bundleRecordTyOf`, `fnTagBind`'s cell half, `monoCell*`'s storage arms; D18056's interim refusal (`eplReachCallNodes` in emit_elab.vl, `cloClassBuilt` / `cloClassCalled` / `cloClassKeysCheck` in ir_build.vl, the `CLO_TWO_SIG_REFUSAL` sentence), once every class it refuses carries R1's S. Its witnesses' latest place kind is a cell or global (field ones at R2c). The verifier's `cloSigsAgree`, `vfStoresAs` and `RCallRef` key and result checks stay past R2 as defence (CLAUSE1-B, via COV-CLOS-3) |
 | R3 | `fnTagRedecide`, the 16-round loop, the 17 `elabMint*`, the 13 `mint*Note`, `late-tags-baseline.txt` |
 | R4 | `fnTagDecide`'s storage half, `fnTagged` and `fnTagMark`, the response re-typing, `ftLeafTys`, `ikStorageRows` |
 
