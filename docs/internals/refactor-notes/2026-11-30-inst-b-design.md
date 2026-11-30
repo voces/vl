@@ -244,6 +244,10 @@ Each stage proves on its own: identity where it claims identity (B0, B2), and th
   - every `tests/cases` program;
   - the corpus: `regress.vl` 0 runs → not-runs, 0 → silent.
 - **D18078 (B1):** the result-signature row of §3 (C5 at the result reader; coordinator ruling 2026-11-30, option (c)). It must print `-2.5`, and its grading list keeps running.
+- **Not (b)'s, though it rides its sweep:** a constant shift count at or above the width in a generic
+  body (`(x & 0x7FFFFFFF) >>> 33` in `h<T>`, at `T = i32`) must refuse as the `x: i32` spelling
+  does (coordinator ruling 2026-11-30; CENSUS files the row). The checker's per-instance re-check
+  (`monoRecheck`, which (b) keeps) owns that refusal, not the IR build.
 - **I3's, marked I3, not B1's:**
   - D18062, D18098 and D18098a;
   - CENSUS's `maker-row-per-call.matrix.vl`: the `one_instance` cell flips with the two-instance
