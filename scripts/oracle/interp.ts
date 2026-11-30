@@ -78,6 +78,8 @@ const declaredFields = new WeakMap<object, Set<string>>();
 // Records a binding holds: shared, so a delivery into a wider record type cannot rebuild their
 // numbers in place; a read through each handle converts at that handle's type instead.
 const held = new WeakSet<object>();
+// The function type each function value was last delivered at, canonical: its box's signature tag.
+const deliveredFn = new WeakMap<object, string>();
 // The one fact the oracle takes from the checker: the literal bindings whose adoption D2996's
 // re-check undid, as `<line>:<name>` (scripts/oracle/adoptions.txt). Whether a binding adopts
 // depends on whether the rest of the program checks under the adopted type, which an
@@ -1015,7 +1017,14 @@ export class Interp {
         };
         return t.fields.every((f) => v.f.has(f.name) ? fitsField(v.f.get(f.name)!, f.ty) : (f.opt || ((!had || had.has(f.name)) && this.fits(null, f.ty, env, memo, exact))));
       }
-      case "fn": return v instanceof Fn || v instanceof Bi;
+      case "fn": {
+        if (v instanceof Bi) return true;
+        if (!(v instanceof Fn)) return false;
+        // An `is` reads the signature the value was delivered at; a delivery fits by adapting.
+        const tag = exact ? deliveredFn.get(v) : undefined;
+        if (tag === undefined) return true;
+        try { return this.canonTy(t, env) === tag; } catch { return true; }
+      }
     }
   }
 
@@ -1135,6 +1144,15 @@ export class Interp {
     }
   }
 
+  // Whether function value `v`'s own signature fits function type `t`: the arity, and each written
+  // parameter and result equal to `t`'s; an unwritten one is a hole that adapts.
+  sigFits(v: Fn, t: Extract<Ty, { k: "fn" }>, env: Env): boolean {
+    const d = v.decl;
+    if (d.params.length !== t.params.length) return false;
+    const same = (a: Ty, b: Ty) => { try { return this.canonTy(a, v.env) === this.canonTy(b, env); } catch { return false; } };
+    return d.params.every((p, i) => !p.ty || same(p.ty, t.params[i])) && (!d.ret || same(d.ret, t.ret));
+  }
+
   // A spelling of `t` that two equal types share: aliases resolved, union arms and record fields
   // in sorted order (`string | i32` and `i32 | string` are one type).
   canonTy(t: Ty, env: Env, depth = 0): string {
@@ -1207,6 +1225,17 @@ export class Interp {
     const nk = (v instanceof Lit || numKind(v)) ? this.numTarget(v, r, env) : null;
     if (nk) return toKind(v, nk);
     if (v instanceof Lit) return v;
+    // A function value delivered into a union lands on the first function arm its own signature
+    // fits, and is tagged with it (the box's signature tag): `is` answers by that arm.
+    // A function with an unwritten parameter takes the arm its body checks at, which is the
+    // checker's to decide: it stays untagged.
+    if (r.k === "union" && v instanceof Fn && v.decl.params.some((p) => !p.ty)) return v;
+    if (r.k === "union" && v instanceof Fn && !mentionsParam(r, env)) {
+      let arms: Ty[] = [];
+      try { arms = this.unionArms(r, env).filter((a) => a.k === "fn"); } catch { /* none */ }
+      const arm = arms.find((a) => this.sigFits(v, a as Extract<Ty, { k: "fn" }>, env));
+      if (arm) return this.convert(v, arm, env, depth + 1);
+    }
     if (r.k === "union") {
       if (this.fits(v, r, env)) return v;
       for (const a of r.arms) {
@@ -1217,8 +1246,11 @@ export class Interp {
     }
     // A function value delivered to a function type returns that type (T8.3): an unannotated
     // lambda's result is delivered there.
-    if (r.k === "fn" && v instanceof Fn && !v.decl.ret) {
-      try { this.resolve(r.ret, v.env); return new Fn({ ...v.decl, ret: r.ret }, v.env); } catch { return v; }
+    if (r.k === "fn" && v instanceof Fn) {
+      let w: Fn = v;
+      if (!v.decl.ret) { try { this.resolve(r.ret, v.env); w = new Fn({ ...v.decl, ret: r.ret }, v.env); } catch { /* as it is */ } }
+      if (!mentionsParam(r, env)) { try { deliveredFn.set(w, this.canonTy(r, env)); } catch { /* untagged */ } }
+      return w;
     }
     if (r.k === "list" && Array.isArray(v)) {
       for (let i = 0; i < v.length; i++) v[i] = this.convert(v[i], r.el, env, depth + 1);
@@ -1316,7 +1348,7 @@ export class Interp {
     this.tick();
     switch (s.k) {
       case "let": {
-        const adopted = !s.ty && s.e && s.e.k === "obj" ? keptAdoptions.get(`${s.line}:${s.name}`) : undefined;
+        const adopted = !s.ty && s.e && (s.e.k === "obj" || s.e.k === "list") ? keptAdoptions.get(`${s.line}:${s.name}`) : undefined;
         if (adopted) { const t = adoptedTy(adopted); if (t) s = { ...s, ty: t }; }
         if (env.vars.has(s.name) && env.vars.get(s.name)!.v !== undefined) {
           // S3.3 refuses a redeclaration in one scope; a hoisted std import is the one exception.
@@ -1335,6 +1367,9 @@ export class Interp {
         // covariance: only a fresh value widens", D3339 (A)), so it is rebuilt in place, unless the
         // checker undid the adoption (`undoneAdoptions`); any other record is held.
         if (v instanceof Rec && (!(s.e && s.e.k === "obj") || undoneAdoptions.has(`${s.line}:${s.name}`))) held.add(v);
+        // A list literal binding adopts as a record one does (D3339 (A) applied to lists): its records
+        // are held when the checker undid it.
+        if (Array.isArray(v) && s.e && s.e.k === "list" && undoneAdoptions.has(`${s.line}:${s.name}`)) for (const x of v) if (x instanceof Rec) held.add(x);
         const unset = !s.e && s.kind === "let";
         env.vars.set(s.name, { v, ty: s.ty, mut: s.kind === "let", tree, init: s.ty || !s.e ? undefined : s.e, unset, modUnset: unset && this.depth === 0 });
         return;

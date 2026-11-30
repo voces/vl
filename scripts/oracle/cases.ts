@@ -88,8 +88,8 @@ function compilerAdoptions(): string[] {
   const paths = [...walk(ROOT)].filter(({ path, multi }) => {
     if (multi) return false;
     const src = Deno.readTextFileSync(path);
-    // Only a binding of an object literal reads the verdict (interp.ts `held`).
-    if (!/\b(const|let)\s+\w+\s*=\s*\{/.test(src)) return false;
+    // Only a binding of an object or list literal reads the verdict (interp.ts `held`).
+    if (!/\b(const|let)\s+\w+\s*=\s*[{[]/.test(src)) return false;
     const d = parseDirectives(src);
     return d.mode === "run" && !d.skip && !d.errors.length && !d.errorsAt.length && !d.emitErrors.length && !d.noInstantiate.length;
   }).map(({ path }) => path);
