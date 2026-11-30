@@ -860,6 +860,7 @@ import {
 } from "./emit_plan_list"
 import {
   emitFail,
+  fbLastHeapHere,
   fbOpenIf,
   fbRefNullValtype,
   fbRefValtype,
@@ -1494,6 +1495,11 @@ function lwRowJoinCheck(rj: RefJoin, nul: boolean, t: i32, who: string) {
     while lwTempBuilt.length <= t { lwTempBuilt.push(-1) }
     lwTempBuilt[t] = h
   }
+  // Any out's local holds the join's value at the block's heap (D18077).
+  if t >= 0 && h >= 0 {
+    while lwTempLeft.length <= t { lwTempLeft.push(-1) }
+    lwTempLeft[t] = h
+  }
   return h
 }
 
@@ -1829,8 +1835,8 @@ function tempRepValtype(v: i32): u8[] {
 // `vt`'s (`irLowerTempBuilt`): the local holds what the writer left, as the stack would. It works
 // around a rep naming another row than the one built (D18077).
 function tempBuiltValtype(v: i32, vt: u8[]): u8[] {
-  const h0 = irLowerTempBuilt(v)
-  const h1 = if h0 >= 0 { h0 } else { i32At(lwTempLeft, v) }
+  const h0 = i32At(lwTempLeft, v)
+  const h1 = if h0 >= 0 { h0 } else { irLowerTempBuilt(v) }
   const h = if h1 >= 0 { h1 } else { tempTwinFieldHeap(v, vt) }
   // A map held at another map struct than its type's base: what its source holds.
   const mv = if h < 0 { tempMapSourceValtype(v) } else { [] }
@@ -7779,6 +7785,9 @@ function tempRhsWrite(v: i32) {
   lwBuildDst.push(v)
   lwBuiltNow.push(-1)
   const rc = tempRhsWriteAt(v)
+  // A writer ending in a `struct.new` / `ref.cast` leaves that heap type (D18077).
+  const last = fbLastHeapHere()
+  if last >= 0 { tempLeftNote(last) }
   lwBuildDst.pop()
   const built = lwBuiltNow.pop() ?? -1
   if v >= 0 {
