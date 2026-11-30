@@ -211,6 +211,7 @@ import {
   RRecover,
   RStashSet,
   RStrOp,
+  RTagClo,
   RTagStash,
   Rhs,
   SArmSite,
@@ -240,6 +241,7 @@ import {
   TRAP_BLOCK_CUT,
   binPrimOp,
   cloSigsAgree,
+  cloSlotClass,
   coalArmStagesLeads,
   irBodyLeaves,
   irCloFieldRetagNote,
@@ -822,6 +824,8 @@ import {
   elabUnionCallMembersOf,
   elabUnionCallRecsOf,
   eplReachCallNodes,
+  eplSigConflicts,
+  eplValueSig,
   isStorageRead,
   luOvEnter,
   luOvLeave,
@@ -1170,7 +1174,10 @@ function declineRefused(msg: string): boolean {
 // verifies: a build the builder finished must verify, so a failure is the compiler's bug.
 function verifyIce(whole: string): string {
   const v = irBVerify(ib)
-  if v.vfRule == 0 { return "" }
+  if v.vfRule == 0 {
+    cloSigNoteBuilds(ib)
+    return ""
+  }
   count("claim fell back: verifier")
   return "internal compiler error: the IR built for "
     + whole
@@ -7097,65 +7104,102 @@ function cloValue(b: i32[], ix: i32, rep: i32, ty: i32): Opnd {
     emitFailAt(why, ix)
   }
   if why != "" { return irBMiss("closure value refused") }
-  // A closure keeps its built signature only where its rep spells it; an open place's reads take it
-  // at their own, so each call a built closure reaches is checked against the builds (D18056).
-  if !core { cloClassBuilt(ix, cloSigKeyExt(fe)) }
+  // A core closure takes any instance's call (`emitClosureValueCore`), so no call is checked
+  // against it (`cloSigNoteBuilds`).
+  if core { cloCoreAt[ix] = true }
   const env: Opnd[] = if fnEnvIdxOf(fe) >= 0 { cloEnvOf(b, fe, ix) } else { [] }
   if ibMiss != "" { return irBMiss(ibMiss) }
   return irBLetTempTy(b, { mcFn: fe, mcEnv: env, mcAt: ix }, ix, rep, ty)
 }
 
-// Per call node (its template's, for an instance's clone), the signature keys of the closures that
-// reach it, and the keys and nodes of the closure calls made at it. Checked once
-// every body is built (`cloClassKeysCheck`), so no build order decides the answer.
-let cloCallBuildKeys: {[i32]: string[]} = Map()
-let cloCallKeys: {[i32]: string[]} = Map()
+// Per call node (its template's, for an instance's clone), the signatures of the closures that
+// reach it, whether one was built at an open rep, and the signatures and nodes of the closure calls
+// made at it. A signature is its parameters' valtype classes then its result's (`cloSigOfKey`).
+// Checked once every body is built (`cloClassKeysCheck`), so no build order decides the answer.
+let cloCallBuildSigs: {[i32]: i32[][]} = Map()
+let cloCallBuildOpen: {[i32]: boolean} = Map()
+let cloCallSigs: {[i32]: i32[][]} = Map()
 let cloCallAts: {[i32]: i32[]} = Map()
 
-// Forgets every call's keys, at the start of a module's emission.
+// The value nodes `cloValue` built as a generic's core closure.
+let cloCoreAt: {[i32]: boolean} = Map()
+
+// Notes each closure unit `f` builds on the calls its value reaches: a function's own closure, or a
+// tagged set's member closure at the rep it crosses to. Run once per unit that verifies.
+function cloSigNoteBuilds(f: IrFn) {
+  let id = 0
+  while id < f.irNodes.length && id < f.irNodeAt.length {
+    const n = f.irNodes[id]
+    if n is SLet && n.lDst >= 0 && n.lDst < f.irVars.length {
+      const r = n.lRhs
+      const dst = f.irVars[n.lDst].vRep
+      if r is RMakeClo && !(cloCoreAt[r.mcAt] ?? false) {
+        cloClassBuilt(r.mcAt, r.mcFn, dst)
+      }
+      if r is RTagClo { cloClassBuilt(f.irNodeAt[id], -1, dst) }
+    }
+    id = id + 1
+  }
+  return 0
+}
+
+// Forgets every call's signatures, at the start of a module's emission.
 export function cloClassKeysReset() {
-  cloCallBuildKeys = Map()
-  cloCallKeys = Map()
+  cloCoreAt = Map()
+  cloCallBuildSigs = Map()
+  cloCallBuildOpen = Map()
+  cloCallSigs = Map()
   cloCallAts = Map()
   return 0
 }
 
-// Notes that value `ix` is built at key `key`: each call it reaches may run it.
-function cloClassBuilt(ix: i32, key: string) {
-  if key == "" { return 0 }
-  for cn in eplReachCallNodes(ix, elabKeyOfFn(ibFnIx)) {
-    const ks = cloCallBuildKeys[cn] ?? []
-    ks.push(key)
-    cloCallBuildKeys[cn] = ks
+// Notes value `ix`, function slot `fe`'s closure built at rep `rep`, on each call it reaches: at an
+// open rep the closure is `fe`'s own signature, at a closed one the rep's, which an adapter builds.
+function cloClassBuilt(ix: i32, fe: i32, rep: i32) {
+  const rs = cloSigOfRep(rep)
+  // An open place counts only where the elaboration finds its calls at two argument types.
+  const open = i32ListHas(rs, -1)
+    && eplSigConflicts(
+    eplValueSig(nodeSrc[ix] ?? ix, elabKeyOfFn(ibFnIx)),
+  )
+  const sig = if i32ListHas(rs, -1) && fe >= 0 { cloSigOfKey(cloSigKeyExt(fe)) } else { rs }
+  if sig.length == 0 { return 0 }
+  for cn in eplReachCallNodes(nodeSrc[ix] ?? ix, elabKeyOfFn(ibFnIx)) {
+    const ks = cloCallBuildSigs[cn] ?? []
+    ks.push(sig)
+    cloCallBuildSigs[cn] = ks
+    if open { cloCallBuildOpen[cn] = true }
   }
   return 0
 }
 
 // Notes that closure call `ix` is made at key `key`.
 function cloClassCalled(ix: i32, key: string) {
-  if key == "" { return 0 }
+  const sig = cloSigOfKey(key)
+  if sig.length == 0 { return 0 }
   const cn = nodeSrc[ix] ?? ix
-  const ks = cloCallKeys[cn] ?? []
+  const ks = cloCallSigs[cn] ?? []
   const ats = cloCallAts[cn] ?? []
-  ks.push(key)
+  ks.push(sig)
   ats.push(ix)
-  cloCallKeys[cn] = ks
+  cloCallSigs[cn] = ks
   cloCallAts[cn] = ats
   return 0
 }
 
-// Refuses each closure call that built closures reach when none of them is built at the call's
-// signature: the call would run a closure of another signature (D18056).
+// Refuses each closure call that a closure built at an open rep reaches when no closure reaching it
+// is built at the call's signature: the open place kept none, so the call would run another (D18056).
 export function cloClassKeysCheck() {
-  for cn in cloCallKeys.keys() {
-    const bs = cloCallBuildKeys[cn] ?? []
-    const ks = cloCallKeys[cn] ?? []
+  for cn in cloCallSigs.keys() {
+    if !(cloCallBuildOpen[cn] ?? false) { continue }
+    const bs = cloCallBuildSigs[cn] ?? []
+    const ks = cloCallSigs[cn] ?? []
     const ats = cloCallAts[cn] ?? []
     let i = 0
-    while bs.length > 0 && i < ks.length && i < ats.length {
+    while i < ks.length && i < ats.length {
       let any = false
       for b in bs {
-        if cloKeysAgree(b, ks[i]) { any = true }
+        if cloSigsMatch(b, ks[i]) { any = true }
       }
       if !any { return emitFailAt(CLO_TWO_SIG_REFUSAL, ats[i]) }
       i = i + 1
@@ -7164,28 +7208,49 @@ export function cloClassKeysCheck() {
   return 0
 }
 
-// Whether `$fnsig` keys `a` and `b` call at one wasm signature: arity, void-ness, and each scalar
-// slot's kind where both name one.
-function cloKeysAgree(a: string, b: string): boolean {
-  if a == b { return true }
-  if sigKeyRetIsVoid(a) != sigKeyRetIsVoid(b) { return false }
+// The valtype classes (`cloSlotClass`) of `$fnsig` key `key`'s parameters then its result, `CLO_VOID`
+// for none; empty for no key.
+function cloSigOfKey(key: string): i32[] {
+  const out: i32[] = []
+  if key == "" { return out }
   let i = 0
-  while sigParamKindAt(a, i) != null || sigParamKindAt(b, i) != null {
-    if !cloKindsAgree(sigParamKindAt(a, i), sigParamKindAt(b, i)) {
-      return false
-    }
+  while sigParamKindAt(key, i) != null {
+    out.push(cloKindClass(sigParamKindAt(key, i)))
     i = i + 1
   }
-  return sigKeyRetIsVoid(a) || cloKindsAgree(sigKeyRetKind(a), sigKeyRetKind(b))
+  out.push(
+    if sigKeyRetIsVoid(key) { CLO_VOID } else { cloKindClass(sigKeyRetKind(key)) },
+  )
+  return out
 }
 
-function cloKindsAgree(x: VKind | null, y: VKind | null): boolean {
-  if x == null || y == null { return x == y }
-  return cloScalarKind(x) == cloScalarKind(y)
+// `cloSigOfKey`'s classes for closure rep `rep`; empty for a rep that is no closure.
+function cloSigOfRep(rep: i32): i32[] {
+  const out: i32[] = []
+  const n = repNodeAt(rep)
+  if !(n is RClosure) { return out }
+  for p in n.rcParams { out.push(cloSlotClass(p)) }
+  out.push(if n.rcVoid { CLO_VOID } else { cloSlotClass(n.rcRet) })
+  return out
 }
 
-function cloScalarKind(k: VKind): string {
-  return if k == "i32" || k == "i64" || k == "f32" || k == "f64" { k } else { "ref" }
+const CLO_VOID = 9
+
+// `cloSlotClass`'s class of a `$fnsig` slot kind: a scalar's own, 0 for any reference, -1 unknown.
+function cloKindClass(k: VKind | null): i32 {
+  if k == null { return -1 }
+  return if k == "i32" { 1 } else if k == "i64" { 2 } else if k == "f32" { 3 } else if k == "f64" { 4 } else if k == "v128" { 5 } else { 0 }
+}
+
+// Whether two signatures call at one wasm signature: slot by slot alike, an unknown slot agreeing.
+function cloSigsMatch(a: i32[], b: i32[]): boolean {
+  if a.length != b.length { return false }
+  let i = 0
+  while i < a.length {
+    if a[i] != b[i] && a[i] >= 0 && b[i] >= 0 { return false }
+    i = i + 1
+  }
+  return true
 }
 
 const CLO_TWO_SIG_REFUSAL = "emitProgram: this function value is called at more than one argument type — "
