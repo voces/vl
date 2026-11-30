@@ -72,8 +72,97 @@ const builtAt = new WeakMap<object, { t: Ty; env: Env }>();
 const deliveredAt = new WeakMap<object, string>();
 // The field names of the record type a record was last delivered at, which an `is` reads.
 const declaredFields = new WeakMap<object, Set<string>>();
-// The empty literal a list was built from: the program's writes into it fix its element (D18027).
+// The empty `[]`, `Map()` or `Set()` a container was built from: the program's writes into it fix
+// its element (D18027). A map's write is its key and value, as a `KV`.
 const siteOf = new WeakMap<object, object>();
+export class KV { constructor(public k: Val, public v: Val) {} }
+
+// A container write in the program text: `recv.push(x)`, `recv.add(x)`, `recv.set(k, x)` or
+// `recv[k] = x`, whose receiver is a name the scanned body binds or sees. Each operand is a
+// literal (`args`) or an unshadowed name (`names`), else null in both.
+type TextWrite = { recv: string; op: "push" | "add" | "set" | "index"; args: (Expr | null)[]; names: (string | null)[]; line: number };
+const textWrites = new WeakMap<Stmt[], TextWrite[]>();
+
+// The writes in `body` and everything nested in it, whether or not they run (D16047, D18043). A
+// name a nested scope declares (a parameter, a loop variable, a nested block's binding) shadows
+// the body's own for that scope. Receivers are bare names; a write through a field is not read.
+function writesIn(body: Stmt[]): TextWrite[] {
+  const hit = textWrites.get(body);
+  if (hit) return hit;
+  const out: TextWrite[] = [];
+  const declsOf = (b: Stmt[]) => b.flatMap((x) => x.k === "let" ? [x.name] : x.k === "fn" ? [x.fn.name] : []);
+  const scope = (b: Stmt[], sh: Set<string>, extra: string[]) => stmts(b, new Set([...sh, ...extra, ...declsOf(b)]));
+  const fnBody = (f: FnDecl, sh: Set<string>) => {
+    const ps = f.params.map((x) => x.name);
+    if (Array.isArray(f.body)) scope(f.body, sh, ps);
+    else expr(f.body, new Set([...sh, ...ps]));
+  };
+  const record = (recv: Expr, op: TextWrite["op"], xs: Expr[], line: number, sh: Set<string>) => {
+    if (recv.k !== "id" || sh.has(recv.name)) return;
+    const args = xs.map((x) => isNumLit(x) || x.k === "str" || x.k === "bool" ? x : null);
+    const names = xs.map((x) => x.k === "id" && !sh.has(x.name) ? x.name : null);
+    out.push({ recv: recv.name, op, args, names, line });
+  };
+  function stmts(b: Stmt[], sh: Set<string>) {
+    for (const x of b) {
+      switch (x.k) {
+        case "let": if (x.e) expr(x.e, sh); break;
+        case "fn": fnBody(x.fn, sh); break;
+        case "expr": expr(x.e, sh); break;
+        case "return": if (x.e) expr(x.e, sh); break;
+        case "while": expr(x.c, sh); scope(x.body, sh, []); break;
+        case "forIn": expr(x.e, sh); scope(x.body, sh, x.v2 ? [x.v, x.v2] : [x.v]); break;
+        case "forRange":
+          expr(x.a, sh); expr(x.b, sh); if (x.step) expr(x.step, sh);
+          scope(x.body, sh, [x.v]);
+          break;
+        case "type": case "import": case "break": case "continue": break;
+      }
+    }
+  }
+  function expr(e: Expr, sh: Set<string>) {
+    switch (e.k) {
+      case "int": case "float": case "str": case "bool": case "null": case "id": case "val": return;
+      case "interp": for (const p of e.parts) if (typeof p !== "string") expr(p, sh); return;
+      case "list": for (const x of e.items) expr(x, sh); return;
+      case "spread": expr(e.e, sh); return;
+      case "obj": for (const f of e.fields) expr(f.e, sh); return;
+      case "un": case "member": case "as": case "is": expr(e.e, sh); return;
+      case "incdec": expr(e.target, sh); return;
+      case "bin": expr(e.l, sh); expr(e.r, sh); return;
+      case "index": expr(e.e, sh); expr(e.i, sh); return;
+      case "assign":
+        if (e.op === "=" && e.target.k === "index") record(e.target.e, "index", [e.target.i, e.e], e.line, sh);
+        expr(e.target, sh); expr(e.e, sh);
+        return;
+      case "call":
+        if (e.f.k === "member" && (e.f.name === "push" || e.f.name === "add")) {
+          for (const a of e.args) if (a.e.k !== "spread") record(e.f.e, e.f.name, [a.e], e.line, sh);
+        }
+        if (e.f.k === "member" && e.f.name === "set" && e.args.length === 2) record(e.f.e, "set", e.args.map((a) => a.e), e.line, sh);
+        expr(e.f, sh);
+        for (const a of e.args) expr(a.e, sh);
+        return;
+      case "lambda": fnBody(e.fn, sh); return;
+      case "if": expr(e.c, sh); scope(e.t, sh, []); if (e.f) scope(e.f, sh, []); return;
+      case "block": scope(e.body, sh, []); return;
+      case "match":
+        expr(e.e, sh);
+        for (const a of e.arms) Array.isArray(a.body) ? scope(a.body, sh, []) : expr(a.body, sh);
+        return;
+    }
+  }
+  stmts(body, new Set());
+  textWrites.set(body, out);
+  return out;
+}
+
+// What a written value says about a list's element, for telling a text write's news apart.
+export function writeSig(v: Val | KV): string {
+  if (v instanceof KV) return writeSig(v.k) + "=>" + writeSig(v.v);
+  if (v instanceof Lit) return v.i !== null ? "int" : "float";
+  return numKind(v) ?? (v === null ? "null" : Array.isArray(v) ? "list" : typeof v === "object" ? v.constructor.name : typeof v);
+}
 export class Fn { constructor(public decl: FnDecl, public env: Env) {} }
 export class Bi { constructor(public name: string, public call: (args: Val[], ctx: Interp) => Val) {} }
 export const VOID = Symbol("void");
@@ -82,7 +171,9 @@ export type Val = number | bigint | Flt | Lit | boolean | string | null | Val[] 
 class Ret { constructor(public v: Val) {} }
 class Brk { constructor(public label: string | null) {} }
 class Cont { constructor(public label: string | null) {} }
-class NullOut {} // a bare `as` that failed: the enclosing function returns null (E8.2)
+// A bare `as` that failed: the enclosing function returns null (E8.2), or, for a cast selecting a
+// member of a union, the operand itself, the remainder (DECISIONS.md "a union `as` puts its remainder").
+class NullOut { constructor(public v: Val = null) {} }
 
 // `tree`: an un-annotated `const`'s float constant tree, folded again at each read's use type (E9.1).
 // `init`: an un-annotated binding's initializer, which `staticTy` reads its static type through.
@@ -758,7 +849,72 @@ export class Interp {
   // (`prior`), and this run's own record of them; `asked` holds the sites an `is` read.
   writes = new Map<object, Val[]>();
   asked = new Set<object>();
-  constructor(public fuel = 5_000_000, public prior: Map<object, Val[]> | null = null) {}
+  // `pins`: each site's writes in the program text, run or not, from an earlier run, in text
+  // order. `scopes` are this run's executed bodies with their scopes, read by `textPins`;
+  // `litFed` the sites a literal was pushed into while empty and unpinned.
+  scopes: [Stmt[], Env][] = [];
+  scopesOf = new Map<Stmt[], number>();
+  litFed = new Set<object>();
+  constructor(public fuel = 5_000_000, public prior: Map<object, Val[]> | null = null, public pins: Map<object, Val[]> | null = null) {}
+
+  // The writes the program text holds into each empty-literal site, resolved through the scopes
+  // this run entered: a write in an arm not taken or a closure never called pins its list as an
+  // executed one does (DECISIONS.md, D16047, coordinator ruling 2026-11-30). A body is resolved in
+  // at most its first 32 scopes; a written value that is neither a literal nor a name is not read.
+  textPins(): Map<object, Val[]> {
+    const found = new Map<object, { v: Val; line: number; key: string }[]>();
+    for (const [body, env] of this.scopes) {
+      for (const w of writesIn(body)) {
+        const o = env.lookup(w.recv)?.v;
+        if (!(Array.isArray(o) || o instanceof VMap || o instanceof VSet) || builtAt.has(o)) continue;
+        const site = siteOf.get(o);
+        if (!site) continue;
+        const ops = Array.isArray(o) ? ["push", "index"] : o instanceof VMap ? ["set", "index"] : ["add"];
+        if (!ops.includes(w.op)) continue;
+        const vals = w.args.map((a, i): Val | undefined => {
+          if (a) { try { return this.eval(a, env, null); } catch { return undefined; } }
+          const n = w.names[i];
+          return n ? env.lookup(n)?.v : undefined;
+        });
+        if (vals.some((v) => v === undefined || v === VOID)) continue;
+        const last = vals[vals.length - 1] as Val;
+        const v: Val = o instanceof VMap ? new KV(vals[0] as Val, last) as unknown as Val : last;
+        const xs = found.get(site) ?? [];
+        const key = `${w.line}:${writeSig(v)}:${vals.map((x) => show(x as Val)).join(",")}`;
+        if (xs.some((x) => x.key === key)) continue;
+        xs.push({ v, line: w.line, key });
+        found.set(site, xs);
+      }
+    }
+    return new Map([...found].map(([s, xs]) => [s, xs.sort((a, b) => a.line - b.line).map((x) => x.v)]));
+  }
+
+  // The numeric kind a site's first text write fixes (a map's value), or null.
+  pinKind(site: object): string | null {
+    let w: Val | KV | undefined = this.pins?.get(site)?.[0];
+    if (w instanceof KV) w = w.v;
+    return w === undefined ? null : numKind(w instanceof Lit ? litDefault(w) : w);
+  }
+
+  // A literal written into an empty site container: at the kind its text writes fix, once known.
+  pinLit(o: object, v: Val): Val {
+    const site = builtAt.has(o) ? undefined : siteOf.get(o);
+    if (!(v instanceof Lit) || !site) return v;
+    const k = this.pinKind(site);
+    if (k) return litTo(v, k);
+    this.litFed.add(site);
+    return v;
+  }
+
+  // Records a write into a site container, the record `is` over an empty one answers by.
+  wrote(o: object, w: Val) {
+    const site = builtAt.has(o) ? undefined : siteOf.get(o);
+    if (!site) return;
+    const ws = this.writes.get(site) ?? [];
+    ws.push(w);
+    this.writes.set(site, ws);
+  }
+
 
   tick() { if (++this.steps > this.fuel) throw new Unsupported("fuel exhausted (oracle step budget)"); }
 
@@ -851,13 +1007,23 @@ export class Interp {
       const want = this.canonTy(built.t, built.env);
       return arms.some((a) => this.canonTy(a, env) === want);
     }
-    // An empty list the program writes later is not open: it answers by every value written there.
-    const site = empty && Array.isArray(v) ? siteOf.get(v) : undefined;
+    // An empty container the program writes, later or in code that never runs, is not open: it
+    // answers by every value written there.
+    const site = empty ? siteOf.get(v as object) : undefined;
     if (site) {
       this.asked.add(site);
-      const xs = this.prior?.get(site);
+      const k = this.pinKind(site);
+      const lit = (w: Val) => w instanceof Lit ? (k ? litTo(w, k) : litDefault(w)) : w;
+      const xs = [...this.prior?.get(site) ?? [], ...this.pins?.get(site) ?? []] as (Val | KV)[];
       const x = this.resolve(t, env);
-      if (xs && xs.length && x.k === "list") return xs.every((w) => this.fits(w instanceof Lit ? litDefault(w) : w, x.el, env, new Set(), true));
+      const fit = (w: Val, ty: Ty) => this.fits(w, ty, env, new Set(), true);
+      if (xs.length && x.k === "list" && Array.isArray(v)) return xs.every((w) => fit(lit(w as Val), x.el));
+      if (xs.length && x.k === "map" && v instanceof VMap) {
+        return xs.every((w) => w instanceof KV && fit(w.k instanceof Lit ? litDefault(w.k) : w.k, x.key) && fit(lit(w.v), x.val));
+      }
+      if (xs.length && x.k === "name" && x.name === "Set" && x.args.length === 1 && v instanceof VSet) {
+        return xs.every((w) => fit(w instanceof Lit ? litDefault(w) : w as Val, x.args[0]));
+      }
     }
     return r;
   }
@@ -1121,6 +1287,8 @@ export class Interp {
   // S1.1 / E13.1: run the statements; the value is the last expression statement's.
   execBlock(body: Stmt[], env: Env, expLast: Ty | null = null): Val {
     this.hoist(body, env);
+    const n = this.scopesOf.get(body) ?? 0;
+    if (n < 32 && writesIn(body).length) { this.scopes.push([body, env]); this.scopesOf.set(body, n + 1); }
     let last: Val = VOID;
     for (let i = 0; i < body.length; i++) {
       const s = body[i];
@@ -1299,7 +1467,7 @@ export class Interp {
         else if (r === VOID && !d.ret && Array.isArray(d.body) && returnsValue(d.body)) r = null;
       } catch (x) {
         if (x instanceof Ret) r = x.v;
-        else if (x instanceof NullOut) r = null;
+        else if (x instanceof NullOut) r = x.v;
         else throw x;
       }
       if (d.ret) {
@@ -1487,7 +1655,11 @@ export class Interp {
         }
         throw new TypeFault("index into " + show(o));
       }
-      case "call": return this.call(e, env, exp);
+      case "call": {
+        const r = this.call(e, env, exp);
+        if ((r instanceof VMap || r instanceof VSet) && e.args.length === 0 && e.f.k === "id" && (e.f.name === "Map" || e.f.name === "Set") && !siteOf.has(r)) siteOf.set(r, e);
+        return r;
+      }
       case "as": return this.cast(e, env);
       case "is": {
         const v = this.eval(e.e, env, null);
@@ -1958,7 +2130,10 @@ export class Interp {
         const k = this.eval(t.i, env, null);
         const key = keyOf(k);
         const old = o.m.get(key);
-        o.m.set(key, [old ? old[0] : (k instanceof Lit ? litDefault(k) : k), this.atElem(o, old ? adopt(old[1], v) : this.settleOne(o, v))]);
+        const kk = old ? old[0] : (k instanceof Lit ? litDefault(k) : k);
+        const vv = this.atElem(o, old ? adopt(old[1], v) : this.settleOne(o, this.pinLit(o, v)));
+        this.wrote(o, new KV(kk, vv) as unknown as Val);
+        o.m.set(key, [kk, vv]);
         return;
       }
       const i = this.asI32(this.eval(t.i, env, null), "index");
@@ -2095,10 +2270,9 @@ export class Interp {
     if (Array.isArray(o)) {
       switch (name) {
         case "push": {
-          const site = builtAt.has(o) ? undefined : siteOf.get(o);
           for (const v of a) {
-            const w = this.atElem(o, settle(o, v));
-            if (site) { const ws = this.writes.get(site) ?? []; ws.push(w); this.writes.set(site, ws); }
+            const w = this.atElem(o, this.pinLit(o, settle(o, v)));
+            this.wrote(o, w);
             o.push(w);
           }
           return o.length; // the checker types `push` as i32, the new length (coordinator ruling)
@@ -2132,7 +2306,9 @@ export class Interp {
         case "set": {
           const key = keyOf(a[0]);
           const old = o.m.get(key);
-          o.m.set(key, [old ? old[0] : (a[0] instanceof Lit ? litDefault(a[0]) : a[0]), this.settleOne(o, a[1])]);
+          const k = old ? old[0] : (a[0] instanceof Lit ? litDefault(a[0]) : a[0]), v = this.settleOne(o, this.pinLit(o, a[1]));
+          this.wrote(o, new KV(k, v) as unknown as Val);
+          o.m.set(key, [k, v]);
           return VOID;
         }
         case "get": return o.m.get(keyOf(a[0]))?.[1] ?? null;
@@ -2144,7 +2320,12 @@ export class Interp {
     }
     if (o instanceof VSet) {
       switch (name) {
-        case "add": { const v = a[0] instanceof Lit ? litDefault(a[0]) : a[0]; o.m.set(keyOf(v), v); return VOID; }
+        case "add": {
+          const x = this.pinLit(o, a[0]), v = x instanceof Lit ? litDefault(x) : x;
+          this.wrote(o, v);
+          o.m.set(keyOf(v), v);
+          return VOID;
+        }
         case "has": return o.m.has(keyOf(a[0]));
         case "delete": return o.m.delete(keyOf(a[0]));
       }
@@ -2270,7 +2451,11 @@ export class Interp {
       // E8.6: a cast whose operand is a union selects a member.
       const ok = this.fits(v, t, env);
       if (ok) return v instanceof Lit ? this.deliver(v, t, env, "cast") : v;
-      return this.castFail(e, "not a member");
+      // The remainder propagates where the operand is a union; over a bare type parameter the
+      // miss is the function's null (as-pin-miss-positions).
+      const st = this.declTy(e.e, env);
+      const overUnion = (() => { try { return !st || this.resolve(st, env).k === "union"; } catch { return true; } })();
+      return this.castFail(e, "not a member", overUnion ? v : null);
     }
     const k = t.name;
     // E8.4: `as%` wraps between integer widths; a float on either side is refused.
@@ -2345,10 +2530,10 @@ export class Interp {
     if (x === null || x < lo || x > hi) return this.castFail(e, "not exact");
     return k === "i64" ? x : Number(x);
   }
-  castFail(e: Extract<Expr, { k: "as" }>, why: string): Val {
+  castFail(e: Extract<Expr, { k: "as" }>, why: string, remainder: Val = null): Val {
     if (e.mode === "as?") return null;
     if (e.mode === "as!") throw new Trap(`as! ${showTy(e.ty)}: ${why}`);
-    throw new NullOut();
+    throw new NullOut(remainder);
   }
 
   // T3.6 at a value join (`if` or `match`): the taken arm's value `v` beside the other arm's

@@ -136,7 +136,7 @@ export type Expr =
   | { k: "obj"; fields: { name: string; e: Expr }[] }
   | { k: "un"; op: string; e: Expr }
   | { k: "bin"; op: string; l: Expr; r: Expr }
-  | { k: "assign"; op: string; target: Expr; e: Expr }
+  | { k: "assign"; op: string; target: Expr; e: Expr; line: number }
   | { k: "incdec"; op: string; prefix: boolean; target: Expr }
   | { k: "call"; f: Expr; args: { name: string | null; e: Expr }[]; line: number }
   | { k: "member"; e: Expr; name: string; opt: boolean }
@@ -431,8 +431,8 @@ export class Parser {
     const l = this.binary(0);
     for (const op of ["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", ">>>="]) {
       if (this.at(op) && this.peek().k === "p") {
-        this.i++;
-        return { k: "assign", op, target: l, e: this.expr() };
+        const line = this.t[this.i++].line;
+        return { k: "assign", op, target: l, e: this.expr(), line };
       }
     }
     return l;
