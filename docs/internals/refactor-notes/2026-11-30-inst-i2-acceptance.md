@@ -9,8 +9,8 @@ All 37 print their pinned output, and none is on the oracle's known lists, so **
 answer is the oracle's**.
 
 A probe seed that prefers the callee key wherever it answers (every such read, not only these 96)
-breaks **25 of the 37** with a loud emit reject (`tag dispatch lambda arm`, `narrowed read`); the
-other 12 print the same. I2's reader must take the frame's instance where both answer. The 37, with
+breaks **25 of the 37** with a loud emit reject (12 `tag dispatch lambda arm`, 10 `narrowed read`,
+3 monomorphize refusals); the other 12 print the same. I2's reader must take the frame's instance where both answer. The 37, with
 `*` marking the 25 that break under the callee key:
 
 - `tests/cases/arrays/spread-source-retag-positions.vl` *
