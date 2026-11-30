@@ -349,8 +349,15 @@ import {
   irNoTailEffHas,
   irNoTailHas,
   irPushRecvAt,
+  irReadAgainOf,
+  irReadElemOf,
+  irReadFieldHas,
+  irReadVarOf,
   irRhsOpnds,
   irSigOf,
+  irSiteArmAtOf,
+  irSpanEndsOf,
+  irSpansAtOf,
   irVarHeapOf,
   irVarRow,
   primOpcode,
@@ -3656,11 +3663,13 @@ function recvReadAgainOk(o: Opnd, ix: i32): boolean {
 // Whether `irHoistRecv` finds a recorded read for node `ix`.
 function hoistedReadKnown(ix: i32): boolean {
   if ix < 0 || ix >= P.nodes.length { return false }
-  if (lw.irReadVar[ix] ?? -1) >= 0 { return true }
-  if lw.irReadAgain.has(ix) || lw.irReadElem.has(ix) { return true }
+  if irReadVarOf(lw, ix) >= 0 { return true }
+  if irReadAgainOf(lw, ix) != null || irReadElemOf(lw, ix) != null {
+    return true
+  }
   if lw.irReadOpt.get(ix) != null { return true }
   const m = nodeAt(ix)
-  return lw.irReadField.has(ix)
+  return irReadFieldHas(lw, ix)
     && m is Member
     && hoistedReadKnown(unwrapParen(m.memObj))
 }
@@ -6429,14 +6438,14 @@ function structEqRootPlace(ix: i32, place: boolean): EqRootPlace {
 function irReadsAgain(ix: i32): boolean {
   if ix < 0 || ix >= P.nodes.length { return false }
   if (
-    (lw.irReadVar[ix] ?? -1) >= 0
-    || lw.irReadAgain.has(ix)
-    || lw.irReadElem.has(ix)
+    irReadVarOf(lw, ix) >= 0
+    || irReadAgainOf(lw, ix) != null
+    || irReadElemOf(lw, ix) != null
   ) {
     return true
   }
   const m = nodeAt(ix)
-  return lw.irReadField.has(ix)
+  return irReadFieldHas(lw, ix)
     && m is Member
     && irReadsAgain(unwrapParen(m.memObj))
 }
@@ -6662,18 +6671,18 @@ function irHoistRecv(ix: i32): i32 {
     irLMiss("hoisted receiver node")
     return -1
   }
-  const v = lw.irReadVar[ix] ?? -1
+  const v = irReadVarOf(lw, ix)
   if v >= 0 {
     fbLocalGet(varSlot(v))
     return 0
   }
   if irLReadAgain(ix) { return 0 }
-  if lw.irReadElem.has(ix) {
+  if irReadElemOf(lw, ix) != null {
     const none: Rhs = { ggSym: -1, ggNonNull: false, ggNn: -1 }
-    return rhsNoDst(lw.irReadElem[ix] ?? none)
+    return rhsNoDst(irReadElemOf(lw, ix) ?? none)
   }
   const m = nodeAt(ix)
-  if lw.irReadField.has(ix) && m is Member {
+  if irReadFieldHas(lw, ix) && m is Member {
     if irHoistRecv(unwrapParen(m.memObj)) < 0 { return -1 }
     return fieldTail(ix, m, lwNoOpnd())
   }
@@ -6712,9 +6721,9 @@ function opndAgain(o: Opnd, ix: i32): i32 {
 // Writes the global read the builder built at node `ix` once more, as legacy re-reads a name;
 // false where it built none.
 export function irLReadAgain(ix: i32): boolean {
-  if !lw.irReadAgain.has(ix) { return false }
+  if irReadAgainOf(lw, ix) == null { return false }
   const none: Rhs = { ggSym: -1, ggNonNull: false, ggNn: -1 }
-  const r = lw.irReadAgain[ix] ?? none
+  const r = irReadAgainOf(lw, ix) ?? none
   if r is RBoxNarrow {
     boxNarrowAt(r, true)
     return true
@@ -8680,7 +8689,7 @@ function retExtra() {
 }
 
 function spanOpen(id: i32) {
-  for k in lw.irSpansAt[id] ?? [] {
+  for k in irSpansAtOf(lw, id) {
     lwSpanOpen.push(k)
     lwSpanAt.push(curLen())
   }
@@ -8690,7 +8699,7 @@ function spanOpen(id: i32) {
 // Closes, innermost first, every open span whose last node is `id`, banking a row for each that
 // wrote bytes. The scan stops once each span `id` ends (`irSpanEnds`) is closed.
 function spanClose(id: i32) {
-  let need = lw.irSpanEnds[id] ?? 0
+  let need = irSpanEndsOf(lw, id)
   if need == 0 { return 0 }
   let i = lwSpanOpen.length - 1
   while i >= 0 && need > 0 {
@@ -8739,7 +8748,7 @@ export function irLAt(): i32 { return wPos() }
 // Asks legacy's site arm of the assignment whose writing opens at node `id` (`irSiteArmAt`).
 function siteArmMintAt(id: i32) {
   if !lw.irHasSiteArms { return 0 }
-  const ix = lw.irSiteArmAt[id] ?? -1
+  const ix = irSiteArmAtOf(lw, id)
   if ix >= 0 { strSiteArmMint(ix, lw.irAt) }
   return 0
 }

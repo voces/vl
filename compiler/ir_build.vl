@@ -2,7 +2,6 @@ import { irDce } from "./ir_dce"
 import { irRecSroa } from "./ir_rec_sroa"
 import { irBce } from "./ir_bce"
 import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
-import { nodeStartTok } from "./fmt_util"
 import { UNROLL_COPIES, UnrollFact, irUnrollFact } from "./ir_unroll"
 import { cgNoteLegacy, cgRecord, cgReset, cgSeal } from "./ir_callgraph"
 import {
@@ -243,6 +242,8 @@ import {
   coalArmStagesLeads,
   irBodyLeaves,
   irCloFieldRetagNote,
+  irCompact,
+  irCompactNonLeaf,
   irFnBuiltOnce,
   irFnNew,
   irGlobalNote,
@@ -256,6 +257,7 @@ import {
   irRecHeapNoteOne,
   irRecHeapOf,
   irRhsOpnds,
+  irSharedEmptiesHeld,
   irSigNote,
   irSigOf,
   irSpanNote,
@@ -1291,158 +1293,119 @@ function factsAgree(fnPos: i32, n: i32) {
   return 0
 }
 
-// W1a's shadow (the whole-program IR refactor note): under `gIrPrebuild` every
-// function's IR is built before any is emitted, and its claim compares the IR it builds then
-// with that one. A disagreement is a build that read state an earlier unit's emission set.
-export let gIrPrebuild = 0
-export function setIrPrebuild(k: i32) {
-  gIrPrebuild = if k == 1 { 1 } else { 0 }
-  return 0
-}
-
-// Each prebuilt function's digest (`irDigest`), or "" where the prebuild declined, by `fnStmts`
-// slot; its kept IR by the same slot.
-let preDigest: {[i32]: string} = Map()
+// Each function's IR, built, passed, verified and compacted before any body is written, by
+// `fnStmts` slot (`irPrebuildFn`), and, for one the prebuild did not keep, why its claim declines.
 let preKept: {[i32]: IrFn} = Map()
+let preDecl: {[i32]: PreDecline} = Map()
+
+// A prebuild that declined: the builder's miss and the node it names, a legacy helper's refusal
+// in the unit `pdName`, a synthetic global it minted, or the verifier's error.
+type PreDecline = {
+  pdBuilt: string,
+  pdMissAt: i32,
+  pdSoft: string,
+  pdSoftAt: i32,
+  pdName: string,
+  pdMinted: boolean,
+  pdIce: string,
+}
 
 export function irPrebuildReset() {
-  preDigest = Map()
   preKept = Map()
+  preDecl = Map()
   return 0
 }
 
-// Builds function `fnIx` (slot `fnPos`) ahead of emission and records its digest, inside a claim
-// scope that always closes as a fallback, so nothing it interned outlives it.
-export function irPrebuildFn(fnIx: i32, fnPos: i32) {
+// Builds function `fnIx` (slot `fnPos`) in the frame `fnFrameLayout` laid out, runs its passes and
+// the verifier, and keeps the compacted IR its claim lowers; answers whether it kept it. A unit that
+// declines closes its scope as a fallback, so nothing it interned stays, and its claim replays it.
+export function irPrebuildFn(fnIx: i32, fnPos: i32): boolean {
   const s = claimScopeBegin()
   const gen = repNodeGen()
   const minted = synthMintCount()
   const built = build(fnIx, fnPos)
-  const ok = built == ""
+  let ok = built == ""
     && emitSoftMsg == ""
     && repNodeGen() == gen
     && synthMintCount() == minted
-  if repNodeGen() != gen { count("w1a prebuild interned a rep") }
-  if synthMintCount() != minted {
-    count("w1a prebuild minted a synthetic global")
+  let ice = ""
+  if ok {
+    irInlineCalls(ib)
+    irMemFoldAdds(ib)
+    for r in irRecSroa(ib, ibNoValue) { count(r) }
+    dceNoted(irDce(ib))
+    irBce(ib)
+    ice = verifyIce("this function")
+    ok = ice == ""
   }
-  if !ok && built != "" { count("w1a prebuild declined: " + built) }
-  if !ok && built == "" && emitSoftMsg != "" {
-    count("w1a prebuild refused: " + emitSoftMsg)
-  }
-  preDigest[fnPos] = if ok { irDigest(ib) } else { "" }
-  if ok { preKept[fnPos] = ib }
-  claimScopeEnd(s, false)
-  return 0
-}
-
-// Compares the claim's build of slot `fnPos` (`ok` when it built) with the prebuilt one.
-function prebuildAgree(fnPos: i32, ok: boolean) {
-  if gIrPrebuild != 1 { return 0 }
-  const was = preDigest[fnPos] ?? "-"
-  if was == "-" {
-    count("w1a not prebuilt")
-    return 0
-  }
-  const now = if ok { irDigest(ib) } else { "" }
-  if was == now {
-    count(if ok { "w1a agree" } else { "w1a agree: both declined" })
-  } else if was == "" || now == "" {
-    count("w1a disagree: one side declined " + ib.irName)
+  if ok {
+    irLeafNote(fnPos, ib)
+    irCompact(ib)
+    if !irIsLeaf(fnPos) && gIrGraph != 1 { irCompactNonLeaf(ib) }
+    preKept[fnPos] = ib
   } else {
-    count(
-      "w1a disagree " + ib.irName + " " + was + " then " + now + firstDiff(fnPos),
-    )
+    preDecl[fnPos] = {
+      pdBuilt: built,
+      pdMissAt: missAtOr(fnIx),
+      pdSoft: emitSoftMsg,
+      pdSoftAt: emitSoftAt,
+      pdName: ib.irName,
+      pdMinted: synthMintCount() != minted,
+      pdIce: ice,
+    }
   }
-  return 0
+  claimScopeEnd(s, ok)
+  return ok
 }
 
-// Where the prebuilt and the claim's IR of slot `fnPos` first part: the node index and the source
-// line each builds there.
-function firstDiff(fnPos: i32): string {
-  const k = preKept[fnPos]
-  if k == null { return "" }
-  const a = k.irNodeAt
-  const b = ib.irNodeAt
-  let i = 0
-  while (
-    i < a.length
-    && i < b.length
-    && a[i] == b[i]
-    && k.irNodeRep[i] == ib.irNodeRep[i]
-  ) {
-    i = i + 1
-  }
-  let reps = ""
-  let j = i
-  while j < i + 3 {
-    reps = reps
-      + " | "
-      + (if j < a.length { repWhat(k.irNodeRep[j]) } else { "-" })
-      + " / "
-      + (if j < b.length { repWhat(ib.irNodeRep[j]) } else { "-" })
-    j = j + 1
-  }
-  return reps
-    + " at node "
-    + i32ToStr(i)
-    + ": line "
-    + i32ToStr(atLine(if i < a.length { a[i] } else { -1 }))
-    + " then line "
-    + i32ToStr(atLine(if i < b.length { b[i] } else { -1 }))
-}
-
-function atLine(n: i32): i32 {
-  if n < 0 { return 0 }
-  const tk = nodeStartTok(n)
-  return if tk >= 0 && tk < P.toks.length { P.toks[tk].line } else { 0 }
-}
-
-// A structural digest of `f`: its node, variable and body counts, then every node's rep and
-// source node, every variable's rep and kind, and the body, hashed.
-function irDigest(f: IrFn): string {
-  let h = 17
-  h = digestMix(h, f.irNodes.length)
-  h = digestMix(h, f.irVars.length)
-  for x in f.irNodeRep { h = digestMix(h, x) }
-  for x in f.irNodeAt { h = digestMix(h, x) }
-  for v in f.irVars {
-    h = digestMix(h, v.vRep)
-    h = digestMix(h, v.vKind.length)
-  }
-  for x in f.irBody { h = digestMix(h, x) }
-  return i32ToStr(f.irNodes.length)
-    + "/"
-    + i32ToStr(f.irVars.length)
-    + "/"
-    + i32ToStr(h)
-}
-
-// One step of `irDigest`'s hash, kept under 2^24 so no product overflows.
-function digestMix(h: i32, x: i32): i32 {
-  return (h * 31 + (x & 1048575)) & 16777215
-}
-
+// The claim of the function at `fnIx` (slot `fnPos`): its kept IR lowered, or its prebuild's
+// decline replayed in the order the claim checks them.
 function claimFn(fnIx: i32, fnPos: i32, out: u8[]): boolean {
-  const gen = repNodeGen()
-  const minted = synthMintCount()
-  const built = build(fnIx, fnPos)
-  prebuildAgree(
-    fnPos,
-    built == "" && repNodeGen() == gen && synthMintCount() == minted,
-  )
-  declinePending(fnIx, built, "this function")
-  if softRefused("") { return declineRefused(emitSoftMsg) }
-  if claimBuildMinted(minted) { return false }
-  if built != "" || repNodeGen() != gen { return false }
-  irInlineCalls(ib)
-  irMemFoldAdds(ib)
-  for r in irRecSroa(ib, ibNoValue) { count(r) }
-  dceNoted(irDce(ib))
-  irBce(ib)
-  if verifierRefused("this function") { return false }
+  const kept = preKept[fnPos]
+  if kept != null { return claimKept(fnIx, fnPos, kept, out) }
+  const d = preDecl[fnPos]
+  if d == null {
+    emitSoftFail = false
+    emitFail("emitProgram: a function the prebuild did not reach was claimed")
+    return false
+  }
+  declUnit = fnIx
+  declRefusal = ""
+  declWhat = if d.pdBuilt != "" { "this statement (" + d.pdBuilt + ")" } else { "this function" }
+  declAt = if d.pdBuilt != "" { d.pdMissAt } else { fnIx }
+  if d.pdSoft != "" {
+    count(
+      "claim fell back: a legacy helper refused in `"
+        + d.pdName
+        + "`: "
+        + d.pdSoft,
+    )
+    declRefusal = d.pdSoft
+    if d.pdSoftAt >= 0 { declAt = d.pdSoftAt }
+    return false
+  }
+  if d.pdMinted { return !mintedFellBack() }
+  if d.pdIce != "" { declRefusal = d.pdIce }
+  return false
+}
+
+// The claim of slot `fnPos` from the IR its prebuild kept, in the frame rows its build opened
+// (`emitFuncCode` reopens them); the claim is the IR's last reader, so the table lets go of it.
+function claimKept(fnIx: i32, fnPos: i32, kept: IrFn, out: u8[]): boolean {
+  ib = kept
+  preKept.delete(fnPos)
+  declinePending(fnIx, "", "this function")
   const why = irLowerClaim(ib, globalCtxOf(fnPos), fnPos, out)
   for r in irLowerRowFitsTake() { count(r) }
+  if !irSharedEmptiesHeld() {
+    emitSoftFail = false
+    emitFail(
+      "internal compiler error: lowering `"
+        + ib.irName
+        + "` wrote into a compacted unit's shared empty side table",
+    )
+    return false
+  }
   if why != "" {
     declineWhy("this function", why)
     count("claim fell back: " + why)
@@ -1455,7 +1418,6 @@ function claimFn(fnIx: i32, fnPos: i32, out: u8[]): boolean {
     for r in irDuRows(ib) { count(r) }
     for r in irEffRows(ib) { count(r) }
   }
-  irLeafNote(fnPos, ib)
   return true
 }
 
@@ -1463,6 +1425,11 @@ function claimFn(fnIx: i32, fnPos: i32, out: u8[]): boolean {
 // read-only, so one it minted would move the global section ahead of legacy's writing.
 function claimBuildMinted(before: i32): boolean {
   if synthMintCount() == before { return false }
+  return mintedFellBack()
+}
+
+// Banks a claim falling back because its build minted a synthetic global; answers true.
+function mintedFellBack(): boolean {
   count("claim fell back: build minted a synthetic global")
   return true
 }
