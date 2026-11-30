@@ -4710,6 +4710,13 @@ fn compile_vl_instance(
             set.call(&mut store, 1)?;
         }
     }
+    // `$VL_IR_SHADOW`: the rows are collected, so lowering also computes the census rows only
+    // their reader needs (`row fit`, D18077). A seed without the export ignores it.
+    if ir_shadow_on() {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setIrShadow") {
+            set.call(&mut store, 1)?;
+        }
+    }
     // `$VL_IR_FACTS_TWICE=1`: an optimised build compiles twice, compile 1 gathering the IR's
     // facts for compile 2 (`setIrFactsTwice`), as a fact-reading pass will. Measures what that
     // costs before any pass reads them. A seed without the export ignores it.
