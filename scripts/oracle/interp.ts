@@ -1242,7 +1242,10 @@ export class Interp {
     return "(" + d.params.map((p) => p.ty ? showTy(p.ty) : "_").join(", ") + ") => " + (d.ret ? showTy(d.ret) : "_");
   }
 
-  // Whether `e`'s static type names a type parameter: the checker's i32-only checks do not see it.
+  // Whether `e`'s static type names a type parameter. E6.2 refuses a constant shift count at or
+  // above the operand's width, but the checker grades a generic body once, before `T` has a
+  // width, so an `i32` instance takes the count modulo 32. No ruling covers that instance; the
+  // pin is numerics/as-cast-bounded-operand-retyped (flagged to the coordinator).
   paramTyped(e: Expr, env: Env): boolean {
     if (e.k === "bin") return this.paramTyped(e.l, env) || this.paramTyped(e.r, env);
     try { const t = this.staticTy(e, env); return !!t && mentionsParam(t, env); } catch { return false; }
