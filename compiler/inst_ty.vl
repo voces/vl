@@ -8,7 +8,6 @@ import {
   nodeTyInstKeyFn,
   nodeTyInstReadFn,
 } from "./check_node_tys"
-import { tyMutEpoch } from "./check_types"
 import { ekDecl, elabKeyAt, elabNodeTy, elabTyIn } from "./emit_elab"
 import { FuncDecl, P, nodeAt } from "./ast"
 import { elabTyClosed } from "./check_elab_cap"
@@ -22,10 +21,6 @@ export const TYAT_HOLE_FN = 1
 export const TYAT_ELAB = 2
 export const TYAT_SUBST = 3
 export const TYAT_COLUMN = 4
-
-// `tyAtOpen`'s answers by type, kept while no type is mutated in place; one compile's.
-let tyAtOpenMemo: {[i32]: boolean} = Map()
-let tyAtOpenEpoch = -1
 
 // Node `ix`'s type at instance `inst` (an elaboration key, -1 for none), with no frame: the
 // elaboration's closed record, else its derivation, else the column.
@@ -62,7 +57,7 @@ export function tyAtWouldIn(ix: i32, inst: i32, fx: i32): i32 {
 // function's, else the elaboration's closed record, else its derivation, else the read left open.
 export function tyAtWouldArm(ix: i32, inst: i32, fx: i32): i32 {
   const f = nodeTyFrameRead(ix, fx)
-  if f >= 0 && !tyAtOpen(f) { return TYAT_FRAME }
+  if f >= 0 && !tyHasTyVar(f) { return TYAT_FRAME }
   if inst >= 0 && !tyAtDeclaredInst(inst) { return TYAT_HOLE_FN }
   if inst >= 0 && tyAtElab(ix, inst) >= 0 { return TYAT_ELAB }
   if inst >= 0 && tyAtSubst(ix, inst) >= 0 { return TYAT_SUBST }
@@ -81,8 +76,6 @@ function tyAtDeclaredInst(inst: i32): boolean {
 // Makes frame reads answer through `tyAtIn` under the frame's instance, once the elaboration has
 // run.
 export function tyAtInstall() {
-  tyAtOpenMemo = Map()
-  tyAtOpenEpoch = tyMutEpoch
   nodeTyInstKeyFn = elabKeyAt
   nodeTyInstReadFn = tyAtIn
   return 0
@@ -92,21 +85,21 @@ export function tyAtInstall() {
 // one closed only as a function value's own signature (its rep, not the instance's type).
 function tyAtElab(ix: i32, inst: i32): i32 {
   const r = tyAtElabRec(ix, inst)
-  return if r >= 0 && elabTyClosed(r) && !tyAtOpen(r) { r } else { -1 }
+  return if r >= 0 && elabTyClosed(r) && !tyHasTyVar(r) { r } else { -1 }
 }
 
 // The elaboration's derivation of node `ix` at instance `inst` (`elabNodeTy`), under the elab
 // arm's rule: -1 where it is still open in a type variable.
 function tyAtSubst(ix: i32, inst: i32): i32 {
   const t = elabNodeTy(ix, inst)
-  return if t >= 0 && !tyAtOpen(t) { t } else { -1 }
+  return if t >= 0 && !tyHasTyVar(t) { t } else { -1 }
 }
 
 // Whether the elaboration's record of node `ix` at instance `inst` is closed only as a function
 // value's own signature, so a later arm answers.
 export function tyAtElabHoles(ix: i32, inst: i32): boolean {
   const r = tyAtElabRec(ix, inst)
-  return r >= 0 && elabTyClosed(r) && tyAtOpen(r)
+  return r >= 0 && elabTyClosed(r) && tyHasTyVar(r)
 }
 
 // Whether the elaboration recorded node `ix` at instance `inst` with a type still open, so a later
@@ -121,17 +114,4 @@ export function tyAtElabOpen(ix: i32, inst: i32): boolean {
 function tyAtElabRec(ix: i32, inst: i32): i32 {
   const r = elabTyIn(ix, inst)
   return if r >= 0 { r } else { -1 }
-}
-
-// Whether type `t` holds a type variable, memoized per type while no type is mutated in place.
-function tyAtOpen(t: i32): boolean {
-  if tyAtOpenEpoch != tyMutEpoch {
-    tyAtOpenMemo = Map()
-    tyAtOpenEpoch = tyMutEpoch
-  }
-  const hit = tyAtOpenMemo.get(t)
-  if hit != null { return hit }
-  const o = tyHasTyVar(t)
-  tyAtOpenMemo[t] = o
-  return o
 }

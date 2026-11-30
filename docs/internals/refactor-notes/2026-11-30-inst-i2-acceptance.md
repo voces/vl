@@ -31,7 +31,7 @@ Coordinator, 2026-11-30, option 1:
 | output differs | 1 |
 | refusal now compiles | 1 |
 
-Plus **D18078**:
+Plus **D18078** (unfiled: D18078, COV-CLOS-3's row):
 ```
 function g<T>(x: T) {
   const l = [x, 7]
@@ -40,6 +40,23 @@ function g<T>(x: T) {
 print(g(2.5))
 ```
 It is a loud emit reject today (`convert f64 -> i32`); the oracle prints `-2.5`.
+
+Plus **D18094** (unfiled: D18094, CLAUSE1-B's row in #11120), which runs today and must keep running: the closure a
+lambda shared by two instances writes is built at each instance's own type.
+```
+function other<V>(v: V) { print("O"); print(v) }
+function third<Z>(z: Z) { print("T"); print(z) }
+function viaClosure<T>(x: T, inner: (t: T) => void) {
+  let k = inner
+  const w = () => { return k = other }
+  k(x)
+  w()
+  k(x)
+}
+viaClosure(1, third)
+viaClosure(true, third)
+```
+It prints `T 1 O 1 T true O true`.
 
 | case | outcome |
 | --- | --- |
