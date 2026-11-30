@@ -1,8 +1,9 @@
 // INST I2-0's attribution instrument (docs/internals/refactor-notes/2026-11-30-inst-i2-design.md):
-// for each candidate flip of an instance reader, builds a probe seed from a scratch copy of
-// `compiler/` with that one change, runs every program in `scripts/inst-attrib/cases.txt` under
-// the base seed and the probe, and prints a table of outcomes per flip and program. The probe seeds
-// live in a temporary directory removed on exit; `build/vl-compiler.wasm` is only read.
+// for each candidate flip of the instance readers, alone or combined, builds a probe seed from a
+// scratch copy of `compiler/` with that change, runs every program in
+// `scripts/inst-attrib/cases.txt` under the base seed and the probe, and prints a table of
+// outcomes per flip and program. The probe seeds live in a temporary directory removed on exit;
+// `build/vl-compiler.wasm` is only read.
 //
 //   deno run -A scripts/inst-attrib.ts [--flips a,b] [--cases FILE] [--json OUT]
 //
@@ -13,64 +14,90 @@ const ROOT = Deno.cwd();
 const VL = `${ROOT}/scripts/vl-host/target/release/vl`;
 const SEED = `${ROOT}/build/vl-compiler.wasm`;
 
-// A flip is one exact replacement in one compiler file; its `from` text must occur exactly once.
-type Flip = {
-  name: string;
-  what: string;
-  file: string;
-  from: string;
-  to: string;
+// One exact replacement in one compiler file; its `from` text must occur exactly once.
+type Edit = { file: string; from: string; to: string };
+// A flip is a named set of edits; a combined flip applies several readers' edits together.
+type Flip = { name: string; what: string; edits: Edit[] };
+
+const TYAT_IN =
+  "export function tyAtIn(ix: i32, _inst: i32, fx: i32): i32 {\n" +
+  "  return nodeTyFrameRead(ix, fx)\n}";
+const FRAME_CLOSED: Edit = {
+  file: "compiler/inst_ty.vl",
+  from: TYAT_IN,
+  to: "export function tyAtIn(ix: i32, inst: i32, fx: i32): i32 {\n" +
+    "  return tyAtWouldIn(ix, inst, fx)\n}",
+};
+const FRAME_INSTANCE: Edit = {
+  file: "compiler/inst_ty.vl",
+  from: TYAT_IN,
+  to: "export function tyAtIn(ix: i32, inst: i32, fx: i32): i32 {\n" +
+    "  if !tyAtDeclaredInst(inst) { return nodeTyFrameRead(ix, fx) }\n" +
+    "  const e = tyAtElab(ix, inst)\n  if e >= 0 { return e }\n" +
+    "  const s = tyAtSubst(ix, inst)\n" +
+    "  return if s >= 0 { s } else { nodeTyFrameRead(ix, fx) }\n}",
+};
+const IS_ORDER: Edit = {
+  file: "compiler/inst_ty.vl",
+  from:
+    "export function tyAtIsIn(_ix: i32, _inst: i32, _fx: i32, col: i32): i32 {\n" +
+    "  return col\n}",
+  to:
+    "export function tyAtIsIn(ix: i32, inst: i32, _fx: i32, col: i32): i32 {\n" +
+    "  return tyAtIsWould(ix, inst, col)\n}",
+};
+const ELAB_TYAT: Edit = {
+  file: "compiler/inst_ty.vl",
+  from: "export function tyAtElabIn(ix: i32, inst: i32): i32 {\n" +
+    "  return elabNodeTy(ix, inst)\n}",
+  to:
+    "export function tyAtElabIn(ix: i32, inst: i32): i32 {\n  return tyAt(ix, inst)\n}",
+};
+const ELAB_CALLEE_KEY: Edit = {
+  file: "compiler/emit_elab.vl",
+  from: "  const k = if fk != -1 { fk } else { ak }",
+  to: "  const k = if ak >= 0 { ak } else if fk != -1 { fk } else { ak }",
 };
 
 const FLIPS: Flip[] = [
   {
     name: "frame-closed-stands",
     what:
-      "frame reads take I2's draft order: a closed frame read stands, else the elaboration's",
-    file: "compiler/inst_ty.vl",
-    from:
-      "export function tyAtIn(ix: i32, _inst: i32, fx: i32): i32 {\n  return nodeTyFrameRead(ix, fx)\n}",
-    to:
-      "export function tyAtIn(ix: i32, inst: i32, fx: i32): i32 {\n  return tyAtWouldIn(ix, inst, fx)\n}",
+      "frame reads: a closed frame read stands, else the elaboration's (I1b's draft)",
+    edits: [FRAME_CLOSED],
   },
   {
     name: "frame-instance",
     what:
-      "frame reads in a declared instance take the elaboration's closed record, else its derivation",
-    file: "compiler/inst_ty.vl",
-    from:
-      "export function tyAtIn(ix: i32, _inst: i32, fx: i32): i32 {\n  return nodeTyFrameRead(ix, fx)\n}",
-    to: "export function tyAtIn(ix: i32, inst: i32, fx: i32): i32 {\n" +
-      "  if !tyAtDeclaredInst(inst) { return nodeTyFrameRead(ix, fx) }\n" +
-      "  const e = tyAtElab(ix, inst)\n  if e >= 0 { return e }\n" +
-      "  const s = tyAtSubst(ix, inst)\n  return if s >= 0 { s } else { nodeTyFrameRead(ix, fx) }\n}",
+      "frame reads in a declared instance: the elaboration's closed record, else its derivation",
+    edits: [FRAME_INSTANCE],
   },
   {
     name: "is-order",
-    what: "is tests take I2's order (tyAtIsWould)",
-    file: "compiler/inst_ty.vl",
-    from:
-      "export function tyAtIsIn(_ix: i32, _inst: i32, _fx: i32, col: i32): i32 {\n  return col\n}",
-    to:
-      "export function tyAtIsIn(ix: i32, inst: i32, _fx: i32, col: i32): i32 {\n  return tyAtIsWould(ix, inst, col)\n}",
+    what: "is tests: I2's order (tyAtIsWould)",
+    edits: [IS_ORDER],
   },
   {
     name: "elab-tyat",
     what:
-      "the elaboration's per-frame read takes tyAt's order (closed record, derivation, column)",
-    file: "compiler/inst_ty.vl",
-    from:
-      "export function tyAtElabIn(ix: i32, inst: i32): i32 {\n  return elabNodeTy(ix, inst)\n}",
-    to:
-      "export function tyAtElabIn(ix: i32, inst: i32): i32 {\n  return tyAt(ix, inst)\n}",
+      "the elaboration's per-frame read: tyAt's order (closed record, derivation, column)",
+    edits: [ELAB_TYAT],
   },
   {
     name: "elab-callee-key",
     what:
-      "the elaboration's per-frame read prefers the argument's callee instance where it has one",
-    file: "compiler/emit_elab.vl",
-    from: "  const k = if fk != -1 { fk } else { ak }",
-    to: "  const k = if ak >= 0 { ak } else if fk != -1 { fk } else { ak }",
+      "the elaboration's per-frame read prefers the argument's callee instance",
+    edits: [ELAB_CALLEE_KEY],
+  },
+  {
+    name: "frame+elab",
+    what: "frame-instance and elab-tyat together",
+    edits: [FRAME_INSTANCE, ELAB_TYAT],
+  },
+  {
+    name: "frame+elab+is",
+    what: "frame-instance, elab-tyat and is-order together: every I1 family",
+    edits: [FRAME_INSTANCE, ELAB_TYAT, IS_ORDER],
   },
 ];
 
@@ -79,13 +106,10 @@ function flag(name: string): string | null {
   return i >= 0 && i + 1 < Deno.args.length ? Deno.args[i + 1] : null;
 }
 
-async function sh(
-  cmd: string[],
-  cwd = ROOT,
-): Promise<{ code: number; out: string }> {
+async function sh(cmd: string[]): Promise<{ code: number; out: string }> {
   const r = await new Deno.Command(cmd[0], {
     args: cmd.slice(1),
-    cwd,
+    cwd: ROOT,
     stdout: "piped",
     stderr: "piped",
   }).output();
@@ -93,20 +117,24 @@ async function sh(
   return { code: r.code, out: t.decode(r.stdout) + t.decode(r.stderr) };
 }
 
-// A run's outcome: its stdout when it ran, else the class of its failure and the first message.
+// A run's outcome: `out:` and its output when it ran, else its class and the line that names it.
 async function runOutcome(seed: string, prog: string): Promise<string> {
   const r = await sh(["timeout", "60", VL, "run", prog, "--compiler", seed]);
   const lines = r.out.split("\n").filter((l) =>
     !/^\s+at |^ +\d+:|backtrace/i.test(l)
   );
   if (r.code === 0) return "out:" + lines.join("\n").trim();
-  const msg =
-    lines.find((l) =>
-      /cannot yet lower|failed to validate|runtime error|error/i.test(l)
-    ) ?? lines[0] ?? "";
-  if (/failed to validate/.test(msg)) return "INVALID " + msg.trim();
-  if (/runtime error|RuntimeError/.test(r.out)) return "TRAP " + msg.trim();
-  return "REJECT " + msg.trim();
+  const find = (re: RegExp) => lines.find((l) => re.test(l))?.trim() ?? "";
+  if (/failed to validate/.test(r.out)) {
+    return "INVALID " + find(/failed to validate/);
+  }
+  if (/runtime error|RuntimeError/.test(r.out)) {
+    return "TRAP " + find(/runtime error|RuntimeError/);
+  }
+  if (/cannot yet lower|emit error|monomorphize/.test(r.out)) {
+    return "REJECT " + find(/cannot yet lower|monomorphize/);
+  }
+  return "FAIL " + (lines[0] ?? "").trim();
 }
 
 function kind(base: string, got: string): string {
@@ -120,17 +148,19 @@ function kind(base: string, got: string): string {
 async function buildProbe(dir: string, flip: Flip): Promise<string> {
   const src = `${dir}/${flip.name}`;
   await sh(["cp", "-r", `${ROOT}/compiler`, src]);
-  const f = `${src}/${flip.file.replace(/^compiler\//, "")}`;
-  const text = await Deno.readTextFile(f);
-  const at = text.indexOf(flip.from);
-  if (at < 0 || text.indexOf(flip.from, at + 1) >= 0) {
-    throw new Error(
-      `flip ${flip.name}: want its text once in ${flip.file}, got ${
-        at < 0 ? 0 : "2+"
-      }`,
-    );
+  for (const e of flip.edits) {
+    const f = `${src}/${e.file.replace(/^compiler\//, "")}`;
+    const text = await Deno.readTextFile(f);
+    const at = text.indexOf(e.from);
+    if (at < 0 || text.indexOf(e.from, at + 1) >= 0) {
+      throw new Error(
+        `flip ${flip.name}: want its text once in ${e.file}, got ${
+          at < 0 ? 0 : "2+"
+        }`,
+      );
+    }
+    await Deno.writeTextFile(f, text.replace(e.from, e.to));
   }
-  await Deno.writeTextFile(f, text.replace(flip.from, flip.to));
   const seed = `${dir}/${flip.name}.wasm`;
   const b = await sh([
     VL,
@@ -166,11 +196,7 @@ try {
   for (const flip of flips) {
     const seed = await buildProbe(dir, flip);
     for (const c of cases) {
-      const got = await runOutcome(seed, c.prog);
-      (rows[c.prog] ??= {})[flip.name] = kind(base[c.prog], got) +
-        (got.startsWith("out:") || got === base[c.prog]
-          ? ""
-          : " — " + got.slice(got.indexOf(" ") + 1, 140));
+      (rows[c.prog] ??= {})[flip.name] = await runOutcome(seed, c.prog);
     }
     console.error(`flip ${flip.name} done`);
   }
@@ -182,9 +208,7 @@ try {
     const b = base[c.prog].startsWith("out:")
       ? "runs"
       : base[c.prog].split(" ")[0].toLowerCase();
-    const cells = flips.map((f) =>
-      (rows[c.prog][f.name] ?? "").split(" — ")[0]
-    );
+    const cells = flips.map((f) => kind(base[c.prog], rows[c.prog][f.name]));
     console.log(`| ${c.group} | \`${c.prog}\` | ${b} | ${cells.join(" | ")} |`);
   }
   const out = flag("--json");
