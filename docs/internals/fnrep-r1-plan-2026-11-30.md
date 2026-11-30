@@ -100,7 +100,7 @@ A member is a source declaration: an instance unit's member is `monoInstOrig` of
 lambda instance lifted in two enclosing instances is two units with one member (design §1.3,
 column `env`).
 
-**A lambda clone is its template's member** (D18092). Inside an instanced body a lambda is mono's
+**A lambda clone is its template's member** (D18092; unfiled: D18092, filed by #11117). Inside an instanced body a lambda is mono's
 clone, a lifted `FuncDecl` with no `nodeSrc` entry and no `monoOrigNode` / `monoInstFe` slot, so
 member identity by node splits one generic body's lambda into one class per instance. Map a clone
 to its template before taking identity: `monoLamTplOf(ix)` (**new**, `emit_mono.vl`) follows a
