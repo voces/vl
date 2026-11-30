@@ -87,7 +87,7 @@ class NullOut {} // a bare `as` that failed: the enclosing function returns null
 // `arm`: the arm a record took where it was delivered into this union-typed binding, when that is
 // its static type there or a union binding's it was handed on from (DECISIONS, D17977).
 type Box = { v: Val; ty: Ty | null; mut: boolean; tree?: Expr; init?: Expr; arm?: string };
-type TyDef = { params: string[]; ty: Ty };
+type TyDef = { params: string[]; ty: Ty; nominal?: boolean };
 
 export class Env {
   vars = new Map<string, Box>();
@@ -798,13 +798,20 @@ export class Interp {
   // The arm of `arms` a record that fits none exactly takes: the record type it was delivered at,
   // when that is one of them; else the first record arm it conforms to by width.
   // An identifier operand reads its binding's arm; another reads the record type it was last
-  // delivered at.
+  // delivered at. A nominal arm takes no width-conforming record.
   fallbackArm(v: Rec, arms: Ty[], env: Env, opnd: Expr | null): Ty | null {
     const b = opnd && opnd.k === "id" ? env.lookup(opnd.name) : null;
     const at = b && b.ty ? b.arm : deliveredAt.get(v);
     const own = at === undefined ? undefined : arms.find((a) => this.canonTy(a, env) === at);
     if (own) return own;
-    return arms.find((a) => this.resolve(a, env).k === "rec" && this.isTest(v, a, env, false)) ?? null;
+    return arms.find((a) => this.resolve(a, env).k === "rec" && !this.nominalTy(a, env) && this.isTest(v, a, env, false)) ?? null;
+  }
+
+  // Whether `t` names a type declared `new`.
+  nominalTy(t: Ty, env: Env): boolean {
+    if (t.k !== "name") return false;
+    const d = env.lookupTy(t.name);
+    return !!d && d !== "param" && !!d.nominal;
   }
 
   // The arm a record delivered from `src` (read in `srcEnv`) into a binding typed `ty` takes there:
@@ -824,11 +831,11 @@ export class Interp {
     return arms.includes(c) ? c : undefined;
   }
 
-  // Union `u`'s arms resolved, a nested union's in its place.
+  // Union `u`'s arms resolved, a nested union's in its place; a nominal arm keeps its name.
   unionArms(u: Ty, env: Env, depth = 0): Ty[] {
     const r = this.resolve(u, env);
     if (r.k !== "union" || depth > 20) return [r];
-    return r.arms.flatMap((a) => this.unionArms(a, env, depth + 1));
+    return r.arms.flatMap((a) => this.nominalTy(a, env) ? [a] : this.unionArms(a, env, depth + 1));
   }
 
   // The declared type an operand reads at, where its spelling names one: a variable's, a field of
@@ -980,7 +987,7 @@ export class Interp {
 
   hoist(body: Stmt[], env: Env) {
     for (const s of body) {
-      if (s.k === "type") env.types.set(s.name, { params: s.params, ty: s.ty });
+      if (s.k === "type") env.types.set(s.name, { params: s.params, ty: s.ty, nominal: s.nominal });
       if (s.k === "fn") {
         const fn = new Fn(s.fn, env);
         const prev = env.fns.get(s.fn.name) ?? [];
