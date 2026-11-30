@@ -1,4 +1,4 @@
-import { holeLinkClosure, rowSettledByDefault } from "./check_hole_links"
+import { holeLinkClosure, settledRows } from "./check_hole_links"
 import {
   BND_ARG,
   BND_BIN,
@@ -298,6 +298,7 @@ import {
   tyPinVal,
   tyPinsEmptyHoles,
   tyReachesEmptyHole,
+  tyRowsShareHole,
   tySame,
   tyToStr,
   tyValOf,
@@ -424,11 +425,17 @@ export function unresolvedHole(ty: i32) {
   }
 }
 
-// Whether `t` is a list nothing writes: its element still open, or settled by the unbound default.
-// Such a list passes every list test, which a written list of its default does not.
-export function listTyUnwritten(t: i32): boolean {
-  if t < 0 || t >= T.tys.length || !(tyAt(t) is TyArray) { return false }
-  return unresolvedHole(t) || rowSettledByDefault(t)
+// Whether collection row `r` holds no write: its element (a map's key or value) is still open,
+// or the unbound default settled it (or a row sharing a hole with it), not a write or an annotation.
+// The row's identity carries the fact; an equal written row does not. Such a list passes every list
+// test, which a written list of its default does not.
+export function listElemUnbound(r: i32): boolean {
+  if r < 0 || r >= T.tys.length { return false }
+  if unresolvedHole(r) || i32ListHas(settledRows, r) { return true }
+  for s in settledRows {
+    if tyRowsShareHole(s, r) { return true }
+  }
+  return false
 }
 
 // The element every `is K[]` delivery of list row `t` pins it at (the callee-write record's
@@ -453,9 +460,9 @@ export function tyHoldsUnwrittenRow(t: i32, seen: i32[]): boolean {
   seen.push(t)
   const r = tyAt(t)
   return match r {
-    TyArray => listTyUnwritten(t) && unwrittenListPin(t) < 0
+    TyArray => listElemUnbound(t) && unwrittenListPin(t) < 0
       || tyHoldsUnwrittenRow(tyElemOf(r), seen)
-    TyMap => unresolvedHole(t) || rowSettledByDefault(t)
+    TyMap => listElemUnbound(t)
     TyNullable => tyHoldsUnwrittenRow(r.nInner, seen)
     TyUnion => {
       let hit = false
@@ -518,7 +525,7 @@ function openFit(m: i32, g: i32, depth: i32): i32 {
   const a = tyAt(m)
   const b = tyAt(g)
   // A row the unbound default settled, not a write, is still unwritten.
-  if rowSettledByDefault(m) {
+  if listElemUnbound(m) {
     if a is TyArray && b is TyArray { return 1 }
     if a is TyMap && b is TyMap && a.mSet == b.mSet { return 1 }
   }

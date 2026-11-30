@@ -1,0 +1,53 @@
+// THE TYPE CENSUS READS A MONO FRAME WHERE EMISSION DOES — the control for `inst_ty_census.vl`'s
+// frame reads. In `run<T>` of the fixture, the lambda's alias `g` is a node the three instances
+// share, and each instance's frame records it at its own signature. A census that reads a frame
+// at the wrong id answers the column at all three, so this asserts three distinct frame types.
+
+import { exists, ROOT, seedPresent } from "./support/tree.ts";
+
+const VL = `${ROOT}/scripts/vl-host/target/release/vl`;
+const ENABLED = exists(VL) && seedPresent(`${ROOT}/build/vl-compiler.wasm`);
+const FIXTURE =
+  "tests/cases/closures/hole-fn-list-alias-in-generic-at-instance-type.vl";
+
+Deno.test({
+  name: "type census: a shared node's frame read differs per instance",
+  ignore: !ENABLED,
+}, async () => {
+  const { code, stderr } = await new Deno.Command(VL, {
+    args: [
+      "build",
+      FIXTURE,
+      "--compiler",
+      "build/vl-compiler.wasm",
+      "-o",
+      "/dev/null",
+    ],
+    cwd: ROOT,
+    env: { VL_TY_CENSUS: "1", VL_STD: `${ROOT}/std` },
+    stdout: "null",
+    stderr: "piped",
+  }).output();
+  const err = new TextDecoder().decode(stderr);
+  if (code !== 0) throw new Error(`want exit 0, got ${code}\n${err}`);
+  // `tyat	frame	<arm>	<cmp>	n<node>	k<key>	shared	live=<type>	tyat=<type>`
+  const byNode = new Map<string, Set<string>>();
+  for (const line of err.split("\n")) {
+    const f = line.split(": ").slice(1).join(": ").split("\t");
+    if (f[0] !== "tyat" || f[1] !== "frame" || f[6] !== "shared") continue;
+    const s = byNode.get(f[4]) ?? new Set<string>();
+    s.add(f[7]);
+    byNode.set(f[4], s);
+  }
+  const want = [
+    "live=(boolean) => boolean",
+    "live=(i32) => i32",
+    "live=(string) => string",
+  ].join(" | ");
+  const got = [...byNode.values()].map((s) => [...s].sort().join(" | "));
+  if (!got.includes(want)) {
+    throw new Error(
+      `want a shared node read as ${want}\n  got:\n${got.join("\n")}`,
+    );
+  }
+});
