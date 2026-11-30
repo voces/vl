@@ -13437,6 +13437,7 @@ export function elabRun() {
   elabWalkKeys = []
   elabSlotKeys = Map()
   elabNodeTys = Map()
+  elabInstSrcN = [0, 0, 0, 0]
   ekResult = []
   ekByValues = []
   elabTyRowCol = []
@@ -20682,13 +20683,6 @@ export function luOvTyOf(ix: i32): i32 {
 // module-scope argument the callee's type parameters type reads at the instance the call reaches;
 // outside every instance, a call is the result of the instance it reaches. An un-annotated
 // binding left open holds its initializer's type there.
-// Frame `fnIx`'s instance key: the explicit instance when it is the frame being read, else the
-// key its position derives (another function's frame, or a read before mono enters one).
-function elabFrameKey(fnIx: i32): i32 {
-  const now = nodeTyInstOf(fnIx)
-  return if now != -2 { now } else { elabKeyAt(fnIx) }
-}
-
 export function elabNodeTyAt(ix: i32, fnIx: i32): i32 {
   if luOvOn != 0 {
     const ov = luOvTyOf(ix)
@@ -20701,8 +20695,9 @@ export function elabNodeTyAt(ix: i32, fnIx: i32): i32 {
   const fk = if fnIx >= 0 { elabFrameKey(fnIx) } else { -1 }
   const ak = elabKeyAtPos(monoArgInstFe.get(ix) ?? -1)
   const k = if fk != -1 { fk } else { ak }
-  const t0 = if k >= 0 { elabNodeTy(ix, k) } else if k == -1 { elabRootCallTy(ix) } else { -1 }
-  const t = if t0 < 0 && k != ak && ak >= 0 { elabNodeTy(ix, ak) } else { t0 }
+  const t0 = if k >= 0 { elabInstReadFn(ix, k) } else if k == -1 { elabRootCallTy(ix) } else { -1 }
+  const t = if t0 < 0 && k != ak && ak >= 0 { elabInstReadFn(ix, ak) } else { t0 }
+  if t >= 0 { elabInstSrcNote(elabInstSrcOf(fnIx, fk, k, t0)) }
   if t >= 0 || ix < 0 || ix >= P.nodes.length { return t }
   const n = nodeAt(ix)
   if n is LetDecl && n.letType < 0 && n.letInit >= 0 {
@@ -20713,6 +20708,42 @@ export function elabNodeTyAt(ix: i32, fnIx: i32): i32 {
   }
   return -1
 }
+
+// Frame `fnIx`'s instance key: the explicit instance when it is the frame being read, else the
+// key its position derives (another function's frame, or a read before mono enters one).
+function elabFrameKey(fnIx: i32): i32 {
+  const now = nodeTyInstOf(fnIx)
+  return if now != -2 { now } else { elabKeyAt(fnIx) }
+}
+
+// Where `elabNodeTyAt`'s instance came from: the frame being read, another function's frame (or a
+// read before mono enters one), the instance an argument's callee reaches (D17679), or the root.
+export const INST_FRAME = 0
+export const INST_OTHER_FN = 1
+export const INST_ARG_CALLEE = 2
+export const INST_ROOT = 3
+
+// The source of an answered read of `elabNodeTyAt` in function `fnIx` (frame key `fk`, key `k`,
+// first answer `t0`): a fallback to the argument's callee instance when the first key gave none.
+function elabInstSrcOf(fnIx: i32, fk: i32, k: i32, t0: i32): i32 {
+  if t0 < 0 || fk == -1 && k >= 0 { return INST_ARG_CALLEE }
+  if fk == -1 { return INST_ROOT }
+  return if nodeTyInstOf(fnIx) != -2 { INST_FRAME } else { INST_OTHER_FN }
+}
+
+// Answered `elabNodeTyAt` reads by source (`INST_*`), this compile.
+export let elabInstSrcN: i32[] = [0, 0, 0, 0]
+
+function elabInstSrcNote(src: i32) {
+  if src >= 0 && src < elabInstSrcN.length {
+    elabInstSrcN[src] = elabInstSrcN[src] + 1
+  }
+  return 0
+}
+
+// Node `ix`'s elaboration type at instance `k`, the read `elabNodeTyAt` makes: `elabNodeTy` until
+// the emitter installs `tyAtElabIn`, which answers the same.
+export let elabInstReadFn: (ix: i32, k: i32) => i32 = elabNodeTy
 
 // Whether annotation `ann` is the literal solve's pin of an open hole, which names no type of
 // its own: the binding is typed at each instance by the leaves its hole joins.
