@@ -2,12 +2,12 @@
 // it inside a hole function, filled at a type that function's instances choose, cannot be built
 // from that one type: the check refuses it, removed when I2 makes the allocation's lowering read
 // its instance type (D18098).
-import { ArrayLit, Call, FuncDecl, P, nodeAt } from "./ast"
+import { ArrayLit, Call, FuncDecl, P, nodeAt, nodeChildren } from "./ast"
+import { i32ListHas } from "./listutil"
 import {
   instVecCalleeAt,
   instVecCount,
   instVecNamesAt,
-  instVecTysAt,
 } from "./check_bind_rows"
 import {
   T,
@@ -27,17 +27,33 @@ import { parenPeelIx } from "./check_places"
 // Refuses each call of a plain maker, inside a hole function, whose returned list's element names
 // one of that function's holes: no single list type serves every instance.
 export function refuseSharedMakerRows() {
-  let ix = 0
-  while ix < P.nodes.length {
-    const c = nodeAt(ix)
-    if c is Call && c.callFn >= 0 { sharedMakerRowAt(ix, c) }
-    ix = ix + 1
+  const hosts: i32[] = []
+  let i = 0
+  while i < instVecCount() {
+    const h = instVecCalleeAt(i)
+    if h >= 0 && h < P.nodes.length && !i32ListHas(hosts, h) { hosts.push(h) }
+    i = i + 1
   }
+  for h in hosts {
+    const f = nodeAt(h)
+    if f is FuncDecl { makerCallsIn(f.fnBody) }
+  }
+  return 0
+}
+
+// Asks each call in `ix`'s subtree, a nested function's body excepted.
+function makerCallsIn(ix: i32) {
+  if ix < 0 || ix >= P.nodes.length { return 0 }
+  const n = nodeAt(ix)
+  if n is FuncDecl { return 0 }
+  if n is Call && n.callFn >= 0 { sharedMakerRowAt(ix, n) }
+  for k in nodeChildren(ix) { makerCallsIn(k) }
   return 0
 }
 
 function sharedMakerRowAt(ix: i32, c: Call) {
   const d = identFnDeclOf(c.callFn)
+  if d < 0 || d >= P.nodes.length { return 0 }
   const r = makerOwnListRow(d)
   if r < 0 { return 0 }
   const h = recEnclosingFn(ix)
