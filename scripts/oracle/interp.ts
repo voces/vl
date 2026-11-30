@@ -77,6 +77,11 @@ const builtAt = new WeakMap<object, { t: Ty; env: Env }>();
 const deliveredAt = new WeakMap<object, string>();
 // Whether an `is` subject's static type has an integer arm, by subject node (D3689).
 const intArmOf = new WeakMap<object, boolean>();
+// The instance-typed oracle's recorder (design note 2026-11-30-oracle-instance-typing.md): off
+// unless `oracle.ts instances` asks, so the graded runs pay nothing.
+// The function types each lambda was delivered at (the table's lambda rows; recorded only then).
+const deliveredAs = new WeakMap<object, Set<string>>();
+export const instanceLog: { on: boolean; sites: { callee: string; key: string; site: string; obj: object; interp: Interp }[] } = { on: false, sites: [] };
 // The declared type of an assignment target's receiver, kept when `freeze` evaluates it.
 const frozenTy = new WeakMap<object, Ty>();
 // The field names of the record type a record was last delivered at, which an `is` reads.
@@ -1117,6 +1122,54 @@ export class Interp {
     return null;
   }
 
+  // ── the per-instance table (instance-typed oracle O1/O2) ──
+  instFrames: { decl: FnDecl; callee: string; key: string }[] = [];
+  // A call's instance key: each un-annotated parameter at its argument's type, and each type
+  // parameter the call binds, in declaration order (`name=type`, `;`-joined); none when the
+  // callee is neither a hole function nor generic.
+  instKey(d: FnDecl, env: Env, bind: Map<string, Ty> | null): { decl: FnDecl; callee: string; key: string } {
+    const parts: string[] = [];
+    for (const t of d.tparams) { const b = bind?.get(t); if (b) { try { parts.push(`${t}=${this.canonTy(b, env)}`); } catch { parts.push(`${t}=?`); } } }
+    for (const p of d.params) if (!p.ty) parts.push(`${p.name}=${this.valTyStr(env.vars.get(p.name)?.v ?? null)}`);
+    return { decl: d, callee: `${d.name}@${d.line}`, key: parts.join(";") };
+  }
+  // A value's type as the table spells it: the type it was built or delivered at where it has one.
+  valTyStr(v: Val): string {
+    if (v === null) return "null";
+    if (typeof v === "boolean") return "boolean";
+    if (typeof v === "string") return "string";
+    if (v instanceof Lit) return numKind(litDefault(v)) ?? "?";
+    const k = numKind(v);
+    if (k) return k;
+    if (v instanceof Fn) return deliveredFn.get(v) ?? this.fnDeclTy(v.decl);
+    const b = builtAt.get(v as object);
+    if (b) { try { return this.canonTy(b.t, b.env); } catch { /* below */ } }
+    if (v instanceof Rec) return deliveredAt.get(v) ?? "{record}";
+    if (Array.isArray(v)) return v.length ? `(${this.valTyStr(v[0])})[]` : "[] (open)";
+    if (v instanceof VMap) return "Map (open)";
+    return "?";
+  }
+  // Records an allocation or lambda made inside an instance's frame.
+  instSite(kind: string, line: number | undefined, col: number | undefined, obj: object) {
+    if (!instanceLog.on || !this.instFrames.length) return;
+    const f = this.instFrames[this.instFrames.length - 1];
+    instanceLog.sites.push({ callee: f.callee, key: f.key, site: `${kind}@${line ?? "?"}:${col ?? "?"}`, obj, interp: this });
+  }
+  // The table: one line per (callee, key, site, built-at type), sorted, after the run settled types.
+  instTable(): string[] {
+    const out = new Set<string>();
+    for (const s of instanceLog.sites) {
+      if (s.interp !== this) continue;
+      const o = s.obj as Val;
+      const tys = o instanceof Fn ? [...(deliveredAs.get(o) ?? [deliveredFn.get(o) ?? this.fnDeclTy(o.decl)])] : [this.valTyStr(o)];
+      for (const ty of tys) out.add(`${s.callee}\t${s.key}\t${s.site}\t${ty}`);
+    }
+    return [...out].sort();
+  }
+  fnDeclTy(d: FnDecl): string {
+    return "(" + d.params.map((p) => p.ty ? showTy(p.ty) : "_").join(", ") + ") => " + (d.ret ? showTy(d.ret) : "_");
+  }
+
   // Whether an `is` compares a float with an integer literal type by value (D3689).
   litByValue = true;
 
@@ -1485,7 +1538,13 @@ export class Interp {
           w = new Fn({ ...v.decl, params, ret: v.decl.ret ?? rf.ret }, v.env);
         } catch { /* as it is */ }
       }
-      if (!mentionsParam(rf, env)) { try { deliveredFn.set(w, this.canonTy(rf, env)); } catch { /* untagged */ } }
+      if (!mentionsParam(rf, env)) {
+        try {
+          const tag = this.canonTy(rf, env);
+          deliveredFn.set(w, tag);
+          if (instanceLog.on) { const seen = deliveredAs.get(v) ?? new Set<string>(); seen.add(tag); deliveredAs.set(v, seen); }
+        } catch { /* untagged */ }
+      }
       return w;
     }
     if (r.k === "list" && Array.isArray(v)) {
@@ -1805,6 +1864,7 @@ export class Interp {
         argSrc = null;
       }
       if (pi < pos.length) throw new TypeFault(`too many arguments to ${d.name}`);
+      if (instanceLog.on) this.instFrames.push(this.instKey(d, env, bind));
       let r: Val;
       try {
         // the body's last expression is delivered to the return type, so it is its context
@@ -1834,6 +1894,7 @@ export class Interp {
       }
       return r instanceof Lit ? litDefault(r) : r;
     } finally {
+      if (instanceLog.on && this.instFrames.length && this.instFrames[this.instFrames.length - 1].decl === d) this.instFrames.pop();
       this.depth--;
     }
   }
@@ -1957,6 +2018,7 @@ export class Interp {
         // E15.2: no context, the elements join; a constant takes the join's numeric type.
         const lv = this.settleLits(out, e.items.some((x) => x.k === "spread"));
         if (e.items.length === 0 && Array.isArray(lv)) siteOf.set(lv, e);
+        if (Array.isArray(lv)) this.instSite("list", e.line, e.col, lv);
         return lv;
       }
       case "obj": {
@@ -1969,7 +2031,9 @@ export class Interp {
           if (ft) v = this.convert(v, ft, env);
           m.set(f.name, v); // a constant field waits for its delivery (T4.5)
         }
-        return new Rec(m);
+        const rec = new Rec(m);
+        this.instSite("record", e.line, e.col, rec);
+        return rec;
       }
       case "un": {
         const v = this.eval(e.e, env, exp);
@@ -2043,6 +2107,7 @@ export class Interp {
       case "call": {
         const r = this.call(e, env, exp);
         if ((r instanceof VMap || r instanceof VSet) && e.args.length === 0 && e.f.k === "id" && (e.f.name === "Map" || e.f.name === "Set") && !siteOf.has(r)) siteOf.set(r, e);
+        if (r instanceof VMap || r instanceof VSet) this.instSite(e.f.k === "id" && e.f.name === "Set" ? "set" : "map", e.line, undefined, r as object);
         return r;
       }
       case "as": return this.cast(e, env);
@@ -2051,7 +2116,7 @@ export class Interp {
         const r = this.isArm(v, e.e, e.ty, env);
         return e.neg ? !r : r;
       }
-      case "lambda": return new Fn(e.fn, env);
+      case "lambda": { const f = new Fn(e.fn, env); this.instSite("lambda", e.fn.line, e.fn.col, f); return f; }
       case "if": {
         const c = this.asBool(this.eval(e.c, env, null), "if-condition");
         // E9.1 does not list `if`, so with no context its value is typed, not a constant.
