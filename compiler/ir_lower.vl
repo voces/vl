@@ -389,6 +389,7 @@ import {
   fbNnElideNote,
   fbOpenBlock,
   fbRefAsNonNull,
+  vkIsNonNullRef,
   fbRefCast,
   fbRefEq,
   fbRefIsNull,
@@ -1018,6 +1019,13 @@ let lwTempDef: boolean[] = []
 const IR_TEMPS_AS_LOCALS = false
 // By temp, the local its `let` wrote it into under `IR_TEMPS_AS_LOCALS`, else -1.
 let lwTempSlot: i32[] = []
+// The next temp local's holder tag, unique across nested fragments in one frame.
+let lwTempTagN = 0
+// Set while a runtime helper lowers: its locals are its own variables', so no temp takes one.
+let lwNoTempLocals = false
+// The temps a legacy tail re-derives (`irLSkip`), kept on the stack on the lowering's next try.
+let lwTempKept: boolean[] = []
+let lwTempSkipped: i32[] = []
 let lwTempUsed: boolean[] = []
 // The receiver temp a field read is about to write, whose `struct.get` follows it directly, so a
 // global read it stands for owes no non-null recover (`getField`); -1 when none. `lwNnElideNow`
@@ -1225,22 +1233,55 @@ function tempDefined(v: i32): boolean {
   return v >= 0 && v < lwTempDef.length && lwTempDef[v]
 }
 
+// Whether a try left temps a legacy tail re-derived; each is marked kept for the next try.
+function tempsRetry(): boolean {
+  if lwTempSkipped.length == 0 { return false }
+  for v in lwTempSkipped {
+    while lwTempKept.length <= v { lwTempKept.push(false) }
+    lwTempKept[v] = true
+  }
+  lwTempSkipped = []
+  return true
+}
+
+// Temp `v`'s rep's null discipline, -1 for a rep of no kind.
+function tempNulOf(v: i32): i32 {
+  const r = lw.irVars[v].vRep
+  const ty = lw.irVars[v].vTy
+  const d0 = repOfTy(if ty >= 0 { ty } else { repTyOf(r) })
+  const d = if ty >= 0 && recSlotMissing(d0) { repOfTy(repTyOf(r)) } else { d0 }
+  const k = d.rdKind
+  if k == null { return -1 }
+  return if d.rdNul == 0 && !vkIsNonNullRef(k) { 5 } else { d.rdNul }
+}
+
+// Whether temp `v`'s rep is a non-null ref, which its local, declared nullable, reads back as.
+function tempNonNull(v: i32): boolean { return tempNulOf(v) == 0 }
+
+function tempKept(v: i32): boolean { return v >= 0 && v < lwTempKept.length && lwTempKept[v] }
+
 function tempSlotOf(v: i32): i32 {
   return if v >= 0 && v < lwTempSlot.length { lwTempSlot[v] } else { -1 }
 }
 
-// Under `IR_TEMPS_AS_LOCALS`: temp `v`'s right-hand side written at its `let`, set into a local of
-// its rep's valtype keyed by `v`; a use reads it back (`irLOpnd`).
-function tempAsLocal(v: i32) {
+// Under `IR_TEMPS_AS_LOCALS`: temp `v`'s right-hand side written at its `let` and set into a local
+// of its rep's valtype, which a use reads back (`irLOpnd`). False, writing nothing, at a rep with
+// no valtype, which stays on the stack.
+function tempAsLocal(v: i32): boolean {
+  // A boxed nullable's value may be the box's non-null ref, which its local cannot say.
+  if lwNoTempLocals || tempNulOf(v) == 4 { return false }
   const vt = repLocalValtype(lw.irVars[v].vRep, lw.irVars[v].vTy)
-  if vt.length == 0 { return irLMiss("temp at a rep with no valtype") }
-  const s = irOnceSlotAt(vt, v + 1)
+  if vt.length == 0 { return false }
+  const s = irOnceSlotAt(vt, -2 - lwTempTagN)
+  lwTempTagN = lwTempTagN + 1
   tempOpenNote(v)
+  lwSeq = []
   if lw.irInlOwn < 0 { tempRhsWrite(v) } else { tempRhsWriteInl(v) }
+  irLSettle([])
   fbLocalSet(s)
   while lwTempSlot.length <= v { lwTempSlot.push(-1) }
   lwTempSlot[v] = s
-  return 0
+  return true
 }
 
 function tempRhs(v: i32): Rhs {
@@ -1275,12 +1316,10 @@ export function irLSkip(o: Opnd) {
   if o is OVar && isTemp(o.ov) {
     if !tempDefined(o.ov) { return irLMiss("temp used before its definition") }
     if !takeUse(o.ov) { return irLMiss("non-stack temp: used twice") }
-    // A temp its `let` already wrote is consumed as it stands; one with an effect would run twice.
+    // A temp its `let` already wrote is consumed as it stands, outside the stack-order record; one
+    // with an effect would run twice.
     if tempSlotOf(o.ov) >= 0 {
-      if !irEffectPure(irRhsEffect(tempRhs(o.ov))) {
-        return irLMiss("skipped temp with an effect")
-      }
-      lwSeq.push(o.ov)
+      lwTempSkipped.push(o.ov)
       return 0
     }
     // A field read's receiver, or a narrowed global read's box, is consumed first, as `irLOpnd`
@@ -1312,7 +1351,7 @@ export function irLOpnd(o: Opnd) {
         const ts = tempSlotOf(v)
         if ts >= 0 {
           fbLocalGet(ts)
-          lwSeq.push(v)
+          if tempNonNull(v) { fbRefAsNonNull() }
           return 0
         }
         tempOpenNote(v)
@@ -6194,8 +6233,8 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
       lwTempRhs[n.lDst] = n.lRhs
       lwTempDef[n.lDst] = true
       tempOpenMark(id, n.lDst)
-      if IR_TEMPS_AS_LOCALS && !(n.lRhs is RRawOp && n.lRhs.rwOp == "push") {
-        return tempAsLocal(n.lDst)
+      if IR_TEMPS_AS_LOCALS && !gConstExprEmit && pending.length == 0 && !tempKept(n.lDst) && !(n.lRhs is RRawOp && n.lRhs.rwOp == "push") {
+        if tempAsLocal(n.lDst) { return 0 }
       }
       pending.push(n.lDst)
       // A push is consumed through `lwPushed`, not the pending order of the next node.
@@ -8034,6 +8073,7 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwTempDef = []
   lwTempUsed = []
   lwTempSlot = []
+  lwTempSkipped = []
   lwStackVal = []
   lwNnElideV = -1
   lwNnElideNow = false
@@ -8085,6 +8125,7 @@ type LwFrame = {
   lfTempDef: boolean[],
   lfTempUsed: boolean[],
   lfTempSlot: i32[],
+  lfTempSkipped: i32[],
   lfStackVal: boolean[],
   lfLive: i32[],
   lfLiveEnd: i32[],
@@ -8118,6 +8159,7 @@ function lwSave(): LwFrame {
     lfTempDef: lwTempDef,
     lfTempUsed: lwTempUsed,
     lfTempSlot: lwTempSlot,
+    lfTempSkipped: lwTempSkipped,
     lfStackVal: lwStackVal,
     lfLive: lwLive,
     lfLiveEnd: lwLiveEnd,
@@ -8152,6 +8194,7 @@ function lwRestore(f: LwFrame) {
   lwTempDef = f.lfTempDef
   lwTempUsed = f.lfTempUsed
   lwTempSlot = f.lfTempSlot
+  lwTempSkipped = f.lfTempSkipped
   lwStackVal = f.lfStackVal
   lwLive = f.lfLive
   lwLiveEnd = f.lfLiveEnd
@@ -8195,8 +8238,21 @@ export function irLowerFragment(
   const cur = wTarget([])
   wTarget(cur)
   const at = cur.length
+  const kept0 = lwTempKept
+  lwTempKept = []
   lwReset(f, ctx, cur)
   fragmentBody(f.irBody, out)
+  let tries = 0
+  while lwMiss == "" && tempsRetry() && tries < 4 {
+    while cur.length > at { cur.pop() }
+    while dfeCallee.length > callees0 { dfeCallee.pop() }
+    ctrlDepth = depth0
+    lwReset(f, ctx, cur)
+    fragmentBody(f.irBody, out)
+    tries = tries + 1
+  }
+  if lwMiss == "" && lwTempSkipped.length > 0 { irLMiss("skipped temp written at its let") }
+  lwTempKept = kept0
   softMiss(f.irName)
   if lwSinkFired > 0 { irLMiss("fragment return") }
   if ctrlDepth != depth0 { irLMiss("fragment control depth") }
@@ -8288,7 +8344,16 @@ export function irLowerClaim(
   if gTestClaimRefusal == 1 {
     emitFail("emitProgram: test claim refusal before the body")
   }
-  const got = entry(f, ctx)
+  let got = entry(f, ctx)
+  let tries = 0
+  while lwMiss == "" && tempsRetry() && tries < 4 {
+    while dfeCallee.length > callees0 { dfeCallee.pop() }
+    fbResetLazyFrame()
+    got = entry(f, ctx)
+    tries = tries + 1
+  }
+  if lwMiss == "" && lwTempSkipped.length > 0 { irLMiss("skipped temp written at its let") }
+  lwTempKept = []
   if gTestClaimRefusal == 2 {
     emitFail("emitProgram: test claim refusal after the body")
   }
@@ -8343,7 +8408,9 @@ export function irLowerEqHelper(f: IrFn, out: u8[]): string {
 export function irLowerHelper(f: IrFn, out: u8[]): string {
   if !f.irHelper { return "not a helper" }
   fnUses.unionSink = false
+  lwNoTempLocals = true
   lowerBody(f, lwGlobalCtx)
+  lwNoTempLocals = false
   softMiss(f.irName)
   const runs: i32[] = []
   let slot = f.irParams.length
