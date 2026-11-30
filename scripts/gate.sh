@@ -153,7 +153,6 @@ row_mem() {
     "dead-export budget"|"render-parse budget") echo 600 ;;
     "late demands"|"phase state") echo 500 ;;
     "row fit") echo 1500 ;;
-    "self ir misses") echo 4400 ;;
     "lsp typecheck"|"inventory refs") echo 400 ;;
     *) echo 200 ;;
   esac
