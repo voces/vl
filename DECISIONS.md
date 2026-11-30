@@ -13913,3 +13913,29 @@ cells of `maker-lambda-at-delivered-fn-type.matrix.vl` must then run.
 
 **Ruled by** the coordinator on lane CENSUS's D18070 report, as the same pair as D18098. The owner may
 overrule.
+
+## D4037 — an un-annotated join of a literal-union value with member literals (coordinator ruled 2026-11-30)
+
+**Ruling (coordinator, 2026-11-30).** An un-annotated join (`if`/`else`, `match` arms, `else if`
+chains) whose arms are a value of a string-literal union U and string literals that are ALL
+members of U has type U, the least upper bound. A join with any literal outside U stays `string`.
+A `null` arm among them makes the join `U | null`, as the same join at a destination of U does;
+the ruling covers it.
+
+```vl
+type Look = "knife" | "none"
+function pick(ok: boolean, l: Look): Look {
+  const look = if ok { l } else { "none" } // Look
+  return look
+}
+```
+
+**Why.** The same join already types as U when it has a destination of U (DV-1207), so the
+un-annotated spelling disagreeing with its annotated twin is an inconsistency, not a design
+choice. T2.5's "a literal is typed by its uses" points the same way. The row was re-graded from
+"owner surface ruling pending" because CLAUDE.md puts design rulings with the coordinator; the
+owner may overrule.
+
+**How.** `litJoinOf` (check_fit_rules.vl) takes the arms' own union (`ownLitUnionOf`) as the join's
+want where no destination is banked, through DV-1207's fits and deliver path. An `else if` link
+of literals beside a then arm typed U is banked at U before it is checked (`linkOwnLitUnion`).
