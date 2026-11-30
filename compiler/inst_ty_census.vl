@@ -1,0 +1,628 @@
+// `inst_ty_census.vl` — the substitution census (INST step P4): for each node of each elaborated
+// instance, the template's type substituted at the instance's binding against the elaboration's
+// record and against mono's clone of the node. Built only when the host asks (`$VL_TY_CENSUS`)
+// after the module is final; nothing reads it. Design: soundness-architecture-review §4.2, §5.0.
+
+import {
+  ArrayLit,
+  AsExpr,
+  BinExpr,
+  Block,
+  BoolLit,
+  BreakStmt,
+  Call,
+  CharLit,
+  ContinueStmt,
+  ErrExpr,
+  FieldDef,
+  FieldInit,
+  ForIn,
+  ForRange,
+  FuncDecl,
+  Ident,
+  IfStmt,
+  ImportDecl,
+  Index,
+  IsExpr,
+  LetDecl,
+  LoopVar,
+  MatchExpr,
+  Member,
+  NullLit,
+  NumLit,
+  ObjLit,
+  OptMember,
+  P,
+  Param,
+  Paren,
+  Program,
+  RetStmt,
+  Spread,
+  StrLit,
+  TypeDecl,
+  TypeRef,
+  Unary,
+  UnionDecl,
+  WhileStmt,
+  i32ToStr,
+  nodeAt,
+  nodeChildren,
+} from "./ast"
+import { T, tyHasHole, tyToStr } from "./check_types"
+import { tyHasTyVar } from "./tyquery"
+import { narrowedFromTyIx, nodeTyIxIn, nodeTyIxOf } from "./check_node_tys"
+import { isVarTyIxOf } from "./check_list_union"
+import { tySameSealed } from "./emit_ty_seal"
+import { nodeLineOf } from "./check_capture_loss"
+import { nodeSrc } from "./symbols"
+import { fnStmts } from "./emit_state"
+import { monoInstPinsOf } from "./emit_mono"
+import {
+  ekDecl,
+  ekNames,
+  ekParent,
+  ekTys,
+  elabDeadAt,
+  elabGenTyOf,
+  elabIsHoleFn,
+  elabIsTyIn,
+  elabKeyAtPos,
+  elabKeyReachOf,
+  elabKeyUnboundOnly,
+  elabNodeTy,
+  elabNodeTys,
+  elabSlotKeyOf,
+  elabSubstOpen,
+} from "./emit_elab"
+
+let tcRows: string[] = []
+let tcCounts: {[string]: i32} = Map()
+let tcOrder: string[] = []
+
+// Builds the report rows; returns how many. Summary rows (`sum`) first, then one `row` per
+// (node, instance) whose answers are not all one type, then `poly` rows. Mono's answer is a
+// clone's column; a node an instance body shares with its template is marked `shared`.
+export function tyCensusBuild(): i32 {
+  tcRows = []
+  tcCounts = Map()
+  tcOrder = []
+  const detail: string[] = []
+  // Mono's answer per (template node, key): the first clone's type, and whether two clones of
+  // the same node under the same key disagree.
+  const monoTy: {[string]: i32} = Map()
+  const monoSplit: {[string]: boolean} = Map()
+  const monoClone: {[string]: boolean} = Map()
+  const monoShared: {[string]: boolean} = Map()
+  const framed: {[i32]: boolean} = Map()
+  let fe = 0
+  while fe < fnStmts.length {
+    const k = elabKeyAtPos(fe)
+    const d = fnStmts[fe]
+    if k >= 0 { framed[k] = true }
+    if k >= 0 && d >= 0 && d < P.nodes.length {
+      const fd = nodeAt(d)
+      if fd is FuncDecl {
+        tcMonoWalk(fd.fnBody, fe, k, monoTy, monoSplit, monoClone, monoShared)
+      }
+    }
+    if elabSlotKeyOf(fe) == -2 && d >= 0 && d < P.nodes.length {
+      tcUnkeyed(fe, d, detail)
+    }
+    fe = fe + 1
+  }
+  // The elaboration's population: every (node, key) it recorded.
+  const seen: {[string]: boolean} = Map()
+  for t in elabNodeTys.keys() {
+    const ps = elabNodeTys[t] ?? []
+    let i = 0
+    while i + 1 < ps.length {
+      const k = ps[i]
+      if k >= 0 {
+        const key = i32ToStr(t) + "@" + i32ToStr(k)
+        if !seen.has(key) {
+          seen[key] = true
+          tcGrade(
+            t,
+            k,
+            ps[i + 1],
+            monoTy.get(key) ?? -1,
+            monoShared.get(key) ?? false,
+            monoSplit.get(key) ?? false,
+            detail,
+          )
+        }
+      }
+      i = i + 2
+    }
+  }
+  // Mono's nodes the elaboration recorded nothing for.
+  const rest: string[] = []
+  for key in monoTy.keys() { rest.push(key) }
+  for key in monoShared.keys() {
+    if !monoTy.has(key) { rest.push(key) }
+  }
+  for key in rest {
+    if !seen.has(key) {
+      const at = key.indexOf("@")
+      const t = tcNum(key.slice(0, at))
+      const k = tcNum(key.slice(at + 1, key.length))
+      tcGrade(
+        t,
+        k,
+        -1,
+        monoTy.get(key) ?? -1,
+        monoShared.get(key) ?? false,
+        monoSplit.get(key) ?? false,
+        detail,
+      )
+    }
+  }
+  for c in tcOrder {
+    tcRows.push("sum\t" + c + "\t" + i32ToStr(tcCounts.get(c) ?? 0))
+  }
+  for r in detail { tcRows.push(r) }
+  tcPolyRows(framed)
+  return tcRows.length
+}
+
+export function tyCensusLen(i: i32): i32 {
+  return if i >= 0 && i < tcRows.length { tcRows[i].length } else { 0 }
+}
+
+export function tyCensusAt(i: i32, j: i32): i32 {
+  return if i >= 0 && i < tcRows.length && j >= 0 && j < tcRows[i].length { tcRows[i][j] } else { 0 }
+}
+
+// Records, for each node under `ix` that emitted frame `fe` (key `k`) holds, mono's type there.
+function tcMonoWalk(
+  ix: i32,
+  fe: i32,
+  k: i32,
+  monoTy: {[string]: i32},
+  monoSplit: {[string]: boolean},
+  monoClone: {[string]: boolean},
+  monoShared: {[string]: boolean},
+) {
+  if ix < 0 || ix >= P.nodes.length { return 0 }
+  const n = nodeAt(ix)
+  // A nested function is its own frame.
+  if n is FuncDecl { return 0 }
+  if tcKindGraded(ix) {
+    const t = nodeSrc.get(ix) ?? ix
+    const ty = nodeTyIxIn(ix, fe)
+    const key = i32ToStr(t) + "@" + i32ToStr(k)
+    // A node the instance body shares with the template answers the template's column.
+    if t == ix { monoShared[key] = true }
+    if ty >= 0 && t != ix {
+      const was = monoTy.get(key) ?? -1
+      if was < 0 { monoTy[key] = ty }
+      else if !tySameSealed(was, ty) { monoSplit[key] = true }
+      monoClone[key] = true
+    }
+  }
+  for c in nodeChildren(ix) {
+    tcMonoWalk(c, fe, k, monoTy, monoSplit, monoClone, monoShared)
+  }
+  return 0
+}
+
+// Grades one (template node `t`, key `k`): `rec` the elaboration's record there (-1 none), `mt`
+// mono's (-1 none).
+function tcGrade(
+  t: i32,
+  k: i32,
+  rec: i32,
+  mt: i32,
+  shared: boolean,
+  split: boolean,
+  detail: string[],
+) {
+  if t < 0 || t >= P.nodes.length || !tcKindGraded(t) { return 0 }
+  const gen = elabGenTyOf(t)
+  const sub = if gen >= 0 { elabSubstOpen(gen, k) } else { -1 }
+  const rd = elabNodeTy(t, k)
+  const subOpen = sub >= 0 && tcOpen(sub)
+  const e = if rec >= 0 { rec } else { -1 }
+  const se = tcCmp(sub, e)
+  const sm = tcCmp(sub, mt)
+  const em = tcCmp(e, mt)
+  const sr = tcCmp(sub, rd)
+  let cls = "S" + (if sub < 0 { "-" } else if subOpen { "o" } else { "c" })
+  cls = cls + " SE" + se + " SM" + sm + " EM" + em + " SR" + sr
+  if split { cls = cls + " Msplit" }
+  // Identity apart from equality: one type at two rows (an identity-keyed fact can tell them).
+  if se == "=" && sub != e { cls = cls + " SEid" }
+  if sm == "=" && sub != mt { cls = cls + " SMid" }
+  if se == "!" && sm == "!" && em == "=" { cls = cls + " Soutlier" }
+  if elabDeadAt(t, k) { cls = cls + " dead" }
+  if t < narrowedFromTyIx.length && narrowedFromTyIx[t] >= 0 {
+    cls = cls + " narrowed"
+  }
+  if gen >= 0 && gen != nodeTyIxOf(t) { cls = cls + " retyped" }
+  if tcKeyHasRep(k) { cls = cls + " repkey" }
+  if elabKeyUnboundOnly(k) { cls = cls + " unbound" }
+  if mt >= 0 { cls = cls + " clone" }
+  if shared {
+    cls = cls + " shared" + (if tcOpen(gen) { "Open" } else { "Closed" })
+  }
+  tcCount(cls)
+  tcCount("all")
+  if nodeAt(t) is IsExpr { tcIsGrade(t, k, detail) }
+  const kind = tcKindName(t)
+  tcCount(
+    "kind "
+      + kind
+      + " "
+      + (if se == "=" && (sm == "=" || sm == "_") { "agree" } else { "differ" }),
+  )
+  if se == "!" || sm == "!" || em == "!" || sr == "!" || subOpen || split {
+    const d = if k < ekDecl.length { ekDecl[k] } else { -1 }
+    const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+    const dname = if dn is FuncDecl { dn.fnName } else { "?" }
+    const hole = if elabIsHoleFn(d) { "hole" } else { "tyargs" }
+    detail.push(
+      "row\t"
+        + cls
+        + "\t"
+        + kind
+        + "\t"
+        + dname
+        + "\t"
+        + hole
+        + "\tL"
+        + i32ToStr(nodeLineOf(t))
+        + "\tn"
+        + i32ToStr(t)
+        + "\tk"
+        + i32ToStr(k)
+        + "\t"
+        + tcKeyStr(k)
+        + "\tgen="
+        + tcTy(gen)
+        + "\tsub="
+        + tcTy(sub)
+        + "\telab="
+        + tcTy(e)
+        + "\tread="
+        + tcTy(rd)
+        + "\tmono="
+        + tcTy(mt),
+    )
+  }
+  return 0
+}
+
+// A mono instance slot no elaboration key types: its pins, and each clone node whose column
+// differs from its template's (with no binding, substitution is the template type itself).
+function tcUnkeyed(fe: i32, d: i32, detail: string[]) {
+  const fd = nodeAt(d)
+  if !(fd is FuncDecl) { return 0 }
+  let pins = ""
+  for p in monoInstPinsOf(fe) {
+    pins = pins + (if pins == "" { "" } else { ", " }) + tcTy(p)
+  }
+  tcCount("unkeyed frame")
+  const tpl = nodeSrc.get(d) ?? d
+  tcRows.push(
+    "ufr\t" + fd.fnName + "\tL" + i32ToStr(nodeLineOf(tpl)) + "\tpins=" + pins,
+  )
+  tcUnkeyedWalk(fd.fnBody, fe, fd.fnName, detail)
+  return 0
+}
+
+function tcUnkeyedWalk(ix: i32, fe: i32, nm: string, detail: string[]) {
+  if ix < 0 || ix >= P.nodes.length { return 0 }
+  const n = nodeAt(ix)
+  if n is FuncDecl { return 0 }
+  if tcKindGraded(ix) {
+    const t = nodeSrc.get(ix) ?? ix
+    const gen = elabGenTyOf(t)
+    const mt = if t != ix { nodeTyIxIn(ix, fe) } else { -1 }
+    const c = "U"
+      + (if t == ix { " shared" } else { " clone GM" + tcCmp(gen, mt) })
+    tcCount(c)
+    if t != ix && tcCmp(gen, mt) == "!" {
+      detail.push(
+        "urow\t"
+          + c
+          + "\t"
+          + tcKindName(t)
+          + "\t"
+          + nm
+          + "\tL"
+          + i32ToStr(nodeLineOf(t))
+          + "\tn"
+          + i32ToStr(t)
+          + "\tgen="
+          + tcTy(gen)
+          + "\tmono="
+          + tcTy(mt),
+      )
+    }
+  }
+  for c in nodeChildren(ix) { tcUnkeyedWalk(c, fe, nm, detail) }
+  return 0
+}
+
+// An `is` test's tested type at key `k`: the checker's column (the last check to run), that column
+// substituted at `k`, and the instance's own check (`elabIsTyIn`).
+function tcIsGrade(t: i32, k: i32, detail: string[]) {
+  const col = isVarTyIxOf(t)
+  const sub = if col >= 0 { elabSubstOpen(col, k) } else { -1 }
+  const inst = elabIsTyIn(t, k)
+  const c = "IS colInst"
+    + tcCmp(col, inst)
+    + " subInst"
+    + tcCmp(sub, inst)
+    + (if elabDeadAt(t, k) { " dead" } else { "" })
+  tcCount(c)
+  if tcCmp(sub, inst) == "!" || tcCmp(col, inst) == "!" {
+    detail.push(
+      "isrow\t"
+        + c
+        + "\tL"
+        + i32ToStr(nodeLineOf(t))
+        + "\tn"
+        + i32ToStr(t)
+        + "\tk"
+        + i32ToStr(k)
+        + "\t"
+        + tcKeyStr(k)
+        + "\tcol="
+        + tcTy(col)
+        + "\tsub="
+        + tcTy(sub)
+        + "\tinst="
+        + tcTy(inst),
+    )
+  }
+  return 0
+}
+
+// Whether key `k` carries a storage entry (`$rep.<i>`), whose parameter row is the entry's.
+function tcKeyHasRep(k: i32): boolean {
+  if k < 0 || k >= ekNames.length { return false }
+  for nm in ekNames[k] {
+    if nm.length > 5 && nm.slice(0, 5) == "$rep." { return true }
+  }
+  return false
+}
+
+// "=" same type, "!" two types, "_" one side absent.
+function tcCmp(a: i32, b: i32): string {
+  if a < 0 || b < 0 { return "_" }
+  return if a == b || tySameSealed(a, b) { "=" } else { "!" }
+}
+
+function tcOpen(t: i32): boolean {
+  return t >= 0 && t < T.tys.length && (tyHasTyVar(t) || tyHasHole(t))
+}
+
+function tcCount(c: string) {
+  if !tcCounts.has(c) { tcOrder.push(c) }
+  tcCounts[c] = (tcCounts.get(c) ?? 0) + 1
+  return 0
+}
+
+function tcTy(t: i32): string {
+  if t < 0 { return "-" }
+  const s = tyToStr(t)
+  return if s.length > 160 { s.slice(0, 160) + "…" } else { s }
+}
+
+function tcKeyStr(k: i32): string {
+  if k < 0 || k >= ekNames.length { return "" }
+  let out = ""
+  let i = 0
+  while i < ekNames[k].length && i < ekTys[k].length {
+    if i > 0 { out = out + ", " }
+    out = out + ekNames[k][i] + "=" + tcTy(ekTys[k][i])
+    i = i + 1
+  }
+  return "{" + out + "}"
+}
+
+function tcNum(s: string): i32 {
+  let v = 0
+  let i = 0
+  while i < s.length {
+    v = v * 10 + (s.charCodeAt(i) - 48)
+    i = i + 1
+  }
+  return v
+}
+
+// Declarations elaborated at two keys where one key's body reaches another key of the same
+// declaration: recursion at a changed binding. `hole` marks an un-annotated declaration.
+function tcPolyRows(framed: {[i32]: boolean}) {
+  let k = 0
+  while k < ekDecl.length {
+    const kd = ekDecl[k]
+    const kn = if kd >= 0 && kd < P.nodes.length { nodeAt(kd) } else { null }
+    let open = false
+    for t in ekTys[k] {
+      if tcOpen(t) { open = true }
+    }
+    tcRows.push(
+      "key\tk"
+        + i32ToStr(k)
+        + "\t"
+        + (if kn is FuncDecl { kn.fnName } else { "?" })
+        + "\t"
+        + (if elabIsHoleFn(kd) { "hole" } else { "tyargs" })
+        + "\t"
+        + (if open { "open" } else { "closed" })
+        + "\t"
+        + (if framed.get(k) ?? false { "framed" } else { "unframed" })
+        + (if elabKeyUnboundOnly(k) { " unbound" } else { "" })
+        + "\tparent=k"
+        + i32ToStr(if k < ekParent.length { ekParent[k] } else { -1 })
+        + "\t"
+        + tcKeyStr(k),
+    )
+    if open { tcCount("key open") } else { tcCount("key closed") }
+    const fr = framed.get(k) ?? false
+    tcCount(
+      "key "
+        + (if fr { "framed" } else { "unframed" })
+        + (if elabKeyUnboundOnly(k) { " unbound" } else { "" }),
+    )
+    for r in elabKeyReachOf(k) {
+      if r != k && r >= 0 && r < ekDecl.length && ekDecl[r] == ekDecl[k] {
+        const d = ekDecl[k]
+        const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+        const nm = if dn is FuncDecl { dn.fnName } else { "?" }
+        tcRows.push(
+          "poly\t"
+            + nm
+            + "\t"
+            + (if elabIsHoleFn(d) { "hole" } else { "tyargs" })
+            + "\tk"
+            + i32ToStr(k)
+            + tcKeyStr(k)
+            + "\t->k"
+            + i32ToStr(r)
+            + tcKeyStr(r),
+        )
+      }
+    }
+    k = k + 1
+  }
+  tcRows.push("sum\tkeys\t" + i32ToStr(ekDecl.length))
+  return 0
+}
+
+// Whether node `ix` is a value whose type the census compares: not a declaration of a type, a
+// statement or a type annotation.
+function tcKindGraded(ix: i32): boolean {
+  match nodeAt(ix) {
+    TypeRef | Program | ImportDecl | TypeDecl | UnionDecl | FieldDef | Block | WhileStmt | BreakStmt | ContinueStmt | RetStmt | ForRange | ForIn | FuncDecl | ErrExpr => {
+      return false
+    }
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Paren | LetDecl | Param | IfStmt | FieldInit | ObjLit | ArrayLit | Index | IsExpr | AsExpr | MatchExpr | Spread | LoopVar => {
+      return true
+    }
+  }
+}
+
+function tcKindName(ix: i32): string {
+  match nodeAt(ix) {
+    NumLit => {
+      return "NumLit"
+    }
+    StrLit => {
+      return "StrLit"
+    }
+    CharLit => {
+      return "CharLit"
+    }
+    BoolLit => {
+      return "BoolLit"
+    }
+    NullLit => {
+      return "NullLit"
+    }
+    Ident => {
+      return "Ident"
+    }
+    Unary => {
+      return "Unary"
+    }
+    BinExpr => {
+      return "BinExpr"
+    }
+    Call => {
+      return "Call"
+    }
+    Member => {
+      return "Member"
+    }
+    OptMember => {
+      return "OptMember"
+    }
+    Paren => {
+      return "Paren"
+    }
+    ErrExpr => {
+      return "ErrExpr"
+    }
+    LetDecl => {
+      return "LetDecl"
+    }
+    Param => {
+      return "Param"
+    }
+    TypeRef => {
+      return "TypeRef"
+    }
+    FuncDecl => {
+      return "FuncDecl"
+    }
+    IfStmt => {
+      return "IfStmt"
+    }
+    WhileStmt => {
+      return "WhileStmt"
+    }
+    BreakStmt => {
+      return "BreakStmt"
+    }
+    ContinueStmt => {
+      return "ContinueStmt"
+    }
+    RetStmt => {
+      return "RetStmt"
+    }
+    Block => {
+      return "Block"
+    }
+    Program => {
+      return "Program"
+    }
+    FieldDef => {
+      return "FieldDef"
+    }
+    TypeDecl => {
+      return "TypeDecl"
+    }
+    FieldInit => {
+      return "FieldInit"
+    }
+    ObjLit => {
+      return "ObjLit"
+    }
+    ArrayLit => {
+      return "ArrayLit"
+    }
+    Index => {
+      return "Index"
+    }
+    UnionDecl => {
+      return "UnionDecl"
+    }
+    IsExpr => {
+      return "IsExpr"
+    }
+    AsExpr => {
+      return "AsExpr"
+    }
+    ForRange => {
+      return "ForRange"
+    }
+    ForIn => {
+      return "ForIn"
+    }
+    MatchExpr => {
+      return "MatchExpr"
+    }
+    ImportDecl => {
+      return "ImportDecl"
+    }
+    Spread => {
+      return "Spread"
+    }
+    LoopVar => {
+      return "LoopVar"
+    }
+  }
+}
