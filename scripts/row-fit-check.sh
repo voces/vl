@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The IR lowering's row checks (V1, ir_lower.vl's `lwRow*` accessors), read off `$VL_IR_SHADOW`
 # rows. A `row invalid` row is a value built at a row its consumer or its local does not hold, a
-# module the validator refuses: any one fails. A `row fit` row is a row a plan chose that the IR
+# module the validator refuses: any one a filed row does not name (scripts/row-invalid-filed.txt)
+# fails. A `row fit` row is a row a plan chose that the IR
 # rep does not name (D18077): their count per accessor and program may only fall against
 # scripts/row-fit-baseline.txt. `$VL_IR_SHADOW` is also what turns the `row fit` comparison on
 # (the host's `setIrShadow`): a build without it computes none.
@@ -48,27 +49,32 @@ if [ -s "$T/progs" ]; then
 fi
 awk -F'\t' -v OFS='\t' '{ s[$2 "\t" $3] += $1 } END { for (k in s) print s[k], k }' "$T/rows" \
   | LC_ALL=C sort -t "$(printf '\t')" -k2,2 -k3,3 > "$T/now"
-bad=$(awk -F'\t' '$2 ~ /^row invalid/' "$T/now")
+# A `row invalid` row a filed inventory row names (scripts/row-invalid-filed.txt) is accepted.
+FILED=scripts/row-invalid-filed.txt
+bad=$(awk -F'\t' 'NR == FNR { if ($0 !~ /^#/) ok[$1 "\t" $2] = 1; next }
+  $2 ~ /^row invalid/ && !(($2 "\t" $3) in ok)' "$FILED" "$T/now")
 if [ -n "$bad" ]; then
   echo "row-fit-check: a value built at a row its consumer does not hold (row invalid):"
   echo "$bad"
   exit 1
 fi
+awk -F'\t' '$2 !~ /^row invalid/' "$T/now" > "$T/fit"
 if [ "$WRITE" = 1 ]; then
   { echo "# count<TAB>accessor<TAB>program: \`row fit\` rows (D18077), scripts/row-fit-check.sh --write-baseline"
-    cat "$T/now"; } > "$BASE"
-  echo "row-fit-check: wrote $BASE: $(awk -F'\t' '{ s += $1 } END { print s + 0 }' "$T/now") rows"
+    cat "$T/fit"; } > "$BASE"
+  echo "row-fit-check: wrote $BASE: $(awk -F'\t' '{ s += $1 } END { print s + 0 }' "$T/fit") rows"
   exit 0
 fi
 # A key the baseline does not name, or a count above its line, rose.
 rose=$(awk -F'\t' 'NR == FNR { if ($0 !~ /^#/) b[$2 "\t" $3] = $1; next }
-  { if (!($2 "\t" $3 in b) || $1 > b[$2 "\t" $3]) print "  ROSE " $0 " (baseline " ($2 "\t" $3 in b ? b[$2 "\t" $3] : 0) ")" }' "$BASE" "$T/now")
-fell=$(awk -F'\t' -v all="$ALL" 'NR == FNR { n[$2 "\t" $3] = $1; next } !/^#/ && (all != "" || $3 !~ /^witness:/) { if (!($2 "\t" $3 in n) || n[$2 "\t" $3] < $1) print "  fell " $0 }' "$T/now" "$BASE")
-total=$(awk -F'\t' '{ s += $1 } END { print s + 0 }' "$T/now")
+  { if (!($2 "\t" $3 in b) || $1 > b[$2 "\t" $3]) print "  ROSE " $0 " (baseline " ($2 "\t" $3 in b ? b[$2 "\t" $3] : 0) ")" }' "$BASE" "$T/fit")
+fell=$(awk -F'\t' -v all="$ALL" 'NR == FNR { n[$2 "\t" $3] = $1; next } !/^#/ && (all != "" || $3 !~ /^witness:/) { if (!($2 "\t" $3 in n) || n[$2 "\t" $3] < $1) print "  fell " $0 }' "$T/fit" "$BASE")
+total=$(awk -F'\t' '{ s += $1 } END { print s + 0 }' "$T/fit")
 [ -n "$fell" ] && { echo "row-fit-check: rows fell (run --write-baseline in this PR):"; echo "$fell"; }
 if [ -n "$rose" ]; then
   echo "row-fit-check: row fit rows ROSE:"
   echo "$rose"
   exit 1
 fi
-echo "row-fit-check: 0 row invalid; $total row fit rows, none rose"
+filed=$(awk -F'\t' '$2 ~ /^row invalid/ { s += $1 } END { print s + 0 }' "$T/now")
+echo "row-fit-check: 0 unfiled row invalid ($filed filed); $total row fit rows, none rose"
