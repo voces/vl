@@ -48,11 +48,13 @@ Container places are keyed by rep, which is context-insensitive by design: every
 row shares a field place (design §1.1). A rep is hash-consed (`emit_rep.vl`), so equal reps are
 one key.
 
-**Cells are the one pointer.** A cell reference moves between variables and env slots like any
+**Cells are the one pointer, and the one unification that is not type-directed.** A cell reference moves between variables and env slots like any
 value, so its content cannot be keyed by rep without merging every cell of one type. Each class
 carries an optional **pointee** class: `RCellNew` gives the reference's class a pointee joined with
 `cnInit`; `RCellGet` and `SCellSet` join with the pointee. When two classes merge, their pointees
 merge (Steensgaard). Records, lists and maps do not need this, because their places are rows.
+Every other join in this pass follows a move between places of one type; this one follows the
+reference's flow (coordinator, 2026-11-30). §6 has its control.
 
 **Which places are tracked.** A variable or row is tracked if its type holds a function at any
 depth. That fact is memoized per type (**new** `tyHoldsFnDeep`). A record-typed variable is not a
@@ -145,7 +147,9 @@ flag → `Direct`; members none capturing, no extern or open flag → `Tag(n)`; 
 - `stub`: no checker fact puts m at that call.
 - `open`: the class is a closure today, so no checker fact names its members. R1 cannot tell
   validated from not. The generator's oracle settles it per tuple: an AGREE tuple never reached
-  the pair.
+  the pair. This is R1's stated limit (coordinator, 2026-11-30). R1's first run reports the open
+  population's size (pairs, classes, and programs with one) on the corpus, self and the
+  generator's product, so R2 knows how much rides on it.
 
 **The row per class** (design §3.3), banked by `ir_fnrep_rows.vl`:
 
@@ -173,6 +177,7 @@ CLAUDE.md: never trust a probe until a control that must trigger it does.
 | a `sig2` witness (`f(3); f(2.5)` through one binding, design §0) | `k=2` and `verdict=sig2` |
 | a capture witness | `rep=closure`, and `demote` where today tags |
 | the cross-instance env witness (`run(hdbl)`, `run(gid)` with a nested lambda stored into one list, design §1.3) | `env=1` |
+| a cell aliased through two closures: one `let h = inc` captured and written by one lambda and read by another, both stored in a list | the cell's content, both lambdas' env slots and the writer's source in **one class** |
 | one program with no function value | no class rows, all-zero summary |
 | any program, flag off vs on | byte-identical module (`cmp`) |
 
