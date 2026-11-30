@@ -1226,6 +1226,8 @@ export class Interp {
     t = this.resolve(t, env);
     const arms = t.k === "union" ? t.arms.map((a) => this.resolve(a, env)) : [t];
     const names = arms.filter((a) => a.k === "name" && NUMERIC.has(a.name)).map((a) => (a as { name: string }).name);
+    // An arm that is an erased type parameter binds to the value's own type (D16899): no conversion.
+    if (t.k === "union" && arms.some((a) => a.k === "name" && a.name === "any")) return null;
     const k = v instanceof Lit ? null : numKind(v);
     if (k && names.includes(k)) return null;
     if (v instanceof Lit) {
