@@ -14,7 +14,8 @@
 # program the oracle runs) is not baselined; their share is capped at FNVAL_CHECK_MAX_PCT.
 # `--write-baseline` rewrites the baseline from this run, refusing while an unsound line is new.
 # `--nightly` (fuzz-nightly.yml, with `--set all --compose N --seed S`) has no baseline: it fails on
-# a MISMATCH, TRAP or INVALID-WASM cell known.txt does not track, and reports the rest.
+# a MISMATCH, TRAP or INVALID-WASM cell known.txt does not track, or on a shape rule matching past
+# max(2n, n + 4) of its last reading `n`, and reports the rest.
 # Exit 0 green, 1 red, 2 on setup failure. Requires a fresh seed (scripts/refresh-compiler.sh).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -66,16 +67,25 @@ find "$WORK/cases" -maxdepth 1 -name '*.vl' -print0 | sort -z \
   || { echo "fnval: vl run --batch failed"; exit 2; }
 deno run -A scripts/oracle/oracle.ts diff "$WORK/cases" "$WORK/out" --json "$WORK/verdicts.jsonl" >/dev/null
 deno run -A scripts/oracle/fnval_report.ts "$WORK/cases" "$WORK/out" "$WORK/verdicts.jsonl" \
-  --tsv "$WORK/failing.tsv" --classes "$WORK/classes.tsv" || exit 2
+  --tsv "$WORK/failing.tsv" --classes "$WORK/classes.tsv" | tee "$WORK/report.txt"
+[ "${PIPESTATUS[0]}" = 0 ] || exit 2
 if [ "$NIGHTLY" = 1 ]; then
   unsound=$(grep -E $'^(MISMATCH|TRAP|INVALID-WASM)\t' "$WORK/classes.tsv" || true)
   echo "fnval nightly: composition seed $GSEED, $(grep -c . "$WORK/classes.tsv" || true) failing cell(s) known.txt does not track"
+  rc=0
   if [ -n "$unsound" ]; then
     echo "fnval nightly: clause-1 cell(s) no row tracks: file each and list it in known.txt:"
     echo "$unsound" | sed 's/^/    ! /'
-    exit 1
+    rc=1
   fi
-  exit 0
+  # A shape rule that grew past its last reading may be absorbing a new mechanism: ablate its new
+  # cells, then file them or raise the rule's reading in known.txt.
+  if grep -q ' GREW$' "$WORK/report.txt"; then
+    echo "fnval nightly: shape rule(s) grew past their last reading in known.txt:"
+    grep ' GREW$' "$WORK/report.txt" | sed 's/^/    ! /'
+    rc=1
+  fi
+  exit "$rc"
 fi
 [ "$GATE" = 1 ] || exit 0
 
