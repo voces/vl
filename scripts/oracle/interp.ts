@@ -1027,7 +1027,12 @@ export class Interp {
         throw new Unsupported("type " + t.name);
       case "null": return v === null;
       case "lit":
-        if (typeof t.v === "bigint") return ((typeof v === "number" || typeof v === "bigint") && BigInt(v) === t.v) || (v instanceof Lit && v.i === t.v);
+        if (typeof t.v === "bigint") {
+          if (((typeof v === "number" || typeof v === "bigint") && BigInt(v) === t.v) || (v instanceof Lit && v.i === t.v)) return true;
+          // `is` tests an integer literal type by value, so a float holding it fits.
+          const f = v instanceof Flt ? v.v : v instanceof Lit && v.f !== null ? v.f : null;
+          return exact && f !== null && Number.isInteger(f) && BigInt(f) === t.v;
+        }
         if (typeof t.v === "string" && t.v.startsWith("\u0000float:")) return v instanceof Flt && v.v === Number(t.v.slice(7));
         return v === t.v;
       case "union": return t.arms.some((a) => this.fits(v, a, env, memo, exact));
@@ -1082,6 +1087,26 @@ export class Interp {
     }
   }
 
+  // Whether every value of `a` is a value of `b`: a literal type or a union of them by its
+  // members, a record by its fields (width), anything else by its canonical spelling.
+  subTy(a: Ty, ea: Env, b: Ty, eb: Env, depth = 0): boolean {
+    if (depth > 8) return false;
+    let ra: Ty, rb: Ty;
+    try { ra = this.resolve(a, ea); rb = this.resolve(b, eb); } catch { return false; }
+    try { if (this.canonTy(ra, ea) === this.canonTy(rb, eb)) return true; } catch { /* by shape */ }
+    if (ra.k === "union") return ra.arms.every((x) => this.subTy(x, ea, rb, eb, depth + 1));
+    if (ra.k === "lit") {
+      if (typeof ra.v !== "bigint") return this.fits(ra.v, rb, eb);
+      try { return this.fits(this.convert(new Lit(ra.v, null, 0), rb, eb), rb, eb); } catch { return false; }
+    }
+    if (rb.k === "union") return rb.arms.some((y) => this.subTy(ra, ea, y, eb, depth + 1));
+    if (ra.k === "rec" && rb.k === "rec") {
+      return rb.fields.every((g) => { const f = ra.fields.find((x) => x.name === g.name); return f ? this.subTy(f.ty, ea, g.ty, eb, depth + 1) : g.opt; });
+    }
+    if (rb.k === "name" && ra.k === "null") return false;
+    return false;
+  }
+
   // T3.4 tests the value, but `is` on an empty container decides by the type it was built at
   // (owner ruling 4.4, #8222): its annotation, or the first union arm an empty literal reached.
   // A container never delivered at a declared type is open and matches vacuously, unless the
@@ -1097,7 +1122,14 @@ export class Interp {
       const x = this.resolve(t, env);
       const arms = x.k === "union" ? x.arms : [x];
       const want = this.canonTy(built.t, built.env);
-      return arms.some((a) => this.canonTy(a, env) === want);
+      if (arms.some((a) => this.canonTy(a, env) === want)) return true;
+      // `is K[]` tests every element, and an empty list has none, where every `K` could be an
+      // element of the list as built (D4771, D16970, D16989).
+      const bt = this.resolve(built.t, built.env);
+      if (Array.isArray(v) && bt.k === "list") {
+        return arms.some((a) => { const ra = this.resolve(a, env); return ra.k === "list" && this.subTy(ra.el, env, bt.el, built.env); });
+      }
+      return false;
     }
     // An empty container the program writes, later or in code that never runs, is not open: it
     // answers by every value written there.
