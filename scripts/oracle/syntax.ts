@@ -9,7 +9,7 @@ export class Unsupported extends Error {}
 export type Tok = { k: string; v: string; nl: boolean; line: number; col?: number; parts?: (string | Tok[])[] };
 
 const PUNCT = [
-  ">>>=", "<<=", ">>=", "...", "===", ">>>", "as%", "&&", "||", "??", "?.", "==", "!=", "<=", ">=",
+  ">>>=", "<<=", ">>=", "...", "===", "!==", ">>>", "as%", "&&", "||", "??", "?.", "==", "!=", "<=", ">=",
   "<<", ">>", "=>", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "++", "--",
   "+", "-", "*", "/", "%", "<", ">", "=", "!", "&", "|", "^", "~", "(", ")", "[", "]", "{",
   "}", ",", ":", ";", ".", "?", "@",
@@ -99,7 +99,21 @@ export function lex(src: string): Tok[] {
       push("str", parts.length === 1 ? buf : "", parts.length === 1 ? {} : { parts });
       continue;
     }
-    if (c === "'" || c === "`") throw new Unsupported("quote " + c);
+    // L6.1: a char literal is its one character's code point, an integer; strings' escapes apply.
+    if (c === "'") {
+      const j = src.indexOf("'", src[i + 1] === "\\" ? i + 3 : i + 2);
+      const body = j < 0 ? "" : src.slice(i + 1, j);
+      const simple: Record<string, string> = { n: "\n", t: "\t", r: "\r", "\\": "\\", "'": "'", '"': '"', "0": "\0" };
+      let ch: string;
+      if (body.startsWith("\\u{")) ch = String.fromCodePoint(parseInt(body.slice(3, -1), 16));
+      else if (body.length === 2 && body[0] === "\\" && body[1] in simple) ch = simple[body[1]];
+      else ch = body;
+      if (j < 0 || [...ch].length !== 1 || body.includes("\n")) throw new Unsupported("char literal");
+      push("int", String(ch.codePointAt(0)!));
+      i = j + 1;
+      continue;
+    }
+    if (c === "`") throw new Unsupported("quote " + c);
     const p = PUNCT.find((p) => src.startsWith(p, i));
     if (!p) throw new Unsupported("character " + JSON.stringify(c));
     push("p", p);
@@ -149,7 +163,7 @@ export type Expr =
   | { k: "lambda"; fn: FnDecl }
   | { k: "if"; c: Expr; t: Stmt[]; f: Stmt[] | null }
   | { k: "block"; body: Stmt[] }
-  | { k: "match"; e: Expr; arms: { pats: (Expr | Ty | "_")[]; body: Expr | Stmt[] }[] };
+  | { k: "match"; e: Expr; arms: { pats: (Expr | Ty | "_")[]; body: Expr | Stmt[]; binds?: string[] }[] };
 
 export type Stmt =
   | { k: "let"; kind: "let" | "const"; name: string; ty: Ty | null; e: Expr | null; line?: number }
@@ -167,7 +181,7 @@ export type Stmt =
 // ── parser ─────────────────────────────────────────────────────────────────────────
 
 const BIN: string[][] = [
-  ["??", "||"], ["&&"], ["|"], ["^"], ["&"], ["==", "!="], ["<", "<=", ">", ">="], ["<<", ">>", ">>>"],
+  ["??", "||"], ["&&"], ["|"], ["^"], ["&"], ["==", "!=", "===", "!=="], ["<", "<=", ">", ">="], ["<<", ">>", ">>>"],
   ["+", "-"], ["*", "/", "%"],
 ];
 
@@ -224,11 +238,20 @@ export class Parser {
           const e = this.eat("=") ? this.expr() : null;
           return { k: "let", kind: t.v as "let" | "const", name, ty, e, line: t.line };
         }
+        case "extern": throw new Unsupported("extern declaration");
+        // E11.5: `get x(self: T): R { … }` declares a getter, read as `v.x`.
+        case "get": {
+          if (this.peek(1).k !== "id" || !this.at("(", 2)) break;
+          this.i++;
+          return { k: "fn", fn: this.fnDecl("get " + this.ident()) };
+        }
         case "function": {
           this.i++;
           // an operator function is named by its operator in quotes: function "+"(self: V, o: V)
           const nt = this.peek();
           if (nt.k === "str") { this.i++; return { k: "fn", fn: this.fnDecl(nt.v) }; }
+          // or by the bare operator: function +(self: V, o: V)
+          if (nt.k === "p" && ["+", "-", "*", "/", "%", "<", ">", "<=", ">=", "==", "!="].includes(nt.v)) { this.i++; return { k: "fn", fn: this.fnDecl(nt.v) }; }
           return { k: "fn", fn: this.fnDecl(this.ident()) };
         }
         case "type": {
@@ -290,6 +313,15 @@ export class Parser {
   }
 
   // S3.5: braces whose first token is a name followed by `:` or `,` hold an object.
+  // An `if` arm: a block, or a record literal written as the arm (`if c { a: 3 } else { a: 4 }`).
+  armBlock(): Stmt[] {
+    if (!this.at("{") || !this.objAhead()) return this.block();
+    const saved = this.noBrace;
+    this.noBrace = 0;
+    const e = this.primary();
+    this.noBrace = saved;
+    return [{ k: "expr", e }];
+  }
   objAhead(): boolean {
     const a = this.peek(1), b = this.peek(2);
     if (a.k === "p" && a.v === "}") return false;
@@ -331,6 +363,8 @@ export class Parser {
     const params = this.params();
     const ret = this.eat(":") ? this.ty() : null;
     if (this.eat("=>")) return { name, tparams, params, ret, body: this.expr(), line };
+    // A declaration's body may be a bare expression: `function add(a: i32, b: i32) a + b`.
+    if (!this.at("{")) return { name, tparams, params, ret, body: this.expr(), line };
     return { name, tparams, params, ret, body: this.block(), line };
   }
 
@@ -438,6 +472,7 @@ export class Parser {
       for (;;) {
         // `>>` closes this list and the one around it: split it before testing for the close
         if (this.at(">>")) { this.t[this.i] = { ...this.peek(), v: ">" }; this.t.splice(this.i, 0, { ...this.peek() }); }
+        if (this.at(">>>")) { this.t[this.i] = { ...this.peek(), v: ">" }; this.t.splice(this.i, 0, { ...this.peek() }, { ...this.peek() }); }
         if (this.eat(">")) break;
         args.push(this.ty());
         this.eat(",");
@@ -534,6 +569,9 @@ export class Parser {
       if (t.v === "(") {
         this.i++;
         const args: { name: string | null; e: Expr }[] = [];
+        // Inside a call's parentheses a `{` is a record again, even in an `if`/`for` head.
+        const saved = this.noBrace;
+        this.noBrace = 0;
         while (!this.eat(")")) {
           let name: string | null = null;
           if (this.peek().k === "id" && this.at(":", 1)) { name = this.ident(); this.i++; }
@@ -541,6 +579,7 @@ export class Parser {
           else args.push({ name, e: this.expr() });
           this.eat(",");
         }
+        this.noBrace = saved;
         e = { k: "call", f: e, args, line: t.line };
         continue;
       }
@@ -562,6 +601,7 @@ export class Parser {
         const targs: Ty[] = [];
         for (;;) {
           if (this.at(">>")) { this.t[this.i] = { ...this.peek(), v: ">" }; this.t.splice(this.i, 0, { ...this.peek() }); }
+        if (this.at(">>>")) { this.t[this.i] = { ...this.peek(), v: ">" }; this.t.splice(this.i, 0, { ...this.peek() }, { ...this.peek() }); }
           if (this.eat(">")) break;
           targs.push(this.ty());
           this.eat(",");
@@ -643,11 +683,15 @@ export class Parser {
       if (t.v === "[") {
         this.i++;
         const items: Expr[] = [];
+        // Inside brackets a `{` is a record again, even in an `if`/`for` head.
+        const saved = this.noBrace;
+        this.noBrace = 0;
         while (!this.eat("]")) {
           if (this.eat("...")) items.push({ k: "spread", e: this.expr() });
           else items.push(this.expr());
           this.eat(",");
         }
+        this.noBrace = saved;
         return { k: "list", items, line: t.line, col: t.col };
       }
       if (t.v === "{" && this.noBrace === 0) {
@@ -673,12 +717,12 @@ export class Parser {
           this.noBrace++;
           const c = this.expr();
           this.noBrace--;
-          const tb = this.block();
+          const tb = this.armBlock();
           let fb: Stmt[] | null = null;
           if (this.at("else")) {
             this.i++;
             if (this.at("if")) fb = [{ k: "expr", e: this.primary() }];
-            else fb = this.block();
+            else fb = this.armBlock();
           }
           return { k: "if", c, t: tb, f: fb };
         }
@@ -688,18 +732,33 @@ export class Parser {
           const e = this.expr();
           this.noBrace--;
           this.want("{");
-          const arms: { pats: (Expr | Ty | "_")[]; body: Expr | Stmt[] }[] = [];
+          const arms: { pats: (Expr | Ty | "_")[]; body: Expr | Stmt[]; binds?: string[] }[] = [];
           while (!this.eat("}")) {
             const pats: (Expr | Ty | "_")[] = [];
+            let binds: string[] | undefined;
             do {
               if (this.eat("_")) pats.push("_");
-              else if ((this.peek().k === "id" && !["null", "true", "false"].includes(this.peek().v)) || this.at("{")) pats.push(this.tyPostfix());
+              else if ((this.peek().k === "id" && !["null", "true", "false"].includes(this.peek().v)) || this.at("{")) {
+                const named = this.peek().k === "id";
+                pats.push(this.tyPostfix());
+                // A binding arm `A{a, b} =>` binds the matched record's fields by name.
+                if (named && this.at("{") && !this.peek().nl) {
+                  this.i++;
+                  binds = [];
+                  while (!this.eat("}")) {
+                    const f = this.peek().v;
+                    this.i++;
+                    binds.push(this.eat(":") ? f + ":" + this.ident() : f);
+                    this.eat(",");
+                  }
+                }
+              }
               else pats.push(this.unary());
             } while (this.eat("|"));
             if (this.at("if")) throw new Unsupported("match guard");
             this.want("=>");
             const body = this.at("{") && !this.objAhead() ? this.block() : this.expr();
-            arms.push({ pats, body });
+            arms.push(binds ? { pats, body, binds } : { pats, body });
             this.eat(",");
           }
           return { k: "match", e, arms };

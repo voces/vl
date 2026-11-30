@@ -131,6 +131,15 @@ const deliveredAs = new WeakMap<object, Set<string>>();
 export const instanceLog: { on: boolean; sites: { callee: string; key: string; site: string; obj: object; interp: Interp }[] } = { on: false, sites: [] };
 // The declared type of an assignment target's receiver, kept when `freeze` evaluates it.
 const frozenTy = new WeakMap<object, Ty>();
+// The function value an adapter was made from: identity is the original's (A15).
+const fnOrigin = new WeakMap<Fn, Fn>();
+// `===`: the same record or list object, the same map or set storage (a handle shares it), the
+// same function value (an adapter is its origin); `null` is itself (A15).
+function sameRef(a: Val, b: Val): boolean {
+  if ((a instanceof VMap && b instanceof VMap) || (a instanceof VSet && b instanceof VSet)) return a.m === b.m;
+  if (a instanceof Fn && b instanceof Fn) return (fnOrigin.get(a) ?? a) === (fnOrigin.get(b) ?? b);
+  return a === b;
+}
 // holeLitKind's results, and how often a call found its answer cached.
 const holeKindCache = new WeakMap<FnDecl, Map<string, string | null>>();
 export const holeKindStats = { hit: 0, miss: 0, sameAsOther: 0, nonNull: 0 };
@@ -1731,6 +1740,7 @@ export class Interp {
           for (const p of params) if (p.ty) this.resolve(p.ty, v.env);
           this.resolve(rf.ret, v.env);
           w = new Fn({ ...v.decl, params, ret: v.decl.ret ?? rf.ret }, v.env);
+          fnOrigin.set(w, fnOrigin.get(v) ?? v);
         } catch { /* as it is */ }
       }
       if (!mentionsParam(rf, env)) {
@@ -2560,6 +2570,11 @@ export class Interp {
         const o = activePlaces > 0 ? this.placeRead(e.e, env) : this.eval(e.e, env, null);
         // One `?.` guards the whole chain to its right (D1815): `o?.y.z` is null when `o` is.
         if (o === null && (e.opt || optBelow(e.e))) return null;
+        // E11.5: a getter declared for the receiver is read as `v.x`; a record's own field wins.
+        if (!(o instanceof Rec && o.f.has(e.name))) {
+          const g = env.lookupFns("get " + e.name);
+          if (g) return this.callFn(this.pickOverload(g, o, env), [{ name: null, v: o, e: null }], env, 0);
+        }
         const raw = this.member(o, e.name);
         // A record read through a static type reads its field at that type: a number another
         // handle's delivery stored wider reads back at this handle's member (D3403, D3006).
@@ -2999,6 +3014,9 @@ export class Interp {
       return this.callFn(f, [{ name: null, v: l, e: null }, { name: null, v: r, e: null }], env, 0);
     }
     switch (op) {
+      // A15 (owner ruling 2026-09-01, D15975): referential identity on reference values.
+      case "===": return sameRef(l, r);
+      case "!==": return !sameRef(l, r);
       case "==": return equal(l, r);
       case "!=": return !equal(l, r);
       case "<": case "<=": case ">": case ">=": return compare(op, l, r);
@@ -3267,7 +3285,8 @@ export class Interp {
   numUnionSlot(o: Val, field?: string): boolean {
     const b = builtAt.get(o as object);
     if (!b) return false;
-    const t = b.t;
+    let t = b.t;
+    try { t = this.resolve(t, b.env); } catch { return false; }
     const el = t.k === "list" ? t.el : t.k === "map" ? t.val : t.k === "rec" ? t.fields.find((f) => f.name === field)?.ty : undefined;
     if (!el) return false;
     try {
@@ -3316,7 +3335,8 @@ export class Interp {
     if (t.k === "member") {
       const o = this.eval(t.e, env, null);
       if (!(o instanceof Rec)) throw new TypeFault("field store into " + show(o));
-      const keep = v instanceof Lit && this.numUnionSlot(o, t.name);
+      // A slot built at a union of numbers keeps the arm a value names, typed or constant (D2627).
+      const keep = (v instanceof Lit || numKind(v) !== null) && this.numUnionSlot(o, t.name);
       o.f.set(t.name, this.atElem(o, o.f.has(t.name) && !keep ? adopt(o.f.get(t.name)!, v) : (v instanceof Lit && !keep ? litDefault(v) : v), t.name));
       return;
     }
@@ -3521,7 +3541,8 @@ export class Interp {
         }
         case "includes": return o.some((x) => equal(x, a[0]));
         case "indexOf": return o.findIndex((x) => equal(x, a[0]));
-        case "get": throw new Unsupported("list.get");
+        // B6: the checked accessor is `T | null`: the element in range, else null, never a trap.
+        case "get": { const i = this.asI32(a[0], "get index"); return i >= 0 && i < o.length ? num(o[i]) : null; }
       }
     }
     if (o instanceof VMap) {
@@ -3900,6 +3921,12 @@ export class Interp {
         if (e.e.k === "id") armEnv.vars.set(e.e.name, { v: deep.v, ty: null, mut: true });
         else { const pk = placeKey(e.e); if (!pk) continue; armEnv.places.set(pk, deep.v); activePlaces++; }
       } else if (!hit) continue;
+      // A binding arm is `if u is A { const a = u.a; … }`: each named field binds in the arm.
+      if (arm.binds && v instanceof Rec) {
+        armEnv = new Env(armEnv);
+        // `A{x: a}` binds field `x` as `a`.
+        for (const b of arm.binds) { const [f, n] = b.includes(":") ? b.split(":") : [b, b]; armEnv.vars.set(n, { v: num(v.f.get(f) ?? null), ty: null, mut: false }); }
+      }
       // 4.3: one join rule for every join form, so a `match` joins its arms as an `if` does.
       const others = e.arms.filter((a) => a !== arm).map(armTail), peer = this.joinPeer(others, env);
       const r = Array.isArray(arm.body)
