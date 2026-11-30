@@ -1269,8 +1269,12 @@ function tempNulOf(v: i32): i32 {
   return if d.rdNul == 0 && !vkIsNonNullRef(k) { 5 } else { d.rdNul }
 }
 
-// Whether temp `v`'s rep is a non-null ref, which its local, declared nullable, reads back as.
-function tempNonNull(v: i32): boolean { return tempNulOf(v) == 0 }
+// Whether temp `v`'s value is a non-null ref, which its local, declared nullable, reads back as: a
+// non-null rep's, or a boxed nullable's, whose null is a tag of its box.
+function tempNonNull(v: i32): boolean {
+  const nul = tempNulOf(v)
+  return nul == 0 || nul == 4
+}
 
 // Notes that a legacy tail writes temp `v` from its right-hand side: one its `let` wrote is kept
 // on the stack on the next try.
@@ -1295,6 +1299,9 @@ function tempAsLocal(v: i32): boolean {
   const s = tempSlotFor(v)
   if s < 0 { return false }
   tempOpenNote(v)
+  // The `let` leaves the stack as it found it, so a value waiting on top stays on top.
+  const at0 = wPos()
+  const top = lwLiveEnd.length > 0 && lwLiveEnd[lwLiveEnd.length - 1] == at0
   lwSeq = []
   const was = lwTempWriting
   lwTempWriting = v
@@ -1302,15 +1309,15 @@ function tempAsLocal(v: i32): boolean {
   lwTempWriting = was
   irLSettle([])
   if !irEffectPure(irRhsEffect(tempRhs(v))) { lwEffLets.push(v) }
-  return tempSlotSet(v, s)
+  const ok = tempSlotSet(v, s)
+  if top && lwLiveEnd.length > 0 { lwLiveEnd[lwLiveEnd.length - 1] = wPos() }
+  return ok
 }
 
-// The local temp `v` would take under `IR_TEMPS_AS_LOCALS`, else -1. A boxed nullable's value may
-// be the box's non-null ref, which its local cannot say.
+// The local temp `v` would take under `IR_TEMPS_AS_LOCALS`, else -1.
 function tempSlotFor(v: i32): i32 {
   if !IR_TEMPS_AS_LOCALS || gConstExprEmit || lwNoTempLocals { return -1 }
-  const nul = tempNulOf(v)
-  if nul == 4 || nul == 6 { return -1 }
+  if tempNulOf(v) == 6 { return -1 }
   const vt = repLocalValtype(lw.irVars[v].vRep, lw.irVars[v].vTy)
   if vt.length == 0 { return -1 }
   const s = irOnceSlotAt(vt, -2 - lwTempTagN)
@@ -6909,6 +6916,15 @@ function stageLead(c: Opnd, pending: i32[]): i32[] {
 // `stageLead` below a node that reads operands `cs`.
 function stageLeadOf(cs: Opnd[], pending: i32[]): i32[] {
   const roots: i32[] = []
+  // A temp in its local waits nowhere, so it is no lead to stage.
+  if IR_TEMPS_AS_LOCALS {
+    const kept: i32[] = []
+    for v in pending {
+      if tempSlotOf(v) < 0 { kept.push(v) }
+    }
+    while pending.length > 0 { pending.pop() }
+    for v in kept { pending.push(v) }
+  }
   if pending.length == 0 { return roots }
   // Keyed by the pending temps alone: every valued `if` of a function asks, so it costs theirs.
   const inCond: {[i32]: boolean} = Map()
