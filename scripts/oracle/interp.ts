@@ -72,6 +72,9 @@ const builtAt = new WeakMap<object, { t: Ty; env: Env }>();
 const deliveredAt = new WeakMap<object, string>();
 // The field names of the record type a record was last delivered at, which an `is` reads.
 const declaredFields = new WeakMap<object, Set<string>>();
+// Records a binding holds: shared, so a delivery into a wider record type cannot rebuild their
+// numbers in place; a read through each handle converts at that handle's type instead.
+const held = new WeakSet<object>();
 // The empty literal a list was built from: the program's writes into it fix its element (D18027).
 const siteOf = new WeakMap<object, object>();
 export class Fn { constructor(public decl: FnDecl, public env: Env) {} }
@@ -828,7 +831,13 @@ export class Interp {
         // An `is` asks the exact field set: completion fills an absent nullable field only at a
         // record literal's delivery to a type naming it, never in a test (field-completion-coercion).
         const had = exact ? declaredFields.get(v) : undefined;
-        return t.fields.every((f) => v.f.has(f.name) ? this.fits(v.f.get(f.name)!, f.ty, env, memo, exact) : (f.opt || ((!had || had.has(f.name)) && this.fits(null, f.ty, env, memo, exact))));
+        // A held record keeps its own numbers, which a delivery converts at each read (`held`).
+        const fitsField = (x: Val, ft: Ty): boolean => {
+          if (this.fits(x, ft, env, memo, exact)) return true;
+          if (exact || !held.has(v) || !(typeof x === "number" || typeof x === "bigint" || x instanceof Flt)) return false;
+          try { return this.fits(this.convert(x, ft, env), ft, env, memo, exact); } catch { return false; }
+        };
+        return t.fields.every((f) => v.f.has(f.name) ? fitsField(v.f.get(f.name)!, f.ty) : (f.opt || ((!had || had.has(f.name)) && this.fits(null, f.ty, env, memo, exact))));
       }
       case "fn": return v instanceof Fn || v instanceof Bi;
     }
@@ -904,11 +913,18 @@ export class Interp {
         return b?.ty ?? (b?.init ? this.staticTy(b.init, env, depth + 1) : null);
       }
       case "as": return e.ty;
+      // An object literal is a record of its fields' static types, when every one has one.
+      case "obj": {
+        const fields = e.fields.map((f) => ({ name: f.name, ty: this.staticTy(f.e, env, depth + 1), opt: false }));
+        return fields.every((f) => f.ty) ? { k: "rec", fields: fields as { name: string; ty: Ty; opt: boolean }[] } : null;
+      }
       case "member": {
         const o = this.staticTy(e.e, env, depth + 1);
         if (!o || mentionsParam(o, env)) return null;
-        const r = this.resolve(o, env);
-        if (r.k !== "rec") return null;
+        // Through a union, the one record arm that names the field (a read under `is` reaches it).
+        const recs = this.unionArms(o, env).filter((a) => a.k === "rec" && a.fields.some((x) => x.name === e.name));
+        if (recs.length !== 1) return null;
+        const r = recs[0] as Extract<Ty, { k: "rec" }>;
         const f = r.fields.find((x) => x.name === e.name);
         return f && !f.opt ? f.ty : null;
       }
@@ -1020,6 +1036,8 @@ export class Interp {
       for (let i = 0; i < v.length; i++) v[i] = this.convert(v[i], r.el, env, depth + 1);
     } else if (r.k === "rec" && v instanceof Rec) {
       for (const f of r.fields) {
+        const x = v.f.get(f.name);
+        if (held.has(v) && (typeof x === "number" || typeof x === "bigint" || x instanceof Flt)) continue;
         if (v.f.has(f.name)) v.f.set(f.name, this.convert(v.f.get(f.name)!, f.ty, env, depth + 1));
         else if (!f.opt && this.fits(null, f.ty, env)) v.f.set(f.name, null); // completion (D2223)
       }
@@ -1121,6 +1139,9 @@ export class Interp {
         } else if (!s.ty) throw new Unsupported("let without type or initialiser");
         const tree = s.kind === "const" && !s.ty && s.e && isConstTree(s.e) && (treeHas(s.e, "float") || treeHas(s.e, "radix")) ? s.e : undefined;
         env.pending.delete(s.name);
+        // A binding that holds only a literal adopts its deliveries' record type (DECISIONS.md "Record
+        // covariance: only a fresh value widens", D3339 (A)), so it is rebuilt in place; any other is held.
+        if (v instanceof Rec && !(s.e && s.e.k === "obj")) held.add(v);
         const unset = !s.e && s.kind === "let";
         env.vars.set(s.name, { v, ty: s.ty, mut: s.kind === "let", tree, init: s.ty || !s.e ? undefined : s.e, unset, modUnset: unset && this.depth === 0 });
         return;
@@ -1433,7 +1454,14 @@ export class Interp {
         const o = this.eval(e.e, env, null);
         // One `?.` guards the whole chain to its right (D1815): `o?.y.z` is null when `o` is.
         if (o === null && (e.opt || optBelow(e.e))) return null;
-        return this.member(o, e.name);
+        const raw = this.member(o, e.name);
+        // A record read through a static type reads its field at that type: a number another
+        // handle's delivery stored wider reads back at this handle's member (D3403, D3006).
+        if (typeof raw === "number" || typeof raw === "bigint" || raw instanceof Flt) {
+          const ft = this.staticTy(e, env);
+          if (ft && !mentionsParam(ft, env)) { try { const c = this.convert(raw, ft, env); if (this.fits(c, ft, env)) return c; } catch { /* the raw value */ } }
+        }
+        return raw;
       }
       case "index": {
         const o = this.eval(e.e, env, null);
