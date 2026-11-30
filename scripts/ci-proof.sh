@@ -22,6 +22,7 @@ ROWS=(
   "seed size"
   "late demands"
   "phase state"
+  "arch ratchets"
   "no-python"
   "kind-ladder sets"
   "dead-export budget"
@@ -33,6 +34,7 @@ ROWS=(
   "conflict markers"
   "corpus oracle"
   "rep-fuzz"
+  "fnval generator"
   "splice scan"
   "ir debt"
 )

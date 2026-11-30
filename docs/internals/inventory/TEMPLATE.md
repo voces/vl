@@ -5,6 +5,8 @@
 
 **loud emit reject · 3 cells of the `d0000` grid · filed 2026-09-02 against master `abc1234`**
 
+Family: F6
+
 Repro:
 
     const xs: i32[] = [1, 2]
@@ -50,5 +52,11 @@ spelling, the second delivery position, the sibling row this was predicted to fi
   * A defect only an optimized build shows starts its repro with `// build: -O` (or `-O3`):
     the grader builds it with `vl build` under those flags and runs the module written, given
     any words after a `--` on that line as program arguments (`// build: -O3 -- abc`).
+  * `Family: <F>` names the row's mechanism family, the one its ablation says decides the
+    outcome: F1a function storage decided late or by arrival order, F1b storage disagrees
+    across a delivery, F1c a function-holding place has no closed type at the reader, F2
+    template versus instance (non-function), F4 evaluation order kept per site, F5 union layout
+    and heap identity, F6 optimizer gaps and prices, F7 tooling, F8 other checker semantics
+    (soundness-architecture-review-2026-11-30.md §1.2). One value; `ls.vl --family F` lists them.
   * At most three `####` sections, in this order: mechanism, ablation, grading list.
 -->

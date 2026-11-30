@@ -64,6 +64,9 @@ const CI_RUNS: Record<string, string[]> = {
   "phase state": [
     "vl run scripts/phase-state-census.vl --compiler build/vl-compiler.wasm -- --check",
   ],
+  "arch ratchets": [
+    "vl run scripts/arch-ratchets.vl --compiler build/vl-compiler.wasm -- --check",
+  ],
   "no-python": ["vl run scripts/no-python.vl"],
   "kind-ladder sets": [
     "vl run scripts/ladder-sets.vl --compiler build/vl-compiler.wasm",
@@ -88,6 +91,7 @@ const CI_RUNS: Record<string, string[]> = {
   "conflict markers": [],
   "corpus oracle": ["- name: Corpus oracle on the wasm compiler"],
   "rep-fuzz": ["run: bash scripts/rep-fuzz-check.sh"],
+  "fnval generator": ["run: bash scripts/oracle/fnval-check.sh --gate"],
   "ir debt": [
     "vl run scripts/ir-debt.vl --compiler build/vl-compiler.wasm -- --check",
   ],
