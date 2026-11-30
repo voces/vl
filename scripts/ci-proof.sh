@@ -36,6 +36,7 @@ ROWS=(
   "rep-fuzz"
   "fnval generator"
   "oracle adoptions"
+  "inst generator"
   "splice scan"
   "ir debt"
 )

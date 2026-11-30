@@ -43,6 +43,14 @@ const TABLE: Record<string, string> = {
   repNodeOfTy: "a type's rep tree node",
   repNodeAt: "a rep's tree node",
   repTyOf: "a rep's type",
+  vtKindOfParam: "the kind a function's declared parameter is held at, the call relation's comparand",
+  paramStructIdxOf: "the row a function's declared parameter is held at, the call relation's comparand",
+  cloRetValSlot: "the row a function's declared result is held at, the call relation's comparand",
+  fnReturnsClosure: "whether a function returns a function value, which no row check compares",
+  fnSigIsClosure: "whether a function's result is its closure signature's, which no row check compares",
+  fRetKind: "the kind each function's declared result is held at",
+  fRetVoid: "whether each function's result is void",
+  fnValUsed: "whether the program uses function values",
   rlSlotOfTyOrTwin: "the ref-list slot a list type keys, the destination's declared wrapper",
   tyRefArrElemOf: "a list type's element type",
   mapShapeOfTyPeeled: "the map shape a map rep's own type declares, its local's valtype",
@@ -64,8 +72,6 @@ const TABLE: Record<string, string> = {
   nulVariantFieldPlain: "a narrowed `V | null` read's field index",
   narrowedFieldPlain: "a narrowed box read's variant field index",
   narrowedVariantRepIs: "whether a variant's record is a given rep",
-  variantDiscrimFieldNeeded: "whether an `is` test reads a discriminating field",
-  variantFieldLitLexes: "a variant field's literal-set members",
 
   // An arm, a kind or a flag.
   atomEqPlanOf: "the arm an atom compare takes",
