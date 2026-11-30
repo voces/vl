@@ -1,16 +1,19 @@
 // `inst_ty.vl` — one reader of a node's type at an elaboration instance (INST I1): `tyAt`. It answers
-// from today's three producers in a fixed order, each a named arm the substitution reader (I2)
-// shrinks: the elaboration's record at the instance, the record of a mono frame the instance keys,
-// and the checked column. No reader calls it yet; `inst_ty_census.vl` grades it against them.
+// from today's four producers in a fixed order, each a named arm the substitution reader (I2)
+// shrinks: the elaboration's closed record at the instance, its derivation where it has none, the
+// record of a mono frame the instance keys, and the checked column.
 
 import { nodeTyFrameAnswers, nodeTyIxIn } from "./check_node_tys"
 import { nodeSrc } from "./symbols"
-import { elabNodeTys } from "./emit_elab"
+import { elabNodeTy, elabNodeTys } from "./emit_elab"
+import { elabTyClosed } from "./check_elab_cap"
 
-// The producer `tyAtArm` names: the elaboration's record, a mono frame's record, the column.
+// The producer `tyAtArm` names: the elaboration's closed record, the elaboration's derivation from
+// the template (`elabNodeTy`), a mono frame's record, the column.
 export const TYAT_ELAB = 0
-export const TYAT_FRAME = 1
-export const TYAT_COLUMN = 2
+export const TYAT_SUBST = 1
+export const TYAT_FRAME = 2
+export const TYAT_COLUMN = 3
 
 // The mono frames each instance keys, as a pass that walks them notes each (`tyAtFrameNote`).
 let tyAtFrames: {[i32]: i32[]} = Map()
@@ -20,21 +23,36 @@ let tyAtFrames: {[i32]: i32[]} = Map()
 export function tyAt(ix: i32, inst: i32): i32 {
   const a = tyAtArm(ix, inst)
   if a == TYAT_ELAB { return tyAtElab(ix, inst) }
+  if a == TYAT_SUBST { return elabNodeTy(ix, inst) }
   if a == TYAT_FRAME { return tyAtFrame(ix, inst) }
   return tyAtColumn(ix)
 }
 
-// Which producer answers node `ix` at instance `inst`: the first of the elaboration's record, a
-// frame's record and the column that holds one.
+// Which producer answers node `ix` at instance `inst`: the first of the elaboration's closed
+// record, its derivation, a frame's record and the column that holds one.
 export function tyAtArm(ix: i32, inst: i32): i32 {
   if inst >= 0 && tyAtElab(ix, inst) >= 0 { return TYAT_ELAB }
+  if inst >= 0 && elabNodeTy(ix, inst) >= 0 { return TYAT_SUBST }
   if inst >= 0 && tyAtFrameOf(ix, inst) >= 0 { return TYAT_FRAME }
   return TYAT_COLUMN
 }
 
+// The elaboration's closed record of node `ix` at instance `inst`; -1 for none or an open one.
+function tyAtElab(ix: i32, inst: i32): i32 {
+  const r = tyAtElabRec(ix, inst)
+  return if r >= 0 && elabTyClosed(r) { r } else { -1 }
+}
+
+// Whether the elaboration recorded node `ix` at instance `inst` with a type still open, so a later
+// arm answers.
+export function tyAtElabOpen(ix: i32, inst: i32): boolean {
+  const r = tyAtElabRec(ix, inst)
+  return r >= 0 && !elabTyClosed(r)
+}
+
 // The elaboration's record of node `ix` at instance `inst`, at the node or the template node a
 // clone copies; -1 for none.
-function tyAtElab(ix: i32, inst: i32): i32 {
+function tyAtElabRec(ix: i32, inst: i32): i32 {
   const own = tyAtRec(ix, inst)
   if own >= 0 { return own }
   const src = nodeSrc.get(ix) ?? -1
