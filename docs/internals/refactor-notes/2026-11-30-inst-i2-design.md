@@ -14,6 +14,11 @@ elaboration's closed record; otherwise its derivation), broke 34 `tests/cases`
 (`2026-11-30-inst-i2-acceptance.md`). A probe seed with that flip reproduces them. Three mechanisms
 show so far:
 
+**Correction (I2-0, `2026-11-30-inst-i2-0-attribution.md`):** mechanism 1's cause is wrong. A frame
+flip without the closed-read exception breaks exactly the same cases. The three I1 families
+flipped together still break 32 of the 34, so the breaking readers lie outside them: mono's
+instance signature and the rep decisions at conversions and call arguments.
+
 1. **A closed template type the instance does not share.** In `as-type-param-boolean-pin.vl`,
    `g3<T>(x: T) { return x as? i32 }` at `T = boolean`: only the operand `x` moves (`T` to
    `boolean`). The cast's template type `i32 | null` is closed, so "a closed read stands" kept it.
