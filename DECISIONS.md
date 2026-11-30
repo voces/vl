@@ -12079,9 +12079,9 @@ over a union drops an arm whose element type is fixed apart from the test's, so 
 **Ruled by the coordinator 2026-11-30 (D17968).** A write pins an unwritten list's element whether
 or not the code holding it executes (an uncalled closure included); typing does not depend on
 reachability. Whether a closure is called is not a fact the type system has, and an element type
-that followed control flow is what this section's flow-insensitive rule declines. The oracle's
-reading by executed writes agrees whenever every write runs; the uncalled-closure cell is its
-recorded divergence (`scripts/oracle/known.txt`, D18043).
+that followed control flow is what this section's flow-insensitive rule declines. The oracle
+reads every write in the text of each scope a run enters, so it agrees (D18043, closed by lane
+GATES).
 
 ## An `is` that can never match is a warning, and its branch reads the operand as `never` (2026-11-14) — D16047
 

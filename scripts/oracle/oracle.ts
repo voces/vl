@@ -10,7 +10,7 @@
 // scripts/oracle/known.txt, 2 on a usage or budget failure, else 0. known.txt lists cells one per
 // line, and filed refusals as `D<id>  <message fragment>`, one line per row.
 
-import { emulating, Interp, show, Trap, TypeFault, type Val } from "./interp.ts";
+import { emulating, Interp, KV, show, Trap, TypeFault, type Val, writeSig } from "./interp.ts";
 import { parse, Unsupported } from "./syntax.ts";
 
 export type Outcome = { kind: "ok" | "trap" | "fault" | "unsupported"; out: string[]; msg: string };
@@ -24,19 +24,28 @@ export function interpret(src: string, fuel = 2_000_000, emulate: string[] = [])
     // An `is` over a list written after it answers, on a second run, by the first run's writes.
     // A site whose writes that answer takes away (a write in the arm it chose) stays open.
     const prog = parse(src);
-    const sig = (xs: Val[] | undefined) => (xs ?? []).map(show).join(",");
+    const sig = (xs: Val[] | undefined) => (xs ?? []).map((w: Val | KV) => w instanceof KV ? show(w.k) + "=>" + show(w.v) : show(w)).join(",");
+    // A write the run did not execute pins its list too (D18043): the first run reads the text's
+    // writes, and a site they say something new about that the run tested or fed a literal runs again.
     let prior: Map<object, Val[]> | null = null;
+    let pins: Map<object, Val[]> | null = null;
     for (let pass = 0; pass < 3; pass++) {
-      if (pass > 0) it = new Interp(fuel, prior);
+      if (pass > 0) it = new Interp(fuel, prior, pins);
       const done = pass === 2;
+      let err: unknown = null;
       try {
         it.run(src, prog);
       } catch (e) {
-        if (done || !rerun(it, prior, sig)) throw e;
+        err = e;
       }
-      const next = done ? null : rerun(it, prior, sig);
-      if (!next) break;
-      prior = next;
+      const found: Map<object, Val[]> | null = done || pins ? null : newPins(it);
+      const next: Map<object, Val[]> | null = done ? null : rerun(it, prior, sig);
+      if (!next && !found) {
+        if (err !== null) throw err;
+        break;
+      }
+      if (next) prior = next;
+      if (found) pins = found;
     }
     return { kind: "ok", out: it.out, msg: "" };
   } catch (e) {
@@ -49,6 +58,18 @@ export function interpret(src: string, fuel = 2_000_000, emulate: string[] = [])
   } finally {
     emulating.clear();
   }
+}
+
+// The text's writes, when one a run did not execute is news about a site that run tested or fed
+// a literal: a written kind no executed write into that site had.
+function newPins(it: Interp): Map<object, Val[]> | null {
+  const pins = it.textPins();
+  for (const [site, xs] of pins) {
+    if (!it.asked.has(site) && !it.litFed.has(site)) continue;
+    const ran = new Set((it.writes.get(site) ?? []).map(writeSig));
+    if (xs.some((v) => !ran.has(writeSig(v)))) return pins;
+  }
+  return null;
 }
 
 // The writes the next run answers by, or null when this run needs none: every site an `is` read
