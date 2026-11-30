@@ -234,7 +234,11 @@ import {
   lamRefoldDepth,
   quietEnter,
   quietLeave,
+  tpEnvBindOf,
+  tpEnvIs,
   tpEnvNames,
+  tpEnvPush,
+  tpEnvTruncate,
   tpEnvTyOfName,
   tpEnvTys,
 } from "./check_cursor"
@@ -530,6 +534,7 @@ import {
   cUserTypesVer,
   cVariantMemberTyIxSet,
   cVariantMemberTyIxs,
+  declKeyOf,
   gaAppArgCount,
   gaAppArgFlat,
   gaAppArgStart,
@@ -3748,10 +3753,10 @@ function applyGenAliasTys(head: string, gi: i32, argTys: i32[]): i32 {
     gaAppArgFlat.push(argTys[gaf])
     gaf = gaf + 1
   }
+  const envAt = tpEnvNames.length
   let bi = 0
   while bi < pcount {
-    tpEnvNames.push(gaParamNames[pstart + bi])
-    tpEnvTys.push(argTys[bi])
+    tpEnvPush(gaParamNames[pstart + bi], argTys[bi], declKeyOf(gaDeclIxs[gi]))
     bi = bi + 1
   }
   if unionDecl { gaFillUnionInstance(gaDeclIxs[gi], resIx) }
@@ -3795,12 +3800,7 @@ function applyGenAliasTys(head: string, gi: i32, argTys: i32[]): i32 {
   tyMutBump(if tyMayReachSelf(resIx) { -1 } else { resIx }, -1)
   tyAppScopeEnd()
   tyFreshEnd()
-  let pj = 0
-  while pj < pcount {
-    tpEnvNames.pop()
-    tpEnvTys.pop()
-    pj = pj + 1
-  }
+  tpEnvTruncate(envAt)
   const openAt = gaOpenStart[gaOpenStart.length - 1]
   while gaOpenFlat.length > openAt { gaOpenFlat.pop() }
   gaOpenGi.pop()
@@ -10906,13 +10906,23 @@ export function coalJoinAtPin(row: i32, cPin: i32, cDft: i32): i32 {
 // wins; a return derivation collapses to the pinned function's return; a field derivation to
 // the pinned object's field. A base that resolves to another hole re-bases onto it
 // (`rebaseDerivedHole`) instead of going unresolved — the two-level chain where dropping the link let an i32 reach a `string` param with no diagnostic. -1 = unresolved.
+// The binding of type variable `t` in `bNames`/`bTys`: a declaration's parameter looked up in the
+// type-parameter environment takes its own declaration's entry (`tpEnvBindOf`); any other row,
+// or any other binding list, binds by name.
+function bindOfRow(bNames: string[], bTys: i32[], t: TyVar): i32 {
+  if t.tvKind != "param" || t.tvBinder < 0 || !tpEnvIs(bNames, bTys) {
+    return bindOf(bNames, bTys, t.tvName)
+  }
+  return tpEnvBindOf(t.tvName, t.tvBinder)
+}
+
 function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
   if tyIx < 0 { return -1 }
   const t = tyAt(tyIx)
   if !(t is TyVar) { return -1 }
   // A derived hole's base walks here directly, past `substTyDeep`'s own skip (D15034).
   if substSkipsForeignVar(tyIx) { return -1 }
-  const b = bindOf(bNames, bTys, t.tvName)
+  const b = bindOfRow(bNames, bTys, t)
   if b >= 0 {
     elabPinBindingIs(bNames, bTys)
     notePinnedHole(t.tvName, b)
