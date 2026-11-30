@@ -118,8 +118,10 @@ const boxSitesAndOutput = async (
     }).output();
     if (d.code !== 0) throw new Error(`wasm-tools print failed for ${fixture}`);
     const wat = new TextDecoder().decode(d.stdout);
+    // The box may print as a subtype, `(sub final <super> (struct …))`, since emitted structs
+    // are `final` (DECISIONS.md, D17954).
     const ty = wat.match(
-      /^\s*\(type \(;(\d+);\) \(struct \(field i32\) \(field anyref\)\)\)/m,
+      /^\s*\(type \(;(\d+);\) (?:\(sub (?:final )?(?:\d+ )?)?\(struct \(field i32\) \(field anyref\)\)\)/m,
     );
     // No box type at all is a legitimate answer (zero sites), not a failure.
     const sites = ty
