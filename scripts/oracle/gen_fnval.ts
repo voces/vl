@@ -16,7 +16,7 @@ export const AXES = {
   holder: ["param", "copy", "local", "modlet", "field", "elem"],
   members: ["one", "two", "mixed2", "mixed3", "same"],
   kind: ["hole", "generic", "closed", "lambda", "capture", "encl"],
-  write: ["none", "direct", "closure", "nested", "twoclos", "after", "value"],
+  write: ["none", "direct", "closure", "nested", "twoclos", "after", "value", "pushbound", "pushcap", "pushlit", "pushnamed", "idxbound", "fieldbound"],
   delivery: ["call", "bind", "index", "forin", "field", "fields2", "nested", "map", "ret", "handed", "nullable", "accum"],
   consumer: ["sig1", "sig2", "inert"],
   frame: ["top", "fn", "fn2"],
@@ -95,6 +95,10 @@ export function legal(t: Tuple): boolean {
   if (viaArgs && t.frame !== "fn") return false;
   // A local holder starts from one member; more reach it only through a write.
   if ((t.holder === "local") && t.members !== "one") return false;
+  // A write into the slot of the container a parameter holds needs that container: a list for
+  // the list writes, a record for the field write.
+  if (SLOT_LIST.has(t.write) && t.holder !== "elem") return false;
+  if (t.write === "fieldbound" && t.holder !== "field") return false;
   // An inert consumer reads nothing, so where it would read is not an axis.
   if (t.consumer === "inert" && t.delivery !== "call") return false;
   // An annotated destination carries one signature, so it cannot be read at two.
@@ -139,6 +143,11 @@ function deliver(t: Tuple, h: string, ind: string, fresh: () => string): string[
   return out;
 }
 
+// The writes into the slot of the container the parameter `a` holds, then read back from that slot
+// (D18071's class): a bound hole lambda, a capturing one, a lambda literal, a named member, and the
+// same bound lambda written at an index or a field.
+const SLOT_LIST = new Set<string>(["pushbound", "pushcap", "pushlit", "pushnamed", "idxbound"]);
+
 // The write, and whether it runs before the read (`after` runs it between a snapshot and the read).
 function rewrite(t: Tuple, h: string, ind: string, fresh: () => string): { pre: string[]; snap?: string; post: string[] } {
   const [w1, w2] = writeMembers(t);
@@ -157,6 +166,17 @@ function rewrite(t: Tuple, h: string, ind: string, fresh: () => string): { pre: 
     // The read sees the value held before the write: the snapshot is a binding taken first.
     case "after": { const s = fresh(); return { pre: [`${ind}const ${s} = ${h}`], snap: s, post: [`${ind}${h} = ${w1}`] }; }
     case "value": { const s = fresh(); return { pre: [`${ind}const ${s} = (${h} = ${w1})`], snap: s, post: [] }; }
+    case "pushbound": case "pushcap": case "idxbound": case "fieldbound": {
+      const w = fresh(), s = fresh();
+      const lam = t.write === "pushcap" ? "(x) => x + kc" : "(x) => x * 3";
+      const write = t.write === "idxbound" ? `a[0] = ${w}` : t.write === "fieldbound" ? `a.f = ${w}` : `a.push(${w})`;
+      const slot = t.write === "idxbound" ? "a[0]" : t.write === "fieldbound" ? "a.f" : "a[1]";
+      return { pre: [`${ind}const ${w} = ${lam}`, `${ind}${write}`, `${ind}const ${s} = ${slot}`], snap: s, post: [] };
+    }
+    case "pushlit": case "pushnamed": {
+      const s = fresh();
+      return { pre: [`${ind}a.push(${t.write === "pushlit" ? "(x) => x * 3" : w1})`, `${ind}const ${s} = a[1]`], snap: s, post: [] };
+    }
   }
 }
 
@@ -233,7 +253,8 @@ export function program(t: Tuple, path: Path = []): string {
 // `n` composed programs from seed `seed`: a legal field or element tuple, its holder replaced by a
 // random path of two or three steps. Named by the tuple with the holder spelled as its path.
 export function composed(seed: number, n: number): { name: string; src: string }[] {
-  const pool = allTuples().filter((t) => t.holder === "field" || t.holder === "elem");
+  // The slot writes stay out of the pool, so a seed composes the programs it always has.
+  const pool = allTuples().filter((t) => (t.holder === "field" || t.holder === "elem") && !SLOT_LIST.has(t.write) && t.write !== "fieldbound");
   const out: { name: string; src: string }[] = [];
   for (let i = 0; i < n; i++) {
     const r = new Rng(seed * 1000003 + i);

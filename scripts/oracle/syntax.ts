@@ -346,6 +346,20 @@ export class Parser {
     return ps;
   }
 
+  // A function type's parameters: each `name: T`, `name?: T`, `...name: T` or a bare type `T`.
+  fnTyParams(): Ty[] {
+    this.want("(");
+    const ps: Ty[] = [];
+    while (!this.eat(")")) {
+      this.eat("...");
+      const named = this.peek().k === "id" && (this.at(":", 1) || (this.at("?", 1) && this.at(":", 2)));
+      if (named) { this.ident(); this.eat("?"); this.want(":"); }
+      ps.push(this.ty());
+      this.eat(",");
+    }
+    return ps;
+  }
+
   // ── types ──
   ty(): Ty {
     this.eat("|");
@@ -377,9 +391,9 @@ export class Parser {
       }
       if (this.t[j]?.v === "=>") {
         this.i = save - 1;
-        const ps = this.params();
+        const ps = this.fnTyParams();
         this.want("=>");
-        return { k: "fn", params: ps.map((p) => p.ty ?? { k: "name", name: "any", args: [] }), ret: this.ty() };
+        return { k: "fn", params: ps, ret: this.ty() };
       }
       const inner = this.ty();
       this.want(")");
