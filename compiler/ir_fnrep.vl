@@ -169,10 +169,20 @@ import {
 } from "./ir"
 import { Call, Ident, LetDecl, P, Param, i32ToStr, nodeAt } from "./ast"
 import { identDeclOf } from "./symbols"
-import { i32ListHas } from "./listutil"
 import { monoLamTplOf } from "./emit_lam_tpl"
 import { fnTagSlotMembers } from "./check_elab_cap"
-import { fnStmts, monoInstFe, monoInstOrig, monoOrigNode } from "./emit_state"
+import {
+  fnStmts,
+  fnStmtsPosOf,
+  monoInstFe,
+  monoInstOrig,
+  monoOrigNode,
+} from "./emit_state"
+import { elabHoleKeyAtPins, elabKeyAtPos, elabMemberKeyAt } from "./emit_elab"
+import { nodeTyAt } from "./emit_capture_frames"
+import { widenLitTy } from "./check_relate_core"
+import { tySameSealed } from "./emit_ty_seal"
+import { monoIsGenericDecl } from "./emit_base"
 import {
   tyElemIn,
   tyFieldIn,
@@ -224,6 +234,11 @@ let vcToday: string[] = []
 // Each value call's argument places (-1 where an argument is no place) and destination place.
 let vcArgs: i32[][] = []
 let vcDst: i32[] = []
+// Each value call's signature (plan §4.2): its id among `sigTys`, interned by `tySameSealed`.
+let vcSig: i32[] = []
+let sigTys: i32[][] = []
+// Each creation's member declaration node (-1 when it names none).
+let crDecl: i32[] = []
 // The `fnStmts` slot each creation makes a closure of, -1 for a tagged id or a function id.
 let crSlot: i32[] = []
 // Container slots at a rep that is not a closure (a tagged id's bare `i32`): every list, map or
@@ -266,6 +281,9 @@ export function irFnrepReset() {
   vcToday = []
   vcArgs = []
   vcDst = []
+  vcSig = []
+  sigTys = []
+  crDecl = []
   crSlot = []
   sharedSlot = Map()
   instOrigOf = Map()
@@ -597,11 +615,8 @@ function immCreation(p: i32, o: Opnd, ty: i32) {
   if p < 0 || !(o is OImm) { return 0 }
   const ms = if ty < 0 { [] } else { fnTagSlotMembers(ty, []) }
   const id = o.oiBits as% i32
-  if id >= 0 && id < ms.length {
-    creation(p, keyN("n", monoLamTplOf(ms[id])), false)
-  } else if ms.length == 0 {
-    unkeyed("immediate in a function slot with no set")
-  }
+  if id >= 0 && id < ms.length { creation(p, monoLamTplOf(ms[id]), false) }
+  else if ms.length == 0 { unkeyed("immediate in a function slot with no set") }
   return 0
 }
 
@@ -746,6 +761,7 @@ function fieldWriteByRep(
 function valueCall(
   fnPos: i32,
   f: IrFn,
+  id: i32,
   fo: Opnd,
   args: Opnd[],
   dst: i32,
@@ -766,16 +782,57 @@ function valueCall(
   for a in args { ps.push(opPlace(fnPos, f, a)) }
   vcArgs.push(ps)
   vcDst.push(varPlace(fnPos, f, dst))
+  vcSig.push(sigOfCall(fnPos, f, id))
   return 0
 }
 
-function creation(dP: i32, member: string, capturing: boolean) {
+// The interned signature of the source call behind node `id` of unit `fnPos` (plan §4.2): each
+// argument's type at the unit, literal-widened, then the call's own type; -1 when the node is no
+// call with every type known.
+function sigOfCall(fnPos: i32, f: IrFn, id: i32): i32 {
+  if id < 0 || id >= f.irNodeAt.length { return -1 }
+  const at = f.irNodeAt[id]
+  if at < 0 || at >= P.nodes.length { return -1 }
+  const cn = nodeAt(at)
+  if !(cn is Call) { return -1 }
+  const fnIx = if fnPos >= 0 && fnPos < fnStmts.length { fnStmts[fnPos] } else { -1 }
+  const tys: i32[] = []
+  for a in cn.callArgs {
+    const t = nodeTyAt(a, fnIx)
+    if t < 0 { return -1 }
+    tys.push(widenLitTy(t))
+  }
+  const rt = nodeTyAt(at, fnIx)
+  if rt < 0 { return -1 }
+  tys.push(widenLitTy(rt))
+  let k = 0
+  while k < sigTys.length {
+    if sameTys(sigTys[k], tys) { return k }
+    k = k + 1
+  }
+  sigTys.push(tys)
+  return sigTys.length - 1
+}
+
+function sameTys(a: i32[], b: i32[]): boolean {
+  if a.length != b.length { return false }
+  let i = 0
+  while i < a.length {
+    if !tySameSealed(a[i], b[i]) { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// A function created into place `dP`: member declaration `decl` (-1 for none known).
+function creation(dP: i32, decl: i32, capturing: boolean) {
   if dP < 0 {
     unkeyed("creation")
     return 0
   }
   crPlace.push(dP)
-  crMember.push(member)
+  crMember.push(keyN("n", decl))
+  crDecl.push(decl)
   crCapturing.push(capturing)
   crSlot.push(-1)
   return 0
@@ -871,9 +928,9 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     }
     RAsgParked => flow(dRep, dP, parkRep, parkPlace)
     // Creations.
-    RFnId => creation(dP, keyN("t", r.fiMember), false)
+    RFnId => creation(dP, r.fiMember, false)
     RMakeClo => {
-      creation(dP, keyN("n", memberOfSlot(r.mcFn)), r.mcEnv.length > 0)
+      creation(dP, memberOfSlot(r.mcFn), r.mcEnv.length > 0)
       if dP >= 0 { crSlot[crSlot.length - 1] = r.mcFn }
       let i = 0
       while i < r.mcEnv.length {
@@ -886,8 +943,8 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     REnvGet => readSlot(dRep, dP, keyNN("s", fnPos, r.evSlot), dRep, varTy(f, dst))
     // Calls.
     RCall => directCall(fnPos, f, id, dst, r)
-    RCallRef => valueCall(fnPos, f, r.crFn, r.crArgs, dst, "value")
-    RTagStash => valueCall(fnPos, f, r.tgsV, [], -1, "tag")
+    RCallRef => valueCall(fnPos, f, id, r.crFn, r.crArgs, dst, "value")
+    RTagStash => valueCall(fnPos, f, id, r.tgsV, [], -1, "tag")
     RCallHost => {
       for o in r.chArgs {
         const p = opPlace(fnPos, f, o)
@@ -904,7 +961,7 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     }
     RMapFilter => {
       joinReps(dRep, opRep(f, r.hfV))
-      valueCall(fnPos, f, r.hfC, [], -1, "value")
+      valueCall(fnPos, f, id, r.hfC, [], -1, "value")
     }
     // Equality joins its operands (design §1.4).
     RClosureEq => {
@@ -1289,51 +1346,91 @@ export function irFnrepStart(f: IrFn) {
   return irFnrepUnit(0 - startsWalked, f)
 }
 
-// The worklist (plan §4.3) over closure members, each one unit at every signature: a value call
-// joins its arguments with each member unit's parameters and its destination with its result,
-// re-swept until a sweep joins nothing new. Answers the pairs joined and those off in arity.
+// The unit of member `d` a call at signature `sg` reaches (plan §4.1 `inst`): a one-unit member's
+// own slot (`hint`, a closure's, when known), a generic or hole member's instance whose
+// elaboration key takes the signature's parameters; -1 when no unit exists.
+function instOf(d: i32, sg: i32, hint: i32): i32 {
+  if d < 0 || d >= P.nodes.length { return hint }
+  if !monoIsGenericDecl(d) {
+    return if hint >= 0 { hint } else { fnStmtsPosOf(d) }
+  }
+  if sg < 0 || sg >= sigTys.length { return -1 }
+  const tys = sigTys[sg]
+  const ps: i32[] = []
+  let i = 0
+  while i + 1 < tys.length {
+    ps.push(tys[i])
+    i = i + 1
+  }
+  const k0 = elabMemberKeyAt(d, ps)
+  const k = if k0 >= 0 { k0 } else { elabHoleKeyAtPins(d, ps) }
+  if k < 0 { return -1 }
+  let orig = 0
+  while orig < monoOrigNode.length && monoOrigNode[orig] != d {
+    orig = orig + 1
+  }
+  if orig >= monoOrigNode.length { return -1 }
+  if elabKeyAtPos(orig) == k { return orig }
+  let q = 0
+  while q < monoInstFe.length && q < monoInstOrig.length {
+    if monoInstOrig[q] == orig && elabKeyAtPos(monoInstFe[q]) == k {
+      return monoInstFe[q]
+    }
+    q = q + 1
+  }
+  return -1
+}
+
+// The worklist (plan §4.3): a value call on a class reaches each member's unit at the call's
+// signature, whose parameters join the call's arguments and whose result joins its destination;
+// re-swept until a sweep joins nothing new. Answers the pairs joined, those off in arity, and
+// those whose member has no unit at the signature (`missing`, which R2a builds).
 function closeOverMembers(): i32[] {
   const done: {[string]: boolean} = Map()
   let pairs = 0
   let arityOff = 0
+  let missing = 0
   let grew = true
   while grew {
     grew = false
-    // Each class root's closure members, as the classes stand at the start of this sweep.
-    const slots: {[i32]: i32[]} = Map()
+    // Each class root's creations, as the classes stand at the start of this sweep.
+    const byRoot: {[i32]: i32[]} = Map()
     let c = 0
     while c < crPlace.length {
-      if crSlot[c] >= 0 {
-        const r = find(crPlace[c])
-        const ms = slots[r] ?? []
-        if !i32ListHas(ms, crSlot[c]) { ms.push(crSlot[c]) }
-        slots[r] = ms
-      }
+      const r = find(crPlace[c])
+      const cs = byRoot[r] ?? []
+      cs.push(c)
+      byRoot[r] = cs
       c = c + 1
     }
     let v = 0
     while v < vcPlace.length {
-      for m in slots[find(vcPlace[v])] ?? [] {
-        const k = keyNN("w", v, m)
+      for c2 in byRoot[find(vcPlace[v])] ?? [] {
+        const k = keyNN("w", v, crDecl[c2]) + " " + i32ToStr(crSlot[c2])
         if !(done[k] ?? false) {
           done[k] = true
-          pairs = pairs + 1
           grew = true
-          const as = vcArgs[v]
-          const want = unitArity[m] ?? -1
-          if want >= 0 && want != as.length { arityOff = arityOff + 1 }
-          let i = 0
-          while i < as.length {
-            if as[i] >= 0 { join(as[i], placeOf(keyNN("p", m, i))) }
-            i = i + 1
+          const u = instOf(crDecl[c2], vcSig[v], crSlot[c2])
+          if u < 0 {
+            missing = missing + 1
+          } else {
+            pairs = pairs + 1
+            const as = vcArgs[v]
+            const want = unitArity[u] ?? -1
+            if want >= 0 && want != as.length { arityOff = arityOff + 1 }
+            let i = 0
+            while i < as.length {
+              if as[i] >= 0 { join(as[i], placeOf(keyNN("p", u, i))) }
+              i = i + 1
+            }
+            if vcDst[v] >= 0 { join(vcDst[v], placeOf(keyN("r", u))) }
           }
-          if vcDst[v] >= 0 { join(vcDst[v], placeOf(keyN("r", m))) }
         }
       }
       v = v + 1
     }
   }
-  return [pairs, arityOff]
+  return [pairs, arityOff, missing]
 }
 
 // The shadow's rows once every unit is walked.
@@ -1416,7 +1513,11 @@ export function irFnrepFinish(): string[] {
     "fnrep fixpoint member-call-pairs="
       + i32ToStr(closed[0])
       + " member-arity-off="
-      + i32ToStr(closed[1]),
+      + i32ToStr(closed[1])
+      + " missing="
+      + i32ToStr(closed[2])
+      + " signatures="
+      + i32ToStr(sigTys.length),
   )
   rows.push(
     "fnrep walk creations="
