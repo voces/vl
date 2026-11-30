@@ -10794,8 +10794,8 @@ function mapSet(b: i32[], recv: i32, key: i32, val: i32, ix: i32) {
   const nonNull = g >= 0 && globalReadRecovers(sidOfNode(recv), recv, ibFnIx)
   // Legacy writes the receiver and key before the value; a valued `if` the IR writes ahead of
   // the node has them staged below it, in that order (`mapSetStageLeads`).
-  const leads: Opnd[] = [loc, k, v]
-  if !mapSetStageLeads(b, recv, key, val, g, nonNull, recvAt, at, vAt, leads) {
+  const leads: Opnd[] = [loc, k]
+  if !mapSetStageLeads(b, recv, key, g, nonNull, recvAt, at, vAt, leads) {
     return 0
   }
   const r: Rhs = {
@@ -10941,15 +10941,15 @@ function mapSetValue(
   return v
 }
 
-// For a map store whose key or value holds a statement: the receiver, key and value `leads` staged
-// by the one n-ary rule (`irBStageOperands`). A global receiver is its read, at the store's own
-// recovery, as a temp (the lowering checks that producer); a nullable map's recovery tail would
-// land above the statement. False after a named miss.
+// For a map store whose value from `vAt` holds a valued `if`: the receiver and key `leads` staged
+// below it at their starts, and for a key holding a statement the receiver staged below that first
+// (`stageLeadBelow`). A global receiver is its read, at the store's own recovery, as a temp (the
+// lowering checks that producer, so no spill may replace it); a nullable map's recovery tail would
+// land above the `if`. False after a named miss.
 function mapSetStageLeads(
   b: i32[],
   recv: i32,
   key: i32,
-  val: i32,
   g: i32,
   nonNull: boolean,
   recvAt: i32,
@@ -10958,12 +10958,21 @@ function mapSetStageLeads(
   leads: Opnd[],
 ): boolean {
   const why = "map store short-circuit operand"
-  if !ifBelowLeadHas(b, keyAt, b.length) { return true }
+  // A store the value makes (an assignment as the value) is a statement: the receiver and key
+  // legacy reads at their use are staged below it, as below a valued `if`.
+  const store = storeFrom(b, vAt)
+  const stagingCoal = coalBoxFrom(b, vAt, true)
+  const valHolds = (valuedIfFrom(b, vAt) || stagingCoal || store)
+    && !inPlaceUnstagedFrom(b, vAt)
+  // A key holding a statement has the receiver staged below it, by the one lead rule.
+  const keyHolds = ifBelowLeadHas(b, keyAt, vAt)
+  if !valHolds && !keyHolds { return !ifBelowLead(b, keyAt, why) }
   if exprNullableMap(recv, ibFnIx) {
     irBMiss("map store nullable receiver below a short-circuit")
     return false
   }
-  const starts: i32[] = [recvAt, keyAt, vAt]
+  const starts: i32[] = [recvAt, keyAt]
+  let valAt = vAt
   if g >= 0 {
     const rep = irGlobalRepOf(ib, g)
     if rep < 0 {
@@ -10980,9 +10989,28 @@ function mapSetStageLeads(
     if ibMiss != "" || one.length != 1 { return false }
     insertAt(b, recvAt, one[0])
     starts[1] = starts[1] + 1
-    starts[2] = starts[2] + 1
+    valAt = valAt + 1
   }
-  return irBStageOperands(b, starts, leads, [recv, key, val], true, why)
+  if keyHolds {
+    const n0 = b.length
+    const lead: Opnd[] = [leads[0]]
+    if !stageLeadBelow(b, starts[0], starts[1], lead, recv, why) {
+      return false
+    }
+    leads[0] = lead[0]
+    starts[1] = starts[1] + b.length - n0
+    valAt = valAt + b.length - n0
+  }
+  if !valHolds { return ibMiss == "" }
+  if !irBStageLeads(b, valAt, starts, leads, [recv, key]) {
+    if ibMiss == "" { ifBelowLead(b, valAt, why) }
+    return false
+  }
+  // A stage holds below a valued `if` or a store; an in-place `??` or a receiver stage it does not.
+  if coalBoxFrom(b, valAt, false) || receiverStageFrom(b, valAt) {
+    return ibMiss == "" && !ifBelowLeadOf(b, valAt, why, leads)
+  }
+  return ibMiss == ""
 }
 
 // A `.pop()` at a value position over any list legacy pops (`popAnyPlanOf`): its receiver, then
@@ -11343,11 +11371,11 @@ function pushManyRhs(b: i32[], m: Member, ix: i32): Rhs {
   // A statement in the receiver itself has nothing below it; one the run writes has the receiver
   // staged below it, by the one lead rule.
   const why = "push many short-circuit operand"
-  if ifBelowLeadIn(b, at, xAt, why) { return missRhs(why) }
   const lead: Opnd[] = [v]
   if (
-    ifBelowLeadHas(b, xAt, b.length)
-    && !stageLeadBelow(b, at, xAt, lead, m.memObj, why)
+    ifBelowLeadIn(b, at, xAt, why)
+    || ifBelowLeadHas(b, xAt, b.length)
+      && !stageLeadBelow(b, at, xAt, lead, m.memObj, why)
   ) {
     return missRhs(if ibMiss != "" { ibMiss } else { why })
   }
