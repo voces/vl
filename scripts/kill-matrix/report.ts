@@ -57,11 +57,22 @@ function parse(d: string): Run {
       const failed = /<(failure|error)\b/.test(m[3] ?? "");
       const f = files.get(cls) ?? { ok: true, secs: 0 };
       f.secs += secs;
-      if (failed) f.ok = false;
       files.set(cls, f);
+      if (failed) {
+        const o = owner(cls, m[3]);
+        files.set(o, { secs: files.get(o)?.secs ?? 0, ok: false });
+      }
     }
   }
   return { rows, files };
+}
+
+// A test registered by a helper under tests/support/ carries the helper's classname; its catch
+// belongs to the test file in its failure's stack. A helper whose stack names no test file (the
+// corpus oracle's shards) keeps the helper's name.
+function owner(cls: string, body: string): string {
+  if (!cls.startsWith("tests/support/")) return cls;
+  return body.match(/\/(tests\/[^/:\s]+_test\.ts):\d+/)?.[1] ?? cls;
 }
 
 const DENO_ROWS = new Set([
@@ -86,8 +97,12 @@ const other: string[] = [];
 for (
   const e of [...Deno.readDirSync(dir)].sort((a, b) => a.name < b.name ? -1 : 1)
 ) {
-  if (!e.isDirectory || e.name === "pristine") continue;
+  if (!e.isDirectory || e.name === "pristine" || e.name.startsWith(".")) {
+    continue;
+  }
   const st = read(`${dir}/${e.name}/status`).trim();
+  // A mutant's directory holds a status or, while it runs, a build log; anything else is not one.
+  if (!st && !read(`${dir}/${e.name}/build.log`)) continue;
   if (!st.startsWith("gate-rc")) {
     other.push(`${e.name}\t${st || "running"}`);
     continue;
