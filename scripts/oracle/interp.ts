@@ -177,6 +177,9 @@ export const keptAdoptions = new Map<string, string>();
 export const fnTys = new Map<string, string>();
 // The keys a run looked up, whatever the table holds: the table keeps only these (cases.ts).
 export const fnTysAsked = new Set<string>();
+// Called as a sibling module of a multi-file case loads, with its path and line offset, so the
+// checker facts keyed by that file's lines are installed at the lines the oracle reads them at.
+export const moduleFacts: { load: ((path: string, off: number) => void) | null } = { load: null };
 const adoptedTys = new Map<string, Ty | null>();
 function adoptedTy(spelling: string): Ty | null {
   if (!adoptedTys.has(spelling)) {
@@ -1990,6 +1993,7 @@ export class Interp {
       const src = Deno.readTextFileSync(path);
       const off = 1_000_000 * (this.stdMods.size + this.fileMods.size + 8);
       const prog = new Parser(lex(src).map((t) => ({ ...t, line: t.line + off }))).program();
+      moduleFacts.load?.(path, off);
       const ambient = new Env(null);
       installBuiltins(ambient);
       m = new Env(ambient);

@@ -9,11 +9,16 @@
 // only shrinks), and so does a line whose family is UNFILED.
 
 import { interpret } from "./oracle.ts";
-import { fnTys, fnTysAsked, holeKindStats, keptAdoptions, t25Stats, undoneAdoptions } from "./interp.ts";
+import { fnTys, fnTysAsked, holeKindStats, keptAdoptions, moduleFacts, t25Stats, undoneAdoptions } from "./interp.ts";
 import { parseDirectives } from "../../tests/support/caseDirectives.ts";
 import { CASES_KNOWN_DIR, listFile, listLines } from "./lists.ts";
 
 export type CaseRow = { name: string; v: "AGREE" | "DISAGREE" | "UNSOUND" | "SKIP"; why: string };
+// A fact key (`<line>:<name>` or `<line>:<col>:<lambda>`) with its line moved by `off`.
+function shiftKey(k: string, off: number): string {
+  const i = k.indexOf(":");
+  return `${Number(k.slice(0, i)) + off}${k.slice(i)}`;
+}
 
 const ROOT = "tests/cases";
 
@@ -43,17 +48,36 @@ export function caseVerdicts(): CaseRow[] {
     if (d.mode !== "run" || d.skip || d.errors.length || d.errorsAt.length || d.emitErrors.length || d.noInstantiate.length) continue;
     undoneAdoptions.clear();
     keptAdoptions.clear();
-    for (const a of adoptions.get(name) ?? []) {
-      if (!a.kept) undoneAdoptions.add(`${a.line}:${a.name}`);
-      else if (a.ty) keptAdoptions.set(`${a.line}:${a.name}`, a.ty);
-    }
     fnTys.clear();
     fnTysAsked.clear();
-    for (const [k, t] of tys.get(name) ?? []) fnTys.set(k, t);
+    // A file's facts, its lines moved by `off`: 0 for the entry, a sibling module's offset for it.
+    const offs = new Map<number, string>([[0, name]]);
+    const install = (file: string, off: number) => {
+      offs.set(off, file);
+      for (const a of adoptions.get(file) ?? []) {
+        if (!a.kept) undoneAdoptions.add(`${a.line + off}:${a.name}`);
+        else if (a.ty) keptAdoptions.set(`${a.line + off}:${a.name}`, a.ty);
+      }
+      for (const [k, t] of tys.get(file) ?? []) fnTys.set(shiftKey(k, off), t);
+    };
+    install(name, 0);
+    const abs = Deno.cwd() + "/" + ROOT + "/";
+    moduleFacts.load = multi ? (p, off) => { if (p.startsWith(abs)) install(p.slice(abs.length), off); } : null;
     const o = interpret(src, undefined, [], multi ? "file://" + Deno.cwd() + "/" + path.slice(0, path.lastIndexOf("/")) : null);
+    moduleFacts.load = null;
     undoneAdoptions.clear();
+    keptAdoptions.clear();
     fnTys.clear();
-    if (fnTysAsked.size) askedFnTys.set(name, new Set(fnTysAsked));
+    // An asked key is filed under the file whose lines it reads, at that file's own line.
+    for (const k of fnTysAsked) {
+      const line = Number(k.slice(0, k.indexOf(":")));
+      const off = line >= 1_000_000 ? Math.floor(line / 1_000_000) * 1_000_000 : 0;
+      const file = offs.get(off);
+      if (!file) continue;
+      const set = askedFnTys.get(file) ?? new Set<string>();
+      set.add(shiftKey(k, -off));
+      askedFnTys.set(file, set);
+    }
     const traps = d.trap.length > 0;
     let v: CaseRow["v"] = "AGREE", why = "";
     if (o.kind === "unsupported") { v = "SKIP"; why = o.msg; }
@@ -121,8 +145,8 @@ function compilerFacts(): { adoptions: string[]; fnTys: string[] } {
   // The cases whose run looks a function's type up, and only those keys, are what fntys.txt holds.
   caseVerdicts();
   const paths = [...walk(ROOT)].filter(({ path, multi }) => {
-    if (multi) return false;
     const src = Deno.readTextFileSync(path);
+    if (multi) { const d = parseDirectives(src); return d.mode === "run" && !d.skip; }
     // Only a binding of an object or list literal reads the verdict (interp.ts `held`), and only a
     // case whose run looked a function's type up reads that (interp.ts `fnTys`).
     if (!/\b(const|let)\s+\w+\s*=\s*[{[]/.test(src) && !askedFnTys.has(path.slice(ROOT.length + 1))) return false;
@@ -139,14 +163,28 @@ function compilerFacts(): { adoptions: string[]; fnTys: string[] } {
     }).outputSync();
     const text = new TextDecoder().decode(r.stdout) + new TextDecoder().decode(r.stderr);
     const lines: string[] = [], tys: string[] = [];
-    for (const m of text.matchAll(/^\[check-cost\] (\S+): adopt (kept|undone) (\d+) (\S+)(?: (.*))?$/gm)) {
-      lines.push(`${m[1].slice(ROOT.length + 1)}\t${m[3]}\t${m[4]}\t${m[2]}` + (m[2] === "kept" && m[5] ? `\t${m[5].trim()}` : ""));
+    // A row from an imported module names its file (`@lib.vl`); a multi-file case files it under
+    // that sibling, and its names lose the merge's module suffix (`f$m123`, `"[]"@T$m123`). A row
+    // from a std module, or from a module a single-file case imports, is no fact about the case.
+    const fileOf = (cpath: string, at: string | undefined): string | null => {
+      const c = cpath.slice(ROOT.length + 1);
+      if (!at) return c;
+      if (!c.endsWith("/entry.vl") || at.startsWith("std:")) return null;
+      return c.slice(0, c.lastIndexOf("/") + 1) + at;
+    };
+    const demangle = (cpath: string, n: string) => cpath.endsWith("/entry.vl") ? n.replace(/\$m\d+/g, "").replace(/(.)@\S*$/, "$1") : n;
+    for (const m of text.matchAll(/^\[check-cost\] (\S+): adopt (kept|undone) (?:@(\S+) )?(\d+) (\S+)(?: (.*))?$/gm)) {
+      const f = fileOf(m[1], m[3]);
+      if (f === null) continue;
+      lines.push(`${f}\t${m[4]}\t${demangle(m[1], m[5])}\t${m[2]}` + (m[2] === "kept" && m[6] ? `\t${m[6].trim()}` : ""));
     }
     // Only a row whose key the oracle looks up is kept, so the table holds what it reads.
-    for (const m of text.matchAll(/^\[check-cost\] (\S+): fnty (\d+) (\d+) (\S+) (.*)$/gm)) {
-      const c = m[1].slice(ROOT.length + 1), k = m[4] === "<lambda>" ? `${m[2]}:${m[3]}:${m[4]}` : `${m[2]}:${m[4]}`;
-      if (!askedFnTys.get(c)?.has(k)) continue;
-      tys.push(`${m[1].slice(ROOT.length + 1)}\t${m[2]}\t${m[3]}\t${m[4]}\t${m[5].trim()}`);
+    for (const m of text.matchAll(/^\[check-cost\] (\S+): fnty (?:@(\S+) )?(\d+) (\d+) (\S+) (.*)$/gm)) {
+      const f = fileOf(m[1], m[2]);
+      if (f === null) continue;
+      const n = demangle(m[1], m[5]), k = n === "<lambda>" ? `${m[3]}:${m[4]}:${n}` : `${m[3]}:${n}`;
+      if (!askedFnTys.get(f)?.has(k)) continue;
+      tys.push(`${f}\t${m[3]}\t${m[4]}\t${n}\t${m[6].trim()}`);
     }
     return { adoptions: [...new Set(lines)].sort(), fnTys: [...new Set(tys)].sort() };
   } finally {
