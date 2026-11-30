@@ -131,6 +131,15 @@ const deliveredAs = new WeakMap<object, Set<string>>();
 export const instanceLog: { on: boolean; sites: { callee: string; key: string; site: string; obj: object; interp: Interp }[] } = { on: false, sites: [] };
 // The declared type of an assignment target's receiver, kept when `freeze` evaluates it.
 const frozenTy = new WeakMap<object, Ty>();
+// The function value an adapter was made from: identity is the original's (A15).
+const fnOrigin = new WeakMap<Fn, Fn>();
+// `===`: the same record or list object, the same map or set storage (a handle shares it), the
+// same function value (an adapter is its origin); `null` is itself (A15).
+function sameRef(a: Val, b: Val): boolean {
+  if ((a instanceof VMap && b instanceof VMap) || (a instanceof VSet && b instanceof VSet)) return a.m === b.m;
+  if (a instanceof Fn && b instanceof Fn) return (fnOrigin.get(a) ?? a) === (fnOrigin.get(b) ?? b);
+  return a === b;
+}
 // holeLitKind's results, and how often a call found its answer cached.
 const holeKindCache = new WeakMap<FnDecl, Map<string, string | null>>();
 export const holeKindStats = { hit: 0, miss: 0, sameAsOther: 0, nonNull: 0 };
@@ -1731,6 +1740,7 @@ export class Interp {
           for (const p of params) if (p.ty) this.resolve(p.ty, v.env);
           this.resolve(rf.ret, v.env);
           w = new Fn({ ...v.decl, params, ret: v.decl.ret ?? rf.ret }, v.env);
+          fnOrigin.set(w, fnOrigin.get(v) ?? v);
         } catch { /* as it is */ }
       }
       if (!mentionsParam(rf, env)) {
@@ -2999,6 +3009,9 @@ export class Interp {
       return this.callFn(f, [{ name: null, v: l, e: null }, { name: null, v: r, e: null }], env, 0);
     }
     switch (op) {
+      // A15 (owner ruling 2026-09-01, D15975): referential identity on reference values.
+      case "===": return sameRef(l, r);
+      case "!==": return !sameRef(l, r);
       case "==": return equal(l, r);
       case "!=": return !equal(l, r);
       case "<": case "<=": case ">": case ">=": return compare(op, l, r);
