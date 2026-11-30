@@ -77,6 +77,7 @@ it lists the cell in `scripts/sweep-owed.txt`, one line each, naming the outcome
 ```text
 docs/internals/inventory/D16044.md#D16044 D16044
 docs/internals/inventory/D16023.md#D16023 D16023 trap: read before it is assigned
+tests/cases/traps/twin-record-cast-bang-miss.vl D18086 as!-trap: 8
 ```
 
 `diff` then accepts that cell's `runs → not-runs` only when **all** of these hold:
@@ -86,6 +87,12 @@ docs/internals/inventory/D16023.md#D16023 D16023 trap: read before it is assigne
   `unreachable` it lowers to) and whose last printed line (`said`) contains the sentence. A trap
   with another sentence or none, any other wasm trap, an emit refusal or any other outcome still
   blocks, since a trap is also what a compiler defect looks like;
+* an `as!-trap: <line>` entry is for an `as!` miss, which traps with a bare `unreachable` and no
+  sentence by design. It allows only a `trap` whose message is the wasm `unreachable`, where line
+  `<line>` of the program (the cell key is its path) holds an `as!`, **and** the oracle traps on
+  the same program: CI writes the cells it traps on to `out/oracle-traps.txt` before the diff, and
+  `diff --oracle-traps <file>` reads them. A bare trap the oracle does not trap still blocks
+  (coordinator ruled 2026-11-30);
 * the cited row exists in `docs/internals/inventory/` or `inventory-2/`, and its status line says
   `clause 1`;
 * the entry is used. A listed key that did not move from `runs` to its listed outcome fails as
