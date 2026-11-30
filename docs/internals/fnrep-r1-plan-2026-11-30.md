@@ -279,4 +279,4 @@ master `f5fcd887e`, by inspection of every function-typed place.
   instances, but that is the caller's program, and the corpus and P3 count it, not std.
 - **emoji-sheep-tag** (`voces/emoji-sheep-tag`, the Track B consumer): not measured, because this
   session could not attach the repository. The measurement is the same inspection over its `.vl`
-  files, or R1's shadow once it runs: `verdict=sig2` per class (§5), counted per program.
+  files once the owner adds the repository to a session, or R1's shadow once it runs (coordinator ruling: the shadow), `verdict=sig2` per class (§5), counted per program.
