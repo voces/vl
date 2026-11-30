@@ -93,6 +93,9 @@ function placeKey(e: Expr): string | null {
   }
   return null;
 }
+// The list type a literal of one numeric width was written at, read only by an `is` on it once
+// it is empty and was never delivered at a declared type.
+const literalBuilt = new WeakMap<object, Ty>();
 // A matched deep `is`'s built copy, by its `is` node, for the then-branch's rebinding (S1).
 const deepCopies = new WeakMap<object, { v: Val }>();
 // The function types each lambda was delivered at (the table's lambda rows; recorded only then).
@@ -1316,7 +1319,8 @@ export class Interp {
     if (mentionsParam(t, env)) throw new Unsupported("`is` on a type parameter");
     const r = this.fits(v, t, env, new Set(), exact);
     const empty = (Array.isArray(v) && v.length === 0) || ((v instanceof VMap || v instanceof VSet) && v.m.size === 0);
-    const built = empty ? builtAt.get(v as object) : undefined;
+    const lb = empty && !builtAt.has(v as object) ? literalBuilt.get(v as object) : undefined;
+    const built = empty ? (builtAt.get(v as object) ?? (lb ? { t: lb, env } : undefined)) : undefined;
     if (built) {
       const x = this.resolve(t, env);
       const arms = x.k === "union" ? x.arms : [x];
@@ -1329,6 +1333,15 @@ export class Interp {
         return arms.some((a) => {
           const ra = this.resolve(a, env);
           return ra.k === "list" && (this.subTy(ra.el, env, bt.el, built.env) || this.subTy(bt.el, built.env, ra.el, env));
+        });
+      }
+      // A narrower map tests its values, and an empty one has none (maps/is-narrower-map-tests-values).
+      if (v instanceof VMap && bt.k === "map" && !mapArm.has(v)) {
+        return arms.some((a) => {
+          const ra = this.resolve(a, env);
+          if (ra.k !== "map") return false;
+          try { if (this.canonTy(ra.key, env) !== this.canonTy(bt.key, built.env)) return false; } catch { return false; }
+          return this.subTy(ra.val, env, bt.val, built.env) || this.subTy(bt.val, built.env, ra.val, env);
         });
       }
       return false;
@@ -2131,6 +2144,13 @@ export class Interp {
         const lv = this.settleLits(out, e.items.some((x) => x.k === "spread"));
         if (e.items.length === 0 && Array.isArray(lv)) siteOf.set(lv, e);
         if (Array.isArray(lv)) this.instSite("list", e.line, e.col, lv);
+        // A literal with no context whose elements share one width is that width's list, even
+        // once emptied (`const w = [1]; w.pop()` stays an `i32[]`).
+        if (!el && Array.isArray(lv) && lv.length) {
+          const ks = new Set(lv.map((x) => x instanceof Lit ? numKind(litDefault(x)) : numKind(x)));
+          const k = ks.size === 1 ? [...ks][0] : null;
+          if (k) literalBuilt.set(lv, { k: "list", el: { k: "name", name: k, args: [] } });
+        }
         return lv;
       }
       case "obj": {
