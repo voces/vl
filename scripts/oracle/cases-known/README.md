@@ -17,10 +17,7 @@ runs and the oracle faults on. VL is right in every one; the row or ruling it fo
 | family | what VL does that the oracle does not | VL follows | probe |
 |---|---|---|---|
 | `type-parameter-bound-by-destination` | (added cells) a call's `T` is bound by its destination | the existing family | `const hs: f32[] = filled(4, 0.0)` |
-| `literal-through-hole-param-at-callee-type` | a literal handed through a hole parameter is typed at the callee's parameter | D3225, D3226 | `function apply(h, v) { return h(v) }` then `apply((x: f32) => x, 3)` |
 
-`literal-through-hole-param-at-callee-type` needs T2.5 read per call (step S3 of the use-join
-pass, docs/internals/refactor-notes/2026-11-30-oracle-t25-use-join.md).
 `record-literal-field-typed-by-later-view` is a record literal's field typed by a later view
 (D3339): `const o = mk2()` with `f: 7`, then `const d: J = o` where `J = { f: i64 | null }`.
 

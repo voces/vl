@@ -131,6 +131,12 @@ const deliveredAs = new WeakMap<object, Set<string>>();
 export const instanceLog: { on: boolean; sites: { callee: string; key: string; site: string; obj: object; interp: Interp }[] } = { on: false, sites: [] };
 // The declared type of an assignment target's receiver, kept when `freeze` evaluates it.
 const frozenTy = new WeakMap<object, Ty>();
+// holeLitKind's results, and how often a call found its answer cached.
+const holeKindCache = new WeakMap<FnDecl, Map<string, string | null>>();
+export const holeKindStats = { hit: 0, miss: 0, sameAsOther: 0, nonNull: 0 };
+// How many block bodies the T2.5 pass read once, and how many it read again at a call because
+// the answer depended on a hole argument.
+export const t25Stats = { cached: 0, dynamic: 0 };
 // T2.5's settled type per literal `let` (t25.ts), and the bodies the pass has read.
 const t25Ty = new WeakMap<Stmt, string>();
 const t25Done = new WeakSet<Stmt[]>();
@@ -1843,9 +1849,12 @@ export class Interp {
   }
 
   hoist(body: Stmt[], env: Env) {
-    if (!t25Done.has(body)) {
-      t25Done.add(body);
-      if (body.some((s) => s.k === "let" && !s.ty)) for (const [s, k] of useJoin(body, this.t25Resolver(env))) t25Ty.set(s, k);
+    if (!t25Done.has(body) && body.some((s) => s.k === "let" && !s.ty)) {
+      const r = this.t25Resolver(env);
+      const got = useJoin(body, r);
+      for (const s of body) if (s.k === "let") { const k = got.get(s); if (k) t25Ty.set(s, k); else t25Ty.delete(s); }
+      // A body whose answer read a hole argument's run-time type is read again at the next call.
+      if (!r.dynamic) { t25Done.add(body); t25Stats.cached++; } else t25Stats.dynamic++;
     }
     const letAt = new Map<string, number>();
     body.forEach((s, i) => { if (s.k === "let") { env.pending.set(s.name, s); letAt.set(s.name, i); } });
@@ -2117,7 +2126,7 @@ export class Interp {
     } catch { return null; }
   }
   // What the T2.5 pass reads through the interpreter: callees, declared types, literal consts.
-  t25Resolver(env: Env): T25Resolver {
+  t25Resolver(env: Env): T25Resolver & { dynamic: boolean } {
     const numK = (t: Ty): string | null => {
       try {
         const x = this.resolve(t, env);
@@ -2126,8 +2135,17 @@ export class Interp {
         return nums.length === 1 && arms.every((a) => a === nums[0] || a.k === "null") ? (nums[0] as Extract<Ty, { k: "name" }>).name : null;
       } catch { return null; }
     };
-    return {
-      paramTy: (call, i, name) => {
+    const r = {
+      dynamic: false,
+      elemKind: (e: Expr): string | null => {
+        if (e.k !== "id") return null;
+        const b = env.lookup(e.name);
+        if (!b || b.ty || !Array.isArray(b.v)) return null;
+        r.dynamic = true;
+        const t = this.heldTy(b.v);
+        return t && t.k === "list" ? numK(t.el) : null;
+      },
+      paramTy: (call: Extract<Expr, { k: "call" }>, i: number, name: string | null) => {
         if (call.f.k !== "id") return null;
         const box = env.lookup(call.f.name);
         let d: FnDecl | null = null;
@@ -2139,8 +2157,8 @@ export class Interp {
         return p.rest && p.ty.k === "list" ? p.ty.el : p.ty;
       },
       kindOf: numK,
-      resolve: (t) => { try { return this.resolve(t, env); } catch { return t; } },
-      staticKind: (e) => {
+      resolve: (t: Ty) => { try { return this.resolve(t, env); } catch { return t; } },
+      staticKind: (e: Expr) => {
         try { const k = this.staticKind(e, env); if (k) return k; } catch { /* below */ }
         // A call of an unannotated function whose every `return` is a constant tree is that
         // tree's default type (T2.4).
@@ -2161,13 +2179,82 @@ export class Interp {
         if (ks.size === 1) return [...ks][0];
         return ks.has("i64") && ks.has("i32") && ks.size === 2 ? "i64" : null;
       },
-      constLitKind: (n) => {
+      constLitKind: (n: string): "int" | "float" | null => {
         const b = env.lookup(n);
         if (!b || b.mut) return null;
         const v = b.v;
         return v instanceof Lit ? (v.i !== null ? "int" : "float") : null;
       },
     };
+    return r;
+  }
+  // The numeric type a literal in hole parameter `name` of `d` reaches: the parameter types of the
+  // calls it is passed to, resolved through `env` (the call's bindings), following a forwarding
+  // hole into its callee. Null unless exactly one type is reached. Cached by (decl, parameter,
+  // the function declarations bound to `d`'s hole parameters).
+  holeLitKind(d: FnDecl, name: string, env: Env, depth = 0): string | null {
+    const fnOf = (x: Expr, at: Env): FnDecl | null => {
+      if (x.k === "lambda") return x.fn;
+      if (x.k !== "id") return null;
+      const b = at.lookup(x.name);
+      if (b && b.v instanceof Fn) return b.v.decl;
+      if (b) return null;
+      const fns = at.lookupFns(x.name);
+      return fns && fns.length === 1 ? fns[0].decl : null;
+    };
+    const holes = d.params.filter((p) => !p.ty);
+    const key = name + "|" + holes.map((p) => { const b = env.vars.get(p.name); return b && b.v instanceof Fn ? `${b.v.decl.line}:${b.v.decl.col ?? 0}` : "-"; }).join(",");
+    let per = holeKindCache.get(d);
+    if (!per) { per = new Map(); holeKindCache.set(d, per); }
+    if (per.has(key)) { holeKindStats.hit++; if (per.get(key)) holeKindStats.nonNull++; return per.get(key)!; }
+    holeKindStats.miss++;
+    const kinds = new Set<string>();
+    let open = false;
+    const visit = (x: unknown): void => {
+      if (!x || typeof x !== "object") return;
+      if (Array.isArray(x)) { for (const y of x) visit(y); return; }
+      const o = x as Record<string, unknown>;
+      if (o.k === "lambda") return;
+      if (o.k === "call") {
+        const c = o as Extract<Expr, { k: "call" }>;
+        const at = c.args.findIndex((a) => a.e.k === "id" && a.e.name === name);
+        // A builtin such as `print` takes any value: it constrains nothing.
+        const builtin = c.f.k === "id" && env.lookup(c.f.name)?.v instanceof Bi;
+        if (at >= 0 && !builtin) {
+          const callee = fnOf(c.f, env);
+          const a = c.args[at];
+          const pos = c.args.slice(0, at).filter((y) => !y.name).length;
+          const p = callee ? (a.name ? callee.params.find((q) => q.name === a.name) : callee.params[pos]) : undefined;
+          if (!callee || !p || callee.tparams.length) open = true;
+          else if (p.ty) {
+            try {
+              const r = this.resolve(p.ty, env);
+              const arms = r.k === "union" ? r.arms.map((t) => this.resolve(t, env)) : [r];
+              const nums = arms.filter((t) => t.k === "name" && NUMERIC.has(t.name));
+              if (nums.length === 1 && arms.every((t) => t === nums[0] || t.k === "null")) kinds.add((nums[0] as Extract<Ty, { k: "name" }>).name);
+              else open = true;
+            } catch { open = true; }
+          } else if (depth < 4) {
+            // A forwarding hole: its callee sees this call's function arguments.
+            const inner = new Env(env);
+            callee.params.forEach((q, i) => {
+              const arg = c.args.filter((y) => !y.name)[i];
+              const f = arg ? fnOf(arg.e, env) : null;
+              if (f && !q.ty) inner.vars.set(q.name, { v: new Fn(f, env), ty: null, mut: false });
+            });
+            const k = this.holeLitKind(callee, p.name, inner, depth + 1);
+            if (k) kinds.add(k); else open = true;
+          } else open = true;
+        }
+      }
+      for (const v of Object.values(o)) visit(v);
+    };
+    visit(d.body);
+    const k = !open && kinds.size === 1 ? [...kinds][0] : null;
+    const pfx = name + "|";
+    for (const [kk, vv] of per) if (kk.startsWith(pfx) && kk !== key && vv === k) { holeKindStats.sameAsOther++; break; }
+    per.set(key, k);
+    return k;
   }
   retTy(env: Env): Ty | null {
     for (let e: Env | null = env; e; e = e.parent) { const b = e.vars.get(" ret"); if (b) return (b.v as unknown as { ty: Ty | null }).ty; }
@@ -2190,6 +2277,7 @@ export class Interp {
       const named = new Map(args.filter((a) => a.name !== null).map((a) => [a.name!, a]));
       let pi = 0;
       let argSrc: Expr | null = null;
+      const holeLits: [string, Lit][] = [];
       for (const p of d.params) {
         let v: Val;
         if (p.rest) {
@@ -2209,6 +2297,7 @@ export class Interp {
           } else if (p.def) v = this.eval(p.def, fn.env, p.ty);
           else if (p.opt) v = null;
           else throw new TypeFault(`missing argument '${p.name}' to ${d.name}`);
+          if (!p.ty && v instanceof Lit) holeLits.push([p.name, v]);
           v = this.deliver(a?.e ? this.litSetAtFloat(v, a.e, p.ty, callerEnv!) : v, p.ty, env, `argument '${p.name}' of ${d.name}`);
         }
         // A parameter pinned at a never-null type makes a `??` over it dead (D9870, D9910, D9914).
@@ -2224,6 +2313,13 @@ export class Interp {
         argSrc = null;
       }
       if (pi < pos.length) throw new TypeFault(`too many arguments to ${d.name}`);
+      // D3225, D3226: a literal handed to a hole parameter is built at the one parameter type it
+      // reaches in the body, through the functions this call binds.
+      for (const [name, lit] of holeLits) {
+        const k = this.holeLitKind(d, name, env);
+        if (!k) continue;
+        try { env.vars.get(name)!.v = litTo(lit, k); } catch { /* not exact there: the default */ }
+      }
       if (instanceLog.on) this.instFrames.push(this.instKey(d, env, bind));
       let r: Val;
       try {
@@ -3156,7 +3252,7 @@ export class Interp {
     if (t.k === "id") return env.lookup(t.name)?.ty ?? null;
     // A frozen element or map-value place delivers at its container's declared slot type (D3539
     // reaches a generic call stored there).
-    if (t.k === "index" && t.e.k === "val") return this.slotTy(t.e, t.e.v, env);
+    if (t.k === "index" && t.e.k === "val") return this.slotTy(t.e, t.e.v as Val, env);
     return null;
   }
   // The element (list) or value (map) type of the container `o` read through `recv`: its declared

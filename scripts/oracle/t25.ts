@@ -17,13 +17,17 @@ export type T25Resolver = {
   constLitKind(name: string): "int" | "float" | null;
   // `t` with its alias resolved (its outermost structure), or `t` itself.
   resolve(t: Ty): Ty;
+  // The numeric element kind of the list `e` holds at run time (a hole parameter's argument):
+  // the answer depends on the call, so a body that asks is read again at the next one.
+  elemKind(e: Expr): string | null;
 };
 
 // `lo`: what is stored into the binding (it must hold each); `hi`: what it is delivered to (it must
 // fit each). `ties`: bindings a store joins it with, which take one type.
 type Cand = { stmt: Extract<Stmt, { k: "let" }>; base: "int" | "float"; lo: Set<string>; hi: Set<string>; ties: Cand[] };
 type LitConst = { lit: "int" | "float" };
-type Scope = Map<string, Cand | FnDecl | Ty | LitConst | "shadow">;
+type ElemOf = { elemOf: Expr };
+type Scope = Map<string, Cand | FnDecl | Ty | LitConst | ElemOf | "shadow">;
 
 const INT = ["i32", "i64"], FLOAT = ["f32", "f64"];
 const DEFAULT = { int: "i32", float: "f64" } as const;
@@ -95,12 +99,17 @@ export function useJoin(body: Stmt[], r: T25Resolver): Map<Stmt, string> {
     if (!x || typeof x !== "object") return false;
     if (Array.isArray(x)) return x.some(untyped);
     const o = x as Record<string, unknown>;
-    if (o.k === "id" && look(o.name as string) === "shadow") return true;
+    if (o.k === "id") {
+      const b = look(o.name as string);
+      if (b === "shadow") return true;
+      if (b && typeof b === "object" && "elemOf" in b) return !r.elemKind(b.elemOf);
+    }
     if (o.k === "lambda") return false;
     return Object.values(o).some(untyped);
   };
   const valKind = (x: Expr): string | null => {
     if (candOf(x) || treeKind(x)) return null;
+    if (x.k === "id") { const b = look(x.name); if (b && typeof b === "object" && "elemOf" in b) return r.elemKind(b.elemOf); }
     if (untyped(x)) return null;
     if (x.k === "bin" && ["+", "-", "*", "/", "%", "&", "|", "^"].includes(x.op)) {
       const l = valKind(x.l), q = valKind(x.r);
@@ -229,7 +238,7 @@ export function useJoin(body: Stmt[], r: T25Resolver): Map<Stmt, string> {
         case "while": expr(s.c, null); block(s.body, true); break;
         case "forIn": {
           expr(s.e, null);
-          scopes.push(new Map([[s.v, "shadow" as const], ...(s.v2 ? [[s.v2, "shadow" as const] as const] : [])]));
+          scopes.push(new Map<string, Cand | FnDecl | Ty | LitConst | ElemOf | "shadow">([[s.v, s.v2 ? "shadow" : { elemOf: s.e }], ...(s.v2 ? [[s.v2, "shadow" as const] as const] : [])]));
           block(s.body, false);
           scopes.pop();
           break;
@@ -259,7 +268,9 @@ export function useJoin(body: Stmt[], r: T25Resolver): Map<Stmt, string> {
   }
   const ty = new Map<Cand, string | null>();
   for (const group of new Set(cls.values())) {
-    const o = group[0].base === "int" ? INT : FLOAT;
+    // An integer literal binding joins a float stored into it (D16293): the class is a float one.
+    const floatStore = group[0].base === "int" && group.some((x) => [...x.lo].some((k) => FLOAT.includes(k)));
+    const o = group[0].base === "int" && !floatStore ? INT : FLOAT;
     let lo = -1, hi = o.length;
     for (const x of group) {
       for (const k of x.lo) if (o.includes(k)) lo = Math.max(lo, o.indexOf(k));
