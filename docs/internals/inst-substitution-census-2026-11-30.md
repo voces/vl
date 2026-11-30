@@ -195,8 +195,9 @@ them, 144 render the same binding (a set or storage split), 6 permute (`swap(A, 
 drop an entry (`#r.0`, `?ret.`). **One** binding grows: `depth(q)` at `L` reaches `depth` at `L | null`
 (`tests/cases/inference/hole-param-nullable-self-ref-field-arg.vl`), and it converges in one step.
 No program in the corpus reaches the 20,000-key cap; the most keys in one program is 134. Choice 3
-(monomorphic recursion in an un-annotated function) changes one program's instances, and that one
-would join `L` into `L | null`.
+(monomorphic recursion in an un-annotated function) changes one program's instances: it runs today
+at two instances, and spelled at the joined binding (`function depth(q: L | null)`, one instance)
+it prints the same eight lines. No corpus program depends on polymorphic recursion.
 
 ## For I1
 
