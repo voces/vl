@@ -12943,24 +12943,24 @@ function boxPlanOfRep(rep: i32, unionTy: i32): HoleBox {
     }
     return ladder
   }
-  return boxWidenPlanOfRep(rep, mems)
+  return ladder
 }
 
-// A number no member of `mems` stores, boxed under the one number member it widens to exactly
-// (an `i32` into `f64 | string`); with none, or two it widens to, the ladder.
-function boxWidenPlanOfRep(rep: i32, mems: i32[]): HoleBox {
+// A number no member of union `unionTy` stores, boxed under the one number member it widens to
+// exactly (an `i32` into `f64 | string`). Declines to the ladder, which refuses it as a box atom: a
+// rep that is no number, no member it widens to exactly, or two (an `i32` into `i64 | f64`).
+function boxWidenPlanOfRep(rep: i32, unionTy: i32): HoleBox {
   const ladder: HoleBox = { hbArm: "ladder", hbKind: -1, hbSrc: -1 }
+  const mems: i32[] = []
   const sk = numKindOf(rep)
-  let wk = -1
+  if sk < 0 || unionTy < 0 || !unionTyMemberTys(unionTy, mems) { return ladder }
+  const wks: i32[] = []
   for mt in mems {
     const k = boxAtomKindOfMemberTy(mt)
-    if k >= 3 && k <= 5 && numWidensExactly(sk, k) {
-      if wk >= 0 { return ladder }
-      wk = k
-    }
+    if k >= 3 && k <= 5 && numWidensExactly(sk, k) { wks.push(k) }
   }
-  if wk < 0 { return ladder }
-  const wp: HoleBox = { hbArm: "atom", hbKind: wk, hbSrc: sk }
+  if wks.length != 1 { return ladder }
+  const wp: HoleBox = { hbArm: "atom", hbKind: wks[0], hbSrc: sk }
   return wp
 }
 
@@ -13096,7 +13096,9 @@ function boxTempIn(
   // own rep under the union member it is (`boxPlanOfRep`).
   if boxPlanWhy(p, v, ix) != "" {
     const dp = boxPlanOfRep(irBOpRep(v), repTyOf(dst))
-    const rp = if dp.hbArm != "ladder" { dp } else { boxPlanOfRep(irBOpRep(v), uTy) }
+    const rp0 = if dp.hbArm != "ladder" { dp } else { boxPlanOfRep(irBOpRep(v), uTy) }
+    // A wide atom plan is the value's own width below (`wide`); only another plan widens by rep.
+    const rp = if rp0.hbArm == "ladder" && !wideAtomPlan(p) { boxWidenPlanOfRep(irBOpRep(v), repTyOf(dst)) } else { rp0 }
     if rp.hbArm != "ladder" {
       p = rp
       pAt = ix
@@ -13104,11 +13106,7 @@ function boxTempIn(
   }
   // An assignment boxed as a wide atom (`widenPlanOf`'s `asgLit`, `radix`) is its value at the
   // atom's number kind first, as legacy's `emitWidened` writes it; its span then ends there.
-  const wide = p.hbArm == "atom"
-    && p.hbSrc < 0
-    && p.hbKind >= 3
-    && p.hbKind <= 5
-    && numKindOf(irBOpRep(v)) != p.hbKind
+  const wide = wideAtomPlan(p) && numKindOf(irBOpRep(v)) != p.hbKind
   const wv = if wide { asgAtomValue(b, v, ix, p.hbKind) } else { v }
   if ibMiss != "" { return wv }
   const why = boxPlanWhy(p, wv, ix)
@@ -13146,6 +13144,12 @@ function boxTempIn(
     ix,
     dst,
   )
+}
+
+// Whether plan `p` boxes at a wide number atom with no source kind: the value is taken to the
+// atom's width first (`asgAtomValue`).
+function wideAtomPlan(p: HoleBox): boolean {
+  return p.hbArm == "atom" && p.hbSrc < 0 && p.hbKind >= 3 && p.hbKind <= 5
 }
 
 // Assignment value `v` at `ix` widened to number kind `k` (3 i64, 4 f64, 5 f32) by its widen
