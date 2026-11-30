@@ -1,4 +1,10 @@
-import { armLeadOfRow } from "./emit_arm_lead"
+import {
+  armLeadKey,
+  armLeadOf,
+  armLeadOfRow,
+  armLeadResvOf,
+  armLeadViaOf,
+} from "./emit_arm_lead"
 import { armLeadBuild, armSetBuild } from "./emit_arm_set"
 import { regionsReset } from "./binding_regions"
 import { unionInstNote } from "./check_union_inst"
@@ -664,6 +670,7 @@ import {
   uSinkFired,
   uTags,
   uVarRow,
+  uVarTyIx,
   unMemAtoms,
   unMemKinds,
   unMemTyCount,
@@ -717,6 +724,7 @@ import {
   fbRefNullStruct,
   fbRefNullValtype,
   fbRefValtype,
+  fbResvDefault,
   fbRetExtra,
   fbReturnCall,
   fbStrNew,
@@ -745,6 +753,10 @@ import {
   vidHeapSet,
   vidHeapSubbed,
   vidHeapsReset,
+  vidResvCount,
+  vidResvReset,
+  vidResvRowOf,
+  vidResvSet,
   wBytes,
   wFuncTypeTag,
   wIsOneScalarConst,
@@ -5559,22 +5571,157 @@ function emitOneFuncType(ti: i32) {
 function structRowIsProperPrefix(p: i32, c: i32): boolean {
   if p < 0 || c < 0 || p == c { return false }
   if p >= sFieldCount.length || c >= sFieldCount.length { return false }
-  const pn = sFieldCount[p]
+  const pn = rowEffCount(p)
   if pn == 0 { return false }
-  if pn >= sFieldCount[c] { return false }
+  // A row reserving a lead's fields is narrower than a shape lifted to it at the same length.
+  const resv = rowResvRow(p) >= 0 && rowResvRow(c) < 0
+  if pn > rowEffCount(c) || pn == rowEffCount(c) && !resv { return false }
   let k = 0
   while k < pn {
-    if sFieldNames[sFieldStart[p] + k] != sFieldNames[sFieldStart[c] + k] {
+    const pr = rowEffRow(p, k)
+    const pk = rowEffK(p, k)
+    const cr = rowEffRow(c, k)
+    const ck = rowEffK(c, k)
+    if (
+      pr < 0
+      || pr >= sFieldStart.length
+      || cr < 0
+      || cr >= sFieldStart.length
+    ) {
+      return false
+    }
+    if sFieldNames[sFieldStart[pr] + pk] != sFieldNames[sFieldStart[cr] + ck] {
       return false
     }
     // Storage is the kind and the slot: a record, ref-list or map field's slot picks its heap.
-    if !fieldRowsStoreAlike(sFieldStart[p] + k, sFieldStart[c] + k) {
+    if !fieldRowsStoreAlike(sFieldStart[pr] + pk, sFieldStart[cr] + ck) {
       return false
     }
-    if sFieldStorageSlot(p, k) != sFieldStorageSlot(c, k) { return false }
+    if sFieldStorageSlot(pr, pk) != sFieldStorageSlot(cr, ck) { return false }
     k = k + 1
   }
   return true
+}
+
+// The arm row whose fields row `r`'s heap reserves after the id (`vidResvRowOf`), or -1.
+function rowResvRow(r: i32): i32 {
+  return if r >= 0 && r < sHeapIdx.length { vidResvRowOf(sHeapIdx[r]) } else { -1 }
+}
+
+// Row `r`'s fields as its heap lays them out: the reserved arm row's, then its own.
+function rowEffCount(r: i32): i32 {
+  const n = if r >= 0 && r < sHeapIdx.length { vidResvCount(sHeapIdx[r]) } else { 0 }
+  return sFieldCount[r] + n
+}
+
+// The row that holds row `r`'s laid-out field `k`, and that field's index in it.
+function rowEffRow(r: i32, k: i32): i32 {
+  const lr = rowResvRow(r)
+  return if lr >= 0 && k < sFieldCount[lr] { lr } else { r }
+}
+
+function rowEffK(r: i32, k: i32): i32 {
+  const lr = rowResvRow(r)
+  if lr < 0 { return k }
+  return if k < sFieldCount[lr] { k } else { k - sFieldCount[lr] }
+}
+
+// Sets each reservation once per heap (`vidResvSet`): the heap of an arm that reserves a lead
+// arm's fields, the lead's row, and the defaults its constructions push.
+function resvRowsBuild() {
+  vidResvReset()
+  const byHeap: {[i32]: i32} = Map()
+  let vi = 0
+  while vi < uVarRow.length {
+    const r = variantRowOf(vi)
+    const t = if r >= 0 { armRowTy(r) } else { -1 }
+    const lead = if t >= 0 { armLeadResvOf(t) } else { -1 }
+    const lr = if lead >= 0 { armRowOfShape(armLeadKey(lead)) } else { -1 }
+    if lr >= 0 && r < sHeapIdx.length { byHeap[sHeapIdx[r]] = lr }
+    vi = vi + 1
+  }
+  for h in byHeap.keys() {
+    const lr = byHeap[h] ?? -1
+    vidResvSet(h, lr, sFieldCount[lr], resvDefaultsOf(lr))
+  }
+  return 0
+}
+
+// The arm row of shape `key`, or -1.
+function armRowOfShape(key: i32): i32 {
+  let vi = 0
+  while vi < uVarRow.length {
+    const r = variantRowOf(vi)
+    const t = if r >= 0 { armRowTy(r) } else { -1 }
+    if t >= 0 && armLeadKey(t) == key { return r }
+    vi = vi + 1
+  }
+  return -1
+}
+
+// The record type union arm row `r` holds: its struct entry's, else its variant's.
+function armRowTy(r: i32): i32 {
+  if r < sTyIx.length && sTyIx[r] >= 0 { return sTyIx[r] }
+  const vi = variantOfArmRow(r)
+  return if vi >= 0 && vi < uVarTyIx.length { uVarTyIx[vi] } else { -1 }
+}
+
+// The reserving arm row of the chain row `c`'s type is lifted through (`armLeadViaOf`): the
+// lifted-to arm's, or the lead arm's when that one reserves; -1 for no chain.
+function chainRowOf(c: i32): i32 {
+  const t = if c >= 0 && c < sTyIx.length { sTyIx[c] } else { -1 }
+  const via = if t >= 0 { armLeadViaOf(t) } else { -1 }
+  if via < 0 { return -1 }
+  const vr = armRowOfShape(armLeadKey(via))
+  if vr >= 0 && rowResvRow(vr) >= 0 { return vr }
+  const lr = armRowOfShape(armLeadKey(armLeadOf(t)))
+  return if lr >= 0 && rowResvRow(lr) >= 0 { lr } else { -1 }
+}
+
+// The code pushing a default for each field of arm row `lr` as its heap declares it: zero for a
+// number or packed field, `ref.null` for a nullable reference.
+function resvDefaultsOf(lr: i32): u8[] {
+  const out: u8[] = []
+  const vi = variantOfArmRow(lr)
+  let fj = 0
+  while fj < sFieldCount[lr] {
+    const vt: u8[] = []
+    const prev = wTarget(vt)
+    resvFieldDecl(vi, lr, fj)
+    wTarget(out)
+    fbResvDefault(vt)
+    wTarget(prev)
+    fj = fj + 1
+  }
+  return out
+}
+
+// The variant whose own row is arm row `lr`, or -1.
+function variantOfArmRow(lr: i32): i32 {
+  let vi = 0
+  while vi < uVarRow.length {
+    if variantRowOf(vi) == lr { return vi }
+    vi = vi + 1
+  }
+  return -1
+}
+
+// Field `fj` of arm row `lr` (variant `vi`) as its heap's type declares it, mutability included.
+function resvFieldDecl(vi: i32, lr: i32, fj: i32) {
+  if vi >= 0 {
+    pushFieldStorageKind(
+      variantFieldStorageKind(vi, fj),
+      variantFieldTypeAt(vi, fj),
+      uFieldStorageSlot(vi, fj),
+    )
+  } else {
+    pushFieldStorageKind(
+      fieldRowStorageKind(sFieldStart[lr] + fj),
+      sFieldTypeAt(lr, fj),
+      sFieldStorageSlot(lr, fj),
+    )
+  }
+  return fbFieldMutability(recFieldMutable())
 }
 
 // Builds `sSuper`/`sSubbed`: every representative struct row, and every arm's own row, takes as
@@ -5591,6 +5738,7 @@ export function buildStructSupers() {
     i = i + 1
   }
   armRowsBuild()
+  resvRowsBuild()
   let c = 0
   while c < sNames.length {
     if (sTwin[c] == c && !sIsRefRow(c)) || (armRowIs[c] ?? false) {
@@ -5636,6 +5784,12 @@ function structSuperPick(c: i32): i32 {
   // A row whose shape leads with a union arm takes that arm's row, not the longest prefix.
   const lead = armLeadRowOf(c)
   if lead >= 0 && lead != c && structRowIsProperPrefix(lead, c) { best = lead }
+  // A shape lifted to an arm takes its chain's reserving arm row, which extends the other arm
+  // (D18089); a reserving arm row takes the row whose fields it reserves.
+  const ch = chainRowOf(c)
+  if ch >= 0 && structRowIsProperPrefix(ch, c) { best = ch }
+  const lr = rowResvRow(c)
+  if lr >= 0 && structRowIsProperPrefix(lr, c) { best = lr }
   return best
 }
 
@@ -5824,8 +5978,11 @@ function tsStruct(si: i32) {
   wU8(95) // 0x5f struct
   const cnt = sFieldCount[si]
   const vid = vidHeapIs(sHeapIdx[si])
-  wULEB(if vid { cnt + 1 } else { cnt })
-  if vid { fbVidFieldDecl() }
+  wULEB(if vid { rowEffCount(si) + 1 } else { cnt })
+  if vid {
+    fbVidFieldDecl()
+    resvFieldDecls(si)
+  }
   let fj = 0
   while fj < cnt {
     // A sub-word field is packed storage (D15978); every other field its valtype.
@@ -5847,6 +6004,20 @@ function tsStruct(si: i32) {
     fj = fj + 1
   }
   return boxRootGuard(sSuperAt(si) < 0 && sSubbedAt(si) && !vid, cnt)
+}
+
+// The slots row `r`'s heap reserves after its id: its reserved arm row's fields as that arm's
+// heap declares them.
+function resvFieldDecls(r: i32) {
+  const lr = rowResvRow(r)
+  if lr < 0 { return 0 }
+  const vi = variantOfArmRow(lr)
+  let fj = 0
+  while fj < sFieldCount[lr] {
+    resvFieldDecl(vi, lr, fj)
+    fj = fj + 1
+  }
+  return 0
 }
 
 // Whether a record field is written mutable. Every one is, and that is what keeps a record
@@ -5875,8 +6046,13 @@ function tsVariant(vi: i32) {
   wU8(95) // 0x5f struct
   const cnt = uFieldCount[vi]
   const vid = vidHeapIs(variantHeap(vi))
-  wULEB(if vid { cnt + 1 } else { cnt })
-  if vid { fbVidFieldDecl() }
+  const vr = variantRowOf(vi)
+  const resv = if vr >= 0 { rowEffCount(vr) - sFieldCount[vr] } else { 0 }
+  wULEB(if vid { cnt + 1 + resv } else { cnt })
+  if vid {
+    fbVidFieldDecl()
+    if vr >= 0 { resvFieldDecls(vr) }
+  }
   let fj = 0
   while fj < cnt {
     // The struct loop's rule, one table over — `uFieldStorageSlot`.
@@ -5888,7 +6064,6 @@ function tsVariant(vi: i32) {
     fbFieldMutability(recFieldMutable())
     fj = fj + 1
   }
-  const vr = variantRowOf(vi)
   return boxRootGuard(sSuperAt(vr) < 0 && sSubbedAt(vr) && !vid, cnt)
 }
 

@@ -1,3 +1,5 @@
+import { armLeadIsArmTy } from "./emit_arm_lead"
+
 // The union decisions both emitters read: which rung an `is` test takes, how a narrowed read
 // reaches its member's field or variant, which arm a value boxed into a union takes
 // (`holeBoxPlanOf`), and how two union or atom operands compare.
@@ -5,7 +7,7 @@
 
 import {
   recArmDeliveredTy,
-  recArmMisarmedBoxText,
+  recArmMisarmedText,
   recArmOf,
 } from "./check_union_arm"
 import { recordHeapOfTy } from "./emit_shape_intern"
@@ -2672,7 +2674,7 @@ export function narrowBoxWideArmOf(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
   unionArmRowsOfTy(unionTy, atoms)
   if nvi < 0 || armsHoldHeap(atoms, variantHeap(nvi)) { return -1 }
   const wvi = ruledArmOfRow(variantRowOf(nvi), vty, atoms, unionTy)
-  if wvi == -2 { misarmedBoxFail(vty, unionTy, exprIx) }
+  if wvi == -2 { misarmedBoxFail(vty, variantRowOf(nvi), unionTy, exprIx) }
   return if wvi >= 0 && wvi < uTags.length { wvi } else { -1 }
 }
 
@@ -2707,7 +2709,7 @@ export function wideArmPlainOf(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
   if nodeAt(bareIx) is ObjLit { return deepestArmOfRow(row, atoms) }
   const st = recArmDeliveredTy(bareIx, nodeTyAt(bareIx, fnIx))
   const vi = ruledArmOfRow(row, st, atoms, unionTy)
-  if vi == -2 { misarmedBoxFail(st, unionTy, exprIx) }
+  if vi == -2 { misarmedBoxFail(st, row, unionTy, exprIx) }
   return if vi < 0 || vi >= uTags.length { -1 } else { vi }
 }
 
@@ -4423,11 +4425,7 @@ function ruledRetagArmOf(vi: i32, ta: i32[], unionTy: i32): i32 {
   const row = variantRowOf(vi)
   const st = if row >= 0 && row < sTyIx.length { sTyIx[row] } else { -1 }
   const w = ruledArmOfRow(row, st, ta, unionTy)
-  if w == -2 {
-    emitFail(
-      "emitProgram: " + recArmMisarmedBoxText(recArmOf(st, unionTy), unionTy),
-    )
-  }
+  if w == -2 { emitFail("emitProgram: " + misarmedText(st, row, unionTy)) }
   return w
 }
 
@@ -4467,14 +4465,19 @@ function rowExtendsVariant(si: i32, vi: i32): boolean {
   return false
 }
 
-// Refuses the box of `exprIx`, of static type `st`, into `unionTy`: its row does not extend the
-// arm the union's rule assigns, so the box would carry the heap's arm (D18089).
-export function misarmedBoxFail(st: i32, unionTy: i32, exprIx: i32) {
-  emitFailAt(
-    "emitProgram: " + recArmMisarmedBoxText(recArmOf(st, unionTy), unionTy),
-    exprIx,
-  )
+// Refuses the box of `exprIx`, of static type `st` and held at struct row `row`, into `unionTy`:
+// the row does not extend the arm the union's rule assigns (D18089).
+export function misarmedBoxFail(st: i32, row: i32, unionTy: i32, exprIx: i32) {
+  emitFailAt("emitProgram: " + misarmedText(st, row, unionTy), exprIx)
   return 0
+}
+
+// The sentence of that refusal, naming the record row `row` holds: one that is itself an arm of
+// another union, else one also held as another arm of `unionTy` that no chain serves.
+function misarmedText(st: i32, row: i32, unionTy: i32): string {
+  const arm = recArmOf(st, unionTy)
+  const held = if row >= 0 && row < sTyIx.length && sTyIx[row] >= 0 { sTyIx[row] } else { st }
+  return recArmMisarmedText(arm, held, unionTy, armLeadIsArmTy(held))
 }
 
 // The arm among `arms` struct row `row` extends that extends every other one it extends: the
