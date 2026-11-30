@@ -1,0 +1,101 @@
+// The lead arm of a record shape (union-unboxing design, U2): the arm `recArmOf` assigns the
+// shape's deliveries into unions, decided before any row is minted. A row of the shape lays that
+// arm's fields out first and takes the arm's row as its declared supertype, so the arm a record
+// is boxed under is the arm the union's rule assigns, not the longest name-order prefix.
+import { fieldNameOrder } from "./check_obj_shape"
+import { nomErasedTyIx } from "./check_ty_rep"
+import { T, TyObj, tyAt } from "./check_types"
+import { repRowId } from "./emit_rep"
+import { sTyIx } from "./emit_state"
+
+// Shape (`repRowId`) to the arm type its rows lead with.
+let armLeadArm: {[i32]: i32} = Map()
+// Shapes asked to lead two arms, or lifted to a record that is not their lead arm: no lead,
+// counted as the conflict set.
+let armLeadConflict: {[i32]: boolean} = Map()
+
+export function armLeadReset() {
+  armLeadArm = Map()
+  armLeadConflict = Map()
+  return 0
+}
+
+// Notes that a record of static type `st` is delivered at union arm `arm`.
+export function armLeadNote(st: i32, arm: i32) {
+  const key = armLeadKey(st)
+  if key < 0 || arm < 0 || repRowId(arm) == key { return 0 }
+  if armLeadConflict.has(key) { return 0 }
+  const prev = armLeadArm[key] ?? -1
+  if prev < 0 {
+    armLeadArm[key] = arm
+  } else if repRowId(prev) != repRowId(arm) {
+    armLeadConflict[key] = true
+    armLeadArm.delete(key)
+  }
+  return 0
+}
+
+// Declines the lead of record type `src`'s shape when the checker lifted it to record `dst` with
+// no conversion, and `dst` is not its lead arm: its rows must keep `dst`'s fields first.
+export function armLeadLiftNote(src: i32, dst: i32) {
+  const key = armLeadKey(src)
+  const lead = if key < 0 { -1 } else { armLeadArm[key] ?? -1 }
+  if lead < 0 || repRowId(lead) == armLeadKey(dst) { return 0 }
+  armLeadConflict[key] = true
+  armLeadArm.delete(key)
+  return 0
+}
+
+// How many shapes were asked to lead two arms.
+export function armLeadConflictCount() { return armLeadConflict.length }
+
+// The arm record type `ty`'s rows lead with, or -1.
+export function armLeadOf(ty: i32): i32 {
+  const key = armLeadKey(ty)
+  return if key < 0 { -1 } else { armLeadArm[key] ?? -1 }
+}
+
+// The arm the rows of struct row `si`'s type lead with, or -1.
+export function armLeadOfRow(si: i32): i32 {
+  return if si < 0 || si >= sTyIx.length { -1 } else { armLeadOf(sTyIx[si]) }
+}
+
+// The layout order of a row of type `ty` with fields `names`: its lead arm's fields first, in the
+// arm's own row order, then the rest by name; by name alone when the type leads with no arm.
+export function rowFieldOrder(names: string[], ty: i32): i32[] {
+  return rowFieldOrderAt(names, ty, 0)
+}
+
+function rowFieldOrderAt(names: string[], ty: i32, depth: i32): i32[] {
+  const arm = if depth < 8 { armLeadOf(ty) } else { -1 }
+  if arm < 0 || !(tyAt(arm) is TyObj) { return fieldNameOrder(names) }
+  const a = tyAt(arm)
+  if !(a is TyObj) { return fieldNameOrder(names) }
+  const lead: string[] = []
+  for i in rowFieldOrderAt(a.objFieldNames, arm, depth + 1) { lead.push(a.objFieldNames[i]) }
+  const ord: i32[] = []
+  const taken: boolean[] = []
+  for n in names { taken.push(false) }
+  for ln in lead {
+    let j = 0
+    while j < names.length {
+      if !taken[j] && names[j] == ln {
+        ord.push(j)
+        taken[j] = true
+      }
+      j = j + 1
+    }
+  }
+  for j in fieldNameOrder(names) {
+    if !taken[j] { ord.push(j) }
+  }
+  return ord
+}
+
+// The order-free shape id of record type `ty`, a nominal brand erased; -1 for no record.
+function armLeadKey(ty: i32): i32 {
+  if ty < 0 || ty >= T.tys.length { return -1 }
+  const b = nomErasedTyIx(ty)
+  if b < 0 || b >= T.tys.length || !(tyAt(b) is TyObj) { return -1 }
+  return repRowId(b)
+}
