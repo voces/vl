@@ -1431,8 +1431,10 @@ export class Interp {
         const xs = this.eval(s.e, env, null);
         if (Array.isArray(xs)) {
           if (s.v2) throw new Unsupported("for i, x in list");
+          // The loop variable reads at the list's element type, as `xs[i]` does.
+          const elem: Expr = { k: "index", e: s.e, i: { k: "int", v: 0n, radix: false } };
           for (let i = 0; i < xs.length; i++) {
-            if (this.loopBody(s.body, env, s.label, [s.v, { v: num(xs[i]), ty: null, mut: true }])) return;
+            if (this.loopBody(s.body, env, s.label, [s.v, { v: num(xs[i]), ty: null, mut: true, init: elem }])) return;
           }
           return;
         }
