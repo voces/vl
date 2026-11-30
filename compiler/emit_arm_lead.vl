@@ -1,0 +1,182 @@
+// The lead arm of a record shape (union-unboxing design, U2): the arm `recArmOf` assigns the
+// shape's deliveries into unions, decided before any row is minted. A row of the shape lays that
+// arm's fields out first and takes the arm's row as its declared supertype, so the arm a record
+// is boxed under is the arm the union's rule assigns, not the longest name-order prefix.
+import { fieldNameOrder } from "./check_obj_shape"
+import { nomErasedTyIx } from "./check_ty_rep"
+import { T, TyObj, tyAt } from "./check_types"
+import { repRowId } from "./emit_rep"
+import { sTyIx } from "./emit_state"
+
+// Shape (`repRowId`) to the arm type its rows lead with.
+let armLeadArm: {[i32]: i32} = Map()
+// Shapes asked to lead two arms, or lifted to a record that is not their lead arm: no lead,
+// counted as the conflict set.
+// The cause: 1 two arms, 2 a lift to a record that is not the arm, 3 itself a union arm.
+let armLeadConflict: {[i32]: i32} = Map()
+
+export function armLeadReset() {
+  armLeadArm = Map()
+  armLeadConflict = Map()
+  armLeadIsArm = Map()
+  armMisarmed = Map()
+  return 0
+}
+
+// Test-only: with the lead off every shape keeps name order, the heap-prefix layout the arm-set
+// shadow's firing control needs.
+let armLeadOff = false
+
+export function armLeadOffSet(v: i32) {
+  armLeadOff = v != 0
+  return 0
+}
+
+// Notes that a record of static type `st` is delivered at union arm `arm`.
+export function armLeadNote(st: i32, arm: i32) {
+  if armLeadOff { return 0 }
+  const key = armLeadKey(st)
+  if key < 0 || arm < 0 || repRowId(arm) == key { return 0 }
+  if armLeadConflict.has(key) { return 0 }
+  const prev = armLeadArm[key] ?? -1
+  if prev < 0 {
+    armLeadArm[key] = arm
+  } else if repRowId(prev) != repRowId(arm) {
+    armLeadConflict[key] = 1
+    armLeadArm.delete(key)
+  }
+  return 0
+}
+
+// Declines the lead of record type `src`'s shape when the checker lifted it to record `dst` with
+// no conversion, and `dst` is not its lead arm: its rows must keep `dst`'s fields first.
+export function armLeadLiftNote(src: i32, dst: i32) {
+  const key = armLeadKey(src)
+  const lead = if key < 0 { -1 } else { armLeadArm[key] ?? -1 }
+  if lead < 0 || repRowId(lead) == armLeadKey(dst) { return 0 }
+  armLeadConflict[key] = 2
+  armLeadArm.delete(key)
+  return 0
+}
+
+// Shapes that are themselves a union's record arm.
+let armLeadIsArm: {[i32]: boolean} = Map()
+
+// Notes record type `m` as some union's arm: its variant row keeps name order, so its own struct
+// rows lead with no arm.
+export function armLeadArmNote(m: i32) {
+  const key = armLeadKey(m)
+  if key >= 0 { armLeadIsArm[key] = true }
+  return 0
+}
+
+// Moves every led shape that is itself an arm to the conflict set.
+export function armLeadSettle() {
+  const drop: i32[] = []
+  for key in armLeadArm.keys() {
+    if armLeadIsArm.has(key) { drop.push(key) }
+  }
+  for key in drop {
+    armLeadConflict[key] = 3
+    armLeadArm.delete(key)
+  }
+  return 0
+}
+
+// Whether record type `ty`'s shape is in the conflict set, its rows left at name order.
+export function armLeadConflictOf(ty: i32): boolean {
+  const key = armLeadKey(ty)
+  return key >= 0 && armLeadConflict.has(key)
+}
+
+// Union registry rows a conflict-set record is boxed into under an arm the union's rule does not
+// assign it, to the type name a refusal names: an `is` over one answers by the heap, not the rule.
+let armMisarmed: {[i32]: string} = Map()
+
+export function armMisarmedNote(unionRow: i32, what: string) {
+  if unionRow >= 0 && !armMisarmed.has(unionRow) {
+    armMisarmed[unionRow] = what
+  }
+  return 0
+}
+
+// The record type name a test over union registry row `unionRow` cannot answer by its rule for,
+// or "".
+export function armMisarmedOf(unionRow: i32): string {
+  return if unionRow < 0 { "" } else { armMisarmed[unionRow] ?? "" }
+}
+
+// How many shapes are in the conflict set for cause `cause` (1, 2 or 3; 0 for all).
+export function armLeadConflictCount(cause: i32) {
+  if cause == 0 { return armLeadConflict.length }
+  let n = 0
+  for k in armLeadConflict.keys() {
+    if (armLeadConflict[k] ?? 0) == cause { n = n + 1 }
+  }
+  return n
+}
+
+// The arm record type `ty`'s rows lead with, or -1.
+export function armLeadOf(ty: i32): i32 {
+  const key = armLeadKey(ty)
+  return if key < 0 { -1 } else { armLeadArm[key] ?? -1 }
+}
+
+// The arm the rows of struct row `si`'s type lead with, or -1.
+export function armLeadOfRow(si: i32): i32 {
+  return if si < 0 || si >= sTyIx.length { -1 } else { armLeadOf(sTyIx[si]) }
+}
+
+// The layout order of a row of type `ty` with fields `names`: its lead arm's fields first, in the
+// arm's own row order, then the rest by name; by name alone when the type leads with no arm.
+export function rowFieldOrder(names: string[], ty: i32): i32[] {
+  return rowFieldOrderAt(names, ty, [])
+}
+
+// `path` holds the shapes whose lead arms led here; a revisit is a cycle and keeps name order.
+function rowFieldOrderAt(names: string[], ty: i32, path: i32[]): i32[] {
+  const key = armLeadKey(ty)
+  if key < 0 || armLeadOnPath(path, key) { return fieldNameOrder(names) }
+  const arm = armLeadOf(ty)
+  if arm < 0 || !(tyAt(arm) is TyObj) { return fieldNameOrder(names) }
+  const a = tyAt(arm)
+  if !(a is TyObj) { return fieldNameOrder(names) }
+  const lead: string[] = []
+  path.push(key)
+  for i in rowFieldOrderAt(a.objFieldNames, arm, path) {
+    lead.push(a.objFieldNames[i])
+  }
+  path.pop()
+  const ord: i32[] = []
+  const taken: boolean[] = []
+  for n in names { taken.push(false) }
+  for ln in lead {
+    let j = 0
+    while j < names.length {
+      if !taken[j] && names[j] == ln {
+        ord.push(j)
+        taken[j] = true
+      }
+      j = j + 1
+    }
+  }
+  for j in fieldNameOrder(names) {
+    if !taken[j] { ord.push(j) }
+  }
+  return ord
+}
+
+// The order-free shape id of record type `ty`, a nominal brand erased; -1 for no record.
+function armLeadKey(ty: i32): i32 {
+  if ty < 0 || ty >= T.tys.length { return -1 }
+  const b = nomErasedTyIx(ty)
+  if b < 0 || b >= T.tys.length || !(tyAt(b) is TyObj) { return -1 }
+  return repRowId(b)
+}
+
+function armLeadOnPath(path: i32[], key: i32): boolean {
+  for k in path {
+    if k == key { return true }
+  }
+  return false
+}

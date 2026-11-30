@@ -1,4 +1,5 @@
-import { armSetBuild } from "./emit_arm_set"
+import { armLeadOfRow } from "./emit_arm_lead"
+import { armLeadBuild, armSetBuild } from "./emit_arm_set"
 import { regionsReset } from "./binding_regions"
 import { unionInstNote } from "./check_union_inst"
 import { instVecDeliveryClose } from "./check_bind_adopt"
@@ -40,6 +41,7 @@ import { lamChainSnap } from "./check_lam_chain"
 import { recordRowClassOf, recordRowsRun } from "./record_rows"
 import { fvaMakerCallRows } from "./check_assignable"
 import {
+  gIrPrebuild,
   irClaimConstCell,
   irClaimEqHelp,
   irClaimFn,
@@ -49,6 +51,8 @@ import {
   irDeclineAt,
   irDeclineRefusalFor,
   irDeclinedFor,
+  irPrebuildFn,
+  irPrebuildReset,
   irShadowBegin,
 } from "./ir_build"
 import { irInitProgressHook, irStartPrologueHook } from "./ir_lower"
@@ -174,6 +178,7 @@ import {
   repNodeOfTy,
   repNodeScalarMask,
   repReset,
+  repRowId,
   repShadowSweep,
   repTyIsVariant,
   repVariantShapesPrime,
@@ -5064,6 +5069,8 @@ function elabPrepareRun(rootIx: i32) {
   // Before any emit rewrite mints a node the write index does not cover.
   mfrLitsRun()
   canonShowCanon()
+  // Before any row is minted: each record shape's lead arm decides its rows' field order.
+  armLeadBuild()
 }
 
 function emitProgramRun(rootIx: i32) {
@@ -5452,7 +5459,31 @@ function structSuperPick(c: i32): i32 {
   }
   const arm = armSuperOf(c, bestLen)
   if arm >= 0 { best = arm }
+  // A row whose shape leads with a union arm takes that arm's row, not the longest prefix.
+  const lead = armLeadRowOf(c)
+  if lead >= 0 && lead != c && structRowIsProperPrefix(lead, c) { best = lead }
   return best
+}
+
+// The row among `c`'s prefix candidates and arm rows whose shape is the arm `c`'s type leads with
+// (`armLeadOfRow`), or -1.
+function armLeadRowOf(c: i32): i32 {
+  const arm = armLeadOfRow(c)
+  if arm < 0 || c >= sFieldStart.length || sFieldCount[c] == 0 { return -1 }
+  const key = repRowId(arm)
+  const cands = structPrefixCands(c, sNames.length)
+  for r in armRowsByFirst[sFieldNames[sFieldStart[c]]] ?? [] { cands.push(r) }
+  for r in cands {
+    if (
+      r != c
+      && r < sTyIx.length
+      && sTyIx[r] >= 0
+      && repRowId(sTyIx[r]) == key
+    ) {
+      return r
+    }
+  }
+  return -1
 }
 
 // Marks every union member record's heap as carrying the variant id, then every heap joined to
@@ -7223,6 +7254,32 @@ function fnAddrTakenRuns(n: i32): i32 {
   return runs
 }
 
+// W1a's shadow: every function's IR built before any body is written, each in the build context
+// `emitFuncCode` enters for it (its instance types, minted literals, env cache and locals).
+function prebuildFns(n: i32) {
+  irPrebuildReset()
+  let ci = 0
+  while ci < n {
+    const fnIx = fnStmts[ci]
+    if nodeAt(fnIx) is FuncDecl {
+      emitCurFnIx = fnIx
+      emitCurFnPos = ci
+      arrLitMintTrees([fnIx], true)
+      nodeTyInstEnter(fnIx)
+      envCacheOpen(ci)
+      // The builder reads the locals' slots, so they are part of its context.
+      if paramValtypeFloor(fnIx) >= 0 && buildLocals(fnIx) >= 0 {
+        irPrebuildFn(fnIx, ci)
+      }
+    }
+    ci = ci + 1
+  }
+  // No body has been emitted yet, so the cursor goes back to the program reset's -1.
+  emitCurFnIx = -1
+  emitCurFnPos = -1
+  return 0
+}
+
 // The code section's payload: one size-prefixed body per function, in index order, then (if
 // any) the synthetic start function's body, the `__log__` decoder's, and the helper bodies last
 // (in helper-index order). Separate from the framing below because the element section is
@@ -7244,6 +7301,7 @@ function buildCodePayload(
   ropePush(codePayload, countHead)
   const rowsAt = emitFnSpanStart.length
   dfeArm()
+  if gIrPrebuild == 1 { prebuildFns(n) }
   // Each entry renders into a buffer of its own and joins the payload as one chunk, so no
   // buffer holds more than one function (D1976). `rows` marks the span rows the entry is
   // about to bank, entry-relative until `placeCodeEntry` moves them onto the payload.

@@ -3,19 +3,24 @@
 # compiles and runs it, the oracle grades it, and fnval_report.ts groups what does not agree by axis
 # tuple.
 #
-#   scripts/oracle/fnval-check.sh [--set pairwise|all|none] [--compose N] [--seed S] [--keep DIR]
-#                                 [--gate] [--write-baseline] [--nightly]
+#   scripts/oracle/fnval-check.sh [--gen fnval|inst] [--set pairwise|all|none] [--compose N]
+#                                 [--seed S] [--keep DIR] [--gate] [--write-baseline] [--nightly]
+#
+# `--gen inst` runs scripts/oracle/gen_inst.ts (generic instances and union delivery) instead of
+# gen_fnval.ts (function values); it has no `--compose`, and no gate row yet.
 #
 # Without `--gate` it reports and exits 0. `--gate` is the gate.sh row, rep-fuzz-check.sh's
 # contract over the axis tuples: the failing cells known/ does not track, as `CLASS<TAB>tuple`,
 # must EQUAL scripts/oracle/fnval-baseline.txt. A NEW line is a regression, a STALE one a fix to
 # graduate. Only REJECT (an emit refusal) may be baselined: a MISMATCH, TRAP or INVALID-WASM is a
-# clause-1 find, filed and tracked in known/ or fixed. A CHECK cell (a check refusal of a
-# program the oracle runs) is not baselined; their share is capped at FNVAL_CHECK_MAX_PCT.
+# find, filed and tracked in known/ or fixed; a PARSE (a cell that does not parse) or GENERATOR
+# (one both sides refuse) is a template fault, fixed in the generator. A CHECK cell (a check
+# refusal of a program the oracle runs) is not baselined; their share is capped at
+# FNVAL_CHECK_MAX_PCT.
 # `--write-baseline` rewrites the baseline from this run, refusing while an unsound line is new.
 # `--nightly` (fuzz-nightly.yml, with `--set all --compose N --seed S`) has no baseline: it fails on
-# a MISMATCH, TRAP or INVALID-WASM cell known/ does not track, or on a shape rule matching past
-# max(2n, n + 4) of its last reading `n`, and reports the rest.
+# a MISMATCH, TRAP, INVALID-WASM, GENERATOR or PARSE cell known/ does not track, or on a shape rule
+# matching past max(2n, n + 4) of its last reading `n`, and reports the rest.
 # Exit 0 green, 1 red, 2 on setup failure. Requires a fresh seed (scripts/refresh-compiler.sh).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -25,6 +30,7 @@ KEEP=""
 GATE=0
 WRITE=0
 NIGHTLY=0
+GEN=fnval
 COMPOSE=0
 GSEED=1
 while [ $# -gt 0 ]; do
@@ -34,6 +40,7 @@ while [ $# -gt 0 ]; do
     --gate) GATE=1; shift ;;
     --write-baseline) GATE=1; WRITE=1; shift ;;
     --nightly) NIGHTLY=1; shift ;;
+    --gen) GEN="$2"; shift 2 ;;
     --compose) COMPOSE="$2"; shift 2 ;;
     --seed) GSEED="$2"; shift 2 ;;
     *) echo "unknown arg: $1"; exit 2 ;;
@@ -61,16 +68,20 @@ WORK="${KEEP:-$(mktemp -d)}"
 [ -n "$KEEP" ] || trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/cases" "$WORK/out"
 
-deno run -A scripts/oracle/gen_fnval.ts "$WORK/cases" --set "$SET" --compose "$COMPOSE" --seed "$GSEED" || exit 2
+case "$GEN" in
+  fnval) deno run -A scripts/oracle/gen_fnval.ts "$WORK/cases" --set "$SET" --compose "$COMPOSE" --seed "$GSEED" || exit 2 ;;
+  inst) deno run -A scripts/oracle/gen_inst.ts "$WORK/cases" --set "$SET" || exit 2 ;;
+  *) echo "fnval: --gen wants fnval or inst, got $GEN"; exit 2 ;;
+esac
 find "$WORK/cases" -maxdepth 1 -name '*.vl' -print0 | sort -z \
   | xargs -0 -n 2000 "$VL" run --batch --out-dir "$WORK/out" --compiler "$SEED_WASM" >/dev/null \
   || { echo "fnval: vl run --batch failed"; exit 2; }
 deno run -A scripts/oracle/oracle.ts diff "$WORK/cases" "$WORK/out" --json "$WORK/verdicts.jsonl" >/dev/null
 deno run -A scripts/oracle/fnval_report.ts "$WORK/cases" "$WORK/out" "$WORK/verdicts.jsonl" \
-  --tsv "$WORK/failing.tsv" --classes "$WORK/classes.tsv" | tee "$WORK/report.txt"
+  --tsv "$WORK/failing.tsv" --classes "$WORK/classes.tsv" --gen "$GEN" | tee "$WORK/report.txt"
 [ "${PIPESTATUS[0]}" = 0 ] || exit 2
 if [ "$NIGHTLY" = 1 ]; then
-  unsound=$(grep -E $'^(MISMATCH|TRAP|INVALID-WASM)\t' "$WORK/classes.tsv" || true)
+  unsound=$(grep -E $'^(MISMATCH|TRAP|INVALID-WASM|GENERATOR|PARSE)\t' "$WORK/classes.tsv" || true)
   echo "fnval nightly: composition seed $GSEED, $(grep -c . "$WORK/classes.tsv" || true) failing cell(s) known/ does not track"
   rc=0
   if [ -n "$unsound" ]; then
@@ -89,7 +100,7 @@ if [ "$NIGHTLY" = 1 ]; then
 fi
 [ "$GATE" = 1 ] || exit 0
 
-total=$(find "$WORK/cases" -maxdepth 1 -name 'fv_*.vl' | wc -l)
+total=$(find "$WORK/cases" -maxdepth 1 \( -name 'fv_*.vl' -o -name 'gi_*.vl' \) | wc -l)
 checks=$(grep -c $'^CHECK\t' "$WORK/classes.tsv" || true)
 grep -v $'^CHECK\t' "$WORK/classes.tsv" > "$WORK/now.tsv" || true
 if [ "$WRITE" = 1 ]; then

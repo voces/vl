@@ -229,7 +229,7 @@ function distilled(args: string[]): number {
   const t0 = Date.now();
   const rows: Row[] = [];
   for (const sub of ["cells", "named"]) {
-    const man = JSON.parse(Deno.readTextFileSync(`${root}/${sub}/manifest.json`)).expect as Record<string, string>;
+    const man = cellExpect(`${root}/${sub}`);
     for (const cell of Object.keys(man).sort()) {
       if (only && !cell.startsWith(only)) continue;
       if (budget && Date.now() - t0 > budget) {
@@ -325,15 +325,29 @@ async function recording(args: string[]): Promise<number> {
 
 function sigOf(r: Row): string { return `${r.cell}\t${r.verdict}\t${r.sig ?? ""}`; }
 
+// Each cell's expected stdout in a distilled directory, as scripts/lib/corpus.vl's `cellExpect`
+// reads it: `manifest.json`'s `expect` map, and each `<cell>.out` with its one trailing newline dropped.
+function cellExpect(dir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  try {
+    Object.assign(out, JSON.parse(Deno.readTextFileSync(`${dir}/manifest.json`)).expect ?? {});
+  } catch { /* no manifest */ }
+  try {
+    for (const e of Deno.readDirSync(dir)) {
+      if (!e.isFile || !e.name.endsWith(".out") || e.name.startsWith(".")) continue;
+      const t = Deno.readTextFileSync(`${dir}/${e.name}`).replace(/\r\n/g, "\n");
+      out[e.name.slice(0, -4)] = t.endsWith("\n") ? t.slice(0, -1) : t;
+    }
+  } catch { /* no directory */ }
+  return out;
+}
+
 // Every distilled cell's expected stdout, keyed by its path from the checkout root.
 export function distilledExpectations(): Map<string, string> {
   const m = new Map<string, string>();
   const root = "scripts/silent-sweep/distilled";
   for (const sub of ["cells", "named"]) {
-    try {
-      const man = JSON.parse(Deno.readTextFileSync(`${root}/${sub}/manifest.json`)).expect as Record<string, string>;
-      for (const [cell, want] of Object.entries(man)) m.set(`${root}/${sub}/${cell}.vl`, want);
-    } catch { /* no manifest: no expectations */ }
+    for (const [cell, want] of Object.entries(cellExpect(`${root}/${sub}`))) m.set(`${root}/${sub}/${cell}.vl`, want);
   }
   return m;
 }
