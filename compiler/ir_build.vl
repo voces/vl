@@ -2,7 +2,6 @@ import { irDce } from "./ir_dce"
 import { irRecSroa } from "./ir_rec_sroa"
 import { irBce } from "./ir_bce"
 import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
-import { LazyRows, fbLazyRowsPut, fbLazyRowsTake } from "./emit_bytes"
 import { UNROLL_COPIES, UnrollFact, irUnrollFact } from "./ir_unroll"
 import { cgNoteLegacy, cgRecord, cgReset, cgSeal } from "./ir_callgraph"
 import {
@@ -1296,10 +1295,8 @@ function factsAgree(fnPos: i32, n: i32) {
 }
 
 // Each function's IR, built, passed, verified and compacted before any body is written, by
-// `fnStmts` slot (`irPrebuildFn`); the list-index frame rows its build opened; and, for one the
-// prebuild did not keep, why its claim declines.
+// `fnStmts` slot (`irPrebuildFn`), and, for one the prebuild did not keep, why its claim declines.
 let preKept: {[i32]: IrFn} = Map()
-let preRows: {[i32]: LazyRows} = Map()
 let preDecl: {[i32]: PreDecline} = Map()
 
 // A prebuild that declined: the builder's miss and the node it names, a legacy helper's refusal
@@ -1316,15 +1313,14 @@ type PreDecline = {
 
 export function irPrebuildReset() {
   preKept = Map()
-  preRows = Map()
   preDecl = Map()
   return 0
 }
 
 // Builds function `fnIx` (slot `fnPos`) in the frame `fnFrameLayout` laid out, runs its passes and
-// the verifier, and keeps the compacted IR its claim lowers. A unit that declines closes its scope
-// as a fallback, so nothing it interned stays, and its claim replays the decline.
-export function irPrebuildFn(fnIx: i32, fnPos: i32) {
+// the verifier, and keeps the compacted IR its claim lowers; answers whether it kept it. A unit that
+// declines closes its scope as a fallback, so nothing it interned stays, and its claim replays it.
+export function irPrebuildFn(fnIx: i32, fnPos: i32): boolean {
   const s = claimScopeBegin()
   const gen = repNodeGen()
   const minted = synthMintCount()
@@ -1348,8 +1344,6 @@ export function irPrebuildFn(fnIx: i32, fnPos: i32) {
     irCompact(ib)
     if !irIsLeaf(fnPos) && gIrGraph != 1 { irCompactNonLeaf(ib) }
     preKept[fnPos] = ib
-    const rows = fbLazyRowsTake()
-    if rows != null { preRows[fnPos] = rows }
   } else {
     preDecl[fnPos] = {
       pdBuilt: built,
@@ -1362,7 +1356,7 @@ export function irPrebuildFn(fnIx: i32, fnPos: i32) {
     }
   }
   claimScopeEnd(s, ok)
-  return 0
+  return ok
 }
 
 // The claim of the function at `fnIx` (slot `fnPos`): its kept IR lowered, or its prebuild's
@@ -1396,14 +1390,11 @@ function claimFn(fnIx: i32, fnPos: i32, out: u8[]): boolean {
   return false
 }
 
-// The claim of slot `fnPos` from the IR its prebuild kept, lowered from the frame rows its build
-// opened; the claim is the IR's last reader, so the tables let go of it.
+// The claim of slot `fnPos` from the IR its prebuild kept, in the frame rows its build opened
+// (`emitFuncCode` reopens them); the claim is the IR's last reader, so the table lets go of it.
 function claimKept(fnIx: i32, fnPos: i32, kept: IrFn, out: u8[]): boolean {
   ib = kept
-  const rows = preRows[fnPos]
-  if rows != null { fbLazyRowsPut(rows) }
   preKept.delete(fnPos)
-  preRows.delete(fnPos)
   declinePending(fnIx, "", "this function")
   const why = irLowerClaim(ib, globalCtxOf(fnPos), fnPos, out)
   for r in irLowerRowFitsTake() { count(r) }

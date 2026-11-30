@@ -671,6 +671,7 @@ import {
   wStray,
 } from "./emit_state"
 import {
+  LazyRows,
   emitFail,
   emitFailAt,
   fbArrayNewDefault,
@@ -695,6 +696,8 @@ import {
   fbI32Const,
   fbI64Const,
   fbImmutI32Field,
+  fbLazyRowsPut,
+  fbLazyRowsTake,
   fbLocalGet,
   fbMutRefNullField,
   fbPushRetExtra,
@@ -1223,9 +1226,9 @@ function envCacheOpen(fnPos: i32) {
   return 0
 }
 
-// A function's local registry as its prebuild left it (`collectLocals`, then its build), an empty
-// map held as null, and the declared-locals count its frame was laid out from, kept until the
-// function is emitted.
+// A function's local registry as its prebuild leaves it (`collectLocals`, then its build), an empty
+// map held as null, the declared-locals count its frame layout reads, and, for a unit the prebuild
+// kept, the list-index frame rows its build opened, which its kept IR's slots name.
 type LocalFrame = {
   lfNLocals: i32,
   lfIsRef: VKind[],
@@ -1238,11 +1241,12 @@ type LocalFrame = {
   lfUnset: i32[],
   lfByNode: i32[],
   lfDeclSlotByNode: {[i32]: i32} | null,
+  lfRows: LazyRows | null,
 }
 
 let preFrames: {[i32]: LocalFrame} = Map()
 
-function localFrameTake(nLocals: i32): LocalFrame {
+function localFrameTake(nLocals: i32, kept: boolean): LocalFrame {
   const f: LocalFrame = {
     lfNLocals: nLocals,
     lfIsRef: localIsRef,
@@ -1255,6 +1259,7 @@ function localFrameTake(nLocals: i32): LocalFrame {
     lfUnset: localUnset,
     lfByNode: localByNode,
     lfDeclSlotByNode: if declSlotByNode.length > 0 { declSlotByNode } else { null },
+    lfRows: if kept { fbLazyRowsTake() } else { null },
   }
   return f
 }
@@ -1343,7 +1348,9 @@ function emitFuncCode(out: u8[], fnIx: i32, fnPos: i32) {
     // A function the prebuild reached reopens the registry it left; any other collects it now.
     const lf = preFrames[fnPos]
     let nLocals = -1
+    let rows: LazyRows | null = null
     if lf != null {
+      rows = lf.lfRows
       preFrames.delete(fnPos)
       fnFrameCursor(fnIx, fnPos)
       localFramePut(lf)
@@ -1353,6 +1360,7 @@ function emitFuncCode(out: u8[], fnIx: i32, fnPos: i32) {
       if nLocals < 0 { return -1 }
     }
     fnFrameLayout(fn, fnIx, fnPos, nLocals)
+    if rows != null { fbLazyRowsPut(rows) }
     // A function the IR claims has its code entry written by the lowering, in the frame laid out
     // above, and legacy's body lowering does not run. A function under the box-dst shadow (which
     // instruments legacy) stays legacy's.
@@ -7321,8 +7329,7 @@ function prebuildFns(n: i32) {
       const nLocals = fnFrameFirst(fnIx, ci)
       if nLocals >= 0 {
         fnFrameLayout(fn, fnIx, ci, nLocals)
-        irPrebuildFn(fnIx, ci)
-        preFrames[ci] = localFrameTake(nLocals)
+        preFrames[ci] = localFrameTake(nLocals, irPrebuildFn(fnIx, ci))
         fbEndFunc()
       }
     }
