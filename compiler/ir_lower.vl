@@ -1125,7 +1125,10 @@ let lwRowOpenAt: {[i32]: i32} = Map()
 let lwRowOpenTemp: {[i32]: i32} = Map()
 
 export function irLMiss(why: string) {
-  if lwMiss == "" { lwMiss = why }
+  if lwMiss == "" {
+    lwMiss = why
+    localRun()
+  }
   return 0
 }
 
@@ -1722,6 +1725,8 @@ function markRuns(f: IrFn, b: i32[], inherit: boolean, outer: i32) {
     }
     const run = if outer >= 0 { outer } else { b[i] }
     const full = lwFullRuns.has(run)
+    // Stack first: a statement takes locals only once its stack lowering missed (`localRun`).
+    const stack = !lwLocalRuns.has(run)
     let stop = -1
     let x = i
     while x <= j && stop < 0 {
@@ -1730,7 +1735,9 @@ function markRuns(f: IrFn, b: i32[], inherit: boolean, outer: i32) {
     }
     x = i
     while x <= j {
-      const deep = inherit || stop >= 0 && (x < stop || full && x == stop)
+      const deep = inherit
+        || stack
+        || stop >= 0 && (x < stop || full && x == stop)
       markDeep(f, b[x], deep, run)
       if x == stop && b[x] < lwStackStmtAt.length { lwStackStmtAt[b[x]] = true }
       x = x + 1
@@ -1781,6 +1788,36 @@ function stagesLeads(n: IrNode): boolean {
   return n is SIf && n.siOut >= 0 || n is SCoalBox
 }
 
+// The outermost statements whose stack lowering missed, which take locals on the next try.
+let lwLocalRuns: {[i32]: boolean} = Map()
+// By value on the live stack, the outermost statement that left it there.
+let lwLiveRun: {[i32]: i32} = Map()
+
+// Whether node `id`'s outermost statement has moved to locals (`localRun`).
+function stmtLocal(id: i32): boolean {
+  return id < lwOuterRunOf.length && lwLocalRuns.has(lwOuterRunOf[id])
+}
+
+// Moves the outermost statement of the node being lowered to locals for the next try, where its
+// stack lowering missed: temps stay on the stack wherever its order carries them.
+function localRun() {
+  if !IR_TEMPS_AS_LOCALS || lwCurNode < 0 || lwCurNode >= lwOuterRunOf.length {
+    return 0
+  }
+  localMark(lwOuterRunOf[lwCurNode])
+  // A value left waiting on the stack by an earlier statement moves with it.
+  for v in lwLive { localMark(lwLiveRun[v] ?? -1) }
+  return 0
+}
+
+function localMark(r: i32) {
+  if r >= 0 && !lwLocalRuns.has(r) {
+    lwLocalRuns[r] = true
+    lwFullFresh = true
+  }
+  return 0
+}
+
 // Escalates the outermost statement of the node being lowered (`lwFullRuns`) for the next try:
 // only a statement whose live take fails pays, through `tempsRetry` (D18105's debt).
 function escalateRun() {
@@ -1788,7 +1825,8 @@ function escalateRun() {
     return 0
   }
   const r = lwOuterRunOf[lwCurNode]
-  if r >= 0 && !lwFullRuns.has(r) {
+  // A statement still on the stack takes locals first (`localRun`).
+  if r >= 0 && lwLocalRuns.has(r) && !lwFullRuns.has(r) {
     lwFullRuns[r] = true
     lwFullFresh = true
   }
@@ -2359,6 +2397,9 @@ function livePush(v: i32) {
     return 0
   }
   lwStackVal[v] = true
+  if IR_TEMPS_AS_LOCALS && lwCurNode >= 0 && lwCurNode < lwOuterRunOf.length {
+    lwLiveRun[v] = lwOuterRunOf[lwCurNode]
+  }
   lwLive.push(v)
   lwLiveEnd.push(wPos())
   return 0
@@ -7116,7 +7157,14 @@ function body(b0: i32[], tail0: boolean, out0: i32, keepTop: boolean): i32[] {
     fif.pop()
     fk.pop()
     if ifId >= 0 {
+      // The `if` closes on the stack while its whole statement is there; a statement moved to
+      // locals (`localRun`) closes it into its local.
+      lwStackStmt = ifId < lwStackStmtAt.length
+        && lwStackStmtAt[ifId]
+        && !stmtLocal(ifId)
+      lwCurNode = ifId
       ifClose(ifId, k, fp[top - 1])
+      lwStackStmt = false
       spanClose(ifId)
       fi[top - 1] = fi[top - 1] + 1
     }
@@ -9250,6 +9298,13 @@ type LwFrame = {
   lfVarHeaps: i32[],
   lfRepHeaps: {[i32]: {[i32]: i32}},
   lfSlotHeaps: i32[],
+  lfStackStmtAt: boolean[],
+  lfOuterRunOf: i32[],
+  lfStagesDeep: i32[],
+  lfFullRuns: {[i32]: boolean},
+  lfLocalRuns: {[i32]: boolean},
+  lfFullFresh: boolean,
+  lfLiveRun: {[i32]: i32},
 }
 
 function lwSave(): LwFrame {
@@ -9295,6 +9350,13 @@ function lwSave(): LwFrame {
     lfVarHeaps: lwVarHeaps,
     lfRepHeaps: lwRepHeaps,
     lfSlotHeaps: lwSlotHeaps,
+    lfStackStmtAt: lwStackStmtAt,
+    lfOuterRunOf: lwOuterRunOf,
+    lfStagesDeep: lwStagesDeep,
+    lfFullRuns: lwFullRuns,
+    lfLocalRuns: lwLocalRuns,
+    lfFullFresh: lwFullFresh,
+    lfLiveRun: lwLiveRun,
   }
   return f
 }
@@ -9341,6 +9403,13 @@ function lwRestore(f: LwFrame) {
   lwVarHeaps = f.lfVarHeaps
   lwRepHeaps = f.lfRepHeaps
   lwSlotHeaps = f.lfSlotHeaps
+  lwStackStmtAt = f.lfStackStmtAt
+  lwOuterRunOf = f.lfOuterRunOf
+  lwStagesDeep = f.lfStagesDeep
+  lwFullRuns = f.lfFullRuns
+  lwLocalRuns = f.lfLocalRuns
+  lwFullFresh = f.lfFullFresh
+  lwLiveRun = f.lfLiveRun
   return 0
 }
 
@@ -9365,9 +9434,19 @@ export function irLowerFragment(
   lwTempKeptOuter.push(lwTempKept)
   lwTempKept = []
   lwTempWriting.push(-1)
+  // The fragment's statements are marked as a claimed function's are (`lwSave` keeps the marks
+  // of the function whose lowering it interrupts).
+  if IR_TEMPS_AS_LOCALS {
+    lwFullRuns = Map()
+    lwLocalRuns = Map()
+    lwLiveRun = Map()
+    lwFullFresh = false
+    markStackStmts(f)
+  }
   lwReset(f, ctx, cur)
   fragmentBody(f.irBody, out)
   while tempsRetry() {
+    if IR_TEMPS_AS_LOCALS { markStackStmts(f) }
     while cur.length > at { cur.pop() }
     while dfeCallee.length > callees0 { dfeCallee.pop() }
     ctrlDepth = depth0
@@ -9468,6 +9547,8 @@ export function irLowerClaim(
     emitFail("emitProgram: test claim refusal before the body")
   }
   lwFullRuns = Map()
+  lwLocalRuns = Map()
+  lwLiveRun = Map()
   lwFullFresh = false
   if IR_TEMPS_AS_LOCALS {
     keepTailCallTemps(f)
