@@ -169,6 +169,11 @@ outcome, a suspicion that a family exists that nothing has named yet. Then re-di
 vl run scripts/silent-sweep/distilled/redistil.vl
 ```
 
+Re-distil only with the covering snapshots the classes were formed from; a single new snapshot
+is graded by `regress.vl`, not re-distilled (coordinator ruling, 2026-11-30). More snapshots only
+split classes, so a block's representatives never fall unless fewer were read: `redistil.vl`
+refuses such a block, and `--allow-fewer` is the deliberate override.
+
 The corpus is only as good as the history it was collapsed from. A change in a genuinely
 untouched area could split a class that all 19 compilers agreed on; leave-one-out scored 0
 misses in 17 trials, which is strong evidence and not a proof — and D272 is the instance where
