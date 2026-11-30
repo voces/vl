@@ -133,6 +133,12 @@ const PROBES: Record<string, string> = {
     CHECKED,
     "",
   ].join("\n"),
+  "n4-ice.vl": [
+    "//! run-rc: 1",
+    "//! run-err: Error: emit error\\n@F@:1:1: internal compiler error: a lead below a statement no stage holds (a site)\\n",
+    CHECKED,
+    "",
+  ].join("\n"),
   "q-scenery.vl": [
     "//! run-rc: 1",
     "//! run-err: Error: emit error  \\nChecked 3 files, no errors.\\nFound 2 errors.\\n[ERROR]:\\nfoo.vl:1:2:   the real cause\\n",
@@ -177,6 +183,7 @@ const RED = [
   "n-trap-inv.vl",
   "n2-trap-program.vl",
   "n3-trap-banner.vl",
+  "n4-ice.vl",
   "q-scenery.vl",
   "r-live.vl",
   "s-drift.vl",

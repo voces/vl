@@ -35,6 +35,7 @@ const VERDICTS = [
   "emit refuses",
   "SILENT",
   "COMPILER TRAP",
+  "COMPILER FAULT",
   "TRAP (program)",
   "TIMEOUT",
 ];
