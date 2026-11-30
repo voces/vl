@@ -1,5 +1,56 @@
 # INST I2: the acceptance list from I1b's measurement (2026-11-30)
 
+## The headline risk: 96 reads where two instances answer differently
+
+At 96 reads, in 37 `tests/cases` programs, the per-frame elaboration read has two instances that
+both answer, and they answer differently: the frame's own (`INST_FRAME`) and the instance an
+argument's callee reaches (`INST_ARG_CALLEE`, D17679). Today the frame's wins wherever it answers.
+All 37 print their pinned output, and none is on the oracle's known lists, so **the frame key's
+answer is the oracle's**.
+
+A probe seed that prefers the callee key wherever it answers (every such read, not only these 96)
+breaks **25 of the 37** with a loud emit reject (`tag dispatch lambda arm`, `narrowed read`); the
+other 12 print the same. I2's reader must take the frame's instance where both answer. The 37, with
+`*` marking the 25 that break under the callee key:
+
+- `tests/cases/arrays/spread-source-retag-positions.vl` *
+- `tests/cases/closures/captured-cell-outer-body-hole-lambda-i32-and-boolean.vl` *
+- `tests/cases/closures/captured-cell-shared-writer-hole-lambda-boolean-first.vl` *
+- `tests/cases/closures/captured-cell-shared-writer-hole-lambda-i32-and-boolean.vl` *
+- `tests/cases/closures/captured-cell-shared-writer-hole-lambda-i32-and-literal-union.vl` *
+- `tests/cases/closures/captured-cell-shared-writer-hole-lambda-i32-and-string.vl` *
+- `tests/cases/closures/captured-cell-shared-writer-hole-lambda-no-seed-call.vl` *
+- `tests/cases/closures/cell-lambda-members-const-seed-generic.vl` *
+- `tests/cases/closures/fn-choice-bound-as-callback.vl` *
+- `tests/cases/closures/generic-lambda-written-let-called-in-two-instances.vl` *
+- `tests/cases/closures/held-closure-at-open-rep-in-instance-positions.vl` *
+- `tests/cases/closures/hole-lambda-calls-nested-generic-of-its-own-frame-positions.vl` *
+- `tests/cases/closures/list-of-lists-literal-of-hole-fn-mapped-by-named-callback.vl`
+- `tests/cases/closures/per-instance-lambda-cell-written-in-nested-fn.vl` *
+- `tests/cases/closures/per-instance-lambda-written-in-instance-body-read-in-closure.vl` *
+- `tests/cases/closures/two-lambda-written-let-in-two-instances.vl` *
+- `tests/cases/conditionals/tail-if-field-assign-arm.vl` *
+- `tests/cases/functions/generic-fn-value-type-param-params-swapped-recursion.vl`
+- `tests/cases/functions/hole-param-forwarded-only-by-own-recursion.vl`
+- `tests/cases/functions/type-param-swapped-recursion-tagged-and-closure.vl`
+- `tests/cases/generics/capturing-const-lambda-to-two-type-params.vl`
+- `tests/cases/generics/capturing-hole-to-two-params-of-one-type.vl`
+- `tests/cases/generics/capturing-nested-generic-handed-to-type-parameter.vl` *
+- `tests/cases/generics/capturing-nested-hole-called-at-two-types.vl`
+- `tests/cases/generics/const-capturing-lambda-called-at-two-types.vl`
+- `tests/cases/generics/const-lambda-of-generic-encloser-called-at-two-types.vl`
+- `tests/cases/generics/hole-lambda-calls-per-instance.vl` *
+- `tests/cases/generics/hole-lambda-clone-after-instance-handed-to-two-params.vl`
+- `tests/cases/generics/lambda-array-param-into-generic-call.vl` *
+- `tests/cases/generics/lambda-comparator-into-generic-call.vl` *
+- `tests/cases/generics/mono-forwarded-annotation-pin.vl` *
+- `tests/cases/generics/nested-generic-tail-recursion-void.vl` *
+- `tests/cases/generics/recursion-at-same-type-runs.vl` *
+- `tests/cases/generics/recursive-generic-two-types.vl` *
+- `tests/cases/generics/recursive-generic-union-alias-self-call.vl`
+- `tests/cases/generics/value-call-callee-pinned-per-instance.vl` *
+- `tests/cases/objects/width-record-param-specialized-per-record-runs.vl`
+
 INST I1b first routed mono frame reads through `tyAtIn` with I2's arm order: a closed frame read
 stands, else the elaboration's closed record (no type variable), else its derivation, else the read.
 It moved only reads a frame leaves open: S0, 50,115 census rows. Hole functions' frames were left
