@@ -21,6 +21,24 @@ Coordinator, 2026-11-30, option 1:
   oracle's answer.
 - **D18078** waits for I2.
 
+## The elaboration read's instance sources (I1d)
+
+The per-frame elaboration read takes its instance from one of four sources (`inst_src.vl`), counted
+over answered reads on `distilled/cells`, `distilled/named` and `tests/cases`:
+
+| source | answered reads |
+| --- | --: |
+| `INST_FRAME`, the frame being read (its explicit instance) | 3,657,146 |
+| `INST_ROOT`, a read with no function | 472,964 |
+| `INST_OTHER_FN`, another function's frame, or a read before mono enters one | 131,688 |
+| `INST_ARG_CALLEE`, the instance an argument's callee reaches (D17679) | 9,159 |
+
+I2 decides whether `INST_OTHER_FN` and `INST_ROOT` callers pass their instance explicitly, if its
+census shows they answer differently once the reader switches (coordinator ruling). The census's
+`argcallee` column compares `INST_ARG_CALLEE`'s key with the frame's own key at every node a mono
+frame reads that has one: 76 take the same key, 291 another key that answers the same, **96 another
+key that answers differently**, and 3,480 one key with no answer.
+
 ## The list: 34 cases
 
 | outcome under the one-family flip | cases |
