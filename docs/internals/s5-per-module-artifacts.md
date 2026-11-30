@@ -714,7 +714,6 @@ and, with `--low-memory-unused`, `setLowMemoryUnused`. Eleven functions read the
 | `fbPeepholes` (`emit_bytes.vl`) | `gOptimized` | the writer folds a `local.set` read straight back into a `local.tee` | the pair stays, whose shape binaryen's loop hoisting and `optMultivalue` match |
 | `memAddrPlanWith`, `memLowFoldFits` (`wasmEmit.vl`) | `gLowMemUnused` | the address is computed, and a leaf accessor stays a call | its constant folds into the memarg, and the IR inliner copies a leaf accessor so its address folds too |
 | `elabPrepareRun` (`emit_sections.vl`) | `gOptimized` | a union parameter takes the union's box | a direct call handing it one known member of a union decided by the rep alone calls the callee's instance at that member (`unionInstNote`) |
-| `compileSrc` (`driver.vl`) | `gOptimized` | one compile | with `setIrFactsTwice`, two from one reset (compile 1 gathers the IR facts); compile 2 emits the bytes one compile does, so no artifact differs on it |
 
 Over the 4,315 single-file cases, the `-O` flavour changes 782 modules: 694 by the map-set
 helper alone, 26 by the pooled-string fill as well, and 62 only in the type section, where
