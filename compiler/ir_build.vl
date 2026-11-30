@@ -2835,10 +2835,32 @@ export function irBNoteRow(o: Opnd, row: i32): Opnd {
   return o
 }
 
-// The struct row field `name` of record operand `o`'s row (`irOpRow`) targets
+// The struct row record operand `o` is laid out at: its rep's storage row, the one row a rep
+// stores at, or where the rep has none (a nullable's), the row a build noted; -1 for neither. A
+// noted row other than the storage row breaks that one-row invariant and is refused as internal.
+export function irBOpRow(o: Opnd): i32 {
+  const noted = irOpRow(ib, o)
+  const r = irBOpRep(o)
+  const sr = recStorageRow(r)
+  const row = if sr >= 0 && rowRep(sr) == r { sr } else { -1 }
+  if row < 0 { return noted }
+  if noted >= 0 && noted != row {
+    emitFail(
+      "internal: a record operand is noted at struct row "
+        + i32ToStr(noted)
+        + " while its rep stores at row "
+        + i32ToStr(row)
+        + " (one storage row per rep)",
+    )
+    return noted
+  }
+  return row
+}
+
+// The struct row field `name` of record operand `o`'s row (`irBOpRow`) targets
 // (`sFieldTgtStructIdx`), or -1.
 export function irBRowFieldTarget(o: Opnd, name: string): i32 {
-  const row = irOpRow(ib, o)
+  const row = irBOpRow(o)
   const fi = if row >= 0 { sFieldIndex(row, name) } else { -1 }
   return if fi >= 0 { sFieldTgtStructIdx(row, fi) } else { -1 }
 }
@@ -4884,10 +4906,10 @@ function builtHeldVar(d: i32, v: i32): boolean {
 }
 
 // Whether local `v` of binding `d`, not yet used, takes record value `o` laid out at its struct
-// row (`irOpRow`) whose rep is `o`'s (`rowRep`), as its storage: `v` is retyped there and noted at
+// row (`irBOpRow`) whose rep is `o`'s (`rowRep`), as its storage: `v` is retyped there and noted at
 // the row. Call it only before any use of `v`, since a read already built holds the old rep.
 function localAtBuiltRow(v: i32, o: Opnd, d: i32): boolean {
-  const row = irOpRow(ib, o)
+  const row = irBOpRow(o)
   if (
     row < 0
     || rowRep(row) != irBOpRep(o)
@@ -22964,7 +22986,7 @@ function recRetagAt(src: i32, dst: i32, at: i32): boolean {
 
 // The struct row legacy stores a value of plain record rep `r` at when its type has no row of
 // its own (`structRowOfRecordTy`); -1 for any other rep.
-export function recStorageRow(r: i32): i32 {
+function recStorageRow(r: i32): i32 {
   const n = repNodeAt(r)
   if !(n is RRecord) || n.rrVariant { return -1 }
   return structRowOfRecordTy(repTyOf(r))
