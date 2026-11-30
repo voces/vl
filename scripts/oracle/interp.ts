@@ -3,9 +3,11 @@
 // run ends besides normal output: `Trap` (the spec says the program traps), `TypeFault`
 // (a value reached a place its type forbids, so the checker accepted an unsound program
 // or this interpreter is wrong) and `Unsupported` (outside the subset: no verdict).
-// One fact comes from the checker, not this file: whether a literal binding's adoption stood
-// (`undoneAdoptions`, `keptAdoptions`). D2996 makes that depend on whether the program checks
-// again under the adopted type, which an interpreter cannot decide. Every type it reads is its own.
+// Two facts come from the checker, not this file. 1: whether a literal binding's adoption stood
+// (`undoneAdoptions`, `keptAdoptions`); D2996 makes that depend on whether the program checks again
+// under the adopted type, which an interpreter cannot decide. 2: the type a function with an
+// unwritten parameter or result checks at (`fnTys`), which is inference; it is read only to pick
+// such a function's arm in a union of function types. Every other type it reads is its own.
 
 import { Expr, FnDecl, parse, Stmt, Ty, Unsupported } from "./syntax.ts";
 
@@ -84,14 +86,18 @@ const deliveredFn = new WeakMap<object, string>();
 // was delivered at: over that union `is` reads the arm, the box tag (coordinator ruling, D2701).
 const mapTy = new WeakMap<object, string>();
 const mapArm = new WeakMap<object, string>();
-// The one fact the oracle takes from the checker: the literal bindings whose adoption D2996's
-// re-check undid, as `<line>:<name>` (scripts/oracle/adoptions.txt). Whether a binding adopts
-// depends on whether the rest of the program checks under the adopted type, which an
-// interpreter cannot decide; every type the oracle reads is still its own.
+// Checker-sourced fact 1: the literal bindings whose adoption D2996's re-check undid, as
+// `<line>:<name>` (scripts/oracle/adoptions.txt). Whether a binding adopts depends on whether the
+// rest of the program checks under the adopted type, which an interpreter cannot decide.
 export const undoneAdoptions = new Set<string>();
 // The kept ones, `<line>:<name>` to the delivery type the binding adopted, which is its type from
 // its declaration on, as if written as its annotation (D3339 (A): "before the delivery and after").
 export const keptAdoptions = new Map<string, string>();
+// Checker-sourced fact 2: `<line>:<name>` (a lambda `<line>:<col>:<lambda>`) to the type the function
+// checked at (scripts/oracle/fntys.txt). A function the table does not name is not guessed at.
+export const fnTys = new Map<string, string>();
+// The keys a run looked up, whatever the table holds: the table keeps only these (cases.ts).
+export const fnTysAsked = new Set<string>();
 const adoptedTys = new Map<string, Ty | null>();
 function adoptedTy(spelling: string): Ty | null {
   if (!adoptedTys.has(spelling)) {
@@ -853,6 +859,9 @@ function equal(a: Val, b: Val): boolean {
   throw new TypeFault(`== on ${show(a)} and ${show(b)}`);
 }
 
+// A written key: a constant no declared key type reached takes its default.
+function litDefault1(v: Val): Val { return v instanceof Lit ? litDefault(v) : v; }
+
 function keyOf(v: Val): string {
   if (v instanceof Lit) v = litDefault(v);
   if (typeof v === "string") return "s" + v;
@@ -1035,7 +1044,13 @@ export class Interp {
         if (!(v instanceof Fn)) return false;
         // An `is` reads the signature the value was delivered at; a delivery fits by adapting.
         const tag = exact ? deliveredFn.get(v) : undefined;
-        if (tag === undefined) return true;
+        // An untagged function answers by its own signature: the one it checked at where an unwritten
+        // part leaves it to the checker (`fnTys`), else its written one, where an unwritten part adapts.
+        if (tag === undefined) {
+          if (!exact || t.k !== "fn" || v.decl.tparams.length > 0) return true;
+          const own = !v.decl.ret || v.decl.params.some((p) => !p.ty) ? this.checkedFnTy(v.decl) : null;
+          return own ? this.ownFits(own as Extract<Ty, { k: "fn" }>, v.env, t, env) : this.sigFits(v, t, env);
+        }
         try { return this.canonTy(t, env) === tag; } catch { return true; }
       }
     }
@@ -1205,6 +1220,7 @@ export class Interp {
       case "map": return "{[" + c(r.key) + "]: " + c(r.val) + "}";
       case "rec": return "{" + r.fields.map((f) => f.name + (f.opt ? "?" : "") + ": " + c(f.ty)).sort().join(", ") + "}";
       case "name": return r.args.length ? r.name + "<" + r.args.map(c).join(", ") + ">" : r.name;
+      case "fn": return "(" + r.params.map(c).join(", ") + ") => " + c(r.ret);
       default: return showTy(r);
     }
   }
@@ -1226,6 +1242,8 @@ export class Interp {
     t = this.resolve(t, env);
     const arms = t.k === "union" ? t.arms.map((a) => this.resolve(a, env)) : [t];
     const names = arms.filter((a) => a.k === "name" && NUMERIC.has(a.name)).map((a) => (a as { name: string }).name);
+    // An arm that is an erased type parameter binds to the value's own type (D16899): no conversion.
+    if (t.k === "union" && arms.some((a) => a.k === "name" && a.name === "any")) return null;
     const k = v instanceof Lit ? null : numKind(v);
     if (k && names.includes(k)) return null;
     if (v instanceof Lit) {
@@ -1271,12 +1289,24 @@ export class Interp {
     // fits, and is tagged with it (the box's signature tag): `is` answers by that arm.
     // A function with an unwritten parameter takes the arm its body checks at, which is the
     // checker's to decide: it stays untagged.
+    if (r.k === "union" && v instanceof Fn && !mentionsParam(r, env) && (!v.decl.ret || v.decl.params.some((p) => !p.ty))) {
+      const own = this.checkedFnTy(v.decl);
+      if (own) {
+        let arms: Ty[] = [];
+        try { arms = this.unionArms(r, env).filter((a) => a.k === "fn"); } catch { /* none */ }
+        const at = arms.filter((a) => this.ownFits(own as Extract<Ty, { k: "fn" }>, v.env, a as Extract<Ty, { k: "fn" }>, env));
+        if (at.length === 1) return this.convert(v, at[0], env, depth + 1);
+      }
+    }
     if (r.k === "union" && v instanceof Fn && v.decl.params.some((p) => !p.ty)) return v;
     if (r.k === "union" && v instanceof Fn && !mentionsParam(r, env)) {
       let arms: Ty[] = [];
       try { arms = this.unionArms(r, env).filter((a) => a.k === "fn"); } catch { /* none */ }
-      const arm = arms.find((a) => this.sigFits(v, a as Extract<Ty, { k: "fn" }>, env));
-      if (arm) return this.convert(v, arm, env, depth + 1);
+      const fv = v;
+      const fit = arms.filter((a) => this.sigFits(fv, a as Extract<Ty, { k: "fn" }>, env));
+      // An unwritten result fitting two arms takes the one its body checks at: the checker's.
+      if (fit.length > 1 && !fv.decl.ret) return fv;
+      if (fit.length) return this.convert(v, fit[0], env, depth + 1);
     }
     if (r.k === "union" && v instanceof VMap && !mentionsParam(r, env)) {
       let arms: Ty[] = [];
@@ -1284,7 +1314,7 @@ export class Interp {
       if (arms.length > 1) {
         const own = mapTy.get(v);
         const arm = arms.find((a) => this.canonTy(a, env) === own) ?? arms.find((a) => this.fits(v, a, env));
-        if (arm) { mapArm.set(v, this.canonTy(arm, env)); return v; }
+        if (arm) { const c = this.canonTy(arm, env), w = this.mapHandle(v, c, own); mapArm.set(w, c); return w; }
       }
       mapArm.delete(v); // a union with one map arm tests by value again
     }
@@ -1296,11 +1326,20 @@ export class Interp {
       }
       return v;
     }
-    // A function value delivered to a function type returns that type (T8.3): an unannotated
-    // lambda's result is delivered there.
+    // A function value delivered to a function type is called at that type (T8.3): an unwritten
+    // parameter takes the destination's parameter type and an unwritten result its result. Each
+    // delivery is its own value, so two handles delivered at two signatures keep apart.
     if (r.k === "fn" && v instanceof Fn) {
       let w: Fn = v;
-      if (!v.decl.ret) { try { this.resolve(r.ret, v.env); w = new Fn({ ...v.decl, ret: r.ret }, v.env); } catch { /* as it is */ } }
+      const fill = !mentionsParam(r, env) && (!v.decl.ret || v.decl.params.some((p, i) => !p.ty && !p.rest && i < r.params.length));
+      if (fill) {
+        try {
+          const params = v.decl.params.map((p, i) => !p.ty && !p.rest && i < r.params.length && !mentions(r.params[i], "any") ? { ...p, ty: r.params[i] } : p);
+          for (const p of params) if (p.ty) this.resolve(p.ty, v.env);
+          this.resolve(r.ret, v.env);
+          w = new Fn({ ...v.decl, params, ret: v.decl.ret ?? r.ret }, v.env);
+        } catch { /* as it is */ }
+      }
       if (!mentionsParam(r, env)) { try { deliveredFn.set(w, this.canonTy(r, env)); } catch { /* untagged */ } }
       return w;
     }
@@ -1314,16 +1353,52 @@ export class Interp {
         else if (!f.opt && this.fits(null, f.ty, env)) v.f.set(f.name, null); // completion (D2223)
       }
     } else if (r.k === "map" && v instanceof VMap) {
-      mapArm.delete(v);
-      if (!mentionsParam(r, env)) { try { mapTy.set(v, this.canonTy(r, env)); } catch { /* untyped */ } }
-      const es = [...v.m.values()];
-      v.m.clear();
+      let c: string | undefined;
+      if (!mentionsParam(r, env)) { try { c = this.canonTy(r, env); } catch { /* untyped */ } }
+      const mv = c === undefined ? v : this.mapHandle(v, undefined, c);
+      if (c !== undefined) mapTy.set(mv, c);
+      mapArm.delete(mv);
+      const es = [...mv.m.values()];
+      mv.m.clear();
       for (const [k, x] of es) {
         const ck = this.convert(k, r.key, env, depth + 1);
-        v.m.set(keyOf(ck), [ck, this.convert(x, r.val, env, depth + 1)]);
+        mv.m.set(keyOf(ck), [ck, this.convert(x, r.val, env, depth + 1)]);
       }
+      return mv;
     }
     return v;
+  }
+
+  // The type the checker reports function `d` checked at (`fnTys`), parsed; null when it names none.
+  checkedFnTy(d: FnDecl): Ty | null {
+    const k = d.name === "<lambda>" ? `${d.line}:${d.col}:<lambda>` : `${d.line}:${d.name}`;
+    fnTysAsked.add(k);
+    const sp = fnTys.get(k);
+    const t = sp === undefined ? null : adoptedTy(sp);
+    return t && t.k === "fn" ? t : null;
+  }
+
+  // Whether checked type `own` fits function arm `a`: each parameter and the result the same, where
+  // `_` (a hole the body never fixed) fits any.
+  ownFits(own: Extract<Ty, { k: "fn" }>, ownEnv: Env, a: Extract<Ty, { k: "fn" }>, env: Env): boolean {
+    if (own.params.length !== a.params.length) return false;
+    const same = (x: Ty, y: Ty) => {
+      if (x.k === "name" && x.name === "_") return true;
+      try { return this.canonTy(x, ownEnv) === this.canonTy(y, env); } catch { return false; }
+    };
+    return own.params.every((p, i) => same(p, a.params[i])) && same(own.ret, a.ret);
+  }
+
+  // A map delivered at a type other than the one its handle has gets a handle of its own on the
+  // same entries: the box the compiler hands a union (D2701 (B)), so a later delivery through
+  // another handle cannot change the arm or type this one reads.
+  mapHandle(v: VMap, arm: string | undefined, ty: string | undefined): VMap {
+    const same = (arm === undefined || !mapArm.has(v) || mapArm.get(v) === arm) && (ty === undefined || !mapTy.has(v) || mapTy.get(v) === ty);
+    if (same) return v;
+    const w = new VMap();
+    w.m = v.m;
+    for (const t of [builtAt, siteOf, mapTy, mapArm] as WeakMap<object, unknown>[]) if (t.has(v)) t.set(w, t.get(v));
+    return w;
   }
 
   // ── programs ──
@@ -2247,7 +2322,7 @@ export class Interp {
         const k = this.eval(t.i, env, null);
         const key = keyOf(k);
         const old = o.m.get(key);
-        const kk = old ? old[0] : (k instanceof Lit ? litDefault(k) : k);
+        const kk = old ? old[0] : litDefault1(this.atElem(o, k, undefined, true));
         const vv = this.atElem(o, old ? adopt(old[1], v) : this.settleOne(o, this.pinLit(o, v)));
         this.wrote(o, new KV(kk, vv) as unknown as Val);
         o.m.set(key, [kk, vv]);
@@ -2265,11 +2340,13 @@ export class Interp {
   }
   // A value written into a container built at a declared type meets that type's element (or the
   // field's type), so an empty container written there is built at it (ruling 4.4).
-  atElem(o: Val, v: Val, field?: string): Val {
+  // A map's key is written at `t.key` (`key`), a set's element at its one type argument.
+  atElem(o: Val, v: Val, field?: string, key = false): Val {
     const b = builtAt.get(o as object);
     if (!b) return v;
     const t = b.t;
-    const el = t.k === "list" ? t.el : t.k === "map" ? t.val : t.k === "rec" ? t.fields.find((f) => f.name === field)?.ty : undefined;
+    const el = t.k === "list" ? t.el : t.k === "map" ? (key ? t.key : t.val) : t.k === "rec" ? t.fields.find((f) => f.name === field)?.ty
+      : t.k === "name" && t.name === "Set" ? t.args[0] : undefined;
     // A constant stored there is typed at the element (T2.4). A value is converted only: an alias
     // may hold the container at another declared type, so the built type is no fit check.
     if (!el) return v;
@@ -2423,7 +2500,7 @@ export class Interp {
         case "set": {
           const key = keyOf(a[0]);
           const old = o.m.get(key);
-          const k = old ? old[0] : (a[0] instanceof Lit ? litDefault(a[0]) : a[0]), v = this.settleOne(o, this.pinLit(o, a[1]));
+          const k = old ? old[0] : litDefault1(this.atElem(o, a[0], undefined, true)), v = this.atElem(o, this.settleOne(o, this.pinLit(o, a[1])));
           this.wrote(o, new KV(k, v) as unknown as Val);
           o.m.set(key, [k, v]);
           return VOID;
@@ -2438,7 +2515,7 @@ export class Interp {
     if (o instanceof VSet) {
       switch (name) {
         case "add": {
-          const x = this.pinLit(o, a[0]), v = x instanceof Lit ? litDefault(x) : x;
+          const x = this.atElem(o, this.pinLit(o, a[0])), v = x instanceof Lit ? litDefault(x) : x;
           this.wrote(o, v);
           o.m.set(keyOf(v), v);
           return VOID;

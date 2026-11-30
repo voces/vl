@@ -3,7 +3,8 @@
 # rows. A `row invalid` row is a value built at a row its consumer or its local does not hold, a
 # module the validator refuses: any one fails. A `row fit` row is a row a plan chose that the IR
 # rep does not name (D18077): their count per accessor and program may only fall against
-# scripts/row-fit-baseline.txt.
+# scripts/row-fit-baseline.txt. `$VL_IR_SHADOW` is also what turns the `row fit` comparison on
+# (the host's `setIrShadow`): a build without it computes none.
 #
 #     scripts/row-fit-check.sh [--compiler <seed>] [--all <programs.txt>] [--write-baseline]
 #
