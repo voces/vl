@@ -116,20 +116,17 @@ export function loadFnTys(): Map<string, Map<string, string>> {
   return m;
 }
 
-// Whether a program can deliver a function into a union: it spells a function type and a union.
-function readsFnTys(src: string): boolean {
-  return src.includes("=>") && /[\w)\]>]\s*\|(?!\|)\s*[\w(]/.test(src.replace(/\/\/.*$/gm, ""));
-}
-
 // The adoption and function-type rows the compiler reports over the single-file @run cases that
 // can read them, as each file's lines.
 function compilerFacts(): { adoptions: string[]; fnTys: string[] } {
+  // The cases whose run looks a function's type up, and only those keys, are what fntys.txt holds.
+  caseVerdicts();
   const paths = [...walk(ROOT)].filter(({ path, multi }) => {
     if (multi) return false;
     const src = Deno.readTextFileSync(path);
     // Only a binding of an object or list literal reads the verdict (interp.ts `held`), and only a
-    // program naming a union beside a function type reads a function's type (interp.ts `fnTys`).
-    if (!/\b(const|let)\s+\w+\s*=\s*[{[]/.test(src) && !readsFnTys(src)) return false;
+    // case whose run looked a function's type up reads that (interp.ts `fnTys`).
+    if (!/\b(const|let)\s+\w+\s*=\s*[{[]/.test(src) && !askedFnTys.has(path.slice(ROOT.length + 1))) return false;
     const d = parseDirectives(src);
     return d.mode === "run" && !d.skip && !d.errors.length && !d.errorsAt.length && !d.emitErrors.length && !d.noInstantiate.length;
   }).map(({ path }) => path);
@@ -147,7 +144,6 @@ function compilerFacts(): { adoptions: string[]; fnTys: string[] } {
       lines.push(`${m[1].slice(ROOT.length + 1)}\t${m[3]}\t${m[4]}\t${m[2]}` + (m[2] === "kept" && m[5] ? `\t${m[5].trim()}` : ""));
     }
     // Only a row whose key the oracle looks up is kept, so the table holds what it reads.
-    caseVerdicts();
     for (const m of text.matchAll(/^\[check-cost\] (\S+): fnty (\d+) (\d+) (\S+) (.*)$/gm)) {
       const c = m[1].slice(ROOT.length + 1), k = m[4] === "<lambda>" ? `${m[2]}:${m[3]}:${m[4]}` : `${m[2]}:${m[4]}`;
       if (!askedFnTys.get(c)?.has(k)) continue;
