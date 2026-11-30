@@ -7,11 +7,12 @@
 #                                 [--seed S] [--keep DIR] [--gate] [--write-baseline] [--nightly]
 #
 # `--gen inst` runs scripts/oracle/gen_inst.ts (generic instances and union delivery) instead of
-# gen_fnval.ts (function values); it has no `--compose`, and no gate row yet.
+# gen_fnval.ts (function values), against its own baseline, scripts/oracle/inst-baseline.txt; it
+# has no `--compose`.
 #
 # Without `--gate` it reports and exits 0. `--gate` is the gate.sh row, rep-fuzz-check.sh's
 # contract over the axis tuples: the failing cells known/ does not track, as `CLASS<TAB>tuple`,
-# must EQUAL scripts/oracle/fnval-baseline.txt. A NEW line is a regression, a STALE one a fix to
+# must EQUAL the generator's baseline. A NEW line is a regression, a STALE one a fix to
 # graduate. Only REJECT (an emit refusal) may be baselined: a MISMATCH, TRAP or INVALID-WASM is a
 # find, filed and tracked in known/ or fixed; a PARSE (a cell that does not parse) or GENERATOR
 # (one both sides refuse) is a template fault, fixed in the generator. A CHECK cell (a check
@@ -49,7 +50,7 @@ done
 
 VL="${VL:-scripts/vl-host/target/release/vl}"
 SEED_WASM="${SEED_WASM:-build/vl-compiler.wasm}"
-BASELINE="${BASELINE:-scripts/oracle/fnval-baseline.txt}"
+BASELINE="${BASELINE:-scripts/oracle/$GEN-baseline.txt}"
 CHECK_MAX_PCT="${FNVAL_CHECK_MAX_PCT:-10}"
 [ -x "$VL" ] || { echo "fnval: no vl at $VL"; exit 2; }
 [ -f "$SEED_WASM" ] || { echo "fnval: no seed at $SEED_WASM (scripts/refresh-compiler.sh)"; exit 2; }
@@ -110,7 +111,7 @@ if [ "$WRITE" = 1 ]; then
     echo "$bad" | sed 's/^/    ! /'
     exit 1
   fi
-  { echo "# scripts/oracle/fnval-check.sh --set $SET: every emit refusal the gate holds, one CLASS<TAB>tuple"
+  { echo "# scripts/oracle/fnval-check.sh --gen $GEN --set $SET: every emit refusal the gate holds, one CLASS<TAB>tuple"
     echo "# per line. Only REJECT lines; written by --write-baseline, burned down by fixes."
     cat "$WORK/now.tsv"; } > "$BASELINE"
   echo "fnval: wrote $BASELINE ($(wc -l < "$WORK/now.tsv") lines)"

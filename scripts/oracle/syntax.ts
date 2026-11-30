@@ -5,7 +5,8 @@
 
 export class Unsupported extends Error {}
 
-export type Tok = { k: string; v: string; nl: boolean; line: number; parts?: (string | Tok[])[] };
+// `col` is 0-based from the line's start, as the compiler counts it.
+export type Tok = { k: string; v: string; nl: boolean; line: number; col?: number; parts?: (string | Tok[])[] };
 
 const PUNCT = [
   ">>>=", "<<=", ">>=", "...", "===", ">>>", "as%", "&&", "||", "??", "?.", "==", "!=", "<=", ">=",
@@ -16,14 +17,15 @@ const PUNCT = [
 
 export function lex(src: string): Tok[] {
   const out: Tok[] = [];
-  let i = 0, line = 1, nl = true;
+  let i = 0, line = 1, nl = true, lineAt = 0, at = 0;
   const push = (k: string, v: string, extra?: Partial<Tok>) => {
-    out.push({ k, v, nl, line, ...extra });
+    out.push({ k, v, nl, line, col: at - lineAt, ...extra });
     nl = false;
   };
   while (i < src.length) {
     const c = src[i];
-    if (c === "\n") { nl = true; line++; i++; continue; }
+    at = i;
+    if (c === "\n") { nl = true; line++; i++; lineAt = i; continue; }
     if (c === " " || c === "\t" || c === "\r") { i++; continue; }
     if (c === "/" && src[i + 1] === "/") { while (i < src.length && src[i] !== "\n") i++; continue; }
     if (c === "/" && src[i + 1] === "*") throw new Unsupported("block comment");
@@ -120,7 +122,8 @@ export type Ty =
   | { k: "null" };
 
 export type Param = { name: string; ty: Ty | null; def: Expr | null; opt: boolean; rest: boolean };
-export type FnDecl = { name: string; tparams: string[]; params: Param[]; ret: Ty | null; body: Stmt[] | Expr; line: number };
+// `col`: a lambda's first token's column, which keys the checker's fact about it (interp.ts `fnTys`).
+export type FnDecl = { name: string; tparams: string[]; params: Param[]; ret: Ty | null; body: Stmt[] | Expr; line: number; col?: number };
 
 export type Expr =
   | { k: "int"; v: bigint; radix: boolean }
@@ -613,7 +616,7 @@ export class Parser {
           this.noBrace = 0;
           const body = this.at("{") && !this.objAhead() ? this.block() : this.expr();
           this.noBrace = saved;
-          return { k: "lambda", fn: { name: "<lambda>", tparams: [], params, ret, body, line } };
+          return { k: "lambda", fn: { name: "<lambda>", tparams: [], params, ret, body, line, col: t.col } };
         }
         this.i++;
         const saved = this.noBrace;
@@ -700,7 +703,7 @@ export class Parser {
         const name = this.ident();
         this.i++;
         const body = this.at("{") && !this.objAhead() ? this.block() : this.expr();
-        return { k: "lambda", fn: { name: "<lambda>", tparams: [], params: [{ name, ty: null, def: null, opt: false, rest: false }], ret: null, body, line: t.line } };
+        return { k: "lambda", fn: { name: "<lambda>", tparams: [], params: [{ name, ty: null, def: null, opt: false, rest: false }], ret: null, body, line: t.line, col: t.col } };
       }
       this.i++;
       return { k: "id", name: t.v, line: t.line };

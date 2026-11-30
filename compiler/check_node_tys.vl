@@ -101,7 +101,10 @@ export function nodeTyUnfreeze() {
   nodeTyInstOrig = Map()
   nodeTyInstFrames = Map()
   nodeTyInstKey = -1
+  nodeTyInstNow = -1
   nodeTyInstAny = false
+  nodeTyInstKeyFn = nodeTyInstKeyNone
+  nodeTyInstReadFn = nodeTyInstReadNone
   return 0
 }
 
@@ -116,10 +119,28 @@ let nodeTyInstAny = false
 // The frame whose body is being walked or emitted, or -1; `nodeTyIxOf` reads at it.
 let nodeTyInstKey = -1
 
-// Makes `fx` the frame node types are read at, -1 for none; returns the previous one.
+// The instance (elaboration key) the frame `nodeTyInstKey` reads at, -1 for none, and whether the
+// instance reader is answering a read already (its own reads take the frame's answer).
+let nodeTyInstNow = -1
+let nodeTyInstReading = false
+
+// A frame's instance key, and node `ix`'s type at instance `k` in frame `fx` (`tyAtIn`): the
+// emitter installs both once the elaboration has run.
+export let nodeTyInstKeyFn: (fx: i32) => i32 = nodeTyInstKeyNone
+export let nodeTyInstReadFn: (ix: i32, k: i32, fx: i32) => i32 = nodeTyInstReadNone
+
+function nodeTyInstKeyNone(_fx: i32): i32 { return -1 }
+
+function nodeTyInstReadNone(ix: i32, _k: i32, fx: i32): i32 {
+  return nodeTyFrameRead(ix, fx)
+}
+
+// Makes `fx` the frame node types are read at, -1 for none, and its instance the one they are
+// read under; returns the previous frame.
 export function nodeTyInstEnter(fx: i32): i32 {
   const was = nodeTyInstKey
   nodeTyInstKey = fx
+  nodeTyInstNow = if fx >= 0 { nodeTyInstKeyFn(fx) } else { -1 }
   return was
 }
 
@@ -151,20 +172,6 @@ export function nodeTyIxIn(ix: i32, fx: i32): i32 {
     }
   }
   return colAt(nodeTyIx, ix)
-}
-
-// Whether frame `fx`'s record answers node `ix` in `nodeTyIxIn`: the frame recorded the node, or
-// it is a sharing frame and some frame did.
-export function nodeTyFrameAnswers(ix: i32, fx: i32): boolean {
-  if fx < 0 || ix < 0 { return false }
-  const rs = nodeTyInst.get(ix) ?? []
-  if rs.length == 0 { return false }
-  let i = 0
-  while i < rs.length {
-    if rs[i] == fx { return true }
-    i = i + 2
-  }
-  return nodeTyInstFrameIs(fx)
 }
 
 // Records `ty` as node `ix`'s type in frame `fx`; the column takes it when `fx` is the first frame
@@ -347,9 +354,20 @@ export function colAt(col: i32[], i: i32): i32 {
 // emitter-synthesized node, or a node never checked). The emitter reads the `Ty` at this
 // index to lower the node by its checked type rather than re-deriving it syntactically.
 export function nodeTyIxOf(ix: i32) {
-  if nodeTyInstKey >= 0 && nodeTyInstAny {
-    return nodeTyIxIn(ix, nodeTyInstKey)
+  if nodeTyInstKey < 0 { return colAt(nodeTyIx, ix) }
+  if nodeTyInstNow < 0 || nodeTyInstReading {
+    return nodeTyFrameRead(ix, nodeTyInstKey)
   }
+  nodeTyInstReading = true
+  const t = nodeTyInstReadFn(ix, nodeTyInstNow, nodeTyInstKey)
+  nodeTyInstReading = false
+  return t
+}
+
+// Node `ix`'s type as frame `fx` records it: that frame's record where frames record any, else
+// the column.
+export function nodeTyFrameRead(ix: i32, fx: i32): i32 {
+  if fx >= 0 && nodeTyInstAny { return nodeTyIxIn(ix, fx) }
   return colAt(nodeTyIx, ix)
 }
 

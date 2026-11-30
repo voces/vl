@@ -3,9 +3,11 @@
 // run ends besides normal output: `Trap` (the spec says the program traps), `TypeFault`
 // (a value reached a place its type forbids, so the checker accepted an unsound program
 // or this interpreter is wrong) and `Unsupported` (outside the subset: no verdict).
-// One fact comes from the checker, not this file: whether a literal binding's adoption stood
-// (`undoneAdoptions`, `keptAdoptions`). D2996 makes that depend on whether the program checks
-// again under the adopted type, which an interpreter cannot decide. Every type it reads is its own.
+// Two facts come from the checker, not this file. 1: whether a literal binding's adoption stood
+// (`undoneAdoptions`, `keptAdoptions`); D2996 makes that depend on whether the program checks again
+// under the adopted type, which an interpreter cannot decide. 2: the type a function with an
+// unwritten parameter or result checks at (`fnTys`), which is inference; it is read only to pick
+// such a function's arm in a union of function types. Every other type it reads is its own.
 
 import { Expr, FnDecl, parse, Stmt, Ty, Unsupported } from "./syntax.ts";
 
@@ -84,14 +86,18 @@ const deliveredFn = new WeakMap<object, string>();
 // was delivered at: over that union `is` reads the arm, the box tag (coordinator ruling, D2701).
 const mapTy = new WeakMap<object, string>();
 const mapArm = new WeakMap<object, string>();
-// The one fact the oracle takes from the checker: the literal bindings whose adoption D2996's
-// re-check undid, as `<line>:<name>` (scripts/oracle/adoptions.txt). Whether a binding adopts
-// depends on whether the rest of the program checks under the adopted type, which an
-// interpreter cannot decide; every type the oracle reads is still its own.
+// Checker-sourced fact 1: the literal bindings whose adoption D2996's re-check undid, as
+// `<line>:<name>` (scripts/oracle/adoptions.txt). Whether a binding adopts depends on whether the
+// rest of the program checks under the adopted type, which an interpreter cannot decide.
 export const undoneAdoptions = new Set<string>();
 // The kept ones, `<line>:<name>` to the delivery type the binding adopted, which is its type from
 // its declaration on, as if written as its annotation (D3339 (A): "before the delivery and after").
 export const keptAdoptions = new Map<string, string>();
+// Checker-sourced fact 2: `<line>:<name>` (a lambda `<line>:<col>:<lambda>`) to the type the function
+// checked at (scripts/oracle/fntys.txt). A function the table does not name is not guessed at.
+export const fnTys = new Map<string, string>();
+// The keys a run looked up, whatever the table holds: the table keeps only these (cases.ts).
+export const fnTysAsked = new Set<string>();
 const adoptedTys = new Map<string, Ty | null>();
 function adoptedTy(spelling: string): Ty | null {
   if (!adoptedTys.has(spelling)) {
@@ -1038,8 +1044,13 @@ export class Interp {
         if (!(v instanceof Fn)) return false;
         // An `is` reads the signature the value was delivered at; a delivery fits by adapting.
         const tag = exact ? deliveredFn.get(v) : undefined;
-        // An untagged function answers by its own written signature: an unwritten part adapts.
-        if (tag === undefined) return !exact || t.k !== "fn" || v.decl.tparams.length > 0 || this.sigFits(v, t, env);
+        // An untagged function answers by its own signature: the one it checked at where an unwritten
+        // part leaves it to the checker (`fnTys`), else its written one, where an unwritten part adapts.
+        if (tag === undefined) {
+          if (!exact || t.k !== "fn" || v.decl.tparams.length > 0) return true;
+          const own = !v.decl.ret || v.decl.params.some((p) => !p.ty) ? this.checkedFnTy(v.decl) : null;
+          return own ? this.ownFits(own as Extract<Ty, { k: "fn" }>, v.env, t, env) : this.sigFits(v, t, env);
+        }
         try { return this.canonTy(t, env) === tag; } catch { return true; }
       }
     }
@@ -1278,6 +1289,15 @@ export class Interp {
     // fits, and is tagged with it (the box's signature tag): `is` answers by that arm.
     // A function with an unwritten parameter takes the arm its body checks at, which is the
     // checker's to decide: it stays untagged.
+    if (r.k === "union" && v instanceof Fn && !mentionsParam(r, env) && (!v.decl.ret || v.decl.params.some((p) => !p.ty))) {
+      const own = this.checkedFnTy(v.decl);
+      if (own) {
+        let arms: Ty[] = [];
+        try { arms = this.unionArms(r, env).filter((a) => a.k === "fn"); } catch { /* none */ }
+        const at = arms.filter((a) => this.ownFits(own as Extract<Ty, { k: "fn" }>, v.env, a as Extract<Ty, { k: "fn" }>, env));
+        if (at.length === 1) return this.convert(v, at[0], env, depth + 1);
+      }
+    }
     if (r.k === "union" && v instanceof Fn && v.decl.params.some((p) => !p.ty)) return v;
     if (r.k === "union" && v instanceof Fn && !mentionsParam(r, env)) {
       let arms: Ty[] = [];
@@ -1347,6 +1367,26 @@ export class Interp {
       return mv;
     }
     return v;
+  }
+
+  // The type the checker reports function `d` checked at (`fnTys`), parsed; null when it names none.
+  checkedFnTy(d: FnDecl): Ty | null {
+    const k = d.name === "<lambda>" ? `${d.line}:${d.col}:<lambda>` : `${d.line}:${d.name}`;
+    fnTysAsked.add(k);
+    const sp = fnTys.get(k);
+    const t = sp === undefined ? null : adoptedTy(sp);
+    return t && t.k === "fn" ? t : null;
+  }
+
+  // Whether checked type `own` fits function arm `a`: each parameter and the result the same, where
+  // `_` (a hole the body never fixed) fits any.
+  ownFits(own: Extract<Ty, { k: "fn" }>, ownEnv: Env, a: Extract<Ty, { k: "fn" }>, env: Env): boolean {
+    if (own.params.length !== a.params.length) return false;
+    const same = (x: Ty, y: Ty) => {
+      if (x.k === "name" && x.name === "_") return true;
+      try { return this.canonTy(x, ownEnv) === this.canonTy(y, env); } catch { return false; }
+    };
+    return own.params.every((p, i) => same(p, a.params[i])) && same(own.ret, a.ret);
   }
 
   // A map delivered at a type other than the one its handle has gets a handle of its own on the
@@ -1710,7 +1750,10 @@ export class Interp {
       }
       case "list": {
         const r = exp ? this.resolve(exp, env) : null;
-        const el = r && r.k === "list" ? r.el : null;
+        // At a union with one list arm, the literal is built at that arm's element.
+        let la: Ty[] = [];
+        if (r && r.k === "union" && !mentionsParam(r, env)) { try { la = this.unionArms(r, env).filter((a) => a.k === "list"); } catch { /* none */ } }
+        const el = r && r.k === "list" ? r.el : la.length === 1 ? (la[0] as Extract<Ty, { k: "list" }>).el : null;
         const out: Val[] = [];
         for (const it of e.items) {
           if (it.k === "spread") {
