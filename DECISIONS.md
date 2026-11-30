@@ -13944,3 +13944,26 @@ of literals beside a then arm typed U is banked at U before it is checked (`link
 followed by `s = "other"` is now refused, as `let s = h.look; s = "other"` already was: `s` is a
 `Look`. Both spellings write `let s: string = …` to hold a wider string. No other corpus program
 moved (distilled regress, sweep); the coordinator ruled the price on that count.
+
+## A record lifted to one arm and delivered at another is laid out as a chain of the two arms, through slots reserved after the variant id (coordinator ruling, 2026-11-30) — D18089
+
+**The rule.** When the checker lifts a record shape with no conversion to one union arm while the
+union's rule delivers it at another (records alias, so one object is both), the two arms' rows form
+one supertype chain: one arm's heap reserves the other's fields right after the variant id, below
+the VL level, so the shape's row extends the reserving arm, which extends the other. Either arm may
+reserve; the one whose fields are all numbers, booleans or nullable does, since each reserved slot
+is built with a default. The reservation is set once per heap (`vidResvSet`) and read by the four
+points that already place the id: the slot shift, the construction head, the type section and the
+IR's prefix rule. Where no chain fits (shared field names, no defaultable side, another record
+extending the reserving arm, a third arm), the box stays refused with a sentence naming those terms
+(D18106).
+
+**Why.** Two alternatives were weighed. A view through indirection (shared fields as cells, or
+dispatch per arm read) would change the rep of every reader of the arm, for the same result. A
+phantom field in the reserving arm's VL field list would put a field no program wrote in front of
+every field iterator (about 330 references). The id's template already centralises what a slot
+past the id means. The corpus has one lifted conflict set (`scripts/arm-set-census.ts` over
+tests/cases, the distilled cells and named: 1 lifted of 23 conflict-set shapes), so the cost, one
+reserved slot per object of the reserving arm, falls in that one program.
+
+**Ruled by** the coordinator on lane COV-IS's D18089 mechanism report. The owner may overrule.

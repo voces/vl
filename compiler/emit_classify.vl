@@ -6791,19 +6791,28 @@ function coalPinTyOf(ix: i32, fnIx: i32): i32 {
 // when the iterable is not a map keys/values walk. Drives the tombstone-aware skip in
 // the for-in loop (the map's `live` array is consulted per entry).
 export function forInMapRecv(iterIx: i32, fnIx: i32) {
+  // A held map's values head is still walked live, at the held record (D18110, D18109).
   const e = nodeAt(iterIx)
-  if e is Call {
-    if e.callFn < 0 { return -1 }
+  if e is Call && e.callFn >= 0 {
     const callee = nodeAt(e.callFn)
-    if callee is Member {
-      if callee.memProp == "keys" || callee.memProp == "values" {
-        if exprMap(callee.memObj, fnIx) { return callee.memObj }
-      }
+    if callee is Member && callee.memProp == "values" {
+      if mapValuesHeldApart(callee.memObj, fnIx) { return callee.memObj }
     }
   }
   // A bare map iterable (`for k in m`) is its own receiver — the live-skip walks it.
   if exprMap(iterIx, fnIx) { return iterIx }
   return -1
+}
+
+// Whether map `recv`'s value slot stores its values at another type than its checked value type:
+// a wider record a later write builds (D16957), or a bundle's record (D17582).
+function mapValuesHeldApart(recv: i32, fnIx: i32): boolean {
+  if !exprMap(recv, fnIx) { return false }
+  const sh = mapShapeOfExpr(recv, fnIx)
+  const st = mvValTyIxAt(sh)
+  const mt = mapTyPeel(nodeTyAt(recv, fnIx))
+  const vt = if mt >= 0 { tyMapValOf(mt) } else { -1 }
+  return st >= 0 && vt >= 0 && st != vt
 }
 
 // Whether the name assignment `asgIx` writes a named record into a name stored at another record,
