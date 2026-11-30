@@ -21,11 +21,14 @@ import {
   nodeAt,
 } from "./ast"
 import { fbDrop } from "./emit_bytes"
+import { coerceKindAt, recCopyRowAt } from "./emit_plan_coerce"
 import { RNullable, repNodeAt } from "./emit_rep"
 import { storageReadEnter, storageReadLeave } from "./emit_elab"
 import {
   OImm,
+  Opnd,
   PStaged,
+  PushRecv,
   RCoerce,
   RListCat,
   RListClear,
@@ -60,7 +63,10 @@ import {
   irLRecvOpnd,
   irLSkip,
   irLoopHoistOpen,
+  lwRowBuilt,
+  lwRowRecvHeap,
   stagedLive,
+  structHeapOf,
   takeThenSpill,
 } from "./ir_lower"
 import {
@@ -145,10 +151,15 @@ import {
   strSliceTail,
 } from "./wasmEmit"
 import { eqOperandRecovers } from "./emit_plan_union"
-import { idxStorePlanOf, pushPlanOf } from "./emit_plan_list"
+import {
+  IdxStore,
+  PushPlan,
+  idxStorePlanOf,
+  pushPlanOf,
+} from "./emit_plan_list"
 import { scalarListElemKind } from "./emit_value_sites"
 import { exprNullableRefArray, refListSlotOfExpr } from "./emit_classify"
-import { rlRowsMinted } from "./emit_state"
+import { rlRowsMinted, rlWrapIdx } from "./emit_state"
 import { callSpillsFcpArg, exprPopBits } from "./emit_fn_scans"
 
 // Why the IR does not lower list read `idxIx`, or "" when it does: legacy's own arm decision
@@ -169,11 +180,45 @@ export function listIdxPlainWhy(idxIx: i32, fnIx: i32): string {
   return ""
 }
 
+// A record copy's row (`recCopyRowAt`, the row `coerceTail` copies into), checked against the
+// destination the copy lands in; another coercion's row is its tail's own.
+function lwRowCoerce(at: i32, fnIx: i32) {
+  if coerceKindAt(at, fnIx) != "recCopy" { return 0 }
+  return lwRowBuilt(structHeapOf(recCopyRowAt(at, fnIx)), "recCopyRowAt")
+}
+
+// The ref list slot `refListSlotOfExpr` reads node `x` at, its wrapper checked against receiver
+// `o` where one is given.
+function lwRowRefListSlot(x: i32, fnIx: i32, o: Opnd | null): i32 {
+  const s = refListSlotOfExpr(x, fnIx)
+  if o != null && s >= 0 && s < rlWrapIdx.length {
+    lwRowRecvHeap(rlWrapIdx[s], o, "refListSlotOfExpr")
+  }
+  return s
+}
+
+// Push `at`'s plan (`pushPlanOf`), its list wrapper checked against receiver `o`; a staged
+// receiver is not an operand and is not compared.
+function lwRowPushPlan(at: i32, fnIx: i32, o: PushRecv): PushPlan | null {
+  const pp = pushPlanOf(at, fnIx)
+  if pp != null && !(o is PStaged) {
+    lwRowRecvHeap(pp.ppSlot.lTy, o, "pushPlanOf")
+  }
+  return pp
+}
+
+// Store target `t`'s plan (`idxStorePlanOf`), its list wrapper checked against receiver `o`.
+function lwRowStorePlan(t: Index, fnIx: i32, o: Opnd): IdxStore | null {
+  const st = idxStorePlanOf(t, fnIx)
+  if st != null { lwRowRecvHeap(st.lTy, o, "idxStorePlanOf") }
+  return st
+}
+
 function refReadWhy(nd: Index, fnIx: i32): string {
   if !rlRowsMinted() || exprNullableRefArray(nd.idxArr, fnIx) {
     return "index ref receiver"
   }
-  if refListSlotOfExpr(nd.idxArr, fnIx) < 0 { return "index ref slot" }
+  if lwRowRefListSlot(nd.idxArr, fnIx, null) < 0 { return "index ref slot" }
   return ""
 }
 
@@ -186,6 +231,7 @@ function lowerList(r: Rhs, dst: i32): i32 {
   if r is RListCat { return lowerListCat(r) }
   if r is RCoerce {
     irLOpnd(r.cvV)
+    lwRowCoerce(r.cvAt, irLFn().irAt)
     return coerceTail(r.cvAt, irLFn().irAt)
   }
   if r is RListPush { return lowerPush(r, true) }
@@ -232,7 +278,7 @@ function lowerGet(r: RListGet): i32 {
     return strListGetTail(lz, strListReadsNonNull(r.lgAt, arm == "nulstr"))
   }
   if arm == "ref" {
-    const rslot = refListSlotOfExpr(nd.idxArr, fnIx)
+    const rslot = lwRowRefListSlot(nd.idxArr, fnIx, r.lgV)
     const rz = refListHoistOf(nd, rslot)
     irLRecvOpnd(r.lgV, nd.idxArr, rz >= 0, r.lgAgain)
     irLRecvOpnd(r.lgIx, nd.idxIndex, false, r.lgAgain)
@@ -252,7 +298,7 @@ function lowerGet(r: RListGet): i32 {
 // its `RListStage`; then the value and legacy's append. `want` leaves the new length.
 function lowerPush(r: RListPush, want: boolean): i32 {
   const fnIx = irLFn().irAt
-  const pp = pushPlanOf(r.lpAt, fnIx)
+  const pp = lwRowPushPlan(r.lpAt, fnIx, r.lpV)
   if pp == null { return irLMiss("push plan") }
   let lIdx = listOpRecvHeld(pp.ppRecv, fnIx, ".push")
   if lIdx == -2 { return irLMiss("push receiver") }
@@ -314,7 +360,7 @@ function lowerPushMany(r: RListPushMany, want: boolean): i32 {
 // push's value; legacy must stage this receiver early, or the push is legacy's.
 function lowerListStage(r: RListStage): i32 {
   const fnIx = irLFn().irAt
-  const pp = pushPlanOf(r.rsgAt, fnIx)
+  const pp = lwRowPushPlan(r.rsgAt, fnIx, r.rsgV)
   if pp == null { return irLMiss("push plan") }
   // A nullable element slot's push is the plain build of its value, as the builder takes it.
   const why = pushPlainWhy(pp, fnIx)
@@ -335,7 +381,7 @@ export function irLowerRefListSet(n: SListSet, at: i32): i32 {
   if !(a is BinExpr) { return irLMiss("store node") }
   const t = nodeAt(unwrapParen(a.binLeft))
   if !(t is Index) { return irLMiss("store target") }
-  const st = idxStorePlanOf(t, irLFn().irAt)
+  const st = lwRowStorePlan(t, irLFn().irAt, n.lsV)
   if st == null { return irLMiss("store plan") }
   const hz = idxStoreHoistOf(t, st)
   if hz >= 0 { irLSkip(n.lsV) } else { irLOpnd(n.lsV) }

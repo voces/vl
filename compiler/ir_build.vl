@@ -324,6 +324,7 @@ import {
   irLowerEqHelper,
   irLowerFragment,
   irLowerHelper,
+  irLowerRowFitsTake,
   irSlotRowTy,
   irSlotRunAgrees,
   irSlotValtype,
@@ -1305,6 +1306,7 @@ function claimFn(fnIx: i32, fnPos: i32, out: u8[]): boolean {
   irBce(ib)
   if verifierRefused("this function") { return false }
   const why = irLowerClaim(ib, globalCtxOf(fnPos), fnPos, out)
+  for r in irLowerRowFitsTake() { count(r) }
   if why != "" {
     declineWhy("this function", why)
     count("claim fell back: " + why)
@@ -1369,6 +1371,7 @@ function claimStart(
   irBce(ib)
   if verifierRefused("this top-level code") { return false }
   const why = irLowerClaim(ib, ibGlobalCtx(), -1, out)
+  for r in irLowerRowFitsTake() { count(r) }
   if why != "" {
     declineWhy("this top-level code", why)
     count("claim fell back: " + why)
@@ -1388,6 +1391,7 @@ function dceNoted(gone: i32) {
 
 // Starts a compile's report.
 export function irShadowBegin() {
+  irLowerRowFitsTake()
   irInlineReset()
   cgReset()
   ibRowKey = []
@@ -1415,6 +1419,8 @@ function count(key: string) {
 // Closes the claim pass for the call graph once every unit's code is written; under `gIrGraph`
 // banks the graph's rows.
 export function irClaimsSealed() {
+  // A row a fragment's lowering noted after the last claim is this program's.
+  for r in irLowerRowFitsTake() { count(r) }
   if gIrGraph != 1 { return 0 }
   cgSeal()
   for r in irCgRows() { count(r) }
@@ -21192,13 +21198,16 @@ function stmtNode(b: i32[], ix: i32, sibs: i32[], pos: i32) {
     // An annotated binding of a bundle holder's read takes the member its type names, as legacy's
     // `emitTypedHolderInit` picks it ahead of every other initializer.
     if typedHolderMember(ix, ibFnIx) >= 0 { return holderPickLet(b, n, ix, v) }
-    // Legacy writes a nullable or union binding's `if` initializer in each arm.
+    // Legacy writes a nullable binding's `if` initializer in each arm; a union box binding takes the
+    // valued `if`, whose arms the checker delivers at their members (`litJoinOf`).
     const pa = letIfInitPerArmRep(ix, ibFnIx)
+    // A sinking initializer writes the result's sink pair in each arm, the box built once after.
     if pa == 0 && letIfInitSinks(n.letInit, ibFnIx) {
       return letIfSinkArms(b, n.letInit, v, letIfInitTy(n, ibFnIx))
     }
-    if pa > 0 { return letIfArms(b, n.letInit, v, pa, -1) }
-    if pa == 0 { return letIfArms(b, n.letInit, v, pa, letIfInitTy(n, ibFnIx)) }
+    const cell = pa > 0 || pa == 0 && !(repNodeAt(ib.irVars[v].vRep) is RBox)
+    if cell && pa > 0 { return letIfArms(b, n.letInit, v, pa, -1) }
+    if cell { return letIfArms(b, n.letInit, v, pa, letIfInitTy(n, ibFnIx)) }
     // Legacy's own binding arm reads a union-valued map's box past `emitExpr`, banking no
     // element-read row (`letNulMapReadUnionBox`).
     // A `const` legacy keeps the bounded part of for later memory addresses (`emitLetPlainInit`).
