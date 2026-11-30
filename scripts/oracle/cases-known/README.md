@@ -16,13 +16,10 @@ runs and the oracle faults on. VL is right in every one; the row or ruling it fo
 
 | family | what VL does that the oracle does not | VL follows | probe |
 |---|---|---|---|
-| `builtin-indexable-ignores-user-index-operator` | a list, string or map index never consults a declared `"[]"` or `"[]="` | D5590 | `function "[]"(self: AnyBox, i: i32): i32 {…}` then `[10, 20, 30][1]` |
 | `literal-typed-by-later-uses` | (added cells) a literal-built value is typed by every use, so a readonly or wider binding converts a copy rather than re-typing it | T2.5, D3246 | `const y = [5, 2]`, `let d: readonly f64[] = y`, `h(y)` with `h(v: i32[])` |
 | `type-parameter-bound-by-destination` | (added cells) a call's `T` is bound by its destination | the existing family | `const hs: f32[] = filled(4, 0.0)` |
 | `literal-through-hole-param-at-callee-type` | a literal handed through a hole parameter is typed at the callee's parameter | D3225, D3226 | `function apply(h, v) { return h(v) }` then `apply((x: f32) => x, 3)` |
 | `numeric-literal-union-converts-exactly-to-float` | a numeric literal union, or a join holding a wide literal, converts to a float when every member is exact | D3516, D3530, D9492, D5712 | `type N = 1 \| 2`, `const a: N = 2`, `const v: f32 = a` |
-| `record-literal-takes-tagged-arm-by-tag` | a record literal at a union whose arms share a field at different numeric types takes the arm its tag names | D14540 | `type P = { k: "a", n: f64 } \| { k: "b", n: i32 }` then `const p: P = { k: "b", n: 9 }` |
-| `literal-write-under-narrowing-takes-field-arm` | a literal written to a narrowed union field takes the field's own arm | D2627, D2629 | `if w.f is f64 { w.f = 5; u(w.f) }` with `w.f: f64 \| i32`, `u(v: i32)` |
 
 `literal-typed-by-later-uses`, `literal-through-hole-param-at-callee-type` and
 `numeric-literal-union-converts-exactly-to-float` need the oracle to read T2.5 typing; they are
