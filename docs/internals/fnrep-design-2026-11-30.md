@@ -6,7 +6,8 @@ builders (COV-CLOS-3, COV-UNION), who start after lane 1's W1. It expands review
 the coordinator's refinement on voces/vl#11060 (2026-11-30): the fact is `fnRep(class, S)`,
 `Bundle` is in R2 from the start, an unvalidated member/signature pair gets a trap stub, and the
 generator is the gate for R1 and R2. Facts below were read at master `296145af`. Figures from
-lane CENSUS's P3 run are interim and marked as its own.
+lane CENSUS's P3 run are its own, from its final note (`refactor-notes/2026-11-30-p3-all-closure.md`
+on branch `census-p3`, measured on `8fe1c97da`).
 
 ## 0. Today, as it lowers
 
@@ -183,9 +184,16 @@ each at one place kind.
 So the one cost FNREP adds is precision. Unification is coarser than today's per-site decision.
 A set that today is Tag or Direct at a site becomes Closure when its class meets a capture or an
 extern, and so pays an allocation and a `call_indirect` for a direct call. That price is measured
-by R1 (column `demote`) before any lowering moves, then per R2 step on self-compile L2 fuel and
-`bench/algorithms/lambda-hot`. The compiler holds few function values (codegen-architecture.md:
-"no closures in hot paths"), so L2 should move little; `lambda-hot` is the sensitive reading.
+by R1 (column `demote`) before any lowering moves, then per R2 step on self-compile L2 fuel. The
+compiler holds few function values, and P3 measured it: all-closure moves L2 by +0.004%. So L2
+does not price FNREP's demotions. Nor does `bench/algorithms/lambda-hot`: P3 found it
+byte-identical under all-closure, because SP-037 lambda lifting (`ir_lift.vl`) turns its `const`
+lambda into a plain function, so no value call remains. **No bench prices a value call today.**
+One lands in `bench/`, under its per-benchmark fuel ratchet, before R2a (coordinator,
+2026-11-30): a hot loop calling through a parameter, a field and a list element of a two-member
+set, and a `sig2` variant calling one value at two signatures, so Bundle's dispatch is priced too.
+Its baseline is written on master as it stands, so each R2 step's change on it is a graded
+number.
 Restoring a demoted class to Tag or Direct is later work, an optimization graded by fuel, never a
 capability: Closure is a correct rep for every class.
 
@@ -217,8 +225,8 @@ which flips with fields (R2b), since a union arm is a field of the box.
 
 ## 2. Hidden deciders
 
-Read at `296145af` by a code survey; the `ftCommit` channels are CENSUS's finding, and the 36
-P3 programs will be attributed to a channel by its `ftCommit`-no-op build (pending, CENSUS). A
+Read at `296145af` by a code survey. The `ftCommit` channels, and the attribution of P3's 36
+tag-only clause-1 programs to them, are CENSUS's (P3's final note, §Hidden deciders). A
 decider is anything that chooses id, closure, bundle or direct for a place. "Re-derives" means it
 decides without asking the canonical query, `fnSetRep` / `fnTagTyIsTagged`
 (`check_fn_tag_facts.vl:23`, `:28`), the only readers of `fnTagged`.
@@ -234,7 +242,7 @@ The canonical query is read at about 111 `fnTagTyIsTagged` sites and 76 `fnTagSe
 | channel | written by | read by | deleted at |
 | --- | --- | --- | --- |
 | `fnTagged` | `fnTagMark` (`check_elab_cap.vl:5246`) | `fnSetRep`, then ~187 sites as above | R4 (its last reader goes at R2d) |
-| `fnTagRet` | `fnTagRetMark` (`check_elab_cap.vl:5283`) | `fnTagRetIsTagged` at `check_elab_cap.vl:1115`, `emit_classify.vl:15341`, `emit_mono.vl:10354`, `:24594` | R2a: a result is a call-boundary place |
+| `fnTagRet` | `fnTagRetMark` (`check_elab_cap.vl:5283`) | `fnTagRetIsTagged` at `check_elab_cap.vl:1115` (`elabMakerOpen`), `emit_classify.vl:15341` (`fnReturnsClosure`: a tagged result is not a closure, so it is an i32), `emit_mono.vl:10354`, `:24594` (a maker's result instance) | R2a: a result is a call-boundary place. **The measured hidden decider:** with only `fnTagMark` off, 20 programs build invalid modules (`expected i32, got (ref N)` in a maker's `return`), and skipping `fnTagRetMark` alone makes all 20 run (CENSUS) |
 | `fnTagBind` | `fnTagBindNote` (`:5199`) | `fnTagBindHolds` (`emit_classify.vl:4335`), `fnTagBindReadSet` (`emit_mono.vl:14473`, `:14824`) | R2a for uncaptured locals; R2d for cells |
 | response re-typing | `nodeTySetGrow(resp, respTy)` in `ftCommit` | every reader of the node's type | R4. The type stops carrying storage, so the re-type has nothing to write |
 | `fnTagArms*` | `ftBuildArms` (`:2298`), `ftBuildArmsAt` (`:2310`), `ftBuildValueArms` (`:1574`) | `fnTagArmsAt` (`check_elab_cap.vl:5136`), 16 reads in check_elab_cap, check_fn_tag, emit_mono and wasmEmit | R2a. The arms of a Tag class are its members at each call's signature, computed by the pass |
@@ -282,8 +290,12 @@ None of these asks the tag query, except `elabCallBundleSigsFrom` (`emit_elab.vl
 
 These infer id or closure from the rep's shape: `i32` against `RClosure`. `rtGo`'s `TyFunc` arm
 (`emit_rep.vl:5300`) derives that shape from `fnTagTyIsTagged`. So these are correct only while
-every rep is minted after the final decision. That is the hidden-decider class the 36 P3
-programs are expected to sit in, pending CENSUS's attribution.
+every rep is minted after the final decision. **None of P3's 36 sits here** (CENSUS, measured):
+20 are `fnTagRet` (§2.1). The other 16 are runtime signature mismatches that fail with every
+`ftCommit` store skipped and in the full all-closure variant, so they are not a decider. They are
+closure-path clause 1, listed in P3's residue with 2 silent wrong values. So the rep-shape readers
+here are latent: correct today because every rep is minted after the decision, and deleted at R2
+because the order they rely on goes.
 
 | decider | reads | writes | deleted at |
 | --- | --- | --- | --- |
@@ -392,7 +404,7 @@ for Tag, the bake for Direct, else Closure. The verdict columns:
 | --- | --- | --- |
 | `lost` | a place today stores as Tag, and its set lacks a member that flows into its class | **0 outside filed rows.** Each one is a lost write (the generator's lost-write family), a clause-1 candidate, reported to the coordinator with its program |
 | `mixed-today` | one class whose places today take two storages, joined by a conversion | counted; each is a conversion R2 deletes |
-| `sig2` | \|S\| ≥ 2 | counted; compared with P3's 559 |
+| `sig2` | \|S\| ≥ 2 | counted; compared with P3's 617 |
 | `demote` | today Tag or Direct, class Closure | counted; it is the fuel price |
 | `promote` | today Closure, class Tag or Direct | counted |
 | `inst` | validated member/signature pairs with no instance today | counted; compared with P3's 481 `sig1` losses |
@@ -454,7 +466,7 @@ readers) is not repeated.
 **Bundle is lowered at every step.** A step that flips a place kind lowers `$closure_k` and the
 Tag dispatch at k ≥ 2 for that kind in the same PR. No step ever lowers a `sig2` class at a
 one-signature closure: under P3's all-closure variant, one-signature closures standing in for tags
-gave 688 new indirect-call traps, every one `sig2` (CENSUS, interim). A class with |S| ≥ 2 whose
+gave 688 new traps, every one `sig2` (673 `indirect call type mismatch`, 15 `unreachable`; CENSUS). A class with |S| ≥ 2 whose
 places are of a flipped kind but whose Bundle lowering is incomplete for one of them stays on
 today's storage; the PR's shadow line names it.
 
@@ -482,11 +494,14 @@ run (holder × consumer):
 - **the 688 `sig2` traps** of P3's all-closure generator variant: each must AGREE at the step that
   owns its holder;
 - **the 481 `sig1` losses** (272 closure value unfixed, 157 generic-as-value, and 52 in neither message): the same;
-- **P3's 559 `sig2` `tests/cases`** files and its 136 named closure-path gaps.
+- **P3's 617 `sig2` `tests/cases`** files and its 143 named closure-path gaps (`cannot yet lower`
+  81, mono argument or reach 39, row or shape 23), of 816 `tests/cases` programs lost; the 26
+  closure-path clause-1 residue programs are fixed ahead of R2 as clause 1.
 
-CENSUS's interim variant-1 losses per generator holder (losses / cells) show where the weight
-sits: module `let` 1,672 / 7,896; local 406 / 1,827; parameter 233 / 2,814; element 71 / 2,814;
-copy 70 / 2,814; field 31 / 2,814. That is the current reading. The table's order is the
+CENSUS's final losses per generator holder, `sig2` / `sig1` (2,483 cells lost in all), show
+where the weight sits: modlet 1,304 / 368; local 296 / 110; param 233 / 0; elem 71 / 0;
+copy 67 / 3; field 31 / 0. Only hole (1,383) and generic (1,100) members lose. That is the current
+reading. The table's order is the
 dependency order, not the schedule. **The schedule is set at R1** from its per-place-kind output
 (classes, the share with |S| ≥ 2, and P3's losses by kind): largest measured loss first, among
 the kinds whose Bundle lowering is ready, subject to the dependency order (coordinator,
@@ -497,14 +512,14 @@ captures.
 Every step, per CLAUDE.md and review §7: `regress.vl` with 0 `runs → not-runs`; the generator's
 tuples the step owns all AGREE, and no other tuple moves from AGREE; the step's named sets; the
 P3 `tests/cases` rows the step owns run; self-compile L2 within +1% of the base, or a ledger line
-naming the demoted classes; `bench/algorithms/lambda-hot` reported. The
+naming the demoted classes; the value-call bench's fuel reported. The
 [review's parked rows](soundness-architecture-review-2026-11-30.md#6-row-policy) for R2 are
 re-graded at the step that closes their class, by `check-filed-witnesses.vl --strict`.
 
-P3's 136 named closure-path lowering gaps are fixed **before** the step whose classes reach them,
+P3's 143 named closure-path lowering gaps are fixed **before** the step whose classes reach them,
 since flipping a class to Closure meets exactly those gaps (review §7). They are listed by the place
 kind they sit in, from CENSUS's run, and each is one closure-path fix in the lowering, not an FNREP
-arm. The 28 tag-specific expectations in `tests/cases` are rewritten at the step that changes them,
+arm. The 16 tag-specific expectations in `tests/cases` are rewritten at the step that changes them,
 each named in that PR.
 
 R3 (delete the late decision) and R4 (delete the check's storage decision) follow R2d, as the
