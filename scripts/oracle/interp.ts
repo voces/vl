@@ -1205,6 +1205,7 @@ export class Interp {
       case "map": return "{[" + c(r.key) + "]: " + c(r.val) + "}";
       case "rec": return "{" + r.fields.map((f) => f.name + (f.opt ? "?" : "") + ": " + c(f.ty)).sort().join(", ") + "}";
       case "name": return r.args.length ? r.name + "<" + r.args.map(c).join(", ") + ">" : r.name;
+      case "fn": return "(" + r.params.map(c).join(", ") + ") => " + c(r.ret);
       default: return showTy(r);
     }
   }
