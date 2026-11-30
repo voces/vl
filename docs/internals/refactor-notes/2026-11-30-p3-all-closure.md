@@ -8,7 +8,7 @@ is byte-identical.
 
 ## The instrument
 
-`2026-11-30-p3-all-closure.patch` (beside this note) is the whole change. One constant,
+The whole change is `docs/internals/refactor-notes/2026-11-30-p3-all-closure.patch` on branch `census-p3-instrument` (a8a595557); it is not a guarded switch, so it does not merge. One constant,
 `P3_ON` in `check_fn_tag_facts.vl`, turns off:
 
 - **the check's tag commit**: `ftCommit` (check_fn_tag.vl) returns at entry, so no set is tagged
