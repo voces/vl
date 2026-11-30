@@ -254,10 +254,16 @@ export function allTuples(): Tuple[] {
 // Greedy pairwise cover: each step takes, from a sample of legal tuples, the one covering the most
 // pairs not yet covered, until every pair some legal tuple has is covered. Deterministic.
 export function pairwise(legalSet: Tuple[]): Tuple[] {
-  const key = (t: Tuple, i: number, j: number) => `${i}=${t[AXIS_NAMES[i]]}|${j}=${t[AXIS_NAMES[j]]}`;
+  return pairwiseBy(legalSet, AXIS_NAMES);
+}
+
+// `pairwise` over any tuples keyed by axis names `names`; shared by the oracle's matrix generators.
+export function pairwiseBy<T extends Record<string, string>>(legalSet: T[], names: readonly string[]): T[] {
+  type Tuple = T;
+  const key = (t: Tuple, i: number, j: number) => `${i}=${t[names[i]]}|${j}=${t[names[j]]}`;
   const pairsOf = (t: Tuple) => {
     const ks: string[] = [];
-    for (let i = 0; i < AXIS_NAMES.length; i++) for (let j = i + 1; j < AXIS_NAMES.length; j++) ks.push(key(t, i, j));
+    for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) ks.push(key(t, i, j));
     return ks;
   };
   const left = new Set(legalSet.flatMap(pairsOf));

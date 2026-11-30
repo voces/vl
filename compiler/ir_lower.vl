@@ -4,6 +4,7 @@ import { mapShapeOfTyPeeled } from "./emit_union_atoms"
 // only when the temps are consumed in their definition order; the lowering checks that, and any
 // shape it cannot lower is a named miss, never a guess. It writes through the plain byte writers
 // into its own buffer and leaves the emitter's state as found.
+import { irEffectPure, irRhsEffect } from "./ir_effect"
 import { fnEnvIdxOf, readNarrowedBoxToNull } from "./emit_capture_frames"
 import { heapFits, recIsVariant, valtypeHeapIdx } from "./ir_verify"
 import { rlSlotOfTyOrTwin } from "./emit_shape_rows"
@@ -72,6 +73,8 @@ import {
   capCellTargetOf,
   exprMap,
   exprNullableRefNiche,
+  globalCellKind,
+  letCellSlot,
   mapShapeOfExpr,
   nulLitAtomTexts,
   nulVariantIdxOfExpr,
@@ -407,6 +410,7 @@ import {
   fbStructSet,
   fbUnreachable,
   vidHeapIs,
+  vkIsNonNullRef,
   wBytes,
   wPos,
   wSLEB,
@@ -936,7 +940,7 @@ import {
   variantRowChainTail,
   variantTagTail,
 } from "./wasmEmit"
-import { coalLhsStashes } from "./emit_query"
+import { coalLhsStashes, globalIsNonConst } from "./emit_query"
 import {
   RefJoin,
   ifJoinPlanOf,
@@ -1022,6 +1026,33 @@ let lwGlobalCtx: GlobalCtx = {
 let lwMiss = ""
 let lwTempRhs: Rhs[] = []
 let lwTempDef: boolean[] = []
+// With this on, every temp is written at its `let` into a local of its own and read back from it,
+// so evaluation order is the `let`s' and no value waits on the stack (STACK K1, off by default).
+const IR_TEMPS_AS_LOCALS = false
+// By temp, the local its `let` wrote it into under `IR_TEMPS_AS_LOCALS`, else -1.
+let lwTempSlot: i32[] = []
+// The next temp local's holder tag, unique across nested fragments in one frame.
+let lwTempTagN = 0
+// By temp, its local's holder tag and valtype; and the tags reads have freed, by valtype.
+let lwTempTagOf: i32[] = []
+let lwTempVtOf: u8[][] = []
+let lwFreeTag: i32[] = []
+let lwFreeVt: u8[][] = []
+// Set while a runtime helper lowers: its locals are its own variables', so no temp takes one.
+let lwNoTempLocals = false
+// The temps a legacy tail re-derives (`irLSkip`), kept on the stack on the lowering's next try.
+let lwTempKept: boolean[] = []
+let lwTempSkipped: i32[] = []
+// The kept temps of the bodies a fragment lowers inside, outermost first.
+const lwTempKeptOuter: boolean[][] = []
+// By temp, the temp whose `let` consumed it under `IR_TEMPS_AS_LOCALS`, else -1; and the temps
+// whose `let`s are being written, innermost last, -1 opening a fragment's.
+let lwTempOwner: i32[] = []
+const lwTempWriting: i32[] = []
+// By temp, the control depth its local is set at: a read deeper is one a construct's arm defers.
+let lwTempDepth: i32[] = []
+// The effectful temps written at their `let` since the last node settled.
+let lwEffLets: i32[] = []
 let lwTempUsed: boolean[] = []
 // The receiver temp a field read is about to write, whose `struct.get` follows it directly, so a
 // global read it stands for owes no non-null recover (`getField`); -1 when none. `lwNnElideNow`
@@ -1467,6 +1498,194 @@ function tempDefined(v: i32): boolean {
   return v >= 0 && v < lwTempDef.length && lwTempDef[v]
 }
 
+// Whether a try left temps a legacy tail re-derived that no earlier try kept; each is marked kept
+// for the next try. The kept set only grows, so the tries end.
+function tempsRetry(): boolean {
+  let fresh = false
+  for v in lwTempSkipped {
+    while lwTempKept.length <= v { lwTempKept.push(false) }
+    if !lwTempKept[v] { fresh = true }
+    lwTempKept[v] = true
+  }
+  lwTempSkipped = []
+  return fresh
+}
+
+// Temp `v`'s rep's null discipline: -1 for a rep of no kind, 5 a non-null scalar, 6 one no local
+// holds (the null unit, a shapeless struct).
+function tempNulOf(v: i32): i32 {
+  const r = lw.irVars[v].vRep
+  const ty = lw.irVars[v].vTy
+  const d0 = repOfTy(if ty >= 0 { ty } else { repTyOf(r) })
+  const d = if ty >= 0 && recSlotMissing(d0) { repOfTy(repTyOf(r)) } else { d0 }
+  const k = d.rdKind
+  if k == null { return -1 }
+  // The null unit's value is an i32 or a null ref by its consumer, which no one local holds.
+  if k == "nulnone" { return 6 }
+  // A struct or list of structs with no interned shape has no valtype to declare its local at.
+  const shaped = k == "struct"
+    || k == "nulstruct"
+    || k == "variant"
+    || k == "nulvariant"
+    || k == "reflist"
+    || k == "nulreflist"
+  if shaped && d.rdSlot < 0 && rowlessRecHeap(r, ty) < 0 { return 6 }
+  return if d.rdNul == 0 && !vkIsNonNullRef(k) { 5 } else { d.rdNul }
+}
+
+// Whether temp `v`'s value is a non-null ref, which its local, declared nullable, reads back as: a
+// non-null rep's, or a boxed nullable's, whose null is a tag of its box.
+function tempNonNull(v: i32): boolean {
+  if v < lwTempGlobalNn.length && lwTempGlobalNn[v] >= 0 {
+    return lwTempGlobalNn[v] == 1
+  }
+  const nul = tempNulOf(v)
+  return nul == 0 || nul == 4
+}
+
+// Notes that a legacy tail writes temp `v` from its right-hand side: one its `let` wrote is kept
+// on the stack on the next try.
+function tempReread(v: i32) {
+  if tempSlotOf(v) >= 0 { lwTempSkipped.push(v) }
+  return 0
+}
+
+function tempKept(v: i32): boolean {
+  return v >= 0 && v < lwTempKept.length && lwTempKept[v]
+}
+
+function tempSlotOf(v: i32): i32 {
+  return if v >= 0 && v < lwTempSlot.length { lwTempSlot[v] } else { -1 }
+}
+
+// Under `IR_TEMPS_AS_LOCALS`: temp `v`'s right-hand side written at its `let` and set into a local
+// of its rep's valtype, which a use reads back (`irLOpnd`). False, writing nothing, at a rep with
+// no valtype, which stays on the stack.
+function tempAsLocal(v: i32): boolean {
+  // A read of a global no index holds is one its consumer writes in its own way (a literal's).
+  const r = tempRhs(v)
+  if r is RGlobalGet && irGlobalReadMiss(r.ggSym, lwGlobalCtx) != "" {
+    return false
+  }
+  const s = tempSlotFor(v)
+  if s < 0 { return false }
+  tempOpenNote(v)
+  // The `let` leaves the stack as it found it, so a value waiting on top stays on top.
+  const at0 = wPos()
+  const top = lwLiveEnd.length > 0 && lwLiveEnd[lwLiveEnd.length - 1] == at0
+  lwSeq = []
+  lwTempWriting.push(v)
+  if lw.irInlOwn < 0 { tempRhsWrite(v) } else { tempRhsWriteInl(v) }
+  lwTempWriting.pop()
+  irLSettle([])
+  if !irEffectPure(irRhsEffect(tempRhs(v))) { lwEffLets.push(v) }
+  const ok = tempSlotSet(v, s)
+  if top && lwLiveEnd.length > 0 { lwLiveEnd[lwLiveEnd.length - 1] = wPos() }
+  return ok
+}
+
+// By temp, for a plain global's read in its local, whether the read is non-null (1) or not (0),
+// else -1.
+let lwTempGlobalNn: i32[] = []
+
+// A plain global's read is at its cell's valtype, nullable, which its temp's rep need not name;
+// empty for any other temp.
+function tempGlobalValtype(v: i32): u8[] {
+  const out: u8[] = []
+  if !isTemp(v) || v >= lwTempRhs.length { return out }
+  const r = lwTempRhs[v]
+  if !(r is RGlobalGet) { return out }
+  const g = r.ggSym
+  if (
+    !globalMinted(g)
+    || g >= globalStmts.length
+    || userGlobalReadClass(g, lwGlobalCtx) != "plain"
+  ) {
+    return out
+  }
+  const st = globalStmts[g]
+  const ck = globalCellKind(st)
+  if !vkIsNonNullRef(ck) { return out }
+  const p = wTarget(out)
+  fbValtypeNullable(ck, letCellSlot(st, -1, ck))
+  wTarget(p)
+  while lwTempGlobalNn.length <= v { lwTempGlobalNn.push(-1) }
+  const nn = !globalIsNonConst(st) || r.ggNonNull || r.ggNn > 0
+  lwTempGlobalNn[v] = if nn { 1 } else { 0 }
+  return out
+}
+
+// The local temp `v` would take under `IR_TEMPS_AS_LOCALS`, else -1.
+function tempSlotFor(v: i32): i32 {
+  if !IR_TEMPS_AS_LOCALS || gConstExprEmit || lwNoTempLocals { return -1 }
+  if v < 0 || v >= lw.irVars.length || tempNulOf(v) == 6 { return -1 }
+  const gv = tempGlobalValtype(v)
+  const vt = if gv.length > 0 { gv } else { repLocalValtype(lw.irVars[v].vRep, lw.irVars[v].vTy) }
+  if vt.length == 0 { return -1 }
+  const tag = tempTagFor(vt)
+  while lwTempTagOf.length <= v {
+    lwTempTagOf.push(0)
+    lwTempVtOf.push([])
+  }
+  lwTempTagOf[v] = tag
+  lwTempVtOf[v] = vt
+  return irOnceSlotAt(vt, tag)
+}
+
+// A holder tag for a temp local of valtype `vt`: one a read already freed, else a new one. A tag
+// names a slot of each frame afresh, so a freed one is free in every frame.
+function tempTagFor(vt: u8[]): i32 {
+  let i = lwFreeTag.length - 1
+  while i >= 0 {
+    if u8sSame(lwFreeVt[i], vt) {
+      const tag = lwFreeTag[i]
+      lwFreeTag[i] = lwFreeTag[lwFreeTag.length - 1]
+      lwFreeVt[i] = lwFreeVt[lwFreeVt.length - 1]
+      lwFreeTag.pop()
+      lwFreeVt.pop()
+      return tag
+    }
+    i = i - 1
+  }
+  lwTempTagN = lwTempTagN + 1
+  return -1 - lwTempTagN
+}
+
+function u8sSame(a: u8[], b: u8[]): boolean {
+  if a.length != b.length { return false }
+  let i = 0
+  while i < a.length {
+    if a[i] != b[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// Reads temp `v` from its local, which its one read leaves free.
+function tempLocalRead(v: i32) {
+  fbLocalGet(tempSlotOf(v))
+  if tempNonNull(v) { fbRefAsNonNull() }
+  if v < lwTempTagOf.length && lwTempTagOf[v] < 0 {
+    lwFreeTag.push(lwTempTagOf[v])
+    lwFreeVt.push(lwTempVtOf[v])
+    lwTempTagOf[v] = 0
+  }
+  return 0
+}
+
+// Sets the value just written for temp `v` into its local; false, writing nothing, without one.
+function tempSlotTake(v: i32): boolean { return tempSlotSet(v, tempSlotFor(v)) }
+
+function tempSlotSet(v: i32, s: i32): boolean {
+  if s < 0 { return false }
+  fbLocalSet(s)
+  while lwTempSlot.length <= v { lwTempSlot.push(-1) }
+  lwTempSlot[v] = s
+  while lwTempDepth.length <= v { lwTempDepth.push(0) }
+  lwTempDepth[v] = ctrlDepth
+  return true
+}
+
 function tempRhs(v: i32): Rhs {
   // A staged temp is a value on the stack, which no reader may rewrite from its definition.
   if v >= 0 && v < lwStackVal.length && lwStackVal[v] {
@@ -1480,8 +1699,28 @@ function tempRhs(v: i32): Rhs {
 
 // Marks `v`'s one use; false when its use is already taken.
 function takeUse(v: i32): boolean {
-  if v < 0 || v >= lwTempUsed.length || lwTempUsed[v] { return false }
+  if v < 0 || v >= lwTempUsed.length || lwTempUsed[v] {
+    // A legacy tail re-reading what a temp's `let` consumed keeps that temp on the next try.
+    if (
+      IR_TEMPS_AS_LOCALS
+      && v >= 0
+      && v < lwTempOwner.length
+      && lwTempOwner[v] >= 0
+    ) {
+      lwTempSkipped.push(lwTempOwner[v])
+      return true
+    }
+    return false
+  }
   lwTempUsed[v] = true
+  if (
+    IR_TEMPS_AS_LOCALS
+    && lwTempWriting.length > 0
+    && lwTempWriting[lwTempWriting.length - 1] >= 0
+  ) {
+    while lwTempOwner.length <= v { lwTempOwner.push(-1) }
+    lwTempOwner[v] = lwTempWriting[lwTempWriting.length - 1]
+  }
   return true
 }
 
@@ -1499,6 +1738,12 @@ export function irLSkip(o: Opnd) {
   if o is OVar && isTemp(o.ov) {
     if !tempDefined(o.ov) { return irLMiss("temp used before its definition") }
     if !takeUse(o.ov) { return irLMiss("non-stack temp: used twice") }
+    // A temp its `let` already wrote is consumed as it stands, outside the stack-order record; one
+    // with an effect would run twice.
+    if tempSlotOf(o.ov) >= 0 {
+      lwTempSkipped.push(o.ov)
+      return 0
+    }
     // A field read's receiver, or a narrowed global read's box, is consumed first, as `irLOpnd`
     // writes it.
     const r = tempRhs(o.ov)
@@ -1522,9 +1767,17 @@ export function irLOpnd(o: Opnd) {
         lwSeq.push(v)
         return 0
       }
-      if isTemp(v) {
-        if !tempDefined(v) { return irLMiss("temp used before its definition") }
+      // A temp, or a valued statement's value its local holds (`livePush`).
+      if isTemp(v) || tempSlotOf(v) >= 0 {
+        if isTemp(v) && !tempDefined(v) {
+          return irLMiss("temp used before its definition")
+        }
         if !takeUse(v) { return irLMiss("non-stack temp: used twice") }
+        const ts = tempSlotOf(v)
+        if ts >= 0 {
+          if ctrlDepth > lwTempDepth[v] { lwTempSkipped.push(v) }
+          return tempLocalRead(v)
+        }
         tempOpenNote(v)
         if lw.irInlOwn < 0 { tempRhsWrite(v) } else { tempRhsWriteInl(v) }
         lwSeq.push(v)
@@ -1532,6 +1785,8 @@ export function irLOpnd(o: Opnd) {
       }
       const s = varSlot(v)
       if s < 0 { return irLMiss("unmapped slot") }
+      // A variable read after an effectful `let` this node's later operand made reads late.
+      for e in lwEffLets { lwTempSkipped.push(e) }
       leaf()
       const rf = wPos()
       fbLocalGet(s)
@@ -1617,7 +1872,7 @@ let lwRootRuns: i32[] = []
 // Whether variable `v` is on the stack already, or a temp defined ahead of every effect in `effs`.
 function aheadOfEffects(v: i32, effs: Opnd[]): boolean {
   if v < 0 || v >= lwStackVal.length { return false }
-  if lwStackVal[v] { return true }
+  if lwStackVal[v] || tempSlotOf(v) >= 0 { return true }
   if !isTemp(v) { return false }
   for e in effs {
     if e is OVar && e.ov <= v { return false }
@@ -1625,8 +1880,9 @@ function aheadOfEffects(v: i32, effs: Opnd[]): boolean {
   return true
 }
 
-// Puts value `v`, just written, on the live stack.
+// Puts value `v`, just written, on the live stack; under `IR_TEMPS_AS_LOCALS`, into its local.
 function livePush(v: i32) {
+  if tempSlotTake(v) { return 0 }
   lwStackVal[v] = true
   lwLive.push(v)
   lwLiveEnd.push(wPos())
@@ -3906,6 +4162,7 @@ function adoptBankedRows(sp: i32) {
 function plainVarLocal(o: Opnd): i32 {
   if !(o is OVar) || isTemp(o.ov) { return -1 }
   if o.ov < lwStackVal.length && lwStackVal[o.ov] { return -1 }
+  if tempSlotOf(o.ov) >= 0 { return -1 }
   const s = varSlot(o.ov)
   if s < 0 { return -1 }
   return s
@@ -5814,6 +6071,7 @@ function structEqOnceSide(o: Opnd): boolean { return o is OVar && isTemp(o.ov) }
 function structEqSideLocal(o: Opnd): i32 {
   if !(o is OVar) || isTemp(o.ov) { return -1 }
   if o.ov < lwStackVal.length && lwStackVal[o.ov] { return -1 }
+  if tempSlotOf(o.ov) >= 0 { return -1 }
   return varSlot(o.ov)
 }
 
@@ -5961,6 +6219,7 @@ function payReadsAfterHeadAt(v: Opnd, seen: i32[]): boolean {
   if i32ListHas(seen, v.ov) { return true }
   seen.push(v.ov)
   if v.ov >= 0 && v.ov < lwStackVal.length && lwStackVal[v.ov] { return false }
+  if tempSlotOf(v.ov) >= 0 { return true }
   if !isTemp(v.ov) { return varSlot(v.ov) >= 0 }
   // A temp is written where it is read; its operands, in turn, must hold no statement.
   for o in irRhsOpnds(tempRhs(v.ov)) {
@@ -6158,7 +6417,14 @@ function cond(o: Opnd, pending: i32[]) {
 
 // The stack-order precondition: the temps a node's operands consumed are the ones its body
 // defined since the previous node, in definition order.
-export function irLSettle(pending: i32[]) {
+export function irLSettle(pending0: i32[]) {
+  // A temp in its local is consumed by a read the order does not constrain.
+  const pending: i32[] = if IR_TEMPS_AS_LOCALS { [] } else { pending0 }
+  if IR_TEMPS_AS_LOCALS {
+    for v in pending0 {
+      if tempSlotOf(v) < 0 { pending.push(v) }
+    }
+  }
   if lwSeq.length != pending.length {
     irLMiss("non-stack temp: out of order")
   } else {
@@ -6168,8 +6434,10 @@ export function irLSettle(pending: i32[]) {
       i = i + 1
     }
   }
+  while pending0.length > 0 { pending0.pop() }
   while pending.length > 0 { pending.pop() }
   lwSeq = []
+  lwEffLets = []
   return 0
 }
 
@@ -6456,6 +6724,15 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
       lwTempRhs[n.lDst] = n.lRhs
       lwTempDef[n.lDst] = true
       tempOpenMark(id, n.lDst)
+      if (
+        IR_TEMPS_AS_LOCALS
+        && !gConstExprEmit
+        && pending.length == 0
+        && !tempKept(n.lDst)
+        && !(n.lRhs is RRawOp && n.lRhs.rwOp == "push")
+      ) {
+        if tempAsLocal(n.lDst) { return 0 }
+      }
       pending.push(n.lDst)
       // A push is consumed through `lwPushed`, not the pending order of the next node.
       const r = n.lRhs
@@ -7058,6 +7335,15 @@ function stageLead(c: Opnd, pending: i32[]): i32[] {
 // `stageLead` below a node that reads operands `cs`.
 function stageLeadOf(cs: Opnd[], pending: i32[]): i32[] {
   const roots: i32[] = []
+  // A temp in its local waits nowhere, so it is no lead to stage.
+  if IR_TEMPS_AS_LOCALS {
+    const kept: i32[] = []
+    for v in pending {
+      if tempSlotOf(v) < 0 { kept.push(v) }
+    }
+    while pending.length > 0 { pending.pop() }
+    for v in kept { pending.push(v) }
+  }
   if pending.length == 0 { return roots }
   // Keyed by the pending temps alone: every valued `if` of a function asks, so it costs theirs.
   const inCond: {[i32]: boolean} = Map()
@@ -7065,7 +7351,7 @@ function stageLeadOf(cs: Opnd[], pending: i32[]): i32[] {
   for c in cs { condTemps(c, inCond) }
   // A temp another pending temp's definition reads is written inside that one, not staged.
   for v in pending {
-    if v >= 0 && v < lwStackVal.length && !lwStackVal[v] {
+    if v >= 0 && v < lwStackVal.length && !lwStackVal[v] && tempSlotOf(v) < 0 {
       for o in irRhsOpnds(lwTempRhs[v]) {
         if o is OVar { readBy[o.ov] = true }
       }
@@ -7087,7 +7373,7 @@ function stageLeadOf(cs: Opnd[], pending: i32[]): i32[] {
     const v = pending[i]
     if !readBy.has(v) {
       roots.push(v)
-      if !lwStackVal[v] {
+      if !lwStackVal[v] && tempSlotOf(v) < 0 {
         // A root's definition reads above the roots already staged below it, which stay there.
         lwRootRuns.push(lwRootRun)
         lwRootRun = rootsFloor(lwLive, lwFloor, roots) - lwFloor
@@ -7205,7 +7491,7 @@ function condTemps(c: Opnd, into: {[i32]: boolean}) {
   }
   into[c.ov] = true
   if c.ov < lwStackVal.length && lwStackVal[c.ov] { return 0 }
-  if !isTemp(c.ov) { return 0 }
+  if tempSlotOf(c.ov) >= 0 || !isTemp(c.ov) { return 0 }
   for o in irRhsOpnds(lwTempRhs[c.ov]) { condTemps(o, into) }
   return 0
 }
@@ -7933,6 +8219,7 @@ function ret(n: SReturn, pending: i32[]) {
   if callee >= 0 && !(inner is OVar && irNoTailHas(lw, inner.ov)) {
     const t = inner
     if t is OVar {
+      tempReread(t.ov)
       if outer >= 0 { takeUse(outer) }
       takeUse(t.ov)
       const r = tempRhs(t.ov)
@@ -7976,6 +8263,7 @@ function retAfterEffectsTail(v: Opnd, pending: i32[]): boolean {
     irLOpnd(e)
     fbDrop()
   }
+  tempReread(iv.ov)
   takeUse(iv.ov)
   const r = tempRhs(iv.ov)
   if r is RCall { call(r, true) }
@@ -8318,6 +8606,16 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwTempRhs = []
   lwTempDef = []
   lwTempUsed = []
+  lwTempSlot = []
+  lwTempSkipped = []
+  lwTempOwner = []
+  lwTempDepth = []
+  lwEffLets = []
+  lwTempGlobalNn = []
+  lwTempTagOf = []
+  lwTempVtOf = []
+  lwFreeTag = []
+  lwFreeVt = []
   lwStackVal = []
   lwNnElideV = -1
   lwNnElideNow = false
@@ -8368,6 +8666,12 @@ type LwFrame = {
   lfTempRhs: Rhs[],
   lfTempDef: boolean[],
   lfTempUsed: boolean[],
+  lfTempSlot: i32[],
+  lfTempSkipped: i32[],
+  lfTempOwner: i32[],
+  lfTempDepth: i32[],
+  lfEffLets: i32[],
+  lfTempGlobalNn: i32[],
   lfStackVal: boolean[],
   lfLive: i32[],
   lfLiveEnd: i32[],
@@ -8406,6 +8710,12 @@ function lwSave(): LwFrame {
     lfTempRhs: lwTempRhs,
     lfTempDef: lwTempDef,
     lfTempUsed: lwTempUsed,
+    lfTempSlot: lwTempSlot,
+    lfTempSkipped: lwTempSkipped,
+    lfTempOwner: lwTempOwner,
+    lfTempDepth: lwTempDepth,
+    lfEffLets: lwEffLets,
+    lfTempGlobalNn: lwTempGlobalNn,
     lfStackVal: lwStackVal,
     lfLive: lwLive,
     lfLiveEnd: lwLiveEnd,
@@ -8445,6 +8755,12 @@ function lwRestore(f: LwFrame) {
   lwTempRhs = f.lfTempRhs
   lwTempDef = f.lfTempDef
   lwTempUsed = f.lfTempUsed
+  lwTempSlot = f.lfTempSlot
+  lwTempSkipped = f.lfTempSkipped
+  lwTempOwner = f.lfTempOwner
+  lwTempDepth = f.lfTempDepth
+  lwEffLets = f.lfEffLets
+  lwTempGlobalNn = f.lfTempGlobalNn
   lwStackVal = f.lfStackVal
   lwLive = f.lfLive
   lwLiveEnd = f.lfLiveEnd
@@ -8494,8 +8810,20 @@ export function irLowerFragment(
   const cur = wTarget([])
   wTarget(cur)
   const at = cur.length
+  lwTempKeptOuter.push(lwTempKept)
+  lwTempKept = []
+  lwTempWriting.push(-1)
   lwReset(f, ctx, cur)
   fragmentBody(f.irBody, out)
+  while tempsRetry() {
+    while cur.length > at { cur.pop() }
+    while dfeCallee.length > callees0 { dfeCallee.pop() }
+    ctrlDepth = depth0
+    lwReset(f, ctx, cur)
+    fragmentBody(f.irBody, out)
+  }
+  lwTempKept = lwTempKeptOuter.pop() ?? []
+  lwTempWriting.pop()
   softMiss(f.irName)
   if lwSinkFired > 0 { irLMiss("fragment return") }
   if ctrlDepth != depth0 { irLMiss("fragment control depth") }
@@ -8587,7 +8915,13 @@ export function irLowerClaim(
   if gTestClaimRefusal == 1 {
     emitFail("emitProgram: test claim refusal before the body")
   }
-  const got = entry(f, ctx)
+  let got = entry(f, ctx)
+  while tempsRetry() {
+    while dfeCallee.length > callees0 { dfeCallee.pop() }
+    fbResetLazyFrame()
+    got = entry(f, ctx)
+  }
+  lwTempKept = []
   if gTestClaimRefusal == 2 {
     emitFail("emitProgram: test claim refusal after the body")
   }
@@ -8642,7 +8976,9 @@ export function irLowerEqHelper(f: IrFn, out: u8[]): string {
 export function irLowerHelper(f: IrFn, out: u8[]): string {
   if !f.irHelper { return "not a helper" }
   fnUses.unionSink = false
+  lwNoTempLocals = true
   lowerBody(f, lwGlobalCtx)
+  lwNoTempLocals = false
   softMiss(f.irName)
   const runs: i32[] = []
   let slot = f.irParams.length
