@@ -8,19 +8,17 @@ oracle lacks a rule the compiler implements by a ruling, `spec:` the spec is sil
 filed row, `pin:` a wrong pin). A `msg:` family is grouped by the oracle's fault message, not by
 an ablation.
 
-## Families ablated out of `msg:oracle-delivery-conversion`
+No family is filed: every `@run` case the oracle runs agrees with its pin. A new divergence is
+delta-debugged to a minimal witness (a line stays removed only while VL still runs and the
+oracle's fault message holds) and confirmed by a one-line probe before its family is named.
 
-Each cell was delta-debugged to a minimal witness (a line stays removed only while VL still runs
-and the oracle's fault message holds), then each family was confirmed by the probe below, which VL
-runs and the oracle faults on. VL is right in every one; the row or ruling it follows is named.
+## Scope: what the oracle skips on purpose
 
-| family | what VL does that the oracle does not | VL follows | probe |
-|---|---|---|---|
-| `literal-typed-by-later-uses` | (added cells) a literal-built value is typed by every use, so a readonly or wider binding converts a copy rather than re-typing it | T2.5, D3246 | `const y = [5, 2]`, `let d: readonly f64[] = y`, `h(y)` with `h(v: i32[])` |
-| `type-parameter-bound-by-destination` | (added cells) a call's `T` is bound by its destination | the existing family | `const hs: f32[] = filled(4, 0.0)` |
-| `literal-through-hole-param-at-callee-type` | a literal handed through a hole parameter is typed at the callee's parameter | D3225, D3226 | `function apply(h, v) { return h(v) }` then `apply((x: f32) => x, 3)` |
-| `numeric-literal-union-converts-exactly-to-float` | a numeric literal union, or a join holding a wide literal, converts to a float when every member is exact | D3516, D3530, D9492, D5712 | `type N = 1 \| 2`, `const a: N = 2`, `const v: f32 = a` |
-
-`literal-typed-by-later-uses`, `literal-through-hole-param-at-callee-type` and
-`numeric-literal-union-converts-exactly-to-float` need the oracle to read T2.5 typing; they are
-larger and wait on a ruling.
+Coordinator ruling, 2026-11-30: the low-level intrinsics (`__load_*`, `__store_*`, `__splat_*`,
+`__array_new_default__` and their kin), `flat`, and atomics are out of the oracle's scope. They
+spell wasm-level memory and lane semantics, and the oracle exists to state the language's meaning
+above that level; a case that needs them stays SKIP. Every other SKIP reason is coverage still to
+add, in the coordinator's order: builtin methods and parser gaps, then the language features
+(intersection types, labelled blocks, `is` on a type parameter, `break` with a value), then the
+std modules, then a multi-file harness once its cost is measured. A newly run case that disagrees
+is triaged; where the compiler is wrong it is a clause-1 row, and its pin is never moved to fit.
