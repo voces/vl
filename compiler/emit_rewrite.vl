@@ -10,7 +10,11 @@ import { tyEqSealed, tySameSealed } from "./emit_ty_seal"
 import { monoPinSpellNoAnon } from "./pin_spell"
 import { cwDeclAssigned, cwFieldNameWritten } from "./check_write_scan"
 import { deliveryRetagMove } from "./check_retag_rows"
-import { elabNodeInstTys, readNarrowedStoreAt } from "./emit_elab"
+import {
+  elabNodeInstTys,
+  elabValueHeldTy,
+  readNarrowedStoreAt,
+} from "./emit_elab"
 import {
   mkNumTyped,
   narrowedFromTyCarry,
@@ -2960,6 +2964,9 @@ function spillLocal(
   const decl = mkLet("const", name, -1, ix, pos)
   mintDeclAnchorNote(decl, asgIx)
   nodeTyCarry(decl, ix)
+  // A value delivered at a stub is held there.
+  const stubHeld = elabValueHeldTy(ix)
+  if stubHeld != nodeTyIxOf(unwrapParen(ix)) { nodeTyRecord(decl, stubHeld) }
   // A record literal is built at the record the checker stored it as, so its spill holds that;
   // the read keeps the literal's own type.
   const held = spillHeldTy(ix)
@@ -4289,6 +4296,14 @@ function cboxYieldWrite(tx: i32, boxed: i32[]): i32[] {
   const elemTy = tyArrayElemIx(cboxCellTy[bd] ?? -1)
   const valTy = nodeTyIxOf(tx)
   if elemTy < 0 || valTy < 0 || tySameSealed(elemTy, valTy) { return [] }
+  // A value delivered at a stub that is the cell's own element type is stored there as it stands.
+  const held = elabValueHeldTy(tn.binRight)
+  if (
+    held != nodeTyIxOf(unwrapParen(tn.binRight))
+    && tySameSealed(elemTy, held)
+  ) {
+    return []
+  }
   if tyIsLitUnionOrLit(elemTy) { return [] }
   const lit = cboxLitCopy(tn.binRight)
   if lit >= 0 {
@@ -4302,7 +4317,7 @@ function cboxYieldWrite(tx: i32, boxed: i32[]): i32[] {
   cboxWriteLets[tlet] = 1
   cboxWriteCells[tlet] = bd
   // The temp holds the value as written, which a literal adapts to the cell (`0xfffffffe` into `i64`).
-  const initTy = nodeTyIxOf(unwrapParen(tn.binRight))
+  const initTy = held
   const heldTy = if initTy >= 0 { initTy } else { valTy }
   nodeTyRecord(tlet, heldTy)
   const store = mkIdent(tname, -1)
