@@ -15769,12 +15769,13 @@ type ReadRep = {
   rrMv: i32,
 }
 
-// `readRepGo` remembered per read and asking function, within one frame and pass; a read whose
-// type names a type variable answers per instance, which `fnIx` alone does not name.
+// `readRepGo` remembered per read, asking function and frame generation, within one pass; a read
+// whose type names a type variable answers per instance, which `fnIx` alone does not name.
 const rrGen = memoGenNew(0)
 const rrKey = memoKeyNew(10)
 const rrStamp: i32[] = []
 const rrFn: i32[] = []
+const rrFrame: i32[] = []
 const rrVal: ReadRep[] = []
 // Forgets every read rep remembered so far: a claim that falls back may have asked inside an
 // elaboration context the memo's key does not name (D17243).
@@ -15794,17 +15795,24 @@ function readRepOf(ix: i32, fnIx: i32): ReadRep {
   // A call's result storage reads per-function banks a pass fills in place, outside the key.
   if nodeAt(rx) is Call { return readRepGo(ix, fnIx) }
   if readRepMoved() { memoGenAdvance(rrGen) }
-  if rx < rrStamp.length && rrStamp[rx] == rrGen.at && rrFn[rx] == fnIx {
+  if (
+    rx < rrStamp.length
+    && rrStamp[rx] == rrGen.at
+    && rrFn[rx] == fnIx
+    && rrFrame[rx] == localFrameGen
+  ) {
     return rrVal[rx]
   }
   const v = readRepGo(ix, fnIx)
   while rrStamp.length <= rx {
     rrStamp.push(-1)
     rrFn.push(-1)
+    rrFrame.push(-1)
     rrVal.push(v)
   }
   rrStamp[rx] = rrGen.at
   rrFn[rx] = fnIx
+  rrFrame[rx] = localFrameGen
   rrVal[rx] = v
   return v
 }
@@ -15816,6 +15824,7 @@ let rrQDepth = 0
 let rrQVal: {[i32]: ReadRep} = Map()
 let rrQFn: {[i32]: i32} = Map()
 let rrQGen: {[i32]: i32} = Map()
+let rrQFrame: {[i32]: i32} = Map()
 function readRepInQuery(ix: i32, rx: i32, fnIx: i32): ReadRep {
   if readRepMoved() { memoGenAdvance(rrGen) }
   const have = rrQVal[rx]
@@ -15823,6 +15832,7 @@ function readRepInQuery(ix: i32, rx: i32, fnIx: i32): ReadRep {
     have != null
     && (rrQFn[rx] ?? -2) == fnIx
     && (rrQGen[rx] ?? -1) == rrGen.at
+    && (rrQFrame[rx] ?? -1) == localFrameGen
   ) {
     return have
   }
@@ -15833,17 +15843,20 @@ function readRepInQuery(ix: i32, rx: i32, fnIx: i32): ReadRep {
     rrQVal = Map()
     rrQFn = Map()
     rrQGen = Map()
+    rrQFrame = Map()
   } else {
     rrQVal[rx] = v
     rrQFn[rx] = fnIx
     rrQGen[rx] = rrGen.at
+    rrQFrame[rx] = localFrameGen
   }
   return v
 }
 
-// Whether any table `readRepGo` consults has moved since the memo last looked.
+// Whether any table `readRepGo` consults outside the frame has moved since the memo last looked;
+// the frame generation is each entry's own stamp.
 function readRepMoved(): boolean {
-  let moved = memoMoved3(rrKey, emitPassGen, tyEmitEpoch, localFrameGen)
+  let moved = memoMoved3(rrKey, emitPassGen, tyEmitEpoch, 0)
   const af = if emitPhaseReached("arenaFinal") { 1 } else { 0 }
   const s = rrKey.seen
   if (
