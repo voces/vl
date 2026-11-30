@@ -70,6 +70,8 @@ const builtAt = new WeakMap<object, { t: Ty; env: Env }>();
 // The record type each record value was last delivered at: the static type a union it reaches
 // next was handed it at (coordinator ruling, DECISIONS.md, D17977).
 const deliveredAt = new WeakMap<object, string>();
+// The empty literal a list was built from: the program's writes into it fix its element (D18027).
+const siteOf = new WeakMap<object, object>();
 export class Fn { constructor(public decl: FnDecl, public env: Env) {} }
 export class Bi { constructor(public name: string, public call: (args: Val[], ctx: Interp) => Val) {} }
 export const VOID = Symbol("void");
@@ -671,7 +673,11 @@ export class Interp {
   out: string[] = [];
   steps = 0;
   depth = 0;
-  constructor(public fuel = 5_000_000) {}
+  // The values each empty-literal site was written, from an earlier run of the same program
+  // (`prior`), and this run's own record of them; `asked` holds the sites an `is` read.
+  writes = new Map<object, Val[]>();
+  asked = new Set<object>();
+  constructor(public fuel = 5_000_000, public prior: Map<object, Val[]> | null = null) {}
 
   tick() { if (++this.steps > this.fuel) throw new Unsupported("fuel exhausted (oracle step budget)"); }
 
@@ -746,8 +752,9 @@ export class Interp {
 
   // T3.4 tests the value, but `is` on an empty container decides by the type it was built at
   // (owner ruling 4.4, #8222): its annotation, or the first union arm an empty literal reached.
-  // A container never delivered at a declared type is fully open and matches vacuously (D16047).
-  // `exact` asks for the type's record shapes exactly; without it a record conforms by width.
+  // A container never delivered at a declared type is open and matches vacuously, unless the
+  // program writes it: then it answers by what is written there (D16047). `exact` asks for the
+  // type's record shapes exactly; without it a record conforms by width.
   isTest(v: Val, t: Ty, env: Env, exact = true): boolean {
     // a type parameter is erased here, while the compiler tests the instance's type
     if (mentionsParam(t, env)) throw new Unsupported("`is` on a type parameter");
@@ -759,6 +766,14 @@ export class Interp {
       const arms = x.k === "union" ? x.arms : [x];
       const want = this.canonTy(built.t, built.env);
       return arms.some((a) => this.canonTy(a, env) === want);
+    }
+    // An empty list the program writes later is not open: it answers by every value written there.
+    const site = empty && Array.isArray(v) ? siteOf.get(v) : undefined;
+    if (site) {
+      this.asked.add(site);
+      const xs = this.prior?.get(site);
+      const x = this.resolve(t, env);
+      if (xs && xs.length && x.k === "list") return xs.every((w) => this.fits(w instanceof Lit ? litDefault(w) : w, x.el, env, new Set(), true));
     }
     return r;
   }
@@ -928,8 +943,7 @@ export class Interp {
   }
 
   // ── programs ──
-  run(src: string): string[] {
-    const prog = parse(src);
+  run(src: string, prog = parse(src)): string[] {
     const env = new Env(null);
     installBuiltins(env);
     try {
@@ -1244,7 +1258,9 @@ export class Interp {
           }
         }
         // E15.2: no context, the elements join; a constant takes the join's numeric type.
-        return this.settleLits(out);
+        const lv = this.settleLits(out);
+        if (e.items.length === 0 && Array.isArray(lv)) siteOf.set(lv, e);
+        return lv;
       }
       case "obj": {
         const r = exp ? this.pickRecArm(exp, e.fields.map((f) => f.name), env) : null;
@@ -1883,7 +1899,15 @@ export class Interp {
     };
     if (Array.isArray(o)) {
       switch (name) {
-        case "push": for (const v of a) o.push(this.atElem(o, settle(o, v))); return VOID;
+        case "push": {
+          const site = builtAt.has(o) ? undefined : siteOf.get(o);
+          for (const v of a) {
+            const w = this.atElem(o, settle(o, v));
+            if (site) { const ws = this.writes.get(site) ?? []; ws.push(w); this.writes.set(site, ws); }
+            o.push(w);
+          }
+          return VOID;
+        }
         case "pop": return o.length ? o.pop()! : null; // narrowing.md: `pop` is `T | null`
         case "clear": o.length = 0; return VOID;
         case "slice": {
