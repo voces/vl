@@ -53,11 +53,12 @@ const INERT: &[&str] = &[
 /// computes during the compile, so it is one too, as is `VL_CHECK_STATS` (read off the
 /// instances after a check). `VL_CHECK_KEEP_MODULES` writes files a hit would not write, and
 /// `VL_LATE_DEMANDS` prints the elaboration work the compile asked for after the run,
-/// `VL_INST_KEYS` the instance-key shadow (STORE A0), `VL_TOUCH_SET` each function's touch set, and
+/// `VL_INST_KEYS` the instance-key shadow (STORE A0), `VL_TY_CENSUS` the substitution census
+/// (INST P4), `VL_TOUCH_SET` each function's touch set, and
 /// `VL_ID_SHADOW` prints the identity shadow's rows (its mode 2 also moves the output),
 /// `VL_CHECK_COST` the checker's passes and arena size,
 /// `VL_CLS_CENSUS` prints the classifier phase census, `VL_IR_SHADOW` the IR shadow's rows, and
-/// `VL_IR_GRAPH` adds the IR analyses' rows to them, and `VL_IR_PREBUILD` W1a's shadow rows.
+/// `VL_IR_GRAPH` adds the IR analyses' rows to them.
 fn is_bypass(k: &str) -> bool {
     matches!(
         k,
@@ -72,12 +73,12 @@ fn is_bypass(k: &str) -> bool {
             | "VL_CHECK_KEEP_MODULES"
             | "VL_LATE_DEMANDS"
             | "VL_INST_KEYS"
+            | "VL_TY_CENSUS"
             | "VL_TOUCH_SET"
             | "VL_ID_SHADOW"
             | "VL_CLS_CENSUS"
             | "VL_IR_SHADOW"
             | "VL_IR_GRAPH"
-            | "VL_IR_PREBUILD"
     ) || k.starts_with("VL_PROFILE")
         || k.ends_with("_DUMP")
         || k.ends_with("_EXPLAIN")
