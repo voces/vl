@@ -13779,3 +13779,11 @@ the round loop that a check-time decision needs.
 **Ruled by** the coordinator, on P3's measurement (lane CENSUS) and the architecture review's §4.1; the
 owner may overrule.
 
+## A mutating built-in method's value is the checker's in the oracle too: `push` is the new length (coordinator ruling, 2026-11-30)
+
+`xs.push(a, ...)` evaluates to the list's length after the append, an `i32`, as the checker
+(`builtinSigOf`) and codegen give it (D1592's fixture). The oracle typed it `void`, so
+`const n = q.push(5)` faulted there while it runs in VL. Every other mutating built-in already
+agreed: `pop` is `T | null`, `clear`, map `set` and set `add` are `void`, map and set `delete` are
+`boolean`, and std's `insert`, `fill` and `extend` are `void`. Ruled by the coordinator in lane
+GATES's brief.
