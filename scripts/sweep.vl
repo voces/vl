@@ -889,12 +889,19 @@ function rowStatus(id: string): string {
   return ""
 }
 
-// The outcome an owed entry lists: a check refusal, or a trap where it names a sentence or an
-// `as!` site.
-function owedTarget(says: string): string {
-  if says == "" { return "check_reject" }
-  return "trap"
+// Whether outcome `o` is what an owed entry lists: a check refusal; a trap where it names a
+// sentence or an `as!` site; a loud refusal where it is a `refused-wrong:` entry.
+function owedTargetIs(says: string, o: string): boolean {
+  if says == "" { return o == "check_reject" }
+  if startsWith(says, REFUSED) {
+    return o == "emit_reject" || o == "check_reject"
+  }
+  return o == "trap"
 }
+
+// A `refused-wrong:` entry's `says`: the marker, then the prefix the refusal's message starts
+// with. It owes a clause-1 close made loud: the base ran, printing what the oracle does not.
+const REFUSED = "refused-wrong "
 
 // An `as!-trap:` entry's `says`: the marker, then the 1-based source line of the `as!` whose
 // miss traps with no sentence (an `as!` miss is a silent `unreachable` by design).
@@ -920,16 +927,30 @@ function asSiteAt(key: string, n: i32): boolean {
 }
 
 // Whether recording line `y` is the outcome an owed entry naming `says` allows: a check
-// refusal, or a `__trap__` (the wasm `unreachable` it lowers to) whose last printed line holds
-// `says`. Any other trap is what a compiler defect looks like, so it still blocks.
+// refusal; a `__trap__` (the wasm `unreachable` it lowers to) whose last printed line holds
+// `says`; or, for `refused-wrong:`, a loud refusal starting with `says`'s prefix where base line
+// `x` printed other than the oracle (`oracleOut`). Anything else still blocks.
 function owedReached(
   says: string,
+  x: JsonMap,
   y: JsonMap,
   key: string,
   oracleTraps: string[],
+  oracleOut: Map<string, string>,
 ): boolean {
   const yo = strField(y, "outcome")
   if says == "" { return yo == "check_reject" }
+  // A refusal of a program the base ran wrong: the oracle's stdout must differ from the base's,
+  // so a refusal of a program that printed the right answer still vetoes (coordinator ruled
+  // 2026-11-30).
+  if startsWith(says, REFUSED) {
+    const pre = says.slice(REFUSED.length, says.length)
+    const oh = oracleOut[key] ?? ""
+    return (yo == "emit_reject" || yo == "check_reject")
+      && startsWith(strField(y, "msg"), pre)
+      && oh != ""
+      && oh != strField(x, "stdout")
+  }
   if yo != "trap" || findFrom(strField(y, "msg"), "unreachable", 0) < 0 {
     return false
   }
@@ -952,6 +973,7 @@ function hasStr(xs: string[], x: string): boolean {
 function diff(argsIn: string[]): i32 {
   let owedPath = OWED
   let oraclePath = ""
+  let oracleOutPath = ""
   const args: string[] = []
   let ai = 0
   while ai < argsIn.length {
@@ -960,6 +982,9 @@ function diff(argsIn: string[]): i32 {
       ai = ai + 2
     } else if argsIn[ai] == "--oracle-traps" && ai + 1 < argsIn.length {
       oraclePath = argsIn[ai + 1]
+      ai = ai + 2
+    } else if argsIn[ai] == "--oracle-out" && ai + 1 < argsIn.length {
+      oracleOutPath = argsIn[ai + 1]
       ai = ai + 2
     } else {
       args.push(argsIn[ai])
@@ -981,9 +1006,14 @@ function diff(argsIn: string[]): i32 {
       let t = lstripWs(l)
       if t == "" || startsWith(t, "#") { continue }
       let says = ""
-      const tp = findFrom(t, " trap: ", 0)
-      const ap = findFrom(t, " as!-trap: ", 0)
-      if tp >= 0 {
+      const rp = findFrom(t, " refused-wrong: ", 0)
+      const tp = if rp >= 0 { -1 } else { findFrom(t, " trap: ", 0) }
+      const ap = if rp >= 0 { -1 } else { findFrom(t, " as!-trap: ", 0) }
+      if rp >= 0 {
+        const pre = lstripWs(t.slice(rp + 16, t.length))
+        says = if pre == "" { "" } else { REFUSED + pre }
+        t = t.slice(0, rp)
+      } else if tp >= 0 {
         says = lstripWs(t.slice(tp + 7, t.length))
         t = t.slice(0, tp)
       } else if ap >= 0 {
@@ -995,9 +1025,9 @@ function diff(argsIn: string[]): i32 {
       for w in split(t, " ") {
         if w != "" { parts.push(w) }
       }
-      if parts.length != 2 || ((tp >= 0 || ap >= 0) && says == "") {
+      if parts.length != 2 || ((tp >= 0 || ap >= 0 || rp >= 0) && says == "") {
         owedBad.push(
-          "    \{lstripWs(l)}  (want `<cell key> <D-id>`, `<cell key> <D-id> trap: <sentence>` or `<cell key> <D-id> as!-trap: <line>`)",
+          "    \{lstripWs(l)}  (want `<cell key> <D-id>`, `<cell key> <D-id> trap: <sentence>`, `<cell key> <D-id> as!-trap: <line>` or `<cell key> <D-id> refused-wrong: <message prefix>`)",
         )
         continue
       }
@@ -1007,6 +1037,10 @@ function diff(argsIn: string[]): i32 {
       } else if findFrom(st, "clause 1", 0) < 0 {
         owedBad.push(
           "    \{parts[0]}  (\{parts[1]}'s status line does not say clause 1)",
+        )
+      } else if rp >= 0 && findFrom(st, "loud", 0) < 0 {
+        owedBad.push(
+          "    \{parts[0]}  (\{parts[1]}'s status line does not name the refusal)",
         )
       } else {
         owedKey.push(parts[0])
@@ -1018,6 +1052,7 @@ function diff(argsIn: string[]): i32 {
   const owedUsed: string[] = []
   const owedLanded: string[] = []
   const oracleTraps = readKeys(oraclePath)
+  const oracleOut = readOracleOut(oracleOutPath)
   const a = loadCells(args[0])
   const b = loadCells(args[1])
   let same = 0
@@ -1045,13 +1080,13 @@ function diff(argsIn: string[]): i32 {
       if owedKey[ok] == c { oi = ok }
       ok = ok + 1
     }
-    if oi >= 0 && xo != "runs" && xo == yo && owedTarget(owedSays[oi]) == yo {
+    if oi >= 0 && xo != "runs" && xo == yo && owedTargetIs(owedSays[oi], yo) {
       owedLanded.push(c)
     }
     if xo == "runs" && yo != "runs" {
       // A listed clause-1 witness may stop running only into a check refusal, or into the
       // `__trap__` whose sentence it lists.
-      if oi >= 0 && owedReached(owedSays[oi], y, c, oracleTraps) {
+      if oi >= 0 && owedReached(owedSays[oi], x, y, c, oracleTraps, oracleOut) {
         owedUsed.push("    \{c}  (\{owedRow[oi]})  \{ch}")
       } else {
         lost.push("    \{c}  \{ch}")
@@ -1131,7 +1166,7 @@ function diff(argsIn: string[]): i32 {
   return 0
 }
 
-const USAGE = "usage: vl run scripts/sweep.vl -- record --compiler <seed> --out <file.jsonl> [--shard K/N]\n           [--population all|cases|distilled|inventory] [--std <dir>] [--vl <bin>]\n       vl run scripts/sweep.vl -- merge --out <file.jsonl> [--population P] <shard.jsonl>...\n       vl run scripts/sweep.vl -- diff <base.jsonl> <cand.jsonl> [--owed <file>] [--oracle-traps <file>]\n       vl run scripts/sweep.vl -- list [--population P] [--shard K/N]\nRun from the checkout root (scripts/sweep.md)."
+const USAGE = "usage: vl run scripts/sweep.vl -- record --compiler <seed> --out <file.jsonl> [--shard K/N]\n           [--population all|cases|distilled|inventory] [--std <dir>] [--vl <bin>]\n       vl run scripts/sweep.vl -- merge --out <file.jsonl> [--population P] <shard.jsonl>...\n       vl run scripts/sweep.vl -- diff <base.jsonl> <cand.jsonl> [--owed <file>] [--oracle-traps <file>] [--oracle-out <file>]\n       vl run scripts/sweep.vl -- list [--population P] [--shard K/N]\nRun from the checkout root (scripts/sweep.md)."
 
 function main(args: string[]): i32 {
   if args.length == 2 && args[0] == "--grade-chunk" {
@@ -1156,4 +1191,28 @@ if argv is Utf8Error {
   die("sweep: an argument is not UTF-8: " + argv.msg, 2)
 } else {
   exit(main(argv))
+}
+
+// The oracle's stdout per cell (`--oracle-out`, one `key<TAB>file` line each, written only where
+// the oracle ran the program to its end), hashed as a recording hashes stdout; read for
+// `refused-wrong:` entries only.
+function readOracleOut(path: string): Map<string, string> {
+  const out: Map<string, string> = Map()
+  if path == "" || !exists(path) { return out }
+  const keys: string[] = []
+  const files: string[] = []
+  for l in splitLines(univNl(readText(path))) {
+    const tb = l.indexOf("\t")
+    if tb > 0 && tb + 1 < l.length && exists(l.slice(tb + 1, l.length)) {
+      keys.push(l.slice(0, tb))
+      files.push(l.slice(tb + 1, l.length))
+    }
+  }
+  const h = hashes(files)
+  let i = 0
+  while i < keys.length {
+    out[keys[i]] = h[files[i]] ?? ""
+    i = i + 1
+  }
+  return out
 }
