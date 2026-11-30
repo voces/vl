@@ -13939,3 +13939,8 @@ owner may overrule.
 **How.** `litJoinOf` (check_fit_rules.vl) takes the arms' own union (`ownLitUnionOf`) as the join's
 want where no destination is banked, through DV-1207's fits and deliver path. An `else if` link
 of literals beside a then arm typed U is banked at U before it is checked (`linkOwnLitUnion`).
+
+**The price.** A `let` takes its initialiser's type, so `let s = if ok { h.look } else { "none" }`
+followed by `s = "other"` is now refused, as `let s = h.look; s = "other"` already was: `s` is a
+`Look`. Both spellings write `let s: string = …` to hold a wider string. No other corpus program
+moved (distilled regress, sweep); the coordinator ruled the price on that count.
