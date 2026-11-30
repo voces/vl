@@ -166,6 +166,9 @@ Deno.test("oracle: pinned regressions", () => {
     ["let c = true\nc = !c\nprint((if c { 1 } else { 0x1FF }) as? u8)", "null"], // a join is no constant
     ["print(0xFF as? u8)", "255"],
     ["const c: boolean = false\nprint((if c { 1 } else { 0xFF }) as u8)", "255"],
+    // a mutating built-in has the checker's type: `push` is the new length, `delete` a boolean
+    ["const q: i32[] = []\nconst n = q.push(5)\nprint(n)\nprint(q.push(6, 7))", "1\n3"],
+    ["const s = Set<i32>()\ns.add(1)\nprint(s.delete(1))\nconst p = [4]\nprint(p.pop())", "true\n4"],
   ];
   for (const [src, want] of pins) {
     const o = interpret(src + "\n");
