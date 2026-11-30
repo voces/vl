@@ -2,10 +2,11 @@
 // for each candidate flip of the instance readers, alone or combined, builds a probe seed from a
 // scratch copy of `compiler/` with that change, runs every program in
 // `scripts/inst-attrib/cases.txt` under the base seed and the probe, and prints a table of
-// outcomes per flip and program. The probe seeds live in a temporary directory removed on exit;
+// outcomes per flip and program. The probe seeds live in a temporary directory removed on exit
+// (`--keep DIR` builds them in DIR and leaves them);
 // `build/vl-compiler.wasm` is only read.
 //
-//   deno run -A scripts/inst-attrib.ts [--flips a,b] [--cases FILE] [--json OUT]
+//   deno run -A scripts/inst-attrib.ts [--flips a,b] [--cases FILE] [--json OUT] [--diag] [--keep DIR]
 //
 // Run it from the checkout root with a fresh seed (scripts/refresh-compiler.sh) and `$VL_STD` set
 // to the checkout's `std`.
@@ -53,6 +54,101 @@ const ELAB_TYAT: Edit = {
   to:
     "export function tyAtElabIn(ix: i32, inst: i32): i32 {\n  return tyAt(ix, inst)\n}",
 };
+// The elaboration's closed record where it has one, else today's derivation: `tyAt` without its
+// column arm, so a read the derivation leaves at -1 still reaches its caller's later fallbacks.
+const ELAB_REC: Edit = {
+  file: "compiler/inst_ty.vl",
+  from: ELAB_TYAT.from,
+  to: "export function tyAtElabIn(ix: i32, inst: i32): i32 {\n" +
+    "  const e = tyAtElab(ix, inst)\n  return if e >= 0 { e } else { elabNodeTy(ix, inst) }\n}",
+};
+// elab-rec in a declared instance only: a hole function's reads stay today's (I3's).
+const ELAB_REC_DECL: Edit = {
+  file: "compiler/inst_ty.vl",
+  from: ELAB_TYAT.from,
+  to: "export function tyAtElabIn(ix: i32, inst: i32): i32 {\n" +
+    "  if !tyAtDeclaredInst(inst) { return elabNodeTy(ix, inst) }\n" +
+    "  const e = tyAtElab(ix, inst)\n  return if e >= 0 { e } else { elabNodeTy(ix, inst) }\n}",
+};
+// A function value keeps today's read in both families: its rep is what a hole callee's parameter
+// was built for, which is I3's (a hole function's instances).
+const FN_IMPORT: Edit = {
+  file: "compiler/inst_ty.vl",
+  from: 'import { tyHasTyVar } from "./tyquery"',
+  to:
+    'import { tyHasTyVar } from "./tyquery"\nimport { tyIsFuncArena } from "./check_types"',
+};
+const FRAME_INSTANCE_NOFN: Edit = {
+  file: "compiler/inst_ty.vl",
+  from: TYAT_IN,
+  to: "export function tyAtIn(ix: i32, inst: i32, fx: i32): i32 {\n" +
+    "  if !tyAtDeclaredInst(inst) { return nodeTyFrameRead(ix, fx) }\n" +
+    "  const e = tyAtElab(ix, inst)\n" +
+    "  const s = if e >= 0 { e } else { tyAtSubst(ix, inst) }\n" +
+    "  return if s >= 0 && !tyIsFuncArena(s) { s } else { nodeTyFrameRead(ix, fx) }\n}",
+};
+const ELAB_REC_DECL_NOFN: Edit = {
+  file: "compiler/inst_ty.vl",
+  from: ELAB_TYAT.from,
+  to: "export function tyAtElabIn(ix: i32, inst: i32): i32 {\n" +
+    "  if !tyAtDeclaredInst(inst) { return elabNodeTy(ix, inst) }\n" +
+    "  const e = tyAtElab(ix, inst)\n" +
+    "  return if e >= 0 && !tyIsFuncArena(e) { e } else { elabNodeTy(ix, inst) }\n}",
+};
+// A declared instance's un-annotated result is its body's result at the instance's parameter
+// types (`elabFnDeclRetAt`), not the template's checked result.
+const RESULT_INSTANCE: Edit[] = [
+  {
+    file: "compiler/ir_build.vl",
+    from: '} from "./emit_elab"',
+    to: '} from "./emit_elab"\nimport { elabFnDeclRetAt } from "./emit_elab"',
+  },
+  {
+    file: "compiler/ir_build.vl",
+    from: "  const t0 = if rec >= 0 { rec } else { fnCheckedRetTy(pos) }",
+    to: "  const ri = resultInstTy(d)\n" +
+      "  const t0 = if ri >= 0 { ri } else if rec >= 0 { rec } else { fnCheckedRetTy(pos) }",
+  },
+  {
+    file: "compiler/ir_build.vl",
+    from: "function resultTy(pos: i32, ann: i32, d: i32): i32 {",
+    to: "function resultInstTy(d: i32): i32 {\n" +
+      "  const fn = nodeAt(d)\n" +
+      "  if !(fn is FuncDecl) || fn.fnRet >= 0 { return -1 }\n" +
+      "  const qs: i32[] = []\n" +
+      "  for p in fn.fnParams {\n" +
+      "    const q = paramCheckedTy(p, d)\n" +
+      "    if q < 0 || irTyOpen(q) { return -1 }\n" +
+      "    qs.push(q)\n  }\n" +
+      "  return elabFnDeclRetAt(d, qs)\n}\n\n" +
+      "function resultTy(pos: i32, ann: i32, d: i32): i32 {",
+  },
+];
+// frame-instance-nofn, with a cast (`AsExpr`) also left at today's read: isolates the casts.
+const FRAME_INSTANCE_NOCAST: Edit = {
+  file: "compiler/inst_ty.vl",
+  from: TYAT_IN,
+  to: "export function tyAtIn(ix: i32, inst: i32, fx: i32): i32 {\n" +
+    "  if !tyAtDeclaredInst(inst) || ix >= 0 && ix < P.nodes.length && nodeAt(ix) is AsExpr {\n" +
+    "    return nodeTyFrameRead(ix, fx)\n  }\n" +
+    "  const e = tyAtElab(ix, inst)\n" +
+    "  const s = if e >= 0 { e } else { tyAtSubst(ix, inst) }\n" +
+    "  return if s >= 0 && !tyIsFuncArena(s) { s } else { nodeTyFrameRead(ix, fx) }\n}",
+};
+const CAST_IMPORT: Edit = {
+  file: "compiler/inst_ty.vl",
+  from: 'import { FuncDecl, P, nodeAt } from "./ast"',
+  to: 'import { AsExpr, FuncDecl, P, nodeAt } from "./ast"',
+};
+const ELAB_REC_DECL_NOCAST: Edit = {
+  file: "compiler/inst_ty.vl",
+  from: ELAB_TYAT.from,
+  to: "export function tyAtElabIn(ix: i32, inst: i32): i32 {\n" +
+    "  if !tyAtDeclaredInst(inst) || ix >= 0 && ix < P.nodes.length && nodeAt(ix) is AsExpr {\n" +
+    "    return elabNodeTy(ix, inst)\n  }\n" +
+    "  const e = tyAtElab(ix, inst)\n" +
+    "  return if e >= 0 && !tyIsFuncArena(e) { e } else { elabNodeTy(ix, inst) }\n}",
+};
 const ELAB_CALLEE_KEY: Edit = {
   file: "compiler/emit_elab.vl",
   from: "  const k = if fk != -1 { fk } else { ak }",
@@ -77,7 +173,42 @@ const SCOPE_OWNER_FRAME: Edit[] = [
   },
 ];
 
+// `--diag`: probe-only edits that name which half of a callee signature refused, and its type.
+const DIAG: Edit[] = [
+  {
+    file: "compiler/ir_build.vl",
+    from: 'import { irDce } from "./ir_dce"',
+    to:
+      'import { irDce } from "./ir_dce"\nimport { tyToStr } from "./check_types"\n' +
+      'let calleeSigWhy = ""',
+  },
+  {
+    file: "compiler/ir_build.vl",
+    from: "    if !valueRep(r, pt) { return false }",
+    to:
+      '    if !valueRep(r, pt) {\n      calleeSigWhy = "param " + tyToStr(pt)\n      return false\n    }',
+  },
+  {
+    file: "compiler/ir_build.vl",
+    from:
+      "  if !(valueRep(rr, resultTy(pos, fn.fnRet, d)) || repIsNoValue(rr)) {\n    return false",
+    to:
+      "  if !(valueRep(rr, resultTy(pos, fn.fnRet, d)) || repIsNoValue(rr)) {\n" +
+      '    calleeSigWhy = "result " + tyToStr(resultTy(pos, fn.fnRet, d))\n    return false',
+  },
+  {
+    file: "compiler/ir_build.vl",
+    from: '    return missRhs("callee signature")',
+    to: '    return missRhs("callee signature " + calleeSigWhy)',
+  },
+];
+
 const FLIPS: Flip[] = [
+  {
+    name: "none",
+    what: "no flip (with --diag, the base seed's refusals named)",
+    edits: [],
+  },
   {
     name: "frame-closed-stands",
     what:
@@ -106,6 +237,60 @@ const FLIPS: Flip[] = [
     what:
       "the elaboration's per-frame read prefers the argument's callee instance",
     edits: [ELAB_CALLEE_KEY],
+  },
+  {
+    name: "elab-rec",
+    what:
+      "the elaboration's per-frame read: its closed record, else the derivation (no column arm)",
+    edits: [ELAB_REC],
+  },
+  {
+    name: "all-rec+scope-owner",
+    what:
+      "frame-instance, elab-rec, is-order, and scopeTyAt read at its owner's frame",
+    edits: [FRAME_INSTANCE, ELAB_REC, IS_ORDER, ...SCOPE_OWNER_FRAME],
+  },
+  {
+    name: "all-recd+scope-owner",
+    what: "as all-rec+scope-owner, with elab-rec in declared instances only",
+    edits: [FRAME_INSTANCE, ELAB_REC_DECL, IS_ORDER, ...SCOPE_OWNER_FRAME],
+  },
+  {
+    name: "all-nofn+scope-owner",
+    what:
+      "as all-recd+scope-owner, with a function-typed answer left at today's read",
+    edits: [
+      FN_IMPORT,
+      FRAME_INSTANCE_NOFN,
+      ELAB_REC_DECL_NOFN,
+      IS_ORDER,
+      ...SCOPE_OWNER_FRAME,
+    ],
+  },
+  {
+    name: "all-nofn+result",
+    what:
+      "all-nofn+scope-owner, and a declared instance's un-annotated result read at the instance",
+    edits: [
+      FN_IMPORT,
+      FRAME_INSTANCE_NOFN,
+      ELAB_REC_DECL_NOFN,
+      IS_ORDER,
+      ...SCOPE_OWNER_FRAME,
+      ...RESULT_INSTANCE,
+    ],
+  },
+  {
+    name: "all-nofn-nocast",
+    what: "all-nofn+scope-owner with every cast node left at today's read",
+    edits: [
+      FN_IMPORT,
+      CAST_IMPORT,
+      FRAME_INSTANCE_NOCAST,
+      ELAB_REC_DECL_NOCAST,
+      IS_ORDER,
+      ...SCOPE_OWNER_FRAME,
+    ],
   },
   {
     name: "frame+elab",
@@ -209,7 +394,14 @@ async function buildProbe(dir: string, flip: Flip): Promise<string> {
 }
 
 const only = (flag("--flips") ?? "").split(",").filter((x) => x);
-const flips = only.length ? FLIPS.filter((f) => only.includes(f.name)) : FLIPS;
+const picked = only.length ? FLIPS.filter((f) => only.includes(f.name)) : FLIPS;
+const flips = Deno.args.includes("--diag")
+  ? picked.map((f) => ({
+    ...f,
+    name: f.name + "+diag",
+    edits: [...f.edits, ...DIAG],
+  }))
+  : picked;
 const casesFile = flag("--cases") ?? `${ROOT}/scripts/inst-attrib/cases.txt`;
 const cases = (await Deno.readTextFile(casesFile)).split("\n")
   .filter((l) => l && !l.startsWith("#"))
@@ -217,7 +409,8 @@ const cases = (await Deno.readTextFile(casesFile)).split("\n")
     const [group, prog] = l.split("\t");
     return { group, prog };
   });
-const dir = await Deno.makeTempDir({ prefix: "inst-attrib-" });
+const keep = flag("--keep");
+const dir = keep ?? await Deno.makeTempDir({ prefix: "inst-attrib-" });
 try {
   const base: Record<string, string> = {};
   for (const c of cases) base[c.prog] = await runOutcome(SEED, c.prog);
@@ -248,5 +441,5 @@ try {
     );
   }
 } finally {
-  await Deno.remove(dir, { recursive: true });
+  if (!keep) await Deno.remove(dir, { recursive: true });
 }
