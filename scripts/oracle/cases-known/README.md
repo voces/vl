@@ -19,8 +19,14 @@ runs and the oracle faults on. VL is right in every one; the row or ruling it fo
 | `literal-typed-by-later-uses` | (added cells) a literal-built value is typed by every use, so a readonly or wider binding converts a copy rather than re-typing it | T2.5, D3246 | `const y = [5, 2]`, `let d: readonly f64[] = y`, `h(y)` with `h(v: i32[])` |
 | `type-parameter-bound-by-destination` | (added cells) a call's `T` is bound by its destination | the existing family | `const hs: f32[] = filled(4, 0.0)` |
 | `literal-through-hole-param-at-callee-type` | a literal handed through a hole parameter is typed at the callee's parameter | D3225, D3226 | `function apply(h, v) { return h(v) }` then `apply((x: f32) => x, 3)` |
-| `numeric-literal-union-converts-exactly-to-float` | a numeric literal union, or a join holding a wide literal, converts to a float when every member is exact | D3516, D3530, D9492, D5712 | `type N = 1 \| 2`, `const a: N = 2`, `const v: f32 = a` |
 
-`literal-typed-by-later-uses`, `literal-through-hole-param-at-callee-type` and
-`numeric-literal-union-converts-exactly-to-float` need the oracle to read T2.5 typing; they are
-larger and wait on a ruling.
+`literal-typed-by-later-uses` and `literal-through-hole-param-at-callee-type` need the oracle to
+read T2.5 typing (a static use-join pass, approved as one project).
+
+## Families reached once the oracle parsed map-type `match` arms and `for x, i in`
+
+These cells were SKIP until then; each is confirmed by the probe, which VL runs as pinned.
+
+| family | what VL does that the oracle does not | VL follows | probe |
+|---|---|---|---|
+| `join-of-map-types-of-differing-rep-is-tagged` | a join of two map types whose value reps differ is their union, tagged per arm, so `is` answers by the arm, not by the values | D2666 | `if c { ga = mkA() } else { gb = mkB() }` with `{[string]: i32}` and `{[string]: i32 \| null}` |
