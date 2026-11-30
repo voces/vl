@@ -2,7 +2,11 @@
 // axis tuple and the compiler's first message, then how often each axis value is in a failing cell.
 //
 //   deno run -A scripts/oracle/fnval_report.ts <cases> <out> <verdicts.jsonl> [--tsv FILE]
-// `--tsv` writes `verdict<TAB>tuple<TAB>message` per failing cell, sorted, for a baseline to read.
+//                                             [--classes FILE]
+// `--tsv` writes `verdict<TAB>tuple<TAB>message` per failing cell, sorted. `--classes` writes
+// `CLASS<TAB>tuple` per failing cell `known.txt` does not list, sorted, in rep-fuzz-check.sh's
+// classes: REJECT (an emit refusal), INVALID-WASM, TRAP, MISMATCH (a wrong value), and CHECK (a
+// check refusal of a program the oracle runs, which no baseline holds).
 
 import { AXES, type Axis } from "./gen_fnval.ts";
 
@@ -17,6 +21,23 @@ function messageOf(cell: string): string {
   const lines = err.split("\n").map((l) => l.trim());
   const line = lines.find((l) => /\.vl:\d+:\d+: /.test(l)) ?? lines.find((l) => /^(emitProgram:|wasm trap:)/.test(l)) ?? lines[0];
   return line.replace(/^.*?\.vl:\d+:\d+: /, "").replace(/inside `[^`]+`/, "inside _").slice(0, 160);
+}
+
+// The cells `known.txt` files: tracked by their rows, not baselined (D18057's ruling).
+function knownCells(): Set<string> {
+  const lines = Deno.readTextFileSync(new URL("./known.txt", import.meta.url)).split("\n");
+  return new Set(lines.map((l) => l.split("#")[0].trim()).filter((l) => l.startsWith("fv_")));
+}
+
+// The gate's class of a failing cell, from its verdict and the compiler's first message.
+function classOf(verdict: string, msg: string): string {
+  if (verdict === "DISAGREE" || verdict === "UNSOUND" || verdict === "FILED-WRONG") return "MISMATCH";
+  if (verdict === "REFUSED" || verdict === "ORACLE-RUNS-REJECTED") return "CHECK";
+  if (verdict === "REFUSED-FILED") return "REJECT";
+  if (/^wasm trap:|error while executing/.test(msg)) return "TRAP";
+  if (/failed to compile|failed to validate|invalid module/.test(msg)) return "INVALID-WASM";
+  if (/^emitProgram:|^emit error/.test(msg)) return "REJECT";
+  return "TRAP";
 }
 
 const rows: { verdict: string; tuple: string; msg: string }[] = [];
@@ -49,6 +70,14 @@ if (rows.length > 0) {
     const vs = AXES[a].map((v) => `${v} ${bad.get(`${a}=${v}`) ?? 0}/${all.get(`${a}=${v}`) ?? 0}`);
     console.log(`  ${a.padEnd(9)} ${vs.join("  ")}`);
   }
+}
+const classes = flag("--classes");
+if (classes) {
+  const known = knownCells();
+  const lines = rows.filter((r) => !known.has("fv_" + r.tuple)).map((r) => `${classOf(r.verdict, r.msg)}\t${r.tuple}`);
+  const tracked = rows.filter((r) => known.has("fv_" + r.tuple)).length;
+  console.log(`fnval: ${tracked} failing cell(s) known.txt tracks`);
+  Deno.writeTextFileSync(classes, lines.sort().join("\n") + (lines.length ? "\n" : ""));
 }
 const tsv = flag("--tsv");
 if (tsv) Deno.writeTextFileSync(tsv, rows.map((r) => `${r.verdict}\t${r.tuple}\t${r.msg}`).join("\n") + (rows.length ? "\n" : ""));
