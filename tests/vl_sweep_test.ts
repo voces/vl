@@ -338,6 +338,82 @@ Deno.test({
 
 Deno.test({
   name:
+    "sweep diff: an owed as!-trap passes only where the oracle traps and the line holds an as!",
+  ignore: !ENABLED,
+  async fn() {
+    const dir = Deno.makeTempDirSync();
+    try {
+      const UNREACHABLE = "wasm trap: wasm `unreachable` instruction executed";
+      // The cell key is the program's path, whose line 2 holds the `as!`.
+      const key = `${dir}/miss.vl`;
+      Deno.writeTextFileSync(key, "const u: i32 | string = \"s\"\nprint(u as! i32)\n");
+      const base = write(dir, "base.jsonl", {
+        [key]: { outcome: "runs" },
+        still: { outcome: "runs" },
+      });
+      const rec = (r: Rec) =>
+        write(dir, `y${Math.random()}.jsonl`, {
+          [key]: r,
+          still: { outcome: "runs" },
+        });
+      const bare = rec({ outcome: "trap", exit: 1, msg: UNREACHABLE });
+      const file = (name: string, text: string) => {
+        const p = `${dir}/${name}`;
+        Deno.writeTextFileSync(p, text);
+        return p;
+      };
+      const ENTRY = `${key} D10042 as!-trap: 2\n`;
+      const traps = file("traps.txt", `${key}\n`);
+      const diff = (y: string, list: string, oracle: string | null) =>
+        sweep([
+          "diff",
+          base,
+          y,
+          "--owed",
+          file("owed.txt", list),
+          ...(oracle === null ? [] : ["--oracle-traps", oracle]),
+        ]);
+
+      // The listed `as!` miss traps bare, and the oracle traps on the same program.
+      const ok = await diff(bare, ENTRY, traps);
+      if (ok.code !== 0) {
+        throw new Error(`want exit 0, got ${ok.code}:\n${ok.out}`);
+      }
+      want(ok.out, "runs -> not-runs  (blocking)", 0);
+      want(ok.out, "owed refusals accepted", 1);
+
+      // Negated controls, each of which must still block.
+      const blocks = async (
+        what: string,
+        y: string,
+        list: string,
+        oracle: string | null,
+      ) => {
+        const r = await diff(y, list, oracle);
+        if (r.code !== 1) {
+          throw new Error(`${what}: want exit 1, got ${r.code}:\n${r.out}`);
+        }
+      };
+      // The seeded kill: a bare trap the oracle does NOT trap still vetoes.
+      await blocks("the oracle does not trap", bare, ENTRY, file("none.txt", "other\n"));
+      await blocks("no oracle verdicts", bare, ENTRY, null);
+      await blocks("a line with no as!", bare, `${key} D10042 as!-trap: 1\n`, traps);
+      await blocks(
+        "another wasm trap",
+        rec({ outcome: "trap", exit: 1, msg: "wasm trap: out of bounds memory access" }),
+        ENTRY,
+        traps,
+      );
+      await blocks("unlisted", bare, "", traps);
+      await blocks("a line that is no number", bare, `${key} D10042 as!-trap: x\n`, traps);
+    } finally {
+      Deno.removeSync(dir, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
+  name:
     "sweep record writes one line per program of its shard, and merge refuses a gap",
   ignore: !ENABLED,
   async fn() {

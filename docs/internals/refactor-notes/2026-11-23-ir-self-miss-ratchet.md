@@ -20,7 +20,7 @@ The cost is about 5.5% of the gate's ~1,100 CPU-s.
 
 ## Why no other row catches it
 
-The mutant (`scripts/kill-matrix/mutants/selfirmiss.diff`) adds a self-compile function whose
+The mutant (`scripts/kill-matrix/mutants/selfirmiss.diff`, deleted 2026-11-30 once the IR claimed its shape) adds a self-compile function whose
 shape the IR misses: `for x in xs` over an `f32[]`. Only the new row catches it.
 
 - **Identity.** A missed function falls back to legacy under both seeds, so the bytes stay identical.
