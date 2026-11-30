@@ -2389,6 +2389,12 @@ export class Interp {
       }
       if (wideOther()) return litTo(v, "i64");
       if (!kOther && ok && ok.k === "expr" && isConstTree(ok.e)) {
+        // An integer constant beside a float one is a float: `if c { 3 } else { 2.5 }` is f64 (T3.6).
+        if (v.i !== null && !v.radix && treeHas(ok.e, "float")) {
+          const f = new Lit(null, Number(v.i), false, [v.i, 1n]);
+          f.join = true;
+          return f;
+        }
         const j = asJoin(v);
         if (v.f !== null && tk && tk.k === "expr" && isConstTree(tk.e)) j.arm = tk.e;
         return j;
