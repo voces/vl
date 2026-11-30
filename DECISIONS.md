@@ -11749,6 +11749,13 @@ two storage types, and a silent copy is the lossy operation std and this file re
 The same refinement the records section below names would relax this rule too: a delivery that
 no later write can reach needs no copy (D14827, low priority).
 
+As of D18037 the rule holds by construction (coordinator ruling, 2026-11-30). A list an annotation
+or a write fixed answers `is K[]` by its element at every instance (D18013), and an unwritten one
+keys its own instance at its row, where the test is vacuous and its delivery is a pin (D18019).
+No instance reads a value-fit list as a fresh `K[]`, so the refusal's site (`narConvListDelivery`)
+is an internal invariant, "a value-fit list arm reached at an instance". A spelling that reaches it
+is a defect in that keying, not a program to refuse.
+
 ## A record narrowed by `is` is read at the narrowed type, not delivered as it (owner ruling, 2026-11-01) — D4084
 
 **The rule.** Records follow list ruling (c) (D4928). A record narrowed by `is B` (or tested
