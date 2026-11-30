@@ -24,6 +24,7 @@ import { rangeVarFits } from "./check_range_var"
 import { arrowNote } from "./check_arrow"
 import {
   cwFnCalls,
+  cwIxCoveredLen,
   cwIxCovers,
   cwIxParent,
   cwPeelValue,
@@ -380,7 +381,11 @@ import {
   CODE_GENERIC_BINDING_CONCRETE_WRITE,
 } from "./check_messages"
 import { boolForNumberNote, letAssignMsg } from "./check_mismatch_notes"
-import { narConvListDelivery, narListDeliveryErr } from "./check_narrow_flow"
+import {
+  narConvListDelivery,
+  narHoleListDeliveryNote,
+  narListDeliveryErr,
+} from "./check_narrow_flow"
 import { crFnEnter, pushScope } from "./check_narrow_paths"
 import { handBackArgOf } from "./check_hand_back"
 import { collectRetValues, njFnIx, njFnIxSet } from "./check_nj_join"
@@ -2326,6 +2331,7 @@ function asgStoredAt(x: i32, dstTy: i32): boolean {
 function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   recordCopySafe(srcExpr, srcTy, dstTy)
   if narConvListDelivery(srcExpr, srcTy, dstTy) > 0 { return true }
+  narHoleListDeliveryNote(srcExpr, srcTy, dstTy, cstrOwnerTop())
   if freshMapAtDstStorage(srcExpr, srcTy, dstTy) { return true }
   lbiNoteDelivery(srcExpr, dstTy, nlAsgTgt)
   nolNoteDelivery(srcExpr, dstTy)
@@ -2475,10 +2481,10 @@ function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
       ) {
         return true
       }
-      // A fresh record, or list of them, holding a set where the destination closes the
-      // function fields is copied field by field there (D17764).
+      // A fresh list of records holding a set where the destination closes the function fields
+      // is copied element by element there (D17764); a fresh record is converted where delivered.
       if fvaRecFnCopy(srcExpr, srcTy, dstTy) {
-        // The copy is delivered as a hand-written literal is: adopted there, its field coerced.
+        // The copy is delivered as a hand-written literal is: adopted there, its fields coerced.
         return assignableExprIn(srcExpr, nodeTyIxOf(srcExpr), dstTy)
       }
       // A `.map` whose callback leaves its result open is typed at the element the destination
@@ -4941,10 +4947,10 @@ function fvaListBuiltAt(site: i32, de: i32): boolean {
   return ra is TyArray && tySame(tyElemOf(ra), de)
 }
 
-// A call `site` of record type `srcTy` whose function field holds a set, delivered to `dstTy`
-// closing that field: `site` becomes `{ f: site.f }`, its field coerced there. Only a call of an
-// un-annotated function returning only literals, with another call site, is fresh, so no other
-// handle sees the copy; one call site builds the literal at its destination (D15900).
+// A call `site` of record type `srcTy` whose function fields hold a set, delivered to `dstTy`
+// closing them: a record, at any field count, is noted for conversion where it is delivered, and a
+// list is copied through `.map`. Only a call of an un-annotated function returning only literals,
+// with another call site, is fresh; one call site builds the literal at its destination (D15900).
 export function fvaRecFnCopy(site: i32, srcTy: i32, dstTy: i32): boolean {
   if site < 0 || srcTy < 0 || dstTy < 0 || inferQuiet || monoRecheckDepth > 0 {
     return false
@@ -4987,21 +4993,9 @@ export function fvaRecFnCopy(site: i32, srcTy: i32, dstTy: i32): boolean {
   // A list is copied through `.map`, each element rebuilt at the destination's record, whose
   // result converts each field: `site.map(($r): R => ({ f: $r.f, … }))`.
   if list && dro is TyObj { return fvaRecListMapCopy(site, dr, dro) }
-  // A record of several fields is converted where it is delivered, each member pinned there.
-  if !list && dro is TyObj && dro.objFieldNames.length > 1 {
-    fnTagValueDstNote(sx, dr)
-  }
-  if list || !(dro is TyObj) || dro.objFieldNames.length != 1 { return false }
-  const pos = nodePos(site)
-  const siteNode = nodeAt(site)
-  const moved = addNode(siteNode)
-  adoptNodeTok(moved, site)
-  const nm = dro.objFieldNames[0]
-  const rd = luAt(mkMember(moved, nm, pos), site)
-  const fs: i32[] = []
-  fs.push(luAt(mkFieldInit(nm, rd, pos), site))
-  const lit: Node = { objFields: fs, pos: pos }
-  return fvaSiteSet(site, lit)
+  // A record is converted where it is delivered, each member pinned there.
+  if !list && dro is TyObj { fnTagValueDstNote(sx, dr) }
+  return false
 }
 
 // `fvaRecFnCopy`'s list half: `site` becomes `site.map(($r): dr => ({ f: $r.f, … }))` over every
@@ -5945,7 +5939,8 @@ export function elabRelayWrittenSigOf(c: i32): i32 {
 // escapes, nothing calls it, or two calls disagree.
 function fvaWrittenElemSig(c: i32): i32 {
   cwIxBuild()
-  if c < 0 || !cwIxCovers(c) { return -1 }
+  // A call minted after the build is a dispatch's arm, which no write holds.
+  if c < 0 || c >= cwIxCoveredLen() { return -1 }
   const up = cwIxUp[c]
   const un = if up >= 0 && up < P.nodes.length { nodeAt(up) } else { null }
   let box = -1

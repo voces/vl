@@ -2580,6 +2580,84 @@ function ftIsStore(b: BinExpr): boolean {
   return b.binOp == "=" && b.binCompound == ""
 }
 
+// Whether read `x`, an element of list literal `p` that a binding holds, is a leaf a plan tagged
+// for a set other than `s`: it is that set's id, which no closure holds, and the calls through it
+// are that set's dispatches (D18008). A plan not yet committed answers false; a decision's tags
+// only grow (`fnTagMark`) until the next starts over. A list handed on is the instance's.
+function ftOtherTaggedRead(x: i32, p: i32, s: i32): boolean {
+  if p < 0 || !(nodeAt(p) is ArrayLit) { return false }
+  const up = if cwIxCovers(p) { cwIxUp[p] } else { -1 }
+  const un = if up >= 0 && up < P.nodes.length { nodeAt(up) } else { null }
+  if !(un is LetDecl) || un.letKw != "const" || declHasExportKw(up) {
+    return false
+  }
+  // Read only as the base of a call through an element: no read hands the list on.
+  ftDirectCountsGrow()
+  const ecs = ftLetElemCalls[up] ?? []
+  if ecs.length == 0 || (ftLetRefs[up] ?? 0) != ecs.length { return false }
+  for r in ftRecs {
+    let j = 0
+    while j < r.s.length && j < r.leaves.length {
+      if r.s[j] != s && fnTagSetIsTagged(r.s[j]) && i32ListHas(r.leaves[j], x) {
+        return true
+      }
+      j = j + 1
+    }
+  }
+  return false
+}
+
+// Whether call `x` through another set `cs` hands back only `s`'s values: each member's result
+// slot holds `s` and every value it returns is one (D18008). The dispatch's result is its arm's, so
+// `cs` is tagged with `s`, planned with it where no earlier plan of this decision tagged it; a
+// decision's tags only grow, so an earlier one stands while `s` does.
+function ftSetCallValuesOk(
+  x: i32,
+  s: i32,
+  ds: i32[],
+  leaves: i32[],
+  ids: i32[],
+): boolean {
+  const cs = fnTagCallSetOf(x)
+  if cs < 0 || cs == s { return false }
+  // Members returning calls through each other's sets reach this again: a revisit decides nothing.
+  if ftSetCallSeenHas(cs, s) { return false }
+  if (
+    !fnTagSetIsTagged(cs)
+    && !i32ListHas(ftAssume, cs)
+    && !i32ListHas(ftSubNeed, cs)
+  ) {
+    ftSubNeed.push(cs)
+  }
+  ftSetCallSeen.push(cs)
+  ftSetCallSeen.push(s)
+  let ok = true
+  for m in fnTagMembers(cs) {
+    const f = nodeAt(m)
+    if ok && (!(f is FuncDecl) || !ftRetCarries(m, s)) { ok = false }
+    if ok && f is FuncDecl {
+      const vs: i32[] = []
+      collectRetValues(f.fnBody, vs)
+      ok = ftValuesOk(vs, s, ds, leaves, ids)
+    }
+  }
+  ftSetCallSeen.pop()
+  ftSetCallSeen.pop()
+  return ok
+}
+
+// The `(cs, s)` pairs `ftSetCallValuesOk` is reading, outermost first.
+const ftSetCallSeen: i32[] = []
+
+function ftSetCallSeenHas(cs: i32, s: i32): boolean {
+  let i = 0
+  while i + 1 < ftSetCallSeen.length {
+    if ftSetCallSeen[i] == cs && ftSetCallSeen[i + 1] == s { return true }
+    i = i + 2
+  }
+  return false
+}
+
 // Whether the result slot of function `f` holds set `s` or its `F | null`.
 function ftRetCarries(f: i32, s: i32): boolean {
   if f < 0 { return false }
@@ -2808,6 +2886,7 @@ function ftScan(
           !ftRetAtOwn(x, p, g, fn)
           && !ftConstFnOnlyCalled(x, p)
           && !ftMakerTwinServes(x)
+          && !ftOtherTaggedRead(x, p, s)
           && (!(cn is Call)
             || cn.callFn != x
             && (ftArgDstTy(cn, x) != nodeTyIxOf(x) || !ftValueSigned(x)))
@@ -3667,7 +3746,8 @@ function ftNodeOk(
       if ld < 0 && ftDiscardedAt(p, x) && ftMethodRecvHolds(x, s) {
         return true
       }
-      if ld < 0 || !ftRetCarries(ld, s) { return false }
+      if ld < 0 { return ftSetCallValuesOk(x, s, ds, leaves, ids) }
+      if !ftRetCarries(ld, s) { return false }
       const f = nodeAt(ld)
       if !(f is FuncDecl) { return false }
       const vs: i32[] = []
@@ -4391,7 +4471,13 @@ function ftDirectCountsGrow() {
       Call => {
         const cf = n.callFn
         const isId = cf >= 0 && cf < P.nodes.length && nodeAt(cf) is Ident
-        const d = if isId { identFnDeclOf(cf) } else { -1 }
+        // A dispatch's arm calls its member where the dispatch does, which the read the dispatch
+        // is made through already counts: its callee is no reference of its own, so a member
+        // `ftNeverRuns` reads is still named by that read (D18008). `ftArmBind` notes each arm.
+        const arm = fnTagArmMemberOf(x) >= 0
+        const d = if isId && !arm { identFnDeclOf(cf) } else { -1 }
+        const armFn = if isId && arm { identFnDeclOf(cf) } else { -1 }
+        if armFn >= 0 { ftDirectRefs[armFn] = (ftDirectRefs[armFn] ?? 0) - 1 }
         if d >= 0 { ftDirectCalls[d] = (ftDirectCalls[d] ?? 0) + 1 }
         const pd = if isId { identDeclOf(cf) } else { -1 }
         if pd >= 0 && pd < P.nodes.length && nodeAt(pd) is Param {
