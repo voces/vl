@@ -84,7 +84,7 @@ row whose field holds a class of rep `Closure` with k signatures types that fiel
 $closure_k)`; a Tag field is `i32`. Layouts are final after the pass, as review §4.1 requires.
 
 The `env` is shared by every component. That requires the instances of one lambda at several
-signatures to read one env struct: the env is keyed by the lifted declaration, not its instance.
+signatures to read one env struct: the env is keyed by the enclosing instance the lambda is lifted in, not by the lambda's own signature.
 Captures come from the enclosing frame, which is at one instance, so a capture's type does not
 vary with the lambda's own signature. The maker ruling (2026-11-16) already says "environment
 captured once".
