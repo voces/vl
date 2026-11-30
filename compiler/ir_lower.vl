@@ -1000,6 +1000,7 @@ import {
   emitFnSpanNode,
   emitFnSpanStart,
   emitRootIx,
+  emitSoftFail,
   emitSoftMsg,
   fRetKind,
   fRetVoid,
@@ -1128,6 +1129,32 @@ export function irLMiss(why: string) {
     localRun()
   }
   return 0
+}
+
+// A stack-order miss: the function is lowered again with the statement that missed, and those
+// whose values wait on the stack, in locals (`localRun`), or the escalated statement's staging
+// node on the stack (`escalateRun`). One no retry holds is the compiler's fault, never a refusal;
+// `why` names the construct.
+export function irLRetry(why: string) {
+  if lwMiss != "" { return 0 }
+  lwMiss = "stack-order retry"
+  localRun()
+  if !retryPending() {
+    emitSoftFail = false
+    emitFail(
+      "internal compiler error: a stack-order miss no retry holds (" + why + ")",
+    )
+  }
+  return 0
+}
+
+// Whether the try being lowered leaves the next one something to change (`tempsRetry`).
+function retryPending(): boolean {
+  if lwFullFresh { return true }
+  for v in lwTempSkipped {
+    if v >= lwTempKept.length || !lwTempKept[v] { return true }
+  }
+  return false
 }
 
 // A refusal a shared legacy helper raises while a claim lowers (`emitSoftMsg`, recorded only
@@ -1804,28 +1831,31 @@ function stmtLocal(id: i32): boolean {
 
 // Moves the outermost statement of the node being lowered to locals for the next try, where its
 // stack lowering missed: temps stay on the stack wherever its order carries them.
-function localRun() {
-  if lwCurNode < 0 { return 0 }
+function localRun(): boolean {
+  if lwCurNode < 0 { return false }
   if !lwMarked {
     lwFullRuns = Map()
     lwLocalRuns = Map()
     keepTailCallTemps(lw)
     markStackStmts(lw)
   }
-  localMark(lwCurNode)
+  let moved = localMark(lwCurNode)
   // A value left waiting on the stack by an earlier statement moves with it.
-  for v in lwLive { localMark(lwLiveRun[v] ?? -1) }
-  return 0
+  for v in lwLive {
+    if localMark(lwLiveRun[v] ?? -1) { moved = true }
+  }
+  return moved
 }
 
 // Moves node `id`'s outermost statement to locals.
-function localMark(id: i32) {
+function localMark(id: i32): boolean {
   const r = if id >= 0 && id < lwOuterRunOf.length { lwOuterRunOf[id] } else { -1 }
   if r >= 0 && !lwLocalRuns.has(r) {
     lwLocalRuns[r] = true
     lwFullFresh = true
+    return true
   }
-  return 0
+  return false
 }
 
 // Escalates the outermost statement of the node being lowered (`lwFullRuns`) for the next try:
@@ -2235,7 +2265,7 @@ function isTemp(v: i32): boolean {
 // reads nothing.
 export function irLSkip(o: Opnd) {
   if o is OVar && o.ov >= 0 && o.ov < lwStackVal.length && lwStackVal[o.ov] {
-    return irLMiss("staged operand skipped")
+    return irLRetry("staged operand skipped")
   }
   if o is OVar && isTemp(o.ov) {
     if !tempDefined(o.ov) { return irLMiss("temp used before its definition") }
@@ -2267,7 +2297,7 @@ export function irLOpnd(o: Opnd) {
         if !takeUse(v) { return irLMiss("non-stack temp: used twice") }
         if !liveTake(v) {
           escalateRun()
-          return irLMiss("stack value read out of order")
+          return irLRetry("stack value read out of order")
         }
         lwSeq.push(v)
         return 0
@@ -2407,7 +2437,7 @@ function livePush(v: i32) {
 // stack lands above it, out of order.
 function leaf() {
   if lwLive.length > lwFloor && !lwPushing {
-    irLMiss("operand above a valued if's value")
+    irLRetry("operand above a valued if's value")
   }
 }
 
@@ -7003,11 +7033,11 @@ export function irLSettle(pending0: i32[]) {
     if tempSlotOf(v) < 0 { pending.push(v) }
   }
   if lwSeq.length != pending.length {
-    irLMiss("non-stack temp: out of order")
+    irLRetry("non-stack temp: out of order")
   } else {
     let i = 0
     while i < pending.length {
-      if lwSeq[i] != pending[i] { irLMiss("non-stack temp: out of order") }
+      if lwSeq[i] != pending[i] { irLRetry("non-stack temp: out of order") }
       i = i + 1
     }
   }
@@ -7948,7 +7978,7 @@ function stageLeadOf(cs: Opnd[], pending: i32[]): i32[] {
   let i = k
   while i < pending.length {
     if !inCond.has(pending[i]) {
-      irLMiss("staged operand interleaves the condition")
+      irLRetry("staged operand interleaves the condition")
       return roots
     }
     i = i + 1
@@ -7974,12 +8004,12 @@ function stageLeadOf(cs: Opnd[], pending: i32[]): i32[] {
   i = 0
   while i < k {
     if i >= lwSeq.length || lwSeq[i] != pending[i] {
-      irLMiss("non-stack temp: out of order")
+      irLRetry("non-stack temp: out of order")
       return roots
     }
     i = i + 1
   }
-  if lwSeq.length != k { irLMiss("non-stack temp: out of order") }
+  if lwSeq.length != k { irLRetry("non-stack temp: out of order") }
   lwSeq = []
   const rest: i32[] = []
   i = k
@@ -8259,7 +8289,7 @@ function coalAsProp(n: SCoalBox, e: AsExpr, pending: i32[]): i32 {
   if n.cbArm != "asProp" { return irLMiss("propagating as arm") }
   const heap = asPropNicheHeapOf(e.asObj, lw.irAt)
   if heap < 0 { return irLMiss("propagating as heap") }
-  if pending.length > 0 { return irLMiss("propagating as below a temp") }
+  if pending.length > 0 { return irLRetry("propagating as below a temp") }
   coalNulRefOpen(heap, false)
   cond(n.cbL, body(n.cbLB, false, -1, true))
   coalNulRefBranch()
@@ -8624,7 +8654,7 @@ function coalNulStr(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
     coalNulRefJoinOpen()
     return coalNulRefTail(n, coalNulRefJoinTag(e, sTy(), lw.irAt))
   }
-  if pending.length > 0 { return irLMiss("coalesce string below a temp") }
+  if pending.length > 0 { return irLRetry("coalesce string below a temp") }
   coalNulRefOpen(sTy(), coalesceNulStrStaysNullable(n.cbAt, lw.irAt))
   cond(n.cbL, body(n.cbLB, false, -1, true))
   coalNulRefBranch()
@@ -8639,7 +8669,7 @@ function coalNulRef(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
   if p == null { return irLMiss("coalesce nulRef heap") }
   return match p.nrArm {
     "plain" => {
-      if pending.length > 0 { return irLMiss("coalesce nulRef below a temp") }
+      if pending.length > 0 { return irLRetry("coalesce nulRef below a temp") }
       coalNulRefOpen(p.nrHeap, coalesceDefaultNullable(e.binRight, fnIx))
       cond(n.cbL, body(n.cbLB, false, -1, true))
       coalNulRefBranch()
