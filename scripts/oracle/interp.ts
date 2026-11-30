@@ -1038,7 +1038,8 @@ export class Interp {
         if (!(v instanceof Fn)) return false;
         // An `is` reads the signature the value was delivered at; a delivery fits by adapting.
         const tag = exact ? deliveredFn.get(v) : undefined;
-        if (tag === undefined) return true;
+        // An untagged function answers by its own written signature: an unwritten part adapts.
+        if (tag === undefined) return !exact || t.k !== "fn" || v.decl.tparams.length > 0 || this.sigFits(v, t, env);
         try { return this.canonTy(t, env) === tag; } catch { return true; }
       }
     }
