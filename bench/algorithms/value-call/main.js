@@ -26,6 +26,9 @@ function main() {
 
   console.log((viaParam(inc, half) + viaParam(dbl, half)) & 1048575);
 
+  const ops = [inc, dbl];
+  console.log((viaParam(ops[0], half) + viaParam(ops[1], half)) & 1048575);
+
   const hs = [{ f: inc }, { f: dbl }];
   console.log((viaField(hs[0], half) + viaField(hs[1], half)) & 1048575);
 

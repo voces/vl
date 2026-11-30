@@ -45,6 +45,9 @@ fn main() {
 
     println!("{}", (via_param(inc, half) + via_param(dbl, half)) & 1048575);
 
+    let ops: [fn(i32) -> i32; 2] = [inc, dbl];
+    println!("{}", (via_param(ops[0], half) + via_param(ops[1], half)) & 1048575);
+
     let hs = [H { f: inc }, H { f: dbl }];
     println!("{}", (via_field(&hs[0], half) + via_field(&hs[1], half)) & 1048575);
 
