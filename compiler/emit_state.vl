@@ -62,14 +62,79 @@ export let fbNnElideEnd = -1
 // local function's wasm index is `gImports + position` — decided up front in
 // `emitProgram`, since an extra import would shift every local function's index.
 export let gImports = 0
-// The wasm index of the user function at `fnStmts` slot `fe`.
-export function fnIdx(fe: i32): i32 { return gImports + fe }
-// The table slot, and so the closure id, of the user function at `fnStmts` slot `fe`.
-export function fnTableSlot(fe: i32): i32 { return gImports + fe }
-// The first wasm index after `n` user functions: start functions, helpers and thunks follow it.
-export function fnIdxEnd(n: i32): i32 { return gImports + n }
+// Each user function's rank among the live ones, -1 for one dead-function elimination removed,
+// and each rank's slot; both empty while every function is live (`fnLiveSet`).
+let fnLiveRank: i32[] = []
+let fnLiveSlot: i32[] = []
+export let fnDeadCount = 0
+// The first removed function a lowering asked an index of, and the function it was lowering, or
+// -1: a reachability edge the scan missed, which the emitter raises as an internal error.
+export let fnDeadAsked = -1
+export let fnDeadAskedBy = -1
+
+// Makes `live` (one flag per `fnStmts` slot) the functions the module keeps, or every one.
+export function fnLiveSet(live: boolean[]) {
+  fnLiveRank = []
+  fnLiveSlot = []
+  fnDeadCount = 0
+  fnDeadAsked = -1
+  fnDeadAskedBy = -1
+  let fe = 0
+  while fe < live.length {
+    if live[fe] {
+      fnLiveRank.push(fnLiveSlot.length)
+      fnLiveSlot.push(fe)
+    } else {
+      fnLiveRank.push(-1)
+      fnDeadCount = fnDeadCount + 1
+    }
+    fe = fe + 1
+  }
+  if fnDeadCount == 0 {
+    fnLiveRank = []
+    fnLiveSlot = []
+  }
+  return 0
+}
+
+// Whether slot `fe` was removed.
+export function fnIsDead(fe: i32): boolean {
+  return fe >= 0 && fe < fnLiveRank.length && fnLiveRank[fe] < 0
+}
+
+function fnDeadNote(fe: i32) {
+  if fnDeadAsked < 0 {
+    fnDeadAsked = fe
+    fnDeadAskedBy = emitCurFnIx
+  }
+  return 0
+}
+
+// The wasm index of the user function at `fnStmts` slot `fe`: after the imports, by its rank
+// among the live functions.
+export function fnIdx(fe: i32): i32 {
+  if fe >= 0 && fe < fnLiveRank.length {
+    const r = fnLiveRank[fe]
+    if r < 0 { fnDeadNote(fe) }
+    return if r >= 0 { gImports + r } else { gImports + fe }
+  }
+  return gImports + fe
+}
+// The table slot, and so the closure id, of the user function at `fnStmts` slot `fe`; the table
+// keeps every slot, so removal moves no id.
+export function fnTableSlot(fe: i32): i32 {
+  if fnIsDead(fe) { fnDeadNote(fe) }
+  return gImports + fe
+}
+// The first wasm index after `n` user functions, of which `fnDeadCount` were removed: start
+// functions, helpers and thunks follow it.
+export function fnIdxEnd(n: i32): i32 { return gImports + n - fnDeadCount }
 // The `fnStmts` slot of the user function at wasm index `idx`, the inverse of `fnIdx`.
-export function fnSlotOfIdx(idx: i32): i32 { return idx - gImports }
+export function fnSlotOfIdx(idx: i32): i32 {
+  const r = idx - gImports
+  if fnLiveSlot.length == 0 { return r }
+  return if r >= 0 && r < fnLiveSlot.length { fnLiveSlot[r] } else { r + fnDeadCount }
+}
 // `true` when the program uses `print` and the named scalar (`scanPrintUse` owns
 // the trigger set). Each adds one import in the fixed order i64 -> f64 -> f32, so i64
 // is always function index 4; the f64/f32 indices vary and are recorded in
