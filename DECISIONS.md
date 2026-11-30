@@ -12076,6 +12076,13 @@ The type-test predicate answers a list partly only where its element may fit, an
 over a union drops an arm whose element type is fixed apart from the test's, so this replaces the
 "fits when empty" answer of D4915 and the store-back of D4949 for such arms.
 
+**Ruled by the coordinator 2026-11-30 (D17968).** A write pins an unwritten list's element whether
+or not the code holding it executes (an uncalled closure included); typing does not depend on
+reachability. Whether a closure is called is not a fact the type system has, and an element type
+that followed control flow is what this section's flow-insensitive rule declines. The oracle's
+reading by executed writes agrees whenever every write runs; the uncalled-closure cell is its
+recorded divergence (`scripts/oracle/known.txt`, D18043).
+
 ## An `is` that can never match is a warning, and its branch reads the operand as `never` (2026-11-14) — D16047
 
 **Ruled by the owner 2026-11-14.** An `is` test whose type can never match its operand is a

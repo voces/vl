@@ -1,0 +1,246 @@
+// The staging grid: one cell per operator site × operand form × frame (× print order), each built
+// plain and -O and graded against `oracle.ts run` (D18044–D18048).
+//
+//     vl run scripts/staging-grid.vl -- <outdir> [--seed build/vl-compiler.wasm] [--only <site>]
+//
+// Every cell holds a short-circuit (`if`) in at least one operand, so a site that stages its
+// operands by an ad-hoc scan refuses where the general staging would run. Prints one line per
+// site and outcome, then the total; exits 1 when a cell runs with output the oracle disagrees with.
+// Run from the checkout root.
+
+import { writeTextFile } from "std:fs"
+import { exit } from "std:process"
+import { programArgs } from "std:args"
+import { Utf8Error } from "std:utf8"
+import { toString } from "std:fmt"
+import { endsWith, join, replaceAll, split, startsWith } from "std:str"
+import { die } from "./lib/common"
+import { sortStrings, spawn } from "./lib/corpus"
+
+const USAGE = "usage: vl run scripts/staging-grid.vl -- <outdir> [--seed <seed.wasm>] [--only <site>]"
+
+type Site = { name: string, ty: string, tmpl: string }
+
+const SITES: Site[] = [
+  {
+    name: "objlit",
+    ty: "i32",
+    tmpl: "const r = { a: @A, b: @B }\nprint(r.a + r.b)",
+  },
+  {
+    name: "mapval",
+    ty: "i32",
+    tmpl: "const m: {[i32]: i32} = Map()\nm[@A] = @B\nprint(m.length)",
+  },
+  {
+    name: "mapkey",
+    ty: "i32",
+    tmpl: "const m: {[i32]: i32} = Map()\nm[@B] = @A\nprint(m.length)",
+  },
+  {
+    name: "push",
+    ty: "i32",
+    tmpl: "const xs: i32[] = []\nxs.push(@A)\nxs.push(@B)\nprint(xs[0] + xs[1])",
+  },
+  {
+    name: "pushmany",
+    ty: "i32",
+    tmpl: "const xs: i32[] = []\nxs.push(@A, @B)\nprint(xs[0] + xs[1])",
+  },
+  {
+    name: "pushidx",
+    ty: "i32",
+    tmpl: "const xss: i32[][] = [[0]]\nxss[@A - @A].push(@B)\nprint(xss[0].length)",
+  },
+  { name: "structeq", ty: "rec", tmpl: "print(@A == @B)" },
+  { name: "listeq", ty: "list", tmpl: "print(@A == @B)" },
+  {
+    name: "listcat",
+    ty: "list",
+    tmpl: "print((@A + @B).length)",
+  },
+  { name: "strlt", ty: "str", tmpl: "print(@A < @B)" },
+  { name: "unioneq", ty: "union", tmpl: "print(@A == @B)" },
+  { name: "nicheeq", ty: "nbool", tmpl: "print(@A == @B)" },
+  {
+    name: "fieldst",
+    ty: "i32",
+    tmpl: "const o = { v: 0, w: 0 }\no.v = @A + @B\nprint(o.v)",
+  },
+  { name: "arith", ty: "i32", tmpl: "print(@A + @B)" },
+]
+
+const FORMS = ["lit", "local", "global", "call", "if"]
+
+// The left (`which` 0) or right operand value of a site's type.
+function valOf(ty: string, which: i32): string {
+  const pair = if ty == "i32" { ["1", "2"] } else if ty == "rec" { ["{ k: 1 }", "{ k: 2 }"] } else if ty == "list" { ["[1, 2]", "[3]"] } else if ty == "str" { ["\"a\"", "\"c\""] } else if ty == "union" { ["1", "\"a\""] } else { ["true", "null"] }
+  return pair[which]
+}
+
+// A site type's spelling.
+function tyOf(ty: string): string {
+  return if ty == "i32" { "i32" } else if ty == "rec" { "{ k: i32 }" } else if ty == "list" { "i32[]" } else if ty == "str" { "string" } else if ty == "union" { "i32 | string" } else { "boolean | null" }
+}
+
+type Operand = { pre: string, local: string, expr: string }
+
+// Operand `which` of form `form`: its module-scope declarations, its local, and its expression.
+// With `po`, a call or test prints its tag, so the cell checks evaluation order.
+function operand(ty: string, which: i32, form: string, po: boolean): Operand {
+  const v = valOf(ty, which)
+  const other = valOf(ty, 1 - which)
+  const t = tyOf(ty)
+  const tag = if which == 0 { "L" } else { "R" }
+  const pr = if po { "print(\"\{tag}\")\n  " } else { "" }
+  if form == "lit" { return { pre: "", local: "", expr: v } }
+  if form == "local" {
+    return { pre: "", local: "const l\{tag}: \{t} = \{v}\n", expr: "l\{tag}" }
+  }
+  if form == "global" {
+    return { pre: "let g\{tag}: \{t} = \{v}\n", local: "", expr: "g\{tag}" }
+  }
+  if form == "call" {
+    return {
+      pre: "function f\{tag}(): \{t} {\n  \{pr}return \{v}\n}\n",
+      local: "",
+      expr: "f\{tag}()",
+    }
+  }
+  return {
+    pre: "function c\{tag}(): boolean {\n  \{pr}return true\n}\n",
+    local: "",
+    expr: "(if c\{tag}() { \{v} } else { \{other} })",
+  }
+}
+
+// One cell's program: the site's template over the two operands, at top level or in `main`.
+function cellSource(
+  s: Site,
+  fa: string,
+  fb: string,
+  inFn: boolean,
+  po: boolean,
+): string {
+  const a = operand(s.ty, 0, fa, po)
+  const b = operand(s.ty, 1, fb, po)
+  const body = a.local
+    + b.local
+    + replaceAll(replaceAll(s.tmpl, "@A", a.expr), "@B", b.expr)
+  if !inFn { return a.pre + b.pre + body + "\n" }
+  const lines: string[] = []
+  for l in split(body, "\n") { lines.push("  " + l) }
+  return a.pre
+    + b.pre
+    + "function main() {\n"
+    + join(lines, "\n")
+    + "\n}\nmain()\n"
+}
+
+// One build's outcome: "ok" when it prints the oracle's output, else the refusal's words, or
+// "WRONG" for a run that prints something else.
+function outcome(got: string, code: i32, want: string): string {
+  if code == 0 && got == want { return "ok" }
+  const at = got.indexOf("cannot yet lower this ")
+  if at >= 0 {
+    const rest = got.slice(at, got.length)
+    const open = rest.indexOf("(")
+    const close = rest.indexOf(")")
+    if open >= 0 && close > open { return rest.slice(open + 1, close) }
+  }
+  const em = got.indexOf("emitProgram: ")
+  if em >= 0 {
+    const rest = got.slice(em + 13, got.length)
+    const nl = rest.indexOf("\n")
+    const line = if nl >= 0 { rest.slice(0, nl) } else { rest }
+    // A refusal a note quotes closes its own parenthesis.
+    return if line.endsWith(")") && line.indexOf("(") < 0 { line.slice(0, line.length - 1) } else { line }
+  }
+  if code != 0 { return "refused (exit \{toString(code)})" }
+  return "WRONG"
+}
+
+function run(args: string[]): i32 {
+  if args.length < 1 || startsWith(args[0], "--") { die(USAGE, 2) }
+  const outdir = args[0]
+  let seed = "build/vl-compiler.wasm"
+  let only = ""
+  let i = 1
+  while i < args.length {
+    if args[i] == "--seed" && i + 1 < args.length {
+      seed = args[i + 1]
+      i = i + 2
+    } else if args[i] == "--only" && i + 1 < args.length {
+      only = args[i + 1]
+      i = i + 2
+    } else {
+      die(USAGE, 2)
+    }
+  }
+  spawn("mkdir", ["-p", outdir])
+  const vl = "scripts/vl-host/target/release/vl"
+  const tally: Map<string, i32> = Map()
+  let wrong = 0
+  let cells = 0
+  for s in SITES {
+    if only != "" && s.name != only { continue }
+    for fa in FORMS {
+      for fb in FORMS {
+        if fa != "if" && fb != "if" { continue }
+        for inFn in [false, true] {
+          for po in [false, true] {
+            const calls = (fa == "call" || fa == "if")
+              && (fb == "call" || fb == "if")
+            if po && !calls { continue }
+            const frame = if inFn { "fn" } else { "top" }
+            const name = "\{s.name}_\{fa}_\{fb}_\{frame}"
+              + (if po { "_po" } else { "" })
+            const path = "\{outdir}/\{name}.vl"
+            const w = writeTextFile(path, cellSource(s, fa, fb, inFn, po))
+            if w != null {
+              die("staging-grid: cannot write \{path} (\{w.msg})", 1)
+            }
+            cells = cells + 1
+            const o = spawn(
+              "deno",
+              [
+                "run",
+                "-A",
+                "--no-check",
+                "scripts/oracle/oracle.ts",
+                "run",
+                path,
+              ],
+            )
+            for opt in [false, true] {
+              const a = ["run"]
+              if opt { a.push("-O") }
+              a.push("--compiler")
+              a.push(seed)
+              a.push(path)
+              const r = spawn(vl, a)
+              const oc = outcome(r.out + r.err, r.code, o.out)
+              const k = "\{s.name}\t\{oc}"
+              tally[k] = (tally[k] ?? 0) + 1
+              if oc == "WRONG" { wrong = wrong + 1 }
+            }
+          }
+        }
+      }
+    }
+  }
+  const ks: string[] = []
+  for k in tally.keys() { ks.push(k) }
+  for k in sortStrings(ks) { print("\{toString(tally[k] ?? 0)}\t\{k}") }
+  print(
+    "staging grid: \{toString(cells)} cells, \{toString(cells * 2)} builds, \{toString(wrong)} WRONG",
+  )
+  return if wrong > 0 { 1 } else { 0 }
+}
+
+const argv = programArgs()
+if argv is Utf8Error {
+  die("staging-grid: an argument is not UTF-8: " + argv.msg, 2)
+} else {
+  exit(run(argv))
+}
