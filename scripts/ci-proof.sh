@@ -34,6 +34,7 @@ ROWS=(
   "conflict markers"
   "corpus oracle"
   "rep-fuzz"
+  "fnval generator"
   "splice scan"
   "ir debt"
 )
