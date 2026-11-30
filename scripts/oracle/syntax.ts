@@ -414,8 +414,10 @@ export class Parser {
     const args: Ty[] = [];
     if (this.at("<") && !this.peek().nl) {
       this.i++;
-      while (!this.eat(">")) {
+      for (;;) {
+        // `>>` closes this list and the one around it: split it before testing for the close
         if (this.at(">>")) { this.t[this.i] = { ...this.peek(), v: ">" }; this.t.splice(this.i, 0, { ...this.peek() }); }
+        if (this.eat(">")) break;
         args.push(this.ty());
         this.eat(",");
       }
@@ -528,7 +530,12 @@ export class Parser {
       if (t.v === "<" && e.k === "id" && this.looksLikeTypeArgs()) {
         // explicit type arguments on a call: f<i32>(x) — erased
         this.i++;
-        while (!this.eat(">")) { this.ty(); this.eat(","); }
+        for (;;) {
+          if (this.at(">>")) { this.t[this.i] = { ...this.peek(), v: ">" }; this.t.splice(this.i, 0, { ...this.peek() }); }
+          if (this.eat(">")) break;
+          this.ty();
+          this.eat(",");
+        }
         continue;
       }
       return e;
@@ -541,6 +548,8 @@ export class Parser {
       const t = this.t[j];
       if (t.k === "p" && t.v === "<") depth++;
       else if (t.k === "p" && t.v === ">") depth--;
+      // nested arguments close together: `f<Set<i32>>(x)`
+      else if (t.k === "p" && (t.v === ">>" || t.v === ">>>")) { depth -= t.v.length; if (depth < 0) return false; }
       // a function type (`(a: i32) => i32`) is a type argument too (D18032)
       else if (t.k === "p" && !["[", "]", "|", ",", "{", "}", ":", "(", ")", "=>"].includes(t.v)) return false;
       j++;
