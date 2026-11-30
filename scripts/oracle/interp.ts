@@ -120,6 +120,10 @@ function builtinMethod(o: Val, name: string): boolean {
   const k = Array.isArray(o) ? "list" : o instanceof VMap ? "map" : o instanceof VSet ? "set" : typeof o === "string" ? "string" : null;
   return k !== null && BUILTIN_METHODS[k].has(name);
 }
+function pendingIn(env: Env | null, name: string): boolean {
+  for (let e = env; e; e = e.parent) if (e.pending.has(name)) return true;
+  return false;
+}
 // Whether the scope that declares `name` nearest declares it as a binding, not a function.
 function nearerVar(env: Env | null, name: string): boolean {
   for (let e = env; e; e = e.parent) {
@@ -133,6 +137,9 @@ export class Env {
   vars = new Map<string, Box>();
   types = new Map<string, TyDef | "param">();
   fns = new Map<string, Fn[]>(); // overloads by first-parameter type (E11.4 O1)
+  // The bindings this scope's body declares further down, not yet run: a read of one before its
+  // declaration traps, except a literal `const`, which is its value wherever it stands (D3246).
+  pending = new Map<string, Extract<Stmt, { k: "let" }>>();
   constructor(public parent: Env | null) {}
   lookup(n: string): Box | null {
     return this.vars.get(n) ?? this.parent?.lookup(n) ?? null;
@@ -235,7 +242,7 @@ function litTo(l: Lit, k: string): Val {
     const f = l.f!;
     switch (k) {
       case "f64": return new Flt(f, 64);
-      case "f32": return new Flt(f32Finite(f, Math.fround(f)), 32);
+      case "f32": return new Flt(f32Finite(f, l.q && l.q[0] !== 0n ? ratToF32(l.q[0], l.q[1]) : Math.fround(f)), 32);
       case "i32": case "i64":
         if (!Number.isInteger(f)) throw new LitFault(`literal typed from uses: constant ${f} is not a whole number`);
         return litTo(new Lit(BigInt(f), null, false), k);
@@ -296,6 +303,27 @@ export function ratToDouble(n: bigint, d: bigint): number {
   e++;
   if (guard === 1n && (rem || (q & 1n) === 1n)) { q += 1n; if (q === (1n << 53n)) { q >>= 1n; e++; } }
   if (e > 971 || e < -1074) return (neg ? -1 : 1) * (Number(n) / Number(d));
+  const v = Number(q) * Math.pow(2, e);
+  return neg ? -v : v;
+}
+
+// The f32 nearest n/d (d > 0), ties to even, rounded once from the exact value (E9.1); a
+// subnormal or out-of-range result goes through the double, where one rounding is not at stake.
+export function ratToF32(n: bigint, d: bigint): number {
+  if (n === 0n) return 0;
+  const neg = n < 0n;
+  if (neg) n = -n;
+  const bl = (x: bigint) => x.toString(2).length;
+  let e = bl(n) - bl(d) - 26;
+  let q: bigint, rem: boolean;
+  if (e >= 0) { const dd = d << BigInt(e); q = n / dd; rem = n % dd !== 0n; }
+  else { const nn = n << BigInt(-e); q = nn / d; rem = nn % d !== 0n; }
+  while (q >= (1n << 25n)) { rem = rem || (q & 1n) === 1n; q >>= 1n; e++; }
+  const guard = q & 1n;
+  q >>= 1n;
+  e++;
+  if (guard === 1n && (rem || (q & 1n) === 1n)) { q += 1n; if (q === (1n << 24n)) { q >>= 1n; e++; } }
+  if (e > 104 || e < -149) return Math.fround(ratToDouble(neg ? -n : n, d));
   const v = Number(q) * Math.pow(2, e);
   return neg ? -v : v;
 }
@@ -997,8 +1025,10 @@ export class Interp {
 
   // ── programs ──
   run(src: string, prog = parse(src)): string[] {
-    const env = new Env(null);
-    installBuiltins(env);
+    // The ambient names live a scope above the module, so a declaration of one shadows it.
+    const ambient = new Env(null);
+    installBuiltins(ambient);
+    const env = new Env(ambient);
     try {
       this.execBlock(prog, env);
     } catch (x) {
@@ -1009,8 +1039,26 @@ export class Interp {
     return this.out;
   }
 
+  // A name declared further down an enclosing scope, read before its declaration ran: a literal
+  // `const` (or a `const` copying one) is its value, anything else traps (D3246, D14360).
+  earlyRead(name: string, env: Env): Val | undefined {
+    for (let e: Env | null = env; e; e = e.parent) {
+      const s = e.pending.get(name);
+      if (!s) continue;
+      // A `null` const has one value, so it is that value wherever it is read (D17160).
+      const lit = (x: Expr | null): boolean => !!x && (isConstTree(x) || x.k === "null" || (x.k === "id" && (
+        e!.pending.has(x.name) ? lit(e!.pending.get(x.name)!.e) : (() => { const b = e!.lookup(x.name); return !!b && !b.mut && (b.v instanceof Lit || b.v === null); })()
+      )));
+      // A copy of a constant is that constant as written, read at its use's width (D14990).
+      if (s.kind === "const" && !s.ty && lit(s.e)) return s.e!.k === "id" ? (e.pending.has(s.e!.name) ? this.earlyRead(s.e!.name, e)! : e.lookup(s.e!.name)!.v) : this.eval(s.e!, e, null);
+      throw new Trap(`'${name}' is read before its declaration`);
+    }
+    return undefined;
+  }
+
   hoist(body: Stmt[], env: Env) {
     for (const s of body) {
+      if (s.k === "let") env.pending.set(s.name, s);
       if (s.k === "type") env.types.set(s.name, { params: s.params, ty: s.ty });
       if (s.k === "fn") {
         const fn = new Fn(s.fn, env);
@@ -1061,6 +1109,7 @@ export class Interp {
           else if (v === VOID) throw new TypeFault(`binding '${s.name}' to a void value`);
         } else if (!s.ty) throw new Unsupported("let without type or initialiser");
         const tree = s.kind === "const" && !s.ty && s.e && isConstTree(s.e) && (treeHas(s.e, "float") || treeHas(s.e, "radix")) ? s.e : undefined;
+        env.pending.delete(s.name);
         const unset = !s.e && s.kind === "let";
         env.vars.set(s.name, { v, ty: s.ty, mut: s.kind === "let", tree, init: s.ty || !s.e ? undefined : s.e, unset, modUnset: unset && this.depth === 0 });
         return;
@@ -1294,10 +1343,13 @@ export class Interp {
         }
         if (b?.tree && f32Fold) return this.eval(b.tree, env, null);
         if (b?.unset) throw new Trap(`'${e.name}' is read before its assignment`);
+        if (b && !nearerVar(env, e.name)) { const fns = env.lookupFns(e.name); if (fns && fns.length === 1) return fns[0]; }
         if (b) return b.mut && b.v instanceof Lit ? litDefault(b.v) : b.v instanceof Lit ? constRead(b.v) : b.v;
         const fns = env.lookupFns(e.name);
         if (fns) { if (fns.length > 1) throw new Unsupported("overloaded function as a value"); return fns[0]; }
         if (e.name.startsWith("__")) throw new Unsupported("intrinsic " + e.name);
+        const early = this.earlyRead(e.name, env);
+        if (early !== undefined) return early;
         throw new TypeFault(`undeclared '${e.name}' at line ${e.line}`);
       }
       case "list": {
@@ -1834,6 +1886,7 @@ export class Interp {
     };
     if (t.k === "id") {
       const b = env.lookup(t.name);
+      if (!b && pendingIn(env, t.name)) throw new Trap(`'${t.name}' is written before its declaration`);
       if (!b) throw new TypeFault(`assignment to undeclared '${t.name}'`);
       if (!b.mut) throw new TypeFault(`assignment to const '${t.name}'`);
       b.v = b.ty ? this.deliver(v, b.ty, env, `assignment to '${t.name}'`) : adopt(b.v, v);
@@ -1923,7 +1976,7 @@ export class Interp {
     }
     if (e.f.k === "id") {
       const box = env.lookup(e.f.name);
-      if (!box) {
+      if (!box || !nearerVar(env, e.f.name)) {
         const fns = env.lookupFns(e.f.name);
         if (fns) {
           let f = fns[0];
@@ -2475,12 +2528,55 @@ function installBuiltins(env: Env) {
     if (x instanceof Flt) {
       const p = x.v, q = (y as Flt).v;
       if (Number.isNaN(p) || Number.isNaN(q)) return new Flt(NaN, x.w);
+      // f64.min/max order the zeros: min(0, -0) is -0, max(-0, 0) is 0.
+      if (p === 0 && q === 0) return new Flt(pick(true) ? (Object.is(p, -0) || Object.is(q, -0) ? -0 : 0) : (Object.is(p, -0) && Object.is(q, -0) ? -0 : 0), x.w);
       return pick(compare("<", x, y)) ? x : y;
     }
     return pick(compare("<", x, y)) ? x : y;
   };
   def("min", mm((lt) => lt));
   def("max", mm((lt) => !lt));
+  // The ambient integer intrinsics (M5.3), at their operand's width: i32 or i64.
+  const int = (name: string, n: number, f32: (x: number[]) => number | boolean, f64: (x: bigint[]) => bigint | boolean) =>
+    def(name, (a) => {
+      if (a.length !== n) throw new TypeFault(`${name} takes ${n} argument(s)`);
+      const v = a.map(num);
+      if (v.every((x) => typeof x === "number")) { const r = f32(v as number[]); return typeof r === "boolean" ? r : r | 0; }
+      if (v.every((x) => typeof x === "bigint" || typeof x === "number")) { const r = f64(v.map((x) => BigInt(x as number | bigint))); return typeof r === "boolean" ? r : wrap64(r); }
+      throw new TypeFault(`${name} of ${v.map(show).join(", ")}`);
+    });
+  const u32 = (x: number) => x >>> 0, u64 = (x: bigint) => BigInt.asUintN(64, x);
+  const bits64 = (x: bigint) => u64(x).toString(2).padStart(64, "0");
+  int("clz", 1, ([x]) => Math.clz32(x), ([x]) => BigInt(bits64(x).indexOf("1") < 0 ? 64 : bits64(x).indexOf("1")));
+  int("ctz", 1, ([x]) => x === 0 ? 32 : 31 - Math.clz32(x & -x), ([x]) => { const b = bits64(x), i = b.lastIndexOf("1"); return BigInt(i < 0 ? 64 : 63 - i); });
+  int("popcnt", 1, ([x]) => u32(x).toString(2).replace(/0/g, "").length, ([x]) => BigInt(bits64(x).replace(/0/g, "").length));
+  int("rotl", 2, ([x, k]) => (x << (k & 31)) | (x >>> ((32 - (k & 31)) & 31)), ([x, k]) => { const r = k & 63n; return u64(x << r) | (u64(x) >> ((64n - r) & 63n)); });
+  int("rotr", 2, ([x, k]) => (x >>> (k & 31)) | (x << ((32 - (k & 31)) & 31)), ([x, k]) => { const r = k & 63n; return (u64(x) >> r) | u64(x << ((64n - r) & 63n)); });
+  const div0 = (d: number | bigint) => { if (d === 0 || d === 0n) throw new Trap("integer divide by zero"); };
+  int("divU", 2, ([x, y]) => { div0(y); return Math.floor(u32(x) / u32(y)); }, ([x, y]) => { div0(y); return u64(x) / u64(y); });
+  int("remU", 2, ([x, y]) => { div0(y); return u32(x) % u32(y); }, ([x, y]) => { div0(y); return u64(x) % u64(y); });
+  int("ltU", 2, ([x, y]) => u32(x) < u32(y), ([x, y]) => u64(x) < u64(y));
+  int("leU", 2, ([x, y]) => u32(x) <= u32(y), ([x, y]) => u64(x) <= u64(y));
+  int("gtU", 2, ([x, y]) => u32(x) > u32(y), ([x, y]) => u64(x) > u64(y));
+  int("geU", 2, ([x, y]) => u32(x) >= u32(y), ([x, y]) => u64(x) >= u64(y));
+  def("copysign", (a) => {
+    const x = num(a[0]), y = num(a[1]);
+    if (!(x instanceof Flt) || !(y instanceof Flt)) throw new TypeFault("copysign of " + show(x));
+    const neg = y.v < 0 || Object.is(y.v, -0);
+    return new Flt(neg ? -Math.abs(x.v) : Math.abs(x.v), x.w);
+  });
+  // A float's bit pattern and back (docs/guide/bytes.md).
+  const dv = new DataView(new ArrayBuffer(8));
+  // A constant argument rounds once, at the parameter's type (E9.1).
+  const at = (v: Val, k: string) => v instanceof Lit ? litTo(v, k) : v;
+  def("f32bits", (a) => { const x = at(a[0], "f32"); if (!(x instanceof Flt) || x.w !== 32) throw new TypeFault("f32bits of " + show(x)); dv.setFloat32(0, x.v); return dv.getInt32(0); });
+  def("f64bits", (a) => { const x = at(a[0], "f64"); if (!(x instanceof Flt)) throw new TypeFault("f64bits of " + show(x)); dv.setFloat64(0, x.v); return dv.getBigInt64(0); });
+  def("f32fromBits", (a) => { const x = at(a[0], "i32"); if (typeof x !== "number") throw new TypeFault("f32fromBits of " + show(x)); dv.setInt32(0, x); return new Flt(dv.getFloat32(0), 32); });
+  def("f64fromBits", (a) => { const x = at(a[0], "i64"); if (typeof x !== "bigint" && typeof x !== "number") throw new TypeFault("f64fromBits of " + show(x)); dv.setBigInt64(0, BigInt(x)); return new Flt(dv.getFloat64(0), 64); });
+  // A code point, or a list of them, as the UTF-8 string they spell (M5.3).
+  const cps = (xs: Val[]) => String.fromCodePoint(...xs.map((x) => { const n = num(x); if (typeof n !== "number") throw new TypeFault("code point " + show(n)); return n; }));
+  def("fromCodePoint", (a) => cps([a[0]]));
+  def("fromCodePoints", (a) => { if (!Array.isArray(a[0])) throw new TypeFault("fromCodePoints of " + show(a[0])); return cps(a[0]); });
 }
 
 const STD: Record<string, Record<string, (a: Val[], c: Interp) => Val>> = {
