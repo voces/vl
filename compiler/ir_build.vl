@@ -1289,10 +1289,87 @@ function factsAgree(fnPos: i32, n: i32) {
   return 0
 }
 
+// W1a's shadow (refactor-notes/2026-11-30-w1-whole-program-ir.md): under `gIrPrebuild` every
+// function's IR is built before any is emitted, and its claim compares the IR it builds then
+// with that one. A disagreement is a build that read state an earlier unit's emission set.
+export let gIrPrebuild = 0
+export function setIrPrebuild(k: i32) {
+  gIrPrebuild = if k == 1 { 1 } else { 0 }
+  return 0
+}
+
+// Each prebuilt function's digest (`irDigest`), or "" where the prebuild declined, by `fnStmts`
+// slot; its kept IR by the same slot.
+let preDigest: {[i32]: string} = Map()
+let preKept: {[i32]: IrFn} = Map()
+
+export function irPrebuildReset() {
+  preDigest = Map()
+  preKept = Map()
+  return 0
+}
+
+// Builds function `fnIx` (slot `fnPos`) ahead of emission and records its digest, inside a claim
+// scope that always closes as a fallback, so nothing it interned outlives it.
+export function irPrebuildFn(fnIx: i32, fnPos: i32) {
+  const s = claimScopeBegin()
+  const gen = repNodeGen()
+  const minted = synthMintCount()
+  const built = build(fnIx, fnPos)
+  const ok = built == "" && emitSoftMsg == "" && repNodeGen() == gen && synthMintCount() == minted
+  if repNodeGen() != gen { count("w1a prebuild interned a rep") }
+  if synthMintCount() != minted { count("w1a prebuild minted a synthetic global") }
+  if !ok && built != "" { count("w1a prebuild declined: " + built) }
+  if !ok && built == "" && emitSoftMsg != "" { count("w1a prebuild refused: " + emitSoftMsg) }
+  preDigest[fnPos] = if ok { irDigest(ib) } else { "" }
+  if ok { preKept[fnPos] = ib }
+  claimScopeEnd(s, false)
+  return 0
+}
+
+// Compares the claim's build of slot `fnPos` (`ok` when it built) with the prebuilt one.
+function prebuildAgree(fnPos: i32, ok: boolean) {
+  if gIrPrebuild != 1 { return 0 }
+  const was = preDigest[fnPos] ?? "-"
+  if was == "-" {
+    count("w1a not prebuilt")
+    return 0
+  }
+  const now = if ok { irDigest(ib) } else { "" }
+  if was == now {
+    count(if ok { "w1a agree" } else { "w1a agree: both declined" })
+  } else if was == "" || now == "" {
+    count("w1a disagree: one side declined " + ib.irName)
+  } else {
+    count("w1a disagree " + ib.irName + " " + was + " then " + now)
+  }
+  return 0
+}
+
+// A structural digest of `f`: its node, variable and body counts, then every node's rep and
+// source node, every variable's rep and kind, and the body, hashed.
+function irDigest(f: IrFn): string {
+  let h = 17
+  h = digestMix(h, f.irNodes.length)
+  h = digestMix(h, f.irVars.length)
+  for x in f.irNodeRep { h = digestMix(h, x) }
+  for x in f.irNodeAt { h = digestMix(h, x) }
+  for v in f.irVars {
+    h = digestMix(h, v.vRep)
+    h = digestMix(h, v.vKind.length)
+  }
+  for x in f.irBody { h = digestMix(h, x) }
+  return i32ToStr(f.irNodes.length) + "/" + i32ToStr(f.irVars.length) + "/" + i32ToStr(h)
+}
+
+// One step of `irDigest`'s hash, kept under 2^24 so no product overflows.
+function digestMix(h: i32, x: i32): i32 { return (h * 31 + (x & 1048575)) & 16777215 }
+
 function claimFn(fnIx: i32, fnPos: i32, out: u8[]): boolean {
   const gen = repNodeGen()
   const minted = synthMintCount()
   const built = build(fnIx, fnPos)
+  prebuildAgree(fnPos, built == "" && repNodeGen() == gen && synthMintCount() == minted)
   declinePending(fnIx, built, "this function")
   if softRefused("") { return declineRefused(emitSoftMsg) }
   if claimBuildMinted(minted) { return false }

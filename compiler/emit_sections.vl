@@ -42,6 +42,9 @@ import {
   irClaimConstCell,
   irClaimEqHelp,
   irClaimFn,
+  irPrebuildFn,
+  irPrebuildReset,
+  gIrPrebuild,
   irClaimStart,
   irClaimThunk,
   irClaimsSealed,
@@ -7221,6 +7224,31 @@ function fnAddrTakenRuns(n: i32): i32 {
   return runs
 }
 
+// W1a's shadow: every function's IR built before any body is written, each in the build context
+// `emitFuncCode` enters for it (its instance types, minted literals, env cache and locals).
+function prebuildFns(n: i32) {
+  irPrebuildReset()
+  const curIx = emitCurFnIx
+  const curPos = emitCurFnPos
+  let ci = 0
+  while ci < n {
+    const fnIx = fnStmts[ci]
+    if nodeAt(fnIx) is FuncDecl {
+      emitCurFnIx = fnIx
+      emitCurFnPos = ci
+      arrLitMintTrees([fnIx], true)
+      nodeTyInstEnter(fnIx)
+      envCacheOpen(ci)
+      // The builder reads the locals' slots, so they are part of its context.
+      if paramValtypeFloor(fnIx) >= 0 && buildLocals(fnIx) >= 0 { irPrebuildFn(fnIx, ci) }
+    }
+    ci = ci + 1
+  }
+  emitCurFnIx = curIx
+  emitCurFnPos = curPos
+  return 0
+}
+
 // The code section's payload: one size-prefixed body per function, in index order, then (if
 // any) the synthetic start function's body, the `__log__` decoder's, and the helper bodies last
 // (in helper-index order). Separate from the framing below because the element section is
@@ -7242,6 +7270,7 @@ function buildCodePayload(
   ropePush(codePayload, countHead)
   const rowsAt = emitFnSpanStart.length
   dfeArm()
+  if gIrPrebuild == 1 { prebuildFns(n) }
   // Each entry renders into a buffer of its own and joins the payload as one chunk, so no
   // buffer holds more than one function (D1976). `rows` marks the span rows the entry is
   // about to bank, entry-relative until `placeCodeEntry` moves them onto the payload.
