@@ -2,7 +2,7 @@
 // and that lowering reads the template, not the function type the call delivers it at. Delivered
 // at a type that boxes both its parameter and its result, the built lambda does not fit: the check
 // refuses it, removed when I2 makes the instance parameter's lowering read its binding (D18070).
-import { Call, FuncDecl, P, Param, nodeAt, nodeChildren } from "./ast"
+import { Call, FuncDecl, P, Param, nodeAt, nodeChildrenPush } from "./ast"
 import {
   T,
   TyFunc,
@@ -24,18 +24,29 @@ export function refuseMakerLambdaBoxDeliveries(rootIx: i32) {
   return makerLambdaCallsIn(rootIx)
 }
 
-// Asks each call in `ix`'s subtree.
-function makerLambdaCallsIn(ix: i32) {
-  if ix < 0 || ix >= P.nodes.length { return 0 }
-  const n = nodeAt(ix)
-  if n is Call && n.callFn >= 0 { makerLambdaCallAt(ix, n) }
-  for k in nodeChildren(ix) { makerLambdaCallsIn(k) }
+// Asks each call in `rootIx`'s subtree, on one shared stack.
+function makerLambdaCallsIn(rootIx: i32) {
+  const todo: i32[] = [rootIx]
+  const seen: Map<i32, boolean> = Map()
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < P.nodes.length {
+      const n = nodeAt(x)
+      if n is Call && n.callFn >= 0 { makerLambdaCallAt(x, n, seen) }
+      nodeChildrenPush(x, todo)
+    }
+  }
   return 0
 }
 
-function makerLambdaCallAt(ix: i32, c: Call) {
+// `seen` holds each callee's answer to `returnsHoleLambda`, asked once per declaration.
+function makerLambdaCallAt(ix: i32, c: Call, seen: Map<i32, boolean>) {
   const d = identFnDeclOf(c.callFn)
-  if d < 0 || d >= P.nodes.length || !returnsHoleLambda(d) { return 0 }
+  if d < 0 || d >= P.nodes.length { return 0 }
+  const known = seen.get(d)
+  const hole = if known == null { returnsHoleLambda(d) } else { known }
+  seen.set(d, hole)
+  if !hole { return 0 }
   const dst = nodeCtxTyIxOf(ix)
   const df = if dst >= 0 && dst < T.tys.length { tyAt(dst) } else { null }
   if !(df is TyFunc) || !boxed(df.fnRet) { return 0 }
