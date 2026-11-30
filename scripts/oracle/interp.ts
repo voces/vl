@@ -1289,7 +1289,7 @@ export class Interp {
       if (arms.length > 1) {
         const own = mapTy.get(v);
         const arm = arms.find((a) => this.canonTy(a, env) === own) ?? arms.find((a) => this.fits(v, a, env));
-        if (arm) { mapArm.set(v, this.canonTy(arm, env)); return v; }
+        if (arm) { const c = this.canonTy(arm, env), w = this.mapHandle(v, c, own); mapArm.set(w, c); return w; }
       }
       mapArm.delete(v); // a union with one map arm tests by value again
     }
@@ -1328,8 +1328,10 @@ export class Interp {
         else if (!f.opt && this.fits(null, f.ty, env)) v.f.set(f.name, null); // completion (D2223)
       }
     } else if (r.k === "map" && v instanceof VMap) {
+      let c: string | undefined;
+      if (!mentionsParam(r, env)) { try { c = this.canonTy(r, env); } catch { /* untyped */ } }
+      if (c !== undefined) { v = this.mapHandle(v, undefined, c); mapTy.set(v, c); }
       mapArm.delete(v);
-      if (!mentionsParam(r, env)) { try { mapTy.set(v, this.canonTy(r, env)); } catch { /* untyped */ } }
       const es = [...v.m.values()];
       v.m.clear();
       for (const [k, x] of es) {
@@ -1338,6 +1340,18 @@ export class Interp {
       }
     }
     return v;
+  }
+
+  // A map delivered at a type other than the one its handle has gets a handle of its own on the
+  // same entries: the box the compiler hands a union (D2701 (B)), so a later delivery through
+  // another handle cannot change the arm or type this one reads.
+  mapHandle(v: VMap, arm: string | undefined, ty: string | undefined): VMap {
+    const same = (arm === undefined || !mapArm.has(v) || mapArm.get(v) === arm) && (ty === undefined || !mapTy.has(v) || mapTy.get(v) === ty);
+    if (same) return v;
+    const w = new VMap();
+    w.m = v.m;
+    for (const t of [builtAt, siteOf, mapTy, mapArm] as WeakMap<object, unknown>[]) if (t.has(v)) t.set(w, t.get(v));
+    return w;
   }
 
   // ── programs ──
