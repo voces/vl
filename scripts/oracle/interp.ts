@@ -287,6 +287,23 @@ function optBelow(e: Expr): boolean {
     else return false;
   }
 }
+// The scope a function created in `env` closes over: a name a local further down will bind, but
+// that names a function now, stays the function inside it (D3604).
+function fnFirstEnv(env: Env, below: ((n: string) => boolean) | null = null): Env {
+  let w: Env | null = null;
+  for (let e: Env | null = env; e; e = e.parent) {
+    for (const n of e.pending.keys()) {
+      if (e.vars.has(n) || (e === env && below && !below(n))) continue;
+      let nearer = false;
+      for (let x: Env | null = env; x !== e && x; x = x.parent) if (x.vars.has(n)) { nearer = true; break; }
+      if (nearer) continue;
+      const outer = e.parent?.lookup(n);
+      if (outer) (w ??= new Env(env)).vars.set(n, outer);
+      else if (env.lookupFns(n)) ((w ??= new Env(env)).fnFirst ??= new Set()).add(n);
+    }
+  }
+  return w ?? env;
+}
 function pendingIn(env: Env | null, name: string): boolean {
   for (let e = env; e; e = e.parent) if (e.pending.has(name)) return true;
   return false;
@@ -294,6 +311,7 @@ function pendingIn(env: Env | null, name: string): boolean {
 // Whether the scope that declares `name` nearest declares it as a binding, not a function.
 function nearerVar(env: Env | null, name: string): boolean {
   for (let e = env; e; e = e.parent) {
+    if (e.fnFirst?.has(name)) return false;
     if (e.vars.has(name)) return true;
     if (e.fns.has(name)) return false;
   }
@@ -311,6 +329,8 @@ export class Env {
   pendingFns = new Set<string>();
   // Places a matched deep `is` rebinds in this scope, by spelling (S1).
   places = new Map<string, Val>();
+  // Names a function created here resolves to the function, though a local below takes them (D3604).
+  fnFirst: Set<string> | null = null;
   lookupPlace(k: string): Val | undefined {
     return this.places.has(k) ? this.places.get(k) : this.parent?.lookupPlace(k);
   }
@@ -1056,7 +1076,8 @@ export class Interp {
           case "i64": return typeof v === "bigint" || (v instanceof Lit && v.i !== null);
           case "f64": return (v instanceof Flt && v.w === 64) || (v instanceof Lit && v.f !== null);
           case "f32": return v instanceof Flt && v.w === 32;
-          case "Set": return v instanceof VSet;
+          // A set's element type is read off its elements, as a list's is (D2519).
+          case "Set": return v instanceof VSet && (t.args.length !== 1 || [...v.m.values()].every((x) => this.fits(x, t.args[0], env, memo, exact)));
         }
         throw new Unsupported("type " + t.name);
       case "null": return v === null;
@@ -1194,6 +1215,14 @@ export class Interp {
     return "(" + d.params.map((p) => p.ty ? showTy(p.ty) : "_").join(", ") + ") => " + (d.ret ? showTy(d.ret) : "_");
   }
 
+  // Whether `e`'s static type names a type parameter. E6.2 refuses a constant shift count at or
+  // above the operand's width, but the checker grades a generic body once, before `T` has a
+  // width, so an `i32` instance takes the count modulo 32. No ruling covers that instance; the
+  // pin is numerics/as-cast-bounded-operand-retyped (flagged to the coordinator).
+  paramTyped(e: Expr, env: Env): boolean {
+    if (e.k === "bin") return this.paramTyped(e.l, env) || this.paramTyped(e.r, env);
+    try { const t = this.staticTy(e, env); return !!t && mentionsParam(t, env); } catch { return false; }
+  }
   // A read of `e` that honours a place a deep `is` rebound (S1), else an ordinary read.
   placeRead(e: Expr, env: Env): Val {
     const pk = placeKey(e);
@@ -1780,19 +1809,21 @@ export class Interp {
   }
 
   hoist(body: Stmt[], env: Env) {
-    for (const s of body) {
-      if (s.k === "let") env.pending.set(s.name, s);
+    const letAt = new Map<string, number>();
+    body.forEach((s, i) => { if (s.k === "let") { env.pending.set(s.name, s); letAt.set(s.name, i); } });
+    body.forEach((s, i) => {
       if (s.k === "type") env.types.set(s.name, { params: s.params, ty: s.ty, nominal: s.nominal });
       // A block-local function is in scope from its declaration on, as a `let` is (D3608): it is
       // hoisted pending, so a sibling's body can call it, and a read above it skips it.
-      if (s.k === "fn") this.declareFn(s.fn, env, env.parent?.parent != null);
+      // A hoisted function sees as later only the locals written below it (D3604).
+      if (s.k === "fn") this.declareFn(s.fn, env, env.parent?.parent != null, (n) => (letAt.get(n) ?? -1) > i);
       if (s.k === "import") this.importStd(s, env);
-    }
+    });
   }
 
-  declareFn(d: Extract<Stmt, { k: "fn" }>["fn"], env: Env, pending: boolean) {
+  declareFn(d: Extract<Stmt, { k: "fn" }>["fn"], env: Env, pending: boolean, below: ((n: string) => boolean) | null = null) {
     const prev = env.fns.get(d.name) ?? [];
-    prev.push(new Fn(d, env));
+    prev.push(new Fn(d, fnFirstEnv(env, below)));
     env.fns.set(d.name, prev);
     if (pending) env.pendingFns.add(d.name);
   }
@@ -1890,11 +1921,13 @@ export class Interp {
       case "forIn": {
         const xs = this.eval(s.e, env, null);
         if (Array.isArray(xs)) {
-          if (s.v2) throw new Unsupported("for i, x in list");
           // The loop variable reads at the list's element type, as `xs[i]` does.
           const elem: Expr = { k: "index", e: s.e, i: { k: "int", v: 0n, radix: false } };
           for (let i = 0; i < xs.length; i++) {
-            if (this.loopBody(s.body, env, s.label, [s.v, { v: num(xs[i]), ty: null, mut: true, init: elem }])) return;
+            // S5.5: `for x, i in xs` binds the element, then its index, a fresh binding per
+            // iteration that a write changes for that iteration only (D2342).
+            const ix: [string, Box] | null = s.v2 ? [s.v2, { v: i, ty: null, mut: true }] : null;
+            if (this.loopBody(s.body, env, s.label, [s.v, { v: num(xs[i]), ty: null, mut: true, init: elem }], ix)) return;
           }
           return;
         }
@@ -1908,12 +1941,23 @@ export class Interp {
           return;
         }
         if (typeof xs === "string") {
+          let i = 0;
           for (const ch of xs) {
-            if (this.loopBody(s.body, env, s.label, [s.v, { v: ch.codePointAt(0)!, ty: null, mut: false }])) return;
+            const ix: [string, Box] | null = s.v2 ? [s.v2, { v: i, ty: null, mut: true }] : null;
+            if (this.loopBody(s.body, env, s.label, [s.v, { v: ch.codePointAt(0)!, ty: null, mut: false }], ix)) return;
+            i += ch.length;
           }
           return;
         }
-        if (xs instanceof VSet) throw new Unsupported("for over a set");
+        if (xs instanceof VSet) {
+          // S5.6: a set walks in insertion order, live as a map walk is; a second name is the index.
+          let i = 0;
+          for (const v of xs.m.values()) {
+            const ix: [string, Box] | null = s.v2 ? [s.v2, { v: i++, ty: null, mut: true }] : null;
+            if (this.loopBody(s.body, env, s.label, [s.v, { v, ty: null, mut: false }], ix)) return;
+          }
+          return;
+        }
         throw new TypeFault("for-in over " + show(xs));
       }
     }
@@ -2027,8 +2071,9 @@ export class Interp {
   // A type parameter no argument's parameter names is bound by the call's destination type
   // (D16410); with no destination the call is refused. A generic function passed bare still binds
   // (D16411: a later call of the result binds it).
-  unboundTyParam(d: FnDecl, args: { name: string | null; e: Expr }[], exp: Ty | null) {
+  unboundTyParam(d: FnDecl, args: { name: string | null; e: Expr }[], exp: Ty | null, callee: Expr | null = null) {
     if (!d.tparams.length || (exp && !mentions(exp, "any"))) return;
+    if (callee?.k === "id" && callee.targs?.length === d.tparams.length) return;
     const bound = new Set<string>();
     const pos = args.filter((a) => a.name === null);
     let pi = 0;
@@ -2256,7 +2301,7 @@ export class Interp {
         }
         return e.neg ? !r : r;
       }
-      case "lambda": { const f = new Fn(e.fn, env); this.instSite("lambda", e.fn.line, e.fn.col, f); return f; }
+      case "lambda": { const f = new Fn(e.fn, fnFirstEnv(env)); this.instSite("lambda", e.fn.line, e.fn.col, f); return f; }
       case "if": {
         const c = this.asBool(this.eval(e.c, env, null), "if-condition");
         // E9.1 does not list `if`, so with no context its value is typed, not a constant.
@@ -2583,7 +2628,7 @@ export class Interp {
       const shiftOp = ["<<", ">>", ">>>"].includes(op);
       r = rF64 ? this.convert(this.eval(e.r, env, F64_TY), F64_TY, env) : this.eval(e.r, env, arithOp && !shiftOp && !(l instanceof Lit) && atPeer(e.r, k) ? kTy : rExp ?? (arithOp && !exp && k && peerTyped(e.r) && !shiftOp ? peerCtx(e.r, kTy) : null));
     }
-    if (constCount instanceof Lit && constCount.i !== null && constCount.i > 31n && !(l instanceof Lit) && numKind(l) === "i32" && !constShift(e.l)) {
+    if (constCount instanceof Lit && constCount.i !== null && constCount.i > 31n && !(l instanceof Lit) && numKind(l) === "i32" && !constShift(e.l) && !this.paramTyped(e.l, env)) {
       throw new TypeFault(`shift count ${constCount.i} is out of range for an i32 operand`);
     }
     // E9.1: a float constant tree that adopts an `f32` peer folds in f32 arithmetic, whatever
@@ -2604,6 +2649,8 @@ export class Interp {
       l = atF32(e.l, l, r);
       r = atF32(e.r, r, l);
     }
+    // A record carrying an operator field (`{ "+": (o: f32) => … }`) applies it to the right operand.
+    if (l instanceof Rec && l.f.get(op) instanceof Fn) return this.callFn(l.f.get(op) as Fn, [{ name: null, v: null, e: e.r }], env, 0);
     // An operator function (`function "+"(self: V, other: V)`) applies to its own types.
     const opFns = env.lookupFns(op);
     if (opFns && !(l instanceof Lit) && numKind(l) === null && typeof l !== "string" && typeof l !== "boolean" && l !== null) {
@@ -2655,7 +2702,11 @@ export class Interp {
         f32Fold = true;
         try { rhs = this.eval(rhs.arm, env, null); } finally { f32Fold = false; }
       }
-      v = arith(e.op.slice(0, -1), cur, rhs);
+      const bop = e.op.slice(0, -1);
+      // E7.2: `a op= b` is `a = a op b`, so `+=` concatenates strings and lists as `+` does.
+      if (bop === "+" && typeof cur === "string" && typeof rhs === "string") v = cur + rhs;
+      else if (bop === "+" && Array.isArray(cur) && Array.isArray(rhs)) v = this.concatLists(cur, rhs);
+      else v = arith(bop, cur, rhs);
       this.store(target, v, env);
       return v;
     }
@@ -2951,13 +3002,13 @@ export class Interp {
             f = this.pickOverload(fns, first, env);
             return this.callFn(f, [{ name: null, v: first, e: null }, ...e.args.slice(1).map((a) => ({ name: a.name, v: null, e: a.e }))], env, e.line);
           }
-          this.unboundTyParam(f.decl, e.args, exp);
+          this.unboundTyParam(f.decl, e.args, exp, e.f);
           return this.callFn(f, e.args.map((a) => ({ name: a.name, v: null, e: a.e })), env, e.line, this.callBind(f.decl, e, exp, env));
         }
       }
     }
     const f = this.eval(e.f, env, null);
-    if (f instanceof Fn) this.unboundTyParam(f.decl, e.args, exp);
+    if (f instanceof Fn) this.unboundTyParam(f.decl, e.args, exp, e.f);
     const bind = f instanceof Fn ? this.callBind(f.decl, e, exp, env) : null;
     // E2.7 keeps an operand's width, and E9.1 does not make min/max/abs of constants a
     // constant: a constant argument adapts to a typed one, else takes its own default; the
@@ -3399,6 +3450,7 @@ export class Interp {
     const widthArm = fb
       ? e.arms.find((a) => a.pats.some((p) => !isValuePat(p) && this.canonTy(p as Ty, env) === this.canonTy(fb, env)))
       : undefined;
+    const json = this.jsonSubject(e.e, env);
     for (const arm of widthArm ? [widthArm] : e.arms) {
       const hit = arm === widthArm || arm.pats.some((p) => {
         if (p === "_") return true;
@@ -3406,12 +3458,21 @@ export class Interp {
         if ("k" in p && p.k === "name" && env.lookup(p.name) && !env.lookupTy(p.name)) return equal(v, env.lookup(p.name)!.v); // S7.6
         return this.isTest(v, p as Ty, env);
       });
-      if (!hit) continue;
+      // A type arm over a `Json` value walks the shape as a deep `is` does, and its body reads
+      // the subject through the converted copy (D16478, serde-design.md S1-S3).
+      let armEnv = env;
+      if (!hit && json) {
+        const deep = arm.pats.map((p) => p === "_" || isValuePat(p) || this.isOwnArm(e.e, p as Ty, env) ? null : this.deepWalk(v, p as Ty, env, 0)).find((w) => w?.ok);
+        if (!deep) continue;
+        armEnv = new Env(env);
+        if (e.e.k === "id") armEnv.vars.set(e.e.name, { v: deep.v, ty: null, mut: true });
+        else { const pk = placeKey(e.e); if (!pk) continue; armEnv.places.set(pk, deep.v); activePlaces++; }
+      } else if (!hit) continue;
       // 4.3: one join rule for every join form, so a `match` joins its arms as an `if` does.
       const others = e.arms.filter((a) => a !== arm).map(armTail), peer = this.joinPeer(others, env);
       const r = Array.isArray(arm.body)
-        ? this.execBlock(arm.body, new Env(env))
-        : this.eval(arm.body, env, this.radixArmCtx(armTail(arm), peer, env, exp));
+        ? this.execBlock(arm.body, new Env(armEnv))
+        : this.eval(arm.body, armEnv, this.radixArmCtx(armTail(arm), peer, env, exp));
       return this.litJoin(r, armTail(arm), peer, env, exp);
     }
     throw new TypeFault("no match arm fits " + show(v));
@@ -3630,7 +3691,9 @@ const STD: Record<string, Record<string, (a: Val[], c: Interp) => Val>> = {
   },
   "std:fmt": {
     toString: (a: Val[], c: Interp) => {
-      const v = num(a[0]);
+      const v0 = num(a[0]);
+      // Its parameter is `i32 | i64 | boolean | f64`: an f32 argument widens to the f64 arm.
+      const v = v0 instanceof Flt && v0.w === 32 ? toKind(v0, "f64") : v0;
       if (!(typeof v === "number" || typeof v === "bigint" || typeof v === "boolean" || (v instanceof Flt && v.w === 64))) {
         throw new TypeFault("toString of " + show(v));
       }
