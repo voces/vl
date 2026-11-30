@@ -103,11 +103,11 @@ column `env`).
 **A lambda clone is its template's member** (D18092). Inside an instanced body a lambda is mono's
 clone, a lifted `FuncDecl` with no `nodeSrc` entry and no `monoOrigNode` / `monoInstFe` slot, so
 member identity by node splits one generic body's lambda into one class per instance. Map a clone
-to its template before taking identity: `monoLamTplOf(ix)` (**new**, `emit_mono.vl`) follows a
+to its template before taking identity: `monoLamTplOf(ix)` (**new**, in a new module, since `emit_mono.vl` is frozen) follows a
 clone back to the first template, as `monoCallTplOf` does for calls (D6743), from a map filled at
 the four sites that already call `fnTagLeafCarry(clone, template)`: `monoLamInstallClone` and
 `monoCloneLambdaPinned`'s installs among them. The tag id is already carried that way, so a test
-by tag id is clone-safe; a test by node is not. Control (§6): one generic body's lambda at two
+by tag id is clone-safe; a test by node is not. `emit_mono.vl`'s function count may only fall (`frozen-fns`, `scripts/arch-ratchets.vl`, #11147), so the map and both functions live in the new module, and `emit_mono.vl` gains only the recorder calls beside its four `fnTagLeafCarry` lines. Control (§6): one generic body's lambda at two
 instances is one member, and D18092's repro keeps printing its want. R2 deletes D18081's interim
 decider, which asks membership at emit.
 
@@ -284,3 +284,25 @@ master `f5fcd887e`, by inspection of every function-typed place.
 - **emoji-sheep-tag** (`voces/emoji-sheep-tag`, the Track B consumer): not measured, because this
   session could not attach the repository. The measurement is the same inspection over its `.vl`
   files once the owner adds the repository to a session, or R1's shadow once it runs (coordinator ruling: the shadow), `verdict=sig2` per class (§5), counted per program.
+
+## 10. Heap headroom after W1b, and the frozen files
+
+**Heap headroom.** W1b (#11141) keeps every unit's compacted IR from the prebuild until its claim.
+The L2 self-compile peak live set is 1,466 MiB, 71% of the 2 GiB a copying heap holds.
+`scripts/self-compile-time.sh` fails past 75%, which leaves about 67 MiB: this is the binding
+constraint for R1 and R2 (COV-START, from FNREP-DESIGN's notes).
+- R1 reports its own L2 peak live set against this figure (self-compile-time.sh's `peak live set`
+  line) before READY.
+- R2 moves the IR verifier after its cross-unit hook. Since W1b, each unit's verify runs inside the
+  prebuild (`irPrebuildFn`, `ir_build.vl`), before any unit lowers. A cross-unit hook belongs after
+  `prebuildFns`' loop (`emit_sections.vl`), with verify moved to run after it.
+- Compaction at keep time (`irCompact`) empties the builder, pass and verifier tables and, on
+  non-leaves, `irNodeRep` / `irNodeTy`. A hook that needs one reads it before compaction, or
+  reclassifies the field in `tests/ir_compact_guard_test.ts`.
+
+**Frozen files.** `scripts/arch-ratchets.vl` (#11147) counts the functions of `check_fn_tag.vl`,
+`emit_elab.vl`, `emit_mono.vl` and every `recFreshConvert*`, and each count may only fall; a new
+function in one reds unless the PR names a clause-1 row. R1 adds no function to them: its pass is
+`ir_fnrep.vl` and `ir_fnrep_rows.vl` (§1), and `monoLamTplOf` lives beside them (§4.1). R2's fixes
+land outside them, or as a merge of existing arms.
+
