@@ -77,3 +77,35 @@ pins the rule its header and DECISIONS name:
 
 The `msg:` families (the oracle's UNSOUND faults) are grouped by message, not ablated. Each
 sub-group sampled is an oracle subset limit.
+
+## The one checker-sourced fact
+
+Under D2996 and D3339 (A), a fresh literal binding adopts the record type of a delivery that stores
+a field differently, before that delivery and after it. That is unless "the program is checked
+again" and the re-check refuses something, in which case the adoption is undone. So whether a
+binding adopts depends on whether the checker accepts a rewritten program. An independent oracle
+can't decide that without being a checker.
+
+The coordinator first ruled R1, adoption without the undo. Measuring it on the compiler withdrew
+it. The undo fires on 36 programs, all in tests/cases. Without it:
+- 21 programs that run today become check errors;
+- 3 programs print different values;
+- 2 error fixtures start to run.
+
+So the clause carries weight, and D2996 stands as written.
+
+The oracle therefore takes that one verdict from the compiler:
+- `scripts/oracle/adoptions.txt` holds one `<case>\t<line>\t<name>\tkept|undone[\t<type>]` line per
+  literal binding an adoption reached. It comes from the `adopt` rows of `$VL_CHECK_COST`
+  (`compiler/check_stats.vl`).
+- A kept binding reads at the adopted delivery's type from its declaration on, which is the
+  annotation D2996 says the checker writes.
+- An undone binding, and any record not bound from a literal, is held. It keeps its own numbers,
+  and each read converts them at the reading handle's static type, which the oracle derives itself.
+- `oracle.ts cases --write-adoptions` writes the table, and `--check-adoptions` (the gate's
+  `oracle adoptions` row, in CI, about 15 CPU-s) reds when it is stale.
+
+Effect over the `@run` cases: 8 more AGREE, with 0 AGREE lost. 22 of the 36 undo programs AGREE. 11
+are check-error fixtures outside the `@run` population, and 3 SKIP: two multi-file and one outside
+the oracle's subset.
+

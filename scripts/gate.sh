@@ -143,6 +143,7 @@ row_mem() {
     "distilled corpus") echo 4800 ;;
     "rep-fuzz") echo 1600 ;;
     "fnval generator") echo 1200 ;;
+    "oracle adoptions") echo 1200 ;;
     "deno task test") echo 4300 ;;
     "plumb-shape cost") echo 1400 ;;
     "lsp suites (ci list)") echo 1100 ;;
@@ -358,6 +359,9 @@ run "rep-fuzz"                 bash scripts/rep-fuzz-check.sh
 # rep-fuzz's contract by axis tuple: only an emit refusal is baselined; a wrong value is filed and
 # listed in scripts/oracle/known/.
 run "fnval generator"          bash scripts/oracle/fnval-check.sh --gate
+# The oracle's one checker-sourced fact, whether a literal binding's adoption stood (D2996):
+# scripts/oracle/adoptions.txt against the compiler, over the @run cases holding one (~15 CPU-s).
+run "oracle adoptions"         deno run -A scripts/oracle/oracle.ts cases --check-adoptions
 # THE DIRECTORY, not the monolith: the inventory is one file per row
 # (`docs/internals/inventory/D1042.md`). The checker reads either form and a directory
 # holding no rows yet falls back to the monolith named in its own README, so this line is
