@@ -1282,9 +1282,10 @@ export class Interp {
     if (r.k === "union" && v instanceof Fn && !mentionsParam(r, env)) {
       let arms: Ty[] = [];
       try { arms = this.unionArms(r, env).filter((a) => a.k === "fn"); } catch { /* none */ }
-      const fit = arms.filter((a) => this.sigFits(v, a as Extract<Ty, { k: "fn" }>, env));
+      const fv = v;
+      const fit = arms.filter((a) => this.sigFits(fv, a as Extract<Ty, { k: "fn" }>, env));
       // An unwritten result fitting two arms takes the one its body checks at: the checker's.
-      if (fit.length > 1 && !v.decl.ret) return v;
+      if (fit.length > 1 && !fv.decl.ret) return fv;
       if (fit.length) return this.convert(v, fit[0], env, depth + 1);
     }
     if (r.k === "union" && v instanceof VMap && !mentionsParam(r, env)) {
@@ -1334,14 +1335,16 @@ export class Interp {
     } else if (r.k === "map" && v instanceof VMap) {
       let c: string | undefined;
       if (!mentionsParam(r, env)) { try { c = this.canonTy(r, env); } catch { /* untyped */ } }
-      if (c !== undefined) { v = this.mapHandle(v, undefined, c); mapTy.set(v, c); }
-      mapArm.delete(v);
-      const es = [...v.m.values()];
-      v.m.clear();
+      const mv = c === undefined ? v : this.mapHandle(v, undefined, c);
+      if (c !== undefined) mapTy.set(mv, c);
+      mapArm.delete(mv);
+      const es = [...mv.m.values()];
+      mv.m.clear();
       for (const [k, x] of es) {
         const ck = this.convert(k, r.key, env, depth + 1);
-        v.m.set(keyOf(ck), [ck, this.convert(x, r.val, env, depth + 1)]);
+        mv.m.set(keyOf(ck), [ck, this.convert(x, r.val, env, depth + 1)]);
       }
+      return mv;
     }
     return v;
   }
