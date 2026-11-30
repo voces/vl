@@ -450,6 +450,22 @@ The coordinator ruled the driver on 2026-11-29, after a hand resolution doubled 
   `vl run scripts/phase-state-census.vl -- --write-baseline` on the merged tree. The coordinator
   ruled both on 2026-11-30.
 
+## Architecture ratchets
+
+`vl run scripts/arch-ratchets.vl -- --check` (the gate's `arch ratchets` row) holds counts that
+may only fall against `scripts/arch-ratchets-baseline.txt`. Beside the review's five retirement
+counts, it makes the soundness review's freeze mechanical (coordinator ruled, 2026-11-30, after
+#11077 raised the late tag rows 289 to 299 and added about 215 lines to the frozen files):
+
+- the function count of each P1-frozen file: `check_fn_tag.vl`, `emit_elab.vl` and `emit_mono.vl`,
+  and of `recFreshConvert*` functions anywhere in `compiler/`;
+- the rows of `scripts/late-tags-baseline.txt`;
+- I1a's three old type producers, read outside INST's one reader: `nodeTyIx*`, `elab*TyAt` and
+  `monoRecheckDepth` references in `compiler/`.
+
+**A PR may raise one only when its body names the clause-1 row it closes**, and it writes the
+baseline (`-- --write-baseline`) in the same PR. A fall is written by the PR that earns it.
+
 ## Fuel drift
 
 The per-PR fuel tier grades a candidate against its base master's own L2, so master's accumulated
