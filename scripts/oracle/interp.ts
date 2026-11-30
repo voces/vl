@@ -309,8 +309,7 @@ export class Env {
   // Places a matched deep `is` rebinds in this scope, by spelling (S1).
   places = new Map<string, Val>();
   lookupPlace(k: string): Val | undefined {
-    for (let e: Env | null = this; e; e = e.parent) { if (e.places.has(k)) return e.places.get(k); }
-    return undefined;
+    return this.places.has(k) ? this.places.get(k) : this.parent?.lookupPlace(k);
   }
   constructor(public parent: Env | null) {}
   lookup(n: string): Box | null {
