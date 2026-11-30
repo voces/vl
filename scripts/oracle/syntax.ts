@@ -463,6 +463,9 @@ export class Parser {
     for (;;) {
       const t = this.peek();
       if (t.k !== "p" || !BIN[level].includes(t.v)) return l;
+      // A line-leading `-` with no space after it starts a statement; `- b` continues (D3698).
+      const nx = this.peek(1);
+      if (t.v === "-" && t.nl && nx && !nx.nl && nx.line === t.line && nx.col === (t.col ?? -2) + 1) return l;
       this.i++;
       l = { k: "bin", op: t.v, l, r: this.binary(level + 1) };
     }
