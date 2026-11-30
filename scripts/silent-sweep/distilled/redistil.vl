@@ -4,10 +4,12 @@
 // The representative is the class's first cell, so an unchanged history rebuilds an
 // unchanged corpus. `named/` and its `expected.jsonl` rows are carried over untouched.
 //
-//     vl run scripts/silent-sweep/distilled/redistil.vl -- [--snapshots GLOB] [--dry-run]
+//     vl run scripts/silent-sweep/distilled/redistil.vl -- [--snapshots GLOB] [--dry-run] [--allow-fewer]
 //
 // Run from the checkout root after a full census sweep, then re-baseline with
-// `regress.vl -- <seed.wasm> --write-baseline`.
+// `regress.vl -- <seed.wasm> --write-baseline`. A block that would have fewer representatives
+// than `expected.jsonl` holds for it was read from fewer snapshots than formed its classes, so
+// it is refused unless `--allow-fewer`.
 
 import { fileSize } from "std:fs"
 import { exit } from "std:process"
@@ -146,6 +148,7 @@ function main(args: string[]): i32 {
     root + "/.claude/worktrees/*/scratch-silent/census/**/*.json",
   )
   const dry = hasFlag(args, "--dry-run")
+  const allowFewer = hasFlag(args, "--allow-fewer")
   const snaps: Map<string, string[]> = Map()
   for f in glob(pat) {
     const b = snapBlock(f)
@@ -249,6 +252,29 @@ function main(args: string[]): i32 {
   print(
     "\nTOTAL: \{toString(n)} cells -> \{toString(d)} representatives (\{toFixed(100.0 * (1.0 - df / nf), 2)}% redundant, \{ratioHalfEven(n, d)}x)",
   )
+  // More covering snapshots only split classes, so a block's representatives never fall unless
+  // fewer snapshots were read than the classes came from.
+  const was: Map<string, i32> = Map()
+  for _c, rec in loadCells(HERE + "/expected.jsonl") {
+    const b = strField(rec, "block")
+    if isDerived(b) { was[b] = (was[b] ?? 0) + 1 }
+  }
+  let fewer = 0
+  for bl in blocks {
+    const before = was[bl.name] ?? 0
+    if bl.reps.length < before {
+      print(
+        "block \{bl.name}: \{toString(bl.reps.length)} representatives where the corpus has \{toString(before)}: these snapshots cover fewer runs than formed its classes",
+      )
+      fewer = fewer + 1
+    }
+  }
+  if fewer > 0 && !allowFewer {
+    print(
+      "redistil: REFUSED: \{toString(fewer)} block(s) would lose representatives. Re-distil only with the covering snapshots the classes were formed from; grade a single new snapshot with regress.vl. --allow-fewer overrides.",
+    )
+    return 1
+  }
   if dry {
     print("--dry-run: nothing written")
     return 0
