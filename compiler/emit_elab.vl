@@ -12365,28 +12365,13 @@ function elabMintOuterSlotFactAt(c: Call, ix: i32, k: i32, sc: i32): boolean {
   return true
 }
 
-// Notes the fact for call `c` at `ix` through a `const` holding a call's result in instance `k`:
-// the set its value holds there, which the check left untagged, each member at the call's closed
-// argument types (D18011). Two calls through the holder at differing signatures note the set.
+// Notes the fact for call `c` at `ix` in instance `k` through any other place: the set its callee
+// holds there, which the check left untagged, each member at the call's closed argument types
+// (D18011). Two calls through one place at differing signatures note the set.
 function elabMintHolderFactAt(c: Call, ix: i32, k: i32, sc: i32): boolean {
   const cf = parenPeelIx(c.callFn)
-  if cf < 0 || cf >= P.nodes.length || !(nodeAt(cf) is Ident) { return false }
-  const bd = identDeclOf(cf)
-  const bn = if bd >= 0 && bd < P.nodes.length { nodeAt(bd) } else { null }
-  if !(bn is LetDecl) || bn.letKw != "const" || bn.letType >= 0 { return false }
-  // The holder is the result of a call through a value: a name or an element, not a method.
-  const init = parenPeelIx(bn.letInit)
-  const icn = if init >= 0 && init < P.nodes.length { nodeAt(init) } else { null }
-  if !(icn is Call) { return false }
-  const icf = parenPeelIx(icn.callFn)
-  if (
-    icf < 0
-    || icf >= P.nodes.length
-    || !(nodeAt(icf) is Ident || nodeAt(icf) is Index)
-  ) {
-    return false
-  }
-  const set = fnTagSetOfTy(elabNodeTy(cf, k))
+  if cf < 0 || cf >= P.nodes.length { return false }
+  const set = fnTagSetOfTy(nonNullTy(elabNodeTy(cf, k)))
   const ds = fnTagMembers(set)
   if set < 0 || ds.length == 0 || fnTagCheckTaggedHas(set) { return false }
   for d in ds {
@@ -12409,12 +12394,30 @@ function elabMintHolderFactAt(c: Call, ix: i32, k: i32, sc: i32): boolean {
     rs.push(w)
   }
   mintHolderFactNote(sc, ix, set, rs)
+  // Members returning different types at one call are served only by dispatch, never by one
+  // closure signature, as two signatures are.
+  if split { mintMultiSigNote(set) }
   if !split { elabNodeTyFill(ix, k, rs[0]) }
   const at = elabMintCalls[ix] ?? []
   at.push(k)
   elabMintCalls[ix] = at
-  elabHolderSigNote(bd, k, set, mkFuncTy(wp, rs[0]))
+  elabHolderSigNote(elabPlaceKeyOf(cf, 0), k, set, mkFuncTy(wp, rs[0]))
   return true
+}
+
+// The place callee `x` reads its value from: the declaration its slot root names, else, for a
+// call's result, its callee's place; `x` itself otherwise.
+function elabPlaceKeyOf(x: i32, depth: i32): i32 {
+  const r = elabSlotRoot(x)
+  const rn = if r >= 0 && r < P.nodes.length { nodeAt(r) } else { null }
+  if rn is Ident {
+    const d = identDeclOf(r)
+    return if d >= 0 { d } else { r }
+  }
+  if rn is Call && depth < 8 {
+    return elabPlaceKeyOf(parenPeelIx(rn.callFn), depth + 1)
+  }
+  return r
 }
 
 // Per holder and instance, the first closed signature a call through it is made at.
