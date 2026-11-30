@@ -301,7 +301,7 @@ the shadow (calls by key, and template lambdas to the copies mono lifted):
 | --- | --- |
 | same | 7,059 |
 | differ | 432 |
-| header declines | about 590 |
+| header declines | 588 |
 | both decline | 2 |
 
 The first B0 reading, before item 1 and with function values excluded, was 6,678 same, 434 differ
