@@ -1322,6 +1322,49 @@ export function vidHeapIdIs(heapIdx: i32, tag: i32): boolean {
 export function vidHeapIs(heapIdx: i32): boolean {
   return (vidHeaps[heapIdx] ?? -2) != -2
 }
+// The slots an id-carrying heap reserves after its id for another arm's fields, so a record lifted
+// to it can extend that arm too (`armLeadResvOf`), and the code that pushes their defaults.
+let vidResvN: {[i32]: i32} = Map()
+let vidResvCode: {[i32]: u8[]} = Map()
+export function vidResvReset() {
+  vidResvN = Map()
+  vidResvCode = Map()
+  return 0
+}
+export function vidResvSet(heapIdx: i32, n: i32, code: u8[]) {
+  vidResvN[heapIdx] = n
+  vidResvCode[heapIdx] = code
+  return 0
+}
+// The default a reserved slot declared as `vt` (its valtype bytes, then its mutability byte)
+// holds: zero for a number or packed field, `ref.null` for a nullable reference.
+export function fbResvDefault(vt: u8[]) {
+  const b = if vt.length > 0 { vt[0] } else { 0 }
+  if b == 0x7f || b == 0x78 || b == 0x77 { return fbI32Const(0) }
+  if b == 0x7e { return fbI64Const(0, 0) }
+  if b == 0x7d { return fbF32Const("0") }
+  if b == 0x7c { return fbF64Const("0") }
+  if b == RT_REF_NULL || (b >= 0x69 && b <= 0x74) {
+    wU8(OP_REF_NULL)
+    let i = if b == RT_REF_NULL { 1 } else { 0 }
+    while i < vt.length - 1 {
+      wU8(vt[i])
+      i = i + 1
+    }
+    return 0
+  }
+  return emitFail("emitProgram: internal: a reserved field has no default")
+}
+// Whether heap `heapIdx` reserves slots for another arm's fields: its edge to that arm's heap is
+// a layout's, not a record type's width.
+export function vidResvIs(heapIdx: i32): boolean {
+  return (vidResvN[heapIdx] ?? 0) > 0
+}
+// The wasm slot of record field `field` of heap `heapIdx`: past the id and any reserved slots.
+function vidSlotOf(heapIdx: i32, field: i32): i32 {
+  if !vidHeapIs(heapIdx) { return field }
+  return field + 1 + (vidResvN[heapIdx] ?? 0)
+}
 // The id-carrying heaps some other heap declares its supertype, and those a static payload read
 // has relied on having none (`vidHeapStatic`).
 let vidSubbed: {[i32]: boolean} = Map()
@@ -1555,6 +1598,7 @@ export function fbBoxNewCode(out: u8[], root: i32, pbox: i32) {
 export function fbStructNewHead(heapIdx: i32) {
   const id = vidHeaps[heapIdx] ?? -2
   if id != -2 { fbI32Const(if id < 0 { 0 } else { id }) }
+  wBytes(vidResvCode[heapIdx] ?? [])
   return 0
 }
 export function fbStructNew(heapIdx: i32) {
@@ -1629,14 +1673,14 @@ export function fbStructGet(heapIdx: i32, field: i32) {
   const pk = packedFields[heapIdx * 65536 + field] ?? 0
   wU8(if pk == 0 { GC_STRUCT_GET } else { pk % 16 }) // struct.get, or a packed field's read
   wULEB(heapIdx)
-  wULEB(if vidHeapIs(heapIdx) { field + 1 } else { field })
+  wULEB(vidSlotOf(heapIdx, field))
   return 0
 }
 export function fbStructSet(heapIdx: i32, field: i32) {
   wU8(GC_PREFIX) // 0xfb GC prefix
   wU8(GC_STRUCT_SET) // struct.set
   wULEB(heapIdx)
-  wULEB(if vidHeapIs(heapIdx) { field + 1 } else { field })
+  wULEB(vidSlotOf(heapIdx, field))
   return 0
 }
 // GC array ops (Phase D):

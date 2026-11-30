@@ -4,7 +4,7 @@
 // is boxed under is the arm the union's rule assigns, not the longest name-order prefix.
 import { fieldNameOrder } from "./check_obj_shape"
 import { nomErasedTyIx } from "./check_ty_rep"
-import { T, TyObj, tyAt } from "./check_types"
+import { T, TyObj, TyPrim, tyAt, tyBearsNull } from "./check_types"
 import { repRowId } from "./emit_rep"
 import { sTyIx } from "./emit_state"
 
@@ -19,8 +19,19 @@ export function armLeadReset() {
   armLeadArm = Map()
   armLeadConflict = Map()
   armLeadIsArm = Map()
+  armLeadLifts = []
+  armLeadVia = Map()
+  armLeadResv = Map()
   return 0
 }
+
+// The lifts with no conversion, as (source type, record type) pairs, settled after every note.
+let armLeadLifts: i32[] = []
+// A shape lifted to an arm while it leads with another: that arm's type. Its rows lead with its
+// lead arm's fields, then the lifted-to arm's, so they extend both.
+let armLeadVia: {[i32]: i32} = Map()
+// An arm a shape is lifted to, to the lead arm whose fields its rows reserve ahead of its own.
+let armLeadResv: {[i32]: i32} = Map()
 
 // Test-only: with the lead off every shape keeps name order, the heap-prefix layout the arm-set
 // shadow's firing control needs.
@@ -47,14 +58,11 @@ export function armLeadNote(st: i32, arm: i32) {
   return 0
 }
 
-// Declines the lead of record type `src`'s shape when the checker lifted it to record `dst` with
-// no conversion, and `dst` is not its lead arm: its rows must keep `dst`'s fields first.
+// Notes that the checker lifted record type `src` to record `dst` with no conversion, so its rows
+// keep `dst`'s fields ahead of the rest; `armLeadSettle` decides what that does to its lead.
 export function armLeadLiftNote(src: i32, dst: i32) {
-  const key = armLeadKey(src)
-  const lead = if key < 0 { -1 } else { armLeadArm[key] ?? -1 }
-  if lead < 0 || repRowId(lead) == armLeadKey(dst) { return 0 }
-  armLeadConflict[key] = 2
-  armLeadArm.delete(key)
+  armLeadLifts.push(src)
+  armLeadLifts.push(dst)
   return 0
 }
 
@@ -69,8 +77,16 @@ export function armLeadArmNote(m: i32) {
   return 0
 }
 
-// Moves every led shape that is itself an arm to the conflict set.
+// Settles the lifts, then moves every led shape that is itself an arm to the conflict set. A
+// lifted shape keeps its lead only where the arm it is lifted to can reserve the lead's fields
+// (`armLeadChains`); otherwise it joins the conflict set.
 export function armLeadSettle() {
+  let i = 0
+  while i + 1 < armLeadLifts.length {
+    armLeadLiftSettle(armLeadLifts[i], armLeadLifts[i + 1])
+    i = i + 2
+  }
+  armLeadChainsCheck()
   const drop: i32[] = []
   for key in armLeadArm.keys() {
     if armLeadIsArm.has(key) { drop.push(key) }
@@ -80,6 +96,121 @@ export function armLeadSettle() {
     armLeadArm.delete(key)
   }
   return 0
+}
+
+function armLeadLiftSettle(src: i32, dst: i32) {
+  const key = armLeadKey(src)
+  const lead = if key < 0 { -1 } else { armLeadArm[key] ?? -1 }
+  if lead < 0 || repRowId(lead) == armLeadKey(dst) { return 0 }
+  if armLeadChains(key, dst, lead, dst, lead) {
+    armLeadVia[key] = dst
+    armLeadResv[armLeadKey(dst)] = lead
+    return 0
+  }
+  if armLeadChains(key, dst, lead, lead, dst) {
+    armLeadVia[key] = dst
+    armLeadResv[armLeadKey(lead)] = dst
+    return 0
+  }
+  return armLeadLiftDecline(key)
+}
+
+function armLeadLiftDecline(key: i32) {
+  armLeadConflict[key] = 2
+  armLeadArm.delete(key)
+  armLeadVia.delete(key)
+  return 0
+}
+
+// Whether shape `key`, led by arm `lead` and lifted to arm `dst`, can extend both by arm `r`
+// reserving arm `t`'s fields (`r` and `t` are `dst` and `lead`, either way round): `dst` is an
+// arm, no other shape leads with `r`, `r` reserves only `t`, `t` reserves nothing and is no
+// other arm's reserved target, the arms share no field name, and each of `t`'s fields has a
+// default.
+function armLeadChains(key: i32, dst: i32, lead: i32, r: i32, t: i32): boolean {
+  const dk = armLeadKey(dst)
+  const rk = armLeadKey(r)
+  const tk = armLeadKey(t)
+  if armLeadIsArm.has(key) || !armLeadIsArm.has(dk) || rk == tk { return false }
+  const via = armLeadVia[key] ?? -1
+  if via >= 0 && armLeadKey(via) != dk { return false }
+  const had = armLeadResv[rk] ?? -1
+  if had >= 0 && armLeadKey(had) != tk { return false }
+  if armLeadResv.has(tk) { return false }
+  for k in armLeadResv.keys() {
+    if armLeadKey(armLeadResv[k] ?? -1) == rk { return false }
+  }
+  for k in armLeadArm.keys() {
+    if k != key && armLeadKey(armLeadArm[k] ?? -1) == rk { return false }
+  }
+  const ro = tyAt(r)
+  const to = tyAt(t)
+  if !(ro is TyObj) || !(to is TyObj) { return false }
+  for n in to.objFieldNames {
+    for m in ro.objFieldNames {
+      if n == m { return false }
+    }
+  }
+  for ft in to.objFieldTypes {
+    if !armLeadReservable(ft) { return false }
+  }
+  return true
+}
+
+// The arm of shape `key`'s chain that reserves the other's fields, or -1 for no chain.
+function armLeadReserver(key: i32): i32 {
+  const via = armLeadVia[key] ?? -1
+  if via < 0 { return -1 }
+  if armLeadResv.has(armLeadKey(via)) { return via }
+  const lead = armLeadArm[key] ?? -1
+  return if lead >= 0 && armLeadResv.has(armLeadKey(lead)) { lead } else { -1 }
+}
+
+// Every lift into a reserving arm must be a chain through it; one that is not declines every
+// shape chained through that arm.
+function armLeadChainsCheck() {
+  const bad: i32[] = []
+  let i = 0
+  while i + 1 < armLeadLifts.length {
+    const sk = armLeadKey(armLeadLifts[i])
+    const dk = armLeadKey(armLeadLifts[i + 1])
+    if armLeadResv.has(dk) && armLeadKey(armLeadReserver(sk)) != dk { bad.push(dk) }
+    i = i + 2
+  }
+  for rk in bad {
+    if armLeadResv.has(rk) {
+      const srcs: i32[] = []
+      for k in armLeadVia.keys() {
+        if armLeadKey(armLeadReserver(k)) == rk { srcs.push(k) }
+      }
+      for k in srcs { armLeadLiftDecline(k) }
+      armLeadResv.delete(rk)
+    }
+  }
+  return 0
+}
+
+// Whether a field of type `t` has a default a reserved slot can hold: a number, a boolean, or a
+// nullable type.
+function armLeadReservable(t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
+  if tyBearsNull(t) { return true }
+  const p = tyAt(t)
+  if !(p is TyPrim) { return false }
+  const n = p.primName
+  return n == "i32" || n == "i64" || n == "f32" || n == "f64" || n == "boolean"
+}
+
+// The lead arm whose fields arm type `ty`'s rows reserve ahead of their own, or -1.
+export function armLeadResvOf(ty: i32): i32 {
+  const key = armLeadKey(ty)
+  return if key < 0 { -1 } else { armLeadResv[key] ?? -1 }
+}
+
+// The arm record type `ty`'s shape is lifted to while it leads with another arm, or -1.
+export function armLeadViaOf(ty: i32): i32 {
+  const key = armLeadKey(ty)
+  return if key < 0 { -1 } else { armLeadVia[key] ?? -1 }
 }
 
 // How many shapes are in the conflict set for cause `cause` (1, 2 or 3; 0 for all).
@@ -122,11 +253,24 @@ function rowFieldOrderAt(names: string[], ty: i32, path: i32[]): i32[] {
   for i in rowFieldOrderAt(a.objFieldNames, arm, path) {
     lead.push(a.objFieldNames[i])
   }
+  const via = armLeadViaOf(ty)
+  const v = if via >= 0 { tyAt(via) } else { null }
+  const vs: string[] = []
+  if v is TyObj {
+    for i in rowFieldOrderAt(v.objFieldNames, via, path) { vs.push(v.objFieldNames[i]) }
+  }
   path.pop()
+  // A chain's reserved target leads: the lifted-to arm when the lead arm is the one reserving.
+  const viaFirst = vs.length > 0 && armLeadResv.has(armLeadKey(arm))
+  const first = if viaFirst { vs } else { lead }
+  const second = if viaFirst { lead } else { vs }
+  const order: string[] = []
+  for n in first { order.push(n) }
+  for n in second { order.push(n) }
   const ord: i32[] = []
   const taken: boolean[] = []
   for n in names { taken.push(false) }
-  for ln in lead {
+  for ln in order {
     let j = 0
     while j < names.length {
       if !taken[j] && names[j] == ln {
@@ -143,7 +287,7 @@ function rowFieldOrderAt(names: string[], ty: i32, path: i32[]): i32[] {
 }
 
 // The order-free shape id of record type `ty`, a nominal brand erased; -1 for no record.
-function armLeadKey(ty: i32): i32 {
+export function armLeadKey(ty: i32): i32 {
   if ty < 0 || ty >= T.tys.length { return -1 }
   const b = nomErasedTyIx(ty)
   if b < 0 || b >= T.tys.length || !(tyAt(b) is TyObj) { return -1 }
