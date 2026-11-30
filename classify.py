@@ -60,4 +60,4 @@ for name, ds in G.items():
         for t in ('Soutlier','retyped','SEid','SMid','unbound'):
             if ' '+t in d['cls']: TAGS[(name[:3],t)]+=1
 print('tags per group:', sorted(TAGS.items()))
-json.dump({k:[(d['path'],d['line'],d['kind'],d['decl'],d['key'],d['gen'],d['sub'],d['elab'],d['mono']) for d in v] for k,v in G.items()}, open(sys.argv[2],"w"))
+json.dump({k:[tuple(d.get(x,'-') for x in ('path','line','kind','decl','key','gen','sub','elab','mono')) for d in v] for k,v in G.items()}, open(sys.argv[2],"w"))
