@@ -4710,6 +4710,13 @@ fn compile_vl_instance(
             set.call(&mut store, 1)?;
         }
     }
+    // `$VL_IR_SHADOW`: the rows are collected, so lowering also computes the census rows only
+    // their reader needs (`row fit`, D18077). A seed without the export ignores it.
+    if ir_shadow_on() {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setIrShadow") {
+            set.call(&mut store, 1)?;
+        }
+    }
     // `$VL_IR_PREBUILD=1`: every function's IR is built before any is emitted and each claim
     // compares its build with that one (W1a's shadow, `setIrPrebuild`); its rows print under
     // `$VL_IR_SHADOW`. A seed without the export ignores it.
@@ -10469,6 +10476,12 @@ fn pump_session(
     stage_vl_root_and_cwd(&mut store, &inst)?;
     let keep_dir = keep_modules_dir(&mut store, &inst)?;
     arm_cls_census(&inst, &mut store);
+    // `$VL_IR_SHADOW`: as `compile_vl_instance` sets it, for the rows this pump reports.
+    if ir_shadow_on() {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setIrShadow") {
+            set.call(&mut store, 1)?;
+        }
+    }
     arm_opaque_snames(&inst, &mut store);
     // $VL_REP_SHADOW under the pump arms the shadow's check-time half; the disagreement report
     // stays a build's.

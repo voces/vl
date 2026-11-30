@@ -1,7 +1,7 @@
 // THE TYPE CENSUS READS A MONO FRAME WHERE EMISSION DOES — the control for `inst_ty_census.vl`'s
 // frame reads. In `run<T>` of the fixture, the lambda's alias `g` is a node the three instances
 // share, and each instance's frame records it at its own signature. A census that reads a frame
-// at the wrong id answers the column at all three, so this asserts three distinct frame types.
+// at the wrong id answers the column at all three, so this asserts three distinct `frameown` rows.
 
 import { exists, ROOT, seedPresent } from "./support/tree.ts";
 
@@ -30,14 +30,16 @@ Deno.test({
   }).output();
   const err = new TextDecoder().decode(stderr);
   if (code !== 0) throw new Error(`want exit 0, got ${code}\n${err}`);
-  // `tyat	frame	<arm>	<cmp>	n<node>	k<key>	shared	live=<type>	tyat=<type>`
+  // `frameown	n<node>	k<key>	live=<type>	column=<type>`: a shared node its frame records apart
+  // from the template's column.
   const byNode = new Map<string, Set<string>>();
   for (const line of err.split("\n")) {
     const f = line.split(": ").slice(1).join(": ").split("\t");
-    if (f[0] !== "tyat" || f[1] !== "frame" || f[6] !== "shared") continue;
-    const s = byNode.get(f[4]) ?? new Set<string>();
-    s.add(f[7]);
-    byNode.set(f[4], s);
+    if (f[0] !== "frameown") continue;
+    const s = byNode.get(f[1]) ?? new Set<string>();
+    s.add(f[3]);
+    s.add(f[4].replace(/^column=/, "live="));
+    byNode.set(f[1], s);
   }
   const want = [
     "live=(boolean) => boolean",
