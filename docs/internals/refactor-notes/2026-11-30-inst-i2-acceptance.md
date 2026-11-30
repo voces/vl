@@ -41,7 +41,7 @@ print(g(2.5))
 ```
 It is a loud emit reject today (`convert f64 -> i32`); the oracle prints `-2.5`.
 
-Plus **D18098** (unfiled: D18098, CENSUS's row): a plain maker returning `[]`, called inside a hole
+Plus **D18098** (CENSUS's row): a plain maker returning `[]`, called inside a hole
 function.
 ```
 function mk() { return [] }
