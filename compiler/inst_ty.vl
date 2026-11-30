@@ -24,7 +24,7 @@ import { instReadFn, instReadOn } from "./inst_src"
 import { FuncDecl, P, i32ToStr, nodeAt } from "./ast"
 import { elabTyClosed } from "./check_elab_cap"
 import { tyHasTyVar } from "./tyquery"
-import { tyToStr } from "./check_types"
+import { T, TyArray, TyFunc, TyMap, TyNullable, TyObj, TyUnion, TyVar, tyAt as tyArenaAt, tyToStr } from "./check_types"
 
 // The producer an arm names: a frame's closed read, a hole function's frame read (I3's), the
 // elaboration's closed record, its derivation from the template (`elabNodeTy`), and the frame's
@@ -237,4 +237,45 @@ function instTyIdStr(t: i32): string {
 // The instance key call `ix` reaches from instance `from`'s body (`elabCallInstFrom`), or -1.
 export function instCallKeyFrom(ix: i32, from: i32): i32 {
   return elabCallInstFrom(ix, from)
+}
+
+// Whether node `ix`'s record at instance `inst` is open only in type variables some function
+// other than template `tpl` binds: a generic function value whose instance flow picks downstream.
+// A hole (no binder) or one of `tpl`'s own parameters answers false.
+export function instTyValueOwnOnly(ix: i32, inst: i32, tpl: i32): boolean {
+  const t = tyAtElabRec(ix, inst)
+  if t < 0 || !tyHasTyVar(t) { return false }
+  return instTyVarsBoundElsewhere(t, tpl, 32)
+}
+
+function instTyVarsBoundElsewhere(ty: i32, tpl: i32, depth: i32): boolean {
+  if ty < 0 || ty >= T.tys.length { return true }
+  if depth <= 0 { return false }
+  const t = tyArenaAt(ty)
+  if t is TyVar { return t.tvBinder >= 0 && t.tvBinder != tpl }
+  if t is TyFunc {
+    for p in t.fnParamTypes {
+      if !instTyVarsBoundElsewhere(p, tpl, depth - 1) { return false }
+    }
+    return instTyVarsBoundElsewhere(t.fnRet, tpl, depth - 1)
+  }
+  if t is TyArray { return instTyVarsBoundElsewhere(t.aElem, tpl, depth - 1) }
+  if t is TyNullable { return instTyVarsBoundElsewhere(t.nInner, tpl, depth - 1) }
+  if t is TyUnion {
+    for m in t.uMembers {
+      if !instTyVarsBoundElsewhere(m, tpl, depth - 1) { return false }
+    }
+    return true
+  }
+  if t is TyObj {
+    for f in t.objFieldTypes {
+      if !instTyVarsBoundElsewhere(f, tpl, depth - 1) { return false }
+    }
+    return true
+  }
+  if t is TyMap {
+    return instTyVarsBoundElsewhere(t.mKey, tpl, depth - 1)
+      && instTyVarsBoundElsewhere(t.mVal, tpl, depth - 1)
+  }
+  return !tyHasTyVar(ty)
 }

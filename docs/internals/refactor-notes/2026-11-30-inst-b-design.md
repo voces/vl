@@ -330,3 +330,19 @@ reading (384 slots); the B1 work list follows these rows:
   2026-11-30).
 - **The rest:** conversions, bundle arguments, tag-dispatch lambda arms and closure captures.
   They are re-attributed after each item lands.
+
+**Function values open in their own type parameters (coordinator ruling 2026-11-30).** B1 item 1's
+value half was read with the read's binder. Of the 81 differing rows in the "no reader closes it"
+group, 37 are open in the VALUE's own type parameter (`id`'s `T` read as `[id]` inside `pUnion<T>`),
+36 in a hole (I3's), 7 in a list or record shape, and 1 in the enclosing instance's own parameter.
+- A value open only in its own parameters is instanced downstream, by flow: `[...src]` meeting
+  `nU<T>`'s parameter decides `id`'s instance, not the read. The clone closes it only by mono's
+  substitution by name (`T` against `T`); with `id<U>` the clone leaves it open too. The shadow
+  counts such a slot as "equivalent (value-own binder, flow-instanced)", apart from "same".
+- Flow-based value instancing is the checker's inference, and the input of B2/B3, where the IR reads
+  the checker's instantiation facts directly; not B1's. Its witness is D18116, which emits an
+  invalid module today: `const f = inc` in a generic body, then read at `(x: i64) => i64`.
+- Only a read open in the enclosing instance's own parameter is B1 item 1's: substitute the
+  instance's bindings, unify the referenced function's signature, and take that key's slot.
+- The hazard of mono's substitution by name is pinned by D18117 (runs today and must keep running);
+  the hunt for it found the checker's own capture, D18115.

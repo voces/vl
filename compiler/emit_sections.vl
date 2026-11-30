@@ -925,7 +925,7 @@ import { i32ListHas, strListHas, ulebWidth } from "./listutil"
 import { memoCompileReset, memoPassAdvance } from "./memo"
 import { MAP_KEY_I32, MAP_KEY_I64, MAP_KEY_STR } from "./check_ty_rep"
 import { daTopAssignedAt } from "./check_definite"
-import { instShadowReaders, instTyWhy, tyAtInstall } from "./inst_ty"
+import { instShadowReaders, instTyValueOwnOnly, instTyWhy, tyAtInstall } from "./inst_ty"
 import { elabKeyAt, elabKeyAtPos } from "./emit_elab"
 import {
   claimScopeBegin,
@@ -7523,7 +7523,7 @@ function instShadowSlot(fnIx: i32, ci: i32) {
   fnPosHeader = Map()
   fnStmts[ci] = fnIx
   fnPosIndexDrop()
-  instShadowCompare(inst.fnName, irShadowRowsOf(ci), got, cloneKey)
+  instShadowCompare(inst.fnName, irShadowRowsOf(ci), got, cloneKey, tpl)
   return 0
 }
 
@@ -7533,6 +7533,7 @@ function instShadowCompare(
   want: string[] | null,
   got: string[],
   key: i32,
+  tpl: i32,
 ) {
   const gotDecl = got.length == 1
     && got[0].length >= 8
@@ -7549,10 +7550,14 @@ function instShadowCompare(
     return 0
   }
   let i = 0
+  let valueOwn = false
   while i < want.length && i < got.length {
-    if want[i] != got[i] {
+    const ast = if i < irShadowAst.length { irShadowAst[i] } else { -1 }
+    // A function value open only in its own type parameters is instanced downstream by flow.
+    if want[i] != got[i] && ast >= 0 && instTyValueOwnOnly(ast, key, tpl) {
+      valueOwn = true
+    } else if want[i] != got[i] {
       irShadowNote("inst shadow differs")
-      const ast = if i < irShadowAst.length { irShadowAst[i] } else { -1 }
       const why = if ast >= 0 { " [" + instTyWhy(ast, key) + "]" } else { "" }
       irShadowNote(
         "inst shadow differs in "
@@ -7572,7 +7577,9 @@ function instShadowCompare(
     irShadowNote("inst shadow differs in " + name + ": length")
     return 0
   }
-  irShadowNote("inst shadow same")
+  irShadowNote(
+    if valueOwn { "inst shadow equivalent (value-own binder, flow-instanced)" } else { "inst shadow same" },
+  )
   return 0
 }
 
