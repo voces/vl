@@ -72,7 +72,8 @@ missed move would make the shadow lie. Each kind falls in one class:
 | move | `SAssign`, `SLet` of `RCopy`, `RCoerce`, `RCast`, `RStage`, `RAsTail`, `RJoinNull`, `RTagClo`, `RCloTag`; valued `SIf`/`SBlock` outs (already `SAssign`s) | join the destination with the operand |
 | creation | `RFnId{fiMember}`, `RMakeClo{mcFn}` | add the member (§4.1) to the destination's class; `RMakeClo` with a non-empty env marks the class as capturing |
 | direct call | `RCall{caCallee, caArgs, caCaps}` | join each argument with the callee unit's parameter i, each capture with its capture parameter, and the call's destination with the callee's result |
-| call through a value | `RCallRef{crFn, crArgs}`; the tag dispatch (`RTagStash{tgsV}` then its `RTagIs` arms) | record a pending call on `crFn`'s or `tgsV`'s class at signature s (§4.2). A tag dispatch's arms are direct `RCall`s and are walked as such, so the pass also sees today's member set |
+| call through a value | `RCallRef{crFn, crArgs}` and `RCallRefHead`; the tag dispatch (`RTagStash{tgsV}` then its `RTagIs` arms) | record a pending call on `crFn`'s or `tgsV`'s class at signature s (§4.2). A tag dispatch's arms are direct `RCall`s and are walked as such, so the pass also sees today's member set |
+| devirtualized call | an `RCall` whose source node (`irNodeAt`) is a `Call` whose `callFn` is an `Ident` bound to a `let` or parameter, not a `FuncDecl` | a call through that binding's class at s, recorded `today=direct`. A one-member tagged set's call is often lowered this way, with no stash (D18057's `h(3)` is `call $hdbl`), so without this row the pass sees no value call there and `lost` cannot fire |
 | extern | `RCallHost` | each function-holding argument's class is marked extern |
 | container | the field, element and map kinds of §2 | join the operand with the row's place |
 | into a box | any move (`RCoerce`, `RStage`, `RCopy`, …) whose destination rep is `RBox` with a function arm | join the operand with the (box rep, arm) place for the operand's arm. With several function arms this is design §1.4's injection: each member joins its own arm's place, not one. A box-typed variable carries no function class of its own; copying a box moves nothing the arm places do not already share, like a record variable |
@@ -80,8 +81,13 @@ missed move would make the shadow lie. Each kind falls in one class:
 | box to box | `RAsUnion` (the box at a sub-union) and a widening coerce between two `RBox` reps (`emitWideRetagChain`'s shape) | for each function arm, join the source's (rep, arm) place with the destination's matching arm: the reps differ in `rbArms`, so the keys do |
 | cell, env, global | §2's kinds | join with the pointee, the env slot or the global |
 | equality | `RClosureEq{cqL, cqR}`, `RIdentityEq` on function values | join the two operands (design §1.4) |
-| today's bundle | `RBundlePick`, `RHolderPick`, `RHandPick` | the record read is a field read of the bundle record's row, so it joins like `RGetField` |
-| no function value | arithmetic, strings, atoms, bounds checks, `STrap`, `RBoxNarrow` (a record or an atom, never a function), the map and list ops on non-function rows | nothing |
+| list copies | `RListCat`, `RListCopy`, `RListSlice`, `RListStage`, `RSpread` | join the element places of every list rep involved |
+| record copies | `RRecCopyPure`, `RRecDown`, `RRecMember`, `RSharedRead`, `RSharedFieldSet` | join field places. `RRecDown` and `RSharedRead` read a field at another row, so they join the two rows' places for that field |
+| box arms | `RToBox`, `RUnionStage`, `RVariantChain`, `RHoleOptBox`, `RNulNoneBox` (into a box); `RRetag` (box to box, like `RAsUnion`) | as the three box rows above |
+| out of a nullable | `RNicheRead`, `ROptRead`, `RFieldNull`, `RNullOf`, `RRetNull` | moves. `ROptRead` and `RNicheRead` are how `if f != null { f(x) }` reads the function; the generator's `nullable` delivery depends on them |
+| value wrappers | `RAsgParked`, `RAsgUnwiden`, `RAfterEffects`, `RRecover`, `RStashSet` (the tag stash's write side) | moves of their operand |
+| today's bundle | `RBundlePick`, `RHolderPick`, `RHandPick`, `RResultPick` | the record read is a field read of the bundle record's row, so it joins like `RGetField` |
+| no function value | arithmetic, strings, atoms, the `*Eq` helpers, `SBr`, `SLoop`, `SSwitch`, `REnvDrop`, bounds checks, `STrap`, `RBoxNarrow` (a record or an atom, never a function), the map and list ops on non-function rows | nothing |
 
 Exported function values, and globals an export reaches, are marked open, as an extern is.
 
@@ -94,8 +100,12 @@ A member is a source declaration: an instance unit's member is `monoInstOrig` of
 lambda instance lifted in two enclosing instances is two units with one member (design §1.3,
 column `env`).
 
-`inst(m, s)`: the unit of member m whose closed signature is s, from the same registry, keyed
-**new** by (member, signature id) at the hook. Missing means no unit exists.
+`inst(m, s)`: the unit of member m at s, from the same registry. Mono keys a generic or hole
+member's instances by type arguments, not by call signature, so two signatures that seal to one
+instance key are one unit. `inst` maps s to that key through the callee's parameter binding,
+with `widenLitTy` applied to **both sides**, never by comparing the unit's `TyFunc` to s as
+written: a literal-widened s must find an `i32` unit. It is keyed **new** by (member, instance
+key) at the hook. Missing means no unit exists.
 
 ### 4.2 Signatures
 
@@ -160,7 +170,7 @@ flag → `Direct`; members none capturing, no extern or open flag → `Tag(n)`; 
 fnrep class <id> places=<kind>:<n>,… members=<name>,… S=<sig>;… rep=<direct|tag:n|closure> k=<k> today=<tag:n,closure:n,bundle:n> inst=<n> stub=<n> open=<n> verdict=<lost,mixed-today,sig2,demote,promote,env,mixed>
 fnrep lost class=<id> place=<key> today-set=<names> missing=<names> at=<file:line>
 fnrep kind <param|local|result|global|field|element|map|arm|env|cell> classes=<n> sig2=<n> demote=<n> lost=<n>
-fnrep summary classes=<n> direct=<n> tag=<n> closure=<n> bundle=<n> inst=<n> stub=<n> open=<n> lost=<n> demote=<n> promote=<n> env=<n> mixed=<n>
+fnrep summary classes=<n> direct=<n> tag=<n> closure=<n> bundle=<n> inst=<n> stub=<n> open=<n> open-classes=<n> open-programs=<n> lost=<n> demote=<n> promote=<n> env=<n> mixed=<n>
 ```
 
 A class row is printed only for a class with a call through a value or a container place. Other
@@ -175,11 +185,11 @@ CLAUDE.md: never trust a probe until a control that must trigger it does.
 
 | control | must show |
 | --- | --- |
-| D18057's witness (`docs/internals/inventory/D18057.md`), while the row is open | `lost=1`, missing `hinc`. Once COV-CLOS-3's interim fix lands, it shows `mixed-today` instead |
+| D18057's witness (`docs/internals/inventory/D18057.md`), while the row is open | `lost=1`, missing `hinc`. The row is parked on R2 (#11073), so this holds until R2 |
 | `VL_FNREP_SHADOW=dropctl`: today's member list of the first tagged place loses its last member before the compare (comparison only, no build change) on a two-member tagged witness | `lost=1`. This is the permanent control, since D18057's will close |
 | a `sig2` witness (`f(3); f(2.5)` through one binding, design §0) | `k=2` and `verdict=sig2` |
 | a capture witness | `rep=closure`, and `demote` where today tags |
-| the cross-instance env witness (`run(hdbl)`, `run(gid)` with a nested lambda stored into one list, design §1.3) | `env=1` |
+| the cross-instance env witness (`run(hdbl)`, `run(gid)` with a nested lambda stored into one list, design §1.3); its generator half is member kind `encl` (`mk(hdbl)`, `mk(gid)`, a lambda capturing `mk`'s parameter), the generator's step 2 | `env=1` |
 | a cell aliased through two closures: one `let h = inc` captured and written by one lambda and read by another, both stored in a list | the cell's content, both lambdas' env slots and the writer's source in **one class** |
 | one program with no function value | no class rows, all-zero summary |
 | any program, flag off vs on | byte-identical module (`cmp`) |
@@ -198,7 +208,9 @@ CLAUDE.md: never trust a probe until a control that must trigger it does.
 reads each tuple's rows and adds three columns. **step** is the step that flips its last class
 (design §4: the latest place kind any of its classes touches). **explains** says whether a
 failing tuple has a `lost`, `mixed-today` or `sig2` class. **residue** marks a failing tuple
-with none. Run over the full product, 20,979 tuples (#11066).
+with none. COV-CLOS-3 builds it as a `--shadow <rows>` input reading §5's format. Run over the
+full product: 24,437 tuples after the generator's step 2 (`encl`). Step 2 also makes `gsame`
+print, so DISAGREE is expected to rise above 132 as an honest new reading, not a regression.
 
 **R1's acceptance** (design §3.3, review §5.1): flag off vs on is byte-identical on the
 self-compile and the corpus; every control passes; `lost` is 0 outside `lost-allow.txt` on
