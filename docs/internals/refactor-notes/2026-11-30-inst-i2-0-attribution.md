@@ -74,9 +74,9 @@ refusals do not move. So the owner key is a real reader class, and it is safe to
 leaves every program identical. It is not the only one. Mono's instance signature (`calleeSig`:
 `calleeParamTy`, `resultTy` through `fRecRetTy`/`fnCheckedRetTy`) is the next to attribute.
 
-D18078 moves under no flip, so it is outside INST's routed readers. Its reject is at `-l[0]` over
-the literal `[x, 7]`, whose element rep is a build stamp, not a type read, which makes it BUILT's
-(B1, `builtTy`) as far as this instrument can tell. That is not yet verified.
+D18078 moves under no flip: **outside INST; likely BUILT (B1), unverified** (coordinator ruling
+2026-11-30, routed once I8-PREP is free). Its reject is at `-l[0]` over the literal `[x, 7]`, whose
+element rep is a build stamp, not a type read.
 
 ## The table
 
