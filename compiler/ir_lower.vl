@@ -1011,6 +1011,7 @@ import {
   loopContDepth,
   loopContLabel,
   rlWrapIdx,
+  sFieldCount,
   sHeapIdx,
   sTy,
   uBoxIdx,
@@ -1363,17 +1364,17 @@ function lwSlotHeapAt(slot: i32): i32 {
 // By temp, the heap type its producer built it at (`lwRowBuilt`), else -1 (`irLowerTempBuilt`).
 let lwTempBuilt: i32[] = []
 
-// By temp, the map struct its `Map()` / `Set()` construction built it at, else -1: the shape
-// its destination keys, which its own type's base map need not be (D18077).
-let lwTempMapBuilt: i32[] = []
+// By temp, the heap type its writer leaves where its rep need not name it (D18077), else -1: a
+// `Map()` / `Set()` construction's map struct, a plain struct field read's declared field row.
+let lwTempLeft: i32[] = []
 
-// Notes map struct `heap` as the open temp's construction shape.
-function mapNewBuilt(heap: i32) {
+// Notes heap type `heap` as the one the open temp's writer leaves.
+function tempLeftNote(heap: i32) {
   const n = lwBuildDst.length
   const t = if n > 0 { lwBuildDst[n - 1] } else { -1 }
   if t < 0 { return 0 }
-  while lwTempMapBuilt.length <= t { lwTempMapBuilt.push(-1) }
-  lwTempMapBuilt[t] = heap
+  while lwTempLeft.length <= t { lwTempLeft.push(-1) }
+  lwTempLeft[t] = heap
   return 0
 }
 
@@ -1822,21 +1823,46 @@ function tempRepValtype(v: i32): u8[] {
 // around a rep naming another row than the one built (D18077).
 function tempBuiltValtype(v: i32, vt: u8[]): u8[] {
   const h0 = irLowerTempBuilt(v)
-  const h1 = if h0 >= 0 { h0 } else { i32At(lwTempMapBuilt, v) }
-  const h = if h1 >= 0 { h1 } else { tempFieldRowHeap(v) }
+  const h1 = if h0 >= 0 { h0 } else { i32At(lwTempLeft, v) }
+  const h = if h1 >= 0 { h1 } else { tempTwinFieldHeap(v, vt) }
   if h < 0 || vt.length < 2 || valtypeFits(vt, builtValtype(vt, h)) {
     return vt
   }
   return builtValtype(vt, h)
 }
 
-// The struct row field read temp `v`'s value is stored at (`structIndexOfExpr`, which reads the
-// value's own storage), else -1.
-function tempFieldRowHeap(v: i32): i32 {
+// For field read temp `v`, the struct row its value is stored at (`structIndexOfExpr`) where that
+// row is a layout twin of the row rep valtype `vt` names, the twin D18077 lets a rep name; else -1.
+function tempTwinFieldHeap(v: i32, vt: u8[]): i32 {
   const r = tempRhs(v)
   if !(r is RGetField) { return -1 }
   const si = structIndexOfExpr(r.gfAt, lw.irAt)
-  return if si >= 0 { structHeapOf(si) } else { -1 }
+  const rh = valtypeHeapIdx(vt)
+  if si < 0 || rh < 0 { return -1 }
+  let ri = 0
+  while ri < sHeapIdx.length && sHeapIdx[ri] != rh { ri = ri + 1 }
+  if ri >= sHeapIdx.length || !rowsLayoutSame(si, ri) { return -1 }
+  return structHeapOf(si)
+}
+
+// Whether struct rows `i` and `j` lay out their fields alike: count, storage kind and slot.
+function rowsLayoutSame(i: i32, j: i32): boolean {
+  if i == j || i >= sFieldCount.length || j >= sFieldCount.length {
+    return false
+  }
+  if sFieldCount[i] != sFieldCount[j] { return false }
+  let k = 0
+  while k < sFieldCount[i] {
+    if (
+      fieldRowStorageKind(sFieldFlatRow(i, k))
+      != fieldRowStorageKind(sFieldFlatRow(j, k))
+    ) {
+      return false
+    }
+    if sFieldStorageSlot(i, k) != sFieldStorageSlot(j, k) { return false }
+    k = k + 1
+  }
+  return true
 }
 
 // Heap type `h` at reference valtype `vt`'s nullability.
@@ -2627,7 +2653,7 @@ function rhs(r: Rhs, tail: boolean) {
     RMapNew => {
       leaf()
       emitMapNew(r.mnAt, lw.irAt)
-      mapNewBuilt(mapTypeIdxOf(mapNewShapeOf(r.mnAt, lw.irAt)))
+      tempLeftNote(mapTypeIdxOf(mapNewShapeOf(r.mnAt, lw.irAt)))
     }
     RRawOp => rawOp(r)
     RRel => {
@@ -2914,6 +2940,13 @@ function makeRecStashFields(r: RMakeRec, row: i32, variant: boolean) {
     fbLocalGet(s)
   }
   return if variant { variantStructNewTail(row) } else { objStructNewTail(row) }
+}
+
+// The struct row field `fi` of row `row` is declared at, for a field stored as a struct; else -1.
+function fieldRowHeap(row: i32, fi: i32): i32 {
+  const k = fieldRowStorageKind(sFieldFlatRow(row, fi))
+  if k != "struct" && k != "nulstruct" { return -1 }
+  return structHeapOf(sFieldStorageSlot(row, fi))
 }
 
 // The slot `objOrderStashSlot` opens for layout position `fi` of record row `row`.
@@ -3968,7 +4001,9 @@ function getField(r: RGetField) {
     if v is OVar && !memRecvOwesNonNull(r.gfAt, lw.irAt) { lwNnElideV = v.ov }
     irLOpnd(r.gfV)
     lwNnElideV = -1
-    return nnElideDone(structFieldRead(rsi, ridx, r.gfAt))
+    const rc = nnElideDone(structFieldRead(rsi, ridx, r.gfAt))
+    tempLeftNote(fieldRowHeap(rsi, ridx))
+    return rc
   }
   // A read the builder built at its storage has its shape there.
   const sm = if r.gfStored { storageReadEnter(r.gfAt) } else { storageReadEnter(-1) }
@@ -8850,7 +8885,7 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwBuildDst = []
   lwBuiltNow = []
   lwTempBuilt = []
-  lwTempMapBuilt = []
+  lwTempLeft = []
   lwVarHeaps = []
   lwRepHeaps = Map()
   lwSlotHeaps = []
@@ -8948,7 +8983,7 @@ type LwFrame = {
   lfBuildDst: i32[],
   lfBuiltNow: i32[],
   lfTempBuilt: i32[],
-  lfTempMapBuilt: i32[],
+  lfTempLeft: i32[],
   lfVarHeaps: i32[],
   lfRepHeaps: {[i32]: {[i32]: i32}},
   lfSlotHeaps: i32[],
@@ -8993,7 +9028,7 @@ function lwSave(): LwFrame {
     lfBuildDst: lwBuildDst,
     lfBuiltNow: lwBuiltNow,
     lfTempBuilt: lwTempBuilt,
-    lfTempMapBuilt: lwTempMapBuilt,
+    lfTempLeft: lwTempLeft,
     lfVarHeaps: lwVarHeaps,
     lfRepHeaps: lwRepHeaps,
     lfSlotHeaps: lwSlotHeaps,
@@ -9039,7 +9074,7 @@ function lwRestore(f: LwFrame) {
   lwBuildDst = f.lfBuildDst
   lwBuiltNow = f.lfBuiltNow
   lwTempBuilt = f.lfTempBuilt
-  lwTempMapBuilt = f.lfTempMapBuilt
+  lwTempLeft = f.lfTempLeft
   lwVarHeaps = f.lfVarHeaps
   lwRepHeaps = f.lfRepHeaps
   lwSlotHeaps = f.lfSlotHeaps
