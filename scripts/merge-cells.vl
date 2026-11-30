@@ -1,0 +1,274 @@
+// A git merge driver for the corpus files written one cell per line: a three-way merge BY KEY,
+// never by text, so two lanes adding or changing different cells never conflict and one cell is
+// never written twice.
+//
+//     vl run scripts/merge-cells.vl -- <base> <ours> <theirs> [<path>]
+//
+// git passes %O %A %B %P (merge-queue.md, "Corpus files merge by cell"); the result is written
+// over <ours>. A `.jsonl` file is a cellmap, read and written by `loadCells`/`dumpCells`. A
+// `.json` file is an object whose entries each sit on one line (`named/sources.json`, a census
+// named set's `cells`): its other lines must agree on every side. A key both sides changed
+// differently is a conflict: both versions are written between markers, and the exit is 1.
+
+import { IoError, readTextFile, writeTextFile } from "std:fs"
+import { exit } from "std:process"
+import { programArgs } from "std:args"
+import { Utf8Error } from "std:utf8"
+import { endsWith, join, split, startsWith } from "std:str"
+import { JsonMap, stripWs } from "./lib/common"
+import { dumpCells, dumpJson, loadCells, sortStrings } from "./lib/corpus"
+
+// One key's merged value: `ok` false on a conflict, `gone` when the merge deletes it.
+type Pick = { ok: boolean, gone: boolean, value: string }
+
+// The three-way rule for one key's text on each side, "" where that side has no such key.
+function pick(base: string, ours: string, theirs: string): Pick {
+  if ours == theirs { return { ok: true, gone: ours == "", value: ours } }
+  if ours == base { return { ok: true, gone: theirs == "", value: theirs } }
+  if theirs == base { return { ok: true, gone: ours == "", value: ours } }
+  return { ok: false, gone: false, value: "" }
+}
+
+function read(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError {
+    print("merge-cells: cannot read \{path} (\{t.msg})")
+    exit(2)
+  }
+  return t
+}
+
+function write(path: string, text: string) {
+  const w = writeTextFile(path, text)
+  if w is IoError {
+    print("merge-cells: cannot write \{path} (\{w.msg})")
+    exit(2)
+  }
+}
+
+// Every key of the three maps, sorted.
+function unionKeys(a: string[], b: string[], c: string[]): string[] {
+  return sortStrings(inOrder(a, b, c))
+}
+
+// Every key of the three lists, each once, in the order they first appear.
+function inOrder(a: string[], b: string[], c: string[]): string[] {
+  const seen: Map<string, boolean> = Map()
+  const out: string[] = []
+  for xs in [a, b, c] {
+    for k in xs {
+      if !(seen[k] ?? false) {
+        seen[k] = true
+        out.push(k)
+      }
+    }
+  }
+  return out
+}
+
+function cellText(m: Map<string, JsonMap>, k: string): string {
+  const r = m[k]
+  return if r == null { "" } else { dumpJson(r) }
+}
+
+// The conflicted keys' block, appended after the merged lines.
+function markers(keys: string[], ours: string[], theirs: string[]): string {
+  const out: string[] = []
+  let i = 0
+  while i < keys.length {
+    out.push(
+      "<<<<<<< ours: \{keys[i]}\n\{ours[i]}\n=======\n\{theirs[i]}\n>>>>>>> theirs: \{keys[i]}\n",
+    )
+    i = i + 1
+  }
+  return join(out, "")
+}
+
+function report(path: string, keys: string[]) {
+  print(
+    "merge-cells: \{path}: \{keys.length} cell(s) changed differently on both sides:",
+  )
+  for k in keys { print("  \{k}") }
+  print(
+    "  both versions are between the markers at the end of the file; keep one and delete the rest",
+  )
+}
+
+function mergeCellmap(
+  base: string,
+  ours: string,
+  theirs: string,
+  path: string,
+): i32 {
+  const b = loadCells(base)
+  const o = loadCells(ours)
+  const t = loadCells(theirs)
+  const merged: Map<string, JsonMap> = Map()
+  const bad: string[] = []
+  const badO: string[] = []
+  const badT: string[] = []
+  for k in unionKeys(b.keys(), o.keys(), t.keys()) {
+    const p = pick(cellText(b, k), cellText(o, k), cellText(t, k))
+    if !p.ok {
+      bad.push(k)
+      badO.push(cellText(o, k))
+      badT.push(cellText(t, k))
+    } else if !p.gone {
+      const r = if p.value == cellText(o, k) { o[k] } else { t[k] }
+      if r != null { merged[k] = r }
+    }
+  }
+  dumpCells(ours, merged)
+  if bad.length == 0 { return 0 }
+  write(ours, read(ours) + markers(bad, badO, badT))
+  report(path, bad)
+  return 1
+}
+
+// A `.json` file split into its entry lines, keyed by section and key, and the rest.
+type Keyed = { frame: string[], keys: string[], vals: string[] }
+
+// The key of an entry line `<indent>"key": <value>[,]` whose value closes on the same line, or "".
+function entryKey(line: string): string {
+  const s = stripWs(line)
+  if !startsWith(s, "\"") { return "" }
+  let i = 1
+  while i < s.length && s[i] != '"' {
+    if s[i] == '\\' { i = i + 1 }
+    i = i + 1
+  }
+  if i + 2 >= s.length || s.slice(i + 1, i + 3) != ": " { return "" }
+  const rest = stripWs(s.slice(i + 3, s.length))
+  if endsWith(rest, "{") || endsWith(rest, "[") { return "" }
+  return s.slice(1, i)
+}
+
+// An entry line without its trailing comma, the text the merge compares.
+function bare(line: string): string {
+  return if endsWith(line, ",") { line.slice(0, line.length - 1) } else { line }
+}
+
+// Each section's entries are keyed `<section index>/<key>`; a frame line stands as `@<n>`.
+function splitKeyed(text: string): Keyed {
+  const frame: string[] = []
+  const keys: string[] = []
+  const vals: string[] = []
+  const lines = text.split("\n")
+  let n = 0
+  for line in lines {
+    n = n + 1
+    // A comma or a blank line between entries is an old hand merge's leftover: dropped, so the
+    // sides compare by their entries alone. The text's final newline stays.
+    const bare0 = stripWs(line)
+    if bare0 == "," || (bare0 == "" && n < lines.length) { continue }
+    const k = entryKey(line)
+    if k == "" {
+      frame.push(line)
+    } else {
+      keys.push("\{frame.length}/\{k}")
+      vals.push(bare(line))
+    }
+  }
+  return { frame: frame, keys: keys, vals: vals }
+}
+
+function valOf(k: Keyed, key: string): string {
+  let i = 0
+  while i < k.keys.length {
+    if k.keys[i] == key { return k.vals[i] }
+    i = i + 1
+  }
+  return ""
+}
+
+// The section a key sits in: the frame line count before it.
+function sectionOf(key: string): string {
+  return key.slice(0, key.indexOf("/"))
+}
+
+function mergeKeyed(
+  base: string,
+  ours: string,
+  theirs: string,
+  path: string,
+): i32 {
+  const b = splitKeyed(read(base))
+  const o = splitKeyed(read(ours))
+  const t = splitKeyed(read(theirs))
+  if (
+    join(o.frame, "\n") != join(t.frame, "\n")
+    || join(o.frame, "\n") != join(b.frame, "\n")
+  ) {
+    print(
+      "merge-cells: \{path}: the lines around the entries differ between the sides; merge it by hand",
+    )
+    return 1
+  }
+  // A file kept sorted stays sorted; any other keeps ours' order, the other sides' keys after it.
+  const all = if join(o.keys, "\n") == join(sortStrings(o.keys), "\n") { unionKeys(b.keys, o.keys, t.keys) } else { inOrder(o.keys, t.keys, b.keys) }
+  const bad: string[] = []
+  const badO: string[] = []
+  const badT: string[] = []
+  const kept: string[] = []
+  const keptVal: string[] = []
+  for k in all {
+    const p = pick(valOf(b, k), valOf(o, k), valOf(t, k))
+    if !p.ok {
+      bad.push(k)
+      badO.push(valOf(o, k))
+      badT.push(valOf(t, k))
+    } else if !p.gone {
+      kept.push(k)
+      keptVal.push(p.value)
+    }
+  }
+  // The frame again, each section's merged entries after the frame line that opens it, with the
+  // commas JSON wants.
+  const out: string[] = []
+  let f = 0
+  while f < o.frame.length {
+    if f > 0 {
+      const sec = "\{f}"
+      const lines: string[] = []
+      let i = 0
+      while i < kept.length {
+        if sectionOf(kept[i]) == sec { lines.push(keptVal[i]) }
+        i = i + 1
+      }
+      // The last entry before a closing line takes no comma; one before an opening line does.
+      const closes = startsWith(stripWs(o.frame[f]), "}")
+        || startsWith(stripWs(o.frame[f]), "]")
+      let j = 0
+      while j < lines.length {
+        out.push(
+          if j + 1 < lines.length || !closes { lines[j] + "," } else { lines[j] },
+        )
+        j = j + 1
+      }
+    }
+    out.push(o.frame[f])
+    f = f + 1
+  }
+  let text = join(out, "\n")
+  if bad.length > 0 { text = text + "\n" + markers(bad, badO, badT) }
+  write(ours, text)
+  if bad.length == 0 { return 0 }
+  report(path, bad)
+  return 1
+}
+
+function main() {
+  const args = programArgs()
+  if args is Utf8Error { exit(2) }
+  if args.length < 3 {
+    print(
+      "usage: vl run scripts/merge-cells.vl -- <base> <ours> <theirs> [<path>]",
+    )
+    exit(2)
+  }
+  const path = if args.length > 3 { args[3] } else { args[1] }
+  const rc = if endsWith(path, ".jsonl") { mergeCellmap(args[0], args[1], args[2], path) } else { mergeKeyed(args[0], args[1], args[2], path) }
+  exit(rc)
+}
+
+main()

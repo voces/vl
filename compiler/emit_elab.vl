@@ -66,6 +66,7 @@ import {
   elabCapPop,
   elabCapPush,
 } from "./check_elab_cap"
+import { lbiHolePinLit, lbiHoleWitness } from "./check_num_lit_state"
 import {
   Ty,
   tyArrayElemIx,
@@ -6382,6 +6383,13 @@ function elabMintFactsIn(ix: i32, decl: i32, k: i32, sc: i32): i32 {
         // A loop whose element is only ever called reads its list's slot, as a callee chain does.
         n = n + elabMintCalleeIn(kid, decl, k, sc)
       } else if (
+        cn is ForIn
+        && kid == cn.fiIter
+        && cn.fiDecl2 < 0
+        && elabMintElemAliasFwd(cn.fiDecl1, decl, k)
+      ) {
+        // So is a loop whose element is only handed on, which reads the list parameter it walks.
+      } else if (
         cn is LetDecl
         && kid == cn.letInit
         && elabElemCallAlias(cur, decl) >= 0
@@ -6435,22 +6443,17 @@ function elabMintElemFwd(ix: i32, p: i32, decl: i32, k: i32): boolean {
   return true
 }
 
-// Notes list parameter `fs` of `decl`, bound as `fs[i]` by `const` `d` every read of which is a
-// positional argument of a call to a named function's open parameter, as forwarded to each of
-// those; false, noting nothing, for any other binding or read.
+// Notes list parameter `fs` of `decl`, bound as `fs[i]` by `const` `d`, or walked by the `for`
+// loop whose element binding `d` is, where every read of `d` is a positional argument of a call
+// to a named function's open parameter, as forwarded to each of those; false, noting nothing, for
+// any other binding or read.
 function elabMintElemAliasFwd(d: i32, decl: i32, k: i32): boolean {
   if d < 0 || d >= P.nodes.length || decl < 0 || decl >= P.nodes.length {
     return false
   }
-  const ln = nodeAt(d)
   const fn = nodeAt(decl)
-  if !(ln is LetDecl) || ln.letKw != "const" || ln.letType >= 0 { return false }
   if !(fn is FuncDecl) { return false }
-  const init = parenPeelIx(ln.letInit)
-  if init < 0 || init >= P.nodes.length { return false }
-  const xn = nodeAt(init)
-  if !(xn is Index) { return false }
-  const ob = parenPeelIx(xn.idxArr)
+  const ob = elabElemAliasList(d)
   if ob < 0 || ob >= P.nodes.length || !(nodeAt(ob) is Ident) { return false }
   const i = i32ListIndexOf(fn.fnParams, identDeclOf(ob))
   if i < 0 || elabHeldSetOf(elabNodeTy(ob, k)) < 0 { return false }
@@ -6480,6 +6483,20 @@ function elabMintElemAliasFwd(d: i32, decl: i32, k: i32): boolean {
     a = a + 2
   }
   return true
+}
+
+// The list binding `d` reads an element of: `fs` for a `const` bound to `fs[i]`, or the list the
+// `for` loop whose single element binding `d` is walks; -1 for any other binding.
+function elabElemAliasList(d: i32): i32 {
+  const ln = nodeAt(d)
+  if ln is LetDecl {
+    if ln.letKw != "const" || ln.letType >= 0 { return -1 }
+    const init = parenPeelIx(ln.letInit)
+    const xn = if init >= 0 && init < P.nodes.length { nodeAt(init) } else { null }
+    return if xn is Index { parenPeelIx(xn.idxArr) } else { -1 }
+  }
+  const l = elabLoopOf(d)
+  return if l is ForIn { parenPeelIx(l.fiIter) } else { -1 }
 }
 
 // Whether `elabMintFactAt` is noting a call in a lambda one body's instances share.
@@ -20108,6 +20125,7 @@ export function elabRetOf(k: i32): i32 {
   let r = elabSubstClosed(f.fnRet, k)
   if r < 0 { r = elabRetOfValues(k) }
   if r < 0 { r = elabRetOfLive(k) }
+  if r < 0 { r = elabRetOfHolePins(k) }
   if r < 0 { r = elabKeyResultOf(k) }
   if r < 0 { return -1 }
   // An un-annotated result is what the instance's own values are where they widen the template's
@@ -20308,6 +20326,24 @@ function elabKeyResultOfValues(k: i32): i32 {
 
 // The type every value instance `k`'s body hands back has there, when each is a call through a
 // parameter and they agree and close: the signature leaves such a result open; else -1.
+// Key `k`'s result where every value it returns reads a hole-pinned binding, at the one type those
+// bindings have in it (`elabHolePinTyIn`); -1 otherwise.
+function elabRetOfHolePins(k: i32): i32 {
+  const dn = nodeAt(ekDecl[k])
+  if !(dn is FuncDecl) || dn.fnBody < 0 { return -1 }
+  const vs: i32[] = []
+  collectRetValues(dn.fnBody, vs)
+  let t = -1
+  for v in vs {
+    const p = parenPeelIx(v)
+    const d = if p >= 0 && p < P.nodes.length && nodeAt(p) is Ident { identDeclOf(p) } else { -1 }
+    const vt = elabHolePinTyIn(d, k)
+    if vt < 0 || (t >= 0 && vt != t) { return -1 }
+    t = vt
+  }
+  return t
+}
+
 function elabRetOfValues(k: i32): i32 {
   const dn = nodeAt(ekDecl[k])
   if !(dn is FuncDecl) || dn.fnBody < 0 { return -1 }
@@ -20387,7 +20423,45 @@ export function elabNodeTyAt(ix: i32, fnIx: i32): i32 {
   if n is LetDecl && n.letType < 0 && n.letInit >= 0 {
     return elabNodeTyAt(parenPeelIx(n.letInit), fnIx)
   }
+  if n is LetDecl && elabHolePinned(n.letType) {
+    return elabHolePinLetTyAt(ix, fnIx)
+  }
   return -1
+}
+
+// Whether annotation `ann` is the literal solve's pin of an open hole, which names no type of
+// its own: the binding is typed at each instance by the leaves its hole joins.
+export function elabHolePinned(ann: i32): boolean {
+  return ann >= 0 && lbiHoleWitness.has(ann)
+}
+
+// The type literal `ix` has at instance `fnIx` where it is stored into a hole-pinned binding: that
+// binding's (`elabHolePinLetTyAt`); -1 for any other node.
+export function elabHolePinLitTyAt(ix: i32, fnIx: i32): i32 {
+  const d = lbiHolePinLit[ix] ?? -1
+  return if d >= 0 { elabHolePinLetTyAt(d, fnIx) } else { -1 }
+}
+
+// The type hole-pinned binding `d` has in emitted function `fnIx`: its type in that function's key
+// (`elabHolePinTyIn`).
+export function elabHolePinLetTyAt(d: i32, fnIx: i32): i32 {
+  return elabHolePinTyIn(d, if fnIx >= 0 { elabKeyAt(fnIx) } else { -1 })
+}
+
+// The type hole-pinned binding `d` has in key `k`: the one closed type every hole leaf its pin
+// joins has there; -1 with no key or leaf, an open leaf, or two types.
+function elabHolePinTyIn(d: i32, k: i32): i32 {
+  const n = if k >= 0 && d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(n is LetDecl) || !elabHolePinned(n.letType) { return -1 }
+  let t = -1
+  for w in lbiHoleWitness[n.letType] ?? [] {
+    const wt = elabNodeTy(w, k)
+    if wt < 0 || tyHasTyVar(wt) || tyHasHole(wt) || (t >= 0 && wt != t) {
+      return -1
+    }
+    t = wt
+  }
+  return t
 }
 
 // Node `ix`'s type in frame `fnIx`: the elaboration's, else its closed checked type, else, in a frame
@@ -22966,6 +23040,30 @@ export function elabCallParamTy(ix: i32, i: i32): i32 {
 export function elabCallParamTyOwn(ix: i32, i: i32): i32 {
   const from = if elabWalkKeys.length > 0 { elabWalkKeys[elabWalkKeys.length - 1] } else { -1 }
   return elabParamTyOwnAt(elabCallInstFrom(ix, from), i)
+}
+
+// The closed type read `x` of an un-annotated parameter of the function at `fnIx` has in that
+// function's instance (`elabParamTyOwnAt`); -1 for any other node, an annotated parameter, or no key.
+export function elabParamReadTyAt(x: i32, fnIx: i32): i32 {
+  if x < 0 || x >= P.nodes.length || fnIx < 0 || fnIx >= P.nodes.length {
+    return -1
+  }
+  const n = nodeAt(x)
+  if !(n is Ident) { return -1 }
+  const dd = identDeclOf(x)
+  const dn = if dd >= 0 && dd < P.nodes.length { nodeAt(dd) } else { null }
+  if !(dn is Param) || dn.parType >= 0 { return -1 }
+  const fd = nodeAt(fnIx)
+  if !(fd is FuncDecl) { return -1 }
+  const k = elabKeyAt(fnIx)
+  if k < 0 { return -1 }
+  let i = 0
+  while i < fd.fnParams.length {
+    const p = nodeAt(fd.fnParams[i])
+    if p is Param && p.parName == dn.parName { return elabParamTyOwnAt(k, i) }
+    i = i + 1
+  }
+  return -1
 }
 
 // The closed type of parameter `i` of instance `k` (a frame's key, `elabKeyAt`), its function

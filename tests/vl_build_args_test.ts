@@ -1,5 +1,6 @@
 // `vl build`'s input is the first argument that is neither a flag nor a flag's value (D18024): a
 // flag may come before or after the file, and a path that begins with `-` is given after `--`.
+// Any other argument is refused by name with exit 2, never ignored (D3574).
 //
 // @test-timing native
 
@@ -61,6 +62,62 @@ Deno.test({
         throw new Error(
           `vl build --names -o a.wasm: want the missing-input usage error, got rc ${none.code}: ${none.err}`,
         );
+      }
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "build: every flag spelled right builds, and a misspelled or unknown one exits 2 naming it (D3574)",
+  ignore: !ENABLED,
+  fn: async () => {
+    const dir = await Deno.makeTempDir({ prefix: "vl-build-args-" });
+    try {
+      await Deno.writeTextFile(`${dir}/p.vl`, "print(1)\n");
+      const right: string[][] = [
+        ["--names"],
+        ["--no-validate"],
+        ["--source-map"],
+        ["--wat"],
+        ["--initial-memory=1MiB"],
+        ["--max-memory=16MiB"],
+        ["--compiler", COMPILER],
+      ];
+      for (const f of right) {
+        await Deno.remove(`${dir}/a.wasm`).catch(() => {});
+        const r = await vl(["build", "p.vl", ...f, "-o", "a.wasm"], dir);
+        if (r.code !== 0) {
+          throw new Error(
+            `vl build p.vl ${
+              f.join(" ")
+            }: want a module, got rc ${r.code}: ${r.err}`,
+          );
+        }
+      }
+      const wrong: [string[], string][] = [
+        [["--bogus"], "unknown flag `--bogus`"],
+        [["--name"], "unknown flag `--name`"],
+        [["-O3 --names"], "unknown flag `-O3 --names`"],
+        [["-03"], "unknown flag `-03`"],
+        [["q.vl"], "a second input `q.vl`"],
+      ];
+      for (const [f, said] of wrong) {
+        await Deno.remove(`${dir}/a.wasm`).catch(() => {});
+        const r = await vl(["build", "p.vl", ...f, "-o", "a.wasm"], dir);
+        const wrote = await Deno.stat(`${dir}/a.wasm`).then(
+          () => true,
+          () => false,
+        );
+        if (r.code !== 2 || !r.err.includes(said) || wrote) {
+          throw new Error(
+            `vl build p.vl ${
+              f.join(" ")
+            }: want exit 2 naming ${said} and no module, got rc ${r.code}, wrote ${wrote}: ${r.err}`,
+          );
+        }
       }
     } finally {
       await Deno.remove(dir, { recursive: true });

@@ -540,7 +540,8 @@ export class Parser {
       const t = this.t[j];
       if (t.k === "p" && t.v === "<") depth++;
       else if (t.k === "p" && t.v === ">") depth--;
-      else if (t.k === "p" && !["[", "]", "|", ",", "{", "}", ":"].includes(t.v)) return false;
+      // a function type (`(a: i32) => i32`) is a type argument too (D18032)
+      else if (t.k === "p" && !["[", "]", "|", ",", "{", "}", ":", "(", ")", "=>"].includes(t.v)) return false;
       j++;
     }
     return this.t[j]?.v === "(";
