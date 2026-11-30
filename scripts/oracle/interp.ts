@@ -2290,7 +2290,8 @@ export class Interp {
         const out: Val[] = [];
         for (const it of e.items) {
           if (it.k === "spread") {
-            const xs = this.eval(it.e, env, null);
+            // A spread generic call delivers at the list being built (D3539).
+            const xs = this.eval(it.e, env, el && it.e.k === "call" ? { k: "list", el } : null);
             if (!Array.isArray(xs)) throw new TypeFault("spread of " + show(xs));
             out.push(...xs);
           } else {
@@ -2814,7 +2815,7 @@ export class Interp {
     if (e.op === "=") {
       // E10.1: the place's own operands (object, index) are evaluated before the value
       const target = this.freeze(e.target, env);
-      v = this.eval(e.e, env, this.targetTy(e.target, env));
+      v = this.eval(e.e, env, this.targetTy(target, env));
       this.store(target, v, env);
       if (e.target.k === "id") {
         const b = env.lookup(e.target.name);
@@ -2860,6 +2861,8 @@ export class Interp {
     const pos = e.args.filter((a) => a.name === null);
     let pi = 0;
     const fromArgs = new Map<string, Ty>(), clash = new Set<string>();
+    // Constants at a bare `T`, joined after the typed arguments beside them (D3541).
+    const lits: [string, Lit, boolean][] = [];
     for (const p of d.params) {
       const a = e.args.find((x) => x.name === p.name) ?? (p.rest ? null : pos[pi++] ?? null);
       if (!a || !p.ty || a.e.k === "spread") continue;
@@ -2867,6 +2870,11 @@ export class Interp {
       // the checker's join of every argument naming it (T2.5): it stays unbound here.
       const named = d.tparams.filter((t) => mentions(p.ty!, t));
       const open = () => { for (const t of named) clash.add(t); };
+      if (this.foldsAt(a.e, env) && p.ty.k === "name" && named.length === 1 && p.ty.name === named[0]) {
+        let lv: Val = null;
+        try { lv = this.eval(a.e, env, null); } catch { lv = null; }
+        if (lv instanceof Lit) { lits.push([named[0], lv, a.e.k === "id"]); continue; }
+      }
       if (a.e.k === "null" || isConstTree(a.e)) { open(); continue; }
       let st: Ty | null = null;
       try { st = this.staticTy(a.e, env); } catch { st = null; }
@@ -2891,6 +2899,28 @@ export class Interp {
         if (prev && this.canonTy(prev, env) !== this.canonTy(t, env)) clash.add(k);
         else fromArgs.set(k, t);
       }
+    }
+    // A constant beside a typed argument of its own kind adopts that type, and an integer
+    // constant the type cannot hold widens an `i32` to `i64` (D3541, D16205); one of the other
+    // kind leaves `T` to the checker's join. A `T` only constants name stays unbound.
+    // A `T` only constants name takes their one default type when every one is a `const`'s read
+    // (D3618: `N(2, x, x)` with `const x = 2.5` is `N<f64, f64>`).
+    for (const k of new Set(lits.map(([k]) => k))) {
+      if (fromArgs.has(k) || clash.has(k)) continue;
+      const ls = lits.filter(([j]) => j === k);
+      const ks = new Set(ls.map(([, l]) => numKind(litDefault(l))));
+      if (ks.size === 1 && ls.every(([, , id]) => id)) fromArgs.set(k, { k: "name", name: [...ks][0]!, args: [] });
+    }
+    for (const [k, l] of lits) {
+      const t = fromArgs.get(k);
+      if (!t) { clash.add(k); continue; }
+      let tk: string | null = null;
+      try { const x = this.resolve(t, env); if (x.k === "name" && NUMERIC.has(x.name)) tk = x.name; } catch { tk = null; }
+      const float = l.i === null;
+      // An integer constant adopts a float `T` it is exact at; a float constant never an integer one.
+      if (!tk || (float && tk !== "f32" && tk !== "f64")) { clash.add(k); continue; }
+      if (!float && (tk === "f32" || tk === "f64")) { const n = tk === "f32" ? Math.fround(Number(l.i)) : Number(l.i); if (BigInt(n) !== l.i) clash.add(k); continue; }
+      if (!litHolds(l, tk)) { if (tk === "i32" && litHolds(l, "i64")) fromArgs.set(k, I64_TY); else clash.add(k); }
     }
     // Arguments that disagree leave `T` to the checker's join: it stays unbound here.
     for (const [k, t] of fromArgs) if (!m.has(k) && !clash.has(k)) m.set(k, t);
@@ -2952,10 +2982,20 @@ export class Interp {
   }
 
   dstBindLits(d: FnDecl, args: { name: string | null; e: Expr }[], exp: Ty | null, env: Env): Map<string, Ty> | null {
-    if (!exp || !d.ret || d.ret.k !== "name" || !d.tparams.includes(d.ret.name)) return null;
-    const t = d.ret.name;
+    if (!exp || !d.ret || !d.tparams.length) return null;
+    // The result's `T` is matched against the destination structurally (`T[]` at `f32[]`), and
+    // binds to a numeric type, or to one numeric type beside `null` (D3539).
+    const um = new Map<string, Ty>();
+    this.unifyTy(d.ret, exp, d.tparams, um, env);
+    if (um.size !== 1) return null;
+    const [t, bound] = [...um][0];
     let k: string | null = null;
-    try { const x = this.resolve(exp, env); if (x.k === "name" && NUMERIC.has(x.name)) k = x.name; } catch { return null; }
+    try {
+      const x = this.resolve(bound, env);
+      const arms = x.k === "union" ? x.arms.map((a) => this.resolve(a, env)) : [x];
+      const nums = arms.filter((a) => a.k === "name" && NUMERIC.has(a.name));
+      if (nums.length === 1 && arms.every((a) => a === nums[0] || a.k === "null")) k = (nums[0] as Extract<Ty, { k: "name" }>).name;
+    } catch { return null; }
     if (!k) return null;
     const pos = args.filter((a) => a.name === null);
     let pi = 0, any = false;
@@ -2965,12 +3005,13 @@ export class Interp {
         if (p.ty && mentions(p.ty, t)) return null;
         continue;
       }
+      if (a && a.e.k === "null") continue;
       if (!a || !this.foldsAt(a.e, env)) return null;
       const float = a.e.k === "id" || treeHas(a.e, "float");
       if (float !== (k === "f32" || k === "f64")) return null;
       any = true;
     }
-    return any ? new Map([[t, exp]]) : null;
+    return any ? new Map([[t, bound]]) : null;
   }
   // Whether `e` is a constant tree, or a read of a `const` holding one, which folds at its use.
   foldsAt(e: Expr, env: Env): boolean {
@@ -3015,7 +3056,23 @@ export class Interp {
   }
   targetTy(t: Expr, env: Env): Ty | null {
     if (t.k === "id") return env.lookup(t.name)?.ty ?? null;
+    // A frozen element or map-value place delivers at its container's declared slot type (D3539
+    // reaches a generic call stored there).
+    if (t.k === "index" && t.e.k === "val") return this.slotTy(t.e, t.e.v, env);
     return null;
+  }
+  // The element (list) or value (map) type of the container `o` read through `recv`: its declared
+  // type, else the type it was built at; null when neither is known.
+  slotTy(recv: Expr | null, o: Val, env: Env): Ty | null {
+    let t: Ty | null = recv ? frozenTy.get(recv) ?? null : null;
+    let tenv = env;
+    if (!t) { const b = builtAt.get(o as object); if (b) { t = b.t; tenv = b.env; } }
+    if (!t) return null;
+    try {
+      const x = this.resolve(t, tenv);
+      const el = x.k === "list" && Array.isArray(o) ? x.el : x.k === "map" && o instanceof VMap ? x.val : null;
+      return el ? this.closeTy(el, tenv, []) : null;
+    } catch { return null; }
   }
   // A store keeps the slot's numeric width: a constant adopts the value it replaces (T2.5).
   store(t: Expr, v: Val, env: Env) {
@@ -3109,7 +3166,12 @@ export class Interp {
       if (recv instanceof Rec && recv.f.has(name)) return this.callValue(recv.f.get(name)!, e.args, env, e.line);
       // E11.4: a function in scope whose first parameter is `self`, then the storage operations.
       // D2476: a receiver whose type has a built-in method of that name calls the built-in.
-      if (builtinMethod(recv, name)) return this.method(recv, name, this.evalArgs(e.args, env));
+      if (builtinMethod(recv, name)) {
+        // A pushed generic call delivers at the list's element type (D3539).
+        const el = name === "push" && Array.isArray(recv) && e.args.some((a) => a.e.k === "call") ? this.slotTy(null, recv, env) : null;
+        if (el && !e.args.some((a) => a.name || a.e.k === "spread")) return this.method(recv, name, e.args.map((a) => this.eval(a.e, env, el)));
+        return this.method(recv, name, this.evalArgs(e.args, env));
+      }
       const fns = env.lookupFns(name);
       const box = env.lookup(name);
       // A binding nearer than the function shadows it, and a function value there dispatches.
@@ -3142,6 +3204,23 @@ export class Interp {
     const f = this.eval(e.f, env, null);
     if (f instanceof Fn) this.unboundTyParam(f.decl, e.args, exp, e.f);
     const bind = f instanceof Fn ? this.callBind(f.decl, e, exp, env) : null;
+    // std:array's `filled<T>(n, v): T[]` takes `T` from a list destination when `v` is a constant
+    // (D3539): `filled(4, 0.0)` into an `f32[]` is `filled<f32>(4, 0.0)`.
+    const genericStd = (x: Expr): boolean => this.foldsAt(x, env) || (x.k === "list" && x.items.every((y) => y.k !== "spread" && genericStd(y))) ||
+      (x.k === "call" && x.f.k === "id" && (x.f.name === "filled" || x.f.name === "concat") && env.lookup(x.f.name)?.v instanceof Bi);
+    // std:array's `concat<T>(a: T[], b: T[]): T[]` over constant lists takes `T` from the destination too.
+    if (f instanceof Bi && f.name === "concat" && exp && e.args.length === 2 && !e.args.some((a) => a.name || a.e.k === "spread") && e.args.every((a) => genericStd(a.e))) {
+      return f.call(e.args.map((a) => this.eval(a.e, env, exp)), this);
+    }
+    if (f instanceof Bi && f.name === "filled" && exp && e.args.length === 2 && !e.args.some((a) => a.name || a.e.k === "spread") && genericStd(e.args[1].e)) {
+      let el: Ty | null = null;
+      try { const x = this.resolve(exp, env); if (x.k === "list") el = x.el; } catch { el = null; }
+      if (el) {
+        const n = this.eval(e.args[0].e, env, null);
+        const v = this.convert(this.eval(e.args[1].e, env, el), el, env);
+        return f.call([n, v], this);
+      }
+    }
     // E2.7 keeps an operand's width, and E9.1 does not make min/max/abs of constants a
     // constant: a constant argument adapts to a typed one, else takes its own default; the
     // destination does not reach it.
