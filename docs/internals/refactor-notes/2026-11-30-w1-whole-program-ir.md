@@ -14,8 +14,8 @@ The claim is interleaved with legacy's emission, one unit at a time, in emission
 |---|---|---|---|
 | function | `irClaimFn` (ir_build.vl) | code section | `emitFuncCode`, in `fnStmts` order |
 | start / init body | `irClaimStart` | code section | after the functions it calls |
-| closure thunk | `irClaimThunk` | code section | `emitCloThunkCode` |
-| structural `==` helper | `irClaimEqHelp` | code section | `eqHelpFnCode` |
+| closure thunk | `irClaimThunk` | code section | `emitCloThunkCode`, after the bodies: the set is collected from what the bodies referenced (`collectCloThunks`) |
+| structural `==` helper | `irClaimEqHelp` | code section | `eqHelpFnCode`, after the bodies: a row of `gTailFnRows`, which lowering demands |
 | constant global cell | `irClaimConstCell` | global section | before any code |
 
 For a function, `emitFuncCode` first sets up per-function state, then calls the claim. That state is:
@@ -40,11 +40,12 @@ because one compile cannot see a later unit's IR.
 ## 2. Phases after W1
 
 1. **Prepare** (unchanged): check, elaboration, mono, the index pre-pass.
-2. **Build all.** For every unit of §1's table, in today's order:
+2. **Build all.** For every function, start/init body and const cell, in today's order:
    - enter its build context (instance frame, env cache);
    - build it;
    - keep the `IrFn`.
    Lowering-only state (scratch flags, frame cursor, union-sink predictions) is not touched. A synthetic global the build mints is minted here, before any section is written.
+   Thunks and tail helpers (`==`, map set, tail helpers) are demanded while bodies lower, so until their demand is moved into phase 2 they are built at phase 6, after the bodies, as today. Moving that demand is a step of its own, and DFE (item 7) needs it, since DFE must know every unit.
 3. **Optimize.** First today's per-function passes, unchanged. Then, as item 7 lands, the whole-program passes over all kept units: DFE from exports and start, the SCC-order inliner, and effect summaries bottom-up. FNREP's `ir_fnrep` runs here (lane 2).
 4. **Verify.** Run on every unit after phase 3, so the verifier sees the IR that is lowered, including what whole-program passes did. It can also check cross-unit facts for the first time, for example that a call's `irSigParams`/`irSigRet` agree with the callee's kept `irParams`/`irRetRep`.
 5. **Assign indices** (W1c). Final function order and the index map are assigned after phase 3. The type section is written after this point.
@@ -123,6 +124,6 @@ census missed, and it is filed then.
 | risk | where it shows | answer |
 |---|---|---|
 | The builder reads lowering-only state set by `emitFuncCode`'s setup (locals, scratch flags) | W1a disagreements | move the fact the builder needs into phase 2's build context, which is the shared-fact fix; never a reader-local guard |
-| A thunk or `==` helper whose need is first discovered while another unit lowers | a unit missing from phase 2 | today both sets are fixed before the code section, so W1a asserts that; a late one would be built at phase 6 as a fragment and counted |
+| Thunks and tail helpers are demanded while other units lower (`collectCloThunks`, `gTailFnRows`) | they are missing from phase 2 | W1a and W1b leave them lazy, built after the bodies as today. A later step moves their demand into phase 2, before DFE, and W1a counts them so that step knows its population |
 | Memory | §4 | W1b's table drop and AST scratch free, graded on peak live |
 | The hottest files (`emit_sections.vl`, `ir_build.vl`) shared with lanes 2, 4 and 5 | merge conflicts | W1a adds a pass and a comparison and touches no claim logic; W1b's deletion is mechanical |
