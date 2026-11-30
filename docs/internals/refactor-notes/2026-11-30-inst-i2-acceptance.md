@@ -117,3 +117,21 @@ It prints `T 1 O 1 T true O true`.
 | `tests/cases/generics/unbound-type-param-reaching-is-stays-unbound.vl` | refusal now compiles |
 | `tests/cases/generics/union-of-records-arm-holding-type-param-built-at-instance.vl` | loud emit reject (convert f64 -> i32) |
 | `tests/cases/objects/width-record-param-specialized-per-record-runs.vl` | loud emit reject (convert record -> record) |
+
+## Allocations read from the template (L2 S4, lane CENSUS)
+
+Four L2 S4 steps converge on one mechanism: **an allocation's type is read from the template node,
+not from the instance**. The check can already give each call or instance its own copy, so each of
+them is a reader that I2's flip should move, not a separate arm.
+- **D18098a** (branch `census-d18098a`): a plain maker's returned `[]`, one instance per call. The
+  emitter builds the returned literal from its template column, which every keyed re-check stamps.
+  Meanwhile the check refuses the clause-1 shape (`refuseSharedMakerRows`, #11131).
+- **D9073's step**, "call-site hole → settled type in the key": a declared `mk<T>(): T[]` whose
+  result's uses bind `T`. The elaboration keys `mk<T>` at the unresolved call-site hole (#11136).
+- **S4-2 step (i)'s record-held exclusion** (`recordHeldInto`, `check_assignable.vl`): an
+  allocation held in a record literal stays shared, because the emitter builds it from the template.
+  The witness is D16976's.
+- **D18101**: a callee's allocation reached through one call node of a hole function. Mono's
+  handed-on-parameter check reads the template row.
+
+Each one's witness must run under I2, and its interim refusal or exclusion must then be deleted.

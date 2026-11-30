@@ -4032,48 +4032,9 @@ function emitFailNoMembershipRecv() {
   )
 }
 
-// `<recv>.<field fi of arm vi> == <lex>`, leaving an i32 — the one comparison D1023's
-// membership chain is built from, reading the discriminant off the union box. The read is the
-// narrow's own three steps, sound here for the reason the tag test that precedes it is: this
-// runs only inside the `tag == …` conjunction, so the payload is the arm's struct.
-
-// The compare is picked by the field's storage, not by the lexeme's looks. A string literal
-// set has two reps — the interned i32 atom when the field's annotation is a registered alias,
-// a `(ref $string)` when it is inline — and the lexeme is `"circle"` either way. The code
-// column is what makes the answer independent of the arm's spelling.
-function emitDiscrimFieldEq(
-  recvIx: i32,
-  vi: i32,
-  fi: i32,
-  lex: string,
-  fnIx: i32,
-) {
-  if vi < 0 || vi >= uVarRow.length {
-    return emitFail(
-      "emitProgram: discriminant test on an arm with no heap type",
-    )
-  }
-  if guardVariantFieldSpan(vi, "emitDiscrimFieldEq") < 0 { return -1 }
-  // The FIELD index is the second half of the same read, and it arrives from a caller's
-  // loop rather than from the table — bound it here so the row this reads is provably
-  // inside the arm's own span, not merely inside the flat store.
-  if fi < 0 || fi >= uFieldCount[vi] {
-    return emitFail(
-      "emitProgram: emitDiscrimFieldEq: field "
-        + i32ToStr(fi)
-        + " is outside union-variant "
-        + i32ToStr(vi)
-        + "'s "
-        + i32ToStr(uFieldCount[vi])
-        + " fields",
-    )
-  }
-  if fitRecvRead(recvIx, fnIx) < 0 { return -1 }
-  return discrimFieldEqTail(vi, fi, lex, fnIx)
-}
-
-// `emitDiscrimFieldEq` past its receiver read: the box on the stack, field `fi` of arm `vi`
-// compared with `lex`.
+// Field `fi` of arm `vi`, read off the box on the stack, compared with `lex`, leaving an i32: the
+// one comparison D1023's membership chain is built from. The compare is picked by the field's
+// storage (an interned atom or a string ref), not by the lexeme's looks.
 export function discrimFieldEqTail(vi: i32, fi: i32, lex: string, fnIx: i32) {
   boxPayloadAs(variantHeap(vi))
   fbStructGet(variantHeap(vi), fi)
@@ -5683,41 +5644,86 @@ function unionArmTagsOfTy(
 // `i32.and`ed, because `i32.and` evaluates both operands: the discriminant read casts to this
 // arm and would run on every other arm's values too, trapping once a third arm differs.
 function emitVariantDiscrimTest(recvIx: i32, vi: i32, fnIx: i32) {
-  if vi < 0 || vi >= uFieldCount.length || !variantNeedsDiscrim(vi) { return 0 }
-  const cnt = uFieldCount[vi]
+  const steps = variantMembershipSteps(vi)
+  if steps.length == 0 { return 0 }
   if !unionEqOperandOk(recvIx) { return emitFailNoMembershipRecv() }
-  // <tag test> if (result i32) { <membership> } else { 0 }
-  fbIf(127) // 0x04 if, i32 result
+  membershipOpen()
+  for st in steps {
+    if fitRecvRead(recvIx, fnIx) < 0 { return -1 }
+    if membershipStepTail(vi, st, fnIx) < 0 { return -1 }
+  }
+  membershipClose()
+  return 0
+}
+
+// One compare of an arm's membership: field `msFi` against literal `msLex`, or'd onto the field's
+// earlier literals (`msOr`), then and'd onto the earlier fields (`msAnd`).
+export type MemberStep = {
+  msFi: i32,
+  msLex: string,
+  msOr: boolean,
+  msAnd: boolean,
+}
+
+// Arm `vi`'s membership compares, the one rule `is` and every cast answer (D1023): each needed
+// field's literals, or'd within the field and and'd across fields. Each caller writes them between
+// `membershipOpen` and `membershipClose`, its box pushed before each. Empty where the tag settles it.
+export function variantMembershipSteps(vi: i32): MemberStep[] {
+  const out: MemberStep[] = []
+  if vi < 0 || vi >= uFieldCount.length || !variantNeedsDiscrim(vi) {
+    return out
+  }
   let first = true
   let fi = 0
-  while fi < cnt {
+  while fi < uFieldCount[vi] {
     if variantDiscrimFieldNeeded(vi, fi) {
       const lexes = variantFieldLitLexes(vi, fi)
-      if lexes.length == 0 {
-        return emitFail(
-          "emitProgram: a discriminant field with no literal members",
-        )
-      }
+      // A needed field with no literals is refused at its step (`msLex` "").
+      if lexes.length == 0 { lexes.push("") }
       let li = 0
       while li < lexes.length {
-        if emitDiscrimFieldEq(recvIx, vi, fi, lexes[li], fnIx) < 0 { return -1 }
-        if li > 0 {
-          fbI32Bin(114) // 0x72 i32.or — membership across the set
+        const st: MemberStep = {
+          msFi: fi,
+          msLex: lexes[li],
+          msOr: li > 0,
+          msAnd: !first && li == lexes.length - 1,
         }
+        out.push(st)
         li = li + 1
-      }
-      // Every literal field of the tested type must hold: `is A` is membership in ALL of
-      // `A`'s literal sets, not in one of them.
-      if !first {
-        fbI32Bin(113) // 0x71 i32.and
       }
       first = false
     }
     fi = fi + 1
   }
+  return out
+}
+
+// Opens the membership on the tag test's result: `if (result i32)`, its `else` 0 at the close.
+export function membershipOpen() {
+  fbIf(127) // 0x04 if, i32 result
+  return 0
+}
+
+export function membershipClose() {
   fbElse()
   fbI32Const(0)
   fbEnd()
+  return 0
+}
+
+// Step `st` of arm `vi`'s membership, its box on the stack: the compare, then its joins.
+export function membershipStepTail(vi: i32, st: MemberStep, fnIx: i32): i32 {
+  if guardVariantFieldSpan(vi, "membershipStepTail") < 0 { return -1 }
+  if st.msLex == "" {
+    return emitFail("emitProgram: a discriminant field with no literal members")
+  }
+  if discrimFieldEqTail(vi, st.msFi, st.msLex, fnIx) < 0 { return -1 }
+  if st.msOr {
+    fbI32Bin(114) // 0x72 i32.or — membership across the set
+  }
+  if st.msAnd {
+    fbI32Bin(113) // 0x71 i32.and — every literal field of the arm must hold
+  }
   return 0
 }
 
@@ -20181,11 +20187,23 @@ function emitAsBoxToLitUnionTail(
 // The tag test `emitAsUnionCast` writes for the cast of `e` to target arm type `tty`: the arms'
 // tags and how the tail unboxes, or null once a refusal is raised.
 function asUnionTagPlanOf(e: AsExpr, tty: i32, fnIx: i32): AsUnionTag | null {
-  const obj = e.asObj
-  const tgt = e.asTy
+  return asUnionTagPlanOfTys(
+    e.asTy,
+    tty,
+    nodeTyInOf(unwrapParen(e.asObj), fnIx),
+  )
+}
+
+// `asUnionTagPlanOf` by types: target `tty` (spelled `tgt` in a refusal) over operand type
+// `recvTy`.
+function asUnionTagPlanOfTys(
+  tgt: string,
+  tty: i32,
+  recvTy: i32,
+): AsUnionTag | null {
   const wantTags: i32[] = []
   const wantVis: i32[] = []
-  const recvUt = unionTyOfRecv(nodeTyInOf(unwrapParen(obj), fnIx))
+  const recvUt = unionTyOfRecv(recvTy)
   const recvU = if recvUt >= 0 { unRowOfTyKey(recvUt) } else { -1 }
   if !unionArmTagsOfTy(tty, recvU, wantTags, wantVis) {
     emitFail(
@@ -20225,6 +20243,7 @@ function asUnionTagPlanOf(e: AsExpr, tty: i32, fnIx: i32): AsUnionTag | null {
   }
   const p: AsUnionTag = {
     atTags: wantTags,
+    atVis: wantVis,
     atSub: subUnion,
     atVi: armVi,
     atK: ak,
@@ -20234,24 +20253,56 @@ function asUnionTagPlanOf(e: AsExpr, tty: i32, fnIx: i32): AsUnionTag | null {
 }
 
 // The tag test plan `p` names and the cast's tail, its union box operand on the stack.
-function emitAsUnionTagTail(e: AsExpr, p: AsUnionTag, missTrap: boolean) {
-  const wantTags = p.atTags
+function emitAsUnionTagTail(
+  e: AsExpr,
+  p: AsUnionTag,
+  missTrap: boolean,
+  fnIx: i32,
+) {
   fbLocalSet(unionAsBoxSlot())
-  // `tag == w0 || tag == w1 || …` — one compare for a single arm, a chain for a sub-union.
-  // The tag is re-read per arm rather than stashed in a second i32 slot: it is a
-  // `struct.get` off a local, two instructions, and costs no frame.
+  if asArmsTest(p, fnIx) < 0 { return -1 }
+  return emitAsUnionTail(e, p.atSub, p.atVi, p.atK, p.atHeap, missTrap)
+}
+
+// Whether the box in the cast's slot is one of plan `p`'s arms, as `is` answers it: each arm's tag
+// compared, then its membership (`variantMembershipSteps`, which tells a record from a twin
+// sharing its tag), or'd across a sub-union's arms. The box is read again per compare.
+function asArmsTest(p: AsUnionTag, fnIx: i32): i32 {
   let wi = 0
-  while wi < wantTags.length {
+  while wi < p.atTags.length {
     fbLocalGet(unionAsBoxSlot())
-    fbStructGet(uBoxIdx, 0) // field 0: the tag
-    fbI32Const(wantTags[wi])
-    fbI32Bin(70)            // 0x46 i32.eq
+    boxTagIsTail(p.atTags[wi])
+    const vi = if wi < p.atVis.length { p.atVis[wi] } else { -1 }
+    const steps = variantMembershipSteps(vi)
+    if steps.length > 0 {
+      membershipOpen()
+      for st in steps {
+        fbLocalGet(unionAsBoxSlot())
+        if membershipStepTail(vi, st, fnIx) < 0 { return -1 }
+      }
+      membershipClose()
+    }
     if wi > 0 {
       fbI32Bin(114) // 0x72 i32.or
     }
     wi = wi + 1
   }
-  return emitAsUnionTail(e, p.atSub, p.atVi, p.atK, p.atHeap, missTrap)
+  return 0
+}
+
+// The arms (`tags`, and each one's variant row in `vis`, -1 for none) a cast to `tty` over an
+// operand typed `recvTy` tests, as its own tail tests them; false where the cast names none.
+export function asHitArms(
+  tty: i32,
+  recvTy: i32,
+  tags: i32[],
+  vis: i32[],
+): boolean {
+  const p = asUnionTagPlanOfTys("the target", tty, recvTy)
+  if p == null { return false }
+  for t in p.atTags { tags.push(t) }
+  for v in p.atVis { vis.push(v) }
+  return true
 }
 
 // A union-operand cast's tag-test arm: the plan `asUnionTagPlanOf` makes for cast `exprIx` in
@@ -20290,7 +20341,7 @@ export function emitAsUnionTagged(exprIx: i32, fnIx: i32, missTrap: boolean) {
   }
   const p = asUnionTagPlanOf(e, asUnionArmTyOf(exprIx), fnIx)
   if p == null { return -1 }
-  return emitAsUnionTagTail(e, p, missTrap)
+  return emitAsUnionTagTail(e, p, missTrap, fnIx)
 }
 
 // Why the union-operand cast `exprIx` in `fnIx` takes a lowering other than the tag test, or "":
@@ -20321,6 +20372,7 @@ function asUnionArmTyOf(exprIx: i32): i32 {
 // (the box itself), and the single arm's variant row, value kind or payload heap (-1 for none).
 type AsUnionTag = {
   atTags: i32[],
+  atVis: i32[],
   atSub: boolean,
   atVi: i32,
   atK: i32,
