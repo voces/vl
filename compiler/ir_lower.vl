@@ -4,6 +4,7 @@ import { mapShapeOfTyPeeled } from "./emit_union_atoms"
 // only when the temps are consumed in their definition order; the lowering checks that, and any
 // shape it cannot lower is a named miss, never a guess. It writes through the plain byte writers
 // into its own buffer and leaves the emitter's state as found.
+import { irEffectPure, irRhsEffect } from "./ir_effect"
 import { fnEnvIdxOf, readNarrowedBoxToNull } from "./emit_capture_frames"
 import { recIsVariant } from "./ir_verify"
 import { refRepValtype } from "./ir_verify_facts"
@@ -1012,6 +1013,11 @@ let lwGlobalCtx: GlobalCtx = {
 let lwMiss = ""
 let lwTempRhs: Rhs[] = []
 let lwTempDef: boolean[] = []
+// With this on, every temp is written at its `let` into a local of its own and read back from it,
+// so evaluation order is the `let`s' and no value waits on the stack (STACK K1, off by default).
+const IR_TEMPS_AS_LOCALS = false
+// By temp, the local its `let` wrote it into under `IR_TEMPS_AS_LOCALS`, else -1.
+let lwTempSlot: i32[] = []
 let lwTempUsed: boolean[] = []
 // The receiver temp a field read is about to write, whose `struct.get` follows it directly, so a
 // global read it stands for owes no non-null recover (`getField`); -1 when none. `lwNnElideNow`
@@ -1219,6 +1225,24 @@ function tempDefined(v: i32): boolean {
   return v >= 0 && v < lwTempDef.length && lwTempDef[v]
 }
 
+function tempSlotOf(v: i32): i32 {
+  return if v >= 0 && v < lwTempSlot.length { lwTempSlot[v] } else { -1 }
+}
+
+// Under `IR_TEMPS_AS_LOCALS`: temp `v`'s right-hand side written at its `let`, set into a local of
+// its rep's valtype keyed by `v`; a use reads it back (`irLOpnd`).
+function tempAsLocal(v: i32) {
+  const vt = repLocalValtype(lw.irVars[v].vRep, lw.irVars[v].vTy)
+  if vt.length == 0 { return irLMiss("temp at a rep with no valtype") }
+  const s = irOnceSlotAt(vt, v + 1)
+  tempOpenNote(v)
+  if lw.irInlOwn < 0 { tempRhsWrite(v) } else { tempRhsWriteInl(v) }
+  fbLocalSet(s)
+  while lwTempSlot.length <= v { lwTempSlot.push(-1) }
+  lwTempSlot[v] = s
+  return 0
+}
+
 function tempRhs(v: i32): Rhs {
   // A staged temp is a value on the stack, which no reader may rewrite from its definition.
   if v >= 0 && v < lwStackVal.length && lwStackVal[v] {
@@ -1251,6 +1275,14 @@ export function irLSkip(o: Opnd) {
   if o is OVar && isTemp(o.ov) {
     if !tempDefined(o.ov) { return irLMiss("temp used before its definition") }
     if !takeUse(o.ov) { return irLMiss("non-stack temp: used twice") }
+    // A temp its `let` already wrote is consumed as it stands; one with an effect would run twice.
+    if tempSlotOf(o.ov) >= 0 {
+      if !irEffectPure(irRhsEffect(tempRhs(o.ov))) {
+        return irLMiss("skipped temp with an effect")
+      }
+      lwSeq.push(o.ov)
+      return 0
+    }
     // A field read's receiver, or a narrowed global read's box, is consumed first, as `irLOpnd`
     // writes it.
     const r = tempRhs(o.ov)
@@ -1277,6 +1309,12 @@ export function irLOpnd(o: Opnd) {
       if isTemp(v) {
         if !tempDefined(v) { return irLMiss("temp used before its definition") }
         if !takeUse(v) { return irLMiss("non-stack temp: used twice") }
+        const ts = tempSlotOf(v)
+        if ts >= 0 {
+          fbLocalGet(ts)
+          lwSeq.push(v)
+          return 0
+        }
         tempOpenNote(v)
         if lw.irInlOwn < 0 { tempRhsWrite(v) } else { tempRhsWriteInl(v) }
         lwSeq.push(v)
@@ -6156,6 +6194,9 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
       lwTempRhs[n.lDst] = n.lRhs
       lwTempDef[n.lDst] = true
       tempOpenMark(id, n.lDst)
+      if IR_TEMPS_AS_LOCALS && !(n.lRhs is RRawOp && n.lRhs.rwOp == "push") {
+        return tempAsLocal(n.lDst)
+      }
       pending.push(n.lDst)
       // A push is consumed through `lwPushed`, not the pending order of the next node.
       const r = n.lRhs
@@ -7992,6 +8033,7 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwTempRhs = []
   lwTempDef = []
   lwTempUsed = []
+  lwTempSlot = []
   lwStackVal = []
   lwNnElideV = -1
   lwNnElideNow = false
@@ -8042,6 +8084,7 @@ type LwFrame = {
   lfTempRhs: Rhs[],
   lfTempDef: boolean[],
   lfTempUsed: boolean[],
+  lfTempSlot: i32[],
   lfStackVal: boolean[],
   lfLive: i32[],
   lfLiveEnd: i32[],
@@ -8074,6 +8117,7 @@ function lwSave(): LwFrame {
     lfTempRhs: lwTempRhs,
     lfTempDef: lwTempDef,
     lfTempUsed: lwTempUsed,
+    lfTempSlot: lwTempSlot,
     lfStackVal: lwStackVal,
     lfLive: lwLive,
     lfLiveEnd: lwLiveEnd,
@@ -8107,6 +8151,7 @@ function lwRestore(f: LwFrame) {
   lwTempRhs = f.lfTempRhs
   lwTempDef = f.lfTempDef
   lwTempUsed = f.lfTempUsed
+  lwTempSlot = f.lfTempSlot
   lwStackVal = f.lfStackVal
   lwLive = f.lfLive
   lwLiveEnd = f.lfLiveEnd
