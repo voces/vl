@@ -49,6 +49,8 @@ const CASES_LIST = [
   "loops/while-sum.vl",
   "tostring/numbers.vl",
   "maps/basics.vl",
+  // D18091: a compound store through a written capture's cell, its shared target read once.
+  "closures/compound-store-through-a-written-capture-positions.vl",
 ];
 
 const logsOf = (s: string) =>
