@@ -80,6 +80,10 @@ const declaredFields = new WeakMap<object, Set<string>>();
 const held = new WeakSet<object>();
 // The function type each function value was last delivered at, canonical: its box's signature tag.
 const deliveredFn = new WeakMap<object, string>();
+// A map's static type at its last delivery to a map type, and the arm of a union of map types it
+// was delivered at: over that union `is` reads the arm, the box tag (coordinator ruling, D2701).
+const mapTy = new WeakMap<object, string>();
+const mapArm = new WeakMap<object, string>();
 // The one fact the oracle takes from the checker: the literal bindings whose adoption D2996's
 // re-check undid, as `<line>:<name>` (scripts/oracle/adoptions.txt). Whether a binding adopts
 // depends on whether the rest of the program checks under the adopted type, which an
@@ -999,6 +1003,8 @@ export class Interp {
       }
       case "map":
         if (!(v instanceof VMap)) return false;
+        // Over a union of map types `is` names an arm: the one the map was delivered at.
+        if (exact && mapArm.has(v)) { try { return this.canonTy(t, env) === mapArm.get(v); } catch { /* by value */ } }
         // An `is` over an empty map, at any depth, reads the type it was built at (ruling 4.4).
         if (exact && v.m.size === 0 && builtAt.has(v)) {
           const bt = builtAt.get(v)!;
@@ -1243,6 +1249,16 @@ export class Interp {
       const arm = arms.find((a) => this.sigFits(v, a as Extract<Ty, { k: "fn" }>, env));
       if (arm) return this.convert(v, arm, env, depth + 1);
     }
+    if (r.k === "union" && v instanceof VMap && !mentionsParam(r, env)) {
+      let arms: Ty[] = [];
+      try { arms = this.unionArms(r, env).filter((a) => a.k === "map"); } catch { /* none */ }
+      if (arms.length > 1) {
+        const own = mapTy.get(v);
+        const arm = arms.find((a) => this.canonTy(a, env) === own) ?? arms.find((a) => this.fits(v, a, env));
+        if (arm) { mapArm.set(v, this.canonTy(arm, env)); return v; }
+      }
+      mapArm.delete(v); // a union with one map arm tests by value again
+    }
     if (r.k === "union") {
       if (this.fits(v, r, env)) return v;
       for (const a of r.arms) {
@@ -1269,6 +1285,8 @@ export class Interp {
         else if (!f.opt && this.fits(null, f.ty, env)) v.f.set(f.name, null); // completion (D2223)
       }
     } else if (r.k === "map" && v instanceof VMap) {
+      mapArm.delete(v);
+      if (!mentionsParam(r, env)) { try { mapTy.set(v, this.canonTy(r, env)); } catch { /* untyped */ } }
       const es = [...v.m.values()];
       v.m.clear();
       for (const [k, x] of es) {

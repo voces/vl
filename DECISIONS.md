@@ -11952,6 +11952,12 @@ error names a copy. A key read still answers `V2 | null`, since a key can be abs
 cannot answer it.
 
 
+
+**Over a union of map types (coordinator ruling, 2026-11-30).** Over a union of map types, `is` reads
+the delivered arm (the box tag), as records and function values do; D2701's value test applies to a
+map-typed operand. Mutable maps are invariant, so a map is not the wider arm it was not delivered at.
+The owner may overrule.
+
 ## How step 7's classifier half finishes (orchestrator ruling, 2026-11-10)
 
 Input: `docs/internals/refactor-notes/2026-11-09-step7-classifiers-remaining.md` (42 classifiers, grouped by the fact each would need).
