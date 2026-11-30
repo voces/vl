@@ -64,6 +64,9 @@ const CI_RUNS: Record<string, string[]> = {
   "phase state": [
     "vl run scripts/phase-state-census.vl --compiler build/vl-compiler.wasm -- --check",
   ],
+  "arch ratchets": [
+    "vl run scripts/arch-ratchets.vl --compiler build/vl-compiler.wasm -- --check",
+  ],
   "no-python": ["vl run scripts/no-python.vl"],
   "kind-ladder sets": [
     "vl run scripts/ladder-sets.vl --compiler build/vl-compiler.wasm",

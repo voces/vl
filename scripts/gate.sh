@@ -299,6 +299,9 @@ run "late demands"             env VL_BIN="$VL" "$VL" run scripts/late-demands.v
 # The phase-state RATCHET (L5): hidden-argument globals, cross-phase tables and the checker
 # symbols other phases import, per module, against scripts/phase-state-baseline.txt.
 run "phase state"              "$VL" run scripts/phase-state-census.vl --compiler "$SEED" -- --check
+# The architecture RATCHETS (review P2): five counts of code the lanes retire, against
+# scripts/arch-ratchets-baseline.txt; any count that rises fails. `$VL_BIN` is the host it spawns.
+run "arch ratchets"            env VL_BIN="$VL" "$VL" run scripts/arch-ratchets.vl --compiler "$SEED" -- --check
 # No Python anywhere in the tree: a tracked .py file or a python invocation in a script fails.
 run "no-python"                "$VL" run scripts/no-python.vl
 # No `emitter state` row: lane L7's invariant (`emitter-state-audit.vl --check`, 0 never-cleared)
