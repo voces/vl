@@ -75,6 +75,8 @@ const builtAt = new WeakMap<object, { t: Ty; env: Env }>();
 // The record type each record value was last delivered at: the static type a union it reaches
 // next was handed it at (coordinator ruling, DECISIONS.md, D17977).
 const deliveredAt = new WeakMap<object, string>();
+// Whether an `is` subject's static type has an integer arm, by subject node (D3689).
+const intArmOf = new WeakMap<object, boolean>();
 // The declared type of an assignment target's receiver, kept when `freeze` evaluates it.
 const frozenTy = new WeakMap<object, Ty>();
 // The field names of the record type a record was last delivered at, which an `is` reads.
@@ -1159,19 +1161,23 @@ export class Interp {
   // static union exactly takes the first arm it conforms to by width, so a value of static type
   // `U` always has an arm. The operand's static type is `staticTy`'s.
   isArm(v: Val, opnd: Expr, t: Ty, env: Env): boolean {
-    const st = this.staticTy(opnd, env);
     // A subject with an integer arm tests that arm against an integer literal; only one with no
-    // integer arm compares a float by value (D3689).
-    let intArm = false;
-    try {
-      const rs = st ? this.resolve(st, env) : null;
-      const arms = !rs ? [] : rs.k === "union" ? this.unionArms(rs, env) : [rs];
-      intArm = arms.some((a) => a.k === "name" && ["i32", "i64", "u8", "u16", "u32", "i8", "i16"].includes(a.name));
-    } catch { intArm = false; }
+    // integer arm compares a float by value (D3689). The subject's type is read once per node.
+    let intArm = intArmOf.get(opnd);
+    if (intArm === undefined) {
+      try {
+        const st = this.staticTy(opnd, env);
+        const rs = st ? this.resolve(st, env) : null;
+        const arms = !rs ? [] : rs.k === "union" ? this.unionArms(rs, env) : [rs];
+        intArm = arms.some((a) => a.k === "name" && ["i32", "i64", "u8", "u16", "u32", "i8", "i16"].includes(a.name));
+      } catch { intArm = false; }
+      intArmOf.set(opnd, intArm);
+    }
     this.litByValue = !intArm;
     let hit: boolean;
     try { hit = this.isTest(v, t, env, true); } finally { this.litByValue = true; }
     if (hit) return true;
+    const st = this.staticTy(opnd, env);
     const u = st ? this.resolve(st, env) : null;
     if (!(v instanceof Rec) || this.resolve(t, env).k !== "rec") return false;
     if (!u || u.k !== "union" || mentionsParam(u, env)) return false;
