@@ -9,7 +9,7 @@
 // only shrinks), and so does a line whose family is UNFILED.
 
 import { interpret } from "./oracle.ts";
-import { fnTys, fnTysAsked, keptAdoptions, undoneAdoptions } from "./interp.ts";
+import { fnTys, fnTysAsked, holeKindStats, keptAdoptions, t25Stats, undoneAdoptions } from "./interp.ts";
 import { parseDirectives } from "../../tests/support/caseDirectives.ts";
 import { CASES_KNOWN_DIR, listFile, listLines } from "./lists.ts";
 
@@ -238,5 +238,10 @@ export function cases(args: string[]): number {
   for (const r of rows) counts.set(r.v, (counts.get(r.v) ?? 0) + 1);
   console.log(`oracle cases: ${rows.length} @run cases, ` + [...counts].sort().map(([v, n]) => `${v} ${n}`).join(", ") +
     `; ${bad.length} problem(s); ${Date.now() - t0} ms`);
+  // The T2.5 pass's counters (refactor note 2026-11-30-oracle-t25-use-join.md, S3).
+  if (args.includes("--t25-stats")) {
+    console.log(`oracle cases: hole-literal kind cache ${holeKindStats.hit} hit(s), ${holeKindStats.miss} miss(es), ${holeKindStats.sameAsOther} repeating another key's answer, ${holeKindStats.nonNull} typed hits; ` +
+      `use-join ${t25Stats.cached} body pass(es) cached, ${t25Stats.dynamic} re-read per call`);
+  }
   return bad.length ? 1 : 0;
 }

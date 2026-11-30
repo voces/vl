@@ -16,12 +16,10 @@ runs and the oracle faults on. VL is right in every one; the row or ruling it fo
 
 | family | what VL does that the oracle does not | VL follows | probe |
 |---|---|---|---|
-| `literal-typed-by-later-uses` | (added cells) a literal-built value is typed by every use, so a readonly or wider binding converts a copy rather than re-typing it | T2.5, D3246 | `const y = [5, 2]`, `let d: readonly f64[] = y`, `h(y)` with `h(v: i32[])` |
 | `type-parameter-bound-by-destination` | (added cells) a call's `T` is bound by its destination | the existing family | `const hs: f32[] = filled(4, 0.0)` |
-| `literal-through-hole-param-at-callee-type` | a literal handed through a hole parameter is typed at the callee's parameter | D3225, D3226 | `function apply(h, v) { return h(v) }` then `apply((x: f32) => x, 3)` |
 
-`literal-typed-by-later-uses` and `literal-through-hole-param-at-callee-type` need the oracle to
-read T2.5 typing (a static use-join pass, approved as one project).
+`record-literal-field-typed-by-later-view` is a record literal's field typed by a later view
+(D3339): `const o = mk2()` with `f: 7`, then `const d: J = o` where `J = { f: i64 | null }`.
 
 ## Families reached once the oracle parsed map-type `match` arms and `for x, i in`
 
