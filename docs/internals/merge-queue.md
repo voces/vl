@@ -28,6 +28,12 @@ mechanical (lists, imports) and so proved by `scripts/gate.sh --fast` alone.
 - **IR PRs** need the IR reviewer's OK on the head being merged. A non-mechanical change after
   that OK needs a re-OK.
 - **Docs- or scripts-only PRs** merge on green CI; the queue does not gate them.
+- **A PR that touches no compiler source** lands on a green head without another master cycle
+  when master has moved only by PRs that touch none of its files and GitHub reports it mergeable;
+  master's own CI proves the merged tree. Compiler source here is `compiler/`, `std/`,
+  `scripts/vl-host/` and the gate scripts. A PR touching any of them re-merges master whenever it
+  has moved (coordinator ruled 2026-11-30, after a scripts-and-docs PR went green four times
+  behind a moving master).
 - Everything else merges on a passing queue gate (below).
 
 ## The steps

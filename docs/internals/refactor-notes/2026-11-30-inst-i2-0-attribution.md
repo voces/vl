@@ -18,6 +18,14 @@ seed per flip, from a scratch copy of `compiler/` (`build/` is only read). It ru
 | `elab-callee-key` | the elaboration's per-frame read prefers the argument's callee instance |
 | `frame+elab` | `frame-instance` and `elab-tyat` |
 | `frame+elab+is` | every I1 family together |
+| `none` | nothing: with `--diag`, the base seed's refusals named |
+| `elab-rec` | the elaboration's per-frame read: its closed record, else its derivation (no column arm) |
+| `all-rec+scope-owner`, `all-recd+scope-owner` | every family with `elab-rec`, the second in declared instances only |
+| `all-nofn+scope-owner` | the same, with a function-typed answer left at today's read |
+| `all-nofn+result`, `all-nofn-nocast` | that, plus an un-annotated result at the instance, or with casts left at today's read |
+
+`--diag` names which half of a `callee signature` refused, and its type. `--keep DIR` leaves the
+probe seeds in DIR.
 
 ## What it shows
 
@@ -73,6 +81,48 @@ Keying by the owner removes the four `convert str -> i32` and two `bool -> i32` 
 refusals do not move. So the owner key is a real reader class, and it is safe to route, since it
 leaves every program identical. It is not the only one. Mono's instance signature (`calleeSig`:
 `calleeParamTy`, `resultTy` through `fRecRetTy`/`fnCheckedRetTy`) is the next to attribute.
+
+## Classes 2 and 3, and what stays unexplained
+
+`cases.txt` holds 31 acceptance rows. I1b's 34 counts three cases twice, across their positions.
+Each class is measured as the removal it makes on top of the flip before it:
+
+| flip | adds | acceptance (31) broken | guard (37) broken |
+| --- | --- | --- | --- |
+| `frame+elab+is` | every I1 family | 31 | 10 |
+| `all+scope-owner` | class 1 (owner frame) | 29 | 10 |
+| `all-rec+scope-owner` | class 2 (no column arm) | 29 | 3 |
+| `all-nofn+scope-owner` | class 3 (function values) | 23 | 3 |
+
+- **Class 2: the column arm answers -1's place.** `tyAt` falls to the column's open template type
+  wherever the elaboration's derivation answers -1. So `elabNodeTyAt`'s later fallbacks never run:
+  the argument's callee key, and a `let`'s initializer. A callee parameter reads `T`, `F` or `_`,
+  and `calleeSig` refuses (`--diag` names the parameter). `elab-rec` (the closed record, else
+  `elabNodeTy`, with no column arm) moves 0 of 69 alone, and removes 7 guards under every flip.
+- **Class 3: a function value delivered to a hole callee.** A lambda in a declared frame (`gen<T>`)
+  is handed to a hole function's parameter (`apply2(g)`). Its instance type differs from the
+  closure rep the callee was built for, so `apply2` traps on `indirect call type mismatch`.
+  Leaving a function-typed answer at today's read in both families removes 6 acceptance cases:
+  the five `hole-fn-list-in-generic-*` and `hole-call-generic-lambda-arg`.
+- **Unexplained: 23 acceptance cases and 3 guards.** By message, not by ablation:
+  - 10 casts: invalid union boxes, and `operand at string`. Leaving `AsExpr` nodes at today's
+    read changes nothing, so the moved read is the operand, from which `asCastArmOf` picks the
+    arm. Reading an un-annotated result at the instance (`elabFnDeclRetAt`) changes nothing either.
+  - 3 call arguments between instances (`expected i32, found string`).
+  - 5 conversions (`i32 -> str` ×2, `f64 -> i32`, `record -> record`, `closure -> closure`).
+  - 3 `print operand rep`.
+  - 2 other invalid modules, 1 `indirect call`, 1 runtime failure, 1 changed output.
+  - 1 refused case that now runs.
+
+**Coordinator ruling (2026-11-30):** I2 as a per-reader flip is measured as not sufficient. Each
+per-site flip trades one inconsistency for another. INST moves to option (b): the IR builds a
+generic body from the template under a substitution environment, with one function answering a
+node's type in an instance. All three classes are design constraints (b) must meet, not defects,
+since every program runs on master:
+1. a node is read at its owner function's frame;
+2. an open template type never answers where the derivation answers -1;
+3. a function value's rep at a hole callee's parameter is I3/FNREP's. It is indexed as COV-CLOS-3's
+   `inst-x-fnrep` family: R2a takes the lambda's signature from the callee's place.
 
 D18078 moves under no flip: **outside INST; likely BUILT (B1), unverified** (coordinator ruling
 2026-11-30, routed once I8-PREP is free). Its reject is at `-l[0]` over the literal `[x, 7]`, whose
