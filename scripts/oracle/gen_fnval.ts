@@ -3,11 +3,12 @@
 // program is one tuple of those axes; the file name carries the tuple, so a verdict groups by it.
 // Like gen_hof.ts the programs carry no expectation; the oracle supplies it.
 //
-//   deno run -A scripts/oracle/gen_fnval.ts <out-dir> [--set pairwise|all] [--seed S]
+//   deno run -A scripts/oracle/gen_fnval.ts <out-dir> [--set pairwise|all|none] [--seed S]
 //                                           [--compose N] [--list]
 // `--set pairwise` (the default) writes a fixed set covering every pair of axis values; `all` the
-// whole filtered product. `--compose N` adds N programs stacking two places (`--seed` picks them).
-// `--list` prints the tuples, one per line, and writes nothing.
+// whole filtered product; `none` neither. `--compose N` adds N programs whose holder is a path of
+// two or three field and element steps (`[{ f: m }]` read as `a[0].f`), the other axes drawn at
+// random from the legal tuples; `--seed` picks them. `--list` prints the tuples and writes nothing.
 
 import { Rng } from "./gen_hof.ts";
 
@@ -163,7 +164,20 @@ export function tupleName(t: Tuple): string {
   return AXIS_NAMES.map((a) => t[a]).join("-");
 }
 
-export function program(t: Tuple): string {
+// A composed holder: the steps from the argument to the place, `f` a field and `i` an element.
+export type Path = ("f" | "i")[];
+
+// The argument that puts member `m` at the end of `path`, and the read of it off `a`.
+function pathArg(path: Path, m: string): string {
+  let e = m;
+  for (let i = path.length - 1; i >= 0; i--) e = path[i] === "f" ? `{ f: ${e} }` : `[${e}]`;
+  return e;
+}
+function pathRead(path: Path): string {
+  return "a" + path.map((st) => st === "f" ? ".f" : "[0]").join("");
+}
+
+export function program(t: Tuple, path: Path = []): string {
   let n = 0;
   const fresh = () => `v${n++}`;
   const body: string[] = [];
@@ -178,12 +192,11 @@ export function program(t: Tuple): string {
   switch (t.holder) {
     case "param": case "copy": case "field": case "elem": {
       const p = t.holder === "param" ? "h" : "a";
-      const head = t.holder === "copy" ? ["  let h = a"] : t.holder === "field" ? ["  let h = a.f"] : t.holder === "elem" ? ["  let h = a[0]"] : [];
+      // A field or element holder is the one-step path; a composed one is longer.
+      const steps: Path = path.length > 0 ? path : t.holder === "field" ? ["f"] : t.holder === "elem" ? ["i"] : [];
+      const head = t.holder === "copy" ? ["  let h = a"] : steps.length > 0 ? [`  let h = ${pathRead(steps)}`] : [];
       body.push(`function run(${p}) {`, ...head, ...block("  "), "}");
-      for (const m of ms) {
-        const arg = t.holder === "field" ? `{ f: ${m} }` : t.holder === "elem" ? `[${m}]` : m;
-        body.push(`run(${arg})`);
-      }
+      for (const m of ms) body.push(`run(${steps.length > 0 ? pathArg(steps, m) : m})`);
       break;
     }
     case "local": {
@@ -217,6 +230,21 @@ export function program(t: Tuple): string {
   return [...keep, ...body].join("\n") + "\n";
 }
 
+// `n` composed programs from seed `seed`: a legal field or element tuple, its holder replaced by a
+// random path of two or three steps. Named by the tuple with the holder spelled as its path.
+export function composed(seed: number, n: number): { name: string; src: string }[] {
+  const pool = allTuples().filter((t) => t.holder === "field" || t.holder === "elem");
+  const out: { name: string; src: string }[] = [];
+  for (let i = 0; i < n; i++) {
+    const r = new Rng(seed * 1000003 + i);
+    const t = r.pick(pool);
+    const path: Path = Array.from({ length: 2 + r.int(2) }, () => r.pick<"f" | "i">(["f", "i"]));
+    const name = [`nest${path.join("")}`, ...AXIS_NAMES.slice(1).map((a) => t[a])].join("-");
+    out.push({ name: `s${seed}_${String(i).padStart(4, "0")}-${name}`, src: program(t, path) });
+  }
+  return out;
+}
+
 export function allTuples(): Tuple[] {
   let acc: Partial<Tuple>[] = [{}];
   for (const a of AXIS_NAMES) acc = acc.flatMap((p) => AXES[a].map((v) => ({ ...p, [a]: v })));
@@ -226,10 +254,16 @@ export function allTuples(): Tuple[] {
 // Greedy pairwise cover: each step takes, from a sample of legal tuples, the one covering the most
 // pairs not yet covered, until every pair some legal tuple has is covered. Deterministic.
 export function pairwise(legalSet: Tuple[]): Tuple[] {
-  const key = (t: Tuple, i: number, j: number) => `${i}=${t[AXIS_NAMES[i]]}|${j}=${t[AXIS_NAMES[j]]}`;
+  return pairwiseBy(legalSet, AXIS_NAMES);
+}
+
+// `pairwise` over any tuples keyed by axis names `names`; shared by the oracle's matrix generators.
+export function pairwiseBy<T extends Record<string, string>>(legalSet: T[], names: readonly string[]): T[] {
+  type Tuple = T;
+  const key = (t: Tuple, i: number, j: number) => `${i}=${t[names[i]]}|${j}=${t[names[j]]}`;
   const pairsOf = (t: Tuple) => {
     const ks: string[] = [];
-    for (let i = 0; i < AXIS_NAMES.length; i++) for (let j = i + 1; j < AXIS_NAMES.length; j++) ks.push(key(t, i, j));
+    for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) ks.push(key(t, i, j));
     return ks;
   };
   const left = new Set(legalSet.flatMap(pairsOf));
@@ -259,7 +293,9 @@ if (import.meta.main) {
   const flag = (n: string, d: string) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : d; };
   const set = flag("--set", "pairwise");
   const all = allTuples();
-  const tuples = set === "all" ? all : set === "pairwise" ? pairwise(all) : (() => { throw new Error(`--set: want pairwise|all, got ${set}`); })();
+  const tuples = set === "all" ? all : set === "pairwise" ? pairwise(all) : set === "none" ? [] : (() => { throw new Error(`--set: want pairwise|all|none, got ${set}`); })();
+  const compose = Number(flag("--compose", "0"));
+  const seed = Number(flag("--seed", "1"));
   if (args.includes("--list")) {
     for (const t of tuples) console.log(tupleName(t));
     console.error(`gen_fnval: ${tuples.length} of ${all.length} legal tuples`);
@@ -267,4 +303,5 @@ if (import.meta.main) {
   }
   Deno.mkdirSync(dir, { recursive: true });
   for (const t of tuples) Deno.writeTextFileSync(`${dir}/fv_${tupleName(t)}.vl`, program(t));
+  for (const c of composed(seed, compose)) Deno.writeTextFileSync(`${dir}/fc_${c.name}.vl`, c.src);
 }
