@@ -3,6 +3,7 @@ import { irRecSroa } from "./ir_rec_sroa"
 import { irBce } from "./ir_bce"
 import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
 import { nodeStartTok } from "./fmt_util"
+import { fbLazyRowsPut, fbLazyRowsTake, LazyRows } from "./emit_bytes"
 import { UNROLL_COPIES, UnrollFact, irUnrollFact } from "./ir_unroll"
 import { cgNoteLegacy, cgRecord, cgReset, cgSeal } from "./ir_callgraph"
 import {
@@ -1303,15 +1304,17 @@ export function setIrPrebuild(k: i32) {
 // slot; its kept IR by the same slot.
 let preDigest: {[i32]: string} = Map()
 let preKept: {[i32]: IrFn} = Map()
+let preRows: {[i32]: LazyRows} = Map()
 
 export function irPrebuildReset() {
   preDigest = Map()
   preKept = Map()
+  preRows = Map()
   return 0
 }
 
-// Builds function `fnIx` (slot `fnPos`) ahead of emission and records its digest, inside a claim
-// scope that always closes as a fallback, so nothing it interned outlives it.
+// Builds function `fnIx` (slot `fnPos`) ahead of emission and runs its passes, keeping the IR its
+// claim lowers; a build that declines closes its scope as a fallback, so nothing it interned stays.
 export function irPrebuildFn(fnIx: i32, fnPos: i32) {
   const s = claimScopeBegin()
   const gen = repNodeGen()
@@ -1321,17 +1324,18 @@ export function irPrebuildFn(fnIx: i32, fnPos: i32) {
     && emitSoftMsg == ""
     && repNodeGen() == gen
     && synthMintCount() == minted
-  if repNodeGen() != gen { count("w1a prebuild interned a rep") }
-  if synthMintCount() != minted {
-    count("w1a prebuild minted a synthetic global")
-  }
-  if !ok && built != "" { count("w1a prebuild declined: " + built) }
-  if !ok && built == "" && emitSoftMsg != "" {
-    count("w1a prebuild refused: " + emitSoftMsg)
-  }
   preDigest[fnPos] = if ok { irDigest(ib) } else { "" }
-  if ok { preKept[fnPos] = ib }
-  claimScopeEnd(s, false)
+  if ok {
+    irInlineCalls(ib)
+    irMemFoldAdds(ib)
+    for r in irRecSroa(ib, ibNoValue) { count(r) }
+    dceNoted(irDce(ib))
+    irBce(ib)
+    preKept[fnPos] = ib
+    preRows[fnPos] = fbLazyRowsTake()
+    irLeafNote(fnPos, ib)
+  }
+  claimScopeEnd(s, ok)
   return 0
 }
 
@@ -1423,6 +1427,8 @@ function digestMix(h: i32, x: i32): i32 {
 }
 
 function claimFn(fnIx: i32, fnPos: i32, out: u8[]): boolean {
+  const kept = if gIrPrebuild == 1 { preKept[fnPos] } else { null }
+  if kept != null { return claimKept(fnIx, fnPos, kept, out) }
   const gen = repNodeGen()
   const minted = synthMintCount()
   const built = build(fnIx, fnPos)
@@ -1454,6 +1460,29 @@ function claimFn(fnIx: i32, fnPos: i32, out: u8[]): boolean {
     for r in irEffRows(ib) { count(r) }
   }
   irLeafNote(fnPos, ib)
+  return true
+}
+
+// The claim of slot `fnPos` from the IR its prebuild kept, built and passed: verified, then lowered.
+function claimKept(fnIx: i32, fnPos: i32, kept: IrFn, out: u8[]): boolean {
+  ib = kept
+  const rows = preRows[fnPos]
+  if rows != null { fbLazyRowsPut(rows) }
+  declinePending(fnIx, "", "this function")
+  if verifierRefused("this function") { return false }
+  const why = irLowerClaim(ib, globalCtxOf(fnPos), fnPos, out)
+  if why != "" {
+    declineWhy("this function", why)
+    count("claim fell back: " + why)
+    return false
+  }
+  declUnit = -1
+  count("claimed")
+  if gIrGraph == 1 {
+    cgRecord(fnPos, ib)
+    for r in irDuRows(ib) { count(r) }
+    for r in irEffRows(ib) { count(r) }
+  }
   return true
 }
 
