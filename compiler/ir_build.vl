@@ -10961,17 +10961,17 @@ function mapSetStageLeads(
   // legacy reads at their use are staged below it, as below a valued `if`.
   const store = storeFrom(b, vAt)
   const stagingCoal = coalBoxFrom(b, vAt, true)
-  if (
-    !valuedIfFrom(b, vAt) && !stagingCoal && !store
-    || inPlaceUnstagedFrom(b, vAt)
-  ) {
-    return !ifBelowLead(b, keyAt, why)
-  }
+  const valHolds = (valuedIfFrom(b, vAt) || stagingCoal || store)
+    && !inPlaceUnstagedFrom(b, vAt)
+  // A key holding a statement has the receiver staged below it, by the one lead rule.
+  const keyHolds = ifBelowLeadHas(b, keyAt, vAt)
+  if !valHolds && !keyHolds { return !ifBelowLead(b, keyAt, why) }
   if exprNullableMap(recv, ibFnIx) {
     irBMiss("map store nullable receiver below a short-circuit")
     return false
   }
   const starts: i32[] = [recvAt, keyAt]
+  let valAt = vAt
   if g >= 0 {
     const rep = irGlobalRepOf(ib, g)
     if rep < 0 {
@@ -10988,9 +10988,17 @@ function mapSetStageLeads(
     if ibMiss != "" || one.length != 1 { return false }
     insertAt(b, recvAt, one[0])
     starts[1] = starts[1] + 1
+    valAt = valAt + 1
   }
-  // The value starts one node later past an inserted global read.
-  const valAt = if g >= 0 { vAt + 1 } else { vAt }
+  if keyHolds {
+    const n0 = b.length
+    const lead: Opnd[] = [leads[0]]
+    if !stageLeadBelow(b, starts[0], starts[1], lead, recv, why) { return false }
+    leads[0] = lead[0]
+    starts[1] = starts[1] + b.length - n0
+    valAt = valAt + b.length - n0
+  }
+  if !valHolds { return ibMiss == "" }
   if !irBStageLeads(b, valAt, starts, leads, [recv, key]) {
     if ibMiss == "" { ifBelowLead(b, valAt, why) }
     return false
@@ -11353,14 +11361,15 @@ function pushManyRhs(b: i32[], m: Member, ix: i32): Rhs {
   // A union-box run at any box row is the receiver's list as it stands.
   const lr = if irBOpRep(l) != irBOpRep(v) && retagsAsStands(irBOpRep(l), irBOpRep(v), lit) { repTemp(b, { rgV: l }, lit, irBOpRep(v)) } else { l }
   if irBOpRep(lr) != irBOpRep(v) { return missRhs("push many run rep") }
-  // The receiver is staged before the run, so a valued `if` the run writes would sit above it.
-  if (
-    valuedIfFrom(b, xAt)
-    || ifBelowLead(b, at, "push many short-circuit operand")
-  ) {
-    return missRhs("push many short-circuit operand")
+  // A statement in the receiver itself has nothing below it; one the run writes has the receiver
+  // staged below it, by the one lead rule.
+  const why = "push many short-circuit operand"
+  if ifBelowLeadIn(b, at, xAt, why) { return missRhs(why) }
+  const lead: Opnd[] = [v]
+  if ifBelowLeadHas(b, xAt, b.length) && !stageLeadBelow(b, at, xAt, lead, m.memObj, why) {
+    return missRhs(if ibMiss != "" { ibMiss } else { why })
   }
-  const r: Rhs = { pmV: v, pmL: lr, pmAt: ix }
+  const r: Rhs = { pmV: lead[0], pmL: lr, pmAt: ix }
   return r
 }
 
