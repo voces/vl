@@ -1222,29 +1222,92 @@ function envCacheOpen(fnPos: i32) {
   return 0
 }
 
-// Enters the frame of the `FuncDecl` `fn` at `fnIx` (`fnStmts` slot `fnPos`) as its build and
-// lowering see it: the cursor, instance types, locals, scratch frames and sink predictions.
-// Answers the declared-locals count, or -1 when a local does not lay out.
-function fnFrameEnter(fn: FuncDecl, fnIx: i32, fnPos: i32): i32 {
-  // Anchors any emit failure raised while lowering this body at its declaration (`emitFail`
-  // snapshots `emitCurFnIx`). Sequential emission means the cursor's value at failure time is
-  // the offending function; `fnPos` is the caller's own `fnStmts` loop index, which `fnStmtsPosOf` reads instead of scanning.
+// A function's local registry as its prebuild left it (`collectLocals`, then its build), and the
+// declared-locals count its frame was laid out from, kept until the function is emitted.
+type LocalFrame = {
+  lfNLocals: i32,
+  lfIsRef: VKind[],
+  lfStructIdx: i32[],
+  lfLoopVar: i32[],
+  lfLoopIter: i32[],
+  lfPairIter: i32[],
+  lfDeclIx: i32[],
+  lfSlotOfDecl: {[i32]: i32},
+  lfUnset: i32[],
+  lfByNode: i32[],
+  lfDeclSlotByNode: {[i32]: i32},
+}
+
+let preFrames: {[i32]: LocalFrame} = Map()
+
+function localFrameTake(nLocals: i32): LocalFrame {
+  const f: LocalFrame = {
+    lfNLocals: nLocals,
+    lfIsRef: localIsRef,
+    lfStructIdx: localStructIdx,
+    lfLoopVar: localLoopVar,
+    lfLoopIter: localLoopIter,
+    lfPairIter: localPairIter,
+    lfDeclIx: localDeclIx,
+    lfSlotOfDecl: localSlotOfDecl,
+    lfUnset: localUnset,
+    lfByNode: localByNode,
+    lfDeclSlotByNode: declSlotByNode,
+  }
+  return f
+}
+
+// Reinstalls registry `f` as a fresh frame, as `buildLocals` leaves one: the scope stack empty.
+function localFramePut(f: LocalFrame) {
+  localFrameNote()
+  localIsRef = f.lfIsRef
+  localStructIdx = f.lfStructIdx
+  localLoopVar = f.lfLoopVar
+  localLoopIter = f.lfLoopIter
+  localPairIter = f.lfPairIter
+  localDeclIx = f.lfDeclIx
+  localSlotOfDecl = f.lfSlotOfDecl
+  localUnset = f.lfUnset
+  localByNode = f.lfByNode
+  declSlotByNode = f.lfDeclSlotByNode
+  scopeNames = []
+  scopeSlots = []
+  scopeFrames = []
+  return 0
+}
+
+// Points the emit cursor and the instance types at the function at `fnIx` (`fnStmts` slot `fnPos`)
+// and opens its env cache: what every entry of its frame sets first.
+function fnFrameCursor(fnIx: i32, fnPos: i32) {
+  // `emitFail` snapshots `emitCurFnIx`, so a failure raised in this body anchors at its declaration.
   emitCurFnIx = fnIx
   emitCurFnPos = fnPos
-  arrLitMintTrees([fnIx], true)
   // A node this body shares with another frame reads the type recorded in this one.
   nodeTyInstEnter(fnIx)
   envCacheOpen(fnPos)
-  // Collect + validate declared locals BEFORE lowering, so identifier resolution
-  // and the locals vector both see the full per-function set.
+  return 0
+}
+
+// The first entry of the frame of the `FuncDecl` at `fnIx`: its literals minted, its parameters
+// validated and its locals collected. Answers the declared-locals count, or -1 when one does not lay out.
+function fnFrameFirst(fnIx: i32, fnPos: i32): i32 {
+  emitCurFnIx = fnIx
+  emitCurFnPos = fnPos
+  arrLitMintTrees([fnIx], true)
+  fnFrameCursor(fnIx, fnPos)
   if paramValtypeFloor(fnIx) < 0 || buildLocals(fnIx) < 0 { return -1 }
+  return localIsRef.length
+}
+
+// Lays out the scratch frames and sink predictions of the `FuncDecl` `fn` at `fnIx` after its
+// `nLocals` declared locals, as its build and its lowering both see them.
+function fnFrameLayout(fn: FuncDecl, fnIx: i32, fnPos: i32, nLocals: i32) {
   // If this function pushes, reserve three scratch locals after the declared ones.
   // `pushScratchBase` is their first wasm index; the inline-push sequence reads
   // `pushScratchBase`+0/+1/+2. Set before `emitStmts` so a `.push` can resolve its scratch
   // slots. One body walk (`blockPushPopBits`) classifies every `.push`/Member-`.pop` receiver once and yields all six kind flags together.
   resetFnScratchFlags()
   fnDetectScratch(fnIx)
-  const nLocals = localIsRef.length
   // Union-box sink: reserve the shared tag/payload pair when this function's result is the box
   // and it has two or more exits (the return sink), or it binds a union box from an if-expression
   // (the binding sink). The frame must be laid out before the body (a `local.set` needs the
@@ -1265,7 +1328,7 @@ function fnFrameEnter(fn: FuncDecl, fnIx: i32, fnPos: i32): i32 {
   fbBeginFunc(fn.fnParams.length + envSlotShift(fnIx), nLocals)
   // Both the IR's lowering and legacy's start from empty scope and loop frames.
   emitResetScopeFrames()
-  return nLocals
+  return 0
 }
 
 // Builds the size-prefixed code-section body for the `FuncDecl` at `fnIx`: the locals vector
@@ -1275,8 +1338,19 @@ function fnFrameEnter(fn: FuncDecl, fnIx: i32, fnPos: i32): i32 {
 function emitFuncCode(out: u8[], fnIx: i32, fnPos: i32) {
   const fn = nodeAt(fnIx)
   if fn is FuncDecl {
-    const nLocals = fnFrameEnter(fn, fnIx, fnPos)
-    if nLocals < 0 { return -1 }
+    // A function the prebuild reached reopens the registry it left; any other collects it now.
+    const lf = preFrames[fnPos]
+    let nLocals = -1
+    if lf != null {
+      preFrames.delete(fnPos)
+      fnFrameCursor(fnIx, fnPos)
+      localFramePut(lf)
+      nLocals = lf.lfNLocals
+    } else {
+      nLocals = fnFrameFirst(fnIx, fnPos)
+      if nLocals < 0 { return -1 }
+    }
+    fnFrameLayout(fn, fnIx, fnPos, nLocals)
     // A function the IR claims has its code entry written by the lowering, in the frame laid out
     // above, and legacy's body lowering does not run. A function under the box-dst shadow (which
     // instruments legacy) stays legacy's.
@@ -7231,17 +7305,23 @@ function fnAddrTakenRuns(n: i32): i32 {
   return runs
 }
 
-// Every function's IR built and passed before any body is written, each in the frame
-// `emitFuncCode` enters for it (`fnFrameEnter`).
+// Every function's IR built, passed and verified before any body is written, each in the frame
+// `emitFuncCode` lays out for it; its registry is kept for its emission (`preFrames`).
 function prebuildFns(n: i32) {
   irPrebuildReset()
+  preFrames = Map()
   let ci = 0
   while ci < n {
     const fnIx = fnStmts[ci]
     const fn = nodeAt(fnIx)
-    if fn is FuncDecl && fnFrameEnter(fn, fnIx, ci) >= 0 {
-      irPrebuildFn(fnIx, ci)
-      fbEndFunc()
+    if fn is FuncDecl {
+      const nLocals = fnFrameFirst(fnIx, ci)
+      if nLocals >= 0 {
+        fnFrameLayout(fn, fnIx, ci, nLocals)
+        irPrebuildFn(fnIx, ci)
+        preFrames[ci] = localFrameTake(nLocals)
+        fbEndFunc()
+      }
     }
     ci = ci + 1
   }
