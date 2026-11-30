@@ -255,6 +255,10 @@ or are listed as a disagreement between P3 and the shadow, which is read before 
    a parameter, a field and a list element of a two-member set; a `sig2` variant calls one value at
    two signatures, so Bundle's dispatch is priced too. It lands before R2a with its baseline
    written on master as it stands, so R2a's change on it is a graded number.
+5. **A compile-cost case R2 must measure: [D18100](inventory/D18100.md)** (coordinator,
+   2026-11-30). One function-typed value anywhere raises every function's build fuel by about
+   16%, and the self-compile's L2 by 6.5 to 7.5%. R2 reads the row's two programs and its
+   200/400/800 ratio before and after, beside the value-call bench's runtime reading.
 
 Each PR carries the `sweep` label as a compiler change. None needs a fuel ledger line, because the
 pass does not run unarmed. Say so in the PR body, with `self-compile-time.sh`'s reading as the
