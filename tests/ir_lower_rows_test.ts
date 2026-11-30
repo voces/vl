@@ -189,6 +189,7 @@ const TABLE: Record<string, string> = {
   fbFrameParams: "the frame's parameter count",
   callRefDepth: "the call_ref nesting depth",
   ctrlDepth: "the control nesting depth",
+  emitSoftFail: "whether a failure refuses the claim softly; cleared to make a compiler fault hard",
   loopBrkDepth: "the loop break depth",
   loopBrkLabel: "the loop break label",
   loopContDepth: "the loop continue depth",
