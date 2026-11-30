@@ -341,7 +341,9 @@ export class Parser {
       const rest = this.eat("...");
       const name = this.ident();
       const opt = this.eat("?");
-      const ty = this.eat(":") ? this.ty() : null;
+      const declared = this.eat(":") ? this.ty() : null;
+      // An optional parameter `b?: T` has type `T | null` (types.md §T8.2).
+      const ty: Ty | null = opt && declared ? { k: "union", arms: [declared, { k: "null" }] } : declared;
       const def = this.eat("=") ? this.expr() : null;
       ps.push({ name, ty, def, opt, rest });
       this.eat(",");
@@ -461,6 +463,9 @@ export class Parser {
     for (;;) {
       const t = this.peek();
       if (t.k !== "p" || !BIN[level].includes(t.v)) return l;
+      // A line-leading `-` with no space after it starts a statement; `- b` continues (D3698).
+      const nx = this.peek(1);
+      if (t.v === "-" && t.nl && nx && !nx.nl && nx.line === t.line && nx.col === (t.col ?? -2) + 1) return l;
       this.i++;
       l = { k: "bin", op: t.v, l, r: this.binary(level + 1) };
     }
