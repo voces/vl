@@ -1298,11 +1298,20 @@ export class Interp {
       }
       return v;
     }
-    // A function value delivered to a function type returns that type (T8.3): an unannotated
-    // lambda's result is delivered there.
+    // A function value delivered to a function type is called at that type (T8.3): an unwritten
+    // parameter takes the destination's parameter type and an unwritten result its result. Each
+    // delivery is its own value, so two handles delivered at two signatures keep apart.
     if (r.k === "fn" && v instanceof Fn) {
       let w: Fn = v;
-      if (!v.decl.ret) { try { this.resolve(r.ret, v.env); w = new Fn({ ...v.decl, ret: r.ret }, v.env); } catch { /* as it is */ } }
+      const fill = !mentionsParam(r, env) && (!v.decl.ret || v.decl.params.some((p, i) => !p.ty && !p.rest && i < r.params.length));
+      if (fill) {
+        try {
+          const params = v.decl.params.map((p, i) => !p.ty && !p.rest && i < r.params.length && !mentions(r.params[i], "any") ? { ...p, ty: r.params[i] } : p);
+          for (const p of params) if (p.ty) this.resolve(p.ty, v.env);
+          this.resolve(r.ret, v.env);
+          w = new Fn({ ...v.decl, params, ret: v.decl.ret ?? r.ret }, v.env);
+        } catch { /* as it is */ }
+      }
       if (!mentionsParam(r, env)) { try { deliveredFn.set(w, this.canonTy(r, env)); } catch { /* untagged */ } }
       return w;
     }
