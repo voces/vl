@@ -1210,6 +1210,9 @@ export class Interp {
         return [...v.m.values()].every(([k, x]) => this.fits(k, t.key, env, memo, exact) && this.fits(x, t.val, env, memo, exact));
       case "rec": {
         if (!(v instanceof Rec)) return false;
+        // A record built at this type still fits it: its field stores converted at the field types.
+        const bt = exact ? undefined : builtAt.get(v);
+        if (bt && (this.resolve(bt.t, bt.env) === t || this.canonTy(bt.t, bt.env) === this.canonTy(t, env))) return true;
         if ([...memo].some((m) => (m as unknown[])[0] === v && (m as unknown[])[1] === t)) return true;
         memo.add([v, t]);
         // T4.6: extra fields are allowed (width subtyping); a nullable field may be absent (T4.4).
