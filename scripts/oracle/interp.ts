@@ -1287,7 +1287,9 @@ export class Interp {
       if (!p.ty || !got.length) continue;
       for (const t of d.tparams) if (mentions(p.ty, t)) bound.add(t);
     }
-    const free = d.tparams.find((t) => !bound.has(t));
+    // Otherwise it defaults at the call (D4551 (b), D4961): only a declared result naming it needs
+    // a binding.
+    const free = d.tparams.find((t) => !bound.has(t) && !!d.ret && mentions(d.ret, t));
     if (free) throw new TypeFault(`cannot infer type parameter \`${free}\` of ${d.name}: no argument binds it and the call has no destination type`);
   }
 
