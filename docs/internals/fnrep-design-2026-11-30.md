@@ -1,0 +1,435 @@
+# FNREP: function-value storage decided once, over whole-program IR — design, 2026-11-30
+
+Status: design, docs only, nothing built. Lane FNREP-DESIGN. It is the plan for FNREP's
+builders (COV-CLOS-3, COV-UNION), who start after lane 1's W1. It expands review §4.1
+([soundness-architecture-review-2026-11-30.md](soundness-architecture-review-2026-11-30.md)) and
+the coordinator's refinement on voces/vl#11060 (2026-11-30): the fact is `fnRep(class, S)`,
+`Bundle` is in R2 from the start, an unvalidated member/signature pair gets a trap stub, and the
+generator is the gate for R1 and R2. Facts below were read at master `296145af`. Figures from
+lane CENSUS's P3 run are interim and marked as its own.
+
+## 0. Today, as it lowers
+
+| storage | value | call | who builds it |
+| --- | --- | --- | --- |
+| Direct | nothing; the callee is known | `call $f` | mono's callback bake and devirtualization (§2) |
+| Tag | an `i32` member id of a closed set; `F \| null` is an `i32 \| null` box (`RTagClo.tcBox`, `RCloTag.ckBox`) | an `if` chain of direct arm calls (`tagDispatchArms`, `wasmEmit.vl:22305`) | `fnTagDecide`, then `fnTagRedecide` |
+| Closure | `(ref $closure)`, the one fat-pointer struct `{env: structref, id: i32, decl: i32}` (`tsClosure`, `emit_sections.vl:5884`) | `call_indirect $fnsig` on `id`; the signature is the call's, not the struct's | the IR builder (`RMakeClo`) |
+| Bundle (D14841, D15144) | an anonymous VL record `{c0, …, ck}`, one closure per signature (`bundleRecordTyOf`, `emit_elab.vl:3974`) | the first `c<k>` whose sealed parameters equal the call's (`bundleFieldOfCall`, `emit_bundle.vl:110`) | elab's bundle facts, mono's pins (`bundle-record-value-2026-11.md`) |
+
+Two facts the design leans on. The closure struct is **signature-free**: every closure, whatever
+its signature, is one heap type, and only the call names a `$fnsig`. And the bundle is already the
+owner's semantics (D3975, 2026-10-15; DECISIONS "A container slot called at several signatures
+holds one instance per signature"): a value called at several signatures holds one instance per
+signature, never a widened join and never one instance picked for both. FNREP keeps that
+semantics and changes who decides it and where.
+
+## 1. The fact, the layout and the moves
+
+### 1.1 Places, classes and S
+
+A **place** is anything that holds a function value in the built IR: a local (binding or
+parameter) of one `IrFn` instance, a module global, a capture cell, a function's result, and the
+three container rows, keyed by row and not by value: a record row's field, a list rep's element,
+a map rep's value. The container rows are context-insensitive by design (DECISIONS 2026-11-16 and
+2026-11-19: "the slot store is context-insensitive"), so every `{f: …}` of one row shares one
+field place.
+
+A **class** is an equivalence class of places under the moves of §3.2. Its **members** are the
+function declarations (top-level, nested or lambda) whose references flow into it. Members are
+declarations, not instances: the instance is chosen per signature (§1.3).
+
+`S(class)` is the set of **call signatures** of every call through any place of the class. A
+signature is a sealed `TyFunc` index with literal-widened parameter types, compared with
+`tySameSealed`: the equality `bundleFieldOfCall` uses today. Not subtyping. S is sorted by
+`cloSigKeys` order so two classes with one S agree on field order. S is closed before layout
+because the IR of every function exists when the pass runs (W1).
+
+A call whose signature is a subtype of a component's (it passes an `i32` where a component takes
+`i32 | null`, say) is a **different element of S**, with its own component and its own member
+instances. It is never a coercion at the call, and never a pick of the nearest component
+(coordinator ruling (i), 2026-11-30).
+
+### 1.2 The rep
+
+`fnRep(class, S)` is one of:
+
+| rep | when | value | `\| null` |
+| --- | --- | --- | --- |
+| `Direct(m)` | one member, no captures, no extern reach | nothing (an `i32` 0 where a slot must exist) | an `i32` 0/1 presence flag |
+| `Tag(m₀…mₙ)` | a closed set of members with no captures | the class's member index, `i32` | niche: `-1` |
+| `Closure` | a member captures, the class reaches an extern, or it is ruled open | `(ref $closure_k)`, k = \|S\| | `ref null` |
+
+The coordinator's statement allows each component of a Bundle its own kind. In practice the
+kind is a fact of the **member set**, which is the class's, not the signature's: whether a member
+captures, and whether the set is closed, does not depend on which signature it is called at. So
+one class has one kind, and S only multiplies the dispatch. That gives the layout below, in which
+a Bundle costs no extra allocation and no extra load per call. A per-component kind is not needed
+by any shape read for this note; if R1's shadow finds a class that wants one (§3.3, column
+`mixed`), it is added then, as a struct of per-kind fields.
+
+### 1.3 Bundle's layout
+
+| kind | \|S\| = 1 | \|S\| = k ≥ 2 |
+| --- | --- | --- |
+| Direct | nothing | nothing; a call at `sᵢ` is `call $m@sᵢ` |
+| Tag | `i32` member index | the same `i32`: one member index serves every signature; a call at `sᵢ` dispatches over `m₀@sᵢ … mₙ@sᵢ` |
+| Closure | `$closure_1 = {env, id₀, decl}`: today's `$closure`, unchanged | `$closure_k = {env: structref, id₀: i32, decl: i32, id₁ … id₍ₖ₋₁₎: i32}` |
+
+`$closure_1` is today's struct, so k = 1 is not a new case, and `$closure_k` extends it by
+appending fields, so it can be declared a WasmGC subtype of it. One heap type per k, not per S: the struct carries ids, and the `$fnsig` is the call's, as today. A struct
+row whose field holds a class of rep `Closure` with k signatures types that field `(ref
+$closure_k)`; a Tag field is `i32`. Layouts are final after the pass, as review §4.1 requires.
+
+The `env` is shared by every component. That requires the instances of one lambda at several
+signatures to read one env struct: the env is keyed by the lifted declaration, not its instance.
+Captures come from the enclosing frame, which is at one instance, so a capture's type does not
+vary with the lambda's own signature. The maker ruling (2026-11-16) already says "environment
+captured once". R1 counts any class where two instances' env types differ (§3.3, column `env`);
+the expected count is 0.
+
+Today's anonymous bundle record (`{c0, …}`) is retired by this layout at R2, along with its row in
+the union (`bundle-map-union-2026-11.md`'s map of bundle records of different signature sets: under
+FNREP every store into one map value row is one class, so the map holds one S, and the union of
+records has nothing to hold).
+
+### 1.4 The moves
+
+- **A reference flows in** (`RFnId`, `RMakeClo`, a named function read as a value). For member m
+  entering a class of rep R and signatures S:
+  - Direct: nothing.
+  - Tag: `i32.const index(m)`.
+  - Closure: `struct.new $closure_k (env, table(m@s₀), decl(m), table(m@s₁), …, table(m@s₍ₖ₋₁₎))`. One
+    allocation, whatever k is.
+
+  This is "a write fills every component": each member's instance at each signature, as the
+  2026-11-19 ruling's "every write into the slot, through any alias, fills every signature".
+
+  **The write path's cost.** `$closure_k` is immutable, so re-pointing a binding (`b = g`) to a
+  new member builds a new value, as today's bundle record does. The allocation is a creation's,
+  not a write's: a copy between two places of the class (`b = a`) is the identity and allocates
+  nothing. For a member with no captures the value is the same every time, so it is a module
+  constant, one immutable global per (member, k), and the creation allocates nothing. Only a
+  capturing member allocates, once per creation, which today's closure also does. Tag and Direct
+  classes never allocate. So whether a class is re-pointed is not the axis that costs; whether its
+  members capture is, and that cost is today's.
+- **Instancing at the class's signatures.** Every pair (m, sᵢ) the checker validated gets an
+  instance `m@sᵢ`, built for the class whether or not today's pipeline would have built it. Today
+  a hole or generic member stored as a tag or baked as a callback is never instanced at its
+  delivery signature, so under all-closure it has none: that is CENSUS's 481 `sig1` losses
+  ("closure value unfixed" 272, generic-as-value 157). So `ir_fnrep` demands the missing
+  instances from mono (INST's substitution once I2 lands), builds their IR, and repeats the
+  unification over the new places until no instance is added (§3.2). The validated set is the
+  checker's: the calls it checked at sᵢ with m among the values its flow says reach them.
+- **The trap stub.** A pair the checker never validated has no instance. Its slot gets
+  `__fnrep_unvalidated_<sig>`, one function per signature, whose body is a bare `unreachable`, so
+  a `--names` trap banner names it (Closure: its table index; Tag: its dispatch arm). It is not a
+  check refusal (#11060), and it prints no message (coordinator ruling (ii), 2026-11-30). Reaching
+  one is a compiler bug: the checker's flow said m never reaches a call at sᵢ, so it never
+  validated the pair, and the coarser class rule put m there anyway. The generator gates a reached
+  stub as clause 1 (§3.4). R1 counts stubs.
+- **A move between two places of one class** (copy, argument to parameter, return to result,
+  field, element or map-value store and load, capture, global read and write, `irConvert`) is the
+  identity. There is no id-to-closure conversion, no holder walk, no delivery position, and no
+  `recFreshConvert*` id arm, because both ends have one rep by construction.
+- **A call** at sᵢ through a place of the class: Direct → `call $m@sᵢ`; Tag → the arm chain over
+  the members at sᵢ, keyed by the member index; Closure → `struct.get $closure_k id_i`, then
+  `call_indirect $fnsig(sᵢ)` with `env`. The index i is static, because S was collected from these
+  calls.
+- **Equality** (`==` on function values, `RClosureEq`): Tag compares indices; Closure compares
+  `env` and `decl`, as today; Direct is the presence flags. Components never enter it.
+- **Leaving the class.** Only an extern, or a place ruled open, has a rep the class does not
+  choose. Such a class is `Closure` (rule above), and an extern's parameter is `$closure_1` at its
+  own signature, so the class's call set includes it and the boundary is the identity when k = 1.
+  A Closure class with k ≥ 2 that reaches an extern projects: at s₀ it is an upcast (the
+  subtype prefix), at any other sᵢ `struct.new $closure_1 (env, id_i, decl)`. That is the one conversion the design keeps, at one place kind.
+
+### 1.5 Cost model
+
+| | today | FNREP |
+| --- | --- | --- |
+| a call through a Closure class | `struct.get id` + `call_indirect` | the same |
+| a call through a Bundle (k ≥ 2) | `struct.get c<i>`, `struct.get id`, `call_indirect` | `struct.get id_i`, `call_indirect`: one load fewer |
+| building a value at k signatures | k closures and a record: k + 1 allocations | one allocation of k + 2 fields; none for a member with no captures (a module constant) |
+| Tag and Direct | as today | as today |
+| module | | one stub function per signature that needs one, and the instances `m@sᵢ` mono already builds |
+
+So the one cost FNREP adds is precision. Unification is coarser than today's per-site decision.
+A set that today is Tag or Direct at a site becomes Closure when its class meets a capture or an
+extern, and so pays an allocation and a `call_indirect` for a direct call. That price is measured
+by R1 (column `demote`) before any lowering moves, then per R2 step on self-compile L2 fuel and
+`bench/algorithms/lambda-hot`. The compiler holds few function values (codegen-architecture.md:
+"no closures in hot paths"), so L2 should move little; `lambda-hot` is the sensitive reading.
+Restoring a demoted class to Tag or Direct is later work, an optimization graded by fuel, never a
+capability: Closure is a correct rep for every class.
+
+### 1.6 Union unboxing (lane COV-IS)
+
+COV-IS's built design keeps every union at `(ref null $uBox)`: an id-carrying record subtypes the
+tag-only `$uBox` root, and every other payload sits in `$uBoxP`
+([union-unboxing-design-2026-11.md](union-unboxing-design-2026-11.md) §3, "Built differently").
+A function arm is a non-record arm, so:
+
+- A Closure class's value in a union is a payload in `$uBoxP`, as a closure is today. The arm's
+  box tag (`cloSigSlotTag`'s band) is keyed by the **class's** S, not one signature, since `is`
+  tests the arm's type and the value's rep is the class's.
+- A Tag or Direct class's value in a union boxes its `i32` as an `i32` payload does.
+- `$closure_k` does not subtype `$uBox` and carries no variant id. Making it a direct subtype
+  (saving the payload box) is possible later, with the same field-0 discipline records follow, and
+  it is not part of R2.
+- `F | null` is not a union box in any rep (§1.2's null column), so FNREP retires the `i32 | null`
+  box that `RTagClo.tcBox` and `RCloTag.ckBox` carry today.
+
+No change to COV-IS's ids, layouts or steps is needed. The two touch at one fact: the union arm's
+signature key for a function arm becomes a class key. That is R2b's (fields), since a union arm is
+a field of the box.
+
+## 2. Hidden deciders
+
+Read at `296145af` by a code survey; the `ftCommit` channels are CENSUS's finding, and the 36
+P3 programs will be attributed to a channel by its `ftCommit`-no-op build (pending, CENSUS). A
+decider is anything that chooses id, closure, bundle or direct for a place. "Re-derives" means it
+decides without asking the canonical query, `fnSetRep` / `fnTagTyIsTagged`
+(`check_fn_tag_facts.vl:23`, `:28`), the only readers of `fnTagged`.
+
+The canonical query is read at about 111 `fnTagTyIsTagged` sites and 76 `fnTagSetIsTagged` sites
+(grep, definitions excluded). Under FNREP every one becomes `fnRep(class)` or goes.
+
+### 2.1 The tag decision and its five write channels
+
+`fnTagDecide` (`check_fn_tag.vl:427`) decides through `ftTry`, `ftPlan`, `ftApply` and
+`ftCommit` (`:1313`). `ftCommit` writes storage through `fnTagged` and five more channels:
+
+| channel | written by | read by | deleted at |
+| --- | --- | --- | --- |
+| `fnTagged` | `fnTagMark` (`check_elab_cap.vl:5246`) | `fnSetRep`, then ~187 sites as above | R4 (its last reader goes at R2d) |
+| `fnTagRet` | `fnTagRetMark` (`check_elab_cap.vl:5283`) | `fnTagRetIsTagged` at `check_elab_cap.vl:1115`, `emit_classify.vl:15341`, `emit_mono.vl:10354`, `:24594` | R2a: a result is a call-boundary place |
+| `fnTagBind` | `fnTagBindNote` (`:5199`) | `fnTagBindHolds` (`emit_classify.vl:4335`), `fnTagBindReadSet` (`emit_mono.vl:14473`, `:14824`) | R2a for uncaptured locals; R2d for cells |
+| response re-typing | `nodeTySetGrow(resp, respTy)` in `ftCommit` | every reader of the node's type | R4. The type stops carrying storage, so the re-type has nothing to write |
+| `fnTagArms*` | `ftBuildArms` (`:2298`), `ftBuildArmsAt` (`:2310`), `ftBuildValueArms` (`:1574`) | `fnTagArmsAt` (`check_elab_cap.vl:5136`), 16 reads in check_elab_cap, check_fn_tag, emit_mono and wasmEmit | R2a. The arms of a Tag class are its members at each call's signature, computed by the pass |
+| `ftLeafTys` | `ftCommit` | guarded, not a decider (CENSUS) | R4, with its writer |
+
+Side writers in the same decision: `fnTagHeldNote` (`check_elab_cap.vl:4632`, a held list or `let`
+written as an i32 list); `fnCloCoerceNote` and `fnCloCoerceSetNote` (`check_core_state.vl:1399`,
+`:1412`: a tagged one-member set delivered to a closed type as its member's closure);
+`fnTagEtaWant` (`check_fn_tag.vl:741`). They all go at R2 when their place kind flips: a
+one-member class is Direct or Tag by §1.2, with no coercion. `fnTagDecide` never makes a
+singleton Direct (it tries singletons in a second pass, `:498`–`:664`, and may tag them).
+
+### 2.2 The late decision
+
+| decider | reads | writes | deleted at |
+| --- | --- | --- | --- |
+| `fnTagRedecide` (`check_fn_tag.vl:793`) | `fnTagDecide` with `ftLate` | the tag facts again; `ftNeverTag`; return codes 0/1/10/20/40 | R3 |
+| `elabPrepare` round loop (`emit_sections.vl:4948`, `ELAB_TAG_ROUNDS = 16` at `:4943`) | `elabMintFacts() > 0` | reruns `fnTagRedecide` | R3 |
+| `elabMintFacts` / `elabMintFactsPass` (`emit_elab.vl:5504`, `:5532`) and 15 more `elabMint*` (17 in all, all in emit_elab.vl) | the elaboration's instances | `mint*Note` facts (13 in `check_mint.vl`): return (`mintRetNote`), parameter forwards (`mintParamFwdNote`), parameter sets and seeds, call facts (`mintFactNote`), stores (`mintAliasNote`, `mintStoreNote`); plus `mintLamClosedNote` from `elabEnqueueAt` | R3. Their readers are almost all in `check_fn_tag.vl`; `mintCallSoleSet` is also read in emit_mono (3) and `wasmEmit.vl:22209`, `mintSeedWideOfParam` in `check_inst_keys` |
+| `elabSetRepKeysCheck`, `elabBuiltFieldTagged`, `elabSlotBundleFacts` (after the loop, `emit_sections.vl:4998`–`:5026`) | the settled tags | rep keys, field tags, slot bundles | R3, R2b (field tags), R2c (slot bundles) |
+
+### 2.3 The bundle deciders (re-derive from the AST)
+
+None of these asks the tag query, except `elabCallBundleSigsFrom` (`emit_elab.vl:12022`) and
+`elabCallRecord` (`:10586`). Under FNREP a bundle is a class with |S| ≥ 2 and nothing else.
+
+| decider | reads | writes | deleted at |
+| --- | --- | --- | --- |
+| `elabBundleSigNote` (`emit_elab.vl:11942`) | member kinds, `elabNestedInClosed`, `elabBundledBeside` (a scan of every set); assumes "a set holding a nested fn is no tagged set's" | `elabBundleSigs`, `elabLamSigs` | R2a |
+| `elabCallBundleSigsFrom` (`:12005`), `elabArgRepFrom` (`:13759`), `monoMakeInstanceParams` (`emit_mono.vl:8836`) → `bundleParamNote` | `elabBundleSigs`, `elabDeliveredBundleSigs` | a parameter's bundle signatures and rep | R2a |
+| `elabReturnedBundleSigs` (`:10565`), `elabHolderRecordNote` / `elabHolderRecordWith` (`:9974`, `:9984`, D15144) | `elabBundleSigs`, read counts | `elabHolderRecs`, read by `holderRecordSigs` (`emit_classify.vl:3208`), `letCellKindGo` (`:3408`), `holderCallSigs` (`wasmEmit.vl:23705`) | R2a (results, locals), R2d (cells) |
+| `elabMakerLamRecord` (`:10682`, the maker record, family C), `elabFnValueAt` (`:10717`) | `elabMakerRetLam`, `elabMakerCallsSigs`, the AST | `elabMakerLams`, `elabLamProducers`; ir_build's `deliver` (`:12212`, `:12230`) builds the record | R2a |
+| `bundleRecordTyOf` (`emit_elab.vl:3974`) | signature lists | the record type; 16 callers in emit_elab, emit_mono, ir_build | R2d, with its last caller |
+
+### 2.4 Direct, decided outside the tag fact
+
+| decider | reads | writes | deleted at |
+| --- | --- | --- | --- |
+| `monoSpecializableCallbackName` (`emit_mono.vl:22959`) via `monoDeclIsAssigned` (`:18011`) | plain `=` writes, `exprIsClosure`, capture count | a Direct callback bake, or `call_ref` | R2a. The bake stays as an optimization over a `Direct` class (review §4.1), keyed by the class, not by `exprIsClosure` |
+| `constLambdaPos` / `callRhs` (`ir_build.vl:8097`, `:8003`) | the AST: a `const` lambda with no captures and full annotations | a direct call | R2a. Correct today only because the pre-path tag dispatch runs first (an order dependence) |
+| `elabSpecArgDecl` / `elabSpecDemand` (`elab_fn_id.vl:533`, `:547`) | the identity set; a singleton is Direct | `idSpecKeys` | R2a; canonical today |
+| `ikStorageRows` (`check_inst_keys.vl:597`) | member count; reports "direct" for one member even when tagged | a diagnostic | R4 |
+
+### 2.5 The IR's readers that decide from the rep
+
+These infer id or closure from the rep's shape: `i32` against `RClosure`. `rtGo`'s `TyFunc` arm
+(`emit_rep.vl:5300`) derives that shape from `fnTagTyIsTagged`. So these are correct only while
+every rep is minted after the final decision. That is the hidden-decider class the 36 P3
+programs are expected to sit in, pending CENSUS's attribution.
+
+| decider | reads | writes | deleted at |
+| --- | --- | --- | --- |
+| `convertKindOf` → `tagCrossOf` / `tagCrossTakes` (`ir_build.vl:23260`, `:23293`, `:23318`) | `repPrim == "i32"` vs `RClosure`; `tagSetTyPast` (`wasmEmit.vl:2271`) checks only that a set exists | `CONVERT_TAGCLO` / `CONVERT_CLOTAG` → `RTagClo` / `RCloTag`, lowered at `ir_lower.vl:2281`, `:2317` | R2d. A move inside a class is the identity (§1.4) |
+| `recFreshConvert` / `recFreshConvertAt` (`ir_build.vl:23101`, `:23143`; 3 + 4 call sites) | `ftValueConvertKind` (`check_fn_tag.vl:1468`), row layouts | a field-by-field copy through `irConvert`, so its id arms are the TAGCLO ones above | R2b (fields), R2c (elements) |
+| `recCopyCrossesTag` (`emit_plan_coerce.vl:369`), `boxRecordIsTagSet` (`:147`) | `idRep(fr)` vs `RClosure`; `rdKind == "i32"` | routes to `recFreshConvertAt`; a nullable `i32` union | R2b |
+| `tagCallee` (`ir_build.vl:17114`) | a variable's, capture's or global's rep against `exprRepOf`; an `Index` planned as `RClosure` read at i32 (`:17178`) | the callee read as an id | R2a–R2d, per the place kind it reads |
+| `tagBoxReady` (`ir_build.vl:17070`) | `tagValueIds`; excludes a singleton (`ids.length < 2`, `:17077`), unlike `fnTagDecide` | `tagBoxDispatch` | R2d (the `i32 \| null` box goes, §1.2) |
+| `exprPrePathWhy` (`wasmEmit.vl:19259`), `taggedNameCloValue` (`ir_build.vl:22963`) | `fnTagArmsAt`; `exprTypedTagId` plus a leaf check | the pre-path tag dispatch; a tagged name read as a closure | R2a; R2d |
+| `repIdGo`'s `TyFunc` arm (`emit_rep.vl:1786`) | `fnTagTyIsTagged` in mode `mv` only; other modes key a tagged function by its spelling (unverified) | the rep hash key | R4. Flagged for R1: a key that disagrees with the rep is a hidden decider if it is real |
+
+Also read and canonical, so not deciders: `exprIsClosure`, `ifExprRefKind`, `nicheReadRefOf`,
+`blockTailIsClosure`, `fnHandsBackTaggedParam`, `letHeldTyOf` (emit_classify.vl);
+`callRefSplitKind` / `closureCallSetSplits`. Each becomes a `fnRep` read at the step that flips its
+place kind. `fnTagChoiceOfTy` (`check_elab_cap.vl:3912`) requires two or more members, a third
+singleton rule beside `tagBoxReady` and `fnTagDecide`.
+
+### 2.6 The eta adapters
+
+`fvaAdapt` (`check_assignable.vl:6448`) and 121 more `fva*` functions (96 in check_assignable.vl;
+the rest in check_ty_relate, check_annot_resolve, check_core_state, check_fn_tag_facts and five
+single files). Eligibility is re-derived from member count and the AST (two or more named,
+non-generic members); the build is gated by `fnTagEtaAt`, which `fnTagDecide` fills. An adapter
+exists to deliver a tagged set where a closure is wanted. Under FNREP both ends of that move are
+one class, so it has nothing to adapt. Deleted at R2d, with the last `RTagClo`.
+
+### 2.7 What each step deletes
+
+| step | deletes |
+| --- | --- |
+| R1 | nothing (shadow) |
+| R2a | `fnTagRet`, `fnTagArms*` and `fnTagBind` for uncaptured locals; the parameter and returned bundle deciders; `constLambdaPos`'s own Direct rule; the callback bake's `exprIsClosure` key |
+| R2b | `recCopyCrossesTag`, `boxRecordIsTagSet`, `recFreshConvert*`'s field arms, `elabBuiltFieldTagged` |
+| R2c | `recFreshConvert*`'s element arms, `elabSlotBundleFacts`, the map bundle union |
+| R2d | `tagCrossOf` / `tagCrossTakes` and the TAGCLO/CLOTAG convert kinds, `tagBoxReady`, the `fva*` adapters, `bundleRecordTyOf`, `fnTagBind`'s cell half, `monoCell*`'s storage arms |
+| R3 | `fnTagRedecide`, the 16-round loop, the 17 `elabMint*`, the 13 `mint*Note`, `late-tags-baseline.txt` |
+| R4 | `fnTagDecide`'s storage half, `fnTagged` and `fnTagMark`, the response re-typing, `ftLeafTys`, `ikStorageRows` |
+
+## 3. R1: the shadow
+
+### 3.1 Where it runs
+
+`ir_fnrep` runs once, after W1's build-all and before lower-all (lane 1, COV-START). Before W1,
+`claimFn` (`ir_build.vl:1292`) builds then lowers each function in turn, so no point in the build
+holds every function's IR, and the analysis has nothing to run over. R1 lands after W1 merges.
+It is a read-only pass: it reads the IR, writes its own tables, and changes no byte of the output.
+
+### 3.2 The unification
+
+Union-find over places, with lazy call edges (a Steensgaard-style flow analysis; near-linear):
+
+1. **Seed.** Each `RFnId` and `RMakeClo` adds its declaration to the members of its place's class.
+2. **Moves** join two places: a copy or `let` initialiser; an argument with the parameter of a
+   direct callee's instance; a `return` with its function's result, and that result with each of
+   its direct calls; a store and a load of one field, element or map-value row; a capture with its
+   cell; a global's writes with its reads; every `irConvert` and eta adapter, both ends.
+3. **Calls through a value.** A call at signature s through a place adds s to its class's S and
+   records itself on the class as pending. Each member m of the class, at s, joins its parameter
+   places with the call's arguments and its result place with the call's result. When a member
+   joins later, it is joined with every pending call; when two classes merge, the members and
+   pending calls merge. The fixpoint is reached when no join happens, and it terminates because
+   joins only merge.
+4. **Rep.** Per §1.2, from the class's members, captures and extern reach.
+
+`m@s` for step 3 is the instance of that pair. Where the checker validated the pair and no
+instance exists, the pass demands one (§1.4), builds its IR, seeds its places, and continues: the
+outer loop ends when a round adds no instance. It terminates because the pairs are drawn from a
+finite set, members × S, and S only grows from calls the checker typed. Where the checker did not
+validate the pair, it is a stub (§1.4), recorded and not joined, since a stub has no parameters to
+receive anything. R1 prints the demanded instances (column `inst`) and builds none of them into
+the output; R2a is the first step that does.
+
+### 3.3 What it prints
+
+Under `VL_FNREP_SHADOW=1`, one line per class with at least one call through a value or one
+container place, then a summary:
+
+```
+fnrep class 12 places=param:3,field:1 members=lap.$0,inc S=[(i32)=>i32,(f64)=>f64] rep=closure k=2 stubs=1 today=tag:2,closure:1 verdict=sig2,mixed-today
+fnrep summary classes=… direct=… tag=… closure=… bundle=… stubs=… demote=… promote=… lost=… env=… mixed=…
+```
+
+`today` reads each place's storage as today's compiler decides it: `fnTagged` on the place's set
+for Tag, the bake for Direct, else Closure. The verdict columns:
+
+| column | meaning | gate |
+| --- | --- | --- |
+| `lost` | a place today stores as Tag, and its set lacks a member that flows into its class | **0 outside filed rows.** Each one is a lost write (the generator's lost-write family, filed on `cov-clos-fngen`), a clause-1 candidate, reported to the coordinator with its program |
+| `mixed-today` | one class whose places today take two storages, joined by a conversion | counted; each is a conversion R2 deletes |
+| `sig2` | \|S\| ≥ 2 | counted; compared with P3's 559 |
+| `demote` | today Tag or Direct, class Closure | counted; it is the fuel price |
+| `promote` | today Closure, class Tag or Direct | counted |
+| `inst` | validated member/signature pairs with no instance today | counted; compared with P3's 481 `sig1` losses |
+| `stubs` | unvalidated member/signature pairs | counted per class |
+| `env` | two instances of one lambda with different env types | expected 0; a nonzero count is a design question for the coordinator before R2 |
+| `mixed` | a class that would want different kinds per signature | expected 0; see §1.2 |
+
+R1's acceptance (review §5.1): the output is identical with the flag off and on; `lost` is 0 on
+the corpus, `tests/cases` and self outside rows already filed; the summary is reported on self
+and on the corpus.
+
+### 3.4 Grading against the generator
+
+The generator (lane 8's `scripts/oracle/gen_fnval.ts`, design
+`refactor-notes/2026-11-30-fnval-generator-design.md` on `cov-clos-fngen`) is the acceptance set
+for R1 and R2 (#11060). For R1, run the shadow over the full filtered product (21,910 tuples,
+about 187 CPU-s per #11060) and join each tuple's oracle verdict with its classes' lines:
+
+- Every failing tuple (303 on master `62747f910`: 132 wrong values, 144 indirect-call traps, 27
+  invalid modules) has at least one class line with `lost`, `mixed-today` or `sig2`, or is listed
+  as **residue**: a failure the class rule does not explain. Residue is not a storage defect, it is
+  P3's residue list's sibling (#11060), and it goes to L2 or INST.
+- Every passing tuple has `lost` = 0.
+- The generator's `consumer = never called` axis is the stub axis: a stub never runs in any tuple
+  the oracle runs.
+
+The report is by axis tuple (holder, delivery, consumer, member kind), with `sig2` separate, so R2's
+steps can each name the tuples they own.
+
+## 4. R2: staging
+
+R2 makes lowering read `fnRep(class, S)` and the builder emit an abstract `RFn(sig)` that decides
+nothing. It flips one **place kind** per PR, in the review's order: reader, then producer, so the
+one-layout attempt of 2026-11-29 (22 cases and 230 classes lost by changing a producer before its
+readers) is not repeated.
+
+**Bundle is lowered at every step.** A step that flips a place kind lowers `$closure_k` and the
+Tag dispatch at k ≥ 2 for that kind in the same PR. No step ever lowers a `sig2` class at a
+one-signature closure: under P3's all-closure variant, one-signature closures standing in for tags
+gave 688 new indirect-call traps, every one `sig2` (CENSUS, interim). A class with |S| ≥ 2 whose
+places are of a flipped kind but whose Bundle lowering is incomplete for one of them stays on
+today's storage; the PR's shadow line names it.
+
+**Instances are built at every step.** The step that flips a class builds the instances §1.4
+demands for it. Without them a hole or generic member has no code at the class's signature even
+when |S| = 1: P3's 481 `sig1` losses.
+
+**The boundary rule.** A step flips only the classes **all of whose places** are of kinds flipped
+so far. Any other class keeps today's storage untouched. So no step needs a converter between a
+flipped place and an unflipped one, and no step adds an arm under P1. The cost is that a class
+touching a cell waits for R2d. Each step's acceptance set is therefore the tuples and tests whose
+classes become closed at that step.
+
+| step | flips | acceptance set | retires when its last class flips |
+| --- | --- | --- | --- |
+| **R2a parameters** | call-boundary places: parameters, results, and local bindings that are not captured | P3's `sig2` tests whose classes are call-boundary only; gen_fnval holder ∈ {param, copy, local}, delivery ∈ {direct, binding, return, handed on}; D17933, D17941, D18011, D18039 re-graded | the parameter bundle facts (`elabCallBundleSigs`, `monoBundlePin`, `bundleSigsOfParam`, `emitBundleCall`), mono's callback bake for a non-Direct class |
+| **R2b fields** | record field rows, including a union box's function arm | P3's field rows; holder = field (one, two, nested); `distilled/named/` d3204 | the field arms of `recFreshConvert*`, `elabSlotRecordNote`, the returned-record member pick |
+| **R2c elements** | list element and map value rows | P3's element and map rows; holder = elem, delivery ∈ {index, `for`-in}, and map values; d17997's set | `elabMakerSlotSigs`, the bundle-map union (D17106, D17573), the element arms of `recFreshConvert*` |
+| **R2d cells** | capture cells and module globals | P3's capture rows; holder = modlet, and any holder with write ∈ {from a capturing closure, nested two deep}; D18030, D18034–D18036, D18041 | `monoCell*` storage arms, `elabResScanSlots`, the `fva*` adapters, the remaining `RTagClo`/`RCloTag` arms |
+
+Three acceptance sets are explicit and split across the steps by holder, from CENSUS's final
+run (holder × consumer):
+
+- **the 688 `sig2` traps** of P3's all-closure generator variant: each must AGREE at the step that
+  owns its holder;
+- **the 481 `sig1` losses** (272 closure value unfixed, 157 generic-as-value, and 52 in neither message): the same;
+- **P3's 559 `sig2` `tests/cases`** files and its 136 named closure-path gaps.
+
+CENSUS's interim variant-1 losses per generator holder (losses / cells) show where the weight
+sits: module `let` 1,672 / 7,896; local 406 / 1,827; parameter 233 / 2,814; element 71 / 2,814;
+copy 70 / 2,814; field 31 / 2,814. Module `let` is the largest and is a cell (R2d), so it lands
+last in the review's order. If the coordinator wants the weight earlier, globals can move to R2a
+as a place kind of their own: a global is a place with no capture, and its class flips under the
+boundary rule like a parameter's.
+
+Every step, per CLAUDE.md and review §7: `regress.vl` with 0 `runs → not-runs`; the generator's
+tuples the step owns all AGREE, and no other tuple moves from AGREE; the step's named sets; the
+P3 `tests/cases` rows the step owns run; self-compile L2 within +1% of the base, or a ledger line
+naming the demoted classes; `bench/algorithms/lambda-hot` reported. The
+[review's parked rows](soundness-architecture-review-2026-11-30.md#6-row-policy) for R2 are
+re-graded at the step that closes their class, by `check-filed-witnesses.vl --strict`.
+
+P3's 136 named closure-path lowering gaps are fixed **before** the step whose classes reach them,
+since flipping a class to Closure meets exactly those gaps (review §7). They are listed by the place
+kind they sit in, from CENSUS's run, and each is one closure-path fix in the lowering, not an FNREP
+arm. The 28 tag-specific expectations in `tests/cases` are rewritten at the step that changes them,
+each named in that PR.
+
+R3 (delete the late decision) and R4 (delete the check's storage decision) follow R2d, as the
+review orders them. §2's last column names which deciders each deletes.
