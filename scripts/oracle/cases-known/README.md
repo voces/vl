@@ -15,3 +15,14 @@ oracle's fault message holds) and confirmed by a one-line probe before its famil
 | family | what VL does that the oracle does not | VL follows | probe |
 |---|---|---|---|
 | `generic-function-value-typed-by-destination` | a generic function stored at a function-typed destination is instantiated at the destination's types, so `T` is `i64` under `(x: i64) => i64` | D16410 | `function id<T>(x: T): T { return x + 2147483647 }`, `const f: (x: i64) => i64 = id`, `print(f(1))` |
+
+## Scope: what the oracle skips on purpose
+
+Coordinator ruling, 2026-11-30: the low-level intrinsics (`__load_*`, `__store_*`, `__splat_*`,
+`__array_new_default__` and their kin), `flat`, and atomics are out of the oracle's scope. They
+spell wasm-level memory and lane semantics, and the oracle exists to state the language's meaning
+above that level; a case that needs them stays SKIP. Every other SKIP reason is coverage still to
+add, in the coordinator's order: builtin methods and parser gaps, then the language features
+(intersection types, labelled blocks, `is` on a type parameter, `break` with a value), then the
+std modules, then a multi-file harness once its cost is measured. A newly run case that disagrees
+is triaged; where the compiler is wrong it is a clause-1 row, and its pin is never moved to fit.
