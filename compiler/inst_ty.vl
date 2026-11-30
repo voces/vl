@@ -1,0 +1,84 @@
+// `inst_ty.vl` — one reader of a node's type at an elaboration instance (INST I1): `tyAt`. It answers
+// from today's three producers in a fixed order, each a named arm the substitution reader (I2)
+// shrinks: the elaboration's record at the instance, the record of a mono frame the instance keys,
+// and the checked column. No reader calls it yet; `inst_ty_census.vl` grades it against them.
+
+import { nodeTyFrameAnswers, nodeTyIxIn } from "./check_node_tys"
+import { nodeSrc } from "./symbols"
+import { elabNodeTys } from "./emit_elab"
+
+// The producer `tyAtArm` names: the elaboration's record, a mono frame's record, the column.
+export const TYAT_ELAB = 0
+export const TYAT_FRAME = 1
+export const TYAT_COLUMN = 2
+
+// The mono frames each instance keys, as a pass that walks them notes each (`tyAtFrameNote`).
+let tyAtFrames: {[i32]: i32[]} = Map()
+
+// Node `ix`'s type at instance `inst` (an elaboration key, -1 for none): the answer of the arm
+// `tyAtArm` names. The elaboration's record is returned as its own row, never an equal copy.
+export function tyAt(ix: i32, inst: i32): i32 {
+  const a = tyAtArm(ix, inst)
+  if a == TYAT_ELAB { return tyAtElab(ix, inst) }
+  if a == TYAT_FRAME { return tyAtFrame(ix, inst) }
+  return tyAtColumn(ix)
+}
+
+// Which producer answers node `ix` at instance `inst`: the first of the elaboration's record, a
+// frame's record and the column that holds one.
+export function tyAtArm(ix: i32, inst: i32): i32 {
+  if inst >= 0 && tyAtElab(ix, inst) >= 0 { return TYAT_ELAB }
+  if inst >= 0 && tyAtFrameOf(ix, inst) >= 0 { return TYAT_FRAME }
+  return TYAT_COLUMN
+}
+
+// The elaboration's record of node `ix` at instance `inst`, at the node or the template node a
+// clone copies; -1 for none.
+function tyAtElab(ix: i32, inst: i32): i32 {
+  const own = tyAtRec(ix, inst)
+  if own >= 0 { return own }
+  const src = nodeSrc.get(ix) ?? -1
+  return if src >= 0 { tyAtRec(src, inst) } else { -1 }
+}
+
+function tyAtRec(x: i32, inst: i32): i32 {
+  const ps = elabNodeTys.get(x) ?? []
+  let i = 0
+  while i + 1 < ps.length {
+    if ps[i] == inst { return ps[i + 1] }
+    i = i + 2
+  }
+  return -1
+}
+
+// The record of the first mono frame instance `inst` keys that answers node `ix`.
+function tyAtFrame(ix: i32, inst: i32): i32 {
+  const fe = tyAtFrameOf(ix, inst)
+  return if fe >= 0 { nodeTyIxIn(ix, fe) } else { -1 }
+}
+
+// The first frame instance `inst` keys whose record answers node `ix`, or -1.
+function tyAtFrameOf(ix: i32, inst: i32): i32 {
+  for fe in tyAtFrames.get(inst) ?? [] {
+    if nodeTyFrameAnswers(ix, fe) { return fe }
+  }
+  return -1
+}
+
+// Notes mono frame `fe` as one instance `inst` keys.
+export function tyAtFrameNote(inst: i32, fe: i32) {
+  if inst < 0 || fe < 0 { return 0 }
+  const fs = tyAtFrames.get(inst) ?? []
+  fs.push(fe)
+  tyAtFrames[inst] = fs
+  return 0
+}
+
+// Drops the frames noted, for the next compile's.
+export function tyAtReset() {
+  tyAtFrames = Map()
+  return 0
+}
+
+// The checked column's type of node `ix`, with no frame.
+function tyAtColumn(ix: i32): i32 { return nodeTyIxIn(ix, -1) }
