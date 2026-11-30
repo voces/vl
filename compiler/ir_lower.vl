@@ -1673,18 +1673,31 @@ function retPassedVar(r: Rhs): i32 {
 let lwStackStmtAt: boolean[] = []
 // Whether the node being lowered is in such a statement.
 let lwStackStmt = false
+// By node, the first node of its outermost statement; the statements escalated after a stack
+// value was read out of order, whose staging node keeps the stack path through its bodies; and
+// whether a try escalated one.
+let lwOuterRunOf: i32[] = []
+let lwFullRuns: {[i32]: boolean} = Map()
+let lwFullFresh = false
+// The node being lowered.
+let lwCurNode = -1
 
 // Marks each node of `f` whose statement holds a staging node (`stagesLeads`), nested bodies
 // included.
 function markStackStmts(f: IrFn) {
   lwStackStmtAt = []
-  for _n in f.irNodes { lwStackStmtAt.push(false) }
-  return markRuns(f, f.irBody, false)
+  lwOuterRunOf = []
+  for _n in f.irNodes {
+    lwStackStmtAt.push(false)
+    lwOuterRunOf.push(-1)
+  }
+  return markRuns(f, f.irBody, false, -1)
 }
 
 // Marks body `b` statement by statement: a run from a node where a statement span opens to that
-// span's last node, staged when `inherit` or any node in it (or below it) stages.
-function markRuns(f: IrFn, b: i32[], inherit: boolean) {
+// span's last node. Its nodes up to its first staging node keep the stack path, and through that
+// node's bodies too where its outermost statement `outer` was escalated (`lwFullRuns`).
+function markRuns(f: IrFn, b: i32[], inherit: boolean, outer: i32) {
   let i = 0
   while i < b.length {
     let j = i
@@ -1694,15 +1707,19 @@ function markRuns(f: IrFn, b: i32[], inherit: boolean) {
       while k < b.length && b[k] != last { k = k + 1 }
       if k < b.length && k > j { j = k }
     }
-    let staged = inherit
+    const run = if outer >= 0 { outer } else { b[i] }
+    const full = lwFullRuns.has(run)
+    let stop = -1
     let x = i
-    while x <= j && !staged {
-      staged = stagesDeep(f, b[x])
+    while x <= j && stop < 0 {
+      if stagesDeep(f, b[x]) { stop = x }
       x = x + 1
     }
     x = i
     while x <= j {
-      markDeep(f, b[x], staged)
+      const deep = inherit || stop >= 0 && (x < stop || full && x == stop)
+      markDeep(f, b[x], deep, run)
+      if x == stop && b[x] < lwStackStmtAt.length { lwStackStmtAt[b[x]] = true }
       x = x + 1
     }
     i = j + 1
@@ -1725,31 +1742,36 @@ function stagesDeep(f: IrFn, id: i32): boolean {
   return false
 }
 
-// Marks node `id` and the nodes it holds: all staged when `staged`, else each held body by its
-// own statements.
-function markDeep(f: IrFn, id: i32, staged: boolean) {
+// Marks node `id` and the nodes it holds, all of statement `run`: all staged when `staged`, else
+// each held body by its own statements.
+function markDeep(f: IrFn, id: i32, staged: boolean, run: i32) {
   if id < 0 || id >= lwStackStmtAt.length { return 0 }
   lwStackStmtAt[id] = staged
+  lwOuterRunOf[id] = run
   const bodies: i32[][] = []
   const pos: i32[] = []
   irPushBodies(f, id, bodies, pos)
-  for bd in bodies { markRuns(f, bd, staged) }
+  for bd in bodies { markRuns(f, bd, staged, run) }
   return 0
 }
 
-// Whether node `n` stages the temps pending below what it writes (`stageLeadOf`): an `if`, a `??`
-// box, an int switch, an arm site, a stash or stage effect, a store with lead operands.
+// Whether node `n` stages the temps pending below its value (`stageLeadOf`): a valued `if` or a
+// `??` box.
 function stagesLeads(n: IrNode): boolean {
-  if n is SIf || n is SCoalBox || n is SIntSwitch || n is SArmSite {
-    return true
-  }
-  if n is SEffect && stagingEffect(n.efRhs) { return true }
-  return storeLeadOpnds(n, -1).length > 0
+  return n is SIf && n.siOut >= 0 || n is SCoalBox
 }
 
-// Whether effect right-hand side `r` stages the temps pending below it.
-function stagingEffect(r: Rhs): boolean {
-  return r is RTagStash || r is RUnionStage || r is RStashSet
+// Escalates the outermost statement of the node being lowered (`lwFullRuns`) for the next try.
+function escalateRun() {
+  if !IR_TEMPS_AS_LOCALS || lwCurNode < 0 || lwCurNode >= lwOuterRunOf.length {
+    return 0
+  }
+  const r = lwOuterRunOf[lwCurNode]
+  if r >= 0 && !lwFullRuns.has(r) {
+    lwFullRuns[r] = true
+    lwFullFresh = true
+  }
+  return 0
 }
 
 // Whether a try left temps a legacy tail re-derived that no earlier try kept; each is marked kept
@@ -1762,6 +1784,10 @@ function tempsRetry(): boolean {
     lwTempKept[v] = true
   }
   lwTempSkipped = []
+  if lwFullFresh {
+    fresh = true
+    lwFullFresh = false
+  }
   return fresh
 }
 
@@ -2180,7 +2206,10 @@ export function irLOpnd(o: Opnd) {
       const v = o.ov
       if v >= 0 && v < lwStackVal.length && lwStackVal[v] {
         if !takeUse(v) { return irLMiss("non-stack temp: used twice") }
-        if !liveTake(v) { return irLMiss("stack value read out of order") }
+        if !liveTake(v) {
+          escalateRun()
+          return irLMiss("stack value read out of order")
+        }
         lwSeq.push(v)
         return 0
       }
@@ -7001,6 +7030,7 @@ function body(b0: i32[], tail0: boolean, out0: i32, keepTop: boolean): i32[] {
       if !(i > 0 && callReturns(b, i - 1)) {
         const tl = ft[top] && i == b.length - 1 || callReturns(b, i)
         lwStackStmt = id < lwStackStmtAt.length && lwStackStmtAt[id]
+        lwCurNode = id
         const k = ifOpen(id, pending, tl)
         if k == IF_NOT {
           node(id, pending, tl, if i == b.length - 1 { fo[top] } else { -1 })
@@ -9070,6 +9100,7 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwTempBuilt = []
   lwTempLeft = []
   lwStackStmt = false
+  lwCurNode = -1
   lwVarHeaps = []
   lwRepHeaps = Map()
   lwSlotHeaps = []
@@ -9388,12 +9419,15 @@ export function irLowerClaim(
   if gTestClaimRefusal == 1 {
     emitFail("emitProgram: test claim refusal before the body")
   }
+  lwFullRuns = Map()
+  lwFullFresh = false
   if IR_TEMPS_AS_LOCALS {
     keepTailCallTemps(f)
     markStackStmts(f)
   }
   let got = entry(f, ctx)
   while tempsRetry() {
+    if IR_TEMPS_AS_LOCALS { markStackStmts(f) }
     while dfeCallee.length > callees0 { dfeCallee.pop() }
     fbResetLazyFrame()
     got = entry(f, ctx)
