@@ -1425,6 +1425,8 @@ export class Interp {
       }
       case "index": {
         const o = this.eval(e.e, env, null);
+        // A record carrying a `"[]"` field is indexed by calling it.
+        if (o instanceof Rec && o.f.get("[]") instanceof Fn) return this.callValue(o.f.get("[]")!, [{ name: null, e: e.i }], env, 0);
         const opFns = env.lookupFns("[]");
         if (opFns) return this.callFn(this.pickOverload(opFns, o, env), [{ name: null, v: o, e: null }, { name: null, v: null, e: e.i }], env, 0);
         if (o instanceof VMap) {
@@ -1903,6 +1905,7 @@ export class Interp {
     }
     if (t.k === "index") {
       const o = this.eval(t.e, env, null);
+      if (o instanceof Rec && o.f.get("[]=") instanceof Fn) { this.apply(o.f.get("[]=")!, [this.eval(t.i, env, null), v]); return; }
       const opFns = env.lookupFns("[]=");
       if (opFns) { this.callFn(this.pickOverload(opFns, o, env), [{ name: null, v: o, e: null }, { name: null, v: null, e: t.i }, { name: null, v, e: null }], env, 0); return; }
       if (o instanceof VMap) {
