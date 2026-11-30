@@ -1,4 +1,4 @@
-// The oracle over `tests/cases`: each single-file `@run` case is interpreted and compared with its
+// The oracle over `tests/cases`: each `@run` case (a multi-file one from its `entry.vl`) is run and compared with its
 // own `@log` lines, or with its `@trap`. CI proves the compiled program prints those pins
 // (`tests/cases_wasm_*_test.ts`), so a difference here is a pin, the oracle or the spec at fault.
 //
@@ -34,7 +34,7 @@ function* walk(dir: string): Generator<{ path: string; multi: boolean }> {
 }
 
 // The function-type keys each case's run looks up, by case (`fnTysAsked`).
-export const askedFnTys = new Map<string, Set<string>>();
+const askedFnTys = new Map<string, Set<string>>();
 
 export function caseVerdicts(): CaseRow[] {
   const rows: CaseRow[] = [];
@@ -139,8 +139,8 @@ export function loadFnTys(): Map<string, Map<string, string>> {
   return m;
 }
 
-// The adoption and function-type rows the compiler reports over the single-file @run cases that
-// can read them, as each file's lines.
+// The adoption and function-type rows the compiler reports over the @run cases that can read them,
+// as each file's lines: a multi-file case's under the module file each row names.
 function compilerFacts(): { adoptions: string[]; fnTys: string[] } {
   // The cases whose run looks a function's type up, and only those keys, are what fntys.txt holds.
   caseVerdicts();
@@ -272,12 +272,7 @@ export function cases(args: string[]): number {
   const bad = checkCases(rows, args.includes("--write-baseline") ? loadKnown() : known);
   for (const b of bad) console.log(b);
   const counts = new Map<string, number>();
-  // A multi-file case runs without the checker facts (none are generated for one), so its AGREE
-  // is counted apart: both sides may have fallen into the same default.
-  for (const r of rows) {
-    const k = r.v === "AGREE" && r.name.endsWith("/entry.vl") ? "AGREE (multi-file, no checker facts)" : r.v;
-    counts.set(k, (counts.get(k) ?? 0) + 1);
-  }
+  for (const r of rows) counts.set(r.v, (counts.get(r.v) ?? 0) + 1);
   console.log(`oracle cases: ${rows.length} @run cases, ` + [...counts].sort().map(([v, n]) => `${v} ${n}`).join(", ") +
     `; ${bad.length} problem(s); ${Date.now() - t0} ms`);
   // The T2.5 pass's counters (refactor note 2026-11-30-oracle-t25-use-join.md, S3).
