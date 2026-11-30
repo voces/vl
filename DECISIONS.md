@@ -13731,6 +13731,8 @@ built by lane CENSUS.
 
 ## Vacuity is a property of the value, so it survives a narrowing (coordinator ruling, 2026-11-29) — D18001, follows D16047
 
+**Superseded 2026-11-30** by "An `is` over a collection asks one fact: whether its row was ever written" (L2 S4-1). Kept for the record.
+
 A test over an unwritten collection passes even under an enclosing narrowing. `is` asks about the
 value, an unwritten collection holds no element, and an enclosing test that narrowed the static
 type has not changed the value, so `if o is f64[] { if o is i32[] { … } }` takes both arms for
@@ -13742,6 +13744,8 @@ oracle's value semantics decide unless an entry here says otherwise. Ruled by th
 lane COV-CALL's finding, after the oracle contradicted the narrowing-first fix first proposed.
 
 ## An empty list whose element type is fixed is not vacuous for `is` (coordinator ruling, 2026-11-29) — D18013, bounds D16970 by D16342
+
+**Superseded 2026-11-30** by "An `is` over a collection asks one fact: whether its row was ever written" (L2 S4-1). Kept for the record.
 
 An annotated empty list's element type is its annotation: `const e: f64[] = []` is an `f64[]`, so
 `e is i32[]` is false, at top level and in every instance a hole function makes for it. The
@@ -13842,3 +13846,31 @@ to 0x3F800001. Reasons: if a cast's target were its operand's context, `300 as u
 an out-of-range `u8` literal, a check error, where it is a conversion (44), and one rule must hold
 for every cast. `as` converts a value; it does not annotate a literal. Ruled by the coordinator on
 lane ORACLE-AUDIT's question; the oracle had taken the other reading.
+
+## An `is` over a collection asks one fact: whether its row was ever written (coordinator ruling, 2026-11-30) — L2 S4-1, D18001, D18013, D18027
+
+**The rule.** A collection row whose element (a map's key or value) no write and no annotation fixed is
+*never written*. That is one query, `listElemUnbound(row)` (`check_leaf_steps.vl`), asked of the row's
+identity and not of an equal type. It holds while the element is still open and after the unbound
+default settles it. Such a list fits every `is K[]` of its kind, in every instance alike and under any
+enclosing narrowing, because the value holds no element. A row an annotation fixed (an annotation is a
+write of the type) answers by that type, and so does a row a write fixed, even a write later in the
+program. A fresh list iterated in place, a literal or a call's result, that is never written binds its
+loop variable at the read-only default, as a binding of it does (D16272).
+
+**It replaces three 2026-11-29 rulings:** "Vacuity is a property of the value, so it survives a
+narrowing" (D18001), "An empty list whose element type is fixed is not vacuous for `is`" (D18013), and
+D18027's "an `is` over an empty list a program writes later answers by its writes" (#11044). It also
+removes their two queries, `listTyUnwritten` and `rowSettledByDefault`, which twelve readers asked
+differently. The pins these rulings created still pass unchanged: the `d18001_*`, `d18013_*` and
+`d18022_*` named distilled cells, `narrowing/list-test-nested-beside-a-fixed-call.vl`,
+`narrowing/is-annotated-empty-list-answers-by-its-annotation.vl`,
+`generics/is-annotated-empty-list-through-a-type-parameter.vl` and
+`arrays/is-list-of-numeric-literals-over-wide-list-arm.vl`.
+
+**Deferred.** A distinct "none yet" element type would let `tySame` tell an unwritten list from a written
+one with no side table. It is deferred to type hash-consing: INST-P4's census measures 13,216 pairs equal
+by `tySame` yet two `TyId`s, which is the same question.
+
+**Ruled by** the coordinator on the S4 plan (lane CENSUS); the owner may overrule.
+

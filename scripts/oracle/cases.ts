@@ -4,18 +4,18 @@
 //
 //   deno run -A scripts/oracle/oracle.ts cases [--write-baseline] [--json OUT]
 //
-// The divergences on file are `cases-known.txt`, one `<case>\t<verdict>\t<family>` line each. A
+// The divergences on file are `cases-known/`, one `<case>\t<verdict>\t<family>` line each. A
 // divergence not on file fails, so does a line whose case no longer diverges that way (the list
 // only shrinks), and so does a line whose family is UNFILED.
 
 import { interpret } from "./oracle.ts";
 import { keptAdoptions, undoneAdoptions } from "./interp.ts";
 import { parseDirectives } from "../../tests/support/caseDirectives.ts";
+import { CASES_KNOWN_DIR, listFile, listLines } from "./lists.ts";
 
 export type CaseRow = { name: string; v: "AGREE" | "DISAGREE" | "UNSOUND" | "SKIP"; why: string };
 
 const ROOT = "tests/cases";
-export const KNOWN = new URL("./cases-known.txt", import.meta.url);
 
 // Every single-file case; a directory holding an `entry.vl` is one multi-file case, outside the
 // oracle's subset (it has no module loader).
@@ -120,9 +120,7 @@ const ADOPT_HEADER = `# The checker's adoption verdict per literal binding (D299
 
 type Known = { name: string; v: string; family: string };
 export function loadKnown(): Known[] {
-  let text = "";
-  try { text = Deno.readTextFileSync(KNOWN); } catch { return []; }
-  return text.split("\n").filter((l) => l.trim() && !l.startsWith("#")).map((l) => {
+  return listLines(CASES_KNOWN_DIR).filter((l) => !l.startsWith("#")).map((l) => {
     const [name, v, family] = l.split("\t");
     return { name, v, family: family ?? "" };
   });
@@ -136,7 +134,7 @@ export function checkCases(rows: CaseRow[], known: Known[]): string[] {
   for (const r of rows) {
     if (r.v !== "DISAGREE" && r.v !== "UNSOUND") continue;
     const k = filed.get(r.name);
-    if (!k) bad.push(`${r.v} ${r.name} is not in cases-known.txt: ${r.why}`);
+    if (!k) bad.push(`${r.v} ${r.name} is not in scripts/oracle/cases-known/: ${r.why}`);
     else if (k.v !== r.v) bad.push(`${r.name} is filed as ${k.v} but is now ${r.v}: ${r.why}`);
   }
   for (const k of known) {
@@ -146,13 +144,6 @@ export function checkCases(rows: CaseRow[], known: Known[]): string[] {
   }
   return bad;
 }
-
-const HEADER = `# Divergences between the oracle and tests/cases' pins, one \`<case>\\t<verdict>\\t<family>\` line each.
-# \`oracle.ts cases\` fails on a divergence not listed here and on a line that no longer diverges, so
-# the list only shrinks. A family names the mechanism (\`oracle:\` the oracle lacks a rule the
-# compiler implements by a ruling, \`spec:\` the spec is silent, \`D<id>\` a filed row). A \`msg:\`
-# family is grouped by the oracle's fault message, not by an ablation.
-`;
 
 export function cases(args: string[]): number {
   if (args.includes("--write-adoptions") || args.includes("--check-adoptions")) {
@@ -176,11 +167,17 @@ export function cases(args: string[]): number {
   const known = loadKnown();
   if (args.includes("--write-baseline")) {
     const fam = new Map(known.map((k) => [k.name, k]));
-    const lines = rows.filter((r) => r.v === "DISAGREE" || r.v === "UNSOUND").map((r) => {
+    const files = new Map<string, string[]>();
+    for (const r of rows.filter((r) => r.v === "DISAGREE" || r.v === "UNSOUND")) {
       const k = fam.get(r.name);
-      return `${r.name}\t${r.v}\t${k && k.v === r.v ? k.family : "UNFILED"}`;
-    });
-    Deno.writeTextFileSync(KNOWN, HEADER + lines.join("\n") + "\n");
+      const family = k && k.v === r.v ? k.family : "UNFILED";
+      const f = listFile(family.split(" ")[0]);
+      files.set(f, [...files.get(f) ?? [], `${r.name}\t${r.v}\t${family}`]);
+    }
+    for (const e of Deno.readDirSync(CASES_KNOWN_DIR)) {
+      if (e.isFile && e.name.endsWith(".txt")) Deno.removeSync(new URL(e.name, CASES_KNOWN_DIR));
+    }
+    for (const [f, ls] of files) Deno.writeTextFileSync(new URL(f, CASES_KNOWN_DIR), ls.join("\n") + "\n");
   }
   const bad = checkCases(rows, args.includes("--write-baseline") ? loadKnown() : known);
   for (const b of bad) console.log(b);

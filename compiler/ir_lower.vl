@@ -5,7 +5,9 @@ import { mapShapeOfTyPeeled } from "./emit_union_atoms"
 // shape it cannot lower is a named miss, never a guess. It writes through the plain byte writers
 // into its own buffer and leaves the emitter's state as found.
 import { fnEnvIdxOf, readNarrowedBoxToNull } from "./emit_capture_frames"
-import { recIsVariant } from "./ir_verify"
+import { heapFits, recIsVariant, valtypeHeapIdx } from "./ir_verify"
+import { rlSlotOfTyOrTwin } from "./emit_shape_rows"
+import { tyRefArrElemOf } from "./emit_map_value_slots"
 import { refRepValtype } from "./ir_verify_facts"
 import { printUnionPlan } from "./emit_fn_scans"
 import {
@@ -935,7 +937,12 @@ import {
   variantTagTail,
 } from "./wasmEmit"
 import { coalLhsStashes } from "./emit_query"
-import { ifJoinPlanOf, ifRefJoinOf, noRefJoin } from "./emit_plan_if_join"
+import {
+  RefJoin,
+  ifJoinPlanOf,
+  ifRefJoinOf,
+  noRefJoin,
+} from "./emit_plan_if_join"
 import {
   identityArmSlot,
   ifLinkYieldsNull,
@@ -949,6 +956,7 @@ import { ArrLitArm, forInLoopAt, forInPairSlotOf } from "./emit_plan_list"
 import {
   FC_F32,
   ListKind,
+  VKind,
   bankSpanRow,
   bankedRowsDrop,
   callRefDepth,
@@ -981,6 +989,7 @@ import {
   loopBrkLabel,
   loopContDepth,
   loopContLabel,
+  rlWrapIdx,
   sHeapIdx,
   sTy,
   uBoxIdx,
@@ -1157,6 +1166,244 @@ function repLocalValtype(r: i32, ty: i32): u8[] {
   }
   wTarget(prev)
   return out
+}
+
+// The heap type operand `o`'s variable is declared at (`lwVarHeap`), or -1 for an immediate.
+function opndHeap(o: Opnd): i32 {
+  return if o is OVar { lwVarHeap(o.ov) } else { -1 }
+}
+
+// A row a plan reader chose, checked against the value it lays out: a receiver read at heap type
+// `heap` fits it (`heapFits`), and a value built at it fits its destination's. A mismatch is a
+// `row fit` row naming reader `who` (`irLowerRowFitsTake`); a side with no concrete heap type is
+// not compared.
+function lwRowCheck(sub: i32, sup: i32, who: string) {
+  if sub >= 0 && sup >= 0 && !heapFits(sub, sup) {
+    lwRowFits.push("row fit: " + who)
+  }
+  return 0
+}
+
+// The `row fit` rows lowering has noted since the last take: a row a plan chose that the IR rep
+// it lays out does not hold.
+let lwRowFits: string[] = []
+
+// The `row fit` rows noted since the last call, which it clears.
+export function irLowerRowFitsTake(): string[] {
+  const out = lwRowFits
+  lwRowFits = []
+  return out
+}
+
+// A receiver `o` read at heap type `heap`, the row reader `who` chose, checked (`lwRowCheck`).
+export function lwRowRecvHeap(heap: i32, o: Opnd, who: string): i32 {
+  lwRowCheck(opndHeap(o), heap, who)
+  lwRowValid(opndBuilt(o), heap, who)
+  return heap
+}
+
+// The heap type of struct row `si`, or -1 for none.
+export function structHeapOf(si: i32): i32 {
+  return if si >= 0 && si < sHeapIdx.length { sHeapIdx[si] } else { -1 }
+}
+
+// Struct row `si`, chosen by `who`, that receiver `o` is read at.
+function lwRowRecvStruct(si: i32, o: Opnd, who: string): i32 {
+  lwRowRecvHeap(structHeapOf(si), o, who)
+  return si
+}
+
+// Variant `vi`, chosen by `who`, that receiver `o` is read at.
+function lwRowRecvVariant(vi: i32, o: Opnd, who: string): i32 {
+  if vi >= 0 { lwRowRecvHeap(variantHeap(vi), o, who) }
+  return vi
+}
+
+// An operand for a read whose receiver is no operand (one written again from its node), which no
+// row is compared against.
+function lwNoOpnd(): Opnd {
+  const o: OImm = { oiRep: -1, oiBits: 0 }
+  return o
+}
+
+// The variant `exprVariantIndex` reads node `x` at, read off receiver `o`, or -1.
+function lwRowVariantOfExpr(x: i32, fnIx: i32, o: Opnd): i32 {
+  return lwRowRecvVariant(exprVariantIndex(x, fnIx), o, "exprVariantIndex")
+}
+
+// The variant a narrowed `V | null` receiver `x` is read at (`nulVariantIdxOfExpr`), off `o`.
+function lwRowNulVariantOfExpr(x: i32, fnIx: i32, o: Opnd): i32 {
+  return lwRowRecvVariant(
+    nulVariantIdxOfExpr(x, fnIx),
+    o,
+    "nulVariantIdxOfExpr",
+  )
+}
+
+// By variable, the heap type it is declared at (`lwRepHeap`), -2 until first asked.
+let lwVarHeaps: i32[] = []
+
+// By rep, then type, the heap `lwRepHeap` answered in this function: variables share reps.
+let lwRepHeaps: {[i32]: {[i32]: i32}} = Map()
+
+// Whether rep `r`, plain or nullable, is a record's or a list's: the reps a row reader lays out.
+function lwRowRep(r: i32): boolean {
+  const n = repNodeAt(r)
+  const k = if n is RNullable { repNodeAt(n.rnInner) } else { n }
+  return k is RRecord || k is RList
+}
+
+// The heap type a value of kind `k` at table slot `slot` is held at, where a row reader chooses
+// it: a struct's or variant's row, or a ref list's wrapper; -1 for every other kind, whose heap
+// no row check compares.
+function lwKindHeap(k: VKind, slot: i32): i32 {
+  return match k {
+    "struct" | "nulstruct" => structHeapOf(slot)
+    "variant" | "nulvariant" => if slot >= 0 { variantHeap(slot) } else { -1 }
+    "reflist" | "nulreflist" => i32At(rlWrapIdx, slot)
+    "i32" | "list" | "str" | "union" | "map" | "strlist" | "i64" | "f64" | "f64list" | "f32" | "closure" | "nullist" | "nulstr" | "nulbool" | "nulclosure" | "i64list" | "f32list" | "v128list" | "nulstrlist" | "nulf64list" | "nuli64list" | "nulf32list" | "nulv128list" | "nulu8list" | "nulmap" | "nulnone" | "u8list" | "v128" => -1
+  }
+}
+
+// The heap type `repLocalValtype` declares a record or ref list of rep `r` (typed `ty` where
+// given) at, read without writing it; -1 for any other rep.
+function lwRepHeap(r: i32, ty: i32): i32 {
+  if !lwRowRep(r) { return -1 }
+  const rn = repNodeAt(r)
+  const d0 = repOfTy(if ty >= 0 { ty } else { repTyOf(r) })
+  const d = if ty >= 0 && recSlotMissing(d0) { repOfTy(repTyOf(r)) } else { d0 }
+  const k = d.rdKind
+  if k == null || d.rdNul == 2 || d.rdNul == 3 { return -1 }
+  const h = rowlessRecHeap(r, ty)
+  if h >= 0 { return h }
+  if k == "reflist" || k == "nulreflist" {
+    // A nullable ref list is its inner's heap; a list's type keys its wrapper by its element.
+    if rn is RNullable { return lwRepHeap(rn.rnInner, -1) }
+    const slot = if d.rdSlot < 0 { rlSlotOfTyOrTwin(tyRefArrElemOf(repTyOf(r))) } else { d.rdSlot }
+    return i32At(rlWrapIdx, slot)
+  }
+  return lwKindHeap(k, d.rdSlot)
+}
+
+// By variable, the heap type of the wasm local legacy declared for it, -2 until first asked
+// (`lwSlotHeap`): the type a `local.set` into it must fit.
+let lwSlotHeaps: i32[] = []
+
+// The heap type of the wasm local legacy declared for variable `v`, or -1 where it has none.
+function lwSlotHeap(v: i32): i32 {
+  if v < 0 || v >= lw.irVars.length { return -1 }
+  while lwSlotHeaps.length <= v { lwSlotHeaps.push(-2) }
+  if lwSlotHeaps[v] == -2 { lwSlotHeaps[v] = lwSlotHeapAt(lw.irVars[v].vSlot) }
+  return lwSlotHeaps[v]
+}
+
+// The heap type of wasm local `slot` as legacy declares it (`irSlotValtype`), or -1.
+function lwSlotHeapAt(slot: i32): i32 {
+  const li = slot - fbFrameParams
+  if (
+    slot < 0
+    || li < 0
+    || li >= localIsRef.length
+    || li >= localStructIdx.length
+  ) {
+    return -1
+  }
+  if fbLocalIsUnsetRef(li) { return -1 }
+  return lwKindHeap(localIsRef[li], localStructIdx[li])
+}
+
+// By temp, the heap type its producer built it at (`lwRowBuilt`), else -1 (`irLowerTempBuilt`).
+let lwTempBuilt: i32[] = []
+
+// The heap type temp `v`'s producer built it at, or -1 where no row reader chose one.
+export function irLowerTempBuilt(v: i32): i32 { return i32At(lwTempBuilt, v) }
+
+// List `xs`'s element `i`, or -1 off its ends.
+function i32At(xs: i32[], i: i32): i32 {
+  return if i >= 0 && i < xs.length { xs[i] } else { -1 }
+}
+
+// The heap type operand `o` holds as written: a temp's producer's built heap, a local's declared
+// wasm local's, else -1.
+function opndBuilt(o: Opnd): i32 {
+  if !(o is OVar) || o.ov < 0 || o.ov >= lw.irVars.length { return -1 }
+  if isTemp(o.ov) { return irLowerTempBuilt(o.ov) }
+  return lwSlotHeap(o.ov)
+}
+
+// A value built at heap type `sub` where one of heap type `sup` is asked: a pair that does not fit
+// (`heapFits`) is a `row invalid` row naming `who`, a module the validator refuses.
+function lwRowValid(sub: i32, sup: i32, who: string) {
+  if sub >= 0 && sup >= 0 && !heapFits(sub, sup) {
+    lwRowFits.push("row invalid: " + who)
+  }
+  return 0
+}
+
+// The heap type variable `v` is declared at, or -1.
+function lwVarHeap(v: i32): i32 {
+  if v < 0 || v >= lw.irVars.length { return -1 }
+  while lwVarHeaps.length <= v { lwVarHeaps.push(-2) }
+  if lwVarHeaps[v] == -2 {
+    const r = lw.irVars[v].vRep
+    const ty = lw.irVars[v].vTy
+    const byTy = lwRepHeaps[r] ?? Map()
+    const had = byTy.get(ty)
+    const h = if had != null { had } else { lwRepHeap(r, ty) }
+    byTy[ty] = h
+    lwRepHeaps[r] = byTy
+    lwVarHeaps[v] = h
+  }
+  return lwVarHeaps[v]
+}
+
+// The reference join legacy's plan opens valued node `at` at (`ifRefJoinOf`); `lwRowJoinOpen`
+// checks the row where the join opens.
+function lwRowRefJoinOf(at: i32): RefJoin { return ifRefJoinOf(at, lw.irAt) }
+
+// Checks reference join `rj`'s block type (nullable where `nul`) against out `t`'s heap type,
+// the join's value being the out's; called before the join opens, so its scratch write lands
+// ahead of the block.
+function lwRowJoinCheck(rj: RefJoin, nul: boolean, t: i32, who: string) {
+  const k = rj.rjKind
+  if k == null { return 0 }
+  const b: u8[] = []
+  const p = wTarget(b)
+  fbRefIfOpenType(k, rj.rjSlot, nul)
+  wTarget(p)
+  const h = valtypeHeapIdx(b)
+  lwRowCheck(h, lwVarHeap(t), who)
+  lwRowValid(h, lwSlotHeap(t), who)
+  if t >= 0 && isTemp(t) {
+    while lwTempBuilt.length <= t { lwTempBuilt.push(-1) }
+    lwTempBuilt[t] = h
+  }
+  return h
+}
+
+// Legacy's spread plan for literal `at` (`spreadPlanOf`); its wrapper row is checked where the
+// spread is built (`lwRowBuilt`).
+function lwRowSpreadPlan(at: i32, fnIx: i32, lb: ListBuild) {
+  return spreadPlanOf(at, fnIx, lb)
+}
+
+// The struct row `structIndexOfExpr` reads node `x` at, read off receiver `o`.
+function lwRowStructOfExpr(x: i32, fnIx: i32, o: Opnd): i32 {
+  return lwRowRecvStruct(structIndexOfExpr(x, fnIx), o, "structIndexOfExpr")
+}
+
+// The struct row of receiver `o`'s own rep's type (`structIndexOfTy`).
+function lwRowStructOfRep(o: Opnd): i32 {
+  return lwRowRecvStruct(
+    structIndexOfTy(repTyOf(opRepOf(o))),
+    o,
+    "structIndexOfTy",
+  )
+}
+
+// The struct row an optional chain's receiver `x` is read at (`optChainStructIdxOf`), off `o`.
+function lwRowOptChainStruct(x: i32, fnIx: i32, o: Opnd): i32 {
+  return lwRowRecvStruct(optChainStructIdxOf(x, fnIx), o, "optChainStructIdxOf")
 }
 
 // Whether variable `v` is a local (no parameter) held at a boxed nullable (discipline 4).
@@ -1560,6 +1807,33 @@ function callRef(r: RCallRef, tail: boolean) {
   callRefCallTail(s, r.crSig, tail && !r.crNever)
   if r.crNever { fbUnreachable() }
   return 0
+}
+
+// By open `tempRhsWrite`, innermost last, the temp it defines, or -1 for a read written again,
+// which defines none.
+let lwBuildDst: i32[] = []
+
+// Right-hand side `r` written again as a read, with no destination a built row is compared to.
+function rhsNoDst(r: Rhs) {
+  lwBuildDst.push(-1)
+  lwBuiltNow.push(-1)
+  const rc = rhs(r, false)
+  lwBuildDst.pop()
+  lwBuiltNow.pop()
+  return rc
+}
+
+// By open `tempRhsWrite`, innermost last, the heap type its value is built at, -1 until a row
+// reader builds it (`lwRowBuilt`).
+let lwBuiltNow: i32[] = []
+
+// A value built at heap type `heap` by reader `who`: noted as the open temp's built heap, and
+// checked against the destination's rep (`lwRowCheck`). Returns `heap`.
+export function lwRowBuilt(heap: i32, who: string): i32 {
+  const n = lwBuiltNow.length
+  if n > 0 && lwBuiltNow[n - 1] < 0 { lwBuiltNow[n - 1] = heap }
+  lwRowCheck(heap, lwVarHeap(i32At(lwBuildDst, lwBuildDst.length - 1)), who)
+  return heap
 }
 
 function rhs(r: Rhs, tail: boolean) {
@@ -2019,7 +2293,12 @@ function stmtsHolding(root: i32, ix: i32, pos: i32): i32[] {
 
 // The row a record literal at `at` is written at: its destination's `rowIn` (a variant's where
 // `variant`), else its own, under the order stash where `stash`; -1 for none.
-function recRowOf(at: i32, rowIn: i32, variant: boolean, stash: boolean): i32 {
+function lwRowRecord(
+  at: i32,
+  rowIn: i32,
+  variant: boolean,
+  stash: boolean,
+): i32 {
   const fnIx = lw.irAt
   if rowIn >= 0 && variant {
     return if stash { variantStashRowAt(at, rowIn, fnIx) } else { objLitVariantLayoutAt(at, rowIn) }
@@ -2054,8 +2333,12 @@ function makeRec(r: RMakeRec) {
   const variant = recIsVariant(r)
   const stash = r.mrSrc.length > 0
   // The row the builder built the fields by: the plain or stash layout, or a row omitting fields.
-  const row = if r.mrBuiltRow >= 0 { r.mrBuiltRow } else { recRowOf(r.mrAt, r.mrRow, variant, stash) }
+  const row = if r.mrBuiltRow >= 0 { r.mrBuiltRow } else { lwRowRecord(r.mrAt, r.mrRow, variant, stash) }
   if row < 0 { return irLMiss("record row") }
+  lwRowBuilt(
+    if variant { variantHeap(row) } else { structHeapOf(row) },
+    "lwRowRecord",
+  )
   if r.mrSet { return makeRecStashed(r, row, variant) }
   if r.mrFields.length == 0 { leaf() }
   if stash { return makeRecStashFields(r, row, variant) }
@@ -2161,7 +2444,7 @@ function stashSlotAt(row: i32, fi: i32, variant: boolean): i32 {
 // `RStashSet`: the field's value, then `local.set` into the slot `objOrderStashSlot` opens for it,
 // in source order as legacy's `emitObj` and `emitVariantStruct` call it.
 function stashSet(r: RStashSet) {
-  const row = recRowOf(r.ssAt, r.ssRow, r.ssVariant, true)
+  const row = lwRowRecord(r.ssAt, r.ssRow, r.ssVariant, true)
   if row < 0 { return irLMiss("record row") }
   const fi = r.ssFi
   irLOpnd(r.ssV)
@@ -3212,7 +3495,7 @@ function nnElideDone(rc: i32): i32 {
 // narrowed `V | null` receiver, and no recover the receiver owes before it.
 function fieldTailOpensWithGet(at: i32, m: Member): boolean {
   const fnIx = lw.irAt
-  if exprVariantIndex(m.memObj, fnIx) >= 0 { return false }
+  if lwRowVariantOfExpr(m.memObj, fnIx, lwNoOpnd()) >= 0 { return false }
   return structFieldPlainOrAt(at, fnIx) >= 0 && !memRecvOwesNonNull(at, fnIx)
 }
 
@@ -3222,14 +3505,14 @@ function getFieldTail(r: RGetField, m: Member, box: boolean) {
   // the builder built it (`memberBoxTemp`).
   if box {
     const marks = memberBoxReadEnter(r.gfAt)
-    const rc = fieldTail(r.gfAt, m)
+    const rc = fieldTail(r.gfAt, m, r.gfV)
     memberBoxReadLeave(marks)
     return rc
   }
   // A read the builder built at its storage (an `is` receiver's) is lowered at it too.
-  if !r.gfStored { return fieldTail(r.gfAt, m) }
+  if !r.gfStored { return fieldTail(r.gfAt, m, r.gfV) }
   const mark = storageReadEnter(r.gfAt)
-  const rs = fieldTailAt(r.gfAt, m, true)
+  const rs = fieldTailAt(r.gfAt, m, true, r.gfV)
   storageReadLeave(mark)
   return rs
 }
@@ -3260,7 +3543,7 @@ function structFieldRead(si: i32, idx: i32, at: i32) {
 // `emitMemStructRead` writes it for a node no instance typed.
 function sharedField(r: RGetField, m: Member) {
   const fnIx = lw.irAt
-  const si = structIndexOfExpr(m.memObj, fnIx)
+  const si = lwRowStructOfExpr(m.memObj, fnIx, r.gfV)
   const idx = if si >= 0 { sFieldIndex(si, m.memProp) } else { -1 }
   if idx < 0 { return irLMiss("shared field shape") }
   irLOpnd(r.gfV)
@@ -3275,7 +3558,7 @@ function sharedField(r: RGetField, m: Member) {
 // A field read off a value `if` whose join legacy's field plans name no struct for: the field at
 // the row of the record the builder built the join's out at.
 function ifJoinField(r: RGetField, m: Member) {
-  const si = structIndexOfTy(repTyOf(opRepOf(r.gfV)))
+  const si = lwRowStructOfRep(r.gfV)
   const idx = if si >= 0 { sFieldIndex(si, m.memProp) } else { -1 }
   if idx < 0 { return irLMiss("if join field shape") }
   irLOpnd(r.gfV)
@@ -3289,7 +3572,7 @@ function ifJoinField(r: RGetField, m: Member) {
 // The plain field index member read `at` reads, or -1.
 function fieldIdxAt(at: i32, m: Member): i32 {
   const fnIx = lw.irAt
-  if exprVariantIndex(m.memObj, fnIx) >= 0 {
+  if lwRowVariantOfExpr(m.memObj, fnIx, lwNoOpnd()) >= 0 {
     return variantFieldPlain(at, fnIx)
   }
   const sf = structFieldPlainOrAt(at, fnIx)
@@ -3302,19 +3585,21 @@ function structFieldPlainOrAt(at: i32, fnIx: i32): i32 {
   return if sf >= 0 { sf } else { structFieldAt(at, fnIx) }
 }
 
-// After a plain field read's object: the field, and the read's recovery.
-function fieldTail(at: i32, m: Member) { return fieldTailAt(at, m, false) }
+// After a plain field read's receiver `o`: the field, and the read's recovery.
+function fieldTail(at: i32, m: Member, o: Opnd) {
+  return fieldTailAt(at, m, false, o)
+}
 
 // `fieldTail`, or under `stored` the field's own slot: a union box read at its storage is that
 // box, which no narrowing of the read (a write's included) unboxes.
-function fieldTailAt(at: i32, m: Member, stored: boolean) {
+function fieldTailAt(at: i32, m: Member, stored: boolean, o: Opnd) {
   const fnIx = lw.irAt
-  const vi = exprVariantIndex(m.memObj, fnIx)
+  const vi = lwRowVariantOfExpr(m.memObj, fnIx, o)
   const sf = if vi < 0 { structFieldPlainOrAt(at, fnIx) } else { -1 }
   const idx = if vi >= 0 { variantFieldPlain(at, fnIx) } else if sf >= 0 { sf } else { nulVariantFieldPlain(at, fnIx) }
   if idx < 0 { return irLMiss("field shape") }
   // A narrowed `V | null` receiver, read non-null as `emitMemNulVariantRead` reads it.
-  const nvi = if vi < 0 && sf < 0 { nulVariantIdxOfExpr(m.memObj, fnIx) } else { -1 }
+  const nvi = if vi < 0 && sf < 0 { lwRowNulVariantOfExpr(m.memObj, fnIx, o) } else { -1 }
   if nvi >= 0 {
     fbRefAsNonNull()
     variantFieldTail(nvi, idx, at, fnIx)
@@ -3324,7 +3609,7 @@ function fieldTailAt(at: i32, m: Member, stored: boolean) {
       return irLMiss("field unbox")
     }
   } else {
-    const si = structIndexOfExpr(m.memObj, fnIx)
+    const si = lwRowStructOfExpr(m.memObj, fnIx, o)
     if memRecvOwesNonNull(at, fnIx) { fbRefAsNonNull() }
     structFieldTail(si, idx, at, fnIx)
     if !stored && structUnionBoxTail(si, idx, at, fnIx) < 0 {
@@ -3952,7 +4237,7 @@ function makeList(r: RMakeList) {
   }
   // A literal past its arm's chunk size builds in chunks, as the arm's legacy writer does
   // (`arrLitChunkPlanOf`): opened before its elements, each element then the chunk's flush.
-  const rs = if arm == "ref" { refLitSlot(r, fnIx, lb) } else { -1 }
+  const rs = if arm == "ref" { lwRowRefLit(r, fnIx, lb) } else { -1 }
   const cp = if arm != "ref" { arrLitChunkPlanOf(arm, lb.lbSlot) } else if rs >= 0 { arrLitChunkPlanOf(arm, rs) } else { null }
   if cp != null && r.mlElems.length > cp.acMax {
     const dst = arrLitChunkOpen(cp, arm, r.mlElems.length)
@@ -3975,8 +4260,18 @@ function makeList(r: RMakeList) {
 }
 
 // The slot ref-list literal `r` builds at: a short arm's or its chunked twin's, else a variant or
-// union-box slot's per-element build; -1 for none.
-function refLitSlot(r: RMakeList, fnIx: i32, lb: ListBuild): i32 {
+// union-box slot's per-element build; -1 for none. Its wrapper is checked against the
+// destination the literal lands in (`lwRowBuilt`).
+function lwRowRefLit(r: RMakeList, fnIx: i32, lb: ListBuild): i32 {
+  const s = lwRowRefLitAt(r, fnIx, lb)
+  if s >= 0 && s < rlWrapIdx.length {
+    lwRowBuilt(rlWrapIdx[s], "arrLitRefSlot")
+  }
+  return s
+}
+
+// `lwRowRefLit`'s slot, before its check.
+function lwRowRefLitAt(r: RMakeList, fnIx: i32, lb: ListBuild): i32 {
   const sl = arrLitRefShortSlot(r.mlAt, fnIx, lb)
   const vs = if sl >= 0 { sl } else { arrLitVariantSlot(r.mlAt, fnIx, lb) }
   const ll = if vs >= 0 { vs } else { arrLitRefLongSlot(r.mlAt, fnIx, lb) }
@@ -4079,7 +4374,7 @@ function spreadList(r: RSpread) {
   const lb: ListBuild = { lbKind: r.spKind, lbSlot: r.spSlot }
   arrLitPrologue(r.spAt)
   if r.spBoxRow >= 0 { return spreadBoxedList(r, fnIx) }
-  const p = spreadPlanOf(r.spAt, fnIx, lb)
+  const p = lwRowSpreadPlan(r.spAt, fnIx, lb)
   if p.spWhy != "" || p.spSrcs.length != r.spSrcs.length {
     return irLMiss("spread plan")
   }
@@ -4089,6 +4384,7 @@ function spreadList(r: RSpread) {
   const wrap = spreadWrapIdx(p.spKind, p.spRow)
   const back = spreadBackIdx(p.spKind, p.spRow)
   if wrap < 0 || back < 0 { return irLMiss("spread pair") }
+  lwRowBuilt(wrap, "spreadPlanOf")
   // Each group's list, then its stash, in source order.
   const seq = liKinds.length
   const slots: i32[] = []
@@ -4120,6 +4416,7 @@ function spreadBoxedList(r: RSpread, fnIx: i32): i32 {
   const wrap = spreadWrapIdx(kk, row)
   const back = spreadBackIdx(kk, row)
   if wrap < 0 || back < 0 { return irLMiss("spread pair") }
+  lwRowBuilt(wrap, "spBoxRow")
   if r.spAt < 0 || r.spAt >= P.nodes.length { return irLMiss("spread node") }
   const a = nodeAt(r.spAt)
   if !(a is ArrayLit) { return irLMiss("spread node") }
@@ -5734,12 +6031,12 @@ function irHoistRecv(ix: i32): i32 {
   if irLReadAgain(ix) { return 0 }
   if lw.irReadElem.has(ix) {
     const none: Rhs = { ggSym: -1, ggNonNull: false, ggNn: -1 }
-    return rhs(lw.irReadElem[ix] ?? none, false)
+    return rhsNoDst(lw.irReadElem[ix] ?? none)
   }
   const m = nodeAt(ix)
   if lw.irReadField.has(ix) && m is Member {
     if irHoistRecv(unwrapParen(m.memObj)) < 0 { return -1 }
-    return fieldTail(ix, m)
+    return fieldTail(ix, m, lwNoOpnd())
   }
   const o = lw.irReadOpt.get(ix)
   if o != null { return optReadGo(o, true) }
@@ -5783,7 +6080,7 @@ export function irLReadAgain(ix: i32): boolean {
     boxNarrowAt(r, true)
     return true
   }
-  rhs(r, false)
+  rhsNoDst(r)
   return true
 }
 
@@ -5792,7 +6089,7 @@ export function irLReadAgain(ix: i32): boolean {
 function boxNarrowBox(r: RBoxNarrow, again: boolean) {
   if again && lw.irReadBoxed.has(r.bnAt) {
     const none: Rhs = { ggSym: -1, ggNonNull: false, ggNn: -1 }
-    return rhs(lw.irReadBoxed[r.bnAt] ?? none, false)
+    return rhsNoDst(lw.irReadBoxed[r.bnAt] ?? none)
   }
   return irLOpnd(r.bnV)
 }
@@ -6180,6 +6477,12 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
         return irLMiss("slotless local at a rep with no valtype")
       }
       if s < 0 { return irLMiss("unmapped slot") }
+      // The local is legacy's where the variable has a slot, else its own at its rep's valtype.
+      lwRowValid(
+        opndBuilt(n.asSrc),
+        if s0 >= 0 { lwSlotHeap(n.asDst) } else { lwVarHeap(n.asDst) },
+        "local.set",
+      )
       fbLocalSet(s)
     }
     SGlobalSet => {
@@ -6528,7 +6831,7 @@ function optFieldIs(r: ROptRead) {
   const n = nodeAt(r.orAt)
   const m = if n is IsExpr { nodeAt(unwrapParen(n.isObj)) } else { null }
   if !(m is OptMember) { return irLMiss("optional field test node") }
-  const si = optChainStructIdxOf(m.omObj, lw.irAt)
+  const si = lwRowOptChainStruct(m.omObj, lw.irAt, r.orV)
   if si < 0 { return irLMiss("optional field test row") }
   irLOpnd(r.orV)
   fbRefIsNull()
@@ -6626,9 +6929,10 @@ function switchFrameOpen(t: i32, at: i32): boolean {
     fbValtype("union", -1)
     return true
   }
-  const rj = if at >= 0 { ifRefJoinOf(at, lw.irAt) } else { noRefJoin() }
+  const rj = if at >= 0 { lwRowRefJoinOf(at) } else { noRefJoin() }
   const rk = rj.rjKind
   if rk != null {
+    lwRowJoinCheck(rj, ifLinkYieldsNull(at, lw.irAt), t, "ifRefJoinOf")
     fbOpenBlock()
     fbRefIfOpenType(rk, rj.rjSlot, ifLinkYieldsNull(at, lw.irAt))
     return true
@@ -6844,8 +7148,23 @@ function tempRhsWriteInl(v: i32) {
 // The function index a node lowers under: its copy's callee `at`, or the function's own for -1.
 function inlAtOf(at: i32): i32 { return if at >= 0 { at } else { lw.irInlOwn } }
 
-// Writes temp `v`'s definition, a `.push` receiver's with its list payload cast strict.
+// Writes temp `v`'s definition, its heap type the destination a row built for it fits
+// (`lwRowBuilt`).
 function tempRhsWrite(v: i32) {
+  lwBuildDst.push(v)
+  lwBuiltNow.push(-1)
+  const rc = tempRhsWriteAt(v)
+  lwBuildDst.pop()
+  const built = lwBuiltNow.pop() ?? -1
+  if v >= 0 {
+    while lwTempBuilt.length <= v { lwTempBuilt.push(-1) }
+    lwTempBuilt[v] = built
+  }
+  return rc
+}
+
+// `tempRhsWrite`'s body: a `.push` receiver's definition with its list payload cast strict.
+function tempRhsWriteAt(v: i32) {
   // Only the receiver's own global read leaves its recover out, never a read beneath it.
   const r0 = tempRhs(v)
   if v == lwNnElideV && r0 is RGlobalGet && !irPushRecvAt(lw, v) {
@@ -6937,7 +7256,7 @@ function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
     && at >= 0
     && nodeAt(unwrapParen(at)) is Call
   const decided = n.siJoin.rjKind != null
-  const rj = if vt < 0 && !refOut && !strOut && !boxOut && decided { n.siJoin } else if vt < 0 && !refOut && !strOut && !boxOut && at >= 0 && !coalNodeAt(at) { ifRefJoinOf(at, lw.irAt) } else { noRefJoin() }
+  const rj = if vt < 0 && !refOut && !strOut && !boxOut && decided { n.siJoin } else if vt < 0 && !refOut && !strOut && !boxOut && at >= 0 && !coalNodeAt(at) { lwRowRefJoinOf(at) } else { noRefJoin() }
   const rk = rj.rjKind
   // A `??`'s join keyed by its rep alone (a ref list's or a closure's shape) opens at the out's
   // own valtype (`coalNative`).
@@ -6978,12 +7297,10 @@ function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
     fbOpenIf()
     fbValtype("union", -1)
   } else if rk != null {
+    const nul = if decided { n.siJoinNul } else { ifLinkYieldsNull(at, lw.irAt) }
+    lwRowJoinCheck(rj, nul, t, if decided { "siJoin" } else { "ifRefJoinOf" })
     fbOpenIf()
-    fbRefIfOpenType(
-      rk,
-      rj.rjSlot,
-      if decided { n.siJoinNul } else { ifLinkYieldsNull(at, lw.irAt) },
-    )
+    fbRefIfOpenType(rk, rj.rjSlot, nul)
   } else if ownVt.length > 0 {
     fbOpenIf()
     // A plain record's out is held nullable (`rowlessRecHeap`), but the `if` yields it non-null.
@@ -7125,7 +7442,7 @@ function coalUnionField(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
   }
   const m = nodeAt(lhsIx)
   // A `p?.f` an instance holds over a non-null record takes that record's row (D17566).
-  const osi = if m is OptMember { structIndexOfTy(repTyOf(opRepOf(n.cbL))) } else { -1 }
+  const osi = if m is OptMember { lwRowStructOfRep(n.cbL) } else { -1 }
   const p = if osi >= 0 { coalFieldPlanOfOpt(e, lhsIx, osi, n.cbAt, lw.irAt) } else { coalFieldPlanOf(e, lhsIx, n.cbAt, lw.irAt) }
   const boxed = n.cbArm == "fieldBox"
   if p.cfArm != (if boxed { "boxed" } else { "unbox" }) {
@@ -7166,7 +7483,7 @@ function coalOptLeaf(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
   ) {
     return irLMiss("coalesce optional field plan")
   }
-  const lp = coalOptLeafPlanOf(m, structIndexOfExpr(m.omObj, lw.irAt))
+  const lp = coalOptLeafPlanOf(m, lwRowStructOfExpr(m.omObj, lw.irAt, n.cbL))
   if lp.olLeaf == null { return irLMiss("coalesce optional field plan") }
   // A staged receiver (`optChainStagesRecv`) is teed into its stash, then read back from it cast to
   // its record, as `emitOptRecvBase` writes it.
@@ -7233,7 +7550,7 @@ function coalOptBoxLeaf(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
   const p = coalOptBoxLeafPlanAt(
     e,
     m,
-    structIndexOfExpr(m.omObj, lw.irAt),
+    lwRowStructOfExpr(m.omObj, lw.irAt, n.cbL),
     n.cbAt,
     lw.irAt,
   )
@@ -7295,7 +7612,7 @@ function coalOptRecLeaf(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
   const p = coalOptRecLeafPlanAt(
     e,
     m,
-    structIndexOfExpr(m.omObj, lw.irAt),
+    lwRowStructOfExpr(m.omObj, lw.irAt, n.cbL),
     lw.irAt,
   )
   if p.orTgtHeap < 0 { return irLMiss("coalesce optional record field plan") }
@@ -7768,7 +8085,7 @@ function spreadPairMintAt(id: i32) {
   }
   const lb: ListBuild = { lbKind: nt.sqKind, lbSlot: nt.sqSlot }
   elabSpreadNote(nt.sqAt)
-  const p = spreadPlanOf(nt.sqAt, lw.irAt, lb)
+  const p = lwRowSpreadPlan(nt.sqAt, lw.irAt, lb)
   if p.spWhy != "" { return irLMiss("spread plan") }
   spreadWrapIdx(p.spKind, p.spRow)
   spreadBackIdx(p.spKind, p.spRow)
@@ -7989,6 +8306,12 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lw = f
   lwGlobalCtx = ctx
   lwMiss = ""
+  lwBuildDst = []
+  lwBuiltNow = []
+  lwTempBuilt = []
+  lwVarHeaps = []
+  lwRepHeaps = Map()
+  lwSlotHeaps = []
   lwTempRhs = []
   lwTempDef = []
   lwTempUsed = []
@@ -8064,6 +8387,12 @@ type LwFrame = {
   lfSinkFired: i32,
   lfPushed: i32[],
   lfPushing: boolean,
+  lfBuildDst: i32[],
+  lfBuiltNow: i32[],
+  lfTempBuilt: i32[],
+  lfVarHeaps: i32[],
+  lfRepHeaps: {[i32]: {[i32]: i32}},
+  lfSlotHeaps: i32[],
 }
 
 function lwSave(): LwFrame {
@@ -8096,6 +8425,12 @@ function lwSave(): LwFrame {
     lfSinkFired: lwSinkFired,
     lfPushed: lwPushed,
     lfPushing: lwPushing,
+    lfBuildDst: lwBuildDst,
+    lfBuiltNow: lwBuiltNow,
+    lfTempBuilt: lwTempBuilt,
+    lfVarHeaps: lwVarHeaps,
+    lfRepHeaps: lwRepHeaps,
+    lfSlotHeaps: lwSlotHeaps,
   }
   return f
 }
@@ -8129,6 +8464,12 @@ function lwRestore(f: LwFrame) {
   lwSinkFired = f.lfSinkFired
   lwPushed = f.lfPushed
   lwPushing = f.lfPushing
+  lwBuildDst = f.lfBuildDst
+  lwBuiltNow = f.lfBuiltNow
+  lwTempBuilt = f.lfTempBuilt
+  lwVarHeaps = f.lfVarHeaps
+  lwRepHeaps = f.lfRepHeaps
+  lwSlotHeaps = f.lfSlotHeaps
   return 0
 }
 
