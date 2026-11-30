@@ -356,7 +356,7 @@ run "rep-fuzz"                 bash scripts/rep-fuzz-check.sh
 # THE FUNCTION-VALUE GENERATOR (review 2026-11-30 §4.5): `vl check` accepts ⇒ it builds and prints
 # what the oracle prints, over gen_fnval.ts's pairwise set of function-holding places (~2 CPU-s).
 # rep-fuzz's contract by axis tuple: only an emit refusal is baselined; a wrong value is filed and
-# listed in scripts/oracle/known.txt.
+# listed in scripts/oracle/known/.
 run "fnval generator"          bash scripts/oracle/fnval-check.sh --gate
 # THE DIRECTORY, not the monolith: the inventory is one file per row
 # (`docs/internals/inventory/D1042.md`). The checker reads either form and a directory
