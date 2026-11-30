@@ -51,6 +51,8 @@ const CASES_LIST = [
   "maps/basics.vl",
   // D18091: a compound store through a written capture's cell, its shared target read once.
   "closures/compound-store-through-a-written-capture-positions.vl",
+  // D17994: a re-check pass notes the union instance its first pass noted.
+  "closures/hole-fn-closure-field-into-union-param-opt.vl",
 ];
 
 const logsOf = (s: string) =>
