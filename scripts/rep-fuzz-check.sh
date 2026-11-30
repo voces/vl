@@ -55,10 +55,24 @@ i=0
 for sc in "${SEEDS[@]}"; do
   # shellcheck disable=SC2086
   set -- $sc
-  ./scripts/fuzz-vl.sh --seed "$1" --count "$2" --depth "$3" --quiet --shapes-out "$WORK/s$i.tsv" >/dev/null 2>&1 &
+  ./scripts/fuzz-vl.sh --seed "$1" --count "$2" --depth "$3" --quiet --shapes-out "$WORK/s$i.tsv" >"$WORK/o$i.txt" 2>&1 &
   pids+=($!); i=$((i + 1))
 done
-for p in "${pids[@]}"; do wait "$p" || true; done   # fuzz-vl.sh exits 1 on findings; the analysis below is authoritative
+# fuzz-vl.sh exits 1 on findings, which the analysis below grades. Exit 2 is a run that never
+# fuzzed (no seed, a generator the seed cannot build, a dead batch runner); its empty failure set
+# would otherwise read as exact.
+setup=0
+i=0
+for p in "${pids[@]}"; do
+  rc=0; wait "$p" || rc=$?
+  if [ "$rc" -gt 1 ]; then
+    echo "rep-fuzz-check: seed ${SEEDS[$i]} did not run (fuzz-vl.sh rc=$rc):"
+    head -5 "$WORK/o$i.txt" | sed 's/^/    /'
+    setup=1
+  fi
+  i=$((i + 1))
+done
+[ "$setup" = 0 ] || { echo "rep-fuzz-check: FAILED — a fuzz run did not start"; exit 1; }
 
 # Current failure set: class-tagged `CLASS<TAB>SHAPE` (SHAPE keeps its `p<pos><variant>` prefix,
 # so a type is tracked per-position — a rep can be sound in one position and not another), deduped.
