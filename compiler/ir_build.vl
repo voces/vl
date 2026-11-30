@@ -995,6 +995,8 @@ import {
   globalIndexOfSid,
 } from "./emit_fn_ret_kinds"
 import { declOrigOf, identDeclOf, nodeSrc, sidOfNode } from "./symbols"
+import { identFnDeclOf } from "./check_scopes"
+import { fnTagLeafSetOf, fnTagMembers } from "./check_elab_cap"
 import { regionSplitOf } from "./binding_regions"
 import { memOffsetLexValue } from "./check_intrinsics"
 import { shruCarrier32At } from "./check_num_lit_state"
@@ -16800,8 +16802,50 @@ function opUnsigned(ix: i32): boolean {
   return ps == "u32" || ps == "u64"
 }
 
+const TAG_NON_MEMBER_REFUSAL = "emitProgram: a function written through a hole parameter into the "
+  + "caller's function set is not one of its members"
+
+// Whether value `ix` names a function (a declaration, a `const`-bound lambda or a lambda literal)
+// that tagged set members `ms` do not list: its id would be taken as one of theirs.
+function tagNonMember(ix: i32, ms: i32[]): boolean {
+  if ms.length == 0 { return false }
+  const d = valueFnDeclOf(ix)
+  if d < 0 { return false }
+  const ds = nodeSrc[d] ?? d
+  for m in ms {
+    if m == d || (nodeSrc[m] ?? m) == ds { return false }
+  }
+  return true
+}
+
+// The refusal of a function no member of the tagged set it is written as names (D18081).
+function tagNonMemberRefuse(ix: i32): Opnd {
+  if emitSoftFail { emitFailAt(TAG_NON_MEMBER_REFUSAL, unwrapParen(ix)) }
+  return irBMiss("function not in its set")
+}
+
+// The function value node `ix` names: a declaration's read, a `const` bound to a lambda, or a
+// lambda literal; -1 for any other value.
+function valueFnDeclOf(ix: i32): i32 {
+  const u = unwrapParen(ix)
+  if u < 0 || u >= P.nodes.length { return -1 }
+  const n = nodeAt(u)
+  if n is FuncDecl { return u }
+  if !(n is Ident) { return -1 }
+  const fd = identFnDeclOf(u)
+  if fd >= 0 { return fd }
+  const ld = identLetOfRead(u, ibFnIx)
+  const l = if ld >= 0 && ld < P.nodes.length { nodeAt(ld) } else { null }
+  if !(l is LetDecl) || l.letKw != "const" || l.letInit < 0 { return -1 }
+  const v = unwrapParen(l.letInit)
+  return if v >= 0 && nodeAt(v) is FuncDecl { v } else { -1 }
+}
+
 // A tagged function set's value: its member's id, an i32 immediate as legacy writes it.
 function tagLeaf(ix: i32): Opnd {
+  if tagNonMember(ix, fnTagMembers(fnTagLeafSetOf(ix))) {
+    return tagNonMemberRefuse(ix)
+  }
   // Legacy writes the member's id as an `i32.const` whatever rep the node's own open type names;
   // a destination that is not the set's `i32` misses at its own rep check.
   const own = primRepOf(ix)
@@ -23459,6 +23503,7 @@ function tagCrossInto(b: i32[], v: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
   if t >= 0 { irBNode(b, { asDst: t, asSrc: v }, -1, ibNoValue, at) }
   const o: Opnd = if t >= 0 { { ov: t } } else { v }
   const toClo = k == TAG_CROSS_TO_CLO || k == TAG_CROSS_BOX_TO_CLO
+  if !toClo && tagNonMember(at, ms) { return tagNonMemberRefuse(at) }
   const fes: i32[] = []
   for d in ms { fes.push(tagCloMemberFe(d, at, dst, dstTy)) }
   const r: Rhs = if toClo { { tcV: o, tcFns: ms, tcFes: fes, tcTy: st, tcBox: nul } } else { { ckV: o, ckFns: ms, ckTy: st, ckNul: nul, ckBox: k != TAG_CROSS_TO_ID } }
