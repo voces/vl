@@ -65,8 +65,10 @@ kind is a fact of the **member set**, which is the class's, not the signature's:
 captures, and whether the set is closed, does not depend on which signature it is called at. So
 one class has one kind, and S only multiplies the dispatch. That gives the layout below, in which
 a Bundle costs no extra allocation and no extra load per call. A per-component kind is not needed
-by any shape read for this note; if R1's shadow finds a class that wants one (§3.3, column
-`mixed`), it is added then, as a struct of per-kind fields.
+by any shape read for this note. R1's shadow measures the need (§3.3, column `mixed`). The
+question reopens only on a measured fuel or allocation gate that a per-kind layout would pass and
+this one fails, never for elegance (coordinator, 2026-11-30); a per-kind layout would then be a
+struct of per-kind fields.
 
 ### 1.3 Bundle's layout
 
@@ -356,7 +358,7 @@ and on the corpus.
 
 ### 3.4 Grading against the generator
 
-The generator (lane 8's `scripts/oracle/gen_fnval.ts`, design
+The generator (lane 8's `gen_fnval.ts`, under `oracle/` on branch `cov-clos-fngen`, design
 `refactor-notes/2026-11-30-fnval-generator-design.md` on `cov-clos-fngen`) is the acceptance set
 for R1 and R2 (#11060). For R1, run the shadow over the full filtered product (21,910 tuples,
 about 187 CPU-s per #11060) and join each tuple's oracle verdict with its classes' lines:
@@ -413,10 +415,13 @@ run (holder × consumer):
 
 CENSUS's interim variant-1 losses per generator holder (losses / cells) show where the weight
 sits: module `let` 1,672 / 7,896; local 406 / 1,827; parameter 233 / 2,814; element 71 / 2,814;
-copy 70 / 2,814; field 31 / 2,814. Module `let` is the largest and is a cell (R2d), so it lands
-last in the review's order. If the coordinator wants the weight earlier, globals can move to R2a
-as a place kind of their own: a global is a place with no capture, and its class flips under the
-boundary rule like a parameter's.
+copy 70 / 2,814; field 31 / 2,814. That is the current reading. The table's order is the
+dependency order, not the schedule. **The schedule is set at R1** from its per-place-kind output
+(classes, the share with |S| ≥ 2, and P3's losses by kind): largest measured loss first, among
+the kinds whose Bundle lowering is ready, subject to the dependency order (coordinator,
+2026-11-30). A global is a place with no capture, so its class can flip under the boundary rule
+as a parameter's does. If R1 confirms module `let`'s weight, globals move ahead of R2d's
+captures.
 
 Every step, per CLAUDE.md and review §7: `regress.vl` with 0 `runs → not-runs`; the generator's
 tuples the step owns all AGREE, and no other tuple moves from AGREE; the step's named sets; the
