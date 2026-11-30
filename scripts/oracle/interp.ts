@@ -2251,6 +2251,10 @@ export class Interp {
     // a radix tree as wide as i64 (a pattern over 32 bits, or a decimal leaf outside i32) is read
     // at i64 before an integer cast checks its range
     if (v instanceof Lit && v.radix && (v.radix === 64 || v.wideDec) && k !== "f64" && k !== "f32" && e.mode !== "as%") v = litTo(v, "i64");
+    // `as` gives its operand no context: a float constant is its f64 default, which `as f32`
+    // then converts, rounding twice (coordinator ruling, DECISIONS.md "`as` gives its operand
+    // no context").
+    if (v instanceof Lit && v.f !== null && k === "f32") return new Flt(f32Finite(v.f, Math.fround(v.f)), 32);
     // 4.1 / D1890: `as f32` / `as f64` rounds an integer constant to the nearest float, once.
     if (v instanceof Lit && v.i !== null && !v.radix && (k === "f32" || k === "f64")) return k === "f64" ? new Flt(Number(v.i), 64) : new Flt(bigToF32(v.i), 32);
     if (v instanceof Lit && e.mode !== "as%") {
@@ -2410,8 +2414,14 @@ export class Interp {
     const isValuePat = (p: (typeof e.arms)[number]["pats"][number]) =>
       p === "_" || ("k" in p && ["int", "str", "bool", "null", "un", "float"].includes(p.k)) ||
       ("k" in p && p.k === "name" && !!env.lookup(p.name) && !env.lookupTy(p.name));
+    // A value pattern fits only when it equals the value, by the arm loop's own equality.
+    const valueHit = (p: (typeof e.arms)[number]["pats"][number]) => {
+      if (p === "_") return true;
+      if ("k" in p && ["int", "str", "bool", "null", "un", "float"].includes(p.k)) return equal(v, this.eval(p as Expr, env, null));
+      return "k" in p && p.k === "name" && equal(v, env.lookup(p.name)!.v);
+    };
     // A record no arm fits exactly takes its delivered arm, else its first width-conforming one.
-    const fitsAny = e.arms.some((a) => a.pats.some((p) => p === "_" || isValuePat(p) || this.isTest(v, p as Ty, env)));
+    const fitsAny = e.arms.some((a) => a.pats.some((p) => isValuePat(p) ? valueHit(p) : this.isTest(v, p as Ty, env)));
     const patTys = e.arms.flatMap((a) => a.pats.filter((p) => !isValuePat(p)).map((p) => this.resolve(p as Ty, env)));
     const fb = !fitsAny && v instanceof Rec ? this.fallbackArm(v, patTys, env) : null;
     const widthArm = fb

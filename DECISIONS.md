@@ -12935,6 +12935,9 @@ for an order dependence that loses no `runs`.
 
 ## Storage is decided per (KeyId, parameter), and the written-binding join moves to check (2026-11-17, chosen under the owner's delegation) — STORE B0–B3
 
+**Superseded 2026-11-30** by "Function-value storage is decided once over the whole-program IR" (coordinator ruling,
+FNREP). Kept for the record.
+
 **The rule.** A function-holding parameter's storage (`RDirect`, `RSetId`, `RClosure`) is decided once, at
 check, per instance key and parameter; a set's tag is derived from those rows. Three rulings stand with it:
 - **The written-binding join moves to check.** The join of a parameter's set and the writes to a binding it
@@ -13751,6 +13754,32 @@ outside a union, `is` remains exact fit. The evidence is the oracle over 26,562 
 expectation. Ruled by the coordinator after three broader rules broke D3885 or read unnamed
 fields; found by lane COV-IS.
 
+## Function-value storage is decided once over the whole-program IR, with `Bundle` as the fallback (coordinator ruling, 2026-11-30) — FNREP, P3
+
+**The rule.** A function value's storage (`Direct`, `Tag`, `Closure`, `Bundle`) is decided once, by one
+pass over the whole program's IR after every function is built and before any is lowered
+(`docs/internals/fnrep-design-2026-11-30.md`, #11067). The always-correct fallback is `Bundle(S)`, one
+component per call signature in the class, not a single-signature `Closure`. The check decides no storage.
+This supersedes STORE B0–B3 (2026-11-17), which moved the decision into the check. The late decision
+(`fnTagRedecide`) is deleted by FNREP R3, not by L2 S3.4d, whose storage steps are withdrawn.
+
+**Why.** P3 (`docs/internals/refactor-notes/2026-11-30-p3-all-closure.md`) ran master `8fe1c97da` with no
+set tagged, no callee fold and no baked callback, validated against a switch-off control. A
+single-signature closure cannot stand in for a tag:
+- 816 `tests/cases` programs lose `runs`, 617 of them holding one value at two or more signatures;
+- 731 distilled classes lose `runs` (445 of them that shape), with none going silent;
+- COV-CLOS-3's generator moves 2,483 agreeing cells, 2,002 of them at two signatures, all of
+  hole or generic kind.
+
+The same run shows the tag is the cause of a silent family: 121 of the generator's 132 wrong values agree
+with no tag. It also shows the check's commit writes storage through five stores, not only `fnTagged`.
+Deciding on the IR, where every instance exists, removes the per-instance key, the arrow-fact retry and
+the round loop that a check-time decision needs.
+
+**Ruled by** the coordinator, on P3's measurement (lane CENSUS) and the architecture review's §4.1; the
+owner may overrule.
+
+
 ## A union destination delivers a join per arm at every position (coordinator ruling, 2026-11-30) — D18064
 
 A value `if` or `match` delivered to a union destination builds each arm at the member that arm
@@ -13762,3 +13791,14 @@ destination has no arm the operands fit. Reasons: this is D3345's "runtime numbe
 types join as a union", and it is build-at-destination. Above all, an `is` answer must not depend
 on the delivery position: today the annotated binding answers per arm and the other positions
 answer widened (D18064). Ruled by the coordinator on lane ORACLE-AUDIT's (c) question.
+
+## `as` gives its operand no context (coordinator ruling, 2026-11-30)
+
+A literal operand of `as` takes its T2.1 default, and the cast converts that value. So
+`1.00000017881393432617187 as f32` is the f64 nearest the decimal, then the f32 nearest that, which
+is 0x3F800002 (tests/cases/numerics/f32-literal-single-round.vl). A literal written at an f32
+destination, `const x: f32 = 1.00000017881393432617187`, rounds once from the exact value (E9.1),
+to 0x3F800001. Reasons: if a cast's target were its operand's context, `300 as u8` would make `300`
+an out-of-range `u8` literal, a check error, where it is a conversion (44), and one rule must hold
+for every cast. `as` converts a value; it does not annotate a literal. Ruled by the coordinator on
+lane ORACLE-AUDIT's question; the oracle had taken the other reading.

@@ -449,12 +449,9 @@ columns are the expected shape, and the report's computed sets are the contract.
 tuple reaches §1.3's cross-instance env. COV-CLOS-3 adds an axis before R1: a capture of the
 enclosing function's parameter, in a function called at two keys.
 
-**The interim lost-write fix.** COV-CLOS-3's fix for the generator's lost-write family (a written
-`let` whose trace is incomplete is opaque: it names no set, is held as a Closure, and a call
-through it refuses loudly) turns 132 silent cells loud before R1. On those tuples `lost` then
-reads 0, because they are no longer Tag. They read `mixed-today` (a Tag initialiser, Closure
-reads) and belong to R2c by their element row. Their `runs` half is one of P3's closure-path gaps
-("call of a non-declaration"), parked on R2.
+**The generator's lost-write family** (D18057) has no interim fix: four attempts failed the
+veto and the row is parked on R2 (#11073). Its 132 cells read `lost` in R1 and close at R2c by
+their element row.
 
 ## 4. R2: staging
 
