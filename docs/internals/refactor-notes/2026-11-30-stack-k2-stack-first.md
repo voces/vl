@@ -12,9 +12,9 @@ Both flips were measured from fixpoint seeds, against the flag-off fixpoint of t
 
 | bar (ruling) | locals by default (K2d) | stack first (K2e + flip) |
 | --- | --- | --- |
-| runs → not-runs, corpus | 0 | **0** of 32,694 |
+| runs → not-runs, corpus | 0 | **0** of 32,700 |
 | bench-fuel, 48 rows, bar +5% each | 46 rows rose, up to **+92%** | **0.00%** on 48 of 48 |
-| seed size, unoptimized, gate +3% | **+18.5%** (optimized +0.03%) | **+0.008%** (+551 bytes); the flip's seed reads +1.4% on the gate baseline, as flag off |
+| seed size, unoptimized, gate +3% | **+18.5%** (optimized +0.03%) | **+0.008%** (+551 bytes) |
 | plumb-shape cost, bar +5% | — | ok |
 | capability probes | — | 298 of 305 (flag off: 297) |
 
@@ -32,7 +32,7 @@ changes outcome or output.
   waiting on the live stack (`lwLiveRun`, the node that pushed each one). `tempsRetry` re-lowers
   the function.
 - A function that never misses is never marked: every statement is on the stack. With the flag on,
-  self-compile reads fuel +0.15%, allocations +0.51% and allocated bytes +0.22% per PR. Marking
+  self-compile reads fuel +0.12%, allocations +0.42% and allocated bytes +0.09% per PR. Marking
   every function up front read fuel +0.91%, allocations +3.36% and bytes +2.64%.
 - K2d's escalation (`lwFullRuns`, a staging node whose bodies keep the stack path when a live take
   fails) applies only to a statement already on locals.
