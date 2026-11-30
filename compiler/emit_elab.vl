@@ -283,7 +283,6 @@ import {
   elabHoleRowN,
   elabHoleRowT,
   elabMakerBlock,
-  elabOpenTpsNote,
   elabPinCallClear,
   elabPinsClosedSet,
   elabSnapDeclare,
@@ -1043,50 +1042,49 @@ function elabBindStr(t: i32, canon: boolean): string {
   return r
 }
 
-// The name prefix of a key's marker binding for a type parameter left open (`elabOpenDefaultTps`).
-const ELAB_OPEN_TP = "~open:"
-
-// Whether key name `nm` is an open type parameter's marker.
-function elabIsOpenEntry(nm: string): boolean {
-  return nm.length > ELAB_OPEN_TP.length
-    && nm.slice(0, ELAB_OPEN_TP.length) == ELAB_OPEN_TP
-}
-
-// The type parameters of generic `d` that call `ix`, bound `names`/`tys`, leaves at the default
-// only through arguments holding a list or map nothing writes (D16047): each argument handed a
-// parameter whose type mentions one holds such a row.
-function elabOpenDefaultTps(
+// Adds a storage entry (`$rep.<i>`) at its own row for each argument of call `ix` to generic `d`
+// that holds a list or map nothing writes (D16047), where the call leaves a type parameter of that
+// argument's parameter at the default: the instance is keyed and checked at the unwritten row, not
+// at the default a written list of that element shares.
+function elabOpenArgEntries(
   ix: i32,
   d: i32,
   names: string[],
   tys: i32[],
-): string[] {
-  const out: string[] = []
-  if ix < 0 || ix >= P.nodes.length || d < 0 || d >= P.nodes.length {
-    return out
-  }
+) {
+  if ix < 0 || ix >= P.nodes.length || d < 0 || d >= P.nodes.length { return 0 }
   const c = nodeAt(ix)
   const f = nodeAt(d)
-  if !(c is Call) || !(f is FuncDecl) { return out }
+  if !(c is Call) || !(f is FuncDecl) { return 0 }
+  let a = 0
+  while a < c.callArgs.length && a < f.fnParams.length {
+    const nm = "$rep." + i32ToStr(a)
+    const at = nodeTyIxOf(c.callArgs[a])
+    if !strListHas(names, nm) && tyHoldsUnwrittenRow(at, 6) && elabParamDefaulted(f, a, names, tys) {
+      names.push(nm)
+      tys.push(at)
+    }
+    a = a + 1
+  }
+  return 0
+}
+
+// Whether parameter `a` of `f` is typed by a type parameter binding `names`/`tys` leaves at the
+// default.
+function elabParamDefaulted(f: FuncDecl, a: i32, names: string[], tys: i32[]): boolean {
+  const pt = nodeTyIxOf(f.fnParams[a])
   let i = 0
   while i < names.length && i < tys.length {
-    const tp = names[i]
-    if strListHas(f.fnTyParams, tp) && tySame(tys[i], unboundDefaultTy()) {
-      let reached = false
-      let open = true
-      let a = 0
-      while a < c.callArgs.length && a < f.fnParams.length {
-        if tyMentionsTyVarNamed(nodeTyIxOf(f.fnParams[a]), tp) {
-          reached = true
-          if !tyHoldsUnwrittenRow(nodeTyIxOf(c.callArgs[a]), 6) { open = false }
-        }
-        a = a + 1
-      }
-      if reached && open && !strListHas(out, tp) { out.push(tp) }
+    if (
+      strListHas(f.fnTyParams, names[i])
+      && tySame(tys[i], unboundDefaultTy())
+      && tyMentionsTyVarNamed(pt, names[i])
+    ) {
+      return true
     }
     i = i + 1
   }
-  return out
+  return false
 }
 
 // The key spelling of a set of functions: `Fn` and each member's declaration.
@@ -1538,19 +1536,9 @@ function elabDrainHoleRows() {
       un,
       ut,
     )
-    // A default only an unwritten argument reaches keys apart: the list it types stays open.
-    const open = elabOpenDefaultTps(
-      elabUnboundCallIx[u],
-      elabUnboundCallD[u],
-      un,
-      ut,
-    )
-    for tp in open {
-      un.push(ELAB_OPEN_TP + tp)
-      ut.push(unboundDefaultTy())
-    }
+    // A default only an unwritten argument reaches keys apart, at that argument's row.
+    elabOpenArgEntries(elabUnboundCallIx[u], elabUnboundCallD[u], un, ut)
     const uk = elabEnqueue(elabUnboundCallD[u], un, ut, uf, ut)
-    elabOpenTpsNote(uk, open)
     elabArgCallNote(elabUnboundCallIx[u])
     if uk >= 0 && !(elabGuessKeys[uk] ?? false) {
       elabReachNote(uf, uk, elabUnboundCallIx[u])
@@ -1922,8 +1910,7 @@ function elabCanon(
       && (elabOwnName(decl, nm)
         || elabSigReads(decl, nm)
         || elabIsRowEntry(nm)
-        || elabIsRepEntry(nm)
-        || elabIsOpenEntry(nm))
+        || elabIsRepEntry(nm))
     ) {
       if !elabTyClosed(tys0[i0]) { return false }
       names.push(nm)
@@ -4204,8 +4191,8 @@ function elabLitBaseTy(t: i32, depth: i32): i32 {
 }
 
 // Instance `k`'s elaboration, spelled without its parent: the bindings of the type variables its
-// declaration reads, each once and with union members in sorted order. Two instances it agrees
-// on check alike.
+// declaration reads, and a storage entry at a row nothing writes, which tests apart from a written
+// one; each once, with union members in sorted order. Two instances it agrees on check alike.
 export function elabInstSpelling(k: i32): string {
   if k < 0 || k >= ekDecl.length { return "" }
   const decl = ekDecl[k]
@@ -4218,7 +4205,8 @@ export function elabInstSpelling(k: i32): string {
     for x in names {
       if x == nm { has = true }
     }
-    if !has && (elabDeclReads(decl, nm) || elabIsOpenEntry(nm)) {
+    const open = elabIsRepEntry(nm) && tyHoldsUnwrittenRow(ekTys[k][i], 6)
+    if !has && (elabDeclReads(decl, nm) || open) {
       names.push(nm)
       tys.push(ekTys[k][i])
     }
