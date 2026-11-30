@@ -151,7 +151,7 @@ export type Expr =
 export type Stmt =
   | { k: "let"; kind: "let" | "const"; name: string; ty: Ty | null; e: Expr | null; line?: number }
   | { k: "fn"; fn: FnDecl }
-  | { k: "type"; name: string; params: string[]; ty: Ty }
+  | { k: "type"; name: string; params: string[]; ty: Ty; nominal?: boolean }
   | { k: "expr"; e: Expr }
   | { k: "return"; e: Expr | null }
   | { k: "break"; label: string | null }
@@ -234,9 +234,10 @@ export class Parser {
           const name = this.ident();
           const params = this.tparams();
           this.want("=");
-          // T10.2: a nominal type is erased, so at run time it is its representation.
-          this.eat("new");
-          return { k: "type", name, params, ty: this.ty() };
+          // T10.2: a nominal type is erased, so at run time it is its representation; only a
+          // union's width arm reads that it was declared `new`.
+          const nominal = this.eat("new");
+          return { k: "type", name, params, ty: this.ty(), nominal };
         }
         case "flat": case "class": case "interface": case "enum": case "async": case "try": case "throw":
           throw new Unsupported(t.v);
