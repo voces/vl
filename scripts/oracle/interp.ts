@@ -294,6 +294,8 @@ export class Env {
 const I32_MIN = -2147483648, I32_MAX = 2147483647;
 const I64_MIN = -(1n << 63n), I64_MAX = (1n << 63n) - 1n;
 const NUMERIC = new Set(["i32", "i64", "f64", "f32", "u8", "u16", "u32", "i8", "i16"]);
+// The type names VL builds in: a type parameter spelled as one binds nothing.
+const BUILTIN_TY = new Set([...NUMERIC, "boolean", "string", "void", "never", "any", "unknown"]);
 const WIDENS: Record<string, string[]> = { i32: ["i64", "f64"], f32: ["f64"] };
 const ANY: Ty = { k: "name", name: "any", args: [] };
 
@@ -961,15 +963,17 @@ export class Interp {
   // ── types: resolution, conformance, delivery ──
   resolve(t: Ty, env: Env, seen = 0): Ty {
     if (t.k !== "name") return t;
-    if (NUMERIC.has(t.name) || ["boolean", "string", "void", "never", "any", "unknown"].includes(t.name)) return t;
-    if (t.name === "Set") return t;
+    if (BUILTIN_TY.has(t.name)) return t;
+    // A declared `type Set` names the declaration, not the builtin (D3605).
     const d = env.lookupTy(t.name);
+    if (t.name === "Set" && !d) return t;
     if (d === "param") return ANY;
     if (!d) throw new Unsupported("unknown type " + t.name);
     if (seen > 50) throw new Unsupported("alias depth");
     // T9.4: an alias's parameters are substituted by its arguments, or erased to `any`.
     if (!d.params.length) return this.resolve(d.ty, env, seen + 1);
-    const m = new Map(d.params.map((p, i) => [p, t.args[i] ?? ANY]));
+    // A parameter spelled as a builtin type binds nothing: `type B<i32> = { v: i32 }` keeps `i32`.
+    const m = new Map(d.params.map((p, i) => [p, t.args[i] ?? ANY] as [string, Ty]).filter(([p]) => !BUILTIN_TY.has(p)));
     return this.resolve(subst(d.ty, m), env, seen + 1);
   }
   withParams(env: Env, ps: string[]): Env {
@@ -2646,7 +2650,8 @@ export class Interp {
     const t = this.resolve(e.ty, env);
     if (t.k !== "name" || !NUMERIC.has(t.name) || (typeof v !== "boolean" && !(v instanceof Lit) && !numKind(v))) {
       // E8.6: a cast whose operand is a union selects a member.
-      const ok = this.fits(v, t, env);
+      // A function target tests the arm the value was delivered at, as `is` does (D4018).
+      const ok = this.fits(v, t, env, new Set<unknown>(), t.k === "fn");
       if (ok) return v instanceof Lit ? this.deliver(v, t, env, "cast") : v;
       // The remainder propagates where the operand is a union; over a bare type parameter the
       // miss is the function's null (as-pin-miss-positions).
