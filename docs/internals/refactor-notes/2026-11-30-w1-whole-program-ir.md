@@ -127,3 +127,40 @@ census missed, and it is filed then.
 | Thunks and tail helpers are demanded while other units lower (`collectCloThunks`, `gTailFnRows`) | they are missing from phase 2 | W1a and W1b leave them lazy, built after the bodies as today. A later step moves their demand into phase 2, before DFE, and W1a counts them so that step knows its population |
 | Memory | §4 | W1b's table drop and AST scratch free, graded on peak live |
 | The hottest files (`emit_sections.vl`, `ir_build.vl`) shared with lanes 2, 4 and 5 | merge conflicts | W1a adds a pass and a comparison and touches no claim logic; W1b's deletion is mechanical |
+
+## 8. What W1b cost, and what W1c recovered
+
+Measured after W1b landed: the master fixpoint and W1b's fixpoint, each compiling W1b's own
+source, with fuel-weighted guest profiles and byte-identical output. Fuel went from 114.03G to
+115.07G (+1.05G, +0.92%). Peak live went up 207 MiB (§4's budget was +200 to +250); W1b's PR
+gives the step-by-step table.
+
+| where the fuel went | cost | after W1c |
+|---|--:|---|
+| per-node memos under `readRepGo` → `readRepKinds`, colder because every other unit's build now runs between a unit's build and its lowering | about 0.6G | **accepted as W1's price** (coordinator ruling, 2026-11-30) |
+| the plan cache (`plBuildLetMap`, 3 parked plans) rebuilt at a unit's lowering | +0.24G (0.30 → 0.54G) | accepted: each plan's tables are sized to the program's identifier count, so one plan per unit does not fit the heap headroom |
+| the frame layout's predictions computed a second time | the second `fnFrameLayout` | carried in `LocalFrame`: −0.056G |
+| packing the kept unit's lowering tables (`pkPack`) | 0.29G | one pass over keys and values, kept as-is when already ascending: −0.050G, peak live −1.7 MiB |
+| map and grow traffic for the kept units | the rest | — |
+
+How the ~0.6G of memo locality splits, by function, master to W1b:
+- `memberUnionFieldNameRead`: +0.17G
+- `nicheReadKindAt`: +0.09G
+- `armFieldUnionName`: +0.07G
+- `identReadAtomKindAt`: +0.05G
+- a tail under `readStoreAt` and `structIndexOfRep`
+
+**The `readRep` memo is not invalidated between a unit's build and its lowering,** measured on
+the same input. W1b's ledger line first named that as the mechanism, which was wrong:
+- making the frame generation a per-entry stamp changed fuel by +0.04%;
+- the fallback wipe (`readRepMemoAdvance`) never runs in the self-compile;
+- `tyEmitEpoch` never moves while `readRep` runs;
+- a fixed-fuel probe on each global input fired only for `P.nodes.length`, a few dozen times;
+- a second slot per node cost +0.26G.
+
+**Packing without columns,** the tables left as maps: −0.20G fuel, but peak live +44 MiB. That
+is two thirds of the 67 MiB heap headroom R1 and R2 need (R1 plan §10), so it was not taken.
+
+**W1c, as built:** the two items above, plus deleting `compileTwice` and the `irFacts*` check.
+§3's "indices after optimization" step moves to item 7's DFE, the first step that removes a
+unit.
