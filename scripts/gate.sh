@@ -142,6 +142,7 @@ row_mem() {
     "lint-self + fmt") echo 3600 ;;
     "distilled corpus") echo 4800 ;;
     "rep-fuzz") echo 1600 ;;
+    "fnval generator") echo 1200 ;;
     "deno task test") echo 4300 ;;
     "plumb-shape cost") echo 1400 ;;
     "lsp suites (ci list)") echo 1100 ;;
@@ -349,6 +350,11 @@ run "render-parse budget"      render_parse_budget
 run "scaling shape"            deno test --preload tests/support/signal_guard.ts -A --no-check tests/vl_scaling_shape_test.ts
 run "deno lint"                deno lint
 run "rep-fuzz"                 bash scripts/rep-fuzz-check.sh
+# THE FUNCTION-VALUE GENERATOR (review 2026-11-30 §4.5): `vl check` accepts ⇒ it builds and prints
+# what the oracle prints, over gen_fnval.ts's pairwise set of function-holding places (~2 CPU-s).
+# rep-fuzz's contract by axis tuple: only an emit refusal is baselined; a wrong value is filed and
+# listed in scripts/oracle/known.txt.
+run "fnval generator"          bash scripts/oracle/fnval-check.sh --gate
 # THE DIRECTORY, not the monolith: the inventory is one file per row
 # (`docs/internals/inventory/D1042.md`). The checker reads either form and a directory
 # holding no rows yet falls back to the monolith named in its own README, so this line is
