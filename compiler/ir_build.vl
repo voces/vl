@@ -365,7 +365,6 @@ import {
   arrNewWhyOf,
   arrRefUnionElemTy,
   asCastArmOf,
-  asLitAtomWhy,
   asNicheCastWhy,
   asNumLitScalarWhy,
   asPropNicheHeapOf,
@@ -18740,9 +18739,9 @@ function wrapLit(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
 
 // A literal-union cast (`asCastArmOf`'s `litAtom` and `numLitScalar` arms), as legacy writes it:
 // the operand by its own `emitExpr`, then the staged member test and tail (`RAsTail`), at the
-// cast's own rep. A cast legacy refuses (`asLitAtomWhy`, `asNumLitScalarWhy`) is left to it.
+// cast's own rep. A numeric target with no members (`asNumLitScalarWhy`) is refused.
 function asLit(b: i32[], n: AsExpr, ix: i32, rep: i32, arm: string): Opnd {
-  const why = if arm == "litAtom" { asLitAtomWhy(ix, ibFnIx) } else { asNumLitScalarWhy(ix, ibFnIx) }
+  const why = if arm == "litAtom" { "" } else { asNumLitScalarWhy(ix, ibFnIx) }
   // Each of these refusals is a contract on the cast as written, raised before the claim declines.
   if why != "" && emitSoftFail { emitFailAt(why, ix) }
   if why != "" { return irBMiss("literal cast refused") }
@@ -18755,7 +18754,26 @@ function asLit(b: i32[], n: AsExpr, ix: i32, rep: i32, arm: string): Opnd {
   if !repIsScalar(vr) && !(repNodeAt(vr) is RAtom) {
     return irBMiss("literal cast operand rep")
   }
-  return irBLetTemp(b, { akV: v, akAt: ix }, ix, rep)
+  if n.asMode != "prop" { return irBLetTemp(b, { akV: v, akAt: ix, akPart: "whole" }, ix, rep) }
+  return asLitProp(b, n, ix, rep, v)
+}
+
+// A propagating literal-union cast: the operand held in a local, its member test (`RAsTail`'s
+// "test"), and on a miss the operand returned as `return` of it is delivered (`irConvert` at the
+// result); the cast is then the held operand's member value.
+function asLitProp(b: i32[], n: AsExpr, ix: i32, rep: i32, v: Opnd): Opnd {
+  if ib.irRetRep < 0 { return irBMiss("literal cast miss outside a function") }
+  const at = unwrapParen(n.asObj)
+  const bx = irVarNew(ib, irBOpRep(v), nodeTyAt(at, ibFnIx), "local", -1)
+  irBNode(b, { asDst: bx, asSrc: v }, -1, ibNoValue, ix)
+  const bo: Opnd = { ov: bx }
+  const hit = irBLetTempTy(b, { akV: bo, akAt: ix, akPart: "test" }, ix, ibBool, TY_BOOL)
+  const miss: i32[] = []
+  const c = irConvert(miss, bo, ib.irRetRep, ib.irRetTy, at)
+  if ibMiss != "" { return c }
+  irBNode(miss, { rtHas: true, rtV: c }, -1, ibNoValue, ix)
+  irBNode(b, sIf(hit, [], miss, -1, true), -1, ibNoValue, ix)
+  return irBLetTemp(b, { akV: bo, akAt: ix, akPart: "hit" }, ix, rep)
 }
 
 // A cast over a niche-repped `T | null` operand, as `emitAsNulNiche` writes it: `as?` is the
