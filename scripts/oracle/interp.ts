@@ -1257,8 +1257,9 @@ export class Interp {
 
   // Whether `e`'s static type names a type parameter. E6.2 refuses a constant shift count at or
   // above the operand's width, but the checker grades a generic body once, before `T` has a
-  // width, so an `i32` instance takes the count modulo 32. No ruling covers that instance; the
-  // pin is numerics/as-cast-bounded-operand-retyped (flagged to the coordinator).
+  // width, so an `i32` instance takes the count modulo 32. The coordinator ruled the instance
+  // should refuse (clause 1); the fix is parked on the monoRecheck instance re-check (COV-CALL),
+  // and until it lands the pin numerics/as-cast-bounded-operand-retyped holds this rule.
   paramTyped(e: Expr, env: Env): boolean {
     if (e.k === "bin") return this.paramTyped(e.l, env) || this.paramTyped(e.r, env);
     try { const t = this.staticTy(e, env); return !!t && mentionsParam(t, env); } catch { return false; }
