@@ -6,6 +6,8 @@ import { mapShapeOfTyPeeled } from "./emit_union_atoms"
 // into its own buffer and leaves the emitter's state as found.
 import { fnEnvIdxOf, readNarrowedBoxToNull } from "./emit_capture_frames"
 import { heapFits, recIsVariant, valtypeHeapIdx } from "./ir_verify"
+import { rlSlotOfTyOrTwin } from "./emit_shape_rows"
+import { tyRefArrElemOf } from "./emit_map_value_slots"
 import { refRepValtype } from "./ir_verify_facts"
 import { printUnionPlan } from "./emit_fn_scans"
 import {
@@ -990,6 +992,7 @@ import {
   uVarRow,
   uVarTyIx,
   unionSinkBase,
+  VKind,
   variantHeap,
   rlWrapIdx,
 } from "./emit_state"
@@ -1224,27 +1227,72 @@ function lwRowNulVariantOfExpr(x: i32, fnIx: i32, o: Opnd): i32 {
   return lwRowRecvVariant(nulVariantIdxOfExpr(x, fnIx), o, "nulVariantIdxOfExpr")
 }
 
-// By variable, the heap type it is declared at (`repLocalValtype`), else -1: read before the
-// function's first byte, since a scratch write between a read and its `struct.get` is a switch of
-// buffers to the writer's checks.
+// By variable, the heap type it is declared at (`lwRepHeap`), -2 until first asked.
 let lwVarHeaps: i32[] = []
 
-// `lwVarHeaps` of function `f`.
-function lwVarHeapsOf(f: IrFn): i32[] {
-  const out: i32[] = []
-  for v in f.irVars { out.push(valtypeHeapIdx(repLocalValtype(v.vRep, v.vTy))) }
-  return out
+// By rep, then type, the heap `lwRepHeap` answered in this function: variables share reps.
+let lwRepHeaps: {[i32]: {[i32]: i32}} = Map()
+
+// Whether rep `r`, plain or nullable, is a record's or a list's: the reps a row reader lays out.
+function lwRowRep(r: i32): boolean {
+  const n = repNodeAt(r)
+  const k = if n is RNullable { repNodeAt(n.rnInner) } else { n }
+  return k is RRecord || k is RList
 }
 
-// By variable, the heap type of the wasm local legacy declared for it (`irSlotValtype`), else -1:
-// the type a `local.set` into it must fit, read with `lwVarHeaps`.
+// The heap type a value of kind `k` at table slot `slot` is held at, where a row reader chooses
+// it: a struct's or variant's row, or a ref list's wrapper; -1 for every other kind, whose heap
+// no row check compares.
+function lwKindHeap(k: VKind, slot: i32): i32 {
+  return match k {
+    "struct" | "nulstruct" => structHeapOf(slot)
+    "variant" | "nulvariant" => if slot >= 0 { variantHeap(slot) } else { -1 }
+    "reflist" | "nulreflist" => i32At(rlWrapIdx, slot)
+    "i32" | "list" | "str" | "union" | "map" | "strlist" | "i64" | "f64" | "f64list" | "f32" |
+      "closure" | "nullist" | "nulstr" | "nulbool" | "nulclosure" | "i64list" | "f32list" |
+      "v128list" | "nulstrlist" | "nulf64list" | "nuli64list" | "nulf32list" | "nulv128list" |
+      "nulu8list" | "nulmap" | "nulnone" | "u8list" | "v128" => -1
+  }
+}
+
+// The heap type `repLocalValtype` declares a record or ref list of rep `r` (typed `ty` where
+// given) at, read without writing it; -1 for any other rep.
+function lwRepHeap(r: i32, ty: i32): i32 {
+  if !lwRowRep(r) { return -1 }
+  const rn = repNodeAt(r)
+  const d0 = repOfTy(if ty >= 0 { ty } else { repTyOf(r) })
+  const d = if ty >= 0 && recSlotMissing(d0) { repOfTy(repTyOf(r)) } else { d0 }
+  const k = d.rdKind
+  if k == null || d.rdNul == 2 || d.rdNul == 3 { return -1 }
+  const h = rowlessRecHeap(r, ty)
+  if h >= 0 { return h }
+  if k == "reflist" || k == "nulreflist" {
+    // A nullable ref list is its inner's heap; a list's type keys its wrapper by its element.
+    if rn is RNullable { return lwRepHeap(rn.rnInner, -1) }
+    const slot = if d.rdSlot < 0 { rlSlotOfTyOrTwin(tyRefArrElemOf(repTyOf(r))) } else { d.rdSlot }
+    return i32At(rlWrapIdx, slot)
+  }
+  return lwKindHeap(k, d.rdSlot)
+}
+
+// By variable, the heap type of the wasm local legacy declared for it, -2 until first asked
+// (`lwSlotHeap`): the type a `local.set` into it must fit.
 let lwSlotHeaps: i32[] = []
 
-// `lwSlotHeaps` of function `f`.
-function lwSlotHeapsOf(f: IrFn): i32[] {
-  const out: i32[] = []
-  for v in f.irVars { out.push(if v.vSlot >= 0 { valtypeHeapIdx(irSlotValtype(v.vSlot)) } else { -1 }) }
-  return out
+// The heap type of the wasm local legacy declared for variable `v`, or -1 where it has none.
+function lwSlotHeap(v: i32): i32 {
+  if v < 0 || v >= lw.irVars.length { return -1 }
+  while lwSlotHeaps.length <= v { lwSlotHeaps.push(-2) }
+  if lwSlotHeaps[v] == -2 { lwSlotHeaps[v] = lwSlotHeapAt(lw.irVars[v].vSlot) }
+  return lwSlotHeaps[v]
+}
+
+// The heap type of wasm local `slot` as legacy declares it (`irSlotValtype`), or -1.
+function lwSlotHeapAt(slot: i32): i32 {
+  const li = slot - fbFrameParams
+  if slot < 0 || li < 0 || li >= localIsRef.length || li >= localStructIdx.length { return -1 }
+  if fbLocalIsUnsetRef(li) { return -1 }
+  return lwKindHeap(localIsRef[li], localStructIdx[li])
 }
 
 // By temp, the heap type its producer built it at (`lwRowBuilt`), else -1 (`irLowerTempBuilt`).
@@ -1261,7 +1309,7 @@ function i32At(xs: i32[], i: i32): i32 { return if i >= 0 && i < xs.length { xs[
 function opndBuilt(o: Opnd): i32 {
   if !(o is OVar) || o.ov < 0 || o.ov >= lw.irVars.length { return -1 }
   if isTemp(o.ov) { return irLowerTempBuilt(o.ov) }
-  return i32At(lwSlotHeaps, o.ov)
+  return lwSlotHeap(o.ov)
 }
 
 // A value built at heap type `sub` where one of heap type `sup` is asked: a pair that does not fit
@@ -1272,7 +1320,21 @@ function lwRowValid(sub: i32, sup: i32, who: string) {
 }
 
 // The heap type variable `v` is declared at, or -1.
-function lwVarHeap(v: i32): i32 { return i32At(lwVarHeaps, v) }
+function lwVarHeap(v: i32): i32 {
+  if v < 0 || v >= lw.irVars.length { return -1 }
+  while lwVarHeaps.length <= v { lwVarHeaps.push(-2) }
+  if lwVarHeaps[v] == -2 {
+    const r = lw.irVars[v].vRep
+    const ty = lw.irVars[v].vTy
+    const byTy = lwRepHeaps[r] ?? Map()
+    const had = byTy.get(ty)
+    const h = if had != null { had } else { lwRepHeap(r, ty) }
+    byTy[ty] = h
+    lwRepHeaps[r] = byTy
+    lwVarHeaps[v] = h
+  }
+  return lwVarHeaps[v]
+}
 
 // The reference join legacy's plan opens valued node `at` at (`ifRefJoinOf`); `lwRowJoinOpen`
 // checks the row where the join opens.
@@ -1290,7 +1352,7 @@ function lwRowJoinCheck(rj: RefJoin, nul: boolean, t: i32, who: string) {
   wTarget(p)
   const h = valtypeHeapIdx(b)
   lwRowCheck(h, lwVarHeap(t), who)
-  lwRowValid(h, i32At(lwSlotHeaps, t), who)
+  lwRowValid(h, lwSlotHeap(t), who)
   if t >= 0 && isTemp(t) {
     while lwTempBuilt.length <= t { lwTempBuilt.push(-1) }
     lwTempBuilt[t] = h
@@ -1722,8 +1784,8 @@ function callRef(r: RCallRef, tail: boolean) {
   return 0
 }
 
-// By open `tempRhsWrite`, innermost last, the heap type its temp is declared at, or -1 for a read
-// written again, which defines no temp.
+// By open `tempRhsWrite`, innermost last, the temp it defines, or -1 for a read written again,
+// which defines none.
 let lwBuildDst: i32[] = []
 
 // Right-hand side `r` written again as a read, with no destination a built row is compared to.
@@ -1745,7 +1807,7 @@ let lwBuiltNow: i32[] = []
 export function lwRowBuilt(heap: i32, who: string): i32 {
   const n = lwBuiltNow.length
   if n > 0 && lwBuiltNow[n - 1] < 0 { lwBuiltNow[n - 1] = heap }
-  lwRowCheck(heap, i32At(lwBuildDst, lwBuildDst.length - 1), who)
+  lwRowCheck(heap, lwVarHeap(i32At(lwBuildDst, lwBuildDst.length - 1)), who)
   return heap
 }
 
@@ -6379,7 +6441,7 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
       }
       if s < 0 { return irLMiss("unmapped slot") }
       // The local is legacy's where the variable has a slot, else its own at its rep's valtype.
-      lwRowValid(opndBuilt(n.asSrc), if s0 >= 0 { i32At(lwSlotHeaps, n.asDst) } else { lwVarHeap(n.asDst) }, "local.set")
+      lwRowValid(opndBuilt(n.asSrc), if s0 >= 0 { lwSlotHeap(n.asDst) } else { lwVarHeap(n.asDst) }, "local.set")
       fbLocalSet(s)
     }
     SGlobalSet => {
@@ -7048,7 +7110,7 @@ function inlAtOf(at: i32): i32 { return if at >= 0 { at } else { lw.irInlOwn } }
 // Writes temp `v`'s definition, its heap type the destination a row built for it fits
 // (`lwRowBuilt`).
 function tempRhsWrite(v: i32) {
-  lwBuildDst.push(lwVarHeap(v))
+  lwBuildDst.push(v)
   lwBuiltNow.push(-1)
   const rc = tempRhsWriteAt(v)
   lwBuildDst.pop()
@@ -8206,8 +8268,9 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwBuildDst = []
   lwBuiltNow = []
   lwTempBuilt = []
-  lwVarHeaps = lwVarHeapsOf(f)
-  lwSlotHeaps = lwSlotHeapsOf(f)
+  lwVarHeaps = []
+  lwRepHeaps = Map()
+  lwSlotHeaps = []
   lwTempRhs = []
   lwTempDef = []
   lwTempUsed = []
@@ -8287,6 +8350,7 @@ type LwFrame = {
   lfBuiltNow: i32[],
   lfTempBuilt: i32[],
   lfVarHeaps: i32[],
+  lfRepHeaps: {[i32]: {[i32]: i32}},
   lfSlotHeaps: i32[],
 }
 
@@ -8324,6 +8388,7 @@ function lwSave(): LwFrame {
     lfBuiltNow: lwBuiltNow,
     lfTempBuilt: lwTempBuilt,
     lfVarHeaps: lwVarHeaps,
+    lfRepHeaps: lwRepHeaps,
     lfSlotHeaps: lwSlotHeaps,
   }
   return f
@@ -8362,6 +8427,7 @@ function lwRestore(f: LwFrame) {
   lwBuiltNow = f.lfBuiltNow
   lwTempBuilt = f.lfTempBuilt
   lwVarHeaps = f.lfVarHeaps
+  lwRepHeaps = f.lfRepHeaps
   lwSlotHeaps = f.lfSlotHeaps
   return 0
 }

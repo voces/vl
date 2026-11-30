@@ -42,6 +42,8 @@ const TABLE: Record<string, string> = {
   repNodeOfTy: "a type's rep tree node",
   repNodeAt: "a rep's tree node",
   repTyOf: "a rep's type",
+  rlSlotOfTyOrTwin: "the ref-list slot a list type keys, the destination's declared wrapper",
+  tyRefArrElemOf: "a list type's element type",
   mapShapeOfTyPeeled: "the map shape a map rep's own type declares, its local's valtype",
   slotRowTyOf: "the record type a struct row stores, for the builder's slot reads",
   variantHeap: "the heap type of a variant row the caller already chose",
