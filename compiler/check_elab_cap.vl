@@ -40,6 +40,7 @@ import {
   cwKeyOfDecl,
   cwKeyOfRoot,
   cwLetCalledFnTargets,
+  cwLetFnStoreTargets,
   cwLetFnTargets,
   cwLetRepointFnTargets,
   cwLetSlotFnTargets,
@@ -2149,8 +2150,16 @@ export function elabFnLetTy(bd: i32, t: i32): i32 {
   const s = elabFnSetTy[t] ?? -1
   if s < 0 { return t }
   if i32ListHas(fnLetVeto, bd) { return t }
-  const w = fnLetSetOf(bd)
-  if w < 0 || w == s { return t }
+  let w = fnLetSetOf(bd)
+  // An initialiser source tracing cannot name holds a member of its own type's set, `s`; a store
+  // it cannot name leaves the reads no set to dispatch over (D18057).
+  if w < 0 {
+    const st = cwLetFnStoreTargets(bd)
+    if st.length > 0 && st[0] < 0 { return elabFnLetOpenTy(bd, t) }
+    if st.length == 0 { return t }
+    w = fnSetIntern(fnSetSorted(st))
+  }
+  if w == s { return t }
   const key = "let" + i32ToStr(bd) + "," + i32ToStr(t)
   const memo = fnJoinMemo[key] ?? -1
   if memo >= 0 && memo < T.tys.length {
@@ -2170,6 +2179,27 @@ export function elabFnLetTy(bd: i32, t: i32): i32 {
     fnLetWideAt.push(bd)
     if !i32ListHas(fnLetWideKept, bd) { fnLetWideKept.push(bd) }
   }
+  return fresh
+}
+
+// A written `let` node `bd`'s read type where a store names no function the scan follows: `t`
+// with no set, so no read devirtualizes to a member its initialiser alone names.
+function elabFnLetOpenTy(bd: i32, t: i32): i32 {
+  const key = "open" + i32ToStr(bd) + "," + i32ToStr(t)
+  const memo = fnJoinMemo[key] ?? -1
+  if memo >= 0 && memo < T.tys.length {
+    fnLetReadTy[bd] = memo
+    return memo
+  }
+  const tf = tyAt(t)
+  if !(tf is TyFunc) { return t }
+  const ps: i32[] = []
+  for p in tf.fnParamTypes { ps.push(p) }
+  const g: Ty = { fnParamTypes: ps, fnRet: tf.fnRet }
+  T.tys.push(g)
+  const fresh = T.tys.length - 1
+  fnJoinMemo[key] = fresh
+  fnLetReadTy[bd] = fresh
   return fresh
 }
 
