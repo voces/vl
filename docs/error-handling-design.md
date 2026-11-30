@@ -339,12 +339,14 @@ instance, which in a browser test runner or a long-lived sim is the end of the
 program, not a handled failure. The three cover three different quadrants:
 *reason needed* · *absence* · *bug*.
 
-**No migration cost, measured.** At master `2407531`, union-operand `as` is a
-clean compile error — ``[ERROR]: `as` supports numeric conversions only`` — so
-all three spellings are unclaimed and no existing program can change meaning.
+**No migration cost, measured.** At master `2407531`, before the trio shipped,
+union-operand `as` was a clean compile error, so all three spellings were
+unclaimed and no existing program could change meaning. All three now cast a
+union operand to any of its arms, and an open operand (an un-annotated parameter
+or a type parameter) to any type, answered at its pin (D18099).
 (This measurement is what retired the "ship trapping first because adding
 propagation later is non-breaking" sequencing argument: that asymmetry only
-bites once a trapping union-`as` has shipped, and none has.)
+bites once a trapping union-`as` has shipped, and at the time none had.)
 
 The propagation ladder (§Examples, `loadAndParse`) is one `is`-check + early
 return _per fallible call_. VL removes it not with a Rust-style postfix `?` but
