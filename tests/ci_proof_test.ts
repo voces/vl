@@ -92,6 +92,7 @@ const CI_RUNS: Record<string, string[]> = {
   "corpus oracle": ["- name: Corpus oracle on the wasm compiler"],
   "rep-fuzz": ["run: bash scripts/rep-fuzz-check.sh"],
   "fnval generator": ["run: bash scripts/oracle/fnval-check.sh --gate"],
+  "oracle adoptions": ["run: deno run -A scripts/oracle/oracle.ts cases --check-adoptions"],
   "ir debt": [
     "vl run scripts/ir-debt.vl --compiler build/vl-compiler.wasm -- --check",
   ],
