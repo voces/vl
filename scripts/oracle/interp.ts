@@ -84,7 +84,9 @@ class NullOut {} // a bare `as` that failed: the enclosing function returns null
 
 // `tree`: an un-annotated `const`'s float constant tree, folded again at each read's use type (E9.1).
 // `init`: an un-annotated binding's initializer, which `staticTy` reads its static type through.
-type Box = { v: Val; ty: Ty | null; mut: boolean; tree?: Expr; init?: Expr };
+// `arm`: the arm a record took where it was delivered into this union-typed binding, when that is
+// its static type there or a union binding's it was handed on from (DECISIONS, D17977).
+type Box = { v: Val; ty: Ty | null; mut: boolean; tree?: Expr; init?: Expr; arm?: string };
 type TyDef = { params: string[]; ty: Ty };
 
 export class Env {
@@ -789,17 +791,37 @@ export class Interp {
     if (!u || u.k !== "union" || mentionsParam(u, env)) return false;
     const arms = this.unionArms(u, env);
     if (arms.some((a) => this.isTest(v, a, env, true))) return false;
-    const w = this.fallbackArm(v, arms, env);
+    const w = this.fallbackArm(v, arms, env, opnd);
     return w !== null && this.canonTy(w, env) === this.canonTy(t, env);
   }
 
   // The arm of `arms` a record that fits none exactly takes: the record type it was delivered at,
   // when that is one of them; else the first record arm it conforms to by width.
-  fallbackArm(v: Rec, arms: Ty[], env: Env): Ty | null {
-    const at = deliveredAt.get(v);
+  // An identifier operand reads its binding's arm; another reads the record type it was last
+  // delivered at.
+  fallbackArm(v: Rec, arms: Ty[], env: Env, opnd: Expr | null): Ty | null {
+    const b = opnd && opnd.k === "id" ? env.lookup(opnd.name) : null;
+    const at = b && b.ty ? b.arm : deliveredAt.get(v);
     const own = at === undefined ? undefined : arms.find((a) => this.canonTy(a, env) === at);
     if (own) return own;
     return arms.find((a) => this.resolve(a, env).k === "rec" && this.isTest(v, a, env, false)) ?? null;
+  }
+
+  // The arm a record delivered from `src` (read in `srcEnv`) into a binding typed `ty` takes there:
+  // its static type when that is an arm, else the arm of the union binding it is handed on from.
+  entryArm(v: Val, src: Expr | null, srcEnv: Env, ty: Ty | null, env: Env): string | undefined {
+    if (!(v instanceof Rec) || !ty || !src || mentionsParam(ty, env)) return undefined;
+    const u = this.resolve(ty, env);
+    if (u.k !== "union") return undefined;
+    const arms = this.unionArms(u, env).map((a) => this.canonTy(a, env));
+    if (src.k === "id") {
+      const sb = srcEnv.lookup(src.name);
+      if (sb && sb.arm !== undefined && arms.includes(sb.arm)) return sb.arm;
+    }
+    const st = this.staticTy(src, srcEnv);
+    if (!st || mentionsParam(st, srcEnv)) return undefined;
+    const c = this.canonTy(st, srcEnv);
+    return arms.includes(c) ? c : undefined;
   }
 
   // Union `u`'s arms resolved, a nested union's in its place.
@@ -1008,7 +1030,7 @@ export class Interp {
           else if (v === VOID) throw new TypeFault(`binding '${s.name}' to a void value`);
         } else if (!s.ty) throw new Unsupported("let without type or initialiser");
         const tree = s.kind === "const" && !s.ty && s.e && isConstTree(s.e) && (treeHas(s.e, "float") || treeHas(s.e, "radix")) ? s.e : undefined;
-        env.vars.set(s.name, { v, ty: s.ty, mut: s.kind === "let", tree, init: s.ty || !s.e ? undefined : s.e });
+        env.vars.set(s.name, { v, ty: s.ty, mut: s.kind === "let", tree, init: s.ty || !s.e ? undefined : s.e, arm: this.entryArm(v, s.e, env, s.ty, env) });
         return;
       }
       case "fn": case "type": case "import": return;
@@ -1113,6 +1135,7 @@ export class Interp {
       const pos = args.filter((a) => a.name === null);
       const named = new Map(args.filter((a) => a.name !== null).map((a) => [a.name!, a]));
       let pi = 0;
+      let argSrc: Expr | null = null;
       for (const p of d.params) {
         let v: Val;
         if (p.rest) {
@@ -1125,6 +1148,7 @@ export class Interp {
           v = this.deliver(rest, p.ty, env, `argument '${p.name}'`);
         } else {
           const a = named.get(p.name) ?? (pi < pos.length ? pos[pi++] : null);
+          argSrc = a && a.e ? a.e : null;
           if (a) {
             if (a.e && a.e.k === "spread") throw new Unsupported("spread into a non-rest parameter");
             v = a.e ? this.eval(a.e, callerEnv!, argTy(p.ty)) : a.v;
@@ -1133,7 +1157,8 @@ export class Interp {
           else throw new TypeFault(`missing argument '${p.name}' to ${d.name}`);
           v = this.deliver(v, p.ty, env, `argument '${p.name}' of ${d.name}`);
         }
-        env.vars.set(p.name, { v, ty: p.ty, mut: true });
+        env.vars.set(p.name, { v, ty: p.ty, mut: true, arm: callerEnv ? this.entryArm(v, argSrc, callerEnv, p.ty, env) : undefined });
+        argSrc = null;
       }
       if (pi < pos.length) throw new TypeFault(`too many arguments to ${d.name}`);
       let r: Val;
@@ -1669,6 +1694,10 @@ export class Interp {
       const target = this.freeze(e.target, env);
       v = this.eval(e.e, env, this.targetTy(e.target, env));
       this.store(target, v, env);
+      if (e.target.k === "id") {
+        const b = env.lookup(e.target.name);
+        if (b) b.arm = this.entryArm(v, e.e, env, b.ty, env);
+      }
       return v;
     } else {
       // E7.2: a compound assignment evaluates its target's object and index once.
@@ -2243,7 +2272,7 @@ export class Interp {
     // A record no arm fits exactly takes its delivered arm, else its first width-conforming one.
     const fitsAny = e.arms.some((a) => a.pats.some((p) => p === "_" || isValuePat(p) || this.isTest(v, p as Ty, env)));
     const patTys = e.arms.flatMap((a) => a.pats.filter((p) => !isValuePat(p)).map((p) => this.resolve(p as Ty, env)));
-    const fb = !fitsAny && v instanceof Rec ? this.fallbackArm(v, patTys, env) : null;
+    const fb = !fitsAny && v instanceof Rec ? this.fallbackArm(v, patTys, env, e.e) : null;
     const widthArm = fb
       ? e.arms.find((a) => a.pats.some((p) => !isValuePat(p) && this.canonTy(p as Ty, env) === this.canonTy(fb, env)))
       : undefined;
