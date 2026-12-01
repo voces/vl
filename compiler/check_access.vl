@@ -18,6 +18,7 @@ import { elabCallDeclNote, elabCapLive } from "./check_elab_cap"
 import { recCovArgOf } from "./check_rec_rows"
 import {
   BinExpr,
+  Call,
   Ident,
   Index,
   LetDecl,
@@ -57,6 +58,7 @@ import {
 } from "./check_core_state"
 import { crPathDropRead } from "./check_cr_walk"
 import { noteArgCstr, noteMemCstr, tpGradualRecv } from "./check_cstr_rows"
+import { tpGradualView } from "./check_tp_join"
 import { inferQuiet } from "./check_cursor"
 import { oerBank } from "./check_asg_rows"
 import {
@@ -590,6 +592,35 @@ function optMemberHoleTy(
   return symMem(ix, h)
 }
 
+// `?.prop` off a union holding inference holes (an `if` join of un-annotated parameters), read as
+// the plain member read is (`tpGradualView`): through the union's concrete part, or its hole when
+// every member is one, and re-asked at each pin. A hole may bind `null`, so the read may (D17079).
+function optMemberHoleUnionTy(n: OptMember, ix: i32, baseTy: i32): i32 {
+  const view = tpGradualView(baseTy)
+  if view < 0 || view == baseTy || view >= T.tys.length { return -1 }
+  let mark = MC_OPT_READ_MARK
+  if n.omDot { mark = "" }
+  noteMemCstr(baseTy, mark + n.omProp, ix, false)
+  const vt = tyAt(view)
+  if vt is TyVar { return optMemberHoleTy(n, ix, vt, view, view, false) }
+  // A call off a join of holes and records is not built per pin yet (D18205).
+  if optReadIsCallee(ix) { return -1 }
+  let f = -1
+  if vt is TyObj { f = objFieldType(vt, n.omProp) }
+  if vt is TyUnion { f = sharedUnionFieldTy(vt, n.omProp) }
+  if f < 0 { return -1 }
+  omGuardSet(ix, f)
+  return symMem(ix, mkNullableTy(f))
+}
+
+// Whether `?.` read `ix` is the callee of a call (`x?.f(…)`).
+function optReadIsCallee(ix: i32): boolean {
+  cwIxBuild()
+  const q = if ix < cwIxParent.length { cwIxParent[ix] } else { -1 }
+  const qn = if q >= 0 && q < P.nodes.length { nodeAt(q) } else { null }
+  return qn is Call && qn.callFn == ix
+}
+
 // ── index `a[i]` ────────────────────────────────────────────────────────────
 
 // Extracted from `checkNodeReal`'s `Index` arm (C3: thin the dispatcher).
@@ -1051,6 +1082,10 @@ function checkOptMemberRead(n: OptMember, ix: i32) {
   if bt is TyVar {
     const oh = optMemberHoleTy(n, ix, bt, recv, baseTy, wasNullable)
     if oh >= 0 { return oh }
+  }
+  if bt is TyUnion {
+    const ou = optMemberHoleUnionTy(n, ix, baseTy)
+    if ou >= 0 { return ou }
   }
   omGuardSet(-1, -1)
   // A nullable receiver here is not "a non-object" — it is an object-less base behind a
