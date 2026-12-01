@@ -329,6 +329,25 @@ behaviour-equivalent but not codegen-equivalent:
 A mutant graded by behaviour cannot see an arm whose only effect is the code it emits. The
 coordinator ruled to keep the arm, 2026-12-01.
 
+### Per-compile state on a shared instance
+
+The LSP, the playground and the case suite compile many programs on one instance, so compiler
+state one program leaves is a clause-1 defect for the next. The shared-instance differential
+(`tests/vl_shared_instance_diff_test.ts`, the whole corpus on the sweep) catches it by behaviour.
+Two ratchets in `tests/vl_checker_state_ratchet_test.ts` catch it by shape:
+
+* **checker state:** a `compiler/check_*.vl` global that no function on the per-compile reset
+  surface resets is named in `scripts/checker-state-baseline.txt`, or opted out in
+  `scripts/checker-state-optout.txt` with one of three reasons (D18108).
+* **keyed state:** a written table keyed by node or type index (`Map<i32, …>`, `{[i32]: …}`), in
+  any `compiler/*.vl`, must be cleared by that surface. A reassignment off it, whether at a pass
+  start or behind a check such as an arena-length test, is no reset, and "content-keyed cache"
+  is no opt-out for it. `scripts/keyed-state-baseline.txt` holds the tables that predate the rule
+  (D18242; coordinator ruling, 2026-12-01).
+
+Both baselines only fall. There is no burn-down lane: a change that touches a listed table
+clears it in passing (coordinator ruling, 2026-12-01).
+
 ## 3 · Measuring cost
 
 * **CPU seconds, not wall.** A test's wall under `--parallel` is the schedule
