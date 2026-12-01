@@ -28,26 +28,38 @@ import {
   elabNodeTys,
   elabTyIn,
 } from "./emit_elab"
-import { instTemplateOf, nodeSrc } from "./symbols"
+import { identDeclOf, instTemplateOf, nodeSrc } from "./symbols"
 import { optCallRetAtKey } from "./check_call_resolve"
 import { fnParent, fnStmts } from "./emit_state"
 import {
+  fnPosHeaderCellArms,
   fnPosHeaderKey,
   fnPosHeaderOn,
   instReadFn,
   instReadOn,
   instSlotOfKey,
 } from "./inst_src"
-import { FuncDecl, P, Param, TypeRef, nodeAt } from "./ast"
+import {
+  Call,
+  FuncDecl,
+  LetDecl,
+  P,
+  Param,
+  TypeRef,
+  nodeAt,
+  nodeChildren,
+} from "./ast"
 import { elabTyClosed } from "./check_elab_cap"
 import { tyHasTyVar } from "./tyquery"
 import {
   T,
+  TyArray,
   TyFunc,
   TyVar,
   tyAt as tyArenaAt,
   tyChildrenOf,
   tyClosedDeep,
+  tyElemOf,
   tyHasHole,
   tySame,
   tyToStr,
@@ -384,9 +396,37 @@ export function instSlotAtSig(fe: i32, sig: i32): i32 {
 // While INST's header builds (`fnPosHeaderKey`), the slot of the instance the elaboration keyed
 // call `call` to under it; -1 for no header, no key or no slot. Every callee resolver reads it.
 export function instHeaderCallSlot(call: i32): i32 {
-  if !fnPosHeaderOn || fnPosHeaderKey < 0 || call < 0 { return -1 }
+  if !fnPosHeaderOn || fnPosHeaderCellArms || fnPosHeaderKey < 0 { return -1 }
+  if call < 0 || call >= P.nodes.length { return -1 }
+  // A call through a binding (a captured or written cell, its set's arms included) is the cell's to
+  // dispatch, FNREP's; only a declaration's or a parameter's call takes the keyed instance.
+  const c = nodeAt(call)
+  const d = if c is Call && c.callFn >= 0 { identDeclOf(c.callFn) } else { -1 }
+  if d < 0 || !(nodeAt(d) is FuncDecl || nodeAt(d) is Param) { return -1 }
   const k = instCallKeyFrom(call, fnPosHeaderKey)
   return if k >= 0 { instSlotOfKey.get(k) ?? -1 } else { -1 }
+}
+
+// Whether `body` holds a `let` bound to a function value: a cell another function may be
+// written into (a captured or written cell, FNREP's), whose calls and set arms the header leaves
+// at the name's instance. Broad by ruling: the whole header takes no keyed answer.
+export function instHeaderHasFnCell(body: i32): boolean {
+  const todo: i32[] = [body]
+  while todo.length > 0 {
+    const ix = todo.pop() ?? -1
+    if ix >= 0 && ix < P.nodes.length {
+      const n = nodeAt(ix)
+      // A captured written `let` is rewritten to a cell, a one-element list holding the function.
+      if n is LetDecl && n.letInit >= 0 {
+        const it = nodeTyFrameRead(n.letInit, -1)
+        const t = if it >= 0 && it < T.tys.length { tyArenaAt(it) } else { null }
+        if n.letKw == "let" && t is TyFunc { return true }
+        if t is TyArray && tyArenaAt(tyElemOf(t)) is TyFunc { return true }
+      }
+      for k in nodeChildren(ix) { todo.push(k) }
+    }
+  }
+  return false
 }
 
 // The instance slot of declaration `d` a call with closed parameter types `pTys` reaches: the key
