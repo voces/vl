@@ -90,6 +90,7 @@ import {
   inferRetNodeCarryNote,
   isDeadArm,
   lambdaVoidAdoptedAt,
+  NestLeaf,
   nestViews,
 } from "./check_side_rows"
 import {
@@ -290,6 +291,7 @@ import {
   MVK_STRUCT,
   MVK_UNION,
   NvDst,
+  NvLeaf,
   NvPair,
   RLK_CLOSURE,
   RLK_F32_LIST,
@@ -3532,8 +3534,8 @@ function nvRowOfList(ty: i32): i32 {
 }
 
 // The nested view pair reading ref-list row `s` as row `d`, inner lists as scalar pair `leaf` or
-// else pair `inner`, `null` inner lists kept where `nul`, boxed under arm `arm` from member `from`;
-// -1 for none.
+// else pair `inner`, `null` inner lists kept where `nul`, boxed under arm `arm`; -1 for none, and
+// for a pair that reboxes union members, which is never shared.
 function nvPairOf(
   s: i32,
   d: i32,
@@ -3541,7 +3543,6 @@ function nvPairOf(
   inner: i32,
   nul: boolean,
   arm: i32,
-  from: i32,
 ): i32 {
   let k = 0
   while k < nvPairs.length {
@@ -3553,7 +3554,7 @@ function nvPairOf(
       && p.npInner == inner
       && p.npNul == nul
       && p.npArm == arm
-      && p.npFrom == from
+      && p.npRebox.length == 0
     ) {
       return k
     }
@@ -3577,8 +3578,14 @@ export function nvReserve(base: i32): i32 {
     if c.nsLeaf < 0 && c.nsInner >= 0 && c.nsInner < nvOfChecker.length {
       inner = nvOfChecker[c.nsInner]
     }
-    let q = nvPairOf(s, d, c.nsLeaf, inner, c.nsNul, c.nsArm, c.nsFrom)
-    if q < 0 && s >= 0 && d >= 0 && (c.nsLeaf >= 0 || inner >= 0) {
+    const rebox = nvLeavesOf(c.nsRebox)
+    let q = if rebox.length == 0 {
+      nvPairOf(s, d, c.nsLeaf, inner, c.nsNul, c.nsArm)
+    } else {
+      -1
+    }
+    const built = c.nsLeaf >= 0 || inner >= 0 || rebox.length > 0
+    if q < 0 && s >= 0 && d >= 0 && built {
       q = nvPairs.length
       const p: NvPair = {
         npSrc: s,
@@ -3587,7 +3594,7 @@ export function nvReserve(base: i32): i32 {
         npInner: inner,
         npNul: c.nsNul,
         npArm: c.nsArm,
-        npFrom: c.nsFrom,
+        npRebox: rebox,
         npVt: -1,
         npMkFn: base + n,
       }
@@ -3607,6 +3614,26 @@ export function nvReserve(base: i32): i32 {
     n = n + 3
   }
   return n
+}
+
+// The checker's rebox members `ls` as built pairs; none unless every member's view is built.
+function nvLeavesOf(ls: NestLeaf[]): NvLeaf[] {
+  const out: NvLeaf[] = []
+  for c in ls {
+    let inner = -1
+    if c.nlLeaf < 0 && c.nlInner >= 0 && c.nlInner < nvOfChecker.length {
+      inner = nvOfChecker[c.nlInner]
+    }
+    if c.nlLeaf < 0 && inner < 0 { return [] }
+    const l: NvLeaf = {
+      nvFrom: c.nlFrom,
+      nvArm: c.nlArm,
+      nvLeaf: c.nlLeaf,
+      nvInner: inner,
+    }
+    out.push(l)
+  }
+  return out
 }
 
 // The position of destination row `d` in `nvDsts`, compared as minted, or -1.

@@ -1447,8 +1447,8 @@ export type ViewList = {
 
 // One view row: its view type, source wrapper and backing; a scalar row's element convert; a record
 // row's box tag and nullability; a list of lists' inner view maker `vrMk` (D16950), whose view,
-// wrapper `vrMkWrap`, a union element holds in payload box `vrBox` under `vrTag` (D18191), made
-// from a source box's member under tag `vrFrom`, wrapper `vrFromWrap`, where not -1 (D18193).
+// wrapper `vrMkWrap`, a union element holds in payload box `vrBox` under `vrTag` (D18191); or a
+// source union's members reboxed into that box, one leaf of `vrRebox` each (D18194).
 export type ViewRow = {
   vrVt: i32,
   vrSrcWrap: i32,
@@ -1459,8 +1459,17 @@ export type ViewRow = {
   vrMk: i32,
   vrBox: i32,
   vrMkWrap: i32,
-  vrFrom: i32,
-  vrFromWrap: i32,
+  vrRebox: ReboxLeaf[],
+}
+
+// A source box under tag `rbFrom` whose list, wrapper `rbFromWrap`, maker `rbMk` views as wrapper
+// `rbMkWrap`, reboxed under tag `rbTo`.
+export type ReboxLeaf = {
+  rbFrom: i32,
+  rbFromWrap: i32,
+  rbMk: i32,
+  rbMkWrap: i32,
+  rbTo: i32,
 }
 
 // `idx` when it is below the length of list `recv` (wrapper `wrap`), else -1, so an out-of-range
@@ -1520,8 +1529,8 @@ export function irSvMkFnCode(
 
 function tagOf(t: i32): Opnd { return def(I32(), { rlVal: t }) }
 
-// Element `ix` of row `r`'s source list `s` of union boxes: a box under tag `vrFrom` reboxed under
-// `vrTag` over the view its list makes, any other box as it stands (D18193).
+// Element `ix` of row `r`'s source list `s` of union boxes: a box under a leaf's tag `rbFrom`
+// reboxed under its `rbTo` over the view its list makes, any other box as it stands (D18194).
 function reboxedElem(
   l: ViewList,
   r: ViewRow,
@@ -1529,10 +1538,24 @@ function reboxedElem(
   ix: OVar,
   guard: boolean,
 ): Opnd {
+  return reboxFrom(l, r, s, ix, guard, 0)
+}
+
+// Leaf `k` on of `reboxedElem`'s tests: that leaf's rebox, else the next leaf's, else the box.
+function reboxFrom(
+  l: ViewList,
+  r: ViewRow,
+  s: Opnd,
+  ix: OVar,
+  guard: boolean,
+  k: i32,
+): Opnd {
+  if k >= r.vrRebox.length { return sourceBox(l, r, s, ix, guard) }
+  const lf = r.vrRebox[k]
   const isFrom = test(
     "eq",
     field(sourceBox(l, r, s, ix, guard), l.vlBox, 0, I32()),
-    i32(r.vrFrom),
+    i32(lf.rbFrom),
   )
   const o = local(viewElem(l), -1)
   open()
@@ -1544,19 +1567,19 @@ function reboxedElem(
     0,
   )
   const pl = field(pb, r.vrBox, 1, arr(-18, true))
-  const inner = raw(arr(r.vrFromWrap, false), "ref.cast", r.vrFromWrap, [pl], 0)
-  const vw = raw(arr(r.vrMkWrap, false), "call", -1, [inner], r.vrMk)
+  const inner = raw(arr(lf.rbFromWrap, false), "ref.cast", lf.rbFromWrap, [pl], 0)
+  const vw = raw(arr(lf.rbMkWrap, false), "call", -1, [inner], lf.rbMk)
   const bx = raw(
     arr(r.vrBox, false),
     "struct.new",
     r.vrBox,
-    [i32(r.vrTag), vw],
+    [i32(lf.rbTo), vw],
     0,
   )
   set(o, raw(viewElem(l), "ref.cast", l.vlBox, [bx], 0))
   const a = close()
   open()
-  set(o, sourceBox(l, r, s, ix, guard))
+  set(o, reboxFrom(l, r, s, ix, guard, k + 1))
   return ifValue(isFrom, o, a, close())
 }
 
@@ -1609,8 +1632,9 @@ function sourceElem(
   guard: boolean,
 ): Opnd {
   // An inner list is read as the view its own pair makes of it, minted per read; `null` stays.
+  if r.vrRebox.length > 0 && r.vrBox >= 0 { return reboxedElem(l, r, s, ix, guard) }
   if r.vrMk >= 0 {
-    if r.vrFrom >= 0 && r.vrBox >= 0 { return reboxedElem(l, r, s, ix, guard) }
+
     if r.vrBox >= 0 && !r.vrNul { return armBoxedView(l, r, s, ix, guard) }
     if r.vrBox >= 0 {
       // A `null` element is the union's `null` box (D18193).
