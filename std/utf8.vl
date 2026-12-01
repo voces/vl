@@ -14,9 +14,6 @@ import { toString } from "std:fmt"
 // prefix; `byte` is the lead byte that failed; `msg` is prose for a human.
 export type Utf8Error = { at: i32, byte: i32, msg: string }
 
-// U+FFFD, the character `decodeUtf8Lossy` substitutes.
-const REPLACEMENT = 0xFFFD
-
 // The number of bytes `self.encodeUtf8()` produces. O(1): a VL string already
 // IS its own UTF-8 encoding.
 export function utf8Length(self: string) { return self.length }
@@ -26,81 +23,109 @@ export function utf8Length(self: string) { return self.length }
 // `encodeUtf8`/`decodeUtf8` as itself.
 export function encodeUtf8(self: string): u8[] { return self.bytes() }
 
+// The length of the well-formed sequence at `self[at]`, at most `end - at` bytes
+// long; when it is ill-formed, minus the length of its maximal valid subpart
+// (never less than one byte, so a lossy pass cannot stall).
+function seqAt(self: u8[], at: i32, end: i32): i32 {
+  const b0 = self[at]
+  // The lead byte gives the sequence length, and the tighter bounds the FIRST
+  // continuation byte must satisfy; every later one is the plain 0x80..0xBF.
+  let size = 0
+  let lo = 0x80
+  let hi = 0xBF
+  if b0 < 0x80 {
+    return 1
+  } else if b0 >= 0xC2 && b0 <= 0xDF {
+    size = 2
+  } else if b0 >= 0xE0 && b0 <= 0xEF {
+    size = 3
+    if b0 == 0xE0 { lo = 0xA0 }
+    if b0 == 0xED { hi = 0x9F }
+  } else if b0 >= 0xF0 && b0 <= 0xF4 {
+    size = 4
+    if b0 == 0xF0 { lo = 0x90 }
+    if b0 == 0xF4 { hi = 0x8F }
+  }
+  if size == 0 { return -1 }
+  let k = 1
+  while k < size {
+    if at + k >= end { return 0 - k }
+    const b = self[at + k]
+    if k > 1 {
+      lo = 0x80
+      hi = 0xBF
+    }
+    if b < lo || b > hi { return 0 - k }
+    k = k + 1
+  }
+  return size
+}
+
 // The one decode loop; `lossy` picks which of the two public spellings it is
-// serving, so they cannot disagree about what ill-formed means.
+// serving, so they cannot disagree about what ill-formed means. A well-formed
+// range is copied as it stands; a lossy repair copies its valid runs around
+// one U+FFFD per maximal ill-formed subpart.
 function decodeCore(
   self: u8[],
   off: i32,
   len: i32,
   lossy: boolean,
 ): string | Utf8Error {
-  const cps: i32[] = []
-  let i = 0
-  while i < len {
-    const b0 = self[off + i]
-    // The lead byte gives the sequence length, and the tighter bounds the FIRST
-    // continuation byte must satisfy; every later one is the plain 0x80..0xBF.
-    let size = 0
-    let cp = 0
-    let lo = 0x80
-    let hi = 0xBF
-    if b0 < 0x80 {
-      size = 1
-      cp = b0
-    } else if b0 >= 0xC2 && b0 <= 0xDF {
-      size = 2
-      cp = b0 & 0x1F
-    } else if b0 >= 0xE0 && b0 <= 0xEF {
-      size = 3
-      cp = b0 & 0x0F
-      if b0 == 0xE0 { lo = 0xA0 }
-      if b0 == 0xED { hi = 0x9F }
-    } else if b0 >= 0xF0 && b0 <= 0xF4 {
-      size = 4
-      cp = b0 & 0x07
-      if b0 == 0xF0 { lo = 0x90 }
-      if b0 == 0xF4 { hi = 0x8F }
-    }
-    // `good` is the maximal valid subpart and never less than 1 — what the lossy
-    // path advances by, so one bad sequence yields one U+FFFD and cannot stall.
-    let ok = size > 0
-    let good = 1
-    let k = 1
-    while ok && k < size {
-      if i + k >= len {
-        ok = false
-      } else {
-        const b = self[off + i + k]
-        let blo = 0x80
-        let bhi = 0xBF
-        if k == 1 {
-          blo = lo
-          bhi = hi
-        }
-        if b < blo || b > bhi {
-          ok = false
-        } else {
-          cp = (cp << 6) | (b & 0x3F)
-          good = good + 1
-        }
-      }
-      k = k + 1
-    }
-    if ok {
-      cps.push(cp)
-      i = i + size
-    } else if lossy {
-      cps.push(REPLACEMENT)
-      i = i + good
+  const end = off + len
+  let i = off
+  while i < end {
+    if self[i] < 0x80 {
+      i = i + 1
     } else {
-      return {
-        at: i,
-        byte: b0,
-        msg: "invalid UTF-8: byte " + toString(b0) + " at offset " + toString(i),
+      const n = seqAt(self, i, end)
+      if n < 0 {
+        if !lossy {
+          const b0 = self[i]
+          return {
+            at: i - off,
+            byte: b0,
+            msg: "invalid UTF-8: byte "
+              + toString(b0)
+              + " at offset "
+              + toString(i - off),
+          }
+        }
+        return repairLossy(self, off, end, i)
       }
+      i = i + n
     }
   }
-  return fromCodePoints(cps)
+  return __str_from_bytes__(self, off, len)
+}
+
+// The lossy result of `self[off .. end]`, whose first ill-formed sequence is at
+// `bad`: the bytes before it as they stand, then each later run copied and each
+// maximal ill-formed subpart replaced by U+FFFD's three bytes.
+function repairLossy(self: u8[], off: i32, end: i32, bad: i32): string {
+  const out: u8[] = []
+  let j = off
+  while j < bad {
+    out.push(self[j])
+    j = j + 1
+  }
+  let i = bad
+  while i < end {
+    const n = if self[i] < 0x80 { 1 } else { seqAt(self, i, end) }
+    if n > 0 {
+      let k = 0
+      while k < n {
+        out.push(self[i + k])
+        k = k + 1
+      }
+      i = i + n
+    } else {
+      out.push(0xEF)
+      out.push(0xBF)
+      out.push(0xBD)
+      i = i - n
+    }
+  }
+  return __str_from_bytes__(out, 0, out.length)
 }
 
 // The whole array as a string, or a `Utf8Error` locating the first ill-formed
