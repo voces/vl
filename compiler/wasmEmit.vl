@@ -125,7 +125,7 @@ import {
   tyProvesNonNull,
 } from "./check_relate_core"
 import { listDisjointDepth, listFitLitLeafOf } from "./check_type_shape"
-import { inferRetFnKey, isDeadArm } from "./check_side_rows"
+import { inferRetFnKey, isDeadArm, nestViewPairAt } from "./check_side_rows"
 import { u8LexValue } from "./check_literals"
 import { isPatTyIxOf, isVarTyIxOf, luMembersAt } from "./check_list_union"
 import { tySameSealed } from "./emit_ty_seal"
@@ -605,6 +605,10 @@ import {
   mvValKindAt,
   mvValName,
   mvValRep,
+  nvDstIdx,
+  nvDsts,
+  nvOfChecker,
+  nvPairs,
   optRecvStagedIx,
   optRecvStagedSet,
   pkElemNameOfRow,
@@ -7689,11 +7693,11 @@ function callReadsListPayload(c: Call, fnIx: i32): boolean {
 
 // The box's `anyref` payload on the stack, as the list wrapper `wrap` a narrowed read expects.
 // An `is L` fits an empty list of another list arm (D4771), and a capture, field or element
-// cannot be re-boxed as `L`, so a payload of another wrapper reads as an empty `L` (D4939).
-// A `strict` cast (a push receiver's) traps on another wrapper instead.
+// cannot be re-boxed as `L`, so a payload of another wrapper reads as an empty `L` (D4939). A
+// `strict` cast (a push receiver's), or one no union pairs with another list arm, traps instead.
 function listPayloadCastTail(wrap: i32, strict: boolean) {
   const back = listBackOfWrap(wrap)
-  if back < 0 || strict {
+  if back < 0 || strict || !listFitWrapPossible(wrap) {
     fbRefCast(wrap)
     return 0
   }
@@ -7710,6 +7714,39 @@ function listPayloadCastTail(wrap: i32, strict: boolean) {
   fbStructNew(wrap)
   fbEnd()
   return 0
+}
+
+// The list wrappers some union of this program holds beside a list arm of another wrapper: only a
+// payload read as one of them can be an empty list of the other arm (D18146). Built once per
+// program over the type arena, and again if the arena has grown since.
+let fitWraps: {[i32]: boolean} = Map()
+let fitWrapsAt = -1
+
+function listFitWrapPossible(wrap: i32): boolean {
+  if fitWrapsAt != T.tys.length {
+    fitWraps = Map()
+    let t = 0
+    while t < T.tys.length {
+      const u = tyAt(t)
+      if u is TyUnion {
+        const hs: i32[] = []
+        for m in u.uMembers {
+          const h = if m >= 0 && m < T.tys.length { listArmHeapOf(m) } else { -1 }
+          let seen = h < 0
+          for x in hs {
+            if x == h { seen = true }
+          }
+          if !seen { hs.push(h) }
+        }
+        if hs.length >= 2 {
+          for h in hs { fitWraps[h] = true }
+        }
+      }
+      t = t + 1
+    }
+    fitWrapsAt = T.tys.length
+  }
+  return fitWraps.get(wrap) ?? false
 }
 
 // `emitMapUnionUnboxRead` past the box: its payload cast to the read's map struct.
@@ -25953,6 +25990,7 @@ function emitFnCloDispatch(exprIx: i32, fes: i32[], fnIx: i32): i32 {
 export function listCopyOwesNothing(exprIx: i32, fnIx: i32): boolean {
   const lct = listCopyAtNode(exprIx)
   if lct < 0 { return false }
+  if nestViewAtNode(exprIx) { return false }
   const st = nonNullTy(nodeTyIxOf(exprIx))
   const dt = nonNullTy(instTyOrSelf(lct, fnIx))
   if listRecCopies > 0 && rcRecListsApart(st, dt) { return false }
@@ -26013,8 +26051,11 @@ function emitListCopyTail(exprIx: i32, lct: i32, fnIx: i32): i32 {
       return 0
     }
   }
+  // A list of lists other handles may write is a view at every level (D16950).
+  const srcTy = instTyOrSelf(nodeTyIxOf(exprIx), fnIx)
+  if nestViewAtNode(exprIx) { return emitNestView(exprIx, srcTy) }
   // A list of lists converts each inner list the same way (D2196).
-  const lst = nonNullTy(instTyOrSelf(nodeTyIxOf(exprIx), fnIx))
+  const lst = nonNullTy(srcTy)
   const ldt = nonNullTy(instTyOrSelf(lct, fnIx))
   if listOfListsPair(lst, ldt) {
     return emitListConvTop(exprIx, lst, ldt, fnIx)
@@ -26024,6 +26065,42 @@ function emitListCopyTail(exprIx: i32, lct: i32, fnIx: i32): i32 {
   if dst < 0 { dst = src }
   emitRefListCopy(exprIx, src, dst)
   if emitFailed { return -1 }
+  return 0
+}
+
+// Whether the checker delivers the list of lists `exprIx` as a nested view (D16950).
+function nestViewAtNode(exprIx: i32): boolean {
+  return nestViewPairAt(exprIx) >= 0 || nestViewPairAt(unwrapParen(exprIx)) >= 0
+}
+
+// The list of lists just emitted for `exprIx`, of type `srcTy`, made a view of through the maker of
+// the pair the checker delivered it as; a pair this module did not build refuses, never copies.
+function emitNestView(exprIx: i32, srcTy: i32): i32 {
+  let c = nestViewPairAt(exprIx)
+  if c < 0 { c = nestViewPairAt(unwrapParen(exprIx)) }
+  const k = if c >= 0 && c < nvOfChecker.length { nvOfChecker[c] } else { -1 }
+  if k < 0 {
+    return emitFailAt(
+      "emitProgram: list delivery: no view is built for this list of lists' pair",
+      exprIx,
+    )
+  }
+  if srcTy < 0 || !(tyAt(srcTy) is TyNullable) {
+    fbCall(nvPairs[k].npMkFn)
+    return 0
+  }
+  // A `null` source stays `null`.
+  const w = rlWrapIdx[nvPairs[k].npDst]
+  const sL = listFitSlot("reflist", nvPairs[k].npSrc, 11)
+  fbLocalSet(sL)
+  fbLocalGet(sL)
+  fbRefIsNull()
+  fbIfRefNul(w, true)
+  fbRefNull(w)
+  fbElse()
+  fbLocalGet(sL)
+  fbCall(nvPairs[k].npMkFn)
+  fbEnd()
   return 0
 }
 
@@ -26347,36 +26424,70 @@ function svHoistBlocked(
 
 // The ref-list row of the list `recvIx` reads when it may be a view, else -1.
 function refViewRecvSlot(recvIx: i32, fnIx: i32): i32 {
-  if rvSrcSlot.length == 0 || !exprRefArray(recvIx, fnIx) { return -1 }
+  if (
+    (rvSrcSlot.length == 0 && nvDsts.length == 0)
+    || !exprRefArray(recvIx, fnIx)
+  ) {
+    return -1
+  }
   const slot = refListSlotOfExpr(recvIx, fnIx)
   if !refViewMay(slot) { return -1 }
   return slot
 }
 
-// Whether a list at ref-list row `slot` may be a view, the one question every read site asks; a
-// record view's union-box list is the only one so far (D3041).
-function refViewMay(slot: i32): boolean { return rvMayView(slot) }
+// Whether a list at ref-list row `slot` may be a view: a record view's union-box list (D3041) or a
+// nested view's destination (D16950).
+function refViewMay(slot: i32): boolean {
+  return rvMayView(slot) || nvDstIdx(slot) >= 0
+}
 
 // The sync, element and length helpers of the views a list at ref-list row `slot` may be.
-function refViewSyncFn(_slot: i32): i32 { return gHelpRvSync }
+function refViewSyncFn(slot: i32): i32 {
+  const j = nvDstIdx(slot)
+  if j >= 0 { return nvDsts[j].ndSync }
+  return gHelpRvSync
+}
 
-function refViewGetFn(_slot: i32): i32 { return gHelpRvGet }
+function refViewGetFn(slot: i32): i32 {
+  const j = nvDstIdx(slot)
+  if j >= 0 { return nvDsts[j].ndGet }
+  return gHelpRvGet
+}
 
-function refViewLenFn(_slot: i32): i32 { return gHelpRvLen }
+function refViewLenFn(slot: i32): i32 {
+  const j = nvDstIdx(slot)
+  if j >= 0 { return nvDsts[j].ndLen }
+  return gHelpRvLen
+}
 
 // Push whether the list in local `wL`, at ref-list row `slot`, is a view: one `ref.test` per view
 // type it may be.
-function rvTestView(wL: i32, _slot: i32) {
+function rvTestView(wL: i32, slot: i32) {
+  const j = nvDstIdx(slot)
+  let n = 0
   let p = 0
-  while p < rvViewTy.length {
-    fbLocalGet(wL)
-    fbRefTest(rvViewTy[p])
-    if p > 0 {
-      fbI32Bin(114) // 0x72 i32.or
+  while j >= 0 && p < nvPairs.length {
+    if nvDstIdx(nvPairs[p].npDst) == j {
+      fbLocalGet(wL)
+      fbRefTest(nvPairs[p].npVt)
+      if n > 0 {
+        fbI32Bin(114) // 0x72 i32.or
+      }
+      n = n + 1
     }
     p = p + 1
   }
-  if rvViewTy.length == 0 { fbI32Const(0) }
+  p = 0
+  while j < 0 && p < rvViewTy.length {
+    fbLocalGet(wL)
+    fbRefTest(rvViewTy[p])
+    if n > 0 {
+      fbI32Bin(114) // 0x72 i32.or
+    }
+    n = n + 1
+    p = p + 1
+  }
+  if n == 0 { fbI32Const(0) }
   return 0
 }
 
@@ -26388,7 +26499,11 @@ function emitRvIndexRead(rslot: i32) {
   fbLocalSet(listIdxScratchBase)
   fbLocalSet(wL)
   rvTestView(wL, rslot)
-  fbIfRefNul(uBoxIdx, true)
+  if nvDstIdx(rslot) >= 0 {
+    fbIfRefNul(rlElemHeap[rslot], true)
+  } else {
+    fbIfRefNul(uBoxIdx, true)
+  }
   fbLocalGet(wL)
   fbLocalGet(listIdxScratchBase)
   fbCall(refViewGetFn(rslot))
@@ -26640,6 +26755,8 @@ function emitMfElem(
     fbLocalGet(srcL)
     fbLocalGet(iL)
     fbCall(refViewGetFn(mfRvSlot))
+    // A nested view's element reads as the backing holds it, so it is recovered as that read is.
+    if nvDstIdx(mfRvSlot) >= 0 { fbRefAsNonNull() }
     if mfSrcSlot >= 0 { return emitStaleBoxRetag(mfSrcSlot, -1) }
     return 0
   }
@@ -29386,6 +29503,8 @@ export function wasmEmitStateReset() {
   mfSrcSlot = -1
   mfSvDst = -1
   mfRvSlot = -1
+  fitWraps = Map()
+  fitWrapsAt = -1
   njBin = -1
   njDepth = 0
   njLIx = -1
