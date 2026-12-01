@@ -36,5 +36,9 @@ plain load, a plain compare-and-swap); there is no concurrency model. An address
 compiler's only as far as std's own code computes it, over the default heap window
 `[1024, 2^31 - 8)`; a case printing an address std's code does not fix would compare it by shape,
 not value. No running case needs that today: the nine that print an address print std's bump
-allocator's, and agree by value. A newly run case that disagrees
+allocator's, and agree by value.
+
+Coordinator ruling, 2026-12-01: `std:simd` is out of scope for the same reason as user
+intrinsics: its meaning is its lane intrinsics, so the oracle does not read it, and a case that
+imports it stays SKIP. A newly run case that disagrees
 is triaged; where the compiler is wrong it is a clause-1 row, and its pin is never moved to fit.
