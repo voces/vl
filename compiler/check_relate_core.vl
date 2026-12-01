@@ -219,7 +219,6 @@ import {
   checkerForceFn,
   cnhIsOpen,
   concatsAsStr,
-  diagKeyDropNote,
   fvaDone,
   gaParamCount,
   gaParamNames,
@@ -632,7 +631,6 @@ import {
   objArmsSameType,
   objPairedTy,
   objSigSame,
-  setMapUnionClashMsg,
 } from "./check_union_arm_msgs"
 import {
   binArithOp,
@@ -1169,6 +1167,9 @@ function constrainEmptyD(srcTy: i32, dstTy: i32, depth: i32) {
     TyMap => {
       match d {
         TyMap => {
+          // A set and a map are unrelated types, so neither pins the other: a `Map()` beside a
+          // set keeps its own value open rather than taking the membership boolean.
+          if s.mSet != d.mSet { return 0 }
           // Both open is a link, as two open lists are (D1470): a later use pins one side, and
           // `resolveHoleLinks` hands it to the other.
           if (
@@ -3127,13 +3128,6 @@ function joinVariantGo(acc: JoinAcc, a: i32, b: i32): i32 {
 // The type `kept`'s members and a null make: one member as itself, more as a union.
 function joinVariantRes(kept: i32[], hasNull: boolean): i32 {
   if kept.length == 0 { return TY_NULL }
-  // A set joined with a map it shares a rep with has no union to become (D2673); the node whose
-  // check made the join reports it (`checkNodeDone`).
-  const jclash = setMapUnionClashMsg(kept, true)
-  if jclash != "" {
-    joinClashMsgSet(jclash)
-    return TY_ERR
-  }
   let res = kept[0]
   if kept.length > 1 { res = mkUnionTy(kept) }
   if hasNull { return mkNullableTy(res) }
@@ -4596,12 +4590,6 @@ function annNulClosedMember(m: i32): boolean {
 // propagates unwrapped, since `mkNullableTy(-1)` would lose the sentinel). A declared union
 // alias with a `null` member must resolve to this same niche rep, not a plain `TyUnion`.
 function annUnionTy(members: i32[], hasNull: boolean): i32 {
-  // A declaration's own members have no annotation position; pass 0d reports those.
-  const clash = setMapUnionClashMsg(members, false)
-  if clash != "" && annotDiagAt >= 0 {
-    tErr(clash, annotDiagAt)
-    return TY_ERR
-  }
   // A member that is itself `null` (`null | null`, `N | null` over `type N = null`) is the
   // niche, not an inner type; with no other member the union is the `null` type (D4673).
   // A nullable string-literal member lifts its `null` the same way, so `K | (L | null)` is
@@ -5067,18 +5055,6 @@ function tysShareValue(a: i32, b: i32): boolean {
     }
   }
   return false
-}
-
-// Reports `msg` unless already reported, at any anchor — `tErrPush`'s own dedupe keys on
-// `(message, anchor)`, too weak here since one bad union is reachable from its declaration
-// and every annotation naming it. The message alone is the key; the first writer wins.
-export function tErrOncePerMsg(msg: string, at: i32) {
-  let di = 0
-  while di < T.diags.length {
-    if T.diags[di].tmsg == msg { return diagKeyDropNote() }
-    di = di + 1
-  }
-  return tErr(msg, at)
 }
 
 // —— unions whose arms share one runtime representation ——
@@ -12722,10 +12698,6 @@ function substUnionRebuild(ms: i32[], out3: i32[]): i32 {
   // string`. `out` is read unconditionally; treating it as optional would double the member list.
   const kept3: i32[] = []
   unionDropSubsumedArms(uniq, kept3)
-  // A type argument can make a set and a same-rep map meet in one union (D2673); the
-  // node whose check substituted reports it (`checkNodeDone`).
-  const sclash = setMapUnionClashMsg(kept3, false)
-  if sclash != "" { joinClashMsgSet(sclash) }
   let res = 0
   if kept3.length == 1 {
     res = kept3[0]

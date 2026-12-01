@@ -356,6 +356,8 @@ import {
   cpsToUtf8,
   decodeStr,
   exprEffectFree,
+  initGuardDeclText,
+  initGuardReaderText,
   isTestsNull,
   listIsTestedIdent,
   mapShapeFoldSet,
@@ -11420,6 +11422,62 @@ function cmValsBkLocal() {
 // After map receiver `recvIx`'s value: a nullable receiver recovered to its map.
 export function mapRecvRefTail(recvIx: i32, fnIx: i32): i32 {
   if exprNullableMap(recvIx, fnIx) { fbRefAsNonNull() }
+  return 0
+}
+
+// A fresh map struct of the current op's type over copies of the mapRef's keys, vals and live
+// arrays, left on the stack. Index, hashes and seqs stay shared with the map, sound only while
+// nothing reads them through the clone: the walk reads keys, vals and live, and never probes or
+// resyncs (`emitForInTombstoneSkip`). Only a for-in walk may hold a clone.
+function emitMapWalkClone() {
+  pushMapKeysLen()
+  fbArrayNewDefault(cmKeysBack())
+  setMapScrKB()
+  pushMapScrKB()
+  fbI32Const(0)
+  pushMapKeysBacking()
+  fbI32Const(0)
+  pushMapKeysLen()
+  fbArrayCopy(cmKeysBack(), cmKeysBack())
+  pushMapScrKB()
+  pushMapKeysLen()
+  pushMapKeysLen()
+  fbStructNew(cmKeysWrap()) // field 0: keys {backing, len, cap = len}
+  pushMapValsLen()
+  fbArrayNewDefault(cmValsBack())
+  setMapScrVB()
+  pushMapScrVB()
+  fbI32Const(0)
+  pushMapValsBacking()
+  fbI32Const(0)
+  pushMapValsLen()
+  fbArrayCopy(cmValsBack(), cmValsBack())
+  pushMapScrVB()
+  pushMapValsLen()
+  pushMapValsLen()
+  fbStructNew(cmValsWrap()) // field 1: vals
+  pushMapLive()
+  fbArrayLen()
+  fbArrayNewDefault(aTy())
+  setMapScrLB()
+  pushMapScrLB()
+  fbI32Const(0)
+  pushMapLive()
+  fbI32Const(0)
+  pushMapLive()
+  fbArrayLen()
+  fbArrayCopy(aTy(), aTy())
+  pushMapScrLB() // field 2: live
+  pushMapIndex()
+  pushMapCount()
+  pushMapSize()
+  pushMapHashes()
+  if gMapDeletes {
+    pushMapSeqs()
+    pushMapRef()
+    fbStructGet(cmMapTy(), 8) // field 8: next
+  }
+  fbStructNew(cmMapTy())
   return 0
 }
 
@@ -28550,6 +28608,10 @@ export function forInMapStash(fnIx: i32, lp: ForInLoop): i32 {
   lp.mwShape = mapShapeFoldSet(mapShapeOfExpr(lp.mapRecv, fnIx))
   cmSlot = lp.mwShape
   setMapRef() // mapRef — read by `emitForInList`, before any body op rewrites it
+  if lp.fiSnap {
+    emitMapWalkClone()
+    setMapRef()
+  }
   lp.fiMap = forInMapStashSlot(cmMapTy())
   pushMapRef()
   fbLocalSet(lp.fiMap)
@@ -28647,6 +28709,7 @@ function emitForInExitTest(lp: ForInLoop) {
 // (D2315), or -1 when there is none.
 function emitForInTombstoneSkip(lp: ForInLoop): i32 {
   let fiSeq = -1
+  // A clone's walk is never compacted under it, so its cursor needs no resync.
   if lp.mapRecv >= 0 && gMapDeletes {
     cmSlot = lp.mwShape
     // M.live, off the walk's own stash
@@ -28662,7 +28725,7 @@ function emitForInTombstoneSkip(lp: ForInLoop): i32 {
     fbLocalSet(lp.iIdx)
     fbBr(1)           // 0x0c br -> loop header (re-check exit)
     fbEnd()           // 0x0b end (if)
-    if gMapDeletes {
+    if !lp.fiSnap {
       fiSeq = mapSeqSaveSlot()
       fbLocalGet(lp.fiMap)
       fbStructGet(cmMapTy(), 7)
@@ -29560,33 +29623,17 @@ function initGuardGlobalRow(gi: i32): i32 {
 // Global `gi`'s guard texts: its quoted source name, and where it is declared.
 export function initGuardGlobalText(gi: i32): string[] {
   const d = nodeAt(globalStmts[gi])
-  let name = ""
-  if d is LetDecl { name = d.letName }
-  let tk = declNameTokOf(globalStmts[gi])
-  if tk >= 0 && tk < P.toks.length { name = P.toks[tk].text }
-  if tk < 0 && globalStmts[gi] < nodeToks.length {
-    tk = nodeToks[globalStmts[gi]]
-  }
-  let where = ""
-  if tk >= 0 && tk < P.toks.length {
-    const file = srcmapFileOfTok(tk)
-    if file == "" {
-      where = " (line " + i32ToStr(P.toks[tk].line) + ")"
-    } else {
-      where = " (" + file + ":" + i32ToStr(P.toks[tk].line) + ")"
-    }
-  }
-  return ["`" + name + "` ", where]
+  return initGuardDeclText(
+    globalStmts[gi],
+    if d is LetDecl { d.letName } else { "" },
+  )
 }
 
 // The `gInitReaders` row naming the function being lowered (empty in the start function),
 // interned on first use.
 function initGuardReaderRow(): i32 {
   let via = ""
-  if !gPromoInStart {
-    const fname = initGuardFnName(emitCurFnPos)
-    if fname == "" { via = ", via a closure" } else { via = ", via " + fname }
-  }
+  if !gPromoInStart { via = initGuardReaderText(initGuardFnName(emitCurFnPos)) }
   let k = 0
   while k < gInitReaders.length {
     if gInitReaders[k] == via { return k }

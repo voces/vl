@@ -47,15 +47,9 @@ import {
   udTsRootAt,
 } from "./ast"
 import { cPlainAliasNames } from "./check_alias_transparent"
+import { resolveFlatLayouts } from "./check_annot_resolve"
 import {
-  resolveAnnotAt,
-  resolveFlatLayouts,
-  resolveRetAnnotAt,
-} from "./check_annot_resolve"
-import {
-  collapsedTy,
   fsbIsHoleLambda,
-  markCollapsedRet,
   markFnLitBinding,
   markObjLitBinding,
 } from "./check_bind_rows"
@@ -108,6 +102,8 @@ import { bareBraceUndelivered } from "./check_demands"
 import { constStrLitBound, inferNoBasisErr } from "./check_fit_rules"
 import {
   checkFuncDeclNode,
+  hoistParamTys,
+  hoistRetTy,
   inferGroupFixpoint,
   solveUnannotParams,
 } from "./check_fn_decl"
@@ -138,7 +134,6 @@ import {
   modClashNamesSet,
 } from "./check_leaf_steps"
 import { crStmtLeave } from "./check_narrow_flow"
-import { checkUnionSetMapClash } from "./check_node_rules"
 import {
   lbiInitLit,
   lbiMark,
@@ -167,10 +162,8 @@ import {
 import { declareDecl } from "./check_scopes"
 import { cFillDoneAtSet, noteValBindLambda } from "./check_side_rows"
 import { symEnabled } from "./check_state"
-import { unannotParamTy } from "./check_subst"
 import { isBuiltinTyName } from "./check_suggest"
 import { scopeSL, symStampVis } from "./check_sym_occ"
-import { paramHoleName } from "./check_tp_join"
 import { udVariantsAllStrLit } from "./check_type_shape"
 import {
   T,
@@ -197,7 +190,6 @@ import {
   tyHasHole,
   tyToStr,
 } from "./check_types"
-import { blockHasBareReturn, fnResultUnconsumed } from "./check_unconsumed"
 import { mkUnionTy } from "./check_union_mint"
 import { mkWideStrLitTy } from "./check_wide_lits"
 import { weFnRefs, weSummaryUnsettled } from "./check_write_effects"
@@ -370,9 +362,6 @@ export function checkProgramNode(n: Program) {
   // is what makes a newtype over a scalar work for free) and must precede any
   // expression checking, since `N.size` / `N.field` fold against this sidecar.
   resolveFlatLayouts(stmts)
-  // Pass 0d: refuse a declared union whose set and map arms clash. Runs after 0b has filled
-  // every arm, since a declaration cycle can leave a member a placeholder inside the fill.
-  checkUnionSetMapClash(stmts)
   // Pass 1: hoist top-level function signatures so call-before-decl and mutual
   // recursion type-check.
   let hi = 0
@@ -853,8 +842,8 @@ function progHoistFnSig(s: FuncDecl, six: i32) {
   // Registered first: `paramHoleName` keys this declaration's holes on its name only once it is
   // the registered one.
   fnDeclIx[s.fnName] = six
-  const hpt = progHoistParamTys(s, six)
-  const hret = progHoistRetTy(s, six)
+  const hpt = hoistParamTys(s, six)
+  const hret = hoistRetTy(s, six)
   declareDecl(six, s.fnName, mkFuncTy(hpt, hret))
   progRegisterGetter(s, six, hpt)
   progRegisterOpDecl(s, six, hpt)
@@ -866,73 +855,6 @@ function progHoistFnSig(s: FuncDecl, six: i32) {
   // the global scope is open) so it wins over any later demand-inference
   // re-entry, which would run the body from a deeper stack (see `symStampVis`).
   if symEnabled != 0 { symStampVis(s.fnName, six, 2, scopeSL.length - 1) }
-}
-
-// The hoisted parameter types of top-level function `s` at `six`, one per parameter;
-// `TY_ERR` where an annotation does not resolve.
-function progHoistParamTys(s: FuncDecl, six: i32): i32[] {
-  const hp = s.fnParams
-  const hpt: i32[] = []
-  let k = 0
-  while k < hp.length {
-    const hpn = nodeAt(hp[k])
-    let t = TY_ERR
-    if hpn is Param {
-      if hpn.parType >= 0 {
-        const hptn = nodeAt(hpn.parType)
-        if hptn is TypeRef {
-          const r = resolveAnnotAt(
-            hptn.tyName,
-            s.fnTyParams,
-            hpn.parType,
-            s.fnName,
-            six,
-          )
-          if r >= 0 { t = r }
-        }
-      } else {
-        // An un-annotated param hoists as its inference hole (the same declaration+
-        // position name `checkFuncDeclNode` mints, so a forward call binds the identical
-        // hole by name) — or as the type pass 1.8's solve pinned it to, via
-        // `unannotParamTy`, which keeps this hoist and the body from disagreeing.
-        t = unannotParamTy(paramHoleName(s.fnName, six, k))
-      }
-    }
-    hpt.push(t)
-    k = k + 1
-  }
-  return hpt
-}
-
-// The hoisted return type of top-level function `s` at `six`: its annotation, `void` when
-// that does not resolve, the body has a bare `return` or no caller reads the result, else the pending `-2`.
-function progHoistRetTy(s: FuncDecl, six: i32): i32 {
-  // An UN-ANNOTATED return hoists as the PENDING sentinel (-2): the real type
-  // is inferred from the body in pass 2 (or on demand at a forward call site),
-  // then PATCHED into this same TyFunc in place.
-  let hret = -2
-  if s.fnRet >= 0 {
-    const hrtn = nodeAt(s.fnRet)
-    if hrtn is TypeRef {
-      const r = resolveRetAnnotAt(
-        hrtn.tyName,
-        s.fnTyParams,
-        s.fnRet,
-        s.fnName,
-        six,
-      )
-      // D1048's second hint, recorded order-independently: this hoist is the only pass
-      // that resolves every top-level return before any body runs, so a `const r = f(…)`
-      // written above `function f(): R` still inherits the provenance.
-      if r >= 0 && r == collapsedTy { markCollapsedRet(six) }
-      if r >= 0 { hret = r } else { hret = TY_VOID }
-    }
-  }
-  // A bare `return` or a result no caller reads makes the body `: void` (`fnDeclRetMode`),
-  // so it hoists as that, and a forward call reads it without checking the body (D7760).
-  if hret == (-2) && blockHasBareReturn(s.fnBody) { hret = TY_VOID }
-  if hret == (-2) && fnResultUnconsumed(six) { hret = TY_VOID }
-  return hret
 }
 
 // A getter `s` at `six` registers under its receiver type `hpt[0]`, the only route by which a read finds it.
