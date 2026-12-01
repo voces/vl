@@ -3729,6 +3729,9 @@ let cboxCapNext: i32[] = []
 let cboxCapOrd: i32[] = []
 let cboxCapLoop: i32[] = []
 let cboxCapArm: i32[] = []
+// The nested function declaration each capture is read in, beside `cboxCapOrd`.
+let cboxCapFn: i32[] = []
+let cboxFnIx = -1
 let cboxAsgHead: {[i32]: i32} = Map()
 let cboxAsgNext: i32[] = []
 let cboxAsgOrd: i32[] = []
@@ -3780,6 +3783,8 @@ function cboxFrameReset() {
   cboxCapOrd = []
   cboxCapLoop = []
   cboxCapArm = []
+  cboxCapFn = []
+  cboxFnIx = -1
   cboxAsgHead = Map()
   cboxAsgNext = []
   cboxAsgOrd = []
@@ -3823,6 +3828,7 @@ function cboxNoteCap(d: i32) {
   cboxCapOrd.push(cboxFnOrd)
   cboxCapLoop.push(cboxFnLoop)
   cboxCapArm.push(cboxFnArm)
+  cboxCapFn.push(cboxFnIx)
   return 0
 }
 
@@ -3995,6 +4001,7 @@ function cboxScan(ix: i32, depth: i32, dlets: i32[], alam: i32[]) {
         if cboxArgFloor >= 0 { cboxFnOrd = cboxArgFloor }
         cboxFnLoop = cboxLoopAt
         cboxFnArm = cboxArmAt
+        cboxFnIx = ix
       }
       return cboxScan(n.fnBody, depth + 1, dlets, alam)
     }
@@ -5099,6 +5106,101 @@ function cboxNoInitMsg(nm: string) {
 // The frame's bindings `cboxByRef` says a closure must share, from `dlets`. A `let` with no
 // init takes a cell whose reads trap until the first write; one with no type to build it of is
 // refused, since capturing it by value would be silently wrong. One in `unboxed` stays a local.
+// The frame's `let`s with an initializer that a nested named function captures, where a read of
+// that function's name sits before the `let` in the arena (an earlier statement, or the
+// initializer itself), so a call can run before the initializer. A literal `const` folds.
+function cboxLateLets(body: i32, dlets: i32[]): i32[] {
+  const out: i32[] = []
+  for d in dlets {
+    const ld = nodeAt(d)
+    if (
+      !(ld is LetDecl)
+      || ld.letInit < 0
+      || (cboxKind[d] ?? CBOX_LET) != CBOX_LET
+    ) {
+      continue
+    }
+    if ld.letKw == "const" && cboxLitInit(ld.letInit) { continue }
+    let late = false
+    let ci = cboxCapHead[d] ?? -1
+    while ci >= 0 && !late {
+      const f = if ci < cboxCapFn.length { cboxCapFn[ci] } else { -1 }
+      const fd = if f >= 0 { nodeAt(f) } else { null }
+      if (
+        fd is FuncDecl
+        && fd.fnName != ""
+        && cboxNamedBefore(body, fd.fnName, d)
+      ) {
+        late = true
+      }
+      ci = cboxCapNext[ci]
+    }
+    if late { out.push(d) }
+  }
+  return out
+}
+
+// Whether `ix` is a literal, which a `const` folds wherever it is read.
+function cboxLitInit(ix: i32): boolean {
+  const n = nodeAt(ix)
+  return n is NumLit || n is StrLit || n is BoolLit
+}
+
+// Whether the subtree at `ix` reads `name` at an arena position below `lim`.
+function cboxNamedBefore(ix: i32, name: string, lim: i32): boolean {
+  if ix < 0 { return false }
+  const n = nodeAt(ix)
+  if n is Ident && ix < lim && n.identName == name { return true }
+  for c in nodeChildren(ix) {
+    if cboxNamedBefore(c, name, lim) { return true }
+  }
+  return false
+}
+
+// Splits late `let` `d`: its declaration moves to the head of its block, annotated and with no
+// initializer, and its place takes the assignment of the initializer. False where `d` is not a
+// statement of a block in the frame body `body`.
+function cboxSplitLate(body: i32, d: i32): boolean {
+  const blk = cboxBlockHolding(body, d)
+  const ld = nodeAt(d)
+  if blk < 0 || !(ld is LetDecl) { return false }
+  const ty = if ld.letType >= 0 { nodeTyIxOf(ld.letType) } else { nodeTyIxOf(ld.letInit) }
+  if ty < 0 { return false }
+  if ld.letType < 0 { ld.letType = synthTypeRefOfTy(ty, -1) }
+  const tgt = mkIdent(ld.letName, -1)
+  identFromDecl(tgt, d)
+  nodeTyRecord(tgt, ty)
+  const asg = mkBinary("=", tgt, ld.letInit, -1)
+  nodeTyRecord(asg, ty)
+  nodeSrcNote(asg, d)
+  ld.letInit = -1
+  const b = nodeAt(blk)
+  if !(b is Block) { return false }
+  const out: i32[] = [d]
+  for st in b.blkStmts { out.push(if st == d { asg } else { st }) }
+  b.blkStmts = out
+  plCacheBust()
+  return true
+}
+
+// The block in the frame body `ix` that holds `d` as one of its statements, or -1. A nested
+// function's body is another frame.
+function cboxBlockHolding(ix: i32, d: i32): i32 {
+  if ix < 0 { return -1 }
+  const n = nodeAt(ix)
+  if n is FuncDecl { return -1 }
+  if n is Block {
+    for st in n.blkStmts {
+      if st == d { return ix }
+    }
+  }
+  for c in nodeChildren(ix) {
+    const r = cboxBlockHolding(c, d)
+    if r >= 0 { return r }
+  }
+  return -1
+}
+
 function cboxPick(dlets: i32[], alam: i32[], unboxed: i32[]) {
   const boxed: i32[] = []
   let di = 0
@@ -5197,6 +5299,11 @@ export function captureBoxRewrite(_stmts: i32[]) {
         pi = pi + 1
       }
       cboxScan(fn.fnBody, 0, dlets, alam)
+      // A `let` a block's function can read before its initializer runs is a cell from the
+      // block's entry, unset until the initializer writes it (D18164).
+      for d in cboxLateLets(fn.fnBody, dlets) {
+        if cboxSplitLate(fn.fnBody, d) { alam.push(d) }
+      }
       const cdecls: i32[] = []
       const tys: i32[] = []
       const cands = cboxScalarLets(dlets, alam, cdecls, tys)
