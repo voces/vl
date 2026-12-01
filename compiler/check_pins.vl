@@ -30,10 +30,12 @@ import {
   arenaNoteEdit,
   arenaReplaceNode,
   arenaSetNode,
+  callHasTyArgs,
   declNameTokOf,
   fnDeclNameAt,
   hasNamedArgs,
   i32ToStr,
+  insertCallTyArgs,
   mkTypeRef,
   nodeAt,
   nodeChildren,
@@ -51,6 +53,20 @@ import { i32ListHas } from "./listutil"
 import { identDeclOf } from "./symbols"
 import { strContains } from "./strutil"
 import { checkRestart, fvaBuiltReset } from "./check_core_state"
+import { siteAtSuffix } from "./check_at_call"
+import { callDeclFnIx } from "./check_callee"
+import {
+  ubBindOf,
+  ubCallOf,
+  ubTpOf,
+  ubWantAtOf,
+  ubWantRows,
+  ubWantTyOf,
+  ubWantsOf,
+  ubWhoOf,
+} from "./check_mismatch_notes"
+import { tySame, tyToStr, tyToTs } from "./check_types"
+import { tyHasTyVar } from "./tyquery"
 import { fvaAliasConflictsAll, fvaAliasReset } from "./check_assignable"
 import { ovUnpinnedReport, recAdForcedReport } from "./check_emit_queries"
 import { checkProgramPass } from "./check_program"
@@ -160,7 +176,7 @@ import {
 // The re-checking solvers, in the order the driver runs them after the first walk: an uncalled
 // export's parameters (D3817), a wider record passed on (D3992), a declared record slot that takes
 // a wider record's own type, then a literal binding's type and a record's adopted width.
-type PinPhase = "lamRet" | "expParam" | "width" | "slot" | "literal"
+type PinPhase = "tyArg" | "lamRet" | "expParam" | "width" | "slot" | "literal"
 
 // Whether this check undid an adoption over a refusal, which may be outside the adopting module.
 export let pinAdoptUndid = false
@@ -261,6 +277,7 @@ function checkProgramResumed(rootIx: i32) {
   checkProgramPass(rootIx)
   holeSlotLateRun()
   pinSolve()
+  pinRun("tyArg", rootIx)
   pinRun("lamRet", rootIx)
   pinRun("expParam", rootIx)
   pinRun("width", rootIx)
@@ -290,6 +307,63 @@ function checkProgramResumed(rootIx: i32) {
     ckPassCause("etaAgain")
     checkProgramResumed(rootIx)
   }
+}
+
+// Writes, as explicit type arguments, the binding the uses of a call's result give a type parameter
+// no argument bound, so the re-check keys the instance there (DECISIONS.md, "No default type").
+// Uses that ask two types refuse the call, naming both; a call no use asks keeps the default. The
+// count of calls written.
+function tyArgApply(): i32 {
+  let wrote = 0
+  for row in ubWantRows() {
+    const call = ubCallOf(row)
+    if call < 0 || call >= P.nodes.length { continue }
+    const cn = nodeAt(call)
+    if !(cn is Call) || callHasTyArgs(call) { continue }
+    const d = callDeclFnIx(cn, call)
+    const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { nodeAt(call) }
+    if !(dn is FuncDecl) { continue }
+    const ws = ubWantsOf(row)
+    const meet = ubWantTyOf(ws[0])
+    let clash = -1
+    for w in ws {
+      if clash < 0 && !tySame(ubWantTyOf(w), meet) { clash = w }
+    }
+    if clash >= 0 {
+      tErr(
+        "`"
+          + ubWhoOf(row)
+          + "`'s `"
+          + ubTpOf(row)
+          + "` is bound by no argument, and the uses of the call's result ask for both `"
+          + tyToStr(meet)
+          + "`"
+          + siteAtSuffix(ubWantAtOf(ws[0]), call, "")
+          + ", and `"
+          + tyToStr(ubWantTyOf(clash))
+          + "`"
+          + siteAtSuffix(ubWantAtOf(clash), call, "")
+          + ": write `"
+          + ubWhoOf(row)
+          + "<…>(…)`",
+        call,
+      )
+      continue
+    }
+    const anns: i32[] = []
+    for tp in dn.fnTyParams {
+      const t = if tp == ubTpOf(row) { meet } else { ubBindOf(row, tp) }
+      const root = if t >= 0 && !tyHasTyVar(t) { tyToTs(t) } else { -1 }
+      if root < 0 { break }
+      const ann = mkTypeRef(tsToName(root), cn.pos)
+      setAnnTs(ann, root)
+      anns.push(ann)
+    }
+    if anns.length != dn.fnTyParams.length { continue }
+    insertCallTyArgs(call, anns)
+    wrote = wrote + 1
+  }
+  return wrote
 }
 
 // The default of parameter node `p` where it is a literal, which every call shares; -1 otherwise.
@@ -377,6 +451,7 @@ function pinDeepIs(rootIx: i32) {
 // round settles a whole chain of `Map()` bindings at once (D14506).
 function pinBudget(p: PinPhase): i32 {
   return match p {
+    "tyArg" => 8
     "lamRet" => 2
     "expParam" => 1
     "width" => 8
@@ -388,6 +463,7 @@ function pinBudget(p: PinPhase): i32 {
 // Applies phase `p`'s pending annotations; true when it wrote any, so a re-check is owed.
 function pinApply(p: PinPhase, rootIx: i32): boolean {
   return match p {
+    "tyArg" => tyArgApply() > 0
     "lamRet" => lamRetApply() > 0
     "expParam" => expParamInfer() > 0
     "width" => wsStep() > 0
@@ -435,6 +511,7 @@ function pinLate(late: LateMiss | null) {
 // the program built at a type nothing settled (D14506).
 function pinUnsettled(p: PinPhase) {
   return match p {
+    "tyArg" => 0
     "lamRet" => 0
     "expParam" => 0
     "width" => 0
@@ -466,6 +543,7 @@ function pinUnsettled(p: PinPhase) {
 // stays, since its reads mean the adopted type (D3339).
 function pinSettle(p: PinPhase, mark: i32, rootIx: i32) {
   return match p {
+    "tyArg" => 0
     "lamRet" => 0
     "expParam" => 0
     "width" => 0
