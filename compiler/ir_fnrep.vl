@@ -357,6 +357,8 @@ export function irFnrepReset() {
   holdsFnMemo = Map()
   repPairDone = Map()
   crPlace = []
+  crNode = []
+  placeNode = []
   crMember = []
   crCapturing = []
   vcPlace = []
@@ -581,7 +583,9 @@ function repFlagsOf(r: i32): i32 {
 }
 
 // Whether rep `r` is a record, list, map or box: a value whose places are its rep's, not its own.
-function isContainer(r: i32): boolean { return (repFlagsOf(r) & R_CONTAINER) != 0 }
+function isContainer(r: i32): boolean {
+  return (repFlagsOf(r) & R_CONTAINER) != 0
+}
 
 // A heap container: its value is a place whose slots are its class's (`kidOf`).
 function isHeap(r: i32): boolean { return (repFlagsOf(r) & R_HEAP) != 0 }
@@ -590,7 +594,9 @@ function isHeap(r: i32): boolean { return (repFlagsOf(r) & R_HEAP) != 0 }
 // keeps its slots.
 function heapBox(r: i32): boolean { return (repFlagsOf(r) & R_HEAPBOX) != 0 }
 
-function isCtr(r: i32): boolean { return (repFlagsOf(r) & (R_HEAP | R_HEAPBOX)) != 0 }
+function isCtr(r: i32): boolean {
+  return (repFlagsOf(r) & (R_HEAP | R_HEAPBOX)) != 0
+}
 
 // Slot `k` of the container class of place `c`, made the first time it is asked for.
 function kidOf(c: i32, k: string): i32 {
@@ -638,7 +644,9 @@ function readKid(
   if inert(dRep, dP) || !kidHolds(r, ty, dP) { return 0 }
   const kp = kidPlace(c, k, key)
   noteShape(kp, r, ty)
-  if gFnrepShadow == 1 && !(repNodeAt(strip(r)) is RClosure) { sharedSlot[kp] = true }
+  if gFnrepShadow == 1 && !(repNodeAt(strip(r)) is RClosure) {
+    sharedSlot[kp] = true
+  }
   return flow(dRep, dP, r, kp)
 }
 
@@ -657,7 +665,9 @@ function writeKid(
   if !kidHolds(r, ty, sP) { return 0 }
   const kp = kidPlace(c, k, key)
   noteShape(kp, r, ty)
-  if gFnrepShadow == 1 && !(repNodeAt(strip(r)) is RClosure) { sharedSlot[kp] = true }
+  if gFnrepShadow == 1 && !(repNodeAt(strip(r)) is RClosure) {
+    sharedSlot[kp] = true
+  }
   flow(r, kp, opRep(f, o), sP)
   immCreation(kp, o)
   return 0
@@ -695,7 +705,9 @@ function slot(key: i64, r: i32, ty: i32, otherP: i32): i32 {
   if isContainer(r) && !isCtr(r) { return -1 }
   if !(isCtr(r) || leafRep(r) || otherP >= 0 || holdsFn(ty)) { return -1 }
   const p = placeOf(key)
-  if gFnrepShadow == 1 && !(repNodeAt(strip(r)) is RClosure) { sharedSlot[p] = true }
+  if gFnrepShadow == 1 && !(repNodeAt(strip(r)) is RClosure) {
+    sharedSlot[p] = true
+  }
   noteShape(p, r, ty)
   return p
 }
@@ -851,8 +863,33 @@ function varPlaceOf(fnPos: i32, f: IrFn, v: i32): i32 {
   }
   const p = placeOf(varKey(fnPos, v))
   noteShape(p, iv.vRep, iv.vTy)
+  // R2a's override re-types the node a function-holding variable comes from: its declaration, or
+  // for a temp the node being walked, which defines it.
+  if !isCtr(iv.vRep) && placeNodeOf(p) < 0 {
+    const d = unitVarDecl[v] ?? -1
+    setPlaceNode(p, if d >= 0 { d } else { walkNode })
+  }
   return p
 }
+
+// The source node behind each leaf place, -1 unknown (R2a's re-type, `irFnrepDecide`).
+let placeNode: i32[] = []
+
+function placeNodeOf(p: i32): i32 {
+  return if p >= 0 && p < placeNode.length { placeNode[p] } else { -1 }
+}
+
+function setPlaceNode(p: i32, n: i32) {
+  while placeNode.length <= p { placeNode.push(-1) }
+  placeNode[p] = n
+  return 0
+}
+
+// The node the walk is at, and each variable of the unit's declaration node.
+let walkNode = -1
+let unitVarDecl: {[i32]: i32} = Map()
+// Each creation's node, beside `crPlace`.
+let crNode: i32[] = []
 
 function varTy(f: IrFn, v: i32): i32 {
   return if v >= 0 && v < f.irVars.length { f.irVars[v].vTy } else { -1 }
@@ -1331,6 +1368,7 @@ function creation(dP: i32, decl: i32, capturing: boolean) {
     return 0
   }
   crPlace.push(dP)
+  crNode.push(walkNode)
   crMember.push(skeyN("n", decl))
   crDecl.push(decl)
   crCapturing.push(capturing)
@@ -1995,6 +2033,9 @@ export function irFnrepUnit(fnPos: i32, f: IrFn, declVar: {[i32]: i32}) {
   unitsWalked = unitsWalked + 1
   // By source declaration: an instance's binding copies its template's.
   unitDeclVar = Map()
+  unitVarDecl = Map()
+  for kd2, kv2 in declVar { unitVarDecl[kv2] = kd2 }
+  walkNode = -1
   if gFnrepShadow == 1 {
     for kd, kv in declVar { unitDeclVar[srcNodeOf(kd)] = kv }
   }
@@ -2061,6 +2102,7 @@ export function irFnrepUnit(fnPos: i32, f: IrFn, declVar: {[i32]: i32}) {
     pos[top] = at + 1
     const id = b[at]
     if id >= 0 && id < f.irNodes.length {
+      walkNode = if id < f.irNodeAt.length { f.irNodeAt[id] } else { -1 }
       stmt(fnPos, f, id, f.irNodes[id])
       irPushBodies(f, id, bodies, pos)
     }
@@ -2546,6 +2588,16 @@ function verdictRows(): string[] {
       // The rebuild set is closed over the class: every place's unit, and the callers of a unit
       // whose parameter or result is in it, since that unit's wasm type changes.
       if differs {
+        let nl = ""
+        for q in ps {
+          const n = placeNodeOf(q)
+          nl = nl
+            + (if nl == "" { "" } else { "," })
+            + placeKind[q]
+            + "@"
+            + (if n >= 0 { i32ToStr(nodeLineOf(n)) + "#" + i32ToStr(n) } else { "?" })
+        }
+        rows.push("fnrep decide-nodes class=" + i32ToStr(id) + " places=" + nl)
         decDiffer = decDiffer + 1
         for q in ps {
           const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
@@ -2809,11 +2861,8 @@ export function irFnrepDecide(): i32 {
     const r = find(p)
     const kd = placeKind[p]
     const ok = kd == "v" || kd == "p" || kd == "r" || kd == "t"
-    if !ok || isCtr(placeRep[p]) {
-      flip[r] = false
-    } else if !flip.has(r) {
-      flip[r] = true
-    }
+    if !ok || isCtr(placeRep[p]) { flip[r] = false }
+    else if !flip.has(r) { flip[r] = true }
     p = p + 1
   }
   const membersOf: {[i32]: i32[]} = Map()
