@@ -14033,7 +14033,8 @@ element type than its storage's, is a fresh empty list of the narrowed type. The
 one fact (`unwrittenListReadRow`: the row the read is narrowed from is a list nothing writes). The
 IR builds the one lowering (`RListFresh`) wherever such a read meets a list rep its storage does not
 have: a narrowed local read, a delivery conversion of a local or field read, and a field read in place.
-An element place, a map value place and a closure capture keep their convert refusal (D17972).
+An element place and a map value place keep their convert refusal, and a capture handed to
+another function refuses at the `is` rung (D17972, open).
 
 **Why.** A program cannot tell the fresh list from the stored one. Nothing writes the stored list:
 a write through the narrowing pins its row (D16047), so a written list never takes this path. `==`
