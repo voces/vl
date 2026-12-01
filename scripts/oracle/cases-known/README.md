@@ -49,20 +49,19 @@ its pin is never moved to fit.
 The coordinator's tiers are done (builtin methods and parser gaps; the language features;
 `std:array`, `std:str`, `std:math`, `std:buffer`, `std:fmt`, `std:json`, `std:utf8`, `std:utf16`
 and `std:bytes` read off their source; multi-file cases with per-module checker facts; the last
-parser and type-form gaps). `oracle.ts cases` over the 8,526 `@run` cases in tests/cases:
+parser and type-form gaps; then the filed DISAGREEs and the in-scope SKIP buckets).
+`oracle.ts cases` over the 8,529 `@run` cases in tests/cases, 2026-12-01:
 
 | population | cases | what moving it would need |
 |---|---|---|
-| AGREE | 8,263 | — |
+| AGREE | 8,294 | — |
 | DISAGREE, filed | 1 | the oracle-side family above: a function's returns joined at the instance |
 | UNSOUND | 0 | — |
-| SKIP, out of scope by ruling | 186 | nothing: user intrinsics 118, `std:simd` 36, `flat` 26, atomics 6 |
-| SKIP, oracle step budget | 14 | a cheaper walk or a larger budget for the long-running cases (fuel, recursion depth, host stack) |
-| SKIP, T2.5 literal typing | 10 | the use-join pass's remaining forms (a float constant at an integer use, an overflowing constant) |
-| SKIP, spec gap | 9 | a spec ruling: slices out of range or inside a code point, a radix constant tree at `f32` |
-| SKIP, a method on a value | 8 | per case: a field or method the oracle's value model lacks |
-| SKIP, `extern` | 8 | a host model; an extern's meaning is the host's |
-| SKIP, other std modules | 14 | `std:idtable` 5: added to `STD_SOURCE` (it uses no intrinsic); `std:test` 4: `__callsite__`; `std:fs` 2 and `std:process` 1: a host I/O model; `std:atomic` 2: out of scope (atomics) |
-| SKIP, `is` on a type parameter | 5 | the instance-typed `is T` the oracle does not model |
-| SKIP, other | 8 | a relative import from a single-file case 5, two type forms, one nested match pattern |
+| SKIP, out of scope by ruling | 184 | nothing: user intrinsics 114, `std:simd` 36, `flat` 26, atomics 6, `std:atomic` 2 |
+| SKIP, oracle step budget | 15 | a cheaper walk or a larger budget (fuel, recursion depth, host stack); left as ruled |
+| SKIP, `extern` | 8 | a host model; an extern's meaning is the host's; left as ruled |
+| SKIP, T2.5 literal typing | 6 | the use-join's remaining forms: an empty list widened by its own writes after a pushing hole callee (D2218), a constant overflowing `i32`, an annotated join at a pin |
+| SKIP, spec gap | 6 | a spec ruling: a radix constant tree at `f32` (T2.3 states `f64` only) 3, a string slice that cuts a code point 3 (legal VL; the oracle's strings are text) |
+| SKIP, `is` on a type parameter | 5 | the instance-typed `is T` the oracle does not model (I3) |
+| SKIP, other | 10 | a relative import from a single-file case 5, `std:fs` 2 and `std:process` 1 (a host I/O model), a nested match pattern 1, `v128` 1 |
 

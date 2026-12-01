@@ -171,7 +171,7 @@ export type Expr =
   | { k: "interp"; parts: (string | Expr)[] }
   | { k: "bool"; v: boolean }
   | { k: "null" }
-  | { k: "id"; name: string; line: number; targs?: Ty[] }
+  | { k: "id"; name: string; line: number; col?: number; targs?: Ty[] }
   | { k: "list"; items: Expr[]; line?: number; col?: number } // items may hold spread
   | { k: "spread"; e: Expr }
   | { k: "val"; v: unknown } // an already-evaluated operand (the interpreter's own, never parsed)
@@ -181,7 +181,7 @@ export type Expr =
   | { k: "assign"; op: string; target: Expr; e: Expr; line: number }
   | { k: "incdec"; op: string; prefix: boolean; target: Expr }
   | { k: "call"; f: Expr; args: { name: string | null; e: Expr }[]; line: number }
-  | { k: "member"; e: Expr; name: string; opt: boolean }
+  | { k: "member"; e: Expr; name: string; opt: boolean; line?: number; col?: number }
   | { k: "index"; e: Expr; i: Expr }
   | { k: "as"; e: Expr; mode: string; ty: Ty; line: number }
   | { k: "is"; e: Expr; ty: Ty; neg: boolean }
@@ -619,7 +619,8 @@ export class Parser {
         this.i++;
         const nt = this.peek();
         if (nt.k === "int") throw new Unsupported("numeric member");
-        e = { k: "member", e, name: this.ident(), opt: t.v === "?." };
+        const mt = this.peek();
+        e = { k: "member", e, name: this.ident(), opt: t.v === "?.", line: mt.line, col: (mt.col ?? 0) + 1 };
         continue;
       }
       if (t.nl) return e;
@@ -853,7 +854,7 @@ export class Parser {
         return { k: "lambda", fn: { name: "<lambda>", tparams: [], params: [{ name, ty: null, def: null, opt: false, rest: false }], ret: null, body, line: t.line, col: t.col } };
       }
       this.i++;
-      return { k: "id", name: t.v, line: t.line };
+      return { k: "id", name: t.v, line: t.line, col: (t.col ?? 0) + 1 };
     }
     throw new Unsupported(`parse: unexpected ${t.v || t.k} at line ${t.line}`);
   }
