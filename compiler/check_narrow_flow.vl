@@ -257,6 +257,7 @@ import {
   noteNarPin,
 } from "./check_hole_links"
 import {
+  HD_ARMJ,
   HD_DISC,
   HD_GNOT,
   HD_HWR,
@@ -922,6 +923,7 @@ export function applyArmJoins(
     // once per node, so such a key keeps the type the arms left it at (D3286).
     // A path still at `null` beside an arm holding a hole does not keep that `null`: the join keeps
     // the open member, `_ | null`, which each instance closes (D17850).
+    let armBase = -1
     const nulOpen = (isNullTy(kElse[k])
       && tyHasHole(kThen[k])
       && !tyHasHole(kElse[k]))
@@ -935,6 +937,12 @@ export function applyArmJoins(
       && !(kThen[k] >= 0 && tySame(kThen[k], kElse[k]))
     ) {
       kOk[k] = false
+      // Over an inference hole the two facts meet at each pin instead (`HD_ARMJ`).
+      const e = kEnt[k]
+      if e >= 0 && e != NAR_UNKNOWN && tyIsHole(e) && !tyIsDeclaredParam(e) {
+        armBase = e
+        kOk[k] = true
+      }
     }
     if kOk[k] {
       // An `else if` link has no block of its own: its end type is its own chain's join,
@@ -954,7 +962,7 @@ export function applyArmJoins(
       } else if ee != NAR_UNKNOWN && te != NAR_UNKNOWN {
         // The ELSE side first, so a one-armed join renders in the declaration's own order
         // (`i64 | boolean`, not `boolean | i64`) — the diagnostic below reads it.
-        jt = narJoinTys(ee, te)
+        jt = if armBase >= 0 { mkDerivedHole(HD_ARMJ, "", te, ee, armBase) } else { narJoinTys(ee, te) }
       }
       narNoteChainEnd(ix, nm, jt)
       if jt >= 0 {
@@ -3070,8 +3078,36 @@ function retireNameNarrowing(tgtIx: i32, rt: i32, atIx: i32, preAsgTy: i32) {
       let rtd = 0
       if retires { rtd = 1 }
       narClobRetiredPush(rtd)
+    } else {
+      writeLetOfHole(s, nm, rt, preAsgTy)
     }
   }
+}
+
+// A write of `rt` to the un-annotated `let` at `s` whose type is a hole: its reads after take
+// what the write stored, at the member of the pinned place it lands on, as a hole's field does,
+// and the arm join gets the row. A value whose landing the pin cannot name keeps the hole.
+function writeLetOfHole(s: i32, nm: string, rt: i32, preAsgTy: i32) {
+  if s < 0 || s >= P.nodes.length || rt < 0 { return 0 }
+  const l = nodeAt(s)
+  if !(l is LetDecl) || l.letType >= 0 { return 0 }
+  const ht = nodeTyOf(s)
+  if ht < 0 || !tyIsHole(ht) { return 0 }
+  let rn = -1
+  if !tyHasHole(rt) && !tyAdmitsNull(rt) && !isNullTy(rt) {
+    rn = mkDerivedHole(HD_HWR, "", widenLitTy(rt), -1, ht)
+  } else {
+    rn = holeFieldWriteTy(ht, rt)
+  }
+  if rn < 0 { return 0 }
+  noteNarShadow(s, NAR_KIND_ASG)
+  narLayerNote(s, T.frames.length - 1, rn)
+  narClobPlacePush(placeIntern(s, nm, false))
+  narClobTysPush(rn)
+  narClobPrevPush(if preAsgTy >= 0 { preAsgTy } else { ht })
+  narClobDepthsPush(T.frames.length)
+  narClobRetiredPush(1)
+  return 0
 }
 
 // A write of `rt` that retired slot `s`'s narrowing at depth `d` also ends each live assignment row
