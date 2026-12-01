@@ -329,6 +329,25 @@ behaviour-equivalent but not codegen-equivalent:
 A mutant graded by behaviour cannot see an arm whose only effect is the code it emits. The
 coordinator ruled to keep the arm, 2026-12-01.
 
+### Per-compile state on a shared instance
+
+The LSP, the playground and the case suite compile many programs on one instance, so compiler
+state one program leaves is a clause-1 defect for the next. The shared-instance differential
+(`tests/vl_shared_instance_diff_test.ts`, the whole corpus on the sweep) catches it by behaviour.
+Two ratchets in `tests/vl_checker_state_ratchet_test.ts` catch it by shape:
+
+* **checker state:** a `compiler/check_*.vl` global that no function on the per-compile reset
+  surface resets is named in `scripts/checker-state-baseline.txt`, or opted out in
+  `scripts/checker-state-optout.txt` with one of three reasons (D18108).
+* **keyed state:** a written table keyed by node or type index (`Map<i32, …>`, `{[i32]: …}`), in
+  any `compiler/*.vl`, must be cleared by that surface. A reassignment off it, whether at a pass
+  start or behind a check such as an arena-length test, is no reset, and "content-keyed cache"
+  is no opt-out for it. `scripts/keyed-state-baseline.txt` holds the tables that predate the rule
+  (D18242; coordinator ruling, 2026-12-01).
+
+Both baselines only fall. There is no burn-down lane: a change that touches a listed table
+clears it in passing (coordinator ruling, 2026-12-01).
+
 ## 3 · Measuring cost
 
 * **CPU seconds, not wall.** A test's wall under `--parallel` is the schedule
@@ -420,3 +439,40 @@ Three local-only rows stay local:
   `tests/ci_seed_coverage_test.ts` fails any seed-backed test that CI runs nowhere.
 
 A new check is held to §1 from the day it lands: say which breakage it catches that nothing else does.
+
+## 6 · Matrix templates
+
+Every capability-matrix template (`scripts/capability-probes/matrix/*.matrix.vl`) is graded in CI,
+wherever the sweep runs: the `sweep` label, the merge queue, nightly. Coordinator ruling,
+2026-12-01. A template is written once to grade one capability across every delivery position, so a
+template no gate runs catches nothing. The map and set cells in D18260–D18262 were clause-1 cells
+of templates that no gate ran.
+
+**Design.**
+* `matrix` in `sweep.yml` runs `scripts/capability-matrix-shard.vl` in eight shards on the head
+  seed. Templates are split by a stable hash of their path, and each shard grades four at a time.
+  Runner CPU is not the scarce resource; the shared 4-core box is, so no shard runs there.
+* A full grade costs about 2.6 CPU-s a template. With 1,833 templates that is about 4,750 CPU-s,
+  about 600 CPU-s a shard.
+* `matrix-gate` passes only when all eight shards reported a summary, their template counts sum to
+  the head's template count, and no shard failed. It feeds `sweep-gate`.
+
+**The holdouts.** A red cell is a graded cell that is neither RUNS nor OWED. Every red cell must be
+held in `scripts/capability-probes/matrix-holdouts/<template>/<position>.<face>`, one file per cell,
+holding its verdict. Once that directory exists, a shard fails on any of these:
+* a red cell it does not hold;
+* a held cell that is no longer red: delete its file, so the list only shrinks;
+* a holdout whose template or cell is gone;
+* a template that did not grade;
+* a clause-1 holdout (SILENT, TRAP, WRONG, COMPILER FAULT or COMPILER TRAP) whose file names no filed
+  row on a `row: D<id>` line.
+
+A clause-1 cell is held, so the sweep stays green for other lanes, but it is held as an owned row:
+file the rows before its holdouts commit, one row per mechanism, found by ablation, not one per
+cell (coordinator ruling, 2026-12-01). A refusal the design owes is not a holdout: it takes an
+`// owed:` mark in its template, and only when the refusal names a contract (check-reject audit).
+
+Before the directory exists, a shard reports and passes. The first holdouts come from one
+`workflow_dispatch` of the sweep on master: every shard uploads its red cells as
+`matrix-holdouts-<shard>`, and those files are committed as they are. No one seeds them on the
+shared box, where a full grade costs about 80 CPU-min alone.

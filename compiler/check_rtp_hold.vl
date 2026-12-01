@@ -1,15 +1,20 @@
-// `check_rtp_hold.vl` — a type parameter only a generic's list result names, which nothing at a
-// call binds, held open at that call as an empty `[]`'s element is, for the direct and the method
-// spelling alike (DECISIONS.md, "No default type"; D18168, D18169). `settleHeldPins` binds it.
+// `check_rtp_hold.vl` — a type parameter only a generic's result names, every occurrence a list's
+// element, which nothing at a call binds, held open at that call as an empty `[]`'s element is,
+// for the direct and the method spelling alike (DECISIONS.md, "No default type"; D18168, D18169,
+// D18230). `settleHeldPins` binds it.
 
 import { FuncDecl, P, nodeAt } from "./ast"
 import { anyParamMentionsTyParam } from "./check_fn_lit_sites"
 import { callDstTyOf } from "./check_expected"
 import { ceHeldNote } from "./check_relate_core"
+import { mkUnionTy } from "./check_union_mint"
+import { noteHoleLink } from "./check_hole_links"
 import {
   ceHeldCall,
   ceHeldName,
   ceHeldRow,
+  rtpHeldRetNote,
+  rtpHeldRetOf,
   rtpHeldUfcs,
   rtpOpenCallIx,
 } from "./check_core_state"
@@ -18,11 +23,25 @@ import {
   T,
   TY_OPEN,
   TyArray,
+  TyErr,
+  TyFunc,
+  TyLit,
+  TyMap,
+  TyNeg,
+  TyNullable,
+  TyObj,
+  TyPrim,
+  TyUnion,
   TyVar,
   mkArrayTy,
+  mkNullableTy,
+  mkObjTy,
   tyAt,
   tyElemOf,
   tyElemOpen,
+  tyKeyOf,
+  tyLinkElem,
+  tyValOf,
 } from "./check_types"
 import { i32ListHas, strListHas } from "./listutil"
 
@@ -50,29 +69,220 @@ export function rtpHoldOpen(
   const r = tyAt(retTy)
   const e = if r is TyArray { tyElemOf(r) } else { -1 }
   const ev = if e >= 0 && e < T.tys.length { tyAt(e) } else { null }
-  if !(ev is TyVar) { return bound }
-  const one: string[] = [ev.tvName]
-  if (
-    !strListHas(dn.fnTyParams, ev.tvName)
-    || strListHas(bound, ev.tvName)
-    || anyParamMentionsTyParam(dn.fnParams, one)
-  ) {
-    return bound
+  // A result that is the list itself: delivered into an open list, it holds that list's row.
+  if ev is TyVar {
+    if !rtpHoldable(dn, bound, retTy, ev.tvName) { return bound }
+    const dst = callDstTyOf(callIx)
+    const dt = if dst >= 0 && dst < T.tys.length { tyAt(dst) } else { null }
+    const row = if dt is TyArray && tyElemOpen(dt) { dst } else { mkArrayTy(TY_OPEN) }
+    ceHeldNote(callIx, ev.tvName, row)
+    if !i32ListHas(rtpOpenCallIx, callIx) { rtpOpenCallIx.push(callIx) }
+    const out: string[] = []
+    for b in bound { out.push(b) }
+    out.push(ev.tvName)
+    return out
   }
-  const dst = callDstTyOf(callIx)
-  const dt = if dst >= 0 && dst < T.tys.length { tyAt(dst) } else { null }
-  const row = if dt is TyArray && tyElemOpen(dt) { dst } else { mkArrayTy(TY_OPEN) }
-  ceHeldNote(callIx, ev.tvName, row)
+  // A list held inside a record, a union arm or a nullable (D18230): each held parameter's lists
+  // take one fresh open row between them, and the call's result is the declared one over them.
+  const held: string[] = []
+  for tp in dn.fnTyParams {
+    if rtpHoldable(dn, bound, retTy, tp) { held.push(tp) }
+  }
+  if held.length == 0 { return bound }
+  let res = retTy
+  for tp in held {
+    const rows: i32[] = []
+    const path: i32[] = []
+    res = rtpOpenMap(res, tp, rows, path)
+    if rows.length > 0 { ceHeldNote(callIx, tp, rows[0]) }
+    let k = 1
+    while k < rows.length {
+      rtpLinkRows(rows[0], rows[k])
+      k = k + 1
+    }
+  }
+  rtpHeldRetNote(callIx, res)
   if !i32ListHas(rtpOpenCallIx, callIx) { rtpOpenCallIx.push(callIx) }
   const out: string[] = []
   for b in bound { out.push(b) }
-  out.push(ev.tvName)
+  for tp in held { out.push(tp) }
   return out
+}
+
+// Whether type parameter `tp` of `dn` is one a call may hold open in result `retTy`: no parameter
+// names it, nothing in `bound` binds it, and every occurrence of it in the result is a list's
+// element.
+function rtpHoldable(
+  dn: FuncDecl,
+  bound: string[],
+  retTy: i32,
+  tp: string,
+): boolean {
+  const one: string[] = [tp]
+  if (
+    !strListHas(dn.fnTyParams, tp)
+    || strListHas(bound, tp)
+    || anyParamMentionsTyParam(dn.fnParams, one)
+  ) {
+    return false
+  }
+  const seen: i32[] = []
+  return rtpListOnly(retTy, tp, seen) == 1
+}
+
+// 1 when every occurrence of `tp` in `t` is a list's element and there is one, 0 when it occurs
+// nowhere, -1 when it occurs as anything else (bare, a map's key or value, a function's parameter
+// or result). Walks the type to its own depth; a type met again is not walked twice.
+function rtpListOnly(t: i32, tp: string, seen: i32[]): i32 {
+  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return 0 }
+  seen.push(t)
+  const x = tyAt(t)
+  match x {
+    TyVar => {
+      return if x.tvName == tp { -1 } else { 0 }
+    }
+    TyArray => {
+      const e = tyElemOf(x)
+      const ex = if e >= 0 && e < T.tys.length { tyAt(e) } else { null }
+      if ex is TyVar && ex.tvName == tp { return 1 }
+      return rtpListOnly(e, tp, seen)
+    }
+    TyNullable => {
+      return rtpListOnly(x.nInner, tp, seen)
+    }
+    TyObj => {
+      return rtpListOnlyAll(x.objFieldTypes, tp, seen)
+    }
+    TyUnion => {
+      return rtpListOnlyAll(x.uMembers, tp, seen)
+    }
+    TyMap => {
+      const two: i32[] = [tyKeyOf(x), tyValOf(x)]
+      return if rtpListOnlyAll(two, tp, seen) == 0 { 0 } else { -1 }
+    }
+    TyFunc => {
+      const all: i32[] = []
+      for p in x.fnParamTypes { all.push(p) }
+      all.push(x.fnRet)
+      return if rtpListOnlyAll(all, tp, seen) == 0 { 0 } else { -1 }
+    }
+    TyNeg => {
+      return if rtpListOnly(x.negTy, tp, seen) == 0 { 0 } else { -1 }
+    }
+    // Hold no type variable.
+    TyPrim | TyErr | TyLit => {
+      return 0
+    }
+  }
+}
+
+// `rtpListOnly` over `ts`: -1 when any child answers -1, else 1 when any answers 1, else 0.
+function rtpListOnlyAll(ts: i32[], tp: string, seen: i32[]): i32 {
+  let found = 0
+  for c in ts {
+    const v = rtpListOnly(c, tp, seen)
+    if v < 0 { return -1 }
+    if v > 0 { found = 1 }
+  }
+  return found
+}
+
+// `t` with each list of `tp` replaced by a fresh open row, appended to `rows`, rebuilding the
+// records, union arms, nullables and lists that hold one. A type on the walk's own path is kept.
+function rtpOpenMap(t: i32, tp: string, rows: i32[], path: i32[]): i32 {
+  if t < 0 || t >= T.tys.length || i32ListHas(path, t) { return t }
+  const x = tyAt(t)
+  if x is TyArray {
+    const e = tyElemOf(x)
+    const ex = if e >= 0 && e < T.tys.length { tyAt(e) } else { null }
+    if ex is TyVar && ex.tvName == tp {
+      const row = mkArrayTy(TY_OPEN)
+      rows.push(row)
+      return row
+    }
+  }
+  path.push(t)
+  let out = t
+  if x is TyArray {
+    const e2 = rtpOpenMap(tyElemOf(x), tp, rows, path)
+    if e2 != tyElemOf(x) { out = mkArrayTy(e2) }
+  } else if x is TyNullable {
+    const n2 = rtpOpenMap(x.nInner, tp, rows, path)
+    if n2 != x.nInner { out = mkNullableTy(n2) }
+  } else if x is TyObj {
+    const fs: i32[] = []
+    let changed = false
+    for f in x.objFieldTypes {
+      const f2 = rtpOpenMap(f, tp, rows, path)
+      if f2 != f { changed = true }
+      fs.push(f2)
+    }
+    if changed {
+      const nn: string[] = []
+      for n in x.objFieldNames { nn.push(n) }
+      out = mkObjTy(nn, fs)
+    }
+  } else if x is TyUnion {
+    const ms: i32[] = []
+    let changed2 = false
+    for m in x.uMembers {
+      const m2 = rtpOpenMap(m, tp, rows, path)
+      if m2 != m { changed2 = true }
+      ms.push(m2)
+    }
+    if changed2 { out = mkUnionTy(ms) }
+  }
+  path.pop()
+  return out
+}
+
+// Appends to `out` each list row call `callIx`'s held result still leaves open, in its records,
+// union arms and nullables: written as an argument, the callee's writes decide them.
+export function rtpHeldOpenRows(callIx: i32, out: i32[]) {
+  const res = rtpHeldRetOf(callIx)
+  if res < 0 { return 0 }
+  const path: i32[] = []
+  return rtpOpenRowsIn(res, out, path)
+}
+
+function rtpOpenRowsIn(t: i32, out: i32[], path: i32[]): i32 {
+  if t < 0 || t >= T.tys.length || i32ListHas(path, t) { return 0 }
+  const x = tyAt(t)
+  if x is TyArray && tyElemOpen(x) {
+    if !i32ListHas(out, t) { out.push(t) }
+    return 0
+  }
+  path.push(t)
+  if x is TyArray {
+    rtpOpenRowsIn(tyElemOf(x), out, path)
+  } else if x is TyNullable {
+    rtpOpenRowsIn(x.nInner, out, path)
+  } else if x is TyObj {
+    for f in x.objFieldTypes { rtpOpenRowsIn(f, out, path) }
+  } else if x is TyUnion {
+    for m in x.uMembers { rtpOpenRowsIn(m, out, path) }
+  }
+  path.pop()
+  return 0
+}
+
+// Links open rows `a` and `b` so one element settles both, as two open lists that meet at a store
+// are linked (D1470).
+function rtpLinkRows(a: i32, b: i32) {
+  const ta = tyAt(a)
+  const tb = tyAt(b)
+  if ta is TyArray && tb is TyArray {
+    tyLinkElem(ta, tb)
+    noteHoleLink(a, b)
+  }
+  return 0
 }
 
 // The result type of call `ix` whose type `retTy` is a list of a type parameter the call held open:
 // the held list's own row, so the two settle at one element (D16782). Any other result is `retTy`.
 export function heldListRetTy(ix: i32, retTy: i32): i32 {
+  const kept = rtpHeldRetOf(ix)
+  if kept >= 0 { return kept }
   if retTy < 0 || retTy >= T.tys.length { return retTy }
   const rt = tyAt(retTy)
   if !(rt is TyArray) || tyElemOpen(rt) { return retTy }
