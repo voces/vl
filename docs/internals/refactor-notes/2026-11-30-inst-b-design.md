@@ -168,8 +168,10 @@ in the 2,060. One program outside them moves from invalid wasm to a loud refusal
 **Stage 2's entry list.** Readers take (node, key) through one seam. In order:
 
 - First, `optCallRetTy` / `optCallRetName`: the optional-call desugar reads the (call, key) row
-  (D18181, clause 1 before stage 1). Its acceptance is the witness printing `3`, `x`, `null` in
-  both call orders and both settle orders. Then D18161: a maker's escaping lambda keyed by
+  (D18181, clause 1 before stage 1). It is the first item through the seam: `optCallRetByKey`
+  banks each instance's result by (call, key) and `tyAtIn` (inst_ty.vl) answers it before the
+  frame. D18181 closed on its two live instances, in both call orders and both settle orders. The
+  `o(null)` instance is D18183, a `never`-result optional call outside INST. Then D18161: a maker's escaping lambda keyed by
   (producing maker instance × its bindings), not by its own parameter binding (CENSUS's row; read
   its WIP's D16295 regression first).
 
