@@ -404,7 +404,7 @@ provenance matches `compiler/*.vl`.
 | S1 | landed (G80) |
 | S2 | landed (#8500–#8545): the 11 tables are `Bound` kinds on `Iface` (`check_iface.vl`) |
 | S3.0–S3.5 | landed (`refactor-notes/2026-11-16-l2-s3-*.md`) |
-| S3.4d | the judge landed (#10938). Open: `fnTagRedecide` is still the second storage decider. Precondition for deleting its last branch: the check's fact retry must reach the sets only the late decision tags today (221 sets in 125 `tests/cases` programs at ac6e344bf, a hole function parameter's set reaching a written binding or container called at two types) |
+| S3.4d | the judge landed (#10938). Coordinator ruling, 2026-12-01: "S3.4d's tag-decision half is superseded by FNREP R3/R4; L2 keeps the arrow rule's TYPE judgment." Under the FNREP ruling (P3, 2026-11-30) the function-storage decision moves to the IR class rep: R3 deletes the late decision (`fnTagRedecide`) and R4 the check's, so the check's fact retry is not extended to the sets only the late decision tags. What stays open here is the arrow rows' type side (D16336, D3183, D16411) |
 | S3.4e | open (contextual lambdas, after S3.4d) |
 | S3.6 | 3.6a (two walks), 3.6b (scoped substitution context), the argument rule (#10938, the S3.4d judge) and 3.6c (one walk at the call) landed. `callFtyPinCstrs` keeps its fixed pin steps around the walk |
 | S4 | partial: D15041, D4173, D4883 and D3368 closed; D16272, D16423, D3286 and D4719 open |
