@@ -48,8 +48,9 @@ export function grid(): Case[] {
     dest("hole_fn_const", SEL + "function hdbl(x) { return x + x }\nconst k: (x: f64) => f64 = sel(hdbl)\nprint(k(1.25))\n", "2.5"),
     dest("return_only", MK + "const xs: string[] = mk()\nprint(xs.length)\n", "0"),
     dest("nullable", "function z<T>(): T | null { return null }\nconst v: string | null = z()\nprint(v == null)\n", "true"),
-    dest("none_binding", MK + "const xs = mk()\nprint(xs.length)\n", "refused"),
-    dest("none_operand", MK + "print(mk().length)\n", "refused"),
+    // With no destination the list result is held open as `[]` is, and nothing decides it (D18168).
+    dest("none_binding", MK + "const xs = mk()\nprint(xs.length)\n", "0"),
+    dest("none_operand", MK + "print(mk().length)\n", "0"),
   ];
 }
 

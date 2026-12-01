@@ -209,9 +209,13 @@ import {
   ihPendOthers,
   ihPendWant,
   mkBinOpHole,
+  mkDerivedHole,
 } from "./check_coal"
 import {
   cFillActive,
+  ceHeldCall,
+  ceHeldName,
+  ceHeldRow,
   checkerForceFn,
   cnhIsOpen,
   concatsAsStr,
@@ -260,9 +264,10 @@ import {
 } from "./check_diag_text"
 import { fnLitRetMismatchSite } from "./check_fn_lit_sites"
 import { gaDeclIxs, gaIndexOf } from "./check_gen_alias_anns"
-import { narPinWrite, noteHoleLink } from "./check_hole_links"
+import { narPinWrite, noteHoleLink, noteRowWritten } from "./check_hole_links"
 import { holeSetEarlyLamNote } from "./check_hole_rows"
 import {
+  HD_ARMJ,
   HD_BINOP,
   HD_COAL,
   HD_COALD,
@@ -999,11 +1004,6 @@ let ceHeldNest = false
 // Whether the argument is a map nothing stores into, whose open value is held too.
 let ceHeldMap = false
 
-// Each held pin: the call, the type parameter, and the open row whose element stands for it.
-export let ceHeldCall: i32[] = []
-export let ceHeldName: string[] = []
-export let ceHeldRow: i32[] = []
-
 // Holds type parameters `names` of call `call` open until the next call; `[]` releases them.
 // With `nest`, a binding's list of such lists is held at its inner list too; with `map`, an
 // unwritten map's open value is held as a list's element is.
@@ -1017,6 +1017,15 @@ export function constrainEmptyHold(
   ceHeldAt = call
   ceHeldNest = nest
   ceHeldMap = map
+  return 0
+}
+
+// Holds type parameter `name` of call `call` open at list row `row`, as `ceHeldPin` holds an
+// argument's; `settleHeldPins` binds it.
+export function ceHeldNote(call: i32, name: string, row: i32) {
+  ceHeldCall.push(call)
+  ceHeldName.push(name)
+  ceHeldRow.push(row)
   return 0
 }
 
@@ -8609,6 +8618,7 @@ export function holeSlotLateRun() {
 // A write at `ix` through row `recv`, which an `is` test may have narrowed an unwritten
 // collection to: pins it (`narPinWrite`), or refuses the write when another already pinned it.
 export function narPinWriteAt(recv: i32, ix: i32) {
+  noteRowWritten(recv)
   const clash = narPinWrite(recv)
   if clash >= 0 && clash != 0 {
     tErr(
@@ -10811,7 +10821,8 @@ export function gnotDeadAtPin(ty: i32, bNames: string[], bTys: i32[]): boolean {
   while d < 8 {
     const row = hdRowOf(t)
     if row < 0 { return false }
-    if hdKind[row] == HD_GNOT {
+    const k = hdKind[row]
+    if k == HD_GNOT {
       const nAlt = hdAlt[row]
       if nAlt < 0 { return false }
       const nPin = substHoleTy(hdBase[row], bNames, bTys)
@@ -10824,8 +10835,24 @@ export function gnotDeadAtPin(ty: i32, bNames: string[], bTys: i32[]): boolean {
       }
       return true
     }
-    if hdKind[row] != HD_FLD && hdKind[row] != HD_BINOP { return false }
-    t = hdBase[row]
+    // A field or an operator's answer reads through to its base; any other derivation is no
+    // remainder this pin can empty.
+    if k == HD_RET { return false }
+    if k == HD_ELEM { return false }
+    if k == HD_GALT { return false }
+    if k == HD_COAL { return false }
+    if k == HD_ELEMV { return false }
+    if k == HD_PARAM { return false }
+    if k == HD_COALD { return false }
+    if k == HD_TVW { return false }
+    if k == HD_HWR { return false }
+    if k == HD_OFLD { return false }
+    if k == HD_ITER1 { return false }
+    if k == HD_ITER2 { return false }
+    if k == HD_DISC { return false }
+    if k == HD_ARMJ { return false }
+    if k == HD_FLD { t = hdBase[row] }
+    if k == HD_BINOP { t = hdBase[row] }
     d = d + 1
   }
   return false
@@ -11092,6 +11119,20 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     if hPin < 0 { return -1 }
     if tyIsHole(hPin) { return rebaseHoleUnder(row, hPin, bNames, bTys) }
     return writeMemberTy(hPin, hdInner[row])
+  }
+  // The two facts at the pin, joined; over a pin that is itself a hole, the same join re-minted
+  // off it, since both facts read the base.
+  if kind == HD_ARMJ {
+    const jPin = substHoleTy(hdBase[row], bNames, bTys)
+    if jPin < 0 { return -1 }
+    const ja = substTyDeep(hdInner[row], bNames, bTys)
+    const jb = substTyDeep(hdAlt[row], bNames, bTys)
+    if ja < 0 || jb < 0 { return -1 }
+    if tyIsHole(jPin) || tyHasHole(ja) || tyHasHole(jb) {
+      if !tyIsHole(jPin) { return -1 }
+      return mkDerivedHole(HD_ARMJ, "", ja, jb, jPin)
+    }
+    return joinTys(jb, ja)
   }
   if kind == HD_OFLD {
     const oPin = substHoleTy(hdBase[row], bNames, bTys)
@@ -13690,12 +13731,12 @@ export function checkRelateCoreStateReset() {
   bgWidenNames = []
   bgWidenTys = []
   ceHeldAt = -1
-  ceHeldCall = []
+  ceHeldCall.clear()
   ceHeldMap = false
-  ceHeldName = []
+  ceHeldName.clear()
   ceHeldNames = []
   ceHeldNest = false
-  ceHeldRow = []
+  ceHeldRow.clear()
   fnJoinSetsOnly = false
   gaOpenFlat = []
   gaOpenGi = []
