@@ -64,7 +64,7 @@ are in the PR that added this section; rows and probes are named below.
 
 | site | witness | verdict |
 | --- | --- | --- |
-| `check_relate_core.vl:905` join read before the fill | `if c { {a: 1} } else { p }`, `p` filled wider later | **LIVE**: D18127, probe `if-join-with-null-binding-filled-wider.vl` |
+| `check_relate_core.vl:905` join read before the fill | `if c { {a: 1} } else { p }`, `p` filled wider later | **LIVE**: D18142 (a loop carries the fill back), probe `if-join-with-null-binding-filled-wider.vl`; D18127, the straight-line spelling, closed |
 | `check_leaf_steps.vl:1947` nested view not built | D16950's repro | LIVE, already filed (D16950). Its read face is new: D18125, probe `nested-readonly-converting-view-element-read.vl` |
 | `emit_sections.vl:8342` "cannot yet lower" + reason | the `ir-*` probes | LIVE, already in `live-sites.json` |
 | `wasmEmit.vl:2411` numeric intrinsic as a capture | `sqrt` read, passed and captured in a lambda | RUNS |
@@ -87,7 +87,9 @@ are in the PR that added this section; rows and probes are named below.
 The same session found the `let x = null` filled-after-read family: **D18126**, clause 1 (an
 alias read before the fill traps), and **D18128**, an emit refusal (`ref if arm recordCopy`).
 D18126's trap is graded by its row's witness, since a probe may refuse but must not break clause 1. Its record face and D18128 have probes, `alias-of-null-binding-filled-later-record.vl` and
-`if-join-with-null-binding-filled-narrower-number.vl`. As in 2026-09, most ZERO rows are floors:
+`if-join-with-null-binding-filled-narrower-number.vl`. D18126, D18127 and D18128 are closed; closing them
+filed the loop faces D18142 and D18145, D18143 (a null read at a wider number) and D18144 (a
+nullable record into a narrower nullable record). As in 2026-09, most ZERO rows are floors:
 a ZERO count says no corpus cell reaches the literal, not that the literal is live.
 
 ## The position matrix — `capability-matrix.vl`, one template, every position, both faces
