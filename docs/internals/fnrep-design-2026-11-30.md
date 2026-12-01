@@ -467,6 +467,16 @@ gave 688 new traps, every one `sig2` (673 `indirect call type mismatch`, 15 `unr
 places are of a flipped kind but whose Bundle lowering is incomplete for one of them stays on
 today's storage; the PR's shadow line names it.
 
+**Allocation-site slots, before the slot-level `lost` gate** (coordinator, 2026-12-01). R1's slots
+belong to a container's union-find class, so two literals that meet in one binding share their
+slots, and a slot place reads a member the other object carries: R1 reports `lost-slot` and
+`lost-slot-call` as counts for that reason. R2 keys a slot by the literal that created the
+container (`RMakeList`, `RMakeRec`, `RMapNew`), a points-to set of creation sites carried along
+the directed edges, and then gates the slot level at 0 outside `lost-allow.txt`. **Memory budget,
+stated before the work:** R1 left the armed L2 peak live set at 1,520 MiB (74% of the 2 GiB
+copying heap; the bar fails past 75%, 1,536 MiB), so the sites and their per-site slots must fit in
+16 MiB or come with the reduction that pays for them, measured armed before the gate lands.
+
 **Instances are built at every step.** The step that flips a class builds the instances §1.4
 demands for it. Without them a hole or generic member has no code at the class's signature even
 when |S| = 1: P3's 481 `sig1` losses.
