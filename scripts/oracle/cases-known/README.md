@@ -8,14 +8,13 @@ oracle lacks a rule the compiler implements by a ruling, `spec:` the spec is sil
 filed row, `pin:` a wrong pin). A `msg:` family is grouped by the oracle's fault message, not by
 an ablation.
 
-Two families are filed; every other `@run` case the oracle runs agrees with its pin. A new divergence is
+One family is filed; every other `@run` case the oracle runs agrees with its pin. A new divergence is
 delta-debugged to a minimal witness (a line stays removed only while VL still runs and the
 oracle's fault message holds) and confirmed by a one-line probe before its family is named.
 
 | family | what VL does that the oracle does not | VL follows | probe |
 |---|---|---|---|
-| `generic-function-value-typed-by-destination` | a generic function stored at a function-typed destination is instantiated at the destination's types, so `T` is `i64` under `(x: i64) => i64` | D16410 | `function id<T>(x: T): T { return x + 2147483647 }`, `const f: (x: i64) => i64 = id`, `print(f(1))` |
-| `is-on-type-parameter-read-off-values` | `is T` (N2.7) and a value pattern a local const spells over a type's name read the instance the checker bound; the oracle reads the instance off the argument's value | N2.7, D3271 | the filed cases, e.g. `match/const-arm-precedence.vl` |
+| `instance-return-join` | a function's returns join at the instance T9.1 checks (T3.6): `[1, 2, 3]` returned beside `[t, t]` at T = f64 is built as `f64[]`; the oracle erases `T`, so it builds `i32[]` | T3.6, T9.1, D2876 | `generics/generic-body-narrowed-list-read-value.vl` |
 
 ## Scope: what the oracle skips on purpose
 
