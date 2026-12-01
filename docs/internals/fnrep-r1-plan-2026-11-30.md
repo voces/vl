@@ -174,6 +174,14 @@ flag → `Direct`; members none capturing, no extern or open flag → `Tag(n)`; 
 **Today's members of a tagged place** are the members of its set (`fnTagMembers` of
 `fnTagSetOfTy`). Those are what the `lost` verdict compares against.
 
+**`lost` is a report-only count until stage (e)** (coordinator ruling, 2026-12-01). The classes
+are unified, so a place whose set is narrower than its class is imprecision, not loss. Stage (d)
+counts `lost` at receiving places (a move from another place, a slot read, a call's parameter or
+result join) and compares members by source declaration name, keyed by node where two source
+declarations share it. Stage (e) adds the inclusion pass over the moves the walk records: `lost`
+becomes a member that reaches a place by flow and is absent from that place's set, gated at 0
+outside `lost-allow.txt`.
+
 **Missing pairs, split three ways.** For a pair (m, s) that `inst` did not find:
 - `inst`: the checker typed the call at s and its own facts put m among its members
   (`fnTagArmsAt` at the call for a tagged set). This is a validated pair with no instance.
@@ -223,7 +231,8 @@ CLAUDE.md: never trust a probe until a control that must trigger it does.
   `named/`, then prints the per-kind and summary totals.
 - `--self` runs the self-compile (`compiler/entry.vl`) and reports its summary and the pass's guest
   fuel with the flag on.
-- `--check` exits non-zero on any `lost` not in `lost-allow.txt` or on a control that fails.
+- `--check` exits non-zero on any `lost` not in `lost-allow.txt` or on a control that fails
+  (the `lost` half pending stage (e)).
 
 **The generator join** is COV-CLOS-3's (offered in its review of the design): `fnval_report.ts`
 reads each tuple's rows and adds three columns. **step** is the step that flips its last class
@@ -235,7 +244,7 @@ print, so DISAGREE is expected to rise above 132 as an honest new reading, not a
 
 **R1's acceptance** (design §3.3, review §5.1): flag off vs on is byte-identical on the
 self-compile and the corpus; every control passes; `lost` is 0 outside `lost-allow.txt` on
-the corpus, `tests/cases` and self; and the summary and per-kind rows are reported for self, the
+the corpus, `tests/cases` and self (pending stage (e)'s directional pass); and the summary and per-kind rows are reported for self, the
 corpus and the generator's product. P3's 617 `sig2` `tests/cases` files each show a `sig2` class,
 or are listed as a disagreement between P3 and the shadow, which is read before R2.
 
