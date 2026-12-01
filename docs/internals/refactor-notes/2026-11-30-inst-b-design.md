@@ -153,7 +153,7 @@ control is `callNever` on `functions/never-function-value.vl`, marked inside a r
 template's `f()`. Over the 2,060-program instance corpus, 337 tables survive a re-check's rollback.
 Reading every one gives 287 by design (instance-keyed banks, type-keyed memos, journals and arena
 growth), 22 leaks and 28 unsure. Of the 22 leaks, the 19 below are rolled back in stage 1,
-`cbExpRetGuess` is fixed apart (D18182), and `nodeTyIx` and `callNever` go to stage 2. The
+`cbExpRetGuess` is fixed apart (D18142), and `nodeTyIx` and `callNever` go to stage 2. The
 write-site log moved `nodeTyIx` from unsure to leak.
 
 **Stage 1: rolled back** (`checkRollback` under `RB_NODE_BANKS`, bounded by `CheckMark.nodes` so
