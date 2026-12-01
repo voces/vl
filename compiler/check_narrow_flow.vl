@@ -1,5 +1,6 @@
 import {
   deadElseVac,
+  narPinOpensOf,
   noteSettledRow,
   openUnionRows,
   vacArmMatch,
@@ -12,6 +13,8 @@ import {
   vacIsNode,
   vacIsOpen,
   vacIsRow,
+  vacRowStayedUnwritten,
+  vacStayedRows,
 } from "./check_hole_links"
 import {
   isOpenMemberOf,
@@ -260,6 +263,7 @@ import {
   HD_DISC,
   HD_GNOT,
   HD_HWR,
+  hdKindIs,
   tyIsTvWriteOf,
   tyIsWriteLandRead,
 } from "./check_hole_pins"
@@ -649,6 +653,7 @@ import {
   tyElemOpen,
   tyFieldTyOf,
   tyHasHole,
+  tyIsDeclaredParam,
   tyIsHole,
   tyKeyOpen,
   tyMemberWithin,
@@ -927,9 +932,11 @@ export function applyArmJoins(
       || (isNullTy(kThen[k])
       && tyHasHole(kElse[k])
       && !tyHasHole(kThen[k]))
+    // A key whose two paths end at one identical type joins there, at every pin alike.
     if (
       (tyHasHole(kEnt[k]) || tyHasHole(kThen[k]) || tyHasHole(kElse[k]))
       && !nulOpen
+      && !(kThen[k] >= 0 && tySame(kThen[k], kElse[k]))
     ) {
       kOk[k] = false
     }
@@ -1099,25 +1106,19 @@ export function objFieldHolesToI32() {
         const fi = nodeAt(n.objFields[f])
         if fi is FieldInit {
           const v = fi.fiValue
-          if v >= 0 && nodeAt(v) is ArrayLit && unresolvedHole(nodeTyIxOf(v)) {
-            arrDefPinHoleElem(nodeTyIxOf(v))
-          } else if v >= 0 {
-            ifNullListFieldPin(v)
-          }
+          const vt = if v >= 0 && nodeAt(v) is ArrayLit { nodeTyIxOf(v) } else { -1 }
+          if unresolvedHole(vt) { arrDefPinHoleElem(vt) }
+          else if v >= 0 { ifNullListFieldPin(v) }
         }
         f = f + 1
       }
     }
     const st = idxStoreOf(i)
-    if st >= 0 && nodeAt(st) is ArrayLit && unresolvedHole(nodeTyIxOf(st)) {
+    const stt = if st >= 0 && nodeAt(st) is ArrayLit { nodeTyIxOf(st) } else { -1 }
+    if unresolvedHole(stt) {
       const n2 = nodeAt(i)
       if n2 is BinExpr {
-        idxStoreHolePin(
-          nodeTyIxOf(st),
-          idxStoreDstRow(n2.binLeft),
-          dstRows,
-          dstElems,
-        )
+        idxStoreHolePin(stt, idxStoreDstRow(n2.binLeft), dstRows, dstElems)
       }
     }
   }
@@ -1335,7 +1336,10 @@ export function settleOpenUnionRows() {
       if !listElemUnbound(r) { vac = false }
       j = j + 1
     }
-    if vac { isVarTyIxSetAt(vacIsNode[i], vacIsRow[i]) }
+    if vac {
+      isVarTyIxSetAt(vacIsNode[i], vacIsRow[i])
+      vacStayedRows.push(vacIsRow[i])
+    }
     const chk = isPatTyIxOf(vacIsNode[i])
     const apart = chk >= 0
       && writtenApartFromDefault(vacIsRow[i])
@@ -2610,7 +2614,7 @@ function aliasWriteHitsKey(
       if rt < 0 || npTy < 0 || !assignable(rt, npTy) { return true }
       // A hole admits every write, which proves nothing about the pin's value (D3197). The
       // else arm of `is T` on one holds the pin's remainder, which a write of no `T` lands in.
-      if tyIsHole(npTy) {
+      if tyIsHole(npTy) || hdKindIs(npTy, HD_GNOT) {
         const te = holeElseTested[key + "|" + i32ToStr(npTy)] ?? -1
         return te < 0 || tyMayHoldTy(rt, te)
       }
@@ -2991,6 +2995,12 @@ function retireNameNarrowing(tgtIx: i32, rt: i32, atIx: i32, preAsgTy: i32) {
     if dcl >= 0 {
       const pre = declTyOf(s)
       let rn = writeReNarrowTy(dcl, rt)
+      // A value typed at a type parameter lands on that member: in the body it is gradually
+      // assignable to every member, but each pin stores it as itself.
+      if rn == dcl && tyIsDeclaredParam(rt) {
+        const wm = writeMemberTy(dcl, rt)
+        if wm != dcl && tySame(wm, rt) { rn = wm }
+      }
       // What the arm join reads a write that kept its narrowing as ending at.
       let keptEnd = rn
       let retires = writeRetiresOwn(rt, pre)
@@ -5142,6 +5152,30 @@ export function operandDeclaredTy(op: i32): i32 {
   return st
 }
 
+// The row read `ix` is narrowed from when that row is a list nothing ever writes (`listElemUnbound`,
+// L2 S4-1), else -1: an unwritten list is empty forever, so its narrowed read is a fresh empty list
+// of the narrowed type (D17972). Asked after the program's end settled the rows.
+export function unwrittenListReadRow(ix: i32): i32 {
+  const ox = peelParenIx(ix)
+  if ox < 0 { return -1 }
+  const cur = nodeTyIxOf(ox)
+  // The storage the read is narrowed from: `operandDeclaredTy`'s, or a field read's declared field.
+  let st = operandDeclaredTy(ix)
+  const on = nodeAt(ox)
+  if st < 0 && on is Member && cur >= 0 {
+    const ft = tyFieldTyOf(nodeTyIxOf(on.memObj), on.memProp)
+    if ft >= 0 && !tySame(ft, cur) { st = ft }
+  }
+  if st < 0 || !(tyAt(st) is TyArray) { return -1 }
+  if listElemUnbound(st) { return st }
+  // A field stores a copy of its list's row; its read is the list's, met by the `is` test that
+  // narrowed it (`noteNarPin`) while still unwritten, and settled by the default at that copy.
+  for o in narPinOpensOf(cur) {
+    if vacRowStayedUnwritten(o) && tySame(o, st) { return st }
+  }
+  return -1
+}
+
 // Whether some member of `st` can hold a value of type `chk`, or a value of `chk` one of it.
 export function tyMembersMeet(st: i32, chk: i32): boolean {
   const ms: i32[] = []
@@ -5936,8 +5970,11 @@ function collectElseNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
           // annotated twin runs (D1243). `holeElseRemainderOk` says which types it may mint for.
           const hk = placeKeyOf(isPl)
           const onName = tyIsHole(cur) && !isPathKey(hk)
-          if sub < 0 && holeElseRemainderOk(tIdx, onName) {
+          const onField = tyIsHole(cur) && hk != "" && isPathKey(hk)
+          if sub < 0 && holeElseRemainderOk(tIdx, onName || onField) {
             sub = mkDerivedHole(HD_GNOT, "", -1, tIdx, cur)
+            // A write the remainder cannot hold ends it, as it ends the hole's own (D3420, D3216).
+            if onField { holeElseTestedSetAt(hk + "|" + i32ToStr(sub), tIdx) }
           }
           // On a hole's field, a shape `T` leaves the hole itself as the arm's fact, so a write
           // or call that ends the remainder the instance narrows to re-asks the reads after it
@@ -5949,7 +5986,9 @@ function collectElseNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
           }
           pushNarrowFact(isPl, sub, places, tys)
           // The complement, so `else { s.w }` reads the field at the members the test leaves.
-          pushDiscrimParentFact(isPl, sub, places, tys, "intersect")
+          if !onField {
+            pushDiscrimParentFact(isPl, sub, places, tys, "intersect")
+          }
         }
       }
       return 0
