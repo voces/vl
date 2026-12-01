@@ -171,7 +171,7 @@ in the 2,060. One program outside them moves from invalid wasm to a loud refusal
   (D18181, clause 1 before stage 1). Its acceptance is the witness printing `3`, `x`, `null` in
   both call orders and both settle orders. Then D18161: a maker's escaping lambda keyed by
   (producing maker instance × its bindings), not by its own parameter binding (CENSUS's row; read
-  its WIP's D16295 regression first).
+  its WIP's D16295 regression first; unfiled: D18161).
 
 - `nodeTyIx`'s regrow stamp (`elabRecLitGrowAt` → `elabRegrowPairs`). It is written on existing
   template nodes inside a re-check in 10 corpus programs. Rolling it back moves
