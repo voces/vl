@@ -167,6 +167,7 @@ import {
   arenaSetNode,
   binderNameAt,
   callSiteLocOf,
+  declNameTokOf,
   elseIfLink,
   externArityAt,
   externCount,
@@ -223,6 +224,8 @@ import {
 } from "./ast"
 import {
   drwDispatchOp,
+  initGuardDeclText,
+  initGuardReaderText,
   isTestsNull,
   monoAnnOpenTyNote,
   monoIsGenericDecl,
@@ -3729,6 +3732,10 @@ let cboxCapNext: i32[] = []
 let cboxCapOrd: i32[] = []
 let cboxCapLoop: i32[] = []
 let cboxCapArm: i32[] = []
+// The `let`s `cboxSplitLate` made cells unset until their initializer (D18164), and the name of
+// the function `cboxWalk` is inside, which a late cell's read names as its reader.
+let cboxLateCells: {[i32]: i32} = Map()
+let cboxWalkFnName = ""
 // The nested function declaration each capture is read in, beside `cboxCapOrd`.
 let cboxCapFn: i32[] = []
 let cboxFnIx = -1
@@ -4717,7 +4724,10 @@ function cboxWalk(ix: i32, boxed: i32[]) {
         cboxYieldTail(n.fnBody, boxed)
         cboxYieldRets(n.fnBody, boxed)
       }
+      const outerFn = cboxWalkFnName
+      cboxWalkFnName = cboxReaderName(ix, n)
       n.fnBody = cboxWalk(n.fnBody, boxed)
+      cboxWalkFnName = outerFn
       return ix
     }
     Block => {
@@ -4871,7 +4881,7 @@ function cboxWalkIdent(ix: i32, n: Ident, boxed: i32[]): i32 {
       return cboxUnsetRead(
         rd,
         ix,
-        n.identName,
+        cboxUnsetText(bd, n.identName),
         tyArrayElemIx(cellTy),
         rty,
         nest,
@@ -5059,14 +5069,14 @@ function cboxReadNarrowed(rty: i32, cellTy: i32): boolean {
 function cboxUnsetRead(
   rd: i32,
   ix: i32,
-  name: string,
+  text: string,
   elemTy: i32,
   rty: i32,
   nest: boolean,
 ): i32 {
   nodeTyRecord(rd, elemTy)
   // A literal's text is its raw spelling, quotes included.
-  const msg = mkStr("\"`" + name + "` read before it is assigned\"", -1)
+  const msg = mkStr("\"" + text + "\"", -1)
   nodeTyRecord(msg, TY_STR)
   const trapFn = mkIdent("__trap__", -1)
   identSet(trapFn, IDENT_BUILTIN)
@@ -5091,6 +5101,27 @@ function cboxUnsetRead(
   narrowedFromTyCopy(ix, co)
   nodeSrcNote(co, ix)
   return co
+}
+
+// The trap text of a read of the unset cell of binding `bd`, named `name`: a late cell's is the
+// module guard's read-before-initializer sentence, naming the reading function; a `let` with no
+// initializer keeps its own (D18164).
+function cboxUnsetText(bd: i32, name: string): string {
+  if (cboxLateCells[bd] ?? 0) != 1 {
+    return "`" + name + "` read before it is assigned"
+  }
+  const t = initGuardDeclText(bd, name)
+  return t[0]
+    + "read before its initializer ran"
+    + t[1]
+    + initGuardReaderText(cboxWalkFnName)
+}
+
+// The name a read inside function `ix` gives as its reader: its declared name, "" for a lambda.
+function cboxReaderName(ix: i32, n: FuncDecl): string {
+  const tk = declNameTokOf(ix)
+  if tk >= 0 && tk < P.toks.length { return P.toks[tk].text }
+  return if n.fnName.slice(0, 8) == "__lambda" { "" } else { n.fnName }
 }
 
 // The refusal for shared binding `nm` with no init and no annotated type to build a cell of. Built in two
@@ -5174,6 +5205,7 @@ function cboxSplitLate(body: i32, d: i32): boolean {
   nodeTyRecord(asg, ty)
   nodeSrcNote(asg, d)
   ld.letInit = -1
+  cboxLateCells[d] = 1
   const b = nodeAt(blk)
   if !(b is Block) { return false }
   const out: i32[] = [d]
@@ -5276,6 +5308,7 @@ function cboxScalarLets(
 // (`cboxByRef`) — a `let`, a parameter, or a loop variable — and rewrites every use to go
 // through the cell. Usage-gated: a frame with no such binding rewrites nothing.
 export function captureBoxRewrite(_stmts: i32[]) {
+  cboxLateCells = Map()
   cboxWriteLets = Map()
   cboxAssignedMemo = Map()
   cboxCellDecls = Map()
