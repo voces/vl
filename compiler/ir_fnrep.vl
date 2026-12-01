@@ -177,7 +177,7 @@ import {
   i32ToStr,
   nodeAt,
 } from "./ast"
-import { identDeclOf } from "./symbols"
+import { declMovedOf, declOrigOf, identDeclOf, instTemplateOf, nodeSrc } from "./symbols"
 import { monoLamTplOf, monoLamTplSlots } from "./emit_lam_tpl"
 import { fnTagMembers, fnTagSetOfTy, fnTagSlotMembers } from "./check_elab_cap"
 import {
@@ -189,12 +189,13 @@ import {
   monoOrigNode,
   monoStubSlots,
 } from "./emit_state"
-import { i32ListHas } from "./listutil"
+import { i32ListHas, strListHas } from "./listutil"
 import {
   elabHoleKeyAtPins,
   elabKeyAtPos,
   elabKeySig,
   elabMemberKeyAt,
+  elabSrcDecl,
 } from "./emit_elab"
 import { nodeTyAt } from "./emit_capture_frames"
 import { widenLitTy } from "./check_relate_core"
@@ -234,6 +235,9 @@ export function setFnrepShadow(k: i32) {
 // Places by key, and the union-find over them: a place is a node, a root is a class. A class's
 // pointee (`ufPtee`, -1 for none) is its cell content's place (plan §2, Steensgaard).
 let placeKey: {[string]: i32} = Map()
+// The places a move from another place, a slot read, or a call's parameter or result join
+// delivers into: the ones a class member can reach, which `lost` reads.
+let recvPlace: {[i32]: boolean} = Map()
 let ufParent: i32[] = []
 let ufSize: i32[] = []
 let ufPtee: i32[] = []
@@ -328,6 +332,7 @@ export function irFnrepReset() {
   crSlot = []
   sharedSlot = Map()
   instOrigOf = Map()
+  recvPlace = Map()
   instOrigBuilt = false
   cloneSlots = Map()
   dcCallee = []
@@ -550,12 +555,20 @@ function flow(dRep: i32, dP: i32, sRep: i32, sP: i32) {
   if dBox && sBox {
     joinReps(dRep, sRep)
   } else if dBox {
-    if sP >= 0 { join(sP, armPlace(dRep, strip(sRep))) }
+    if sP >= 0 {
+      const a = armPlace(dRep, strip(sRep))
+      if a >= 0 { recvPlace[a] = true }
+      join(sP, a)
+    }
   } else if sBox {
-    if dP >= 0 { join(dP, armPlace(sRep, strip(dRep))) }
+    if dP >= 0 {
+      recvPlace[dP] = true
+      join(dP, armPlace(sRep, strip(dRep)))
+    }
   } else if isContainer(dRep) || isContainer(sRep) {
     joinReps(dRep, sRep)
   } else if dP >= 0 && sP >= 0 {
+    recvPlace[dP] = true
     join(dP, sP)
   }
   return 0
@@ -595,6 +608,16 @@ function opRep(f: IrFn, o: Opnd): i32 {
     OImm => o.oiRep
     OStr => o.osRep
   }
+}
+
+// The place of cell operand `o`, or -1: a cell is a box, so no value place, but what it holds
+// is its pointee's, read and written through it.
+function cellPlace(fnPos: i32, o: Opnd): i32 {
+  return if o is OVar { cellVarPlace(fnPos, o.ov) } else { -1 }
+}
+
+function cellVarPlace(fnPos: i32, v: i32): i32 {
+  return if v >= 0 { placeOf(keyNN("c", fnPos, v)) } else { -1 }
 }
 
 function opPlace(fnPos: i32, f: IrFn, o: Opnd): i32 {
@@ -669,14 +692,51 @@ function writeSlot(key: string, r: i32, ty: i32, fnPos: i32, f: IrFn, o: Opnd) {
   return 0
 }
 
-// Immediate `o` landing in place `p` of type `ty`: a tagged id, whose member is the set's member
-// at that id. An id the set does not hold (a null sentinel) creates nothing.
+// Immediate `o` landing in place `p` of type `ty`: a tagged id, which is its member's declaration
+// node (`fnTagLeafId`). An id naming no member of the slot's set creates nothing, and is counted.
+function instOrigBuild() {
+  if instOrigBuilt { return 0 }
+  let i = 0
+  while i < monoInstFe.length && i < monoInstOrig.length {
+    instOrigOf[monoInstFe[i]] = monoInstOrig[i]
+    i = i + 1
+  }
+  instOrigBuilt = true
+  return 0
+}
+
+// The source declaration a member node `d` copies, through mono instances, minted and elaborated
+// copies and lambda clones, at the node it moved to: members are compared by it.
+function srcDecl(d: i32): i32 {
+  let y = d
+  let n = 0
+  while n < 64 {
+    const e = elabSrcDecl(y)
+    const t = if e >= 0 && e != y { e } else { instTemplateOf(y) }
+    const o = if t >= 0 { t } else { declOrigOf(y) }
+    const s = if o >= 0 { o } else { nodeSrc[y] ?? -1 }
+    if s < 0 || s == y { return declMovedOf(monoLamTplOf(y)) }
+    y = s
+    n = n + 1
+  }
+  return declMovedOf(monoLamTplOf(y))
+}
+
+// A member's identity across the rewrites that mint a declaration with no link back (a generic's
+// instance at its call): its source declaration's name. Members are named or unique lambdas.
+function srcKey(d: i32): string { return declName(srcDecl(d)) }
+
 function immCreation(p: i32, o: Opnd, ty: i32) {
   if p < 0 || !(o is OImm) { return 0 }
   const ms = if ty < 0 { [] } else { fnTagSlotMembers(ty, []) }
   const id = o.oiBits as% i32
-  if id >= 0 && id < ms.length { creation(p, monoLamTplOf(ms[id]), false) }
-  else if ms.length == 0 { unkeyed("immediate in a function slot with no set") }
+  if i32ListHas(ms, id) {
+    creation(p, srcDecl(id), false)
+  } else if ms.length == 0 {
+    unkeyed("immediate in a function slot with no set")
+  } else {
+    unkeyed("immediate naming no member of its slot's set")
+  }
   return 0
 }
 
@@ -684,14 +744,7 @@ function immCreation(p: i32, o: Opnd, ty: i32) {
 // lambda clone's template, else the slot's own declaration.
 function memberOfSlot(fe: i32): i32 {
   if fe < 0 || fe >= fnStmts.length { return -1 }
-  if !instOrigBuilt {
-    let i = 0
-    while i < monoInstFe.length && i < monoInstOrig.length {
-      instOrigOf[monoInstFe[i]] = monoInstOrig[i]
-      i = i + 1
-    }
-    instOrigBuilt = true
-  }
+  instOrigBuild()
   const orig = instOrigOf[fe] ?? -1
   const node = if orig >= 0 && orig < monoOrigNode.length { monoOrigNode[orig] } else { fnStmts[fe] }
   return monoLamTplOf(node)
@@ -1081,11 +1134,12 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     }
     // Cells.
     RCellNew => {
+      const c = cellVarPlace(fnPos, dst)
       const s = opPlace(fnPos, f, r.cnInit)
-      if dP >= 0 && s >= 0 { join(pointeeOf(dP), s) }
+      if c >= 0 && s >= 0 { join(pointeeOf(c), s) }
     }
     RCellGet => {
-      const c = opPlace(fnPos, f, r.cgCell)
+      const c = cellPlace(fnPos, r.cgCell)
       if dP >= 0 && c >= 0 { join(dP, pointeeOf(c)) }
     }
     RGlobalGet => {
@@ -1338,7 +1392,7 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
       park(fnPos, f, n.lsSrc)
     }
     SCellSet => {
-      const c = opPlace(fnPos, f, n.csCell)
+      const c = cellPlace(fnPos, n.csCell)
       const s = opPlace(fnPos, f, n.csSrc)
       if c >= 0 && s >= 0 { join(pointeeOf(c), s) }
     }
@@ -1629,6 +1683,7 @@ function closeOverMembers(): i32[] {
   let atOpen = 0
   let openSig = 0
   let foreign = 0
+  let tagArm = 0
   let grew = true
   while grew {
     grew = false
@@ -1650,7 +1705,10 @@ function closeOverMembers(): i32[] {
           done[k] = true
           grew = true
           const u = instOf(crDecl[c2], vcSig[v], crSlot[c2])
-          if u == -6 {
+          // A tag call's units are its dispatch's arms, walked as direct calls; it joins nothing.
+          if vcToday[v] == "tag" && (u == -1 || u == -2 || u == -4) {
+            tagArm = tagArm + 1
+          } else if u == -6 {
             foreign = foreign + 1
           } else if u == -5 {
             openSig = openSig + 1
@@ -1676,10 +1734,17 @@ function closeOverMembers(): i32[] {
             }
             let i = 0
             while i < as.length {
-              if as[i] >= 0 { join(as[i], placeOf(keyNN("p", u, i))) }
+              if as[i] >= 0 {
+                const pp = placeOf(keyNN("p", u, i))
+                recvPlace[pp] = true
+                join(as[i], pp)
+              }
               i = i + 1
             }
-            if vcDst[v] >= 0 { join(vcDst[v], placeOf(keyN("r", u))) }
+            if vcDst[v] >= 0 {
+              recvPlace[vcDst[v]] = true
+              join(vcDst[v], placeOf(keyN("r", u)))
+            }
           }
         }
       }
@@ -1696,6 +1761,7 @@ function closeOverMembers(): i32[] {
     atOpen,
     openSig,
     foreign,
+    tagArm,
   ]
 }
 
@@ -1796,13 +1862,16 @@ function verdictRows(): string[] {
     // A tagged place whose set misses a class member: today's id cannot hold that member.
     let lost = 0
     for q in ps {
+      if !(recvPlace[q] ?? false) { continue }
       const ty = if q < placeTy.length { placeTy[q] } else { -1 }
       const s0 = if ty >= 0 { fnTagSetOfTy(ty) } else { -1 }
       if s0 >= 0 {
         const today = fnTagMembers(s0)
+        const todaySrc: string[] = []
+        for t in today { todaySrc.push(srcKey(t)) }
         let missing = ""
         for m in ms {
-          if !i32ListHas(today, monoLamTplOf(m)) && !i32ListHas(today, m) {
+          if !strListHas(todaySrc, srcKey(m)) {
             missing = missing
               + (if missing == "" { "" } else { "," })
               + declName(m)
@@ -2009,6 +2078,8 @@ export function irFnrepFinish(): string[] {
       + i32ToStr(closed[7])
       + " non-candidate="
       + i32ToStr(closed[8])
+      + " tag-arm="
+      + i32ToStr(closed[9])
       + " multi-sig-classes="
       + i32ToStr(multiSigClasses())
       + " signatures="
