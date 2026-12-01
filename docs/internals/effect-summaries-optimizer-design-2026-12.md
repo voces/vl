@@ -1,6 +1,6 @@
 # Effect summaries for the IR passes (item 7c): design
 
-Status: design, for the coordinator's ruling before code. Lane COV-START, 2026-12-01. Compiler
+Status: **measured and parked** (coordinator ruling, 2026-12-01: "7c-BCE is parked"; item 7 moves to LVN). Rulings (a)–(c) below were granted; §7's census showed no target. Lane COV-START, 2026-12-01. Compiler
 review 2026-11-29 §5, item 7: "effect summaries propagated bottom-up ... a call to a pure helper
 stops killing BCE facts". Item 7b's outcome is
 `refactor-notes/2026-11-30-item7b-inlining-parked.md`.
@@ -166,3 +166,7 @@ What the rule removes:
 
 The reader works and fails safe, but BCE across calls has almost no target. In the bench loops,
 the fact-ending calls are host or indirect calls, or the read comes before the call.
+
+**Parked** (coordinator ruling, 2026-12-01). The reader prototype is on branch
+`cov-start-7c-bce-proto`: `bceClass` in `compiler/ir_bce.vl` with the census counters, not for
+merge. The slot→row seam (§3) can be reused when a consumer with a measured target turns up.
