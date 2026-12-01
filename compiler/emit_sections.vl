@@ -3805,16 +3805,7 @@ function emitModule(_stmts: i32[]) {
   const built = buildCodePayload(codePayload, n, hasStart, memFn, nHelpers)
   dfeOn = false
   if built < 0 { return -1 }
-  if fnDeadAsked >= 0 {
-    emitSoftFail = false
-    return emitFail(
-      "internal compiler error: `"
-        + fnSymName(fnDeadAsked)
-        + "` was removed as unreachable, but lowering `"
-        + (if fnDeadAskedBy >= 0 { fnSymName(fnStmtsPosOf(fnDeadAskedBy)) } else { "the start function" })
-        + "` refers to it",
-    )
-  }
+  if raiseDeadAsk("") < 0 { return -1 }
   // The global section is framed first: it sits after the function section in the rope, so
   // placing it does not move the chunk the function section is placed before.
   frameGlobalSection()
@@ -3844,6 +3835,7 @@ function emitModule(_stmts: i32[]) {
   }
 
   if fnValUsed { emitElementSection(n) }
+  if raiseDeadAsk("the function table") < 0 { return -1 }
 
   emitDataCountSection()
   if writeCodeSection(codePayload) < 0 { return -1 }
@@ -3933,6 +3925,22 @@ function emitStartSection(startFnIdx: i32) {
   wULEB(startFnIdx)
   wTarget(stPrev)
   wSection(8, startPayload)
+}
+
+// The internal error for a removed function an index writer still named: `who` is the writer,
+// or "" for a body's lowering. It is asked after the bodies and again after the element
+// section, whose table entries index functions too (unfiled: D18233).
+function raiseDeadAsk(who: string): i32 {
+  if fnDeadAsked < 0 { return 0 }
+  emitSoftFail = false
+  const by = if who != "" { who } else if fnDeadAskedBy >= 0 { "lowering `" + fnSymName(fnStmtsPosOf(fnDeadAskedBy)) + "`" } else { "lowering `the start function`" }
+  return emitFail(
+    "internal compiler error: `"
+      + fnSymName(fnDeadAsked)
+      + "` was removed as unreachable, but "
+      + by
+      + " refers to it",
+  )
 }
 
 // The element section (id 9): one active segment per run of address-taken functions, filling
@@ -7827,6 +7835,12 @@ function elemRunEnd(s: i32, n: i32): i32 {
     const nxt = elemNextTaken(e, n)
     if nxt >= n { return e }
     if (nxt - e) * ulebWidth(fnTableSlot(nxt)) > 5 { return e }
+    // A removed function has no index to fill its entry with, so no run crosses one (unfiled: D18233).
+    let g = e
+    while g < nxt {
+      if fnIsDead(g) { return e }
+      g = g + 1
+    }
     e = nxt + 1
   }
   return e

@@ -31,12 +31,8 @@ import { tyIsTpJoinUnion } from "./check_tp_join"
 import { mapTwinUnionMember, mapValSoftBase } from "./check_ty_rep"
 import {
   T,
-  TyArray,
-  TyErr,
-  TyFunc,
   TyLit,
   TyMap,
-  TyNeg,
   TyNullable,
   TyObj,
   TyPrim,
@@ -48,12 +44,10 @@ import {
   primNameStr,
   tyArrayElemIx,
   tyAt,
-  tyElemOf,
   tyIsLitUnion,
   tyIsLitUnionOrLit,
   tyKeyOf,
   tyPrimNameOf,
-  tyScalarBaseIs,
   tyValOf,
   tyValOpen,
 } from "./check_types"
@@ -83,7 +77,6 @@ import {
   uVarTyIx,
 } from "./emit_state"
 import { unMemIsMap, unMemPeelAliasWrapper } from "./emit_union_registry"
-import { i32ListHas } from "./listutil"
 import { assignable, tyProvesNonNull } from "./check_relate_core"
 import {
   flattenVariantsInto,
@@ -248,22 +241,6 @@ export function mapTwinOneStruct(a: i32, b: i32): boolean {
   return mvCanonRepOf(a) == mvCanonRepOf(b)
 }
 
-// Whether `s` is a `Set<K>` and `m` the `{[K]: boolean}` a union spelling renders it as.
-export function mapSetSpelledAs(s: i32, m: i32): boolean {
-  if s < 0 || m < 0 { return false }
-  const st = tyAt(s)
-  const mt = tyAt(m)
-  if st is TyMap {
-    if mt is TyMap {
-      if st.mSet == 1 && mt.mSet == 0 {
-        return tyEqSealed(tyKeyOf(st), tyKeyOf(mt))
-          && tyScalarBaseIs(tyValOf(mt), "boolean")
-      }
-    }
-  }
-  return false
-}
-
 // The arm record `ty` is: the arm recorded at `ty` itself, else the first arm whose type is the
 // same once a Set is spelled as its boolean map, as the arm stores it; that is the arm a record
 // adopted or narrowed by shape names (D4668). -1 for none.
@@ -284,66 +261,6 @@ export function variantRowOfShapeTy(ty: i32): i32 {
 export function tySameSpelled(a: i32, b: i32): boolean {
   if a == b { return true }
   return tyCanonSpelled(a) == tyCanonSpelled(b)
-}
-
-// Whether a Set appears anywhere in `ty` below a list, map or union: a spelling renders it as its
-// boolean map, so a slot keyed by that spelling is not its own.
-export function tyMentionsSet(ty: i32, depth: i32): boolean {
-  if ty < 0 || depth <= 0 || i32ListHas(tySetWalk, ty) { return false }
-  if tySetWalk.length == 0 {
-    tySetBudget = 100000
-    if tySetFreeN > 0 {
-      tySetFree = Map()
-      tySetFreeN = 0
-    }
-  }
-  if tySetFree.has(ty) { return false }
-  if tySetBudget <= 0 { return true }
-  tySetBudget = tySetBudget - 1
-  tySetWalk.push(ty)
-  const r = tyMentionsSetGo(ty, depth)
-  tySetWalk.pop()
-  if !r {
-    tySetFree.set(ty, true)
-    tySetFreeN = tySetFreeN + 1
-  }
-  return r
-}
-
-// The types a `tyMentionsSet` walk is inside: one met again is a cycle, and adds no Set.
-const tySetWalk: i32[] = []
-// The distinct types one outermost walk may still visit (past it, yes, refusing a tag), and the
-// ones it found free of a Set, so a shared part is read once.
-let tySetBudget = 100000
-let tySetFree: {[i32]: boolean} = Map()
-let tySetFreeN = 0
-
-function tyMentionsSetGo(ty: i32, depth: i32): boolean {
-  const t = tyAt(unMemPeelAliasWrapper(ty))
-  match t {
-    TyMap => {
-      if t.mSet == 1 { return true }
-      return tyMentionsSet(tyValOf(t), depth - 1)
-    }
-    TyArray => {
-      return tyMentionsSet(tyElemOf(t), depth - 1)
-    }
-    TyUnion => {
-      let i = 0
-      while i < t.uMembers.length {
-        if tyMentionsSet(t.uMembers[i], depth - 1) { return true }
-        i = i + 1
-      }
-      return false
-    }
-    TyNullable => {
-      return tyMentionsSet(t.nInner, depth - 1)
-    }
-    // A record's fields ride its own row, and no other kind holds a map.
-    TyPrim | TyErr | TyFunc | TyVar | TyLit | TyNeg | TyObj => {
-      return false
-    }
-  }
 }
 
 // Whether the module's unions hold two map types of the folded shape `sh`, so a box of that
@@ -385,8 +302,6 @@ export function mapNicheLacks(heldTy: i32, patTy: i32): boolean {
   const h = unMemPeelAliasWrapper(heldTy)
   const p = unMemPeelAliasWrapper(patTy)
   if tySameSet(h, p) { return false }
-  // A spelling renders a Set as its boolean map, so the two are told apart only by the pin.
-  if mapSetSpelledAs(h, p) || mapSetSpelledAs(p, h) { return false }
   // A pinned annotation spells a literal-union value by its base, so a literal value on either
   // side is told apart from the other only by a differing base.
   const hv = tyMapValOf(h)
