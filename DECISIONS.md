@@ -14025,3 +14025,19 @@ still write a wider value into the record. An instance re-check keeps its templa
 
 **Ruled by** the coordinator on lane COV-UNION's mechanism and step-4 reports (rulings (d) and its
 amendment). The owner may overrule.
+
+## An element read of a `never[]` is the out-of-bounds trap, at every destination (coordinator ruling, 2026-12-01) — D18166
+
+**The rule.** A list whose element type is `never` holds no value, so it is empty. A read of one of its
+elements runs its bounds check, which traps out of bounds, as any read past a list's end does. The
+read's value, typed `never`, is `unreachable` at whatever rep its destination takes (`RDeadNever`
+with the read in `dnRead`, through `neverValueInto`). The rule is one lowering: `irConvert` and a
+global's initializer take it for every destination. A value of any other `never`-typed source (a
+call that never returns) is delivered by the same rule.
+
+**Why.** `T = never` is a correct binding (the "No default type" addendum, 2026-11-18), so the
+read is check-clean and must build; refusing it was clause 1. The trap is the one a reader of an
+empty list already gets, so the program's behaviour is the language's existing out-of-bounds
+contract and needs no new one.
+
+**Ruled by** the coordinator, routing D18166's emit face to START-2. The owner may overrule.
