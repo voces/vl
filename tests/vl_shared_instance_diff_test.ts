@@ -18,6 +18,8 @@ const module = ignore
   : new WebAssembly.Module(Deno.readFileSync(COMPILER));
 
 // D18108: the record storage rule's flag, left set by the first program, refused the second's lift.
+// Instance registry: the elaboration read the first program's instances before `monomorphize`
+// refilled them, so the second's uncalled hole functions lost their stub.
 const PINNED: { name: string; before: string; victim: string }[] = [
   {
     name: "D18108",
@@ -29,6 +31,14 @@ const z: A = x
 print(z.v)
 print(x.s)
 `,
+  },
+  {
+    name: "instance registry",
+    before:
+      "tests/cases/closures/record-seeded-by-hole-param-field-written-with-named-fn.vl",
+    victim: Deno.readTextFileSync(
+      `${ROOT}/tests/cases/closures/uncalled-hole-fn-param-written-in-closure.vl`,
+    ),
   },
 ];
 
