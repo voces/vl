@@ -12,12 +12,14 @@ import {
 import {
   ekDecl,
   elabCallInstFrom,
+  elabCheckedTyOf,
   elabIsTyIn,
   elabKeyAt,
   elabKeyAtPos,
   elabKeySig,
   elabMemberKeyAtTys,
   elabNodeTy,
+  elabNodeTys,
   elabTyIn,
 } from "./emit_elab"
 import { instTemplateOf, nodeSrc } from "./symbols"
@@ -186,6 +188,8 @@ function tyAtElabRec(ix: i32, inst: i32): i32 {
 // keeps the frame's read.
 export function instTyIn(ix: i32, inst: i32, fx: i32): i32 {
   if !tyAtDeclaredInst(inst) { return nodeTyFrameRead(ix, fx) }
+  const held = instTyRetypedOpen(ix, inst)
+  if held >= 0 { return held }
   const e = tyAtElab(ix, inst)
   const s = if e >= 0 { e } else { tyAtSubst(ix, inst) }
   return if s >= 0 { s } else { nodeTyFrameRead(ix, fx) }
@@ -195,8 +199,28 @@ export function instTyIn(ix: i32, inst: i32, fx: i32): i32 {
 // the derivation `elabNodeTy` answers today.
 export function instTyElabIn(ix: i32, inst: i32): i32 {
   if !tyAtDeclaredInst(inst) { return elabNodeTy(ix, inst) }
+  const held = instTyRetypedOpen(ix, inst)
+  if held >= 0 { return held }
   const e = tyAtElab(ix, inst)
   return if e >= 0 { e } else { elabNodeTy(ix, inst) }
+}
+
+// Instance `inst`'s own record of node `ix` (or the template node a clone copies) where the
+// emitter retyped the node past its elaboration and that record is still open: the template's
+// closed checked type then settled at another instance, so the open record is the answer; else -1.
+function instTyRetypedOpen(ix: i32, inst: i32): i32 {
+  if elabTyIn(ix, inst) != -2 { return -1 }
+  const own = elabNodeTys[ix] ?? []
+  const ps = if own.length > 0 { own } else { elabNodeTys[nodeSrc[ix] ?? -1] ?? [] }
+  let i = 0
+  while i + 1 < ps.length {
+    if ps[i] == inst {
+      const t = ps[i + 1]
+      return if t >= 0 && tyHasTyVar(t) && !tyHasTyVar(elabCheckedTyOf(ix)) { t } else { -1 }
+    }
+    i = i + 2
+  }
+  return -1
 }
 
 // Installs `instTyIn` and its `is` and elaboration readers for a shadow build, and `tyAtInstall`'s
