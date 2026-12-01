@@ -14041,3 +14041,20 @@ empty list already gets, so the program's behaviour is the language's existing o
 contract and needs no new one.
 
 **Ruled by** the coordinator, routing D18166's emit face to START-2 (unfiled: D18166, on CENSUS's `census-d18168`). The owner may overrule.
+
+## List delivery agrees with element delivery: a list fitting several list arms lands where its element would (coordinator ruling, 2026-12-01) — D18195
+
+**The rule.** When a list fits more than one list arm of a destination union, it lands in the arm
+whose element the scalar ladder stores the list's element in, the same ladder that sends
+`const v: i64 | f64 = x` with `x: i32` to `i64` (`scalarStoreName`, check_ty_relate.vl). The ladder
+tries the element's own number first, then: i32 → i64, f64, f32; i64 → f64, f32; f64 → f32;
+f32 → f64. Declaration order is irrelevant. So `i32[]` into `readonly i64[] | readonly f64[]` is
+the `readonly i64[]` view, nested elements included. Where the ladder's arm is one no list view
+serves, the list gets that single arm's own outcome. A list is refused naming its arms only where
+the ladder answers none, as for elements that are not numbers.
+
+**Why.** A refusal where the element-level twin runs is a clause-2 refusal nothing owes. A second
+rule for lists would let a list and its elements land in different arms. One ladder, held by the
+checker and asked by both emitter sites, keeps the box, the read and the list's arm in agreement.
+
+**Ruled by** the coordinator on lane I8-PREP's D18195 report. The owner may overrule.
