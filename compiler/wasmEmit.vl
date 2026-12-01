@@ -123,11 +123,7 @@ import {
   tyProvesNonNull,
 } from "./check_relate_core"
 import { listDisjointDepth, listFitLitLeafOf } from "./check_type_shape"
-import {
-  inferRetFnKey,
-  isDeadArm,
-  nestViewPairAt,
-} from "./check_side_rows"
+import { inferRetFnKey, isDeadArm, nestViewPairAt } from "./check_side_rows"
 import { u8LexValue } from "./check_literals"
 import { isPatTyIxOf, isVarTyIxOf, luMembersAt } from "./check_list_union"
 import { tySameSealed } from "./emit_ty_seal"
@@ -607,6 +603,10 @@ import {
   mvValKindAt,
   mvValName,
   mvValRep,
+  nvDstIdx,
+  nvDsts,
+  nvOfChecker,
+  nvPairs,
   optRecvStagedIx,
   optRecvStagedSet,
   pkElemNameOfRow,
@@ -624,16 +624,6 @@ import {
   rvSrcSlot,
   rvUnionSlot,
   rvViewTy,
-  nvOfChecker,
-  nvSrcSlot,
-  gHelpNvMk,
-  gHelpNvLen,
-  gHelpNvGet,
-  gHelpNvSync,
-  nvViewTy,
-  nvDstSlot,
-  nvDstIdx,
-  nvDsts,
   sBackTy,
   sDeclared,
   sFieldCount,
@@ -15367,7 +15357,9 @@ export function arrLenHoistOf(m: Member, fnIx: i32): i32 {
   if lhOpen.length == 0 { return -1 }
   if exprRefArray(m.memObj, fnIx) {
     const rslot = refListSlotOfExpr(m.memObj, fnIx)
-    if rslot < 0 || rslot >= rlWrapIdx.length || !refViewMay(rslot) { return -1 }
+    if rslot < 0 || rslot >= rlWrapIdx.length || !refViewMay(rslot) {
+      return -1
+    }
     return liveHoistRow(m.memObj, "reflist", rslot)
   }
   if exprStringArray(m.memObj, fnIx) { return -1 }
@@ -26026,9 +26018,10 @@ function emitListCopyTail(exprIx: i32, lct: i32, fnIx: i32): i32 {
     }
   }
   // A list of lists other handles may write is a view at every level (D16950).
-  if nestViewAtNode(exprIx) { return emitNestView(exprIx, fnIx) }
+  const srcTy = instTyOrSelf(nodeTyIxOf(exprIx), fnIx)
+  if nestViewAtNode(exprIx) { return emitNestView(exprIx, srcTy) }
   // A list of lists converts each inner list the same way (D2196).
-  const lst = nonNullTy(instTyOrSelf(nodeTyIxOf(exprIx), fnIx))
+  const lst = nonNullTy(srcTy)
   const ldt = nonNullTy(instTyOrSelf(lct, fnIx))
   if listOfListsPair(lst, ldt) {
     return emitListConvTop(exprIx, lst, ldt, fnIx)
@@ -26046,9 +26039,9 @@ function nestViewAtNode(exprIx: i32): boolean {
   return nestViewPairAt(exprIx) >= 0 || nestViewPairAt(unwrapParen(exprIx)) >= 0
 }
 
-// The list of lists just emitted for `exprIx` made a view of, through the maker of the pair the
-// checker delivered it as; a pair this module did not build refuses, never copies.
-function emitNestView(exprIx: i32, fnIx: i32): i32 {
+// The list of lists just emitted for `exprIx`, of type `srcTy`, made a view of through the maker of
+// the pair the checker delivered it as; a pair this module did not build refuses, never copies.
+function emitNestView(exprIx: i32, srcTy: i32): i32 {
   let c = nestViewPairAt(exprIx)
   if c < 0 { c = nestViewPairAt(unwrapParen(exprIx)) }
   const k = if c >= 0 && c < nvOfChecker.length { nvOfChecker[c] } else { -1 }
@@ -26058,13 +26051,13 @@ function emitNestView(exprIx: i32, fnIx: i32): i32 {
       exprIx,
     )
   }
-  if !(tyAt(instTyOrSelf(nodeTyIxOf(exprIx), fnIx)) is TyNullable) {
-    fbCall(gHelpNvMk[k])
+  if srcTy < 0 || !(tyAt(srcTy) is TyNullable) {
+    fbCall(nvPairs[k].npMkFn)
     return 0
   }
   // A `null` source stays `null`.
-  const w = rlWrapIdx[nvDstSlot[k]]
-  const sL = listFitSlot("reflist", nvSrcSlot[k], 11)
+  const w = rlWrapIdx[nvPairs[k].npDst]
+  const sL = listFitSlot("reflist", nvPairs[k].npSrc, 11)
   fbLocalSet(sL)
   fbLocalGet(sL)
   fbRefIsNull()
@@ -26072,7 +26065,7 @@ function emitNestView(exprIx: i32, fnIx: i32): i32 {
   fbRefNull(w)
   fbElse()
   fbLocalGet(sL)
-  fbCall(gHelpNvMk[k])
+  fbCall(nvPairs[k].npMkFn)
   fbEnd()
   return 0
 }
@@ -26397,7 +26390,10 @@ function svHoistBlocked(
 
 // The ref-list row of the list `recvIx` reads when it may be a view, else -1.
 function refViewRecvSlot(recvIx: i32, fnIx: i32): i32 {
-  if (rvSrcSlot.length == 0 && nvDsts.length == 0) || !exprRefArray(recvIx, fnIx) {
+  if (
+    (rvSrcSlot.length == 0 && nvDsts.length == 0)
+    || !exprRefArray(recvIx, fnIx)
+  ) {
     return -1
   }
   const slot = refListSlotOfExpr(recvIx, fnIx)
@@ -26414,19 +26410,19 @@ function refViewMay(slot: i32): boolean {
 // The sync, element and length helpers of the views a list at ref-list row `slot` may be.
 function refViewSyncFn(slot: i32): i32 {
   const j = nvDstIdx(slot)
-  if j >= 0 { return gHelpNvSync[j] }
+  if j >= 0 { return nvDsts[j].ndSync }
   return gHelpRvSync
 }
 
 function refViewGetFn(slot: i32): i32 {
   const j = nvDstIdx(slot)
-  if j >= 0 { return gHelpNvGet[j] }
+  if j >= 0 { return nvDsts[j].ndGet }
   return gHelpRvGet
 }
 
 function refViewLenFn(slot: i32): i32 {
   const j = nvDstIdx(slot)
-  if j >= 0 { return gHelpNvLen[j] }
+  if j >= 0 { return nvDsts[j].ndLen }
   return gHelpRvLen
 }
 
@@ -26436,10 +26432,10 @@ function rvTestView(wL: i32, slot: i32) {
   const j = nvDstIdx(slot)
   let n = 0
   let p = 0
-  while j >= 0 && p < nvViewTy.length {
-    if nvDstIdx(nvDstSlot[p]) == j {
+  while j >= 0 && p < nvPairs.length {
+    if nvDstIdx(nvPairs[p].npDst) == j {
       fbLocalGet(wL)
-      fbRefTest(nvViewTy[p])
+      fbRefTest(nvPairs[p].npVt)
       if n > 0 {
         fbI32Bin(114) // 0x72 i32.or
       }

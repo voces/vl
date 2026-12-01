@@ -322,6 +322,7 @@ import {
   HELP_UTF8_ENC,
   INIT_REACH_NEVER,
   MVK_STR,
+  NvPair,
   PK_I16,
   PK_U16,
   RLK_UNION,
@@ -348,10 +349,10 @@ import {
   TSK_MAP_I32,
   TSK_MAP_I64,
   TSK_MV_MAP,
+  TSK_NV_VIEW,
   TSK_REF_BACK,
   TSK_REF_WRAP,
   TSK_RV_VIEW,
-  TSK_NV_VIEW,
   TSK_STRLIST_BACK,
   TSK_STRLIST_WRAP,
   TSK_STRUCT,
@@ -627,6 +628,9 @@ import {
   mvValRep,
   mvValTyIx,
   nestedNameBySid,
+  nvDstIdx,
+  nvDsts,
+  nvPairs,
   reExpName,
   reExpTarget,
   rlBackIdx,
@@ -641,17 +645,6 @@ import {
   rvTag,
   rvUnionSlot,
   rvViewTy,
-  nvInnerNul,
-  gHelpNvLen,
-  gHelpNvGet,
-  gHelpNvSync,
-  gHelpNvMk,
-  nvDstIdx,
-  nvDsts,
-  nvInnerMk,
-  nvDstSlot,
-  nvSrcSlot,
-  nvViewTy,
   sAnonOwnTy,
   sBackTy,
   sFieldCount,
@@ -2704,31 +2697,48 @@ function svPlaceHelpers(codePayload: ByteRope) {
 // Open destination `d`'s wrapper as a type a view may subtype: `sub` with no supertype.
 function svOpenParent(d: i32) {
   if !svDstOn(d) { return 0 }
+  return viewParentOpen()
+}
+
+// Open a list wrapper as a type a view may subtype: `sub` with no supertype.
+function viewParentOpen() {
   wU8(80) // 0x50 sub
   wULEB(0)
+  return 0
+}
+
+// View type `vt` (`label`): `sub final` of list wrapper `wrap`, the wrapper's `{back, len, cap}`
+// over backing `back`, then `src`, the list it reads through, immutable.
+function tsViewEntry(vt: i32, label: string, wrap: i32, back: i32, src: i32) {
+  tsEntryAt(vt, label)
+  wU8(79) // 0x4f sub final
+  wULEB(1)
+  wULEB(wrap)
+  wU8(95) // 0x5f struct
+  wU8(4)
+  wU8(100)
+  wSLEB(back)
+  wU8(1)
+  wU8(127)
+  wU8(1)
+  wU8(127)
+  wU8(1)
+  wU8(100) // field 3 src
+  wSLEB(src)
+  wU8(0)
   return 0
 }
 
 // The view type of pair `p`: `sub final` of its destination's wrapper.
 function tsSvView(p: i32) {
   const d = svDstOf(p)
-  tsEntryAt(svViewTy[p], "scalar list view")
-  wU8(79) // 0x4f sub final
-  wULEB(1)
-  wULEB(svDstWrap(d))
-  wU8(95) // 0x5f struct
-  wU8(4)
-  wU8(100)
-  wSLEB(svDstBack(d))
-  wU8(1)
-  wU8(127)
-  wU8(1)
-  wU8(127)
-  wU8(1)
-  wU8(100) // field 3 src: the source list, immutable
-  wSLEB(svSrcWrap(p))
-  wU8(0)
-  return 0
+  return tsViewEntry(
+    svViewTy[p],
+    "scalar list view",
+    svDstWrap(d),
+    svDstBack(d),
+    svSrcWrap(p),
+  )
 }
 
 // The pairs that read as destination `d`, in pair order.
@@ -2897,39 +2907,27 @@ function rvPlaceHelpers(codePayload: ByteRope) {
 // Open the union-box list's wrapper, at ref-list row `slot`, as a type a view may subtype.
 function rvOpenParent(slot: i32) {
   if rvSrcSlot.length == 0 || slot != rvUnionSlot { return 0 }
-  wU8(80) // 0x50 sub
-  wULEB(0)
-  return 0
+  return viewParentOpen()
 }
 
 // The view type of row `p`: `sub final` of the union-box list's wrapper.
 function tsRvView(p: i32) {
-  tsEntryAt(rvViewTy[p], "record list view")
-  wU8(79) // 0x4f sub final
-  wULEB(1)
-  wULEB(rvWrap())
-  wU8(95) // 0x5f struct
-  wU8(4)
-  wU8(100)
-  wSLEB(rvBack())
-  wU8(1)
-  wU8(127)
-  wU8(1)
-  wU8(127)
-  wU8(1)
-  wU8(100) // field 3 src: the record list, immutable
-  wSLEB(rvSrcWrap(p))
-  wU8(0)
-  return 0
+  return tsViewEntry(
+    rvViewTy[p],
+    "record list view",
+    rvWrap(),
+    rvBack(),
+    rvSrcWrap(p),
+  )
 }
 
 // —— nested list views (D16950) ——
 // A view of pair `k` is `{back, len, cap, src}`, a final subtype of its destination row's wrapper,
-// whose elements are the views its inner maker (`nvInnerMk`) makes of the source's inner lists.
+// whose elements are the views the pair below makes of the source's inner lists.
 
-// The destination row `nvDsts[j]` reads as, and the pairs reading as it (twins included).
+// The list destination row `nvDsts[j]` reads as, and the pairs reading as it (twins included).
 function nvList(j: i32): ViewList {
-  const d = nvDsts[j]
+  const d = nvDsts[j].ndSlot
   const l: ViewList = {
     vlWrap: rlWrapIdx[d],
     vlBack: rlBackIdx[d],
@@ -2942,44 +2940,48 @@ function nvList(j: i32): ViewList {
   return l
 }
 
-function nvRow(k: i32): ViewRow {
-  const s = nvSrcSlot[k]
+function nvRow(p: NvPair): ViewRow {
+  let mk = -1
+  if p.npLeaf >= 0 && p.npLeaf < gHelpSvMk.length {
+    mk = gHelpSvMk[p.npLeaf]
+  } else if p.npInner >= 0 && p.npInner < nvPairs.length {
+    mk = nvPairs[p.npInner].npMkFn
+  }
   const r: ViewRow = {
-    vrVt: nvViewTy[k],
-    vrSrcWrap: rlWrapIdx[s],
-    vrSrcBack: rlBackIdx[s],
+    vrVt: p.npVt,
+    vrSrcWrap: rlWrapIdx[p.npSrc],
+    vrSrcBack: rlBackIdx[p.npSrc],
     vrConv: -1,
     vrTag: -1,
-    vrNul: nvInnerNul[k],
-    vrMk: nvInnerMk[k],
+    vrNul: p.npNul,
+    vrMk: mk,
   }
   return r
 }
 
 function nvRows(j: i32): ViewRow[] {
   const out: ViewRow[] = []
-  let k = 0
-  while k < nvSrcSlot.length {
-    if nvDstIdx(nvDstSlot[k]) == j { out.push(nvRow(k)) }
-    k = k + 1
+  for p in nvPairs {
+    if nvDstIdx(p.npDst) == j { out.push(nvRow(p)) }
   }
   return out
 }
 
 function nvHelperNames() {
   let k = 0
-  while k < gHelpNvMk.length {
-    wULEB(gHelpNvMk[k])
+  while k < nvPairs.length {
+    wULEB(nvPairs[k].npMkFn)
     wName("__nv_mk_" + i32ToStr(k) + "__")
     k = k + 1
   }
   let j = 0
   while j < nvDsts.length {
-    wULEB(gHelpNvSync[j])
+    const nd = nvDsts[j]
+    wULEB(nd.ndSync)
     wName("__nv_sync_" + i32ToStr(j) + "__")
-    wULEB(gHelpNvGet[j])
+    wULEB(nd.ndGet)
     wName("__nv_get_" + i32ToStr(j) + "__")
-    wULEB(gHelpNvLen[j])
+    wULEB(nd.ndLen)
     wName("__nv_len_" + i32ToStr(j) + "__")
     j = j + 1
   }
@@ -2987,31 +2989,23 @@ function nvHelperNames() {
 }
 
 function nvHelperFuncTypes() {
-  let k = 0
-  while k < gHelpNvMk.length {
-    svFuncType([rlWrapIdx[nvSrcSlot[k]]], rlWrapIdx[nvDstSlot[k]])
-    k = k + 1
-  }
-  let j = 0
-  while j < nvDsts.length {
-    const w = rlWrapIdx[nvDsts[j]]
+  for p in nvPairs { svFuncType([rlWrapIdx[p.npSrc]], rlWrapIdx[p.npDst]) }
+  for nd in nvDsts {
+    const w = rlWrapIdx[nd.ndSlot]
     svFuncType([w], w)
-    svFuncType([w, -1], -4 - rlElemHeap[nvDsts[j]])
+    svFuncType([w, -1], -4 - rlElemHeap[nd.ndSlot])
     svFuncType([w], -1)
-    j = j + 1
   }
   return 0
 }
 
 function nvPlaceHelpers(codePayload: ByteRope) {
-  let k = 0
-  while k < gHelpNvMk.length {
+  for p in nvPairs {
     const rows = emitFnSpanStart.length
     const entry: u8[] = []
-    const j = nvDstIdx(nvDstSlot[k])
-    irSvMkFnCode(entry, nvList(j), nvRow(k), gHelpNvSync[j])
+    const j = nvDstIdx(p.npDst)
+    if j >= 0 { irSvMkFnCode(entry, nvList(j), nvRow(p), nvDsts[j].ndSync) }
     placeCodeEntry(codePayload, entry, rows, -1, -1, 3, "__nv_mk__")
-    k = k + 1
   }
   let j = 0
   while j < nvDsts.length {
@@ -3035,31 +3029,20 @@ function nvPlaceHelpers(codePayload: ByteRope) {
 // Open a nested view's destination wrapper, at ref-list row `slot`, as a type a view may subtype.
 function nvOpenParent(slot: i32) {
   if nvDstIdx(slot) < 0 { return 0 }
-  wU8(80) // 0x50 sub
-  wULEB(0)
-  return 0
+  return viewParentOpen()
 }
 
 // The view type of pair `k`: `sub final` of its destination row's wrapper.
 function tsNvView(k: i32) {
-  const d = nvDstSlot[k]
-  tsEntryAt(nvViewTy[k], "nested list view")
-  wU8(79) // 0x4f sub final
-  wULEB(1)
-  wULEB(rlWrapIdx[d])
-  wU8(95) // 0x5f struct
-  wU8(4)
-  wU8(100)
-  wSLEB(rlBackIdx[d])
-  wU8(1)
-  wU8(127)
-  wU8(1)
-  wU8(127)
-  wU8(1)
-  wU8(100) // field 3 src: the source list, immutable
-  wSLEB(rlWrapIdx[nvSrcSlot[k]])
-  wU8(0)
-  return 0
+  const p = nvPairs[k]
+  const d = p.npDst
+  return tsViewEntry(
+    p.npVt,
+    "nested list view",
+    rlWrapIdx[d],
+    rlBackIdx[d],
+    rlWrapIdx[p.npSrc],
+  )
 }
 
 // The start function's `@file:line`. Module 0 is the ENTRY and top-level statements live
@@ -3104,7 +3087,7 @@ function nameMapCount(n: i32): i32 {
   if gHelpInitFail >= 0 { count = count + 1 }
   count = count + svHelperCount()
   count = count + rvHelperCount()
-  count = count + gHelpNvMk.length + 3 * nvDsts.length
+  count = count + nvPairs.length + 3 * nvDsts.length
   if gHelpAsFail >= 0 { count = count + 1 }
   if gHelpStrFromBytes >= 0 { count = count + 1 }
   if gHelpStrFill >= 0 { count = count + 1 }
