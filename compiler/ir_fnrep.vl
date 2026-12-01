@@ -347,6 +347,7 @@ export function irFnrepReset() {
   placeRep = []
   placeTy = []
   placeUnit = []
+  repFlags = []
   ccCallee = []
   ccCaller = []
   unitsWalked = 0
@@ -542,30 +543,51 @@ function strip(r: i32): i32 {
   return r
 }
 
-// Whether rep `r` is a record, list, map or box: a value whose places are its rep's, not its own.
-function isContainer(r: i32): boolean {
+// Each rep's shape facts below, computed once: `R_DONE` marks a computed entry.
+let repFlags: i32[] = []
+const R_DONE = 1
+const R_CONTAINER = 2
+const R_HEAP = 4
+const R_HEAPBOX = 8
+const R_BOX = 16
+const R_LEAF = 32
+
+function repFlagsOf(r: i32): i32 {
+  if r < 0 { return R_DONE }
+  while repFlags.length <= r { repFlags.push(0) }
+  const got = repFlags[r]
+  if got != 0 { return got }
   const n = repNodeAt(strip(r))
-  return n is RRecord || n is RList || n is RMap || n is RBox
+  let f = R_DONE
+  if n is RRecord || n is RList || n is RMap { f = f | R_HEAP | R_CONTAINER }
+  if n is RBox {
+    f = f | R_BOX | R_CONTAINER
+    for a in n.rbArms {
+      const na = repNodeAt(strip(a))
+      if na is RRecord || na is RList || na is RMap { f = f | R_HEAPBOX }
+    }
+  }
+  if (f & R_CONTAINER) == 0 {
+    const s = strip(r)
+    if repNodeAt(s) is RClosure || holdsFn(repTyOf(s)) || holdsFn(repTyOf(r)) {
+      f = f | R_LEAF
+    }
+  }
+  repFlags[r] = f
+  return f
 }
 
+// Whether rep `r` is a record, list, map or box: a value whose places are its rep's, not its own.
+function isContainer(r: i32): boolean { return (repFlagsOf(r) & R_CONTAINER) != 0 }
+
 // A heap container: its value is a place whose slots are its class's (`kidOf`).
-function isHeap(r: i32): boolean {
-  const n = repNodeAt(strip(r))
-  return n is RRecord || n is RList || n is RMap
-}
+function isHeap(r: i32): boolean { return (repFlagsOf(r) & R_HEAP) != 0 }
 
 // A box with a container arm: its value is a container place too, so a record boxed and unboxed
 // keeps its slots.
-function heapBox(r: i32): boolean {
-  const n = repNodeAt(strip(r))
-  if !(n is RBox) { return false }
-  for a in n.rbArms {
-    if isHeap(a) { return true }
-  }
-  return false
-}
+function heapBox(r: i32): boolean { return (repFlagsOf(r) & R_HEAPBOX) != 0 }
 
-function isCtr(r: i32): boolean { return isHeap(r) || heapBox(r) }
+function isCtr(r: i32): boolean { return (repFlagsOf(r) & (R_HEAP | R_HEAPBOX)) != 0 }
 
 // Slot `k` of the container class of place `c`, made the first time it is asked for.
 function kidOf(c: i32, k: string): i32 {
@@ -657,15 +679,11 @@ function ctrOfGlobal(f: IrFn, sym: i32): i32 {
   return if isCtr(g) { placeOf(keyN("g", sym)) } else { -1 }
 }
 
-function isBox(r: i32): boolean { return repNodeAt(strip(r)) is RBox }
+function isBox(r: i32): boolean { return (repFlagsOf(r) & R_BOX) != 0 }
 
 // Whether a value at rep `r` is a place of its own: a closure, or a scalar of a function type
 // (a tagged function id), never a container.
-function leafRep(r: i32): boolean {
-  if r < 0 || isContainer(r) { return false }
-  const s = strip(r)
-  return repNodeAt(s) is RClosure || holdsFn(repTyOf(s)) || holdsFn(repTyOf(r))
-}
+function leafRep(r: i32): boolean { return (repFlagsOf(r) & R_LEAF) != 0 }
 
 // The place for `key` holding a value at rep `r` and type `ty` (-1 unknown), or -1 where that
 // value is no place. A tagged id's rep is a bare `i32`, so the type, or a move's other side
