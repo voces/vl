@@ -11,6 +11,8 @@ import { BND_ARG, bndAt, bndCount } from "./check_iface"
 import { rowParamIsSlot, rowSlotBound } from "./check_row_param"
 import { decDigitsOf } from "./strutil"
 import { declTyOf, identTyOf } from "./check_nar_store"
+import { anyParamMentionsTyParam } from "./check_fn_lit_sites"
+import { ceHeldNote } from "./check_relate_core"
 import {
   optCallLandWrapNote,
   optCallLandWraps,
@@ -197,6 +199,9 @@ import {
 import {
   ambientCtorCalls,
   arrDefCallIx,
+  ceHeldCall,
+  ceHeldName,
+  ceHeldRow,
   checkNodeHook,
   ckCalleeIx,
   ckCalleeIxSet,
@@ -211,6 +216,7 @@ import {
   optReadPartOf,
   optReadParts,
   pendRetCallNote,
+  rtpOpenCallIx,
   selfCallPendFn,
   selfCallPendIx,
   settleCell,
@@ -439,10 +445,7 @@ import {
   bindGenWalk,
   bindParamUnionOwn,
   bindParamUnionsLate,
-  ceHeldCall,
-  ceHeldName,
   ceHeldReset,
-  ceHeldRow,
   constrainEmptyHold,
   directHoleBodyRet,
   genericDeclRetMisfit,
@@ -1746,9 +1749,14 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   if cfn is Ident {
     let rtpDecl = fnDeclIx[cfn.identName] ?? CSTR_NODECL
     if rtpDecl == CSTR_NODECL { rtpDecl = identFnAliasOf(n.callFn) }
+    const rtpBound: string[] = []
+    for b in bNames { rtpBound.push(b) }
+    if !explicitTa && !elabCapLive() {
+      rtpHoldOpen(rtpDecl, ft.fnRet, rtpBound, ix)
+    }
     if (
       !explicitTa
-      && checkRetTyParamBound(rtpDecl, cfn.identName, ix, ft.fnRet, bNames)
+      && checkRetTyParamBound(rtpDecl, cfn.identName, ix, ft.fnRet, rtpBound)
     ) {
       rtpRefused = true
     }
@@ -6313,5 +6321,41 @@ function settleReadNote(t: i32) {
 function noteOptCall(ix: i32, rt: i32, name: string) {
   noteOptCallRet(ix, rt, name)
   if elabCapLive() { optCallRetKeyNote(ix, elabCapKey, rt) }
+  return 0
+}
+
+// Holds open the type parameter a list result `retTy` of declaration `declIx` names when no
+// parameter names it and nothing in `bound` binds it, as an empty `[]`'s element is held, so the
+// uses of call `callIx`'s result decide it (DECISIONS.md, "No default type"; D18168). Delivered
+// into an open list, the call holds that list's row. The parameter joins `bound` when held.
+function rtpHoldOpen(declIx: i32, retTy: i32, bound: string[], callIx: i32) {
+  if (
+    declIx < 0
+    || declIx >= P.nodes.length
+    || retTy < 0
+    || retTy >= T.tys.length
+  ) {
+    return 0
+  }
+  const dn = nodeAt(declIx)
+  if !(dn is FuncDecl) { return 0 }
+  const r = tyAt(retTy)
+  const e = if r is TyArray { tyElemOf(r) } else { -1 }
+  const ev = if e >= 0 && e < T.tys.length { tyAt(e) } else { null }
+  if !(ev is TyVar) { return 0 }
+  const one: string[] = [ev.tvName]
+  if (
+    !strListHas(dn.fnTyParams, ev.tvName)
+    || strListHas(bound, ev.tvName)
+    || anyParamMentionsTyParam(dn.fnParams, one)
+  ) {
+    return 0
+  }
+  const dst = callDstTyOf(callIx)
+  const dt = if dst >= 0 && dst < T.tys.length { tyAt(dst) } else { null }
+  const row = if dt is TyArray && tyElemOpen(dt) { dst } else { mkArrayTy(TY_OPEN) }
+  ceHeldNote(callIx, ev.tvName, row)
+  if !i32ListHas(rtpOpenCallIx, callIx) { rtpOpenCallIx.push(callIx) }
+  bound.push(ev.tvName)
   return 0
 }

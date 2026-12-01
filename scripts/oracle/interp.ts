@@ -2640,7 +2640,10 @@ export class Interp {
     }
     // Otherwise it defaults at the call (D4551 (b), D4961): only a declared result naming it needs
     // a binding.
-    const free = d.tparams.find((t) => !bound.has(t) && !!d.ret && mentions(d.ret, t));
+    // A list result of the parameter alone is held open as an empty `[]` is, and its uses decide
+    // it (D18168), so only another result shape needs a binding.
+    const heldOpen = (t: string) => d.ret?.k === "list" && d.ret.el.k === "name" && d.ret.el.name === t;
+    const free = d.tparams.find((t) => !bound.has(t) && !!d.ret && mentions(d.ret, t) && !heldOpen(t));
     if (free) throw new TypeFault(`cannot infer type parameter \`${free}\` of ${d.name}: no argument binds it and the call has no destination type`);
   }
 
