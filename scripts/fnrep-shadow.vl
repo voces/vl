@@ -4,6 +4,7 @@
 //     vl run scripts/fnrep-shadow.vl -- <programs…>        each program's rows
 //     vl run scripts/fnrep-shadow.vl -- --corpus [paths…]   totals over the `@run` files under `paths`
 //     vl run scripts/fnrep-shadow.vl -- --self              the self-compile's summary rows
+//     vl run scripts/fnrep-shadow.vl -- --fast              `--check` over `sample.txt` (gate.sh's row)
 //     vl run scripts/fnrep-shadow.vl -- --check [paths…]    the controls, then `lost` = 0 outside
 //                                                           `lost-allow.txt` (default: tests/cases/closures)
 //
@@ -22,7 +23,16 @@ import { concat } from "std:array"
 import { die, fanOutArgv, mktempDirArgs } from "./lib/common"
 import { readText } from "./lib/corpus"
 
-const VL = "./scripts/vl-host/target/release/vl"
+// The host that builds: `$VL_BIN` when set (the gate's own), else the checkout's.
+function vlBin(): string {
+  const v = getEnv("VL_BIN")
+  return if v is string && v != "" { v } else { "./scripts/vl-host/target/release/vl" }
+}
+
+const VL = vlBin()
+// The gate's fast subset: a fixed sample of the closures corpus covering every place kind, tag
+// and devirtualized calls, both slot counts and each verdict (`--fast`).
+const SAMPLE = "scripts/fnrep-shadow/sample.txt"
 const ALLOW = "scripts/fnrep-shadow/lost-allow.txt"
 const CONTROLS = "scripts/fnrep-shadow/controls"
 // Each control and the `lost` count its verdicts row must show.
@@ -190,36 +200,49 @@ function main() {
     }
     return 0
   }
+  if mode == "--fast" {
+    const sample: string[] = []
+    for l in split(readText(SAMPLE), "\n") {
+      if l != "" && !startsWith(l, "#") { sample.push(l) }
+    }
+    return checkOver(sample)
+  }
   const paths = if rest.length > 0 { rest } else if mode == "--check" { ["tests/cases/closures"] } else { ["tests/cases"] }
   if mode == "--corpus" || mode == "--check" {
     let files: string[] = []
     for p in paths { files = files.concat(programsUnder(p)) }
-    const rows = rowsOf(files)
-    summarize(rows)
-    if mode == "--corpus" { return 0 }
-    const bad = controlFailures()
-    const allow = allowed()
-    for row in rows {
-      const sp = row.indexOf(" fnrep lost call=")
-      if sp < 0 { continue }
-      const prog = row.slice(0, sp)
-      let ok = false
-      for a in allow {
-        if a == prog { ok = true }
-      }
-      if !ok { bad.push("lost: \{row}") }
-    }
-    for b in bad { print(b) }
-    if bad.length > 0 {
-      print("fnrep-shadow: FAILED (\{toString(bad.length)})")
-      exit(1)
-    }
-    print(
-      "fnrep-shadow: lost 0 outside lost-allow over \{toString(files.length)} programs; controls ok",
-    )
+    if mode == "--check" { return checkOver(files) }
+    summarize(rowsOf(files))
     return 0
   }
   for r in rowsOf(args) { print(r) }
+  return 0
+}
+
+// The controls, then `lost` = 0 outside `lost-allow.txt` over `files`; exits 1 on a failure.
+function checkOver(files: string[]): i32 {
+  const rows = rowsOf(files)
+  summarize(rows)
+  const bad = controlFailures()
+  const allow = allowed()
+  for row in rows {
+    const sp = row.indexOf(" fnrep lost call=")
+    if sp < 0 { continue }
+    const prog = row.slice(0, sp)
+    let ok = false
+    for a in allow {
+      if a == prog { ok = true }
+    }
+    if !ok { bad.push("lost: \{row}") }
+  }
+  for b in bad { print(b) }
+  if bad.length > 0 {
+    print("fnrep-shadow: FAILED (\{toString(bad.length)})")
+    exit(1)
+  }
+  print(
+    "fnrep-shadow: lost 0 outside lost-allow over \{toString(files.length)} programs; controls ok",
+  )
   return 0
 }
 

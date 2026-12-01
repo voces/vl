@@ -630,8 +630,38 @@ jobs:
 
   # The required status. A pull_request run's checks attach to the PR head SHA. `always()`, not
   # `!cancelled()`: a skipped job counts as passing, so a cancelled labelled sweep must fail.
+  # FNREP R1's shadow gate (scripts/fnrep-shadow.vl, fnrep-r1-plan §7): the controls, then `lost` = 0
+  # at calls over the closures corpus and the self-compile, built with the head's shadow armed.
+  # gate.sh runs its fast subset (`--fast`).
+  fnrep-shadow:
+    needs: [plan, seed]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+
+      - uses: actions/download-artifact@v5
+        with:
+          name: sweep-side-head
+
+      - name: Shadow gate
+        run: |
+          mkdir -p sides/head scripts/vl-host/target/release build
+          tar -I zstd -xf side.tar.zst -C sides/head --strip-components=1
+          cp sides/head/vl scripts/vl-host/target/release/vl
+          cp sides/head/vl-compiler.wasm build/
+          set +e
+          JOBS=4 scripts/vl-host/target/release/vl run scripts/fnrep-shadow.vl -- --check tests/cases/closures compiler/entry.vl > shadow.txt 2>&1
+          rc=$?
+          set -e
+          tail -40 shadow.txt
+          { echo "## FNREP shadow gate (exit $rc)"; echo; echo '```'; tail -40 shadow.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
   sweep-gate:
-    needs: [diff, census, shared-instance, staging-matrix]
+    needs: [diff, census, shared-instance, staging-matrix, fnrep-shadow]
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -642,12 +672,13 @@ jobs:
             echo "sweep-gate: no \`sweep\` label on PR #$PR, nothing to wait for"
             exit 0
           fi
-          echo "sweep-gate: \`sweep\` label on PR #$PR, diff $DIFF, census $CENSUS, shared-instance $SHARED, staging-matrix $STAGING"
-          [ "$DIFF" = success ] && [ "$CENSUS" = success ] && [ "$SHARED" = success ] && [ "$STAGING" = success ]
+          echo "sweep-gate: \`sweep\` label on PR #$PR, diff $DIFF, census $CENSUS, shared-instance $SHARED, staging-matrix $STAGING, fnrep-shadow $FNREP"
+          [ "$DIFF" = success ] && [ "$CENSUS" = success ] && [ "$SHARED" = success ] && [ "$STAGING" = success ] && [ "$FNREP" = success ]
         env:
           LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'sweep') }}
           DIFF: ${{ needs.diff.result }}
           CENSUS: ${{ needs.census.result }}
           SHARED: ${{ needs.shared-instance.result }}
           STAGING: ${{ needs.staging-matrix.result }}
+          FNREP: ${{ needs.fnrep-shadow.result }}
           PR: ${{ github.event.pull_request.number }}

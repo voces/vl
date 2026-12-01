@@ -13,6 +13,7 @@ import {
   ForIn,
   ForRange,
   FuncDecl,
+  Ident,
   IfStmt,
   ImportDecl,
   Index,
@@ -39,6 +40,7 @@ import {
 } from "./check_num_lits"
 import { parenPeelIx } from "./check_places"
 import { rcwModOf } from "./check_record_writes"
+import { identDeclOf } from "./symbols"
 import { demangleName } from "./check_suggest"
 import {
   isNumeric,
@@ -385,6 +387,7 @@ export function letAssignMsg(
   name: string,
   annIx: i32,
 ) {
+  ubNoteUse(got, fnFirstParamTy(want), srcIx, srcIx)
   if name == "" {
     return "cannot assign "
       + tyToStr(got)
@@ -621,6 +624,15 @@ function annotTyStr(want: i32, annIx: i32) {
 let dfltCallIx: i32[] = []
 let dfltCallWho: string[] = []
 let dfltCallTp: string[] = []
+// Each such call's type-parameter bindings, flat: row `i`'s run starts at `dfltBindAt[i]`.
+let dfltBindAt: i32[] = []
+let dfltBindN: string[] = []
+let dfltBindT: i32[] = []
+// The types the uses of a defaulted call's result ask its parameter to be, one row per use: the
+// call row, the type, and the use's node (DECISIONS.md, "No default type").
+let ubWantRow: i32[] = []
+let ubWantTy: i32[] = []
+let ubWantAt: i32[] = []
 
 // Records call `ix` of `who` as one that took type parameter `tp` at the unbound default.
 export function noteUnboundDefaultCall(ix: i32, who: string, tp: string) {
@@ -628,6 +640,118 @@ export function noteUnboundDefaultCall(ix: i32, who: string, tp: string) {
   dfltCallIx.push(ix)
   dfltCallWho.push(who)
   dfltCallTp.push(tp)
+  dfltBindAt.push(dfltBindN.length)
+  return 0
+}
+
+// Records call `ix`'s type-parameter bindings `names`/`tys`, once its defaults are written.
+export function noteUnboundDefaultBinds(ix: i32, names: string[], tys: i32[]) {
+  const row = dfltCallIx.length - 1
+  if row < 0 || dfltCallIx[row] != ix || dfltBindN.length > dfltBindAt[row] {
+    return 0
+  }
+  let i = 0
+  while i < names.length && i < tys.length {
+    dfltBindN.push(names[i])
+    dfltBindT.push(tys[i])
+    i = i + 1
+  }
+  return 0
+}
+
+// The defaulted calls a use asked for, one entry per call row with at least one use.
+export function ubWantRows(): i32[] {
+  const out: i32[] = []
+  for r in ubWantRow {
+    if !i32ListHas(out, r) { out.push(r) }
+  }
+  return out
+}
+
+export function ubCallOf(row: i32): i32 { return dfltCallIx[row] }
+
+export function ubWhoOf(row: i32): string { return dfltCallWho[row] }
+
+export function ubTpOf(row: i32): string { return dfltCallTp[row] }
+
+// The binding call row `row` recorded for type parameter `tp`, -1 when it recorded none.
+export function ubBindOf(row: i32, tp: string): i32 {
+  const end = if row + 1 < dfltBindAt.length { dfltBindAt[row + 1] } else { dfltBindN.length }
+  let i = dfltBindAt[row]
+  while i < end {
+    if dfltBindN[i] == tp { return dfltBindT[i] }
+    i = i + 1
+  }
+  return -1
+}
+
+// The uses of call row `row`'s result, as indices into the want rows.
+export function ubWantsOf(row: i32): i32[] {
+  const out: i32[] = []
+  let i = 0
+  while i < ubWantRow.length {
+    if ubWantRow[i] == row { out.push(i) }
+    i = i + 1
+  }
+  return out
+}
+
+export function ubWantTyOf(w: i32): i32 { return ubWantTy[w] }
+
+export function ubWantAtOf(w: i32): i32 { return ubWantAt[w] }
+
+// The result type of defaulted call row `i`.
+function dfltCallTy(i: i32): i32 { return nodeTyIxOf(dfltCallIx[i]) }
+
+// The defaulted call row the value at `src`, of type `fnTy`, is the result of: the call itself, or
+// the initialiser of an un-annotated binding it names; else the only call of that type. -1 when
+// two calls share the type, so no use is credited by the order the rows are noted in.
+function ubRowOfSrc(src: i32, fnTy: i32): i32 {
+  let x = parenPeelIx(src)
+  const seen: i32[] = []
+  while x >= 0 && !i32ListHas(seen, x) && nodeAt(x) is Ident {
+    seen.push(x)
+    const d = identDeclOf(x)
+    const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { nodeAt(x) }
+    x = if dn is LetDecl && dn.letType < 0 { parenPeelIx(dn.letInit) } else { -1 }
+  }
+  let found = -1
+  let i = 0
+  while i < dfltCallIx.length {
+    if dfltCallIx[i] == x { return i }
+    if fnTy >= 0 && tySame(dfltCallTy(i), fnTy) {
+      found = if found < 0 { i } else { -2 }
+    }
+    i = i + 1
+  }
+  return if found >= 0 { found } else { -1 }
+}
+
+// Records that the use at `useAt` asks `want` of the defaulted call `src` names, of function type
+// `fnTy` (-1: name the call by `src` alone). A quiet check's use is recorded too: the pin it
+// writes is re-checked, so a use no later pass makes cannot keep a program from running.
+export function ubNoteUse(fnTy: i32, want: i32, src: i32, useAt: i32) {
+  if useAt < 0 || want < 0 || dfltCallIx.length == 0 { return 0 }
+  if fnTy >= 0 && !(tyAt(fnTy) is TyFunc) { return 0 }
+  const row = ubRowOfSrc(src, fnTy)
+  if row < 0 { return 0 }
+  ubWantRow.push(row)
+  ubWantTy.push(want)
+  ubWantAt.push(useAt)
+  return 0
+}
+
+// `ubNoteUse` for a demand refused at call `callIx`: the argument that is a defaulted call's
+// result is asked `want`.
+export function ubNoteArgDemand(callIx: i32, want: i32) {
+  if dfltCallIx.length == 0 || callIx < 0 || callIx >= P.nodes.length {
+    return 0
+  }
+  const cn = nodeAt(callIx)
+  if !(cn is Call) { return 0 }
+  for a in cn.callArgs {
+    if a >= 0 { ubNoteUse(-1, want, a, callIx) }
+  }
   return 0
 }
 
@@ -638,7 +762,7 @@ export function unboundDefaultNote(fnTy: i32, want: i32): string {
   if fnTy < 0 || want < 0 || !(tyAt(fnTy) is TyFunc) { return "" }
   let i = 0
   while i < dfltCallIx.length {
-    if tySame(nodeTyIxOf(dfltCallIx[i]), fnTy) {
+    if tySame(dfltCallTy(i), fnTy) {
       const who = dfltCallWho[i]
       return " (`"
         + who
@@ -660,6 +784,12 @@ export function mismatchNotesReset() {
   dfltCallIx = []
   dfltCallWho = []
   dfltCallTp = []
+  dfltBindAt = []
+  dfltBindN = []
+  dfltBindT = []
+  ubWantRow = []
+  ubWantTy = []
+  ubWantAt = []
   u8StoreRhs = []
   zeroBytesFixIx = []
   zeroBytesBindMods = []
