@@ -505,6 +505,7 @@ import {
   recNumClass,
   recStorageFieldOf,
   scalarElemWidenServed,
+  scalarStoreName,
 } from "./check_ty_relate"
 import { mapValBoxDiffers } from "./check_ty_rep"
 import {
@@ -8662,8 +8663,8 @@ function nestUnionMember(s: i32, d: i32): i32 {
 }
 
 // The refusal of a delivery of `srcExpr` (`srcTy` into `dstTy`) in which a list, or a source union's
-// list member, fits more than one list arm of a destination union, none storing it as it is: the
-// program has not said which arm it means (D18195). "" for any other delivery or a fresh literal.
+// list member, fits more than one list arm of a destination union, none storing it as it is, and
+// the scalar ladder picks none (`listArmByElem`, D18195). "" for any other delivery or a literal.
 export function listArmAmbiguityWhy(
   srcExpr: i32,
   srcTy: i32,
@@ -8746,6 +8747,9 @@ function ambiguousListArm(s: i32, d: i32, seen: i32[], at: i32[]): boolean {
   }
   if fits.length == 1 { return ambiguousListArm(sn, fits[0], seen, at) }
   if fits.length < 2 { return false }
+  // The scalar ladder's arm takes it, as it takes the element (D18195).
+  const pick = listArmByElem(sn, fits)
+  if pick >= 0 { return ambiguousListArm(sn, pick, seen, at) }
   at.push(sn)
   at.push(dn)
   return true
@@ -9905,8 +9909,9 @@ export function recordListCopy(srcExpr: i32, srcTy: i32, dstTy: i32) {
 }
 
 // The destination a list `srcTy` delivered into `dstTy` is converted at: a union's one list member
-// it lands in, boxed after the conversion (D18139), or for a source still open its only list
-// member, which each instance closes; `dstTy` itself otherwise, or where two could.
+// it lands in, boxed after the conversion (D18139), or of several the one whose element the scalar
+// ladder stores its element in (`listArmByElem`, D18195), or for a source still open its only list
+// member, which each instance closes; `dstTy` itself otherwise.
 export function listArmAt(srcTy: i32, dstTy: i32): i32 {
   const d = nonNulTyOf(dstTy)
   const s = nonNulTyOf(srcTy)
@@ -9914,7 +9919,7 @@ export function listArmAt(srcTy: i32, dstTy: i32): i32 {
   const u = tyAt(d)
   const open = tyAt(s) is TyVar
   if !(u is TyUnion) || !(tyAt(s) is TyArray) && !open { return dstTy }
-  let arm = -1
+  const arms: i32[] = []
   for m in u.uMembers {
     if (
       m >= 0
@@ -9922,11 +9927,48 @@ export function listArmAt(srcTy: i32, dstTy: i32): i32 {
       && tyAt(m) is TyArray
       && (open || assignable(s, m))
     ) {
-      if arm >= 0 { return dstTy }
-      arm = m
+      arms.push(m)
     }
   }
-  return if arm >= 0 { arm } else { dstTy }
+  if arms.length == 1 { return arms[0] }
+  if arms.length == 0 || open { return dstTy }
+  const p = listArmByElem(s, arms)
+  return if p >= 0 { p } else { dstTy }
+}
+
+// Of list arms `arms` that list `s` fits, the one whose element number the scalar ladder stores
+// `s`'s element number in (`scalarStoreName`), as `const v: i64 | f64 = x` stores an `i32`: list
+// delivery agrees with element delivery (D18195). -1 where an element is no number.
+function listArmByElem(s: i32, arms: i32[]): i32 {
+  const sa = tyAt(s)
+  if !(sa is TyArray) { return -1 }
+  const se = numElemName(tyElemOf(sa))
+  if se == "" { return -1 }
+  const names: string[] = []
+  for a in arms {
+    const at = tyAt(a)
+    const n = if at is TyArray { numElemName(tyElemOf(at)) } else { "" }
+    if n == "" { return -1 }
+    names.push(n)
+  }
+  const pick = scalarStoreName(se, names)
+  let i = 0
+  while i < arms.length {
+    if names[i] == pick { return arms[i] }
+    i = i + 1
+  }
+  return -1
+}
+
+// Number element `e`'s name ("i32", "i64", "f32", "f64"), or "" for any other element.
+function numElemName(e: i32): string {
+  if e < 0 || e >= T.tys.length { return "" }
+  const p = primNameOf(e)
+  if p == "i32" { return "i32" }
+  if p == "i64" { return "i64" }
+  if p == "f32" { return "f32" }
+  if p == "f64" { return "f64" }
+  return ""
 }
 
 // The copy a delivery records at a leaf: a list converted element by element (`listCopyTyIx`), or
@@ -10013,10 +10055,9 @@ function copyAtLeaf(
         }
       }
       const arm = nonNulTyOf(listArmAt(st, dst))
-      const openArm = arm != dst
-        && st >= 0
-        && st < T.tys.length
-        && tyAt(nonNulTyOf(st)) is TyVar
+      const stOpen = st >= 0 && st < T.tys.length && tyAt(nonNulTyOf(st)) is TyVar
+      // Over several list arms an open source records the union; each instance takes its arm.
+      const openArm = stOpen && (arm != dst || unionListArms(dst) > 1)
       if coerceRecordOpen() && (openArm || listTysElemDiffer(st, arm)) {
         while listCopyTyIx.length <= lf { listCopyTyIx.push(-1) }
         listCopyTyIx[lf] = arm
@@ -10030,6 +10071,18 @@ function copyAtLeaf(
     }
   }
   return 0
+}
+
+// How many list members union `d` has; 0 for any other type.
+function unionListArms(d: i32): i32 {
+  if d < 0 || d >= T.tys.length { return 0 }
+  const u = tyAt(d)
+  if !(u is TyUnion) { return 0 }
+  let n = 0
+  for m in u.uMembers {
+    if m >= 0 && m < T.tys.length && tyAt(m) is TyArray { n = n + 1 }
+  }
+  return n
 }
 
 // Whether `src` and `dst` are both lists, `src` possibly nullable, of different element types.
