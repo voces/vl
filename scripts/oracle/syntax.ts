@@ -237,7 +237,11 @@ export class Parser {
       this.i++;
       label = this.ident();
     }
-    if (this.at("export")) this.i++;
+    if (this.at("export")) {
+      this.i++;
+      // `export { a } from "./m"` re-exports: within the module it binds as an import does.
+      if (this.at("{")) { this.i--; this.t[this.i] = { ...this.t[this.i], v: "import" }; return this.importStmt(); }
+    }
     const t = this.peek();
     if (t.k === "id") {
       switch (t.v) {

@@ -73,6 +73,9 @@ export class VSet { m = new Map<string, Val>(); }
 // The type a container was built at (ruling 4.4): set where it is first delivered at a declared
 // type; `is` on an empty container reads it.
 const builtAt = new WeakMap<object, { t: Ty; env: Env }>();
+// The nominal type a record was first delivered at, which an operator on an undeclared receiver
+// dispatches by.
+const brandOf = new WeakMap<Rec, string>();
 // The record type each record value was last delivered at: the static type a union it reaches
 // next was handed it at (coordinator ruling, DECISIONS.md, D17977).
 const deliveredAt = new WeakMap<object, string>();
@@ -174,6 +177,9 @@ export const keptAdoptions = new Map<string, string>();
 export const fnTys = new Map<string, string>();
 // The keys a run looked up, whatever the table holds: the table keeps only these (cases.ts).
 export const fnTysAsked = new Set<string>();
+// Called as a sibling module of a multi-file case loads, with its path and line offset, so the
+// checker facts keyed by that file's lines are installed at the lines the oracle reads them at.
+export const moduleFacts: { load: ((path: string, off: number) => void) | null } = { load: null };
 const adoptedTys = new Map<string, Ty | null>();
 function adoptedTy(spelling: string): Ty | null {
   if (!adoptedTys.has(spelling)) {
@@ -372,6 +378,13 @@ export class Env {
   vars = new Map<string, Box>();
   types = new Map<string, TyDef | "param">();
   fns = new Map<string, Fn[]>(); // overloads by first-parameter type (E11.4 O1)
+  // A module's directory, as a file URL, which its relative imports resolve against.
+  dir: string | null = null;
+  lookupDir(): string {
+    if (this.dir) return this.dir;
+    if (this.parent) return this.parent.lookupDir();
+    throw new Unsupported("relative import outside a multi-file case");
+  }
   // The bindings this scope's body declares further down, not yet run: a read of one before its
   // declaration traps, except a literal `const`, which is its value wherever it stands (D3246).
   pending = new Map<string, Extract<Stmt, { k: "let" }>>();
@@ -1719,6 +1732,7 @@ export class Interp {
   }
   convert(v: Val, t: Ty, env: Env, depth = 0): Val {
     if (depth > 40) return v;
+    if (v instanceof Rec && t.k === "name" && !brandOf.has(v) && this.nominalTy(t, env)) brandOf.set(v, t.name);
     // A container's walk costs fuel, so a quadratic rebuild (a long chain re-delivered each step)
     // ends in the step budget rather than hanging the run.
     if (typeof v === "object" && v !== null) this.tick();
@@ -1881,12 +1895,13 @@ export class Interp {
   }
 
   // ── programs ──
-  run(src: string, prog = parse(src)): string[] {
+  run(src: string, prog = parse(src), dir: string | null = null): string[] {
     // The ambient names live a scope above the module, so a declaration of one shadows it.
     collectConstNames(prog);
     const ambient = new Env(null);
     installBuiltins(ambient);
     const env = new Env(ambient);
+    env.dir = dir;
     try {
       this.execBlock(prog, env);
     } catch (x) {
@@ -1945,6 +1960,7 @@ export class Interp {
   }
 
   importStd(s: Extract<Stmt, { k: "import" }>, env: Env) {
+    if (s.from.startsWith(".")) return this.importFile(s, env);
     const lib = STD[s.from];
     for (const n of s.names) {
       // A name two modules export overloads by its first parameter (E11.4 O1), which needs both
@@ -1960,6 +1976,42 @@ export class Interp {
       if (m?.fns.has(n.name)) env.fns.set(n.as, [...(env.fns.get(n.as) ?? []), ...m.fns.get(n.name)!]);
       else if (m?.vars.has(n.name)) env.vars.set(n.as, m.vars.get(n.name)!);
       else if (m?.types.has(n.name)) env.types.set(n.as, m.types.get(n.name)!);
+      else throw new Unsupported(`import ${n.name} from ${s.from}`);
+    }
+  }
+
+  // A sibling module of a multi-file case: its top level runs once per run, in its own scope,
+  // before the importer's next statement; its lines are offset as a std module's are.
+  fileMods = new Map<string, Env | null>();
+  importFile(s: Extract<Stmt, { k: "import" }>, env: Env) {
+    const from = env.lookupDir() + "/" + s.from.replace(/^\.\//, "");
+    const path = new URL(from.endsWith(".vl") ? from : from + ".vl").pathname;
+    let m = this.fileMods.get(path);
+    if (m === null) throw new Unsupported("module import cycle");
+    if (!m) {
+      this.fileMods.set(path, null);
+      const src = Deno.readTextFileSync(path);
+      const off = 1_000_000 * (this.stdMods.size + this.fileMods.size + 8);
+      const prog = new Parser(lex(src).map((t) => ({ ...t, line: t.line + off }))).program();
+      moduleFacts.load?.(path, off);
+      const ambient = new Env(null);
+      installBuiltins(ambient);
+      m = new Env(ambient);
+      m.dir = "file://" + path.slice(0, path.lastIndexOf("/"));
+      this.execBlock(prog, m);
+      this.fileMods.set(path, m);
+    }
+    // Operators and getters are not imported by name: they merge program-wide and dispatch on
+    // the receiver's type, so a module's join its importer's.
+    for (const [k, fs] of m.fns) {
+      if (/^[A-Za-z_]\w*$/.test(k)) continue;
+      const have = env.fns.get(k) ?? [];
+      env.fns.set(k, [...have, ...fs.filter((f) => !have.includes(f))]);
+    }
+    for (const n of s.names) {
+      if (m.fns.has(n.name)) env.fns.set(n.as, [...(env.fns.get(n.as) ?? []), ...m.fns.get(n.name)!]);
+      else if (m.vars.has(n.name)) env.vars.set(n.as, m.vars.get(n.name)!);
+      else if (m.types.has(n.name)) env.types.set(n.as, m.types.get(n.name)!);
       else throw new Unsupported(`import ${n.name} from ${s.from}`);
     }
   }
@@ -2520,7 +2572,9 @@ export class Interp {
     // operator, and a structural receiver never takes a brand's.
     let st: Ty | null = null;
     try { st = !recv ? null : recv.k === "val" ? frozenTy.get(recv) ?? null : this.declTy(recv, env); } catch { st = null; }
-    const brand = st && st.k === "name" && this.nominalTy(st, env) ? st.name : null;
+    let brand = st && st.k === "name" && this.nominalTy(st, env) ? st.name : null;
+    // An undeclared receiver is the brand it was delivered at, as the checker infers it.
+    if (!st && first instanceof Rec && brandOf.has(first)) brand = brandOf.get(first)!;
     // A generic candidate's first parameter is tested with its type parameters erased.
     const firstTy = (f: Fn): Ty | null => {
       const t = f.decl.params[0]?.ty ?? null;
