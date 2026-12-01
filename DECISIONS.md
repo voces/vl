@@ -14025,3 +14025,20 @@ still write a wider value into the record. An instance re-check keeps its templa
 
 **Ruled by** the coordinator on lane COV-UNION's mechanism and step-4 reports (rulings (d) and its
 amendment). The owner may overrule.
+
+## A non-null test on a value typed exactly `null` narrows its surviving arm to `never` (coordinator ruling, 2026-12-01) — D18202
+
+**The rule.** `!= null`, and `is` tests generally, on a value whose type is exactly `null` narrow the
+arm where the value would be non-null to `never`. That covers the then-arm of `!= null` and the
+else-arms of `== null` and `is null`. The arm is dead and carries the existing "this branch can never
+run" warning. A member access on `never` type-checks there, as code in any other `never` arm does.
+D18171 applies the same rule to an `is` that can never match. An instance's re-check narrows the same
+way, without the warning. With this rule the type arena folds `never | null` to `null` in
+`mkJoinNullableTy`, and the if-join plan's separate `never | null` arm is deleted.
+
+**Why.** `never | null` holds only `null`, so a second spelling of it made every reader of `null`
+answer twice. Folding it alone broke D3178: a type parameter bound to `never` made `z: Z | null`
+read as `null`, and the instance's guarded `z.f()` refused. The dead arm is what the program means,
+and the dead-branch warning already states it.
+
+**Ruled by** the coordinator on lane COV-IS's D18202 ablation. The owner may overrule.
