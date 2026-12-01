@@ -23681,15 +23681,55 @@ export function elabFnUnionArmAt(ix: i32, fnIx: i32, slot: i32): i32 {
   return if st >= 0 && tyAt(st) is TyFunc { st } else { -1 }
 }
 
-// Gives the copy `to` of the read `from` the narrowings every instance recorded for `from`.
-export function elabNarrowedCarry(from: i32, to: i32) {
-  const ns = elabNodeNarrowed[from] ?? []
-  if ns.length > 0 {
-    elabNodeNarrowed[to] = ns
-    elabRowNote(elabNarRowCol, to)
+// The refusal of a read inside an instance with no record of its own, whose narrowing would be
+// the template's.
+export const ELAB_TPL_NARROW_MSG = "emitProgram: a read inside an instance has no record of its own, so its narrowing would be the template's"
+
+// Gives the copy `to` of the read `from` the narrowings every instance recorded for `from`. A
+// `nonNull` copy is a null test's re-read: each instance types it at its type of `from` less
+// `null`, narrowed out of what `from` reads there, and an instance already non-null reads it plain.
+export function elabNarrowedCarry(from: i32, to: i32, nonNull: boolean) {
+  if !nonNull {
+    const ns = elabNodeNarrowed[from] ?? []
+    if ns.length > 0 {
+      elabNodeNarrowed[to] = ns
+      elabRowNote(elabNarRowCol, to)
+    }
+    const as = elabNodeNarrowArms[from] ?? []
+    if as.length > 0 { elabNodeNarrowArms[to] = as }
+    return 0
   }
-  const as = elabNodeNarrowArms[from] ?? []
-  if as.length > 0 { elabNodeNarrowArms[to] = as }
+  const src = if elabNodeTys.has(from) { from } else { nodeSrc[from] ?? -1 }
+  if src < 0 || !elabNodeTys.has(src) { return 0 }
+  const ps = elabNodeTys[src] ?? []
+  const tys = elabNodeTys[to] ?? []
+  const nar = elabNodeNarrowed[to] ?? []
+  const arms = elabNodeNarrowArms[to] ?? []
+  let i = 0
+  while i + 1 < ps.length {
+    const k = ps[i]
+    const t = ps[i + 1]
+    i = i + 2
+    if t < 0 { continue }
+    const nn = nonNullTy(t)
+    tys.push(k)
+    tys.push(nn)
+    const st = elabPairIn(elabNodeNarrowed, src, k)
+    if st < 0 && nn == t { continue }
+    nar.push(k)
+    nar.push(if st >= 0 { st } else { t })
+    arms.push(k)
+    arms.push(nn)
+  }
+  if tys.length > 0 {
+    elabNodeTys[to] = tys
+    elabRowNote(elabTyRowCol, to)
+  }
+  if nar.length > 0 {
+    elabNodeNarrowed[to] = nar
+    elabRowNote(elabNarRowCol, to)
+    elabNodeNarrowArms[to] = arms
+  }
   return 0
 }
 
@@ -23747,7 +23787,19 @@ export function readNarrowedStoreAt(ix: i32, fnIx: i32): i32 {
   // narrowing.
   if unionPinReadTy(r, -1, fnIx) >= 0 { return -1 }
   const el = elabNarrowedFromAt(r, fnIx)
-  return if el == -2 { narrowedFromTyOf(r) } else { el }
+  if el != -2 { return el }
+  const tpl = narrowedFromTyOf(r)
+  // Inside an instance every read it emits carries its own record (D18152); a template answer
+  // over no type variable or hole is every instance's.
+  if (
+    tpl >= 0
+    && fnIx >= 0
+    && (tyHasTyVar(tpl) || tyHasHole(tpl))
+    && elabKeyAt(fnIx) >= 0
+  ) {
+    emitFailAt(ELAB_TPL_NARROW_MSG, r)
+  }
+  return tpl
 }
 
 // The operand a type guard or a lifted `null` read is reading at its storage, or -1: that read
