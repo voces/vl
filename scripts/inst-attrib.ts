@@ -23,12 +23,6 @@ type Flip = { name: string; what: string; edits: Edit[] };
 const TYAT_IN =
   "export function tyAtIn(ix: i32, _inst: i32, fx: i32): i32 {\n" +
   "  return nodeTyFrameRead(ix, fx)\n}";
-const FRAME_CLOSED: Edit = {
-  file: "compiler/inst_ty.vl",
-  from: TYAT_IN,
-  to: "export function tyAtIn(ix: i32, inst: i32, fx: i32): i32 {\n" +
-    "  return tyAtWouldIn(ix, inst, fx)\n}",
-};
 const FRAME_INSTANCE: Edit = {
   file: "compiler/inst_ty.vl",
   from: TYAT_IN,
@@ -208,12 +202,6 @@ const FLIPS: Flip[] = [
     name: "none",
     what: "no flip (with --diag, the base seed's refusals named)",
     edits: [],
-  },
-  {
-    name: "frame-closed-stands",
-    what:
-      "frame reads: a closed frame read stands, else the elaboration's (I1b's draft)",
-    edits: [FRAME_CLOSED],
   },
   {
     name: "frame-instance",
