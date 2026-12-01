@@ -4,7 +4,7 @@
 import { bindDestAnnots, bindSlotStored } from "./check_rec_fresh"
 import { recCovArgOf, recInferRetPend } from "./check_rec_rows"
 import { checkTailArmsAgainst } from "./check_fn_decl"
-import { noteOpenUnionRows } from "./check_hole_links"
+import { noteOpenUnionRows, noteVacArms } from "./check_hole_links"
 import { openMemberRows } from "./check_leaf_steps"
 import { HD_ITER1, HD_ITER2, gnotRecordBase } from "./check_hole_pins"
 import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
@@ -273,6 +273,7 @@ import {
   crStmtLeave,
   deadElseMark,
   deadElseSince,
+  deadElseVacSince,
   defaultReadOnlyContainer,
   elemFactFor,
   elemOnlyKeyOf,
@@ -1629,22 +1630,47 @@ function ifCheckCondNarrows(
   const neverMark = neverIsSeenMark()
   collectThenNarrows(n.ifCond, tnPlaces, tnTys)
   neverIsSeenSince(neverMark, n.ifThen)
+  const vacThen = deadElseVacSince(thenMark)
   const whyThen = deadElseSince(thenMark)
   const deadMark = deadElseMark()
   collectElseNarrows(n.ifCond, enPlaces, enTys)
   // A test the operand's closed type always passes leaves the `else` arm dead (the `then` arm under
   // `!`): a warning, and the operand reads as `never` there (D16006). An instance's dead arm is
-  // the elaboration's, and a check whose types do not stand records none.
+  // the elaboration's, and a check whose types do not stand records none. A pass only through a
+  // collection nothing has written yet is decided when its row settles (`settleOpenUnionRows`).
+  const vacElse = deadElseVacSince(deadMark)
   const why = deadElseSince(deadMark)
-  if !elabCapLive() && stampsStand() {
-    if why != "" && n.ifElse >= 0 { deadArmNote(n.ifElse) }
-    if whyThen != "" { deadArmNote(n.ifThen) }
+  const stamp = !elabCapLive() && stampsStand()
+  const warn = !inferQuiet && !elabCapLive() && !ifTestsMinted(n.ifCond)
+  if why != "" && vacElse >= 0 {
+    noteVacArms(
+      vacElse,
+      n.ifElse,
+      n.ifThen,
+      "this `else` can never run (" + why + ")",
+      warn,
+      stamp,
+    )
   }
-  if !inferQuiet && !elabCapLive() && !ifTestsMinted(n.ifCond) {
-    if why != "" && n.ifElse >= 0 {
+  if whyThen != "" && vacThen >= 0 {
+    noteVacArms(
+      vacThen,
+      n.ifThen,
+      n.ifElse,
+      "this branch can never run (" + whyThen + ")",
+      warn,
+      stamp,
+    )
+  }
+  if stamp {
+    if why != "" && vacElse < 0 && n.ifElse >= 0 { deadArmNote(n.ifElse) }
+    if whyThen != "" && vacThen < 0 { deadArmNote(n.ifThen) }
+  }
+  if warn {
+    if why != "" && vacElse < 0 && n.ifElse >= 0 {
       recordDeadTest(n.ifElse, "this `else` can never run (" + why + ")")
     }
-    if whyThen != "" {
+    if whyThen != "" && vacThen < 0 {
       recordDeadTest(n.ifThen, "this branch can never run (" + whyThen + ")")
     }
   }

@@ -60,11 +60,14 @@ import {
   tsText,
 } from "./ast"
 import { declTyOf } from "./check_nar_store"
+import { recCopyLitText, recStorageMsg } from "./check_diag_text"
+import { recStorageFieldOf } from "./check_ty_relate"
 import { objDroppedFieldList } from "./check_leaf_steps"
 import { nodeLineOf } from "./check_capture_loss"
 import { nodeTyOf } from "./check_node_tys"
 import {
   T,
+  TyNullable,
   TyObj,
   objFieldType,
   tyArrayElemIx,
@@ -807,6 +810,34 @@ function slotListShareMsg(at: i32, s: i32, dst: i32) {
     + "` at the list's own type"
 }
 
+// The slot the existing record at `at` went to, when that slot is declined for a join, or -1: the
+// slot holds a record only where its re-typed fields are unobservable, and a join observes them, so
+// the storage contract refuses it (D18215).
+function slotJoinedAt(at: i32, par: {[i32]: i32}) {
+  const path: i32[] = []
+  const s = slotOf(at, par, path)
+  return if s >= 0 && (slWhy[s] ?? SL_HELD) == SL_JOINED { s } else { -1 }
+}
+
+// The storage contract's refusal of record `src` at `at` into slot `s`'s record `dst`, which stores
+// field `fld` differently, naming the delivered pair when either side is wider; a nullable source's
+// copy leaves its values to the author, as its field reads need the null tested first.
+function slotJoinedMsg(at: i32, s: i32, src: i32, dst: i32, fld: string) {
+  const outS = nodeTyOf(at)
+  const outD = slAnnTy[slotAnnOf(s)] ?? -1
+  let through = ""
+  if outS >= 0 && outD >= 0 && (!tyEq(outS, src) || !tyEq(outD, dst)) {
+    through = " (reached through "
+      + tyToStr(outS)
+      + " into "
+      + tyToStr(outD)
+      + ")"
+  }
+  const nullable = outS >= 0 && outS < T.tys.length && tyAt(outS) is TyNullable
+  const copy = if nullable { recCopyLitText(dst, "") } else { slotFreshLit(at, dst, src) }
+  return recStorageMsg(src, dst, fld, through, copy)
+}
+
 // Rewords each refusal of an existing record whose storage holds one record layout by contract
 // (DECISIONS "Width subtyping of an existing record") from the capability-gap sentence to that
 // contract, with the fresh literal that stores it.
@@ -822,8 +853,20 @@ export function slotContractWords(root: i32) {
     while k < wsSlotAt.length && wsSlotAt[k] != d.tat { k = k + 1 }
     if d.tcode == CODE_UNSUPPORTED_LOWERING && k < wsSlotAt.length {
       const share = slotListShare(d.tat, par)
-      const why = if share >= 0 { "" } else { slotContractClause(d.tat, wsSlotDst[k], par) }
-      if share >= 0 {
+      const js = if share >= 0 { -1 } else { slotJoinedAt(d.tat, par) }
+      const fld = if js < 0 { "" } else { recStorageFieldOf(wsSlotSrc[k], wsSlotDst[k]) }
+      const why = if share >= 0 || fld != "" { "" } else { slotContractClause(d.tat, wsSlotDst[k], par) }
+      if fld != "" {
+        T.diags[i] = {
+          tmsg: slotJoinedMsg(d.tat, js, wsSlotSrc[k], wsSlotDst[k], fld),
+          tat: d.tat,
+          tline: d.tline,
+          tcol: d.tcol,
+          tendTok: d.tendTok,
+          tcode: "",
+          tdata: d.tdata,
+        }
+      } else if share >= 0 {
         T.diags[i] = {
           tmsg: slotListShareMsg(d.tat, share, wsSlotDst[k]),
           tat: d.tat,
