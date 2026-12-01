@@ -546,6 +546,38 @@ jobs:
           { echo "## Shared-instance differential (exit $rc)"; echo; echo '```'; tail -c 100000 shared.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
 
+  # The staging-plan and lead-guard matrices (scripts/capability-probes/matrix/staged-*,
+  # lead-guard-*, remainder-*): every delivery position of each staging plan and lead-guard site the
+  # compiler asserts unreachable, graded with COMPILER FAULT a failure. The gate runs a subset
+  # (tests/vl_capability_matrix_test.ts, "staging asserts").
+  staging-matrix:
+    needs: [plan, seed]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+
+      - uses: actions/download-artifact@v5
+        with:
+          name: sweep-side-head
+
+      - name: Staging-plan and lead-guard matrices
+        run: |
+          mkdir -p sides/head scripts/vl-host/target/release build
+          tar -I zstd -xf side.tar.zst -C sides/head --strip-components=1
+          cp sides/head/vl scripts/vl-host/target/release/vl
+          cp sides/head/vl-compiler.wasm build/
+          rc=0
+          for t in scripts/capability-probes/matrix/staged-*.matrix.vl scripts/capability-probes/matrix/lead-guard-*.matrix.vl scripts/capability-probes/matrix/remainder-*.matrix.vl; do
+            echo "== $t"
+            VL_STD="$PWD/sides/head/std" scripts/vl-host/target/release/vl run scripts/capability-matrix.vl -- "$t" --after build/vl-compiler.wasm > m.txt 2>&1 || rc=1
+            tail -8 m.txt
+            { echo "## $(basename "$t")"; echo; echo '```'; tail -8 m.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          done
+          exit "$rc"
+
   # The elaboration's drain order (docs/internals/drain-order-design.md): the head compiler built
   # with `ELAB_SETTLE_REVERSED`, graded against the head itself over the cases and the distilled
   # corpus. It reports each behaviour difference and is not part of `sweep-gate`: the movers
@@ -596,7 +628,7 @@ jobs:
   # The required status. A pull_request run's checks attach to the PR head SHA. `always()`, not
   # `!cancelled()`: a skipped job counts as passing, so a cancelled labelled sweep must fail.
   sweep-gate:
-    needs: [diff, census, shared-instance]
+    needs: [diff, census, shared-instance, staging-matrix]
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -607,11 +639,12 @@ jobs:
             echo "sweep-gate: no \`sweep\` label on PR #$PR, nothing to wait for"
             exit 0
           fi
-          echo "sweep-gate: \`sweep\` label on PR #$PR, diff $DIFF, census $CENSUS, shared-instance $SHARED"
-          [ "$DIFF" = success ] && [ "$CENSUS" = success ] && [ "$SHARED" = success ]
+          echo "sweep-gate: \`sweep\` label on PR #$PR, diff $DIFF, census $CENSUS, shared-instance $SHARED, staging-matrix $STAGING"
+          [ "$DIFF" = success ] && [ "$CENSUS" = success ] && [ "$SHARED" = success ] && [ "$STAGING" = success ]
         env:
           LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'sweep') }}
           DIFF: ${{ needs.diff.result }}
           CENSUS: ${{ needs.census.result }}
           SHARED: ${{ needs.shared-instance.result }}
+          STAGING: ${{ needs.staging-matrix.result }}
           PR: ${{ github.event.pull_request.number }}
