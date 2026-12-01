@@ -96,39 +96,87 @@ function namedEscape(cp: i32): i32 {
   return 0
 }
 
-// `s` as a JSON string literal, quotes included, pushed onto `buf` as code
-// points — so non-ASCII passes through raw and correct.
-function pushQuoted(buf: i32[], s: string) {
+// The width of the character at byte `i` of `s` as `for cp in s` steps it, and whether
+// that step reads U+FFFD in place of what is there: a bad lead, a stray or missing
+// continuation is one byte; an overlong, surrogate or out-of-range form its whole width.
+function cpStep(s: string, i: i32): i32 {
+  const b = s[i]
+  let n = 0
+  if b >= 0xC2 && b <= 0xDF { n = 2 }
+  else if b >= 0xE0 && b <= 0xEF { n = 3 }
+  else if b >= 0xF0 && b <= 0xF4 { n = 4 }
+  if n == 0 || i + n > s.length { return -1 }
+  let cp = b & (127 >> n)
+  let k = 1
+  while k < n {
+    const c = s[i + k]
+    if (c & 192) != 128 { return -1 }
+    cp = (cp << 6) | (c & 63)
+    k = k + 1
+  }
+  let lo = 128
+  if n == 3 { lo = 2048 }
+  if n == 4 { lo = 65536 }
+  if cp < lo || cp > 1114111 || cp >= 55296 && cp <= 57343 { return 0 - n - 8 }
+  return n
+}
+
+// `s` as a JSON string literal, quotes included, pushed onto `buf` as UTF-8 bytes. A
+// well-formed character passes through raw; an ill-formed one is U+FFFD, as `for cp in s`
+// reads it.
+function pushQuoted(buf: u8[], s: string) {
   buf.push(34)
-  for cp in s {
-    const named = namedEscape(cp)
-    if cp == 34 || cp == 92 {
-      buf.push(92)
-      buf.push(cp)
-    } else {
-      if named != 0 {
-        buf.push(92)
-        buf.push(named)
+  let i = 0
+  while i < s.length {
+    const c = s[i]
+    if c >= 128 {
+      const n = cpStep(s, i)
+      if n > 0 {
+        let k = 0
+        while k < n {
+          buf.push(s[i + k])
+          k = k + 1
+        }
+        i = i + n
       } else {
-        // Everything else below U+0020 takes the six-character form, with lowercase hex.
-        if cp < 32 {
-          buf.push(92)
+        buf.push(0xEF)
+        buf.push(0xBF)
+        buf.push(0xBD)
+        i = if n == -1 { i + 1 } else { i - n - 8 }
+      }
+    } else {
+      if c == 34 || c == 92 {
+        buf.push(92)
+        buf.push(c)
+      } else if c < 32 {
+        const named = namedEscape(c)
+        buf.push(92)
+        if named != 0 {
+          buf.push(named as! u8)
+        } else {
+          // Everything else below U+0020 takes the six-character form, with lowercase hex.
           buf.push(117)
           buf.push(48)
           buf.push(48)
-          buf.push(hexDigit(cp >> 4))
-          buf.push(hexDigit(cp & 15))
-        } else {
-          buf.push(cp)
+          buf.push(hexDigit(c >> 4) as! u8)
+          buf.push(hexDigit(c & 15) as! u8)
         }
+      } else {
+        buf.push(c)
       }
+      i = i + 1
     }
   }
   buf.push(34)
 }
 
-function pushText(buf: i32[], s: string) {
-  for cp in s { buf.push(cp) }
+// The bytes of `s`, which here is always ASCII (a number or a literal word).
+function pushText(buf: u8[], s: string) {
+  let i = 0
+  while i < s.length {
+    buf.push(s[i])
+    i = i + 1
+  }
 }
 
 // The walk's failure, carried beside the buffer so `renderInto` can answer a
@@ -154,7 +202,7 @@ function underSeg(r: Rend, seg: string) {
 // Walk `v` into `buf`, answering whether it was written; `r` carries WHY when
 // it was not. `depth` counts the containers already open, so the cap is checked
 // as a container is entered.
-function renderInto(v: Json, buf: i32[], depth: i32, r: Rend): boolean {
+function renderInto(v: Json, buf: u8[], depth: i32, r: Rend): boolean {
   if v is null {
     pushText(buf, "null")
     return true
@@ -242,7 +290,7 @@ function renderInto(v: Json, buf: i32[], depth: i32, r: Rend): boolean {
 // arrives. No whitespace at all, objects in INSERTION order, `/` unescaped,
 // non-ASCII raw as UTF-8, and nothing partial is ever returned.
 export function toJson(self: Json): string | JsonError {
-  const buf: i32[] = []
+  const buf: u8[] = []
   const r: Rend = { err: null }
   if !renderInto(self, buf, 0, r) {
     if r.err != null { return r.err }
@@ -256,7 +304,7 @@ export function toJson(self: Json): string | JsonError {
       "internal error in std:json: the render stopped without recording a reason; please report",
     )
   }
-  return fromCodePoints(buf)
+  return __str_from_bytes__(buf, 0, buf.length)
 }
 
 // ── the parser ───────────────────────────────────────────────────────────────
