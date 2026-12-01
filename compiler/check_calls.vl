@@ -199,6 +199,7 @@ import {
 import {
   ambientCtorCalls,
   arrDefCallIx,
+  rtpOpenCallIx,
   checkNodeHook,
   ckCalleeIx,
   ckCalleeIxSet,
@@ -1735,16 +1736,14 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   // After the arguments, so a mismatched argument gets the more specific diagnostic first;
   // the answer itself is the callee's declaration, not this site's bindings.
   let rtpRefused = false
-  const rtpBound: string[] = []
-  for b in bNames { rtpBound.push(b) }
-  if cfn is Ident && !explicitTa {
-    let od = fnDeclIx[cfn.identName] ?? CSTR_NODECL
-    if od == CSTR_NODECL { od = identFnAliasOf(n.callFn) }
-    if !inferQuiet && !elabCapLive() { rtpOpenBind(od, ft.fnRet, rtpBound, ix) }
-  }
   if cfn is Ident {
     let rtpDecl = fnDeclIx[cfn.identName] ?? CSTR_NODECL
     if rtpDecl == CSTR_NODECL { rtpDecl = identFnAliasOf(n.callFn) }
+    const rtpBound: string[] = []
+    for b in bNames { rtpBound.push(b) }
+    if !explicitTa && !inferQuiet && !elabCapLive() {
+      rtpHoldOpen(rtpDecl, ft.fnRet, rtpBound, ix)
+    }
     if (
       !explicitTa
       && checkRetTyParamBound(rtpDecl, cfn.identName, ix, ft.fnRet, rtpBound)
@@ -6315,21 +6314,31 @@ function noteOptCall(ix: i32, rt: i32, name: string) {
   return 0
 }
 
-// SPIKE: a return-only type parameter a list or map result names, which nothing binds, is held
-// open as an empty literal's element is.
-function rtpOpenBind(declIx: i32, retTy: i32, bNames: string[], callIx: i32) {
+// Holds open the type parameter a list result `retTy` of declaration `declIx` names when no
+// parameter names it and nothing in `bound` binds it, as an empty `[]`'s element is held, so the
+// uses of call `callIx`'s result decide it (DECISIONS.md, "No default type"; D18168). Delivered
+// into an open list, the call holds that list's row. The parameter joins `bound` when held.
+function rtpHoldOpen(declIx: i32, retTy: i32, bound: string[], callIx: i32) {
   if declIx < 0 || declIx >= P.nodes.length || retTy < 0 || retTy >= T.tys.length { return 0 }
   const dn = nodeAt(declIx)
   if !(dn is FuncDecl) { return 0 }
   const r = tyAt(retTy)
   const e = if r is TyArray { tyElemOf(r) } else { -1 }
-  if e < 0 || e >= T.tys.length { return 0 }
-  const ev = tyAt(e)
+  const ev = if e >= 0 && e < T.tys.length { tyAt(e) } else { null }
   if !(ev is TyVar) { return 0 }
-  if !strListHas(dn.fnTyParams, ev.tvName) || strListHas(bNames, ev.tvName) { return 0 }
   const one: string[] = [ev.tvName]
-  if anyParamMentionsTyParam(dn.fnParams, one) { return 0 }
-  ceHeldNote(callIx, ev.tvName, mkArrayTy(-1))
-  bNames.push(ev.tvName)
+  if (
+    !strListHas(dn.fnTyParams, ev.tvName)
+    || strListHas(bound, ev.tvName)
+    || anyParamMentionsTyParam(dn.fnParams, one)
+  ) {
+    return 0
+  }
+  const dst = callDstTyOf(callIx)
+  const dt = if dst >= 0 && dst < T.tys.length { tyAt(dst) } else { null }
+  const row = if dt is TyArray && tyElemOpen(dt) { dst } else { mkArrayTy(TY_OPEN) }
+  ceHeldNote(callIx, ev.tvName, row)
+  if !i32ListHas(rtpOpenCallIx, callIx) { rtpOpenCallIx.push(callIx) }
+  bound.push(ev.tvName)
   return 0
 }
