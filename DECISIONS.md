@@ -9100,10 +9100,11 @@ elements (`for x, i in s` pairs each element with its position, as a list does).
 index (`s[x]` is refused with a sentence naming `has`/`add`), no `get`/`set`, and no relation
 to `T[]` or `{[K]: V}`: neither is assignable to it and it is assignable to neither. It is
 invariant in its element. `Set()` and `Set<T>()` construct it, and it prints as `Set<T>` in
-hover and diagnostics. One union is refused for now: a `Set<K>` beside a map whose value is one
-i32 cell (`{[K]: boolean}`, `{[K]: i32}`, a literal union), because the two lower to the same map
-struct and a union box could not tell them apart (D2673, which lifts the refusal; the map-with-map
-pair D2493 closed with a box tag per member type). On master that
+hover and diagnostics. One union is refused for now: a `Set<K>` beside the boolean map
+`{[K]: boolean}`, because a union spells the set as that map and a union box could not tell them
+apart (D2673, which lifts the refusal). A map of any other value, `{[K]: i32}` and literal unions
+included, is a union arm of its own that D2493's box tag per member type tells apart (D18250
+narrowed the refusal to the boolean map, 2026-12-01). On master that
 union collapsed to one type, so `f(x: Set<string> | {[string]: boolean} | null)` called as
 `f(null)` ran and is now a check refusal: a loud runs→not-runs. `{[K]: boolean}` stays legal and means a plain map of booleans, built
 by `Map()`, with one change: **`.add` is a Set method only** (owner ruling, 2026-09-25, after
@@ -14094,3 +14095,55 @@ read as `null`, and the instance's guarded `z.f()` refused. The dead arm is what
 and the dead-branch warning already states it.
 
 **Ruled by** the coordinator on lane COV-IS's D18202 ablation. The owner may overrule.
+
+## An inferred join of function values is one signature; `is` tests that signature (coordinator ruling, 2026-12-01) — D18219, D9781, D9882
+
+**The rule.** An un-annotated join of function values, the tails of an `if`, `match`, block or a
+function's returns, is one function type with the parameters shared and the results joined.
+`inc: (i32) => i32` and `name: (i32) => string` join to `(i32) => i32 | string`, and each tail is
+delivered through an adapter at that signature (`fvaAdaptJoin`, D9882). A function carries no tag
+and its signature is fixed (D9781). So `f is (x: i32) => i32` over such a join can never match: it
+is a warning that names the adaptation, the test folds to false, and its arm is dead. The annotated
+member union `((x: i32) => i32) | ((x: i32) => string)` keeps its members and tests them.
+
+**Why.** Under this rule the program gets a correct, warned answer, so D18219 is not clause 1. The
+alternative, typing the inferred join as the member union, is a real design change: every inferred
+function-value join would change rep from one adapted function value to a tagged union box, across
+the closures corpus and FNREP R2a's function-set storage, which is mid-change. D9781's "no tag" was a
+lane's closing rule, not an owner's, so it stays open to revisit with FNREP R4 (function-set
+representation), after measuring how many corpus joins would change rep.
+
+**Ruled by** the coordinator on lane COV-CALL's D18219 ablation. The owner may overrule.
+
+## A function declared in a block is visible throughout that block, as a top-level function is throughout its module (owner ruling (B), 2026-12-01) — D18164, D3608
+
+**The rule.** A named `function` statement of a block is in scope from the block's first
+statement to its last, above its own declaration too, exactly as a top-level function is in
+scope throughout its module. So a call above the declaration reaches it, and two functions of
+one block may call each other in either order (mutual recursion, of any length). Their
+un-annotated returns are inferred by the same binding-group fixpoint the top level runs. A
+function body may also read a `let` its block declares further down, because the body runs when
+called. A call that runs before that `let`'s initializer traps with the top level's sentence
+(`` `x` read before its initializer ran``), and a call after it reads the value. Straight-line
+code still sees a `let` only from its declaration on.
+
+Two programs that ran before now behave differently, both as their top-level twins already did:
+- a block's `g` declared below an earlier read of an outer `g` now shadows from the block's
+  first line. `print(g())` above the inner declaration prints the inner function's value: the
+  fixture reads `2 2 1`, where it read `1 2 1`.
+- a call in an `if` block above that block's own `g` reaches that `g`, not an outer one.
+
+**Why.** Consistency with the top level. Nothing in the language makes a nested function a
+statement-ordered binding: it is a declaration, and the only reason it was positional is that
+the binder, the checker and the emitter each resolved it by position. Mutual recursion between
+nested functions was refused (`undeclared identifier`) while its top-level twin ran, which is a
+clause-2 refusal of a program the design permits. The before-initializer case reuses the top
+level's rule and its sentence. No new rule there.
+
+**Cost condition.** The owner ruled (B) "if it doesn't cost much", so the condition binds: the
+hoist allocates nothing in a block with no named `function` statement, stays under the per-PR
++1% L2 self-compile allocation tier, and does not raise the deep-nesting stack threshold.
+
+**Ruled by** the owner, 2026-12-01: (B), hoisting. It supersedes the owner's ruling (A) of
+2026-10-04 on [D3608](docs/internals/inventory/D3608.md), under which a block-local `function` was
+in scope from its declaration on.
