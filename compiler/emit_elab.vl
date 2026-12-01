@@ -73,6 +73,10 @@ import {
   elabCallDemandOff,
   elabCapPop,
   elabCapPush,
+  elabKeyOpenSet,
+  openArgEntries,
+  openArgEntryName,
+  openArgEntryPos,
 } from "./check_elab_cap"
 import { lbiHolePinLit, lbiHoleWitness } from "./check_num_lit_state"
 import {
@@ -1999,7 +2003,8 @@ function elabCanon(
       && (elabOwnName(decl, nm)
         || elabSigReads(decl, nm)
         || elabIsRowEntry(nm)
-        || elabIsRepEntry(nm))
+        || elabIsRepEntry(nm)
+        || openArgEntryName(nm))
     ) {
       if !elabTyClosed(tys0[i0]) { return false }
       names.push(nm)
@@ -2356,6 +2361,7 @@ function elabEnqueueOne(
   if !elabParamsClosed(decl, fn, ft) { return -1 }
   const k = ekDecl.length
   ekIndex[key] = k
+  elabKeyOpenSet(k, openArgEntryPos(names))
   const stable = (if parent >= 0 { ekStable.get(parent) ?? "?" } else { "" })
     + ">"
     + elabKeyOf(decl, names, tys)
@@ -4306,8 +4312,9 @@ function elabLitBaseTy(t: i32, depth: i32): i32 {
 }
 
 // Instance `k`'s elaboration, spelled without its parent: the bindings of the type variables its
-// declaration reads, and a storage entry at a row nothing writes, which tests apart from a written
-// one; each once, with union members in sorted order. Two instances it agrees on check alike.
+// declaration reads, a storage entry at a row nothing writes and an open-argument entry, each of which
+// tests apart from a written one; each once, with union members in sorted order. Two instances it
+// agrees on check alike.
 export function elabInstSpelling(k: i32): string {
   if k < 0 || k >= ekDecl.length { return "" }
   const decl = ekDecl[k]
@@ -4321,7 +4328,7 @@ export function elabInstSpelling(k: i32): string {
       if x == nm { has = true }
     }
     const open = elabIsRepEntry(nm) && tyHoldsUnwrittenRow(ekTys[k][i], [])
-    if !has && (elabDeclReads(decl, nm) || open) {
+    if !has && (elabDeclReads(decl, nm) || open || openArgEntryName(nm)) {
       names.push(nm)
       tys.push(ekTys[k][i])
     }
@@ -13535,10 +13542,13 @@ export function elabRun() {
       const rt: i32[] = []
       elabRowComplete(ix, d, callBindNamesAt(r), tys, rn, rt)
       elabRowEntries(ix, d, rn, rt)
+      const openPos = openArgEntries(ix, d, rn, rt)
       if elabRowByArms(ix, d) {
         // The row's own instance serves a set left untagged; no call reaches it.
         elabSigAlting = elabRowAtSetRep(ix, d)
-        elabReachNote(-1, elabEnqueue(d, rn, rt, -1, rt), -1)
+        const ak = elabEnqueue(d, rn, rt, -1, rt)
+        elabKeyOpenSet(ak, openPos)
+        elabReachNote(-1, ak, -1)
         elabSigAlting = false
         for a in fnTagCallArms(ix) {
           const an = nodeAt(a)
@@ -13559,6 +13569,7 @@ export function elabRun() {
       elabSigAlting = elabRowAtSetRep(ix, d)
       const k = elabEnqueue(d, rn, rt, -1, elabCallSetSrc(ix, d, rn, -1))
       elabSigAlting = false
+      elabKeyOpenSet(k, openPos)
       if elabRowRepMoved(r) { ekRepKeyed[k] = true }
       elabReachNote(-1, k, ix)
       elabArgRows(ix, d, rn, rt, -1)

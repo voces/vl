@@ -1,8 +1,7 @@
-// Refusals and notes about union arms: a `Set` beside a same-rep map, record arms that
-// share a field-name set, and the member that blocks an unshared-field read.
+// Notes about union arms: record arms that share a field-name set, the member that blocks an
+// unshared-field read, and whether a map value reps as one i32 cell.
 // Does not import the checker.
-import { i32ListHas } from "./listutil"
-import { setMapKeysShareRep, tyIsI32SentinelNullable } from "./check_ty_rep"
+import { tyIsI32SentinelNullable } from "./check_ty_rep"
 import { litSetBaseTy } from "./tyquery"
 import {
   Ty,
@@ -20,12 +19,10 @@ import {
   objFieldType,
   tyAt,
   tyHoldsRecord,
-  tyKeyOf,
   tyLitUnionIsI32Backed,
   tySame,
   tyScalarBaseIs,
   tyToStr,
-  tyValOf,
 } from "./check_types"
 
 // The noun a collection or function union member is named by in `unionFieldGapNote`, or ""
@@ -104,125 +101,6 @@ export function mapValIsI32Cell(v: i32): boolean {
   const t = tyAt(v)
   if t is TyLit { return true }
   return tyIsI32SentinelNullable(v)
-}
-
-// The refusal for a union holding a `Set<K>` and a boolean map of a key that shares its hash,
-// worded for a join or an annotation. A union spells the set as that map, so the box could not
-// tell which member it holds (D2673); any other value type is a member of its own. "" when
-// `members` has no such pair.
-export function setMapUnionClashMsg(members: i32[], isJoin: boolean): string {
-  const rec = setMapRecordClashMsg(members, isJoin)
-  if rec != "" { return rec }
-  let i = 0
-  while i < members.length {
-    const a = members[i]
-    if a >= 0 {
-      const at = tyAt(a)
-      if at is TyMap {
-        if at.mSet == 1 {
-          let j = 0
-          while j < members.length {
-            const b = members[j]
-            if b >= 0 {
-              const bt = tyAt(b)
-              if bt is TyMap {
-                if (
-                  bt.mSet == 0
-                  && setMapKeysShareRep(tyKeyOf(at), tyKeyOf(bt))
-                ) {
-                  if tyScalarBaseIs(tyValOf(bt), "boolean") {
-                    if isJoin {
-                      return "a Set and a boolean map do not join into one value yet: they share one representation, so `is` could not tell them apart — make every branch a Set, or every branch a map"
-                    }
-                    return "a union cannot hold both "
-                      + tyToStr(a)
-                      + " and "
-                      + tyToStr(b)
-                      + " yet: they share one representation, so `is` could not tell them apart — keep one of the two, or wrap each in a record with a discriminant field (`kind: \"set\"`)"
-                  }
-                }
-              }
-            }
-            j = j + 1
-          }
-        }
-      }
-    }
-    i = i + 1
-  }
-  return ""
-}
-
-// The same refusal one level down: two record arms with one field-name set whose field holds a
-// Set in one and a same-rep map in the other. The box keys an anonymous arm by that shared
-// spelling, so `is` could not tell them apart (D4056). "" when `members` has no such pair.
-function setMapRecordClashMsg(members: i32[], isJoin: boolean): string {
-  // Only a record holding a map, directly or through record fields, can clash; the pairs are
-  // asked among those alone, in the same order.
-  const ms: i32[] = []
-  for m in members {
-    if recHoldsMap(m, []) { ms.push(m) }
-  }
-  let i = 0
-  while i < ms.length {
-    let j = i + 1
-    while j < ms.length {
-      const f = setMapRecordClashField(ms[i], ms[j], isJoin)
-      if f != "" {
-        return "a union cannot hold both "
-          + tyToStr(ms[i])
-          + " and "
-          + tyToStr(ms[j])
-          + " yet: field `"
-          + f
-          + "` is a Set in one and a map in the other, which share one representation, so `is` could not tell them apart — rename the field in one arm"
-      }
-      j = j + 1
-    }
-    i = i + 1
-  }
-  return ""
-}
-
-// Whether `t` is a record with a field that is a map or such a record; a record already in
-// `seen` adds nothing.
-function recHoldsMap(t: i32, seen: i32[]): boolean {
-  if t < 0 || i32ListHas(seen, t) { return false }
-  const x = tyAt(t)
-  if !(x is TyObj) { return false }
-  seen.push(t)
-  for f in x.objFieldTypes {
-    if f >= 0 && fieldHoldsMap(f, seen) { return true }
-  }
-  return false
-}
-
-// Whether a record field typed `f` is a map, or a record `recHoldsMap` answers for.
-function fieldHoldsMap(f: i32, seen: i32[]): boolean {
-  const ft = tyAt(f)
-  return match ft {
-    TyMap => true
-    TyObj => recHoldsMap(f, seen)
-    TyPrim | TyArray | TyNullable | TyUnion | TyFunc | TyVar | TyLit | TyErr | TyNeg => false
-  }
-}
-
-// The first field of same-name records `a` and `b` whose two types clash as a Set and a map,
-// or "" when they are not two such records or a literal field tells them apart.
-function setMapRecordClashField(a: i32, b: i32, isJoin: boolean): string {
-  if a < 0 || b < 0 { return "" }
-  const at = tyAt(a)
-  const bt = tyAt(b)
-  if !(at is TyObj) || !(bt is TyObj) { return "" }
-  if !objSigSame(at, bt) || !objSigSame(bt, at) { return "" }
-  if objArmsDiscriminable(at, bt) { return "" }
-  let k = 0
-  while k < at.objFieldNames.length {
-    const pair = [at.objFieldTypes[k], objFieldType(bt, at.objFieldNames[k])]
-    if setMapUnionClashMsg(pair, isJoin) != "" { return at.objFieldNames[k] }
-    k = k + 1
-  }
-  return ""
 }
 
 // Whether one field's two types join without making a union of records: equal types, two

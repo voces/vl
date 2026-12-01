@@ -6349,6 +6349,32 @@ function numLitAt(n: NumLit, ix: i32, rep: i32): Opnd {
   return w
 }
 
+// A held map's `values()` copy is a list of its slot's rows, which no converter yet delivers at the
+// checked element type (D18109): every delivery that stores it at that type refuses with this.
+const HELD_COPY_WHY = "a held map's values() copy delivered where the checked element type is stored"
+
+// Whether `ix`, in frame `fnIx`, is a held map's `values()` copy: its receiver is the walk receiver
+// `forInMapRecv` keeps for a held map's head, which a plain map's copy has none of.
+function heldValuesCopyAt(ix: i32, fnIx: i32): boolean {
+  const u = unwrapParen(ix)
+  const e = if u >= 0 && u < P.nodes.length { nodeAt(u) } else { null }
+  if !(e is Call) || !isValuesCall(e) { return false }
+  const r = forInMapRecv(u, fnIx)
+  return r >= 0 && r != u
+}
+
+// Whether read `ix` of `n` (declaration `d`) is of a binding holding a held map's `values()` copy
+// from outside its own frame: a capture or a global, held at the checked type.
+function heldCopyReadApart(n: Ident, ix: i32, d: i32): boolean {
+  const dn = nodeAt(d)
+  if !(dn is LetDecl) || dn.letInit < 0 { return false }
+  const cap = captureSlotOf(n.identName, ibFnIx) >= 0
+  if !cap && localIndexOf(ibFnIx, ix) >= 0 { return false }
+  const pos = if cap { fnStmtsPosOf(ibFnIx) } else { -1 }
+  const fr = if pos >= 0 { parentBindingFrameArenaOf(pos, n.identName) } else { -1 }
+  return heldValuesCopyAt(dn.letInit, fr)
+}
+
 function identRead(b: i32[], n: Ident, ix: i32, rep: i32, cell: boolean): Opnd {
   const d = identDeclOf(ix)
   if d < 0 { return irBMiss("unresolved read") }
@@ -6367,6 +6393,7 @@ function identRead(b: i32[], n: Ident, ix: i32, rep: i32, cell: boolean): Opnd {
     const o: Opnd = { ov: pv }
     return o
   }
+  if heldCopyReadApart(n, ix, d) { return irBMiss(HELD_COPY_WHY) }
   if captureSlotOf(n.identName, ibFnIx) >= 0 {
     return captureRead(b, n, ix, rep)
   }
@@ -7441,7 +7468,7 @@ function narrowedLocalRead(
   // A list nothing ever writes is empty forever: read at another list rep, it is a fresh empty
   // list of that rep (D17972).
   if repNodeAt(ib.irVars[v].vRep) is RList && rep != ib.irVars[v].vRep {
-    const fr = unwrittenListFresh(b, ix, rep)
+    const fr = unwrittenListFresh(b, ix, rep, [])
     if fr != null { return fr }
   }
   // A record local laid out at a struct row (`irVarRow`), or a record list local held at its
@@ -10930,6 +10957,7 @@ function mapSet(b: i32[], recv: i32, key: i32, val: i32, ix: i32) {
   if ibMiss != "" { return 0 }
   const sh = mapRecvShapeOf(recv, ibFnIx)
   if sh == -3 { return skip("map store value type") }
+  if val >= 0 && heldValuesCopyAt(val, ibFnIx) { return skip(HELD_COPY_WHY) }
   const ka = mapKeyArmOf(recv, key, ibFnIx, sh)
   if ka != "plain" && ka != "i64" && ka != "atom" {
     return skip("map key " + ka)
@@ -11438,11 +11466,12 @@ function pushRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   // there after the value, so it is never staged, unless the value assigns that local.
   const atUse = (held || listOpRecvHeldPlan(pp.ppRecv, ibFnIx, ".push") >= 0)
     && !pushValueAssignsRecv(b, v, xAt)
-  const recv: PushRecv = if atUse || !stage { v } else { pushStage(b, v, ix, at, xAt, clear, cbx) }
+  const held1: boolean[] = [false]
+  const recv: PushRecv = if atUse || !stage { v } else { pushStage(b, v, ix, at, xAt, clear, cbx, m.memObj, held1) }
   if ibMiss != "" { return missRhsKept() }
   // An unstaged receiver is written at its use, above any valued `if` the value builds; a receiver
-  // holding its own branch is written whole before the value, as legacy writes it.
-  const atRest = recv is PStaged || pushRecvHeldAtRest(pp.ppRecv)
+  // holding its own branch, or staged as a temp, is written whole before the value.
+  const atRest = recv is PStaged || held1[0] || pushRecvHeldAtRest(pp.ppRecv)
   const readLate = !atRest && pushRecvReadAtUse(b, v, xAt)
   if (
     !atRest
@@ -11600,8 +11629,9 @@ function pushManyRhs(b: i32[], m: Member, ix: i32): Rhs {
 }
 
 // Push `ix`'s receiver `v` staged into its frame slot at `xAt`, before a valued `if` or boxed `??`
-// (`coal`) its value writes, as legacy stages it. Nothing may be live below it (`clear`); an `if`
-// in the receiver's nodes, or an in-place operand after it, is a miss (with `coal`, only a stage).
+// (`coal`) its value writes, as legacy stages it. Where that slot cannot hold it (something live
+// below it, a stage or stash in the value) the one lead rule stages it as a temp, and `held[0]` says
+// so (D18261). An `if` in the receiver's nodes is a miss.
 function pushStage(
   b: i32[],
   v: Opnd,
@@ -11610,21 +11640,23 @@ function pushStage(
   xAt: i32,
   clear: boolean,
   coal: boolean,
+  recvIx: i32,
+  held: boolean[],
 ): PushRecv {
-  if !clear { leadBelowFault("push stage after an operand") }
   let i = at
   while ibMiss == "" && i < xAt {
     const n = ib.irNodes[b[i]]
     if n is SCoalBox || n is SArmSite { irBMiss("push short-circuit receiver") }
     i = i + 1
   }
-  if (
-    ibMiss == ""
-    && (if coal { receiverStageFrom(b, xAt) } else { inPlaceFrom(b, xAt) })
-  ) {
-    leadBelowFault("push stage below a boxed coalesce")
-  }
   if ibMiss != "" { return v }
+  const below = if coal { receiverStageFrom(b, xAt) } else { inPlaceFrom(b, xAt) }
+  if !clear || below {
+    const lead: Opnd[] = [v]
+    if !stageLeadBelow(b, at, xAt, lead, recvIx) { return v }
+    held[0] = true
+    return lead[0]
+  }
   const one: i32[] = []
   irBNode(one, { efRhs: { rsgV: v, rsgAt: ix } }, -1, ibNoValue, ix)
   if ibMiss != "" || one.length != 1 { return v }
@@ -20139,8 +20171,10 @@ function forInStmtAt(
   const hv = if vals && n.fiVar2 == "" { holderRecordTy(n.fiDecl1, ibFnIx) } else { -1 }
   if hv >= 0 { er = repNodeOfTy(hv) }
   // A values walk over closures reads each at the closure rep the map stores it at.
-  const mvr = if vals && hv < 0 && repNodeAt(er) is RClosure { mapWalkValRep(if g >= 0 { irGlobalRepOf(ib, g) } else { lr }) } else { -1 }
-  if mvr >= 0 && repNodeAt(mvr) is RClosure { er = mvr }
+  // A held map's walk (`forInMapRecv`'s head) reads each value at the slot's rep, not the checked one's.
+  const held = vals && hv < 0 && mr != n.fiIter
+  const mvr = if vals && hv < 0 && (held || repNodeAt(er) is RClosure) { mapWalkValRep(if g >= 0 { irGlobalRepOf(ib, g) } else { lr }) } else { -1 }
+  if mvr >= 0 && (held || repNodeAt(mvr) is RClosure) { er = mvr }
   const keyRep = if mr >= 0 && !vals { er } else { -1 }
   if keyRep >= 0 && !mapKeyRep(keyRep) { return skip("for in map element rep") }
   if mr >= 0 && vals && er != repNodeOfTy(TY_I32) && repPrim(er) != "str" {
@@ -23414,11 +23448,16 @@ export function irConvert(
   }
   const rc = recFreshConvert(b, v, dst, dstTy, at, true)
   if rc != null { return rc }
-  // A name's or a field's read of an unwritten list; an element place's read has its own temp
-  // pending, which a fresh list built here would overtake.
+  // A read of an unwritten list: a name's or a field's builds nothing to keep, and an element or
+  // map value place's pending read is run first and dropped, so its bounds trap still stands.
   const an = nodeAt(unwrapParen(at))
-  if an is Ident || an is Member {
-    const fr = unwrittenListFresh(b, at, dst)
+  if an is Ident || an is Member || an is Index {
+    const fr = unwrittenListFresh(
+      b,
+      at,
+      dst,
+      if an is Index { [v] } else { [] },
+    )
     if fr != null { return fr }
   }
   const nv = neverValueInto(b, v, at, dst)
@@ -23436,14 +23475,20 @@ function letOfUnwrittenNarrowedRead(n: LetDecl, ix: i32, v: i32): boolean {
 
 // Read `at` at list rep `dst`, where the checker's fact says the row it is narrowed from is never
 // written (`unwrittenListReadRow`): an unwritten list is empty forever, so its narrowed read is a
-// fresh empty list of the narrowed type (D17972). Null for any other read.
-export function unwrittenListFresh(b: i32[], at: i32, dst: i32): Opnd | null {
+// fresh empty list of the narrowed type (D17972), after `read`, a place's built read, is dropped.
+// Null for any other read.
+export function unwrittenListFresh(
+  b: i32[],
+  at: i32,
+  dst: i32,
+  read: Opnd[],
+): Opnd | null {
   if unwrittenListReadRow(unwrapParen(at)) < 0 || !(repNodeAt(dst) is RList) {
     return null
   }
   const dstTy = repTyOf(dst)
   if dstTy < 0 { return null }
-  return irBLetTempTy(b, { lfrTy: dstTy }, at, dst, dstTy)
+  return irBLetTempTy(b, { lfrTy: dstTy, lfrRead: read }, at, dst, dstTy)
 }
 
 // Value `v` of node `at` at rep `dst` where `at` is typed `never`, else null. No value of it exists:

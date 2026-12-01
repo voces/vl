@@ -16,6 +16,7 @@ import { retagKeyFn } from "./check_retag_rows"
 import { cwIxCovers } from "./check_write_scan"
 
 import { decDigitsOf } from "./strutil"
+import { argOpenAt } from "./check_hole_links"
 import { parenPeelIx } from "./check_places"
 import { recHoleIdentityArg } from "./check_hole_identity"
 import { a20RetWalk } from "./check_nj_gate"
@@ -662,6 +663,83 @@ function elabCapLiveKey(): i32 {
 export function elabCapKeySet(k: i32) {
   elabCapKey = k
   return 0
+}
+
+// Per elaboration key, the positions of the un-annotated parameters its calls hand a collection the
+// default settled and nothing writes (`argOpenAt`): such a key is its own instance (D18217, D18218).
+let elabKeyOpenPos: {[i32]: i32[]} = Map()
+
+// Records that key `k`, built from a call's bind row, holds an unwritten collection at parameter
+// positions `pos` (none recorded: it holds none).
+export function elabKeyOpenSet(k: i32, pos: i32[]) {
+  if k < 0 { return 0 }
+  if pos.length > 0 || !elabKeyOpenPos.has(k) { elabKeyOpenPos[k] = pos }
+  return 0
+}
+
+// Appends to `names`/`tys` an open-argument entry per un-annotated parameter of `decl` whose argument
+// at call `call` is a collection the default settled and nothing writes (`argOpenAt`), so that call
+// keys an instance apart from one handed a written collection of the same type (D18217, D18218).
+// Answers the positions it added.
+export function openArgEntries(
+  call: i32,
+  decl: i32,
+  names: string[],
+  tys: i32[],
+): i32[] {
+  const out: i32[] = []
+  const f = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { nodeAt(0) }
+  if !(f is FuncDecl) { return out }
+  let i = 0
+  while i < f.fnParams.length {
+    const p = nodeAt(f.fnParams[i])
+    const hn = "?" + f.fnName + "." + i32ToStr(i)
+    const hj = strListIndexOf(names, hn)
+    const hb = if hj >= 0 && hj < tys.length { tys[hj] } else { -1 }
+    if p is Param && p.parType < 0 && hb >= 0 && argOpenAt(call, hn) {
+      names.push("~o." + i32ToStr(i))
+      tys.push(hb)
+      out.push(i)
+    }
+    i = i + 1
+  }
+  return out
+}
+
+// The parameter positions binding `names` holds open-argument entries at.
+export function openArgEntryPos(names: string[]): i32[] {
+  const out: i32[] = []
+  for nm in names {
+    if openArgEntryName(nm) {
+      let v = 0
+      let j = 3
+      while j < nm.length {
+        v = v * 10 + (nm.charCodeAt(j) - 48)
+        j = j + 1
+      }
+      out.push(v)
+    }
+  }
+  return out
+}
+
+// Whether binding name `nm` is an open-argument entry (`openArgEntries`).
+export function openArgEntryName(nm: string): boolean {
+  return nm.length > 3 && nm.slice(0, 3) == "~o."
+}
+
+// Whether the instance being re-checked holds an unwritten collection at parameter `pos`: 1 open,
+// 0 not, -1 when no instance is or a call's bind row did not build its key.
+export function elabCapParamOpen(pos: i32): i32 {
+  if (
+    pos < 0
+    || !elabCapLive()
+    || elabCapKey < 0
+    || !elabKeyOpenPos.has(elabCapKey)
+  ) {
+    return -1
+  }
+  return if i32ListHas(elabKeyOpenPos[elabCapKey] ?? [], pos) { 1 } else { 0 }
 }
 
 // The elaboration keys a call reaches with a type parameter left at the default: the instance's
@@ -6672,6 +6750,7 @@ export function checkElabCapStateReset() {
   elabCapDeadTests = 0
   elabCapIsPat = Map()
   elabCapIsTy = Map()
+  elabKeyOpenPos = Map()
   elabCapParamTried = Map()
   elabCapParamTy = Map()
   elabCapNarrowArm = Map()

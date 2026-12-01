@@ -59,9 +59,8 @@ non-search work dominate. Read it as a data point on generated-code performance.
   (std-api-reviewer).
 - **B6, collections.** Representation inference, under `repOf(ty)`: a never-grown list becomes a
   header-less fixed array (§VL.7).
-- **B6a, `Map` and `Set`.** Three gaps:
+- **B6a, `Map` and `Set`.** Two gaps:
   - a recursive nested-collection map value `{[string]: Tree[]}` hits an emit error;
-  - D2673: a `Set<K>` cannot be a union member;
   - an un-annotated `Map()` needs clean diagnostics.
 - **B6b.** Representation inference (with A9), std over primitives, and the naming and forcing
   surface, which the owner decides. `docs/guide/collections-design.md` owns the design.

@@ -420,3 +420,40 @@ Three local-only rows stay local:
   `tests/ci_seed_coverage_test.ts` fails any seed-backed test that CI runs nowhere.
 
 A new check is held to §1 from the day it lands: say which breakage it catches that nothing else does.
+
+## 6 · Matrix templates
+
+Every capability-matrix template (`scripts/capability-probes/matrix/*.matrix.vl`) is graded in CI,
+wherever the sweep runs: the `sweep` label, the merge queue, nightly. Coordinator ruling,
+2026-12-01. A template is written once to grade one capability across every delivery position, so a
+template no gate runs catches nothing. The map and set cells in D18260–D18262 were clause-1 cells
+of templates that no gate ran.
+
+**Design.**
+* `matrix` in `sweep.yml` runs `scripts/capability-matrix-shard.vl` in eight shards on the head
+  seed. Templates are split by a stable hash of their path, and each shard grades four at a time.
+  Runner CPU is not the scarce resource; the shared 4-core box is, so no shard runs there.
+* A full grade costs about 2.6 CPU-s a template. With 1,833 templates that is about 4,750 CPU-s,
+  about 600 CPU-s a shard.
+* `matrix-gate` passes only when all eight shards reported a summary, their template counts sum to
+  the head's template count, and no shard failed. It feeds `sweep-gate`.
+
+**The holdouts.** A red cell is a graded cell that is neither RUNS nor OWED. Every red cell must be
+held in `scripts/capability-probes/matrix-holdouts/<template>/<position>.<face>`, one file per cell,
+holding its verdict. Once that directory exists, a shard fails on any of these:
+* a red cell it does not hold;
+* a held cell that is no longer red: delete its file, so the list only shrinks;
+* a holdout whose template or cell is gone;
+* a template that did not grade;
+* a clause-1 holdout (SILENT, TRAP, WRONG, COMPILER FAULT or COMPILER TRAP) whose file names no filed
+  row on a `row: D<id>` line.
+
+A clause-1 cell is held, so the sweep stays green for other lanes, but it is held as an owned row:
+file the rows before its holdouts commit, one row per mechanism, found by ablation, not one per
+cell (coordinator ruling, 2026-12-01). A refusal the design owes is not a holdout: it takes an
+`// owed:` mark in its template, and only when the refusal names a contract (check-reject audit).
+
+Before the directory exists, a shard reports and passes. The first holdouts come from one
+`workflow_dispatch` of the sweep on master: every shard uploads its red cells as
+`matrix-holdouts-<shard>`, and those files are committed as they are. No one seeds them on the
+shared box, where a full grade costs about 80 CPU-min alone.

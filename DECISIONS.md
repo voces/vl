@@ -9100,13 +9100,10 @@ elements (`for x, i in s` pairs each element with its position, as a list does).
 index (`s[x]` is refused with a sentence naming `has`/`add`), no `get`/`set`, and no relation
 to `T[]` or `{[K]: V}`: neither is assignable to it and it is assignable to neither. It is
 invariant in its element. `Set()` and `Set<T>()` construct it, and it prints as `Set<T>` in
-hover and diagnostics. One union is refused for now: a `Set<K>` beside the boolean map
-`{[K]: boolean}`, because a union spells the set as that map and a union box could not tell them
-apart (D2673, which lifts the refusal). A map of any other value, `{[K]: i32}` and literal unions
-included, is a union arm of its own that D2493's box tag per member type tells apart (D18250
-narrowed the refusal to the boolean map, 2026-12-01). On master that
-union collapsed to one type, so `f(x: Set<string> | {[string]: boolean} | null)` called as
-`f(null)` ran and is now a check refusal: a loud runs→not-runs. `{[K]: boolean}` stays legal and means a plain map of booleans, built
+hover and diagnostics. A `Set<K>` and any map, `{[K]: boolean}` included, are two arms of a
+union: they may lower to one map struct, but D2493's box tag per member type tells them apart,
+and the twin registry no longer folds a set into its boolean map (D18250 and D2673, 2026-12-01,
+lifted the refusal this paragraph used to record). `{[K]: boolean}` stays legal and means a plain map of booleans, built
 by `Map()`, with one change: **`.add` is a Set method only** (owner ruling, 2026-09-25, after
 #3158's review counted zero call sites in the repo and every consumer). On a boolean-valued map
 it is refused with "`.add` is a `Set` method — use `m[k] = true`, or make it a `Set<K>`"; B6a had
@@ -14147,3 +14144,23 @@ hoist allocates nothing in a block with no named `function` statement, stays und
 **Ruled by** the owner, 2026-12-01: (B), hoisting. It supersedes the owner's ruling (A) of
 2026-10-04 on [D3608](docs/internals/inventory/D3608.md), under which a block-local `function` was
 in scope from its declaration on.
+
+## A walk of a held map's head reads a clone; its `values()` copy is not typed at the slot's rep (coordinator ruling, 2026-12-01) — D18109, D18110, D18111
+
+**The rule.** A `for` over a held map's `keys()` or `values()` head walks the map at its slot's rep,
+over a fresh map struct whose entry arrays are copies (`emitMapWalkClone`). A held map is one whose
+value slot stores at another type than the checked value, a wider record (D16957) or a bundle's
+record (D17582). One clone routine serves both held kinds, global and local, so the walk sees the
+entries the map held when it began, as an unheld map's copied head does. A held map's `values()`
+copy used as a value is still built at the slot's row (D18109). Where that copy would be stored at
+the checked element type (a map value, or a binding a closure or a function reads from another
+frame), the compiler refuses with one sentence naming the contract. It does not run unconverted.
+
+**Why.** Typing the copy at the slot's rep would put a type the checker never gave into every
+consumer, and a per-position converter is the row converter FNREP owns. The clone needs neither:
+the walk already reads the slot's rep through its own variable. The price is one O(n) copy per walk
+of a held map, measured on 20,000 entries at +0.58% program fuel for a bundle map and -1.6% for a
+record map, whose clone is cheaper than the list copy it replaces.
+
+**Ruled by** the coordinator on lane COV-CALL's D18110 re-grade, choosing the clone (s1) over the
+slot-rep typing and a converter. The owner may overrule.
