@@ -1,4 +1,5 @@
 import {
+  deadElseVac,
   narPinOpensOf,
   noteSettledRow,
   openUnionRows,
@@ -481,6 +482,7 @@ import {
 import {
   elabCapLive,
   elabCapNarrowNote,
+  elabCapNote,
   elabFnLetMembers,
   elabFnWriteTy,
   letCopySourceOf,
@@ -1341,13 +1343,23 @@ export function settleOpenUnionRows() {
       vacStayedRows.push(vacIsRow[i])
     }
     const chk = isPatTyIxOf(vacIsNode[i])
-    vacArmsSettle(
-      vacIsNode[i],
-      vac || chk < 0 || !tyTestApart(vacIsRow[i], chk),
-    )
+    const apart = chk >= 0
+      && writtenApartFromDefault(vacIsRow[i])
+      && tyTestApart(vacIsRow[i], chk)
+    vacArmsSettle(vacIsNode[i], vac || !apart)
     i = i + 1
   }
   return 0
+}
+
+// Whether list row `r` settled at an element other than the unbound default: only a write fixes a
+// row there, so its `is` answers by it. A row at the default may be one the default settled through
+// a link (`const u = v`), which `listElemUnbound` can read as written; it stays vacuous (D18171).
+function writtenApartFromDefault(r: i32): boolean {
+  if r < 0 || r >= T.tys.length { return false }
+  const t = tyAt(r)
+  if !(t is TyArray) { return false }
+  return !tySame(tyElemOf(t), unboundDefaultTy())
 }
 
 // Settles vacuous test `test` and the arms its `if` deferred: when its row matches, the arm a
@@ -5596,8 +5608,7 @@ function collectThenNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
         ) {
           const nn = nonNullNarrowTy(isCur)
           if nn >= 0 && nn != isCur { pushNarrowFact(isPl, nn, places, tys) }
-          // An instance keeps the arm its template's test narrowed the name to (D18132).
-          if recIsFitsAcrossTags(isCur, tIdx) && !elabCapLive() {
+          if recIsFitsAcrossTags(isCur, tIdx) {
             recFieldReadFacts(isPl, isCur, tIdx, places, tys, true)
           }
           // A list that keeps its storage still narrows its element reads (ruling (c), D4928).
@@ -5821,10 +5832,9 @@ function isTestMemberAnswer(m: i32, t: i32, depth: i32): i32 {
 }
 
 // Why each else-narrow collected since the last `deadElseMark` leaves its arm nothing: the
-// operand's spelling and closed type, for the arm's dead-test warning (D16006). `deadElseVac` is
-// the vacuous `is` node whose settled row decides it, or -1 for a reason that holds now.
+// operand's spelling and closed type, for the arm's dead-test warning (D16006). `deadElseVac`
+// (`check_hole_links.vl`) is the vacuous `is` node whose settled row decides each, or -1.
 let deadElseWhy: string[] = []
-let deadElseVac: i32[] = []
 
 function deadElseNote(objIx: i32, cur: i32, vac: i32) {
   const name = narRowText(objIx)
@@ -6123,7 +6133,10 @@ export function identNotePlace(ix: i32) {
 // Each projection of the place `ix`, recorded at the type the read-only place walk gives it,
 // which is the type a check of that node would record.
 function placeRecvTysNote(ix: i32) {
-  if inferQuiet || ix < 0 || ix >= nodeTyIx.length { return 0 }
+  // An instance's re-check is quiet, and records its reads in its own bank (`placeTyNote`).
+  if (inferQuiet && !elabCapLive()) || ix < 0 || ix >= nodeTyIx.length {
+    return 0
+  }
   const n = nodeAt(ix)
   if n is Member { return placeRecvTyStep(ix, n.memObj) }
   if n is OptMember { return placeRecvTyStep(ix, n.omObj) }
@@ -6148,8 +6161,13 @@ function placeTyNote(ix: i32) {
   const noPlaces: i32[] = []
   const noTys: i32[] = []
   const t = placeCurTy(ix, noPlaces, noTys)
-  if t >= 0 { nodeTySet(ix, widenLitTy(t)) }
-  if t >= 0 { noteNarrowedRead(ix, t) }
+  if t < 0 { return 0 }
+  if elabCapLive() {
+    elabCapNote(ix, widenLitTy(t))
+  } else {
+    nodeTySet(ix, widenLitTy(t))
+  }
+  noteNarrowedRead(ix, t)
   return 0
 }
 

@@ -290,6 +290,7 @@ import {
   fnSetFitsUnionArms,
   fnUnionArmAmbiguous,
   freshMapAtDstStorage,
+  joinConvertsAfter,
   listFieldWidenDst,
   listLitExactArm,
   listLitExactMember,
@@ -308,6 +309,7 @@ import {
   recordCopySafe,
   recordCtxTy,
   recordListCopy,
+  recordMapRetagTails,
   recordMapUnbox,
   recordRecCopy,
   recordRepTyAdopt,
@@ -2386,8 +2388,9 @@ function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   }
   // A store delivered where its target's own type is wanted hands over what it stored (D3785).
   if asgStoredAt(srcExpr, dstTy) { return true }
-  // A value already of its destination's type holds its literals at that width.
-  if srcTy != dstTy {
+  // A value already of its destination's type holds its literals at that width; a join converted
+  // once after it holds them at its own (D18192).
+  if srcTy != dstTy && !joinConvertsAfter(srcExpr, dstTy) {
     if numLitReadopt(srcExpr, srcTy, dstTy) { return true }
     numLitAdoptDeep(srcExpr, dstTy)
   }
@@ -2428,6 +2431,7 @@ function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   // stays at its own type. Writes only `nodeRepTyIx`.
   const rtStamp = stampsStand()
     && srcExpr >= 0
+    && !joinConvertsAfter(srcExpr, dstTy)
     && (tyReachesEmptyHole(srcTy)
     || tyReachesUnion(dstTy)
     || litAtDstStorage(srcExpr, dstTy)
@@ -2544,6 +2548,17 @@ function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
       } else if tyAt(srcTy) is TyObj || tyAt(srcTy) is TyArray {
         recOwnPend(srcExpr, srcTy)
         recPendHeldInit(srcExpr, srcTy)
+      }
+    } else if (
+      elabCapLive()
+      && srcExpr >= 0
+      && mapDeliveryMayRecord(srcExpr, srcTy, dstTy)
+    ) {
+      // An instance's own widen and map rows, which its build reads at its key (D18185).
+      recordWidenRetagTails(srcExpr, dstTy)
+      const dn = nonNullTy(dstTy)
+      if dn >= 0 && dn < T.tys.length && tyAt(dn) is TyUnion {
+        recordMapRetagTails(srcExpr, dn, 8)
       }
     }
     return true
