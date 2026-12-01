@@ -17,7 +17,7 @@ export const AXES = {
   members: ["one", "two", "mixed2", "mixed3", "same"],
   kind: ["hole", "generic", "closed", "lambda", "capture", "encl"],
   write: ["none", "direct", "closure", "nested", "twoclos", "after", "value", "pushbound", "pushcap", "pushlit", "pushnamed", "idxbound", "fieldbound"],
-  delivery: ["call", "bind", "index", "forin", "field", "fields2", "nested", "map", "ret", "handed", "nullable", "accum"],
+  delivery: ["call", "bind", "index", "forin", "field", "fields2", "nested", "map", "ret", "handed", "nullable", "accum", "hpush", "hset", "hfield", "hcall", "hsetd"],
   consumer: ["sig1", "sig2", "inert"],
   frame: ["top", "fn", "fn2"],
 } as const;
@@ -49,6 +49,14 @@ const LIB = [
   "function hcall(f, x) { return f(x) }",
   "function mk(g) { return (x: i32) => g(x) }",
 ];
+// The helpers a handed-holder delivery hands its holder to, each with un-annotated parameters so
+// the store or call is decided at the call's own types. Only that delivery's programs carry them.
+const HANDED_LIB: Record<string, string[]> = {
+  hpush: ["function putL(xs, g) { xs.push(g) }"],
+  hset: ["function putM(m, g) { m.set(\"b\", g) }"],
+  hfield: ["function putF(r, g) { r.f = g }"],
+  hcall: ["function callL(xs, x) { return xs[0](x) }"],
+};
 // A kind is legal at f64 only if every member of it is.
 const AT_F64: Record<Kind, boolean> = {
   hole: true,
@@ -99,6 +107,8 @@ export function legal(t: Tuple): boolean {
   // the list writes, a record for the field write.
   if (SLOT_LIST.has(t.write) && t.holder !== "elem") return false;
   if (t.write === "fieldbound" && t.holder !== "field") return false;
+  // The direct set takes the holder as `run`'s own parameter, beside the map it sets into.
+  if (t.delivery === "hsetd" && t.holder !== "param") return false;
   // An inert consumer reads nothing, so where it would read is not an axis.
   if (t.consumer === "inert" && t.delivery !== "call") return false;
   // An annotated destination carries one signature, so it cannot be read at two.
@@ -138,6 +148,13 @@ function deliver(t: Tuple, h: string, ind: string, fresh: () => string): string[
         break;
       }
       case "accum": out.push(`${ind}let ${v} = ${zero}`, `${ind}${v} = ${v} + ${h}(${x})`, `${ind}print(${v})`); break;
+      // The holder is handed to a helper that stores the member into it, or calls through it.
+      case "hpush": out.push(`${ind}const ${v} = [${h}]`, `${ind}putL(${v}, ${h})`, `${ind}print(${v}[1](${x}))`); break;
+      case "hset": out.push(`${ind}const ${v} = Map()`, `${ind}${v}["a"] = ${h}`, `${ind}putM(${v}, ${h})`, `${ind}for k, f in ${v} { print(f(${x})) }`); break;
+      case "hfield": out.push(`${ind}const ${v} = { f: ${h} }`, `${ind}putF(${v}, ${h})`, `${ind}print(${v}.f(${x}))`); break;
+      case "hcall": out.push(`${ind}const ${v} = [${h}]`, `${ind}print(callL(${v}, ${x}))`); break;
+      // The frame's own map parameter `m` takes the holder by a direct `.set` (D18122's shape).
+      case "hsetd": out.push(`${ind}m.set("b", ${h})`, `${ind}for k, f in m { print(f(${x})) }`); break;
     }
   }
   return out;
@@ -201,7 +218,7 @@ export function program(t: Tuple, path: Path = []): string {
   let n = 0;
   const fresh = () => `v${n++}`;
   const body: string[] = [];
-  const top: string[] = [`// ${tupleName(t)}`, ...LIB, "const kc = 5"];
+  const top: string[] = [`// ${tupleName(t)}`, ...LIB, ...(HANDED_LIB[t.delivery] ?? []), "const kc = 5"];
   const ms = membersOf(t);
   // `inner` is the frame's indentation; the holder is `h` throughout.
   const block = (ind: string): string[] => {
@@ -215,7 +232,13 @@ export function program(t: Tuple, path: Path = []): string {
       // A field or element holder is the one-step path; a composed one is longer.
       const steps: Path = path.length > 0 ? path : t.holder === "field" ? ["f"] : t.holder === "elem" ? ["i"] : [];
       const head = t.holder === "copy" ? ["  let h = a"] : steps.length > 0 ? [`  let h = ${pathRead(steps)}`] : [];
-      body.push(`function run(${p}) {`, ...head, ...block("  "), "}");
+      // The direct-set delivery hands `run` a map of its own per call, seeded with that call's member.
+      const direct = t.delivery === "hsetd";
+      body.push(`function run(${p}${direct ? ", m" : ""}) {`, ...head, ...block("  "), "}");
+      if (direct) {
+        ms.forEach((m, i) => body.push(`const m${i} = Map()`, `m${i}["a"] = ${m}`, `run(${m}, m${i})`));
+        break;
+      }
       for (const m of ms) body.push(`run(${steps.length > 0 ? pathArg(steps, m) : m})`);
       break;
     }
@@ -269,6 +292,17 @@ export function allTuples(): Tuple[] {
   return (acc as Tuple[]).filter(legal);
 }
 
+// The default set: the cover of the deliveries that hand the holder to nobody, unchanged by the
+// handed-holder axis, then a cover of that axis alone, so adding it moves no existing cell.
+const HANDED = new Set<string>(Object.keys(HANDED_LIB));
+export function pairwiseSet(all: Tuple[]): Tuple[] {
+  return [
+    ...pairwise(all.filter((t) => !HANDED.has(t.delivery) && t.delivery !== "hsetd")),
+    ...pairwise(all.filter((t) => HANDED.has(t.delivery))),
+    ...pairwise(all.filter((t) => t.delivery === "hsetd")),
+  ];
+}
+
 // Greedy pairwise cover: each step takes, from a sample of legal tuples, the one covering the most
 // pairs not yet covered, until every pair some legal tuple has is covered. Deterministic.
 export function pairwise(legalSet: Tuple[]): Tuple[] {
@@ -311,7 +345,7 @@ if (import.meta.main) {
   const flag = (n: string, d: string) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : d; };
   const set = flag("--set", "pairwise");
   const all = allTuples();
-  const tuples = set === "all" ? all : set === "pairwise" ? pairwise(all) : set === "none" ? [] : (() => { throw new Error(`--set: want pairwise|all|none, got ${set}`); })();
+  const tuples = set === "all" ? all : set === "pairwise" ? pairwiseSet(all) : set === "none" ? [] : (() => { throw new Error(`--set: want pairwise|all|none, got ${set}`); })();
   const compose = Number(flag("--compose", "0"));
   const seed = Number(flag("--seed", "1"));
   if (args.includes("--list")) {

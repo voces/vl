@@ -66,9 +66,24 @@ export function lex(src: string): Tok[] {
       let buf = "";
       i++;
       while (i < src.length && src[i] !== '"') {
-        if (src[i] === "\n") throw new Unsupported("multi-line string");
+        // L7.1: a raw line break is part of the string; the lexer still counts the line.
+        if (src[i] === "\n") { buf += "\n"; i++; line++; lineAt = i; continue; }
         if (src[i] === "\\") {
           const e = src[i + 1];
+          // L7.1: `\` before a line break removes the break and the next line's leading whitespace.
+          if (e === "\n" || (e === "\r" && src[i + 2] === "\n")) {
+            i += e === "\n" ? 2 : 3;
+            line++;
+            lineAt = i;
+            while (src[i] === " " || src[i] === "\t") i++;
+            continue;
+          }
+          // L7.2: `\xHH` is the one code point U+00HH, as the compiler's lexer counts it.
+          if (e === "x" && /^[0-9a-fA-F]{2}$/.test(src.slice(i + 2, i + 4))) {
+            buf += String.fromCharCode(parseInt(src.slice(i + 2, i + 4), 16));
+            i += 4;
+            continue;
+          }
           if (e === "{") {
             let depth = 1, j = i + 2;
             while (j < src.length && depth > 0) {
@@ -112,6 +127,7 @@ export function lex(src: string): Tok[] {
       let ch: string;
       if (body.startsWith("\\u{")) ch = String.fromCodePoint(parseInt(body.slice(3, -1), 16));
       else if (/^\\u[0-9a-fA-F]{4}$/.test(body)) ch = String.fromCharCode(parseInt(body.slice(2), 16));
+      else if (/^\\x[0-9a-fA-F]{2}$/.test(body)) ch = String.fromCharCode(parseInt(body.slice(2), 16));
       else if (body.length === 2 && body[0] === "\\" && body[1] in simple) ch = simple[body[1]];
       else ch = body;
       if (j < 0 || [...ch].length !== 1 || body.includes("\n")) throw new Unsupported("char literal");
@@ -475,6 +491,19 @@ export class Parser {
         this.eat("readonly");
         const name = this.ident();
         const opt = this.eat("?");
+        // A method member `f(a: A): R` is a field of function type (a bound's witness, T9.2).
+        if (this.eat("(")) {
+          const params: Ty[] = [];
+          while (!this.eat(")")) {
+            if (this.peek().k === "id" && this.at(":", 1)) this.i += 2;
+            params.push(this.ty());
+            this.eat(",");
+          }
+          this.want(":");
+          fields.push({ name, ty: { k: "fn", params, ret: this.ty() }, opt });
+          if (!this.eat(",")) this.eat(";");
+          continue;
+        }
         this.want(":");
         fields.push({ name, ty: this.ty(), opt });
         if (!this.eat(",")) this.eat(";");
@@ -486,9 +515,16 @@ export class Parser {
     if (name === "true" || name === "false") return { k: "lit", v: name === "true" };
     // A `readonly` type is its type, marked: a store of a typed list into a readonly list place
     // converts a copy, and of a fresh literal makes a live view (D2398, D2411).
-    if (name === "readonly") { const t = this.tyPostfix(); return t.k === "list" ? { ...t, ro: true } : t; }
+    // `readonly` is contextual: with no type after it, it is a type's name (`type readonly = ..`).
+    const tyAfter = this.peek().k === "id" || this.at("(") || this.at("{") || this.at("[");
+    if (name === "readonly" && tyAfter) { const t = this.tyPostfix(); return t.k === "list" ? { ...t, ro: true } : t; }
     const args: Ty[] = [];
-    if (this.at("<") && !this.peek().nl) {
+    // A builtin scalar takes no type arguments: `x as f64 < y` is a comparison.
+    // Type arguments open with a type: `d as Meters < 2.5` is a comparison.
+    const a1 = this.peek(1);
+    const argStart = a1.k === "id" || a1.k === "str" || ["(", "{", "["].includes(a1.v) ||
+      (a1.k === "int" && [">", "|", ","].includes(this.peek(2).v));
+    if (this.at("<") && !this.peek().nl && !BUILTIN_SCALARS.has(name) && argStart) {
       this.i++;
       for (;;) {
         // `>>` closes this list and the one around it: split it before testing for the close
@@ -635,15 +671,20 @@ export class Parser {
   }
 
   looksLikeTypeArgs(): boolean {
-    let j = this.i + 1, depth = 1;
+    let j = this.i + 1, depth = 1, parens = 0;
     while (j < this.t.length && depth > 0) {
       const t = this.t[j];
+      // A `)` closing a paren opened before the `<` ends the scan: `two((a < b), c > (a))`.
+      if (t.k === "p" && t.v === "(") parens++;
+      else if (t.k === "p" && t.v === ")" && --parens < 0) return false;
       if (t.k === "p" && t.v === "<") depth++;
       else if (t.k === "p" && t.v === ">") depth--;
       // nested arguments close together: `f<Set<i32>>(x)`
       else if (t.k === "p" && (t.v === ">>" || t.v === ">>>")) { depth -= t.v.length; if (depth < 0) return false; }
       // a function type (`(a: i32) => i32`) is a type argument too (D18032)
       else if (t.k === "p" && !["[", "]", "|", ",", "{", "}", ":", "(", ")", "=>"].includes(t.v)) return false;
+      // A statement keyword is past the end of any type: `off < 0 { .. } if n > (..)` is a compare.
+      else if (t.k === "id" && STMT_KEYWORDS.has(t.v)) return false;
       j++;
     }
     return this.t[j]?.v === "(";
@@ -800,7 +841,8 @@ export class Parser {
           const name = this.peek().k === "id" ? this.ident() : "<fn>";
           return { k: "lambda", fn: this.fnDecl(name) };
         }
-        case "await": case "new": case "this": case "typeof": case "yield":
+        // `new` is contextual: a binding may be named `new` (only `type T = new ..` uses it).
+        case "await": case "this": case "typeof": case "yield":
           throw new Unsupported(t.v);
       }
       if (this.at("=>", 1)) {
@@ -816,6 +858,9 @@ export class Parser {
     throw new Unsupported(`parse: unexpected ${t.v || t.k} at line ${t.line}`);
   }
 }
+
+const BUILTIN_SCALARS = new Set(["i32", "i64", "f32", "f64", "u8", "i8", "u16", "i16", "boolean", "string"]);
+const STMT_KEYWORDS = new Set(["if", "else", "while", "for", "return", "const", "let", "match", "break", "continue"]);
 
 export function parse(src: string): Stmt[] {
   return new Parser(lex(src)).program();
