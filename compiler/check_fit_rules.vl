@@ -8758,12 +8758,51 @@ function nestedRootReadOnlyHere(cx: i32): boolean {
   return true
 }
 
-// Whether delivery `cx` is a value join (`if`, `match`, `??`), whose tails no view is built over
-// yet (D18192).
+// Whether delivery `cx` is a value join: an `if`, `match` or `??`.
 function deliveryJoins(cx: i32): boolean {
   const n = nodeAt(parenPeelIx(cx))
   if n is BinExpr { return n.binOp == "??" }
   return n is IfStmt || n is MatchExpr
+}
+
+// Whether join `x` delivered into `dst` converts its list once, after the join, at the join node:
+// its own list reads its elements differently and some tail is not a literal, so a literal tail is
+// built at the join's type, not stamped at the destination's (D18192).
+export function joinConvertsAfter(x: i32, dst: i32): boolean {
+  if x < 0 || !deliveryJoins(x) { return false }
+  // A union destination boxes each tail of an `if` or `match`, so each tail converts before its
+  // box (D18139); a `??` is boxed whole, after it.
+  const jt = nodeTyOf(x)
+  const dn = nonNulTyOf(dst)
+  const arm = nonNulTyOf(listArmAt(jt, dn))
+  if arm != dn && !(nodeAt(parenPeelIx(x)) is BinExpr) { return false }
+  if !listTysElemDiffer(jt, arm) { return false }
+  const tails: i32[] = []
+  joinTailsOf(x, tails)
+  for t in tails {
+    if !freshLitValue(t) { return true }
+  }
+  return false
+}
+
+// The tails of value join `x` into `out`, through nested joins, `??` taking both operands.
+function joinTailsOf(x: i32, out: i32[]) {
+  const p = parenPeelIx(x)
+  if p < 0 || p >= P.nodes.length { return 0 }
+  const n = nodeAt(p)
+  if n is BinExpr && n.binOp == "??" {
+    joinTailsOf(n.binLeft, out)
+    joinTailsOf(n.binRight, out)
+    return 0
+  }
+  if !(n is IfStmt) && !(n is MatchExpr) {
+    out.push(p)
+    return 0
+  }
+  for l in valueTailLeaves(p) {
+    if parenPeelIx(l) == p { out.push(p) } else { joinTailsOf(l, out) }
+  }
+  return 0
 }
 
 // A list pair other than a literal: the nested pair first, so an object pair keeps its precise
@@ -8804,9 +8843,9 @@ function objShapeListElemAdapts(
           noteScalarView(tyElemOf(s), tyElemOf(d))
         }
         return false
-      } else if !deliveryJoins(cx) {
-        // A value with no named root, a call's result, may alias a list written later, so it is
-        // delivered as the view, which reads through (D18190).
+      } else {
+        // A value with no named root, a call's result or a join, may alias a list written later,
+        // so it is delivered as the view, which reads through (D18190, D18192).
         noteScalarView(tyElemOf(s), tyElemOf(d))
         return false
       }
@@ -9801,6 +9840,11 @@ function copyAtLeaves(
     return 0
   }
   const dt = tyAt(dst)
+  // A join whose own list converts as a whole is converted once, after it (D18192).
+  if kind == "list" && joinConvertsAfter(srcExpr, dst) {
+    copyAtLeaf(srcExpr, srcTy, dst, kind)
+    return 0
+  }
   for lf in valueTailLeaves(srcExpr) {
     if lf < 0 { continue }
     const ln = nodeAt(parenPeelIx(lf))

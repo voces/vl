@@ -103,6 +103,9 @@ import {
   retNaturalErr,
   retNaturalErrSet,
   retNaturalSet,
+  settleCell,
+  settleCellSet,
+  settledMemo,
 } from "./check_core_state"
 import { crStmtEnter } from "./check_cr_walk"
 import { noteRetCstr } from "./check_cstr_rows"
@@ -183,8 +186,11 @@ import {
   inferRetLogSeed,
   inferRetLogTy,
   inferStack,
+  inferTentative,
+  inferTentativeTake,
   onInferStack,
 } from "./check_infer_rows"
+import { inferCycleMembers } from "./check_infer_groups"
 import { finishInferredReturn } from "./check_inferred_return"
 import {
   braceNameTail,
@@ -252,12 +258,18 @@ import {
   tErrWant,
 } from "./check_relate_core"
 import {
+  RB_RETURNS,
   RB_SOLVE,
   quietRunDrop,
   quietRunEnd,
   quietRunOpen,
 } from "./check_rollback"
-import { declareDecl, scopeHideEnter, scopeHideLeave } from "./check_scopes"
+import {
+  declDepthOf,
+  declareDecl,
+  scopeHideEnter,
+  scopeHideLeave,
+} from "./check_scopes"
 import {
   inDeadArm,
   isValBindLambda,
@@ -265,6 +277,7 @@ import {
   noteValBindLambda,
   noteVoidCtxLambda,
   recordTestWarning,
+  resetReturnPending,
 } from "./check_side_rows"
 import { symEnabled } from "./check_state"
 import {
@@ -613,8 +626,11 @@ export function checkFuncDeclNode(n: FuncDecl, fnIx: i32) {
     // A top-level declaration sees the module frame whoever asks for it: pass 2, or a caller's
     // body inferring it on demand (D5650).
     let hid = -1
-    if (fnDeclIx[n.fnName] ?? -1) == fnIx { hid = scopeHideEnter() }
+    const isTop = (fnDeclIx[n.fnName] ?? -1) == fnIx
+    if isTop { hid = scopeHideEnter() }
+    if n.fnRet < 0 { settleBefore(n, fnIx, !isTop) }
     r = checkFuncDeclNodeReal(n, fnIx)
+    if !isTop && n.fnRet < 0 { settledMemoCheck(fnIx) }
     if hid >= 0 { scopeHideLeave(hid) }
     if T.diags.length > wsDiags { wsBodyErr[fnIx] = true }
   } else {
@@ -624,6 +640,105 @@ export function checkFuncDeclNode(n: FuncDecl, fnIx: i32) {
   }
   lpBaseSet(lpSaved)
   return r
+}
+
+function settledMemoOf(fnIx: i32): i32 {
+  const m = settledMemo[fnIx] ?? -1
+  return if m >= 0 { m } else { -2 }
+}
+
+// The binding-group return fixpoint, run quietly. Every member of `cyc` settles
+// (`settleOne`); at top level the members a cycle break left tentative are then reset and
+// settled again until a round leaves no fewer of them, at most 2000 rounds. A nested
+// declaration (`nested`, the one member of `cyc`) has no tentative round.
+export function inferGroupFixpoint(cyc: i32[], nested: boolean) {
+  for f in cyc { settleOne(f, nested) }
+  if nested { return 0 }
+  let moving = true
+  let rounds = 0
+  while moving && rounds < 2000 {
+    rounds = rounds + 1
+    const work = inferTentativeTake()
+    for w in work { resetReturnPending(w) }
+    for w in work {
+      const dIx = fnDeclIx[w] ?? -1
+      if dIx >= 0 { settleOne(dIx, false) }
+    }
+    if inferTentative.length >= work.length { moving = false }
+  }
+  return 0
+}
+
+// Infers declaration `dIx`'s return, then re-infers it against the return the last round left
+// until a round's self-calls read the return it produced, none read it, the return stops
+// moving, or it is open on a hole (a call site decides that one); at most 2000 rounds. A
+// top-level declaration whose return is already resolved is left alone.
+function settleOne(dIx: i32, nested: boolean) {
+  const dn = nodeAt(dIx)
+  if !(dn is FuncDecl) { return 0 }
+  if !nested && settledRetOf(dIx, false) != -2 { return 0 }
+  const saved = settleCell
+  let going = true
+  let rounds = 0
+  let last = -2
+  while going && rounds < 2000 {
+    rounds = rounds + 1
+    settleCellSet({ fnIx: dIx, read: -1 })
+    if nested {
+      checkFuncDeclNodeReal(dn, dIx)
+    } else {
+      checkFuncDeclNode(dn, dIx)
+    }
+    const now = settledRetOf(dIx, nested)
+    const read = settleCell.read
+    const moved = now != last && (now < 0 || last < 0 || !tySame(now, last))
+    const open = now >= 0 && tyHasHole(now)
+    going = moved
+      && !open
+      && (read == -3 || (read >= 0 && (now < 0 || !tySame(read, now))))
+    last = now
+    if !going && nested && !open && now >= 0 { settledMemo[dIx] = now }
+  }
+  settleCellSet(saved)
+  return 0
+}
+
+// The return declaration `dIx` holds now: a top-level one's hoisted return, a nested one's
+// binding at its own depth (`nestedSettledRet`); `-2` while pending.
+function settledRetOf(dIx: i32, nested: boolean): i32 {
+  if nested { return nestedSettledRet(dIx) }
+  const h = declTyOf(dIx)
+  if h < 0 || h >= T.tys.length { return -2 }
+  const ht = tyAt(h)
+  if ht is TyFunc { return ht.fnRet }
+  return -2
+}
+
+// Drops `fnIx`'s converged return once a check of its body inferred another, so the next
+// check settles it again rather than binding a stale return.
+function settledMemoCheck(fnIx: i32) {
+  const m = settledMemoOf(fnIx)
+  if m < 0 { return 0 }
+  const now = nestedSettledRet(fnIx)
+  if now != m && (now < 0 || !tySame(now, m)) { settledMemo[fnIx] = -1 }
+  return 0
+}
+
+// A declaration on a cycle of its own mentions settles its return quietly before its body
+// is checked, whoever reaches it first: a top-level one still pending (a call checked before
+// the pre-pass, D18163), and a nested one at every check (D1968).
+function settleBefore(n: FuncDecl, fnIx: i32, nested: boolean) {
+  if settleCell.fnIx == fnIx { return 0 }
+  if !nested && settledRetOf(fnIx, false) != -2 { return 0 }
+  if nested && settledMemoOf(fnIx) >= 0 { return 0 }
+  if !fnDeclRetMode(n, fnIx).inferring { return 0 }
+  if onInferStack(fnDeclInferKey(n, fnIx)) { return 0 }
+  if inferCycleMembers([fnIx]).length == 0 { return 0 }
+  const run = quietRunOpen()
+  settleOne(fnIx, nested)
+  quietRunEnd(run)
+  quietRunDrop(run, RB_RETURNS, "settleBefore")
+  return 0
 }
 
 function checkFuncDeclNodeReal(n: FuncDecl, fnIx: i32) {
@@ -1091,7 +1206,7 @@ function fnDeclAlreadyInferred(
     // forces a fresh re-inference). The PARAMETER-solve probe never takes the memo:
     // it needs the body walked for the flow constraints, not the return.
     const hoisted = declTyOf(fnIx)
-    if hoisted >= 0 {
+    if hoisted >= 0 && settleCell.fnIx != fnIx {
       if (fnDeclIx[n.fnName] ?? -1) >= 0 {
         const ht = tyAt(hoisted)
         if ht is TyFunc {
@@ -1246,9 +1361,21 @@ function fnDeclResolveRet(
   } else if n.fnName != "" && (fnDeclIx[n.fnName] ?? -1) != fnIx {
     // A nested named function binds its pending signature before its body, as the top-level
     // hoist does, so a self-call resolves and `finishInferredReturn` patches this binding.
-    declareDecl(fnIx, n.fnName, mkFuncTy(paramTys, -2))
+    declareDecl(fnIx, n.fnName, mkFuncTy(paramTys, nestedSettledRet(fnIx)))
   }
   return ret
+}
+
+// The return a nested declaration's self-call reads: the one an earlier check of `fnIx` in
+// this scope settled, as a top-level function's pass 2 reads its pre-pass return, else the one
+// its settle converged on (`settledMemo`), else `-2`.
+function nestedSettledRet(fnIx: i32): i32 {
+  if declDepthOf(fnIx) != T.frames.length - 1 { return settledMemoOf(fnIx) }
+  const b = declTyOf(fnIx)
+  if b < 0 || b >= T.tys.length { return -2 }
+  const bt = tyAt(b)
+  if bt is TyFunc && bt.fnRet >= 0 { return bt.fnRet }
+  return -2
 }
 
 // Enters the body of declaration `fnIx`: its closure-capture frame, a fresh scope sharing the
