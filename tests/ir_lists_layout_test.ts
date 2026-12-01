@@ -12,7 +12,7 @@ const ROOT = new URL("../", import.meta.url).pathname;
 const ARM_FILES = ["compiler/ir.vl", "compiler/ir_verify.vl", "compiler/ir_lower.vl"];
 const UNIONS = ["Rhs", "IrNode"];
 const SETS = [
-  "klOpnd", "klPushRecv", "klVarKind", "klMapOp", "klStrOp", "klIrNode", "klPrimOp",
+  "klOpnd", "klPushRecv", "klVarKind", "klStrOp", "klIrNode", "klPrimOp",
   "klRhs", "klRawOp", "klRawEff",
 ];
 // The sets kept in sorted order, as the unions they mirror are. The others mirror a string
