@@ -836,3 +836,39 @@ ${ind(want)}
     }
   },
 });
+
+// A grader with no host must refuse before it grades. The host is run through `timeout`, so a
+// missing one exited like a refused program and every row graded `check_reject`; a row filed
+// `check_reject` then read "as filed" and the grader passed with nothing run. Run from a
+// directory with no `scripts/vl-host`, the grader must stop, name the path, and grade nothing.
+Deno.test({
+  name: "check-filed-witnesses: a missing host fails loudly before any row is graded",
+  ignore: !ENABLED,
+  fn: async () => {
+    const dir = await Deno.makeTempDir({ prefix: "vl_cfw_nohost_" });
+    try {
+      await Deno.mkdir(`${dir}/inv`);
+      await Deno.writeTextFile(
+        `${dir}/inv/D1.md`,
+        "### D1 — a check reject\n**loud check reject**\n\nRepro:\n\n    print(1 + \"a\")\n",
+      );
+      const { code, stdout } = await new Deno.Command(VL, {
+        args: ["run", await builtScript(SCRIPT, { cwd: ROOT }), "--", "--strict", "inv"],
+        cwd: dir,
+        stdout: "piped",
+        stderr: "piped",
+        env: nativeEnv({ NO_COLOR: "1", JOBS: "2", WITNESS_CACHE: "0" }),
+      }).output();
+      const out = dec.decode(stdout);
+      const want = "check-filed-witnesses: no host at ./scripts/vl-host/target/release/vl";
+      if (code !== 2 || !out.includes(want) || !out.includes("nothing was graded")) {
+        throw new Error(`want exit 2 naming the missing host, got ${code}:\n${out}`);
+      }
+      if (out.includes("as filed") || out.includes("graded ·")) {
+        throw new Error(`a row was graded with no host:\n${out}`);
+      }
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});
