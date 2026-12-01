@@ -244,10 +244,7 @@ export function program(t: Tuple, path: Path = []): string {
       break;
     }
   }
-  // `mk` only where a member uses it: uncalled, its lambda's call of `g` is refused (D18062).
-  const src = body.join("\n") + top.slice(LIB.length + 2).join("\n")
-  const keep = top.filter((l) => !l.startsWith("function mk(") || src.includes("mk("));
-  return [...keep, ...body].join("\n") + "\n";
+  return [...top, ...body].join("\n") + "\n";
 }
 
 // `n` composed programs from seed `seed`: a legal field or element tuple, its holder replaced by a

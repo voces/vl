@@ -1,0 +1,173 @@
+diff --git a/compiler/check_fit_rules.vl b/compiler/check_fit_rules.vl
+index 606614eee..e6fb78329 100644
+--- a/compiler/check_fit_rules.vl
++++ b/compiler/check_fit_rules.vl
+@@ -4,7 +4,6 @@
+ // Each answers a type or a verdict for a node the core checker has already typed.
+ 
+ import { noteNullHoleDelivery } from "./check_null_holes"
+-import { wsSlotTestOf } from "./check_width"
+ import { cwDeclAssigned, cwIxCoveredLen, cwIxCovers } from "./check_write_scan"
+ import { recDropFits, recDropOnlyReads } from "./check_rec_drop"
+ import { MemoGen, memoGenNew } from "./memo"
+@@ -1446,8 +1445,6 @@ export function radixLitAdoptPeer64(exprIx: i32, peerTy: i32) {
+ // the `IsExpr` node itself. Diagnostics anchoring is deliberately not `nameToTyAt`'s: an `is` type
+ // has never set `annotDiagAt`, and `annotResolve`'s name leg is structurally dead here.
+ export function isTypeTy(name: string, isIx: i32) {
+-  const slot = wsSlotTestOf(isIx)
+-  if slot != "" { return annotResolve(slot, -1) }
+   return annotResolve(name, annTsOf(isIx))
+ }
+ 
+diff --git a/compiler/check_match.vl b/compiler/check_match.vl
+index 9c345b51b..3538e32b8 100644
+--- a/compiler/check_match.vl
++++ b/compiler/check_match.vl
+@@ -1,4 +1,3 @@
+-import { wsSlotTestNote } from "./check_width"
+ import { constLitNeverMsg } from "./check_lit_never_msgs"
+ import { identIsConst } from "./check_scopes"
+ import { parenPeelIx } from "./check_places"
+@@ -732,7 +731,6 @@ function matchTypePatCover(
+   uMems: i32[],
+   covered: i32[],
+ ): boolean {
+-  wsSlotTestNote(patIx, st, pn.isVariant)
+   const pt = isTypeTy(pn.isVariant, patIx)
+   if pt < 0 {
+     tErr(matchUnknownTypeMsg(pn.isVariant, patIx, st), patIx)
+diff --git a/compiler/check_operators.vl b/compiler/check_operators.vl
+index 5a447b76f..19a1fcfc1 100644
+--- a/compiler/check_operators.vl
++++ b/compiler/check_operators.vl
+@@ -1,7 +1,6 @@
+ // The type of an operator expression: binary and assignment operators (with a declared
+ // operator function), `in`, unary operators, `as` casts and `is` tests.
+ 
+-import { wsSlotTestNote } from "./check_width"
+ import { nodeLineOf } from "./check_capture_loss"
+ import {
+   isOpenMemberOf,
+@@ -3773,7 +3772,6 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
+   // A minted content check holds the operand, so checking it checks the operand once.
+   let objTy = if n.isFit >= 0 { isFitObjTy(n) } else { checkNodeHook(n.isObj) }
+   crIsObjSet(savedIsObj)
+-  wsSlotTestNote(ix, objTy, n.isVariant)
+   const chkTy = isTypeTy(n.isVariant, ix)
+   const chkClash = if chkTy < 0 { unkTyClash } else { "" }
+   // A literal set that only overlaps the operand's tests as the overlap (D2205), and a base
+diff --git a/compiler/check_width.vl b/compiler/check_width.vl
+index 5db426602..478c6170a 100644
+--- a/compiler/check_width.vl
++++ b/compiler/check_width.vl
+@@ -57,11 +57,7 @@ import {
+ } from "./check_write_scan"
+ import { i32ListHas } from "./listutil"
+ import { identDeclOf } from "./symbols"
+-import {
+-  rowParamIsSlot,
+-  rowParamName,
+-  rowParamRecordOf,
+-} from "./check_row_param"
++import { rowParamName } from "./check_row_param"
+ 
+ // D3992 — a wider record to a declared record parameter is legal (no field changes type) and is
+ // lowered by re-checking the function with the parameter at its row slot (`check_row_param.vl`):
+@@ -123,74 +119,9 @@ export function wsReset() {
+   wsTpName = []
+   wsTpSpell = []
+   wsNoDecl = []
+-  wsSlotTest = Map()
+   return wsPassReset()
+ }
+ 
+-// The `is` tests and type patterns naming the record a row slot stands for, on an operand the slot
+-// types: each tests the slot, so an instance tests the row it binds (D18050).
+-let wsSlotTest: {[i32]: string} = Map()
+-
+-// Notes test `ix` spelled `name` when operand type `objTy` holds a row slot standing for `name`.
+-export function wsSlotTestNote(ix: i32, objTy: i32, name: string) {
+-  if ix < 0 || wsTpName.length == 0 || !wsIsIdent(name) { return 0 }
+-  const root = annTsOf(ix)
+-  if root >= 0 && tsKind[root] != TS_NAME { return 0 }
+-  const slot = wsSlotFor(objTy, name)
+-  // A slot whose parameter declares a bare record is no union member: its test stays exact fit
+-  // (DECISIONS, D17977), though a narrowing of a declared `A | null` reads as the bare slot.
+-  if slot != "" && wsSlotDeclaredInUnion(slot) { wsSlotTest[ix] = slot }
+-  return 0
+-}
+-
+-// The live row slot test `ix` reads as, or "" for a test `wsSlotTestNote` did not note.
+-export function wsSlotTestOf(ix: i32): string {
+-  const slot = wsSlotTest[ix] ?? ""
+-  if slot == "" { return "" }
+-  for nm in wsTpName {
+-    if nm == slot { return slot }
+-  }
+-  return ""
+-}
+-
+-// Whether row slot `slot`'s parameter declares its record inside a union (`A | null`).
+-function wsSlotDeclaredInUnion(slot: string): boolean {
+-  let k = 0
+-  while k < wsTpName.length {
+-    if wsTpName[k] == slot {
+-      const root = if wsOrigAnn[k] >= 0 { annTsOf(wsOrigAnn[k]) } else { -1 }
+-      return root >= 0 && tsKind[root] == TS_UNION
+-    }
+-    k = k + 1
+-  }
+-  return false
+-}
+-
+-// The row slot standing for record `name` that `t` is, or holds as a nullable's or union's member.
+-function wsSlotFor(t: i32, name: string): string {
+-  if t < 0 || t >= T.tys.length { return "" }
+-  const tt = tyAt(t)
+-  match tt {
+-    TyVar => {
+-      return if rowParamIsSlot(tt.tvName) && rowParamRecordOf(tt.tvName) == name { tt.tvName } else { "" }
+-    }
+-    TyNullable => {
+-      return wsSlotFor(tt.nInner, name)
+-    }
+-    TyUnion => {
+-      for m in tt.uMembers {
+-        const s = wsSlotFor(m, name)
+-        if s != "" { return s }
+-      }
+-      return ""
+-    }
+-    // A list's element is no member the test reads, and no other kind holds a slot.
+-    TyArray | TyObj | TyPrim | TyErr | TyFunc | TyMap | TyLit | TyNeg => {
+-      return ""
+-    }
+-  }
+-}
+-
+ export function wsPassReset() {
+   argLitAt = -1
+   wsPendDecl = []
+diff --git a/compiler/emit_mono.vl b/compiler/emit_mono.vl
+index dd2496297..0a0ca18cc 100644
+--- a/compiler/emit_mono.vl
++++ b/compiler/emit_mono.vl
+@@ -1,5 +1,4 @@
+ import { monoLamTplNote, monoLamTplReset } from "./emit_lam_tpl"
+-import { wsSlotTestOf } from "./check_width"
+ import { asgStartsRegion } from "./binding_regions"
+ import { nameToTy } from "./check_relate_core"
+ import { aliasRootParam } from "./check_call_resolve"
+@@ -7816,11 +7815,7 @@ function monoFoldLayoutAt(
+       // spelled by the naming rule; a concrete test returns verbatim. A type parameter the
+       // instance holds no typed binding for is one its encloser leaves unbound, so its test
+       // stays refused (D4551).
+-      const slot = wsSlotTestOf(ix)
+-      if (
+-        monoAnnHasTyParam(ix, isVarTyIxOf(ix), typarams)
+-        || slot != "" && strListIndexOf(typarams, slot) >= 0
+-      ) {
++      if monoAnnHasTyParam(ix, isVarTyIxOf(ix), typarams) {
+         let bound = true
+         for tp in typarams {
+           const bq = strListIndexOf(monoBuild.bindN, tp)

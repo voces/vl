@@ -82,8 +82,13 @@ export function lex(src: string): Tok[] {
             i = j;
             continue;
           }
-          const simple: Record<string, string> = { n: "\n", t: "\t", r: "\r", "\\": "\\", '"': '"', "0": "\0" };
+          const simple: Record<string, string> = { n: "\n", t: "\t", r: "\r", "\\": "\\", '"': '"', "'": "'", "0": "\0", b: "\b", f: "\f", v: "\v" };
           if (e in simple) { buf += simple[e]; i += 2; continue; }
+          if (e === "u" && /^[0-9a-fA-F]{4}$/.test(src.slice(i + 2, i + 6))) {
+            buf += String.fromCharCode(parseInt(src.slice(i + 2, i + 6), 16));
+            i += 6;
+            continue;
+          }
           if (e === "u" && src[i + 2] === "{") {
             const j = src.indexOf("}", i);
             buf += String.fromCodePoint(parseInt(src.slice(i + 3, j), 16));
@@ -103,9 +108,10 @@ export function lex(src: string): Tok[] {
     if (c === "'") {
       const j = src.indexOf("'", src[i + 1] === "\\" ? i + 3 : i + 2);
       const body = j < 0 ? "" : src.slice(i + 1, j);
-      const simple: Record<string, string> = { n: "\n", t: "\t", r: "\r", "\\": "\\", "'": "'", '"': '"', "0": "\0" };
+      const simple: Record<string, string> = { n: "\n", t: "\t", r: "\r", "\\": "\\", "'": "'", '"': '"', "0": "\0", b: "\b", f: "\f", v: "\v" };
       let ch: string;
       if (body.startsWith("\\u{")) ch = String.fromCodePoint(parseInt(body.slice(3, -1), 16));
+      else if (/^\\u[0-9a-fA-F]{4}$/.test(body)) ch = String.fromCharCode(parseInt(body.slice(2), 16));
       else if (body.length === 2 && body[0] === "\\" && body[1] in simple) ch = simple[body[1]];
       else ch = body;
       if (j < 0 || [...ch].length !== 1 || body.includes("\n")) throw new Unsupported("char literal");
@@ -231,7 +237,11 @@ export class Parser {
       this.i++;
       label = this.ident();
     }
-    if (this.at("export")) this.i++;
+    if (this.at("export")) {
+      this.i++;
+      // `export { a } from "./m"` re-exports: within the module it binds as an import does.
+      if (this.at("{")) { this.i--; this.t[this.i] = { ...this.t[this.i], v: "import" }; return this.importStmt(); }
+    }
     const t = this.peek();
     if (t.k === "id") {
       switch (t.v) {

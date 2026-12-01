@@ -224,6 +224,96 @@ was taken to a fixture or shown to change no behaviour.
 | `escv` | equivalent: the lexer reads `decodeSimpleEscape` only for "is it a known escape", and the decoded value is discarded (the emitter's `decodeStr` makes the bytes, pinned by `escapes.vl`) | none possible |
 | `opt-compwrite` | equivalent from VL source: a record with a width subtype is never a leaf candidate (the census skips `kept-subtype`), so the component branch of the write rule is never reached | none possible |
 
+### Second reading and the row classes, 2026-11-30
+
+Two runs, 57 graded mutants in all.
+
+* **First run**, seed `76ce88089`: 48 mutants. 41 were graded and every one was caught.
+  7 reverts no longer applied.
+* **Second run**, a fixpoint seed at `078d249f8`: 16 graded. They are:
+  * the 7 stale reverts re-derived against the tree (`mutants/revert-<sha>.diff`);
+  * one mutant aimed at each shape ratchet;
+  * interner and function-value mutants aimed at `rep-fuzz` and the `fnval generator`.
+
+`report.ts` now credits a failure registered through a `tests/support/` helper to the test
+file its stack names (`tests/kill_matrix_report_test.ts`).
+
+Across both runs, these checks were the sole catcher of some mutant:
+
+| check | sole catches |
+| --- | --- |
+| corpus oracle | 10 (7 hand mutants; reverts `aad57b562`, `ab4ee66ea`, `f30842b84`) |
+| `selfhost_native_release_escape_test.ts` | 2 (`escinline`, `escrecord`) |
+| `selfhost_native_release_inline_test.ts` | 2 (`opt-compwrite`, `opt-ident`) |
+| filed witnesses | 1 (revert `0f1fa52d8`) |
+| `lint-self + fmt` | 1 (`fmtw`) |
+| `arch ratchets` | 1 (`arch-holefn`) |
+| `kind-ladder sets` | 1 (`ladder-newset`) |
+
+In the second run the filed-witnesses row was blind. Its pristine run was red on D18114,
+which was fixed upstream at `1dc78d18a`/`e544e537c`. So that column alone was graded again
+on master `777269747`:
+
+* pristine: 6,181 rows graded, all as filed;
+* revert `0f1fa52d8` (re-derived): D17977 and D18089 moved `runs` → emit reject.
+
+The coordinator ruled on what this reading supports (2026-11-30). Each row now sits in one
+of three classes.
+
+**A — non-compiler guards, outside the matrix's verdicts.** A compiler mutant cannot reach
+what these rows guard, so the matrix neither keeps nor drops them. They stand.
+
+| row | guards |
+| --- | --- |
+| `lsp typecheck` | types in `lsp/src/*.ts`, which esbuild strips unchecked |
+| `lsp lint` | lint over `lsp/src/`, which the root `deno lint` config excludes |
+| `deno lint` | the repo's TypeScript, including the import rules |
+| `no-python` | no tracked `.py` file and no python invocation in a script |
+| `conflict markers` | no merge-conflict marker left in a tracked file |
+| `splice scan` | no inventory row spliced into another row's text |
+| `inventory refs` | every cited `D<id>` still has a row |
+
+**B — shape and size ratchets.** These stand. Each has its own mutant, which it must
+catch:
+
+| row | mutant | result |
+| --- | --- | --- |
+| `seed size` | `seedsize-pad`: a 240 KB table | caught |
+| `ir debt` | `irdebt-miss`: one new `irBMiss` site | caught, after the baseline was lowered |
+| `kind-ladder sets` | `ladder-newset`: a new three-member closed set | caught, sole |
+| `dead-export budget` | `dead-export`: an unused export | caught, after `dead-exports.vl` stopped counting `.diff` files |
+| `arch ratchets` | `arch-holefn`: a new `hole*` function | caught, sole |
+
+Two of these rows had defects that their own mutants exposed:
+
+* `ir debt` missed its mutant. Its baseline had not been lowered as the counts fell, so a
+  one-site rise still passed.
+* `dead-export budget` counted the mutant's own patch file as a reference to the export.
+
+**C — never the sole catcher on this set of 57.** No row is removed. These rows caught
+mutants, but always alongside another check: `self-compile pair` (5), `distilled corpus` (9),
+`late demands` (3), `bench fuel` (4), `capability probes` (3), `plumb-shape cost` (2),
+`inst generator` (2), `phase state`, `render-parse budget`, `row fit`. `fnval generator` (1)
+caught its aimed mutant, `fnval-d18081` (the compiler half of #11127 reverted), alongside the
+distilled corpus. `scaling shape` caught `quadfn`, as did `phase state` and `self-compile pair`; in the
+first reading it was that mutant's sole catcher. `rep-fuzz` and `oracle adoptions` caught
+none of these 57.
+
+Three findings came from aiming mutants at the class-C rows:
+
+* **`rep-fuzz` passed when it never ran** (#11226). The script discarded each fuzz run's
+  status, so a run that exited 2 left an empty failure set. That set equalled the empty
+  baseline and printed `exact`. The trigger could be no seed, a seed that cannot build the
+  generator, or a dead batch runner.
+* **The interner key.** Each `rep-key-*` mutant drops one field from `rtKeyOf`'s key.
+  Dropping `rrVariant`, `rcVoid` or the record's field names is caught by the corpus oracle,
+  among others. Dropping `rpPacked` survived every row, yet the field is not redundant: an
+  `i8[] | null` beside a `u16[] | null`, each read through `?? []`, builds an invalid module.
+  `tests/cases/arrays/sub-word-nullable-coalesce-widths.vl` now catches it. Writing it found
+  D18119.
+* **`gen_fnval.ts` has a coverage gap.** It never stores a function into a holder handed to
+  another function, so a mutant in that store's tagging stays green.
+
 ## 3 · Measuring cost
 
 * **CPU seconds, not wall.** A test's wall under `--parallel` is the schedule
