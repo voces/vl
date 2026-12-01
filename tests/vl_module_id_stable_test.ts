@@ -330,3 +330,115 @@ Deno.test({
     Deno.removeSync(dir, { recursive: true });
   }
 });
+
+// #11281: the canonical type order read each module's id, which hashes its path from the project
+// root, so one source emitted other bytes once an ancestor gained `.git` or `package.json`, or when
+// it sat at another depth below a root. The order reads each module's path from the entry instead.
+// One program (six local modules, a `std:` import, a module reached through `../`) built five ways.
+Deno.test({
+  name:
+    "module-id-stable: a multi-module program builds to the same bytes with or without an ancestor root marker",
+  ignore: !ENABLED,
+}, async () => {
+  const dir = Deno.makeTempDirSync({ prefix: "vl-module-id-root-" });
+  try {
+    for (
+      let d = dir;
+      d !== "/" && d !== ".";
+      d = d.replace(/\/[^/]*$/, "") || "/"
+    ) {
+      for (const m of ["deno.json", "package.json", ".git"]) {
+        if (exists(`${d}/${m}`)) {
+          throw new Error(
+            `precondition: ${d}/${m} marks a project root above the temp dir`,
+          );
+        }
+      }
+    }
+    const write = (app: string) => {
+      Deno.mkdirSync(`${app}/src`, { recursive: true });
+      Deno.mkdirSync(`${app}/lib`, { recursive: true });
+      Deno.writeTextFileSync(
+        `${app}/lib/pt.vl`,
+        "export type Pt = { x: i32, y: f64 }\n" +
+          "export function pt(n: i32): Pt { return { x: n, y: n as f64 } }\n",
+      );
+      const ks = ["a", "b", "c", "d", "e", "f"];
+      for (const k of ks) {
+        Deno.writeTextFileSync(
+          `${app}/src/${k}.vl`,
+          `export type T${k} = { ${k}x: i32, ${k}y: f64 }\n` +
+            `export function mk${k}(n: i32): T${k} { return { ${k}x: n, ${k}y: n as f64 } }\n`,
+        );
+      }
+      Deno.writeTextFileSync(
+        `${app}/src/main.vl`,
+        ks.map((k) => `import { T${k}, mk${k} } from "./${k}"\n`).join("") +
+          'import { Pt, pt } from "../lib/pt"\nimport { join } from "std:str"\n' +
+          "export function sum(n: i32): i32 {\n  let s = 0\n" +
+          ks.map((k) =>
+            `  const l${k}: T${k}[] = [mk${k}(n)]\n  s += l${k}[0].${k}x\n`
+          ).join("") +
+          "  const ps: Pt[] = [pt(n)]\n" +
+          '  return s + ps[0].x + join(["a", "b"], ",").length\n}\n',
+      );
+    };
+    const build = async (src: string): Promise<Uint8Array> => {
+      const p = await new Deno.Command(VL, {
+        args: [
+          "build",
+          "main.vl",
+          "-o",
+          `${dir}/out.wasm`,
+          "--compiler",
+          COMPILER,
+        ],
+        cwd: src,
+        env: nativeEnv(),
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      if (!p.success) {
+        throw new Error(
+          `vl build in ${src} failed:\n${new TextDecoder().decode(p.stdout)}${
+            new TextDecoder().decode(p.stderr)
+          }`,
+        );
+      }
+      return Deno.readFileSync(`${dir}/out.wasm`);
+    };
+    const builds: [string, Uint8Array][] = [];
+    write(`${dir}/r/app`);
+    builds.push(["no root marker", await build(`${dir}/r/app/src`)]);
+    Deno.mkdirSync(`${dir}/r/.git`);
+    builds.push(["`.git` two levels up", await build(`${dir}/r/app/src`)]);
+    Deno.mkdirSync(`${dir}/r/app/.git`);
+    builds.push(["`.git` one level up", await build(`${dir}/r/app/src`)]);
+    write(`${dir}/m/x/y/app`);
+    Deno.writeTextFileSync(`${dir}/m/package.json`, "{}");
+    builds.push([
+      "`package.json` four levels up",
+      await build(`${dir}/m/x/y/app/src`),
+    ]);
+    write(`${dir}/m/x/app`);
+    builds.push([
+      "`package.json` three levels up",
+      await build(`${dir}/m/x/app/src`),
+    ]);
+    const [want, wantBytes] = builds[0];
+    for (const [where, got] of builds.slice(1)) {
+      if (
+        got.length !== wantBytes.length ||
+        got.some((b, k) => b !== wantBytes[k])
+      ) {
+        throw new Error(
+          `want the build with ${where} to equal the build with ${want}: want ${wantBytes.length} bytes, got ${got.length} (first difference at ${
+            got.findIndex((b, k) => b !== wantBytes[k])
+          })`,
+        );
+      }
+    }
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+});
