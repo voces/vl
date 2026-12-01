@@ -215,7 +215,6 @@ import {
   RListStage,
   RMakeClo,
   RMapDelete,
-  RMapFilterHead,
   RMapGet,
   RMapIter,
   RMapSet,
@@ -9808,9 +9807,7 @@ function stmtWrittenFrom(b: i32[], at: i32): boolean {
   return false
 }
 
-function listStageRhs(r: Rhs): boolean {
-  return r is RListStage || r is RMapFilterHead
-}
+function listStageRhs(r: Rhs): boolean { return r is RListStage }
 
 // Whether a statement of class `c` is one `irBStageLeads` stages an earlier operand below: any
 // statement but a receiver's list stage, a plain effect or control flow.
@@ -10414,6 +10411,7 @@ function mapFilterRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   // Any other callback expression is its closure value, written after the list's store.
   const callCb = why == "map callback expression"
   if why != "" && why != "map callback env" && !callCb { return missRhs(why) }
+  const ls = b.length
   let v = irBExpr(b, m.memObj)
   if ibMiss != "" { return missRhsKept() }
   if !(repNodeAt(irBOpRep(v)) is RList) { return missRhs("map receiver rep") }
@@ -10427,14 +10425,12 @@ function mapFilterRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
     if !(repNodeAt(irBOpRep(f)) is RClosure) {
       return missRhs("map callback rep")
     }
-    // Legacy stores the list into the call's source local before the callback: where the callback
-    // writes a statement, that store is a head statement ahead of it (`RMapFilterHead`).
+    // The list is read before the callback: where the callback writes a statement, the one lead
+    // rule stages it below that statement (D18270).
     if stmtWrittenFrom(b, at) {
-      const one: i32[] = []
-      irBNode(one, { efRhs: { mhV: v, mhAt: ix } }, -1, ibNoValue, ix)
-      if ibMiss != "" || one.length != 1 { return missRhs("map head") }
-      insertAt(b, at, one[0])
-      v = { oiRep: ibNoValue, oiBits: 0 }
+      const lead: Opnd[] = [v]
+      if !stageLeadBelow(b, ls, at, lead, m.memObj) { return missRhsKept() }
+      v = lead[0]
     }
   }
   // A capturing function literal: its captures, each read where legacy's closure writer reads it.
