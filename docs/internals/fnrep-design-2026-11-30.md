@@ -470,6 +470,25 @@ override table. The overrides are frozen: a class a rebuilt unit shows that the 
 not see keeps today's storage and is counted, never fed back. After the rebuild, every call
 site's expected type must equal its callee's; a mismatch is an internal compiler error.
 
+**R2a's seed debt** (coordinator ruling, 2026-12-01). R2a lands its override behind a switch that
+is off by default (ruling (c)), adding +42,363 seed bytes that do nothing until the flip. The debt
+is repaid by the flip and R3, one deliverable in the lane: one PR, or the flip then R3 with nothing
+between. What each deletion frees, as wasm-dis's call graph of the named seed reads it (the set's
+functions plus every function only they reach; a lower bound, since callers that stay also shrink):
+
+| removed | functions | body bytes | net of R2a's +42,363 |
+| --- | --- | --- | --- |
+| §2.7's R2a list | 61 | 23,772 | +18.6 KB |
+| R2a–R2d, every hold at 0 | 225 | 83,971 | −41.6 KB |
+| R3 alone (`fnTagRedecide`, the 17 `elabMint*`, the 15 `mint*Note`) | 230 | 111,459 | — |
+| R2a + R3 | 268 | 121,383 | −79.0 KB |
+| R2a–R2d + R3 (the target) | 432 | 181,582 | −139.2 KB |
+
+R3 deletes the late decision only once no class it decides is held. Matching the 300 late-decided
+sets of `scripts/late-tags-baseline.txt` to classes by member set: 4 held-keyed and 4
+held-by-instance (INST), and 41 unheld classes with places of a later step (R2d 19, R2b 15, R2c 7);
+240 sets match no single class and are unattributed.
+
 **Bundle is lowered at every step.** A step that flips a place kind lowers `$closure_k` and the
 Tag dispatch at k ≥ 2 for that kind in the same PR. No step ever lowers a `sig2` class at a
 one-signature closure: under P3's all-closure variant, one-signature closures standing in for tags
