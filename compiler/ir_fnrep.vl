@@ -176,11 +176,19 @@ import {
   Param,
   i32ToStr,
   nodeAt,
+  nodeChildren,
 } from "./ast"
-import { declMovedOf, declOrigOf, identDeclOf, instTemplateOf, nodeSrc } from "./symbols"
-import { monoLamTplOf, monoLamTplSlots } from "./emit_lam_tpl"
-import { fnTagMembers, fnTagSetOfTy, fnTagSlotMembers } from "./check_elab_cap"
 import {
+  declMovedOf,
+  declOrigOf,
+  identDeclOf,
+  instTemplateOf,
+  nodeSrc,
+} from "./symbols"
+import { monoLamTplOf, monoLamTplSlots } from "./emit_lam_tpl"
+import { fnTagMembers, fnTagSetOfTy } from "./check_elab_cap"
+import {
+  emitRootIx,
   fnStmts,
   fnStmtsPosOf,
   monoGen,
@@ -238,6 +246,9 @@ let placeKey: {[string]: i32} = Map()
 // The places a move from another place, a slot read, or a call's parameter or result join
 // delivers into: the ones a class member can reach, which `lost` reads.
 let recvPlace: {[i32]: boolean} = Map()
+// By name, the source declarations carrying it, built at the first `srcKey`.
+let nameDecls: {[string]: i32} = Map()
+let namesBuilt = false
 let ufParent: i32[] = []
 let ufSize: i32[] = []
 let ufPtee: i32[] = []
@@ -333,6 +344,8 @@ export function irFnrepReset() {
   sharedSlot = Map()
   instOrigOf = Map()
   recvPlace = Map()
+  nameDecls = Map()
+  namesBuilt = false
   instOrigBuilt = false
   cloneSlots = Map()
   dcCallee = []
@@ -610,16 +623,6 @@ function opRep(f: IrFn, o: Opnd): i32 {
   }
 }
 
-// The place of cell operand `o`, or -1: a cell is a box, so no value place, but what it holds
-// is its pointee's, read and written through it.
-function cellPlace(fnPos: i32, o: Opnd): i32 {
-  return if o is OVar { cellVarPlace(fnPos, o.ov) } else { -1 }
-}
-
-function cellVarPlace(fnPos: i32, v: i32): i32 {
-  return if v >= 0 { placeOf(keyNN("c", fnPos, v)) } else { -1 }
-}
-
 function opPlace(fnPos: i32, f: IrFn, o: Opnd): i32 {
   return if o is OVar { varPlace(fnPos, f, o.ov) } else { -1 }
 }
@@ -628,7 +631,7 @@ function opPlace(fnPos: i32, f: IrFn, o: Opnd): i32 {
 function flowVO(fnPos: i32, f: IrFn, dst: i32, o: Opnd) {
   const dP = varPlace(fnPos, f, dst)
   flow(varRep(f, dst), dP, opRep(f, o), opPlace(fnPos, f, o))
-  immCreation(dP, o, varTy(f, dst))
+  immCreation(dP, o)
   return 0
 }
 
@@ -688,12 +691,11 @@ function writeSlot(key: string, r: i32, ty: i32, fnPos: i32, f: IrFn, o: Opnd) {
   const sP = opPlace(fnPos, f, o)
   const p = slot(key, r, ty, sP)
   flow(r, p, opRep(f, o), sP)
-  immCreation(p, o, ty)
+  immCreation(p, o)
   return 0
 }
 
-// Immediate `o` landing in place `p` of type `ty`: a tagged id, which is its member's declaration
-// node (`fnTagLeafId`). An id naming no member of the slot's set creates nothing, and is counted.
+// Inverts mono's registry into `instOrigOf`, once per compile.
 function instOrigBuild() {
   if instOrigBuilt { return 0 }
   let i = 0
@@ -723,19 +725,39 @@ function srcDecl(d: i32): i32 {
 }
 
 // A member's identity across the rewrites that mint a declaration with no link back (a generic's
-// instance at its call): its source declaration's name. Members are named or unique lambdas.
-function srcKey(d: i32): string { return declName(srcDecl(d)) }
+// instance at its call): its source declaration's name, or that declaration where two
+// declarations in the source tree share the name.
+function srcKey(d: i32): string {
+  const x = srcDecl(d)
+  const name = declName(x)
+  if !namesBuilt {
+    // The source tree only: mono's instances and clones hang off `fnStmts`, not the program.
+    const xs: i32[] = [emitRootIx]
+    const seen: {[i32]: boolean} = Map()
+    while xs.length > 0 {
+      const y = xs.pop()
+      if y < 0 || y >= P.nodes.length || (seen[y] ?? false) { continue }
+      seen[y] = true
+      const n = nodeAt(y)
+      if n is FuncDecl { nameDecls[n.fnName] = (nameDecls[n.fnName] ?? 0) + 1 }
+      for c in nodeChildren(y) { xs.push(c) }
+    }
+    namesBuilt = true
+  }
+  if (nameDecls[name] ?? 0) > 1 { return name + "#" + i32ToStr(x) }
+  return name
+}
 
-function immCreation(p: i32, o: Opnd, ty: i32) {
+// Immediate `o` landing in place `p`: a tagged id, which is its member's declaration node
+// (`fnTagLeafId`), so a creation whether or not the slot's set lists it. Any other immediate (a
+// null sentinel, or a scalar the slot holds) creates nothing, and is counted.
+function immCreation(p: i32, o: Opnd) {
   if p < 0 || !(o is OImm) { return 0 }
-  const ms = if ty < 0 { [] } else { fnTagSlotMembers(ty, []) }
   const id = o.oiBits as% i32
-  if i32ListHas(ms, id) {
+  if id >= 0 && id < P.nodes.length && nodeAt(id) is FuncDecl {
     creation(p, srcDecl(id), false)
-  } else if ms.length == 0 {
-    unkeyed("immediate in a function slot with no set")
   } else {
-    unkeyed("immediate naming no member of its slot's set")
+    unkeyed("immediate naming no function")
   }
   return 0
 }
@@ -1134,12 +1156,11 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     }
     // Cells.
     RCellNew => {
-      const c = cellVarPlace(fnPos, dst)
       const s = opPlace(fnPos, f, r.cnInit)
-      if c >= 0 && s >= 0 { join(pointeeOf(c), s) }
+      if dP >= 0 && s >= 0 { join(pointeeOf(dP), s) }
     }
     RCellGet => {
-      const c = cellPlace(fnPos, r.cgCell)
+      const c = opPlace(fnPos, f, r.cgCell)
       if dP >= 0 && c >= 0 { join(dP, pointeeOf(c)) }
     }
     RGlobalGet => {
@@ -1392,7 +1413,7 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
       park(fnPos, f, n.lsSrc)
     }
     SCellSet => {
-      const c = cellPlace(fnPos, n.csCell)
+      const c = opPlace(fnPos, f, n.csCell)
       const s = opPlace(fnPos, f, n.csSrc)
       if c >= 0 && s >= 0 { join(pointeeOf(c), s) }
     }
@@ -1784,8 +1805,8 @@ function declName(d: i32): string {
 }
 
 // The verdict rows (plan §5): a row per class with a call through a value or a container place,
-// a `lost` row per tagged place whose set misses a class member, a row per place kind, and a
-// summary. Classes are numbered by root in place order.
+// a `lost` row per receiving tagged place whose set misses a class member (a count: classes are
+// unified, so stage (e)'s directional pass decides loss), a row per place kind, and a summary.
 function verdictRows(): string[] {
   const rows: string[] = []
   const roots: i32[] = []
