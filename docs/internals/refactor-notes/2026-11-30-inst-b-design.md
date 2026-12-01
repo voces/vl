@@ -92,6 +92,12 @@ Three groups are semantic decisions today made as AST rewrites, and their logic 
 builder: operator re-dispatch (about 450 lines), layout folds (about 280) and lambda pinning (§6).
 This is the largest single piece of (b), and the staging (§7) keeps it measurable.
 
+A template type that is wider than the instance's own values is not a contradiction. The instance
+keeps the header's type there, and the header does not narrow it. `u as? N` over a type parameter
+is `N | null` at every pin (D2754), so a narrower clone row at an `as?` or a `??` is consistent. The
+instance's own values win only where they contradict a closed template type, and the B0 shadow
+grades the wider case as `template-wider (consistent)` (coordinator ruling, 2026-12-01).
+
 ## 4. Node-keyed state on the build path (COV-START constraint 2)
 
 The headers keep `fnIx` per instance, so state keyed by (node, `fnIx`) stays instance-correct.
