@@ -2465,7 +2465,14 @@ export class Interp {
       const xmod = !!callerEnv && topEnv(callerEnv) !== topEnv(env);
       const argTy = (t: Ty | null) => {
         const u = t && erased.size ? subst(t, erased) : t;
-        return u && xmod ? this.closeTy(u, env, d.tparams) : u;
+        if (!u || !xmod) return u;
+        // A declared parameter type spells out the same in its module every call.
+        if (u !== t) return this.closeTy(u, env, d.tparams);
+        const top = topEnv(env);
+        let per = closedArg.get(u);
+        if (!per) { per = new Map(); closedArg.set(u, per); }
+        if (!per.has(top)) per.set(top, this.closeTy(u, env, d.tparams));
+        return per.get(top)!;
       };
       env.vars.set(" ret", { v: { ty: d.ret } as unknown as Val, ty: null, mut: false });
       const pos = args.filter((a) => a.name === null);
@@ -4216,6 +4223,8 @@ function mergeOperators(m: Env, env: Env) {
   }
 }
 
+// A parameter type spelled out in its module's scope, by module (see `argTy` in `callFn`).
+const closedArg = new WeakMap<Ty, Map<Env, Ty | null>>();
 // The outermost scope above `e`: each module, and the program, has its own.
 function topEnv(e: Env): Env {
   while (e.parent) e = e.parent;
