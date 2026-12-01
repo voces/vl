@@ -3,8 +3,18 @@
 // Does not import the checker.
 import { BinExpr, FuncDecl, Ident, LetDecl, P, Param, nodeAt } from "./ast"
 import {
+  T,
   TyArray,
+  TyErr,
+  TyFunc,
+  TyLit,
   TyMap,
+  TyNeg,
+  TyNullable,
+  TyObj,
+  TyPrim,
+  TyUnion,
+  TyVar,
   tyAt,
   tyElemOf,
   tyElemOpen,
@@ -292,6 +302,49 @@ export function vacRowStayedUnwritten(r: i32): boolean {
   return i32ListHas(vacStayedRows, r)
 }
 
+// The collection rows a write met while open, with the rows linked to each then (L2 S4-1): a row
+// a write fixed, recorded at the write, never read off the element the program's end settled.
+let writtenRows: i32[] = []
+
+// Records a write through collection row `r` (a push, index store, map `set` or set `add`, or a
+// hole callee's write into a binding), when an element, key or value of it is still open.
+export function noteRowWritten(r: i32) {
+  if r < 0 || r >= T.tys.length || !tyRowOpen(r) { return 0 }
+  for x in holeLinkClosure(r) {
+    if !i32ListHas(writtenRows, x) { writtenRows.push(x) }
+  }
+  return 0
+}
+
+// The length of the write record, and its truncation to `n`, which a quiet probe's rollback
+// takes with the callee-write rows (`RB_CALLEE_WRITE`).
+export function writtenRowsLen(): i32 { return writtenRows.length }
+export function writtenRowsTruncate(n: i32) {
+  while writtenRows.length > n { writtenRows.pop() }
+  return 0
+}
+
+// Whether a write fixed collection row `r`, or a row linked to it: the one "unwritten collection
+// row" fact, false for a row only a default or a delivery settled.
+export function rowWritten(r: i32): boolean {
+  if r < 0 || r >= T.tys.length || writtenRows.length == 0 { return false }
+  for x in holeLinkClosure(r) {
+    if i32ListHas(writtenRows, x) { return true }
+  }
+  return false
+}
+
+// Whether list or map row `r` has an open element, key or value.
+function tyRowOpen(r: i32): boolean {
+  const t = tyAt(r)
+  return match t {
+    TyArray => tyElemOpen(t)
+    TyMap => tyKeyOpen(t) || tyValOpen(t)
+    // A row that is no list or map holds no element, key or value of its own to write.
+    TyPrim | TyErr | TyObj | TyFunc | TyUnion | TyNullable | TyVar | TyLit | TyNeg => false
+  }
+}
+
 // The unwritten collection rows an `is` test narrowed to row `tgt` (`noteNarPin`).
 export function narPinOpensOf(tgt: i32): i32[] {
   const out: i32[] = []
@@ -424,6 +477,7 @@ export function holeLinksReset() {
   vacIsLo = []
   vacIsOpen = []
   vacStayedRows = []
+  writtenRows = []
   deadElseVac = []
   vacArmTest = []
   vacArmMatch = []
