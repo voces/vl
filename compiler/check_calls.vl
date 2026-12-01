@@ -11,6 +11,8 @@ import { BND_ARG, bndAt, bndCount } from "./check_iface"
 import { rowParamIsSlot, rowSlotBound } from "./check_row_param"
 import { decDigitsOf } from "./strutil"
 import { declTyOf, identTyOf } from "./check_nar_store"
+import { anyParamMentionsTyParam } from "./check_fn_lit_sites"
+import { ceHeldNote } from "./check_relate_core"
 import {
   optCallLandWrapNote,
   optCallLandWraps,
@@ -1733,12 +1735,19 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   // After the arguments, so a mismatched argument gets the more specific diagnostic first;
   // the answer itself is the callee's declaration, not this site's bindings.
   let rtpRefused = false
+  const rtpBound: string[] = []
+  for b in bNames { rtpBound.push(b) }
+  if cfn is Ident && !explicitTa {
+    let od = fnDeclIx[cfn.identName] ?? CSTR_NODECL
+    if od == CSTR_NODECL { od = identFnAliasOf(n.callFn) }
+    if !inferQuiet && !elabCapLive() { rtpOpenBind(od, ft.fnRet, rtpBound, ix) }
+  }
   if cfn is Ident {
     let rtpDecl = fnDeclIx[cfn.identName] ?? CSTR_NODECL
     if rtpDecl == CSTR_NODECL { rtpDecl = identFnAliasOf(n.callFn) }
     if (
       !explicitTa
-      && checkRetTyParamBound(rtpDecl, cfn.identName, ix, ft.fnRet, bNames)
+      && checkRetTyParamBound(rtpDecl, cfn.identName, ix, ft.fnRet, rtpBound)
     ) {
       rtpRefused = true
     }
@@ -6303,5 +6312,24 @@ function settleReadNote(t: i32) {
 function noteOptCall(ix: i32, rt: i32, name: string) {
   noteOptCallRet(ix, rt, name)
   if elabCapLive() { optCallRetKeyNote(ix, elabCapKey, rt) }
+  return 0
+}
+
+// SPIKE: a return-only type parameter a list or map result names, which nothing binds, is held
+// open as an empty literal's element is.
+function rtpOpenBind(declIx: i32, retTy: i32, bNames: string[], callIx: i32) {
+  if declIx < 0 || declIx >= P.nodes.length || retTy < 0 || retTy >= T.tys.length { return 0 }
+  const dn = nodeAt(declIx)
+  if !(dn is FuncDecl) { return 0 }
+  const r = tyAt(retTy)
+  const e = if r is TyArray { tyElemOf(r) } else { -1 }
+  if e < 0 || e >= T.tys.length { return 0 }
+  const ev = tyAt(e)
+  if !(ev is TyVar) { return 0 }
+  if !strListHas(dn.fnTyParams, ev.tvName) || strListHas(bNames, ev.tvName) { return 0 }
+  const one: string[] = [ev.tvName]
+  if anyParamMentionsTyParam(dn.fnParams, one) { return 0 }
+  ceHeldNote(callIx, ev.tvName, mkArrayTy(-1))
+  bNames.push(ev.tvName)
   return 0
 }
