@@ -18,6 +18,7 @@ import { elabCallDeclNote, elabCapLive } from "./check_elab_cap"
 import { recCovArgOf } from "./check_rec_rows"
 import {
   BinExpr,
+  Call,
   Ident,
   Index,
   LetDecl,
@@ -57,6 +58,7 @@ import {
 } from "./check_core_state"
 import { crPathDropRead } from "./check_cr_walk"
 import { noteArgCstr, noteMemCstr, tpGradualRecv } from "./check_cstr_rows"
+import { tpGradualView } from "./check_tp_join"
 import { inferQuiet } from "./check_cursor"
 import { oerBank } from "./check_asg_rows"
 import {
@@ -155,7 +157,6 @@ import { symMem } from "./check_sym_occ"
 import { tpBoundOfName } from "./check_tp_bound"
 import { mapKeyTySupported } from "./check_ty_rep"
 import { holeMemberTy, nonNullNarrowTy } from "./check_type_shape"
-import { mkUnionTy } from "./check_union_mint"
 import {
   T,
   TY_ERR,
@@ -591,43 +592,33 @@ function optMemberHoleTy(
   return symMem(ix, h)
 }
 
-// `?.prop` off a union holding inference holes (an `if` join of un-annotated parameters): member
-// by member, each hole's read re-asked at its pin (`HD_OFLD`) and each record's field, so a pin that
-// binds `null` keeps it in the read (D17079). -1 when a member is neither.
-function optMemberHoleUnionTy(n: OptMember, ix: i32, u: TyUnion, wasNullable: boolean): i32 {
-  const reads: i32[] = []
-  const guards: i32[] = []
-  let anyHole = false
-  let nullable = wasNullable
-  for m in u.uMembers {
-    if m < 0 || m >= T.tys.length { return -1 }
-    const mt = tyAt(m)
-    if isNullTy(m) {
-      nullable = true
-    } else if mt is TyVar && tyIsHole(m) {
-      anyHole = true
-      let mark = MC_OPT_READ_MARK
-      if n.omDot { mark = "" }
-      noteMemCstr(m, mark + n.omProp, ix, false)
-      const h = mkDerivedHole(HD_OFLD, n.omProp, -1, -1, m)
-      const g = mkDerivedHole(HD_FLD, n.omProp, -1, -1, nonNullNarrowTy(m))
-      if h < 0 || g < 0 { return -1 }
-      reads.push(h)
-      guards.push(g)
-    } else if mt is TyObj {
-      const f = objFieldType(mt, n.omProp)
-      if f < 0 { return -1 }
-      reads.push(f)
-      guards.push(f)
-    } else {
-      return -1
-    }
-  }
-  if !anyHole || reads.length == 0 { return -1 }
-  const r = if reads.length == 1 { reads[0] } else { mkUnionTy(reads) }
-  const g = if guards.length == 1 { guards[0] } else { mkUnionTy(guards) }
-  omGuardSet(ix, g)
-  return symMem(ix, if nullable { mkNullableTy(r) } else { r })
+// `?.prop` off a union holding inference holes (an `if` join of un-annotated parameters), read as
+// the plain member read is (`tpGradualView`): through the union's concrete part, or its hole when
+// every member is one, and re-asked at each pin. A hole may bind `null`, so the read may (D17079).
+function optMemberHoleUnionTy(n: OptMember, ix: i32, baseTy: i32): i32 {
+  const view = tpGradualView(baseTy)
+  if view < 0 || view == baseTy || view >= T.tys.length { return -1 }
+  let mark = MC_OPT_READ_MARK
+  if n.omDot { mark = "" }
+  noteMemCstr(baseTy, mark + n.omProp, ix, false)
+  const vt = tyAt(view)
+  if vt is TyVar { return optMemberHoleTy(n, ix, vt, view, view, false) }
+  // A call off a join of holes and records is not built per pin yet (D18205).
+  if optReadIsCallee(ix) { return -1 }
+  let f = -1
+  if vt is TyObj { f = objFieldType(vt, n.omProp) }
+  if vt is TyUnion { f = sharedUnionFieldTy(vt, n.omProp) }
+  if f < 0 { return -1 }
+  omGuardSet(ix, f)
+  return symMem(ix, mkNullableTy(f))
+}
+
+// Whether `?.` read `ix` is the callee of a call (`x?.f(…)`).
+function optReadIsCallee(ix: i32): boolean {
+  cwIxBuild()
+  const q = if ix < cwIxParent.length { cwIxParent[ix] } else { -1 }
+  const qn = if q >= 0 && q < P.nodes.length { nodeAt(q) } else { null }
+  return qn is Call && qn.callFn == ix
 }
 
 // ── index `a[i]` ────────────────────────────────────────────────────────────
@@ -1093,7 +1084,7 @@ function checkOptMemberRead(n: OptMember, ix: i32) {
     if oh >= 0 { return oh }
   }
   if bt is TyUnion {
-    const ou = optMemberHoleUnionTy(n, ix, bt, wasNullable)
+    const ou = optMemberHoleUnionTy(n, ix, baseTy)
     if ou >= 0 { return ou }
   }
   omGuardSet(-1, -1)
