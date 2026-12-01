@@ -1347,31 +1347,85 @@ function fnDeclResolveRet(
   return ret
 }
 
-// PROTOTYPE: binds each fully annotated named function statement of a block before the
-// block's statements are checked.
+// Binds each named function statement of a block before any statement of it is checked, as the
+// module hoist binds a top-level one: visible throughout its block (coordinator ruling
+// 2026-12-01), its return pending (`-2`) until inferred.
 export function nestedFnHoist(stmts: i32[]) {
   for six in stmts {
     const s = nodeAt(six)
-    if !(s is FuncDecl) || s.fnName == "" || s.fnRet < 0 || s.fnTyParams.length > 0 { continue }
-    const pts: i32[] = []
-    let ok = true
-    for p in s.fnParams {
-      const pn = nodeAt(p)
-      if pn is Param && pn.parType >= 0 {
-        const ptn = nodeAt(pn.parType)
-        if ptn is TypeRef {
-          const t = resolveAnnotAt(ptn.tyName, s.fnTyParams, pn.parType, fnOwnerKey(s.fnName, six), six)
-          if t >= 0 { pts.push(t) } else { ok = false }
-        } else { ok = false }
-      } else { ok = false }
+    if s is FuncDecl && s.fnName != "" {
+      declareDecl(six, s.fnName, mkFuncTy(hoistParamTys(s, six), hoistRetTy(s, six)))
     }
-    const rtn = nodeAt(s.fnRet)
-    if !ok || !(rtn is TypeRef) { continue }
-    const r = resolveRetAnnotAt(rtn.tyName, s.fnTyParams, s.fnRet, fnOwnerKey(s.fnName, six), six)
-    if r < 0 { continue }
-    declareDecl(six, s.fnName, mkFuncTy(pts, r))
   }
   return 0
+}
+
+// The hoisted parameter types of named function `s` at `six`, top-level or a block's, one per
+// parameter;
+// `TY_ERR` where an annotation does not resolve.
+export function hoistParamTys(s: FuncDecl, six: i32): i32[] {
+  const hp = s.fnParams
+  const hpt: i32[] = []
+  let k = 0
+  while k < hp.length {
+    const hpn = nodeAt(hp[k])
+    let t = TY_ERR
+    if hpn is Param {
+      if hpn.parType >= 0 {
+        const hptn = nodeAt(hpn.parType)
+        if hptn is TypeRef {
+          const r = resolveAnnotAt(
+            hptn.tyName,
+            s.fnTyParams,
+            hpn.parType,
+            s.fnName,
+            six,
+          )
+          if r >= 0 { t = r }
+        }
+      } else {
+        // An un-annotated param hoists as its inference hole (the same declaration+
+        // position name `checkFuncDeclNode` mints, so a forward call binds the identical
+        // hole by name) — or as the type pass 1.8's solve pinned it to, via
+        // `unannotParamTy`, which keeps this hoist and the body from disagreeing.
+        t = unannotParamTy(paramHoleName(s.fnName, six, k))
+      }
+    }
+    hpt.push(t)
+    k = k + 1
+  }
+  return hpt
+}
+
+// The hoisted return type of named function `s` at `six`, top-level or a block's: its annotation, `void` when
+// that does not resolve, the body has a bare `return` or no caller reads the result, else the pending `-2`.
+export function hoistRetTy(s: FuncDecl, six: i32): i32 {
+  // An UN-ANNOTATED return hoists as the PENDING sentinel (-2): the real type
+  // is inferred from the body in pass 2 (or on demand at a forward call site),
+  // then PATCHED into this same TyFunc in place.
+  let hret = -2
+  if s.fnRet >= 0 {
+    const hrtn = nodeAt(s.fnRet)
+    if hrtn is TypeRef {
+      const r = resolveRetAnnotAt(
+        hrtn.tyName,
+        s.fnTyParams,
+        s.fnRet,
+        s.fnName,
+        six,
+      )
+      // D1048's second hint, recorded order-independently: this hoist is the only pass
+      // that resolves every top-level return before any body runs, so a `const r = f(…)`
+      // written above `function f(): R` still inherits the provenance.
+      if r >= 0 && r == collapsedTy { markCollapsedRet(six) }
+      if r >= 0 { hret = r } else { hret = TY_VOID }
+    }
+  }
+  // A bare `return` or a result no caller reads makes the body `: void` (`fnDeclRetMode`),
+  // so it hoists as that, and a forward call reads it without checking the body (D7760).
+  if hret == (-2) && blockHasBareReturn(s.fnBody) { hret = TY_VOID }
+  if hret == (-2) && fnResultUnconsumed(six) { hret = TY_VOID }
+  return hret
 }
 
 // The return a nested declaration's self-call reads: the one an earlier check of `fnIx` in
