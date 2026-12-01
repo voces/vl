@@ -17,7 +17,7 @@ export const AXES = {
   members: ["one", "two", "mixed2", "mixed3", "same"],
   kind: ["hole", "generic", "closed", "lambda", "capture", "encl"],
   write: ["none", "direct", "closure", "nested", "twoclos", "after", "value", "pushbound", "pushcap", "pushlit", "pushnamed", "idxbound", "fieldbound"],
-  delivery: ["call", "bind", "index", "forin", "field", "fields2", "nested", "map", "ret", "handed", "nullable", "accum", "hpush", "hset", "hfield", "hcall"],
+  delivery: ["call", "bind", "index", "forin", "field", "fields2", "nested", "map", "ret", "handed", "nullable", "accum", "hpush", "hset", "hfield", "hcall", "hsetd"],
   consumer: ["sig1", "sig2", "inert"],
   frame: ["top", "fn", "fn2"],
 } as const;
@@ -107,6 +107,8 @@ export function legal(t: Tuple): boolean {
   // the list writes, a record for the field write.
   if (SLOT_LIST.has(t.write) && t.holder !== "elem") return false;
   if (t.write === "fieldbound" && t.holder !== "field") return false;
+  // The direct set takes the holder as `run`'s own parameter, beside the map it sets into.
+  if (t.delivery === "hsetd" && t.holder !== "param") return false;
   // An inert consumer reads nothing, so where it would read is not an axis.
   if (t.consumer === "inert" && t.delivery !== "call") return false;
   // An annotated destination carries one signature, so it cannot be read at two.
@@ -151,6 +153,8 @@ function deliver(t: Tuple, h: string, ind: string, fresh: () => string): string[
       case "hset": out.push(`${ind}const ${v} = Map()`, `${ind}${v}["a"] = ${h}`, `${ind}putM(${v}, ${h})`, `${ind}for k, f in ${v} { print(f(${x})) }`); break;
       case "hfield": out.push(`${ind}const ${v} = { f: ${h} }`, `${ind}putF(${v}, ${h})`, `${ind}print(${v}.f(${x}))`); break;
       case "hcall": out.push(`${ind}const ${v} = [${h}]`, `${ind}print(callL(${v}, ${x}))`); break;
+      // The frame's own map parameter `m` takes the holder by a direct `.set` (D18122's shape).
+      case "hsetd": out.push(`${ind}m.set("b", ${h})`, `${ind}for k, f in m { print(f(${x})) }`); break;
     }
   }
   return out;
@@ -228,7 +232,13 @@ export function program(t: Tuple, path: Path = []): string {
       // A field or element holder is the one-step path; a composed one is longer.
       const steps: Path = path.length > 0 ? path : t.holder === "field" ? ["f"] : t.holder === "elem" ? ["i"] : [];
       const head = t.holder === "copy" ? ["  let h = a"] : steps.length > 0 ? [`  let h = ${pathRead(steps)}`] : [];
-      body.push(`function run(${p}) {`, ...head, ...block("  "), "}");
+      // The direct-set delivery hands `run` a map of its own per call, seeded with that call's member.
+      const direct = t.delivery === "hsetd";
+      body.push(`function run(${p}${direct ? ", m" : ""}) {`, ...head, ...block("  "), "}");
+      if (direct) {
+        ms.forEach((m, i) => body.push(`const m${i} = Map()`, `m${i}["a"] = ${m}`, `run(${m}, m${i})`));
+        break;
+      }
       for (const m of ms) body.push(`run(${steps.length > 0 ? pathArg(steps, m) : m})`);
       break;
     }
@@ -287,8 +297,9 @@ export function allTuples(): Tuple[] {
 const HANDED = new Set<string>(Object.keys(HANDED_LIB));
 export function pairwiseSet(all: Tuple[]): Tuple[] {
   return [
-    ...pairwise(all.filter((t) => !HANDED.has(t.delivery))),
+    ...pairwise(all.filter((t) => !HANDED.has(t.delivery) && t.delivery !== "hsetd")),
     ...pairwise(all.filter((t) => HANDED.has(t.delivery))),
+    ...pairwise(all.filter((t) => t.delivery === "hsetd")),
   ];
 }
 
