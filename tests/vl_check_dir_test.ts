@@ -343,13 +343,18 @@ Deno.test({
         if (!r.err.includes("[check] served: roots=1 ")) {
           throw new Error(`${shape}: want b.vl served from a.vl's check, got:\n${r.err}`);
         }
-        for (const line of [...own, "b.vl: error [3:21] cannot assign i32 to 'bad' of type string"]) {
-          if (!r.err.split("\n").includes(line)) {
-            throw new Error(`${shape}: want the line ${JSON.stringify(line)}, got:\n${r.err}`);
+        // b.vl's own diagnostics, reached from a.vl's check and as a root, are each reported
+        // once, under either path spelling, and counted once (#11289).
+        const lines = r.err.split("\n");
+        for (const line of own) {
+          const tail = line.slice("./b.vl: ".length);
+          const n = lines.filter((l) => l === line || l === `b.vl: ${tail}`).length;
+          if (n !== 1) {
+            throw new Error(`${shape}: want ${JSON.stringify(tail)} once, got ${n}:\n${r.err}`);
           }
         }
-        if (r.code !== 1 || !r.err.includes("Found 2 errors, 1 warning.")) {
-          throw new Error(`${shape}: want 2 errors and 1 warning, got ${r.code}:\n${r.err}`);
+        if (r.code !== 1 || !r.err.includes("Found 1 error, 1 warning.")) {
+          throw new Error(`${shape}: want 1 error and 1 warning, got ${r.code}:\n${r.err}`);
         }
       }
     } finally {
@@ -387,13 +392,16 @@ Deno.test({
         return { code: r.code, err: new TextDecoder().decode(r.stderr) };
       };
       const own = (s: string) => s.split("\n").filter((l) => /^[ab]\.vl: /.test(l));
-      const want = [...own((await run(["b.vl"])).err), ...own((await run(["a.vl"])).err)];
+      // b.vl's report, then a.vl's own: b.vl's warning, which a.vl's check reaches too, is
+      // reported once (#11289).
+      const bOwn = own((await run(["b.vl"])).err);
+      const want = [...bOwn, ...own((await run(["a.vl"])).err).filter((l) => !bOwn.includes(l))];
       const r = await run(["b.vl", "a.vl"]);
       if (!r.err.includes("[check] served: roots=1 ")) {
         throw new Error(`want b.vl served from a.vl's check, got:\n${r.err}`);
       }
-      if (want.length !== 3 || JSON.stringify(own(r.err)) !== JSON.stringify(want) || r.code !== 0) {
-        throw new Error(`want b.vl's report then a.vl's (its own and b.vl's):\n${want.join("\n")}\ngot ${r.code}:\n${r.err}`);
+      if (want.length !== 2 || JSON.stringify(own(r.err)) !== JSON.stringify(want) || r.code !== 0) {
+        throw new Error(`want b.vl's report then a.vl's own:\n${want.join("\n")}\ngot ${r.code}:\n${r.err}`);
       }
     } finally {
       await Deno.remove(dir, { recursive: true });
