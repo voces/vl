@@ -181,6 +181,7 @@ import {
   UnionDecl,
   WhileStmt,
   blockTailIsDead,
+  callIsNever,
   condLitTrue,
   fnNameIsLambda,
   hasNamedArgs,
@@ -401,7 +402,6 @@ import {
   bundleResultPickOf,
   callCalleeDead,
   callEndsNever,
-  callNeverHere,
   callRefArgArmOf,
   callRefArmUnboxPlan,
   callRefBundleArgOf,
@@ -8169,7 +8169,7 @@ function deadCallAfter(b: i32[], args: i32[], nv: i32, ix: i32): Rhs {
   const r = callRhs(b, an, ai)
   if ibMiss != "" { return missRhs(ibMiss) }
   irBNode(b, { efRhs: r }, -1, ibNoValue, ai)
-  const d: Rhs = { dnAt: ix, dnPad: callEndsNever(ix) }
+  const d: Rhs = { dnAt: ix, dnPad: callEndsNeverHere(ix) }
   return d
 }
 
@@ -8273,7 +8273,7 @@ function callRhs(b: i32[], c: Call, ix: i32): Rhs {
   }
   // A call through a binding this instance types `null`, which no closure route takes, is the
   // dead branch legacy's `emitCallCoreUserFn` writes as `unreachable` (D3197).
-  if nullBindingCall(ix) { return { dnAt: ix, dnPad: callEndsNever(ix) } }
+  if nullBindingCall(ix) { return { dnAt: ix, dnPad: callEndsNeverHere(ix) } }
   // A binding holding a lambda-lifted function is a direct call of it; any other, a closure's.
   const lf = if d >= 0 && (nodeAt(d) is LetDecl || nodeAt(d) is Param) { cloLiftCalleeOf(c.callFn, ibFnIx) } else { -1 }
   // A `const` bound to a lambda that captures nothing holds no other function: its call is the
@@ -8741,7 +8741,7 @@ function directCallAt(b: i32[], c: Call, ix: i32, pos: i32): Rhs {
   const r: Rhs = {
     caCallee: pos,
     caArgs: args,
-    caNever: callEndsNever(ix),
+    caNever: callEndsNeverHere(ix),
     caEnv: env,
     caCaps: caps,
     caWb: wb,
@@ -9090,7 +9090,7 @@ function capturedCallRhs(b: i32[], c: Call, ix: i32, pos: i32): Rhs {
     crArgs: args,
     crVoid: isVoid,
     crDrop: !isVoid,
-    crNever: callEndsNever(ix),
+    crNever: callEndsNeverHere(ix),
     crHead: false,
   }
   return r
@@ -9431,7 +9431,7 @@ function closureCallAt(b: i32[], c: Call, ix: i32, key: string, f: Opnd): Rhs {
     crArgs: args,
     crVoid: sigKeyRetIsVoid(key),
     crDrop: closureCallDrops(c, ix),
-    crNever: callEndsNever(ix),
+    crNever: callEndsNeverHere(ix),
     crHead: staged,
   }
   return r
@@ -10210,7 +10210,7 @@ function hostCallRhs(b: i32[], c: Call, ix: i32): Rhs {
     chImport: pl.hpImport,
     chArgs: args,
     chVoid: pl.hpVoid,
-    chNever: callEndsNever(ix),
+    chNever: callEndsNeverHere(ix),
   }
   return r
 }
@@ -10234,7 +10234,7 @@ function logCallRhs(b: i32[], c: Call, ix: i32): Rhs {
     chImport: gMemLogIdx,
     chArgs: args,
     chVoid: true,
-    chNever: callEndsNever(ix),
+    chNever: callEndsNeverHere(ix),
   }
   return r
 }
@@ -10574,7 +10574,7 @@ function methodRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
     // A call through a field no function reaches is `unreachable` (`emitNullCalleeCall`), padded
     // with a second where the call is typed `never` (`callEndsNever`).
     if callCalleeDead(ix, c, ibFnIx) {
-      return { dnAt: ix, dnPad: callEndsNever(ix) }
+      return { dnAt: ix, dnPad: callEndsNeverHere(ix) }
     }
     callSplitRefuse(c, ix)
     return missRhs("method " + m.memProp)
@@ -10859,7 +10859,7 @@ function trapCallRhs(b: i32[], c: Call, ix: i32): Rhs {
     if ibMiss != "" { return missRhs(ibMiss) }
     if why != "" { return missRhs(why) }
   }
-  const r: Rhs = { dnAt: ix, dnPad: callEndsNever(ix) }
+  const r: Rhs = { dnAt: ix, dnPad: callEndsNeverHere(ix) }
   return r
 }
 
@@ -12241,7 +12241,7 @@ export function strPartAt(b: i32[], p: i32): Opnd {
   }
   const u = unwrapParen(p)
   const c = if u >= 0 && u < P.nodes.length { nodeAt(u) } else { null }
-  if !(c is Call) || !callEndsNever(u) || repPrim(exprRepOf(u)) == "str" {
+  if !(c is Call) || !callEndsNeverHere(u) || repPrim(exprRepOf(u)) == "str" {
     return irBExpr(b, p)
   }
   const r = callRhs(b, c, u)
@@ -12371,7 +12371,7 @@ function deliver(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
     const u = unwrapParen(ix)
     return irBLetTempTy(
       b,
-      { dnAt: u, dnPad: callEndsNever(u) },
+      { dnAt: u, dnPad: callEndsNeverHere(u) },
       u,
       dst,
       TY_NEVER,
@@ -23871,4 +23871,31 @@ function armTempsOnly(b: i32[], at: i32, v: Opnd): boolean {
     i = i + 1
   }
   return lastDst == v.ov
+}
+
+// Whether call `ix` never returns here: the checker's mark, or an optional call's guarded arm
+// whose return this instance reads as `never`, which the checker cannot mark because its `?.`
+// returns on a null receiver.
+function callNeverHere(ix: i32): boolean {
+  return callIsNever(ix) || optArmNever(ix)
+}
+
+// `callEndsNever`, or an optional call's guarded arm that never returns here.
+function callEndsNeverHere(ix: i32): boolean {
+  return callEndsNever(ix) || optArmNever(ix)
+}
+
+// Whether call `ix` is an optional call's guarded arm, its callee minted by the `?.` desugar (a
+// clone's through its template), whose type this instance reads as `never`.
+function optArmNever(ix: i32): boolean {
+  const c = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
+  if !(c is Call) || c.callFn < 0 { return false }
+  const f = c.callFn
+  if (
+    optCallCalleeOfMember(f) < 0
+    && optCallCalleeOfMember(nodeSrc[f] ?? -1) < 0
+  ) {
+    return false
+  }
+  return nodeTyAt(ix, ibFnIx) == TY_NEVER
 }
