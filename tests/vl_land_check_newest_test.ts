@@ -141,3 +141,64 @@ Deno.test("land-check newest: an unfinished newest run is not ready", async () =
   ]);
   expect(got, ["plan", "seed"], "newest runs still queued or running");
 });
+
+Deno.test("land-check newest: a matrix job cancelled before it expanded is superseded by newer legs", async () => {
+  const passes = await notGreen([
+    run(
+      "record",
+      "completed",
+      "cancelled",
+      "2026-12-01T00:56:39Z",
+      "2026-12-01T00:57:00Z",
+    ),
+    run(
+      "record (base, 1)",
+      "completed",
+      "success",
+      "2026-12-01T01:02:42Z",
+      "2026-12-01T01:08:00Z",
+    ),
+    run(
+      "record (head, 1)",
+      "completed",
+      "success",
+      "2026-12-01T01:00:57Z",
+      "2026-12-01T01:06:00Z",
+    ),
+  ]);
+  expect(passes, [], "a bare cancelled matrix job under newer legs");
+  const legRed = await notGreen([
+    run(
+      "record",
+      "completed",
+      "cancelled",
+      "2026-12-01T00:56:39Z",
+      "2026-12-01T00:57:00Z",
+    ),
+    run(
+      "record (base, 1)",
+      "completed",
+      "failure",
+      "2026-12-01T01:02:42Z",
+      "2026-12-01T01:08:00Z",
+    ),
+  ]);
+  expect(legRed, ["record (base, 1)"], "a red leg is still red");
+  const olderLegs = await notGreen([
+    run(
+      "record (base, 1)",
+      "completed",
+      "success",
+      "2026-12-01T00:50:00Z",
+      "2026-12-01T00:55:00Z",
+    ),
+    run(
+      "record",
+      "completed",
+      "cancelled",
+      "2026-12-01T00:56:39Z",
+      "2026-12-01T00:57:00Z",
+    ),
+  ]);
+  expect(olderLegs, ["record"], "a cancelled job whose legs are all older");
+});
