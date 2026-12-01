@@ -4731,11 +4731,16 @@ fn compile_vl_instance(
             set.call(&mut store, 1)?;
         }
     }
-    // `$VL_INST_SHADOW=1`: INST B0 builds each declared generic's instance again from its template
-    // and reports how it compares (rows print under `$VL_IR_SHADOW`). A seed without the export ignores it.
-    if std::env::var("VL_INST_SHADOW").is_ok_and(|v| v == "1") {
+    // `$VL_INST_SHADOW`, a bit set: 1 builds each declared generic's instance again from its
+    // template, 2 each hole function's (INST B3-0), and reports how each compares (rows print under
+    // `$VL_IR_SHADOW`). A seed without the export ignores it.
+    if let Some(k) = std::env::var("VL_INST_SHADOW")
+        .ok()
+        .and_then(|v| v.parse::<i32>().ok())
+        .filter(|k| (1..=3).contains(k))
+    {
         if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setInstShadow") {
-            set.call(&mut store, 1)?;
+            set.call(&mut store, k)?;
         }
     }
     // `$VL_IR_REQUIRE_CLAIM=1`: a function or start body the IR does not claim fails instead of
@@ -10488,11 +10493,16 @@ fn pump_session(
             set.call(&mut store, 1)?;
         }
     }
-    // `$VL_INST_SHADOW=1`: INST B0 builds each declared generic's instance again from its template
-    // and reports how it compares (rows print under `$VL_IR_SHADOW`). A seed without the export ignores it.
-    if std::env::var("VL_INST_SHADOW").is_ok_and(|v| v == "1") {
+    // `$VL_INST_SHADOW`, a bit set: 1 builds each declared generic's instance again from its
+    // template, 2 each hole function's (INST B3-0), and reports how each compares (rows print under
+    // `$VL_IR_SHADOW`). A seed without the export ignores it.
+    if let Some(k) = std::env::var("VL_INST_SHADOW")
+        .ok()
+        .and_then(|v| v.parse::<i32>().ok())
+        .filter(|k| (1..=3).contains(k))
+    {
         if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setInstShadow") {
-            set.call(&mut store, 1)?;
+            set.call(&mut store, k)?;
         }
     }
     arm_opaque_snames(&inst, &mut store);
