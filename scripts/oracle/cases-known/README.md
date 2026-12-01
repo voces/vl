@@ -8,12 +8,13 @@ oracle lacks a rule the compiler implements by a ruling, `spec:` the spec is sil
 filed row, `pin:` a wrong pin). A `msg:` family is grouped by the oracle's fault message, not by
 an ablation.
 
-One family is filed; every other `@run` case the oracle runs agrees with its pin. A new divergence is
+Two families are filed; every other `@run` case the oracle runs agrees with its pin. A new divergence is
 delta-debugged to a minimal witness (a line stays removed only while VL still runs and the
 oracle's fault message holds) and confirmed by a one-line probe before its family is named.
 
 | family | what VL does that the oracle does not | VL follows | probe |
 |---|---|---|---|
+| `D18137` | nothing: the compiler is wrong. A radix arm of a value join under `as% i64` reads at `i32` and sign-extends; T2.3 and D16494 give the exact value | T2.3, D16494 | `numerics/radix-literal-join-cast-context.vl` |
 | `instance-return-join` | a function's returns join at the instance T9.1 checks (T3.6): `[1, 2, 3]` returned beside `[t, t]` at T = f64 is built as `f64[]`; the oracle erases `T`, so it builds `i32[]` | T3.6, T9.1, D2876 | `generics/generic-body-narrowed-list-read-value.vl` |
 
 ## Scope: what the oracle skips on purpose
@@ -41,6 +42,11 @@ Coordinator ruling, 2026-12-01: `std:simd` is out of scope for the same reason a
 intrinsics: its meaning is its lane intrinsics, so the oracle does not read it, and a case that
 imports it stays SKIP.
 
+Coordinator ruling, 2026-12-01, extending T2.3: `f32` is a VL type and T2.3's `f64` rule extends
+to it. A radix constant tree read at `f32` computes at 64 bits and rounds through `Math.fround`,
+as every `f32` result and store does. A string slice that cuts a code point stays SKIP: modelling
+strings as UTF-8 bytes is a representation change not worth its three cases.
+
 A newly run case that disagrees is triaged; where the compiler is wrong it is a clause-1 row, and
 its pin is never moved to fit.
 
@@ -49,20 +55,19 @@ its pin is never moved to fit.
 The coordinator's tiers are done (builtin methods and parser gaps; the language features;
 `std:array`, `std:str`, `std:math`, `std:buffer`, `std:fmt`, `std:json`, `std:utf8`, `std:utf16`
 and `std:bytes` read off their source; multi-file cases with per-module checker facts; the last
-parser and type-form gaps). `oracle.ts cases` over the 8,526 `@run` cases in tests/cases:
+parser and type-form gaps; then the filed DISAGREEs and the in-scope SKIP buckets).
+`oracle.ts cases` over the 8,530 `@run` cases in tests/cases, 2026-12-01:
 
 | population | cases | what moving it would need |
 |---|---|---|
-| AGREE | 8,263 | — |
-| DISAGREE, filed | 1 | the oracle-side family above: a function's returns joined at the instance |
+| AGREE | 8,297 | — |
+| DISAGREE, filed | 2 | the oracle-side family above (a function's returns joined at the instance) 1; D18137, compiler-side, 1 |
 | UNSOUND | 0 | — |
-| SKIP, out of scope by ruling | 186 | nothing: user intrinsics 118, `std:simd` 36, `flat` 26, atomics 6 |
-| SKIP, oracle step budget | 14 | a cheaper walk or a larger budget for the long-running cases (fuel, recursion depth, host stack) |
-| SKIP, T2.5 literal typing | 10 | the use-join pass's remaining forms (a float constant at an integer use, an overflowing constant) |
-| SKIP, spec gap | 9 | a spec ruling: slices out of range or inside a code point, a radix constant tree at `f32` |
-| SKIP, a method on a value | 8 | per case: a field or method the oracle's value model lacks |
-| SKIP, `extern` | 8 | a host model; an extern's meaning is the host's |
-| SKIP, other std modules | 14 | `std:idtable` 5: added to `STD_SOURCE` (it uses no intrinsic); `std:test` 4: `__callsite__`; `std:fs` 2 and `std:process` 1: a host I/O model; `std:atomic` 2: out of scope (atomics) |
-| SKIP, `is` on a type parameter | 5 | the instance-typed `is T` the oracle does not model |
-| SKIP, other | 8 | a relative import from a single-file case 5, two type forms, one nested match pattern |
+| SKIP, out of scope by ruling | 184 | nothing: user intrinsics 114, `std:simd` 36, `flat` 26, atomics 6, `std:atomic` 2 |
+| SKIP, oracle step budget | 15 | a cheaper walk or a larger budget (fuel, recursion depth, host stack); left as ruled |
+| SKIP, `extern` | 8 | a host model; an extern's meaning is the host's; left as ruled |
+| SKIP, T2.5 literal typing | 6 | the use-join's remaining forms: an empty list widened by its own writes after a pushing hole callee (D2218), a constant overflowing `i32`, an annotated join at a pin |
+| SKIP, spec gap | 3 | a string slice that cuts a code point (legal VL; the oracle's strings are text), left as ruled |
+| SKIP, `is` on a type parameter | 5 | the instance-typed `is T` the oracle does not model (I3) |
+| SKIP, other | 10 | a relative import from a single-file case 5, `std:fs` 2 and `std:process` 1 (a host I/O model), a nested match pattern 1, `v128` 1 |
 

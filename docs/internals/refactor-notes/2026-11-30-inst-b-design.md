@@ -92,6 +92,12 @@ Three groups are semantic decisions today made as AST rewrites, and their logic 
 builder: operator re-dispatch (about 450 lines), layout folds (about 280) and lambda pinning (§6).
 This is the largest single piece of (b), and the staging (§7) keeps it measurable.
 
+A template type that is wider than the instance's own values is not a contradiction. The instance
+keeps the header's type there, and the header does not narrow it. `u as? N` over a type parameter
+is `N | null` at every pin (D2754), so a narrower clone row at an `as?` or a `??` is consistent. The
+instance's own values win only where they contradict a closed template type, and the B0 shadow
+grades the wider case as `template-wider (consistent)` (coordinator ruling, 2026-12-01).
+
 ## 4. Node-keyed state on the build path (COV-START constraint 2)
 
 The headers keep `fnIx` per instance, so state keyed by (node, `fnIx`) stays instance-correct.
@@ -330,3 +336,30 @@ reading (384 slots); the B1 work list follows these rows:
   2026-11-30).
 - **The rest:** conversions, bundle arguments, tag-dispatch lambda arms and closure captures.
   They are re-attributed after each item lands.
+
+**Function values open in their own type parameters (coordinator ruling 2026-11-30).** B1 item 1's
+value half was read with the read's binder. Of the 81 differing rows in the "no reader closes it"
+group, 37 are open in the VALUE's own type parameter (`id`'s `T` read as `[id]` inside `pUnion<T>`),
+36 in a hole (I3's), 7 in a list or record shape, and 1 in the enclosing instance's own parameter.
+- A value open only in its own parameters is instanced downstream, by flow: `[...src]` meeting
+  `nU<T>`'s parameter decides `id`'s instance, not the read. The clone closes it only by mono's
+  substitution by name (`T` against `T`); with `id<U>` the clone leaves it open too. The shadow
+  counts such a slot as "flow-instanced (unverified)", its own column and never "same": D18116
+  shows a flow-instanced read can emit an invalid module today.
+- A read open in a hole (36 rows, un-annotated lambda parameters) is counted "I3 (hole binder)".
+- Flow-based value instancing is the checker's inference, and the input of B2/B3, where the IR reads
+  the checker's instantiation facts directly; not B1's. Its witness is D18116, which emits an
+  invalid module today: `const f = inc` in a generic body, then read at `(x: i64) => i64`.
+- B1 drops item 1's value half (coordinator ruling 2026-11-30): one row in 81, a read open in the
+  enclosing instance's own parameter (`nested-generic-tail-recursion-void.vl`, `inner`), does not
+  pay for a rule. It is fixed in B1 only if substitution handles it with no new arm, else in B2.
+- The hazard of mono's substitution by name is pinned by D18117 (runs today and must keep running);
+  the hunt for it found the checker's own capture, D18115.
+
+**Type parameters keyed by binder (coordinator ruling 2026-12-01).** By-name type-parameter
+substitution retires in every layer at once: the checker, the elaboration's `ek` lists, and mono's
+`substTyDeep`. A checker made binder-strict alone leaves a callee's `T` open where the elaboration
+still closes it by name at the caller's instance, and the two disagree at emit (D18121, a
+refutation pin). The family is D18115 (the checker, closed for nested generics), D18117 (mono, pinned),
+D18120 (the elaboration) and D18121. Route (b)'s per-instance build keys type parameters by
+binder, and the step that retires mono's substitution closes D18120 and D18121 together.

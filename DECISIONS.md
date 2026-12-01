@@ -14003,3 +14003,25 @@ Hard-coding a pair per depth would grow without bound and refuse depth 3 for no 
 `plumb-shape-cost` decides whether minting per read needs revisiting.
 
 **Ruled by** the coordinator on lane I8-PREP's D16950 ablation. The owner may overrule.
+
+## `x is B` across record layouts is a type fact on `B`'s fields, never a rep change (coordinator rulings, 2026-12-01) — D4081, D4089, D4262
+
+**The rule.** When `x is B` passes a value stored under another record layout (a field held as a
+string where `B` holds a literal-set atom, or another union arm's box), the then-arm narrows each
+field `B` stores narrower as a path fact (`x.k ↦ "p" | "r"`), and `x` keeps its stored layout and
+identity. Nothing is built at the narrowing. A field read takes `B`'s field type at every delivery
+position. A write through the narrowed name stores into the stored layout, so the original alias sees
+it. A whole-record delivery of `x` to a `B` position is refused with the aliasing contract the `as B`
+cast already states ("a later write may widen it … Copy it with `{ k: x.k }`"), and the explicit
+copy runs. The `recFitNarrowKeepsRep` and `recIsFitsAcrossTags` cases no longer refuse the narrowing;
+they choose this field-fact form.
+
+**Why.** A snapshot copy at the narrowing would change what a write through the narrowed name means,
+a silent wrong value. A refusal of the narrowing named a mechanism, not a contract. Write-back at
+every write site would add an arm per write position, against the freeze. Delivery inherits the
+language's existing aliasing invariant rather than inventing new semantics: an `A`-typed alias can
+still write a wider value into the record. An instance re-check keeps its template's narrowing
+(D18132 is the generic and un-annotated spelling still refused).
+
+**Ruled by** the coordinator on lane COV-UNION's mechanism and step-4 reports (rulings (d) and its
+amendment). The owner may overrule.
