@@ -266,6 +266,8 @@ let placeRep: i32[] = []
 let placeTy: i32[] = []
 // The unit a variable, parameter or result place belongs to, else -2.
 let placeUnit: i32[] = []
+// Each unit's callers, by direct call or a value call's member: their builds name its wasm type.
+let callersOf: {[i32]: i32[]} = Map()
 let unitsWalked = 0
 let startsWalked = 0
 let holdsFnMemo: {[i32]: boolean} = Map()
@@ -342,6 +344,7 @@ export function irFnrepReset() {
   placeRep = []
   placeTy = []
   placeUnit = []
+  callersOf = Map()
   unitsWalked = 0
   startsWalked = 0
   holdsFnMemo = Map()
@@ -1379,9 +1382,19 @@ function directCall(fnPos: i32, f: IrFn, id: i32, dst: i32, r: RCall) {
   }
   const dp = varPlace(fnPos, f, dst)
   if dp >= 0 { move(placeOf(keyN("r", r.caCallee)), dp) }
+  noteCaller(r.caCallee, fnPos)
   dcCallee.push(r.caCallee)
   dcArity.push(ops.length)
   devirtNote(fnPos, f, id, r.caCallee)
+  return 0
+}
+
+function noteCaller(callee: i32, caller: i32) {
+  const cs = callersOf[callee] ?? []
+  if !i32ListHas(cs, caller) {
+    cs.push(caller)
+    callersOf[callee] = cs
+  }
   return 0
 }
 
@@ -2185,6 +2198,10 @@ function closeOverMembers(): i32[] {
             const ku = elabKeyAtPos(u)
             if ku >= 0 && elabKeySig(ku) < 0 { atOpen = atOpen + 1 }
             const as = vcArgs[v]
+            const vp = vcPlace[v]
+            if vp >= 0 && vp < placeUnit.length && placeUnit[vp] != -2 {
+              noteCaller(u, placeUnit[vp])
+            }
             const want = unitArity[u] ?? -1
             if vcArgsKnown[v] && want >= 0 && want != as.length {
               arityOff = arityOff + 1
@@ -2438,13 +2455,22 @@ function verdictRows(): string[] {
       for m in ms { msKeys.push(srcKey(m)) }
       let differs = false
       for q in ps {
-        if placeDiffers(q, rep, msKeys) {
-          differs = true
+        if placeDiffers(q, rep, msKeys) { differs = true }
+      }
+      // The rebuild set is closed over the class: every place's unit, and the callers of a unit
+      // whose parameter or result is in it, since that unit's wasm type changes.
+      if differs {
+        decDiffer = decDiffer + 1
+        for q in ps {
           const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
-          if u != -2 { decUnits[u] = true }
+          if u == -2 { continue }
+          decUnits[u] = true
+          const kd = placeKind[q]
+          if kd == "p" || kd == "r" {
+            for cu in callersOf[u] ?? [] { decUnits[cu] = true }
+          }
         }
       }
-      if differs { decDiffer = decDiffer + 1 }
     }
     const vs: string[] = []
     if tagN > 0 && cloN > 0 { vs.push("mixed-today") }
