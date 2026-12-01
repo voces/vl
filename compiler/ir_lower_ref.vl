@@ -6,7 +6,7 @@ import { mfCallbackLocal } from "./emit_union_casts"
 // `idxArmOf`); a bounds check lowers as nothing, fused into the read after it (rule 8). Scratch
 // slots come from the shared lazy list frame, and a loop opens legacy's header hoists.
 
-import { fbLocalGet, fbRefAsNonNull, fbStrLen } from "./emit_bytes"
+import { fbLocalGet, fbLocalSet, fbRefAsNonNull, fbStrLen } from "./emit_bytes"
 import { memberLengthArmOf } from "./emit_plan_union"
 import { unwrapParen } from "./emit_base"
 import {
@@ -41,7 +41,6 @@ import {
   RListSlice,
   RListStage,
   RMapFilter,
-  RMapFilterHead,
   RStrOp,
   Rhs,
   SBoundsCheck,
@@ -526,25 +525,22 @@ export function irLowerRefEffect(r: Rhs): i32 {
   if r is RListPush { return lowerPush(r, false) }
   if r is RListPushMany { return lowerPushMany(r, false) }
   if r is RListStage { return lowerListStage(r) }
-  if r is RMapFilterHead { return lowerMapFilterHead(r) }
   if r is RListPop { return lowerPop(r, false, -1) }
   if r is RListClear { return lowerClear(r) }
   if r is RStrOp && r.soOp == "acc" { return lowerStr(r) }
   return irLMiss("effect outside I1")
 }
 
-// `RMapFilter`: legacy's plan and callback slot where its arm takes them, the receiver and its
-// tail, the callback's closure value (built here for a capture-free function), then the loop.
+// `RMapFilter`: legacy's plan and callback slot where its arm takes them, the receiver, the
+// callback's closure value (built here for a capture-free function) set into its slot, the
+// receiver's tail, then the loop. Both operands are written in order, so a receiver staged below
+// the callback's statements is read where it waits (D18270).
 function lowerMapFilter(r: RMapFilter): i32 {
   const fnIx = irLFn().irAt
   const p = mapFilterPlanOf(r.hfAt, fnIx)
   if p.mfFail != "" { return irLMiss("map plan") }
   const cL = mfCallbackLocal()
-  // A headed call's list and its store belong to its `RMapFilterHead`.
-  if !(r.hfV is OImm) {
-    irLOpnd(r.hfV)
-    mfRecvTail(p, fnIx)
-  }
+  irLOpnd(r.hfV)
   if r.hfEnv.length > 0 {
     // A capturing callback: its closure from the captures, as `RMakeClo` writes it.
     const c = nodeAt(r.hfAt)
@@ -556,18 +552,9 @@ function lowerMapFilter(r: RMapFilter): i32 {
   } else {
     irLOpnd(r.hfC)
   }
+  fbLocalSet(cL)
+  mfRecvTail(p, fnIx)
   return mfLoopTail(p, cL)
-}
-
-// `RMapFilterHead`: legacy's plan and callback slot asked as `lowerMapFilter` asks them, then the
-// list and its store into the call's source local, ahead of the callback's statements.
-function lowerMapFilterHead(r: RMapFilterHead): i32 {
-  const fnIx = irLFn().irAt
-  const p = mapFilterPlanOf(r.mhAt, fnIx)
-  if p.mfFail != "" { return irLMiss("map plan") }
-  mfCallbackLocal()
-  irLOpnd(r.mhV)
-  return mfRecvTail(p, fnIx)
 }
 
 // `RListSlice`: legacy's plan, the receiver and its tail, the bounds, then legacy's copy.
