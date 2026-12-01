@@ -611,8 +611,8 @@ in a union), and the seed grew 0.06%. Option (b) below changes the box's own typ
 module that builds a union would move. Two maps that share one struct, `{[K]: i32} |
 {[K]: boolean}`, shared a tag at first (D2493); they now take a tag per member TYPE from a
 band sized at collect the same way, so `is`, a `match` arm and `as` tell them apart at every key
-rep and inside a generic instance. A `Set<K>` beside such a map is still refused (D2673): the
-union spells the set as the boolean map, so the two are one atom before any tag is chosen.
+rep and inside a generic instance. A `Set<K>` beside such a map takes a tag of its own as well
+(D2673, closed 2026-12-01): the twin registry compares arena types, which keep the set flag.
 
 `const u: {[i32]: i32} | i32 = m` refuses with `an i32-keyed Map/Set is supported as … not
 inside '{[i32]:i32}|i32'`, and it is the ONE container position left after B6a opened the other
