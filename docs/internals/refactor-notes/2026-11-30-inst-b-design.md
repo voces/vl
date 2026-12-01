@@ -349,3 +349,11 @@ group, 37 are open in the VALUE's own type parameter (`id`'s `T` read as `[id]` 
   pay for a rule. It is fixed in B1 only if substitution handles it with no new arm, else in B2.
 - The hazard of mono's substitution by name is pinned by D18117 (runs today and must keep running);
   the hunt for it found the checker's own capture, D18115.
+
+**Type parameters keyed by binder (coordinator ruling 2026-12-01).** By-name type-parameter
+substitution retires in every layer at once: the checker, the elaboration's `ek` lists, and mono's
+`substTyDeep`. A checker made binder-strict alone leaves a callee's `T` open where the elaboration
+still closes it by name at the caller's instance, and the two disagree at emit (D18121, a
+refutation pin). The family is D18115 (the checker, closed for nested generics), D18117 (mono, pinned),
+D18120 (the elaboration) and D18121. Route (b)'s per-instance build keys type parameters by
+binder, and the step that retires mono's substitution closes D18120 and D18121 together.
