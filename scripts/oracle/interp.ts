@@ -411,6 +411,10 @@ export class Env {
 
 const I32_MIN = -2147483648, I32_MAX = 2147483647;
 const I64_MIN = -(1n << 63n), I64_MAX = (1n << 63n) - 1n;
+// The sub-word storage types: their width and whether a read sign-extends (T1.3).
+const SUBWORD: Record<string, [number, boolean, number, number]> = {
+  u8: [8, false, 0, 255], i8: [8, true, -128, 127], u16: [16, false, 0, 65535], i16: [16, true, -32768, 32767],
+};
 const NUMERIC = new Set(["i32", "i64", "f64", "f32", "u8", "u16", "u32", "i8", "i16"]);
 // Whether `o` is a list, string or map, which index natively whatever `"[]"` is declared.
 function builtinIndexable(o: Val): boolean {
@@ -1177,7 +1181,10 @@ export class Interp {
           case "boolean": return typeof v === "boolean";
           case "string": return typeof v === "string";
           case "i32": return typeof v === "number" || (v instanceof Lit && v.i !== null && v.i >= BigInt(I32_MIN) && v.i <= BigInt(I32_MAX));
-          case "u8": return typeof v === "number" && v >= 0 && v <= 255;
+          case "u8": case "i8": case "u16": case "i16": {
+            const [, , lo, hi] = SUBWORD[t.name];
+            return typeof v === "number" && v >= lo && v <= hi;
+          }
           case "i64": return typeof v === "bigint" || (v instanceof Lit && v.i !== null);
           case "f64": return (v instanceof Flt && v.w === 64) || (v instanceof Lit && v.f !== null);
           case "f32": return v instanceof Flt && v.w === 32;
@@ -1581,7 +1588,9 @@ export class Interp {
     }
     const st = this.staticTy(src, srcEnv);
     if (!st || mentionsParam(st, srcEnv)) return undefined;
-    const c = this.canonTy(st, srcEnv);
+    // A call into another module has a static type named in that module, not in the caller's.
+    let c: string;
+    try { c = this.canonTy(st, srcEnv); } catch { return undefined; }
     return arms.includes(c) ? c : undefined;
   }
 
@@ -1750,7 +1759,12 @@ export class Interp {
     }
     const r = this.resolve(t, env);
     // A computed value stored at a `u8` keeps its low 8 bits (DECISIONS.md, D3428).
-    if (r.k === "name" && r.name === "u8" && typeof v === "number") return v & 0xff;
+    // A sub-word storage type (u8, i8, u16, i16) keeps a stored value's low bits, read back
+    // zero- or sign-extended (T1.3).
+    if (r.k === "name" && r.name in SUBWORD && typeof v === "number") {
+      const [w, signed] = SUBWORD[r.name];
+      return signed ? (v << (32 - w)) >> (32 - w) : v & ((1 << w) - 1);
+    }
     // An integer constant delivered at a union holding its own literal type stays in that arm
     // (D2221), not the union's float member.
     if (v instanceof Lit && v.i !== null && r.k === "union" && r.arms.some((a) => { const x = this.resolve(a, env); return x.k === "lit" && x.v === v.i; })) return v;
@@ -2011,9 +2025,17 @@ export class Interp {
     for (const n of s.names) {
       if (m.fns.has(n.name)) env.fns.set(n.as, [...(env.fns.get(n.as) ?? []), ...m.fns.get(n.name)!]);
       else if (m.vars.has(n.name)) env.vars.set(n.as, m.vars.get(n.name)!);
-      else if (m.types.has(n.name)) env.types.set(n.as, m.types.get(n.name)!);
+      else if (m.types.has(n.name)) env.types.set(n.as, this.importedTy(m.types.get(n.name)!, m));
       else throw new Unsupported(`import ${n.name} from ${s.from}`);
     }
+  }
+
+  // An imported alias's body names types of its own module, so it is spelled out there; a
+  // nominal, generic or recursive one keeps its declaration.
+  importedTy(d: TyDef | "param", m: Env): TyDef | "param" {
+    if (d === "param" || d.nominal || d.params.length) return d;
+    const c = this.closeTy(d.ty, m, []);
+    return c ? { ...d, ty: c } : d;
   }
 
   // A std module's top level, run once per run in its own scope. Its lines are offset past any
@@ -2444,7 +2466,20 @@ export class Interp {
       for (const p of d.tparams) env.types.set(p, bind?.has(p) ? { params: [], ty: bind.get(p)!, bound: true } : "param");
       // An argument is typed in the caller's scope, where the callee's type parameters are erased.
       const erased = new Map(d.tparams.map((p) => [p, bind?.get(p) ?? ANY]));
-      const argTy = (t: Ty | null) => t && erased.size ? subst(t, erased) : t;
+      // An argument to a function of another module is built at the parameter type spelled out in
+      // the callee's scope, since its names may not exist in the caller's.
+      const xmod = !!callerEnv && topEnv(callerEnv) !== topEnv(env);
+      const argTy = (t: Ty | null) => {
+        const u = t && erased.size ? subst(t, erased) : t;
+        if (!u || !xmod) return u;
+        // A declared parameter type spells out the same in its module every call.
+        if (u !== t) return this.closeTy(u, env, d.tparams);
+        const top = topEnv(env);
+        let per = closedArg.get(u);
+        if (!per) { per = new Map(); closedArg.set(u, per); }
+        if (!per.has(top)) per.set(top, this.closeTy(u, env, d.tparams));
+        return per.get(top)!;
+      };
       env.vars.set(" ret", { v: { ty: d.ret } as unknown as Val, ty: null, mut: false });
       const pos = args.filter((a) => a.name === null);
       const named = new Map(args.filter((a) => a.name !== null).map((a) => [a.name!, a]));
@@ -4200,6 +4235,8 @@ function mergeOperators(m: Env, env: Env) {
   }
 }
 
+// A parameter type spelled out in its module's scope, by module (see `argTy` in `callFn`).
+const closedArg = new WeakMap<Ty, Map<Env, Ty | null>>();
 // A function's declared result type, by the scope of the other module that declares it, so a
 // static type read at a call there resolves where its names are.
 const tyHome = new WeakMap<Ty, Env>();

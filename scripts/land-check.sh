@@ -4,6 +4,7 @@
 # base, builds and keeps every distilled cell running. Usage: scripts/land-check.sh <pr-number>
 set -euo pipefail
 pr=$1
+here=$(cd "$(dirname "$0")" && pwd)
 root=$(git rev-parse --show-toplevel); cd "$root"
 # The host from this checkout or, in a worktree that has none, the main checkout. The seed only
 # from this checkout: another checkout's may predate this tree's compiler/, and a seed that cannot
@@ -26,8 +27,10 @@ for try in 1 2 3 4 5 6; do
   [ "$state" != unknown ] || [ "$try" = 6 ] && break
   sleep 15
 done
-bad=$(gh api "repos/voces/vl/commits/$sha/check-runs" --paginate \
-  -q '.check_runs[] | select(.status != "completed" or (.conclusion != "success" and .conclusion != "skipped")) | .name')
+# Each check by its newest run alone (land-check-newest.jq): a Sweep re-run by a later label
+# cancels its first run, and that cancelled copy is superseded, not red.
+bad=$(gh api "repos/voces/vl/commits/$sha/check-runs" --paginate -q '.check_runs[]' \
+  | jq -rs -f "$here/land-check-newest.jq")
 # CI has run to its end on this head: the jobs its paths trigger are the ones its workflow run
 # holds, so the run, not a fixed count, says whether CI is partial or not yet started.
 runs=$(gh api "repos/voces/vl/actions/runs?head_sha=$sha&event=pull_request" --paginate \

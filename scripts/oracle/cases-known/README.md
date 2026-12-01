@@ -40,5 +40,30 @@ allocator's, and agree by value.
 
 Coordinator ruling, 2026-12-01: `std:simd` is out of scope for the same reason as user
 intrinsics: its meaning is its lane intrinsics, so the oracle does not read it, and a case that
-imports it stays SKIP. A newly run case that disagrees
-is triaged; where the compiler is wrong it is a clause-1 row, and its pin is never moved to fit.
+imports it stays SKIP.
+
+A newly run case that disagrees is triaged; where the compiler is wrong it is a clause-1 row, and
+its pin is never moved to fit.
+
+## Status, 2026-12-01: the coverage lane is paused
+
+The coordinator's tiers are done (builtin methods and parser gaps; the language features;
+`std:array`, `std:str`, `std:math`, `std:buffer`, `std:fmt`, `std:json`, `std:utf8`, `std:utf16`
+and `std:bytes` read off their source; multi-file cases with per-module checker facts; the last
+parser and type-form gaps). `oracle.ts cases` over the 8,525 `@run` cases in tests/cases:
+
+| population | cases | what moving it would need |
+|---|---|---|
+| AGREE | 8,257 | — |
+| DISAGREE, filed | 6 | the two oracle-side families above: instance-typed `is T`, a generic function value typed by its destination |
+| UNSOUND | 0 | — |
+| SKIP, out of scope by ruling | 186 | nothing: user intrinsics 118, `std:simd` 36, `flat` 26, atomics 6 |
+| SKIP, oracle step budget | 14 | a cheaper walk or a larger budget for the long-running cases (fuel, recursion depth, host stack) |
+| SKIP, T2.5 literal typing | 10 | the use-join pass's remaining forms (a float constant at an integer use, an overflowing constant) |
+| SKIP, spec gap | 9 | a spec ruling: slices out of range or inside a code point, a radix constant tree at `f32` |
+| SKIP, a method on a value | 8 | per case: a field or method the oracle's value model lacks |
+| SKIP, `extern` | 8 | a host model; an extern's meaning is the host's |
+| SKIP, other std modules | 14 | `std:idtable` 5: added to `STD_SOURCE` (it uses no intrinsic); `std:test` 4: `__callsite__`; `std:fs` 2 and `std:process` 1: a host I/O model; `std:atomic` 2: out of scope (atomics) |
+| SKIP, `is` on a type parameter | 5 | the instance-typed `is T` the first family names |
+| SKIP, other | 8 | a relative import from a single-file case 5, two type forms, one nested match pattern |
+
