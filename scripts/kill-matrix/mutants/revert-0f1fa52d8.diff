@@ -1,0 +1,408 @@
+diff --git a/compiler/emit_bytes.vl b/compiler/emit_bytes.vl
+index 10cac9feb..768f18904 100644
+--- a/compiler/emit_bytes.vl
++++ b/compiler/emit_bytes.vl
+@@ -1513,59 +1513,6 @@ export function fbBoxNewFuncType(root: i32) {
+   wSLEB(root)
+   return 0
+ }
+-// Record arm box builder's code entry into `out`: a record whose id is one of `tags` (a
+-// subtype arm of the same union) is its own box, as that arm; any other payload goes to
+-// `__box_new__` (function `boxNewFn`) under the arm's tag.
+-export function fbBoxArmCode(
+-  out: u8[],
+-  root: i32,
+-  pbox: i32,
+-  tags: i32[],
+-  boxNewFn: i32,
+-) {
+-  const code: u8[] = []
+-  const prev = wTarget(code)
+-  wULEB(0) // no locals
+-  fbLocalGet(1)
+-  fbRefTest(root)
+-  fbIf(0x40)
+-  fbLocalGet(1)
+-  fbRefTest(pbox)
+-  wU8(0x45) // i32.eqz
+-  fbIf(0x40)
+-  for t in tags {
+-    fbLocalGet(1)
+-    fbRefCast(root)
+-    wU8(GC_PREFIX)
+-    wU8(GC_STRUCT_GET)
+-    wULEB(root)
+-    wULEB(0) // the id
+-    fbI32Const(t)
+-    wU8(0x46) // i32.eq
+-    fbIf(0x40)
+-    fbLocalGet(1)
+-    fbRefCast(root)
+-    fbReturnOp()
+-    fbEnd()
+-  }
+-  fbEnd()
+-  fbEnd()
+-  fbLocalGet(0)
+-  fbLocalGet(1)
+-  wU8(0x10) // call
+-  wULEB(boxNewFn)
+-  fbEnd()
+-  wTarget(out)
+-  wULEB(code.length)
+-  wBytes(code)
+-  wTarget(prev)
+-  return 0
+-}
+-// Whether some heap declares heap `heapIdx` its supertype; unlike `vidHeapStatic`, a read of it
+-// freezes nothing.
+-export function vidHeapHasSub(heapIdx: i32): boolean {
+-  return vidSubbed[heapIdx] ?? false
+-}
+ // The union box builder's code entry into `out`: a record whose id is the tag (a heap below root
+ // `root` that is not payload box `pbox`) is its own box and is returned; any other payload is
+ // boxed in `pbox` under the tag.
+diff --git a/compiler/emit_sections.vl b/compiler/emit_sections.vl
+index f1ef6eb58..0af9f76a6 100644
+--- a/compiler/emit_sections.vl
++++ b/compiler/emit_sections.vl
+@@ -291,7 +291,6 @@ import {
+ import {
+   ByteChunk,
+   ByteRope,
+-  HELP_BOX_ARM,
+   HELP_BOX_NEW,
+   HELP_BOX_PAYLOAD,
+   HELP_LIST_GROW,
+@@ -471,7 +470,6 @@ import {
+   gHeapLimit,
+   gHeapUsed,
+   gHelpAsFail,
+-  gHelpBoxArm,
+   gHelpBoxNew,
+   gHelpBoxPayload,
+   gHelpF64Rem,
+@@ -571,7 +569,6 @@ import {
+   globalStmtOrd,
+   globalStmts,
+   growRowsReset,
+-  helpBoxNewFn,
+   ia64Ty,
+   ia64TypeIdx,
+   il64Ty,
+@@ -701,7 +698,6 @@ import {
+   fbArrayNewFixed,
+   fbBeginFunc,
+   fbBlock,
+-  fbBoxArmCode,
+   fbBoxNewCode,
+   fbBoxNewFuncType,
+   fbBoxPayloadCode,
+@@ -912,7 +908,6 @@ import {
+ } from "./emit_mono"
+ import {
+   TEST_EMIT_REFUSAL_MSG,
+-  boxArmSubTags,
+   capCacheBuild,
+   coalChainsPrime,
+   coalChainsPrimeStart,
+@@ -3106,15 +3101,6 @@ function tailHelpFnCode(out: u8[], kind: i32): i32 {
+   if kind == HELP_MAP_PROBE_I32 { return irMapProbeI32FnCode(out, false) }
+   if kind == HELP_MAP_RESIZE_I32 { return irMapResizeI32FnCode(out) }
+   if kind == HELP_MAP_PROBE_I64 { return irMapProbeI64FnCode(out) }
+-  if kind >= HELP_BOX_ARM {
+-    return fbBoxArmCode(
+-      out,
+-      uBoxIdx,
+-      uBoxPIdx,
+-      boxArmSubTags(kind - HELP_BOX_ARM),
+-      helpBoxNewFn(),
+-    )
+-  }
+   if kind >= HELP_MAP_GET { return irMapGetFnCode(out, kind - HELP_MAP_GET) }
+   if kind >= HELP_LIST_GROW {
+     return irListGrowFnCode(
+@@ -3148,9 +3134,6 @@ function tailHelpName(kind: i32): string {
+   if kind == HELP_MAP_ENTRY_I32 { return "__map_entry_i32__" }
+   if kind == HELP_MAP_RESIZE_I32 { return "__map_resize_i32__" }
+   if kind == HELP_MAP_PROBE_I64 { return "__map_probe_i64__" }
+-  if kind >= HELP_BOX_ARM {
+-    return "__box_arm_" + i32ToStr(kind - HELP_BOX_ARM) + "__"
+-  }
+   if kind >= HELP_MAP_GET {
+     return "__map_get_" + i32ToStr(kind - HELP_MAP_GET) + "__"
+   }
+@@ -3768,7 +3751,6 @@ function assignSharedHelperIndices(helpBase: i32) {
+   gHelpStrHash = -1
+   gHelpBoxPayload = -1
+   gHelpBoxNew = -1
+-  gHelpBoxArm = Map()
+   gHelpStrEq = -1
+   gHelpStrConcat = -1
+   gHelpUtf8Dec = -1
+@@ -6724,7 +6706,6 @@ function tailHelpFuncType(kind: i32) {
+   if kind == HELP_MAP_ENTRY_I32 { return helpFuncType("ai", "i") }
+   if kind == HELP_MAP_RESIZE_I32 { return helpFuncType("ai", "a") }
+   if kind == HELP_MAP_PROBE_I64 { return helpFuncType("ajk", "i") }
+-  if kind >= HELP_BOX_ARM { return fbBoxNewFuncType(uBoxIdx) }
+   if kind >= HELP_MAP_GET { return mapGetFuncType(kind - HELP_MAP_GET) }
+   if kind >= HELP_LIST_GROW { return listGrowFuncType(kind - HELP_LIST_GROW) }
+   return mapCompactFuncType(mapCompactRowShape(kind - HELP_MAP_COMPACT))
+diff --git a/compiler/emit_state.vl b/compiler/emit_state.vl
+index e8fd277f7..5cb8c3f8e 100644
+--- a/compiler/emit_state.vl
++++ b/compiler/emit_state.vl
+@@ -1386,15 +1386,13 @@ export let gMemLogIdx = 0
+ export let gHelpStrHash = -1    // (str) -> i32: masked non-negative FNV-1a hash
+ export let gHelpBoxPayload = -1 // (union value) -> anyref: a payload box's field, else the value
+ export let gHelpBoxNew = -1     // (tag, payload) -> union value: the payload if it is its own box
+-// Each record arm's box builder's function index, by variant, minted on first ask.
+-export let gHelpBoxArm: {[i32]: i32} = Map()
+-export let gHelpStrEq = -1     // (a, b) -> i32: element-wise string equality (0/1)
+-export let gHelpStrConcat = -1 // (a, b) -> (ref str): fresh a+b string
+-export let gHelpUtf8Dec = -1   // (back, i, end) -> i32: (width << 24) | code point
+-export let gHelpUtf8Enc = -1   // (back, start, len) -> (ref str): UTF-8-encode code points
+-export let gHelpUtf8CpLen = -1 // (str) -> i32: the code-point count of a view, O(n)
+-export let gHelpStrBytes = -1  // (str) -> (ref u8[]): the view's bytes as a packed list
+-export let gHelpMapProbe = -1  // (keyHash, index, hashes, live, keysBack, key) -> probe slot
++export let gHelpStrEq = -1      // (a, b) -> i32: element-wise string equality (0/1)
++export let gHelpStrConcat = -1  // (a, b) -> (ref str): fresh a+b string
++export let gHelpUtf8Dec = -1    // (back, i, end) -> i32: (width << 24) | code point
++export let gHelpUtf8Enc = -1    // (back, start, len) -> (ref str): UTF-8-encode code points
++export let gHelpUtf8CpLen = -1  // (str) -> i32: the code-point count of a view, O(n)
++export let gHelpStrBytes = -1   // (str) -> (ref u8[]): the view's bytes as a packed list
++export let gHelpMapProbe = -1   // (keyHash, index, hashes, live, keysBack, key) -> probe slot
+ // The i32-KEYED probe and resize: a linear scan over the (key, entry) pair index, which compares
+ // with `i32.eq` and never reads the entries. A tail row, minted on first call.
+ export let gHelpMapProbeI32 = -1 // (index, key) -> probe slot
+@@ -1493,8 +1491,6 @@ export const HELP_BOX_NEW = 524283
+ export const HELP_LIST_GROW = 524288
+ // A mono-valued map get helper `HELP_MAP_GET + <get row>`; grow rows stay below it.
+ export const HELP_MAP_GET = 786432
+-// A record arm's box builder `HELP_BOX_ARM + <variant>` (`boxArmSubTags`); map get rows stay below it.
+-export const HELP_BOX_ARM = 1048576
+ 
+ // The list shapes a `push` grows out of line, one row per (wrapper, backing) pair in the order
+ // a site first asked, and each row's function index (`helpListGrowFn`).
+@@ -1572,14 +1568,6 @@ export function helpBoxNewFn(): i32 {
+   if gHelpBoxNew < 0 { gHelpBoxNew = tailHelpPush(HELP_BOX_NEW) }
+   return gHelpBoxNew
+ }
+-export function helpBoxArmFn(vi: i32): i32 {
+-  const was = gHelpBoxArm[vi] ?? -1
+-  if was >= 0 { return was }
+-  helpBoxNewFn()
+-  const fi = tailHelpPush(HELP_BOX_ARM + vi)
+-  gHelpBoxArm[vi] = fi
+-  return fi
+-}
+ export function helpStrHashFn(): i32 {
+   if gHelpStrHash < 0 { gHelpStrHash = tailHelpPush(HELP_STR_HASH) }
+   return gHelpStrHash
+diff --git a/compiler/ir.vl b/compiler/ir.vl
+index 982fa6e96..834fc6772 100644
+--- a/compiler/ir.vl
++++ b/compiler/ir.vl
+@@ -2958,8 +2958,8 @@ export function recNullFieldsAlike(
+   return true
+ }
+ 
+-// Whether a record at rep `src`, a union arm's or not, stands at record rep `dst` as it is, by
+-// width, as the builder admits it: `dst`'s heap is a declared supertype of `src`'s or of its storage row `srcRow`'s
++// Whether a plain record at rep `src` stands at plain rep `dst` as it is, by width, as the builder
++// admits it: `dst`'s heap is a declared supertype of `src`'s or of its storage row `srcRow`'s
+ // (`recordHeapSubOf`), noted in `subs` with both reps' heaps in `hs`, and `recSubRetag` holds.
+ export function recSubAdmit(
+   src: i32,
+@@ -2970,7 +2970,15 @@ export function recSubAdmit(
+ ): boolean {
+   const a = repNodeAt(src)
+   const d = repNodeAt(dst)
+-  if (!(a is RRecord) || !(d is RRecord) || src == dst) { return false }
++  if (
++    !(a is RRecord)
++    || !(d is RRecord)
++    || a.rrVariant
++    || d.rrVariant
++    || src == dst
++  ) {
++    return false
++  }
+   if !recordHeapSubOf(repTyOf(src), srcRow, repTyOf(dst)) { return false }
+   if !recSubNoted(subs, src, dst) {
+     subs.push(src)
+@@ -2991,7 +2999,7 @@ function recSubNoted(subs: i32[], src: i32, dst: i32): boolean {
+   return false
+ }
+ 
+-// Whether record rep `dst` is a declared supertype of record rep `src` the builder
++// Whether plain record rep `dst` is a declared supertype of plain record rep `src` the builder
+ // noted (`subs`), whose fields lead `src`'s by name and lower alike over the heaps noted in `hs`.
+ export function recSubRetag(
+   src: i32,
+@@ -3001,7 +3009,15 @@ export function recSubRetag(
+ ): boolean {
+   const a = repNodeAt(src)
+   const d = repNodeAt(dst)
+-  if (!(a is RRecord) || !(d is RRecord) || src == dst) { return false }
++  if (
++    !(a is RRecord)
++    || !(d is RRecord)
++    || a.rrVariant
++    || d.rrVariant
++    || src == dst
++  ) {
++    return false
++  }
+   return recSubNoted(subs, src, dst) && recPrefixLowersAlike(src, dst, hs)
+ }
+ 
+diff --git a/compiler/ir_lower.vl b/compiler/ir_lower.vl
+index 4c71890b5..40fa4646f 100644
+--- a/compiler/ir_lower.vl
++++ b/compiler/ir_lower.vl
+@@ -67,7 +67,6 @@ import {
+   luOvLocalEnter,
+   luOvLocalLeave,
+   optLeafArmOf,
+-  recBoxNew,
+   sinkBoxNew,
+ } from "./wasmEmit"
+ import {
+@@ -6807,11 +6806,7 @@ function boxOpIn(r: RToBox, p: HoleBox) {
+   if holeBoxHead(p, r.bxAt, fnIx) < 0 { return -1 }
+   fbLocalGet(s)
+   if p.hbArm == "nulMap" { return holeBoxTail(p, r.bxAt, fnIx) }
+-  const self = boxPlanSelf(p, r.bxAt, fnIx)
+-  if p.hbArm == "rec" || p.hbArm == "obj" || p.hbArm == "recCopy" {
+-    return recBoxNew(p.hbKind, self)
+-  }
+-  return boxNew(self)
++  return boxNew(boxPlanSelf(p, r.bxAt, fnIx))
+ }
+ 
+ // Whether payload `v` may be written after a head pushed ahead of it: an immediate, a variable read
+diff --git a/compiler/wasmEmit.vl b/compiler/wasmEmit.vl
+index 70838a5b7..56fbab40c 100644
+--- a/compiler/wasmEmit.vl
++++ b/compiler/wasmEmit.vl
+@@ -431,8 +431,6 @@ import {
+   coalNullTestIfs,
+   ctrlDepth,
+   curBuf,
+-  dfeCallee,
+-  dfeOn,
+   emitCurFnPos,
+   emitFailed,
+   emitLetCursor,
+@@ -535,7 +533,6 @@ import {
+   gTailFnRows,
+   globalStmtOrd,
+   globalStmts,
+-  helpBoxArmFn,
+   helpBoxNewFn,
+   helpBoxPayloadFn,
+   helpListGrowFn,
+@@ -628,7 +625,6 @@ import {
+   sFieldStart,
+   sHeapIdx,
+   sIsRefRow,
+-  sSuperAt,
+   sTy,
+   startStmts,
+   strCatSlotIx,
+@@ -658,8 +654,6 @@ import {
+   uVarRow,
+   uVarTyIx,
+   uVariants,
+-  unVarCount,
+-  unVarStart,
+   unionSinkBase,
+   variantHeap,
+   variantRowOf,
+@@ -796,7 +790,6 @@ import {
+   pkWrapAt,
+   pushFieldStorage,
+   vidConstBoxSeen,
+-  vidHeapHasSub,
+   vidHeapIdIs,
+   vidHeapIs,
+   vidHeapStatic,
+@@ -8042,8 +8035,6 @@ export function boxPlanSelf(p: HoleBox, exprIx: i32, fnIx: i32): boolean {
+     "recCopy" => armSelfAtHeap(p.hbKind, variantHeap(p.hbKind))
+     "rec" | "obj" => {
+       if p.hbSrc >= 0 { return armSelfAtHeap(p.hbKind, p.hbSrc) }
+-      // A value typed at an arm some row subtypes may be that row's record (D17977).
+-      if vidHeapHasSub(variantHeap(p.hbKind)) { return false }
+       const si = boxPayloadRowOf(exprIx, fnIx)
+       si >= 0 && si < sHeapIdx.length && armSelfAtHeap(p.hbKind, sHeapIdx[si])
+     }
+@@ -8094,59 +8085,6 @@ export function boxNewDirect(): i32 {
+   uBoxNewCanon = false
+   return 0
+ }
+-// The tags of the arms of record arm `vi`'s union whose rows declare `vi`'s heap a supertype and
+-// that are their own boxes: a record that is one of them keeps its own arm under `vi` (D17977). An
+-// arm whose heap reserves another's fields is no record of that arm, so it keeps none.
+-export function boxArmSubTags(vi: i32): i32[] {
+-  const out: i32[] = []
+-  const h = variantHeap(vi)
+-  if h < 0 || !vidHeapHasSub(h) { return out }
+-  let u = 0
+-  while u < unVarStart.length && u < unVarCount.length {
+-    const lo = unVarStart[u]
+-    if vi >= lo && vi < lo + unVarCount[u] {
+-      let vj = lo
+-      while vj < lo + unVarCount[u] {
+-        if (
+-          vj != vi
+-          && armSelfBoxed(vj)
+-          && !vidResvIs(variantHeap(vj))
+-          && rowReachesHeap(variantRowOf(vj), h)
+-          && !i32ListHas(out, uTags[vj])
+-        ) {
+-          out.push(uTags[vj])
+-        }
+-        vj = vj + 1
+-      }
+-      return out
+-    }
+-    u = u + 1
+-  }
+-  return out
+-}
+-// Whether row `r`'s declared-supertype chain, past `r` itself, reaches a row on heap `h`.
+-function rowReachesHeap(r: i32, h: i32): boolean {
+-  if r < 0 || r >= sHeapIdx.length || sHeapIdx[r] == h { return false }
+-  let s = sSuperAt(r)
+-  let hops = 0
+-  while s >= 0 && s < sHeapIdx.length && hops < sHeapIdx.length {
+-    if sHeapIdx[s] == h { return true }
+-    s = sSuperAt(s)
+-    hops = hops + 1
+-  }
+-  return false
+-}
+-// After record arm `vi`'s tag and payload: the union value. A record of a subtype arm of the same
+-// union keeps that arm (`boxArmSubTags`); any other goes to `boxNew`.
+-export function recBoxNew(vi: i32, self: boolean): i32 {
+-  if self { return 0 }
+-  if boxArmSubTags(vi).length == 0 { return boxNew(false) }
+-  fbCall(helpBoxArmFn(vi))
+-  // The builder calls `__box_new__` from a tail body, which dead-function elimination never reads.
+-  if dfeOn { dfeCallee.push(helpBoxNewFn()) }
+-  uBoxNewCanon = true
+-  return 0
+-}
+ // A sink's one box from its pair, for every sink close: built directly unless a box it holds may
+ // be a record (`uSinkCanon`).
+ export function sinkBoxNew(): i32 {
+@@ -8208,7 +8146,7 @@ export function holeBoxHead(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
+ // What plan `p` for `exprIx` writes after its value (an `atom` plan's widening already applied).
+ export function holeBoxTail(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
+   return match p.hbArm {
+-    "rec" | "obj" | "recCopy" => recBoxNew(p.hbKind, boxPlanSelf(p, exprIx, fnIx))
++    "rec" | "obj" | "recCopy" => boxNew(boxPlanSelf(p, exprIx, fnIx))
+     "null" => boxNullNew()
+     "refList" | "armLit" | "map" | "clo" | "atomAsStr" => boxNewDirect()
+     "narrowBox" => {

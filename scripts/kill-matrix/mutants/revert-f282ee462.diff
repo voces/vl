@@ -1,0 +1,259 @@
+diff --git a/compiler/check_assignable.vl b/compiler/check_assignable.vl
+index 886ca0c03..fe872769c 100644
+--- a/compiler/check_assignable.vl
++++ b/compiler/check_assignable.vl
+@@ -24,7 +24,6 @@ import { rangeVarFits } from "./check_range_var"
+ import { arrowNote } from "./check_arrow"
+ import {
+   cwFnCalls,
+-  cwIxCoveredLen,
+   cwIxCovers,
+   cwIxParent,
+   cwPeelValue,
+@@ -5959,8 +5958,7 @@ export function elabRelayWrittenSigOf(c: i32): i32 {
+ // escapes, nothing calls it, or two calls disagree.
+ function fvaWrittenElemSig(c: i32): i32 {
+   cwIxBuild()
+-  // A call minted after the build is a dispatch's arm, which no write holds.
+-  if c < 0 || c >= cwIxCoveredLen() { return -1 }
++  if c < 0 || !cwIxCovers(c) { return -1 }
+   const up = cwIxUp[c]
+   const un = if up >= 0 && up < P.nodes.length { nodeAt(up) } else { null }
+   let box = -1
+diff --git a/compiler/check_calls.vl b/compiler/check_calls.vl
+index 0ff1d84c3..33ffcf2de 100644
+--- a/compiler/check_calls.vl
++++ b/compiler/check_calls.vl
+@@ -455,7 +455,6 @@ import {
+   holeRetTyOf,
+   holeSetCallRet,
+   holeSetCallRetOf,
+-  holeSetCursorInstanced,
+   holeSlotCallRets,
+   judgeHoleCallOps,
+   setMemberRetAt,
+@@ -1872,20 +1871,6 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
+   }
+   pinHeldAtCall(ix, vNames, vTys)
+   callArmWritePinOpen(n, cDecl, vNames, vTys)
+-  // A call through a set binding nothing, whose result is a generic function's value its members
+-  // hand back by name, is typed and noted through the set, as one that binds a hole is, where no
+-  // instance of an enclosing function re-checks it (D18008).
+-  if (
+-    vNames.length == 0
+-    && !elabCapLive()
+-    && !holeSetCursorInstanced()
+-    && callThroughSetHandsGeneric(n, retTy)
+-  ) {
+-    const pts: i32[] = []
+-    for a in args { pts.push(nodeTyOf(a)) }
+-    const sr = holeSetCallRet(ix, n.callFn, pts)
+-    if sr >= 0 { retTy = sr }
+-  }
+   if vNames.length == 0 {
+     // A call whose list argument a later write may still fix is banked once its rows settle.
+     if !elabCapLive() && i32ListHas(ceHeldCall, ix) {
+@@ -3368,21 +3353,6 @@ function cstrPinBinding(
+   return 0
+ }
+ 
+-// Whether call `n`, typed `retTy`, calls through a set of functions no name declares, and its
+-// result is an open function type.
+-function callThroughSetHandsGeneric(n: Call, retTy: i32): boolean {
+-  if (
+-    retTy < 0
+-    || retTy >= T.tys.length
+-    || !(tyAt(retTy) is TyFunc)
+-    || !tyHasTyVar(retTy)
+-  ) {
+-    return false
+-  }
+-  if identFnDeclOf(n.callFn) >= 0 { return false }
+-  return fnTagSetOfTy(nodeTyIxOf(parenPeelIx(n.callFn))) >= 0
+-}
+-
+ // Each argument's type at the instance being re-checked, where it recorded one, else `pts`'s.
+ function livePts(args: i32[], pts: i32[]): i32[] {
+   const out: i32[] = []
+diff --git a/compiler/check_fn_tag.vl b/compiler/check_fn_tag.vl
+index 58b679859..9c92935b8 100644
+--- a/compiler/check_fn_tag.vl
++++ b/compiler/check_fn_tag.vl
+@@ -2956,7 +2956,6 @@ function ftScan(
+           && !ftConstFnOnlyCalled(x, p)
+           && !ftMakerTwinServes(x)
+           && !ftLateHandToBinder(x, p, s)
+-          && !ftOtherTaggedRead(x, p, s)
+           && (!(cn is Call)
+             || cn.callFn != x
+             && (ftArgDstTy(cn, x) != nodeTyIxOf(x) || !ftValueSigned(x)))
+@@ -3816,8 +3815,7 @@ function ftNodeOk(
+       if ld < 0 && ftDiscardedAt(p, x) && ftMethodRecvHolds(x, s) {
+         return true
+       }
+-      if ld < 0 { return ftSetCallValuesOk(x, s, ds, leaves, ids) }
+-      if !ftRetCarries(ld, s) { return false }
++      if ld < 0 || !ftRetCarries(ld, s) { return false }
+       const f = nodeAt(ld)
+       if !(f is FuncDecl) { return false }
+       const vs: i32[] = []
+@@ -4541,13 +4539,7 @@ function ftDirectCountsGrow() {
+       Call => {
+         const cf = n.callFn
+         const isId = cf >= 0 && cf < P.nodes.length && nodeAt(cf) is Ident
+-        // A dispatch's arm calls its member where the dispatch does, which the read the dispatch
+-        // is made through already counts: its callee is no reference of its own, so a member
+-        // `ftNeverRuns` reads is still named by that read (D18008). `ftArmBind` notes each arm.
+-        const arm = fnTagArmMemberOf(x) >= 0
+-        const d = if isId && !arm { identFnDeclOf(cf) } else { -1 }
+-        const armFn = if isId && arm { identFnDeclOf(cf) } else { -1 }
+-        if armFn >= 0 { ftDirectRefs[armFn] = (ftDirectRefs[armFn] ?? 0) - 1 }
++        const d = if isId { identFnDeclOf(cf) } else { -1 }
+         if d >= 0 { ftDirectCalls[d] = (ftDirectCalls[d] ?? 0) + 1 }
+         const pd = if isId { identDeclOf(cf) } else { -1 }
+         if pd >= 0 && pd < P.nodes.length && nodeAt(pd) is Param {
+diff --git a/compiler/check_relate_core.vl b/compiler/check_relate_core.vl
+index bed224172..9ce7e8874 100644
+--- a/compiler/check_relate_core.vl
++++ b/compiler/check_relate_core.vl
+@@ -7236,11 +7236,7 @@ export function holeSetCallRetOf(
+     key = key + tyToStr(w) + ","
+   }
+   for d in ds {
+-    if (
+-      !setMemberDecl(d, open)
+-      && (open || !setMemberFixedFits(d, wp))
+-      && setMemberOpenFnRet(d, wp.length) < 0
+-    ) {
++    if !setMemberDecl(d, open) && (open || !setMemberFixedFits(d, wp)) {
+       return -1
+     }
+   }
+@@ -7261,7 +7257,6 @@ export function holeSetCallRetOf(
+   for d in ds {
+     let rd = setMemberRetAt(d, ft)
+     if rd < 0 && setMemberInfer(d) { rd = setMemberRetAt(d, ft) }
+-    if rd < 0 { rd = setMemberOpenFnRet(d, wp.length) }
+     // A lambda written after this call is not checked yet: the call is typed by the members that
+     // are, and the lambda's result is judged against that type once it is checked (D17000).
+     if rd < 0 && setMemberUnchecked(d) {
+@@ -7270,15 +7265,13 @@ export function holeSetCallRetOf(
+       rs.push(-1)
+       continue
+     }
+-    if rd < 0 || tyHasTyVar(rd) && !holeSetOpenFnRet(rd) { return -1 }
++    if rd < 0 || tyHasTyVar(rd) { return -1 }
+     const w = widenLitTy(rd)
+     rs.push(w)
+     if r0 < 0 {
+       r0 = w
+       r = w
+     } else if !tySame(w, r0) {
+-      // Open results join only where every arm hands back the one generic.
+-      if tyHasTyVar(w) || tyHasTyVar(r0) { return -1 }
+       split = true
+       r = joinRetTys(r, w)
+     }
+@@ -7300,7 +7293,7 @@ export function holeSetCallRetOf(
+ 
+ // Whether a function enclosing the checker's cursor may have instances: it takes a type parameter
+ // or an un-annotated parameter. A lambda body the cursor cannot see past answers yes.
+-export function holeSetCursorInstanced(): boolean {
++function holeSetCursorInstanced(): boolean {
+   if curFnDeclIx < 0 { return false }
+   const cn = nodeAt(curFnDeclIx)
+   const lam = cn is FuncDecl && fnNameIsLambda(cn.fnName)
+@@ -7568,44 +7561,6 @@ export function setMemberRetsQuiet(ms: i32[], ft: i32): i32[] {
+   return if typed { rs } else { [] }
+ }
+ 
+-// What un-annotated named member `d` of `n` parameters returns where its signature's result is a
+-// generic function's value it hands back by name (`holeSetOpenFnRet`), left open at that
+-// generic's own holes so the calls through the result pin it, as through a direct call; else -1.
+-function setMemberOpenFnRet(d: i32, n: i32): i32 {
+-  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+-  if (
+-    !(f is FuncDecl)
+-    || f.fnName == ""
+-    || f.fnRet >= 0
+-    || f.fnTyParams.length > 0
+-  ) {
+-    return -1
+-  }
+-  const sig = nodeTyOf(d)
+-  const sf = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
+-  if !(sf is TyFunc) || sf.fnParamTypes.length != n { return -1 }
+-  return if holeSetOpenFnRet(sf.fnRet) { sf.fnRet } else { -1 }
+-}
+-
+-// Whether open type `t` is the value of named functions declared at top level: a function type
+-// whose set's every member is one, so its holes are those functions' own.
+-function holeSetOpenFnRet(t: i32): boolean {
+-  if t < 0 || t >= T.tys.length || !(tyAt(t) is TyFunc) { return false }
+-  const ms = fnTagMembers(fnTagSetOfTy(t))
+-  if ms.length == 0 { return false }
+-  for m in ms {
+-    const md = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
+-    if (
+-      !(md is FuncDecl)
+-      || md.fnName == ""
+-      || (fnDeclIx[md.fnName] ?? -1) != m
+-    ) {
+-      return false
+-    }
+-  }
+-  return true
+-}
+-
+ // What set member `d` returns at function type `ft`'s parameters, as its direct call there does;
+ // -1 when that stays open.
+ export function setMemberRetAt(d: i32, ft: i32): i32 {
+@@ -10509,21 +10464,6 @@ function holeLamRetIn(
+   bNames: string[],
+   bTys: i32[],
+   sets: boolean,
+-): i32 {
+-  const r = holeLamRetOpenIn(lx, pt, bNames, bTys, sets)
+-  if r == HOLE_RET_VOID { return r }
+-  if r < 0 || tyHasTyVar(r) { return -1 }
+-  return r
+-}
+-
+-// `holeLamRetIn`'s result before it refuses one left open: `HOLE_RET_VOID` for a body yielding
+-// nothing, else -1 where it has none.
+-function holeLamRetOpenIn(
+-  lx: i32,
+-  pt: i32,
+-  bNames: string[],
+-  bTys: i32[],
+-  sets: boolean,
+ ): i32 {
+   if lx < 0 || lx >= P.nodes.length || pt < 0 || pt >= T.tys.length {
+     return -1
+@@ -10547,7 +10487,9 @@ function holeLamRetOpenIn(
+     bindGenWalk(lf.fnParamTypes[k], pk, hN, hT)
+     k = k + 1
+   }
+-  return holeRetTyOf(lx, hN, hT)
++  const r = holeRetTyOf(lx, hN, hT)
++  if r < 0 || tyHasTyVar(r) { return -1 }
++  return r
+ }
+ 
+ // The call in declared function `calleeFn`'s body whose argument `pj` is node `a`, or -1.
+diff --git a/compiler/ir_build.vl b/compiler/ir_build.vl
+index c1662a8c3..02bf1aa35 100644
+--- a/compiler/ir_build.vl
++++ b/compiler/ir_build.vl
+@@ -17108,10 +17108,7 @@ function tagDispatchAt(b: i32[], ix: i32, read: boolean): Opnd {
+   }
+   // The call's type read at this instance, as legacy keys its result.
+   const ty = instTyOrSelf(tagDispatchTy(ix, arms, ibFnIx), ibFnIx)
+-  // An open function result a tagged set holds is that set's id, closed at every instance.
+-  if ibTyOpen(exprPlace(ix), ty, repNodeOfTy(ty)) {
+-    return irBMiss("open temp type")
+-  }
++  if irTyOpen(ty) { return irBMiss("open temp type") }
+   // Legacy keys the dispatch on its result's kind: none has no rep, and a union boxes each arm.
+   const kind = repSigKindOfTy(ty)
+   if kind == null { return irBMiss("tag dispatch result") }
