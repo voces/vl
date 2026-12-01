@@ -5055,7 +5055,7 @@ export function memberUnionFieldName(memIx: i32, fnIx: i32) {
 function armFieldUnionName(memIx: i32, fnIx: i32) {
   const m = nodeAt(memIx)
   if m is Member {
-    const avi = exprVariantIndex(m.memObj, fnIx)
+    const avi = memObjVariantIndex(m.memObj, fnIx)
     if armLayoutAmbiguousAt(avi) { return "" }
     if avi >= 0 {
       const afi = variantFieldIndex(avi, m.memProp)
@@ -9570,6 +9570,15 @@ export function exprNulClosure(exprIx: i32, fnIx: i32): boolean {
   return exprNulKind(exprIx, fnIx) == "nulclosure"
 }
 
+// The variant row object literal `exprIx` is constructed at, or -1: one the checker built at a
+// concrete arm, or one unadopted whose field set names a variant and no struct, is the bare
+// variant struct rather than a union box.
+export function objLitBuildVariantRow(exprIx: i32, fnIx: i32): i32 {
+  const ad = nodeRepTyAt(exprIx, fnIx)
+  const pvi = if ad >= 0 && ad != nodeTyAt(exprIx, fnIx) { litArmRowOf(exprIx, fnIx, ad) } else { objLitVariantIdxNoStructRow(exprIx, fnIx) }
+  return if pvi >= 0 && pvi < uVariants.length { pvi } else { -1 }
+}
+
 // The union-variant row an un-annotated object-literal initializer in function `fnIx` (or a value
 // join of such) denotes: `objVariantName`'s match, or -1 if `structIndexOfObjCtx` claims a
 // row. Re-asks under the opposite precondition from `structIndexOfLet`'s -1, since a bare
@@ -9608,6 +9617,16 @@ export function letObjLitVariantIdx(letIx: i32, fnIx: i32) {
     return objLitVariantIdxNoStructRow(d.letInit, fnIx)
   }
   return -1
+}
+
+// The variant row a member read's receiver `objIx` is stored at: `exprVariantIndex`'s, or for an
+// in-place record literal the variant it is built at, which no binding names (D18133).
+export function memObjVariantIndex(objIx: i32, fnIx: i32): i32 {
+  const vi = exprVariantIndex(objIx, fnIx)
+  if vi >= 0 { return vi }
+  const o = unwrapParen(objIx)
+  if o < 0 || !(nodeAt(o) is ObjLit) { return -1 }
+  return objLitBuildVariantRow(o, fnIx)
 }
 
 // The union-variant table index an expression at `exprIx` yields a CONCRETE variant
@@ -9772,7 +9791,7 @@ function memberFieldElemTy(memIx: i32, fnIx: i32): i32 {
   const e = nodeAt(memIx)
   if !(e is Member) { return -1 }
   let vi = memNarrowVariantIndex(memIx, fnIx)
-  if vi < 0 { vi = exprVariantIndex(e.memObj, fnIx) }
+  if vi < 0 { vi = memObjVariantIndex(e.memObj, fnIx) }
   if vi < 0 { vi = memRecvNulVariantIndex(e.memObj, fnIx) }
   if vi >= 0 {
     const vf = variantFieldIndex(vi, e.memProp)
@@ -10199,7 +10218,7 @@ function structIndexOfMemberStore(e: Member, exprIx: i32, fnIx: i32): i32 {
     e.memProp,
   )
   if r2 >= 0 { return r2 }
-  const pvi = exprVariantIndex(e.memObj, fnIx)
+  const pvi = memObjVariantIndex(e.memObj, fnIx)
   if pvi >= 0 { return variantFieldStructRow(pvi, e.memProp) }
   return sharedFieldTgtStructIdx(e.memObj, e.memProp, exprIx, fnIx)
 }
@@ -12505,7 +12524,7 @@ function memRecvIsRecord(memIx: i32, fnIx: i32): boolean {
   if m is Member {
     // A read the variant tables serve is lowered by `emitMem`'s variant rungs, not its struct one.
     if memNarrowVariantIndex(memIx, fnIx) >= 0 { return false }
-    if exprVariantIndex(m.memObj, fnIx) >= 0 { return false }
+    if memObjVariantIndex(m.memObj, fnIx) >= 0 { return false }
     if memRecvNulVariantIndex(m.memObj, fnIx) >= 0 { return false }
     return rsTyIsRecord(recvCheckedTyOf(unwrapParen(m.memObj), fnIx, 0))
   }
@@ -12596,7 +12615,7 @@ function memFieldNumKind(memIx: i32, fnIx: i32): i32 {
     }
     // A field read on a variant-typed param `o.field` reads the variant struct's field type
     // directly, off the unboxed param rather than a `narrowName` ident.
-    const pvi = exprVariantIndex(e.memObj, fnIx)
+    const pvi = memObjVariantIndex(e.memObj, fnIx)
     if pvi >= 0 {
       const pvfi = variantFieldIndex(pvi, e.memProp)
       if pvfi >= 0 { return variantFieldNumKind(pvi, pvfi) }
@@ -13856,7 +13875,7 @@ function mapShapeOfMember(exprIx: i32, e: Member, fnIx: i32): i32 {
       }
     }
   }
-  const pvi = exprVariantIndex(e.memObj, fnIx)
+  const pvi = memObjVariantIndex(e.memObj, fnIx)
   if pvi >= 0 {
     const pvfi = variantFieldIndex(pvi, e.memProp)
     if pvfi >= 0 {
@@ -14187,7 +14206,7 @@ function memberFieldPos(memIx: i32, fnIx: i32): i32 {
   // its `string` field read then classified as an i32 at `print` (D1735).
   const vi = memNarrowVariantIndex(memIx, fnIx)
   if vi >= 0 { return armFieldPos(vi, variantFieldIndex(vi, e.memProp)) }
-  const pvi = exprVariantIndex(e.memObj, fnIx)
+  const pvi = memObjVariantIndex(e.memObj, fnIx)
   if pvi >= 0 { return armFieldPos(pvi, variantFieldIndex(pvi, e.memProp)) }
   const nvi5 = memRecvNulVariantIndex(e.memObj, fnIx)
   if nvi5 >= 0 { return armFieldPos(nvi5, variantFieldIndex(nvi5, e.memProp)) }
@@ -14725,7 +14744,7 @@ export function exprIsClosure(exprIx: i32, fnIx: i32) {
       // A closure field of a narrowed union or variant-typed receiver reads back a closure
       // exactly like a plain struct's, so the call routes to `call_ref`.
       let mviC = memNarrowVariantIndex(exprIx, fnIx)
-      if mviC < 0 { mviC = exprVariantIndex(e.memObj, fnIx) }
+      if mviC < 0 { mviC = memObjVariantIndex(e.memObj, fnIx) }
       if mviC >= 0 {
         const mvfiC = variantFieldIndex(mviC, callMemProp(exprIx))
         if mvfiC >= 0 {
