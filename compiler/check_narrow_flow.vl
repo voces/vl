@@ -685,10 +685,12 @@ import {
   tyHasTyVar,
   tyIsFloatPrim,
   tyIsIntPrim,
+  tyLitSetMemberLexes,
   tyMapValOf,
   tyStepElem,
   tyUnionCovers,
 } from "./tyquery"
+import { nameIsQuotedLeaf } from "./tyname"
 
 // The join of two types a place may hold after an `if`. A place holds a member of its declared
 // type, so a numeric member is never absorbed by one it widens to: `i32` and `f64` join to
@@ -3622,6 +3624,7 @@ export function narListDeliveryErr(
   }
   if s is Ident {
     if narRecDeliveryErr(ix, s.identName, srcTy, dstTy) { return true }
+    if narFieldFactDeliveryErr(ix, s.identName, srcTy, dstTy) { return true }
   }
   // The list itself, or a row of it still a list (`b[0]` under `b is K[][]`, D4945).
   const pfx = elemRecvPrefix(ix)
@@ -3803,6 +3806,44 @@ function narRecDeliveryErr(
       + tyToStr(dstTy)
       + ". Copy it with '"
       + recCopyText(name, srcTy)
+      + "'",
+    ix,
+  )
+  return true
+}
+
+// A name `recFieldReadFacts` narrowed field by field fits a record `dstTy` its stored type does not
+// only through those facts: like `narRecDeliveryErr`, a later write may widen it, so it is copied.
+function narFieldFactDeliveryErr(
+  ix: i32,
+  name: string,
+  srcTy: i32,
+  dstTy: i32,
+): boolean {
+  if srcTy < 0 || dstTy < 0 || assignable(srcTy, dstTy) { return false }
+  const dt = tyAt(nonNullTy(dstTy))
+  const base = placeOf(ix)
+  if !(dt is TyObj) || base < 0 { return false }
+  let viaFact = false
+  let f = 0
+  while f < dt.objFieldNames.length {
+    const pt = placeWith(base, "." + dt.objFieldNames[f])
+    if pt < 0 { return false }
+    if narrowedPathTy(pt) >= 0 { viaFact = true }
+    const now = narKeyNowTy(pt)
+    if now < 0 || !assignable(now, dt.objFieldTypes[f]) { return false }
+    f = f + 1
+  }
+  if !viaFact { return false }
+  tErr(
+    "'"
+      + name
+      + "' is narrowed by `is` only for reading its fields; it is still declared "
+      + tyToStr(srcTy)
+      + " and a later write may widen it, so it cannot be delivered as "
+      + tyToStr(dstTy)
+      + ". Copy it with '"
+      + recCopyText(name, nonNullTy(dstTy))
       + "'",
     ix,
   )
@@ -5055,6 +5096,51 @@ function isTestCurTy(ix: i32, places: i32[], tys: i32[]): i32 {
   return if st >= 0 && letUnionWriteNarrows(s, st, cur) { st } else { cur }
 }
 
+// `x is B` that passes a value stored in another record layout narrows the fields `B` stores
+// narrower, each as a path fact, and leaves `x` at its stored type: reads take `B`'s field types,
+// writes keep `x`'s layout, and `x` is never delivered as a `B` (D4081, D4262, DECISIONS). Across
+// box tags a field narrowed to a string literal set stays wide: no read converts it (D4266).
+function recFieldReadFacts(
+  isPl: i32,
+  cur: i32,
+  chk: i32,
+  places: i32[],
+  tys: i32[],
+  acrossTags: boolean,
+) {
+  const base = placeOf(isPl)
+  const ct = tyAt(chk)
+  if base < 0 || !(ct is TyObj) { return 0 }
+  const co = tyAt(cur)
+  let f = 0
+  while f < ct.objFieldNames.length {
+    const pt = placeWith(base, "." + ct.objFieldNames[f])
+    const ft = ct.objFieldTypes[f]
+    const now = if co is TyObj { objFieldType(co, ct.objFieldNames[f]) } else { narKeyNowTy(pt) }
+    if (
+      pt >= 0
+      && now >= 0
+      && ft >= 0
+      && !tySame(now, ft)
+      && assignable(ft, now)
+      && !(acrossTags && tyHasQuotedLitSet(ft))
+    ) {
+      places.push(pt)
+      tys.push(ft)
+    }
+    f = f + 1
+  }
+  return 0
+}
+
+// Whether `t` names a string literal set, stored as an atom.
+function tyHasQuotedLitSet(t: i32): boolean {
+  for lex in tyLitSetMemberLexes(t) {
+    if nameIsQuotedLeaf(lex) { return true }
+  }
+  return false
+}
+
 // A place's current type during fact collection: facts already collected into `places`/`tys`
 // (innermost-last wins) override the path overlay, which overrides the scope or field lookup, so
 // successive narrowings compose. Read-only — collection must never raise a diagnostic. Parens peel
@@ -5390,6 +5476,7 @@ function collectThenNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
         const partArm = recPartFitArm(isCur, tIdx)
         if partArm >= 0 {
           pushNarrowFact(isPl, partArm, places, tys)
+          recFieldReadFacts(isPl, partArm, tIdx, places, tys, false)
           return 0
         }
         const fh = floatIntLitHolders(isCur, tIdx)
@@ -5413,6 +5500,10 @@ function collectThenNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
         ) {
           const nn = nonNullNarrowTy(isCur)
           if nn >= 0 && nn != isCur { pushNarrowFact(isPl, nn, places, tys) }
+          // An instance keeps the arm its template's test narrowed the name to (D18132).
+          if recIsFitsAcrossTags(isCur, tIdx) && !elabCapLive() {
+            recFieldReadFacts(isPl, isCur, tIdx, places, tys, true)
+          }
           // A list that keeps its storage still narrows its element reads (ruling (c), D4928).
           if (
             listIsFitsAcrossReps(isCur, tIdx)
@@ -5438,6 +5529,10 @@ function collectThenNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
           pushDiscrimParentFact(isPl, tIdx, places, tys, "intersect")
         } else if tIdx >= 0 && recFitNarrowKeepsRep(isCur, tIdx) {
           pushElemReadFact(isPl, isCur, tIdx, places, tys)
+        } else if tIdx >= 0 {
+          const nn = nonNullNarrowTy(isCur)
+          if nn >= 0 && nn != isCur { pushNarrowFact(isPl, nn, places, tys) }
+          recFieldReadFacts(isPl, isCur, tIdx, places, tys, false)
         }
       }
       return 0
