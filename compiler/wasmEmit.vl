@@ -7693,11 +7693,11 @@ function callReadsListPayload(c: Call, fnIx: i32): boolean {
 
 // The box's `anyref` payload on the stack, as the list wrapper `wrap` a narrowed read expects.
 // An `is L` fits an empty list of another list arm (D4771), and a capture, field or element
-// cannot be re-boxed as `L`, so a payload of another wrapper reads as an empty `L` (D4939).
-// A `strict` cast (a push receiver's) traps on another wrapper instead.
+// cannot be re-boxed as `L`, so a payload of another wrapper reads as an empty `L` (D4939). A
+// `strict` cast (a push receiver's), or one no union pairs with another list arm, traps instead.
 function listPayloadCastTail(wrap: i32, strict: boolean) {
   const back = listBackOfWrap(wrap)
-  if back < 0 || strict {
+  if back < 0 || strict || !listFitWrapPossible(wrap) {
     fbRefCast(wrap)
     return 0
   }
@@ -7714,6 +7714,39 @@ function listPayloadCastTail(wrap: i32, strict: boolean) {
   fbStructNew(wrap)
   fbEnd()
   return 0
+}
+
+// The list wrappers some union of this program holds beside a list arm of another wrapper: only a
+// payload read as one of them can be an empty list of the other arm (D18146). Built once per
+// program over the type arena, and again if the arena has grown since.
+let fitWraps: {[i32]: boolean} = Map()
+let fitWrapsAt = -1
+
+function listFitWrapPossible(wrap: i32): boolean {
+  if fitWrapsAt != T.tys.length {
+    fitWraps = Map()
+    let t = 0
+    while t < T.tys.length {
+      const u = tyAt(t)
+      if u is TyUnion {
+        const hs: i32[] = []
+        for m in u.uMembers {
+          const h = if m >= 0 && m < T.tys.length { listArmHeapOf(m) } else { -1 }
+          let seen = h < 0
+          for x in hs {
+            if x == h { seen = true }
+          }
+          if !seen { hs.push(h) }
+        }
+        if hs.length >= 2 {
+          for h in hs { fitWraps[h] = true }
+        }
+      }
+      t = t + 1
+    }
+    fitWrapsAt = T.tys.length
+  }
+  return fitWraps.get(wrap) ?? false
 }
 
 // `emitMapUnionUnboxRead` past the box: its payload cast to the read's map struct.
@@ -29470,6 +29503,8 @@ export function wasmEmitStateReset() {
   mfSrcSlot = -1
   mfSvDst = -1
   mfRvSlot = -1
+  fitWraps = Map()
+  fitWrapsAt = -1
   njBin = -1
   njDepth = 0
   njLIx = -1
