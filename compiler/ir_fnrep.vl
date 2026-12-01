@@ -348,6 +348,7 @@ export function irFnrepReset() {
   placeTy = []
   placeUnit = []
   repFlags = []
+  byRepMemo = Map()
   ccCallee = []
   ccCaller = []
   unitsWalked = 0
@@ -1120,6 +1121,31 @@ function fieldMeets(k: i32, v: i32): boolean {
   return strip(k) == strip(v) || (isCtr(k) && isCtr(v))
 }
 
+// The fields of the record arms of `cRep` that meet a value at rep `vRep`: the arm count, then
+// each hit's record rep and field index, computed once per pair of reps.
+let byRepMemo: {[i64]: i32[]} = Map()
+
+function byRepHits(cRep: i32, vRep: i32): i32[] {
+  const key = keyNN("q", strip(cRep), strip(vRep))
+  const got = byRepMemo[key]
+  if got != null { return got }
+  const rs = recordsOf(cRep)
+  const out: i32[] = [rs.length]
+  for rec in rs {
+    const ks = repNodeKids(rec)
+    let k = 0
+    while k < ks.length {
+      if fieldMeets(ks[k], vRep) {
+        out.push(rec)
+        out.push(k)
+      }
+      k = k + 1
+    }
+  }
+  byRepMemo[key] = out
+  return out
+}
+
 function fieldReadByRep(
   dRep: i32,
   dP: i32,
@@ -1129,21 +1155,14 @@ function fieldReadByRep(
   kind: string,
 ) {
   if inert(dRep, dP) { return 0 }
-  let hit = false
-  const rs = recordsOf(cRep)
-  for rec in rs {
-    const t = if rs.length == 1 && rec == strip(cRep) { cTy } else { -1 }
-    const ks = repNodeKids(rec)
-    let k = 0
-    while k < ks.length {
-      if fieldMeets(ks[k], dRep) {
-        fieldRead(dRep, dP, c, rec, k, t)
-        hit = true
-      }
-      k = k + 1
-    }
+  const hs = byRepHits(cRep, dRep)
+  let i = 1
+  while i + 1 < hs.length {
+    const t = if hs[0] == 1 && hs[i] == strip(cRep) { cTy } else { -1 }
+    fieldRead(dRep, dP, c, hs[i], hs[i + 1], t)
+    i = i + 2
   }
-  if !hit && dP >= 0 { unkeyed(kind) }
+  if hs.length == 1 && dP >= 0 { unkeyed(kind) }
   return 0
 }
 
@@ -1156,22 +1175,14 @@ function fieldWriteByRep(
   o: Opnd,
   kind: string,
 ) {
-  let hit = false
-  const sRep = opRep(f, o)
-  const rs = recordsOf(cRep)
-  for rec in rs {
-    const t = if rs.length == 1 && rec == strip(cRep) { cTy } else { -1 }
-    const ks = repNodeKids(rec)
-    let k = 0
-    while k < ks.length {
-      if fieldMeets(ks[k], sRep) {
-        fieldWrite(c, rec, k, t, fnPos, f, o)
-        hit = true
-      }
-      k = k + 1
-    }
+  const hs = byRepHits(cRep, opRep(f, o))
+  let i = 1
+  while i + 1 < hs.length {
+    const t = if hs[0] == 1 && hs[i] == strip(cRep) { cTy } else { -1 }
+    fieldWrite(c, hs[i], hs[i + 1], t, fnPos, f, o)
+    i = i + 2
   }
-  if !hit && opPlace(fnPos, f, o) >= 0 { unkeyed(kind) }
+  if hs.length == 1 && opPlace(fnPos, f, o) >= 0 { unkeyed(kind) }
   return 0
 }
 
