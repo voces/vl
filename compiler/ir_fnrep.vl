@@ -168,6 +168,7 @@ import {
   irPushBodies,
 } from "./ir"
 import {
+  AsExpr,
   Call,
   FuncDecl,
   Ident,
@@ -184,9 +185,11 @@ import {
   identDeclOf,
   instTemplateOf,
   nodeSrc,
+  sidOfNode,
 } from "./symbols"
+import { globalIndexOfSid } from "./emit_fn_ret_kinds"
 import { monoLamTplOf, monoLamTplSlots } from "./emit_lam_tpl"
-import { fnTagMembers, fnTagSetOfTy } from "./check_elab_cap"
+import { fnTagCallSetOf, fnTagMembers, fnTagSetOfTy } from "./check_elab_cap"
 import {
   emitRootIx,
   fnStmts,
@@ -304,6 +307,15 @@ let dcCallee: i32[] = []
 let dcArity: i32[] = []
 let unitArity: {[i32]: i32} = Map()
 let dvDecl: i32[] = []
+// Each devirtualized call's binding place, its one callee slot and its source call node: `lost`
+// reads what reaches the binding against that callee.
+let dvPlace: i32[] = []
+let dvCallee: i32[] = []
+let dvAt: i32[] = []
+// The current unit's binding variables by declaration (the builder's), and its parameters in
+// wasm order.
+let unitDeclVar: {[i32]: i32} = Map()
+let unitParams: i32[] = []
 let exPlace: i32[] = []
 // The kinds whose operand the walk could not key, each with how often (`unkeyedKinds` in first-
 // seen order), so the summary names where the shadow is blind.
@@ -358,6 +370,9 @@ export function irFnrepReset() {
   dcArity = []
   unitArity = Map()
   dvDecl = []
+  dvPlace = []
+  dvCallee = []
+  dvAt = []
   exPlace = []
   unkeyedKinds = []
   unkeyedN = Map()
@@ -1195,18 +1210,87 @@ function creation(dP: i32, decl: i32, capturing: boolean) {
 
 // A direct call whose source is a call of a `let` or parameter binding: the IR called the member
 // the binding holds, so the call is a value call `today=direct` (plan §3).
-function devirtNote(f: IrFn, id: i32) {
+// The variable of the current unit binding declaration `d`: the builder's, or for a parameter
+// its argument in wasm order (an instance's parameter copies the template's position).
+function bindingVar(fnPos: i32, d: i32): i32 {
+  const v = unitDeclVar[d] ?? -1
+  if v >= 0 || !(nodeAt(d) is Param) || fnPos < 0 || fnPos >= fnStmts.length {
+    return v
+  }
+  const fd = nodeAt(fnStmts[fnPos])
+  if !(fd is FuncDecl) { return -1 }
+  let j = 0
+  while j < fd.fnParams.length && srcNodeOf(fd.fnParams[j]) != srcNodeOf(d) {
+    j = j + 1
+  }
+  const k = unitParams.length - fd.fnParams.length + j
+  return if j < fd.fnParams.length && k >= 0 && k < unitParams.length { unitParams[k] } else { -1 }
+}
+
+// The source node node `x` copies, through `nodeSrc`.
+function srcNodeOf(x: i32): i32 {
+  const seen: i32[] = []
+  let y = x
+  while !i32ListHas(seen, y) {
+    seen.push(y)
+    const s0 = nodeSrc[y] ?? -1
+    if s0 < 0 { return y }
+    y = s0
+  }
+  return y
+}
+
+function devirtNote(fnPos: i32, f: IrFn, id: i32, callee: i32) {
   if id >= f.irNodeAt.length { return 0 }
   const at = f.irNodeAt[id]
   if at < 0 || at >= P.nodes.length { return 0 }
   const cn = nodeAt(at)
   if !(cn is Call) || cn.callFn < 0 || cn.callFn >= P.nodes.length { return 0 }
   if !(nodeAt(cn.callFn) is Ident) { return 0 }
-  const d = identDeclOf(cn.callFn)
-  if d < 0 || d >= P.nodes.length { return 0 }
-  const dn = nodeAt(d)
-  if !(dn is LetDecl || dn is Param) { return 0 }
-  dvDecl.push(d)
+  const d0 = identDeclOf(cn.callFn)
+  if d0 < 0 || d0 >= P.nodes.length { return 0 }
+  const dn0 = nodeAt(d0)
+  if !(dn0 is LetDecl || dn0 is Param) { return 0 }
+  dvDecl.push(d0)
+  // A `const` copy the builder kept no variable for reads its initializer's binding.
+  let d = d0
+  const seen: i32[] = []
+  while !i32ListHas(seen, d) && (unitDeclVar[d] ?? -1) < 0 {
+    seen.push(d)
+    const dn = nodeAt(d)
+    if !(dn is LetDecl) || dn.letKw != "const" { break }
+    // Through parentheses, casts and the one-child wrappers elaboration puts round a read.
+    let y = dn.letInit
+    const peeled: i32[] = []
+    while (
+      y >= 0
+      && y < P.nodes.length
+      && !(nodeAt(y) is Ident)
+      && !i32ListHas(peeled, y)
+    ) {
+      peeled.push(y)
+      const pn = nodeAt(y)
+      const ks = nodeChildren(y)
+      y = if pn is AsExpr { pn.asObj } else if ks.length == 1 { ks[0] } else { -1 }
+    }
+    if y < 0 || y >= P.nodes.length || !(nodeAt(y) is Ident) { break }
+    const d2 = identDeclOf(y)
+    if d2 < 0 || d2 >= P.nodes.length { break }
+    d = d2
+  }
+  // A binding that names a declared function holds that function and nothing else.
+  if nodeAt(d) is FuncDecl { return 0 }
+  const v = bindingVar(fnPos, d)
+  // A module binding is a global: its slot is the binding's place.
+  const g = if v < 0 { globalIndexOfSid(sidOfNode(cn.callFn)) } else { -1 }
+  const p = if v >= 0 { varPlace(fnPos, f, v) } else if g >= 0 { placeOf(keyN("g", g)) } else { -1 }
+  if p < 0 {
+    unkeyed("devirtualized call with no binding place")
+    return 0
+  }
+  dvPlace.push(p)
+  dvCallee.push(callee)
+  dvAt.push(at)
   return 0
 }
 
@@ -1237,7 +1321,7 @@ function directCall(fnPos: i32, f: IrFn, id: i32, dst: i32, r: RCall) {
   if dp >= 0 { move(placeOf(keyN("r", r.caCallee)), dp) }
   dcCallee.push(r.caCallee)
   dcArity.push(ops.length)
-  devirtNote(f, id)
+  devirtNote(fnPos, f, id, r.caCallee)
   return 0
 }
 
@@ -1750,8 +1834,9 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
 
 // Walks unit `f`, kept at `fnStmts` slot `fnPos`, before its compaction drops the tables the
 // walk reads.
-export function irFnrepUnit(fnPos: i32, f: IrFn) {
+export function irFnrepUnit(fnPos: i32, f: IrFn, declVar: {[i32]: i32}) {
   unitsWalked = unitsWalked + 1
+  unitDeclVar = declVar
   // A tag dispatch's id temp is a function value whatever type it carries; marked before the
   // walk, so the move that fills it joins.
   tagIdVars = Map()
@@ -1792,6 +1877,7 @@ export function irFnrepUnit(fnPos: i32, f: IrFn) {
     i = i + 1
   }
   unitArity[fnPos] = ps.length
+  unitParams = ps
   let k = 0
   while k < ps.length {
     const p = varPlace(fnPos, f, ps[k])
@@ -1825,9 +1911,9 @@ function varSlot(f: IrFn, v: i32): i32 {
 
 // Walks a claimed start body (the single start or an init function's), each at its own negative
 // position, so no two share a variable's place.
-export function irFnrepStart(f: IrFn) {
+export function irFnrepStart(f: IrFn, declVar: {[i32]: i32}) {
   startsWalked = startsWalked + 1
-  return irFnrepUnit(0 - startsWalked, f)
+  return irFnrepUnit(0 - startsWalked, f, declVar)
 }
 
 // The `fnStmts` slot that holds member `d`'s template: mono's original slot for it, else its own.
@@ -2085,10 +2171,22 @@ function declName(d: i32): string {
 // Each place's reaching members, by index into `reachKeys` (their source keys): from each
 // creation's place along the edges, to a fixpoint.
 let reachKeys: string[] = []
-function reachSets(): {[i32]: i32[]} {
+
+// Whether place `p` is a container slot (element, field, map value, box arm), whose class merges
+// distinct objects' slots until R2's allocation sites.
+function isSlotPlace(p: i32): boolean {
+  const k = if p >= 0 && p < placeKind.length { placeKind[p] } else { "" }
+  return k == "e" || k == "f" || k == "m" || k == "a"
+}
+
+function reachSets(slotFree: boolean): {[i32]: i32[]} {
   const adj: {[i32]: i32[]} = Map()
   let e = 0
   while e < eFrom.length {
+    if slotFree && (isSlotPlace(eFrom[e]) || isSlotPlace(eTo[e])) {
+      e = e + 1
+      continue
+    }
     const a = adj[eFrom[e]] ?? []
     a.push(eTo[e])
     adj[eFrom[e]] = a
@@ -2143,7 +2241,54 @@ function reachSets(): {[i32]: i32[]} {
 // a summary.
 function verdictRows(): string[] {
   const rows: string[] = []
-  const reach = reachSets()
+  // The gate's slot-free reach is kept only at the call places, so the two reach maps are never
+  // live together.
+  let reach = reachSets(true)
+  const reachGate: {[i32]: i32[]} = Map()
+  for q in vcPlace { reachGate[q] = reach[q] ?? [] }
+  for q in dvPlace { reachGate[q] = reach[q] ?? [] }
+  reach = reachSets(false)
+  // `lost` at a call: a member reaching the callee that today's dispatch does not name (a tag
+  // call's set, or a devirtualized call's one callee). A closure call holds any member.
+  const lostRoots: {[i32]: boolean} = Map()
+  let slotCalls = 0
+  let v0 = 0
+  while v0 < vcPlace.length {
+    const s0 = if vcToday[v0] == "tag" { fnTagCallSetOf(vcAt[v0]) } else { -1 }
+    if s0 >= 0 {
+      const today: string[] = []
+      for t in fnTagMembers(s0) { today.push(srcKey(t)) }
+      slotCalls = slotCalls
+        + lostAtCall(
+        "tag",
+        vcPlace[v0],
+        vcAt[v0],
+        today,
+        reachGate,
+        reach,
+        lostRoots,
+        rows,
+      )
+    }
+    v0 = v0 + 1
+  }
+  let d0 = 0
+  while d0 < dvPlace.length {
+    const today: string[] = [srcKey(memberOfSlot(dvCallee[d0]))]
+    slotCalls = slotCalls
+      + lostAtCall(
+      "direct",
+      dvPlace[d0],
+      dvAt[d0],
+      today,
+      reachGate,
+      reach,
+      lostRoots,
+      rows,
+    )
+    d0 = d0 + 1
+  }
+  let slotLost = 0
   const roots: i32[] = []
   const placesOf: {[i32]: i32[]} = Map()
   let p = 0
@@ -2221,10 +2366,13 @@ function verdictRows(): string[] {
       vs.push("promote")
     }
     if cap && tagN > 0 { vs.push("env") }
-    // A place stored as a tagged id whose set misses a member that reaches it along the edges:
-    // today's id cannot hold a value that flows there. A closure rep holds any member.
-    let lost = 0
+    // A container slot stored as a tagged id whose set misses a member reaching it: a count until
+    // R2's allocation-site slots, since a class of containers merges distinct objects' slots.
+    const lost = if lostRoots[r] ?? false { 1 } else { 0 }
+    let slotMiss = false
     for q in ps {
+      const qk = if q < placeKind.length { placeKind[q] } else { "" }
+      if !(qk == "e" || qk == "f" || qk == "m" || qk == "a") { continue }
       const ty = if q < placeTy.length { placeTy[q] } else { -1 }
       const r0 = if q < placeRep.length { strip(placeRep[q]) } else { -1 }
       const idRep = r0 >= 0 && !isContainer(r0) && !(repNodeAt(r0) is RClosure)
@@ -2242,13 +2390,13 @@ function verdictRows(): string[] {
           }
         }
         if missing != "" {
-          lost = lost + 1
+          slotMiss = true
           let ts = ""
           for t in today {
             ts = ts + (if ts == "" { "" } else { "," }) + declName(t)
           }
           rows.push(
-            "fnrep lost class="
+            "fnrep lost-slot class="
               + i32ToStr(id)
               + " place="
               + placeKind[q]
@@ -2260,6 +2408,7 @@ function verdictRows(): string[] {
         }
       }
     }
+    if slotMiss { slotLost = slotLost + 1 }
     if lost > 0 { vs.push("lost") }
     for vd in vs { tot[vd] = (tot[vd] ?? 0) + 1 }
     tot[rep.slice(0, 3)] = (tot[rep.slice(0, 3)] ?? 0) + 1
@@ -2342,9 +2491,72 @@ function verdictRows(): string[] {
       + " mixed="
       + i32ToStr(tot["mixed-today"] ?? 0)
       + " sig2="
-      + i32ToStr(tot["sig2"] ?? 0),
+      + i32ToStr(tot["sig2"] ?? 0)
+      + " lost-slot="
+      + i32ToStr(slotLost)
+      + " lost-slot-call="
+      + i32ToStr(slotCalls),
   )
   return rows
+}
+
+// A `lost` row for the call at source node `at` of kind `kind` (`tag` or `direct`) when a member
+// reaching callee place `p` along non-slot moves (`gate`) is not among `today`'s source keys, and
+// marks the class. A member that reaches only through a container slot (`all`) gets a `lost-slot`
+// row instead; answers 1 when the call has one.
+function lostAtCall(
+  kind: string,
+  p: i32,
+  at: i32,
+  today: string[],
+  gate: {[i32]: i32[]},
+  all: {[i32]: i32[]},
+  lostRoots: {[i32]: boolean},
+  rows: string[],
+): i32 {
+  const line = i32ToStr(if at >= 0 { nodeLineOf(at) } else { -1 })
+  let ts = ""
+  for t in today { ts = ts + (if ts == "" { "" } else { "," }) + t }
+  let missing = ""
+  let viaSlot = ""
+  for m in all[p] ?? [] {
+    if !strListHas(today, reachKeys[m]) {
+      if i32ListHas(gate[p] ?? [], m) {
+        missing = missing
+          + (if missing == "" { "" } else { "," })
+          + reachKeys[m]
+      } else {
+        viaSlot = viaSlot
+          + (if viaSlot == "" { "" } else { "," })
+          + reachKeys[m]
+      }
+    }
+  }
+  if missing != "" {
+    lostRoots[find(p)] = true
+    rows.push(
+      "fnrep lost call="
+        + kind
+        + " line="
+        + line
+        + " today-set="
+        + ts
+        + " missing="
+        + missing,
+    )
+  }
+  if viaSlot == "" { return 0 }
+  rows.push(
+    "fnrep lost-slot call="
+      + kind
+      + " line="
+      + line
+      + " today-set="
+      + ts
+      + " missing="
+      + viaSlot,
+  )
+  return 1
 }
 
 // The shadow's rows once every unit is walked.
