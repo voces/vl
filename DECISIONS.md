@@ -9100,12 +9100,10 @@ elements (`for x, i in s` pairs each element with its position, as a list does).
 index (`s[x]` is refused with a sentence naming `has`/`add`), no `get`/`set`, and no relation
 to `T[]` or `{[K]: V}`: neither is assignable to it and it is assignable to neither. It is
 invariant in its element. `Set()` and `Set<T>()` construct it, and it prints as `Set<T>` in
-hover and diagnostics. One union is refused for now: a `Set<K>` beside a map whose value is one
-i32 cell (`{[K]: boolean}`, `{[K]: i32}`, a literal union), because the two lower to the same map
-struct and a union box could not tell them apart (D2673, which lifts the refusal; the map-with-map
-pair D2493 closed with a box tag per member type). On master that
-union collapsed to one type, so `f(x: Set<string> | {[string]: boolean} | null)` called as
-`f(null)` ran and is now a check refusal: a loud runs→not-runs. `{[K]: boolean}` stays legal and means a plain map of booleans, built
+hover and diagnostics. A `Set<K>` and any map, `{[K]: boolean}` included, are two arms of a
+union: they may lower to one map struct, but D2493's box tag per member type tells them apart,
+and the twin registry no longer folds a set into its boolean map (D18250 and D2673, 2026-12-01,
+lifted the refusal this paragraph used to record). `{[K]: boolean}` stays legal and means a plain map of booleans, built
 by `Map()`, with one change: **`.add` is a Set method only** (owner ruling, 2026-09-25, after
 #3158's review counted zero call sites in the repo and every consumer). On a boolean-valued map
 it is refused with "`.add` is a `Set` method — use `m[k] = true`, or make it a `Set<K>`"; B6a had
@@ -14025,3 +14023,144 @@ still write a wider value into the record. An instance re-check keeps its templa
 
 **Ruled by** the coordinator on lane COV-UNION's mechanism and step-4 reports (rulings (d) and its
 amendment). The owner may overrule.
+
+## An element read of a `never[]` is the out-of-bounds trap, at every destination (coordinator ruling, 2026-12-01) — D18166
+
+**The rule.** A list whose element type is `never` holds no value, so it is empty. A read of one of its
+elements runs its bounds check, which traps out of bounds, as any read past a list's end does. The
+read's value, typed `never`, is `unreachable` at whatever rep its destination takes (`RDeadNever`
+with the read in `dnRead`, through `neverValueInto`). The rule is one lowering: `irConvert` and a
+global's initializer take it for every destination. A value of any other `never`-typed source (a
+call that never returns) is delivered by the same rule.
+
+**Why.** `T = never` is a correct binding (the "No default type" addendum, 2026-11-18), so the
+read is check-clean and must build; refusing it was clause 1. The trap is the one a reader of an
+empty list already gets, so the program's behaviour is the language's existing out-of-bounds
+contract and needs no new one.
+
+**Ruled by** the coordinator, routing D18166's emit face to START-2. The owner may overrule.
+
+## An unwritten list's narrowed read is a fresh empty list of the narrowed type (coordinator ruling, 2026-12-01) — D17972, D18170, D16047
+
+**The rule.** An unwritten list is empty forever. So a read of one, narrowed by `is K[]` to another
+element type than its storage's, is a fresh empty list of the narrowed type. The checker gives the
+one fact (`unwrittenListReadRow`: the row the read is narrowed from is a list nothing writes). The
+IR builds the one lowering (`RListFresh`) wherever such a read meets a list rep its storage does not
+have: a narrowed local read, a delivery conversion of a local or field read, and a field read in place.
+An element place and a map value place keep their convert refusal, and a capture handed to
+another function refuses at the `is` rung (D17972, open).
+
+**Why.** A program cannot tell the fresh list from the stored one. Nothing writes the stored list:
+a write through the narrowing pins its row (D16047), so a written list never takes this path. `==`
+on lists compares contents, and a list cannot be a map key or a set element, so no identity is
+observable. The alternatives were refusing the read, a clause-2 refusal of a program the design
+permits, or retagging the storage at the narrowing, an arm per position, against the freeze.
+
+**Ruled by** the coordinator, on START-2's report for D17972 and D18170, including the identity
+question. The owner may overrule.
+
+## List delivery agrees with element delivery: a list fitting several list arms lands where its element would (coordinator ruling, 2026-12-01) — D18195
+
+**The rule.** When a list fits more than one list arm of a destination union, it lands in the arm
+whose element the scalar ladder stores the list's element in, the same ladder that sends
+`const v: i64 | f64 = x` with `x: i32` to `i64` (`scalarStoreName`, check_ty_relate.vl). The ladder
+tries the element's own number first, then: i32 → i64, f64, f32; i64 → f64, f32; f64 → f32;
+f32 → f64. Declaration order is irrelevant. So `i32[]` into `readonly i64[] | readonly f64[]` is
+the `readonly i64[]` view, nested elements included. Where the ladder's arm is one no list view
+serves, the list gets that single arm's own outcome. A list is refused naming its arms only where
+the ladder answers none, as for elements that are not numbers.
+
+**Why.** A refusal where the element-level twin runs is a clause-2 refusal nothing owes. A second
+rule for lists would let a list and its elements land in different arms. One ladder, held by the
+checker and asked by both emitter sites, keeps the box, the read and the list's arm in agreement.
+
+**Ruled by** the coordinator on lane I8-PREP's D18195 report. The owner may overrule.
+
+## A non-null test on a value typed exactly `null` narrows its surviving arm to `never` (coordinator ruling, 2026-12-01) — D18202
+
+**The rule.** `!= null`, and `is` tests generally, on a value whose type is exactly `null` narrow the
+arm where the value would be non-null to `never`. That covers the then-arm of `!= null` and the
+else-arms of `== null` and `is null`. The arm is dead and carries the existing "this branch can never
+run" warning. A member access on `never` type-checks there, as code in any other `never` arm does.
+D18171 applies the same rule to an `is` that can never match. An instance's re-check narrows the same
+way, without the warning. With this rule the type arena folds `never | null` to `null` in
+`mkJoinNullableTy`, and the if-join plan's separate `never | null` arm is deleted.
+
+**Why.** `never | null` holds only `null`, so a second spelling of it made every reader of `null`
+answer twice. Folding it alone broke D3178: a type parameter bound to `never` made `z: Z | null`
+read as `null`, and the instance's guarded `z.f()` refused. The dead arm is what the program means,
+and the dead-branch warning already states it.
+
+**Ruled by** the coordinator on lane COV-IS's D18202 ablation. The owner may overrule.
+
+## An inferred join of function values is one signature; `is` tests that signature (coordinator ruling, 2026-12-01) — D18219, D9781, D9882
+
+**The rule.** An un-annotated join of function values, the tails of an `if`, `match`, block or a
+function's returns, is one function type with the parameters shared and the results joined.
+`inc: (i32) => i32` and `name: (i32) => string` join to `(i32) => i32 | string`, and each tail is
+delivered through an adapter at that signature (`fvaAdaptJoin`, D9882). A function carries no tag
+and its signature is fixed (D9781). So `f is (x: i32) => i32` over such a join can never match: it
+is a warning that names the adaptation, the test folds to false, and its arm is dead. The annotated
+member union `((x: i32) => i32) | ((x: i32) => string)` keeps its members and tests them.
+
+**Why.** Under this rule the program gets a correct, warned answer, so D18219 is not clause 1. The
+alternative, typing the inferred join as the member union, is a real design change: every inferred
+function-value join would change rep from one adapted function value to a tagged union box, across
+the closures corpus and FNREP R2a's function-set storage, which is mid-change. D9781's "no tag" was a
+lane's closing rule, not an owner's, so it stays open to revisit with FNREP R4 (function-set
+representation), after measuring how many corpus joins would change rep.
+
+**Ruled by** the coordinator on lane COV-CALL's D18219 ablation. The owner may overrule.
+
+## A function declared in a block is visible throughout that block, as a top-level function is throughout its module (owner ruling (B), 2026-12-01) — D18164, D3608
+
+**The rule.** A named `function` statement of a block is in scope from the block's first
+statement to its last, above its own declaration too, exactly as a top-level function is in
+scope throughout its module. So a call above the declaration reaches it, and two functions of
+one block may call each other in either order (mutual recursion, of any length). Their
+un-annotated returns are inferred by the same binding-group fixpoint the top level runs. A
+function body may also read a `let` its block declares further down, because the body runs when
+called. A call that runs before that `let`'s initializer traps with the top level's sentence
+(`` `x` read before its initializer ran``), and a call after it reads the value. Straight-line
+code still sees a `let` only from its declaration on.
+
+Two programs that ran before now behave differently, both as their top-level twins already did:
+- a block's `g` declared below an earlier read of an outer `g` now shadows from the block's
+  first line. `print(g())` above the inner declaration prints the inner function's value: the
+  fixture reads `2 2 1`, where it read `1 2 1`.
+- a call in an `if` block above that block's own `g` reaches that `g`, not an outer one.
+
+**Why.** Consistency with the top level. Nothing in the language makes a nested function a
+statement-ordered binding: it is a declaration, and the only reason it was positional is that
+the binder, the checker and the emitter each resolved it by position. Mutual recursion between
+nested functions was refused (`undeclared identifier`) while its top-level twin ran, which is a
+clause-2 refusal of a program the design permits. The before-initializer case reuses the top
+level's rule and its sentence. No new rule there.
+
+**Cost condition.** The owner ruled (B) "if it doesn't cost much", so the condition binds: the
+hoist allocates nothing in a block with no named `function` statement, stays under the per-PR
++1% L2 self-compile allocation tier, and does not raise the deep-nesting stack threshold.
+
+**Ruled by** the owner, 2026-12-01: (B), hoisting. It supersedes the owner's ruling (A) of
+2026-10-04 on [D3608](docs/internals/inventory/D3608.md), under which a block-local `function` was
+in scope from its declaration on.
+
+## A walk of a held map's head reads a clone; its `values()` copy is not typed at the slot's rep (coordinator ruling, 2026-12-01) — D18109, D18110, D18111
+
+**The rule.** A `for` over a held map's `keys()` or `values()` head walks the map at its slot's rep,
+over a fresh map struct whose entry arrays are copies (`emitMapWalkClone`). A held map is one whose
+value slot stores at another type than the checked value, a wider record (D16957) or a bundle's
+record (D17582). One clone routine serves both held kinds, global and local, so the walk sees the
+entries the map held when it began, as an unheld map's copied head does. A held map's `values()`
+copy used as a value is still built at the slot's row (D18109). Where that copy would be stored at
+the checked element type (a map value, or a binding a closure or a function reads from another
+frame), the compiler refuses with one sentence naming the contract. It does not run unconverted.
+
+**Why.** Typing the copy at the slot's rep would put a type the checker never gave into every
+consumer, and a per-position converter is the row converter FNREP owns. The clone needs neither:
+the walk already reads the slot's rep through its own variable. The price is one O(n) copy per walk
+of a held map, measured on 20,000 entries at +0.58% program fuel for a bundle map and -1.6% for a
+record map, whose clone is cheaper than the list copy it replaces.
+
+**Ruled by** the coordinator on lane COV-CALL's D18110 re-grade, choosing the clone (s1) over the
+slot-rep typing and a converter. The owner may overrule.

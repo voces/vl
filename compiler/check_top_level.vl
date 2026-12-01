@@ -7,6 +7,7 @@ import { declTyOf } from "./check_nar_store"
 import { ckDeclIx } from "./check_cursor"
 import { i32ListHas, strListHas } from "./listutil"
 import { declFnAliasSet } from "./check_scopes"
+import { exprIsCollCtorCall } from "./check_list_origin"
 import { globalInitRecordsFnSetsSet } from "./check_elab_cap"
 import {
   BinExpr,
@@ -46,15 +47,9 @@ import {
   udTsRootAt,
 } from "./ast"
 import { cPlainAliasNames } from "./check_alias_transparent"
+import { resolveFlatLayouts } from "./check_annot_resolve"
 import {
-  resolveAnnotAt,
-  resolveFlatLayouts,
-  resolveRetAnnotAt,
-} from "./check_annot_resolve"
-import {
-  collapsedTy,
   fsbIsHoleLambda,
-  markCollapsedRet,
   markFnLitBinding,
   markObjLitBinding,
 } from "./check_bind_rows"
@@ -73,6 +68,7 @@ import {
   gaParamCount,
   gaParamNames,
   gaParamStart,
+  isEmptyArrayLitNode,
   moduleBeforeDecl,
   topUnannotFns,
   unresolvedFns,
@@ -104,7 +100,13 @@ import {
 } from "./check_definite"
 import { bareBraceUndelivered } from "./check_demands"
 import { constStrLitBound, inferNoBasisErr } from "./check_fit_rules"
-import { checkFuncDeclNode, solveUnannotParams } from "./check_fn_decl"
+import {
+  checkFuncDeclNode,
+  hoistParamTys,
+  hoistRetTy,
+  inferGroupFixpoint,
+  solveUnannotParams,
+} from "./check_fn_decl"
 import { gaDeclIxs, gaNames } from "./check_gen_alias_anns"
 import {
   getDecls,
@@ -115,7 +117,7 @@ import {
 } from "./check_getter_effects"
 import { markValDiscard } from "./check_if_value"
 import { inferCycleMembers } from "./check_infer_groups"
-import { inferTentative, inferTentativeTake } from "./check_infer_rows"
+import { inferTentative } from "./check_infer_rows"
 import {
   annCommitVariantMembers,
   cFillStmtIx,
@@ -132,7 +134,6 @@ import {
   modClashNamesSet,
 } from "./check_leaf_steps"
 import { crStmtLeave } from "./check_narrow_flow"
-import { checkUnionSetMapClash } from "./check_node_rules"
 import {
   lbiInitLit,
   lbiMark,
@@ -159,16 +160,10 @@ import {
   quietRunOpen,
 } from "./check_rollback"
 import { declareDecl } from "./check_scopes"
-import {
-  cFillDoneAtSet,
-  noteValBindLambda,
-  resetReturnPending,
-} from "./check_side_rows"
+import { cFillDoneAtSet, noteValBindLambda } from "./check_side_rows"
 import { symEnabled } from "./check_state"
-import { unannotParamTy } from "./check_subst"
 import { isBuiltinTyName } from "./check_suggest"
 import { scopeSL, symStampVis } from "./check_sym_occ"
-import { paramHoleName } from "./check_tp_join"
 import { udVariantsAllStrLit } from "./check_type_shape"
 import {
   T,
@@ -195,32 +190,12 @@ import {
   tyHasHole,
   tyToStr,
 } from "./check_types"
-import { blockHasBareReturn, fnResultUnconsumed } from "./check_unconsumed"
 import { mkUnionTy } from "./check_union_mint"
 import { mkWideStrLitTy } from "./check_wide_lits"
 import { weFnRefs, weSummaryUnsettled } from "./check_write_effects"
 import { fnDeclIx } from "./check_write_scan"
 import { numLexFitsI32, numLexIsFloat } from "./emit_bignum"
 import { isNeverTy, isNullTy, isVoidTy } from "./tyquery"
-
-// Demand-infer one top-level function's return, but only if still pending (the
-// memoization guard already short-circuits a resolved one; the fixpoint resets to
-// pending first to force a fresh re-inference once neighbours have settled).
-function preInferOne(dIx: i32) {
-  const dn = nodeAt(dIx)
-  if dn is FuncDecl {
-    const h = declTyOf(dIx)
-    let pending = true
-    if h >= 0 {
-      const ht = tyAt(h)
-      if ht is TyFunc {
-        if ht.fnRet != -2 { pending = false }
-      }
-    }
-    if pending { checkFuncDeclNode(dn, dIx) }
-  }
-  return 0
-}
 
 // The return-inference pre-pass: resolves every un-annotated return with diagnostics, symbol
 // recording and the redundant-type stream suppressed, so the real check pass runs against
@@ -230,25 +205,7 @@ function inferReturnsPrePass(): i32[] {
   if topUnannotFns.length == 0 { return [] }
   const run = quietRunOpen()
   const cyc = inferCycleMembers(topUnannotFns)
-  for f in cyc { preInferOne(f) }
-  let shrinking = true
-  let rounds = 0
-  while shrinking && rounds < 2000 {
-    rounds = rounds + 1
-    const work = inferTentativeTake()
-    let r = 0
-    while r < work.length {
-      resetReturnPending(work[r])
-      r = r + 1
-    }
-    let q = 0
-    while q < work.length {
-      const dIx = fnDeclIx[work[q]] ?? -1
-      if dIx >= 0 { preInferOne(dIx) }
-      q = q + 1
-    }
-    if inferTentative.length >= work.length { shrinking = false }
-  }
+  inferGroupFixpoint(cyc, false)
   unresolvedFnsSet([])
   let u = 0
   while u < inferTentative.length {
@@ -405,9 +362,6 @@ export function checkProgramNode(n: Program) {
   // is what makes a newtype over a scalar work for free) and must precede any
   // expression checking, since `N.size` / `N.field` fold against this sidecar.
   resolveFlatLayouts(stmts)
-  // Pass 0d: refuse a declared union whose set and map arms clash. Runs after 0b has filled
-  // every arm, since a declaration cycle can leave a member a placeholder inside the fill.
-  checkUnionSetMapClash(stmts)
   // Pass 1: hoist top-level function signatures so call-before-decl and mutual
   // recursion type-check.
   let hi = 0
@@ -462,11 +416,30 @@ export function checkProgramNode(n: Program) {
   const onCycle: {[i32]: boolean} = Map()
   for f in cycFns { onCycle[f] = true }
   modLetNames = Map()
-  for st in stmts {
-    const sn = nodeAt(st)
-    if sn is LetDecl && sn.letKw == "let" { modLetNames[sn.letName] = true }
+  // The statement index of each module binding later code decides the element of: an
+  // un-annotated empty list, `Map()` or `Set()`, by name.
+  const modBindAt: {[string]: i32} = Map()
+  let mi = 0
+  while mi < stmts.length {
+    const sn = nodeAt(stmts[mi])
+    if sn is LetDecl {
+      if sn.letKw == "let" { modLetNames[sn.letName] = true }
+      if sn.letType < 0 && emptyCtnInit(sn.letInit) {
+        modBindAt[sn.letName] = mi
+      }
+    }
+    mi = mi + 1
   }
+  // A function that reads such a binding declared below it is checked after that code, where a
+  // later statement first reaches it or at the end, as its twin declared there is (D16368).
   let j = 0
+  while j < stmts.length {
+    if !done[j] && !fnReadsLaterBinding(stmts[j], j, modBindAt) {
+      progCheckCalleeFirst(stmts, j, stmtAt, onCycle, done, false)
+    }
+    j = j + 1
+  }
+  j = 0
   while j < stmts.length {
     if !done[j] { progCheckCalleeFirst(stmts, j, stmtAt, onCycle, done, false) }
     j = j + 1
@@ -663,6 +636,43 @@ function callDecidesParam(root: i32, nm: string): boolean {
 // so a local of the same name only makes it answer true.
 let modLetNames: {[string]: boolean} = Map()
 
+// Whether initializer `ix` is an empty container whose element its uses decide: `[]`, `Map()`
+// or `Set()`.
+function emptyCtnInit(ix: i32): boolean {
+  if ix < 0 || ix >= P.nodes.length { return false }
+  return isEmptyArrayLitNode(ix) || emptyCollCtorCall(ix)
+}
+
+// Whether `ix` is a `Map()` or `Set()` call with no argument.
+function emptyCollCtorCall(ix: i32): boolean {
+  const n = nodeAt(ix)
+  if n is Call { return n.callArgs.length == 0 && exprIsCollCtorCall(ix) }
+  return false
+}
+
+// Whether top-level statement `st`, at index `j`, is a function whose body names a module
+// binding `modBindAt` places at a later statement; by name, so a local of the same name only
+// defers it.
+function fnReadsLaterBinding(
+  st: i32,
+  j: i32,
+  modBindAt: {[string]: i32},
+): boolean {
+  const fd = nodeAt(st)
+  if !(fd is FuncDecl) { return false }
+  const todo: i32[] = [fd.fnBody]
+  while todo.length > 0 {
+    const ix = todo.pop() ?? -1
+    if ix < 0 || ix >= P.nodes.length { continue }
+    const n = nodeAt(ix)
+    if n is Ident {
+      if (modBindAt[n.identName] ?? -1) > j { return true }
+    }
+    nodeChildrenPush(ix, todo)
+  }
+  return false
+}
+
 // Whether the subtree at `root` names a module-scope `let` binding.
 function readsModuleLet(root: i32): boolean {
   const todo: i32[] = [root]
@@ -832,8 +842,8 @@ function progHoistFnSig(s: FuncDecl, six: i32) {
   // Registered first: `paramHoleName` keys this declaration's holes on its name only once it is
   // the registered one.
   fnDeclIx[s.fnName] = six
-  const hpt = progHoistParamTys(s, six)
-  const hret = progHoistRetTy(s, six)
+  const hpt = hoistParamTys(s, six)
+  const hret = hoistRetTy(s, six)
   declareDecl(six, s.fnName, mkFuncTy(hpt, hret))
   progRegisterGetter(s, six, hpt)
   progRegisterOpDecl(s, six, hpt)
@@ -845,73 +855,6 @@ function progHoistFnSig(s: FuncDecl, six: i32) {
   // the global scope is open) so it wins over any later demand-inference
   // re-entry, which would run the body from a deeper stack (see `symStampVis`).
   if symEnabled != 0 { symStampVis(s.fnName, six, 2, scopeSL.length - 1) }
-}
-
-// The hoisted parameter types of top-level function `s` at `six`, one per parameter;
-// `TY_ERR` where an annotation does not resolve.
-function progHoistParamTys(s: FuncDecl, six: i32): i32[] {
-  const hp = s.fnParams
-  const hpt: i32[] = []
-  let k = 0
-  while k < hp.length {
-    const hpn = nodeAt(hp[k])
-    let t = TY_ERR
-    if hpn is Param {
-      if hpn.parType >= 0 {
-        const hptn = nodeAt(hpn.parType)
-        if hptn is TypeRef {
-          const r = resolveAnnotAt(
-            hptn.tyName,
-            s.fnTyParams,
-            hpn.parType,
-            s.fnName,
-            six,
-          )
-          if r >= 0 { t = r }
-        }
-      } else {
-        // An un-annotated param hoists as its inference hole (the same declaration+
-        // position name `checkFuncDeclNode` mints, so a forward call binds the identical
-        // hole by name) — or as the type pass 1.8's solve pinned it to, via
-        // `unannotParamTy`, which keeps this hoist and the body from disagreeing.
-        t = unannotParamTy(paramHoleName(s.fnName, six, k))
-      }
-    }
-    hpt.push(t)
-    k = k + 1
-  }
-  return hpt
-}
-
-// The hoisted return type of top-level function `s` at `six`: its annotation, `void` when
-// that does not resolve, the body has a bare `return` or no caller reads the result, else the pending `-2`.
-function progHoistRetTy(s: FuncDecl, six: i32): i32 {
-  // An UN-ANNOTATED return hoists as the PENDING sentinel (-2): the real type
-  // is inferred from the body in pass 2 (or on demand at a forward call site),
-  // then PATCHED into this same TyFunc in place.
-  let hret = -2
-  if s.fnRet >= 0 {
-    const hrtn = nodeAt(s.fnRet)
-    if hrtn is TypeRef {
-      const r = resolveRetAnnotAt(
-        hrtn.tyName,
-        s.fnTyParams,
-        s.fnRet,
-        s.fnName,
-        six,
-      )
-      // D1048's second hint, recorded order-independently: this hoist is the only pass
-      // that resolves every top-level return before any body runs, so a `const r = f(…)`
-      // written above `function f(): R` still inherits the provenance.
-      if r >= 0 && r == collapsedTy { markCollapsedRet(six) }
-      if r >= 0 { hret = r } else { hret = TY_VOID }
-    }
-  }
-  // A bare `return` or a result no caller reads makes the body `: void` (`fnDeclRetMode`),
-  // so it hoists as that, and a forward call reads it without checking the body (D7760).
-  if hret == (-2) && blockHasBareReturn(s.fnBody) { hret = TY_VOID }
-  if hret == (-2) && fnResultUnconsumed(six) { hret = TY_VOID }
-  return hret
 }
 
 // A getter `s` at `six` registers under its receiver type `hpt[0]`, the only route by which a read finds it.

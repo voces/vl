@@ -171,29 +171,48 @@ in the 2,060. One program outside them moves from invalid wasm to a loud refusal
   (D18181, clause 1 before stage 1). It is the first item through the seam: `optCallRetByKey`
   banks each instance's result by (call, key) and `tyAtIn` (inst_ty.vl) answers it before the
   frame. D18181 closed on its two live instances, in both call orders and both settle orders. The
-  `o(null)` instance is D18183, a `never`-result optional call outside INST. Then D18161: a maker's escaping lambda keyed by
-  (producing maker instance × its bindings), not by its own parameter binding (CENSUS's row; read
-  its WIP's D16295 regression first).
+  `o(null)` instance is D18183, a `never`-result optional call outside INST. Then D18161: a
+  maker's escaping lambda keyed by (producing maker instance × its bindings). Parked: the keying
+  is built (branch `cov-call-d18161`), but the check side it stands on moves 20 programs from
+  runs to not-runs (D18161 §Parked).
 
-- `nodeTyIx`'s regrow stamp (`elabRecLitGrowAt` → `elabRegrowPairs`). It is written on existing
-  template nodes inside a re-check in 10 corpus programs. Rolling it back moves
-  `closures/record-field-written-inside-generic.vl` and
-  `generics/fn-record-from-generic-maker-const-field-written.vl` from runs to not-runs, because
-  emit builds the record literal at that stamp. D18180 is this item's acceptance witness.
+- `nodeTyIx`'s regrow stamp. Parked (D18180 §Parked). With every `nodeTySetGrow` inside a
+  re-check logged and banked per instance (branch `cov-call-d18180`), the frame reads all find
+  their instance's stamp, but the readers that need it read the template node with no frame.
 - `callNever`. A hole instance's re-check marks its template call never, and mono's clone carry
   (`callMarksCarry`) copies the template's mark onto the clone. Rolling it back moves
   `closures/dead-field-call-returned-results.vl` from runs to not-runs. The carry needs the
   instance's own mark.
-- The tables no re-check writes in any of the 2,060 programs. Here the template node holds the
-  template's own fact, and an instance's reader takes it:
-  - `narrowedFromTyIx` / `narrowedArmTyIx`. D18132's `narrowedStructArmVi` fallback is the first
-    witness.
-  - `ulTaken`, `mapRetagAt`, `widenRetagAt`, `listRetagAt` / `listRetagN`.
-  - `nodeRepTyIx`, `nodeCtxTyIx`, `listCopyTyIx`, `recCopyTyIx` / `recCopyFrom`, `mapUnboxTyIx`,
-    `fnCloCoerceTyIx`, `monoCloCoerceFe`.
+- The tables no re-check writes in any of the 2,060 programs, each labelled by what was run
+  (coordinator ruling 2026-12-01). "Instance-safe" names a two-instance cell that ran in both
+  call orders; "unwitnessed" means read-only, no cell built or none that reaches the table.
+  - `narrowedFromTyIx` / `narrowedArmTyIx`: already per-instance via `elabCapNarrowNote` /
+    `elabNarrowedFromAt`. D18132 is an `is`-arm binder gap outside the seam, COV-UNION's.
+  - `ulTaken`: instance-safe (witness:
+    `tests/cases/generics/list-literal-union-destination-per-instance{,-reversed}.vl`, both
+    orders; a scratch probe counts 3 deliveries into the table).
+  - `listRetagAt` / `listRetagN`: instance-safe (witness:
+    `tests/cases/generics/readonly-list-widen-retag-per-instance{,-reversed}.vl`, both orders;
+    one node, two rows).
+  - `widenRetagAt` / `mapRetagAt`: banked per instance (D18185, closed): each instance's re-check
+    records its own rows, and `emitMapRetagTail` reads them at its function's instance key.
+    Instance-safe for the widen rows (witness:
+    `tests/cases/generics/scalar-box-widen-retag-per-instance{,-reversed}.vl`, both orders); the
+    map rows share the bank and stay unwitnessed.
+  - `nodeRepTyIx`: already per-instance via `elabCapRep` / `elabNodeReps`, read by `nodeRepTyAt`
+    for an open stamp (read-only, no cell built).
+  - `nodeCtxTyIx`: unwitnessed (written only for synthesized nodes).
+  - `recCopyTyIx` / `recCopyFrom`, `listCopyTyIx`: refused by contract (witness: `g<T>`
+    delivering `{a: T}` into `{a: f64}`, and `T[]` into `f64[]`, at T = i32 and T = f64: "a record
+    is shared, not copied", "a container never widens implicitly").
+  - `mapUnboxTyIx`: unwitnessed. A generic union-of-maps cell runs in both orders but reaches the
+    table zero times.
+  - `fnCloCoerceTyIx`, `monoCloCoerceFe`, `fnTagHeldRep`: unwitnessed, read-only. They sit beside
+    the function-storage freeze, so any fix there takes the coordinator's ruling first.
   - The object-literal layout inputs (`olTagFieldTy`, `sLitMintRow` / `sLitMintFn`, `sLitIdRow`,
-    `rsRecRow`).
-  - `builtAtKey`, `callBuiltRow`, `recCovRep`, `fnTagHeldRep`.
+    `rsRecRow`): unwitnessed. `sLitMintFn` records the instance that mints a row.
+  - `builtAtKey`, `callBuiltRow`, `recCovRep`: unwitnessed. `builtAtKey` is keyed by the delivered
+    key, and `callBuiltRow` collapses to -2 where two calls differ.
 
 **Still unsure.** Each needs a verdict before stage 2 starts: the `fnTagCall*` family and
 `fnTagArms`, `arrLitWantAt`, `joinWantAt`, `recPend*`, `recOwnSrc*`, `copySafeAsked*`,
@@ -301,6 +320,22 @@ pinning) that move into the builder. Done this way, I3's oracle (CENSUS, #11165)
 Each stage proves on its own: identity where it claims identity (B0, B2), and the corpus
 `regress.vl` (0 runs → not-runs) and the capability probes everywhere.
 
+### §7 addendum: what (b) does with `monoRecheckDepth` (coordinator asked, 2026-12-01)
+
+The review (§4.2) lists `monoRecheckDepth` as mono's clone re-check and deletes it with I2; §8 here
+says (b) keeps `monoRecheck`. The tree settles it: `monoRecheckDepth` (`check_list_union.vl:345`) is
+the depth of the pinned per-instance re-check, `monoRecheckBegin`/`monoRecheckEnd`. That re-check
+has two callers, the elaboration's once per instance key (`emit_elab.vl:4734`) and the checker's
+instance check of a generic call (`check_assignable.vl:1100`). `emit_mono.vl` never reads the depth
+or calls the re-check, so the review's attribution is wrong. Its 46 readers, all in `check_*.vl`,
+stop a check-time arena rewrite from running under a body every instance shares.
+
+(b) keeps it through B3. B2 and B3 read the elaboration's per-instance records, which that re-check
+writes. B3 deletes mono's shared clone path, not the re-check. The instances still share one body,
+so the 46 guards stay true. The `type-producer:monoRecheck` row (51) does not fall under (b). If it
+is to fall, it falls with a change that keys those guards by the elaboration's instance
+(`elabCapKey`) instead of a depth. That is not (b)'s, and is not scheduled.
+
 ## 8. Acceptance
 
 - **Must run with the oracle's output (B1):** the 31 acceptance programs in
@@ -316,7 +351,7 @@ Each stage proves on its own: identity where it claims identity (B0, B2), and th
   body (`(x & 0x7FFFFFFF) >>> 33` in `h<T>`, at `T = i32`) must refuse as the `x: i32` spelling
   does (coordinator ruling 2026-11-30; COV-CALL's F11 row). The demand at the instantiation owns
   that refusal (an `OP_SHIFTFIT` row each pin judges), not the IR build; the per-instance re-check
-  (`monoRecheck`, which (b) keeps) cannot, because it rolls its diagnostics back.
+  (`monoRecheck`, which (b) keeps: §7 addendum) cannot, because it rolls its diagnostics back.
 - **I3's, marked I3, not B1's:**
   - D18062, D18098 and D18098a;
   - CENSUS's `maker-row-per-call.matrix.vl`: the `one_instance` cell flips with the two-instance

@@ -67,6 +67,7 @@ import {
   RListEmptyArms,
   RListEq,
   RListFitIs,
+  RListFresh,
   RListGet,
   RListIsAcross,
   RListLen,
@@ -86,7 +87,6 @@ import {
   RMapDelete,
   RMapEq,
   RMapFilter,
-  RMapFilterHead,
   RMapGet,
   RMapGetOr,
   RMapHas,
@@ -216,6 +216,7 @@ import {
   listRetag,
   listRetagHole,
   mapRetag,
+  nullRecRetag,
   recFieldsWiden,
   recNullFieldsAlike,
   recRetag,
@@ -630,16 +631,6 @@ function pushRecvOpnd(r: RListPush, at: i32): Opnd {
 function mapPrintScalar(val: i32): boolean {
   const p = repPrim(val)
   return p == "i32" || p == "i64" || p == "f32" || p == "f64"
-}
-
-// Whether the function holds an `RMapFilterHead` statement for `.map`/`.filter` call `at`.
-function mapFilterHeadOf(at: i32): boolean {
-  for n in vf.irNodes {
-    if n is SEffect && n.efRhs is RMapFilterHead && n.efRhs.mhAt == at {
-      return true
-    }
-  }
-  return false
 }
 
 // The receiver stage node `id` is, or null.
@@ -1087,6 +1078,16 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       0
     }
+    RListFresh => {
+      if dst >= 0 && !(repNodeAt(dst) is RList) {
+        return fail(2, at, "a fresh empty list is a list")
+      }
+      if r.lfrRead.length > 1 {
+        return fail(2, at, "a fresh empty list drops at most one read")
+      }
+      for o in r.lfrRead { use(o, at) }
+      0
+    }
     RListNewDefault => {
       use(r.ldLen, at)
       if opRep(r.ldLen) != vfI32 {
@@ -1200,6 +1201,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
         && !recFieldsWiden(opRep(r.rgV), dst, vf.irRecHeap)
         && !recNullFieldsAlike(opRep(r.rgV), dst, vf.irRecHeap)
         && !recSubRetag(opRep(r.rgV), dst, vf.irRecHeap, vf.irRecSub)
+        && !nullRecRetag(opRep(r.rgV), dst, vf.irRecHeap, vf.irRecSub)
         && !repNullRefFits(opRep(r.rgV), dst)
         && (!(d is RNullable)
           || !nicheRetag(d.rnDisc, d.rnInner)
@@ -1480,8 +1482,9 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       0
     }
-    // No value reaches a dead never read, so it lands at whatever rep its consumer reads.
-    RDeadNever => 0
+    // No value reaches a dead never read, so it lands at whatever rep its consumer reads; it carries
+    // at most the one `never` value whose source it reads first.
+    RDeadNever => if r.dnRead.length > 1 { fail(2, at, "a dead never read carries more than one read") } else { 0 }
     RHoleOptBox => {
       use(r.hxV, at)
       // A type parameter's `as?` boxes the scalar its plain cast yields into a value union's box.
@@ -1574,25 +1577,14 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       0
     }
     RMapFilter => {
-      // A headed call's list is its `RMapFilterHead`'s, earlier in the body.
-      if !(r.hfV is OImm && mapFilterHeadOf(r.hfAt)) {
-        use(r.hfV, at)
-        if !(repNodeAt(opRep(r.hfV)) is RList) {
-          return fail(2, at, "a map or filter of a non-list")
-        }
+      use(r.hfV, at)
+      if !(repNodeAt(opRep(r.hfV)) is RList) {
+        return fail(2, at, "a map or filter of a non-list")
       }
       if !(r.hfC is OImm) { use(r.hfC, at) }
       uses(r.hfEnv, at)
       if r.hfEnv.length > 0 && !(r.hfC is OImm) {
         return fail(2, at, "a map callback built from captures is no value")
-      }
-      0
-    }
-    RMapFilterHead => {
-      if dst >= 0 { return fail(2, at, "a map head is a statement") }
-      use(r.mhV, at)
-      if !(repNodeAt(opRep(r.mhV)) is RList) {
-        return fail(2, at, "a map or filter of a non-list")
       }
       0
     }
@@ -3633,6 +3625,7 @@ function rhsReadsList(r: Rhs): boolean {
       RListEmptyArms |
       RListEq |
       RListFitIs |
+      RListFresh |
       RListIsAcross |
       RListLen |
       RListNew |
@@ -3651,7 +3644,6 @@ function rhsReadsList(r: Rhs): boolean {
       RMapDelete |
       RMapEq |
       RMapFilter |
-      RMapFilterHead |
       RMapGet |
       RMapGetOr |
       RMapHas |

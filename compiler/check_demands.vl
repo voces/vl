@@ -191,6 +191,7 @@ import {
   voidRetRwBlk,
   voidRetRwRet,
 } from "./check_core_state"
+import { rtpHeldOpenRows } from "./check_rtp_hold"
 import {
   rcwPinDecl,
   rcwPinDstTy,
@@ -253,7 +254,7 @@ import {
 } from "./check_fit_rules"
 import { getterDemandNote, homeModuleOf } from "./check_getter_effects"
 import { getterNarrowNote } from "./check_getter_walk"
-import { holeCastNames } from "./check_hole_links"
+import { holeCastNames, noteRowWritten } from "./check_hole_links"
 import {
   HD_ELEM,
   HD_ELEMV,
@@ -495,14 +496,7 @@ import {
   tySuggestBudget,
 } from "./check_suggest"
 import { tpBoundOfName } from "./check_tp_bound"
-import {
-  escJoinFn,
-  escJoinIx,
-  escJoinTy,
-  escJoinWho,
-  tpGradualView,
-  tyIsDeferredJoin,
-} from "./check_tp_join"
+import { tpGradualView } from "./check_tp_join"
 import {
   eqRefusals,
   fieldStorageEq,
@@ -2362,47 +2356,6 @@ export function arrDefRule(
   return 0
 }
 
-// Re-validates every escaped join inside the body `calleeFn` instantiates; a join at module
-// scope names holes no later call binds. One that re-folds to a single type collapsed
-// faithfully; one that re-folds to a genuine multi-member union did not, and rejects at the
-// inner call, naming both the callee and the union its arms resolve to.
-export function validateEscJoins(bNames: string[], bTys: i32[], calleeFn: i32) {
-  let ci = 0
-  while ci < escJoinTy.length {
-    if escJoinFn[ci] < 0 || !cstrOwnedBy(escJoinFn[ci], calleeFn) {
-      ci = ci + 1
-      continue
-    }
-    const rj = substTyDeep(escJoinTy[ci], bNames, bTys)
-    if (
-      rj >= 0
-      && rj < T.tys.length
-      && rj != escJoinTy[ci]
-      && !tyIsHole(rj)
-      && !tyIsDeferredJoin(rj)
-    ) {
-      const rt = tyAt(rj)
-      if rt is TyUnion {
-        if rt.uMembers.length > 1 {
-          let who = escJoinWho[ci]
-          if who == "" { who = "a call" } else { who = "`" + who + "`" }
-          tErrUnsupported(
-            "the returns of "
-              + who
-              + " join to "
-              + tyToStr(rj)
-              + " for this argument — type-valid, but an inferred union return through an"
-              + " un-annotated parameter is not yet supported by codegen; annotate the return type",
-            escJoinIx[ci],
-          )
-        }
-      }
-    }
-    ci = ci + 1
-  }
-  return 0
-}
-
 // Raises demand `ci`'s refusal at call `ix`, in the direct spelling's words: a template
 // hole's is `tplHoleHandled`'s sentence, any other names the callee.
 export function argCstrErr(rat: i32, rexp: i32, ci: i32, ix: i32) {
@@ -2539,12 +2492,17 @@ function cnhPinBmElem(
       if ba is TyArray && !tyElemOpen(ba) { tyLinkRecLists(got, tyElemOf(ba)) }
     }
     // A quiet re-check's write is not the program's; the real check records it again.
-    if unresolvedHole(arr) && !inferQuiet { calleeWriteNote(arr, got, at, -1) }
+    if unresolvedHole(arr) && !inferQuiet {
+      calleeWriteNote(arr, got, at, -1)
+      noteRowWritten(arr)
+    }
     return 0
   }
   const a = tyAt(arr)
   if a is TyArray {
     if tyElemOpen(a) {
+      // The body's write pins the list a call hands it, so that list is a written one (D18217).
+      noteRowWritten(arr)
       let pin = got
       if !nhOpen(got) { pin = cnhPinTy(got, at, -1, false, false) }
       tyPinElem(a, pin)
@@ -2597,6 +2555,8 @@ export function pinBmCstrElems(
         }
         pinRowsAddOpenLists(lt, pinRows, 4)
       }
+      // So does a call holding its result's lists open (D18230).
+      rtpHeldOpenRows(ax, pinRows)
     }
   }
   // A body's own lists are pinned in place only once pass 2 has checked it; a call above the

@@ -1,10 +1,21 @@
 import {
+  deadElseVac,
+  narPinOpensOf,
   noteSettledRow,
   openUnionRows,
+  rowWritten,
+  vacArmMatch,
+  vacArmNever,
+  vacArmStamp,
+  vacArmTest,
+  vacArmWarn,
+  vacArmWhy,
   vacIsLo,
   vacIsNode,
   vacIsOpen,
   vacIsRow,
+  vacRowStayedUnwritten,
+  vacStayedRows,
 } from "./check_hole_links"
 import {
   isOpenMemberOf,
@@ -167,6 +178,7 @@ import { mkDerivedHole } from "./check_coal"
 import {
   ambientCtorCalls,
   arrayCtorNote,
+  ceHeldRow,
   chainProvenCond,
   checkNodeHook,
   condProvenTrue,
@@ -185,6 +197,7 @@ import {
   pgPreIx,
   pgPreKeys,
   pgPreTys,
+  rtpOpenCallIx,
 } from "./check_core_state"
 import {
   crCondRetired,
@@ -250,9 +263,12 @@ import {
   noteNarPin,
 } from "./check_hole_links"
 import {
+  HD_ARMJ,
   HD_DISC,
   HD_GNOT,
   HD_HWR,
+  hdKindIs,
+  hdRowOf,
   tyIsTvWriteOf,
   tyIsWriteLandRead,
 } from "./check_hole_pins"
@@ -332,6 +348,7 @@ import {
   unresolvedHole,
 } from "./check_leaf_steps"
 import {
+  isPatTyIxOf,
   isVarTyIxSetAt,
   luIsTyOf,
   luWriteTgt,
@@ -471,6 +488,7 @@ import {
 import {
   elabCapLive,
   elabCapNarrowNote,
+  elabCapNote,
   elabFnLetMembers,
   elabFnWriteTy,
   letCopySourceOf,
@@ -496,7 +514,6 @@ import {
 } from "./check_places"
 import {
   assignable,
-  ceHeldRow,
   joinArmLit,
   joinArmTys,
   joinTys,
@@ -509,6 +526,7 @@ import {
   tErr,
   tErrCoded,
   tyMayHoldTy,
+  tyTestApart,
   widenLitTy,
   writeMemberTy,
 } from "./check_relate_core"
@@ -540,6 +558,7 @@ import {
   slotVisibleOf,
 } from "./check_scopes"
 import {
+  deadArmNote,
   deferredDefaultAts,
   narDefChain,
   narDefChainPop,
@@ -575,6 +594,7 @@ import {
   readOnlyDefaultRows,
   readOnlyKeyRows,
   recordArmJoin,
+  recordDeadTest,
 } from "./check_side_rows"
 import { symEnabled, symMemGetter, symMemGetterDecl } from "./check_state"
 import { joinClashMsg, joinClashMsgSet } from "./check_subst"
@@ -637,6 +657,7 @@ import {
   tyElemOpen,
   tyFieldTyOf,
   tyHasHole,
+  tyIsDeclaredParam,
   tyIsHole,
   tyKeyOpen,
   tyMemberWithin,
@@ -909,17 +930,33 @@ export function applyArmJoins(
     // once per node, so such a key keeps the type the arms left it at (D3286).
     // A path still at `null` beside an arm holding a hole does not keep that `null`: the join keeps
     // the open member, `_ | null`, which each instance closes (D17850).
+    let armBase = -1
     const nulOpen = (isNullTy(kElse[k])
       && tyHasHole(kThen[k])
       && !tyHasHole(kElse[k]))
       || (isNullTy(kThen[k])
       && tyHasHole(kElse[k])
       && !tyHasHole(kThen[k]))
+    // A key whose two paths end at one identical type joins there, at every pin alike.
     if (
       (tyHasHole(kEnt[k]) || tyHasHole(kThen[k]) || tyHasHole(kElse[k]))
       && !nulOpen
+      && !(kThen[k] >= 0 && tySame(kThen[k], kElse[k]))
     ) {
       kOk[k] = false
+      // Over an inference hole the condition tests, or that both paths moved off its entry, the
+      // two facts meet at each pin (`HD_ARMJ`); a path that kept the entry keeps the decline.
+      const e = kEnt[k]
+      if (
+        (kCond[k] || (kThen[k] != e && kElse[k] != e))
+        && e >= 0
+        && e != NAR_UNKNOWN
+        && tyIsHole(e)
+        && !tyIsDeclaredParam(e)
+      ) {
+        armBase = e
+        kOk[k] = true
+      }
     }
     if kOk[k] {
       // An `else if` link has no block of its own: its end type is its own chain's join,
@@ -939,7 +976,7 @@ export function applyArmJoins(
       } else if ee != NAR_UNKNOWN && te != NAR_UNKNOWN {
         // The ELSE side first, so a one-armed join renders in the declaration's own order
         // (`i64 | boolean`, not `boolean | i64`) — the diagnostic below reads it.
-        jt = narJoinTys(ee, te)
+        jt = if armBase >= 0 { mkDerivedHole(HD_ARMJ, "", te, ee, armBase) } else { narJoinTys(ee, te) }
       }
       narNoteChainEnd(ix, nm, jt)
       if jt >= 0 {
@@ -1087,25 +1124,21 @@ export function objFieldHolesToI32() {
         const fi = nodeAt(n.objFields[f])
         if fi is FieldInit {
           const v = fi.fiValue
-          if v >= 0 && nodeAt(v) is ArrayLit && unresolvedHole(nodeTyIxOf(v)) {
-            arrDefPinHoleElem(nodeTyIxOf(v))
-          } else if v >= 0 {
-            ifNullListFieldPin(v)
-          }
+          // A call holding its list result open is written as the `[]` it holds (D18232).
+          const held = v >= 0 && i32ListHas(rtpOpenCallIx, peelParenIx(v))
+          const vt = if v >= 0 && (nodeAt(v) is ArrayLit || held) { nodeTyIxOf(v) } else { -1 }
+          if unresolvedHole(vt) { arrDefPinHoleElem(vt) }
+          else if v >= 0 { ifNullListFieldPin(v) }
         }
         f = f + 1
       }
     }
     const st = idxStoreOf(i)
-    if st >= 0 && nodeAt(st) is ArrayLit && unresolvedHole(nodeTyIxOf(st)) {
+    const stt = if st >= 0 && nodeAt(st) is ArrayLit { nodeTyIxOf(st) } else { -1 }
+    if unresolvedHole(stt) {
       const n2 = nodeAt(i)
       if n2 is BinExpr {
-        idxStoreHolePin(
-          nodeTyIxOf(st),
-          idxStoreDstRow(n2.binLeft),
-          dstRows,
-          dstElems,
-        )
+        idxStoreHolePin(stt, idxStoreDstRow(n2.binLeft), dstRows, dstElems)
       }
     }
   }
@@ -1311,7 +1344,8 @@ export function settleOpenUnionRows() {
       noteSettledRow(r)
     }
   }
-  // A test stays vacuous when no write pinned a row unwritten at the test.
+  // A test stays vacuous when no write pinned a row unwritten at the test. One a write pinned
+  // answers by the row it settled at, even a write later in the program (L2 S4-1).
   let i = 0
   while i < vacIsNode.length {
     const hi = if i + 1 < vacIsLo.length { vacIsLo[i + 1] } else { vacIsOpen.length }
@@ -1322,8 +1356,47 @@ export function settleOpenUnionRows() {
       if !listElemUnbound(r) { vac = false }
       j = j + 1
     }
-    if vac { isVarTyIxSetAt(vacIsNode[i], vacIsRow[i]) }
+    if vac {
+      isVarTyIxSetAt(vacIsNode[i], vacIsRow[i])
+      vacStayedRows.push(vacIsRow[i])
+    }
+    const chk = isPatTyIxOf(vacIsNode[i])
+    // A write fixed the row (`rowWritten`, recorded at the write, so an `i32` write the default's
+    // own element cannot hide), or a delivery settled it apart from the default.
+    const fixed = rowWritten(vacIsRow[i])
+      || writtenApartFromDefault(vacIsRow[i])
+    const apart = chk >= 0 && fixed && tyTestApart(vacIsRow[i], chk)
+    vacArmsSettle(vacIsNode[i], vac || !apart)
     i = i + 1
+  }
+  return 0
+}
+
+// Whether list row `r` settled at an element other than the unbound default: only a write fixes a
+// row there, so its `is` answers by it. A row at the default may be one the default settled through
+// a link (`const u = v`), which `listElemUnbound` can read as written; it stays vacuous (D18171).
+function writtenApartFromDefault(r: i32): boolean {
+  if r < 0 || r >= T.tys.length { return false }
+  const t = tyAt(r)
+  if !(t is TyArray) { return false }
+  return !tySame(tyElemOf(t), unboundDefaultTy())
+}
+
+// Settles vacuous test `test` and the arms its `if` deferred: when its row matches, the arm a
+// match leaves dead is dead; otherwise the test is `never` and the arm it guards is dead.
+function vacArmsSettle(test: i32, matches: boolean) {
+  if !matches { isVarTyIxSetAt(test, TY_NEVER) }
+  let a = 0
+  while a < vacArmTest.length {
+    if vacArmTest[a] == test {
+      const arm = if matches { vacArmMatch[a] } else { vacArmNever[a] }
+      const msg = if matches { vacArmWhy[a] } else { "this branch can never run (its `is` test can never match)" }
+      if arm >= 0 {
+        if vacArmStamp[a] { deadArmNote(arm) }
+        if vacArmWarn[a] { recordDeadTest(arm, msg) }
+      }
+    }
+    a = a + 1
   }
   return 0
 }
@@ -2563,7 +2636,7 @@ function aliasWriteHitsKey(
       if rt < 0 || npTy < 0 || !assignable(rt, npTy) { return true }
       // A hole admits every write, which proves nothing about the pin's value (D3197). The
       // else arm of `is T` on one holds the pin's remainder, which a write of no `T` lands in.
-      if tyIsHole(npTy) {
+      if tyIsHole(npTy) || hdKindIs(npTy, HD_GNOT) {
         const te = holeElseTested[key + "|" + i32ToStr(npTy)] ?? -1
         return te < 0 || tyMayHoldTy(rt, te)
       }
@@ -2944,6 +3017,12 @@ function retireNameNarrowing(tgtIx: i32, rt: i32, atIx: i32, preAsgTy: i32) {
     if dcl >= 0 {
       const pre = declTyOf(s)
       let rn = writeReNarrowTy(dcl, rt)
+      // A value typed at a type parameter lands on that member: in the body it is gradually
+      // assignable to every member, but each pin stores it as itself.
+      if rn == dcl && tyIsDeclaredParam(rt) {
+        const wm = writeMemberTy(dcl, rt)
+        if wm != dcl && tySame(wm, rt) { rn = wm }
+      }
       // What the arm join reads a write that kept its narrowing as ending at.
       let keptEnd = rn
       let retires = writeRetiresOwn(rt, pre)
@@ -3014,8 +3093,36 @@ function retireNameNarrowing(tgtIx: i32, rt: i32, atIx: i32, preAsgTy: i32) {
       let rtd = 0
       if retires { rtd = 1 }
       narClobRetiredPush(rtd)
+    } else {
+      writeLetOfHole(s, nm, rt, preAsgTy)
     }
   }
+}
+
+// A write of `rt` to the un-annotated `let` at `s` whose type is a hole: its reads after take
+// what the write stored, at the member of the pinned place it lands on, as a hole's field does,
+// and the arm join gets the row. A derived hole or a function keeps the hole, and a hole value
+// only joins: a `let` holding functions dispatches on its own set at each pin.
+function writeLetOfHole(s: i32, nm: string, rt: i32, preAsgTy: i32) {
+  if s < 0 || s >= P.nodes.length || rt < 0 { return 0 }
+  const l = nodeAt(s)
+  if !(l is LetDecl) || l.letType >= 0 { return 0 }
+  const ht = nodeTyOf(s)
+  if ht < 0 || !tyIsHole(ht) || hdRowOf(ht) >= 0 { return 0 }
+  if tyAt(rt) is TyFunc { return 0 }
+  const own = !tyHasHole(rt) && !tyAdmitsNull(rt) && !isNullTy(rt)
+  const rn = if own { mkDerivedHole(HD_HWR, "", widenLitTy(rt), -1, ht) } else { holeFieldWriteTy(ht, rt) }
+  if rn < 0 { return 0 }
+  if own {
+    noteNarShadow(s, NAR_KIND_ASG)
+    narLayerNote(s, T.frames.length - 1, rn)
+  }
+  narClobPlacePush(placeIntern(s, nm, false))
+  narClobTysPush(rn)
+  narClobPrevPush(if preAsgTy >= 0 { preAsgTy } else { ht })
+  narClobDepthsPush(T.frames.length)
+  narClobRetiredPush(1)
+  return 0
 }
 
 // A write of `rt` that retired slot `s`'s narrowing at depth `d` also ends each live assignment row
@@ -5095,6 +5202,32 @@ export function operandDeclaredTy(op: i32): i32 {
   return st
 }
 
+// The row read `ix` is narrowed from when that row is a list nothing ever writes (`listElemUnbound`,
+// L2 S4-1), else -1: an unwritten list is empty forever, so its narrowed read is a fresh empty list
+// of the narrowed type (D17972). Asked after the program's end settled the rows.
+export function unwrittenListReadRow(ix: i32): i32 {
+  const ox = peelParenIx(ix)
+  if ox < 0 { return -1 }
+  const cur = nodeTyIxOf(ox)
+  // The storage the read is narrowed from: `operandDeclaredTy`'s, or a field read's declared field.
+  let st = operandDeclaredTy(ix)
+  const on = nodeAt(ox)
+  if st < 0 && on is Member && cur >= 0 {
+    const ft = tyFieldTyOf(nodeTyIxOf(on.memObj), on.memProp)
+    if ft >= 0 && !tySame(ft, cur) { st = ft }
+  }
+  // A map value is narrowed from its value type or null; the list is the non-null member.
+  if st >= 0 && tyAt(st) is TyNullable { st = nonNullTy(st) }
+  if st < 0 || !(tyAt(st) is TyArray) { return -1 }
+  if listElemUnbound(st) { return st }
+  // A field stores a copy of its list's row; its read is the list's, met by the `is` test that
+  // narrowed it (`noteNarPin`) while still unwritten, and settled by the default at that copy.
+  for o in narPinOpensOf(cur) {
+    if vacRowStayedUnwritten(o) && tySame(o, st) { return st }
+  }
+  return -1
+}
+
 // Whether some member of `st` can hold a value of type `chk`, or a value of `chk` one of it.
 export function tyMembersMeet(st: i32, chk: i32): boolean {
   const ms: i32[] = []
@@ -5361,7 +5494,7 @@ function pushLitEqFactAt(
     return true
   }
   if !elabCapLive() && subtractLeavesNothing(cur, lit) {
-    deadElseNote(place, cur)
+    deadElseNote(place, cur, -1)
     pushNarrowFact(place, TY_NEVER, places, tys)
     return true
   }
@@ -5409,6 +5542,7 @@ export function scWrReset() {
   letStraightMemo = Map()
   scWrPlaces = Map()
   scWrTys = Map()
+  deadElseVac = []
   return deadElseWhy = []
 }
 
@@ -5524,8 +5658,7 @@ function collectThenNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
         ) {
           const nn = nonNullNarrowTy(isCur)
           if nn >= 0 && nn != isCur { pushNarrowFact(isPl, nn, places, tys) }
-          // An instance keeps the arm its template's test narrowed the name to (D18132).
-          if recIsFitsAcrossTags(isCur, tIdx) && !elabCapLive() {
+          if recIsFitsAcrossTags(isCur, tIdx) {
             recFieldReadFacts(isPl, isCur, tIdx, places, tys, true)
           }
           // A list that keeps its storage still narrows its element reads (ruling (c), D4928).
@@ -5577,7 +5710,8 @@ function collectThenNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
           pushOptChainThenFacts(placeIx, places, tys)
           const cur = placeCurTy(placeIx, places, tys)
           const inner = nonNullNarrowTy(cur)
-          if inner >= 0 && inner != cur {
+          const dead = nullOnlyNarrowsNever(placeIx, cur, places, tys)
+          if !dead && inner >= 0 && inner != cur {
             pushNarrowFact(placeIx, inner, places, tys)
           }
         }
@@ -5748,14 +5882,47 @@ function isTestMemberAnswer(m: i32, t: i32, depth: i32): i32 {
   return -1
 }
 
+// A non-null arm over a place typed exactly `null` holds nothing: the place reads as `never` and
+// the arm is dead, as under an `is` that can never match (D18202); an instance's re-check narrows
+// without the warning. False where `cur` holds more.
+function nullOnlyNarrowsNever(
+  place: i32,
+  cur: i32,
+  places: i32[],
+  tys: i32[],
+): boolean {
+  if cur != TY_NULL { return false }
+  if !elabCapLive() { deadElseNote(place, cur, -1) }
+  pushNarrowFact(place, TY_NEVER, places, tys)
+  return true
+}
+
 // Why each else-narrow collected since the last `deadElseMark` leaves its arm nothing: the
-// operand's spelling and closed type, for the arm's dead-test warning (D16006).
+// operand's spelling and closed type, for the arm's dead-test warning (D16006). `deadElseVac`
+// (`check_hole_links.vl`) is the vacuous `is` node whose settled row decides each, or -1.
 let deadElseWhy: string[] = []
 
-function deadElseNote(objIx: i32, cur: i32) {
+function deadElseNote(objIx: i32, cur: i32, vac: i32) {
   const name = narRowText(objIx)
   if name == "" { return 0 }
+  deadElseVac.push(vac)
   return deadElseWhy.push("`" + name + "` is always `" + tyToStrUser(cur) + "`")
+}
+
+// Whether `cur` passes `is t` only through a collection member nothing has written yet: the
+// test `noteVacuousIs` settles at the program's end (D16047, L2 S4-1).
+function openPassNow(cur: i32, t: i32): boolean {
+  const om = isOpenMemberOf(cur, t)
+  if om < 0 { return false }
+  const rows: i32[] = []
+  openMemberRows(om, rows)
+  return rows.length > 0
+}
+
+// The vacuous `is` node the first reason since `mark` waits on, or -1; read before
+// `deadElseSince`, which drops the reasons.
+export function deadElseVacSince(mark: i32): i32 {
+  return if deadElseVac.length > mark { deadElseVac[mark] } else { -1 }
 }
 
 // The mark `deadElseSince` reads from.
@@ -5764,7 +5931,10 @@ export function deadElseMark(): i32 { return deadElseWhy.length }
 // The first reason noted since `mark`, or "" for none; drops them.
 export function deadElseSince(mark: i32): string {
   const r = if deadElseWhy.length > mark { deadElseWhy[mark] } else { "" }
-  while deadElseWhy.length > mark { deadElseWhy.pop() }
+  while deadElseWhy.length > mark {
+    deadElseWhy.pop()
+    deadElseVac.pop()
+  }
   return r
 }
 
@@ -5812,6 +5982,7 @@ function collectElseNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
       if placeHasOptionalHop(cond.isObj) { return 0 }
       const cur = isTestCurTy(isPl, places, tys)
       if cond.isVariant == "null" {
+        if nullOnlyNarrowsNever(isPl, cur, places, tys) { return 0 }
         // The null face of the same hole (D1243), now the shared reader's — see its header.
         const inner = nonNullNarrowTy(cur)
         if inner >= 0 && (inner != cur || narPathHeldNonNull(isPl, inner)) {
@@ -5823,7 +5994,13 @@ function collectElseNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
           let sub = elseRemainderTy(cur, tIdx)
           // A test the operand's whole closed type passes leaves the else arm nothing: `never`.
           if sub < 0 && !elabCapLive() && subtractLeavesNothing(cur, tIdx) {
-            deadElseNote(cond.isObj, cur)
+            // A pass only through a member nothing has written yet waits for the program's end: a
+            // later write may fix the row apart from the test, which then leaves this arm live.
+            if openPassNow(cur, tIdx) {
+              deadElseNote(cond.isObj, cur, condIx)
+              return 0
+            }
+            deadElseNote(cond.isObj, cur, -1)
             pushNarrowFact(isPl, TY_NEVER, places, tys)
             return 0
           }
@@ -5845,8 +6022,11 @@ function collectElseNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
           // annotated twin runs (D1243). `holeElseRemainderOk` says which types it may mint for.
           const hk = placeKeyOf(isPl)
           const onName = tyIsHole(cur) && !isPathKey(hk)
-          if sub < 0 && holeElseRemainderOk(tIdx, onName) {
+          const onField = tyIsHole(cur) && hk != "" && isPathKey(hk)
+          if sub < 0 && holeElseRemainderOk(tIdx, onName || onField) {
             sub = mkDerivedHole(HD_GNOT, "", -1, tIdx, cur)
+            // A write the remainder cannot hold ends it, as it ends the hole's own (D3420, D3216).
+            if onField { holeElseTestedSetAt(hk + "|" + i32ToStr(sub), tIdx) }
           }
           // On a hole's field, a shape `T` leaves the hole itself as the arm's fact, so a write
           // or call that ends the remainder the instance narrows to re-asks the reads after it
@@ -5858,7 +6038,9 @@ function collectElseNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
           }
           pushNarrowFact(isPl, sub, places, tys)
           // The complement, so `else { s.w }` reads the field at the members the test leaves.
-          pushDiscrimParentFact(isPl, sub, places, tys, "intersect")
+          if !onField {
+            pushDiscrimParentFact(isPl, sub, places, tys, "intersect")
+          }
         }
       }
       return 0
@@ -5879,8 +6061,10 @@ function collectElseNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
           if !placeHasOptionalHop(placeIx) {
             const cur = placeCurTy(placeIx, places, tys)
             const inner = nonNullNarrowTy(cur)
+            const dead = nullOnlyNarrowsNever(placeIx, cur, places, tys)
             if (
-              inner >= 0
+              !dead
+              && inner >= 0
               && (inner != cur || narPathHeldNonNull(placeIx, inner))
             ) {
               pushNarrowFact(placeIx, inner, places, tys)
@@ -6023,7 +6207,10 @@ export function identNotePlace(ix: i32) {
 // Each projection of the place `ix`, recorded at the type the read-only place walk gives it,
 // which is the type a check of that node would record.
 function placeRecvTysNote(ix: i32) {
-  if inferQuiet || ix < 0 || ix >= nodeTyIx.length { return 0 }
+  // An instance's re-check is quiet, and records its reads in its own bank (`placeTyNote`).
+  if (inferQuiet && !elabCapLive()) || ix < 0 || ix >= nodeTyIx.length {
+    return 0
+  }
   const n = nodeAt(ix)
   if n is Member { return placeRecvTyStep(ix, n.memObj) }
   if n is OptMember { return placeRecvTyStep(ix, n.omObj) }
@@ -6048,8 +6235,13 @@ function placeTyNote(ix: i32) {
   const noPlaces: i32[] = []
   const noTys: i32[] = []
   const t = placeCurTy(ix, noPlaces, noTys)
-  if t >= 0 { nodeTySet(ix, widenLitTy(t)) }
-  if t >= 0 { noteNarrowedRead(ix, t) }
+  if t < 0 { return 0 }
+  if elabCapLive() {
+    elabCapNote(ix, widenLitTy(t))
+  } else {
+    nodeTySet(ix, widenLitTy(t))
+  }
+  noteNarrowedRead(ix, t)
   return 0
 }
 

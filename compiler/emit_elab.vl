@@ -2,6 +2,7 @@
 // declaration and its closed type arguments, checked once, with each body node's type at the
 // instance. Roots are the generic pass's closed calls; an instance's own closed calls enqueue.
 
+import { isBlockBody } from "./block_body"
 import { unionPinReadTy } from "./check_union_inst"
 import {
   instReadFn,
@@ -72,6 +73,10 @@ import {
   elabCallDemandOff,
   elabCapPop,
   elabCapPush,
+  elabKeyOpenSet,
+  openArgEntries,
+  openArgEntryName,
+  openArgEntryPos,
 } from "./check_elab_cap"
 import { lbiHolePinLit, lbiHoleWitness } from "./check_num_lit_state"
 import {
@@ -1998,7 +2003,8 @@ function elabCanon(
       && (elabOwnName(decl, nm)
         || elabSigReads(decl, nm)
         || elabIsRowEntry(nm)
-        || elabIsRepEntry(nm))
+        || elabIsRepEntry(nm)
+        || openArgEntryName(nm))
     ) {
       if !elabTyClosed(tys0[i0]) { return false }
       names.push(nm)
@@ -2355,6 +2361,7 @@ function elabEnqueueOne(
   if !elabParamsClosed(decl, fn, ft) { return -1 }
   const k = ekDecl.length
   ekIndex[key] = k
+  elabKeyOpenSet(k, openArgEntryPos(names))
   const stable = (if parent >= 0 { ekStable.get(parent) ?? "?" } else { "" })
     + ">"
     + elabKeyOf(decl, names, tys)
@@ -4305,8 +4312,9 @@ function elabLitBaseTy(t: i32, depth: i32): i32 {
 }
 
 // Instance `k`'s elaboration, spelled without its parent: the bindings of the type variables its
-// declaration reads, and a storage entry at a row nothing writes, which tests apart from a written
-// one; each once, with union members in sorted order. Two instances it agrees on check alike.
+// declaration reads, a storage entry at a row nothing writes and an open-argument entry, each of which
+// tests apart from a written one; each once, with union members in sorted order. Two instances it
+// agrees on check alike.
 export function elabInstSpelling(k: i32): string {
   if k < 0 || k >= ekDecl.length { return "" }
   const decl = ekDecl[k]
@@ -4320,7 +4328,7 @@ export function elabInstSpelling(k: i32): string {
       if x == nm { has = true }
     }
     const open = elabIsRepEntry(nm) && tyHoldsUnwrittenRow(ekTys[k][i], [])
-    if !has && (elabDeclReads(decl, nm) || open) {
+    if !has && (elabDeclReads(decl, nm) || open || openArgEntryName(nm)) {
       names.push(nm)
       tys.push(ekTys[k][i])
     }
@@ -6100,8 +6108,9 @@ let elabMintSets: {[i32]: i32} = Map()
 
 // By instance and parameter (`elabBundleKey`): the closed signatures the instance calls a lambda
 // through that parameter at, each once, in first-call order. Two or more, with the lambda's set
-// untagged, is a bundle: one closure per signature, delivered through the one parameter.
-let elabBundleSigs: {[i32]: i32[]} = Map()
+// untagged, is a bundle: one closure per signature, delivered through the one parameter. Only
+// this module writes it; `inst_ty.vl` reads it by `elabBundleKey`, as INST B0's header frame.
+export let elabBundleSigs: {[i32]: i32[]} = Map()
 // By lambda declaration and parameter (`elabBundleKey`): the closed signatures any instance of
 // the lambda calls that parameter at, and the instance that noted the last of them.
 let elabLamSigs: {[i32]: i32[]} = Map()
@@ -12060,7 +12069,7 @@ function elabCapturedBundleSigNote(c: Call, pd: i32, k: i32) {
 }
 
 // The key of instance `k`'s parameter `i` in `elabBundleSigs`.
-function elabBundleKey(k: i32, i: i32): i32 { return k * 64 + i }
+export function elabBundleKey(k: i32, i: i32): i32 { return k * 64 + i }
 
 // Whether function `d` is a member of some set beside a nested function its encloser's instance
 // owns: that set is bundled, so every set holding `d` is decided the same way (D15446).
@@ -13534,10 +13543,13 @@ export function elabRun() {
       const rt: i32[] = []
       elabRowComplete(ix, d, callBindNamesAt(r), tys, rn, rt)
       elabRowEntries(ix, d, rn, rt)
+      const openPos = openArgEntries(ix, d, rn, rt)
       if elabRowByArms(ix, d) {
         // The row's own instance serves a set left untagged; no call reaches it.
         elabSigAlting = elabRowAtSetRep(ix, d)
-        elabReachNote(-1, elabEnqueue(d, rn, rt, -1, rt), -1)
+        const ak = elabEnqueue(d, rn, rt, -1, rt)
+        elabKeyOpenSet(ak, openPos)
+        elabReachNote(-1, ak, -1)
         elabSigAlting = false
         for a in fnTagCallArms(ix) {
           const an = nodeAt(a)
@@ -13558,6 +13570,7 @@ export function elabRun() {
       elabSigAlting = elabRowAtSetRep(ix, d)
       const k = elabEnqueue(d, rn, rt, -1, elabCallSetSrc(ix, d, rn, -1))
       elabSigAlting = false
+      elabKeyOpenSet(k, openPos)
       if elabRowRepMoved(r) { ekRepKeyed[k] = true }
       elabReachNote(-1, k, ix)
       elabArgRows(ix, d, rn, rt, -1)
@@ -21330,7 +21343,8 @@ function elabValuesResultOf(fd: i32, k: i32): i32 {
   const dn = nodeAt(fd)
   if !(dn is FuncDecl) || dn.fnRet >= 0 || dn.fnBody < 0 { return -1 }
   const vals: i32[] = []
-  a20RetWalk(dn.fnBody, true, vals)
+  // A written block's last statement is a statement, as the checker reads it (D18241).
+  a20RetWalk(dn.fnBody, !isBlockBody(dn.fnBody), vals)
   let t = -1
   for v in vals {
     if !elabIsSelfCall(v, fd) {
@@ -23681,15 +23695,55 @@ export function elabFnUnionArmAt(ix: i32, fnIx: i32, slot: i32): i32 {
   return if st >= 0 && tyAt(st) is TyFunc { st } else { -1 }
 }
 
-// Gives the copy `to` of the read `from` the narrowings every instance recorded for `from`.
-export function elabNarrowedCarry(from: i32, to: i32) {
-  const ns = elabNodeNarrowed[from] ?? []
-  if ns.length > 0 {
-    elabNodeNarrowed[to] = ns
-    elabRowNote(elabNarRowCol, to)
+// The refusal of a read inside an instance with no record of its own, whose narrowing would be
+// the template's.
+export const ELAB_TPL_NARROW_MSG = "emitProgram: a read inside an instance has no record of its own, so its narrowing would be the template's"
+
+// Gives the copy `to` of the read `from` the narrowings every instance recorded for `from`. A
+// `nonNull` copy is a null test's re-read: each instance types it at its type of `from` less
+// `null`, narrowed out of what `from` reads there, and an instance already non-null reads it plain.
+export function elabNarrowedCarry(from: i32, to: i32, nonNull: boolean) {
+  if !nonNull {
+    const ns = elabNodeNarrowed[from] ?? []
+    if ns.length > 0 {
+      elabNodeNarrowed[to] = ns
+      elabRowNote(elabNarRowCol, to)
+    }
+    const as = elabNodeNarrowArms[from] ?? []
+    if as.length > 0 { elabNodeNarrowArms[to] = as }
+    return 0
   }
-  const as = elabNodeNarrowArms[from] ?? []
-  if as.length > 0 { elabNodeNarrowArms[to] = as }
+  const src = if elabNodeTys.has(from) { from } else { nodeSrc[from] ?? -1 }
+  if src < 0 || !elabNodeTys.has(src) { return 0 }
+  const ps = elabNodeTys[src] ?? []
+  const tys = elabNodeTys[to] ?? []
+  const nar = elabNodeNarrowed[to] ?? []
+  const arms = elabNodeNarrowArms[to] ?? []
+  let i = 0
+  while i + 1 < ps.length {
+    const k = ps[i]
+    const t = ps[i + 1]
+    i = i + 2
+    if t < 0 { continue }
+    const nn = nonNullTy(t)
+    tys.push(k)
+    tys.push(nn)
+    const st = elabPairIn(elabNodeNarrowed, src, k)
+    if st < 0 && nn == t { continue }
+    nar.push(k)
+    nar.push(if st >= 0 { st } else { t })
+    arms.push(k)
+    arms.push(nn)
+  }
+  if tys.length > 0 {
+    elabNodeTys[to] = tys
+    elabRowNote(elabTyRowCol, to)
+  }
+  if nar.length > 0 {
+    elabNodeNarrowed[to] = nar
+    elabRowNote(elabNarRowCol, to)
+    elabNodeNarrowArms[to] = arms
+  }
   return 0
 }
 
@@ -23747,7 +23801,19 @@ export function readNarrowedStoreAt(ix: i32, fnIx: i32): i32 {
   // narrowing.
   if unionPinReadTy(r, -1, fnIx) >= 0 { return -1 }
   const el = elabNarrowedFromAt(r, fnIx)
-  return if el == -2 { narrowedFromTyOf(r) } else { el }
+  if el != -2 { return el }
+  const tpl = narrowedFromTyOf(r)
+  // Inside an instance every read it emits carries its own record (D18152); a template answer
+  // over no type variable or hole is every instance's.
+  if (
+    tpl >= 0
+    && fnIx >= 0
+    && (tyHasTyVar(tpl) || tyHasHole(tpl))
+    && elabKeyAt(fnIx) >= 0
+  ) {
+    emitFailAt(ELAB_TPL_NARROW_MSG, r)
+  }
+  return tpl
 }
 
 // The operand a type guard or a lifted `null` read is reading at its storage, or -1: that read

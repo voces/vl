@@ -11,6 +11,7 @@ import { BND_ARG, bndAt, bndCount } from "./check_iface"
 import { rowParamIsSlot, rowSlotBound } from "./check_row_param"
 import { decDigitsOf } from "./strutil"
 import { declTyOf, identTyOf } from "./check_nar_store"
+import { heldListRetTy, rtpHeldUfcsTake, rtpHoldOpen } from "./check_rtp_hold"
 import {
   optCallLandWrapNote,
   optCallLandWraps,
@@ -149,6 +150,7 @@ import {
 import { crSubtreeMentions } from "./check_capture_walks"
 import {
   elabCallDeclNote,
+  elabCallDeclOf,
   elabCallDemandFn,
   elabCallNote,
   elabCalleeFnId,
@@ -197,6 +199,9 @@ import {
 import {
   ambientCtorCalls,
   arrDefCallIx,
+  ceHeldCall,
+  ceHeldName,
+  ceHeldRow,
   checkNodeHook,
   ckCalleeIx,
   ckCalleeIxSet,
@@ -211,8 +216,11 @@ import {
   optReadPartOf,
   optReadParts,
   pendRetCallNote,
+  rtpHeldRetOf,
   selfCallPendFn,
   selfCallPendIx,
+  settleCell,
+  settleCellSet,
 } from "./check_core_state"
 import {
   rcwBdCall,
@@ -244,7 +252,6 @@ import {
   tpEnvNames,
   tpEnvPush,
   tpEnvTruncate,
-  tpEnvTyOfName,
   tpEnvTys,
 } from "./check_cursor"
 import {
@@ -274,7 +281,6 @@ import {
   refuseOpenNullHoleArg,
   restCallPack,
   tplHoleHandled,
-  validateEscJoins,
   validateRcwPins,
   wsCandidate,
   wsOrigTyOf,
@@ -324,6 +330,7 @@ import {
   holeCastParamName,
   holeCastReachedDecls,
   linkedRowElem,
+  noteOpenUnionRows,
 } from "./check_hole_links"
 import {
   HD_ELEM,
@@ -368,7 +375,6 @@ import {
   listTagApart,
   minMaxHoleOperand,
   namesAllHoles,
-  noteEscJoin,
   noteOptCallRet,
   omGuardSet,
   omGuardTyAt,
@@ -432,16 +438,14 @@ import {
   bgWidenNameAt,
   bgWidenTyAt,
   bindExplicitTyArgs,
+  bindGenFnParamUnionArms,
   bindGenFnRetUnionArm,
   bindGenInnerUnionArms,
   bindGenUnionArm,
   bindGenWalk,
   bindParamUnionOwn,
   bindParamUnionsLate,
-  ceHeldCall,
-  ceHeldName,
   ceHeldReset,
-  ceHeldRow,
   constrainEmptyHold,
   directHoleBodyRet,
   genericDeclRetMisfit,
@@ -1071,7 +1075,11 @@ function checkBuiltinIdentCall(n: Call, ix: i32, cfn: Ident): i32 {
       // hole pinned by the annotation or the first `.add`.
       return mkMapTy(TY_OPEN, TY_BOOL, 1)
     }
-    return mkMapTy(TY_OPEN, TY_OPEN, 0)
+    // A map no destination types and nothing keys or stores into settles at the program's end
+    // to the unbound default, as an unwritten binding does, wherever it is delivered (D18216).
+    const mt = mkMapTy(TY_OPEN, TY_OPEN, 0)
+    if !inferQuiet && callDstTyOf(ix) < 0 { noteOpenUnionRows([mt]) }
+    return mt
   }
   // `toString(x)` resolves through the ordinary scope as `std:fmt`'s export now, and an
   // un-imported use gets the migration hint `undeclaredIdentMsg` appends.
@@ -1421,27 +1429,6 @@ function calleeTyIsScoped(cfn: Node, cfnIx: i32): boolean {
   return ln is FuncDecl && ln.fnTyParams.length == 0
 }
 
-// Whether every open member of join `t` is a type parameter the enclosing generic declares, which
-// each instance re-checks as a real union rather than an escaped one (D10243).
-function joinOpensOnlyDeclared(t: i32): boolean {
-  if t < 0 || t >= T.tys.length { return false }
-  let u = tyAt(t)
-  if u is TyNullable {
-    if u.nInner < 0 || u.nInner >= T.tys.length { return false }
-    u = tyAt(u.nInner)
-  }
-  if !(u is TyUnion) { return false }
-  let open = false
-  for m in u.uMembers {
-    if tyIsHole(m) {
-      const mv = tyAt(m)
-      if !(mv is TyVar) || tpEnvTyOfName(mv.tvName) < 0 { return false }
-      open = true
-    }
-  }
-  return open
-}
-
 // A lambda that adopted `() => T` but returns `null` binds the type parameter at `vNames[i]`,
 // bound only to itself, to `null`, and is typed at that binding (D10242).
 function adoptNullLambdaRet(
@@ -1551,7 +1538,10 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
       const named = hasNamedArgs(n.callArgNames)
       let ai = 0
       while ai < args.length {
-        listCallNote(ix, lcd, args[ai], if named { -1 } else { ai })
+        const pt = if !named && ai < ft.fnParamTypes.length { tyAt(ft.fnParamTypes[ai]) } else { null }
+        const tv = if pt is TyVar { pt.tvName } else { "" }
+        const fn = if tv != "" { calleeIdentName(cfn) } else { "" }
+        listCallNote(ix, lcd, args[ai], if named { -1 } else { ai }, fn, tv)
         ai = ai + 1
       }
     }
@@ -1562,7 +1552,9 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   if ft.fnRet == -2 || (!inferQuiet && ft.fnRet >= 0 && tyHasHole(ft.fnRet)) {
     if cfn is Ident {
       if !onInferStack(cfn.identName) {
-        const dIx = fnDeclIx[cfn.identName] ?? -1
+        let dIx = fnDeclIx[cfn.identName] ?? -1
+        // A block's function a call reaches before its statement is inferred the same way.
+        if dIx < 0 && ft.fnRet == -2 { dIx = identFnDeclOf(n.callFn) }
         if dIx >= 0 && (ft.fnRet == -2 || fnInferredUnchecked(dIx)) {
           checkNodeHook(dIx)
         }
@@ -1605,6 +1597,13 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
         selfCallPendFn.push(cd)
       }
     }
+  }
+  if (
+    settleCell.fnIx >= 0
+    && cfn is Ident
+    && identFnDeclOf(n.callFn) == settleCell.fnIx
+  ) {
+    settleReadNote(retTy)
   }
   const params = ft.fnParamTypes
   // Defaults are direct-call-site sugar: a call naming a declared function may omit
@@ -1750,9 +1749,10 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   if cfn is Ident {
     let rtpDecl = fnDeclIx[cfn.identName] ?? CSTR_NODECL
     if rtpDecl == CSTR_NODECL { rtpDecl = identFnAliasOf(n.callFn) }
+    const rtpBound = if explicitTa { bNames } else { rtpHoldOpen(rtpDecl, ft.fnRet, bNames, ix) }
     if (
       !explicitTa
-      && checkRetTyParamBound(rtpDecl, cfn.identName, ix, ft.fnRet, bNames)
+      && checkRetTyParamBound(rtpDecl, cfn.identName, ix, ft.fnRet, rtpBound)
     ) {
       rtpRefused = true
     }
@@ -1925,14 +1925,7 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   }
   let cRetTy = kept
   if kept < 0 { cRetTy = collapseDeferredJoin(retTy) }
-  if cRetTy != retTy {
-    noteDeferredJoinNode(ix, retTy)
-    let ejWho = ""
-    if cfn is Ident { ejWho = cfn.identName }
-    if kept < 0 && !joinOpensOnlyDeclared(retTy) {
-      noteEscJoin(retTy, ix, ejWho)
-    }
-  }
+  if cRetTy != retTy { noteDeferredJoinNode(ix, retTy) }
   // A refused call's result is an error, so nothing downstream judges the unbound parameter.
   if rtpRefused { return TY_ERR }
   return cRetTy
@@ -2339,6 +2332,7 @@ function callFtyCheckArg(
   if cfn is Ident { calleeDecl = fnDeclIx[cfn.identName] ?? -1 }
   const adopted = calleeDecl >= 0 && !i32ListHas(cstrOwnerStack, calleeDecl)
   bindGenFnRetUnionArm(params[i], at, uNames, uTys, adopted)
+  bindGenFnParamUnionArms(params[i], at, uNames, uTys)
   if tyHasTyVar(params[i]) || tyIsHole(params[i]) {
     checkFnValueRetTyParamBound(args[i], at)
   }
@@ -2442,25 +2436,6 @@ function pinHeldAtCall(ix: i32, names: string[], tys: i32[]) {
   return 0
 }
 
-// The result type of call `ix` whose type `retTy` is a list of a type parameter the call held open:
-// the held list's own row, so the two settle at one element (D16782). Any other result is `retTy`.
-function heldListRetTy(ix: i32, retTy: i32): i32 {
-  if retTy < 0 || retTy >= T.tys.length { return retTy }
-  const rt = tyAt(retTy)
-  if !(rt is TyArray) || tyElemOpen(rt) { return retTy }
-  const el = tyAt(tyElemOf(rt))
-  if !(el is TyVar) { return retTy }
-  let k = 0
-  while k < ceHeldCall.length {
-    if ceHeldCall[k] == ix && ceHeldName[k] == el.tvName {
-      const held = tyAt(ceHeldRow[k])
-      if held is TyArray && tyElemOpen(held) { return ceHeldRow[k] }
-    }
-    k = k + 1
-  }
-  return retTy
-}
-
 // The record literals a set call's per-member judgment queued to be built (`judgeSetMemberFieldCalls`),
 // whose built storage the tag decision must agree with (`elabBuiltFieldTagged`).
 let setJudgedLits: {[i32]: boolean} = Map()
@@ -2543,6 +2518,12 @@ export function settleHeldPins() {
       el = if tyElemOpen(t) { linkedRowElem(row) } else { tyElemOf(t) }
     }
     const call = ceHeldCall[k]
+    // A list a held result's record, union arm or nullable carries that nothing pinned holds no
+    // element anyone reads, and takes `i32` as a record literal's field `[]` does (D5344).
+    if el < 0 && t is TyArray && tyElemOpen(t) && rtpHeldRetOf(call) >= 0 {
+      tyPinElem(t, TY_I32)
+      el = TY_I32
+    }
     if el >= 0 && !tyHasInferHole(el) && call >= 0 {
       const bound = callBindTyOf(call, ceHeldName[k])
       if bound < 0 {
@@ -2564,6 +2545,7 @@ export function settleHeldPins() {
     }
     k = k + 1
   }
+  for c in rtpHeldUfcsTake() { heldUnboundCalls.push(c) }
   for c in heldUnboundCalls {
     const cn = nodeAt(c)
     if cn is Call {
@@ -3220,6 +3202,8 @@ function elabUnboundCallNote(n: Call, ix: i32, hNames: string[], hTys: i32[]) {
   const cf = parenPeelIx(callFn)
   let d = if cf >= 0 && cf < P.nodes.length && nodeAt(cf) is Ident { identFnDeclOf(cf) } else { -1 }
   if d < 0 { d = elabCalleeFnId(callFn) }
+  // A method spelling's callee is the declaration the checker resolved for it (D18169).
+  if d < 0 { d = elabCallDeclOf(ix) }
   if d < 0 || d >= P.nodes.length { return 0 }
   const f = nodeAt(d)
   if !(f is FuncDecl) || f.fnTyParams.length == 0 { return 0 }
@@ -3689,11 +3673,6 @@ function callFtyPinCstrs(
   // types this site bound — not deferred, since a bound is written at the declaration:
   // there is nothing to record on the way in, only something to check on the way out.
   checkBoundsAtCall(cstrWho, cstrCallee, bNames, bTys, ix)
-  // The escaped-join reject is a fallback, not an additional voice: when this site
-  // already reported a precise operand/argument-flow diagnostic, a join report would only repeat it in vaguer words.
-  if T.diags.length == dBeforeC && bNames.length > 0 {
-    validateEscJoins(bNames, bTys, cstrCallee)
-  }
   const sigRet = retTy
   retTy = substTyDeep(retTy, vNames, vTys)
   if tyHasTyVar(retTy) && !inferQuiet {
@@ -6309,6 +6288,18 @@ function argsCarrySet(args: i32[]): boolean {
     if fnTagMembers(fnTagSetOfTy(nodeTyIxOf(a))).length > 1 { return true }
   }
   return false
+}
+
+// Notes that a call of the declaration being settled read return `t` this round.
+function settleReadNote(t: i32) {
+  const r = settleCell.read
+  if r == -3 { return 0 }
+  if r == -1 {
+    settleCellSet({ fnIx: settleCell.fnIx, read: t })
+  } else if r != t && (t < 0 || r < 0 || !tySame(r, t)) {
+    settleCellSet({ fnIx: settleCell.fnIx, read: -3 })
+  }
+  return 0
 }
 
 // Records optional call `ix`'s guarded return `rt`, and banks it at the instance whose re-check is

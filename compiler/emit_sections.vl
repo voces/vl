@@ -75,6 +75,7 @@ import {
 } from "./ir_fnrep"
 import {
   MapCompactTys,
+  ReboxLeaf,
   ViewList,
   ViewRow,
   irAsFailFnCode,
@@ -119,7 +120,7 @@ import {
   nodeTyPrimName,
   nodeTyRecord,
 } from "./check_node_tys"
-import { scalarViewPairs } from "./check_side_rows"
+import { scalarViewPairsSettled } from "./check_fit_rules"
 import { identDeclOf, nodeSrc } from "./symbols"
 import {
   elabBuiltFieldTagged,
@@ -2547,6 +2548,7 @@ function svReserve() {
   svPairs = 0
   // The f64, i64 and f32 pairs mint with the view (`mAssignScalarListPairs`), so only the i32
   // list's flag is asked here.
+  const scalarViewPairs = scalarViewPairsSettled()
   if (scalarViewPairs & 1) != 0 { svPairs = svPairs + 1 }
   if (scalarViewPairs & 2) != 0 { svPairs = svPairs + 2 }
   if (scalarViewPairs & 4) != 0 { svPairs = svPairs + 4 }
@@ -2794,6 +2796,7 @@ function svRow(p: i32): ViewRow {
     vrMk: -1,
     vrBox: -1,
     vrMkWrap: -1,
+    vrRebox: [],
   }
   return r
 }
@@ -2870,6 +2873,7 @@ function rvRows(): ViewRow[] {
       vrMk: -1,
       vrBox: -1,
       vrMkWrap: -1,
+      vrRebox: [],
     }
     out.push(r)
     j = j + 1
@@ -2955,7 +2959,7 @@ function nvList(j: i32): ViewList {
     vlBack: rlBackIdx[d],
     vlBox: rlElemHeap[d],
     vlF64: false,
-    vlNullTag: -1,
+    vlNullTag: nullBoxTag(),
     vlBuilt: true,
     vlElemNul: true,
   }
@@ -2963,21 +2967,22 @@ function nvList(j: i32): ViewList {
 }
 
 function nvRow(p: NvPair): ViewRow {
-  let mk = -1
-  let mkWrap = -1
-  if p.npLeaf >= 0 && p.npLeaf < gHelpSvMk.length {
-    mk = gHelpSvMk[p.npLeaf]
-    mkWrap = svDstWrap(svDstOf(p.npLeaf))
-  } else if p.npInner >= 0 && p.npInner < nvPairs.length {
-    mk = nvPairs[p.npInner].npMkFn
-    mkWrap = rlWrapIdx[nvPairs[p.npInner].npDst]
+  const mk = nvMakerOf(p.npLeaf, p.npInner)
+  const tag = nvArmTag(p.npArm)
+  // Each source union member is tested and reboxed under the tags an `is` reads them by.
+  const rebox: ReboxLeaf[] = []
+  for lf in p.npRebox {
+    const m = nvMakerOf(lf.nvLeaf, lf.nvInner)
+    const rl: ReboxLeaf = {
+      rbFrom: nvArmTag(lf.nvFrom),
+      rbFromWrap: m[2],
+      rbMk: m[0],
+      rbMkWrap: m[1],
+      rbTo: nvArmTag(lf.nvArm),
+    }
+    rebox.push(rl)
   }
-  // An inner view a union element holds is boxed under its arm's tag, as an `is` test reads it.
-  let tag = -1
-  if p.npArm >= 0 {
-    tag = listIsArmTag(p.npArm)
-    if tag < 0 { tag = boxTagOfTy(p.npArm) }
-  }
+  const boxed = tag >= 0 || rebox.length > 0
   const r: ViewRow = {
     vrVt: p.npVt,
     vrSrcWrap: rlWrapIdx[p.npSrc],
@@ -2985,11 +2990,32 @@ function nvRow(p: NvPair): ViewRow {
     vrConv: -1,
     vrTag: tag,
     vrNul: p.npNul,
-    vrMk: mk,
-    vrBox: if tag >= 0 { uBoxPIdx } else { -1 },
-    vrMkWrap: mkWrap,
+    vrMk: mk[0],
+    vrBox: if boxed { uBoxPIdx } else { -1 },
+    vrMkWrap: mk[1],
+    vrRebox: rebox,
   }
   return r
+}
+
+// The maker of scalar pair `leaf`'s view, else nested pair `inner`'s, with its result and source
+// wrappers; -1 each for none.
+function nvMakerOf(leaf: i32, inner: i32): i32[] {
+  if leaf >= 0 && leaf < gHelpSvMk.length {
+    return [gHelpSvMk[leaf], svDstWrap(svDstOf(leaf)), svSrcWrap(leaf)]
+  }
+  if inner >= 0 && inner < nvPairs.length {
+    const q = nvPairs[inner]
+    return [q.npMkFn, rlWrapIdx[q.npDst], rlWrapIdx[q.npSrc]]
+  }
+  return [-1, -1, -1]
+}
+
+// The box tag of union arm type `arm` as an `is` test reads it, or -1 for none.
+function nvArmTag(arm: i32): i32 {
+  if arm < 0 { return -1 }
+  const t = listIsArmTag(arm)
+  return if t >= 0 { t } else { boxTagOfTy(arm) }
 }
 
 function nvRows(j: i32): ViewRow[] {

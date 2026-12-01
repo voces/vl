@@ -209,13 +209,16 @@ import {
   ihPendOthers,
   ihPendWant,
   mkBinOpHole,
+  mkDerivedHole,
 } from "./check_coal"
 import {
   cFillActive,
+  ceHeldCall,
+  ceHeldName,
+  ceHeldRow,
   checkerForceFn,
   cnhIsOpen,
   concatsAsStr,
-  diagKeyDropNote,
   fvaDone,
   gaParamCount,
   gaParamNames,
@@ -260,9 +263,10 @@ import {
 } from "./check_diag_text"
 import { fnLitRetMismatchSite } from "./check_fn_lit_sites"
 import { gaDeclIxs, gaIndexOf } from "./check_gen_alias_anns"
-import { narPinWrite, noteHoleLink } from "./check_hole_links"
+import { narPinWrite, noteHoleLink, noteRowWritten } from "./check_hole_links"
 import { holeSetEarlyLamNote } from "./check_hole_rows"
 import {
+  HD_ARMJ,
   HD_BINOP,
   HD_COAL,
   HD_COALD,
@@ -627,7 +631,6 @@ import {
   objArmsSameType,
   objPairedTy,
   objSigSame,
-  setMapUnionClashMsg,
 } from "./check_union_arm_msgs"
 import {
   binArithOp,
@@ -669,6 +672,7 @@ import {
   cwOccWalk,
   cwParamArgs,
   cwPeel,
+  cwReadsWrittenLet,
   cwSliceRecv,
   cwSlotDescend,
   cwSlotPath,
@@ -998,11 +1002,6 @@ let ceHeldNest = false
 // Whether the argument is a map nothing stores into, whose open value is held too.
 let ceHeldMap = false
 
-// Each held pin: the call, the type parameter, and the open row whose element stands for it.
-export let ceHeldCall: i32[] = []
-export let ceHeldName: string[] = []
-export let ceHeldRow: i32[] = []
-
 // Holds type parameters `names` of call `call` open until the next call; `[]` releases them.
 // With `nest`, a binding's list of such lists is held at its inner list too; with `map`, an
 // unwritten map's open value is held as a list's element is.
@@ -1016,6 +1015,15 @@ export function constrainEmptyHold(
   ceHeldAt = call
   ceHeldNest = nest
   ceHeldMap = map
+  return 0
+}
+
+// Holds type parameter `name` of call `call` open at list row `row`, as `ceHeldPin` holds an
+// argument's; `settleHeldPins` binds it.
+export function ceHeldNote(call: i32, name: string, row: i32) {
+  ceHeldCall.push(call)
+  ceHeldName.push(name)
+  ceHeldRow.push(row)
   return 0
 }
 
@@ -1159,6 +1167,9 @@ function constrainEmptyD(srcTy: i32, dstTy: i32, depth: i32) {
     TyMap => {
       match d {
         TyMap => {
+          // A set and a map are unrelated types, so neither pins the other: a `Map()` beside a
+          // set keeps its own value open rather than taking the membership boolean.
+          if s.mSet != d.mSet { return 0 }
           // Both open is a link, as two open lists are (D1470): a later use pins one side, and
           // `resolveHoleLinks` hands it to the other.
           if (
@@ -3117,13 +3128,6 @@ function joinVariantGo(acc: JoinAcc, a: i32, b: i32): i32 {
 // The type `kept`'s members and a null make: one member as itself, more as a union.
 function joinVariantRes(kept: i32[], hasNull: boolean): i32 {
   if kept.length == 0 { return TY_NULL }
-  // A set joined with a map it shares a rep with has no union to become (D2673); the node whose
-  // check made the join reports it (`checkNodeDone`).
-  const jclash = setMapUnionClashMsg(kept, true)
-  if jclash != "" {
-    joinClashMsgSet(jclash)
-    return TY_ERR
-  }
   let res = kept[0]
   if kept.length > 1 { res = mkUnionTy(kept) }
   if hasNull { return mkNullableTy(res) }
@@ -4586,12 +4590,6 @@ function annNulClosedMember(m: i32): boolean {
 // propagates unwrapped, since `mkNullableTy(-1)` would lose the sentinel). A declared union
 // alias with a `null` member must resolve to this same niche rep, not a plain `TyUnion`.
 function annUnionTy(members: i32[], hasNull: boolean): i32 {
-  // A declaration's own members have no annotation position; pass 0d reports those.
-  const clash = setMapUnionClashMsg(members, false)
-  if clash != "" && annotDiagAt >= 0 {
-    tErr(clash, annotDiagAt)
-    return TY_ERR
-  }
   // A member that is itself `null` (`null | null`, `N | null` over `type N = null`) is the
   // niche, not an inner type; with no other member the union is the `null` type (D4673).
   // A nullable string-literal member lifts its `null` the same way, so `K | (L | null)` is
@@ -5057,18 +5055,6 @@ function tysShareValue(a: i32, b: i32): boolean {
     }
   }
   return false
-}
-
-// Reports `msg` unless already reported, at any anchor — `tErrPush`'s own dedupe keys on
-// `(message, anchor)`, too weak here since one bad union is reachable from its declaration
-// and every annotation naming it. The message alone is the key; the first writer wins.
-export function tErrOncePerMsg(msg: string, at: i32) {
-  let di = 0
-  while di < T.diags.length {
-    if T.diags[di].tmsg == msg { return diagKeyDropNote() }
-    di = di + 1
-  }
-  return tErr(msg, at)
 }
 
 // —— unions whose arms share one runtime representation ——
@@ -6753,7 +6739,13 @@ function holeCallNodeTy(
     const d = identDeclOf(ix)
     if d >= 0 && d < P.nodes.length {
       const l = nodeAt(d)
-      if l is LetDecl && l.letType < 0 && l.letInit >= 0 {
+      // A `let` some write re-points reads at its own read's type, not its initialiser's.
+      if (
+        l is LetDecl
+        && l.letType < 0
+        && l.letInit >= 0
+        && !cwReadsWrittenLet(ix)
+      ) {
         return holeCallNodeTy(l.letInit, vNames, vTys, calleeFn, depth + 1)
       }
     }
@@ -8602,6 +8594,7 @@ export function holeSlotLateRun() {
 // A write at `ix` through row `recv`, which an `is` test may have narrowed an unwritten
 // collection to: pins it (`narPinWrite`), or refuses the write when another already pinned it.
 export function narPinWriteAt(recv: i32, ix: i32) {
+  noteRowWritten(recv)
   const clash = narPinWrite(recv)
   if clash >= 0 && clash != 0 {
     tErr(
@@ -10804,7 +10797,8 @@ export function gnotDeadAtPin(ty: i32, bNames: string[], bTys: i32[]): boolean {
   while d < 8 {
     const row = hdRowOf(t)
     if row < 0 { return false }
-    if hdKind[row] == HD_GNOT {
+    const k = hdKind[row]
+    if k == HD_GNOT {
       const nAlt = hdAlt[row]
       if nAlt < 0 { return false }
       const nPin = substHoleTy(hdBase[row], bNames, bTys)
@@ -10817,8 +10811,24 @@ export function gnotDeadAtPin(ty: i32, bNames: string[], bTys: i32[]): boolean {
       }
       return true
     }
-    if hdKind[row] != HD_FLD && hdKind[row] != HD_BINOP { return false }
-    t = hdBase[row]
+    // A field or an operator's answer reads through to its base; any other derivation is no
+    // remainder this pin can empty.
+    if k == HD_RET { return false }
+    if k == HD_ELEM { return false }
+    if k == HD_GALT { return false }
+    if k == HD_COAL { return false }
+    if k == HD_ELEMV { return false }
+    if k == HD_PARAM { return false }
+    if k == HD_COALD { return false }
+    if k == HD_TVW { return false }
+    if k == HD_HWR { return false }
+    if k == HD_OFLD { return false }
+    if k == HD_ITER1 { return false }
+    if k == HD_ITER2 { return false }
+    if k == HD_DISC { return false }
+    if k == HD_ARMJ { return false }
+    if k == HD_FLD { t = hdBase[row] }
+    if k == HD_BINOP { t = hdBase[row] }
     d = d + 1
   }
   return false
@@ -11085,6 +11095,20 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     if hPin < 0 { return -1 }
     if tyIsHole(hPin) { return rebaseHoleUnder(row, hPin, bNames, bTys) }
     return writeMemberTy(hPin, hdInner[row])
+  }
+  // The two facts at the pin, joined; over a pin that is itself a hole, the same join re-minted
+  // off it, since both facts read the base.
+  if kind == HD_ARMJ {
+    const jPin = substHoleTy(hdBase[row], bNames, bTys)
+    if jPin < 0 { return -1 }
+    const ja = substTyDeep(hdInner[row], bNames, bTys)
+    const jb = substTyDeep(hdAlt[row], bNames, bTys)
+    if ja < 0 || jb < 0 { return -1 }
+    if tyIsHole(jPin) || tyHasHole(ja) || tyHasHole(jb) {
+      if !tyIsHole(jPin) { return -1 }
+      return mkDerivedHole(HD_ARMJ, "", ja, jb, jPin)
+    }
+    return joinTys(jb, ja)
   }
   if kind == HD_OFLD {
     const oPin = substHoleTy(hdBase[row], bNames, bTys)
@@ -11901,9 +11925,43 @@ export function bindGenInnerUnionArms(
     }
     TyFunc => {
       // A function held inside is delivered at its bound type like a top-level one (D16899).
-      if depth > 0 { bindGenFnRetUnionArm(expIx, atIx, uNames, uTys, false) }
+      if depth > 0 {
+        bindGenFnRetUnionArm(expIx, atIx, uNames, uTys, false)
+        bindGenFnParamUnionArms(expIx, atIx, uNames, uTys)
+      }
     }
     TyPrim | TyErr | TyVar | TyLit | TyNeg => {}
+  }
+  return 0
+}
+
+// `bindGenUnionArm` at a function type's parameters: `(v: i32 | T) => void` given
+// `(v: i32 | string) => void` binds `T` to `string` by the member subtraction an argument's union
+// takes, and a union a parameter's list, record or map holds binds the same way (D18184).
+export function bindGenFnParamUnionArms(
+  expIx: i32,
+  atIx: i32,
+  uNames: string[],
+  uTys: i32[],
+) {
+  if expIx < 0 || atIx < 0 || expIx >= T.tys.length || atIx >= T.tys.length {
+    return 0
+  }
+  const ef = tyAt(expIx)
+  const af = tyAt(atIx)
+  if !(ef is TyFunc) || !(af is TyFunc) { return 0 }
+  let i = 0
+  while i < ef.fnParamTypes.length && i < af.fnParamTypes.length {
+    const ep = ef.fnParamTypes[i]
+    const ap = af.fnParamTypes[i]
+    if ep >= 0 && ap >= 0 && tyHasTyVar(ep) {
+      if tyAt(ep) is TyUnion {
+        bindGenUnionArm(ep, ap, uNames, uTys)
+      } else {
+        bindGenInnerUnionArms(ep, ap, uNames, uTys, 1)
+      }
+    }
+    i = i + 1
   }
   return 0
 }
@@ -12640,10 +12698,6 @@ function substUnionRebuild(ms: i32[], out3: i32[]): i32 {
   // string`. `out` is read unconditionally; treating it as optional would double the member list.
   const kept3: i32[] = []
   unionDropSubsumedArms(uniq, kept3)
-  // A type argument can make a set and a same-rep map meet in one union (D2673); the
-  // node whose check substituted reports it (`checkNodeDone`).
-  const sclash = setMapUnionClashMsg(kept3, false)
-  if sclash != "" { joinClashMsgSet(sclash) }
   let res = 0
   if kept3.length == 1 {
     res = kept3[0]
@@ -13649,12 +13703,12 @@ export function checkRelateCoreStateReset() {
   bgWidenNames = []
   bgWidenTys = []
   ceHeldAt = -1
-  ceHeldCall = []
+  ceHeldCall.clear()
   ceHeldMap = false
-  ceHeldName = []
+  ceHeldName.clear()
   ceHeldNames = []
   ceHeldNest = false
-  ceHeldRow = []
+  ceHeldRow.clear()
   fnJoinSetsOnly = false
   gaOpenFlat = []
   gaOpenGi = []

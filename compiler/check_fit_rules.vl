@@ -179,6 +179,7 @@ import {
   listCopyMapText,
   radixLitTooWideMsg,
   recCopyLitText,
+  recStorageMsg,
 } from "./check_diag_text"
 import { joinWantAt } from "./check_expected"
 import {
@@ -438,9 +439,9 @@ import {
 } from "./check_ret_names"
 import {
   containerWidenReadonlyServes,
-  mapRetagAt,
   mapRetagFromTy,
-  mapRetagN,
+  mapRetagNote,
+  mapRetagNoteNone,
   mapRetagToTy,
   recordListWidenRetag,
   unionElemMemberWidens,
@@ -452,11 +453,14 @@ import {
 } from "./check_scopes"
 import { placeDecl } from "./check_place_ids"
 import {
+  NestLeaf,
   mapDeliveryRecordedSet,
   nestViewAt,
   noteNestView,
   noteScalarView,
   recordWidenRetagTails,
+  scalarViewPairs,
+  scalarViewRoots,
 } from "./check_side_rows"
 import {
   isvalCol,
@@ -505,6 +509,7 @@ import {
   recNumClass,
   recStorageFieldOf,
   scalarElemWidenServed,
+  scalarStoreName,
 } from "./check_ty_relate"
 import { mapValBoxDiffers } from "./check_ty_rep"
 import {
@@ -8594,9 +8599,20 @@ function nestViewServes(s: i32, d: i32): boolean {
   const sIn = nonNullTy(se)
   const dIn = nonNullTy(de)
   if sIn < 0 || dIn < 0 { return false }
-  // An inner list landing in a union's list arm is that arm's view, boxed under it.
+  // An inner list landing in a union's list arm is that arm's view, boxed under it; a union's
+  // such list members are each reboxed so, its other members read as they stand. A `null` inner
+  // list lands in the union's `null` member.
+  const nulOk = (sIn == se || tyBearsNull(de)) && (dIn == de || tyBearsNull(de))
+  const mems: i32[] = []
+  if nestUnionMembers(sIn, dIn, mems) {
+    if !nulOk { return false }
+    for m in mems {
+      if !nestViewServes(m, nestUnionArm(m, dIn)) { return false }
+    }
+    return true
+  }
   const arm = nestUnionArm(sIn, dIn)
-  if arm >= 0 { return sIn == se && dIn == de && nestViewServes(sIn, arm) }
+  if arm >= 0 { return nulOk && nestViewServes(sIn, arm) }
   if !(tyAt(sIn) is TyArray) || !(tyAt(dIn) is TyArray) {
     return sIn == se && dIn == de && scalarElemWidenServed(se, de)
   }
@@ -8618,20 +8634,169 @@ function nestViewNote(s: i32, d: i32): i32 {
   const dIn = nonNullTy(tyElemOf(da))
   if se0 < 0 || sIn < 0 || dIn < 0 { return -1 }
   const nul = tyAt(se0) is TyNullable
+  const none: NestLeaf[] = []
+  const mems: i32[] = []
+  if nestUnionMembers(sIn, dIn, mems) {
+    const leaves: NestLeaf[] = []
+    for m in mems { leaves.push(nestLeafOf(m, nestUnionArm(m, dIn))) }
+    return noteNestView(sn, dn, -1, -1, nul, -1, leaves)
+  }
   const arm = nestUnionArm(sIn, dIn)
   const dTo = if arm >= 0 { arm } else { dIn }
-  const se = tyAt(sIn)
-  const de = tyAt(dTo)
-  if !(se is TyArray) || !(de is TyArray) { return -1 }
-  const see = tyElemOf(se)
-  const dee = tyElemOf(de)
+  if !(tyAt(sIn) is TyArray) || !(tyAt(dTo) is TyArray) { return -1 }
+  const lf = nestLeafOf(sIn, dTo)
+  return noteNestView(sn, dn, lf.nlLeaf, lf.nlInner, nul, arm, none)
+}
+
+// How list `s` reads as list `d`, its inner pair noted: scalar pair `nlLeaf` or nested pair
+// `nlInner` (both -1 where neither serves), as union member `s` reboxed under arm `d`.
+function nestLeafOf(s: i32, d: i32): NestLeaf {
+  const out: NestLeaf = { nlFrom: s, nlArm: d, nlLeaf: -1, nlInner: -1 }
+  if s < 0 || d < 0 || s >= T.tys.length || d >= T.tys.length { return out }
+  const sa = tyAt(s)
+  const da = tyAt(d)
+  if !(sa is TyArray) || !(da is TyArray) { return out }
+  const see = tyElemOf(sa)
+  const dee = tyElemOf(da)
   const seeIn = nonNullTy(see)
   const deeIn = nonNullTy(dee)
-  if seeIn < 0 || deeIn < 0 { return -1 }
-  if !(tyAt(seeIn) is TyArray) || !(tyAt(deeIn) is TyArray) {
-    return noteNestView(sn, dn, noteScalarView(see, dee), -1, nul, arm)
+  if seeIn < 0 || deeIn < 0 { return out }
+  // An element that is a list, or a union one of whose lists lands in a wider arm, is a pair of
+  // its own, however deep (D18197, D18198).
+  const mems: i32[] = []
+  if tyAt(seeIn) is TyArray || nestUnionMembers(seeIn, deeIn, mems) {
+    out.nlInner = nestViewNote(s, d)
+  } else {
+    out.nlLeaf = noteScalarView(see, dee)
   }
-  return noteNestView(sn, dn, -1, nestViewNote(sIn, dTo), nul, arm)
+  return out
+}
+
+// The list members of source union `s` that land in wider list arms of destination union `d`
+// (`nestUnionArm`) into `out`, when there is one and every other member fits `d` as it stands
+// (D18193, D18194).
+function nestUnionMembers(s: i32, d: i32, out: i32[]): boolean {
+  if s < 0 || d < 0 || s >= T.tys.length || d >= T.tys.length { return false }
+  const su = tyAt(s)
+  if !(su is TyUnion) || !(tyAt(d) is TyUnion) { return false }
+  for m in su.uMembers {
+    if nestUnionArm(m, d) >= 0 { out.push(m) }
+    else if !assignable(m, d) || !unionHoldsAsIs(m, d) { return false }
+  }
+  return out.length > 0
+}
+
+// The refusal of a delivery of `srcExpr` (`srcTy` into `dstTy`) in which a list, or a source union's
+// list member, fits more than one list arm of a destination union, none storing it as it is, and
+// the scalar ladder picks none (`listArmByElem`, D18195). "" for any other delivery or a literal.
+export function listArmAmbiguityWhy(
+  srcExpr: i32,
+  srcTy: i32,
+  dstTy: i32,
+): string {
+  if srcExpr < 0 || repStampableLit(srcExpr) { return "" }
+  const at: i32[] = []
+  const seen: i32[] = []
+  if !ambiguousListArm(srcTy, dstTy, seen, at) { return "" }
+  const u = tyAt(at[1])
+  let arms = ""
+  if u is TyUnion {
+    for a in u.uMembers {
+      if listArmFits(at[0], a) && listArmWidens(at[0], a) {
+        if arms != "" { arms = arms + ", " }
+        arms = arms + tyToStr(a)
+      }
+    }
+  }
+  return tyToStr(at[0])
+    + " fits more than one list arm of "
+    + tyToStr(at[1])
+    + " ("
+    + arms
+    + "), each storing its elements differently: say which by binding it first to a name "
+    + "annotated with that arm"
+}
+
+// Whether list `s` fits `d`'s list arm `a`.
+function listArmFits(s: i32, a: i32): boolean {
+  return a >= 0 && a < T.tys.length && tyAt(a) is TyArray && assignable(s, a)
+}
+
+// Whether list `s` lands in arm `a` it fits only by a conversion: `a` is `readonly` and reads its
+// elements another way.
+function listArmWidens(s: i32, a: i32): boolean {
+  const at = tyAt(a)
+  if !(at is TyArray) || at.aRead != 1 || tyEq(s, a) { return false }
+  return listTysElemDiffer(s, a)
+}
+
+// Whether `s` delivered into `d` holds a list that fits two or more list arms of a union in `d`
+// and none as it stands; `at` gets that list and union. `seen` holds the pairs walked, so a
+// recursive type ends at its revisit.
+function ambiguousListArm(s: i32, d: i32, seen: i32[], at: i32[]): boolean {
+  const sn = nonNulTyOf(s)
+  const dn = nonNulTyOf(d)
+  if sn < 0 || dn < 0 || sn >= T.tys.length || dn >= T.tys.length {
+    return false
+  }
+  let k = 0
+  while k + 1 < seen.length {
+    if seen[k] == sn && seen[k + 1] == dn { return false }
+    k = k + 2
+  }
+  seen.push(sn)
+  seen.push(dn)
+  // An open type is no storage the program can name an arm of.
+  if tyHasTyVar(sn) || tyHasTyVar(dn) { return false }
+  const st = tyAt(sn)
+  const dt = tyAt(dn)
+  if st is TyUnion {
+    for m in st.uMembers {
+      if ambiguousListArm(m, dn, seen, at) { return true }
+    }
+    return false
+  }
+  if !(st is TyArray) { return false }
+  if dt is TyArray {
+    return ambiguousListArm(tyElemOf(st), tyElemOf(dt), seen, at)
+  }
+  if !(dt is TyUnion) { return false }
+  const fits: i32[] = []
+  for a in dt.uMembers {
+    if listArmFits(sn, a) {
+      // An arm that holds the list as it is, or a writable one, takes it with no conversion.
+      if !listArmWidens(sn, a) { return false }
+      fits.push(a)
+    }
+  }
+  if fits.length == 1 { return ambiguousListArm(sn, fits[0], seen, at) }
+  if fits.length < 2 { return false }
+  // The scalar ladder's arm takes it, as it takes the element (D18195).
+  const pick = listArmByElem(sn, fits)
+  if pick >= 0 { return ambiguousListArm(sn, pick, seen, at) }
+  at.push(sn)
+  at.push(dn)
+  return true
+}
+
+// Whether union `d` holds `m` as it stands: `m` is no list, or some list member of `d` stores its
+// elements the same way, so no list arm `m` might land in reads it wider.
+function unionHoldsAsIs(m: i32, d: i32): boolean {
+  if m < 0 || m >= T.tys.length || !(tyAt(m) is TyArray) { return true }
+  const du = tyAt(d)
+  if !(du is TyUnion) { return false }
+  for a in du.uMembers {
+    if (
+      a >= 0
+      && a < T.tys.length
+      && tyAt(a) is TyArray
+      && assignable(m, a)
+      && !listTysElemDiffer(m, a)
+    ) {
+      return true
+    }
+  }
+  return false
 }
 
 // The `readonly` list arm of union `d` that list `s` lands in when that arm reads its elements
@@ -8646,6 +8811,21 @@ function nestUnionArm(s: i32, d: i32): i32 {
     return -1
   }
   return arm
+}
+
+// The scalar view pairs (`scalarViewPairs`) once each rooted delivery's is settled: noted when its
+// root is written or not a fresh local over the program the emitter lowers, which a store met
+// after the delivery can still make so (D18153).
+export function scalarViewPairsSettled(): i32 {
+  let i = 0
+  while i + 2 < scalarViewRoots.length {
+    const cx = scalarViewRoots[i]
+    if covarValueWriteState(cwKeyOfRoot(cx)) != 0 || !covarRootFreshLocal(cx) {
+      noteScalarView(scalarViewRoots[i + 1], scalarViewRoots[i + 2])
+    }
+    i = i + 3
+  }
+  return scalarViewPairs
 }
 
 // Whether union member `m` is a list the union `dst` holds at a `readonly` list arm of wider
@@ -8666,7 +8846,7 @@ function unionListMemberViews(m: i32, dst: i32): boolean {
   const de = tyElemOf(at)
   if se < 0 || de < 0 { return false }
   const sIn = nonNullTy(se)
-  if sIn >= 0 && tyAt(sIn) is TyArray {
+  if sIn >= 0 && (tyAt(sIn) is TyArray || tyAt(sIn) is TyUnion) {
     if !nestViewServes(m, arm) { return false }
     nestViewNote(m, arm)
     return true
@@ -8684,8 +8864,18 @@ function nestViewTake(cx: i32, src: i32, dst: i32): boolean {
   const sa = tyAt(sn)
   if !(sa is TyArray) { return false }
   const se = nonNullTy(tyElemOf(sa))
-  if se < 0 || !(tyAt(se) is TyArray) || !nestViewServes(src, dst) {
-    return false
+  if se < 0 || !nestViewServes(src, dst) { return false }
+  // A list of lists, or of unions list members of which the destination's arm views (D18193).
+  if !(tyAt(se) is TyArray) {
+    const dn = nonNullTy(dst)
+    const da = if dn >= 0 { tyAt(dn) } else { tyAt(TY_ERR) }
+    const mems: i32[] = []
+    if (
+      !(da is TyArray)
+      || !nestUnionMembers(se, nonNullTy(tyElemOf(da)), mems)
+    ) {
+      return false
+    }
   }
   const k = nestViewNote(src, dst)
   while listCopyTyIx.length <= cx { listCopyTyIx.push(-1) }
@@ -8702,7 +8892,24 @@ function nestedCopyFresh(cx: i32, s: TyArray, d: TyArray): boolean {
   if se < 0 || de < 0 || !(tyAt(se) is TyArray) || !(tyAt(de) is TyArray) {
     return false
   }
+  if !listsOfScalars(se, de) { return false }
   return nodeAt(parenPeelIx(cx)) is Ident && deliveryFresh(cx)
+}
+
+// Whether lists `s` and `d` both hold scalars, no list, union or `null`: the copy converts one
+// level of lists of them, and the view takes any other pair (D18197, D18198, D18240).
+function listsOfScalars(s: i32, d: i32): boolean {
+  const st = tyAt(s)
+  const dt = tyAt(d)
+  if !(st is TyArray) || !(dt is TyArray) { return false }
+  return plainScalarTy(tyElemOf(st)) && plainScalarTy(tyElemOf(dt))
+}
+
+// Whether `t` is a type other than a list, a union or a nullable.
+function plainScalarTy(t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
+  const n = tyAt(t)
+  return !(n is TyArray) && !(n is TyUnion) && !(n is TyNullable)
 }
 
 // Whether the binding `cx` reads is used nowhere but at `cx`: any other read could hand an inner
@@ -8722,12 +8929,51 @@ function nestedRootReadOnlyHere(cx: i32): boolean {
   return true
 }
 
-// Whether delivery `cx` is a value join (`if`, `match`, `??`), whose tails no view is built over
-// yet (D18192).
+// Whether delivery `cx` is a value join: an `if`, `match` or `??`.
 function deliveryJoins(cx: i32): boolean {
   const n = nodeAt(parenPeelIx(cx))
   if n is BinExpr { return n.binOp == "??" }
   return n is IfStmt || n is MatchExpr
+}
+
+// Whether join `x` delivered into `dst` converts its list once, after the join, at the join node:
+// its own list reads its elements differently and some tail is not a literal, so a literal tail is
+// built at the join's type, not stamped at the destination's (D18192).
+export function joinConvertsAfter(x: i32, dst: i32): boolean {
+  if x < 0 || !deliveryJoins(x) { return false }
+  // A union destination boxes each tail of an `if` or `match`, so each tail converts before its
+  // box (D18139); a `??` is boxed whole, after it.
+  const jt = nodeTyOf(x)
+  const dn = nonNulTyOf(dst)
+  const arm = nonNulTyOf(listArmAt(jt, dn))
+  if arm != dn && !(nodeAt(parenPeelIx(x)) is BinExpr) { return false }
+  if !listTysElemDiffer(jt, arm) { return false }
+  const tails: i32[] = []
+  joinTailsOf(x, tails)
+  for t in tails {
+    if !freshLitValue(t) { return true }
+  }
+  return false
+}
+
+// The tails of value join `x` into `out`, through nested joins, `??` taking both operands.
+function joinTailsOf(x: i32, out: i32[]) {
+  const p = parenPeelIx(x)
+  if p < 0 || p >= P.nodes.length { return 0 }
+  const n = nodeAt(p)
+  if n is BinExpr && n.binOp == "??" {
+    joinTailsOf(n.binLeft, out)
+    joinTailsOf(n.binRight, out)
+    return 0
+  }
+  if !(n is IfStmt) && !(n is MatchExpr) {
+    out.push(p)
+    return 0
+  }
+  for l in valueTailLeaves(p) {
+    if parenPeelIx(l) == p { out.push(p) } else { joinTailsOf(l, out) }
+  }
+  return 0
 }
 
 // A list pair other than a literal: the nested pair first, so an object pair keeps its precise
@@ -8761,16 +9007,15 @@ function objShapeListElemAdapts(
       if cx < 0 {
         shapeAdaptNestedCopySet(true)
       } else if cwKeyOfRoot(cx) != -1 {
-        if (
-          covarValueWriteState(cwKeyOfRoot(cx)) != 0
-          || !covarRootFreshLocal(cx)
-        ) {
-          noteScalarView(tyElemOf(s), tyElemOf(d))
-        }
+        // A rooted source is a view when its root is written or escapes, which a store met later
+        // (a map store of this very value) can still make so; `scalarViewPairsSettled` decides.
+        scalarViewRoots.push(cx)
+        scalarViewRoots.push(tyElemOf(s))
+        scalarViewRoots.push(tyElemOf(d))
         return false
-      } else if !deliveryJoins(cx) {
-        // A value with no named root, a call's result, may alias a list written later, so it is
-        // delivered as the view, which reads through (D18190).
+      } else {
+        // A value with no named root, a call's result or a join, may alias a list written later,
+        // so it is delivered as the view, which reads through (D18190, D18192).
         noteScalarView(tyElemOf(s), tyElemOf(d))
         return false
       }
@@ -9118,42 +9363,9 @@ function objShapeReadonlyFixErr(
 // The record storage rule's refusal: names the pair, the field stored differently, and both
 // fixes: build the source at the destination, or copy it with an object literal.
 function recStorageErr(at: i32, sT: i32, dT: i32, sX: i32, through: string) {
-  const fnm = shapeAdaptRecStorageField
-  let fieldNote = ""
-  const s = tyAt(sT)
-  const d = tyAt(dT)
-  if s is TyObj {
-    if d is TyObj {
-      const sf = objFieldType(s, fnm)
-      const df = objFieldType(d, fnm)
-      if sf >= 0 && df >= 0 {
-        fieldNote = " (`" + tyToStr(sf) + "` into `" + tyToStr(df) + "`)"
-      }
-    }
-  }
   const copy = recCopyLitText(dT, covarRootName(sX))
   recAdRaising = true
-  tErr(
-    tyToStr(sT)
-      + " is not "
-      + tyToStr(dT)
-      + through
-      + ": they store field `"
-      + fnm
-      + "` differently"
-      + fieldNote
-      + ", and a record is shared, not copied, so only a fresh record widens. A write through "
-      + "the "
-      + tyToStr(dT)
-      + " would break the "
-      + tyToStr(sT)
-      + ". Build the source as `"
-      + tyToStr(dT)
-      + "`, or copy it with a literal `"
-      + copy
-      + "`",
-    at,
-  )
+  tErr(recStorageMsg(sT, dT, shapeAdaptRecStorageField, through, copy), at)
   recAdRaising = false
   return 0
 }
@@ -9719,12 +9931,13 @@ export function recordInferRetNullOnly(key: string, er: i32): boolean {
 // emitter converts it there when the two element storages differ. A literal is built at its
 // destination, so the record goes on its elements and fields instead.
 export function recordListCopy(srcExpr: i32, srcTy: i32, dstTy: i32) {
-  return copyAtLeaves(srcExpr, srcTy, dstTy, REC_STORE_DEPTH, "list")
+  return copyAtLeaves(srcExpr, srcTy, dstTy, REC_STORE_DEPTH, "list", false)
 }
 
 // The destination a list `srcTy` delivered into `dstTy` is converted at: a union's one list member
-// it lands in, boxed after the conversion (D18139), or for a source still open its only list
-// member, which each instance closes; `dstTy` itself otherwise, or where two could.
+// it lands in, boxed after the conversion (D18139), or of several the one whose element the scalar
+// ladder stores its element in (`listArmByElem`, D18195), or for a source still open its only list
+// member, which each instance closes; `dstTy` itself otherwise.
 export function listArmAt(srcTy: i32, dstTy: i32): i32 {
   const d = nonNulTyOf(dstTy)
   const s = nonNulTyOf(srcTy)
@@ -9732,7 +9945,7 @@ export function listArmAt(srcTy: i32, dstTy: i32): i32 {
   const u = tyAt(d)
   const open = tyAt(s) is TyVar
   if !(u is TyUnion) || !(tyAt(s) is TyArray) && !open { return dstTy }
-  let arm = -1
+  const arms: i32[] = []
   for m in u.uMembers {
     if (
       m >= 0
@@ -9740,11 +9953,50 @@ export function listArmAt(srcTy: i32, dstTy: i32): i32 {
       && tyAt(m) is TyArray
       && (open || assignable(s, m))
     ) {
-      if arm >= 0 { return dstTy }
-      arm = m
+      arms.push(m)
     }
   }
-  return if arm >= 0 { arm } else { dstTy }
+  if arms.length == 1 { return arms[0] }
+  if arms.length == 0 || open { return dstTy }
+  const p = listArmByElem(s, arms)
+  return if p >= 0 { p } else { dstTy }
+}
+
+// Of list arms `arms` that list `s` fits, the one whose element number the scalar ladder stores
+// `s`'s element number in (`scalarStoreName`), as `const v: i64 | f64 = x` stores an `i32`: list
+// delivery agrees with element delivery (D18195). -1 where an element is no number.
+function listArmByElem(s: i32, arms: i32[]): i32 {
+  const sa = tyAt(s)
+  if !(sa is TyArray) { return -1 }
+  const se = numElemName(tyElemOf(sa))
+  if se == "" { return -1 }
+  const names: string[] = []
+  for a in arms {
+    const at = tyAt(a)
+    const n = if at is TyArray { numElemName(tyElemOf(at)) } else { "" }
+    if n == "" { return -1 }
+    names.push(n)
+  }
+  const pick = scalarStoreName(se, names)
+  let i = 0
+  while i < arms.length {
+    if names[i] == pick { return arms[i] }
+    i = i + 1
+  }
+  return -1
+}
+
+// The element numbers a list arm's ladder reads.
+const NUM_ELEM_NAMES = ["i32", "i64", "f32", "f64"]
+
+// Number element `e`'s name (`NUM_ELEM_NAMES`), or "" for any other element.
+function numElemName(e: i32): string {
+  if e < 0 || e >= T.tys.length { return "" }
+  const p = primNameOf(e)
+  for n in NUM_ELEM_NAMES {
+    if p == n { return n }
+  }
+  return ""
 }
 
 // The copy a delivery records at a leaf: a list converted element by element (`listCopyTyIx`), or
@@ -9759,12 +10011,18 @@ function copyAtLeaves(
   dstTy: i32,
   depth: i32,
   kind: CopyKind,
+  inLit: boolean,
 ) {
   const dst = nonNulTyOf(dstTy)
   if srcExpr < 0 || srcTy < 0 || dst < 0 || srcTy >= T.tys.length || depth < 0 {
     return 0
   }
   const dt = tyAt(dst)
+  // A join whose own list converts as a whole is converted once, after it (D18192).
+  if kind == "list" && joinConvertsAfter(srcExpr, dst) {
+    copyAtLeaf(srcExpr, srcTy, dst, kind, false)
+    return 0
+  }
   for lf in valueTailLeaves(srcExpr) {
     if lf < 0 { continue }
     const ln = nodeAt(parenPeelIx(lf))
@@ -9781,6 +10039,7 @@ function copyAtLeaves(
                 df,
                 depth - 1,
                 kind,
+                true,
               )
             }
           }
@@ -9790,29 +10049,44 @@ function copyAtLeaves(
       if dt is TyArray {
         for ex in ln.arrElems {
           if !(nodeAt(ex) is Spread) {
-            copyAtLeaves(ex, nodeTyOf(ex), tyElemOf(dt), depth - 1, kind)
+            copyAtLeaves(ex, nodeTyOf(ex), tyElemOf(dt), depth - 1, kind, true)
           }
         }
       }
     } else {
-      copyAtLeaf(lf, srcTy, dst, kind)
+      copyAtLeaf(lf, srcTy, dst, kind, inLit)
     }
   }
   return 0
 }
 
-// Records the copy `kind` at leaf `lf`, a value other than a literal, where its storage differs.
-function copyAtLeaf(lf: i32, srcTy: i32, dst: i32, kind: CopyKind) {
+// Records the copy `kind` at leaf `lf`, a value other than a literal, where its storage differs;
+// `inLit` when it is a literal's part, which the delivery as a whole did not judge.
+function copyAtLeaf(
+  lf: i32,
+  srcTy: i32,
+  dst: i32,
+  kind: CopyKind,
+  inLit: boolean,
+) {
   match kind {
     "list" => {
       // The generic pass records the open destination, which each instance closes.
       // A union's list arm takes the record for an open source too; each instance closes it.
       const st = nodeTyOf(lf)
+      // A literal's leaf that fits two list arms is refused as the whole value would be (D18195).
+      if inLit {
+        const amb = listArmAmbiguityWhy(lf, st, dst)
+        if amb != "" {
+          tErr(amb, lf)
+          return 0
+        }
+      }
       const arm = nonNulTyOf(listArmAt(st, dst))
-      const openArm = arm != dst
-        && st >= 0
-        && st < T.tys.length
-        && tyAt(nonNulTyOf(st)) is TyVar
+      const stn = if st >= 0 && st < T.tys.length { nonNulTyOf(st) } else { -1 }
+      const stOpen = stn >= 0 && stn < T.tys.length && tyAt(stn) is TyVar
+      // Over several list arms an open source records the union; each instance takes its arm.
+      const openArm = stOpen && (arm != dst || unionListArms(dst) > 1)
       if coerceRecordOpen() && (openArm || listTysElemDiffer(st, arm)) {
         while listCopyTyIx.length <= lf { listCopyTyIx.push(-1) }
         listCopyTyIx[lf] = arm
@@ -9826,6 +10100,18 @@ function copyAtLeaf(lf: i32, srcTy: i32, dst: i32, kind: CopyKind) {
     }
   }
   return 0
+}
+
+// How many list members union `d` has; 0 for any other type.
+function unionListArms(d: i32): i32 {
+  if d < 0 || d >= T.tys.length { return 0 }
+  const u = tyAt(d)
+  if !(u is TyUnion) { return 0 }
+  let n = 0
+  for m in u.uMembers {
+    if m >= 0 && m < T.tys.length && tyAt(m) is TyArray { n = n + 1 }
+  }
+  return n
 }
 
 // Whether `src` and `dst` are both lists, `src` possibly nullable, of different element types.
@@ -9846,7 +10132,7 @@ function listTysElemDiffer(src: i32, dst: i32): boolean {
 // than the destination's record does: the emitter builds a fresh record there, converting each
 // number. Only number fields may differ, and a literal is built at its destination instead.
 export function recordRecCopy(srcExpr: i32, srcTy: i32, dstTy: i32) {
-  return copyAtLeaves(srcExpr, srcTy, dstTy, REC_STORE_DEPTH, "rec")
+  return copyAtLeaves(srcExpr, srcTy, dstTy, REC_STORE_DEPTH, "rec", false)
 }
 
 // Whether the record `dst` stores some field of the record `src` as another number class, and
@@ -9949,7 +10235,7 @@ export function recordMapUnbox(
 
 // `recordMapRetag` at each value a delivery into the union `dstTy` hands over: every tail of a
 // value `if`, `match` or block, and the left operand of a `??`, each at its own type.
-function recordMapRetagTails(srcExpr: i32, dstTy: i32, depth: i32) {
+export function recordMapRetagTails(srcExpr: i32, dstTy: i32, depth: i32) {
   if !tyHasMapMember(dstTy) { return 0 }
   const leaves = valueTailLeaves(srcExpr)
   let i = 0
@@ -9998,8 +10284,9 @@ function recordMapRetag(srcExpr: i32, srcTy: i32, dstTy: i32) {
   }
   if mapRetagFromTy.length > start {
     mapDeliveryRecordedSet(true)
-    mapRetagAt.set(srcExpr, start)
-    mapRetagN.set(srcExpr, mapRetagFromTy.length - start)
+    mapRetagNote(srcExpr, start, mapRetagFromTy.length - start)
+  } else {
+    mapRetagNoteNone(srcExpr)
   }
   return 0
 }

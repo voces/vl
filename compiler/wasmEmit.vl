@@ -139,8 +139,8 @@ import {
   deliveryRetagHas,
   listWidenRetagAny,
   listWidenRetagRowsOf,
-  mapRetagRowsOf,
-  widenRetagRowsOf,
+  mapRetagRowsAt,
+  widenRetagRowsAt,
 } from "./check_retag_rows"
 import { inferRetNameOf, inferRetTyIxOf } from "./check_infer_ret"
 import { isNumIntrinsicName } from "./check_getter_effects"
@@ -356,6 +356,8 @@ import {
   cpsToUtf8,
   decodeStr,
   exprEffectFree,
+  initGuardDeclText,
+  initGuardReaderText,
   isTestsNull,
   listIsTestedIdent,
   mapShapeFoldSet,
@@ -1517,7 +1519,7 @@ import {
   ifJoinsAtRecord,
   instTyOrSelf,
   joinKindIsRecord,
-  listCopyAtNode,
+  listCopyArmAt,
   narrowedArmNeedsUnbox,
   recCopyRowAt,
   unionBoxTyOfRead,
@@ -4928,6 +4930,18 @@ export function listFitShadowSet(
   arrLitWrap(0, wrap)
   fbLocalSet(loc)
   return 1
+}
+
+// Writes a fresh empty list of list type `ty`; -1 when `ty` names no list kind. An unwritten list
+// is empty forever, so its narrowed read is a fresh empty list of the narrowed type (D17972).
+export function emitFreshEmptyList(ty: i32): i32 {
+  if ty < 0 || ty >= T.tys.length { return -1 }
+  const t = tyAt(ty)
+  if !(t is TyArray) { return -1 }
+  const heaps: i32[] = []
+  if listFitElemKind(tyElemOf(t), heaps) == null { return -1 }
+  fbBacking(heaps[1], 0)
+  return arrLitWrap(0, heaps[2])
 }
 
 // How `listFitShadowSet` takes `is` test `isIx` over a receiver of type `recvTy` at list depth
@@ -11408,6 +11422,62 @@ function cmValsBkLocal() {
 // After map receiver `recvIx`'s value: a nullable receiver recovered to its map.
 export function mapRecvRefTail(recvIx: i32, fnIx: i32): i32 {
   if exprNullableMap(recvIx, fnIx) { fbRefAsNonNull() }
+  return 0
+}
+
+// A fresh map struct of the current op's type over copies of the mapRef's keys, vals and live
+// arrays, left on the stack. Index, hashes and seqs stay shared with the map, sound only while
+// nothing reads them through the clone: the walk reads keys, vals and live, and never probes or
+// resyncs (`emitForInTombstoneSkip`). Only a for-in walk may hold a clone.
+function emitMapWalkClone() {
+  pushMapKeysLen()
+  fbArrayNewDefault(cmKeysBack())
+  setMapScrKB()
+  pushMapScrKB()
+  fbI32Const(0)
+  pushMapKeysBacking()
+  fbI32Const(0)
+  pushMapKeysLen()
+  fbArrayCopy(cmKeysBack(), cmKeysBack())
+  pushMapScrKB()
+  pushMapKeysLen()
+  pushMapKeysLen()
+  fbStructNew(cmKeysWrap()) // field 0: keys {backing, len, cap = len}
+  pushMapValsLen()
+  fbArrayNewDefault(cmValsBack())
+  setMapScrVB()
+  pushMapScrVB()
+  fbI32Const(0)
+  pushMapValsBacking()
+  fbI32Const(0)
+  pushMapValsLen()
+  fbArrayCopy(cmValsBack(), cmValsBack())
+  pushMapScrVB()
+  pushMapValsLen()
+  pushMapValsLen()
+  fbStructNew(cmValsWrap()) // field 1: vals
+  pushMapLive()
+  fbArrayLen()
+  fbArrayNewDefault(aTy())
+  setMapScrLB()
+  pushMapScrLB()
+  fbI32Const(0)
+  pushMapLive()
+  fbI32Const(0)
+  pushMapLive()
+  fbArrayLen()
+  fbArrayCopy(aTy(), aTy())
+  pushMapScrLB() // field 2: live
+  pushMapIndex()
+  pushMapCount()
+  pushMapSize()
+  pushMapHashes()
+  if gMapDeletes {
+    pushMapSeqs()
+    pushMapRef()
+    fbStructGet(cmMapTy(), 8) // field 8: next
+  }
+  fbStructNew(cmMapTy())
   return 0
 }
 
@@ -19070,13 +19140,21 @@ function emitMapUnionPayloadTail(exprIx: i32, dstTy: i32) {
 // (D2690): a box tagged with such a member takes the tag of the destination member it is
 // assignable to, so `is`, `match` and `as` read the member it holds there. A scalar member the
 // destination holds only widened is rebuilt with the widened payload.
-function emitMapRetagTail(exprIx: i32) {
+function emitMapRetagTail(exprIx: i32, fnIx: i32) {
+  const k = if fnIx >= 0 { elabKeyAt(fnIx) } else { -1 }
   const from: i32[] = []
   const to: i32[] = []
-  mapRetagRowsOf(exprIx, from, to)
   const wFrom: i32[] = []
   const wTo: i32[] = []
-  widenRetagRowsOf(exprIx, wFrom, wTo)
+  if (
+    mapRetagRowsAt(exprIx, k, from, to) < 0
+    || widenRetagRowsAt(exprIx, k, wFrom, wTo) < 0
+  ) {
+    return emitFailAt(
+      "emitProgram: an instance reads retag rows its re-check never recorded for this delivery (D18185)",
+      exprIx,
+    )
+  }
   const fromTags: i32[] = []
   const toTags: i32[] = []
   mapRetagTagPairs(from, to, fromTags, toTags)
@@ -25326,7 +25404,7 @@ export function mfRecvTail(p: MfPlan, fnIx: i32) {
   return 0
 }
 
-// After a `.map`/`.filter` callback's closure value: its store in `cL`, the loop and the result.
+// After a `.map`/`.filter` callback's closure value is stored in `cL`: the loop and the result.
 export function mfLoopTail(p: MfPlan, cL: i32) {
   const srcWrap = p.mfSrc.srcWrap
   const srcBack = p.mfSrc.srcBack
@@ -25343,7 +25421,6 @@ export function mfLoopTail(p: MfPlan, cL: i32) {
   const nL = mfScr() + 1
   const jL = mfScr() + 2
   mfNulUnit = p.mfSrc.srcNulUnit
-  fbLocalSet(cL)
   // n = src.len
   fbLocalGet(srcL)
   fbStructGet(srcWrap, 1) // field 1: len
@@ -25953,8 +26030,8 @@ export function coerceTail(exprIx: i32, fnIx: i32): i32 {
   const ck: CoerceKind = coerceKindAt(exprIx, fnIx)
   // The seated kinds write their conversion around the value, at their own seat.
   return match ck {
-    "listCopy" => emitListCopyTail(exprIx, listCopyAtNode(exprIx), fnIx)
-    "mapRetag" => if exprUnion(exprIx, fnIx) { emitMapRetagTail(exprIx) } else { 0 }
+    "listCopy" => emitListCopyTail(exprIx, listCopyArmAt(exprIx, fnIx), fnIx)
+    "mapRetag" => if exprUnion(exprIx, fnIx) { emitMapRetagTail(exprIx, fnIx) } else { 0 }
     "mapUnbox" => mapUnboxTail(exprIx, mapUnboxTailTy(exprIx, fnIx))
     "fnClo" => fnCloTailAt(exprIx, fnIx)
     // Only a copy that reads its value once reaches here (`recCopyReReads`).
@@ -26050,7 +26127,7 @@ function emitFnCloDispatch(exprIx: i32, fes: i32[], fnIx: i32): i32 {
 // writes no byte: no record copy, numeric convert or stand-in widen, no list-of-lists convert,
 // and a ref-list pair with no retag rows whose slots need no widen.
 export function listCopyOwesNothing(exprIx: i32, fnIx: i32): boolean {
-  const lct = listCopyAtNode(exprIx)
+  const lct = listCopyArmAt(exprIx, fnIx)
   if lct < 0 { return false }
   if nestViewAtNode(exprIx) { return false }
   const st0 = nodeTyIxOf(exprIx)
@@ -26475,7 +26552,13 @@ function emitScalarListConvert(
       return true
     }
   }
-  if wst != 0 { return false }
+  if wst != 0 {
+    emitFailAt(
+      "emitProgram: list delivery: a list other handles write has no view of its pair",
+      srcIx,
+    )
+    return false
+  }
   if emitScalarListWidenTop(sk, de) < 0 { return false }
   return true
 }
@@ -28565,6 +28648,10 @@ export function forInMapStash(fnIx: i32, lp: ForInLoop): i32 {
   lp.mwShape = mapShapeFoldSet(mapShapeOfExpr(lp.mapRecv, fnIx))
   cmSlot = lp.mwShape
   setMapRef() // mapRef — read by `emitForInList`, before any body op rewrites it
+  if lp.fiSnap {
+    emitMapWalkClone()
+    setMapRef()
+  }
   lp.fiMap = forInMapStashSlot(cmMapTy())
   pushMapRef()
   fbLocalSet(lp.fiMap)
@@ -28662,6 +28749,7 @@ function emitForInExitTest(lp: ForInLoop) {
 // (D2315), or -1 when there is none.
 function emitForInTombstoneSkip(lp: ForInLoop): i32 {
   let fiSeq = -1
+  // A clone's walk is never compacted under it, so its cursor needs no resync.
   if lp.mapRecv >= 0 && gMapDeletes {
     cmSlot = lp.mwShape
     // M.live, off the walk's own stash
@@ -28677,7 +28765,7 @@ function emitForInTombstoneSkip(lp: ForInLoop): i32 {
     fbLocalSet(lp.iIdx)
     fbBr(1)           // 0x0c br -> loop header (re-check exit)
     fbEnd()           // 0x0b end (if)
-    if gMapDeletes {
+    if !lp.fiSnap {
       fiSeq = mapSeqSaveSlot()
       fbLocalGet(lp.fiMap)
       fbStructGet(cmMapTy(), 7)
@@ -29575,33 +29663,17 @@ function initGuardGlobalRow(gi: i32): i32 {
 // Global `gi`'s guard texts: its quoted source name, and where it is declared.
 export function initGuardGlobalText(gi: i32): string[] {
   const d = nodeAt(globalStmts[gi])
-  let name = ""
-  if d is LetDecl { name = d.letName }
-  let tk = declNameTokOf(globalStmts[gi])
-  if tk >= 0 && tk < P.toks.length { name = P.toks[tk].text }
-  if tk < 0 && globalStmts[gi] < nodeToks.length {
-    tk = nodeToks[globalStmts[gi]]
-  }
-  let where = ""
-  if tk >= 0 && tk < P.toks.length {
-    const file = srcmapFileOfTok(tk)
-    if file == "" {
-      where = " (line " + i32ToStr(P.toks[tk].line) + ")"
-    } else {
-      where = " (" + file + ":" + i32ToStr(P.toks[tk].line) + ")"
-    }
-  }
-  return ["`" + name + "` ", where]
+  return initGuardDeclText(
+    globalStmts[gi],
+    if d is LetDecl { d.letName } else { "" },
+  )
 }
 
 // The `gInitReaders` row naming the function being lowered (empty in the start function),
 // interned on first use.
 function initGuardReaderRow(): i32 {
   let via = ""
-  if !gPromoInStart {
-    const fname = initGuardFnName(emitCurFnPos)
-    if fname == "" { via = ", via a closure" } else { via = ", via " + fname }
-  }
+  if !gPromoInStart { via = initGuardReaderText(initGuardFnName(emitCurFnPos)) }
   let k = 0
   while k < gInitReaders.length {
     if gInitReaders[k] == via { return k }

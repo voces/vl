@@ -163,6 +163,8 @@ const declaredFields = new WeakMap<object, Set<string>>();
 // Records a binding holds: shared, so a delivery into a wider record type cannot rebuild their
 // numbers in place; a read through each handle converts at that handle's type instead.
 const held = new WeakSet<object>();
+// Lists a binding holds: a `readonly` delivery of one is a view, not a rebuild (D18186).
+const boundList = new WeakSet<object>();
 // The function type each function value was last delivered at, canonical: its box's signature tag.
 const deliveredFn = new WeakMap<object, string>();
 // A map's static type at its last delivery to a map type, and the arm of a union of map types it
@@ -1223,7 +1225,10 @@ export class Interp {
           const bt = this.resolve(bl.t, bl.env);
           if (bt.k === "list") return this.subTy(t.el, env, bt.el, bl.env) || this.subTy(bt.el, bl.env, t.el, env);
         }
-        return v.every((x) => this.fits(x, t.el, env, memo, exact));
+        // A `readonly` view reads each scalar element at its own element type (D2411).
+        const el = t.el;
+        const read = (x: Val) => t.ro && (typeof x === "number" || typeof x === "bigint" || x instanceof Flt || x instanceof Lit) ? this.convert(x, el, env) : x;
+        return v.every((x) => this.fits(read(x), el, env, memo, exact));
       }
       case "map":
         if (!(v instanceof VMap)) return false;
@@ -1738,6 +1743,23 @@ export class Interp {
     return null;
   }
 
+  // The `readonly` list type expression `x` is read at, past `| null`, through a binding or an
+  // element of one, or null: a read through it converts to the view's element type (D18186).
+  roListTyOf(x: Expr, env: Env): Extract<Ty, { k: "list" }> | null {
+    let t: Ty | null | undefined = null;
+    if (x.k === "id") t = env.lookup(x.name)?.ty;
+    else if (x.k === "index") t = this.roListTyOf(x.e, env)?.el;
+    if (!t) return null;
+    let r: Ty;
+    try { r = this.resolve(t, env); } catch { return null; }
+    if (r.k === "union") {
+      const ls = r.arms.map((a) => { try { return this.resolve(a, env); } catch { return a; } }).filter((a) => a.k === "list");
+      if (ls.length !== 1) return null;
+      r = ls[0];
+    }
+    return r.k === "list" && r.ro ? r : null;
+  }
+
   // A delivery: convert per T2.6 (in place for a fresh container), then check the value fits.
   deliver(v: Val, t: Ty | null, env: Env, what: string): Val {
     if (!t) return v instanceof Lit ? litDefault(v) : v;
@@ -1756,6 +1778,12 @@ export class Interp {
     // A container's walk costs fuel, so a quadratic rebuild (a long chain re-delivered each step)
     // ends in the step budget rather than hanging the run.
     if (typeof v === "object" && v !== null) this.tick();
+    // An existing list delivered to a `readonly` list type is a live view of it, read at the view's
+    // element type (D2411, D18186): it is not rebuilt, so the source keeps its own type.
+    if (Array.isArray(v) && (builtAt.has(v) || boundList.has(v))) {
+      const rt = this.resolve(t, env);
+      if (rt.k === "list" && rt.ro) return v;
+    }
     // the first declared type a container meets is the type it is built at (ruling 4.4)
     // A callee's type parameter is erased to `any` while an argument is built in the caller's scope:
     // a type that mentions one fixes nothing (D18083).
@@ -1984,10 +2012,9 @@ export class Interp {
     body.forEach((s, i) => { if (s.k === "let") { env.pending.set(s.name, s); letAt.set(s.name, i); } });
     body.forEach((s, i) => {
       if (s.k === "type") env.types.set(s.name, { params: s.params, ty: s.ty, nominal: s.nominal });
-      // A block-local function is in scope from its declaration on, as a `let` is (D3608): it is
-      // hoisted pending, so a sibling's body can call it, and a read above it skips it.
-      // A hoisted function sees as later only the locals written below it (D3604).
-      if (s.k === "fn") this.declareFn(s.fn, env, env.parent?.parent != null, (n) => (letAt.get(n) ?? -1) > i);
+      // A block-local function is in scope throughout its block, above its declaration too
+      // (D18164). A hoisted function sees as later only the locals written below it (D3604).
+      if (s.k === "fn") this.declareFn(s.fn, env, false, (n) => (letAt.get(n) ?? -1) > i);
       if (s.k === "import") this.importStd(s, env);
     });
   }
@@ -2138,6 +2165,7 @@ export class Interp {
         // A list literal binding adopts as a record one does (D3339 (A) applied to lists): its records
         // are held when the checker undid it.
         if (Array.isArray(v) && s.e && s.e.k === "list" && undoneAdoptions.has(`${s.line}:${s.name}`)) for (const x of v) if (x instanceof Rec) held.add(x);
+        if (Array.isArray(v)) boundList.add(v);
         const unset = !s.e && s.kind === "let";
         env.vars.set(s.name, { v, ty: s.ty, mut: s.kind === "let", tree, init: s.ty || !s.e ? undefined : s.e, unset, modUnset: unset && this.depth === 0, arm: this.entryArm(v, s.e, env, s.ty, env) });
         return;
@@ -2612,7 +2640,11 @@ export class Interp {
     }
     // Otherwise it defaults at the call (D4551 (b), D4961): only a declared result naming it needs
     // a binding.
-    const free = d.tparams.find((t) => !bound.has(t) && !!d.ret && mentions(d.ret, t));
+    // A parameter whose every occurrence in the result is a list's element, through records and
+    // unions, is held open as an empty `[]` is, and its uses decide it (D18168, D18230), so only
+    // another result shape needs a binding.
+    const heldOpen = (t: string) => !!d.ret && listOnly(d.ret, t);
+    const free = d.tparams.find((t) => !bound.has(t) && !!d.ret && mentions(d.ret, t) && !heldOpen(t));
     if (free) throw new TypeFault(`cannot infer type parameter \`${free}\` of ${d.name}: no argument binds it and the call has no destination type`);
   }
 
@@ -2814,8 +2846,8 @@ export class Interp {
         if (Array.isArray(o)) {
           if (i < 0 || i >= o.length) throw new Trap(`index ${i} out of range for length ${o.length}`);
           // A read through a `readonly` list view converts the element to the view's type (D2411).
-          const ro = e.e.k === "id" ? env.lookup(e.e.name)?.ty : null;
-          if (ro?.k === "list" && ro.ro) return this.convert(num(o[i]), ro.el, env);
+          const ro = this.roListTyOf(e.e, env);
+          if (ro) return this.convert(num(o[i]), ro.el, env);
           return num(o[i]);
         }
         if (typeof o === "string") {
@@ -4404,6 +4436,18 @@ function isNumLit(e: Expr): boolean {
 }
 
 // Whether the type `t` names `name` anywhere in it.
+// Whether `name` occurs in `t` only as a list's element, reached through lists, records and union
+// arms; an occurrence anywhere else (bare, a map's key or value, a function, `!T`) is not.
+function listOnly(t: Ty, name: string): boolean {
+  switch (t.k) {
+    case "list": return (t.el.k === "name" && t.el.name === name && t.el.args.length === 0) || listOnly(t.el, name);
+    case "rec": return t.fields.every((f) => listOnly(f.ty, name));
+    case "union": return t.arms.every((a) => listOnly(a, name));
+    case "lit": case "null": return true;
+    default: return !mentions(t, name);
+  }
+}
+
 function mentions(t: Ty, name: string): boolean {
   switch (t.k) {
     case "name": return (t.name === name && t.args.length === 0) || t.args.some((a) => mentions(a, name));

@@ -290,6 +290,8 @@ import {
   fnSetFitsUnionArms,
   fnUnionArmAmbiguous,
   freshMapAtDstStorage,
+  joinConvertsAfter,
+  listArmAmbiguityWhy,
   listFieldWidenDst,
   listLitExactArm,
   listLitExactMember,
@@ -308,6 +310,7 @@ import {
   recordCopySafe,
   recordCtxTy,
   recordListCopy,
+  recordMapRetagTails,
   recordMapUnbox,
   recordRecCopy,
   recordRepTyAdopt,
@@ -1550,6 +1553,23 @@ let instAllocs: Map<i32, InstAllocs> = Map()
 let instFreshByCall: Map<i32, Map<i32, i32>> = Map()
 let instArenaLen = 0
 
+// check_assignable.vl's per-compile tables back to their initial values: each is keyed by node or
+// type index, which mean another program's nodes on a shared instance (D18242).
+export function checkAssignableStateReset() {
+  instAllocs = Map()
+  instFreshByCall = Map()
+  instArenaLen = 0
+  fvaAliasConflicted = []
+  fvaAliasDecl = []
+  fvaAliasElem = []
+  fvaAliasSite = []
+  fvaDeadReads = Map()
+  fvaEnclosingOk = false
+  fvaJoinWidens = false
+  fvaRelayWrittenSig = Map()
+  return 0
+}
+
 // The fresh copies call `ix` of `fn` reads its body's containers at: none at the first call, which
 // keeps the template's own, and one fresh open list per allocation at every later call.
 function instFreshOf(fn: i32, ix: i32): Map<i32, i32> {
@@ -2386,8 +2406,9 @@ function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   }
   // A store delivered where its target's own type is wanted hands over what it stored (D3785).
   if asgStoredAt(srcExpr, dstTy) { return true }
-  // A value already of its destination's type holds its literals at that width.
-  if srcTy != dstTy {
+  // A value already of its destination's type holds its literals at that width; a join converted
+  // once after it holds them at its own (D18192).
+  if srcTy != dstTy && !joinConvertsAfter(srcExpr, dstTy) {
     if numLitReadopt(srcExpr, srcTy, dstTy) { return true }
     numLitAdoptDeep(srcExpr, dstTy)
   }
@@ -2428,6 +2449,7 @@ function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   // stays at its own type. Writes only `nodeRepTyIx`.
   const rtStamp = stampsStand()
     && srcExpr >= 0
+    && !joinConvertsAfter(srcExpr, dstTy)
     && (tyReachesEmptyHole(srcTy)
     || tyReachesUnion(dstTy)
     || litAtDstStorage(srcExpr, dstTy)
@@ -2450,11 +2472,15 @@ function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   // function a hole reaches — and every binding / argument / return / field / element / store
   // position flows through here. Inert unless the parameter-solve probe is running.
   noteHoleFlow(srcTy, dstTy, srcExpr)
-  if (
-    (!inferQuiet || elabCapLive())
-    && narListDeliveryErr(srcExpr, srcTy, dstTy)
-  ) {
-    return true
+  if !inferQuiet || elabCapLive() {
+    if narListDeliveryErr(srcExpr, srcTy, dstTy) { return true }
+    // A list that fits two list arms the program has not chosen between, here or at a literal's
+    // leaf (`copyAtLeaf`), is refused naming them (D18195).
+    const amb = if tyReachesUnion(dstTy) { listArmAmbiguityWhy(srcExpr, srcTy, dstTy) } else { "" }
+    if amb != "" {
+      tErr(amb, srcExpr)
+      return true
+    }
   }
   // A set of functions each fitting one arm of a union of function types is boxed per member.
   if fnSetFitsUnionArms(srcTy, dstTy) {
@@ -2544,6 +2570,17 @@ function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
       } else if tyAt(srcTy) is TyObj || tyAt(srcTy) is TyArray {
         recOwnPend(srcExpr, srcTy)
         recPendHeldInit(srcExpr, srcTy)
+      }
+    } else if (
+      elabCapLive()
+      && srcExpr >= 0
+      && mapDeliveryMayRecord(srcExpr, srcTy, dstTy)
+    ) {
+      // An instance's own widen and map rows, which its build reads at its key (D18185).
+      recordWidenRetagTails(srcExpr, dstTy)
+      const dn = nonNullTy(dstTy)
+      if dn >= 0 && dn < T.tys.length && tyAt(dn) is TyUnion {
+        recordMapRetagTails(srcExpr, dn, 8)
       }
     }
     return true

@@ -97,6 +97,7 @@ import {
   elabCapIsNote,
   elabCapKey,
   elabCapLive,
+  elabCapParamOpen,
   elabFnListWidened,
   elabFnRecJoin,
   elabLiveTyOf,
@@ -167,6 +168,8 @@ import {
   cstrOwnerTop,
   listCallArg,
   listCallDecl,
+  listCallHoleFn,
+  listCallHoleTv,
   listCallIx,
   listCallPos,
   listIsApartCall,
@@ -258,10 +261,16 @@ import {
   strLitSetsDisjoint,
   tyTestMeet,
 } from "./check_fit_rules"
-import { HD_BINOP, HD_ELEM, elemValueHoleBase } from "./check_hole_pins"
+import {
+  HD_BINOP,
+  HD_ELEM,
+  elemValueHoleBase,
+  gnotRecordBase,
+} from "./check_hole_pins"
 import {
   holeDemandStr,
   holeElemRecLink,
+  holeIsArrayWriteDemanded,
   holeMapOf,
   isHoleMapDemandTy,
   noteCoalResultHole,
@@ -418,6 +427,7 @@ import {
   eqKeepsWideLit,
   eqNonNullMutual,
   fnJoinSetsOnlySet,
+  fnSlotRetWidens,
   joinArmFits,
   joinArmLit,
   joinArmTys,
@@ -495,9 +505,11 @@ import {
   TY_NULL,
   TY_STR,
   TyArray,
+  TyErr,
   TyFunc,
   TyLit,
   TyMap,
+  TyNeg,
   TyNullable,
   TyObj,
   TyPrim,
@@ -822,6 +834,10 @@ function checkAssignStore(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
     // An index write through a hole checks the element's STORAGE, so a `u8[]` pin still
     // refuses an out-of-range literal; the read type is the widened value (D2238).
     asgLt = mkDerivedHole(HD_ELEM, "", -1, -1, elemValueHoleBase(lt))
+  } else if gnotRecordBase(lt) != lt {
+    // A write into the `else` remainder of a record `is` test over a hole's field lands in the
+    // field's storage, the hole the remainder narrows (D3216).
+    asgLt = gnotRecordBase(lt)
   } else {
     asgBarred = writeBarredByLoop(n.binLeft)
   }
@@ -3218,6 +3234,7 @@ function isFixedListApartInInstance(
   if !(tyAt(ot) is TyArray) || !(tyAt(chk) is TyArray) || listElemUnbound(ot) {
     return false
   }
+  if paramKeyOpenOf(obj) == 1 { return false }
   const keyed = keyedParamOf(obj, ot)
   if tyHasHole(ot) || tyHasTyVar(ot) || keyed == 0 { return false }
   // An empty literal shares the instance its parameter's binding keys, so its call answers there.
@@ -3260,6 +3277,43 @@ function narrowedUnwrittenStore(x: i32, chk: i32): i32 {
   return if tyAt(st) is TyArray && listElemUnbound(st) { st } else { -1 }
 }
 
+// What the instance's key says of the un-annotated parameter operand `x` reads: 1 it holds an
+// unwritten collection, 0 it does not, -1 for an annotated parameter or a read of none, whose
+// instance the key does not speak for (D18217).
+function paramKeyOpenOf(x: i32): i32 {
+  const pos = testParamPos(x, curFnDeclIx)
+  if pos < 0 { return -1 }
+  const f = nodeAt(curFnDeclIx)
+  if !(f is FuncDecl) || pos >= f.fnParams.length { return -1 }
+  const p = nodeAt(f.fnParams[pos])
+  if !(p is Param) || p.parType >= 0 { return -1 }
+  return elabCapParamOpen(pos)
+}
+
+// The member of `cur` (itself, a nullable's inner, or a union arm) that is a collection of `chk`'s
+// kind: a list for a list, a map for a map, a Set for a Set; -1 for none.
+function sameKindMemberOf(cur: i32, chk: i32): i32 {
+  if cur < 0 || cur >= T.tys.length || chk < 0 || chk >= T.tys.length {
+    return -1
+  }
+  const c = tyAt(cur)
+  const k = tyAt(chk)
+  return match c {
+    TyNullable => sameKindMemberOf(c.nInner, chk)
+    TyUnion => {
+      let r = -1
+      for m in c.uMembers {
+        if r < 0 { r = sameKindMemberOf(m, chk) }
+      }
+      r
+    }
+    TyArray => if k is TyArray { cur } else { -1 }
+    TyMap => if k is TyMap && c.mSet == k.mSet { cur } else { -1 }
+    // No other kind is a collection a test of one can name.
+    TyPrim | TyErr | TyObj | TyFunc | TyVar | TyLit | TyNeg => -1
+  }
+}
+
 // Tests `is` node `ix` over the narrowed read `x` of unwritten storage `st` as the storage itself:
 // vacuously, once the program's end finds it still unwritten; a parameter's instances answer for it.
 function isVacuousUnderNarrowing(x: i32, ix: i32, st: i32, chk: i32) {
@@ -3296,7 +3350,16 @@ function isNeverWarn(
   inUnion: boolean,
 ) {
   const why = if inUnion { "' is not a variant of " } else { "' can never match a value of type " }
-  const msg = "`is` check type '" + n.isVariant + why + tyToStr(objTy)
+  let msg = "`is` check type '" + n.isVariant + why + tyToStr(objTy)
+  // A function carries no tag: one delivered at a wider result is that wider signature (D9781).
+  if fnSlotRetWidens(chkTy, objTy) {
+    msg = msg
+      + " (a function delivered at a wider result is adapted to `"
+      + tyToStr(objTy)
+      + "`, which is not `"
+      + tyToStr(chkTy)
+      + "`)"
+  }
   tErr(msg, ix)
   const st = operandDeclaredTy(n.isObj)
   if st >= 0 && tyMembersMeet(st, chkTy) { return 0 }
@@ -3396,10 +3459,12 @@ function listTestOwnerOpenArg(ix: i32, apartOnly: boolean): i32 {
       && (pos < 0 || listCallPos[c] == pos || listCallPos[c] < 0)
     ) {
       const a = listCallArg[c]
-      // An explicit type argument fixes the list's element, as an annotation does.
+      // An explicit type argument fixes the list's element, as an annotation does, and a body
+      // that writes the parameter's list writes what it is handed.
       if (
         listArgOpen(a)
         && !callHasTyArgs(listCallIx[c])
+        && !listCallArgWritten(c)
         && (!apartOnly || !i32ListHas(listIsApartCall, listCallIx[c]))
       ) {
         return a
@@ -3422,6 +3487,7 @@ function listTestOwnerEmptyLitArg(ix: i32): i32 {
       listCallDecl[c] == listIsOwnDecl[o]
       && (pos < 0 || listCallPos[c] == pos || listCallPos[c] < 0)
       && !callHasTyArgs(listCallIx[c])
+      && !listCallArgWritten(c)
     ) {
       const an = nodeAt(parenPeelIx(listCallArg[c]))
       if an is ArrayLit && an.arrElems.length == 0 { return listCallArg[c] }
@@ -3429,6 +3495,13 @@ function listTestOwnerEmptyLitArg(ix: i32): i32 {
     c = c + 1
   }
   return -1
+}
+
+// Whether the callee of call row `c` writes the list its parameter at that position is handed
+// (a write demand on the parameter's hole): that argument is written, even after a test of it.
+function listCallArgWritten(c: i32): boolean {
+  const tv = listCallHoleTv[c]
+  return tv != "" && holeIsArrayWriteDemanded(listCallHoleFn[c], tv)
 }
 
 // Whether a disjoint pin of list test `ix` may hand an empty list: any but a direct call handing
@@ -3829,7 +3902,10 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
         const tested = if meet >= 0 { meet } else { chkTy }
         // An unwritten collection fits every test of its kind (D16047): one the default already
         // settled tests its own arm now, an open one once the program's end settles it.
-        const om = isOpenMemberOf(objTy, chkTy)
+        // An instance whose key says the parameter read holds an unwritten collection tests its
+        // member of the tested kind vacuously; one whose key says it does not reads the value.
+        const keyOpen = paramKeyOpenOf(n.isObj)
+        const om = if keyOpen == 1 { sameKindMemberOf(objTy, chkTy) } else if keyOpen == 0 { -1 } else { isOpenMemberOf(objTy, chkTy) }
         const omRows: i32[] = []
         if om >= 0 { openMemberRows(om, omRows) }
         const settledNow = om >= 0 && omRows.length == 0
@@ -3838,8 +3914,14 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
         const unwritten = elabCapLive()
           && tyAt(chkTy) is TyArray
           && tyAt(objTy) is TyArray
-          && listElemUnbound(objTy)
-        const rt = if settledNow { om } else if unwritten { objTy } else if isFloatIntLitTest(objTy, chkTy) { chkTy } else { isRecvMemberOf(objTy, tested) }
+          && (keyOpen == 1 || keyOpen < 0 && listElemUnbound(objTy))
+        // A key that says the read holds an unwritten member of the tested kind outranks a fixed
+        // list another instance's call handed this test (D18218).
+        const keyedOpen = elabCapLive() && keyOpen == 1 && om >= 0
+        // A keyed-open read that is itself the list narrows to the tested list, as the template's
+        // open row does; a union's list arm is tested by its arm.
+        const keyedList = keyedOpen && om == objTy && tyAt(om) is TyArray
+        const rt = if keyedList { isRecvMemberOf(objTy, tested) } else if settledNow { om } else if unwritten { objTy } else if isFloatIntLitTest(objTy, chkTy) { chkTy } else { isRecvMemberOf(objTy, tested) }
         // A list test every pin settled as `never` stays so through an instance's recheck.
         const pinNever = listIsPinNever(ix)
         if !pinNever { isVarTyIxSetAt(ix, rt) }
@@ -3848,6 +3930,7 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
         const instNever = pinNever
           || fixedApart
           || !unwritten
+          && !keyedOpen
           && elabCapLive()
           && listIsFixedReached(ix)
           && listApartAt(objTy, chkTy)

@@ -1,5 +1,12 @@
 # INST I2: design — declared `<T>` instances read by substitution (2026-11-30)
 
+**Superseded by `2026-11-30-inst-b-design.md` (coordinator ruling 2026-11-30, recorded in the I2-0
+note).** With every reader family flipped, and the owner-frame, no-column and function-value
+classes removed on top, 23 of the 31 acceptance programs still broke
+(`2026-11-30-inst-i2-0-attribution.md`). The per-reader flip this note designs is not the route;
+INST is option (b), B0 to B3. Its frame-read order (`tyAtWouldIn`) is deleted; its `is` order
+(`tyAtIsWould`) stays as B0's shadow `is` reader.
+
 Review §4.2 says I2 makes a declared generic's instance a substitution: a node's type at an
 instance is the template's type with the instance's arguments substituted, and every reader takes
 it. I1 (#11106, #11125, #11135, #11156) routed the three reader families through one installed

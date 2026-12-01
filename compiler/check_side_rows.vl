@@ -62,9 +62,9 @@ import { dJoinNode, dJoinTy } from "./check_tp_join"
 import { jwSetGenTokStart, jwTokIsGenerated } from "./check_sym_occ"
 import { valueTailLeaves } from "./check_num_adopt"
 import {
-  widenRetagAt,
   widenRetagFromTy,
-  widenRetagN,
+  widenRetagNote,
+  widenRetagNoteNone,
   widenRetagToTy,
 } from "./check_retag_rows"
 import { findingEndCol, findingStartTok } from "./check_bind_rows"
@@ -281,11 +281,14 @@ export function mapDeliveryRecordedSet(v: boolean) {
 // write analysis cannot see, one bit per pair: 1 `i32`->`i64`, 2 `i32`->`f64`, 4 `f32`->`f64`.
 // Such a delivery is a view that reads through its source, not a copy (D3028).
 export let scalarViewPairs = 0
+// Rooted scalar list deliveries whose copy or view waits on the root's final write state, three
+// ints each (source node, source element, destination element); `scalarViewPairsSettled` reads them.
+export let scalarViewRoots: i32[] = []
 
-// A nested list pair delivered as a view (D16950): source and destination list types, and how
-// their inner lists read: as scalar pair `nsLeaf` (0 `i32`->`i64`, 1 `i32`->`f64`, 2
-// `f32`->`f64`), else as nested pair `nsInner`, noted before it; `nsNul` when they may be `null`;
-// boxed under union arm `nsArm` where the destination's elements are a union (-1 for none).
+// A nested list pair delivered as a view (D16950): its list types; its inner lists read as scalar
+// pair `nsLeaf` (0 `i32`->`i64`, 1 `i32`->`f64`, 2 `f32`->`f64`) or nested pair `nsInner`, noted
+// first, `null` kept where `nsNul`, boxed under union arm `nsArm` (-1 for none; D18191); or, where
+// the source's elements are unions, each member of `nsRebox` reboxed under its arm (D18194).
 export type NestView = {
   nsSrc: i32,
   nsDst: i32,
@@ -293,7 +296,12 @@ export type NestView = {
   nsInner: i32,
   nsNul: boolean,
   nsArm: i32,
+  nsRebox: NestLeaf[],
 }
+
+// A source union member `nlFrom` a nested view reboxes under destination arm `nlArm`, read as
+// scalar pair `nlLeaf` or nested pair `nlInner`.
+export type NestLeaf = { nlFrom: i32, nlArm: i32, nlLeaf: i32, nlInner: i32 }
 
 // Every nested pair delivered as a view, one per level; the emitter builds a view type per pair.
 export let nestViews: NestView[] = []
@@ -707,8 +715,8 @@ export function noteDeferredJoinNode(nodeIx: i32, tyIx: i32) {
 }
 
 // Record the nested pair `src` -> `dst` (list types), whose inner lists, `null` where `nul`, read as
-// scalar pair `leaf` or else nested pair `inner`, boxed under union arm `arm` unless -1, as
-// delivered as a view; returns its index.
+// scalar pair `leaf` or else nested pair `inner`, boxed under union arm `arm` unless -1, or each
+// member of `rebox` reboxed under its arm, as delivered as a view; returns its index.
 export function noteNestView(
   src: i32,
   dst: i32,
@@ -716,6 +724,7 @@ export function noteNestView(
   inner: i32,
   nul: boolean,
   arm: i32,
+  rebox: NestLeaf[],
 ): i32 {
   let k = 0
   while k < nestViews.length {
@@ -729,6 +738,7 @@ export function noteNestView(
     nsInner: inner,
     nsNul: nul,
     nsArm: arm,
+    nsRebox: rebox,
   }
   nestViews.push(v)
   return k
@@ -956,8 +966,9 @@ function recordWidenRetag(srcExpr: i32, srcTy: i32, dm: i32[]) {
   widenMemberPairs(srcTy, dm, widenRetagFromTy, widenRetagToTy)
   if widenRetagFromTy.length > start {
     mapDeliveryRecorded = true
-    widenRetagAt.set(srcExpr, start)
-    widenRetagN.set(srcExpr, widenRetagFromTy.length - start)
+    widenRetagNote(srcExpr, start, widenRetagFromTy.length - start)
+  } else {
+    widenRetagNoteNone(srcExpr)
   }
   return 0
 }
@@ -1028,6 +1039,7 @@ export function sideRowsReset() {
   holeElemIx = []
   mapDeliveryRecorded = false
   scalarViewPairs = 0
+  scalarViewRoots = []
   nestViews = []
   nestViewAt = []
   cFillDoneAt = []

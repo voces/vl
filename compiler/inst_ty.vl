@@ -1,7 +1,6 @@
 // `inst_ty.vl` — one reader of a node's type at an elaboration instance (INST I1): `tyAt`, and under
 // a mono frame `tyAtIn`, which every frame read goes through. Each answers today's producer;
-// `tyAtWould*` is the order I2 gives every reader family at once, which the census measures
-// against today's answer and no reader takes yet.
+// `tyAtIsWould` is the `is` order INST B0's shadow build reads (`instShadowReaders`).
 
 import {
   nodeTyFrameRead,
@@ -11,6 +10,11 @@ import {
 } from "./check_node_tys"
 import {
   ekDecl,
+  ekNames,
+  ekTys,
+  elabBundleKey,
+  elabBundleRecordOf,
+  elabBundleSigs,
   elabCallInstFrom,
   elabCheckedTyOf,
   elabIsTyIn,
@@ -26,7 +30,7 @@ import { instTemplateOf, nodeSrc } from "./symbols"
 import { optCallRetAtKey } from "./check_call_resolve"
 import { fnParent, fnStmts } from "./emit_state"
 import { instReadFn, instReadOn, instSlotOfKey } from "./inst_src"
-import { FuncDecl, P, nodeAt } from "./ast"
+import { FuncDecl, P, Param, TypeRef, nodeAt } from "./ast"
 import { elabTyClosed } from "./check_elab_cap"
 import { tyHasTyVar } from "./tyquery"
 import {
@@ -80,26 +84,6 @@ function instOptCallRet(ix: i32, inst: i32): i32 {
   let t = optCallRetAtKey(ix, inst)
   if t < 0 { t = optCallRetAtKey(nodeSrc.get(ix) ?? -1, inst) }
   return if t >= 0 && !tyHasTyVar(t) { t } else { -1 }
-}
-
-// What I2's order answers node `ix` in frame `fx` of instance `inst`: the arm `tyAtWouldArm`
-// names.
-export function tyAtWouldIn(ix: i32, inst: i32, fx: i32): i32 {
-  const a = tyAtWouldArm(ix, inst, fx)
-  if a == TYAT_ELAB { return tyAtElab(ix, inst) }
-  if a == TYAT_SUBST { return tyAtSubst(ix, inst) }
-  return nodeTyFrameRead(ix, fx)
-}
-
-// I2's order under a frame: the frame's read where it is closed, or where the instance is a hole
-// function's, else the elaboration's closed record, else its derivation, else the read left open.
-export function tyAtWouldArm(ix: i32, inst: i32, fx: i32): i32 {
-  const f = nodeTyFrameRead(ix, fx)
-  if f >= 0 && !tyHasTyVar(f) { return TYAT_FRAME }
-  if inst >= 0 && !tyAtDeclaredInst(inst) { return TYAT_HOLE_FN }
-  if inst >= 0 && tyAtElab(ix, inst) >= 0 { return TYAT_ELAB }
-  if inst >= 0 && tyAtSubst(ix, inst) >= 0 { return TYAT_SUBST }
-  return TYAT_COLUMN
 }
 
 // Whether `inst` is an instance of a declaration with type parameters of its own.
@@ -202,9 +186,54 @@ export function instTyIn(ix: i32, inst: i32, fx: i32): i32 {
   if !tyAtDeclaredInst(inst) { return nodeTyFrameRead(ix, fx) }
   const held = instTyRetypedOpen(ix, inst)
   if held >= 0 { return held }
+  const bound = instTyParamBinding(ix, inst)
+  if bound >= 0 { return bound }
   const e = tyAtElab(ix, inst)
   const s = if e >= 0 { e } else { tyAtSubst(ix, inst) }
   return if s >= 0 { s } else { nodeTyFrameRead(ix, fx) }
+}
+
+// An annotation naming instance `inst`'s own type parameter (by binder) is that parameter's binding
+// at the key, as mono's pin types it, even where the bound function value keeps type variables of
+// its own; -1 for any other node.
+function instTyParamBinding(ix: i32, inst: i32): i32 {
+  if inst < 0 || inst >= ekNames.length || inst >= ekTys.length { return -1 }
+  if ix < 0 || ix >= P.nodes.length || !(nodeAt(ix) is TypeRef) { return -1 }
+  const col = nodeTyFrameRead(ix, -1)
+  const c = if col >= 0 && col < T.tys.length { tyArenaAt(col) } else { null }
+  if !(c is TyVar) || c.tvKind != "param" || c.tvBinder != ekDecl[inst] {
+    return -1
+  }
+  if c.tvBinder < 0 || c.tvBinder >= P.nodes.length { return -1 }
+  const d = nodeAt(c.tvBinder)
+  if !(d is FuncDecl) || c.tvIdx < 0 || c.tvIdx >= d.fnTyParams.length {
+    return -1
+  }
+  const bt = instParamBundleTy(ix, inst, d)
+  if bt >= 0 { return bt }
+  const names = ekNames[inst]
+  let i = 0
+  while i < names.length && i < ekTys[inst].length {
+    if names[i] == d.fnTyParams[c.tvIdx] { return ekTys[inst][i] }
+    i = i + 1
+  }
+  return -1
+}
+
+// Where `ix` annotates parameter `p` of `d` and instance `inst` calls the lambdas that parameter
+// holds at two or more signatures, the bundle record those are delivered in (D17582), as mono pins
+// it; -1 else. Reads `elabBundleSigs` only.
+function instParamBundleTy(ix: i32, inst: i32, d: FuncDecl): i32 {
+  let p = 0
+  while p < d.fnParams.length {
+    const par = nodeAt(d.fnParams[p])
+    if par is Param && par.parType == ix {
+      const sigs = elabBundleSigs.get(elabBundleKey(inst, p)) ?? []
+      return if sigs.length >= 2 { elabBundleRecordOf(sigs) } else { -1 }
+    }
+    p = p + 1
+  }
+  return -1
 }
 
 // `instTyIn` for the elaboration's per-frame read: the closed record in a declared instance, else

@@ -99,6 +99,59 @@ function guard(k: string): boolean {
     says: { code: INCOMPLETE, text: "tests 3 of 34 VKind kinds and ends without naming the rest" },
   },
   {
+    // A ladder over the derived-hole kinds, a family of integer constants compared by name
+    // (D18188): three arms and a bare default fire; every member named does not.
+    name: "constants.vl",
+    src: `const HD_FLD = 0
+const HD_RET = 1
+const HD_ELEM = 2
+const HD_GALT = 3
+const HD_BINOP = 4
+const HD_GNOT = 5
+const HD_COAL = 6
+const HD_ELEMV = 7
+const HD_PARAM = 8
+const HD_COALD = 9
+const HD_TVW = 10
+const HD_HWR = 11
+const HD_OFLD = 12
+const HD_ITER1 = 13
+const HD_ITER2 = 14
+const HD_DISC = 15
+const HD_ARMJ = 16
+function holed(k: i32): i32 {
+  if k == HD_FLD { return 1 }
+  if k == HD_RET { return 2 }
+  if k != HD_GNOT { return 3 }
+  return -1
+}
+
+function whole(k: i32): i32 {
+  if k == HD_FLD { return 0 }
+  if k == HD_RET { return 1 }
+  if k == HD_ELEM { return 2 }
+  if k == HD_GALT { return 3 }
+  if k == HD_BINOP { return 4 }
+  if k == HD_GNOT { return 5 }
+  if k == HD_COAL { return 6 }
+  if k == HD_ELEMV { return 7 }
+  if k == HD_PARAM { return 8 }
+  if k == HD_COALD { return 9 }
+  if k == HD_TVW { return 10 }
+  if k == HD_HWR { return 11 }
+  if k == HD_OFLD { return 12 }
+  if k == HD_ITER1 { return 13 }
+  if k == HD_ITER2 { return 14 }
+  if k == HD_DISC { return 15 }
+  if k == HD_ARMJ { return 16 }
+  return -1
+}
+`,
+    incomplete: [19],
+    split: [],
+    says: { code: INCOMPLETE, text: "tests 3 of 17 HdKind kinds and ends without naming the rest" },
+  },
+  {
     // D981's shape. `walkStmt`'s default hands the rest to `walkExpr`; `walkExpr`
     // hands none back, so the three kinds only `walkStmt` tests fall out of the walk
     // whenever a node of that kind arrives on the expression side.

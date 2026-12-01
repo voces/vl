@@ -251,6 +251,7 @@ import {
   boxRecordTyAt,
   boxRecordUnionTyOf,
   boxTyName,
+  listCopyArmAt,
   unionBoxTyOfRead,
 } from "./emit_plan_coerce"
 import {
@@ -394,9 +395,9 @@ import {
   unionRefArrayArmSlotForNestedElem,
 } from "./emit_union_atoms"
 import {
-  unionHasAtomK,
   unionHasAtomKindArm,
   unionStoreAtomKindOfSet,
+  unionStoreNumKind,
 } from "./emit_union_casts"
 import {
   msHasNull,
@@ -1373,7 +1374,7 @@ export type TagIsArm = "boxLitSet"
 // The box-tag arm of `is` test `isIx`: a literal set over a box's string payload, a map the
 // box cannot hold, or the arm's tag read off the box wherever the receiver keeps it.
 export function tagIsArmOf(isIx: i32, nd: IsExpr, fnIx: i32): TagIsArm {
-  const t = isVarTyIxOf(isIx)
+  const t = isTestedTyAt(isIx, fnIx)
   const box = exprUnion(nd.isObj, fnIx)
   // A literal union tested against a box whose string arm is a plain `string` is membership
   // over the payload: the tag alone answers true for a non-member string (D3348).
@@ -1692,7 +1693,7 @@ function listAcrossIsPlanned(isIx: i32, nd: IsExpr, fnIx: i32): boolean {
 // The arm type `emitIsTestArmTag` tests the tag of: a numeric literal union's base where the
 // pattern is that primitive (D3522).
 export function isArmPatTy(isIx: i32, nd: IsExpr, fnIx: i32): i32 {
-  const patTy = isPatUnionArmTy(nd.isObj, isVarTyIxOf(isIx), fnIx)
+  const patTy = isPatUnionArmTy(nd.isObj, isTestedTyAt(isIx, fnIx), fnIx)
   if tyIsPrimIx(patTy) { return patTy }
   const plb = numLitUnionBaseTy(patTy)
   const pat = isPatTyIxOf(isIx)
@@ -2016,10 +2017,8 @@ export function coerceValueAtomKind(
     // `unionStoreAtomKind` in general moved a case it should not have
     // (`d901_fold_f32_dest`, a `{q: f32} | null` whose f32 is a FIELD and not an arm), so
     // the test is spelled out here instead of widening that shared mapper.
-    const f32Set = coerceSetOf(uSet, uTy)
-    if !unionHasAtomK(f32Set, "f32", 5) {
-      if unionHasAtomK(f32Set, "f64", 4) { cak = 4 }
-    }
+    const f32K = unionStoreNumKind(coerceSetOf(uSet, uTy), "f32")
+    if f32K == 4 { cak = 4 }
   } else if exprIsF64(exprIx, fnIx) {
     cak = 4 // "f64"
   } else if exprIsI64(exprIx, fnIx) {
@@ -2028,11 +2027,8 @@ export function coerceValueAtomKind(
     // is the only i64-classified value the checker admits into it (D1890's grant is
     // exactness-gated), and assuming kind 3 asks for an i64 value box the module never minted.
     cak = 3 // "i64"
-    const i64Set = coerceSetOf(uSet, uTy)
-    if !unionHasAtomK(i64Set, "i64", 3) {
-      if unionHasAtomK(i64Set, "f64", 4) { cak = 4 }
-      else if unionHasAtomK(i64Set, "f32", 5) { cak = 5 }
-    }
+    const i64K = unionStoreNumKind(coerceSetOf(uSet, uTy), "i64")
+    if i64K == 4 || i64K == 5 { cak = i64K }
   } else if exprIsBool(exprIx, fnIx) {
     cak = 1 // "boolean"
   } else {
@@ -2099,28 +2095,29 @@ export function coerceListAtomOf(
     const ak = boxTagOfTy(arm)
     if ak >= 0 && ak != 7 { return ak }
   }
+  // A list its delivery views or copies as another arm's list boxes under that arm (D18196).
+  const ca = listCopyArmAt(bareIx, fnIx)
+  if ca >= 0 && ca < T.tys.length && tyAt(ca) is TyArray {
+    const ck = boxTagOfTy(ca)
+    if ck >= 0 && ck != 7 { return ck }
+  }
   let cak = cak0
-  // An int-element list whose union has no `i32[]` member but an `i64[]` or `f64[]` one: the
-  // elements are small int literals, so the list classifies `i32[]` while the union demands the
-  // wider list. A boolean list is its own arm, never a number to widen (D2796), and so is a list
-  // of string-literal-union atoms (D4902).
+  // The arm-typed copy above takes an int-element list entering a union with a wider list arm and
+  // no `i32[]` one; a boolean or atom list is its own arm (D2796, D4902).
   if (
     cak == 7
     && !unionHasAtomOfTy(uTy, "i32", true)
     && !(unionHasAtomOfTy(uTy, "boolean", true) && exprIsBoolList(bareIx, fnIx))
     && !exprIsAtomList(bareIx, fnIx)
+    && (unionHasAtomOfTy(uTy, "i64", true)
+      || unionHasAtomOfTy(uTy, "f64", true)
+      || unionHasAtomOfTy(uTy, "f32", true)
+      || unionPackedListKindOfTy(uTy) >= 0)
   ) {
-    if unionHasAtomOfTy(uTy, "i64", true) {
-      cak = 10 // "i64[]"
-    } else if unionHasAtomOfTy(uTy, "f64", true) {
-      cak = 8 // "f64[]"
-    } else if unionHasAtomOfTy(uTy, "f32", true) {
-      cak = 12 // "f32[]"
-    } else {
-      // An empty `[]` classifies `i32[]` too: into `u8[] | Buf` it is the packed list.
-      const pk = unionPackedListKindOfTy(uTy)
-      if pk >= 0 { cak = pk }
-    }
+    emitFailAt(
+      "emitProgram: a list literal reaching coerceListAtomOf at an i32 atom with a wider union list arm: the arm-typed copy arms above must have taken it",
+      bareIx,
+    )
   }
   // A float-element literal classifies `f64[]`; where the union's only float-list atom is
   // `f32[]` the checker adopted that arm.

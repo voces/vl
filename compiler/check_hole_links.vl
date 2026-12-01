@@ -3,8 +3,19 @@
 // Does not import the checker.
 import { BinExpr, FuncDecl, Ident, LetDecl, P, Param, nodeAt } from "./ast"
 import {
+  T,
+  TY_I32,
   TyArray,
+  TyErr,
+  TyFunc,
+  TyLit,
   TyMap,
+  TyNeg,
+  TyNullable,
+  TyObj,
+  TyPrim,
+  TyUnion,
+  TyVar,
   tyAt,
   tyElemOf,
   tyElemOpen,
@@ -284,6 +295,138 @@ export function noteNarPin(tgt: i32, open: i32) {
   return 0
 }
 
+// The rows vacuous `is` tests met unwritten that stayed so at the program's end (`vacIsRow`).
+export let vacStayedRows: i32[] = []
+
+// Whether a vacuous test met row `r` unwritten and nothing wrote it after (L2 S4-1).
+export function vacRowStayedUnwritten(r: i32): boolean {
+  return i32ListHas(vacStayedRows, r)
+}
+
+// The collection rows a write met while open, with the rows linked to each then (L2 S4-1): a row
+// a write fixed, recorded at the write, never read off the element the program's end settled.
+let writtenRows: i32[] = []
+
+// Records a write through collection row `r` (a push, index store, map `set` or set `add`, or a
+// hole callee's write into a binding), when an element, key or value of it is still open.
+export function noteRowWritten(r: i32) {
+  if r < 0 || r >= T.tys.length || !tyRowOpen(r) { return 0 }
+  for x in holeLinkClosure(r) {
+    if !i32ListHas(writtenRows, x) { writtenRows.push(x) }
+  }
+  return 0
+}
+
+// The length of the write record, and its truncation to `n`, which a quiet probe's rollback
+// takes with the callee-write rows (`RB_CALLEE_WRITE`).
+export function writtenRowsLen(): i32 { return writtenRows.length }
+export function writtenRowsTruncate(n: i32) {
+  while writtenRows.length > n { writtenRows.pop() }
+  return 0
+}
+
+// Whether a write fixed collection row `r`, or a row linked to it: the one "unwritten collection
+// row" fact, false for a row only a default or a delivery settled.
+export function rowWritten(r: i32): boolean {
+  if r < 0 || r >= T.tys.length || writtenRows.length == 0 { return false }
+  for x in holeLinkClosure(r) {
+    if i32ListHas(writtenRows, x) { return true }
+  }
+  return false
+}
+
+// Each open collection row a call bound to a parameter (`callBindNote`), with the call and the
+// binding's name: one the default then settles and no write fixes is an unwritten argument, which
+// the call's instance is keyed by, since an instance re-checks at the interned closed list (D18217).
+let argOpenCall: i32[] = []
+let argOpenName: string[] = []
+let argOpenRow: i32[] = []
+
+// Records the open collection rows binding `names`/`tys` of call `ix` holds.
+export function noteArgOpenRows(ix: i32, names: string[], tys: i32[]) {
+  let i = 0
+  while i < names.length && i < tys.length {
+    const rows: i32[] = []
+    const seen: i32[] = []
+    argOpenRowsAt(tys[i], rows, seen)
+    for r in rows {
+      argOpenCall.push(ix)
+      argOpenName.push(names[i])
+      argOpenRow.push(r)
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// The open collection rows type `t` holds: itself, a nullable's inner, a union arm, a list's element
+// or a map's value; `seen` holds the types already walked.
+function argOpenRowsAt(t: i32, out: i32[], seen: i32[]) {
+  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return 0 }
+  seen.push(t)
+  if tyRowOpen(t) { out.push(t) }
+  const a = tyAt(t)
+  return match a {
+    TyNullable => argOpenRowsAt(a.nInner, out, seen)
+    TyUnion => {
+      for m in a.uMembers { argOpenRowsAt(m, out, seen) }
+      0
+    }
+    TyArray => argOpenRowsAt(tyElemOf(a), out, seen)
+    TyMap => argOpenRowsAt(tyValOf(a), out, seen)
+    // No other row holds a collection a call hands on.
+    TyPrim | TyErr | TyObj | TyFunc | TyVar | TyLit | TyNeg => 0
+  }
+}
+
+// Whether binding `name` of call `ix` holds a collection no write fixed, still open or settled at the
+// default `i32`; asked once the program's end has settled every row.
+export function argOpenAt(ix: i32, name: string): boolean {
+  let i = 0
+  while i < argOpenCall.length {
+    if argOpenCall[i] == ix && argOpenName[i] == name {
+      const r = argOpenRow[i]
+      if (tyRowOpen(r) || rowAtDefault(r)) && !rowWritten(r) { return true }
+    }
+    i = i + 1
+  }
+  return false
+}
+
+// Whether collection row `r` holds the unbound default: a list of `i32`, a Set of `i32`, or a map of
+// `i32` to `i32`.
+function rowAtDefault(r: i32): boolean {
+  const t = tyAt(r)
+  return match t {
+    TyArray => tyEq(tyElemOf(t), TY_I32)
+    TyMap => tyEq(tyKeyOf(t), TY_I32) && (t.mSet == 1 || tyEq(tyValOf(t), TY_I32))
+    // Only a list or a map is a collection row.
+    TyPrim | TyErr | TyObj | TyFunc | TyUnion | TyNullable | TyVar | TyLit | TyNeg => false
+  }
+}
+
+// Whether list or map row `r` has an open element, key or value.
+function tyRowOpen(r: i32): boolean {
+  const t = tyAt(r)
+  return match t {
+    TyArray => tyElemOpen(t)
+    TyMap => tyKeyOpen(t) || tyValOpen(t)
+    // A row that is no list or map holds no element, key or value of its own to write.
+    TyPrim | TyErr | TyObj | TyFunc | TyUnion | TyNullable | TyVar | TyLit | TyNeg => false
+  }
+}
+
+// The unwritten collection rows an `is` test narrowed to row `tgt` (`noteNarPin`).
+export function narPinOpensOf(tgt: i32): i32[] {
+  const out: i32[] = []
+  let i = 0
+  while i < narPinTgt.length {
+    if narPinTgt[i] == tgt { out.push(narPinOpen[i]) }
+    i = i + 1
+  }
+  return out
+}
+
 // A write through row `recv`: pins every unwritten collection an `is` test narrowed to it to
 // that row's element. 0 when nothing applied or every pin agrees, else the row already pinned
 // to another element, which the caller refuses as a direct second write is refused.
@@ -339,6 +482,39 @@ export let vacIsLo: i32[] = []
 export let vacIsOpen: i32[] = []
 export let openUnionRows: i32[] = []
 
+// Per dead-arm reason the narrowing collected (`deadElseNote`), the vacuous `is` node whose settled
+// row decides it, or -1 for a reason that holds now.
+export let deadElseVac: i32[] = []
+
+// A vacuous test's arms, whose deadness waits for the program's end (L2 S4-1): the arm dead when
+// the settled row matches (`vacArmMatch`, its warning `vacArmWhy`) and the arm dead when it never
+// can (`vacArmNever`); -1 for no such arm. `vacArmWarn` and `vacArmStamp` carry what the check
+// allowed then: a warning, and a dead-arm note.
+export let vacArmTest: i32[] = []
+export let vacArmMatch: i32[] = []
+export let vacArmNever: i32[] = []
+export let vacArmWhy: string[] = []
+export let vacArmWarn: boolean[] = []
+export let vacArmStamp: boolean[] = []
+
+// Records the arms of vacuous `is` node `test`, decided when its rows settle.
+export function noteVacArms(
+  test: i32,
+  matchArm: i32,
+  neverArm: i32,
+  why: string,
+  warn: boolean,
+  stamp: boolean,
+) {
+  vacArmTest.push(test)
+  vacArmMatch.push(matchArm)
+  vacArmNever.push(neverArm)
+  vacArmWhy.push(why)
+  vacArmWarn.push(warn)
+  vacArmStamp.push(stamp)
+  return 0
+}
+
 // Records that `is` node `ix` tests unwritten collection row `open`.
 export function noteVacuousIs(ix: i32, open: i32, rows: i32[]) {
   vacIsNode.push(ix)
@@ -371,6 +547,18 @@ export function holeLinksReset() {
   vacIsRow = []
   vacIsLo = []
   vacIsOpen = []
+  vacStayedRows = []
+  writtenRows = []
+  argOpenCall = []
+  argOpenName = []
+  argOpenRow = []
+  deadElseVac = []
+  vacArmTest = []
+  vacArmMatch = []
+  vacArmNever = []
+  vacArmWhy = []
+  vacArmWarn = []
+  vacArmStamp = []
   openUnionRows = []
   settledRows = []
   narPinTgt = []

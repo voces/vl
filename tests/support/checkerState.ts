@@ -8,6 +8,7 @@
 const ROOT = new URL("../../", import.meta.url).pathname.replace(/\/$/, "");
 export const BASELINE = `${ROOT}/scripts/checker-state-baseline.txt`;
 export const OPTOUT = `${ROOT}/scripts/checker-state-optout.txt`;
+export const KEYED_BASELINE = `${ROOT}/scripts/keyed-state-baseline.txt`;
 
 type Fn = { file: string; body: string };
 
@@ -16,9 +17,11 @@ const fnsOf = (): Map<string, Fn[]> => {
   for (const e of Deno.readDirSync(`${ROOT}/compiler`)) {
     if (!e.name.endsWith(".vl")) continue;
     const s = Deno.readTextFileSync(`${ROOT}/compiler/${e.name}`);
+    // A block body, and a one-line one (`function xReset() { return x = Map() }`).
     const re =
       /^(?:export )?function (\w+)\s*\([^)]*\)[^{\n]*\{\n([\s\S]*?)^\}/gm;
-    for (const m of s.matchAll(re)) {
+    const one = /^(?:export )?function (\w+)\s*\([^)]*\)[^{\n]*\{(.*)\}\s*$/gm;
+    for (const m of [...s.matchAll(re), ...s.matchAll(one)]) {
       const list = fns.get(m[1]) ?? [];
       list.push({ file: e.name, body: m[2] });
       fns.set(m[1], list);
@@ -35,7 +38,8 @@ const callsIn = (body: string) =>
 /** The reset surface: the functions whose own bodies may reset checker state. */
 export const surface = (fns: Map<string, Fn[]>): Set<string> => {
   const seen = new Set<string>();
-  const work = ["initChecker"];
+  // The emitter's own per-compile reset runs from `emitProgram`, not from a reset-named call.
+  const work = ["initChecker", "emitProgramReset"];
   for (const e of ["compileSrc", "checkSrc", "checkSrcSym"]) {
     for (const f of fns.get(e) ?? []) {
       for (const c of callsIn(f.body)) if (isReset(c)) work.push(c);
@@ -88,6 +92,49 @@ export const unreset = (): string[] => {
   return out.sort();
 };
 
+/**
+ * Each `file name` of a compiler global keyed by node or type index (`Map<i32, …>`, `{[i32]: …}`),
+ * in any `compiler/*.vl`, that is written and that no surface function clears: such a table read
+ * on a shared instance answers for another program's nodes (D18242). A reassignment off the
+ * surface, at a pass start or behind a check such as an arena-length test, counts as no reset.
+ */
+export const keyedUnreset = (): string[] => {
+  const fns = fnsOf();
+  const surf = surface(fns);
+  const bodies: Fn[] = [];
+  for (const n of surf) bodies.push(...fns.get(n)!);
+  const all: Fn[] = [...fns.values()].flat();
+  const out: string[] = [];
+  const decl = /^(export )?(?:let|const) (\w+)\s*:\s*(?:Map<i32,|\{\[i32\]:)/gm;
+  for (
+    const e of [...Deno.readDirSync(`${ROOT}/compiler`)].sort((a, b) =>
+      a.name < b.name ? -1 : 1
+    )
+  ) {
+    if (!e.name.endsWith(".vl")) continue;
+    const s = Deno.readTextFileSync(`${ROOT}/compiler/${e.name}`);
+    for (const m of s.matchAll(decl)) {
+      const [name, exported] = [m[2], !!m[1]];
+      const mine = (b: Fn) => exported || b.file === e.name;
+      const clear = new RegExp(
+        `(?<![\\w.])(${name}(\\s*=(?!=)|\\.clear\\(\\))|${name}Set\\()`,
+      );
+      const write = new RegExp(
+        `(?<![\\w.])${name}(\\[[^\\]]*\\]\\s*=(?!=)|\\.set\\(|\\.delete\\()`,
+      );
+      if (
+        !all.some((b) => mine(b) && (write.test(b.body) || clear.test(b.body)))
+      ) {
+        continue;
+      }
+      if (!bodies.some((b) => mine(b) && clear.test(b.body))) {
+        out.push(`${e.name} ${name}`);
+      }
+    }
+  }
+  return out.sort();
+};
+
 const REASONS = [
   /^content-keyed cache$/,
   /^rebuilt by (\w+) at pass start$/,
@@ -124,11 +171,21 @@ export const optOuts = (): Map<string, string> => {
   return out;
 };
 
+/** The opt-outs a keyed global may use: a content-keyed cache is still keyed by another program. */
+export const keyedOptOuts = (): Map<string, string> =>
+  new Map([...optOuts()].filter(([, why]) => why !== "content-keyed cache"));
+
 if (import.meta.main && Deno.args.includes("--write-baseline")) {
   const opt = optOuts();
   const rows = unreset().filter((r) => !opt.has(r));
   Deno.writeTextFileSync(BASELINE, rows.join("\n") + "\n");
   console.log(
     `checker-state: wrote ${rows.length} unreset globals to ${BASELINE}`,
+  );
+  const kopt = keyedOptOuts();
+  const keyed = keyedUnreset().filter((r) => !kopt.has(r));
+  Deno.writeTextFileSync(KEYED_BASELINE, keyed.join("\n") + "\n");
+  console.log(
+    `checker-state: wrote ${keyed.length} keyed globals no reset clears to ${KEYED_BASELINE}`,
   );
 }
