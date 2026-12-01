@@ -1,6 +1,12 @@
 import {
   noteSettledRow,
   openUnionRows,
+  vacArmMatch,
+  vacArmNever,
+  vacArmStamp,
+  vacArmTest,
+  vacArmWarn,
+  vacArmWhy,
   vacIsLo,
   vacIsNode,
   vacIsOpen,
@@ -332,6 +338,7 @@ import {
   unresolvedHole,
 } from "./check_leaf_steps"
 import {
+  isPatTyIxOf,
   isVarTyIxSetAt,
   luIsTyOf,
   luWriteTgt,
@@ -509,6 +516,7 @@ import {
   tErr,
   tErrCoded,
   tyMayHoldTy,
+  tyTestApart,
   widenLitTy,
   writeMemberTy,
 } from "./check_relate_core"
@@ -540,6 +548,7 @@ import {
   slotVisibleOf,
 } from "./check_scopes"
 import {
+  deadArmNote,
   deferredDefaultAts,
   narDefChain,
   narDefChainPop,
@@ -575,6 +584,7 @@ import {
   readOnlyDefaultRows,
   readOnlyKeyRows,
   recordArmJoin,
+  recordDeadTest,
 } from "./check_side_rows"
 import { symEnabled, symMemGetter, symMemGetterDecl } from "./check_state"
 import { joinClashMsg, joinClashMsgSet } from "./check_subst"
@@ -1311,7 +1321,8 @@ export function settleOpenUnionRows() {
       noteSettledRow(r)
     }
   }
-  // A test stays vacuous when no write pinned a row unwritten at the test.
+  // A test stays vacuous when no write pinned a row unwritten at the test. One a write pinned
+  // answers by the row it settled at, even a write later in the program (L2 S4-1).
   let i = 0
   while i < vacIsNode.length {
     const hi = if i + 1 < vacIsLo.length { vacIsLo[i + 1] } else { vacIsOpen.length }
@@ -1323,7 +1334,31 @@ export function settleOpenUnionRows() {
       j = j + 1
     }
     if vac { isVarTyIxSetAt(vacIsNode[i], vacIsRow[i]) }
+    const chk = isPatTyIxOf(vacIsNode[i])
+    vacArmsSettle(
+      vacIsNode[i],
+      vac || chk < 0 || !tyTestApart(vacIsRow[i], chk),
+    )
     i = i + 1
+  }
+  return 0
+}
+
+// Settles vacuous test `test` and the arms its `if` deferred: when its row matches, the arm a
+// match leaves dead is dead; otherwise the test is `never` and the arm it guards is dead.
+function vacArmsSettle(test: i32, matches: boolean) {
+  if !matches { isVarTyIxSetAt(test, TY_NEVER) }
+  let a = 0
+  while a < vacArmTest.length {
+    if vacArmTest[a] == test {
+      const arm = if matches { vacArmMatch[a] } else { vacArmNever[a] }
+      const msg = if matches { vacArmWhy[a] } else { "this branch can never run (its `is` test can never match)" }
+      if arm >= 0 {
+        if vacArmStamp[a] { deadArmNote(arm) }
+        if vacArmWarn[a] { recordDeadTest(arm, msg) }
+      }
+    }
+    a = a + 1
   }
   return 0
 }
@@ -5361,7 +5396,7 @@ function pushLitEqFactAt(
     return true
   }
   if !elabCapLive() && subtractLeavesNothing(cur, lit) {
-    deadElseNote(place, cur)
+    deadElseNote(place, cur, -1)
     pushNarrowFact(place, TY_NEVER, places, tys)
     return true
   }
@@ -5409,6 +5444,7 @@ export function scWrReset() {
   letStraightMemo = Map()
   scWrPlaces = Map()
   scWrTys = Map()
+  deadElseVac = []
   return deadElseWhy = []
 }
 
@@ -5749,13 +5785,32 @@ function isTestMemberAnswer(m: i32, t: i32, depth: i32): i32 {
 }
 
 // Why each else-narrow collected since the last `deadElseMark` leaves its arm nothing: the
-// operand's spelling and closed type, for the arm's dead-test warning (D16006).
+// operand's spelling and closed type, for the arm's dead-test warning (D16006). `deadElseVac` is
+// the vacuous `is` node whose settled row decides it, or -1 for a reason that holds now.
 let deadElseWhy: string[] = []
+let deadElseVac: i32[] = []
 
-function deadElseNote(objIx: i32, cur: i32) {
+function deadElseNote(objIx: i32, cur: i32, vac: i32) {
   const name = narRowText(objIx)
   if name == "" { return 0 }
+  deadElseVac.push(vac)
   return deadElseWhy.push("`" + name + "` is always `" + tyToStrUser(cur) + "`")
+}
+
+// Whether `cur` passes `is t` only through a collection member nothing has written yet: the
+// test `noteVacuousIs` settles at the program's end (D16047, L2 S4-1).
+function openPassNow(cur: i32, t: i32): boolean {
+  const om = isOpenMemberOf(cur, t)
+  if om < 0 { return false }
+  const rows: i32[] = []
+  openMemberRows(om, rows)
+  return rows.length > 0
+}
+
+// The vacuous `is` node the first reason since `mark` waits on, or -1; read before
+// `deadElseSince`, which drops the reasons.
+export function deadElseVacSince(mark: i32): i32 {
+  return if deadElseVac.length > mark { deadElseVac[mark] } else { -1 }
 }
 
 // The mark `deadElseSince` reads from.
@@ -5764,7 +5819,10 @@ export function deadElseMark(): i32 { return deadElseWhy.length }
 // The first reason noted since `mark`, or "" for none; drops them.
 export function deadElseSince(mark: i32): string {
   const r = if deadElseWhy.length > mark { deadElseWhy[mark] } else { "" }
-  while deadElseWhy.length > mark { deadElseWhy.pop() }
+  while deadElseWhy.length > mark {
+    deadElseWhy.pop()
+    deadElseVac.pop()
+  }
   return r
 }
 
@@ -5823,7 +5881,13 @@ function collectElseNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
           let sub = elseRemainderTy(cur, tIdx)
           // A test the operand's whole closed type passes leaves the else arm nothing: `never`.
           if sub < 0 && !elabCapLive() && subtractLeavesNothing(cur, tIdx) {
-            deadElseNote(cond.isObj, cur)
+            // A pass only through a member nothing has written yet waits for the program's end: a
+            // later write may fix the row apart from the test, which then leaves this arm live.
+            if openPassNow(cur, tIdx) {
+              deadElseNote(cond.isObj, cur, condIx)
+              return 0
+            }
+            deadElseNote(cond.isObj, cur, -1)
             pushNarrowFact(isPl, TY_NEVER, places, tys)
             return 0
           }
