@@ -138,6 +138,11 @@ builders. They are reached, just not by these programs.
 - §7's later rows, I9 and I10, were sized the same way and are not re-measured here.
 - Whether `emitConstCellInit`'s constant writer belongs to the start-function stage or is its own
   step is a ruling for the coordinator. It shares no code with the start body.
+- **Intrinsic recognition and planning: closed, not a deletion** (measured 2026-12-01 by I8-PREP,
+  coordinator ruling: no PR). The IR lowers every intrinsic call reached in 27,754 programs and
+  the self-compile, with 0 declines. The 21 recognizers and plans left in `wasmEmit.vl`, with
+  everything only they reach, are 10,613 code bytes (0.16%), so a move into the IR is a relocation,
+  done with BUILT's module split if at all.
 
 ## 7. The rehearsal and the plan (2026-11-25)
 
