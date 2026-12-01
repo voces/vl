@@ -492,6 +492,7 @@ import {
   substCtxNow,
   substCtxSelf,
   substCtxStrict,
+  mkTyVarOwned,
   substNestMode,
   tyVarsOfEnclosingGeneric,
 } from "./check_subst"
@@ -593,6 +594,7 @@ import {
   tyToStr,
   tyValOf,
   tyValOpen,
+  tyVarOwnerOf,
   tyWideUnionMinted,
 } from "./check_types"
 import { mkUnionTy, numUnionConverts, numUnionMinted } from "./check_union_mint"
@@ -1572,7 +1574,7 @@ function instFreshOf(fn: i32, ix: i32): Map<i32, i32> {
   const had = instFreshByCall.get(ix)
   if had != null { return had }
   const m: Map<i32, i32> = Map()
-  for t in a.tys { m.set(t, instFreshCopy(t)) }
+  for t in a.tys { m.set(t, instFreshCopy(t, ix, m)) }
   instFreshByCall.set(ix, m)
   return m
 }
@@ -1625,9 +1627,27 @@ function instAllocsOf(fn: i32, first: i32): InstAllocs {
   for ix in own {
     if instOpenEmptyList(ix) && !i32ListHas(held, ix) {
       r.tys.push(nodeTyIxOf(ix))
+    } else if nodeAt(ix) is FuncDecl && instLocalHoles(nodeTyIxOf(ix), ix) {
+      r.tys.push(nodeTyIxOf(ix))
     }
   }
   return r
+}
+
+// Whether function literal `lam`'s type `t` still holds one of its own parameter holes: each call
+// of the frame that builds the literal gets a fresh copy, as an open container does (D18161).
+function instLocalHoles(t: i32, lam: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
+  const f = tyAt(t)
+  if !(f is TyFunc) { return false }
+  const head = "?#L" + i32ToStr(lam) + "."
+  for p in f.fnParamTypes {
+    const pv = tyAt(p)
+    if pv is TyVar && pv.tvName.length > head.length && pv.tvName.slice(0, head.length) == head {
+      return true
+    }
+  }
+  return false
 }
 
 // The nodes record literal `ix` holds through field initialisers, list literals and parentheses,
@@ -1712,11 +1732,41 @@ function instOpenEmptyCtor(ix: i32, t: i32): boolean {
   return false
 }
 
-// A fresh open copy of the container type `t` one of `instAllocsOf`'s allocations has.
-function instFreshCopy(t: i32): i32 {
+// Call `call`'s copy of type `t` one of `instAllocsOf`'s allocations has: an open container slot
+// opens again and a function literal's own parameter hole is renamed for the call, at any depth.
+// Each renamed hole is entered in `m` too, so the body's own reads of it reach the call's copy.
+function instFreshCopy(t: i32, call: i32, m: Map<i32, i32>): i32 {
+  if t < 0 || t >= T.tys.length { return t }
   const tt = tyAt(t)
-  if tt is TyMap { return mkMapTy(TY_OPEN, TY_OPEN, tt.mSet) }
-  return mkArrayTy(TY_OPEN)
+  if tt is TyMap {
+    if tyKeyOpen(tt) || tyValOpen(tt) { return mkMapTy(TY_OPEN, TY_OPEN, tt.mSet) }
+    return t
+  }
+  if tt is TyArray {
+    if tyOpen(tyElemOf(tt)) { return mkArrayTy(TY_OPEN) }
+    const e = instFreshCopy(tyElemOf(tt), call, m)
+    return if e == tyElemOf(tt) { t } else { mkArrayTy(e) }
+  }
+  if tt is TyFunc {
+    const ps: i32[] = []
+    let moved = false
+    for p in tt.fnParamTypes {
+      const c = instFreshCopy(p, call, m)
+      if c != p { moved = true }
+      ps.push(c)
+    }
+    const ret = instFreshCopy(tt.fnRet, call, m)
+    if ret != tt.fnRet { moved = true }
+    return if moved { mkFuncTy(ps, ret) } else { t }
+  }
+  if tt is TyVar && tt.tvName.slice(0, 3) == "?#L" && tt.tvName.indexOf("@") < 0 {
+    const had = m.get(t)
+    if had != null { return had }
+    const v = mkTyVarOwned(tt.tvName + "@" + i32ToStr(call), tyVarOwnerOf(t))
+    m.set(t, v)
+    return v
+  }
+  return t
 }
 
 function ifaceSolveSteps(at: SolveAt, from: i32, to: i32) {
