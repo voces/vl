@@ -8661,6 +8661,96 @@ function nestUnionMember(s: i32, d: i32): i32 {
   return mem
 }
 
+// The refusal of a delivery of `srcExpr` (`srcTy` into `dstTy`) in which a list, or a source union's
+// list member, fits more than one list arm of a destination union, none storing it as it is: the
+// program has not said which arm it means (D18195). "" for any other delivery or a fresh literal.
+export function listArmAmbiguityWhy(
+  srcExpr: i32,
+  srcTy: i32,
+  dstTy: i32,
+): string {
+  if srcExpr < 0 || repStampableLit(srcExpr) { return "" }
+  const at: i32[] = []
+  const seen: i32[] = []
+  if !ambiguousListArm(srcTy, dstTy, seen, at) { return "" }
+  const u = tyAt(at[1])
+  let arms = ""
+  if u is TyUnion {
+    for a in u.uMembers {
+      if listArmFits(at[0], a) && listArmWidens(at[0], a) {
+        if arms != "" { arms = arms + ", " }
+        arms = arms + tyToStr(a)
+      }
+    }
+  }
+  return tyToStr(at[0])
+    + " fits more than one list arm of "
+    + tyToStr(at[1])
+    + " ("
+    + arms
+    + "), each storing its elements differently: say which by binding it first to a name "
+    + "annotated with that arm"
+}
+
+// Whether list `s` fits `d`'s list arm `a`.
+function listArmFits(s: i32, a: i32): boolean {
+  return a >= 0 && a < T.tys.length && tyAt(a) is TyArray && assignable(s, a)
+}
+
+// Whether list `s` lands in arm `a` it fits only by a conversion: `a` is `readonly` and reads its
+// elements another way.
+function listArmWidens(s: i32, a: i32): boolean {
+  const at = tyAt(a)
+  if !(at is TyArray) || at.aRead != 1 || tyEq(s, a) { return false }
+  return listTysElemDiffer(s, a)
+}
+
+// Whether `s` delivered into `d` holds a list that fits two or more list arms of a union in `d`
+// and none as it stands; `at` gets that list and union. `seen` holds the pairs walked, so a
+// recursive type ends at its revisit.
+function ambiguousListArm(s: i32, d: i32, seen: i32[], at: i32[]): boolean {
+  const sn = nonNulTyOf(s)
+  const dn = nonNulTyOf(d)
+  if sn < 0 || dn < 0 || sn >= T.tys.length || dn >= T.tys.length {
+    return false
+  }
+  let k = 0
+  while k + 1 < seen.length {
+    if seen[k] == sn && seen[k + 1] == dn { return false }
+    k = k + 2
+  }
+  seen.push(sn)
+  seen.push(dn)
+  // An open type is no storage the program can name an arm of.
+  if tyHasTyVar(sn) || tyHasTyVar(dn) { return false }
+  const st = tyAt(sn)
+  const dt = tyAt(dn)
+  if st is TyUnion {
+    for m in st.uMembers {
+      if ambiguousListArm(m, dn, seen, at) { return true }
+    }
+    return false
+  }
+  if !(st is TyArray) { return false }
+  if dt is TyArray {
+    return ambiguousListArm(tyElemOf(st), tyElemOf(dt), seen, at)
+  }
+  if !(dt is TyUnion) { return false }
+  const fits: i32[] = []
+  for a in dt.uMembers {
+    if listArmFits(sn, a) {
+      // An arm that holds the list as it is, or a writable one, takes it with no conversion.
+      if !listArmWidens(sn, a) { return false }
+      fits.push(a)
+    }
+  }
+  if fits.length == 1 { return ambiguousListArm(sn, fits[0], seen, at) }
+  if fits.length < 2 { return false }
+  at.push(sn)
+  at.push(dn)
+  return true
+}
+
 // Whether union `d` holds `m` as it stands: `m` is no list, or some list member of `d` stores its
 // elements the same way, so no list arm `m` might land in reads it wider.
 function unionHoldsAsIs(m: i32, d: i32): boolean {
@@ -9811,7 +9901,7 @@ export function recordInferRetNullOnly(key: string, er: i32): boolean {
 // emitter converts it there when the two element storages differ. A literal is built at its
 // destination, so the record goes on its elements and fields instead.
 export function recordListCopy(srcExpr: i32, srcTy: i32, dstTy: i32) {
-  return copyAtLeaves(srcExpr, srcTy, dstTy, REC_STORE_DEPTH, "list")
+  return copyAtLeaves(srcExpr, srcTy, dstTy, REC_STORE_DEPTH, "list", false)
 }
 
 // The destination a list `srcTy` delivered into `dstTy` is converted at: a union's one list member
@@ -9851,6 +9941,7 @@ function copyAtLeaves(
   dstTy: i32,
   depth: i32,
   kind: CopyKind,
+  inLit: boolean,
 ) {
   const dst = nonNulTyOf(dstTy)
   if srcExpr < 0 || srcTy < 0 || dst < 0 || srcTy >= T.tys.length || depth < 0 {
@@ -9859,7 +9950,7 @@ function copyAtLeaves(
   const dt = tyAt(dst)
   // A join whose own list converts as a whole is converted once, after it (D18192).
   if kind == "list" && joinConvertsAfter(srcExpr, dst) {
-    copyAtLeaf(srcExpr, srcTy, dst, kind)
+    copyAtLeaf(srcExpr, srcTy, dst, kind, false)
     return 0
   }
   for lf in valueTailLeaves(srcExpr) {
@@ -9878,6 +9969,7 @@ function copyAtLeaves(
                 df,
                 depth - 1,
                 kind,
+                true,
               )
             }
           }
@@ -9887,24 +9979,39 @@ function copyAtLeaves(
       if dt is TyArray {
         for ex in ln.arrElems {
           if !(nodeAt(ex) is Spread) {
-            copyAtLeaves(ex, nodeTyOf(ex), tyElemOf(dt), depth - 1, kind)
+            copyAtLeaves(ex, nodeTyOf(ex), tyElemOf(dt), depth - 1, kind, true)
           }
         }
       }
     } else {
-      copyAtLeaf(lf, srcTy, dst, kind)
+      copyAtLeaf(lf, srcTy, dst, kind, inLit)
     }
   }
   return 0
 }
 
-// Records the copy `kind` at leaf `lf`, a value other than a literal, where its storage differs.
-function copyAtLeaf(lf: i32, srcTy: i32, dst: i32, kind: CopyKind) {
+// Records the copy `kind` at leaf `lf`, a value other than a literal, where its storage differs;
+// `inLit` when it is a literal's part, which the delivery as a whole did not judge.
+function copyAtLeaf(
+  lf: i32,
+  srcTy: i32,
+  dst: i32,
+  kind: CopyKind,
+  inLit: boolean,
+) {
   match kind {
     "list" => {
       // The generic pass records the open destination, which each instance closes.
       // A union's list arm takes the record for an open source too; each instance closes it.
       const st = nodeTyOf(lf)
+      // A literal's leaf that fits two list arms is refused as the whole value would be (D18195).
+      if inLit {
+        const amb = listArmAmbiguityWhy(lf, st, dst)
+        if amb != "" {
+          tErr(amb, lf)
+          return 0
+        }
+      }
       const arm = nonNulTyOf(listArmAt(st, dst))
       const openArm = arm != dst
         && st >= 0
@@ -9943,7 +10050,7 @@ function listTysElemDiffer(src: i32, dst: i32): boolean {
 // than the destination's record does: the emitter builds a fresh record there, converting each
 // number. Only number fields may differ, and a literal is built at its destination instead.
 export function recordRecCopy(srcExpr: i32, srcTy: i32, dstTy: i32) {
-  return copyAtLeaves(srcExpr, srcTy, dstTy, REC_STORE_DEPTH, "rec")
+  return copyAtLeaves(srcExpr, srcTy, dstTy, REC_STORE_DEPTH, "rec", false)
 }
 
 // Whether the record `dst` stores some field of the record `src` as another number class, and
