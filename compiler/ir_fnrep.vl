@@ -2658,6 +2658,8 @@ function verdictRows(): string[] {
             + placeKind[q]
             + "@"
             + (if n >= 0 { i32ToStr(nodeLineOf(n)) + "#" + i32ToStr(n) } else { "?" })
+            + "u"
+            + i32ToStr(if q < placeUnit.length { placeUnit[q] } else { -9 })
         }
         rows.push("fnrep decide-nodes class=" + i32ToStr(id) + " places=" + nl)
         decDiffer = decDiffer + 1
@@ -2819,7 +2821,11 @@ function verdictRows(): string[] {
       + " held-shared-set="
       + i32ToStr(decHeldSharedSet)
       + " held-result="
-      + i32ToStr(decHeldResult),
+      + i32ToStr(decHeldResult)
+      + " held-value-fn="
+      + i32ToStr(decHeldValueFn)
+      + " held-shared-node="
+      + i32ToStr(decHeldSharedNode),
   )
   rows.push(
     "fnrep verdicts classes="
@@ -3013,6 +3019,10 @@ let decHeldKeyed = 0
 let decHeldReader = 0
 let decHeldSharedSet = 0
 let decHeldResult = 0
+let decHeldValueFn = 0
+let decHeldSharedNode = 0
+// The source declarations some creation makes a value of.
+let valueDecls: {[i32]: boolean} = Map()
 // Units some value call reaches (`closeOverMembers` joins its arguments and result).
 let valueCalledUnit: {[i32]: boolean} = Map()
 let retypeRows: string[] = []
@@ -3033,6 +3043,12 @@ export function irFnrepRetype(): i32 {
   decHeldReader = 0
   decHeldSharedSet = 0
   decHeldResult = 0
+  decHeldValueFn = 0
+  decHeldSharedNode = 0
+  valueDecls = Map()
+  for d in crDecl {
+    if d >= 0 { valueDecls[d] = true }
+  }
   decRetyped = 0
   const placesOf: {[i32]: i32[]} = Map()
   let p = 0
@@ -3055,6 +3071,22 @@ export function irFnrepRetype(): i32 {
       crOf[r] = cs
     }
     c = c + 1
+  }
+  // A node two classes re-type is read by both; one class's storage cannot be written there.
+  const nodeOwner: {[i32]: i32} = Map()
+  const sharedNode: {[i32]: boolean} = Map()
+  for r0, _i0 in decRoot {
+    const ns0 = retypeNodes(placesOf[r0] ?? [])
+    let j0 = 0
+    while j0 < ns0.length {
+      const o = nodeOwner[ns0[j0]] ?? -1
+      if o >= 0 && o != r0 {
+        sharedNode[o] = true
+        sharedNode[r0] = true
+      }
+      nodeOwner[ns0[j0]] = r0
+      j0 = j0 + 2
+    }
   }
   const units: {[i32]: boolean} = Map()
   const callers = callersByCallee()
@@ -3099,6 +3131,10 @@ export function irFnrepRetype(): i32 {
       decHeldKeyed = decHeldKeyed + 1
       continue
     }
+    if sharedNode[r] ?? false {
+      decHeldSharedNode = decHeldSharedNode + 1
+      continue
+    }
     // A function's result is typed by its signature, and through a value call by the callee
     // value's, a type nested in another that no re-type of the class's own nodes reaches.
     let resultByValue = false
@@ -3109,6 +3145,24 @@ export function irFnrepRetype(): i32 {
     }
     if resultByValue {
       decHeldResult = decHeldResult + 1
+      continue
+    }
+    // A function whose parameter changes storage and that is itself a value elsewhere is called
+    // through that value at its old signature; held.
+    let paramOfValue = false
+    for q in ps {
+      if placeKind[q] != "p" { continue }
+      const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
+      if (
+        u >= 0
+        && u < fnStmts.length
+        && (valueDecls[srcDecl(memberOfSlot(u))] ?? false)
+      ) {
+        paramOfValue = true
+      }
+    }
+    if paramOfValue {
+      decHeldValueFn = decHeldValueFn + 1
       continue
     }
     if gFnrepShadow == 1 {
@@ -3143,7 +3197,7 @@ export function irFnrepRetype(): i32 {
     let i1 = 0
     while i1 < nodes.length {
       const t0 = nodeTyIxIn(nodes[i1], nodes[i1 + 1])
-      if t0 >= T.tys.length || t0 >= 0 && !(tyAt(t0) is TyFunc) { ok = false }
+      if t0 < 0 || t0 >= T.tys.length || !(tyAt(t0) is TyFunc) { ok = false }
       i1 = i1 + 2
     }
     if !ok {
