@@ -412,7 +412,9 @@ export class Env {
 const I32_MIN = -2147483648, I32_MAX = 2147483647;
 const I64_MIN = -(1n << 63n), I64_MAX = (1n << 63n) - 1n;
 // The sub-word storage types: their width and whether a read sign-extends (T1.3).
-const SUBWORD: Record<string, [number, boolean]> = { u8: [8, false], i8: [8, true], u16: [16, false], i16: [16, true] };
+const SUBWORD: Record<string, [number, boolean, number, number]> = {
+  u8: [8, false, 0, 255], i8: [8, true, -128, 127], u16: [16, false, 0, 65535], i16: [16, true, -32768, 32767],
+};
 const NUMERIC = new Set(["i32", "i64", "f64", "f32", "u8", "u16", "u32", "i8", "i16"]);
 // Whether `o` is a list, string or map, which index natively whatever `"[]"` is declared.
 function builtinIndexable(o: Val): boolean {
@@ -1180,8 +1182,7 @@ export class Interp {
           case "string": return typeof v === "string";
           case "i32": return typeof v === "number" || (v instanceof Lit && v.i !== null && v.i >= BigInt(I32_MIN) && v.i <= BigInt(I32_MAX));
           case "u8": case "i8": case "u16": case "i16": {
-            const [w, signed] = SUBWORD[t.name];
-            const lo = signed ? -(2 ** (w - 1)) : 0, hi = signed ? 2 ** (w - 1) - 1 : 2 ** w - 1;
+            const [, , lo, hi] = SUBWORD[t.name];
             return typeof v === "number" && v >= lo && v <= hi;
           }
           case "i64": return typeof v === "bigint" || (v instanceof Lit && v.i !== null);
@@ -1757,7 +1758,7 @@ export class Interp {
     // zero- or sign-extended (T1.3).
     if (r.k === "name" && r.name in SUBWORD && typeof v === "number") {
       const [w, signed] = SUBWORD[r.name];
-      return Number(signed ? BigInt.asIntN(w, BigInt(v)) : BigInt.asUintN(w, BigInt(v)));
+      return signed ? (v << (32 - w)) >> (32 - w) : v & ((1 << w) - 1);
     }
     // An integer constant delivered at a union holding its own literal type stays in that arm
     // (D2221), not the union's float member.
