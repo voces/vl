@@ -1821,6 +1821,21 @@ export class Interp {
       const rc0 = this.closeTy(r, env, []);
       const rf = rc0 && rc0.k === "fn" ? rc0 : r;
       let w: Fn = v;
+      // A generic function delivered to a closed function type runs at the instance the
+      // destination binds (D16410, owner ruling 2026-11-15): its type parameters are unified
+      // against the destination's parameter and result types and substituted.
+      if (v.decl.tparams.length && !mentionsParam(rf, env)) {
+        const m = new Map<string, Ty>();
+        try {
+          v.decl.params.forEach((p, i) => { if (p.ty && i < rf.params.length) this.unifyTy(p.ty, rf.params[i], v.decl.tparams, m, v.env); });
+          if (v.decl.ret) this.unifyTy(v.decl.ret, rf.ret, v.decl.tparams, m, v.env);
+        } catch { m.clear(); }
+        if (m.size === v.decl.tparams.length) {
+          const params = v.decl.params.map((p) => p.ty ? { ...p, ty: subst(p.ty, m) } : p);
+          w = new Fn({ ...v.decl, tparams: [], params, ret: v.decl.ret ? subst(v.decl.ret, m) : rf.ret }, v.env);
+          fnOrigin.set(w, fnOrigin.get(v) ?? v);
+        }
+      }
       const fill = !mentionsParam(rf, env) && (!v.decl.ret || v.decl.params.some((p, i) => !p.ty && !p.rest && i < rf.params.length));
       if (fill) {
         try {
@@ -2803,7 +2818,9 @@ export class Interp {
       }
       case "as": return this.cast(e, env);
       case "is": {
-        const v = this.eval(e.e, env, null);
+        // T2.4: an `is` gives its operand no type context, so an exact constant reads at its default.
+        const v0 = this.eval(e.e, env, null);
+        const v = v0 instanceof Lit && e.e.k === "id" ? litDefault(v0) : v0;
         deepCopies.delete(e);
         let r = this.isArm(v, e.e, e.ty, env);
         // Deep `is` over a `Json` value: a runtime shape walk (serde-design.md, S1-S3).
@@ -4151,9 +4168,17 @@ export class Interp {
 
   match(e: Extract<Expr, { k: "match" }>, env: Env, exp: Ty | null): Val {
     const v = this.eval(e.e, env, null);
+    // D3271: over a value scrutinee (an integer or a literal union) no type but `null` is a
+    // pattern, so a name that is both a literal-valued constant and a type is the constant.
+    const valueScrutinee = typeof v === "number" || typeof v === "bigint" || typeof v === "string" || v instanceof Lit;
+    const constPat = (name: string) => {
+      const b = env.lookup(name);
+      if (!b || b.mut) return false;
+      return !env.lookupTy(name) || (valueScrutinee && (typeof b.v === "number" || typeof b.v === "bigint" || typeof b.v === "string" || b.v instanceof Lit));
+    };
     const isValuePat = (p: (typeof e.arms)[number]["pats"][number]) =>
       p === "_" || ("k" in p && ["int", "str", "bool", "null", "un", "float"].includes(p.k)) ||
-      ("k" in p && p.k === "name" && !!env.lookup(p.name) && !env.lookupTy(p.name));
+      ("k" in p && p.k === "name" && constPat(p.name));
     // A value pattern fits only when it equals the value, by the arm loop's own equality.
     const valueHit = (p: (typeof e.arms)[number]["pats"][number]) => {
       if (p === "_") return true;
@@ -4176,7 +4201,7 @@ export class Interp {
       const hit = arm === widthArm || arm.pats.some((p) => {
         if (p === "_") return true;
         if ("k" in p && ["int", "str", "bool", "null", "un", "float"].includes(p.k)) return equal(v, this.eval(p as Expr, env, null));
-        if ("k" in p && p.k === "name" && env.lookup(p.name) && !env.lookupTy(p.name)) return equal(v, env.lookup(p.name)!.v); // S7.6
+        if ("k" in p && p.k === "name" && constPat(p.name)) return equal(v, env.lookup(p.name)!.v); // S7.6
         return this.isTest(v, p as Ty, env);
       });
       // A type arm over a `Json` value walks the shape as a deep `is` does, and its body reads
