@@ -197,7 +197,12 @@ import {
   fnTagSetOfMembers,
   fnTagSetOfTy,
 } from "./check_elab_cap"
-import { nodeTyIxOf, nodeTySetGrow } from "./check_node_tys"
+import {
+  nodeTyIxIn,
+  nodeTyIxOf,
+  nodeTyRecordIn,
+  nodeTySetGrow,
+} from "./check_node_tys"
 import { gckDrop } from "./emit_nullable_rets"
 import {
   emitRootIx,
@@ -2799,7 +2804,9 @@ function verdictRows(): string[] {
       + " retyped="
       + i32ToStr(decRetyped)
       + " held-shape="
-      + i32ToStr(decHeldShape),
+      + i32ToStr(decHeldShape)
+      + " held-keyed="
+      + i32ToStr(decHeldKeyed),
   )
   rows.push(
     "fnrep verdicts classes="
@@ -2989,6 +2996,7 @@ export const FNREP_FLIP = false
 // The units the re-type touched, which the prebuild builds again (`irFnrepRebuildUnits`).
 let flipUnits: i32[] = []
 let decHeldShape = 0
+let decHeldKeyed = 0
 let retypeRows: string[] = []
 let decRetyped = 0
 
@@ -3000,6 +3008,7 @@ export function irFnrepRebuildUnits(): i32[] { return flipUnits }
 export function irFnrepRetype(): i32 {
   flipUnits = []
   decHeldShape = 0
+  decHeldKeyed = 0
   decRetyped = 0
   const placesOf: {[i32]: i32[]} = Map()
   let p = 0
@@ -3055,10 +3064,27 @@ export function irFnrepRetype(): i32 {
     }
     const called = armless
     const nodes = retypeNodes(ps)
+    // A keyed instance's parameters and result take their reps from its key's signature, which no
+    // re-type reaches; such a class keeps today's storage.
+    let keyed = false
+    for q in ps {
+      const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
+      if u >= 0 && elabKeyAtPos(u) >= 0 { keyed = true }
+    }
+    if keyed {
+      decHeldKeyed = decHeldKeyed + 1
+      continue
+    }
     if gFnrepShadow == 1 {
       let nl = ""
-      for n in nodes {
-        nl = nl + " " + i32ToStr(n) + ":" + tyToStrUser(nodeTyIxOf(n))
+      let i0 = 0
+      while i0 < nodes.length {
+        nl = nl
+          + " "
+          + i32ToStr(nodes[i0])
+          + ":"
+          + tyToStrUser(nodeTyIxIn(nodes[i0], nodes[i0 + 1]))
+        i0 = i0 + 2
       }
       retypeRows.push(
         "fnrep retype-nodes called=" + (if called { "1" } else { "0" }) + nl,
@@ -3072,21 +3098,28 @@ export function irFnrepRetype(): i32 {
     const s = if kind == "closure" { -1 } else { fnTagSetOfMembers(sorted) }
     // A node with no type of its own (a parameter typed by its annotation) is not re-typed.
     let ok = true
-    for n in nodes {
-      const t0 = nodeTyIxOf(n)
+    let i1 = 0
+    while i1 < nodes.length {
+      const t0 = nodeTyIxIn(nodes[i1], nodes[i1 + 1])
       if t0 >= T.tys.length || t0 >= 0 && !(tyAt(t0) is TyFunc) { ok = false }
+      i1 = i1 + 2
     }
     if !ok {
       decHeldShape = decHeldShape + 1
       continue
     }
-    for n in nodes {
-      const t0 = nodeTyIxOf(n)
+    // A node is re-typed in its unit's frame, which an instance's re-check records and reads
+    // ahead of the column, and in the column.
+    let i2 = 0
+    while i2 < nodes.length {
+      const n = nodes[i2]
+      const fx = nodes[i2 + 1]
+      i2 = i2 + 2
+      const t0 = nodeTyIxIn(n, fx)
       if t0 < 0 { continue }
-      nodeTySetGrow(
-        n,
-        if s >= 0 { elabFnSetTyMint(t0, sorted) } else { untaggedCopy(t0) },
-      )
+      const t1 = if s >= 0 { elabFnSetTyMint(t0, sorted) } else { untaggedCopy(t0) }
+      nodeTySetGrow(n, t1)
+      if fx >= 0 { nodeTyRecordIn(fx, n, t1) }
     }
     if s >= 0 {
       const leaves: i32[] = []
@@ -3171,14 +3204,26 @@ function retypeNodes(ps: i32[]): i32[] {
     if kd == "p" || kd == "r" || kd == "t" { continue }
     const n = placeNodeOf(q)
     if n < 0 { return [] }
-    if !i32ListHas(out, n) { out.push(n) }
+    const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
+    const fx = if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 }
+    const mine: i32[] = [n]
     const nd = nodeAt(n)
     if nd is Param || nd is LetDecl {
       const ann = if nd is Param { nd.parType } else if nd is LetDecl { nd.letType } else { -1 }
-      if ann >= 0 && !i32ListHas(out, ann) { out.push(ann) }
-      const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
-      const root = if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 }
-      if root >= 0 { readsOf(root, n, out) }
+      if ann >= 0 { mine.push(ann) }
+      if fx >= 0 { readsOf(fx, n, mine) }
+    }
+    for x in mine {
+      let seen = false
+      let i = 0
+      while i < out.length {
+        if out[i] == x && out[i + 1] == fx { seen = true }
+        i = i + 2
+      }
+      if !seen {
+        out.push(x)
+        out.push(fx)
+      }
     }
   }
   return out
