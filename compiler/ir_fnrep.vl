@@ -243,9 +243,10 @@ export function setFnrepShadow(k: i32) {
 // Places by key, and the union-find over them: a place is a node, a root is a class. A class's
 // pointee (`ufPtee`, -1 for none) is its cell content's place (plan §2, Steensgaard).
 let placeKey: {[string]: i32} = Map()
-// The places a move from another place, a slot read, or a call's parameter or result join
-// delivers into: the ones a class member can reach, which `lost` reads.
-let recvPlace: {[i32]: boolean} = Map()
+// Directed edges beside the classes: a value at place `eFrom[i]` reaches place `eTo[i]` (a move,
+// or both ways for an alias). `lost` reads what reaches a place along them (plan §5, stage (e)).
+let eFrom: i32[] = []
+let eTo: i32[] = []
 // By name, the source declarations carrying it, built at the first `srcKey`.
 let nameDecls: {[string]: i32} = Map()
 let namesBuilt = false
@@ -343,7 +344,8 @@ export function irFnrepReset() {
   crSlot = []
   sharedSlot = Map()
   instOrigOf = Map()
-  recvPlace = Map()
+  eFrom = []
+  eTo = []
   nameDecls = Map()
   namesBuilt = false
   instOrigBuilt = false
@@ -427,10 +429,38 @@ function join(a: i32, b: i32) {
     if pb < 0 {
       ufPtee[big] = ps
     } else if ps >= 0 {
+      // Two cells' contents merged are one storage: a value in either reaches the other.
+      edge(pb, ps)
+      edge(ps, pb)
       ws.push(pb)
       ws.push(ps)
     }
   }
+  return 0
+}
+
+function edge(s: i32, d: i32) {
+  if s >= 0 && d >= 0 && s != d {
+    eFrom.push(s)
+    eTo.push(d)
+  }
+  return 0
+}
+
+// A value at place `s` moves to place `d`: one class, and an edge from `s` to `d`.
+function move(s: i32, d: i32) {
+  if s < 0 || d < 0 { return 0 }
+  edge(s, d)
+  join(d, s)
+  return 0
+}
+
+// Places `a` and `b` name one storage: one class, and an edge each way.
+function alias(a: i32, b: i32) {
+  if a < 0 || b < 0 { return 0 }
+  edge(a, b)
+  edge(b, a)
+  join(a, b)
   return 0
 }
 
@@ -543,7 +573,7 @@ function joinReps(a0: i32, b0: i32) {
     for arm in na.rbArms {
       if leafRep(arm) {
         for other in nb.rbArms {
-          if other == arm { join(armPlace(a, arm), armPlace(b, arm)) }
+          if other == arm { alias(armPlace(a, arm), armPlace(b, arm)) }
         }
       }
     }
@@ -553,7 +583,7 @@ function joinReps(a0: i32, b0: i32) {
 
 function kidJoin(ka: string, kb: string, ra: i32, rb: i32) {
   if leafRep(ra) && leafRep(rb) {
-    join(placeOf(ka), placeOf(kb))
+    alias(placeOf(ka), placeOf(kb))
   } else {
     joinReps(ra, rb)
   }
@@ -568,21 +598,13 @@ function flow(dRep: i32, dP: i32, sRep: i32, sP: i32) {
   if dBox && sBox {
     joinReps(dRep, sRep)
   } else if dBox {
-    if sP >= 0 {
-      const a = armPlace(dRep, strip(sRep))
-      if a >= 0 { recvPlace[a] = true }
-      join(sP, a)
-    }
+    if sP >= 0 { move(sP, armPlace(dRep, strip(sRep))) }
   } else if sBox {
-    if dP >= 0 {
-      recvPlace[dP] = true
-      join(dP, armPlace(sRep, strip(dRep)))
-    }
+    if dP >= 0 { move(armPlace(sRep, strip(dRep)), dP) }
   } else if isContainer(dRep) || isContainer(sRep) {
     joinReps(dRep, sRep)
   } else if dP >= 0 && sP >= 0 {
-    recvPlace[dP] = true
-    join(dP, sP)
+    move(sP, dP)
   }
   return 0
 }
@@ -1042,7 +1064,7 @@ function directCall(fnPos: i32, f: IrFn, id: i32, dst: i32, r: RCall) {
   let i = 0
   while i < ops.length {
     const p = opPlace(fnPos, f, ops[i])
-    if p >= 0 { join(p, placeOf(keyNN("p", r.caCallee, i))) }
+    if p >= 0 { move(p, placeOf(keyNN("p", r.caCallee, i))) }
     i = i + 1
   }
   // A capture the callee assigns comes back to its variable after the call.
@@ -1052,14 +1074,14 @@ function directCall(fnPos: i32, f: IrFn, id: i32, dst: i32, r: RCall) {
       let k = 0
       while k < r.caCaps.length {
         if opPlace(fnPos, f, r.caCaps[k]) >= 0 {
-          join(wp, placeOf(keyNN("p", r.caCallee, k)))
+          move(placeOf(keyNN("p", r.caCallee, k)), wp)
         }
         k = k + 1
       }
     }
   }
   const dp = varPlace(fnPos, f, dst)
-  if dp >= 0 { join(dp, placeOf(keyN("r", r.caCallee))) }
+  if dp >= 0 { move(placeOf(keyN("r", r.caCallee)), dp) }
   dcCallee.push(r.caCallee)
   dcArity.push(ops.length)
   devirtNote(f, id)
@@ -1157,11 +1179,11 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     // Cells.
     RCellNew => {
       const s = opPlace(fnPos, f, r.cnInit)
-      if dP >= 0 && s >= 0 { join(pointeeOf(dP), s) }
+      if dP >= 0 && s >= 0 { move(s, pointeeOf(dP)) }
     }
     RCellGet => {
       const c = opPlace(fnPos, f, r.cgCell)
-      if dP >= 0 && c >= 0 { join(dP, pointeeOf(c)) }
+      if dP >= 0 && c >= 0 { move(pointeeOf(c), dP) }
     }
     RGlobalGet => {
       const g = globalRep(f, r.ggSym)
@@ -1415,7 +1437,7 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
     SCellSet => {
       const c = opPlace(fnPos, f, n.csCell)
       const s = opPlace(fnPos, f, n.csSrc)
-      if c >= 0 && s >= 0 { join(pointeeOf(c), s) }
+      if c >= 0 && s >= 0 { move(s, pointeeOf(c)) }
     }
     SGlobalSet => {
       const g = globalRep(f, n.gsSym)
@@ -1510,7 +1532,7 @@ export function irFnrepUnit(fnPos: i32, f: IrFn) {
   let k = 0
   while k < ps.length {
     const p = varPlace(fnPos, f, ps[k])
-    if p >= 0 { join(p, placeOf(keyNN("p", fnPos, k))) }
+    if p >= 0 { alias(p, placeOf(keyNN("p", fnPos, k))) }
     k = k + 1
   }
   const bodies: i32[][] = [f.irBody]
@@ -1755,17 +1777,10 @@ function closeOverMembers(): i32[] {
             }
             let i = 0
             while i < as.length {
-              if as[i] >= 0 {
-                const pp = placeOf(keyNN("p", u, i))
-                recvPlace[pp] = true
-                join(as[i], pp)
-              }
+              if as[i] >= 0 { move(as[i], placeOf(keyNN("p", u, i))) }
               i = i + 1
             }
-            if vcDst[v] >= 0 {
-              recvPlace[vcDst[v]] = true
-              join(vcDst[v], placeOf(keyN("r", u)))
-            }
+            if vcDst[v] >= 0 { move(placeOf(keyN("r", u)), vcDst[v]) }
           }
         }
       }
@@ -1804,11 +1819,68 @@ function declName(d: i32): string {
   return if n is FuncDecl { n.fnName } else { "?" }
 }
 
+// Each place's reaching members, by index into `reachKeys` (their source keys): from each
+// creation's place along the edges, to a fixpoint.
+let reachKeys: string[] = []
+function reachSets(): {[i32]: i32[]} {
+  const adj: {[i32]: i32[]} = Map()
+  let e = 0
+  while e < eFrom.length {
+    const a = adj[eFrom[e]] ?? []
+    a.push(eTo[e])
+    adj[eFrom[e]] = a
+    e = e + 1
+  }
+  const keyIx: {[string]: i32} = Map()
+  reachKeys = []
+  const pts: {[i32]: i32[]} = Map()
+  const work: i32[] = []
+  let c = 0
+  while c < crPlace.length {
+    if crDecl[c] >= 0 {
+      const k = srcKey(crDecl[c])
+      let ix = keyIx[k] ?? -1
+      if ix < 0 {
+        ix = reachKeys.length
+        reachKeys.push(k)
+        keyIx[k] = ix
+      }
+      const at = pts[crPlace[c]] ?? []
+      if !i32ListHas(at, ix) {
+        at.push(ix)
+        pts[crPlace[c]] = at
+        work.push(crPlace[c])
+      }
+    }
+    c = c + 1
+  }
+  while work.length > 0 {
+    const p = work.pop()
+    const from = pts[p] ?? []
+    for q in adj[p] ?? [] {
+      const to = pts[q] ?? []
+      let grew = false
+      for m in from {
+        if !i32ListHas(to, m) {
+          to.push(m)
+          grew = true
+        }
+      }
+      if grew {
+        pts[q] = to
+        work.push(q)
+      }
+    }
+  }
+  return pts
+}
+
 // The verdict rows (plan §5): a row per class with a call through a value or a container place,
-// a `lost` row per receiving tagged place whose set misses a class member (a count: classes are
-// unified, so stage (e)'s directional pass decides loss), a row per place kind, and a summary.
+// a `lost` row per tagged place whose set misses a member reaching it, a row per place kind, and
+// a summary.
 function verdictRows(): string[] {
   const rows: string[] = []
+  const reach = reachSets()
   const roots: i32[] = []
   const placesOf: {[i32]: i32[]} = Map()
   let p = 0
@@ -1880,22 +1952,24 @@ function verdictRows(): string[] {
       vs.push("promote")
     }
     if cap && tagN > 0 { vs.push("env") }
-    // A tagged place whose set misses a class member: today's id cannot hold that member.
+    // A place stored as a tagged id whose set misses a member that reaches it along the edges:
+    // today's id cannot hold a value that flows there. A closure rep holds any member.
     let lost = 0
     for q in ps {
-      if !(recvPlace[q] ?? false) { continue }
       const ty = if q < placeTy.length { placeTy[q] } else { -1 }
-      const s0 = if ty >= 0 { fnTagSetOfTy(ty) } else { -1 }
+      const r0 = if q < placeRep.length { strip(placeRep[q]) } else { -1 }
+      const idRep = r0 >= 0 && !isContainer(r0) && !(repNodeAt(r0) is RClosure)
+      const s0 = if ty >= 0 && idRep { fnTagSetOfTy(ty) } else { -1 }
       if s0 >= 0 {
         const today = fnTagMembers(s0)
         const todaySrc: string[] = []
         for t in today { todaySrc.push(srcKey(t)) }
         let missing = ""
-        for m in ms {
-          if !strListHas(todaySrc, srcKey(m)) {
+        for m in reach[q] ?? [] {
+          if !strListHas(todaySrc, reachKeys[m]) {
             missing = missing
               + (if missing == "" { "" } else { "," })
-              + declName(m)
+              + reachKeys[m]
           }
         }
         if missing != "" {
