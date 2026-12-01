@@ -136,3 +136,33 @@ bound, to be measured in step 0 and gated in the PR:
   design's "one analysis", applied to the optimizer.
 - (b) The consumer runs inside the prebuild. No transform-after-build driver is needed for it.
 - (c) Step 0 before PR 1, and the v1 scope of §5.
+
+## 7. Step 0 census (2026-12-01)
+
+Rulings (a), (b) and (c) were granted, coordinator, 2026-12-01. Step 0 was measured on master
+`bab7c697b` with two scratch compilers that never entered a seed. Both use §3's mapping (a
+declared non-generic function whose `fnDeclIx` entry is its own node maps to `esDeclRow`).
+- One only classifies the callee of each call that ends BCE facts (`mayResize`).
+- The other also applies §2's rule: a clean row with no capture write-back keeps the facts.
+
+Validated on the witness: `afterCall` and `cachedCall` lose their checks (11 proven → 13), and
+the output is identical.
+
+| population | clean | writes | unknown | unmapped | indirect or host |
+|---|--:|--:|--:|--:|--:|
+| self-compile (`compiler/entry.vl`) | 5,224 | 4,143 | 2,831 | 0 | 13 |
+| every `tests/cases` and `bench` program (10,398) | 227 | 155 | 0 | 66 | 369 |
+| of those, the 50 `bench/*/*/main.vl` | 25 | 10 | 0 | 4 | 27 |
+
+What the rule removes:
+- **bench: 0 checks in the 50 main programs.** The only bench hits are `bench/meta.vl` and
+  `bench/report.vl`, the harness scripts, with one check each.
+- corpus: 23 checks in 17 programs.
+- self-compile: 3,742 proven → 4,435 (+693). The compiler built with the rule is 0.22% smaller
+  (7,194,769 bytes against 7,210,539), and compiling `compiler/entry.vl` with it costs **0.03%**
+  less guest fuel (118.134G against 118.170G), with byte-identical output.
+- cost: computing a row for every BCE-ending callee, census bookkeeping included, is +0.99% L2
+  fuel (118.17G → 119.34G).
+
+The reader works and fails safe, but BCE across calls has almost no target. In the bench loops,
+the fact-ending calls are host or indirect calls, or the read comes before the call.
