@@ -31,8 +31,9 @@ const LIST = "scripts/ir-only-census/functions.tsv"
 const PREFIX = "[ir] "
 const CHUNK = 150
 
-// One edit of the probe copy: `from` must occur exactly `times` times in `file`.
-type Edit = { file: string, from: string, to: string, times: i32 }
+// One edit of the probe copy: every occurrence of `from` in `file` becomes `to`, and an anchor
+// with none fails the census, naming it: a claim path refactored away is re-anchored, not skipped.
+type Edit = { file: string, from: string, to: string }
 
 const FMISS_FN = lines(
   [
@@ -62,7 +63,6 @@ function edits(): Edit[] {
       file: ib,
       from: "  if claimBuildMinted(minted) { return false }\n",
       to: "  if claimBuildMinted(minted) { return fmiss(\"build minted a synthetic global\") }\n",
-      times: 2,
     },
     {
       file: ib,
@@ -73,31 +73,26 @@ function edits(): Edit[] {
           "  if repNodeGen() != gen { return fmiss(\"build minted a rep node\") }",
         ],
       ),
-      times: 2,
     },
     {
       file: ib,
       from: "  count(\"claim fell back: verifier\")\n",
       to: "  fmiss(\"verifier\")\n",
-      times: 1,
     },
     {
       file: ib,
       from: "    count(\"claim fell back: \" + why)\n    return false\n",
       to: "    return fmiss(\"lower: \" + why)\n",
-      times: 2,
     },
     {
       file: ib,
       from: "\nfunction claimBuildMinted(",
       to: FMISS_FN + "\nfunction claimBuildMinted(",
-      times: 1,
     },
     {
       file: es,
       from: "  irClaimStart,\n",
       to: "  irClaimStart,\n  irProbeRow,\n",
-      times: 1,
     },
     {
       file: es,
@@ -111,43 +106,36 @@ function edits(): Edit[] {
         ],
       )
         + "    // Binds the writer at `bodyExpr`",
-      times: 1,
     },
     {
       file: es,
-      from: "  if own && irClaimThunk(fe, out) { return 0 }\n",
-      to: "  if own && irClaimThunk(fe, out) { return 0 }\n  irProbeRow(\"legacy module: closure thunk\")\n",
-      times: 1,
+      from: "  if irClaimThunk(fe, out) { return 0 }\n",
+      to: "  if irClaimThunk(fe, out) { return 0 }\n  irProbeRow(\"legacy module: closure thunk\")\n",
     },
     {
       file: es,
       from: "  if irClaimEqHelp(si, out) { return 0 }\n",
       to: "  if irClaimEqHelp(si, out) { return 0 }\n  irProbeRow(\"legacy module: structural eq helper\")\n",
-      times: 1,
     },
     {
       file: es,
       from: "        rc = emitConstFoldValue(",
       to: "        irProbeRow(\"legacy module: const cell folded value\")\n        rc = emitConstFoldValue(",
-      times: 1,
     },
     {
       file: es,
       from: "      if !constCellClaimed(gi) {\n        rc = emitUnionBoxOwed(",
       to: "      if !constCellClaimed(gi) {\n        irProbeRow(\"legacy module: const cell union box\")\n        rc = emitUnionBoxOwed(",
-      times: 1,
     },
     {
       file: es,
       from: "    } else if gAliasFe >= 0 {\n      rc = emitClosureValueCore(",
       to: "    } else if gAliasFe >= 0 {\n      irProbeRow(\"legacy module: const cell generic alias\")\n      rc = emitClosureValueCore(",
-      times: 1,
     },
     {
       file: es,
       from: "    } else if !constCellClaimed(gi) {\n      rc = emitExpr(",
       to: "    } else if !constCellClaimed(gi) {\n      irProbeRow(\"legacy module: const cell plain\")\n      rc = emitExpr(",
-      times: 1,
     },
   ]
 }
@@ -186,18 +174,22 @@ function readOr(path: string): string {
 function buildProbe(root: string, seed: string, vl: string): string {
   const cp = spawn("cp", ["-r", "compiler", root + "/probe"])
   if cp.code != 0 { die("ir-only-census: cannot copy compiler/\n\{cp.err}", 2) }
-  for e in edits() {
+  let sites = 0
+  const es = edits()
+  for e in es {
     const p = root + "/probe/" + e.file
     const text = readOr(p)
     const n = occurrences(text, e.from)
-    if n != e.times {
+    if n == 0 {
       die(
-        "ir-only-census: a probe anchor in \{e.file} occurs \{n} times, not \{e.times}:\n\{e.from}",
+        "ir-only-census: a probe anchor no longer occurs in \{e.file}; re-anchor it on the claim path as it now reads:\n\{e.from}",
         2,
       )
     }
+    sites = sites + n
     writeText(p, replaceEvery(text, e.from, e.to))
   }
+  print("ir-only-census: probe edits \{es.length} anchors at \{sites} sites")
   const out = root + "/probe.wasm"
   const b = spawn(
     vl,
