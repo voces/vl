@@ -5207,6 +5207,9 @@ function cboxNoInitMsg(nm: string) {
 // (an earlier statement, or the initializer itself). A literal `const` folds.
 function cboxLateLets(body: i32, dlets: i32[]): i32[] {
   const out: i32[] = []
+  // The first arena position each name is read at in the frame, taken once on first need.
+  const firstRead: {[string]: i32} = Map()
+  let firstReadTaken = false
   for d in dlets {
     const ld = nodeAt(d)
     if (
@@ -5222,11 +5225,13 @@ function cboxLateLets(body: i32, dlets: i32[]): i32[] {
     while ci >= 0 && !late {
       const f = if ci < cboxCapFn.length { cboxCapFn[ci] } else { -1 }
       const fd = if f >= 0 { nodeAt(f) } else { null }
-      if (
-        fd is FuncDecl
-        && (f < d || fd.fnName != "" && cboxNamedBefore(body, fd.fnName, d))
-      ) {
-        late = true
+      if fd is FuncDecl && f < d { late = true }
+      if !late && fd is FuncDecl && fd.fnName != "" {
+        if !firstReadTaken {
+          cboxFirstReads(body, firstRead)
+          firstReadTaken = true
+        }
+        if (firstRead[fd.fnName] ?? d) < d { late = true }
       }
       ci = cboxCapNext[ci]
     }
@@ -5241,15 +5246,12 @@ function cboxLitInit(ix: i32): boolean {
   return n is NumLit || n is StrLit || n is BoolLit
 }
 
-// Whether the subtree at `ix` reads `name` at an arena position below `lim`.
-function cboxNamedBefore(ix: i32, name: string, lim: i32): boolean {
-  if ix < 0 { return false }
+// Records in `out` the lowest arena position each name is read at in the subtree at `ix`.
+function cboxFirstReads(ix: i32, out: {[string]: i32}) {
+  if ix < 0 { return }
   const n = nodeAt(ix)
-  if n is Ident && ix < lim && n.identName == name { return true }
-  for c in nodeChildren(ix) {
-    if cboxNamedBefore(c, name, lim) { return true }
-  }
-  return false
+  if n is Ident && ix < (out[n.identName] ?? ix + 1) { out[n.identName] = ix }
+  for c in nodeChildren(ix) { cboxFirstReads(c, out) }
 }
 
 // Splits late `let` `d`: its declaration moves to the head of its block, annotated and with no
