@@ -157,7 +157,9 @@ The parts:
   `refresh-compiler.sh` is byte-identical). `$VL_LATE_DEMANDS=1` prints the keys for one build.
   The same run ratchets **late tag rows** (`scripts/late-tags-baseline.txt`): a function set the
   tag decision after the elaboration changes that the baseline does not name fails; fix it, or
-  `--write-baseline` and name the set and its mechanism in the PR body.
+  `--write-baseline` and name the set and its mechanism in the PR body. "May only fall" means no
+  existing program gains a late row; a program that newly builds may add one, named, raising the
+  arch ratchet's `late-tag-rows` in the same PR (coordinator ruling, 2026-12-01).
 
 Why: [evidence](docs/internals/working-rules-evidence.md#gates).
 
