@@ -482,6 +482,14 @@ let cliPresetFromDir: i32[] = []
 // the root's whole contribution to the report, 1 = this instance checks it itself.
 let cliPoolStatus: i32[] = []
 let cliPoolPayload: string[] = []
+// Each shown diagnostic of the run, in report order: the key a repeat is known by (canonical
+// file, position, severity, message), its severity, whether it gates, and its line's index in
+// `cliOut` (or `cliJsonItems` under `--json`), -1 when not displayed. An imported module's
+// diagnostic is reported once however many checked roots reach it (`cliRepDedupe`).
+let cliRepKey: string[] = []
+let cliRepSev: string[] = []
+let cliRepGate: i32[] = []
+let cliRepIx: i32[] = []
 // When this instance checks every root itself, the walk index of each root in the queue
 // order it checks them in, and per checked root the report lengths it started at.
 let cliSelfPerm: i32[] = []
@@ -633,6 +641,10 @@ export function cliArgReset() {
   cliOut = []
   cliOutIdx = 0
   cliJsonItems = []
+  cliRepKey = []
+  cliRepSev = []
+  cliRepGate = []
+  cliRepIx = []
   cliJsonOut = ""
   cliBatchOut = []
   cliBatchIdx = 0
@@ -1661,6 +1673,8 @@ function cliCheckCurFileRest() {
     if scope == "prefixed" { prefOut = true }
     mi = mi + 1
   }
+  const repOf: i32[] = []
+  for _d in dgSev { repOf.push(-1) }
   let gi = 0
   while gi < dgSev.length {
     // A withheld diagnostic counts nowhere — not in the tally, not in the gate: a
@@ -1669,9 +1683,11 @@ function cliCheckCurFileRest() {
     const shownAt = cliSevRank(dgSev[gi]) >= disp
     match why {
       "shown" => {
-        if cliSevRank(dgSev[gi]) >= thr { cliGating = cliGating + 1 }
+        const gates = cliSevRank(dgSev[gi]) >= thr
+        if gates { cliGating = cliGating + 1 }
         if dgSev[gi] == "error" { cliErrors = cliErrors + 1 }
         if dgSev[gi] == "warning" { cliWarnings = cliWarnings + 1 }
+        repOf[gi] = cliRepNote(gi, gates)
       }
       "std" => {
         if shownAt { stdOut = true }
@@ -1698,6 +1714,10 @@ function cliCheckCurFileRest() {
   cliStableSort(order)
   let os = 0
   while os < order.length {
+    const ri = repOf[order[os]]
+    if ri >= 0 {
+      cliRepIx[ri] = if cliJson != 0 { cliJsonItems.length } else { cliOut.length }
+    }
     if cliJson != 0 { cliJsonItems.push(cliFmtJson(order[os])) }
     else if cliConcise != 0 { cliOut.push(cliFmtConcise(order[os])) }
     else { cliOut.push(cliFmtPretty(order[os])) }
@@ -2101,10 +2121,60 @@ function cliHiddenNote(text: string) {
   return 0
 }
 
+// Records shown diagnostic `d` (gating when `gates`) for `cliRepDedupe`; its index there.
+function cliRepNote(d: i32, gates: boolean): i32 {
+  cliRepKey.push(
+    cliPathKey(cliDiagFile(d))
+      + ":"
+      + i32ToStr(dgLine[d])
+      + ":"
+      + i32ToStr(dgCol[d])
+      + ":"
+      + dgSev[d]
+      + ":"
+      + dgMsg[d],
+  )
+  cliRepSev.push(dgSev[d])
+  cliRepGate.push(if gates { 1 } else { 0 })
+  cliRepIx.push(-1)
+  return cliRepKey.length - 1
+}
+
+// Drops every repeat of a diagnostic the run already reported (an imported module's, reached
+// from several roots), its line and its counts, so the summary counts what is listed.
+function cliRepDedupe() {
+  const seen: {[string]: boolean} = Map()
+  const drop: {[i32]: boolean} = Map()
+  let i = 0
+  while i < cliRepKey.length {
+    const k = cliRepKey[i]
+    if seen.has(k) {
+      if cliRepSev[i] == "error" { cliErrors = cliErrors - 1 }
+      if cliRepSev[i] == "warning" { cliWarnings = cliWarnings - 1 }
+      cliGating = cliGating - cliRepGate[i]
+      if cliRepIx[i] >= 0 { drop[cliRepIx[i]] = true }
+    } else {
+      seen[k] = true
+    }
+    i = i + 1
+  }
+  if drop.length == 0 { return 0 }
+  const xs = if cliJson != 0 { cliJsonItems } else { cliOut }
+  const kept: string[] = []
+  let j = 0
+  while j < xs.length {
+    if !drop.has(j) { kept.push(xs[j]) }
+    j = j + 1
+  }
+  if cliJson != 0 { cliJsonItems = kept } else { cliOut = kept }
+  return 0
+}
+
 // The aggregate summary line, once every file is checked. A single-file target keeps
 // the per-stage note (`(type error)`) tooling greps for; a directory run aggregates
 // across files and omits it.
 function cliFinishSummary() {
+  cliRepDedupe()
   // `--fix`: note how many safe fixes this run applied, of which kinds and over how many
   // rounds, ahead of the check report. A declined edit is one verify-and-revert threw
   // away because the rewritten file stopped building (D1091).
@@ -2459,6 +2529,7 @@ function cliCheckWorkerBegin() {
     cliGating,
     cliStdUnlinted,
     cliPrefUnlinted,
+    cliRepKey.length,
   ]
   return cliStartFile()
 }
@@ -2517,6 +2588,18 @@ function cliPwPayload() {
   cliPwList(buf, cliJsonItems, cliPwBase[1])
   cliPwList(buf, cliBatchOut, cliPwBase[2])
   cliPwList(buf, cliPwNotes, 0)
+  const rb = cliPwBase[8]
+  cliPwInt(buf, cliRepKey.length - rb)
+  let ri = rb
+  while ri < cliRepKey.length {
+    cliPwStr(buf, cliRepKey[ri])
+    cliPwStr(buf, cliRepSev[ri])
+    cliPwInt(buf, cliRepGate[ri])
+    // Relative to the root's first line, which the parent re-bases on its own report.
+    const lb = if cliJson != 0 { cliPwBase[1] } else { cliPwBase[0] }
+    cliPwInt(buf, if cliRepIx[ri] < 0 { -1 } else { cliRepIx[ri] - lb })
+    ri = ri + 1
+  }
   return fromCodePoints(buf)
 }
 function cliPwInt(buf: i32[], n: i32) {
@@ -2582,6 +2665,7 @@ function cliPoolApply(f: i32) {
   cliGating = cliGating + cliPpInt()
   cliStdUnlinted = cliStdUnlinted + cliPpInt()
   cliPrefUnlinted = cliPrefUnlinted + cliPpInt()
+  const lineBase = if cliJson != 0 { cliJsonItems.length } else { cliOut.length }
   let n = cliPpInt()
   while n > 0 {
     cliOut.push(cliPpStr())
@@ -2605,6 +2689,15 @@ function cliPoolApply(f: i32) {
     const col = cliDigits(cliPpStr())
     budgetNote(code, rel, line, col, cliPpStr())
     n = n - 5
+  }
+  n = cliPpInt()
+  while n > 0 {
+    cliRepKey.push(cliPpStr())
+    cliRepSev.push(cliPpStr())
+    cliRepGate.push(cliPpInt())
+    const at = cliPpInt()
+    cliRepIx.push(if at < 0 { -1 } else { lineBase + at })
+    n = n - 1
   }
   cliPpSrc = ""
   return 0
