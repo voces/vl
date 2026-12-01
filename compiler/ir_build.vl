@@ -5707,7 +5707,7 @@ function unionIfArm(
     return body
   }
   // A call that never returns enters the box as itself (`emitUnionBoxOwed`): no box, no store.
-  if callIsNever(unwrapParen(tv)) {
+  if callNeverHere(unwrapParen(tv)) {
     stmtNode(body, tv, NO_SIBS, -1)
     if ibMiss == "" && !irBodyLeaves(ib, body) && !endsPath(body) {
       irBMiss("union if never arm")
@@ -5869,7 +5869,7 @@ function refIfArm(
   const tv = ifArmValueExpr(blockIx)
   // A call that never returns is the arm's statement: legacy writes it and no store into the out.
   // Its lowering ends in `unreachable` (`callEndsNever`), whatever node holds it.
-  if tv >= 0 && callIsNever(unwrapParen(tv)) {
+  if tv >= 0 && callNeverHere(unwrapParen(tv)) {
     stmtNode(body, tv, NO_SIBS, -1)
     return body
   }
@@ -6066,9 +6066,9 @@ function letIfSinkBody(blockIx: i32, v: i32, vr: i32, uty: i32): i32[] {
   armPrelude(body, blockIx)
   if ibMiss != "" { return body }
   // A call that never returns is the arm's statement: legacy writes it and no store after it.
-  if callIsNever(unwrapParen(tv)) {
+  if callNeverHere(unwrapParen(tv)) {
     stmtNode(body, tv, NO_SIBS, -1)
-    if ibMiss == "" && !irBodyLeaves(ib, body) {
+    if ibMiss == "" && !irBodyLeaves(ib, body) && !endsPath(body) {
       skip("declaration if never arm")
     }
     return body
@@ -6148,9 +6148,9 @@ function letIfArmBody(blockIx: i32, v: i32, vr: i32, uty: i32): i32[] {
   armPrelude(body, blockIx)
   if ibMiss != "" { return body }
   // A call that never returns is the arm's statement: legacy writes it and no store after it.
-  if callIsNever(unwrapParen(tv)) {
+  if callNeverHere(unwrapParen(tv)) {
     stmtNode(body, tv, NO_SIBS, -1)
-    if ibMiss == "" && !irBodyLeaves(ib, body) {
+    if ibMiss == "" && !irBodyLeaves(ib, body) && !endsPath(body) {
       skip("declaration if never arm")
     }
     return body
@@ -6210,9 +6210,11 @@ function ifArmAt(blockIx: i32, t: i32, rep: i32, ty: i32): i32[] {
   }
   // A call that never returns leaves no value for the out: legacy writes it, and its `end` is
   // stack-polymorphic.
-  if tv >= 0 && callIsNever(unwrapParen(tv)) {
+  if tv >= 0 && callNeverHere(unwrapParen(tv)) {
     stmtNode(body, tv, NO_SIBS, -1)
-    if ibMiss == "" && !irBodyLeaves(ib, body) { irBMiss("never arm") }
+    if ibMiss == "" && !irBodyLeaves(ib, body) && !endsPath(body) {
+      irBMiss("never arm")
+    }
     return body
   }
   const v0 = deliver(body, tv, rep, ty)
@@ -8167,7 +8169,7 @@ function deadCallAfter(b: i32[], args: i32[], nv: i32, ix: i32): Rhs {
   const r = callRhs(b, an, ai)
   if ibMiss != "" { return missRhs(ibMiss) }
   irBNode(b, { efRhs: r }, -1, ibNoValue, ai)
-  const d: Rhs = { dnAt: ix, dnPad: callEndsNever(ix) }
+  const d: Rhs = { dnAt: ix, dnPad: callEndsNeverHere(ix) }
   return d
 }
 
@@ -8271,7 +8273,7 @@ function callRhs(b: i32[], c: Call, ix: i32): Rhs {
   }
   // A call through a binding this instance types `null`, which no closure route takes, is the
   // dead branch legacy's `emitCallCoreUserFn` writes as `unreachable` (D3197).
-  if nullBindingCall(ix) { return { dnAt: ix, dnPad: callEndsNever(ix) } }
+  if nullBindingCall(ix) { return { dnAt: ix, dnPad: callEndsNeverHere(ix) } }
   // A binding holding a lambda-lifted function is a direct call of it; any other, a closure's.
   const lf = if d >= 0 && (nodeAt(d) is LetDecl || nodeAt(d) is Param) { cloLiftCalleeOf(c.callFn, ibFnIx) } else { -1 }
   // A `const` bound to a lambda that captures nothing holds no other function: its call is the
@@ -8739,7 +8741,7 @@ function directCallAt(b: i32[], c: Call, ix: i32, pos: i32): Rhs {
   const r: Rhs = {
     caCallee: pos,
     caArgs: args,
-    caNever: callEndsNever(ix),
+    caNever: callEndsNeverHere(ix),
     caEnv: env,
     caCaps: caps,
     caWb: wb,
@@ -9088,7 +9090,7 @@ function capturedCallRhs(b: i32[], c: Call, ix: i32, pos: i32): Rhs {
     crArgs: args,
     crVoid: isVoid,
     crDrop: !isVoid,
-    crNever: callEndsNever(ix),
+    crNever: callEndsNeverHere(ix),
     crHead: false,
   }
   return r
@@ -9429,7 +9431,7 @@ function closureCallAt(b: i32[], c: Call, ix: i32, key: string, f: Opnd): Rhs {
     crArgs: args,
     crVoid: sigKeyRetIsVoid(key),
     crDrop: closureCallDrops(c, ix),
-    crNever: callEndsNever(ix),
+    crNever: callEndsNeverHere(ix),
     crHead: staged,
   }
   return r
@@ -9454,24 +9456,6 @@ function closureHeadStage(b: i32[], at: i32, f: Opnd, ix: i32): Opnd {
   if ibMiss != "" || one.length != 1 { return irBMiss("call_ref head") }
   insertAt(b, at, one[0])
   return h
-}
-
-// Call statement `n`'s right-hand side as legacy's statement ladder writes it: a closure call
-// through a member or expression callee goes to `emitCallRef`, not `emitCall`, so no
-// `unreachable` follows it even when it never returns.
-function stmtCallRefNever(rhs: Rhs, n: Call): Rhs {
-  if !(rhs is RCallRef) || !rhs.crNever || n.callFn < 0 { return rhs }
-  if nodeAt(n.callFn) is Ident { return rhs }
-  const r: Rhs = {
-    crFn: rhs.crFn,
-    crSig: rhs.crSig,
-    crArgs: rhs.crArgs,
-    crVoid: rhs.crVoid,
-    crDrop: rhs.crDrop,
-    crNever: false,
-    crHead: rhs.crHead,
-  }
-  return r
 }
 
 // Whether closure call `c` at `ix`, as a statement, drops its value: a named callee as legacy's
@@ -10226,7 +10210,7 @@ function hostCallRhs(b: i32[], c: Call, ix: i32): Rhs {
     chImport: pl.hpImport,
     chArgs: args,
     chVoid: pl.hpVoid,
-    chNever: callEndsNever(ix),
+    chNever: callEndsNeverHere(ix),
   }
   return r
 }
@@ -10250,7 +10234,7 @@ function logCallRhs(b: i32[], c: Call, ix: i32): Rhs {
     chImport: gMemLogIdx,
     chArgs: args,
     chVoid: true,
-    chNever: callEndsNever(ix),
+    chNever: callEndsNeverHere(ix),
   }
   return r
 }
@@ -10590,7 +10574,7 @@ function methodRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
     // A call through a field no function reaches is `unreachable` (`emitNullCalleeCall`), padded
     // with a second where the call is typed `never` (`callEndsNever`).
     if callCalleeDead(ix, c, ibFnIx) {
-      return { dnAt: ix, dnPad: callEndsNever(ix) }
+      return { dnAt: ix, dnPad: callEndsNeverHere(ix) }
     }
     callSplitRefuse(c, ix)
     return missRhs("method " + m.memProp)
@@ -10875,7 +10859,7 @@ function trapCallRhs(b: i32[], c: Call, ix: i32): Rhs {
     if ibMiss != "" { return missRhs(ibMiss) }
     if why != "" { return missRhs(why) }
   }
-  const r: Rhs = { dnAt: ix, dnPad: callEndsNever(ix) }
+  const r: Rhs = { dnAt: ix, dnPad: callEndsNeverHere(ix) }
   return r
 }
 
@@ -12257,7 +12241,7 @@ export function strPartAt(b: i32[], p: i32): Opnd {
   }
   const u = unwrapParen(p)
   const c = if u >= 0 && u < P.nodes.length { nodeAt(u) } else { null }
-  if !(c is Call) || !callEndsNever(u) || repPrim(exprRepOf(u)) == "str" {
+  if !(c is Call) || !callEndsNeverHere(u) || repPrim(exprRepOf(u)) == "str" {
     return irBExpr(b, p)
   }
   const r = callRhs(b, c, u)
@@ -12387,7 +12371,7 @@ function deliver(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
     const u = unwrapParen(ix)
     return irBLetTempTy(
       b,
-      { dnAt: u, dnPad: callEndsNever(u) },
+      { dnAt: u, dnPad: callEndsNeverHere(u) },
       u,
       dst,
       TY_NEVER,
@@ -16170,7 +16154,7 @@ function endsPath(b: i32[]): boolean {
 // wider number `rep` legacy widens the call's dead `i32` value into out `t`, and so does the IR.
 function coalNeverDefault(nb: i32[], dIx: i32, rep: i32, t: i32): boolean {
   const d = unwrapParen(dIx)
-  if d < 0 || !callIsNever(d) { return false }
+  if d < 0 || !callNeverHere(d) { return false }
   if numKindOf(rep) >= 3 {
     const v = irBExpr(nb, dIx)
     if ibMiss != "" { return true }
@@ -21507,7 +21491,7 @@ function stmtNode(b: i32[], ix: i32, sibs: i32[], pos: i32) {
     // dead and bare.
     const rx = unwrapParen(n.retArg)
     const rt = if rx >= 0 && rx < P.nodes.length { nodeAt(rx) } else { null }
-    if rt is Call && callIsNever(rx) {
+    if rt is Call && callNeverHere(rx) {
       stmtNode(b, rx, NO_SIBS, -1)
       if ibMiss != "" { return 0 }
       if b.length == 0 || !irNodeEndsPath(ib.irNodes[b[b.length - 1]]) {
@@ -21616,7 +21600,7 @@ function stmtNode(b: i32[], ix: i32, sibs: i32[], pos: i32) {
       irBNode(b, { dpV: v }, -1, ibNoValue, ix)
       return 0
     }
-    irBNode(b, { efRhs: stmtCallRefNever(rhs, n) }, -1, ibNoValue, ix)
+    irBNode(b, { efRhs: rhs }, -1, ibNoValue, ix)
     return 0
   }
   // A discarded value legacy does not write: a bare function name or an inert literal.
@@ -21925,7 +21909,7 @@ function tailArm(blockIx: i32): i32[] {
     if (
       ibMiss == ""
       && !irBodyLeaves(ib, body)
-      && !callIsNever(unwrapParen(last))
+      && !callNeverHere(unwrapParen(last))
     ) {
       skip("tail arm")
     }
@@ -21934,12 +21918,12 @@ function tailArm(blockIx: i32): i32[] {
   // An arm value legacy writes as a statement (`tailArmStmtIsValue`), such as a call that never
   // returns, goes through `emitStmt`, which banks no row of its own. A never call's lowering ends
   // in `unreachable` (`callEndsNever`), so the arm leaves though its last node is the call.
-  if !tailArmStmtIsValue(last, ibFnIx) {
+  if !tailArmStmtIsValue(last, ibFnIx) || callNeverHere(unwrapParen(last)) {
     stmtNode(body, last, stmts, stmts.length - 1)
     if (
       ibMiss == ""
       && !irBodyLeaves(ib, body)
-      && !callIsNever(unwrapParen(last))
+      && !callNeverHere(unwrapParen(last))
     ) {
       skip("tail arm")
     }
@@ -23911,4 +23895,31 @@ function armTempsOnly(b: i32[], at: i32, v: Opnd): boolean {
     i = i + 1
   }
   return lastDst == v.ov
+}
+
+// Whether call `ix` never returns here: the checker's mark, or an optional call's guarded arm
+// whose return this instance reads as `never`, which the checker cannot mark because its `?.`
+// returns on a null receiver.
+function callNeverHere(ix: i32): boolean {
+  return callIsNever(ix) || optArmNever(ix)
+}
+
+// `callEndsNever`, or an optional call's guarded arm that never returns here.
+function callEndsNeverHere(ix: i32): boolean {
+  return callEndsNever(ix) || optArmNever(ix)
+}
+
+// Whether call `ix` is an optional call's guarded arm, its callee minted by the `?.` desugar (a
+// clone's through its template), whose type this instance reads as `never`.
+function optArmNever(ix: i32): boolean {
+  const c = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
+  if !(c is Call) || c.callFn < 0 { return false }
+  const f = c.callFn
+  if (
+    optCallCalleeOfMember(f) < 0
+    && optCallCalleeOfMember(nodeSrc[f] ?? -1) < 0
+  ) {
+    return false
+  }
+  return nodeTyAt(ix, ibFnIx) == TY_NEVER
 }
