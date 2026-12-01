@@ -581,6 +581,105 @@ jobs:
           done
           exit "$rc"
 
+  # Every capability-matrix template (scripts/capability-probes/matrix/) graded on the head seed in
+  # eight shards, split by a stable hash of the template path, four templates at a time
+  # (scripts/capability-matrix-shard.vl; testing-strategy.md, "Matrix templates"). A red cell must
+  # be held in scripts/capability-probes/matrix-holdouts/; a shard gates only once that directory
+  # exists. Each shard uploads its red cells as holdout files, so one dispatch on master seeds it.
+  matrix:
+    needs: [plan, seed]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+
+      - uses: actions/download-artifact@v5
+        with:
+          name: sweep-side-head
+
+      - name: Matrix shard ${{ matrix.shard }}/8
+        run: |
+          mkdir -p sides/head scripts/vl-host/target/release build
+          tar -I zstd -xf side.tar.zst -C sides/head --strip-components=1
+          cp sides/head/vl scripts/vl-host/target/release/vl
+          cp sides/head/vl-compiler.wasm build/
+          n=${{ matrix.shard }}
+          if [ ! -f scripts/capability-matrix-shard.vl ]; then
+            printf 'shard %s/8\ntemplates 0\ngraded 0\nno shard tool at this head\n' "$n" > "matrix-summary-$n.txt"
+            cat "matrix-summary-$n.txt"
+            exit 0
+          fi
+          set +e
+          VL_STD="$PWD/sides/head/std" scripts/vl-host/target/release/vl run scripts/capability-matrix-shard.vl -- \
+            --shard "$n/8" --jobs 4 --std "$PWD/sides/head/std" --work "$RUNNER_TEMP/matrix" \
+            --summary "matrix-summary-$n.txt" --emit-holdouts matrix-holdouts > shard.txt 2>&1
+          rc=$?
+          set -e
+          tail -c 200000 shard.txt
+          { echo "## Matrix shard $n/8 (exit $rc)"; echo; echo '```'; tail -c 60000 shard.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: matrix-summary-${{ matrix.shard }}
+          path: matrix-summary-${{ matrix.shard }}.txt
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: matrix-holdouts-${{ matrix.shard }}
+          path: matrix-holdouts/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # Every shard ran and graded its share: eight summaries, whose template counts sum to the head's
+  # template count, and no shard failed.
+  matrix-gate:
+    needs: [plan, matrix]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: matrix-summary-*
+          merge-multiple: true
+
+      - name: Every shard ran
+        run: |
+          total=0; graded=0; n=0
+          for k in 1 2 3 4 5 6 7 8; do
+            f="matrix-summary-$k.txt"
+            if [ ! -f "$f" ]; then echo "matrix shard $k/8 reported no summary"; exit 1; fi
+            n=$((n + 1))
+            total=$((total + $(awk '$1 == "templates" { print $2 }' "$f")))
+            graded=$((graded + $(awk '$1 == "graded" { print $2 }' "$f")))
+            tail -n 1 "$f"
+          done
+          want=0
+          if [ -f scripts/capability-matrix-shard.vl ]; then
+            want=$(find scripts/capability-probes/matrix -maxdepth 1 -name '*.matrix.vl' | wc -l)
+          fi
+          line="matrix: $n of 8 shards ran, $total of $want templates assigned, $graded graded, shard jobs $SHARDS"
+          echo "$line"
+          echo "## $line" >> "$GITHUB_STEP_SUMMARY"
+          [ "$total" = "$want" ] && [ "$SHARDS" = success ]
+        env:
+          SHARDS: ${{ needs.matrix.result }}
+
   # The elaboration's drain order (docs/internals/drain-order-design.md): the head compiler built
   # with `ELAB_SETTLE_REVERSED`, graded against the head itself over the cases and the distilled
   # corpus. It reports each behaviour difference and is not part of `sweep-gate`: the movers
@@ -661,7 +760,7 @@ jobs:
           exit "$rc"
 
   sweep-gate:
-    needs: [diff, census, shared-instance, staging-matrix, fnrep-shadow]
+    needs: [diff, census, shared-instance, staging-matrix, fnrep-shadow, matrix-gate]
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -672,8 +771,8 @@ jobs:
             echo "sweep-gate: no \`sweep\` label on PR #$PR, nothing to wait for"
             exit 0
           fi
-          echo "sweep-gate: \`sweep\` label on PR #$PR, diff $DIFF, census $CENSUS, shared-instance $SHARED, staging-matrix $STAGING, fnrep-shadow $FNREP"
-          [ "$DIFF" = success ] && [ "$CENSUS" = success ] && [ "$SHARED" = success ] && [ "$STAGING" = success ] && [ "$FNREP" = success ]
+          echo "sweep-gate: \`sweep\` label on PR #$PR, diff $DIFF, census $CENSUS, shared-instance $SHARED, staging-matrix $STAGING, fnrep-shadow $FNREP, matrix $MATRIX"
+          [ "$DIFF" = success ] && [ "$CENSUS" = success ] && [ "$SHARED" = success ] && [ "$STAGING" = success ] && [ "$FNREP" = success ] && [ "$MATRIX" = success ]
         env:
           LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'sweep') }}
           DIFF: ${{ needs.diff.result }}
@@ -681,4 +780,5 @@ jobs:
           SHARED: ${{ needs.shared-instance.result }}
           STAGING: ${{ needs.staging-matrix.result }}
           FNREP: ${{ needs.fnrep-shadow.result }}
+          MATRIX: ${{ needs.matrix-gate.result }}
           PR: ${{ github.event.pull_request.number }}
