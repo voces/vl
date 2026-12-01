@@ -1,0 +1,223 @@
+# PERF review, 2026-12 — strings, records, maps, JSON, measured
+
+Measured 2026-12-01 on master `c6d9dee93` … `46c378e02`, wasmtime 49.0.5 through `vl-host`, a
+4-vCPU Xeon at 2.1 GHz. Every row is **guest fuel** (`$VL_FUEL=1`, the gating measure), **wall** (best
+of 3, engine startup subtracted) or an **allocation census** (`scripts/alloc-census.ts`), and says which.
+Engine columns run the same `vl build` module: V8 through `bench/v8-run.ts`, JavaScriptCore through
+`vl run --engine=bun` (Bun 1.4.4). Ranking is by measured gain × reach; a candidate whose measured
+ceiling is under 1.5× on its own workload is parked.
+
+It supersedes the string, number-printing, JSON and map sections of `perf-landscape.md` and
+`perf-program.md` (each now carries a staleness header naming what moved).
+
+## 0. Ranking
+
+| # | lever | measured gain | reach | state |
+| --- | --- | --- | --- | --- |
+| 1 | std off code points (Q1–Q5) | 3.4–19× on the affected calls | every std string producer | **landed** (#11403, #11405, #11409, #11410) |
+| 2 | no box for a union-parameter call (§1.3 d) | −2 of 4 allocations per `toString`; 66 → 52 ns | every union-parameter function; 8.1M boxes in the self-compile | routed to COV-IS (compiler-only) |
+| 3 | `join`/`repeat`/`padFill` on bytes (Q4) | `join` is 9.6× the fuel of `+=` for the same text | `std:str` | next quick win |
+| 4 | f64 digits straight into bytes | 162k `i32[]` digit lists per 10k-value run of `f64-format` | every fraction printed | next quick win |
+| 5 | a fresh string as one object (§1.4 e) | −3.4 ns per fresh string, +0.5 ns per byte read, +1.7 ns per length or hash read: a net loss | every string op | **recommend no**; owner rules |
+| 6 | engine allocation / codegen (§5) | wasmtime is 2× V8 on the same module | every program | not a host-config lever |
+| 7 | lists: the self-compile's 80% (§6) | 122.4M headers + 70.4M backings in the self-compile | every list producer | own lane, after union and string items |
+| 8 | map walk without the copy (§3) | +0.006% self-compile; one O(n) copy per loop entry | 144 compiler loops, 152 case loops | low rank, assigned |
+
+## 1. Strings: what is exposed versus what is represented
+
+The representation is already right: UTF-8 bytes behind a header with a cached hash, O(1) slices
+(`strings-design.md`, Stage 2c and Step 3). What lagged was the **exposure std used**: `std:fmt`,
+`std:json`, `std:utf8` and most of `std:str` built an `i32[]` of code points and called
+`fromCodePoints`, paying an allocation per element and a transcode at the end.
+
+### 1.1 Landed this lane
+
+| PR | change | fuel | wall (wasmtime) |
+| --- | --- | --- | --- |
+| #11403 Q1 | whole f64 below 2^53 → the integer printer | `f64-format` −44.9% | 2M whole `toString`: 3,968 → 206 ms |
+| #11405 Q2 | `decodeUtf8` validates in place, copies once | `utf8-decode` −73% | 1,807 → 538 ms (node 717) |
+| #11409 Q3 | `toJson` renders bytes | `json-render` −16% (strings −61%, objects −62%) | |
+| #11410 Q5 | exact fast path for ≤15-digit fractions; layout in bytes | `f64-format` −82%; `json-render` 76.5M → 20.4M (−73%) | 2M fractions: 4,257 → 841 ms (node 227) |
+
+Each was proved by a differential sweep against the previous `std` or against node `String(x)`:
+400,000 values for Q5, 55,570 decode lines for Q2, 6,012 render lines for Q3.
+
+### 1.2 Why `toString` is still behind JS
+
+`toString(i32)`, 10M calls, per call. The stage programs are user-code copies of `renderI64`, each
+printing the same total.
+
+| stage | wall ns | fuel | allocations |
+| --- | --- | --- | --- |
+| digit loop (i64 `rem`/`div`, bounds-checked store) | 19.5 | 231 | 0 |
+| string creation (`__str_from_bytes__`: header + backing + copy) | ~32 | ~54 | 2 |
+| union parameter (`self: i32 \| i64 \| boolean \| f64` boxes the argument, then `is`-dispatches) | ~14 | ~18 | 2 |
+| **total** | **66** | **303** | **4** |
+
+A whole f64 adds ~13 ns of checks before the integer printer (79 ns, 4 allocations).
+
+The same module on three engines (ns per call):
+
+| probe | wasmtime | V8 | JSC (Bun) |
+| --- | --- | --- | --- |
+| `struct.new`, 3 fields | 14.8 | 5.8 | 18 |
+| 6-byte string from bytes | 32 | 13.7 | 41 |
+| digit loop, no allocation | 20.8 | 11.5 | 50 |
+| `toString(i32)` | 65 | 31.7 | 97 |
+| `toString(whole f64)` | 73 | 36 | 95 |
+| native `String(i)` | — | 29 (node) | 49 (bun) |
+
+**The answer:** VL's own `toString(i32)` runs at node's `String(i)` speed on V8. On wasmtime it is 2×
+slower because the engine is (§5), and on every engine it pays four allocations where JS pays about
+one. On this box Bun's native `String(i)` costs 49 ns, not the 8.4 ns #11283 measured on the
+reporter's machine, so ratios here are against same-box native columns.
+
+Three candidates were priced and parked:
+- **(a) Write digits straight into the string's backing.** There is no intermediate allocation to
+  remove (the digit buffer is a reused module-level `u8[20]`); it saves a 6-byte copy, ≤ 2 ns.
+- **(b) Two digits per division via a 200-byte pair table.** Slower: 221 vs 203 ms digits-only,
+  because the table reads are bounds-checked. A reciprocal multiply instead of `/10` gives 208 vs
+  203: Cranelift already reduces the constant divide.
+- **(c) Count the digits first, then allocate exactly.** There is no buffer allocation to resize.
+
+### 1.3 (d) No box for a union-parameter call — routed
+
+A call whose argument's static type is one arm of a union parameter calls that arm's instance and
+passes the value unboxed. The ceiling, measured as the same render called directly, is 66 → 52 ns
+and 4 → 2 allocations. The self-compile makes 4.04M union boxes and 4.04M value boxes (3.3% of its
+241.6M allocations). It is a compiler change with no std API change (coordinator ruling), in COV-IS's
+union-runtime lane. Acceptance includes the code-size delta, since an instance per arm can grow a
+module.
+
+### 1.4 (e) A fresh string as one object — for the owner
+
+Today a string built from bytes is two objects: a header `{backing, start, len, hash}` and the
+`(array i8)` backing. A slice is a header over a shared backing, which is what makes `slice` O(1)
+(Stage 2b). Fusing a fresh string into one object saves one allocation per fresh string.
+
+What it would buy, by allocation census:
+
+| population | fresh string backings | all allocations | share |
+| --- | --- | --- | --- |
+| self-compile (`alloc-census.ts --self`) | 7,507,031 | 241,614,764 | 3.1% |
+| all 52 benches at their ratchet sizes | 435,738 | 4,346,828 | 10.0% |
+| `strings/int-format` | 300,001 | 1,200,002 | 25% |
+| `collections/map-string` | 60,001 | 180,087 | 33% |
+
+At wasmtime's ~13 ns per object that is ≤ 98 ms of the self-compile and up to a quarter of a
+string-producing loop's allocations.
+
+What it costs: WasmGC cannot put a variable-length byte array inline in a struct, so "one object"
+makes the string type a union of a bare `(array i8)` (fresh, whole) and the view header (sliced),
+and every string operation tests which it holds. A bare array has no field for the cached hash
+either; the prototype keeps it in the array's first four bytes.
+
+Measured on a hand-written WebAssembly prototype of both representations, the same operation mix
+on each (`bench/findings/string-one-object/{two-objects,one-object}.wat`, assembled with `wasm-as --enable-gc --enable-reference-types --enable-bulk-memory` and run by `vl run`, best of 5, startup removed; each workload timed with the other two loops set to one iteration):
+
+| workload | today: header + backing | one object | per operation |
+| --- | --- | --- | --- |
+| create a 6-byte string, read its length (10M) | 290 ms | 256 ms | −3.4 ns per fresh string |
+| read bytes of a string (128M reads) | 320 ms | 386 ms | +0.5 ns per byte read (+20%) |
+| read length and hash on a fresh/slice mix (20M) | 66 ms | 135 ms | +3.5 ns per pair (2×) |
+
+V8 agrees in direction (−3 ns per fresh string, +13% per byte read, +1.8 ns per pair). The saved
+allocation is worth 3.4 ns, not a whole object's 13, because the backing and the copy remain; every
+read of every string pays the test. A 6-byte string read once and measured once already loses
+about 1.3 ns net, and strings are read far more often than they are made.
+
+**Recommendation: keep the two-object representation; (e) is a measured net loss.** The allocation
+it targets is better removed where a string is not needed at all, as the digit buffer and the byte
+writers (§1.1) do.
+
+**The exposure question, as options with measured costs:**
+1. **Builder.** `s = s + piece` is already linear and fast in a function and at module scope (200k
+   pieces: 20.1M fuel, 11–12 ms, the same in both). The loop accumulator (D6) covers it. `join` over
+   the same pieces costs 193.5M fuel (9.6×) only because `std:str` still builds code points, and Q4
+   fixes that. **No new surface type is needed for building.** Recommend: optimisation only; no
+   ruling needed.
+2. **`s[i]` as a byte, `.length` as bytes.** Both are O(1) on the representation and cost nothing.
+   The APIs that cost are the code-point ones std used internally (`fromCodePoints`, `for cp in s`
+   over a whole string); after Q1–Q5 the remaining users are `std:str` (Q4), `std:utf16`,
+   `std:base64`, and `std:json`'s parser (its escape path and `ptrSeg`). **No exposed API costs what the representation could otherwise win.** No ruling
+   needed.
+3. **(e) one-object fresh strings.** Measured above as a net loss. Recommend no change; the owner
+   rules (coordinator to put it with this table).
+
+## 2. Lists of records (#11303)
+
+Twenty rounds of: push 10k records `{ id, score: f64, name }`, `std:array` sort by score then id,
+sum the scores. Identical output on every engine.
+
+| engine | wall |
+| --- | --- |
+| wasmtime (VL) | 69 ms |
+| V8 (VL module) | ~33 ms after startup |
+| node (JS) | 116 ms |
+
+Fuel is 269.8M, of which the sort is 257M (the same program without the sort is 12.7M). The census
+counts 200,000 records, 40 list headers and 520 backings: pushing grows the backing geometrically and
+allocates no per-element box. **No gap to JS on this box**; #11303's 1.9× against Bun is not
+reproduced here. Parked; the comparator-inlining note (−O3 at 1.2×) stays in #11303.
+
+## 3. Maps
+
+- **Copy-before-walk (#11206, D18114).** A `for` over `m.keys()`/`m.values()` copies the list before
+  walking it. Bisected on fixpoint seeds as the whole +1.2% on `map-i32`/`map-string`/`set-ops` (the
+  ratchet took it in #11409). The same-input self-compile costs +0.006% fuel
+  (119,043,857,323 → 119,051,174,832); the compiler has 144 such loops, the cases 152. The fix —
+  walk directly when the write-effect summaries prove the body cannot write that map — is assigned
+  but ranks low: it matters only to programs looping over large maps.
+- **`f64` keys (#11302)** are a capability refusal, not a cost. Ruled (coordinator, 2026-12-01; the
+  owner may overrule): keys compare by SameValueZero, as JS `Map` does — every NaN is one key and −0
+  is the key +0. Recorded in `DECISIONS.md` with the implementing PR.
+- The bench sweep (11-29) has `map-string` at 1.30× and `set-ops` at 1.58× deno; the census shows
+  each `map-string` round allocates its keys as fresh strings (60k of 180k allocations), so (e)
+  and (d) reach it.
+
+## 4. JSON
+
+`json-render` at the ratchet size: 91.1M on master before Q3 → 20.4M after Q3+Q5. The remaining
+render cost is `numText`'s `fastDigits` digit list (item 4 of §0) and the `Json` union tests.
+`parseJson` and the tree walk (#11294) are not re-measured here; the parse reads bytes already, and
+the walk's cost is a string-key map lookup per field plus union narrowing (§3, §1.3).
+
+## 5. Engines
+
+The same module runs about twice as fast on V8 as on wasmtime 49, including an allocation-free
+arithmetic loop (11.5 vs 20.8 ns). From wasmtime's source (`func_environ/gc/copying.rs`),
+`Collector::Auto` resolves to the copying collector, which bump-allocates **inline**. The host is
+already on the fast path: auto ≈ tracing (148/152 ms on the record probe), against 606 ms for the
+libcall-based reference counter. Measured with a scratch host behind environment overrides,
+none of these moves any probe beyond noise:
+- `gc_heap_may_move(false)`;
+- a 4 or 8 GiB `gc_heap_reservation`;
+- a 32 MiB guard;
+- no growth reservation;
+- `VL_ISA=x86-64-v3`;
+- a 1 GiB initial heap (0 collections against 2).
+
+The 2× is Cranelift's codegen and wasmtime's allocation sequence. **It is not a `vl-host` config
+lever.** On the VL side the lever is the number of objects per operation — §1.3 and §1.4 — which
+every engine charges for.
+
+## 6. Lists — the self-compile's allocation load
+
+The self-compile's census is dominated by lists, not strings: 122,406,343 list headers and
+70,427,552 list backings of 241,614,764 allocations (80%), against 12.9M string headers and 7.5M
+string backings. A list is two objects, like a string: a header `{backing, length}` and an array
+backing that `push` grows geometrically. The census also shows more headers than backings (52M
+headers share or never fill a backing), which points at empty and short-lived lists.
+
+| population | list headers | list backings | all allocations |
+| --- | --- | --- | --- |
+| self-compile | 122,406,343 | 70,427,552 | 241,614,764 |
+| all 52 benches | 247,797 | 281,536 | 4,346,828 |
+| `strings/f64-format` | 162,079 | 185,061 | 441,141 |
+
+Ranked candidate, not yet measured: find which list sites the self-compile allocates most
+(`alloc-census.ts --self --sites`), and price per site an empty list that shares one static empty
+backing; a list built to a known final length allocating its backing once; and short-lived scratch
+lists hoisted to reused module buffers (as `renderI64`'s `digitBuf` is). `f64-format`'s 162k lists are
+`fastDigits`'s digit list, item 4 of §0. This section gets its own lane once the union and string
+items land (coordinator, 2026-12-01).

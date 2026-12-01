@@ -509,17 +509,70 @@ function shortestDigits(x: f64): DecDigits {
   return { d: digits, n: k }
 }
 
+// The powers of ten a double holds exactly.
+const P10: f64[] = [
+  1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0, 10000000.0,
+  100000000.0, 1000000000.0, 10000000000.0, 100000000000.0, 1000000000000.0,
+  10000000000000.0, 100000000000000.0, 1000000000000000.0, 10000000000000000.0,
+  100000000000000000.0, 1000000000000000000.0, 10000000000000000000.0,
+  100000000000000000000.0, 1000000000000000000000.0, 10000000000000000000000.0,
+]
+
+// `shortestDigits` for an `x` whose shortest form has at most 15 digits, or null.
+// Each candidate is `x` scaled by an exact power of ten and rounded, then accepted only
+// if one exact operation turns it back into `x`; below 16 digits at most one candidate
+// of a length can round-trip, so the first length that does is the shortest.
+function fastDigits(x: f64): DecDigits | null {
+  const be = ((f64bits(x) >>> 52) & 2047) as! i32
+  let n10 = (floor(((be - 1023) as! f64) * 0.3010299956639812)) as! i32
+  let p = 1
+  while p <= 15 {
+    let s = p - 1 - n10
+    if s < -22 || s > 22 { return null }
+    let y = if s >= 0 { x * P10[s] } else { x / P10[0 - s] }
+    // The exponent estimate can be one off either way; re-aim once each way.
+    if y >= P10[p] {
+      n10 = n10 + 1
+      s = s - 1
+      if s < -22 { return null }
+      y = if s >= 0 { x * P10[s] } else { x / P10[0 - s] }
+    } else if y < P10[p - 1] {
+      n10 = n10 - 1
+      s = s + 1
+      if s > 22 { return null }
+      y = if s >= 0 { x * P10[s] } else { x / P10[0 - s] }
+    }
+    const dv = floor(y + 0.5)
+    const back = if s >= 0 { dv / P10[s] } else { dv * P10[0 - s] }
+    if back == x {
+      const dd = dv as! i64
+      let len = 1
+      while len < 17 && dd >= (P10[len] as! i64) { len = len + 1 }
+      const digits: i32[] = []
+      let i = len - 1
+      while i >= 0 {
+        digits.push(((dd / (P10[i] as! i64)) % 10) as! i32)
+        i = i - 1
+      }
+      while digits.length > 1 && digits[digits.length - 1] == 0 { digits.pop() }
+      return { d: digits, n: len - s }
+    }
+    p = p + 1
+  }
+  return null
+}
+
 // The four-way layout of ECMA-262 `Number::toString` over a digit list and its
 // exponent: the digits then trailing zeros, a radix point inside them, a
 // leading `"0."` run, or exponential form with an always-signed exponent. The
 // specials belong to `renderF64`.
 function layoutDec(d: i32[], n: i32): string {
   const k = d.length
-  const buf: i32[] = []
+  const buf: u8[] = []
   if k <= n && n <= 21 {
     let i = 0
     while i < k {
-      buf.push(48 + d[i])
+      buf.push((48 + d[i]) as! u8)
       i = i + 1
     }
     let z = 0
@@ -527,20 +580,20 @@ function layoutDec(d: i32[], n: i32): string {
       buf.push(48)
       z = z + 1
     }
-    return fromCodePoints(buf)
+    return __str_from_bytes__(buf, 0, buf.length)
   }
   if n > 0 && n <= 21 {
     let i = 0
     while i < n {
-      buf.push(48 + d[i])
+      buf.push((48 + d[i]) as! u8)
       i = i + 1
     }
     buf.push(46)
     while i < k {
-      buf.push(48 + d[i])
+      buf.push((48 + d[i]) as! u8)
       i = i + 1
     }
-    return fromCodePoints(buf)
+    return __str_from_bytes__(buf, 0, buf.length)
   }
   if n > -6 && n <= 0 {
     buf.push(48)
@@ -552,27 +605,27 @@ function layoutDec(d: i32[], n: i32): string {
     }
     let i = 0
     while i < k {
-      buf.push(48 + d[i])
+      buf.push((48 + d[i]) as! u8)
       i = i + 1
     }
-    return fromCodePoints(buf)
+    return __str_from_bytes__(buf, 0, buf.length)
   }
-  buf.push(48 + d[0])
+  buf.push((48 + d[0]) as! u8)
   if k > 1 {
     buf.push(46)
     let i = 1
     while i < k {
-      buf.push(48 + d[i])
+      buf.push((48 + d[i]) as! u8)
       i = i + 1
     }
   }
   const ex = n - 1
   if ex >= 0 {
     const up: i64 = ex
-    return fromCodePoints(buf) + "e+" + renderI64(up)
+    return __str_from_bytes__(buf, 0, buf.length) + "e+" + renderI64(up)
   }
   const down: i64 = 0 - ex
-  return fromCodePoints(buf) + "e-" + renderI64(down)
+  return __str_from_bytes__(buf, 0, buf.length) + "e-" + renderI64(down)
 }
 
 // `toString`'s f64 arm. The sign is read off the BIT PATTERN, because `-0.0 <
@@ -593,7 +646,8 @@ function renderF64(x: f64): string {
   // A whole value below 2^53 has its exact digits as its shortest text.
   const ax = abs(x)
   if ax < 9007199254740992.0 && floor(ax) == ax { return renderI64(x as! i64) }
-  const dd = shortestDigits(ax)
+  const fd = fastDigits(ax)
+  const dd = if fd != null { fd } else { shortestDigits(ax) }
   const body = layoutDec(dd.d, dd.n)
   if bits < 0 { return "-" + body }
   return body

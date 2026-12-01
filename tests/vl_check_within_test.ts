@@ -251,9 +251,8 @@ const BUILT_LIB = (body: string) =>
   "  print(xj.f ?? 0)\n  print([kk][0].f)\n}\n";
 const BUILT_MAIN = 'import { jj } from "./lib"\ntype II = { f: i32 }\njj()\n';
 
-// The fresh guard, the asks guard and the outside guard (its two undo reasons; its repeat-refusal
-// reason went with the Set/map union refusal, D2673) have no mask witness: no graph found shows a
-// served answer that differs once they are dropped, so they are defensive.
+// The fresh guard and the asks guard have no mask witness: no graph found shows a served answer
+// that differs once they are dropped, so they are defensive.
 // The ambient guard's arena half is witnessed only beside a dropped literal filter.
 // The twin, called-generic and narrowed ambient keys carry must-serve and must-decline controls.
 const CASES: Case[] = [
@@ -957,14 +956,14 @@ const CASES: Case[] = [
     want: "served",
   },
   {
-    name: "an adoption an outside error undoes declines the target",
+    name: "an adoption an outside error undoes is served: the re-check restores G's own facts",
     graph: {
       "main.vl": 'import { g } from "./mid"\nconst s: string = g()\nprint(s)\n',
       "mid.vl": "type B = { r: i32 | null }\nconst q = { r: 7 }\nconst d: B | string = q\n" +
         "export function g(): i32 { return q.r ?? 0 }\n",
     },
     target: "mid.vl",
-    want: "dirty",
+    want: "served",
   },
   {
     name: "a deep-is site in a clean G beside an error outside it is served: the rewrite's pass adds nothing",
