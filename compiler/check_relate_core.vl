@@ -995,6 +995,8 @@ export function constrainEmpty(srcTy: i32, dstTy: i32) {
 let ceHeldNames: string[] = []
 let ceHeldAt = -1
 let ceHeldNest = false
+// Whether the argument is a map nothing stores into, whose open value is held too.
+let ceHeldMap = false
 
 // Each held pin: the call, the type parameter, and the open row whose element stands for it.
 export let ceHeldCall: i32[] = []
@@ -1002,11 +1004,18 @@ export let ceHeldName: string[] = []
 export let ceHeldRow: i32[] = []
 
 // Holds type parameters `names` of call `call` open until the next call; `[]` releases them.
-// With `nest`, a binding's list of such lists is held at its inner list too.
-export function constrainEmptyHold(names: string[], call: i32, nest: boolean) {
+// With `nest`, a binding's list of such lists is held at its inner list too; with `map`, an
+// unwritten map's open value is held as a list's element is.
+export function constrainEmptyHold(
+  names: string[],
+  call: i32,
+  nest: boolean,
+  map: boolean,
+) {
   ceHeldNames = names
   ceHeldAt = call
   ceHeldNest = nest
+  ceHeldMap = map
   return 0
 }
 
@@ -1025,19 +1034,21 @@ function ceHeldIn(el: i32): boolean {
   return false
 }
 
-// Records open list `row`, whose element is held type parameter `el`, for the call. A binding's
-// list of such lists pins `row` to an open inner list, held in turn (D16760); any other shape
-// holding the parameter is pinned to that shape.
+// Records open list or map `row`, whose element or value is held type parameter `el`, for the
+// call. A binding's list of such lists pins `row` to an open inner list, held in turn (D16760); any
+// other shape holding the parameter is pinned to that shape.
 function ceHeldPin(row: i32, el: i32, depth: i32) {
   const r = tyAt(row)
-  if !(r is TyArray) || el < 0 { return 0 }
+  if el < 0 { return 0 }
   const e = tyAt(el)
-  if e is TyVar {
+  if e is TyVar && (r is TyArray || r is TyMap) {
     ceHeldCall.push(ceHeldAt)
     ceHeldName.push(e.tvName)
     ceHeldRow.push(row)
     return 0
   }
+  if r is TyMap { return tyPinVal(r, el) }
+  if !(r is TyArray) { return 0 }
   if ceHeldNest && e is TyArray && !tyElemOpen(e) && depth < 8 {
     const inner = mkArrayTy(-1)
     tyPinElem(r, inner)
@@ -1120,7 +1131,11 @@ function constrainEmptyD(srcTy: i32, dstTy: i32, depth: i32) {
           }
           if tyKeyOpen(s) { tyPinKey(s, tyKeyOf(d)) }
           if tyValOpen(s) {
-            tyPinVal(s, tyValOf(d))
+            if ceHeldMap && ceHeldIn(tyValOf(d)) {
+              ceHeldPin(srcTy, tyValOf(d), 0)
+            } else {
+              tyPinVal(s, tyValOf(d))
+            }
           } else {
             constrainEmptyD(tyValOf(s), tyValOf(d), depth - 1)
           }
@@ -13591,6 +13606,7 @@ export function checkRelateCoreStateReset() {
   bgWidenTys = []
   ceHeldAt = -1
   ceHeldCall = []
+  ceHeldMap = false
   ceHeldName = []
   ceHeldNames = []
   ceHeldNest = false
