@@ -245,7 +245,7 @@ export function setFnrepShadow(k: i32) {
 
 // Places by key, and the union-find over them: a place is a node, a root is a class. A class's
 // pointee (`ufPtee`, -1 for none) is its cell content's place (plan §2, Steensgaard).
-let placeKey: {[string]: i32} = Map()
+let placeKey: {[i64]: i32} = Map()
 // Directed edges beside the classes: a value at place `eFrom[i]` reaches place `eTo[i]` (a move,
 // or both ways for an alias). `lost` reads what reaches a place along them (plan §5, stage (e)).
 let eFrom: i32[] = []
@@ -267,7 +267,7 @@ let placeTy: i32[] = []
 let unitsWalked = 0
 let startsWalked = 0
 let holdsFnMemo: {[i32]: boolean} = Map()
-let repPairDone: {[string]: boolean} = Map()
+let repPairDone: {[i64]: boolean} = Map()
 // What the walk records for the fixpoint: function creations, calls through a value, direct calls
 // (to check their arity against the callee's parameters), calls a binding devirtualized, and
 // places handed to the host.
@@ -399,14 +399,12 @@ function noteShape(p: i32, r: i32, ty: i32) {
 }
 
 // The place for `key`, interned as its own class the first time it is asked for.
-function placeOf(key: string): i32 {
+function placeOf(key: i64): i32 {
   const got = placeKey[key] ?? -1
   if got >= 0 { return got }
   const p = newPlace()
   placeKey[key] = p
-  let sp = 0
-  while sp < key.length && key[sp] != ' ' { sp = sp + 1 }
-  if p >= 0 && p < placeKind.length { placeKind[p] = key.slice(0, sp) }
+  if p >= 0 && p < placeKind.length { placeKind[p] = keyTag(key) }
   return p
 }
 
@@ -559,7 +557,7 @@ function kidOf(c: i32, k: string): i32 {
 
 // The slot of container place `c` named `k`, or, with no container place, the rep-keyed slot
 // `key` (counted: a flow through it may miss another container's).
-function kidPlace(c: i32, k: string, key: string): i32 {
+function kidPlace(c: i32, k: string, key: i64): i32 {
   if c >= 0 { return kidOf(c, k) }
   unkeyed("container access with no place")
   return placeOf(key)
@@ -576,7 +574,7 @@ function readKid(
   dP: i32,
   c: i32,
   k: string,
-  key: string,
+  key: i64,
   r: i32,
   ty: i32,
 ) {
@@ -591,7 +589,7 @@ function readKid(
 function writeKid(
   c: i32,
   k: string,
-  key: string,
+  key: i64,
   r: i32,
   ty: i32,
   fnPos: i32,
@@ -640,7 +638,7 @@ function leafRep(r: i32): boolean {
 // The place for `key` holding a value at rep `r` and type `ty` (-1 unknown), or -1 where that
 // value is no place. A tagged id's rep is a bare `i32`, so the type, or a move's other side
 // being a place (`otherP`), decides.
-function slot(key: string, r: i32, ty: i32, otherP: i32): i32 {
+function slot(key: i64, r: i32, ty: i32, otherP: i32): i32 {
   if isContainer(r) && !isHeap(r) { return -1 }
   if !(isHeap(r) || leafRep(r) || otherP >= 0 || holdsFn(ty)) { return -1 }
   const p = placeOf(key)
@@ -649,9 +647,30 @@ function slot(key: string, r: i32, ty: i32, otherP: i32): i32 {
   return p
 }
 
-function keyN(tag: string, a: i32): string { return tag + " " + i32ToStr(a) }
+// A place key: its kind letter and two operands packed into one i64, each operand offset by `KEY_OFF`.
+const KEY_TAGS = "abcdefghijklmnopqrstuvwxyz"
+const KEY_SPAN = 268435456
+const KEY_OFF = 134217728
 
-function keyNN(tag: string, a: i32, b: i32): string {
+function keyN(tag: string, a: i32): i64 { return keyNN(tag, a, 0) }
+
+function keyNN(tag: string, a: i32, b: i32): i64 {
+  const span = KEY_SPAN as i64
+  const t = KEY_TAGS.indexOf(tag) as i64
+  return (t * span + ((a + KEY_OFF) as i64)) * span + ((b + KEY_OFF) as i64)
+}
+
+// The kind letter of place key `key`.
+function keyTag(key: i64): string {
+  const span = KEY_SPAN as i64
+  const t = (key / span / span) as% i32
+  return if t >= 0 && t < KEY_TAGS.length { KEY_TAGS.slice(t, t + 1) } else { "?" }
+}
+
+// String keys, for the tables that are not places.
+function skeyN(tag: string, a: i32): string { return tag + " " + i32ToStr(a) }
+
+function skeyNN(tag: string, a: i32, b: i32): string {
   return tag + " " + i32ToStr(a) + " " + i32ToStr(b)
 }
 
@@ -703,7 +722,7 @@ function joinReps(a0: i32, b0: i32) {
   return 0
 }
 
-function kidJoin(ka: string, kb: string, ra: i32, rb: i32) {
+function kidJoin(ka: i64, kb: i64, ra: i32, rb: i32) {
   if leafRep(ra) && leafRep(rb) {
     alias(placeOf(ka), placeOf(kb))
   } else {
@@ -733,7 +752,7 @@ function flow(dRep: i32, dP: i32, sRep: i32, sP: i32) {
   return 0
 }
 
-function varKey(fnPos: i32, v: i32): string { return keyNN("v", fnPos, v) }
+function varKey(fnPos: i32, v: i32): i64 { return keyNN("v", fnPos, v) }
 
 // The place of variable `v` of unit `f` at `fnPos`, or -1: a variable is a place when its type
 // holds a function and its rep is no container.
@@ -832,13 +851,13 @@ function armsOf(b: RBox, lists: boolean): i32[] {
 }
 
 // A read of slot `key` (rep `r`, type `ty`) into `dRep`/`dP`.
-function readSlot(dRep: i32, dP: i32, key: string, r: i32, ty: i32) {
+function readSlot(dRep: i32, dP: i32, key: i64, r: i32, ty: i32) {
   return flow(dRep, dP, r, slot(key, r, ty, dP))
 }
 
 // A write of operand `o` into slot `key` (rep `r`, type `ty`); an immediate landing in a function
 // slot is a tagged id's creation.
-function writeSlot(key: string, r: i32, ty: i32, fnPos: i32, f: IrFn, o: Opnd) {
+function writeSlot(key: i64, r: i32, ty: i32, fnPos: i32, f: IrFn, o: Opnd) {
   const sP = opPlace(fnPos, f, o)
   const p = slot(key, r, ty, sP)
   flow(r, p, opRep(f, o), sP)
@@ -1201,7 +1220,7 @@ function creation(dP: i32, decl: i32, capturing: boolean) {
     return 0
   }
   crPlace.push(dP)
-  crMember.push(keyN("n", decl))
+  crMember.push(skeyN("n", decl))
   crDecl.push(decl)
   crCapturing.push(capturing)
   crSlot.push(-1)
@@ -2092,7 +2111,7 @@ function closeOverMembers(): i32[] {
     let v = 0
     while v < vcPlace.length {
       for c2 in byRoot[find(vcPlace[v])] ?? [] {
-        const k = keyNN("w", v, crDecl[c2]) + " " + i32ToStr(crSlot[c2])
+        const k = skeyNN("w", v, crDecl[c2]) + " " + i32ToStr(crSlot[c2])
         if !(done[k] ?? false) {
           done[k] = true
           grew = true
