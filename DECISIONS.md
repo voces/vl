@@ -13967,3 +13967,39 @@ tests/cases, the distilled cells and named: 1 lifted of 23 conflict-set shapes),
 reserved slot per object of the reserving arm, falls in that one program.
 
 **Ruled by** the coordinator on lane COV-IS's D18089 mechanism report. The owner may overrule.
+
+## A call whose function returns a held un-annotated binding adopts that binding at the destination, as a direct read does (coordinator ruling, 2026-12-01) — D16954
+
+**The rule.** A delivery of `mk()`, where `mk` returns a held un-annotated list binding `ks`, builds
+`ks` at the destination, exactly as delivering `ks` itself does. The binding's type follows: a
+later `const n: i32 = ks[0].x` is refused once `ks` holds `{x: f64}` records. A spread of the call
+is a spread of the binding (`recSpreadRead`). Two or more calls of the holding function adopt it
+only where every call lands directly at the destination's storage (`recSitesAllQueuedAt`), so
+every call reads the one build. Annotated holders, and calls landing at different widths, an
+un-annotated call keeping its own width among them, stay refused by design: a record is shared,
+not copied, so one list cannot serve two storages.
+
+**Why.** The adoption already serves a direct read and a single call. A record view (reads that
+convert) or a converting copy would fork records that a holder shares, so a later write through
+the holder would be lost. That is the silent wrong value this row was filed for. Adopting
+the holder keeps one build and one identity, and needs no new representation.
+
+**Ruled by** the coordinator on lane I8-PREP's D16954 ablation. The owner may overrule.
+
+## A readonly view over a list of lists is a composition of views, built to any depth (coordinator ruling, 2026-12-01) — D16950
+
+**The rule.** A view pair is defined recursively. `view(S[] → D[])` converts each element by a
+scalar pair (the three that exist: `i32→i64`, `i32→f64`, `f32→f64`) or by a view pair, and its types
+are interned per (source, destination) pair on demand. Depth falls out of the recursion, with no
+depth-specific code and no depth refusal. A refusal stays only where the leaf pair has no scalar
+conversion, and it names that pair as a contract. An inner view is minted per read and not
+cached. `==` on lists is structural (T4.3), so identity is unobservable, and a cache would be
+ambient state keyed by a reference. The three scalar pairs fold into the recursion as its leaves,
+leaving one path.
+
+**Why.** A copy is sound only where no inner list can be written afterwards, and a nested source
+held by a binding or a parameter can be. A view reads through its source, so a later write shows.
+Hard-coding a pair per depth would grow without bound and refuse depth 3 for no contract.
+`plumb-shape-cost` decides whether minting per read needs revisiting.
+
+**Ruled by** the coordinator on lane I8-PREP's D16950 ablation. The owner may overrule.
