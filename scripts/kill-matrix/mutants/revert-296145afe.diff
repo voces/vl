@@ -1,0 +1,201 @@
+diff --git a/compiler/ir_build.vl b/compiler/ir_build.vl
+index c1662a8c3..18d81ae49 100644
+--- a/compiler/ir_build.vl
++++ b/compiler/ir_build.vl
+@@ -11021,9 +11021,10 @@ function mapSetValue(
+   return v
+ }
+ 
+-// A map store's receiver and key `leads` staged below a statement the key (`stageLeadBelow`) or the
+-// value writes. A global receiver is its read as a temp, whose producer the lowering checks, so no
+-// spill may replace it; a nullable map's recovery would land above the statement. False on a miss.
++// For a map store whose value from `vAt` holds a valued `if`: the receiver and key `leads` staged
++// below it at their starts. A global receiver is its read, at the store's own recovery, as a temp
++// (the lowering checks that producer); a nullable map's recovery tail would land above the `if`.
++// False after a named miss.
+ function mapSetStageLeads(
+   b: i32[],
+   recv: i32,
+@@ -11040,17 +11041,17 @@ function mapSetStageLeads(
+   // legacy reads at their use are staged below it, as below a valued `if`.
+   const store = storeFrom(b, vAt)
+   const stagingCoal = coalBoxFrom(b, vAt, true)
+-  const valHolds = (valuedIfFrom(b, vAt) || stagingCoal || store)
+-    && !inPlaceUnstagedFrom(b, vAt)
+-  // A key holding a statement has the receiver staged below it, by the one lead rule.
+-  const keyHolds = ifBelowLeadHas(b, keyAt, vAt)
+-  if !valHolds && !keyHolds { return !ifBelowLead(b, keyAt, why) }
++  if (
++    !valuedIfFrom(b, vAt) && !stagingCoal && !store
++    || inPlaceUnstagedFrom(b, vAt)
++  ) {
++    return !ifBelowLead(b, keyAt, why)
++  }
+   if exprNullableMap(recv, ibFnIx) {
+     irBMiss("map store nullable receiver below a short-circuit")
+     return false
+   }
+   const starts: i32[] = [recvAt, keyAt]
+-  let valAt = vAt
+   if g >= 0 {
+     const rep = irGlobalRepOf(ib, g)
+     if rep < 0 {
+@@ -11067,28 +11068,14 @@ function mapSetStageLeads(
+     if ibMiss != "" || one.length != 1 { return false }
+     insertAt(b, recvAt, one[0])
+     starts[1] = starts[1] + 1
+-    valAt = valAt + 1
+   }
+-  if keyHolds {
+-    const n0 = b.length
+-    const lead: Opnd[] = [leads[0]]
+-    if !stageLeadBelow(b, starts[0], starts[1], lead, recv, why) {
+-      return false
+-    }
+-    leads[0] = lead[0]
+-    starts[1] = starts[1] + b.length - n0
+-    valAt = valAt + b.length - n0
+-  }
+-  if !valHolds { return ibMiss == "" }
++  // The value starts one node later past an inserted global read.
++  const valAt = if g >= 0 { vAt + 1 } else { vAt }
+   if !irBStageLeads(b, valAt, starts, leads, [recv, key]) {
+     if ibMiss == "" { ifBelowLead(b, valAt, why) }
+     return false
+   }
+-  // A stage holds below a valued `if` or a store; an in-place `??` or a receiver stage it does not.
+-  if coalBoxFrom(b, valAt, false) || receiverStageFrom(b, valAt) {
+-    return ibMiss == "" && !ifBelowLeadOf(b, valAt, why, leads)
+-  }
+-  return ibMiss == ""
++  return ibMiss == "" && !ifBelowLeadOf(b, valAt, why, leads)
+ }
+ 
+ // A `.pop()` at a value position over any list legacy pops (`popAnyPlanOf`): its receiver, then
+@@ -11485,18 +11472,14 @@ function pushManyRhs(b: i32[], m: Member, ix: i32): Rhs {
+   // A union-box run at any box row is the receiver's list as it stands.
+   const lr = if irBOpRep(l) != irBOpRep(v) && retagsAsStands(irBOpRep(l), irBOpRep(v), lit) { repTemp(b, { rgV: l }, lit, irBOpRep(v)) } else { l }
+   if irBOpRep(lr) != irBOpRep(v) { return missRhs("push many run rep") }
+-  // A statement in the receiver itself has nothing below it; one the run writes has the receiver
+-  // staged below it, by the one lead rule.
+-  const why = "push many short-circuit operand"
+-  const lead: Opnd[] = [v]
++  // The receiver is staged before the run, so a valued `if` the run writes would sit above it.
+   if (
+-    ifBelowLeadIn(b, at, xAt, why)
+-    || ifBelowLeadHas(b, xAt, b.length)
+-      && !stageLeadBelow(b, at, xAt, lead, m.memObj, why)
++    valuedIfFrom(b, xAt)
++    || ifBelowLead(b, at, "push many short-circuit operand")
+   ) {
+-    return missRhs(if ibMiss != "" { ibMiss } else { why })
++    return missRhs("push many short-circuit operand")
+   }
+-  const r: Rhs = { pmV: lead[0], pmL: lr, pmAt: ix }
++  const r: Rhs = { pmV: v, pmL: lr, pmAt: ix }
+   return r
+ }
+ 
+@@ -11516,7 +11499,9 @@ function pushStage(
+   let i = at
+   while ibMiss == "" && i < xAt {
+     const n = ib.irNodes[b[i]]
+-    if n is SCoalBox || n is SArmSite { irBMiss("push short-circuit receiver") }
++    if n is SIf && n.siOut >= 0 || n is SCoalBox || n is SArmSite {
++      irBMiss("push short-circuit receiver")
++    }
+     i = i + 1
+   }
+   if (
+@@ -11622,28 +11607,12 @@ function closureEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
+   ) {
+     return irBMiss("function compare recovered operand")
+   }
+-  const lAt = b.length
+-  const l0 = irBExpr(b, n.binLeft)
+-  if ibMiss != "" { return l0 }
++  const l = irBExpr(b, n.binLeft)
++  if ibMiss != "" { return l }
+   const at = b.length
+   const r = irBExpr(b, n.binRight)
+   if ibMiss != "" { return r }
+-  // A right operand holding a statement has the left staged below it, by the one lead rule.
+-  const lead: Opnd[] = [l0]
+-  if (
+-    ifBelowLeadHas(b, at, b.length)
+-    && !stageLeadBelow(
+-      b,
+-      lAt,
+-      at,
+-      lead,
+-      n.binLeft,
+-      "function compare right operand",
+-    )
+-  ) {
+-    return r
+-  }
+-  const l = lead[0]
++  if ifBelowLeadOf(b, at, "function compare right operand", [l]) { return r }
+   if (
+     !(repNodeAt(irBOpRep(l)) is RClosure)
+     || !(repNodeAt(irBOpRep(r)) is RClosure)
+@@ -11657,28 +11626,12 @@ function closureEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
+ // `emitExpr` builds it, the payload read and the compare the lowering's (`RIdentityEq`).
+ function identityEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
+   if repPrim(rep) != "bool" { return irBMiss("identity compare result rep") }
+-  const lAt = b.length
+-  const l0 = identityOperand(b, n.binLeft)
+-  if ibMiss != "" { return l0 }
++  const l = identityOperand(b, n.binLeft)
++  if ibMiss != "" { return l }
+   const at = b.length
+   const r = identityOperand(b, n.binRight)
+   if ibMiss != "" { return r }
+-  // A right operand holding a statement has the left staged below it, by the one lead rule.
+-  const lead: Opnd[] = [l0]
+-  if (
+-    ifBelowLeadHas(b, at, b.length)
+-    && !stageLeadBelow(
+-      b,
+-      lAt,
+-      at,
+-      lead,
+-      n.binLeft,
+-      "identity compare right operand",
+-    )
+-  ) {
+-    return r
+-  }
+-  const l = lead[0]
++  if ifBelowLeadOf(b, at, "identity compare right operand", [l]) { return r }
+   // An operand legacy reads by its box's payload must be the box; a read narrowed out of a
+   // union's storage is built at its member, which legacy does not push.
+   if (
+diff --git a/compiler/ir_lower_ref.vl b/compiler/ir_lower_ref.vl
+index 9af5315f8..33391b767 100644
+--- a/compiler/ir_lower_ref.vl
++++ b/compiler/ir_lower_ref.vl
+@@ -6,7 +6,7 @@ import { mfCallbackLocal } from "./emit_union_casts"
+ // `idxArmOf`); a bounds check lowers as nothing, fused into the read after it (rule 8). Scratch
+ // slots come from the shared lazy list frame, and a loop opens legacy's header hoists.
+ 
+-import { fbLocalGet, fbRefAsNonNull, fbStrLen } from "./emit_bytes"
++import { fbRefAsNonNull, fbStrLen } from "./emit_bytes"
+ import { memberLengthArmOf } from "./emit_plan_union"
+ import { unwrapParen } from "./emit_base"
+ import {
+@@ -342,14 +342,6 @@ function lowerPushMany(r: RListPushMany, want: boolean): i32 {
+   if recv < 0 { return irLMiss("push many node") }
+   const p = pushManyOpen(r.pmAt, fnIx)
+   if p == null { return -1 }
+-  // With a value staged below, the receiver and the run are both taken first, in order; the run
+-  // is set into its slot before the receiver's tail writes, and read back for the append.
+-  if stagedLive() {
+-    takeThenSpill([r.pmV, r.pmL], [p.pmSrcS])
+-    pushManyRecvTail(p, recv, fnIx)
+-    fbLocalGet(p.pmSrcS)
+-    return pushManyTail(p, want)
+-  }
+   irLOpnd(r.pmV)
+   pushManyRecvTail(p, recv, fnIx)
+   irLOpnd(r.pmL)
