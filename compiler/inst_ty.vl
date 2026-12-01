@@ -28,14 +28,10 @@ import { elabTyClosed } from "./check_elab_cap"
 import { tyHasTyVar } from "./tyquery"
 import {
   T,
-  TyArray,
   TyFunc,
-  TyMap,
-  TyNullable,
-  TyObj,
-  TyUnion,
   TyVar,
   tyAt as tyArenaAt,
+  tyChildrenOf,
   tyHasHole,
   tySame,
   tyToStr,
@@ -248,40 +244,30 @@ export function instTyOpenKind(ix: i32, inst: i32, tpl: i32): i32 {
   const t = tyAtElabRec(ix, inst)
   if t < 0 || !tyHasTyVar(t) { return INST_OPEN_OWN }
   const seen = [false, false, false]
-  instTyOpenWalk(t, tpl, 32, seen)
+  const visited: {[i32]: boolean} = Map()
+  instTyOpenWalk(t, tpl, visited, seen)
   if seen[INST_OPEN_OWN] { return INST_OPEN_OWN }
   return if seen[INST_OPEN_HOLE] { INST_OPEN_HOLE } else { INST_OPEN_FLOW }
 }
 
-// Marks in `seen` each kind of type variable `ty` holds; past `depth` it marks OWN, which keeps
-// the slot B1's.
-function instTyOpenWalk(ty: i32, tpl: i32, depth: i32, seen: boolean[]) {
-  if ty < 0 || ty >= T.tys.length { return 0 }
-  if depth <= 0 {
-    seen[INST_OPEN_OWN] = true
-    return 0
-  }
+// Marks in `seen` each kind of type variable `ty` holds, visiting each type once.
+function instTyOpenWalk(
+  ty: i32,
+  tpl: i32,
+  visited: {[i32]: boolean},
+  seen: boolean[],
+) {
+  if ty < 0 || ty >= T.tys.length || visited.has(ty) { return 0 }
+  visited.set(ty, true)
   const t = tyArenaAt(ty)
   if t is TyVar {
     const k = if t.tvBinder < 0 { INST_OPEN_HOLE } else if t.tvBinder == tpl { INST_OPEN_OWN } else { INST_OPEN_FLOW }
     seen[k] = true
-  } else if t is TyFunc {
-    for p in t.fnParamTypes { instTyOpenWalk(p, tpl, depth - 1, seen) }
-    instTyOpenWalk(t.fnRet, tpl, depth - 1, seen)
-  } else if t is TyArray {
-    instTyOpenWalk(t.aElem, tpl, depth - 1, seen)
-  } else if t is TyNullable {
-    instTyOpenWalk(t.nInner, tpl, depth - 1, seen)
-  } else if t is TyUnion {
-    for m in t.uMembers { instTyOpenWalk(m, tpl, depth - 1, seen) }
-  } else if t is TyObj {
-    for f in t.objFieldTypes { instTyOpenWalk(f, tpl, depth - 1, seen) }
-  } else if t is TyMap {
-    instTyOpenWalk(t.mKey, tpl, depth - 1, seen)
-    instTyOpenWalk(t.mVal, tpl, depth - 1, seen)
-  } else if tyHasTyVar(ty) {
-    seen[INST_OPEN_OWN] = true
+    return 0
   }
+  const kids: i32[] = []
+  tyChildrenOf(ty, kids)
+  for k in kids { instTyOpenWalk(k, tpl, visited, seen) }
   return 0
 }
 
@@ -331,26 +317,4 @@ function instSigSame(a: i32, b: i32): boolean {
     i = i + 1
   }
   return true
-}
-
-// Whether closed type `wide` holds type `t` as one member: a union with `t` among its members or
-// `t` made nullable. The header's `N | null` beside the clone's `N` (D2754's contract).
-export function instTyHolds(wide: i32, t: i32): boolean {
-  if (
-    wide < 0
-    || wide >= T.tys.length
-    || t < 0
-    || t >= T.tys.length
-    || tySame(wide, t)
-  ) {
-    return false
-  }
-  const w = tyArenaAt(wide)
-  if w is TyNullable { return tySame(w.nInner, t) }
-  if w is TyUnion {
-    for m in w.uMembers {
-      if tySame(m, t) { return true }
-    }
-  }
-  return false
 }
