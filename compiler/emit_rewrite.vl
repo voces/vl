@@ -167,6 +167,7 @@ import {
   arenaSetNode,
   binderNameAt,
   callSiteLocOf,
+  declNameTokOf,
   elseIfLink,
   externArityAt,
   externCount,
@@ -223,6 +224,8 @@ import {
 } from "./ast"
 import {
   drwDispatchOp,
+  initGuardDeclText,
+  initGuardReaderText,
   isTestsNull,
   monoAnnOpenTyNote,
   monoIsGenericDecl,
@@ -259,7 +262,7 @@ import {
   startStmts,
   uVariants,
 } from "./emit_state"
-import { capMemoNoteEdit } from "./emit_capture_frames"
+import { capMemoNoteEdit, nodeTyAt } from "./emit_capture_frames"
 import { fnLetReadTyOf, fnTagTyIsTagged } from "./check_elab_cap"
 import { exprIsClosure, fnIndexOf, readOfOpenBinding } from "./emit_classify"
 import { tyIsListUnion } from "./emit_join_records"
@@ -3729,6 +3732,17 @@ let cboxCapNext: i32[] = []
 let cboxCapOrd: i32[] = []
 let cboxCapLoop: i32[] = []
 let cboxCapArm: i32[] = []
+// The `let`s `cboxSplitLate` made cells unset until their initializer (D18164); each nested read
+// of one, by the reading function's name; the guard reads a write stands for.
+let cboxLateCells: {[i32]: i32} = Map()
+let cboxLateReader: {[i32]: string} = Map()
+let cboxLateWritten: {[i32]: i32} = Map()
+// The guard a nested function's write to a late cell owes before its statement, and that write.
+let cboxPendingGuard = -1
+let cboxPendingWrite = -1
+// The nested function declaration each capture is read in, beside `cboxCapOrd`.
+let cboxCapFn: i32[] = []
+let cboxFnIx = -1
 let cboxAsgHead: {[i32]: i32} = Map()
 let cboxAsgNext: i32[] = []
 let cboxAsgOrd: i32[] = []
@@ -3780,6 +3794,8 @@ function cboxFrameReset() {
   cboxCapOrd = []
   cboxCapLoop = []
   cboxCapArm = []
+  cboxCapFn = []
+  cboxFnIx = -1
   cboxAsgHead = Map()
   cboxAsgNext = []
   cboxAsgOrd = []
@@ -3823,6 +3839,7 @@ function cboxNoteCap(d: i32) {
   cboxCapOrd.push(cboxFnOrd)
   cboxCapLoop.push(cboxFnLoop)
   cboxCapArm.push(cboxFnArm)
+  cboxCapFn.push(cboxFnIx)
   return 0
 }
 
@@ -3995,6 +4012,7 @@ function cboxScan(ix: i32, depth: i32, dlets: i32[], alam: i32[]) {
         if cboxArgFloor >= 0 { cboxFnOrd = cboxArgFloor }
         cboxFnLoop = cboxLoopAt
         cboxFnArm = cboxArmAt
+        cboxFnIx = ix
       }
       return cboxScan(n.fnBody, depth + 1, dlets, alam)
     }
@@ -4715,12 +4733,22 @@ function cboxWalk(ix: i32, boxed: i32[]) {
     }
     Block => {
       const bs = n.blkStmts
+      const out: i32[] = []
       let i = 0
       while i < bs.length {
         if i < bs.length - 1 { cboxBareStmt = bs[i] }
-        bs[i] = cboxWalk(bs[i], boxed)
+        const w = cboxWalk(bs[i], boxed)
+        // A late cell's write by a nested function first traps if the cell is still unset.
+        if cboxPendingWrite >= 0 && cboxPendingWrite == unwrapParen(w) {
+          out.push(cboxPendingGuard)
+          cboxPendingWrite = -1
+          cboxPendingGuard = -1
+          plCacheBust()
+        }
+        out.push(w)
         i = i + 1
       }
+      n.blkStmts = out
       return ix
     }
     LetDecl => {
@@ -4864,7 +4892,7 @@ function cboxWalkIdent(ix: i32, n: Ident, boxed: i32[]): i32 {
       return cboxUnsetRead(
         rd,
         ix,
-        n.identName,
+        cboxUnsetText(bd, n.identName, ix),
         tyArrayElemIx(cellTy),
         rty,
         nest,
@@ -4899,6 +4927,10 @@ function cboxWalkBin(ix: i32, n: BinExpr, boxed: i32[]): i32 {
   const left0 = n.binLeft
   n.binLeft = cboxWalk(n.binLeft, boxed)
   cboxStoreTarget = false
+  const lw = cboxLateReader.get(unwrapParen(left0))
+  if n.binOp == "=" && leftDecl >= 0 && lw != null {
+    cboxLateWriteGuard(ix, leftDecl, boxed, lw)
+  }
   // A compound assignment's read shares its target node (`mkCompoundAssign`); one rewritten in
   // place is walked once, so its receiver is read through the cell once.
   const inner = nodeAt(n.binRight)
@@ -5052,14 +5084,14 @@ function cboxReadNarrowed(rty: i32, cellTy: i32): boolean {
 function cboxUnsetRead(
   rd: i32,
   ix: i32,
-  name: string,
+  text: string,
   elemTy: i32,
   rty: i32,
   nest: boolean,
 ): i32 {
   nodeTyRecord(rd, elemTy)
   // A literal's text is its raw spelling, quotes included.
-  const msg = mkStr("\"`" + name + "` read before it is assigned\"", -1)
+  const msg = mkStr("\"" + text + "\"", -1)
   nodeTyRecord(msg, TY_STR)
   const trapFn = mkIdent("__trap__", -1)
   identSet(trapFn, IDENT_BUILTIN)
@@ -5086,6 +5118,80 @@ function cboxUnsetRead(
   return co
 }
 
+// The trap text of a read of the unset cell of binding `bd`, named `name`: a late cell's is the
+// module guard's read-before-initializer sentence, naming the reading function; a `let` with no
+// initializer keeps its own (D18164).
+function cboxUnsetText(bd: i32, name: string, readIx: i32): string {
+  if (cboxLateCells[bd] ?? 0) != 1 {
+    return "`" + name + "` read before it is assigned"
+  }
+  const t = initGuardDeclText(bd, name)
+  const verb = if (cboxLateWritten[readIx] ?? 0) == 1 { "written" } else { "read" }
+  return t[0]
+    + verb
+    + " before its initializer ran"
+    + t[1]
+    + initGuardReaderText(cboxLateReader[readIx] ?? "")
+}
+
+// The guard write `ix` by a nested function to late cell `bd` owes: a read of the cell that traps
+// naming the write while it is unset, put before the write's statement by `cboxWalk`'s block.
+function cboxLateWriteGuard(ix: i32, bd: i32, boxed: i32[], reader: string) {
+  const ld = nodeAt(bd)
+  if !(ld is LetDecl) { return 0 }
+  // The binding's own type: its annotation is the cell's list type by now.
+  const ty = nonNullTy(tyArrayElemIx(cboxCellTy[bd] ?? -1))
+  if ty < 0 { return 0 }
+  const rd = mkIdent(ld.letName, -1)
+  identFromDecl(rd, bd)
+  nodeTyRecord(rd, ty)
+  cboxLateReader[rd] = reader
+  cboxLateWritten[rd] = 1
+  const read = cboxWalk(rd, boxed)
+  const g = mkLet(
+    "const",
+    "$lg" + i32ToStr(ix),
+    synthTypeRefOfTy(ty, -1),
+    read,
+    -1,
+  )
+  nodeTyRecord(g, ty)
+  cboxPendingGuard = g
+  cboxPendingWrite = ix
+  return 0
+}
+
+// Records each read of a late cell inside a function nested in the frame at `ix`, with the name of
+// the innermost function it sits in (`fname`; "" for an unbound lambda), which its guard names.
+function cboxNoteLateReaders(ix: i32, fname: string, nested: boolean) {
+  if ix < 0 { return 0 }
+  const n = nodeAt(ix)
+  if n is Ident {
+    if nested && (cboxLateCells[identDeclOf(ix)] ?? 0) == 1 {
+      cboxLateReader[ix] = fname
+    }
+    return 0
+  }
+  if n is FuncDecl {
+    return cboxNoteLateReaders(n.fnBody, cboxReaderName(ix, n), true)
+  }
+  // A lambda a `let` binds is named by that binding, as a top-level one is (`fnDispNames`).
+  const li = if n is LetDecl && n.letInit >= 0 { unwrapParen(n.letInit) } else { -1 }
+  const lf = if li >= 0 { nodeAt(li) } else { null }
+  if n is LetDecl && lf is FuncDecl && cboxReaderName(li, lf) == "" {
+    return cboxNoteLateReaders(lf.fnBody, n.letName, true)
+  }
+  for c in nodeChildren(ix) { cboxNoteLateReaders(c, fname, nested) }
+  return 0
+}
+
+// The name a read inside function `ix` gives as its reader: its declared name, "" for a lambda.
+function cboxReaderName(ix: i32, n: FuncDecl): string {
+  const tk = declNameTokOf(ix)
+  if tk >= 0 && tk < P.toks.length { return P.toks[tk].text }
+  return if n.fnName.slice(0, 8) == "__lambda" { "" } else { n.fnName }
+}
+
 // The refusal for shared binding `nm` with no init and no annotated type to build a cell of. Built in two
 // short chains: an interpolated string in the compiler source leaves the seed importing `print`.
 function cboxNoInitMsg(nm: string) {
@@ -5094,6 +5200,103 @@ function cboxNoInitMsg(nm: string) {
     + " is assigned after a closure captures it, so the closure shares it, and a shared binding of its type needs an initializer: give "
     + q
     + " one"
+}
+
+// The frame's `let`s with an initializer that a nested function captures where it can run before
+// the initializer: the function sits before the `let` in the arena, or a read of its name does
+// (an earlier statement, or the initializer itself). A literal `const` folds.
+function cboxLateLets(body: i32, dlets: i32[]): i32[] {
+  const out: i32[] = []
+  // The first arena position each name is read at in the frame, taken once on first need.
+  const firstRead: {[string]: i32} = Map()
+  let firstReadTaken = false
+  for d in dlets {
+    const ld = nodeAt(d)
+    if (
+      !(ld is LetDecl)
+      || ld.letInit < 0
+      || (cboxKind[d] ?? CBOX_LET) != CBOX_LET
+    ) {
+      continue
+    }
+    if ld.letKw == "const" && cboxLitInit(ld.letInit) { continue }
+    let late = false
+    let ci = cboxCapHead[d] ?? -1
+    while ci >= 0 && !late {
+      const f = if ci < cboxCapFn.length { cboxCapFn[ci] } else { -1 }
+      const fd = if f >= 0 { nodeAt(f) } else { null }
+      if fd is FuncDecl && f < d { late = true }
+      if !late && fd is FuncDecl && fd.fnName != "" {
+        if !firstReadTaken {
+          cboxFirstReads(body, firstRead)
+          firstReadTaken = true
+        }
+        if (firstRead[fd.fnName] ?? d) < d { late = true }
+      }
+      ci = cboxCapNext[ci]
+    }
+    if late { out.push(d) }
+  }
+  return out
+}
+
+// Whether `ix` is a literal, which a `const` folds wherever it is read.
+function cboxLitInit(ix: i32): boolean {
+  const n = nodeAt(ix)
+  return n is NumLit || n is StrLit || n is BoolLit
+}
+
+// Records in `out` the lowest arena position each name is read at in the subtree at `ix`.
+function cboxFirstReads(ix: i32, out: {[string]: i32}) {
+  if ix < 0 { return }
+  const n = nodeAt(ix)
+  if n is Ident && ix < (out[n.identName] ?? ix + 1) { out[n.identName] = ix }
+  for c in nodeChildren(ix) { cboxFirstReads(c, out) }
+}
+
+// Splits late `let` `d`: its declaration moves to the head of its block, annotated and with no
+// initializer, and its place takes the assignment of the initializer. False where `d` is not a
+// statement of a block in the frame body `body`.
+function cboxSplitLate(body: i32, d: i32): boolean {
+  const blk = cboxBlockHolding(body, d)
+  const ld = nodeAt(d)
+  if blk < 0 || !(ld is LetDecl) { return false }
+  const ty = nodeTyAt(if ld.letType >= 0 { ld.letType } else { ld.letInit }, -1)
+  if ty < 0 { return false }
+  if ld.letType < 0 { ld.letType = synthTypeRefOfTy(ty, -1) }
+  const tgt = mkIdent(ld.letName, -1)
+  identFromDecl(tgt, d)
+  nodeTyRecord(tgt, ty)
+  const asg = mkBinary("=", tgt, ld.letInit, -1)
+  nodeTyRecord(asg, ty)
+  nodeSrcNote(asg, d)
+  ld.letInit = -1
+  cboxLateCells[d] = 1
+  const b = nodeAt(blk)
+  if !(b is Block) { return false }
+  const out: i32[] = [d]
+  for st in b.blkStmts { out.push(if st == d { asg } else { st }) }
+  b.blkStmts = out
+  plCacheBust()
+  return true
+}
+
+// The block in the frame body `ix` that holds `d` as one of its statements, or -1. A nested
+// function's body is another frame.
+function cboxBlockHolding(ix: i32, d: i32): i32 {
+  if ix < 0 { return -1 }
+  const n = nodeAt(ix)
+  if n is FuncDecl { return -1 }
+  if n is Block {
+    for st in n.blkStmts {
+      if st == d { return ix }
+    }
+  }
+  for c in nodeChildren(ix) {
+    const r = cboxBlockHolding(c, d)
+    if r >= 0 { return r }
+  }
+  return -1
 }
 
 // The frame's bindings `cboxByRef` says a closure must share, from `dlets`. A `let` with no
@@ -5174,6 +5377,9 @@ function cboxScalarLets(
 // (`cboxByRef`) — a `let`, a parameter, or a loop variable — and rewrites every use to go
 // through the cell. Usage-gated: a frame with no such binding rewrites nothing.
 export function captureBoxRewrite(_stmts: i32[]) {
+  cboxLateCells = Map()
+  cboxLateReader = Map()
+  cboxLateWritten = Map()
   cboxWriteLets = Map()
   cboxAssignedMemo = Map()
   cboxCellDecls = Map()
@@ -5197,6 +5403,16 @@ export function captureBoxRewrite(_stmts: i32[]) {
         pi = pi + 1
       }
       cboxScan(fn.fnBody, 0, dlets, alam)
+      // A `let` a block's function can read before its initializer runs is a cell from the
+      // block's entry, unset until the initializer writes it (D18164).
+      let split = false
+      for d in cboxLateLets(fn.fnBody, dlets) {
+        if cboxSplitLate(fn.fnBody, d) {
+          alam.push(d)
+          split = true
+        }
+      }
+      if split { cboxNoteLateReaders(fn.fnBody, "", false) }
       const cdecls: i32[] = []
       const tys: i32[] = []
       const cands = cboxScalarLets(dlets, alam, cdecls, tys)
@@ -5227,6 +5443,14 @@ export function captureBoxRewrite(_stmts: i32[]) {
           pi = pi + 1
         }
         fn.fnBody = cboxWalk(fn.fnBody, boxed)
+        if cboxPendingWrite >= 0 {
+          emitFailAt(
+            "emitProgram: a nested function's write to a binding before its initializer ran is not a statement",
+            cboxPendingWrite,
+          )
+          cboxPendingWrite = -1
+          cboxPendingGuard = -1
+        }
         let si = seeds.length - 1
         while si >= 0 {
           // A parameter the shadow respelling copied into a seed (D3025) is boxed after that
