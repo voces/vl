@@ -141,7 +141,14 @@ import { topLetScalarOf } from "./check_nj_join"
 import { nodeTyComparesAsString } from "./check_getter_effects"
 import { refViewDstTys, refViewSrcTys } from "./check_ref_list_view"
 import { lbiArenaReset, lbiKeptDeclUnread } from "./check_num_lit_state"
-import { T, TyLit, tyIsLitUnionOrLit, tyLitMemberTexts } from "./check_types"
+import {
+  T,
+  TyLit,
+  tyIsLitUnionOrLit,
+  tyLitMemberTexts,
+  tyMemberWithin,
+  tySame,
+} from "./check_types"
 import {
   ATOMIC_SIG_FENCE,
   SIMD_SIG_LOAD,
@@ -255,7 +262,7 @@ import {
   nodeChildrenPush,
   nodeToks,
 } from "./ast"
-import { bignumReset } from "./emit_bignum"
+import { bignumReset, parseI32 } from "./emit_bignum"
 import {
   srcmapFileOfTok,
   srcmapLoadOrder,
@@ -940,16 +947,27 @@ import {
   userGlobalIdx,
   wasmEmitStateReset,
 } from "./wasmEmit"
-import { i32ListHas, strListHas, ulebWidth } from "./listutil"
+import {
+  i32ListHas,
+  strListHas,
+  strListSameMembers,
+  ulebWidth,
+} from "./listutil"
 import { memoCompileReset, memoPassAdvance } from "./memo"
 import { MAP_KEY_I32, MAP_KEY_I64, MAP_KEY_STR } from "./check_ty_rep"
 import { daTopAssignedAt } from "./check_definite"
-import { instShadowReaders, instTyWhy, tyAtInstall } from "./inst_ty"
+import {
+  INST_OPEN_FLOW,
+  INST_OPEN_HOLE,
+  instShadowReaders,
+  instTyOpenKind,
+  instTyWhy,
+  tyAtInstall,
+} from "./inst_ty"
 import { elabKeyAt, elabKeyAtPos } from "./emit_elab"
 import {
   claimScopeBegin,
   claimScopeEnd,
-  irShadowAst,
   irShadowBuild,
   irShadowNote,
   irShadowRowsOf,
@@ -7732,7 +7750,7 @@ function instShadowSlot(fnIx: i32, ci: i32) {
   fnPosHeader = Map()
   fnStmts[ci] = fnIx
   fnPosIndexDrop()
-  instShadowCompare(inst.fnName, irShadowRowsOf(ci), got, cloneKey)
+  instShadowCompare(inst.fnName, irShadowRowsOf(ci), got, cloneKey, tpl)
   return 0
 }
 
@@ -7742,6 +7760,7 @@ function instShadowCompare(
   want: string[] | null,
   got: string[],
   key: i32,
+  tpl: i32,
 ) {
   const gotDecl = got.length == 1
     && got[0].length >= 8
@@ -7757,34 +7776,179 @@ function instShadowCompare(
     irShadowNote("inst shadow header declined in " + name + ": " + got[0])
     return 0
   }
-  let i = 0
-  while i < want.length && i < got.length {
-    if want[i] != got[i] {
-      irShadowNote("inst shadow differs")
-      const ast = if i < irShadowAst.length { irShadowAst[i] } else { -1 }
-      const why = if ast >= 0 { " [" + instTyWhy(ast, key) + "]" } else { "" }
-      irShadowNote(
-        "inst shadow differs in "
-          + name
-          + ": clone "
-          + want[i]
-          + " | header "
-          + got[i]
-          + why,
-      )
-      return 0
+  // Node rows pair by source position and node kind; the body row names node indices, so only
+  // the variable rows and the paired node rows are compared.
+  const wk = instShadowByKey(want)
+  const gk = instShadowByKey(got)
+  let flow = false
+  let hole = false
+  let wider = false
+  let repOnly = false
+  let untyped = false
+  let structure = ""
+  for k in wk.keys {
+    // Rows equal on both sides cancel; what is left pairs in order as a type difference, and an
+    // unpaired leftover is a node one build has and the other does not.
+    const ws = instShadowUnmatched(wk.rows.get(k) ?? [], gk.rows.get(k) ?? [])
+    const gs = instShadowUnmatched(gk.rows.get(k) ?? [], wk.rows.get(k) ?? [])
+    let i = 0
+    while i < ws.length && i < gs.length {
+      const w = ws[i]
+      const g = gs[i]
+      const ast = instShadowField(g, 3)
+      const open = if ast >= 0 { instTyOpenKind(ast, key, tpl) } else { -1 }
+      const wt = instShadowField(w, 2)
+      const gt = instShadowField(g, 2)
+      const sameRep = instShadowRep(w) == instShadowRep(g)
+      if open == INST_OPEN_FLOW {
+        flow = true
+      } else if open == INST_OPEN_HOLE {
+        hole = true
+      } else if (
+        wt >= 0 && gt >= 0 && tySame(wt, gt)
+        || !sameRep && (wt < 0 || gt < 0)
+      ) {
+        // The types agree, or one build carries no value here: only the representation differs.
+        if !sameRep { repOnly = true }
+      } else if sameRep && wt < 0 {
+        untyped = true
+      } else if instShadowWider(gt, wt) {
+        wider = true
+      } else {
+        irShadowNote("inst shadow differs (type)")
+        const why = if ast >= 0 { " [" + instTyWhy(ast, key) + "]" } else { "" }
+        irShadowNote(
+          "inst shadow differs (type) in "
+            + name
+            + ": "
+            + k
+            + ": clone "
+            + instShadowPayload(w)
+            + " | header "
+            + instShadowPayload(g)
+            + why,
+        )
+        return 0
+      }
+      i = i + 1
     }
-    i = i + 1
+    if structure == "" && ws.length != gs.length {
+      structure = k
+        + (if ws.length > gs.length { ": only in the clone" } else { ": only in the header" })
+    }
   }
-  if want.length != got.length {
-    irShadowNote("inst shadow differs")
-    irShadowNote("inst shadow differs in " + name + ": length")
+  for k in gk.keys {
+    if structure == "" && !wk.rows.has(k) {
+      structure = k + ": only in the header"
+    }
+  }
+  if structure != "" {
+    irShadowNote("inst shadow differs (structure)")
+    irShadowNote(
+      "inst shadow differs (structure) in " + name + ": " + structure,
+    )
     return 0
   }
-  irShadowNote("inst shadow same")
+  if !strListSameMembers(instShadowVars(want), instShadowVars(got)) {
+    irShadowNote("inst shadow differs (structure)")
+    irShadowNote("inst shadow differs (structure) in " + name + ": variables")
+    return 0
+  }
+  irShadowNote(
+    if hole { "inst shadow I3 (hole binder)" } else if flow { "inst shadow flow-instanced (unverified)" } else if untyped { "inst shadow clone untyped" } else if repOnly { "inst shadow rep-only" } else if wider { "inst shadow template-wider (consistent)" } else { "inst shadow same" },
+  )
   return 0
 }
 
+// Whether the header's type `wide` holds the clone's `t` as a member (`N | null` beside `N`, D2754).
+function instShadowWider(wide: i32, t: i32): boolean {
+  return wide >= 0 && t >= 0 && !tySame(wide, t) && tyMemberWithin(t, wide)
+}
+
+// A shadow's node rows grouped by their `at P kind K` key, in first-seen order.
+type InstShadowRows = { keys: string[], rows: {[string]: string[]} }
+
+function instShadowByKey(rows: string[]): InstShadowRows {
+  const out: InstShadowRows = { keys: [], rows: Map() }
+  for r in rows {
+    if r.length > 3 && r.slice(0, 3) == "at " {
+      const k = instShadowKey(r)
+      const xs = out.rows.get(k) ?? []
+      if xs.length == 0 { out.keys.push(k) }
+      xs.push(r)
+      out.rows.set(k, xs)
+    }
+  }
+  return out
+}
+
+// Row `r`'s `~`-separated parts: 0 the key, 1 the rep and type, 2 the type's id, 3 the node.
+function instShadowPart(r: string, at: i32): string {
+  let part = 0
+  let start = 0
+  let i = 0
+  while i + 3 <= r.length {
+    if r.slice(i, i + 3) == " ~ " {
+      if part == at { return r.slice(start, i) }
+      part = part + 1
+      start = i + 3
+      i = i + 3
+    } else {
+      i = i + 1
+    }
+  }
+  return if part == at { r.slice(start, r.length) } else { "" }
+}
+
+function instShadowKey(r: string): string { return instShadowPart(r, 0) }
+
+function instShadowPayload(r: string): string { return instShadowPart(r, 1) }
+
+// The rep a row's payload (`rep R ty T`) names.
+function instShadowRep(r: string): string {
+  const p = instShadowPayload(r)
+  let i = 0
+  while i + 4 <= p.length {
+    if p.slice(i, i + 4) == " ty " { return p.slice(0, i) }
+    i = i + 1
+  }
+  return p
+}
+
+// Part `at` of row `r` read as a number; -1 for none.
+function instShadowField(r: string, at: i32): i32 {
+  const t = instShadowPart(r, at)
+  return if t == "" || t.slice(0, 1) == "-" { -1 } else { parseI32(t) }
+}
+
+// The rows of `xs` left once each is matched against an equal row of `ys`, each used once.
+function instShadowUnmatched(xs: string[], ys: string[]): string[] {
+  const used: boolean[] = []
+  for y in ys { used.push(false) }
+  const out: string[] = []
+  for x in xs {
+    let hit = false
+    let j = 0
+    while !hit && j < ys.length {
+      if !used[j] && instShadowPayload(ys[j]) == instShadowPayload(x) {
+        used[j] = true
+        hit = true
+      }
+      j = j + 1
+    }
+    if !hit { out.push(x) }
+  }
+  return out
+}
+
+// The variable rows of a shadow, which name no node index.
+function instShadowVars(rows: string[]): string[] {
+  const vs: string[] = []
+  for r in rows {
+    if r.length > 2 && r.slice(0, 2) == "v " { vs.push(r) }
+  }
+  return vs
+}
 // The code section's payload: one size-prefixed body per function, in index order, then (if
 // any) the synthetic start function's body, the `__log__` decoder's, and the helper bodies last
 // (in helper-index order). Separate from the framing below because the element section is

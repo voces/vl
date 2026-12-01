@@ -587,6 +587,7 @@ import {
   tyMayHoldFn,
   tyMentionsTyVarNamed,
   tyPinElem,
+  tyPinVal,
   tyPrintsAsRef,
   tyReachesEmptyHole,
   tyRefusesArrayWrite,
@@ -594,6 +595,7 @@ import {
   tyToStr,
   tyToStrUser,
   tyValOf,
+  tyValOpen,
   tyWideUnionMinted,
 } from "./check_types"
 import {
@@ -606,6 +608,7 @@ import {
 } from "./check_width"
 import { peelParenIx } from "./check_write_effects"
 import {
+  CW_OCC_USE,
   cwBindingOf,
   cwBoundInitOf,
   cwBoundOnce,
@@ -614,14 +617,20 @@ import {
   cwFnDeclAt,
   cwGetRecv,
   cwHeldFnOf,
+  cwIxBuild,
+  cwIxKind,
+  cwIxNode,
   cwKeyOfRoot,
   cwLambdaDeclOf,
+  cwOccNext,
+  cwOccWalk,
   cwOccWalkUse,
   cwPeel,
   cwReadsWrittenLet,
   cwSlotPath,
   cwSlotWrittenValues,
   cwSoleBinderAt,
+  cwUseStoreNode,
   fnDeclIx,
 } from "./check_write_scan"
 import {
@@ -2363,15 +2372,36 @@ function callFtyCheckArg(
     calleeOpenTyParams(calleeDecl, adopted, bNames),
     ix,
     heldNest,
+    argMapUnwritten(args[i], at),
   )
   const heldMark = ceHeldCall.length
   constrainEmptyExpr(args[i], at, expected)
-  constrainEmptyHold([], -1, false)
+  constrainEmptyHold([], -1, false, false)
   // A list held open for the callee's own parameter has that parameter's shape and no element a
   // caller can name yet, which `settleHeldPins` binds; it is delivered at its own type.
   const deliverAt = if heldNest && ceHeldCall.length > heldMark && tyHasTyVar(expected) { at } else { expected }
   callFtyArgAssign(n, params, args, i, at, deliverAt)
   return -1
+}
+
+// Whether argument `a`, of type `at`, is a map with an open value that nothing stores into
+// (`m[k] = v`, `m.set(k, v)`, at any projection depth): only such a map's value is held for the
+// callee's parameter; a stored-into map is filled by its stores.
+function argMapUnwritten(a: i32, at: i32): boolean {
+  if at < 0 || at >= T.tys.length { return false }
+  const t = tyAt(at)
+  if !(t is TyMap) || !tyValOpen(t) { return false }
+  const k = cwKeyOfRoot(a)
+  if k == -1 { return true }
+  cwIxBuild()
+  const ow = cwOccWalk(k)
+  while cwOccNext(ow) {
+    const r = ow.row
+    if cwIxKind[r] == CW_OCC_USE && cwUseStoreNode(cwIxNode[r]) >= 0 {
+      return false
+    }
+  }
+  return true
 }
 
 // Calls that bound no type parameter and held one open for a list a later write may fix: their
@@ -2387,7 +2417,16 @@ function pinHeldAtCall(ix: i32, names: string[], tys: i32[]) {
       const b = strListIndexOf(names, ceHeldName[k])
       if b >= 0 && b < tys.length && tys[b] >= 0 && !tyHasInferHole(tys[b]) {
         const r = tyAt(ceHeldRow[k])
-        if r is TyArray && tyElemOpen(r) { tyPinElem(r, tys[b]) }
+        match r {
+          TyArray => {
+            if tyElemOpen(r) { tyPinElem(r, tys[b]) }
+          }
+          TyMap => {
+            if tyValOpen(r) { tyPinVal(r, tys[b]) }
+          }
+          // A held row is a list or a map (`ceHeldPin`).
+          TyPrim | TyErr | TyObj | TyFunc | TyNullable | TyUnion | TyVar | TyLit | TyNeg => {}
+        }
         ceHeldCall[k] = -1
       }
     }

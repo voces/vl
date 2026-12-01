@@ -14,8 +14,8 @@ oracle's fault message holds) and confirmed by a one-line probe before its famil
 
 | family | what VL does that the oracle does not | VL follows | probe |
 |---|---|---|---|
-| `generic-function-value-typed-by-destination` | a generic function stored at a function-typed destination is instantiated at the destination's types, so `T` is `i64` under `(x: i64) => i64` | D16410 | `function id<T>(x: T): T { return x + 2147483647 }`, `const f: (x: i64) => i64 = id`, `print(f(1))` |
-| `is-on-type-parameter-read-off-values` | `is T` (N2.7) and a value pattern a local const spells over a type's name read the instance the checker bound; the oracle reads the instance off the argument's value | N2.7, D3271 | the filed cases, e.g. `match/const-arm-precedence.vl` |
+| `D18137` | nothing: the compiler is wrong. A radix arm of a value join under `as% i64` reads at `i32` and sign-extends; T2.3 and D16494 give the exact value | T2.3, D16494 | `numerics/radix-literal-join-cast-context.vl` |
+| `instance-return-join` | a function's returns join at the instance T9.1 checks (T3.6): `[1, 2, 3]` returned beside `[t, t]` at T = f64 is built as `f64[]`; the oracle erases `T`, so it builds `i32[]` | T3.6, T9.1, D2876 | `generics/generic-body-narrowed-list-read-value.vl` |
 
 ## Scope: what the oracle skips on purpose
 
@@ -36,5 +36,38 @@ plain load, a plain compare-and-swap); there is no concurrency model. An address
 compiler's only as far as std's own code computes it, over the default heap window
 `[1024, 2^31 - 8)`; a case printing an address std's code does not fix would compare it by shape,
 not value. No running case needs that today: the nine that print an address print std's bump
-allocator's, and agree by value. A newly run case that disagrees
-is triaged; where the compiler is wrong it is a clause-1 row, and its pin is never moved to fit.
+allocator's, and agree by value.
+
+Coordinator ruling, 2026-12-01: `std:simd` is out of scope for the same reason as user
+intrinsics: its meaning is its lane intrinsics, so the oracle does not read it, and a case that
+imports it stays SKIP.
+
+Coordinator ruling, 2026-12-01, extending T2.3: `f32` is a VL type and T2.3's `f64` rule extends
+to it. A radix constant tree read at `f32` computes at 64 bits and rounds through `Math.fround`,
+as every `f32` result and store does. A string slice that cuts a code point stays SKIP: modelling
+strings as UTF-8 bytes is a representation change not worth its three cases.
+
+A newly run case that disagrees is triaged; where the compiler is wrong it is a clause-1 row, and
+its pin is never moved to fit.
+
+## Status, 2026-12-01: the coverage lane is paused
+
+The coordinator's tiers are done (builtin methods and parser gaps; the language features;
+`std:array`, `std:str`, `std:math`, `std:buffer`, `std:fmt`, `std:json`, `std:utf8`, `std:utf16`
+and `std:bytes` read off their source; multi-file cases with per-module checker facts; the last
+parser and type-form gaps; then the filed DISAGREEs and the in-scope SKIP buckets).
+`oracle.ts cases` over the 8,530 `@run` cases in tests/cases, 2026-12-01:
+
+| population | cases | what moving it would need |
+|---|---|---|
+| AGREE | 8,297 | — |
+| DISAGREE, filed | 2 | the oracle-side family above (a function's returns joined at the instance) 1; D18137, compiler-side, 1 |
+| UNSOUND | 0 | — |
+| SKIP, out of scope by ruling | 184 | nothing: user intrinsics 114, `std:simd` 36, `flat` 26, atomics 6, `std:atomic` 2 |
+| SKIP, oracle step budget | 15 | a cheaper walk or a larger budget (fuel, recursion depth, host stack); left as ruled |
+| SKIP, `extern` | 8 | a host model; an extern's meaning is the host's; left as ruled |
+| SKIP, T2.5 literal typing | 6 | the use-join's remaining forms: an empty list widened by its own writes after a pushing hole callee (D2218), a constant overflowing `i32`, an annotated join at a pin |
+| SKIP, spec gap | 3 | a string slice that cuts a code point (legal VL; the oracle's strings are text), left as ruled |
+| SKIP, `is` on a type parameter | 5 | the instance-typed `is T` the oracle does not model (I3) |
+| SKIP, other | 10 | a relative import from a single-file case 5, `std:fs` 2 and `std:process` 1 (a host I/O model), a nested match pattern 1, `v128` 1 |
+
