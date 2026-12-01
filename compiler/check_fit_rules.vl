@@ -458,6 +458,7 @@ import {
   noteNestView,
   noteScalarView,
   recordWidenRetagTails,
+  scalarViewRoots,
 } from "./check_side_rows"
 import {
   isvalCol,
@@ -8790,6 +8791,19 @@ function nestUnionArm(s: i32, d: i32): i32 {
   return arm
 }
 
+// Notes the view pair of each rooted scalar list delivery whose root is written or not a fresh
+// local over the program the emitter lowers, which a later store can still change (D18153).
+export function settleScalarViewRoots() {
+  let i = 0
+  while i + 2 < scalarViewRoots.length {
+    const cx = scalarViewRoots[i]
+    if covarValueWriteState(cwKeyOfRoot(cx)) != 0 || !covarRootFreshLocal(cx) {
+      noteScalarView(scalarViewRoots[i + 1], scalarViewRoots[i + 2])
+    }
+    i = i + 3
+  }
+}
+
 // Whether union member `m` is a list the union `dst` holds at a `readonly` list arm of wider
 // elements a view serves (`listArmAt`); when it is, the view's pairs are noted for the box's
 // run-time conversion (D18140).
@@ -8947,10 +8961,16 @@ function objShapeListElemAdapts(
     if d.aRead == 1 && scalarElemWidenServed(tyElemOf(s), tyElemOf(d)) {
       if cx < 0 {
         shapeAdaptNestedCopySet(true)
+      } else if cwKeyOfRoot(cx) != -1 {
+        // A rooted source is a view when its root is written or escapes, which a store met later
+        // (a map store of this very value) can still make so; `settleScalarViewRoots` decides.
+        scalarViewRoots.push(cx)
+        scalarViewRoots.push(tyElemOf(s))
+        scalarViewRoots.push(tyElemOf(d))
+        return false
       } else {
-        // The pair is noted for every rooted source whatever its state now: the emitter chooses
-        // copy or view from the root's final state, which a later store or escape can still
-        // change (D18153), and a source with no named root is delivered as the view (D18190).
+        // A value with no named root, a call's result or a join, may alias a list written later,
+        // so it is delivered as the view, which reads through (D18190, D18192).
         noteScalarView(tyElemOf(s), tyElemOf(d))
         return false
       }
