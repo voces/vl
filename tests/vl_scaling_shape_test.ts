@@ -2396,16 +2396,22 @@ axis(
 );
 
 // D1968: an un-annotated recursive function nested in another settles its return by re-checking
-// its body, and so re-checks every recursive function nested in it. `k` chains four deep against
-// the same functions side by side one deep, each recursive with a value base case. Fuel reads
-// 1.40 (1.03 before the settle), and the bar is deliberately 1.25x that, not the default.
-const genNestedRecursion = (k: number, deep: boolean): string => {
+// its body, and so re-checks every recursive function nested in it. `k` chains eight deep against
+// the same functions side by side one deep, each recursive with a value base case. Its settled
+// return is memoised (`settledMemo`), so a function at depth k is checked k + 1 times, not 2^k.
+// Fuel reads 1.37 (1.12 before the settle, and the 'many' arm alone 4.6x base without the memo),
+// so the bar is 1.25x that.
+const genNestedRecursion = (
+  k: number,
+  depth: number,
+  deep: boolean,
+): string => {
   const o: string[] = ["function main(): void {", "  let acc = 0"];
   const fn = (c: number, l: number, ind: string) => {
     const name = `r${c}_${l}`;
     o.push(`${ind}function ${name}(k: i32) {`);
-    if (deep && l < 3) fn(c, l + 1, ind + "  ");
-    const inner = l < 3 ? ` + r${c}_${l + 1}(k)` : "";
+    if (deep && l < depth - 1) fn(c, l + 1, ind + "  ");
+    const inner = l < depth - 1 ? ` + r${c}_${l + 1}(k)` : "";
     o.push(`${ind}  if (k <= 0) { return 0 }`);
     o.push(`${ind}  const r = ${name}(k - 1)`);
     o.push(`${ind}  return r + k${inner}`);
@@ -2413,7 +2419,7 @@ const genNestedRecursion = (k: number, deep: boolean): string => {
   };
   for (let c = 0; c < k; c++) {
     if (deep) fn(c, 0, "  ");
-    else for (let l = 3; l >= 0; l--) fn(c, l, "  ");
+    else for (let l = depth - 1; l >= 0; l--) fn(c, l, "  ");
     o.push(`  acc = acc + r${c}_0(3)`);
   }
   o.push("  print(acc)", "}", "main()");
@@ -2422,10 +2428,14 @@ const genNestedRecursion = (k: number, deep: boolean): string => {
 
 axis(
   "recursive functions nested deep",
-  1.76,
+  1.71,
   "A nested recursive function's return settle (`settleOne`, compiler/check_fn_decl.vl) re-checks the recursive functions nested in it once more per round; see D1968.",
   (d) =>
-    twoFiles(d, genNestedRecursion(30, true), genNestedRecursion(30, false)),
+    twoFiles(
+      d,
+      genNestedRecursion(12, 8, true),
+      genNestedRecursion(12, 8, false),
+    ),
 );
 
 axis(
