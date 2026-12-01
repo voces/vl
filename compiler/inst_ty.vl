@@ -21,8 +21,6 @@ import {
   elabKeyAt,
   elabKeyAtPos,
   elabKeySig,
-  elabHoleKeyAtPins,
-  elabMemberKeyAt,
   elabMemberKeyAtTys,
   elabNodeTy,
   elabNodeTys,
@@ -32,12 +30,12 @@ import { instTemplateOf, nodeSrc } from "./symbols"
 import { optCallRetAtKey } from "./check_call_resolve"
 import { fnParent, fnStmts } from "./emit_state"
 import {
-  fnPosHeaderKey,
   fnPosHeaderOn,
   instReadFn,
   instReadOn,
   instSlotOfKey,
 } from "./inst_src"
+import { calleeCallOf } from "./check_cstr_rows"
 import {
   ArrayLit,
   FuncDecl,
@@ -57,7 +55,6 @@ import {
   TyVar,
   tyAt as tyArenaAt,
   tyChildrenOf,
-  tyClosedDeep,
   tyElemOf,
   tyHasHole,
   tySame,
@@ -392,18 +389,41 @@ export function instSlotAtSig(fe: i32, sig: i32): i32 {
   return if own < 0 || instSigSame(own, sig) { fe } else { -1 }
 }
 
-// While INST's header builds (`fnPosHeaderKey`), the slot of the instance the elaboration keyed
-// call `call` to under it; -1 for no header, no key or no slot. Every callee resolver reads it.
+// The elaboration key of the header INST's shadow builds, else -1; and whether its body holds a
+// function cell (`instHeaderHasFnCell`), whose calls the resolver leaves to the cell.
+let instHeaderKey = -1
+let instHeaderCellArms = false
+
+// Opens and closes the header for elaboration key `key` over body `body`.
+export function instHeaderEnter(key: i32, body: i32) {
+  instHeaderKey = key
+  instHeaderCellArms = instHeaderHasFnCell(body)
+}
+export function instHeaderLeave() {
+  instHeaderKey = -1
+  instHeaderCellArms = false
+}
+
+// While INST's header builds, the slot of the instance the elaboration keyed call `call` to under
+// it; -1 for no header, no key or no slot. Every callee resolver reads it.
 export function instHeaderCallSlot(call: i32): i32 {
-  if !fnPosHeaderOn || fnPosHeaderKey < 0 || call < 0 || call >= P.nodes.length { return -1 }
-  const k = instCallKeyFrom(call, fnPosHeaderKey)
+  if !fnPosHeaderOn || instHeaderKey < 0 || call < 0 || call >= P.nodes.length {
+    return -1
+  }
+  const k = instCallKeyFrom(call, instHeaderKey)
   return if k >= 0 { instSlotOfKey.get(k) ?? -1 } else { -1 }
+}
+
+// The keyed slot for the callee named at `atIx` (an identifier or member callee) under the
+// header; -1 where the header holds a function cell (FNREP's) or no key answers.
+export function instHeaderCalleeSlot(atIx: i32): i32 {
+  return if instHeaderCellArms { -1 } else { instHeaderCallSlot(calleeCallOf(atIx)) }
 }
 
 // Whether `body` holds a `let` bound to a function value: a cell another function may be
 // written into (a captured or written cell, FNREP's), whose calls and set arms the header leaves
 // at the name's instance. Broad by ruling: the whole header takes no keyed answer.
-export function instHeaderHasFnCell(body: i32): boolean {
+function instHeaderHasFnCell(body: i32): boolean {
   const todo: i32[] = [body]
   while todo.length > 0 {
     const ix = todo.pop() ?? -1
@@ -415,26 +435,14 @@ export function instHeaderHasFnCell(body: i32): boolean {
         const t = if it >= 0 && it < T.tys.length { tyArenaAt(it) } else { null }
         const lit = nodeAt(n.letInit)
         const one = lit is ArrayLit && lit.arrElems.length == 1
-        if one && t is TyArray && tyArenaAt(tyElemOf(t)) is TyFunc { return true }
+        if one && t is TyArray && tyArenaAt(tyElemOf(t)) is TyFunc {
+          return true
+        }
       }
       for k in nodeChildren(ix) { todo.push(k) }
     }
   }
   return false
-}
-
-// The instance slot of declaration `d` a call with closed parameter types `pTys` reaches: the key
-// the elaboration gives that signature (a member key, else a hole key at those pins), then its
-// slot. -1 no key, -2 no built instance for the key, -5 an open parameter type. The one entry
-// INST's header and FNREP's dispatch read for a declaration's instance at a signature.
-export function instOfDeclAtSig(d: i32, pTys: i32[]): i32 {
-  for t in pTys {
-    if t < 0 || t >= T.tys.length || !tyClosedDeep(t) { return -5 }
-  }
-  const k0 = elabMemberKeyAt(d, pTys)
-  const k = if k0 >= 0 { k0 } else { elabHoleKeyAtPins(d, pTys) }
-  if k < 0 { return -1 }
-  return instSlotOfKey.get(k) ?? -2
 }
 
 // The slot of the function slot `fe` is nested in, -1 at module scope.
