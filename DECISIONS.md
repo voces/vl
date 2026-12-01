@@ -14040,7 +14040,7 @@ read is check-clean and must build; refusing it was clause 1. The trap is the on
 empty list already gets, so the program's behaviour is the language's existing out-of-bounds
 contract and needs no new one.
 
-**Ruled by** the coordinator, routing D18166's emit face to START-2 (unfiled: D18166, on CENSUS's `census-d18168`). The owner may overrule.
+**Ruled by** the coordinator, routing D18166's emit face to START-2. The owner may overrule.
 
 ## An unwritten list's narrowed read is a fresh empty list of the narrowed type (coordinator ruling, 2026-12-01) — D17972, D18170, D16047
 
@@ -14077,3 +14077,20 @@ rule for lists would let a list and its elements land in different arms. One lad
 checker and asked by both emitter sites, keeps the box, the read and the list's arm in agreement.
 
 **Ruled by** the coordinator on lane I8-PREP's D18195 report. The owner may overrule.
+
+## A non-null test on a value typed exactly `null` narrows its surviving arm to `never` (coordinator ruling, 2026-12-01) — D18202
+
+**The rule.** `!= null`, and `is` tests generally, on a value whose type is exactly `null` narrow the
+arm where the value would be non-null to `never`. That covers the then-arm of `!= null` and the
+else-arms of `== null` and `is null`. The arm is dead and carries the existing "this branch can never
+run" warning. A member access on `never` type-checks there, as code in any other `never` arm does.
+D18171 applies the same rule to an `is` that can never match. An instance's re-check narrows the same
+way, without the warning. With this rule the type arena folds `never | null` to `null` in
+`mkJoinNullableTy`, and the if-join plan's separate `never | null` arm is deleted.
+
+**Why.** `never | null` holds only `null`, so a second spelling of it made every reader of `null`
+answer twice. Folding it alone broke D3178: a type parameter bound to `never` made `z: Z | null`
+read as `null`, and the instance's guarded `z.f()` refused. The dead arm is what the program means,
+and the dead-branch warning already states it.
+
+**Ruled by** the coordinator on lane COV-IS's D18202 ablation. The owner may overrule.

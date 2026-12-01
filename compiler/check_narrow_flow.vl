@@ -3,6 +3,7 @@ import {
   narPinOpensOf,
   noteSettledRow,
   openUnionRows,
+  rowWritten,
   vacArmMatch,
   vacArmNever,
   vacArmStamp,
@@ -177,6 +178,7 @@ import { mkDerivedHole } from "./check_coal"
 import {
   ambientCtorCalls,
   arrayCtorNote,
+  ceHeldRow,
   chainProvenCond,
   checkNodeHook,
   condProvenTrue,
@@ -260,10 +262,12 @@ import {
   noteNarPin,
 } from "./check_hole_links"
 import {
+  HD_ARMJ,
   HD_DISC,
   HD_GNOT,
   HD_HWR,
   hdKindIs,
+  hdRowOf,
   tyIsTvWriteOf,
   tyIsWriteLandRead,
 } from "./check_hole_pins"
@@ -509,7 +513,6 @@ import {
 } from "./check_places"
 import {
   assignable,
-  ceHeldRow,
   joinArmLit,
   joinArmTys,
   joinTys,
@@ -926,6 +929,7 @@ export function applyArmJoins(
     // once per node, so such a key keeps the type the arms left it at (D3286).
     // A path still at `null` beside an arm holding a hole does not keep that `null`: the join keeps
     // the open member, `_ | null`, which each instance closes (D17850).
+    let armBase = -1
     const nulOpen = (isNullTy(kElse[k])
       && tyHasHole(kThen[k])
       && !tyHasHole(kElse[k]))
@@ -939,6 +943,19 @@ export function applyArmJoins(
       && !(kThen[k] >= 0 && tySame(kThen[k], kElse[k]))
     ) {
       kOk[k] = false
+      // Over an inference hole the condition tests, or that both paths moved off its entry, the
+      // two facts meet at each pin (`HD_ARMJ`); a path that kept the entry keeps the decline.
+      const e = kEnt[k]
+      if (
+        (kCond[k] || (kThen[k] != e && kElse[k] != e))
+        && e >= 0
+        && e != NAR_UNKNOWN
+        && tyIsHole(e)
+        && !tyIsDeclaredParam(e)
+      ) {
+        armBase = e
+        kOk[k] = true
+      }
     }
     if kOk[k] {
       // An `else if` link has no block of its own: its end type is its own chain's join,
@@ -958,7 +975,7 @@ export function applyArmJoins(
       } else if ee != NAR_UNKNOWN && te != NAR_UNKNOWN {
         // The ELSE side first, so a one-armed join renders in the declaration's own order
         // (`i64 | boolean`, not `boolean | i64`) — the diagnostic below reads it.
-        jt = narJoinTys(ee, te)
+        jt = if armBase >= 0 { mkDerivedHole(HD_ARMJ, "", te, ee, armBase) } else { narJoinTys(ee, te) }
       }
       narNoteChainEnd(ix, nm, jt)
       if jt >= 0 {
@@ -1341,9 +1358,11 @@ export function settleOpenUnionRows() {
       vacStayedRows.push(vacIsRow[i])
     }
     const chk = isPatTyIxOf(vacIsNode[i])
-    const apart = chk >= 0
-      && writtenApartFromDefault(vacIsRow[i])
-      && tyTestApart(vacIsRow[i], chk)
+    // A write fixed the row (`rowWritten`, recorded at the write, so an `i32` write the default's
+    // own element cannot hide), or a delivery settled it apart from the default.
+    const fixed = rowWritten(vacIsRow[i])
+      || writtenApartFromDefault(vacIsRow[i])
+    const apart = chk >= 0 && fixed && tyTestApart(vacIsRow[i], chk)
     vacArmsSettle(vacIsNode[i], vac || !apart)
     i = i + 1
   }
@@ -3071,8 +3090,36 @@ function retireNameNarrowing(tgtIx: i32, rt: i32, atIx: i32, preAsgTy: i32) {
       let rtd = 0
       if retires { rtd = 1 }
       narClobRetiredPush(rtd)
+    } else {
+      writeLetOfHole(s, nm, rt, preAsgTy)
     }
   }
+}
+
+// A write of `rt` to the un-annotated `let` at `s` whose type is a hole: its reads after take
+// what the write stored, at the member of the pinned place it lands on, as a hole's field does,
+// and the arm join gets the row. A derived hole or a function keeps the hole, and a hole value
+// only joins: a `let` holding functions dispatches on its own set at each pin.
+function writeLetOfHole(s: i32, nm: string, rt: i32, preAsgTy: i32) {
+  if s < 0 || s >= P.nodes.length || rt < 0 { return 0 }
+  const l = nodeAt(s)
+  if !(l is LetDecl) || l.letType >= 0 { return 0 }
+  const ht = nodeTyOf(s)
+  if ht < 0 || !tyIsHole(ht) || hdRowOf(ht) >= 0 { return 0 }
+  if tyAt(rt) is TyFunc { return 0 }
+  const own = !tyHasHole(rt) && !tyAdmitsNull(rt) && !isNullTy(rt)
+  const rn = if own { mkDerivedHole(HD_HWR, "", widenLitTy(rt), -1, ht) } else { holeFieldWriteTy(ht, rt) }
+  if rn < 0 { return 0 }
+  if own {
+    noteNarShadow(s, NAR_KIND_ASG)
+    narLayerNote(s, T.frames.length - 1, rn)
+  }
+  narClobPlacePush(placeIntern(s, nm, false))
+  narClobTysPush(rn)
+  narClobPrevPush(if preAsgTy >= 0 { preAsgTy } else { ht })
+  narClobDepthsPush(T.frames.length)
+  narClobRetiredPush(1)
+  return 0
 }
 
 // A write of `rt` that retired slot `s`'s narrowing at depth `d` also ends each live assignment row
@@ -5658,7 +5705,8 @@ function collectThenNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
           pushOptChainThenFacts(placeIx, places, tys)
           const cur = placeCurTy(placeIx, places, tys)
           const inner = nonNullNarrowTy(cur)
-          if inner >= 0 && inner != cur {
+          const dead = nullOnlyNarrowsNever(placeIx, cur, places, tys)
+          if !dead && inner >= 0 && inner != cur {
             pushNarrowFact(placeIx, inner, places, tys)
           }
         }
@@ -5829,6 +5877,21 @@ function isTestMemberAnswer(m: i32, t: i32, depth: i32): i32 {
   return -1
 }
 
+// A non-null arm over a place typed exactly `null` holds nothing: the place reads as `never` and
+// the arm is dead, as under an `is` that can never match (D18202); an instance's re-check narrows
+// without the warning. False where `cur` holds more.
+function nullOnlyNarrowsNever(
+  place: i32,
+  cur: i32,
+  places: i32[],
+  tys: i32[],
+): boolean {
+  if cur != TY_NULL { return false }
+  if !elabCapLive() { deadElseNote(place, cur, -1) }
+  pushNarrowFact(place, TY_NEVER, places, tys)
+  return true
+}
+
 // Why each else-narrow collected since the last `deadElseMark` leaves its arm nothing: the
 // operand's spelling and closed type, for the arm's dead-test warning (D16006). `deadElseVac`
 // (`check_hole_links.vl`) is the vacuous `is` node whose settled row decides each, or -1.
@@ -5914,6 +5977,7 @@ function collectElseNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
       if placeHasOptionalHop(cond.isObj) { return 0 }
       const cur = isTestCurTy(isPl, places, tys)
       if cond.isVariant == "null" {
+        if nullOnlyNarrowsNever(isPl, cur, places, tys) { return 0 }
         // The null face of the same hole (D1243), now the shared reader's — see its header.
         const inner = nonNullNarrowTy(cur)
         if inner >= 0 && (inner != cur || narPathHeldNonNull(isPl, inner)) {
@@ -5992,8 +6056,10 @@ function collectElseNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
           if !placeHasOptionalHop(placeIx) {
             const cur = placeCurTy(placeIx, places, tys)
             const inner = nonNullNarrowTy(cur)
+            const dead = nullOnlyNarrowsNever(placeIx, cur, places, tys)
             if (
-              inner >= 0
+              !dead
+              && inner >= 0
               && (inner != cur || narPathHeldNonNull(placeIx, inner))
             ) {
               pushNarrowFact(placeIx, inner, places, tys)
