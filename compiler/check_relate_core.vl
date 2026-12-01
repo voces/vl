@@ -234,7 +234,11 @@ import {
   lamRefoldDepth,
   quietEnter,
   quietLeave,
+  tpEnvBinders,
+  tpEnvIs,
   tpEnvNames,
+  tpEnvPush,
+  tpEnvTruncate,
   tpEnvTyOfName,
   tpEnvTys,
 } from "./check_cursor"
@@ -530,6 +534,7 @@ import {
   cUserTypesVer,
   cVariantMemberTyIxSet,
   cVariantMemberTyIxs,
+  declKeyOf,
   gaAppArgCount,
   gaAppArgFlat,
   gaAppArgStart,
@@ -553,6 +558,7 @@ import {
   mkNegTy,
   mkNullableTy,
   mkObjTy,
+  nestParentOf,
   nomNameOfTy,
   nwTyIxs,
   objFieldType,
@@ -991,9 +997,9 @@ let ceHeldAt = -1
 let ceHeldNest = false
 
 // Each held pin: the call, the type parameter, and the open row whose element stands for it.
-export const ceHeldCall: i32[] = []
-export const ceHeldName: string[] = []
-export const ceHeldRow: i32[] = []
+export let ceHeldCall: i32[] = []
+export let ceHeldName: string[] = []
+export let ceHeldRow: i32[] = []
 
 // Holds type parameters `names` of call `call` open until the next call; `[]` releases them.
 // With `nest`, a binding's list of such lists is held at its inner list too.
@@ -3485,11 +3491,11 @@ export function applyGenAlias(head: string, inner: string) {
 
 // The generic alias applications being resolved, outermost first: the alias index and a slice of
 // `gaOpenFlat` holding its argument types.
-const gaOpenGi: i32[] = []
-const gaOpenStart: i32[] = []
-const gaOpenFlat: i32[] = []
+let gaOpenGi: i32[] = []
+let gaOpenStart: i32[] = []
+let gaOpenFlat: i32[] = []
 // The instance each open application resolves to, parallel to `gaOpenGi`.
-const gaOpenRes: i32[] = []
+let gaOpenRes: i32[] = []
 
 // The instance of an open application of alias `gi` whose arguments equal `args` structurally,
 // or -1.
@@ -3748,10 +3754,10 @@ function applyGenAliasTys(head: string, gi: i32, argTys: i32[]): i32 {
     gaAppArgFlat.push(argTys[gaf])
     gaf = gaf + 1
   }
+  const envAt = tpEnvNames.length
   let bi = 0
   while bi < pcount {
-    tpEnvNames.push(gaParamNames[pstart + bi])
-    tpEnvTys.push(argTys[bi])
+    tpEnvPush(gaParamNames[pstart + bi], argTys[bi], declKeyOf(gaDeclIxs[gi]))
     bi = bi + 1
   }
   if unionDecl { gaFillUnionInstance(gaDeclIxs[gi], resIx) }
@@ -3795,12 +3801,7 @@ function applyGenAliasTys(head: string, gi: i32, argTys: i32[]): i32 {
   tyMutBump(if tyMayReachSelf(resIx) { -1 } else { resIx }, -1)
   tyAppScopeEnd()
   tyFreshEnd()
-  let pj = 0
-  while pj < pcount {
-    tpEnvNames.pop()
-    tpEnvTys.pop()
-    pj = pj + 1
-  }
+  tpEnvTruncate(envAt)
   const openAt = gaOpenStart[gaOpenStart.length - 1]
   while gaOpenFlat.length > openAt { gaOpenFlat.pop() }
   gaOpenGi.pop()
@@ -10902,6 +10903,36 @@ export function coalJoinAtPin(row: i32, cPin: i32, cDft: i32): i32 {
   return joinTys(cInner, widenLitTy(cDft))
 }
 
+// The binding of type variable `t` in `bNames`/`bTys`: a declaration's parameter looked up in the
+// type-parameter environment takes its own declaration's entry (`tpEnvBindOf`); any other row,
+// or any other binding list, binds by name.
+function bindOfRow(bNames: string[], bTys: i32[], t: TyVar): i32 {
+  if t.tvKind != "param" || t.tvBinder < 0 || !tpEnvIs(bNames, bTys) {
+    return bindOf(bNames, bTys, t.tvName)
+  }
+  return tpEnvBindOf(t.tvName, t.tvBinder)
+}
+
+// Parameter `name` of declaration key `binder` in the environment: that declaration's innermost
+// entry, else the first entry so named. A nested generic's parameter and a nested generic's entry
+// bind only each other, so a shadowed `T` never takes its encloser's binding (D18115).
+function tpEnvBindOf(name: string, binder: i32): i32 {
+  let i = tpEnvNames.length - 1
+  while i >= 0 {
+    if tpEnvNames[i] == name && tpEnvBinders[i] == binder { return tpEnvTys[i] }
+    i = i - 1
+  }
+  if nestParentOf.has(binder) { return -1 }
+  i = 0
+  while i < tpEnvNames.length {
+    if tpEnvNames[i] == name && !nestParentOf.has(tpEnvBinders[i]) {
+      return tpEnvTys[i]
+    }
+    i = i + 1
+  }
+  return -1
+}
+
 // Resolves a (possibly derived) hole against a call's bindings: a direct binding on its name
 // wins; a return derivation collapses to the pinned function's return; a field derivation to
 // the pinned object's field. A base that resolves to another hole re-bases onto it
@@ -10912,7 +10943,7 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
   if !(t is TyVar) { return -1 }
   // A derived hole's base walks here directly, past `substTyDeep`'s own skip (D15034).
   if substSkipsForeignVar(tyIx) { return -1 }
-  const b = bindOf(bNames, bTys, t.tvName)
+  const b = bindOfRow(bNames, bTys, t)
   if b >= 0 {
     elabPinBindingIs(bNames, bTys)
     notePinnedHole(t.tvName, b)
@@ -13547,5 +13578,49 @@ export function shiftFitWidth(lt: i32, rt: i32): i32 {
 // has them (`checkStateReset`).
 export function checkRelateCoreStateReset() {
   holeBindHeld = []
+  asgGuardHits = 0
+  asgTopGen = -1
+  asgTopLinks = -1
+  asgTopRenames = -1
+  asgTopVer = -1
+  bgCallArg = false
+  bgFull = false
+  bgWidenAsk = false
+  bgWidenLit = false
+  bgWidenNames = []
+  bgWidenTys = []
+  ceHeldAt = -1
+  ceHeldCall = []
+  ceHeldName = []
+  ceHeldNames = []
+  ceHeldNest = false
+  ceHeldRow = []
+  fnJoinSetsOnly = false
+  gaOpenFlat = []
+  gaOpenGi = []
+  gaOpenRes = []
+  gaOpenStart = []
+  holeFnArgDepth = 0
+  holeJudgingCall = false
+  holeLateA = []
+  holeLatePts = []
+  holeLateWp = []
+  holeSetCallAt = -1
+  holeSlotDeferring = false
+  holeSlotReplaying = false
+  holeSlotRetApart = false
+  hsEarlyAt = []
+  hsEarlyCalls = []
+  hsEarlyFts = []
+  hsEarlyRets = []
+  hsEarlySets = []
+  instFreshTy = Map()
+  njFixA = false
+  njFixB = false
+  njNoFieldwise = false
+  svClosedMemo = Map()
+  svMemoEpoch = -1
+  svMemoVer = -1
+  ttfEpoch = -1
   return 0
 }

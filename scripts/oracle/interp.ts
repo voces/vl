@@ -411,6 +411,10 @@ export class Env {
 
 const I32_MIN = -2147483648, I32_MAX = 2147483647;
 const I64_MIN = -(1n << 63n), I64_MAX = (1n << 63n) - 1n;
+// The sub-word storage types: their width and whether a read sign-extends (T1.3).
+const SUBWORD: Record<string, [number, boolean, number, number]> = {
+  u8: [8, false, 0, 255], i8: [8, true, -128, 127], u16: [16, false, 0, 65535], i16: [16, true, -32768, 32767],
+};
 const NUMERIC = new Set(["i32", "i64", "f64", "f32", "u8", "u16", "u32", "i8", "i16"]);
 // Whether `o` is a list, string or map, which index natively whatever `"[]"` is declared.
 function builtinIndexable(o: Val): boolean {
@@ -1177,7 +1181,10 @@ export class Interp {
           case "boolean": return typeof v === "boolean";
           case "string": return typeof v === "string";
           case "i32": return typeof v === "number" || (v instanceof Lit && v.i !== null && v.i >= BigInt(I32_MIN) && v.i <= BigInt(I32_MAX));
-          case "u8": return typeof v === "number" && v >= 0 && v <= 255;
+          case "u8": case "i8": case "u16": case "i16": {
+            const [, , lo, hi] = SUBWORD[t.name];
+            return typeof v === "number" && v >= lo && v <= hi;
+          }
           case "i64": return typeof v === "bigint" || (v instanceof Lit && v.i !== null);
           case "f64": return (v instanceof Flt && v.w === 64) || (v instanceof Lit && v.f !== null);
           case "f32": return v instanceof Flt && v.w === 32;
@@ -1356,6 +1363,7 @@ export class Interp {
     let st: Ty | null;
     try { st = this.staticTy(x, env); } catch { return false; }
     if (!st) return false;
+    env = tyHome.get(st) ?? env;
     let arms: Ty[];
     try { const r = this.resolve(st, env); if (r.k !== "union") return false; arms = this.unionArms(r, env).map((a) => this.resolve(a, env)); } catch { return false; }
     const strMap = arms.some((a) => a.k === "map" && a.key.k === "name" && a.key.name === "string");
@@ -1580,7 +1588,9 @@ export class Interp {
     }
     const st = this.staticTy(src, srcEnv);
     if (!st || mentionsParam(st, srcEnv)) return undefined;
-    const c = this.canonTy(st, srcEnv);
+    // A call into another module has a static type named in that module, not in the caller's.
+    let c: string;
+    try { c = this.canonTy(st, srcEnv); } catch { return undefined; }
     return arms.includes(c) ? c : undefined;
   }
 
@@ -1627,11 +1637,15 @@ export class Interp {
         return r.k === "map" ? { k: "union", arms: [r.val, { k: "null" }] } as Ty : null;
       }
       case "call": {
-        if (e.f.k !== "id") return null;
-        const fns = env.lookupFns(e.f.name);
-        const box = env.lookup(e.f.name);
+        // A call `f(..)`, or a method-style call `x.f(..)` of a function taking `self`.
+        const name = e.f.k === "id" ? e.f.name : e.f.k === "member" ? e.f.name : null;
+        if (name === null) return null;
+        const fns = env.lookupFns(name)?.filter((f) => e.f.k === "id" || f.decl.params[0]?.name === "self");
+        const box = e.f.k === "id" ? env.lookup(name) : null;
         const fn = fns && fns.length === 1 ? fns[0] : box && box.v instanceof Fn ? box.v : null;
         if (!fn || fn.decl.tparams.length || !fn.decl.ret) return null;
+        // A result type declared in another module names that module's types.
+        if (topEnv(fn.env) !== topEnv(env)) tyHome.set(fn.decl.ret, fn.env);
         return fn.decl.ret;
       }
       default: return null;
@@ -1745,7 +1759,12 @@ export class Interp {
     }
     const r = this.resolve(t, env);
     // A computed value stored at a `u8` keeps its low 8 bits (DECISIONS.md, D3428).
-    if (r.k === "name" && r.name === "u8" && typeof v === "number") return v & 0xff;
+    // A sub-word storage type (u8, i8, u16, i16) keeps a stored value's low bits, read back
+    // zero- or sign-extended (T1.3).
+    if (r.k === "name" && r.name in SUBWORD && typeof v === "number") {
+      const [w, signed] = SUBWORD[r.name];
+      return signed ? (v << (32 - w)) >> (32 - w) : v & ((1 << w) - 1);
+    }
     // An integer constant delivered at a union holding its own literal type stays in that arm
     // (D2221), not the union's float member.
     if (v instanceof Lit && v.i !== null && r.k === "union" && r.arms.some((a) => { const x = this.resolve(a, env); return x.k === "lit" && x.v === v.i; })) return v;
@@ -2006,9 +2025,17 @@ export class Interp {
     for (const n of s.names) {
       if (m.fns.has(n.name)) env.fns.set(n.as, [...(env.fns.get(n.as) ?? []), ...m.fns.get(n.name)!]);
       else if (m.vars.has(n.name)) env.vars.set(n.as, m.vars.get(n.name)!);
-      else if (m.types.has(n.name)) env.types.set(n.as, m.types.get(n.name)!);
+      else if (m.types.has(n.name)) env.types.set(n.as, this.importedTy(m.types.get(n.name)!, m));
       else throw new Unsupported(`import ${n.name} from ${s.from}`);
     }
+  }
+
+  // An imported alias's body names types of its own module, so it is spelled out there; a
+  // nominal, generic or recursive one keeps its declaration.
+  importedTy(d: TyDef | "param", m: Env): TyDef | "param" {
+    if (d === "param" || d.nominal || d.params.length) return d;
+    const c = this.closeTy(d.ty, m, []);
+    return c ? { ...d, ty: c } : d;
   }
 
   // A std module's top level, run once per run in its own scope. Its lines are offset past any
@@ -2439,7 +2466,20 @@ export class Interp {
       for (const p of d.tparams) env.types.set(p, bind?.has(p) ? { params: [], ty: bind.get(p)!, bound: true } : "param");
       // An argument is typed in the caller's scope, where the callee's type parameters are erased.
       const erased = new Map(d.tparams.map((p) => [p, bind?.get(p) ?? ANY]));
-      const argTy = (t: Ty | null) => t && erased.size ? subst(t, erased) : t;
+      // An argument to a function of another module is built at the parameter type spelled out in
+      // the callee's scope, since its names may not exist in the caller's.
+      const xmod = !!callerEnv && topEnv(callerEnv) !== topEnv(env);
+      const argTy = (t: Ty | null) => {
+        const u = t && erased.size ? subst(t, erased) : t;
+        if (!u || !xmod) return u;
+        // A declared parameter type spells out the same in its module every call.
+        if (u !== t) return this.closeTy(u, env, d.tparams);
+        const top = topEnv(env);
+        let per = closedArg.get(u);
+        if (!per) { per = new Map(); closedArg.set(u, per); }
+        if (!per.has(top)) per.set(top, this.closeTy(u, env, d.tparams));
+        return per.get(top)!;
+      };
       env.vars.set(" ret", { v: { ty: d.ret } as unknown as Val, ty: null, mut: false });
       const pos = args.filter((a) => a.name === null);
       const named = new Map(args.filter((a) => a.name !== null).map((a) => [a.name!, a]));
@@ -2797,15 +2837,21 @@ export class Interp {
         const taken = c ? e.t : e.f, tk = taken && taken.length ? taken[taken.length - 1] : null;
         // S1 (serde-design.md, deep `is` over a `Json` value): a matched deep `is` rebinds its
         // subject, in the then-branch only, to the copy the walk built.
+        // Each `is` the condition's `&&` chain holds rebinds, as a lone `is` does.
         let armEnv = env;
-        const dc = c && e.c.k === "is" && !e.c.neg ? deepCopies.get(e.c) : undefined;
-        // A converted read copy stands in only while the branch writes nothing through the subject,
-        // which stores through the arm the box holds (arrays/is-list-arm-write-in-each-position).
-        if (dc && e.c.k === "is" && !(dc.conv && writesThrough(e.t, e.c.e))) {
-          armEnv = new Env(env);
-          if (e.c.e.k === "id") armEnv.vars.set(e.c.e.name, { v: dc.v, ty: e.c.ty, mut: true });
-          else { const pk = placeKey(e.c.e); if (pk) { armEnv.places.set(pk, dc.v); activePlaces++; } }
+        const conj = (x: Expr): Extract<Expr, { k: "is" }>[] =>
+          x.k === "bin" && x.op === "&&" ? [...conj(x.l), ...conj(x.r)] : x.k === "is" && !x.neg ? [x] : [];
+        let placed = false;
+        for (const ic of c ? conj(e.c) : []) {
+          const dc = deepCopies.get(ic);
+          // A converted read copy stands in only while the branch writes nothing through the
+          // subject, which stores through the arm the box holds (arrays/is-list-arm-write-in-each-position).
+          if (!dc || (dc.conv && writesThrough(e.t, ic.e))) continue;
+          if (armEnv === env) armEnv = new Env(env);
+          if (ic.e.k === "id") armEnv.vars.set(ic.e.name, { v: dc.v, ty: ic.ty, mut: true });
+          else { const pk = placeKey(ic.e); if (pk) { armEnv.places.set(pk, dc.v); placed = true; } }
         }
+        if (placed) activePlaces++;
         let v: Val;
         try { v = taken ? this.blockValue(taken, armEnv, this.radixArmCtx(tk, ok, env, exp)) : null; } finally { if (armEnv.places.size) activePlaces -= 1; }
         // D2666: a join of two map types whose key or value reps differ is their union, so the
@@ -4189,10 +4235,21 @@ function mergeOperators(m: Env, env: Env) {
   }
 }
 
+// A parameter type spelled out in its module's scope, by module (see `argTy` in `callFn`).
+const closedArg = new WeakMap<Ty, Map<Env, Ty | null>>();
+// A function's declared result type, by the scope of the other module that declares it, so a
+// static type read at a call there resolves where its names are.
+const tyHome = new WeakMap<Ty, Env>();
+// The outermost scope above `e`: each module, and the program, has its own.
+function topEnv(e: Env): Env {
+  while (e.parent) e = e.parent;
+  return e;
+}
+
 // The std module a table entry was imported from.
 const stdBiFrom = new WeakMap<Bi, string>();
 // The std modules read off their source, in the coordinator's coverage order (cases-known README).
-const STD_SOURCE = new Set(["std:array", "std:str", "std:math", "std:buffer"]);
+const STD_SOURCE = new Set(["std:array", "std:str", "std:math", "std:buffer", "std:fmt", "std:json", "std:utf8", "std:utf16", "std:bytes"]);
 const STD_METHOD = new Set(["reverse", "concat", "insert", "indexOf", "includes", "lastIndexOf", "toString", "filled"]);
 
 function mentionsParam(t: Ty, env: Env): boolean {
@@ -4366,6 +4423,12 @@ function installMemIntrinsics(env: Env) {
     const p = addr(c, a[0]), old = m.at(p, 8).getBigInt64(0, true);
     if (old === i64(a[1])) m.put(p, 8, (d) => d.setBigInt64(0, i64(a[2]), true));
     return old;
+  });
+  // A string from `len` UTF-8 bytes of `xs` from `at` (std:fmt's digit buffer).
+  def("__str_from_bytes__", (a, c) => {
+    const xs = a[0] as Val[], at = c.asI32(a[1], "offset"), n = c.asI32(a[2], "length");
+    if (!Array.isArray(xs) || at < 0 || n < 0 || at + n > xs.length) throw new Trap("__str_from_bytes__ out of range");
+    return new TextDecoder().decode(new Uint8Array(xs.slice(at, at + n).map((x) => c.asI32(x, "byte") & 0xff)));
   });
   def("__array_new_default__", (a, c) => {
     const n = c.asI32(a[0], "__array_new_default__ count");
