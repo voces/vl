@@ -1,0 +1,287 @@
+// Grade one shard of every capability-matrix template (`scripts/capability-probes/matrix/`), the
+// templates split by a stable hash of their path, `--jobs` at a time, and hold the red cells
+// against the matrix holdouts (`scripts/capability-probes/matrix-holdouts/<template>/<position>.<face>`,
+// one file per cell, holding its verdict). A red cell is any graded cell that is not RUNS or OWED.
+// Once the holdout directory exists the shard fails on a red cell it does not hold, a held cell
+// that is no longer red, a holdout whose template or cell is gone, and a template that did not
+// grade; before then it reports and passes. Run from the checkout root.
+//
+//     vl run scripts/capability-matrix-shard.vl -- --shard 3/8 [--jobs 4] [--compiler S]
+//         [--vl V] [--std D] [--work DIR] [--summary FILE] [--emit-holdouts DIR]
+
+import { IoError, listDir, readTextFile, writeTextFile } from "std:fs"
+import { exit } from "std:process"
+import { programArgs } from "std:args"
+import { Utf8Error } from "std:utf8"
+import { parseI32, toString } from "std:fmt"
+import { endsWith, join, split, trim } from "std:str"
+import { die, fanOutArgv, isDir, mktempDirArgs, splitLines } from "./lib/common"
+import { spawn } from "./lib/probe-grade"
+
+const TEMPLATES = "scripts/capability-probes/matrix"
+const HOLDOUTS = "scripts/capability-probes/matrix-holdouts"
+const SUFFIX = ".matrix.vl"
+
+const USAGE = "usage: vl run scripts/capability-matrix-shard.vl -- --shard K/N [--jobs J] [--compiler S]\n         [--vl V] [--std D] [--work DIR] [--summary FILE] [--emit-holdouts DIR]"
+
+// A stable hash of `s`'s bytes, the same on every host: a polynomial kept under 2^31.
+function stableHash(s: string): i32 {
+  let h = 0
+  let i = 0
+  while i < s.length {
+    h = (h * 31 + s[i]) % 1000003
+    i = i + 1
+  }
+  return h
+}
+
+// `xs` in byte order.
+function sorted(xs: string[]): string[] {
+  const out: string[] = []
+  for x in xs {
+    let k = out.length
+    out.push(x)
+    while k > 0 && x < out[k - 1] {
+      out[k] = out[k - 1]
+      k = k - 1
+    }
+    out[k] = x
+  }
+  return out
+}
+
+// The names in directory `d` that end in `suffix`, sorted; none when `d` is absent.
+function namesIn(d: string, suffix: string): string[] {
+  if !isDir(d) { return [] }
+  const r = listDir(d)
+  if r is IoError {
+    die("capability-matrix-shard: cannot list \{d} (\{r.msg})", 2)
+  }
+  const out: string[] = []
+  if !(r is IoError) {
+    for n in r {
+      if endsWith(n, suffix) { out.push(n) }
+    }
+  }
+  return sorted(out)
+}
+
+// The text of `path`, or "" when it cannot be read.
+function readOr(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError { return "" }
+  return t
+}
+
+function writeOrDie(path: string, text: string) {
+  const w = writeTextFile(path, text)
+  if w != null {
+    die("capability-matrix-shard: cannot write \{path} (\{w.msg})", 2)
+  }
+  return 0
+}
+
+function mkdirs(d: string) {
+  const r = spawn("mkdir", ["-p", d])
+  if r.code != 0 {
+    die("capability-matrix-shard: cannot make \{d}: \{r.err}", 2)
+  }
+  return 0
+}
+
+// Whether a verdict is red: graded, and neither RUNS nor a refusal the design owes.
+function isRed(verdict: string): boolean {
+  return verdict != "RUNS" && verdict != "OWED" && verdict != "skipped"
+}
+
+// `s` quoted for `sh`.
+function shQuote(s: string): string {
+  return "'" + join(split(s, "'"), "'\\''") + "'"
+}
+
+type Opts = {
+  shard: i32,
+  of: i32,
+  jobs: string,
+  compiler: string,
+  vl: string,
+  std: string,
+  work: string,
+  summary: string,
+  emit: string,
+}
+
+function parseArgs(args: string[]): Opts {
+  const o: Opts = {
+    shard: 0,
+    of: 0,
+    jobs: "4",
+    compiler: "build/vl-compiler.wasm",
+    vl: "scripts/vl-host/target/release/vl",
+    std: "std",
+    work: "",
+    summary: "",
+    emit: "",
+  }
+  let i = 0
+  while i < args.length {
+    const a = args[i]
+    const v = if i + 1 < args.length { args[i + 1] } else { "" }
+    if a == "--shard" {
+      const kn = split(v, "/")
+      if kn.length == 2 {
+        o.shard = parseI32(kn[0]) ?? 0
+        o.of = parseI32(kn[1]) ?? 0
+      }
+    } else if a == "--jobs" {
+      o.jobs = v
+    } else if a == "--compiler" {
+      o.compiler = v
+    } else if a == "--vl" {
+      o.vl = v
+    } else if a == "--std" {
+      o.std = v
+    } else if a == "--work" {
+      o.work = v
+    } else if a == "--summary" {
+      o.summary = v
+    } else if a == "--emit-holdouts" {
+      o.emit = v
+    } else {
+      die(USAGE + "\ncapability-matrix-shard: unknown argument \{a}", 2)
+    }
+    i = i + 2
+  }
+  if o.of < 1 || o.shard < 1 || o.shard > o.of {
+    die(USAGE + "\ncapability-matrix-shard: --shard K/N needs 1 <= K <= N", 2)
+  }
+  return o
+}
+
+// The template stems in shard `k` of `n`.
+function shardStems(k: i32, n: i32): string[] {
+  const out: string[] = []
+  for f in namesIn(TEMPLATES, SUFFIX) {
+    if stableHash(TEMPLATES + "/" + f) % n == k - 1 {
+      out.push(f.slice(0, f.length - SUFFIX.length))
+    }
+  }
+  return out
+}
+
+// Grades every template in `stems` into `work`: `<stem>.cells`, `<stem>.log`, `<stem>.rc`.
+function gradeAll(o: Opts, stems: string[]) {
+  const list = o.work + "/templates"
+  const paths: string[] = []
+  for s in stems { paths.push(TEMPLATES + "/" + s + SUFFIX) }
+  writeOrDie(list, join(paths, "\n") + "\n")
+  const sh = "b=$(basename \"$1\" "
+    + SUFFIX
+    + "); w="
+    + shQuote(o.work)
+    + "; timeout 1800 \"$0\" run scripts/capability-matrix.vl -- \"$1\" --compiler "
+    + shQuote(o.compiler)
+    + " --vl "
+    + shQuote(o.vl)
+    + " --std "
+    + shQuote(o.std)
+    + " --cells \"$w/$b.cells\" > \"$w/$b.log\" 2>&1; echo $? > \"$w/$b.rc\""
+  const x = spawn("sh", fanOutArgv(list, o.jobs, ["sh", "-c", sh, o.vl]))
+  if x.code != 0 {
+    die(
+      "capability-matrix-shard: the fan-out failed (rc=\{toString(x.code)})\n\{x.err}",
+      2,
+    )
+  }
+  return 0
+}
+
+function main(args: string[]): i32 {
+  const o = parseArgs(args)
+  if o.work == "" {
+    const t = spawn("mktemp", mktempDirArgs("vl-matrix-shard-"))
+    if t.code != 0 {
+      die("capability-matrix-shard: mktemp failed: \{t.err}", 2)
+    }
+    o.work = trim(t.out)
+  } else {
+    mkdirs(o.work)
+  }
+  const stems = shardStems(o.shard, o.of)
+  gradeAll(o, stems)
+  const gate = isDir(HOLDOUTS)
+  const ungraded: string[] = []
+  const fresh: string[] = []
+  const nowRun: string[] = []
+  const stale: string[] = []
+  let held = 0
+  let cells = 0
+  let red = 0
+  const seen: Map<string, string> = Map()
+  for s in stems {
+    const rc = parseI32(trim(readOr(o.work + "/" + s + ".rc"))) ?? -1
+    const text = readOr(o.work + "/" + s + ".cells")
+    if (rc != 0 && rc != 1) || text == "" {
+      ungraded.push(s + " (rc=" + toString(rc) + ")")
+      continue
+    }
+    for line in splitLines(text) {
+      const tab = split(line, "\t")
+      if tab.length < 2 { continue }
+      const pos = split(tab[0], "/")
+      const cell = s + "/" + join(pos, ".")
+      const verdict = tab[1]
+      seen[cell] = verdict
+      cells = cells + 1
+      const hold = HOLDOUTS + "/" + cell
+      const isHeld = readOr(hold) != ""
+      if isRed(verdict) {
+        red = red + 1
+        if isHeld { held = held + 1 } else { fresh.push(cell + "  " + verdict) }
+        if o.emit != "" {
+          mkdirs(o.emit + "/" + s)
+          writeOrDie(o.emit + "/" + cell, verdict + "\n")
+        }
+      } else if isHeld {
+        nowRun.push(cell + "  " + verdict)
+      }
+    }
+  }
+  // A holdout in this shard whose template or cell no longer exists.
+  for s in namesIn(HOLDOUTS, "") {
+    if stableHash(TEMPLATES + "/" + s + SUFFIX) % o.of != o.shard - 1 {
+      continue
+    }
+    const graded = isDir(TEMPLATES)
+      && readOr(TEMPLATES + "/" + s + SUFFIX) != ""
+    for c in namesIn(HOLDOUTS + "/" + s, "") {
+      const cell = s + "/" + c
+      if !graded || seen[cell] == null { stale.push(cell) }
+    }
+  }
+  const k = toString(o.shard) + "/" + toString(o.of)
+  print("== matrix shard \{k}")
+  for u in ungraded { print("did not grade  " + u) }
+  for f in fresh { print("red, not held  " + f) }
+  for r in nowRun { print("held, now not red (delete its holdout)  " + r) }
+  for t in stale { print("holdout with no such cell (delete it)  " + t) }
+  const bad = ungraded.length + fresh.length + nowRun.length + stale.length
+  const mode = if gate { "gating" } else { "report only: no holdout directory yet" }
+  const verdict = if !gate { "pass" } else if bad == 0 { "pass" } else { "FAIL" }
+  const line = "matrix shard \{k}: \{toString(stems.length)} templates, \{toString(stems.length - ungraded.length)} graded, \{toString(cells)} cells, \{toString(red)} red (\{toString(held)} held, \{toString(fresh.length)} not held), \{toString(nowRun.length)} held now not red, \{toString(stale.length)} stale holdouts — \{mode} — \{verdict}"
+  print(line)
+  if o.summary != "" {
+    writeOrDie(
+      o.summary,
+      "shard \{k}\ntemplates \{toString(stems.length)}\ngraded \{toString(stems.length - ungraded.length)}\n\{line}\n",
+    )
+  }
+  return if verdict == "pass" { 0 } else { 1 }
+}
+
+const argv = programArgs()
+if argv is Utf8Error {
+  die("capability-matrix-shard: an argument is not UTF-8: " + argv.msg, 2)
+} else {
+  exit(main(argv))
+}
