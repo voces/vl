@@ -155,6 +155,7 @@ import { symMem } from "./check_sym_occ"
 import { tpBoundOfName } from "./check_tp_bound"
 import { mapKeyTySupported } from "./check_ty_rep"
 import { holeMemberTy, nonNullNarrowTy } from "./check_type_shape"
+import { mkUnionTy } from "./check_union_mint"
 import {
   T,
   TY_ERR,
@@ -588,6 +589,45 @@ function optMemberHoleTy(
   omGuardSet(ix, g)
   if wasNullable && base == baseTy { return symMem(ix, mkNullableTy(h)) }
   return symMem(ix, h)
+}
+
+// `?.prop` off a union holding inference holes (an `if` join of un-annotated parameters): member
+// by member, each hole's read re-asked at its pin (`HD_OFLD`) and each record's field, so a pin that
+// binds `null` keeps it in the read (D17079). -1 when a member is neither.
+function optMemberHoleUnionTy(n: OptMember, ix: i32, u: TyUnion, wasNullable: boolean): i32 {
+  const reads: i32[] = []
+  const guards: i32[] = []
+  let anyHole = false
+  let nullable = wasNullable
+  for m in u.uMembers {
+    if m < 0 || m >= T.tys.length { return -1 }
+    const mt = tyAt(m)
+    if isNullTy(m) {
+      nullable = true
+    } else if mt is TyVar && tyIsHole(m) {
+      anyHole = true
+      let mark = MC_OPT_READ_MARK
+      if n.omDot { mark = "" }
+      noteMemCstr(m, mark + n.omProp, ix, false)
+      const h = mkDerivedHole(HD_OFLD, n.omProp, -1, -1, m)
+      const g = mkDerivedHole(HD_FLD, n.omProp, -1, -1, nonNullNarrowTy(m))
+      if h < 0 || g < 0 { return -1 }
+      reads.push(h)
+      guards.push(g)
+    } else if mt is TyObj {
+      const f = objFieldType(mt, n.omProp)
+      if f < 0 { return -1 }
+      reads.push(f)
+      guards.push(f)
+    } else {
+      return -1
+    }
+  }
+  if !anyHole || reads.length == 0 { return -1 }
+  const r = if reads.length == 1 { reads[0] } else { mkUnionTy(reads) }
+  const g = if guards.length == 1 { guards[0] } else { mkUnionTy(guards) }
+  omGuardSet(ix, g)
+  return symMem(ix, if nullable { mkNullableTy(r) } else { r })
 }
 
 // ── index `a[i]` ────────────────────────────────────────────────────────────
@@ -1051,6 +1091,10 @@ function checkOptMemberRead(n: OptMember, ix: i32) {
   if bt is TyVar {
     const oh = optMemberHoleTy(n, ix, bt, recv, baseTy, wasNullable)
     if oh >= 0 { return oh }
+  }
+  if bt is TyUnion {
+    const ou = optMemberHoleUnionTy(n, ix, bt, wasNullable)
+    if ou >= 0 { return ou }
   }
   omGuardSet(-1, -1)
   // A nullable receiver here is not "a non-object" — it is an object-less base behind a
