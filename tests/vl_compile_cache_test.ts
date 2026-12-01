@@ -415,6 +415,36 @@ test("controls: an inert variable hits, a bypass variable neither hits nor store
   }
 });
 
+test("controls: a planted compiler trap is keyed, so a warm cache never replays it away", async () => {
+  // `$VL_TEST_COMPILER_TRAP=1` changes what a compile does. Warm the cache on a program with a
+  // record type, then arm the trap: the armed run must miss, trap (exit 70) and store nothing,
+  // and the unarmed run must still hit its own result.
+  const { tmp, p } = await setup();
+  try {
+    await Deno.writeTextFile(
+      `${p}/rec.vl`,
+      "type P = { x: i32 }\nconst q: P = { x: 1 }\nprint(q.x)\n",
+    );
+    const REC = ["build", "rec.vl", "-o", "rec.wasm"];
+    expect((await vl(REC, p)).trace, ["miss", "stored"], "cold, unarmed");
+    const n = files(tmp).length;
+    const armed = await vl(REC, p, { VL_TEST_COMPILER_TRAP: "1" });
+    expect(
+      [armed.code, armed.trace, files(tmp).length],
+      [70, ["miss"], n],
+      "armed on a warm cache: a miss, the trap, nothing stored",
+    );
+    if (!/^ +while compiling .*rec\.vl:1 \(P\)$/m.test(armed.err)) {
+      throw new Error(
+        `the armed run should report its trap site\n${armed.err}`,
+      );
+    }
+    expect((await vl(REC, p)).trace, ["hit"], "unarmed again: its own result");
+  } finally {
+    await Deno.remove(tmp, { recursive: true });
+  }
+});
+
 test("verify mode exits 71 when a stored result differs from a cold compile", async () => {
   const { tmp, p } = await setup();
   try {
@@ -1009,6 +1039,12 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   setOneShot: "input",
   setTestEmitRefusal: "input",
   setTestClaimRefusal: "input",
+  // `$VL_TEST_COMPILER_TRAP` is keyed like every other `VL_*` variable (`keyed_env`), and a
+  // trapped compile stores nothing; the planted-trap control below pins both.
+  setTestCompilerTrap: "input",
+  // Read only after the compiler trapped, when nothing is stored.
+  trapSiteBuild: "uncached",
+  trapSite: "uncached",
   setRequireClaim: "input",
   idShadowAt: "uncached",
   idShadowCount: "uncached",

@@ -33,6 +33,7 @@ import {
   markTagCallJoins,
   mvMapFieldWraps,
   nvReserve,
+  rowCodingsAgreeCheck,
 } from "./emit_collect"
 import { elabStubArgsPrime } from "./elab_stub"
 import { mfrLitsRun } from "./elab_reads"
@@ -180,6 +181,7 @@ import {
   REP_SCAL_F64,
   REP_SCAL_I64,
   RPrim,
+  boxTagOfTy,
   fcHoldFnReset,
   hcReset,
   mapShapeKeyKind,
@@ -203,6 +205,7 @@ import {
   sigTokSlotAt,
   structLateTwinOf,
 } from "./emit_rep"
+import { listIsArmTag } from "./emit_plan_union"
 import {
   ArrayLit,
   AsExpr,
@@ -377,6 +380,7 @@ import {
   armStageElemTyIx,
   arrLitCommitAnn,
   arrLitCommitName,
+  asFailFiles,
   bankSpanRow,
   bl8Ty,
   bodyRebuiltFrom,
@@ -2778,6 +2782,8 @@ function svRow(p: i32): ViewRow {
     vrTag: -1,
     vrNul: false,
     vrMk: -1,
+    vrBox: -1,
+    vrMkWrap: -1,
   }
   return r
 }
@@ -2852,6 +2858,8 @@ function rvRows(): ViewRow[] {
       vrTag: rvTag[j],
       vrNul: rvNul[j] == 1,
       vrMk: -1,
+      vrBox: -1,
+      vrMkWrap: -1,
     }
     out.push(r)
     j = j + 1
@@ -2946,19 +2954,30 @@ function nvList(j: i32): ViewList {
 
 function nvRow(p: NvPair): ViewRow {
   let mk = -1
+  let mkWrap = -1
   if p.npLeaf >= 0 && p.npLeaf < gHelpSvMk.length {
     mk = gHelpSvMk[p.npLeaf]
+    mkWrap = svDstWrap(svDstOf(p.npLeaf))
   } else if p.npInner >= 0 && p.npInner < nvPairs.length {
     mk = nvPairs[p.npInner].npMkFn
+    mkWrap = rlWrapIdx[nvPairs[p.npInner].npDst]
+  }
+  // An inner view a union element holds is boxed under its arm's tag, as an `is` test reads it.
+  let tag = -1
+  if p.npArm >= 0 {
+    tag = listIsArmTag(p.npArm)
+    if tag < 0 { tag = boxTagOfTy(p.npArm) }
   }
   const r: ViewRow = {
     vrVt: p.npVt,
     vrSrcWrap: rlWrapIdx[p.npSrc],
     vrSrcBack: rlBackIdx[p.npSrc],
     vrConv: -1,
-    vrTag: -1,
+    vrTag: tag,
     vrNul: p.npNul,
     vrMk: mk,
+    vrBox: if tag >= 0 { uBoxPIdx } else { -1 },
+    vrMkWrap: mkWrap,
   }
   return r
 }
@@ -4965,6 +4984,7 @@ function emitProgramReset(rootIx: i32) {
   gNeedsF64Rem = false
   gSawEqOp = false
   gNeedsAsFail = false
+  asFailFiles = []
   gNeedsStrFromBytes = false
   mapDeleteReset()
   gFuncFixedN = 0
@@ -5251,7 +5271,10 @@ function runEmitPasses(stmts: i32[], rootIx: i32): i32 {
       emitPhaseSet("monomorphized")
       copiedDeclTysCarry()
     }
-    if pname == "registerReachRows" { emitPhaseSet("rowsFinal") }
+    if pname == "registerReachRows" {
+      emitPhaseSet("rowsFinal")
+      if rowCodingsAgreeCheck() < 0 { return -1 }
+    }
     if pname == "capCacheBuild" { emitPhaseSet("capsCached") }
     passDone.push(pname)
     // The generation a cross-pass classifier memo stamps: a row that fills a table the
@@ -6849,7 +6872,7 @@ function tsEmitHelperFuncTypes() {
   rvHelperFuncTypes()
   nvHelperFuncTypes()
   if gHelpAsFail >= 0 {
-    helpFuncType("ii", "") // __as_fail__: (line, col << 3 | domain row) -> ()
+    helpFuncType("iii", "") // __as_fail__: (file, line, col << 3 | domain row) -> ()
   }
   if gHelpStrFromBytes >= 0 {
     helpFuncType("yii", "s") // __str_from_bytes__: (u8[], at, count) -> (ref str)
