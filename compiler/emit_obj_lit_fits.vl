@@ -64,6 +64,7 @@ import { fieldNameOrder } from "./check_obj_shape"
 import { tyIsNullUnit } from "./check_ty_rep"
 import {
   T,
+  TY_STR,
   TyArray,
   TyErr,
   TyFunc,
@@ -77,6 +78,7 @@ import {
   TyVar,
   memberTyIn,
   numLitUnionBaseTy,
+  softenLitTy,
   tyAt,
   tyBearsNull,
   tyElemOf,
@@ -1455,6 +1457,8 @@ export function sharedFieldArmAtomKind(vi: i32, fi: i32): i32 {
   if vi < 0 || vi >= uFieldStart.length { return -1 }
   const at = uFieldStart[vi] + fi
   if at < 0 || at >= armFieldNames().length { return -1 }
+  const lt = sharedFieldArmLitSetTy(vi, fi)
+  if lt >= 0 { return litFieldAtomKind(lt) }
   if (
     at < sFieldLitTyIx.length
     && fieldLitTyIn(sFieldLitTyIx, sFieldStoreTy, at, "emit_obj_lit_fits:1289")
@@ -1479,6 +1483,40 @@ export function sharedFieldArmBoxKind(vi: i32, fi: i32): i32 {
   if k >= 0 { return k }
   if sharedFieldArmBoxesAtomSet(vi, fi) { return 2 }
   return -1
+}
+
+// Member `vi`'s field `fi`'s type where it is a literal or an all-literal set of one base, else -1.
+function sharedFieldArmLitSetTy(vi: i32, fi: i32): i32 {
+  if (
+    vi < 0
+    || vi >= uFieldStart.length
+    || vi >= uVarTyIx.length
+    || uVarTyIx[vi] < 0
+  ) {
+    return -1
+  }
+  const at = uFieldStart[vi] + fi
+  if at < 0 || at >= armFieldNames().length { return -1 }
+  const ft = tyFieldTyOf(uVarTyIx[vi], armFieldNames()[at])
+  if ft < 0 { return -1 }
+  const t = tyAt(ft)
+  if t is TyLit { return ft }
+  return if t is TyUnion && softenLitTy(ft) != ft { ft } else { -1 }
+}
+
+// The scalar atom kind literal-typed field type `lt` stores: an integer literal its base scalar's
+// (D18151). A string literal is stored as its atom id, no scalar of its own, which a boxing read
+// widens to its string (`sharedFieldArmBoxesAtomSet`). A base with no box kind fails loudly.
+function litFieldAtomKind(lt: i32): i32 {
+  const base = softenLitTy(lt)
+  if base == TY_STR { return -1 }
+  const k = boxTagOfTy(base)
+  if k < 0 {
+    return emitFail(
+      "internal: a literal-typed field's base scalar has no box kind",
+    )
+  }
+  return k
 }
 
 // Whether member `vi` stores shared field `fi` as a string literal set beside `null` at the atom
