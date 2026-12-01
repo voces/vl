@@ -2,7 +2,8 @@
 // on: the classes below (three members and two) are called through the IR's own dispatch (a valued call and a
 // statement call) and the program prints what it prints with the override off. Faults 2 (an arm
 // dropped) and 3 (an arm built at another member's unit) must be refused by rule 11 as an internal
-// compiler error, and fault 4 (a unit left out of the rebuild) by the call-type assert. No assertion
+// compiler error, fault 4 (a unit left out of the rebuild) by the call-type assert, and fault 5 (a
+// dispatch the builder fails) as an internal compiler error under rule 11. No assertion
 // library, per CLAUDE.md.
 //
 // GATING: env-gated (`SELFHOST_NATIVE_ALIGN=1`) + needs the built binary + seed.
@@ -120,6 +121,26 @@ Deno.test({
     if (r.code === 0 || !r.err.includes(msg)) {
       throw new Error(
         `fault=4: want the assert (${msg}), got rc ${r.code}: ${r.out}${r.err}`,
+      );
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "fnrep flip: a flipped dispatch the builder cannot build is an internal compiler error",
+  ignore: !ENABLED,
+  fn: async () => {
+    if (!(await knobHeld())) return;
+    const r = await run("5");
+    const msg =
+      "breaks verifier rule 11 (a flipped dispatch the builder cannot build)";
+    if (
+      r.code === 0 || !r.err.includes("internal compiler error") ||
+      !r.err.includes(msg)
+    ) {
+      throw new Error(
+        `fault=5: want the ICE (${msg}), got rc ${r.code}: ${r.out}${r.err}`,
       );
     }
   },
