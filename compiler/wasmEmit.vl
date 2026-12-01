@@ -7693,11 +7693,11 @@ function callReadsListPayload(c: Call, fnIx: i32): boolean {
 
 // The box's `anyref` payload on the stack, as the list wrapper `wrap` a narrowed read expects.
 // An `is L` fits an empty list of another list arm (D4771), and a capture, field or element
-// cannot be re-boxed as `L`, so a payload of another wrapper reads as an empty `L` (D4939).
-// A `strict` cast (a push receiver's) traps on another wrapper instead.
+// cannot be re-boxed as `L`, so a payload of another wrapper reads as an empty `L` (D4939). A
+// `strict` cast (a push receiver's), or one no union pairs with another list arm, traps instead.
 function listPayloadCastTail(wrap: i32, strict: boolean) {
   const back = listBackOfWrap(wrap)
-  if back < 0 || strict {
+  if back < 0 || strict || !listFitWrapPossible(wrap) {
     fbRefCast(wrap)
     return 0
   }
@@ -7714,6 +7714,39 @@ function listPayloadCastTail(wrap: i32, strict: boolean) {
   fbStructNew(wrap)
   fbEnd()
   return 0
+}
+
+// The list wrappers some union of this program holds beside a list arm of another wrapper: only a
+// payload read as one of them can be an empty list of the other arm (D18146). Built once per
+// program over the type arena, and again if the arena has grown since.
+let fitWraps: {[i32]: boolean} = Map()
+let fitWrapsAt = -1
+
+function listFitWrapPossible(wrap: i32): boolean {
+  if fitWrapsAt != T.tys.length {
+    fitWraps = Map()
+    let t = 0
+    while t < T.tys.length {
+      const u = tyAt(t)
+      if u is TyUnion {
+        const hs: i32[] = []
+        for m in u.uMembers {
+          const h = if m >= 0 && m < T.tys.length { listArmHeapOf(m) } else { -1 }
+          let seen = h < 0
+          for x in hs {
+            if x == h { seen = true }
+          }
+          if !seen { hs.push(h) }
+        }
+        if hs.length >= 2 {
+          for h in hs { fitWraps[h] = true }
+        }
+      }
+      t = t + 1
+    }
+    fitWrapsAt = T.tys.length
+  }
+  return fitWraps.get(wrap) ?? false
 }
 
 // `emitMapUnionUnboxRead` past the box: its payload cast to the read's map struct.
@@ -26008,18 +26041,20 @@ function emitListCopyTail(exprIx: i32, lct: i32, fnIx: i32): i32 {
     const rc = emitRecListCopy(exprIx, lct, fnIx)
     if rc != 1 { return rc }
   }
-  // A scalar list converts each number; a pair no convert serves is delivered as built.
+  // A scalar list converts each number; a pair no convert serves is delivered as built. A source
+  // typed `| null` keeps its `null`.
+  const srcTy = instTyOrSelf(nodeTyIxOf(exprIx), fnIx)
+  const srcNul = srcTy >= 0 && srcTy < T.tys.length && tyAt(srcTy) is TyNullable
   const ld = repOfTy(instTyOrSelf(lct, fnIx))
   if ld.rdKind != null {
     const de = scalarListElemOfListKind(ld.rdKind)
     if de != null {
-      emitScalarListCopy(exprIx, fnIx, de)
+      emitScalarListCopy(exprIx, fnIx, de, srcNul)
       if emitFailed { return -1 }
       return 0
     }
   }
   // A list of lists other handles may write is a view at every level (D16950).
-  const srcTy = instTyOrSelf(nodeTyIxOf(exprIx), fnIx)
   if nestViewAtNode(exprIx) { return emitNestView(exprIx, srcTy) }
   // A list of lists converts each inner list the same way (D2196).
   const lst = nonNullTy(srcTy)
@@ -26205,7 +26240,12 @@ function emitRefListRetagSite(
 // A scalar list just emitted, delivered at element kind `de`: copied through the convert its pair
 // names, or a view where other handles may write the source (D965). A pair with no convert,
 // or an unknown write state, is delivered as built. True when it converted.
-function emitScalarListCopy(srcIx: i32, fnIx: i32, de: VKind): boolean {
+function emitScalarListCopy(
+  srcIx: i32,
+  fnIx: i32,
+  de: VKind,
+  nul: boolean,
+): boolean {
   if listFitStoodIn >= 0 && listFitStoodIn == unwrapParen(srcIx) {
     listFitStoodIn = -1
     const sd = repOfTy(listFitStoodTy)
@@ -26218,6 +26258,38 @@ function emitScalarListCopy(srcIx: i32, fnIx: i32, de: VKind): boolean {
   const sk = scalarListElemKind(srcIx, fnIx)
   if sk == null { return false }
   if scalarWidenConvOp(sk, de) < 0 { return false }
+  // A source that may be `null` keeps its `null`; a list is converted as below (D18140).
+  if nul {
+    const sL = listFitSlot(listIdxKindOf(sk), 0, 11)
+    const w = scalarListWrap(de, 0)
+    fbLocalSet(sL)
+    fbLocalGet(sL)
+    fbRefIsNull()
+    fbIfRefNul(w, true)
+    fbRefNull(w)
+    fbElse()
+    fbLocalGet(sL)
+    fbRefAsNonNull()
+    if !emitScalarListConvert(srcIx, fnIx, sk, de) {
+      emitFailAt(
+        "emitProgram: list delivery: a nullable list has no view or copy of its pair",
+        srcIx,
+      )
+    }
+    fbEnd()
+    return true
+  }
+  return emitScalarListConvert(srcIx, fnIx, sk, de)
+}
+
+// The list of element `sk` on the stack, delivered as one of element `de`: a view of a source other
+// handles may write, else a converting copy. False where neither serves.
+function emitScalarListConvert(
+  srcIx: i32,
+  fnIx: i32,
+  sk: VKind,
+  de: VKind,
+): boolean {
   // A `.map` / `.filter` / `.slice` result is a list nothing else holds, so its copy is the value.
   const fresh = unwrapParen(srcIx)
   if callIsMapFilter(fresh, fnIx) || callIsArrSlice(fresh, fnIx) {
@@ -29470,6 +29542,8 @@ export function wasmEmitStateReset() {
   mfSrcSlot = -1
   mfSvDst = -1
   mfRvSlot = -1
+  fitWraps = Map()
+  fitWrapsAt = -1
   njBin = -1
   njDepth = 0
   njLIx = -1
