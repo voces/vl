@@ -14,6 +14,7 @@ import {
   unionLeavesInto,
 } from "./tyquery"
 import { T, TyArray, tyAt, tyElemOf, tyWideUnionMinted } from "./check_types"
+import { i32ListHas } from "./listutil"
 
 // Per node, the retag rows of a union delivered into a union lacking one of its map members
 // (`recordMapRetag`): the first row and the count, over the two parallel type columns.
@@ -31,6 +32,9 @@ export let widenRetagToTy: i32[] = []
 // list (`recordListWidenRetag`), over the two columns above.
 export let listRetagAt: {[i32]: i32} = Map()
 export let listRetagN: {[i32]: i32} = Map()
+// Deliveries whose widened union boxes sit in lists nested in the list: no node row, since the
+// delivery shares the lists, but every read of such a union reboxes a stale box (D18240).
+export let listRetagDeep = 0
 
 // Is `src` -> `dst` a list pair refused only because `dst` is mutable, so `readonly dst`
 // would accept it? A converting-copy pair (D965) or one whose element keeps its storage.
@@ -59,7 +63,9 @@ export function recordListWidenRetag(srcExpr: i32, srcTy: i32, dstTy: i32) {
   if dn < 0 || dn >= T.tys.length { return 0 }
   const d = tyAt(dn)
   if !(s is TyArray) || !(d is TyArray) { return 0 }
-  if d.aRead != 1 || !unionElemMemberWidens(tyElemOf(s), tyElemOf(d)) {
+  if d.aRead != 1 { return 0 }
+  if !unionElemMemberWidens(tyElemOf(s), tyElemOf(d)) {
+    if nestedListWidens(tyElemOf(s), tyElemOf(d)) { listRetagDeep = listRetagDeep + 1 }
     return 0
   }
   const dm: i32[] = []
@@ -75,7 +81,27 @@ export function recordListWidenRetag(srcExpr: i32, srcTy: i32, dstTy: i32) {
 
 // Whether the module delivers some list of union boxes as a `readonly` list with a widened
 // member, so a list of such a union may hold a box under a narrower member's tag (D3026).
-export function listWidenRetagAny(): boolean { return listRetagN.length > 0 }
+export function listWidenRetagAny(): boolean {
+  return listRetagN.length > 0 || listRetagDeep > 0
+}
+
+// Whether lists `s` and `d`, `readonly` at every level, nest down to union boxes `d` holds a
+// member of only widened.
+function nestedListWidens(s: i32, d: i32): boolean {
+  const seen: i32[] = []
+  let a = nonNullTy(s)
+  let b = nonNullTy(d)
+  while a >= 0 && b >= 0 && a < T.tys.length && b < T.tys.length && !i32ListHas(seen, a) {
+    const at = tyAt(a)
+    const bt = tyAt(b)
+    if !(at is TyArray) || !(bt is TyArray) || bt.aRead != 1 { return false }
+    seen.push(a)
+    if unionElemMemberWidens(tyElemOf(at), tyElemOf(bt)) { return true }
+    a = nonNullTy(tyElemOf(at))
+    b = nonNullTy(tyElemOf(bt))
+  }
+  return false
+}
 
 // The rows `recordListWidenRetag` recorded at `ix`, pushed onto `from` and `to`.
 export function listWidenRetagRowsOf(ix: i32, from: i32[], to: i32[]) {
@@ -268,5 +294,6 @@ export function retagRowsReset() {
   widenRetagFromTy = []
   widenRetagToTy = []
   listRetagAt = Map()
+  listRetagDeep = 0
   return listRetagN = Map()
 }
