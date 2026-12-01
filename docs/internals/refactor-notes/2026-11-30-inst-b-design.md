@@ -153,7 +153,7 @@ control is `callNever` on `functions/never-function-value.vl`, marked inside a r
 template's `f()`. Over the 2,060-program instance corpus, 337 tables survive a re-check's rollback.
 Reading every one gives 287 by design (instance-keyed banks, type-keyed memos, journals and arena
 growth), 22 leaks and 28 unsure. Of the 22 leaks, the 19 below are rolled back in stage 1,
-`cbExpRetGuess` is fixed apart (D18142), and `nodeTyIx` and `callNever` go to stage 2. The
+`cbExpRetGuess` is fixed apart (D18182), and `nodeTyIx` and `callNever` go to stage 2. The
 write-site log moved `nodeTyIx` from unsure to leak.
 
 **Stage 1: rolled back** (`checkRollback` under `RB_NODE_BANKS`, bounded by `CheckMark.nodes` so
@@ -165,13 +165,19 @@ undo log under its own `UM_` code, logged only while a mono re-check is live. Th
 in the 2,060. One program outside them moves from invalid wasm to a loud refusal: an optional call
 `p?.f()` in a generic.
 
-**Stage 2's entry list.** Readers take (node, key) through one seam.
+**Stage 2's entry list.** Readers take (node, key) through one seam. In order:
+
+- First, `optCallRetTy` / `optCallRetName`: the optional-call desugar reads the (call, key) row
+  (D18181, clause 1 before stage 1). Its acceptance is the witness printing `3`, `x`, `null` in
+  both call orders and both settle orders. Then D18161: a maker's escaping lambda keyed by
+  (producing maker instance × its bindings), not by its own parameter binding (CENSUS's row; read
+  its WIP's D16295 regression first).
 
 - `nodeTyIx`'s regrow stamp (`elabRecLitGrowAt` → `elabRegrowPairs`). It is written on existing
   template nodes inside a re-check in 10 corpus programs. Rolling it back moves
   `closures/record-field-written-inside-generic.vl` and
   `generics/fn-record-from-generic-maker-const-field-written.vl` from runs to not-runs, because
-  emit builds the record literal at that stamp. D18149 is this item's acceptance witness.
+  emit builds the record literal at that stamp. D18180 is this item's acceptance witness.
 - `callNever`. A hole instance's re-check marks its template call never, and mono's clone carry
   (`callMarksCarry`) copies the template's mark onto the clone. Rolling it back moves
   `closures/dead-field-call-returned-results.vl` from runs to not-runs. The carry needs the
