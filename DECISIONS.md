@@ -14040,7 +14040,7 @@ read is check-clean and must build; refusing it was clause 1. The trap is the on
 empty list already gets, so the program's behaviour is the language's existing out-of-bounds
 contract and needs no new one.
 
-**Ruled by** the coordinator, routing D18166's emit face to START-2 (unfiled: D18166, on CENSUS's `census-d18168`). The owner may overrule.
+**Ruled by** the coordinator, routing D18166's emit face to START-2. The owner may overrule.
 
 ## An unwritten list's narrowed read is a fresh empty list of the narrowed type (coordinator ruling, 2026-12-01) — D17972, D18170, D16047
 
