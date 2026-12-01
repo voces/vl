@@ -14042,6 +14042,25 @@ contract and needs no new one.
 
 **Ruled by** the coordinator, routing D18166's emit face to START-2 (unfiled: D18166, on CENSUS's `census-d18168`). The owner may overrule.
 
+## An unwritten list's narrowed read is a fresh empty list of the narrowed type (coordinator ruling, 2026-12-01) — D17972, D18170, D16047
+
+**The rule.** An unwritten list is empty forever. So a read of one, narrowed by `is K[]` to another
+element type than its storage's, is a fresh empty list of the narrowed type. The checker gives the
+one fact (`unwrittenListReadRow`: the row the read is narrowed from is a list nothing writes). The
+IR builds the one lowering (`RListFresh`) wherever such a read meets a list rep its storage does not
+have: a narrowed local read, a delivery conversion of a local or field read, and a field read in place.
+An element place and a map value place keep their convert refusal, and a capture handed to
+another function refuses at the `is` rung (D17972, open).
+
+**Why.** A program cannot tell the fresh list from the stored one. Nothing writes the stored list:
+a write through the narrowing pins its row (D16047), so a written list never takes this path. `==`
+on lists compares contents, and a list cannot be a map key or a set element, so no identity is
+observable. The alternatives were refusing the read, a clause-2 refusal of a program the design
+permits, or retagging the storage at the narrowing, an arm per position, against the freeze.
+
+**Ruled by** the coordinator, on START-2's report for D17972 and D18170, including the identity
+question. The owner may overrule.
+
 ## List delivery agrees with element delivery: a list fitting several list arms lands where its element would (coordinator ruling, 2026-12-01) — D18195
 
 **The rule.** When a list fits more than one list arm of a destination union, it lands in the arm
