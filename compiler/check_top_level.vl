@@ -425,11 +425,27 @@ export function checkProgramNode(n: Program) {
   const onCycle: {[i32]: boolean} = Map()
   for f in cycFns { onCycle[f] = true }
   modLetNames = Map()
-  for st in stmts {
-    const sn = nodeAt(st)
-    if sn is LetDecl && sn.letKw == "let" { modLetNames[sn.letName] = true }
+  // The statement index of each module `let` and `const`, by name.
+  const modBindAt: {[string]: i32} = Map()
+  let mi = 0
+  while mi < stmts.length {
+    const sn = nodeAt(stmts[mi])
+    if sn is LetDecl {
+      if sn.letKw == "let" { modLetNames[sn.letName] = true }
+      modBindAt[sn.letName] = mi
+    }
+    mi = mi + 1
   }
+  // A function that reads a module binding declared below it is checked after that code, where a
+  // later statement first reaches it or at the end, as its twin declared there is (D16368).
   let j = 0
+  while j < stmts.length {
+    if !done[j] && !fnReadsLaterBinding(stmts[j], j, modBindAt) {
+      progCheckCalleeFirst(stmts, j, stmtAt, onCycle, done, false)
+    }
+    j = j + 1
+  }
+  j = 0
   while j < stmts.length {
     if !done[j] { progCheckCalleeFirst(stmts, j, stmtAt, onCycle, done, false) }
     j = j + 1
@@ -625,6 +641,29 @@ function callDecidesParam(root: i32, nm: string): boolean {
 // The names of the module's `let` bindings, set before pass 2; `readsModuleLet` matches by name,
 // so a local of the same name only makes it answer true.
 let modLetNames: {[string]: boolean} = Map()
+
+// Whether top-level statement `st`, at index `j`, is a function whose body names a module
+// binding `modBindAt` places at a later statement; by name, so a local of the same name only
+// defers it.
+function fnReadsLaterBinding(
+  st: i32,
+  j: i32,
+  modBindAt: {[string]: i32},
+): boolean {
+  const fd = nodeAt(st)
+  if !(fd is FuncDecl) { return false }
+  const todo: i32[] = [fd.fnBody]
+  while todo.length > 0 {
+    const ix = todo.pop() ?? -1
+    if ix < 0 || ix >= P.nodes.length { continue }
+    const n = nodeAt(ix)
+    if n is Ident {
+      if (modBindAt[n.identName] ?? -1) > j { return true }
+    }
+    nodeChildrenPush(ix, todo)
+  }
+  return false
+}
 
 // Whether the subtree at `root` names a module-scope `let` binding.
 function readsModuleLet(root: i32): boolean {
