@@ -88,7 +88,7 @@ The same session found the `let x = null` filled-after-read family: **D18126**, 
 alias read before the fill traps), and **D18128**, an emit refusal (`ref if arm recordCopy`).
 D18126's trap is graded by its row's witness, since a probe may refuse but must not break clause 1. Its record face and D18128 have probes, `alias-of-null-binding-filled-later-record.vl` and
 `if-join-with-null-binding-filled-narrower-number.vl`. D18126, D18127 and D18128 are closed; closing them
-filed the loop faces D18142 and D18145, D18143 (a null read at a wider number) and D18144 (a
+filed the loop faces D18142 and D18150, D18143 (a null read at a wider number) and D18149 (a
 nullable record into a narrower nullable record). As in 2026-09, most ZERO rows are floors:
 a ZERO count says no corpus cell reaches the literal, not that the literal is live.
 
