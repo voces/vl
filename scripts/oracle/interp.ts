@@ -1984,10 +1984,9 @@ export class Interp {
     body.forEach((s, i) => { if (s.k === "let") { env.pending.set(s.name, s); letAt.set(s.name, i); } });
     body.forEach((s, i) => {
       if (s.k === "type") env.types.set(s.name, { params: s.params, ty: s.ty, nominal: s.nominal });
-      // A block-local function is in scope from its declaration on, as a `let` is (D3608): it is
-      // hoisted pending, so a sibling's body can call it, and a read above it skips it.
-      // A hoisted function sees as later only the locals written below it (D3604).
-      if (s.k === "fn") this.declareFn(s.fn, env, env.parent?.parent != null, (n) => (letAt.get(n) ?? -1) > i);
+      // A block-local function is in scope throughout its block, above its declaration too
+      // (D18164). A hoisted function sees as later only the locals written below it (D3604).
+      if (s.k === "fn") this.declareFn(s.fn, env, false, (n) => (letAt.get(n) ?? -1) > i);
       if (s.k === "import") this.importStd(s, env);
     });
   }
