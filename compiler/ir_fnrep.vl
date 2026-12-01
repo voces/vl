@@ -229,7 +229,14 @@ import {
 import { nodeTyAt, scopeTyAt } from "./emit_capture_frames"
 import { widenLitTy } from "./check_relate_core"
 import { tySameSealed } from "./emit_ty_seal"
-import { T, TyFunc, tyAt, tyClosedDeep, tyToStrUser } from "./check_types"
+import {
+  T,
+  TyFunc,
+  TyUnion,
+  tyAt,
+  tyClosedDeep,
+  tyToStrUser,
+} from "./check_types"
 import { nodeLineOf } from "./check_capture_loss"
 import {
   tyElemIn,
@@ -3042,6 +3049,17 @@ export function fnrepFlipOn(): boolean { return FNREP_FLIP || gFnrepTest > 0 }
 // The test fault in force, 0 for none.
 export function fnrepFault(): i32 { return gFnrepTest }
 
+// Records in `out` the spelling of function type `t`, or of each function type a union `t` holds.
+function nestedFnSpell(t: i32, out: {[string]: boolean}) {
+  if t < 0 || t >= T.tys.length || !holdsFn(t) { return 0 }
+  out[tyToStrUser(t)] = true
+  const u = tyAt(t)
+  if u is TyUnion {
+    for m in u.uMembers { nestedFnSpell(m, out) }
+  }
+  return 0
+}
+
 // The units the re-type touched, which the prebuild builds again (`irFnrepRebuildUnits`).
 let flipUnits: i32[] = []
 let decHeldShape = 0
@@ -3130,6 +3148,15 @@ export function irFnrepRetype(): i32 {
   }
   // A node two classes re-type is read by both; one class's storage cannot be written there.
   const nodeOwner: {[i32]: i32} = Map()
+  // The spellings of the function types any place's signature takes or returns.
+  const nested: {[string]: boolean} = Map()
+  for pt0 in placeTy {
+    const ft = if pt0 >= 0 && pt0 < T.tys.length { tyAt(pt0) } else { null }
+    if ft is TyFunc {
+      for pt in ft.fnParamTypes { nestedFnSpell(pt, nested) }
+      nestedFnSpell(ft.fnRet, nested)
+    }
+  }
   const sharedNode: {[i32]: boolean} = Map()
   for r0, _i0 in decRoot {
     const ns0 = retypeNodes(placesOf[r0] ?? [])
@@ -3291,12 +3318,15 @@ export function irFnrepRetype(): i32 {
       decHeldShape = decHeldShape + 1
       continue
     }
-    // A signature over function types keys other values' entry signatures by the same spelling,
-    // which the re-type would move with it; such a class keeps today's storage.
+    // A signature over function types, or one another place's signature takes or returns, keys
+    // entry signatures by the same spelling, which the re-type would move; such a class is held.
     let higher = false
     let i4 = 0
     while i4 < nodes.length {
       const t4 = tyAt(nodeTyIxIn(nodes[i4], nodes[i4 + 1]))
+      if nested[tyToStrUser(nodeTyIxIn(nodes[i4], nodes[i4 + 1]))] ?? false {
+        higher = true
+      }
       if t4 is TyFunc {
         for pt in t4.fnParamTypes {
           if holdsFn(pt) { higher = true }
@@ -3463,7 +3493,8 @@ function retypeNodes(ps: i32[]): i32[] {
     if nd is Param || nd is LetDecl {
       const ann = if nd is Param { nd.parType } else if nd is LetDecl { nd.letType } else { -1 }
       if ann >= 0 { mine.push(ann) }
-      if fx >= 0 { readsOf(fx, n, mine) }
+      // A start body's locals are read under the program's root, re-typed in the column.
+      readsOf(if fx >= 0 { fx } else { emitRootIx }, n, mine)
     }
     for x in mine {
       let seen = false
