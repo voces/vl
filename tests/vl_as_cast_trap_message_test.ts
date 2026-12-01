@@ -1,7 +1,8 @@
 // The REASON a failed `as!` prints before it aborts, and the host's note after it.
 //
 // Every `as!` site calls one `__as_fail__` helper with its place and domain, which prints
-// `as! <T> at <line>:<col>: not exact` (SP-056). The corpus `@trap` directive sees only the
+// `as! <T> at <file>:<line>:<col>: not exact` (SP-056), the file as the trap's frames spell it and
+// absent in a program of one module (#11293). The corpus `@trap` directive sees only the
 // abort, so the corpus cases pin THAT each cast traps and this file pins WHAT it says. An
 // integral float operand out of i32's or i64's range traps at the conversion itself, so the
 // host's note names the range there; every other site traps at `unreachable`.
@@ -109,3 +110,42 @@ for (const [name, want, note] of CASES) {
     },
   });
 }
+
+// A site in an imported module names that module, the spelling its trap frames use (#11293).
+Deno.test({
+  name: "as! names its failure: a site in an imported module names that module",
+  ignore: !ENABLED,
+  fn: async () => {
+    const dir = await Deno.makeTempDir({ prefix: "vl_as_fail_file_" });
+    try {
+      await Deno.writeTextFile(
+        `${dir}/lib.vl`,
+        "export function half(x: f64): i32 { return (x / 2.0) as! i32 }\n",
+      );
+      await Deno.writeTextFile(
+        `${dir}/main.vl`,
+        'import { half } from "./lib"\nprint(half(6.0))\nprint(half(7.0))\n',
+      );
+      const { code, stdout, stderr } = await new Deno.Command(VL, {
+        args: ["run", `${dir}/main.vl`, "--compiler", COMPILER],
+        stdout: "piped",
+        stderr: "piped",
+        cwd: dir,
+        env: { RUST_BACKTRACE: "0", NO_COLOR: "1", VL_STD: `${ROOT}/std`, ...seedEnv() },
+        clearEnv: true,
+      }).output();
+      const out = new TextDecoder().decode(stdout);
+      const err = new TextDecoder().decode(stderr);
+      if (code === 0) throw new Error(`exited 0 — the cast did not trap.\n  stdout: ${JSON.stringify(out)}`);
+      const want = "as! i32 at lib.vl:1:58: not exact";
+      if (!out.includes(want)) {
+        throw new Error(`want stdout to contain ${JSON.stringify(want)}, got ${JSON.stringify(out)}`);
+      }
+      if (!err.includes("at lib.vl:1:")) {
+        throw new Error(`want a trap frame in lib.vl, got ${JSON.stringify(err)}`);
+      }
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});
