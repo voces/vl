@@ -8594,9 +8594,16 @@ function nestViewServes(s: i32, d: i32): boolean {
   const sIn = nonNullTy(se)
   const dIn = nonNullTy(de)
   if sIn < 0 || dIn < 0 { return false }
-  // An inner list landing in a union's list arm is that arm's view, boxed under it.
-  const arm = nestUnionArm(sIn, dIn)
-  if arm >= 0 { return sIn == se && dIn == de && nestViewServes(sIn, arm) }
+  // An inner list landing in a union's list arm is that arm's view, boxed under it; a union's
+  // one such list member is reboxed so, its other members read as they stand.
+  const mem = nestUnionMember(sIn, dIn)
+  const from = if mem >= 0 { mem } else { sIn }
+  const arm = nestUnionArm(from, dIn)
+  // A `null` inner list lands in the union's `null` member.
+  if arm >= 0 {
+    const nulOk = sIn == se || tyBearsNull(de)
+    return nulOk && (dIn == de || tyBearsNull(de)) && nestViewServes(from, arm)
+  }
   if !(tyAt(sIn) is TyArray) || !(tyAt(dIn) is TyArray) {
     return sIn == se && dIn == de && scalarElemWidenServed(se, de)
   }
@@ -8618,9 +8625,11 @@ function nestViewNote(s: i32, d: i32): i32 {
   const dIn = nonNullTy(tyElemOf(da))
   if se0 < 0 || sIn < 0 || dIn < 0 { return -1 }
   const nul = tyAt(se0) is TyNullable
-  const arm = nestUnionArm(sIn, dIn)
+  const mem = nestUnionMember(sIn, dIn)
+  const from = if mem >= 0 { mem } else { sIn }
+  const arm = nestUnionArm(from, dIn)
   const dTo = if arm >= 0 { arm } else { dIn }
-  const se = tyAt(sIn)
+  const se = tyAt(from)
   const de = tyAt(dTo)
   if !(se is TyArray) || !(de is TyArray) { return -1 }
   const see = tyElemOf(se)
@@ -8629,9 +8638,47 @@ function nestViewNote(s: i32, d: i32): i32 {
   const deeIn = nonNullTy(dee)
   if seeIn < 0 || deeIn < 0 { return -1 }
   if !(tyAt(seeIn) is TyArray) || !(tyAt(deeIn) is TyArray) {
-    return noteNestView(sn, dn, noteScalarView(see, dee), -1, nul, arm)
+    return noteNestView(sn, dn, noteScalarView(see, dee), -1, nul, arm, mem)
   }
-  return noteNestView(sn, dn, -1, nestViewNote(sIn, dTo), nul, arm)
+  return noteNestView(sn, dn, -1, nestViewNote(from, dTo), nul, arm, mem)
+}
+
+// The one list member of source union `s` that lands in a wider list arm of destination union `d`
+// (`nestUnionArm`), when every other member fits `d` as it stands; -1 otherwise (D18193).
+function nestUnionMember(s: i32, d: i32): i32 {
+  if s < 0 || d < 0 || s >= T.tys.length || d >= T.tys.length { return -1 }
+  const su = tyAt(s)
+  if !(su is TyUnion) || !(tyAt(d) is TyUnion) { return -1 }
+  let mem = -1
+  for m in su.uMembers {
+    if nestUnionArm(m, d) >= 0 {
+      if mem >= 0 { return -1 }
+      mem = m
+    } else if !assignable(m, d) || !unionHoldsAsIs(m, d) {
+      return -1
+    }
+  }
+  return mem
+}
+
+// Whether union `d` holds `m` as it stands: `m` is no list, or some list member of `d` stores its
+// elements the same way, so no list arm `m` might land in reads it wider.
+function unionHoldsAsIs(m: i32, d: i32): boolean {
+  if m < 0 || m >= T.tys.length || !(tyAt(m) is TyArray) { return true }
+  const du = tyAt(d)
+  if !(du is TyUnion) { return false }
+  for a in du.uMembers {
+    if (
+      a >= 0
+      && a < T.tys.length
+      && tyAt(a) is TyArray
+      && assignable(m, a)
+      && !listTysElemDiffer(m, a)
+    ) {
+      return true
+    }
+  }
+  return false
 }
 
 // The `readonly` list arm of union `d` that list `s` lands in when that arm reads its elements
@@ -8666,7 +8713,7 @@ function unionListMemberViews(m: i32, dst: i32): boolean {
   const de = tyElemOf(at)
   if se < 0 || de < 0 { return false }
   const sIn = nonNullTy(se)
-  if sIn >= 0 && tyAt(sIn) is TyArray {
+  if sIn >= 0 && (tyAt(sIn) is TyArray || tyAt(sIn) is TyUnion) {
     if !nestViewServes(m, arm) { return false }
     nestViewNote(m, arm)
     return true
@@ -8684,8 +8731,14 @@ function nestViewTake(cx: i32, src: i32, dst: i32): boolean {
   const sa = tyAt(sn)
   if !(sa is TyArray) { return false }
   const se = nonNullTy(tyElemOf(sa))
-  if se < 0 || !(tyAt(se) is TyArray) || !nestViewServes(src, dst) {
-    return false
+  if se < 0 || !nestViewServes(src, dst) { return false }
+  // A list of lists, or of unions one list member of which the destination's arm views (D18193).
+  if !(tyAt(se) is TyArray) {
+    const dn = nonNullTy(dst)
+    const da = if dn >= 0 { tyAt(dn) } else { tyAt(TY_ERR) }
+    if !(da is TyArray) || nestUnionMember(se, nonNullTy(tyElemOf(da))) < 0 {
+      return false
+    }
   }
   const k = nestViewNote(src, dst)
   while listCopyTyIx.length <= cx { listCopyTyIx.push(-1) }
