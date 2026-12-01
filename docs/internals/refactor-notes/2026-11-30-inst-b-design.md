@@ -179,7 +179,6 @@ in the 2,060. One program outside them moves from invalid wasm to a loud refusal
 - `nodeTyIx`'s regrow stamp. Parked (D18180 §Parked). With every `nodeTySetGrow` inside a
   re-check logged and banked per instance (branch `cov-call-d18180`), the frame reads all find
   their instance's stamp, but the readers that need it read the template node with no frame.
-  D18184 (a list literal typed by an expected type open in `T`) may share that root.
 - `callNever`. A hole instance's re-check marks its template call never, and mono's clone carry
   (`callMarksCarry`) copies the template's mark onto the clone. Rolling it back moves
   `closures/dead-field-call-returned-results.vl` from runs to not-runs. The carry needs the
