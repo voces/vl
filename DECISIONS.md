@@ -14094,3 +14094,23 @@ read as `null`, and the instance's guarded `z.f()` refused. The dead arm is what
 and the dead-branch warning already states it.
 
 **Ruled by** the coordinator on lane COV-IS's D18202 ablation. The owner may overrule.
+
+## A walk of a held map's head reads a clone; its `values()` copy is not typed at the slot's rep (coordinator ruling, 2026-12-01) — D18109, D18110, D18111
+
+**The rule.** A `for` over a held map's `keys()` or `values()` head walks the map at its slot's rep,
+over a fresh map struct whose entry arrays are copies (`emitMapWalkClone`). A held map is one whose
+value slot stores at another type than the checked value, a wider record (D16957) or a bundle's
+record (D17582). One clone routine serves both held kinds, global and local, so the walk sees the
+entries the map held when it began, as an unheld map's copied head does. A held map's `values()`
+copy used as a value is still built at the slot's row (D18109). Where that copy would be stored at
+the checked element type (a map value, or a binding a closure or a function reads from another
+frame), the compiler refuses with one sentence naming the contract. It does not run unconverted.
+
+**Why.** Typing the copy at the slot's rep would put a type the checker never gave into every
+consumer, and a per-position converter is the row converter FNREP owns. The clone needs neither:
+the walk already reads the slot's rep through its own variable. The price is one O(n) copy per walk
+of a held map, measured on 20,000 entries at +0.58% program fuel for a bundle map and -1.6% for a
+record map, whose clone is cheaper than the list copy it replaces.
+
+**Ruled by** the coordinator on lane COV-CALL's D18110 re-grade, choosing the clone (s1) over the
+slot-rep typing and a converter. The owner may overrule.

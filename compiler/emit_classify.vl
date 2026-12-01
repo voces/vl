@@ -6789,17 +6789,24 @@ function coalPinTyOf(ix: i32, fnIx: i32): i32 {
 // when the iterable is not a map keys/values walk. Drives the tombstone-aware skip in
 // the for-in loop (the map's `live` array is consulted per entry).
 export function forInMapRecv(iterIx: i32, fnIx: i32) {
-  // A bundle map's values head is still walked live, at its slot's record (D18111).
+  // A held map's keys or values head walks the map, over a clone (`forInMapSnaps`).
   const e = nodeAt(iterIx)
   if e is Call && e.callFn >= 0 {
     const callee = nodeAt(e.callFn)
-    if callee is Member && callee.memProp == "values" {
-      if mapValuesHeldBundles(callee.memObj, fnIx) { return callee.memObj }
+    if callee is Member && (callee.memProp == "values" || callee.memProp == "keys") {
+      if mapValuesHeldApart(callee.memObj, fnIx) { return callee.memObj }
     }
   }
   // A bare map iterable (`for k in m`) is its own receiver — the live-skip walks it.
   if exprMap(iterIx, fnIx) { return iterIx }
   return -1
+}
+
+// Whether the walk of `iterIx` reads a held map's values at the slot's rep (`forInMapRecv`): it
+// walks a clone of the map's entry arrays, so a write in the body leaves the walk's entries alone.
+export function forInMapSnaps(iterIx: i32, fnIx: i32): boolean {
+  const r = forInMapRecv(iterIx, fnIx)
+  return r >= 0 && r != iterIx
 }
 
 // Whether map `recv`'s value slot stores its values at another type than its checked value type:
@@ -12798,6 +12805,15 @@ export function listRowOfExpr(exprIx: i32, fnIx: i32): i32 {
   const r = listRowOfRepTy(t)
   if r >= 0 { return r }
   return arrLitOwnRow(exprIx, fnIx)
+}
+
+// Whether `exprIx` is a held map's `values()` copy (`mapValuesHeldApart`), a record or a bundle map's.
+export function heldValuesCopyAt(exprIx: i32, fnIx: i32): boolean {
+  const cx = unwrapParen(exprIx)
+  const c = if cx >= 0 && cx < P.nodes.length { nodeAt(cx) } else { null }
+  if !(c is Call) || c.callFn < 0 || c.callArgs.length != 0 { return false }
+  const m = nodeAt(c.callFn)
+  return m is Member && m.memProp == "values" && mapValuesHeldApart(m.memObj, fnIx)
 }
 
 // The vals-list row of the record-valued map whose `values()` call `exprIx` is, where the map's
