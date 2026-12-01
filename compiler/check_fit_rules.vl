@@ -1,3 +1,5 @@
+import { UM_ATOM_SRC_HELD, undoSetNodeBool } from "./check_map_undo"
+
 // The fit rules a delivery is graded by, above the relation core: literal widening and
 // adoption (`radix*`, `num*` leaves), record and list fits (`rec*`, `list*`, `rcw*`), constant
 // folding at a destination (`cex*`), object-shape adapters and the inferred-return joins.
@@ -8720,6 +8722,14 @@ function nestedRootReadOnlyHere(cx: i32): boolean {
   return true
 }
 
+// Whether delivery `cx` is a value join (`if`, `match`, `??`), whose tails no view is built over
+// yet (D18192).
+function deliveryJoins(cx: i32): boolean {
+  const n = nodeAt(parenPeelIx(cx))
+  if n is BinExpr { return n.binOp == "??" }
+  return n is IfStmt || n is MatchExpr
+}
+
 // A list pair other than a literal: the nested pair first, so an object pair keeps its precise
 // wording, then the element's storage class. Only a `readonly` destination over an unwritten
 // source takes the converting copy (D965); an unknown write state refuses.
@@ -8757,6 +8767,11 @@ function objShapeListElemAdapts(
         ) {
           noteScalarView(tyElemOf(s), tyElemOf(d))
         }
+        return false
+      } else if !deliveryJoins(cx) {
+        // A value with no named root, a call's result, may alias a list written later, so it is
+        // delivered as the view, which reads through (D18190).
+        noteScalarView(tyElemOf(s), tyElemOf(d))
         return false
       }
     }
@@ -10460,7 +10475,7 @@ function asgValueSetTy(ix: i32): i32 {
 // against a later delivery's restamp at the operand's own nullable type. Returns 1 where recorded.
 export function atomHitStamp(ix: i32, t: i32): i32 {
   if (inferQuiet && !elabCapLive()) || atomSrcStampAs(ix, t) == 0 { return 0 }
-  nodeAtomSrcHeld[ix] = true
+  undoSetNodeBool(UM_ATOM_SRC_HELD, nodeAtomSrcHeld, ix, true)
   return 1
 }
 
