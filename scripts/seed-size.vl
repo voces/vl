@@ -1,7 +1,7 @@
 // The seed-size ratchet — the first orchestrator script written in the language it
 // measures, and the one place a VL program prices the compiler's own codegen.
 //
-//     vl run scripts/seed-size.vl [--check | --write-baseline] [--seed P] [--baseline P]
+//     vl run scripts/seed-size.vl [--check | --write-baseline] [--seed P] [--baseline P] [--ledger P]
 //
 // The seed is the compiler's own codegen of itself, so every emitter change is priced in
 // its bytes. `--check` exits 1 above a +3.0% bar; `--write-baseline` records the current
@@ -143,7 +143,7 @@ function headCommit(): string {
 // The baseline row, rendered by hand rather than through `toJson`: building a `Json`
 // object refuses (`a map value is not a supported union member`, D1865), and the file is
 // one line by design, so its key order is part of what a reviewer reads.
-function writeBaseline(seed: string, baseline: string) {
+function writeBaseline(seed: string, baseline: string, ledger: string) {
   const size = fileSize(seed)
   if size is IoError {
     die("seed-size: cannot size " + seed + " (" + size.msg + ")", 1)
@@ -162,13 +162,7 @@ function writeBaseline(seed: string, baseline: string) {
   }
   print("wrote " + baseline + ": " + toString(size) + " bytes at " + commit)
   print(
-    "now add its line to "
-      + LEDGER
-      + ": "
-      + toString(size)
-      + "<TAB>"
-      + commit
-      + "<TAB><PR><TAB><date, ruling and attribution>",
+    "now add its line to \{ledger}: \{size}<TAB>\{commit}<TAB><PR><TAB><date, ruling and attribution>",
   )
   return 0
 }
@@ -202,17 +196,12 @@ function ledgerLastBytes(path: string): i64 {
 
 // A baseline whose bytes the ledger's last line does not name was rewritten without a line
 // saying why: refused, whatever the seed reads (as `self-compile-time.sh` refuses its fuel).
-function checkLedger(base: i64) {
-  const last = ledgerLastBytes(LEDGER)
+function checkLedger(base: i64, ledger: string) {
+  const last = ledgerLastBytes(ledger)
   if last == base { return 0 }
+  const named = if last < 0 { "nothing" } else { toString(last) }
   die(
-    "SEED-SIZE LEDGER: the baseline holds "
-      + toString(base)
-      + " bytes, but the last line of "
-      + LEDGER
-      + " names "
-      + (if last < 0 { "nothing" } else { toString(last) })
-      + ". A baseline rewrite carries one ledger line: bytes, commit, PR, date and ruling.",
+    "SEED-SIZE LEDGER: the baseline holds \{base} bytes, but the last line of \{ledger} names \{named}. A baseline rewrite carries one ledger line: bytes, commit, PR, date and ruling.",
     1,
   )
   return 0
@@ -221,7 +210,7 @@ function checkLedger(base: i64) {
 // `--check`: print the line, and exit 1 only when the seed is over the bar. An ABSENT
 // seed is not a failure — the `ci` job never builds one, and every seed-backed test there
 // self-ignores on the same reasoning.
-function cmdCheck(seed: string, baseline: string) {
+function cmdCheck(seed: string, baseline: string, ledger: string) {
   if !exists(seed) {
     print(
       "no seed at "
@@ -236,7 +225,7 @@ function cmdCheck(seed: string, baseline: string) {
     return 0
   }
   const base = loadBaseline(baseline)
-  checkLedger(base)
+  checkLedger(base, ledger)
   const line = report(size, base)
   const limit = limitBytes(base)
   if size > limit {
@@ -293,8 +282,11 @@ function main(args: readonly string[]) {
   const given = flagValue(args, "--seed", "")
   const seed = if given != "" { given } else { fixpointSeed(SEED) }
   const baseline = flagValue(args, "--baseline", BASELINE)
-  if hasFlag(args, "--write-baseline") { return writeBaseline(seed, baseline) }
-  if hasFlag(args, "--check") { return cmdCheck(seed, baseline) }
+  const ledger = flagValue(args, "--ledger", LEDGER)
+  if hasFlag(args, "--write-baseline") {
+    return writeBaseline(seed, baseline, ledger)
+  }
+  if hasFlag(args, "--check") { return cmdCheck(seed, baseline, ledger) }
   if !exists(seed) {
     print("no seed at " + seed)
     return 0
