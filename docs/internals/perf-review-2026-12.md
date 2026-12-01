@@ -18,7 +18,7 @@ It supersedes the string, number-printing, JSON and map sections of `perf-landsc
 | 2 | no box for a union-parameter call (§1.3 d) | −2 of 4 allocations per `toString`; 66 → 52 ns | every union-parameter function; 8.1M boxes in the self-compile | routed to COV-IS (compiler-only) |
 | 3 | `join`/`repeat`/`padFill` on bytes (Q4) | `join` is 9.6× the fuel of `+=` for the same text | `std:str` | next quick win |
 | 4 | f64 digits straight into bytes | 162k `i32[]` digit lists per 10k-value run of `f64-format` | every fraction printed | next quick win |
-| 5 | a fresh string as one object (§1.4 e) | −1 allocation per fresh string; ≤ 3.1% of self-compile allocations | every string producer | **owner ruling** |
+| 5 | a fresh string as one object (§1.4 e) | −3.4 ns per fresh string, +0.5 ns per byte read, +1.7 ns per length or hash read: a net loss | every string op | **recommend no**; owner rules |
 | 6 | engine allocation / codegen (§5) | wasmtime is 2× V8 on the same module | every program | not a host-config lever |
 | 7 | lists: the self-compile's 80% (§6) | 122.4M headers + 70.4M backings in the self-compile | every list producer | own lane, after union and string items |
 | 8 | map walk without the copy (§3) | +0.006% self-compile; one O(n) copy per loop entry | 144 compiler loops, 152 case loops | low rank, assigned |
@@ -108,10 +108,27 @@ At wasmtime's ~13 ns per object that is ≤ 98 ms of the self-compile and up to 
 string-producing loop's allocations.
 
 What it costs: WasmGC cannot put a variable-length byte array inline in a struct, so "one object"
-means the string type becomes a union of a bare `(array i8)` (fresh, whole) and the view header
-(sliced). Every string operation then tests which it holds before reading, and identity changes:
-a fresh string and a slice of it are no longer the same shape. Stage 2b's O(1) `slice` survives, but
-an exact measurement of that per-operation test is owed before a ruling.
+makes the string type a union of a bare `(array i8)` (fresh, whole) and the view header (sliced),
+and every string operation tests which it holds. A bare array has no field for the cached hash
+either; the prototype keeps it in the array's first four bytes.
+
+Measured on a hand-written WebAssembly prototype of both representations, the same operation mix
+on each (`$TMP/estr/{a,b}.wat`, best of 5, startup removed):
+
+| workload | today: header + backing | one object | per operation |
+| --- | --- | --- | --- |
+| create a 6-byte string, read its length (10M) | 290 ms | 256 ms | −3.4 ns per fresh string |
+| read bytes of a string (128M reads) | 320 ms | 386 ms | +0.5 ns per byte read (+20%) |
+| read length and hash on a fresh/slice mix (20M) | 66 ms | 135 ms | +3.5 ns per pair (2×) |
+
+V8 agrees in direction (−3 ns per fresh string, +13% per byte read, +1.8 ns per pair). The saved
+allocation is worth 3.4 ns, not a whole object's 13, because the backing and the copy remain; every
+read of every string pays the test. A 6-byte string read once and measured once already loses
+about 1.3 ns net, and strings are read far more often than they are made.
+
+**Recommendation: keep the two-object representation; (e) is a measured net loss.** The allocation
+it targets is better removed where a string is not needed at all, as the digit buffer and the byte
+writers (§1.1) do.
 
 **The exposure question, as options with measured costs:**
 1. **Builder.** `s = s + piece` is already linear and fast in a function and at module scope (200k
@@ -124,8 +141,8 @@ an exact measurement of that per-operation test is owed before a ruling.
    over a whole string); after Q1–Q5 the remaining users are `std:str` (Q4), `std:utf16`,
    `std:base64`, and `std:json`'s parser (its escape path and `ptrSeg`). **No exposed API costs what the representation could otherwise win.** No ruling
    needed.
-3. **(e) one-object fresh strings.** The only open representation question; it needs an **owner
-   ruling**, with the per-operation test measured first.
+3. **(e) one-object fresh strings.** Measured above as a net loss. Recommend no change; the owner
+   rules (coordinator to put it with this table).
 
 ## 2. Lists of records (#11303)
 
