@@ -6,7 +6,7 @@ import {
   instSlotOfKey,
 } from "./inst_src"
 import { instCallKeyFrom, instSlotAtSig } from "./inst_ty"
-import { tyToStr } from "./check_types"
+import { T, TyArray, tyElemOf, tyToStr } from "./check_types"
 import { nodePos } from "./fmt_util"
 import { irRecSroa } from "./ir_rec_sroa"
 import { irBce } from "./ir_bce"
@@ -67,7 +67,12 @@ import {
 import { mapUnionForKnownArm, mapUnionForPairTy } from "./wasmEmit"
 import { asExprNumCastDomain } from "./emit_union_casts"
 import { litAtomMark, litAtomRollback } from "./emit_lit_atoms"
-import { popRecvIsList, rangeConstIs, rangeConstVal } from "./emit_plan_list"
+import {
+  listFitElemKind,
+  popRecvIsList,
+  rangeConstIs,
+  rangeConstVal,
+} from "./emit_plan_list"
 import { blockHasContinueFor, globalIsNonConst } from "./emit_query"
 import { narrowedArmTyAt, narrowedStructArmVi } from "./emit_local_scope"
 import {
@@ -1054,6 +1059,7 @@ import {
 import { isVoidTy, tyMapValOf } from "./tyquery"
 import { subtractTy } from "./check_relate_core"
 import { forInBindTy } from "./check_leaf_steps"
+import { unwrittenListReadRow } from "./check_narrow_flow"
 import {
   fnHasUnannotatedParam,
   listGetIdxReReadable,
@@ -7435,6 +7441,12 @@ function narrowedLocalRead(
   cell: boolean,
 ): Opnd {
   const o: Opnd = { ov: v }
+  // A list nothing ever writes is empty forever: read at another list rep, it is a fresh empty
+  // list of that rep (D17972).
+  if repNodeAt(ib.irVars[v].vRep) is RList && rep != ib.irVars[v].vRep {
+    const fr = unwrittenListFresh(b, ix, rep)
+    if fr != null { return fr }
+  }
   // A record local laid out at a struct row (`irVarRow`), or a record list local held at its
   // slot's row (`slotListRowTy`), is read as it is stored, at that row.
   if (
@@ -21388,6 +21400,15 @@ function stmtNode(b: i32[], ix: i32, sibs: i32[], pos: i32) {
     // A `const` legacy keeps the bounded part of for later memory addresses (`emitLetPlainInit`).
     const mk = foldLetK(n, ix)
     if mk >= 0 { return foldLetAt(b, n, ix, v, mk) }
+    // A `let` of an unwritten list's narrowed read whose cell legacy keeps at the list's own row
+    // would hold a value its reads type at the narrowed one: refused, as the read was (D17972).
+    const uw = unwrittenListReadRow(unwrapParen(n.letInit))
+    if (
+      uw >= 0
+      && letCellKind(ix, ibFnIx) != (repSigKindOfTy(ib.irVars[v].vTy) ?? "")
+    ) {
+      return irBMiss("narrowed read of an unwritten list into a binding")
+    }
     const built = if letMapNewHeld(n.letInit, v) { irBLetTempTy(
       b,
       { mnAt: unwrapParen(n.letInit) },
@@ -23379,7 +23400,25 @@ export function irConvert(
   }
   const rc = recFreshConvert(b, v, dst, dstTy, at, true)
   if rc != null { return rc }
+  const fr = unwrittenListFresh(b, at, dst)
+  if fr != null { return fr }
   return irBMiss("convert " + repWhat(irBOpRep(v)) + " -> " + repWhat(dst))
+}
+
+// Read `at` at list rep `dst`, where the checker's fact says the row it is narrowed from is never
+// written (`unwrittenListReadRow`): an unwritten list is empty forever, so its narrowed read is a
+// fresh empty list of the narrowed type (D17972). Null for any other read.
+export function unwrittenListFresh(b: i32[], at: i32, dst: i32): Opnd | null {
+  if unwrittenListReadRow(unwrapParen(at)) < 0 || !(repNodeAt(dst) is RList) {
+    return null
+  }
+  const dstTy = repTyOf(dst)
+  if dstTy < 0 || dstTy >= T.tys.length { return null }
+  const dt = tyAt(dstTy)
+  if !(dt is TyArray) { return null }
+  const heaps: i32[] = []
+  if listFitElemKind(tyElemOf(dt), heaps) == null { return null }
+  return irBLetTempTy(b, { lfrTy: dstTy, lfrAt: at }, at, dst, dstTy)
 }
 
 // Fresh record `v` (a call the checker noted at a closing destination, or one fresh at every

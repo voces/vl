@@ -1,4 +1,5 @@
 import {
+  narPinOpensOf,
   noteSettledRow,
   openUnionRows,
   vacArmMatch,
@@ -11,6 +12,8 @@ import {
   vacIsNode,
   vacIsOpen,
   vacIsRow,
+  vacRowStayedUnwritten,
+  vacStayedRows,
 } from "./check_hole_links"
 import {
   isOpenMemberOf,
@@ -1333,7 +1336,10 @@ export function settleOpenUnionRows() {
       if !listElemUnbound(r) { vac = false }
       j = j + 1
     }
-    if vac { isVarTyIxSetAt(vacIsNode[i], vacIsRow[i]) }
+    if vac {
+      isVarTyIxSetAt(vacIsNode[i], vacIsRow[i])
+      vacStayedRows.push(vacIsRow[i])
+    }
     const chk = isPatTyIxOf(vacIsNode[i])
     vacArmsSettle(
       vacIsNode[i],
@@ -5128,6 +5134,36 @@ export function operandDeclaredTy(op: i32): i32 {
   if st < 0 && on is Ident { st = identStoreTyOf(ox, on.identName) }
   if st < 0 || cur < 0 || tySame(st, cur) { return -1 }
   return st
+}
+
+// The row read `ix` is narrowed from when that row is a list nothing ever writes (`listElemUnbound`,
+// L2 S4-1), else -1: an unwritten list is empty forever, so its narrowed read is a fresh empty list
+// of the narrowed type (D17972). Asked after the program's end settled the rows.
+export function unwrittenListReadRow(ix: i32): i32 {
+  const st = narrowedFromRowOf(ix)
+  if st < 0 || !(tyAt(st) is TyArray) { return -1 }
+  if listElemUnbound(st) { return st }
+  // A field stores a copy of its list's row; its read is the list's, met by the `is` test that
+  // narrowed it (`noteNarPin`) while still unwritten, and settled by the default at that copy.
+  const cur = nodeTyIxOf(peelParenIx(ix))
+  for o in narPinOpensOf(cur) {
+    if vacRowStayedUnwritten(o) && tySame(o, st) { return st }
+  }
+  return -1
+}
+
+// The storage read `ix` is narrowed from: `operandDeclaredTy`'s, or a field read's declared field.
+function narrowedFromRowOf(ix: i32): i32 {
+  const st = operandDeclaredTy(ix)
+  if st >= 0 { return st }
+  const ox = peelParenIx(ix)
+  if ox < 0 { return -1 }
+  const on = nodeAt(ox)
+  if !(on is Member) { return -1 }
+  const ft = tyFieldTyOf(nodeTyIxOf(on.memObj), on.memProp)
+  const cur = nodeTyIxOf(ox)
+  if ft < 0 || cur < 0 || tySame(ft, cur) { return -1 }
+  return ft
 }
 
 // Whether some member of `st` can hold a value of type `chk`, or a value of `chk` one of it.
