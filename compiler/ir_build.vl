@@ -11434,11 +11434,12 @@ function pushRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   // there after the value, so it is never staged, unless the value assigns that local.
   const atUse = (held || listOpRecvHeldPlan(pp.ppRecv, ibFnIx, ".push") >= 0)
     && !pushValueAssignsRecv(b, v, xAt)
-  const recv: PushRecv = if atUse || !stage { v } else { pushStage(b, v, ix, at, xAt, clear, cbx) }
+  const held1: boolean[] = [false]
+  const recv: PushRecv = if atUse || !stage { v } else { pushStage(b, v, ix, at, xAt, clear, cbx, m.memObj, held1) }
   if ibMiss != "" { return missRhsKept() }
   // An unstaged receiver is written at its use, above any valued `if` the value builds; a receiver
-  // holding its own branch is written whole before the value, as legacy writes it.
-  const atRest = recv is PStaged || pushRecvHeldAtRest(pp.ppRecv)
+  // holding its own branch, or staged as a temp, is written whole before the value.
+  const atRest = recv is PStaged || held1[0] || pushRecvHeldAtRest(pp.ppRecv)
   const readLate = !atRest && pushRecvReadAtUse(b, v, xAt)
   if (
     !atRest
@@ -11596,8 +11597,9 @@ function pushManyRhs(b: i32[], m: Member, ix: i32): Rhs {
 }
 
 // Push `ix`'s receiver `v` staged into its frame slot at `xAt`, before a valued `if` or boxed `??`
-// (`coal`) its value writes, as legacy stages it. Nothing may be live below it (`clear`); an `if`
-// in the receiver's nodes, or an in-place operand after it, is a miss (with `coal`, only a stage).
+// (`coal`) its value writes, as legacy stages it. Where that slot cannot hold it (something live
+// below it, a stage or stash in the value) the one lead rule stages it as a temp, and `held[0]` says
+// so (D18261). An `if` in the receiver's nodes is a miss.
 function pushStage(
   b: i32[],
   v: Opnd,
@@ -11606,21 +11608,23 @@ function pushStage(
   xAt: i32,
   clear: boolean,
   coal: boolean,
+  recvIx: i32,
+  held: boolean[],
 ): PushRecv {
-  if !clear { leadBelowFault("push stage after an operand") }
   let i = at
   while ibMiss == "" && i < xAt {
     const n = ib.irNodes[b[i]]
     if n is SCoalBox || n is SArmSite { irBMiss("push short-circuit receiver") }
     i = i + 1
   }
-  if (
-    ibMiss == ""
-    && (if coal { receiverStageFrom(b, xAt) } else { inPlaceFrom(b, xAt) })
-  ) {
-    leadBelowFault("push stage below a boxed coalesce")
-  }
   if ibMiss != "" { return v }
+  const below = if coal { receiverStageFrom(b, xAt) } else { inPlaceFrom(b, xAt) }
+  if !clear || below {
+    const lead: Opnd[] = [v]
+    if !stageLeadBelow(b, at, xAt, lead, recvIx) { return v }
+    held[0] = true
+    return lead[0]
+  }
   const one: i32[] = []
   irBNode(one, { efRhs: { rsgV: v, rsgAt: ix } }, -1, ibNoValue, ix)
   if ibMiss != "" || one.length != 1 { return v }
