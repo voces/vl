@@ -11,6 +11,7 @@ import { monoPinSpellNoAnon } from "./pin_spell"
 import { cwDeclAssigned, cwFieldNameWritten } from "./check_write_scan"
 import { deliveryRetagMove } from "./check_retag_rows"
 import {
+  elabNarrowedCarry,
   elabNodeInstTys,
   elabValueHeldTy,
   readNarrowedStoreAt,
@@ -1664,6 +1665,14 @@ function drwRecvClone(ix: i32) {
 // so there is nothing to re-read and its caller declined the guard before asking.
 function drwRecvNotAPlace(ix: i32) { return ix }
 
+// Whether receiver `ix` is typed only ever `null`: the `null` type, or a nullable of nothing.
+function drwRecvOnlyNull(ix: i32): boolean {
+  const t = nodeTyIxOf(ix)
+  if t < 0 || t >= T.tys.length { return false }
+  const n = tyAt(t)
+  return t == TY_NULL || n is TyNullable && n.nInner < 0
+}
+
 // Whether `ix` is a name, or a field read off one, whose skipped read loses no effect.
 function drwPureRecv(ix: i32): boolean {
   if ix < 0 || ix >= P.nodes.length { return false }
@@ -1689,14 +1698,16 @@ function drwOptGuard(
   atStmt: boolean,
 ) {
   if recvIx < 0 { return res }
-  // A call off a name or field only ever `null` is never made: it reads `null` (D16841).
-  if nodeTyIxOf(ix) == TY_NULL && drwPureRecv(recvIx) {
+  // A call off a name or field only ever `null` is never made: it reads `null`. The receiver
+  // decides it, not the call's type: a callee returning `null` is still called (D18203).
+  if drwRecvOnlyNull(recvIx) && drwPureRecv(recvIx) {
     capMemoNoteEdit()
     if atStmt { return mkBlock([], pos) }
     const nl = mkNull("null", pos)
     nodeTyRecord(nl, TY_NULL)
     return nl
   }
+  const cTy = nodeTyIxOf(ix)
   const gThen: i32[] = []
   gThen.push(res)
   // A `void` call has no value to fold a null through, and neither has one whose value the
@@ -1708,7 +1719,12 @@ function drwOptGuard(
     // one the call's check minted, where it minted one.
     const gParts = optReadParts[ix] ?? []
     const gNull = if gParts.length > 0 { gParts[0] } else { mkNull("null", pos) }
-    recordRepTyAdopt(gNull, nodeTyIxOf(ix))
+    // A call typed `null` stamps its `null` by the type alone, as the null-only fold above does.
+    if cTy == TY_NULL {
+      nodeTyRecord(gNull, TY_NULL)
+    } else {
+      recordRepTyAdopt(gNull, cTy)
+    }
     gElseStmts.push(gNull)
     gElse = mkBlock(gElseStmts, pos)
   }
@@ -1723,9 +1739,8 @@ function drwOptGuard(
   nodeTyCarry(gIf, ix)
   // A call through a hole is typed its result alone; the guard's value also holds the null arm,
   // so an instance closes it at the result `| null` (D16339).
-  const gTy = nodeTyIxOf(ix)
-  if gElse >= 0 && gTy >= 0 && gTy < T.tys.length && tyAt(gTy) is TyVar {
-    nodeTyRecord(gIf, mkNullableTyOf(gTy))
+  if gElse >= 0 && cTy >= 0 && cTy < T.tys.length && tyAt(cTy) is TyVar {
+    nodeTyRecord(gIf, mkNullableTyOf(cTy))
   }
   optCallRestamp(ix)
   return gIf
@@ -2407,11 +2422,14 @@ function drwOptFaceTy(r: i32): i32 {
 }
 
 // `drwRecvClone` of `src` typed `ty`, the type a null test narrowed it to. A name read also
-// records the storage it reads, as the checker does for the reads it narrows.
+// records the storage it reads, for the program and for each instance, as the checker does.
 function drwNarrowedClone(src: i32, ty: i32) {
   const c = drwRecvClone(src)
   nodeTyRecord(c, ty)
-  if c >= 0 && nodeAt(c) is Ident { narrowedFromTyCarry(c, unwrapParen(src)) }
+  if c >= 0 && nodeAt(c) is Ident {
+    narrowedFromTyCarry(c, unwrapParen(src))
+    elabNarrowedCarry(unwrapParen(src), c, true)
+  }
   return c
 }
 
