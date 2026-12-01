@@ -17,6 +17,7 @@ import {
   RGlobalGet,
   RListGet,
   RListLen,
+  RCall,
   RMemAccess,
   RPrimOp,
   Rhs,
@@ -46,7 +47,49 @@ import {
 } from "./ir"
 import { IrDu, irDuDefKinds, irDuDefs, irDuOf, irDuParent } from "./ir_defuse"
 import { irRhsEffect } from "./ir_effect"
-import { i32ToStr } from "./ast"
+import { i32ToStr, nodeAt, FuncDecl } from "./ast"
+import { fnStmts } from "./emit_state"
+import { fnDeclIx } from "./check_write_scan"
+import { esDeclRow } from "./check_program"
+import { esRows } from "./check_effect_rows"
+export let bceCls: {[string]: i32} = Map()
+export let bceRuleOn = false
+function bceNote(k: string) {
+  bceCls[k] = (bceCls[k] ?? 0) + 1
+  return 0
+}
+export function bceTake(): string[] {
+  const out: string[] = []
+  for k in bceCls.keys() {
+    const n = bceCls[k] ?? 0
+    for _ in 0 until n { out.push("bce " + k) }
+  }
+  bceCls = Map()
+  return out
+}
+// "clean" | "writes" | "unknown" | "unmapped:<why>"
+function bceClass(slot: i32): string {
+  if slot < 0 || slot >= fnStmts.length { return "unmapped:slot" }
+  const d = fnStmts[slot]
+  const fd = nodeAt(d)
+  if !(fd is FuncDecl) { return "unmapped:notdecl" }
+  if fd.fnTyParams.length > 0 { return "unmapped:generic" }
+  const nm = fd.fnName
+  if nm.length > 1 && nm.charCodeAt(0) == 95 && nm.charCodeAt(1) == 95 { return "unmapped:lambda" }
+  if (fnDeclIx[fd.fnName] ?? -1) != d {
+    let q = 0
+    while q < nm.length {
+      if nm.charCodeAt(q) == 36 { return "unmapped:noindex-dollar" }
+      q = q + 1
+    }
+    return "unmapped:noindex"
+  }
+  const r = esDeclRow(d)
+  if r < 0 { return "unmapped:norow" }
+  if esRows.unknown[r] != "" { return "unknown" }
+  if esRows.write[r] != "" { return "writes" }
+  return "clean"
+}
 
 // One fact over list variable `bfList`: `bfIx + k` lies in `[0, len)` for every `k` in
 // `[0, bfMinus]`, the slack; or, as a length fact (`bfLen`), variable `bfIx` holds the list's
@@ -423,7 +466,16 @@ function writeStep(
 // memory, which holds no list.
 function mayResize(r: Rhs): boolean {
   const e = irRhsEffect(r)
-  if e.rxCall { return true }
+  if e.rxCall {
+    if r is RCall {
+      const c = bceClass(r.caCallee)
+      bceNote("call " + c)
+      if bceRuleOn && c == "clean" && r.caWb.length == 0 { return false }
+    } else {
+      bceNote("call other")
+    }
+    return true
+  }
   return e.rxWrite && !(r is RMemAccess)
 }
 
