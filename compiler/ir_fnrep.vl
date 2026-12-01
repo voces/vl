@@ -267,7 +267,10 @@ let placeTy: i32[] = []
 // The unit a variable, parameter or result place belongs to, else -2.
 let placeUnit: i32[] = []
 // Each unit's callers, by direct call or a value call's member: their builds name its wasm type.
-let callersOf: {[i32]: i32[]} = Map()
+let ccCallee: i32[] = []
+let ccCaller: i32[] = []
+// Each variable's place in the unit being walked, -2 not yet asked (`varPlace`).
+let vpMemo: i32[] = []
 let unitsWalked = 0
 let startsWalked = 0
 let holdsFnMemo: {[i32]: boolean} = Map()
@@ -344,7 +347,8 @@ export function irFnrepReset() {
   placeRep = []
   placeTy = []
   placeUnit = []
-  callersOf = Map()
+  ccCallee = []
+  ccCaller = []
   unitsWalked = 0
   startsWalked = 0
   holdsFnMemo = Map()
@@ -793,6 +797,13 @@ function varKey(fnPos: i32, v: i32): i64 { return keyNN("v", fnPos, v) }
 // holds a function and its rep is no container.
 function varPlace(fnPos: i32, f: IrFn, v: i32): i32 {
   if v < 0 || v >= f.irVars.length { return -1 }
+  if v < vpMemo.length && vpMemo[v] != -2 { return vpMemo[v] }
+  const p = varPlaceOf(fnPos, f, v)
+  if v < vpMemo.length { vpMemo[v] = p }
+  return p
+}
+
+function varPlaceOf(fnPos: i32, f: IrFn, v: i32): i32 {
   const iv = f.irVars[v]
   const forced = tagIdVars[v] ?? false
   if isCtr(iv.vRep) {
@@ -1398,12 +1409,22 @@ function directCall(fnPos: i32, f: IrFn, id: i32, dst: i32, r: RCall) {
 }
 
 function noteCaller(callee: i32, caller: i32) {
-  const cs = callersOf[callee] ?? []
-  if !i32ListHas(cs, caller) {
-    cs.push(caller)
-    callersOf[callee] = cs
-  }
+  ccCallee.push(callee)
+  ccCaller.push(caller)
   return 0
+}
+
+// Each unit's callers, from the pairs `noteCaller` kept.
+function callersByCallee(): {[i32]: i32[]} {
+  const out: {[i32]: i32[]} = Map()
+  let i = 0
+  while i < ccCallee.length {
+    const cs = out[ccCallee[i]] ?? []
+    if !i32ListHas(cs, ccCaller[i]) { cs.push(ccCaller[i]) }
+    out[ccCallee[i]] = cs
+    i = i + 1
+  }
+  return out
 }
 
 function park(fnPos: i32, f: IrFn, o: Opnd) {
@@ -1942,6 +1963,8 @@ export function irFnrepUnit(fnPos: i32, f: IrFn, declVar: {[i32]: i32}) {
       cloneSlots[t] = cs
     }
   }
+  vpMemo = []
+  for _v in f.irVars { vpMemo.push(-2) }
   labelOut = Map()
   stashAt = []
   stashFi = []
@@ -2332,6 +2355,7 @@ function reachSets(slotFree: boolean): {[i32]: i32[]} {
 function verdictRows(): string[] {
   const rows: string[] = []
   let decFlip = 0
+  const callersOf = callersByCallee()
   let decDiffer = 0
   const decUnits: {[i32]: boolean} = Map()
   // The gate's slot-free reach is kept only at the call places, so the two reach maps are never
