@@ -1973,6 +1973,7 @@ export class Interp {
       // A std name the table does not hold is read off the module's own source: its meaning is
       // its body, run by the same rules as the program's.
       const m = this.stdModule(s.from);
+      if (m) mergeOperators(m, env);
       if (m?.fns.has(n.name)) env.fns.set(n.as, [...(env.fns.get(n.as) ?? []), ...m.fns.get(n.name)!]);
       else if (m?.vars.has(n.name)) env.vars.set(n.as, m.vars.get(n.name)!);
       else if (m?.types.has(n.name)) env.types.set(n.as, m.types.get(n.name)!);
@@ -2001,13 +2002,7 @@ export class Interp {
       this.execBlock(prog, m);
       this.fileMods.set(path, m);
     }
-    // Operators and getters are not imported by name: they merge program-wide and dispatch on
-    // the receiver's type, so a module's join its importer's.
-    for (const [k, fs] of m.fns) {
-      if (/^[A-Za-z_]\w*$/.test(k)) continue;
-      const have = env.fns.get(k) ?? [];
-      env.fns.set(k, [...have, ...fs.filter((f) => !have.includes(f))]);
-    }
+    mergeOperators(m, env);
     for (const n of s.names) {
       if (m.fns.has(n.name)) env.fns.set(n.as, [...(env.fns.get(n.as) ?? []), ...m.fns.get(n.name)!]);
       else if (m.vars.has(n.name)) env.vars.set(n.as, m.vars.get(n.name)!);
@@ -2029,6 +2024,7 @@ export class Interp {
     const prog = new Parser(lex(src).map((t) => ({ ...t, line: t.line + off }))).program();
     const ambient = new Env(null);
     installBuiltins(ambient);
+    installMemIntrinsics(ambient);
     const m = new Env(ambient);
     this.execBlock(prog, m);
     this.stdMods.set(from, m);
@@ -4178,10 +4174,20 @@ export class Interp {
 
 // ── builtins and the std subset ────────────────────────────────────────────────────
 
+// Operators and getters are not imported by name: they merge program-wide and dispatch on the
+// receiver's type, so a module's join its importer's.
+function mergeOperators(m: Env, env: Env) {
+  for (const [k, fs] of m.fns) {
+    if (/^[A-Za-z_]\w*$/.test(k)) continue;
+    const have = env.fns.get(k) ?? [];
+    env.fns.set(k, [...have, ...fs.filter((f) => !have.includes(f))]);
+  }
+}
+
 // The std module a table entry was imported from.
 const stdBiFrom = new WeakMap<Bi, string>();
 // The std modules read off their source, in the coordinator's coverage order (cases-known README).
-const STD_SOURCE = new Set(["std:array", "std:str", "std:math"]);
+const STD_SOURCE = new Set(["std:array", "std:str", "std:math", "std:buffer"]);
 const STD_METHOD = new Set(["reverse", "concat", "insert", "indexOf", "includes", "lastIndexOf", "toString", "filled"]);
 
 function mentionsParam(t: Ty, env: Env): boolean {
@@ -4261,6 +4267,107 @@ function subst(t: Ty, m: Map<string, Ty>): Ty {
 }
 
 function num(v: Val): Val { return v instanceof Lit ? litDefault(v) : v; }
+
+// Linear memory, for a std module read off its own source and nothing else (coordinator ruling,
+// cases-known README): std:buffer's meaning is memory, so the oracle reads it there; a program's
+// own intrinsic call still finds no such name. Pages are made on first touch, so a large `grow`
+// costs nothing until written. One thread: an atomic is its plain load or compare-and-swap.
+const PAGE = 65536, MAX_PAGES = 65536;
+export class Mem {
+  pages = new Map<number, Uint8Array>();
+  size = 1;
+  at(addr: number, n: number): DataView {
+    if (addr < 0 || addr + n > this.size * PAGE) throw new Trap("memory access out of bounds");
+    const p = Math.floor(addr / PAGE), o = addr % PAGE;
+    if (o + n <= PAGE) {
+      let b = this.pages.get(p);
+      if (!b) { b = new Uint8Array(PAGE); this.pages.set(p, b); }
+      return new DataView(b.buffer, o, n);
+    }
+    // An access straddling two pages is copied through a scratch view and written back by `put`.
+    const t = new Uint8Array(n);
+    for (let i = 0; i < n; i++) t[i] = this.byte(addr + i);
+    return new DataView(t.buffer);
+  }
+  byte(addr: number): number { return this.pages.get(Math.floor(addr / PAGE))?.[addr % PAGE] ?? 0; }
+  setByte(addr: number, v: number) {
+    const p = Math.floor(addr / PAGE);
+    let b = this.pages.get(p);
+    if (!b) { b = new Uint8Array(PAGE); this.pages.set(p, b); }
+    b[addr % PAGE] = v & 0xff;
+  }
+  put(addr: number, n: number, w: (d: DataView) => void) {
+    const d = this.at(addr, n);
+    w(d);
+    if (d.byteLength === n && d.buffer.byteLength === n) for (let i = 0; i < n; i++) this.setByte(addr + i, d.getUint8(i));
+  }
+}
+const memOf = new WeakMap<Interp, Mem>();
+function installMemIntrinsics(env: Env) {
+  const def = (name: string, f: (a: Val[], c: Interp, m: Mem) => Val) =>
+    env.vars.set(name, {
+      v: new Bi(name, (a, c) => {
+        let m = memOf.get(c);
+        if (!m) { m = new Mem(); memOf.set(c, m); }
+        return f(a, c, m);
+      }),
+      ty: null,
+      mut: false,
+    });
+  const addr = (c: Interp, v: Val) => c.asI32(v, "address") >>> 0;
+  const i32 = (c: Interp, v: Val) => c.asI32(v, "value");
+  const i64 = (v: Val) => toKind(v, "i64") as bigint;
+  const f64 = (v: Val) => (toKind(v, "f64") as Flt).v;
+  def("__heap_base__", () => 1024);
+  def("__heap_limit__", () => 2147483640);
+  def("__memory_shared__", () => false);
+  def("__memory_size__", (_a, _c, m) => m.size);
+  def("__memory_grow__", (a, c, m) => {
+    const n = i32(c, a[0]), old = m.size;
+    if (n < 0 || old + n > MAX_PAGES) return -1;
+    m.size = old + n;
+    return old;
+  });
+  def("__memory_fill__", (a, c, m) => {
+    const d = addr(c, a[0]), v = i32(c, a[1]), n = i32(c, a[2]) >>> 0;
+    m.at(d, n);
+    for (let i = 0; i < n; i++) m.setByte(d + i, v);
+    return VOID;
+  });
+  def("__memory_copy__", (a, c, m) => {
+    const d = addr(c, a[0]), s = addr(c, a[1]), n = i32(c, a[2]) >>> 0;
+    m.at(d, n); m.at(s, n);
+    const t: number[] = [];
+    for (let i = 0; i < n; i++) t.push(m.byte(s + i));
+    for (let i = 0; i < n; i++) m.setByte(d + i, t[i]);
+    return VOID;
+  });
+  def("__load_i8__", (a, c, m) => m.at(addr(c, a[0]), 1).getInt8(0));
+  def("__load_u8__", (a, c, m) => m.at(addr(c, a[0]), 1).getUint8(0));
+  def("__load_i16__", (a, c, m) => m.at(addr(c, a[0]), 2).getInt16(0, true));
+  def("__load_u16__", (a, c, m) => m.at(addr(c, a[0]), 2).getUint16(0, true));
+  def("__load_i32__", (a, c, m) => m.at(addr(c, a[0]), 4).getInt32(0, true));
+  def("__load_i64__", (a, c, m) => m.at(addr(c, a[0]), 8).getBigInt64(0, true));
+  def("__atomic_load_i64__", (a, c, m) => m.at(addr(c, a[0]), 8).getBigInt64(0, true));
+  def("__load_f32__", (a, c, m) => new Flt(m.at(addr(c, a[0]), 4).getFloat32(0, true), 32));
+  def("__load_f64__", (a, c, m) => new Flt(m.at(addr(c, a[0]), 8).getFloat64(0, true), 64));
+  def("__store_i8__", (a, c, m) => { m.put(addr(c, a[0]), 1, (d) => d.setInt8(0, i32(c, a[1]) << 24 >> 24)); return VOID; });
+  def("__store_i16__", (a, c, m) => { m.put(addr(c, a[0]), 2, (d) => d.setInt16(0, i32(c, a[1]) << 16 >> 16, true)); return VOID; });
+  def("__store_i32__", (a, c, m) => { m.put(addr(c, a[0]), 4, (d) => d.setInt32(0, i32(c, a[1]), true)); return VOID; });
+  def("__store_i64__", (a, c, m) => { m.put(addr(c, a[0]), 8, (d) => d.setBigInt64(0, i64(a[1]), true)); return VOID; });
+  def("__store_f32__", (a, c, m) => { m.put(addr(c, a[0]), 4, (d) => d.setFloat32(0, f64(a[1]), true)); return VOID; });
+  def("__store_f64__", (a, c, m) => { m.put(addr(c, a[0]), 8, (d) => d.setFloat64(0, f64(a[1]), true)); return VOID; });
+  def("__atomic_rmw_cmpxchg_i64__", (a, c, m) => {
+    const p = addr(c, a[0]), old = m.at(p, 8).getBigInt64(0, true);
+    if (old === i64(a[1])) m.put(p, 8, (d) => d.setBigInt64(0, i64(a[2]), true));
+    return old;
+  });
+  def("__array_new_default__", (a, c) => {
+    const n = c.asI32(a[0], "__array_new_default__ count");
+    if (n < 0) throw new Trap("__array_new_default__: negative count");
+    return new Array(n).fill(0);
+  });
+}
 
 function installBuiltins(env: Env) {
   const def = (name: string, f: (a: Val[], c: Interp) => Val) => env.vars.set(name, { v: new Bi(name, f), ty: null, mut: false });

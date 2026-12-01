@@ -26,5 +26,15 @@ above that level; a case that needs them stays SKIP. Every other SKIP reason is 
 add, in the coordinator's order: builtin methods and parser gaps, then the language features
 (intersection types, labelled blocks, `is` on a type parameter, `break` with a value), then the
 std modules (`interp.ts` `STD_SOURCE` names those read off their own source), then multi-file
-cases, which run from their `entry.vl`. A newly run case that disagrees
+cases, which run from their `entry.vl`.
+
+Coordinator ruling, 2026-12-01: `std:buffer`'s meaning is linear memory, so the oracle reads it
+off its source over a memory substrate (`interp.ts` `installMemIntrinsics`) that only a std module
+read off its source can reach. A program's own intrinsic call still SKIPs, and user intrinsics,
+`flat` and atomics stay out of scope. An atomic inside std takes its single-threaded meaning (a
+plain load, a plain compare-and-swap); there is no concurrency model. An address matches the
+compiler's only as far as std's own code computes it, over the default heap window
+`[1024, 2^31 - 8)`; a case printing an address std's code does not fix would compare it by shape,
+not value. No running case needs that today: the nine that print an address print std's bump
+allocator's, and agree by value. A newly run case that disagrees
 is triaged; where the compiler is wrong it is a clause-1 row, and its pin is never moved to fit.
