@@ -260,6 +260,7 @@ import {
   calleeWriteDeliv,
   calleeWriteGot,
   calleeWriteRow,
+  isHoleMapDemandTy,
   noteNarHoleDelivery,
 } from "./check_hole_rows"
 import {
@@ -459,6 +460,7 @@ import {
   reScopeBases,
 } from "./check_narrow_paths"
 import {
+  narrowedArmTyOf,
   narrowedFromTyOf,
   narrowedFromTySet,
   nodeTyIx,
@@ -1601,11 +1603,11 @@ function allFreshContainerExprs(xs: i32[]): boolean {
 }
 
 // A key read of type `kt` on map row `row` that `defaultReadOnlyContainer` left key-open
-// fixes the key to `kt` now, as the program's end would.
+// fixes the key to `kt` now, as the program's end would; on a hole's demanded map it pins the
+// key the call binds, as an index through the hole does.
 export function pinReadKey(row: i32, kt: i32) {
-  if kt < 0 || kt >= T.tys.length || !i32ListHas(readOnlyKeyRows, row) {
-    return 0
-  }
+  if kt < 0 || kt >= T.tys.length { return 0 }
+  if !i32ListHas(readOnlyKeyRows, row) && !isHoleMapDemandTy(row) { return 0 }
   const t = tyAt(row)
   if t is TyMap && tyKeyOpen(t) { tyPinKey(t, kt) }
   return 0
@@ -1614,6 +1616,7 @@ export function pinReadKey(row: i32, kt: i32) {
 // A `for … in` over map row `row` that `defaultReadOnlyContainer` left key-open, before any key
 // read fixed it, takes the unbound default key.
 export function pinIterKey(row: i32) {
+  if !i32ListHas(readOnlyKeyRows, row) { return 0 }
   return pinReadKey(row, unboundDefaultTy())
 }
 
@@ -3824,6 +3827,17 @@ function narFieldFactDeliveryErr(
   const dt = tyAt(nonNullTy(dstTy))
   const base = placeOf(ix)
   if !(dt is TyObj) || base < 0 { return false }
+  // An instance keeps its template's narrowing of the name (D18132): the template typed it to fit.
+  if (
+    elabCapLive()
+    && narrowedFromTyOf(ix) >= 0
+    && recIsFitsAcrossTags(srcTy, nonNullTy(dstTy))
+  ) {
+    const tt = narrowedArmTyOf(ix)
+    if tt >= 0 && assignable(tt, dstTy) {
+      return narFieldFactContractErr(ix, name, srcTy, dstTy)
+    }
+  }
   let viaFact = false
   let f = 0
   while f < dt.objFieldNames.length {
@@ -3835,6 +3849,16 @@ function narFieldFactDeliveryErr(
     f = f + 1
   }
   if !viaFact { return false }
+  return narFieldFactContractErr(ix, name, srcTy, dstTy)
+}
+
+// D4084's aliasing contract for delivering `name`, narrowed by `is` field by field, as `dstTy`.
+function narFieldFactContractErr(
+  ix: i32,
+  name: string,
+  srcTy: i32,
+  dstTy: i32,
+): boolean {
   tErr(
     "'"
       + name
