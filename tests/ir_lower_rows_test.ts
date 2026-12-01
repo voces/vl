@@ -12,7 +12,7 @@ const TABLE: Record<string, string> = {
   structIndexOfExpr: "row",
   structIndexOfTy: "row",
   optChainStructIdxOf: "row",
-  exprVariantIndex: "row",
+  memObjVariantIndex: "row",
   nulVariantIdxOfExpr: "row",
   structIndexOfObjCtx: "row",
   objLitBuildVariantRow: "row",

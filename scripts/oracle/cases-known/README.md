@@ -8,13 +8,12 @@ oracle lacks a rule the compiler implements by a ruling, `spec:` the spec is sil
 filed row, `pin:` a wrong pin). A `msg:` family is grouped by the oracle's fault message, not by
 an ablation.
 
-Two families are filed; every other `@run` case the oracle runs agrees with its pin. A new divergence is
+One family is filed; every other `@run` case the oracle runs agrees with its pin. A new divergence is
 delta-debugged to a minimal witness (a line stays removed only while VL still runs and the
 oracle's fault message holds) and confirmed by a one-line probe before its family is named.
 
 | family | what VL does that the oracle does not | VL follows | probe |
 |---|---|---|---|
-| `D18137` | nothing: the compiler is wrong. A radix arm of a value join under `as% i64` reads at `i32` and sign-extends; T2.3 and D16494 give the exact value | T2.3, D16494 | `numerics/radix-literal-join-cast-context.vl` |
 | `instance-return-join` | a function's returns join at the instance T9.1 checks (T3.6): `[1, 2, 3]` returned beside `[t, t]` at T = f64 is built as `f64[]`; the oracle erases `T`, so it builds `i32[]` | T3.6, T9.1, D2876 | `generics/generic-body-narrowed-list-read-value.vl` |
 
 ## Scope: what the oracle skips on purpose
@@ -56,12 +55,12 @@ The coordinator's tiers are done (builtin methods and parser gaps; the language 
 `std:array`, `std:str`, `std:math`, `std:buffer`, `std:fmt`, `std:json`, `std:utf8`, `std:utf16`
 and `std:bytes` read off their source; multi-file cases with per-module checker facts; the last
 parser and type-form gaps; then the filed DISAGREEs and the in-scope SKIP buckets).
-`oracle.ts cases` over the 8,530 `@run` cases in tests/cases, 2026-12-01:
+`oracle.ts cases` over the 8,536 `@run` cases in tests/cases, 2026-12-01:
 
 | population | cases | what moving it would need |
 |---|---|---|
-| AGREE | 8,297 | — |
-| DISAGREE, filed | 2 | the oracle-side family above (a function's returns joined at the instance) 1; D18137, compiler-side, 1 |
+| AGREE | 8,304 | — |
+| DISAGREE, filed | 1 | the oracle-side family above: a function's returns joined at the instance |
 | UNSOUND | 0 | — |
 | SKIP, out of scope by ruling | 184 | nothing: user intrinsics 114, `std:simd` 36, `flat` 26, atomics 6, `std:atomic` 2 |
 | SKIP, oracle step budget | 15 | a cheaper walk or a larger budget (fuel, recursion depth, host stack); left as ruled |
