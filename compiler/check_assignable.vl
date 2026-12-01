@@ -1547,7 +1547,7 @@ export function ifaceSolveAt(at: SolveAt, from: i32, to: i32) {
 
 // The empty lists callee `fn`'s body allocates still open when its first call is solved, and the
 // first call's ix. Keyed by callee, per arena.
-type InstAllocs = { first: i32, tys: i32[] }
+type InstAllocs = { first: i32, tys: i32[], untyped: boolean }
 let instAllocs: Map<i32, InstAllocs> = Map()
 let instFreshByCall: Map<i32, Map<i32, i32>> = Map()
 let instArenaLen = 0
@@ -1564,11 +1564,15 @@ function instFreshOf(fn: i32, ix: i32): Map<i32, i32> {
     instFreshByCall = Map()
   }
   instArenaLen = T.tys.length
-  const a = instAllocs.get(fn)
+  let a = instAllocs.get(fn)
   if a == null {
     const na = instAllocsOf(fn, ix)
     instAllocs.set(fn, na)
     return none
+  }
+  if a.untyped {
+    a = instAllocsOf(fn, a.first)
+    instAllocs.set(fn, a)
   }
   if a.first == ix || a.tys.length == 0 { return none }
   const had = instFreshByCall.get(ix)
@@ -1616,7 +1620,7 @@ export function instFreshSwap(
 // stays shared: the emitter builds it from the template until record literals build at
 // `tyAt(node, inst)` (INST I1b+).
 function instAllocsOf(fn: i32, first: i32): InstAllocs {
-  const r: InstAllocs = { first: first, tys: [] }
+  const r: InstAllocs = { first: first, tys: [], untyped: false }
   const f = nodeAt(fn)
   if !(f is FuncDecl) { return r }
   const own = instFrameNodes(f)
@@ -1627,8 +1631,10 @@ function instAllocsOf(fn: i32, first: i32): InstAllocs {
   for ix in own {
     if instOpenEmptyList(ix) && !i32ListHas(held, ix) {
       r.tys.push(nodeTyIxOf(ix))
-    } else if nodeAt(ix) is FuncDecl && instLocalHoles(nodeTyIxOf(ix), ix) {
-      r.tys.push(nodeTyIxOf(ix))
+    } else if nodeAt(ix) is FuncDecl {
+      // A function literal not typed yet is read again at a later call, once its body is.
+      if nodeTyIxOf(ix) < 0 { r.untyped = true }
+      else if instLocalHoles(nodeTyIxOf(ix), ix) { r.tys.push(nodeTyIxOf(ix)) }
     }
   }
   return r
