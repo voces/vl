@@ -138,6 +138,54 @@ an IR difference between the clone build and the template build of the same inst
   header gets its own row, computed by walking the shared body under the header's frame. The pass
   that computes them runs per `fnStmts` entry, not once per body node; B1 checks this.
 
+### §4 addendum: the re-check write census (B1 item 3, 2026-12-01)
+
+**The mechanism.** The elaboration re-checks the template declaration once per instance key
+(`monoRecheckBegin`). `checkRollback(em, RB_ALL)` puts back the constraint, hole, infer, lint and
+diagnostic rows and the declared node banks, so any other node-keyed side column a re-check writes
+stays on the template's node. Whichever instance wrote last (or first) wins.
+
+**The census.** It is measured, not grepped. A scratch seed fingerprints every top-level
+int, bool and string array or map: 3,486 tables in 189 modules. It takes a fingerprint at both
+re-check sites (the elaboration's, and `check_assignable`'s instance check), before each re-check
+and after its rollback, and flushes at every IR prebuild, so there is no blind tail. The failing
+control is `callNever` on `functions/never-function-value.vl`, marked inside a re-check at the
+template's `f()`. Over the 2,060-program instance corpus, 337 tables survive a re-check's rollback.
+Reading every one gives 287 by design (instance-keyed banks, type-keyed memos, journals and arena
+growth), 22 leaks and 28 unsure. Of the 22 leaks, the 20 below are rolled back in stage 1,
+`cbExpRetGuess` is fixed apart (D18142), and `nodeTyIx` goes to stage 2. The write-site log
+moved `nodeTyIx` from unsure to leak.
+
+**Stage 1: rolled back** (`checkRollback` under `RB_NODE_BANKS`, bounded by `CheckMark.nodes` so
+the nodes a re-check minted keep what it wrote). The tables are `callNever`, `ufcsSiteTo`,
+`isVarTyIx`, `isPatTyIx`, `asgStoreTys`, `ifNoValueAt`, `ifValTyAt`, `discardValTyAt`, `callDstTy`,
+`nodeAtomSrcHeld`, `asMissNull`, `elabCallDecl`, `fnLetReadTy`, `joinHead` (with the `join*` rows it
+heads), `optCallRetTy` and `optCallRetName`. Each goes through the undo log under its own
+`UM_` code. This moves 0 outputs in 2,060.
+
+**Stage 2's entry list.** Readers take (node, key) through one seam.
+
+- `nodeTyIx`'s regrow stamp (`elabRecLitGrowAt` → `elabRegrowPairs`). It is written on existing
+  template nodes inside a re-check in 10 corpus programs. Rolling it back moves
+  `closures/record-field-written-inside-generic.vl` and
+  `generics/fn-record-from-generic-maker-const-field-written.vl` from runs to not-runs, because
+  emit builds the record literal at that stamp. D18146 is this item's acceptance witness.
+- The tables no re-check writes in any of the 2,060 programs. Here the template node holds the
+  template's own fact, and an instance's reader takes it:
+  - `narrowedFromTyIx` / `narrowedArmTyIx`. D18132's `narrowedStructArmVi` fallback is the first
+    witness.
+  - `ulTaken`, `mapRetagAt`, `widenRetagAt`, `listRetagAt` / `listRetagN`.
+  - `nodeRepTyIx`, `nodeCtxTyIx`, `listCopyTyIx`, `recCopyTyIx` / `recCopyFrom`, `mapUnboxTyIx`,
+    `fnCloCoerceTyIx`, `monoCloCoerceFe`.
+  - The object-literal layout inputs (`olTagFieldTy`, `sLitMintRow` / `sLitMintFn`, `sLitIdRow`,
+    `rsRecRow`).
+  - `builtAtKey`, `callBuiltRow`, `recCovRep`, `fnTagHeldRep`.
+
+**Still unsure.** Each needs a verdict before stage 2 starts: the `fnTagCall*` family and
+`fnTagArms`, `arrLitWantAt`, `joinWantAt`, `recPend*`, `recOwnSrc*`, `copySafeAsked*`,
+`memberCallRung`, `efLeaf`, `efSteps`, `nolTaken`, `cexWideFloatOk`, `joinByWant`, `wsBodyErr`,
+`isListArmNodes`, `isFnArmNodes` and `tpIfOkAt`.
+
 ## 5. COV-START's other constraints
 
 1. **One `fnStmts` slot per instance:** adopted. `preKept`, `preDecl`, `preFrames`, the decline
