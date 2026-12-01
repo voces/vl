@@ -521,7 +521,9 @@ function litTo(l: Lit, k: string): Val {
         return new Flt(intAtFloat(x, Number(x), "f64"), 64);
       case "f32":
         if (l.radix && l.lone) return radixFloat(x, 32, false);
-        if (l.radix) throw new Unsupported("spec gap: a radix constant tree at f32");
+        // The coordinator's extension of T2.3 (2026-12-01): at f32 a radix tree computes at 64 bits,
+        // as at f64, and the result rounds to f32.
+        if (l.radix) return new Flt(Math.fround(Number(wrap64(v64(l)))), 32);
         return new Flt(intAtFloat(x, Math.fround(Number(x)), "f32"), 32);
       case "u8": case "u16": case "u32": case "i8": case "i16": return litTo(l, "i32");
     }
@@ -766,8 +768,7 @@ export const emulating = new Set<string>();
 // The width is 64 at an i64 or f64 use, 32 at an i32 one, and with no use the tree's default
 // (T2.3). Ring operators commute with wrapping, so only these need the width before they run.
 function radixWidth(op: string, a: Lit, b: Lit, expK: string | null): 32 | 64 {
-  if (expK === "i64" || expK === "f64") return 64;
-  if (expK === "f32") throw new Unsupported("spec gap: a radix constant tree at f32");
+  if (expK === "i64" || expK === "f64" || expK === "f32") return 64;
   // Q8: a constant shift count of 32 to 63 makes the untyped left operand i64, beside a peer
   // too (an i32 destination refuses it at check, E6.2).
   if (["<<", ">>", ">>>"].includes(op) && b.i !== null && b.i >= 32n && b.i <= 63n) return 64;
@@ -4076,7 +4077,7 @@ export class Interp {
     // T2.4: a constant operand takes the cast's target as its context, so `0xFFFFFFFF as i64`
     // is 4294967295; one the target cannot hold is a failed cast.
     if (v instanceof Lit && v.radix && v.lone && (k === "f64" || k === "f32")) return radixFloat(v.i!, k === "f64" ? 64 : 32, true);
-    if (v instanceof Lit && v.radix && !v.lone && k === "f32") throw new Unsupported("spec gap: a radix constant tree at f32");
+    if (v instanceof Lit && v.radix && !v.lone && k === "f32") return new Flt(Math.fround(Number(wrap64(v64(v)))), 32);
     // a radix tree as wide as i64 (a pattern over 32 bits, or a decimal leaf outside i32) is read
     // at i64 before an integer cast checks its range
     if (v instanceof Lit && v.radix && (v.radix === 64 || v.wideDec) && k !== "f64" && k !== "f32" && e.mode !== "as%") v = litTo(v, "i64");
