@@ -169,7 +169,7 @@ heads), `optCallRetTy` and `optCallRetName`. Each goes through the undo log unde
   template nodes inside a re-check in 10 corpus programs. Rolling it back moves
   `closures/record-field-written-inside-generic.vl` and
   `generics/fn-record-from-generic-maker-const-field-written.vl` from runs to not-runs, because
-  emit builds the record literal at that stamp. D18146 is this item's acceptance witness.
+  emit builds the record literal at that stamp. D18149 is this item's acceptance witness.
 - The tables no re-check writes in any of the 2,060 programs. Here the template node holds the
   template's own fact, and an instance's reader takes it:
   - `narrowedFromTyIx` / `narrowedArmTyIx`. D18132's `narrowedStructArmVi` fallback is the first
