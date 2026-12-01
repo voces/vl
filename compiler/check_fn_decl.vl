@@ -183,8 +183,11 @@ import {
   inferRetLogSeed,
   inferRetLogTy,
   inferStack,
+  inferTentative,
+  inferTentativeTake,
   onInferStack,
 } from "./check_infer_rows"
+import { inferCycleMembers } from "./check_infer_groups"
 import { finishInferredReturn } from "./check_inferred_return"
 import {
   braceNameTail,
@@ -252,12 +255,18 @@ import {
   tErrWant,
 } from "./check_relate_core"
 import {
+  RB_RETURNS,
   RB_SOLVE,
   quietRunDrop,
   quietRunEnd,
   quietRunOpen,
 } from "./check_rollback"
-import { declareDecl, scopeHideEnter, scopeHideLeave } from "./check_scopes"
+import {
+  declDepthOf,
+  declareDecl,
+  scopeHideEnter,
+  scopeHideLeave,
+} from "./check_scopes"
 import {
   inDeadArm,
   isValBindLambda,
@@ -265,6 +274,7 @@ import {
   noteValBindLambda,
   noteVoidCtxLambda,
   recordTestWarning,
+  resetReturnPending,
 } from "./check_side_rows"
 import { symEnabled } from "./check_state"
 import {
@@ -614,6 +624,7 @@ export function checkFuncDeclNode(n: FuncDecl, fnIx: i32) {
     // body inferring it on demand (D5650).
     let hid = -1
     if (fnDeclIx[n.fnName] ?? -1) == fnIx { hid = scopeHideEnter() }
+    else if n.fnRet < 0 { nestedInferSettle(n, fnIx) }
     r = checkFuncDeclNodeReal(n, fnIx)
     if hid >= 0 { scopeHideLeave(hid) }
     if T.diags.length > wsDiags { wsBodyErr[fnIx] = true }
@@ -624,6 +635,78 @@ export function checkFuncDeclNode(n: FuncDecl, fnIx: i32) {
   }
   lpBaseSet(lpSaved)
   return r
+}
+
+// Demand-infers one declaration's return, only if still pending: the memo short-circuits a
+// resolved one, and the fixpoint resets a member to pending to force a fresh re-inference.
+function preInferOne(dIx: i32) {
+  const dn = nodeAt(dIx)
+  if dn is FuncDecl {
+    const h = declTyOf(dIx)
+    let pending = true
+    if h >= 0 {
+      const ht = tyAt(h)
+      if ht is TyFunc {
+        if ht.fnRet != -2 { pending = false }
+      }
+    }
+    if pending { checkFuncDeclNode(dn, dIx) }
+  }
+  return 0
+}
+
+// The binding-group return fixpoint, run quietly: every member of `cyc` is inferred, then
+// re-inferred until a round moves nothing or 2000 rounds pass. At top level a round re-infers
+// the members still tentative; a nested declaration (`nested`, the one member of `cyc`) is
+// re-inferred against the return its last round left until that return stops moving.
+export function inferGroupFixpoint(cyc: i32[], nested: boolean) {
+  for f in cyc {
+    if nested { nestedInferRound(f) } else { preInferOne(f) }
+  }
+  let moving = true
+  let rounds = 0
+  while moving && rounds < 2000 {
+    rounds = rounds + 1
+    if nested {
+      moving = false
+      for f in cyc {
+        if nestedInferRound(f) { moving = true }
+      }
+    } else {
+      const work = inferTentativeTake()
+      for w in work { resetReturnPending(w) }
+      for w in work {
+        const dIx = fnDeclIx[w] ?? -1
+        if dIx >= 0 { preInferOne(dIx) }
+      }
+      if inferTentative.length >= work.length { moving = false }
+    }
+  }
+  return 0
+}
+
+// One round for nested declaration `fnIx`: its body is checked against the return the last
+// round settled; true when the return it infers differs from that one.
+function nestedInferRound(fnIx: i32): boolean {
+  const n = nodeAt(fnIx)
+  if !(n is FuncDecl) { return false }
+  const was = nestedSettledRet(fnIx)
+  checkFuncDeclNodeReal(n, fnIx)
+  const now = nestedSettledRet(fnIx)
+  return now != was && (was < 0 || now < 0 || !tySame(now, was))
+}
+
+// A nested declaration on a cycle of its own mentions settles its return before its body is
+// checked, as the top level's pre-pass settles a top-level one (D1968).
+function nestedInferSettle(n: FuncDecl, fnIx: i32) {
+  if !fnDeclRetMode(n, fnIx).inferring { return 0 }
+  if onInferStack(fnDeclInferKey(n, fnIx)) { return 0 }
+  if inferCycleMembers([fnIx]).length == 0 { return 0 }
+  const run = quietRunOpen()
+  inferGroupFixpoint([fnIx], true)
+  quietRunEnd(run)
+  quietRunDrop(run, RB_RETURNS, "nestedInferSettle")
+  return 0
 }
 
 function checkFuncDeclNodeReal(n: FuncDecl, fnIx: i32) {
@@ -1246,9 +1329,20 @@ function fnDeclResolveRet(
   } else if n.fnName != "" && (fnDeclIx[n.fnName] ?? -1) != fnIx {
     // A nested named function binds its pending signature before its body, as the top-level
     // hoist does, so a self-call resolves and `finishInferredReturn` patches this binding.
-    declareDecl(fnIx, n.fnName, mkFuncTy(paramTys, -2))
+    declareDecl(fnIx, n.fnName, mkFuncTy(paramTys, nestedSettledRet(fnIx)))
   }
   return ret
+}
+
+// The return a nested declaration's self-call reads: the one an earlier check of `fnIx` in
+// this scope settled, as a top-level function's pass 2 reads its pre-pass return, else `-2`.
+function nestedSettledRet(fnIx: i32): i32 {
+  if declDepthOf(fnIx) != T.frames.length - 1 { return -2 }
+  const b = declTyOf(fnIx)
+  if b < 0 || b >= T.tys.length { return -2 }
+  const bt = tyAt(b)
+  if bt is TyFunc && bt.fnRet >= 0 { return bt.fnRet }
+  return -2
 }
 
 // Enters the body of declaration `fnIx`: its closure-capture frame, a fresh scope sharing the

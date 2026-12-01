@@ -103,7 +103,7 @@ import {
 } from "./check_definite"
 import { bareBraceUndelivered } from "./check_demands"
 import { constStrLitBound, inferNoBasisErr } from "./check_fit_rules"
-import { checkFuncDeclNode, solveUnannotParams } from "./check_fn_decl"
+import { checkFuncDeclNode, inferGroupFixpoint, solveUnannotParams } from "./check_fn_decl"
 import { gaDeclIxs, gaNames } from "./check_gen_alias_anns"
 import {
   getDecls,
@@ -114,7 +114,7 @@ import {
 } from "./check_getter_effects"
 import { markValDiscard } from "./check_if_value"
 import { inferCycleMembers } from "./check_infer_groups"
-import { inferTentative, inferTentativeTake } from "./check_infer_rows"
+import { inferTentative } from "./check_infer_rows"
 import {
   annCommitVariantMembers,
   cFillStmtIx,
@@ -161,7 +161,6 @@ import { declareDecl } from "./check_scopes"
 import {
   cFillDoneAtSet,
   noteValBindLambda,
-  resetReturnPending,
 } from "./check_side_rows"
 import { symEnabled } from "./check_state"
 import { unannotParamTy } from "./check_subst"
@@ -202,25 +201,6 @@ import { fnDeclIx } from "./check_write_scan"
 import { numLexFitsI32, numLexIsFloat } from "./emit_bignum"
 import { isNeverTy, isNullTy, isVoidTy } from "./tyquery"
 
-// Demand-infer one top-level function's return, but only if still pending (the
-// memoization guard already short-circuits a resolved one; the fixpoint resets to
-// pending first to force a fresh re-inference once neighbours have settled).
-function preInferOne(dIx: i32) {
-  const dn = nodeAt(dIx)
-  if dn is FuncDecl {
-    const h = declTyOf(dIx)
-    let pending = true
-    if h >= 0 {
-      const ht = tyAt(h)
-      if ht is TyFunc {
-        if ht.fnRet != -2 { pending = false }
-      }
-    }
-    if pending { checkFuncDeclNode(dn, dIx) }
-  }
-  return 0
-}
-
 // The return-inference pre-pass: resolves every un-annotated return with diagnostics, symbol
 // recording and the redundant-type stream suppressed, so the real check pass runs against
 // final return types. Non-cycle functions resolve in the first sweep; cycle members, which it
@@ -229,25 +209,7 @@ function inferReturnsPrePass(): i32[] {
   if topUnannotFns.length == 0 { return [] }
   const run = quietRunOpen()
   const cyc = inferCycleMembers(topUnannotFns)
-  for f in cyc { preInferOne(f) }
-  let shrinking = true
-  let rounds = 0
-  while shrinking && rounds < 2000 {
-    rounds = rounds + 1
-    const work = inferTentativeTake()
-    let r = 0
-    while r < work.length {
-      resetReturnPending(work[r])
-      r = r + 1
-    }
-    let q = 0
-    while q < work.length {
-      const dIx = fnDeclIx[work[q]] ?? -1
-      if dIx >= 0 { preInferOne(dIx) }
-      q = q + 1
-    }
-    if inferTentative.length >= work.length { shrinking = false }
-  }
+  inferGroupFixpoint(cyc, false)
   unresolvedFnsSet([])
   let u = 0
   while u < inferTentative.length {
