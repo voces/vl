@@ -9100,13 +9100,10 @@ elements (`for x, i in s` pairs each element with its position, as a list does).
 index (`s[x]` is refused with a sentence naming `has`/`add`), no `get`/`set`, and no relation
 to `T[]` or `{[K]: V}`: neither is assignable to it and it is assignable to neither. It is
 invariant in its element. `Set()` and `Set<T>()` construct it, and it prints as `Set<T>` in
-hover and diagnostics. One union is refused for now: a `Set<K>` beside the boolean map
-`{[K]: boolean}`, because a union spells the set as that map and a union box could not tell them
-apart (D2673, which lifts the refusal). A map of any other value, `{[K]: i32}` and literal unions
-included, is a union arm of its own that D2493's box tag per member type tells apart (D18250
-narrowed the refusal to the boolean map, 2026-12-01). On master that
-union collapsed to one type, so `f(x: Set<string> | {[string]: boolean} | null)` called as
-`f(null)` ran and is now a check refusal: a loud runs→not-runs. `{[K]: boolean}` stays legal and means a plain map of booleans, built
+hover and diagnostics. A `Set<K>` and any map, `{[K]: boolean}` included, are two arms of a
+union: they may lower to one map struct, but D2493's box tag per member type tells them apart,
+and the twin registry no longer folds a set into its boolean map (D18250 and D2673, 2026-12-01,
+lifted the refusal this paragraph used to record). `{[K]: boolean}` stays legal and means a plain map of booleans, built
 by `Map()`, with one change: **`.add` is a Set method only** (owner ruling, 2026-09-25, after
 #3158's review counted zero call sites in the repo and every consumer). On a boolean-valued map
 it is refused with "`.add` is a `Set` method — use `m[k] = true`, or make it a `Set<K>`"; B6a had
