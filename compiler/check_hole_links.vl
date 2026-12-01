@@ -14,6 +14,7 @@ import {
   TyObj,
   TyPrim,
   TyUnion,
+  TY_I32,
   TyVar,
   tyAt,
   tyElemOf,
@@ -334,6 +335,54 @@ export function rowWritten(r: i32): boolean {
   return false
 }
 
+// Each open collection row a call bound to a parameter (`callBindNote`): one the default then
+// settles and no write fixes is an unwritten argument, wherever an instance copies it (D18217).
+let argOpenRows: i32[] = []
+
+// Records the open collection rows type `t` holds: itself, a nullable's inner, a union arm, a list's
+// element or a map's value.
+export function noteArgOpenRows(t: i32) {
+  return argOpenRowsAt(t, 8)
+}
+
+function argOpenRowsAt(t: i32, depth: i32) {
+  if t < 0 || t >= T.tys.length || depth <= 0 { return 0 }
+  if tyRowOpen(t) && !i32ListHas(argOpenRows, t) { argOpenRows.push(t) }
+  const a = tyAt(t)
+  return match a {
+    TyNullable => argOpenRowsAt(a.nInner, depth - 1)
+    TyUnion => {
+      for m in a.uMembers { argOpenRowsAt(m, depth - 1) }
+      0
+    }
+    TyArray => argOpenRowsAt(tyElemOf(a), depth - 1)
+    TyMap => argOpenRowsAt(tyValOf(a), depth - 1)
+    // No other row holds a collection a call hands on.
+    TyPrim | TyErr | TyObj | TyFunc | TyVar | TyLit | TyNeg => 0
+  }
+}
+
+// At the program's end, after the default settles: notes each recorded row the default settled at
+// `i32` and no write fixed as a row the default settled, so a copy of it reads unwritten (D18217).
+export function settleArgOpenRows() {
+  for r in argOpenRows {
+    if !tyRowOpen(r) && !rowWritten(r) && rowAtDefault(r) { noteSettledRow(r) }
+  }
+  return 0
+}
+
+// Whether collection row `r` holds the unbound default: a list of `i32`, a Set of `i32`, or a map of
+// `i32` to `i32`.
+function rowAtDefault(r: i32): boolean {
+  const t = tyAt(r)
+  return match t {
+    TyArray => tyEq(tyElemOf(t), TY_I32)
+    TyMap => tyEq(tyKeyOf(t), TY_I32) && (t.mSet == 1 || tyEq(tyValOf(t), TY_I32))
+    // Only a list or a map is a collection row.
+    TyPrim | TyErr | TyObj | TyFunc | TyUnion | TyNullable | TyVar | TyLit | TyNeg => false
+  }
+}
+
 // Whether list or map row `r` has an open element, key or value.
 function tyRowOpen(r: i32): boolean {
   const t = tyAt(r)
@@ -478,6 +527,7 @@ export function holeLinksReset() {
   vacIsOpen = []
   vacStayedRows = []
   writtenRows = []
+  argOpenRows = []
   deadElseVac = []
   vacArmTest = []
   vacArmMatch = []
