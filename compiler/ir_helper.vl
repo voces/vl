@@ -1417,9 +1417,10 @@ export function irListGrowFnCode(out: u8[], lTy: i32, bTy: i32): i32 {
 
 // —— scalar and record list views ——
 
-// A view list: its wrapper and backing; the box struct a record element is boxed into (-1 for a
-// scalar list, whose elements are `f64` when `vlF64`, else `i64`); the null box tag; and whether
-// its rows resolved (when not, each helper is unreachable).
+// A view list: its wrapper and backing; the box struct a record element is boxed into, or the
+// inner list's wrapper (-1 for a scalar list, whose elements are `f64` when `vlF64`, else `i64`);
+// the null box tag; whether its rows resolved (when not, each helper is unreachable); and whether
+// an element is read as a nullable reference, as the backing holds it (`vlElemNul`).
 export type ViewList = {
   vlWrap: i32,
   vlBack: i32,
@@ -1427,11 +1428,13 @@ export type ViewList = {
   vlF64: boolean,
   vlNullTag: i32,
   vlBuilt: boolean,
+  vlElemNul: boolean,
 }
 
 // One view row: the view type, its source list's wrapper and backing, then the convert from a
-// scalar source element (`i64.extend_i32_s`, `f64.convert_i32_s`, `f64.promote_f32`), or for a
-// record row the tag its records box under and whether they may be null.
+// scalar source element (`i64.extend_i32_s`, `f64.convert_i32_s`, `f64.promote_f32`), for a
+// record row the tag its records box under and whether they may be null, or for a list of lists
+// the maker (`vrMk`, a function index) of the view each inner list is read as (D16950).
 export type ViewRow = {
   vrVt: i32,
   vrSrcWrap: i32,
@@ -1439,6 +1442,7 @@ export type ViewRow = {
   vrConv: i32,
   vrTag: i32,
   vrNul: boolean,
+  vrMk: i32,
 }
 
 // `idx` when it is below the length of list `recv` (wrapper `wrap`), else -1, so an out-of-range
@@ -1458,7 +1462,7 @@ function viewOf(x: Opnd, vt: i32): Opnd {
 
 // The rep of a list `l` element as its helpers yield it.
 function viewElem(l: ViewList): i32 {
-  if l.vlBox >= 0 { return arr(l.vlBox, false) }
+  if l.vlBox >= 0 { return arr(l.vlBox, l.vlElemNul) }
   return if l.vlF64 { F64() } else { I64() }
 }
 
@@ -1508,6 +1512,20 @@ function sourceElem(
   ix: OVar,
   guard: boolean,
 ): Opnd {
+  // An inner list is read as the view its own pair makes of it, minted per read; `null` stays.
+  if r.vrMk >= 0 {
+    if !r.vrNul {
+      return raw(viewElem(l), "call", -1, [sourceRec(r, s, ix, guard)], r.vrMk)
+    }
+    const isNul = raw(BOOL(), "ref.is_null", -1, [sourceRec(r, s, ix, guard)], 0)
+    const o = local(viewElem(l), -1)
+    open()
+    set(o, raw(viewElem(l), "ref.null", l.vlBox, [], 0))
+    const a = close()
+    open()
+    set(o, raw(viewElem(l), "call", -1, [sourceRec(r, s, ix, guard)], r.vrMk))
+    return ifValue(isNul, o, a, close())
+  }
   if r.vrConv >= 0 {
     const src = field(s, r.vrSrcWrap, 0, arr(r.vrSrcBack, true))
     const at: Opnd = if guard { guardedIdx(ix, s, r.vrSrcWrap) } else { ix }
@@ -1640,7 +1658,7 @@ export function irViewGetFnCode(
   }
   const own = field(x, l.vlWrap, 0, arr(l.vlBack, true))
   const at = guardedIdx(ix, x, l.vlWrap)
-  if l.vlBox < 0 {
+  if l.vlBox < 0 || l.vlElemNul {
     ret(raw(viewElem(l), "array.get", l.vlBack, [own, at], 0))
   } else {
     const e = raw(arr(l.vlBox, true), "array.get", l.vlBack, [own, at], 0)

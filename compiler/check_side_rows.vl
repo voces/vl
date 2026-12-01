@@ -277,6 +277,21 @@ export function mapDeliveryRecordedSet(v: boolean) {
 // Such a delivery is a view that reads through its source, not a copy (D3028).
 export let scalarViewPairs = 0
 
+// The nested list pairs delivered as a view: a `readonly` list of lists whose element pair is itself
+// a view down to a scalar pair, one entry per level (D16950). The emitter builds a view type per
+// pair, whose element reads make the inner pair's view of the source's element.
+export let nestViewSrcTys: i32[] = []
+export let nestViewDstTys: i32[] = []
+// Per pair, how its inner lists read: as scalar pair `nestViewLeaf` (0 `i32`->`i64`, 1
+// `i32`->`f64`, 2 `f32`->`f64`), else as nested pair `nestViewInner`, noted before it.
+export let nestViewLeaf: i32[] = []
+export let nestViewInner: i32[] = []
+// Per pair, whether its source's inner lists may be `null` (the view's then are, at that element).
+export let nestViewNul: boolean[] = []
+// Per node delivered as such a view, its pair's index plus one (0 for none); its copy type
+// (`listCopyTyIx`) names the destination.
+export let nestViewAt: i32[] = []
+
 export let cFillDoneAt: i32[] = []
 export function cFillDoneAtSet(v: i32[]) { return cFillDoneAt = v }
 
@@ -682,16 +697,47 @@ export function noteDeferredJoinNode(nodeIx: i32, tyIx: i32) {
   return 0
 }
 
-// Record the pair `se` -> `de` as delivered as a view (`scalarViewPairs`).
-export function noteScalarView(se: i32, de: i32) {
+// Record the nested pair `src` -> `dst` (list types), whose inner lists, `null` where `nul`, read as
+// scalar pair `leaf` or else nested pair `inner`, as delivered as a view; returns its index.
+export function noteNestView(
+  src: i32,
+  dst: i32,
+  leaf: i32,
+  inner: i32,
+  nul: boolean,
+): i32 {
+  let k = 0
+  while k < nestViewSrcTys.length {
+    if nestViewSrcTys[k] == src && nestViewDstTys[k] == dst { return k }
+    k = k + 1
+  }
+  nestViewSrcTys.push(src)
+  nestViewDstTys.push(dst)
+  nestViewLeaf.push(leaf)
+  nestViewInner.push(inner)
+  nestViewNul.push(nul)
+  return k
+}
+
+// The nested pair node `ix` is delivered as a view of (`nestViewAt`), or -1.
+export function nestViewPairAt(ix: i32): i32 {
+  if ix < 0 || ix >= nestViewAt.length { return -1 }
+  return nestViewAt[ix] - 1
+}
+
+// Record the pair `se` -> `de` as delivered as a view (`scalarViewPairs`); returns its pair index
+// (0 `i32`->`i64`, 1 `i32`->`f64`, 2 `f32`->`f64`), or -1 for elements no view pair converts.
+export function noteScalarView(se: i32, de: i32): i32 {
   const sc = elemStoreClassOf(se)
   const dc = elemStoreClassOf(de)
-  let bit = 0
-  if sc == ESC_I32 && dc == ESC_I64 { bit = 1 }
-  if sc == ESC_I32 && dc == ESC_F64 { bit = 2 }
-  if sc == ESC_F32 && dc == ESC_F64 { bit = 4 }
+  let p = -1
+  if sc == ESC_I32 && dc == ESC_I64 { p = 0 }
+  if sc == ESC_I32 && dc == ESC_F64 { p = 1 }
+  if sc == ESC_F32 && dc == ESC_F64 { p = 2 }
+  if p < 0 { return -1 }
+  const bit = 1 << p
   if (scalarViewPairs & bit) == 0 { scalarViewPairs = scalarViewPairs + bit }
-  return 0
+  return p
 }
 
 // A re-join `res` still open in a type parameter keeps the return set it is made from, each
@@ -962,6 +1008,12 @@ export function sideRowsReset() {
   holeElemIx = []
   mapDeliveryRecorded = false
   scalarViewPairs = 0
+  nestViewSrcTys = []
+  nestViewDstTys = []
+  nestViewLeaf = []
+  nestViewInner = []
+  nestViewNul = []
+  nestViewAt = []
   cFillDoneAt = []
   pendNames = []
   pendTys = []

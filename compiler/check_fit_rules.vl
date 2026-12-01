@@ -451,6 +451,8 @@ import {
 import { placeDecl } from "./check_place_ids"
 import {
   mapDeliveryRecordedSet,
+  nestViewAt,
+  noteNestView,
   noteScalarView,
   recordWidenRetagTails,
 } from "./check_side_rows"
@@ -8235,6 +8237,8 @@ function objShapeAdapterless(
     TyNullable => {
       match s {
         TyNullable => {
+          // A list of lists `| null` is the nested view its lists are (D16950).
+          if nestViewTake(srcExpr, src, dst) { return false }
           return objShapeAdapterless(-1, s.nInner, d.nInner, depth - 1, direct)
         }
         // a non-nullable source peels the destination alone
@@ -8556,6 +8560,65 @@ function objShapeListLitAdapts(
   return false
 }
 
+// Whether list `s` delivered as the `readonly` list `d` is a view at every level: its elements a
+// scalar pair a view serves (`scalarElemWidenServed`), or lists, `null` where the destination's may
+// be, that are such a view in turn (D16950).
+function nestViewServes(s: i32, d: i32): boolean {
+  const sn = nonNullTy(s)
+  const dn = nonNullTy(d)
+  if sn < 0 || dn < 0 { return false }
+  const sa = tyAt(sn)
+  const da = tyAt(dn)
+  if !(sa is TyArray) || !(da is TyArray) || da.aRead != 1 { return false }
+  const se = tyElemOf(sa)
+  const de = tyElemOf(da)
+  if se < 0 || de < 0 { return false }
+  const sIn = nonNullTy(se)
+  const dIn = nonNullTy(de)
+  if !(tyAt(sIn) is TyArray) || !(tyAt(dIn) is TyArray) {
+    return sIn == se && dIn == de && scalarElemWidenServed(se, de)
+  }
+  if tyAt(se) is TyNullable && !(tyAt(de) is TyNullable) { return false }
+  return nestViewServes(sIn, dIn)
+}
+
+// Record the pair `s` -> `d`, lists of lists `nestViewServes` admits, and each pair under it;
+// returns its index.
+function nestViewNote(s: i32, d: i32): i32 {
+  const sn = nonNullTy(s)
+  const dn = nonNullTy(d)
+  const sa = tyAt(sn)
+  const da = tyAt(dn)
+  if !(sa is TyArray) || !(da is TyArray) { return -1 }
+  const nul = tyAt(tyElemOf(sa)) is TyNullable
+  const sIn = nonNullTy(tyElemOf(sa))
+  const dIn = nonNullTy(tyElemOf(da))
+  const se = tyAt(sIn)
+  const de = tyAt(dIn)
+  if !(se is TyArray) || !(de is TyArray) { return -1 }
+  const see = tyElemOf(se)
+  const dee = tyElemOf(de)
+  if !(tyAt(nonNullTy(see)) is TyArray) || !(tyAt(nonNullTy(dee)) is TyArray) {
+    return noteNestView(sn, dn, noteScalarView(see, dee), -1, nul)
+  }
+  return noteNestView(sn, dn, -1, nestViewNote(sIn, dIn), nul)
+}
+
+// Whether node `cx`, a list of lists `src` delivered into `dst` (each maybe `| null`), is taken as
+// a nested view (`nestViewServes`); when it is, its pairs and the delivery are recorded.
+function nestViewTake(cx: i32, src: i32, dst: i32): boolean {
+  if cx < 0 { return false }
+  const sa = tyAt(nonNullTy(src))
+  if !(sa is TyArray) || !(tyAt(nonNullTy(tyElemOf(sa))) is TyArray) { return false }
+  if !nestViewServes(src, dst) { return false }
+  const k = nestViewNote(src, dst)
+  while listCopyTyIx.length <= cx { listCopyTyIx.push(-1) }
+  listCopyTyIx[cx] = dst
+  while nestViewAt.length <= cx { nestViewAt.push(0) }
+  nestViewAt[cx] = k + 1
+  return true
+}
+
 // Whether `cx`, a list of lists `s` delivered into `d`, is a `const` `deliveryFresh` admits.
 function nestedCopyFresh(cx: i32, s: TyArray, d: TyArray): boolean {
   const se = nonNullTy(tyElemOf(s))
@@ -8595,12 +8658,14 @@ function objShapeListElemAdapts(
   depth: i32,
 ): boolean {
   // A readonly list of lists over a source whose inner lists only it holds, unwritten, takes the
-  // converting copy element by element (D2196); any other source waits on a nested view (D16950).
+  // converting copy element by element (D2196); any other source is a view at every level, which
+  // reads through it, so a later write shows (D16950).
   if cx >= 0 && d.aRead == 1 && nestedCopyFresh(cx, s, d) {
     while listCopyTyIx.length <= cx { listCopyTyIx.push(-1) }
     listCopyTyIx[cx] = dst
     return false
   }
+  if nestViewTake(cx, src, dst) { return false }
   if objShapeAdapterless(-1, tyElemOf(s), tyElemOf(d), depth - 1, false) {
     return true
   }

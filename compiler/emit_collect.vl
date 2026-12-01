@@ -90,6 +90,11 @@ import {
   inferRetNodeCarryNote,
   isDeadArm,
   lambdaVoidAdoptedAt,
+  nestViewDstTys,
+  nestViewInner,
+  nestViewLeaf,
+  nestViewNul,
+  nestViewSrcTys,
 } from "./check_side_rows"
 import {
   optCallRetCount,
@@ -308,6 +313,7 @@ import {
   TSK_REF_BACK,
   TSK_REF_WRAP,
   TSK_RV_VIEW,
+  TSK_NV_VIEW,
   TSK_STRUCT,
   TSK_SV_VIEW,
   TSK_UNION_BOX,
@@ -481,6 +487,18 @@ import {
   rvTag,
   rvUnionSlot,
   rvViewTy,
+  gHelpSvMk,
+  gHelpNvLen,
+  gHelpNvGet,
+  gHelpNvSync,
+  gHelpNvMk,
+  nvDsts,
+  nvDstSlot,
+  nvInnerMk,
+  nvInnerNul,
+  nvOfChecker,
+  nvSrcSlot,
+  nvViewTy,
   sAnonOwnTy,
   sDeclared,
   sFieldCloSig,
@@ -3513,6 +3531,95 @@ export function rvPairOf(s: i32, tag: i32): i32 {
   return -1
 }
 
+// The ref-list row list type `ty` keeps its elements in, minted, as its reads resolve it; -1 for
+// none.
+function nvRowOfList(ty: i32): i32 {
+  if ty < 0 { return -1 }
+  const a = tyAt(ty)
+  if a is TyArray { rlRowOfTyMinted(tyElemOf(a)) }
+  return repSlotOfKind("reflist", ty)
+}
+
+// The nested view pair reading ref-list row `s` as row `d` through inner maker `mk`, `null` inner
+// lists kept where `nul`, or -1.
+function nvPairOf(s: i32, d: i32, mk: i32, nul: boolean): i32 {
+  let k = 0
+  while k < nvSrcSlot.length {
+    if (
+      nvSrcSlot[k] == s
+      && nvDstSlot[k] == d
+      && nvInnerMk[k] == mk
+      && nvInnerNul[k] == nul
+    ) {
+      return k
+    }
+    k = k + 1
+  }
+  return -1
+}
+
+// The nested views (D16950): one pair per checker pair whose rows this module has and whose inner
+// maker is built, a maker each numbered from `base`, then a sync, element and length helper per
+// destination row; returns the count numbered. An inner pair is noted before the pairs over it.
+export function nvReserve(base: i32): i32 {
+  nvSrcSlot = []
+  nvDstSlot = []
+  nvInnerMk = []
+  nvInnerNul = []
+  nvOfChecker = []
+  nvViewTy = []
+  gHelpNvMk = []
+  nvDsts = []
+  gHelpNvSync = []
+  gHelpNvGet = []
+  gHelpNvLen = []
+  let n = 0
+  let k = 0
+  while k < nestViewSrcTys.length {
+    const s = nvRowOfList(nestViewSrcTys[k])
+    const d = nvRowOfList(nestViewDstTys[k])
+    const leaf = nestViewLeaf[k]
+    const inner = nestViewInner[k]
+    let mk = -1
+    if leaf >= 0 && leaf < gHelpSvMk.length {
+      mk = gHelpSvMk[leaf]
+    } else if leaf < 0 && inner >= 0 && inner < nvOfChecker.length && nvOfChecker[inner] >= 0 {
+      mk = gHelpNvMk[nvOfChecker[inner]]
+    }
+    let q = nvPairOf(s, d, mk, nestViewNul[k])
+    if q < 0 && s >= 0 && d >= 0 && mk >= 0 {
+      q = nvSrcSlot.length
+      nvSrcSlot.push(s)
+      nvDstSlot.push(d)
+      nvInnerMk.push(mk)
+      nvInnerNul.push(nestViewNul[k])
+      nvViewTy.push(-1)
+      gHelpNvMk.push(base + n)
+      n = n + 1
+      if nvDstOrdinal(d) < 0 { nvDsts.push(d) }
+    }
+    nvOfChecker.push(q)
+    k = k + 1
+  }
+  for _d in nvDsts {
+    gHelpNvSync.push(base + n)
+    gHelpNvGet.push(base + n + 1)
+    gHelpNvLen.push(base + n + 2)
+    n = n + 3
+  }
+  return n
+}
+
+// The position of destination row `d` in `nvDsts`, compared as minted, or -1.
+function nvDstOrdinal(d: i32): i32 {
+  let j = 0
+  while j < nvDsts.length {
+    if nvDsts[j] == d { return j }
+    j = j + 1
+  }
+  return -1
+}
+
 // Walk the type-section emit order with the `mAllocType` counter, assigning each type's heap
 // index into the module-global index state; returns the functype base index (`typeOffset`).
 // `mAllocKind`/`mAllocSlot` record the order for `emitTypeSection`. An absent family mints
@@ -3537,6 +3644,12 @@ export function mAssignTypeIndices(_n: i32) {
     svk = svk + 1
   }
   rvAssignViews()
+  // The nested views (D16950), after the wrappers they subtype and keep a source of.
+  let nvk = 0
+  while nvk < nvViewTy.length {
+    nvViewTy[nvk] = mAllocType(TSK_NV_VIEW, nvk)
+    nvk = nvk + 1
+  }
   // Second pass: fill the NON-i32 nested-list ref-list element heaps now that the inner
   // string/f64/i64 list wrappers exist (a `string[]`/`f64[]`/`i64[]`-VALUED map's vals
   // ref-list — kinds 6/7/8). The wrappers are forced by `mvShapeOfValTyMint` (a first ask
