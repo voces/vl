@@ -264,6 +264,8 @@ let ufKids: {[i32]: {[string]: i32}} = Map()
 let placeKind: string[] = []
 let placeRep: i32[] = []
 let placeTy: i32[] = []
+// The unit a variable, parameter or result place belongs to, else -2.
+let placeUnit: i32[] = []
 let unitsWalked = 0
 let startsWalked = 0
 let holdsFnMemo: {[i32]: boolean} = Map()
@@ -339,6 +341,7 @@ export function irFnrepReset() {
   placeKind = []
   placeRep = []
   placeTy = []
+  placeUnit = []
   unitsWalked = 0
   startsWalked = 0
   holdsFnMemo = Map()
@@ -387,6 +390,7 @@ function newPlace(): i32 {
   placeKind.push("")
   placeRep.push(-1)
   placeTy.push(-1)
+  placeUnit.push(-2)
   return p
 }
 
@@ -405,6 +409,8 @@ function placeOf(key: i64): i32 {
   const p = newPlace()
   placeKey[key] = p
   if p >= 0 && p < placeKind.length { placeKind[p] = keyTag(key) }
+  const kt = keyTag(key)
+  if kt == "v" || kt == "p" || kt == "r" { placeUnit[p] = keyA(key) }
   return p
 }
 
@@ -678,6 +684,12 @@ function keyTag(key: i64): string {
   const span = KEY_SPAN as i64
   const t = (key / span / span) as% i32
   return if t >= 0 && t < KEY_TAGS.length { KEY_TAGS.slice(t, t + 1) } else { "?" }
+}
+
+// The first operand of place key `key`.
+function keyA(key: i64): i32 {
+  const span = KEY_SPAN as i64
+  return ((key / span) % span) as% i32 - KEY_OFF
 }
 
 // String keys, for the tables that are not places.
@@ -2294,6 +2306,9 @@ function reachSets(slotFree: boolean): {[i32]: i32[]} {
 // a summary.
 function verdictRows(): string[] {
   const rows: string[] = []
+  let decFlip = 0
+  let decDiffer = 0
+  const decUnits: {[i32]: boolean} = Map()
   // The gate's slot-free reach is kept only at the call places, so the two reach maps are never
   // live together.
   let reach = reachSets(true)
@@ -2411,6 +2426,26 @@ function verdictRows(): string[] {
       if kd == "f" || kd == "e" || kd == "m" || kd == "a" { container = true }
     }
     const rep = if ms.length == 0 { "none" } else if ext { "closure" } else if ms.length == 1 && !cap { "direct" } else if !cap { "tag:" + i32ToStr(ms.length) } else { "closure" }
+    // R2a: a class all of whose places are call-boundary kinds flips; a place whose storage
+    // today differs from the class's rep puts its unit in the rebuild set.
+    let flips = ms.length > 0
+    for kd in ks {
+      if !(kd == "v" || kd == "p" || kd == "r" || kd == "t") { flips = false }
+    }
+    if flips {
+      decFlip = decFlip + 1
+      const msKeys: string[] = []
+      for m in ms { msKeys.push(srcKey(m)) }
+      let differs = false
+      for q in ps {
+        if placeDiffers(q, rep, msKeys) {
+          differs = true
+          const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
+          if u != -2 { decUnits[u] = true }
+        }
+      }
+      if differs { decDiffer = decDiffer + 1 }
+    }
     const vs: string[] = []
     if tagN > 0 && cloN > 0 { vs.push("mixed-today") }
     if k >= 2 { vs.push("sig2") }
@@ -2522,6 +2557,18 @@ function verdictRows(): string[] {
         + i32ToStr(kindLost[kd] ?? 0),
     )
   }
+  let decUnitN = 0
+  for _u in decUnits.keys() { decUnitN = decUnitN + 1 }
+  rows.push(
+    "fnrep decide flips="
+      + i32ToStr(decFlip)
+      + " differ="
+      + i32ToStr(decDiffer)
+      + " rebuild-units="
+      + i32ToStr(decUnitN)
+      + " units="
+      + i32ToStr(unitsWalked),
+  )
   rows.push(
     "fnrep verdicts classes="
       + i32ToStr(id)
@@ -2551,6 +2598,25 @@ function verdictRows(): string[] {
       + i32ToStr(slotCalls),
   )
   return rows
+}
+
+// Whether place `q`'s storage today differs from class rep `rep` over members `msKeys`: a closure
+// against an id, or a tagged set other than the class's members (its indices would move).
+function placeDiffers(q: i32, rep: string, msKeys: string[]): boolean {
+  const t = todayOf(q)
+  if t == "" { return false }
+  if rep == "closure" { return t != "closure" }
+  if t == "closure" { return true }
+  if rep == "direct" { return false }
+  const ty = if q < placeTy.length { placeTy[q] } else { -1 }
+  const s = if ty >= 0 { fnTagSetOfTy(ty) } else { -1 }
+  if s < 0 { return true }
+  const today = fnTagMembers(s)
+  if today.length != msKeys.length { return true }
+  for m in today {
+    if !strListHas(msKeys, srcKey(m)) { return true }
+  }
+  return false
 }
 
 // A `lost` row for the call at source node `at` of kind `kind` (`tag` or `direct`) when a member
