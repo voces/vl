@@ -5143,7 +5143,7 @@ function cboxLateWriteGuard(ix: i32, bd: i32, boxed: i32[], reader: string) {
 }
 
 // Records each read of a late cell inside a function nested in the frame at `ix`, with the name of
-// the innermost function it sits in (`fname`; "" for a lambda), which its guard names.
+// the innermost function it sits in (`fname`; "" for an unbound lambda), which its guard names.
 function cboxNoteLateReaders(ix: i32, fname: string, nested: boolean) {
   if ix < 0 { return 0 }
   const n = nodeAt(ix)
@@ -5155,6 +5155,12 @@ function cboxNoteLateReaders(ix: i32, fname: string, nested: boolean) {
   }
   if n is FuncDecl {
     return cboxNoteLateReaders(n.fnBody, cboxReaderName(ix, n), true)
+  }
+  // A lambda a `let` binds is named by that binding, as a top-level one is (`fnDispNames`).
+  const li = if n is LetDecl && n.letInit >= 0 { unwrapParen(n.letInit) } else { -1 }
+  const lf = if li >= 0 { nodeAt(li) } else { null }
+  if n is LetDecl && lf is FuncDecl && cboxReaderName(li, lf) == "" {
+    return cboxNoteLateReaders(lf.fnBody, n.letName, true)
   }
   for c in nodeChildren(ix) { cboxNoteLateReaders(c, fname, nested) }
   return 0
@@ -5177,9 +5183,9 @@ function cboxNoInitMsg(nm: string) {
     + " one"
 }
 
-// The frame's `let`s with an initializer that a nested named function captures, where a read of
-// that function's name sits before the `let` in the arena (an earlier statement, or the
-// initializer itself), so a call can run before the initializer. A literal `const` folds.
+// The frame's `let`s with an initializer that a nested function captures where it can run before
+// the initializer: the function sits before the `let` in the arena, or a read of its name does
+// (an earlier statement, or the initializer itself). A literal `const` folds.
 function cboxLateLets(body: i32, dlets: i32[]): i32[] {
   const out: i32[] = []
   for d in dlets {
@@ -5199,8 +5205,7 @@ function cboxLateLets(body: i32, dlets: i32[]): i32[] {
       const fd = if f >= 0 { nodeAt(f) } else { null }
       if (
         fd is FuncDecl
-        && fd.fnName != ""
-        && cboxNamedBefore(body, fd.fnName, d)
+        && (f < d || fd.fnName != "" && cboxNamedBefore(body, fd.fnName, d))
       ) {
         late = true
       }
