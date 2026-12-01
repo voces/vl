@@ -72,7 +72,9 @@ import {
   elabCallDemandOff,
   elabCapPop,
   elabCapPush,
+  elabKeyOpenSet,
 } from "./check_elab_cap"
+import { argOpenAt } from "./check_hole_links"
 import { lbiHolePinLit, lbiHoleWitness } from "./check_num_lit_state"
 import {
   Ty,
@@ -975,6 +977,34 @@ function elabRowEntries(call: i32, decl: i32, names: string[], tys: i32[]) {
     i = i + 1
   }
   return 0
+}
+
+// Appends to `names`/`tys` an open-argument entry per un-annotated parameter of `decl` whose argument
+// at call `call` is a collection the default settled and nothing writes (`argOpenAt`), so that call
+// keys an instance apart from one handed a written collection of the same type (D18217, D18218).
+// Answers the positions it added.
+function elabOpenEntries(call: i32, decl: i32, names: string[], tys: i32[]): i32[] {
+  const out: i32[] = []
+  const f = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { nodeAt(0) }
+  if !(f is FuncDecl) { return out }
+  let i = 0
+  while i < f.fnParams.length {
+    const p = nodeAt(f.fnParams[i])
+    const hn = "?" + f.fnName + "." + i32ToStr(i)
+    const hb = bindOf(names, tys, hn)
+    if p is Param && p.parType < 0 && hb >= 0 && argOpenAt(call, hn) {
+      names.push("~o." + i32ToStr(i))
+      tys.push(hb)
+      out.push(i)
+    }
+    i = i + 1
+  }
+  return out
+}
+
+// Whether binding name `nm` is an open-argument entry (`elabOpenEntries`).
+function elabIsOpenEntry(nm: string): boolean {
+  return nm.length > 3 && nm.slice(0, 3) == "~o."
 }
 
 // Per declaration: 1 when its body tests a value of a type parameter, directly or by handing one
@@ -1998,7 +2028,8 @@ function elabCanon(
       && (elabOwnName(decl, nm)
         || elabSigReads(decl, nm)
         || elabIsRowEntry(nm)
-        || elabIsRepEntry(nm))
+        || elabIsRepEntry(nm)
+        || elabIsOpenEntry(nm))
     ) {
       if !elabTyClosed(tys0[i0]) { return false }
       names.push(nm)
@@ -4305,8 +4336,9 @@ function elabLitBaseTy(t: i32, depth: i32): i32 {
 }
 
 // Instance `k`'s elaboration, spelled without its parent: the bindings of the type variables its
-// declaration reads, and a storage entry at a row nothing writes, which tests apart from a written
-// one; each once, with union members in sorted order. Two instances it agrees on check alike.
+// declaration reads, a storage entry at a row nothing writes and an open-argument entry, each of which
+// tests apart from a written one; each once, with union members in sorted order. Two instances it
+// agrees on check alike.
 export function elabInstSpelling(k: i32): string {
   if k < 0 || k >= ekDecl.length { return "" }
   const decl = ekDecl[k]
@@ -4320,7 +4352,7 @@ export function elabInstSpelling(k: i32): string {
       if x == nm { has = true }
     }
     const open = elabIsRepEntry(nm) && tyHoldsUnwrittenRow(ekTys[k][i], [])
-    if !has && (elabDeclReads(decl, nm) || open) {
+    if !has && (elabDeclReads(decl, nm) || open || elabIsOpenEntry(nm)) {
       names.push(nm)
       tys.push(ekTys[k][i])
     }
@@ -13534,10 +13566,13 @@ export function elabRun() {
       const rt: i32[] = []
       elabRowComplete(ix, d, callBindNamesAt(r), tys, rn, rt)
       elabRowEntries(ix, d, rn, rt)
+      const openPos = elabOpenEntries(ix, d, rn, rt)
       if elabRowByArms(ix, d) {
         // The row's own instance serves a set left untagged; no call reaches it.
         elabSigAlting = elabRowAtSetRep(ix, d)
-        elabReachNote(-1, elabEnqueue(d, rn, rt, -1, rt), -1)
+        const ak = elabEnqueue(d, rn, rt, -1, rt)
+        elabKeyOpenSet(ak, openPos)
+        elabReachNote(-1, ak, -1)
         elabSigAlting = false
         for a in fnTagCallArms(ix) {
           const an = nodeAt(a)
@@ -13558,6 +13593,7 @@ export function elabRun() {
       elabSigAlting = elabRowAtSetRep(ix, d)
       const k = elabEnqueue(d, rn, rt, -1, elabCallSetSrc(ix, d, rn, -1))
       elabSigAlting = false
+      elabKeyOpenSet(k, openPos)
       if elabRowRepMoved(r) { ekRepKeyed[k] = true }
       elabReachNote(-1, k, ix)
       elabArgRows(ix, d, rn, rt, -1)

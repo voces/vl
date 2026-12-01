@@ -12,7 +12,7 @@ import {
   listElemUnbound,
   openMemberRows,
 } from "./check_leaf_steps"
-import { arrDefRowServed, holeLinkClosure, noteVacuousIs, rowWritten } from "./check_hole_links"
+import { arrDefRowServed, noteVacuousIs } from "./check_hole_links"
 import {
   litSetSplitBuild,
   luDecl,
@@ -97,6 +97,7 @@ import {
   elabCapIsNote,
   elabCapKey,
   elabCapLive,
+  elabCapParamOpen,
   elabFnListWidened,
   elabFnRecJoin,
   elabLiveTyOf,
@@ -3230,6 +3231,7 @@ function isFixedListApartInInstance(
   if !(tyAt(ot) is TyArray) || !(tyAt(chk) is TyArray) || listElemUnbound(ot) {
     return false
   }
+  if elabCapParamOpen(testParamPos(obj, curFnDeclIx)) == 1 { return false }
   const keyed = keyedParamOf(obj, ot)
   if tyHasHole(ot) || tyHasTyVar(ot) || keyed == 0 { return false }
   // An empty literal shares the instance its parameter's binding keys, so its call answers there.
@@ -3272,16 +3274,23 @@ function narrowedUnwrittenStore(x: i32, chk: i32): i32 {
   return if tyAt(st) is TyArray && listElemUnbound(st) { st } else { -1 }
 }
 
-// Whether list row `t` holds no write: unbound itself, or linked to a row the default settled or
-// left open while no write fixed any row linked to it, as a call's result is to its function's own
-// row (D18217).
-function listRowUnwritten(t: i32): boolean {
-  if listElemUnbound(t) { return true }
-  if rowWritten(t) { return false }
-  for x in holeLinkClosure(t) {
-    if listElemUnbound(x) { return true }
+// The member of `cur` (itself, a nullable's inner, or a union arm) that is a collection of `chk`'s
+// kind: a list for a list, a map for a map, a Set for a Set; -1 for none.
+function sameKindMemberOf(cur: i32, chk: i32): i32 {
+  if cur < 0 || cur >= T.tys.length || chk < 0 || chk >= T.tys.length { return -1 }
+  const c = tyAt(cur)
+  const k = tyAt(chk)
+  if c is TyNullable { return sameKindMemberOf(c.nInner, chk) }
+  if c is TyUnion {
+    for m in c.uMembers {
+      const r = sameKindMemberOf(m, chk)
+      if r >= 0 { return r }
+    }
+    return -1
   }
-  return false
+  if c is TyArray && k is TyArray { return cur }
+  if c is TyMap && k is TyMap && c.mSet == k.mSet { return cur }
+  return -1
 }
 
 // Tests `is` node `ix` over the narrowed read `x` of unwritten storage `st` as the storage itself:
@@ -3863,7 +3872,10 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
         const tested = if meet >= 0 { meet } else { chkTy }
         // An unwritten collection fits every test of its kind (D16047): one the default already
         // settled tests its own arm now, an open one once the program's end settles it.
-        const om = isOpenMemberOf(objTy, chkTy)
+        // An instance whose key says the parameter read holds an unwritten collection tests its
+        // member of the tested kind vacuously; one whose key says it does not reads the value.
+        const keyOpen = elabCapParamOpen(testParamPos(n.isObj, curFnDeclIx))
+        const om = if keyOpen == 1 { sameKindMemberOf(objTy, chkTy) } else if keyOpen == 0 { -1 } else { isOpenMemberOf(objTy, chkTy) }
         const omRows: i32[] = []
         if om >= 0 { openMemberRows(om, omRows) }
         const settledNow = om >= 0 && omRows.length == 0
@@ -3872,7 +3884,7 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
         const unwritten = elabCapLive()
           && tyAt(chkTy) is TyArray
           && tyAt(objTy) is TyArray
-          && listRowUnwritten(objTy)
+          && (keyOpen == 1 || keyOpen < 0 && listElemUnbound(objTy))
         const rt = if settledNow { om } else if unwritten { objTy } else if isFloatIntLitTest(objTy, chkTy) { chkTy } else { isRecvMemberOf(objTy, tested) }
         // A list test every pin settled as `never` stays so through an instance's recheck.
         const pinNever = listIsPinNever(ix)
