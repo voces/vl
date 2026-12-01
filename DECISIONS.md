@@ -14111,3 +14111,36 @@ lane's closing rule, not an owner's, so it stays open to revisit with FNREP R4 (
 representation), after measuring how many corpus joins would change rep.
 
 **Ruled by** the coordinator on lane COV-CALL's D18219 ablation. The owner may overrule.
+
+## A function declared in a block is visible throughout that block, as a top-level function is throughout its module (owner ruling (B), 2026-12-01) — D18164, D3608
+
+**The rule.** A named `function` statement of a block is in scope from the block's first
+statement to its last, above its own declaration too, exactly as a top-level function is in
+scope throughout its module. So a call above the declaration reaches it, and two functions of
+one block may call each other in either order (mutual recursion, of any length). Their
+un-annotated returns are inferred by the same binding-group fixpoint the top level runs. A
+function body may also read a `let` its block declares further down, because the body runs when
+called. A call that runs before that `let`'s initializer traps with the top level's sentence
+(`` `x` read before its initializer ran``), and a call after it reads the value. Straight-line
+code still sees a `let` only from its declaration on.
+
+Two programs that ran before now behave differently, both as their top-level twins already did:
+- a block's `g` declared below an earlier read of an outer `g` now shadows from the block's
+  first line. `print(g())` above the inner declaration prints the inner function's value: the
+  fixture reads `2 2 1`, where it read `1 2 1`.
+- a call in an `if` block above that block's own `g` reaches that `g`, not an outer one.
+
+**Why.** Consistency with the top level. Nothing in the language makes a nested function a
+statement-ordered binding: it is a declaration, and the only reason it was positional is that
+the binder, the checker and the emitter each resolved it by position. Mutual recursion between
+nested functions was refused (`undeclared identifier`) while its top-level twin ran, which is a
+clause-2 refusal of a program the design permits. The before-initializer case reuses the top
+level's rule and its sentence. No new rule there.
+
+**Cost condition.** The owner ruled (B) "if it doesn't cost much", so the condition binds: the
+hoist allocates nothing in a block with no named `function` statement, stays under the per-PR
++1% L2 self-compile allocation tier, and does not raise the deep-nesting stack threshold.
+
+**Ruled by** the owner, 2026-12-01: (B), hoisting. It supersedes the owner's ruling (A) of
+2026-10-04 on [D3608](docs/internals/inventory/D3608.md), under which a block-local `function` was
+in scope from its declaration on.
