@@ -14095,3 +14095,22 @@ read as `null`, and the instance's guarded `z.f()` refused. The dead arm is what
 and the dead-branch warning already states it.
 
 **Ruled by** the coordinator on lane COV-IS's D18202 ablation. The owner may overrule.
+
+## An inferred join of function values is one signature; `is` tests that signature (coordinator ruling, 2026-12-01) — D18219, D9781, D9882
+
+**The rule.** An un-annotated join of function values, the tails of an `if`, `match`, block or a
+function's returns, is one function type with the parameters shared and the results joined.
+`inc: (i32) => i32` and `name: (i32) => string` join to `(i32) => i32 | string`, and each tail is
+delivered through an adapter at that signature (`fvaAdaptJoin`, D9882). A function carries no tag
+and its signature is fixed (D9781). So `f is (x: i32) => i32` over such a join can never match: it
+is a warning that names the adaptation, the test folds to false, and its arm is dead. The annotated
+member union `((x: i32) => i32) | ((x: i32) => string)` keeps its members and tests them.
+
+**Why.** Under this rule the program gets a correct, warned answer, so D18219 is not clause 1. The
+alternative, typing the inferred join as the member union, is a real design change: every inferred
+function-value join would change rep from one adapted function value to a tagged union box, across
+the closures corpus and FNREP R2a's function-set storage, which is mid-change. D9781's "no tag" was a
+lane's closing rule, not an owner's, so it stays open to revisit with FNREP R4 (function-set
+representation), after measuring how many corpus joins would change rep.
+
+**Ruled by** the coordinator on lane COV-CALL's D18219 ablation. The owner may overrule.
