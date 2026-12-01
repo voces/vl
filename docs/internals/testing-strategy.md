@@ -311,8 +311,23 @@ Three findings came from aiming mutants at the class-C rows:
   `i8[] | null` beside a `u16[] | null`, each read through `?? []`, builds an invalid module.
   `tests/cases/arrays/sub-word-nullable-coalesce-widths.vl` now catches it. Writing it found
   D18119.
-* **`gen_fnval.ts` has a coverage gap.** It never stores a function into a holder handed to
-  another function, so a mutant in that store's tagging stays green.
+* **`gen_fnval.ts` had a coverage gap.** It never stored a function into a holder handed to
+  another function. The handed-holder deliveries (`hpush`, `hset`, `hfield`, `hcall`) and the
+  direct-set delivery (`hsetd`) now do. `fnval-mapset-any` stays green even so, for a reason
+  the matrix cannot see past. Its map arm is reached only by a direct `.set` on a sibling
+  parameter, and on that shape the clean compiler is wrong too (D18122). The mutant and the
+  clean compiler agree because both build the same invalid module; `known/D18122.txt` tracks
+  those cells.
+
+Behaviour grading has a blind spot of its own. `revert-b38069286` (D17988's `lpRecvLast`) is
+behaviour-equivalent but not codegen-equivalent:
+* every output is unchanged on master;
+* the arm still fires;
+* removing it spills on D17988's two fixtures (+36 and +92 bytes);
+* no other push case changes.
+
+A mutant graded by behaviour cannot see an arm whose only effect is the code it emits. The
+coordinator ruled to keep the arm, 2026-12-01.
 
 ## 3 · Measuring cost
 
