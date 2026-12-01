@@ -114,6 +114,7 @@ import {
 import { nodeTyProvesNonNull, recArmPartialFields } from "./check_emit_queries"
 import { binPlusIsListByTy } from "./check_leaf_steps"
 import {
+  listArmAt,
   numDeliverStamp,
   recFitNarrowedFields,
   recUnionRecMember,
@@ -126,7 +127,12 @@ import {
   tyProvesNonNull,
 } from "./check_relate_core"
 import { listDisjointDepth, listFitLitLeafOf } from "./check_type_shape"
-import { inferRetFnKey, isDeadArm, nestViewPairAt } from "./check_side_rows"
+import {
+  inferRetFnKey,
+  isDeadArm,
+  nestViewPairAt,
+  nestViews,
+} from "./check_side_rows"
 import { u8LexValue } from "./check_literals"
 import { isPatTyIxOf, isVarTyIxOf, luMembersAt } from "./check_list_union"
 import { tySameSealed } from "./emit_ty_seal"
@@ -417,6 +423,7 @@ import {
   armFieldElemSame,
   armFieldNames,
   arrLitMint,
+  asFailFiles,
   callRefDepth,
   capCountTbl,
   capNamesFlat,
@@ -19766,17 +19773,31 @@ function emitNumCastTrapMsg(exprIx: i32, tgt: string) {
   }
   let line = 0
   let col = 0
+  let file = 0
   if exprIx >= 0 && exprIx < nodeToks.length {
     const at = nodeToks[exprIx]
     if at >= 0 && at < P.toks.length {
       line = P.toks[at].line
       col = P.toks[at].col + 1
+      file = asFailFileIx(srcmapFileOfTok(at))
     }
   }
+  fbI32Const(file)
   fbI32Const(line)
   fbI32Const((col << 3) | row)
   fbCall(gHelpAsFail)
   return 0
+}
+
+// The row of `path` in `asFailFiles`, added on its first site.
+function asFailFileIx(path: string): i32 {
+  let k = 0
+  while k < asFailFiles.length {
+    if asFailFiles[k] == path { return k }
+    k = k + 1
+  }
+  asFailFiles.push(path)
+  return asFailFiles.length - 1
 }
 
 // The `null` node record literal `objIx`'s omitted field `name` holds: the one the literal's
@@ -26006,7 +26027,11 @@ export function listCopyOwesNothing(exprIx: i32, fnIx: i32): boolean {
   const lct = listCopyAtNode(exprIx)
   if lct < 0 { return false }
   if nestViewAtNode(exprIx) { return false }
-  const st = nonNullTy(nodeTyIxOf(exprIx))
+  const st0 = nodeTyIxOf(exprIx)
+  const st = nonNullTy(st0)
+  // A union's list members convert in its box (`emitUnionListArmViews`).
+  const lst = nonNullTy(instTyOrSelf(st0, fnIx))
+  if lst >= 0 && lst < T.tys.length && tyAt(lst) is TyUnion { return false }
   const dt = nonNullTy(instTyOrSelf(lct, fnIx))
   if listRecCopies > 0 && rcRecListsApart(st, dt) { return false }
   const ld = repOfTy(instTyOrSelf(lct, fnIx))
@@ -26016,7 +26041,6 @@ export function listCopyOwesNothing(exprIx: i32, fnIx: i32): boolean {
     const sk = scalarListElemKind(exprIx, fnIx)
     return sk == null || scalarWidenConvOp(sk, de) < 0
   }
-  const lst = nonNullTy(instTyOrSelf(nodeTyIxOf(exprIx), fnIx))
   if listOfListsPair(lst, dt) { return false }
   const rtFrom: i32[] = []
   const rtTo: i32[] = []
@@ -26060,6 +26084,11 @@ function emitListCopyTail(exprIx: i32, lct: i32, fnIx: i32): i32 {
   // typed `| null` keeps its `null`.
   const srcTy = instTyOrSelf(nodeTyIxOf(exprIx), fnIx)
   const srcNul = srcTy >= 0 && srcTy < T.tys.length && tyAt(srcTy) is TyNullable
+  // A union whose list members read wider at the destination converts each in its box (D18140).
+  const su = nonNullTy(srcTy)
+  if su >= 0 && su < T.tys.length && tyAt(su) is TyUnion {
+    return emitUnionListArmViews(exprIx, su, instTyOrSelf(lct, fnIx))
+  }
   const ld = repOfTy(instTyOrSelf(lct, fnIx))
   if ld.rdKind != null {
     const de = scalarListElemOfListKind(ld.rdKind)
@@ -26083,6 +26112,104 @@ function emitListCopyTail(exprIx: i32, lct: i32, fnIx: i32): i32 {
   emitRefListCopy(exprIx, src, dst)
   if emitFailed { return -1 }
   return 0
+}
+
+// The union box of `su` on the stack, delivered into union `dst`: each list member `dst` holds at a
+// wider `readonly` arm is re-boxed under that arm as the view of its list (D18140); a box of any
+// other member is delivered as it stands.
+function emitUnionListArmViews(exprIx: i32, su: i32, dst: i32): i32 {
+  const u = tyAt(su)
+  if !(u is TyUnion) { return 0 }
+  const slot = unionAsBoxSlot()
+  fbLocalSet(slot)
+  let n = 0
+  for m in u.uMembers {
+    const arm = unionMemberListArm(m, dst)
+    if arm >= 0 {
+      const mk = listViewMakerOf(m, arm)
+      const from = listArmTagOf(m)
+      const to = listArmTagOf(arm)
+      const wrap = listArmHeapOf(m)
+      if mk < 0 || from < 0 || to < 0 || wrap < 0 {
+        return emitFailAt(
+          "emitProgram: list delivery: a union member's list has no view of its destination arm",
+          exprIx,
+        )
+      }
+      fbLocalGet(slot)
+      fbStructGet(uBoxIdx, 0)
+      fbI32Const(from)
+      fbI32Bin(70) // i32.eq
+      fbIfRefNul(uBoxIdx, false)
+      fbI32Const(to)
+      fbLocalGet(slot)
+      boxPayload(BOX_ARM_ANY)
+      fbRefCast(wrap)
+      fbCall(mk)
+      boxNew(false)
+      fbElse()
+      n = n + 1
+    }
+  }
+  fbLocalGet(slot)
+  fbRefAsNonNull()
+  while n > 0 {
+    fbEnd()
+    n = n - 1
+  }
+  return 0
+}
+
+// The list arm union member `m` is converted to when its box is delivered at `dst`: the union's
+// one list arm it lands in, or `dst` itself where a generic template recorded the arm; -1 where `m`
+// is no list or its elements already agree with the arm's.
+function unionMemberListArm(m: i32, dst: i32): i32 {
+  const d = nonNullTy(dst)
+  if (
+    m < 0
+    || d < 0
+    || m >= T.tys.length
+    || d >= T.tys.length
+    || !(tyAt(m) is TyArray)
+  ) {
+    return -1
+  }
+  const arm = if tyAt(d) is TyUnion { listArmAt(m, d) } else { d }
+  if arm == d && tyAt(d) is TyUnion { return -1 }
+  if !(tyAt(arm) is TyArray) || arm == m { return -1 }
+  const se = rcScalarListElem(m)
+  if se != null && se == rcScalarListElem(arm) { return -1 }
+  return arm
+}
+
+// The box tag a union holds list type `ty` under, as an `is` test reads it; -1 for none.
+function listArmTagOf(ty: i32): i32 {
+  const t = listIsArmTag(ty)
+  return if t >= 0 { t } else { boxTagOfTy(ty) }
+}
+
+// The maker of the view list type `src` is read through as list type `dst`: a scalar pair's
+// (D3028) or a nested pair's (D16950); -1 where none is built.
+function listViewMakerOf(src: i32, dst: i32): i32 {
+  const sa = tyAt(src)
+  const da = tyAt(dst)
+  if !(sa is TyArray) || !(da is TyArray) { return -1 }
+  const se = rcScalarListElem(src)
+  const de = rcScalarListElem(dst)
+  if se != null && de != null {
+    const p = svPairOfKinds(se, de)
+    return if p >= 0 { gHelpSvMk[p] } else { -1 }
+  }
+  let k = 0
+  while k < nestViews.length {
+    const v = nestViews[k]
+    if v.nsSrc == src && v.nsDst == dst && k < nvOfChecker.length {
+      const q = nvOfChecker[k]
+      return if q >= 0 { nvPairs[q].npMkFn } else { -1 }
+    }
+    k = k + 1
+  }
+  return -1
 }
 
 // Whether the checker delivers the list of lists `exprIx` as a nested view (D16950).
@@ -26310,11 +26437,12 @@ function emitScalarListConvert(
   if callIsMapFilter(fresh, fnIx) || callIsArrSlice(fresh, fnIx) {
     return emitScalarListWidenTop(sk, de) >= 0
   }
-  // A named source other handles may write is delivered as a view that reads through it
-  // (D3028). A literal has no root, and is built at the destination's element already.
+  // A source other handles may write is delivered as a view that reads through it (D3028), as
+  // is one with no named root, a call's result or a branch (D18190). A literal is built at the
+  // destination's element already.
   const wroot = covarRootName(srcIx)
   const wst = covarValueWriteState(cwKeyOfRoot(srcIx))
-  if wroot != "" && (wst != 0 || !copySafeRead(srcIx)) {
+  if wroot == "" || wst != 0 || !copySafeRead(srcIx) {
     const p = svPairOfKinds(sk, de)
     if p >= 0 {
       fbCall(gHelpSvMk[p])
