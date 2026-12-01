@@ -3736,6 +3736,12 @@ let cboxCapArm: i32[] = []
 // the function `cboxWalk` is inside, which a late cell's read names as its reader.
 let cboxLateCells: {[i32]: i32} = Map()
 let cboxWalkFnName = ""
+// How deep in nested functions `cboxWalk` is, the verb a late cell's guard names, and the guard a
+// nested function's write to a late cell owes before its statement, keyed by that write.
+let cboxWalkDepth = 0
+let cboxGuardVerb = "read"
+let cboxPendingGuard = -1
+let cboxPendingWrite = -1
 // The nested function declaration each capture is read in, beside `cboxCapOrd`.
 let cboxCapFn: i32[] = []
 let cboxFnIx = -1
@@ -4726,18 +4732,29 @@ function cboxWalk(ix: i32, boxed: i32[]) {
       }
       const outerFn = cboxWalkFnName
       cboxWalkFnName = cboxReaderName(ix, n)
+      cboxWalkDepth = cboxWalkDepth + 1
       n.fnBody = cboxWalk(n.fnBody, boxed)
+      cboxWalkDepth = cboxWalkDepth - 1
       cboxWalkFnName = outerFn
       return ix
     }
     Block => {
       const bs = n.blkStmts
+      const out: i32[] = []
       let i = 0
       while i < bs.length {
         if i < bs.length - 1 { cboxBareStmt = bs[i] }
-        bs[i] = cboxWalk(bs[i], boxed)
+        const w = cboxWalk(bs[i], boxed)
+        // A late cell's write by a nested function first traps if the cell is still unset.
+        if cboxPendingWrite >= 0 && cboxPendingWrite == unwrapParen(w) {
+          out.push(cboxPendingGuard)
+          cboxPendingWrite = -1
+          cboxPendingGuard = -1
+        }
+        out.push(w)
         i = i + 1
       }
+      n.blkStmts = out
       return ix
     }
     LetDecl => {
@@ -4916,6 +4933,14 @@ function cboxWalkBin(ix: i32, n: BinExpr, boxed: i32[]): i32 {
   const left0 = n.binLeft
   n.binLeft = cboxWalk(n.binLeft, boxed)
   cboxStoreTarget = false
+  if (
+    n.binOp == "="
+    && leftDecl >= 0
+    && cboxWalkDepth > 0
+    && (cboxLateCells[leftDecl] ?? 0) == 1
+  ) {
+    cboxLateWriteGuard(ix, leftDecl, boxed)
+  }
   // A compound assignment's read shares its target node (`mkCompoundAssign`); one rewritten in
   // place is walked once, so its receiver is read through the cell once.
   const inner = nodeAt(n.binRight)
@@ -5112,9 +5137,37 @@ function cboxUnsetText(bd: i32, name: string): string {
   }
   const t = initGuardDeclText(bd, name)
   return t[0]
-    + "read before its initializer ran"
+    + cboxGuardVerb
+    + " before its initializer ran"
     + t[1]
     + initGuardReaderText(cboxWalkFnName)
+}
+
+// The guard write `ix` by a nested function to late cell `bd` owes: a read of the cell that traps
+// naming the write while it is unset, put before the write's statement by `cboxWalk`'s block.
+function cboxLateWriteGuard(ix: i32, bd: i32, boxed: i32[]) {
+  const ld = nodeAt(bd)
+  if !(ld is LetDecl) { return 0 }
+  // The binding's own type: its annotation is the cell's list type by now.
+  const ty = nonNullTy(tyArrayElemIx(cboxCellTy[bd] ?? -1))
+  if ty < 0 { return 0 }
+  const rd = mkIdent(ld.letName, -1)
+  identFromDecl(rd, bd)
+  nodeTyRecord(rd, ty)
+  cboxGuardVerb = "written"
+  const read = cboxWalk(rd, boxed)
+  cboxGuardVerb = "read"
+  const g = mkLet(
+    "const",
+    "$lg" + i32ToStr(ix),
+    synthTypeRefOfTy(ty, -1),
+    read,
+    -1,
+  )
+  nodeTyRecord(g, ty)
+  cboxPendingGuard = g
+  cboxPendingWrite = ix
+  return 0
 }
 
 // The name a read inside function `ix` gives as its reader: its declared name, "" for a lambda.
@@ -5367,6 +5420,14 @@ export function captureBoxRewrite(_stmts: i32[]) {
           pi = pi + 1
         }
         fn.fnBody = cboxWalk(fn.fnBody, boxed)
+        if cboxPendingWrite >= 0 {
+          emitFailAt(
+            "emitProgram: a nested function's write to a binding before its initializer ran is not a statement",
+            cboxPendingWrite,
+          )
+          cboxPendingWrite = -1
+          cboxPendingGuard = -1
+        }
         let si = seeds.length - 1
         while si >= 0 {
           // A parameter the shadow respelling copied into a seed (D3025) is boxed after that
