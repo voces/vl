@@ -371,6 +371,7 @@ export function irFnrepReset() {
   declinedUnit = Map()
   decFrozen = false
   flipUnits = []
+  flipArms = Map()
   crMember = []
   crCapturing = []
   vcPlace = []
@@ -3034,12 +3035,24 @@ export function irFnrepRetype(): i32 {
       if placeDiffers(q, kind, msKeys) { differs = true }
     }
     if !differs { continue }
-    // A value call through the class needs dispatch arms the check builds; held until the IR
-    // builds its own (coordinator ruling pending).
-    let called = false
-    for vq in vcPlace {
-      if find(vq) == r { called = true }
+    // A value call through the class dispatches over the members' units at its signature, which
+    // the IR builds itself (`irFnrepFlipArms`); a class moved to a closure needs none.
+    const calls: i32[] = []
+    let vi = 0
+    while vi < vcPlace.length {
+      if find(vcPlace[vi]) == r { calls.push(vi) }
+      vi = vi + 1
     }
+    const callArms: i32[][] = []
+    let armless = false
+    if kind != "closure" {
+      for v2 in calls {
+        const a = flipArmsOf(v2, crOf[r] ?? [])
+        if a.length == 0 { armless = true }
+        callArms.push(a)
+      }
+    }
+    const called = armless
     const nodes = retypeNodes(ps)
     if gFnrepShadow == 1 {
       let nl = ""
@@ -3085,6 +3098,11 @@ export function irFnrepRetype(): i32 {
       }
       fnTagMark(s, leaves, ids)
     }
+    let ci2 = 0
+    while ci2 < callArms.length {
+      flipArms[flipCallKey(calls[ci2])] = callArms[ci2]
+      ci2 = ci2 + 1
+    }
     decRetyped = decRetyped + 1
     for q in ps {
       const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
@@ -3100,6 +3118,44 @@ export function irFnrepRetype(): i32 {
     if u >= 0 { flipUnits.push(u) }
   }
   return decRetyped
+}
+
+// Value call `v`'s arms through a flipped class: each creation's member and its unit at the call's
+// signature, kept by the calling unit and the call node, in member order without repeats.
+let flipArms: {[i64]: i32[]} = Map()
+
+function flipArmsOf(v: i32, crs: i32[]): i32[] {
+  const vp = vcPlace[v]
+  const u = if vp >= 0 && vp < placeUnit.length { placeUnit[vp] } else { -2 }
+  if u == -2 || vcAt[v] < 0 { return [] }
+  const arms: i32[] = []
+  for c in crs {
+    const d = crDecl[c]
+    let seen = false
+    let i = 0
+    while i < arms.length {
+      if arms[i] == d { seen = true }
+      i = i + 2
+    }
+    if seen { continue }
+    const fe = instOf(d, vcSig[v], crSlot[c])
+    if fe < 0 { return [] }
+    arms.push(d)
+    arms.push(fe)
+  }
+  return arms
+}
+
+function flipCallKey(v: i32): i64 {
+  const vp = vcPlace[v]
+  const u = if vp >= 0 && vp < placeUnit.length { placeUnit[vp] } else { -2 }
+  return keyNN("x", u, vcAt[v])
+}
+
+// The arms the IR dispatches a flipped class's call `call` over, in unit `fnPos` (a start body at
+// its negative position): member and unit pairs, flattened; [] for any other call.
+export function irFnrepFlipArms(fnPos: i32, call: i32): i32[] {
+  return flipArms[keyNN("x", fnPos, call)] ?? []
 }
 
 // The nodes a class's places are typed by: each declaration, its annotation and its reads, and
