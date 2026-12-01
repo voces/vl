@@ -1,0 +1,105 @@
+// `check_rtp_hold.vl` — a type parameter only a generic's list result names, which nothing at a
+// call binds, held open at that call as an empty `[]`'s element is, for the direct and the method
+// spelling alike (DECISIONS.md, "No default type"; D18168, D18169). `settleHeldPins` binds it.
+
+import { FuncDecl, P, nodeAt } from "./ast"
+import { anyParamMentionsTyParam } from "./check_fn_lit_sites"
+import { callDstTyOf } from "./check_expected"
+import {
+  ceHeldCall,
+  ceHeldName,
+  ceHeldNote,
+  ceHeldRow,
+} from "./check_relate_core"
+import { rtpHeldUfcs, rtpOpenCallIx } from "./check_core_state"
+import { inferQuiet } from "./check_cursor"
+import { elabCapLive } from "./check_elab_cap"
+import {
+  T,
+  TY_OPEN,
+  TyArray,
+  TyVar,
+  mkArrayTy,
+  tyAt,
+  tyElemOf,
+  tyElemOpen,
+} from "./check_types"
+import { i32ListHas, strListHas } from "./listutil"
+
+// Holds open the type parameter a list result `retTy` of declaration `declIx` names when no
+// parameter names it and nothing in `bound` binds it, so the uses of call `callIx`'s result decide
+// it. Delivered into an open list, the call holds that list's row. The names bound then: `bound`,
+// plus the held one in a new list.
+export function rtpHoldOpen(
+  declIx: i32,
+  retTy: i32,
+  bound: string[],
+  callIx: i32,
+): string[] {
+  if inferQuiet || elabCapLive() { return bound }
+  if (
+    declIx < 0
+    || declIx >= P.nodes.length
+    || retTy < 0
+    || retTy >= T.tys.length
+  ) {
+    return bound
+  }
+  const dn = nodeAt(declIx)
+  if !(dn is FuncDecl) { return bound }
+  const r = tyAt(retTy)
+  const e = if r is TyArray { tyElemOf(r) } else { -1 }
+  const ev = if e >= 0 && e < T.tys.length { tyAt(e) } else { null }
+  if !(ev is TyVar) { return bound }
+  const one: string[] = [ev.tvName]
+  if (
+    !strListHas(dn.fnTyParams, ev.tvName)
+    || strListHas(bound, ev.tvName)
+    || anyParamMentionsTyParam(dn.fnParams, one)
+  ) {
+    return bound
+  }
+  const dst = callDstTyOf(callIx)
+  const dt = if dst >= 0 && dst < T.tys.length { tyAt(dst) } else { null }
+  const row = if dt is TyArray && tyElemOpen(dt) { dst } else { mkArrayTy(TY_OPEN) }
+  ceHeldNote(callIx, ev.tvName, row)
+  if !i32ListHas(rtpOpenCallIx, callIx) { rtpOpenCallIx.push(callIx) }
+  const out: string[] = []
+  for b in bound { out.push(b) }
+  out.push(ev.tvName)
+  return out
+}
+
+// The result type of call `ix` whose type `retTy` is a list of a type parameter the call held open:
+// the held list's own row, so the two settle at one element (D16782). Any other result is `retTy`.
+export function heldListRetTy(ix: i32, retTy: i32): i32 {
+  if retTy < 0 || retTy >= T.tys.length { return retTy }
+  const rt = tyAt(retTy)
+  if !(rt is TyArray) || tyElemOpen(rt) { return retTy }
+  const el = tyAt(tyElemOf(rt))
+  if !(el is TyVar) { return retTy }
+  let k = 0
+  while k < ceHeldCall.length {
+    if ceHeldCall[k] == ix && ceHeldName[k] == el.tvName {
+      const held = tyAt(ceHeldRow[k])
+      if held is TyArray && tyElemOpen(held) { return ceHeldRow[k] }
+    }
+    k = k + 1
+  }
+  return retTy
+}
+
+// Banks method call `ix`, which held a type parameter open, for `settleHeldPins`, as a direct
+// call that held one is banked.
+export function rtpHeldUfcsNote(ix: i32) {
+  if !i32ListHas(rtpHeldUfcs, ix) { rtpHeldUfcs.push(ix) }
+  return 0
+}
+
+// The banked method calls, emptying the list.
+export function rtpHeldUfcsTake(): i32[] {
+  const out: i32[] = []
+  for c in rtpHeldUfcs { out.push(c) }
+  rtpHeldUfcs.clear()
+  return out
+}
