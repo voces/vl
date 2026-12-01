@@ -1136,14 +1136,31 @@ export function irLMiss(why: string) {
 // node on the stack (`escalateRun`). One no retry holds is the compiler's fault, never a refusal;
 // `why` names the construct.
 export function irLRetry(why: string) {
+  return retryOrFault(
+    "internal compiler error: a stack-order miss no retry holds ("
+      + why
+      + ")",
+  )
+}
+
+// A staging plan the lowering writes only from the stack (a receiver's stage, a staged `is` or
+// compare, a valued `if`'s out): a miss moves the statement to locals as `irLRetry` does, and one no
+// retry holds is the compiler's fault, never a refusal. `why` names the plan.
+export function irLPlanRetry(why: string) {
+  return retryOrFault(
+    "internal compiler error: a staging plan no retry holds (" + why + ")",
+  )
+}
+
+// The try misses and the function is lowered again (`localRun`, `escalateRun`), or, where no retry
+// changes anything (`retryPending`), the compiler faults with `fault`.
+function retryOrFault(fault: string) {
   if lwMiss != "" { return 0 }
   lwMiss = "stack-order retry"
   localRun()
   if !retryPending() {
     emitSoftFail = false
-    emitFail(
-      "internal compiler error: a stack-order miss no retry holds (" + why + ")",
-    )
+    emitFail(fault)
   }
   return 0
 }
@@ -2726,7 +2743,7 @@ function rhs(r: Rhs, tail: boolean) {
     RStructEq => structEq(r)
     REqHelp => eqHelp(r)
     RListClear => irLMiss("clear value")
-    RListStage => irLMiss("receiver stage value")
+    RListStage => irLPlanRetry("receiver stage value")
     RMapFilterHead => irLMiss("map head value")
     RNumWiden => {
       irLOpnd(r.nwV)
@@ -2817,7 +2834,7 @@ function rhs(r: Rhs, tail: boolean) {
     RUnionEq => unionEq(r)
     RUnionVariantEq => unionVariantEq(r)
     RUnionStagedEq => unionStagedEq(r)
-    RUnionStage => irLMiss("union stage as a value")
+    RUnionStage => irLPlanRetry("union stage as a value")
     RUnionNumCrossEq => unionNumCrossEq(r)
     RRetag => irLOpnd(r.rgV)
     RCopy => irLOpnd(r.cpV)
@@ -3785,11 +3802,11 @@ function unionLitIs(r: RLitArms, recvIx: i32, lex: string): i32 {
 function isStaged(r: RIsStaged) {
   const n = nodeAt(r.stAt)
   if !(n is IsExpr) || r.stVar < 0 || r.stVar >= lw.irVars.length {
-    return irLMiss("is staged node")
+    return irLPlanRetry("is staged node")
   }
-  if isRecvStagedIx >= 0 { return irLMiss("is staged nested") }
+  if isRecvStagedIx >= 0 { return irLPlanRetry("is staged nested") }
   if isRecvStageRep(r.stAt, lw.irAt) != r.stKey {
-    return irLMiss("is staged plan")
+    return irLPlanRetry("is staged plan")
   }
   irLOpnd(r.stV)
   const slot = isRecvStashSlot(r.stKey)
@@ -6045,7 +6062,7 @@ function mapSet(r: RMapSet) {
   // that global read at the store's recovery (`mapSetStageLeads`).
   const staged = r.msSym >= 0 && r.msLoc is OVar
   if staged && !stagedGlobalRead(r.msLoc, r.msSym, r.msNonNull) {
-    return irLMiss("map store staged receiver is not its global's read")
+    return irLPlanRetry("map store staged receiver is not its global's read")
   }
   if staged {
     irLOpnd(r.msLoc)
@@ -6220,7 +6237,7 @@ function unionStagedEq(r: RUnionStagedEq) {
   const boxIx = if r.uqsSwap { n.binRight } else { n.binLeft }
   const otherIx = if r.uqsSwap { n.binLeft } else { n.binRight }
   const qp = unionEqStagedPlanOf(boxIx, otherIx, r.uqsSwap, lw.irAt)
-  if qp.uqKind < 0 { return irLMiss("union staged compare plan") }
+  if qp.uqKind < 0 { return irLPlanRetry("union staged compare plan") }
   return unionEqStagedTail(qp, r.uqsNe, lw.irAt)
 }
 
@@ -7232,7 +7249,9 @@ function tagStashEffect(r: RTagStash, pending: i32[]) {
 // source order as `emitUnionEqStaged` writes it.
 function unionStageEffect(r: RUnionStage, pending: i32[]) {
   if r.usOp == 0 {
-    if unionEqStageOpen(r.usKind) < 0 { return irLMiss("union stage slot") }
+    if unionEqStageOpen(r.usKind) < 0 {
+      return irLPlanRetry("union stage slot")
+    }
     return 0
   }
   if r.usOp == 3 {
@@ -8120,11 +8139,11 @@ function condTemps(c: Opnd, into: {[i32]: boolean}) {
 function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
   const t = n.siOut
   if varSlot(t) >= 0 {
-    irLMiss("valued if into a slot")
+    irLPlanRetry("valued if into a slot")
     return IF_DONE
   }
   if t < 0 || t >= lw.irVars.length || t >= lwStackVal.length {
-    irLMiss("valued if out")
+    irLPlanRetry("valued if out")
     return IF_DONE
   }
   // A helper's `if` may yield a raw reference, as its hand-written body's did.
@@ -8183,7 +8202,7 @@ function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
     && rk == null
     && ownVt.length == 0
   ) {
-    irLMiss("valued if rep")
+    irLPlanRetry("valued if rep")
     return IF_DONE
   }
   const roots = stageLead(n.siCond, pending)
@@ -8200,7 +8219,7 @@ function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
   if rr is RRaw && refOut {
     fbIfRefNul(rr.rwHeap, rr.rwNull)
   } else if strOut {
-    if tagDispatchIfOf(lw.irVars[t].vTy) < 0 { irLMiss("valued if rep") }
+    if tagDispatchIfOf(lw.irVars[t].vTy) < 0 { irLPlanRetry("valued if rep") }
   } else if boxOut {
     fbOpenIf()
     fbValtype("union", -1)
@@ -8453,7 +8472,7 @@ function coalOptBoxLeaf(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
   // A staged base is teed into its stash and read back from it, as the chain walk writes it.
   const staged = optChainStagesRecv(lhsIx)
   if optRecvStagedAt(m.omObj) && !staged {
-    return irLMiss("coalesce optional box field staged receiver")
+    return irLPlanRetry("coalesce optional box field staged receiver")
   }
   const p = coalOptBoxLeafPlanAt(
     e,
@@ -8515,7 +8534,7 @@ function coalOptRecLeaf(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
   const m = nodeAt(unwrapParen(e.binLeft))
   if !(m is OptMember) { return irLMiss("coalesce optional record field node") }
   if optRecvStagedAt(m.omObj) {
-    return irLMiss("coalesce optional record field staged receiver")
+    return irLPlanRetry("coalesce optional record field staged receiver")
   }
   const p = coalOptRecLeafPlanAt(
     e,
