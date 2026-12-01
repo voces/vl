@@ -20,7 +20,7 @@ const module = ignore
 // D18108: the record storage rule's flag, left set by the first program, refused the second's lift.
 // Instance registry: the elaboration read the first program's instances before `monomorphize`
 // refilled them, so the second's uncalled hole functions lost their stub.
-// D18242 (unfiled: D18242): the fresh-container tables a hole template's later calls read, keyed by
+// D18242: the fresh-container tables a hole template's later calls read, keyed by
 // callee node, outlived the first program, so the second's `bound` shared one `Map()` across calls.
 const PINNED: { name: string; before: string; victim: string }[] = [
   {
