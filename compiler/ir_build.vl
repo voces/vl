@@ -62,16 +62,12 @@ import {
   identLetOfRead,
   letOpenCallTy,
   lmForUnionArms,
+  objLitBuildVariantRow,
 } from "./emit_classify"
 import { mapUnionForKnownArm, mapUnionForPairTy } from "./wasmEmit"
 import { asExprNumCastDomain } from "./emit_union_casts"
 import { litAtomMark, litAtomRollback } from "./emit_lit_atoms"
-import {
-  objLitBuildVariantRow,
-  popRecvIsList,
-  rangeConstIs,
-  rangeConstVal,
-} from "./emit_plan_list"
+import { popRecvIsList, rangeConstIs, rangeConstVal } from "./emit_plan_list"
 import { blockHasContinueFor, globalIsNonConst } from "./emit_query"
 import { narrowedArmTyAt, narrowedStructArmVi } from "./emit_local_scope"
 import {
@@ -7909,12 +7905,15 @@ function cellAtStorageRow(d: i32, r: i32): i32 {
 }
 
 // The type global `d`'s cell holds: the record a holding binding holds whole, or the one member
-// of it a binding holds (`globalHolderTy`), else its own type.
+// of it a binding holds (`globalHolderTy`), else its own type. A binding whose own type reps as
+// the `null` unit holds the type it is held at (`letBindTy`), as its cell kind and reads take it.
 function globalHeldTy(d: i32): i32 {
   const ht = globalHolderTy(d)
   if ht >= 0 { return ht }
   const rb = letRecBuiltTy(d, -1)
-  return if rb >= 0 { rb } else { scopeTyAt(d, -1) }
+  if rb >= 0 { return rb }
+  const own = scopeTyAt(d, -1)
+  return if repPrim(repNodeOfTy(own)) == "null" { letBindTy(d, -1) } else { own }
 }
 
 // The type a module binding `d` holds a returned record at, as `irBDeclVar` holds a local's: the
@@ -19058,7 +19057,13 @@ function optReadOfNull(b: i32[], n: OptMember, ix: i32, rep: i32): Opnd {
 // `optLeafArmOf`: the chain's root is a read the lowering writes again, owing no recover, and the
 // lowering walks its links (`emitOptChainIsNull`, `emitOptChainValue`).
 function optRead(b: i32[], n: OptMember, ix: i32, rep: i32): Opnd {
-  if exprIsNulNone(ix, ibFnIx) { return optReadOfNull(b, n, ix, rep) }
+  // A receiver whose own type reps as the `null` unit reads `null`, whatever cell it is held in.
+  if (
+    exprIsNulNone(ix, ibFnIx)
+    || repPrim(repNodeOfTy(exprTyOf(n.omObj))) == "null"
+  ) {
+    return optReadOfNull(b, n, ix, rep)
+  }
   if optLeafArmOf(ix, ibFnIx) == "fail" { return irBMiss("optional read arm") }
   const base = optChainRootOf(n.omObj)
   if base < 0 || base >= P.nodes.length {

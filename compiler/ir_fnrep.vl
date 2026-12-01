@@ -176,11 +176,19 @@ import {
   Param,
   i32ToStr,
   nodeAt,
+  nodeChildren,
 } from "./ast"
-import { identDeclOf } from "./symbols"
-import { monoLamTplOf, monoLamTplSlots } from "./emit_lam_tpl"
-import { fnTagSlotMembers } from "./check_elab_cap"
 import {
+  declMovedOf,
+  declOrigOf,
+  identDeclOf,
+  instTemplateOf,
+  nodeSrc,
+} from "./symbols"
+import { monoLamTplOf, monoLamTplSlots } from "./emit_lam_tpl"
+import { fnTagMembers, fnTagSetOfTy } from "./check_elab_cap"
+import {
+  emitRootIx,
   fnStmts,
   fnStmtsPosOf,
   monoGen,
@@ -189,12 +197,13 @@ import {
   monoOrigNode,
   monoStubSlots,
 } from "./emit_state"
-import { i32ListHas } from "./listutil"
+import { i32ListHas, strListHas } from "./listutil"
 import {
   elabHoleKeyAtPins,
   elabKeyAtPos,
   elabKeySig,
   elabMemberKeyAt,
+  elabSrcDecl,
 } from "./emit_elab"
 import { nodeTyAt } from "./emit_capture_frames"
 import { widenLitTy } from "./check_relate_core"
@@ -234,9 +243,20 @@ export function setFnrepShadow(k: i32) {
 // Places by key, and the union-find over them: a place is a node, a root is a class. A class's
 // pointee (`ufPtee`, -1 for none) is its cell content's place (plan §2, Steensgaard).
 let placeKey: {[string]: i32} = Map()
+// The places a move from another place, a slot read, or a call's parameter or result join
+// delivers into: the ones a class member can reach, which `lost` reads.
+let recvPlace: {[i32]: boolean} = Map()
+// By name, the source declarations carrying it, built at the first `srcKey`.
+let nameDecls: {[string]: i32} = Map()
+let namesBuilt = false
 let ufParent: i32[] = []
 let ufSize: i32[] = []
 let ufPtee: i32[] = []
+// Each place's kind (its key's tag: `v` variable, `p` parameter, `r` result, `g` global, `s` env
+// slot, `f` field, `e` element, `m` map value, `a` box arm), and the rep and type its value has.
+let placeKind: string[] = []
+let placeRep: i32[] = []
+let placeTy: i32[] = []
 let unitsWalked = 0
 let startsWalked = 0
 let holdsFnMemo: {[i32]: boolean} = Map()
@@ -273,6 +293,8 @@ let sharedSlot: {[i32]: boolean} = Map()
 // Each instance slot's template slot (mono's registry, inverted once per compile).
 let instOrigOf: {[i32]: i32} = Map()
 let instOrigBuilt = false
+// The current unit's tag-dispatch id variables (`RTagStash` operands).
+let tagIdVars: {[i32]: boolean} = Map()
 let cloneSlots: {[i32]: i32[]} = Map()
 let dcCallee: i32[] = []
 let dcArity: i32[] = []
@@ -297,6 +319,9 @@ export function irFnrepReset() {
   ufParent = []
   ufSize = []
   ufPtee = []
+  placeKind = []
+  placeRep = []
+  placeTy = []
   unitsWalked = 0
   startsWalked = 0
   holdsFnMemo = Map()
@@ -318,6 +343,9 @@ export function irFnrepReset() {
   crSlot = []
   sharedSlot = Map()
   instOrigOf = Map()
+  recvPlace = Map()
+  nameDecls = Map()
+  namesBuilt = false
   instOrigBuilt = false
   cloneSlots = Map()
   dcCallee = []
@@ -335,7 +363,18 @@ function newPlace(): i32 {
   ufParent.push(p)
   ufSize.push(1)
   ufPtee.push(-1)
+  placeKind.push("")
+  placeRep.push(-1)
+  placeTy.push(-1)
   return p
+}
+
+// Records the rep and type a place's value has, the first time either is known.
+function noteShape(p: i32, r: i32, ty: i32) {
+  if p < 0 || p >= placeRep.length { return 0 }
+  if placeRep[p] < 0 { placeRep[p] = r }
+  if placeTy[p] < 0 { placeTy[p] = ty }
+  return 0
 }
 
 // The place for `key`, interned as its own class the first time it is asked for.
@@ -344,6 +383,9 @@ function placeOf(key: string): i32 {
   if got >= 0 { return got }
   const p = newPlace()
   placeKey[key] = p
+  let sp = 0
+  while sp < key.length && key[sp] != ' ' { sp = sp + 1 }
+  if p >= 0 && p < placeKind.length { placeKind[p] = key.slice(0, sp) }
   return p
 }
 
@@ -451,6 +493,7 @@ function slot(key: string, r: i32, ty: i32, otherP: i32): i32 {
   if !(leafRep(r) || otherP >= 0 || holdsFn(ty)) { return -1 }
   const p = placeOf(key)
   if !(repNodeAt(strip(r)) is RClosure) { sharedSlot[p] = true }
+  noteShape(p, r, ty)
   return p
 }
 
@@ -525,12 +568,20 @@ function flow(dRep: i32, dP: i32, sRep: i32, sP: i32) {
   if dBox && sBox {
     joinReps(dRep, sRep)
   } else if dBox {
-    if sP >= 0 { join(sP, armPlace(dRep, strip(sRep))) }
+    if sP >= 0 {
+      const a = armPlace(dRep, strip(sRep))
+      if a >= 0 { recvPlace[a] = true }
+      join(sP, a)
+    }
   } else if sBox {
-    if dP >= 0 { join(dP, armPlace(sRep, strip(dRep))) }
+    if dP >= 0 {
+      recvPlace[dP] = true
+      join(dP, armPlace(sRep, strip(dRep)))
+    }
   } else if isContainer(dRep) || isContainer(sRep) {
     joinReps(dRep, sRep)
   } else if dP >= 0 && sP >= 0 {
+    recvPlace[dP] = true
     join(dP, sP)
   }
   return 0
@@ -543,10 +594,13 @@ function varKey(fnPos: i32, v: i32): string { return keyNN("v", fnPos, v) }
 function varPlace(fnPos: i32, f: IrFn, v: i32): i32 {
   if v < 0 || v >= f.irVars.length { return -1 }
   const iv = f.irVars[v]
-  if isContainer(iv.vRep) || !(holdsFn(iv.vTy) || leafRep(iv.vRep)) {
+  const forced = tagIdVars[v] ?? false
+  if isContainer(iv.vRep) || !(forced || holdsFn(iv.vTy) || leafRep(iv.vRep)) {
     return -1
   }
-  return placeOf(varKey(fnPos, v))
+  const p = placeOf(varKey(fnPos, v))
+  noteShape(p, iv.vRep, iv.vTy)
+  return p
 }
 
 function varTy(f: IrFn, v: i32): i32 {
@@ -577,7 +631,7 @@ function opPlace(fnPos: i32, f: IrFn, o: Opnd): i32 {
 function flowVO(fnPos: i32, f: IrFn, dst: i32, o: Opnd) {
   const dP = varPlace(fnPos, f, dst)
   flow(varRep(f, dst), dP, opRep(f, o), opPlace(fnPos, f, o))
-  immCreation(dP, o, varTy(f, dst))
+  immCreation(dP, o)
   return 0
 }
 
@@ -637,18 +691,74 @@ function writeSlot(key: string, r: i32, ty: i32, fnPos: i32, f: IrFn, o: Opnd) {
   const sP = opPlace(fnPos, f, o)
   const p = slot(key, r, ty, sP)
   flow(r, p, opRep(f, o), sP)
-  immCreation(p, o, ty)
+  immCreation(p, o)
   return 0
 }
 
-// Immediate `o` landing in place `p` of type `ty`: a tagged id, whose member is the set's member
-// at that id. An id the set does not hold (a null sentinel) creates nothing.
-function immCreation(p: i32, o: Opnd, ty: i32) {
+// Inverts mono's registry into `instOrigOf`, once per compile.
+function instOrigBuild() {
+  if instOrigBuilt { return 0 }
+  let i = 0
+  while i < monoInstFe.length && i < monoInstOrig.length {
+    instOrigOf[monoInstFe[i]] = monoInstOrig[i]
+    i = i + 1
+  }
+  instOrigBuilt = true
+  return 0
+}
+
+// The source declaration a member node `d` copies, through mono instances, minted and elaborated
+// copies and lambda clones, at the node it moved to: members are compared by it.
+function srcDecl(d: i32): i32 {
+  let y = d
+  let n = 0
+  while n < 64 {
+    const e = elabSrcDecl(y)
+    const t = if e >= 0 && e != y { e } else { instTemplateOf(y) }
+    const o = if t >= 0 { t } else { declOrigOf(y) }
+    const s = if o >= 0 { o } else { nodeSrc[y] ?? -1 }
+    if s < 0 || s == y { return declMovedOf(monoLamTplOf(y)) }
+    y = s
+    n = n + 1
+  }
+  return declMovedOf(monoLamTplOf(y))
+}
+
+// A member's identity across the rewrites that mint a declaration with no link back (a generic's
+// instance at its call): its source declaration's name, or that declaration where two
+// declarations in the source tree share the name.
+function srcKey(d: i32): string {
+  const x = srcDecl(d)
+  const name = declName(x)
+  if !namesBuilt {
+    // The source tree only: mono's instances and clones hang off `fnStmts`, not the program.
+    const xs: i32[] = [emitRootIx]
+    const seen: {[i32]: boolean} = Map()
+    while xs.length > 0 {
+      const y = xs.pop()
+      if y < 0 || y >= P.nodes.length || (seen[y] ?? false) { continue }
+      seen[y] = true
+      const n = nodeAt(y)
+      if n is FuncDecl { nameDecls[n.fnName] = (nameDecls[n.fnName] ?? 0) + 1 }
+      for c in nodeChildren(y) { xs.push(c) }
+    }
+    namesBuilt = true
+  }
+  if (nameDecls[name] ?? 0) > 1 { return name + "#" + i32ToStr(x) }
+  return name
+}
+
+// Immediate `o` landing in place `p`: a tagged id, which is its member's declaration node
+// (`fnTagLeafId`), so a creation whether or not the slot's set lists it. Any other immediate (a
+// null sentinel, or a scalar the slot holds) creates nothing, and is counted.
+function immCreation(p: i32, o: Opnd) {
   if p < 0 || !(o is OImm) { return 0 }
-  const ms = if ty < 0 { [] } else { fnTagSlotMembers(ty, []) }
   const id = o.oiBits as% i32
-  if id >= 0 && id < ms.length { creation(p, monoLamTplOf(ms[id]), false) }
-  else if ms.length == 0 { unkeyed("immediate in a function slot with no set") }
+  if id >= 0 && id < P.nodes.length && nodeAt(id) is FuncDecl {
+    creation(p, srcDecl(id), false)
+  } else {
+    unkeyed("immediate naming no function")
+  }
   return 0
 }
 
@@ -656,14 +766,7 @@ function immCreation(p: i32, o: Opnd, ty: i32) {
 // lambda clone's template, else the slot's own declaration.
 function memberOfSlot(fe: i32): i32 {
   if fe < 0 || fe >= fnStmts.length { return -1 }
-  if !instOrigBuilt {
-    let i = 0
-    while i < monoInstFe.length && i < monoInstOrig.length {
-      instOrigOf[monoInstFe[i]] = monoInstOrig[i]
-      i = i + 1
-    }
-    instOrigBuilt = true
-  }
+  instOrigBuild()
   const orig = instOrigOf[fe] ?? -1
   const node = if orig >= 0 && orig < monoOrigNode.length { monoOrigNode[orig] } else { fnStmts[fe] }
   return monoLamTplOf(node)
@@ -1364,6 +1467,17 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
 // walk reads.
 export function irFnrepUnit(fnPos: i32, f: IrFn) {
   unitsWalked = unitsWalked + 1
+  // A tag dispatch's id temp is a function value whatever type it carries; marked before the
+  // walk, so the move that fills it joins.
+  tagIdVars = Map()
+  for n in f.irNodes {
+    if n is SLet && n.lRhs is RTagStash && n.lRhs.tgsV is OVar {
+      tagIdVars[n.lRhs.tgsV.ov] = true
+    }
+    if n is SEffect && n.efRhs is RTagStash && n.efRhs.tgsV is OVar {
+      tagIdVars[n.efRhs.tgsV.ov] = true
+    }
+  }
   if fnPos >= 0 && fnPos < fnStmts.length {
     const t = monoLamTplOf(fnStmts[fnPos])
     if t != fnStmts[fnPos] {
@@ -1590,6 +1704,7 @@ function closeOverMembers(): i32[] {
   let atOpen = 0
   let openSig = 0
   let foreign = 0
+  let tagArm = 0
   let grew = true
   while grew {
     grew = false
@@ -1611,7 +1726,10 @@ function closeOverMembers(): i32[] {
           done[k] = true
           grew = true
           const u = instOf(crDecl[c2], vcSig[v], crSlot[c2])
-          if u == -6 {
+          // A tag call's units are its dispatch's arms, walked as direct calls; it joins nothing.
+          if vcToday[v] == "tag" && (u == -1 || u == -2 || u == -4) {
+            tagArm = tagArm + 1
+          } else if u == -6 {
             foreign = foreign + 1
           } else if u == -5 {
             openSig = openSig + 1
@@ -1637,10 +1755,17 @@ function closeOverMembers(): i32[] {
             }
             let i = 0
             while i < as.length {
-              if as[i] >= 0 { join(as[i], placeOf(keyNN("p", u, i))) }
+              if as[i] >= 0 {
+                const pp = placeOf(keyNN("p", u, i))
+                recvPlace[pp] = true
+                join(as[i], pp)
+              }
               i = i + 1
             }
-            if vcDst[v] >= 0 { join(vcDst[v], placeOf(keyN("r", u))) }
+            if vcDst[v] >= 0 {
+              recvPlace[vcDst[v]] = true
+              join(vcDst[v], placeOf(keyN("r", u)))
+            }
           }
         }
       }
@@ -1657,7 +1782,226 @@ function closeOverMembers(): i32[] {
     atOpen,
     openSig,
     foreign,
+    tagArm,
   ]
+}
+
+// Today's storage of place `p` (plan §5): `tag` where its type carries a tagged set or its rep is
+// a scalar of a function type, `closure` where its rep is a closure, else "".
+function todayOf(p: i32): string {
+  if p < 0 || p >= placeRep.length { return "" }
+  const ty = placeTy[p]
+  if ty >= 0 && fnTagSetOfTy(ty) >= 0 { return "tag" }
+  const r = strip(placeRep[p])
+  if repNodeAt(r) is RClosure { return "closure" }
+  if r >= 0 && !isContainer(r) && holdsFn(ty) { return "tag" }
+  return ""
+}
+
+function declName(d: i32): string {
+  if d < 0 || d >= P.nodes.length { return "?" }
+  const n = nodeAt(d)
+  return if n is FuncDecl { n.fnName } else { "?" }
+}
+
+// The verdict rows (plan §5): a row per class with a call through a value or a container place,
+// a `lost` row per receiving tagged place whose set misses a class member (a count: classes are
+// unified, so stage (e)'s directional pass decides loss), a row per place kind, and a summary.
+function verdictRows(): string[] {
+  const rows: string[] = []
+  const roots: i32[] = []
+  const placesOf: {[i32]: i32[]} = Map()
+  let p = 0
+  while p < ufParent.length {
+    const r = find(p)
+    const ps = placesOf[r] ?? []
+    if ps.length == 0 { roots.push(r) }
+    ps.push(p)
+    placesOf[r] = ps
+    p = p + 1
+  }
+  const membersOf: {[i32]: i32[]} = Map()
+  const capOf: {[i32]: boolean} = Map()
+  let c = 0
+  while c < crPlace.length {
+    const r = find(crPlace[c])
+    const ms = membersOf[r] ?? []
+    if crDecl[c] >= 0 && !i32ListHas(ms, crDecl[c]) { ms.push(crDecl[c]) }
+    membersOf[r] = ms
+    if crCapturing[c] { capOf[r] = true }
+    c = c + 1
+  }
+  const extOf: {[i32]: boolean} = Map()
+  for e in exPlace { extOf[find(e)] = true }
+  const sigsOf: {[i32]: i32[]} = Map()
+  const callsOf: {[i32]: i32} = Map()
+  let v = 0
+  while v < vcPlace.length {
+    const r = find(vcPlace[v])
+    callsOf[r] = (callsOf[r] ?? 0) + 1
+    const ss = sigsOf[r] ?? []
+    if vcSig[v] >= 0 && !i32ListHas(ss, vcSig[v]) { ss.push(vcSig[v]) }
+    sigsOf[r] = ss
+    v = v + 1
+  }
+  const kinds: string[] = []
+  const kindClasses: {[string]: i32} = Map()
+  const kindSig2: {[string]: i32} = Map()
+  const kindDemote: {[string]: i32} = Map()
+  const kindLost: {[string]: i32} = Map()
+  const tot: {[string]: i32} = Map()
+  let id = 0
+  for r in roots {
+    const ps = placesOf[r] ?? []
+    const ms = membersOf[r] ?? []
+    const cap = capOf[r] ?? false
+    const ext = extOf[r] ?? false
+    const k = (sigsOf[r] ?? []).length
+    let tagN = 0
+    let cloN = 0
+    let container = false
+    const kc: {[string]: i32} = Map()
+    const ks: string[] = []
+    for q in ps {
+      const t = todayOf(q)
+      if t == "tag" { tagN = tagN + 1 }
+      if t == "closure" { cloN = cloN + 1 }
+      const kd = if q < placeKind.length { placeKind[q] } else { "" }
+      if (kc[kd] ?? 0) == 0 { ks.push(kd) }
+      kc[kd] = (kc[kd] ?? 0) + 1
+      if kd == "f" || kd == "e" || kd == "m" || kd == "a" { container = true }
+    }
+    const rep = if ms.length == 0 { "none" } else if ext { "closure" } else if ms.length == 1 && !cap { "direct" } else if !cap { "tag:" + i32ToStr(ms.length) } else { "closure" }
+    const vs: string[] = []
+    if tagN > 0 && cloN > 0 { vs.push("mixed-today") }
+    if k >= 2 { vs.push("sig2") }
+    if tagN > 0 && rep == "closure" { vs.push("demote") }
+    if cloN > 0 && (rep == "direct" || rep.slice(0, 3) == "tag") {
+      vs.push("promote")
+    }
+    if cap && tagN > 0 { vs.push("env") }
+    // A tagged place whose set misses a class member: today's id cannot hold that member.
+    let lost = 0
+    for q in ps {
+      if !(recvPlace[q] ?? false) { continue }
+      const ty = if q < placeTy.length { placeTy[q] } else { -1 }
+      const s0 = if ty >= 0 { fnTagSetOfTy(ty) } else { -1 }
+      if s0 >= 0 {
+        const today = fnTagMembers(s0)
+        const todaySrc: string[] = []
+        for t in today { todaySrc.push(srcKey(t)) }
+        let missing = ""
+        for m in ms {
+          if !strListHas(todaySrc, srcKey(m)) {
+            missing = missing
+              + (if missing == "" { "" } else { "," })
+              + declName(m)
+          }
+        }
+        if missing != "" {
+          lost = lost + 1
+          let ts = ""
+          for t in today {
+            ts = ts + (if ts == "" { "" } else { "," }) + declName(t)
+          }
+          rows.push(
+            "fnrep lost class="
+              + i32ToStr(id)
+              + " place="
+              + placeKind[q]
+              + " today-set="
+              + ts
+              + " missing="
+              + missing,
+          )
+        }
+      }
+    }
+    if lost > 0 { vs.push("lost") }
+    for vd in vs { tot[vd] = (tot[vd] ?? 0) + 1 }
+    tot[rep.slice(0, 3)] = (tot[rep.slice(0, 3)] ?? 0) + 1
+    for kd in ks {
+      if (kindClasses[kd] ?? 0) == 0 { kinds.push(kd) }
+      kindClasses[kd] = (kindClasses[kd] ?? 0) + 1
+      if k >= 2 { kindSig2[kd] = (kindSig2[kd] ?? 0) + 1 }
+      if tagN > 0 && rep == "closure" {
+        kindDemote[kd] = (kindDemote[kd] ?? 0) + 1
+      }
+      if lost > 0 { kindLost[kd] = (kindLost[kd] ?? 0) + 1 }
+    }
+    if (callsOf[r] ?? 0) > 0 || container || ms.length > 0 {
+      let pl = ""
+      for kd in ks {
+        pl = pl
+          + (if pl == "" { "" } else { "," })
+          + kd
+          + ":"
+          + i32ToStr(kc[kd] ?? 0)
+      }
+      let mn = ""
+      for m in ms { mn = mn + (if mn == "" { "" } else { "," }) + declName(m) }
+      let vt = ""
+      for vd in vs { vt = vt + (if vt == "" { "" } else { "," }) + vd }
+      rows.push(
+        "fnrep class "
+          + i32ToStr(id)
+          + " places="
+          + pl
+          + " members="
+          + mn
+          + " rep="
+          + rep
+          + " k="
+          + i32ToStr(k)
+          + " today=tag:"
+          + i32ToStr(tagN)
+          + ",closure:"
+          + i32ToStr(cloN)
+          + " verdict="
+          + (if vt == "" { "-" } else { vt }),
+      )
+    }
+    id = id + 1
+  }
+  for kd in kinds {
+    rows.push(
+      "fnrep kind "
+        + kd
+        + " classes="
+        + i32ToStr(kindClasses[kd] ?? 0)
+        + " sig2="
+        + i32ToStr(kindSig2[kd] ?? 0)
+        + " demote="
+        + i32ToStr(kindDemote[kd] ?? 0)
+        + " lost="
+        + i32ToStr(kindLost[kd] ?? 0),
+    )
+  }
+  rows.push(
+    "fnrep verdicts classes="
+      + i32ToStr(id)
+      + " direct="
+      + i32ToStr(tot["dir"] ?? 0)
+      + " tag="
+      + i32ToStr(tot["tag"] ?? 0)
+      + " closure="
+      + i32ToStr(tot["clo"] ?? 0)
+      + " none="
+      + i32ToStr(tot["non"] ?? 0)
+      + " lost="
+      + i32ToStr(tot["lost"] ?? 0)
+      + " demote="
+      + i32ToStr(tot["demote"] ?? 0)
+      + " promote="
+      + i32ToStr(tot["promote"] ?? 0)
+      + " env="
+      + i32ToStr(tot["env"] ?? 0)
+      + " mixed="
+      + i32ToStr(tot["mixed-today"] ?? 0)
+      + " sig2="
+      + i32ToStr(tot["sig2"] ?? 0),
+  )
+  return rows
 }
 
 // The shadow's rows once every unit is walked.
@@ -1755,6 +2099,8 @@ export function irFnrepFinish(): string[] {
       + i32ToStr(closed[7])
       + " non-candidate="
       + i32ToStr(closed[8])
+      + " tag-arm="
+      + i32ToStr(closed[9])
       + " multi-sig-classes="
       + i32ToStr(multiSigClasses())
       + " signatures="
@@ -1779,6 +2125,7 @@ export function irFnrepFinish(): string[] {
       + i32ToStr(arityOff),
   )
   for r in missRows { rows.push(r) }
+  for r in verdictRows() { rows.push(r) }
   for kind in unkeyedKinds {
     rows.push("fnrep unkeyed " + kind + " " + i32ToStr(unkeyedN[kind] ?? 0))
   }
