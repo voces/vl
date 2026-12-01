@@ -10,6 +10,9 @@ import { declKeyOf, tyPathCycles, tyPathWith, tySame } from "./check_types"
 import { ivSeedMovedWidth } from "./check_intrinsic_values"
 import {
   coerceRecordOpen,
+  elabCapLive,
+  elabCapParamTried,
+  elabCapParamTy,
   elabDeadRestClose,
   elabDeadRestOpen,
   elabNestNote,
@@ -331,7 +334,10 @@ import { isNeverTy, isVoidTy, tyHasTyVar } from "./tyquery"
 // contextual callback type, so the probe's answer is independent of source order.
 export function solveUnannotParams(fnIx: i32) {
   if paramSolveProbe { return 0 }
-  if paramSolveTried[fnIx] ?? false { return 0 }
+  // An instance's re-check solves what the template left open again, at its own bindings.
+  const inst = elabCapLive()
+  if inst && (elabCapParamTried[fnIx] ?? false) { return 0 }
+  if !inst && (paramSolveTried[fnIx] ?? false) { return 0 }
   const fd = nodeAt(fnIx)
   if fd is FuncDecl {
     const ps = fd.fnParams
@@ -349,7 +355,11 @@ export function solveUnannotParams(fnIx: i32) {
       pi = pi + 1
     }
     if !anyHole { return 0 }
-    paramSolveTried[fnIx] = true
+    if inst {
+      elabCapParamTried[fnIx] = true
+    } else {
+      paramSolveTried[fnIx] = true
+    }
     // Rolls back every table the probe's body records except what it reads first (holeFlow);
     // the real pass re-records the rest. A kept `dJoin` row, keyed by call node, would block
     // the real pass from re-parking its reject.
@@ -371,7 +381,13 @@ export function solveUnannotParams(fnIx: i32) {
               !holeFlowsToTwoFns(r.mark.holeFlow, st.tvName, holeFlowDst[fi])
               && !holeCalledOtherwise(hc0, st.tvName, holeFlowDst[fi])
             ) {
-              solvedParamTysSetAt(st.tvName, holeFlowDst[fi])
+              if inst {
+                if (elabCapParamTy[st.tvName] ?? -1) < 0 {
+                  elabCapParamTy[st.tvName] = holeFlowDst[fi]
+                }
+              } else {
+                solvedParamTysSetAt(st.tvName, holeFlowDst[fi])
+              }
             }
           }
         }
@@ -382,7 +398,7 @@ export function solveUnannotParams(fnIx: i32) {
     quietRunDrop(r, RB_SOLVE, "solveUnannotParams")
     // Patches the hoisted `TyFunc` in place, gated on this node being the registered
     // top-level declaration — a nested namesake is not hoisted and would corrupt it.
-    if fd.fnName != "" && (fnDeclIx[fd.fnName] ?? -1) == fnIx {
+    if !inst && fd.fnName != "" && (fnDeclIx[fd.fnName] ?? -1) == fnIx {
       const bound = declTyOf(fnIx)
       if bound >= 0 {
         const bt = tyAt(bound)
@@ -404,6 +420,16 @@ export function solveUnannotParams(fnIx: i32) {
     }
   }
   return 0
+}
+
+// The type un-annotated parameter hole `name` takes: in an instance's re-check, what its body's
+// use gave it there when the template's solve left it open; else `unannotParamTy`'s answer.
+function paramTyAtInst(name: string): i32 {
+  if elabCapLive() {
+    const t = elabCapParamTy[name] ?? -1
+    if t >= 0 { return t }
+  }
+  return unannotParamTy(name)
 }
 
 // True when hole `name` flows from `from` on into a function type other than `dst`: the
@@ -1142,13 +1168,13 @@ function fnDeclResolveParams(
         // `TyVar` per param, named by declaration and position so the hoisted signature and
         // the body bind the same hole. Each call site pins it independently, and the emitter
         // monomorphizes one instance per shape; the body sees it as opaque unless its own usage pinned it (`unannotParamTy`).
-        pt = unannotParamTy(paramHoleName(n.fnName, fnIx, pi))
+        pt = paramTyAtInst(paramHoleName(n.fnName, fnIx, pi))
       } else {
         // An anonymous literal's parameter is a hole keyed by the lambda's node, wherever it sits:
         // the emitter instances it per call shape its value reaches, as a named function's, and one
         // nothing calls takes the default (L2 S3.4e).
         if !isValBindLambda(fnIx) { noteValBindLambda(fnIx) }
-        pt = unannotParamTy(paramHoleName("", fnIx, pi))
+        pt = paramTyAtInst(paramHoleName("", fnIx, pi))
       }
     }
     // A `void` result cannot be bound (spec T1.4), so no argument can reach a `void` parameter.
