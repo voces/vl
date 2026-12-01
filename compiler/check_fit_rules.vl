@@ -8265,11 +8265,21 @@ function objShapeAdapterless(
       let si = 0
       // A member wider than an arm of a union destination is re-tagged at run time (D15057).
       const memDirect = direct && tyAt(dst) is TyUnion
+      let viewed = false
       while si < sms.length {
-        if objShapeAdapterless(-1, sms[si], dst, depth - 1, memDirect) {
+        // A list member the destination reads wider is converted in the box at run time, as the
+        // view its list alone takes (D18140); every other member decides as it stands.
+        if srcExpr >= 0 && unionListMemberViews(sms[si], dst) {
+          viewed = true
+        } else if objShapeAdapterless(-1, sms[si], dst, depth - 1, memDirect) {
           return true
         }
         si = si + 1
+      }
+      // The delivery node carries the conversion, at the destination union.
+      if viewed {
+        while listCopyTyIx.length <= srcExpr { listCopyTyIx.push(-1) }
+        listCopyTyIx[srcExpr] = dst
       }
       return false
     }
@@ -8617,6 +8627,34 @@ function nestViewNote(s: i32, d: i32): i32 {
     return noteNestView(sn, dn, noteScalarView(see, dee), -1, nul)
   }
   return noteNestView(sn, dn, -1, nestViewNote(sIn, dIn), nul)
+}
+
+// Whether union member `m` is a list the union `dst` holds at a `readonly` list arm of wider
+// elements a view serves (`listArmAt`); when it is, the view's pairs are noted for the box's
+// run-time conversion (D18140).
+function unionListMemberViews(m: i32, dst: i32): boolean {
+  const dn = nonNulTyOf(dst)
+  if dn < 0 || dn >= T.tys.length || !(tyAt(dn) is TyUnion) { return false }
+  const mt = if m >= 0 && m < T.tys.length { tyAt(m) } else { null }
+  if !(mt is TyArray) { return false }
+  const arm = listArmAt(m, dst)
+  if arm == dst || arm < 0 || arm >= T.tys.length { return false }
+  const at = tyAt(arm)
+  if !(at is TyArray) || at.aRead != 1 || !listTysElemDiffer(m, arm) {
+    return false
+  }
+  const se = tyElemOf(mt)
+  const de = tyElemOf(at)
+  if se < 0 || de < 0 { return false }
+  const sIn = nonNullTy(se)
+  if sIn >= 0 && tyAt(sIn) is TyArray {
+    if !nestViewServes(m, arm) { return false }
+    nestViewNote(m, arm)
+    return true
+  }
+  if !scalarElemWidenServed(se, de) { return false }
+  noteScalarView(se, de)
+  return true
 }
 
 // Whether node `cx`, a list of lists `src` delivered into `dst` (each maybe `| null`), is taken as
@@ -9655,7 +9693,7 @@ export function recordListCopy(srcExpr: i32, srcTy: i32, dstTy: i32) {
 // The destination a list `srcTy` delivered into `dstTy` is converted at: a union's one list member
 // it lands in, boxed after the conversion (D18139), or for a source still open its only list
 // member, which each instance closes; `dstTy` itself otherwise, or where two could.
-function listArmAt(srcTy: i32, dstTy: i32): i32 {
+export function listArmAt(srcTy: i32, dstTy: i32): i32 {
   const d = nonNulTyOf(dstTy)
   const s = nonNulTyOf(srcTy)
   if d < 0 || s < 0 || d >= T.tys.length || s >= T.tys.length { return dstTy }

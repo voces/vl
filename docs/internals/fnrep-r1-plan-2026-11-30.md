@@ -44,9 +44,14 @@ A place is an `i32` id interned from a key. Every place is a node of the union-f
 | env slot | (lifted unit, slot) | `REnvGet{evSlot}` in the lifted unit; `RMakeClo{mcFn, mcEnv}` writes slot i of `mcFn`'s unit |
 | cell content | the pointee of the cell reference's class | `RCellNew{cnInit}`, `RCellGet`, `SCellSet` |
 
-Container places are keyed by rep, which is context-insensitive by design: every `{f: …}` of one
-row shares a field place (design §1.1). A rep is hash-consed (`emit_rep.vl`), so equal reps are
-one key.
+**Slots are keyed by the container's union-find class, not its rep** (coordinator's amendment to
+the earlier ruling, 2026-12-01). A list, record or map value is a place like a function value, so
+every move the walk joins carries containers too; a class owns its slots (`e` an element, `m` a
+map value, `f:<name>` a field) and two classes merging merge their slots pairwise, edges both
+ways. Keyed by rep, two unrelated lists of one rep shared an element place; keyed by declared
+type, every argument, return, copy and capture of a container would have needed its own merge.
+A rep-keyed slot survives only where no container place exists (a box, a staged push), counted
+as `unkeyed container access with no place`.
 
 **Cells are the one pointer, and the one unification that is not type-directed.** A cell reference moves between variables and env slots like any
 value, so its content cannot be keyed by rep without merging every cell of one type. Each class
@@ -174,13 +179,16 @@ flag → `Direct`; members none capturing, no extern or open flag → `Tag(n)`; 
 **Today's members of a tagged place** are the members of its set (`fnTagMembers` of
 `fnTagSetOfTy`). Those are what the `lost` verdict compares against.
 
-**`lost` is a report-only count until stage (e)** (coordinator ruling, 2026-12-01). The classes
-are unified, so a place whose set is narrower than its class is imprecision, not loss. Stage (d)
-counts `lost` at receiving places (a move from another place, a slot read, a call's parameter or
-result join) and compares members by source declaration name, keyed by node where two source
-declarations share it. Stage (e) adds the inclusion pass over the moves the walk records: `lost`
-becomes a member that reaches a place by flow and is absent from that place's set, gated at 0
-outside `lost-allow.txt`.
+**`lost` is judged at the dispatch** (coordinator's amendment, 2026-12-01). A tag id is its
+member's declaration node, so any id fits any id slot: a place's narrower set loses nothing. What
+loses a member is a call: one that reaches the callee along the directed edges (every move one
+way, an alias both) and is absent from a tag call's set (`fnTagCallSetOf`), or is not a
+devirtualized call's one callee. Members compare by source declaration name, keyed by node where
+two source declarations share it. The gate reads reach along edges that pass no container slot;
+a member that reaches a call only through a slot is `lost-slot-call`, and a slot place whose set
+misses a reaching member is `lost-slot`, both counts until R2's allocation-site slots, because a
+class of containers merges distinct objects' slots. D18092's repro is the `lost=0` control: it
+runs, and the stage (d) count's `lost=1` on it was that imprecision.
 
 **Missing pairs, split three ways.** For a pair (m, s) that `inst` did not find:
 - `inst`: the checker typed the call at s and its own facts put m among its members
@@ -213,8 +221,10 @@ CLAUDE.md: never trust a probe until a control that must trigger it does.
 
 | control | must show |
 | --- | --- |
-| D18057's witness (`docs/internals/inventory/D18057.md`), while the row is open | `lost=1`, missing `hinc`. The row is parked on R2 (#11073), so this holds until R2 |
-| `VL_FNREP_SHADOW=dropctl`: today's member list of the first tagged place loses its last member before the compare (comparison only, no build change) on a two-member tagged witness | `lost=1`. This is the permanent control, since D18057's will close |
+| D18057's witness (`docs/internals/inventory/D18057.md`), while the row is open | `lost=1` at its tag call, missing `hinc`. The row is parked on R2 (#11073), so this holds until R2 |
+| D18092's repro (it runs) | `lost=0` |
+| a program with no function value | `lost=0`, no class row |
+| `VL_FNREP_SHADOW=dropctl`: today's member list of the first tagged place loses its last member before the compare (comparison only, no build change) on a two-member tagged witness | `lost=1`. This is the permanent control, since D18057's will close. Not built in stage (e): it needs a host arm (`main.rs`), and D18057's witness is the failing control until it lands, which must be before D18057 closes |
 | a `sig2` witness (`f(3); f(2.5)` through one binding, design §0) | `k=2` and `verdict=sig2` |
 | a capture witness | `rep=closure`, and `demote` where today tags |
 | the cross-instance env witness (`run(hdbl)`, `run(gid)` with a nested lambda stored into one list, design §1.3); its generator half is member kind `encl` (`mk(hdbl)`, `mk(gid)`, a lambda capturing `mk`'s parameter), the generator's step 2 | `env=1` |
@@ -231,8 +241,9 @@ CLAUDE.md: never trust a probe until a control that must trigger it does.
   `named/`, then prints the per-kind and summary totals.
 - `--self` runs the self-compile (`compiler/entry.vl`) and reports its summary and the pass's guest
   fuel with the flag on.
-- `--check` exits non-zero on any `lost` not in `lost-allow.txt` or on a control that fails
-  (the `lost` half pending stage (e)).
+- `--check [paths]` (default `tests/cases/closures`) exits non-zero on any call-level `lost` not in
+  `lost-allow.txt`, or on a control that fails (`scripts/fnrep-shadow/controls/`,
+  `tests/vl_fnrep_shadow_test.ts`, which also shows the gate failing on D18057's witness).
 
 **The generator join** is COV-CLOS-3's (offered in its review of the design): `fnval_report.ts`
 reads each tuple's rows and adds three columns. **step** is the step that flips its last class
@@ -244,7 +255,8 @@ print, so DISAGREE is expected to rise above 132 as an honest new reading, not a
 
 **R1's acceptance** (design §3.3, review §5.1): flag off vs on is byte-identical on the
 self-compile and the corpus; every control passes; `lost` is 0 outside `lost-allow.txt` on
-the corpus, `tests/cases` and self (pending stage (e)'s directional pass); and the summary and per-kind rows are reported for self, the
+the corpus, `tests/cases` and self, judged at calls over non-slot reach, with the slot level
+deferred to R2's allocation-site slots; and the summary and per-kind rows are reported for self, the
 corpus and the generator's product. P3's 617 `sig2` `tests/cases` files each show a `sig2` class,
 or are listed as a disagreement between P3 and the shadow, which is read before R2.
 

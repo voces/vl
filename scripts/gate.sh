@@ -371,6 +371,10 @@ run "oracle adoptions"         deno run -A scripts/oracle/oracle.ts cases --chec
 # Its twin over generic instances and union delivery (gen_inst.ts), against its own baseline; the
 # pairwise set reaches each census group substitution cannot express (A1, C2, C5, C6, C7).
 run "inst generator"           bash scripts/oracle/fnval-check.sh --gen inst --gate
+# FNREP R1's shadow gate, fast subset (fnrep-r1-plan §7): the three controls, then `lost` = 0 at
+# calls over a fixed 40-program sample covering every place kind (~3 CPU-s). The full closures
+# corpus and the self-compile run in the Sweep workflow's `fnrep-shadow` job.
+run "fnrep shadow"             env VL_BIN="$VL" "$VL" run scripts/fnrep-shadow.vl --compiler "$SEED" -- --fast
 # THE DIRECTORY, not the monolith: the inventory is one file per row
 # (`docs/internals/inventory/D1042.md`). The checker reads either form and a directory
 # holding no rows yet falls back to the monolith named in its own README, so this line is

@@ -1,0 +1,249 @@
+// FNREP R1's shadow reader (fnrep-r1-plan §7): builds programs with `$VL_FNREP_SHADOW=1`, reads
+// their `fnrep` rows, totals them, and gates `lost` at calls.
+//
+//     vl run scripts/fnrep-shadow.vl -- <programs…>        each program's rows
+//     vl run scripts/fnrep-shadow.vl -- --corpus [paths…]   totals over the `@run` files under `paths`
+//     vl run scripts/fnrep-shadow.vl -- --self              the self-compile's summary rows
+//     vl run scripts/fnrep-shadow.vl -- --fast              `--check` over `sample.txt` (gate.sh's row)
+//     vl run scripts/fnrep-shadow.vl -- --check [paths…]    the controls, then `lost` = 0 outside
+//                                                           `lost-allow.txt` (default: tests/cases/closures)
+//
+// `lost` is judged at a call (a tag dispatch's set, a devirtualized call's callee) over moves that
+// pass no container slot; a slot-carried one is `lost-slot-call`, reported until R2's allocation
+// sites. Run from the checkout root; `$JOBS` builds at once (default 3).
+
+import { IoError, writeTextFile } from "std:fs"
+import { programArgs } from "std:args"
+import { getEnv } from "std:env"
+import { exit, runProgram } from "std:process"
+import { Utf8Error, decodeUtf8Lossy } from "std:utf8"
+import { parseI32, toString } from "std:fmt"
+import { join, lastIndexOf, split, startsWith, trim } from "std:str"
+import { concat } from "std:array"
+import { die, fanOutArgv, mktempDirArgs } from "./lib/common"
+import { readText } from "./lib/corpus"
+
+// The host that builds: `$VL_BIN` when set (the gate's own), else the checkout's.
+function vlBin(): string {
+  const v = getEnv("VL_BIN")
+  return if v is string && v != "" { v } else { "./scripts/vl-host/target/release/vl" }
+}
+
+const VL = vlBin()
+// The gate's fast subset: a fixed sample of the closures corpus covering every place kind, tag
+// and devirtualized calls, both slot counts and each verdict (`--fast`).
+const SAMPLE = "scripts/fnrep-shadow/sample.txt"
+const ALLOW = "scripts/fnrep-shadow/lost-allow.txt"
+const CONTROLS = "scripts/fnrep-shadow/controls"
+// Each control and the `lost` count its verdicts row must show.
+const CONTROL_LOST: string[][] = [
+  ["d18057-lost.vl", "1"],
+  ["d18092-not-lost.vl", "0"],
+  ["no-function-value.vl", "0"],
+]
+
+function jobs(): string {
+  const j = getEnv("JOBS")
+  return if j is string && j != "" { j } else { "3" }
+}
+
+function sh(args: string[]): string {
+  const r = runProgram(args[0], args.slice(1, args.length))
+  if r is IoError {
+    die("fnrep-shadow: cannot run " + args[0] + ": " + r.msg, 2)
+  } else {
+    return decodeUtf8Lossy(r.stdout)
+  }
+  return ""
+}
+
+// The `@run` programs under `path`: the file itself, or those a directory holds.
+function programsUnder(path: string): string[] {
+  if path.length > 3 && path.slice(path.length - 3, path.length) == ".vl" {
+    return [path]
+  }
+  const out: string[] = []
+  for l in split(sh(["grep", "-rl", "--include=*.vl", "^// @run", path]), "\n") {
+    if l != "" { out.push(l) }
+  }
+  return out
+}
+
+// Builds `files` with the shadow armed, `jobs()` at once: each `fnrep` row, after its program.
+function rowsOf(files: string[]): string[] {
+  const tmp = trim(sh(["mktemp"].concat(mktempDirArgs("fnrep-shadow."))))
+  const list = tmp + "/list"
+  const w = writeTextFile(list, join(files, "\n") + "\n")
+  if w is IoError { die("fnrep-shadow: cannot write " + list, 2) }
+  const worker = "f=$1; VL_STD=\"$PWD/std\" VL_FNREP_SHADOW=1 VL_IR_SHADOW=1 "
+    + VL
+    + " build \"$f\" -o /dev/null 2>&1 | grep '\tfnrep ' | sed \"s|^.*\tfnrep |$f fnrep |\""
+  const r = runProgram(
+    "sh",
+    fanOutArgv(list, jobs(), ["sh", "-c", worker, "worker"]),
+  )
+  sh(["rm", "-r", tmp])
+  if r is IoError {
+    die("fnrep-shadow: cannot run the builds: " + r.msg, 2)
+  } else {
+    const out: string[] = []
+    for l in split(decodeUtf8Lossy(r.stdout), "\n") {
+      if l != "" { out.push(l) }
+    }
+    return out
+  }
+  return []
+}
+
+// The value of `key=` in row `row`, or "".
+function field(row: string, key: string): string {
+  const at = row.indexOf(" " + key + "=")
+  if at < 0 { return "" }
+  const from = at + key.length + 2
+  let to = from
+  while to < row.length && row[to] != 32 { to = to + 1 }
+  return row.slice(from, to)
+}
+
+function num(row: string, key: string): i32 {
+  const v = parseI32(field(row, key))
+  return if v is i32 { v } else { 0 }
+}
+
+// Totals of the `verdicts` and `fixpoint` rows, and the counts of each `unkeyed` kind.
+function summarize(rows: string[]) {
+  const keys = [
+    "classes", "lost", "lost-slot", "lost-slot-call", "sig2", "demote",
+    "promote", "env", "mixed",
+  ]
+  const tot: Map<string, i32> = Map()
+  const progs: Map<string, i32> = Map()
+  const unk: Map<string, i32> = Map()
+  let built = 0
+  for row in rows {
+    const sp = row.indexOf(" fnrep ")
+    const rest = if sp >= 0 { row.slice(sp + 7, row.length) } else { "" }
+    if startsWith(rest, "verdicts ") {
+      built = built + 1
+      for k in keys {
+        const n = num(rest, k)
+        tot[k] = (tot[k] ?? 0) + n
+        if n > 0 { progs[k] = (progs[k] ?? 0) + 1 }
+      }
+    } else if startsWith(rest, "unkeyed ") {
+      const body = rest.slice(8, rest.length)
+      const end = body.lastIndexOf(" ")
+      const kind = if end > 0 { body.slice(0, end) } else { body }
+      unk[kind] = (unk[kind] ?? 0) + 1
+    }
+  }
+  print("fnrep-shadow: \{toString(built)} programs with rows")
+  for k in keys {
+    print(
+      "  \{k} \{toString(tot[k] ?? 0)} in \{toString(progs[k] ?? 0)} programs",
+    )
+  }
+  for k in unk.keys() {
+    print("  unkeyed \{k}: \{toString(unk[k] ?? 0)} programs")
+  }
+}
+
+// The allowed `lost` programs of `lost-allow.txt`.
+function allowed(): string[] {
+  const out: string[] = []
+  for l in split(readText(ALLOW), "\n") {
+    if l == "" || startsWith(l, "#") { continue }
+    const sp = l.indexOf(" ")
+    if sp > 0 { out.push(trim(l.slice(sp + 1, l.length))) }
+  }
+  return out
+}
+
+// The controls' failures: each whose verdicts row's `lost` is not its expected count.
+function controlFailures(): string[] {
+  const files: string[] = []
+  for c in CONTROL_LOST { files.push(CONTROLS + "/" + c[0]) }
+  const rows = rowsOf(files)
+  const bad: string[] = []
+  for c in CONTROL_LOST {
+    const f = CONTROLS + "/" + c[0]
+    let got = "no verdicts row"
+    for row in rows {
+      if startsWith(row, f + " fnrep verdicts ") { got = field(row, "lost") }
+    }
+    if got != c[1] { bad.push("control \{f}: want lost=\{c[1]}, got \{got}") }
+  }
+  return bad
+}
+
+function main() {
+  const got = programArgs()
+  if got is Utf8Error { die("fnrep-shadow: arguments are not UTF-8", 2) }
+  const args: string[] = if got is Utf8Error { [] } else { got }
+  if args.length == 0 {
+    die(
+      "usage: fnrep-shadow.vl -- <programs…> | --corpus | --self | --check",
+      2,
+    )
+  }
+  const mode = args[0]
+  const rest = args.slice(1, args.length)
+  if mode == "--self" {
+    const rows = rowsOf(["compiler/entry.vl"])
+    for r in rows {
+      if (
+        field(r, "classes") != ""
+        || startsWith(r, "compiler/entry.vl fnrep lost")
+      ) {
+        print(r)
+      }
+    }
+    return 0
+  }
+  if mode == "--fast" {
+    const sample: string[] = []
+    for l in split(readText(SAMPLE), "\n") {
+      if l != "" && !startsWith(l, "#") { sample.push(l) }
+    }
+    return checkOver(sample)
+  }
+  const paths = if rest.length > 0 { rest } else if mode == "--check" { ["tests/cases/closures"] } else { ["tests/cases"] }
+  if mode == "--corpus" || mode == "--check" {
+    let files: string[] = []
+    for p in paths { files = files.concat(programsUnder(p)) }
+    if mode == "--check" { return checkOver(files) }
+    summarize(rowsOf(files))
+    return 0
+  }
+  for r in rowsOf(args) { print(r) }
+  return 0
+}
+
+// The controls, then `lost` = 0 outside `lost-allow.txt` over `files`; exits 1 on a failure.
+function checkOver(files: string[]): i32 {
+  const rows = rowsOf(files)
+  summarize(rows)
+  const bad = controlFailures()
+  const allow = allowed()
+  for row in rows {
+    const sp = row.indexOf(" fnrep lost call=")
+    if sp < 0 { continue }
+    const prog = row.slice(0, sp)
+    let ok = false
+    for a in allow {
+      if a == prog { ok = true }
+    }
+    if !ok { bad.push("lost: \{row}") }
+  }
+  for b in bad { print(b) }
+  if bad.length > 0 {
+    print("fnrep-shadow: FAILED (\{toString(bad.length)})")
+    exit(1)
+  }
+  print(
+    "fnrep-shadow: lost 0 outside lost-allow over \{toString(files.length)} programs; controls ok",
+  )
+  return 0
+}
+
+main()

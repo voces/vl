@@ -69,6 +69,12 @@ A VL module's `export function f(a: i32): void` is a wasm function with no resul
 built separately can take it as the provider of its `extern function f(a: i32): void` —
 through `wasm-merge`, or by handing one instance's exports to the other's `extern` imports.
 
+**Wire the print sinks to see why a module trapped.** A failed check that aborts — a failed
+`as!` such as `as! i32 at lib.vl:1:58: not exact`, or a read of a global before its
+initialiser ran — writes its reason through the same `imports.__print_*` functions `print`
+uses, and then traps. An embedding whose sinks are stubs, or that drops their output, sees only
+the engine's `RuntimeError: unreachable`; route them to a log to keep the reason.
+
 ## `extern let` and `extern const` — globals the host owns
 
 A module can also import a wasm **global**: `extern let` for a mutable one, `extern const` for an
