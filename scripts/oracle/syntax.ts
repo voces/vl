@@ -644,6 +644,8 @@ export class Parser {
       else if (t.k === "p" && (t.v === ">>" || t.v === ">>>")) { depth -= t.v.length; if (depth < 0) return false; }
       // a function type (`(a: i32) => i32`) is a type argument too (D18032)
       else if (t.k === "p" && !["[", "]", "|", ",", "{", "}", ":", "(", ")", "=>"].includes(t.v)) return false;
+      // A statement keyword is past the end of any type: `off < 0 { .. } if n > (..)` is a compare.
+      else if (t.k === "id" && STMT_KEYWORDS.has(t.v)) return false;
       j++;
     }
     return this.t[j]?.v === "(";
@@ -816,6 +818,8 @@ export class Parser {
     throw new Unsupported(`parse: unexpected ${t.v || t.k} at line ${t.line}`);
   }
 }
+
+const STMT_KEYWORDS = new Set(["if", "else", "while", "for", "return", "const", "let", "match", "break", "continue"]);
 
 export function parse(src: string): Stmt[] {
   return new Parser(lex(src)).program();
