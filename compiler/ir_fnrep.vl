@@ -541,6 +541,19 @@ function isHeap(r: i32): boolean {
   return n is RRecord || n is RList || n is RMap
 }
 
+// A box with a container arm: its value is a container place too, so a record boxed and unboxed
+// keeps its slots.
+function heapBox(r: i32): boolean {
+  const n = repNodeAt(strip(r))
+  if !(n is RBox) { return false }
+  for a in n.rbArms {
+    if isHeap(a) { return true }
+  }
+  return false
+}
+
+function isCtr(r: i32): boolean { return isHeap(r) || heapBox(r) }
+
 // Slot `k` of the container class of place `c`, made the first time it is asked for.
 function kidOf(c: i32, k: string): i32 {
   if c < 0 { return -1 }
@@ -565,7 +578,7 @@ function kidPlace(c: i32, k: string, key: i64): i32 {
 
 // Whether a slot at rep `r` and type `ty` can hold a function value, so it is tracked.
 function kidHolds(r: i32, ty: i32, otherP: i32): boolean {
-  return leafRep(r) || otherP >= 0 || holdsFn(ty) || isHeap(r)
+  return leafRep(r) || otherP >= 0 || holdsFn(ty) || isCtr(r)
 }
 
 // Reads container slot (`c`, `k`; rep-keyed `key` without `c`) at rep `r` and type `ty`.
@@ -608,7 +621,7 @@ function writeKid(
 
 // The container place operand `o` holds, or -1.
 function ctrOf(fnPos: i32, f: IrFn, o: Opnd): i32 {
-  return if o is OVar && isHeap(varRep(f, o.ov)) { varPlace(fnPos, f, o.ov) } else { -1 }
+  return if o is OVar && isCtr(varRep(f, o.ov)) { varPlace(fnPos, f, o.ov) } else { -1 }
 }
 
 // Container operand `o` moves into the container at `dRep`/`dP`: their classes, and so their
@@ -622,7 +635,7 @@ function ctrMove(fnPos: i32, f: IrFn, o: Opnd, dRep: i32, dP: i32) {
 // The container place of global `sym`, or -1.
 function ctrOfGlobal(f: IrFn, sym: i32): i32 {
   const g = globalRep(f, sym)
-  return if isHeap(g) { placeOf(keyN("g", sym)) } else { -1 }
+  return if isCtr(g) { placeOf(keyN("g", sym)) } else { -1 }
 }
 
 function isBox(r: i32): boolean { return repNodeAt(strip(r)) is RBox }
@@ -639,8 +652,8 @@ function leafRep(r: i32): boolean {
 // value is no place. A tagged id's rep is a bare `i32`, so the type, or a move's other side
 // being a place (`otherP`), decides.
 function slot(key: i64, r: i32, ty: i32, otherP: i32): i32 {
-  if isContainer(r) && !isHeap(r) { return -1 }
-  if !(isHeap(r) || leafRep(r) || otherP >= 0 || holdsFn(ty)) { return -1 }
+  if isContainer(r) && !isCtr(r) { return -1 }
+  if !(isCtr(r) || leafRep(r) || otherP >= 0 || holdsFn(ty)) { return -1 }
   const p = placeOf(key)
   if !(repNodeAt(strip(r)) is RClosure) { sharedSlot[p] = true }
   noteShape(p, r, ty)
@@ -734,18 +747,19 @@ function kidJoin(ka: i64, kb: i64, ra: i32, rb: i32) {
 // A move of a value at rep `sRep` (place `sP`, -1 for none) to one at `dRep` (place `dP`): into a
 // box joins the arm's place, out of one reads it, between containers joins their reps' places.
 function flow(dRep: i32, dP: i32, sRep: i32, sP: i32) {
+  // Containers, and boxes holding one, move as places: their classes, so their slots, meet.
+  const ctrs = isCtr(dRep) && isCtr(sRep) && dP >= 0 && sP >= 0
+  if ctrs { move(sP, dP) }
   const dBox = isBox(dRep)
   const sBox = isBox(sRep)
   if dBox && sBox {
     joinReps(dRep, sRep)
   } else if dBox {
-    if sP >= 0 { move(sP, armPlace(dRep, strip(sRep))) }
+    if sP >= 0 && !isHeap(sRep) { move(sP, armPlace(dRep, strip(sRep))) }
   } else if sBox {
-    if dP >= 0 { move(armPlace(sRep, strip(dRep)), dP) }
-  } else if isHeap(dRep) && isHeap(sRep) && dP >= 0 && sP >= 0 {
-    move(sP, dP)
+    if dP >= 0 && !isHeap(dRep) { move(armPlace(sRep, strip(dRep)), dP) }
   } else if isContainer(dRep) || isContainer(sRep) {
-    joinReps(dRep, sRep)
+    if !ctrs { joinReps(dRep, sRep) }
   } else if dP >= 0 && sP >= 0 {
     move(sP, dP)
   }
@@ -760,7 +774,7 @@ function varPlace(fnPos: i32, f: IrFn, v: i32): i32 {
   if v < 0 || v >= f.irVars.length { return -1 }
   const iv = f.irVars[v]
   const forced = tagIdVars[v] ?? false
-  if isHeap(iv.vRep) {
+  if isCtr(iv.vRep) {
     // Every container is a place: a slot can hold a function its declared type does not show.
   } else if (
     isContainer(iv.vRep)
@@ -923,6 +937,8 @@ function srcKey(d: i32): string {
 // null sentinel, or a scalar the slot holds) creates nothing, and is counted.
 function immCreation(p: i32, o: Opnd) {
   if p < 0 || !(o is OImm) { return 0 }
+  // A container place's immediate is its null.
+  if p < placeRep.length && isCtr(placeRep[p]) { return 0 }
   const id = o.oiBits as% i32
   if id >= 0 && id < P.nodes.length && nodeAt(id) is FuncDecl {
     creation(p, srcDecl(id), false)
@@ -1516,7 +1532,10 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
         )
       }
     }
-    RBoxField => fieldReadByRep(dRep, dP, -1, opRep(f, r.bfV), -1, "RBoxField")
+    RBoxField => {
+      const cp = ctrOf(fnPos, f, r.bfV)
+      fieldReadByRep(dRep, dP, cp, opRep(f, r.bfV), -1, "RBoxField")
+    }
     RSharedRead => {
       const c = if r.srGlobal >= 0 { globalRep(f, r.srGlobal) } else { opRep(f, r.srV) }
       const cp = if r.srGlobal >= 0 { ctrOfGlobal(f, r.srGlobal) } else { ctrOf(fnPos, f, r.srV) }
@@ -2361,7 +2380,7 @@ function verdictRows(): string[] {
     // A class of containers holds no function value itself; its slots are classes of their own.
     let heapOnly = true
     for q in ps {
-      if !(q < placeRep.length && isHeap(placeRep[q])) { heapOnly = false }
+      if !(q < placeRep.length && isCtr(placeRep[q])) { heapOnly = false }
     }
     if heapOnly { continue }
     const ms = membersOf[r] ?? []
