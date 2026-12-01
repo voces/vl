@@ -113,7 +113,7 @@ and every string operation tests which it holds. A bare array has no field for t
 either; the prototype keeps it in the array's first four bytes.
 
 Measured on a hand-written WebAssembly prototype of both representations, the same operation mix
-on each (`$TMP/estr/{a,b}.wat`, best of 5, startup removed):
+on each (`bench/findings/string-one-object/{two-objects,one-object}.wat`, assembled with `wasm-as --enable-gc --enable-reference-types --enable-bulk-memory` and run by `vl run`, best of 5, startup removed; each workload timed with the other two loops set to one iteration):
 
 | workload | today: header + backing | one object | per operation |
 | --- | --- | --- | --- |
