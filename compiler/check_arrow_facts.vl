@@ -43,7 +43,11 @@ import {
   fnTagSetOfMembers,
   fnTagSetOfTy,
 } from "./check_elab_cap"
-import { setBindSetsOf, setBindWrittenJoin } from "./check_set_bind"
+import {
+  setBindSetsOf,
+  setBindTysOf,
+  setBindWrittenJoin,
+} from "./check_set_bind"
 import {
   T,
   TY_NEVER,
@@ -188,28 +192,55 @@ function arrowSeededSlotWritten(f: FuncDecl): boolean {
     const n = nodeAt(x)
     // The slot a store writes: `c[k] = v` or `c.p = v`, or `c.set(k, v)`, the same store (D18122).
     let base = -1
+    let prop = ""
     if n is BinExpr && n.binOp == "=" {
       const l = parenPeelIx(n.binLeft)
       const ln = if l >= 0 && l < P.nodes.length { nodeAt(l) } else { null }
       if ln is Index { base = parenPeelIx(ln.idxArr) }
-      if ln is Member { base = parenPeelIx(ln.memObj) }
+      if ln is Member {
+        base = parenPeelIx(ln.memObj)
+        prop = ln.memProp
+      }
     }
     if n is Call {
       const cf = parenPeelIx(n.callFn)
       const cm = if cf >= 0 && cf < P.nodes.length { nodeAt(cf) } else { null }
       if cm is Member && cm.memProp == "set" { base = parenPeelIx(cm.memObj) }
     }
+    // One condition for every spelling: a store into a parameter its calls hand holders of two
+    // or more distinct sets waits; one set's holder is decided at check (D18122's ruling).
     if (
       base >= 0
       && base < P.nodes.length
       && nodeAt(base) is Ident
       && arrowSeededByParam(identDeclOf(base), f)
+      && (!i32ListHas(f.fnParams, identDeclOf(base))
+        || arrowHeldSets(f, identDeclOf(base), prop).length >= 2)
     ) {
       return true
     }
     for c in nodeChildren(x) { xs.push(c) }
   }
   return false
+}
+
+// The distinct sets the holders handed to parameter `p` of `f` hold at the slot a store writes:
+// field `prop` of a record, else a list's element or a map's value.
+function arrowHeldSets(f: FuncDecl, p: i32, prop: string): i32[] {
+  const fd = if p >= 0 && p < cwIxParent.length { cwIxParent[p] } else { -1 }
+  let i = 0
+  while i < f.fnParams.length && f.fnParams[i] != p { i = i + 1 }
+  const out: i32[] = []
+  if fd < 0 || i >= f.fnParams.length { return out }
+  for t in setBindTysOf(fd, i) {
+    const tt = if t >= 0 && t < T.tys.length { tyAt(t) } else { tyAt(0) }
+    let held = -1
+    if prop != "" { held = tyFieldTyOf(t, prop) }
+    else if tt is TyArray { held = tyElemOf(tt) }
+    else if tt is TyMap { held = tyValOf(tt) }
+    if held >= 0 && !i32ListHas(out, held) { out.push(held) }
+  }
+  return out
 }
 
 function arrowSeededByParam(d: i32, f: FuncDecl): boolean {
