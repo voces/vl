@@ -1,10 +1,11 @@
-// Grade one shard of every capability-matrix template (`scripts/capability-probes/matrix/`), the
-// templates split by a stable hash of their path, `--jobs` at a time, and hold the red cells
-// against the matrix holdouts (`scripts/capability-probes/matrix-holdouts/<template>/<position>.<face>`,
-// one file per cell, holding its verdict). A red cell is any graded cell that is not RUNS or OWED.
-// Once the holdout directory exists the shard fails on a red cell it does not hold, a held cell
-// that is no longer red, a holdout whose template or cell is gone, and a template that did not
-// grade; before then it reports and passes. Run from the checkout root.
+// Grade one shard of every capability-matrix template (`scripts/capability-probes/matrix/`), split
+// by a stable hash of the template path, `--jobs` at a time, and hold its red cells (graded, not
+// RUNS or OWED) against `scripts/capability-probes/matrix-holdouts/<template>/<position>.<face>`:
+// one file per cell, holding its verdict and, for a clause-1 cell, a `row: D<id>` line naming its
+// filed row. Once that directory exists the shard fails on a red cell it does not hold, a held
+// cell no longer red, a holdout whose template or cell is gone, a template that did not grade, and
+// a clause-1 holdout naming no filed row; before then it reports and passes. Run from the
+// checkout root.
 //
 //     vl run scripts/capability-matrix-shard.vl -- --shard 3/8 [--jobs 4] [--compiler S]
 //         [--vl V] [--std D] [--work DIR] [--summary FILE] [--emit-holdouts DIR]
@@ -14,7 +15,7 @@ import { exit } from "std:process"
 import { programArgs } from "std:args"
 import { Utf8Error } from "std:utf8"
 import { parseI32, toString } from "std:fmt"
-import { endsWith, join, split, trim } from "std:str"
+import { endsWith, join, split, startsWith, trim } from "std:str"
 import { die, fanOutArgv, isDir, mktempDirArgs, splitLines } from "./lib/common"
 import { spawn } from "./lib/probe-grade"
 
@@ -92,6 +93,27 @@ function mkdirs(d: string) {
 // Whether a verdict is red: graded, and neither RUNS nor a refusal the design owes.
 function isRed(verdict: string): boolean {
   return verdict != "RUNS" && verdict != "OWED" && verdict != "skipped"
+}
+
+// Whether a verdict is clause 1: the program passed check and then failed (SILENT, TRAP, WRONG,
+// COMPILER FAULT or COMPILER TRAP).
+function isClauseOne(verdict: string): boolean {
+  return startsWith(verdict, "SILENT")
+    || startsWith(verdict, "TRAP")
+    || startsWith(verdict, "WRONG")
+    || startsWith(verdict, "COMPILER")
+}
+
+// Whether holdout text `text` names a filed inventory row on a `row: D<id>` line.
+function namesFiledRow(text: string): boolean {
+  for l in splitLines(text) {
+    if startsWith(l, "row: D") {
+      const id = trim(l.slice(5, l.length))
+      if readOr("docs/internals/inventory/\{id}.md") != "" { return true }
+      if readOr("docs/internals/inventory-2/\{id}.md") != "" { return true }
+    }
+  }
+  return false
 }
 
 // `s` quoted for `sh`.
@@ -208,6 +230,7 @@ function main(args: string[]): i32 {
   const fresh: string[] = []
   const nowRun: string[] = []
   const stale: string[] = []
+  const unowned: string[] = []
   let held = 0
   let cells = 0
   let red = 0
@@ -228,10 +251,14 @@ function main(args: string[]): i32 {
       seen[cell] = verdict
       cells = cells + 1
       const hold = HOLDOUTS + "/" + cell
-      const isHeld = readOr(hold) != ""
+      const holdText = readOr(hold)
+      const isHeld = holdText != ""
       if isRed(verdict) {
         red = red + 1
         if isHeld { held = held + 1 } else { fresh.push(cell + "  " + verdict) }
+        if isHeld && isClauseOne(verdict) && !namesFiledRow(holdText) {
+          unowned.push(cell + "  " + verdict)
+        }
         if o.emit != "" {
           mkdirs(o.emit + "/" + s)
           writeOrDie(o.emit + "/" + cell, verdict + "\n")
@@ -259,10 +286,17 @@ function main(args: string[]): i32 {
   for f in fresh { print("red, not held  " + f) }
   for r in nowRun { print("held, now not red (delete its holdout)  " + r) }
   for t in stale { print("holdout with no such cell (delete it)  " + t) }
-  const bad = ungraded.length + fresh.length + nowRun.length + stale.length
+  for u in unowned {
+    print("clause-1 holdout names no filed `row: D<id>`  " + u)
+  }
+  const bad = ungraded.length
+    + fresh.length
+    + nowRun.length
+    + stale.length
+    + unowned.length
   const mode = if gate { "gating" } else { "report only: no holdout directory yet" }
   const verdict = if !gate { "pass" } else if bad == 0 { "pass" } else { "FAIL" }
-  const line = "matrix shard \{k}: \{toString(stems.length)} templates, \{toString(stems.length - ungraded.length)} graded, \{toString(cells)} cells, \{toString(red)} red (\{toString(held)} held, \{toString(fresh.length)} not held), \{toString(nowRun.length)} held now not red, \{toString(stale.length)} stale holdouts — \{mode} — \{verdict}"
+  const line = "matrix shard \{k}: \{toString(stems.length)} templates, \{toString(stems.length - ungraded.length)} graded, \{toString(cells)} cells, \{toString(red)} red (\{toString(held)} held, \{toString(fresh.length)} not held), \{toString(nowRun.length)} held now not red, \{toString(stale.length)} stale holdouts, \{toString(unowned.length)} clause-1 holdouts with no row — \{mode} — \{verdict}"
   print(line)
   if o.summary != "" {
     writeOrDie(

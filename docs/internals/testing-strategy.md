@@ -444,7 +444,14 @@ holding its verdict. Once that directory exists, a shard fails on any of these:
 * a red cell it does not hold;
 * a held cell that is no longer red: delete its file, so the list only shrinks;
 * a holdout whose template or cell is gone;
-* a template that did not grade.
+* a template that did not grade;
+* a clause-1 holdout (SILENT, TRAP, WRONG, COMPILER FAULT or COMPILER TRAP) whose file names no filed
+  row on a `row: D<id>` line.
+
+A clause-1 cell is held, so the sweep stays green for other lanes, but it is held as an owned row:
+file the rows before its holdouts commit, one row per mechanism, found by ablation, not one per
+cell (coordinator ruling, 2026-12-01). A refusal the design owes is not a holdout: it takes an
+`// owed:` mark in its template, and only when the refusal names a contract (check-reject audit).
 
 Before the directory exists, a shard reports and passes. The first holdouts come from one
 `workflow_dispatch` of the sweep on master: every shard uploads its red cells as
