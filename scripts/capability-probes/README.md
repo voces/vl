@@ -56,6 +56,40 @@ CLAUDE.md warns hides, and five of those six turned out to be floors: the warnin
 that a gap can hide there, and wrong as a presumption that one does. **Probe before
 scheduling.**
 
+## The 2026-12-01 audit: the 21 ZERO rows, witnessed
+
+`goal-scoreboard.vl -- --sites` listed 21 literals that no corpus cell reaches. Each got the
+plainest program its sentence forbids, on master `c62b6adbe` (lane COV-START). Witness programs
+are in the PR that added this section; rows and probes are named below.
+
+| site | witness | verdict |
+| --- | --- | --- |
+| `check_relate_core.vl:905` join read before the fill | `if c { {a: 1} } else { p }`, `p` filled wider later | **LIVE**: D18127, probe `if-join-with-null-binding-filled-wider.vl` |
+| `check_leaf_steps.vl:1947` nested view not built | D16950's repro | LIVE, already filed (D16950). Its read face is new: D18125, probe `nested-readonly-converting-view-element-read.vl` |
+| `emit_sections.vl:8342` "cannot yet lower" + reason | the `ir-*` probes | LIVE, already in `live-sites.json` |
+| `wasmEmit.vl:2411` numeric intrinsic as a capture | `sqrt` read, passed and captured in a lambda | RUNS |
+| `check_leaf_steps.vl:2774` `print` of a union | every in-domain scalar union | RUNS. Out-of-domain arms get the design's `print expects one scalar` |
+| `check_fit_rules.vl:8796` width-subtyping drop | `{a, b}` into `{a}`: local, list, param, map, nested field, return | RUNS |
+| `wasmEmit.vl:31757` `__array_new__` fill | struct, string and list fills | RUNS |
+| `check_ty_relate.vl:807` `==` across storages | `L[]`/`string[]`, `i64[]`/`i32[]`, `(i32 \| null)[]`/`i32[]`, records | RUNS |
+| `check_bind_adopt.vl:1051` fresh call record into a list | `[mk()]` at a wider row | RUNS |
+| `check_store_rep.vl:701`, `:591` `??` defaults | D15318's and D15316's repros (closed) | RUNS |
+| `check_fit_rules.vl:2456` converting copy, nested field | D15247's repro (closed) | RUNS |
+| `check_demands.vl:2377` inferred union return, hole parameter | `show(pick(1))` | RUNS |
+| `wasmEmit.vl:2075` function-value signature | union, nullable-record and readonly-list parameters taken as values | RUNS |
+| `ir_build.vl:2841` record field holding a fresh `Map()` of functions | `{ m: Map() }` at a row of function values | RUNS |
+| `check_ty_relate.vl:779` `==` with no lowering | `==` over a record holding a function, a `Set`, a union list | the design's own refusals fire first |
+| `wasmEmit.vl:22061` SIMD operand shape | — | unreachable by construction: `ir_lower.vl` sends LOAD/STORE to `simdMemTail`, and `simdTail` handles every other signature |
+| `wasmEmit.vl:3918` internal null-test arm | — | unreachable by construction: all 12 arms `nulTestArmOf` returns are handled first |
+| `check_fit_rules.vl:5768` a container's built row handed on | two spellings tried, both RUN | not reached; open |
+| `emit_sections.vl:8339` "cannot yet lower this code" | — | not reached: needs a decline with no reason; open |
+
+The same session found the `let x = null` filled-after-read family: **D18126**, clause 1 (an
+alias read before the fill traps), and **D18128**, an emit refusal (`ref if arm recordCopy`).
+D18126's trap is graded by its row's witness, since a probe may refuse but must not break clause 1. Its record face and D18128 have probes, `alias-of-null-binding-filled-later-record.vl` and
+`if-join-with-null-binding-filled-narrower-number.vl`. As in 2026-09, most ZERO rows are floors:
+a ZERO count says no corpus cell reaches the literal, not that the literal is live.
+
 ## The position matrix — `capability-matrix.vl`, one template, every position, both faces
 
 A capability is enforced in ONE place and served in MANY, so a fix is graded at every
