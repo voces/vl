@@ -646,7 +646,6 @@ import {
   mapGetOrWidenHead,
   mapHasTail,
   mapKeysFrameOf,
-  mapLengthPlain,
   mapListStep,
   mapNewShapeOf,
   mapPrepProbeTail,
@@ -1134,6 +1133,28 @@ export function irLMiss(why: string) {
     localRun()
   }
   return 0
+}
+
+// A map node or route the lowering reads disagrees with the one its build chose, which checked the
+// same shape and predicates: the compiler's fault, never a refusal. `what` names the check.
+function mapBuildFault(what: string) {
+  if lwMiss != "" { return 0 }
+  lwMiss = "map build disagreement"
+  emitSoftFail = false
+  emitFail(
+    "internal compiler error: a map lowering disagrees with its build ("
+      + what
+      + ")",
+  )
+  return 0
+}
+
+// Whether map global `sym` (none when negative) is read plainly here; else map op `op` declines,
+// legacy writing a folded, promoted or guarded global's read.
+function mapGlobalPlain(sym: i32, op: string): boolean {
+  if sym < 0 || userGlobalReadClass(sym, lwGlobalCtx) == "plain" { return true }
+  irLMiss("map " + op + " of a global not read plainly")
+  return false
 }
 
 // A stack-order miss: the function is lowered again with the statement that missed, and those
@@ -5669,21 +5690,15 @@ function printBoxNullOp(r: RPrint, arg: i32) {
 // the key and the op context, then the call, as `emitMapGetCall` writes them.
 function mapGetOr(r: RMapGetOr) {
   const fnIx = lw.irAt
-  if r.mgAt < 0 { return irLMiss("map read node") }
-  const e = nodeAt(r.mgAt)
-  if !(e is BinExpr) { return irLMiss("map read node") }
-  const lhsIx = unwrapParen(e.binLeft)
-  if lhsIx < 0 { return irLMiss("map read node") }
-  const rd = nodeAt(lhsIx)
-  if !(rd is Index) { return irLMiss("map read node") }
+  const e = if r.mgAt >= 0 { nodeAt(r.mgAt) } else { null }
+  const rd = if e is BinExpr { nodeAt(unwrapParen(e.binLeft)) } else { null }
+  if !(e is BinExpr) || !(rd is Index) { return mapBuildFault("read node") }
   // The scalar join: the probe, the hit boxed at its own arm, the boxed default, the `end`.
   if r.mgForm == 7 {
     if coalArmOf(e, r.mgAt, fnIx) != "mapScalarJoin" {
-      return irLMiss("map read route")
+      return mapBuildFault("read route")
     }
-    if r.mgSym >= 0 && userGlobalReadClass(r.mgSym, lwGlobalCtx) != "plain" {
-      return irLMiss("map read of a global not read plainly")
-    }
+    if !mapGlobalPlain(r.mgSym, "read") { return 0 }
     mapProbeHead(rd.idxArr, r.mgSym, r.mgNonNull, r.mgLoc, r.mgKey)
     mapScalarJoinOpen(mapRecvScalarBoxKindIn(rd.idxArr, fnIx))
     irLOpnd(r.mgDef)
@@ -5694,11 +5709,9 @@ function mapGetOr(r: RMapGetOr) {
   if r.mgForm == 8 {
     const rk8 = coalResultKindOf(r.mgAt, fnIx)
     if mapGetOrArmOf(rd.idxArr, e.binRight, fnIx, rk8) != "scalarBox" {
-      return irLMiss("map read route")
+      return mapBuildFault("read route")
     }
-    if r.mgSym >= 0 && userGlobalReadClass(r.mgSym, lwGlobalCtx) != "plain" {
-      return irLMiss("map read of a global not read plainly")
-    }
+    if !mapGlobalPlain(r.mgSym, "read") { return 0 }
     mapProbeHead(rd.idxArr, r.mgSym, r.mgNonNull, r.mgLoc, r.mgKey)
     mapScalarJoinOpen(mapRecvScalarBoxKindIn(rd.idxArr, fnIx))
     irLOpnd(r.mgDef)
@@ -5716,11 +5729,9 @@ function mapGetOr(r: RMapGetOr) {
     || r.mgForm == 5
       && !mapGetOrUnionBoxOf(mapRecvShapeOf(rd.idxArr, fnIx), e.binRight)
   ) {
-    return irLMiss("map read route")
+    return mapBuildFault("read route")
   }
-  if r.mgSym >= 0 && userGlobalReadClass(r.mgSym, lwGlobalCtx) != "plain" {
-    return irLMiss("map read of a global not read plainly")
-  }
+  if !mapGlobalPlain(r.mgSym, "read") { return 0 }
   if r.mgForm > 0 {
     const sh = mapGetOrInlineHead(
       rd.idxArr,
@@ -5774,10 +5785,8 @@ function mapProbeHead(
 function mapGet(r: RMapGet) {
   const fnIx = lw.irAt
   const nd = nodeAt(r.mtAt)
-  if !(nd is Index) { return irLMiss("map get node") }
-  if r.mtSym >= 0 && userGlobalReadClass(r.mtSym, lwGlobalCtx) != "plain" {
-    return irLMiss("map get of a global not read plainly")
-  }
+  if !(nd is Index) { return mapBuildFault("get node") }
+  if !mapGlobalPlain(r.mtSym, "get") { return 0 }
   // `print`'s read: the probe, then the value or `null` printed (`printScalarMapTail`).
   if r.mtPrint >= 0 {
     mapProbeHead(nd.idxArr, r.mtSym, r.mtNonNull, r.mtLoc, r.mtKey)
@@ -5883,11 +5892,11 @@ function mapGetOrUnionPlanAt(recvIx: i32, defIx: i32, rk: i32): MapUnionPlan {
 // default body writing the slotless out in the miss arm, and the tail.
 function coalMapGetOr(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
   const mp = n.cbMap
-  if mp == null { return irLMiss("map read probe") }
+  if mp == null { return mapBuildFault("read probe") }
   const fnIx = lw.irAt
   const lhsIx = unwrapParen(e.binLeft)
   const rd = if lhsIx >= 0 { nodeAt(lhsIx) } else { null }
-  if !(rd is Index) { return irLMiss("map read node") }
+  if !(rd is Index) { return mapBuildFault("read node") }
   const rk = coalResultKindOf(n.cbAt, fnIx)
   if mp.prForm == 7 || mp.prForm == 8 {
     return coalMapScalarBox(n, e, rd, rk, pending)
@@ -5903,11 +5912,9 @@ function coalMapGetOr(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
     || mp.prForm == 5
       && !mapGetOrUnionBoxOf(mapRecvShapeOf(rd.idxArr, fnIx), e.binRight)
   ) {
-    return irLMiss("map read route")
+    return mapBuildFault("read route")
   }
-  if mp.prSym >= 0 && userGlobalReadClass(mp.prSym, lwGlobalCtx) != "plain" {
-    return irLMiss("map read of a global not read plainly")
-  }
+  if !mapGlobalPlain(mp.prSym, "read") { return 0 }
   lwSeq = []
   const sh = mapGetOrInlineHead(
     rd.idxArr,
@@ -5941,13 +5948,11 @@ function coalMapScalarBox(
   pending: i32[],
 ): i32 {
   const mp = n.cbMap
-  if mp == null { return irLMiss("map read probe") }
+  if mp == null { return mapBuildFault("read probe") }
   const fnIx = lw.irAt
   const routed = if mp.prForm == 7 { coalArmOf(e, n.cbAt, fnIx) == "mapScalarJoin" } else { mapGetOrArmOf(rd.idxArr, e.binRight, fnIx, rk) == "scalarBox" }
-  if !routed { return irLMiss("map read route") }
-  if mp.prSym >= 0 && userGlobalReadClass(mp.prSym, lwGlobalCtx) != "plain" {
-    return irLMiss("map read of a global not read plainly")
-  }
+  if !routed { return mapBuildFault("read route") }
+  if !mapGlobalPlain(mp.prSym, "read") { return 0 }
   lwSeq = []
   mapProbeHead(rd.idxArr, mp.prSym, mp.prNonNull, n.cbL, mp.prKey)
   mapScalarJoinOpen(mapRecvScalarBoxKindIn(rd.idxArr, fnIx))
@@ -5967,29 +5972,21 @@ function mapRecvRead(sym: i32, nonNull: boolean, loc: Opnd) {
 
 // `RMapOp`: `size` is the receiver, then legacy's live entry count read (`mapSizeTail`).
 function mapOp(r: RMapOp) {
-  return match r.mpOp {
-    "size" => {
-      const m = nodeAt(r.mpAt)
-      if !(m is Member) || r.mpArgs.length != 1 {
-        return irLMiss("map size node")
-      }
-      if !mapLengthPlain(m, r.mpAt, lw.irAt) {
-        return irLMiss("map size route")
-      }
-      irLOpnd(r.mpArgs[0])
-      mapSizeTail(m.memObj, lw.irAt)
-    }
-    "has" | "set" | "delete" | "keys" => irLMiss("map op " + r.mpOp)
+  const m = nodeAt(r.mpAt)
+  if !(m is Member) || r.mpArgs.length != 1 {
+    return mapBuildFault("size node")
   }
+  irLOpnd(r.mpArgs[0])
+  return mapSizeTail(m.memObj, lw.irAt)
 }
 
 // `RMapIter`: legacy's keys or values writer, the receiver read before each of its steps, again as
 // the builder read it (`opndAgain`), or once into a local under `miOnce`. A Set's values are its keys.
 function mapIter(r: RMapIter) {
   const c = nodeAt(r.miAt)
-  if !(c is Call) || c.callFn < 0 { return irLMiss("map iter node") }
+  if !(c is Call) || c.callFn < 0 { return mapBuildFault("iter node") }
   const m = nodeAt(c.callFn)
-  if !(m is Member) { return irLMiss("map iter node") }
+  if !(m is Member) { return mapBuildFault("iter node") }
   const keys = !r.miVals || mapValuesAreKeys(m.memObj, lw.irAt)
   const q = if keys { mapKeysFrameOf(m.memObj, lw.irAt) } else { mapValsFrameOf(m.memObj, lw.irAt) }
   // A receiver no read repeats is evaluated once; each step reads it from a local.
@@ -6016,13 +6013,13 @@ function mapIter(r: RMapIter) {
 function mapEq(r: RMapEq) {
   const fnIx = lw.irAt
   const e = nodeAt(r.mqAt)
-  if !(e is BinExpr) { return irLMiss("map compare node") }
+  if !(e is BinExpr) { return mapBuildFault("compare node") }
   const p = scalarMapEqPlanOf(e, fnIx)
   const rd = nodeAt(unwrapParen(p.smRead))
-  if p.smArm != "read" || !(rd is Index) { return irLMiss("map compare plan") }
-  if r.mqSym >= 0 && userGlobalReadClass(r.mqSym, lwGlobalCtx) != "plain" {
-    return irLMiss("map compare of a global not read plainly")
+  if p.smArm != "read" || !(rd is Index) {
+    return mapBuildFault("compare plan")
   }
+  if !mapGlobalPlain(r.mqSym, "compare") { return 0 }
   const left = p.smRead == e.binLeft
   if !left { irLOpnd(r.mqOther) }
   mapProbeHead(rd.idxArr, r.mqSym, r.mqNonNull, r.mqLoc, r.mqKey)
@@ -6036,9 +6033,7 @@ function mapEq(r: RMapEq) {
 // `RMapHas`: the global, its recovery, the key and the op context, then legacy's probe and hit flag.
 function mapHas(r: RMapHas) {
   const fnIx = lw.irAt
-  if r.mhSym >= 0 && userGlobalReadClass(r.mhSym, lwGlobalCtx) != "plain" {
-    return irLMiss("map has of a global not read plainly")
-  }
+  if !mapGlobalPlain(r.mhSym, "has") { return 0 }
   const sh = mapRecvShapeOf(r.mhRecv, fnIx)
   mapRecvRead(r.mhSym, r.mhNonNull, r.mhLoc)
   mapRecvRefTail(r.mhRecv, fnIx)
@@ -6051,9 +6046,7 @@ function mapHas(r: RMapHas) {
 // entry's tombstone.
 function mapDelete(r: RMapDelete) {
   const fnIx = lw.irAt
-  if r.mdSym >= 0 && userGlobalReadClass(r.mdSym, lwGlobalCtx) != "plain" {
-    return irLMiss("map delete of a global not read plainly")
-  }
+  if !mapGlobalPlain(r.mdSym, "delete") { return 0 }
   const sh = mapRecvShapeOf(r.mdRecv, fnIx)
   mapRecvRead(r.mdSym, r.mdNonNull, r.mdLoc)
   mapRecvRefTail(r.mdRecv, fnIx)
@@ -6064,9 +6057,7 @@ function mapDelete(r: RMapDelete) {
 
 // `RMapClear`: the global, its recovery and the op context, then legacy's reset in place.
 function mapClear(r: RMapClear) {
-  if r.mcSym >= 0 && userGlobalReadClass(r.mcSym, lwGlobalCtx) != "plain" {
-    return irLMiss("map clear of a global not read plainly")
-  }
+  if !mapGlobalPlain(r.mcSym, "clear") { return 0 }
   mapRecvRead(r.mcSym, r.mcNonNull, r.mcLoc)
   mapRecvRefTail(r.mcRecv, lw.irAt)
   return mapClearTail(mapRecvShapeOf(r.mcRecv, lw.irAt))
@@ -6076,9 +6067,7 @@ function mapClear(r: RMapClear) {
 // store tail, as `emitMapSetV` writes them.
 function mapSet(r: RMapSet) {
   const fnIx = lw.irAt
-  if r.msSym >= 0 && userGlobalReadClass(r.msSym, lwGlobalCtx) != "plain" {
-    return irLMiss("map set of a global not read plainly")
-  }
+  if !mapGlobalPlain(r.msSym, "set") { return 0 }
   const sh = mapRecvShapeOf(r.msRecv, fnIx)
   // A global receiver staged below a short-circuit value is its read's temp, which must be
   // that global read at the store's recovery (`mapSetStageLeads`).
@@ -8467,9 +8456,7 @@ function coalOptMapField(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
   if !(rd is Index) { return irLMiss("coalesce optional map field plan") }
   const p = optMapFieldPlanOf(m.omProp, mapShapeOfExpr(rd.idxArr, fnIx))
   if p.ofLeaf == null { return irLMiss("coalesce optional map field plan") }
-  if mp.prSym >= 0 && userGlobalReadClass(mp.prSym, lwGlobalCtx) != "plain" {
-    return irLMiss("map read of a global not read plainly")
-  }
+  if !mapGlobalPlain(mp.prSym, "read") { return 0 }
   lwSeq = []
   mapProbeHead(rd.idxArr, mp.prSym, mp.prNonNull, n.cbL, mp.prKey)
   irLSettle(pending)
