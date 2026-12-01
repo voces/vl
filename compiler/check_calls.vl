@@ -11,8 +11,7 @@ import { BND_ARG, bndAt, bndCount } from "./check_iface"
 import { rowParamIsSlot, rowSlotBound } from "./check_row_param"
 import { decDigitsOf } from "./strutil"
 import { declTyOf, identTyOf } from "./check_nar_store"
-import { anyParamMentionsTyParam } from "./check_fn_lit_sites"
-import { ceHeldNote } from "./check_relate_core"
+import { heldListRetTy, rtpHeldUfcsTake, rtpHoldOpen } from "./check_rtp_hold"
 import {
   optCallLandWrapNote,
   optCallLandWraps,
@@ -151,6 +150,7 @@ import {
 import { crSubtreeMentions } from "./check_capture_walks"
 import {
   elabCallDeclNote,
+  elabCallDeclOf,
   elabCallDemandFn,
   elabCallNote,
   elabCalleeFnId,
@@ -216,7 +216,7 @@ import {
   optReadPartOf,
   optReadParts,
   pendRetCallNote,
-  rtpOpenCallIx,
+  rtpHeldRetOf,
   selfCallPendFn,
   selfCallPendIx,
   settleCell,
@@ -1749,11 +1749,7 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   if cfn is Ident {
     let rtpDecl = fnDeclIx[cfn.identName] ?? CSTR_NODECL
     if rtpDecl == CSTR_NODECL { rtpDecl = identFnAliasOf(n.callFn) }
-    const rtpBound: string[] = []
-    for b in bNames { rtpBound.push(b) }
-    if !explicitTa && !elabCapLive() {
-      rtpHoldOpen(rtpDecl, ft.fnRet, rtpBound, ix)
-    }
+    const rtpBound = if explicitTa { bNames } else { rtpHoldOpen(rtpDecl, ft.fnRet, bNames, ix) }
     if (
       !explicitTa
       && checkRetTyParamBound(rtpDecl, cfn.identName, ix, ft.fnRet, rtpBound)
@@ -2440,25 +2436,6 @@ function pinHeldAtCall(ix: i32, names: string[], tys: i32[]) {
   return 0
 }
 
-// The result type of call `ix` whose type `retTy` is a list of a type parameter the call held open:
-// the held list's own row, so the two settle at one element (D16782). Any other result is `retTy`.
-function heldListRetTy(ix: i32, retTy: i32): i32 {
-  if retTy < 0 || retTy >= T.tys.length { return retTy }
-  const rt = tyAt(retTy)
-  if !(rt is TyArray) || tyElemOpen(rt) { return retTy }
-  const el = tyAt(tyElemOf(rt))
-  if !(el is TyVar) { return retTy }
-  let k = 0
-  while k < ceHeldCall.length {
-    if ceHeldCall[k] == ix && ceHeldName[k] == el.tvName {
-      const held = tyAt(ceHeldRow[k])
-      if held is TyArray && tyElemOpen(held) { return ceHeldRow[k] }
-    }
-    k = k + 1
-  }
-  return retTy
-}
-
 // The record literals a set call's per-member judgment queued to be built (`judgeSetMemberFieldCalls`),
 // whose built storage the tag decision must agree with (`elabBuiltFieldTagged`).
 let setJudgedLits: {[i32]: boolean} = Map()
@@ -2541,6 +2518,12 @@ export function settleHeldPins() {
       el = if tyElemOpen(t) { linkedRowElem(row) } else { tyElemOf(t) }
     }
     const call = ceHeldCall[k]
+    // A list a held result's record, union arm or nullable carries that nothing pinned holds no
+    // element anyone reads, and takes `i32` as a record literal's field `[]` does (D5344).
+    if el < 0 && t is TyArray && tyElemOpen(t) && rtpHeldRetOf(call) >= 0 {
+      tyPinElem(t, TY_I32)
+      el = TY_I32
+    }
     if el >= 0 && !tyHasInferHole(el) && call >= 0 {
       const bound = callBindTyOf(call, ceHeldName[k])
       if bound < 0 {
@@ -2562,6 +2545,7 @@ export function settleHeldPins() {
     }
     k = k + 1
   }
+  for c in rtpHeldUfcsTake() { heldUnboundCalls.push(c) }
   for c in heldUnboundCalls {
     const cn = nodeAt(c)
     if cn is Call {
@@ -3218,6 +3202,8 @@ function elabUnboundCallNote(n: Call, ix: i32, hNames: string[], hTys: i32[]) {
   const cf = parenPeelIx(callFn)
   let d = if cf >= 0 && cf < P.nodes.length && nodeAt(cf) is Ident { identFnDeclOf(cf) } else { -1 }
   if d < 0 { d = elabCalleeFnId(callFn) }
+  // A method spelling's callee is the declaration the checker resolved for it (D18169).
+  if d < 0 { d = elabCallDeclOf(ix) }
   if d < 0 || d >= P.nodes.length { return 0 }
   const f = nodeAt(d)
   if !(f is FuncDecl) || f.fnTyParams.length == 0 { return 0 }
@@ -6321,41 +6307,5 @@ function settleReadNote(t: i32) {
 function noteOptCall(ix: i32, rt: i32, name: string) {
   noteOptCallRet(ix, rt, name)
   if elabCapLive() { optCallRetKeyNote(ix, elabCapKey, rt) }
-  return 0
-}
-
-// Holds open the type parameter a list result `retTy` of declaration `declIx` names when no
-// parameter names it and nothing in `bound` binds it, as an empty `[]`'s element is held, so the
-// uses of call `callIx`'s result decide it (DECISIONS.md, "No default type"; D18168). Delivered
-// into an open list, the call holds that list's row. The parameter joins `bound` when held.
-function rtpHoldOpen(declIx: i32, retTy: i32, bound: string[], callIx: i32) {
-  if (
-    declIx < 0
-    || declIx >= P.nodes.length
-    || retTy < 0
-    || retTy >= T.tys.length
-  ) {
-    return 0
-  }
-  const dn = nodeAt(declIx)
-  if !(dn is FuncDecl) { return 0 }
-  const r = tyAt(retTy)
-  const e = if r is TyArray { tyElemOf(r) } else { -1 }
-  const ev = if e >= 0 && e < T.tys.length { tyAt(e) } else { null }
-  if !(ev is TyVar) { return 0 }
-  const one: string[] = [ev.tvName]
-  if (
-    !strListHas(dn.fnTyParams, ev.tvName)
-    || strListHas(bound, ev.tvName)
-    || anyParamMentionsTyParam(dn.fnParams, one)
-  ) {
-    return 0
-  }
-  const dst = callDstTyOf(callIx)
-  const dt = if dst >= 0 && dst < T.tys.length { tyAt(dst) } else { null }
-  const row = if dt is TyArray && tyElemOpen(dt) { dst } else { mkArrayTy(TY_OPEN) }
-  ceHeldNote(callIx, ev.tvName, row)
-  if !i32ListHas(rtpOpenCallIx, callIx) { rtpOpenCallIx.push(callIx) }
-  bound.push(ev.tvName)
   return 0
 }

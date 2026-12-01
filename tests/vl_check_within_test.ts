@@ -240,7 +240,7 @@ const WRAP_MID = 'import { wrap } from "./lib"\nexport function m(): i32 { retur
 
 // Mask bits, as `WI_NO_*` in `compiler/driver.vl` numbers them.
 const NO_ENTRY = 1, NO_DEMAND = 2, NO_WRITER = 8, NO_AMBIENT = 16, NO_RENDER = 128;
-const NO_ADOPTED = 256, NO_DIAG_NAMES = 4096, NO_OUTSIDE = 8192, NO_INERT_OUT = 16384;
+const NO_ADOPTED = 256, NO_DIAG_NAMES = 4096, NO_INERT_OUT = 16384;
 const NO_LIT_ORDER = 32768, NO_ARENA = 64, NO_ASKS = 32;
 const LOOSE_ARGS = 65536, LOOSE_GETTER = 131072, LOOSE_SETTLED = 262144, LOOSE_CALLS = 524288;
 
@@ -251,8 +251,9 @@ const BUILT_LIB = (body: string) =>
   "  print(xj.f ?? 0)\n  print([kk][0].f)\n}\n";
 const BUILT_MAIN = 'import { jj } from "./lib"\ntype II = { f: i32 }\njj()\n';
 
-// The fresh guard, the asks guard and the outside guard's undo halves have no mask witness: no
-// graph found shows a served answer that differs once they are dropped, so they are defensive.
+// The fresh guard, the asks guard and the outside guard (its two undo reasons; its repeat-refusal
+// reason went with the Set/map union refusal, D2673) have no mask witness: no graph found shows a
+// served answer that differs once they are dropped, so they are defensive.
 // The ambient guard's arena half is witnessed only beside a dropped literal filter.
 // The twin, called-generic and narrowed ambient keys carry must-serve and must-decline controls.
 const CASES: Case[] = [
@@ -954,17 +955,6 @@ const CASES: Case[] = [
     },
     target: "mid.vl",
     want: "served",
-  },
-  {
-    name: "a refusal G repeats, reported once from outside G, declines the target",
-    graph: {
-      "main.vl": 'import { z } from "./a"\nimport { g } from "./mid"\nprint(z + g())\n',
-      "a.vl": "type U = Set<string> | {[string]: boolean}\nexport const z = 1\n",
-      "mid.vl": "type U = Set<string> | {[string]: boolean}\nexport function g(): i32 { return 1 }\n",
-    },
-    target: "mid.vl",
-    want: "dirty",
-    mask: NO_OUTSIDE,
   },
   {
     name: "an adoption an outside error undoes declines the target",

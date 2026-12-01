@@ -320,6 +320,22 @@ pinning) that move into the builder. Done this way, I3's oracle (CENSUS, #11165)
 Each stage proves on its own: identity where it claims identity (B0, B2), and the corpus
 `regress.vl` (0 runs → not-runs) and the capability probes everywhere.
 
+### §7 addendum: what (b) does with `monoRecheckDepth` (coordinator asked, 2026-12-01)
+
+The review (§4.2) lists `monoRecheckDepth` as mono's clone re-check and deletes it with I2; §8 here
+says (b) keeps `monoRecheck`. The tree settles it: `monoRecheckDepth` (`check_list_union.vl:345`) is
+the depth of the pinned per-instance re-check, `monoRecheckBegin`/`monoRecheckEnd`. That re-check
+has two callers, the elaboration's once per instance key (`emit_elab.vl:4734`) and the checker's
+instance check of a generic call (`check_assignable.vl:1100`). `emit_mono.vl` never reads the depth
+or calls the re-check, so the review's attribution is wrong. Its 46 readers, all in `check_*.vl`,
+stop a check-time arena rewrite from running under a body every instance shares.
+
+(b) keeps it through B3. B2 and B3 read the elaboration's per-instance records, which that re-check
+writes. B3 deletes mono's shared clone path, not the re-check. The instances still share one body,
+so the 46 guards stay true. The `type-producer:monoRecheck` row (51) does not fall under (b). If it
+is to fall, it falls with a change that keys those guards by the elaboration's instance
+(`elabCapKey`) instead of a depth. That is not (b)'s, and is not scheduled.
+
 ## 8. Acceptance
 
 - **Must run with the oracle's output (B1):** the 31 acceptance programs in
@@ -335,7 +351,7 @@ Each stage proves on its own: identity where it claims identity (B0, B2), and th
   body (`(x & 0x7FFFFFFF) >>> 33` in `h<T>`, at `T = i32`) must refuse as the `x: i32` spelling
   does (coordinator ruling 2026-11-30; COV-CALL's F11 row). The demand at the instantiation owns
   that refusal (an `OP_SHIFTFIT` row each pin judges), not the IR build; the per-instance re-check
-  (`monoRecheck`, which (b) keeps) cannot, because it rolls its diagnostics back.
+  (`monoRecheck`, which (b) keeps: §7 addendum) cannot, because it rolls its diagnostics back.
 - **I3's, marked I3, not B1's:**
   - D18062, D18098 and D18098a;
   - CENSUS's `maker-row-per-call.matrix.vl`: the `one_instance` cell flips with the two-instance
