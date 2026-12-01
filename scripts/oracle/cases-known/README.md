@@ -55,11 +55,11 @@ The coordinator's tiers are done (builtin methods and parser gaps; the language 
 `std:array`, `std:str`, `std:math`, `std:buffer`, `std:fmt`, `std:json`, `std:utf8`, `std:utf16`
 and `std:bytes` read off their source; multi-file cases with per-module checker facts; the last
 parser and type-form gaps; then the filed DISAGREEs and the in-scope SKIP buckets).
-`oracle.ts cases` over the 8,531 `@run` cases in tests/cases, 2026-12-01:
+`oracle.ts cases` over the 8,536 `@run` cases in tests/cases, 2026-12-01:
 
 | population | cases | what moving it would need |
 |---|---|---|
-| AGREE | 8,299 | — |
+| AGREE | 8,304 | — |
 | DISAGREE, filed | 1 | the oracle-side family above: a function's returns joined at the instance |
 | UNSOUND | 0 | — |
 | SKIP, out of scope by ruling | 184 | nothing: user intrinsics 114, `std:simd` 36, `flat` 26, atomics 6, `std:atomic` 2 |
