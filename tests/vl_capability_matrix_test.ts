@@ -584,3 +584,31 @@ Deno.test({
     }
   },
 });
+
+// A `--vl` that names no host must stop the matrix before it grades a cell: run through
+// `timeout`, a missing host refused every cell at check and read as a BLIND TEMPLATE.
+Deno.test({
+  name: "capability-matrix: a missing host fails loudly before any cell is graded",
+  ignore: !ENABLED,
+  fn: async () => {
+    const missing = `${ROOT}/no-such-dir/vl`;
+    const { code, stdout } = await new Deno.Command(VL, {
+      args: [
+        "run",
+        await builtScript(MATRIX, { cwd: ROOT }),
+        "--",
+        `${TEMPLATES}/lk-null-first-join-f64.matrix.vl`,
+        "--vl",
+        missing,
+      ],
+      cwd: ROOT,
+      stdout: "piped",
+      stderr: "piped",
+      env: nativeEnv({ NO_COLOR: "1" }),
+    }).output();
+    const out = new TextDecoder().decode(stdout);
+    if (code !== 2 || !out.includes(`no host at ${missing}`) || out.includes("BLIND TEMPLATE")) {
+      throw new Error(`want exit 2 naming the missing host, got ${code}:\n${out}`);
+    }
+  },
+});
