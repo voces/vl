@@ -2594,6 +2594,13 @@ fn instantiate_compiler(
     let linker = Linker::new(engine);
     let inst = from_compiler(linker.instantiate(&mut store, module))?;
     check_seed_abi(&mut store, &inst, source)?;
+    // `$VL_TEST_COMPILER_TRAP=1`: the compiler traps at the first record type it collects (tests
+    // only), so a test can read a compiler trap's report. A seed without the export ignores it.
+    if std::env::var("VL_TEST_COMPILER_TRAP").is_ok_and(|v| v == "1") {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setTestCompilerTrap") {
+            set.call(&mut store, 1)?;
+        }
+    }
     Ok((store, inst))
 }
 
@@ -4701,13 +4708,6 @@ fn compile_vl_instance(
     if let Ok(k) = std::env::var("VL_TEST_CLAIM_REFUSAL") {
         if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setTestClaimRefusal") {
             set.call(&mut store, k.parse().unwrap_or(0))?;
-        }
-    }
-    // `$VL_TEST_COMPILER_TRAP=1`: the compiler traps at the first record type it collects (tests
-    // only), so a test can read a compiler trap's report. A seed without the export ignores it.
-    if std::env::var("VL_TEST_COMPILER_TRAP").is_ok_and(|v| v == "1") {
-        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setTestCompilerTrap") {
-            set.call(&mut store, 1)?;
         }
     }
     // `$VL_IR_GRAPH=1`: each claimed function banks its IR def-use as shadow rows, which

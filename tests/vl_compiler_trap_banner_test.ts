@@ -206,7 +206,7 @@ Deno.test({
           );
         }
         // A seed with no `trapSiteBuild` names no declaration rather than failing the report.
-        if (/while compiling/.test(r.err)) {
+        if (/^ +while compiling /m.test(r.err)) {
           throw new Error(
             `vl ${cmd[0]}: a seed with no trap site named one\n${r.err}`,
           );
@@ -479,7 +479,7 @@ Deno.test({
         "--compiler",
         COMPILER,
       ]);
-      if (ok.code !== 0 || /while compiling/.test(ok.err)) {
+      if (ok.code !== 0 || /^ +while compiling /m.test(ok.err)) {
         throw new Error(`unarmed, #11280's program should build\n${ok.err}`);
       }
     });
