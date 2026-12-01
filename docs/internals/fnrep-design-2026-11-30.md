@@ -557,3 +557,7 @@ each named in that PR.
 
 R3 (delete the late decision) and R4 (delete the check's storage decision) follow R2d, as the
 review orders them. §2's last column names which deciders each deletes.
+
+R3's acceptance includes [D18160](inventory/D18160.md)'s witness, a compiler fault the late
+decision causes: an instance keyed under one storage decision for a set the program ends with
+another (coordinator ruling, 2026-12-01). It must run and print `11` once R3 deletes that decision.
