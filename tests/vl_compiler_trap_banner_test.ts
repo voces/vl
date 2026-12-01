@@ -38,12 +38,14 @@
 //
 // @test-timing native
 
-import { COMPILER, ROOT, VL, exists } from "./support/tree.ts";
+import { COMPILER, exists, ROOT, VL } from "./support/tree.ts";
 
 const GATED = Deno.env.get("SELFHOST_NATIVE_ALIGN") === "1";
 const ENABLED = GATED && exists(VL) && exists(COMPILER);
 if (GATED && !ENABLED) {
-  console.warn("[vl-compiler-trap-banner] skipped — missing vl binary or seed wasm.");
+  console.warn(
+    "[vl-compiler-trap-banner] skipped — missing vl binary or seed wasm.",
+  );
 }
 
 /** The exit code `report` uses for a crash inside the compiler (sysexits EX_SOFTWARE). */
@@ -83,12 +85,15 @@ const USER_FINE = `print(1)\n`;
 
 type Res = { code: number; out: string; err: string };
 
-const vl = async (args: string[]): Promise<Res> => {
+const vl = async (
+  args: string[],
+  env: Record<string, string> = {},
+): Promise<Res> => {
   const { code, stdout, stderr } = await new Deno.Command(VL, {
     args,
     stdout: "piped",
     stderr: "piped",
-    env: { RUST_BACKTRACE: "0", NO_COLOR: "1", VL_STD: `${ROOT}/std` },
+    env: { RUST_BACKTRACE: "0", NO_COLOR: "1", VL_STD: `${ROOT}/std`, ...env },
   }).output();
   return {
     code,
@@ -108,11 +113,22 @@ const withDir = async (fn: (dir: string) => Promise<void>): Promise<void> => {
 };
 
 /** Compile `src` with the REAL seed and return the path to the module. */
-const buildFixture = async (dir: string, name: string, src: string): Promise<string> => {
+const buildFixture = async (
+  dir: string,
+  name: string,
+  src: string,
+): Promise<string> => {
   const srcPath = `${dir}/${name}.vl`;
   const outPath = `${dir}/${name}.wasm`;
   await Deno.writeTextFile(srcPath, src);
-  const built = await vl(["build", srcPath, "-o", outPath, "--compiler", COMPILER]);
+  const built = await vl([
+    "build",
+    srcPath,
+    "-o",
+    outPath,
+    "--compiler",
+    COMPILER,
+  ]);
   if (built.code !== 0 || !exists(outPath)) {
     throw new Error(
       `could not build the ${name} fixture with the real seed (rc ${built.code}) — the ` +
@@ -123,7 +139,8 @@ const buildFixture = async (dir: string, name: string, src: string): Promise<str
   return outPath;
 };
 
-const banner = (r: Res): string[] => r.err.split("\n").filter((l) => l.includes(BANNER));
+const banner = (r: Res): string[] =>
+  r.err.split("\n").filter((l) => l.includes(BANNER));
 
 Deno.test({
   name:
@@ -131,42 +148,68 @@ Deno.test({
   ignore: !ENABLED,
   fn: async () => {
     await withDir(async (dir) => {
-      const seed = await buildFixture(dir, "seed_compile_trap", SEED_TRAPS_IN_COMPILE);
+      const seed = await buildFixture(
+        dir,
+        "seed_compile_trap",
+        SEED_TRAPS_IN_COMPILE,
+      );
       const prog = `${dir}/probe.vl`;
       await Deno.writeTextFile(prog, USER_FINE);
 
-      for (const cmd of [["run", prog], ["build", prog, "-o", `${dir}/probe.wasm`]]) {
+      for (
+        const cmd of [["run", prog], ["build", prog, "-o", `${dir}/probe.wasm`]]
+      ) {
         const r = await vl([...cmd, "--compiler", seed]);
         if (r.code !== EXIT_COMPILER_BUG) {
           throw new Error(
-            `vl ${cmd[0]}: want exit ${EXIT_COMPILER_BUG} when the compiler traps, got ${r.code}\n${r.err}`,
+            `vl ${
+              cmd[0]
+            }: want exit ${EXIT_COMPILER_BUG} when the compiler traps, got ${r.code}\n${r.err}`,
           );
         }
         const lines = banner(r);
         if (lines.length !== 1) {
           throw new Error(
-            `vl ${cmd[0]}: want exactly one banner line, got ${lines.length}\n${r.err}`,
+            `vl ${
+              cmd[0]
+            }: want exactly one banner line, got ${lines.length}\n${r.err}`,
           );
         }
         // The banner has to be readable as "not your fault" AND name the file, or
         // it does not do the one job it exists for.
         if (!lines[0].includes(prog)) {
-          throw new Error(`vl ${cmd[0]}: the banner does not name the source file\n${lines[0]}`);
+          throw new Error(
+            `vl ${cmd[0]}: the banner does not name the source file\n${
+              lines[0]
+            }`,
+          );
         }
         if (!/bug in vl, not in your program/.test(r.err)) {
-          throw new Error(`vl ${cmd[0]}: the banner does not say whose bug it is\n${r.err}`);
+          throw new Error(
+            `vl ${cmd[0]}: the banner does not say whose bug it is\n${r.err}`,
+          );
         }
         // The seed's size is what identifies WHICH compiler crashed in a report
         // from a checkout we cannot see, so it must be the real number.
         const size = Deno.statSync(seed).size;
         if (!r.err.includes(`seed ${size} bytes`)) {
           throw new Error(
-            `vl ${cmd[0]}: the banner should carry the resolved seed's size (${size})\n${r.err}`,
+            `vl ${
+              cmd[0]
+            }: the banner should carry the resolved seed's size (${size})\n${r.err}`,
           );
         }
         // …and the underlying failure must still be printed, unchanged, below it.
         if (!/wasm trap: out of bounds array access/.test(r.err)) {
-          throw new Error(`vl ${cmd[0]}: the original error was swallowed\n${r.err}`);
+          throw new Error(
+            `vl ${cmd[0]}: the original error was swallowed\n${r.err}`,
+          );
+        }
+        // A seed with no `trapSiteBuild` names no declaration rather than failing the report.
+        if (/^ +while compiling /m.test(r.err)) {
+          throw new Error(
+            `vl ${cmd[0]}: a seed with no trap site named one\n${r.err}`,
+          );
         }
       }
     });
@@ -179,7 +222,11 @@ Deno.test({
   ignore: !ENABLED,
   fn: async () => {
     await withDir(async (dir) => {
-      const seed = await buildFixture(dir, "seed_start_trap", SEED_TRAPS_AT_START);
+      const seed = await buildFixture(
+        dir,
+        "seed_start_trap",
+        SEED_TRAPS_AT_START,
+      );
       const prog = `${dir}/probe.vl`;
       await Deno.writeTextFile(prog, USER_FINE);
 
@@ -187,11 +234,15 @@ Deno.test({
         const r = await vl([...cmd, "--compiler", seed]);
         if (r.code !== EXIT_COMPILER_BUG) {
           throw new Error(
-            `vl ${cmd[0]}: want exit ${EXIT_COMPILER_BUG} when the seed traps, got ${r.code}\n${r.err}`,
+            `vl ${
+              cmd[0]
+            }: want exit ${EXIT_COMPILER_BUG} when the seed traps, got ${r.code}\n${r.err}`,
           );
         }
         if (banner(r).length !== 1) {
-          throw new Error(`vl ${cmd[0]}: want exactly one banner line\n${r.err}`);
+          throw new Error(
+            `vl ${cmd[0]}: want exactly one banner line\n${r.err}`,
+          );
         }
       }
     });
@@ -208,7 +259,9 @@ Deno.test({
       await Deno.writeTextFile(prog, USER_TRAPS);
       const r = await vl(["run", prog, "--compiler", COMPILER]);
       if (r.code !== 1) {
-        throw new Error(`want exit 1 for a program's own trap, got ${r.code}\n${r.err}`);
+        throw new Error(
+          `want exit 1 for a program's own trap, got ${r.code}\n${r.err}`,
+        );
       }
       if (banner(r).length !== 0) {
         throw new Error(
@@ -223,8 +276,12 @@ Deno.test({
       if (!/wasm trap: out of bounds array access/.test(r.err)) {
         throw new Error(`the trap cause changed\n${r.err}`);
       }
-      if (!/\nnote: an index outside the bounds of an array\.\n?$/.test(r.err)) {
-        throw new Error(`the trailing VL-level note changed\n${JSON.stringify(r.err)}`);
+      if (
+        !/\nnote: an index outside the bounds of an array\.\n?$/.test(r.err)
+      ) {
+        throw new Error(
+          `the trailing VL-level note changed\n${JSON.stringify(r.err)}`,
+        );
       }
     });
   },
@@ -243,7 +300,8 @@ Deno.test({
 // a declared function must still name the function — a change that named the start
 // frame by renumbering the others would pass the first assertion alone.
 Deno.test({
-  name: "vl-compiler-trap-banner: a frame carries @file:line, each module naming ITS own file",
+  name:
+    "vl-compiler-trap-banner: a frame carries @file:line, each module naming ITS own file",
   ignore: !ENABLED,
   fn: async () => {
     await withDir(async (dir) => {
@@ -272,12 +330,16 @@ Deno.test({
 });
 
 Deno.test({
-  name: "vl-compiler-trap-banner: a TOP-LEVEL trap names __start__, not a wasm index",
+  name:
+    "vl-compiler-trap-banner: a TOP-LEVEL trap names __start__, not a wasm index",
   ignore: !ENABLED,
   fn: async () => {
     await withDir(async (dir) => {
       const prog = `${dir}/probe.vl`;
-      await Deno.writeTextFile(prog, "const a: i32[] = [1, 2, 3]\nprint(a[7])\n");
+      await Deno.writeTextFile(
+        prog,
+        "const a: i32[] = [1, 2, 3]\nprint(a[7])\n",
+      );
       const r = await vl(["run", prog]);
       if (/<wasm function \d+>/.test(r.err)) {
         throw new Error(`a frame is still an anonymous index\n${r.err}`);
@@ -290,7 +352,8 @@ Deno.test({
 });
 
 Deno.test({
-  name: "vl-compiler-trap-banner: a trap inside a declared function still names the function",
+  name:
+    "vl-compiler-trap-banner: a trap inside a declared function still names the function",
   ignore: !ENABLED,
   fn: async () => {
     await withDir(async (dir) => {
@@ -305,7 +368,9 @@ Deno.test({
         throw new Error(`a frame is still an anonymous index\n${r.err}`);
       }
       if (!/vl!boom/.test(r.err) || !/vl!__start__/.test(r.err)) {
-        throw new Error(`want both frames named (boom, then __start__)\n${r.err}`);
+        throw new Error(
+          `want both frames named (boom, then __start__)\n${r.err}`,
+        );
       }
     });
   },
@@ -324,10 +389,14 @@ Deno.test({
       // control that proves attribution is not "anything that came back unhappy".
       const r = await vl(["run", prog, "--compiler", COMPILER]);
       if (r.code !== 1) {
-        throw new Error(`want exit 1 for a parse error, got ${r.code}\n${r.err}`);
+        throw new Error(
+          `want exit 1 for a parse error, got ${r.code}\n${r.err}`,
+        );
       }
       if (banner(r).length !== 0) {
-        throw new Error(`a parse error must not print the compiler-bug banner\n${r.err}`);
+        throw new Error(
+          `a parse error must not print the compiler-bug banner\n${r.err}`,
+        );
       }
       if (!/parse error/.test(r.err)) {
         throw new Error(`the diagnostic rendering changed\n${r.err}`);
@@ -337,7 +406,8 @@ Deno.test({
 });
 
 Deno.test({
-  name: "vl-compiler-trap-banner: a trapping TEST is the program's failure, not the compiler's",
+  name:
+    "vl-compiler-trap-banner: a trapping TEST is the program's failure, not the compiler's",
   ignore: !ENABLED,
   fn: async () => {
     // `vl test` runs user modules inside the same process that drives the
@@ -349,15 +419,102 @@ Deno.test({
       COMPILER,
     ]);
     if (r.code !== 1) {
-      throw new Error(`want exit 1 from a file with failing tests, got ${r.code}\n${r.err}`);
+      throw new Error(
+        `want exit 1 from a file with failing tests, got ${r.code}\n${r.err}`,
+      );
     }
     if (banner(r).length !== 0) {
-      throw new Error(`a trapping test must not be blamed on the compiler\n${r.err}${r.out}`);
+      throw new Error(
+        `a trapping test must not be blamed on the compiler\n${r.err}${r.out}`,
+      );
     }
     // The runner's report is a stderr stream (CMD_PRINT_ERR), so the failing
     // test's own trap text has to arrive there, beside where a banner would be.
     if (!/FAIL traps on an out-of-bounds index/.test(r.err)) {
       throw new Error(`the runner report changed\n${r.err}`);
     }
+  },
+});
+
+// A COMPILER TRAP NAMES THE DECLARATION IT WAS ON (#11282). Frames from a seed built without
+// names are `<wasm function N>`, so on a large program the banner's `file:line (name)` line is the
+// only way to a repro. The program is #11280's, whose real trap (fixed by #11306) was in `collectS`
+// on `Node`; `$VL_TEST_COMPILER_TRAP=1` plants a trap at that same place, so the pin outlives the fix.
+const ISSUE_11280 =
+  'type State = "a" | "b"\ntype Node = { state: State, kids: Node[] }\n';
+const TRAP_ON = { VL_TEST_COMPILER_TRAP: "1" };
+
+Deno.test({
+  name:
+    "vl-compiler-trap-banner: a compiler trap names the declaration being compiled",
+  ignore: !ENABLED,
+  fn: async () => {
+    await withDir(async (dir) => {
+      const prog = `${dir}/probe.vl`;
+      await Deno.writeTextFile(prog, ISSUE_11280);
+      const want = `while compiling ${prog}:2 (Node)`;
+      for (
+        const cmd of [
+          ["build", prog, "-o", `${dir}/probe.wasm`],
+          ["run", prog],
+          ["check", "--codegen", prog],
+        ]
+      ) {
+        const r = await vl([...cmd, "--compiler", COMPILER], TRAP_ON);
+        if (r.code !== EXIT_COMPILER_BUG || banner(r).length !== 1) {
+          throw new Error(
+            `vl ${cmd[0]}: want the compiler-bug banner and exit 70\n${r.err}`,
+          );
+        }
+        if (!r.err.includes(want)) {
+          throw new Error(`vl ${cmd[0]}: want \`${want}\`\n${r.err}`);
+        }
+      }
+      // The control: unarmed, the same program builds.
+      const ok = await vl([
+        "build",
+        prog,
+        "-o",
+        `${dir}/probe.wasm`,
+        "--compiler",
+        COMPILER,
+      ]);
+      if (ok.code !== 0 || /^ +while compiling /m.test(ok.err)) {
+        throw new Error(`unarmed, #11280's program should build\n${ok.err}`);
+      }
+    });
+  },
+});
+
+Deno.test({
+  name:
+    "vl-compiler-trap-banner: a trap in an imported module names that module's file",
+  ignore: !ENABLED,
+  fn: async () => {
+    await withDir(async (dir) => {
+      await Deno.writeTextFile(
+        `${dir}/shapes.vl`,
+        "export " + ISSUE_11280.replace("\ntype", "\nexport type"),
+      );
+      const main = `${dir}/main.vl`;
+      await Deno.writeTextFile(
+        main,
+        'import { Node } from "./shapes"\nconst n: Node[] = []\nprint(n.length)\n',
+      );
+      const r = await vl([
+        "build",
+        main,
+        "-o",
+        `${dir}/main.wasm`,
+        "--compiler",
+        COMPILER,
+      ], TRAP_ON);
+      if (
+        r.code !== EXIT_COMPILER_BUG ||
+        !r.err.includes("while compiling shapes.vl:2 (Node)")
+      ) {
+        throw new Error(`want the trap placed at shapes.vl:2 (Node)\n${r.err}`);
+      }
+    });
   },
 });

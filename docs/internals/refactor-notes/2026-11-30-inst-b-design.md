@@ -138,6 +138,85 @@ an IR difference between the clone build and the template build of the same inst
   header gets its own row, computed by walking the shared body under the header's frame. The pass
   that computes them runs per `fnStmts` entry, not once per body node; B1 checks this.
 
+### §4 addendum: the re-check write census (B1 item 3, 2026-12-01)
+
+**The mechanism.** The elaboration re-checks the template declaration once per instance key
+(`monoRecheckBegin`). `checkRollback(em, RB_ALL)` puts back the constraint, hole, infer, lint and
+diagnostic rows and the declared node banks, so any other node-keyed side column a re-check writes
+stays on the template's node. Whichever instance wrote last (or first) wins.
+
+**The census.** It is measured, not grepped. A scratch seed fingerprints every top-level
+int, bool and string array or map: 3,486 tables in 189 modules. It takes a fingerprint at both
+re-check sites (the elaboration's, and `check_assignable`'s instance check), before each re-check
+and after its rollback, and flushes at every IR prebuild, so there is no blind tail. The failing
+control is `callNever` on `functions/never-function-value.vl`, marked inside a re-check at the
+template's `f()`. Over the 2,060-program instance corpus, 337 tables survive a re-check's rollback.
+Reading every one gives 287 by design (instance-keyed banks, type-keyed memos, journals and arena
+growth), 22 leaks and 28 unsure. Of the 22 leaks, the 19 below are rolled back in stage 1,
+`cbExpRetGuess` is fixed apart (D18142), and `nodeTyIx` and `callNever` go to stage 2. The
+write-site log moved `nodeTyIx` from unsure to leak.
+
+**Stage 1: rolled back** (`checkRollback` under `RB_NODE_BANKS`, bounded by `CheckMark.nodes` so
+the nodes a re-check minted keep what it wrote). The tables are `ufcsSiteTo`,
+`isVarTyIx`, `isPatTyIx`, `asgStoreTys`, `ifNoValueAt`, `ifValTyAt`, `discardValTyAt`, `callDstTy`,
+`nodeAtomSrcHeld`, `asMissNull`, `elabCallDecl`, `fnLetReadTy`, `joinHead` (with the `join*` rows it
+heads), `optCallRetTy` and `optCallRetName` (`callNever` excepted, below). Each goes through the
+undo log under its own `UM_` code, logged only while a mono re-check is live. This moves 0 outputs
+in the 2,060. One program outside them moves from invalid wasm to a loud refusal: an optional call
+`p?.f()` in a generic.
+
+**Stage 2's entry list.** Readers take (node, key) through one seam. In order:
+
+- First, `optCallRetTy` / `optCallRetName`: the optional-call desugar reads the (call, key) row
+  (D18181, clause 1 before stage 1). It is the first item through the seam: `optCallRetByKey`
+  banks each instance's result by (call, key) and `tyAtIn` (inst_ty.vl) answers it before the
+  frame. D18181 closed on its two live instances, in both call orders and both settle orders. The
+  `o(null)` instance is D18183, a `never`-result optional call outside INST. Then D18161: a
+  maker's escaping lambda keyed by (producing maker instance × its bindings). Parked: the keying
+  is built (branch `cov-call-d18161`), but the check side it stands on moves 20 programs from
+  runs to not-runs (D18161 §Parked).
+
+- `nodeTyIx`'s regrow stamp. Parked (D18180 §Parked). With every `nodeTySetGrow` inside a
+  re-check logged and banked per instance (branch `cov-call-d18180`), the frame reads all find
+  their instance's stamp, but the readers that need it read the template node with no frame.
+- `callNever`. A hole instance's re-check marks its template call never, and mono's clone carry
+  (`callMarksCarry`) copies the template's mark onto the clone. Rolling it back moves
+  `closures/dead-field-call-returned-results.vl` from runs to not-runs. The carry needs the
+  instance's own mark.
+- The tables no re-check writes in any of the 2,060 programs, each labelled by what was run
+  (coordinator ruling 2026-12-01). "Instance-safe" names a two-instance cell that ran in both
+  call orders; "unwitnessed" means read-only, no cell built or none that reaches the table.
+  - `narrowedFromTyIx` / `narrowedArmTyIx`: already per-instance via `elabCapNarrowNote` /
+    `elabNarrowedFromAt`. D18132 is an `is`-arm binder gap outside the seam, COV-UNION's.
+  - `ulTaken`: instance-safe (witness:
+    `tests/cases/generics/list-literal-union-destination-per-instance{,-reversed}.vl`, both
+    orders; a scratch probe counts 3 deliveries into the table).
+  - `listRetagAt` / `listRetagN`: instance-safe (witness:
+    `tests/cases/generics/readonly-list-widen-retag-per-instance{,-reversed}.vl`, both orders;
+    one node, two rows).
+  - `widenRetagAt`: not instance-safe. One node holds both instances' rows and a scalar box traps
+    (D18185, clause 1).
+  - `mapRetagAt`: unwitnessed.
+  - `nodeRepTyIx`: already per-instance via `elabCapRep` / `elabNodeReps`, read by `nodeRepTyAt`
+    for an open stamp (read-only, no cell built).
+  - `nodeCtxTyIx`: unwitnessed (written only for synthesized nodes).
+  - `recCopyTyIx` / `recCopyFrom`, `listCopyTyIx`: refused by contract (witness: `g<T>`
+    delivering `{a: T}` into `{a: f64}`, and `T[]` into `f64[]`, at T = i32 and T = f64: "a record
+    is shared, not copied", "a container never widens implicitly").
+  - `mapUnboxTyIx`: unwitnessed. A generic union-of-maps cell runs in both orders but reaches the
+    table zero times.
+  - `fnCloCoerceTyIx`, `monoCloCoerceFe`, `fnTagHeldRep`: unwitnessed, read-only. They sit beside
+    the function-storage freeze, so any fix there takes the coordinator's ruling first.
+  - The object-literal layout inputs (`olTagFieldTy`, `sLitMintRow` / `sLitMintFn`, `sLitIdRow`,
+    `rsRecRow`): unwitnessed. `sLitMintFn` records the instance that mints a row.
+  - `builtAtKey`, `callBuiltRow`, `recCovRep`: unwitnessed. `builtAtKey` is keyed by the delivered
+    key, and `callBuiltRow` collapses to -2 where two calls differ.
+
+**Still unsure.** Each needs a verdict before stage 2 starts: the `fnTagCall*` family and
+`fnTagArms`, `arrLitWantAt`, `joinWantAt`, `recPend*`, `recOwnSrc*`, `copySafeAsked*`,
+`memberCallRung`, `efLeaf`, `efSteps`, `nolTaken`, `cexWideFloatOk`, `joinByWant`, `wsBodyErr`,
+`isListArmNodes`, `isFnArmNodes` and `tpIfOkAt`.
+
 ## 5. COV-START's other constraints
 
 1. **One `fnStmts` slot per instance:** adopted. `preKept`, `preDecl`, `preFrames`, the decline

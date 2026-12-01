@@ -11,7 +11,11 @@ import { BND_ARG, bndAt, bndCount } from "./check_iface"
 import { rowParamIsSlot, rowSlotBound } from "./check_row_param"
 import { decDigitsOf } from "./strutil"
 import { declTyOf, identTyOf } from "./check_nar_store"
-import { optCallLandWrapNote, optCallLandWraps } from "./check_call_resolve"
+import {
+  optCallLandWrapNote,
+  optCallLandWraps,
+  optCallRetKeyNote,
+} from "./check_call_resolve"
 import {
   ArrayLit,
   AsExpr,
@@ -148,6 +152,7 @@ import {
   elabCallDemandFn,
   elabCallNote,
   elabCalleeFnId,
+  elabCapKey,
   elabCapLive,
   elabCapOn,
   elabCapTy,
@@ -208,6 +213,8 @@ import {
   pendRetCallNote,
   selfCallPendFn,
   selfCallPendIx,
+  settleCell,
+  settleCellSet,
 } from "./check_core_state"
 import {
   rcwBdCall,
@@ -1600,6 +1607,13 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
         selfCallPendFn.push(cd)
       }
     }
+  }
+  if (
+    settleCell.fnIx >= 0
+    && cfn is Ident
+    && identFnDeclOf(n.callFn) == settleCell.fnIx
+  ) {
+    settleReadNote(retTy)
   }
   const params = ft.fnParamTypes
   // Defaults are direct-call-site sugar: a call naming a declared function may omit
@@ -5438,15 +5452,15 @@ function checkOptCallNodeGo(n: Call, ix: i32, cfn: OptMember): i32 {
   }
   omGuardSet(ix, rt)
   if rt == TY_VOID {
-    noteOptCallRet(ix, rt, "")
+    noteOptCall(ix, rt, "")
     return TY_VOID
   }
   if wasNullable {
     const ort = mkNullableTy(rt)
-    noteOptCallRet(ix, rt, valueUnionRetName(ort))
+    noteOptCall(ix, rt, valueUnionRetName(ort))
     return ort
   }
-  noteOptCallRet(ix, rt, "")
+  noteOptCall(ix, rt, "")
   return rt
 }
 
@@ -6304,4 +6318,24 @@ function argsCarrySet(args: i32[]): boolean {
     if fnTagMembers(fnTagSetOfTy(nodeTyIxOf(a))).length > 1 { return true }
   }
   return false
+}
+
+// Notes that a call of the declaration being settled read return `t` this round.
+function settleReadNote(t: i32) {
+  const r = settleCell.read
+  if r == -3 { return 0 }
+  if r == -1 {
+    settleCellSet({ fnIx: settleCell.fnIx, read: t })
+  } else if r != t && (t < 0 || r < 0 || !tySame(r, t)) {
+    settleCellSet({ fnIx: settleCell.fnIx, read: -3 })
+  }
+  return 0
+}
+
+// Records optional call `ix`'s guarded return `rt`, and banks it at the instance whose re-check is
+// live, which the instance's frame reads (`tyAtIn`).
+function noteOptCall(ix: i32, rt: i32, name: string) {
+  noteOptCallRet(ix, rt, name)
+  if elabCapLive() { optCallRetKeyNote(ix, elabCapKey, rt) }
+  return 0
 }

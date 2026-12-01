@@ -1,3 +1,5 @@
+import { UM_ATOM_SRC_HELD, undoSetNodeBool } from "./check_map_undo"
+
 // The fit rules a delivery is graded by, above the relation core: literal widening and
 // adoption (`radix*`, `num*` leaves), record and list fits (`rec*`, `list*`, `rcw*`), constant
 // folding at a destination (`cex*`), object-shape adapters and the inferred-return joins.
@@ -8263,11 +8265,21 @@ function objShapeAdapterless(
       let si = 0
       // A member wider than an arm of a union destination is re-tagged at run time (D15057).
       const memDirect = direct && tyAt(dst) is TyUnion
+      let viewed = false
       while si < sms.length {
-        if objShapeAdapterless(-1, sms[si], dst, depth - 1, memDirect) {
+        // A list member the destination reads wider is converted in the box at run time, as the
+        // view its list alone takes (D18140); every other member decides as it stands.
+        if srcExpr >= 0 && unionListMemberViews(sms[si], dst) {
+          viewed = true
+        } else if objShapeAdapterless(-1, sms[si], dst, depth - 1, memDirect) {
           return true
         }
         si = si + 1
+      }
+      // The delivery node carries the conversion, at the destination union.
+      if viewed {
+        while listCopyTyIx.length <= srcExpr { listCopyTyIx.push(-1) }
+        listCopyTyIx[srcExpr] = dst
       }
       return false
     }
@@ -8582,6 +8594,9 @@ function nestViewServes(s: i32, d: i32): boolean {
   const sIn = nonNullTy(se)
   const dIn = nonNullTy(de)
   if sIn < 0 || dIn < 0 { return false }
+  // An inner list landing in a union's list arm is that arm's view, boxed under it.
+  const arm = nestUnionArm(sIn, dIn)
+  if arm >= 0 { return sIn == se && dIn == de && nestViewServes(sIn, arm) }
   if !(tyAt(sIn) is TyArray) || !(tyAt(dIn) is TyArray) {
     return sIn == se && dIn == de && scalarElemWidenServed(se, de)
   }
@@ -8603,8 +8618,10 @@ function nestViewNote(s: i32, d: i32): i32 {
   const dIn = nonNullTy(tyElemOf(da))
   if se0 < 0 || sIn < 0 || dIn < 0 { return -1 }
   const nul = tyAt(se0) is TyNullable
+  const arm = nestUnionArm(sIn, dIn)
+  const dTo = if arm >= 0 { arm } else { dIn }
   const se = tyAt(sIn)
-  const de = tyAt(dIn)
+  const de = tyAt(dTo)
   if !(se is TyArray) || !(de is TyArray) { return -1 }
   const see = tyElemOf(se)
   const dee = tyElemOf(de)
@@ -8612,9 +8629,51 @@ function nestViewNote(s: i32, d: i32): i32 {
   const deeIn = nonNullTy(dee)
   if seeIn < 0 || deeIn < 0 { return -1 }
   if !(tyAt(seeIn) is TyArray) || !(tyAt(deeIn) is TyArray) {
-    return noteNestView(sn, dn, noteScalarView(see, dee), -1, nul)
+    return noteNestView(sn, dn, noteScalarView(see, dee), -1, nul, arm)
   }
-  return noteNestView(sn, dn, -1, nestViewNote(sIn, dIn), nul)
+  return noteNestView(sn, dn, -1, nestViewNote(sIn, dTo), nul, arm)
+}
+
+// The `readonly` list arm of union `d` that list `s` lands in when that arm reads its elements
+// wider (`listArmAt`), the inner pair a nested view boxes under the arm; -1 otherwise (D18191).
+function nestUnionArm(s: i32, d: i32): i32 {
+  if s < 0 || d < 0 || s >= T.tys.length || d >= T.tys.length { return -1 }
+  if !(tyAt(s) is TyArray) || !(tyAt(d) is TyUnion) { return -1 }
+  const arm = listArmAt(s, d)
+  if arm == d || arm < 0 || arm >= T.tys.length { return -1 }
+  const at = tyAt(arm)
+  if !(at is TyArray) || at.aRead != 1 || !listTysElemDiffer(s, arm) {
+    return -1
+  }
+  return arm
+}
+
+// Whether union member `m` is a list the union `dst` holds at a `readonly` list arm of wider
+// elements a view serves (`listArmAt`); when it is, the view's pairs are noted for the box's
+// run-time conversion (D18140).
+function unionListMemberViews(m: i32, dst: i32): boolean {
+  const dn = nonNulTyOf(dst)
+  if dn < 0 || dn >= T.tys.length || !(tyAt(dn) is TyUnion) { return false }
+  const mt = if m >= 0 && m < T.tys.length { tyAt(m) } else { null }
+  if !(mt is TyArray) { return false }
+  const arm = listArmAt(m, dst)
+  if arm == dst || arm < 0 || arm >= T.tys.length { return false }
+  const at = tyAt(arm)
+  if !(at is TyArray) || at.aRead != 1 || !listTysElemDiffer(m, arm) {
+    return false
+  }
+  const se = tyElemOf(mt)
+  const de = tyElemOf(at)
+  if se < 0 || de < 0 { return false }
+  const sIn = nonNullTy(se)
+  if sIn >= 0 && tyAt(sIn) is TyArray {
+    if !nestViewServes(m, arm) { return false }
+    nestViewNote(m, arm)
+    return true
+  }
+  if !scalarElemWidenServed(se, de) { return false }
+  noteScalarView(se, de)
+  return true
 }
 
 // Whether node `cx`, a list of lists `src` delivered into `dst` (each maybe `| null`), is taken as
@@ -8663,6 +8722,53 @@ function nestedRootReadOnlyHere(cx: i32): boolean {
   return true
 }
 
+// Whether delivery `cx` is a value join: an `if`, `match` or `??`.
+function deliveryJoins(cx: i32): boolean {
+  const n = nodeAt(parenPeelIx(cx))
+  if n is BinExpr { return n.binOp == "??" }
+  return n is IfStmt || n is MatchExpr
+}
+
+// Whether join `x` delivered into `dst` converts its list once, after the join, at the join node:
+// its own list reads its elements differently and some tail is not a literal, so a literal tail is
+// built at the join's type, not stamped at the destination's (D18192).
+export function joinConvertsAfter(x: i32, dst: i32): boolean {
+  if x < 0 || !deliveryJoins(x) { return false }
+  // A union destination boxes each tail of an `if` or `match`, so each tail converts before its
+  // box (D18139); a `??` is boxed whole, after it.
+  const jt = nodeTyOf(x)
+  const dn = nonNulTyOf(dst)
+  const arm = nonNulTyOf(listArmAt(jt, dn))
+  if arm != dn && !(nodeAt(parenPeelIx(x)) is BinExpr) { return false }
+  if !listTysElemDiffer(jt, arm) { return false }
+  const tails: i32[] = []
+  joinTailsOf(x, tails)
+  for t in tails {
+    if !freshLitValue(t) { return true }
+  }
+  return false
+}
+
+// The tails of value join `x` into `out`, through nested joins, `??` taking both operands.
+function joinTailsOf(x: i32, out: i32[]) {
+  const p = parenPeelIx(x)
+  if p < 0 || p >= P.nodes.length { return 0 }
+  const n = nodeAt(p)
+  if n is BinExpr && n.binOp == "??" {
+    joinTailsOf(n.binLeft, out)
+    joinTailsOf(n.binRight, out)
+    return 0
+  }
+  if !(n is IfStmt) && !(n is MatchExpr) {
+    out.push(p)
+    return 0
+  }
+  for l in valueTailLeaves(p) {
+    if parenPeelIx(l) == p { out.push(p) } else { joinTailsOf(l, out) }
+  }
+  return 0
+}
+
 // A list pair other than a literal: the nested pair first, so an object pair keeps its precise
 // wording, then the element's storage class. Only a `readonly` destination over an unwritten
 // source takes the converting copy (D965); an unknown write state refuses.
@@ -8700,6 +8806,11 @@ function objShapeListElemAdapts(
         ) {
           noteScalarView(tyElemOf(s), tyElemOf(d))
         }
+        return false
+      } else {
+        // A value with no named root, a call's result or a join, may alias a list written later,
+        // so it is delivered as the view, which reads through (D18190, D18192).
+        noteScalarView(tyElemOf(s), tyElemOf(d))
         return false
       }
     }
@@ -9653,7 +9764,7 @@ export function recordListCopy(srcExpr: i32, srcTy: i32, dstTy: i32) {
 // The destination a list `srcTy` delivered into `dstTy` is converted at: a union's one list member
 // it lands in, boxed after the conversion (D18139), or for a source still open its only list
 // member, which each instance closes; `dstTy` itself otherwise, or where two could.
-function listArmAt(srcTy: i32, dstTy: i32): i32 {
+export function listArmAt(srcTy: i32, dstTy: i32): i32 {
   const d = nonNulTyOf(dstTy)
   const s = nonNulTyOf(srcTy)
   if d < 0 || s < 0 || d >= T.tys.length || s >= T.tys.length { return dstTy }
@@ -9693,6 +9804,11 @@ function copyAtLeaves(
     return 0
   }
   const dt = tyAt(dst)
+  // A join whose own list converts as a whole is converted once, after it (D18192).
+  if kind == "list" && joinConvertsAfter(srcExpr, dst) {
+    copyAtLeaf(srcExpr, srcTy, dst, kind)
+    return 0
+  }
   for lf in valueTailLeaves(srcExpr) {
     if lf < 0 { continue }
     const ln = nodeAt(parenPeelIx(lf))
@@ -10403,7 +10519,7 @@ function asgValueSetTy(ix: i32): i32 {
 // against a later delivery's restamp at the operand's own nullable type. Returns 1 where recorded.
 export function atomHitStamp(ix: i32, t: i32): i32 {
   if (inferQuiet && !elabCapLive()) || atomSrcStampAs(ix, t) == 0 { return 0 }
-  nodeAtomSrcHeld[ix] = true
+  undoSetNodeBool(UM_ATOM_SRC_HELD, nodeAtomSrcHeld, ix, true)
   return 1
 }
 

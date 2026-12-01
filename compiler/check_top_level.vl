@@ -4,6 +4,7 @@ import { nhHoistNote, nhHoistedOf } from "./check_null_holes"
 // any body is checked, the generic-constraint probe, then each declaration in order.
 
 import { declTyOf } from "./check_nar_store"
+import { ckDeclIx } from "./check_cursor"
 import { i32ListHas, strListHas } from "./listutil"
 import { declFnAliasSet } from "./check_scopes"
 import { globalInitRecordsFnSetsSet } from "./check_elab_cap"
@@ -103,7 +104,11 @@ import {
 } from "./check_definite"
 import { bareBraceUndelivered } from "./check_demands"
 import { constStrLitBound, inferNoBasisErr } from "./check_fit_rules"
-import { checkFuncDeclNode, solveUnannotParams } from "./check_fn_decl"
+import {
+  checkFuncDeclNode,
+  inferGroupFixpoint,
+  solveUnannotParams,
+} from "./check_fn_decl"
 import { gaDeclIxs, gaNames } from "./check_gen_alias_anns"
 import {
   getDecls,
@@ -114,7 +119,7 @@ import {
 } from "./check_getter_effects"
 import { markValDiscard } from "./check_if_value"
 import { inferCycleMembers } from "./check_infer_groups"
-import { inferTentative, inferTentativeTake } from "./check_infer_rows"
+import { inferTentative } from "./check_infer_rows"
 import {
   annCommitVariantMembers,
   cFillStmtIx,
@@ -158,11 +163,7 @@ import {
   quietRunOpen,
 } from "./check_rollback"
 import { declareDecl } from "./check_scopes"
-import {
-  cFillDoneAtSet,
-  noteValBindLambda,
-  resetReturnPending,
-} from "./check_side_rows"
+import { cFillDoneAtSet, noteValBindLambda } from "./check_side_rows"
 import { symEnabled } from "./check_state"
 import { unannotParamTy } from "./check_subst"
 import { isBuiltinTyName } from "./check_suggest"
@@ -202,25 +203,6 @@ import { fnDeclIx } from "./check_write_scan"
 import { numLexFitsI32, numLexIsFloat } from "./emit_bignum"
 import { isNeverTy, isNullTy, isVoidTy } from "./tyquery"
 
-// Demand-infer one top-level function's return, but only if still pending (the
-// memoization guard already short-circuits a resolved one; the fixpoint resets to
-// pending first to force a fresh re-inference once neighbours have settled).
-function preInferOne(dIx: i32) {
-  const dn = nodeAt(dIx)
-  if dn is FuncDecl {
-    const h = declTyOf(dIx)
-    let pending = true
-    if h >= 0 {
-      const ht = tyAt(h)
-      if ht is TyFunc {
-        if ht.fnRet != -2 { pending = false }
-      }
-    }
-    if pending { checkFuncDeclNode(dn, dIx) }
-  }
-  return 0
-}
-
 // The return-inference pre-pass: resolves every un-annotated return with diagnostics, symbol
 // recording and the redundant-type stream suppressed, so the real check pass runs against
 // final return types. Non-cycle functions resolve in the first sweep; cycle members, which it
@@ -229,25 +211,7 @@ function inferReturnsPrePass(): i32[] {
   if topUnannotFns.length == 0 { return [] }
   const run = quietRunOpen()
   const cyc = inferCycleMembers(topUnannotFns)
-  for f in cyc { preInferOne(f) }
-  let shrinking = true
-  let rounds = 0
-  while shrinking && rounds < 2000 {
-    rounds = rounds + 1
-    const work = inferTentativeTake()
-    let r = 0
-    while r < work.length {
-      resetReturnPending(work[r])
-      r = r + 1
-    }
-    let q = 0
-    while q < work.length {
-      const dIx = fnDeclIx[work[q]] ?? -1
-      if dIx >= 0 { preInferOne(dIx) }
-      q = q + 1
-    }
-    if inferTentative.length >= work.length { shrinking = false }
-  }
+  inferGroupFixpoint(cyc, false)
   unresolvedFnsSet([])
   let u = 0
   while u < inferTentative.length {
@@ -383,6 +347,7 @@ export function checkProgramNode(n: Program) {
   // members — so an un-filled placeholder would mint a second, unregistered union for the same spelling.
   let li = 0
   while li < stmts.length {
+    ckDeclIx = stmts[li]
     const ls = nodeAt(stmts[li])
     if ls is UnionDecl {
       if udVariantsAllStrLit(ls.udVariants) { fillTypeDeclAt(stmts[li]) }
@@ -391,9 +356,11 @@ export function checkProgramNode(n: Program) {
   }
   let ti = 0
   while ti < stmts.length {
+    ckDeclIx = stmts[ti]
     fillTypeDeclAt(stmts[ti])
     ti = ti + 1
   }
+  ckDeclIx = -1
   cFillActiveSet(false)
   nulFoldTieKnots(stmts)
   // Pass 0c: MEASURE every `flat type` (webcraft P1.2). Runs here because it needs
@@ -413,9 +380,11 @@ export function checkProgramNode(n: Program) {
     // expression whose value is discarded: it binds no name, so nothing hoists it.
     // `declare("")` files every one of them under one key, which reports the second as
     // `redeclared` with a blank name and banks a pending return nothing patches.
+    ckDeclIx = stmts[hi]
     if s is FuncDecl && s.fnName.length > 0 { progHoistFnSig(s, stmts[hi]) }
     hi = hi + 1
   }
+  ckDeclIx = -1
   // Pass 1.5 hoists top-level value bindings (names + types) so a function body sees every
   // module-level value regardless of source order, making the module scope order-independent.
   // Initialization order still matters for straight-line top-level code — each global joins
@@ -429,10 +398,12 @@ export function checkProgramNode(n: Program) {
   // `solvedParamTys`.
   let sp = 0
   while sp < stmts.length {
+    ckDeclIx = stmts[sp]
     const sps = nodeAt(stmts[sp])
     if sps is FuncDecl { solveUnannotParams(stmts[sp]) }
     sp = sp + 1
   }
+  ckDeclIx = -1
   globalInitPrePass(phLets)
   // Pass 1.7: return-inference pre-pass — resolve every un-annotated return (cycles
   // included, via the binding-group fixpoint) BEFORE checking bodies, so pass 2 sees
@@ -480,6 +451,7 @@ export function checkProgramNode(n: Program) {
   bareBraceUndelivered()
   // LAST, because both of its filters read state this pass fills — see its header.
   annCommitVariantMembers()
+  ckDeclIx = -1
   return TY_VOID
 }
 
@@ -532,6 +504,7 @@ function progCheckCalleeFirst(
       )
     }
   }
+  ckDeclIx = stmts[j]
   cstrProbeBefore(stmts[j])
   markValDiscard(stmts[j])
   crStmtEnter(stmts[j])

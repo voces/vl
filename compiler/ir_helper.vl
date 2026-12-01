@@ -1445,10 +1445,9 @@ export type ViewList = {
   vlElemNul: boolean,
 }
 
-// One view row: the view type, its source list's wrapper and backing, then the convert from a
-// scalar source element (`i64.extend_i32_s`, `f64.convert_i32_s`, `f64.promote_f32`), for a
-// record row the tag its records box under and whether they may be null, or for a list of lists
-// the maker (`vrMk`, a function index) of the view each inner list is read as (D16950).
+// One view row: its view type, source wrapper and backing; a scalar row's element convert; a record
+// row's box tag and nullability; a list of lists' inner view maker `vrMk` (D16950), whose view,
+// wrapper `vrMkWrap`, a union element holds in payload box `vrBox` under `vrTag` (D18191).
 export type ViewRow = {
   vrVt: i32,
   vrSrcWrap: i32,
@@ -1457,6 +1456,8 @@ export type ViewRow = {
   vrTag: i32,
   vrNul: boolean,
   vrMk: i32,
+  vrBox: i32,
+  vrMkWrap: i32,
 }
 
 // `idx` when it is below the length of list `recv` (wrapper `wrap`), else -1, so an out-of-range
@@ -1528,6 +1529,23 @@ function sourceElem(
 ): Opnd {
   // An inner list is read as the view its own pair makes of it, minted per read; `null` stays.
   if r.vrMk >= 0 {
+    if r.vrBox >= 0 {
+      const vw = raw(
+        arr(r.vrMkWrap, false),
+        "call",
+        -1,
+        [sourceRec(r, s, ix, guard)],
+        r.vrMk,
+      )
+      const bx = raw(
+        arr(r.vrBox, false),
+        "struct.new",
+        r.vrBox,
+        [i32(r.vrTag), vw],
+        0,
+      )
+      return raw(viewElem(l), "ref.cast", l.vlBox, [bx], 0)
+    }
     if !r.vrNul {
       return raw(viewElem(l), "call", -1, [sourceRec(r, s, ix, guard)], r.vrMk)
     }
@@ -1636,8 +1654,9 @@ export function irViewSyncFnCode(
     set(i, i32(0))
     open()
     exitIf(test("ge", i, n), 0)
-    // A nullable record row's box is a valued `if`, so the store's leading operands go first.
-    if r.vrConv < 0 && r.vrNul {
+    // A nullable record row's box is a valued `if`, and a union arm's box is built over its view,
+    // so the store's leading operands go first.
+    if r.vrConv < 0 && (r.vrNul || r.vrBox >= 0) {
       const pb = raw(arr(l.vlBack, true), "push", -1, [bk], 0)
       const pi = raw(I32(), "push", -1, [i], 0)
       eff("array.set", l.vlBack, [pb, pi, sourceElem(l, r, s, i, false)], 0)

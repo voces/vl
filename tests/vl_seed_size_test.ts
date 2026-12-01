@@ -108,6 +108,9 @@ Deno.test({
         baseline,
         `{"bytes": ${BASE}, "commit": "0000000"}\n`,
       );
+      // The baseline's ledger line, as every committed baseline has one (`--ledger`).
+      const ledger = `${dir}/ledger.txt`;
+      await Deno.writeTextFile(ledger, `${BASE}\t0000000\t#0\tthe fixture's baseline\n`);
 
       for (const c of CASES) {
         const seed = `${dir}/${c.size === null ? "absent" : c.size}.wasm`;
@@ -119,6 +122,8 @@ Deno.test({
           seed,
           "--baseline",
           baseline,
+          "--ledger",
+          ledger,
         ]);
 
         if (code !== c.wantCode) {
@@ -184,13 +189,21 @@ Deno.test({
         );
       }
 
-      const after = await run([
-        "--check",
-        "--seed",
-        seed,
-        "--baseline",
-        baseline,
-      ]);
+      // A rewritten baseline needs its ledger line; without one, --check refuses it.
+      const ledger = `${dir}/ledger.txt`;
+      await Deno.writeTextFile(ledger, `${BASE}\t0000000\t#0\tsome earlier baseline\n`);
+      const flags = ["--seed", seed, "--baseline", baseline, "--ledger", ledger];
+      const unnamed = await run(["--check", ...flags]);
+      if (unnamed.code !== 1 || !unnamed.out.includes("SEED-SIZE LEDGER")) {
+        throw new Error(
+          `--check on a baseline the ledger does not name: want exit 1 and the ledger ` +
+            `refusal, got ${unnamed.code}:\n${unnamed.out}${unnamed.err}`,
+        );
+      }
+      const line = `${size}\t${row.commit}\t#0\tthe rewrite\n`;
+      await Deno.writeTextFile(ledger, line, { append: true });
+
+      const after = await run(["--check", ...flags]);
       if (after.code !== 0) {
         throw new Error(
           `--check after --write-baseline exited ${after.code}:\n${after.out}${after.err}`,
@@ -291,8 +304,18 @@ Deno.test({
       const tiny = `${dir}/tiny.json`;
       await Deno.writeTextFile(tiny, `{"bytes": 1000, "commit": "aaa"}\n`);
       await Deno.writeFile(`${dir}/big.wasm`, new Uint8Array(4000));
+      const ledger = `${dir}/ledger.txt`;
+      await Deno.writeTextFile(ledger, "1000\taaa\t#0\tthe fixture's baseline\n");
 
-      const over = await run(["--seed", `${dir}/big.wasm`, "--baseline", tiny, "--check"]);
+      const over = await run([
+        "--seed",
+        `${dir}/big.wasm`,
+        "--baseline",
+        tiny,
+        "--ledger",
+        ledger,
+        "--check",
+      ]);
       if (over.code !== 1) {
         throw new Error(`over the bar must exit 1, got ${over.code}`);
       }
