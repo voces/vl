@@ -86,7 +86,7 @@ are in the PR that added this section; rows and probes are named below.
 
 The same session found the `let x = null` filled-after-read family: **D18126**, clause 1 (an
 alias read before the fill traps), and **D18128**, an emit refusal (`ref if arm recordCopy`).
-They have probes `alias-of-null-binding-filled-later-*.vl` and
+D18126's trap is graded by its row's witness, since a probe may refuse but must not break clause 1. Its record face and D18128 have probes, `alias-of-null-binding-filled-later-record.vl` and
 `if-join-with-null-binding-filled-narrower-number.vl`. As in 2026-09, most ZERO rows are floors:
 a ZERO count says no corpus cell reaches the literal, not that the literal is live.
 
