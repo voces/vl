@@ -1347,6 +1347,33 @@ function fnDeclResolveRet(
   return ret
 }
 
+// PROTOTYPE: binds each fully annotated named function statement of a block before the
+// block's statements are checked.
+export function nestedFnHoist(stmts: i32[]) {
+  for six in stmts {
+    const s = nodeAt(six)
+    if !(s is FuncDecl) || s.fnName == "" || s.fnRet < 0 || s.fnTyParams.length > 0 { continue }
+    const pts: i32[] = []
+    let ok = true
+    for p in s.fnParams {
+      const pn = nodeAt(p)
+      if pn is Param && pn.parType >= 0 {
+        const ptn = nodeAt(pn.parType)
+        if ptn is TypeRef {
+          const t = resolveAnnotAt(ptn.tyName, s.fnTyParams, pn.parType, fnOwnerKey(s.fnName, six), six)
+          if t >= 0 { pts.push(t) } else { ok = false }
+        } else { ok = false }
+      } else { ok = false }
+    }
+    const rtn = nodeAt(s.fnRet)
+    if !ok || !(rtn is TypeRef) { continue }
+    const r = resolveRetAnnotAt(rtn.tyName, s.fnTyParams, s.fnRet, fnOwnerKey(s.fnName, six), six)
+    if r < 0 { continue }
+    declareDecl(six, s.fnName, mkFuncTy(pts, r))
+  }
+  return 0
+}
+
 // The return a nested declaration's self-call reads: the one an earlier check of `fnIx` in
 // this scope settled, as a top-level function's pass 2 reads its pre-pass return, else `-2`.
 function nestedSettledRet(fnIx: i32): i32 {
@@ -1580,6 +1607,7 @@ function fnDeclCheckBody(
     const body = nodeAt(n.fnBody)
     if body is Block {
       const stmts = body.blkStmts
+      nestedFnHoist(stmts)
       let restMark = -1
       let s = 0
       while s < stmts.length {
