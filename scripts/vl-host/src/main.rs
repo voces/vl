@@ -2594,6 +2594,13 @@ fn instantiate_compiler(
     let linker = Linker::new(engine);
     let inst = from_compiler(linker.instantiate(&mut store, module))?;
     check_seed_abi(&mut store, &inst, source)?;
+    // `$VL_TEST_COMPILER_TRAP=1`: the compiler traps at the first record type it collects (tests
+    // only), so a test can read a compiler trap's report. A seed without the export ignores it.
+    if std::env::var("VL_TEST_COMPILER_TRAP").is_ok_and(|v| v == "1") {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setTestCompilerTrap") {
+            set.call(&mut store, 1)?;
+        }
+    }
     Ok((store, inst))
 }
 
@@ -4820,6 +4827,7 @@ fn compile_vl_instance(
     let called = phase!("compile.call", compile.call(&mut store, ()));
     if called.is_err() {
         COMPILE_HEAP_AT_FAULT.store(store.gc_heap_capacity() as u64, Ordering::Relaxed);
+        note_trap_site(store, inst);
     }
     let rc = from_compiler(called)?;
     report_guest_fuel(store);
@@ -10530,7 +10538,11 @@ fn pump_session(
     let mut check_queue: Vec<(String, i32)> = Vec::new();
 
     loop {
-        match next.call(&mut store, ())? {
+        let step = next.call(&mut store, ());
+        if step.is_err() {
+            note_trap_site(&mut store, &inst);
+        }
+        match step? {
             CMD_DONE => break,
             CMD_LIST_DIR => {
                 // List one directory (no recursion, no skip-list, no glob — all VL
@@ -11831,6 +11843,45 @@ static INVALID_MODULE: AtomicBool = AtomicBool::new(false);
 /// The source file the host last handed the compiler, for the banner to name.
 static COMPILING: Mutex<Option<String>> = Mutex::new(None);
 
+/// The declaration the compiler's cursors named when it trapped, as `file\tline\tname`
+/// (`compiler/trap_site.vl`), for the banner to name; `None` when no cursor was set.
+static TRAP_SITE: Mutex<Option<String>> = Mutex::new(None);
+
+/// After a call into the compiler `inst` failed: asks it which declaration it was on and keeps the
+/// answer for `report`. Best effort, as the instance has just trapped: a seed without the export,
+/// or a second trap while answering, keeps nothing.
+fn note_trap_site(store: &mut Store<()>, inst: &Instance) {
+    let site = (|| -> Result<Option<String>> {
+        let build = inst.get_typed_func::<(), i32>(&mut *store, "trapSiteBuild")?;
+        // A trap for running out of fuel would otherwise trap again on the first instruction.
+        if guest_fuel_on() {
+            store.set_fuel(u64::MAX)?;
+        }
+        if build.call(&mut *store, ())? == 0 {
+            return Ok(None);
+        }
+        Ok(Some(StrOut::probe(store, inst, "trapSite")?.read(store)?))
+    })();
+    if let (Ok(Some(text)), Ok(mut slot)) = (site, TRAP_SITE.lock()) {
+        *slot = Some(text);
+    }
+}
+
+/// The banner's `while compiling <file>:<line> (<name>)` line for the kept trap site. An empty
+/// file is the entry of a single-file compile, spelled as the host handed it over (`compiling`).
+fn trap_site_line(compiling: Option<&str>) -> Option<String> {
+    let text = TRAP_SITE.lock().ok().and_then(|t| t.clone())?;
+    let mut cols = text.splitn(3, '\t');
+    let (file, line, name) = (cols.next()?, cols.next()?, cols.next()?);
+    let file = if file.is_empty() {
+        compiling.unwrap_or("your program")
+    } else {
+        file
+    };
+    let name = if name.is_empty() { "top-level code" } else { name };
+    Some(format!("while compiling {file}:{line} ({name})"))
+}
+
 /// The resolved seed's size in bytes — with the version, the pair that identifies
 /// WHICH compiler crashed in a report from a checkout we cannot see.
 static SEED_SIZE: AtomicUsize = AtomicUsize::new(0);
@@ -11900,6 +11951,9 @@ fn report(err: Error) -> ! {
             "vl: the compiler itself trapped while compiling {}. This is a bug in vl, not in your program.",
             what.as_deref().unwrap_or("your program")
         );
+        if let Some(site) = trap_site_line(what.as_deref()) {
+            eprintln!("    {site}");
+        }
         eprintln!(
             "    please report it with this file and the output below (vl {}, seed {} bytes)",
             env!("CARGO_PKG_VERSION"),
