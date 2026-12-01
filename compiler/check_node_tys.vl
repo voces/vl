@@ -62,6 +62,11 @@ import {
   tyToStructStr,
 } from "./check_types"
 import { mkNum } from "./ast"
+import {
+  UM_NODE_TY_STAMP,
+  undoReplayColBelow,
+  undoSetNodeCol,
+} from "./check_map_undo"
 
 // Typed-IR foundation: node index → resolved type-arena index, recorded for every node on the
 // real (non-quiet) check pass so the emitter consumes the checker's computed type instead of
@@ -81,6 +86,63 @@ export function nodeTySet(ix: i32, ty: i32) {
   return nodeTyWrites = nodeTyWrites + 1
 }
 
+// A type an instance's re-check stamps on a template node, by node: key, type, key, type. The
+// template's column takes the stamp back with the re-check, and the instance's frame reads it here.
+let nodeTyByKey: {[i32]: i32[]} = Map()
+
+// Stamps template node `ix` at `ty` inside instance `k`'s re-check: logged on the column so the
+// re-check's rollback restores the template's own type, and banked at `k` (`nodeTyAtKey`).
+export function nodeTyStampAt(ix: i32, ty: i32, k: i32) {
+  if ix < 0 { return 0 }
+  while nodeTyIx.length <= ix { nodeTyIx.push(-1) }
+  if ix < nodeTyFrozenLen && (nodeTyFrozenOld[ix] ?? -2) == -2 {
+    nodeTyFrozenOld[ix] = nodeTyIx[ix]
+  }
+  undoSetNodeCol(UM_NODE_TY_STAMP, nodeTyIx, ix, ty)
+  nodeTyWrites = nodeTyWrites + 1
+  if k < 0 || ty < 0 { return 0 }
+  const ps = nodeTyByKey[ix] ?? []
+  let i = 0
+  while i + 1 < ps.length {
+    if ps[i] == k {
+      ps[i + 1] = ty
+      return 0
+    }
+    i = i + 2
+  }
+  ps.push(k)
+  ps.push(ty)
+  nodeTyByKey[ix] = ps
+  return 0
+}
+
+// The type instance `k`'s re-check stamped on node `ix`, or -1.
+export function nodeTyAtKey(ix: i32, k: i32): i32 {
+  const ps = nodeTyByKey[ix] ?? []
+  let i = 0
+  while i + 1 < ps.length {
+    if ps[i] == k { return ps[i + 1] }
+    i = i + 2
+  }
+  return -1
+}
+
+// Every type an instance's re-check stamped on node `ix`: key, type, key, type.
+export function nodeTyStampsOf(ix: i32): i32[] { return nodeTyByKey[ix] ?? [] }
+
+// The nodes an instance's re-check stamped.
+export function nodeTyStampedNodes(): i32[] {
+  const out: i32[] = []
+  for k in nodeTyByKey.keys() { out.push(k) }
+  return out
+}
+
+// Puts back the stamps a re-check logged since undo row `from` on nodes below `bound`.
+export function nodeTyStampUndo(from: i32, bound: i32) {
+  undoReplayColBelow(from, UM_NODE_TY_STAMP, nodeTyIx, bound)
+  return nodeTyWrites = nodeTyWrites + 1
+}
+
 // The frozen column: its length at `nodeTyFreeze` (-1 when not frozen) and, for each entry
 // overwritten since, its frozen type. Sparse, so freezing costs only what later passes rewrite.
 let nodeTyFrozenLen = -1
@@ -97,6 +159,7 @@ export function nodeTyFreeze() {
 export function nodeTyUnfreeze() {
   nodeTyFrozenLen = -1
   nodeTyFrozenOld = Map()
+  nodeTyByKey = Map()
   nodeTyInst = Map()
   nodeTyInstOrig = Map()
   nodeTyInstFrames = Map()
@@ -285,11 +348,18 @@ export function narrowedFromTyCopy(from: i32, to: i32) {
   return 0
 }
 
-// `nodeTySet` for a node made after the table's sizing, which grows it.
+// `nodeTySet` for a node made after the table's sizing, which grows it. Inside an instance's
+// re-check the write is that instance's stamp (`nodeTyStampAt`).
 export function nodeTySetGrow(ix: i32, ty: i32) {
+  const k = nodeTyStampKeyFn()
+  if k >= 0 { return nodeTyStampAt(ix, ty, k) }
   while nodeTyIx.length <= ix { nodeTyIx.push(-1) }
   return nodeTySet(ix, ty)
 }
+
+// The instance whose re-check is live, -1 outside one; the elaboration installs it.
+export let nodeTyStampKeyFn: () => i32 = nodeTyStampKeyNone
+function nodeTyStampKeyNone(): i32 { return -1 }
 
 // The type recorded for a node by the check that already visited it, or -1.
 export function nodeTyOf(ix: i32) {
