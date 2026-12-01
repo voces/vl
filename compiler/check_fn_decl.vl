@@ -267,6 +267,7 @@ import {
 import {
   declDepthOf,
   declareDecl,
+  scopeHideAbove,
   scopeHideEnter,
   scopeHideLeave,
 } from "./check_scopes"
@@ -627,6 +628,13 @@ export function checkFuncDeclNode(n: FuncDecl, fnIx: i32) {
     // body inferring it on demand (D5650).
     let hid = -1
     const isTop = (fnDeclIx[n.fnName] ?? -1) == fnIx
+    const at = if isTop { -1 } else { declDepthOf(fnIx) }
+    if at >= 0 && at < T.frames.length - 1 {
+      // Reached before its statement (a forward call): its return settles under its own block's
+      // frame, and its statement checks the body for real.
+      lpBaseSet(lpSaved)
+      return nestedSettleAhead(n, fnIx, at)
+    }
     if isTop { hid = scopeHideEnter() }
     if n.fnRet < 0 { settleBefore(n, fnIx, !isTop) }
     r = checkFuncDeclNodeReal(n, fnIx)
@@ -653,20 +661,69 @@ function settledMemoOf(fnIx: i32): i32 {
 // declaration (`nested`, the one member of `cyc`) has no tentative round.
 export function inferGroupFixpoint(cyc: i32[], nested: boolean) {
   for f in cyc { settleOne(f, nested) }
-  if nested { return 0 }
   let moving = true
   let rounds = 0
   while moving && rounds < 2000 {
     rounds = rounds + 1
     const work = inferTentativeTake()
-    for w in work { resetReturnPending(w) }
     for w in work {
-      const dIx = fnDeclIx[w] ?? -1
-      if dIx >= 0 { settleOne(dIx, false) }
+      const dIx = groupMemberNamed(cyc, w, nested)
+      if dIx >= 0 { settleReset(dIx, nested) }
+    }
+    for w in work {
+      const dIx = groupMemberNamed(cyc, w, nested)
+      if dIx >= 0 { settleOne(dIx, nested) }
     }
     if inferTentative.length >= work.length { moving = false }
   }
   return 0
+}
+
+// The member of `cyc` declared as `name`: the top-level declaration of that name, or the block's.
+function groupMemberNamed(cyc: i32[], name: string, nested: boolean): i32 {
+  if !nested { return fnDeclIx[name] ?? -1 }
+  for f in cyc {
+    const d = nodeAt(f)
+    if d is FuncDecl && d.fnName == name { return f }
+  }
+  return -1
+}
+
+// Puts member `dIx`'s return back to pending, so its next round infers it afresh.
+function settleReset(dIx: i32, nested: boolean) {
+  if !nested {
+    const d = nodeAt(dIx)
+    if d is FuncDecl { resetReturnPending(d.fnName) }
+    return 0
+  }
+  settledMemo[dIx] = -1
+  const b = declTyOf(dIx)
+  if b >= 0 && b < T.tys.length {
+    const bt = tyAt(b)
+    if bt is TyFunc {
+      bt.fnRet = -2
+      tyMutBump(-1, -1) // return-inference fixpoint reset in place
+    }
+  }
+  return 0
+}
+
+// The named functions of the block being checked that lie on a cycle of their mentions with
+// `fnIx`'s block siblings, `fnIx` among them; empty when `fnIx` is on none.
+function blockCycleGroup(fnIx: i32): i32[] {
+  const out: i32[] = []
+  if chkStmtBlk < 0 || chkStmtBlk >= P.nodes.length { return out }
+  const blk = nodeAt(chkStmtBlk)
+  if !(blk is Block) { return out }
+  const fns: i32[] = []
+  for st in blk.blkStmts {
+    const sn = nodeAt(st)
+    if sn is FuncDecl && sn.fnName != "" && sn.fnRet < 0 { fns.push(st) }
+  }
+  if !i32ListHas(fns, fnIx) { return out }
+  const cyc = inferCycleMembers(fns)
+  if !i32ListHas(cyc, fnIx) { return out }
+  return cyc
 }
 
 // Infers declaration `dIx`'s return, then re-infers it against the return the last round left
@@ -697,7 +754,9 @@ function settleOne(dIx: i32, nested: boolean) {
       && !open
       && (read == -3 || (read >= 0 && (now < 0 || !tySame(read, now))))
     last = now
-    if !going && nested && !open && now >= 0 { settledMemo[dIx] = now }
+    if !going && nested && !open && now >= 0 && now != TY_ERR {
+      settledMemo[dIx] = now
+    }
   }
   settleCellSet(saved)
   return 0
@@ -712,6 +771,26 @@ function settledRetOf(dIx: i32, nested: boolean): i32 {
   const ht = tyAt(h)
   if ht is TyFunc { return ht.fnRet }
   return -2
+}
+
+// A nested declaration a call reached before its statement: frames above its block's are hidden,
+// as a top-level one is checked under the module frame alone (D5650), and an inferred return
+// settles quietly. Answers its signature.
+function nestedSettleAhead(n: FuncDecl, fnIx: i32, at: i32): i32 {
+  const hid = scopeHideAbove(at)
+  if (
+    n.fnRet < 0
+    && settledRetOf(fnIx, true) == -2
+    && !onInferStack(fnDeclInferKey(n, fnIx))
+  ) {
+    const run = quietRunOpen()
+    settleOne(fnIx, true)
+    quietRunEnd(run)
+    quietRunDrop(run, RB_RETURNS, "nestedSettleAhead")
+  }
+  scopeHideLeave(hid)
+  const b = declTyOf(fnIx)
+  return if b >= 0 { b } else { TY_VOID }
 }
 
 // Drops `fnIx`'s converged return once a check of its body inferred another, so the next
@@ -733,9 +812,16 @@ function settleBefore(n: FuncDecl, fnIx: i32, nested: boolean) {
   if nested && settledMemoOf(fnIx) >= 0 { return 0 }
   if !fnDeclRetMode(n, fnIx).inferring { return 0 }
   if onInferStack(fnDeclInferKey(n, fnIx)) { return 0 }
-  if inferCycleMembers([fnIx]).length == 0 { return 0 }
+  const group = if nested { blockCycleGroup(fnIx) } else { inferCycleMembers([fnIx]) }
+  if group.length == 0 { return 0 }
+  // A member an earlier statement settled to `TY_ERR` (a capture not yet declared there) starts over.
+  if nested {
+    for m in group {
+      if settledRetOf(m, true) == TY_ERR { settleReset(m, true) }
+    }
+  }
   const run = quietRunOpen()
-  settleOne(fnIx, nested)
+  if nested { inferGroupFixpoint(group, true) } else { settleOne(fnIx, false) }
   quietRunEnd(run)
   quietRunDrop(run, RB_RETURNS, "settleBefore")
   return 0
@@ -1358,9 +1444,13 @@ function fnDeclResolveRet(
     // it here covers nested function decls and is an idempotent rebind otherwise.
     // (An anonymous function EXPRESSION has no name to bind.)
     if n.fnName != "" { declareDecl(fnIx, n.fnName, mkFuncTy(paramTys, ret)) }
-  } else if n.fnName != "" && (fnDeclIx[n.fnName] ?? -1) != fnIx {
-    // A nested named function binds its pending signature before its body, as the top-level
-    // hoist does, so a self-call resolves and `finishInferredReturn` patches this binding.
+  } else if (
+    n.fnName != ""
+    && (fnDeclIx[n.fnName] ?? -1) != fnIx
+    && declDepthOf(fnIx) < 0
+  ) {
+    // A nested named function its block did not hoist binds its signature before its body, so a
+    // self-call resolves and `finishInferredReturn` patches it.
     declareDecl(fnIx, n.fnName, mkFuncTy(paramTys, nestedSettledRet(fnIx)))
   }
   return ret
@@ -1373,7 +1463,11 @@ export function nestedFnHoist(stmts: i32[]) {
   for six in stmts {
     const s = nodeAt(six)
     if s is FuncDecl && s.fnName != "" {
-      declareDecl(six, s.fnName, mkFuncTy(hoistParamTys(s, six), hoistRetTy(s, six)))
+      declareDecl(
+        six,
+        s.fnName,
+        mkFuncTy(hoistParamTys(s, six), hoistRetTy(s, six)),
+      )
     }
   }
   return 0
@@ -1397,7 +1491,7 @@ export function hoistParamTys(s: FuncDecl, six: i32): i32[] {
             hptn.tyName,
             s.fnTyParams,
             hpn.parType,
-            s.fnName,
+            fnOwnerKey(s.fnName, six),
             six,
           )
           if r >= 0 { t = r }
@@ -1430,7 +1524,7 @@ export function hoistRetTy(s: FuncDecl, six: i32): i32 {
         hrtn.tyName,
         s.fnTyParams,
         s.fnRet,
-        s.fnName,
+        fnOwnerKey(s.fnName, six),
         six,
       )
       // D1048's second hint, recorded order-independently: this hoist is the only pass
@@ -1447,11 +1541,11 @@ export function hoistRetTy(s: FuncDecl, six: i32): i32 {
   return hret
 }
 
-// The return a nested declaration's self-call reads: the one an earlier check of `fnIx` in
-// this scope settled, as a top-level function's pass 2 reads its pre-pass return, else the one
-// its settle converged on (`settledMemo`), else `-2`.
+// The return a nested declaration's self-call reads: the one its binding holds (its block's
+// hoist, patched by an earlier check), as a top-level function's pass 2 reads its pre-pass
+// return, else the one its settle converged on (`settledMemo`), else `-2`.
 function nestedSettledRet(fnIx: i32): i32 {
-  if declDepthOf(fnIx) != T.frames.length - 1 { return settledMemoOf(fnIx) }
+  if declDepthOf(fnIx) < 0 { return settledMemoOf(fnIx) }
   const b = declTyOf(fnIx)
   if b < 0 || b >= T.tys.length { return -2 }
   const bt = tyAt(b)
