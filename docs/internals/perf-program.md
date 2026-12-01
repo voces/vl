@@ -1,5 +1,7 @@
 # Performance program — CI, compiler, tools
 
+> **Stale in part (2026-12-01).** The header's `string` as `(array (mut i32))` and its 33.6% string-layer share, §2's `__str_eq__`/`__str_hash__` profile, §3's "not on this list: UTF-8" bullet, §15's `emitStrHashFnCode` code paths and §19's "cache untouched" predate UTF-8 storage and the hash cache. Current measurements: `perf-review-2026-12.md`.
+
 Measured 2026-07-29 on master `883dca44`. Two questions were asked: why has CI
 crept back to ~1:45, and where does the compiler's own time and memory go. They
 have **different answers and almost disjoint fixes**, which is the first finding:

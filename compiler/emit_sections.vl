@@ -7864,7 +7864,7 @@ function prebuildFns(n: i32) {
   irPrebuildReset()
   preFrames = Map()
   instSlotTable(n)
-  if gInstShadow == 1 { instShadowTables(n) }
+  if gInstShadow != 0 { instShadowTables(n) }
   let ci = 0
   while ci < n {
     const fnIx = fnStmts[ci]
@@ -7876,7 +7876,7 @@ function prebuildFns(n: i32) {
         const pr = framePredsNow()
         preFrames[ci] = localFrameTake(nLocals, irPrebuildFn(fnIx, ci), pr)
         fbEndFunc()
-        if gInstShadow == 1 { instShadowSlot(fnIx, ci) }
+        if gInstShadow != 0 { instShadowSlot(fnIx, ci) }
       }
     }
     ci = ci + 1
@@ -7919,25 +7919,25 @@ function instShadowTables(n: i32) {
   return 0
 }
 
-// INST B0: slot `ci`, a declared generic's instance `fnIx`, built again from a header that shares
-// its template's parameters and body, under `instTyIn`, and compared with the rows its own build
-// left (`irShadowRowsOf`). The slot, the frame and the readers are restored; nothing is kept.
+// INST B0: slot `ci`, a generic's instance `fnIx`, built again from a header that shares its
+// template's parameters and body, under `instTyIn`, and compared with the rows its own build left
+// (`irShadowRowsOf`): a declared generic's under bit 1, a hole function's under bit 2 (B3-0, rows
+// `inst hole shadow`). The slot, the frame and the readers are restored; nothing is kept.
 function instShadowSlot(fnIx: i32, ci: i32) {
   const tpl = instTemplateOf(fnIx)
   const t = if tpl >= 0 { nodeAt(tpl) } else { null }
   const inst = nodeAt(fnIx)
-  if !(t is FuncDecl) || t.fnTyParams.length == 0 || !(inst is FuncDecl) {
-    return 0
-  }
+  if !(t is FuncDecl) || !(inst is FuncDecl) { return 0 }
+  const hole = t.fnTyParams.length == 0
+  if (gInstShadow & (if hole { 2 } else { 1 })) == 0 { return 0 }
+  const pfx = if hole { "inst hole shadow" } else { "inst shadow" }
   const noTp: string[] = []
   const hdr = mkFunc(inst.fnName, noTp, t.fnParams, inst.fnRet, t.fnBody, t.pos)
   instTemplateNote(hdr, tpl)
   const cloneKey = elabKeyAt(fnIx)
   fnStmts[ci] = hdr
   fnPosIndexDrop()
-  if elabKeyAt(hdr) != cloneKey {
-    irShadowNote("inst shadow header key differs")
-  }
+  if elabKeyAt(hdr) != cloneKey { irShadowNote(pfx + " header key differs") }
   instShadowReaders(true)
   fnPosHeader = Map()
   const lc = instLamCopies.get(ci) ?? []
@@ -7963,12 +7963,13 @@ function instShadowSlot(fnIx: i32, ci: i32) {
   fnPosHeader = Map()
   fnStmts[ci] = fnIx
   fnPosIndexDrop()
-  instShadowCompare(inst.fnName, irShadowRowsOf(ci), got, cloneKey, tpl)
+  instShadowCompare(pfx, inst.fnName, irShadowRowsOf(ci), got, cloneKey, tpl)
   return 0
 }
 
 // One shadow row for a slot: same, both declined, one side declined, or the first row that differs.
 function instShadowCompare(
+  pfx: string,
   name: string,
   want: string[] | null,
   got: string[],
@@ -7980,13 +7981,13 @@ function instShadowCompare(
     && got[0].slice(0, 8) == "declined"
   if want == null {
     irShadowNote(
-      if gotDecl { "inst shadow both declined" } else { "inst shadow clone declined, header built" },
+      if gotDecl { pfx + " both declined" } else { pfx + " clone declined, header built" },
     )
     return 0
   }
   if gotDecl {
-    irShadowNote("inst shadow header " + got[0])
-    irShadowNote("inst shadow header declined in " + name + ": " + got[0])
+    irShadowNote(pfx + " header " + got[0])
+    irShadowNote(pfx + " header declined in " + name + ": " + got[0])
     return 0
   }
   // Node rows pair by source position and node kind; the body row names node indices, so only
@@ -8029,10 +8030,11 @@ function instShadowCompare(
       } else if instShadowWider(gt, wt) {
         wider = true
       } else {
-        irShadowNote("inst shadow differs (type)")
+        irShadowNote(pfx + " differs (type)")
         const why = if ast >= 0 { " [" + instTyWhy(ast, key) + "]" } else { "" }
         irShadowNote(
-          "inst shadow differs (type) in "
+          pfx
+            + " differs (type) in "
             + name
             + ": "
             + k
@@ -8057,19 +8059,17 @@ function instShadowCompare(
     }
   }
   if structure != "" {
-    irShadowNote("inst shadow differs (structure)")
-    irShadowNote(
-      "inst shadow differs (structure) in " + name + ": " + structure,
-    )
+    irShadowNote(pfx + " differs (structure)")
+    irShadowNote(pfx + " differs (structure) in " + name + ": " + structure)
     return 0
   }
   if !strListSameMembers(instShadowVars(want), instShadowVars(got)) {
-    irShadowNote("inst shadow differs (structure)")
-    irShadowNote("inst shadow differs (structure) in " + name + ": variables")
+    irShadowNote(pfx + " differs (structure)")
+    irShadowNote(pfx + " differs (structure) in " + name + ": variables")
     return 0
   }
   irShadowNote(
-    if hole { "inst shadow I3 (hole binder)" } else if flow { "inst shadow flow-instanced (unverified)" } else if untyped { "inst shadow clone untyped" } else if repOnly { "inst shadow rep-only" } else if wider { "inst shadow template-wider (consistent)" } else { "inst shadow same" },
+    if hole { pfx + " I3 (hole binder)" } else if flow { pfx + " flow-instanced (unverified)" } else if untyped { pfx + " clone untyped" } else if repOnly { pfx + " rep-only" } else if wider { pfx + " template-wider (consistent)" } else { pfx + " same" },
   )
   return 0
 }

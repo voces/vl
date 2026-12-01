@@ -1,5 +1,7 @@
 # The performance landscape — VL against Rust, V8 and CPython
 
+> **Stale in part (2026-12-01).** §3.1, §4.6, §4.8, P3, P4, P8 and the linear-memory half of P12 describe string code that has since moved: strings are UTF-8 with a cached hash (Stage 2c, Step 3), `int-format` goes through `__str_from_bytes__` (D4784), string accumulation is the loop builder (D6), and the named `emitStrEqFnCode`/`emitStrIndexOf` helpers are now `compiler/ir_helper.vl`'s. Current string, number-printing, map and JSON measurements: `perf-review-2026-12.md`.
+
 Measured 2026-08-02 on master `1dd3d6a2` with `bench/run.sh` (46 benchmarks, 45 measured, one
 VOID). The suite exists to answer one question — **where does VL actually sit, and what is making
 it slower than it should be** — and it is written to be adversarial about its own numbers: every
