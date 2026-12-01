@@ -1356,6 +1356,7 @@ export class Interp {
     let st: Ty | null;
     try { st = this.staticTy(x, env); } catch { return false; }
     if (!st) return false;
+    env = tyHome.get(st) ?? env;
     let arms: Ty[];
     try { const r = this.resolve(st, env); if (r.k !== "union") return false; arms = this.unionArms(r, env).map((a) => this.resolve(a, env)); } catch { return false; }
     const strMap = arms.some((a) => a.k === "map" && a.key.k === "name" && a.key.name === "string");
@@ -1627,11 +1628,15 @@ export class Interp {
         return r.k === "map" ? { k: "union", arms: [r.val, { k: "null" }] } as Ty : null;
       }
       case "call": {
-        if (e.f.k !== "id") return null;
-        const fns = env.lookupFns(e.f.name);
-        const box = env.lookup(e.f.name);
+        // A call `f(..)`, or a method-style call `x.f(..)` of a function taking `self`.
+        const name = e.f.k === "id" ? e.f.name : e.f.k === "member" ? e.f.name : null;
+        if (name === null) return null;
+        const fns = env.lookupFns(name)?.filter((f) => e.f.k === "id" || f.decl.params[0]?.name === "self");
+        const box = e.f.k === "id" ? env.lookup(name) : null;
         const fn = fns && fns.length === 1 ? fns[0] : box && box.v instanceof Fn ? box.v : null;
         if (!fn || fn.decl.tparams.length || !fn.decl.ret) return null;
+        // A result type declared in another module names that module's types.
+        if (topEnv(fn.env) !== topEnv(env)) tyHome.set(fn.decl.ret, fn.env);
         return fn.decl.ret;
       }
       default: return null;
@@ -2797,15 +2802,21 @@ export class Interp {
         const taken = c ? e.t : e.f, tk = taken && taken.length ? taken[taken.length - 1] : null;
         // S1 (serde-design.md, deep `is` over a `Json` value): a matched deep `is` rebinds its
         // subject, in the then-branch only, to the copy the walk built.
+        // Each `is` the condition's `&&` chain holds rebinds, as a lone `is` does.
         let armEnv = env;
-        const dc = c && e.c.k === "is" && !e.c.neg ? deepCopies.get(e.c) : undefined;
-        // A converted read copy stands in only while the branch writes nothing through the subject,
-        // which stores through the arm the box holds (arrays/is-list-arm-write-in-each-position).
-        if (dc && e.c.k === "is" && !(dc.conv && writesThrough(e.t, e.c.e))) {
-          armEnv = new Env(env);
-          if (e.c.e.k === "id") armEnv.vars.set(e.c.e.name, { v: dc.v, ty: e.c.ty, mut: true });
-          else { const pk = placeKey(e.c.e); if (pk) { armEnv.places.set(pk, dc.v); activePlaces++; } }
+        const conj = (x: Expr): Extract<Expr, { k: "is" }>[] =>
+          x.k === "bin" && x.op === "&&" ? [...conj(x.l), ...conj(x.r)] : x.k === "is" && !x.neg ? [x] : [];
+        let placed = false;
+        for (const ic of c ? conj(e.c) : []) {
+          const dc = deepCopies.get(ic);
+          // A converted read copy stands in only while the branch writes nothing through the
+          // subject, which stores through the arm the box holds (arrays/is-list-arm-write-in-each-position).
+          if (!dc || (dc.conv && writesThrough(e.t, ic.e))) continue;
+          if (armEnv === env) armEnv = new Env(env);
+          if (ic.e.k === "id") armEnv.vars.set(ic.e.name, { v: dc.v, ty: ic.ty, mut: true });
+          else { const pk = placeKey(ic.e); if (pk) { armEnv.places.set(pk, dc.v); placed = true; } }
         }
+        if (placed) activePlaces++;
         let v: Val;
         try { v = taken ? this.blockValue(taken, armEnv, this.radixArmCtx(tk, ok, env, exp)) : null; } finally { if (armEnv.places.size) activePlaces -= 1; }
         // D2666: a join of two map types whose key or value reps differ is their union, so the
@@ -4189,10 +4200,19 @@ function mergeOperators(m: Env, env: Env) {
   }
 }
 
+// A function's declared result type, by the scope of the other module that declares it, so a
+// static type read at a call there resolves where its names are.
+const tyHome = new WeakMap<Ty, Env>();
+// The outermost scope above `e`: each module, and the program, has its own.
+function topEnv(e: Env): Env {
+  while (e.parent) e = e.parent;
+  return e;
+}
+
 // The std module a table entry was imported from.
 const stdBiFrom = new WeakMap<Bi, string>();
 // The std modules read off their source, in the coordinator's coverage order (cases-known README).
-const STD_SOURCE = new Set(["std:array", "std:str", "std:math", "std:buffer"]);
+const STD_SOURCE = new Set(["std:array", "std:str", "std:math", "std:buffer", "std:fmt", "std:json", "std:utf8", "std:utf16", "std:bytes"]);
 const STD_METHOD = new Set(["reverse", "concat", "insert", "indexOf", "includes", "lastIndexOf", "toString", "filled"]);
 
 function mentionsParam(t: Ty, env: Env): boolean {
@@ -4366,6 +4386,12 @@ function installMemIntrinsics(env: Env) {
     const p = addr(c, a[0]), old = m.at(p, 8).getBigInt64(0, true);
     if (old === i64(a[1])) m.put(p, 8, (d) => d.setBigInt64(0, i64(a[2]), true));
     return old;
+  });
+  // A string from `len` UTF-8 bytes of `xs` from `at` (std:fmt's digit buffer).
+  def("__str_from_bytes__", (a, c) => {
+    const xs = a[0] as Val[], at = c.asI32(a[1], "offset"), n = c.asI32(a[2], "length");
+    if (!Array.isArray(xs) || at < 0 || n < 0 || at + n > xs.length) throw new Trap("__str_from_bytes__ out of range");
+    return new TextDecoder().decode(new Uint8Array(xs.slice(at, at + n).map((x) => c.asI32(x, "byte") & 0xff)));
   });
   def("__array_new_default__", (a, c) => {
     const n = c.asI32(a[0], "__array_new_default__ count");
