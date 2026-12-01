@@ -261,6 +261,7 @@ import {
   HD_DISC,
   HD_GNOT,
   HD_HWR,
+  hdRowOf,
   tyIsTvWriteOf,
   tyIsWriteLandRead,
 } from "./check_hole_pins"
@@ -937,9 +938,16 @@ export function applyArmJoins(
       && !(kThen[k] >= 0 && tySame(kThen[k], kElse[k]))
     ) {
       kOk[k] = false
-      // Over an inference hole the two facts meet at each pin instead (`HD_ARMJ`).
+      // Over an inference hole the condition tests, or that both paths moved off its entry, the
+      // two facts meet at each pin (`HD_ARMJ`); a path that kept the entry keeps the decline.
       const e = kEnt[k]
-      if e >= 0 && e != NAR_UNKNOWN && tyIsHole(e) && !tyIsDeclaredParam(e) {
+      if (
+        (kCond[k] || (kThen[k] != e && kElse[k] != e))
+        && e >= 0
+        && e != NAR_UNKNOWN
+        && tyIsHole(e)
+        && !tyIsDeclaredParam(e)
+      ) {
         armBase = e
         kOk[k] = true
       }
@@ -3086,22 +3094,22 @@ function retireNameNarrowing(tgtIx: i32, rt: i32, atIx: i32, preAsgTy: i32) {
 
 // A write of `rt` to the un-annotated `let` at `s` whose type is a hole: its reads after take
 // what the write stored, at the member of the pinned place it lands on, as a hole's field does,
-// and the arm join gets the row. A value whose landing the pin cannot name keeps the hole.
+// and the arm join gets the row. A derived hole or a function keeps the hole, and a hole value
+// only joins: a `let` holding functions dispatches on its own set at each pin.
 function writeLetOfHole(s: i32, nm: string, rt: i32, preAsgTy: i32) {
   if s < 0 || s >= P.nodes.length || rt < 0 { return 0 }
   const l = nodeAt(s)
   if !(l is LetDecl) || l.letType >= 0 { return 0 }
   const ht = nodeTyOf(s)
-  if ht < 0 || !tyIsHole(ht) { return 0 }
-  let rn = -1
-  if !tyHasHole(rt) && !tyAdmitsNull(rt) && !isNullTy(rt) {
-    rn = mkDerivedHole(HD_HWR, "", widenLitTy(rt), -1, ht)
-  } else {
-    rn = holeFieldWriteTy(ht, rt)
-  }
+  if ht < 0 || !tyIsHole(ht) || hdRowOf(ht) >= 0 { return 0 }
+  if tyAt(rt) is TyFunc { return 0 }
+  const own = !tyHasHole(rt) && !tyAdmitsNull(rt) && !isNullTy(rt)
+  const rn = if own { mkDerivedHole(HD_HWR, "", widenLitTy(rt), -1, ht) } else { holeFieldWriteTy(ht, rt) }
   if rn < 0 { return 0 }
-  noteNarShadow(s, NAR_KIND_ASG)
-  narLayerNote(s, T.frames.length - 1, rn)
+  if own {
+    noteNarShadow(s, NAR_KIND_ASG)
+    narLayerNote(s, T.frames.length - 1, rn)
+  }
   narClobPlacePush(placeIntern(s, nm, false))
   narClobTysPush(rn)
   narClobPrevPush(if preAsgTy >= 0 { preAsgTy } else { ht })
