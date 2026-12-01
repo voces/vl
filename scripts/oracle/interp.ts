@@ -2640,9 +2640,10 @@ export class Interp {
     }
     // Otherwise it defaults at the call (D4551 (b), D4961): only a declared result naming it needs
     // a binding.
-    // A list result of the parameter alone is held open as an empty `[]` is, and its uses decide
-    // it (D18168), so only another result shape needs a binding.
-    const heldOpen = (t: string) => d.ret?.k === "list" && d.ret.el.k === "name" && d.ret.el.name === t;
+    // A parameter whose every occurrence in the result is a list's element, through records and
+    // unions, is held open as an empty `[]` is, and its uses decide it (D18168, D18230), so only
+    // another result shape needs a binding.
+    const heldOpen = (t: string) => !!d.ret && listOnly(d.ret, t);
     const free = d.tparams.find((t) => !bound.has(t) && !!d.ret && mentions(d.ret, t) && !heldOpen(t));
     if (free) throw new TypeFault(`cannot infer type parameter \`${free}\` of ${d.name}: no argument binds it and the call has no destination type`);
   }
@@ -4435,6 +4436,18 @@ function isNumLit(e: Expr): boolean {
 }
 
 // Whether the type `t` names `name` anywhere in it.
+// Whether `name` occurs in `t` only as a list's element, reached through lists, records and union
+// arms; an occurrence anywhere else (bare, a map's key or value, a function, `!T`) is not.
+function listOnly(t: Ty, name: string): boolean {
+  switch (t.k) {
+    case "list": return (t.el.k === "name" && t.el.name === name && t.el.args.length === 0) || listOnly(t.el, name);
+    case "rec": return t.fields.every((f) => listOnly(f.ty, name));
+    case "union": return t.arms.every((a) => listOnly(a, name));
+    case "lit": case "null": return true;
+    default: return !mentions(t, name);
+  }
+}
+
 function mentions(t: Ty, name: string): boolean {
   switch (t.k) {
     case "name": return (t.name === name && t.args.length === 0) || t.args.some((a) => mentions(a, name));
