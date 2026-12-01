@@ -11425,6 +11425,62 @@ export function mapRecvRefTail(recvIx: i32, fnIx: i32): i32 {
   return 0
 }
 
+// A fresh map struct of the current op's type over copies of the mapRef's keys, vals and live
+// arrays, left on the stack. Index, hashes and seqs stay shared with the map, sound only while
+// nothing reads them through the clone: the walk reads keys, vals and live, and never probes or
+// resyncs (`emitForInTombstoneSkip`). Only a for-in walk may hold a clone.
+function emitMapWalkClone() {
+  pushMapKeysLen()
+  fbArrayNewDefault(cmKeysBack())
+  setMapScrKB()
+  pushMapScrKB()
+  fbI32Const(0)
+  pushMapKeysBacking()
+  fbI32Const(0)
+  pushMapKeysLen()
+  fbArrayCopy(cmKeysBack(), cmKeysBack())
+  pushMapScrKB()
+  pushMapKeysLen()
+  pushMapKeysLen()
+  fbStructNew(cmKeysWrap()) // field 0: keys {backing, len, cap = len}
+  pushMapValsLen()
+  fbArrayNewDefault(cmValsBack())
+  setMapScrVB()
+  pushMapScrVB()
+  fbI32Const(0)
+  pushMapValsBacking()
+  fbI32Const(0)
+  pushMapValsLen()
+  fbArrayCopy(cmValsBack(), cmValsBack())
+  pushMapScrVB()
+  pushMapValsLen()
+  pushMapValsLen()
+  fbStructNew(cmValsWrap()) // field 1: vals
+  pushMapLive()
+  fbArrayLen()
+  fbArrayNewDefault(aTy())
+  setMapScrLB()
+  pushMapScrLB()
+  fbI32Const(0)
+  pushMapLive()
+  fbI32Const(0)
+  pushMapLive()
+  fbArrayLen()
+  fbArrayCopy(aTy(), aTy())
+  pushMapScrLB() // field 2: live
+  pushMapIndex()
+  pushMapCount()
+  pushMapSize()
+  pushMapHashes()
+  if gMapDeletes {
+    pushMapSeqs()
+    pushMapRef()
+    fbStructGet(cmMapTy(), 8) // field 8: next
+  }
+  fbStructNew(cmMapTy())
+  return 0
+}
+
 // `local.get` / `local.set` of the current op's mapRef.
 function pushMapRef() {
   fbLocalGet(cmMapRefLocal()) // 0x20 local.get
@@ -28552,6 +28608,10 @@ export function forInMapStash(fnIx: i32, lp: ForInLoop): i32 {
   lp.mwShape = mapShapeFoldSet(mapShapeOfExpr(lp.mapRecv, fnIx))
   cmSlot = lp.mwShape
   setMapRef() // mapRef — read by `emitForInList`, before any body op rewrites it
+  if lp.fiSnap {
+    emitMapWalkClone()
+    setMapRef()
+  }
   lp.fiMap = forInMapStashSlot(cmMapTy())
   pushMapRef()
   fbLocalSet(lp.fiMap)
@@ -28649,6 +28709,7 @@ function emitForInExitTest(lp: ForInLoop) {
 // (D2315), or -1 when there is none.
 function emitForInTombstoneSkip(lp: ForInLoop): i32 {
   let fiSeq = -1
+  // A clone's walk is never compacted under it, so its cursor needs no resync.
   if lp.mapRecv >= 0 && gMapDeletes {
     cmSlot = lp.mwShape
     // M.live, off the walk's own stash
@@ -28664,7 +28725,7 @@ function emitForInTombstoneSkip(lp: ForInLoop): i32 {
     fbLocalSet(lp.iIdx)
     fbBr(1)           // 0x0c br -> loop header (re-check exit)
     fbEnd()           // 0x0b end (if)
-    if gMapDeletes {
+    if !lp.fiSnap {
       fiSeq = mapSeqSaveSlot()
       fbLocalGet(lp.fiMap)
       fbStructGet(cmMapTy(), 7)

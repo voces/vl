@@ -6789,17 +6789,27 @@ function coalPinTyOf(ix: i32, fnIx: i32): i32 {
 // when the iterable is not a map keys/values walk. Drives the tombstone-aware skip in
 // the for-in loop (the map's `live` array is consulted per entry).
 export function forInMapRecv(iterIx: i32, fnIx: i32) {
-  // A bundle map's values head is still walked live, at its slot's record (D18111).
+  // A held map's keys or values head walks the map, over a clone (`forInMapSnaps`).
   const e = nodeAt(iterIx)
   if e is Call && e.callFn >= 0 {
     const callee = nodeAt(e.callFn)
-    if callee is Member && callee.memProp == "values" {
-      if mapValuesHeldBundles(callee.memObj, fnIx) { return callee.memObj }
+    if (
+      callee is Member
+      && (callee.memProp == "values" || callee.memProp == "keys")
+    ) {
+      if mapValuesHeldApart(callee.memObj, fnIx) { return callee.memObj }
     }
   }
   // A bare map iterable (`for k in m`) is its own receiver — the live-skip walks it.
   if exprMap(iterIx, fnIx) { return iterIx }
   return -1
+}
+
+// Whether the walk of `iterIx` reads a held map's values at the slot's rep (`forInMapRecv`): it
+// walks a clone of the map's entry arrays, so a write in the body leaves the walk's entries alone.
+export function forInMapSnaps(iterIx: i32, fnIx: i32): boolean {
+  const r = forInMapRecv(iterIx, fnIx)
+  return r >= 0 && r != iterIx
 }
 
 // Whether map `recv`'s value slot stores its values at another type than its checked value type:
@@ -6811,15 +6821,6 @@ function mapValuesHeldApart(recv: i32, fnIx: i32): boolean {
   const mt = mapTyPeel(nodeTyAt(recv, fnIx))
   const vt = if mt >= 0 { tyMapValOf(mt) } else { -1 }
   return st >= 0 && vt >= 0 && st != vt
-}
-
-// Whether map `recv` holds bundles at its slot's record (`mapValuesHeldApart` with a value that
-// is no record): its `values()` copy cannot be built yet (D18111), so a walk over it stays live.
-function mapValuesHeldBundles(recv: i32, fnIx: i32): boolean {
-  if !mapValuesHeldApart(recv, fnIx) { return false }
-  const mt = mapTyPeel(nodeTyAt(recv, fnIx))
-  const vt = if mt >= 0 { tyMapValOf(mt) } else { -1 }
-  return vt >= 0 && !(tyAt(vt) is TyObj)
 }
 
 // Whether the name assignment `asgIx` writes a named record into a name stored at another record,
