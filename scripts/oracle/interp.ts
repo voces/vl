@@ -1363,6 +1363,7 @@ export class Interp {
     let st: Ty | null;
     try { st = this.staticTy(x, env); } catch { return false; }
     if (!st) return false;
+    env = tyHome.get(st) ?? env;
     let arms: Ty[];
     try { const r = this.resolve(st, env); if (r.k !== "union") return false; arms = this.unionArms(r, env).map((a) => this.resolve(a, env)); } catch { return false; }
     const strMap = arms.some((a) => a.k === "map" && a.key.k === "name" && a.key.name === "string");
@@ -1636,11 +1637,15 @@ export class Interp {
         return r.k === "map" ? { k: "union", arms: [r.val, { k: "null" }] } as Ty : null;
       }
       case "call": {
-        if (e.f.k !== "id") return null;
-        const fns = env.lookupFns(e.f.name);
-        const box = env.lookup(e.f.name);
+        // A call `f(..)`, or a method-style call `x.f(..)` of a function taking `self`.
+        const name = e.f.k === "id" ? e.f.name : e.f.k === "member" ? e.f.name : null;
+        if (name === null) return null;
+        const fns = env.lookupFns(name)?.filter((f) => e.f.k === "id" || f.decl.params[0]?.name === "self");
+        const box = e.f.k === "id" ? env.lookup(name) : null;
         const fn = fns && fns.length === 1 ? fns[0] : box && box.v instanceof Fn ? box.v : null;
         if (!fn || fn.decl.tparams.length || !fn.decl.ret) return null;
+        // A result type declared in another module names that module's types.
+        if (topEnv(fn.env) !== topEnv(env)) tyHome.set(fn.decl.ret, fn.env);
         return fn.decl.ret;
       }
       default: return null;
@@ -2832,15 +2837,21 @@ export class Interp {
         const taken = c ? e.t : e.f, tk = taken && taken.length ? taken[taken.length - 1] : null;
         // S1 (serde-design.md, deep `is` over a `Json` value): a matched deep `is` rebinds its
         // subject, in the then-branch only, to the copy the walk built.
+        // Each `is` the condition's `&&` chain holds rebinds, as a lone `is` does.
         let armEnv = env;
-        const dc = c && e.c.k === "is" && !e.c.neg ? deepCopies.get(e.c) : undefined;
-        // A converted read copy stands in only while the branch writes nothing through the subject,
-        // which stores through the arm the box holds (arrays/is-list-arm-write-in-each-position).
-        if (dc && e.c.k === "is" && !(dc.conv && writesThrough(e.t, e.c.e))) {
-          armEnv = new Env(env);
-          if (e.c.e.k === "id") armEnv.vars.set(e.c.e.name, { v: dc.v, ty: e.c.ty, mut: true });
-          else { const pk = placeKey(e.c.e); if (pk) { armEnv.places.set(pk, dc.v); activePlaces++; } }
+        const conj = (x: Expr): Extract<Expr, { k: "is" }>[] =>
+          x.k === "bin" && x.op === "&&" ? [...conj(x.l), ...conj(x.r)] : x.k === "is" && !x.neg ? [x] : [];
+        let placed = false;
+        for (const ic of c ? conj(e.c) : []) {
+          const dc = deepCopies.get(ic);
+          // A converted read copy stands in only while the branch writes nothing through the
+          // subject, which stores through the arm the box holds (arrays/is-list-arm-write-in-each-position).
+          if (!dc || (dc.conv && writesThrough(e.t, ic.e))) continue;
+          if (armEnv === env) armEnv = new Env(env);
+          if (ic.e.k === "id") armEnv.vars.set(ic.e.name, { v: dc.v, ty: ic.ty, mut: true });
+          else { const pk = placeKey(ic.e); if (pk) { armEnv.places.set(pk, dc.v); placed = true; } }
         }
+        if (placed) activePlaces++;
         let v: Val;
         try { v = taken ? this.blockValue(taken, armEnv, this.radixArmCtx(tk, ok, env, exp)) : null; } finally { if (armEnv.places.size) activePlaces -= 1; }
         // D2666: a join of two map types whose key or value reps differ is their union, so the
@@ -4226,6 +4237,9 @@ function mergeOperators(m: Env, env: Env) {
 
 // A parameter type spelled out in its module's scope, by module (see `argTy` in `callFn`).
 const closedArg = new WeakMap<Ty, Map<Env, Ty | null>>();
+// A function's declared result type, by the scope of the other module that declares it, so a
+// static type read at a call there resolves where its names are.
+const tyHome = new WeakMap<Ty, Env>();
 // The outermost scope above `e`: each module, and the program, has its own.
 function topEnv(e: Env): Env {
   while (e.parent) e = e.parent;
