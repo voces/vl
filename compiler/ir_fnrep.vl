@@ -189,7 +189,15 @@ import {
 } from "./symbols"
 import { globalIndexOfSid } from "./emit_fn_ret_kinds"
 import { monoLamTplOf, monoLamTplSlots } from "./emit_lam_tpl"
-import { fnTagCallSetOf, fnTagMembers, fnTagSetOfTy } from "./check_elab_cap"
+import {
+  elabFnSetTyMint,
+  fnTagCallSetOf,
+  fnTagMark,
+  fnTagMembers,
+  fnTagSetOfMembers,
+  fnTagSetOfTy,
+} from "./check_elab_cap"
+import { nodeTyIxOf, nodeTySetGrow } from "./check_node_tys"
 import {
   emitRootIx,
   fnStmts,
@@ -211,7 +219,7 @@ import {
 import { nodeTyAt } from "./emit_capture_frames"
 import { widenLitTy } from "./check_relate_core"
 import { tySameSealed } from "./emit_ty_seal"
-import { TyFunc, tyAt, tyClosedDeep, tyToStrUser } from "./check_types"
+import { T, TyFunc, tyAt, tyClosedDeep, tyToStrUser } from "./check_types"
 import { nodeLineOf } from "./check_capture_loss"
 import {
   tyElemIn,
@@ -361,6 +369,8 @@ export function irFnrepReset() {
   placeNode = []
   noInstCall = []
   declinedUnit = Map()
+  decFrozen = false
+  flipUnits = []
   crMember = []
   crCapturing = []
   vcPlace = []
@@ -2044,6 +2054,8 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
 // Walks unit `f`, kept at `fnStmts` slot `fnPos`, before its compaction drops the tables the
 // walk reads.
 export function irFnrepUnit(fnPos: i32, f: IrFn, declVar: {[i32]: i32}) {
+  // The decision is frozen once made: a unit built again after it adds nothing (ruling 1).
+  if decFrozen { return 0 }
   unitsWalked = unitsWalked + 1
   // By source declaration: an instance's binding copies its template's.
   unitDeclVar = Map()
@@ -2619,7 +2631,9 @@ function verdictRows(): string[] {
         const called = (callsOf[r] ?? 0) > 0
         if toId && tClo > 0 { decPromote = decPromote + 1 }
         if !toId && tTag > 0 { decDemote = decDemote + 1 }
-        if toId && called && tClo > 0 { decPromoteCalled = decPromoteCalled + 1 }
+        if toId && called && tClo > 0 {
+          decPromoteCalled = decPromoteCalled + 1
+        }
         if !toId && called { decDemoteCalled = decDemoteCalled + 1 }
         if toId && tTag > 0 && tClo == 0 { decRetag = decRetag + 1 }
         let nl = ""
@@ -2779,7 +2793,11 @@ function verdictRows(): string[] {
       + " demote-called="
       + i32ToStr(decDemoteCalled)
       + " retag="
-      + i32ToStr(decRetag),
+      + i32ToStr(decRetag)
+      + " retyped="
+      + i32ToStr(decRetyped)
+      + " held-shape="
+      + i32ToStr(decHeldShape),
   )
   rows.push(
     "fnrep verdicts classes="
@@ -2896,6 +2914,7 @@ function lostAtCall(
 // `decRoot` by class root. Answers how many classes flip.
 let decRoot: {[i32]: i32} = Map()
 let decHeldDeclined = 0
+let decFrozen = false
 let decHeldInst = 0
 let decKind: string[] = []
 let decMembers: i32[][] = []
@@ -2957,7 +2976,194 @@ export function irFnrepDecide(): i32 {
     decKind.push(kind)
     decMembers.push(ms)
   }
+  decFrozen = true
   return decKind.length
+}
+
+// R2a's override (coordinator's amendment, 2026-12-01): off until the rebuild and its call-type
+// assert land, so the output stays byte-identical meanwhile.
+export const FNREP_FLIP = false
+
+// The units the re-type touched, which the prebuild builds again (`irFnrepRebuildUnits`).
+let flipUnits: i32[] = []
+let decHeldShape = 0
+let retypeRows: string[] = []
+let decRetyped = 0
+
+export function irFnrepRebuildUnits(): i32[] { return flipUnits }
+
+// R2a's bridge (fnrep-design §4, R2a): each decided class whose storage today differs from its
+// rep is re-typed through the tag channel's own writers, so every legacy reader agrees; R3/R4
+// remove those readers. A class whose places this cannot re-type keeps today's storage.
+export function irFnrepRetype(): i32 {
+  flipUnits = []
+  decHeldShape = 0
+  decRetyped = 0
+  const placesOf: {[i32]: i32[]} = Map()
+  let p = 0
+  while p < ufParent.length {
+    const r = find(p)
+    if (decRoot[r] ?? -1) >= 0 {
+      const ps = placesOf[r] ?? []
+      ps.push(p)
+      placesOf[r] = ps
+    }
+    p = p + 1
+  }
+  const crOf: {[i32]: i32[]} = Map()
+  let c = 0
+  while c < crPlace.length {
+    const r = find(crPlace[c])
+    if (decRoot[r] ?? -1) >= 0 {
+      const cs = crOf[r] ?? []
+      cs.push(c)
+      crOf[r] = cs
+    }
+    c = c + 1
+  }
+  const units: {[i32]: boolean} = Map()
+  const callers = callersByCallee()
+  for r, i in decRoot {
+    const ps = placesOf[r] ?? []
+    const kind = decKind[i]
+    const ms = decMembers[i]
+    const msKeys: string[] = []
+    for m in ms { msKeys.push(srcKey(m)) }
+    let differs = false
+    for q in ps {
+      if placeDiffers(q, kind, msKeys) { differs = true }
+    }
+    if !differs { continue }
+    // A value call through the class needs dispatch arms the check builds; held until the IR
+    // builds its own (coordinator ruling pending).
+    let called = false
+    for vq in vcPlace {
+      if find(vq) == r { called = true }
+    }
+    const nodes = retypeNodes(ps)
+    if gFnrepShadow == 1 {
+      let nl = ""
+      for n in nodes {
+        nl = nl + " " + i32ToStr(n) + ":" + tyToStrUser(nodeTyIxOf(n))
+      }
+      retypeRows.push(
+        "fnrep retype-nodes called=" + (if called { "1" } else { "0" }) + nl,
+      )
+    }
+    if called || nodes.length == 0 {
+      decHeldShape = decHeldShape + 1
+      continue
+    }
+    const sorted = sortedI32(ms)
+    const s = if kind == "closure" { -1 } else { fnTagSetOfMembers(sorted) }
+    // A node with no type of its own (a parameter typed by its annotation) is not re-typed.
+    let ok = true
+    for n in nodes {
+      const t0 = nodeTyIxOf(n)
+      if t0 >= T.tys.length || t0 >= 0 && !(tyAt(t0) is TyFunc) { ok = false }
+    }
+    if !ok {
+      decHeldShape = decHeldShape + 1
+      continue
+    }
+    for n in nodes {
+      const t0 = nodeTyIxOf(n)
+      if t0 < 0 { continue }
+      nodeTySetGrow(
+        n,
+        if s >= 0 { elabFnSetTyMint(t0, sorted) } else { untaggedCopy(t0) },
+      )
+    }
+    if s >= 0 {
+      const leaves: i32[] = []
+      const ids: i32[] = []
+      for c2 in crOf[r] ?? [] {
+        if crNode[c2] >= 0 {
+          leaves.push(crNode[c2])
+          ids.push(crDecl[c2])
+        }
+      }
+      fnTagMark(s, leaves, ids)
+    }
+    decRetyped = decRetyped + 1
+    for q in ps {
+      const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
+      if u == -2 { continue }
+      units[u] = true
+      const kd = placeKind[q]
+      if kd == "p" || kd == "r" {
+        for cu in callers[u] ?? [] { units[cu] = true }
+      }
+    }
+  }
+  for u in units.keys() {
+    if u >= 0 { flipUnits.push(u) }
+  }
+  return decRetyped
+}
+
+// The nodes a class's places are typed by: each declaration, its annotation and its reads, and
+// each temp's defining node; [] when a place has none.
+function retypeNodes(ps: i32[]): i32[] {
+  const out: i32[] = []
+  for q in ps {
+    const kd = placeKind[q]
+    if kd == "p" || kd == "r" || kd == "t" { continue }
+    const n = placeNodeOf(q)
+    if n < 0 { return [] }
+    if !i32ListHas(out, n) { out.push(n) }
+    const nd = nodeAt(n)
+    if nd is Param || nd is LetDecl {
+      const ann = if nd is Param { nd.parType } else if nd is LetDecl { nd.letType } else { -1 }
+      if ann >= 0 && !i32ListHas(out, ann) { out.push(ann) }
+      const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
+      const root = if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 }
+      if root >= 0 { readsOf(root, n, out) }
+    }
+  }
+  return out
+}
+
+// Pushes onto `out` each `Ident` under `root` that reads declaration `d`.
+function readsOf(root: i32, d: i32, out: i32[]) {
+  const stack: i32[] = [root]
+  while stack.length > 0 {
+    const x = stack.pop() ?? -1
+    if x < 0 || x >= P.nodes.length { continue }
+    if nodeAt(x) is Ident && identDeclOf(x) == d && !i32ListHas(out, x) {
+      out.push(x)
+    }
+    for k in nodeChildren(x) { stack.push(k) }
+  }
+  return 0
+}
+
+function sortedI32(xs: i32[]): i32[] {
+  const out: i32[] = []
+  for x in xs { out.push(x) }
+  let i = 1
+  while i < out.length {
+    let j = i
+    while j > 0 && out[j - 1] > out[j] {
+      const tmp = out[j]
+      out[j] = out[j - 1]
+      out[j - 1] = tmp
+      j = j - 1
+    }
+    i = i + 1
+  }
+  return out
+}
+
+// A copy of function type `t` carrying no set: a closure's storage.
+function untaggedCopy(t: i32): i32 {
+  const tf = tyAt(t)
+  if !(tf is TyFunc) { return t }
+  const ps: i32[] = []
+  for x in tf.fnParamTypes { ps.push(x) }
+  const g: TyFunc = { fnParamTypes: ps, fnRet: tf.fnRet }
+  T.tys.push(g)
+  return T.tys.length - 1
 }
 
 export function irFnrepFinish(): string[] {
@@ -3081,6 +3287,7 @@ export function irFnrepFinish(): string[] {
   )
   for r in missRows { rows.push(r) }
   for r in verdictRows() { rows.push(r) }
+  for r in retypeRows { rows.push(r) }
   for kind in unkeyedKinds {
     rows.push("fnrep unkeyed " + kind + " " + i32ToStr(unkeyedN[kind] ?? 0))
   }

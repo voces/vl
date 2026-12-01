@@ -53,18 +53,19 @@ import {
   irClaimEqHelp,
   irClaimFn,
   irClaimStart,
-  irFnrepDecideOnce,
-  irPrebuildStart,
   irClaimThunk,
   irClaimsSealed,
   irDeclineAt,
   irDeclineRefusalFor,
   irDeclinedFor,
+  irFnrepDecideOnce,
   irPrebuildFn,
   irPrebuildReset,
+  irPrebuildStart,
   irShadowBegin,
 } from "./ir_build"
 import { irInitProgressHook, irStartPrologueHook } from "./ir_lower"
+import { FNREP_FLIP, irFnrepRebuildUnits } from "./ir_fnrep"
 import {
   MapCompactTys,
   ViewList,
@@ -2225,7 +2226,9 @@ function emitStartBodyCode(out: u8[], k: i32) {
   startFnDetectFrames()
   // Which top-level string bindings are loop accumulators, after the last user function's own
   // scan: the start function's code entry is emitted last, so nothing overwrites the answer.
-  if k < 0 { if !strAccStartTake() { strAccScanStart() } }
+  if k < 0 {
+    if !strAccStartTake() { strAccScanStart() }
+  }
   // The start function is void, so it has no union-box return to sink, and its top-level
   // bindings take neither sink; clear the flags the last user function left set, or
   // `fbBeginFunc`/`fbLocalsCount`/`fbEmitLocalsVec` would each reserve a frame for it.
@@ -7851,6 +7854,28 @@ function prebuildFns(n: i32) {
   return 0
 }
 
+// FNREP R2a: the functions the override re-typed, built again from their new types, each in a
+// frame laid out again; the start bodies are built at their claims, after the re-type.
+function prebuildAgain(cis: i32[]) {
+  for ci in cis {
+    if ci < 0 || ci >= fnStmts.length { continue }
+    const fnIx = fnStmts[ci]
+    const fn = nodeAt(fnIx)
+    if fn is FuncDecl && !fnIsDead(ci) {
+      const nLocals = fnFrameFirst(fnIx, ci)
+      if nLocals >= 0 {
+        fnFrameLayout(fn, fnIx, ci, nLocals, null)
+        const pr = framePredsNow()
+        preFrames[ci] = localFrameTake(nLocals, irPrebuildFn(fnIx, ci), pr)
+        fbEndFunc()
+      }
+    }
+  }
+  emitCurFnIx = -1
+  emitCurFnPos = -1
+  return 0
+}
+
 // FNREP R2a: each start body built once before any claim, framed as its claim frames it
 // (`emitStartFnCode`, `emitInitFnCode`), so the decision sees its places; nothing is kept.
 function prebuildStarts() {
@@ -8214,6 +8239,7 @@ function buildCodePayload(
   prebuildFns(n)
   if hasStart == 1 { prebuildStarts() }
   irFnrepDecideOnce()
+  if FNREP_FLIP { prebuildAgain(irFnrepRebuildUnits()) }
   // Each entry renders into a buffer of its own and joins the payload as one chunk, so no
   // buffer holds more than one function (D1976). `rows` marks the span rows the entry is
   // about to bank, entry-relative until `placeCodeEntry` moves them onto the payload.
