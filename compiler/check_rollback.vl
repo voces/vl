@@ -1,7 +1,12 @@
 import { P, ufcsSiteTo } from "./ast"
 import { asgStoreTysUndo } from "./check_asg_rows"
 import { optCallRetUndo } from "./check_call_resolve"
-import { castAtomUndo } from "./check_core_state"
+import {
+  castAtomUndo,
+  ceHeldCall,
+  heldTruncate,
+  rtpOpenCallIx,
+} from "./check_core_state"
 import { callDstTyUndo } from "./check_expected"
 import { ifValUndo } from "./check_if_value"
 import { isTyUndo } from "./check_list_union"
@@ -157,6 +162,9 @@ const RB_UFCS = 128
 const RB_IS = 256
 const RB_BIN = 512
 const RB_PRINT = 1024
+// The held list pins (`ceHeldCall` and its columns) and the calls holding a return-only list
+// type parameter open (`rtpOpenCallIx`, D18168).
+const RB_HELD = 2048
 const RB_COAL_HOLE = 4096
 
 // `tpIf*` and `tpIfRe*`; the latter's `Names`/`Tys` are spans `tpIfReStart` indexes, not rows.
@@ -206,8 +214,10 @@ export const RB_RETURNS = RB_DIAGS
   | RB_TP_IF
   | RB_INFER_LET
 
-// `globalInitPrePass`: `RB_RETURNS` bar diagnostics, which it drops per initializer, and inferLet.
-export const RB_GLOBAL_INIT = RB_RETURNS & ~(RB_DIAGS | RB_INFER_LET)
+// `globalInitPrePass`: `RB_RETURNS` bar diagnostics, which it drops per initializer, and inferLet,
+// plus the held pins its calls register, which the module check registers again.
+export const RB_GLOBAL_INIT = (RB_RETURNS & ~(RB_DIAGS | RB_INFER_LET))
+  | RB_HELD
 
 // `solveUnannotParams` reads holeFlow before rolling back: diagnostics, lint notes, every
 // constraint family but nest, holes, holeFlow, dJoin and coalHole.
@@ -288,6 +298,8 @@ export type CheckMark = {
   undo: i32,
   nodes: i32,
   elabPin: ElabPinMark,
+  held: i32,
+  rtpOpen: i32,
 }
 
 export function checkMark(): CheckMark {
@@ -329,12 +341,15 @@ export function checkMark(): CheckMark {
     undo: undoOpen(),
     nodes: P.nodes.length,
     elabPin: elabPinMark(),
+    held: ceHeldCall.length,
+    rtpOpen: rtpOpenCallIx.length,
   }
 }
 
 // Truncates each family in `set` back to its length in `m`; every site puts back `tpIfOkAt`.
 export function checkRollback(m: CheckMark, set: i32) {
   if (set & RB_TP_ENV) != 0 { tpEnvTruncate(m.tpEnv) }
+  if (set & RB_HELD) != 0 { heldTruncate(m.held, m.rtpOpen) }
   if (set & RB_HOLES) != 0 {
     holeRowsTruncate(
       m.holeShapeNames,
@@ -419,6 +434,7 @@ const PRB_TABLES: string[] = [
   "isvalMsg", "nlnDiag", "nlnMsg", "nlnText", "nlnDecl", "nlnUse", "nlnSlot",
   "nlnWant", "nlnAnn", "nlnLeaf", "nlnLeafTy", "njFnStack", "cstrOwnerStack",
   "tpIfJoinAt", "tpIfOkAt", "dJoinRelayed", "mintFactScope", "ihPendNodes",
+  "ceHeldCall", "rtpOpenCallIx",
 ]
 
 // The current length of each `PRB_TABLES` entry, in that order.
@@ -520,6 +536,8 @@ function prbLens(): i32[] {
     dJoinRelayed.length,
     mintFactCount(),
     ihPendNodes.length,
+    ceHeldCall.length,
+    rtpOpenCallIx.length,
   ]
 }
 
