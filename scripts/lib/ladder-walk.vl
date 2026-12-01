@@ -7,7 +7,8 @@
 
 import { IoError, listDir, readTextFile } from "std:fs"
 import { endsWith, join, repeat, split, startsWith } from "std:str"
-import { sort } from "std:array"
+import { insert, sort } from "std:array"
+import { parseI32 } from "std:fmt"
 import { die } from "./common"
 
 // A `type X = a | b | c …` of at least three members, all string literals or all type
@@ -270,7 +271,50 @@ export function closedSets(tool: string, root: string): ClosedSet[] {
       n = r.next
     }
   }
+  for fam in CONST_FAMILIES { constFamily(tool, root, fam, out) }
   return out
+}
+
+// The integer-constant families a ladder dispatches on by name (`kind == HD_RET`): a set's
+// name, its members' prefix and the module declaring them. Opt-in, one row each, since most
+// constant runs (`TY_*`, `RB_*`) are not one closed vocabulary.
+const CONST_FAMILIES = [["HdKind", "HD_", "check_hole_pins.vl"]]
+
+// Appends family `fam`'s set: every `export const <prefix>X = <int>` of its module, in value
+// order. Its members spell as literal members do, the constant's name.
+function constFamily(
+  tool: string,
+  root: string,
+  fam: string[],
+  out: ClosedSet[],
+) {
+  const rel = "compiler/\{fam[2]}"
+  const lines = split(readOrDie(tool, "\{root}/\{rel}"), "\n")
+  const names: string[] = []
+  const vals: i32[] = []
+  let first = -1
+  let n = 0
+  while n < lines.length {
+    const ln = lines[n]
+    const head = "export const \{fam[1]}"
+    if startsWith(ln, head) {
+      const eq = ln.indexOf(" = ")
+      const v = parseI32(strip(ln.slice(eq + 3, ln.length)))
+      if eq > 0 && v is i32 {
+        if first < 0 { first = n }
+        let k = vals.length
+        while k > 0 && vals[k - 1] > v { k = k - 1 }
+        names.insert(k, ln.slice(13, eq))
+        vals.insert(k, v)
+      }
+    }
+    n = n + 1
+  }
+  if names.length >= 3 {
+    out.push(
+      { name: fam[0], members: names, isType: false, at: "\{rel}:\{first + 1}" },
+    )
+  }
 }
 
 export function findSet(sets: readonly ClosedSet[], name: string): i32 {
