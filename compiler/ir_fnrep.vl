@@ -378,6 +378,7 @@ export function irFnrepReset() {
   crPlace = []
   crNode = []
   placeNode = []
+  eqPlaces = []
   noInstCall = []
   declinedUnit = Map()
   decFrozen = false
@@ -1635,12 +1636,18 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     RClosureEq => {
       const a = opPlace(fnPos, f, r.cqL)
       const b = opPlace(fnPos, f, r.cqR)
-      if a >= 0 && b >= 0 { join(a, b) }
+      if a >= 0 && b >= 0 {
+        join(a, b)
+        eqPlaces.push(a)
+      }
     }
     RIdentityEq => {
       const a = opPlace(fnPos, f, r.ieL)
       const b = opPlace(fnPos, f, r.ieR)
-      if a >= 0 && b >= 0 { join(a, b) }
+      if a >= 0 && b >= 0 {
+        join(a, b)
+        eqPlaces.push(a)
+      }
     }
     // Cells.
     RCellNew => {
@@ -2825,7 +2832,15 @@ function verdictRows(): string[] {
       + " held-value-fn="
       + i32ToStr(decHeldValueFn)
       + " held-shared-node="
-      + i32ToStr(decHeldSharedNode),
+      + i32ToStr(decHeldSharedNode)
+      + " held-foreign-call="
+      + i32ToStr(decHeldForeignCall)
+      + " held-identity="
+      + i32ToStr(decHeldIdentity)
+      + " held-higher="
+      + i32ToStr(decHeldHigher)
+      + " held-arg="
+      + i32ToStr(decHeldArg),
   )
   rows.push(
     "fnrep verdicts classes="
@@ -3021,6 +3036,12 @@ let decHeldSharedSet = 0
 let decHeldResult = 0
 let decHeldValueFn = 0
 let decHeldSharedNode = 0
+let decHeldForeignCall = 0
+let decHeldIdentity = 0
+let decHeldHigher = 0
+let decHeldArg = 0
+// The places an equality compares.
+let eqPlaces: i32[] = []
 // The source declarations some creation makes a value of.
 let valueDecls: {[i32]: boolean} = Map()
 // Units some value call reaches (`closeOverMembers` joins its arguments and result).
@@ -3045,6 +3066,18 @@ export function irFnrepRetype(): i32 {
   decHeldResult = 0
   decHeldValueFn = 0
   decHeldSharedNode = 0
+  decHeldForeignCall = 0
+  decHeldIdentity = 0
+  decHeldHigher = 0
+  decHeldArg = 0
+  const argRoots: {[i32]: boolean} = Map()
+  for ap in vcArgs {
+    for a in ap {
+      if a >= 0 { argRoots[find(a)] = true }
+    }
+  }
+  const eqRoots: {[i32]: boolean} = Map()
+  for e in eqPlaces { eqRoots[find(e)] = true }
   valueDecls = Map()
   for d in crDecl {
     if d >= 0 { valueDecls[d] = true }
@@ -3119,6 +3152,37 @@ export function irFnrepRetype(): i32 {
       }
     }
     const called = armless
+    // The IR dispatches a source call of a named callee; a builtin's own call of a callback it was
+    // handed (`xs.map(f)`) has none, so its class keeps today's storage.
+    let foreignCall = false
+    for v3 in calls {
+      const cn = vcAt[v3]
+      if cn < 0 || cn >= P.nodes.length { foreignCall = true }
+      if cn >= 0 && cn < P.nodes.length {
+        const c3 = nodeAt(cn)
+        if !(c3 is Call) || c3.callFn < 0 || !(nodeAt(c3.callFn) is Ident) {
+          foreignCall = true
+        }
+      }
+    }
+    // A compared class of two or more members is held unless each is a named declaration: a
+    // lambda (a generic's delivery wrapper among them) compares by the function it wraps today.
+    let twin = false
+    if kind != "closure" && (eqRoots[r] ?? false) && ms.length > 1 {
+      for m in ms {
+        if !(nodeAt(m) is FuncDecl) || declName(m).slice(0, 2) == "__" {
+          twin = true
+        }
+      }
+    }
+    if twin {
+      decHeldIdentity = decHeldIdentity + 1
+      continue
+    }
+    if foreignCall && kind != "closure" {
+      decHeldForeignCall = decHeldForeignCall + 1
+      continue
+    }
     const nodes = retypeNodes(ps)
     // A keyed instance's parameters and result take their reps from its key's signature, which no
     // re-type reaches; such a class keeps today's storage.
@@ -3202,6 +3266,30 @@ export function irFnrepRetype(): i32 {
     }
     if !ok {
       decHeldShape = decHeldShape + 1
+      continue
+    }
+    // A signature over function types keys other values' entry signatures by the same spelling,
+    // which the re-type would move with it; such a class keeps today's storage.
+    let higher = false
+    let i4 = 0
+    while i4 < nodes.length {
+      const t4 = tyAt(nodeTyIxIn(nodes[i4], nodes[i4 + 1]))
+      if t4 is TyFunc {
+        for pt in t4.fnParamTypes {
+          if holdsFn(pt) { higher = true }
+        }
+        if holdsFn(t4.fnRet) { higher = true }
+      }
+      i4 = i4 + 2
+    }
+    if higher {
+      decHeldHigher = decHeldHigher + 1
+      continue
+    }
+    // An argument of a value call is converted at the callee value's parameter type, which no
+    // re-type of this class reaches.
+    if argRoots[r] ?? false {
+      decHeldArg = decHeldArg + 1
       continue
     }
     // A node is re-typed in its unit's frame, which an instance's re-check records and reads
