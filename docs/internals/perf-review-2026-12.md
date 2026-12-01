@@ -20,7 +20,8 @@ It supersedes the string, number-printing, JSON and map sections of `perf-landsc
 | 4 | f64 digits straight into bytes | 162k `i32[]` digit lists per 10k-value run of `f64-format` | every fraction printed | next quick win |
 | 5 | a fresh string as one object (§1.4 e) | −1 allocation per fresh string; ≤ 3.1% of self-compile allocations | every string producer | **owner ruling** |
 | 6 | engine allocation / codegen (§5) | wasmtime is 2× V8 on the same module | every program | not a host-config lever |
-| 7 | map walk without the copy (§3) | +0.006% self-compile; one O(n) copy per loop entry | 144 compiler loops, 152 case loops | low rank, assigned |
+| 7 | lists: the self-compile's 80% (§6) | 122.4M headers + 70.4M backings in the self-compile | every list producer | own lane, after union and string items |
+| 8 | map walk without the copy (§3) | +0.006% self-compile; one O(n) copy per loop entry | 144 compiler loops, 152 case loops | low rank, assigned |
 
 ## 1. Strings: what is exposed versus what is represented
 
@@ -150,9 +151,9 @@ reproduced here. Parked; the comparator-inlining note (−O3 at 1.2×) stays in 
   (119,043,857,323 → 119,051,174,832); the compiler has 144 such loops, the cases 152. The fix —
   walk directly when the write-effect summaries prove the body cannot write that map — is assigned
   but ranks low: it matters only to programs looping over large maps.
-- **`f64` keys (#11302)** are a capability refusal, not a cost. The question for a ruling: NaN (one
-  key, or none, since `NaN != NaN`) and −0 (the same key as +0, or not). JS `Map` uses SameValueZero:
-  one NaN key, and −0 is +0.
+- **`f64` keys (#11302)** are a capability refusal, not a cost. Ruled (coordinator, 2026-12-01; the
+  owner may overrule): keys compare by SameValueZero, as JS `Map` does — every NaN is one key and −0
+  is the key +0. Recorded in `DECISIONS.md` with the implementing PR.
 - The bench sweep (11-29) has `map-string` at 1.30× and `set-ops` at 1.58× deno; the census shows
   each `map-string` round allocates its keys as fresh strings (60k of 180k allocations), so (e)
   and (d) reach it.
@@ -182,3 +183,24 @@ none of these moves any probe beyond noise:
 The 2× is Cranelift's codegen and wasmtime's allocation sequence. **It is not a `vl-host` config
 lever.** On the VL side the lever is the number of objects per operation — §1.3 and §1.4 — which
 every engine charges for.
+
+## 6. Lists — the self-compile's allocation load
+
+The self-compile's census is dominated by lists, not strings: 122,406,343 list headers and
+70,427,552 list backings of 241,614,764 allocations (80%), against 12.9M string headers and 7.5M
+string backings. A list is two objects, like a string: a header `{backing, length}` and an array
+backing that `push` grows geometrically. The census also shows more headers than backings (52M
+headers share or never fill a backing), which points at empty and short-lived lists.
+
+| population | list headers | list backings | all allocations |
+| --- | --- | --- | --- |
+| self-compile | 122,406,343 | 70,427,552 | 241,614,764 |
+| all 52 benches | 247,797 | 281,536 | 4,346,828 |
+| `strings/f64-format` | 162,079 | 185,061 | 441,141 |
+
+Ranked candidate, not yet measured: find which list sites the self-compile allocates most
+(`alloc-census.ts --self --sites`), and price per site an empty list that shares one static empty
+backing; a list built to a known final length allocating its backing once; and short-lived scratch
+lists hoisted to reused module buffers (as `renderI64`'s `digitBuf` is). `f64-format`'s 162k lists are
+`fastDigits`'s digit list, item 4 of §0. This section gets its own lane once the union and string
+items land (coordinator, 2026-12-01).
