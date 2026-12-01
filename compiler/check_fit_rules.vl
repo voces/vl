@@ -2027,7 +2027,7 @@ function copySafeRecordAt(p: i32, dstTy: i32) {
   }
   const t = nonNulTyOf(nodeTyIxOf(p))
   const a = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-  if a is TyVar || listTysElemDiffer(t, d) {
+  if a is TyVar || listTysElemDiffer(t, nonNulTyOf(listArmAt(t, d))) {
     while copySafeAt.length <= p { copySafeAt.push(-1) }
     if copySafeAt[p] < 0 { copySafeAt[p] = if copySafe(p) { 1 } else { 0 } }
   }
@@ -9564,6 +9564,31 @@ export function recordListCopy(srcExpr: i32, srcTy: i32, dstTy: i32) {
   return copyAtLeaves(srcExpr, srcTy, dstTy, REC_STORE_DEPTH, "list")
 }
 
+// The destination a list `srcTy` delivered into `dstTy` is converted at: a union's one list member
+// it lands in, boxed after the conversion (D18139), or for a source still open its only list
+// member, which each instance closes; `dstTy` itself otherwise, or where two could.
+function listArmAt(srcTy: i32, dstTy: i32): i32 {
+  const d = nonNulTyOf(dstTy)
+  const s = nonNulTyOf(srcTy)
+  if d < 0 || s < 0 || d >= T.tys.length || s >= T.tys.length { return dstTy }
+  const u = tyAt(d)
+  const open = tyAt(s) is TyVar
+  if !(u is TyUnion) || !(tyAt(s) is TyArray) && !open { return dstTy }
+  let arm = -1
+  for m in u.uMembers {
+    if (
+      m >= 0
+      && m < T.tys.length
+      && tyAt(m) is TyArray
+      && (open || assignable(s, m))
+    ) {
+      if arm >= 0 { return dstTy }
+      arm = m
+    }
+  }
+  return if arm >= 0 { arm } else { dstTy }
+}
+
 // The copy a delivery records at a leaf: a list converted element by element (`listCopyTyIx`), or
 // a record rebuilt converting each number (`recCopyTyIx`).
 type CopyKind = "list" | "rec"
@@ -9623,9 +9648,16 @@ function copyAtLeaf(lf: i32, srcTy: i32, dst: i32, kind: CopyKind) {
   match kind {
     "list" => {
       // The generic pass records the open destination, which each instance closes.
-      if coerceRecordOpen() && listTysElemDiffer(nodeTyOf(lf), dst) {
+      // A union's list arm takes the record for an open source too; each instance closes it.
+      const st = nodeTyOf(lf)
+      const arm = nonNulTyOf(listArmAt(st, dst))
+      const openArm = arm != dst
+        && st >= 0
+        && st < T.tys.length
+        && tyAt(nonNulTyOf(st)) is TyVar
+      if coerceRecordOpen() && (openArm || listTysElemDiffer(st, arm)) {
         while listCopyTyIx.length <= lf { listCopyTyIx.push(-1) }
-        listCopyTyIx[lf] = dst
+        listCopyTyIx[lf] = arm
       }
     }
     "rec" => {
