@@ -149,7 +149,13 @@ import {
   checkIsExprNode,
   checkUnaryNode,
 } from "./check_operators"
-import { tErr, widenLitTy } from "./check_relate_core"
+import { nameToTyAt, tErr, widenLitTy } from "./check_relate_core"
+import {
+  RB_RETURNS,
+  quietRunDrop,
+  quietRunEnd,
+  quietRunOpen,
+} from "./check_rollback"
 import { identConstDeclOf, identStoreTyOf } from "./check_scopes"
 import { strListHas } from "./listutil"
 import {
@@ -173,7 +179,8 @@ import {
   letDeclBoundRecord,
 } from "./check_statements"
 import { symUse } from "./check_sym_occ"
-import { identDeclOf, sidNoteNodeName } from "./symbols"
+import { identDeclOf, identSet, sidNoteNodeName } from "./symbols"
+import { bindLateDeclOf } from "./bind"
 import { nodeTyIxOf } from "./check_node_tys"
 import { checkProgramNode } from "./check_top_level"
 import {
@@ -332,6 +339,28 @@ function checkNumLitNode(n: NumLit, ix: i32): i32 {
 // literal, or the scope's binding with its use, capture and definite-assignment notes.
 // An unbound name is the undeclared-identifier floor.
 
+// The type of a `let` a function body reads before the statement declaring it has run (the body
+// runs when called), for a read nothing else names (`bindLateDeclOf`), which now resolves to it:
+// its annotation, else its initializer's type checked quietly here. -1 when there is none.
+function lateLetTy(ix: i32): i32 {
+  const d = bindLateDeclOf(ix)
+  if d < 0 { return -1 }
+  const ln = nodeAt(d)
+  if !(ln is LetDecl) { return -1 }
+  identSet(ix, d)
+  if ln.letType >= 0 {
+    const tn = nodeAt(ln.letType)
+    if tn is TypeRef { return nameToTyAt(tn.tyName, ln.letType) }
+    return -1
+  }
+  if ln.letInit < 0 { return -1 }
+  const run = quietRunOpen()
+  const t = checkNodeReal(ln.letInit)
+  quietRunEnd(run)
+  quietRunDrop(run, RB_RETURNS, "lateLetTy")
+  return t
+}
+
 function checkIdentNode(n: Ident, ix: i32): i32 {
   // A marked parameter default resolves in the declaration's scope — for the one name form
   // v1 admits, the module frame. Checked once at the declaration and again at every call
@@ -411,6 +440,7 @@ function checkIdentNode(n: Ident, ix: i32): i32 {
       if externLinkOf(n.identName) >= 0 { extValueSeenSet(true) }
     }
   }
+  if ty < 0 { ty = lateLetTy(ix) }
   if ty < 0 { return checkIdentUndeclared(n, ix) }
   if (
     ix != ckCalleeIx

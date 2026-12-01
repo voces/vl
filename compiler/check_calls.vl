@@ -11,7 +11,11 @@ import { BND_ARG, bndAt, bndCount } from "./check_iface"
 import { rowParamIsSlot, rowSlotBound } from "./check_row_param"
 import { decDigitsOf } from "./strutil"
 import { declTyOf, identTyOf } from "./check_nar_store"
-import { optCallLandWrapNote, optCallLandWraps } from "./check_call_resolve"
+import {
+  optCallLandWrapNote,
+  optCallLandWraps,
+  optCallRetKeyNote,
+} from "./check_call_resolve"
 import {
   ArrayLit,
   AsExpr,
@@ -148,6 +152,7 @@ import {
   elabCallDemandFn,
   elabCallNote,
   elabCalleeFnId,
+  elabCapKey,
   elabCapLive,
   elabCapOn,
   elabCapTy,
@@ -1559,7 +1564,9 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   if ft.fnRet == -2 || (!inferQuiet && ft.fnRet >= 0 && tyHasHole(ft.fnRet)) {
     if cfn is Ident {
       if !onInferStack(cfn.identName) {
-        const dIx = fnDeclIx[cfn.identName] ?? -1
+        let dIx = fnDeclIx[cfn.identName] ?? -1
+        // A block's function a call reaches before its statement is inferred the same way.
+        if dIx < 0 && ft.fnRet == -2 { dIx = identFnDeclOf(n.callFn) }
         if dIx >= 0 && (ft.fnRet == -2 || fnInferredUnchecked(dIx)) {
           checkNodeHook(dIx)
         }
@@ -5447,15 +5454,15 @@ function checkOptCallNodeGo(n: Call, ix: i32, cfn: OptMember): i32 {
   }
   omGuardSet(ix, rt)
   if rt == TY_VOID {
-    noteOptCallRet(ix, rt, "")
+    noteOptCall(ix, rt, "")
     return TY_VOID
   }
   if wasNullable {
     const ort = mkNullableTy(rt)
-    noteOptCallRet(ix, rt, valueUnionRetName(ort))
+    noteOptCall(ix, rt, valueUnionRetName(ort))
     return ort
   }
-  noteOptCallRet(ix, rt, "")
+  noteOptCall(ix, rt, "")
   return rt
 }
 
@@ -6324,5 +6331,13 @@ function settleReadNote(t: i32) {
   } else if r != t && (t < 0 || r < 0 || !tySame(r, t)) {
     settleCellSet({ fnIx: settleCell.fnIx, read: -3 })
   }
+  return 0
+}
+
+// Records optional call `ix`'s guarded return `rt`, and banks it at the instance whose re-check is
+// live, which the instance's frame reads (`tyAtIn`).
+function noteOptCall(ix: i32, rt: i32, name: string) {
+  noteOptCallRet(ix, rt, name)
+  if elabCapLive() { optCallRetKeyNote(ix, elabCapKey, rt) }
   return 0
 }

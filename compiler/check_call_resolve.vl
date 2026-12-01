@@ -1,3 +1,11 @@
+import {
+  UM_OPT_CALL_RET_NAME,
+  UM_OPT_CALL_RET_TY,
+  undoReplayColBelow,
+  undoReplayStrColBelow,
+  undoSetNodeCol,
+  undoSetStrCol,
+} from "./check_map_undo"
 // Call resolution rows: unpinned UFCS sites and misses, overloaded member calls and function
 // values, operator self-functions, and the `a op b` sites a hole declaration dispatched or
 // declined. Emptied by `callResolveReset`. Does not import the checker.
@@ -362,12 +370,59 @@ export function optCallRetIxPush(v: i32) { return optCallRetIx.push(v) }
 
 export let optCallRetTy: i32[] = []
 export function optCallRetTyPush(v: i32) { return optCallRetTy.push(v) }
-export function optCallRetTySetAt(k: i32, v: i32) { return optCallRetTy[k] = v }
+export function optCallRetTySetAt(k: i32, v: i32) {
+  undoSetNodeCol(UM_OPT_CALL_RET_TY, optCallRetTy, k, v)
+  return v
+}
 
 export let optCallRetName: string[] = []
+
+// Each optional call's guarded return at each instance, by call node: key, type, key, type. The
+// elaboration's re-check of an instance banks it while its capture is live, since the desugar
+// restamps the template's call once and every instance's clone copies that (D18181).
+export let optCallRetByKey: {[i32]: i32[]} = Map()
+export function optCallRetKeyNote(ix: i32, k: i32, ty: i32) {
+  if ix < 0 || k < 0 || ty < 0 { return 0 }
+  const ps = optCallRetByKey[ix] ?? []
+  let i = 0
+  while i + 1 < ps.length {
+    if ps[i] == k {
+      ps[i + 1] = ty
+      return 0
+    }
+    i = i + 2
+  }
+  ps.push(k)
+  ps.push(ty)
+  optCallRetByKey[ix] = ps
+  return 0
+}
+
+// The guarded return optional call `ix` banked at instance `k`, or -1.
+export function optCallRetAtKey(ix: i32, k: i32): i32 {
+  const ps = optCallRetByKey[ix] ?? []
+  let i = 0
+  while i + 1 < ps.length {
+    if ps[i] == k { return ps[i + 1] }
+    i = i + 2
+  }
+  return -1
+}
 export function optCallRetNamePush(v: string) { return optCallRetName.push(v) }
 export function optCallRetNameSetAt(k: i32, v: string) {
-  return optCallRetName[k] = v
+  undoSetStrCol(UM_OPT_CALL_RET_NAME, optCallRetName, k, v)
+  return v
+}
+
+// Puts back the optional-call result rows a re-check rewrote below row `bound`.
+export function optCallRetUndo(from: i32, bound: i32) {
+  undoReplayColBelow(from, UM_OPT_CALL_RET_TY, optCallRetTy, bound)
+  return undoReplayStrColBelow(
+    from,
+    UM_OPT_CALL_RET_NAME,
+    optCallRetName,
+    bound,
+  )
 }
 
 // The optional calls whose template wrapped a write-land receiver's `| null`: every instance
@@ -415,5 +470,6 @@ export function callResolveReset() {
   optCallRetIx = []
   optCallRetTy = []
   optCallRetName = []
+  optCallRetByKey = Map()
   optCallLandWrap = Map()
 }

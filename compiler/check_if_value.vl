@@ -1,3 +1,12 @@
+import {
+  UM_DISCARD_VAL_TY,
+  UM_IF_NO_VALUE,
+  UM_IF_VAL_TY,
+  undoReplayBoolBelow,
+  undoReplayI32Below,
+  undoSetNodeBool,
+  undoSetNodeI32,
+} from "./check_map_undo"
 // Value-position `if`, `match` and blocks: whether a node is total, which arms yield no
 // value, each completing-arm join, the f32 joins adopted, and discarded values.
 // Emptied by `ifValueReset`. Does not import the checker.
@@ -125,12 +134,16 @@ export function nodeIsTotal(ix: i32) {
 // highest one (D2319).
 export let ifNoValueAt: {[i32]: boolean} = Map()
 export function ifNoValueAtSetAt(k: i32, v: boolean) {
-  return ifNoValueAt[k] = v
+  undoSetNodeBool(UM_IF_NO_VALUE, ifNoValueAt, k, v)
+  return v
 }
 
 // Per node: an `if`/`else`'s completing-arm value join (`ifTailValTyOf`), -1 where unrecorded.
 export let ifValTyAt: {[i32]: i32} = Map()
-export function ifValTyAtSetAt(k: i32, v: i32) { return ifValTyAt[k] = v }
+export function ifValTyAtSetAt(k: i32, v: i32) {
+  undoSetNodeI32(UM_IF_VAL_TY, ifValTyAt, k, v)
+  return v
+}
 
 // The `if` and `match` nodes `joinFloatLitTails` re-typed f32, so an enclosing join that stays f64
 // can hand them back the type they had before (`f32JoinRevert`); the count gates that walk.
@@ -151,7 +164,21 @@ export let valDiscardAt: {[i32]: boolean} = Map()
 // editor's view of an unread function read it, so what a user sees is what they wrote.
 export let discardValTyAt: {[i32]: i32} = Map()
 export function discardValTyAtSetAt(k: i32, v: i32) {
-  return discardValTyAt[k] = v
+  undoSetNodeI32(UM_DISCARD_VAL_TY, discardValTyAt, k, v)
+  return v
+}
+
+// Puts back the `if` value verdicts a re-check wrote on nodes below `bound`.
+export function ifValUndo(from: i32, bound: i32) {
+  ifNoValueAt = undoReplayBoolBelow(from, UM_IF_NO_VALUE, ifNoValueAt, bound)
+  ifValTyAt = undoReplayI32Below(from, UM_IF_VAL_TY, ifValTyAt, bound)
+  discardValTyAt = undoReplayI32Below(
+    from,
+    UM_DISCARD_VAL_TY,
+    discardValTyAt,
+    bound,
+  )
+  return 0
 }
 
 // Marks `ix`, when it is an if-expression or a `??`, as delivered where an instance builds a join of two
@@ -198,7 +225,9 @@ export function f32JoinRevert(ix: i32) {
     const at = spine[s]
     if at != ix && (f32JoinAdopted[at] ?? false) {
       if !inferQuiet && at < nodeTyIx.length { nodeTySet(at, TY_F64) }
-      if ifValTyAt.has(at) { ifValTyAt[at] = TY_F64 }
+      if ifValTyAt.has(at) {
+        undoSetNodeI32(UM_IF_VAL_TY, ifValTyAt, at, TY_F64)
+      }
       f32JoinAdopted[at] = false
     }
     s = s + 1
@@ -235,7 +264,10 @@ export function ifYieldsNoValue(ix: i32): boolean {
 // Clears `ix`'s no-value verdict. An unrecorded node already reads false, so only a recorded
 // `true` is written.
 export function ifNoValueClear(ix: i32) {
-  return if ifNoValueAt[ix] ?? false { ifNoValueAt[ix] = false }
+  if ifNoValueAt[ix] ?? false {
+    undoSetNodeBool(UM_IF_NO_VALUE, ifNoValueAt, ix, false)
+  }
+  return 0
 }
 
 // Does the if-arm `armIx`, which completes, finish without a value? `armTy` is its tail type
@@ -265,7 +297,12 @@ export function matchTallyBegin(ix: i32): i32 {
 
 export function matchTallyEnd(ix: i32, acc: i32) {
   if ix < 0 { return 0 }
-  if acc < 0 { ifValTyAt[ix] = TY_VOID } else { ifValTyAt[ix] = acc }
+  undoSetNodeI32(
+    UM_IF_VAL_TY,
+    ifValTyAt,
+    ix,
+    if acc < 0 { TY_VOID } else { acc },
+  )
   return 0
 }
 

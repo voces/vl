@@ -395,6 +395,7 @@ import {
   gHelpRvSync,
   gPromoOk,
   gPromoSlot,
+  gTestCompilerTrap,
   gaeBases,
   genTyParamNames,
   genTyParamSeen,
@@ -623,6 +624,7 @@ import {
   structTyIxReset,
   structTyMarkAliasable,
 } from "./emit_atom_kinds"
+import { fieldRowsStoreAlike } from "./emit_atom_kinds"
 import {
   anonFieldCode,
   anonFieldElemName,
@@ -3530,8 +3532,15 @@ function nvRowOfList(ty: i32): i32 {
 }
 
 // The nested view pair reading ref-list row `s` as row `d`, inner lists as scalar pair `leaf` or
-// else pair `inner`, `null` inner lists kept where `nul`; -1 for none.
-function nvPairOf(s: i32, d: i32, leaf: i32, inner: i32, nul: boolean): i32 {
+// else pair `inner`, `null` inner lists kept where `nul`, boxed under arm `arm`; -1 for none.
+function nvPairOf(
+  s: i32,
+  d: i32,
+  leaf: i32,
+  inner: i32,
+  nul: boolean,
+  arm: i32,
+): i32 {
   let k = 0
   while k < nvPairs.length {
     const p = nvPairs[k]
@@ -3541,6 +3550,7 @@ function nvPairOf(s: i32, d: i32, leaf: i32, inner: i32, nul: boolean): i32 {
       && p.npLeaf == leaf
       && p.npInner == inner
       && p.npNul == nul
+      && p.npArm == arm
     ) {
       return k
     }
@@ -3564,7 +3574,7 @@ export function nvReserve(base: i32): i32 {
     if c.nsLeaf < 0 && c.nsInner >= 0 && c.nsInner < nvOfChecker.length {
       inner = nvOfChecker[c.nsInner]
     }
-    let q = nvPairOf(s, d, c.nsLeaf, inner, c.nsNul)
+    let q = nvPairOf(s, d, c.nsLeaf, inner, c.nsNul, c.nsArm)
     if q < 0 && s >= 0 && d >= 0 && (c.nsLeaf >= 0 || inner >= 0) {
       q = nvPairs.length
       const p: NvPair = {
@@ -3573,6 +3583,7 @@ export function nvReserve(base: i32): i32 {
         npLeaf: c.nsLeaf,
         npInner: inner,
         npNul: c.nsNul,
+        npArm: c.nsArm,
         npVt: -1,
         npMkFn: base + n,
       }
@@ -3815,7 +3826,12 @@ function mAssignUnionHeaps() {
         emitFail("emitProgram: a union arm's row is not on the arm's heap")
       }
       if uVarRow[vi] >= 0 && !variantRowFieldsMatch(vi, uVarRow[vi]) {
-        emitFail("emitProgram: a union arm's fields are not its row's")
+        emitFail(
+          "internal: union arm "
+            + uVariants[vi]
+            + " is stored differently from its record type's "
+            + rowSiteText(uVarRow[vi]),
+        )
       }
       if uVarRow[vi] >= 0 { armFieldRowMove(vi, uVarRow[vi]) }
       if !armFieldRowHolds(vi) {
@@ -6471,6 +6487,60 @@ function pushFieldRow(
   return 0
 }
 
+// Fails when two real rows of one closed record type store a field differently: a type has one
+// layout, whichever site interned it first (D17035). An open type labels each instance's row.
+export function rowCodingsAgreeCheck(): i32 {
+  const firstOf: {[i32]: i32} = Map()
+  let r = 0
+  while r < sNames.length && r < sTyIx.length {
+    const ty = sTyIx[r]
+    if ty >= 0 && !sIsRefRow(r) && !tyHasTyVar(ty) {
+      const f = firstOf.get(ty) ?? -1
+      if f < 0 {
+        firstOf[ty] = r
+      } else if !rowCodingsAgree(f, r) {
+        return emitFail(
+          "internal: one record type has two rows that store its fields differently: "
+            + rowSiteText(f)
+            + " and "
+            + rowSiteText(r),
+        )
+      }
+    }
+    r = r + 1
+  }
+  return 0
+}
+
+// Row `r` named for a diagnostic: its index, its label and the producer that minted it.
+function rowSiteText(r: i32): string {
+  const site = if sLitMintRowOf(r) { "anonMintRowFor" } else if r < sShapeRow.length && sShapeRow[r] { "an inline shape" } else if sIsRefRow(r) { "rowMintFrom" } else { "a declared or interned shape" }
+  return "row " + i32ToStr(r) + " `" + sNames[r] + "` (" + site + ")"
+}
+
+// Whether row `r` is an anonymous literal's own row (`sLitMintRow`).
+function sLitMintRowOf(r: i32): boolean {
+  for k in sLitMintRow.keys() {
+    if (sLitMintRow.get(k) ?? -1) == r { return true }
+  }
+  return false
+}
+
+// Whether rows `a` and `b` hold the same fields in the same order, each stored alike.
+function rowCodingsAgree(a: i32, b: i32): boolean {
+  if sFieldCount[a] != sFieldCount[b] { return false }
+  let k = 0
+  while k < sFieldCount[a] {
+    const fa = sFieldStart[a] + k
+    const fb = sFieldStart[b] + k
+    if sFieldNames[fa] != sFieldNames[fb] || !fieldRowsStoreAlike(fa, fb) {
+      return false
+    }
+    k = k + 1
+  }
+  return true
+}
+
 // Empties the struct table and the indexes keyed on its spellings, so the next program's rows
 // never answer with this one's names. `collectU` runs first and reads it, so it resets it too.
 function structTableReset() {
@@ -6557,6 +6627,7 @@ export function collectS(stmts: i32[]) {
     // A union variant `TypeDecl` belongs to the variant table, not here; a generic alias
     // declaration has no concrete shape, its applications intern via `collectGenAliasShapes`.
     if s is TypeDecl {
+      if gTestCompilerTrap != 0 { __trap__() }
       // A `flat` record is also a GC struct (`flat` subtracts nothing); a sub-word field is a
       // packed field of it (`tsStruct`).
       if typeDeclMintsRow(s, stmts[i]) {
