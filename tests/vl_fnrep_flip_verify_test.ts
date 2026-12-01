@@ -2,7 +2,8 @@
 // on: the classes below (three members and two) are called through the IR's own dispatch (a valued call and a
 // statement call) and the program prints what it prints with the override off. Faults 2 (an arm
 // dropped) and 3 (an arm built at another member's unit) must be refused by rule 11 as an internal
-// compiler error. No assertion library, per CLAUDE.md.
+// compiler error, and fault 4 (a unit left out of the rebuild) by the call-type assert. No assertion
+// library, per CLAUDE.md.
 //
 // GATING: env-gated (`SELFHOST_NATIVE_ALIGN=1`) + needs the built binary + seed.
 //
@@ -30,12 +31,15 @@ function both(g: (i32) => i32, x: i32) {
   print(r)
 }
 function each(h: (i32) => i32, x: i32) { h(x) }
-both(note, 4)
-both(inc, 4)
-both(dbl, 4)
-each(note, 2)
-each(inc, 2)
-print(seen)
+function main() {
+  both(note, 4)
+  both(inc, 4)
+  both(dbl, 4)
+  each(note, 2)
+  each(inc, 2)
+  print(seen)
+}
+main()
 `;
 const WANT = "4\n5\n8\n6";
 
@@ -101,6 +105,22 @@ Deno.test({
           }, got rc ${r.code}: ${r.out}${r.err}`,
         );
       }
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "fnrep flip: the call-type assert refuses a unit left out of the rebuild",
+  ignore: !ENABLED,
+  fn: async () => {
+    if (!(await knobHeld())) return;
+    const r = await run("4");
+    const msg = "after R2a's rebuild, function";
+    if (r.code === 0 || !r.err.includes(msg)) {
+      throw new Error(
+        `fault=4: want the assert (${msg}), got rc ${r.code}: ${r.out}${r.err}`,
+      );
     }
   },
 });

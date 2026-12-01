@@ -1423,6 +1423,7 @@ export function irPrebuildFn(fnIx: i32, fnPos: i32): boolean {
     // The shadow reads the unit's node reps, which compaction drops on a non-leaf.
     irFnrepUnit(fnPos, ib, ibDeclVar)
     irLeafNote(fnPos, ib)
+    if rebuildOn { rbNoteSigs(fnPos, ib) }
     irCompact(ib)
     if !irIsLeaf(fnPos) && gIrGraph != 1 { irCompactNonLeaf(ib) }
     preKept[fnPos] = ib
@@ -1442,6 +1443,110 @@ export function irPrebuildFn(fnIx: i32, fnPos: i32): boolean {
   }
   claimScopeEnd(s, ok)
   return ok
+}
+
+// R2a's call-type assert (fnrep-design §4): after the rebuild every call a rebuilt unit makes is at
+// its callee's built signature, and a unit whose signature moved had each of its callers rebuilt.
+// Each rebuilt unit's callee signatures are kept past compaction: caller, callee, n, result rep,
+// then n parameter reps, flat in turn.
+let rebuildOn = false
+let rbSigs: i32[] = []
+let rbBefore: {[i32]: i32[]} = Map()
+
+// Unit `f`'s built signature: its result rep, then each parameter's.
+function unitSig(f: IrFn): i32[] {
+  const out: i32[] = [f.irRetRep]
+  for p in f.irParams {
+    out.push(if p >= 0 && p < f.irVars.length { f.irVars[p].vRep } else { -1 })
+  }
+  return out
+}
+
+export function irRebuildBegin(units: i32[]) {
+  rebuildOn = true
+  rbSigs = []
+  rbBefore = Map()
+  for u in units {
+    const k = preKept[u]
+    if k != null { rbBefore[u] = unitSig(k) }
+  }
+  return 0
+}
+
+function rbNoteSigs(fnPos: i32, f: IrFn) {
+  let i = 0
+  while i < f.irSigFn.length {
+    rbSigs.push(fnPos)
+    rbSigs.push(f.irSigFn[i])
+    rbSigs.push(f.irSigParams[i].length)
+    rbSigs.push(f.irSigRet[i])
+    for p in f.irSigParams[i] { rbSigs.push(p) }
+    i = i + 1
+  }
+  return 0
+}
+
+// Whether built signature `have` takes call signature `want`: the same result, and `want`'s
+// parameters as its last, after the environment and captures a call passes apart.
+function sigEnds(have: i32[], want: i32[]): boolean {
+  if have.length < want.length || have[0] != want[0] { return false }
+  const off = have.length - want.length
+  let i = 1
+  while i < want.length {
+    if have[off + i] != want[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+function sigsSame(a: i32[], b: i32[]): boolean {
+  if a.length != b.length { return false }
+  let i = 0
+  while i < a.length {
+    if a[i] != b[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// The assert's internal compiler error, or "" when every call agrees; `callers` by callee.
+export function irRebuildEnd(units: i32[], callers: {[i32]: i32[]}): string {
+  rebuildOn = false
+  let i = 0
+  while i + 3 < rbSigs.length {
+    const caller = rbSigs[i]
+    const callee = rbSigs[i + 1]
+    const n = rbSigs[i + 2]
+    const want: i32[] = [rbSigs[i + 3]]
+    let j = 0
+    while j < n {
+      want.push(rbSigs[i + 4 + j])
+      j = j + 1
+    }
+    i = i + 4 + n
+    const k = preKept[callee]
+    if k != null && !sigEnds(unitSig(k), want) {
+      return "internal compiler error: after R2a's rebuild, function "
+        + i32ToStr(caller)
+        + " calls function "
+        + i32ToStr(callee)
+        + " at a signature its build does not have"
+    }
+  }
+  for u, before in rbBefore {
+    const k = preKept[u]
+    if k == null || sigsSame(unitSig(k), before) { continue }
+    for c in callers[u] ?? [] {
+      if c >= 0 && !i32ListHas(units, c) {
+        return "internal compiler error: after R2a's rebuild, function "
+          + i32ToStr(u)
+          + " changed its signature and its caller "
+          + i32ToStr(c)
+          + " was not rebuilt"
+      }
+    }
+  }
+  return ""
 }
 
 // The claim of the function at `fnIx` (slot `fnPos`): its kept IR lowered, or its prebuild's
