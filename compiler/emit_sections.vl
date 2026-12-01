@@ -3819,16 +3819,7 @@ function emitModule(_stmts: i32[]) {
   const built = buildCodePayload(codePayload, n, hasStart, memFn, nHelpers)
   dfeOn = false
   if built < 0 { return -1 }
-  if fnDeadAsked >= 0 {
-    emitSoftFail = false
-    return emitFail(
-      "internal compiler error: `"
-        + fnSymName(fnDeadAsked)
-        + "` was removed as unreachable, but lowering `"
-        + (if fnDeadAskedBy >= 0 { fnSymName(fnStmtsPosOf(fnDeadAskedBy)) } else { "the start function" })
-        + "` refers to it",
-    )
-  }
+  if raiseDeadAsk("") < 0 { return -1 }
   // The global section is framed first: it sits after the function section in the rope, so
   // placing it does not move the chunk the function section is placed before.
   frameGlobalSection()
@@ -3858,6 +3849,7 @@ function emitModule(_stmts: i32[]) {
   }
 
   if fnValUsed { emitElementSection(n) }
+  if raiseDeadAsk("the function table") < 0 { return -1 }
 
   emitDataCountSection()
   if writeCodeSection(codePayload) < 0 { return -1 }
@@ -3947,6 +3939,22 @@ function emitStartSection(startFnIdx: i32) {
   wULEB(startFnIdx)
   wTarget(stPrev)
   wSection(8, startPayload)
+}
+
+// The internal error for a removed function an index writer still named: `who` is the writer,
+// or "" for a body's lowering. It is asked after the bodies and again after the element
+// section, whose table entries index functions too (D18233).
+function raiseDeadAsk(who: string): i32 {
+  if fnDeadAsked < 0 { return 0 }
+  emitSoftFail = false
+  const by = if who != "" { who } else if fnDeadAskedBy >= 0 { "lowering `" + fnSymName(fnStmtsPosOf(fnDeadAskedBy)) + "`" } else { "lowering `the start function`" }
+  return emitFail(
+    "internal compiler error: `"
+      + fnSymName(fnDeadAsked)
+      + "` was removed as unreachable, but "
+      + by
+      + " refers to it",
+  )
 }
 
 // The element section (id 9): one active segment per run of address-taken functions, filling
@@ -7841,6 +7849,12 @@ function elemRunEnd(s: i32, n: i32): i32 {
     const nxt = elemNextTaken(e, n)
     if nxt >= n { return e }
     if (nxt - e) * ulebWidth(fnTableSlot(nxt)) > 5 { return e }
+    // A removed function has no index to fill its entry with, so no run crosses one (D18233).
+    let g = e
+    while g < nxt {
+      if fnIsDead(g) { return e }
+      g = g + 1
+    }
     e = nxt + 1
   }
   return e
@@ -7864,7 +7878,7 @@ function prebuildFns(n: i32) {
   irPrebuildReset()
   preFrames = Map()
   instSlotTable(n)
-  if gInstShadow == 1 { instShadowTables(n) }
+  if gInstShadow != 0 { instShadowTables(n) }
   let ci = 0
   while ci < n {
     const fnIx = fnStmts[ci]
@@ -7876,7 +7890,7 @@ function prebuildFns(n: i32) {
         const pr = framePredsNow()
         preFrames[ci] = localFrameTake(nLocals, irPrebuildFn(fnIx, ci), pr)
         fbEndFunc()
-        if gInstShadow == 1 { instShadowSlot(fnIx, ci) }
+        if gInstShadow != 0 { instShadowSlot(fnIx, ci) }
       }
     }
     ci = ci + 1
@@ -7999,25 +8013,25 @@ function instShadowTables(n: i32) {
   return 0
 }
 
-// INST B0: slot `ci`, a declared generic's instance `fnIx`, built again from a header that shares
-// its template's parameters and body, under `instTyIn`, and compared with the rows its own build
-// left (`irShadowRowsOf`). The slot, the frame and the readers are restored; nothing is kept.
+// INST B0: slot `ci`, a generic's instance `fnIx`, built again from a header that shares its
+// template's parameters and body, under `instTyIn`, and compared with the rows its own build left
+// (`irShadowRowsOf`): a declared generic's under bit 1, a hole function's under bit 2 (B3-0, rows
+// `inst hole shadow`). The slot, the frame and the readers are restored; nothing is kept.
 function instShadowSlot(fnIx: i32, ci: i32) {
   const tpl = instTemplateOf(fnIx)
   const t = if tpl >= 0 { nodeAt(tpl) } else { null }
   const inst = nodeAt(fnIx)
-  if !(t is FuncDecl) || t.fnTyParams.length == 0 || !(inst is FuncDecl) {
-    return 0
-  }
+  if !(t is FuncDecl) || !(inst is FuncDecl) { return 0 }
+  const hole = t.fnTyParams.length == 0
+  if (gInstShadow & (if hole { 2 } else { 1 })) == 0 { return 0 }
+  const pfx = if hole { "inst hole shadow" } else { "inst shadow" }
   const noTp: string[] = []
   const hdr = mkFunc(inst.fnName, noTp, t.fnParams, inst.fnRet, t.fnBody, t.pos)
   instTemplateNote(hdr, tpl)
   const cloneKey = elabKeyAt(fnIx)
   fnStmts[ci] = hdr
   fnPosIndexDrop()
-  if elabKeyAt(hdr) != cloneKey {
-    irShadowNote("inst shadow header key differs")
-  }
+  if elabKeyAt(hdr) != cloneKey { irShadowNote(pfx + " header key differs") }
   instShadowReaders(true)
   fnPosHeader = Map()
   const lc = instLamCopies.get(ci) ?? []
@@ -8043,12 +8057,13 @@ function instShadowSlot(fnIx: i32, ci: i32) {
   fnPosHeader = Map()
   fnStmts[ci] = fnIx
   fnPosIndexDrop()
-  instShadowCompare(inst.fnName, irShadowRowsOf(ci), got, cloneKey, tpl)
+  instShadowCompare(pfx, inst.fnName, irShadowRowsOf(ci), got, cloneKey, tpl)
   return 0
 }
 
 // One shadow row for a slot: same, both declined, one side declined, or the first row that differs.
 function instShadowCompare(
+  pfx: string,
   name: string,
   want: string[] | null,
   got: string[],
@@ -8060,13 +8075,13 @@ function instShadowCompare(
     && got[0].slice(0, 8) == "declined"
   if want == null {
     irShadowNote(
-      if gotDecl { "inst shadow both declined" } else { "inst shadow clone declined, header built" },
+      if gotDecl { pfx + " both declined" } else { pfx + " clone declined, header built" },
     )
     return 0
   }
   if gotDecl {
-    irShadowNote("inst shadow header " + got[0])
-    irShadowNote("inst shadow header declined in " + name + ": " + got[0])
+    irShadowNote(pfx + " header " + got[0])
+    irShadowNote(pfx + " header declined in " + name + ": " + got[0])
     return 0
   }
   // Node rows pair by source position and node kind; the body row names node indices, so only
@@ -8109,10 +8124,11 @@ function instShadowCompare(
       } else if instShadowWider(gt, wt) {
         wider = true
       } else {
-        irShadowNote("inst shadow differs (type)")
+        irShadowNote(pfx + " differs (type)")
         const why = if ast >= 0 { " [" + instTyWhy(ast, key) + "]" } else { "" }
         irShadowNote(
-          "inst shadow differs (type) in "
+          pfx
+            + " differs (type) in "
             + name
             + ": "
             + k
@@ -8137,19 +8153,17 @@ function instShadowCompare(
     }
   }
   if structure != "" {
-    irShadowNote("inst shadow differs (structure)")
-    irShadowNote(
-      "inst shadow differs (structure) in " + name + ": " + structure,
-    )
+    irShadowNote(pfx + " differs (structure)")
+    irShadowNote(pfx + " differs (structure) in " + name + ": " + structure)
     return 0
   }
   if !strListSameMembers(instShadowVars(want), instShadowVars(got)) {
-    irShadowNote("inst shadow differs (structure)")
-    irShadowNote("inst shadow differs (structure) in " + name + ": variables")
+    irShadowNote(pfx + " differs (structure)")
+    irShadowNote(pfx + " differs (structure) in " + name + ": variables")
     return 0
   }
   irShadowNote(
-    if hole { "inst shadow I3 (hole binder)" } else if flow { "inst shadow flow-instanced (unverified)" } else if untyped { "inst shadow clone untyped" } else if repOnly { "inst shadow rep-only" } else if wider { "inst shadow template-wider (consistent)" } else { "inst shadow same" },
+    if hole { pfx + " I3 (hole binder)" } else if flow { pfx + " flow-instanced (unverified)" } else if untyped { pfx + " clone untyped" } else if repOnly { pfx + " rep-only" } else if wider { pfx + " template-wider (consistent)" } else { pfx + " same" },
   )
   return 0
 }
