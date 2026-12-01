@@ -3616,7 +3616,12 @@ export class Interp {
         const fns = env.lookupFns(e.f.name);
         if (fns) {
           let f = fns[0];
-          if (fns.length > 1) {
+          // With no arguments only a candidate taking none can be called, so there is no first
+          // argument to dispatch on.
+          const bare = e.args.length === 0 ? fns.filter((g) => g.decl.params.every((p) => p.opt || p.def || p.rest)) : null;
+          if (bare && bare.length !== 1) throw new Unsupported("overload resolution");
+          if (bare) f = bare[0];
+          else if (fns.length > 1) {
             const first = this.eval(e.args[0].e, env, null);
             f = this.pickOverload(fns, first, env);
             return this.callFn(f, [{ name: null, v: first, e: null }, ...e.args.slice(1).map((a) => ({ name: a.name, v: null, e: a.e }))], env, e.line);
