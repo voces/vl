@@ -11,6 +11,7 @@
 // for use and write, and finds `export` by token scan; every diagnostic below is
 // anchored at a single line:col, and function references stay name-keyed.
 
+import { identDeclOf } from "./symbols"
 import {
   ArrayLit,
   AsExpr,
@@ -3077,6 +3078,7 @@ function bindPush(name: string, ix: i32, kind: i32, tok: i32) {
 
 // `bindPush` for a name already interned as `nid`.
 function bindPushId(nid: i32, name: string, ix: i32, kind: i32, tok: i32) {
+  declIdOfNode[ix] = declNodes.length
   declNodes.push(ix)
   declKinds.push(kind)
   declNames.push(name)
@@ -3180,6 +3182,17 @@ function repointedReceiverRead(call: i32) {
   return nuNoteIdent(-1, nid)
 }
 
+// Marks the declaration the binder resolved each placed-nowhere read to as used: a function
+// body's read of a binding its block declares later.
+function lateReadsMark() {
+  for ix in lateReads {
+    const d = identDeclOf(ix)
+    const id = if d >= 0 { declIdOfNode[d] ?? -1 } else { -1 }
+    if id >= 0 { declUsed[id] = 1 }
+  }
+  return 0
+}
+
 // Record the node-local names — the callee `Ident` of a `Call`, any bare `Ident` value
 // reference, and operator-method dispatch — into the name map, and resolve `Ident`
 // occurrences to their binding.
@@ -3221,6 +3234,8 @@ function nameVisit(ix: i32) {
     vecNoteUse(ix, nid)
     vecNoteFnRef(ix, nid)
     bindMarkId(nid, 0)
+    // A function body's read of a binding its block declares later is placed by the binder.
+    if nid < 0 || lnHead[nid] < 0 { lateReads.push(ix) }
     nuNoteIdent(ix, nid)
   } else if n is Unary {
     // The name is recorded although there is no unary operator dispatch: `n.unOp` is
@@ -3769,6 +3784,8 @@ function collectBindingsAndRefs(progRoot: i32) {
   lintSawIndexRead = false
   lintSawIndexWrite = false
   declNodes = []
+  declIdOfNode = Map()
+  lateReads = []
   declKinds = []
   declNames = []
   declToks = []
@@ -3792,6 +3809,7 @@ function collectBindingsAndRefs(progRoot: i32) {
   lintKids = []
   lintTyCapableCollect(progRoot)
   bindScan(progRoot)
+  lateReadsMark()
   collectTypeNameRefs()
   return 0
 }
@@ -3814,6 +3832,10 @@ function declIsExported(ix: i32) { return declHasExportKw(ix) }
 // the declared name, and the name token (kind 2 only; -1 elsewhere). No de-dup needed
 // — one node per declaration, with one entry per name for an `ImportDecl`.
 let declNodes: i32[] = []
+// The declaration id of each declaring node, and the reads the positional scan placed nowhere,
+// marked once the scan has met every declaration (`lateReadsMark`).
+let declIdOfNode: {[i32]: i32} = Map()
+let lateReads: i32[] = []
 let declKinds: i32[] = []
 let declNames: string[] = []
 let declToks: i32[] = []
