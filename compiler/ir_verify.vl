@@ -4237,3 +4237,177 @@ function tagIdBoxed(r: i32): boolean {
   const n = repNodeAt(r)
   return n is RNullable && n.rnDisc == 4 && repPrim(n.rnInner) == "i32"
 }
+
+// Rule 11, R2a's flip dispatch, on unit `f` as built: each call `irFlipArms` records tests every
+// member id of its class but the one its final `else` takes, and each arm's direct call is that
+// member's unit at the call's signature; a single member is one direct call of its unit.
+export function irVerifyFlips(f: IrFn): IrVerdict {
+  vf = f
+  vfRule = 0
+  vfAt = -1
+  vfMsg = ""
+  const rs = f.irFlipArms
+  let i = 0
+  while i + 1 < rs.length && vfRule == 0 {
+    const at = rs[i]
+    const n = rs[i + 1]
+    const ms: i32[] = []
+    const us: i32[] = []
+    let k = 0
+    while k < n {
+      ms.push(rs[i + 2 + 2 * k])
+      us.push(rs[i + 3 + 2 * k])
+      k = k + 1
+    }
+    flipChain(at, ms, us)
+    i = i + 2 + 2 * n
+  }
+  const v: IrVerdict = { vfRule: vfRule, vfNode: vfAt, vfMsg: vfMsg }
+  return v
+}
+
+// The units of the direct calls built at node `at` among `ids`, without entering a nested body.
+function flipCallsIn(ids: i32[], at: i32): i32[] {
+  const out: i32[] = []
+  for id in ids {
+    if id < 0 || id >= vf.irNodes.length || vf.irNodeAt[id] != at { continue }
+    const n = vf.irNodes[id]
+    if n is SLet && n.lRhs is RCall { out.push(n.lRhs.caCallee) }
+    if n is SEffect && n.efRhs is RCall { out.push(n.efRhs.caCallee) }
+  }
+  return out
+}
+
+// The member id an `is` test at node `at` keeps in variable `v`, or -1.
+function flipTestId(v: i32, at: i32): i32 {
+  let id = 0
+  while id < vf.irNodes.length {
+    const n = vf.irNodes[id]
+    if vf.irNodeAt[id] == at && n is SLet && n.lDst == v && n.lRhs is RTagIs {
+      return n.lRhs.tgiId
+    }
+    id = id + 1
+  }
+  return -1
+}
+
+// The chain's `if` at node `at` in body `ids`, or -1.
+function flipIfIn(ids: i32[], at: i32): i32 {
+  for id in ids {
+    if id < 0 || id >= vf.irNodes.length || vf.irNodeAt[id] != at { continue }
+    const n = vf.irNodes[id]
+    if n is SIf && n.siCond is OVar && flipTestId(n.siCond.ov, at) >= 0 {
+      return id
+    }
+  }
+  return -1
+}
+
+function flipUnitOf(ms: i32[], us: i32[], m: i32): i32 {
+  let k = 0
+  while k < ms.length {
+    if ms[k] == m { return us[k] }
+    k = k + 1
+  }
+  return -1
+}
+
+function flipArmOk(calls: i32[], want: i32, at: i32, what: string) {
+  if calls.length != 1 || calls[0] != want {
+    fail(
+      11,
+      at,
+      "flip dispatch "
+        + what
+        + " calls "
+        + (if calls.length == 1 { "unit " + i32ToStr(calls[0]) } else { i32ToStr(calls.length) + " units" })
+        + ", not unit "
+        + i32ToStr(want),
+    )
+  }
+  return 0
+}
+
+function flipChain(at: i32, ms: i32[], us: i32[]) {
+  const all: i32[] = []
+  let id = 0
+  while id < vf.irNodes.length {
+    all.push(id)
+    id = id + 1
+  }
+  if ms.length == 1 {
+    return flipArmOk(flipCallsIn(all, at), us[0], at, "of one member")
+  }
+  // The chain from its head: the one `if` at `at` testing an id that no other such `if` holds in
+  // its `else`.
+  const ifs: i32[] = []
+  id = 0
+  while id < vf.irNodes.length {
+    const n = vf.irNodes[id]
+    if (
+      vf.irNodeAt[id] == at
+      && n is SIf
+      && n.siCond is OVar
+      && flipTestId(n.siCond.ov, at) >= 0
+    ) {
+      ifs.push(id)
+    }
+    id = id + 1
+  }
+  const inner: i32[] = []
+  for x in ifs {
+    const n = vf.irNodes[x]
+    if n is SIf {
+      const y = flipIfIn(n.siElse, at)
+      if y >= 0 { inner.push(y) }
+    }
+  }
+  let top = -1
+  for x in ifs {
+    if !i32ListHas(inner, x) && top < 0 { top = x }
+  }
+  const seen: i32[] = []
+  let cur = top
+  let last: i32[] = []
+  while cur >= 0 && vfRule == 0 {
+    const n = vf.irNodes[cur]
+    if !(n is SIf) || !(n.siCond is OVar) { break }
+    const m = flipTestId(n.siCond.ov, at)
+    const u = flipUnitOf(ms, us, m)
+    if u < 0 || i32ListHas(seen, m) {
+      return fail(
+        11,
+        at,
+        "flip dispatch tests id "
+          + i32ToStr(m)
+          + ", not a member left to test",
+      )
+    }
+    seen.push(m)
+    flipArmOk(flipCallsIn(n.siThen, at), u, at, "arm " + i32ToStr(m))
+    last = n.siElse
+    cur = flipIfIn(n.siElse, at)
+  }
+  if vfRule != 0 { return 0 }
+  if seen.length != ms.length - 1 {
+    return fail(
+      11,
+      at,
+      "flip dispatch tests "
+        + i32ToStr(seen.length)
+        + " of its class's "
+        + i32ToStr(ms.length)
+        + " members before its last",
+    )
+  }
+  let rest = -1
+  for m in ms {
+    if !i32ListHas(seen, m) { rest = m }
+  }
+  return flipArmOk(
+    flipCallsIn(last, at),
+    flipUnitOf(ms, us, rest),
+    at,
+    "last arm",
+  )
+}
