@@ -36,6 +36,10 @@ import {
   TyVar,
   cTyIxSetHas,
   cVariantMemberTyIxSet,
+  mkArrayTy,
+  mkFuncTy,
+  mkNullableTy,
+  mkObjTy,
   numLitUnionBaseName,
   softenLitTy,
   tyArrayElemPrimIs,
@@ -77,8 +81,55 @@ export function nodeTySet(ix: i32, ty: i32) {
   if ix < nodeTyFrozenLen && (nodeTyFrozenOld[ix] ?? -2) == -2 {
     nodeTyFrozenOld[ix] = nodeTyIx[ix]
   }
-  nodeTyIx[ix] = ty
+  nodeTyIx[ix] = if nodeTyHoleTpl.length > 0 { nodeTyTplOf(ty, 0) } else { ty }
   return nodeTyWrites = nodeTyWrites + 1
+}
+
+// Each hole a call's fresh copy minted (`?#L6.0~31`) and the template hole it copies. The column
+// records the template: the elaboration keys the literal under the maker instance the call
+// reached, and every reader resolves the template's name there (D18161).
+let nodeTyHoleTpl: {[i32]: i32} = Map()
+export function nodeTyHoleTplNote(copy: i32, tpl: i32) {
+  nodeTyHoleTpl[copy] = tpl
+  return 0
+}
+
+// `t` with each copied hole back at its template, through the shapes a copy reaches.
+export function nodeTyTplOf(t: i32, depth: i32): i32 {
+  if t < 0 || t >= T.tys.length || depth > 16 { return t }
+  const had = nodeTyHoleTpl[t] ?? -1
+  if had >= 0 { return had }
+  const tt = tyAt(t)
+  if tt is TyFunc {
+    const ps: i32[] = []
+    let moved = false
+    for p in tt.fnParamTypes {
+      const c = nodeTyTplOf(p, depth + 1)
+      if c != p { moved = true }
+      ps.push(c)
+    }
+    const r = nodeTyTplOf(tt.fnRet, depth + 1)
+    return if moved || r != tt.fnRet { mkFuncTy(ps, r) } else { t }
+  }
+  if tt is TyArray && tt.aRead == 0 {
+    const e = nodeTyTplOf(tt.aElem, depth + 1)
+    return if e != tt.aElem { mkArrayTy(e) } else { t }
+  }
+  if tt is TyNullable && tt.nJoin == 0 {
+    const e = nodeTyTplOf(tt.nInner, depth + 1)
+    return if e != tt.nInner { mkNullableTy(e) } else { t }
+  }
+  if tt is TyObj {
+    const fs: i32[] = []
+    let moved = false
+    for f in tt.objFieldTypes {
+      const c = nodeTyTplOf(f, depth + 1)
+      if c != f { moved = true }
+      fs.push(c)
+    }
+    return if moved { mkObjTy(tt.objFieldNames, fs) } else { t }
+  }
+  return t
 }
 
 // The frozen column: its length at `nodeTyFreeze` (-1 when not frozen) and, for each entry
@@ -97,6 +148,7 @@ export function nodeTyFreeze() {
 export function nodeTyUnfreeze() {
   nodeTyFrozenLen = -1
   nodeTyFrozenOld = Map()
+  nodeTyHoleTpl = Map()
   nodeTyInst = Map()
   nodeTyInstOrig = Map()
   nodeTyInstFrames = Map()
