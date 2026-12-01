@@ -4192,7 +4192,7 @@ function mergeOperators(m: Env, env: Env) {
 // The std module a table entry was imported from.
 const stdBiFrom = new WeakMap<Bi, string>();
 // The std modules read off their source, in the coordinator's coverage order (cases-known README).
-const STD_SOURCE = new Set(["std:array", "std:str", "std:math", "std:buffer"]);
+const STD_SOURCE = new Set(["std:array", "std:str", "std:math", "std:buffer", "std:fmt", "std:json", "std:utf8", "std:utf16", "std:bytes"]);
 const STD_METHOD = new Set(["reverse", "concat", "insert", "indexOf", "includes", "lastIndexOf", "toString", "filled"]);
 
 function mentionsParam(t: Ty, env: Env): boolean {
@@ -4366,6 +4366,12 @@ function installMemIntrinsics(env: Env) {
     const p = addr(c, a[0]), old = m.at(p, 8).getBigInt64(0, true);
     if (old === i64(a[1])) m.put(p, 8, (d) => d.setBigInt64(0, i64(a[2]), true));
     return old;
+  });
+  // A string from `len` UTF-8 bytes of `xs` from `at` (std:fmt's digit buffer).
+  def("__str_from_bytes__", (a, c) => {
+    const xs = a[0] as Val[], at = c.asI32(a[1], "offset"), n = c.asI32(a[2], "length");
+    if (!Array.isArray(xs) || at < 0 || n < 0 || at + n > xs.length) throw new Trap("__str_from_bytes__ out of range");
+    return new TextDecoder().decode(new Uint8Array(xs.slice(at, at + n).map((x) => c.asI32(x, "byte") & 0xff)));
   });
   def("__array_new_default__", (a, c) => {
     const n = c.asI32(a[0], "__array_new_default__ count");
