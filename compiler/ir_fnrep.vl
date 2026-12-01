@@ -359,6 +359,8 @@ export function irFnrepReset() {
   crPlace = []
   crNode = []
   placeNode = []
+  noInstCall = []
+  declinedUnit = Map()
   crMember = []
   crCapturing = []
   vcPlace = []
@@ -882,6 +884,18 @@ function placeNodeOf(p: i32): i32 {
 function setPlaceNode(p: i32, n: i32) {
   while placeNode.length <= p { placeNode.push(-1) }
   placeNode[p] = n
+  return 0
+}
+
+// Value calls through a place one of whose (member, signature) pairs has no built unit: the
+// elaboration built a call's instances before prebuild, and nothing demands one after it, so
+// R2a holds such a class at today's storage. Units whose prebuild declined, whose places the
+// walk never saw.
+let noInstCall: i32[] = []
+let declinedUnit: {[i32]: boolean} = Map()
+
+export function irFnrepDeclined(fnPos: i32) {
+  declinedUnit[fnPos] = true
   return 0
 }
 
@@ -2302,6 +2316,7 @@ function closeOverMembers(): i32[] {
           done[k] = true
           grew = true
           const u = instOf(crDecl[c2], vcSig[v], crSlot[c2])
+          if u < 0 { noInstCall.push(vcPlace[v]) }
           // A tag call's units are its dispatch's arms, walked as direct calls; it joins nothing.
           if vcToday[v] == "tag" && (u == -1 || u == -2 || u == -4) {
             tagArm = tagArm + 1
@@ -2573,10 +2588,8 @@ function verdictRows(): string[] {
     const rep = if ms.length == 0 { "none" } else if ext { "closure" } else if ms.length == 1 && !cap { "direct" } else if !cap { "tag:" + i32ToStr(ms.length) } else { "closure" }
     // R2a: a class all of whose places are call-boundary kinds flips; a place whose storage
     // today differs from the class's rep puts its unit in the rebuild set.
-    let flips = ms.length > 0
-    for kd in ks {
-      if !(kd == "v" || kd == "p" || kd == "r" || kd == "t") { flips = false }
-    }
+    // The decision's own table: held classes (a declined unit, a pair with no unit) do not flip.
+    const flips = (decRoot[find(r)] ?? -1) >= 0
     if flips {
       decFlip = decFlip + 1
       const msKeys: string[] = []
@@ -2731,7 +2744,11 @@ function verdictRows(): string[] {
       + " rebuild-units="
       + i32ToStr(decUnitN)
       + " units="
-      + i32ToStr(unitsWalked),
+      + i32ToStr(unitsWalked)
+      + " held-by-declined="
+      + i32ToStr(decHeldDeclined)
+      + " held-by-instance="
+      + i32ToStr(decHeldInst),
   )
   rows.push(
     "fnrep verdicts classes="
@@ -2847,6 +2864,8 @@ function lostAtCall(
 // and every place is a variable, parameter, result or constant tag callee) and its rep, kept in
 // `decRoot` by class root. Answers how many classes flip.
 let decRoot: {[i32]: i32} = Map()
+let decHeldDeclined = 0
+let decHeldInst = 0
 let decKind: string[] = []
 let decMembers: i32[][] = []
 
@@ -2880,8 +2899,27 @@ export function irFnrepDecide(): i32 {
   }
   const extOf: {[i32]: boolean} = Map()
   for e in exPlace { extOf[find(e)] = true }
+  const noInst: {[i32]: boolean} = Map()
+  for q in noInstCall { noInst[find(q)] = true }
+  const byDeclined: {[i32]: boolean} = Map()
+  let q2 = 0
+  while q2 < ufParent.length {
+    const u = if q2 < placeUnit.length { placeUnit[q2] } else { -2 }
+    if u != -2 && (declinedUnit[u] ?? false) { byDeclined[find(q2)] = true }
+    q2 = q2 + 1
+  }
+  decHeldDeclined = 0
+  decHeldInst = 0
   for r, ms in membersOf {
     if ms.length == 0 { continue }
+    if byDeclined[r] ?? false {
+      decHeldDeclined = decHeldDeclined + 1
+      continue
+    }
+    if noInst[r] ?? false {
+      decHeldInst = decHeldInst + 1
+      continue
+    }
     const cap = capOf[r] ?? false
     const kind = if extOf[r] ?? false { "closure" } else if cap { "closure" } else if ms.length == 1 { "direct" } else { "tag" }
     decRoot[r] = decKind.length
