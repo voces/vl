@@ -1424,6 +1424,8 @@ export function irPrebuildFn(fnIx: i32, fnPos: i32): boolean {
     preKept[fnPos] = ib
   } else {
     irFnrepDeclined(fnPos)
+    // A build again after R2a's re-type that declines leaves no IR from before the re-type.
+    preKept.delete(fnPos)
     preDecl[fnPos] = {
       pdBuilt: built,
       pdMissAt: missAtOr(fnIx),
@@ -17294,6 +17296,50 @@ function flipDispatch(b: i32[], ix: i32, arms: i32[], read: boolean): Opnd {
   return o
 }
 
+// `flipDispatch` as a statement: each arm's call run for its effect, its value dropped, as
+// `tagDispatchVoid` writes a tagged set's.
+function flipDispatchStmt(b: i32[], ix: i32, arms: i32[]): i32 {
+  const c = nodeAt(unwrapParen(ix))
+  if !(c is Call) { return skip("flipped dispatch node") }
+  const f0 = tagCallee(b, c.callFn)
+  if ibMiss != "" { return 0 }
+  const f = if tagIdBoxRep(irBOpRep(f0)) { readNonNull(b, f0, c.callFn) } else { f0 }
+  if ibMiss != "" { return 0 }
+  if repPrim(irBOpRep(f)) != "i32" {
+    return skip("flipped dispatch callee rep")
+  }
+  const n = arms.length / 2
+  if n == 1 { return tagArmCall(b, directCallAt(b, c, ix, arms[1]), ix) }
+  irBNode(b, { efRhs: { tgsV: f } }, -1, ibNoValue, ix)
+  const bs: i32[][] = []
+  const conds: Opnd[] = []
+  const thens: i32[][] = []
+  let cb = b
+  let k = 0
+  while k < n - 1 {
+    const cv = tagIsTemp(cb, arms[2 * k], ix)
+    const th: i32[] = []
+    tagArmCall(th, directCallAt(th, c, ix, arms[2 * k + 1]), ix)
+    if ibMiss != "" { return 0 }
+    bs.push(cb)
+    conds.push(cv)
+    thens.push(th)
+    const eb: i32[] = []
+    cb = eb
+    k = k + 1
+  }
+  tagArmCall(cb, directCallAt(cb, c, ix, arms[2 * (n - 1) + 1]), ix)
+  if ibMiss != "" { return 0 }
+  let elseB = cb
+  let j = bs.length - 1
+  while j >= 0 {
+    irBNode(bs[j], sIf(conds[j], thens[j], elseB, -1, true), -1, ibNoValue, ix)
+    elseB = bs[j]
+    j = j - 1
+  }
+  return 0
+}
+
 // One arm of `flipDispatch`: the direct call of unit `fe` at call `c`, at the call's rep.
 function flipArm(b: i32[], c: Call, ix: i32, fe: i32, rep: i32, ty: i32): Opnd {
   const r = directCallAt(b, c, ix, fe)
@@ -21712,12 +21758,7 @@ function stmtNode(b: i32[], ix: i32, sibs: i32[], pos: i32) {
     if arrCopyCallNamed(n, ibFnIx) { return listCopyStmt(b, n, ix) }
     // A call through a class R2a flipped dispatches over its members' units, its value dropped.
     const fa = flipArmsHere(ix)
-    if fa.length > 0 {
-      const fv = flipDispatch(b, ix, fa, false)
-      if ibMiss != "" { return 0 }
-      irBNode(b, { dpV: fv }, -1, ibNoValue, ix)
-      return 0
-    }
+    if fa.length > 0 { return flipDispatchStmt(b, ix, fa) }
     // A call through a tagged function set is legacy's dispatch, its value dropped.
     if callStmtDispatches(ix, ibFnIx) {
       if tagDispatchStmtIsVoid(ix) { return tagDispatchVoid(b, ix) }
