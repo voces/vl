@@ -5702,7 +5702,8 @@ function collectThenNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
           pushOptChainThenFacts(placeIx, places, tys)
           const cur = placeCurTy(placeIx, places, tys)
           const inner = nonNullNarrowTy(cur)
-          if inner >= 0 && inner != cur {
+          const dead = nullOnlyNarrowsNever(placeIx, cur, places, tys)
+          if !dead && inner >= 0 && inner != cur {
             pushNarrowFact(placeIx, inner, places, tys)
           }
         }
@@ -5873,6 +5874,21 @@ function isTestMemberAnswer(m: i32, t: i32, depth: i32): i32 {
   return -1
 }
 
+// A non-null arm over a place typed exactly `null` holds nothing: the place reads as `never` and
+// the arm is dead, as under an `is` that can never match (D18202); an instance's re-check narrows
+// without the warning. False where `cur` holds more.
+function nullOnlyNarrowsNever(
+  place: i32,
+  cur: i32,
+  places: i32[],
+  tys: i32[],
+): boolean {
+  if cur != TY_NULL { return false }
+  if !elabCapLive() { deadElseNote(place, cur, -1) }
+  pushNarrowFact(place, TY_NEVER, places, tys)
+  return true
+}
+
 // Why each else-narrow collected since the last `deadElseMark` leaves its arm nothing: the
 // operand's spelling and closed type, for the arm's dead-test warning (D16006). `deadElseVac`
 // (`check_hole_links.vl`) is the vacuous `is` node whose settled row decides each, or -1.
@@ -5958,6 +5974,7 @@ function collectElseNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
       if placeHasOptionalHop(cond.isObj) { return 0 }
       const cur = isTestCurTy(isPl, places, tys)
       if cond.isVariant == "null" {
+        if nullOnlyNarrowsNever(isPl, cur, places, tys) { return 0 }
         // The null face of the same hole (D1243), now the shared reader's — see its header.
         const inner = nonNullNarrowTy(cur)
         if inner >= 0 && (inner != cur || narPathHeldNonNull(isPl, inner)) {
@@ -6036,8 +6053,10 @@ function collectElseNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
           if !placeHasOptionalHop(placeIx) {
             const cur = placeCurTy(placeIx, places, tys)
             const inner = nonNullNarrowTy(cur)
+            const dead = nullOnlyNarrowsNever(placeIx, cur, places, tys)
             if (
-              inner >= 0
+              !dead
+              && inner >= 0
               && (inner != cur || narPathHeldNonNull(placeIx, inner))
             ) {
               pushNarrowFact(placeIx, inner, places, tys)

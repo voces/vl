@@ -14026,6 +14026,22 @@ still write a wider value into the record. An instance re-check keeps its templa
 **Ruled by** the coordinator on lane COV-UNION's mechanism and step-4 reports (rulings (d) and its
 amendment). The owner may overrule.
 
+## An element read of a `never[]` is the out-of-bounds trap, at every destination (coordinator ruling, 2026-12-01) — D18166
+
+**The rule.** A list whose element type is `never` holds no value, so it is empty. A read of one of its
+elements runs its bounds check, which traps out of bounds, as any read past a list's end does. The
+read's value, typed `never`, is `unreachable` at whatever rep its destination takes (`RDeadNever`
+with the read in `dnRead`, through `neverValueInto`). The rule is one lowering: `irConvert` and a
+global's initializer take it for every destination. A value of any other `never`-typed source (a
+call that never returns) is delivered by the same rule.
+
+**Why.** `T = never` is a correct binding (the "No default type" addendum, 2026-11-18), so the
+read is check-clean and must build; refusing it was clause 1. The trap is the one a reader of an
+empty list already gets, so the program's behaviour is the language's existing out-of-bounds
+contract and needs no new one.
+
+**Ruled by** the coordinator, routing D18166's emit face to START-2 (unfiled: D18166, on CENSUS's `census-d18168`). The owner may overrule.
+
 ## An unwritten list's narrowed read is a fresh empty list of the narrowed type (coordinator ruling, 2026-12-01) — D17972, D18170, D16047
 
 **The rule.** An unwritten list is empty forever. So a read of one, narrowed by `is K[]` to another
@@ -14061,3 +14077,20 @@ rule for lists would let a list and its elements land in different arms. One lad
 checker and asked by both emitter sites, keeps the box, the read and the list's arm in agreement.
 
 **Ruled by** the coordinator on lane I8-PREP's D18195 report. The owner may overrule.
+
+## A non-null test on a value typed exactly `null` narrows its surviving arm to `never` (coordinator ruling, 2026-12-01) — D18202
+
+**The rule.** `!= null`, and `is` tests generally, on a value whose type is exactly `null` narrow the
+arm where the value would be non-null to `never`. That covers the then-arm of `!= null` and the
+else-arms of `== null` and `is null`. The arm is dead and carries the existing "this branch can never
+run" warning. A member access on `never` type-checks there, as code in any other `never` arm does.
+D18171 applies the same rule to an `is` that can never match. An instance's re-check narrows the same
+way, without the warning. With this rule the type arena folds `never | null` to `null` in
+`mkJoinNullableTy`, and the if-join plan's separate `never | null` arm is deleted.
+
+**Why.** `never | null` holds only `null`, so a second spelling of it made every reader of `null`
+answer twice. Folding it alone broke D3178: a type parameter bound to `never` made `z: Z | null`
+read as `null`, and the instance's guarded `z.f()` refused. The dead arm is what the program means,
+and the dead-branch warning already states it.
+
+**Ruled by** the coordinator on lane COV-IS's D18202 ablation. The owner may overrule.
