@@ -7,8 +7,10 @@ import { declTyOf } from "./check_nar_store"
 import { ckDeclIx } from "./check_cursor"
 import { i32ListHas, strListHas } from "./listutil"
 import { declFnAliasSet } from "./check_scopes"
+import { exprIsCollCtorCall } from "./check_list_origin"
 import { globalInitRecordsFnSetsSet } from "./check_elab_cap"
 import {
+  ArrayLit,
   BinExpr,
   BoolLit,
   Call,
@@ -425,18 +427,21 @@ export function checkProgramNode(n: Program) {
   const onCycle: {[i32]: boolean} = Map()
   for f in cycFns { onCycle[f] = true }
   modLetNames = Map()
-  // The statement index of each module `let` and `const`, by name.
+  // The statement index of each module binding later code decides the element of: an
+  // un-annotated empty list, `Map()` or `Set()`, by name.
   const modBindAt: {[string]: i32} = Map()
   let mi = 0
   while mi < stmts.length {
     const sn = nodeAt(stmts[mi])
     if sn is LetDecl {
       if sn.letKw == "let" { modLetNames[sn.letName] = true }
-      modBindAt[sn.letName] = mi
+      if sn.letType < 0 && emptyCtnInit(sn.letInit) {
+        modBindAt[sn.letName] = mi
+      }
     }
     mi = mi + 1
   }
-  // A function that reads a module binding declared below it is checked after that code, where a
+  // A function that reads such a binding declared below it is checked after that code, where a
   // later statement first reaches it or at the end, as its twin declared there is (D16368).
   let j = 0
   while j < stmts.length {
@@ -641,6 +646,16 @@ function callDecidesParam(root: i32, nm: string): boolean {
 // The names of the module's `let` bindings, set before pass 2; `readsModuleLet` matches by name,
 // so a local of the same name only makes it answer true.
 let modLetNames: {[string]: boolean} = Map()
+
+// Whether initializer `ix` is an empty container whose element its uses decide: `[]`, `Map()`
+// or `Set()`.
+function emptyCtnInit(ix: i32): boolean {
+  if ix < 0 || ix >= P.nodes.length { return false }
+  const n = nodeAt(ix)
+  if n is ArrayLit { return n.arrElems.length == 0 }
+  if n is Call { return n.callArgs.length == 0 && exprIsCollCtorCall(ix) }
+  return false
+}
 
 // Whether top-level statement `st`, at index `j`, is a function whose body names a module
 // binding `modBindAt` places at a later statement; by name, so a local of the same name only
