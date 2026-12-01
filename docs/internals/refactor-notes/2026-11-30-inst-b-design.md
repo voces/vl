@@ -194,9 +194,11 @@ in the 2,060. One program outside them moves from invalid wasm to a loud refusal
   - `listRetagAt` / `listRetagN`: instance-safe (witness:
     `tests/cases/generics/readonly-list-widen-retag-per-instance{,-reversed}.vl`, both orders;
     one node, two rows).
-  - `widenRetagAt`: not instance-safe. One node holds both instances' rows and a scalar box traps
-    (D18185, clause 1).
-  - `mapRetagAt`: unwitnessed.
+  - `widenRetagAt` / `mapRetagAt`: banked per instance (D18185, closed): each instance's re-check
+    records its own rows, and `emitMapRetagTail` reads them at its function's instance key.
+    Instance-safe for the widen rows (witness:
+    `tests/cases/generics/scalar-box-widen-retag-per-instance{,-reversed}.vl`, both orders); the
+    map rows share the bank and stay unwitnessed.
   - `nodeRepTyIx`: already per-instance via `elabCapRep` / `elabNodeReps`, read by `nodeRepTyAt`
     for an open stamp (read-only, no cell built).
   - `nodeCtxTyIx`: unwitnessed (written only for synthesized nodes).
