@@ -451,6 +451,8 @@ import {
 import { placeDecl } from "./check_place_ids"
 import {
   mapDeliveryRecordedSet,
+  nestViewAt,
+  noteNestView,
   noteScalarView,
   recordWidenRetagTails,
 } from "./check_side_rows"
@@ -8235,6 +8237,8 @@ function objShapeAdapterless(
     TyNullable => {
       match s {
         TyNullable => {
+          // A list of lists `| null` is the nested view its lists are (D16950).
+          if nestViewTake(srcExpr, src, dst) { return false }
           return objShapeAdapterless(-1, s.nInner, d.nInner, depth - 1, direct)
         }
         // a non-nullable source peels the destination alone
@@ -8556,6 +8560,76 @@ function objShapeListLitAdapts(
   return false
 }
 
+// Whether list `s` delivered as the `readonly` list `d` is a view at every level: its elements a
+// scalar pair a view serves (`scalarElemWidenServed`), or lists, `null` where the destination's may
+// be, that are such a view in turn (D16950).
+function nestViewServes(s: i32, d: i32): boolean {
+  const sn = nonNullTy(s)
+  const dn = nonNullTy(d)
+  if sn < 0 || dn < 0 { return false }
+  const sa = tyAt(sn)
+  const da = tyAt(dn)
+  if !(sa is TyArray) || !(da is TyArray) || da.aRead != 1 { return false }
+  const se = tyElemOf(sa)
+  const de = tyElemOf(da)
+  if se < 0 || de < 0 { return false }
+  const sIn = nonNullTy(se)
+  const dIn = nonNullTy(de)
+  if sIn < 0 || dIn < 0 { return false }
+  if !(tyAt(sIn) is TyArray) || !(tyAt(dIn) is TyArray) {
+    return sIn == se && dIn == de && scalarElemWidenServed(se, de)
+  }
+  if tyAt(se) is TyNullable && !(tyAt(de) is TyNullable) { return false }
+  return nestViewServes(sIn, dIn)
+}
+
+// Record the pair `s` -> `d`, lists of lists `nestViewServes` admits, and each pair under it;
+// returns its index.
+function nestViewNote(s: i32, d: i32): i32 {
+  const sn = nonNullTy(s)
+  const dn = nonNullTy(d)
+  if sn < 0 || dn < 0 { return -1 }
+  const sa = tyAt(sn)
+  const da = tyAt(dn)
+  if !(sa is TyArray) || !(da is TyArray) { return -1 }
+  const se0 = tyElemOf(sa)
+  const sIn = nonNullTy(se0)
+  const dIn = nonNullTy(tyElemOf(da))
+  if se0 < 0 || sIn < 0 || dIn < 0 { return -1 }
+  const nul = tyAt(se0) is TyNullable
+  const se = tyAt(sIn)
+  const de = tyAt(dIn)
+  if !(se is TyArray) || !(de is TyArray) { return -1 }
+  const see = tyElemOf(se)
+  const dee = tyElemOf(de)
+  const seeIn = nonNullTy(see)
+  const deeIn = nonNullTy(dee)
+  if seeIn < 0 || deeIn < 0 { return -1 }
+  if !(tyAt(seeIn) is TyArray) || !(tyAt(deeIn) is TyArray) {
+    return noteNestView(sn, dn, noteScalarView(see, dee), -1, nul)
+  }
+  return noteNestView(sn, dn, -1, nestViewNote(sIn, dIn), nul)
+}
+
+// Whether node `cx`, a list of lists `src` delivered into `dst` (each maybe `| null`), is taken as
+// a nested view (`nestViewServes`); when it is, its pairs and the delivery are recorded.
+function nestViewTake(cx: i32, src: i32, dst: i32): boolean {
+  const sn = nonNullTy(src)
+  if cx < 0 || sn < 0 { return false }
+  const sa = tyAt(sn)
+  if !(sa is TyArray) { return false }
+  const se = nonNullTy(tyElemOf(sa))
+  if se < 0 || !(tyAt(se) is TyArray) || !nestViewServes(src, dst) {
+    return false
+  }
+  const k = nestViewNote(src, dst)
+  while listCopyTyIx.length <= cx { listCopyTyIx.push(-1) }
+  listCopyTyIx[cx] = dst
+  while nestViewAt.length <= cx { nestViewAt.push(0) }
+  nestViewAt[cx] = k + 1
+  return true
+}
+
 // Whether `cx`, a list of lists `s` delivered into `d`, is a `const` `deliveryFresh` admits.
 function nestedCopyFresh(cx: i32, s: TyArray, d: TyArray): boolean {
   const se = nonNullTy(tyElemOf(s))
@@ -8595,12 +8669,14 @@ function objShapeListElemAdapts(
   depth: i32,
 ): boolean {
   // A readonly list of lists over a source whose inner lists only it holds, unwritten, takes the
-  // converting copy element by element (D2196); any other source waits on a nested view (D16950).
+  // converting copy element by element (D2196); any other source is a view at every level, which
+  // reads through it, so a later write shows (D16950).
   if cx >= 0 && d.aRead == 1 && nestedCopyFresh(cx, s, d) {
     while listCopyTyIx.length <= cx { listCopyTyIx.push(-1) }
     listCopyTyIx[cx] = dst
     return false
   }
+  if nestViewTake(cx, src, dst) { return false }
   if objShapeAdapterless(-1, tyElemOf(s), tyElemOf(d), depth - 1, false) {
     return true
   }
@@ -8884,7 +8960,10 @@ function objShapeElemPairErr(
   const pairNote = tyToStr(sT) + " is not " + tyToStr(dT) + through
   let copyFix = buildFix
   if hint != "" { copyFix = " Copy it" + hint.slice(12, hint.length) }
-  if shapeAdaptNestedCopy {
+  // Only a union source reaches a readonly pair with no node to deliver it at; under a list that is
+  // not readonly the pair is the container rule's.
+  const srcUn = nonNullTy(src)
+  if shapeAdaptNestedCopy && srcUn >= 0 && tyAt(srcUn) is TyUnion {
     tErr(pairNote + containerCopyGapWhy() + copyFix, srcExpr)
     return 0
   }

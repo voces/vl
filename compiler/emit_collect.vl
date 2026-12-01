@@ -90,6 +90,7 @@ import {
   inferRetNodeCarryNote,
   isDeadArm,
   lambdaVoidAdoptedAt,
+  nestViews,
 } from "./check_side_rows"
 import {
   optCallRetCount,
@@ -288,6 +289,8 @@ import {
   MVK_REF,
   MVK_STRUCT,
   MVK_UNION,
+  NvDst,
+  NvPair,
   RLK_CLOSURE,
   RLK_F32_LIST,
   RLK_F64_LIST,
@@ -305,6 +308,7 @@ import {
   TSK_CLO_ENV,
   TSK_CLO_SIG,
   TSK_MV_MAP,
+  TSK_NV_VIEW,
   TSK_REF_BACK,
   TSK_REF_WRAP,
   TSK_RV_VIEW,
@@ -454,6 +458,9 @@ import {
   nestedNameBySid,
   nliLetIxs,
   nliNames,
+  nvDsts,
+  nvOfChecker,
+  nvPairs,
   pkBackIdx,
   pkTwinRows,
   pkWrapIdx,
@@ -3513,6 +3520,90 @@ export function rvPairOf(s: i32, tag: i32): i32 {
   return -1
 }
 
+// The ref-list row list type `ty` keeps its elements in, minted, as its reads resolve it; -1 for
+// none.
+function nvRowOfList(ty: i32): i32 {
+  if ty < 0 { return -1 }
+  const a = tyAt(ty)
+  if a is TyArray { rlRowOfTyMinted(tyElemOf(a)) }
+  return repSlotOfKind("reflist", ty)
+}
+
+// The nested view pair reading ref-list row `s` as row `d`, inner lists as scalar pair `leaf` or
+// else pair `inner`, `null` inner lists kept where `nul`; -1 for none.
+function nvPairOf(s: i32, d: i32, leaf: i32, inner: i32, nul: boolean): i32 {
+  let k = 0
+  while k < nvPairs.length {
+    const p = nvPairs[k]
+    if (
+      p.npSrc == s
+      && p.npDst == d
+      && p.npLeaf == leaf
+      && p.npInner == inner
+      && p.npNul == nul
+    ) {
+      return k
+    }
+    k = k + 1
+  }
+  return -1
+}
+
+// The nested views (D16950): one pair per checker pair whose rows this module has and whose inner
+// view is built, a maker each numbered from `base`, then a sync, element and length helper per
+// destination row; returns the count numbered. An inner pair is noted before the pairs over it.
+export function nvReserve(base: i32): i32 {
+  nvPairs = []
+  nvDsts = []
+  nvOfChecker = []
+  let n = 0
+  for c in nestViews {
+    const s = nvRowOfList(c.nsSrc)
+    const d = nvRowOfList(c.nsDst)
+    let inner = -1
+    if c.nsLeaf < 0 && c.nsInner >= 0 && c.nsInner < nvOfChecker.length {
+      inner = nvOfChecker[c.nsInner]
+    }
+    let q = nvPairOf(s, d, c.nsLeaf, inner, c.nsNul)
+    if q < 0 && s >= 0 && d >= 0 && (c.nsLeaf >= 0 || inner >= 0) {
+      q = nvPairs.length
+      const p: NvPair = {
+        npSrc: s,
+        npDst: d,
+        npLeaf: c.nsLeaf,
+        npInner: inner,
+        npNul: c.nsNul,
+        npVt: -1,
+        npMkFn: base + n,
+      }
+      nvPairs.push(p)
+      n = n + 1
+      if nvDstOrdinal(d) < 0 {
+        const nd: NvDst = { ndSlot: d, ndSync: -1, ndGet: -1, ndLen: -1 }
+        nvDsts.push(nd)
+      }
+    }
+    nvOfChecker.push(q)
+  }
+  for nd in nvDsts {
+    nd.ndSync = base + n
+    nd.ndGet = base + n + 1
+    nd.ndLen = base + n + 2
+    n = n + 3
+  }
+  return n
+}
+
+// The position of destination row `d` in `nvDsts`, compared as minted, or -1.
+function nvDstOrdinal(d: i32): i32 {
+  let j = 0
+  while j < nvDsts.length {
+    if nvDsts[j].ndSlot == d { return j }
+    j = j + 1
+  }
+  return -1
+}
+
 // Walk the type-section emit order with the `mAllocType` counter, assigning each type's heap
 // index into the module-global index state; returns the functype base index (`typeOffset`).
 // `mAllocKind`/`mAllocSlot` record the order for `emitTypeSection`. An absent family mints
@@ -3537,6 +3628,12 @@ export function mAssignTypeIndices(_n: i32) {
     svk = svk + 1
   }
   rvAssignViews()
+  // The nested views (D16950), after the wrappers they subtype and keep a source of.
+  let nvk = 0
+  while nvk < nvPairs.length {
+    nvPairs[nvk].npVt = mAllocType(TSK_NV_VIEW, nvk)
+    nvk = nvk + 1
+  }
   // Second pass: fill the NON-i32 nested-list ref-list element heaps now that the inner
   // string/f64/i64 list wrappers exist (a `string[]`/`f64[]`/`i64[]`-VALUED map's vals
   // ref-list — kinds 6/7/8). The wrappers are forced by `mvShapeOfValTyMint` (a first ask
