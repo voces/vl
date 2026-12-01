@@ -427,7 +427,6 @@ export function checkProgramNode(n: Program) {
   modLetNames = Map()
   // The statement index of each module `let` and `const`, by name.
   const modBindAt: {[string]: i32} = Map()
-  const readMemo: {[i32]: i32} = Map()
   let mi = 0
   while mi < stmts.length {
     const sn = nodeAt(stmts[mi])
@@ -441,9 +440,7 @@ export function checkProgramNode(n: Program) {
   // later statement first reaches it or at the end, as its twin declared there is (D16368).
   let j = 0
   while j < stmts.length {
-    const late = nodeAt(stmts[j]) is FuncDecl
-      && fnLatestBindingRead(stmts[j], modBindAt, readMemo) > j
-    if !done[j] && !late {
+    if !done[j] && !fnReadsLaterBinding(stmts[j], j, modBindAt) {
       progCheckCalleeFirst(stmts, j, stmtAt, onCycle, done, false)
     }
     j = j + 1
@@ -645,44 +642,27 @@ function callDecidesParam(root: i32, nm: string): boolean {
 // so a local of the same name only makes it answer true.
 let modLetNames: {[string]: boolean} = Map()
 
-// The latest statement index of a module binding `modBindAt` places that function `d`'s body, or
-// the body of a function it calls, names; -1 for none. Memoised in `memo`, so pass 2 walks each
-// body once; a call cycle reads its members' own bodies.
-function fnLatestBindingRead(
-  d: i32,
+// Whether top-level statement `st`, at index `j`, is a function whose body names a module
+// binding `modBindAt` places at a later statement; by name, so a local of the same name only
+// defers it.
+function fnReadsLaterBinding(
+  st: i32,
+  j: i32,
   modBindAt: {[string]: i32},
-  memo: {[i32]: i32},
-): i32 {
-  const known = memo[d] ?? -2
-  if known != -2 { return known }
-  memo[d] = bodyLatestBinding(d, modBindAt)
-  let at = memo[d] ?? -1
-  for c in weFnRefs(d, false) {
-    const ct = fnLatestBindingRead(c, modBindAt, memo)
-    if ct > at { at = ct }
-  }
-  memo[d] = at
-  return at
-}
-
-// The latest statement index of a module binding `modBindAt` places that function `d`'s body
-// names, by name, so a local of the same name only counts too; -1 for none.
-function bodyLatestBinding(d: i32, modBindAt: {[string]: i32}): i32 {
-  const fd = nodeAt(d)
-  if !(fd is FuncDecl) { return -1 }
-  let at = -1
+): boolean {
+  const fd = nodeAt(st)
+  if !(fd is FuncDecl) { return false }
   const todo: i32[] = [fd.fnBody]
   while todo.length > 0 {
     const ix = todo.pop() ?? -1
     if ix < 0 || ix >= P.nodes.length { continue }
     const n = nodeAt(ix)
     if n is Ident {
-      const k = modBindAt[n.identName] ?? -1
-      if k > at { at = k }
+      if (modBindAt[n.identName] ?? -1) > j { return true }
     }
     nodeChildrenPush(ix, todo)
   }
-  return at
+  return false
 }
 
 // Whether the subtree at `root` names a module-scope `let` binding.
