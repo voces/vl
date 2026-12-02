@@ -14234,3 +14234,23 @@ MANDATORY, exactly as D1572 rules for an integer.** The 2026-09-03 integer rulin
   optional). `string | null`, `boolean` and floats are still refused.
 
 **Ruled by** the coordinator (2026-12-02), for the issues lane. The owner may overrule.
+
+## `Map`/`Set` keys of type `f64` compare by SameValueZero (coordinator ruling, 2026-12-02) — #11302
+
+**An `f64` is a `Map` key and a `Set` element, compared as a JS `Map` compares them: SameValueZero.**
+Every NaN is one key, and `+0` and `-0` are one key. JSON numbers are `f64`, so an id read from a
+document can key a map without an `as! i32` that traps on a bad document. JS semantics are the
+least surprising choice for a value a JS-shaped document produced. `===` would make a NaN key
+unreachable once written, and `Object.is` would split `0` from `-0`.
+
+* **The lowering stores a canonical key.** Each probe rewrites its key in place to the canonical
+  value: `-0` becomes `0`, and every NaN becomes the one quiet NaN. The pair tag hashes the
+  key's bits, and a tag match is confirmed by comparing bits (`__map_probe_f64__`). On canonical
+  keys, bit equality is SameValueZero. A `-0` written reads back from `keys()` as `0`, as in JS.
+* The key kind is `MAP_KEY_F64`: the integer-keyed (tag, entry) layout over an `f64` keys list,
+  shapes `-8`/`-9`, compaction rehashing the stored bits.
+* `f32`, `boolean` and record keys are still refused. An `f64`-keyed map as a *union member*
+  refuses at emit, because the union code band holds no code for a third integer-keyed map
+  beside `i32` and `i64`. That is open work, named in the PR.
+
+**Ruled by** the coordinator (2026-12-02), for the issues lane. The owner may overrule.
