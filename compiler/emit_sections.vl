@@ -8146,7 +8146,8 @@ function instFrameRowless(n: i32): i32 {
 
 // Where mono's clone `c` of template body `t` differs in shape (a node's kind, its operator, an `is`
 // target or its child count), the first such node as "<template kind> -> <clone kind>"; "" where it
-// is a copy. A respelled annotation is a copy: the header reads it at the instance.
+// is a copy. A respelled annotation and a re-dispatched method call are copies: the header reads the
+// one at the instance and dispatches the other on the receiver's type there.
 function instCloneShape(t: i32, c: i32): string {
   const ts: i32[] = [t]
   const cs: i32[] = [c]
@@ -8161,6 +8162,19 @@ function instCloneShape(t: i32, c: i32): string {
     if na is BinExpr && nb is BinExpr && na.binOp != nb.binOp {
       return ka + " " + na.binOp + " -> " + nb.binOp
     }
+    // A method call mono re-dispatched to a `self`-function: the header dispatches on the receiver.
+    const rf = if na is Call && nb is Call { instRedispatchRecv(na, nb) } else { -1 }
+    if rf >= 0 && na is Call && nb is Call {
+      ts.push(rf)
+      cs.push(nb.callArgs[0])
+      let ai = 0
+      while ai < na.callArgs.length {
+        ts.push(na.callArgs[ai])
+        cs.push(nb.callArgs[ai + 1])
+        ai = ai + 1
+      }
+      continue
+    }
     if na is IsExpr && nb is IsExpr && na.isVariant != nb.isVariant {
       return "is target"
     }
@@ -8171,6 +8185,14 @@ function instCloneShape(t: i32, c: i32): string {
     for k in xb { cs.push(k) }
   }
   return ""
+}
+
+// The receiver of template call `t` where mono's clone `c` calls a `self`-function with that
+// receiver first in place of `t`'s method; -1 for any other pair.
+function instRedispatchRecv(t: Call, c: Call): i32 {
+  const m = if t.callFn >= 0 { nodeAt(t.callFn) } else { null }
+  if !(m is Member) || c.callFn < 0 || nodeAt(c.callFn) is Member { return -1 }
+  return if c.callArgs.length == t.callArgs.length + 1 { m.memObj } else { -1 }
 }
 
 // Each slot built from its header (B3-2): the header, its elaboration key and the template body.
