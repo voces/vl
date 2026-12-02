@@ -280,6 +280,7 @@ import {
   nodeTyOf,
   nodeTyRecord,
   nodeTySet,
+  nodeTySetGrow,
 } from "./check_node_tys"
 import {
   coalUnionHolds,
@@ -2570,7 +2571,7 @@ function recFnBuiltAtDst(fd: i32, call: i32, srcTy: i32, dstTy: i32): boolean {
   for cl in calls { recAdoptNote(cl, nodeTyIxOf(cl), dst) }
   for rd in reads {
     recAdoptNote(rd, nodeTyIxOf(rd), dst)
-    repStamp(cwPeelValue(rd), dst)
+    builtTyStamp(cwPeelValue(rd), dst)
   }
   // A held-pinned call is built at `dst` and copied to its own record where it is delivered.
   let ci = 0
@@ -2582,7 +2583,7 @@ function recFnBuiltAtDst(fd: i32, call: i32, srcTy: i32, dstTy: i32): boolean {
     // the build stays readable at `recCopyFromOf` for the copy itself (D15266).
     if i32ListHas(copyBack, cp) {
       recCopyFrom[cp] = dst
-      repStamp(cp, copyTys[ci])
+      builtTyStamp(cp, copyTys[ci])
     }
     const un = recCopyUnwrapNames(dst, own)
     if un.length > 0 { recCopyUnwrap[cp] = un }
@@ -7425,7 +7426,7 @@ export function recAdoptNote(srcExpr: i32, srcTy: i32, dstTy: i32) {
       && recAdParamListArgs(hc, nonNulTyOf(dstTy))
     ) {
       // The binding holds the instance the read takes, so it is that instance's list.
-      repStamp(hc, mkArrayTy(nonNulTyOf(dstTy)))
+      builtTyStamp(hc, mkArrayTy(nonNulTyOf(dstTy)))
       return 0
     }
     // A generic whose only pin is its list argument is instanced where the read lands, so the
@@ -11218,10 +11219,32 @@ function repStamp(ix: i32, t: i32): i32 {
   return 1
 }
 
+// `repStamp`, and `t` as node `ix`'s type too: the type it is built at is its type. A record
+// literal or a list of records keeps its own type, which storage over the IR settles. 1.
+function builtTyStamp(ix: i32, t: i32): i32 {
+  repStamp(ix, t)
+  if nodeAt(ix) is ObjLit || listOfRecords(t) { return 1 }
+  if elabCapLive() {
+    elabCapTy[ix] = t
+    return 1
+  }
+  if repTemplateMuted { return 1 }
+  nodeTySetGrow(ix, t)
+  return 1
+}
+
+// Whether `t` is a list, at any depth, whose innermost elements are records.
+function listOfRecords(t: i32): boolean {
+  let d = tyAt(t)
+  if !(d is TyArray) { return false }
+  while d is TyArray { d = tyAt(tyElemOf(d)) }
+  return d is TyObj
+}
+
 // Stamps the list literal, or the call handing back a list's own elements, `l` with the list
 // type `ty` its elements are built as; 1.
 export function repStampListBuilt(l: i32, ty: i32): i32 {
-  return repStamp(l, ty)
+  return builtTyStamp(l, ty)
 }
 
 // Stamps call `ix`, whose instance is keyed at a delivered rep, with that instance's result `t`;
@@ -11231,7 +11254,9 @@ export function repStampKeyedCall(ix: i32, t: i32): i32 {
 }
 
 // Stamps the returned read `x` with the record `t` its container builds it at; 1.
-export function repStampHeldRead(x: i32, t: i32): i32 { return repStamp(x, t) }
+export function repStampHeldRead(x: i32, t: i32): i32 {
+  return builtTyStamp(x, t)
+}
 
 // Records union `u` as the one literal `ix` is adopted into an arm of, beside its rep stamp; 1.
 function repStampUnion(ix: i32, u: i32): i32 {

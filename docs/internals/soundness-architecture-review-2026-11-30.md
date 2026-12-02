@@ -446,7 +446,7 @@ and, for F1 and F2, is filed parked against its step unless it is clause 1.
 | INST I3 | polymorphic recursion through an un-annotated function (L2 choice 3); programs whose instance re-check found a type the template cannot express | P4 names them before any code moves; an inexpressible type is a missing bound kind and goes to L2 |
 | STACK K1 | none in behaviour; fuel and seed size rise until K2 | K1 lands behind a flag, default off, so the fuel gate is not spent; K2 flips it |
 | UNION | layouts move for every record in a union | its own design's staging; `rep-fuzz-check.sh` is mandatory |
-| BUILT B1 | a stamp some reader depended on that the type does not carry | I1's single reader makes the stamp's readers countable; delete the stamp last |
+| BUILT B1 | a stamp some reader depended on that the type does not carry. Measured 2026-12-01 (I8-PREP), each foldable `repStamp` site folded alone: 7 moved nothing, of which B1a folds 5 (a null site and a record-literal site stay stamps). The rest are named: (a) an instance's adoption written into the template column every instance shares waits on INST; (b) a `null`'s built type is `null`, a rep fact by ruling (DECISIONS.md); (c) function values, and records at a destination, wait on FNREP R2 (D18077, D18243) | I1's single reader makes the stamp's readers countable; a stamp's presence is read as "adopted at a destination" (24 `nodeRepStamped` callers), so a site's readers move to that fact before its stamp is deleted (B1b) |
 | all | two lanes editing `emit_elab.vl`, the hottest file | P1's freeze is what makes lanes 2, 3 and 4 able to share it: with no new arms, their edits are deletions |
 
 Every step keeps the standing vetoes: a `runs` cell lost, a new compiler trap, a corpus module

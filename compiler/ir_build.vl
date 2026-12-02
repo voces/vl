@@ -7,9 +7,16 @@ import { irRecSroa } from "./ir_rec_sroa"
 import { irBce } from "./ir_bce"
 import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
 import {
+  fnrepFault,
+  fnrepFlipOn,
+  fnrepWalkOn,
   gFnrepShadow,
+  irFnrepDecide,
+  irFnrepDeclined,
   irFnrepFinish,
+  irFnrepFlipArms,
   irFnrepReset,
+  irFnrepRetype,
   irFnrepStart,
   irFnrepUnit,
 } from "./ir_fnrep"
@@ -314,6 +321,7 @@ import {
   irTyOpen,
   irUntypedClosure,
   irVerify,
+  irVerifyFlips,
   numKindOf,
   u8sSame,
 } from "./ir_verify"
@@ -1184,7 +1192,9 @@ function declineRefused(msg: string): boolean {
 // The internal compiler error for built IR of `whole` that breaks a verifier rule, or "" when it
 // verifies: a build the builder finished must verify, so a failure is the compiler's bug.
 function verifyIce(whole: string): string {
-  const v = irBVerify(ib)
+  const fv: IrVerdict = { vfRule: flipRule, vfNode: -1, vfMsg: flipMsg }
+  flipRule = 0
+  const v = if fv.vfRule != 0 { fv } else { irBVerify(ib) }
   if v.vfRule == 0 { return "" }
   count("claim fell back: verifier")
   return "internal compiler error: the IR built for "
@@ -1270,8 +1280,10 @@ type PreDecline = {
 
 export function irPrebuildReset() {
   preKept = Map()
+  startOrd = 0
   preDecl = Map()
   preShadowRows = Map()
+  rbBefore = Map()
   irFnrepReset()
   return 0
 }
@@ -1405,12 +1417,17 @@ export function irPrebuildFn(fnIx: i32, fnPos: i32): boolean {
   if ok {
     if gInstShadow != 0 { preShadowRows[fnPos] = irShadowRows(ib) }
     // The shadow reads the unit's node reps, which compaction drops on a non-leaf.
-    if gFnrepShadow == 1 { irFnrepUnit(fnPos, ib, ibDeclVar) }
+    if fnrepWalkOn() { irFnrepUnit(fnPos, ib, ibDeclVar) }
     irLeafNote(fnPos, ib)
+    if rebuildOn { rbNoteSigs(fnPos, ib) }
     irCompact(ib)
     if !irIsLeaf(fnPos) && gIrGraph != 1 { irCompactNonLeaf(ib) }
     preKept[fnPos] = ib
   } else {
+    if ice == "" { ice = flipIceText(built, "this function") }
+    irFnrepDeclined(fnPos)
+    // A build again after R2a's re-type that declines leaves no IR from before the re-type.
+    preKept.delete(fnPos)
     preDecl[fnPos] = {
       pdBuilt: built,
       pdMissAt: missAtOr(fnIx),
@@ -1423,6 +1440,110 @@ export function irPrebuildFn(fnIx: i32, fnPos: i32): boolean {
   }
   claimScopeEnd(s, ok)
   return ok
+}
+
+// R2a's call-type assert (fnrep-design §4): after the rebuild every call a rebuilt unit makes is at
+// its callee's built signature, and a unit whose signature moved had each of its callers rebuilt.
+// Each rebuilt unit's callee signatures are kept past compaction: caller, callee, n, result rep,
+// then n parameter reps, flat in turn.
+let rebuildOn = false
+let rbSigs: i32[] = []
+let rbBefore: {[i32]: i32[]} = Map()
+
+// Unit `f`'s built signature: its result rep, then each parameter's.
+function unitSig(f: IrFn): i32[] {
+  const out: i32[] = [f.irRetRep]
+  for p in f.irParams {
+    out.push(if p >= 0 && p < f.irVars.length { f.irVars[p].vRep } else { -1 })
+  }
+  return out
+}
+
+export function irRebuildBegin(units: i32[]) {
+  rebuildOn = true
+  rbSigs = []
+  rbBefore = Map()
+  for u in units {
+    const k = preKept[u]
+    if k != null { rbBefore[u] = unitSig(k) }
+  }
+  return 0
+}
+
+function rbNoteSigs(fnPos: i32, f: IrFn) {
+  let i = 0
+  while i < f.irSigFn.length {
+    rbSigs.push(fnPos)
+    rbSigs.push(f.irSigFn[i])
+    rbSigs.push(f.irSigParams[i].length)
+    rbSigs.push(f.irSigRet[i])
+    for p in f.irSigParams[i] { rbSigs.push(p) }
+    i = i + 1
+  }
+  return 0
+}
+
+// Whether built signature `have` takes call signature `want`: the same result, and `want`'s
+// parameters as its last, after the environment and captures a call passes apart.
+function sigEnds(have: i32[], want: i32[]): boolean {
+  if have.length < want.length || have[0] != want[0] { return false }
+  const off = have.length - want.length
+  let i = 1
+  while i < want.length {
+    if have[off + i] != want[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+function sigsSame(a: i32[], b: i32[]): boolean {
+  if a.length != b.length { return false }
+  let i = 0
+  while i < a.length {
+    if a[i] != b[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// The assert's internal compiler error, or "" when every call agrees; `callers` by callee.
+export function irRebuildEnd(units: i32[], callers: {[i32]: i32[]}): string {
+  rebuildOn = false
+  let i = 0
+  while i + 3 < rbSigs.length {
+    const caller = rbSigs[i]
+    const callee = rbSigs[i + 1]
+    const n = rbSigs[i + 2]
+    const want: i32[] = [rbSigs[i + 3]]
+    let j = 0
+    while j < n {
+      want.push(rbSigs[i + 4 + j])
+      j = j + 1
+    }
+    i = i + 4 + n
+    const k = preKept[callee]
+    if k != null && !sigEnds(unitSig(k), want) {
+      return "internal compiler error: after R2a's rebuild, function "
+        + i32ToStr(caller)
+        + " calls function "
+        + i32ToStr(callee)
+        + " at a signature its build does not have"
+    }
+  }
+  for u, before in rbBefore {
+    const k = preKept[u]
+    if k == null || sigsSame(unitSig(k), before) { continue }
+    for c in callers[u] ?? [] {
+      if c >= 0 && !i32ListHas(units, c) {
+        return "internal compiler error: after R2a's rebuild, function "
+          + i32ToStr(u)
+          + " changed its signature and its caller "
+          + i32ToStr(c)
+          + " was not rebuilt"
+      }
+    }
+  }
+  return ""
 }
 
 // The claim of the function at `fnIx` (slot `fnPos`): its kept IR lowered, or its prebuild's
@@ -1525,6 +1646,7 @@ function claimStart(
   poolFill: boolean,
   out: u8[],
 ): boolean {
+  startOrd = startOrd + 1
   const gen = repNodeGen()
   const minted = synthMintCount()
   const built = buildStart(order, orderGi, poolFill)
@@ -1533,6 +1655,8 @@ function claimStart(
     built,
     "this top-level code",
   )
+  const fi = flipIceText(built, "this top-level code")
+  if fi != "" { return declineRefused(fi) }
   if softRefused("start ") { return declineRefused(emitSoftMsg) }
   if claimBuildMinted(minted) { return false }
   if built != "" || repNodeGen() != gen { return false }
@@ -1540,7 +1664,6 @@ function claimStart(
   dceNoted(irDce(ib))
   irBce(ib)
   if verifierRefused("this top-level code") { return false }
-  if gFnrepShadow == 1 { irFnrepStart(ib, ibDeclVar) }
   const why = irLowerClaim(ib, ibGlobalCtx(), -1, out)
   for r in irLowerRowFitsTake() { count(r) }
   if why != "" {
@@ -1552,6 +1675,39 @@ function claimStart(
   count("claimed start")
   if gIrGraph == 1 { cgRecord(-1, ib) }
   return true
+}
+
+// The claim order of the start body being claimed, from 1, as the decision's walk numbers them.
+let startOrd = 0
+
+// FNREP R2a: builds a start body (the single start, or an init function's) before any claim, so
+// the one decision sees its places, and keeps nothing: its claim builds it again. A body that does
+// not build is left to its claim, which refuses it.
+export function irPrebuildStart(
+  order: i32[],
+  orderGi: i32[],
+  poolFill: boolean,
+): boolean {
+  declUnit = -1
+  const s = claimScopeBegin()
+  const built = buildStart(order, orderGi, poolFill)
+  const ok = built == "" && emitSoftMsg == ""
+  if ok {
+    irRecSroa(ib, ibNoValue)
+    irDce(ib)
+    irBce(ib)
+    if fnrepWalkOn() { irFnrepStart(ib, ibDeclVar) }
+  }
+  claimScopeEnd(s, false)
+  return ok
+}
+
+// FNREP R2a: the one decision, once every function and start body is built and none is claimed.
+export function irFnrepDecideOnce() {
+  if !fnrepWalkOn() { return 0 }
+  irFnrepDecide()
+  if fnrepFlipOn() { irFnrepRetype() }
+  return 0
 }
 
 // Under `gIrGraph`, banks how many statements `irDce` deleted from the unit being claimed.
@@ -11042,6 +11198,14 @@ function variantPassValue(
   return irConvert(b, v, mr.rmVal, repTyOf(mr.rmVal), val)
 }
 
+// Whether `x`, under any parentheses, is an assignment used as a value.
+function isAssignExpr(x: i32): boolean {
+  const u = unwrapParen(x)
+  if u < 0 || u >= P.nodes.length { return false }
+  const e = nodeAt(u)
+  return e is BinExpr && e.binOp == "="
+}
+
 // Map store value `val` into receiver `g` or `loc` of shape `sh` on legacy's arm `arm`
 // (`mapSetValArmOf`): as itself, widened to the map's scalar value rep (`emitScalarValue`), or
 // boxed into its union value as `emitUnionBoxOwed` boxes it.
@@ -11060,11 +11224,13 @@ function mapSetValue(
   const nul = nodeAt(unwrapParen(val)) is NullLit
   // On the plain arm an atom-valued map's value the atom hook converts is built at the map's
   // value rep by the hook's arm, as `emitExpr` writes it there.
+  // So is an assignment used as the value: its target's atom is asked for at the map's rep, not
+  // decoded to its member's string (D18234).
   if (
     arm == "plain"
     && mr is RMap
     && repNodeAt(mr.rmVal) is RAtom
-    && exprPrePathWhy(val, ibFnIx) == "pre-path atom hook"
+    && (exprPrePathWhy(val, ibFnIx) == "pre-path atom hook" || isAssignExpr(val))
   ) {
     return deliver(b, val, mr.rmVal, -1)
   }
@@ -17215,6 +17381,211 @@ function tagDispatchAt(b: i32[], ix: i32, read: boolean): Opnd {
   return o
 }
 
+// FNREP R2a (design §1.4): call `ix` through a class the decision flipped to an id, dispatched
+// over `arms` (member and unit pairs): the id kept, then a valued `if` per member but the last,
+// each a direct call of that member's unit at the call's signature. The bridge keeps legacy's
+// member ids (declaration nodes), so the chain compares, as legacy's dispatch does.
+function flipDispatch(b: i32[], ix: i32, decided: i32[]): Opnd {
+  const c = nodeAt(unwrapParen(ix))
+  if !(c is Call) || fnrepFault() == 5 { return flipIce() }
+  const ty = heldTy(nodeTyAt(ix, ibFnIx))
+  const rep = repNodeOfTy(ty)
+  if rep < 0 { return flipIce() }
+  const f0 = flipCallee(b, c.callFn)
+  if ibMiss != "" { return f0 }
+  const f = if tagIdBoxRep(irBOpRep(f0)) { readNonNull(b, f0, c.callFn) } else { f0 }
+  if ibMiss != "" { return f }
+  if repPrim(irBOpRep(f)) != "i32" { return flipIce() }
+  const arms = flipRecord(ix, decided)
+  const n = arms.length / 2
+  if n == 1 { return flipArm(b, c, ix, arms[1], rep, ty) }
+  irBNode(b, { efRhs: { tgsV: f } }, -1, ibNoValue, ix)
+  if !(repNodeAt(rep) is RNullable) {
+    return flipChainValued(b, c, ix, arms, rep, ty)
+  }
+  // A nullable result is written by each arm into one local through statement `if`s: a valued `if`
+  // at a call opens at a join only the non-null reference reps have.
+  const out = irVarNew(ib, rep, ty, "local", -1)
+  const bs: i32[][] = []
+  const conds: Opnd[] = []
+  const thens: i32[][] = []
+  let cb = b
+  let k = 0
+  while k < n - 1 {
+    const cv = tagIsTemp(cb, arms[2 * k], ix)
+    const th: i32[] = []
+    const v = flipArm(th, c, ix, arms[2 * k + 1], rep, ty)
+    if ibMiss != "" { return v }
+    irBNode(th, { asDst: out, asSrc: v }, -1, ibNoValue, ix)
+    bs.push(cb)
+    conds.push(cv)
+    thens.push(th)
+    const eb: i32[] = []
+    cb = eb
+    k = k + 1
+  }
+  const lv = flipArm(cb, c, ix, arms[2 * (n - 1) + 1], rep, ty)
+  if ibMiss != "" { return lv }
+  irBNode(cb, { asDst: out, asSrc: lv }, -1, ibNoValue, ix)
+  let elseB = cb
+  let j = bs.length - 1
+  while j >= 0 {
+    irBNode(bs[j], sIf(conds[j], thens[j], elseB, -1, true), -1, ibNoValue, ix)
+    elseB = bs[j]
+    j = j - 1
+  }
+  const o: Opnd = { ov: out }
+  return o
+}
+
+// `flipDispatch`'s chain as a valued `if` per member but the last, as `tagDispatchAt` builds one.
+function flipChainValued(
+  b: i32[],
+  c: Call,
+  ix: i32,
+  arms: i32[],
+  rep: i32,
+  ty: i32,
+): Opnd {
+  const n = arms.length / 2
+  const bs: i32[][] = []
+  const conds: Opnd[] = []
+  const outs: i32[] = []
+  const thens: i32[][] = []
+  let cb = b
+  let k = 0
+  while k < n - 1 {
+    const cv = tagIsTemp(cb, arms[2 * k], ix)
+    const t = irVarNew(ib, rep, ty, "local", -1)
+    const th: i32[] = []
+    const v = flipArm(th, c, ix, arms[2 * k + 1], rep, ty)
+    if ibMiss != "" { return v }
+    irBNode(th, { asDst: t, asSrc: v }, -1, ibNoValue, ix)
+    bs.push(cb)
+    conds.push(cv)
+    outs.push(t)
+    thens.push(th)
+    const eb: i32[] = []
+    cb = eb
+    k = k + 1
+  }
+  const lv = flipArm(cb, c, ix, arms[2 * (n - 1) + 1], rep, ty)
+  if ibMiss != "" { return lv }
+  irBNode(cb, { asDst: outs[n - 2], asSrc: lv }, -1, ibNoValue, ix)
+  let elseB = cb
+  let j = n - 2
+  while j >= 0 {
+    irBNode(bs[j], sIf(conds[j], thens[j], elseB, outs[j], true), ty, rep, ix)
+    if j == 0 { break }
+    const inner: Opnd = { ov: outs[j] }
+    irBNode(bs[j], { asDst: outs[j - 1], asSrc: inner }, -1, ibNoValue, ix)
+    elseB = bs[j]
+    j = j - 1
+  }
+  const o: Opnd = { ov: outs[0] }
+  return o
+}
+
+// `flipDispatch` as a statement: each arm's call run for its effect, its value dropped, as
+// `tagDispatchVoid` writes a tagged set's.
+function flipDispatchStmt(b: i32[], ix: i32, decided: i32[]): i32 {
+  const c = nodeAt(unwrapParen(ix))
+  if !(c is Call) || fnrepFault() == 5 { return skipIce() }
+  const f0 = flipCallee(b, c.callFn)
+  if ibMiss != "" { return 0 }
+  const f = if tagIdBoxRep(irBOpRep(f0)) { readNonNull(b, f0, c.callFn) } else { f0 }
+  if ibMiss != "" { return 0 }
+  if repPrim(irBOpRep(f)) != "i32" { return skipIce() }
+  const arms = flipRecord(ix, decided)
+  const n = arms.length / 2
+  // One member is a direct call, in tail form where a direct call would be.
+  if n == 1 {
+    const r1 = directCallAt(b, c, ix, arms[1])
+    if ibMiss != "" { return 0 }
+    irBNode(b, { efRhs: r1 }, -1, ibNoValue, ix)
+    return 0
+  }
+  irBNode(b, { efRhs: { tgsV: f } }, -1, ibNoValue, ix)
+  const bs: i32[][] = []
+  const conds: Opnd[] = []
+  const thens: i32[][] = []
+  let cb = b
+  let k = 0
+  while k < n - 1 {
+    const cv = tagIsTemp(cb, arms[2 * k], ix)
+    const th: i32[] = []
+    tagArmCall(th, directCallAt(th, c, ix, arms[2 * k + 1]), ix)
+    if ibMiss != "" { return 0 }
+    bs.push(cb)
+    conds.push(cv)
+    thens.push(th)
+    const eb: i32[] = []
+    cb = eb
+    k = k + 1
+  }
+  tagArmCall(cb, directCallAt(cb, c, ix, arms[2 * (n - 1) + 1]), ix)
+  if ibMiss != "" { return 0 }
+  let elseB = cb
+  let j = bs.length - 1
+  while j >= 0 {
+    irBNode(bs[j], sIf(conds[j], thens[j], elseB, -1, true), -1, ibNoValue, ix)
+    elseB = bs[j]
+    j = j - 1
+  }
+  return 0
+}
+
+// Records call `ix`'s decided arms on the unit for the verifier, and returns the arms to build: the
+// decided ones, unless a test fault drops or misdirects the first (`setTestFnrepFault`).
+function flipRecord(ix: i32, arms: i32[]): i32[] {
+  ib.irFlipArms.push(ix)
+  ib.irFlipArms.push(arms.length / 2)
+  for a in arms { ib.irFlipArms.push(a) }
+  const k = fnrepFault()
+  if k < 2 || arms.length < 4 { return arms }
+  if k == 2 { return arms.slice(2, arms.length) }
+  const out: i32[] = []
+  for a in arms { out.push(a) }
+  out[1] = arms[3]
+  return out
+}
+
+// A flipped call's callee: a parameter or local the decision re-typed is read as its variable
+// holds it, the member id; any other callee as `tagCallee` reads a tagged set's.
+function flipCallee(b: i32[], f: i32): Opnd {
+  const n = nodeAt(f)
+  if n is Ident && identReadArmOf(n, f, ibFnIx, false) == "local" {
+    const d = identDeclOf(f)
+    const v = if d >= 0 { ibDeclVar[d] ?? -1 } else { -1 }
+    if v >= 0 && repPrim(ib.irVars[v].vRep) == "i32" {
+      ib.irReadVar[f] = v
+      const o: Opnd = { ov: v }
+      return o
+    }
+  }
+  return tagCallee(b, f)
+}
+
+// One arm of `flipDispatch`: the direct call of unit `fe` at call `c`, at the call's rep.
+function flipArm(b: i32[], c: Call, ix: i32, fe: i32, rep: i32, ty: i32): Opnd {
+  const r = directCallAt(b, c, ix, fe)
+  if ibMiss != "" { return irBMiss(ibMiss) }
+  if !(r is RCall) { return flipIce() }
+  const si = irSigOf(ib, r.caCallee)
+  if si < 0 { return flipIce() }
+  const sr = ib.irSigRet[si]
+  if sr == rep { return irBLetTempTy(b, r, ix, rep, ty) }
+  const lv = irBLetTempTy(b, r, ix, sr, repTyOf(sr))
+  return tagArmConverted(b, lv, ix, rep, ty)
+}
+
+// The arms R2a recorded for call `ix` in the unit being built: a start body by its claim order.
+function flipArmsHere(ix: i32): i32[] {
+  if !fnrepFlipOn() { return [] }
+  const pos = if ibFnIx >= 0 { ibFnPos } else { 0 - startOrd }
+  return irFnrepFlipArms(pos, unwrapParen(ix))
+}
+
 // Value `ix`, a tagged set's id, delivered into union `dst` of function types: the id kept, then a
 // valued `if` per member but the last, which takes the final `else`, as `tagDispatchAt` builds a
 // call; each arm is that member's closure at the arm it fits, from the site's value arm (D17864).
@@ -17867,6 +18238,8 @@ function nullUnitTemp(b: i32[], ix: i32, rep: i32, read: Opnd[]): Opnd {
 
 // `exprAt` past the pre-path, whose answer for `ix` is `pre`.
 function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
+  const fa = flipArmsHere(ix)
+  if fa.length > 0 { return flipDispatch(b, ix, fa) }
   // Legacy writes `unreachable` for a value a dead `never` read feeds (`emitExpr`, D16006);
   // the pre-path names it first, and a caller that passes none has ruled it out for `ix`.
   if pre == "pre-path dead never" { return deadNeverTemp(b, ix, -1) }
@@ -21628,6 +22001,9 @@ function stmtNode(b: i32[], ix: i32, sibs: i32[], pos: i32) {
       return trapStmt(b, n, ix)
     }
     if arrCopyCallNamed(n, ibFnIx) { return listCopyStmt(b, n, ix) }
+    // A call through a class R2a flipped dispatches over its members' units, its value dropped.
+    const fa = flipArmsHere(ix)
+    if fa.length > 0 { return flipDispatchStmt(b, ix, fa) }
     // A call through a tagged function set is legacy's dispatch, its value dropped.
     if callStmtDispatches(ix, ibFnIx) {
       if tagDispatchStmtIsVoid(ix) { return tagDispatchVoid(b, ix) }
@@ -22030,7 +22406,45 @@ function build(fnIx: i32, fnPos: i32): string {
     tailReturn(top, body.blkStmts, fn.fnBody)
   }
   ib.irBody = top
+  flipCheck()
   return ibMiss
+}
+
+// A flipped dispatch the builder cannot build breaks the decision's promise: its miss is this one
+// sentence, which the prebuild and the start's claim report as an internal compiler error under
+// rule 11 (`flipIceText`), not as a decline.
+const FLIP_ICE = "a flipped dispatch the builder cannot build"
+
+function flipIce(): Opnd { return irBMiss(FLIP_ICE) }
+
+function skipIce(): i32 {
+  irBMiss(FLIP_ICE)
+  return 0
+}
+
+// The internal compiler error for a build that missed with `FLIP_ICE`, or "".
+function flipIceText(built: string, whole: string): string {
+  if built != FLIP_ICE { return "" }
+  return "internal compiler error: the IR built for "
+    + whole
+    + " breaks verifier rule 11 ("
+    + FLIP_ICE
+    + ")"
+}
+
+// The flip-dispatch rule's verdict on the unit as built, before a pass rewrites an arm's call
+// (`irVerifyFlips`); `verifyIce` reports it.
+let flipRule = 0
+let flipMsg = ""
+
+function flipCheck() {
+  flipRule = 0
+  flipMsg = ""
+  if ibMiss != "" || ib.irFlipArms.length == 0 { return 0 }
+  const v = irVerifyFlips(ib)
+  flipRule = v.vfRule
+  flipMsg = v.vfMsg
+  return 0
 }
 
 // Verifies `f` once the facts its checks read are noted on it (`irNoteVerifyFacts`).
@@ -22741,6 +23155,7 @@ function buildStart(order: i32[], orderGi: i32[], poolFill: boolean): string {
     i = i + 1
   }
   ib.irBody = top
+  flipCheck()
   return ibMiss
 }
 
