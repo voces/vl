@@ -1,10 +1,10 @@
 // FNREP R2a's flipped dispatch and verifier rule 11. `$VL_TEST_FNREP_FAULT=1` turns the override
-// on: the classes below (three members and two) are called through the IR's own dispatch (a valued call and a
+// on and `6` off, whatever the build's default: the classes below (three members and two) are called through the IR's own dispatch (a valued call and a
 // statement call) and the program prints what it prints with the override off. Faults 2 (an arm
 // dropped) and 3 (an arm built at another member's unit) must be refused by rule 11 as an internal
 // compiler error, fault 4 (a unit left out of the rebuild) by the call-type assert, and fault 5 (a
-// dispatch the builder fails) as an internal compiler error under rule 11. No assertion
-// library, per CLAUDE.md.
+// dispatch the builder fails) as an internal compiler error under rule 11. A host or seed that
+// ignores the knob fails those refusals, never skips them. No assertion library, per CLAUDE.md.
 //
 // GATING: env-gated (`SELFHOST_NATIVE_ALIGN=1`) + needs the built binary + seed.
 //
@@ -75,29 +75,12 @@ const run = async (
   }
 };
 
-// Whether the host passes the knob on: a host built before it ignores it, and the override never
-// runs. The decide row then re-types nothing.
-let knob: boolean | null = null;
-const knobHeld = async (): Promise<boolean> => {
-  if (knob === null) {
-    const r = await run("1", { VL_FNREP_SHADOW: "1", VL_IR_SHADOW: "1" });
-    knob = /fnrep decide .* retyped=2 /.test(r.err);
-    if (!knob) {
-      console.warn(
-        "[vl-fnrep-flip-verify] skipped: the vl host predates VL_TEST_FNREP_FAULT.",
-      );
-    }
-  }
-  return knob;
-};
-
 Deno.test({
   name:
     "fnrep flip: the override's dispatch runs as the program does without it",
   ignore: !ENABLED,
   fn: async () => {
-    if (!(await knobHeld())) return;
-    for (const fault of ["", "1"]) {
+    for (const fault of ["", "1", "6"]) {
       const r = await run(fault);
       if (r.code !== 0 || r.out.trim() !== WANT) {
         throw new Error(
@@ -115,7 +98,6 @@ Deno.test({
     "fnrep flip: the call-type assert refuses a unit left out of the rebuild",
   ignore: !ENABLED,
   fn: async () => {
-    if (!(await knobHeld())) return;
     const r = await run("4");
     const msg = "after R2a's rebuild, function";
     if (r.code === 0 || !r.err.includes(msg)) {
@@ -131,7 +113,6 @@ Deno.test({
     "fnrep flip: a flipped dispatch the builder cannot build is an internal compiler error",
   ignore: !ENABLED,
   fn: async () => {
-    if (!(await knobHeld())) return;
     const r = await run("5");
     const msg =
       "breaks verifier rule 11 (a flipped dispatch the builder cannot build)";
@@ -151,7 +132,6 @@ Deno.test({
     "fnrep flip: rule 11 refuses a dispatch missing an arm or calling the wrong unit",
   ignore: !ENABLED,
   fn: async () => {
-    if (!(await knobHeld())) return;
     const want: Record<string, string> = {
       "2": "members before its last",
       "3": "calls unit",

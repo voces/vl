@@ -1203,6 +1203,7 @@ import {
 import {
   ListBuild,
   rlBoxIntoRowList,
+  rlSubWidens,
   rlWidenAllowed,
   rlWidenTagOf,
 } from "./emit_ref_list_kinds"
@@ -26553,6 +26554,7 @@ export function listCopyOwesNothing(exprIx: i32, fnIx: i32): boolean {
   if rlBoxIntoRowList(src, dst) && identBuiltAtUnionList(exprIx) {
     return false
   }
+  if rlSubWidens(src, dst) { return false }
   return rlWidenTagOf(src, dst) < 0
 }
 
@@ -26599,6 +26601,18 @@ function emitListCopyTail(exprIx: i32, lct: i32, fnIx: i32): i32 {
       return 0
     }
   }
+  // A list of records read as a list of a width prefix of them is a spine copy where nothing writes
+  // the source's spine, else a view of it (D4050).
+  const wsrc = exprEmittedRefListSlot(exprIx, fnIx)
+  const wdst = repSlotOfKind("reflist", instTyOrSelf(lct, fnIx))
+  if wdst >= 0 && rlSubWidens(wsrc, wdst) {
+    if copySafeRead(exprIx) {
+      emitRefListSubTop(wsrc, wdst)
+      return if emitFailed { -1 } else { 0 }
+    }
+    if emitFailed { return -1 }
+    return emitNestView(exprIx, srcTy)
+  }
   // A list of lists other handles may write is a view at every level (D16950).
   if nestViewAtNode(exprIx) { return emitNestView(exprIx, srcTy) }
   // A list of lists converts each inner list the same way (D2196).
@@ -26612,6 +26626,40 @@ function emitListCopyTail(exprIx: i32, lct: i32, fnIx: i32): i32 {
   if dst < 0 { dst = src }
   emitRefListCopy(exprIx, src, dst)
   if emitFailed { return -1 }
+  return 0
+}
+
+// Consume a list at record row `srcSlot` on the stack and leave a fresh list at record row
+// `dstSlot` holding the same records (`rlSubWidens`): the spine is copied, each element read as
+// its declared supertype, so a field written through either list shows in the other.
+function emitRefListSubTop(srcSlot: i32, dstSlot: i32) {
+  if (
+    srcSlot >= rlWrapIdx.length
+    || dstSlot >= rlWrapIdx.length
+    || srcSlot >= rlBackIdx.length
+    || dstSlot >= rlBackIdx.length
+  ) {
+    return emitFail(
+      "emitProgram: a record list's spine copy has no interned list type",
+    )
+  }
+  const srcWrap = rlWrapIdx[srcSlot]
+  const srcBack = rlBackIdx[srcSlot]
+  const dstWrap = rlWrapIdx[dstSlot]
+  const dstBack = rlBackIdx[dstSlot]
+  const sL = widenSrcWrapSlot(srcSlot)
+  const dL = widenDstBackSlot(dstSlot)
+  const iL = widenTmpSlot(0)
+  const nL = widenTmpSlot(1)
+  emitCopyLoopOpen(sL, srcWrap, nL, dstBack, dL, iL)
+  fbLocalGet(dL)
+  fbLocalGet(iL)
+  fbLocalGet(sL)
+  fbStructGet(srcWrap, 0)
+  fbLocalGet(iL)
+  fbArrayGet(srcBack)
+  fbArraySet(dstBack)
+  emitCopyLoopClose(iL, dL, nL, dstWrap)
   return 0
 }
 
