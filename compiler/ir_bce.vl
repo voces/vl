@@ -113,6 +113,7 @@ function scanBody(
     const id = b[k]
     const node = f.irNodes[id]
     k = k + 1
+    const z = zeros
     zeros = zerosAfter(f, id, node, zeros)
     if node is SBoundsCheck {
       const fa = factOf(f, d, node.bcV, node.bcIx)
@@ -138,9 +139,6 @@ function scanBody(
         queueBody(work, node.lpBody, inv)
       }
       facts = inv
-      if at >= 0 {
-        for fa in fillFacts(f, d, id, node, at, zeros) { facts.push(fa) }
-      }
     } else if node is SAssign {
       facts = afterWrites(f, id, facts)
       const lf = lenFactOf(f, d, node, facts)
@@ -151,6 +149,14 @@ function scanBody(
       irPushBodies(f, id, subs, pos)
       for s in subs { queueBody(work, s, facts) }
       facts = afterWrites(f, id, facts)
+      // A `while`: its loop alone in the block its exit test leaves.
+      if node is SBlock && node.bkBody.length == 1 {
+        const lid = node.bkBody[0]
+        const lp = f.irNodes[lid]
+        if lp is SLoop {
+          for fa in fillFacts(f, d, lid, lp, node.bkLabel, z) { facts.push(fa) }
+        }
+      }
     } else {
       // Every other statement holding bodies is a loop or an arm walk this does not model: its
       // bodies start from nothing.
@@ -525,16 +531,19 @@ function headIndex(f: IrFn, d: IrDu, id: i32, lp: SLoop, at: i32): i32 {
 
 // The length facts counted-fill loop `id` leaves: it tests `i < n` with `i` 0 on entry (`zeros`)
 // and stepped once a pass by `i = i + 1`, and pushes onto each list `xs` once a pass, so on exit
-// `n <= len(xs)`. The loop may leave only through its test, shrink no list and write no `n`.
+// `n <= len(xs)`. The loop may leave only through its test, to `brk`, shrink no list and write no
+// `n`.
 function fillFacts(
   f: IrFn,
   d: IrDu,
   id: i32,
   lp: SLoop,
-  at: i32,
+  brk: i32,
   zeros: i32[],
 ): BceFact[] {
   const out: BceFact[] = []
+  const at = exitAt(f, lp)
+  if at < 0 || exitLabel(f, lp.lpBody[at]) != brk { return out }
   const c = headTest(f, d, lp, at)
   if c == null || c.poOp != "lt" { return out }
   const iv = c.poArgs[0]
@@ -542,7 +551,7 @@ function fillFacts(
   if !(iv is OVar) || !(n is OVar) || n.ov < 0 || !i32ListHas(zeros, iv.ov) {
     return out
   }
-  if !notWrittenIn(f, d, n.ov, id) || !onlyGrows(f, id, lp.lpBody[at]) {
+  if !notWrittenIn(f, d, n.ov, id) || !onlyGrows(f, id, lp, at) {
     return out
   }
   let steps = 0
@@ -583,29 +592,30 @@ function stepsByOne(f: IrFn, d: IrDu, v: i32, o: Opnd): boolean {
 }
 
 // Whether every node loop `id` holds shrinks no list and calls nothing but a push, and every
-// branch in it but the exit test's `exit` targets a statement inside the loop.
-function onlyGrows(f: IrFn, id: i32, exit: i32): boolean {
+// branch in it targets a statement inside it, but the exit test's at body position `at` and the
+// closing branch back to the loop's head.
+function onlyGrows(f: IrFn, id: i32, lp: SLoop, at: i32): boolean {
   const labels: i32[] = []
   const brs: i32[] = []
   const stack: i32[] = []
   pushBodyNodes(f, id, stack)
   while stack.length > 0 {
-    const at = stack[stack.length - 1]
+    const nid = stack[stack.length - 1]
     stack.pop()
-    const node = f.irNodes[at]
+    const node = f.irNodes[nid]
     match node {
       SLet => { if !grows(node.lRhs) { return false } }
       SEffect => { if !grows(node.efRhs) { return false } }
-      SBr => { brs.push(node.brLabel) }
+      SBr => { brs.push(nid) }
       SLoop => {
         labels.push(node.lpLabel)
-        pushBodyNodes(f, at, stack)
+        pushBodyNodes(f, nid, stack)
       }
       SBlock => {
         labels.push(node.bkLabel)
-        pushBodyNodes(f, at, stack)
+        pushBodyNodes(f, nid, stack)
       }
-      SIf => { pushBodyNodes(f, at, stack) }
+      SIf => { pushBodyNodes(f, nid, stack) }
       SAssign | SBoundsCheck | SDrop | SGlobalSet | SListSet | SReturn | SSetField | STrap => {}
       // A walk or an arm this does not model may branch or resize as it likes.
       SArmSite | SArmWrite | SCellSet | SCoalBox | SForIn | SIntSwitch | SRawOp | SSwitch => {
@@ -613,15 +623,23 @@ function onlyGrows(f: IrFn, id: i32, exit: i32): boolean {
       }
     }
   }
-  const ex = f.irNodes[exit]
-  for l in brs {
-    if !i32ListHas(labels, l) && !(ex is SIf && exitLabel(f, ex) == l) { return false }
+  const ex = f.irNodes[lp.lpBody[at]]
+  const exitBr = if ex is SIf { ex.siElse[0] } else { -1 }
+  const back = lp.lpBody[lp.lpBody.length - 1]
+  for b in brs {
+    const br = f.irNodes[b]
+    const l = if br is SBr { br.brLabel } else { -1 }
+    if !i32ListHas(labels, l) && b != exitBr && !(b == back && l == lp.lpLabel) {
+      return false
+    }
   }
   return true
 }
 
-// The label exit test `ex`'s branch leaves by.
-function exitLabel(f: IrFn, ex: SIf): i32 {
+// The label the exit test at node `id` leaves by, or -1.
+function exitLabel(f: IrFn, id: i32): i32 {
+  const ex = f.irNodes[id]
+  if !(ex is SIf) || ex.siElse.length != 1 { return -1 }
   const br = f.irNodes[ex.siElse[0]]
   return if br is SBr { br.brLabel } else { -1 }
 }
