@@ -194,6 +194,7 @@ import {
   fnTagSetOfMembers,
   fnTagSetOfTy,
   fnTagSetTy,
+  fnTagTaggedSets,
 } from "./check_elab_cap"
 import {
   nodeTyInstEnter,
@@ -312,6 +313,9 @@ let vpMemo: i32[] = []
 export let unitsWalked = 0
 export let startsWalked = 0
 let holdsFnMemo: {[i32]: boolean} = Map()
+// The members of every set the checker stores as ids, built at the first ask (`isTaggedId`).
+let taggedMember: {[i32]: boolean} = Map()
+let taggedMemberBuilt = false
 let repPairDone: {[i64]: boolean} = Map()
 // What the walk records for the fixpoint: function creations, calls through a value, direct calls
 // (to check their arity against the callee's parameters), calls a binding devirtualized, and
@@ -393,6 +397,8 @@ export function irFnrepReset() {
   unitsWalked = 0
   startsWalked = 0
   holdsFnMemo = Map()
+  taggedMember = Map()
+  taggedMemberBuilt = false
   repPairDone = Map()
   crPlace = []
   crNode = []
@@ -709,7 +715,7 @@ function writeKid(
   o: Opnd,
 ) {
   const sP = opPlace(fnPos, f, o)
-  if !kidHolds(r, ty, sP) { return 0 }
+  if !kidHolds(r, ty, sP) && !isTaggedId(o) { return 0 }
   const kp = kidPlace(c, k, key)
   noteShape(kp, r, ty)
   if gFnrepShadow == 1 && !(repNodeAt(strip(r)) is RClosure) {
@@ -1096,6 +1102,23 @@ export function srcKey(d: i32): string {
   return name
 }
 
+// Whether immediate `o` is a tagged id: it names a member of a set the checker stores as ids. A
+// tagged id's rep is a bare `i32`, so where the place's type cannot tell it from a scalar, this does.
+function isTaggedId(o: Opnd): boolean {
+  if !(o is OImm) { return false }
+  const id = o.oiBits as% i32
+  if id < 0 || id >= P.nodes.length || !(nodeAt(id) is FuncDecl) {
+    return false
+  }
+  if !taggedMemberBuilt {
+    for s in fnTagTaggedSets() {
+      for m in fnTagMembers(s) { taggedMember[m] = true }
+    }
+    taggedMemberBuilt = true
+  }
+  return taggedMember[id] ?? false
+}
+
 // Immediate `o` landing in place `p`: a tagged id, which is its member's declaration node
 // (`fnTagLeafId`), so a creation whether or not the slot's set lists it. Any other immediate (a
 // null sentinel, or a scalar the slot holds) creates nothing, and is counted.
@@ -1330,7 +1353,11 @@ function valueCall(
   vcPlace.push(p)
   vcToday.push(today)
   const ps: i32[] = []
-  for a in args { ps.push(opPlace(fnPos, f, a)) }
+  for a in args {
+    const ap = opPlace(fnPos, f, a)
+    if ap < 0 && isTaggedId(a) { unkeyed("value call tagged-id argument") }
+    ps.push(ap)
+  }
   vcArgs.push(ps)
   vcArgsKnown.push(today == "value")
   vcDst.push(varPlace(fnPos, f, dst))
@@ -1455,7 +1482,11 @@ function directCall(fnPos: i32, f: IrFn, id: i32, dst: i32, r: RCall) {
   let i = 0
   while i < ops.length {
     const p = opPlace(fnPos, f, ops[i])
-    if p >= 0 { move(p, placeOf(keyNN("p", r.caCallee, i))) }
+    if p >= 0 {
+      move(p, placeOf(keyNN("p", r.caCallee, i)))
+    } else if isTaggedId(ops[i]) {
+      immCreation(placeOf(keyNN("p", r.caCallee, i)), ops[i])
+    }
     i = i + 1
   }
   // A capture the callee assigns comes back to its variable after the call.
