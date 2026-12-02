@@ -5,6 +5,7 @@ import { UM_ATOM_SRC_HELD, undoSetNodeBool } from "./check_map_undo"
 // folding at a destination (`cex*`), object-shape adapters and the inferred-return joins.
 // Each answers a type or a verdict for a node the core checker has already typed.
 
+import { sparseGet, sparseSet } from "./sparse_table"
 import { noteNullHoleDelivery } from "./check_null_holes"
 import { wsSlotTestOf } from "./check_width"
 import { cwDeclAssigned, cwIxCoveredLen, cwIxCovers } from "./check_write_scan"
@@ -261,8 +262,6 @@ import {
   litPinN,
   litPinT,
   litShapeDropSrcExpr,
-  litWide64,
-  litWide64Push,
   litWide64SetAt,
 } from "./check_literals"
 import { litTyOfExpr, strLitViewOf } from "./check_match_desugar"
@@ -1276,7 +1275,6 @@ function radixLitAdoptWidth(litIx: i32, width: i32) {
     const bits = numLexRadixBits(t.numText)
     if bits > 64 { return 2 }
     if width == 64 {
-      while litWide64.length <= litIx { litWide64Push(false) }
       litWide64SetAt(litIx, true)
       if litIx < nodeTyIx.length { nodeTySet(litIx, TY_I64) }
       return 1
@@ -2040,8 +2038,9 @@ function copySafeRecordAt(p: i32, dstTy: i32) {
   const t = nonNulTyOf(nodeTyIxOf(p))
   const a = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
   if a is TyVar || listTysElemDiffer(t, nonNulTyOf(listArmAt(t, d))) {
-    while copySafeAt.length <= p { copySafeAt.push(-1) }
-    if copySafeAt[p] < 0 { copySafeAt[p] = if copySafe(p) { 1 } else { 0 } }
+    if sparseGet(copySafeAt, p) < 0 {
+      sparseSet(copySafeAt, p, if copySafe(p) { 1 } else { 0 })
+    }
   }
   return 0
 }
@@ -6995,8 +6994,7 @@ function freshConstInit(x: i32): i32 {
 // False, recording nothing, where the copy does not serve.
 export function recSpreadCallCopy(c: i32, rep: i32): boolean {
   if !recSpreadCallCopies(c, rep) { return false }
-  while listCopyTyIx.length <= c { listCopyTyIx.push(-1) }
-  listCopyTyIx[c] = mkArrayTy(rep)
+  sparseSet(listCopyTyIx, c, mkArrayTy(rep))
   listRecCopyNote()
   return true
 }
@@ -7073,8 +7071,7 @@ function recFreshCallCopy(fd: i32, p: i32, srcTy: i32, dstTy: i32): boolean {
     if recNullCopyOnly(own, dst) && !recSitesLandOff(sites, own, dst) {
       return false
     }
-    while listCopyTyIx.length <= p { listCopyTyIx.push(-1) }
-    listCopyTyIx[p] = dst
+    sparseSet(listCopyTyIx, p, dst)
     listRecCopyNote()
     return true
   }
@@ -8285,10 +8282,7 @@ function objShapeAdapterless(
         si = si + 1
       }
       // The delivery node carries the conversion, at the destination union.
-      if viewed {
-        while listCopyTyIx.length <= srcExpr { listCopyTyIx.push(-1) }
-        listCopyTyIx[srcExpr] = dst
-      }
+      if viewed { sparseSet(listCopyTyIx, srcExpr, dst) }
       return false
     }
     // every other source is decided below
@@ -8881,8 +8875,7 @@ function nestViewTake(cx: i32, src: i32, dst: i32): boolean {
     }
   }
   const k = nestViewNote(src, dst)
-  while listCopyTyIx.length <= cx { listCopyTyIx.push(-1) }
-  listCopyTyIx[cx] = dst
+  sparseSet(listCopyTyIx, cx, dst)
   while nestViewAt.length <= cx { nestViewAt.push(0) }
   nestViewAt[cx] = k + 1
   return true
@@ -8994,8 +8987,7 @@ function objShapeListElemAdapts(
   // converting copy element by element (D2196); any other source is a view at every level, which
   // reads through it, so a later write shows (D16950).
   if cx >= 0 && d.aRead == 1 && nestedCopyFresh(cx, s, d) {
-    while listCopyTyIx.length <= cx { listCopyTyIx.push(-1) }
-    listCopyTyIx[cx] = dst
+    sparseSet(listCopyTyIx, cx, dst)
     return false
   }
   if nestViewTake(cx, src, dst) { return false }
@@ -10091,8 +10083,7 @@ function copyAtLeaf(
       // Over several list arms an open source records the union; each instance takes its arm.
       const openArm = stOpen && (arm != dst || unionListArms(dst) > 1)
       if coerceRecordOpen() && (openArm || listTysElemDiffer(st, arm)) {
-        while listCopyTyIx.length <= lf { listCopyTyIx.push(-1) }
-        listCopyTyIx[lf] = arm
+        sparseSet(listCopyTyIx, lf, arm)
       }
     }
     "rec" => {

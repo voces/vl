@@ -247,3 +247,80 @@ With the pass disabled entirely (every slot kept), the self-compile costs 0.649G
 What remains of the pass is one full-tree walk. Only recording function references during a walk that already resolves identifiers (the binder) would remove it, and a pass that removes 464 bytes from the self-compile does not justify edges recorded in bind and mono.
 
 **Found on the way.** A `const X = false` guard is not folded: the guarded code ships in the seed (D18253).
+
+## 8. The self-compile's peak live set
+
+The self-compile's peak live set was **74.1%** of the 2 GiB copying heap. The check fails past 75% (CENSUS, #11429).
+
+### Where it was
+
+- **Instruments.** Two scratch-only instruments located it:
+  - a census in a patched wasmtime 49 copying collector, which counts live objects by type at each collection;
+  - a census of module-level table lengths and densities in a patched compiler.
+- **When.** The peak falls during code payload, while the IR prebuild holds every function's IR.
+- **What.** 58% of it was i32 list backings. 64 whole-program side tables are indexed by AST node (1.8M nodes), each grown by doubling to 2^21 slots (8 MB).
+- **How full.** 35 of those tables were under 5% full, and 20 under 0.2%. The IR prebuild itself is about 100 MB: 932k nodes and 589k variables over 22,046 functions.
+
+### What landed (R1)
+
+The near-empty tables moved onto `compiler/sparse_table.vl`, which stores only the entries that differ from a table's declared default. Each table kept its reset point.
+
+| PR | tables | peak live | L2 fuel |
+| --- | --- | --- | --- |
+| #11439 | 22 | 74.1% → 66.0% | −0.54% |
+| #11446 | 10, plus gck's value column | 66.0% → 62.5% | −0.22% |
+
+Both left the self-compile output byte-identical.
+
+Six tables stayed dense, because each costs more than 0.1% L2 as a map:
+- envDeclTop;
+- narrowedFromTyIx and narrowedArmTyIx;
+- nodeRepTyIx and nodeBoxTyIx;
+- lckHead.
+
+### Measured and not built
+
+- **R3: shrink the surviving dense tables to exact length after the check.** About 7 MB. The table-length census at emit start and at the peak shows two groups:
+  - 15 large tables are still appended during emit. A shrunk table regrows by doubling, from 1.8M to 3.6M slots, so shrinking them would *raise* the peak.
+  - Of the 21 that are frozen after emit starts, the 15 cwIx* tables are allocated exact by `cwIxBuild`, so only 6 push-grown tables carry slack (about 1.2 MB each). Not built (coordinator ruling, 2026-12-02).
+- **R2: retire check_write_scan's cwIx/cwFr family after the emit passes.** That saves 48 MB in the self-compile (62.5% → 60.2%), but the family is not dead there:
+  - A loud debug arm on `cwIxBuild` after retirement fired on 1,333 of 27,551 corpus programs.
+  - A last-reader probe finds about 40 functions reading the family during code payload. The largest are `scalarViewPairsSettled`, `recBuildHoldsElems` and `fieldValueFeOfIn` (about 1,300 programs each), then `elabLetAssigned` (1,032).
+  - Between them they reach every one of the family's 28 tables.
+  - Retiring the family means first banking those queries' answers before the retire point.
+  - **Parked (coordinator ruling, 2026-12-02).** PEAK LIVE closed at R1, past the 10% headroom target.
+
+  The functions reading the family during code payload, by how many of the 1,333 programs reach each (✓: the self-compile also reaches it):
+
+  | reader | programs |
+  | --- | --- |
+  | check_fit_rules.scalarViewPairsSettled ✓ | 1,331 |
+  | check_rec_rows.recBuildHoldsElems ✓ | 1,328 |
+  | emit_classify.fieldValueFeOfIn ✓ | 1,305 |
+  | emit_elab.elabLetAssigned | 1,032 |
+  | emit_elab.elabDeclFnOf | 346 |
+  | check_fit_rules.recEnclosingFn ✓ | 339 |
+  | check_num_adopt.valueTailSplit ✓ | 88 |
+  | check_relate_core.holeCallNodeTy | 18 |
+  | check_nj_join.valueLitState | 18 |
+  | check_relate_core.holeFnArgDecls, holeFnArgDecl | 13 |
+  | check_covar_write.covarValueWriteState | 13 |
+  | wasmEmit.emitRefListCopy | 12 |
+  | check_covar_write.cwGrowAt, cwGrow, cwEscapedFields | 10 |
+  | check_rec_fresh.recInferredFnOf ✓ | 7 |
+  | check_covar_write.cwSplitStorage | 7 |
+  | wasmEmit.emitRefListRetagSite | 6 |
+  | check_covar_write.cwGrowRecv | 6 |
+  | check_covar_write.cwPushIntoNamed, cwParamIsView, cwGrowCall, cwEscapeByPush | 4 |
+  | check_store_rep.callBuiltTy ✓ | 3 |
+  | wasmEmit.emitScalarListConvert | 2 |
+  | emit_mono.monoArgClosedTyIn | 2 |
+  | emit_elab.elabArgDeliveredTy, elabArgBuiltRep | 2 |
+  | check_rec_fresh.recHeldDecl ✓ | 2 |
+  | check_fit_rules.recBuiltReadTyAt ✓ | 2 |
+  | emit_elab.eplSrcHolder, eplSlotPlaceOwn, eplSlotCallRecs, eplKeyFor, eplFrameOf | 1 |
+  | check_width.wsCalleeDecl | 1 |
+  | check_rec_fresh.recRetParamArg, recHeldRetDecl, recHeldElemDecl ✓ | 1 |
+  | check_fit_rules.recReassignedBuiltTy, recElemVarList, recBuiltLeavesTy ✓ | 1 |
+
+  Banking would answer these query sites, about 40 functions, before the retire point. The first three cover almost every affected program.
