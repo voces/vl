@@ -112,6 +112,7 @@ import { irRefInstall } from "./ir_build_ref"
 import { canonShowCanon, canonShowWritten } from "./check_canon_raw"
 import {
   nodeTyCarry,
+  nodeTyFrameRead,
   nodeTyHasRepTyVar,
   nodeTyInstEnter,
   nodeTyIsNulLitUnion,
@@ -120,11 +121,11 @@ import {
   nodeTyIxOf,
   nodeTyPrimName,
   nodeTyRecord,
-  nodeTyFrameRead,
 } from "./check_node_tys"
 import { scalarViewPairsSettled } from "./check_fit_rules"
 import { identDeclOf, nodeSrc } from "./symbols"
 import {
+  ekTys,
   elabBuiltFieldTagged,
   elabDeliveredRowClassFn,
   elabErrors,
@@ -142,7 +143,6 @@ import {
   elabSetRepKeysCheck,
   elabSlotBundleFacts,
   eplFreeze,
-  ekTys,
 } from "./emit_elab"
 import { fnTagRedecide } from "./check_fn_tag"
 import {
@@ -160,15 +160,13 @@ import { lbiArenaReset, lbiKeptDeclUnread } from "./check_num_lit_state"
 import {
   T,
   TyLit,
-  tyIsLitUnionOrLit,
-  tyLitMemberTexts,
-  tyMemberWithin,
-  tySame,
-  tyMayHoldFn,
-  TyFunc,
-  tyAt,
   tyHasHole,
   tyHasInferHole,
+  tyIsLitUnionOrLit,
+  tyLitMemberTexts,
+  tyMayHoldFn,
+  tyMemberWithin,
+  tySame,
 } from "./check_types"
 import { tyHasTyVar } from "./tyquery"
 import {
@@ -1002,13 +1000,13 @@ import { elabKeyAt, elabKeyAtPos } from "./emit_elab"
 import {
   claimScopeBegin,
   claimScopeEnd,
-  irShadowBuild,
-  irShadowKeep,
-  irShadowSigSame,
   irHeaderKeep,
   irHeaderKeptUse,
+  irShadowBuild,
+  irShadowKeep,
   irShadowNote,
   irShadowRowsOf,
+  irShadowSigSame,
 } from "./ir_build"
 import { instTemplateNote, instTemplateOf } from "./symbols"
 import { mkFunc } from "./ast"
@@ -8052,12 +8050,14 @@ function instShadowTables(n: i32) {
 // INST B3-2: builds slot `ci`, hole instance `fnIx` of a `closed` template (`instFamily`), from its
 // header: the header's IR and frame are the slot's and it is lowered in the header's context
 // (`emitSlotCode`). A header that declines keeps nothing, and the slot builds its clone; the
-// fallback is a row under `$VL_IR_SHADOW`. Answers whether the header was kept.
+// fallback is a row under `$VL_IR_SHADOW`. Answers whether the header is the slot's.
 function instHeaderSwitch(fnIx: i32, ci: i32): boolean {
   const tpl = instTemplateOf(fnIx)
   const t = if tpl >= 0 { nodeAt(tpl) } else { null }
   const inst = nodeAt(fnIx)
-  if !(t is FuncDecl) || !(inst is FuncDecl) || t.fnTyParams.length > 0 { return false }
+  if !(t is FuncDecl) || !(inst is FuncDecl) || t.fnTyParams.length > 0 {
+    return false
+  }
   const key = elabKeyAt(fnIx)
   if instFamily(t, key) != "closed" { return false }
   const noTp: string[] = []
@@ -8067,7 +8067,7 @@ function instHeaderSwitch(fnIx: i32, ci: i32): boolean {
   const fs = claimScopeBegin()
   const n = fnFrameFirst(hdr, ci)
   const frameWhy = claimScopeEnd(fs, false)
-  const h = nodeAt(hdr)
+  const h = if hdr >= 0 && hdr < P.nodes.length { nodeAt(hdr) } else { null }
   let why = "frame " + frameWhy
   let kept = false
   if n >= 0 && h is FuncDecl {
@@ -8096,11 +8096,10 @@ function instHeaderSwitch(fnIx: i32, ci: i32): boolean {
 // Each slot built from its header (B3-2): the header, its elaboration key and the template body.
 let instSwitched: {[i32]: i32[]} = Map()
 
-// INST's shadow: slot `ci`, a generic's or a hole function's instance `fnIx`, built again from a
-// header that shares its template's parameters and body, under `instTyIn`, and compared with the rows
-// its own build left (`irShadowRowsOf`): a declared generic's under bit 1, a hole function's under
-// bit 2. A hole header that builds the same is kept aside and its lowering compared with the clone's
-// (`instBytesCompare`); every other hole slot is a fallback row. The slot and readers are restored.
+// INST's shadow: slot `ci`'s instance `fnIx` built again from a header sharing its template's body,
+// under `instTyIn`, and compared with its own build's rows: a declared generic's under bit 1, a hole
+// function's under bit 2. A hole header that builds the same has its lowering compared with the
+// clone's (`instBytesCompare`); every other hole slot is a fallback row.
 function instShadowSlot(fnIx: i32, ci: i32) {
   const tpl = instTemplateOf(fnIx)
   const t = if tpl >= 0 { nodeAt(tpl) } else { null }
@@ -8124,7 +8123,14 @@ function instShadowSlot(fnIx: i32, ci: i32) {
   if n >= 0 && h is FuncDecl {
     fnFrameLayout(h, hdr, ci, n, null)
     const got = irShadowBuild(hdr, ci, cloneKey)
-    v = instShadowCompare(pfx, inst.fnName, irShadowRowsOf(ci), got, cloneKey, tpl)
+    v = instShadowCompare(
+      pfx,
+      inst.fnName,
+      irShadowRowsOf(ci),
+      got,
+      cloneKey,
+      tpl,
+    )
     // The header's function type must be the clone's: its callers are written against it.
     if v == "same" && !irShadowSigSame(ci) {
       v = "sig differs"
@@ -8143,14 +8149,28 @@ function instShadowSlot(fnIx: i32, ci: i32) {
     fbEndFunc()
   } else {
     const got: string[] = [frameWhy]
-    v = instShadowCompare(pfx, inst.fnName, irShadowRowsOf(ci), got, cloneKey, tpl)
+    v = instShadowCompare(
+      pfx,
+      inst.fnName,
+      irShadowRowsOf(ci),
+      got,
+      cloneKey,
+      tpl,
+    )
   }
   instHeaderClose(ci, fnIx)
   if hole && v != "same" {
     irShadowNote("inst hole family " + instFamily(t, cloneKey) + " rows " + v)
     irShadowNote("inst hole fallback: " + v)
     irShadowNote("inst hole fallback in " + inst.fnName + ": " + v)
-    irShadowNote("inst hole family " + instFamily(t, cloneKey) + " fallback in " + inst.fnName + ": " + v)
+    irShadowNote(
+      "inst hole family "
+        + instFamily(t, cloneKey)
+        + " fallback in "
+        + inst.fnName
+        + ": "
+        + v,
+    )
   }
   return 0
 }
@@ -8173,7 +8193,9 @@ function instFnFree(t: FuncDecl, key: i32): boolean {
     if ix >= 0 && ix < P.nodes.length {
       const n = nodeAt(ix)
       if n is Call { callees.push(n.callFn) }
-      if !i32ListHas(callees, ix) && tyMayHoldFn(nodeTyFrameRead(ix, -1)) { return false }
+      if !i32ListHas(callees, ix) && tyMayHoldFn(nodeTyFrameRead(ix, -1)) {
+        return false
+      }
       for k in nodeChildren(ix) { todo.push(k) }
     }
   }
@@ -8196,7 +8218,11 @@ function instClosedMembers(t: FuncDecl): boolean {
       if n is Ident { reads.push(ix) }
       const recv = if n is Member { n.memObj } else if n is OptMember { n.omObj } else if n is ForIn { n.fiIter } else if n is IsExpr { n.isObj } else if n is AsExpr { n.asObj } else if n is BinExpr && (n.binOp == "??" || n.binOp == "==" || n.binOp == "!=") { n.binLeft } else { -1 }
       if recv >= 0 && instTyOpen(nodeTyFrameRead(recv, -1)) { return false }
-      if n is BinExpr && (n.binOp == "==" || n.binOp == "!=") && instTyOpen(nodeTyFrameRead(n.binRight, -1)) {
+      if (
+        n is BinExpr
+        && (n.binOp == "==" || n.binOp == "!=")
+        && instTyOpen(nodeTyFrameRead(n.binRight, -1))
+      ) {
         return false
       }
       for k in nodeChildren(ix) { todo.push(k) }
@@ -8204,7 +8230,9 @@ function instClosedMembers(t: FuncDecl): boolean {
   }
   for r in reads {
     const d = identDeclOf(r)
-    if d >= 0 && !i32ListHas(own, d) && instTyOpen(nodeTyFrameRead(r, -1)) { return false }
+    if d >= 0 && !i32ListHas(own, d) && instTyOpen(nodeTyFrameRead(r, -1)) {
+      return false
+    }
   }
   return true
 }
@@ -8256,8 +8284,8 @@ function instHeaderClose(ci: i32, fnIx: i32) {
   return 0
 }
 
-// `emitFuncCode` for slot `ci`: in its header's context where it was built from the header (B3-2);
-// under the hole shadow, its header's lowering compared with it.
+// `emitFuncCode` for slot `ci`: in its header's context where the header is its IR (B3-2); under
+// the hole shadow, its header's lowering compared with it.
 function emitSlotCode(out: u8[], ci: i32): i32 {
   const sw = instSwitched.get(ci) ?? []
   if sw.length == 3 {
