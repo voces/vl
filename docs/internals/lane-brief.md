@@ -1,7 +1,8 @@
 # Lane brief: what a lane session reads and does
 
 This is the whole procedure for a lane. Read `CLAUDE.md` once for the tree's rules. The rulings
-behind this page are in [`orchestration-reset-2026-11-25.md`](orchestration-reset-2026-11-25.md).
+behind this page are in [`orchestration-reset-2026-11-25.md`](orchestration-reset-2026-11-25.md),
+as amended by [`orchestration-reset-2026-12-02.md`](orchestration-reset-2026-12-02.md) (O7 to O12), which wins on a conflict.
 `merge-queue.md`'s Q-list is history. Where it conflicts with this page, this page wins.
 
 ## Setup (a fresh cloud session, from the checkout root)

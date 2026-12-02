@@ -885,13 +885,30 @@ jobs:
           tar -I zstd -xf side.tar.zst -C sides/head --strip-components=1
           cp sides/head/vl scripts/vl-host/target/release/vl
           cp sides/head/vl-compiler.wasm build/
+          # One shadow compiler for both checks below.
+          scripts/vl-host/target/release/vl build compiler/entry_tooling.vl --compiler build/vl-compiler.wasm -o build/shadow.wasm
+          echo "VL_SHADOW_COMPILER=$PWD/build/shadow.wasm" >> "$GITHUB_ENV"
           set +e
-          JOBS=4 scripts/vl-host/target/release/vl run scripts/fnrep-shadow.vl -- --check tests/cases/closures compiler/entry.vl > shadow.txt 2>&1
+          FNREP_SHADOW_COMPILER=build/shadow.wasm JOBS=4 scripts/vl-host/target/release/vl run scripts/fnrep-shadow.vl -- --check tests/cases/closures compiler/entry.vl > shadow.txt 2>&1
           rc=$?
           set -e
           tail -40 shadow.txt
           { echo "## FNREP shadow gate (exit $rc)"; echo; echo '```'; tail -40 shadow.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
+
+      - id: setup-deno-shadow
+        if: steps.surface.outputs.run == '1'
+        continue-on-error: true
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version-file: .dvmrc
+      - if: steps.surface.outputs.run == '1' && steps.setup-deno-shadow.outcome == 'failure'
+        run: npm i -g deno@$(tr -d ' \r\nv' < .dvmrc) && deno --version
+
+      # INST's shadow tables are reset through a hook; two programs on one instance prove it runs.
+      - name: INST shadow on one instance
+        if: steps.surface.outputs.run == '1'
+        run: deno test -A --no-check tests/vl_inst_shadow_batch_test.ts
 
   # Each tooling family's suite (scripts/tooling-surface.sh --suite: the parse image, INST's
   # substitution census) on the head's tooling compiler (compiler/entry_tooling.vl), which alone
