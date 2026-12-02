@@ -372,9 +372,15 @@ run "oracle adoptions"         deno run -A scripts/oracle/oracle.ts cases --chec
 # pairwise set reaches each census group substitution cannot express (A1, C2, C5, C6, C7).
 run "inst generator"           bash scripts/oracle/fnval-check.sh --gen inst --gate
 # FNREP R1's shadow gate, fast subset (fnrep-r1-plan §7): the three controls, then `lost` = 0 at
-# calls over a fixed 40-program sample covering every place kind (~3 CPU-s). The full closures
-# corpus and the self-compile run in the Sweep workflow's `fnrep-shadow` job.
-run "fnrep shadow"             env VL_BIN="$VL" "$VL" run scripts/fnrep-shadow.vl --compiler "$SEED" -- --fast
+# calls over a fixed 40-program sample covering every place kind. It builds the shadow compiler
+# (compiler/entry_shadow.vl, D18226), so it runs only when the diff from origin/master touches the
+# FNREP surface (scripts/fnrep-shadow-surface.sh) and says so when it does not. The full corpus and
+# the self-compile run in the Sweep workflow's `fnrep-shadow` job, and nightly.
+if bash scripts/fnrep-shadow-surface.sh; then
+  run "fnrep shadow"           env VL_BIN="$VL" FNREP_SHADOW_SEED="$SEED" "$VL" run scripts/fnrep-shadow.vl --compiler "$SEED" -- --fast
+else
+  echo "gate.sh: fnrep shadow skipped (no fnrep surface change)"; SKIPPED+=("fnrep shadow (no fnrep surface change)")
+fi
 # THE DIRECTORY, not the monolith: the inventory is one file per row
 # (`docs/internals/inventory/D1042.md`). The checker reads either form and a directory
 # holding no rows yet falls back to the monolith named in its own README, so this line is

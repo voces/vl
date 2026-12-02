@@ -1,7 +1,8 @@
-// The comment, kind-ladder and sentinel-index ratchets target `compiler/entry.vl`, and
+// The comment, kind-ladder and sentinel-index ratchets target `compiler/entry_shadow.vl`, and
 // scripts/lint-self.sh grades them with `--findings` over its compiler-graph run. Both
-// count only the modules entry.vl's imports reach, so a compiler/*.vl file outside that
-// closure would leave all three ratchets without a word. This holds the closure whole.
+// count only the modules entry_shadow.vl's imports reach (entry.vl's and the FNREP shadow's,
+// D18226), so a compiler/*.vl file outside that closure would leave all three ratchets without
+// a word. This holds the closure whole.
 // Pure: it reads source text, so it runs in the `ci` job without a seed.
 
 import { ROOT } from "./support/tree.ts";
@@ -31,30 +32,30 @@ function closure(start: string): Set<string> {
   return seen;
 }
 
-Deno.test("budget targets: compiler/entry.vl's import closure is every compiler/*.vl", () => {
+Deno.test("budget targets: compiler/entry_shadow.vl's import closure is every compiler/*.vl", () => {
   const all = [...Deno.readDirSync(`${ROOT}/compiler`)]
     .filter((e) => e.isFile && e.name.endsWith(".vl"))
     .map((e) => e.name);
   if (all.length < 10) {
     throw new Error(`found only ${all.length} compiler/*.vl files`);
   }
-  const reached = closure("entry.vl");
+  const reached = closure("entry_shadow.vl");
   const outside = all.filter((f) => !reached.has(f)).sort();
   if (outside.length > 0) {
     throw new Error(
-      `these compiler modules are not imported from compiler/entry.vl, so the ratchets ` +
+      `these compiler modules are not imported from compiler/entry_shadow.vl, so the ratchets ` +
         `targeting it never count them:\n  ${outside.join("\n  ")}\n` +
         `Import them, or add them to each baseline's \`targets\` and to lint-self.sh's graph run.`,
     );
   }
 });
 
-Deno.test("budget targets: the graph-counted baselines target compiler/entry.vl", () => {
+Deno.test("budget targets: the graph-counted baselines target compiler/entry_shadow.vl", () => {
   for (const path of BASELINES) {
     const b = JSON.parse(Deno.readTextFileSync(`${ROOT}/${path}`)) as {
       targets?: string[];
     };
-    const want = JSON.stringify(["compiler/entry.vl"]);
+    const want = JSON.stringify(["compiler/entry_shadow.vl"]);
     const got = JSON.stringify(b.targets ?? []);
     if (got !== want) {
       throw new Error(
@@ -69,10 +70,10 @@ Deno.test("budget targets: the graph-counted baselines target compiler/entry.vl"
 // the compiler graph, `std/`, and (interp only) `scripts/` linted with the baseline's own
 // `exclude` globs, which lint-self reads from the baseline's one-line `"exclude"` key.
 const JOINED: Record<string, string[]> = {
-  "scripts/scan-budget-baseline.json": ["compiler/entry.vl", "std"],
-  "scripts/unused-budget-baseline.json": ["compiler/entry.vl", "std"],
+  "scripts/scan-budget-baseline.json": ["compiler/entry_shadow.vl", "std"],
+  "scripts/unused-budget-baseline.json": ["compiler/entry_shadow.vl", "std"],
   "scripts/interp-budget-baseline.json": [
-    "compiler/entry.vl",
+    "compiler/entry_shadow.vl",
     "std",
     "scripts",
   ],

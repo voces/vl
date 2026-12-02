@@ -136,6 +136,7 @@ const TABLE: Record<string, string> = {
   // A local slot, a capture or a name.
   armIdxSlot: "the local an arm-site read is held in",
   irOnceRefSlot: "the local a once-evaluated ref is held in",
+  irOnceRefSlotAt: "the local a once-evaluated ref is held in, under a holder tag of its own",
   irOnceSlot: "the local a once-evaluated value is held in, at its given valtype",
   irOnceSlotAt: "the local a once-evaluated value is held in, per holder",
   sharedFieldRecvSlot: "the local the shared-field receiver is stashed in",
