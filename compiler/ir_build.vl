@@ -3,10 +3,12 @@ import { fnPosHeader, fnPosHeaderOn, gInstShadow } from "./inst_src"
 import {
   instHeaderCallSlot,
   instHeaderMemberSlot,
+  instHeaderOn,
   instSlotAtSig,
   luAlikeMemberTyAt,
 } from "./inst_ty"
 import { irRecSroa } from "./ir_rec_sroa"
+import { recEqFieldWise } from "./check_ty_relate"
 import { irBce } from "./ir_bce"
 import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
 import {
@@ -18563,6 +18565,11 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
       return irBLetTemp(b, { aeEff: effs, aeV: t, aeAt: ix }, ix, rep)
     }
     if n.binOp == "??" { return coalesce(b, n, ix, rep, cell) }
+    // Under INST's header, two records of one field set stored apart compare field by field, as
+    // mono's copy desugars the compare at the instance (D16397).
+    if (n.binOp == "==" || n.binOp == "!=") && instRecEqApart(n) {
+      return structEqApartOp(b, n, ix, rep)
+    }
     // A union box against a concrete operand is legacy's union compare, by legacy's own route.
     if (
       (n.binOp == "==" || n.binOp == "!=")
@@ -24608,6 +24615,15 @@ function optArmNever(ix: i32): boolean {
 
 // A `==`/`!=` over two records stored at two struct rows (`RStructEq` with `seApart`), each side
 // built as a value; the lowering reads each at its own row.
+// Whether `==` node `n` of the header being built compares two records of one field set stored
+// apart at the instance (`recEqFieldWise`), which mono's copy writes as a field-wise compare.
+function instRecEqApart(n: BinExpr): boolean {
+  if !instHeaderOn() { return false }
+  const lt = nodeTyAt(n.binLeft, ibFnIx)
+  const rt = nodeTyAt(n.binRight, ibFnIx)
+  return lt >= 0 && rt >= 0 && recEqFieldWise(lt, rt)
+}
+
 function structEqApartOp(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   if repPrim(rep) != "bool" { return irBMiss("record compare result rep") }
   const l = irBExpr(b, n.binLeft)
