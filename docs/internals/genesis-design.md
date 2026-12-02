@@ -139,7 +139,7 @@ not linked.
 
 1. **`scripts/fetch-seed.sh`** + this doc — the downloader and design. Inert
    until wired; zero change to live behavior. *(this PR)*
-2. **`.github/workflows/publish-seed.yml`** — on `push: branches: [master]` (+
+2. **`.github/workflows/publish-seed.yml`** — after each green master CI run (+
    `workflow_dispatch`): build the Rust host, restore the seed cache, refresh +
    fixpoint as a gate, then upload the three assets to `seed-latest`. Needs
    `contents: write`.

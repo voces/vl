@@ -8,16 +8,24 @@
 // text. The control is the ABSOLUTE image, the arena as it is stored: it must differ across
 // the same graphs, or the graphs did not move the module and the check proves nothing.
 //
-// GATING: needs the seed.
+// GATING: needs the TOOLING compiler (`compiler/entry_tooling.vl`): the default seed carries no
+// parse image. gate.sh builds it once and passes `$VL_TOOLING_COMPILER` when the diff touches the
+// parse (`scripts/tooling-surface.sh parse-image`); the Sweep workflow's nightly runs it always.
+// By hand: `vl build compiler/entry_tooling.vl -o /tmp/t.wasm`, then
+// `VL_TOOLING_COMPILER=/tmp/t.wasm deno test -A tests/vl_parse_image_stable_test.ts`.
 
-import { COMPILER as TREE_COMPILER, exists } from "./support/tree.ts";
+import { exists } from "./support/tree.ts";
 
-// `VL_PARSE_IMAGE_COMPILER` grades another seed, for the before/after of a change to the parse.
-const COMPILER = Deno.env.get("VL_PARSE_IMAGE_COMPILER") ?? TREE_COMPILER;
+// `VL_PARSE_IMAGE_COMPILER` grades another tooling compiler, for the before/after of a change to
+// the parse.
+const COMPILER = Deno.env.get("VL_PARSE_IMAGE_COMPILER") ??
+  Deno.env.get("VL_TOOLING_COMPILER") ?? "";
 
-const ENABLED = exists(COMPILER);
+const ENABLED = COMPILER !== "" && exists(COMPILER);
 if (!ENABLED) {
-  console.warn("[parse-image-stable] skipped — missing the seed");
+  console.warn(
+    "[parse-image-stable] skipped — needs the tooling compiler ($VL_TOOLING_COMPILER)",
+  );
 }
 
 type Exports = {

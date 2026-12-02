@@ -113,7 +113,7 @@ lint_graded std/ "$WORK/std.json" || STD_RC=$?
 # Backgrounded across the fmt sweep: it shares no state with fmt (diagnostics
 # buffer to a log, replayed below, so output stays unscrambled).
 echo "== self-lint: the compiler module graph (concurrent with fmt) =="
-lint_graded compiler/entry_shadow.vl "$WORK/graph.json" > "$WORK/graph.log" 2>&1 &
+lint_graded compiler/entry_tooling.vl "$WORK/graph.json" > "$WORK/graph.log" 2>&1 &
 GRAPH_PID=$!
 
 # scripts/ is linted for the interp ratchet only (its baseline's third target), with the
@@ -223,7 +223,7 @@ wait "$SCRIPTS_PID" || SCRIPTS_RC=$?
 [ "$SCRIPTS_RC" = 0 ] || exit "$SCRIPTS_RC"
 # The ratchets count the findings these runs already produced (`--findings`, the same
 # whole-graph reports), rather than each walking its targets again. The comment,
-# kind-ladder, sentinel-index and literal-byte baselines target `compiler/entry_shadow.vl`, whose import closure
+# kind-ladder, sentinel-index and literal-byte baselines target `compiler/entry_tooling.vl`, whose import closure
 # is every compiler/*.vl; arena-scan's and unused-state's add `std`, interp's `std` and `scripts`
 # (tests/budget_targets_test.ts holds both facts). `--findings` takes one report, so the
 # runs' arrays are joined; a position two reports share counts once.
