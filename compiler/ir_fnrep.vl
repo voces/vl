@@ -289,6 +289,33 @@ let placeKey: {[i64]: i32} = Map()
 // or both ways for an alias). `lost` reads what reaches a place along them (plan §5, stage (e)).
 export let eFrom: i32[] = []
 export let eTo: i32[] = []
+// Under the shadow, the edges two merged classes' slots meeting make (`eKidMerge`), and the slot
+// accesses (`axEdge`) with the container place and slot name at each end (-1 and "" at a plain
+// place), so reach can key a slot by the literal that made its container (design §4).
+export let eKidMerge: i32[] = []
+export let axEdge: i32[] = []
+// Each access's container place at its slot end, and its slot name's id (`kidNames`) times 4 plus
+// the slot's end: 0 the edge's source, 1 its destination, 2 both (`axTwo*` the destination's).
+let axC: i32[] = []
+let axNK: i32[] = []
+let axTwoC: {[i32]: i32} = Map()
+let axTwoK: {[i32]: i32} = Map()
+let kidNames: string[] = []
+let kidNameIx: {[string]: i32} = Map()
+// A read access's slot rep and type, where its type is known: what the read stores it as.
+let axReadRep: {[i32]: i32} = Map()
+let axReadTy: {[i32]: i32} = Map()
+// The container places a literal or copy creates: R2's allocation sites.
+export let sitePlace: i32[] = []
+let kidMerging = false
+// The slot accesses being walked, `axN` of them (two for a slot-to-slot move): slot place,
+// container, slot name, rep and type.
+let axN = 0
+let axSlot: i32[] = [-1, -1]
+let axCtr: i32[] = [-1, -1]
+let axKid: string[] = ["", ""]
+let axRep: i32[] = [-1, -1]
+let axTy: i32[] = [-1, -1]
 // By name, the source declarations carrying it, built at the first `srcKey`.
 let nameDecls: {[string]: i32} = Map()
 let namesBuilt = false
@@ -321,6 +348,9 @@ let repPairDone: {[i64]: boolean} = Map()
 // (to check their arity against the callee's parameters), calls a binding devirtualized, and
 // places handed to the host.
 export let crPlace: i32[] = []
+// A creation into a slot (an immediate stored there): the container place and slot name, else -1.
+export let crAxC: i32[] = []
+export let crAxK: string[] = []
 export let crMember: string[] = []
 export let crCapturing: boolean[] = []
 export let vcPlace: i32[] = []
@@ -401,6 +431,8 @@ export function irFnrepReset() {
   taggedMemberBuilt = false
   repPairDone = Map()
   crPlace = []
+  crAxC = []
+  crAxK = []
   crNode = []
   kindStrs = []
   placeNode = []
@@ -431,6 +463,21 @@ export function irFnrepReset() {
   instOrigOf = Map()
   eFrom = []
   eTo = []
+  eKidMerge = []
+  axEdge = []
+  axC = []
+  axNK = []
+  axTwoC = Map()
+  axTwoK = Map()
+  kidNames = []
+  kidNameIx = Map()
+  sitePlace = []
+  kidMerging = false
+  copyFrom = -1
+  copyTo = -1
+  axN = 0
+  axReadRep = Map()
+  axReadTy = Map()
   nameDecls = Map()
   namesBuilt = false
   instOrigBuilt = false
@@ -519,8 +566,10 @@ function join(a: i32, b: i32) {
       if qb < 0 {
         kb[kk] = q
       } else {
+        kidMerging = true
         edge(qb, q)
         edge(q, qb)
+        kidMerging = false
         ws.push(qb)
         ws.push(q)
       }
@@ -543,9 +592,107 @@ function join(a: i32, b: i32) {
 
 function edge(s: i32, d: i32) {
   if s >= 0 && d >= 0 && s != d {
+    if gFnrepShadow == 1 { tagEdge(s, d) }
     eFrom.push(s)
     eTo.push(d)
   }
+  return 0
+}
+
+// Tags the edge from `s` to `d` about to be pushed (`eTag`).
+function tagEdge(s: i32, d: i32) {
+  if kidMerging {
+    eKidMerge.push(eFrom.length)
+    return 0
+  }
+  if s == copyFrom && d == copyTo {
+    axTwoC[axEdge.length] = d
+    axTwoK[axEdge.length] = kidNameOf(copyKid)
+    axPush(s, copyKid, 2)
+    return 0
+  }
+  const a = axAt(s)
+  const b = axAt(d)
+  if a < 0 && b < 0 { return 0 }
+  if a >= 0 && b >= 0 {
+    axTwoC[axEdge.length] = axCtr[b]
+    axTwoK[axEdge.length] = kidNameOf(axKid[b])
+    return axPush(axCtr[a], axKid[a], 2)
+  }
+  if b >= 0 { return axPush(axCtr[b], axKid[b], 1) }
+  if axTy[a] >= 0 {
+    axReadRep[axEdge.length] = axRep[a]
+    axReadTy[axEdge.length] = axTy[a]
+  }
+  return axPush(axCtr[a], axKid[a], 0)
+}
+
+// Records the access edge about to be pushed: container `c`'s slot `k` at end `end`.
+function axPush(c: i32, k: string, end: i32) {
+  axEdge.push(eFrom.length)
+  axC.push(c)
+  axNK.push(kidNameOf(k) * 4 + end)
+  return 0
+}
+
+function kidNameOf(k: string): i32 {
+  const got = kidNameIx[k] ?? -1
+  if got >= 0 { return got }
+  kidNameIx[k] = kidNames.length
+  kidNames.push(k)
+  return kidNames.length - 1
+}
+
+// Access `x`'s container place at its source end (`from`) or destination end, -1 at a plain place.
+export function axCtrAt(x: i32, from: boolean): i32 {
+  const end = axNK[x] % 4
+  if end == 2 { return if from { axC[x] } else { axTwoC[x] ?? -1 } }
+  return if (end == 0) == from { axC[x] } else { -1 }
+}
+
+// Access `x`'s slot name at its source end (`from`) or destination end, "" at a plain place.
+export function axKidAt(x: i32, from: boolean): string {
+  const end = axNK[x] % 4
+  if end == 2 && !from { return kidNames[axTwoK[x] ?? 0] }
+  return if end == 2 || (end == 0) == from { kidNames[axNK[x] / 4] } else { "" }
+}
+
+// A read access's slot rep and type, -1 where its type is not known.
+export function axReadRepOf(x: i32): i32 { return axReadRep[x] ?? -1 }
+export function axReadTyOf(x: i32): i32 { return axReadTy[x] ?? -1 }
+
+// The open slot access whose slot place is `p`, or -1.
+function axAt(p: i32): i32 {
+  let i = 0
+  while i < axN {
+    if axSlot[i] == p { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+// Opens an access of slot `k` (place `kp`, at rep `r` and type `ty`) through container place `c`,
+// under the shadow.
+function axOpen(kp: i32, c: i32, k: string, r: i32, ty: i32) {
+  if gFnrepShadow != 1 || c < 0 || kp < 0 { return 0 }
+  if axN >= axSlot.length { return 0 }
+  axSlot[axN] = kp
+  axCtr[axN] = c
+  axKid[axN] = k
+  axRep[axN] = r
+  axTy[axN] = ty
+  axN = axN + 1
+  return 0
+}
+
+function axClose() {
+  axN = 0
+  return 0
+}
+
+// Container place `dP` is made here: an allocation site, under the shadow.
+function site(dP: i32) {
+  if gFnrepShadow == 1 && dP >= 0 { sitePlace.push(dP) }
   return 0
 }
 
@@ -700,7 +847,9 @@ function readKid(
   if gFnrepShadow == 1 && !(repNodeAt(strip(r)) is RClosure) {
     sharedSlot[kp] = true
   }
-  return flow(dRep, dP, r, kp)
+  axOpen(kp, c, k, r, ty)
+  flow(dRep, dP, r, kp)
+  return axClose()
 }
 
 // Writes operand `o` into container slot (`c`, `k`; rep-keyed `key` without `c`).
@@ -721,9 +870,10 @@ function writeKid(
   if gFnrepShadow == 1 && !(repNodeAt(strip(r)) is RClosure) {
     sharedSlot[kp] = true
   }
+  axOpen(kp, c, k, r, ty)
   flow(r, kp, opRep(f, o), sP)
   immCreation(kp, o)
-  return 0
+  return axClose()
 }
 
 // The container place operand `o` holds, or -1.
@@ -737,6 +887,55 @@ function ctrMove(fnPos: i32, f: IrFn, o: Opnd, dRep: i32, dP: i32) {
   const sP = ctrOf(fnPos, f, o)
   if sP >= 0 && dP >= 0 { move(sP, dP) } else { joinReps(dRep, opRep(f, o)) }
   return 0
+}
+
+// A copy of container operand `o`'s slots `k` into the container at `dRep`/`dP`: a `ctrMove`, which
+// the shadow's reach reads as a move from each source site's slot to each destination site's.
+function ctrCopy(fnPos: i32, f: IrFn, o: Opnd, dRep: i32, dP: i32, k: string) {
+  const sP = ctrOf(fnPos, f, o)
+  if gFnrepShadow == 1 && sP >= 0 && dP >= 0 {
+    copyFrom = sP
+    copyTo = dP
+    copyKid = k
+  }
+  ctrMove(fnPos, f, o, dRep, dP)
+  copyFrom = -1
+  copyTo = -1
+  return 0
+}
+
+let copyFrom = -1
+let copyTo = -1
+let copyKid = ""
+
+// Releases what only the shadow's site reach reads, once its rows are made.
+export function irFnrepSitesDone() {
+  eKidMerge = []
+  axEdge = []
+  axC = []
+  axNK = []
+  axTwoC = Map()
+  axTwoK = Map()
+  axReadRep = Map()
+  axReadTy = Map()
+  sitePlace = []
+  crAxC = []
+  crAxK = []
+  return 0
+}
+
+// The slot places of place `p`'s container class.
+export function classKids(p: i32): i32[] {
+  const out: i32[] = []
+  if p < 0 { return out }
+  for _, q in ufKids[find(p)] ?? Map() { out.push(q) }
+  return out
+}
+
+// Slot `k` of place `p`'s container class, or -1 when it has none.
+export function classKid(p: i32, k: string): i32 {
+  if p < 0 { return -1 }
+  return (ufKids[find(p)] ?? Map())[k] ?? -1
 }
 
 // The container place of global `sym`, or -1.
@@ -1454,6 +1653,9 @@ function creation(dP: i32, decl: i32, capturing: boolean) {
     return 0
   }
   crPlace.push(dP)
+  const a = axAt(dP)
+  crAxC.push(if a >= 0 { axCtr[a] } else { -1 })
+  crAxK.push(if a >= 0 { axKid[a] } else { "" })
   crNode.push(walkNode)
   crMember.push(skeyN("n", decl))
   crDecl.push(decl)
@@ -1604,7 +1806,8 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
       }
     }
     RMapFilter => {
-      ctrMove(fnPos, f, r.hfV, dRep, dP)
+      site(dP)
+      ctrCopy(fnPos, f, r.hfV, dRep, dP, "m")
       valueCall(fnPos, f, id, r.hfC, [], -1, "filter")
     }
     // Equality joins its operands (design §1.4).
@@ -1654,6 +1857,7 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
       }
     }
     RMakeRec => {
+      site(dP)
       const rec = strip(dRep)
       if !(repNodeAt(rec) is RRecord) {
         if dP >= 0 || r.mrFields.length > 0 {
@@ -1779,25 +1983,36 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
       }
       elemWrite(lc, lr, lt, fnPos, f, r.lpX)
     }
-    RListPushMany => ctrMove(fnPos, f, r.pmL, opRep(f, r.pmV), ctrOf(fnPos, f, r.pmV))
+    RListPushMany => ctrCopy(fnPos, f, r.pmL, opRep(f, r.pmV), ctrOf(fnPos, f, r.pmV), "e")
     RListCat => {
-      ctrMove(fnPos, f, r.ljL, dRep, dP)
-      ctrMove(fnPos, f, r.ljR, dRep, dP)
+      site(dP)
+      ctrCopy(fnPos, f, r.ljL, dRep, dP, "e")
+      ctrCopy(fnPos, f, r.ljR, dRep, dP, "e")
     }
     RListCopy => {
-      for o in r.lcArgs { ctrMove(fnPos, f, o, dRep, dP) }
+      site(dP)
+      for o in r.lcArgs { ctrCopy(fnPos, f, o, dRep, dP, "e") }
     }
-    RListSlice => ctrMove(fnPos, f, r.scV, dRep, dP)
+    RListSlice => {
+      site(dP)
+      ctrCopy(fnPos, f, r.scV, dRep, dP, "e")
+    }
     RMakeList => {
+      site(dP)
       for o in r.mlElems { elemWrite(dP, dRep, varTy(f, dst), fnPos, f, o) }
     }
-    RListNew => elemWrite(dP, dRep, varTy(f, dst), fnPos, f, r.lnFill)
+    RListNew => {
+      site(dP)
+      elemWrite(dP, dRep, varTy(f, dst), fnPos, f, r.lnFill)
+    }
+    RMapNew | RListFresh | RListNewDefault => site(dP)
     RSpread => {
+      site(dP)
       for o in r.spSrcs {
         const sr = opRep(f, o)
         const ls = listsOf(sr)
         if ls.length > 0 {
-          ctrMove(fnPos, f, o, dRep, dP)
+          ctrCopy(fnPos, f, o, dRep, dP, "e")
         } else {
           elemWrite(dP, dRep, varTy(f, dst), fnPos, f, o)
         }
@@ -1844,7 +2059,10 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
                 const ep = kidPlace(dP, "e", keyN("e", l))
                 noteShape(vp, v, vt)
                 noteShape(ep, e, vt)
+                axOpen(vp, ctrOf(fnPos, f, r.miV), "m", v, vt)
+                axOpen(ep, dP, "e", e, vt)
                 flow(e, ep, v, vp)
+                axClose()
               }
             }
           }
@@ -1874,17 +2092,14 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
       RListEmptyArms |
       RListEq |
       RListFitIs |
-      RListFresh |
       RListIsAcross |
       RListLen |
-      RListNewDefault |
       RLitArms |
       RMaFoldInit |
       RMapClear |
       RMapDelete |
       RMapEq |
       RMapHas |
-      RMapNew |
       RMemAccess |
       RMemOp |
       RNulNicheEq |
