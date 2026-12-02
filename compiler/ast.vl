@@ -3133,6 +3133,45 @@ export function isBareBlockIf(ix: i32): boolean {
   return false
 }
 
+// A bare `{ … }` ending block `outer`, as its value: `if true { … } else { __trap__() }`, the
+// `true` and the trap sharing the block's position, which no parsed `if` can. The check runs it
+// before typing, so the tail is a value wherever the outer block's is. `isTailBlockIf` reads it.
+export function mkTailBlockIf(blockIx: i32, pos: i32) {
+  const none: i32[] = []
+  const trap = mkCall(mkIdent("__trap__", pos), none, pos)
+  return mkIf(mkBool(1, pos), blockIx, mkBlock([trap], pos), pos)
+}
+
+// True if the node at `ix` is an `if` minted by `mkTailBlockIf`.
+export function isTailBlockIf(ix: i32): boolean {
+  if ix < 0 || ix >= P.nodes.length { return false }
+  const s = nodeAt(ix)
+  if !(s is IfStmt) || s.ifElse < 0 || s.ifCond < 0 { return false }
+  const c = nodeAt(s.ifCond)
+  if !(c is BoolLit) || c.boolVal != 1 || c.pos != s.pos { return false }
+  const e = nodeAt(s.ifElse)
+  if !(e is Block) || e.blkStmts.length != 1 || e.pos != s.pos { return false }
+  const k = nodeAt(e.blkStmts[0])
+  if !(k is Call) || k.pos != s.pos || k.callFn < 0 { return false }
+  const f = nodeAt(k.callFn)
+  return f is Ident && f.identName == "__trap__"
+}
+
+// The statement a run of `mkTailBlockIf` links ending at `ix` ends in: the innermost bare block's
+// last statement, or `ix` itself.
+export function tailBlockIfInner(ix: i32): i32 {
+  let x = ix
+  let guard = 0
+  while isTailBlockIf(x) && guard < 256 {
+    const s = nodeAt(x)
+    const b = if s is IfStmt { nodeAt(s.ifThen) } else { s }
+    if !(b is Block) || b.blkStmts.length == 0 { return x }
+    x = b.blkStmts[b.blkStmts.length - 1]
+    guard = guard + 1
+  }
+  return x
+}
+
 // Loop constructors take the optional loop label last ("" = unlabelled).
 export function mkWhile(
   cond: i32,
