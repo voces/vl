@@ -19,16 +19,28 @@ import { i32ListHas, strListHas } from "./listutil"
 
 import { globalIndexOfSid } from "./emit_fn_ret_kinds"
 
-import { RClosure, repNodeAt } from "./emit_rep"
+import {
+  RClosure,
+  RList,
+  RMap,
+  RNullable,
+  repNodeAt,
+  repNodeOfTy,
+} from "./emit_rep"
+
+import { nodeTyAt } from "./emit_capture_frames"
 
 import {
   AsExpr,
   Call,
   FuncDecl,
   Ident,
+  Index,
   LetDecl,
+  Member,
   P,
   Param,
+  Paren,
   i32ToStr,
   nodeAt,
   nodeChildren,
@@ -49,6 +61,7 @@ import {
   decHeldArg,
   decHeldDeclined,
   decHeldForeignCall,
+  decHeldForeignRoots,
   decHeldGenericAlias,
   decHeldHigher,
   decHeldIdentity,
@@ -623,6 +636,7 @@ function verdictRows(): string[] {
       + i32ToStr(decHeldSharedNode)
       + " held-foreign-call="
       + i32ToStr(decHeldForeignCall)
+      + foreignByKindRow()
       + " held-never-call="
       + i32ToStr(decHeldNeverCall)
       + " held-generic-alias="
@@ -862,4 +876,53 @@ export function setFnrepShadow(k: i32) {
     fnrepDevirtFn = devirtNote
   }
   return 0
+}
+
+// The kind of callee value call `cn` reads its function through: "name", "field" (a record's),
+// "element" (an index read), "paren", "result" (a call's), "literal" (a function written in place,
+// an adapter's among them), "builtin" (a list or map method handed the function as an argument,
+// or no call node), else a sentence naming the rest.
+function calleeKindOf(cn: i32): string {
+  if cn < 0 || cn >= P.nodes.length { return "builtin" }
+  const c = nodeAt(cn)
+  if !(c is Call) || c.callFn < 0 { return "builtin" }
+  const f = nodeAt(c.callFn)
+  if f is Ident { return "name" }
+  if f is Paren { return "paren" }
+  if f is Call { return "result" }
+  if f is Index { return "element" }
+  if f is Member {
+    // A list's or map's method takes the function as an argument; a record's field holds it.
+    const r0 = repNodeAt(repNodeOfTy(nodeTyAt(f.memObj, -1)))
+    const rn = if r0 is RNullable { repNodeAt(r0.rnInner) } else { r0 }
+    if rn is RList || rn is RMap { return "builtin" }
+    return "field"
+  }
+  if f is FuncDecl { return "literal" }
+  return "other: an `as`, `??`, `if`, `match` or block callee, which no dispatch reads"
+}
+
+// The foreign-call holds by the callee kind of each held class's first call not through a name;
+// "other" is the rest of `decHeldForeignCall`.
+function foreignByKindRow(): string {
+  const by: {[string]: i32} = Map()
+  for r in decHeldForeignRoots {
+    let k = ""
+    let vi = 0
+    while vi < vcPlace.length && k == "" {
+      if find(vcPlace[vi]) == r {
+        const ck = calleeKindOf(vcAt[vi])
+        if ck != "name" { k = ck }
+      }
+      vi = vi + 1
+    }
+    by[k] = (by[k] ?? 0) + 1
+  }
+  let out = ""
+  let named = 0
+  for k in ["builtin", "paren", "result", "field", "element", "literal"] {
+    named = named + (by[k] ?? 0)
+    out = out + " held-foreign-" + k + "=" + i32ToStr(by[k] ?? 0)
+  }
+  return out + " held-foreign-other=" + i32ToStr(decHeldForeignCall - named)
 }
