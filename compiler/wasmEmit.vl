@@ -1,3 +1,11 @@
+import {
+  mapShapeFoldSet,
+  mapShapeIsMono,
+  mapShapeIsSet,
+  mapShapeOfSet,
+  mapShapeRow,
+  mapShapeSetToMap,
+} from "./map_shapes"
 import { instHeaderCalleeSlot } from "./inst_ty"
 import { recArmDeliveredTy } from "./check_union_arm"
 import { cloLiftCalleeOf } from "./ir_lift_scan"
@@ -361,7 +369,6 @@ import {
   initGuardReaderText,
   isTestsNull,
   listIsTestedIdent,
-  mapShapeFoldSet,
   narrowRegionReads,
   nulCloFlag,
   objFieldVal,
@@ -804,6 +811,8 @@ import {
   lhScanRoot,
   lhSlot,
   lhStart,
+  mapKeysBackTyOfKey,
+  mapKeysWrapTyOfKey,
   mapTypeIdxOf,
   mvValElemHeapOf,
   mvValsBackOf,
@@ -7817,7 +7826,7 @@ function cloBoxEqArmTy(exprIx: i32, u: i32, fnIx: i32): i32 {
 // without that mark is refused here rather than tagged into the band below.
 function mapBoxTag(sh: i32): i32 {
   const s = mapShapeFoldSet(sh)
-  if (s == -4 || s == -6) && !mIntMonoArmUsed {
+  if mapShapeIsMono(s) && mapShapeKeyInt(s) && !mIntMonoArmUsed {
     return emitFail(
       "emitProgram: an integer-keyed map union arm was not collected",
     )
@@ -11370,18 +11379,8 @@ function cmIntKeyLocal(k: i32) {
 }
 // The current op's keys-list wrapper and backing heap types: the string-ref pair for the
 // string-keyed rep, the i32 or i64 list pair for an integer-keyed one.
-function cmKeysWrap() {
-  const k = cmKeyKind()
-  if k == MAP_KEY_I32 { return lTy() }
-  if k == MAP_KEY_I64 { return il64Ty() }
-  return mkListTy()
-}
-function cmKeysBack() {
-  const k = cmKeyKind()
-  if k == MAP_KEY_I32 { return aTy() }
-  if k == MAP_KEY_I64 { return ia64Ty() }
-  return mkArrTy()
-}
+function cmKeysWrap() { return mapKeysWrapTyOfKey(cmKeyKind()) }
+function cmKeysBack() { return mapKeysBackTyOfKey(cmKeyKind()) }
 // The current op's target-key scratch local: the string frame's slot 1, a `(ref $sTypeIdx)`
 // string, or an integer frame's slot 0, the raw key.
 function cmKeyLocal() {
@@ -11679,10 +11678,7 @@ function mapNewCallAt(ix: i32): boolean {
 export function mapNewShapeOf(exprIx: i32, fnIx: i32): i32 {
   const mt = litRepTyAt(exprIx, fnIx)
   let slot = if mt >= 0 { mapCtorShapeOf(exprIx, mt) } else { mapShapeOfExpr(exprIx, fnIx) }
-  if slot == -2 { slot = -1 }
-  if slot == -5 { slot = -4 }
-  if slot == -7 { slot = -6 }
-  return slot
+  return mapShapeSetToMap(slot)
 }
 
 // Whether `e` is the `Map()` or `Set()` builtin, which builds an empty map. A user function named
@@ -12603,23 +12599,16 @@ export function mapKeysFrameOf(recvIx: i32, fnIx: i32): MapListFrame {
   const mapTy = mapTypeIdxOf(shape)
   // The KEY rep's list wrapper / backing, and — since the builder's frame slots are
   // typed per rep — an integer frame's own out/src slots for an integer-keyed map.
-  let keysWrap = -1
-  let keysBack = -1
+  const keysWrap = mapKeysWrapTyOfKey(keyK)
+  const keysBack = mapKeysBackTyOfKey(keyK)
   let outBackL = mapKeysScr() + 0
   let keysBackL = mapKeysScr() + 1
   if keyK == MAP_KEY_I32 {
-    keysWrap = lTy()
-    keysBack = aTy()
     outBackL = mapI32KeyLocal(2)
     keysBackL = mapI32KeyLocal(3)
   } else if keyK == MAP_KEY_I64 {
-    keysWrap = il64Ty()
-    keysBack = ia64Ty()
     outBackL = mapI64KeyLocal(2)
     keysBackL = mapI64KeyLocal(3)
-  } else {
-    keysWrap = mkListTy()
-    keysBack = mkArrTy()
   }
   const q: MapListFrame = {
     mqMapTy: mapTy,
@@ -12707,8 +12696,7 @@ export function mapListStep(q: MapListFrame, step: i32) {
 // Whether map receiver `recvIx` is a Set, whose `.values()` are its elements, its keys: for both
 // key reps, which is why the Set sentinel is a pair.
 export function mapValuesAreKeys(recvIx: i32, fnIx: i32): boolean {
-  const shape = mapShapeOfExpr(recvIx, fnIx)
-  return shape == -2 || shape == -5 || shape == -7
+  return mapShapeIsSet(mapShapeOfExpr(recvIx, fnIx))
 }
 
 // `emitMapValues`'s frame for map receiver `recvIx`, no Set: the vals list. A mono map's frame is its
@@ -12994,7 +12982,7 @@ function mapSetParked(mslot: i32) {
 // ordinal and the next index after the helpers already called the first time a site asks; -1
 // when the row reserved none.
 function mapSetFnOf(sh: i32) {
-  const row = mapShapeRow(sh)
+  const row = mapShapeRow(sh, mvMapTypeIdx.length)
   if row < 0 || row >= gMapSetTy.length || gMapSetTy[row] == -1 { return -1 }
   if gMapSetFn[row] < 0 {
     gMapSetTy[row] = gMapSetTyN
@@ -13004,33 +12992,6 @@ function mapSetFnOf(sh: i32) {
     gTailFnRows.push(row)
   }
   return gMapSetFn[row]
-}
-
-// The row of map shape `sh` in the per-shape helper tables: 0 the string-keyed mono map, 1 the
-// i32-keyed one, `2 + s` mv slot `s`, then the i64-keyed one, then the string-, i32- and
-// i64-keyed Set, whose helpers leave its `vals` alone.
-function mapShapeRow(sh: i32) {
-  if sh == -1 { return 0 }
-  if sh == -4 { return 1 }
-  if sh == -6 { return mvMapTypeIdx.length + 2 }
-  if sh == -2 { return mvMapTypeIdx.length + 3 }
-  if sh == -5 { return mvMapTypeIdx.length + 4 }
-  if sh == -7 { return mvMapTypeIdx.length + 5 }
-  if sh < 0 { return -1 }
-  return sh + 2
-}
-
-// Whether map shape `sh` is a Set's, string-, i32- or i64-keyed.
-function mapShapeIsSet(sh: i32): boolean {
-  return sh == -2 || sh == -5 || sh == -7
-}
-
-// The Set shape over the same key as mono map shape `sh`; `sh` itself for any other shape.
-function mapShapeOfSet(sh: i32) {
-  if sh == -1 { return -2 }
-  if sh == -4 { return -5 }
-  if sh == -6 { return -7 }
-  return sh
 }
 
 // `__map_set_<row>__(m, k, v)`'s functype for map shape `sh`: the map, its key rep and the value
@@ -28575,7 +28536,9 @@ function emitForInMapResync(mapL: i32, curL: i32, seqL: i32, shape: i32) {
 
 // The compaction helper for map shape `sh` (a Set folds onto its key rep's mono map), or -1
 // when the module reserved none: nothing deletes, so no entry is ever dead (D2315).
-function mapCompactFnOf(sh: i32) { return helpMapCompactFn(mapShapeRow(sh)) }
+function mapCompactFnOf(sh: i32) {
+  return helpMapCompactFn(mapShapeRow(sh, mvMapTypeIdx.length))
+}
 
 // Does the code under `ix` assign the bare name `nm`, outside any nested function?
 function stmtAssignsName(ix: i32, nm: string): boolean {
