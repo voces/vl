@@ -172,9 +172,12 @@ import {
   Call,
   FuncDecl,
   Ident,
+  Index,
   LetDecl,
+  Member,
   P,
   Param,
+  Paren,
   i32ToStr,
   nodeAt,
   nodeChildren,
@@ -230,7 +233,10 @@ import { widenLitTy } from "./check_relate_core"
 import { tySameSealed } from "./emit_ty_seal"
 import {
   T,
+  TyArray,
   TyFunc,
+  TyMap,
+  TyNullable,
   TyUnion,
   tyAt,
   tyClosedDeep,
@@ -2837,6 +2843,16 @@ function verdictRows(): string[] {
       + i32ToStr(decHeldSharedNode)
       + " held-foreign-call="
       + i32ToStr(decHeldForeignCall)
+      + " held-foreign-builtin="
+      + i32ToStr(decHeldForeignBy["builtin"] ?? 0)
+      + " held-foreign-paren="
+      + i32ToStr(decHeldForeignBy["paren"] ?? 0)
+      + " held-foreign-result="
+      + i32ToStr(decHeldForeignBy["result"] ?? 0)
+      + " held-foreign-literal="
+      + i32ToStr(decHeldForeignBy["literal"] ?? 0)
+      + " held-foreign-other="
+      + i32ToStr(decHeldForeignBy["other"] ?? 0)
       + " held-identity="
       + i32ToStr(decHeldIdentity)
       + " held-higher="
@@ -3075,6 +3091,8 @@ let decHeldResult = 0
 let decHeldValueFn = 0
 let decHeldSharedNode = 0
 let decHeldForeignCall = 0
+// `decHeldForeignCall` by the held call's callee kind (`calleeKindOf`).
+let decHeldForeignBy: {[string]: i32} = Map()
 let decHeldIdentity = 0
 let decHeldHigher = 0
 let decHeldArg = 0
@@ -3108,6 +3126,7 @@ export function irFnrepRetype(): i32 {
   decHeldValueFn = 0
   decHeldSharedNode = 0
   decHeldForeignCall = 0
+  decHeldForeignBy = Map()
   decHeldIdentity = 0
   decHeldHigher = 0
   decHeldArg = 0
@@ -3202,17 +3221,14 @@ export function irFnrepRetype(): i32 {
       }
     }
     const called = armless
-    // The IR dispatches a source call of a named callee; a builtin's own call of a callback handed
-    // to it (`xs.map(f)`) has none, so its class keeps today's storage (D18221).
-    let foreignCall = false
+    // The IR dispatches a call whose callee reads the class's value: a name, a field or an element.
+    // A builtin's own call of a callback handed to it (`xs.map(f)`), a call's result and a
+    // parenthesised callee have no dispatch yet, so their class keeps today's storage (D18221).
+    let foreignCall = ""
     for v3 in calls {
-      const cn = vcAt[v3]
-      if cn < 0 || cn >= P.nodes.length { foreignCall = true }
-      if cn >= 0 && cn < P.nodes.length {
-        const c3 = nodeAt(cn)
-        if !(c3 is Call) || c3.callFn < 0 || !(nodeAt(c3.callFn) is Ident) {
-          foreignCall = true
-        }
+      const ck = calleeKindOf(vcAt[v3])
+      if ck != "name" && ck != "field" && ck != "element" && foreignCall == "" {
+        foreignCall = ck
       }
     }
     // A compared class of two or more members is held unless each is a named declaration: a
@@ -3229,8 +3245,9 @@ export function irFnrepRetype(): i32 {
       decHeldIdentity = decHeldIdentity + 1
       continue
     }
-    if foreignCall && kind != "closure" {
+    if foreignCall != "" && kind != "closure" {
       decHeldForeignCall = decHeldForeignCall + 1
+      decHeldForeignBy[foreignCall] = (decHeldForeignBy[foreignCall] ?? 0) + 1
       continue
     }
     const nodes = retypeNodes(ps)
@@ -3414,6 +3431,38 @@ export function irFnrepRetype(): i32 {
     readRepMemoAdvance()
   }
   return decRetyped
+}
+
+// The kind of callee value call `cn` reads its function through: "name", "field" (a record's),
+// "element" (a list's or map's), "paren", "result" (a call's), "literal" (a function written in
+// place, an adapter's among them), "builtin" (a list or map method handed the function as an
+// argument, or no call node), else "other".
+function calleeKindOf(cn: i32): string {
+  if cn < 0 || cn >= P.nodes.length { return "builtin" }
+  const c = nodeAt(cn)
+  if !(c is Call) || c.callFn < 0 { return "builtin" }
+  const f = nodeAt(c.callFn)
+  if f is Ident { return "name" }
+  if f is Paren { return "paren" }
+  if f is Call { return "result" }
+  if f is Index { return "element" }
+  if f is Member {
+    let t1 = nodeTyAt(f.memObj, -1)
+    if t1 >= 0 && t1 < T.tys.length {
+      const n0 = tyAt(t1)
+      if n0 is TyNullable { t1 = n0.nInner }
+    }
+    if (
+      t1 >= 0
+      && t1 < T.tys.length
+      && (tyAt(t1) is TyArray || tyAt(t1) is TyMap)
+    ) {
+      return "builtin"
+    }
+    return "field"
+  }
+  if f is FuncDecl { return "literal" }
+  return "other"
 }
 
 // Value call `v`'s arms through a flipped class: each creation's member and its unit at the call's
