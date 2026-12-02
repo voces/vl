@@ -186,6 +186,7 @@ import {
   cwBindingWrittenValues,
   cwIxBuild,
   cwIxCoveredLen,
+  cwIxReadCovered,
   cwKeyOfDecl,
   cwSlotWrittenAfter,
   cwSlotWrittenValues,
@@ -27345,11 +27346,12 @@ export function monomorphize(stmts: i32[]) {
   monoInertReach(stmts)
   if monoSlotRecordsApply() < 0 { return -1 }
   // When every generic is a lambda, the walk's only work is in a body holding a call of a
-  // concrete higher-order function, a generic lambda, a name bound to one, or a tagged arm, so
-  // only such a body is walked (D16553): one callback costs its own frame, not the program's.
-  const hofOnly = lamOnly
+  // concrete higher-order function, a generic lambda, a name bound to one, a tagged arm, or a
+  // value that can hold a function or is open (how a lambda's value arrives), so only such a
+  // body is walked (D16553).
+  let reachAll = !lamOnly
   const hofReach: {[i32]: boolean} = Map()
-  if hofOnly {
+  if lamOnly {
     // The names that can hold a generic lambda: each lifted lambda's own, and every `let` whose
     // initializer is a generic lambda or one of these names, to a fixed point.
     const lamNames: {[string]: boolean} = Map()
@@ -27365,7 +27367,11 @@ export function monomorphize(stmts: i32[]) {
       let lj = 0
       while lj < P.nodes.length {
         const ld = nodeAt(lj)
-        if ld is LetDecl && ld.letInit >= 0 && !(lamNames[ld.letName] ?? false) {
+        if (
+          ld is LetDecl
+          && ld.letInit >= 0
+          && !(lamNames[ld.letName] ?? false)
+        ) {
           const ix = unwrapParen(ld.letInit)
           const iv = if ix >= 0 { nodeAt(ix) } else { null }
           if (
@@ -27379,9 +27385,24 @@ export function monomorphize(stmts: i32[]) {
         lj = lj + 1
       }
     }
+    // A callee's own read is the call's, and a declaration's type its signature, not a value
+    // the body holds.
+    const callee: {[i32]: boolean} = Map()
+    let ci = 0
+    while ci < P.nodes.length {
+      const cc = nodeAt(ci)
+      if cc is Call && cc.callFn >= 0 { callee[cc.callFn] = true }
+      ci = ci + 1
+    }
+    // Per type: whether a value of it can be or hold a function, or is open.
+    const fnTy: {[i32]: boolean} = Map()
     let ni = 0
     while ni < P.nodes.length {
       const cn = nodeAt(ni)
+      const nt = if callee.has(ni) || cn is FuncDecl { -1 } else { nodeTyIxOf(ni) }
+      if nt >= 0 && nt < T.tys.length && !fnTy.has(nt) {
+        fnTy[nt] = tyMayHoldFn(nt) || tyHasTyVar(nt) || tyHoldsHole(nt)
+      }
       const cd = if cn is Call && cn.callFn >= 0 { identFnDeclOf(cn.callFn) } else { -1 }
       const cfe = if cd >= 0 { fnStmtsPosOf(cd) } else { -1 }
       if (
@@ -27390,8 +27411,14 @@ export function monomorphize(stmts: i32[]) {
         || cn is Ident && (lamNames[cn.identName] ?? false)
         || fnTagValueArms(ni).length > 0
         || cn is Call && fnTagCallArms(ni).length > 0
+        || (fnTy[nt] ?? false)
       ) {
-        hofReach[monoTopFrameOf(ni)] = true
+        // A lambda a module-scope `const` holds is under no module-scope function statement; a
+        // node minted since the write index has no parent there, so every body is walked.
+        const fr = monoTopFrameOf(ni)
+        if fr >= 0 { hofReach[fr] = true }
+        else if cwIxReadCovered(ni) { hofReach[recEnclosingFn(ni)] = true }
+        else { reachAll = true }
       }
       ni = ni + 1
     }
@@ -27425,7 +27452,7 @@ export function monomorphize(stmts: i32[]) {
   let fe2 = 0
   const nDecl = monoGen.length
   while fe2 < nPre {
-    if monoGen[fe2] == 0 && (!hofOnly || (hofReach[fnStmts[fe2]] ?? false)) {
+    if monoGen[fe2] == 0 && (reachAll || (hofReach[fnStmts[fe2]] ?? false)) {
       if monoWalkFnBody(fnStmts[fe2]) < 0 { return -1 }
       // A maker returning the record of its lambda's signatures instances the lambda at each,
       // under its own frame (D16845).
