@@ -2111,8 +2111,10 @@ fn precompile_seed(seed: &[u8], triple: &str, out: &str) -> Result<()> {
         .set((triple.to_string(), precompile_baseline(triple)?))
         .map_err(|_| Error::msg("vl seed --precompile: the target is already set"))?;
     let engine = copying_seed_engine()?;
-    let module = Module::from_binary(&engine, seed).map_err(|e| e.context("precompiling the compiler seed"))?;
-    let artifact = module.serialize()?;
+    // `precompile_module`, not `Module::from_binary`: the target may not be this machine.
+    let artifact = engine
+        .precompile_module(seed)
+        .map_err(|e| e.context("precompiling the compiler seed"))?;
     let mut key: u64 = 0xcbf2_9ce4_8422_2325;
     for b in seed {
         key = (key ^ *b as u64).wrapping_mul(0x0000_0100_0000_01b3);
@@ -2804,8 +2806,8 @@ fn load_compiler_module(engine: &Engine, source: &CompilerSource) -> Result<Modu
 /// here. What still reaches it is a file at our path that is truncated, foreign, or
 /// otherwise unreadable.
 ///
-/// A miss with a cache path compiles under `seed_compile_lock`, so concurrent cold runs
-/// compile the seed once: whoever takes the lock second finds the first one's file and
+/// A miss first tries `precompiled` (the release binary's own artifact). Failing that, it
+/// compiles under `seed_compile_lock`, so concurrent cold runs compile the seed once: whoever takes the lock second finds the first one's file and
 /// deserializes it. `announce` is printed only by the process that goes on to compile.
 ///
 /// SAFETY of `deserialize_file`: a forged or corrupt artifact is native code execution or UB,
@@ -2828,6 +2830,11 @@ fn cached_module(
             return Ok(m);
         }
     }
+    // The binary's own precompiled seed costs a decompress, not a compile, so it is taken
+    // before the lock: concurrent first runs each load it rather than queue behind one.
+    if let Some(m) = precompiled.and_then(|z| load_precompiled(engine, cache, z)) {
+        return Ok(m);
+    }
     // A miss (or an unreadable entry, which is recompiled over). Another process may be
     // compiling the same seed now; once it publishes, its file is what this one wants.
     let _lock = cache.and_then(seed_compile_lock);
@@ -2835,9 +2842,6 @@ fn cached_module(
         if let Some(m) = path.exists().then(|| load(path)).flatten() {
             return Ok(m);
         }
-    }
-    if let Some(m) = precompiled.and_then(|z| load_precompiled(engine, cache, z)) {
-        return Ok(m);
     }
     if let Some(line) = announce {
         eprintln!("{line}");
