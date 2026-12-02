@@ -12479,7 +12479,7 @@ empty list answers per call.
 by both a fixed and an open empty list at one un-annotated parameter is refused loudly, naming the
 two calls; the refusal lifts with L2.
 
-## A radix literal tree under `as%` is its exact value (2026-11-16, chosen under the owner's delegation) — D16494, follows "Exact constant arithmetic" (D3053)
+## A radix literal tree under `as%` is its exact value (2026-11-16, coordinator ruling) — D16494, follows "Exact constant arithmetic" (D3053)
 
 **The rule.** A tree of radix literals folds exactly, as every literal tree does under ruling A, and
 `as% T` then applies to that exact value. At `i64` a value that fits is unchanged, so
@@ -12539,7 +12539,7 @@ function's other exported facts and is frozen with them at the module boundary. 
 fact about one call: putting it in the callee's `Iface` would make the interface depend on its
 callers, which the export freeze forbids. Design doc §4.3 records the table's shape.
 
-## An explicit type argument fixes an empty list literal's element, as an annotation does (2026-11-16, chosen under the owner's delegation) — D16689, follows D16342
+## An explicit type argument fixes an empty list literal's element, as an annotation does (2026-11-16, coordinator ruling) — D16689, follows D16342
 
 **The rule.** A call's explicit type argument fixes the element of an empty list literal handed at a
 parameter that spells it: `g<i32>([])` hands an `i32[]` whose element is fixed, so `is f64[]` there
@@ -12557,7 +12557,7 @@ print(g<f64>([]))   // true
 and answering by emptiness after the author wrote the type would surprise a human or an LLM reading
 the call. It follows "An annotation fixes an empty list's element type wherever the value goes".
 
-## The slot store is context-insensitive; a set is tagged rather than re-keyed (2026-11-16, chosen under the owner's delegation) — SLOT part D, STORE class 2, D16747
+## The slot store is context-insensitive; a set is tagged rather than re-keyed (2026-11-16, coordinator ruling) — SLOT part D, STORE class 2, D16747
 
 **The rule.** The slot store's classes are one answer per program point, not per call site: a
 non-generic function's returned container is unioned across its callers, and a binding gets a
@@ -12571,7 +12571,7 @@ second precision mechanism in the class engine, or a re-keying step after settle
 place that decides storage, which the one-decider work removes. A union is the sound direction: it
 can cost size, never a wrong value, and the pin catches the day it costs a refusal.
 
-## The at-call solve lands before the late storage pass is deleted, one class at a time (2026-11-16, chosen under the owner's delegation) — L2 S3.4d, STORE, D16747
+## The at-call solve lands before the late storage pass is deleted, one class at a time (2026-11-16, coordinator ruling) — L2 S3.4d, STORE, D16747
 
 **The rule.** S3.4d's per-call arrow solve lands first with no storage consumer (byte-identical).
 Then each class of late storage decisions moves in its own PR: `fnTagDecide` reads the solve and that
@@ -12584,7 +12584,7 @@ most remaining late decisions need the solve's per-call results to move. Staging
 it protected (storage has one decider at every commit) without the cycle, and one dispatch mechanism
 serves every set.
 
-## The slot store's flip lands at its measured price; the old walk goes in two follow-ups (2026-11-16, chosen under the owner's delegation) — SLOT part D/E
+## The slot store's flip lands at its measured price; the old walk goes in two follow-ups (2026-11-16, coordinator ruling) — SLOT part D/E
 
 **The rule.** Mono reads the place classes, which are built at the end of elaboration only when the
 program takes a function as a value (a lambda, or a named function read other than as a callee);
@@ -12598,7 +12598,7 @@ shows nothing reaches it, and E's fuel return revises the flip's ledger line rat
 correctness gain; each cut is graded on fuel on its own. The eager build is needed only where a
 function value can be delivered, so programs without one pay nothing.
 
-## A refusal is parked with its findings, not lifted, when lifting it ships invalid wasm (2026-11-16, chosen under the owner's delegation) — D16786
+## A refusal is parked with its findings, not lifted, when lifting it ships invalid wasm (2026-11-16, coordinator ruling) — D16786
 
 **The rule.** D16786 (annotated callback parameters handed back through `map`) stays open as clause 2.
 Lifting its refusal produced invalid wasm for a lambda written at the call (the closure signature is
@@ -12609,7 +12609,7 @@ annotation node, which would leak to every caller.
 **Why.** A loud refusal of a legal program is clause-2 debt; an invalid module is clause 1. Trading the
 first for the second is never a fix.
 
-## `?.` over a value that can only be `null` reads `null` (2026-11-16, chosen under the owner's delegation) — D16338, D16828
+## `?.` over a value that can only be `null` reads `null` (2026-11-16, coordinator ruling) — D16338, D16828
 
 **The rule.** `x?.f` and `x?.f(…)` evaluate to `null` whenever `x` is null, including when `x`'s type
 is only `null`: a `const` or `let` bound to `null`, a bare `null?.f`, or a hole or generic parameter
@@ -12621,7 +12621,7 @@ null-only `?.` to `null`.
 LLMs predict. Generic code written for `R | null` must compose when handed `null`; refusing at the
 `null` instance would make a check-clean generic body fail at one of its instances.
 
-## A storage class moves with its late branch deleted or narrowed to named exclusions (2026-11-16, chosen under the owner's delegation) — L2 S3.4d, STORE
+## A storage class moves with its late branch deleted or narrowed to named exclusions (2026-11-16, coordinator ruling) — L2 S3.4d, STORE
 
 **The rule.** Amends the S3.4d staging rule above. Each class PR either deletes its `fnTagRedecide`
 branch or narrows the branch's admission to exactly the categories the check-time decision excludes,
@@ -12631,7 +12631,7 @@ commit; the narrowed list is what the next step deletes.
 **Why.** Class T's remaining sets (lambda members, generic or open-type bodies) need per-instance keys
 the class step does not have; holding the step until then would hold the 69 sets it moves now (150 → 81) for no correctness gain.
 
-## Rep keys move by layout with two named kept classes (2026-11-16, chosen under the owner's delegation) — REP stage 4b
+## Rep keys move by layout with two named kept classes (2026-11-16, coordinator ruling) — REP stage 4b
 
 **The rule.** The heap-identity instrument is fixed first so the shadow reports only true
 different-layout merges (10: five function-field rows, five hole or generic-instance rows; alias twins
@@ -12643,7 +12643,7 @@ a hole-instance rep (REP's next stage) land.
 **Why.** Kept classes have closed the same shape twice (D16720–D16722); waiting for both dependencies
 would hold 1,056 same-layout merges behind 10.
 
-## The IR's coercion seats are modelled as conversion ops, not deferred (2026-11-16, chosen under the owner's delegation) — IR I8
+## The IR's coercion seats are modelled as conversion ops, not deferred (2026-11-16, coordinator ruling) — IR I8
 
 **The rule.** I8 is no longer deferred. A delivery's conversion (box, numeric width, atom to string) is
 an IR op whose lowering calls legacy's tail, with the decision half shared. It starts with a design
@@ -12654,7 +12654,7 @@ them. A step's census measurement that a seat caps it is the trigger.
 and `boxSeat` held the boxed nullable discipline (690 functions); together they gate more than any
 other remaining class.
 
-## A same-output mover is accepted when the new answer is the more precise one (2026-11-16, chosen under the owner's delegation) — SLOT D2
+## A same-output mover is accepted when the new answer is the more precise one (2026-11-16, coordinator ruling) — SLOT D2
 
 **The rule.** A parity mover that is not byte-identical and not a smaller instance set may still land
 when it is output-identical and the new answer is shown to be the correct one (the place classes see a
@@ -12663,7 +12663,7 @@ call the walk missed). It is named in the PR with its mechanism and pinned by a 
 **Why.** Byte identity with the walk is a means, not the goal; matching a known-imprecise answer would
 move the slot store backwards.
 
-## An un-annotated function argument does not bind a type parameter (2026-11-16, chosen under the owner's delegation) — D16412, D16562
+## An un-annotated function argument does not bind a type parameter (2026-11-16, coordinator ruling) — D16412, D16562
 
 **The rule.** In `sel<A>(f: (x: A) => A)` called as `sel(hinc)` with an un-annotated `hinc`, nothing at the
 call binds `A`, so D16562's default (`i32`) applies there, whether or not the call's result is called
@@ -12675,7 +12675,7 @@ call of the result decide a generic's type would make the generic's typing depen
 later use. It accepts nothing new and refuses only programs emit already refused. Binding `A` through
 the result remains possible later as a capability extension.
 
-## A union arm keeps its own heap identity (2026-11-16, chosen under the owner's delegation) — REP stage 4b
+## A union arm keeps its own heap identity (2026-11-16, coordinator ruling) — REP stage 4b
 
 **The rule.** A union arm's ref row is never fused with a same-shape plain record row: it is a third named
 kept class, "discriminating arm row", beside function-field rows and hole or generic-instance rows.
@@ -12686,7 +12686,7 @@ Struct rows are keyed by `repHeapId` plus layout (today's twin key, made an O(1)
 with a plain record of the same shape would let a plain value test as that arm. That is soundness, not
 layout.
 
-## Temporary seams and staged deletions in the IR and storage work (2026-11-16, chosen under the owner's delegation) — IR I8, L2 S3.4d
+## Temporary seams and staged deletions in the IR and storage work (2026-11-16, coordinator ruling) — IR I8, L2 S3.4d
 
 **The rule.**
 - The IR's I8 "value hole" (legacy's union box ladder writes the value the IR supplies at one marked
@@ -12703,7 +12703,7 @@ layout.
 **Why.** Each keeps one decider per fact at every commit while letting the migration land in measured
 steps.
 
-## A held type-parameter-like hole stays pin-generic through a write into a nullable place (2026-11-16, chosen under the owner's delegation) — D3299, D3436
+## A held type-parameter-like hole stays pin-generic through a write into a nullable place (2026-11-16, coordinator ruling) — D3299, D3436
 
 **The rule.** An un-annotated parameter written into a `T | null` place stays pin-generic, as `<T>` does,
 and each instance reads the place at its own pin: after `g("abc")`, `s = x; s.length` reads a
@@ -12715,7 +12715,7 @@ takes the harder fallback instead.
 **Why.** It is assignment narrowing as TypeScript does it, and what a reader expects; inferring the
 parameter's type from a place it flows into inverts the direction of inference.
 
-## A bound's refusal names the parameter and the body site, with `line:col` in the text (2026-11-16, chosen under the owner's delegation) — L2 S3.5
+## A bound's refusal names the parameter and the body site, with `line:col` in the text (2026-11-16, coordinator ruling) — L2 S3.5
 
 **The rule.** Each bound keeps its own sentence and hint; the parenthetical becomes the parameter and
 the body site that demanded the bound, written as `line:col` in the message. A structured related
@@ -12725,7 +12725,7 @@ not planned.
 **Why.** The site is what a reader needs to act on the refusal, and text keeps every consumer working
 until the structured location exists.
 
-## A clause-1 defect may close to a check refusal first, and the row stays open (2026-11-16, chosen under the owner's delegation) — D16851, D16860
+## A clause-1 defect may close to a check refusal first, and the row stays open (2026-11-16, coordinator ruling) — D16851, D16860
 
 **The rule.** When the real fix for a trap or invalid module is large, a PR may first make the program
 a check refusal (never an emit refusal), reusing an existing sentence. The row stays open as a loud
@@ -12735,7 +12735,7 @@ not catch a cell that runs today.
 **Why.** Invalid wasm from plain code is the worse failure; a refusal at check is honest and
 reversible, and the open row keeps the capability owed.
 
-## A maker's returned lambda is built per signature, never widened (2026-11-16, chosen under the owner's delegation) — D16845, D16851, D16865
+## A maker's returned lambda is built per signature, never widened (2026-11-16, coordinator ruling) — D16845, D16851, D16865
 
 **The rule.** A closure returned by a maker and delivered or called at two signatures is built once per
 signature, with its environment captured once, as a directly bound hole lambda already is
@@ -12776,7 +12776,7 @@ was. That note is not part of the rule.
 **Cost.** Only a slot called at two or more signatures changes rep. Each write into it builds one
 closure per signature.
 
-## Un-annotated code stays more permissive than `<T>` on a write into a literal-union place (2026-11-16, chosen under the owner's delegation) — D3299, D3436
+## Un-annotated code stays more permissive than `<T>` on a write into a literal-union place (2026-11-16, coordinator ruling) — D3299, D3436
 
 **The rule.** An un-annotated parameter written into a nullable place stays pin-generic (the D3299/D3436
 ruling), except when the place holds a literal union (`"a" | "b" | null`): there the parameter keeps the
@@ -12786,7 +12786,7 @@ the same program with `<T>` is refused.
 **Why.** Removing the exception turns nine running cells into refusals; tightening un-annotated code to
 `<T>`'s strictness would be a clause-2 step backwards. The asymmetry is chosen and kept, not owed.
 
-## An un-annotated map's literal value is built at the union arm it is delivered to (2026-11-16, chosen under the owner's delegation) — D16866
+## An un-annotated map's literal value is built at the union arm it is delivered to (2026-11-16, coordinator ruling) — D16866
 
 **The rule.** A record literal written into an un-annotated map and read back into a union-typed place is
 built at that union's arm, as a `const` bound to the literal already is. Reads delivered at two
@@ -12797,7 +12797,7 @@ together are an open clause-1 row (filed with D16866's fix) until they get the s
 **Why.** The checker already accepts the un-annotated spelling, so building it changes no verdict; refusing
 it would newly reject a program `vl check` passes.
 
-## A numeric literal pattern is a type test first (2026-11-16, chosen under the owner's delegation) — D3689, D3703, D2221
+## A numeric literal pattern is a type test first (2026-11-16, coordinator ruling) — D3689, D3703, D2221
 
 **The rule.** `x is 2` (an integer literal pattern) is an arm test when `x`'s type has any integer arm
 (an integer width or an integer literal member): it holds only for an integer-arm value equal to 2. Only
@@ -12812,7 +12812,7 @@ arm builds an invalid module. "The pattern selects the arm of its own kind when 
 statement consistent with distinct int and float arms; an earlier broader wording (compare by value
 everywhere) is superseded.
 
-## A hole set element and a hole map key close to `string` (2026-11-16, chosen under the owner's delegation) — D15040, D16207, D1887
+## A hole set element and a hole map key close to `string` (2026-11-16, coordinator ruling) — D15040, D16207, D1887
 
 **The rule.** An empty `Set()` or `Map()` whose element or key type nothing binds closes its key to
 `string`; values and list elements keep the `i32` default (D16412/D16562). The default is unobservable as
@@ -12831,7 +12831,7 @@ to check, blocked on the stage that makes the fact available (D16881, on S3.4d).
 
 **Why.** A trap from plain code is worse than an honest build refusal; the breach stays named and owned.
 
-## The late tag decider stays for a named residue until the per-instance key lands (2026-11-16, chosen under the owner's delegation) — STORE, L2 S3
+## The late tag decider stays for a named residue until the per-instance key lands (2026-11-16, coordinator ruling) — STORE, L2 S3
 
 **The rule.** `fnTagRedecide` remains the decider only for a closed list of classes (G, the N residue, T
 residue, P, S, V, J, C: 248 programs at the holder rule), guarded by a probe that fails if any other set is
@@ -12852,7 +12852,7 @@ instantiation vector answers that once, for all classes.
   enter/leave pairs and a restore guard; threading them as arguments (option A) is deferred until after
   S3.4d, on the setter and reader counts in the S3.6b note.
 
-## An un-instantiated function's hole parameters close at check to the hole default (2026-11-17, chosen under the owner's delegation) — D16898
+## An un-instantiated function's hole parameters close at check to the hole default (2026-11-17, coordinator ruling) — D16898
 
 **The rule.** A hole parameter of an un-annotated function that no call instantiates closes at check
 to the default the language already gives an unconstrained hole: `i32`; a body that does not check at
@@ -12944,7 +12944,7 @@ for an order dependence that loses no `runs`.
 - **The self-compile fuel baseline was rewritten at 94.79G (#8914):** the accumulated drift of many merges
   each under the tier, with no single mechanism; a lane grades its own delta.
 
-## Storage is decided per (KeyId, parameter), and the written-binding join moves to check (2026-11-17, chosen under the owner's delegation) — STORE B0–B3
+## Storage is decided per (KeyId, parameter), and the written-binding join moves to check (2026-11-17, coordinator ruling) — STORE B0–B3
 
 **Superseded 2026-11-30** by "Function-value storage is decided once over the whole-program IR" (coordinator ruling,
 FNREP). Kept for the record.
@@ -13462,7 +13462,7 @@ bundle parameter returned whole. Only the producer was missing: the signature li
 callers' side, the lambda instanced at each signature under the maker's frame, and the `return`
 building the record.
 
-## Docs and comments are not part of the job (2026-11-26, coordinator ruling under the owner's delegation)
+## Docs and comments are not part of the job (2026-11-26, coordinator ruling)
 
 The owner said docs and comments do not matter to them and left the policy to the coordinator.
 The coordinator ruled:
