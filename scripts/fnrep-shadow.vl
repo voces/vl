@@ -5,12 +5,14 @@
 //     vl run scripts/fnrep-shadow.vl -- --corpus [paths…]   totals over the `@run` files under `paths`
 //     vl run scripts/fnrep-shadow.vl -- --self              the self-compile's summary rows
 //     vl run scripts/fnrep-shadow.vl -- --fast              `--check` over `sample.txt` (gate.sh's row)
-//     vl run scripts/fnrep-shadow.vl -- --check [paths…]    the controls, then `lost` = 0 outside
-//                                                           `lost-allow.txt` (default: tests/cases/closures)
+//     vl run scripts/fnrep-shadow.vl -- --check [paths…]    the controls, then `lost`, `lost-slot` and
+//                                                           `lost-slot-call` = 0 outside `lost-allow.txt`
+//                                                           (default: tests/cases/closures)
 //
 // `lost` is judged at a call (a tag dispatch's set, a devirtualized call's callee) over moves that
-// pass no container slot; a slot-carried one is `lost-slot-call`, reported until R2's allocation
-// sites. Run from the checkout root; `$JOBS` builds at once (default 3).
+// pass no container slot; a slot-carried one is `lost-slot-call`, and a slot read whose stored set
+// misses a member is `lost-slot`, both over slots keyed by allocation site (design §4). Run from
+// the checkout root; `$JOBS` builds at once (default 3).
 
 import { IoError, writeTextFile } from "std:fs"
 import { programArgs } from "std:args"
@@ -71,12 +73,18 @@ function shadowCompiler(): string {
 const SAMPLE = "scripts/fnrep-shadow/sample.txt"
 const ALLOW = "scripts/fnrep-shadow/lost-allow.txt"
 const CONTROLS = "scripts/fnrep-shadow/controls"
-// Each control and the `lost` count its verdicts row must show.
+// Each control and the `lost`, `lost-slot` and `lost-slot-call` counts its verdicts row must show
+// ("" where unchecked).
 const CONTROL_LOST: string[][] = [
-  ["d18057-lost.vl", "1"],
-  ["d18092-not-lost.vl", "0"],
-  ["no-function-value.vl", "0"],
+  ["d18057-lost.vl", "1", "", ""],
+  ["d18092-not-lost.vl", "0", "", ""],
+  ["no-function-value.vl", "0", "0", "0"],
+  ["sites-split-literals.vl", "0", "0", "0"],
+  [
+    "site-one-literal-two-results.vl", "0", "1", "1",
+  ],
 ]
+const CONTROL_KEYS = ["lost", "lost-slot", "lost-slot-call"]
 
 function jobs(): string {
   const j = getEnv("JOBS")
@@ -196,7 +204,7 @@ function allowed(): string[] {
   return out
 }
 
-// The controls' failures: each whose verdicts row's `lost` is not its expected count.
+// The controls' failures: each count of a control's verdicts row that is not its expected one.
 function controlFailures(): string[] {
   const files: string[] = []
   for c in CONTROL_LOST { files.push(CONTROLS + "/" + c[0]) }
@@ -204,11 +212,19 @@ function controlFailures(): string[] {
   const bad: string[] = []
   for c in CONTROL_LOST {
     const f = CONTROLS + "/" + c[0]
-    let got = "no verdicts row"
+    let at = ""
     for row in rows {
-      if startsWith(row, f + " fnrep verdicts ") { got = field(row, "lost") }
+      if startsWith(row, f + " fnrep verdicts ") { at = row }
     }
-    if got != c[1] { bad.push("control \{f}: want lost=\{c[1]}, got \{got}") }
+    let i = 0
+    while i < CONTROL_KEYS.length {
+      const want = c[i + 1]
+      const got = if at == "" { "no verdicts row" } else { field(at, CONTROL_KEYS[i]) }
+      if want != "" && got != want {
+        bad.push("control \{f}: want \{CONTROL_KEYS[i]}=\{want}, got \{got}")
+      }
+      i = i + 1
+    }
   }
   return bad
 }
@@ -256,14 +272,16 @@ function main() {
   return 0
 }
 
-// The controls, then `lost` = 0 outside `lost-allow.txt` over `files`; exits 1 on a failure.
+// The controls, then `lost`, `lost-slot` and `lost-slot-call` = 0 outside `lost-allow.txt` over
+// `files`; exits 1 on a failure.
 function checkOver(files: string[]): i32 {
   const rows = rowsOf(files)
   summarize(rows)
   const bad = controlFailures()
   const allow = allowed()
   for row in rows {
-    const sp = row.indexOf(" fnrep lost call=")
+    const sc = row.indexOf(" fnrep lost call=")
+    const sp = if sc >= 0 { sc } else { row.indexOf(" fnrep lost-slot ") }
     if sp < 0 { continue }
     const prog = row.slice(0, sp)
     let ok = false
@@ -279,7 +297,7 @@ function checkOver(files: string[]): i32 {
     exit(1)
   }
   print(
-    "fnrep-shadow: lost 0 outside lost-allow over \{toString(files.length)} programs; controls ok",
+    "fnrep-shadow: lost, lost-slot and lost-slot-call 0 outside lost-allow over \{toString(files.length)} programs; controls ok",
   )
   return 0
 }
