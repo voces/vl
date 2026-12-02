@@ -7106,6 +7106,17 @@ function captureRead(b: i32[], n: Ident, ix: i32, rep: i32): Opnd {
     && !capCellListSame(fe, name, cr, rep)
     && !capRecordListHeld(cr, rep)
   ) {
+    // A read the checker types `null` off a capture held at a rep that holds `null` among others
+    // (an alias taken before its binding's fill) is that null, the capture unread.
+    const cn = repNodeAt(cr)
+    if repPrim(rep) == "null" && (cn is RNullable || cn is RBox) {
+      return repTemp(
+        b,
+        { nuAt: unwrapParen(ix), nuOwn: NULL_OWN_NONE, nuRead: [] },
+        ix,
+        rep,
+      )
+    }
     return irBMiss("capture binding")
   }
   const listHeld = cr != rep
@@ -11279,6 +11290,11 @@ function mapSetValue(
   // An atom into a string-valued map is decoded to its member's string there, as a delivery
   // decodes it (`atomToStr`).
   if arm == "atomStr" && mr is RMap { return deliver(b, val, mr.rmVal, -1) }
+  // A `null`-valued map holds every value as its i32 sentinel, as a `null[]` does, whichever arm
+  // the value's own type takes (a never-filled `let x = null` read is the plain arm's).
+  if mr is RMap && repPrim(mr.rmVal) == "null" {
+    return nulSentinelStore(b, val, repNodeOfTy(TY_I32))
+  }
   // A hole lambda the map's record slot is written with is built as that record (D17572).
   if (
     mr is RMap
@@ -11319,14 +11335,6 @@ function mapSetValue(
   if !(mr is RMap) { return irBMiss("map store receiver rep") }
   // A `null` into an atom- or `boolean | null`-valued map is that value's sentinel, as legacy
   // writes it (`-1`, `2`: `emitNullOwn`'s).
-  // A `null`-valued map holds every value as its i32 sentinel, as a `null[]` does: a `null`-typed
-  // value's effects first (`nulSentinelStore`).
-  if (
-    (arm == "boolNull" || arm == "boolNulNone")
-    && repPrim(mr.rmVal) == "null"
-  ) {
-    return nulSentinelStore(b, val, repNodeOfTy(TY_I32))
-  }
   if arm == "boolNulNone" { return irBMiss("map store value boolNulNone rep") }
   if arm == "atomNull" || arm == "boolNull" {
     const own = if arm == "atomNull" { NULL_OWN_ATOM } else { NULL_OWN_BOOL }
@@ -23996,7 +24004,28 @@ export function irConvert(
   }
   const nv = neverValueInto(b, v, at, dst)
   if nv != null { return nv }
+  const nu = nullOnlyInto(b, v, at, dst)
+  if nu != null { return nu }
   return irBMiss("convert " + repWhat(irBOpRep(v)) + " -> " + repWhat(dst))
+}
+
+// A value the checker types `null`, held at a rep that holds `null` among others (a capture of an
+// alias taken before its binding's fill): its one value is null, so the `null` unit is written and
+// the read dropped, or run for its effects. Null where `dst` is no `null` unit.
+function nullOnlyInto(b: i32[], v: Opnd, at: i32, dst: i32): Opnd | null {
+  if repPrim(dst) != "null" { return null }
+  const src = repNodeAt(irBOpRep(v))
+  if !(src is RNullable || src is RBox) { return null }
+  if !nulReadDropped(b, v) {
+    const drop: IrNode = { dpV: v }
+    irBNode(b, drop, -1, ibNoValue, at)
+  }
+  return repTemp(
+    b,
+    { nuAt: unwrapParen(at), nuOwn: NULL_OWN_NONE, nuRead: [] },
+    at,
+    dst,
+  )
 }
 
 // Whether `let` `n` (binding `ix`, local `v`) holds an unwritten list's narrowed read in a cell
