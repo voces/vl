@@ -95,6 +95,15 @@ const CASES: Case[] = [
   { fx: "fill-start", out: ["1"], traps: true, guardsAll: "some" },
   { fx: "fill-pop", out: ["1"], traps: true, guardsAll: "some" },
   { fx: "fill-bound-written", out: ["1"], traps: true, guardsAll: "some" },
+  {
+    fx: "pair-proven",
+    out: ["999000", "true", "false"],
+    traps: false,
+    guardsAll: "none",
+  },
+  { fx: "pair-start", out: ["1"], traps: true, guardsAll: "some" },
+  { fx: "pair-rise", out: ["1"], traps: true, guardsAll: "some" },
+  { fx: "pair-pop", out: ["1"], traps: true, guardsAll: "some" },
 ];
 
 const watOf = async (wasm: string): Promise<string> => {
