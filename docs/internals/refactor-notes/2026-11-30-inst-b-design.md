@@ -541,6 +541,10 @@ picks (`x.push(1)` at `T = boolean` becomes `push(x, 1)`). The builder already d
 member call on the receiver's instance type (`instHeaderMemberSlot`), so `instCloneShape` pairs such
 a call's receiver and arguments with the clone's and reads on. The 88 `call children` slots become
 86 switched and 2 header declines; the A/B over the 2,385 declared programs against the annotation
-PR's compiler shows 0 byte changes. Operator re-dispatch (`??`, `==`) is not a copy this way: taking
-every re-dispatched operator from the header gives 4 invalid modules (records compared stored apart,
-a nullable record field read), so those families stay on their clones.
+PR's compiler shows 0 byte changes.
+
+A `??` mono folds to its left side where the instance's left side holds no null; the header's builder
+folds it the same, so `instCloneShape` reads past it: the 71 `??` slots switch, with 0 build or output
+changes in the same A/B (5 programs' bytes differ). `==` re-dispatch is not a copy this way: taking it
+from the header gives 4 invalid modules (records stored apart compared as a niche, a nullable record
+field read), so that family stays on its clones until the builder lowers mono's compare.
