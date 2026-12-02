@@ -371,9 +371,22 @@ function bnDivMod(a: i64[], b: i64[]): i64 {
 
 // ── f64 → text ───────────────────────────────────────────────────────────────
 
-// The shortest digit string that identifies a value, with the exponent that
-// places it: value = 0.d[0]d[1]… × 10^n.
-type DecDigits = { d: i32[], n: i32 }
+// The shortest digit string that identifies a value, as the `k`-digit integer
+// `m` with no trailing zero and the exponent that places it: value = 0.m × 10^n.
+type DecDigits = { m: i64, k: i32, n: i32 }
+
+// `m × 10^e10` as a `DecDigits`; `m` must be positive with at most 18 digits.
+function decOf(m: i64, e10: i32): DecDigits {
+  let v = m
+  let z = 0
+  while v % 10 == 0 {
+    v = v / 10
+    z = z + 1
+  }
+  let k = 1
+  while k < 18 && v >= (P10[k] as! i64) { k = k + 1 }
+  return { m: v, k, n: k + e10 + z }
+}
 
 // `r + mp` against `s`, with the comparison inclusive when the significand is
 // even — round-to-nearest-even hands an even significand its own boundaries.
@@ -449,11 +462,12 @@ function shortestDigits(x: f64): DecDigits {
 
   // One digit per turn, stopping as soon as the interval no longer needs another;
   // when both boundaries are reached at once, the closer digit wins with the
-  // spec's even tie-break. The 25-digit bound is a floor, not a policy: a double
-  // never needs more than 17.
-  const digits: i32[] = []
+  // spec's even tie-break. A double never needs more than 17 digits, so the bound
+  // only guarantees termination; a final digit of 10 carries into `acc`.
+  let acc: i64 = 0
+  let gen = 0
   let done = false
-  while !done && digits.length < 25 {
+  while !done && gen < 17 {
     bnMulSmall(r, 10)
     bnMulSmall(mp, 10)
     bnMulSmall(mm, 10)
@@ -472,41 +486,17 @@ function shortestDigits(x: f64): DecDigits {
       const c = bnCmp(t, s)
       if c > 0 { d = d + 1 }
       else if c == 0 && (d % 2) != 0 { d = d + 1 }
-      digits.push(d)
       done = true
     } else if low {
-      digits.push(d)
       done = true
     } else if high {
-      digits.push(d + 1)
+      d = d + 1
       done = true
-    } else {
-      digits.push(d)
     }
+    acc = acc * 10 + (d as! i64)
+    gen = gen + 1
   }
-
-  // A terminating `d + 1` can carry out of 9. The scaling should make this
-  // unreachable; it is handled anyway, because the alternative is a wrong digit.
-  let ci = digits.length - 1
-  let carrying = true
-  while carrying && ci >= 0 {
-    if digits[ci] != 10 {
-      carrying = false
-    } else {
-      digits[ci] = 0
-      if ci == 0 {
-        digits[0] = 1
-        k = k + 1
-        carrying = false
-      } else {
-        digits[ci - 1] = digits[ci - 1] + 1
-        ci = ci - 1
-      }
-    }
-  }
-  while digits.length > 1 && digits[digits.length - 1] == 0 { digits.pop() }
-
-  return { d: digits, n: k }
+  return decOf(acc, k - gen)
 }
 
 // The powers of ten a double holds exactly.
@@ -544,88 +534,83 @@ function fastDigits(x: f64): DecDigits | null {
     }
     const dv = floor(y + 0.5)
     const back = if s >= 0 { dv / P10[s] } else { dv * P10[0 - s] }
-    if back == x {
-      const dd = dv as! i64
-      let len = 1
-      while len < 17 && dd >= (P10[len] as! i64) { len = len + 1 }
-      const digits: i32[] = []
-      let i = len - 1
-      while i >= 0 {
-        digits.push(((dd / (P10[i] as! i64)) % 10) as! i32)
-        i = i - 1
-      }
-      while digits.length > 1 && digits[digits.length - 1] == 0 { digits.pop() }
-      return { d: digits, n: len - s }
-    }
+    if back == x { return decOf(dv as! i64, 0 - s) }
     p = p + 1
   }
   return null
 }
 
-// The four-way layout of ECMA-262 `Number::toString` over a digit list and its
-// exponent: the digits then trailing zeros, a radix point inside them, a
-// leading `"0."` run, or exponential form with an always-signed exponent. The
-// specials belong to `renderF64`.
-function layoutDec(d: i32[], n: i32): string {
-  const k = d.length
-  const buf: u8[] = []
+// Scratch for `renderF64`: the longest layout, `-0.000001` and seventeen digits,
+// fits in thirty-two bytes.
+const f64Buf: u8[] = __array_new_default__(32)
+
+// Writes the `w` low decimal digits of `v`, zero-padded, at `f64Buf[p]`; answers
+// the position after them.
+function putDigits(v: i64, w: i32, p: i32): i32 {
+  let q = v
+  let i = p + w - 1
+  while i >= p {
+    f64Buf[i] = (48 + ((q % 10) as! i32)) as! u8
+    q = q / 10
+    i = i - 1
+  }
+  return p + w
+}
+
+// Writes `c` copies of `b` at `f64Buf[p]`; answers the position after them.
+function putRun(b: i32, c: i32, p: i32): i32 {
+  let i = 0
+  while i < c {
+    f64Buf[p + i] = b as! u8
+    i = i + 1
+  }
+  return p + c
+}
+
+// The four-way layout of ECMA-262 `Number::toString` over `dd`, signed by
+// `neg`: the digits then trailing zeros, a radix point inside them, a leading
+// `"0."` run, or exponential form with an always-signed exponent. The specials
+// belong to `renderF64`.
+function layoutDec(dd: DecDigits, neg: boolean): string {
+  const m = dd.m
+  const k = dd.k
+  const n = dd.n
+  let p = 0
+  if neg { p = putRun(45, 1, p) }
   if k <= n && n <= 21 {
-    let i = 0
-    while i < k {
-      buf.push((48 + d[i]) as! u8)
-      i = i + 1
+    p = putDigits(m, k, p)
+    p = putRun(48, n - k, p)
+  } else if n > 0 && n <= 21 {
+    const sc = P10[k - n] as! i64
+    p = putDigits(m / sc, n, p)
+    p = putRun(46, 1, p)
+    p = putDigits(m % sc, k - n, p)
+  } else if n > -6 && n <= 0 {
+    p = putRun(48, 1, p)
+    p = putRun(46, 1, p)
+    p = putRun(48, 0 - n, p)
+    p = putDigits(m, k, p)
+  } else {
+    const sc = P10[k - 1] as! i64
+    p = putDigits(m / sc, 1, p)
+    if k > 1 {
+      p = putRun(46, 1, p)
+      p = putDigits(m % sc, k - 1, p)
     }
-    let z = 0
-    while z < n - k {
-      buf.push(48)
-      z = z + 1
+    p = putRun(101, 1, p)
+    let ex = n - 1
+    if ex >= 0 {
+      p = putRun(43, 1, p)
+    } else {
+      p = putRun(45, 1, p)
+      ex = 0 - ex
     }
-    return __str_from_bytes__(buf, 0, buf.length)
+    let w = 1
+    if ex >= 10 { w = 2 }
+    if ex >= 100 { w = 3 }
+    p = putDigits(ex as! i64, w, p)
   }
-  if n > 0 && n <= 21 {
-    let i = 0
-    while i < n {
-      buf.push((48 + d[i]) as! u8)
-      i = i + 1
-    }
-    buf.push(46)
-    while i < k {
-      buf.push((48 + d[i]) as! u8)
-      i = i + 1
-    }
-    return __str_from_bytes__(buf, 0, buf.length)
-  }
-  if n > -6 && n <= 0 {
-    buf.push(48)
-    buf.push(46)
-    let z = 0
-    while z < 0 - n {
-      buf.push(48)
-      z = z + 1
-    }
-    let i = 0
-    while i < k {
-      buf.push((48 + d[i]) as! u8)
-      i = i + 1
-    }
-    return __str_from_bytes__(buf, 0, buf.length)
-  }
-  buf.push((48 + d[0]) as! u8)
-  if k > 1 {
-    buf.push(46)
-    let i = 1
-    while i < k {
-      buf.push((48 + d[i]) as! u8)
-      i = i + 1
-    }
-  }
-  const ex = n - 1
-  if ex >= 0 {
-    const up: i64 = ex
-    return __str_from_bytes__(buf, 0, buf.length) + "e+" + renderI64(up)
-  }
-  const down: i64 = 0 - ex
-  return __str_from_bytes__(buf, 0, buf.length) + "e-" + renderI64(down)
+  return __str_from_bytes__(f64Buf, 0, p)
 }
 
 // `toString`'s f64 arm. The sign is read off the BIT PATTERN, because `-0.0 <
@@ -648,9 +633,7 @@ function renderF64(x: f64): string {
   if ax < 9007199254740992.0 && floor(ax) == ax { return renderI64(x as! i64) }
   const fd = fastDigits(ax)
   const dd = if fd != null { fd } else { shortestDigits(ax) }
-  const body = layoutDec(dd.d, dd.n)
-  if bits < 0 { return "-" + body }
-  return body
+  return layoutDec(dd, bits < 0)
 }
 
 // `a >>= bits`, in place; the bits shifted out are dropped.
