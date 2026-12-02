@@ -27,6 +27,12 @@
 # linker. Needs `zig` (pip `ziglang` works) and `cargo-zigbuild` on PATH; the release
 # workflow installs both. `VL_ZIGBUILD=0` builds those targets with plain cargo instead.
 # `$CARGO_TARGET_DIR` is honoured, so a scratch build need not touch the shared target.
+#
+# Each binary also carries the seed PRECOMPILED for its target's baseline CPU (x86-64-v2,
+# or the aarch64 base ISA), so a first run deserializes it instead of spending tens of
+# seconds and a gigabyte in Cranelift; a CPU or engine it does not fit compiles as before.
+# A host helper built with every Cranelift backend writes it (`vl seed --precompile`).
+# `VL_PRECOMPILE=0` skips this and ships the seed uncompiled.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -50,6 +56,22 @@ if [ ! -f "$SEED" ]; then
   exit 1
 fi
 mkdir -p "$OUT"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+HOST_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
+
+# The precompiling helper: a host `vl` with every Cranelift backend, built once per run.
+precompile_helper() {
+  local exe="" helper
+  case "$HOST_TRIPLE" in *windows*) exe=".exe" ;; esac
+  helper="$WORK/vl-precompile$exe"
+  if [ ! -x "$helper" ]; then
+    echo "building the precompile helper (host, all Cranelift backends)" >&2
+    cargo build --release --features precompile-all-arch --manifest-path "$MANIFEST" >&2
+    cp "$TARGET_DIR/release/vl$exe" "$helper"
+  fi
+  echo "$helper"
+}
 
 # Build one artifact. Empty target = the host triple (a plain `dist/vl`, the local
 # default — fast, no cross toolchain). A named target cross-builds and emits
@@ -81,8 +103,16 @@ build_one() {
     bin="$TARGET_DIR/release/vl$suffix"
   fi
 
+  local pre=""
+  if [ "${VL_PRECOMPILE:-1}" != 0 ]; then
+    local helper
+    helper="$(precompile_helper)"
+    pre="$WORK/seed-${target:-$HOST_TRIPLE}.bin"
+    "$helper" seed --compiler "$SEED" --precompile "${target:-$HOST_TRIPLE}" --out "$pre"
+  fi
+
   echo "building $name (${target:-host}) with ${cmd[*]}" >&2
-  "${cmd[@]}" --release --features embed-seed --manifest-path "$MANIFEST"
+  VL_EMBED_PRECOMPILED="$pre" "${cmd[@]}" --release --features embed-seed --manifest-path "$MANIFEST"
   cp "$bin" "$OUT/$name"
   echo "wrote $OUT/$name" >&2
 }
