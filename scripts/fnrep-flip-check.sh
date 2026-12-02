@@ -15,10 +15,14 @@ JOBS=${JOBS:-4}
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 
+# A trap's wasm backtrace frames name code offsets, which move whenever the module's size does; the
+# trap's message and the exit code are compared, its frames are not.
 one() {
   local f=$1 a b
-  a=$(VL_NO_CACHE=1 timeout 120 "$VL" run --compiler "$SEED" "$f" 2>&1; echo "rc=$?")
-  b=$(VL_NO_CACHE=1 VL_TEST_FNREP_FAULT=1 timeout 120 "$VL" run --compiler "$SEED" "$f" 2>&1; echo "rc=$?")
+  a=$({ VL_NO_CACHE=1 timeout 120 "$VL" run --compiler "$SEED" "$f" 2>&1; echo "rc=$?"; } \
+    | sed -E '/^ *[0-9]+: +0x[0-9a-f]+ - /d')
+  b=$({ VL_NO_CACHE=1 VL_TEST_FNREP_FAULT=1 timeout 120 "$VL" run --compiler "$SEED" "$f" 2>&1; echo "rc=$?"; } \
+    | sed -E '/^ *[0-9]+: +0x[0-9a-f]+ - /d')
   if [ "$a" != "$b" ]; then
     printf 'DIFF %s :: %s\n' "$f" "$(printf '%s\n' "$b" | grep -v '^ *[0-9]*: \|^ *at ' | head -2 | tr '\n' ' ')"
   fi
