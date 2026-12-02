@@ -133,10 +133,12 @@ import { widenRetagToHas } from "./check_retag_rows"
 import {
   T,
   TY_BOOL,
+  TY_I32,
   TY_NEVER,
   TY_NULL,
   TY_STR,
   TY_VOID,
+  Ty,
   TyArray,
   TyErr,
   TyFunc,
@@ -390,6 +392,9 @@ import {
   fnPosNoteSlotWrite,
   fnStmts,
   fnValUsed,
+  fnrepSwitchOn,
+  fnrepTwinRowNote,
+  fnrepTwinRowsReset,
   gCellIdx,
   gFoldAt,
   gFoldLen,
@@ -5135,7 +5140,65 @@ export function registerReachRows(stmts: i32[]): i32 {
     }
     vi = vi + 1
   }
+  fnrepTwinRowsReset()
+  if fnrepSwitchOn() { twinRows() }
   if uVariants.length != before { return assignTags() }
+  return 0
+}
+
+// FNREP's record re-type lays a re-typed record out at a row that stores a flipped function field
+// as its set's i32 id, and rows are final before it decides (coordinator ruling, 2026-12-02): each
+// struct row with an untagged function field takes that row's twin, the field an i32, per field
+// and with every such field at once.
+function twinRows() {
+  const n = sTyIx.length
+  let si = 0
+  while si < n {
+    const t = sTyIx[si]
+    si = si + 1
+    const tt = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+    if !(tt is TyObj) || tyHasTyVar(t) { continue }
+    const fs: i32[] = []
+    let k = 0
+    while k < tt.objFieldTypes.length {
+      const ft = tt.objFieldTypes[k]
+      if (
+        ft >= 0
+        && ft < T.tys.length
+        && tyAt(ft) is TyFunc
+        && !fnTagTyIsTagged(ft)
+      ) {
+        fs.push(k)
+      }
+      k = k + 1
+    }
+    for f in fs { twinRow(tt, [f]) }
+    if fs.length > 1 { twinRow(tt, fs) }
+  }
+  return 0
+}
+
+// Record `tt` with fields `fs` held as i32, given a row where no row stores that rep.
+function twinRow(tt: TyObj, fs: i32[]) {
+  const ts: i32[] = []
+  let k = 0
+  while k < tt.objFieldTypes.length {
+    ts.push(if i32ListHas(fs, k) { TY_I32 } else { tt.objFieldTypes[k] })
+    k = k + 1
+  }
+  const g: Ty = {
+    objFieldNames: tt.objFieldNames,
+    objFieldTypes: ts,
+    objFieldIx: Map(),
+    objFieldIxLen: 0,
+    objNameSet: tt.objNameSet,
+    objNameSetLen: tt.objNameSetLen,
+  }
+  T.tys.push(g)
+  const twin = T.tys.length - 1
+  if repRowOfTyStruct(twin, sScanLim()) >= 0 { return 0 }
+  internOwnShapeOfTy(twin)
+  fnrepTwinRowNote()
   return 0
 }
 

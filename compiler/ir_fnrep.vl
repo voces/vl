@@ -208,11 +208,15 @@ import {
 } from "./check_node_tys"
 import { gckDrop } from "./emit_nullable_rets"
 import { structRowOfRecordTy } from "./emit_shape_rows"
+import { irTyOpen } from "./ir_verify"
 import { readRepMemoAdvance } from "./emit_classify"
 import {
   emitRootIx,
   fnStmts,
   fnStmtsPosOf,
+  fnrepFaultNow,
+  fnrepFaultSet,
+  fnrepSwitchOn,
   monoGen,
   monoInstFe,
   monoInstOrig,
@@ -2737,31 +2741,21 @@ export function irFnrepDecide(): i32 {
   return decKind.length
 }
 
-// R2a's override, off by default until the flip (fnrep-design §4, "Decide, then rebuild"), so a
-// default build's output is the legacy decision's.
-export const FNREP_FLIP = false
-
-// A test's switch (`$VL_TEST_FNREP_FAULT`): 1 turns the override on, 2 also drops a flipped
-// dispatch's first arm, 3 builds its first arm at its second arm's unit, 4 leaves the last unit out
-// of the rebuild, 5 fails a flipped dispatch's build; rule 11 must refuse 2, 3 and 5, and the
-// call-type assert 4.
-let gFnrepTest = 0
-export function setTestFnrepFault(k: i32) {
-  gFnrepTest = if k >= 1 && k <= 5 { k } else { 0 }
-  return 0
-}
+// The override's switch and its test fault live in `emit_state` (`fnrepFlipOn`, `fnrepFault`),
+// which row registration reads too.
+export function setTestFnrepFault(k: i32) { return fnrepFaultSet(k) }
 
 // Whether R2a's override runs in this build.
-export function fnrepFlipOn(): boolean { return FNREP_FLIP || gFnrepTest > 0 }
+export function fnrepFlipOn(): boolean { return fnrepSwitchOn() }
+
+// The test fault in force, 0 for none.
+export function fnrepFault(): i32 { return fnrepFaultNow() }
 
 // Whether FNREP's walk and decision run: under the override, or for the shadow's rows. A default
 // build pays for neither (fnrep-design §4, R2a's seed debt).
 export function fnrepWalkOn(): boolean {
   return fnrepFlipOn() || gFnrepShadow == 1
 }
-
-// The test fault in force, 0 for none.
-export function fnrepFault(): i32 { return gFnrepTest }
 
 // Node `n`'s type in frame `fx` (-1 the column), as the builder reads it.
 function frameTy(n: i32, fx: i32): i32 { return nodeTyIxIn(n, fx) }
@@ -2797,6 +2791,7 @@ export let decHeldHigher = 0
 export let decHeldArg = 0
 export let decHeldRecordShape = 0
 export let decHeldRecordRow = 0
+export let decHeldOpenRecord = 0
 export let decRetypedRecord = 0
 // The places an equality compares.
 let eqPlaces: i32[] = []
@@ -2805,7 +2800,7 @@ let valueDecls: {[i32]: boolean} = Map()
 export let decRetyped = 0
 
 export function irFnrepRebuildUnits(): i32[] {
-  if gFnrepTest == 4 && flipUnits.length > 0 {
+  if fnrepFault() == 4 && flipUnits.length > 0 {
     return flipUnits.slice(0, flipUnits.length - 1)
   }
   return flipUnits
@@ -2836,6 +2831,7 @@ export function irFnrepRetype(): i32 {
   decHeldArg = 0
   decHeldRecordShape = 0
   decHeldRecordRow = 0
+  decHeldOpenRecord = 0
   decRetypedRecord = 0
   const argRoots: {[i32]: boolean} = Map()
   for ap in vcArgs {
@@ -3122,6 +3118,19 @@ export function irFnrepRetype(): i32 {
         ok = false
       }
       r1 = r1 + 2
+    }
+    // A record re-typed in an open frame mints an open record, which every reader takes past to
+    // the closure storage it types; such a class keeps today's storage, a counted fallback.
+    let openRec = false
+    let r5 = 0
+    while r5 < recN.length {
+      if irTyOpen(frameTy(recN[r5], recN[r5 + 1])) { openRec = true }
+      r5 = r5 + 2
+    }
+    if ok && openRec {
+      decHeldOpenRecord = decHeldOpenRecord + 1
+      decWhy[r] = "held-open-record"
+      continue
     }
     if !ok {
       decHeldShape = decHeldShape + 1
