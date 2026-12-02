@@ -846,8 +846,8 @@ jobs:
   # `!cancelled()`: a skipped job counts as passing, so a cancelled labelled sweep must fail.
   # FNREP R1's shadow gate (scripts/fnrep-shadow.vl, fnrep-r1-plan §7): the controls, then `lost` = 0
   # at calls over the closures corpus and the self-compile, built by the head's shadow compiler
-  # (compiler/entry_shadow.vl, D18226). A pull request grades it only when its diff from the base
-  # touches the FNREP surface (scripts/fnrep-shadow-surface.sh); the nightly run grades it always.
+  # (compiler/entry_tooling.vl, D18226). A pull request grades it only when its diff from the base
+  # touches the FNREP surface (scripts/tooling-surface.sh fnrep); the nightly run grades it always.
   # gate.sh runs its fast subset (`--fast`) under the same filter.
   fnrep-shadow:
     needs: [plan, seed]
@@ -865,7 +865,7 @@ jobs:
           MODE: ${{ needs.plan.outputs.mode }}
           BASE: ${{ needs.plan.outputs.base }}
         run: |
-          if [ "$MODE" = nightly ] || FNREP_SURFACE_BASE="$BASE" bash scripts/fnrep-shadow-surface.sh; then
+          if [ "$MODE" = nightly ] || FNREP_SURFACE_BASE="$BASE" bash scripts/tooling-surface.sh fnrep; then
             echo "run=1" >> "$GITHUB_OUTPUT"
           else
             echo "fnrep shadow skipped (no fnrep surface change)"
@@ -893,10 +893,62 @@ jobs:
           { echo "## FNREP shadow gate (exit $rc)"; echo; echo '```'; tail -40 shadow.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
 
+  # The parse-image suite (tests/vl_parse_image_stable_test.ts) on the head's tooling compiler
+  # (compiler/entry_tooling.vl), which alone carries parse_image.vl. A pull request grades it only
+  # when its diff from the base touches the parse (scripts/tooling-surface.sh parse-image); the
+  # nightly run grades it always. gate.sh runs it under the same filter.
+  parse-image:
+    needs: [plan, seed]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+          fetch-depth: 0
+
+      - name: Parse-image surface
+        id: surface
+        env:
+          MODE: ${{ needs.plan.outputs.mode }}
+          BASE: ${{ needs.plan.outputs.base }}
+        run: |
+          if [ "$MODE" = nightly ] || TOOLING_SURFACE_BASE="$BASE" bash scripts/tooling-surface.sh parse-image; then
+            echo "run=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "parse image skipped (no parse-image surface change)"
+            echo "## Parse image: skipped (no parse-image surface change)" >> "$GITHUB_STEP_SUMMARY"
+            echo "run=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/download-artifact@v5
+        if: steps.surface.outputs.run == '1'
+        with:
+          name: sweep-side-head
+
+      - id: setup-deno
+        if: steps.surface.outputs.run == '1'
+        continue-on-error: true
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version-file: .dvmrc
+      - if: steps.surface.outputs.run == '1' && steps.setup-deno.outcome == 'failure'
+        run: npm i -g deno@$(tr -d ' \r\nv' < .dvmrc) && deno --version
+
+      - name: Parse-image suite
+        if: steps.surface.outputs.run == '1'
+        run: |
+          mkdir -p sides/head scripts/vl-host/target/release build
+          tar -I zstd -xf side.tar.zst -C sides/head --strip-components=1
+          cp sides/head/vl scripts/vl-host/target/release/vl
+          cp sides/head/vl-compiler.wasm build/
+          scripts/vl-host/target/release/vl build compiler/entry_tooling.vl --compiler build/vl-compiler.wasm -o "$RUNNER_TEMP/tooling.wasm"
+          VL_TOOLING_COMPILER="$RUNNER_TEMP/tooling.wasm" deno test --preload tests/support/signal_guard.ts -A --no-check tests/vl_parse_image_stable_test.ts
+
   # A `labeled` run on a head another run already sweeps reports no gate: that run's gate is the
   # head's verdict.
   sweep-gate:
-    needs: [plan, diff, census, shared-instance, staging-matrix, fnrep-shadow, matrix-gate]
+    needs: [plan, diff, census, shared-instance, staging-matrix, fnrep-shadow, parse-image, matrix-gate]
     if: always() && github.event_name == 'pull_request' && needs.plan.outputs.go != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -907,8 +959,8 @@ jobs:
             echo "sweep-gate: no \`sweep\` label on PR #$PR, nothing to wait for"
             exit 0
           fi
-          echo "sweep-gate: \`sweep\` label on PR #$PR, diff $DIFF, census $CENSUS, shared-instance $SHARED, staging-matrix $STAGING, fnrep-shadow $FNREP, matrix $MATRIX"
-          [ "$DIFF" = success ] && [ "$CENSUS" = success ] && [ "$SHARED" = success ] && [ "$STAGING" = success ] && [ "$FNREP" = success ] && [ "$MATRIX" = success ]
+          echo "sweep-gate: \`sweep\` label on PR #$PR, diff $DIFF, census $CENSUS, shared-instance $SHARED, staging-matrix $STAGING, fnrep-shadow $FNREP, parse-image $PARSEIMG, matrix $MATRIX"
+          [ "$DIFF" = success ] && [ "$CENSUS" = success ] && [ "$SHARED" = success ] && [ "$STAGING" = success ] && [ "$FNREP" = success ] && [ "$PARSEIMG" = success ] && [ "$MATRIX" = success ]
         env:
           LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'sweep') }}
           DIFF: ${{ needs.diff.result }}
@@ -916,5 +968,6 @@ jobs:
           SHARED: ${{ needs.shared-instance.result }}
           STAGING: ${{ needs.staging-matrix.result }}
           FNREP: ${{ needs.fnrep-shadow.result }}
+          PARSEIMG: ${{ needs.parse-image.result }}
           MATRIX: ${{ needs.matrix-gate.result }}
           PR: ${{ github.event.pull_request.number }}
