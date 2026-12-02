@@ -114,7 +114,7 @@ function scanBody(
     const node = f.irNodes[id]
     k = k + 1
     const z = zeros
-    zeros = zerosAfter(f, id, node, zeros)
+    zeros = zerosAfter(f, d, id, node, zeros)
     if node is SBoundsCheck {
       const fa = factOf(f, d, node.bcV, node.bcIx)
       if fa != null {
@@ -487,22 +487,18 @@ function headFacts(
   // `i < n` or `i <= n` over a bound holding at most `len(xs) - m` on entry: the length is read
   // once, so nothing in the loop may resize a list, and neither `n` nor `xs` is written.
   const n = c.poArgs[1]
-  if !(n is OVar) || n.ov < 0 || !notWrittenIn(f, d, n.ov, id) { return out }
-  const wrote: {[i32]: boolean} = Map()
-  if !bodiesWriteOnly(f, id, wrote) { return out }
+  if !(n is OVar) || n.ov < 0 { return out }
   for x in entry {
     // `i < len - m` leaves slack `m`, `i <= len - m` slack `m - 1`.
     const slack = if c.poOp == "lt" { x.bfMinus } else { x.bfMinus - 1 }
-    if (
-      x.bfLen
-      && x.bfIx == n.ov
-      && slack >= 0
-      && keyNotWrittenIn(f, d, x.bfList, id)
-    ) {
+    if x.bfLen && x.bfIx == n.ov && slack >= 0 {
       out.push({ bfList: x.bfList, bfIx: iv, bfLen: false, bfMinus: slack })
     }
   }
-  return out
+  if out.length == 0 || !notWrittenIn(f, d, n.ov, id) { return [] }
+  const wrote: {[i32]: boolean} = Map()
+  if !bodiesWriteOnly(f, id, wrote) { return [] }
+  return out.filter((x) => keyNotWrittenIn(f, d, x.bfList, id))
 }
 
 // The comparison `i < b` or `i <= b` loop `lp` tests at body position `at`, or null.
@@ -649,20 +645,24 @@ function grows(r: Rhs): boolean {
   return r is RListPush || r is RListPushMany || !mayResize(r)
 }
 
-// The locals of `zeros` still 0 past statement `id`, and the one it sets to 0.
-function zerosAfter(f: IrFn, id: i32, node: IrNode, zeros: i32[]): i32[] {
+// The locals of `zeros` still 0 past statement `id`, and the one it sets to 0. A local is written
+// only by its own definitions, so one inside `id` ends it.
+function zerosAfter(f: IrFn, d: IrDu, id: i32, node: IrNode, zeros: i32[]): i32[] {
+  const out: i32[] = []
+  for v in zeros {
+    let kept = true
+    for w in irDuDefs(d, v) {
+      if w == id || w >= 0 && inside(d, w, id) { kept = false }
+    }
+    if kept { out.push(v) }
+  }
   if node is SAssign {
-    const out = zeros.filter((v) => v != node.asDst)
     const z = node.asSrc
     if z is OImm && z.oiBits == 0 && f.irVars[node.asDst].vKind == "local" {
       out.push(node.asDst)
     }
-    return out
   }
-  if zeros.length == 0 || node is SBoundsCheck || node is SLet { return zeros }
-  const wrote: {[i32]: boolean} = Map()
-  if !writesOnly(f, id, wrote) { return [] }
-  return zeros.filter((v) => !(wrote[v] ?? false))
+  return out
 }
 
 // The right side of the one let that defines temp `o`, or null.
