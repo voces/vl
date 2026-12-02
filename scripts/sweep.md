@@ -168,7 +168,8 @@ The gate runs every 40th case (`tests/vl_shared_instance_diff_test.ts`).
 
 `sweep-gate` requires all three.
 
-Another job, `drain-order`, reports and gates nothing. It builds the head compiler with
+Another job, `drain-order`, reports and gates nothing, so it runs nightly and on a dispatch, not on a
+pull request. It builds the head compiler with
 `ELAB_SETTLE_REVERSED` (the elaboration walks each settle's keys last first) and diffs that
 compiler's recording of `cases` and `distilled` against the head's own. Any behaviour difference is
 a decision that depends on which of two unrelated keys was walked first

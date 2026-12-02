@@ -111,7 +111,7 @@ invalid module under the reversed walk: two record literals interned at a fresh 
 shape as the row `$9` the shared instance takes. #10941 ("a row's identity is its storage") makes
 both one row. On fixpoint seeds from `8860a4636` it validates and prints its pins under both
 orders. The witness stays a `@run` case. The reversed walk is not a per-PR gate, since that would
-build a second compiler per run. It is the `drain-order` leg of the `sweep`-label run
+build a second compiler per run. It is the `drain-order` leg of the nightly and dispatched sweep
 (`scripts/sweep.md`), which reports every behaviour difference against the forward walk.
 
 ## The bar for the build

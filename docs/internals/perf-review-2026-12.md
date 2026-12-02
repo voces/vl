@@ -221,3 +221,29 @@ backing; a list built to a known final length allocating its backing once; and s
 lists hoisted to reused module buffers (as `renderI64`'s `digitBuf` is). `f64-format`'s 162k lists are
 `fastDigits`'s digit list, item 4 of §0. This section gets its own lane once the union and string
 items land (coordinator, 2026-12-01).
+
+## 7. Dead-function elimination's cost (#11214), measured and not landed
+
+#11214 cost **+0.806G** of self-compile L2 fuel (+0.69%). It was measured from named seeds built from #11214 and its parent by one compiler, each compiling the same tree. The self-compile output shrinks by only **464 bytes**. The whole rise is `dfeLiveSlots`:
+- two walks of the whole program tree, about 300M;
+- name resolution through string stems and string-keyed maps, about 245M;
+- the pass's own loop, about 230M.
+
+With the pass disabled entirely (every slot kept), the self-compile costs 0.649G less than the shipped pass.
+
+**Tried and dropped (coordinator ruling, 2026-12-02): neither version pays for its seed bytes.**
+
+| version | L2 fuel | seed |
+| --- | --- | --- |
+| per-name memo (stems once per interned name; dense arrays for the `parsed` and `slotOf` maps) | −48M (−0.04%) | +616 B |
+| one tree walk + memo (each reference charged to its innermost owning slot; liveness walks the lists) | −89.5M (−0.074%) | +1,860 B |
+
+**Ruled out as unsound:**
+- **Marking minted slots instead of walking.** A mark set by `collectFns` goes stale: the `??` lowering detaches a collected lambda (`tests/cases/expressions/coalesce-nullable-function.vl`, `__lambda_7`), so the walk's "no walk reaches it, so it is a root" cannot be replaced by a mark.
+- **The one-walk version's first draft** charged references inside a slotless top-level generic to the roots. Those were `mk` in `tests/cases/closures/uncalled-hole-maker-returning-calling-lambda.vl` and `renderI64` in `tests/cases/std/test-fail-never.vl`. Its final form charges them to nothing.
+
+**The cross-check.** The one-walk version, with `DFE_CROSSCHECK = true`, recomputes the old live set and fails loudly on any difference. It found **0 differences over 27,551 programs** (10,441 `tests/cases`, 17,110 bench and distilled corpus) and the self-compile, and its self-compile output is byte-identical. Both are kept in `scripts/dfe-one-walk/one-walk.patch`, so a retry starts from a proven-equal version.
+
+What remains of the pass is one full-tree walk. Only recording function references during a walk that already resolves identifiers (the binder) would remove it, and a pass that removes 464 bytes from the self-compile does not justify edges recorded in bind and mono.
+
+**Found on the way.** A `const X = false` guard is not folded: the guarded code ships in the seed (D18253).
