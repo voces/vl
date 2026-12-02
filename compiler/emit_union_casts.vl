@@ -4,7 +4,7 @@ import { emitFail, fbRefNullValtype, wTarget } from "./emit_bytes"
 // it wires, and which functions use a map.
 
 import { AsExpr, FuncDecl, Param, TypeRef, nodeAt } from "./ast"
-import { nodeTyIxOf, nodeTyReachesMap } from "./check_node_tys"
+import { nodeTyFrameRead, nodeTyIxOf, nodeTyReachesMap } from "./check_node_tys"
 import { numCastCanFail } from "./check_num_lits"
 import { scalarStoreName } from "./check_ty_relate"
 import {
@@ -19,10 +19,12 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
+  T,
   primNameStr,
   tyAt,
   tyIsFuncArena,
 } from "./check_types"
+import { tyIsGradualUnion } from "./check_leaf_steps"
 import { structIndexOfTy } from "./emit_atom_kinds"
 import { nodeTyAt } from "./emit_capture_frames"
 import {
@@ -83,7 +85,7 @@ import {
   rlElemTyIx,
 } from "./emit_state"
 import { msMemberTysOfSet, msSetOfTyAny } from "./emit_union_registry"
-import { isNullTy, primNameOf, tyPeelNul } from "./tyquery"
+import { isNullTy, primNameOf, tyHasTyVar, tyPeelNul } from "./tyquery"
 
 // The struct row an `x as! S` yields over a nullable-ref `S | null` operand, where `S` is a
 // standalone struct; else -1 — the first row denoting `S`, as an annotated binding resolves it.
@@ -355,7 +357,9 @@ export function asExprOperandIsHole(ix: i32): boolean {
   if ix < 0 { return false }
   const n = nodeAt(ix)
   if !(n is AsExpr) { return false }
-  const oty = nodeTyIxOf(n.asObj)
+  // The node's own column: an instance header shares the template's nodes, and the checker's
+  // `N | null` typing is the template's.
+  const oty = nodeTyFrameRead(n.asObj, -1)
   if oty < 0 { return true }
   const ot = tyAt(oty)
   if ot is TyVar { return true }
@@ -431,7 +435,7 @@ export function asExprHoleNumOpt(ix: i32): boolean {
   const n = nodeAt(ix)
   if !(n is AsExpr) { return false }
   if n.asMode != "null" { return false }
-  if !asExprOperandIsHole(ix) && !(monoGradualAsScalar.get(ix) ?? false) {
+  if !asExprOperandIsHole(ix) && !asGradualScalar(ix) {
     return false
   }
   const tn = asExprNumTgtName(ix)
@@ -478,6 +482,18 @@ export function asExprNumFallible(ix: i32): boolean {
   if n.asMode == "wrap" { return false }
   if asExprIsUnionCast(ix) { return false }
   return numCastCanFail(asExprNumSrcName(ix), asExprNumCastDomain(ix))
+}
+
+// Whether the `as?` at `ix` is over a gradual union (`T | i32`) this instance reads at a scalar:
+// mono's re-made cast (`monoGradualAsScalar`), or an instance header's read of the template's.
+export function asGradualScalar(ix: i32): boolean {
+  if monoGradualAsScalar.get(ix) ?? false { return true }
+  const n = if ix >= 0 { nodeAt(ix) } else { null }
+  if !(n is AsExpr) || n.asMode != "null" { return false }
+  const col = nodeTyFrameRead(n.asObj, -1)
+  if col < 0 || !tyIsGradualUnion(col) { return false }
+  const t = nodeTyIxOf(n.asObj)
+  return t >= 0 && t < T.tys.length && !(tyAt(t) is TyUnion) && !tyHasTyVar(t)
 }
 
 // Whether the `AsExpr` at `ix` is an `as!` or bare `as` to a number over a type-parameter
