@@ -4,7 +4,7 @@
 import {
   openKeyReadNote,
   openReadNote,
-  recordTestWarning,
+  optNullHint,
 } from "./check_side_rows"
 import { cwIxBuild, cwIxParent, fnDeclIx } from "./check_write_scan"
 import { coalDefaultTy } from "./check_statements"
@@ -49,7 +49,7 @@ import { assignableExpr } from "./check_assignable"
 import { strLitRecvTy } from "./check_builtin_methods"
 import { opIdxParamTy, opIdxRetTy, opSiteBank } from "./check_call_resolve"
 import { opIdxDeclared } from "./check_callee"
-import { mkDerivedHole } from "./check_coal"
+import { mkDerivedHole, noteOptHole } from "./check_coal"
 import {
   checkNodeHook,
   optReadPartOf,
@@ -165,6 +165,7 @@ import {
   TyObj,
   TyPrim,
   TyUnion,
+  TY_OPEN,
   TyVar,
   mkNullableTy,
   objFieldType,
@@ -184,7 +185,7 @@ import {
   tyValOpen,
 } from "./check_types"
 import { IDENT_BUILTIN, identDeclOf, identSet } from "./symbols"
-import { arrElemValueTy, isNullTy, nonNullTy, tyHasTyVar } from "./tyquery"
+import { arrElemValueTy, isNullTy, nhOpen, nonNullTy, tyHasTyVar } from "./tyquery"
 
 // ── getters `get p(self: T): R` (property-access-design.md §D3a) ──────────────
 
@@ -947,15 +948,15 @@ export function checkOptMemberNode(n: OptMember, ix: i32) {
 // text it is almost certainly a slip, so that spelling gets a hint; an instance a generic or
 // un-annotated body is checked at does not.
 function optReadNullOnly(n: OptMember, ix: i32): i32 {
-  if monoRecheckDepth == 0 && !elabCapLive() && !inferQuiet {
-    recordTestWarning(
-      ix,
-      "always-null-optional",
-      "`?." + n.omProp + "` here is always null: its receiver is only ever `null`",
-    )
-  }
+  if optNullHintAsked() { optNullHint(ix, n.omProp) }
   return symMem(ix, TY_NULL)
 }
+
+// Whether a `?.` read checked now is one the "always null" hint is for: the program's own text.
+function optNullHintAsked(): boolean {
+  return monoRecheckDepth == 0 && !elabCapLive() && !inferQuiet
+}
+
 
 function checkOptMemberRead(n: OptMember, ix: i32) {
   // `x?.y` keys the same narrowed place as `x.y` (host `placeKey`).
@@ -1016,8 +1017,14 @@ function checkOptMemberRead(n: OptMember, ix: i32) {
   }
   if baseTy < 0 {
     omGuardSet(-1, -1)
-    // `null | ⊥`, a binding only `null` initialises, is the `null` receiver (D16841).
-    if !n.omDot && et is TyNullable { return optReadNullOnly(n, ix) }
+    // `null | ⊥`, a binding only `null` initialises, is the `null` receiver (D16841), until a
+    // later write fills it: the read is a null hole of its own, filled with the field then.
+    if !n.omDot && et is TyNullable {
+      if !nhOpen(eff) { return optReadNullOnly(n, ix) }
+      const h = mkNullableTy(TY_OPEN)
+      noteOptHole(ix, eff, h, n.omProp, optNullHintAsked())
+      return symMem(ix, h)
+    }
     return TY_ERR
   }
   // `?.` reads a declared struct field, as it refuses a built-in `.length`, so a getter is
