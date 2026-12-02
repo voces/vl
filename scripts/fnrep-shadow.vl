@@ -30,6 +30,42 @@ function vlBin(): string {
 }
 
 const VL = vlBin()
+
+// The shadow compiler: `compiler/entry_shadow.vl` built once per run by `$FNREP_SHADOW_SEED`
+// (default build/vl-compiler.wasm), since the default seed carries no shadow rows (D18226); or
+// `$FNREP_SHADOW_COMPILER` when a caller built it already.
+let shadowDir = ""
+let shadowWasm = ""
+
+function shadowCompiler(): string {
+  if shadowWasm != "" { return shadowWasm }
+  const pre = getEnv("FNREP_SHADOW_COMPILER")
+  if pre is string && pre != "" {
+    shadowWasm = pre
+    return shadowWasm
+  }
+  shadowDir = trim(
+    sh(["mktemp"].concat(mktempDirArgs("fnrep-shadow-compiler."))),
+  )
+  const out = shadowDir + "/shadow.wasm"
+  const seed = getEnv("FNREP_SHADOW_SEED")
+  const by = if seed is string && seed != "" { seed } else { "build/vl-compiler.wasm" }
+  const r = runProgram(
+    VL,
+    ["build", "compiler/entry_shadow.vl", "--compiler", by, "-o", out],
+  )
+  if r is IoError {
+    die("fnrep-shadow: cannot build the shadow compiler: " + r.msg, 2)
+  } else if r.code != 0 {
+    die(
+      "fnrep-shadow: the shadow compiler failed to build:\n"
+        + decodeUtf8Lossy(r.stderr),
+      2,
+    )
+  }
+  shadowWasm = out
+  return shadowWasm
+}
 // The gate's fast subset: a fixed sample of the closures corpus covering every place kind, tag
 // and devirtualized calls, both slot counts and each verdict (`--fast`).
 const SAMPLE = "scripts/fnrep-shadow/sample.txt"
@@ -77,7 +113,9 @@ function rowsOf(files: string[]): string[] {
   if w is IoError { die("fnrep-shadow: cannot write " + list, 2) }
   const worker = "f=$1; VL_STD=\"$PWD/std\" VL_FNREP_SHADOW=1 VL_IR_SHADOW=1 "
     + VL
-    + " build \"$f\" -o /dev/null 2>&1 | grep '\tfnrep ' | sed \"s|^.*\tfnrep |$f fnrep |\""
+    + " build \"$f\" --compiler "
+    + shadowCompiler()
+    + " -o /dev/null 2>&1 | grep '\tfnrep ' | sed \"s|^.*\tfnrep |$f fnrep |\""
   const r = runProgram(
     "sh",
     fanOutArgv(list, jobs(), ["sh", "-c", worker, "worker"]),
@@ -238,6 +276,7 @@ function checkOver(files: string[]): i32 {
   for b in bad { print(b) }
   if bad.length > 0 {
     print("fnrep-shadow: FAILED (\{toString(bad.length)})")
+    if shadowDir != "" { sh(["rm", "-r", shadowDir]) }
     exit(1)
   }
   print(
@@ -247,3 +286,4 @@ function checkOver(files: string[]): i32 {
 }
 
 main()
+if shadowDir != "" { sh(["rm", "-r", shadowDir]) }
