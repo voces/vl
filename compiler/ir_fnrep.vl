@@ -169,6 +169,7 @@ import {
 } from "./ir"
 import {
   AsExpr,
+  BinExpr,
   Call,
   FuncDecl,
   Ident,
@@ -912,6 +913,15 @@ let placeNode: i32[] = []
 
 function placeNodeOf(p: i32): i32 {
   return if p >= 0 && p < placeNode.length { placeNode[p] } else { -1 }
+}
+
+// A global's place is typed by its module declaration, which the walked write is or assigns.
+function globalPlaceNode(p: i32) {
+  if p < 0 || placeNodeOf(p) >= 0 || walkNode < 0 { return 0 }
+  const w = nodeAt(walkNode)
+  const d = if w is LetDecl { walkNode } else if w is BinExpr && nodeAt(w.binLeft) is Ident { identDeclOf(w.binLeft) } else { -1 }
+  if d >= 0 && nodeAt(d) is LetDecl { setPlaceNode(p, d) }
+  return 0
 }
 
 function setPlaceNode(p: i32, n: i32) {
@@ -2019,6 +2029,7 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
     SGlobalSet => {
       const g = globalRep(f, n.gsSym)
       writeSlot(keyN("g", n.gsSym), g, globalTy(f, n.gsSym), fnPos, f, n.gsSrc)
+      globalPlaceNode(placeOf(keyN("g", n.gsSym)))
     }
     SReturn => {
       if n.rtHas {
@@ -2955,8 +2966,8 @@ function lostAtCall(
 
 // The shadow's rows once every unit is walked.
 // R2a's decision, from the classes as the walk left them: each class that flips (it holds a member,
-// and every place is a variable, parameter, result or constant tag callee) and its rep, kept in
-// `decRoot` by class root. Answers how many classes flip.
+// and every place is a variable, parameter, result, constant tag callee or module global) and its
+// rep, kept in `decRoot` by class root. Answers how many classes flip.
 let decRoot: {[i32]: i32} = Map()
 let decHeldDeclined = 0
 let decFrozen = false
@@ -2974,7 +2985,7 @@ export function irFnrepDecide(): i32 {
   while p < ufParent.length {
     const r = find(p)
     const kd = placeKind[p]
-    const ok = kd == "v" || kd == "p" || kd == "r" || kd == "t"
+    const ok = kd == "v" || kd == "p" || kd == "r" || kd == "t" || kd == "g"
     if !ok || isCtr(placeRep[p]) { flip[r] = false }
     else if !flip.has(r) { flip[r] = true }
     p = p + 1
