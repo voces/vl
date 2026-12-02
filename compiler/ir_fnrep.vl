@@ -409,6 +409,7 @@ export function irFnrepReset() {
   crNode = []
   kindStrs = []
   placeNode = []
+  ctrNode = Map()
   eqPlaces = []
   noInstCall = []
   declinedUnit = Map()
@@ -921,17 +922,22 @@ function varPlaceOf(fnPos: i32, f: IrFn, v: i32): i32 {
   }
   const p = placeOf(varKey(fnPos, v))
   noteShape(p, iv.vRep, iv.vTy)
-  // The override re-types the node a variable comes from: its declaration, or for a temp the node
-  // being walked, which defines it. A container's node is its record's, re-typed by a field class.
-  if placeNodeOf(p) < 0 {
+  // R2a's override re-types the node a function-holding variable comes from: its declaration, or
+  // for a temp the node being walked, which defines it. A container's is kept apart, read only by
+  // a field class's record re-type (R2b).
+  if placeNodeOf(p) < 0 && ctrNode[p] == null {
     const d = unitVarDecl[v] ?? -1
-    setPlaceNode(p, if d >= 0 { d } else { walkNode })
+    const at = if d >= 0 { d } else { walkNode }
+    if isCtr(iv.vRep) { ctrNode[p] = at } else { setPlaceNode(p, at) }
   }
   return p
 }
 
 // The source node behind each leaf place, -1 unknown (R2a's re-type, `irFnrepDecide`).
 let placeNode: i32[] = []
+
+// Each container place's defining node (R2b's record re-type), beside `placeNode`.
+let ctrNode: {[i32]: i32} = Map()
 
 export function placeNodeOf(p: i32): i32 {
   return if p >= 0 && p < placeNode.length { placeNode[p] } else { -1 }
@@ -2995,7 +3001,7 @@ function recordNodes(
     if cr < 0 { continue }
     const nm = names[q] ?? ""
     if nm == "" { return false }
-    const ns = retypeNodes(allOf[cr] ?? [])
+    const ns = retypeNodesWith(allOf[cr] ?? [], true)
     if ns.length == 0 { return false }
     let i = 0
     while i < ns.length {
@@ -3073,12 +3079,16 @@ function namedOrFieldCallee(n: i32): boolean {
 
 // The nodes a class's places are typed by: each declaration, its annotation and its reads, and
 // each temp's defining node; [] when a place has none.
-function retypeNodes(ps: i32[]): i32[] {
+function retypeNodes(ps: i32[]): i32[] { return retypeNodesWith(ps, false) }
+
+// `retypeNodes`, reading a container place's defining node too when `ctr` (R2b's record re-type).
+function retypeNodesWith(ps: i32[], ctr: boolean): i32[] {
   const out: i32[] = []
   for q in ps {
     const kd = placeKind[q]
     if kd == "p" || kd == "r" || kd == "t" || kd == "f" { continue }
-    const n = placeNodeOf(q)
+    const n0 = placeNodeOf(q)
+    const n = if n0 < 0 && ctr { ctrNode[q] ?? -1 } else { n0 }
     if n < 0 { return [] }
     const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
     const fx = if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 }
