@@ -8376,9 +8376,14 @@ function deadCallAfter(b: i32[], args: i32[], nv: i32, ix: i32): Rhs {
   const ai = unwrapParen(args[nv])
   const an = if ai >= 0 && ai < P.nodes.length { nodeAt(ai) } else { null }
   if !(an is Call) { return missRhs("dead call argument") }
-  const r = callRhs(b, an, ai)
+  const fa = flipArmsHere(ai)
+  if fa.length > 0 {
+    flipDispatchAt(b, ai, fa, FLIP_DROP)
+  } else {
+    const r = callRhs(b, an, ai)
+    if ibMiss == "" { irBNode(b, { efRhs: r }, -1, ibNoValue, ai) }
+  }
   if ibMiss != "" { return missRhs(ibMiss) }
-  irBNode(b, { efRhs: r }, -1, ibNoValue, ai)
   const d: Rhs = { dnAt: ix, dnPad: callEndsNeverHere(ix), dnRead: [] }
   return d
 }
@@ -12459,9 +12464,14 @@ export function strPartAt(b: i32[], p: i32): Opnd {
   if !(c is Call) || !callEndsNeverHere(u) || repPrim(exprRepOf(u)) == "str" {
     return irBExpr(b, p)
   }
-  const r = callRhs(b, c, u)
+  const fa = flipArmsHere(u)
+  if fa.length > 0 {
+    flipDispatchAt(b, u, fa, FLIP_DROP)
+  } else {
+    const r = callRhs(b, c, u)
+    if ibMiss == "" { irBNode(b, { efRhs: r }, -1, ibNoValue, u) }
+  }
   if ibMiss != "" { return irBMiss(ibMiss) }
-  irBNode(b, { efRhs: r }, -1, ibNoValue, u)
   return irBLetTempTy(
     b,
     { dnAt: u, dnPad: false, dnRead: [] },
@@ -17398,19 +17408,57 @@ function tagDispatchAt(b: i32[], ix: i32, read: boolean): Opnd {
 // FNREP R2a (design §1.4): call `ix` through a class the decision flipped to an id, dispatched
 // over `arms` (member and unit pairs): the id kept, then a valued `if` per member but the last,
 // each a direct call of that member's unit at the call's signature. The bridge keeps legacy's
-// member ids (declaration nodes), so the chain compares, as legacy's dispatch does.
-function flipDispatch(b: i32[], ix: i32, decided: i32[]): Opnd {
+// member ids (declaration nodes), so the chain compares, as legacy's dispatch does. The one
+// dispatch every position calls: its value delivered at rep `want`, at the call's own rep for
+// `FLIP_AT_CALL`, or dropped for `FLIP_DROP`, each arm run for its effect.
+// `flipDispatchAt`'s `want` for the value at the call's own rep, and for the value dropped.
+const FLIP_AT_CALL = -2
+const FLIP_DROP = -1
+
+function flipDispatchAt(b: i32[], ix: i32, decided: i32[], want: i32): Opnd {
   const c = nodeAt(unwrapParen(ix))
   if !(c is Call) || fnrepFault() == 5 { return flipIce() }
   const ty = heldTy(nodeTyAt(ix, ibFnIx))
-  const rep = repNodeOfTy(ty)
-  if rep < 0 { return flipIce() }
+  const rep = if want == FLIP_DROP { -1 } else { repNodeOfTy(ty) }
+  if want != FLIP_DROP && rep < 0 { return flipIce() }
+  const arms = flipRecord(ix, decided)
+  // One member is its direct call, which reads no id: a callee named plainly is not read at all,
+  // so no read is left unconsumed.
+  if arms.length == 2 && c.callFn >= 0 && nodeAt(c.callFn) is Ident {
+    if want == FLIP_DROP {
+      const r1 = directCallAt(b, c, ix, arms[1])
+      if ibMiss == "" { irBNode(b, { efRhs: r1 }, -1, ibNoValue, ix) }
+      const none: Opnd = { oiRep: -1, oiBits: 0 }
+      return none
+    }
+    const v1 = flipArm(b, c, ix, arms[1], rep, ty)
+    if ibMiss != "" || want == FLIP_AT_CALL { return v1 }
+    return irConvert(b, v1, want, repTyOf(want), ix)
+  }
   const f0 = flipCallee(b, c.callFn)
   if ibMiss != "" { return f0 }
   const f = if tagIdBoxRep(irBOpRep(f0)) { readNonNull(b, f0, c.callFn) } else { f0 }
   if ibMiss != "" { return f }
   if repPrim(irBOpRep(f)) != "i32" { return flipIce() }
-  const arms = flipRecord(ix, decided)
+  if want == FLIP_DROP {
+    flipDropArms(b, c, ix, arms, f)
+    return f
+  }
+  const v = flipValued(b, c, ix, arms, f, rep, ty)
+  if ibMiss != "" || want == FLIP_AT_CALL { return v }
+  return irConvert(b, v, want, repTyOf(want), ix)
+}
+
+// `flipDispatchAt`'s value at the call's rep `rep` (type `ty`), from callee id `f` over `arms`.
+function flipValued(
+  b: i32[],
+  c: Call,
+  ix: i32,
+  arms: i32[],
+  f: Opnd,
+  rep: i32,
+  ty: i32,
+): Opnd {
   const n = arms.length / 2
   if n == 1 { return flipArm(b, c, ix, arms[1], rep, ty) }
   irBNode(b, { efRhs: { tgsV: f } }, -1, ibNoValue, ix)
@@ -17452,7 +17500,7 @@ function flipDispatch(b: i32[], ix: i32, decided: i32[]): Opnd {
   return o
 }
 
-// `flipDispatch`'s chain as a valued `if` per member but the last, as `tagDispatchAt` builds one.
+// `flipDispatchAt`'s chain as a valued `if` per member but the last, as `tagDispatchAt` builds one.
 function flipChainValued(
   b: i32[],
   c: Call,
@@ -17500,17 +17548,9 @@ function flipChainValued(
   return o
 }
 
-// `flipDispatch` as a statement: each arm's call run for its effect, its value dropped, as
-// `tagDispatchVoid` writes a tagged set's.
-function flipDispatchStmt(b: i32[], ix: i32, decided: i32[]): i32 {
-  const c = nodeAt(unwrapParen(ix))
-  if !(c is Call) || fnrepFault() == 5 { return skipIce() }
-  const f0 = flipCallee(b, c.callFn)
-  if ibMiss != "" { return 0 }
-  const f = if tagIdBoxRep(irBOpRep(f0)) { readNonNull(b, f0, c.callFn) } else { f0 }
-  if ibMiss != "" { return 0 }
-  if repPrim(irBOpRep(f)) != "i32" { return skipIce() }
-  const arms = flipRecord(ix, decided)
+// `flipDispatchAt` dropping the value: each arm's call run for its effect, as `tagDispatchVoid`
+// writes a tagged set's.
+function flipDropArms(b: i32[], c: Call, ix: i32, arms: i32[], f: Opnd): i32 {
   const n = arms.length / 2
   // One member is a direct call, in tail form where a direct call would be.
   if n == 1 {
@@ -17580,7 +17620,7 @@ function flipCallee(b: i32[], f: i32): Opnd {
   return tagCallee(b, f)
 }
 
-// One arm of `flipDispatch`: the direct call of unit `fe` at call `c`, at the call's rep.
+// One arm of `flipDispatchAt`: the direct call of unit `fe` at call `c`, at the call's rep.
 function flipArm(b: i32[], c: Call, ix: i32, fe: i32, rep: i32, ty: i32): Opnd {
   const r = directCallAt(b, c, ix, fe)
   if ibMiss != "" { return irBMiss(ibMiss) }
@@ -18253,7 +18293,7 @@ function nullUnitTemp(b: i32[], ix: i32, rep: i32, read: Opnd[]): Opnd {
 // `exprAt` past the pre-path, whose answer for `ix` is `pre`.
 function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
   const fa = flipArmsHere(ix)
-  if fa.length > 0 { return flipDispatch(b, ix, fa) }
+  if fa.length > 0 { return flipDispatchAt(b, ix, fa, FLIP_AT_CALL) }
   // Legacy writes `unreachable` for a value a dead `never` read feeds (`emitExpr`, D16006);
   // the pre-path names it first, and a caller that passes none has ruled it out for `ix`.
   if pre == "pre-path dead never" { return deadNeverTemp(b, ix, -1) }
@@ -22040,7 +22080,10 @@ function stmtNode(b: i32[], ix: i32, sibs: i32[], pos: i32) {
     if arrCopyCallNamed(n, ibFnIx) { return listCopyStmt(b, n, ix) }
     // A call through a class R2a flipped dispatches over its members' units, its value dropped.
     const fa = flipArmsHere(ix)
-    if fa.length > 0 { return flipDispatchStmt(b, ix, fa) }
+    if fa.length > 0 {
+      flipDispatchAt(b, ix, fa, FLIP_DROP)
+      return 0
+    }
     // A call through a tagged function set is legacy's dispatch, its value dropped.
     if callStmtDispatches(ix, ibFnIx) {
       if tagDispatchStmtIsVoid(ix) { return tagDispatchVoid(b, ix) }
