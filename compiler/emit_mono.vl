@@ -27384,41 +27384,58 @@ export function monomorphize(stmts: i32[]) {
     }
     // A callee's own read is the call's, and a declaration's type its signature, not a value
     // the body holds.
-    const callee: {[i32]: boolean} = Map()
+    const callee: boolean[] = __array_new__(P.nodes.length, false)
     let ci = 0
     while ci < P.nodes.length {
       const cc = nodeAt(ci)
-      if cc is Call && cc.callFn >= 0 { callee[cc.callFn] = true }
+      if cc is Call && cc.callFn >= 0 && cc.callFn < callee.length {
+        callee[cc.callFn] = true
+      }
       ci = ci + 1
     }
-    // Per type: whether a value of it can be or hold a function, or is open.
-    const fnTy: {[i32]: boolean} = Map()
+    // Per type: 2 when a value of it can be or hold a function, or is open; 1 when not.
+    const fnTy: i32[] = __array_new__(T.tys.length, 0)
+    // Per module-scope function statement: 2 when it holds no lifted function, so it is the frame
+    // of every node under it; 1 when it holds one.
+    const flatTop: {[i32]: i32} = Map()
     let ni = 0
     while ni < P.nodes.length {
       const cn = nodeAt(ni)
-      const nt = if callee.has(ni) || cn is FuncDecl { -1 } else { nodeTyIxOf(ni) }
-      if nt >= 0 && nt < T.tys.length && !fnTy.has(nt) {
-        fnTy[nt] = tyMayHoldFn(nt) || tyHasTyVar(nt) || tyHoldsHole(nt)
+      const nt = if callee[ni] || cn is FuncDecl { -1 } else { nodeTyIxOf(ni) }
+      let holdsFn = false
+      if nt >= 0 && nt < fnTy.length {
+        if fnTy[nt] == 0 {
+          fnTy[nt] = if tyMayHoldFn(nt) || tyHasTyVar(nt) || tyHoldsHole(nt) { 2 } else { 1 }
+        }
+        holdsFn = fnTy[nt] == 2
       }
       const cd = if cn is Call && cn.callFn >= 0 { identFnDeclOf(cn.callFn) } else { -1 }
       const cfe = if cd >= 0 { fnStmtsPosOf(cd) } else { -1 }
       if (
-        cfe >= 0 && cfe < monoGen.length && feHasClosureParam(cfe)
+        holdsFn
+        || cfe >= 0 && cfe < monoGen.length && feHasClosureParam(cfe)
         || cn is FuncDecl && monoIsGenericDecl(ni)
         || cn is Ident && (lamNames[cn.identName] ?? false)
         || fnTagValueArms(ni).length > 0
         || cn is Call && fnTagCallArms(ni).length > 0
-        || (fnTy[nt] ?? false)
       ) {
         // A lambda a module-scope `const` holds is under no module-scope function statement; a
         // node minted since the write index has no parent there, so every body is walked.
-        const fr = monoTopFrameOf(ni)
         const tp = monoProgTopOf(ni)
-        if tp >= 0 { topReach[tp] = true }
-        else if tp < -1 { reachAll = true }
-        if fr >= 0 { hofReach[fr] = true }
-        else if ni < cwIxCoveredLen() { hofReach[recEnclosingFn(ni)] = true }
-        else { reachAll = true }
+        if tp >= 0 && !flatTop.has(tp) {
+          flatTop[tp] = if monoLiftedDescendants(fnStmtsPosOf(tp)).length == 0 { 2 } else { 1 }
+        }
+        if tp >= 0 && flatTop[tp] == 2 {
+          topReach[tp] = true
+          hofReach[tp] = true
+        } else {
+          const fr = monoTopFrameOf(ni)
+          if tp >= 0 { topReach[tp] = true }
+          else if tp < -1 { reachAll = true }
+          if fr >= 0 { hofReach[fr] = true }
+          else if ni < cwIxCoveredLen() { hofReach[recEnclosingFn(ni)] = true }
+          else { reachAll = true }
+        }
       }
       ni = ni + 1
     }
