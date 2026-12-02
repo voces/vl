@@ -5,8 +5,6 @@ import {
   instHeaderMemberSlot,
   instSlotAtSig,
 } from "./inst_ty"
-import { tyToStr } from "./check_types"
-import { nodePos } from "./fmt_util"
 import { irRecSroa } from "./ir_rec_sroa"
 import { irBce } from "./ir_bce"
 import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
@@ -1286,77 +1284,9 @@ export function irPrebuildReset() {
   preKept = Map()
   startOrd = 0
   preDecl = Map()
-  preShadowRows = Map()
-  headerKept = Map()
-  preSigs = Map()
   rbBefore = Map()
   irFnrepReset()
   return 0
-}
-
-// Each declared instance's IR rows (`irShadowRows`) as its prebuild left them before compaction,
-// by `fnStmts` slot, for INST B0's shadow to compare; filled only under `gInstShadow`.
-let preShadowRows: {[i32]: string[]} = Map()
-
-// The rows INST B0 compares two builds of one instance by: one per IR node (its template source
-// node, rep and type), one per variable (rep and kind), then the body. A copy's node reads as the
-// template node it copies, so the two builds pair by source position and node kind.
-export function irShadowRows(f: IrFn): string[] {
-  const rows: string[] = []
-  let i = 0
-  while i < f.irNodes.length {
-    const at = if i < f.irNodeAt.length { irShadowPos(f.irNodeAt[i]) } else { -1 }
-    const rep = if i < f.irNodeRep.length { f.irNodeRep[i] } else { -1 }
-    const ty = if i < f.irNodeTy.length { f.irNodeTy[i] } else { -1 }
-    const src = if i < f.irNodeAt.length { irShadowSrc(f.irNodeAt[i]) } else { -1 }
-    // Keyed by source position and node kind, so one node more or fewer leaves the rest aligned;
-    // the type's id and the node ride after `~` for the classifier.
-    rows.push(
-      "at "
-        + i32ToStr(at)
-        + " kind "
-        + irAstKind(src)
-        + " ~ rep "
-        + repWhat(rep)
-        + " ty "
-        + (if ty >= 0 { tyToStr(ty) } else { "-" })
-        + " ~ "
-        + i32ToStr(ty)
-        + " ~ "
-        + i32ToStr(if i < f.irNodeAt.length { f.irNodeAt[i] } else { -1 }),
-    )
-    i = i + 1
-  }
-  for v in f.irVars { rows.push("v " + repWhat(v.vRep) + " " + v.vKind) }
-  let body = "body"
-  for x in f.irBody { body = body + " " + i32ToStr(x) }
-  rows.push(body)
-  return rows
-}
-
-// The source position of the template node `ix` copies, which a clone's node and a header's share
-// even where a copy records no `nodeSrc`; -1 for none.
-function irShadowPos(ix: i32): i32 {
-  const x = irShadowSrc(ix)
-  return if x >= 0 && x < P.nodes.length { nodePos(x) } else { -1 }
-}
-
-// The template node `ix` copies through `nodeSrc`, or `ix`.
-function irShadowSrc(ix: i32): i32 {
-  let x = ix
-  const seen: i32[] = []
-  while x >= 0 && !i32ListHas(seen, x) {
-    seen.push(x)
-    const s = nodeSrc[x] ?? -1
-    if s < 0 { return x }
-    x = s
-  }
-  return x
-}
-
-// The rows slot `fnPos`'s prebuild recorded, or null where it declined or the shadow is off.
-export function irShadowRowsOf(fnPos: i32): string[] | null {
-  return preShadowRows[fnPos]
 }
 
 // The instance key of the header being built (INST B0's shadow), else -1: its calls resolve by key.
@@ -1371,10 +1301,10 @@ function headerCallSlot(ix: i32): i32 {
 // Counts one INST B0 shadow row under `key`, beside the IR's census rows.
 export function irShadowNote(key: string) { return count(key) }
 
-// INST's shadow: builds `fnIx` (an instance's header in slot `fnPos`) as the prebuild does, through
-// the verifier, and answers its rows; its claim scope stays open until `irShadowKeep` closes it. A
-// decline answers one row naming it.
-export function irShadowBuild(fnIx: i32, fnPos: i32, key: i32): string[] {
+// Builds header `fnIx` of slot `fnPos` (an instance's, at elaboration key `key`) as the prebuild
+// builds a function, through the verifier, and answers why it declined, or ""; its claim scope stays
+// open until `irHeaderKeep`, `irHeaderAside` or `irHeaderDrop` closes it.
+export function irShadowBuild(fnIx: i32, fnPos: i32, key: i32): string {
   const s = claimScopeBegin()
   const gen = repNodeGen()
   const minted = synthMintCount()
@@ -1395,57 +1325,47 @@ export function irShadowBuild(fnIx: i32, fnPos: i32, key: i32): string[] {
   }
   shadowScope = s
   shadowBuilt = why == ""
-  return if why == "" { irShadowRows(ib) } else { ["declined: " + why] }
-}
-
-// Each slot's built signature under INST's shadow (`unitSig`), which its header's must equal.
-let preSigs: {[i32]: i32[]} = Map()
-
-// Whether the header `irShadowBuild` just built has slot `fnPos`'s built signature: its result rep
-// and each parameter's, the function type its callers are written against.
-export function irShadowSigSame(fnPos: i32): boolean {
-  const w = preSigs[fnPos] ?? []
-  const g = unitSig(ib)
-  if w.length != g.length { return false }
-  let i = 0
-  while i < w.length {
-    if w[i] != g[i] { return false }
-    i = i + 1
-  }
-  return true
+  return why
 }
 
 // The claim scope `irShadowBuild` left open, and whether its build succeeded.
 let shadowScope: ClaimScope | null = null
 let shadowBuilt = false
 
-// Closes the shadow build's scope: where `keep` and it built, its compacted IR is kept aside for the
-// lowered-bytes compare (B3-2a); else it falls back, keeping nothing. Answers whether it kept.
-export function irShadowKeep(fnPos: i32, keep: boolean): boolean {
+// Closes the header build's scope for INST's shadow: where it built, its compacted IR, which the
+// slot does not take (the shadow lowers it beside the clone's); else null, keeping nothing.
+export function irHeaderAside(fnPos: i32): IrFn | null {
   const s = shadowScope
   shadowScope = null
-  const k = keep && shadowBuilt
+  const k = shadowBuilt
   if k {
     irCompact(ib)
     if !irIsLeaf(fnPos) && gIrGraph != 1 { irCompactNonLeaf(ib) }
-    headerKept[fnPos] = ib
   }
   if s != null { claimScopeEnd(s, k) }
-  return k
+  return if k { ib } else { null }
 }
 
-// Each slot's header IR `irShadowKeep` kept aside (B3-2a).
-let headerKept: {[i32]: IrFn} = Map()
-
-// Hands slot `fnPos`'s header IR to its next claim, as a prebuild hands its own IR; answers false
-// where none is kept.
-export function irHeaderKeptUse(fnPos: i32): boolean {
-  const h = headerKept[fnPos]
-  if h == null { return false }
-  preKept[fnPos] = h
-  headerKept.delete(fnPos)
-  return true
+// Closes the header build's scope as a fallback, keeping nothing it built or interned.
+export function irHeaderDrop() {
+  const s = shadowScope
+  shadowScope = null
+  if s != null { claimScopeEnd(s, false) }
+  return 0
 }
+
+// Gives slot `fnPos`'s next claim IR `f` to lower, as a prebuild gives it its own.
+export function irKeptPut(fnPos: i32, f: IrFn) {
+  preKept[fnPos] = f
+  return 0
+}
+
+// Slot `fnPos`'s built signature: its result rep, then each parameter's.
+export function irUnitSig(f: IrFn): i32[] { return unitSig(f) }
+
+// Called after a prebuild keeps a unit while INST's shadow is armed; the shadow entry installs it.
+export let instPrebuiltHook: (fnPos: i32) => i32 = prebuiltNone
+function prebuiltNone(_fnPos: i32): i32 { return 0 }
 
 // Builds function `fnIx` (slot `fnPos`) in the frame `fnFrameLayout` laid out, runs its passes and
 // the verifier, and keeps the compacted IR its claim lowers; answers whether it kept it. A unit that
@@ -1470,10 +1390,7 @@ export function irPrebuildFn(fnIx: i32, fnPos: i32): boolean {
     ok = ice == ""
   }
   if ok {
-    if gInstShadow != 0 {
-      preShadowRows[fnPos] = irShadowRows(ib)
-      preSigs[fnPos] = unitSig(ib)
-    }
+    if gInstShadow != 0 { instPrebuiltHook(fnPos) }
     keepBuilt(fnPos)
   } else {
     if ice == "" { ice = flipIceText(built, "this function") }

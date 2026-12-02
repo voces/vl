@@ -1,5 +1,5 @@
 // The shadow compiler's entry (compiler/entry_shadow.vl, D18226) re-exports every name of
-// compiler/entry.vl, the host's ABI, and takes `setFnrepShadow` from fnrep_shadow.vl instead.
+// compiler/entry.vl, the host's ABI, and takes each shadow's setter (`OVERRIDES`) from its module.
 // An export added to entry.vl and not here would build a shadow compiler the host cannot load, and
 // only the FNREP-surface gate row builds it. No assertion library, per CLAUDE.md.
 
@@ -15,7 +15,13 @@ function exportsOf(path: string): Map<string, string> {
   return out;
 }
 
-Deno.test("entry_shadow.vl re-exports entry.vl's ABI, with setFnrepShadow from fnrep_shadow", () => {
+// The names the shadow entry takes from a shadow module rather than from entry.vl.
+const OVERRIDES = new Map([
+  ["setFnrepShadow", "./fnrep_shadow"],
+  ["setInstShadow", "./inst_shadow"],
+]);
+
+Deno.test("entry_shadow.vl re-exports entry.vl's ABI, with each shadow's setter from its module", () => {
   const entry = exportsOf("compiler/entry.vl");
   const shadow = exportsOf("compiler/entry_shadow.vl");
   if (entry.size < 100) {
@@ -33,7 +39,7 @@ Deno.test("entry_shadow.vl re-exports entry.vl's ABI, with setFnrepShadow from f
     );
   }
   for (const [n, from] of shadow) {
-    const want = n === "setFnrepShadow" ? "./fnrep_shadow" : "./entry";
+    const want = OVERRIDES.get(n) ?? "./entry";
     if (from !== want) {
       throw new Error(`entry_shadow.vl: ${n} want from ${want}, got ${from}`);
     }

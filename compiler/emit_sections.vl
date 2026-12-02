@@ -171,8 +171,6 @@ import {
   tyIsLitUnionOrLit,
   tyLitMemberTexts,
   tyMayHoldFn,
-  tyMemberWithin,
-  tySame,
 } from "./check_types"
 import { tyHasTyVar } from "./tyquery"
 import {
@@ -290,7 +288,7 @@ import {
   nodeChildrenPush,
   nodeToks,
 } from "./ast"
-import { bignumReset, parseI32 } from "./emit_bignum"
+import { bignumReset } from "./emit_bignum"
 import {
   srcmapFileOfTok,
   srcmapLoadOrder,
@@ -987,23 +985,14 @@ import {
   userGlobalIdx,
   wasmEmitStateReset,
 } from "./wasmEmit"
-import {
-  i32ListHas,
-  strListHas,
-  strListSameMembers,
-  ulebWidth,
-} from "./listutil"
+import { i32ListHas, strListHas, ulebWidth } from "./listutil"
 import { memoCompileReset, memoPassAdvance } from "./memo"
 import { MAP_KEY_I64, MAP_KEY_STR } from "./check_ty_rep"
 import { daTopAssignedAt } from "./check_definite"
 import {
-  INST_OPEN_FLOW,
-  INST_OPEN_HOLE,
   instHeaderEnter,
   instHeaderLeave,
   instShadowReaders,
-  instTyBuiltKind,
-  instTyWhy,
   tyAtInstall,
 } from "./inst_ty"
 import { elabKeyAt, elabKeyAtPos } from "./emit_elab"
@@ -1011,12 +1000,8 @@ import {
   claimScopeBegin,
   claimScopeEnd,
   irHeaderKeep,
-  irHeaderKeptUse,
   irShadowBuild,
-  irShadowKeep,
   irShadowNote,
-  irShadowRowsOf,
-  irShadowSigSame,
 } from "./ir_build"
 import { instTemplateNote, instTemplateOf } from "./symbols"
 import { mkFunc } from "./ast"
@@ -1342,7 +1327,7 @@ function envCacheOpen(fnPos: i32) {
 // A function's local registry as its prebuild leaves it (`collectLocals`, then its build), an empty
 // map held as null, the declared-locals count and predictions its frame layout made before the
 // build, and, for a unit the prebuild kept, the lazy frame its build left.
-type LocalFrame = {
+export type LocalFrame = {
   lfNLocals: i32,
   lfFold: i32,
   lfUnionSink: boolean,
@@ -1362,7 +1347,7 @@ type LocalFrame = {
 
 let preFrames: {[i32]: LocalFrame} = Map()
 
-function localFrameTake(
+export function localFrameTake(
   nLocals: i32,
   kept: boolean,
   pr: FramePreds,
@@ -1420,7 +1405,7 @@ function fnFrameCursor(fnIx: i32, fnPos: i32) {
 
 // The first entry of the frame of the `FuncDecl` at `fnIx`: its literals minted, its parameters
 // validated and its locals collected. Answers the declared-locals count, or -1 when one does not lay out.
-function fnFrameFirst(fnIx: i32, fnPos: i32): i32 {
+export function fnFrameFirst(fnIx: i32, fnPos: i32): i32 {
   emitCurFnIx = fnIx
   emitCurFnPos = fnPos
   arrLitMintTrees([fnIx], true)
@@ -1433,7 +1418,7 @@ function fnFrameFirst(fnIx: i32, fnPos: i32): i32 {
 // and the two union-box sinks.
 type FramePreds = { fpFold: i32, fpUnionSink: boolean, fpUnionLetSink: boolean }
 
-function framePredsNow(): FramePreds {
+export function framePredsNow(): FramePreds {
   const pr: FramePreds = {
     fpFold: fnMemAddrFoldCount,
     fpUnionSink: fnUses.unionSink,
@@ -1444,7 +1429,7 @@ function framePredsNow(): FramePreds {
 
 // Lays out the scratch frames of the `FuncDecl` `fn` at `fnIx` after its `nLocals` declared
 // locals, as its build and its lowering both see them, from predictions `pr`, or made now.
-function fnFrameLayout(
+export function fnFrameLayout(
   fn: FuncDecl,
   fnIx: i32,
   fnPos: i32,
@@ -1496,7 +1481,11 @@ function fnFrameLayout(
 // Opens the frame of slot `fnPos` (`fnIx`) for its lowering: the registry its prebuild left
 // (`lf`), else one collected now. Answers its local count, or -1. Each frame builder lays it out
 // itself (`fnFrameLayout`), so the audit reads its register clears as the builder's.
-function slotFrameOpen(lf: LocalFrame | null, fnIx: i32, fnPos: i32): i32 {
+export function slotFrameOpen(
+  lf: LocalFrame | null,
+  fnIx: i32,
+  fnPos: i32,
+): i32 {
   if lf == null { return fnFrameFirst(fnIx, fnPos) }
   preFrames.delete(fnPos)
   fnFrameCursor(fnIx, fnPos)
@@ -1505,7 +1494,7 @@ function slotFrameOpen(lf: LocalFrame | null, fnIx: i32, fnPos: i32): i32 {
 }
 
 // The predictions a prebuilt registry carries into the layout, or null for one collected now.
-function framePredsOf(lf: LocalFrame | null): FramePreds | null {
+export function framePredsOf(lf: LocalFrame | null): FramePreds | null {
   if lf == null { return null }
   return {
     fpFold: lf.lfFold,
@@ -7933,6 +7922,13 @@ function prebuildFns(n: i32) {
   irPrebuildReset()
   preFrames = Map()
   instHeaderReset()
+  if gInstShadow != 0 { instShadowResetHook() }
+  if gInstShadowAsked != 0 && gInstShadow == 0 {
+    emitSoftFail = false
+    emitFail(
+      "$VL_INST_SHADOW needs the shadow compiler: vl build compiler/entry_shadow.vl",
+    )
+  }
   instSlotTable(n)
   instShadowTables(n)
   let ci = 0
@@ -7958,7 +7954,7 @@ function prebuildSlot(fnIx: i32, ci: i32) {
   const pr = framePredsNow()
   preFrames[ci] = localFrameTake(nLocals, irPrebuildFn(fnIx, ci), pr)
   fbEndFunc()
-  if gInstShadow != 0 { instShadowSlot(fnIx, ci) }
+  if gInstShadow != 0 { instShadowSlotHook(fnIx, ci) }
   return 0
 }
 
@@ -8101,7 +8097,7 @@ function instHeaderSwitch(fnIx: i32, ci: i32): boolean {
   let kept = false
   if n >= 0 && h is FuncDecl {
     fnFrameLayout(h, hdr, ci, n, null)
-    const rows = irShadowBuild(hdr, ci, key)
+    const built = irShadowBuild(hdr, ci, key)
     kept = irHeaderKeep(ci)
     const fr = localFrameTake(n, kept, framePredsNow())
     fbEndFunc()
@@ -8111,7 +8107,7 @@ function instHeaderSwitch(fnIx: i32, ci: i32): boolean {
       irShadowNote("inst hole switched")
       irShadowNote("inst hole switched in " + inst.fnName)
     } else {
-      why = if rows.length > 0 { rows[0] } else { "declined" }
+      why = "declined: " + built
     }
   }
   instHeaderClose(ci, fnIx)
@@ -8125,92 +8121,8 @@ function instHeaderSwitch(fnIx: i32, ci: i32): boolean {
 // Each slot built from its header (B3-2): the header, its elaboration key and the template body.
 let instSwitched: {[i32]: i32[]} = Map()
 
-// The header switch's per-slot tables, keyed by slot; emptied per compile and per prebuild.
-function instHeaderReset() {
-  instHeaderCmp = Map()
-  instHeaderFrame = Map()
-  instHeaderFam = Map()
-  instSwitched = Map()
-}
-
-// INST's shadow: slot `ci`'s instance `fnIx` built again from a header sharing its template's body,
-// under `instTyIn`, and compared with its own build's rows: a declared generic's under bit 1, a hole
-// function's under bit 2. A hole header that builds the same has its lowering compared with the
-// clone's (`instBytesCompare`); every other hole slot is a fallback row.
-function instShadowSlot(fnIx: i32, ci: i32) {
-  const tpl = instTemplateOf(fnIx)
-  const t = if tpl >= 0 { nodeAt(tpl) } else { null }
-  const inst = nodeAt(fnIx)
-  if !(t is FuncDecl) || !(inst is FuncDecl) { return 0 }
-  const hole = t.fnTyParams.length == 0
-  if (gInstShadow & (if hole { 2 } else { 1 })) == 0 { return 0 }
-  const pfx = if hole { "inst hole shadow" } else { "inst shadow" }
-  const noTp: string[] = []
-  const hdr = mkFunc(inst.fnName, noTp, t.fnParams, inst.fnRet, t.fnBody, t.pos)
-  instTemplateNote(hdr, tpl)
-  const cloneKey = elabKeyAt(fnIx)
-  instHeaderOpen(ci, hdr, cloneKey, t.fnBody)
-  if elabKeyAt(hdr) != cloneKey { irShadowNote(pfx + " header key differs") }
-  // The header's frame entry refuses softly, in a claim scope: its refusal is the shadow's row.
-  const fs = claimScopeBegin()
-  const n = fnFrameFirst(hdr, ci)
-  const frameWhy = "declined: frame " + claimScopeEnd(fs, false)
-  const h = if hdr >= 0 && hdr < P.nodes.length { nodeAt(hdr) } else { null }
-  let v = ""
-  if n >= 0 && h is FuncDecl {
-    fnFrameLayout(h, hdr, ci, n, null)
-    const got = irShadowBuild(hdr, ci, cloneKey)
-    v = instShadowCompare(
-      pfx,
-      inst.fnName,
-      irShadowRowsOf(ci),
-      got,
-      cloneKey,
-      tpl,
-    )
-    // The header's function type must be the clone's: its callers are written against it.
-    if v == "same" && !irShadowSigSame(ci) {
-      v = "sig differs"
-      irShadowNote(pfx + " sig differs")
-      irShadowNote(pfx + " sig differs in " + inst.fnName)
-    }
-    // Under the hole shadow a header that builds the same is kept aside, and lowered beside the
-    // clone at emission (B3-2a): its bytes, not its rows, decide whether it can stand for the clone.
-    const keep = hole && v == "same" && (gInstShadow & 2) != 0
-    const fr = localFrameTake(n, keep, framePredsNow())
-    if irShadowKeep(ci, keep) {
-      instHeaderFrame[ci] = fr
-      instHeaderCmp[ci] = [hdr, cloneKey, t.fnBody, ci]
-      instHeaderFam[ci] = instFamily(t, cloneKey)
-    }
-    fbEndFunc()
-  } else {
-    const got: string[] = [frameWhy]
-    v = instShadowCompare(
-      pfx,
-      inst.fnName,
-      irShadowRowsOf(ci),
-      got,
-      cloneKey,
-      tpl,
-    )
-  }
-  instHeaderClose(ci, fnIx)
-  if hole && v != "same" {
-    irShadowNote("inst hole family " + instFamily(t, cloneKey) + " rows " + v)
-    irShadowNote("inst hole fallback: " + v)
-    irShadowNote("inst hole fallback in " + inst.fnName + ": " + v)
-    irShadowNote(
-      "inst hole family "
-        + instFamily(t, cloneKey)
-        + " fallback in "
-        + inst.fnName
-        + ": "
-        + v,
-    )
-  }
-  return 0
-}
+// The header switch's per-slot table, keyed by slot; emptied per compile and per prebuild.
+function instHeaderReset() { instSwitched = Map() }
 
 // B3-2's static family of the hole instance at elaboration key `key` of template `t`: whether no type
 // the key binds and no parameter or node of the template's body can hold a function, a call's own
@@ -8281,20 +8193,14 @@ function instTyOpen(t: i32): boolean {
 
 // The family B3-2 routes hole instance `key` of template `t` by: `fnvalued`, `fnfree` (members on an
 // open receiver) or `closed` (neither).
-function instFamily(t: FuncDecl, key: i32): string {
+export function instFamily(t: FuncDecl, key: i32): string {
   if !instFnFree(t, key) { return "fnvalued" }
   return if instClosedMembers(t) { "closed" } else { "fnfree" }
 }
 
-// Each hole slot whose header built the same under the shadow: the header, its elaboration key and
-// the template body, and the header's frame, for the lowered-bytes compare (B3-2a).
-let instHeaderCmp: {[i32]: i32[]} = Map()
-let instHeaderFrame: {[i32]: LocalFrame} = Map()
-let instHeaderFam: {[i32]: string} = Map()
-
 // Puts header `hdr` (elaboration key `key`, body `body`) in slot `ci` with INST's readers, its
 // lambda copies and its call keys, as it is built and as it is lowered.
-function instHeaderOpen(ci: i32, hdr: i32, key: i32, body: i32) {
+export function instHeaderOpen(ci: i32, hdr: i32, key: i32, body: i32) {
   fnStmts[ci] = hdr
   fnPosIndexDrop()
   instShadowReaders(true)
@@ -8311,7 +8217,7 @@ function instHeaderOpen(ci: i32, hdr: i32, key: i32, body: i32) {
 }
 
 // Puts the clone `fnIx` back in slot `ci` and the program's readers back.
-function instHeaderClose(ci: i32, fnIx: i32) {
+export function instHeaderClose(ci: i32, fnIx: i32) {
   instShadowReaders(false)
   fnPosHeaderOn = false
   instHeaderLeave()
@@ -8322,7 +8228,7 @@ function instHeaderClose(ci: i32, fnIx: i32) {
 }
 
 // `emitFuncCode` for slot `ci`: in its header's context where the header is its IR (B3-2); under
-// the hole shadow, its header's lowering compared with it.
+// INST's shadow, its header's lowering compared with it (`instBytesHook`).
 function emitSlotCode(out: u8[], ci: i32): i32 {
   const sw = instSwitched.get(ci) ?? []
   if sw.length == 3 {
@@ -8334,245 +8240,27 @@ function emitSlotCode(out: u8[], ci: i32): i32 {
   }
   const at = out.length
   const r = emitFuncCode(out, fnStmts[ci], ci)
-  const hc = instHeaderCmp.get(ci) ?? []
-  if r >= 0 && hc.length == 4 { instBytesCompare(out, at, ci, hc) }
+  if r >= 0 && gInstShadow != 0 { instBytesHook(out, at, ci) }
   return r
 }
 
-// B3-2a: lowers slot `ci`'s header IR (`hc`: header, key, body) in the header's context, the IR
-// claim alone, and notes whether its bytes equal the clone's entry, `out` from `at`.
-function instBytesCompare(out: u8[], at: i32, ci: i32, hc: i32[]) {
-  const fnIx = fnStmts[ci]
-  const c = nodeAt(fnIx)
-  const name = if c is FuncDecl { c.fnName } else { "" }
-  const fr = instHeaderFrame.get(ci)
-  const h = nodeAt(hc[0])
-  if fr == null || !(h is FuncDecl) || !irHeaderKeptUse(ci) { return 0 }
-  preFrames[ci] = fr
-  instHeaderOpen(ci, hc[0], hc[1], hc[2])
-  const scratch: u8[] = []
-  const nLocals = slotFrameOpen(fr, hc[0], ci)
-  let ok = nLocals >= 0
-  if ok {
-    fnFrameLayout(h, hc[0], ci, nLocals, framePredsOf(fr))
-    const rows = fr.lfRows
-    if rows != null { fbLazyRowsPut(rows) }
-  }
-  if ok { ok = irClaimFn(hc[0], ci, scratch) }
-  fbEndFunc()
-  instHeaderClose(ci, fnIx)
-  let same = ok && scratch.length == out.length - at
-  let i = 0
-  while same && i < scratch.length {
-    if scratch[i] != out[at + i] { same = false }
-    i = i + 1
-  }
-  const v = if !ok { "header lowering declined" } else if same { "same" } else { "differ" }
-  irShadowNote("inst hole bytes " + v)
-  const fam = instHeaderFam.get(ci) ?? ""
-  irShadowNote("inst hole family " + fam + " bytes " + v)
-  if !same {
-    irShadowNote("inst hole bytes " + v + " in " + name)
-    irShadowNote("inst hole family " + fam + " bytes " + v + " in " + name)
-  }
+// The bits `$VL_INST_SHADOW` asked for; the default seed carries no shadow, so a build that asks
+// fails naming the shadow entry, whose own `setInstShadow` arms the bits (`inst_shadow.vl`).
+let gInstShadowAsked = 0
+export function setInstShadow(k: i32) {
+  gInstShadowAsked = if k >= 1 && k <= 3 { k } else { 0 }
   return 0
 }
 
-// One shadow row for a slot: same, both declined, one side declined, or the first row that differs.
-function instShadowCompare(
-  pfx: string,
-  name: string,
-  want: string[] | null,
-  got: string[],
-  key: i32,
-  tpl: i32,
-): string {
-  const gotDecl = got.length == 1
-    && got[0].length >= 8
-    && got[0].slice(0, 8) == "declined"
-  if want == null {
-    irShadowNote(
-      if gotDecl { pfx + " both declined" } else { pfx + " clone declined, header built" },
-    )
-    return if gotDecl { "both declined" } else { "clone declined" }
-  }
-  if gotDecl {
-    irShadowNote(pfx + " header " + got[0])
-    irShadowNote(pfx + " header declined in " + name + ": " + got[0])
-    return "header declined"
-  }
-  // Node rows pair by source position and node kind; the body row names node indices, so only
-  // the variable rows and the paired node rows are compared.
-  const wk = instShadowByKey(want)
-  const gk = instShadowByKey(got)
-  let flow = false
-  let hole = false
-  let wider = false
-  let repOnly = false
-  let untyped = false
-  let structure = ""
-  for k in wk.keys {
-    // Rows equal on both sides cancel; what is left pairs in order as a type difference, and an
-    // unpaired leftover is a node one build has and the other does not.
-    const ws = instShadowUnmatched(wk.rows.get(k) ?? [], gk.rows.get(k) ?? [])
-    const gs = instShadowUnmatched(gk.rows.get(k) ?? [], wk.rows.get(k) ?? [])
-    let i = 0
-    while i < ws.length && i < gs.length {
-      const w = ws[i]
-      const g = gs[i]
-      const ast = instShadowField(g, 3)
-      const wt = instShadowField(w, 2)
-      const gt = instShadowField(g, 2)
-      // The header's own type names the binders it leaves open; a closed one defers to the node.
-      const open = instTyBuiltKind(gt, ast, key, tpl)
-      const sameRep = instShadowRep(w) == instShadowRep(g)
-      if open == INST_OPEN_FLOW {
-        flow = true
-      } else if open == INST_OPEN_HOLE {
-        hole = true
-      } else if (
-        wt >= 0 && gt >= 0 && tySame(wt, gt)
-        || !sameRep && (wt < 0 || gt < 0)
-      ) {
-        // The types agree, or one build carries no value here: only the representation differs.
-        if !sameRep { repOnly = true }
-      } else if sameRep && wt < 0 {
-        untyped = true
-      } else if instShadowWider(gt, wt) {
-        wider = true
-      } else {
-        irShadowNote(pfx + " differs (type)")
-        const why = if ast >= 0 { " [" + instTyWhy(ast, key) + "]" } else { "" }
-        irShadowNote(
-          pfx
-            + " differs (type) in "
-            + name
-            + ": "
-            + k
-            + ": clone "
-            + instShadowPayload(w)
-            + " | header "
-            + instShadowPayload(g)
-            + why,
-        )
-        return "differs (type)"
-      }
-      i = i + 1
-    }
-    if structure == "" && ws.length != gs.length {
-      structure = k
-        + (if ws.length > gs.length { ": only in the clone" } else { ": only in the header" })
-    }
-  }
-  for k in gk.keys {
-    if structure == "" && !wk.rows.has(k) {
-      structure = k + ": only in the header"
-    }
-  }
-  if structure != "" {
-    irShadowNote(pfx + " differs (structure)")
-    irShadowNote(pfx + " differs (structure) in " + name + ": " + structure)
-    return "differs (structure)"
-  }
-  if !strListSameMembers(instShadowVars(want), instShadowVars(got)) {
-    irShadowNote(pfx + " differs (structure)")
-    irShadowNote(pfx + " differs (structure) in " + name + ": variables")
-    return "differs (variables)"
-  }
-  const v = if hole { "I3 (hole binder)" } else if flow { "flow-instanced (unverified)" } else if untyped { "clone untyped" } else if repOnly { "rep-only" } else if wider { "template-wider (consistent)" } else { "same" }
-  irShadowNote(pfx + " " + v)
-  return v
-}
+// INST's shadow hooks, which the shadow entry's `setInstShadow` installs (`inst_shadow.vl`): a
+// slot's shadow build after its prebuild, its lowering compare after its claim, and a reset.
+export let instShadowSlotHook: (fnIx: i32, ci: i32) => i32 = shadowSlotNone
+export let instBytesHook: (out: u8[], at: i32, ci: i32) => i32 = shadowBytesNone
+export let instShadowResetHook: () => i32 = shadowResetNone
+function shadowSlotNone(_fnIx: i32, _ci: i32): i32 { return 0 }
+function shadowBytesNone(_out: u8[], _at: i32, _ci: i32): i32 { return 0 }
+function shadowResetNone(): i32 { return 0 }
 
-// Whether the header's type `wide` holds the clone's `t` as a member (`N | null` beside `N`, D2754).
-function instShadowWider(wide: i32, t: i32): boolean {
-  return wide >= 0 && t >= 0 && !tySame(wide, t) && tyMemberWithin(t, wide)
-}
-
-// A shadow's node rows grouped by their `at P kind K` key, in first-seen order.
-type InstShadowRows = { keys: string[], rows: {[string]: string[]} }
-
-function instShadowByKey(rows: string[]): InstShadowRows {
-  const out: InstShadowRows = { keys: [], rows: Map() }
-  for r in rows {
-    if r.length > 3 && r.slice(0, 3) == "at " {
-      const k = instShadowKey(r)
-      const xs = out.rows.get(k) ?? []
-      if xs.length == 0 { out.keys.push(k) }
-      xs.push(r)
-      out.rows.set(k, xs)
-    }
-  }
-  return out
-}
-
-// Row `r`'s `~`-separated parts: 0 the key, 1 the rep and type, 2 the type's id, 3 the node.
-function instShadowPart(r: string, at: i32): string {
-  let part = 0
-  let start = 0
-  let i = 0
-  while i + 3 <= r.length {
-    if r.slice(i, i + 3) == " ~ " {
-      if part == at { return r.slice(start, i) }
-      part = part + 1
-      start = i + 3
-      i = i + 3
-    } else {
-      i = i + 1
-    }
-  }
-  return if part == at { r.slice(start, r.length) } else { "" }
-}
-
-function instShadowKey(r: string): string { return instShadowPart(r, 0) }
-
-function instShadowPayload(r: string): string { return instShadowPart(r, 1) }
-
-// The rep a row's payload (`rep R ty T`) names.
-function instShadowRep(r: string): string {
-  const p = instShadowPayload(r)
-  let i = 0
-  while i + 4 <= p.length {
-    if p.slice(i, i + 4) == " ty " { return p.slice(0, i) }
-    i = i + 1
-  }
-  return p
-}
-
-// Part `at` of row `r` read as a number; -1 for none.
-function instShadowField(r: string, at: i32): i32 {
-  const t = instShadowPart(r, at)
-  return if t == "" || t.slice(0, 1) == "-" { -1 } else { parseI32(t) }
-}
-
-// The rows of `xs` left once each is matched against an equal row of `ys`, each used once.
-function instShadowUnmatched(xs: string[], ys: string[]): string[] {
-  const used: boolean[] = []
-  for y in ys { used.push(false) }
-  const out: string[] = []
-  for x in xs {
-    let hit = false
-    let j = 0
-    while !hit && j < ys.length {
-      if !used[j] && instShadowPayload(ys[j]) == instShadowPayload(x) {
-        used[j] = true
-        hit = true
-      }
-      j = j + 1
-    }
-    if !hit { out.push(x) }
-  }
-  return out
-}
-
-// The variable rows of a shadow, which name no node index.
-function instShadowVars(rows: string[]): string[] {
-  const vs: string[] = []
-  for r in rows {
-    if r.length > 2 && r.slice(0, 2) == "v " { vs.push(r) }
-  }
-  return vs
-}
 // The code section's payload: one size-prefixed body per function, in index order, then (if
 // any) the synthetic start function's body, the `__log__` decoder's, and the helper bodies last
 // (in helper-index order). Separate from the framing below because the element section is
