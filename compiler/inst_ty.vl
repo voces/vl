@@ -7,6 +7,7 @@ import {
   nodeTyInstKeyFn,
   nodeTyInstReadFn,
   nodeTyIsReadFn,
+  tyCarrySrcOf,
 } from "./check_node_tys"
 import {
   ekDecl,
@@ -31,6 +32,7 @@ import { optCallRetAtKey } from "./check_call_resolve"
 import { fnParent, fnStmts } from "./emit_state"
 import { instReadFn, instReadOn, instSlotOfKey } from "./inst_src"
 import { calleeCallOf } from "./check_cstr_rows"
+import { optGuardParts } from "./emit_base"
 import {
   ArrayLit,
   FuncDecl,
@@ -42,7 +44,7 @@ import {
   nodeChildren,
 } from "./ast"
 import { elabTyClosed } from "./check_elab_cap"
-import { tyHasTyVar } from "./tyquery"
+import { tyExcludesNull, tyHasTyVar } from "./tyquery"
 import {
   T,
   TyArray,
@@ -105,6 +107,14 @@ function tyAtDeclaredInst(inst: i32): boolean {
   if d < 0 || d >= P.nodes.length { return false }
   const f = nodeAt(d)
   return f is FuncDecl && f.fnTyParams.length > 0
+}
+
+// Whether `inst` is an instance of a function declaration: a declared generic's, or a hole
+// function's the elaboration keyed by its arguments.
+function tyAtFnInst(inst: i32): boolean {
+  if inst < 0 || inst >= ekDecl.length { return false }
+  const d = ekDecl[inst]
+  return d >= 0 && d < P.nodes.length && nodeAt(d) is FuncDecl
 }
 
 // Makes frame reads answer through `tyAtIn` under the frame's instance, once the elaboration has
@@ -195,7 +205,27 @@ function tyAtElabRec(ix: i32, inst: i32): i32 {
 // declared instance, the elaboration's closed record, else its derivation; a node neither closes
 // keeps the frame's read.
 export function instTyIn(ix: i32, inst: i32, fx: i32): i32 {
-  if !tyAtDeclaredInst(inst) { return nodeTyFrameRead(ix, fx) }
+  if !tyAtFnInst(inst) { return nodeTyFrameRead(ix, fx) }
+  if !tyAtDeclaredInst(inst) {
+    // A hole function's frame read closed is the checker's own re-check at this instance.
+    const fr = nodeTyFrameRead(ix, fx)
+    if fr >= 0 && !tyHasTyVar(fr) && !tyHasHole(fr) { return fr }
+    const g = instOptGuardCall(ix, inst, fx)
+    if g >= 0 { return instTyIn(g, inst, fx) }
+    const e = tyAtElab(ix, inst)
+    const s = if e >= 0 { e } else { tyAtSubst(ix, inst) }
+    if s >= 0 { return s }
+    // A node minted after check at the type of the checked node it copies reads as that node.
+    const cs = tyCarrySrcOf(ix)
+    if (
+      cs >= 0
+      && cs != ix
+      && nodeTyFrameRead(cs, -1) == nodeTyFrameRead(ix, -1)
+    ) {
+      return instTyIn(cs, inst, fx)
+    }
+    return fr
+  }
   const held = instTyRetypedOpen(ix, inst)
   if held >= 0 { return held }
   const bound = instTyParamBinding(ix, inst)
@@ -203,6 +233,20 @@ export function instTyIn(ix: i32, inst: i32, fx: i32): i32 {
   const e = tyAtElab(ix, inst)
   const s = if e >= 0 { e } else { tyAtSubst(ix, inst) }
   return if s >= 0 { s } else { nodeTyFrameRead(ix, fx) }
+}
+
+// The call a `?.` call's guard holds (`optGuardParts`) where hole instance `inst` types the guard's
+// receiver with no `null`: the guard is its call alone there, as the builder lowers it; -1 else.
+function instOptGuardCall(ix: i32, inst: i32, fx: i32): i32 {
+  const parts = optGuardParts(ix)
+  if parts == null { return -1 }
+  if parts[0] >= 0 {
+    const rt = instTyIn(parts[0], inst, fx)
+    if rt < 0 || tyHasTyVar(rt) || tyHasHole(rt) || !tyExcludesNull(rt) {
+      return -1
+    }
+  }
+  return parts[1]
 }
 
 // An annotation naming instance `inst`'s own type parameter (by binder) is that parameter's binding
