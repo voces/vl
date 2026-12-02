@@ -491,3 +491,25 @@ binder, and the step that retires mono's substitution closes D18120 and D18121 t
 
 **FNREP's held-keyed hold (measured 2026-12-02).** Held-keyed is first-match masking: no INST
 reader is needed so far. Re-test when R2b-1 lands.
+
+## 11. I2's production switch and the shadow's remaining differs (2026-12-02)
+
+**What switched (#11497).** A declared instance builds from its header in production when it holds
+no function value (`instFnFree`) and mono copied its clone without a rewrite (`instCloneShape`:
+same node kinds, operators, child counts and annotation spellings). Over the 10,460 `tests/cases`
+programs: 5,205 declared slots switched, 608 kept their clone for a mono rewrite, and 72 fell back
+on a header decline. The production A/B against master showed 0 build or output changes.
+
+**The declared shadow's remaining differs, with owners.** The shadow (`VL_INST_SHADOW=1`, the tooling
+entry) over the 2,384 programs with a declared generic: 7,132 same, 395 header declines, 391
+structure differs, 5 sig differs, 4 type differs, 12 flow-instanced, 3 I3, 2 both declined.
+
+| group | slots | built from in production | owner |
+| --- | --: | --- | --- |
+| a function value in the body (`kind function`, closure and record-of-function types) | 75 | clone (`instFnFree`) | INST fnvalued; a function value's own type is FNREP R2 (class 3) |
+| mono rewrites: variable sets, reads, minted indexes, members, calls, `if`, `==`, arrays | 304 | clone (`instCloneShape`) | INST: §3's rewrites move into the builder, one family per PR |
+| a block only in the header | 10 | clone | INST, with the rewrite it sits under |
+| switched slots whose rows differ (5 sig, 4 read, 2 call, 1 `is`) | 12 | header | INST; behaviour identical in the A/B, compared again when each rewrite moves |
+
+A group's count is a count of shadow rows (the first difference per slot), not an ablation.
+Header declines are the 72 production fallbacks' population.
