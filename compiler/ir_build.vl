@@ -1284,6 +1284,7 @@ export function irPrebuildReset() {
   preDecl = Map()
   preShadowRows = Map()
   headerKept = Map()
+  preSigs = Map()
   rbBefore = Map()
   irFnrepReset()
   return 0
@@ -1393,6 +1394,23 @@ export function irShadowBuild(fnIx: i32, fnPos: i32, key: i32): string[] {
   return if why == "" { irShadowRows(ib) } else { ["declined: " + why] }
 }
 
+// Each slot's built signature under INST's shadow (`unitSig`), which its header's must equal.
+let preSigs: {[i32]: i32[]} = Map()
+
+// Whether the header `irShadowBuild` just built has slot `fnPos`'s built signature: its result rep
+// and each parameter's, the function type its callers are written against.
+export function irShadowSigSame(fnPos: i32): boolean {
+  const w = preSigs[fnPos] ?? []
+  const g = unitSig(ib)
+  if w.length != g.length { return false }
+  let i = 0
+  while i < w.length {
+    if w[i] != g[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
 // The claim scope `irShadowBuild` left open, and whether its build succeeded.
 let shadowScope: ClaimScope | null = null
 let shadowBuilt = false
@@ -1448,14 +1466,11 @@ export function irPrebuildFn(fnIx: i32, fnPos: i32): boolean {
     ok = ice == ""
   }
   if ok {
-    if gInstShadow != 0 { preShadowRows[fnPos] = irShadowRows(ib) }
-    // The shadow reads the unit's node reps, which compaction drops on a non-leaf.
-    if fnrepWalkOn() { irFnrepUnit(fnPos, ib, ibDeclVar) }
-    irLeafNote(fnPos, ib)
-    if rebuildOn { rbNoteSigs(fnPos, ib) }
-    irCompact(ib)
-    if !irIsLeaf(fnPos) && gIrGraph != 1 { irCompactNonLeaf(ib) }
-    preKept[fnPos] = ib
+    if gInstShadow != 0 {
+      preShadowRows[fnPos] = irShadowRows(ib)
+      preSigs[fnPos] = unitSig(ib)
+    }
+    keepBuilt(fnPos)
   } else {
     if ice == "" { ice = flipIceText(built, "this function") }
     irFnrepDeclined(fnPos)
@@ -1473,6 +1488,29 @@ export function irPrebuildFn(fnIx: i32, fnPos: i32): boolean {
   }
   claimScopeEnd(s, ok)
   return ok
+}
+
+// Keeps the unit just built and verified as slot `fnPos`'s IR, which its claim lowers.
+function keepBuilt(fnPos: i32) {
+  // The shadow reads the unit's node reps, which compaction drops on a non-leaf.
+  if fnrepWalkOn() { irFnrepUnit(fnPos, ib, ibDeclVar) }
+  irLeafNote(fnPos, ib)
+  if rebuildOn { rbNoteSigs(fnPos, ib) }
+  irCompact(ib)
+  if !irIsLeaf(fnPos) && gIrGraph != 1 { irCompactNonLeaf(ib) }
+  preKept[fnPos] = ib
+  return 0
+}
+
+// Closes the header build's scope (`irShadowBuild`) for INST B3-2's switch: where it built, its IR is
+// slot `fnPos`'s, as a clone's would be; else nothing is kept and the slot builds its clone.
+export function irHeaderKeep(fnPos: i32): boolean {
+  const s = shadowScope
+  shadowScope = null
+  const k = shadowBuilt
+  if k { keepBuilt(fnPos) }
+  if s != null { claimScopeEnd(s, k) }
+  return k
 }
 
 // R2a's call-type assert (fnrep-design §4): after the rebuild every call a rebuilt unit makes is at
