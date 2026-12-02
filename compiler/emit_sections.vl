@@ -73,7 +73,6 @@ import {
   fnrepWalkOn,
   irFnrepCallers,
   irFnrepRebuildUnits,
-  irFnrepRetypedGlobals,
 } from "./ir_fnrep"
 import {
   MapCompactTys,
@@ -7330,9 +7329,8 @@ function emitCloThunkCode(out: u8[], fe: i32) {
 // module rope chunk the section is framed before.
 let gGlobalFixedN = 0
 let gGlobalEntries: u8[] = []
-let gPoolBytes: u8[] = []
-let gCellBytes: u8[][] = []
-let gTailBytes: u8[] = []
+// The string pool's length when the section's indices were fixed.
+let gGlobalPoolN = 0
 let gGlobalRopeAt = 0
 
 function emitGlobalSection() {
@@ -7371,12 +7369,27 @@ function emitGlobalSection() {
   gGlobalFixedN = nCells + np + nHeap + nProg + nBits
   gGlobalRopeAt = W.chunks.length
   gGlobalEntries = []
+  gGlobalPoolN = np
+  return 0
+}
+
+// The global section's entries, rendered once the bodies' storage is decided (`irFnrepDecideOnce`):
+// a cell's valtype and init read its binding's decided storage. Its count and indices are fixed by
+// `emitGlobalSection`, at the place in the module it left for the section.
+function renderGlobalEntries() {
+  const ng = globalStmts.length
+  const np = gGlobalPoolN
+  const nHeap = if gHeapUsed { 2 } else { 0 }
+  const nProg = if gInitAny { 1 } else { 0 }
+  const nBits = if gInitAny { gInitBitN } else { 0 }
+  const nCells = gGlobalFixedN - np - nHeap - nProg - nBits
+  gGlobalEntries = []
   if nCells + np + nHeap + nProg + nBits > 0 {
+    const globalPayload: u8[] = gGlobalEntries
     // Bind the writer at `globalPayload` for the WHOLE global-section payload build, so
     // each entry's valtype (`fbValtype`), mutability flag, and init constexpr (`fb*`
     // opcodes) all stream to `curBuf == globalPayload`. Restored before framing.
-    gPoolBytes = []
-    const gPrev = wTarget(gPoolBytes)
+    const gPrev = wTarget(globalPayload)
     // The string-literal pool first (indices 0..np-1, before the user cells): each entry an
     // immutable non-null string ref built once, so every use is one `global.get`. Its backing is
     // `array.new_fixed`, or for a filled entry (`gStrFillOff`) a zeroed `array.new_default` the
@@ -7404,23 +7417,62 @@ function emitGlobalSection() {
       fbEnd()                 // 0x0b end of init expr
       pli = pli + 1
     }
-    gCellBytes = []
     let gi = 0
     while gi < ng {
-      const cb: u8[] = []
-      gCellBytes.push(cb)
-      // A PROMOTED binding (G2c) emits no cell at all: its value lives in a start-function local
-      // and its initializer becomes a `local.set` there. An imported one (`extern let`) has its
-      // cell in the import section instead.
-      if gCellIdx[gi] >= 0 {
-        wTarget(cb)
-        if renderGlobalCell(gi, cb) < 0 { return -1 }
+      // A PROMOTED binding (G2c) emits no cell at all: its value lives in a
+      // start-function local and its initializer becomes a `local.set` there. An imported
+      // one (`extern let`) has its cell in the import section instead.
+      if gCellIdx[gi] < 0 {
+        gi = gi + 1
+        continue
+      }
+      // The cell's declaration is the anchor (`emitCurStmtIx`): no body is being lowered here.
+      emitCurStmtIx = globalStmts[gi]
+      const g = nodeAt(globalStmts[gi])
+      if (
+        gTestEmitRefusal != 0
+        && g is LetDecl
+        && testHookNamed(g.letName, "__vl_test_emit_refusal__")
+      ) {
+        return emitFail(TEST_EMIT_REFUSAL_MSG)
+      }
+      if g is LetDecl {
+        if globalIsNonConst(globalStmts[gi]) {
+          // A non-constexpr init (a `global.get`+`struct.get`, a reference to another global, a call,
+          // etc.) cannot be a WasmGC constant expression. Declare the cell nullable and zero-init it;
+          // the synthetic start function below runs the real init via `global.set` before any other code, so reads never see the zero. The cell stays mutable.
+          const ck = globalCellKind(globalStmts[gi])
+          const cs = letCellSlot(globalStmts[gi], -1, ck)
+          fbValtypeNullable(ck, cs) // nullable valtype
+          wU8(1)                    // 0x01 mutable
+          if ck == "i32" || ck == "nulbool" {
+            fbI32Const(0) // i32 scalar zero
+          } else if ck == "i64" {
+            fbI64Const(0, 0) // i64 scalar zero (Slice 1)
+          } else if ck == "f64" {
+            fbF64Const("0.0") // f64 scalar zero (Slice 3)
+          } else if ck == "f32" {
+            fbF32Const("0.0") // f32 scalar zero (Slice 5)
+          } else if ck == "v128" {
+            fbV128ConstZero() // v128 zero; the start function stores the real vector
+          } else {
+            fbRefNullForKind(ck, cs) // ref.null zero
+          }
+          fbEnd() // 0x0b end of init expr
+        } else {
+          const gck = globalCellKind(globalStmts[gi])
+          const gcs = letCellSlot(globalStmts[gi], -1, gck)
+          fbValtype(gck, gcs) // valtype
+          // A `const` cell is immutable: nothing but this constexpr writes it, and an exported one
+          // is what an `extern const` import links to. A constexpr `let` stays mutable.
+          if globalCellIsImmutable(gi) { wU8(0) } else { wU8(1) }
+          if emitConstCellInit(globalPayload, gi) < 0 { return -1 }
+          fbEnd() // 0x0b end of init expr
+        }
       }
       gi = gi + 1
     }
     emitCurStmtIx = -1
-    gTailBytes = []
-    wTarget(gTailBytes)
     // The heap window last: base then limit, immutable, at `gHeapGlobalIdx` and the next index.
     if nHeap == 2 {
       wU8(127) // 0x7f i32
@@ -7442,93 +7494,7 @@ function emitGlobalSection() {
       bk = bk + 1
     }
     wTarget(gPrev)
-    globalEntriesJoin()
   }
-  return 0
-}
-
-// User global `gi`'s entry, written to the current target, which is `buf`: its valtype, its
-// mutability and its init.
-function renderGlobalCell(gi: i32, buf: u8[]) {
-  if gi < 0 || gi >= globalStmts.length {
-    return emitFail("renderGlobalCell: a global cell index past the module's declarations")
-  }
-  // The cell's declaration is the anchor (`emitCurStmtIx`): no body is being lowered here.
-  emitCurStmtIx = globalStmts[gi]
-  const g = nodeAt(globalStmts[gi])
-  if (
-    gTestEmitRefusal != 0
-    && g is LetDecl
-    && testHookNamed(g.letName, "__vl_test_emit_refusal__")
-  ) {
-    return emitFail(TEST_EMIT_REFUSAL_MSG)
-  }
-  if g is LetDecl {
-    if globalIsNonConst(globalStmts[gi]) {
-      // A non-constexpr init (a `global.get`+`struct.get`, a reference to another global, a call,
-      // etc.) cannot be a WasmGC constant expression. Declare the cell nullable and zero-init it;
-      // the synthetic start function below runs the real init via `global.set` before any other code, so reads never see the zero. The cell stays mutable.
-      const ck = globalCellKind(globalStmts[gi])
-      const cs = letCellSlot(globalStmts[gi], -1, ck)
-      fbValtypeNullable(ck, cs) // nullable valtype
-      wU8(1)                    // 0x01 mutable
-      if ck == "i32" || ck == "nulbool" {
-        fbI32Const(0) // i32 scalar zero
-      } else if ck == "i64" {
-        fbI64Const(0, 0) // i64 scalar zero (Slice 1)
-      } else if ck == "f64" {
-        fbF64Const("0.0") // f64 scalar zero (Slice 3)
-      } else if ck == "f32" {
-        fbF32Const("0.0") // f32 scalar zero (Slice 5)
-      } else if ck == "v128" {
-        fbV128ConstZero() // v128 zero; the start function stores the real vector
-      } else {
-        fbRefNullForKind(ck, cs) // ref.null zero
-      }
-      fbEnd() // 0x0b end of init expr
-    } else {
-      const gck = globalCellKind(globalStmts[gi])
-      const gcs = letCellSlot(globalStmts[gi], -1, gck)
-      fbValtype(gck, gcs) // valtype
-      // A `const` cell is immutable: nothing but this constexpr writes it, and an exported one
-      // is what an `extern const` import links to. A constexpr `let` stays mutable.
-      if globalCellIsImmutable(gi) { wU8(0) } else { wU8(1) }
-      if emitConstCellInit(buf, gi) < 0 { return -1 }
-      fbEnd() // 0x0b end of init expr
-    }
-  }
-  return 0
-}
-
-// The section's entries from its parts: the string pool, each user cell, then the fixed tail.
-function globalEntriesJoin() {
-  gGlobalEntries = []
-  for b in gPoolBytes { gGlobalEntries.push(b) }
-  for c in gCellBytes {
-    for b in c { gGlobalEntries.push(b) }
-  }
-  for b in gTailBytes { gGlobalEntries.push(b) }
-  return 0
-}
-
-// Renders again the cells of module declarations `decls`, whose storage a decision taken after
-// the section is written moves.
-function globalCellsRerender(decls: i32[]): i32 {
-  if decls.length == 0 || gCellBytes.length == 0 { return 0 }
-  let gi = 0
-  while gi < globalStmts.length && gi < gCellBytes.length {
-    if gCellIdx[gi] >= 0 && i32ListHas(decls, globalStmts[gi]) {
-      const cb: u8[] = []
-      const prev = wTarget(cb)
-      const r = renderGlobalCell(gi, cb)
-      wTarget(prev)
-      if r < 0 { return -1 }
-      gCellBytes[gi] = cb
-    }
-    gi = gi + 1
-  }
-  emitCurStmtIx = -1
-  globalEntriesJoin()
   return 0
 }
 
@@ -8346,8 +8312,8 @@ function buildCodePayload(
   prebuildFns(n)
   if hasStart == 1 && fnrepWalkOn() { prebuildStarts() }
   irFnrepDecideOnce()
+  if renderGlobalEntries() < 0 { return -1 }
   if fnrepFlipOn() {
-    if globalCellsRerender(irFnrepRetypedGlobals()) < 0 { return -1 }
     const rb = irFnrepRebuildUnits()
     irRebuildBegin(rb)
     prebuildAgain(rb)
