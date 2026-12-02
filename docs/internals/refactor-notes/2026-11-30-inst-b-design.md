@@ -513,3 +513,23 @@ structure differs, 5 sig differs, 4 type differs, 12 flow-instanced, 3 I3, 2 bot
 
 A group's count is a count of shadow rows (the first difference per slot), not an ablation.
 The shadow builds a header for every slot, so its 395 declines include slots production never admits; production saw 72.
+
+### §11 addendum: the annotation family reads at the instance (2026-12-02)
+
+Mono's clone respells an annotation over type parameters (`(i32 | T)[]` becomes `(i32 | f64)[]`), and
+the clone's own node is collected at that spelling. A header shares the template's node, which was
+collected once, with no frame, at its open type. Two per-node readers kept the template's answer:
+
+- **The mint.** `nodeMintOnRead` collects a header's annotation over type parameters once per
+  instance, in the header's frame, and banks its row per (node, key) (`annAtKeyName`, `annRlAtKey`).
+- **The canon type.** `canonTyIxOf` reads through a hook (`canonReadOn`). The header installs
+  `instCanonRead`, which answers the frame's closed type where the template spelled the node over
+  type parameters.
+
+`instCloneShape` then drops its `annotation` arm and names a respelled `is` target, which the
+annotation arm had held back by accident: the receiver of a list-union rewrite's later arm reads
+narrowed at the header, and the lowering's across plan refuses it. That is §3's `is` row, its own PR.
+
+Over the 2,385 `tests/cases` programs with a declared generic, the 374 annotation slots become 242
+switched, 128 `is target` and 4 header declines (which build their clone). The A/B against master
+over every `tests/cases` program shows 0 build or output changes.
