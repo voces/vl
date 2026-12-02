@@ -38,6 +38,15 @@ import {
   tyValOf,
 } from "./check_types"
 import { mkUnionTy } from "./check_union_mint"
+import {
+  BND_CTN,
+  Bound,
+  bndAt,
+  bndCount,
+  bndNoMore,
+  bndOwnRows,
+  bndPush,
+} from "./check_iface"
 import { tyVarOwnerOf } from "./check_types"
 import { tyIsDeferredJoin } from "./check_tp_join"
 import { isNeverTy, tyHoldsHole } from "./tyquery"
@@ -372,14 +381,33 @@ export const CTN_IDX = 0
 export const CTN_KEY = 1
 export const CTN_LIST0 = 9
 
-// Records that the body applies `CTN_OPS[op]` to the parameter keyed `key`; the row rides
-// `holeArrayDemand` under a key no hole name can spell, so it rolls back with it.
-export function noteCtnOp(key: string, op: i32) {
-  if key == "" || op < 0 || op >= CTN_OPS.length { return 0 }
+// Records that the body applies `CTN_OPS[op]` at node `site` to `recv`, a type variable, as a
+// `BND_CTN` bound of the body's owner.
+export function noteCtnOp(recv: i32, op: i32, site: i32) {
+  if recv < 0 || op < 0 || op >= CTN_OPS.length || !(tyAt(recv) is TyVar) {
+    return 0
+  }
   // An i32 index and a list method also mark the parameter indexed, which the receiver's own
   // rungs read.
-  if op == CTN_IDX || op >= CTN_LIST0 { noteArrayDemand(key) }
-  return noteArrayDemand(ctnOpKey(key, op))
+  if op == CTN_IDX || op >= CTN_LIST0 { noteArrayDemand(arrayDemandKey(recv)) }
+  const owner = cstrOwnerTop()
+  for k in bndOwnRows(BND_CTN, owner) {
+    const b = bndAt(BND_CTN, k)
+    if b.a == op && ctnOnMatches(b.on, recv) { return 0 }
+  }
+  const row: Bound = {
+    on: recv,
+    a: op,
+    b: -1,
+    c: -1,
+    site: site,
+    fn: owner,
+    s: "",
+    seq: -1,
+    more: bndNoMore,
+  }
+  bndPush(BND_CTN, row)
+  return 0
 }
 
 // The `CTN_OPS` index of method `name`, or -1 when it is not a container method.
@@ -392,39 +420,26 @@ export function ctnOpOfMethod(name: string): i32 {
   return -1
 }
 
-// The operations recorded for parameter row `row`, one bit per `CTN_OPS` index, under its
-// demand key and its bare hole name.
+// The operations any owner's bounds record on type variable `row`, one bit per `CTN_OPS` index.
 export function ctnOpsOf(row: i32): i32 {
-  const t = tyAt(row)
-  if !(t is TyVar) { return 0 }
-  const k = arrayDemandKey(row)
+  if row < 0 || !(tyAt(row) is TyVar) { return 0 }
   let ops = 0
   let i = 0
-  while i < CTN_OPS.length {
-    if (
-      holeIsArrayDemanded(ctnOpKey(k, i))
-      || holeIsArrayDemanded(ctnOpKey(t.tvName, i))
-    ) {
-      ops = ops | (1 << i)
-    }
+  while i < bndCount(BND_CTN) {
+    const b = bndAt(BND_CTN, i)
+    if ctnOnMatches(b.on, row) { ops = ops | (1 << b.a) }
     i = i + 1
   }
   return ops
 }
 
-// Records every operation in `ops` against the parameter keyed `key`: a hole of the caller's
-// handed in takes the callee's demand to its own call.
-export function noteCtnOps(key: string, ops: i32) {
-  let i = 0
-  while i < CTN_OPS.length {
-    if (ops & (1 << i)) != 0 { noteCtnOp(key, i) }
-    i = i + 1
-  }
-  return 0
-}
-
-function ctnOpKey(key: string, op: i32): string {
-  return "!c" + CTN_OPS[op] + "!" + key
+// Whether a `BND_CTN` bound on type variable `on` speaks for type variable `row`: by its owner and
+// name, or by a bare name an owner-less hole is keyed by.
+export function ctnOnMatches(on: i32, row: i32): boolean {
+  const t = tyAt(row)
+  if !(t is TyVar) { return false }
+  const k = arrayDemandKey(on)
+  return k != "" && (k == arrayDemandKey(row) || k == t.tvName)
 }
 
 // A WRITE demand rides the same column under a key no hole name can spell, and it carries
