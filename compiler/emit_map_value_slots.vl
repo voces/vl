@@ -5,7 +5,10 @@ import { emitFail } from "./emit_bytes"
 
 import { sparseGet, sparseSet } from "./sparse_table"
 import { numLitUnionArrayBaseName } from "./check_num_lits"
-import { nodeTyIxOf } from "./check_node_tys"
+import { nodeTyFrameRead, nodeTyIxOf } from "./check_node_tys"
+import { instMintKey } from "./inst_src"
+import { i32ToStr } from "./ast"
+import { tyHasTyVar } from "./tyquery"
 import { MAP_KEY_STR } from "./check_ty_rep"
 import {
   T,
@@ -36,6 +39,7 @@ import {
   tyMapKeyKind,
 } from "./emit_rep"
 import {
+  annRlAtKey,
   annRlNul,
   annRlSlot,
   arrLitCommitAnn,
@@ -153,6 +157,11 @@ export function annTyNulFlag(tyNodeIx: i32): i32 {
 export function recordAnnRlSlot(nodeIx: i32, slot: i32, nul: i32) {
   if nodeIx < 0 { return 0 }
   if slot < 0 { return 0 }
+  const kn = annAtKeyName(nodeIx)
+  if kn != "" {
+    annRlAtKey.set(kn, [slot, nul])
+    return 0
+  }
   sparseSet(annRlSlot, nodeIx, slot)
   sparseSet(annRlNul, nodeIx, nul)
   return 0
@@ -196,11 +205,35 @@ export function arrLitCommitAnnAt(nodeIx: i32): i32 {
 }
 
 // The ref-list row the intern pass recorded for annotation node `nodeIx`, or -1.
-function annRlSlotAt(nodeIx: i32): i32 { return sparseGet(annRlSlot, nodeIx) }
+function annRlSlotAt(nodeIx: i32): i32 {
+  const kn = annAtKeyName(nodeIx)
+  if kn != "" { return annRlAtKeyCol(kn, 0) }
+  return sparseGet(annRlSlot, nodeIx)
+}
 
 // The intern pass's `| null` flag for annotation node `nodeIx` (`1` a nullable ref
 // array, `0` a bare one), or -1 when the node is not a recorded ref-array annotation.
-function annRlNulAt(nodeIx: i32): i32 { return sparseGet(annRlNul, nodeIx) }
+function annRlNulAt(nodeIx: i32): i32 {
+  const kn = annAtKeyName(nodeIx)
+  if kn != "" { return annRlAtKeyCol(kn, 1) }
+  return sparseGet(annRlNul, nodeIx)
+}
+
+// Column `c` (0 the row, 1 the flag) banked for `annAtKeyName` `kn`, or -1.
+function annRlAtKeyCol(kn: string, c: i32): i32 {
+  const r = annRlAtKey.get(kn) ?? []
+  return if c >= 0 && c < r.length { r[c] } else { -1 }
+}
+
+// While a declared instance builds from its header, the name annotation `nodeIx` is minted and
+// banked under at that instance when it is its template's over type parameters; "" otherwise,
+// where the node alone names it.
+export function annAtKeyName(nodeIx: i32): string {
+  if instMintKey < 0 || nodeIx < 0 || !tyHasTyVar(nodeTyFrameRead(nodeIx, -1)) {
+    return ""
+  }
+  return i32ToStr(nodeIx) + ":" + i32ToStr(instMintKey)
+}
 
 // The ref-list table slot of the ref-array type a type-annotation node names, read off its
 // recorded type. `tyRefArrElemOf` peels a single `| null` hop, so a `S[] | null` annotation
