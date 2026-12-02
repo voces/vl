@@ -1365,9 +1365,9 @@ function headerCallSlot(ix: i32): i32 {
 // Counts one INST B0 shadow row under `key`, beside the IR's census rows.
 export function irShadowNote(key: string) { return count(key) }
 
-// INST B0: builds `fnIx` (a declared instance's header in slot `fnPos`) as the prebuild does, through
-// the verifier, and answers its rows, keeping nothing: the scope closes as a fallback. A decline
-// answers one row naming it.
+// INST's shadow: builds `fnIx` (an instance's header in slot `fnPos`) as the prebuild does, through
+// the verifier, and answers its rows; its claim scope stays open until `irShadowKeep` closes it. A
+// decline answers one row naming it.
 export function irShadowBuild(fnIx: i32, fnPos: i32, key: i32): string[] {
   const s = claimScopeBegin()
   const gen = repNodeGen()
@@ -1387,10 +1387,33 @@ export function irShadowBuild(fnIx: i32, fnPos: i32, key: i32): string[] {
     const ice = verifyIce("this function")
     if ice != "" { why = "ice " + ice }
   }
-  const rows = if why == "" { irShadowRows(ib) } else { ["declined: " + why] }
-  claimScopeEnd(s, false)
-  return rows
+  shadowScope = s
+  shadowBuilt = why == ""
+  return if why == "" { irShadowRows(ib) } else { ["declined: " + why] }
 }
+
+// The claim scope `irShadowBuild` left open, and whether its build succeeded.
+let shadowScope: ClaimScope | null = null
+let shadowBuilt = false
+
+// Closes the shadow build's scope: where `keep` and it built, its compacted IR becomes slot `fnPos`'s
+// in place of the clone's (INST B3-2); else it falls back, keeping nothing. Answers whether it kept.
+export function irShadowKeep(fnPos: i32, keep: boolean): boolean {
+  const s = shadowScope
+  shadowScope = null
+  const k = keep && shadowBuilt
+  if k {
+    irCompact(ib)
+    if !irIsLeaf(fnPos) && gIrGraph != 1 { irCompactNonLeaf(ib) }
+    preKept[fnPos] = ib
+  }
+  if s != null { claimScopeEnd(s, k) }
+  return k
+}
+
+// Whether the prebuild keeps a unit's shadow rows beside INST's shadow: set for a hole instance's
+// slot, whose header the B3-2 switch compares with them.
+export let irKeepShadowRows = false
 
 // Builds function `fnIx` (slot `fnPos`) in the frame `fnFrameLayout` laid out, runs its passes and
 // the verifier, and keeps the compacted IR its claim lowers; answers whether it kept it. A unit that
@@ -1415,7 +1438,7 @@ export function irPrebuildFn(fnIx: i32, fnPos: i32): boolean {
     ok = ice == ""
   }
   if ok {
-    if gInstShadow != 0 { preShadowRows[fnPos] = irShadowRows(ib) }
+    if gInstShadow != 0 || irKeepShadowRows { preShadowRows[fnPos] = irShadowRows(ib) }
     // The shadow reads the unit's node reps, which compaction drops on a non-leaf.
     if fnrepWalkOn() { irFnrepUnit(fnPos, ib, ibDeclVar) }
     irLeafNote(fnPos, ib)
