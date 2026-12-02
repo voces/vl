@@ -317,6 +317,34 @@ pinning) that move into the builder. Done this way, I3's oracle (CENSUS, #11165)
   - Graded by CENSUS's instance oracle (`2026-11-30-oracle-instance-typing.md`): matrix templates
     first, then the `$VL_INSTANCES=1` dump in CENSUS's line format.
 
+### §7 addendum: B3's order and when the frozen ratchet moves (coordinator ruling, 2026-12-02)
+
+B3-2 builds a `closed` hole slot's IR from its header, but the slot is still minted as a clone.
+The clone keeps the slot's name and signature, and it is the fallback when the header declines.
+So B3-2 deletes nothing. Every function that copies a template's body is shared by declared
+instances and by all three hole families (`fnvalued`, `fnfree`, `closed`), so skipping the clone
+for one family leaves none of them unreachable. A decline is known only at prebuild, after mono's
+state is gone, so the clone cannot be minted lazily on decline.
+
+The coordinator ruled that there is no standalone skip: a skip arm in `emit_mono.vl` that deletes
+nothing grows a frozen file and moves no ratchet. The order:
+
+1. **The INST shadow moves to `entry_shadow.vl`** (`inst_shadow.vl`), as FNREP's did in #11451.
+2. **`closed`'s 14 header declines are closed in the builder** (string operand coercion 7, convert
+   record → record 7), so `closed` needs no fallback. Graded on the hole programs' production
+   bytes.
+3. **B3-2b: `fnvalued`** (START-2) and **`fnfree`** (COV-CALL), in parallel, until each builds
+   from headers with no fallback.
+4. **One PR** decides the family at mono time (`instFamily` moves to `inst_ty.vl`; it needs only
+   the template and the elaboration key, both fixed at `elabDemand`), skips the clone for hole
+   slots, and deletes the hole-only plumbing, each function named: `monoMakeInstanceHoles`,
+   `monoCgcHoleN`, `monoPinHoleN`/`monoPinHoleT`, the `holeNamesTpJoin` branch, and
+   `monoCloneKeepsHoles`. **This is the first PR that lowers the frozen-functions ratchet.**
+5. **The shared body functions** (`monoCloneBody`, `monoMakeInstanceBodyPinned`/`BodyRewrite`,
+   `monoCloneGenericCalls`, `monoFoldTyParamLayout`, `monoPinBinOps` and the lambda pinning) are
+   deleted only when declared instances also build from headers: B1, then B2. This is the larger
+   deletion, after step 4.
+
 Each stage proves on its own: identity where it claims identity (B0, B2), and the corpus
 `regress.vl` (0 runs → not-runs) and the capability probes everywhere.
 
