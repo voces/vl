@@ -223,6 +223,46 @@ Deno.test({
 });
 
 Deno.test({
+  name: "extern: `vl test` stubs an unprovided extern, failing only the test that calls it",
+  ignore: !ENABLED,
+  fn: async () => {
+    const host = await tmp(
+      "host.vl",
+      "extern function send(who: i32, n: i32): void\n" +
+        "export function double(n: i32): i32 { return n * 2 }\n" +
+        "export function tell(n: i32) { send(1, n) }\n",
+    );
+    const dir = host.replace(/\/[^/]+$/, "");
+    const t = `${dir}/host.test.vl`;
+    await Deno.writeTextFile(
+      t,
+      'import { describe, it, expect, toEqual } from "std:test"\n' +
+        'import { double, tell } from "./host"\n' +
+        'describe("host", () => {\n' +
+        '  it("doubles", () => { expect(double(2)).toEqual(4) })\n' +
+        '  it("tells", () => { tell(3) })\n' +
+        "})\n",
+    );
+    try {
+      const ran = await vl(["test", t]);
+      const all = ran.out + ran.err;
+      const want = [
+        "1 passed",
+        "1 failed",
+        "extern function `send` was called, but `vl test` does not provide it",
+      ];
+      for (const w of want) {
+        if (!all.includes(w)) {
+          throw new Error(`want output to contain:\n  ${w}\ngot (rc ${ran.code}):\n${all}`);
+        }
+      }
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
   name: "extern: `vl check` needs no provider — the same program checks clean",
   ignore: !ENABLED,
   fn: async () => {

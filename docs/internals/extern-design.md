@@ -175,6 +175,11 @@ names the function; wasmtime's own would name neither a source position nor a fi
 `SystemTime`. It is glean's actual need. **`vl build` does not apply the registry**: a built
 module is for whatever host will run it, and this list describes only the one embedded here.
 
+**`vl test` stubs what it does not implement.** A test file often imports a module only for its
+pure functions, so under `vl test` an unprovided extern function is defined as a stub that fails
+the test that CALLS it, naming the extern; the module still loads (#11284). `vl run` keeps the
+load refusal above. Extern globals are unchanged: they still need `--extern`.
+
 **(c) `vl check` never needs a provider.** Checking a program does not instantiate it, so a
 program declaring an extern no host implements checks clean and exits 0 — pinned in
 `tests/vl_extern_test.ts`. This is what makes an extern declarable before anyone has written
