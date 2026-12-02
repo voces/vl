@@ -288,3 +288,39 @@ Six tables stayed dense, because each costs more than 0.1% L2 as a map:
   - A last-reader probe finds about 40 functions reading the family during code payload. The largest are `scalarViewPairsSettled`, `recBuildHoldsElems` and `fieldValueFeOfIn` (about 1,300 programs each), then `elabLetAssigned` (1,032).
   - Between them they reach every one of the family's 28 tables.
   - Retiring the family means first banking those queries' answers before the retire point.
+  - **Parked (coordinator ruling, 2026-12-02).** PEAK LIVE closed at R1, past the 10% headroom target.
+
+  The functions reading the family during code payload, by how many of the 1,333 programs reach each (✓: the self-compile also reaches it):
+
+  | reader | programs |
+  | --- | --- |
+  | check_fit_rules.scalarViewPairsSettled ✓ | 1,331 |
+  | check_rec_rows.recBuildHoldsElems ✓ | 1,328 |
+  | emit_classify.fieldValueFeOfIn ✓ | 1,305 |
+  | emit_elab.elabLetAssigned | 1,032 |
+  | emit_elab.elabDeclFnOf | 346 |
+  | check_fit_rules.recEnclosingFn ✓ | 339 |
+  | check_num_adopt.valueTailSplit ✓ | 88 |
+  | check_relate_core.holeCallNodeTy | 18 |
+  | check_nj_join.valueLitState | 18 |
+  | check_relate_core.holeFnArgDecls, holeFnArgDecl | 13 |
+  | check_covar_write.covarValueWriteState | 13 |
+  | wasmEmit.emitRefListCopy | 12 |
+  | check_covar_write.cwGrowAt, cwGrow, cwEscapedFields | 10 |
+  | check_rec_fresh.recInferredFnOf ✓ | 7 |
+  | check_covar_write.cwSplitStorage | 7 |
+  | wasmEmit.emitRefListRetagSite | 6 |
+  | check_covar_write.cwGrowRecv | 6 |
+  | check_covar_write.cwPushIntoNamed, cwParamIsView, cwGrowCall, cwEscapeByPush | 4 |
+  | check_store_rep.callBuiltTy ✓ | 3 |
+  | wasmEmit.emitScalarListConvert | 2 |
+  | emit_mono.monoArgClosedTyIn | 2 |
+  | emit_elab.elabArgDeliveredTy, elabArgBuiltRep | 2 |
+  | check_rec_fresh.recHeldDecl ✓ | 2 |
+  | check_fit_rules.recBuiltReadTyAt ✓ | 2 |
+  | emit_elab.eplSrcHolder, eplSlotPlaceOwn, eplSlotCallRecs, eplKeyFor, eplFrameOf | 1 |
+  | check_width.wsCalleeDecl | 1 |
+  | check_rec_fresh.recRetParamArg, recHeldRetDecl, recHeldElemDecl ✓ | 1 |
+  | check_fit_rules.recReassignedBuiltTy, recElemVarList, recBuiltLeavesTy ✓ | 1 |
+
+  Banking would answer these query sites, about 40 functions, before the retire point. The first three cover almost every affected program.
