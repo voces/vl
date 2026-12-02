@@ -108,7 +108,10 @@ build_one() {
     local helper
     helper="$(precompile_helper)"
     pre="$WORK/seed-${target:-$HOST_TRIPLE}.bin"
-    "$helper" seed --compiler "$SEED" --precompile "${target:-$HOST_TRIPLE}" --out "$pre"
+    # The artifact must match a default run's engine, so the caller's engine knobs (CI pins
+    # $VL_ISA for its own cache) are dropped for this one command; the helper refuses them.
+    env -u VL_ISA -u VL_COMPILE_GC -u VL_COMPILE_GC_HEAP -u VL_SEED_STACK -u VL_FUEL -u VL_PROFILE_GUEST \
+      "$helper" seed --compiler "$SEED" --precompile "${target:-$HOST_TRIPLE}" --out "$pre"
   fi
 
   echo "building $name (${target:-host}) with ${cmd[*]}" >&2
