@@ -3970,6 +3970,19 @@ The 2026-09-23 grid (29 element pairs × 9 positions × read-only / write-throug
 write-through-the-original, 765 cells) moved zero verdicts under the first ruling; the second
 ruling, above, is the one that retired running programs, and it was priced first.
 
+**Update (coordinator ruling, 2026-12-02): a `readonly` list of a width prefix of its records is
+an alias, copied only where no spine write can be observed.** A `Cat[]` delivered where a
+`readonly Animal[]` is declared, `Animal`'s fields the first of `Cat`'s in the layout order
+(D622), shares every record under the struct `sub` edge. A `readonly Animal[]` bound to `cats` is
+an alias in the language, so a copy is correct only where no later spine write (a push, an
+indexed store, a re-pointing) can be observed through either name; anywhere else it would be a
+wrong value, which is why "copy, and refuse where the spine is written" was not taken. So the
+delivery is the scalar arm's split (`copySafe`, D18190): a spine copy that shares each record
+where the source's spine is unwritten, else a view that reads through it, which agrees with the
+parameter position, built per argument type. A non-prefix pair has no `sub` edge and stays
+refused (D18319). The owner's ruling above stands as the owner's; this update ruled by the
+coordinator (D4050).
+
 ## Array covariance over ALIASING lists: what VL actually owes, priced (D411, D501, D661B, D741, D742)
 
 **This is a language-design decision the compiler cannot make for itself, and it is the root of
