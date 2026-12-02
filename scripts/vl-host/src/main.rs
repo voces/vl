@@ -5139,10 +5139,20 @@ fn ty_census_on() -> bool {
     std::env::var("VL_TY_CENSUS").ok().as_deref() == Some("1")
 }
 
+/// A knob that reads a tool only the tooling compiler (`compiler/entry_tooling.vl`) carries, set on
+/// a compile whose seed lacks it: say so and exit, rather than print nothing.
+fn tooling_knob_missing(knob: &str) -> ! {
+    eprintln!(
+        "error: {knob} needs the tooling compiler: vl build compiler/entry_tooling.vl -o <tooling.wasm>, \
+         then pass --compiler <tooling.wasm>"
+    );
+    std::process::exit(EXIT_USAGE);
+}
+
 /// Under `$VL_TY_CENSUS=1`, print one `[tyat] <path>: <row>` line to stderr per row of the
 /// guest's substitution census: per (node, instance), the template's type substituted at the
-/// instance, the elaboration's record and mono's clone. A seed without `tyCensusBuild` prints
-/// nothing.
+/// instance, the elaboration's record and mono's clone. A seed without `tyCensusBuild` (the default
+/// seed; the census is the tooling compiler's) is refused with `tooling_knob_missing`.
 fn report_ty_census(inst: &Instance, store: &mut Store<()>, path: &str) {
     if !ty_census_on() {
         return;
@@ -5152,7 +5162,7 @@ fn report_ty_census(inst: &Instance, store: &mut Store<()>, path: &str) {
         inst.get_typed_func::<i32, i32>(&mut *store, "tyCensusLen"),
         inst.get_typed_func::<(i32, i32), i32>(&mut *store, "tyCensusAt"),
     ) else {
-        return;
+        tooling_knob_missing("$VL_TY_CENSUS");
     };
     let n = build.call(&mut *store, ()).unwrap_or(0);
     let mut rows = String::new();

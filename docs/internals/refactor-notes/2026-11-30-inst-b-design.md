@@ -488,3 +488,6 @@ still closes it by name at the caller's instance, and the two disagree at emit (
 refutation pin). The family is D18115 (the checker, closed for nested generics), D18117 (mono, pinned),
 D18120 (the elaboration) and D18121. Route (b)'s per-instance build keys type parameters by
 binder, and the step that retires mono's substitution closes D18120 and D18121 together.
+
+**FNREP's held-keyed hold (measured 2026-12-02).** Held-keyed is first-match masking: no INST
+reader is needed so far. Re-test when R2b-1 lands.
