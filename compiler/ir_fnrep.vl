@@ -227,7 +227,9 @@ import { widenLitTy } from "./check_relate_core"
 import { tySameSealed } from "./emit_ty_seal"
 import {
   T,
+  Ty,
   TyFunc,
+  TyObj,
   TyUnion,
   tyAt,
   tyClosedDeep,
@@ -397,6 +399,7 @@ export function irFnrepReset() {
   unitsWalked = 0
   startsWalked = 0
   holdsFnMemo = Map()
+  recordMintMemo = Map()
   taggedMember = Map()
   taggedMemberBuilt = false
   repPairDone = Map()
@@ -2526,6 +2529,7 @@ export let decHeldForeignCall = 0
 export let decHeldIdentity = 0
 export let decHeldHigher = 0
 export let decHeldArg = 0
+export let decHeldRecordShape = 0
 // The places an equality compares.
 let eqPlaces: i32[] = []
 // The source declarations some creation makes a value of.
@@ -2558,6 +2562,7 @@ export function irFnrepRetype(): i32 {
   decHeldIdentity = 0
   decHeldHigher = 0
   decHeldArg = 0
+  decHeldRecordShape = 0
   const argRoots: {[i32]: boolean} = Map()
   for ap in vcArgs {
     for a in ap {
@@ -2617,6 +2622,27 @@ export function irFnrepRetype(): i32 {
       nodeOwner[ns0[j0]] = r0
       j0 = j0 + 2
     }
+  }
+  // Each field place's container class and field name, and every class's places, for the
+  // record re-type of a field class.
+  const kidHome: {[i32]: i32} = Map()
+  const kidName: {[i32]: string} = Map()
+  for kr in ufKids.keys() {
+    const ks = ufKids[kr] ?? Map()
+    for kk in ks.keys() {
+      const q0 = ks[kk] ?? -1
+      kidHome[q0] = kr
+      kidName[q0] = if kk.slice(0, 2) == "f:" { kk.slice(2, kk.length) } else { "" }
+    }
+  }
+  const allOf: {[i32]: i32[]} = Map()
+  let pa = 0
+  while pa < ufParent.length {
+    const ra = find(pa)
+    const xs = allOf[ra] ?? []
+    xs.push(pa)
+    allOf[ra] = xs
+    pa = pa + 1
   }
   const units: {[i32]: boolean} = Map()
   const callers = callersByCallee()
@@ -2726,8 +2752,15 @@ export function irFnrepRetype(): i32 {
       decHeldValueFn = decHeldValueFn + 1
       continue
     }
-    if called || nodes.length == 0 {
+    const recN: i32[] = []
+    const recNm: string[] = []
+    const recOk = recordNodes(ps, kidHome, kidName, allOf, recN, recNm)
+    if called || (nodes.length == 0 && recN.length == 0) {
       decHeldShape = decHeldShape + 1
+      continue
+    }
+    if !recOk {
+      decHeldRecordShape = decHeldRecordShape + 1
       continue
     }
     const sorted = sortedI32(ms)
@@ -2745,6 +2778,16 @@ export function irFnrepRetype(): i32 {
       const t0 = frameTy(nodes[i1], nodes[i1 + 1])
       if t0 < 0 || t0 >= T.tys.length || !(tyAt(t0) is TyFunc) { ok = false }
       i1 = i1 + 2
+    }
+    // A container node is re-typed only where it is a record that has the field.
+    let r1 = 0
+    while r1 < recN.length {
+      const t0 = frameTy(recN[r1], recN[r1 + 1])
+      const o = if t0 >= 0 && t0 < T.tys.length { tyAt(t0) } else { null }
+      if !(o is TyObj) || !strListHas(o.objFieldNames, recNm[r1 / 2]) {
+        ok = false
+      }
+      r1 = r1 + 2
     }
     if !ok {
       decHeldShape = decHeldShape + 1
@@ -2792,6 +2835,21 @@ export function irFnrepRetype(): i32 {
       nodeTySetGrow(n, t1)
       if fx >= 0 { nodeTyRecordIn(fx, n, t1) }
     }
+    // A field class's containers take a record type whose field carries the class's storage.
+    const recOlds: i32[] = []
+    let r2 = 0
+    while r2 < recN.length {
+      const n = recN[r2]
+      const fx = recN[r2 + 1]
+      const t0 = frameTy(n, fx)
+      recOlds.push(t0)
+      const t1 = recordWithField(t0, recNm[r2 / 2], s, sorted)
+      if t1 != t0 {
+        nodeTySetGrow(n, t1)
+        if fx >= 0 { nodeTyRecordIn(fx, n, t1) }
+      }
+      r2 = r2 + 2
+    }
     if s >= 0 {
       const leaves: i32[] = []
       const ids: i32[] = []
@@ -2816,6 +2874,15 @@ export function irFnrepRetype(): i32 {
           if nodes[i3 + 1] >= 0 { nodeTyRecordIn(nodes[i3 + 1], nodes[i3], t0) }
         }
         i3 = i3 + 2
+      }
+      let r3 = 0
+      while r3 < recN.length {
+        const t0 = recOlds[r3 / 2]
+        if t0 >= 0 {
+          nodeTySetGrow(recN[r3], t0)
+          if recN[r3 + 1] >= 0 { nodeTyRecordIn(recN[r3 + 1], recN[r3], t0) }
+        }
+        r3 = r3 + 2
       }
       decHeldReader = decHeldReader + 1
       continue
@@ -2909,13 +2976,85 @@ function readersAgree(nodes: i32[], s: i32): boolean {
   return true
 }
 
+// A field place is typed by its record: the nodes of each container holding it, as
+// (node, frame, field name) into `outNodes`/`outNames`; false when a container has no node or the
+// field no name. The rep-keyed place a layout's field joins has no container and adds none.
+function recordNodes(
+  ps: i32[],
+  home: {[i32]: i32},
+  names: {[i32]: string},
+  allOf: {[i32]: i32[]},
+  outNodes: i32[],
+  outNames: string[],
+): boolean {
+  for q in ps {
+    if placeKind[q] != "f" { continue }
+    const cr = home[q] ?? -1
+    if cr < 0 { continue }
+    const nm = names[q] ?? ""
+    if nm == "" { return false }
+    const ns = retypeNodes(allOf[cr] ?? [])
+    if ns.length == 0 { return false }
+    let i = 0
+    while i < ns.length {
+      outNodes.push(ns[i])
+      outNodes.push(ns[i + 1])
+      outNames.push(nm)
+      i = i + 2
+    }
+  }
+  return true
+}
+
+// Record type `t` with field `name`'s function type carrying set `s` (untagged when `s` < 0),
+// minted once per pair; `t` itself when it is no record with that field.
+function recordWithField(t: i32, name: string, s: i32, ms: i32[]): i32 {
+  if t < 0 || t >= T.tys.length { return t }
+  const o = tyAt(t)
+  if !(o is TyObj) { return t }
+  let ix = -1
+  let i = 0
+  while i < o.objFieldNames.length {
+    if o.objFieldNames[i] == name { ix = i }
+    i = i + 1
+  }
+  if ix < 0 { return t }
+  const f0 = o.objFieldTypes[ix]
+  const f1 = if s >= 0 { elabFnSetTyMint(f0, ms) } else { untaggedCopy(f0) }
+  if f1 == f0 { return t }
+  const key = keyNN("R", t, f1)
+  const got = recordMintMemo[key] ?? -1
+  if got >= 0 { return got }
+  const ns: string[] = []
+  const ts: i32[] = []
+  let j = 0
+  while j < o.objFieldNames.length {
+    ns.push(o.objFieldNames[j])
+    ts.push(if j == ix { f1 } else { o.objFieldTypes[j] })
+    j = j + 1
+  }
+  const g: Ty = {
+    objFieldNames: ns,
+    objFieldTypes: ts,
+    objFieldIx: Map(),
+    objFieldIxLen: 0,
+    objNameSet: o.objNameSet,
+    objNameSetLen: o.objNameSetLen,
+  }
+  T.tys.push(g)
+  recordMintMemo[key] = T.tys.length - 1
+  return T.tys.length - 1
+}
+
+let recordMintMemo: {[i64]: i32} = Map()
+
 // The nodes a class's places are typed by: each declaration, its annotation and its reads, and
 // each temp's defining node; [] when a place has none.
 function retypeNodes(ps: i32[]): i32[] {
   const out: i32[] = []
   for q in ps {
     const kd = placeKind[q]
-    if kd == "p" || kd == "r" || kd == "t" { continue }
+    if kd == "p" || kd == "r" || kd == "t" || kd == "f" { continue }
     const n = placeNodeOf(q)
     if n < 0 { return [] }
     const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
