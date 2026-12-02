@@ -1,11 +1,12 @@
 import {
   UM_ASG_STORE_TY,
-  undoReplayColBelow,
-  undoSetNodeCol,
+  undoReplaySparseBelow,
+  undoSetNodeSparse,
 } from "./check_map_undo"
 // Assignment rows: the type each name target stores and reads at, the open element row of a
 // store, and the source/destination stacks an assignability walk keeps against recursion.
 // Emptied by `asgRowsReset`. Does not import the checker.
+import { SparseTable, sparseGet, sparseNew } from "./sparse_table"
 import { ArrayLit, BinExpr, Index, ObjLit, P, Unary, nodeAt } from "./ast"
 import { TyArray, tyAt, tyElemOpen } from "./check_types"
 import { parenPeelIx } from "./check_places"
@@ -137,27 +138,26 @@ export function oerSourceRead(ix: i32): i32 {
 
 // By assignment node: the storage type of a name target, which a narrowed read type hides,
 // where it is not the right side's type; -1 elsewhere. Reset by `initChecker`.
-export let asgStoreTys: i32[] = []
-export function asgStoreTysPush(v: i32) { return asgStoreTys.push(v) }
+export let asgStoreTys: SparseTable = sparseNew(-1)
+// Whether any assignment ever recorded a wider store; a later retirement leaves it set.
+let asgAnyWider = false
 export function asgStoreTysSetAt(k: i32, v: i32) {
-  undoSetNodeCol(UM_ASG_STORE_TY, asgStoreTys, k, v)
+  if v >= 0 { asgAnyWider = true }
+  undoSetNodeSparse(UM_ASG_STORE_TY, asgStoreTys, k, v)
   return v
 }
 
 // Puts back the storage types a re-check wrote on assignments below `bound`.
 export function asgStoreTysUndo(from: i32, bound: i32) {
-  return undoReplayColBelow(from, UM_ASG_STORE_TY, asgStoreTys, bound)
+  return undoReplaySparseBelow(from, UM_ASG_STORE_TY, asgStoreTys, bound)
 }
 
 // Whether any assignment's name target stores a type other than its right side's.
-export function asgAnyWiderStore(): boolean { return asgStoreTys.length > 0 }
+export function asgAnyWiderStore(): boolean { return asgAnyWider }
 
 // The storage type the name target of assignment `ix` is checked against where it is not the
 // right side's type, or -1.
-export function asgStoreTyOf(ix: i32): i32 {
-  if ix < 0 || ix >= asgStoreTys.length { return -1 }
-  return asgStoreTys[ix]
-}
+export function asgStoreTyOf(ix: i32): i32 { return sparseGet(asgStoreTys, ix) }
 // ── free index operators (B14) ───────────────────────────────────────────────
 
 // ── getters (property-access-design.md §D3a) ─────────────────────────────────
@@ -197,7 +197,8 @@ export function asgRowsReset() {
   oerAsgDst = Map()
   bgSrcStack = []
   bgDstStack = []
-  asgStoreTys = []
+  asgStoreTys = sparseNew(-1)
+  asgAnyWider = false
   asgSrcStack = []
   return asgDstStack = []
 }

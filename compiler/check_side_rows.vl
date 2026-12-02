@@ -1,12 +1,13 @@
 import {
   UM_JOIN_HEAD,
-  undoReplayColBelow,
-  undoSetNodeCol,
+  undoReplaySparseBelow,
+  undoSetNodeSparse,
 } from "./check_map_undo"
 // Side rows the body walk records for later passes: un-annotated empty collections awaiting
 // scope close, linked null holes, deferred `if` joins, return joins
 // and void-coerced values. Emptied by `sideRowsReset` and `jwReset`.
 // Does not import the checker.
+import { SparseTable, sparseGet, sparseNew } from "./sparse_table"
 import { declTyOf } from "./check_nar_store"
 import { inferRetRowOf } from "./check_infer_ret"
 import { fnDeclIx } from "./check_write_scan"
@@ -250,8 +251,8 @@ export function pgVoidSet(v: i32[]) { return pgVoid = v }
 // D1846 — the arm JOIN, keyed by the `if` node: the type each bare name reads at below the `if`
 // when its arms wrote it. A node-sized head index into three small columns, so a node with no
 // join costs one `-1` and the emitter's lookup is a chain walk rather than a table scan.
-export let joinHead: i32[] = []
-export function joinHeadSet(v: i32[]) { return joinHead = v }
+export let joinHead: SparseTable = sparseNew(-1)
+export function joinHeadReset() { return joinHead = sparseNew(-1) }
 
 export let joinName: string[] = []
 export function joinNameSet(v: string[]) { return joinName = v }
@@ -869,7 +870,7 @@ export function recordPgResidualVoid(ix: i32) {
 // The first arm-join row of the `if` at node `ix`, or -1. The emitter walks the chain with
 // `joinRowNext` and pushes each name at `joinRowTy`, so the reads below the `if` lower at the
 // join the checker typed them with (D1846).
-export function joinHeadOf(ix: i32) { return colAt(joinHead, ix) }
+export function joinHeadOf(ix: i32) { return sparseGet(joinHead, ix) }
 
 export function joinRowName(r: i32) {
   if r >= 0 {
@@ -894,18 +895,17 @@ export function joinRowRename(r: i32, name: string) {
 // different binding.
 export function recordArmJoin(ix: i32, name: string, decl: i32, ty: i32) {
   if ix < 0 || ty < 0 { return 0 }
-  while joinHead.length <= ix { joinHead.push(-1) }
   joinName.push(name)
   joinDecl.push(decl)
   joinTy.push(ty)
-  joinNext.push(joinHead[ix])
-  return undoSetNodeCol(UM_JOIN_HEAD, joinHead, ix, joinName.length - 1)
+  joinNext.push(sparseGet(joinHead, ix))
+  return undoSetNodeSparse(UM_JOIN_HEAD, joinHead, ix, joinName.length - 1)
 }
 
 // Puts back the arm-join chain heads a re-check moved on nodes below `bound`; the rows it appended
 // are then unreachable.
 export function armJoinUndo(from: i32, bound: i32) {
-  return undoReplayColBelow(from, UM_JOIN_HEAD, joinHead, bound)
+  return undoReplaySparseBelow(from, UM_JOIN_HEAD, joinHead, bound)
 }
 
 // The element the empty-list hole at node `ix` closed to, or -1 where none closed there. The rep
@@ -1031,7 +1031,7 @@ export function sideRowsReset() {
   inferRetNodeCarry = Map()
   nestedUnannotTys = []
   pgVoid = []
-  joinHead = []
+  joinHead = sparseNew(-1)
   joinName = []
   joinTy = []
   joinNext = []
