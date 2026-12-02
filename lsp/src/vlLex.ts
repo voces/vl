@@ -442,38 +442,17 @@ export const tokenize = (
       // A numeric run is one opaque token — never a call target, and keeping it
       // whole stops `1.0` from emitting a `.` that would gate a later ident. A
       // decimal exponent's sign belongs to it (`1e-5`); in `0x1e-5` it does not.
-      // A decimal run ends where `lexNumber`'s does, so `5381i64` is `5381` then `i64`; a
-      // radix literal stays one opaque run, as the seed reports a malformed one whole.
       const from = i;
       const radix = source[i] === "0" && /[xXbBoO]/.test(source[i + 1] ?? "");
-      const digitRun = (): void => {
-        while (
-          i < source.length &&
-          (isDigit(source.charCodeAt(i)) ||
-            (source[i] === "_" && isDigit(source.charCodeAt(i + 1))))
+      while (i < source.length) {
+        const cc = source.charCodeAt(i);
+        if (isIdentPart(cc)) i++;
+        else if (source[i] === "." && isDigit(source.charCodeAt(i + 1))) i++;
+        else if (
+          !radix && (source[i] === "+" || source[i] === "-") &&
+          (source[i - 1] === "e" || source[i - 1] === "E")
         ) i++;
-      };
-      const idRun = (): void => {
-        while (i < source.length && isIdentPart(source.charCodeAt(i))) i++;
-      };
-      if (radix) idRun();
-      else {
-        digitRun();
-        if (source[i] === "." && isDigit(source.charCodeAt(i + 1))) {
-          i++;
-          digitRun();
-        }
-        let expBad = false;
-        if (source[i] === "e" || source[i] === "E") {
-          i++;
-          if (source[i] === "+" || source[i] === "-") i++;
-          if (isDigit(source.charCodeAt(i))) digitRun();
-          else {
-            expBad = true;
-            idRun();
-          }
-        }
-        if (!expBad && source[i] === "_") idRun();
+        else break;
       }
       toks.push({
         kind: "punct",
