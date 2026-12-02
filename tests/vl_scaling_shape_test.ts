@@ -963,6 +963,46 @@ hofAxis(
   "`monoTopFnUnnamed` (compiler/emit_mono.vl) is walking the program per module-scope function (D4942).",
 );
 
+// One capturing list callback beside `n` callee/caller pairs, against the same program with the
+// callback written as a loop. The lambda's un-annotated parameter makes it the program's one
+// generic, so mono runs; it must cost the callback's frame, not every body. Fuel reads 1.11 at
+// 400 and at 800; master read 2.07 and 2.96, walking every body and, at each call, scanning
+// every write of each parameter's name.
+const genOneCallback = (n: number, lam: boolean): string => {
+  const o: string[] = ["type Fact = { k: i32, v: i32 }"];
+  for (let k = 0; k < n; k++) {
+    o.push(`function c${k}(i: i32, d: i32): i32 { return i * ${k % 7} + d }`);
+    o.push(`function w${k}(d: i32): i32 {`, "  let t = 0", "  let i = 0");
+    o.push("  while i < d {");
+    for (let j = 0; j < 8; j++) {
+      o.push(`    t = t + c${k}(i, d)`, "    i = i + 1");
+    }
+    o.push("  }", "  return t", "}");
+  }
+  o.push("function keep(fs: Fact[], lim: i32): Fact[] {");
+  if (lam) o.push("  return fs.filter((f) => f.v < lim)");
+  else {
+    o.push(
+      "  const out: Fact[] = []",
+      "  for f in fs { if f.v < lim { out.push(f) } }",
+      "  return out",
+    );
+  }
+  o.push("}", "let acc = 0");
+  for (let k = 0; k < n; k++) o.push(`acc = acc + w${k}(${k % 5})`);
+  o.push(
+    "print(acc)",
+    "print(keep([{ k: 1, v: 2 }, { k: 2, v: 9 }], 5).length)",
+  );
+  return o.join("\n") + "\n";
+};
+axis(
+  "one list callback beside many functions",
+  1.4,
+  "`monomorphize` (compiler/emit_mono.vl) is walking bodies that reach no generic lambda, or `monoSpecializableCallbackName` is scanning a parameter's writes before the cheap tests.",
+  (d) => twoFiles(d, genOneCallback(400, true), genOneCallback(400, false)),
+);
+
 // D15630's two pairs. A list parameter's delivery query in the mono pass followed each caller's
 // argument back up the call graph, unmemoised, to depth 8: a recursive walker with six self-calls
 // cost 6^8 steps per `push` (fuel 124G against 8M), and an `i32[]` handed down seven layers of

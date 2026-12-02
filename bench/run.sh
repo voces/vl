@@ -305,6 +305,11 @@ for meta in $metas; do
       # JavaScript is the compiler's code or the engine's (bench/v8-run.ts).
       [ "$have_deno" = "1" ] && measure "$bench" "$cat_" "$nm" "v8-vl" "js" "$EX.main.expect" \
         deno run --quiet --allow-read "$ROOT/bench/v8-run.ts" "$W/main.O.wasm"
+      # The same module with TurboFan from the first call (`V8 TF←VL`): V8 tiers a wasm function
+      # up only on its next call, so a hot loop in a function called once stays in Liftoff, the
+      # baseline tier, for the whole run. This column is what a long-running program reaches.
+      [ "$have_deno" = "1" ] && measure "$bench" "$cat_" "$nm" "v8-tf" "js" "$EX.main.expect" \
+        deno run --quiet --allow-read --v8-flags=--no-liftoff "$ROOT/bench/v8-run.ts" "$W/main.O.wasm"
     fi
     if build_step "$bench" "$cat_" "$nm" "vl-build-O3" "vl" \
          "$VL" build "$d/main.vl" -O3 -o "$W/main.O3.wasm"; then
