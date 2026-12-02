@@ -9,8 +9,10 @@
 # formula is backlogged in ROADMAP.md until a release process exists.
 #
 # Unlike the retired `deno compile` path (which cross-built all targets from one
-# ubuntu runner), the Rust toolchain builds per-OS: ubuntu for both Linux arches
-# (aarch64 via a cross linker), macOS for both Darwin arches, Windows for win-x64.
+# ubuntu runner), the Rust toolchain builds per-OS: ubuntu for both Linux arches,
+# macOS for both Darwin arches, Windows for win-x64. Both Linux arches link with
+# `cargo zigbuild` against glibc 2.17 (zig is also the aarch64 cross linker), so the
+# binary starts on old LTS distributions, not just the runner's own glibc (#11491).
 #
 # Versionless per the C5 decision (DECISIONS.md). When H5 introduces real
 # versioning, switch the trigger to `on: push: tags: ['v*']` and add a
@@ -38,7 +40,6 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-latest
             host_runnable: false # cross-built on x86 — can't run here
-            cross_apt: gcc-aarch64-linux-gnu
           - target: x86_64-apple-darwin
             os: macos-latest
             host_runnable: false # cross-built on the arm64 runner
@@ -57,12 +58,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # rustup ships on every GitHub runner; just add the target triple. The
-      # aarch64-linux build also needs a cross linker (build-binary.sh wires the
-      # CARGO_TARGET_* linker env when it is present).
-      - name: Install cross linker (linux-arm64)
-        if: matrix.cross_apt != ''
-        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.cross_apt }}
+      # rustup ships on every GitHub runner; just add the target triple. The Linux
+      # targets link through zig against an old glibc (build-binary.sh).
+      - name: Install zig + cargo-zigbuild (linux)
+        if: contains(matrix.target, 'linux-gnu')
+        run: |
+          pip3 install ziglang==0.17.1
+          cargo install cargo-zigbuild --version 0.24.1 --locked
 
       - name: Add Rust target
         run: rustup target add ${{ matrix.target }}
@@ -76,6 +78,19 @@ jobs:
 
       - name: Build ${{ matrix.target }} (embed-seed)
         run: bash scripts/build-binary.sh --target ${{ matrix.target }}
+
+      # The glibc floor is the point of the zig link: no symbol version above 2.17.
+      # readelf, not objdump: it reads the aarch64 ELF on this x86 runner too.
+      - name: glibc floor (linux)
+        if: contains(matrix.target, 'linux-gnu')
+        run: |
+          bin="dist/vl-${{ matrix.target }}"
+          top="$(readelf -W --dyn-syms "$bin" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
+          echo "highest glibc symbol version: $top"
+          if [ "$(printf '%s\nGLIBC_2.17\n' "$top" | sort -V | tail -1)" != GLIBC_2.17 ]; then
+            echo "glibc floor broken: $bin needs $top (want <= GLIBC_2.17)"
+            exit 1
+          fi
 
       # Prove the self-contained binary runs — but only for a target whose arch
       # matches the runner (a cross-built artifact can't execute here). Run from a
