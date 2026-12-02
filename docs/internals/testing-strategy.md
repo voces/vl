@@ -199,6 +199,13 @@ the default heap, whose `.cwasm` is already warm: 4 and 24–26 collections, abo
 four mutants above still red it. `ci-native` alone on 4 cores went from 88–94 s to 71 s, and
 the whole gate (`GATE_MAX_PAR=3`) from 306 s to 262 s.
 
+**The release link's glibc floor** (2026-12-02, coordinator ruling): `ci-embed-seed`'s
+"Release link keeps the glibc 2.17 floor" step builds the x86_64 release binary through
+`build-binary.sh`'s `cargo zigbuild` and starts it in `ubuntu:20.04`. It is the only check that
+sees a release binary needing a newer glibc than the oldest supported LTS (#11491), which no
+other row builds. It runs on a pull request only when the build script, `release.yml` or the
+host's manifest or lock changes.
+
 **The `-O` inline-record step** (`mutants/opt-*.diff`):
 
 | mutant | what it breaks | caught by |
