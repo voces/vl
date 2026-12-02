@@ -563,6 +563,7 @@ import {
   helpMapEntryFn,
   helpMapEntryI32Fn,
   helpMapGetFn,
+  helpMapProbeF64Fn,
   helpMapProbeFn,
   helpMapProbeI32Fn,
   helpMapProbeI64Fn,
@@ -727,6 +728,7 @@ import {
   fbF64ConvertI64S,
   fbF64Eq,
   fbF64Ge,
+  fbF64KeyCanon,
   fbF64Le,
   fbF64Lt,
   fbF64Neg,
@@ -755,6 +757,7 @@ import {
   fbLocalSet,
   fbLocalTee,
   fbLoop,
+  fbMapTagOfF64,
   fbMapTagOfI64,
   fbOpenIf,
   fbRefAsNonNull,
@@ -1293,6 +1296,7 @@ import {
   listGetScr,
   listIdxKindOf,
   listIdxWrapSlot,
+  mapF64KeyLocal,
   mapI32KeyLocal,
   mapI64KeyLocal,
   mapKeysScr,
@@ -1454,6 +1458,7 @@ import {
   tyPeelNul,
 } from "./tyquery"
 import {
+  MAP_KEY_F64,
   MAP_KEY_I32,
   MAP_KEY_I64,
   MAP_KEY_STR,
@@ -11505,9 +11510,10 @@ function cmValsBack() { return mvValsBackOf(cmSlot) }
 function cmKeyKind() { return mapShapeKeyKind(cmSlot) }
 // Whether the current op's index is the (tag, entry) pair layout: an i32 or an i64 key.
 function cmKeyInt() { return cmKeyKind() != MAP_KEY_STR }
-// Slot `k` of the current op's integer-key frame: the i32 frame or the i64 one.
+// Slot `k` of the current op's integer-key frame: the i32, i64 or f64 one.
 function cmIntKeyLocal(k: i32) {
   if cmKeyKind() == MAP_KEY_I64 { return mapI64KeyLocal(k) }
+  if cmKeyKind() == MAP_KEY_F64 { return mapF64KeyLocal(k) }
   return mapI32KeyLocal(k)
 }
 // The current op's keys-list wrapper and backing heap types: the string-ref pair for the
@@ -11750,6 +11756,13 @@ function emitMapProbe(keepHash: boolean, needSlotAsked: boolean) {
     fbLocalGet(cmKeyLocal()) // the i64 key; the helper hashes it to its tag
     pushMapKeysBacking()
     fbCall(helpMapProbeI64Fn())
+  } else if pk == MAP_KEY_F64 {
+    // The key is made canonical in place first, so the append that may follow stores it so.
+    fbF64KeyCanon(cmKeyLocal())
+    pushMapIndex()
+    fbLocalGet(cmKeyLocal())
+    pushMapKeysBacking()
+    fbCall(helpMapProbeF64Fn())
   } else {
     emitMapHashOf()
     if keepHash { fbLocalTee(mapScr() + 9) }
@@ -11880,6 +11893,8 @@ export function emitMapNew(exprIx: i32, fnIx: i32) {
 // itself, `atom` widened to its member text, `i64` at its own width; the other arms are keys
 // the receiver's key rep refuses.
 export type MapKeyArm = "i64Str"
+  | "f64Str"
+  | "f64"
   | "i32Str"
   | "notStr"
   | "atom"
@@ -11896,6 +11911,10 @@ export function mapKeyArmOf(
     // An i64 key is emitted at its own width; the checker proved it is an i64.
     if exprString(keyIx, fnIx) { return "i64Str" }
     return "i64"
+  }
+  if keyK == MAP_KEY_F64 {
+    if exprString(keyIx, fnIx) { return "f64Str" }
+    return "f64"
   }
   if keyK == MAP_KEY_I32 {
     // A literal-union-keyed map hashes as i32 because its keys rep as the interned atom, so a
@@ -12396,7 +12415,13 @@ function mapGetHelperShape(recvIx: i32, fnIx: i32): i32 {
   const sh0 = mapShapeOfExpr(recvIx, fnIx)
   if sh0 == -3 { return 0 }
   const sh = mapShapeFoldSet(sh0)
-  if sh >= 0 || mapShapeKeyKind(sh) == MAP_KEY_I64 { return 0 }
+  if (
+    sh >= 0
+    || mapShapeKeyKind(sh) == MAP_KEY_I64
+    || mapShapeKeyKind(sh) == MAP_KEY_F64
+  ) {
+    return 0
+  }
   return sh
 }
 
@@ -12742,6 +12767,9 @@ export function mapKeysFrameOf(recvIx: i32, fnIx: i32): MapListFrame {
   } else if keyK == MAP_KEY_I64 {
     outBackL = mapI64KeyLocal(2)
     keysBackL = mapI64KeyLocal(3)
+  } else if keyK == MAP_KEY_F64 {
+    outBackL = mapF64KeyLocal(2)
+    keysBackL = mapF64KeyLocal(3)
   }
   const q: MapListFrame = {
     mqMapTy: mapTy,
@@ -13137,6 +13165,7 @@ export function mapSetFuncType(sh: i32) {
   const k = cmKeyKind()
   if k == MAP_KEY_I32 { fbValtype("i32", -1) }
   else if k == MAP_KEY_I64 { fbValtype("i64", -1) }
+  else if k == MAP_KEY_F64 { fbValtype("f64", -1) }
   else { fbRefValtype(sTy()) }
   if sh < 0 {
     fbValtype("i32", -1) // the mono map's value
@@ -13236,11 +13265,9 @@ function emitMapSetStore(mslot: i32, isSet: boolean) {
   if cmKeyInt() {
     pushMapIndex()
     pushMapSlotPos(0)
-    if cmKeyKind() == MAP_KEY_I64 {
-      fbMapTagOfI64(cmKeyLocal())
-    } else {
-      fbLocalGet(cmKeyLocal())
-    }
+    if cmKeyKind() == MAP_KEY_I64 { fbMapTagOfI64(cmKeyLocal()) }
+    else if cmKeyKind() == MAP_KEY_F64 { fbMapTagOfF64(cmKeyLocal()) }
+    else { fbLocalGet(cmKeyLocal()) }
     fbArraySet(aTy()) // array.set
   }
   pushMapIndex()
