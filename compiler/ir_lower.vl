@@ -1,3 +1,10 @@
+import { irOnceRefSlotAt } from "./emit_union_casts"
+import {
+  emitStructEqApart,
+  structEqApartNulOpen,
+  structEqApartRowOf,
+  structEqApartTakes,
+} from "./wasmEmit"
 import { mapShapeOfTyPeeled } from "./emit_union_atoms"
 // The IR lowering (ir-design-2026-11.md §1.6): a claimed function's IR is lowered to a code
 // entry, beside its statement spans. A temp goes back onto the stack at its one use, which holds
@@ -6418,6 +6425,7 @@ function asgParked(r: RAsgParked) {
 function structEq(r: RStructEq) {
   const n = nodeAt(r.seAt)
   if !(n is BinExpr) { return irLMiss("record compare node") }
+  if r.seApart { return structEqApart(r, n) }
   const fnIx = lw.irAt
   const row = r.seRow
   const lS = structEqStagesLeft(n.binLeft, n.binRight)
@@ -9820,3 +9828,39 @@ export let irLowerBoundsHook: (n: SBoundsCheck, pending: i32[]) => i32 = boundsU
 // what it opened; the defaults open none.
 export let irLoopOpenHook: (at: i32) => LoopOpened = loopOpenNone
 export let irLoopCloseHook: (n: LoopOpened) => i32 = loopCloseNone
+
+// `RStructEq` across two rows (`seApart`): each side written once to a local of its own row's
+// heap, both null equal, one null unequal, else `emitStructEqApart`'s field-wise compare.
+function structEqApart(r: RStructEq, n: BinExpr) {
+  // Each side is read at its type's row, else at the row its built rep names.
+  const bl = repOfTy(repTyOf(opRepOf(r.seL))).rdSlot
+  const br = repOfTy(repTyOf(opRepOf(r.seR))).rdSlot
+  const tl = structEqApartRowOf(n.binLeft, lw.irAt)
+  const tr = structEqApartRowOf(n.binRight, lw.irAt)
+  const rowL = if tl >= 0 { tl } else { bl }
+  const rowR = if tr >= 0 { tr } else { br }
+  if rowL < 0 || rowR < 0 || rowL == rowR {
+    return irLMiss("record compare fields")
+  }
+  const hl = if rowL < sHeapIdx.length { sHeapIdx[rowL] } else { -1 }
+  const hr = if rowR < sHeapIdx.length { sHeapIdx[rowR] } else { -1 }
+  if hl < 0 || hr < 0 || !structEqApartTakes(rowL, rowR, 0) {
+    return irLMiss("record compare fields")
+  }
+  const ls = irOnceRefSlotAt(hl, 62)
+  const rs = irOnceRefSlotAt(hr, 63)
+  // A side already on the stack leaves the left below the right, so the right is stored first.
+  irLOpnd(r.seL)
+  irLOpnd(r.seR)
+  fbLocalSet(rs)
+  fbLocalSet(ls)
+  if lwMiss != "" { return -1 }
+  structEqApartNulOpen(ls, rs)
+  if emitStructEqApart(ls, rs, rowL, rowR, 0) < 0 {
+    return irLMiss("record compare fields")
+  }
+  fbEnd()
+  fbEnd()
+  if n.binOp == "!=" { fbI32Eqz() }
+  return 0
+}

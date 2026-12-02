@@ -484,10 +484,23 @@ functions plus every function only they reach; a lower bound, since callers that
 | R2a + R3 | 268 | 121,383 | −79.0 KB |
 | R2a–R2d + R3 (the target) | 432 | 181,582 | −139.2 KB |
 
-R3 deletes the late decision only once no class it decides is held. Matching the 300 late-decided
-sets of `scripts/late-tags-baseline.txt` to classes by member set: 4 held-keyed and 4
-held-by-instance (INST), and 41 unheld classes with places of a later step (R2d 19, R2b 15, R2c 7);
-240 sets match no single class and are unattributed.
+R3 deletes the late decision only once no class it decides is held. Each late-decided set of
+`scripts/late-tags-baseline.txt` is matched to the class whose reach equals it (243) or the smallest
+class enclosing it (55): 298 of the 303 rows, on the R1 walk once it recorded tag-stored members
+arriving as immediates (#11462). By the place kinds of that class, and its signature count:
+
+| step | k = 1 | sig2 (k ≥ 2) | sets |
+| --- | --- | --- | --- |
+| R2a (variables, parameters, results only) | 65 | 72 | 137 |
+| R2c (element or map) | 36 | 78 | 114 |
+| R2b (field) | 24 | 5 | 29 |
+| R2d (cell) | 14 | 4 | 18 |
+
+The k = 1 R2a sets are classes R2a already decides, so they leave at the flip. A sig2 set closes only
+where its step lowers Bundle at k ≥ 2 for its kind; many have a generic member at two types, which
+is INST's. Of the other five, three are INST's (a set split across per-instance classes) and two are
+`error-` cases with no class. Each set's minimal witness is a named cell of `late-tags-fnrep`
+(`scripts/silent-sweep/census/late-tags-fnrep.json`), the steps' acceptance sets.
 
 **Bundle is lowered at every step.** A step that flips a place kind lowers `$closure_k` and the
 Tag dispatch at k ≥ 2 for that kind in the same PR. No step ever lowers a `sig2` class at a
