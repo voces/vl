@@ -12021,6 +12021,11 @@ concrete record. `==` on two views holds when the same concrete type is undernea
 of it is equal, as Go compares interface values; comparing only the narrow type's fields is a
 backlog operator.
 
+**Readonly list face (coordinator ruling, 2026-12-02; D18319).** A `readonly` binding, return or
+assignment fed one existing wider list takes `readonly S[]` (nested readonly lists likewise), never
+`S[]`. The no-writes promise is kept, so the wait for the view rep does not apply to it. A two-shape
+`readonly` slot keeps its refusal until the view rep lands. The owner may overrule this ruling.
+
 ## A sub-word field of a `flat` record has storage semantics (owner ruling (a), 2026-11-12) — D15978
 
 **The rule.** A `flat` field declared `u8`, `i8`, `u16` or `i16` behaves as an array element of
