@@ -12571,7 +12571,7 @@ second precision mechanism in the class engine, or a re-keying step after settle
 place that decides storage, which the one-decider work removes. A union is the sound direction: it
 can cost size, never a wrong value, and the pin catches the day it costs a refusal.
 
-## The at-call solve lands before the late storage pass is deleted, one class at a time (2026-11-16, chosen under the owner's delegation) — L2 S3.4d, STORE, D16747
+## The at-call solve lands before the late storage pass is deleted, one class at a time (2026-11-16, coordinator ruling) — L2 S3.4d, STORE, D16747
 
 **The rule.** S3.4d's per-call arrow solve lands first with no storage consumer (byte-identical).
 Then each class of late storage decisions moves in its own PR: `fnTagDecide` reads the solve and that
@@ -12621,7 +12621,7 @@ null-only `?.` to `null`.
 LLMs predict. Generic code written for `R | null` must compose when handed `null`; refusing at the
 `null` instance would make a check-clean generic body fail at one of its instances.
 
-## A storage class moves with its late branch deleted or narrowed to named exclusions (2026-11-16, chosen under the owner's delegation) — L2 S3.4d, STORE
+## A storage class moves with its late branch deleted or narrowed to named exclusions (2026-11-16, coordinator ruling) — L2 S3.4d, STORE
 
 **The rule.** Amends the S3.4d staging rule above. Each class PR either deletes its `fnTagRedecide`
 branch or narrows the branch's admission to exactly the categories the check-time decision excludes,
@@ -12686,7 +12686,7 @@ Struct rows are keyed by `repHeapId` plus layout (today's twin key, made an O(1)
 with a plain record of the same shape would let a plain value test as that arm. That is soundness, not
 layout.
 
-## Temporary seams and staged deletions in the IR and storage work (2026-11-16, chosen under the owner's delegation) — IR I8, L2 S3.4d
+## Temporary seams and staged deletions in the IR and storage work (2026-11-16, coordinator ruling) — IR I8, L2 S3.4d
 
 **The rule.**
 - The IR's I8 "value hole" (legacy's union box ladder writes the value the IR supplies at one marked
