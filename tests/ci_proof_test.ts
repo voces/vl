@@ -45,6 +45,8 @@ const LOCAL: Record<string, string> = {
     "ci.yml does not run it yet: the merge queue's gate.sh does, and the sweep runs it over the census population (--all)",
   "fnrep shadow":
     "ci.yml does not run it: the Sweep workflow's fnrep-shadow job runs the full --check (closures corpus and self-compile); gate.sh runs its --fast subset",
+  "parse image":
+    "ci.yml does not run it: it needs the tooling compiler, which the Sweep workflow's parse-image job builds; gate.sh runs it on a parse-surface diff",
 };
 
 // What ci.yml must run for each covered row: fragments of the same command, on the seed.
@@ -96,8 +98,12 @@ const CI_RUNS: Record<string, string[]> = {
   "corpus oracle": ["- name: Corpus oracle on the wasm compiler"],
   "rep-fuzz": ["run: bash scripts/rep-fuzz-check.sh"],
   "fnval generator": ["run: bash scripts/oracle/fnval-check.sh --gate"],
-  "oracle adoptions": ["run: deno run -A scripts/oracle/oracle.ts cases --check-adoptions"],
-  "inst generator": ["run: bash scripts/oracle/fnval-check.sh --gen inst --gate"],
+  "oracle adoptions": [
+    "run: deno run -A scripts/oracle/oracle.ts cases --check-adoptions",
+  ],
+  "inst generator": [
+    "run: bash scripts/oracle/fnval-check.sh --gen inst --gate",
+  ],
   "ir debt": [
     "vl run scripts/ir-debt.vl --compiler build/vl-compiler.wasm -- --check",
   ],
