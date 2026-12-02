@@ -3,6 +3,7 @@ import { paramSolveProbe } from "./check_exp_obs"
 import { tpArmWriteClash, tpArmWriteTy } from "./check_tp_arm_writes"
 import { nodeLineOf } from "./check_capture_loss"
 import { unresolvedHole } from "./check_leaf_steps"
+import { a20RetWalk } from "./check_nj_gate"
 
 // The type of a call: a built-in identifier call, a memory-offset or numeric intrinsic, an
 // optional call, or a call through a function type with its bounds, constraints and rest
@@ -128,6 +129,7 @@ import {
   ifaceSolveAt,
   instFreshEnter,
   instFreshSwap,
+  lamRetFreshFn,
   moveElemArgCstrs,
   solvePlain,
   validateTpIfJoins,
@@ -1456,6 +1458,136 @@ function adoptNullLambdaRet(
   return 0
 }
 
+// A lambda that adopted an expected result open in the callee's own type parameters `own` is
+// typed at their binding, as an explicit instance's argument is: a parameter the call left
+// unbound, or bound only to itself, binds from the values the lambda returns.
+function adoptLambdaRetBinds(
+  args: i32[],
+  params: i32[],
+  own: string[],
+  vNames: string[],
+  vTys: i32[],
+) {
+  let i = 0
+  while i < args.length && i < params.length && own.length > 0 {
+    adoptLambdaRetBindAt(args[i], params[i], own, vNames, vTys)
+    i = i + 1
+  }
+  return 0
+}
+
+// `adoptLambdaRetBinds` for argument `a` at parameter type `p`; nothing changes unless every
+// value the lambda returns is delivered at the bound result.
+function adoptLambdaRetBindAt(
+  a: i32,
+  p: i32,
+  own: string[],
+  vNames: string[],
+  vTys: i32[],
+) {
+  const lx = parenPeelIx(a)
+  const ln = if lx >= 0 && lx < P.nodes.length { nodeAt(lx) } else { null }
+  const ft = nodeTyOf(a)
+  if (
+    !(ln is FuncDecl)
+    || ln.fnTyParams.length > 0
+    || p < 0
+    || p >= T.tys.length
+  ) {
+    return 0
+  }
+  if ft < 0 || ft >= T.tys.length || !tyHasTyVar(ft) { return 0 }
+  const pf = tyAt(p)
+  const lf = tyAt(ft)
+  if (
+    !(pf is TyFunc)
+    || !(lf is TyFunc)
+    || pf.fnRet < 0
+    || !tyHasTyVar(pf.fnRet)
+  ) {
+    return 0
+  }
+  const vals: i32[] = []
+  a20RetWalk(ln.fnBody, true, vals)
+  if vals.length == 0 { return 0 }
+  const bn: string[] = []
+  const bt: i32[] = []
+  const un: string[] = []
+  const ut: i32[] = []
+  for v in vals {
+    const vt = nodeTyOf(v)
+    if vt < 0 || vt >= T.tys.length || tyHasTyVar(vt) { return 0 }
+    bindGenWalk(pf.fnRet, vt, bn, bt)
+    bindGenUnionArm(pf.fnRet, vt, un, ut)
+    bindGenInnerUnionArms(pf.fnRet, vt, un, ut, 0)
+  }
+  const mn: string[] = []
+  const mt: i32[] = []
+  withUnionArmBinds(bn, bt, un, ut, mn, mt)
+  const cn: string[] = []
+  const ct: i32[] = []
+  for name in own {
+    const cur = bindOf(vNames, vTys, name)
+    const curTy = if cur >= 0 && cur < T.tys.length { tyAt(cur) } else { null }
+    const open = cur < 0 || curTy is TyVar && curTy.tvName == name
+    const got = bindOf(mn, mt, name)
+    if open && got >= 0 && got < T.tys.length && !tyHasTyVar(got) {
+      cn.push(name)
+      ct.push(got)
+    } else if !open && !tyHasTyVar(cur) {
+      cn.push(name)
+      ct.push(cur)
+    }
+  }
+  if cn.length == 0 { return 0 }
+  // An enclosing generic's own parameter of the same name would be substituted with it.
+  for name in cn {
+    if strListHas(tpEnvNames, name) { return 0 }
+  }
+  const dst = substTyDeep(ft, cn, ct)
+  const df = if dst >= 0 && dst < T.tys.length { tyAt(dst) } else { null }
+  if !(df is TyFunc) || df.fnRet < 0 || tyHasTyVar(df.fnRet) { return 0 }
+  let same = true
+  for v in vals {
+    if !tySame(nodeTyOf(v), df.fnRet) { same = false }
+  }
+  if !same && !lamRetFreshFn(lx, lf.fnRet, df.fnRet) { return 0 }
+  let k = 0
+  while k < cn.length {
+    let j = 0
+    let set = false
+    while j < vNames.length && j < vTys.length {
+      if vNames[j] == cn[k] {
+        vTys[j] = ct[k]
+        set = true
+      }
+      j = j + 1
+    }
+    if !set {
+      vNames.push(cn[k])
+      vTys.push(ct[k])
+    }
+    k = k + 1
+  }
+  lamSubstTys(lx, cn, ct, 0)
+  nodeTySet(a, dst)
+  return 0
+}
+
+// Substitutes `names` by `tys` in the type of every node under lambda `ix`, which adopted an
+// expected type open in them: a literal stamped at `T | boolean` is built at the bound union.
+function lamSubstTys(ix: i32, names: string[], tys: i32[], depth: i32) {
+  if ix < 0 || ix >= P.nodes.length || depth > 64 { return 0 }
+  const n = nodeAt(ix)
+  if depth > 0 && n is FuncDecl && n.fnTyParams.length > 0 { return 0 }
+  const t = nodeTyOf(ix)
+  if t >= 0 && t < T.tys.length && tyHasTyVar(t) {
+    nodeTySet(ix, substTyDeep(t, names, tys))
+  }
+  for c in nodeChildren(ix) { lamSubstTys(c, names, tys, depth + 1) }
+  return 0
+}
+
 // Whether `dIx` is a function with an inferred result whose body pass 2 has not checked.
 function fnInferredUnchecked(dIx: i32): boolean {
   const d = nodeAt(dIx)
@@ -1782,6 +1914,13 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
     vTys,
   )
   if !inferQuiet && !explicitTa && !rtpRefused && cfn is Ident {
+    adoptLambdaRetBinds(
+      args,
+      params,
+      calleeOwnTyParams(cfn, n.callFn),
+      vNames,
+      vTys,
+    )
     const us = openArgUnionArgs(args, cfn.identName, params, vNames, vTys)
     if us.length > 0 {
       if openArgSplitAt(n, ix, cfn.identName, args, us) {
