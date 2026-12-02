@@ -88,6 +88,26 @@ const CASES: Case[] = [
     rolled: ["wide", "bytes", "unrelated", "twoLists"],
   },
   { fx: "slack-over", out: ["1"], traps: true, guardsAll: "some" },
+  { fx: "fill-proven", out: ["1498500", "0"], traps: false, guardsAll: "none" },
+  { fx: "fill-break", out: ["1"], traps: true, guardsAll: "some" },
+  { fx: "fill-continue", out: ["1"], traps: true, guardsAll: "some" },
+  { fx: "fill-step", out: ["1"], traps: true, guardsAll: "some" },
+  { fx: "fill-start", out: ["1"], traps: true, guardsAll: "some" },
+  { fx: "fill-pop", out: ["1"], traps: true, guardsAll: "some" },
+  { fx: "fill-bound-written", out: ["1"], traps: true, guardsAll: "some" },
+  {
+    fx: "pair-proven",
+    out: ["166167000", "72", "true", "false"],
+    traps: false,
+    guardsAll: "none",
+  },
+  { fx: "pair-start", out: ["1"], traps: true, guardsAll: "some" },
+  { fx: "pair-rise", out: ["1"], traps: true, guardsAll: "some" },
+  { fx: "pair-pop", out: ["1"], traps: true, guardsAll: "some" },
+  { fx: "pair-reassign", out: ["1"], traps: true, guardsAll: "some" },
+  { fx: "pair-alias", out: ["1"], traps: true, guardsAll: "some" },
+  { fx: "pair-call", out: ["1"], traps: true, guardsAll: "some" },
+  { fx: "pair-lo", out: ["1"], traps: true, guardsAll: "some" },
 ];
 
 const watOf = async (wasm: string): Promise<string> => {
