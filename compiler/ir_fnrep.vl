@@ -192,7 +192,7 @@ import { monoLamTplOf, monoLamTplSlots } from "./emit_lam_tpl"
 import { monoGenericAliasFe } from "./emit_mono"
 import {
   elabFnSetTyMint,
-  fnTagMark,
+  fnTagMarkSwap,
   fnTagMembers,
   fnTagSetIsTagged,
   fnTagSetOfMembers,
@@ -207,6 +207,7 @@ import {
   nodeTySetGrow,
 } from "./check_node_tys"
 import { gckDrop } from "./emit_nullable_rets"
+import { structRowOfRecordTy } from "./emit_shape_rows"
 import { readRepMemoAdvance } from "./emit_classify"
 import {
   emitRootIx,
@@ -438,6 +439,7 @@ export function irFnrepReset() {
   startsWalked = 0
   holdsFnMemo = Map()
   recordMintMemo = Map()
+  retypedRecs = Map()
   taggedMember = Map()
   taggedMemberBuilt = false
   repPairDone = Map()
@@ -1134,7 +1136,7 @@ function varPlaceOf(fnPos: i32, f: IrFn, v: i32): i32 {
   noteShape(p, iv.vRep, iv.vTy)
   // R2a's override re-types the node a function-holding variable comes from: its declaration, or
   // for a temp the node being walked, which defines it.
-  if !isCtr(iv.vRep) && placeNodeOf(p) < 0 {
+  if placeNodeOf(p) < 0 {
     const d = unitVarDecl[v] ?? -1
     setPlaceNode(p, if d >= 0 { d } else { walkNode })
   }
@@ -2794,6 +2796,8 @@ export let decHeldIdentity = 0
 export let decHeldHigher = 0
 export let decHeldArg = 0
 export let decHeldRecordShape = 0
+export let decHeldRecordRow = 0
+export let decRetypedRecord = 0
 // The places an equality compares.
 let eqPlaces: i32[] = []
 // The source declarations some creation makes a value of.
@@ -2831,6 +2835,8 @@ export function irFnrepRetype(): i32 {
   decHeldHigher = 0
   decHeldArg = 0
   decHeldRecordShape = 0
+  decHeldRecordRow = 0
+  decRetypedRecord = 0
   const argRoots: {[i32]: boolean} = Map()
   for ap in vcArgs {
     for a in ap {
@@ -3178,25 +3184,37 @@ export function irFnrepRetype(): i32 {
       if t1 != t0 {
         nodeTySetGrow(n, t1)
         if fx >= 0 { nodeTyRecordIn(fx, n, t1) }
+        retypedRecs[n] = true
       }
       r2 = r2 + 2
     }
+    const leaves: i32[] = []
+    const ids: i32[] = []
     if s >= 0 {
-      const leaves: i32[] = []
-      const ids: i32[] = []
       for c2 in crOf[r] ?? [] {
-        if crNode[c2] >= 0 {
+        // A leaf names its member: a creation walked at an enclosing node (an immediate inside a
+        // record literal) names none, and marking that node would deliver it as the id.
+        if namesMember(crNode[c2]) {
           leaves.push(crNode[c2])
           ids.push(crDecl[c2])
         }
       }
-      // The set's legacy tag fact, R4's to remove with `fnTagged`.
-      fnTagMark(s, leaves, ids)
     }
+    // The set's legacy tag fact, R4's to remove with `fnTagged`; `prior` undoes it if held.
+    const mark: i32[] = [1]
+    for id in ids {
+      mark.push(id)
+      mark.push(s)
+    }
+    const prior = fnTagMarkSwap(s, leaves, mark)
+    // A minted record is laid out at a struct row, and rows are final before this decision: a
+    // class whose minted record no row stores keeps today's storage, a counted fallback.
+    const rowless = !recordsHaveRows(recN)
     // Every reader the builder types a place by must now read the class's storage; where one
     // reads past the node's type (an elaboration's recorded type, a pin), the re-type is undone
     // and the class keeps today's storage.
-    if !readersAgree(nodes, s) {
+    if rowless || !readersAgree(nodes, s) {
+      fnTagMarkSwap(s, leaves, prior)
       let i3 = 0
       while i3 < nodes.length {
         const t0 = olds[i3 / 2]
@@ -3213,10 +3231,16 @@ export function irFnrepRetype(): i32 {
           nodeTySetGrow(recN[r3], t0)
           if recN[r3 + 1] >= 0 { nodeTyRecordIn(recN[r3 + 1], recN[r3], t0) }
         }
+        retypedRecs.delete(recN[r3])
         r3 = r3 + 2
       }
-      decHeldReader = decHeldReader + 1
-      decWhy[r] = "held-reader"
+      if rowless {
+        decHeldRecordRow = decHeldRecordRow + 1
+        decWhy[r] = "held-record-row"
+      } else {
+        decHeldReader = decHeldReader + 1
+        decWhy[r] = "held-reader"
+      }
       continue
     }
     let ci2 = 0
@@ -3225,6 +3249,7 @@ export function irFnrepRetype(): i32 {
       ci2 = ci2 + 1
     }
     decRetyped = decRetyped + 1
+    if recN.length > 0 { decRetypedRecord = decRetypedRecord + 1 }
     decWhy[r] = "retyped"
     for q in ps {
       if placeKind[q] == "g" {
@@ -3342,6 +3367,18 @@ function recordNodes(
   return true
 }
 
+// Whether each re-typed container node of `recN` (node, frame pairs) has a struct row for its type.
+function recordsHaveRows(recN: i32[]): boolean {
+  let i = 0
+  while i < recN.length {
+    if retypedRecs[recN[i]] ?? false {
+      if structRowOfRecordTy(frameTy(recN[i], recN[i + 1])) < 0 { return false }
+    }
+    i = i + 2
+  }
+  return true
+}
+
 // Record type `t` with field `name`'s function type carrying set `s` (untagged when `s` < 0),
 // minted once per pair; `t` itself when it is no record with that field.
 function recordWithField(t: i32, name: string, s: i32, ms: i32[]): i32 {
@@ -3384,6 +3421,14 @@ function recordWithField(t: i32, name: string, s: i32, ms: i32[]): i32 {
 
 let recordMintMemo: {[i64]: i32} = Map()
 
+// The container nodes the record re-type moved to a minted record: a literal among them is built
+// at that record's rep, not at the row legacy recorded before the re-type.
+let retypedRecs: {[i32]: boolean} = Map()
+
+export function irFnrepRetypedRecord(n: i32): boolean {
+  return retypedRecs[n] ?? false
+}
+
 // Whether callee node `n` is one the IR dispatches through a flipped class: a name, or a field read
 // (R2b), under any parentheses. An element read is R2c's.
 function namedOrFieldCallee(n: i32): boolean {
@@ -3404,6 +3449,13 @@ function unparen(n: i32): i32 {
 }
 
 function isNameNode(x: i32): boolean { return nodeAt(x) is Ident }
+
+// Whether node `x` is one a function value is written by: a name or a function literal.
+function namesMember(x: i32): boolean {
+  if x < 0 || x >= P.nodes.length { return false }
+  const n = nodeAt(x)
+  return n is Ident || n is FuncDecl
+}
 
 // A member is a field read only on a record that has the field; a builtin method (`xs.map`) is a
 // foreign call.
