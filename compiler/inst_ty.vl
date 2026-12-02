@@ -30,6 +30,7 @@ import {
 } from "./emit_elab"
 import {
   fnParamsOfDecl,
+  identDeclOf,
   instTemplateOf,
   memberDeclOf,
   memberMethodOf,
@@ -48,10 +49,13 @@ import {
   instSlotOfKey,
 } from "./inst_src"
 import { calleeCallOf } from "./check_cstr_rows"
-import { optGuardCall, optGuardTest } from "./emit_base"
+import { optGuardCall, optGuardTest, unwrapParen } from "./emit_base"
+import { i32ListHas } from "./listutil"
 import {
   ArrayLit,
+  ForIn,
   FuncDecl,
+  Ident,
   LetDecl,
   P,
   Param,
@@ -69,6 +73,8 @@ import {
   T,
   TyArray,
   TyFunc,
+  TyMap,
+  TyUnion,
   TyVar,
   tyAt as tyArenaAt,
   tyChildrenOf,
@@ -461,6 +467,39 @@ export function instParamsApart(t: FuncDecl, c: FuncDecl, key: i32): boolean {
     i = i + 1
   }
   return false
+}
+
+// Whether template `t`'s body walks one of its parameters by `for` where elaboration key `key` types
+// it a union of maps: the header walks that box as one map (D18303), so the slot keeps its clone.
+export function instMapUnionWalk(t: FuncDecl, key: i32): boolean {
+  const todo: i32[] = [t.fnBody]
+  while todo.length > 0 {
+    const ix = todo.pop()
+    if ix >= 0 && ix < P.nodes.length {
+      const n = nodeAt(ix)
+      const it = if n is ForIn { unwrapParen(n.fiIter) } else { -1 }
+      const d = if it >= 0 && nodeAt(it) is Ident { identDeclOf(it) } else { -1 }
+      if (
+        d >= 0
+        && i32ListHas(t.fnParams, d)
+        && instTyMapUnion(instTyElabIn(d, key))
+      ) {
+        return true
+      }
+      for k in nodeChildren(ix) { todo.push(k) }
+    }
+  }
+  return false
+}
+
+// Whether type `ty` is a union whose members are all maps.
+function instTyMapUnion(ty: i32): boolean {
+  const u = if ty >= 0 && ty < T.tys.length { tyArenaAt(ty) } else { null }
+  if !(u is TyUnion) || u.uMembers.length < 2 { return false }
+  for m in u.uMembers {
+    if m < 0 || m >= T.tys.length || !(tyArenaAt(m) is TyMap) { return false }
+  }
+  return true
 }
 
 // Whether INST's header is being built.
