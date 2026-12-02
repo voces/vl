@@ -19,12 +19,20 @@
 #
 # The seed must exist at build/vl-compiler.wasm first (scripts/fetch-seed.sh or
 # refresh-compiler.sh) — build.rs bakes it in. A cross target needs its rustup
-# target installed (this script adds it) and, for aarch64-linux, a cross linker
-# (`gcc-aarch64-linux-gnu`); the release workflow installs that on the runner.
+# target installed (this script adds it).
+#
+# The linux-gnu targets link with `cargo zigbuild` against glibc $GLIBC_FLOOR, so the
+# binary starts on any distribution at least that old (Ubuntu 20.04 and 22.04 among
+# them) rather than only on the build host's glibc; zig is also the aarch64 cross
+# linker. Needs `zig` (pip `ziglang` works) and `cargo-zigbuild` on PATH; the release
+# workflow installs both. `VL_ZIGBUILD=0` builds those targets with plain cargo instead.
+# `$CARGO_TARGET_DIR` is honoured, so a scratch build need not touch the shared target.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MANIFEST="$ROOT/scripts/vl-host/Cargo.toml"
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/scripts/vl-host/target}"
+GLIBC_FLOOR=2.17
 SEED="$ROOT/build/vl-compiler.wasm"
 OUT="$ROOT/dist"
 
@@ -49,26 +57,32 @@ mkdir -p "$OUT"
 build_one() {
   local target="$1"
   local suffix="" name bin
-  local -a triple=()
+  local -a cmd=(cargo build)
 
   if [ -n "$target" ]; then
-    triple=(--target "$target")
     rustup target add "$target" >/dev/null 2>&1 || true
-    # aarch64-linux from an x86 host needs a cross linker; wire it if present.
-    if [ "$target" = "aarch64-unknown-linux-gnu" ] && command -v aarch64-linux-gnu-gcc >/dev/null; then
-      export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
-    fi
+    case "$target" in
+      *-linux-gnu)
+        if [ "${VL_ZIGBUILD:-1}" != 0 ]; then
+          # zigbuild takes the floor as a suffix and still writes target/<target>/.
+          cmd=(cargo zigbuild --target "$target.$GLIBC_FLOOR")
+        else
+          cmd+=(--target "$target")
+        fi
+        ;;
+      *) cmd+=(--target "$target") ;;
+    esac
     case "$target" in *windows*) suffix=".exe" ;; esac
     name="vl-$target$suffix"
-    bin="$ROOT/scripts/vl-host/target/$target/release/vl$suffix"
+    bin="$TARGET_DIR/$target/release/vl$suffix"
   else
     case "$(rustc -vV | sed -n 's/^host: //p')" in *windows*) suffix=".exe" ;; esac
     name="vl$suffix"
-    bin="$ROOT/scripts/vl-host/target/release/vl$suffix"
+    bin="$TARGET_DIR/release/vl$suffix"
   fi
 
-  echo "building $name (${target:-host})" >&2
-  cargo build --release --features embed-seed --manifest-path "$MANIFEST" "${triple[@]}"
+  echo "building $name (${target:-host}) with ${cmd[*]}" >&2
+  "${cmd[@]}" --release --features embed-seed --manifest-path "$MANIFEST"
   cp "$bin" "$OUT/$name"
   echo "wrote $OUT/$name" >&2
 }
