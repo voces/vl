@@ -5,7 +5,10 @@
 // surface-filtered gate rows build it. No assertion library, per CLAUDE.md.
 
 // Each name the tooling entry takes from a tooling module instead of ./entry.
-const OVERRIDES = new Map([["setFnrepShadow", "./fnrep_shadow"]]);
+const OVERRIDES = new Map([
+  ["setFnrepShadow", "./fnrep_shadow"],
+  ["setInstShadow", "./inst_shadow"],
+]);
 // The modules whose own names the tooling entry adds to entry.vl's ABI.
 const TOOLING = new Set(["./parse_image"]);
 

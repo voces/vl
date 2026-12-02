@@ -15,7 +15,7 @@ case "$family" in
   # ir_build.vl), per CLAUDE.md's function-storage freeze (D18226).
   fnrep)
     [ "${FNREP_SHADOW:-0}" = 1 ] && exit 0
-    files='compiler/ir_fnrep[^/]*\.vl|compiler/fnrep_shadow\.vl|compiler/check_fn_tag\.vl|compiler/emit_elab\.vl|compiler/emit_mono\.vl|compiler/ir_build\.vl|scripts/fnrep-shadow[^/]*' ;;
+    files='compiler/ir_fnrep[^/]*\.vl|compiler/fnrep_shadow\.vl|compiler/inst_shadow\.vl|compiler/check_fn_tag\.vl|compiler/emit_elab\.vl|compiler/emit_mono\.vl|compiler/ir_build\.vl|scripts/fnrep-shadow[^/]*' ;;
   # The parse: what writes the arenas a parse image prints, the driver's parse loop, and the image.
   parse-image)
     files='compiler/(lexer|parser|ast|parse_bank|parse_image|parse_image_hook|driver)\.vl|compiler/parse_[^/]*\.vl|tests/vl_parse_image_stable_test\.ts' ;;

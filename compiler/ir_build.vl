@@ -5,8 +5,6 @@ import {
   instHeaderMemberSlot,
   instSlotAtSig,
 } from "./inst_ty"
-import { tyToStr } from "./check_types"
-import { nodePos } from "./fmt_util"
 import { irRecSroa } from "./ir_rec_sroa"
 import { irBce } from "./ir_bce"
 import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
@@ -1286,77 +1284,9 @@ export function irPrebuildReset() {
   preKept = Map()
   startOrd = 0
   preDecl = Map()
-  preShadowRows = Map()
-  headerKept = Map()
-  preSigs = Map()
   rbBefore = Map()
   irFnrepReset()
   return 0
-}
-
-// Each declared instance's IR rows (`irShadowRows`) as its prebuild left them before compaction,
-// by `fnStmts` slot, for INST B0's shadow to compare; filled only under `gInstShadow`.
-let preShadowRows: {[i32]: string[]} = Map()
-
-// The rows INST B0 compares two builds of one instance by: one per IR node (its template source
-// node, rep and type), one per variable (rep and kind), then the body. A copy's node reads as the
-// template node it copies, so the two builds pair by source position and node kind.
-export function irShadowRows(f: IrFn): string[] {
-  const rows: string[] = []
-  let i = 0
-  while i < f.irNodes.length {
-    const at = if i < f.irNodeAt.length { irShadowPos(f.irNodeAt[i]) } else { -1 }
-    const rep = if i < f.irNodeRep.length { f.irNodeRep[i] } else { -1 }
-    const ty = if i < f.irNodeTy.length { f.irNodeTy[i] } else { -1 }
-    const src = if i < f.irNodeAt.length { irShadowSrc(f.irNodeAt[i]) } else { -1 }
-    // Keyed by source position and node kind, so one node more or fewer leaves the rest aligned;
-    // the type's id and the node ride after `~` for the classifier.
-    rows.push(
-      "at "
-        + i32ToStr(at)
-        + " kind "
-        + irAstKind(src)
-        + " ~ rep "
-        + repWhat(rep)
-        + " ty "
-        + (if ty >= 0 { tyToStr(ty) } else { "-" })
-        + " ~ "
-        + i32ToStr(ty)
-        + " ~ "
-        + i32ToStr(if i < f.irNodeAt.length { f.irNodeAt[i] } else { -1 }),
-    )
-    i = i + 1
-  }
-  for v in f.irVars { rows.push("v " + repWhat(v.vRep) + " " + v.vKind) }
-  let body = "body"
-  for x in f.irBody { body = body + " " + i32ToStr(x) }
-  rows.push(body)
-  return rows
-}
-
-// The source position of the template node `ix` copies, which a clone's node and a header's share
-// even where a copy records no `nodeSrc`; -1 for none.
-function irShadowPos(ix: i32): i32 {
-  const x = irShadowSrc(ix)
-  return if x >= 0 && x < P.nodes.length { nodePos(x) } else { -1 }
-}
-
-// The template node `ix` copies through `nodeSrc`, or `ix`.
-function irShadowSrc(ix: i32): i32 {
-  let x = ix
-  const seen: i32[] = []
-  while x >= 0 && !i32ListHas(seen, x) {
-    seen.push(x)
-    const s = nodeSrc[x] ?? -1
-    if s < 0 { return x }
-    x = s
-  }
-  return x
-}
-
-// The rows slot `fnPos`'s prebuild recorded, or null where it declined or the shadow is off.
-export function irShadowRowsOf(fnPos: i32): string[] | null {
-  return preShadowRows[fnPos]
 }
 
 // The instance key of the header being built (INST B0's shadow), else -1: its calls resolve by key.
@@ -1371,10 +1301,10 @@ function headerCallSlot(ix: i32): i32 {
 // Counts one INST B0 shadow row under `key`, beside the IR's census rows.
 export function irShadowNote(key: string) { return count(key) }
 
-// INST's shadow: builds `fnIx` (an instance's header in slot `fnPos`) as the prebuild does, through
-// the verifier, and answers its rows; its claim scope stays open until `irShadowKeep` closes it. A
-// decline answers one row naming it.
-export function irShadowBuild(fnIx: i32, fnPos: i32, key: i32): string[] {
+// Builds header `fnIx` of slot `fnPos` (an instance's, at elaboration key `key`) as the prebuild
+// builds a function, through the verifier, and answers why it declined, or ""; its claim scope stays
+// open until `irHeaderKeep`, `irHeaderAside` or `irHeaderDrop` closes it.
+export function irShadowBuild(fnIx: i32, fnPos: i32, key: i32): string {
   const s = claimScopeBegin()
   const gen = repNodeGen()
   const minted = synthMintCount()
@@ -1395,57 +1325,47 @@ export function irShadowBuild(fnIx: i32, fnPos: i32, key: i32): string[] {
   }
   shadowScope = s
   shadowBuilt = why == ""
-  return if why == "" { irShadowRows(ib) } else { ["declined: " + why] }
-}
-
-// Each slot's built signature under INST's shadow (`unitSig`), which its header's must equal.
-let preSigs: {[i32]: i32[]} = Map()
-
-// Whether the header `irShadowBuild` just built has slot `fnPos`'s built signature: its result rep
-// and each parameter's, the function type its callers are written against.
-export function irShadowSigSame(fnPos: i32): boolean {
-  const w = preSigs[fnPos] ?? []
-  const g = unitSig(ib)
-  if w.length != g.length { return false }
-  let i = 0
-  while i < w.length {
-    if w[i] != g[i] { return false }
-    i = i + 1
-  }
-  return true
+  return why
 }
 
 // The claim scope `irShadowBuild` left open, and whether its build succeeded.
 let shadowScope: ClaimScope | null = null
 let shadowBuilt = false
 
-// Closes the shadow build's scope: where `keep` and it built, its compacted IR is kept aside for the
-// lowered-bytes compare (B3-2a); else it falls back, keeping nothing. Answers whether it kept.
-export function irShadowKeep(fnPos: i32, keep: boolean): boolean {
+// Closes the header build's scope for INST's shadow: where it built, its compacted IR, which the
+// slot does not take (the shadow lowers it beside the clone's); else null, keeping nothing.
+export function irHeaderAside(fnPos: i32): IrFn | null {
   const s = shadowScope
   shadowScope = null
-  const k = keep && shadowBuilt
+  const k = shadowBuilt
   if k {
     irCompact(ib)
     if !irIsLeaf(fnPos) && gIrGraph != 1 { irCompactNonLeaf(ib) }
-    headerKept[fnPos] = ib
   }
   if s != null { claimScopeEnd(s, k) }
-  return k
+  return if k { ib } else { null }
 }
 
-// Each slot's header IR `irShadowKeep` kept aside (B3-2a).
-let headerKept: {[i32]: IrFn} = Map()
-
-// Hands slot `fnPos`'s header IR to its next claim, as a prebuild hands its own IR; answers false
-// where none is kept.
-export function irHeaderKeptUse(fnPos: i32): boolean {
-  const h = headerKept[fnPos]
-  if h == null { return false }
-  preKept[fnPos] = h
-  headerKept.delete(fnPos)
-  return true
+// Closes the header build's scope as a fallback, keeping nothing it built or interned.
+export function irHeaderDrop() {
+  const s = shadowScope
+  shadowScope = null
+  if s != null { claimScopeEnd(s, false) }
+  return 0
 }
+
+// Gives slot `fnPos`'s next claim IR `f` to lower, as a prebuild gives it its own.
+export function irKeptPut(fnPos: i32, f: IrFn) {
+  preKept[fnPos] = f
+  return 0
+}
+
+// Slot `fnPos`'s built signature: its result rep, then each parameter's.
+export function irUnitSig(f: IrFn): i32[] { return unitSig(f) }
+
+// Called after a prebuild keeps a unit while INST's shadow is armed; the shadow entry installs it.
+export let instPrebuiltHook: (fnPos: i32) => i32 = prebuiltNone
+function prebuiltNone(_fnPos: i32): i32 { return 0 }
 
 // Builds function `fnIx` (slot `fnPos`) in the frame `fnFrameLayout` laid out, runs its passes and
 // the verifier, and keeps the compacted IR its claim lowers; answers whether it kept it. A unit that
@@ -1470,10 +1390,7 @@ export function irPrebuildFn(fnIx: i32, fnPos: i32): boolean {
     ok = ice == ""
   }
   if ok {
-    if gInstShadow != 0 {
-      preShadowRows[fnPos] = irShadowRows(ib)
-      preSigs[fnPos] = unitSig(ib)
-    }
+    if gInstShadow != 0 { instPrebuiltHook(fnPos) }
     keepBuilt(fnPos)
   } else {
     if ice == "" { ice = flipIceText(built, "this function") }
@@ -8451,9 +8368,14 @@ function deadCallAfter(b: i32[], args: i32[], nv: i32, ix: i32): Rhs {
   const ai = unwrapParen(args[nv])
   const an = if ai >= 0 && ai < P.nodes.length { nodeAt(ai) } else { null }
   if !(an is Call) { return missRhs("dead call argument") }
-  const r = callRhs(b, an, ai)
+  const fa = flipArmsHere(ai)
+  if fa.length > 0 {
+    flipDispatchAt(b, ai, fa, FLIP_DROP)
+  } else {
+    const r = callRhs(b, an, ai)
+    if ibMiss == "" { irBNode(b, { efRhs: r }, -1, ibNoValue, ai) }
+  }
   if ibMiss != "" { return missRhs(ibMiss) }
-  irBNode(b, { efRhs: r }, -1, ibNoValue, ai)
   const d: Rhs = { dnAt: ix, dnPad: callEndsNeverHere(ix), dnRead: [] }
   return d
 }
@@ -12549,9 +12471,14 @@ export function strPartAt(b: i32[], p: i32): Opnd {
   if !(c is Call) || !callEndsNeverHere(u) || repPrim(exprRepOf(u)) == "str" {
     return irBExpr(b, p)
   }
-  const r = callRhs(b, c, u)
+  const fa = flipArmsHere(u)
+  if fa.length > 0 {
+    flipDispatchAt(b, u, fa, FLIP_DROP)
+  } else {
+    const r = callRhs(b, c, u)
+    if ibMiss == "" { irBNode(b, { efRhs: r }, -1, ibNoValue, u) }
+  }
   if ibMiss != "" { return irBMiss(ibMiss) }
-  irBNode(b, { efRhs: r }, -1, ibNoValue, u)
   return irBLetTempTy(
     b,
     { dnAt: u, dnPad: false, dnRead: [] },
@@ -17485,22 +17412,59 @@ function tagDispatchAt(b: i32[], ix: i32, read: boolean): Opnd {
   return o
 }
 
-// FNREP R2a (design §1.4): call `ix` through a class the decision flipped to an id, dispatched
-// over `arms` (member and unit pairs): the id kept, then a valued `if` per member but the last,
-// each a direct call of that member's unit at the call's signature. The bridge keeps legacy's
-// member ids (declaration nodes), so the chain compares, as legacy's dispatch does.
-function flipDispatch(b: i32[], ix: i32, decided: i32[]): Opnd {
+// `flipDispatchAt`'s `want` for the value at the call's own rep, and for the value dropped.
+const FLIP_AT_CALL = -2
+const FLIP_DROP = -1
+
+// FNREP R2a (design §1.4): call `ix` through a class flipped to an id, dispatched over `arms`
+// (member, unit pairs) as a valued `if` per member but the last, each a direct call of its unit,
+// comparing legacy's member ids as legacy's dispatch does. The one dispatch every position calls:
+// the value at rep `want`, at the call's own (`FLIP_AT_CALL`), or dropped (`FLIP_DROP`).
+
+function flipDispatchAt(b: i32[], ix: i32, decided: i32[], want: i32): Opnd {
   const c = nodeAt(unwrapParen(ix))
   if !(c is Call) || fnrepFault() == 5 { return flipIce() }
   const ty = heldTy(nodeTyAt(ix, ibFnIx))
-  const rep = repNodeOfTy(ty)
-  if rep < 0 { return flipIce() }
+  const rep = if want == FLIP_DROP { -1 } else { repNodeOfTy(ty) }
+  if want != FLIP_DROP && rep < 0 { return flipIce() }
+  const arms = flipRecord(ix, decided)
+  // One member is its direct call, which reads no id: a callee named plainly is not read at all,
+  // so no read is left unconsumed.
+  if arms.length == 2 && c.callFn >= 0 && nodeAt(c.callFn) is Ident {
+    if want == FLIP_DROP {
+      const r1 = directCallAt(b, c, ix, arms[1], -1)
+      if ibMiss == "" { irBNode(b, { efRhs: r1 }, -1, ibNoValue, ix) }
+      const none: Opnd = { oiRep: -1, oiBits: 0 }
+      return none
+    }
+    const v1 = flipArm(b, c, ix, arms[1], rep, ty)
+    if ibMiss != "" || want == FLIP_AT_CALL { return v1 }
+    return irConvert(b, v1, want, repTyOf(want), ix)
+  }
   const f0 = flipCallee(b, c.callFn)
   if ibMiss != "" { return f0 }
   const f = if tagIdBoxRep(irBOpRep(f0)) { readNonNull(b, f0, c.callFn) } else { f0 }
   if ibMiss != "" { return f }
   if repPrim(irBOpRep(f)) != "i32" { return flipIce() }
-  const arms = flipRecord(ix, decided)
+  if want == FLIP_DROP {
+    flipDropArms(b, c, ix, arms, f)
+    return f
+  }
+  const v = flipValued(b, c, ix, arms, f, rep, ty)
+  if ibMiss != "" || want == FLIP_AT_CALL { return v }
+  return irConvert(b, v, want, repTyOf(want), ix)
+}
+
+// `flipDispatchAt`'s value at the call's rep `rep` (type `ty`), from callee id `f` over `arms`.
+function flipValued(
+  b: i32[],
+  c: Call,
+  ix: i32,
+  arms: i32[],
+  f: Opnd,
+  rep: i32,
+  ty: i32,
+): Opnd {
   const n = arms.length / 2
   if n == 1 { return flipArm(b, c, ix, arms[1], rep, ty) }
   irBNode(b, { efRhs: { tgsV: f } }, -1, ibNoValue, ix)
@@ -17542,7 +17506,7 @@ function flipDispatch(b: i32[], ix: i32, decided: i32[]): Opnd {
   return o
 }
 
-// `flipDispatch`'s chain as a valued `if` per member but the last, as `tagDispatchAt` builds one.
+// `flipDispatchAt`'s chain as a valued `if` per member but the last, as `tagDispatchAt` builds one.
 function flipChainValued(
   b: i32[],
   c: Call,
@@ -17590,17 +17554,9 @@ function flipChainValued(
   return o
 }
 
-// `flipDispatch` as a statement: each arm's call run for its effect, its value dropped, as
-// `tagDispatchVoid` writes a tagged set's.
-function flipDispatchStmt(b: i32[], ix: i32, decided: i32[]): i32 {
-  const c = nodeAt(unwrapParen(ix))
-  if !(c is Call) || fnrepFault() == 5 { return skipIce() }
-  const f0 = flipCallee(b, c.callFn)
-  if ibMiss != "" { return 0 }
-  const f = if tagIdBoxRep(irBOpRep(f0)) { readNonNull(b, f0, c.callFn) } else { f0 }
-  if ibMiss != "" { return 0 }
-  if repPrim(irBOpRep(f)) != "i32" { return skipIce() }
-  const arms = flipRecord(ix, decided)
+// `flipDispatchAt` dropping the value: each arm's call run for its effect, as `tagDispatchVoid`
+// writes a tagged set's.
+function flipDropArms(b: i32[], c: Call, ix: i32, arms: i32[], f: Opnd): i32 {
   const n = arms.length / 2
   // One member is a direct call, in tail form where a direct call would be.
   if n == 1 {
@@ -17670,7 +17626,7 @@ function flipCallee(b: i32[], f: i32): Opnd {
   return tagCallee(b, f)
 }
 
-// One arm of `flipDispatch`: the direct call of unit `fe` at call `c`, at the call's rep.
+// One arm of `flipDispatchAt`: the direct call of unit `fe` at call `c`, at the call's rep.
 function flipArm(b: i32[], c: Call, ix: i32, fe: i32, rep: i32, ty: i32): Opnd {
   const r = directCallAt(b, c, ix, fe, -1)
   if ibMiss != "" { return irBMiss(ibMiss) }
@@ -18343,7 +18299,7 @@ function nullUnitTemp(b: i32[], ix: i32, rep: i32, read: Opnd[]): Opnd {
 // `exprAt` past the pre-path, whose answer for `ix` is `pre`.
 function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
   const fa = flipArmsHere(ix)
-  if fa.length > 0 { return flipDispatch(b, ix, fa) }
+  if fa.length > 0 { return flipDispatchAt(b, ix, fa, FLIP_AT_CALL) }
   // Legacy writes `unreachable` for a value a dead `never` read feeds (`emitExpr`, D16006);
   // the pre-path names it first, and a caller that passes none has ruled it out for `ix`.
   if pre == "pre-path dead never" { return deadNeverTemp(b, ix, -1) }
@@ -22137,7 +22093,10 @@ function stmtNode(b: i32[], ix: i32, sibs: i32[], pos: i32) {
     if arrCopyCallNamed(n, ibFnIx) { return listCopyStmt(b, n, ix) }
     // A call through a class R2a flipped dispatches over its members' units, its value dropped.
     const fa = flipArmsHere(ix)
-    if fa.length > 0 { return flipDispatchStmt(b, ix, fa) }
+    if fa.length > 0 {
+      flipDispatchAt(b, ix, fa, FLIP_DROP)
+      return 0
+    }
     // A call through a tagged function set is legacy's dispatch, its value dropped.
     if callStmtDispatches(ix, ibFnIx) {
       if tagDispatchStmtIsVoid(ix) { return tagDispatchVoid(b, ix) }
@@ -22550,11 +22509,6 @@ function build(fnIx: i32, fnPos: i32): string {
 const FLIP_ICE = "a flipped dispatch the builder cannot build"
 
 function flipIce(): Opnd { return irBMiss(FLIP_ICE) }
-
-function skipIce(): i32 {
-  irBMiss(FLIP_ICE)
-  return 0
-}
 
 // The internal compiler error for a build that missed with `FLIP_ICE`, or "".
 function flipIceText(built: string, whole: string): string {
