@@ -10,7 +10,7 @@ const OVERRIDES = new Map([
   ["setInstShadow", "./inst_shadow"],
 ]);
 // The modules whose own names the tooling entry adds to entry.vl's ABI.
-const TOOLING = new Set(["./parse_image"]);
+const TOOLING = new Set(["./parse_image", "./inst_ty_census"]);
 
 function exportsOf(path: string): Map<string, string> {
   const src = Deno.readTextFileSync(path);

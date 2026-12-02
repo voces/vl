@@ -910,62 +910,73 @@ jobs:
         if: steps.surface.outputs.run == '1'
         run: deno test -A --no-check tests/vl_inst_shadow_batch_test.ts
 
-  # The parse-image suite (tests/vl_parse_image_stable_test.ts) on the head's tooling compiler
-  # (compiler/entry_tooling.vl), which alone carries parse_image.vl. A pull request grades it only
-  # when its diff from the base touches the parse (scripts/tooling-surface.sh parse-image); the
-  # nightly run grades it always. gate.sh runs it under the same filter.
-  parse-image:
+  # Each tooling family's suite (scripts/tooling-surface.sh --suite: the parse image, INST's
+  # substitution census) on the head's tooling compiler (compiler/entry_tooling.vl), which alone
+  # carries the tools. A pull request grades a family only when its diff from the base touches that
+  # family's surface; the nightly run grades every family. gate.sh runs each under the same filter.
+  tooling-suites:
     needs: [plan, seed]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ needs.plan.outputs.head }}
           fetch-depth: 0
 
-      - name: Parse-image surface
+      - name: Tooling surfaces
         id: surface
         env:
           MODE: ${{ needs.plan.outputs.mode }}
           BASE: ${{ needs.plan.outputs.base }}
         run: |
-          if [ "$MODE" = nightly ] || TOOLING_SURFACE_BASE="$BASE" bash scripts/tooling-surface.sh parse-image; then
-            echo "run=1" >> "$GITHUB_OUTPUT"
-          else
-            echo "parse image skipped (no parse-image surface change)"
-            echo "## Parse image: skipped (no parse-image surface change)" >> "$GITHUB_STEP_SUMMARY"
-            echo "run=0" >> "$GITHUB_OUTPUT"
-          fi
+          fams=""
+          for fam in $(bash scripts/tooling-surface.sh --families); do
+            [ -n "$(bash scripts/tooling-surface.sh --suite "$fam")" ] || continue
+            if [ "$MODE" = nightly ] || TOOLING_SURFACE_BASE="$BASE" bash scripts/tooling-surface.sh "$fam"; then
+              fams="$fams $fam"
+            else
+              echo "$fam skipped (no $fam surface change)"
+              echo "## $fam: skipped (no $fam surface change)" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          echo "families=$fams" >> "$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@v5
-        if: steps.surface.outputs.run == '1'
+        if: steps.surface.outputs.families != ''
         with:
           name: sweep-side-head
 
       - id: setup-deno
-        if: steps.surface.outputs.run == '1'
+        if: steps.surface.outputs.families != ''
         continue-on-error: true
         uses: denoland/setup-deno@v2
         with:
           deno-version-file: .dvmrc
-      - if: steps.surface.outputs.run == '1' && steps.setup-deno.outcome == 'failure'
+      - if: steps.surface.outputs.families != '' && steps.setup-deno.outcome == 'failure'
         run: npm i -g deno@$(tr -d ' \r\nv' < .dvmrc) && deno --version
 
-      - name: Parse-image suite
-        if: steps.surface.outputs.run == '1'
+      - name: Tooling suites
+        if: steps.surface.outputs.families != ''
+        env:
+          FAMILIES: ${{ steps.surface.outputs.families }}
         run: |
           mkdir -p sides/head scripts/vl-host/target/release build
           tar -I zstd -xf side.tar.zst -C sides/head --strip-components=1
           cp sides/head/vl scripts/vl-host/target/release/vl
           cp sides/head/vl-compiler.wasm build/
           scripts/vl-host/target/release/vl build compiler/entry_tooling.vl --compiler build/vl-compiler.wasm -o "$RUNNER_TEMP/tooling.wasm"
-          VL_TOOLING_COMPILER="$RUNNER_TEMP/tooling.wasm" deno test --preload tests/support/signal_guard.ts -A --no-check tests/vl_parse_image_stable_test.ts
+          rc=0
+          for fam in $FAMILIES; do
+            echo "== $fam"
+            VL_TOOLING_COMPILER="$RUNNER_TEMP/tooling.wasm" deno test --preload tests/support/signal_guard.ts -A --no-check "$(bash scripts/tooling-surface.sh --suite "$fam")" || rc=1
+          done
+          exit "$rc"
 
   # A `labeled` run on a head another run already sweeps reports no gate: that run's gate is the
   # head's verdict.
   sweep-gate:
-    needs: [plan, diff, census, shared-instance, staging-matrix, fnrep-shadow, parse-image, matrix-gate]
+    needs: [plan, diff, census, shared-instance, staging-matrix, fnrep-shadow, tooling-suites, matrix-gate]
     if: always() && github.event_name == 'pull_request' && needs.plan.outputs.go != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -976,8 +987,8 @@ jobs:
             echo "sweep-gate: no \`sweep\` label on PR #$PR, nothing to wait for"
             exit 0
           fi
-          echo "sweep-gate: \`sweep\` label on PR #$PR, diff $DIFF, census $CENSUS, shared-instance $SHARED, staging-matrix $STAGING, fnrep-shadow $FNREP, parse-image $PARSEIMG, matrix $MATRIX"
-          [ "$DIFF" = success ] && [ "$CENSUS" = success ] && [ "$SHARED" = success ] && [ "$STAGING" = success ] && [ "$FNREP" = success ] && [ "$PARSEIMG" = success ] && [ "$MATRIX" = success ]
+          echo "sweep-gate: \`sweep\` label on PR #$PR, diff $DIFF, census $CENSUS, shared-instance $SHARED, staging-matrix $STAGING, fnrep-shadow $FNREP, tooling-suites $TOOLSUITES, matrix $MATRIX"
+          [ "$DIFF" = success ] && [ "$CENSUS" = success ] && [ "$SHARED" = success ] && [ "$STAGING" = success ] && [ "$FNREP" = success ] && [ "$TOOLSUITES" = success ] && [ "$MATRIX" = success ]
         env:
           LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'sweep') }}
           DIFF: ${{ needs.diff.result }}
@@ -985,6 +996,6 @@ jobs:
           SHARED: ${{ needs.shared-instance.result }}
           STAGING: ${{ needs.staging-matrix.result }}
           FNREP: ${{ needs.fnrep-shadow.result }}
-          PARSEIMG: ${{ needs.parse-image.result }}
+          TOOLSUITES: ${{ needs.tooling-suites.result }}
           MATRIX: ${{ needs.matrix-gate.result }}
           PR: ${{ github.event.pull_request.number }}

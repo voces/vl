@@ -105,7 +105,7 @@ fi
 # row that grades a tool needs this build. It is built once, before any row, and only when some
 # family's surface is touched (scripts/tooling-surface.sh); every such row shares it.
 TOOLING=""; TOOLING_FAMILIES=()
-for fam in fnrep parse-image; do
+for fam in $(bash scripts/tooling-surface.sh --families); do
   if bash scripts/tooling-surface.sh "$fam"; then TOOLING_FAMILIES+=("$fam"); fi
 done
 if [ "${#TOOLING_FAMILIES[@]}" -gt 0 ]; then
@@ -397,12 +397,20 @@ if tooling_touched fnrep; then
 else
   echo "gate.sh: fnrep shadow skipped (no fnrep surface change)"; SKIPPED+=("fnrep shadow (no fnrep surface change)")
 fi
-# A module's parse image is a function of the module (S5): the stable-image suite, on the tooling
-# compiler, which alone carries `parse_image.vl`. It runs when the diff touches the parse.
+# Each tooling family's suite (`scripts/tooling-surface.sh --suite`) on the tooling compiler, which
+# alone carries the tool: the parse image (S5) and INST's substitution census. A row runs when the
+# diff touches its family's surface; one literal row each, so ci_proof_test.ts sees them.
+tooling_skip() { echo "gate.sh: $1 skipped (no $1 surface change)"; SKIPPED+=("$1 (no $1 surface change)"); }
+tooling_suite() { env VL_TOOLING_COMPILER="$TOOLING" deno test --preload tests/support/signal_guard.ts -A --no-check "$(bash scripts/tooling-surface.sh --suite "$1")"; }
 if tooling_touched parse-image; then
-  run "parse image"            env VL_TOOLING_COMPILER="$TOOLING" deno test --preload tests/support/signal_guard.ts -A --no-check tests/vl_parse_image_stable_test.ts
+  run "parse-image"            tooling_suite parse-image
 else
-  echo "gate.sh: parse image skipped (no parse-image surface change)"; SKIPPED+=("parse image (no parse-image surface change)")
+  tooling_skip parse-image
+fi
+if tooling_touched inst-census; then
+  run "inst-census"            tooling_suite inst-census
+else
+  tooling_skip inst-census
 fi
 # THE DIRECTORY, not the monolith: the inventory is one file per row
 # (`docs/internals/inventory/D1042.md`). The checker reads either form and a directory
