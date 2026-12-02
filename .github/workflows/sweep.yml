@@ -845,23 +845,41 @@ jobs:
   # The required status. A pull_request run's checks attach to the PR head SHA. `always()`, not
   # `!cancelled()`: a skipped job counts as passing, so a cancelled labelled sweep must fail.
   # FNREP R1's shadow gate (scripts/fnrep-shadow.vl, fnrep-r1-plan §7): the controls, then `lost` = 0
-  # at calls over the closures corpus and the self-compile, built with the head's shadow armed.
-  # gate.sh runs its fast subset (`--fast`).
+  # at calls over the closures corpus and the self-compile, built by the head's shadow compiler
+  # (compiler/entry_shadow.vl, D18226). A pull request grades it only when its diff from the base
+  # touches the FNREP surface (scripts/fnrep-shadow-surface.sh); the nightly run grades it always.
+  # gate.sh runs its fast subset (`--fast`) under the same filter.
   fnrep-shadow:
     needs: [plan, seed]
-    if: needs.plan.outputs.mode != 'nightly'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ needs.plan.outputs.head }}
+          fetch-depth: 0
+
+      - name: FNREP surface
+        id: surface
+        env:
+          MODE: ${{ needs.plan.outputs.mode }}
+          BASE: ${{ needs.plan.outputs.base }}
+        run: |
+          if [ "$MODE" = nightly ] || FNREP_SURFACE_BASE="$BASE" bash scripts/fnrep-shadow-surface.sh; then
+            echo "run=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "fnrep shadow skipped (no fnrep surface change)"
+            echo "## FNREP shadow gate: skipped (no fnrep surface change)" >> "$GITHUB_STEP_SUMMARY"
+            echo "run=0" >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: actions/download-artifact@v5
+        if: steps.surface.outputs.run == '1'
         with:
           name: sweep-side-head
 
       - name: Shadow gate
+        if: steps.surface.outputs.run == '1'
         run: |
           mkdir -p sides/head scripts/vl-host/target/release build
           tar -I zstd -xf side.tar.zst -C sides/head --strip-components=1
