@@ -584,3 +584,12 @@ was `readRepOf` keyed by instance (its memo's `fnIx` is the slot, which already 
 
 A gap stays open, seen only while the `is target` slots read the template's mark: `RListIsAcross` built
 under `storedBoxTest`'s storage mark is planned again at lowering outside it.
+
+### §11 addendum: `==`/`!=` re-dispatch (2026-12-02, INST-3)
+
+Mono rewrites a compare at the instance in two ways: a dead null test folds to a constant (D2802),
+and two records of one field set stored apart compare field by field (`recEqTypedChain`, D16397).
+The header already folded the first. For the second, its builder now routes the compare to the IR's
+field-wise record compare (`structEqApartOp`, whose lowering guards a nullable side). It does this
+where `recEqFieldWise` holds at the instance types. `instCloneShape` reads past those copies, so
+the 22 `binary ==`/`!=` slots switch, with 0 build or output changes over `tests/cases`.

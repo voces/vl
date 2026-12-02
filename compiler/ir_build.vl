@@ -3,10 +3,12 @@ import { fnPosHeader, fnPosHeaderOn, gInstShadow } from "./inst_src"
 import {
   instHeaderCallSlot,
   instHeaderMemberSlot,
+  instHeaderOn,
   instSlotAtSig,
   luAlikeMemberTyAt,
 } from "./inst_ty"
 import { irRecSroa } from "./ir_rec_sroa"
+import { recEqFieldWise } from "./check_ty_relate"
 import { irBce } from "./ir_bce"
 import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
 import {
@@ -2720,12 +2722,14 @@ function objLit(b: i32[], ix: i32, rep: i32): Opnd {
       return objLitAtVariantRow(b, ix, vi)
     }
   }
+  // A moved literal is laid out at the row its minted type's rep names, never a destination's.
+  const mt = nodeTyAt(ix, ibFnIx)
   return objLitAt(
     b,
     ix,
     rep,
-    rowlessRecordTy(ix, nodeTyAt(ix, ibFnIx), rep),
-    -1,
+    rowlessRecordTy(ix, mt, rep),
+    if moved { structRowOfRecordTy(mt) } else { -1 },
     false,
   )
 }
@@ -17474,9 +17478,9 @@ function flipDispatchAt(b: i32[], ix: i32, decided: i32[], want: i32): Opnd {
   const rep = if want == FLIP_DROP { -1 } else { repNodeOfTy(ty) }
   if want != FLIP_DROP && rep < 0 { return flipIce() }
   const arms = flipRecord(ix, decided)
-  // One member is its direct call, which reads no id: a callee named plainly is not read at all,
-  // so no read is left unconsumed.
-  if arms.length == 2 && c.callFn >= 0 && nodeAt(c.callFn) is Ident {
+  // One member is its direct call, which reads no id: a callee named plainly, or a field read
+  // off one, is not read at all, so no read is left unconsumed.
+  if arms.length == 2 && c.callFn >= 0 && plainCallee(c.callFn) {
     if want == FLIP_DROP {
       const r1 = directCallAt(b, c, ix, arms[1], -1)
       if ibMiss == "" { irBNode(b, { efRhs: r1 }, -1, ibNoValue, ix) }
@@ -17492,6 +17496,8 @@ function flipDispatchAt(b: i32[], ix: i32, decided: i32[], want: i32): Opnd {
   const f = if tagIdBoxRep(irBOpRep(f0)) { readNonNull(b, f0, c.callFn) } else { f0 }
   if ibMiss != "" { return f }
   if repPrim(irBOpRep(f)) != "i32" { return flipIce() }
+  // One member tests no id, so the id read for the callee's effects is dropped.
+  if arms.length == 2 { irBNode(b, { dpV: f }, -1, ibNoValue, ix) }
   if want == FLIP_DROP {
     flipDropArms(b, c, ix, arms, f)
     return f
@@ -17499,6 +17505,14 @@ function flipDispatchAt(b: i32[], ix: i32, decided: i32[], want: i32): Opnd {
   const v = flipValued(b, c, ix, arms, f, rep, ty)
   if ibMiss != "" || want == FLIP_AT_CALL { return v }
   return irConvert(b, v, want, repTyOf(want), ix)
+}
+
+// Whether callee `x` reads nothing with an effect: a name, or a field of a record such a callee
+// reads.
+function plainCallee(x: i32): boolean {
+  const n = nodeAt(unwrapParen(x))
+  if n is Ident { return true }
+  return n is Member && plainCallee(n.memObj)
 }
 
 // `flipDispatchAt`'s value at the call's rep `rep` (type `ty`), from callee id `f` over `arms`.
@@ -18563,6 +18577,11 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
       return irBLetTemp(b, { aeEff: effs, aeV: t, aeAt: ix }, ix, rep)
     }
     if n.binOp == "??" { return coalesce(b, n, ix, rep, cell) }
+    // Under INST's header, two records of one field set stored apart compare field by field, as
+    // mono's copy desugars the compare at the instance (D16397).
+    if (n.binOp == "==" || n.binOp == "!=") && instRecEqApart(n) {
+      return structEqApartOp(b, n, ix, rep)
+    }
     // A union box against a concrete operand is legacy's union compare, by legacy's own route.
     if (
       (n.binOp == "==" || n.binOp == "!=")
@@ -24608,6 +24627,15 @@ function optArmNever(ix: i32): boolean {
 
 // A `==`/`!=` over two records stored at two struct rows (`RStructEq` with `seApart`), each side
 // built as a value; the lowering reads each at its own row.
+// Whether `==` node `n` of the header being built compares two records of one field set stored
+// apart at the instance (`recEqFieldWise`), which mono's copy writes as a field-wise compare.
+function instRecEqApart(n: BinExpr): boolean {
+  if !instHeaderOn() { return false }
+  const lt = nodeTyAt(n.binLeft, ibFnIx)
+  const rt = nodeTyAt(n.binRight, ibFnIx)
+  return lt >= 0 && rt >= 0 && recEqFieldWise(lt, rt)
+}
+
 function structEqApartOp(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   if repPrim(rep) != "bool" { return irBMiss("record compare result rep") }
   const l = irBExpr(b, n.binLeft)
