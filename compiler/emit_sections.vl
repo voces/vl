@@ -1339,12 +1339,6 @@ export type LocalFrame = {
 
 let preFrames: {[i32]: LocalFrame} = Map()
 
-// Puts frame `fr` as slot `ci`'s, which its next lowering reopens.
-export function slotFramePut(ci: i32, fr: LocalFrame) {
-  preFrames[ci] = fr
-  return 0
-}
-
 export function localFrameTake(
   nLocals: i32,
   kept: boolean,
@@ -1476,32 +1470,29 @@ export function fnFrameLayout(
   return 0
 }
 
-// Lays out the frame of function `fn` (`fnIx`, slot `fnPos`) for its lowering: the registry its
-// prebuild left, else one collected now. Answers its local count, or -1.
-export function slotFrameOpen(fn: FuncDecl, fnIx: i32, fnPos: i32): i32 {
-  // A function the prebuild reached reopens the registry it left; any other collects it now.
-  const lf = preFrames[fnPos]
-  let nLocals = -1
-  let rows: LazyRows | null = null
-  let pr: FramePreds | null = null
-  if lf != null {
-    pr = {
-      fpFold: lf.lfFold,
-      fpUnionSink: lf.lfUnionSink,
-      fpUnionLetSink: lf.lfUnionLetSink,
-    }
-    rows = lf.lfRows
-    preFrames.delete(fnPos)
-    fnFrameCursor(fnIx, fnPos)
-    localFramePut(lf)
-    nLocals = lf.lfNLocals
-  } else {
-    nLocals = fnFrameFirst(fnIx, fnPos)
-    if nLocals < 0 { return -1 }
+// Opens the frame of slot `fnPos` (`fnIx`) for its lowering: the registry its prebuild left
+// (`lf`), else one collected now. Answers its local count, or -1. Each frame builder lays it out
+// itself (`fnFrameLayout`), so the audit reads its register clears as the builder's.
+export function slotFrameOpen(
+  lf: LocalFrame | null,
+  fnIx: i32,
+  fnPos: i32,
+): i32 {
+  if lf == null { return fnFrameFirst(fnIx, fnPos) }
+  preFrames.delete(fnPos)
+  fnFrameCursor(fnIx, fnPos)
+  localFramePut(lf)
+  return lf.lfNLocals
+}
+
+// The predictions a prebuilt registry carries into the layout, or null for one collected now.
+export function framePredsOf(lf: LocalFrame | null): FramePreds | null {
+  if lf == null { return null }
+  return {
+    fpFold: lf.lfFold,
+    fpUnionSink: lf.lfUnionSink,
+    fpUnionLetSink: lf.lfUnionLetSink,
   }
-  fnFrameLayout(fn, fnIx, fnPos, nLocals, pr)
-  if rows != null { fbLazyRowsPut(rows) }
-  return nLocals
 }
 
 // Builds the size-prefixed code-section body for the `FuncDecl` at `fnIx`: the locals vector
@@ -1511,8 +1502,13 @@ export function slotFrameOpen(fn: FuncDecl, fnIx: i32, fnPos: i32): i32 {
 function emitFuncCode(out: u8[], fnIx: i32, fnPos: i32) {
   const fn = nodeAt(fnIx)
   if fn is FuncDecl {
-    const nLocals = slotFrameOpen(fn, fnIx, fnPos)
+    // A function the prebuild reached reopens the registry it left; any other collects it now.
+    const lf = preFrames[fnPos]
+    const nLocals = slotFrameOpen(lf, fnIx, fnPos)
     if nLocals < 0 { return -1 }
+    fnFrameLayout(fn, fnIx, fnPos, nLocals, framePredsOf(lf))
+    const rows = if lf != null { lf.lfRows } else { null }
+    if rows != null { fbLazyRowsPut(rows) }
     // A function the IR claims has its code entry written by the lowering, in the frame laid out
     // above, and legacy's body lowering does not run. A function under the box-dst shadow (which
     // instruments legacy) stays legacy's.
@@ -5023,6 +5019,7 @@ function emitProgramReset(rootIx: i32) {
   wasmEmitStateReset()
   // The IR prebuild's tables and FNREP's, before any unit of this program is built.
   irPrebuildReset()
+  instHeaderReset()
   bcReset()
   bignumReset()
   capMemoEditsReset()
@@ -7914,7 +7911,7 @@ function fnAddrTakenRuns(n: i32): i32 {
 function prebuildFns(n: i32) {
   irPrebuildReset()
   preFrames = Map()
-  instSwitched = Map()
+  instHeaderReset()
   if gInstShadow != 0 { instShadowResetHook() }
   if gInstShadowAsked != 0 && gInstShadow == 0 {
     emitSoftFail = false
@@ -8113,6 +8110,9 @@ function instHeaderSwitch(fnIx: i32, ci: i32): boolean {
 
 // Each slot built from its header (B3-2): the header, its elaboration key and the template body.
 let instSwitched: {[i32]: i32[]} = Map()
+
+// The header switch's per-slot table, keyed by slot; emptied per compile and per prebuild.
+function instHeaderReset() { instSwitched = Map() }
 
 // B3-2's static family of the hole instance at elaboration key `key` of template `t`: whether no type
 // the key binds and no parameter or node of the template's body can hold a function, a call's own
