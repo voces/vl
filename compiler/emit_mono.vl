@@ -15109,20 +15109,22 @@ function monoReadsBinding(v: i32, nm: string, fx: i32, decl: i32): boolean {
   return on.identName == nm && monoReadIsBinding(o, fx, decl)
 }
 
-// Every node of frame `fx`'s body, nested function bodies included, or of the program's
-// statements when `fx` is -1.
-function monoFrameNodes(fx: i32): i32[] {
-  if fx < 0 { return monoRootNodes(monoProgStmts) }
-  const b = monoNestedBodyOf(fx)
-  if b < 0 { return [] }
-  return monoRootNodes([b])
-}
+// The program's statements `monomorphize` reads at module scope: every one, less a function
+// statement holding no body the walk reaches.
+let monoReachStmts: i32[] = []
 
-// Every node under `roots`, nested function bodies included.
-function monoRootNodes(roots: i32[]): i32[] {
+// Every node of frame `fx`'s body, nested function bodies included, or of the program's
+// statements when `fx` is -1, less those holding no body the walk reaches (`monoReachStmts`).
+function monoFrameNodes(fx: i32): i32[] {
   const out: i32[] = []
   const stack: i32[] = []
-  for r in roots { stack.push(r) }
+  if fx >= 0 {
+    const b = monoNestedBodyOf(fx)
+    if b < 0 { return out }
+    stack.push(b)
+  } else {
+    for st in monoReachStmts { stack.push(st) }
+  }
   while stack.length > 0 {
     const ix = stack.pop() ?? -1
     if ix >= 0 && ix < P.nodes.length {
@@ -27261,6 +27263,7 @@ export function monomorphize(stmts: i32[]) {
   monoGradualRetPinned = false
   monoActiveDepth = []
   monoProgStmts = stmts
+  monoReachStmts = stmts
   monoRegisterElabJoinRows()
   monoProgHeldStamp = 0 - 1
   monoProgTopDeep = false
@@ -27443,6 +27446,7 @@ export function monomorphize(stmts: i32[]) {
   // The statements and lifted functions the passes before the walk read: a module-scope function
   // statement holding no reached body is left out, with the functions it holds.
   const reachStmts: i32[] = []
+  monoReachStmts = reachStmts
   for st in stmts {
     if reachAll || !(nodeAt(st) is FuncDecl) || (topReach[st] ?? false) {
       reachStmts.push(st)
@@ -27568,7 +27572,7 @@ export function monomorphize(stmts: i32[]) {
   }
   const prc = monoPruneTemplates(nDecl)
   if prc < 0 { return prc }
-  monoCallReturnedRecReads(reachStmts)
+  monoCallReturnedRecReads()
   // Each un-annotated binding the walk left open takes the closed type the elaboration or its
   // initializer gives it.
   // Keyed by a walk of every body, not the write index: an instance clone's nodes postdate it.
@@ -27601,8 +27605,8 @@ export function monomorphize(stmts: i32[]) {
 // Types each call the checker left at an open record, whose callee returns one record literal
 // whose fields close (`monoObjLitFieldsPin`), at that literal's record, and the reads through the
 // call, directly or by a `const` bound to it, at its fields (`monoRetypeRecMemberReads`).
-function monoCallReturnedRecReads(stmts: i32[]) {
-  const nodes = monoRootNodes(stmts)
+function monoCallReturnedRecReads() {
+  const nodes = monoFrameNodes(-1)
   // A record of a tagged set's ids and one of closures at the same signature share no layout,
   // so a closed signature some tagged record's container holds is left as checked.
   const idSigs: string[] = []
