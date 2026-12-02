@@ -404,20 +404,40 @@ provenance matches `compiler/*.vl`.
 | S1 | landed (G80) |
 | S2 | landed (#8500–#8545): the 11 tables are `Bound` kinds on `Iface` (`check_iface.vl`) |
 | S3.0–S3.5 | landed (`refactor-notes/2026-11-16-l2-s3-*.md`) |
-| S3.4d | the judge landed (#10938). Coordinator ruling, 2026-12-01: "S3.4d's tag-decision half is superseded by FNREP R3/R4; L2 keeps the arrow rule's TYPE judgment." Under the FNREP ruling (P3, 2026-11-30) the function-storage decision moves to the IR class rep: R3 deletes the late decision (`fnTagRedecide`) and R4 the check's, so the check's fact retry is not extended to the sets only the late decision tags. What stays open here is the arrow rows' type side (D16336, D3183, D16411) |
-| S3.4e | open (contextual lambdas, after S3.4d) |
-| S3.6 | 3.6a (two walks), 3.6b (scoped substitution context), the argument rule (#10938, the S3.4d judge) and 3.6c (one walk at the call) landed. `callFtyPinCstrs` keeps its fixed pin steps around the walk |
-| S4 | partial: D15041, D4173, D4883 and D3368 closed; D16272, D16423, D3286 and D4719 open |
-| S5 | not started; the `hole*` judges grew to 166 in `check_relate_core.vl` (145 at design) and 325 across `check_*.vl` |
-| S6, S7 | not started; `paramSolveProbe`, `cstrProbe`, `RB_SOLVE` and `RB_CSTR_PROBE` are live, and `inferQuiet` has 269 reads (214 at design) |
+| S3.4d | the judge landed (#10938). Coordinator ruling, 2026-12-01: "S3.4d's tag-decision half is superseded by FNREP R3/R4; L2 keeps the arrow rule's TYPE judgment." Under the FNREP ruling (P3, 2026-11-30) the function-storage decision moves to the IR class rep: R3 deletes the late decision (`fnTagRedecide`) and R4 the check's, so the check's fact retry is not extended to the sets only the late decision tags. Its type side is done: D16411 and D3183 closed, and D16336 is FNREP's, not an L2 row |
+| S3.4e | landed: #11086 (D15771) and #11314 (D16291, D16295). D18161 is parked with INST |
+| S3.6 | landed: 3.6a (two walks), 3.6b (scoped substitution context), the argument rule (#10938, the S3.4d judge) and 3.6c (one walk at the call, `ifaceSolveAt(at, SS_BIN, SS_UFCS)`). The `SS_ARG` barrier went with `validateArgCstrs`. `callFtyPinCstrs` keeps its fixed pin steps around the walk; they go with the `hole*` producers in S5 |
+| S4 | landed for its acceptance rows: S4-1 (#11099, D16272), S4-2 (#11114, #11121, D16423), return-only type parameters (#11308); D3286 and D4719 closed through COV-CALL/INST. D18098 and D18070 are refused at check until INST I2/I3 |
+| S5 | started 2026-12-02: 326 `hole*` functions (the `hole-fns` ratchet), 168 in `check_relate_core.vl`. A screen stubbing each family's refusal entries (below) found the slot-write, slot, set and cast families owning contracts the walk does not yet hold; Arg's refusals are redundant at the outcome but lose the call-site location |
+| S6, S7 | not started; `paramSolveProbe`, `cstrProbe`, `RB_SOLVE` and `RB_CSTR_PROBE` are live, and `inferQuiet` has 271 references (214 at design). Lane 3 closes it after S5 and S7 by `inferQuiet` becoming `quietDepth > 0` (coordinator ruling, 2026-12-02) |
 
-**§6.1's acceptance set.** All 35 rows grade as filed (`check-filed-witnesses --strict`): 22 closed
-and 13 open. 22 output-checked rows match their `Want`.
-- Open: D16272, D16423, D3286, D4719 (instance, S4); D3216 (narrowing); D16368 (order, no
-  parameter); D15771, D16291, D16295 (contextual lambda, S3.4e); D16336, D3183, D16411 (arrow,
-  S3.4d); D1968 (nested return recursion).
-- A further 7 open rows name bucket (c) or L2: D16180, D16552, D16564, D16567, D16640, D16862,
-  D16881.
+**§6.1's acceptance set.** As of 2026-12-02, 34 of the 35 rows are closed; the 13 open on 2026-11-30
+closed between #11086 and #11335 except D16336, which is FNREP's (its row's re-scope).
+- Of the further 7 rows that named bucket (c) or L2, D16567 and D16640 closed; D16180, D16552
+  (the slot-write judges' operator rows), D16564, D16862 and D16881 stay open.
+
+**The substitution context's ambient half.** 3.6b scoped the five modes (`substNestMode`,
+`substNestDecl`, `cstrOwnedStrict`, `cstrSetOwners`, `substSelfOwner`) under `substCtxEnter` with a
+leak trap, but they are still module globals. Their readers, counted 2026-12-02: the seven per-kind
+rules (`retRule`, `letRule`, `bmRule`, `printRule`, `ufcsRule`, `memRule`, `binRule`, 14 reads),
+`cstrOwnedBy` (22 calls), relate_core's set-owner read and `substTyDeep` / `substHoleTyReal`
+(256 references to `substTyDeep`). Threading them through `SolveAt` changes no outcome and deletes
+nothing, so it waits until an S5 family needs `cstrOwnedBy` explicit (coordinator ruling,
+2026-12-02).
+
+**S5's family screen (2026-12-02).** Each family's refusal entries stubbed, over `tests/cases`
+and the distilled corpus against master's fixpoint:
+
+| family | cases / distilled movers | runs → not-runs | → silent | traps | holds |
+|---|---|---|---|---|---|
+| slot-write (`holeLetWritesDisagreeAt`) | 38 / 4 | 0 | 2 | 1 | one signature per written place; an argument through a slot fits what is written there (D18284) |
+| slot (`holeSlotJudge`, `holeSlotDeliveryJudge`) | 27 / 12 | 0 | 10 | 1 | the same, at deliveries |
+| set (`holeSetEarlyCallsJudge`, `holeSetJudge`, `holeSetRetDiffersAt`) | 1 / 0 | 0 | 0 | 0 | a call typed before a later, wider lambda of its set |
+| cast (`holeCastPinCheck`) | 10 / 0 | 3 | 0 | 0 | not a judge: it mints the `as` miss `null` emit needs |
+| arg (`holeArg*Err`, `holeArgScalarRefused`) | 6 / 0 | 0 | 0 | 0 | nothing; the body's own check refuses, without the call site |
+
+Bind, Lit and Fn have no refusal entries: they produce the types the checker and emitter read, so
+they go only behind a solver replacement.
 
 
 ## 9. Language-visible choices, settled
