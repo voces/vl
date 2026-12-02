@@ -1485,32 +1485,25 @@ function fnFrameLayout(
   return 0
 }
 
-// Lays out the frame of function `fn` (`fnIx`, slot `fnPos`) for its lowering: the registry its
-// prebuild left, else one collected now. Answers its local count, or -1.
-function slotFrameOpen(fn: FuncDecl, fnIx: i32, fnPos: i32): i32 {
-  // A function the prebuild reached reopens the registry it left; any other collects it now.
-  const lf = preFrames[fnPos]
-  let nLocals = -1
-  let rows: LazyRows | null = null
-  let pr: FramePreds | null = null
-  if lf != null {
-    pr = {
-      fpFold: lf.lfFold,
-      fpUnionSink: lf.lfUnionSink,
-      fpUnionLetSink: lf.lfUnionLetSink,
-    }
-    rows = lf.lfRows
-    preFrames.delete(fnPos)
-    fnFrameCursor(fnIx, fnPos)
-    localFramePut(lf)
-    nLocals = lf.lfNLocals
-  } else {
-    nLocals = fnFrameFirst(fnIx, fnPos)
-    if nLocals < 0 { return -1 }
+// Opens the frame of slot `fnPos` (`fnIx`) for its lowering: the registry its prebuild left
+// (`lf`), else one collected now. Answers its local count, or -1. Each frame builder lays it out
+// itself (`fnFrameLayout`), so the audit reads its register clears as the builder's.
+function slotFrameOpen(lf: LocalFrame | null, fnIx: i32, fnPos: i32): i32 {
+  if lf == null { return fnFrameFirst(fnIx, fnPos) }
+  preFrames.delete(fnPos)
+  fnFrameCursor(fnIx, fnPos)
+  localFramePut(lf)
+  return lf.lfNLocals
+}
+
+// The predictions a prebuilt registry carries into the layout, or null for one collected now.
+function framePredsOf(lf: LocalFrame | null): FramePreds | null {
+  if lf == null { return null }
+  return {
+    fpFold: lf.lfFold,
+    fpUnionSink: lf.lfUnionSink,
+    fpUnionLetSink: lf.lfUnionLetSink,
   }
-  fnFrameLayout(fn, fnIx, fnPos, nLocals, pr)
-  if rows != null { fbLazyRowsPut(rows) }
-  return nLocals
 }
 
 // Builds the size-prefixed code-section body for the `FuncDecl` at `fnIx`: the locals vector
@@ -1520,8 +1513,13 @@ function slotFrameOpen(fn: FuncDecl, fnIx: i32, fnPos: i32): i32 {
 function emitFuncCode(out: u8[], fnIx: i32, fnPos: i32) {
   const fn = nodeAt(fnIx)
   if fn is FuncDecl {
-    const nLocals = slotFrameOpen(fn, fnIx, fnPos)
+    // A function the prebuild reached reopens the registry it left; any other collects it now.
+    const lf = preFrames[fnPos]
+    const nLocals = slotFrameOpen(lf, fnIx, fnPos)
     if nLocals < 0 { return -1 }
+    fnFrameLayout(fn, fnIx, fnPos, nLocals, framePredsOf(lf))
+    const rows = if lf != null { lf.lfRows } else { null }
+    if rows != null { fbLazyRowsPut(rows) }
     // A function the IR claims has its code entry written by the lowering, in the frame laid out
     // above, and legacy's body lowering does not run. A function under the box-dst shadow (which
     // instruments legacy) stays legacy's.
@@ -5032,6 +5030,7 @@ function emitProgramReset(rootIx: i32) {
   wasmEmitStateReset()
   // The IR prebuild's tables and FNREP's, before any unit of this program is built.
   irPrebuildReset()
+  instHeaderReset()
   bcReset()
   bignumReset()
   capMemoEditsReset()
@@ -7923,10 +7922,7 @@ function fnAddrTakenRuns(n: i32): i32 {
 function prebuildFns(n: i32) {
   irPrebuildReset()
   preFrames = Map()
-  instHeaderCmp = Map()
-  instHeaderFrame = Map()
-  instHeaderFam = Map()
-  instSwitched = Map()
+  instHeaderReset()
   instSlotTable(n)
   instShadowTables(n)
   let ci = 0
@@ -8118,6 +8114,14 @@ function instHeaderSwitch(fnIx: i32, ci: i32): boolean {
 
 // Each slot built from its header (B3-2): the header, its elaboration key and the template body.
 let instSwitched: {[i32]: i32[]} = Map()
+
+// The header switch's per-slot tables, keyed by slot; emptied per compile and per prebuild.
+function instHeaderReset() {
+  instHeaderCmp = Map()
+  instHeaderFrame = Map()
+  instHeaderFam = Map()
+  instSwitched = Map()
+}
 
 // INST's shadow: slot `ci`'s instance `fnIx` built again from a header sharing its template's body,
 // under `instTyIn`, and compared with its own build's rows: a declared generic's under bit 1, a hole
@@ -8337,7 +8341,13 @@ function instBytesCompare(out: u8[], at: i32, ci: i32, hc: i32[]) {
   preFrames[ci] = fr
   instHeaderOpen(ci, hc[0], hc[1], hc[2])
   const scratch: u8[] = []
-  let ok = slotFrameOpen(h, hc[0], ci) >= 0
+  const nLocals = slotFrameOpen(fr, hc[0], ci)
+  let ok = nLocals >= 0
+  if ok {
+    fnFrameLayout(h, hc[0], ci, nLocals, framePredsOf(fr))
+    const rows = fr.lfRows
+    if rows != null { fbLazyRowsPut(rows) }
+  }
   if ok { ok = irClaimFn(hc[0], ci, scratch) }
   fbEndFunc()
   instHeaderClose(ci, fnIx)
