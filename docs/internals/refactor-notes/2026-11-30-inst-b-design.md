@@ -533,3 +533,18 @@ narrowed at the header, and the lowering's across plan refuses it. That is §3's
 Over the 2,385 `tests/cases` programs with a declared generic, the 374 annotation slots become 242
 switched, 128 `is target` and 4 header declines (which build their clone). The A/B against master
 over every `tests/cases` program shows 0 build or output changes.
+
+### §11 addendum: member re-dispatch (2026-12-02)
+
+Mono rewrites a method call whose receiver is a type parameter into the `self`-function the instance
+picks (`x.push(1)` at `T = boolean` becomes `push(x, 1)`). The builder already dispatches a header's
+member call on the receiver's instance type (`instHeaderMemberSlot`), so `instCloneShape` pairs such
+a call's receiver and arguments with the clone's and reads on. The 88 `call children` slots become
+86 switched and 2 header declines; the A/B over the 2,385 declared programs against the annotation
+PR's compiler shows 0 byte changes.
+
+A `??` mono folds to its left side where the instance's left side holds no null; the header's builder
+folds it the same, so `instCloneShape` reads past it: the 71 `??` slots switch, with 0 build or output
+changes in the same A/B (5 programs' bytes differ). `==` re-dispatch is not a copy this way: taking it
+from the header gives 4 invalid modules (records stored apart compared as a niche, a nullable record
+field read), so that family stays on its clones until the builder lowers mono's compare.

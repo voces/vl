@@ -29,6 +29,7 @@ import {
   asFailFiles,
   ba8Ty,
   bl8Ty,
+  fa64TypeIdx,
   gImports,
   gInitGLocs,
   gInitGNames,
@@ -1055,6 +1056,41 @@ export function irMapProbeI64FnCode(out: u8[]): i32 {
   return finish("__map_probe_i64__", out)
 }
 
+// `__map_probe_f64__(index, key, keysBacking)`: `__map_probe_i64__` over the key's bits. The caller
+// hands a canonical key (`fbF64KeyCanon`), so equal bits are SameValueZero.
+export function irMapProbeF64FnCode(out: u8[]): i32 {
+  begin(I32())
+  const ix = param(arr(aTy(), false))
+  const key = param(F64())
+  const kb = param(arr(fa64TypeIdx, false))
+  const mask = local(I32(), 3)
+  const slot = local(I32(), 4)
+  const ent = local(I32(), 5)
+  const start = local(I32(), 6)
+  const tag = local(I32(), 7)
+  const bits = local(I64(), 8)
+  set(mask, sub(op(I32(), "shru", alen(ix), i32(1)), i32(1)))
+  set(bits, raw(I64(), "bits64", -1, [key], 0))
+  set(tag, tagOfI64(bits))
+  set(start, tee(slot, slotOf(tag, mask)))
+  open()
+  exitIf(eqz(tee(ent, aget(aTy(), ix, pairEnt(slot)))), 0)
+  let c = test("eq", aget(aTy(), ix, shl(slot, 1)), tag)
+  if gMapDeletes { c = test("and", c, test("gt", ent, i32(0))) }
+  const o = local(BOOL(), -1)
+  open()
+  const stored = raw(F64(), "array.get", fa64TypeIdx, [kb, sub(ent, i32(1))], 0)
+  set(o, test("eq", raw(I64(), "bits64", -1, [stored], 0), bits))
+  const a = close()
+  open()
+  set(o, { oiRep: BOOL(), oiBits: 0 })
+  exitIf(ifValue(c, o, a, close()), 0)
+  probeBackEdge(slot, mask, start, 1)
+  blockLoop(0, close())
+  ret(slot)
+  return finish("__map_probe_f64__", out)
+}
+
 // An i64 key variable's pair tag, through `fbMapTagOfI64`, which the inline map append also uses.
 function tagOfI64(key: OVar): Opnd { return raw(I32(), "tag64", -1, [key], 0) }
 
@@ -1243,6 +1279,7 @@ export type MapCompactTys = {
   mapTy: i32,
   keyStr: boolean,
   keyI64: boolean,
+  keyF64: boolean,
   keysWrap: i32,
   keysBack: i32,
   valsWrap: i32,
@@ -1295,7 +1332,7 @@ export function irMapCompactFnCode(out: u8[], t: MapCompactTys): i32 {
   const tag = local(I32(), 7)
   const entry = local(I32(), 8)
   const idx = local(arr(aTy(), true), 9)
-  const k64 = if t.keyI64 { local(I64(), 10) } else { idx }
+  const k64 = if t.keyI64 || t.keyF64 { local(I64(), 10) } else { idx }
   set(count, field(m, mapTy, 4, I32()))
   open()
   exitIf(test("ge", i, count), 0)
@@ -1383,6 +1420,10 @@ export function irMapCompactFnCode(out: u8[], t: MapCompactTys): i32 {
     const kb = entryArr(m, mapTy, 0, t.keysWrap, t.keysBack)
     if t.keyI64 {
       set(k64, raw(I64(), "array.get", t.keysBack, [kb, i], 0))
+      set(tag, tagOfI64(k64))
+    } else if t.keyF64 {
+      const kf = raw(F64(), "array.get", t.keysBack, [kb, i], 0)
+      set(k64, raw(I64(), "bits64", -1, [kf], 0))
       set(tag, tagOfI64(k64))
     } else {
       set(tag, aget(t.keysBack, kb, i))

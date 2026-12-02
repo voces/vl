@@ -6,7 +6,12 @@
 
 import { f32Bytes, f64Bytes, gIeeeOverflow } from "./emit_bignum"
 import { i32ListHas } from "./listutil"
-import { MAP_KEY_I32, MAP_KEY_I64, MAP_KEY_STR } from "./check_ty_rep"
+import {
+  MAP_KEY_F64,
+  MAP_KEY_I32,
+  MAP_KEY_I64,
+  MAP_KEY_STR,
+} from "./check_ty_rep"
 import { mapFixedShapeKeyKind } from "./map_shapes"
 import {
   ARRNEW_FRAME,
@@ -159,6 +164,7 @@ import {
   localStructIdx,
   localUnset,
   maFoldScratchBase,
+  mapF64Ty,
   mapI32Ty,
   mapI64Ty,
   mapScratchBase,
@@ -925,6 +931,11 @@ export function fbI32WrapI64() {
   wU8(OP_I32_WRAP_I64) // 0xa7 i32.wrap_i64
   return 0
 }
+// i64.reinterpret_f64: 0xbd — an f64's bits as an i64.
+export function fbI64ReinterpretF64() {
+  wU8(0xbd) // 0xbd i64.reinterpret_f64
+  return 0
+}
 // f32.demote_f64: 0xb6 — round an f64 to f32 (`f64 as f32`), nearest-even.
 export function fbF32DemoteF64() {
   wU8(OP_F32_DEMOTE_F64) // 0xb6 f32.demote_f64
@@ -1278,6 +1289,36 @@ export function fbMapTagOfI64(keyLocal: i32) {
   fbI64Const(0, 32)
   fbI32Bin(136) // 0x88 i64.shr_u
   fbI32WrapI64()
+  return 0
+}
+// An f64 key's pair tag: `fbMapTagOfI64` over its bits.
+export function fbMapTagOfF64(keyLocal: i32) {
+  fbLocalGet(keyLocal)
+  fbI64ReinterpretF64()
+  fbI64Const(0x9e3779b9, 0x7f4a7c15)
+  fbI32Bin(126) // 0x7e i64.mul
+  fbI64Const(0, 32)
+  fbI32Bin(136) // 0x88 i64.shr_u
+  fbI32WrapI64()
+  return 0
+}
+// Rewrites the f64 key in `keyLocal` to its canonical value, so one key has one bit pattern:
+// `-0` is `0` and every NaN the one NaN. Equal bits are then SameValueZero.
+export function fbF64KeyCanon(keyLocal: i32) {
+  fbF64Const("0")
+  fbLocalGet(keyLocal)
+  fbLocalGet(keyLocal)
+  fbF64Const("0")
+  wU8(0x61) // f64.eq
+  fbSelect()
+  fbLocalSet(keyLocal)
+  fbF64ConstBits(0x7ff8000000000000)
+  fbLocalGet(keyLocal)
+  fbLocalGet(keyLocal)
+  fbLocalGet(keyLocal)
+  wU8(0x62) // f64.ne
+  fbSelect()
+  fbLocalSet(keyLocal)
   return 0
 }
 // i32.load: 0x28 <align-exp> <offset> — fixed four-byte align (exponent 2), offset 0.
@@ -1963,6 +2004,7 @@ export function emitFailAt(msg: string, at: i32) {
 export function mapStructTyOfKey(k: i32): i32 {
   if k == MAP_KEY_I32 { return mapI32Ty() }
   if k == MAP_KEY_I64 { return mapI64Ty() }
+  if k == MAP_KEY_F64 { return mapF64Ty() }
   if k == MAP_KEY_STR { return mapTy() }
   return emitFail("emitProgram: a map key kind has no map struct")
 }
@@ -1971,6 +2013,7 @@ export function mapStructTyOfKey(k: i32): i32 {
 export function mapKeysWrapTyOfKey(k: i32): i32 {
   if k == MAP_KEY_I32 { return lTy() }
   if k == MAP_KEY_I64 { return il64Ty() }
+  if k == MAP_KEY_F64 { return fl64Ty() }
   if k == MAP_KEY_STR { return mkListTy() }
   return emitFail("emitProgram: a map key kind has no keys list")
 }
@@ -1979,6 +2022,7 @@ export function mapKeysWrapTyOfKey(k: i32): i32 {
 export function mapKeysBackTyOfKey(k: i32): i32 {
   if k == MAP_KEY_I32 { return aTy() }
   if k == MAP_KEY_I64 { return ia64Ty() }
+  if k == MAP_KEY_F64 { return fa64Ty() }
   if k == MAP_KEY_STR { return mkArrTy() }
   return emitFail("emitProgram: a map key kind has no keys array")
 }
@@ -3076,6 +3120,12 @@ export function fbLazyListSlotRun(lix: i32) {
     if k == 0 { fbI64Run() }
     else if k == 4 { fbRefRun(mapI64Ty()) }
     else { fbRefRun(ia64Ty()) }
+  } else if liBack[lix] == 57 {
+    // The f64-keyed map frame (`mapF64KeyLocal`): the key, three f64 backings, the map.
+    const k = liSlots[lix]
+    if k == 0 { fbF64Run() }
+    else if k == 4 { fbRefRun(mapF64Ty()) }
+    else { fbRefRun(fa64Ty()) }
   } else if liBack[lix] == 40 {
     // The `.map`/`.filter` callback closure (`mfCallbackLocal`).
     fbRefRun(cloStructIdx)
