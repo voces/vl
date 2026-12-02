@@ -507,9 +507,9 @@ structure differs, 5 sig differs, 4 type differs, 12 flow-instanced, 3 I3, 2 bot
 | group | slots | built from in production | owner |
 | --- | --: | --- | --- |
 | a function value in the body (`kind function`, closure and record-of-function types) | 75 | clone (`instFnFree`) | INST fnvalued; a function value's own type is FNREP R2 (class 3) |
-| mono rewrites: variable sets, reads, minted indexes, members, calls, `if`, `==`, arrays | 304 | clone (`instCloneShape`) | INST: §3's rewrites move into the builder, one family per PR |
+| mono rewrites: variable sets, reads, minted indexes, members, calls, `if`, `==`, arrays, `let` | 303 | clone (`instCloneShape`) | INST: §3's rewrites move into the builder, one family per PR |
 | a block only in the header | 10 | clone | INST, with the rewrite it sits under |
 | switched slots whose rows differ (5 sig, 4 read, 2 call, 1 `is`) | 12 | header | INST; behaviour identical in the A/B, compared again when each rewrite moves |
 
 A group's count is a count of shadow rows (the first difference per slot), not an ablation.
-Header declines are the 72 production fallbacks' population.
+The shadow builds a header for every slot, so its 395 declines include slots production never admits; production saw 72.
