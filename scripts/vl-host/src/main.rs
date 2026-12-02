@@ -2621,17 +2621,15 @@ fn load_compiler_module(engine: &Engine, source: &CompilerSource) -> Result<Modu
             let cache = seed_cache_path(&tag);
             // A cache miss costs seconds of silence (DV-006), so say what the wait is before it
             // starts. Engine configurations cache apart, so a miss is per configuration, not
-            // per `vl` version, and with no cache directory it is every run.
-            match cache.as_deref() {
-                Some(p) if p.exists() => {}
-                Some(_) => eprintln!(
-                    "vl: compiling the compiler for this machine; this takes from seconds to a minute, and the result is cached for later runs"
-                ),
-                None => eprintln!(
+            // per `vl` version, and with no cache directory it is every run. `cached_module`
+            // prints the cached form's line only when this process is the one compiling.
+            if cache.is_none() {
+                eprintln!(
                     "vl: compiling the compiler for this machine; this takes from seconds to a minute, and with no usable cache directory every run does it"
-                ),
+                );
             }
-            cached_module(engine, cache.as_deref(), true, || {
+            let announce = "vl: compiling the compiler for this machine; this takes from seconds to a minute, and the result is cached for later runs";
+            cached_module(engine, cache.as_deref(), true, Some(announce), || {
                 Module::from_binary(engine, bytes)
                     .map_err(|e| e.context("loading the embedded compiler seed"))
             })?
@@ -2654,7 +2652,7 @@ fn load_compiler_module(engine: &Engine, source: &CompilerSource) -> Result<Modu
                 .map(|d| d.join(format!("seed-{}-{tag}.cwasm", ids.key)));
             let hit = sidecar.as_ref().is_some_and(|p| p.exists());
             let cache = sidecar.as_deref();
-            let module = cached_module(engine, cache, hit, || {
+            let module = cached_module(engine, cache, hit, None, || {
                 let bytes =
                     seed_bytes(compiler_path).map_err(|e| Error::from(e).context(loading()))?;
                 // The memo vouched for the file as it was when it was stat'ed; bytes that
@@ -2702,6 +2700,10 @@ fn load_compiler_module(engine: &Engine, source: &CompilerSource) -> Result<Modu
 /// here. What still reaches it is a file at our path that is truncated, foreign, or
 /// otherwise unreadable.
 ///
+/// A miss with a cache path compiles under `seed_compile_lock`, so concurrent cold runs
+/// compile the seed once: whoever takes the lock second finds the first one's file and
+/// deserializes it. `announce` is printed only by the process that goes on to compile.
+///
 /// SAFETY of `deserialize_file`: a forged or corrupt artifact is native code execution or UB,
 /// and nothing here reads the bytes before wasmtime does (a full digest would cost every warm
 /// run more than the run itself). Every `cache` a caller passes is a file this binary wrote in
@@ -2712,8 +2714,31 @@ fn cached_module(
     engine: &Engine,
     cache: Option<&std::path::Path>,
     usable: bool,
+    announce: Option<&str>,
     compile: impl Fn() -> Result<Module>,
 ) -> Result<Module> {
+    let load = |path: &std::path::Path| unsafe { Module::deserialize_file(engine, path) }.ok();
+    if let (Some(path), true) = (cache, usable) {
+        if let Some(m) = load(path) {
+            return Ok(m);
+        }
+    }
+    // A miss (or an unreadable entry, which is recompiled over). Another process may be
+    // compiling the same seed now; once it publishes, its file is what this one wants.
+    let _lock = cache.and_then(seed_compile_lock);
+    if let (Some(path), Some(_)) = (cache, _lock.as_ref()) {
+        if let Some(m) = path.exists().then(|| load(path)).flatten() {
+            return Ok(m);
+        }
+    }
+    if let Some(line) = announce {
+        eprintln!("{line}");
+    }
+    if let Some(path) = cache {
+        if std::env::var_os("VL_CACHE_TRACE").is_some_and(|v| !v.is_empty() && v != "0") {
+            eprintln!("vl: seed cache compile: {}", path.display());
+        }
+    }
     let compile_and_cache = || -> Result<Module> {
         let m = compile()?;
         if let (Some(path), Ok(bytes)) = (cache, m.serialize()) {
@@ -2731,13 +2756,31 @@ fn cached_module(
         }
         Ok(m)
     };
-    Ok(match cache {
-        Some(path) if usable => match unsafe { Module::deserialize_file(engine, path) } {
-            Ok(m) => m,
-            Err(_) => compile_and_cache()?, // stale config/version — recompile
-        },
-        _ => compile_and_cache()?,
-    })
+    compile_and_cache()
+}
+
+/// Take the seed cache directory's compile lock (`seed-compile.lock` beside `cache`), blocking
+/// behind another `vl` that holds it after one line saying so. One lock per directory rather
+/// than per entry, so concurrent cold runs of different engine configurations also compile one
+/// at a time: each compile peaks near a gigabyte. `None` (a lock file that cannot be created or
+/// locked, as in a read-only directory) compiles unlocked, as every run did before the lock.
+/// The lock is released when the returned file is dropped, or when the process dies.
+fn seed_compile_lock(cache: &std::path::Path) -> Option<std::fs::File> {
+    let path = cache.parent()?.join("seed-compile.lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .ok()?;
+    match file.try_lock() {
+        Ok(()) => Some(file),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            eprintln!("vl: waiting for another vl to finish compiling the compiler");
+            file.lock().ok().map(|()| file)
+        }
+        Err(std::fs::TryLockError::Error(_)) => None,
+    }
 }
 
 // ── the user-module compilation cache ───────────────────────────────────────
@@ -2789,7 +2832,8 @@ fn module_cache_disabled() -> bool {
 
 /// `$VL_CACHE_TRACE=1`: one stderr line per user-module lookup — `hit`, `miss`,
 /// `rejected (<why>)` or `off` — for tests and for diagnosing a cache that is not
-/// paying off. Silent otherwise.
+/// paying off, and `vl: seed cache compile: <path>` when this process compiles the seed
+/// for its cache (`cached_module`). Silent otherwise.
 fn module_cache_trace(what: &str, path: Option<&std::path::Path>) {
     if std::env::var_os("VL_CACHE_TRACE").is_some_and(|v| !v.is_empty() && v != "0") {
         match path {
