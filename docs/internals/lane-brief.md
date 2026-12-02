@@ -86,12 +86,15 @@ it also checks the Q58 armed position sweep. It notes whether `changelog.d/<bran
 - Open the PR ready for review and call `subscribe_pr_activity` on it.
 - When CI is green and your proof is done, run `scripts/land-check.sh <pr>`. It checks that every CI
   run on the head is green, that GitHub reports the PR mergeable, and that master plus the PR
-  typechecks. On `LAND-OK <sha>`, squash-merge it yourself with the GitHub tool's
-  `merge_pull_request`, `expectedHeadSha` set to that sha. Then send the coordinator one line:
-  `LANDED #<pr> <merge sha>` with your class delta (coordinator, 2026-11-25). The coordinator
-  watches master and reverts a red master push at once; the lane then re-lands.
-- Do not self-merge a PR that changes a shared plan's output across many programs, a gate baseline
-  or a ratchet: send READY with the proof lines and the coordinator merges.
+  typechecks. On `LAND-OK <sha>` its last line is `READY #<pr> <sha>`: send that line to the
+  coordinator with one proof line (and your class delta). Lanes do not merge; a lane session's
+  permission classifier denies the merge call (coordinator, 2026-12-02).
+- The coordinator merges after checking that the head is still that sha, `mergeable_state` is
+  clean and no check run is failing or pending, with
+  `gh api -X PUT repos/voces/vl/pulls/<n>/merge -f merge_method=squash -f sha=<sha>`. It watches
+  master and reverts a red master push at once; the lane then re-lands.
+- Say in the READY when the PR changes a shared plan's output across many programs, a gate
+  baseline, a ratchet, or what a workflow gates.
 - A branch cut before land-check existed runs master's copy:
   `git show origin/master:scripts/land-check.sh | bash -s <pr>`. In a worktree with no host binary
   or seed, it takes the main checkout's.

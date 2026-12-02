@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Lane self-merge gate: prints LAND-OK <sha> only when the PR head is green, mergeable, and the
-# tree master+PR would produce typechecks and, where master's compiler/ moved since the PR's merge
-# base, builds and keeps every distilled cell running. Usage: scripts/land-check.sh <pr-number>
+# Landing gate: prints LAND-OK <sha> only when the PR head is green, mergeable, and the tree
+# master+PR would produce typechecks and, where master's compiler/ moved since the PR's merge base,
+# builds and keeps every distilled cell running. Its last line is then the `READY #<pr> <sha>` a
+# lane sends the coordinator, who merges. Usage: scripts/land-check.sh <pr-number>
 set -euo pipefail
 pr=$1
 here=$(cd "$(dirname "$0")" && pwd)
@@ -84,6 +85,7 @@ if printf '%s\n' "$out" | grep -q "Found 0 errors"; then
     fi
   fi
   echo "LAND-OK $sha"
+  echo "READY #$pr $sha"
 else
   # A seed that cannot check master either is stale, not evidence against the PR.
   m="$d/master-src"; mkdir -p "$m"; git archive origin/master compiler std | tar -x -C "$m"
