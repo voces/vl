@@ -8,6 +8,7 @@ finds every place VL is slower than it should be.
 | **Rust** (rustc 1.96, `-O`) | the native ceiling | the ratio is VL's **headroom**, not a loss. 2-3x off native is respectable for WasmGC; **10x+ is a finding** |
 | **deno / V8** (2.9) | the closest peer — a JIT'd *dynamic* language | VL is statically typed and AOT-compiled. **VL losing to JS is a defect** |
 | **V8←VL** | VL's own `-O` module run under deno through the shared host imports (`bench/v8-run.ts`) | beside the deno column it separates the compiler from the engine: a gap V8←VL shares is the compiler's code, one only `vl` shows is wasmtime's |
+| **V8 TF←VL** | the same module under deno with `--v8-flags=--no-liftoff` | V8 has no on-stack replacement for wasm: a hot loop in a function called once stays in Liftoff, the baseline tier, so `V8←VL` reads Liftoff for most benches; this column reads TurboFan, what a long-running program reaches |
 | **VL** | the subject | idiomatic spelling first; a hand-optimized variant only where the idiom measured slow |
 
 > The project's explicit goal is that **users must not need hacks to get good performance.**

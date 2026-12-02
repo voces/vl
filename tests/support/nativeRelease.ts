@@ -711,8 +711,10 @@ export const SHAPE_TABLE: Array<{ bench: string; axis: string; O: ShapePins; O3:
     axis: "hot-loop i32 array element write + read; per-access bounds check",
     // SP-056: a list index's guard branches to an out-of-line trap rather than a
     // `select` to -1, structure unchanged: `-O` 318 -> 346, `-O3` 298 -> 323 bytes.
-    O: { bytes: 346, fns: 1, allocs: 2, indirect: 0 },
-    O3: { bytes: 323, fns: 1, allocs: 2, indirect: 0 },
+    // A counted fill (`irBce`) proves `n <= a.length`, so both loops' guards go: `-O` 346 -> 314,
+    // `-O3` 323 -> 291 bytes.
+    O: { bytes: 314, fns: 1, allocs: 2, indirect: 0 },
+    O3: { bytes: 291, fns: 1, allocs: 2, indirect: 0 },
   },
   // ARRAY READ IN A BRANCHY LOOP. The bench twin of `opt-loop/binsearch-probe`, which pins the
   // loop SHAPE; this pins the code SIZE of the same kernel, and the two are complementary —
@@ -773,8 +775,10 @@ export const SHAPE_TABLE: Array<{ bench: string; axis: string; O: ShapePins; O3:
     // A whole-element read held in a local reads only the lanes of the fields the local is
     // read for, so the scan leaves no dropped `array.get` of `y` or `w`: `-O` 455 -> 436,
     // `-O3` 436 -> 417 bytes.
-    O: { bytes: 436, fns: 1, allocs: 2, indirect: 0 },
-    O3: { bytes: 417, fns: 1, allocs: 2, indirect: 0 },
+    // A counted fill (`irBce`) proves the scan's index, so its guard goes: `-O` 436 -> 406,
+    // `-O3` 417 -> 387 bytes.
+    O: { bytes: 406, fns: 1, allocs: 2, indirect: 0 },
+    O3: { bytes: 387, fns: 1, allocs: 2, indirect: 0 },
   },
   // THE TIGHT SCALAR LOOP — `LOOP_TABLE`'s `scalar-accum-3` is this kernel, and it is the 2.43x
   // loop-rotation row. At 203 bytes with a single loop and no allocation, this is the ONE row

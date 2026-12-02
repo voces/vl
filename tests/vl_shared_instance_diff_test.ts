@@ -22,6 +22,8 @@ const module = ignore
 // refilled them, so the second's uncalled hole functions lost their stub.
 // D18242: the fresh-container tables a hole template's later calls read, keyed by
 // callee node, outlived the first program, so the second's `bound` shared one `Map()` across calls.
+// Open-argument instances: `monoArgInstFe`, cleared only when the emit passes began, was read by the
+// second program's elaboration at the first program's call nodes; its emit refused a ref type.
 const PINNED: { name: string; before: string; victim: string }[] = [
   {
     name: "D18108",
@@ -41,6 +43,20 @@ print(x.s)
     victim: Deno.readTextFileSync(
       `${ROOT}/tests/cases/closures/uncalled-hole-fn-param-written-in-closure.vl`,
     ),
+  },
+  {
+    name: "open-argument instances",
+    before: "tests/cases/std/generic-closure-forward.vl",
+    victim: `function k<T>(x: T): T { return x }
+function mk() { return k }
+const r = { f: mk(), g: 7 }
+function get() { return r }
+print(r.f(1))
+print(r.f("z"))
+print(get().g)
+const r2 = { f: mk(), g: 7 }
+const xs = [r2]
+`,
   },
   {
     name: "D18242",
