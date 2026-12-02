@@ -1465,8 +1465,20 @@ jobs:
           if [ -n "$hit" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; echo "distribution build: runs ($hit)"
           else echo "run=false" >> "$GITHUB_OUTPUT"; echo "distribution build: no host change"; fi
 
+      # The release link's glibc floor (#11491): build-binary.sh links the linux-gnu binaries with
+      # `cargo zigbuild` against glibc 2.17. A pull request reaches it only through the build
+      # script, release.yml or the host's manifest and lock; a push, the nightly and a manual run
+      # always build it.
+      - name: Does this change reach the release link
+        id: floor
+        run: |
+          if [ "${{ github.event_name }}" != pull_request ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          hit=$(git diff --no-renames --name-only "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" | grep -E -m1 '^(scripts/build-binary\.sh|\.github/workflows/release\.yml|scripts/vl-host/Cargo\.(toml|lock))$' || true)
+          if [ -n "$hit" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; echo "release link: runs ($hit)"
+          else echo "run=false" >> "$GITHUB_OUTPUT"; echo "release link: no release-build change"; fi
+
       - name: Rustc version (cargo cache key)
-        if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && steps.host.outputs.run == 'true'
+        if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && (steps.host.outputs.run == 'true' || steps.floor.outputs.run == 'true')
         id: rustc
         run: echo "v=$(rustc -V | tr ' ' '_')" >> "$GITHUB_OUTPUT"
 
@@ -1478,7 +1490,7 @@ jobs:
       # restores, builds and saves. One cold wasmtime build after a toolchain bump
       # is the same cost as before the split.
       - name: Restore cargo + vl-host target
-        if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && steps.host.outputs.run == 'true'
+        if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && (steps.host.outputs.run == 'true' || steps.floor.outputs.run == 'true')
         uses: actions/cache/restore@v5
         with:
           path: |
@@ -1495,7 +1507,7 @@ jobs:
       # while `seed` stays the sole writer of the seed pair, which is what
       # keeps the seed cache riding along with the wasm its entries were built from.
       - name: Restore seed compiler wasm
-        if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && steps.host.outputs.run == 'true'
+        if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && (steps.host.outputs.run == 'true' || steps.floor.outputs.run == 'true')
         uses: actions/cache/restore@v5
         with:
           path: |
@@ -1510,10 +1522,34 @@ jobs:
 
       # fetch-seed.sh keeps the restored seed (its `.src` marks a local build), else fetches one.
       - name: Ensure a seed to embed
-        if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && steps.host.outputs.run == 'true'
+        if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && (steps.host.outputs.run == 'true' || steps.floor.outputs.run == 'true')
         run: ./scripts/fetch-seed.sh
         env:
           GH_TOKEN: ${{ github.token }}
+
+      # The pinned toolchain release.yml installs, the same build-binary.sh path, the same floor
+      # reading, and a start in an Ubuntu 20.04 container (glibc 2.31), which is what #11491's
+      # binary could not do. x86_64 only: release.yml reads aarch64's floor without running it.
+      - name: Release link keeps the glibc 2.17 floor (x86_64)
+        if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && steps.floor.outputs.run == 'true'
+        run: |
+          set -e
+          pip3 install ziglang==0.17.1
+          cargo install cargo-zigbuild --version 0.24.1 --locked
+          bash scripts/build-binary.sh --target x86_64-unknown-linux-gnu
+          bin="dist/vl-x86_64-unknown-linux-gnu"
+          top="$(readelf -W --dyn-syms "$bin" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
+          echo "highest glibc symbol version: $top"
+          if [ "$(printf '%s\nGLIBC_2.17\n' "$top" | sort -V | tail -1)" != GLIBC_2.17 ]; then
+            echo "glibc floor broken: $bin needs $top (want <= GLIBC_2.17)"
+            exit 1
+          fi
+          out="$(docker run --rm -v "$PWD/dist:/d:ro" -e HOME=/tmp -w /tmp ubuntu:20.04 sh -c 'echo "print(6 * 7)" | /d/vl-x86_64-unknown-linux-gnu run')"
+          if [ "$out" != 42 ]; then
+            echo "the release binary did not run on ubuntu:20.04: got $out"
+            exit 1
+          fi
+          echo "release binary: floor $top, runs on ubuntu:20.04 (got $out)"
 
       - name: Verify embedded-seed build (distribution path)
         if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && steps.host.outputs.run == 'true'
