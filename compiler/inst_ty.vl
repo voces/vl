@@ -18,6 +18,7 @@ import {
   elabBundleSigs,
   elabCallInstFrom,
   elabCheckedTyOf,
+  elabIsPatTyIn,
   elabIsTyIn,
   elabKeyAt,
   elabKeyAtPos,
@@ -49,11 +50,14 @@ import {
   instSlotOfKey,
 } from "./inst_src"
 import { calleeCallOf } from "./check_cstr_rows"
-import { optGuardCall, optGuardTest, unwrapParen } from "./emit_base"
-import { i32ListHas } from "./listutil"
+import {
+  luAlikeMemberTyOf,
+  optGuardCall,
+  optGuardTest,
+} from "./emit_base"
+import { isVarTyIxOf, luIsTyOf } from "./check_list_union"
 import {
   ArrayLit,
-  ForIn,
   FuncDecl,
   Ident,
   LetDecl,
@@ -74,7 +78,6 @@ import {
   TyArray,
   TyFunc,
   TyVar,
-  tyAllMaps,
   tyAt as tyArenaAt,
   tyChildrenOf,
   tyElemOf,
@@ -230,6 +233,8 @@ function tyAtElabRec(ix: i32, inst: i32): i32 {
 // declared instance, the elaboration's closed record, else its derivation; a node neither closes
 // keeps the frame's read.
 export function instTyIn(ix: i32, inst: i32, fx: i32): i32 {
+  const pin = instParamPinAt(ix, fx)
+  if pin >= 0 { return pin }
   if !tyAtFnInst(inst) { return nodeTyFrameRead(ix, fx) }
   const hole = !tyAtDeclaredInst(inst)
   if hole {
@@ -454,50 +459,68 @@ export function instSlotAtSig(fe: i32, sig: i32): i32 {
 // (`instHeaderHasFnCell`), whose calls the resolver leaves to the cell.
 let instHeaderCellArms = false
 
-// Whether clone `c` of template `t` at elaboration key `key` pins a parameter's annotation at another
-// type than the instance's elaborated one, or one the elaboration leaves open.
-export function instParamsApart(t: FuncDecl, c: FuncDecl, key: i32): boolean {
+// Each hole parameter of the header being built that mono's clone pins at another type than the
+// instance's elaborated one, the row its callers deliver it at: the parameter node to the pin.
+let instParamPin: {[i32]: i32} = Map()
+
+// Notes the pins of clone `c` of hole template `t` at elaboration key `key` (`instParamPin`).
+export function instParamPinsNote(t: FuncDecl, c: FuncDecl, key: i32) {
+  instParamPin = Map()
+  if t.fnTyParams.length > 0 { return 0 }
   let i = 0
   while i < t.fnParams.length && i < c.fnParams.length {
     const cp = nodeAt(c.fnParams[i])
     const ct = if cp is Param && cp.parType >= 0 { nodeTyFrameRead(cp.parType, -1) } else { -1 }
     const ht = instTyElabIn(t.fnParams[i], key)
-    if ct >= 0 && (ht < 0 || !tySame(ct, ht)) { return true }
+    if ct >= 0 && !tyHasTyVar(ct) && (ht < 0 || !tySame(ct, ht)) {
+      instParamPin.set(t.fnParams[i], ct)
+    }
     i = i + 1
   }
-  return false
+  return 0
 }
 
-// Whether template `t`'s body walks one of its parameters by `for` where elaboration key `key` types
-// it a union of maps: the header walks that box as one map (D18303), so the slot keeps its clone.
-export function instMapUnionWalk(t: FuncDecl, key: i32): boolean {
-  const todo: i32[] = [t.fnBody]
-  while todo.length > 0 {
-    const ix = todo.pop()
-    if ix >= 0 && ix < P.nodes.length {
-      const n = nodeAt(ix)
-      const it = if n is ForIn { unwrapParen(n.fiIter) } else { -1 }
-      const d = if it >= 0 && nodeAt(it) is Ident { identDeclOf(it) } else { -1 }
-      if (
-        d >= 0
-        && i32ListHas(t.fnParams, d)
-        && instTyMapsAt(instTyElabIn(d, key))
-      ) {
-        return true
-      }
-      for k in nodeChildren(ix) { todo.push(k) }
-    }
-  }
-  return false
-}
-
-// Whether type `ty` (-1 for none) is a union of maps only.
-function instTyMapsAt(ty: i32): boolean {
-  return ty >= 0 && ty < T.tys.length && tyAllMaps(ty)
+// The pin a hole parameter `ix`, or an unnarrowed read of one in frame `fx`, reads at under the
+// header (`instParamPin`); -1 for any other node.
+function instParamPinAt(ix: i32, fx: i32): i32 {
+  if instParamPin.length == 0 || ix < 0 || ix >= P.nodes.length { return -1 }
+  const own = instParamPin.get(ix) ?? -1
+  if own >= 0 || !(nodeAt(ix) is Ident) { return own }
+  const d = identDeclOf(ix)
+  const pin = if d >= 0 { instParamPin.get(d) ?? -1 } else { -1 }
+  if pin < 0 { return -1 }
+  const rt = nodeTyFrameRead(ix, fx)
+  const dt = nodeTyFrameRead(d, fx)
+  return if rt >= 0 && dt >= 0 && tySame(rt, dt) { pin } else { -1 }
 }
 
 // Whether INST's header is being built.
 export function instHeaderOn(): boolean { return instHeaderKey >= 0 }
+
+// The arm list-union rewrite test `ix` is marked with (`luIsTyOf`), as the instance being built
+// reads it: under a declared instance's header, a mark over the template's own type parameters is
+// the test's type at the instance, as mono's copy of the test marks it (D14084).
+export function luIsTyAt(ix: i32): i32 {
+  const lu = luIsTyOf(ix)
+  if !instLuMarkOpen(lu) { return lu }
+  const r = elabIsPatTyIn(ix, instHeaderKey)
+  if r >= 0 && !tyHasTyVar(r) { return r }
+  const t = isVarTyIxOf(ix)
+  return if t >= 0 && !tyHasTyVar(t) { t } else { lu }
+}
+
+// `luAlikeMemberTyOf` as the instance being built reads it: mono's copy of a test whose mark is over
+// the template's type parameters carries no alike mark, so the header reads none there.
+export function luAlikeMemberTyAt(ix: i32): i32 {
+  return if instLuMarkOpen(luIsTyOf(ix)) { -1 } else { luAlikeMemberTyOf(ix) }
+}
+
+// Whether list-union mark `lu` (-1 for none) names the own type parameters of the declared
+// instance whose header is being built.
+function instLuMarkOpen(lu: i32): boolean {
+  if lu < 0 || !tyHasTyVar(lu) || !tyAtDeclaredInst(instHeaderKey) { return false }
+  return instTyBinderKind(lu, ekDecl[instHeaderKey]) == INST_OPEN_OWN
+}
 
 // The header's canon type of annotation `ix` it shares with its template: where the template spelled
 // it over type parameters (its canon type `t` open, or none), its type under the instance's binding.
@@ -515,6 +538,7 @@ export function instHeaderEnter(key: i32, body: i32) {
   instHeaderCellArms = instHeaderHasFnCell(body)
 }
 export function instHeaderLeave() {
+  instParamPin = Map()
   instHeaderKeySet(-1)
   canonReadReset()
   instHeaderCellArms = false

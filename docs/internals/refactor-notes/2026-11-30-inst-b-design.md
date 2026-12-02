@@ -567,3 +567,20 @@ frame, not by instance). The `is target` family of §11's I2 addendum reads thro
 Over the 10,469 `tests/cases` programs, 1,438 more hole slots build from their header (5,126 → 6,564),
 and the A/B against master shows 0 build or output changes (6 programs' bytes differ). `fnvalued` stays
 on its clone, after FNREP R2 (D18306).
+
+### §11 addendum: one reader for the three clone-keeping checks (2026-12-02, INST-3)
+
+The `delivered row`, `map union walk` and `is target` checks are deleted. Each had its own cause; none
+was `readRepOf` keyed by instance (its memo's `fnIx` is the slot, which already names the instance):
+
+- **`delivered row` (D18304).** The header reads a hole parameter, and each unnarrowed read of it, at
+  the type mono's clone pins it at (`instParamPinsNote`, consulted first by `instTyIn`).
+- **`map union walk` (D18303).** `readRepOf`'s memo served a read rep from outside the per-arm override
+  (`luOvEnter`) to the frame collector. The key now names the override (`luOvGen`), and the IR
+  builder's and legacy's hand-placed `readRepMemoAdvance` calls at each override are deleted.
+- **`is target`.** Mono marks its copy of a list-union rewrite's test with the arm at the instance and
+  no alike mark (D14084). The header read the template's open mark, so `listAcrossIsPlanned` chose the
+  across plan. `luIsTyAt` and `luAlikeMemberTyAt` read the mark at the instance.
+
+A gap stays open, seen only while the `is target` slots read the template's mark: `RListIsAcross` built
+under `storedBoxTest`'s storage mark is planned again at lowering outside it.
