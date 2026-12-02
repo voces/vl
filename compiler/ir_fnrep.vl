@@ -168,6 +168,7 @@ import {
   irPushBodies,
 } from "./ir"
 import {
+  BinExpr,
   Call,
   FuncDecl,
   Ident,
@@ -188,6 +189,7 @@ import {
   nodeSrc,
 } from "./symbols"
 import { monoLamTplOf, monoLamTplSlots } from "./emit_lam_tpl"
+import { monoGenericAliasFe } from "./emit_mono"
 import {
   elabFnSetTyMint,
   fnTagMark,
@@ -229,6 +231,7 @@ import { widenLitTy } from "./check_relate_core"
 import { tySameSealed } from "./emit_ty_seal"
 import {
   T,
+  TY_NEVER,
   Ty,
   TyFunc,
   TyObj,
@@ -385,6 +388,7 @@ let parkPlace = -1
 
 export function irFnrepReset() {
   placeKey = Map()
+  globalReaders = Map()
   ufParent = []
   ufSize = []
   ufPtee = []
@@ -935,6 +939,17 @@ let placeNode: i32[] = []
 
 export function placeNodeOf(p: i32): i32 {
   return if p >= 0 && p < placeNode.length { placeNode[p] } else { -1 }
+}
+
+// The units reading each global place, rebuilt when its class is re-typed.
+let globalReaders: {[i32]: i32[]} = Map()
+// A global's place is typed by its module declaration, which the walked write is or assigns.
+function globalPlaceNode(p: i32) {
+  if p < 0 || placeNodeOf(p) >= 0 || walkNode < 0 { return 0 }
+  const w = nodeAt(walkNode)
+  const d = if w is LetDecl { walkNode } else if w is BinExpr && nodeAt(w.binLeft) is Ident { identDeclOf(w.binLeft) } else { -1 }
+  if d >= 0 && nodeAt(d) is LetDecl { setPlaceNode(p, d) }
+  return 0
 }
 
 function setPlaceNode(p: i32, n: i32) {
@@ -1654,6 +1669,10 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     RGlobalGet => {
       const g = globalRep(f, r.ggSym)
       readSlot(dRep, dP, keyN("g", r.ggSym), g, globalTy(f, r.ggSym))
+      const gp = placeOf(keyN("g", r.ggSym))
+      const rs = globalReaders[gp] ?? []
+      if !i32ListHas(rs, fnPos) { rs.push(fnPos) }
+      globalReaders[gp] = rs
     }
     // Records.
     RGetField => {
@@ -2003,6 +2022,7 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
     SGlobalSet => {
       const g = globalRep(f, n.gsSym)
       writeSlot(keyN("g", n.gsSym), g, globalTy(f, n.gsSym), fnPos, f, n.gsSrc)
+      globalPlaceNode(placeOf(keyN("g", n.gsSym)))
     }
     SReturn => {
       if n.rtHas {
@@ -2407,9 +2427,9 @@ export function placeDiffers(q: i32, rep: string, msKeys: string[]): boolean {
 }
 
 // The shadow's rows once every unit is walked.
-// R2a's decision, from the classes as the walk left them: each class that flips (it holds a member,
-// and every place is a variable, parameter, result or constant tag callee) and its rep, kept in
-// `decRoot` by class root. Answers how many classes flip.
+// R2a's decision, from the classes as the walk left them: each class that flips (it holds a
+// member, and every place is a variable, parameter, result, constant tag callee, field or module
+// global) and its rep, kept in `decRoot` by class root. Answers how many classes flip.
 export let decRoot: {[i32]: i32} = Map()
 export let decHeldDeclined = 0
 let decFrozen = false
@@ -2427,7 +2447,12 @@ export function irFnrepDecide(): i32 {
   while p < ufParent.length {
     const r = find(p)
     const kd = placeKind[p]
-    const ok = kd == "v" || kd == "p" || kd == "r" || kd == "t" || kd == "f"
+    const ok = kd == "v"
+      || kd == "p"
+      || kd == "r"
+      || kd == "t"
+      || kd == "f"
+      || kd == "g"
     if !ok || isCtr(placeRep[p]) { flip[r] = false }
     else if !flip.has(r) { flip[r] = true }
     p = p + 1
@@ -2530,6 +2555,9 @@ export let decHeldSharedNode = 0
 export let decHeldForeignCall = 0
 // The class roots held for a foreign call, for the shadow's count by callee kind.
 export let decHeldForeignRoots: i32[] = []
+export let decHeldNeverCall = 0
+export let decHeldGenericAlias = 0
+export let decHeldMapResult = 0
 export let decHeldIdentity = 0
 export let decHeldHigher = 0
 export let decHeldArg = 0
@@ -2564,6 +2592,9 @@ export function irFnrepRetype(): i32 {
   decHeldSharedNode = 0
   decHeldForeignCall = 0
   decHeldForeignRoots = []
+  decHeldNeverCall = 0
+  decHeldGenericAlias = 0
+  decHeldMapResult = 0
   decHeldIdentity = 0
   decHeldHigher = 0
   decHeldArg = 0
@@ -2722,6 +2753,50 @@ export function irFnrepRetype(): i32 {
     }
     if keyed {
       decHeldKeyed = decHeldKeyed + 1
+      continue
+    }
+    // A call that never returns is lowered as a dead call, past the flip dispatch; a class whose
+    // functions return `never` keeps today's storage.
+    let neverCall = false
+    for q in ps {
+      const qt = if q < placeTy.length { placeTy[q] } else { -1 }
+      const ft = if qt >= 0 && qt < T.tys.length { tyAt(qt) } else { null }
+      if ft is TyFunc && ft.fnRet == TY_NEVER && calls.length > 0 {
+        neverCall = true
+      }
+    }
+    if neverCall {
+      decHeldNeverCall = decHeldNeverCall + 1
+      continue
+    }
+    // A global holding a generic's alias is written as that generic's closure core, which the
+    // start body builds at the cell's closure storage only.
+    let genericAlias = false
+    for q in ps {
+      const gd = if placeKind[q] == "g" { placeNodeOf(q) } else { -1 }
+      if gd >= 0 && monoGenericAliasFe(gd) >= 0 { genericAlias = true }
+    }
+    if genericAlias {
+      decHeldGenericAlias = decHeldGenericAlias + 1
+      continue
+    }
+    // Each arm returns a map at its own unit's row, where today's closure call joins them at the
+    // call's; a converter takes the two rows as one, so a multi-member class returning a map keeps
+    // today's storage (D18302).
+    let mapResult = false
+    if kind != "closure" && ms.length > 1 {
+      for q in ps {
+        const qt = if q < placeTy.length { placeTy[q] } else { -1 }
+        const ft = if qt >= 0 && qt < T.tys.length { tyAt(qt) } else { null }
+        if ft is TyFunc && ft.fnRet >= 0 {
+          const r0 = repNodeAt(repNodeOfTy(ft.fnRet))
+          const rn = if r0 is RNullable { repNodeAt(r0.rnInner) } else { r0 }
+          if rn is RMap { mapResult = true }
+        }
+      }
+    }
+    if mapResult {
+      decHeldMapResult = decHeldMapResult + 1
       continue
     }
     if sharedNode[r] ?? false {
@@ -2900,6 +2975,9 @@ export function irFnrepRetype(): i32 {
     }
     decRetyped = decRetyped + 1
     for q in ps {
+      if placeKind[q] == "g" {
+        for gu in globalReaders[q] ?? [] { units[gu] = true }
+      }
       const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
       if u == -2 { continue }
       units[u] = true
