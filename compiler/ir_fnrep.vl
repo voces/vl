@@ -233,10 +233,7 @@ import { widenLitTy } from "./check_relate_core"
 import { tySameSealed } from "./emit_ty_seal"
 import {
   T,
-  TyArray,
   TyFunc,
-  TyMap,
-  TyNullable,
   TyUnion,
   tyAt,
   tyClosedDeep,
@@ -2849,10 +2846,13 @@ function verdictRows(): string[] {
       + i32ToStr(decHeldForeignBy["paren"] ?? 0)
       + " held-foreign-result="
       + i32ToStr(decHeldForeignBy["result"] ?? 0)
-      + " held-foreign-literal="
-      + i32ToStr(decHeldForeignBy["literal"] ?? 0)
       + " held-foreign-other="
-      + i32ToStr(decHeldForeignBy["other"] ?? 0)
+      + i32ToStr(
+      decHeldForeignCall
+        - (decHeldForeignBy["builtin"] ?? 0)
+        - (decHeldForeignBy["paren"] ?? 0)
+        - (decHeldForeignBy["result"] ?? 0),
+    )
       + " held-identity="
       + i32ToStr(decHeldIdentity)
       + " held-higher="
@@ -3440,9 +3440,9 @@ export function irFnrepRetype(): i32 {
 }
 
 // The kind of callee value call `cn` reads its function through: "name", "field" (a record's),
-// "element" (a list's or map's), "paren", "result" (a call's), "literal" (a function written in
-// place, an adapter's among them), "builtin" (a list or map method handed the function as an
-// argument, or no call node), else "other".
+// "element" (an index read), "paren", "result" (a call's), "literal" (a function written in place,
+// an adapter's among them), "builtin" (a list or map method handed the function as an argument,
+// or no call node), else a sentence naming the rest.
 function calleeKindOf(cn: i32): string {
   if cn < 0 || cn >= P.nodes.length { return "builtin" }
   const c = nodeAt(cn)
@@ -3453,22 +3453,14 @@ function calleeKindOf(cn: i32): string {
   if f is Call { return "result" }
   if f is Index { return "element" }
   if f is Member {
-    let t1 = nodeTyAt(f.memObj, -1)
-    if t1 >= 0 && t1 < T.tys.length {
-      const n0 = tyAt(t1)
-      if n0 is TyNullable { t1 = n0.nInner }
-    }
-    if (
-      t1 >= 0
-      && t1 < T.tys.length
-      && (tyAt(t1) is TyArray || tyAt(t1) is TyMap)
-    ) {
-      return "builtin"
-    }
+    // A list's or map's method takes the function as an argument; a record's field holds it.
+    const r0 = repNodeAt(repNodeOfTy(nodeTyAt(f.memObj, -1)))
+    const rn = if r0 is RNullable { repNodeAt(r0.rnInner) } else { r0 }
+    if rn is RList || rn is RMap { return "builtin" }
     return "field"
   }
   if f is FuncDecl { return "literal" }
-  return "other"
+  return "other: an `as`, `??`, `if`, `match` or block callee, which no dispatch reads"
 }
 
 // Value call `v`'s arms through a flipped class: each creation's member and its unit at the call's
