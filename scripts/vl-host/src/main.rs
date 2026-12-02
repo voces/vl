@@ -1466,6 +1466,16 @@ fn seed_engine_sized(collector: Collector, initial: Option<u64>) -> Result<Engin
 /// tag then names the level rather than the CPU model, so a `.cwasm` cached on one CI runner
 /// loads on another. A CPU lacking a pinned feature refuses the artifact at load and recompiles.
 fn pin_seed_isa(cfg: &mut Config) -> Result<()> {
+    if let Some((triple, preset)) = PRECOMPILE_TARGET.get() {
+        cfg.target(triple)?;
+        if let Some(preset) = preset {
+            // SAFETY: as below; the artifact is loaded only where the CPU has the preset.
+            unsafe {
+                cfg.cranelift_flag_enable(preset);
+            }
+        }
+        return Ok(());
+    }
     let isa = match std::env::var("VL_ISA") {
         Ok(isa) if !isa.is_empty() => isa,
         _ => return Ok(()),
@@ -2040,6 +2050,89 @@ enum CompilerSource {
 #[cfg(feature = "embed-seed")]
 static EMBEDDED_SEED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vl-compiler.wasm"));
 
+/// The embedded seed precompiled for this target's baseline CPU (`vl seed --precompile`),
+/// empty when the release build carried none. `PRECOMPILED_MAGIC`, the seed's
+/// `$VL_SEED_KEY`, then the zstd-compressed `Module::serialize` output.
+#[cfg(feature = "embed-seed")]
+static EMBEDDED_PRECOMPILED: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/seed-precompiled.bin"));
+
+const PRECOMPILED_MAGIC: &[u8; 8] = b"VLPRE001";
+
+/// The compressed artifact inside `EMBEDDED_PRECOMPILED`, when this binary carries one for
+/// the seed it embeds.
+fn embedded_precompiled() -> Option<&'static [u8]> {
+    #[cfg(feature = "embed-seed")]
+    {
+        let b = EMBEDDED_PRECOMPILED;
+        (b.len() > 24
+            && &b[..8] == PRECOMPILED_MAGIC
+            && &b[8..24] == env!("VL_SEED_KEY").as_bytes())
+        .then(|| &b[24..])
+    }
+    #[cfg(not(feature = "embed-seed"))]
+    {
+        None
+    }
+}
+
+/// Set only by `vl seed --precompile`: the target triple the seed engine compiles for, and
+/// the Cranelift preset naming its baseline CPU. `pin_seed_isa` reads it.
+static PRECOMPILE_TARGET: std::sync::OnceLock<(String, Option<&'static str>)> =
+    std::sync::OnceLock::new();
+
+/// The CPU every shipped binary of an architecture may assume: x86-64-v2 (SSE4.2, POPCNT,
+/// CMPXCHG16B, every x86-64 CPU since 2009) and the aarch64 base ISA. A newer CPU still
+/// runs the artifact; one older than the preset fails wasmtime's load check and compiles.
+fn precompile_baseline(triple: &str) -> Result<Option<&'static str>> {
+    match triple.split('-').next() {
+        Some("x86_64") => Ok(Some("x86-64-v2")),
+        Some("aarch64") => Ok(None),
+        _ => bail!("vl seed --precompile: no baseline CPU for `{triple}` (x86_64-* or aarch64-*)"),
+    }
+}
+
+/// `vl seed --precompile <triple> --out <path>`: compile `seed` for `triple`'s baseline CPU
+/// under the engine `vl build` and `vl run` use, and write it in the form `build.rs` embeds
+/// (`$VL_EMBED_PRECOMPILED`). A knob that changes that engine is refused, since the artifact
+/// would then match no default run.
+fn precompile_seed(seed: &[u8], triple: &str, out: &str) -> Result<()> {
+    for var in [
+        "VL_ISA",
+        "VL_COMPILE_GC",
+        "VL_COMPILE_GC_HEAP",
+        "VL_SEED_STACK",
+        "VL_FUEL",
+        "VL_PROFILE_GUEST",
+    ] {
+        if std::env::var_os(var).is_some_and(|v| !v.is_empty()) {
+            bail!("vl seed --precompile: unset ${var}; the artifact must match a default run's engine");
+        }
+    }
+    PRECOMPILE_TARGET
+        .set((triple.to_string(), precompile_baseline(triple)?))
+        .map_err(|_| Error::msg("vl seed --precompile: the target is already set"))?;
+    let engine = copying_seed_engine()?;
+    // `precompile_module`, not `Module::from_binary`: the target may not be this machine.
+    let artifact = engine
+        .precompile_module(seed)
+        .map_err(|e| e.context("precompiling the compiler seed"))?;
+    let mut key: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in seed {
+        key = (key ^ *b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let mut file = PRECOMPILED_MAGIC.to_vec();
+    file.extend_from_slice(format!("{key:016x}").as_bytes());
+    file.extend(zstd::bulk::compress(&artifact, 19)?);
+    std::fs::write(out, &file).map_err(|e| Error::from(e).context(format!("writing `{out}`")))?;
+    eprintln!(
+        "vl: precompiled the seed for {triple}: {} bytes, {} compressed",
+        artifact.len(),
+        file.len()
+    );
+    Ok(())
+}
+
 /// The compiled-in seed, present only when built with `--features embed-seed`.
 fn embedded_seed() -> Option<&'static [u8]> {
     #[cfg(feature = "embed-seed")]
@@ -2402,6 +2495,21 @@ fn seed_cmd(rest: &[String]) -> Result<()> {
         .and_then(|i| rest.get(i + 1))
         .cloned();
     let source = resolve_compiler(explicit);
+    if let Some(i) = rest.iter().position(|a| a == "--precompile") {
+        let usage = || Error::msg("usage: vl seed --precompile <target triple> --out <path>");
+        let triple = rest.get(i + 1).ok_or_else(usage)?;
+        let out = rest
+            .iter()
+            .position(|a| a == "--out")
+            .and_then(|j| rest.get(j + 1))
+            .ok_or_else(usage)?;
+        let bytes: Vec<u8> = match &source {
+            CompilerSource::Path(p) => std::fs::read(p)
+                .map_err(|e| Error::from(e).context(format!("reading seed `{p}`")))?,
+            CompilerSource::Embedded(b) => b.to_vec(),
+        };
+        return precompile_seed(&bytes, triple, out);
+    }
     if rest.iter().any(|a| a == "--cache-files") {
         // This seed's compiled forms, one per engine configuration, for a script to pack.
         let (Some(dir), CompilerSource::Path(p)) = (seed_cache_dir(), &source) else {
@@ -2629,10 +2737,17 @@ fn load_compiler_module(engine: &Engine, source: &CompilerSource) -> Result<Modu
                 );
             }
             let announce = "vl: compiling the compiler for this machine; this takes from seconds to a minute, and the result is cached for later runs";
-            cached_module(engine, cache.as_deref(), true, Some(announce), || {
-                Module::from_binary(engine, bytes)
-                    .map_err(|e| e.context("loading the embedded compiler seed"))
-            })?
+            cached_module(
+                engine,
+                cache.as_deref(),
+                true,
+                Some(announce),
+                embedded_precompiled(),
+                || {
+                    Module::from_binary(engine, bytes)
+                        .map_err(|e| e.context("loading the embedded compiler seed"))
+                },
+            )?
         }
         // On-disk seed: CONTENT-KEYED like the embedded one, `seed-<seed key>-<engine
         // tag>.cwasm` in `seed_cache_dir`, so a copy of the seed anywhere hits and two seeds
@@ -2652,7 +2767,7 @@ fn load_compiler_module(engine: &Engine, source: &CompilerSource) -> Result<Modu
                 .map(|d| d.join(format!("seed-{}-{tag}.cwasm", ids.key)));
             let hit = sidecar.as_ref().is_some_and(|p| p.exists());
             let cache = sidecar.as_deref();
-            let module = cached_module(engine, cache, hit, None, || {
+            let module = cached_module(engine, cache, hit, None, None, || {
                 let bytes =
                     seed_bytes(compiler_path).map_err(|e| Error::from(e).context(loading()))?;
                 // The memo vouched for the file as it was when it was stat'ed; bytes that
@@ -2700,8 +2815,8 @@ fn load_compiler_module(engine: &Engine, source: &CompilerSource) -> Result<Modu
 /// here. What still reaches it is a file at our path that is truncated, foreign, or
 /// otherwise unreadable.
 ///
-/// A miss with a cache path compiles under `seed_compile_lock`, so concurrent cold runs
-/// compile the seed once: whoever takes the lock second finds the first one's file and
+/// A miss first tries `precompiled` (the release binary's own artifact). Failing that, it
+/// compiles under `seed_compile_lock`, so concurrent cold runs compile the seed once: whoever takes the lock second finds the first one's file and
 /// deserializes it. `announce` is printed only by the process that goes on to compile.
 ///
 /// SAFETY of `deserialize_file`: a forged or corrupt artifact is native code execution or UB,
@@ -2715,6 +2830,7 @@ fn cached_module(
     cache: Option<&std::path::Path>,
     usable: bool,
     announce: Option<&str>,
+    precompiled: Option<&[u8]>,
     compile: impl Fn() -> Result<Module>,
 ) -> Result<Module> {
     let load = |path: &std::path::Path| unsafe { Module::deserialize_file(engine, path) }.ok();
@@ -2722,6 +2838,11 @@ fn cached_module(
         if let Some(m) = load(path) {
             return Ok(m);
         }
+    }
+    // The binary's own precompiled seed costs a decompress, not a compile, so it is taken
+    // before the lock: concurrent first runs each load it rather than queue behind one.
+    if let Some(m) = precompiled.and_then(|z| load_precompiled(engine, cache, z)) {
+        return Ok(m);
     }
     // A miss (or an unreadable entry, which is recompiled over). Another process may be
     // compiling the same seed now; once it publishes, its file is what this one wants.
@@ -2757,6 +2878,45 @@ fn cached_module(
         Ok(m)
     };
     compile_and_cache()
+}
+
+/// Load the seed precompiled into this binary (`embedded_precompiled`) and publish it to
+/// `cache`, so later runs map the file instead of decompressing. `None` when `engine` is not
+/// the configuration it was compiled for (another collector, fuel) or the CPU lacks its
+/// baseline; the caller then compiles. `$VL_CACHE_TRACE=1` names the outcome.
+///
+/// SAFETY of `deserialize`: the bytes are part of this executable, written by `vl seed
+/// --precompile` at release build time and checked by `build.rs` against the embedded seed,
+/// so they are as trusted as the code running this function.
+fn load_precompiled(
+    engine: &Engine,
+    cache: Option<&std::path::Path>,
+    compressed: &[u8],
+) -> Option<Module> {
+    let trace = std::env::var_os("VL_CACHE_TRACE").is_some_and(|v| !v.is_empty() && v != "0");
+    let loaded = zstd::stream::decode_all(compressed)
+        .map_err(Error::from)
+        .and_then(|bytes| unsafe { Module::deserialize(engine, &bytes) }.map(|m| (m, bytes)));
+    match loaded {
+        Ok((m, bytes)) => {
+            if trace {
+                eprintln!("vl: seed cache precompiled: loaded");
+            }
+            if let Some(path) = cache {
+                let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+                if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, path).is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            }
+            Some(m)
+        }
+        Err(e) => {
+            if trace {
+                eprintln!("vl: seed cache precompiled: rejected ({e:#})");
+            }
+            None
+        }
+    }
 }
 
 /// Take the seed cache directory's compile lock (`seed-compile.lock` beside `cache`), blocking

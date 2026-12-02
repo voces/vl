@@ -124,7 +124,9 @@ scripts/build-binary.sh         # → dist/vl (host); --target <T> or --all to c
 (`scripts/build-binary.sh` wraps `cargo build --release --features embed-seed`; the
 release workflow builds every target this way. The two linux-gnu targets link with
 `cargo zigbuild` against glibc 2.17, so they need `zig` and `cargo-zigbuild` and run on
-Ubuntu 20.04 and older. `deno task compile` is an alias for the host build.)
+Ubuntu 20.04 and older. Each binary also carries the seed precompiled for its target's baseline
+CPU, so a first run starts in well under a second instead of compiling the compiler.
+`deno task compile` is an alias for the host build.)
 
 | Command | What it does |
 |---|---|

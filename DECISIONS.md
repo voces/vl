@@ -14254,3 +14254,21 @@ unreachable once written, and `Object.is` would split `0` from `-0`.
   beside `i32` and `i64`. That is open work, named in the PR.
 
 **Ruled by** the coordinator (2026-12-02), for the issues lane. The owner may overrule.
+
+## A release binary carries its seed precompiled for a baseline CPU (2026-12-02) — #11490
+
+**Shape set by the coordinator's brief for #11490; details chosen by the HOST lane.** Every
+`build-binary.sh` target embeds the seed precompiled (`vl seed --precompile`, wasmtime's
+`precompile_module`) for the engine `vl build` and `vl run` use, at a baseline CPU: x86-64-v2 on
+x86_64, the base ISA on aarch64. wasmtime's load check tests an artifact's CPU flags against the
+host CPU, not against the engine's own, so one artifact serves every CPU at or above the baseline.
+A cache miss loads it, publishes it to the seed cache, and only compiles when the engine
+configuration (another collector, fuel) or the CPU does not fit. It is loaded before the compile
+lock (#11489), since a decompress does not need serialising.
+
+The artifact is zstd level 19 (about 12 MB for x86_64 from 53 MB; 0.1 s to decompress), which grows
+the release binary from about 25 MB to 38 MB. The baseline costs a newer CPU nothing it would
+measure: the compiler's whole self-compile output is byte-identical and the cold start is 0.3 s
+rather than 11 s. `build.rs` refuses an artifact whose recorded seed key is not the embedded seed's,
+so a binary cannot carry two compilers. Winch and a lower Cranelift tier were not taken; a JS-engine
+seed is a separate question.
