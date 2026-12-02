@@ -107,6 +107,34 @@ fn stage_floor_sigs() {
     println!("cargo:rerun-if-changed={}", src_path.display());
 }
 
+/// Stage the seed precompiled for this target (`$VL_EMBED_PRECOMPILED`, written by `vl seed
+/// --precompile`) into OUT_DIR, or an empty file when the variable is unset, which the
+/// runtime reads as "none". The artifact names the seed it was compiled from, and a build
+/// that pairs it with a different seed fails here rather than ship two compilers in one file.
+fn stage_precompiled(seed_key: &str) {
+    println!("cargo:rerun-if-env-changed=VL_EMBED_PRECOMPILED");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("seed-precompiled.bin");
+    let bytes = match std::env::var_os("VL_EMBED_PRECOMPILED").filter(|v| !v.is_empty()) {
+        None => Vec::new(),
+        Some(p) => {
+            let p = PathBuf::from(p);
+            println!("cargo:rerun-if-changed={}", p.display());
+            let bytes = std::fs::read(&p).unwrap_or_else(|e| {
+                panic!("embed-seed: cannot read $VL_EMBED_PRECOMPILED `{}`: {e}", p.display())
+            });
+            let key = bytes.get(8..24).map(|k| String::from_utf8_lossy(k).into_owned());
+            if bytes.get(..8) != Some(b"VLPRE001".as_slice()) || key.as_deref() != Some(seed_key) {
+                panic!(
+                    "embed-seed: `{}` is not a precompiled form of the seed being embedded (key {seed_key}, artifact {key:?}); rerun `vl seed --precompile` over the same seed",
+                    p.display()
+                );
+            }
+            bytes
+        }
+    };
+    std::fs::write(&out, &bytes).expect("embed-seed: staging the precompiled seed into OUT_DIR");
+}
+
 fn main() {
     stamp_commit();
     stamp_host_build_id();
@@ -158,4 +186,6 @@ fn main() {
 
     println!("cargo:rerun-if-changed={}", seed.display());
     println!("cargo:rerun-if-env-changed=VL_EMBED_SEED");
+
+    stage_precompiled(&format!("{h:016x}"));
 }
