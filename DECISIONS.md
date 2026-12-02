@@ -14184,3 +14184,28 @@ the node type and measured it: lowering stops seeing a null (`cannot yet lower �
 differ by design, not by a missing decision.
 
 **Ruled by** the coordinator on lane I8-PREP's B1 measurement. The owner may overrule.
+
+## `match` over a `string`: literal arms and a required `_` (coordinator ruling, 2026-12-02) — #11288
+
+**A `match` whose scrutinee is `string` dispatches on string LITERALS, and its `_` arm is
+MANDATORY, exactly as D1572 rules for an integer.** The 2026-09-03 integer ruling left `string`
+"a real future ask, NOT decided here"; this decides it.
+
+* **Arms** are string literals, or a `const` whose value is one, with `match`'s existing `|`
+  or-group. Any other pattern (a number, a type pattern) is refused at the pattern.
+* **The `_` is required.** Values that arrive from outside (message kinds, command names, JSON
+  fields) come in as open strings. A string has no closed member set to be exhaustive over, so,
+  as for an integer, the wildcard is the exhaustiveness. Without it, `match` would lose the one
+  property that sets it apart from an if-chain on the scrutinee most likely to grow a case. A
+  `match` without one is ``non-exhaustive match — a string `match` needs a `_` arm``.
+* **A duplicate literal arm is an error**, at the pattern. It is decided on the literal's text as
+  written, the key a string-literal union's members already use. **An arm after the `_` is an
+  error** for D1572's reason: the lowering makes the wildcard the chain's bare `else`, so a later
+  arm would test first.
+* **Arms compare by byte equality.** The lowering is the existing one: `desugarMatchAt` turns
+  each arm into `scrut == pat`, and `__str_eq__` tests the lengths before the bytes. A hash
+  switch for many arms is allowed and not built here.
+* A string-literal UNION scrutinee keeps its own vocabulary (complete over its members, `_`
+  optional). `string | null`, `boolean` and floats are still refused.
+
+**Ruled by** the coordinator (2026-12-02), for the issues lane. The owner may overrule.
