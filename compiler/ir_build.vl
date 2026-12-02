@@ -1053,7 +1053,7 @@ import {
   parseI32,
   parseI64Pair,
 } from "./emit_bignum"
-import { isVoidTy, tyMapValOf } from "./tyquery"
+import { isVoidTy, nonNulTyOf, tyMapValOf } from "./tyquery"
 import { subtractTy } from "./check_relate_core"
 import { forInBindTy } from "./check_leaf_steps"
 import { unwrittenListReadRow } from "./check_narrow_flow"
@@ -7223,10 +7223,31 @@ function captureAtomCellRep(fe: i32, name: string, ix: i32, rep: i32): i32 {
     irBMiss("capture atom niche")
     return -1
   }
-  const ty = atomRecordAt(ix, ibFnIx)
-  const ar = if ty >= 0 { repNodeOfTy(ty) } else { -1 }
-  if ar < 0 || !(repNodeAt(ar) is RAtom) { return -1 }
+  const ar = heldAtomRepOf(ix)
+  if ar < 0 { return -1 }
   return if capRepFor(fe, name, ar) == ar { ar } else { -1 }
+}
+
+// The atom rep read `ix` is held at where its storage keeps a literal as its atom id
+// (`exprIsLitAtom`), whatever literal set its type names; -1 otherwise. A type of one literal is a
+// string, so a read narrowed to one member asks its storage here, not its type (D18236).
+function heldAtomRepOf(ix: i32): i32 {
+  return if exprIsLitAtom(ix, ibFnIx) { repAtomNode() } else { -1 }
+}
+
+// Read `v` of `ix`, built at its cell's `K | null` where the checker narrowed it off `null` to members
+// of the atom that cell holds (`heldAtomRepOf`): its recover at the atom; any other `v` as it is.
+function heldAtomRecover(b: i32[], v: Opnd, ix: i32): Opnd {
+  const ar = heldAtomRepOf(ix)
+  const n = repNodeAt(irBOpRep(v))
+  if ar < 0 || !(n is RNullable) || n.rnInner != ar { return v }
+  if !(v is OVar) || v.ov < 0 || v.ov >= ib.irVars.length { return v }
+  if repNodeAt(repNodeOfTy(heldTy(exprTyOf(ix)))) is RNullable { return v }
+  const ty = nonNulTyOf(ib.irVars[v.ov].vTy)
+  if ty < 0 || repNodeOfTy(ty) != ar { return v }
+  // A `K | null` holds the atom's own id, `-1` its null, so the recover writes no check.
+  const rc: Rhs = { rcV: v, rcAt: ix, rcNn: 0 }
+  return irBLetTempTy(b, rc, ix, ar, ty)
 }
 
 // Capture `name` of `fe`, held at atom rep `ar`, read at string `rep`: the environment's field or
@@ -10874,9 +10895,10 @@ function printStmt(b: i32[], c: Call, ix: i32) {
   const pm = if nulElem { storageReadEnter(au) } else { storageReadEnter(-1) }
   // An atom arm, or its `K | null`, streams the id its operand is held at (`emitStashAtomId`).
   const asgAtom = if want == "atom" { asgAtomRep(c.callArgs[0]) } else { -1 }
-  const v = if unionIf { printUnionIf(b, c.callArgs[0]) } else if fromBox { nulLitNicheRead(b, c.callArgs[0]) } else if asgAtom >= 0 { deliver(b, c.callArgs[0], asgAtom, -1) } else if want == "atom" || want == "nulAtom" { exprAt(b, c.callArgs[0], true) } else { irBExpr(b, c.callArgs[0]) }
+  let v = if unionIf { printUnionIf(b, c.callArgs[0]) } else if fromBox { nulLitNicheRead(b, c.callArgs[0]) } else if asgAtom >= 0 { deliver(b, c.callArgs[0], asgAtom, -1) } else if want == "atom" || want == "nulAtom" { exprAt(b, c.callArgs[0], true) } else { irBExpr(b, c.callArgs[0]) }
   storageReadLeave(pm)
   if ibMiss != "" { return 0 }
+  if want == "atom" { v = heldAtomRecover(b, v, au) }
   // Legacy opens a nullable string's or boolean's print blocks before its operand, so where the
   // operand wrote a valued `if` (or a stash) the blocks open before it (`RPrintOpen`).
   const opened = if (want == "nulStr" || want == "nulBool") && ifBelowLeadHas(b, from, b.length) { if want == "nulBool" { 1 } else { 0 } } else { -1 }
