@@ -1,0 +1,476 @@
+// INST's shadow (`$VL_INST_SHADOW`): each instance built again from a header over its template and
+// compared with its own build, rows, signature and, for a hole instance, lowered bytes. Only
+// `entry_shadow.vl` imports this module, so the default seed carries none of it; `setInstShadow`
+// here arms the bits and installs the hooks `emit_sections` and `ir_build` call.
+
+import { FuncDecl, P, i32ToStr, mkFunc, nodeAt } from "./ast"
+import { tyMemberWithin, tySame, tyToStr } from "./check_types"
+import { parseI32 } from "./emit_bignum"
+import { fbEndFunc } from "./emit_bytes"
+import { elabKeyAt } from "./emit_elab"
+import {
+  LocalFrame,
+  fnFrameFirst,
+  fnFrameLayout,
+  framePredsNow,
+  instBytesHook,
+  instFamily,
+  instHeaderClose,
+  instHeaderOpen,
+  instShadowResetHook,
+  instShadowSlotHook,
+  localFrameTake,
+  slotFrameOpen,
+  slotFramePut,
+} from "./emit_sections"
+import { fnStmts } from "./emit_state"
+import { nodePos } from "./fmt_util"
+import { gInstShadow, instShadowArm } from "./inst_src"
+import {
+  INST_OPEN_FLOW,
+  INST_OPEN_HOLE,
+  instTyBuiltKind,
+  instTyWhy,
+} from "./inst_ty"
+import { IrFn, repWhat } from "./ir"
+import {
+  claimScopeBegin,
+  claimScopeEnd,
+  instPrebuiltHook,
+  irBFn,
+  irClaimFn,
+  irHeaderAside,
+  irHeaderDrop,
+  irKeptPut,
+  irShadowBuild,
+  irShadowNote,
+  irUnitSig,
+} from "./ir_build"
+import { irAstKind } from "./ir_lower"
+import { i32ListHas, strListSameMembers } from "./listutil"
+import { instTemplateNote, instTemplateOf, nodeSrc } from "./symbols"
+
+// INST's shadow: slot `ci`'s instance `fnIx` built again from a header sharing its template's body,
+// under `instTyIn`, and compared with its own build's rows: a declared generic's under bit 1, a hole
+// function's under bit 2. A hole header that builds the same has its lowering compared with the
+// clone's (`instBytesCompare`); every other hole slot is a fallback row.
+function instShadowSlot(fnIx: i32, ci: i32): i32 {
+  const tpl = instTemplateOf(fnIx)
+  const t = if tpl >= 0 { nodeAt(tpl) } else { null }
+  const inst = nodeAt(fnIx)
+  if !(t is FuncDecl) || !(inst is FuncDecl) { return 0 }
+  const hole = t.fnTyParams.length == 0
+  if (gInstShadow & (if hole { 2 } else { 1 })) == 0 { return 0 }
+  const pfx = if hole { "inst hole shadow" } else { "inst shadow" }
+  const noTp: string[] = []
+  const hdr = mkFunc(inst.fnName, noTp, t.fnParams, inst.fnRet, t.fnBody, t.pos)
+  instTemplateNote(hdr, tpl)
+  const cloneKey = elabKeyAt(fnIx)
+  instHeaderOpen(ci, hdr, cloneKey, t.fnBody)
+  if elabKeyAt(hdr) != cloneKey { irShadowNote(pfx + " header key differs") }
+  // The header's frame entry refuses softly, in a claim scope: its refusal is the shadow's row.
+  const fs = claimScopeBegin()
+  const n = fnFrameFirst(hdr, ci)
+  const frameWhy = "declined: frame " + claimScopeEnd(fs, false)
+  const h = if hdr >= 0 && hdr < P.nodes.length { nodeAt(hdr) } else { null }
+  let v = ""
+  if n >= 0 && h is FuncDecl {
+    fnFrameLayout(h, hdr, ci, n, null)
+    const why = irShadowBuild(hdr, ci, cloneKey)
+    const got = if why == "" { irShadowRows(irBFn()) } else { ["declined: " + why] }
+    v = instShadowCompare(
+      pfx,
+      inst.fnName,
+      preShadowRows[ci],
+      got,
+      cloneKey,
+      tpl,
+    )
+    // The header's function type must be the clone's: its callers are written against it.
+    if v == "same" && !instSigSame(preSigs[ci] ?? [], irUnitSig(irBFn())) {
+      v = "sig differs"
+      irShadowNote(pfx + " sig differs")
+      irShadowNote(pfx + " sig differs in " + inst.fnName)
+    }
+    // Under the hole shadow a header that builds the same is kept aside, and lowered beside the
+    // clone at emission (B3-2a): its bytes, not its rows, decide whether it can stand for the clone.
+    const keep = hole && v == "same" && (gInstShadow & 2) != 0
+    const fr = localFrameTake(n, keep, framePredsNow())
+    const aside = if keep { irHeaderAside(ci) } else { null }
+    if !keep { irHeaderDrop() }
+    if aside != null {
+      headerKept[ci] = aside
+      instHeaderFrame[ci] = fr
+      instHeaderCmp[ci] = [hdr, cloneKey, t.fnBody]
+      instHeaderFam[ci] = instFamily(t, cloneKey)
+    }
+    fbEndFunc()
+  } else {
+    const got: string[] = [frameWhy]
+    v = instShadowCompare(
+      pfx,
+      inst.fnName,
+      preShadowRows[ci],
+      got,
+      cloneKey,
+      tpl,
+    )
+  }
+  instHeaderClose(ci, fnIx)
+  if hole && v != "same" {
+    irShadowNote("inst hole family " + instFamily(t, cloneKey) + " rows " + v)
+    irShadowNote("inst hole fallback: " + v)
+    irShadowNote("inst hole fallback in " + inst.fnName + ": " + v)
+    irShadowNote(
+      "inst hole family "
+        + instFamily(t, cloneKey)
+        + " fallback in "
+        + inst.fnName
+        + ": "
+        + v,
+    )
+  }
+  return 0
+}
+
+// Each hole slot whose header built the same under the shadow: the header, its elaboration key and
+// the template body, and the header's frame, for the lowered-bytes compare (B3-2a).
+let instHeaderCmp: {[i32]: i32[]} = Map()
+let instHeaderFrame: {[i32]: LocalFrame} = Map()
+let instHeaderFam: {[i32]: string} = Map()
+
+// B3-2a: lowers slot `ci`'s header IR kept aside in the header's context, the IR claim alone, and
+// notes whether its bytes equal the clone's entry, `out` from `at`.
+function instBytesCompare(out: u8[], at: i32, ci: i32): i32 {
+  const hc = instHeaderCmp.get(ci) ?? []
+  const kept = headerKept.get(ci)
+  if hc.length != 3 || kept == null { return 0 }
+  headerKept.delete(ci)
+  const fnIx = fnStmts[ci]
+  const c = nodeAt(fnIx)
+  const name = if c is FuncDecl { c.fnName } else { "" }
+  const fr = instHeaderFrame.get(ci)
+  const h = nodeAt(hc[0])
+  if fr == null || !(h is FuncDecl) { return 0 }
+  irKeptPut(ci, kept)
+  slotFramePut(ci, fr)
+  instHeaderOpen(ci, hc[0], hc[1], hc[2])
+  const scratch: u8[] = []
+  let ok = slotFrameOpen(h, hc[0], ci) >= 0
+  if ok { ok = irClaimFn(hc[0], ci, scratch) }
+  fbEndFunc()
+  instHeaderClose(ci, fnIx)
+  let same = ok && scratch.length == out.length - at
+  let i = 0
+  while same && i < scratch.length {
+    if scratch[i] != out[at + i] { same = false }
+    i = i + 1
+  }
+  const v = if !ok { "header lowering declined" } else if same { "same" } else { "differ" }
+  irShadowNote("inst hole bytes " + v)
+  const fam = instHeaderFam.get(ci) ?? ""
+  irShadowNote("inst hole family " + fam + " bytes " + v)
+  if !same {
+    irShadowNote("inst hole bytes " + v + " in " + name)
+    irShadowNote("inst hole family " + fam + " bytes " + v + " in " + name)
+  }
+  return 0
+}
+
+// One shadow row for a slot: same, both declined, one side declined, or the first row that differs.
+function instShadowCompare(
+  pfx: string,
+  name: string,
+  want: string[] | null,
+  got: string[],
+  key: i32,
+  tpl: i32,
+): string {
+  const gotDecl = got.length == 1
+    && got[0].length >= 8
+    && got[0].slice(0, 8) == "declined"
+  if want == null {
+    irShadowNote(
+      if gotDecl { pfx + " both declined" } else { pfx + " clone declined, header built" },
+    )
+    return if gotDecl { "both declined" } else { "clone declined" }
+  }
+  if gotDecl {
+    irShadowNote(pfx + " header " + got[0])
+    irShadowNote(pfx + " header declined in " + name + ": " + got[0])
+    return "header declined"
+  }
+  // Node rows pair by source position and node kind; the body row names node indices, so only
+  // the variable rows and the paired node rows are compared.
+  const wk = instShadowByKey(want)
+  const gk = instShadowByKey(got)
+  let flow = false
+  let hole = false
+  let wider = false
+  let repOnly = false
+  let untyped = false
+  let structure = ""
+  for k in wk.keys {
+    // Rows equal on both sides cancel; what is left pairs in order as a type difference, and an
+    // unpaired leftover is a node one build has and the other does not.
+    const ws = instShadowUnmatched(wk.rows.get(k) ?? [], gk.rows.get(k) ?? [])
+    const gs = instShadowUnmatched(gk.rows.get(k) ?? [], wk.rows.get(k) ?? [])
+    let i = 0
+    while i < ws.length && i < gs.length {
+      const w = ws[i]
+      const g = gs[i]
+      const ast = instShadowField(g, 3)
+      const wt = instShadowField(w, 2)
+      const gt = instShadowField(g, 2)
+      // The header's own type names the binders it leaves open; a closed one defers to the node.
+      const open = instTyBuiltKind(gt, ast, key, tpl)
+      const sameRep = instShadowRep(w) == instShadowRep(g)
+      if open == INST_OPEN_FLOW {
+        flow = true
+      } else if open == INST_OPEN_HOLE {
+        hole = true
+      } else if (
+        wt >= 0 && gt >= 0 && tySame(wt, gt)
+        || !sameRep && (wt < 0 || gt < 0)
+      ) {
+        // The types agree, or one build carries no value here: only the representation differs.
+        if !sameRep { repOnly = true }
+      } else if sameRep && wt < 0 {
+        untyped = true
+      } else if instShadowWider(gt, wt) {
+        wider = true
+      } else {
+        irShadowNote(pfx + " differs (type)")
+        const why = if ast >= 0 { " [" + instTyWhy(ast, key) + "]" } else { "" }
+        irShadowNote(
+          pfx
+            + " differs (type) in "
+            + name
+            + ": "
+            + k
+            + ": clone "
+            + instShadowPayload(w)
+            + " | header "
+            + instShadowPayload(g)
+            + why,
+        )
+        return "differs (type)"
+      }
+      i = i + 1
+    }
+    if structure == "" && ws.length != gs.length {
+      structure = k
+        + (if ws.length > gs.length { ": only in the clone" } else { ": only in the header" })
+    }
+  }
+  for k in gk.keys {
+    if structure == "" && !wk.rows.has(k) {
+      structure = k + ": only in the header"
+    }
+  }
+  if structure != "" {
+    irShadowNote(pfx + " differs (structure)")
+    irShadowNote(pfx + " differs (structure) in " + name + ": " + structure)
+    return "differs (structure)"
+  }
+  if !strListSameMembers(instShadowVars(want), instShadowVars(got)) {
+    irShadowNote(pfx + " differs (structure)")
+    irShadowNote(pfx + " differs (structure) in " + name + ": variables")
+    return "differs (variables)"
+  }
+  const v = if hole { "I3 (hole binder)" } else if flow { "flow-instanced (unverified)" } else if untyped { "clone untyped" } else if repOnly { "rep-only" } else if wider { "template-wider (consistent)" } else { "same" }
+  irShadowNote(pfx + " " + v)
+  return v
+}
+
+// Whether the header's type `wide` holds the clone's `t` as a member (`N | null` beside `N`, D2754).
+function instShadowWider(wide: i32, t: i32): boolean {
+  return wide >= 0 && t >= 0 && !tySame(wide, t) && tyMemberWithin(t, wide)
+}
+
+function instShadowByKey(rows: string[]): InstShadowRows {
+  const out: InstShadowRows = { keys: [], rows: Map() }
+  for r in rows {
+    if r.length > 3 && r.slice(0, 3) == "at " {
+      const k = instShadowKey(r)
+      const xs = out.rows.get(k) ?? []
+      if xs.length == 0 { out.keys.push(k) }
+      xs.push(r)
+      out.rows.set(k, xs)
+    }
+  }
+  return out
+}
+
+// Row `r`'s `~`-separated parts: 0 the key, 1 the rep and type, 2 the type's id, 3 the node.
+function instShadowPart(r: string, at: i32): string {
+  let part = 0
+  let start = 0
+  let i = 0
+  while i + 3 <= r.length {
+    if r.slice(i, i + 3) == " ~ " {
+      if part == at { return r.slice(start, i) }
+      part = part + 1
+      start = i + 3
+      i = i + 3
+    } else {
+      i = i + 1
+    }
+  }
+  return if part == at { r.slice(start, r.length) } else { "" }
+}
+
+function instShadowKey(r: string): string { return instShadowPart(r, 0) }
+
+function instShadowPayload(r: string): string { return instShadowPart(r, 1) }
+
+// The rep a row's payload (`rep R ty T`) names.
+function instShadowRep(r: string): string {
+  const p = instShadowPayload(r)
+  let i = 0
+  while i + 4 <= p.length {
+    if p.slice(i, i + 4) == " ty " { return p.slice(0, i) }
+    i = i + 1
+  }
+  return p
+}
+
+// Part `at` of row `r` read as a number; -1 for none.
+function instShadowField(r: string, at: i32): i32 {
+  const t = instShadowPart(r, at)
+  return if t == "" || t.slice(0, 1) == "-" { -1 } else { parseI32(t) }
+}
+
+// The rows of `xs` left once each is matched against an equal row of `ys`, each used once.
+function instShadowUnmatched(xs: string[], ys: string[]): string[] {
+  const used: boolean[] = []
+  for y in ys { used.push(false) }
+  const out: string[] = []
+  for x in xs {
+    let hit = false
+    let j = 0
+    while !hit && j < ys.length {
+      if !used[j] && instShadowPayload(ys[j]) == instShadowPayload(x) {
+        used[j] = true
+        hit = true
+      }
+      j = j + 1
+    }
+    if !hit { out.push(x) }
+  }
+  return out
+}
+
+// The variable rows of a shadow, which name no node index.
+function instShadowVars(rows: string[]): string[] {
+  const vs: string[] = []
+  for r in rows {
+    if r.length > 2 && r.slice(0, 2) == "v " { vs.push(r) }
+  }
+  return vs
+}
+
+// A shadow's node rows grouped by their `at P kind K` key, in first-seen order.
+type InstShadowRows = { keys: string[], rows: {[string]: string[]} }
+
+// The rows INST B0 compares two builds of one instance by: one per IR node (its template source
+// node, rep and type), one per variable (rep and kind), then the body. A copy's node reads as the
+// template node it copies, so the two builds pair by source position and node kind.
+export function irShadowRows(f: IrFn): string[] {
+  const rows: string[] = []
+  let i = 0
+  while i < f.irNodes.length {
+    const at = if i < f.irNodeAt.length { irShadowPos(f.irNodeAt[i]) } else { -1 }
+    const rep = if i < f.irNodeRep.length { f.irNodeRep[i] } else { -1 }
+    const ty = if i < f.irNodeTy.length { f.irNodeTy[i] } else { -1 }
+    const src = if i < f.irNodeAt.length { irShadowSrc(f.irNodeAt[i]) } else { -1 }
+    // Keyed by source position and node kind, so one node more or fewer leaves the rest aligned;
+    // the type's id and the node ride after `~` for the classifier.
+    rows.push(
+      "at "
+        + i32ToStr(at)
+        + " kind "
+        + irAstKind(src)
+        + " ~ rep "
+        + repWhat(rep)
+        + " ty "
+        + (if ty >= 0 { tyToStr(ty) } else { "-" })
+        + " ~ "
+        + i32ToStr(ty)
+        + " ~ "
+        + i32ToStr(if i < f.irNodeAt.length { f.irNodeAt[i] } else { -1 }),
+    )
+    i = i + 1
+  }
+  for v in f.irVars { rows.push("v " + repWhat(v.vRep) + " " + v.vKind) }
+  let body = "body"
+  for x in f.irBody { body = body + " " + i32ToStr(x) }
+  rows.push(body)
+  return rows
+}
+
+// The source position of the template node `ix` copies, which a clone's node and a header's share
+// even where a copy records no `nodeSrc`; -1 for none.
+function irShadowPos(ix: i32): i32 {
+  const x = irShadowSrc(ix)
+  return if x >= 0 && x < P.nodes.length { nodePos(x) } else { -1 }
+}
+
+// The template node `ix` copies through `nodeSrc`, or `ix`.
+function irShadowSrc(ix: i32): i32 {
+  let x = ix
+  const seen: i32[] = []
+  while x >= 0 && !i32ListHas(seen, x) {
+    seen.push(x)
+    const s = nodeSrc[x] ?? -1
+    if s < 0 { return x }
+    x = s
+  }
+  return x
+}
+
+// Arms INST's shadow at bits `k` and installs its hooks.
+export function setInstShadow(k: i32) {
+  instShadowArm(k)
+  if gInstShadow != 0 {
+    instShadowSlotHook = instShadowSlot
+    instBytesHook = instBytesCompare
+    instShadowResetHook = instShadowReset
+    instPrebuiltHook = instPrebuilt
+  }
+  return 0
+}
+
+// Each slot's rows and built signature as its prebuild left them, and each hole header kept aside.
+let preShadowRows: {[i32]: string[]} = Map()
+let preSigs: {[i32]: i32[]} = Map()
+let headerKept: {[i32]: IrFn} = Map()
+
+// Empties the shadow's tables for a new program.
+function instShadowReset(): i32 {
+  preShadowRows = Map()
+  preSigs = Map()
+  headerKept = Map()
+  instHeaderCmp = Map()
+  instHeaderFrame = Map()
+  instHeaderFam = Map()
+  return 0
+}
+
+// Records the unit slot `fnPos` just built: its rows and its signature.
+function instPrebuilt(fnPos: i32): i32 {
+  preShadowRows[fnPos] = irShadowRows(irBFn())
+  preSigs[fnPos] = irUnitSig(irBFn())
+  return 0
+}
+
+// Whether two built signatures name the same reps, in order.
+function instSigSame(w: i32[], g: i32[]): boolean {
+  if w.length != g.length { return false }
+  let i = 0
+  while i < w.length {
+    if w[i] != g[i] { return false }
+    i = i + 1
+  }
+  return true
+}
