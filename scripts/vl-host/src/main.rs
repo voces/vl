@@ -2832,7 +2832,8 @@ fn module_cache_disabled() -> bool {
 
 /// `$VL_CACHE_TRACE=1`: one stderr line per user-module lookup — `hit`, `miss`,
 /// `rejected (<why>)` or `off` — for tests and for diagnosing a cache that is not
-/// paying off. Silent otherwise.
+/// paying off, and `vl: seed cache compile: <path>` when this process compiles the seed
+/// for its cache (`cached_module`). Silent otherwise.
 fn module_cache_trace(what: &str, path: Option<&std::path::Path>) {
     if std::env::var_os("VL_CACHE_TRACE").is_some_and(|v| !v.is_empty() && v != "0") {
         match path {
