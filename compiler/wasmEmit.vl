@@ -1200,6 +1200,7 @@ import {
   mvValStructIdxOf,
   mvValVariantOf,
   narrowedNulStructArm,
+  repStructRowOfTy,
   rlElemInnerSlot,
   rlElemVariantRow,
   rlSlotOfTyOrTwin,
@@ -18305,6 +18306,17 @@ export function emitStructEqApart(
   rowR: i32,
   depth: i32,
 ): i32 {
+  if (
+    rowL < 0
+    || rowL >= sFieldStart.length
+    || rowR < 0
+    || rowR >= sFieldStart.length
+    || rowR >= sFieldCount.length
+  ) {
+    return emitFail(
+      "emitProgram: record compare across rows with no struct row",
+    )
+  }
   const cnt = eqRowFieldCount(rowL)
   if cnt == 0 {
     fbI32Const(1)
@@ -18359,9 +18371,9 @@ function structEqApartField(
   if eqKindIsRecord(kl) && eqKindIsRecord(kr) {
     return structEqApartNested(lSlot, rSlot, rowL, fl, rowR, fr, depth)
   }
-  const wl = apartNumWidth(kl)
-  const wr = apartNumWidth(kr)
-  if wl > 0 && wr > 0 {
+  if apartIsNum(kl) && apartIsNum(kr) {
+    const wl = apartNumWidth(kl)
+    const wr = apartNumWidth(kr)
     const w = apartCommonWidth(wl, wr)
     fbLocalGet(lSlot)
     fbStructGet(eqRowHeapIdx(rowL), fl)
@@ -18395,6 +18407,12 @@ function structEqApartField(
   )
 }
 
+// The struct row expression `x` of a record compare across rows is stored at, its type's
+// non-null part's; -1 where it has none.
+export function structEqApartRowOf(x: i32, fnIx: i32): i32 {
+  return repStructRowOfTy(nonNullTy(exprValueTyAt(x, fnIx)))
+}
+
 // Whether `emitStructEqApart` compares rows `rowL` and `rowR`: one field set, and every field
 // pair numbers, booleans, strings, `null`s, or nested record rows it compares in turn.
 export function structEqApartTakes(rowL: i32, rowR: i32, depth: i32): boolean {
@@ -18417,7 +18435,7 @@ export function structEqApartTakes(rowL: i32, rowR: i32, depth: i32): boolean {
     if fr >= sFieldCount[rowR] { return false }
     const kl = eqRowFieldKind(rowL, fi)
     const kr = eqRowFieldKind(rowR, fr)
-    const num = apartNumWidth(kl) > 0 && apartNumWidth(kr) > 0
+    const num = apartIsNum(kl) && apartIsNum(kr)
     const same = kl == kr && (kl == "nulnone" || kl == "nulbool" || kl == "str")
     const rec = eqKindIsRecord(kl)
       && eqKindIsRecord(kr)
@@ -18488,7 +18506,14 @@ function apartNumWidth(k: VKind | null): i32 {
   if k == "i64" { return 2 }
   if k == "f32" { return 3 }
   if k == "f64" { return 4 }
-  return 0
+  return emitFail(
+    "emitProgram: record compare across rows widens a field that is not a number",
+  )
+}
+
+// True for the four number kinds `apartNumWidth` widens.
+function apartIsNum(k: VKind | null): boolean {
+  return k == "i32" || k == "i64" || k == "f32" || k == "f64"
 }
 
 // The width two numeric fields compare at: the same width, else `f64` beside a float or across

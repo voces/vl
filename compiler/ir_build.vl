@@ -1,6 +1,3 @@
-import { structEqApartTakes } from "./wasmEmit"
-import { nonNullTy as nonNullTyRq } from "./tyquery"
-import { repStructRowOfTy } from "./emit_shape_rows"
 import { irDce } from "./ir_dce"
 import { fnPosHeader, fnPosHeaderOn, gInstShadow } from "./inst_src"
 import { instHeaderCallSlot, instSlotAtSig } from "./inst_ty"
@@ -12071,7 +12068,7 @@ function structEqOpAt(
       seR: r,
       seAt: ix,
       seRow: row,
-      seRowR: -1,
+      seApart: false,
       seLIx: lIx,
       seRIx: rIx,
       seNul: nul,
@@ -18551,8 +18548,7 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
         (n.binOp == "==" || n.binOp == "!=")
         && eqRouteOf(n, ix, ibFnIx) == "recordRefused"
       ) {
-        const ap = structEqApartOp(b, n, ix, rep)
-        if ap.length > 0 { return ap[0] }
+        return structEqApartOp(b, n, ix, rep)
       }
       // Two lists stored apart compare by value across their storages (`xrepEmitPair`).
       if (
@@ -24495,34 +24491,27 @@ function optArmNever(ix: i32): boolean {
   return nodeTyAt(ix, ibFnIx) == TY_NEVER
 }
 
-// A `==`/`!=` over two records of one field set stored at two struct rows (`RStructEq` with
-// `seRowR`): each side built as a value, its row the one it reads at. `[]` where either side
-// has no row, the rows are one, or `structEqApartTakes` refuses the pair.
-function structEqApartOp(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd[] {
-  const rl = repStructRowOfTy(nonNullTyRq(exprValueTyAt(n.binLeft, ibFnIx)))
-  const rr = repStructRowOfTy(nonNullTyRq(exprValueTyAt(n.binRight, ibFnIx)))
-  if rl < 0 || rr < 0 || rl == rr { return [] }
-  if !structEqApartTakes(rl, rr, 0) { return [] }
-  if repPrim(rep) != "bool" { return [irBMiss("record compare result rep")] }
+// A `==`/`!=` over two records stored at two struct rows (`RStructEq` with `seApart`), each side
+// built as a value; the lowering reads each at its own row.
+function structEqApartOp(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
+  if repPrim(rep) != "bool" { return irBMiss("record compare result rep") }
   const l = irBExpr(b, n.binLeft)
-  if ibMiss != "" { return [l] }
+  if ibMiss != "" { return l }
   const r = irBExpr(b, n.binRight)
-  if ibMiss != "" { return [r] }
-  return [
-    irBLetTemp(
-      b,
-      {
-        seL: l,
-        seR: r,
-        seAt: ix,
-        seRow: rl,
-        seRowR: rr,
-        seLIx: [],
-        seRIx: [],
-        seNul: false,
-      },
-      ix,
-      rep,
-    ),
-  ]
+  if ibMiss != "" { return r }
+  return irBLetTemp(
+    b,
+    {
+      seL: l,
+      seR: r,
+      seAt: ix,
+      seRow: -1,
+      seLIx: [],
+      seRIx: [],
+      seNul: false,
+      seApart: true,
+    },
+    ix,
+    rep,
+  )
 }
