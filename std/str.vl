@@ -37,19 +37,91 @@ function findFrom(self: string, needle: string, from: i32): i32 {
   return -1
 }
 
-// Append every CODE POINT of `s` to `buf` — the one copy primitive here. It
-// iterates rather than indexes, because `buf` is drained by `fromCodePoints`
-// and `s[i]` is a byte: pushing bytes in would build mojibake.
-function pushStr(buf: i32[], s: string) {
-  for cp in s { buf.push(cp) }
+// The width of the character at byte `i` of `s[..end]` as `for cp` steps it, negated when that
+// step reads U+FFFD instead: a bad lead or a stray or missing continuation is one byte; an
+// overlong, surrogate or out-of-range form is its whole width.
+function cpStep(s: string, i: i32, end: i32): i32 {
+  const b = s[i]
+  if b < 0x80 { return 1 }
+  let n = 0
+  if b >= 0xC2 && b <= 0xDF { n = 2 }
+  else if b >= 0xE0 && b <= 0xEF { n = 3 }
+  else if b >= 0xF0 && b <= 0xF4 { n = 4 }
+  if n == 0 || i + n > end { return -1 }
+  let cp = b & (127 >> n)
+  let k = 1
+  while k < n {
+    const c = s[i + k]
+    if (c & 192) != 128 { return -1 }
+    cp = (cp << 6) | (c & 63)
+    k = k + 1
+  }
+  let lo = 128
+  if n == 3 { lo = 2048 }
+  if n == 4 { lo = 65536 }
+  if cp < lo || cp > 1114111 || cp >= 55296 && cp <= 57343 { return 0 - n }
+  return n
 }
 
-// Append `s[lo..hi)` to `buf`, clamping `lo` up to 0 and `hi` down to the end,
-// so a caller may pass an empty or inverted range.
-function pushRange(buf: i32[], s: string, lo: i32, hi: i32) {
-  let start = lo
-  if start < 0 { start = 0 }
-  pushStr(buf, s.slice(start, hi))
+// Append the character at byte `i` of `s[..end]` to `buf` as `for cp` reads it (U+FFFD for an
+// ill-formed one), answering the byte after it.
+function pushCpAt(buf: u8[], s: string, i: i32, end: i32): i32 {
+  const n = cpStep(s, i, end)
+  if n < 0 {
+    buf.push(0xEF)
+    buf.push(0xBF)
+    buf.push(0xBD)
+    return i - n
+  }
+  let k = 0
+  while k < n {
+    buf.push(s[i + k])
+    k = k + 1
+  }
+  return i + n
+}
+
+// Append `s[lo..hi)` to `buf` character by character as `for cp` reads it, clamping `lo` up to 0
+// and `hi` down to the end, so a caller may pass an empty or inverted range. The one copy
+// primitive here: a well-formed string's bytes are copied as they stand.
+function pushRange(buf: u8[], s: string, lo: i32, hi: i32) {
+  let i = if lo < 0 { 0 } else { lo }
+  const end = if hi > s.length { s.length } else { hi }
+  while i < end {
+    if s[i] < 0x80 {
+      buf.push(s[i])
+      i = i + 1
+    } else {
+      i = pushCpAt(buf, s, i, end)
+    }
+  }
+}
+
+// Append every character of `s` to `buf`.
+function pushStr(buf: u8[], s: string) { pushRange(buf, s, 0, s.length) }
+
+// Append code point `cp` to `buf` as UTF-8.
+function pushCp(buf: u8[], cp: i32) {
+  if cp < 0x80 {
+    buf.push(cp as! u8)
+  } else if cp < 0x800 {
+    buf.push((0xC0 | (cp >> 6)) as! u8)
+    buf.push((0x80 | (cp & 63)) as! u8)
+  } else if cp < 0x10000 {
+    buf.push((0xE0 | (cp >> 12)) as! u8)
+    buf.push((0x80 | ((cp >> 6) & 63)) as! u8)
+    buf.push((0x80 | (cp & 63)) as! u8)
+  } else {
+    buf.push((0xF0 | (cp >> 18)) as! u8)
+    buf.push((0x80 | ((cp >> 12) & 63)) as! u8)
+    buf.push((0x80 | ((cp >> 6) & 63)) as! u8)
+    buf.push((0x80 | (cp & 63)) as! u8)
+  }
+}
+
+// `buf` as a string.
+function bytesStr(buf: u8[]): string {
+  return __str_from_bytes__(buf, 0, buf.length)
 }
 
 // The six ASCII whitespace characters.
@@ -138,14 +210,14 @@ export function split(self: string, sep: string): string[] {
 export function join(self: string[], sep: string): string {
   if self.length == 0 { return "" }
   if self.length == 1 { return self[0] }
-  const buf: i32[] = []
+  const buf: u8[] = []
   let i = 0
   while i < self.length {
     if i > 0 { pushStr(buf, sep) }
     pushStr(buf, self[i])
     i = i + 1
   }
-  return fromCodePoints(buf)
+  return bytesStr(buf)
 }
 
 // ── replacing ────────────────────────────────────────────────────────────────
@@ -164,14 +236,15 @@ export function replace(self: string, from: string, to: string): string {
 // and a `to` containing `from` is not rescanned. An empty `from` matches at
 // every character boundary: `"abc".replaceAll("", "-")` is `"-a-b-c-"`.
 export function replaceAll(self: string, from: string, to: string): string {
-  const buf: i32[] = []
+  const buf: u8[] = []
   if from.length == 0 {
-    for cp in self {
+    let i = 0
+    while i < self.length {
       pushStr(buf, to)
-      buf.push(cp)
+      i = pushCpAt(buf, self, i, self.length)
     }
     pushStr(buf, to)
-    return fromCodePoints(buf)
+    return bytesStr(buf)
   }
   let at = findFrom(self, from, 0)
   if at < 0 { return self }
@@ -183,7 +256,7 @@ export function replaceAll(self: string, from: string, to: string): string {
     at = findFrom(self, from, start)
   }
   pushRange(buf, self, start, self.length)
-  return fromCodePoints(buf)
+  return bytesStr(buf)
 }
 
 // ── trimming ─────────────────────────────────────────────────────────────────
@@ -223,30 +296,42 @@ export function repeat(self: string, n: i32): string {
   if n <= 0 { return "" }
   if n == 1 { return self }
   if self.length == 0 { return "" }
-  const buf: i32[] = []
+  const buf: u8[] = []
   let i = 0
   while i < n {
     pushStr(buf, self)
     i = i + 1
   }
-  return fromCodePoints(buf)
+  return bytesStr(buf)
 }
 
 // Exactly `n` CODE POINTS of `pad`, tiled and truncated wherever the tiling
 // lands: `padFill(3, "ab")` is `"aba"`. `n <= 0` or an empty `pad` answers
 // `""`, which is what lets both padders leave their input alone.
 function padFill(n: i32, pad: string): string {
-  if n <= 0 { return "" }
-  const tile: i32[] = []
-  for cp in pad { tile.push(cp) }
-  if tile.length == 0 { return "" }
-  const buf: i32[] = []
+  if n <= 0 || pad.length == 0 { return "" }
+  // The pad's characters as they read, and where each one starts in that copy.
+  const tile: u8[] = []
+  const at: i32[] = []
+  let j = 0
+  while j < pad.length {
+    at.push(tile.length)
+    j = pushCpAt(tile, pad, j, pad.length)
+  }
+  at.push(tile.length)
+  const k = at.length - 1
+  const buf: u8[] = []
   let i = 0
   while i < n {
-    buf.push(tile[i % tile.length])
+    const c = i % k
+    let b = at[c]
+    while b < at[c + 1] {
+      buf.push(tile[b])
+      b = b + 1
+    }
     i = i + 1
   }
-  return fromCodePoints(buf)
+  return bytesStr(buf)
 }
 
 // `self` padded on the LEFT with `pad` until it is `len` CODE POINTS wide.
@@ -297,9 +382,9 @@ function mapCase(self: string, how: CaseMap): string {
     }
   }
   if !hit { return self }
-  const buf: i32[] = []
-  for cp in self { buf.push(caseOf(cp, how)) }
-  return fromCodePoints(buf)
+  const buf: u8[] = []
+  for cp in self { pushCp(buf, caseOf(cp, how)) }
+  return bytesStr(buf)
 }
 
 // `self` with every ASCII lower-case letter upper-cased. NOTHING else changes:
@@ -327,15 +412,22 @@ export function toUpperLatin1(self: string): string {
 // not the bytes, so a multi-byte code point stays whole; an empty string reverses
 // to itself.
 export function backwards(self: string): string {
-  const cps: i32[] = []
-  pushStr(cps, self)
-  const out: i32[] = []
-  let i = cps.length - 1
+  // Each character's start, then the characters copied out last to first.
+  const starts: i32[] = []
+  let j = 0
+  while j < self.length {
+    starts.push(j)
+    const n = cpStep(self, j, self.length)
+    j = if n < 0 { j - n } else { j + n }
+  }
+  starts.push(self.length)
+  const out: u8[] = []
+  let i = starts.length - 2
   while i >= 0 {
-    out.push(cps[i])
+    pushCpAt(out, self, starts[i], self.length)
     i = i - 1
   }
-  return fromCodePoints(out)
+  return bytesStr(out)
 }
 
 // ── code points ──────────────────────────────────────────────────────────────

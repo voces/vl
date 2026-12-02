@@ -1039,6 +1039,7 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   setOneShot: "input",
   setTestEmitRefusal: "input",
   setTestClaimRefusal: "input",
+  setTestFnrepFault: "input",
   // `$VL_TEST_COMPILER_TRAP` is keyed like every other `VL_*` variable (`keyed_env`), and a
   // trapped compile stores nothing; the planted-trap control below pins both.
   setTestCompilerTrap: "input",
