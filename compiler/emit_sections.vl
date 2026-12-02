@@ -137,6 +137,7 @@ import {
   elabKeyResultsSettle,
   elabLitSlotCallees,
   elabMintFacts,
+  elabNodeTy,
   elabReachRows,
   elabRoundFactsTake,
   elabRun,
@@ -842,6 +843,7 @@ import {
   classifyStateReset,
   cloRetValKind,
   cloRetValSlot,
+  ctnArmsAt,
   envSlotShift,
   fnHasEnvParam,
   fnRecordedRetTyFn,
@@ -8083,8 +8085,8 @@ function instShadowTables(n: i32) {
   return 0
 }
 
-// INST B3-2: builds slot `ci`, hole instance `fnIx` of a `closed` template (`instFamily`), from its
-// header: the header's IR and frame are the slot's and it is lowered in the header's context
+// INST B3-2: builds slot `ci`, hole instance `fnIx` of a `closed` or `fnfree` template
+// (`instFamily`; not `instWalksMapUnion`'s), from its header: the header's IR and frame are the slot's and it is lowered in the header's context
 // (`emitSlotCode`). A header that declines keeps nothing, and the slot builds its clone; the
 // fallback is a row under `$VL_IR_SHADOW`. Answers whether the header is the slot's.
 function instHeaderSwitch(fnIx: i32, ci: i32): boolean {
@@ -8095,7 +8097,10 @@ function instHeaderSwitch(fnIx: i32, ci: i32): boolean {
     return false
   }
   const key = elabKeyAt(fnIx)
-  if instFamily(t, key) != "closed" { return false }
+  const fam = instFamily(t, key)
+  if fam == "fnvalued" || fam == "fnfree" && instWalksMapUnion(t, key) {
+    return false
+  }
   const noTp: string[] = []
   const hdr = mkFunc(inst.fnName, noTp, t.fnParams, inst.fnRet, t.fnBody, t.pos)
   instTemplateNote(hdr, tpl)
@@ -8244,6 +8249,23 @@ function instFnFree(t: FuncDecl, key: i32): boolean {
     }
   }
   return true
+}
+
+// Whether template `t` walks with `for` a value its instance at `key` types as a union of maps, which
+// its header walks as one map (D18303); a guard until the header reads each arm's payload.
+function instWalksMapUnion(t: FuncDecl, key: i32): boolean {
+  const todo: i32[] = [t.fnBody]
+  while todo.length > 0 {
+    const ix = todo.pop() ?? -1
+    if ix >= 0 && ix < P.nodes.length {
+      const n = nodeAt(ix)
+      if n is ForIn && ctnArmsAt(elabNodeTy(n.fiIter, key)).length > 0 {
+        return true
+      }
+      for k in nodeChildren(ix) { todo.push(k) }
+    }
+  }
+  return false
 }
 
 // Whether template `t`'s body applies no member read, method call, iteration, `??`, null test,
