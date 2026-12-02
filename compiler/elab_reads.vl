@@ -2,6 +2,7 @@
 // `elabPrepare`, and mono's monoFlow* rewrite asks it before re-pointing a read (`elabReadNames`),
 // its walkers only gating which reads are asked. Also the chain walk that admits a callee read
 // (`mfrChainFns`) and the literal value-flow pass (`mfrLitsRun`).
+import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
 import {
   ArrayLit,
   AsExpr,
@@ -810,13 +811,13 @@ function mfrChainLit(
 // elaboration and before any emit rewrite: 0 unasked, 1 asking, 2 known (`mfrLitStart` into the
 // -1-terminated `mfrLitNodes`), 3 unknown. A `Map()` root's binding is `mfrLitMapDecl`.
 let mfrLitState: i32[] = []
-let mfrLitStart: i32[] = []
+let mfrLitStart: SparseTable = sparseNew(-1)
 let mfrLitNodes: i32[] = []
-let mfrLitMapDecl: i32[] = []
+let mfrLitMapDecl: SparseTable = sparseNew(-1)
 // 1 at a binding whose roots hold a function its own walk reached other than through a map read.
-let mfrLitDirectFn: i32[] = []
+let mfrLitDirectFn: SparseTable = sparseNew(0)
 // 1 at a binding whose roots hold a function its walk reached through a map read.
-let mfrLitStoredFn: i32[] = []
+let mfrLitStoredFn: SparseTable = sparseNew(0)
 // The walk's nesting inside map reads, and whether it pushed a function outside one or inside one.
 let mfrLitStoredDepth = 0
 let mfrLitDirect = false
@@ -845,11 +846,11 @@ export function mfrLitsRun() {
   cwIxBuild()
   const len = P.nodes.length
   mfrLitState = __array_new__(len, 0)
-  mfrLitStart = __array_new__(len, -1)
+  mfrLitStart = sparseNew(-1)
   mfrLitNodes = []
-  mfrLitMapDecl = __array_new__(len, -1)
-  mfrLitDirectFn = __array_new__(len, 0)
-  mfrLitStoredFn = __array_new__(len, 0)
+  mfrLitMapDecl = sparseNew(-1)
+  mfrLitDirectFn = sparseNew(0)
+  mfrLitStoredFn = sparseNew(0)
   let i = 0
   while i < len {
     const n = nodeAt(i)
@@ -879,11 +880,16 @@ export function mfrLitsExprOf(x: i32, out: i32[]): i32 {
 // The literal roots binding or function `d` can hold, onto `out`; false when they are unknown.
 function mfrLitsAt(d: i32, out: i32[]): boolean {
   if d < 0 || d >= mfrLitState.length || mfrLitState[d] != 2 { return false }
-  if mfrLitStoredDepth == 0 && mfrLitDirectFn[d] == 1 { mfrLitDirect = true }
-  if mfrLitStoredFn[d] == 1 || mfrLitStoredDepth > 0 && mfrLitDirectFn[d] == 1 {
+  if mfrLitStoredDepth == 0 && sparseGet(mfrLitDirectFn, d) == 1 {
+    mfrLitDirect = true
+  }
+  if (
+    sparseGet(mfrLitStoredFn, d) == 1
+    || mfrLitStoredDepth > 0 && sparseGet(mfrLitDirectFn, d) == 1
+  ) {
     mfrLitStored = true
   }
-  let k = mfrLitStart[d]
+  let k = sparseGet(mfrLitStart, d)
   while k >= 0 && k < mfrLitNodes.length && mfrLitNodes[k] >= 0 {
     out.push(mfrLitNodes[k])
     k = k + 1
@@ -924,8 +930,8 @@ function mfrLitsDecl(d: i32): boolean {
   mfrLitStored = false
   mfrLitStoredDepth = 0
   const ok = mfrLitsDeclVals(d, out)
-  if mfrLitDirect && d < mfrLitDirectFn.length { mfrLitDirectFn[d] = 1 }
-  if mfrLitStored && d < mfrLitStoredFn.length { mfrLitStoredFn[d] = 1 }
+  if mfrLitDirect && d < mfrLitState.length { sparseSet(mfrLitDirectFn, d, 1) }
+  if mfrLitStored && d < mfrLitState.length { sparseSet(mfrLitStoredFn, d, 1) }
   mfrLitDirect = was
   mfrLitStored = wasStored
   mfrLitStoredDepth = depth
@@ -933,7 +939,7 @@ function mfrLitsDecl(d: i32): boolean {
     mfrLitState[d] = 3
     return false
   }
-  mfrLitStart[d] = mfrLitNodes.length
+  sparseSet(mfrLitStart, d, mfrLitNodes.length)
   for x in out { mfrLitNodes.push(x) }
   mfrLitNodes.push(-1)
   mfrLitState[d] = 2
@@ -965,9 +971,9 @@ function mfrLitsDeclVals(d: i32, out: i32[]): boolean {
       if (
         dn.letKw == "const"
         && mfrLitIsMapNew(iv)
-        && iv < mfrLitMapDecl.length
+        && iv < mfrLitState.length
       ) {
-        mfrLitMapDecl[iv] = d
+        sparseSet(mfrLitMapDecl, iv, d)
         out.push(iv)
         return true
       }
@@ -1031,7 +1037,7 @@ function mfrLitPush(out: i32[], x: i32) {
     mfrLitStoredDepth == 0
     && !(xn is ArrayLit
       || xn is ObjLit
-      || x < mfrLitMapDecl.length && mfrLitMapDecl[x] >= 0)
+      || x < mfrLitState.length && sparseGet(mfrLitMapDecl, x) >= 0)
   ) {
     mfrLitDirect = true
   }
@@ -1039,7 +1045,7 @@ function mfrLitPush(out: i32[], x: i32) {
     mfrLitStoredDepth > 0
     && !(xn is ArrayLit
       || xn is ObjLit
-      || x < mfrLitMapDecl.length && mfrLitMapDecl[x] >= 0)
+      || x < mfrLitState.length && sparseGet(mfrLitMapDecl, x) >= 0)
   ) {
     mfrLitStored = true
   }
@@ -1172,7 +1178,7 @@ function mfrLitsMapRead(m: i32, out: i32[]): boolean {
 // Whether every root in `base` is a `Map()`.
 function mfrLitAllMaps(base: i32[]): boolean {
   for b in base {
-    if b < 0 || b >= mfrLitMapDecl.length || mfrLitMapDecl[b] < 0 {
+    if b < 0 || b >= mfrLitState.length || sparseGet(mfrLitMapDecl, b) < 0 {
       return false
     }
   }
@@ -1182,7 +1188,7 @@ function mfrLitAllMaps(base: i32[]): boolean {
 // The values each `Map()` root in `base` stores, resolved to their roots.
 function mfrLitsStored(base: i32[], out: i32[]): boolean {
   for b in base {
-    const ow = if b >= 0 && b < mfrLitMapDecl.length { mfrLitMapDecl[b] } else { -1 }
+    const ow = if b >= 0 && b < mfrLitState.length { sparseGet(mfrLitMapDecl, b) } else { -1 }
     if ow < 0 { return false }
     const sv: i32[] = []
     const ats: i32[] = []
@@ -1212,13 +1218,13 @@ export function mfrLitsMapStored(m: i32, out: i32[]): boolean {
 // Whether binding `d` may hold a function its walk reached other than through a map read; true
 // for a binding minted after the elaboration.
 export function mfrLitsDirectFn(d: i32): boolean {
-  return d < 0 || d >= mfrLitDirectFn.length || mfrLitDirectFn[d] == 1
+  return d < 0 || d >= mfrLitState.length || sparseGet(mfrLitDirectFn, d) == 1
 }
 
 // Whether binding `d`'s roots hold a function its walk reached through a map read, a value that
 // may be absent.
 export function mfrLitsMapReadFn(d: i32): boolean {
-  return d >= 0 && d < mfrLitStoredFn.length && mfrLitStoredFn[d] == 1
+  return d >= 0 && d < mfrLitState.length && sparseGet(mfrLitStoredFn, d) == 1
 }
 
 // The function the checker resolved member or operator call `ix` to (`elabCallDeclOf`); -1 when
