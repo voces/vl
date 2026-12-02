@@ -122,7 +122,6 @@ import {
 } from "./check_asg_rows"
 import { collBindPopTo, lpOn } from "./check_bind_rows"
 import {
-  crAskUsePath,
   crAskUseShape,
   crBodyTests,
   crCallDesc,
@@ -213,11 +212,7 @@ import {
   crStmtHolding,
 } from "./check_cr_walk"
 import { inferQuiet, quietEnterFlat, quietLeaveFlat } from "./check_cursor"
-import {
-  cellRemovingMethod,
-  pathHitsAny,
-  unboundDefaultTy,
-} from "./check_decl_scan"
+import { cellRemovingMethod, unboundDefaultTy } from "./check_decl_scan"
 import { daIsUnassignedSid, daLive, daMarkAssignedSid } from "./check_definite"
 import {
   TY_ARG_READ_HINT,
@@ -303,7 +298,6 @@ import {
   onInferStack,
 } from "./check_infer_rows"
 import {
-  ALIAS_RULE_BROAD,
   DiscrimMode,
   NAR_UNKNOWN,
   aliasWriteRecvIx,
@@ -680,8 +674,6 @@ import {
   crCalleeUnresolved,
   declWriteShapes,
   fnBoundNames,
-  fnWriteEffects,
-  fnWriteFreePaths,
   peelParenIx,
   placeRootOf,
   wePartTextOf,
@@ -2219,9 +2211,7 @@ function callInvalidatesReal(cn: Call, callIx: i32, p: i32) {
   if declIx == -2 && pushKeepsElemOnly(cn, p) { return false }
   // An intrinsic writes only through its own effect on a receiver that may alias the path, and
   // through the function values it is handed and may run.
-  if declIx == -2 && !ALIAS_RULE_BROAD {
-    return shapesHitKey(callWriteShapes(cn, callIx), p)
-  }
+  if declIx == -2 { return shapesHitKey(callWriteShapes(cn, callIx), p) }
   // An opaque callee invalidates every live narrowing, not only the ones rooted at its arguments:
   // a closure that captured the object takes no argument, so an argument-keyed fallback would
   // fail open on exactly the construct that has no statically known body. A binding whose every
@@ -2244,37 +2234,7 @@ function callInvalidatesReal(cn: Call, callIx: i32, p: i32) {
 // Whether the declaration at `declIx`, handed the argument places `args` in parameter order,
 // may write the place `p`: through a free variable, or through an argument.
 function declWritesPath(declIx: i32, args: i32[], p: i32): boolean {
-  const key = placeText(p)
-  // The write shapes see every write the name-keyed legs below do — through an argument, a free
-  // variable, an alias — and each function value the callee runs is charged at its argument.
-  if !ALIAS_RULE_BROAD {
-    const sh = declWriteShapes(declIx, args)
-    return shapesHitKey(sh, p)
-  }
-  // Writes through a free variable, which likewise need no argument.
-  crAskUsePath(key)
-  const free = fnWriteFreePaths(declIx)
-  if pathHitsAny(key, free) { return true }
-  let i = 0
-  while i < args.length {
-    const ak = placeKeyOf(args[i])
-    if ak != "" {
-      // An index cell of an argument dies to any call that receives the array, with no effect
-      // refinement — the deliberately blunt half of this rule. The summaries are field sub-paths
-      // and an index write records nothing in one, so consulting them here would read "writes
-      // nothing" for the callee that nulls the cell (inventory-2 D452).
-      if keyHasPrefix(key, ak + "[") { return true }
-      const pfx = ak + "."
-      if keyHasPrefix(key, pfx) {
-        if ALIAS_RULE_BROAD { return true }
-        const sum = fnWriteEffects(declIx, i)
-        const rest = key.slice(pfx.length, key.length)
-        if pathHitsAny(rest, sum) { return true }
-      }
-    }
-    i = i + 1
-  }
-  return false
+  return shapesHitKey(declWriteShapes(declIx, args), p)
 }
 
 // The diagnostic for a write the re-execution barrier refuses. It names the loop rather

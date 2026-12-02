@@ -1,5 +1,5 @@
-// UNDER `-O`, A UNION PARAMETER HANDED ONE KNOWN MEMBER IS INSTANCED AT IT, and every program prints
-// what its plain build prints.
+// A UNION PARAMETER HANDED ONE KNOWN MEMBER IS INSTANCED AT IT in every build, and every program
+// prints at `-O` and `-O3` what its plain build prints.
 //
 // `tests/fixtures/opt-union-inst/` holds the pins: a parameter written, captured, recursed through,
 // stored back into a union list, called from mixed callers, with code dead only in the copy, and
