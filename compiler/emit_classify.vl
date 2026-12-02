@@ -1,5 +1,5 @@
 import { instHeaderCalleeSlot } from "./inst_ty"
-import { sparseGet, sparseSet } from "./sparse_table"
+import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
 import { cloLiftCapN, cloLiftWrName, cloLiftWriteSlot } from "./ir_lift"
 import { tyHasNullMember } from "./tyquery"
 import { tyEqSealed, tySameSealed } from "./emit_ty_seal"
@@ -2868,7 +2868,7 @@ export function letBindRepSlot(letIx: i32, fnIx: i32): i32 {
 // One row per (binding, instance) asked about: whether its rep claims the cell, that rep, and
 // its row slot. `bcHead[letIx]` is the binding's first row and `bcNext` the next instance's. A
 // row is current while it holds the `globalCellKind` walk generation.
-let bcHead: i32[] = []
+let bcHead: SparseTable = sparseNew(-1)
 let bcNext: i32[] = []
 let bcStamp: i32[] = []
 let bcFn: i32[] = []
@@ -2882,7 +2882,7 @@ let bcGenSeen = 0
 
 // Empties the column; `classifyStateReset` runs it at compile start, with `bcDepth`.
 function bindCellReset() {
-  bcHead = []
+  bcHead = sparseNew(-1)
   bcNext = []
   bcStamp = []
   bcFn = []
@@ -2913,10 +2913,9 @@ function bindCellFill(letIx: i32, fnIx: i32): i32 {
   // The walk may have reset the column, so the row is looked up again.
   let r = bindCellRow(letIx, fnIx)
   if r < 0 {
-    while bcHead.length <= letIx { bcHead.push(-1) }
     r = bcStamp.length
-    bcNext.push(bcHead[letIx])
-    bcHead[letIx] = r
+    bcNext.push(sparseGet(bcHead, letIx))
+    sparseSet(bcHead, letIx, r)
     bcStamp.push(0)
     bcFn.push(-2)
     bcClaims.push(false)
@@ -2938,8 +2937,7 @@ function bindCellFill(letIx: i32, fnIx: i32): i32 {
 
 // Binding `letIx`'s column row for instance `fnIx`, current or not; -1 when it has none.
 function bindCellRow(letIx: i32, fnIx: i32): i32 {
-  if letIx >= bcHead.length { return -1 }
-  let r = bcHead[letIx]
+  let r = sparseGet(bcHead, letIx)
   while r >= 0 && bcFn[r] != fnIx { r = bcNext[r] }
   return r
 }
@@ -7234,17 +7232,11 @@ export function globalCellKind(letIx: i32): VKind {
   if gckDepth == 0 {
     if gckStale() { gckDrop() }
   }
-  if letIx < gckHave.length {
-    if gckHave[letIx] == gckGen { return gckVal[letIx] }
-  }
+  if sparseGet(gckHave, letIx) == gckGen { return gckVal[letIx] ?? "i32" }
   gckDepth = gckDepth + 1
   const k: VKind = if nodeAt(letIx) is LetDecl { letCellKind(letIx, -1) } else { "i32" }
   gckDepth = gckDepth - 1
-  while gckHave.length <= letIx {
-    gckHave.push(0)
-    gckVal.push("i32")
-  }
-  gckHave[letIx] = gckGen
+  sparseSet(gckHave, letIx, gckGen)
   gckVal[letIx] = k
   // A rung that re-parses a spelling MINTS rows, so a walk can move its own generation. Drop
   // the columns at the top when it did: nothing computed under the old one may persist.
