@@ -14164,3 +14164,17 @@ record map, whose clone is cheaper than the list copy it replaces.
 
 **Ruled by** the coordinator on lane COV-CALL's D18110 re-grade, choosing the clone (s1) over the
 slot-rep typing and a converter. The owner may overrule.
+
+## A `null`'s built type is `null`; its rep is the destination's null (coordinator ruling, 2026-12-01) — BUILT B1
+
+**The rule.** BUILT makes the type a value is built at the node's type (soundness review §4.3). A
+`null` literal, or any expression of the `null` unit type, is the exception: its type stays `null`,
+and the destination it is delivered to decides only its rep, which is that destination's null. B1
+keeps this as a rep fact and does not write the destination's type as a null's node type.
+
+**Why.** B1 folded the null stamps (`stampNullAt`, the null-value arm of the delivery adopter) into
+the node type and measured it: lowering stops seeing a null (`cannot yet lower … (expression null)`,
+`(box nulNiche)`), because the type is what tells it the value is one. A null's type and its rep
+differ by design, not by a missing decision.
+
+**Ruled by** the coordinator on lane I8-PREP's B1 measurement. The owner may overrule.

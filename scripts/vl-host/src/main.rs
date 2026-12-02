@@ -4710,6 +4710,14 @@ fn compile_vl_instance(
             set.call(&mut store, k.parse().unwrap_or(0))?;
         }
     }
+    // `$VL_TEST_FNREP_FAULT=1|2|3`: FNREP R2a's override on (1), dropping (2) or misdirecting (3)
+    // each flipped dispatch's first arm (tests only), the verifier's control. A seed without the
+    // export ignores it.
+    if let Ok(k) = std::env::var("VL_TEST_FNREP_FAULT") {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setTestFnrepFault") {
+            set.call(&mut store, k.parse().unwrap_or(0))?;
+        }
+    }
     // `$VL_IR_GRAPH=1`: each claimed function banks its IR def-use as shadow rows, which
     // `$VL_IR_SHADOW` prints (the analyses' test instrument). A seed without the export ignores it.
     if std::env::var("VL_IR_GRAPH").is_ok_and(|v| v == "1") {
