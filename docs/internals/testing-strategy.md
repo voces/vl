@@ -442,20 +442,32 @@ A new check is held to §1 from the day it lands: say which breakage it catches 
 
 ## 6 · Matrix templates
 
-Every capability-matrix template (`scripts/capability-probes/matrix/*.matrix.vl`) is graded in CI,
-wherever the sweep runs: the `sweep` label, the merge queue, nightly. Coordinator ruling,
-2026-12-01. A template is written once to grade one capability across every delivery position, so a
-template no gate runs catches nothing. The map and set cells in D18260–D18262 were clause-1 cells
-of templates that no gate ran.
+Every capability-matrix template (`scripts/capability-probes/matrix/*.matrix.vl`) is graded in CI:
+all of them nightly on master and on a `workflow_dispatch` of the sweep, and on a pull request the
+ones it touches plus a rotating eighth. A template is written once to grade one capability across
+every delivery position, so a template no gate runs catches nothing. The map and set cells in
+D18260–D18262 were clause-1 cells of templates that no gate ran.
+
+Coordinator ruling, 2026-12-02, owner-approved, reversing the ruling of 2026-12-01 that graded every
+template on every swept PR: GitHub job concurrency, not runner CPU, is the scarce resource. The eight
+shards were about 36 of a compiler PR's 126 runner-minutes, and PRs queued behind each other. A
+cell a PR breaks outside its touched templates and its eighth reds the next nightly run instead,
+which names the PR by its merge range.
 
 **Design.**
-* `matrix` in `sweep.yml` runs `scripts/capability-matrix-shard.vl` in eight shards on the head
-  seed. Templates are split by a stable hash of their path, and each shard grades four at a time.
-  Runner CPU is not the scarce resource; the shared 4-core box is, so no shard runs there.
+* `matrix` in `sweep.yml` runs `scripts/capability-matrix-shard.vl` on the head seed. Templates are
+  split into eight shards by a stable hash of their path, and each shard grades four at a time. No
+  shard runs on the shared 4-core box.
+* **Nightly** (`schedule`) **and on a dispatch:** all eight shards on master's head, and nothing
+  else of the sweep.
+* **On a pull request:** one shard, `(UTC day of year mod 8) + 1`, with `--also` naming every
+  template whose `.matrix.vl` or holdout directory the PR changes. A PR that changes the grader
+  (`capability-matrix.vl`, `capability-matrix-shard.vl`, `lib/probe-grade.vl`) runs all eight.
 * A full grade costs about 2.6 CPU-s a template. With 1,833 templates that is about 4,750 CPU-s,
   about 600 CPU-s a shard.
-* `matrix-gate` passes only when all eight shards reported a summary, their template counts sum to
-  the head's template count, and no shard failed. It feeds `sweep-gate`.
+* `matrix-gate` passes only when every shard `plan` named reported a summary, graded every template
+  it was assigned, and did not fail. With all eight, their template counts must sum to the head's
+  template count. It feeds `sweep-gate`.
 
 **The holdouts.** A red cell is a graded cell that is neither RUNS nor OWED. Every red cell must be
 held in `scripts/capability-probes/matrix-holdouts/<template>/<position>.<face>`, one file per cell,
@@ -472,7 +484,6 @@ file the rows before its holdouts commit, one row per mechanism, found by ablati
 cell (coordinator ruling, 2026-12-01). A refusal the design owes is not a holdout: it takes an
 `// owed:` mark in its template, and only when the refusal names a contract (check-reject audit).
 
-Before the directory exists, a shard reports and passes. The first holdouts come from one
-`workflow_dispatch` of the sweep on master: every shard uploads its red cells as
-`matrix-holdouts-<shard>`, and those files are committed as they are. No one seeds them on the
-shared box, where a full grade costs about 80 CPU-min alone.
+Before the directory exists, a shard reports and passes. Every shard uploads its red cells as
+`matrix-holdouts-<shard>`, so a nightly or dispatched run's artifacts reseed the directory as they
+are. No one seeds them on the shared box, where a full grade costs about 80 CPU-min alone.

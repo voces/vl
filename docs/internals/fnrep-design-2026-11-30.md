@@ -460,6 +460,35 @@ nothing. It flips one **place kind** per PR, in the review's order: reader, then
 one-layout attempt of 2026-11-29 (22 cases and 230 classes lost by changing a producer before its
 readers) is not repeated.
 
+**Decide, then rebuild** (coordinator's amendment, 2026-12-01). At R2 the builder does not emit
+an abstract `RFn`; that moves to R4, when the type stops carrying storage. `ir_fnrep` runs once
+over the first prebuild and writes a per-place rep override for each class that flips. The units
+on either end of an edge into a flipped class (its places' units, and the callers of a unit whose
+parameter or result is in it) are built again reading the override first. An unflipped class is
+never rebuilt, so it is byte-identical by construction, and a wrong flip reverts by deleting the
+override table. The overrides are frozen: a class a rebuilt unit shows that the first pass did
+not see keeps today's storage and is counted, never fed back. After the rebuild, every call
+site's expected type must equal its callee's; a mismatch is an internal compiler error.
+
+**R2a's seed debt** (coordinator ruling, 2026-12-01). R2a lands its override behind a switch that
+is off by default (ruling (c)), adding +42,363 seed bytes that do nothing until the flip. The debt
+is repaid by the flip and R3, one deliverable in the lane: one PR, or the flip then R3 with nothing
+between. What each deletion frees, as wasm-dis's call graph of the named seed reads it (the set's
+functions plus every function only they reach; a lower bound, since callers that stay also shrink):
+
+| removed | functions | body bytes | net of R2a's +42,363 |
+| --- | --- | --- | --- |
+| §2.7's R2a list | 61 | 23,772 | +18.6 KB |
+| R2a–R2d, every hold at 0 | 225 | 83,971 | −41.6 KB |
+| R3 alone (`fnTagRedecide`, the 17 `elabMint*`, the 15 `mint*Note`) | 230 | 111,459 | — |
+| R2a + R3 | 268 | 121,383 | −79.0 KB |
+| R2a–R2d + R3 (the target) | 432 | 181,582 | −139.2 KB |
+
+R3 deletes the late decision only once no class it decides is held. Matching the 300 late-decided
+sets of `scripts/late-tags-baseline.txt` to classes by member set: 4 held-keyed and 4
+held-by-instance (INST), and 41 unheld classes with places of a later step (R2d 19, R2b 15, R2c 7);
+240 sets match no single class and are unattributed.
+
 **Bundle is lowered at every step.** A step that flips a place kind lowers `$closure_k` and the
 Tag dispatch at k ≥ 2 for that kind in the same PR. No step ever lowers a `sig2` class at a
 one-signature closure: under P3's all-closure variant, one-signature closures standing in for tags
@@ -490,10 +519,10 @@ is the expected shape, not the contract.
 
 | step | flips | acceptance set | retires when its last class flips |
 | --- | --- | --- | --- |
-| **R2a parameters** | call-boundary places: parameters, results, and local bindings that are not captured | P3's `sig2` tests whose classes are call-boundary only; gen_fnval holder ∈ {param, copy, local} with write ∉ {closure, nested, twoclos}, delivery ∈ {call, bind, ret, handed}; D17933, D17941, D18011, D18039 re-graded | the parameter bundle facts (`elabCallBundleSigs`, `monoBundlePin`, `bundleSigsOfParam`, `emitBundleCall`), mono's callback bake for a non-Direct class |
-| **R2b fields** | record field rows, including a union box's function arm | P3's field rows; holder = field, delivery ∈ {field, fields2, nested}; `distilled/named/` d3204 | the field arms of `recFreshConvert*`, `elabSlotRecordNote`, the returned-record member pick |
-| **R2c elements** | list element and map value rows | P3's element and map rows; holder = elem, delivery ∈ {index, forin, map}; d17997's set | `elabMakerSlotSigs`, the bundle-map union (D17106, D17573), the element arms of `recFreshConvert*` |
-| **R2d cells** | capture cells and module globals | P3's capture rows; holder = modlet, and any holder with write ∈ {closure, nested, twoclos}; D18030, D18034–D18036, D18041 | `monoCell*` storage arms, `elabResScanSlots`, the `fva*` adapters, the remaining `RTagClo`/`RCloTag` arms |
+| **R2a parameters** | call-boundary places: parameters, results, and local bindings that are not captured | P3's `sig2` tests whose classes are call-boundary only; gen_fnval holder ∈ {param, copy, local} with write ∉ {closure, nested, twoclos}, delivery ∈ {call, bind, ret, handed}; D18041 runs; D18011 keeps running (measured; D17941 is R2b, D18039 R2b, D18009 R2c, D18034 R2d, by their refused units' places; D17933 fails in mono, before the shadow) | the parameter bundle facts (`elabCallBundleSigs`, `monoBundlePin`, `bundleSigsOfParam`, `emitBundleCall`), mono's callback bake for a non-Direct class |
+| **R2b fields** | record field rows, including a union box's function arm | P3's field rows; holder = field, delivery ∈ {field, fields2, nested}; `distilled/named/` d3204; D17941, D18039 | the field arms of `recFreshConvert*`, `elabSlotRecordNote`, the returned-record member pick |
+| **R2c elements** | list element and map value rows | P3's element and map rows; holder = elem, delivery ∈ {index, forin, map}; d17997's set; D18009 | `elabMakerSlotSigs`, the bundle-map union (D17106, D17573), the element arms of `recFreshConvert*` |
+| **R2d cells** | capture cells and module globals | P3's capture rows; holder = modlet, and any holder with write ∈ {closure, nested, twoclos}; D18030, D18034–D18036 | `monoCell*` storage arms, `elabResScanSlots`, the `fva*` adapters, the remaining `RTagClo`/`RCloTag` arms |
 
 **R2's sets and INST, by program.** Joined with INST-P4's substitution census (branch
 `inst-p4-census-data`, master `296145af`). Its group **A3** (a function-typed reference no
