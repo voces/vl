@@ -11916,8 +11916,8 @@ let mfrLetDepth = 0
 // The parent `monoFlowReads`' walk recorded for node `x`, or -1.
 function mfrParentOf(x: i32): i32 { return sidArrGet(mfrParent, x) }
 
-// Rewrites, in the program `stmts` and the bodies in `fnStmts`, every such read; -1 never.
-function monoFlowReads(stmts: i32[]): i32 {
+// Rewrites, in the program `stmts` and the bodies `fns`, every such read; -1 never.
+function monoFlowReads(stmts: i32[], fns: i32[]): i32 {
   mfrParent = []
   mfrParent = __array_new__(P.nodes.length, -1)
   mfrUses = Map()
@@ -11947,7 +11947,7 @@ function monoFlowReads(stmts: i32[]): i32 {
   const seen: boolean[] = __array_new__(P.nodes.length, false)
   const roots: i32[] = []
   for s in stmts { roots.push(s) }
-  for f in fnStmts { roots.push(f) }
+  for f in fns { roots.push(f) }
   for root in roots {
     const stack: i32[] = [root]
     while stack.length > 0 {
@@ -15109,8 +15109,12 @@ function monoReadsBinding(v: i32, nm: string, fx: i32, decl: i32): boolean {
   return on.identName == nm && monoReadIsBinding(o, fx, decl)
 }
 
+// The program's statements `monomorphize` reads at module scope: every one, less a function
+// statement holding no body the walk reaches.
+let monoReachStmts: i32[] = []
+
 // Every node of frame `fx`'s body, nested function bodies included, or of the program's
-// statements when `fx` is -1.
+// statements when `fx` is -1, less those holding no body the walk reaches (`monoReachStmts`).
 function monoFrameNodes(fx: i32): i32[] {
   const out: i32[] = []
   const stack: i32[] = []
@@ -15119,7 +15123,7 @@ function monoFrameNodes(fx: i32): i32[] {
     if b < 0 { return out }
     stack.push(b)
   } else {
-    for st in monoProgStmts { stack.push(st) }
+    for st in monoReachStmts { stack.push(st) }
   }
   while stack.length > 0 {
     const ix = stack.pop() ?? -1
@@ -17339,13 +17343,13 @@ function monoMethodStoredArgs(
 // every destination drops it, holds it where no function is read back, or hands it to such a
 // place is inert (D6881, D7000, D7002).
 
-// Notes inert each name of a generic function in the program `stmts` and the bodies in
-// `fnStmts` whose value reaches nothing that calls or observes it (`vrInert`).
-function monoInertReach(stmts: i32[]) {
-  vrResetFor("mono", stmts, true, false)
+// Notes inert each name of a generic function in the program `stmts` and the bodies `fns`
+// whose value reaches nothing that calls or observes it (`vrInert`).
+function monoInertReach(stmts: i32[], fns: i32[]) {
+  vrResetFor("mono", monoProgStmts, true, false)
   const roots: i32[] = []
   for s in stmts { roots.push(s) }
-  for f in fnStmts { roots.push(f) }
+  for f in fns { roots.push(f) }
   monoReachIndex(roots)
 }
 
@@ -27259,6 +27263,7 @@ export function monomorphize(stmts: i32[]) {
   monoGradualRetPinned = false
   monoActiveDepth = []
   monoProgStmts = stmts
+  monoReachStmts = stmts
   monoRegisterElabJoinRows()
   monoProgHeldStamp = 0 - 1
   monoProgTopDeep = false
@@ -27338,16 +27343,14 @@ export function monomorphize(stmts: i32[]) {
   if !any && monoHasConcreteHOFParam() { any = true }
   if !any { return 0 }
   if monoShadowRename(fnStmts.length) < 0 { return -1 }
-  monoFlowReads(stmts)
-  monoWrittenLetGenSnap()
-  monoInertReach(stmts)
-  if monoSlotRecordsApply() < 0 { return -1 }
   // When every generic is a lambda, the walk's only work is in a body holding a call of a
   // concrete higher-order function, a generic lambda, a name bound to one, a tagged arm, or a
   // value that can hold a function or is open (how a lambda's value arrives), so only such a
-  // body is walked (D16553).
+  // body is walked (D16553), and the passes before the walk read only the statements holding one.
   let reachAll = !lamOnly
   const hofReach: {[i32]: boolean} = Map()
+  // The module-scope function statements holding a reached body.
+  const topReach: {[i32]: boolean} = Map()
   if lamOnly {
     // The names that can hold a generic lambda: each lifted lambda's own, and every `let` whose
     // initializer is a generic lambda or one of these names, to a fixed point.
@@ -27384,42 +27387,80 @@ export function monomorphize(stmts: i32[]) {
     }
     // A callee's own read is the call's, and a declaration's type its signature, not a value
     // the body holds.
-    const callee: {[i32]: boolean} = Map()
+    const callee: boolean[] = __array_new__(P.nodes.length, false)
     let ci = 0
     while ci < P.nodes.length {
       const cc = nodeAt(ci)
-      if cc is Call && cc.callFn >= 0 { callee[cc.callFn] = true }
+      if cc is Call && cc.callFn >= 0 && cc.callFn < callee.length {
+        callee[cc.callFn] = true
+      }
       ci = ci + 1
     }
-    // Per type: whether a value of it can be or hold a function, or is open.
-    const fnTy: {[i32]: boolean} = Map()
+    // Per type: 2 when a value of it can be or hold a function, or is open; 1 when not.
+    const fnTy: i32[] = __array_new__(T.tys.length, 0)
+    // Per module-scope function statement: 2 when it holds no lifted function, so it is the frame
+    // of every node under it; 1 when it holds one.
+    const flatTop: {[i32]: i32} = Map()
     let ni = 0
     while ni < P.nodes.length {
       const cn = nodeAt(ni)
-      const nt = if callee.has(ni) || cn is FuncDecl { -1 } else { nodeTyIxOf(ni) }
-      if nt >= 0 && nt < T.tys.length && !fnTy.has(nt) {
-        fnTy[nt] = tyMayHoldFn(nt) || tyHasTyVar(nt) || tyHoldsHole(nt)
+      const nt = if callee[ni] || cn is FuncDecl { -1 } else { nodeTyIxOf(ni) }
+      let holdsFn = false
+      if nt >= 0 && nt < fnTy.length {
+        if fnTy[nt] == 0 {
+          fnTy[nt] = if tyMayHoldFn(nt) || tyHasTyVar(nt) || tyHoldsHole(nt) { 2 } else { 1 }
+        }
+        holdsFn = fnTy[nt] == 2
       }
       const cd = if cn is Call && cn.callFn >= 0 { identFnDeclOf(cn.callFn) } else { -1 }
       const cfe = if cd >= 0 { fnStmtsPosOf(cd) } else { -1 }
       if (
-        cfe >= 0 && cfe < monoGen.length && feHasClosureParam(cfe)
+        holdsFn
+        || cfe >= 0 && cfe < monoGen.length && feHasClosureParam(cfe)
         || cn is FuncDecl && monoIsGenericDecl(ni)
         || cn is Ident && (lamNames[cn.identName] ?? false)
         || fnTagValueArms(ni).length > 0
         || cn is Call && fnTagCallArms(ni).length > 0
-        || (fnTy[nt] ?? false)
       ) {
         // A lambda a module-scope `const` holds is under no module-scope function statement; a
         // node minted since the write index has no parent there, so every body is walked.
-        const fr = monoTopFrameOf(ni)
-        if fr >= 0 { hofReach[fr] = true }
-        else if ni < cwIxCoveredLen() { hofReach[recEnclosingFn(ni)] = true }
-        else { reachAll = true }
+        const tp = monoProgTopOf(ni)
+        if tp >= 0 && !flatTop.has(tp) {
+          flatTop[tp] = if monoLiftedDescendants(fnStmtsPosOf(tp)).length == 0 { 2 } else { 1 }
+        }
+        if tp >= 0 && flatTop[tp] == 2 {
+          topReach[tp] = true
+          hofReach[tp] = true
+        } else {
+          const fr = monoTopFrameOf(ni)
+          if tp >= 0 { topReach[tp] = true }
+          else if tp < -1 { reachAll = true }
+          if fr >= 0 { hofReach[fr] = true }
+          else if ni < cwIxCoveredLen() { hofReach[recEnclosingFn(ni)] = true }
+          else { reachAll = true }
+        }
       }
       ni = ni + 1
     }
   }
+  // The statements and lifted functions the passes before the walk read: a module-scope function
+  // statement holding no reached body is left out, with the functions it holds.
+  const reachStmts: i32[] = []
+  monoReachStmts = reachStmts
+  for st in stmts {
+    if reachAll || !(nodeAt(st) is FuncDecl) || (topReach[st] ?? false) {
+      reachStmts.push(st)
+    }
+  }
+  const reachFns: i32[] = []
+  for rf in fnStmts {
+    const rt = monoProgTopOf(rf)
+    if reachAll || rt < 0 || (topReach[rt] ?? false) { reachFns.push(rf) }
+  }
+  monoFlowReads(reachStmts, reachFns)
+  monoWrittenLetGenSnap()
+  monoInertReach(reachStmts, reachFns)
+  if monoSlotRecordsApply() < 0 { return -1 }
   // The declarations before the walk: a clone that keeps holes pads `monoGen` past the instances
   // the walk appends, which are walked on creation and must not be walked again (D15601).
   const nPre = monoGen.length
