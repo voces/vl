@@ -1,0 +1,101 @@
+// value-call — a function value that holds one of TWO functions, called in a hot loop from each
+// place a value can sit:
+//
+//   phase 1  a parameter: one loop function, called once per member
+//   phase 1b the same through a parameter whose two un-annotated members make a tagged set
+//   phase 2  a record field: the same, the value read off `h.f`
+//   phase 3  a list element: the two members in a list, indexed by the loop
+//   phase 4  sig2: one value, chosen per round from two un-annotated members, called at an
+//            `i32` and at an `f64` in the same loop
+//
+// Each phase folds a serial accumulator `acc = (acc + f(i)) & 1048575`, so no runtime can
+// vectorise it away and no value passes 2^20. Phase 4's float sum is exact (halves).
+
+type H = { f: (i32) => i32 }
+
+function inc(x: i32) { return (x + 1) & 15 }
+function dbl(x: i32) { return (x * 2) & 15 }
+
+function incH(x) { return (x + 1) & 15 }
+function dblH(x) { return (x * 2) & 15 }
+
+function twice(x) { return x + x }
+function thrice(x) { return x + x + x }
+
+function viaParam(f: (i32) => i32, n: i32) {
+  let acc = 0
+  let i = 0
+  while i < n {
+    acc = (acc + f(i)) & 1048575
+    i = i + 1
+  }
+  return acc
+}
+
+function viaTagged(f, n: i32) {
+  let acc = 0
+  let i = 0
+  while i < n {
+    acc = (acc + f(i)) & 1048575
+    i = i + 1
+  }
+  return acc
+}
+
+function pickOp(k: i32) { return if (k & 1) == 0 { incH } else { dblH } }
+
+function viaField(h: H, n: i32) {
+  let acc = 0
+  let i = 0
+  while i < n {
+    acc = (acc + h.f(i)) & 1048575
+    i = i + 1
+  }
+  return acc
+}
+
+function pick(k: i32) { return if (k & 1) == 0 { twice } else { thrice } }
+
+function main() {
+  const n = 500_000
+  const half = n / 2
+
+  // phase 1 — a parameter
+  print((viaParam(inc, half) + viaParam(dbl, half)) & 1048575)
+
+  // phase 1b — a parameter holding a tagged set
+  print((viaTagged(pickOp(0), half) + viaTagged(pickOp(1), half)) & 1048575)
+
+  // phase 2 — a record field
+  const hs: H[] = [{ f: inc }, { f: dbl }]
+  print((viaField(hs[0], half) + viaField(hs[1], half)) & 1048575)
+
+  // phase 3 — a list element
+  const fs: ((i32) => i32)[] = [inc, dbl]
+  let a3 = 0
+  let i3 = 0
+  while i3 < n {
+    a3 = (a3 + fs[i3 & 1](i3)) & 1048575
+    i3 = i3 + 1
+  }
+  print(a3)
+
+  // phase 4 — sig2: one value called at two signatures
+  let a4 = 0
+  let f4 = 0.0
+  let r = 0
+  while r < 4 {
+    const g = pick(r)
+    let i = 0
+    while i < n / 4 {
+      a4 = (a4 + g(i & 15)) & 1048575
+      f4 = f4 + g(0.5)
+      i = i + 1
+    }
+    r = r + 1
+  }
+  print(a4)
+  print(f4)
+}
+
+main()
