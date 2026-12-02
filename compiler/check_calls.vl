@@ -248,7 +248,7 @@ import { ctnLitInitOf } from "./check_ctn_lit_bind"
 import {
   cstrOwnerStack,
   curFnDeclIx,
-  inferQuiet,
+  quietDepth,
   tpEnvNames,
   tpEnvPush,
   tpEnvTruncate,
@@ -905,7 +905,7 @@ function checkBoundsAtCall(
           }
           // D2060 — a colon member wider than the argument's field is the covariant delivery
           // of a record, and the body writes through the bound's type.
-          if bCovs.length > 0 && !inferQuiet {
+          if bCovs.length > 0 && quietDepth == 0 {
             rcwBdDecl.push(declIx)
             rcwBdTp.push(tpName)
             rcwBdConc.push(conc)
@@ -1078,7 +1078,7 @@ function checkBuiltinIdentCall(n: Call, ix: i32, cfn: Ident): i32 {
     // A map no destination types and nothing keys or stores into settles at the program's end
     // to the unbound default, as an unwritten binding does, wherever it is delivered (D18216).
     const mt = mkMapTy(TY_OPEN, TY_OPEN, 0)
-    if !inferQuiet && callDstTyOf(ix) < 0 { noteOpenUnionRows([mt]) }
+    if quietDepth == 0 && callDstTyOf(ix) < 0 { noteOpenUnionRows([mt]) }
     return mt
   }
   // `toString(x)` resolves through the ordinary scope as `std:fmt`'s export now, and an
@@ -1531,7 +1531,7 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
     const noTys: i32[] = []
     elabCallNote(ix, none, noTys)
   }
-  if !inferQuiet {
+  if quietDepth == 0 {
     const lcd = identFnDeclOf(n.callFn)
     if lcd >= 0 {
       // A named argument's position is not its parameter's.
@@ -1549,7 +1549,7 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   // A pending (-2) or pre-pass hole result (D16369) of an un-annotated callee is inferred now by
   // checking its FuncDecl, which patches this TyFunc in place, unless it is on the in-progress
   // stack: an in-cycle call contributes TY_ERR so the root can detect the cycle.
-  if ft.fnRet == -2 || (!inferQuiet && ft.fnRet >= 0 && tyHasHole(ft.fnRet)) {
+  if ft.fnRet == -2 || (quietDepth == 0 && ft.fnRet >= 0 && tyHasHole(ft.fnRet)) {
     if cfn is Ident {
       if !onInferStack(cfn.identName) {
         let dIx = fnDeclIx[cfn.identName] ?? -1
@@ -1564,7 +1564,7 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   let retTy = ft.fnRet
   // A call of a cycle member whose return is still the `TY_ERR` its break left is re-recorded
   // at that member's published return.
-  if retTy == TY_ERR && !inferQuiet && cfn is Ident {
+  if retTy == TY_ERR && quietDepth == 0 && cfn is Ident {
     const ed = identFnDeclOf(n.callFn)
     const en = if ed >= 0 { nodeAt(ed) } else { cfn }
     if en is FuncDecl && en.fnRet < 0 {
@@ -1584,7 +1584,7 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
       if inferStack.length > 0 {
         if inferStack[inferStack.length - 1] == cfn.identName {
           if inferObserved >= 0 { retTy = inferObserved }
-        } else if inferQuiet && onInferStack(cfn.identName) {
+        } else if quietDepth > 0 && onInferStack(cfn.identName) {
           // In the pre-pass, a call into a mutual-recursion member still being inferred is a
           // cycle break, so the caller's return is revisited by the fixpoint (D17081).
           cycleBreakCountSet(cycleBreakCount + 1)
@@ -1592,7 +1592,7 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
       }
       // Re-recorded at the callee's return once it is published.
       const cd = identFnDeclOf(n.callFn)
-      if !inferQuiet && cd >= 0 {
+      if quietDepth == 0 && cd >= 0 {
         selfCallPendIx.push(ix)
         selfCallPendFn.push(cd)
       }
@@ -1713,14 +1713,14 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
     oi = oi + 1
   }
   bgWidenClear()
-  if wPass > 0 && !inferQuiet { callNumJoinNote(ix) }
+  if wPass > 0 && quietDepth == 0 { callNumJoinNote(ix) }
   if !explicitTa { bindParamUnionsLate(params, args, bNames, bTys) }
   const hNames: string[] = []
   const hTys: i32[] = []
   callFtyNoteLateArgCstrs(cfn, params, args, argExp, bNames, bTys, hNames, hTys)
   // A list or record literal holding a generic function, met before a later argument bound the
   // type parameter its element type rides, is delivered again at the bound type (D3923).
-  if !inferQuiet {
+  if quietDepth == 0 {
     let li = 0
     while li < args.length && li < params.length {
       if (
@@ -1740,7 +1740,7 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
       li = li + 1
     }
   }
-  if dstNames.length > 0 && !inferQuiet {
+  if dstNames.length > 0 && quietDepth == 0 {
     dstRetypeLitArgs(dstNames, params, args, bNames, bTys)
   }
   // After the arguments, so a mismatched argument gets the more specific diagnostic first;
@@ -1772,7 +1772,7 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
     if sv is TyVar && sv.tvName == vNames[si] {
       const ub = bindOf(uNames, uTys, vNames[si])
       if ub >= 0 { vTys[si] = ub }
-      else if !inferQuiet { adoptNullLambdaRet(args, vNames, vTys, si) }
+      else if quietDepth == 0 { adoptNullLambdaRet(args, vNames, vTys, si) }
     }
     si = si + 1
   }
@@ -1784,7 +1784,7 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
     vNames,
     vTys,
   )
-  if !inferQuiet && !explicitTa && !rtpRefused && cfn is Ident {
+  if quietDepth == 0 && !explicitTa && !rtpRefused && cfn is Ident {
     const us = openArgUnionArgs(args, cfn.identName, params, vNames, vTys)
     if us.length > 0 {
       if openArgSplitAt(n, ix, cfn.identName, args, us) {
@@ -1796,7 +1796,7 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   }
   // What this call bound, for the refusal of a generic recursion that grows its type (D2721).
   const cDecl = if cfn is Ident { fnDeclIx[cfn.identName] ?? -1 } else { -1 }
-  if !inferQuiet && cfn is Ident && cDecl >= 0 {
+  if quietDepth == 0 && cfn is Ident && cDecl >= 0 {
     pgrNoteCall(
       curFnOwner,
       fnOwnerKey(cfn.identName, cDecl),
@@ -1809,7 +1809,7 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   // A function argument whose expected type left a result type parameter open, which a union
   // arm binds, is delivered at the bound type, so a narrower result is boxed (D10133). A value
   // of a set of functions is delivered at the bound type too, as at any closed one.
-  if !inferQuiet {
+  if quietDepth == 0 {
     let fi = 0
     while fi < args.length && fi < params.length {
       if (
@@ -1838,7 +1838,7 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   }
   // Inside a generic body, a function argument returning the body's type parameter where the
   // bound result widens it is delivered at that result (D10241).
-  if !inferQuiet && tpEnvNames.length > 0 && vNames.length > 0 {
+  if quietDepth == 0 && tpEnvNames.length > 0 && vNames.length > 0 {
     let ei = 0
     while ei < args.length && ei < params.length {
       if argExp[ei] >= 0 && tyAt(argExp[ei]) is TyFunc {
@@ -1851,10 +1851,10 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
       ei = ei + 1
     }
   }
-  if !inferQuiet { adoptArgLits(cDecl, params, args, vNames, vTys) }
+  if quietDepth == 0 { adoptArgLits(cDecl, params, args, vNames, vTys) }
   // A call that binds nothing still answers its callee's deferred return, each parameter it left
   // open read as `never`: a value the body returns as one is one it cannot hold (D14802).
-  if !inferQuiet && vNames.length == 0 && cfn is Ident {
+  if quietDepth == 0 && vNames.length == 0 && cfn is Ident {
     const sd = identFnDeclOf(n.callFn)
     if sd >= 0 && !nestParentOf.has(sd) {
       const nNames: string[] = []
@@ -2269,7 +2269,7 @@ function callFtyCheckArg(
   }
   // What a call hands an un-annotated parameter decides whether a binding it is written to holds
   // a set's id (D15053).
-  if !inferQuiet && !holePinHeld && tyIsHole(params[i]) {
+  if quietDepth == 0 && !holePinHeld && tyIsHole(params[i]) {
     fnParamHandNote(
       identFnDeclOf(parenPeelIx(n.callFn)),
       i,
@@ -2353,7 +2353,7 @@ function callFtyCheckArg(
   // `T` to storage type `u8`, so `expected` still carries the unsolved hole and
   // `assignable` answers true vacuously — needing its own message here, or the
   // monomorphizer builds i32-list machinery over a one-byte backing. `u8[]` is not an instantiation of `T[]`, since `T` ranges over value types and `u8` is storage.
-  if !inferQuiet {
+  if quietDepth == 0 {
     if tyPackedElem(at) != null && tyHoldsHole(expected) {
       tErr(packedGenericMsg(tyPackedElem(at)), args[i])
     }
@@ -2944,7 +2944,7 @@ function callFtyHoleParamDemands(
       holeArgDemandErr(pHole.tvName, i + 1, at, args[i])
     }
     holeKidMapDemands(params[i], at, 4)
-    if !inferQuiet && tyIsParamHole(params[i]) {
+    if quietDepth == 0 && tyIsParamHole(params[i]) {
       notePendingArgMap(at, args[i], holeArgIsInlineMapSource(args[i]))
     }
     if ctnOk && holeIsArrayWriteDemanded(calleeIdentName(cfn), pHole.tvName) {
@@ -3070,7 +3070,7 @@ function callFtyArgAssign(
     wsSuppress = false
     if !wsOk { argMismatchErr(i + 1, wsOrig, at, args[i]) }
   }
-  const wsName = if wsOrig < 0 && !inferQuiet && i < args.length { wsCandidate(n, i, args[i], at, expected) } else { "" }
+  const wsName = if wsOrig < 0 && quietDepth == 0 && i < args.length { wsCandidate(n, i, args[i], at, expected) } else { "" }
   const wsNew = wsName != ""
   if wsNew { wsNotePending(n, i, wsName, expected) }
   wsSuppress = wsNew
@@ -3436,7 +3436,7 @@ function recPendBoundArgs(
   names: string[],
   tys: i32[],
 ) {
-  if inferQuiet || names.length == 0 { return 0 }
+  if quietDepth > 0 || names.length == 0 { return 0 }
   let i = 0
   while i < params.length && i < args.length {
     const pt = params[i]
@@ -3653,7 +3653,7 @@ function callFtyPinCstrs(
   instVecNote(ix, IV_CALL, ix, namedFn, rNames, rTys)
   ifaceSolveAt(at, SS_BIN, SS_UFCS)
   // After the pins above, which can leave an argument's element open (`cnhPinBmElem`).
-  if !inferQuiet {
+  if quietDepth == 0 {
     let oa = 0
     while oa < args.length {
       refuseOpenNullHoleArg(args[oa], cstrWho)
@@ -3675,7 +3675,7 @@ function callFtyPinCstrs(
   checkBoundsAtCall(cstrWho, cstrCallee, bNames, bTys, ix)
   const sigRet = retTy
   retTy = substTyDeep(retTy, vNames, vTys)
-  if tyHasTyVar(retTy) && !inferQuiet {
+  if tyHasTyVar(retTy) && quietDepth == 0 {
     for a in args { checkHandedFns(a, []) }
   }
   if tyHasTyVar(retTy) {
@@ -3723,7 +3723,7 @@ function callFtyPinCstrs(
     // as the named callee's direct call.
     if (
       liveSet < 0
-      && !inferQuiet
+      && quietDepth == 0
       && !holePinHeld
       && fnTagCallSetOf(ix) < 0
       && holeAliasHandsSet(n.callFn, args)
@@ -4027,7 +4027,7 @@ function judgeFnArgHoleCalls(
   dhNames: string[],
   dhArgNode: i32[],
 ) {
-  if inferQuiet { return 0 }
+  if quietDepth > 0 { return 0 }
   // Read under the other holes' own instances, so a call taking another hole parameter's
   // result asks for its own instance (D6250).
   const wTys: i32[] = []
@@ -4415,7 +4415,7 @@ function holeFieldInstAt(inst: i32, sr: i32): i32 {
 // the records `recv` holds are built with that field at `inst`, so every source of them shares
 // the row the call reads (D13969).
 function holeFieldCallAdopt(recv: i32, field: string, inst: i32, at: i32) {
-  if inferQuiet || recv < 0 || recv >= P.nodes.length { return 0 }
+  if quietDepth > 0 || recv < 0 || recv >= P.nodes.length { return 0 }
   if inst < 0 || !(tyAt(inst) is TyFunc) || tyHasTyVar(inst) { return 0 }
   const rty = nonNullTy(nodeTyOf(recv))
   if rty < 0 || rty >= T.tys.length { return 0 }
@@ -4572,7 +4572,7 @@ function judgeSetMemberFieldCalls(
   vNames: string[],
   vTys: i32[],
 ) {
-  if inferQuiet || params.length != args.length { return 0 }
+  if quietDepth > 0 || params.length != args.length { return 0 }
   for m in ms {
     const mt = if m >= 0 && m < P.nodes.length && nodeAt(m) is FuncDecl { nodeTyOf(m) } else { -1 }
     const mf = if mt >= 0 && mt < T.tys.length { tyAt(mt) } else { null }
@@ -5155,7 +5155,7 @@ function pinUnreadGenFnArgs(
   dhNames: string[],
   dhArgNode: i32[],
 ) {
-  if inferQuiet || calleeFn < 0 || calleeFn >= P.nodes.length { return 0 }
+  if quietDepth > 0 || calleeFn < 0 || calleeFn >= P.nodes.length { return 0 }
   if !(nodeAt(calleeFn) is FuncDecl) { return 0 }
   let j = 0
   while j < dhNames.length {

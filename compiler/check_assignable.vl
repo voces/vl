@@ -240,7 +240,7 @@ import {
 import {
   cstrOwnerStack,
   curFnDeclIx,
-  inferQuiet,
+  quietDepth,
   njFnStack,
   quietEnter,
   quietLeave,
@@ -667,7 +667,7 @@ export function fsbNoteCall(
   hNode: i32[],
   argTys: i32[],
 ) {
-  if decl < 0 || inferQuiet { return 0 }
+  if decl < 0 || quietDepth > 0 { return 0 }
   if fsbCallSeen(ix, decl, used, argTys) { return 0 }
   fsbCallArgTysPush(argTys)
   fsbCallIxPush(ix)
@@ -947,7 +947,7 @@ export function validateTpIfJoins(
   ix: i32,
   calleeFn: i32,
 ) {
-  if calleeFn < 0 || monoRecheckDepth > 0 || inferQuiet { return 0 }
+  if calleeFn < 0 || monoRecheckDepth > 0 || quietDepth > 0 { return 0 }
   const owner = cstrOwnerTop()
   if tysHaveTyVarIn(bTys) {
     if owner >= 0 && tpIfFnHasRow(calleeFn) {
@@ -1318,7 +1318,7 @@ function ctnWrittenCstrsAt(srcExpr: i32, srcTy: i32, dstTy: i32) {
     && !tyHasInferHole(srcTy)
     && tyEq(srcTy, nodeTyIxOf(d))
   if (
-    !inferQuiet
+    quietDepth == 0
     && monoRecheckDepth == 0
     && whole
     && dwhole >= 0
@@ -1339,7 +1339,7 @@ function ctnWrittenCstrsAt(srcExpr: i32, srcTy: i32, dstTy: i32) {
   const dv = if whole && held { ctnSlotTyOf(dstTy) } else { -1 }
   // Each generic function written there is delivered at that slot, adapted as an annotated
   // holder's write is (`fvaAdapt`).
-  if dv >= 0 && !inferQuiet && monoRecheckDepth == 0 {
+  if dv >= 0 && quietDepth == 0 && monoRecheckDepth == 0 {
     // The holder's slot is the destination's, decided once: each write's bound into it reads that
     // slot, not the one its first write's own type set (D17756, D17810).
     const old = ctnSlotTyOf(srcTy)
@@ -1905,7 +1905,7 @@ function solveRule(at: SolveAt, k: i32, ci: i32, told0: i32[]): i32 {
 // is recorded at the types the call's bindings close it to. `argRule` judges the row.
 function arrowRule(at: SolveAt, row: Bound) {
   // A quiet probe's solve is rolled back, so only the pass that stands records.
-  if inferQuiet || row.c < 1 || row.b < 0 || row.b >= P.nodes.length {
+  if quietDepth > 0 || row.c < 1 || row.b < 0 || row.b >= P.nodes.length {
     return 0
   }
   const hc = nodeAt(row.b)
@@ -2155,7 +2155,7 @@ function assignableSubWordSlot(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
         && !numLexIsFloat(nl.numText)
         && 0 - lexValueCapped(nl.numText, 65536) < lo
       ) {
-        if !inferQuiet {
+        if quietDepth == 0 {
           tErr(subWordLitMsg(w, "-" + nl.numText, lo, hi, true), srcExpr)
         }
         return true
@@ -2164,7 +2164,7 @@ function assignableSubWordSlot(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
     if u8e is NumLit {
       if numLexIsFloat(u8e.numText) { return false }
       if lexValueCapped(u8e.numText, 65536) > hi {
-        if !inferQuiet {
+        if quietDepth == 0 {
           tErr(subWordLitMsg(w, u8e.numText, lo, hi, false), srcExpr)
         }
         // Reported here and answered true, the same discipline `objShapeAdapterlessErr` follows:
@@ -2228,7 +2228,7 @@ function assignableLitExpr(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
     Paren => {
       const pok = assignableExpr(e.parInner, srcTy, dstTy)
       // A wrapping paren takes the f32 list its literal adopted, so both nodes read alike.
-      if pok && !inferQuiet && f32ListUnder(srcExpr, e.parInner) {
+      if pok && quietDepth == 0 && f32ListUnder(srcExpr, e.parInner) {
         nodeTySet(srcExpr, nodeTyIxOf(e.parInner))
       }
       return pok
@@ -2377,7 +2377,7 @@ function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   if freshMapAtDstStorage(srcExpr, srcTy, dstTy) { return true }
   lbiNoteDelivery(srcExpr, dstTy, nlAsgTgt)
   nolNoteDelivery(srcExpr, dstTy)
-  if fsbName.length > 0 && !inferQuiet && srcExpr >= 0 {
+  if fsbName.length > 0 && quietDepth == 0 && srcExpr >= 0 {
     fsbNoteFnDelivery(srcExpr, dstTy)
   }
   // A number union converted to its destination still hands over its literals there (`x ?? 5`).
@@ -2464,7 +2464,7 @@ function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   }
   // A generic function named at a closed function type (an argument, a store, a field, a
   // return) is built at that type.
-  if !inferQuiet && fnUnionArmAmbiguous(srcExpr, dstTy) > 0 { return true }
+  if quietDepth == 0 && fnUnionArmAmbiguous(srcExpr, dstTy) > 0 { return true }
   adoptFnNameAt(srcExpr, dstTy)
   fvaValueRowNote(srcTy, dstTy)
   fvaBindingRowsNote(srcExpr, dstTy)
@@ -2473,7 +2473,7 @@ function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   // function a hole reaches — and every binding / argument / return / field / element / store
   // position flows through here. Inert unless the parameter-solve probe is running.
   noteHoleFlow(srcTy, dstTy, srcExpr)
-  if !inferQuiet || elabCapLive() {
+  if quietDepth == 0 || elabCapLive() {
     if narListDeliveryErr(srcExpr, srcTy, dstTy) { return true }
     // A list that fits two list arms the program has not chosen between, here or at a literal's
     // leaf (`copyAtLeaf`), is refused naming them (D18195).
@@ -2486,14 +2486,14 @@ function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   // A set of functions each fitting one arm of a union of function types is boxed per member.
   if fnSetFitsUnionArms(srcTy, dstTy) {
     // The delivery is the decision's reason to tag the set (`ftUnionSiteTakes`).
-    if !inferQuiet && srcExpr >= 0 {
+    if quietDepth == 0 && srcExpr >= 0 {
       fnTagEscapeNote(srcExpr, srcTy, dstTy)
       fnTagValueDstNote(parenPeelIx(srcExpr), dstTy)
     }
     return true
   }
   if assignableOrOpen(srcTy, dstTy) {
-    if !inferQuiet && srcExpr >= 0 { genFnValueCstrs(srcExpr, srcTy, dstTy) }
+    if quietDepth == 0 && srcExpr >= 0 { genFnValueCstrs(srcExpr, srcTy, dstTy) }
     if fvaAdapt(srcExpr, srcTy, dstTy) { return true }
     // The constraint probe records a hole delivery's pin as well, so a caller whose body is
     // checked before this one still re-asks it at its own pins.
@@ -2502,7 +2502,7 @@ function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
     // and the emitter has no adapter for it (`objShapeAdapterless`), so the pair would reach codegen
     // and fail there on a file `vl check` reports clean. It belongs at this seam, the one every
     // delivery flows through. Reported here and answered true, the program being type-valid.
-    if !inferQuiet && srcExpr >= 0 {
+    if quietDepth == 0 && srcExpr >= 0 {
       // The `Writable` floor (D793). A covariant list assignment whose value is written through
       // cannot be lowered by either answer the language has — an alias admits a type-confused read,
       // and a converting copy gives one handle a private list. The assignment itself is illegal,
@@ -2586,7 +2586,7 @@ function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
     }
     return true
   }
-  if !inferQuiet && srcExpr >= 0 && recAdForce(srcExpr, srcTy, dstTy) {
+  if quietDepth == 0 && srcExpr >= 0 && recAdForce(srcExpr, srcTy, dstTy) {
     return true
   }
   // Nominal newtype: a syntactic literal is brand-polymorphic and adopts the destination's brand
@@ -2688,7 +2688,7 @@ function assignableObjLitFields(
   if (
     ok
     && bareBraceSpec == 0
-    && !inferQuiet
+    && quietDepth == 0
     && srcExpr != argLitAt
     && !recAdPinInit
     && objLitSetsUndeclared(e, dtix)
@@ -2733,7 +2733,7 @@ function assignableObjLitUnion(
         bareBraceSpecSet(bareBraceSpec - 1)
         if armOk && pass == 1 {
           if (
-            !inferQuiet
+            quietDepth == 0
             && bareBraceSpec == 0
             && !recAdPinInit
             && !objLitHasDupKey(srcExpr)
@@ -2752,7 +2752,7 @@ function assignableObjLitUnion(
           return true
         }
         if armOk {
-          if !inferQuiet {
+          if quietDepth == 0 {
             while nodeTyIx.length <= srcExpr { nodeTyIx.push(-1) }
             nodeTySet(srcExpr, members[mi])
             // Rep sidecar: the struct literal builds the concrete arm struct's rep — record
@@ -2814,7 +2814,7 @@ function assignableArrLitElems(
   // niche-nullable scalar elements record the same way — `[null]` carries no other signal.
   if (
     ok
-    && !inferQuiet
+    && quietDepth == 0
     && (tyIsLitUnion(tyElemOf(d))
       || tyIsNicheNulScalarElem(tyElemOf(d))
       || arrLitJoinUnionElem(srcExpr, dtix)
@@ -2852,7 +2852,7 @@ function assignableArrLitArm(srcExpr: i32, srcTy: i32, m: i32): boolean {
   bareBraceSpecSet(bareBraceSpec + 1)
   const armOk = assignableExpr(srcExpr, srcTy, m)
   bareBraceSpecSet(bareBraceSpec - 1)
-  if armOk && !inferQuiet {
+  if armOk && quietDepth == 0 {
     while nodeTyIx.length <= srcExpr { nodeTyIx.push(-1) }
     nodeTySet(srcExpr, m)
     // Rep sidecar: record the concrete array arm, recursing into elements, so the row
@@ -2935,7 +2935,7 @@ function argCstrFitsAt(
     }
     // Loud at a pin that is not itself a probe: a container delivery reports its own refusal
     // and answers true, so a quiet ask cannot see it (D5840).
-    if !inferQuiet && !(nodeAt(parenPeelIx(org)) is ObjLit) {
+    if quietDepth == 0 && !(nodeAt(parenPeelIx(org)) is ObjLit) {
       // The pin is one instance's; the literal is the template's, so its stamp is left to the
       // instance's own elaboration.
       repTemplateMute(true)
@@ -3132,7 +3132,7 @@ function validateCompArgCstr(
   // re-check above skips; a fresh list (a call, a literal) converts as it does there (D3402).
   const an = bndAt(BND_ARG, ci).site
   const held = an >= 0 && nodeAt(parenPeelIx(an)) is Ident
-  if !inferQuiet && held && objShapeAdapterlessAt(an, rat, rexp) {
+  if quietDepth == 0 && held && objShapeAdapterlessAt(an, rat, rexp) {
     objShapeAdapterlessErr(an, rat, rexp)
   }
   return 0
@@ -3309,7 +3309,7 @@ function argJudgeRow(
     if rat != bndAt(BND_ARG, ci).on || rexp != bndAt(BND_ARG, ci).a {
       let mvNode = -1
       if !tyIsHole(rat) { mvNode = holeArgOriginNode(ci, hNames, hArgNode) }
-      if mvNode >= 0 && !inferQuiet { holeLitMovedSet(parenPeelIx(mvNode)) }
+      if mvNode >= 0 && quietDepth == 0 { holeLitMovedSet(parenPeelIx(mvNode)) }
       noteArgCstrAt(
         rat,
         rexp,
@@ -3437,7 +3437,7 @@ function adoptHoleLitArg(
       return 0
     }
     if holeLitAdopts(mv, at, rexp) { holeLitAdopt(mv, at, rexp) }
-    if !inferQuiet { holeLitClaimSet(lx) }
+    if quietDepth == 0 { holeLitClaimSet(lx) }
     return 0
   }
   if strListHas(done, hv.tvName) { return 0 }
@@ -3492,7 +3492,7 @@ function holeNumLitAdopts(org: i32, rat: i32, rexp: i32): boolean {
 
 // Retypes literal `org` at `rexp` for the checker and for the instance mono builds.
 function holeLitAdopt(org: i32, rat: i32, rexp: i32) {
-  if inferQuiet { return 0 }
+  if quietDepth > 0 { return 0 }
   assignableExpr(org, rat, rexp)
   nodeTySet(org, rexp)
   recordRepTyAdopt(org, rexp)
@@ -3507,7 +3507,7 @@ function holeLitAdopt(org: i32, rat: i32, rexp: i32) {
 // caller hands it to, so each instance of the forwarder passes its own (D5880). Nothing for a
 // probe, a type the literal already has, or a literal holding anything but literals.
 function holeLitCopyAt(lx: i32, rexp: i32) {
-  if inferQuiet || rexp < 0 || tyHasHole(rexp) { return 0 }
+  if quietDepth > 0 || rexp < 0 || tyHasHole(rexp) { return 0 }
   let pinned = holeLitPinOf(lx)
   if pinned < 0 { pinned = nodeTyOf(lx) }
   if pinned < 0 { return 0 }
@@ -4857,7 +4857,7 @@ export function fvaMapRecvTyped(recv: i32, recvTy: i32, cb: i32): i32 {
 // set or hole function field its result leaves open, and re-checks the call; false where `site` is
 // no such call.
 function fvaMapCbTyped(site: i32, srcTy: i32, dstTy: i32): boolean {
-  if site < 0 || srcTy < 0 || dstTy < 0 || inferQuiet || monoRecheckDepth > 0 {
+  if site < 0 || srcTy < 0 || dstTy < 0 || quietDepth > 0 || monoRecheckDepth > 0 {
     return false
   }
   if srcTy >= T.tys.length || dstTy >= T.tys.length || fvaListCopyAt(site) {
@@ -4919,7 +4919,7 @@ export function eqAtomListCopy(site: i32, de: i32): boolean {
   if (
     site < 0
     || de < 0
-    || inferQuiet
+    || quietDepth > 0
     || monoRecheckDepth > 0
     || fvaListCopyAt(site)
   ) {
@@ -4943,7 +4943,7 @@ export function eqAtomListCopy(site: i32, de: i32): boolean {
 // function type `de`: `site` becomes `site.map(($e): de => $e)`, whose return delivers each
 // element through its adapter, at the source's own position. False when it is no such copy.
 export function fvaListSetCopy(site: i32, srcTy: i32, de: i32): boolean {
-  if site < 0 || srcTy < 0 || de < 0 || inferQuiet || monoRecheckDepth > 0 {
+  if site < 0 || srcTy < 0 || de < 0 || quietDepth > 0 || monoRecheckDepth > 0 {
     return false
   }
   if srcTy >= T.tys.length || de >= T.tys.length || fvaListCopyAt(site) {
@@ -5021,7 +5021,7 @@ function fvaListBuiltAt(site: i32, de: i32): boolean {
 // list is copied through `.map`. Only a call of an un-annotated function returning only literals,
 // with another call site, is fresh; one call site builds the literal at its destination (D15900).
 export function fvaRecFnCopy(site: i32, srcTy: i32, dstTy: i32): boolean {
-  if site < 0 || srcTy < 0 || dstTy < 0 || inferQuiet || monoRecheckDepth > 0 {
+  if site < 0 || srcTy < 0 || dstTy < 0 || quietDepth > 0 || monoRecheckDepth > 0 {
     return false
   }
   if srcTy >= T.tys.length || dstTy >= T.tys.length || fvaListCopyAt(site) {
@@ -6518,7 +6518,7 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   const encOk = fvaEnclosingOk
   fvaEnclosingOk = false
   fvaValueRowNote(srcTy, dstTy)
-  if inferQuiet || stampsHeld || monoRecheckDepth > 0 { return false }
+  if quietDepth > 0 || stampsHeld || monoRecheckDepth > 0 { return false }
   if srcExpr < 0 || srcTy < 0 || dstTy < 0 { return false }
   if srcTy >= T.tys.length || dstTy >= T.tys.length { return false }
   // A join typed at the destination still carries each tail's own function value.
@@ -7277,7 +7277,7 @@ let fvaAliasElem: i32[] = []
 
 // Notes a delivery of a binding's list of a set's records to a mutable list closing a field.
 function fvaAliasNote(site: i32, srcTy: i32, dstTy: i32) {
-  if site < 0 || srcTy < 0 || dstTy < 0 || inferQuiet || monoRecheckDepth > 0 {
+  if site < 0 || srcTy < 0 || dstTy < 0 || quietDepth > 0 || monoRecheckDepth > 0 {
     return 0
   }
   if srcTy >= T.tys.length || dstTy >= T.tys.length { return 0 }

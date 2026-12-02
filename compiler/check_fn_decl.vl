@@ -115,7 +115,7 @@ import { pgrNoteBody } from "./check_poly_growth"
 import {
   cstrOwnerStack,
   curFnDeclIx,
-  inferQuiet,
+  quietDepth,
   lamCheckDepth,
   tpEnvNames,
   tpEnvPush,
@@ -1084,7 +1084,7 @@ function fnDeclLeaveBody(
   popScope()
   crFnLeave()
   fnDeclLeaveClobLedger(savedClob)
-  if !inferQuiet {
+  if quietDepth == 0 {
     // Marks only the registered top-level decl (not a nested/shadowing namesake).
     if n.fnName != "" && (fnDeclIx[n.fnName] ?? -1) == fnIx {
       bodyChecked[n.fnName] = true
@@ -1276,7 +1276,7 @@ function fnDeclLeaveBodyFrame(saved: FnBodyFrame) {
 // the check that reached it first recorded, so the recorded type is not overwritten with
 // `void`; else `void`, the provisional answer a cycle break and the pre-pass memo give.
 function fnDeclSkippedTy(fnIx: i32, inferKey: string): i32 {
-  if inferQuiet || onInferStack(inferKey) { return TY_VOID }
+  if quietDepth > 0 || onInferStack(inferKey) { return TY_VOID }
   const own = nodeTyOf(fnIx)
   if own >= 0 && tyAt(own) is TyFunc { return own }
   return TY_VOID
@@ -1298,7 +1298,7 @@ function fnDeclAlreadyInferred(
     cycleBreakCountSet(cycleBreakCount + 1)
     return true
   }
-  if inferQuiet && !paramSolveProbe && !cstrProbe {
+  if quietDepth > 0 && !paramSolveProbe && !cstrProbe {
     // Suppressed pre-pass: memoize a resolved return (a `-2` reset by the fixpoint
     // forces a fresh re-inference). The PARAMETER-solve probe never takes the memo:
     // it needs the body walked for the flow constraints, not the return.
@@ -1362,7 +1362,7 @@ function fnDeclResolveParams(
           // Records the resolved type on the param's type-annotation node too (not just the
           // param node), so the emitter can classify a param annotation structurally from the
           // `Ty` arena instead of re-parsing its synthetic name (`tyNameOf`) — C1.
-          if !inferQuiet && pt >= 0 {
+          if quietDepth == 0 && pt >= 0 {
             if pNode.parType < nodeTyIx.length { nodeTySet(pNode.parType, pt) }
           }
           // A minted intrinsic lambda's width came from its destination (D15569).
@@ -1390,7 +1390,7 @@ function fnDeclResolveParams(
       }
     }
     // A `void` result cannot be bound (spec T1.4), so no argument can reach a `void` parameter.
-    if !inferQuiet && isVoidTy(pt) {
+    if quietDepth == 0 && isVoidTy(pt) {
       tErr(
         "a parameter cannot be `void`: a `void` result cannot be bound, so no call could pass one — give the parameter a value type",
         params[pi],
@@ -1401,7 +1401,7 @@ function fnDeclResolveParams(
     // contextually-inferred callback param's type (`xs.map((x) => …)` over `f64[]` ⇒ x: f64)
     // and synthesize its annotation, instead of defaulting an un-annotated param to i32.
     // Gated on the real pass; a generic hole stays a `TyVar` and is excluded by the emitter's reader (`nodeTyName`).
-    if !inferQuiet && pt >= 0 {
+    if quietDepth == 0 && pt >= 0 {
       if params[pi] < nodeTyIx.length { nodeTySet(params[pi], pt) }
     }
     paramTys.push(pt)
@@ -1446,7 +1446,7 @@ function fnDeclResolveRet(
         }
         // Records the resolved return type on the return-annotation node so the emitter can
         // classify it structurally from the `Ty` arena rather than re-parsing `tyNameOf` — C1.
-        if !inferQuiet && ret >= 0 {
+        if quietDepth == 0 && ret >= 0 {
           if n.fnRet < nodeTyIx.length { nodeTySet(n.fnRet, ret) }
         }
       }
@@ -1867,7 +1867,7 @@ function fnDeclCheckBody(
     }
   }
   chkStmtBlkSet(savedStmtBlk)
-  if symEnabled != 0 && !inferQuiet { fnRetainParamDemands(params, paramTys) }
+  if symEnabled != 0 && quietDepth == 0 { fnRetainParamDemands(params, paramTys) }
   // Capture body TOTALITY (missing-return soundness) while the body scope is still LIVE
   // — `ifCondIsDiscriminating` looks up a discriminated param/local's type, which the
   // `popScope` below would drop. The flag is consumed after `ret` is finalized.
@@ -1914,7 +1914,7 @@ function fnDeclRefuseFallOff(
   // returns, which is the shared exit rule over the whole body (D1972).
   // One in a covering test's dead arm infers `never` from the operand it reads (D16006).
   if (
-    !inferQuiet
+    quietDepth == 0
     && ret == TY_NEVER
     && !stmtAlwaysExits(n.fnBody)
     && !inDeadArm(fnIx)
@@ -1928,7 +1928,7 @@ function fnDeclRefuseFallOff(
     )
   }
   if (
-    !inferQuiet
+    quietDepth == 0
     && !isVoidTy(ret)
     && ret != TY_NEVER
     && ret != TY_ERR
@@ -1979,7 +1979,7 @@ function fnDeclNoteRedundantRet(
   // an annotation-influenced return is skipped, and this never fires under the pre-pass.
   if (
     !inferring
-    && !inferQuiet
+    && quietDepth == 0
     && n.fnRet >= 0
     && !lamRetWrittenAt(fnIx)
     && retNatural >= 0
@@ -2078,7 +2078,7 @@ export function lamRetReset() {
 // annotated twin converts, where the inferred lambda builds it at its own type. Not under one
 // instance's bindings: the annotation is written on the node every instance shares (D17062).
 function lamRetQueue(n: FuncDecl, fnIx: i32, ret: i32) {
-  if inferQuiet || !coerceRecordOpen() || n.fnName != "" || n.fnRet >= 0 {
+  if quietDepth > 0 || !coerceRecordOpen() || n.fnName != "" || n.fnRet >= 0 {
     return 0
   }
   const er = cbExpectedRetFor(fnIx)
