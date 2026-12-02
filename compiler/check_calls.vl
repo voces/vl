@@ -1,3 +1,4 @@
+import { demangleName } from "./check_suggest"
 import { paramSolveProbe } from "./check_exp_obs"
 import { tpArmWriteClash, tpArmWriteTy } from "./check_tp_arm_writes"
 import { nodeLineOf } from "./check_capture_loss"
@@ -340,7 +341,7 @@ import {
 } from "./check_hole_pins"
 import { writeLandNestedTy } from "./check_type_shape"
 import {
-  ctnOpsOf,
+  ctnParamOps,
   holeCallArgs,
   holeCallName,
   holeIsArrayWriteDemanded,
@@ -2014,6 +2015,20 @@ function tpOnlyArrowParam(cfn: Node, tp: string): boolean {
   return seen
 }
 
+// The hint for `expect(a, toEqual(b))`: std:test's matchers chain onto `expect`'s result, so
+// a second argument that calls a `to…` name is `expect(a).toEqual(b)` written as a call. "" otherwise.
+function expectChainHint(callee: string, args: i32[]): string {
+  if demangleName(callee) != "expect" || args.length != 2 { return "" }
+  const a1 = args[1]
+  if a1 < 0 || a1 >= P.nodes.length { return "" }
+  const c = nodeAt(a1)
+  if !(c is Call) || c.callArgs.length != 1 { return "" }
+  if c.callFn < 0 || c.callFn >= P.nodes.length { return "" }
+  const m = demangleName(calleeIdentName(nodeAt(c.callFn)))
+  if m.length < 3 || m.slice(0, 2) != "to" { return "" }
+  return " — a matcher chains onto `expect`: write `expect(a)." + m + "(b)`"
+}
+
 // The arguments of an ordinary call made index-parallel with `params`: a rest tail packed,
 // named arguments reordered, omitted trailing ones padded with their declared defaults.
 // `ok[0]` turns true only when they line up; otherwise the arity or spelling is refused
@@ -2066,7 +2081,8 @@ function callFtyNormArgs(
         + ", got "
         + i32ToStr(args.length)
         + tyArgReadHintIfAny(args)
-        + ovPlainHint(ix),
+        + ovPlainHint(ix)
+        + expectChainHint(calleeIdentName(cfn), args),
       ix,
     )
     return args
@@ -5247,12 +5263,16 @@ function unreadHoleDefault(ft: i32, di: i32, lam: boolean): i32 {
   if di == 2 { at = TY_STR }
   const nm: string[] = []
   const ty: i32[] = []
-  for p in lf.fnParamTypes {
+  const ops = ctnParamOps(lf.fnParamTypes)
+  let pi = 0
+  while pi < lf.fnParamTypes.length {
+    const p = lf.fnParamTypes[pi]
     const pv = tyAt(p)
+    pi = pi + 1
     if pv is TyVar {
       if !lam || (tyIsHole(p) && pv.tvName.slice(0, 3) == "?#L") {
         // An indexed or pushed hole is judged at the call, not by a deferred constraint.
-        if ctnRefusedOp(ctnOpsOf(p), at) >= 0 { return -1 }
+        if ctnRefusedOp(ops[pi - 1], at) >= 0 { return -1 }
         nm.push(pv.tvName)
         ty.push(at)
       }
