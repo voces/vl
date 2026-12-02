@@ -97,7 +97,7 @@ const CASES: Case[] = [
   { fx: "fill-bound-written", out: ["1"], traps: true, guardsAll: "some" },
   {
     fx: "pair-proven",
-    out: ["999000", "72", "true", "false"],
+    out: ["166167000", "72", "true", "false"],
     traps: false,
     guardsAll: "none",
   },
