@@ -7,26 +7,47 @@ import { ckPassCause, ckPassWhy } from "./check_stats"
 // Last, over a program with no error, it rewrites each deep `is` site to call a generated walker
 // and checks the program once more.
 import {
+  ArrayLit,
+  AsExpr,
   BinExpr,
   Block,
   BoolLit,
+  BreakStmt,
   Call,
+  CharLit,
+  ContinueStmt,
+  ErrExpr,
+  FieldDef,
+  FieldInit,
   ForIn,
   ForRange,
   FuncDecl,
   Ident,
+  IfStmt,
+  ImportDecl,
+  Index,
+  IsExpr,
   LetDecl,
+  LoopVar,
   MatchExpr,
   Member,
   Node,
   NullLit,
   NumLit,
+  ObjLit,
+  OptMember,
   P,
   Param,
   Paren,
+  Program,
   RetStmt,
   Spread,
   StrLit,
+  TypeDecl,
+  TypeRef,
+  Unary,
+  UnionDecl,
+  WhileStmt,
   arenaNoteEdit,
   arenaReplaceNode,
   arenaSetNode,
@@ -262,13 +283,15 @@ function parenNamesCollapse() {
 }
 
 // Mints every bare `{ … }` ending a block as that block's value (`mkTailBlockIf`): a nested
-// block hands on its tail as an `if` or `match` arm does. An empty one stays the refused `{}`.
+// block hands on its tail as an `if` or `match` arm does. A block whose value is discarded by
+// where it stands keeps its bare block, and an empty one stays the refused `{}`.
 function tailBlocksAsValues() {
+  const disc = tbvDiscarded()
   const end = P.nodes.length
   let i = 0
   while i < end {
     const n = nodeAt(i)
-    if n is Block && n.blkStmts.length > 0 {
+    if n is Block && n.blkStmts.length > 0 && !disc[i] {
       const last = n.blkStmts[n.blkStmts.length - 1]
       const ln = if last >= 0 && last < end { nodeAt(last) } else { n }
       if last != i && ln is Block && ln.blkStmts.length > 0 {
@@ -278,6 +301,62 @@ function tailBlocksAsValues() {
     }
     i = i + 1
   }
+  return 0
+}
+
+// Per node, whether its value is discarded by where it stands: a statement before a block's tail,
+// a program statement, a loop body, and the tail and arms of a discarded block, `if` or `match`.
+// A parent follows its children in the parsed arena, so one pass from the end reaches each node
+// after its parent.
+function tbvDiscarded(): boolean[] {
+  const end = P.nodes.length
+  const disc: boolean[] = []
+  while disc.length < end { disc.push(false) }
+  let i = end - 1
+  while i >= 0 {
+    const n = nodeAt(i)
+    match n {
+      Program => {
+        for s in n.progStmts { tbvMark(disc, s) }
+      }
+      Block => {
+        let k = 0
+        while k < n.blkStmts.length {
+          if k < n.blkStmts.length - 1 || disc[i] {
+            tbvMark(disc, n.blkStmts[k])
+          }
+          k = k + 1
+        }
+      }
+      WhileStmt => {
+        if n.whileBlk != 1 || disc[i] { tbvMark(disc, n.whileBody) }
+      }
+      ForRange => {
+        tbvMark(disc, n.frBody)
+      }
+      ForIn => {
+        tbvMark(disc, n.fiBody)
+      }
+      IfStmt => {
+        if disc[i] {
+          tbvMark(disc, n.ifThen)
+          tbvMark(disc, n.ifElse)
+        }
+      }
+      MatchExpr => {
+        if disc[i] {
+          for b in n.matchBodies { tbvMark(disc, b) }
+        }
+      }
+      NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | BreakStmt | ContinueStmt | RetStmt | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ImportDecl | Spread | LoopVar => {}
+    }
+    i = i - 1
+  }
+  return disc
+}
+
+function tbvMark(disc: boolean[], ix: i32) {
+  if ix >= 0 && ix < disc.length { disc[ix] = true }
   return 0
 }
 
