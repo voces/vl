@@ -347,9 +347,9 @@ Deno.test({
       files?: Record<string, unknown>;
     };
     const targets = b.targets ?? [];
-    if (targets.length !== 1 || targets[0] !== "compiler/entry_shadow.vl") {
+    if (targets.length !== 1 || targets[0] !== "compiler/entry_tooling.vl") {
       throw new Error(
-        `the comment ratchet must count compiler/entry_shadow.vl's graph alone — the lint no longer produces std ` +
+        `the comment ratchet must count compiler/entry_tooling.vl's graph alone — the lint no longer produces std ` +
           `counts, so a baseline for them can never fall. targets: ${
             JSON.stringify(targets)
           }`,

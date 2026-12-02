@@ -101,6 +101,22 @@ if [ "${1:-}" != "--no-build" ]; then
   grep -E 'refreshed|bytes' "$LOGS/build.log" | tail -1
 fi
 
+# THE TOOLING COMPILER (compiler/entry_tooling.vl): the default seed leaves the tooling out, so a
+# row that grades a tool needs this build. It is built once, before any row, and only when some
+# family's surface is touched (scripts/tooling-surface.sh); every such row shares it.
+TOOLING=""; TOOLING_FAMILIES=()
+for fam in fnrep parse-image; do
+  if bash scripts/tooling-surface.sh "$fam"; then TOOLING_FAMILIES+=("$fam"); fi
+done
+if [ "${#TOOLING_FAMILIES[@]}" -gt 0 ]; then
+  TOOLING="$LOGS/tooling-compiler.wasm"
+  echo "== building the tooling compiler (surface: ${TOOLING_FAMILIES[*]}) =="
+  if ! "$VL" build compiler/entry_tooling.vl --compiler "$SEED" -o "$TOOLING" > "$LOGS/tooling-build.log" 2>&1; then
+    echo "TOOLING COMPILER BUILD FAILED; see $LOGS/tooling-build.log"; tail -20 "$LOGS/tooling-build.log"; exit 1
+  fi
+fi
+tooling_touched() { [[ " ${TOOLING_FAMILIES[*]} " == *" $1 "* ]]; }
+
 NAMES=(); PIDS=(); STARTS=(); MEMS=(); CMDS=()
 # WALL is each gate's OWN elapsed, which is why the subshell stamps its finish into
 # `$LOGS/<i>.t`: the report loop `wait`s in index order and a job that already exited
@@ -373,13 +389,20 @@ run "oracle adoptions"         deno run -A scripts/oracle/oracle.ts cases --chec
 run "inst generator"           bash scripts/oracle/fnval-check.sh --gen inst --gate
 # FNREP R1's shadow gate, fast subset (fnrep-r1-plan §7): the three controls, then `lost` = 0 at
 # calls over a fixed 40-program sample covering every place kind. It builds the shadow compiler
-# (compiler/entry_shadow.vl, D18226), so it runs only when the diff from origin/master touches the
-# FNREP surface (scripts/fnrep-shadow-surface.sh) and says so when it does not. The full corpus and
+# (compiler/entry_tooling.vl, D18226), so it runs only when the diff from origin/master touches the
+# FNREP surface (scripts/tooling-surface.sh fnrep) and says so when it does not. The full corpus and
 # the self-compile run in the Sweep workflow's `fnrep-shadow` job, and nightly.
-if bash scripts/fnrep-shadow-surface.sh; then
-  run "fnrep shadow"           env VL_BIN="$VL" FNREP_SHADOW_SEED="$SEED" "$VL" run scripts/fnrep-shadow.vl --compiler "$SEED" -- --fast
+if tooling_touched fnrep; then
+  run "fnrep shadow"           env VL_BIN="$VL" FNREP_SHADOW_SEED="$SEED" FNREP_SHADOW_COMPILER="$TOOLING" "$VL" run scripts/fnrep-shadow.vl --compiler "$SEED" -- --fast
 else
   echo "gate.sh: fnrep shadow skipped (no fnrep surface change)"; SKIPPED+=("fnrep shadow (no fnrep surface change)")
+fi
+# A module's parse image is a function of the module (S5): the stable-image suite, on the tooling
+# compiler, which alone carries `parse_image.vl`. It runs when the diff touches the parse.
+if tooling_touched parse-image; then
+  run "parse image"            env VL_TOOLING_COMPILER="$TOOLING" deno test --preload tests/support/signal_guard.ts -A --no-check tests/vl_parse_image_stable_test.ts
+else
+  echo "gate.sh: parse image skipped (no parse-image surface change)"; SKIPPED+=("parse image (no parse-image surface change)")
 fi
 # THE DIRECTORY, not the monolith: the inventory is one file per row
 # (`docs/internals/inventory/D1042.md`). The checker reads either form and a directory
