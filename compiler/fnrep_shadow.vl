@@ -11,7 +11,14 @@ import { fnStmts } from "./emit_state"
 
 import { elabKeyAtPos, elabKeySig } from "./emit_elab"
 
-import { fnTagCallSetOf, fnTagMembers, fnTagSetOfTy } from "./check_elab_cap"
+import {
+  fnTagCallSetOf,
+  fnTagMembers,
+  fnTagSetOfTy,
+  fnTagTaggedSets,
+} from "./check_elab_cap"
+
+import { ftCheckTagged, ftLateRan, ftRetryGate } from "./check_fn_tag"
 
 import { tySameSealed } from "./emit_ty_seal"
 
@@ -78,6 +85,7 @@ import {
   decHeldValueFn,
   decRetyped,
   decRoot,
+  decWhy,
   declName,
   dvAt,
   dvCallee,
@@ -864,10 +872,116 @@ function fnrepFinish(): string[] {
   )
   for r in missRows { rows.push(r) }
   for r in verdictRows() { rows.push(r) }
+  for r in lateCensusRows() { rows.push(r) }
   for kind in unkeyedKinds {
     rows.push("fnrep unkeyed " + kind + " " + i32ToStr(unkeyedN[kind] ?? 0))
   }
   return rows
+}
+
+// R3a's census: a row per set the late decision tagged beyond the check's, with the class holding
+// it (the smallest whose members contain the set's) and that class's outcome: `decWhy`'s, or the
+// place kinds that keep it out of the decision; then a tally row.
+function lateCensusRows(): string[] {
+  const rows: string[] = []
+  if !ftLateRan { return rows }
+  const keysOf: {[i32]: string[]} = Map()
+  let c = 0
+  while c < crPlace.length {
+    if crDecl[c] >= 0 {
+      const r = find(crPlace[c])
+      const l = keysOf[r] ?? []
+      const k = srcKey(crDecl[c])
+      if !strListHas(l, k) { l.push(k) }
+      keysOf[r] = l
+    }
+    c = c + 1
+  }
+  // Each class's place kinds no step flips yet, or `ctr` for a container place.
+  const outOf: {[i32]: string[]} = Map()
+  let p = 0
+  while p < ufParent.length {
+    const kd = placeKind[p]
+    const flips = kd == "v"
+      || kd == "p"
+      || kd == "r"
+      || kd == "t"
+      || kd == "f"
+      || kd == "g"
+    const why = if p < placeRep.length && isCtr(placeRep[p]) { "ctr" } else if flips { "" } else { kd }
+    if why != "" {
+      const r = find(p)
+      const l = outOf[r] ?? []
+      if !strListHas(l, why) { l.push(why) }
+      outOf[r] = l
+    }
+    p = p + 1
+  }
+  // The decision ran before the walk's last merges: its outcomes by today's root, joined with `|`
+  // where two decided classes have since met.
+  const whyAt: {[i32]: string} = Map()
+  for r0, w in decWhy {
+    const rr = find(r0)
+    const got = whyAt[rr] ?? ""
+    whyAt[rr] = if got == "" || got == w { w } else { got + "|" + w }
+  }
+  const tally: {[string]: i32} = Map()
+  const order: string[] = []
+  let n = 0
+  for s in fnTagTaggedSets() {
+    if i32ListHas(ftCheckTagged, s) { continue }
+    const want: string[] = []
+    let names = ""
+    for m in fnTagMembers(s) {
+      const k = srcKey(m)
+      if !strListHas(want, k) { want.push(k) }
+      names = names + (if names == "" { "" } else { "," }) + declName(m)
+    }
+    let best = -1
+    let bestN = 0
+    for r, ks in keysOf {
+      let all = true
+      for k in want {
+        if !strListHas(ks, k) { all = false }
+      }
+      if all && (best < 0 || ks.length < bestN) {
+        best = r
+        bestN = ks.length
+      }
+    }
+    const status = if best < 0 { "no-class" } else { lateStatus(best, whyAt, outOf) }
+    rows.push(
+      "fnrep late set={"
+        + names
+        + "} why="
+        + (ftRetryGate[s] ?? "nofact")
+        + " status="
+        + status,
+    )
+    if (tally[status] ?? 0) == 0 { order.push(status) }
+    tally[status] = (tally[status] ?? 0) + 1
+    n = n + 1
+  }
+  let t = "fnrep late-census sets=" + i32ToStr(n)
+  for st in order { t = t + " " + st + "=" + i32ToStr(tally[st] ?? 0) }
+  rows.push(t)
+  return rows
+}
+
+// The outcome of the class rooted at `r`: the decision's, or `out:<kinds>` for the place kinds that
+// keep it from the decision, or `undecided` for a class of no member the decision saw.
+function lateStatus(
+  r: i32,
+  whyAt: {[i32]: string},
+  outOf: {[i32]: string[]},
+): string {
+  const w = whyAt[r] ?? ""
+  if w != "" { return w }
+  const ks = outOf[r] ?? []
+  if ks.length == 0 { return "undecided" }
+  let out = "out:"
+  for k in ks { out = out + (if out == "out:" { "" } else { "+" }) + k }
+  return out
 }
 
 // Arms the shadow for a compile and, when armed, installs its row hooks (the host calls it before
