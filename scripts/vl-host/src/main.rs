@@ -2065,8 +2065,10 @@ fn embedded_precompiled() -> Option<&'static [u8]> {
     #[cfg(feature = "embed-seed")]
     {
         let b = EMBEDDED_PRECOMPILED;
-        (b.len() > 24 && &b[..8] == PRECOMPILED_MAGIC && &b[8..24] == env!("VL_SEED_KEY").as_bytes())
-            .then(|| &b[24..])
+        (b.len() > 24
+            && &b[..8] == PRECOMPILED_MAGIC
+            && &b[8..24] == env!("VL_SEED_KEY").as_bytes())
+        .then(|| &b[24..])
     }
     #[cfg(not(feature = "embed-seed"))]
     {
@@ -2735,10 +2737,17 @@ fn load_compiler_module(engine: &Engine, source: &CompilerSource) -> Result<Modu
                 );
             }
             let announce = "vl: compiling the compiler for this machine; this takes from seconds to a minute, and the result is cached for later runs";
-            cached_module(engine, cache.as_deref(), true, Some(announce), embedded_precompiled(), || {
-                Module::from_binary(engine, bytes)
-                    .map_err(|e| e.context("loading the embedded compiler seed"))
-            })?
+            cached_module(
+                engine,
+                cache.as_deref(),
+                true,
+                Some(announce),
+                embedded_precompiled(),
+                || {
+                    Module::from_binary(engine, bytes)
+                        .map_err(|e| e.context("loading the embedded compiler seed"))
+                },
+            )?
         }
         // On-disk seed: CONTENT-KEYED like the embedded one, `seed-<seed key>-<engine
         // tag>.cwasm` in `seed_cache_dir`, so a copy of the seed anywhere hits and two seeds

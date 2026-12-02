@@ -120,9 +120,14 @@ fn stage_precompiled(seed_key: &str) {
             let p = PathBuf::from(p);
             println!("cargo:rerun-if-changed={}", p.display());
             let bytes = std::fs::read(&p).unwrap_or_else(|e| {
-                panic!("embed-seed: cannot read $VL_EMBED_PRECOMPILED `{}`: {e}", p.display())
+                panic!(
+                    "embed-seed: cannot read $VL_EMBED_PRECOMPILED `{}`: {e}",
+                    p.display()
+                )
             });
-            let key = bytes.get(8..24).map(|k| String::from_utf8_lossy(k).into_owned());
+            let key = bytes
+                .get(8..24)
+                .map(|k| String::from_utf8_lossy(k).into_owned());
             if bytes.get(..8) != Some(b"VLPRE001".as_slice()) || key.as_deref() != Some(seed_key) {
                 panic!(
                     "embed-seed: `{}` is not a precompiled form of the seed being embedded (key {seed_key}, artifact {key:?}); rerun `vl seed --precompile` over the same seed",
