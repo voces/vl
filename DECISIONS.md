@@ -14185,6 +14185,31 @@ differ by design, not by a missing decision.
 
 **Ruled by** the coordinator on lane I8-PREP's B1 measurement. The owner may overrule.
 
+## A record layout's function field is one FNREP class (coordinator ruling (B), 2026-12-02) — FNREP R2b
+
+**The rule.** FNREP decides a field's storage per record layout, not per flow. The walk joins a
+container's place for field `k` of record rep `rec` with the rep-keyed place of that field, so
+every record of one layout stores the field alike. A read whose field the IR does not name joins
+the same place once its rep names the field; a read whose rep is genuinely unknown is held, with
+that reason and a count.
+
+**Why.** A field's storage lives in its record type, which every value of that type shares, and
+record types are structural: `{f: inc}` and `{f: dbl}` intern to one type. Deciding per flow gave
+320 of the 929 differing field classes on the closures corpus a co-sharer of their layout that
+decided different storage. Holding them (the alternative) leaves about a third of R2b's classes on
+legacy field storage for good, so neither R2b-3's deletions nor R3's could happen. Joined, 30
+remain, all reads the IR does not name.
+
+**The price.** Precision only. Two flows that never meet, on one layout, share the union of their
+members: a field each flow would have stored as one direct member becomes a tag over both. That is
+master's own storage for that layout, so no program is stored worse than on master. The `lost` gate
+becomes stricter (more members reach each call), and it reads 0 on closures. Splitting a record
+type per allocation site, which would win the precision back, is a type-system change and is noted
+as a possible later item, not R2b's.
+
+**Ruled by** the coordinator on lane COV-CLOS-3's R2b-0 measurement, choosing the join (B) over
+holding shared-layout classes (A). The owner may overrule.
+
 ## `match` over a `string`: literal arms and a required `_` (coordinator ruling, 2026-12-02) — #11288
 
 **A `match` whose scrutinee is `string` dispatches on string LITERALS, and its `_` arm is
