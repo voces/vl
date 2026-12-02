@@ -548,3 +548,22 @@ folds it the same, so `instCloneShape` reads past it: the 71 `??` slots switch, 
 changes in the same A/B (5 programs' bytes differ). `==` re-dispatch is not a copy this way: taking it
 from the header gives 4 invalid modules (records stored apart compared as a niche, a nullable record
 field read), so that family stays on its clones until the builder lowers mono's compare.
+
+### §11 addendum: I3's `fnfree` builds from its header (2026-12-02)
+
+`instHeaderSwitch` now admits a hole instance of the `fnfree` family beside `closed`. Two checks keep
+a slot on its clone, each under its own shadow row:
+
+- **`delivered row` (40 slots).** Mono pins a parameter at the row its callers deliver it at: the key's
+  `#r.<i>` (D15173), or a global held at its storage (D14426). The header types it at the instance's
+  elaborated record. `instParamsApart` compares the clone's pinned annotations with the instance's
+  types (D18304).
+- **`map union walk` (3 slots).** A parameter walked by `for` as a union of maps. The header's read
+  rep of the parameter is not the box, so `lmForUnionArms` finds no arms (D18303's guard).
+
+Both point at one reader: a header's read rep of a parameter (`readRepOf`'s memo is keyed by node and
+frame, not by instance). The `is target` family of §11's I2 addendum reads through it too.
+
+Over the 10,469 `tests/cases` programs, 1,438 more hole slots build from their header (5,126 → 6,564),
+and the A/B against master shows 0 build or output changes (6 programs' bytes differ). `fnvalued` stays
+on its clone, after FNREP R2 (D18306).

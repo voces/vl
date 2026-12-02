@@ -420,6 +420,7 @@ let parkPlace = -1
 
 export function irFnrepReset() {
   placeKey = Map()
+  decWhy = Map()
   globalReaders = Map()
   ufParent = []
   ufSize = []
@@ -2658,6 +2659,9 @@ export function placeDiffers(q: i32, rep: string, msKeys: string[]): boolean {
 // member, and every place is a variable, parameter, result, constant tag callee, field or module
 // global) and its rep, kept in `decRoot` by class root. Answers how many classes flip.
 export let decRoot: {[i32]: i32} = Map()
+// Each decided class's outcome by root: `retyped`, `agrees` (today's storage already its rep), or
+// `held-<reason>` as the decide row counts it (R3a's census of the late-decided sets).
+export let decWhy: {[i32]: string} = Map()
 export let decHeldDeclined = 0
 let decFrozen = false
 export let decHeldInst = 0
@@ -2666,6 +2670,7 @@ let decMembers: i32[][] = []
 
 export function irFnrepDecide(): i32 {
   decRoot = Map()
+  decWhy = Map()
   decKind = []
   decMembers = []
   closeOverMembers()
@@ -2714,10 +2719,12 @@ export function irFnrepDecide(): i32 {
     if ms.length == 0 { continue }
     if byDeclined[r] ?? false {
       decHeldDeclined = decHeldDeclined + 1
+      decWhy[r] = "held-declined"
       continue
     }
     if noInst[r] ?? false {
       decHeldInst = decHeldInst + 1
+      decWhy[r] = "held-inst"
       continue
     }
     const cap = capOf[r] ?? false
@@ -2923,7 +2930,10 @@ export function irFnrepRetype(): i32 {
     for q in ps {
       if placeDiffers(q, kind, msKeys) { differs = true }
     }
-    if !differs { continue }
+    if !differs {
+      decWhy[r] = "agrees"
+      continue
+    }
     // A value call through the class dispatches over the members' units at its signature, which
     // the IR builds itself (`irFnrepFlipArms`); a class moved to a closure needs none.
     const calls: i32[] = []
@@ -2967,10 +2977,12 @@ export function irFnrepRetype(): i32 {
     }
     if twin {
       decHeldIdentity = decHeldIdentity + 1
+      decWhy[r] = "held-identity"
       continue
     }
     if foreignCall && kind != "closure" {
       decHeldForeignCall = decHeldForeignCall + 1
+      decWhy[r] = "held-foreign-call"
       decHeldForeignRoots.push(r)
       continue
     }
@@ -2984,6 +2996,7 @@ export function irFnrepRetype(): i32 {
     }
     if keyed {
       decHeldKeyed = decHeldKeyed + 1
+      decWhy[r] = "held-keyed"
       continue
     }
     // A call that never returns is lowered as a dead call, past the flip dispatch; a class whose
@@ -2998,6 +3011,7 @@ export function irFnrepRetype(): i32 {
     }
     if neverCall {
       decHeldNeverCall = decHeldNeverCall + 1
+      decWhy[r] = "held-never-call"
       continue
     }
     // A global holding a generic's alias is written as that generic's closure core, which the
@@ -3009,6 +3023,7 @@ export function irFnrepRetype(): i32 {
     }
     if genericAlias {
       decHeldGenericAlias = decHeldGenericAlias + 1
+      decWhy[r] = "held-generic-alias"
       continue
     }
     // Each arm returns a map at its own unit's row, where today's closure call joins them at the
@@ -3028,10 +3043,12 @@ export function irFnrepRetype(): i32 {
     }
     if mapResult {
       decHeldMapResult = decHeldMapResult + 1
+      decWhy[r] = "held-map-result"
       continue
     }
     if sharedNode[r] ?? false {
       decHeldSharedNode = decHeldSharedNode + 1
+      decWhy[r] = "held-shared-node"
       continue
     }
     // A function's result is typed by its signature, and through a value call by the callee
@@ -3044,6 +3061,7 @@ export function irFnrepRetype(): i32 {
     }
     if resultByValue {
       decHeldResult = decHeldResult + 1
+      decWhy[r] = "held-result"
       continue
     }
     // A function whose parameter changes storage and that is itself a value elsewhere is called
@@ -3062,6 +3080,7 @@ export function irFnrepRetype(): i32 {
     }
     if paramOfValue {
       decHeldValueFn = decHeldValueFn + 1
+      decWhy[r] = "held-value-fn"
       continue
     }
     const recN: i32[] = []
@@ -3069,10 +3088,12 @@ export function irFnrepRetype(): i32 {
     const recOk = recordNodes(ps, kidHome, kidName, allOf, recN, recNm)
     if called || (nodes.length == 0 && recN.length == 0) {
       decHeldShape = decHeldShape + 1
+      decWhy[r] = "held-shape"
       continue
     }
     if !recOk {
       decHeldRecordShape = decHeldRecordShape + 1
+      decWhy[r] = "held-record-shape"
       continue
     }
     const sorted = sortedI32(ms)
@@ -3081,6 +3102,7 @@ export function irFnrepRetype(): i32 {
     // somewhere is not ours to mark.
     if s >= 0 && !fnTagSetIsTagged(s) && fnTagSetTy(s) >= 0 {
       decHeldSharedSet = decHeldSharedSet + 1
+      decWhy[r] = "held-shared-set"
       continue
     }
     // A node with no type of its own (a parameter typed by its annotation) is not re-typed.
@@ -3103,6 +3125,7 @@ export function irFnrepRetype(): i32 {
     }
     if !ok {
       decHeldShape = decHeldShape + 1
+      decWhy[r] = "held-shape"
       continue
     }
     // A signature over function types, or one another place's signature takes or returns, keys
@@ -3124,12 +3147,14 @@ export function irFnrepRetype(): i32 {
     }
     if higher {
       decHeldHigher = decHeldHigher + 1
+      decWhy[r] = "held-higher"
       continue
     }
     // An argument of a value call is converted at the callee value's parameter type, which no
     // re-type of this class reaches.
     if argRoots[r] ?? false {
       decHeldArg = decHeldArg + 1
+      decWhy[r] = "held-arg"
       continue
     }
     // A node is re-typed in its unit's frame, which an instance's re-check records and reads
@@ -3211,8 +3236,10 @@ export function irFnrepRetype(): i32 {
       }
       if rowless {
         decHeldRecordRow = decHeldRecordRow + 1
+        decWhy[r] = "held-record-row"
       } else {
         decHeldReader = decHeldReader + 1
+        decWhy[r] = "held-reader"
       }
       continue
     }
@@ -3223,6 +3250,7 @@ export function irFnrepRetype(): i32 {
     }
     decRetyped = decRetyped + 1
     if recN.length > 0 { decRetypedRecord = decRetypedRecord + 1 }
+    decWhy[r] = "retyped"
     for q in ps {
       if placeKind[q] == "g" {
         for gu in globalReaders[q] ?? [] { units[gu] = true }
