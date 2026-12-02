@@ -5,6 +5,8 @@
 //     vl run scripts/fnrep-shadow.vl -- --corpus [paths…]   totals over the `@run` files under `paths`
 //     vl run scripts/fnrep-shadow.vl -- --self              the self-compile's summary rows
 //     vl run scripts/fnrep-shadow.vl -- --fast              `--check` over `sample.txt` (gate.sh's row)
+//     vl run scripts/fnrep-shadow.vl -- --late [--write]    R3a: each late-tags cell's set, its class's
+//                                                           outcome with the override on, per step
 //     vl run scripts/fnrep-shadow.vl -- --check [paths…]    the controls, then `lost`, `lost-slot` and
 //                                                           `lost-slot-call` = 0 outside `lost-allow.txt`
 //                                                           (default: tests/cases/closures)
@@ -21,7 +23,7 @@ import { exit, runProgram } from "std:process"
 import { Utf8Error, decodeUtf8Lossy } from "std:utf8"
 import { parseI32, toString } from "std:fmt"
 import { join, lastIndexOf, split, startsWith, trim } from "std:str"
-import { concat } from "std:array"
+import { concat, sorted } from "std:array"
 import { die, fanOutArgv, mktempDirArgs } from "./lib/common"
 import { readText } from "./lib/corpus"
 
@@ -114,13 +116,17 @@ function programsUnder(path: string): string[] {
 }
 
 // Builds `files` with the shadow armed, `jobs()` at once: each `fnrep` row, after its program.
-function rowsOf(files: string[]): string[] {
+function rowsOf(files: string[]): string[] { return rowsOfEnv(files, "") }
+
+// `rowsOf` with `extra` (`NAME=value …`) in each build's environment.
+function rowsOfEnv(files: string[], extra: string): string[] {
   const tmp = trim(sh(["mktemp"].concat(mktempDirArgs("fnrep-shadow."))))
   const list = tmp + "/list"
   const w = writeTextFile(list, join(files, "\n") + "\n")
   if w is IoError { die("fnrep-shadow: cannot write " + list, 2) }
   const sc = shadowCompiler()
-  const env = "f=$1; VL_STD=\"$PWD/std\" VL_FNREP_SHADOW=1 VL_IR_SHADOW=1"
+  const env = "f=$1; VL_STD=\"$PWD/std\" VL_FNREP_SHADOW=1 VL_IR_SHADOW=1 "
+    + extra
   const worker = "\{env} \{VL} build \"$f\" --compiler \{sc} -o /dev/null 2>&1"
     + " | grep '\tfnrep ' | sed \"s|^.*\tfnrep |$f fnrep |\""
   const r = runProgram(
@@ -253,6 +259,9 @@ function main() {
     }
     return 0
   }
+  if mode == "--late" {
+    return lateCensus(rest.length > 0 && rest[0] == "--write")
+  }
   if mode == "--fast" {
     const sample: string[] = []
     for l in split(readText(SAMPLE), "\n") {
@@ -269,6 +278,72 @@ function main() {
     return 0
   }
   for r in rowsOf(args) { print(r) }
+  return 0
+}
+
+const LATE_CELLS = "scripts/silent-sweep/distilled/named"
+const LATE_OUT = "scripts/fnrep-shadow/late-census.txt"
+
+// A set's member names, sorted, a lambda's as `<lambda>` (the late row's spelling).
+function memberKey(names: string): string {
+  const ms: string[] = []
+  for m in split(names, ",") {
+    ms.push(if startsWith(m, "__lambda") { "<lambda>" } else { m })
+  }
+  return join(sorted(ms, (a: string, b: string) => a < b), ",")
+}
+
+// The text between the first `{` and the next `}` of `row`, or "".
+function braced(row: string): string {
+  const a = row.indexOf("{")
+  if a < 0 { return "" }
+  const rest = row.slice(a + 1, row.length)
+  const b = rest.indexOf("}")
+  return if b >= 0 { rest.slice(0, b) } else { "" }
+}
+
+// R3a's census: each `lt_<step>_<n>` cell of the late-tags acceptance sets (`late-tags-fnrep`),
+// built with the override on, and the outcome of the class holding the set its first line names
+// (`not-late` when the program prints that late set no more). Prints a line per cell and a count
+// per step and outcome; `--write` keeps the lines in `late-census.txt`.
+function lateCensus(write: boolean): i32 {
+  const files: string[] = []
+  for l in split(sh(["sh", "-c", "ls " + LATE_CELLS + "/lt_*.vl"]), "\n") {
+    if l != "" { files.push(l) }
+  }
+  const rows = rowsOfEnv(files, "VL_TEST_FNREP_FAULT=1")
+  const lines: string[] = []
+  const count: Map<string, i32> = Map()
+  const keys: string[] = []
+  for f in files {
+    const first = split(readText(f), "\n")[0]
+    const want = memberKey(braced(first))
+    let status = "not-late"
+    for r in rows {
+      if startsWith(r, f + " fnrep late set=") && memberKey(braced(r)) == want {
+        const at = r.indexOf(" status=")
+        status = if at >= 0 { r.slice(at + 8, r.length) } else { "?" }
+        break
+      }
+    }
+    const base = f.slice(f.lastIndexOf("/") + 1, f.length)
+    const step = split(base, "_")[1]
+    lines.push(base + "\t" + step + "\t" + status)
+    const k = step + " " + status
+    if (count[k] ?? 0) == 0 { keys.push(k) }
+    count[k] = (count[k] ?? 0) + 1
+  }
+  for l in lines { print(l) }
+  for k in sorted(keys, (a: string, b: string) => a < b) {
+    print("  \{k} \{toString(count[k] ?? 0)}")
+  }
+  if write {
+    const head = "# R3a: each late-tags cell, its FNREP step, and its class's outcome with the override on\n"
+      + "# (`fnrep-shadow.vl -- --late --write`; `out:<kinds>` = place kinds no step flips yet).\n"
+    const w = writeTextFile(LATE_OUT, head + join(lines, "\n") + "\n")
+    if w is IoError { die("fnrep-shadow: cannot write " + LATE_OUT, 2) }
+  }
+  if shadowDir != "" { sh(["rm", "-r", shadowDir]) }
   return 0
 }
 
