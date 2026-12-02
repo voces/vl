@@ -1003,6 +1003,48 @@ axis(
   (d) => twoFiles(d, genOneCallback(400, true), genOneCallback(400, false)),
 );
 
+// The same callback beside 800 long bodies that call nothing, against the loop. Mono's passes
+// before the walk read only the statements holding a function value, so the bodies cost the
+// callback nothing. Fuel reads 1.064; with those passes reading every statement it read 1.107.
+// The bar is deliberately tight: fuel is a count, and the margin is the compiler changing.
+const genOneCallbackLongBodies = (n: number, lam: boolean): string => {
+  const o: string[] = ["type Fact = { k: i32, v: i32 }"];
+  for (let k = 0; k < n; k++) {
+    o.push(`function f${k}(a: i32): i32 {`, "  let t = a");
+    for (let j = 0; j < 20; j++) {
+      o.push(`  t = t * ${j % 7 + 1} + ${k % 11} - a`);
+    }
+    o.push("  return t", "}");
+  }
+  o.push("function keep(fs: Fact[], lim: i32): Fact[] {");
+  if (lam) o.push("  return fs.filter((f) => f.v < lim)");
+  else {
+    o.push(
+      "  const out: Fact[] = []",
+      "  for f in fs { if f.v < lim { out.push(f) } }",
+      "  return out",
+    );
+  }
+  o.push("}", "let acc = 0");
+  for (let k = 0; k < n; k++) o.push(`acc = acc + f${k}(${k % 5})`);
+  o.push(
+    "print(acc)",
+    "print(keep([{ k: 1, v: 2 }, { k: 2, v: 9 }], 5).length)",
+  );
+  return o.join("\n") + "\n";
+};
+axis(
+  "one list callback beside many long bodies",
+  1.09,
+  "A `monomorphize` pass before the walk (`monoFlowReads`, `monoInertReach`, `monoCallReturnedRecReads`, compiler/emit_mono.vl) is reading statements that hold no function value.",
+  (d) =>
+    twoFiles(
+      d,
+      genOneCallbackLongBodies(800, true),
+      genOneCallbackLongBodies(800, false),
+    ),
+);
+
 // D15630's two pairs. A list parameter's delivery query in the mono pass followed each caller's
 // argument back up the call graph, unmemoised, to depth 8: a recursive walker with six self-calls
 // cost 6^8 steps per `push` (fuel 124G against 8M), and an `i32[]` handed down seven layers of
