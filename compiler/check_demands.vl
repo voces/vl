@@ -12,11 +12,13 @@ import {
   BND_ARG,
   BND_BIN,
   BND_BM,
+  BND_CTN,
   BND_LET,
   BND_MEM,
   Bound,
   bndAt,
   bndCount,
+  bndOwnRows,
 } from "./check_iface"
 import {
   atCallWhere,
@@ -272,11 +274,11 @@ import {
   CTN_KEY,
   CTN_LIST0,
   CTN_OPS,
-  arrayDemandKey,
   calleeWriteNote,
   coalHoleFn,
   coalHoleTy,
-  ctnOpsOf,
+  ctnOnMatches,
+  ctnParamOps,
   holeAltNames,
   holeAltResidualTy,
   holeAltTys,
@@ -290,7 +292,7 @@ import {
   narHoleDeliveryElem,
   narHoleDeliveryFn,
   narHoleDeliveryHole,
-  noteCtnOps,
+  noteCtnOp,
   noteNarHoleDelivery,
   tyLinkRecLists,
 } from "./check_hole_rows"
@@ -1556,13 +1558,14 @@ export function holeFnDeliveryDemands(
   const d = tyAt(dstTy)
   if !(s is TyFunc) || !(d is TyFunc) { return 0 }
   if s.fnParamTypes.length != d.fnParamTypes.length { return 0 }
+  const ops = ctnParamOps(s.fnParamTypes)
   let i = 0
   while i < s.fnParamTypes.length {
     const pv = tyAt(s.fnParamTypes[i])
     const at = d.fnParamTypes[i]
     if pv is TyVar {
       if tyIsHole(s.fnParamTypes[i]) && !tyHasHole(at) {
-        const op = ctnRefusedOp(ctnOpsOf(s.fnParamTypes[i]), at)
+        const op = ctnRefusedOp(ops[i], at)
         if op >= 0 {
           tErr(
             who
@@ -1717,24 +1720,35 @@ function ctnOpBits(names: string[]): i32 {
   return b
 }
 
-// Whether argument `argN` of type `at` takes the container operations the body applied to the
-// parameter typed `row`, reporting the first it does not. A hole of the caller's handed in takes
-// them to its own call.
-export function holeArgCtnOk(row: i32, at: i32, argN: i32, ix: i32): boolean {
-  const ops = ctnOpsOf(row)
+// The container rule for `BND_CTN` bound `row` of `calleeFn` at the bindings: an argument that
+// lacks an operation the body applied to its parameter is refused at the argument, once, naming
+// the first such operation in `CTN_OPS` order. A hole of the caller's takes the operation along.
+export function ctnRule(
+  bNames: string[],
+  bTys: i32[],
+  ix: i32,
+  calleeFn: i32,
+  hNames: string[],
+  hArgNo: i32[],
+  hArgNode: i32[],
+  row: Bound,
+) {
+  if !cstrOwnedBy(row.fn, calleeFn) { return 0 }
+  const argN = cstrArgNoOf(row.on, hNames, hArgNo)
+  const at = substTyDeep(row.on, bNames, bTys)
+  if argN <= 0 || at < 0 || at == row.on { return 0 }
+  if tyAt(at) is TyVar {
+    noteCtnOp(at, row.a, ix)
+    return 0
+  }
+  if ctnRefusedOp(1 << row.a, at) < 0 { return 0 }
+  let ops = 0
+  for k in bndOwnRows(BND_CTN, row.fn) {
+    const b = bndAt(BND_CTN, k)
+    if ctnOnMatches(b.on, row.on) { ops = ops | (1 << b.a) }
+  }
   const op = ctnRefusedOp(ops, at)
-  if op >= 0 {
-    holeArgCtnErr(argN, op, at, ix)
-    return false
-  }
-  if ops != 0 && at >= 0 && tyAt(at) is TyVar {
-    noteCtnOps(arrayDemandKey(at), ops)
-  }
-  return true
-}
-
-// Reports argument `at` refused operation `op`, naming the kinds that take it and the use.
-export function holeArgCtnErr(argN: i32, op: i32, at: i32, ix: i32) {
+  if op != row.a { return 0 }
   tErr(
     "argument "
       + i32ToStr(argN)
@@ -1744,9 +1758,13 @@ export function holeArgCtnErr(argN: i32, op: i32, at: i32, ix: i32) {
       + tyToStr(at)
       + " — the body "
       + ctnUseStr(op),
-    ix,
+    argNodeOr(cstrArgNodeOf(argN, hArgNo, hArgNode), ix),
   )
   return 0
+}
+
+function argNodeOr(node: i32, ix: i32): i32 {
+  return if node >= 0 { node } else { ix }
 }
 
 // The container kinds `ctnOpsTaken` grants operation `op`.

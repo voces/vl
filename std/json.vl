@@ -121,11 +121,33 @@ function cpStep(s: string, i: i32): i32 {
   return n
 }
 
-// `s` as a JSON string literal, quotes included, pushed onto `buf` as UTF-8 bytes. A
+// The render's output and its failure. `b[0, n)` is the text so far; `b` is
+// replaced, never resized, when `reserve` grows it. The failure rides here so
+// `renderInto` can answer a plain boolean and every level can prepend its own
+// pointer segment on the way out. Do not rebind `err` to read it.
+type Rend = { err: JsonError | null, b: u8[], n: i32 }
+
+// Make room for `need` more bytes past `r.n`, at least doubling, so a writer can
+// store by index into a local copy of `r.b` and publish its end once.
+function reserve(r: Rend, need: i32) {
+  const want = r.n + need
+  if want <= r.b.length { return }
+  let cap = r.b.length * 2
+  if cap < want { cap = want }
+  const nb: u8[] = __array_new_default__(cap)
+  __array_copy__(nb, 0, r.b, 0, r.n)
+  r.b = nb
+}
+
+// `s` as a JSON string literal, quotes included, written as UTF-8 bytes. A
 // well-formed character passes through raw; an ill-formed one is U+FFFD, as `for cp in s`
-// reads it.
-function pushQuoted(buf: u8[], s: string) {
-  buf.push(34)
+// reads it. Six bytes per input byte (`\u001f`) bounds the reservation.
+function putQuoted(r: Rend, s: string) {
+  reserve(r, s.length * 6 + 2)
+  const b = r.b
+  let p = r.n
+  b[p] = 34
+  p = p + 1
   let i = 0
   while i < s.length {
     const c = s[i]
@@ -134,57 +156,95 @@ function pushQuoted(buf: u8[], s: string) {
       if n > 0 {
         let k = 0
         while k < n {
-          buf.push(s[i + k])
+          b[p] = s[i + k]
+          p = p + 1
           k = k + 1
         }
         i = i + n
       } else {
-        buf.push(0xEF)
-        buf.push(0xBF)
-        buf.push(0xBD)
+        b[p] = 0xEF
+        b[p + 1] = 0xBF
+        b[p + 2] = 0xBD
+        p = p + 3
         i = if n == -1 { i + 1 } else { i - n - 8 }
       }
     } else {
       if c == 34 || c == 92 {
-        buf.push(92)
-        buf.push(c)
+        b[p] = 92
+        b[p + 1] = c
+        p = p + 2
       } else if c < 32 {
         const named = namedEscape(c)
-        buf.push(92)
+        b[p] = 92
         if named != 0 {
-          buf.push(named as! u8)
+          b[p + 1] = named as! u8
+          p = p + 2
         } else {
           // Everything else below U+0020 takes the six-character form, with lowercase hex.
-          buf.push(117)
-          buf.push(48)
-          buf.push(48)
-          buf.push(hexDigit(c >> 4) as! u8)
-          buf.push(hexDigit(c & 15) as! u8)
+          b[p + 1] = 117
+          b[p + 2] = 48
+          b[p + 3] = 48
+          b[p + 4] = hexDigit(c >> 4) as! u8
+          b[p + 5] = hexDigit(c & 15) as! u8
+          p = p + 6
         }
       } else {
-        buf.push(c)
+        b[p] = c
+        p = p + 1
       }
       i = i + 1
     }
   }
-  buf.push(34)
+  b[p] = 34
+  r.n = p + 1
 }
 
 // The bytes of `s`, which here is always ASCII (a number or a literal word).
-function pushText(buf: u8[], s: string) {
+function putText(r: Rend, s: string) {
+  reserve(r, s.length)
+  const b = r.b
+  const p = r.n
   let i = 0
   while i < s.length {
-    buf.push(s[i])
+    b[p + i] = s[i]
     i = i + 1
   }
+  r.n = p + s.length
 }
 
-// The walk's failure, carried beside the buffer so `renderInto` can answer a
-// plain boolean and every level can prepend its own pointer segment on the way
-// out. Do not make `renderInto` void, and do not rebind `err` to read it.
-type Rend = { err: JsonError | null }
+// A finite `x`. A whole value below 2^53 is its exact integer digits, written
+// straight into the output; any other goes through `numText`.
+function putNum(r: Rend, x: f64) {
+  const ax = if x < 0.0 { 0.0 - x } else { x }
+  if ax >= 1.0 && ax < 9007199254740992.0 && floor(ax) == ax {
+    let m = ax as! i64
+    reserve(r, 17)
+    const b = r.b
+    let p = r.n
+    if x < 0.0 {
+      b[p] = 45
+      p = p + 1
+    }
+    let w = 1
+    let t = m
+    while t >= 10 {
+      t = t / 10
+      w = w + 1
+    }
+    let q = p + w
+    while q > p {
+      q = q - 1
+      b[q] = (48 + ((m % 10) as! i32)) as! u8
+      m = m / 10
+    }
+    r.n = p + w
+    return
+  }
+  putText(r, numText(x))
+}
 
-// First failure wins, and a render error's `at` is always 0.
+// The walk's failure is recorded on `r`; first failure wins, and a render
+// error's `at` is always 0.
 function rendFail(
   r: Rend,
   kind: "syntax" | "duplicate" | "depth" | "nonfinite",
@@ -199,16 +259,23 @@ function underSeg(r: Rend, seg: string) {
   if r.err != null { r.err.path = "/" + seg + r.err.path }
 }
 
-// Walk `v` into `buf`, answering whether it was written; `r` carries WHY when
+// One byte of punctuation.
+function putByte(r: Rend, c: i32) {
+  reserve(r, 1)
+  r.b[r.n] = c as! u8
+  r.n = r.n + 1
+}
+
+// Walk `v` into `r`, answering whether it was written; `r.err` carries WHY when
 // it was not. `depth` counts the containers already open, so the cap is checked
 // as a container is entered.
-function renderInto(v: Json, buf: u8[], depth: i32, r: Rend): boolean {
+function renderInto(v: Json, depth: i32, r: Rend): boolean {
   if v is null {
-    pushText(buf, "null")
+    putText(r, "null")
     return true
   }
   if v is boolean {
-    if v { pushText(buf, "true") } else { pushText(buf, "false") }
+    if v { putText(r, "true") } else { putText(r, "false") }
     return true
   }
   if v is f64 {
@@ -216,11 +283,11 @@ function renderInto(v: Json, buf: u8[], depth: i32, r: Rend): boolean {
       rendFail(r, "nonfinite", "no JSON spelling for this number")
       return false
     }
-    pushText(buf, numText(v))
+    putNum(r, v)
     return true
   }
   if v is string {
-    pushQuoted(buf, v)
+    putQuoted(r, v)
     return true
   }
   if v is Json[] {
@@ -228,17 +295,17 @@ function renderInto(v: Json, buf: u8[], depth: i32, r: Rend): boolean {
       rendFail(r, "depth", "nesting exceeds the depth cap")
       return false
     }
-    buf.push(91)
+    putByte(r, 91)
     let i = 0
     while i < v.length {
-      if i > 0 { buf.push(44) }
-      if !renderInto(v[i], buf, depth + 1, r) {
+      if i > 0 { putByte(r, 44) }
+      if !renderInto(v[i], depth + 1, r) {
         underSeg(r, toString(i))
         return false
       }
       i = i + 1
     }
-    buf.push(93)
+    putByte(r, 93)
     return true
   }
   if v is { [string]: Json } {
@@ -248,22 +315,22 @@ function renderInto(v: Json, buf: u8[], depth: i32, r: Rend): boolean {
       rendFail(r, "depth", "nesting exceeds the depth cap")
       return false
     }
-    buf.push(123)
+    putByte(r, 123)
     let first = true
     let bad = ""
     for k in o {
       if r.err == null {
-        if !first { buf.push(44) }
+        if !first { putByte(r, 44) }
         first = false
-        pushQuoted(buf, k)
-        buf.push(58)
+        putQuoted(r, k)
+        putByte(r, 58)
         // A key reached by iteration is always present, so a `null` here is a STORED
         // JSON null and renders as one.
         const mv = o[k]
         if mv == null {
-          pushText(buf, "null")
+          putText(r, "null")
         } else {
-          if !renderInto(mv, buf, depth + 1, r) { bad = k }
+          if !renderInto(mv, depth + 1, r) { bad = k }
         }
       }
     }
@@ -271,7 +338,7 @@ function renderInto(v: Json, buf: u8[], depth: i32, r: Rend): boolean {
       underSeg(r, ptrSeg(bad))
       return false
     }
-    buf.push(125)
+    putByte(r, 125)
     return true
   }
   // Unreachable while `Json` has six arms and all six are above. A seventh added
@@ -290,9 +357,8 @@ function renderInto(v: Json, buf: u8[], depth: i32, r: Rend): boolean {
 // arrives. No whitespace at all, objects in INSERTION order, `/` unescaped,
 // non-ASCII raw as UTF-8, and nothing partial is ever returned.
 export function toJson(self: Json): string | JsonError {
-  const buf: u8[] = []
-  const r: Rend = { err: null }
-  if !renderInto(self, buf, 0, r) {
+  const r: Rend = { err: null, b: __array_new_default__(64), n: 0 }
+  if !renderInto(self, 0, r) {
     if r.err != null { return r.err }
     // Unreachable while every failure above raises first. It is an error rather
     // than a partial document, and a value rather than a trap, because neither
@@ -304,7 +370,7 @@ export function toJson(self: Json): string | JsonError {
       "internal error in std:json: the render stopped without recording a reason; please report",
     )
   }
-  return __str_from_bytes__(buf, 0, buf.length)
+  return __str_from_bytes__(r.b, 0, r.n)
 }
 
 // ── the parser ───────────────────────────────────────────────────────────────

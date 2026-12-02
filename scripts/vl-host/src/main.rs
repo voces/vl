@@ -5139,10 +5139,20 @@ fn ty_census_on() -> bool {
     std::env::var("VL_TY_CENSUS").ok().as_deref() == Some("1")
 }
 
+/// A knob that reads a tool only the tooling compiler (`compiler/entry_tooling.vl`) carries, set on
+/// a compile whose seed lacks it: say so and exit, rather than print nothing.
+fn tooling_knob_missing(knob: &str) -> ! {
+    eprintln!(
+        "error: {knob} needs the tooling compiler: vl build compiler/entry_tooling.vl -o <tooling.wasm>, \
+         then pass --compiler <tooling.wasm>"
+    );
+    std::process::exit(EXIT_USAGE);
+}
+
 /// Under `$VL_TY_CENSUS=1`, print one `[tyat] <path>: <row>` line to stderr per row of the
 /// guest's substitution census: per (node, instance), the template's type substituted at the
-/// instance, the elaboration's record and mono's clone. A seed without `tyCensusBuild` prints
-/// nothing.
+/// instance, the elaboration's record and mono's clone. A seed without `tyCensusBuild` (the default
+/// seed; the census is the tooling compiler's) is refused with `tooling_knob_missing`.
 fn report_ty_census(inst: &Instance, store: &mut Store<()>, path: &str) {
     if !ty_census_on() {
         return;
@@ -5152,7 +5162,7 @@ fn report_ty_census(inst: &Instance, store: &mut Store<()>, path: &str) {
         inst.get_typed_func::<i32, i32>(&mut *store, "tyCensusLen"),
         inst.get_typed_func::<(i32, i32), i32>(&mut *store, "tyCensusAt"),
     ) else {
-        return;
+        tooling_knob_missing("$VL_TY_CENSUS");
     };
     let n = build.call(&mut *store, ()).unwrap_or(0);
     let mut rows = String::new();
@@ -6727,6 +6737,7 @@ fn expect_extern_sig(name: &str, ft: &FuncType, params: &[&str], result: &[&str]
 /// a wrong answer), and a name outside it is a LOAD error naming the function. That refusal
 /// is the enforcement half of the design — the invoker must implement every extern — and it
 /// is deliberately better worded than wasmtime's anonymous `unknown import`.
+/// Under `vl test` (`STUB_EXTERNS`) such a name is a stub that fails only the test that calls it.
 ///
 /// `vl build` does NOT apply it: a built module is for whatever host will run it, and this
 /// list describes only the one embedded here.
@@ -6774,6 +6785,16 @@ fn register_extern_imports(
                     Ok(())
                 })?;
             }
+            // Under `vl test` a module is often imported only for its pure functions, so an
+            // unprovided extern is a stub that fails the test that CALLS it, naming the extern.
+            _ if STUB_EXTERNS.load(Ordering::Relaxed) => {
+                let msg = format!(
+                    "extern function `{name}` was called, but `vl test` does not provide it \
+                     (`vl` implements: nowMillis); test the code that calls it under the host \
+                     that implements it"
+                );
+                linker.func_new("extern", &name, ft, move |_c, _a, _r| bail!("{msg}"))?;
+            }
             _ => bail!(
                 "extern function `{name}` is declared but this host does not provide it \
                  (`vl` implements: nowMillis)"
@@ -6809,6 +6830,10 @@ static GLOBAL_DEFINES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// Whether each module must declare every `--extern` name: true for a single `vl run`, false
 /// under `vl test` and `vl run --batch`, where one command line serves many modules.
 static STRICT_DEFINES: AtomicBool = AtomicBool::new(true);
+
+/// Whether an extern function this host does not implement is defined as a stub that fails
+/// when called, instead of refusing the load: true under `vl test` only.
+static STUB_EXTERNS: AtomicBool = AtomicBool::new(false);
 
 /// The `--extern` names some instantiated module declared, for the many-module check.
 static USED_DEFINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -8613,8 +8638,15 @@ fn trap_text(e: &Error) -> String {
     if let Some(trap) = e.downcast_ref::<Trap>() {
         return trap.to_string();
     }
-    format!("{e}")
-        .lines()
+    // A host function's own error (an unprovided extern's stub) is the root of wasmtime's
+    // "error while executing" wrapper; the wrapper's line names nothing.
+    let top = format!("{e}");
+    let text = if top.starts_with("error while executing") {
+        e.chain().last().map_or(top.clone(), |c| c.to_string())
+    } else {
+        top
+    };
+    text.lines()
         .next()
         .unwrap_or("execution failed")
         .trim()
@@ -10978,6 +11010,7 @@ fn take_test_externs(args: &[String]) -> Vec<String> {
         i += 1;
     }
     STRICT_DEFINES.store(false, Ordering::Relaxed);
+    STUB_EXTERNS.store(true, Ordering::Relaxed);
     *GLOBAL_DEFINES.lock().unwrap() = defines;
     rest
 }

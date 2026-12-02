@@ -7,7 +7,7 @@ import {
   mapShapeSetToMap,
 } from "./map_shapes"
 import { irOnceRefSlotAt } from "./emit_union_casts"
-import { instHeaderCalleeSlot } from "./inst_ty"
+import { instHeaderCalleeSlot, instHeaderOn } from "./inst_ty"
 import { recArmDeliveredTy } from "./check_union_arm"
 import { cloLiftCalleeOf } from "./ir_lift_scan"
 import { cloLiftWriteCount, cloLifted, cloLiftedFes } from "./ir_lift"
@@ -9452,6 +9452,138 @@ function emitVariantFieldsEq(al: i32, ar: i32, vi: i32, fnIx: i32) {
       if emitVariantFieldEqCore(vi, start + j, fnIx) < 0 { return -1 }
     }
     fbI32Bin(113) // 0x71 i32.and
+    j = j + 1
+  }
+  // Two views of one arm are equal only over the same concrete record, every field of it (D18209).
+  return emitArmConcreteEq(al, ar, variantHeap(vi))
+}
+
+// The heaps of the rows that subtype heap `h`, shallowest first: a record read as arm `h` may be
+// any of them, and the arm's own tag does not tell which (D18209).
+function armSubHeaps(h: i32): i32[] {
+  const heaps: i32[] = []
+  const depths: i32[] = []
+  let maxD = 0
+  let r = 0
+  while r < sHeapIdx.length {
+    const d = rowDepthBelowHeap(r, h)
+    depths.push(d)
+    if d > maxD { maxD = d }
+    r = r + 1
+  }
+  let d = 1
+  while d <= maxD {
+    r = 0
+    while r < sHeapIdx.length {
+      if depths[r] == d && !i32ListHas(heaps, sHeapIdx[r]) {
+        heaps.push(sHeapIdx[r])
+      }
+      r = r + 1
+    }
+    d = d + 1
+  }
+  return heaps
+}
+// The hops from row `r` up its declared supertypes to a row on heap `h`, or 0 where it never
+// reaches one (or sits on `h` itself).
+function rowDepthBelowHeap(r: i32, h: i32): i32 {
+  if r < 0 || r >= sHeapIdx.length || sHeapIdx[r] == h { return 0 }
+  let s = sSuperAt(r)
+  let hops = 1
+  while s >= 0 && s < sHeapIdx.length && hops <= sHeapIdx.length {
+    if sHeapIdx[s] == h { return hops }
+    s = sSuperAt(s)
+    hops = hops + 1
+  }
+  return 0
+}
+// ANDs into the arm-field answer on the stack whether the records parked in `al` and `ar`, both
+// read as heap `h`, are the same concrete record with every field of it equal. A record of `h`
+// itself adds nothing; one of a sub heap is compared at that heap's row. 0.
+function emitArmConcreteEq(al: i32, ar: i32, h: i32): i32 {
+  const subs = armSubHeaps(h)
+  if subs.length == 0 { return 0 }
+  emitConcreteHeapIdx(al, subs)
+  emitConcreteHeapIdx(ar, subs)
+  fbI32Bin(70) // 0x46 i32.eq
+  fbIf(127) // the same concrete record: its own fields decide
+  let k = 1
+  while k <= subs.length {
+    emitConcreteHeapIdx(al, subs)
+    fbI32Const(k)
+    fbI32Bin(70)
+    fbIf(127)
+    if emitSubHeapRowEq(al, ar, subs[k - 1]) < 0 { return -1 }
+    fbElse()
+    k = k + 1
+  }
+  fbI32Const(1) // a record of `h` itself: the arm fields already decided
+  k = subs.length
+  while k > 0 {
+    fbEnd()
+    k = k - 1
+  }
+  fbElse()
+  fbI32Const(0)
+  fbEnd()
+  fbI32Bin(113) // 0x71 i32.and
+  return 0
+}
+// Every field of the records parked in `al` and `ar`, both of heap `heap`, compared at that heap's
+// struct row, leaving 0/1.
+function emitSubHeapRowEq(al: i32, ar: i32, heap: i32): i32 {
+  let row = -1
+  let r = 0
+  while r < sHeapIdx.length && row < 0 {
+    if sHeapIdx[r] == heap { row = r }
+    r = r + 1
+  }
+  if row < 0 {
+    return emitFail(
+      "emitProgram: internal: a sub heap of a union arm has no struct row",
+    )
+  }
+  fbLocalGet(al)
+  fbRefCast(heap)
+  fbLocalGet(ar)
+  fbRefCast(heap)
+  const nl = structEqStashSlot(row)
+  const nr = structEqStashSlot(row + 1024)
+  fbLocalSet(nr)
+  fbLocalSet(nl)
+  const savedL = eqStashL
+  const savedR = eqStashR
+  eqStashL = nl
+  eqStashR = nr
+  const pathSi: i32[] = []
+  const pathFi: i32[] = []
+  const res = emitStructEqRec(
+    -2,
+    -3,
+    row,
+    pathSi,
+    pathFi,
+    fnIxOfNothing(),
+    EQ_ROOTS_EXPR,
+  )
+  eqStashL = savedL
+  eqStashR = savedR
+  return res
+}
+// The 1-based index into `subs` (shallowest first) of the deepest heap the record in `slot` is,
+// or 0 for none: `select` chains, the deepest test applied last. 0.
+function emitConcreteHeapIdx(slot: i32, subs: i32[]): i32 {
+  let k = subs.length
+  while k > 0 {
+    fbI32Const(k)
+    k = k - 1
+  }
+  fbI32Const(0)
+  let j = 0
+  while j < subs.length {
+    fbLocalGet(slot)
+    fbRefTest(subs[j])
+    fbSelect()
     j = j + 1
   }
   return 0
@@ -28215,6 +28347,20 @@ export function isDecidedFalse(condIx: i32, fnIx: i32): boolean {
 export function valueIfLitTrue(condIx: i32): boolean {
   const c = if condIx >= 0 { nodeAt(unwrapParen(condIx)) } else { null }
   return c is BoolLit && c.boolVal == 1
+}
+
+// Whether test `condIx` of function `fnIx` writes as the literal `true`: the literal itself, or under
+// INST's header a `!=` null test of a parameter its instance proves non-null, which mono's clone
+// rewrites to that literal (`monoDeadNullTest`).
+export function condFoldsTrue(condIx: i32, fnIx: i32): boolean {
+  if valueIfLitTrue(condIx) { return true }
+  const c = if condIx >= 0 && instHeaderOn() { nodeAt(unwrapParen(condIx)) } else { null }
+  if !(c is BinExpr) || c.binOp != "!=" { return false }
+  const op = deadNullTestOperand(c, fnIx)
+  return op >= 0
+    && nodeAt(op) is Ident
+    && identDeclOf(op) >= 0
+    && nodeAt(identDeclOf(op)) is Param
 }
 
 // Whether statement `if` `ifIx`, its condition written as constant `k` (-1 for none), ends its
