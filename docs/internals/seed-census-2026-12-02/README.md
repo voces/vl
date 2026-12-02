@@ -18,3 +18,13 @@ that compare seed bytes or provenance failed, and paths only they reach are not
 counted. Never executed in the corpus is not dead: a program outside it may
 reach the function. Each deletion classifies its functions by reading the source
 first (coordinator ruling, 2026-12-02).
+
+## Tooling that stays in the default seed
+
+- `check_stats.vl` (`$VL_CHECK_COST`, 8,443 B): the oracle-adoptions gate row
+  (`scripts/oracle/cases.ts --check-adoptions`) reads its `adopt` and `fnty`
+  rows from the default seed on every pull request, so moving it would build the
+  tooling compiler on every gate run (+44 CPU-s) to save 8 KB (coordinator
+  ruling, 2026-12-02).
+- `cli_budget.vl` (`vl check --budget`): a shipped CLI flag.
+- `check_rollback.vl`: the checker's quiet-probe mark and rollback, not tooling.
