@@ -600,3 +600,11 @@ review orders them. §2's last column names which deciders each deletes.
 R3's acceptance includes [D18160](inventory/D18160.md)'s witness, a compiler fault the late
 decision causes: an instance keyed under one storage decision for a set the program ends with
 another (coordinator ruling, 2026-12-01). It must run and print `11` once R3 deletes that decision.
+
+R3's acceptance also includes the classes held for their result (`held-result`, 54 over the 2,124
+closures programs at 3dcc03ffd, switch on). A function header takes its result from the
+annotation's descriptor (`fRetKind`, written by `buildFnMap` before the decide: 34), from the
+`$fnsig` while function values are used (4), or from a callee value's type (10 declarations that
+are values elsewhere, 6 lambdas). Re-typing the result of an un-annotated declaration outside these
+is sound but frees 1 class (branch `cov-union-fnrep-held-result`, parked; coordinator ruling,
+2026-12-02). These close when headers read the class's storage, not the legacy descriptor.
