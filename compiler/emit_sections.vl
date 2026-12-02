@@ -998,8 +998,7 @@ import { daTopAssignedAt } from "./check_definite"
 import {
   instHeaderEnter,
   instHeaderLeave,
-  instMapUnionWalk,
-  instParamsApart,
+  instParamPinsNote,
   instShadowReaders,
   tyAtInstall,
 } from "./inst_ty"
@@ -1019,6 +1018,7 @@ import {
   fnPosHeaderOn,
   gInstShadow,
   instLamCopies,
+  instParamPinSet,
   instSlotOfKey,
 } from "./inst_src"
 
@@ -8110,16 +8110,6 @@ function instHeaderSwitch(fnIx: i32, ci: i32): boolean {
   const pfx = if decl { "inst decl" } else { "inst hole" }
   const fam = if decl { "" } else { instFamily(t, key) }
   if fam == "fnvalued" { return false }
-  // A hole instance whose clone takes a parameter at another type than the header's: the row its
-  // callers deliver it at (`#r.<i>`, a global held at its storage), which mono's pin types it at.
-  if !decl && instMapUnionWalk(t, key) {
-    irShadowNote(pfx + " rewrite map union walk")
-    return false
-  }
-  if !decl && instParamsApart(t, inst, key) {
-    irShadowNote(pfx + " rewrite delivered row")
-    return false
-  }
   if decl && !instFnFree(t, key) { return false }
   // Mono's clone carries a rewrite the builder does not make yet: the clone builds.
   const shape = if decl { instCloneShape(t.fnBody, inst.fnBody) } else { "" }
@@ -8216,9 +8206,6 @@ function instCloneShape(t: i32, c: i32): string {
       }
       continue
     }
-    if na is IsExpr && nb is IsExpr && na.isVariant != nb.isVariant {
-      return "is target"
-    }
     const xa = if a >= 0 { nodeChildren(a) } else { [] }
     const xb = if b >= 0 { nodeChildren(b) } else { [] }
     if xa.length != xb.length { return ka + " children" }
@@ -8240,7 +8227,10 @@ function instRedispatchRecv(t: Call, c: Call): i32 {
 let instSwitched: {[i32]: i32[]} = Map()
 
 // The header switch's per-slot table, keyed by slot; emptied per compile and per prebuild.
-function instHeaderReset() { instSwitched = Map() }
+function instHeaderReset() {
+  instSwitched = Map()
+  instParamPinSet(Map())
+}
 
 // B3-2's static family of the hole instance at elaboration key `key` of template `t`: whether no type
 // the key binds and no parameter or node of the template's body can hold a function, a call's own
@@ -8319,6 +8309,13 @@ export function instFamily(t: FuncDecl, key: i32): string {
 // Puts header `hdr` (elaboration key `key`, body `body`) in slot `ci` with INST's readers, its
 // lambda copies and its call keys, as it is built and as it is lowered.
 export function instHeaderOpen(ci: i32, hdr: i32, key: i32, body: i32) {
+  const h = nodeAt(hdr)
+  const c = nodeAt(fnStmts[ci])
+  if h is FuncDecl && c is FuncDecl {
+    const tpl = instTemplateOf(fnStmts[ci])
+    const t = if tpl >= 0 { nodeAt(tpl) } else { null }
+    if t is FuncDecl { instParamPinsNote(t, c, key) }
+  }
   fnStmts[ci] = hdr
   fnPosIndexDrop()
   instShadowReaders(true)
