@@ -1,0 +1,284 @@
+One-walk dead-function elimination with a per-name memo, kept as a patch and NOT landed
+(coordinator ruling 2026-12-02): -89.5M self-compile fuel (-0.074%) for +1,860 seed bytes.
+DFE_CROSSCHECK = true recomputes the old two-walk live set and emitFails on any difference;
+it found 0 differences over 10,441 tests/cases, 17,110 bench + distilled programs and the
+self-compile. Measurement: docs/internals/perf-review-2026-12.md §7.
+Apply on the commit named below: git apply scripts/dfe-one-walk/one-walk.patch
+Base: 7789b4537
+
+diff --git a/compiler/emit_sections.vl b/compiler/emit_sections.vl
+index fa818dad9..1655fb807 100644
+--- a/compiler/emit_sections.vl
++++ b/compiler/emit_sections.vl
+@@ -121,7 +121,7 @@ import {
+   nodeTyRecord,
+ } from "./check_node_tys"
+ import { scalarViewPairsSettled } from "./check_fit_rules"
+-import { identDeclOf, nodeSrc } from "./symbols"
++import { identDeclOf, nodeSrc, sidOfNode } from "./symbols"
+ import {
+   elabBuiltFieldTagged,
+   elabDeliveredRowClassFn,
+@@ -8493,20 +8493,27 @@ let dfeEdgeAt = 0
+ // calls once rewritten) or it declares. Every slot is kept when one is no FuncDecl.
+ function dfeLiveSlots(n: i32, stmts: i32[]): boolean[] {
+   const live: boolean[] = []
+-  const byName: {[string]: i32[]} = Map()
+-  const slotOf: {[i32]: i32} = Map()
++  const named = dfeNamed()
++  const slotOf: i32[] = []
+   let all = false
+   for fe in 0 until n {
+     live.push(false)
+     const d = fnStmts[fe]
+-    slotOf[d] = fe
++    if d >= 0 {
++      while slotOf.length <= d { slotOf.push(-1) }
++      slotOf[d] = fe
++    }
+     const fn = nodeAt(d)
+     if fn is FuncDecl {
+       const k = dfeNameStem(fn.fnName)
+       if k != "" {
+-        const have = byName[k] ?? []
+-        have.push(fe)
+-        byName[k] = have
++        let at = named.byStem[k] ?? -1
++        if at < 0 {
++          at = named.lists.length
++          named.lists.push([])
++          named.byStem[k] = at
++        }
++        named.lists[at].push(fe)
+       }
+     } else {
+       all = true
+@@ -8517,31 +8524,131 @@ function dfeLiveSlots(n: i32, stmts: i32[]): boolean[] {
+     return live
+   }
+   const work: i32[] = []
+-  const parsed: {[i32]: boolean} = Map()
++  // One walk over the tree from `stmts`: each reference is charged to the innermost function slot
++  // holding it (-1, top-level code), and a nested function is an edge from its holder. A slot no
++  // walk reaches was minted or detached, so a root whose body is scanned on its own.
++  const parsed: boolean[] = []
++  const outs: i32[][] = []
++  for o in 0 until n + 1 { outs.push([]) }
++  const inStmts: boolean[] = []
++  for st in stmts {
++    while inStmts.length <= st { inStmts.push(false) }
++    if st >= 0 { inStmts[st] = true }
++  }
+   const walk: i32[] = []
+-  for st in stmts { walk.push(st) }
++  const walkOwner: i32[] = []
++  const kids: i32[] = []
++  for st in stmts {
++    walk.push(st)
++    walkOwner.push(-1)
++  }
+   while walk.length > 0 {
+     const at = walk.pop() ?? -1
++    let owner = walkOwner.pop() ?? -1
+     if at >= 0 && at < P.nodes.length {
+-      if nodeAt(at) is FuncDecl { parsed[at] = true }
+-      nodeChildrenPush(at, walk)
++      const nd = nodeAt(at)
++      if nd is FuncDecl {
++        while parsed.length <= at { parsed.push(false) }
++        parsed[at] = true
++        const fe = dfeSlotAt(slotOf, at)
++        const topDecl = owner == -1 && at < inStmts.length && inStmts[at]
++        if fe >= 0 {
++          if owner >= -1 && !topDecl { outs[owner + 1].push(fe) }
++          owner = fe
++        } else if topDecl {
++          owner = -2 // a top-level declaration with no slot: nothing reaches into it
++        }
++      } else if owner >= -1 && nd is Ident && nd.identName != "" {
++        const li = dfeNamedAt(named, at, nd.identName)
++        if li >= 0 { outs[owner + 1].push(-li - 1) }
++        const d = identDeclOf(at)
++        if d >= 0 {
++          const fd = dfeSlotAt(slotOf, d)
++          if fd >= 0 { outs[owner + 1].push(fd) }
++        }
++      }
++      nodeChildrenPush(at, kids)
++      while kids.length > 0 {
++        walk.push(kids.pop() ?? -1)
++        walkOwner.push(owner)
++      }
+     }
+   }
+   for fe in 0 until n {
+-    if !(parsed[fnStmts[fe]] ?? false) { dfeReach(live, work, fe) }
++    const d = fnStmts[fe]
++    if !(d >= 0 && d < parsed.length && parsed[d]) { dfeReach(live, work, fe) }
+   }
+   for x in exportTargetSlots() { dfeReach(live, work, x) }
+-  const tops: i32[] = []
+-  for st in startStmts { tops.push(st) }
+-  for st in globalStmts { tops.push(st) }
+-  for st in tops { dfeScan(st, -1, live, work, byName, slotOf) }
++  dfeOuts(live, work, named, outs[0])
+   while work.length > 0 {
+     const fe = work.pop() ?? -1
+-    if fe >= 0 { dfeScan(fnStmts[fe], fnStmts[fe], live, work, byName, slotOf) }
++    if fe >= 0 {
++      const d = fnStmts[fe]
++      if d >= 0 && d < parsed.length && parsed[d] {
++        dfeOuts(live, work, named, outs[fe + 1])
++      } else {
++        dfeScan(d, d, live, work, named, slotOf)
++      }
++    }
+   }
++  if DFE_CROSSCHECK { dfeCrossCheck(live, n, parsed, named, slotOf) }
+   return live
+ }
+ 
++// Debug switch: recompute the live set by scanning each live body from the top-level code (the
++// walk this pass replaced) and fail loudly where the two disagree. Set true for a proof build.
++const DFE_CROSSCHECK = true
++function dfeCrossCheck(
++  live: boolean[],
++  n: i32,
++  parsed: boolean[],
++  named: DfeNamed,
++  slotOf: i32[],
++) {
++  const old: boolean[] = []
++  for fe in 0 until n { old.push(false) }
++  const work: i32[] = []
++  for fe in 0 until n {
++    const d = fnStmts[fe]
++    if !(d >= 0 && d < parsed.length && parsed[d]) { dfeReach(old, work, fe) }
++  }
++  for x in exportTargetSlots() { dfeReach(old, work, x) }
++  for st in startStmts { dfeScan(st, -1, old, work, named, slotOf) }
++  for st in globalStmts { dfeScan(st, -1, old, work, named, slotOf) }
++  while work.length > 0 {
++    const fe = work.pop() ?? -1
++    if fe >= 0 { dfeScan(fnStmts[fe], fnStmts[fe], old, work, named, slotOf) }
++  }
++  for fe in 0 until n {
++    if live[fe] != old[fe] {
++      emitFail("dead-function elimination: the one-walk live set disagrees at slot " + i32ToStr(fe))
++    }
++  }
++  return 0
++}
++
++// The slots each function-name stem names, and the same answer memoised per interned name, so an
++// identifier costs an array read once its name has been seen.
++type DfeNamed = {
++  byStem: {[string]: i32},
++  lists: i32[][],
++  bySid: i32[],
++}
++function dfeNamed(): DfeNamed {
++  return { byStem: Map(), lists: [], bySid: [] }
++}
++
++// The slots identifier `at`, spelled `name`, may call by name: an index into `named.lists`, or -1.
++function dfeNamedAt(named: DfeNamed, at: i32, name: string): i32 {
++  const sid = sidOfNode(at)
++  if sid < 0 { return named.byStem[dfeNameStem(name)] ?? -1 }
++  while named.bySid.length <= sid { named.bySid.push(-2) }
++  if named.bySid[sid] == -2 {
++    named.bySid[sid] = named.byStem[dfeNameStem(name)] ?? -1
++  }
++  return named.bySid[sid]
++}
++
+ // Function name `name` without the instance suffix mono appends (`id$1` is an instance of `id`).
+ function dfeNameStem(name: string): string {
+   let i = 0
+@@ -8554,6 +8661,24 @@ function dfeNameStem(name: string): string {
+   return name
+ }
+ 
++// The slot whose node is `d`, or -1.
++function dfeSlotAt(slotOf: i32[], d: i32): i32 {
++  if d < 0 || d >= slotOf.length { return -1 }
++  return slotOf[d]
++}
++
++// Reaches every slot a held reference list names: a slot, or `-li - 1` for name list `li`.
++function dfeOuts(live: boolean[], work: i32[], named: DfeNamed, refs: i32[]) {
++  for r in refs {
++    if r >= 0 {
++      dfeReach(live, work, r)
++    } else {
++      for fe in named.lists[-r - 1] { dfeReach(live, work, fe) }
++    }
++  }
++  return 0
++}
++
+ // Marks slot `fe` kept and queues its body once.
+ function dfeReach(live: boolean[], work: i32[], fe: i32) {
+   if fe < 0 || fe >= live.length || live[fe] { return 0 }
+@@ -8569,21 +8694,22 @@ function dfeScan(
+   self: i32,
+   live: boolean[],
+   work: i32[],
+-  byName: {[string]: i32[]},
+-  slotOf: {[i32]: i32},
++  named: DfeNamed,
++  slotOf: i32[],
+ ) {
+   const todo: i32[] = [root]
+   while todo.length > 0 {
+     const at = todo.pop() ?? -1
+     if at >= 0 && at < P.nodes.length {
+       const nd = nodeAt(at)
+-      if nd is FuncDecl && at != self { dfeReach(live, work, slotOf[at] ?? -1) }
+-      let name = ""
+-      if nd is Ident { name = nd.identName }
+-      if name != "" {
+-        for fe in byName[dfeNameStem(name)] ?? [] { dfeReach(live, work, fe) }
++      if nd is FuncDecl && at != self { dfeReach(live, work, dfeSlotAt(slotOf, at)) }
++      if nd is Ident && nd.identName != "" {
++        const li = dfeNamedAt(named, at, nd.identName)
++        if li >= 0 {
++          for fe in named.lists[li] { dfeReach(live, work, fe) }
++        }
+         const d = identDeclOf(at)
+-        if d >= 0 { dfeReach(live, work, slotOf[d] ?? -1) }
++        if d >= 0 { dfeReach(live, work, dfeSlotAt(slotOf, d)) }
+       }
+       nodeChildrenPush(at, todo)
+     }
+diff --git a/tests/cases/functions/dead-function-elimination-keeps-rewritten-calls.vl b/tests/cases/functions/dead-function-elimination-keeps-rewritten-calls.vl
+new file mode 100644
+index 000000000..907276e80
+--- /dev/null
++++ b/tests/cases/functions/dead-function-elimination-keeps-rewritten-calls.vl
+@@ -0,0 +1,25 @@
++// @run
++// @log 7
++// @log 6
++// @log 9
++// @warning Unused function `unused`
++// @log 8
++// Dead-function elimination keeps a function reached only through a call the compiler rewrites, at
++// each rewrite kind: an operator overload used only as `a + b`, a getter used only as `p.twice`, a
++// self-function used only as `p.triple()`, and a generic instance of one. Each call sits in a lambda
++// that a top-level binding holds, so it is reached only through that lambda's enclosing code.
++type P = new { a: i32 }
++function "+"(self: P, o: P) { return self.a + o.a }
++get twice(self: P): i32 { return self.a * 2 }
++function triple(self: P) { return self.a * 3 }
++function both<T>(self: T, f: (x: T) => i32) { return f(self) + 2 }
++function unused(self: P) { return self.a * 100 }
++const run = (p: P) => {
++  const q: P = { a: 4 }
++  print(p + q)
++  print(p.twice)
++  print(p.triple())
++  print(p.both((x: P) => x.a * 2))
++}
++const p: P = { a: 3 }
++run(p)

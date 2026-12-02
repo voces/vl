@@ -9,6 +9,12 @@
 #
 # `sweep-gate` is the one job every pull_request run reports, so branch protection can require
 # it: it passes at once without the label, and with it passes only if `diff` did.
+#
+# One run per head commit: adding the label while a run already sweeps this head (a PR opened
+# with the label sends both `opened` and `labeled`) does no work, and a run for an older head
+# of the same PR is cancelled by the newer one. A pull request grades the capability matrix's
+# touched templates plus one rotating eighth; the nightly schedule grades all of it on master
+# (testing-strategy.md §6, coordinator ruling 2026-12-02).
 name: Sweep
 
 on:
@@ -23,16 +29,20 @@ on:
         required: true
   pull_request:
     types: [opened, labeled, unlabeled, synchronize, reopened]
+  # Nightly: the whole capability matrix on master's head, and nothing else.
+  schedule:
+    - cron: "37 2 * * *"
 
 # `actions: read` finds and downloads a base recording another run already made (`base-cache`).
 permissions:
   contents: read
   actions: read
 
-# A new push to a labelled PR cancels its older sweep, and so does removing the label. Adding or
-# removing any other label takes a group of its own rather than cancel a live sweep.
+# A new push to a labelled PR cancels its older sweep, and so does removing the `sweep` label.
+# Adding any label takes a group of its own, so it never cancels a live sweep: `plan` decides
+# whether a `labeled` run has work, and `supersede` cancels a labelled run an older head left.
 concurrency:
-  group: sweep-${{ (github.event_name == 'pull_request' && ((github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'sweep')) && github.event.pull_request.number || github.run_id }}
+  group: sweep-${{ (github.event_name == 'pull_request' && (github.event.action != 'labeled' && (github.event.action != 'unlabeled' || github.event.label.name == 'sweep'))) && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 # The same pinned feature level as ci.yml, so a seed sidecar cached there loads here.
@@ -40,13 +50,46 @@ env:
   VL_ISA: x86-64-v3
 
 jobs:
+  # A run for this PR on another head, or any run once the label comes off, is cancelled: the
+  # concurrency group cannot reach a `labeled` run, which has a group of its own.
+  supersede:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel this PR's stale sweeps
+        run: |
+          for row in $(gh api "repos/$REPO/actions/workflows/sweep.yml/runs?event=pull_request&per_page=100" \
+              --jq ".workflow_runs[] | select(.status != \"completed\" and .id != $RUN and ([.pull_requests[].number] | index($PR))) | \"\(.id):\(.head_sha)\""); do
+            id=${row%%:*}; sha=${row#*:}
+            if [ "$sha" != "$HEAD" ] || { [ "$ACTION" = unlabeled ] && [ "$LABEL" = sweep ]; }; then
+              echo "cancel run $id (head $sha)"
+              gh api -X POST "repos/$REPO/actions/runs/$id/cancel" || echo "could not cancel $id"
+            fi
+          done
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          ACTION: ${{ github.event.action }}
+          LABEL: ${{ github.event.label.name }}
+
   plan:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'sweep')
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'sweep')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       base: ${{ steps.refs.outputs.base }}
       head: ${{ steps.refs.outputs.head }}
+      go: ${{ steps.dup.outputs.go }}
+      mode: ${{ steps.refs.outputs.mode }}
+      sides: ${{ steps.refs.outputs.sides }}
+      shards: ${{ steps.matrix.outputs.shards }}
+      also: ${{ steps.matrix.outputs.also }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -60,13 +103,21 @@ jobs:
           if [ "$EVENT" = pull_request ]; then
             head=$PR_HEAD
             base=$(git merge-base "origin/$PR_BASE" "$head")
+            mode=pr; sides='["base","head"]'
+          elif [ "$EVENT" = schedule ]; then
+            head=$(sha master)
+            base=$head
+            mode=nightly; sides='["head"]'
           else
             head=$(sha "$HEAD_REF")
             base=$(sha "$BASE_REF")
+            mode=full; sides='["base","head"]'
           fi
           echo "base=$base" >> "$GITHUB_OUTPUT"
           echo "head=$head" >> "$GITHUB_OUTPUT"
-          echo "sweep: base $base, head $head"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "sides=$sides" >> "$GITHUB_OUTPUT"
+          echo "sweep: $mode, base $base, head $head"
         env:
           EVENT: ${{ github.event_name }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -74,17 +125,71 @@ jobs:
           HEAD_REF: ${{ inputs.head_ref }}
           BASE_REF: ${{ inputs.base_ref }}
 
+      # A `labeled` run has no work when another run already sweeps this head: one whose `plan`
+      # ran or is running. An `opened` run whose `plan` was skipped (no label then) does not count.
+      - name: One run per head
+        id: dup
+        run: |
+          go=true
+          if [ "$ACTION" = labeled ]; then
+            for i in 1 2 3 4 5 6; do
+              pending=0
+              for id in $(gh api "repos/$REPO/actions/workflows/sweep.yml/runs?head_sha=$HEAD&event=pull_request&per_page=50" \
+                  --jq ".workflow_runs[] | select(.id != $RUN and .conclusion != \"cancelled\") | .id"); do
+                p=$(gh api "repos/$REPO/actions/runs/$id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "plan")][0] | "\(.status):\(.conclusion)"')
+                case "$p" in
+                  completed:success|in_progress:*) echo "run $id already sweeps $HEAD ($p)"; go=false ;;
+                  queued:*|null:null|"") pending=1 ;;
+                esac
+              done
+              if [ "$go" = false ] || [ "$pending" = 0 ]; then break; fi
+              sleep 10
+            done
+          fi
+          echo "go=$go" >> "$GITHUB_OUTPUT"
+          echo "sweep: go=$go"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+          ACTION: ${{ github.event.action }}
+          HEAD: ${{ steps.refs.outputs.head }}
+
+      # The matrix: every shard nightly and on a dispatch, or when a PR changes the grader; on
+      # any other PR one rotating eighth (by UTC day) plus the templates whose template or
+      # holdouts the PR touches.
+      - name: Matrix shards
+        id: matrix
+        run: |
+          also=""
+          if [ "$MODE" != pr ] || ! git diff --quiet "$BASE" "$HEAD" -- scripts/capability-matrix.vl scripts/capability-matrix-shard.vl scripts/lib/probe-grade.vl; then
+            shards='[1,2,3,4,5,6,7,8]'
+          else
+            day=$(date -u +%j); shards="[$(( (10#$day % 8) + 1 ))]"
+            also=$(git diff --name-only "$BASE" "$HEAD" -- scripts/capability-probes/matrix scripts/capability-probes/matrix-holdouts \
+              | sed -nE 's#^scripts/capability-probes/matrix/([^/]+)\.matrix\.vl$#\1#p; s#^scripts/capability-probes/matrix-holdouts/([^/]+)/.*#\1#p' \
+              | sort -u | paste -sd, -)
+          fi
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+          echo "also=$also" >> "$GITHUB_OUTPUT"
+          echo "matrix: shards $shards, also ${also:-none}"
+        env:
+          MODE: ${{ steps.refs.outputs.mode }}
+          BASE: ${{ steps.refs.outputs.base }}
+          HEAD: ${{ steps.refs.outputs.head }}
+
   # One side's toolchain: the host binary, the proven fixpoint seed with its sidecars, and
   # `std/`, packed as artifact `sweep-side-<side>`. Keys and caches are ci.yml's `seed` job's,
   # so a commit CI already built restores both and proves out in one self-compile.
   seed:
     needs: plan
+    if: needs.plan.outputs.go == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        side: [base, head]
+        side: ${{ fromJSON(needs.plan.outputs.sides) }}
     steps:
       # The seed's compiled forms live in a private cache outside the checkout (DECISIONS.md,
       # "The seed sidecar lives only in the user's private cache"); the seed cache steps save it.
@@ -188,6 +293,7 @@ jobs:
   # byte-identical sweep.yml, so a PR that edits the workflow cannot plant a recording for others.
   base-cache:
     needs: [plan, seed]
+    if: needs.plan.outputs.mode != 'nightly'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -552,6 +658,7 @@ jobs:
   # (tests/vl_capability_matrix_test.ts, "staging asserts").
   staging-matrix:
     needs: [plan, seed]
+    if: needs.plan.outputs.mode != 'nightly'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -581,11 +688,11 @@ jobs:
           done
           exit "$rc"
 
-  # Every capability-matrix template (scripts/capability-probes/matrix/) graded on the head seed in
-  # eight shards, split by a stable hash of the template path, four templates at a time
-  # (scripts/capability-matrix-shard.vl; testing-strategy.md, "Matrix templates"). A red cell must
-  # be held in scripts/capability-probes/matrix-holdouts/; a shard gates only once that directory
-  # exists. Each shard uploads its red cells as holdout files, so one dispatch on master seeds it.
+  # Capability-matrix templates (scripts/capability-probes/matrix/) graded on the head seed, split
+  # into eight shards by a stable hash of the template path, four templates at a time
+  # (scripts/capability-matrix-shard.vl; testing-strategy.md §6): all eight nightly and on a
+  # dispatch, `plan`'s one shard plus its touched templates on a PR. A red cell must be held in
+  # scripts/capability-probes/matrix-holdouts/. Each shard uploads its red cells as holdout files.
   matrix:
     needs: [plan, seed]
     runs-on: ubuntu-latest
@@ -593,7 +700,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -615,15 +722,19 @@ jobs:
             cat "matrix-summary-$n.txt"
             exit 0
           fi
+          also=()
+          if [ -n "$ALSO" ]; then also=(--also "$ALSO"); fi
           set +e
           VL_STD="$PWD/sides/head/std" scripts/vl-host/target/release/vl run scripts/capability-matrix-shard.vl -- \
-            --shard "$n/8" --jobs 4 --std "$PWD/sides/head/std" --work "$RUNNER_TEMP/matrix" \
+            --shard "$n/8" "${also[@]}" --jobs 4 --std "$PWD/sides/head/std" --work "$RUNNER_TEMP/matrix" \
             --summary "matrix-summary-$n.txt" --emit-holdouts matrix-holdouts > shard.txt 2>&1
           rc=$?
           set -e
           tail -c 200000 shard.txt
           { echo "## Matrix shard $n/8 (exit $rc)"; echo; echo '```'; tail -c 60000 shard.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
+        env:
+          ALSO: ${{ needs.plan.outputs.also }}
 
       - uses: actions/upload-artifact@v5
         if: always()
@@ -641,11 +752,11 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
-  # Every shard ran and graded its share: eight summaries, whose template counts sum to the head's
-  # template count, and no shard failed.
+  # Every shard `plan` named ran and graded its share, and no shard failed. With all eight, their
+  # template counts sum to the head's template count.
   matrix-gate:
     needs: [plan, matrix]
-    if: always() && needs.plan.result == 'success'
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.go == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -661,7 +772,7 @@ jobs:
       - name: Every shard ran
         run: |
           total=0; graded=0; n=0
-          for k in 1 2 3 4 5 6 7 8; do
+          for k in $(echo "$WANT_SHARDS" | tr -d '[] ' | tr ',' ' '); do
             f="matrix-summary-$k.txt"
             if [ ! -f "$f" ]; then echo "matrix shard $k/8 reported no summary"; exit 1; fi
             n=$((n + 1))
@@ -673,19 +784,23 @@ jobs:
           if [ -f scripts/capability-matrix-shard.vl ]; then
             want=$(find scripts/capability-probes/matrix -maxdepth 1 -name '*.matrix.vl' | wc -l)
           fi
+          if [ "$n" != 8 ]; then want="$total"; fi
           line="matrix: $n of 8 shards ran, $total of $want templates assigned, $graded graded, shard jobs $SHARDS"
           echo "$line"
           echo "## $line" >> "$GITHUB_STEP_SUMMARY"
-          [ "$total" = "$want" ] && [ "$SHARDS" = success ]
+          [ "$total" = "$want" ] && [ "$graded" = "$total" ] && [ "$SHARDS" = success ]
         env:
           SHARDS: ${{ needs.matrix.result }}
+          WANT_SHARDS: ${{ needs.plan.outputs.shards }}
 
   # The elaboration's drain order (docs/internals/drain-order-design.md): the head compiler built
   # with `ELAB_SETTLE_REVERSED`, graded against the head itself over the cases and the distilled
   # corpus. It reports each behaviour difference and is not part of `sweep-gate`: the movers
-  # D17946 and D17948 name are known.
+  # D17946 and D17948 name are known. A report nothing gates on runs nightly and on a dispatch,
+  # not per PR (coordinator, 2026-12-02).
   drain-order:
-    needs: [plan, record]
+    needs: [plan, seed]
+    if: needs.plan.outputs.mode != 'pr'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -734,6 +849,7 @@ jobs:
   # gate.sh runs its fast subset (`--fast`).
   fnrep-shadow:
     needs: [plan, seed]
+    if: needs.plan.outputs.mode != 'nightly'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -759,9 +875,11 @@ jobs:
           { echo "## FNREP shadow gate (exit $rc)"; echo; echo '```'; tail -40 shadow.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
 
+  # A `labeled` run on a head another run already sweeps reports no gate: that run's gate is the
+  # head's verdict.
   sweep-gate:
-    needs: [diff, census, shared-instance, staging-matrix, fnrep-shadow, matrix-gate]
-    if: always() && github.event_name == 'pull_request'
+    needs: [plan, diff, census, shared-instance, staging-matrix, fnrep-shadow, matrix-gate]
+    if: always() && github.event_name == 'pull_request' && needs.plan.outputs.go != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
