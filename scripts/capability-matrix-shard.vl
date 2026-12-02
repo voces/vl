@@ -5,10 +5,11 @@
 // filed row. Once that directory exists the shard fails on a red cell it does not hold, a held
 // cell no longer red, a holdout whose template or cell is gone, a template that did not grade, and
 // a clause-1 holdout naming no filed row; before then it reports and passes. Run from the
-// checkout root.
+// checkout root. `--also a,b` adds those template stems to the shard (a pull request's touched
+// templates), with their holdouts; a stem with no template still has its holdouts checked.
 //
-//     vl run scripts/capability-matrix-shard.vl -- --shard 3/8 [--jobs 4] [--compiler S]
-//         [--vl V] [--std D] [--work DIR] [--summary FILE] [--emit-holdouts DIR]
+//     vl run scripts/capability-matrix-shard.vl -- --shard 3/8 [--also a,b] [--jobs 4]
+//         [--compiler S] [--vl V] [--std D] [--work DIR] [--summary FILE] [--emit-holdouts DIR]
 
 import { IoError, listDir, readTextFile, writeTextFile } from "std:fs"
 import { exit } from "std:process"
@@ -23,7 +24,7 @@ const TEMPLATES = "scripts/capability-probes/matrix"
 const HOLDOUTS = "scripts/capability-probes/matrix-holdouts"
 const SUFFIX = ".matrix.vl"
 
-const USAGE = "usage: vl run scripts/capability-matrix-shard.vl -- --shard K/N [--jobs J] [--compiler S]\n         [--vl V] [--std D] [--work DIR] [--summary FILE] [--emit-holdouts DIR]"
+const USAGE = "usage: vl run scripts/capability-matrix-shard.vl -- --shard K/N [--also A,B] [--jobs J]\n         [--compiler S] [--vl V] [--std D] [--work DIR] [--summary FILE] [--emit-holdouts DIR]"
 
 // A stable hash of `s`'s bytes, the same on every host: a polynomial kept under 2^31.
 function stableHash(s: string): i32 {
@@ -131,6 +132,7 @@ type Opts = {
   work: string,
   summary: string,
   emit: string,
+  also: string[],
 }
 
 function parseArgs(args: string[]): Opts {
@@ -144,6 +146,7 @@ function parseArgs(args: string[]): Opts {
     work: "",
     summary: "",
     emit: "",
+    also: [],
   }
   let i = 0
   while i < args.length {
@@ -169,6 +172,10 @@ function parseArgs(args: string[]): Opts {
       o.summary = v
     } else if a == "--emit-holdouts" {
       o.emit = v
+    } else if a == "--also" {
+      for x in split(v, ",") {
+        if trim(x) != "" { o.also.push(trim(x)) }
+      }
     } else {
       die(USAGE + "\ncapability-matrix-shard: unknown argument \{a}", 2)
     }
@@ -180,11 +187,19 @@ function parseArgs(args: string[]): Opts {
   return o
 }
 
-// The template stems in shard `k` of `n`.
-function shardStems(k: i32, n: i32): string[] {
+// Whether template stem `s` is in shard `k` of `n` or listed in `also`.
+function inShard(s: string, k: i32, n: i32, also: string[]): boolean {
+  for a in also {
+    if a == s { return true }
+  }
+  return stableHash(TEMPLATES + "/" + s + SUFFIX) % n == k - 1
+}
+
+// The template stems in shard `k` of `n`, with each of `also` that names a template.
+function shardStems(k: i32, n: i32, also: string[]): string[] {
   const out: string[] = []
   for f in namesIn(TEMPLATES, SUFFIX) {
-    if stableHash(TEMPLATES + "/" + f) % n == k - 1 {
+    if inShard(f.slice(0, f.length - SUFFIX.length), k, n, also) {
       out.push(f.slice(0, f.length - SUFFIX.length))
     }
   }
@@ -223,7 +238,7 @@ function main(args: string[]): i32 {
   } else {
     mkdirs(o.work)
   }
-  const stems = shardStems(o.shard, o.of)
+  const stems = shardStems(o.shard, o.of, o.also)
   gradeAll(o, stems)
   const gate = isDir(HOLDOUTS)
   const ungraded: string[] = []
@@ -270,9 +285,7 @@ function main(args: string[]): i32 {
   }
   // A holdout in this shard whose template or cell no longer exists.
   for s in namesIn(HOLDOUTS, "") {
-    if stableHash(TEMPLATES + "/" + s + SUFFIX) % o.of != o.shard - 1 {
-      continue
-    }
+    if !inShard(s, o.shard, o.of, o.also) { continue }
     const graded = isDir(TEMPLATES)
       && readOr(TEMPLATES + "/" + s + SUFFIX) != ""
     for c in namesIn(HOLDOUTS + "/" + s, "") {
