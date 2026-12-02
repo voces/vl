@@ -45,8 +45,10 @@ const LOCAL: Record<string, string> = {
     "ci.yml does not run it yet: the merge queue's gate.sh does, and the sweep runs it over the census population (--all)",
   "fnrep shadow":
     "ci.yml does not run it: the Sweep workflow's fnrep-shadow job runs the full --check (closures corpus and self-compile); gate.sh runs its --fast subset",
-  "parse image":
-    "ci.yml does not run it: it needs the tooling compiler, which the Sweep workflow's parse-image job builds; gate.sh runs it on a parse-surface diff",
+  "parse-image":
+    "ci.yml does not run it: it needs the tooling compiler, which the Sweep workflow's tooling-suites job builds; gate.sh runs it on a parse-surface diff",
+  "inst-census":
+    "ci.yml does not run it: it needs the tooling compiler, which the Sweep workflow's tooling-suites job builds; gate.sh runs it on an INST-surface diff",
 };
 
 // What ci.yml must run for each covered row: fragments of the same command, on the seed.
