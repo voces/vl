@@ -73,7 +73,7 @@ import {
   irRebuildEnd,
   irShadowBegin,
 } from "./ir_build"
-import { irInitProgressHook, irStartPrologueHook } from "./ir_lower"
+import { irAstKind, irInitProgressHook, irStartPrologueHook } from "./ir_lower"
 import {
   fnrepFlipOn,
   fnrepWalkOn,
@@ -7942,8 +7942,8 @@ function prebuildFns(n: i32) {
   return 0
 }
 
-// The prebuild of slot `ci`, function `fnIx`: a `closed` hole instance from its header (B3-2), its
-// clone where the header declines; any other function as it is.
+// The prebuild of slot `ci`, function `fnIx`: an instance `instHeaderSwitch` admits from its header,
+// its clone where the header declines; any other function as it is.
 function prebuildSlot(fnIx: i32, ci: i32) {
   const fn = nodeAt(fnIx)
   if !(fn is FuncDecl) || fnIsDead(ci) { return 0 }
@@ -8072,19 +8072,26 @@ function instShadowTables(n: i32) {
   return 0
 }
 
-// INST B3-2: builds slot `ci`, hole instance `fnIx` of a `closed` template (`instFamily`), from its
-// header: the header's IR and frame are the slot's and it is lowered in the header's context
-// (`emitSlotCode`). A header that declines keeps nothing, and the slot builds its clone; the
-// fallback is a row under `$VL_IR_SHADOW`. Answers whether the header is the slot's.
+// INST B3-2 and I2: builds slot `ci`, instance `fnIx` of a `closed` hole template (`instFamily`) or
+// of a function-free declared one mono copied unrewritten, from its header: the header's IR and
+// frame are the slot's and it is lowered in the header's context (`emitSlotCode`). A header that
+// declines keeps nothing, and the slot builds its clone (a row under `$VL_IR_SHADOW`).
 function instHeaderSwitch(fnIx: i32, ci: i32): boolean {
   const tpl = instTemplateOf(fnIx)
   const t = if tpl >= 0 { nodeAt(tpl) } else { null }
   const inst = nodeAt(fnIx)
-  if !(t is FuncDecl) || !(inst is FuncDecl) || t.fnTyParams.length > 0 {
+  if !(t is FuncDecl) || !(inst is FuncDecl) { return false }
+  const key = elabKeyAt(fnIx)
+  const decl = t.fnTyParams.length > 0
+  const pfx = if decl { "inst decl" } else { "inst hole" }
+  if !decl && instFamily(t, key) != "closed" { return false }
+  if decl && !instFnFree(t, key) { return false }
+  // Mono's clone carries a rewrite the builder does not make yet: the clone builds.
+  const shape = if decl { instCloneShape(t.fnBody, inst.fnBody) } else { "" }
+  if shape != "" {
+    irShadowNote(pfx + " rewrite " + shape)
     return false
   }
-  const key = elabKeyAt(fnIx)
-  if instFamily(t, key) != "closed" { return false }
   const noTp: string[] = []
   const hdr = mkFunc(inst.fnName, noTp, t.fnParams, inst.fnRet, t.fnBody, t.pos)
   instTemplateNote(hdr, tpl)
@@ -8093,9 +8100,10 @@ function instHeaderSwitch(fnIx: i32, ci: i32): boolean {
   const n = fnFrameFirst(hdr, ci)
   const frameWhy = claimScopeEnd(fs, false)
   const h = if hdr >= 0 && hdr < P.nodes.length { nodeAt(hdr) } else { null }
-  let why = "frame " + frameWhy
+  const rowless = if n >= 0 { instFrameRowless(n) } else { -1 }
+  let why = if rowless >= 0 { "frame row of local " + i32ToStr(rowless) } else { "frame " + frameWhy }
   let kept = false
-  if n >= 0 && h is FuncDecl {
+  if n >= 0 && rowless < 0 && h is FuncDecl {
     fnFrameLayout(h, hdr, ci, n, null)
     const built = irShadowBuild(hdr, ci, key)
     kept = irHeaderKeep(ci)
@@ -8104,18 +8112,62 @@ function instHeaderSwitch(fnIx: i32, ci: i32): boolean {
     if kept {
       preFrames[ci] = fr
       instSwitched[ci] = [hdr, key, t.fnBody]
-      irShadowNote("inst hole switched")
-      irShadowNote("inst hole switched in " + inst.fnName)
+      irShadowNote(pfx + " switched")
+      irShadowNote(pfx + " switched in " + inst.fnName)
     } else {
       why = "declined: " + built
     }
   }
   instHeaderClose(ci, fnIx)
   if !kept {
-    irShadowNote("inst hole fallback: " + why)
-    irShadowNote("inst hole fallback in " + inst.fnName + ": " + why)
+    irShadowNote(pfx + " fallback: " + why)
+    irShadowNote(pfx + " fallback in " + inst.fnName + ": " + why)
   }
   return kept
+}
+
+// The first of the header frame's `n` declared locals held at a record or list cell with no row,
+// which no valtype can name; -1 where every one has its row.
+function instFrameRowless(n: i32): i32 {
+  let li = 0
+  while li < n && li < localIsRef.length && li < localStructIdx.length {
+    const k = localIsRef[li]
+    const rowed = k == "struct"
+      || k == "nulstruct"
+      || k == "reflist"
+      || k == "nulreflist"
+    if rowed && localStructIdx[li] < 0 { return li }
+    li = li + 1
+  }
+  return -1
+}
+
+// Where mono's clone `c` of template body `t` differs in shape (a node's kind, its operator or its
+// child count), the first such node as "<template kind> -> <clone kind>"; "" where it is a copy.
+function instCloneShape(t: i32, c: i32): string {
+  const ts: i32[] = [t]
+  const cs: i32[] = [c]
+  while ts.length > 0 {
+    const a = ts.pop() ?? -1
+    const b = cs.pop() ?? -1
+    const ka = irAstKind(a)
+    const kb = irAstKind(b)
+    if ka != kb { return ka + " -> " + kb }
+    const na = if a >= 0 { nodeAt(a) } else { null }
+    const nb = if b >= 0 { nodeAt(b) } else { null }
+    if na is BinExpr && nb is BinExpr && na.binOp != nb.binOp {
+      return ka + " " + na.binOp + " -> " + nb.binOp
+    }
+    if na is TypeRef && nb is TypeRef && na.tyName != nb.tyName {
+      return "annotation"
+    }
+    const xa = if a >= 0 { nodeChildren(a) } else { [] }
+    const xb = if b >= 0 { nodeChildren(b) } else { [] }
+    if xa.length != xb.length { return ka + " children" }
+    for k in xa { ts.push(k) }
+    for k in xb { cs.push(k) }
+  }
+  return ""
 }
 
 // Each slot built from its header (B3-2): the header, its elaboration key and the template body.
