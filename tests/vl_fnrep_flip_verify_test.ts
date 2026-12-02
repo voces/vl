@@ -1,5 +1,5 @@
 // FNREP R2a's flipped dispatch and verifier rule 11. `$VL_TEST_FNREP_FAULT=1` turns the override
-// on: the classes below (three members and two) are called through the IR's own dispatch (a valued call and a
+// on and `6` off, whatever the build's default: the classes below (three members and two) are called through the IR's own dispatch (a valued call and a
 // statement call) and the program prints what it prints with the override off. Faults 2 (an arm
 // dropped) and 3 (an arm built at another member's unit) must be refused by rule 11 as an internal
 // compiler error, fault 4 (a unit left out of the rebuild) by the call-type assert, and fault 5 (a
@@ -80,7 +80,7 @@ Deno.test({
     "fnrep flip: the override's dispatch runs as the program does without it",
   ignore: !ENABLED,
   fn: async () => {
-    for (const fault of ["", "1"]) {
+    for (const fault of ["", "1", "6"]) {
       const r = await run(fault);
       if (r.code !== 0 || r.out.trim() !== WANT) {
         throw new Error(
