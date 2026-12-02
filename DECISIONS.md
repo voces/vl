@@ -11487,6 +11487,12 @@ same conditions: a binding held in a fresh record or list literal is built at it
 element of the destination (D15823), and a record literal nested in the binding at the one union
 arm it fits (D3566).
 
+**Narrowed 2026-12-02 (D18290)**, by lane UNION applying the owner's "Option B's surface" (2026-11-12) as
+the coordinator ruled it for D18209: the drop adoption applies only where some kept field is
+stored differently, so the delivery owes a conversion. A binding that only drops fields is
+delivered as it is and keeps its own type, which `==` compares; at a union arm its row leads with
+the arm's fields or is boxed under the arm's tag (union unboxing, U2).
+
 ## A variant is a position in a union row, and union rows are keyed by member reps (ruling, D14551)
 
 Under structural records (D3870) a plain `{r: i32}` and a union's arm of the same shape are one
