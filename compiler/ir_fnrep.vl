@@ -168,7 +168,6 @@ import {
   irPushBodies,
 } from "./ir"
 import {
-  AsExpr,
   Call,
   FuncDecl,
   Ident,
@@ -185,19 +184,17 @@ import {
   identDeclOf,
   instTemplateOf,
   nodeSrc,
-  sidOfNode,
 } from "./symbols"
-import { globalIndexOfSid } from "./emit_fn_ret_kinds"
 import { monoLamTplOf, monoLamTplSlots } from "./emit_lam_tpl"
 import {
   elabFnSetTyMint,
-  fnTagCallSetOf,
   fnTagMark,
   fnTagMembers,
   fnTagSetIsTagged,
   fnTagSetOfMembers,
   fnTagSetOfTy,
   fnTagSetTy,
+  fnTagTaggedSets,
 } from "./check_elab_cap"
 import {
   nodeTyInstEnter,
@@ -263,8 +260,25 @@ import {
 } from "./emit_rep"
 
 export let gFnrepShadow = 0
-export function setFnrepShadow(k: i32) {
+export function setFnrepShadow(k: i32) { return irFnrepShadowSet(k) }
+
+// Arms or disarms the shadow and uninstalls the row hooks; the shadow entry's `setFnrepShadow`
+// installs them after this while armed, so they hold only then.
+export function irFnrepShadowSet(k: i32) {
   gFnrepShadow = if k == 1 { 1 } else { 0 }
+  fnrepFinishFn = fnrepFinishNone
+  fnrepDevirtFn = fnrepDevirtNone
+  return 0
+}
+
+// The shadow's row hooks, which only `fnrep_shadow.vl` installs (`entry_shadow.vl`'s build); the
+// default seed answers no rows and notes no devirtualised call.
+export let fnrepFinishFn: () => string[] = fnrepFinishNone
+export let fnrepDevirtFn: (fnPos: i32, f: IrFn, id: i32, callee: i32) => i32 = fnrepDevirtNone
+
+function fnrepFinishNone(): string[] { return [] }
+
+function fnrepDevirtNone(_fnPos: i32, _f: IrFn, _id: i32, _callee: i32): i32 {
   return 0
 }
 
@@ -273,12 +287,12 @@ export function setFnrepShadow(k: i32) {
 let placeKey: {[i64]: i32} = Map()
 // Directed edges beside the classes: a value at place `eFrom[i]` reaches place `eTo[i]` (a move,
 // or both ways for an alias). `lost` reads what reaches a place along them (plan §5, stage (e)).
-let eFrom: i32[] = []
-let eTo: i32[] = []
+export let eFrom: i32[] = []
+export let eTo: i32[] = []
 // By name, the source declarations carrying it, built at the first `srcKey`.
 let nameDecls: {[string]: i32} = Map()
 let namesBuilt = false
-let ufParent: i32[] = []
+export let ufParent: i32[] = []
 let ufSize: i32[] = []
 let ufPtee: i32[] = []
 // By class root, its container slots: `e` an element, `m` a map value, `f:<name>` a field. A
@@ -286,28 +300,31 @@ let ufPtee: i32[] = []
 let ufKids: {[i32]: {[string]: i32}} = Map()
 // Each place's kind (its key's tag: `v` variable, `p` parameter, `r` result, `g` global, `s` env
 // slot, `f` field, `e` element, `m` map value, `a` box arm), and the rep and type its value has.
-let placeKind: string[] = []
-let placeRep: i32[] = []
-let placeTy: i32[] = []
+export let placeKind: string[] = []
+export let placeRep: i32[] = []
+export let placeTy: i32[] = []
 // The unit a variable, parameter or result place belongs to, else -2.
-let placeUnit: i32[] = []
+export let placeUnit: i32[] = []
 // Each unit's callers, by direct call or a value call's member: their builds name its wasm type.
 let ccCallee: i32[] = []
 let ccCaller: i32[] = []
 // Each variable's place in the unit being walked, -2 not yet asked (`varPlace`).
 let vpMemo: i32[] = []
-let unitsWalked = 0
-let startsWalked = 0
+export let unitsWalked = 0
+export let startsWalked = 0
 let holdsFnMemo: {[i32]: boolean} = Map()
+// The members of every set the checker stores as ids, built at the first ask (`isTaggedId`).
+let taggedMember: {[i32]: boolean} = Map()
+let taggedMemberBuilt = false
 let repPairDone: {[i64]: boolean} = Map()
 // What the walk records for the fixpoint: function creations, calls through a value, direct calls
 // (to check their arity against the callee's parameters), calls a binding devirtualized, and
 // places handed to the host.
-let crPlace: i32[] = []
-let crMember: string[] = []
-let crCapturing: boolean[] = []
-let vcPlace: i32[] = []
-let vcToday: string[] = []
+export let crPlace: i32[] = []
+export let crMember: string[] = []
+export let crCapturing: boolean[] = []
+export let vcPlace: i32[] = []
+export let vcToday: string[] = []
 // Each value call's argument places (-1 where an argument is no place) and destination place.
 let vcArgs: i32[][] = []
 // Whether a value call's arguments are its own: a tag dispatch's are its arms' (walked as direct
@@ -315,44 +332,44 @@ let vcArgs: i32[][] = []
 let vcArgsKnown: boolean[] = []
 let vcDst: i32[] = []
 // Each value call's signature (plan §4.2): its id among `sigTys`, interned by `tySameSealed`.
-let vcSig: i32[] = []
+export let vcSig: i32[] = []
 // Each value call's source call node (-1 when its node is no call), for the rows that name it.
-let vcAt: i32[] = []
+export let vcAt: i32[] = []
 // One row per distinct missing pair, in first-seen order.
-let missRows: string[] = []
+export let missRows: string[] = []
 let missSeen: {[string]: boolean} = Map()
-let sigTys: i32[][] = []
+export let sigTys: i32[][] = []
 // Each creation's member declaration node (-1 when it names none).
-let crDecl: i32[] = []
+export let crDecl: i32[] = []
 // The `fnStmts` slot each creation makes a closure of, -1 for a tagged id or a function id.
-let crSlot: i32[] = []
+export let crSlot: i32[] = []
 // Container slots at a rep that is not a closure (a tagged id's bare `i32`): every list, map or
 // field of that rep shares them, so a class holding one may merge sets of unrelated lists.
-let sharedSlot: {[i32]: boolean} = Map()
+export let sharedSlot: {[i32]: boolean} = Map()
 // Each instance slot's template slot (mono's registry, inverted once per compile).
 let instOrigOf: {[i32]: i32} = Map()
 let instOrigBuilt = false
 // The current unit's tag-dispatch id variables (`RTagStash` operands).
 let tagIdVars: {[i32]: boolean} = Map()
 let cloneSlots: {[i32]: i32[]} = Map()
-let dcCallee: i32[] = []
-let dcArity: i32[] = []
-let unitArity: {[i32]: i32} = Map()
-let dvDecl: i32[] = []
+export let dcCallee: i32[] = []
+export let dcArity: i32[] = []
+export let unitArity: {[i32]: i32} = Map()
+export let dvDecl: i32[] = []
 // Each devirtualized call's binding place, its one callee slot and its source call node: `lost`
 // reads what reaches the binding against that callee.
-let dvPlace: i32[] = []
-let dvCallee: i32[] = []
-let dvAt: i32[] = []
+export let dvPlace: i32[] = []
+export let dvCallee: i32[] = []
+export let dvAt: i32[] = []
 // The current unit's binding variables by declaration (the builder's), and its parameters in
 // wasm order.
-let unitDeclVar: {[i32]: i32} = Map()
-let unitParams: i32[] = []
-let exPlace: i32[] = []
+export let unitDeclVar: {[i32]: i32} = Map()
+export let unitParams: i32[] = []
+export let exPlace: i32[] = []
 // The kinds whose operand the walk could not key, each with how often (`unkeyedKinds` in first-
 // seen order), so the summary names where the shadow is blind.
-let unkeyedKinds: string[] = []
-let unkeyedN: {[string]: i32} = Map()
+export let unkeyedKinds: string[] = []
+export let unkeyedN: {[string]: i32} = Map()
 // Per unit: each labelled block's out variable, the stash slots an order-stashed literal's
 // `RMakeRec` reads back, and the value the last parked store keeps.
 let labelOut: {[i32]: i32} = Map()
@@ -380,11 +397,12 @@ export function irFnrepReset() {
   unitsWalked = 0
   startsWalked = 0
   holdsFnMemo = Map()
+  taggedMember = Map()
+  taggedMemberBuilt = false
   repPairDone = Map()
   crPlace = []
   crNode = []
   kindStrs = []
-  retypeRows = []
   placeNode = []
   eqPlaces = []
   noInstCall = []
@@ -451,7 +469,7 @@ function noteShape(p: i32, r: i32, ty: i32) {
 }
 
 // The place for `key`, interned as its own class the first time it is asked for.
-function placeOf(key: i64): i32 {
+export function placeOf(key: i64): i32 {
   const got = placeKey[key] ?? -1
   if got >= 0 { return got }
   const p = newPlace()
@@ -463,7 +481,7 @@ function placeOf(key: i64): i32 {
 }
 
 // The root of place `p`'s class, halving the path on the way.
-function find(p: i32): i32 {
+export function find(p: i32): i32 {
   let x = p
   while ufParent[x] != x {
     ufParent[x] = ufParent[ufParent[x]]
@@ -559,7 +577,7 @@ function pointeeOf(p: i32): i32 {
   return ufPtee[r]
 }
 
-function unkeyed(kind: string) {
+export function unkeyed(kind: string) {
   if gFnrepShadow != 1 { return 0 }
   const n = unkeyedN[kind] ?? 0
   if n == 0 { unkeyedKinds.push(kind) }
@@ -578,7 +596,7 @@ function holdsFn(ty: i32): boolean {
 }
 
 // Rep `r` under its nullable, if it is one.
-function strip(r: i32): i32 {
+export function strip(r: i32): i32 {
   const n = repNodeAt(r)
   if n is RNullable { return n.rnInner }
   return r
@@ -619,7 +637,7 @@ function repFlagsOf(r: i32): i32 {
 }
 
 // Whether rep `r` is a record, list, map or box: a value whose places are its rep's, not its own.
-function isContainer(r: i32): boolean {
+export function isContainer(r: i32): boolean {
   return (repFlagsOf(r) & R_CONTAINER) != 0
 }
 
@@ -629,7 +647,7 @@ function isHeap(r: i32): boolean { return (repFlagsOf(r) & R_HEAP) != 0 }
 // A box with a container arm: its value is a container place too, so a record boxed and unboxed
 // keeps its slots.
 
-function isCtr(r: i32): boolean {
+export function isCtr(r: i32): boolean {
   return (repFlagsOf(r) & (R_HEAP | R_HEAPBOX)) != 0
 }
 
@@ -697,7 +715,7 @@ function writeKid(
   o: Opnd,
 ) {
   const sP = opPlace(fnPos, f, o)
-  if !kidHolds(r, ty, sP) { return 0 }
+  if !kidHolds(r, ty, sP) && !isTaggedId(o) { return 0 }
   const kp = kidPlace(c, k, key)
   noteShape(kp, r, ty)
   if gFnrepShadow == 1 && !(repNodeAt(strip(r)) is RClosure) {
@@ -752,7 +770,7 @@ const KEY_TAGS = "abcdefghijklmnopqrstuvwxyz"
 const KEY_SPAN = 268435456
 const KEY_OFF = 134217728
 
-function keyN(tag: string, a: i32): i64 { return keyNN(tag, a, 0) }
+export function keyN(tag: string, a: i32): i64 { return keyNN(tag, a, 0) }
 
 function keyNN(tag: string, a: i32, b: i32): i64 {
   const span = KEY_SPAN as i64
@@ -877,7 +895,7 @@ function varKey(fnPos: i32, v: i32): i64 { return keyNN("v", fnPos, v) }
 
 // The place of variable `v` of unit `f` at `fnPos`, or -1: a variable is a place when its type
 // holds a function and its rep is no container.
-function varPlace(fnPos: i32, f: IrFn, v: i32): i32 {
+export function varPlace(fnPos: i32, f: IrFn, v: i32): i32 {
   if v < 0 || v >= f.irVars.length { return -1 }
   if v < vpMemo.length && vpMemo[v] != -2 { return vpMemo[v] }
   const p = varPlaceOf(fnPos, f, v)
@@ -910,7 +928,7 @@ function varPlaceOf(fnPos: i32, f: IrFn, v: i32): i32 {
 // The source node behind each leaf place, -1 unknown (R2a's re-type, `irFnrepDecide`).
 let placeNode: i32[] = []
 
-function placeNodeOf(p: i32): i32 {
+export function placeNodeOf(p: i32): i32 {
   return if p >= 0 && p < placeNode.length { placeNode[p] } else { -1 }
 }
 
@@ -1063,7 +1081,7 @@ function srcDecl(d: i32): i32 {
 // A member's identity across the rewrites that mint a declaration with no link back (a generic's
 // instance at its call): its source declaration's name, or that declaration where two
 // declarations in the source tree share the name.
-function srcKey(d: i32): string {
+export function srcKey(d: i32): string {
   const x = srcDecl(d)
   const name = declName(x)
   if !namesBuilt {
@@ -1084,6 +1102,23 @@ function srcKey(d: i32): string {
   return name
 }
 
+// Whether immediate `o` is a tagged id: it names a member of a set the checker stores as ids. A
+// tagged id's rep is a bare `i32`, so where the place's type cannot tell it from a scalar, this does.
+function isTaggedId(o: Opnd): boolean {
+  if !(o is OImm) { return false }
+  const id = o.oiBits as% i32
+  if id < 0 || id >= P.nodes.length || !(nodeAt(id) is FuncDecl) {
+    return false
+  }
+  if !taggedMemberBuilt {
+    for s in fnTagTaggedSets() {
+      for m in fnTagMembers(s) { taggedMember[m] = true }
+    }
+    taggedMemberBuilt = true
+  }
+  return taggedMember[id] ?? false
+}
+
 // Immediate `o` landing in place `p`: a tagged id, which is its member's declaration node
 // (`fnTagLeafId`), so a creation whether or not the slot's set lists it. Any other immediate (a
 // null sentinel, or a scalar the slot holds) creates nothing, and is counted.
@@ -1102,7 +1137,7 @@ function immCreation(p: i32, o: Opnd) {
 
 // The source declaration unit `fnStmts` slot `fe` is of (plan §4.1): an instance's template, a
 // lambda clone's template, else the slot's own declaration.
-function memberOfSlot(fe: i32): i32 {
+export function memberOfSlot(fe: i32): i32 {
   if fe < 0 || fe >= fnStmts.length { return -1 }
   instOrigBuild()
   const orig = instOrigOf[fe] ?? -1
@@ -1318,7 +1353,11 @@ function valueCall(
   vcPlace.push(p)
   vcToday.push(today)
   const ps: i32[] = []
-  for a in args { ps.push(opPlace(fnPos, f, a)) }
+  for a in args {
+    const ap = opPlace(fnPos, f, a)
+    if ap < 0 && isTaggedId(a) { unkeyed("value call tagged-id argument") }
+    ps.push(ap)
+  }
   vcArgs.push(ps)
   vcArgsKnown.push(today == "value")
   vcDst.push(varPlace(fnPos, f, dst))
@@ -1423,27 +1462,8 @@ function creation(dP: i32, decl: i32, capturing: boolean) {
   return 0
 }
 
-// A direct call whose source is a call of a `let` or parameter binding: the IR called the member
-// the binding holds, so the call is a value call `today=direct` (plan §3).
-// The variable of the current unit binding declaration `d`: the builder's, or for a parameter
-// its argument in wasm order (an instance's parameter copies the template's position).
-function bindingVar(fnPos: i32, d: i32): i32 {
-  const v = unitDeclVar[srcNodeOf(d)] ?? -1
-  if v >= 0 || !(nodeAt(d) is Param) || fnPos < 0 || fnPos >= fnStmts.length {
-    return v
-  }
-  const fd = nodeAt(fnStmts[fnPos])
-  if !(fd is FuncDecl) { return -1 }
-  let j = 0
-  while j < fd.fnParams.length && srcNodeOf(fd.fnParams[j]) != srcNodeOf(d) {
-    j = j + 1
-  }
-  const k = unitParams.length - fd.fnParams.length + j
-  return if j < fd.fnParams.length && k >= 0 && k < unitParams.length { unitParams[k] } else { -1 }
-}
-
 // The source node node `x` copies, through `nodeSrc`.
-function srcNodeOf(x: i32): i32 {
+export function srcNodeOf(x: i32): i32 {
   const seen: i32[] = []
   let y = x
   while !i32ListHas(seen, y) {
@@ -1455,64 +1475,6 @@ function srcNodeOf(x: i32): i32 {
   return y
 }
 
-function devirtNote(fnPos: i32, f: IrFn, id: i32, callee: i32) {
-  if id >= f.irNodeAt.length { return 0 }
-  const at = f.irNodeAt[id]
-  if at < 0 || at >= P.nodes.length { return 0 }
-  const cn = nodeAt(at)
-  if !(cn is Call) || cn.callFn < 0 || cn.callFn >= P.nodes.length { return 0 }
-  if !(nodeAt(cn.callFn) is Ident) { return 0 }
-  const d0 = identDeclOf(cn.callFn)
-  if d0 < 0 || d0 >= P.nodes.length { return 0 }
-  const dn0 = nodeAt(d0)
-  if !(dn0 is LetDecl || dn0 is Param) { return 0 }
-  dvDecl.push(d0)
-  // A `const` copy the builder kept no variable for reads its initializer's binding.
-  let d = d0
-  const seen: i32[] = []
-  while !i32ListHas(seen, d) && (unitDeclVar[srcNodeOf(d)] ?? -1) < 0 {
-    seen.push(d)
-    const dn = nodeAt(d)
-    if !(dn is LetDecl) || dn.letKw != "const" { break }
-    // Through parentheses, casts and the one-child wrappers elaboration puts round a read.
-    let y = dn.letInit
-    const peeled: i32[] = []
-    while (
-      y >= 0
-      && y < P.nodes.length
-      && !(nodeAt(y) is Ident)
-      && !(nodeAt(y) is FuncDecl)
-      && !i32ListHas(peeled, y)
-    ) {
-      peeled.push(y)
-      const pn = nodeAt(y)
-      const ks = nodeChildren(y)
-      y = if pn is AsExpr { pn.asObj } else if ks.length == 1 { ks[0] } else { -1 }
-    }
-    // An initializer that is a function's declaration (a lambda, or the instance elaboration
-    // wrote) is that function: no other member reaches the binding.
-    if y >= 0 && y < P.nodes.length && nodeAt(y) is FuncDecl { return 0 }
-    if y < 0 || y >= P.nodes.length || !(nodeAt(y) is Ident) { break }
-    const d2 = identDeclOf(y)
-    if d2 < 0 || d2 >= P.nodes.length { break }
-    d = d2
-  }
-  // A binding that names a declared function holds that function and nothing else.
-  if nodeAt(d) is FuncDecl { return 0 }
-  const v = bindingVar(fnPos, d)
-  // A module binding is a global: its slot is the binding's place.
-  const g = if v < 0 { globalIndexOfSid(sidOfNode(cn.callFn)) } else { -1 }
-  const p = if v >= 0 { varPlace(fnPos, f, v) } else if g >= 0 { placeOf(keyN("g", g)) } else { -1 }
-  if p < 0 {
-    unkeyed("devirtualized call with no binding place")
-    return 0
-  }
-  dvPlace.push(p)
-  dvCallee.push(callee)
-  dvAt.push(at)
-  return 0
-}
-
 function directCall(fnPos: i32, f: IrFn, id: i32, dst: i32, r: RCall) {
   const ops: Opnd[] = []
   for o in r.caCaps { ops.push(o) }
@@ -1520,7 +1482,11 @@ function directCall(fnPos: i32, f: IrFn, id: i32, dst: i32, r: RCall) {
   let i = 0
   while i < ops.length {
     const p = opPlace(fnPos, f, ops[i])
-    if p >= 0 { move(p, placeOf(keyNN("p", r.caCallee, i))) }
+    if p >= 0 {
+      move(p, placeOf(keyNN("p", r.caCallee, i)))
+    } else if isTaggedId(ops[i]) {
+      immCreation(placeOf(keyNN("p", r.caCallee, i)), ops[i])
+    }
     i = i + 1
   }
   // A capture the callee assigns comes back to its variable after the call.
@@ -1541,7 +1507,7 @@ function directCall(fnPos: i32, f: IrFn, id: i32, dst: i32, r: RCall) {
   noteCaller(r.caCallee, fnPos)
   dcCallee.push(r.caCallee)
   dcArity.push(ops.length)
-  if gFnrepShadow == 1 { devirtNote(fnPos, f, id, r.caCallee) }
+  if gFnrepShadow == 1 { fnrepDevirtFn(fnPos, f, id, r.caCallee) }
   return 0
 }
 
@@ -1552,7 +1518,7 @@ function noteCaller(callee: i32, caller: i32) {
 }
 
 // Each unit's callers, from the pairs `noteCaller` kept.
-function callersByCallee(): {[i32]: i32[]} {
+export function callersByCallee(): {[i32]: i32[]} {
   const out: {[i32]: i32[]} = Map()
   let i = 0
   while i < ccCallee.length {
@@ -2255,34 +2221,6 @@ function instOf(d: i32, sg: i32, hint: i32): i32 {
   return -2
 }
 
-// Classes whose closure members' units take two or more distinct closed signatures: the class
-// property the sig2 verdict decides on.
-function multiSigClasses(): i32 {
-  const sigsOf: {[i32]: i32[]} = Map()
-  let c = 0
-  while c < crPlace.length {
-    const u = crSlot[c]
-    const k = if u >= 0 { elabKeyAtPos(u) } else { -1 }
-    const ks = if k >= 0 { elabKeySig(k) } else { -1 }
-    if ks >= 0 {
-      const r = find(crPlace[c])
-      const ss = sigsOf[r] ?? []
-      let seen = false
-      for t in ss {
-        if tySameSealed(t, ks) { seen = true }
-      }
-      if !seen { ss.push(ks) }
-      sigsOf[r] = ss
-    }
-    c = c + 1
-  }
-  let n = 0
-  for r in sigsOf.keys() {
-    if (sigsOf[r] ?? []).length >= 2 { n = n + 1 }
-  }
-  return n
-}
-
 // Whether function type `ft` takes parameter types `ps`, each the same sealed type.
 function sigTakes(ft: i32, ps: i32[]): boolean {
   const t = tyAt(ft)
@@ -2318,7 +2256,7 @@ function hasOpenKeyUnit(orig: i32): boolean {
 // signature, whose parameters join the call's arguments and whose result joins its destination;
 // re-swept until a sweep joins nothing new. Answers the pairs joined, those off in arity, each
 // class of pair with no unit (R2a builds those), and the joined pairs whose unit's key is open.
-function closeOverMembers(): i32[] {
+export function closeOverMembers(): i32[] {
   const done: {[string]: boolean} = Map()
   let pairs = 0
   let arityOff = 0
@@ -2411,7 +2349,7 @@ function closeOverMembers(): i32[] {
 
 // Today's storage of place `p` (plan §5): `tag` where its type carries a tagged set or its rep is
 // a scalar of a function type, `closure` where its rep is a closure, else "".
-function todayOf(p: i32): string {
+export function todayOf(p: i32): string {
   if p < 0 || p >= placeRep.length { return "" }
   const ty = placeTy[p]
   if ty >= 0 && fnTagSetOfTy(ty) >= 0 { return "tag" }
@@ -2421,7 +2359,7 @@ function todayOf(p: i32): string {
   return ""
 }
 
-function declName(d: i32): string {
+export function declName(d: i32): string {
   if d < 0 || d >= P.nodes.length { return "?" }
   const n = nodeAt(d)
   return if n is FuncDecl { n.fnName } else { "?" }
@@ -2429,455 +2367,11 @@ function declName(d: i32): string {
 
 // Each place's reaching members, by index into `reachKeys` (their source keys): from each
 // creation's place along the edges, to a fixpoint.
-let reachKeys: string[] = []
-
-// Whether place `p` is a container slot (element, field, map value, box arm), whose class merges
-// distinct objects' slots until R2's allocation sites.
-function isSlotPlace(p: i32): boolean {
-  const k = if p >= 0 && p < placeKind.length { placeKind[p] } else { "" }
-  return k == "e" || k == "f" || k == "m" || k == "a"
-}
-
-function reachSets(slotFree: boolean): {[i32]: i32[]} {
-  const adj: {[i32]: i32[]} = Map()
-  let e = 0
-  while e < eFrom.length {
-    if slotFree && (isSlotPlace(eFrom[e]) || isSlotPlace(eTo[e])) {
-      e = e + 1
-      continue
-    }
-    const a = adj[eFrom[e]] ?? []
-    a.push(eTo[e])
-    adj[eFrom[e]] = a
-    e = e + 1
-  }
-  const keyIx: {[string]: i32} = Map()
-  reachKeys = []
-  const pts: {[i32]: i32[]} = Map()
-  const work: i32[] = []
-  let c = 0
-  while c < crPlace.length {
-    if crDecl[c] >= 0 {
-      const k = srcKey(crDecl[c])
-      let ix = keyIx[k] ?? -1
-      if ix < 0 {
-        ix = reachKeys.length
-        reachKeys.push(k)
-        keyIx[k] = ix
-      }
-      const at = pts[crPlace[c]] ?? []
-      if !i32ListHas(at, ix) {
-        at.push(ix)
-        pts[crPlace[c]] = at
-        work.push(crPlace[c])
-      }
-    }
-    c = c + 1
-  }
-  while work.length > 0 {
-    const p = work.pop()
-    const from = pts[p] ?? []
-    for q in adj[p] ?? [] {
-      const to = pts[q] ?? []
-      let grew = false
-      for m in from {
-        if !i32ListHas(to, m) {
-          to.push(m)
-          grew = true
-        }
-      }
-      if grew {
-        pts[q] = to
-        work.push(q)
-      }
-    }
-  }
-  return pts
-}
-
-// The verdict rows (plan §5): a row per class with a call through a value or a container place,
-// a `lost` row per tagged place whose set misses a member reaching it, a row per place kind, and
-// a summary.
-function verdictRows(): string[] {
-  const rows: string[] = []
-  let decFlip = 0
-  let decPromote = 0
-  let decDemote = 0
-  let decPromoteCalled = 0
-  let decDemoteCalled = 0
-  let decRetag = 0
-  const callersOf = callersByCallee()
-  let decDiffer = 0
-  const decUnits: {[i32]: boolean} = Map()
-  // The gate's slot-free reach is kept only at the call places, so the two reach maps are never
-  // live together.
-  let reach = reachSets(true)
-  const reachGate: {[i32]: i32[]} = Map()
-  for q in vcPlace { reachGate[q] = reach[q] ?? [] }
-  for q in dvPlace { reachGate[q] = reach[q] ?? [] }
-  reach = reachSets(false)
-  // `lost` at a call: a member reaching the callee that today's dispatch does not name (a tag
-  // call's set, or a devirtualized call's one callee). A closure call holds any member.
-  const lostRoots: {[i32]: boolean} = Map()
-  let slotCalls = 0
-  let v0 = 0
-  while v0 < vcPlace.length {
-    const s0 = if vcToday[v0] == "tag" { fnTagCallSetOf(vcAt[v0]) } else { -1 }
-    if s0 >= 0 {
-      const today: string[] = []
-      for t in fnTagMembers(s0) { today.push(srcKey(t)) }
-      slotCalls = slotCalls
-        + lostAtCall(
-        "tag",
-        vcPlace[v0],
-        vcAt[v0],
-        today,
-        reachGate,
-        reach,
-        lostRoots,
-        rows,
-      )
-    }
-    v0 = v0 + 1
-  }
-  let d0 = 0
-  while d0 < dvPlace.length {
-    const today: string[] = [srcKey(memberOfSlot(dvCallee[d0]))]
-    slotCalls = slotCalls
-      + lostAtCall(
-      "direct",
-      dvPlace[d0],
-      dvAt[d0],
-      today,
-      reachGate,
-      reach,
-      lostRoots,
-      rows,
-    )
-    d0 = d0 + 1
-  }
-  let slotLost = 0
-  const roots: i32[] = []
-  const placesOf: {[i32]: i32[]} = Map()
-  let p = 0
-  while p < ufParent.length {
-    const r = find(p)
-    const ps = placesOf[r] ?? []
-    if ps.length == 0 { roots.push(r) }
-    ps.push(p)
-    placesOf[r] = ps
-    p = p + 1
-  }
-  const membersOf: {[i32]: i32[]} = Map()
-  const capOf: {[i32]: boolean} = Map()
-  let c = 0
-  while c < crPlace.length {
-    const r = find(crPlace[c])
-    const ms = membersOf[r] ?? []
-    if crDecl[c] >= 0 && !i32ListHas(ms, crDecl[c]) { ms.push(crDecl[c]) }
-    membersOf[r] = ms
-    if crCapturing[c] { capOf[r] = true }
-    c = c + 1
-  }
-  const extOf: {[i32]: boolean} = Map()
-  for e in exPlace { extOf[find(e)] = true }
-  const sigsOf: {[i32]: i32[]} = Map()
-  const callsOf: {[i32]: i32} = Map()
-  let v = 0
-  while v < vcPlace.length {
-    const r = find(vcPlace[v])
-    callsOf[r] = (callsOf[r] ?? 0) + 1
-    const ss = sigsOf[r] ?? []
-    if vcSig[v] >= 0 && !i32ListHas(ss, vcSig[v]) { ss.push(vcSig[v]) }
-    sigsOf[r] = ss
-    v = v + 1
-  }
-  const kinds: string[] = []
-  const kindClasses: {[string]: i32} = Map()
-  const kindSig2: {[string]: i32} = Map()
-  const kindDemote: {[string]: i32} = Map()
-  const kindLost: {[string]: i32} = Map()
-  const tot: {[string]: i32} = Map()
-  let id = 0
-  for r in roots {
-    const ps = placesOf[r] ?? []
-    // A class of containers holds no function value itself; its slots are classes of their own.
-    let heapOnly = true
-    for q in ps {
-      if !(q < placeRep.length && isCtr(placeRep[q])) { heapOnly = false }
-    }
-    if heapOnly { continue }
-    const ms = membersOf[r] ?? []
-    const cap = capOf[r] ?? false
-    const ext = extOf[r] ?? false
-    const k = (sigsOf[r] ?? []).length
-    let tagN = 0
-    let cloN = 0
-    let container = false
-    const kc: {[string]: i32} = Map()
-    const ks: string[] = []
-    for q in ps {
-      const t = todayOf(q)
-      if t == "tag" { tagN = tagN + 1 }
-      if t == "closure" { cloN = cloN + 1 }
-      const kd = if q < placeKind.length { placeKind[q] } else { "" }
-      if (kc[kd] ?? 0) == 0 { ks.push(kd) }
-      kc[kd] = (kc[kd] ?? 0) + 1
-      if kd == "f" || kd == "e" || kd == "m" || kd == "a" { container = true }
-    }
-    const rep = if ms.length == 0 { "none" } else if ext { "closure" } else if ms.length == 1 && !cap { "direct" } else if !cap { "tag:" + i32ToStr(ms.length) } else { "closure" }
-    // R2a: a class all of whose places are call-boundary kinds flips; a place whose storage
-    // today differs from the class's rep puts its unit in the rebuild set.
-    // The decision's own table: held classes (a declined unit, a pair with no unit) do not flip.
-    const flips = (decRoot[find(r)] ?? -1) >= 0
-    if flips {
-      decFlip = decFlip + 1
-      const msKeys: string[] = []
-      for m in ms { msKeys.push(srcKey(m)) }
-      let differs = false
-      for q in ps {
-        if placeDiffers(q, rep, msKeys) { differs = true }
-      }
-      // The rebuild set is closed over the class: every place's unit, and the callers of a unit
-      // whose parameter or result is in it, since that unit's wasm type changes.
-      if differs {
-        // How the storage moves, and whether the class is called through: a call through a class
-        // moved to an id needs dispatch arms, which the check builds.
-        let tTag = 0
-        let tClo = 0
-        for q in ps {
-          const tq = todayOf(q)
-          if tq == "tag" { tTag = tTag + 1 }
-          if tq == "closure" { tClo = tClo + 1 }
-        }
-        const toId = rep != "closure"
-        const called = (callsOf[r] ?? 0) > 0
-        if toId && tClo > 0 { decPromote = decPromote + 1 }
-        if !toId && tTag > 0 { decDemote = decDemote + 1 }
-        if toId && called && tClo > 0 {
-          decPromoteCalled = decPromoteCalled + 1
-        }
-        if !toId && called { decDemoteCalled = decDemoteCalled + 1 }
-        if toId && tTag > 0 && tClo == 0 { decRetag = decRetag + 1 }
-        let nl = ""
-        for q in ps {
-          const n = placeNodeOf(q)
-          nl = nl
-            + (if nl == "" { "" } else { "," })
-            + placeKind[q]
-            + "@"
-            + (if n >= 0 { i32ToStr(nodeLineOf(n)) + "#" + i32ToStr(n) } else { "?" })
-            + "u"
-            + i32ToStr(if q < placeUnit.length { placeUnit[q] } else { -9 })
-        }
-        rows.push("fnrep decide-nodes class=" + i32ToStr(id) + " places=" + nl)
-        decDiffer = decDiffer + 1
-        for q in ps {
-          const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
-          if u == -2 { continue }
-          decUnits[u] = true
-          const kd = placeKind[q]
-          if kd == "p" || kd == "r" {
-            for cu in callersOf[u] ?? [] { decUnits[cu] = true }
-          }
-        }
-      }
-    }
-    const vs: string[] = []
-    if tagN > 0 && cloN > 0 { vs.push("mixed-today") }
-    if k >= 2 { vs.push("sig2") }
-    if tagN > 0 && rep == "closure" { vs.push("demote") }
-    if cloN > 0 && (rep == "direct" || rep.slice(0, 3) == "tag") {
-      vs.push("promote")
-    }
-    if cap && tagN > 0 { vs.push("env") }
-    // A container slot stored as a tagged id whose set misses a member reaching it: a count until
-    // R2's allocation-site slots, since a class of containers merges distinct objects' slots.
-    const lost = if lostRoots[r] ?? false { 1 } else { 0 }
-    let slotMiss = false
-    for q in ps {
-      const qk = if q < placeKind.length { placeKind[q] } else { "" }
-      if !(qk == "e" || qk == "f" || qk == "m" || qk == "a") { continue }
-      const ty = if q < placeTy.length { placeTy[q] } else { -1 }
-      const r0 = if q < placeRep.length { strip(placeRep[q]) } else { -1 }
-      const idRep = r0 >= 0 && !isContainer(r0) && !(repNodeAt(r0) is RClosure)
-      const s0 = if ty >= 0 && idRep { fnTagSetOfTy(ty) } else { -1 }
-      if s0 >= 0 {
-        const today = fnTagMembers(s0)
-        const todaySrc: string[] = []
-        for t in today { todaySrc.push(srcKey(t)) }
-        let missing = ""
-        for m in reach[q] ?? [] {
-          if !strListHas(todaySrc, reachKeys[m]) {
-            missing = missing
-              + (if missing == "" { "" } else { "," })
-              + reachKeys[m]
-          }
-        }
-        if missing != "" {
-          slotMiss = true
-          let ts = ""
-          for t in today {
-            ts = ts + (if ts == "" { "" } else { "," }) + declName(t)
-          }
-          rows.push(
-            "fnrep lost-slot class="
-              + i32ToStr(id)
-              + " place="
-              + placeKind[q]
-              + " today-set="
-              + ts
-              + " missing="
-              + missing,
-          )
-        }
-      }
-    }
-    if slotMiss { slotLost = slotLost + 1 }
-    if lost > 0 { vs.push("lost") }
-    for vd in vs { tot[vd] = (tot[vd] ?? 0) + 1 }
-    tot[rep.slice(0, 3)] = (tot[rep.slice(0, 3)] ?? 0) + 1
-    for kd in ks {
-      if (kindClasses[kd] ?? 0) == 0 { kinds.push(kd) }
-      kindClasses[kd] = (kindClasses[kd] ?? 0) + 1
-      if k >= 2 { kindSig2[kd] = (kindSig2[kd] ?? 0) + 1 }
-      if tagN > 0 && rep == "closure" {
-        kindDemote[kd] = (kindDemote[kd] ?? 0) + 1
-      }
-      if lost > 0 { kindLost[kd] = (kindLost[kd] ?? 0) + 1 }
-    }
-    if (callsOf[r] ?? 0) > 0 || container || ms.length > 0 {
-      let pl = ""
-      for kd in ks {
-        pl = pl
-          + (if pl == "" { "" } else { "," })
-          + kd
-          + ":"
-          + i32ToStr(kc[kd] ?? 0)
-      }
-      let mn = ""
-      for m in ms { mn = mn + (if mn == "" { "" } else { "," }) + declName(m) }
-      let vt = ""
-      for vd in vs { vt = vt + (if vt == "" { "" } else { "," }) + vd }
-      rows.push(
-        "fnrep class "
-          + i32ToStr(id)
-          + " places="
-          + pl
-          + " members="
-          + mn
-          + " rep="
-          + rep
-          + " k="
-          + i32ToStr(k)
-          + " today=tag:"
-          + i32ToStr(tagN)
-          + ",closure:"
-          + i32ToStr(cloN)
-          + " verdict="
-          + (if vt == "" { "-" } else { vt }),
-      )
-    }
-    id = id + 1
-  }
-  for kd in kinds {
-    rows.push(
-      "fnrep kind "
-        + kd
-        + " classes="
-        + i32ToStr(kindClasses[kd] ?? 0)
-        + " sig2="
-        + i32ToStr(kindSig2[kd] ?? 0)
-        + " demote="
-        + i32ToStr(kindDemote[kd] ?? 0)
-        + " lost="
-        + i32ToStr(kindLost[kd] ?? 0),
-    )
-  }
-  let decUnitN = 0
-  for _u in decUnits.keys() { decUnitN = decUnitN + 1 }
-  rows.push(
-    "fnrep decide flips="
-      + i32ToStr(decFlip)
-      + " differ="
-      + i32ToStr(decDiffer)
-      + " rebuild-units="
-      + i32ToStr(decUnitN)
-      + " units="
-      + i32ToStr(unitsWalked)
-      + " held-by-declined="
-      + i32ToStr(decHeldDeclined)
-      + " held-by-instance="
-      + i32ToStr(decHeldInst)
-      + " promote="
-      + i32ToStr(decPromote)
-      + " promote-called="
-      + i32ToStr(decPromoteCalled)
-      + " demote="
-      + i32ToStr(decDemote)
-      + " demote-called="
-      + i32ToStr(decDemoteCalled)
-      + " retag="
-      + i32ToStr(decRetag)
-      + " retyped="
-      + i32ToStr(decRetyped)
-      + " held-shape="
-      + i32ToStr(decHeldShape)
-      + " held-keyed="
-      + i32ToStr(decHeldKeyed)
-      + " held-reader="
-      + i32ToStr(decHeldReader)
-      + " held-shared-set="
-      + i32ToStr(decHeldSharedSet)
-      + " held-result="
-      + i32ToStr(decHeldResult)
-      + " held-value-fn="
-      + i32ToStr(decHeldValueFn)
-      + " held-shared-node="
-      + i32ToStr(decHeldSharedNode)
-      + " held-foreign-call="
-      + i32ToStr(decHeldForeignCall)
-      + " held-identity="
-      + i32ToStr(decHeldIdentity)
-      + " held-higher="
-      + i32ToStr(decHeldHigher)
-      + " held-arg="
-      + i32ToStr(decHeldArg),
-  )
-  rows.push(
-    "fnrep verdicts classes="
-      + i32ToStr(id)
-      + " direct="
-      + i32ToStr(tot["dir"] ?? 0)
-      + " tag="
-      + i32ToStr(tot["tag"] ?? 0)
-      + " closure="
-      + i32ToStr(tot["clo"] ?? 0)
-      + " none="
-      + i32ToStr(tot["non"] ?? 0)
-      + " lost="
-      + i32ToStr(tot["lost"] ?? 0)
-      + " demote="
-      + i32ToStr(tot["demote"] ?? 0)
-      + " promote="
-      + i32ToStr(tot["promote"] ?? 0)
-      + " env="
-      + i32ToStr(tot["env"] ?? 0)
-      + " mixed="
-      + i32ToStr(tot["mixed-today"] ?? 0)
-      + " sig2="
-      + i32ToStr(tot["sig2"] ?? 0)
-      + " lost-slot="
-      + i32ToStr(slotLost)
-      + " lost-slot-call="
-      + i32ToStr(slotCalls),
-  )
-  return rows
-}
+export let reachKeys: string[] = []
 
 // Whether place `q`'s storage today differs from class rep `rep` over members `msKeys`: a closure
 // against an id, or a tagged set other than the class's members (its indices would move).
-function placeDiffers(q: i32, rep: string, msKeys: string[]): boolean {
+export function placeDiffers(q: i32, rep: string, msKeys: string[]): boolean {
   const t = todayOf(q)
   if t == "" { return false }
   if rep == "closure" { return t != "closure" }
@@ -2894,73 +2388,14 @@ function placeDiffers(q: i32, rep: string, msKeys: string[]): boolean {
   return false
 }
 
-// A `lost` row for the call at source node `at` of kind `kind` (`tag` or `direct`) when a member
-// reaching callee place `p` along non-slot moves (`gate`) is not among `today`'s source keys, and
-// marks the class. A member that reaches only through a container slot (`all`) gets a `lost-slot`
-// row instead; answers 1 when the call has one.
-function lostAtCall(
-  kind: string,
-  p: i32,
-  at: i32,
-  today: string[],
-  gate: {[i32]: i32[]},
-  all: {[i32]: i32[]},
-  lostRoots: {[i32]: boolean},
-  rows: string[],
-): i32 {
-  const line = i32ToStr(if at >= 0 { nodeLineOf(at) } else { -1 })
-  let ts = ""
-  for t in today { ts = ts + (if ts == "" { "" } else { "," }) + t }
-  let missing = ""
-  let viaSlot = ""
-  for m in all[p] ?? [] {
-    if !strListHas(today, reachKeys[m]) {
-      if i32ListHas(gate[p] ?? [], m) {
-        missing = missing
-          + (if missing == "" { "" } else { "," })
-          + reachKeys[m]
-      } else {
-        viaSlot = viaSlot
-          + (if viaSlot == "" { "" } else { "," })
-          + reachKeys[m]
-      }
-    }
-  }
-  if missing != "" {
-    lostRoots[find(p)] = true
-    rows.push(
-      "fnrep lost call="
-        + kind
-        + " line="
-        + line
-        + " today-set="
-        + ts
-        + " missing="
-        + missing,
-    )
-  }
-  if viaSlot == "" { return 0 }
-  rows.push(
-    "fnrep lost-slot call="
-      + kind
-      + " line="
-      + line
-      + " today-set="
-      + ts
-      + " missing="
-      + viaSlot,
-  )
-  return 1
-}
-
 // The shadow's rows once every unit is walked.
 // R2a's decision, from the classes as the walk left them: each class that flips (it holds a member,
 // and every place is a variable, parameter, result or constant tag callee) and its rep, kept in
 // `decRoot` by class root. Answers how many classes flip.
-let decRoot: {[i32]: i32} = Map()
-let decHeldDeclined = 0
+export let decRoot: {[i32]: i32} = Map()
+export let decHeldDeclined = 0
 let decFrozen = false
-let decHeldInst = 0
+export let decHeldInst = 0
 let decKind: string[] = []
 let decMembers: i32[][] = []
 
@@ -3067,23 +2502,24 @@ function nestedFnSpell(t: i32, out: {[string]: boolean}) {
 
 // The units the re-type touched, which the prebuild builds again (`irFnrepRebuildUnits`).
 let flipUnits: i32[] = []
-let decHeldShape = 0
-let decHeldKeyed = 0
-let decHeldReader = 0
-let decHeldSharedSet = 0
-let decHeldResult = 0
-let decHeldValueFn = 0
-let decHeldSharedNode = 0
-let decHeldForeignCall = 0
-let decHeldIdentity = 0
-let decHeldHigher = 0
-let decHeldArg = 0
+export let decHeldShape = 0
+export let decHeldKeyed = 0
+export let decHeldReader = 0
+export let decHeldSharedSet = 0
+export let decHeldResult = 0
+export let decHeldValueFn = 0
+export let decHeldSharedNode = 0
+export let decHeldForeignCall = 0
+// The class roots held for a foreign call, for the shadow's count by callee kind.
+export let decHeldForeignRoots: i32[] = []
+export let decHeldIdentity = 0
+export let decHeldHigher = 0
+export let decHeldArg = 0
 // The places an equality compares.
 let eqPlaces: i32[] = []
 // The source declarations some creation makes a value of.
 let valueDecls: {[i32]: boolean} = Map()
-let retypeRows: string[] = []
-let decRetyped = 0
+export let decRetyped = 0
 
 export function irFnrepRebuildUnits(): i32[] {
   if gFnrepTest == 4 && flipUnits.length > 0 {
@@ -3108,6 +2544,7 @@ export function irFnrepRetype(): i32 {
   decHeldValueFn = 0
   decHeldSharedNode = 0
   decHeldForeignCall = 0
+  decHeldForeignRoots = []
   decHeldIdentity = 0
   decHeldHigher = 0
   decHeldArg = 0
@@ -3231,6 +2668,7 @@ export function irFnrepRetype(): i32 {
     }
     if foreignCall && kind != "closure" {
       decHeldForeignCall = decHeldForeignCall + 1
+      decHeldForeignRoots.push(r)
       continue
     }
     const nodes = retypeNodes(ps)
@@ -3278,21 +2716,6 @@ export function irFnrepRetype(): i32 {
     if paramOfValue {
       decHeldValueFn = decHeldValueFn + 1
       continue
-    }
-    if gFnrepShadow == 1 {
-      let nl = ""
-      let i0 = 0
-      while i0 < nodes.length {
-        nl = nl
-          + " "
-          + i32ToStr(nodes[i0])
-          + ":"
-          + tyToStrUser(frameTy(nodes[i0], nodes[i0 + 1]))
-        i0 = i0 + 2
-      }
-      retypeRows.push(
-        "fnrep retype-nodes called=" + (if called { "1" } else { "0" }) + nl,
-      )
     }
     if called || nodes.length == 0 {
       decHeldShape = decHeldShape + 1
@@ -3552,132 +2975,4 @@ function untaggedCopy(t: i32): i32 {
   const g: TyFunc = { fnParamTypes: ps, fnRet: tf.fnRet }
   T.tys.push(g)
   return T.tys.length - 1
-}
-
-export function irFnrepFinish(): string[] {
-  const closed = closeOverMembers()
-  let classes = 0
-  let p = 0
-  while p < ufParent.length {
-    if find(p) == p { classes = classes + 1 }
-    p = p + 1
-  }
-  let capturing = 0
-  for c in crCapturing {
-    if c { capturing = capturing + 1 }
-  }
-  let tagCalls = 0
-  for t in vcToday {
-    if t == "tag" { tagCalls = tagCalls + 1 }
-  }
-  // Classes a function is created into, and those created into from two members or more.
-  const firstMember: {[i32]: string} = Map()
-  const multi: {[i32]: boolean} = Map()
-  let memberClasses = 0
-  let multiClasses = 0
-  let c = 0
-  while c < crPlace.length {
-    const r = find(crPlace[c])
-    const m = firstMember[r]
-    if m == null {
-      firstMember[r] = crMember[c]
-      memberClasses = memberClasses + 1
-    } else if m != crMember[c] && !(multi[r] ?? false) {
-      multi[r] = true
-      multiClasses = multiClasses + 1
-    }
-    c = c + 1
-  }
-  // Multi-member classes holding a shared `i32` slot: the merges keying by rep may account for.
-  const sharedRoot: {[i32]: boolean} = Map()
-  for sp in sharedSlot.keys() { sharedRoot[find(sp)] = true }
-  let multiShared = 0
-  for mr in multi.keys() {
-    if sharedRoot[mr] ?? false { multiShared = multiShared + 1 }
-  }
-  const distinct: {[string]: boolean} = Map()
-  let members = 0
-  for m in crMember {
-    if !(distinct[m] ?? false) {
-      distinct[m] = true
-      members = members + 1
-    }
-  }
-  let arityOff = 0
-  let i = 0
-  while i < dcCallee.length {
-    const want = unitArity[dcCallee[i]] ?? -1
-    if want >= 0 && want != dcArity[i] { arityOff = arityOff + 1 }
-    i = i + 1
-  }
-  const rows: string[] = []
-  rows.push(
-    "fnrep summary units="
-      + i32ToStr(unitsWalked - startsWalked)
-      + " starts="
-      + i32ToStr(startsWalked)
-      + " places="
-      + i32ToStr(ufParent.length)
-      + " classes="
-      + i32ToStr(classes)
-      + " members="
-      + i32ToStr(members)
-      + " member-classes="
-      + i32ToStr(memberClasses)
-      + " multi-member="
-      + i32ToStr(multiClasses)
-      + " multi-shared-rep="
-      + i32ToStr(multiShared),
-  )
-  rows.push(
-    "fnrep fixpoint member-call-pairs="
-      + i32ToStr(closed[0])
-      + " member-arity-off="
-      + i32ToStr(closed[1])
-      + " missing-key="
-      + i32ToStr(closed[2])
-      + " missing-slot="
-      + i32ToStr(closed[3])
-      + " stub="
-      + i32ToStr(closed[4])
-      + " openkey="
-      + i32ToStr(closed[5])
-      + " joined-at-open-key="
-      + i32ToStr(closed[6])
-      + " open-sig="
-      + i32ToStr(closed[7])
-      + " non-candidate="
-      + i32ToStr(closed[8])
-      + " tag-arm="
-      + i32ToStr(closed[9])
-      + " multi-sig-classes="
-      + i32ToStr(multiSigClasses())
-      + " signatures="
-      + i32ToStr(sigTys.length),
-  )
-  rows.push(
-    "fnrep walk creations="
-      + i32ToStr(crPlace.length)
-      + " capturing="
-      + i32ToStr(capturing)
-      + " value-calls="
-      + i32ToStr(vcPlace.length - tagCalls)
-      + " tag-calls="
-      + i32ToStr(tagCalls)
-      + " direct-calls="
-      + i32ToStr(dcCallee.length)
-      + " devirtualized="
-      + i32ToStr(dvDecl.length)
-      + " extern="
-      + i32ToStr(exPlace.length)
-      + " arity-off="
-      + i32ToStr(arityOff),
-  )
-  for r in missRows { rows.push(r) }
-  for r in verdictRows() { rows.push(r) }
-  for r in retypeRows { rows.push(r) }
-  for kind in unkeyedKinds {
-    rows.push("fnrep unkeyed " + kind + " " + i32ToStr(unkeyedN[kind] ?? 0))
-  }
-  return rows
 }
