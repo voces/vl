@@ -7721,8 +7721,8 @@ enum SectionOp {
     SetMapUrl,
 }
 
-/// `bytes` rewritten by the compiler's section export `op` with `arg` staged as its
-/// `hostArg`; `None` when `op` answers 0.
+/// `bytes` rewritten by the compiler's section export `op` with `arg` staged as its argument
+/// (`optArgLoad`); `None` when `op` answers 0.
 fn section_op(
     bytes: &[u8],
     session: Option<&mut (Store<()>, Instance)>,
@@ -7738,7 +7738,7 @@ fn section_op(
     };
     opt_stage(store, inst, bytes)?;
     if let Some(a) = arg {
-        stage_host_arg(store, inst, a)?;
+        opt_stage_arg(store, inst, a.as_bytes())?;
     }
     let f = match op {
         SectionOp::StripSrc => inst.get_typed_func::<(), i32>(&mut *store, "optStripSrc")?,
@@ -7748,6 +7748,21 @@ fn section_op(
     let done = f.call(&mut *store, ())? == 1;
     let out = BytesOut::probe(store, inst, "optOut")?.read(store)?;
     Ok(done.then_some(out))
+}
+
+/// Stage `arg` as the argument of the compiler's `optStripCustom` and `optSetMapUrl`.
+fn opt_stage_arg(store: &mut Store<()>, inst: &Instance, arg: &[u8]) -> Result<()> {
+    let reset = inst.get_typed_func::<(), i32>(&mut *store, "optArgReset")?;
+    let load = inst.get_typed_func::<i32, i32>(&mut *store, "optArgLoad")?;
+    let mem = io_mem(&mut *store, inst)
+        .ok_or_else(|| Error::msg("the compiler exports no staging memory for optArgLoad"))?;
+    reset.call(&mut *store, ())?;
+    let cap = mem.data_size(&*store).max(1);
+    for chunk in arg.chunks(cap) {
+        mem.write(&mut *store, 0, chunk)?;
+        load.call(&mut *store, chunk.len() as i32)?;
+    }
+    Ok(())
 }
 
 /// Stage `arg` as the compiler's `hostArg` (`compiler/host_arg.vl`).

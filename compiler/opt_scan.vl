@@ -21,7 +21,6 @@ import {
   wcValType,
 } from "./wasm_read"
 import { wmRead, wmWrite } from "./wasm_write"
-import { hostArg } from "./host_arg"
 
 // A callee at most this many body bytes, loop-free and calling no defined function, is
 // left inlinable into run-once code.
@@ -50,6 +49,7 @@ const RELEASE_PASSES = ["--closed-world", "-O3", "--gufa", "-O3"]
 
 let optIn: u8[] = []
 let optOut: u8[] = []
+let optArg: u8[] = []
 
 // What one decode of the module found. Bodies are in code-section order; call sites are
 // flattened, one row per direct call of a defined function, a body's rows from its
@@ -90,20 +90,36 @@ export function optInReset(): i32 {
 
 // Appends the `count` bytes the host staged at linear memory 0.
 export function optInLoad(count: i32): i32 {
+  loadStaged(optIn, count)
+  return 0
+}
+
+// Empties the staged argument of `optStripCustom` and `optSetMapUrl`.
+export function optArgReset(): i32 {
+  optArg = []
+  return 0
+}
+
+// Appends the `count` argument bytes the host staged at linear memory 0.
+export function optArgLoad(count: i32): i32 {
+  loadStaged(optArg, count)
+  return 0
+}
+
+function loadStaged(dst: u8[], count: i32) {
   let i = 0
   while i + 4 <= count {
     const w = __load_i32__(i)
-    optIn.push(w & 0xff)
-    optIn.push((w >> 8) & 0xff)
-    optIn.push((w >> 16) & 0xff)
-    optIn.push((w >> 24) & 0xff)
+    dst.push(w & 0xff)
+    dst.push((w >> 8) & 0xff)
+    dst.push((w >> 16) & 0xff)
+    dst.push((w >> 24) & 0xff)
     i = i + 4
   }
   while i < count {
-    optIn.push(__load_u8__(i))
+    dst.push(__load_u8__(i))
     i = i + 1
   }
-  return 0
 }
 
 export function optOutLen(): i32 { return optOut.length }
@@ -172,15 +188,15 @@ export function optRungArgv(rung: i32, names: i32, lowMemory: i32): i32 {
 // has no such section or its section framing does not parse.
 export function optStripSrc(): i32 { return stripCustom("vl-src") }
 
-// `optStripSrc` for the custom section named by the staged `hostArg`.
-export function optStripCustom(): i32 { return stripCustom(hostArg()) }
+// `optStripSrc` for the custom section named by the staged argument.
+export function optStripCustom(): i32 { return stripCustom(argStr()) }
 
 // Writes the staged module without any `sourceMappingURL` section, then one naming the
-// staged `hostArg` appended last, so no other byte moves. A module whose framing does not
+// staged argument appended last, so no other byte moves. A module whose framing does not
 // parse gets the section appended unchanged. Returns 1.
 export function optSetMapUrl(): i32 {
   if stripCustom(MAP_URL_SECTION) == 0 { outBytes(0, optIn.length) }
-  const url = hostArg()
+  const url = argStr()
   const sec: u8[] = []
   putName(sec, MAP_URL_SECTION)
   putName(sec, url)
@@ -191,6 +207,10 @@ export function optSetMapUrl(): i32 {
 }
 
 const MAP_URL_SECTION = "sourceMappingURL"
+
+function argStr(): string {
+  return __str_from_bytes__(optArg, 0, optArg.length)
+}
 
 function stripCustom(name: string): i32 {
   optOut = []

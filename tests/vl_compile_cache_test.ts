@@ -1017,6 +1017,8 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   modRootDir: "input",
   modRootKey: "input",
   modSrc: "input",
+  optArgLoad: "input",
+  optArgReset: "input",
   optInLoad: "input",
   optInReset: "input",
   optOut: "output",
