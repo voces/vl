@@ -7,16 +7,18 @@
 //   * D11771: emit passes re-enter the checker, and a diagnostic raised there never failed a
 //     build but was reported by `--codegen` (and the editor's compile) as a type error.
 //
-// Run with:  deno test -A --no-check tests/vl_codegen_check_agreement_test.ts
+// Run with:  node --test tests/node/codegen_check_agreement.ts
 
-import { filePath } from "./support/filePath.ts";
+import { statSync } from "node:fs";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { nativeRun } from "./support/nativeRun.ts";
-import { loadWasmChecker } from "../lsp/src/wasmCheckerNode.ts";
+import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 
-const SEED = filePath(new URL("../build/vl-compiler.wasm", import.meta.url));
+const SEED = fileURLToPath(new URL("../../build/vl-compiler.wasm", import.meta.url));
 const ignore = (() => {
   try {
-    Deno.statSync(SEED);
+    statSync(SEED);
     return false;
   } catch {
     return true;
@@ -61,11 +63,7 @@ g(null)
 const errors = (ds: { severity: string; message: string }[]) =>
   ds.filter((d) => d.severity === "error").map((d) => d.message).join(" | ");
 
-Deno.test({
-  name:
-    "codegen agreement: D3509 compiles the same after an earlier program's assignment (D11770)",
-  ignore,
-  fn: async () => {
+test("codegen agreement: D3509 compiles the same after an earlier program's assignment (D11770)", { skip: ignore }, async () => {
     const fresh = loadWasmChecker(SEED, () => {})!;
     const want = await fresh.compile(D3509, "/tmp/d3509.vl", noSiblings);
     if (want.bytes === undefined || errors(want.diagnostics) !== "") {
@@ -95,8 +93,7 @@ Deno.test({
         );
       }
     }
-  },
-});
+  });
 
 // Programs `vl check` accepts and `vl run` runs, whose emit re-enters the checker.
 const RUNS: { row: string; src: string; want: string[] }[] = [
@@ -128,11 +125,7 @@ outer(null)
   },
 ];
 
-Deno.test({
-  name:
-    "codegen agreement: an emit pass's checker re-entry reports nothing a build ignores (D11771)",
-  ignore,
-  fn: async () => {
+test("codegen agreement: an emit pass's checker re-entry reports nothing a build ignores (D11771)", { skip: ignore }, async () => {
     for (const { row, src, want } of RUNS) {
       const c = loadWasmChecker(SEED, () => {})!;
       const checked = errors(await c.check(src, "/tmp/p.vl", noSiblings));
@@ -163,5 +156,4 @@ Deno.test({
         );
       }
     }
-  },
-});
+  });

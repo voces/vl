@@ -52,7 +52,6 @@ selfhost_native_release_inline_test.ts 14
 vl_distilled_tools_test.ts 14
 vl_test_runner_test.ts 14
 vl_day_one_sampler_test.ts 12
-vl_deep_nesting_test.ts 11
 vl_memo_generation_test.ts 10
 selfhost_native_align_test.ts 9
 vl_capability_matrix_test.ts 9
@@ -80,11 +79,9 @@ vl_run_args_test.ts 3
 vl_std_fs_range_test.ts 3
 vl_compile_gc_test.ts 2
 vl_check_codegen_test.ts 2
-vl_instance_state_leak_test.ts 2
 vl_seed_memo_test.ts 2
 vl_zext_load_fold_test.ts 2
 vl_help_test.ts 2.0
-vl_label_block_object_test.ts 1.9
 vl_addr2line_test.ts 1.8
 vl_std_float_text_test.ts 1.7
 vl_invalid_module_types_test.ts 1.7
@@ -169,7 +166,6 @@ vl_fmt_scale_test.ts 0.3
 vl_hoist_trap_iteration_test.ts 0.3
 vl_deep_is_walker_test.ts 0.3
 vl_as_cast_trap_message_test.ts 0.3
-vl_codegen_check_agreement_test.ts 0.3
 vl_effects_summary_test.ts 0.2
 vl_check_std_diag_test.ts 0.2
 vl_check_hygiene_test.ts 0.2
@@ -201,7 +197,6 @@ vl_survey_measure_test.ts 0.1
 vl_ast_value_children_test.ts 0.1
 vl_union_return_sink_test.ts 0.1
 vl_view_descriptor_melt_test.ts 0.1
-vl_deep_else_chain_test.ts 11
 vl_buffer_view_bounds_shape_test.ts 33
 selfhost_native_release_shape_test.ts 30
 selfhost_native_release_escape_test.ts 20

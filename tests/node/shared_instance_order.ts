@@ -5,7 +5,7 @@
 // every emission to be byte-identical to that program's fresh-instance compile and to validate.
 // The pairs import std, so the compile goes through the multi-module path the LSP and the
 // corpus oracle drive (`createWasmChecker`), which the single-module leak harness
-// (`vl_instance_state_leak_test.ts`) does not reach.
+// (`tests/node/instance_state_leak.ts`) does not reach.
 
 import { readFileSync, statSync } from "node:fs";
 import { test } from "node:test";

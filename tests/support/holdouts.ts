@@ -4,6 +4,8 @@
 // checkout-relative paths (`tests/cases/...`), or `tests/<file>.ts#<case>` for a program a test
 // writes inline. Side-effect free apart from reading the directory.
 
+import { readdirSync, readFileSync } from "node:fs";
+
 export const HOLDOUTS_DIR = "scripts/ir-i8-census/holdouts";
 export const HOLDOUT_REFUSAL = "cannot yet lower";
 
@@ -18,15 +20,15 @@ export const holdoutRows = (): [string, string][] => {
   const out: [string, string][] = [];
   let names: string[] = [];
   try {
-    names = [...Deno.readDirSync(DIR)].filter((e) =>
-      e.isFile && e.name.endsWith(".tsv")
+    names = [...readdirSync(DIR, { withFileTypes: true })].filter((e) =>
+      e.isFile() && e.name.endsWith(".tsv")
     )
       .map((e) => e.name);
   } catch {
     return out;
   }
   for (const n of names.sort()) {
-    for (const line of Deno.readTextFileSync(new URL(n, DIR)).split("\n")) {
+    for (const line of readFileSync(new URL(n, DIR), "utf8").split("\n")) {
       if (line !== "") out.push([n, line]);
     }
   }
