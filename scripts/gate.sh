@@ -276,8 +276,8 @@ run "lsp typecheck"            deno check --node-modules-dir=none --config lsp/d
 # Same hole, for lint: root deno.json's top-level `exclude` drops lsp/ from the
 # "deno lint" row below too, silently — even a path passed explicitly on the
 # CLI is skipped. lsp/deno.json carries no exclude, so linting through it sees
-# lsp/src/. Mirrors ci.yml's "Lint (lsp)" step.
-run "lsp lint"                 deno lint --config lsp/deno.json lsp/src/
+# lsp/src/ and lsp/scripts/. Mirrors ci.yml's "Lint (lsp)" step.
+run "lsp lint"                 deno lint --config lsp/deno.json lsp/src/ lsp/scripts/
 # THE SELF-COMPILE PAIR: the native fixpoint, the L2 fuel and heap tripwire, and the survey's
 # share rows, read off ONE pair of self-compiles — the seed's `--names` build, then that build
 # compiling the compiler under fuel, GC stats and the guest profiler. Each verdict is still its
