@@ -7213,7 +7213,7 @@ import a mutable global another unit (or the embedder) owns, and a unit to expor
   those. The alternative, a boolean-specific import name, would have changed the ABI every other
   host links against.
 
-Pinned by `tests/vl_extern_global_test.ts` (sections, a host `WebAssembly.Global` written from both
+Pinned by `tests/vl/extern_global.test.vl` (sections, a host `WebAssembly.Global` written from both
 sides, V8 and `wasm-merge` + `-O3` links, the mutability `LinkError`, the `vl run` refusal) and the
 `tests/cases/extern/global-*` / `error-global-*` fixtures.
 
@@ -14496,8 +14496,13 @@ and is refused), so no hole can find two home renderers.
   a newtype's and a declared union's alike. INST's header lowers the render call at the pick for
   its key rather than declining to mono's clone, so the header keeps standing for the clone
   (coordinator ruling (B), 2026-12-03: a header decline would be one INST has to delete). A
-  union with no renderer of its own is still refused there: its member-by-member chain is built
-  only for a concrete hole (D18363).
+  union with no renderer of its own renders member by member there too: the instance's pick is
+  its own `if v is A { … } else …` chain, built at the elaboration's re-check and lowered by the
+  header and mono's clone alike, the shared body untouched (D18363, coordinator ruling 2026-12-03).
+  It is admitted where the header lowering is proven: a hole typed as a bare type parameter or
+  hole, at a union each member of which is a `string` or has a home renderer. A member std
+  renders, and a gradual `T | i32` local, stay refused until the chain's std arm calls are keyed
+  by the elaboration (D18368).
 - **The refusal** names the domain and why `T` is outside it: its module declares no renderer,
   its home `toString` is not a renderer, or the one in scope is this file's, not `T`'s module's.
 - **The warning** fires only in a file that declares a non-home `toString(self: T)` and

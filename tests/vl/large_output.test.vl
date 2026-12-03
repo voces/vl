@@ -1,0 +1,87 @@
+// A module past 8 MiB builds and runs whole (D1976), and a literal that once made one
+// function body past wasmtime's 7,654,321-byte limit is a data segment and runs (D2092).
+// The big functions live in an imported module so the entry keeps the null collector,
+// whose 64 MiB allocation cap was the trap. The modules run under V8, where a chunk the
+// emitter's byte rope lost, doubled or reordered breaks the framing or the printed length.
+
+import {
+  describe,
+  expect,
+  fail,
+  it,
+  toBeFalse,
+  toBeTrue,
+  toEqual,
+} from "std:test"
+import { IoError, fileSize } from "std:fs"
+import { endsWith, repeat } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { build, env, scratchDir, vl, writeIn } from "./support/harness"
+
+// The old ceiling: an `i32[]` of 2^23 slots is 32 MiB, and its next growth is 64 MiB.
+const OLD_CEILING: i64 = 8388608
+const BODY_LIMIT_MSG = "function body size count exceeds limit of 7654321"
+
+// The stdout of `vl run --engine=node <wasm>`, trimmed of its final newline.
+function runOnV8(wasm: string): string {
+  const r = vl(["run", "--engine=node", wasm])
+  if r.code != 0 {
+    fail(
+      "vl run --engine=node \{wasm}: rc \{r.code}\n\{decodeUtf8Lossy(r.stderr)}",
+    )
+  }
+  const out = decodeUtf8Lossy(r.stdout)
+  if out.endsWith("\n") { return out.slice(0, out.length - 1) }
+  return out
+}
+
+describe("vl-large-output", () => {
+  it("a 9 MB module builds and runs whole under V8 (D1976's repro)", () => {
+    const d = scratchDir("lo-module")
+    const n = 4500000
+    writeIn(
+      d,
+      "m.vl",
+      "export function f0(): string { return \"\{repeat("a", n)}\" }\nexport function f1(): string { return \"\{repeat("b", n)}\" }\n",
+    )
+    writeIn(
+      d,
+      "main.vl",
+      "import { f0, f1 } from \"./m\"\nprint(f0().length + f1().length)\n",
+    )
+    const w = build(d + "/main.vl", d + "/big.wasm", [])
+    const size = fileSize(w)
+    if size is IoError { fail("could not stat " + w) }
+    expect(size > OLD_CEILING).toBeTrue()
+    expect(runOnV8(w)).toEqual("9000000")
+  })
+  it(
+    "a literal that made a body past the engine's limit is a data segment and runs",
+    () => {
+      const d = scratchDir("lo-body")
+      writeIn(
+        d,
+        "m.vl",
+        "export function f0(): string { return \""
+          + repeat("a", 2850000)
+          + "\" }\n",
+      )
+      writeIn(d, "main.vl", "import { f0 } from \"./m\"\nprint(f0().length)\n")
+      const r = vl(
+        [
+          "build",
+          d + "/main.vl",
+          "-o",
+          d + "/body.wasm",
+          "--compiler",
+          env("VL_COMPILER_WASM"),
+        ],
+      )
+      const text = decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)
+      expect(r.code).toEqual(0)
+      expect(text.includes(BODY_LIMIT_MSG)).toBeFalse()
+      expect(text.includes("allocation size too large")).toBeFalse()
+      expect(runOnV8(d + "/body.wasm")).toEqual("2850000")
+    },
+  )
+})
