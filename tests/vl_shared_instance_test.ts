@@ -80,3 +80,24 @@ Deno.test({
     }
   },
 });
+
+// FNREP's start prebuild keeps the start's string-accumulator scan (`strAccStartKeep`); a kept
+// scan with no rows shared the live row map, and the per-compile reset left the live rows
+// standing, so the next program's scan indexed a row map longer than its row lists.
+Deno.test({
+  name: "shared-instance: a kept start scan leaves no string-accumulator rows to the next program",
+  ignore: !assertSeed(),
+  fn: () => {
+    const read = (p: string) => Deno.readTextFileSync(new URL(`./cases/${p}`, import.meta.url));
+    const first = read("conditionals/tail-if-value-less-arm.vl");
+    const second = read("eval-order/binary-operands.vl");
+    if (alone(second) !== 0) throw new Error("the second program must compile clean alone");
+    // The override on (fault 1), which runs the start prebuild that keeps the scan.
+    const e = seedExports();
+    e.setTestFnrepFault(1);
+    const [a, b] = [first, second].map((s) => drive(e, s));
+    if (a !== 0 || b !== 0) {
+      throw new Error(`want rc 0 for both on one instance, got ${a} then ${b}`);
+    }
+  },
+});

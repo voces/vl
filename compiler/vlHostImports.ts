@@ -72,6 +72,8 @@ export const vlHostImports = (
     extern: {
       // `nowMillis(): i64` — a wasm i64 result must be handed back as a JS bigint.
       nowMillis: () => BigInt(Date.now()),
+      // `monotonicNanos(): i64` — `std:time`'s monotonic clock, from `performance.now()`.
+      monotonicNanos: () => BigInt(Math.round(performance.now() * 1e6)),
       // `entropyU64(): i64` — 64 bits from the platform's CSPRNG, for `std:random`.
       entropyU64: () => {
         const b = new BigUint64Array(1);
