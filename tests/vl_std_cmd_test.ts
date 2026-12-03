@@ -3,7 +3,7 @@
 // development override is something `vl --version` will name.
 //
 // What is pinned here, and what is deliberately NOT:
-//   • the host's `std_hash` reproduces `stdHash` in scripts/gen-std.ts, digit for
+//   • the host's `std_hash` reproduces `stdHash` in scripts/gen-std.vl, digit for
 //     digit — two independent implementations, so the identity `vl std --hash`
 //     prints is cross-checked rather than trusted;
 //   • `--dump` round-trips: the bytes it writes hash back to what `--hash` said;
@@ -14,23 +14,23 @@
 // NOT pinned: that this binary's EMBEDDED std equals the tree. A development
 // build resolves the tree's `std/` anyway, so a std edit does not invalidate it
 // — and demanding byte-equality here would make every std PR need a cargo
-// rebuild. The two instruments that DO ask it are tests/std_embedded_test.ts
-// (the generated sources, no binary needed) and ci.yml's `ci-embed-seed`, which
+// rebuild. The two instruments that DO ask it are tests/vl_std_embedded_test.ts
+// (the generated sources) and ci.yml's `ci-embed-seed`, which
 // builds the release binary from scratch and diffs `vl std --dump` against
 // `std/`. When the local binary is behind, the tree comparison below says so
 // out loud instead of failing.
 //
-// GATING: env-gated (`SELFHOST_NATIVE_ALIGN=1`) + needs the built binary.
+// GATING: env-gated (`SELFHOST_NATIVE_ALIGN=1`) + needs the built binary and the seed.
 //
 // @test-timing native
 
-import { ROOT, VL, exists, seedEnv } from "./support/tree.ts";
+import { COMPILER, ROOT, VL, exists, seedEnv } from "./support/tree.ts";
 
-import { collectStdSources, stdHash } from "../scripts/gen-std.ts";
+import { genStdHash } from "./support/genStd.ts";
 
 const GATED = Deno.env.get("SELFHOST_NATIVE_ALIGN") === "1";
-const ENABLED = GATED && exists(VL);
-if (GATED && !ENABLED) console.warn("[vl-std-cmd] skipped — missing vl binary.");
+const ENABLED = GATED && exists(VL) && exists(COMPILER);
+if (GATED && !ENABLED) console.warn("[vl-std-cmd] skipped — missing vl binary or seed.");
 
 const run = async (
   args: string[],
@@ -46,25 +46,6 @@ const run = async (
   }).output();
   const dec = new TextDecoder();
   return { code, out: dec.decode(stdout), err: dec.decode(stderr) };
-};
-
-/** The `[name, source]` pairs of a std DIRECTORY, in `stdHash` order. */
-const readStdDir = async (dir: string): Promise<[string, string][]> => {
-  const out: [string, string][] = [];
-  const walk = async (d: string, prefix: string): Promise<void> => {
-    for await (const e of Deno.readDir(d)) {
-      if (e.isDirectory) await walk(`${d}/${e.name}`, `${prefix}${e.name}/`);
-      else if (e.isFile && e.name.endsWith(".vl")) {
-        out.push([
-          prefix + e.name.slice(0, -3),
-          await Deno.readTextFile(`${d}/${e.name}`),
-        ]);
-      }
-    }
-  };
-  await walk(dir, "");
-  out.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
-  return out;
 };
 
 Deno.test({
@@ -88,7 +69,7 @@ Deno.test({
       const dump = await run(["std", "--dump", dir]);
       if (dump.code !== 0) throw new Error(`--dump failed ${dump.code}:\n${dump.err}`);
       const hash = (await run(["std", "--hash"])).out.trim();
-      const back = stdHash(await readStdDir(dir));
+      const back = await genStdHash(dir);
       if (back !== hash) {
         throw new Error(
           `\`vl std --dump\` does not round-trip: --hash says ${hash}, the written ` +
@@ -102,7 +83,7 @@ Deno.test({
 });
 
 Deno.test({
-  name: "vl-std: the host's std_hash agrees with scripts/gen-std.ts on the SAME tree",
+  name: "vl-std: the host's std_hash agrees with scripts/gen-std.vl on the SAME tree",
   ignore: !ENABLED,
   fn: async () => {
     // Point the binary at a tree this test hashes itself: the two implementations
@@ -113,12 +94,12 @@ Deno.test({
       const dump = await run(["std", "--dump", dir]);
       if (dump.code !== 0) throw new Error(`--dump failed ${dump.code}:\n${dump.err}`);
       await Deno.writeTextFile(`${dir}/zz_probe.vl`, "export function probe(): i32 {\n  return 1\n}\n");
-      const want = stdHash(await readStdDir(dir));
+      const want = await genStdHash(dir);
       const r = await run(["std"], { VL_STD: dir });
       if (r.code !== 0) throw new Error(`\`vl std\` failed ${r.code}:\n${r.err}`);
       if (!r.out.includes(want)) {
         throw new Error(
-          `the host and scripts/gen-std.ts disagree about one tree — gen-std says ` +
+          `the host and scripts/gen-std.vl disagree about one tree — gen-std says ` +
             `${want}, the host printed:\n${r.out}`,
         );
       }
@@ -218,10 +199,10 @@ Deno.test({
   ignore: !ENABLED,
   fn: async () => {
     const hash = (await run(["std", "--hash"])).out.trim();
-    const tree = stdHash(await collectStdSources());
+    const tree = await genStdHash(`${ROOT}/std`);
     if (hash !== tree) {
       // NOT a failure: a development build reads `std/` off the tree, so it is
-      // only this binary's baked copy that is behind. tests/std_embedded_test.ts
+      // only this binary's baked copy that is behind. tests/vl_std_embedded_test.ts
       // gates the generated sources, and ci-embed-seed gates a fresh binary.
       console.warn(
         `[vl-std-cmd] this vl binary's embedded std is ${hash}, the tree is ${tree} — ` +
