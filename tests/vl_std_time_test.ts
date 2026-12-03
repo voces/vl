@@ -1,7 +1,7 @@
 // `std:time`'s two clocks on every host `vl` ships: wasmtime (`vl run`), a JavaScript engine
-// (`vl run --engine=node`), and the shared JS imports the playground and `runWasm` use
-// (`compiler/vlHostImports.ts`). Each host must provide both imports, answer a wall clock
-// near the test's own, and a monotonic clock that does not go backwards and does advance.
+// (`vl run --engine=node`), and the playground's runtime (`tests/node/playground_runtime.ts`).
+// Each host must provide both imports, answer a wall clock near the test's own, and a
+// monotonic clock that does not go backwards and does advance.
 //
 // GATING: env-gated (`SELFHOST_NATIVE_ALIGN=1`) AND requires the built binary + seed
 // wasm, so it self-ignores on a fresh clone and runs in `ci-native` (the `vl_` prefix).
@@ -10,7 +10,6 @@
 
 import { makeTempDir } from "./support/filePath.ts";
 import { COMPILER, ROOT, VL, exists } from "./support/tree.ts";
-import { runWasm } from "./support/runWasm.ts";
 
 const STD = `${ROOT}/std`;
 
@@ -115,19 +114,6 @@ Deno.test({
       async (e) => (await vl(["run", e, "--engine=node", "--compiler", COMPILER])).split("\n"),
     );
     check("node", out, before, Date.now());
-  },
-});
-
-Deno.test({
-  name: "std:time: both clocks through the shared JS imports (playground, runWasm)",
-  ignore: !ENABLED,
-  fn: async () => {
-    const before = Date.now();
-    const out = await withProgram(CLOCKS_SRC, async (e, dir) => {
-      await vl(["build", e, "-o", `${dir}/p.wasm`, "--compiler", COMPILER]);
-      return (await runWasm(await Deno.readFile(`${dir}/p.wasm`))).logs;
-    });
-    check("vlHostImports", out, before, Date.now());
   },
 });
 

@@ -1,8 +1,7 @@
 // The host floor's rows as the Deno side reads them: `FS_FLOOR` in
 // compiler/check_intrinsics.vl, the compiler's one statement of every import beneath
-// `std:fs`, `std:args`, `std:process` and `std:env`. The Deno harness stubs exactly these
-// names, read here at load time, so a row added to or renamed in the table reaches it with
-// no second list to edit. Deno-only: it reads the checkout it is imported from.
+// `std:fs`, `std:args`, `std:process` and `std:env`, read here at load time for the host
+// floor agreement test. Deno-only: it reads the checkout it is imported from.
 
 import { filePath } from "./filePath.ts";
 
@@ -50,9 +49,3 @@ export function parseFloorRows(src: string): FloorRow[] {
 export const INTRINSICS_SRC = Deno.readTextFileSync(
   filePath(new URL("../../compiler/check_intrinsics.vl", import.meta.url)),
 );
-
-/** Every floor import name, in slot order. */
-export const FLOOR_NAMES: readonly string[] = parseFloorRows(INTRINSICS_SRC)
-  .map(
-    (r) => r.name,
-  );

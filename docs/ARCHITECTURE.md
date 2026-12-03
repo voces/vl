@@ -16,10 +16,10 @@ each section. Rationale for non-obvious choices lives in `DECISIONS.md`; the for
 VL compiles a statically typed language to WebAssembly with the GC proposal (WasmGC). The
 compiler is itself written in VL and compiled by its previous build (the **seed**,
 `build/vl-compiler.wasm`). The native host (`scripts/vl-host`, Rust, the `vl` binary) loads the
-seed, gives it files, and runs the module it produces. Emitted modules also run in two
-JavaScript hosts, the Deno test host (`tests/support/runWasm.ts`) and the browser playground
-(`playground/src/runtime.ts`); those two share one import table, `compiler/vlHostImports.ts`
-([§2.5](#25-optimisation-and-the-hosts)).
+seed, gives it files, and runs the module it produces. Emitted modules also run in JavaScript:
+the browser playground (`playground/src/runtime.ts`, over the import table
+`compiler/vlHostImports.ts`) and `vl run --engine=node|bun|deno`
+(`scripts/vl-host/src/engine_shim.mjs`) ([§2.5](#25-optimisation-and-the-hosts)).
 
 The standing goal has two clauses, and every architectural decision below is in service of them:
 
@@ -185,7 +185,6 @@ Three hosts run emitted modules:
 | host | where | imports it provides | `-O` |
 | --- | --- | --- | --- |
 | native | `scripts/vl-host/src/main.rs` (Rust, wasmtime) | print, `extern`, files, process, args and environment, errno | yes |
-| Deno test host | `tests/support/runWasm.ts` | `vlHostImports` | yes, `compiler/optHost.ts` (binaryen.js) |
 | playground | `playground/src/runtime.ts` | `vlHostImports` | yes, `compiler/optHost.ts` (binaryen.js) |
 
 **The import ABI.** An emitted module imports only what it uses. The shared part, in

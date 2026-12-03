@@ -1,8 +1,8 @@
 // `std:random`: the `Rng` stream pinned against SplitMix64's reference (the published
 // seed-1234567 outputs, then a BigInt transcription of the algorithm), the derived draws
 // pinned so a change to them is a visible break, and `randomBytes` on every host `vl`
-// ships: wasmtime (`vl run`), a JavaScript engine (`vl run --engine=node`), and the shared
-// JS imports the playground and `runWasm` use (`compiler/vlHostImports.ts`).
+// ships: wasmtime (`vl run`) and a JavaScript engine (`vl run --engine=node`). The playground's
+// runtime, over the shared JS imports, is `tests/node/playground_runtime.ts`.
 //
 // GATING: env-gated (`SELFHOST_NATIVE_ALIGN=1`) AND requires the built binary + seed
 // wasm, so it self-ignores on a fresh clone and runs in `ci-native` (the `vl_` prefix).
@@ -11,7 +11,6 @@
 
 import { makeTempDir } from "./support/filePath.ts";
 import { COMPILER, ROOT, VL, exists } from "./support/tree.ts";
-import { runWasm } from "./support/runWasm.ts";
 
 const STD = `${ROOT}/std`;
 
@@ -241,15 +240,3 @@ Deno.test({
   },
 });
 
-Deno.test({
-  name: "std:random: randomBytes through the shared JS imports (playground, runWasm)",
-  ignore: !ENABLED,
-  fn: async () => {
-    const out = await withProgram(BYTES_SRC, async (entry, dir) => {
-      const wasm = `${dir}/probe.wasm`;
-      await vl(["build", entry, "-o", wasm, "--compiler", COMPILER]);
-      return (await runWasm(await Deno.readFile(wasm))).logs;
-    });
-    checkBytes("vlHostImports", out);
-  },
-});
