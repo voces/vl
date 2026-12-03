@@ -96,6 +96,7 @@ import {
   ovInstSite,
   ovLocalCount,
   ovModOfNode,
+  ovPickFns,
   ovSetBad,
   ovSetCands,
   ovSetMod,
@@ -444,6 +445,8 @@ import {
   ovRefuseMsg,
   paramIndexOfName,
   paramsAfterFirst,
+  tplHomeOf,
+  tplInstHomeOf,
   ufcsImportAliasAt,
   ufcsNotImportedData,
   ufcsNotImportedMsg,
@@ -1840,6 +1843,10 @@ export function tplHoleHandled(
   if at < 0 { return false }
   const t = tyAt(at)
   if t is TyErr { return false }
+  // A hole over a type parameter renders per instance, by its pin's declared name (D18343).
+  if template && (tyIsHole(at) || tyHasTyVar(at)) && curFnDeclIx >= 0 {
+    ovPickFns[curFnDeclIx] = true
+  }
   if tyIsHole(at) { return false }
   // A gradual union is checked at its concrete members, and the pin re-asks the whole union
   // as it does a bare hole's (`argCstrFits`).
@@ -1873,6 +1880,12 @@ export function tplHoleHandled(
       )
     }
     tplNonHomeWarn(at, holeIx)
+    return true
+  }
+  if tplInstHomeOf(at) >= 0 {
+    // An instance's pinned re-check: the monomorphizer repoints this instance's clone of the call
+    // onto the pick (`tplInstPick`).
+    tplInstPick(holeIx, at, home)
     return true
   }
   if assignable(at, expected) { return false }
@@ -2081,30 +2094,18 @@ function tplRewrite(callIx: i32, node: i32): i32 {
   return 0
 }
 
+// Records that hole `holeIx`, at an instance where its type is `ty`, renders through `home`; the
+// monomorphizer repoints that instance's render call (`ovInstPickAt`), as it does a type-bound
+// member call's.
+export function tplInstPick(holeIx: i32, ty: i32, home: i32): i32 {
+  return ovInstNote(holeIx, ty, tyToStrUser(ty), binderNameAt(home), home)
+}
+
 // Whether call `callIx` already names declaration `d` (a hole rewritten onto its home renderer).
 function tplCallsDecl(callIx: i32, d: i32): boolean {
   const c = nodeAt(callIx)
   if c is Call { return c.callFn >= 0 && identDeclOf(c.callFn) == d }
   return false
-}
-
-// The home renderer a hole over `ty` calls (`tplHomeFn`), or -1.
-function tplHomeOf(ty: i32): i32 {
-  const t = tyAt(ty)
-  if t is TyUnion {
-    for nm in cUnionNames {
-      const f = tplHomeFn[nm] ?? -1
-      if f >= 0 && (cUserTypes[nm] ?? -1) == ty { return f }
-    }
-    return -1
-  }
-  for h in ovRecvHeads(ty) {
-    if h.length > 4 && h.slice(0, 4) == "rec:" {
-      const f = tplHomeFn[h.slice(4, h.length)] ?? -1
-      if f >= 0 { return f }
-    }
-  }
-  return -1
 }
 
 // The member arm's own sentence, for a receiver type that is not a hole: "" when
