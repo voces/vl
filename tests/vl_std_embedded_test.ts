@@ -11,7 +11,7 @@
 // One generator writes all three, so staleness is one failure and the editor and the CLI
 // cannot end up disagreeing about std. It runs on the native `vl` and the seed, and skips
 // with a build note when either is missing, except under SELFHOST_NATIVE_ALIGN=1. (Whether
-// a BUILT `vl` carries the current copy is a different question — `tests/vl_std_cmd_test.ts`
+// a BUILT `vl` carries the current copy is a different question — `tests/vl/std_cmd.test.vl`
 // and ci-embed-seed ask that one.)
 //
 // Run: deno test -A --no-check tests/vl_std_embedded_test.ts

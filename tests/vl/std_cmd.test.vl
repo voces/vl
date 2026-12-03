@@ -1,0 +1,240 @@
+// `vl std` and the host's std resolution: the host's `std_hash` agrees with
+// scripts/gen-std.vl on one tree, `--dump` round-trips, `--list`/`--hash`/an unknown flag
+// behave, and `--version` names the seed and the std with their rungs. Whether this binary's
+// embedded std equals the tree is only reported: ci-embed-seed gates a fresh binary.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import {
+  codePoints,
+  endsWith,
+  isAsciiDigit,
+  split,
+  startsWith,
+  trim,
+  trimEnd,
+} from "std:str"
+import { getEnv } from "std:env"
+import { env, runIn, scratchDir, writeIn } from "./support/harness"
+
+type Run = { code: i32, out: string, err: string }
+
+// The checkout the suite runs from: the parent of `$VL_STD`.
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+// The binary with `args` from the checkout root under an emptied environment, plus `extra`
+// (`NAME=value` entries): no `$VL_STD` or `$VL_COMPILER_WASM` unless given. The cache
+// variables ride along so each spawn reuses the compiled seed.
+function run(args: string[], extra: string[]): Run {
+  const argv = [
+    "env",
+    "-i",
+    "PATH=" + env("PATH"),
+    "RUST_BACKTRACE=0",
+    "NO_COLOR=1",
+  ]
+  const kept = [
+    "HOME", "XDG_CACHE_HOME", "VL_CACHE_DIR", "VL_SEED_CACHE_DIR", "VL_ISA",
+  ]
+  for k in kept {
+    const v = getEnv(k)
+    if v is string { argv.push(k + "=" + v) }
+  }
+  for e in extra { argv.push(e) }
+  argv.push(env("VL_BIN"))
+  for a in args { argv.push(a) }
+  const r = runIn(root(), argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+// The std hash scripts/gen-std.vl computes over the tree at `dir`.
+function genStdHash(dir: string): string {
+  const argv = [
+    "env",
+    "VL_BIN=" + env("VL_BIN"),
+    env("VL_BIN"),
+    "run",
+    "scripts/gen-std.vl",
+  ]
+  for a in ["--compiler", env("VL_COMPILER_WASM"), "--", "--hash", dir] {
+    argv.push(a)
+  }
+  const r = runIn(root(), argv)
+  if r.code != 0 {
+    fail(
+      "gen-std --hash "
+        + dir
+        + " exited \{r.code}:\n"
+        + decodeUtf8Lossy(r.stdout)
+        + decodeUtf8Lossy(r.stderr),
+    )
+  }
+  return trim(decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr))
+}
+
+function dumpTo(name: string): string {
+  const dir = scratchDir(name)
+  const d = run(["std", "--dump", dir], [])
+  if d.code != 0 { fail("--dump failed \{d.code}:\n" + d.err) }
+  return dir
+}
+
+const PROBE = "export function probe(): i32 {\n  return 1\n}\n"
+
+it("vl-std: `--hash` is 16 hex digits and nothing else", () => {
+  const r = run(["std", "--hash"], [])
+  if r.code != 0 { fail("want exit 0, got \{r.code}:\n" + r.err) }
+  const cps = codePoints(r.out)
+  let ok = cps.length == 17 && cps[16] == 10
+  if ok {
+    let i = 0
+    while i < 16 {
+      const c = cps[i]
+      if !(isAsciiDigit(c) || (c >= 97 && c <= 102)) { ok = false }
+      i = i + 1
+    }
+  }
+  if !ok { fail("want one 16-hex-digit line, got \"" + r.out + "\"") }
+})
+
+it(
+  "vl-std: `--dump` round-trips — the bytes written hash back to `--hash`",
+  () => {
+    const dir = dumpTo("std-dump")
+    const hash = trim(run(["std", "--hash"], []).out)
+    const back = genStdHash(dir)
+    if back != hash {
+      fail(
+        "`vl std --dump` does not round-trip: --hash says "
+          + hash
+          + ", the written files hash as "
+          + back,
+      )
+    }
+  },
+)
+
+it(
+  "vl-std: the host's std_hash agrees with scripts/gen-std.vl on the SAME tree",
+  () => {
+    const dir = dumpTo("std-hash")
+    writeIn(dir, "zz_probe.vl", PROBE)
+    const want = genStdHash(dir)
+    const r = run(["std"], ["VL_STD=" + dir])
+    if r.code != 0 { fail("`vl std` failed \{r.code}:\n" + r.err) }
+    if !r.out.includes(want) {
+      fail(
+        "the host and scripts/gen-std.vl disagree about one tree — gen-std says "
+          + want
+          + ", the host printed:\n"
+          + r.out,
+      )
+    }
+  },
+)
+
+// `std:NAME<TAB>N bytes`, NAME over [a-z0-9_/].
+function isListLine(l: string): boolean {
+  if !startsWith(l, "std:") || !endsWith(l, " bytes") { return false }
+  const parts = split(l.slice(4, l.length - 6), "\t")
+  if parts.length != 2 || parts[0].length == 0 || parts[1].length == 0 {
+    return false
+  }
+  for c in codePoints(parts[0]) {
+    if !((c >= 97 && c <= 122) || isAsciiDigit(c) || c == 95 || c == 47) {
+      return false
+    }
+  }
+  for c in codePoints(parts[1]) {
+    if !isAsciiDigit(c) { return false }
+  }
+  return true
+}
+
+it("vl-std: `--list` names every embedded module with its size", () => {
+  const r = run(["std", "--list"], [])
+  if r.code != 0 { fail("want exit 0, got \{r.code}:\n" + r.err) }
+  const lines = split(trimEnd(r.out), "\n")
+  if lines.length == 0 { fail("`vl std --list` printed nothing") }
+  for l in lines {
+    if !isListLine(l) { fail("want `std:NAME<TAB>N bytes`, got \"" + l + "\"") }
+  }
+  const wanted = ["std:array", "std:fmt", "std:json", "std:test"]
+  for want in wanted {
+    let seen = false
+    for l in lines {
+      if startsWith(l, want + "\t") { seen = true }
+    }
+    if !seen { fail("`vl std --list` never mentions " + want + ":\n" + r.out) }
+  }
+})
+
+it("vl-std: an unknown flag is exit 2, and `vl help std` exists", () => {
+  const bad = run(["std", "--frobnicate"], [])
+  if bad.code != 2 { fail("want exit 2 for an unknown flag, got \{bad.code}") }
+  if !bad.err.includes("--frobnicate") || !bad.err.includes("vl help std") {
+    fail("the error must name the flag and point at the help:\n" + bad.err)
+  }
+  const help = run(["help", "std"], [])
+  if help.code != 0 || !help.out.includes("vl std") {
+    fail("want `vl help std` at exit 0, got \{help.code}:\n" + help.out)
+  }
+})
+
+it("vl-std: `--version` names the seed and the std, each with its rung", () => {
+  const r = run(["--version"], [])
+  if r.code != 0 { fail("want exit 0, got \{r.code}:\n" + r.err) }
+  if !startsWith(r.out, "vl ") { fail("want a leading `vl ` line:\n" + r.out) }
+  const wanted = ["commit:", "seed:", "std:"]
+  for want in wanted {
+    if !r.out.includes(want) {
+      fail("`vl --version` should carry a `" + want + "` line, got:\n" + r.out)
+    }
+  }
+  if !r.out.includes("development tree") {
+    fail(
+      "this binary is a development build and should say so in --version, got:\n"
+        + r.out,
+    )
+  }
+})
+
+it("vl-std: `$VL_STD` wins, and `vl std` says the two copies differ", () => {
+  const dir = dumpTo("std-over")
+  writeIn(dir, "zz_probe.vl", PROBE)
+  const r = run(["std"], ["VL_STD=" + dir])
+  if r.code != 0 { fail("`vl std` failed \{r.code}:\n" + r.err) }
+  if !r.out.includes(dir) || !r.out.includes("$VL_STD override") {
+    fail("`vl std` should name the override, got:\n" + r.out)
+  }
+  if !r.out.includes("DIFFERENT") {
+    fail(
+      "a std with one extra module is not the embedded one, and `vl std` should say so:\n"
+        + r.out,
+    )
+  }
+})
+
+it(
+  "vl-std: the binary's embedded std matches the tree (informational when behind)",
+  () => {
+    const hash = trim(run(["std", "--hash"], []).out)
+    const tree = genStdHash(root() + "/std")
+    if hash != tree {
+      print(
+        "[vl-std-cmd] this vl binary's embedded std is "
+          + hash
+          + ", the tree is "
+          + tree
+          + " — rebuild the host to re-arm this comparison",
+      )
+    }
+  },
+)

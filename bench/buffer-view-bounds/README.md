@@ -167,7 +167,7 @@ against exact goldens, plus three contract assertions (the fence survives `-O3`,
 the unfenced twin has no check, the fast pattern is bare). Those numbers are what
 make the table above mean something rather than merely be true on one machine.
 
-`tests/vl_view_descriptor_melt_test.ts` pins the mechanism behind the `sget`
+`tests/vl/view_descriptor_melt.test.vl` pins the mechanism behind the `sget`
 column: that binaryen's `licm` reaches only the loop's top level and so cannot
 move the reads the emitter produces, that `scale-view` and `scale-seedtwice`
 differ in whether the descriptor is melted at all, and that forcing the
