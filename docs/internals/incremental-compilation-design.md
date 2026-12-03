@@ -603,10 +603,9 @@ takes its own:
 **Which `vl test` compiles are actions.**
 - An action is a compile in a FRESH instance: a pooled worker in compile-one mode, or a `vl
   build`/`run`/`check` one-shot.
-- A `--jobs 1` (or single-file) `vl test` compiles every file in one shared instance, so its
-  transcript is the whole run, not one file's. In S1 that path stores and looks up nothing.
-  Making it per-file means a fresh instance per file, which is a scheduling change, not a cache
-  change.
+- A `--jobs 1` (or single-file) `vl test` is a pool of one worker, so each file is an action
+  as under the wider pool. Only the one-instance path (`$VL_FUEL`, a guest profile, a host
+  without a pool) stores and looks up nothing.
 
 ### 4.2 Correctness: how a cached result is shown equal to a fresh compile
 
@@ -712,8 +711,8 @@ whether that keying costs hits for nothing:
 - **Lookups first.** The host resolves every queued file's lookup before it sizes the pool.
   Only misses take a worker, so a run where one file changed starts one instance, not three.
 - **One transcript per worker.** Each pooled worker is a fresh instance that services its own
-  commands, so its transcript is per file already. The serial `--jobs 1` path is not an action
-  in S1 (§4.1), because its one instance carries state from file to file.
+  commands, so its transcript is per file already. `--jobs 1` is a pool of one; the
+  one-instance path is not an action (§4.1), because its instance carries state from file to file.
 - **Same key in two processes** (two agents on one cache directory): both compile, and both
   write identical bytes by temp-file and rename. Last writer wins, and either copy is correct;
   verify mode would expose the case where they are not.
