@@ -3916,8 +3916,7 @@ fn stage_program(
     //   1. `compiler/cli_util.vl`        `cliLineIsImport` / `cliHasTplHole` / `cliNeedsModules`
     //   2. HERE (`stage_program`)        this gate + `has_template_hole`
     //   3. `compiler/moduleGate.ts`      the shared TS copy, imported by …
-    //   4. … `lsp/src/wasmChecker.ts` (VS Code LSP + browser playground) and
-    //      `tests/cases_wasm_test.ts` (the corpus oracle)
+    //   4. … `lsp/src/wasmChecker.ts` (VS Code LSP + browser playground)
     // 3 and 4 were two hand-maintained copies until they lost the `export {` arm
     // #2182 added here; they are one module now. 1 and 2 cannot import it, so
     // they stay MIRRORED — `tests/module_gate_agreement_test.ts` is the guard:
@@ -9497,8 +9496,10 @@ fn compile_test_file_cold(
 /// `$VL_CHECK_KEEP_MODULES=<dir>`: under `vl check --codegen`, keep every module the engine
 /// accepts as `<dir>/<file name>.wasm`, compiled with the names `vl run` compiles with, so a
 /// caller that has just checked a file runs those bytes instead of compiling it again (the
-/// distilled corpus grader). Files are keyed by name alone, so a run's file names must differ.
-/// A seed whose CMD_VALIDATE does not name its file keeps nothing, and says so.
+/// distilled corpus grader). Files are keyed by name alone, so a run's file names must differ;
+/// under `$VL_CHECK_KEEP_MODULES_KEY=path` a file is keyed by its path as given, `/` as `__`
+/// (the corpus oracle, whose cases share names). A seed whose CMD_VALIDATE does not name its
+/// file keeps nothing, and says so.
 fn keep_modules_dir(
     store: &mut Store<()>,
     inst: &Instance,
@@ -9523,10 +9524,14 @@ fn keep_modules_dir(
 
 /// Write the validated module of source `path` under `dir` (see `keep_modules_dir`).
 fn keep_module(dir: &std::path::Path, path: &str, bytes: &[u8]) -> Result<()> {
-    let name = std::path::Path::new(path)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.to_string());
+    let name = match std::env::var("VL_CHECK_KEEP_MODULES_KEY").ok().as_deref() {
+        Some("path") => path.replace(['/', '\\'], "__"),
+        Some("name") | None => std::path::Path::new(path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string()),
+        Some(other) => bail!("$VL_CHECK_KEEP_MODULES_KEY={other}: want `name` or `path`"),
+    };
     let out = dir.join(format!("{name}.wasm"));
     std::fs::write(&out, bytes)
         .map_err(|e| Error::from(e).context(format!("writing {}", out.display())))
@@ -10517,6 +10522,11 @@ fn cli_pump(args: &[String]) -> Result<()> {
         i += 1;
     }
     let compiler = resolve_compiler(compiler);
+    if args.first().map(String::as_str) == Some("check")
+        && std::env::var("VL_INLAY_PROBE").is_ok_and(|v| v == "1")
+    {
+        return inlay_probe(args, &compiler);
+    }
 
     // TEST-ONLY, and `None` on every real run — see the `$VL_FAULT_INJECT` block
     // above CMD_VALIDATE. Read HERE rather than at the seam so an unrecognized
@@ -11170,15 +11180,21 @@ fn pump_session(
                 if let Some(f) = fault {
                     inject_fault(f, &mut bytes)?;
                 }
-                match by_module_size(bytes.len(), || Module::validate(&engine, &bytes)) {
+                // As `vl build` refuses it: a claim that recorded a refusal beside a written module.
+                let soft = soft_refusals(&inst, &mut store);
+                let verdict = match soft.first() {
+                    Some((name, msg)) => Err(soft_strict(name, msg)),
+                    None => by_module_size(bytes.len(), || Module::validate(&engine, &bytes))
+                        .map_err(|e| format!("{e}")),
+                };
+                match verdict {
                     Ok(()) => {
                         if let Some(dir) = &keep_dir {
                             keep_module(dir, &cmd_path.read(&mut store)?, &bytes)?;
                         }
                         validate_commit.call(&mut store, 1)?;
                     }
-                    Err(e) => {
-                        let text = format!("{e}");
+                    Err(text) => {
                         let text =
                             name_heap_types(&bytes, &text, &mut store, &inst).unwrap_or(text);
                         result_in.send(&mut store, &text)?;
@@ -12413,6 +12429,70 @@ fn real_main() -> Result<()> {
         }
         Some(other) => unknown_command(other),
     }
+}
+
+/// `$VL_INLAY_PROBE=1 vl check --batch <file>...`: instead of diagnostics, one JSON line per file
+/// with the editor's view of it, read as `lsp/src/wasmChecker.ts` reads it on one instance: the
+/// symbol check's rc, how many `assignable` questions it asked about a negative type (-1 on a seed
+/// without `asgNegCount`), and the type of each inlay hint in the file's own module. A test
+/// instrument (the corpus oracle's hint check); it takes only file paths and `--compiler`.
+fn inlay_probe(args: &[String], compiler: &CompilerSource) -> Result<()> {
+    use std::io::Write;
+    let mut files: Vec<&str> = Vec::new();
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--batch" => {}
+            "--compiler" => i += 1,
+            a if a.starts_with('-') => bail!("$VL_INLAY_PROBE: `vl check {a}` is not supported"),
+            a => files.push(a),
+        }
+        i += 1;
+    }
+    let engine = copying_seed_engine()?;
+    let (mut store, inst) = load_compiler(&engine, compiler)?;
+    stage_vl_root_and_cwd(&mut store, &inst)?;
+    let f0 = |store: &mut Store<()>, name: &str| inst.get_typed_func::<(), i32>(&mut *store, name);
+    let f1 = |store: &mut Store<()>, name: &str| inst.get_typed_func::<i32, i32>(&mut *store, name);
+    let mod_reset = f0(&mut store, "modReset")?;
+    let check = f0(&mut store, "checkSrcSym")?;
+    let neg = f0(&mut store, "asgNegCount").ok();
+    let scan = f0(&mut store, "inlayScan")?;
+    let module_at = f1(&mut store, "inlayModuleAt")?;
+    let type_len = f1(&mut store, "inlayTypeLen")?;
+    let type_at = inst.get_typed_func::<(i32, i32), i32>(&mut store, "inlayTypeCharAt")?;
+    let mut out = std::io::stdout().lock();
+    for path in files {
+        let source = std::fs::read_to_string(path)
+            .map_err(|e| Error::from(e).context(format!("reading {path}")))?;
+        // The module table outlives a check, and a single-source staging does not reset it.
+        mod_reset.call(&mut store, ())?;
+        stage_program(&mut store, &inst, &source, path)?;
+        let rc = check.call(&mut store, ())?;
+        let negs = match &neg {
+            Some(f) => f.call(&mut store, ())?,
+            None => -1,
+        };
+        let mut line = String::from("{\"file\":");
+        json_string(&mut line, path);
+        line.push_str(&format!(",\"rc\":{rc},\"neg\":{negs},\"types\":["));
+        let mut first = true;
+        for h in 0..scan.call(&mut store, ())? {
+            let len = type_len.call(&mut store, h)?;
+            if module_at.call(&mut store, h)? != 0 || len <= 0 {
+                continue;
+            }
+            let ty = read_guest_str(len, |j| Ok(type_at.call(&mut store, (h, j))?))?;
+            if !first {
+                line.push(',');
+            }
+            first = false;
+            json_string(&mut line, &ty);
+        }
+        line.push_str("]}");
+        writeln!(out, "{line}")?;
+    }
+    Ok(())
 }
 
 /// `vl build`'s compile-cache action: keyed on `staged` (what `compile_vl_instance` stages:

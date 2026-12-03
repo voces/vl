@@ -61,7 +61,16 @@ const lines = (text: string): string[] =>
 /** Run `wasm` on the native host. The module file lives only for the spawn. */
 export const nativeRun = async (wasm: Uint8Array): Promise<NativeOutcome> => {
   const file = await Deno.makeTempFile({ prefix: "vl-oracle-", suffix: ".wasm" });
-  await Deno.writeFile(file, wasm);
+  try {
+    await Deno.writeFile(file, wasm);
+    return await nativeRunFile(file);
+  } finally {
+    await Deno.remove(file);
+  }
+};
+
+/** Run the module at `file` on the native host. */
+export const nativeRunFile = async (file: string): Promise<NativeOutcome> => {
   let out: Deno.CommandOutput;
   try {
     out = await new Deno.Command(VL, {
@@ -75,8 +84,6 @@ export const nativeRun = async (wasm: Uint8Array): Promise<NativeOutcome> => {
     throw new Error(
       `nativeRun: no native \`vl\` at ${VL} — build it: (cd scripts/vl-host && cargo build --release)`,
     );
-  } finally {
-    await Deno.remove(file);
   }
   const stdout = new TextDecoder().decode(out.stdout);
   if (out.success) return { kind: "ran", logs: lines(stdout) };
