@@ -5,7 +5,7 @@
 //      declarer's parameter name wins), and carries extern globals, an exported global and the
 //      memory. Regenerate with the command `regen` prints.
 //   2. THE DECLARATION NAMES THE BINARY'S BOUNDARY: its members are exactly the import and
-//      export entries `WebAssembly.Module` reads off the built module, under `--import-memory`
+//      export entries read off the built module's bytes, under `--import-memory`
 //      as well.
 //   3. IT TYPE-CHECKS AGAINST A HOST STUB, and the stub then instantiates the real module and
 //      calls an export. A stub that gets one type wrong fails `deno check`, so the check bites.
@@ -13,6 +13,7 @@
 // @test-timing native
 
 import { COMPILER, ROOT, VL, exists } from "./support/tree.ts";
+import { exportEntries, importEntries } from "./support/wasmSections.ts";
 
 const STD = `${ROOT}/std`;
 const FIX = `${ROOT}/tests/fixtures/dts`;
@@ -78,15 +79,15 @@ const sameList = (what: string, want: string[], got: string[]) => {
 };
 
 const boundaryMatches = async (wasm: string, text: string) => {
-  const mod = new WebAssembly.Module(await Deno.readFile(wasm));
+  const bytes = await Deno.readFile(wasm);
   sameList(
     "VlImports members vs the import section",
-    WebAssembly.Module.imports(mod).map((i) => `${i.module}.${i.name}`).sort(),
+    importEntries(bytes).map((i) => `${i.module}.${i.name}`).sort(),
     members(text, "VlImports"),
   );
   sameList(
     "VlExports members vs the export section",
-    WebAssembly.Module.exports(mod).map((e) => e.name).sort(),
+    exportEntries(bytes).map((e) => e.name).sort(),
     members(text, "VlExports"),
   );
 };

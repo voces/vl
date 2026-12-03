@@ -172,13 +172,17 @@ already removes it; spend effort only on the genuinely Deno-specific residue (J1
   (after #11581 merged): 64 files; 4 oracle shards, 22 standalone (12 Deno, 10 Node), 37 seed
   hosts (36 Deno, 1 Node), 1 seed ABI.
   - One Deno file still instantiates emitted wasm: `vl_dts_test.ts` (#11581, `vl build --dts`)
-    runs the module under a host stub that `deno check` types against the generated `.d.ts`. Its
-    claim is a TypeScript host's, so it is a `node --test` candidate once the stub is checked by
-    `tsc` or Node's type stripping. Every other Deno `standalone` runs its modules on `nativeRun`
-    or `vl run`, or compiles with the seed and runs natively.
-  - Emitted wasm also meets V8 through `WebAssembly.validate`, in four seed hosts that check the
-    module they just compiled in-process (`vl_instance_state_leak`, `vl_parse_replay`,
-    `vl_shared_instance_order`, `playground_claim_invalid_module`).
+    runs the module under a host stub that `deno check` types against the generated `.d.ts`, in a
+    spawned `deno run`. Its section reads now use `importEntries`/`exportEntries`. The stub's
+    claim is a type checker's: Node's type stripping checks nothing, and the repo has no `tsc`,
+    so it leaves Deno only with a ruling on the project's TypeScript checker after Deno (J6).
+    Every other Deno `standalone` runs its modules on `nativeRun` or `vl run`, or compiles with
+    the seed and runs natively.
+  - Emitted wasm also meets V8 through `WebAssembly.validate`, in seed hosts that check the
+    module they just compiled in-process. No `vl` command validates arbitrary bytes, so these
+    leave Deno with their whole file's move to `node --test`, where V8 validating is fine:
+    `vl_instance_state_leak`, `vl_parse_replay`, `vl_shared_instance_order`, and
+    `playground_claim_invalid_module`.
   - The 36 Deno seed hosts are J2's TS-infra and probe population. They leave Deno with their
     runner, not one by one as J1 sites.
 - **The 13 V8-only `@skip` cases run (2026-12-03).** The fs/args floor cases carried `@skip`
