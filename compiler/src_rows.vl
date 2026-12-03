@@ -1,0 +1,440 @@
+// The `vl-src` rows of a module the emitter wrote, for the host's three readers: the source
+// map `vl build --source-map` writes, the source frames under a trap, and `vl addr2line`'s
+// fallback for a module with no map. The host stages the module with `srcInLoad` and calls
+// `srcRowsLoad`; `srcRowsMove` carries the rows through a `-O` step that moved code;
+// `srcLocateOut` and `srcMapJsonDirs` answer through `srcOut*`. A row is `(from, to, line, col,
+// file)` over module byte offsets; rows nest, a statement's range inside its function's.
+
+import { u8ListLoadStaged, u8ListStoreStaged } from "./listutil"
+import { hostArg } from "./host_arg"
+import { i32ToStr } from "./ast"
+import { WasmCursor, wcByte, wcNew, wcU32 } from "./wasm_read"
+import { spFileName, spIsFile, spRelative } from "./src_paths"
+import { WasmFuncs, wfAt, wfEmpty, wfName, wfRead } from "./wasm_funcs"
+
+let srFiles: string[] = []
+let srFrom: i32[] = []
+let srTo: i32[] = []
+let srLine: i32[] = []
+let srCol: i32[] = []
+let srFile: i32[] = []
+let srcIn: u8[] = []
+// Whether the last `srReadName` fit before its end.
+let srNameOk = false
+// The answer `srcLocateOut` and `srcMapJsonDirs` are writing.
+let srOut: u8[] = []
+// The staged module's functions, read by the first `srcFunctionNameOut` after a stage.
+let srFuncs: WasmFuncs = wfEmpty()
+let srFuncsRead = false
+
+// Empties the staged input.
+export function srcInReset(): i32 {
+  srcIn = []
+  srFuncs = wfEmpty()
+  srFuncsRead = false
+  return 0
+}
+
+// Appends the `count` bytes the host staged at linear memory 0.
+export function srcInLoad(count: i32): i32 {
+  u8ListLoadStaged(srcIn, count)
+  return 0
+}
+
+export function srcOutLen(): i32 { return srOut.length }
+
+export function srcOutAt(i: i32): i32 {
+  if i < 0 || i >= srOut.length { return 0 }
+  return srOut[i]
+}
+
+// The host's bulk read-back of the answer, as `u8ListStoreStaged` writes it.
+export function srcOutStore(off: i32, count: i32): i32 {
+  return u8ListStoreStaged(srOut, off, count)
+}
+
+// Reads the staged module's `vl-src` section into the rows. Returns 1, or 0 with no rows
+// when the module has no such section or it does not decode.
+export function srcRowsLoad(): i32 { return srcRowsRead(srcIn) }
+
+// Reads module `b`'s `vl-src` section into the rows, as `srcRowsLoad` does.
+export function srcRowsRead(b: u8[]): i32 {
+  srClear()
+  if b.length < 8 || b[0] != 0 || b[1] != 0x61 || b[2] != 0x73 || b[3] != 0x6d {
+    return 0
+  }
+  const c = wcNew(b, 8, b.length)
+  while c.pos < c.end {
+    const id = wcByte(c)
+    const size = wcU32(c)
+    if c.failed || size < 0 || size > c.end - c.pos { return 0 }
+    const end = c.pos + size
+    if id == 0 {
+      const name = srReadName(c, end)
+      if srNameOk && name == "vl-src" { return srReadRows(c, end) }
+    }
+    c.pos = end
+  }
+  return 0
+}
+
+// Moves the rows through a step that moved code, from the moves stream staged in `srcIn`:
+// a count of output bodies, each its input range `from..to` and its `(old, new)` op offset
+// pairs. A row inside a body is placed with the op it falls in; a row in no body is dropped,
+// and a row inside two bodies (a twin) is copied. Returns 1, or 0 when the stream does not read.
+export function srcRowsMove(): i32 {
+  const b = srcIn
+  const c = wcNew(b, 0, b.length)
+  const n = wcU32(c)
+  const from: i32[] = []
+  const to: i32[] = []
+  const line: i32[] = []
+  const col: i32[] = []
+  const file: i32[] = []
+  let k = 0
+  while k < n && !c.failed {
+    const bodyFrom = wcU32(c)
+    const bodyTo = wcU32(c)
+    const np = wcU32(c)
+    const olds: i32[] = []
+    const news: i32[] = []
+    let j = 0
+    while j < np && !c.failed {
+      olds.push(wcU32(c))
+      news.push(wcU32(c))
+      j = j + 1
+    }
+    let r = 0
+    while r < srFrom.length {
+      if bodyFrom <= srFrom[r] && srTo[r] <= bodyTo {
+        from.push(srPlace(olds, news, srFrom[r]))
+        to.push(srPlace(olds, news, srTo[r]))
+        line.push(srLine[r])
+        col.push(srCol[r])
+        file.push(srFile[r])
+      }
+      r = r + 1
+    }
+    k = k + 1
+  }
+  if c.failed || c.pos != c.end { return 0 }
+  srFrom = from
+  srTo = to
+  srLine = line
+  srCol = col
+  srFile = file
+  return 1
+}
+
+// Writes `file:line:col` (`line:col` for a row with no file; the column 1-based) of the
+// narrowest row containing byte offset `off` that has a line, the first such on a tie.
+// Returns 1, or 0 with an empty answer when no row contains it.
+export function srcLocateOut(off: i32): i32 {
+  srOut = []
+  let best = -1
+  let r = 0
+  while r < srFrom.length {
+    if off >= srFrom[r] && off < srTo[r] && srLine[r] != 0 {
+      if best < 0 || srTo[r] - srFrom[r] < srTo[best] - srFrom[best] {
+        best = r
+      }
+    }
+    r = r + 1
+  }
+  if best < 0 { return 0 }
+  srOut = []
+  const f = srFileName(srFile[best])
+  if f != "" {
+    srPut(f)
+    srOut.push(':')
+  }
+  srPut(i32ToStr(srLine[best]))
+  srOut.push(':')
+  srPut(i32ToStr(srCol[best] + 1))
+  return 1
+}
+
+// Writes the name of the staged module's function whose body holds byte offset `off`, without
+// its `@file:line` suffix. Returns 1, or 0 with an empty answer when no named function does.
+export function srcFunctionNameOut(off: i32): i32 {
+  if !srFuncsRead {
+    srFuncs = wfRead(srcIn)
+    srFuncsRead = true
+  }
+  srOut = []
+  const f = wfAt(srFuncs, off)
+  if f < 0 { return 0 }
+  srPut(wfName(srFuncs, f))
+  if srOut.length == 0 { return 0 }
+  return 1
+}
+
+// Writes the rows as a source map v3 JSON (the wasm convention: one generated line, each
+// segment's column a module byte offset) for `vl build --source-map`. The staged `hostArg` is
+// three NUL-separated fields: the real paths of the map's directory and of the input's (either
+// empty when it cannot be resolved), then the input. Returns 1.
+export function srcMapJsonDirs(): i32 {
+  const f = srArgFields(hostArg())
+  let root = ""
+  if f[0] != "" && f[1] != "" { root = spRelative(f[0], f[1]) }
+  let entry = spFileName(f[2])
+  if entry == "" { entry = f[2] }
+  srMapWrite(root, entry)
+  return 1
+}
+
+// The rows as a source map: a file spelled `""` is `entry`, and a file is named under `root`
+// when `root` is not empty.
+export function srcMapText(root: string, entry: string): string {
+  srMapWrite(root, entry)
+  return __str_from_bytes__(srOut, 0, srOut.length)
+}
+
+// `arg`'s first three NUL-separated fields, a missing one empty.
+function srArgFields(arg: string): string[] {
+  const out: string[] = []
+  let start = 0
+  let i = 0
+  while i <= arg.length && out.length < 3 {
+    if i == arg.length || arg[i] == 0 {
+      out.push(arg.slice(start, i))
+      start = i + 1
+    }
+    i = i + 1
+  }
+  while out.length < 3 { out.push("") }
+  return out
+}
+
+function srMapWrite(root: string, entry: string) {
+  srOut = []
+  srPut("{\"version\":3,\"sources\":[")
+  let i = 0
+  while i < srFiles.length {
+    if i > 0 { srOut.push(',') }
+    let f = srFiles[i]
+    if f == "" { f = entry }
+    if root != "" && spIsFile(f) { f = root + "/" + f }
+    srPutJson(f)
+    i = i + 1
+  }
+  srPut("],\"names\":[],\"mappings\":\"")
+  srMappings()
+  srPut("\"}\n")
+}
+
+function srClear() {
+  srFiles = []
+  srFrom = []
+  srTo = []
+  srLine = []
+  srCol = []
+  srFile = []
+}
+
+// The length-prefixed name at the cursor; `srNameOk` says whether it fit before `end`.
+function srReadName(c: WasmCursor, end: i32): string {
+  const n = wcU32(c)
+  srNameOk = !c.failed && n >= 0 && n <= end - c.pos
+  if !srNameOk { return "" }
+  const s = __str_from_bytes__(c.b, c.pos, n)
+  c.pos = c.pos + n
+  return s
+}
+
+function srReadRows(c: WasmCursor, end: i32): i32 {
+  const nfiles = wcU32(c)
+  let i = 0
+  while i < nfiles && !c.failed {
+    const f = srReadName(c, end)
+    if !srNameOk { return srFail() }
+    srFiles.push(f)
+    i = i + 1
+  }
+  const nrows = wcU32(c)
+  i = 0
+  while i < nrows && !c.failed {
+    srFrom.push(wcU32(c))
+    srTo.push(wcU32(c))
+    srLine.push(wcU32(c))
+    srCol.push(wcU32(c))
+    srFile.push(wcU32(c))
+    i = i + 1
+  }
+  if c.failed || c.pos > end { return srFail() }
+  return 1
+}
+
+function srFail(): i32 {
+  srClear()
+  return 0
+}
+
+function srFileName(i: i32): string {
+  if i < 0 || i >= srFiles.length { return "" }
+  return srFiles[i]
+}
+
+// An input offset as the output offset of the op it falls in, which moved as a whole.
+function srPlace(olds: i32[], news: i32[], off: i32): i32 {
+  if olds.length == 0 { return off }
+  let i = 1
+  while i < olds.length && olds[i] <= off { i = i + 1 }
+  const d = off - olds[i - 1]
+  return news[i - 1] + (if d > 0 { d } else { 0 })
+}
+
+// Appends the mappings: at each row boundary, the position of the narrowest row containing
+// it, a segment wherever that changes; a boundary inside no row is a one-field segment.
+function srMappings() {
+  const rows: i32[] = []
+  let r = 0
+  while r < srFrom.length {
+    if srLine[r] != 0 && srFrom[r] < srTo[r] { rows.push(r) }
+    r = r + 1
+  }
+  // Wider first at one start, so the narrowest row is pushed last and sits on top.
+  const order = srSort(rows, true)
+  const raw: i32[] = []
+  for x in order {
+    raw.push(srFrom[x])
+    raw.push(srTo[x])
+  }
+  const bounds = srSort(raw, false)
+  const stack: i32[] = []
+  let next = 0
+  let has = false
+  let lastRow = -1
+  let off = 0
+  let src = 0
+  let line = 0
+  let col = 0
+  let k = 0
+  while k < bounds.length {
+    const p = bounds[k]
+    k = k + 1
+    if k > 1 && bounds[k - 2] == p { continue }
+    while next < order.length && srFrom[order[next]] == p {
+      stack.push(order[next])
+      next = next + 1
+    }
+    while stack.length > 0 && srTo[stack[stack.length - 1]] <= p { stack.pop() }
+    let here = -1
+    let s = stack.length - 1
+    while s >= 0 && here < 0 {
+      if srTo[stack[s]] > p { here = stack[s] }
+      s = s - 1
+    }
+    if has && srSamePos(lastRow, here) { continue }
+    if has { srOut.push(',') }
+    has = true
+    lastRow = here
+    srVlq(p - off)
+    off = p
+    if here >= 0 {
+      const hs = srFile[here]
+      const hl = srLine[here] - 1
+      const hc = srCol[here]
+      srVlq(hs - src)
+      srVlq(hl - line)
+      srVlq(hc - col)
+      src = hs
+      line = hl
+      col = hc
+    }
+  }
+}
+
+// Whether row `a` sorts before row `b`: earlier start, or wider at one start.
+function srRowBefore(a: i32, b: i32): boolean {
+  return srFrom[a] < srFrom[b] || (srFrom[a] == srFrom[b] && srTo[a] > srTo[b])
+}
+
+function srBefore(byRow: boolean, a: i32, b: i32): boolean {
+  if byRow { return srRowBefore(a, b) }
+  return a < b
+}
+
+// Whether rows `a` and `b` (-1 for no row) give one position.
+function srSamePos(a: i32, b: i32): boolean {
+  if a < 0 || b < 0 { return a < 0 && b < 0 }
+  return srFile[a] == srFile[b]
+    && srLine[a] == srLine[b]
+    && srCol[a] == srCol[b]
+}
+
+// `xs` sorted, stable: a merge sort, of row indices by `srRowBefore` when `byRow`, else of
+// numbers ascending. A flag rather than a comparator value, which costs the compiler's own
+// self-compile far more than the two orders are worth.
+function srSort(xs: i32[], byRow: boolean): i32[] {
+  let cur = xs
+  let width = 1
+  while width < cur.length {
+    const next: i32[] = []
+    let lo = 0
+    while lo < cur.length {
+      const mid = if lo + width < cur.length { lo + width } else { cur.length }
+      const hi = if lo + 2 * width < cur.length { lo + 2 * width } else { cur.length }
+      let i = lo
+      let j = mid
+      while i < mid || j < hi {
+        if j >= hi || (i < mid && !srBefore(byRow, cur[j], cur[i])) {
+          next.push(cur[i])
+          i = i + 1
+        } else {
+          next.push(cur[j])
+          j = j + 1
+        }
+      }
+      lo = hi
+    }
+    cur = next
+    width = width * 2
+  }
+  return cur
+}
+
+const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+// Appends `n` as a base64 VLQ, the sign in the low bit.
+function srVlq(n: i32) {
+  let v = if n < 0 { ((0 - n) << 1) | 1 } else { n << 1 }
+  let more = true
+  while more {
+    let digit = v & 31
+    v = v >>> 5
+    more = v != 0
+    if more { digit = digit | 32 }
+    srOut.push(BASE64.charCodeAt(digit))
+  }
+}
+
+// Appends `s` as a JSON string: `"` and `\` escaped, a control character as `\u00XX`.
+function srPutJson(s: string) {
+  const hex = "0123456789abcdef"
+  srOut.push('"')
+  let i = 0
+  while i < s.length {
+    const ch = s.charCodeAt(i)
+    if ch == '"' || ch == '\\' {
+      srOut.push('\\')
+      srOut.push(ch)
+    } else if ch < 32 {
+      srPut("\\u00")
+      srOut.push(hex.charCodeAt(ch >> 4))
+      srOut.push(hex.charCodeAt(ch & 15))
+    } else {
+      srOut.push(ch)
+    }
+    i = i + 1
+  }
+  srOut.push('"')
+}
+
+function srPut(s: string) {
+  let i = 0
+  while i < s.length {
+    srOut.push(s.charCodeAt(i))
+    i = i + 1
+  }
+}

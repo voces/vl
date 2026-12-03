@@ -223,6 +223,34 @@ So the honest statement is narrower than "one mechanism, std uses it too":
   a goal until a `u8[]`-carrying extern is either designed (a second, wasmtime-only type tier)
   or ruled out. The two families sharing an emitter shape is already most of the value.
 
+## 6. A typed declaration of the boundary (`vl build --dts`)
+
+`vl build app.vl -o app.wasm --dts app.d.ts` also writes the host's half of the contract as
+TypeScript: `VlImports`, one member per import-section module (`imports`, `extern`, and `env`
+under `--import-memory`), and `VlExports` (exported functions, scalar globals, `memory`). The
+compiler generates it in VL (`compiler/emit_dts.vl`) from the same tables the import and export
+sections are written from, so a declared extern appears in both or neither. Parameter names are
+the declaration's; a link name two modules share is named by the first declarer.
+
+```ts
+import type { VlExports, VlImports } from "./app.d.ts";
+const imports: VlImports = {
+  imports: { /* the print family */ },
+  extern: { nowMillis: () => BigInt(Date.now()) },
+};
+const { instance } = await WebAssembly.instantiate(bytes, { ...imports });
+const ex = instance.exports as unknown as VlExports;
+```
+
+The types are §4(a)'s marshalling: `number` for `i32`/`f32`/`f64`, `bigint` for `i64`, and a
+`boolean` is `number` with a doc comment saying it crosses as 0 or 1. A WasmGC value (a `std:fs`
+intrinsic's `u8[]`, an exported function's `string`) is `unknown`. The spread is not decoration:
+an `interface` has no index signature, so `VlImports` is not assignable to `WebAssembly.Imports`
+as it stands. No hand-written `.d.ts` exists for a VL module, and the mapping and the reasons are
+`DECISIONS.md` §"The compiler generates a module's TypeScript host declaration". Pinned by
+`tests/vl_dts_test.ts` (a golden, the binary's own entries, and a host stub that type-checks
+and runs).
+
 ---
 
 ## Residue
