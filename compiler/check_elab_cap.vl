@@ -713,7 +713,8 @@ export function openArgEntries(
 
 // Appends to `names`/`tys` an open-argument entry (`openArgEntries`) per un-annotated parameter of
 // `decl` whose argument at call `ix` reads a parameter of `encDecl` that key `k` holds an unwritten
-// collection at, directly or through a copy, and that nothing reassigns: the call forwards it.
+// collection at, directly, through a copy or through a call handing it back, and that nothing
+// reassigns: the call forwards it.
 export function elabForwardOpenEntries(
   k: i32,
   encDecl: i32,
@@ -739,10 +740,33 @@ export function elabForwardOpenEntries(
     const p = nodeAt(f.fnParams[i])
     const hj = strListIndexOf(names, paramHoleName(f.fnName, decl, i))
     const on = "~o." + i32ToStr(i)
-    const a = parenPeelIx(cn.callArgs[i])
-    let src = if a >= 0 && nodeAt(a) is Ident { identDeclOf(a) } else { -1 }
-    if src >= 0 && !i32ListHas(enc.fnParams, src) {
-      src = elabParamCopyOf(src, enc)
+    // The argument's value back to the parameter it is: through a hole call that hands back its
+    // un-annotated argument (`elabHandsBackParam`) and an un-annotated copy nothing re-points.
+    let x = parenPeelIx(cn.callArgs[i])
+    let src = -1
+    const seen: i32[] = []
+    while x >= 0 && x < P.nodes.length && src < 0 && !i32ListHas(seen, x) {
+      seen.push(x)
+      const xn = nodeAt(x)
+      let next = -1
+      if xn is Ident {
+        const d = identDeclOf(x)
+        const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { xn }
+        if i32ListHas(enc.fnParams, d) {
+          src = d
+        } else if (
+          dn is LetDecl
+          && dn.letType < 0
+          && (dn.letKw == "const" || cwLetUnwritten(d))
+        ) {
+          next = dn.letInit
+        }
+      } else if xn is Call {
+        const g = identFnDeclOf(parenPeelIx(xn.callFn))
+        const at = elabHandsBackParam(g, [])
+        if at >= 0 && at < xn.callArgs.length { next = xn.callArgs[at] }
+      }
+      x = parenPeelIx(next)
     }
     const q = i32ListIndexOf(enc.fnParams, src)
     if (
@@ -761,6 +785,56 @@ export function elabForwardOpenEntries(
     i = i + 1
   }
   return 0
+}
+
+// The un-annotated parameter every value `fn` returns reads, as it is or through another such hole
+// call, and nothing else reads, else -1: the call hands that argument back. `seen` holds the
+// declarations on the current walk's path, so a recursive pair answers -1.
+function elabHandsBackParam(fnIx: i32, seen: i32[]): i32 {
+  const fn = if fnIx >= 0 && fnIx < P.nodes.length { nodeAt(fnIx) } else { nodeAt(0) }
+  if (
+    !(fn is FuncDecl)
+    || fn.fnBody < 0
+    || fn.fnTyParams.length > 0
+    || i32ListHas(seen, fnIx)
+  ) {
+    return -1
+  }
+  seen.push(fnIx)
+  const vs: i32[] = []
+  a20RetWalk(fn.fnBody, true, vs)
+  const rets: i32[] = []
+  let at = -1
+  for v in vs {
+    let x = parenPeelIx(v)
+    // A returned hole call that hands back its argument returns that argument.
+    while x >= 0 && x < P.nodes.length && nodeAt(x) is Call {
+      const xc = nodeAt(x)
+      const j = if xc is Call { elabHandsBackParam(identFnDeclOf(parenPeelIx(xc.callFn)), seen.slice(0)) } else { -1 }
+      x = if xc is Call && j >= 0 && j < xc.callArgs.length { parenPeelIx(xc.callArgs[j]) } else { -1 }
+    }
+    const i = if x >= 0 && nodeAt(x) is Ident { i32ListIndexOf(fn.fnParams, identDeclOf(x)) } else { -1 }
+    if i < 0 || at >= 0 && i != at { return -1 }
+    at = i
+    rets.push(x)
+  }
+  const p = if at >= 0 { nodeAt(fn.fnParams[at]) } else { nodeAt(fn.fnBody) }
+  if !(p is Param) || p.parType >= 0 { return -1 }
+  const todo: i32[] = [fn.fnBody]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < P.nodes.length {
+      if (
+        nodeAt(x) is Ident
+        && identDeclOf(x) == fn.fnParams[at]
+        && !i32ListHas(rets, x)
+      ) {
+        return -1
+      }
+      for c in nodeChildren(x) { todo.push(c) }
+    }
+  }
+  return at
 }
 
 // The parameter positions binding `names` holds open-argument entries at.

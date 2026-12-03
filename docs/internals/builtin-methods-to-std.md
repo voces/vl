@@ -628,7 +628,7 @@ D1230/D3122 already ship what this needs:
 
 The removal PR has to:
 
-- regenerate the catalogue (`vl run scripts/gen-std.vl`, gated by `tests/vl_std_embedded_test.ts`) so
+- regenerate the catalogue (`vl run scripts/gen-std.vl`, gated by `tests/node/std_embedded.ts`) so
   the new exports are offered;
 - delete the moved names from `memcPush`'s hand-written string list in `check_query.vl`;
 - update the did-you-mean tables. `contains` → `includes` must stay correct;
