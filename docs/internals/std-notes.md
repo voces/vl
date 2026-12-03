@@ -251,7 +251,7 @@ Each now says so, in the shape the `concat`-vs-`+` bullet uses.
   `std:array`'s `sort` has the same shape for the same reason.
 - **`store8` must stay one instruction.** A read-modify-write over the containing word is
   unobservable from VL (no threads, no shared memory) but not from the host, and
-  `tests/vl_exported_memory_test.ts` reads the untouched neighbours through the exported
+  `tests/node/exported_memory.ts` reads the untouched neighbours through the exported
   memory. `store16` was two byte-wide read-modify-writes because a halfword at an address
   congruent to 3 mod 4 straddles two words; the instruction has no such difficulty.
 - **The views are `new` because VL is STRUCTURALLY typed** (`newtype-design.md`): spelled
@@ -1360,3 +1360,21 @@ Slice S3 of `docs/internals/simd-design.md` — the `F32x4` surface over the `__
   provide it in one line.
 * **`nextBelow` is unsuffixed** among `nextI64`/`nextF64` because its i32 is the index width;
   an i64 bound would be `nextBelowI64`, never a second bare name.
+
+## `std:time` (2026-12-03, #11298)
+
+* **The clocks are `export extern`s in the registry, not floor slots** (coordinator ruling (A)):
+  a scalar crosses every host, the playground included, with no compiler change.
+  `nowMillis` keeps the registry's own name, which reconciles it with `docs/guide/extern.md`:
+  `import { nowMillis } from "std:time"` and a hand-written `extern function nowMillis(): i64`
+  are one import (`tests/vl_std_time_test.ts` pins it).
+* **The calendar is a separate, pure `std:date`** (coordinator ruling): importing it needs no
+  host clock, so a custom embedder doing date arithmetic supplies nothing.
+* **`monotonicNanos`'s start** is the host's: the first call in the native host (`OnceLock`
+  `Instant`), the time origin of `performance.now()` in the JS hosts. Only differences are
+  specified, so the two need not agree.
+* **Before 1970** the native host clamps `nowMillis` to 0 while the JS hosts' `Date.now()`
+  answers a negative number; reachable only by setting the system clock back, so the API text
+  does not mention it.
+* `scripts/gen-std.vl` now collects `export extern function` too, so a missing `nowMillis`
+  import gets the same "exported by `std:time`" hint as every other std value.

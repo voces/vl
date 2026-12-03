@@ -374,6 +374,8 @@ run "render-parse budget"      render_parse_budget
 # ~40 s, and it reds on the pre-#2419 compiler.
 run "scaling shape"            deno test --preload tests/support/signal_guard.ts -A --no-check tests/vl_scaling_shape_test.ts
 run "deno lint"                deno lint
+# The `node --test` files under tests/node/ (ci.yml's "JS-side tests" step).
+run "node tests"               env SELFHOST_NATIVE_ALIGN=1 npm run test:node
 run "rep-fuzz"                 bash scripts/rep-fuzz-check.sh
 # THE FUNCTION-VALUE GENERATOR (review 2026-11-30 §4.5): `vl check` accepts ⇒ it builds and prints
 # what the oracle prints, over gen_fnval.ts's pairwise set of function-holding places (~2 CPU-s).
