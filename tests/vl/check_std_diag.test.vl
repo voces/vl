@@ -1,0 +1,145 @@
+// A `std:` module's lint findings are withheld from `vl check` of a program that imports it,
+// counted nowhere and announced on stderr; `--include-std` brings them back, gate and all.
+// The target's own findings and any std ERROR are never withheld, and `--json` drops a
+// withheld finding from its array.
+
+import { expect, fail, it, toEqual } from "std:test"
+import { Json, parseJson } from "std:json"
+import { runProgram } from "std:process"
+import { replaceAll } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, hasNumbered, runIn, scratchDir, writeIn } from "./support/harness"
+
+const STD_WARN = "export function twice(n: i32): i32 {\n  let leftover = 1\n  return n * 2\n}\n"
+const STD_ERR = "export function twice(n: i32): i32 {\n  const broken: i32 = \"not an i32\"\n  return n * 2\n}\n"
+const MAIN = "import { twice } from \"std:probe\"\nprint(twice(21))\n"
+const MAIN_OWN = "import { twice } from \"std:probe\"\nfunction go() {\n  let mineToFix = 5\n  print(twice(21))\n}\ngo()\n"
+const ANNOUNCE = "(std: modules not linted — --include-std lints them)"
+
+type Run = { code: i32, out: string, err: string }
+
+function setup(name: string, stdSrc: string, main: string): string {
+  const d = scratchDir(name)
+  runProgram("mkdir", ["-p", d + "/std"])
+  writeIn(d, "std/probe.vl", stdSrc)
+  writeIn(d, "main.vl", main)
+  return d
+}
+
+// `vl check main.vl --concise --severity info` from `dir`, with `dir/std` as the std root.
+function check(dir: string, extra: string[]): Run {
+  const argv = [
+    "env",
+    "VL_STD=" + dir + "/std",
+    env("VL_BIN"),
+    "check",
+    "main.vl",
+    "--concise",
+    "--severity",
+    "info",
+    "--compiler",
+    env("VL_COMPILER_WASM"),
+  ]
+  for a in extra { argv.push(a) }
+  const r = runIn(dir, argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function arrayLen(text: string): i32 {
+  const j = parseJson(text)
+  if j is Json[] { return j.length }
+  fail("want a JSON array, got " + text)
+}
+
+it(
+  "vl-check-std-diag: a std warning is withheld, counted nowhere, and announced",
+  () => {
+    const r = check(setup("csd-warn", STD_WARN, MAIN), [])
+    const all = r.out + r.err
+    if all.replaceAll("--include-std", "").includes("std:probe") {
+      fail("a std diagnostic leaked into the report:\n" + all)
+    }
+    if all.includes("leftover") {
+      fail("std's own warning was reported:\n" + all)
+    }
+    if r.code != 0 {
+      fail("a withheld std warning still gated (exit \{r.code}):\n" + all)
+    }
+    if !all.includes("no errors") { fail("expected a clean summary:\n" + all) }
+    if !r.err.includes(ANNOUNCE) {
+      fail("the run must say what it withheld, on stderr; got:\n" + all)
+    }
+  },
+)
+
+it(
+  "vl-check-std-diag: --include-std brings the std warning back, gate and all",
+  () => {
+    const r = check(setup("csd-inc", STD_WARN, MAIN), ["--include-std"])
+    const all = r.out + r.err
+    if (
+      !hasNumbered(all, "std:probe: warning [2:", "] Unused variable `leftover`")
+    ) {
+      fail("--include-std did not show the std warning:\n" + all)
+    }
+    if all.includes("not linted") {
+      fail("--include-std must withhold nothing:\n" + all)
+    }
+    if r.code == 0 {
+      fail("the shown warning must gate at --severity info:\n" + all)
+    }
+  },
+)
+
+it("vl-check-std-diag: the target's own warning is untouched", () => {
+  const r = check(setup("csd-own", STD_WARN, MAIN_OWN), [])
+  const all = r.out + r.err
+  if (
+    !hasNumbered(all, "main.vl: warning [3:", "] Unused variable `mineToFix`")
+  ) {
+    fail("the target's own warning was suppressed:\n" + all)
+  }
+  if all.includes("leftover") {
+    fail("std's warning came along with it:\n" + all)
+  }
+  if r.code == 0 { fail("the target's own warning must still gate:\n" + all) }
+})
+
+it("vl-check-std-diag: a std ERROR is shown without the flag", () => {
+  const r = check(setup("csd-err", STD_ERR, MAIN), [])
+  const all = r.out + r.err
+  if !hasNumbered(all, "std:probe: error [2:", "]") {
+    fail(
+      "a std error must never be withheld — the toolchain is broken:\n" + all,
+    )
+  }
+  if r.code == 0 { fail("a std error must gate:\n" + all) }
+})
+
+it(
+  "vl-check-std-diag: --json drops it from the array and says so on stderr",
+  () => {
+    const d = setup("csd-json", STD_WARN, MAIN)
+    const r = check(d, ["--json"])
+    expect(arrayLen(r.out)).toEqual(0)
+    if !r.err.includes(ANNOUNCE) {
+      fail(
+        "--json must still announce the unlinted std on stderr; got:\n" + r.err,
+      )
+    }
+    const inc = check(d, ["--json", "--include-std"])
+    const j = parseJson(inc.out)
+    if !(j is Json[]) { fail("want a JSON array, got " + inc.out) }
+    expect(j.length).toEqual(1)
+    const first = j[0]
+    if !(first is { [string]: Json }) { fail("want an object, got " + inc.out) }
+    const file = first.get("file")
+    if !(file is string) || file != "std:probe" {
+      fail("--include-std --json must carry the std diagnostic, got " + inc.out)
+    }
+  },
+)

@@ -16,7 +16,7 @@
 // exist and require the error; a broken gate makes them go SILENT, which is the
 // exact shape the LSP shipped with (0 diagnostics where the CLI reported one).
 //
-// GATING: same as tests/vl_check_module_diag_test.ts — env-gated
+// GATING: env-gated
 // (`SELFHOST_NATIVE_ALIGN=1`) AND requires the built binary + seed wasm.
 //
 // @test-timing native

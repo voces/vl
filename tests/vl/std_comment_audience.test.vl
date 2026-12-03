@@ -1,0 +1,78 @@
+// The `std-comment-audience` lint fires on a std module's planted violations (an 11-line
+// header, an inventory row id, compiler-internal vocabulary, a 5-line export doc) and only
+// under `std/`: the same text in `lib/` draws nothing.
+
+import { expect, fail, it, toEqual } from "std:test"
+import { Json, parseJson } from "std:json"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, scratchDir, vlIn, writeIn } from "./support/harness"
+import { runProgram } from "std:process"
+import { sort } from "std:array"
+
+const CODE = "std-comment-audience"
+const FIXTURE = "// `std:dirty` — a probe module.\n// line 2\n// line 3\n// line 4\n// line 5\n// line 6\n// line 7\n// line 8\n// line 9\n// line 10\n// line 11\nexport function a(): i32 { return 1 }\n\n// D1042 says this arm was wrong.\nexport function b(): i32 { return 2 }\n\n// The emitter picks the rep here on 2026-09-03, see DECISIONS.md (#2437).\nexport function c(): i32 { return 3 }\n\n// one\n// two\n// three\n// four\n// five\nexport function d(): i32 { return 4 }\n\n// one\n// two\n// three\n// four\n// five\nfunction priv(): i32 { return 5 }\n\n// ── a banner over five lines ──\n// two\n// three\n// four\n// five\n\n// short doc\nexport function e(): i32 { return priv() }\n"
+
+type Hit = { line: i32, message: string }
+
+// The `std-comment-audience` findings `vl check --severity info --json` reports on `path`,
+// run from `dir`.
+function findings(dir: string, path: string): Hit[] {
+  const r = vlIn(
+    dir,
+    [
+      "check",
+      path,
+      "--severity",
+      "info",
+      "--json",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  if r.code > 1 {
+    fail("vl check \{path} exited \{r.code}: " + decodeUtf8Lossy(r.stderr))
+  }
+  const j = parseJson(decodeUtf8Lossy(r.stdout))
+  if !(j is Json[]) {
+    fail("vl check --json: want an array, got " + decodeUtf8Lossy(r.stdout))
+  }
+  const out: Hit[] = []
+  for d in j {
+    if d is { [string]: Json } {
+      const code = d.get("code")
+      const line = d.get("line")
+      const msg = d.get("message")
+      if code is string && code == CODE && line is f64 && msg is string {
+        out.push({ line: line as! i32, message: msg })
+      }
+    }
+  }
+  return out
+}
+
+function says(hits: Hit[], line: i32, want: string) {
+  for h in hits {
+    if h.line == line && h.message.includes(want) { return }
+  }
+  fail("\{CODE} at line \{line}: want a message containing \"\{want}\"")
+}
+
+it(
+  "std-comment-audience: the planted violations fire, and only under std/",
+  () => {
+    const dir = scratchDir("sca")
+    runProgram("mkdir", ["-p", dir + "/std", dir + "/lib"])
+    writeIn(dir, "std/dirty.vl", FIXTURE)
+    writeIn(dir, "lib/dirty.vl", FIXTURE)
+    const hits = findings(dir, "std/dirty.vl")
+    const lines: i32[] = []
+    for h in hits { lines.push(h.line) }
+    sort(lines, (a: i32, b: i32): boolean => a < b)
+    expect(lines).toEqual([1, 14, 17, 20])
+    says(hits, 1, "module header of 11 lines exceeds the 10-line budget")
+    says(hits, 14, "an inventory row id")
+    says(hits, 17, "compiler-internal vocabulary")
+    says(hits, 20, "doc comment of 5 lines exceeds the 4-line budget")
+    expect(findings(dir, "lib/dirty.vl").length).toEqual(0)
+  },
+)
