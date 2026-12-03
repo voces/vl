@@ -151,7 +151,9 @@ job) restores it and records only the head side; `diff` reads it unchanged. Arti
 when `diff` does. The population and the tool come from the head commit.
 
 Every pull_request run ends in `sweep-gate`, the status branch protection requires. Without the
-label it passes at once; with it, it passes only if `diff` succeeded (a cancelled sweep fails it).
+label it passes at once; with it, it passes only if `diff` succeeded. A run a newer one supersedes
+reports its gates cancelled, not failed (coordinator ruling, 2026-12-03); a failed or timed-out job
+still reds them.
 Adding the label re-runs the workflow (`labeled`), and removing it re-runs it green.
 
 Beside the diff, a `census` job runs `scripts/registration-census.vl --check` on the head seed over
