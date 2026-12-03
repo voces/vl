@@ -1,0 +1,125 @@
+// One std `self`-function as a row of the missing-import hint's receiver table, read off the
+// checked declaration: its resolved `self` type, spelled in the subset the table's reader
+// parses (`stdRecvFits`: builtin leaves, the function's type parameters, `[]`, a leading
+// `readonly`, `|`), and the arity after `self`. The driver walks std's modules for it
+// (`stdExportsText`); `scripts/gen-std.vl` renders `std_receivers.vl` from the result.
+
+import {
+  FuncDecl,
+  fnRequiredArity,
+  i32ToStr,
+  nodeAt,
+  restParamIndex,
+} from "./ast"
+import {
+  TyArray,
+  TyFunc,
+  TyNullable,
+  TyPrim,
+  TyUnion,
+  TyVar,
+  tyAt,
+  tyElemOf,
+  tyIsNewtypeBrand,
+} from "./check_types"
+import { declTyOf } from "./check_nar_store"
+import { declFirstParamIsSelf, fnDeclIx } from "./check_write_scan"
+import { declParamsAfterSelf } from "./check_overload"
+import { strListHas } from "./listutil"
+
+// The primitives a program names without importing anything.
+const RECV_LEAVES = [
+  "i32", "i64", "f32", "f64", "boolean", "string", "null", "u8",
+]
+
+// `ty` spelled as a union member of a receiver: a leaf, one of `tparams`, or such a member
+// followed by `[]`s; "" for anything a program cannot name without the declaring module.
+function stdRecvMember(ty: i32, tparams: string[]): string {
+  if ty < 0 { return "" }
+  // A newtype over a builtin is its own nominal type, which only its module's import names.
+  if tyIsNewtypeBrand(ty) { return "" }
+  const t = tyAt(ty)
+  if t is TyPrim {
+    if strListHas(RECV_LEAVES, t.primName) { return t.primName }
+    return ""
+  }
+  if t is TyVar {
+    if strListHas(tparams, t.tvName) { return t.tvName }
+    return ""
+  }
+  if t is TyArray {
+    if t.aRead != 0 { return "" }
+    const e = stdRecvMember(tyElemOf(t), tparams)
+    if e == "" { return "" }
+    return e + "[]"
+  }
+  return stdRecvNotSpelled()
+}
+
+// Every other type (a record, a map, a function, a nested union) has no spelling in the
+// table's subset, so its function is not a row.
+function stdRecvNotSpelled(): string { return "" }
+
+// The receiver type `ty` in the table's spelling, or "" when it has none.
+function stdRecvSpell(ty: i32, tparams: string[]): string {
+  if ty < 0 { return "" }
+  const t = tyAt(ty)
+  if t is TyUnion {
+    let out = ""
+    for m in t.uMembers {
+      const s = stdRecvMember(m, tparams)
+      if s == "" { return "" }
+      if out != "" { out = out + " | " }
+      out = out + s
+    }
+    return out
+  }
+  if t is TyNullable {
+    const s = stdRecvMember(t.nInner, tparams)
+    if s == "" { return "" }
+    return s + " | null"
+  }
+  if t is TyArray {
+    if t.aRead != 0 {
+      const e = stdRecvMember(tyElemOf(t), tparams)
+      if e == "" { return "" }
+      return "readonly " + e + "[]"
+    }
+  }
+  return stdRecvMember(ty, tparams)
+}
+
+// The row tail for the declared function `mangled`: its `self` spelling, its type parameter
+// names `,`-joined, and how many arguments after `self` it requires and accepts (-1: a rest
+// parameter), tab-separated; "" when it is not a `self`-function or its receiver has no
+// spelling.
+export function stdRecvRowOf(mangled: string): string {
+  const d = fnDeclIx[mangled] ?? -1
+  if d < 0 || !declFirstParamIsSelf(mangled) { return "" }
+  const fnTy = declTyOf(d)
+  if fnTy < 0 { return "" }
+  const ft = tyAt(fnTy)
+  const fn = nodeAt(d)
+  if ft is TyFunc {
+    if fn is FuncDecl {
+      if ft.fnParamTypes.length < 1 { return "" }
+      const spell = stdRecvSpell(ft.fnParamTypes[0], fn.fnTyParams)
+      if spell == "" { return "" }
+      const after = declParamsAfterSelf(mangled)
+      let max = after.length
+      let min = fnRequiredArity(after)
+      const rest = restParamIndex(after)
+      if rest >= 0 {
+        max = -1
+        if min > rest { min = rest }
+      }
+      let tps = ""
+      for tp in fn.fnTyParams {
+        if tps != "" { tps = tps + "," }
+        tps = tps + tp
+      }
+      return spell + "\t" + tps + "\t" + i32ToStr(min) + "\t" + i32ToStr(max)
+    }
+  }
+  return ""
+}
