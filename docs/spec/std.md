@@ -153,6 +153,7 @@ marked *(type)* is a type; *(re)* means the module re-exports it from the module
 | `std:env` | the environment the program started with | `getEnv`; `EILSEQ`, `EINVAL`, `IoError`, `errnoName` *(re, std:fs)* |
 | `std:fmt` | numbers as text, and parsing them back | `toString`, `padLeft`, `parseI64`, `parseI32`, `toFixed`, `parseF64`; `join`, `repeat`, `split` *(re, std:str)* |
 | `std:fs` | files and directories | `IoError`, `IoResult`, `FileKind` *(types)*; `EACCES`, `EILSEQ`, `EINVAL`, `EIO`, `EISDIR`, `ENOENT`, `ENOSPC`, `ENOTDIR`, `EPERM`; `errnoName`, `readFile`, `readTextFile`, `readFileRange`, `fileSize`, `readFileInto`, `readFileRangeInto`, `writeFile`, `writeFileRange`, `appendFile`, `writeTextFile`, `appendTextFile`, `listDir`, `pathKind`, `pathExists`; `Buf` *(re, std:buffer)* |
+| `std:hash` | SHA-256, HMAC-SHA-256, a fast non-cryptographic 64-bit hash, constant-time comparison | `Sha256` *(type and constructor)*, `update`, `digest`, `sha256`, `hmacSha256`, `constantTimeEquals`, `hash64` |
 | `std:idtable` | a table keyed by small non-negative ids | `IdTable` *(type and constructor)*, `get`, `has`, `set`, `delete`, `ids` |
 | `std:json` | RFC 8259 JSON as a VL value tree | `Json`, `JsonError` *(types)*, `toJson`, `parseJson` |
 | `std:math` | deterministic trig, length, exp, log and pow, equal on every host | `PI`, `PI_F32`, `INFINITY`, `INFINITY_F32`, `NAN`, `NAN_F32`; `hypot`, `atan2`, `atan`, `asin`, `acos`, `sin`, `cos`, `exp`, `log`, `pow`, each as an `F64` and an `F32` variant |

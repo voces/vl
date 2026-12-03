@@ -1,0 +1,346 @@
+// `std:hash` — SHA-256, HMAC-SHA-256, a fast non-cryptographic 64-bit hash, and a
+// constant-time comparison, all over `u8[]` and all pure VL.
+//
+//     import { sha256, Sha256, hmacSha256, hash64, constantTimeEquals } from "std:hash"
+//     // Sha256's methods `update` and `digest` need no import
+//
+// Every output is specified and stable between releases. `hmacSha256` takes the key
+// first, not `self`, because both arguments are `u8[]` and that is the order of RFC 2104.
+// Not here: hex text of a digest (`encodeBase64` makes printable text), SHA-1, MD5,
+// SHA-512, or a seeded `hash64`.
+
+// The incremental SHA-256 state: make one with `Sha256()`, feed it with `update`, and
+// read it with `digest`. The fields are private: do not read them, write them, or build
+// a `Sha256` from a literal; doing so gives a wrong digest or a trap.
+export type Sha256 = { h: i32[], w: i32[], pend: u8[], len: i64 }
+
+// The 64 round constants of FIPS 180-4 §4.2.2.
+const K: i32[] = [
+  0x428a2f98 as% i32,
+  0x71374491 as% i32,
+  0xb5c0fbcf as% i32,
+  0xe9b5dba5 as% i32,
+  0x3956c25b as% i32,
+  0x59f111f1 as% i32,
+  0x923f82a4 as% i32,
+  0xab1c5ed5 as% i32,
+  0xd807aa98 as% i32,
+  0x12835b01 as% i32,
+  0x243185be as% i32,
+  0x550c7dc3 as% i32,
+  0x72be5d74 as% i32,
+  0x80deb1fe as% i32,
+  0x9bdc06a7 as% i32,
+  0xc19bf174 as% i32,
+  0xe49b69c1 as% i32,
+  0xefbe4786 as% i32,
+  0x0fc19dc6 as% i32,
+  0x240ca1cc as% i32,
+  0x2de92c6f as% i32,
+  0x4a7484aa as% i32,
+  0x5cb0a9dc as% i32,
+  0x76f988da as% i32,
+  0x983e5152 as% i32,
+  0xa831c66d as% i32,
+  0xb00327c8 as% i32,
+  0xbf597fc7 as% i32,
+  0xc6e00bf3 as% i32,
+  0xd5a79147 as% i32,
+  0x06ca6351 as% i32,
+  0x14292967 as% i32,
+  0x27b70a85 as% i32,
+  0x2e1b2138 as% i32,
+  0x4d2c6dfc as% i32,
+  0x53380d13 as% i32,
+  0x650a7354 as% i32,
+  0x766a0abb as% i32,
+  0x81c2c92e as% i32,
+  0x92722c85 as% i32,
+  0xa2bfe8a1 as% i32,
+  0xa81a664b as% i32,
+  0xc24b8b70 as% i32,
+  0xc76c51a3 as% i32,
+  0xd192e819 as% i32,
+  0xd6990624 as% i32,
+  0xf40e3585 as% i32,
+  0x106aa070 as% i32,
+  0x19a4c116 as% i32,
+  0x1e376c08 as% i32,
+  0x2748774c as% i32,
+  0x34b0bcb5 as% i32,
+  0x391c0cb3 as% i32,
+  0x4ed8aa4a as% i32,
+  0x5b9cca4f as% i32,
+  0x682e6ff3 as% i32,
+  0x748f82ee as% i32,
+  0x78a5636f as% i32,
+  0x84c87814 as% i32,
+  0x8cc70208 as% i32,
+  0x90befffa as% i32,
+  0xa4506ceb as% i32,
+  0xbef9a3f7 as% i32,
+  0xc67178f2 as% i32,
+]
+
+function rotr32(x: i32, n: i32): i32 { return (x >>> n) | (x << (32 - n)) }
+
+// One 64-byte block of `data` at `off` folded into `h`; `w` is a 64-word scratch.
+function compress(h: i32[], w: i32[], data: u8[], off: i32) {
+  let t = 0
+  while t < 16 {
+    const p = off + t * 4
+    w[t] = (data[p] << 24)
+      | (data[p + 1] << 16)
+      | (data[p + 2] << 8)
+      | data[p + 3]
+    t = t + 1
+  }
+  while t < 64 {
+    const a = w[t - 15]
+    const b = w[t - 2]
+    const s0 = rotr32(a, 7) ^ rotr32(a, 18) ^ (a >>> 3)
+    const s1 = rotr32(b, 17) ^ rotr32(b, 19) ^ (b >>> 10)
+    w[t] = w[t - 16] + s0 + w[t - 7] + s1
+    t = t + 1
+  }
+  let a = h[0]
+  let b = h[1]
+  let c = h[2]
+  let d = h[3]
+  let e = h[4]
+  let f = h[5]
+  let g = h[6]
+  let k = h[7]
+  t = 0
+  while t < 64 {
+    const s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)
+    const ch = (e & f) ^ (~e & g)
+    const t1 = k + s1 + ch + K[t] + w[t]
+    const s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)
+    const maj = (a & b) ^ (a & c) ^ (b & c)
+    const t2 = s0 + maj
+    k = g
+    g = f
+    f = e
+    e = d + t1
+    d = c
+    c = b
+    b = a
+    a = t1 + t2
+    t = t + 1
+  }
+  h[0] = h[0] + a
+  h[1] = h[1] + b
+  h[2] = h[2] + c
+  h[3] = h[3] + d
+  h[4] = h[4] + e
+  h[5] = h[5] + f
+  h[6] = h[6] + g
+  h[7] = h[7] + k
+}
+
+// A fresh SHA-256 state, as if nothing had been fed to it.
+export function Sha256(): Sha256 {
+  const h: i32[] = [
+    0x6a09e667 as% i32,
+    0xbb67ae85 as% i32,
+    0x3c6ef372 as% i32,
+    0xa54ff53a as% i32,
+    0x510e527f as% i32,
+    0x9b05688c as% i32,
+    0x1f83d9ab as% i32,
+    0x5be0cd19 as% i32,
+  ]
+  const w: i32[] = __array_new_default__(64)
+  const pend: u8[] = []
+  return { h: h, w: w, pend: pend, len: 0 }
+}
+
+// Feed `bytes` to the state. Any split gives the same digest: `update(a)` then
+// `update(b)` is `update(a ++ b)`. `bytes` is read, not kept.
+export function update(self: Sha256, bytes: u8[]) {
+  const n = bytes.length
+  self.len = self.len + (n as i64)
+  let i = 0
+  if self.pend.length > 0 {
+    while i < n && self.pend.length < 64 {
+      self.pend.push(bytes[i])
+      i = i + 1
+    }
+    if self.pend.length < 64 { return }
+    compress(self.h, self.w, self.pend, 0)
+    const empty: u8[] = []
+    self.pend = empty
+  }
+  while i + 64 <= n {
+    compress(self.h, self.w, bytes, i)
+    i = i + 64
+  }
+  while i < n {
+    self.pend.push(bytes[i])
+    i = i + 1
+  }
+}
+
+// The 32-byte SHA-256 of everything fed so far. The state is unchanged, so a caller
+// may keep feeding it and ask again; `Sha256().digest()` is the hash of no bytes.
+export function digest(self: Sha256): u8[] {
+  const h: i32[] = []
+  let i = 0
+  while i < 8 {
+    h.push(self.h[i])
+    i = i + 1
+  }
+  const tail: u8[] = []
+  i = 0
+  while i < self.pend.length {
+    tail.push(self.pend[i])
+    i = i + 1
+  }
+  tail.push(128)
+  while tail.length % 64 != 56 { tail.push(0) }
+  const bits = self.len << 3
+  let s = 56
+  while s >= 0 {
+    tail.push((bits >>> s) as% u8)
+    s = s - 8
+  }
+  const w: i32[] = __array_new_default__(64)
+  let off = 0
+  while off < tail.length {
+    compress(h, w, tail, off)
+    off = off + 64
+  }
+  const out: u8[] = []
+  i = 0
+  while i < 8 {
+    const v = h[i]
+    out.push((v >>> 24) as% u8)
+    out.push((v >>> 16) as% u8)
+    out.push((v >>> 8) as% u8)
+    out.push(v as% u8)
+    i = i + 1
+  }
+  return out
+}
+
+// The 32-byte SHA-256 (FIPS 180-4) of `self`; `[]` hashes to the digest of no bytes.
+export function sha256(self: u8[]): u8[] {
+  const s = Sha256()
+  update(s, self)
+  return digest(s)
+}
+
+// The 32-byte HMAC-SHA-256 (RFC 2104) of `msg` under `key`. Key first, as in the RFC:
+// both are `u8[]`, so a swap type-checks and gives a wrong MAC. Any key length works;
+// one over 64 bytes is hashed first, as the RFC says.
+export function hmacSha256(key: u8[], msg: u8[]): u8[] {
+  let k = key
+  if k.length > 64 { k = sha256(k) }
+  const ipad: u8[] = []
+  const opad: u8[] = []
+  let i = 0
+  while i < 64 {
+    const b = if i < k.length { k[i] } else { 0 }
+    ipad.push((b ^ 0x36) as% u8)
+    opad.push((b ^ 0x5c) as% u8)
+    i = i + 1
+  }
+  const inner = Sha256()
+  update(inner, ipad)
+  update(inner, msg)
+  const outer = Sha256()
+  update(outer, opad)
+  update(outer, digest(inner))
+  return digest(outer)
+}
+
+// Whether `self` and `other` hold the same bytes, taking a time that depends only on
+// their lengths: every byte is read, with no early exit. Lengths that differ answer
+// `false` at once, so the length itself is not hidden. For non-secrets `==` answers the same.
+export function constantTimeEquals(self: u8[], other: u8[]): boolean {
+  if self.length != other.length { return false }
+  let diff = 0
+  let i = 0
+  while i < self.length {
+    diff = diff | (self[i] ^ other[i])
+    i = i + 1
+  }
+  return diff == 0
+}
+
+// The XXH64 primes, as i64 bit patterns.
+const P1: i64 = -7046029288634856825
+const P2: i64 = -4417276706812531889
+const P3: i64 = 1609587929392839161
+const P4: i64 = -8796714831421723037
+const P5: i64 = 2870177450012600261
+
+function rotl64(x: i64, n: i64): i64 { return (x << n) | (x >>> (64 - n)) }
+
+function read64le(b: u8[], p: i32): i64 {
+  let v: i64 = 0
+  let k = 7
+  while k >= 0 {
+    v = (v << 8) | (b[p + k] as i64)
+    k = k - 1
+  }
+  return v
+}
+
+function xxRound(acc: i64, input: i64): i64 {
+  return rotl64(acc + input * P2, 31) * P1
+}
+
+function xxMerge(acc: i64, v: i64): i64 {
+  return (acc ^ xxRound(0, v)) * P1 + P4
+}
+
+// The XXH64 hash (seed 0) of `self`, as an i64 bit pattern. Fast, not cryptographic: an
+// adversary can choose colliding inputs. About half the results are negative, so bucket
+// with `remU(h, n)` or `h & (n - 1)`, never `%`. `[]` is -1205034819632174695.
+export function hash64(self: u8[]): i64 {
+  const n = self.length
+  let p = 0
+  let h: i64 = 0
+  if n >= 32 {
+    let v1 = P1 + P2
+    let v2 = P2
+    let v3: i64 = 0
+    let v4 = 0 - P1
+    while p + 32 <= n {
+      v1 = xxRound(v1, read64le(self, p))
+      v2 = xxRound(v2, read64le(self, p + 8))
+      v3 = xxRound(v3, read64le(self, p + 16))
+      v4 = xxRound(v4, read64le(self, p + 24))
+      p = p + 32
+    }
+    h = rotl64(v1, 1) + rotl64(v2, 7) + rotl64(v3, 12) + rotl64(v4, 18)
+    h = xxMerge(h, v1)
+    h = xxMerge(h, v2)
+    h = xxMerge(h, v3)
+    h = xxMerge(h, v4)
+  } else {
+    h = P5
+  }
+  h = h + (n as i64)
+  while p + 8 <= n {
+    h = rotl64(h ^ xxRound(0, read64le(self, p)), 27) * P1 + P4
+    p = p + 8
+  }
+  if p + 4 <= n {
+    const w = (self[p] as i64)
+      | ((self[p + 1] as i64) << 8)
+      | ((self[p + 2] as i64) << 16)
+      | ((self[p + 3] as i64) << 24)
+    h = rotl64(h ^ (w * P1), 23) * P2 + P3
+    p = p + 4
+  }
+  while p < n {
+    h = rotl64(h ^ ((self[p] as i64) * P5), 11) * P1
+    p = p + 1
+  }
+  h = (h ^ (h >>> 33)) * P2
+  h = (h ^ (h >>> 29)) * P3
+  return h ^ (h >>> 32)
+}
