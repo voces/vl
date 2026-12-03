@@ -279,7 +279,7 @@ Sizes are lines counted in shallow clones (§A) **[ran]**. Claims about each pro
 | **QBE** | About 70% of the performance of industrial optimizing compilers in 10% of the code, in less than 8k lines of C, for amd64, arm64 and riscv64 ([QBE](https://c9x.me/compile/), [llvm.txt](https://sources.debian.org/src/qbe/1.2-3/doc/llvm.txt)) | The size of a respectable N7 |
 
 Two facts for N5. arm64 macOS refuses any binary without at least an ad-hoc signature
-([LLVM D96164](https://reviews.llvm.org/D96164)), and Go's and Zig's linkers write that signature
+([Go issue 42684](https://golang.org/issue/42684)), and Go's and Zig's linkers write that signature
 themselves. Wasmtime added the copying collector in 45.0.0
 ([release](https://newreleases.io/project/github/bytecodealliance/wasmtime/release/v45.0.0)), and
 it is the algorithm N2 starts with.
