@@ -21,7 +21,7 @@ import {
   wcValType,
 } from "./wasm_read"
 import { wmRead, wmWrite } from "./wasm_write"
-import { hostArg } from "./host_arg"
+import { u8ListLoadStaged, u8ListStoreStaged } from "./listutil"
 
 // A callee at most this many body bytes, loop-free and calling no defined function, is
 // left inlinable into run-once code.
@@ -50,6 +50,7 @@ const RELEASE_PASSES = ["--closed-world", "-O3", "--gufa", "-O3"]
 
 let optIn: u8[] = []
 let optOut: u8[] = []
+let optArg: u8[] = []
 
 // What one decode of the module found. Bodies are in code-section order; call sites are
 // flattened, one row per direct call of a defined function, a body's rows from its
@@ -90,19 +91,19 @@ export function optInReset(): i32 {
 
 // Appends the `count` bytes the host staged at linear memory 0.
 export function optInLoad(count: i32): i32 {
-  let i = 0
-  while i + 4 <= count {
-    const w = __load_i32__(i)
-    optIn.push(w & 0xff)
-    optIn.push((w >> 8) & 0xff)
-    optIn.push((w >> 16) & 0xff)
-    optIn.push((w >> 24) & 0xff)
-    i = i + 4
-  }
-  while i < count {
-    optIn.push(__load_u8__(i))
-    i = i + 1
-  }
+  u8ListLoadStaged(optIn, count)
+  return 0
+}
+
+// Empties the staged argument of `optStripCustom` and `optSetMapUrl`.
+export function optArgReset(): i32 {
+  optArg = []
+  return 0
+}
+
+// Appends the `count` argument bytes the host staged at linear memory 0.
+export function optArgLoad(count: i32): i32 {
+  u8ListLoadStaged(optArg, count)
   return 0
 }
 
@@ -116,22 +117,7 @@ export function optOutAt(i: i32): i32 {
 // Writes `min(count, optOutLen() - off)` answer bytes, four per i32 word little-endian, at
 // linear memory 0 and returns how many; the host's bulk read-back.
 export function optOutStore(off: i32, count: i32): i32 {
-  let n = count
-  if n > optOut.length - off { n = optOut.length - off }
-  if n <= 0 || off < 0 { return 0 }
-  let w = 0
-  let i = 0
-  while i < n {
-    const v = optOut[off + i]
-    w = w | (v << ((i & 3) * 8))
-    i = i + 1
-    if (i & 3) == 0 {
-      __store_i32__(i - 4, w)
-      w = 0
-    }
-  }
-  if (i & 3) != 0 { __store_i32__(i - (i & 3), w) }
-  return n
+  return u8ListStoreStaged(optOut, off, count)
 }
 
 // The rung's `wasm-opt` passes over the staged module, one `\n`-terminated argument each: a
@@ -172,15 +158,15 @@ export function optRungArgv(rung: i32, names: i32, lowMemory: i32): i32 {
 // has no such section or its section framing does not parse.
 export function optStripSrc(): i32 { return stripCustom("vl-src") }
 
-// `optStripSrc` for the custom section named by the staged `hostArg`.
-export function optStripCustom(): i32 { return stripCustom(hostArg()) }
+// `optStripSrc` for the custom section named by the staged argument.
+export function optStripCustom(): i32 { return stripCustom(argStr()) }
 
 // Writes the staged module without any `sourceMappingURL` section, then one naming the
-// staged `hostArg` appended last, so no other byte moves. A module whose framing does not
+// staged argument appended last, so no other byte moves. A module whose framing does not
 // parse gets the section appended unchanged. Returns 1.
 export function optSetMapUrl(): i32 {
   if stripCustom(MAP_URL_SECTION) == 0 { outBytes(0, optIn.length) }
-  const url = hostArg()
+  const url = argStr()
   const sec: u8[] = []
   putName(sec, MAP_URL_SECTION)
   putName(sec, url)
@@ -191,6 +177,10 @@ export function optSetMapUrl(): i32 {
 }
 
 const MAP_URL_SECTION = "sourceMappingURL"
+
+function argStr(): string {
+  return __str_from_bytes__(optArg, 0, optArg.length)
+}
 
 function stripCustom(name: string): i32 {
   optOut = []

@@ -1,11 +1,11 @@
 // The `vl-src` rows of a module the emitter wrote, for the host's three readers: the source
 // map `vl build --source-map` writes, the source frames under a trap, and `vl addr2line`'s
-// fallback for a module with no map. The host stages the module with `optInLoad` and calls
+// fallback for a module with no map. The host stages the module with `srcInLoad` and calls
 // `srcRowsLoad`; `srcRowsMove` carries the rows through a `-O` step that moved code;
-// `srcLocateOut` and `srcMapJson` answer through `optOut*`. A row is `(from, to, line, col,
+// `srcLocateOut` and `srcMapJson` answer through `srcOut*`. A row is `(from, to, line, col,
 // file)` over module byte offsets; rows nest, a statement's range inside its function's.
 
-import { optInBytes, optOutSet } from "./opt_scan"
+import { u8ListLoadStaged, u8ListStoreStaged } from "./listutil"
 import { hostArg } from "./host_arg"
 import { i32ToStr } from "./ast"
 import { WasmCursor, wcByte, wcNew, wcU32 } from "./wasm_read"
@@ -16,16 +16,41 @@ let srTo: i32[] = []
 let srLine: i32[] = []
 let srCol: i32[] = []
 let srFile: i32[] = []
+let srcIn: u8[] = []
 // Whether the last `srReadName` fit before its end.
 let srNameOk = false
 // The answer `srcLocateOut` and `srcMapJson` are writing.
 let srOut: u8[] = []
 
+// Empties the staged input.
+export function srcInReset(): i32 {
+  srcIn = []
+  return 0
+}
+
+// Appends the `count` bytes the host staged at linear memory 0.
+export function srcInLoad(count: i32): i32 {
+  u8ListLoadStaged(srcIn, count)
+  return 0
+}
+
+export function srcOutLen(): i32 { return srOut.length }
+
+export function srcOutAt(i: i32): i32 {
+  if i < 0 || i >= srOut.length { return 0 }
+  return srOut[i]
+}
+
+// The host's bulk read-back of the answer, as `u8ListStoreStaged` writes it.
+export function srcOutStore(off: i32, count: i32): i32 {
+  return u8ListStoreStaged(srOut, off, count)
+}
+
 // Reads the staged module's `vl-src` section into the rows. Returns 1, or 0 with no rows
 // when the module has no such section or it does not decode.
 export function srcRowsLoad(): i32 {
   srClear()
-  const b = optInBytes()
+  const b = srcIn
   if b.length < 8 || b[0] != 0 || b[1] != 0x61 || b[2] != 0x73 || b[3] != 0x6d {
     return 0
   }
@@ -44,12 +69,12 @@ export function srcRowsLoad(): i32 {
   return 0
 }
 
-// Moves the rows through a step that moved code, from the moves stream staged in `optIn`:
+// Moves the rows through a step that moved code, from the moves stream staged in `srcIn`:
 // a count of output bodies, each its input range `from..to` and its `(old, new)` op offset
 // pairs. A row inside a body is placed with the op it falls in; a row in no body is dropped,
 // and a row inside two bodies (a twin) is copied. Returns 1, or 0 when the stream does not read.
 export function srcRowsMove(): i32 {
-  const b = optInBytes()
+  const b = srcIn
   const c = wcNew(b, 0, b.length)
   const n = wcU32(c)
   const from: i32[] = []
@@ -96,7 +121,7 @@ export function srcRowsMove(): i32 {
 // narrowest row containing byte offset `off` that has a line, the first such on a tie.
 // Returns 1, or 0 with an empty answer when no row contains it.
 export function srcLocateOut(off: i32): i32 {
-  optOutSet([])
+  srOut = []
   let best = -1
   let r = 0
   while r < srFrom.length {
@@ -117,7 +142,6 @@ export function srcLocateOut(off: i32): i32 {
   srPut(i32ToStr(srLine[best]))
   srOut.push(':')
   srPut(i32ToStr(srCol[best] + 1))
-  optOutSet(srOut)
   return 1
 }
 
@@ -145,7 +169,6 @@ export function srcMapJson(): i32 {
   srPut("],\"names\":[],\"mappings\":\"")
   srMappings()
   srPut("\"}\n")
-  optOutSet(srOut)
   return 1
 }
 

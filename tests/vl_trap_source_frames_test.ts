@@ -279,3 +279,53 @@ Deno.test({
     }
   },
 });
+
+// The native host reads the rows through the compiler seed (`compiler/src_rows.vl`). A seed
+// that does not load costs the frames block and nothing else: the trap's own report, its
+// exit code and its note print as they would with no `vl-src` section at all.
+Deno.test({
+  name: "native: a seed that does not load leaves the trap report without frames",
+  ignore: !ENABLED,
+  fn: async () => {
+    const dir = await materialise({ "m.vl": "const xs = [1, 2]\n// line 2\nprint(xs[9])\n" });
+    try {
+      const built = await new Deno.Command(VL, {
+        args: ["build", `${dir}/m.vl`, "--compiler", COMPILER, "-o", `${dir}/m.wasm`, "--names"],
+        env: { VL_STD: STD },
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      if (built.code !== 0) {
+        throw new Error(`build failed\n${new TextDecoder().decode(built.stderr)}`);
+      }
+      const run = async (seed: string) => {
+        const out = await new Deno.Command(VL, {
+          args: ["run", `${dir}/m.wasm`],
+          env: { VL_STD: STD, VL_COMPILER_WASM: seed },
+          stdout: "piped",
+          stderr: "piped",
+        }).output();
+        return { code: out.code, err: new TextDecoder().decode(out.stderr) };
+      };
+      const withSeed = await run(COMPILER);
+      const without = await run(`${dir}/no-such-seed.wasm`);
+      const frame = "    at m.vl:3:7  in `__start__`";
+      if (!withSeed.err.includes(frame)) {
+        throw new Error(`with the seed: want \`${frame}\`, got\n${withSeed.err}`);
+      }
+      for (const want of ["wasm trap: out of bounds array access", "note: an index outside"]) {
+        if (!without.err.includes(want)) {
+          throw new Error(`without the seed: want \`${want}\`, got\n${without.err}`);
+        }
+      }
+      if (without.err.includes("vl source frames")) {
+        throw new Error(`without the seed: want no frames block, got\n${without.err}`);
+      }
+      if (withSeed.code !== 1 || without.code !== 1) {
+        throw new Error(`want exit 1 both ways, got ${withSeed.code} and ${without.code}`);
+      }
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});

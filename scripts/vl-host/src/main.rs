@@ -7721,8 +7721,8 @@ enum SectionOp {
     SetMapUrl,
 }
 
-/// `bytes` rewritten by the compiler's section export `op` with `arg` staged as its
-/// `hostArg`; `None` when `op` answers 0.
+/// `bytes` rewritten by the compiler's section export `op` with `arg` staged as its argument
+/// (`optArgLoad`); `None` when `op` answers 0.
 fn section_op(
     bytes: &[u8],
     session: Option<&mut (Store<()>, Instance)>,
@@ -7734,7 +7734,7 @@ fn section_op(
     with_compiler(session, engine, compiler, |store, inst| {
         opt_stage(store, inst, bytes)?;
         if let Some(a) = arg {
-            stage_host_arg(store, inst, a)?;
+            opt_stage_arg(store, inst, a.as_bytes())?;
         }
         let f = match op {
             SectionOp::StripSrc => inst.get_typed_func::<(), i32>(&mut *store, "optStripSrc")?,
@@ -7762,6 +7762,39 @@ fn with_compiler<T>(
         None => fresh.insert(load_compiler(engine, compiler)?),
     };
     f(store, inst)
+}
+
+/// Stage `arg` as the argument of the compiler's `optStripCustom` and `optSetMapUrl`.
+fn opt_stage_arg(store: &mut Store<()>, inst: &Instance, arg: &[u8]) -> Result<()> {
+    let reset = inst.get_typed_func::<(), i32>(&mut *store, "optArgReset")?;
+    let load = inst.get_typed_func::<i32, i32>(&mut *store, "optArgLoad")?;
+    reset.call(&mut *store, ())?;
+    load_staged(store, inst, &load, arg)
+}
+
+/// Stage `bytes` as the input of the compiler's `src_rows.vl` (`srcInLoad`).
+fn src_stage(store: &mut Store<()>, inst: &Instance, bytes: &[u8]) -> Result<()> {
+    let reset = inst.get_typed_func::<(), i32>(&mut *store, "srcInReset")?;
+    let load = inst.get_typed_func::<i32, i32>(&mut *store, "srcInLoad")?;
+    reset.call(&mut *store, ())?;
+    load_staged(store, inst, &load, bytes)
+}
+
+/// `bytes` through the staging memory, one `load(count)` per window-sized chunk.
+fn load_staged(
+    store: &mut Store<()>,
+    inst: &Instance,
+    load: &TypedFunc<i32, i32>,
+    bytes: &[u8],
+) -> Result<()> {
+    let mem = io_mem(&mut *store, inst)
+        .ok_or_else(|| Error::msg("the compiler exports no staging memory"))?;
+    let cap = mem.data_size(&*store).max(1);
+    for chunk in bytes.chunks(cap) {
+        mem.write(&mut *store, 0, chunk)?;
+        load.call(&mut *store, chunk.len() as i32)?;
+    }
+    Ok(())
 }
 
 /// Stage `arg` as the compiler's `hostArg` (`compiler/host_arg.vl`).
@@ -11248,7 +11281,7 @@ impl SrcLocator {
         if self.locate.call(&mut self.store, off as i32).ok()? != 1 {
             return None;
         }
-        let text = BytesOut::probe(&mut self.store, &self.inst, "optOut")
+        let text = BytesOut::probe(&mut self.store, &self.inst, "srcOut")
             .and_then(|o| o.read(&mut self.store))
             .ok()?;
         Some(String::from_utf8_lossy(&text).into_owned())
@@ -11257,14 +11290,14 @@ impl SrcLocator {
 
 /// Reads `bytes`' `vl-src` rows into the compiler's `src_rows.vl`; false when it has none.
 fn src_rows_load(store: &mut Store<()>, inst: &Instance, bytes: &[u8]) -> Result<bool> {
-    opt_stage(store, inst, bytes)?;
+    src_stage(store, inst, bytes)?;
     let load = inst.get_typed_func::<(), i32>(&mut *store, "srcRowsLoad")?;
     Ok(load.call(&mut *store, ())? == 1)
 }
 
 /// Moves the loaded rows through a `-O` step's moves stream (`srcRowsMove`).
 fn src_rows_move(store: &mut Store<()>, inst: &Instance, moves: &[u8]) -> Result<()> {
-    opt_stage(store, inst, moves)?;
+    src_stage(store, inst, moves)?;
     let mv = inst.get_typed_func::<(), i32>(&mut *store, "srcRowsMove")?;
     if mv.call(&mut *store, ())? != 1 {
         bail!("the compiler's -O pipeline wrote a moves stream it cannot read");
@@ -11278,7 +11311,7 @@ fn src_map_text(store: &mut Store<()>, inst: &Instance, root: &str, entry: &str)
     stage_host_arg(store, inst, &format!("{root}\0{entry}"))?;
     let json = inst.get_typed_func::<(), i32>(&mut *store, "srcMapJson")?;
     json.call(&mut *store, ())?;
-    BytesOut::probe(store, inst, "optOut")?.read(store)
+    BytesOut::probe(store, inst, "srcOut")?.read(store)
 }
 
 // ── `--source-map`: the `vl-src` rows as a wasm source map, through binaryen ─────────

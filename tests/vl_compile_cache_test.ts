@@ -1017,6 +1017,8 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   modRootDir: "input",
   modRootKey: "input",
   modSrc: "input",
+  optArgLoad: "input",
+  optArgReset: "input",
   optInLoad: "input",
   optInReset: "input",
   optOut: "output",
@@ -1048,6 +1050,13 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   // `$VL_TEST_COMPILER_TRAP` is keyed like every other `VL_*` variable (`keyed_env`), and a
   // trapped compile stores nothing; the planted-trap control below pins both.
   setTestCompilerTrap: "input",
+  srcInLoad: "input",
+  srcInReset: "input",
+  srcLocateOut: "uncached",
+  srcMapJson: "output",
+  srcOut: "output",
+  srcRowsLoad: "input",
+  srcRowsMove: "input",
   // Read only after the compiler trapped, when nothing is stored.
   trapSiteBuild: "uncached",
   trapSite: "uncached",
