@@ -1,0 +1,144 @@
+// A single-file `vl check` lints the whole import graph with per-file attribution, a
+// directory run reports each file once, a repeated import specifier warns
+// `duplicate-import` while two sources of one name stay an error, and two rules on one
+// token keep rule order.
+
+import { expect, fail, it, toEqual } from "std:test"
+import { split } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, hasNumbered, scratchDir, vlIn, writeIn } from "./support/harness"
+
+const HELPER = "export function add(a: i32, b: i32): i32 { return a + b }\nexport type Pair = { l: i32, r: i32 }\nexport function scale(p: Pair): i32 {\n  let wasted = 3\n  const f = 10\n  return p.l * f + p.r\n}\n"
+const MAIN = "import { Pair, add, missingUse } from \"./helper\"\nexport function total(p: Pair): i32 { return add(p.l, p.r) }\n"
+const DUP_MAIN = "import { Pair, add } from \"./helper\"\nimport { add } from \"./helper\"\nexport function total(p: Pair): i32 { return add(p.l, p.r) }\n"
+const AMBIG_MAIN = "import { add } from \"./helper\"\nimport { add } from \"./other\"\nexport function total(): i32 { return add(1, 2) }\n"
+const TIE = "function f(n: i32) {\n  let k = 0\n  while n > 0 {\n    return 0\n    let u: string | i32[] = \"a\"\n    u = [1]\n    k = k + 1\n  }\n  return k\n}\nprint(f(1))\n"
+
+type Run = { code: i32, out: string }
+
+// `vl check <target> --concise --severity info` from `dir`, stdout and stderr together.
+function check(target: string, dir: string): Run {
+  const r = vlIn(
+    dir,
+    [
+      "check",
+      target,
+      "--concise",
+      "--severity",
+      "info",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function count(text: string, needle: string): i32 {
+  return split(text, needle).length - 1
+}
+
+function setup(name: string): string {
+  const d = scratchDir(name)
+  writeIn(d, "helper.vl", HELPER)
+  writeIn(d, "main.vl", MAIN)
+  return d
+}
+
+it(
+  "vl-check-module-lint: single-file check lints the whole graph with per-file attribution",
+  () => {
+    const r = check("main.vl", setup("cml-graph"))
+    if (
+      !hasNumbered(r.out, "main.vl: warning [1:", "] Unused import `missingUse`")
+    ) {
+      fail("missing unused-import in main.vl:\n" + r.out)
+    }
+    if (
+      !hasNumbered(r.out, "helper.vl: warning [4:", "] Unused variable `wasted`")
+    ) {
+      fail("missing dep-attributed unused variable:\n" + r.out)
+    }
+    if (
+      r.out.includes("Unused import `Pair`")
+      || r.out.includes("Unused import `add`")
+    ) {
+      fail("used import falsely flagged:\n" + r.out)
+    }
+    if r.code == 0 { fail("expected a gating exit code, got 0:\n" + r.out) }
+  },
+)
+
+it(
+  "vl-check-module-lint: a directory run reports each file once (no per-importer duplicates)",
+  () => {
+    const r = check(".", setup("cml-dir"))
+    expect(count(r.out, "Unused variable `wasted`")).toEqual(1)
+    if !r.out.includes("Unused import `missingUse`") {
+      fail("missing unused-import in the dir run:\n" + r.out)
+    }
+  },
+)
+
+it(
+  "vl-check-module-lint: a repeated specifier warns duplicate-import; two sources still ERROR",
+  () => {
+    const d = scratchDir("cml-dup")
+    writeIn(d, "helper.vl", HELPER)
+    writeIn(d, "main.vl", DUP_MAIN)
+    const r = check("main.vl", d)
+    if (
+      !hasNumbered(
+        r.out,
+        "main.vl: warning [2:",
+        "] Duplicate import `add` from \"./helper\" (remove one)",
+      )
+    ) {
+      fail("missing duplicate-import in main.vl:\n" + r.out)
+    }
+    expect(count(r.out, "Duplicate import `add`")).toEqual(1)
+    if r.out.includes("Unused import `add`") {
+      fail("a duplicated import must not ALSO read unused:\n" + r.out)
+    }
+    if !r.out.includes("Found 0 errors") {
+      fail("a repeated specifier must stay legal:\n" + r.out)
+    }
+    writeIn(d, "other.vl", HELPER)
+    writeIn(d, "main.vl", AMBIG_MAIN)
+    const r2 = check("main.vl", d)
+    if !hasNumbered(r2.out, "error [2:", "] Duplicate binding \"add\"") {
+      fail("missing the D1120 error:\n" + r2.out)
+    }
+    if r2.out.includes("Duplicate import `add`") {
+      fail(
+        "the lint keys on identical specifier TEXT — it must not fire here:\n"
+          + r2.out,
+      )
+    }
+  },
+)
+
+it(
+  "vl-check-module-lint: two rules on one token keep rule order (unreachable-code before union-let-no-melt)",
+  () => {
+    const d = scratchDir("cml-tie")
+    writeIn(d, "main.vl", TIE)
+    const out = check("main.vl", d).out
+    const unreach = out.indexOf("[5:29] Unreachable code")
+    const melt = out.indexOf("[5:29] `u` is a union-typed")
+    if unreach < 0 || melt < 0 {
+      fail(
+        "expected both rules to fire at 5:29 (unreachable=\{unreach}, union-let=\{melt}):\n"
+          + out,
+      )
+    }
+    if unreach > melt {
+      fail(
+        "same-position tie order changed: union-let-no-melt now precedes unreachable-code:\n"
+          + out,
+      )
+    }
+  },
+)
