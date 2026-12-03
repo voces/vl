@@ -22,7 +22,7 @@
 //
 //   * the MECHANISM — validator runs, the `invalid-module` diagnostic renders with
 //     the engine's own reason, the exit code goes non-zero — is exercised by the
-//     host's TEST-ONLY fault injection ($VL_FAULT_INJECT, scripts/vl-host/src/main.rs).
+//     host's TEST-ONLY fault injection ($VL_FAULT_INJECT, scripts/fault-inject.vl).
 //     It needs no compiler bug, so it is PERMANENT.
 //   * the end-to-end PAIRING — a real VL program `vl check` calls clean and
 //     `--codegen` catches — can only be tested with a live miscompile, because a
