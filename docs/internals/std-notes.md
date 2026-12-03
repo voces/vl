@@ -1317,3 +1317,20 @@ Slice S3 of `docs/internals/simd-design.md` — the `F32x4` surface over the `__
   `atomicTableBuild`); no compiler change. Pinned by `tests/cases/std/atomic-*.vl` and
   `tests/vl_shared_memory_bands_test.ts`; the multi-instance facts it relies on are measured in
   `docs/guide/workers.md`.
+
+## `std:date` (2026-12-03, #11298)
+
+* **Its own module, with no host import** (coordinator ruling): an embedder doing date
+  arithmetic supplies no clock; the current time comes from `std:time`.
+* **`utcMillis` is strict** (coordinator ruling): an out-of-range field is a `"range"` error,
+  never a rollover, so the inverse of `utcDate` is exact and a February 30th is refused.
+* **`DateError` follows `JsonError`/`Base64Error`**: `at` first, a literal-union `kind`, prose
+  `msg`; `at` is 0 when no text was parsed, as `JsonError`'s is on render.
+* **The arithmetic is Hinnant's `days_from_civil`/`civil_from_days`** over floor division, so
+  negative instants need no special case. Years are bounded at ±200 million in `utcMillis` and
+  `parseIsoUtc`, well inside i64 milliseconds; `utcDate` is total over every i64.
+* **The oracle is JavaScript's `Date`**: the same proleptic-Gregorian, leap-second-free model,
+  and `toISOString` writes the same `±YYYYYY` expanded years, so `tests/vl_std_date_test.ts`
+  compares text and fields over its whole ±8.64e15 ms range.
+* **A fraction past milliseconds is truncated**, not rounded: rounding could carry into the
+  seconds and across a day boundary, and truncation is what `Date.parse` does.
