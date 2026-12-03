@@ -1,0 +1,206 @@
+// `vl check <file>` reports an imported module's warnings by default, tallied and gated;
+// `--skip-imports` drops them (counting and gating nothing) and `--include-imports` undoes it;
+// `--exclude` drops a matching import's warnings by path or basename. An import's ERROR is
+// never withheld, and `--json` carries exactly what the report shows.
+
+import { expect, fail, it, toEqual } from "std:test"
+import { Json, parseJson } from "std:json"
+import { runProgram } from "std:process"
+import { endsWith, join } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, hasNumbered, scratchDir, vlIn, writeIn } from "./support/harness"
+
+const LIB_WARN = "export function twice(n: i32): i32 {\n  let leftover = 1\n  return n * 2\n}\n"
+const LIB_ERR = "export function thrice(n: i32): i32 {\n  const broken: i32 = \"not an i32\"\n  return n * 3\n}\n"
+const MAIN_WARN = "import { twice } from \"./warn\"\nfunction go() {\n  let mineToFix = 5\n  print(twice(21))\n}\ngo()\n"
+const MAIN_CLEAN = "import { twice } from \"./warn\"\nprint(twice(21))\n"
+const MAIN_ERR = "import { thrice } from \"./err\"\nprint(thrice(14))\n"
+
+type Run = { code: i32, out: string, err: string }
+
+function setup(name: string, main: string): string {
+  const d = scratchDir(name)
+  runProgram("mkdir", ["-p", d + "/lib"])
+  writeIn(d, "lib/warn.vl", LIB_WARN)
+  writeIn(d, "lib/err.vl", LIB_ERR)
+  writeIn(d, "lib/main.vl", main)
+  return d
+}
+
+function check(dir: string, extra: string[]): Run {
+  const args = [
+    "check",
+    "lib/main.vl",
+    "--concise",
+    "--severity",
+    "info",
+    "--compiler",
+    env("VL_COMPILER_WASM"),
+  ]
+  for a in extra { args.push(a) }
+  const r = vlIn(dir, args)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function noted(text: string): boolean {
+  return text.includes("not linted") || text.includes("hidden")
+}
+
+function jsonFiles(text: string): string[] {
+  const j = parseJson(text)
+  if !(j is Json[]) { fail("want a JSON array, got " + text) }
+  const out: string[] = []
+  for d in j {
+    if d is { [string]: Json } {
+      const f = d.get("file")
+      if f is string { out.push(f) }
+    }
+  }
+  return out
+}
+
+it(
+  "vl-check-import-diag: an import's warning is shown by default, tallied and gated",
+  () => {
+    const r = check(setup("cid-default", MAIN_WARN), [])
+    const all = r.out + r.err
+    if (
+      !hasNumbered(all, "warn.vl: warning [2:", "] Unused variable `leftover`")
+    ) {
+      fail("the import's own warning was not reported:\n" + all)
+    }
+    if (
+      !hasNumbered(all, "main.vl: warning [3:", "] Unused variable `mineToFix`")
+    ) {
+      fail("the named file's own warning was suppressed:\n" + all)
+    }
+    if !all.includes("Found 0 errors, 2 warnings.") {
+      fail("both warnings must reach the tally:\n" + all)
+    }
+    if noted(all) {
+      fail("nothing was skipped, so nothing may be announced:\n" + all)
+    }
+    if r.code == 0 {
+      fail("the shown warnings must gate at --severity info:\n" + all)
+    }
+  },
+)
+
+it(
+  "vl-check-import-diag: --skip-imports lints no import, counts nothing, gates nothing",
+  () => {
+    const r = check(setup("cid-skip", MAIN_CLEAN), ["--skip-imports"])
+    const all = r.out + r.err
+    if all.includes("leftover") || all.includes("warn.vl:") {
+      fail("--skip-imports still reported the import's warning:\n" + all)
+    }
+    if r.code != 0 {
+      fail("a skipped import's warning still gated (exit \{r.code}):\n" + all)
+    }
+    if !all.includes("no errors") { fail("expected a clean summary:\n" + all) }
+    if noted(all) {
+      fail("--skip-imports is explicit, so it is not announced:\n" + all)
+    }
+    const o = check(setup("cid-skip-own", MAIN_WARN), ["--skip-imports"])
+    const oAll = o.out + o.err
+    if (
+      !hasNumbered(oAll, "main.vl: warning [3:", "] Unused variable `mineToFix`")
+    ) {
+      fail("--skip-imports suppressed the named file's warning:\n" + oAll)
+    }
+    if !oAll.includes("Found 0 errors, 1 warning.") {
+      fail("only the named file's warning may reach the tally:\n" + oAll)
+    }
+  },
+)
+
+it(
+  "vl-check-import-diag: --include-imports undoes an earlier --skip-imports",
+  () => {
+    const d = setup("cid-include", MAIN_CLEAN)
+    const base = check(d, [])
+    const extras = [
+      ["--include-imports"],
+      ["--skip-imports", "--include-imports"],
+    ]
+    for extra in extras {
+      const r = check(d, extra)
+      if r.out != base.out || r.err != base.err || r.code != base.code {
+        fail(
+          join(extra, " ")
+            + " must report what the default reports:\nwant "
+            + base.out
+            + base.err
+            + "\ngot "
+            + r.out
+            + r.err,
+        )
+      }
+    }
+  },
+)
+
+it(
+  "vl-check-import-diag: --exclude drops a matching import's warning, by path or basename",
+  () => {
+    const d = setup("cid-exclude", MAIN_CLEAN)
+    for pat in ["lib/warn.vl", "warn.vl", "lib/*.vl"] {
+      const r = check(d, ["--exclude", pat])
+      const all = r.out + r.err
+      if all.includes("leftover") || noted(all) {
+        fail("--exclude \{pat} did not drop the import's warning:\n" + all)
+      }
+      if r.code != 0 {
+        fail("an excluded warning still gated (--exclude \{pat}):\n" + all)
+      }
+    }
+    const miss = check(d, ["--exclude", "other.vl"])
+    if !(miss.out + miss.err).includes("leftover") {
+      fail(
+        "a non-matching --exclude dropped the warning:\n" + miss.out + miss.err,
+      )
+    }
+  },
+)
+
+it(
+  "vl-check-import-diag: an import's ERROR is shown under --skip-imports and --exclude",
+  () => {
+    const d = setup("cid-error", MAIN_ERR)
+    const extras = [[], ["--skip-imports"], ["--exclude", "err.vl"]]
+    for extra in extras {
+      const r = check(d, extra)
+      const all = r.out + r.err
+      if !hasNumbered(all, "err.vl: error [2:", "]") {
+        fail(
+          "an import's error must never be withheld ("
+            + join(extra, " ")
+            + "):\n"
+            + all,
+        )
+      }
+      if r.code == 0 { fail("an import's error must gate:\n" + all) }
+    }
+  },
+)
+
+it(
+  "vl-check-import-diag: --json carries the import's finding, and --skip-imports drops it",
+  () => {
+    const d = setup("cid-json", MAIN_CLEAN)
+    const files = jsonFiles(check(d, ["--json"]).out)
+    expect(files.length).toEqual(1)
+    if !endsWith(files[0], "warn.vl") {
+      fail("--json must carry the import's diagnostic, got " + files[0])
+    }
+    const skip = check(d, ["--json", "--skip-imports"])
+    expect(jsonFiles(skip.out).length).toEqual(0)
+    if noted(skip.err) {
+      fail("--skip-imports --json must announce nothing; got:\n" + skip.err)
+    }
+  },
+)

@@ -1,0 +1,84 @@
+// Under the repo's own `compiler/`, string interpolation is refused (`compiler-no-interpolation`:
+// the seed must load import-free) and `prefer-interpolation` stays quiet, since its fix is
+// impossible there. Everywhere else, an unrelated project's own `compiler/` included, the
+// opposite holds.
+
+import { expect, fail, it, toBeTrue, toEqual } from "std:test"
+import { Json, parseJson } from "std:json"
+import { runProgram } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, scratchDir, vlIn, writeIn } from "./support/harness"
+
+const INTERP = "prefer-interpolation"
+const FORBIDDEN = "compiler-no-interpolation"
+const FIXTURE = "export function needsInterp(x: i32): string {\n  return \"n=\\{x}\"\n}\n\nexport function needsChain(): string {\n  return \"a\" + \"b\" + \"c\" + \"d\"\n}\n"
+
+type Hit = { line: i32, message: string }
+
+// `code`'s findings from `vl check <path> --severity info --json`, run from `cwd`.
+function findings(cwd: string, path: string, code: string): Hit[] {
+  const r = vlIn(
+    cwd,
+    [
+      "check",
+      path,
+      "--severity",
+      "info",
+      "--json",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  if r.code > 1 {
+    fail("vl check \{path} exited \{r.code}: " + decodeUtf8Lossy(r.stderr))
+  }
+  const j = parseJson(decodeUtf8Lossy(r.stdout))
+  if !(j is Json[]) {
+    fail("vl check --json: want an array, got " + decodeUtf8Lossy(r.stdout))
+  }
+  const out: Hit[] = []
+  for d in j {
+    if d is { [string]: Json } {
+      const c = d.get("code")
+      const line = d.get("line")
+      const msg = d.get("message")
+      if c is string && c == code && line is f64 && msg is string {
+        out.push({ line: line as! i32, message: msg })
+      }
+    }
+  }
+  return out
+}
+
+function lines(hits: Hit[]): i32[] {
+  const out: i32[] = []
+  for h in hits { out.push(h.line) }
+  return out
+}
+
+it(
+  "compiler-no-interpolation / prefer-interpolation: opposite findings under compiler/ and elsewhere",
+  () => {
+    const d = scratchDir("cni-scope")
+    runProgram("mkdir", ["-p", d + "/compiler", d + "/lib"])
+    writeIn(d, "compiler/dirty.vl", FIXTURE)
+    writeIn(d, "lib/dirty.vl", FIXTURE)
+    const forbiddenUnder = findings(d, "compiler/dirty.vl", FORBIDDEN)
+    expect(lines(forbiddenUnder)).toEqual([2])
+    expect(forbiddenUnder[0].message.includes("import-free")).toBeTrue()
+    expect(findings(d, "compiler/dirty.vl", INTERP).length).toEqual(0)
+    expect(lines(findings(d, "lib/dirty.vl", INTERP))).toEqual([6])
+    expect(findings(d, "lib/dirty.vl", FORBIDDEN).length).toEqual(0)
+  },
+)
+
+it(
+  "compiler-no-interpolation / prefer-interpolation: an unrelated project's own compiler/, by ABSOLUTE path, is never scoped",
+  () => {
+    const d = scratchDir("cni-abs")
+    runProgram("mkdir", ["-p", d + "/src/compiler"])
+    const abs = writeIn(d, "src/compiler/parse.vl", FIXTURE)
+    expect(findings("/", abs, FORBIDDEN).length).toEqual(0)
+    expect(lines(findings("/", abs, INTERP))).toEqual([6])
+  },
+)

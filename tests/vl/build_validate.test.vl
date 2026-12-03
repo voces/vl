@@ -1,0 +1,159 @@
+// `vl build` validates the module it writes: a module that cannot instantiate fails the
+// build at exit 70 (a vl bug) naming it invalid, yet the artifact is still written for
+// triage; `--no-validate` opts out; a valid program builds and runs; and `-o /dev/null`
+// validates the buffer in hand, reporting the same byte count as a real file.
+
+import { expect, fail, it, toBeTrue, toEqual } from "std:test"
+import { pathExists } from "std:fs"
+import { endsWith, split, startsWith, trim } from "std:str"
+import { ProcessOutput, runProgram } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, scratchDir, writeIn } from "./support/harness"
+
+const INVALID_SRC = "const n = 6\nfunction main() {\n  print(n * 7)\n}\nmain()\n"
+const VALID_SRC = "print(6 * 7)\n"
+const FAULT = "corrupt-validate-bytes"
+
+type Res = { code: i32, out: string, err: string }
+
+// `vl <args> --compiler <seed>` with `$VL_FAULT_INJECT` set to `fault` (empty for none).
+function vlf(args: string[], fault: string): Res {
+  const argv = ["VL_FAULT_INJECT=" + fault, env("VL_BIN")]
+  for a in args { argv.push(a) }
+  argv.push("--compiler")
+  argv.push(env("VL_COMPILER_WASM"))
+  const r = runProgram("env", argv)
+  if r is ProcessOutput {
+    return {
+      code: r.code,
+      out: decodeUtf8Lossy(r.stdout),
+      err: decodeUtf8Lossy(r.stderr),
+    }
+  }
+  fail("could not start env: " + r.msg)
+}
+
+function exists(path: string): boolean {
+  const e = pathExists(path)
+  return e is boolean && e
+}
+
+// The `<N>` of the stderr line `wrote <path> (<N> bytes)`, or "" when there is none.
+function wroteBytes(err: string, path: string): string {
+  for l in split(err, "\n") {
+    const head = "wrote " + path + " ("
+    if startsWith(l, head) && endsWith(l, " bytes)") {
+      return l.slice(head.length, l.length - 7)
+    }
+  }
+  return ""
+}
+
+it(
+  "vl-build-validate: a module that cannot instantiate fails the build (rc 1), artifact still written",
+  () => {
+    const d = scratchDir("bv-invalid")
+    const src = writeIn(d, "probe.vl", INVALID_SRC)
+    const out = d + "/probe.wasm"
+    if vlf(["run", src], FAULT).code == 0 {
+      fail(
+        "the injected fixture no longer emits an invalid module (vl run exited 0); do NOT delete this pin.",
+      )
+    }
+    const checked = vlf(["check", src], FAULT)
+    if checked.code != 0 {
+      fail(
+        "the fixture is now REJECTED BY THE CHECKER (vl check exited \{checked.code}); INVALID_SRC must type-check clean.\n"
+          + checked.err,
+      )
+    }
+    const built = vlf(["build", src, "-o", out], FAULT)
+    if built.code == 0 {
+      fail("vl build blessed a module vl run rejects: build rc 0")
+    }
+    expect(built.code).toEqual(70)
+    if !built.err.includes("failed to validate") {
+      fail("the failure must name the artifact as invalid, got:\n" + built.err)
+    }
+    if !built.err.includes("this is a bug in vl, not in your program") {
+      fail(
+        "the failure must say the program is not at fault, got:\n" + built.err,
+      )
+    }
+    expect(exists(out)).toBeTrue()
+  },
+)
+
+it(
+  "vl-build-validate: --no-validate opts back out (rc 0, module written)",
+  () => {
+    const d = scratchDir("bv-novalidate")
+    const src = writeIn(d, "probe.vl", INVALID_SRC)
+    const out = d + "/probe.wasm"
+    const r = vlf(["build", src, "-o", out, "--no-validate"], FAULT)
+    if r.code != 0 {
+      fail(
+        "--no-validate must restore the old path, got rc \{r.code}:\n" + r.err,
+      )
+    }
+    expect(exists(out)).toBeTrue()
+  },
+)
+
+it(
+  "vl-build-validate: a valid program still builds clean and the artifact runs (no over-rejection)",
+  () => {
+    const d = scratchDir("bv-valid")
+    const src = writeIn(d, "probe.vl", VALID_SRC)
+    const out = d + "/probe.wasm"
+    const built = vlf(["build", src, "-o", out], "")
+    if built.code != 0 {
+      fail(
+        "validation rejected a valid module (rc \{built.code}):\n" + built.err,
+      )
+    }
+    if wroteBytes(built.err, out) == "" {
+      fail("expected the \"wrote …\" report on stderr, got: " + built.err)
+    }
+    const ran = vlf(["run", out], "")
+    if ran.code != 0 || trim(ran.out) != "42" {
+      fail("the blessed artifact did not run: rc \{ran.code}, out " + ran.out)
+    }
+  },
+)
+
+it(
+  "vl-build-validate: -o /dev/null validates the buffer in hand, not a re-read of the path (D1678)",
+  () => {
+    const d = scratchDir("bv-devnull")
+    const src = writeIn(d, "probe.vl", VALID_SRC)
+    const out = d + "/probe.wasm"
+    const toFile = vlf(["build", src, "-o", out], "")
+    if toFile.code != 0 {
+      fail(
+        "control build to a real file failed (rc \{toFile.code}):\n" + toFile.err,
+      )
+    }
+    const fileBytes = wroteBytes(toFile.err, out)
+    if fileBytes == "" {
+      fail(
+        "expected a \"wrote ... (N bytes)\" line on stderr, got: " + toFile.err,
+      )
+    }
+    const toDevNull = vlf(["build", src, "-o", "/dev/null"], "")
+    if toDevNull.code != 0 {
+      fail(
+        "-o /dev/null must build a check-clean program clean, got rc \{toDevNull.code}:\n"
+          + toDevNull.err,
+      )
+    }
+    const devBytes = wroteBytes(toDevNull.err, "/dev/null")
+    if devBytes == "" {
+      fail(
+        "expected the \"wrote /dev/null (N bytes)\" report on stderr, got: "
+          + toDevNull.err,
+      )
+    }
+    expect(devBytes).toEqual(fileBytes)
+  },
+)
