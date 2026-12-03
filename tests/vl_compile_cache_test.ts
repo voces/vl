@@ -684,6 +684,28 @@ test("the host build id is the hash of every host source the binary was built fr
   expect(m[1], fnvHostId(parts), "the host id re-derived from the tree");
 });
 
+/** The entry count of a wasm module's import section (id 2), read from the bytes: 0 when the
+ * module has none. */
+const importCount = (b: Uint8Array): number => {
+  let at = 8;
+  const leb = () => {
+    let v = 0, shift = 0, byte;
+    do {
+      byte = b[at++];
+      v += (byte & 0x7f) * 2 ** shift;
+      shift += 7;
+    } while (byte & 0x80);
+    return v;
+  };
+  while (at < b.length) {
+    const id = b[at++];
+    const size = leb();
+    if (id === 2) return leb();
+    at += size;
+  }
+  return 0;
+};
+
 test("the harness's own variables are inert, and the host never reads one", async () => {
   // `scripts/vl-test.sh` mints a fresh `$VL_TEST_TMP` per run, so keying it would make two runs
   // share nothing. It is safe only while no host source reads it.
@@ -702,8 +724,7 @@ test("the harness's own variables are inert, and the host never reads one", asyn
   // Nor can the guest: the seed imports nothing, so it reaches the environment only through
   // the host's export calls and commands classified below, none of which forwards a variable;
   // and no compiler or std source names one.
-  const seed = new WebAssembly.Module(await Deno.readFile(COMPILER));
-  expect(WebAssembly.Module.imports(seed), [], "the seed's imports");
+  expect(importCount(await Deno.readFile(COMPILER)), 0, "the seed's imports");
   const cache = await Deno.readTextFile(`${ROOT}/scripts/vl-host/src/compile_cache.rs`);
   const list = cache.match(/const HARNESS: &\[&str\] = &\[([^\]]*)\]/)?.[1];
   const names = [...(list ?? "").matchAll(/"([A-Z_]+)"/g)].map((x) => x[1]);
