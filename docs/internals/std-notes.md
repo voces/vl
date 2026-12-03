@@ -251,7 +251,7 @@ Each now says so, in the shape the `concat`-vs-`+` bullet uses.
   `std:array`'s `sort` has the same shape for the same reason.
 - **`store8` must stay one instruction.** A read-modify-write over the containing word is
   unobservable from VL (no threads, no shared memory) but not from the host, and
-  `tests/vl_exported_memory_test.ts` reads the untouched neighbours through the exported
+  `tests/node/exported_memory.ts` reads the untouched neighbours through the exported
   memory. `store16` was two byte-wide read-modify-writes because a halfword at an address
   congruent to 3 mod 4 straddles two words; the instruction has no such difficulty.
 - **The views are `new` because VL is STRUCTURALLY typed** (`newtype-design.md`): spelled
@@ -1334,6 +1334,50 @@ Slice S3 of `docs/internals/simd-design.md` — the `F32x4` surface over the `__
   parameter is not `self`, so the swapped reading cannot be spelled as UFCS.
 * **`constantTimeEquals`**: no data-dependent branch in the loop (checked in the disassembly);
   a length mismatch answers early, as Go's `subtle.ConstantTimeCompare` does.
+
+## `std:random` (2026-12-03, #11299)
+
+* **Admission**: owner issue #11299, under `std-design.md` D2's language-story clause.
+* **`Rng` is SplitMix64** (Steele, Lea and Flood 2014; Vigna's reference constants): one `i64`
+  of state so the seed IS the state, every seed valid, period 2^64, passes BigCrush. Its stream
+  is pinned in `tests/vl_std_random_test.ts` against the published seed-1234567 outputs; a
+  change to it, or to how `nextBelow`/`nextF64` consume it, is a breaking change.
+* **`nextBelow`** is Lemire's multiply-and-reject over the high 32 bits of a draw, so it is
+  unbiased and usually takes one draw. **`nextF64`** takes the top 53 bits times 2^-53.
+* **`randomBytes` reaches the host through the `extern` registry**, not a floor slot: a
+  module-private `extern function entropyU64(): i64`, which every host provides (`main.rs`
+  `EXTERN_FNS` via `getrandom`; `engine_shim.mjs` and `compiler/vlHostImports.ts` via
+  `crypto.getRandomValues`). A scalar crosses every host, the playground included, with no
+  compiler change. Price: the import is declared whenever `std:random` is imported, so an
+  embedder running a `vl build` output that only uses `Rng` must still provide `extern.entropyU64`.
+* **Failure policy**: an OS source that cannot answer is a host trap, not an `IoError`, so
+  `randomBytes` stays a total `u8[]`; on the platforms `vl` runs on the call does not fail.
+* **`extern.entropyU64` is now a reserved embedder name with a fixed `(): i64` signature**:
+  a user `extern function entropyU64(): i32` beside an import of `std:random` is refused as
+  a signature disagreement, while a matching `(): i64` declaration shares the import. The
+  alternative was splitting `randomBytes` into its own module so a pure-`Rng` embedder needs no
+  host import; it was weighed and not taken, because every `vl` host and the guide's JS snippet
+  provide it in one line.
+* **`nextBelow` is unsuffixed** among `nextI64`/`nextF64` because its i32 is the index width;
+  an i64 bound would be `nextBelowI64`, never a second bare name.
+
+## `std:time` (2026-12-03, #11298)
+
+* **The clocks are `export extern`s in the registry, not floor slots** (coordinator ruling (A)):
+  a scalar crosses every host, the playground included, with no compiler change.
+  `nowMillis` keeps the registry's own name, which reconciles it with `docs/guide/extern.md`:
+  `import { nowMillis } from "std:time"` and a hand-written `extern function nowMillis(): i64`
+  are one import (`tests/vl_std_time_test.ts` pins it).
+* **The calendar is a separate, pure `std:date`** (coordinator ruling): importing it needs no
+  host clock, so a custom embedder doing date arithmetic supplies nothing.
+* **`monotonicNanos`'s start** is the host's: the first call in the native host (`OnceLock`
+  `Instant`), the time origin of `performance.now()` in the JS hosts. Only differences are
+  specified, so the two need not agree.
+* **Before 1970** the native host clamps `nowMillis` to 0 while the JS hosts' `Date.now()`
+  answers a negative number; reachable only by setting the system clock back, so the API text
+  does not mention it.
+* `scripts/gen-std.vl` now collects `export extern function` too, so a missing `nowMillis`
+  import gets the same "exported by `std:time`" hint as every other std value.
 
 ## `std:date` (2026-12-03, #11298)
 

@@ -265,13 +265,14 @@ Each consumer keeps its own list. Re-run an ask before scheduling it.
 ### Track J — Retire Deno
 
 This track is secondary to the architecture refactor. Shrink the TS over time.
-- **J1.** Twelve test files execute emitted wasm under V8 via `support/runWasm.ts`. Move them to the
+- **J1.** The corpus oracle runs its modules natively (`tests/support/nativeRun.ts`). The
+  standalone suites that import `support/runWasm.ts` still execute under V8. Move them to the
   native runner. This is the harness only: the product gains optional JS-engine executors
   (owner ruling 2026-11-29, `docs/internals/js-engine-executor-design.md`).
 - **J2.** The behavioural corpus is still driven from Deno. The surviving JS-side tests run under
   `node --test` (coordinator ruling, 2026-12-03, `docs/internals/deno-deprecation.md`).
-- **J3.** Six `scripts/*.ts` remain. Port each to VL or delete it:
-  - gen-std;
+- **J3.** `gen-std` is ported to VL (`scripts/gen-std.vl`). The other `scripts/*.ts` remain (the
+  full list is in `docs/internals/deno-deprecation.md` J3). Port each to VL or delete it, e.g.:
   - shared-instance-probe;
   - probe-rollback-census;
   - perf/lsp-keystroke;

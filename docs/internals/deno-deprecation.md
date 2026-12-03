@@ -33,7 +33,7 @@ Deno fills **six distinct roles**. Each is removed by a different front:
 | # | Role | What depends on it | Removed by |
 |---|------|--------------------|------------|
 | J0 | **TS-oracle brain** | ~~the `compiler/*.ts` graph, corpus adjudication~~ → DONE: TS front end DELETED; `deno check`/`deno lint` now cover only the surviving type leaves + JS tooling | — (the TWO COMPILERS are now one) |
-| J1 | **V8 wasm executor** | `runWasm` in **four** tests (the deno-side golden + emit suites are gone) | Folding RUN/CHECK onto the native (wasmtime) tier — F-tiers |
+| J1 | **V8 wasm executor** | `runWasm` in the standalone suites; the corpus oracle runs natively (below) | Folding RUN/CHECK onto the native (wasmtime) tier — F-tiers |
 | J2 | **Test harness** | all 51 `tests/*.ts` (`Deno.test`) | `vl test` for behavioral `.vl`; `node --test` for TS-infra tests |
 | J3 | **Build/dev scripts** | `deno run scripts/*.ts` | port load-bearing scripts to `.vl`/Node; retire/move dev-only ones |
 | J4 | **Bundling** | ~~`lsp` esbuild build, `playground/build.ts`~~ → DONE: esbuild on Node via `npm run` | — |
@@ -73,10 +73,33 @@ already removes it; spend effort only on the genuinely Deno-specific residue (J1
   `cases_wasm_test.ts`, `vl_exported_memory_test.ts`, `vl_global_promotion_test.ts`,
   `vl_reexport_abi_test.ts`. Move those onto the native runner. `cases_wasm_test.ts` is the **sole
   behavioral corpus oracle** and its `EXPECTED_DIVERGENCES` list is load-bearing, so it is a
-  re-host, not a delete. Fold the deno-side CHECK verdicts the same way when the native checker
-  gates message/span parity. After this the project's tests never execute wasm on
-  Deno; it only *orchestrates* `Deno.test`, which J2 removes. A user's `vl run --engine=deno` is
-  the product's, not the harness's, and stays (owner ruling 2026-11-29, see Scope).
+  re-host, not a delete.
+- **Scope (coordinator ruling, 2026-12-03):** all fourteen `runWasm` importers, in two PRs. PR 1 is
+  the oracle and the three files named above; PR 2 is the other ten, and deletes `runWasm.ts`
+  with the last. A third PR folds the seed-on-V8 CHECK side onto native `vl check` if PR 1's
+  measurement shows they agree; otherwise the coordinator rules on the differences first.
+- **PR 1, done (2026-12-03).** The oracle (`cases_wasm_{0..3}_test.ts` over
+  `tests/support/casesWasmOracle.ts`) runs each `@run`/`@trap`/`@no-instantiate` module on
+  `vl run <module>.wasm` through `tests/support/nativeRun.ts`, whose closed table maps wasmtime's
+  trap messages to the reasons the `@trap` texts name. Measured at the switch: 10,182 tests, 10,164
+  pass and 18 skip on both sides, with an empty per-case verdict diff. The seed still COMPILES
+  each case in-process under Deno.
+  - One `vl run` per case, not `vl run --batch` (coordinator ruling, 2026-12-03): the oracle
+    compiles a case and reads its lint, hint and claim streams inside that case's own test, so a
+    batch needs either a second compile of every case or one deferred test for all of them. The
+    per-case spawn cost about 21 CPU-s over 8,695 runs.
+  - `vl_global_promotion_test.ts` runs natively. `vl_reexport_abi_test.ts` reads the export and
+    name sections (`tests/support/wasmSections.ts`) instead of calling the export.
+  - `vl_exported_memory_test.ts` pins a JS embedder's contract (a typed-array view over
+    `exports.memory`, detachment on grow), which wasmtime cannot express. It moved to
+    `tests/node/exported_memory.ts`, the first `node --test` file (coordinator ruling,
+    2026-12-03), run by `npm run test:node` in `ci-release-shape` and in `scripts/gate.sh`.
+- **Open:** 13 corpus cases `@skip` the fs/args floor because V8 cannot build a WasmGC value. Under
+  the native executor 11 of them pass, and 2 first need `@hint` directives for lint findings they
+  were never graded on.
+- After J1 the project's tests never execute wasm on Deno; Deno only *orchestrates* `Deno.test`,
+  which J2 removes. A user's `vl run --engine=deno` is the product's, not the harness's, and stays
+  (owner ruling 2026-11-29, see Scope).
 
 ### J2 — the test harness (the hard core)
 All 51 `tests/*.ts` are `Deno.test` (`cases_test.ts` is gone — it was a TS-parity suite, deleted
@@ -95,11 +118,22 @@ with the TS host). Split by subject:
   rule (a failure is a thrown `Error` with want/got, which `node --test` reports as-is). Ruled by the
   coordinator, not the owner; the owner may overrule it.
 
-### J3 — build/dev scripts — nearly done
-`deno run scripts/*.ts` is down to ONE file:
-- **`gen-std.ts`** (embeds the `.vl` std into `std/embedded.ts`) — load-bearing; port to `.vl`
-  (dogfood) once VL has file I/O, or move to Node. Audit for `Deno.*` globals (file IO, `Deno.args`)
-  when ported.
+### J3 — build/dev scripts
+- **`gen-std` — DONE (2026-12-03):** `scripts/gen-std.vl` replaces `scripts/gen-std.ts` (ported
+  to `.vl` on `std:fs`, per the coordinator's brief). It writes the same three files; at the switch
+  their bodies were byte-identical to the TS generator's, only the header lines naming the
+  generator changed, and both computed std hash `efd45d40389c8973` over the same 20 modules.
+  `tests/vl_std_embedded_test.ts` runs `vl run scripts/gen-std.vl -- --check` and the hash checks
+  through `-- --hash <dir>`, so the freshness gate now needs the native `vl` and the seed and runs
+  in `ci-native`, not the seedless `ci` job.
+- **Not "one file":** 27 `scripts/**/*.ts` remain outside `scripts/vl-host`. Run by a gate or a
+  test: `oracle/oracle.ts` (with `gen_fnval.ts`, `gen_inst.ts`, `cases.ts`, `interp.ts`,
+  `join-grid.ts`, `ruling-grid.ts`, `lists.ts`), `alloc-census.ts`, `kill-matrix/report.ts`,
+  `pin-guard-census.ts`, `probe-rollback-census.ts`, `shared-instance-diff.ts`; the fuzz sweep
+  runs `oracle/gen.ts`, `gen_data.ts`, `gen_hof.ts`. The rest (`arm-set-census.ts`,
+  `fn-coverage.ts`, `inst-attrib.ts`, `render-parse-origins.ts`, `shared-instance-probe.ts`,
+  `oracle/fnval_report.ts`, `radix-float-grid.ts`, `syntax.ts`, `t25.ts`, `perf/*.ts`,
+  `std-math/run-v8.ts`) are referenced by no gate or test.
 - RETIRED already: `build-binary.ts`→native `build-binary.sh`; `smoke-binary.ts`, `perf*.ts`,
   `checker-parity-sweep.ts` deleted with the TS compiler; `native-golden-check.ts` retired as a
   byte-tripwire redundant with the native fixpoint + the functional corpus (→ `CHANGELOG.md`).
@@ -113,6 +147,10 @@ with the TS host). Split by subject:
   playground outputs were byte-identical to the Deno build, and `playground:verify` passed the same
   checks. `ci.yml`'s LSP step and `pages.yml` run the npm scripts; `pages.yml` no longer installs
   Deno.
+- esbuild moved to 0.25.12 for the advisory against its dev server through 0.24.2 (which no
+  script here calls). The LSP bundle's only change was parentheses around function expressions;
+  the playground's, chunk names and one copy instead of 86 of Monaco's licence banner.
+  `playground:verify` passed the same checks on both versions.
 
 ### J5 — distribution — DONE
 - The `deno compile` binary (V8 + the TS compiler + binaryen.js) is RETIRED. Distribution is now the
