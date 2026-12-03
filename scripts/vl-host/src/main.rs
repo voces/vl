@@ -6676,6 +6676,9 @@ fn floor_env_get(
     Ok(())
 }
 
+/// The extern functions every `vl` host provides, in the order a refusal lists them.
+pub(crate) const EXTERN_FNS: &[&str] = &["nowMillis", "entropyU64"];
+
 /// Milliseconds since the Unix epoch, the value `nowMillis()` answers. A clock before the
 /// epoch is 0 rather than negative, and a clock past `i64::MAX` ms saturates: neither is
 /// reachable on a sane host, and both keep the import total.
@@ -6774,9 +6777,22 @@ fn register_extern_imports(
                     Ok(())
                 })?;
             }
+            // `std:random`'s entropy source: 64 bits from the operating system.
+            "entropyU64" => {
+                expect_extern_sig(&name, &ft, &[], &["i64"])?;
+                linker.func_new("extern", "entropyU64", ft, move |_c, _a, results| {
+                    let mut b = [0u8; 8];
+                    if let Err(e) = getrandom::fill(&mut b) {
+                        bail!("entropyU64: the operating system has no entropy to give: {e}");
+                    }
+                    results[0] = Val::I64(i64::from_le_bytes(b));
+                    Ok(())
+                })?;
+            }
             _ => bail!(
                 "extern function `{name}` is declared but this host does not provide it \
-                 (`vl` implements: nowMillis)"
+                 (`vl` implements: {})",
+                EXTERN_FNS.join(", ")
             ),
         }
     }
