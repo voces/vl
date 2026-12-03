@@ -33,7 +33,7 @@ Deno fills **six distinct roles**. Each is removed by a different front:
 | # | Role | What depends on it | Removed by |
 |---|------|--------------------|------------|
 | J0 | **TS-oracle brain** | ~~the `compiler/*.ts` graph, corpus adjudication~~ → DONE: TS front end DELETED; `deno check`/`deno lint` now cover only the surviving type leaves + JS tooling | — (the TWO COMPILERS are now one) |
-| J1 | **V8 wasm executor** | `runWasm` in **four** tests (the deno-side golden + emit suites are gone) | Folding RUN/CHECK onto the native (wasmtime) tier — F-tiers |
+| J1 | **V8 wasm executor** | `runWasm` in the standalone suites; the corpus oracle runs natively (below) | Folding RUN/CHECK onto the native (wasmtime) tier — F-tiers |
 | J2 | **Test harness** | all 51 `tests/*.ts` (`Deno.test`) | `vl test` for behavioral `.vl`; `node --test` for TS-infra tests |
 | J3 | **Build/dev scripts** | `deno run scripts/*.ts` | port load-bearing scripts to `.vl`/Node; retire/move dev-only ones |
 | J4 | **Bundling** | ~~`lsp` esbuild build, `playground/build.ts`~~ → DONE: esbuild on Node via `npm run` | — |
@@ -73,10 +73,33 @@ already removes it; spend effort only on the genuinely Deno-specific residue (J1
   `cases_wasm_test.ts`, `vl_exported_memory_test.ts`, `vl_global_promotion_test.ts`,
   `vl_reexport_abi_test.ts`. Move those onto the native runner. `cases_wasm_test.ts` is the **sole
   behavioral corpus oracle** and its `EXPECTED_DIVERGENCES` list is load-bearing, so it is a
-  re-host, not a delete. Fold the deno-side CHECK verdicts the same way when the native checker
-  gates message/span parity. After this the project's tests never execute wasm on
-  Deno; it only *orchestrates* `Deno.test`, which J2 removes. A user's `vl run --engine=deno` is
-  the product's, not the harness's, and stays (owner ruling 2026-11-29, see Scope).
+  re-host, not a delete.
+- **Scope (coordinator ruling, 2026-12-03):** all fourteen `runWasm` importers, in two PRs. PR 1 is
+  the oracle and the three files named above; PR 2 is the other ten, and deletes `runWasm.ts`
+  with the last. A third PR folds the seed-on-V8 CHECK side onto native `vl check` if PR 1's
+  measurement shows they agree; otherwise the coordinator rules on the differences first.
+- **PR 1, done (2026-12-03).** The oracle (`cases_wasm_{0..3}_test.ts` over
+  `tests/support/casesWasmOracle.ts`) runs each `@run`/`@trap`/`@no-instantiate` module on
+  `vl run <module>.wasm` through `tests/support/nativeRun.ts`, whose closed table maps wasmtime's
+  trap messages to the reasons the `@trap` texts name. Measured at the switch: 10,182 tests, 10,164
+  pass and 18 skip on both sides, with an empty per-case verdict diff. The seed still COMPILES
+  each case in-process under Deno.
+  - One `vl run` per case, not `vl run --batch` (coordinator ruling, 2026-12-03): the oracle
+    compiles a case and reads its lint, hint and claim streams inside that case's own test, so a
+    batch needs either a second compile of every case or one deferred test for all of them. The
+    per-case spawn cost about 21 CPU-s over 8,695 runs.
+  - `vl_global_promotion_test.ts` runs natively. `vl_reexport_abi_test.ts` reads the export and
+    name sections (`tests/support/wasmSections.ts`) instead of calling the export.
+  - `vl_exported_memory_test.ts` pins a JS embedder's contract (a typed-array view over
+    `exports.memory`, detachment on grow), which wasmtime cannot express. It moved to
+    `tests/node/exported_memory.ts`, the first `node --test` file (coordinator ruling,
+    2026-12-03), run by `npm run test:node` in `ci-release-shape` and in `scripts/gate.sh`.
+- **Open:** 13 corpus cases `@skip` the fs/args floor because V8 cannot build a WasmGC value. Under
+  the native executor 11 of them pass, and 2 first need `@hint` directives for lint findings they
+  were never graded on.
+- After J1 the project's tests never execute wasm on Deno; Deno only *orchestrates* `Deno.test`,
+  which J2 removes. A user's `vl run --engine=deno` is the product's, not the harness's, and stays
+  (owner ruling 2026-11-29, see Scope).
 
 ### J2 — the test harness (the hard core)
 All 51 `tests/*.ts` are `Deno.test` (`cases_test.ts` is gone — it was a TS-parity suite, deleted
