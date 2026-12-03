@@ -182,7 +182,7 @@ A pull request's sweep also grades capability-matrix templates (`matrix` jobs,
   changed-path regex, a regex over the added and removed lines of its `compiler/*.vl` changes, and
   a template stem glob; either trigger adds the templates. The first rule maps the function-storage
   modules, and any compiler change naming `fnrep`, `FNREP` or `fnTag`, to `fn-value-*`.
-  `tests/ci_sweep_matrix_select_test.ts` holds that rule: a diff flipping `FNREP_FLIP` must select
+  `tests/node/meta/ci_sweep_matrix_select.ts` holds that rule: a diff flipping `FNREP_FLIP` must select
   the two templates #11583 broke.
 
 Why (coordinator ruling, 2026-12-03): #11583 flipped `FNREP_FLIP` and edited no template, so its

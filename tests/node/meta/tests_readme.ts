@@ -3,7 +3,9 @@
 // table column, and every such pattern must match a file. No assertion library, per
 // CLAUDE.md: a failure is a `throw new Error` with want/got.
 
-const readme = Deno.readTextFileSync(new URL("./README.md", import.meta.url));
+import { readFileSync, readdirSync } from "node:fs";
+import { test } from "node:test";
+const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
 
 const patterns = new Set<string>();
 for (const line of readme.split("\n")) {
@@ -16,11 +18,11 @@ const toRegExp = (glob: string): RegExp =>
   new RegExp("^" + glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*") + "$");
 
 const files: string[] = [];
-for (const e of Deno.readDirSync(new URL(".", import.meta.url))) {
-  if (e.isFile && e.name.endsWith("_test.ts")) files.push(e.name);
+for (const e of readdirSync(new URL("../../", import.meta.url), { withFileTypes: true })) {
+  if (e.isFile() && e.name.endsWith("_test.ts")) files.push(e.name);
 }
 
-Deno.test("every tests/*_test.ts matches a family row in tests/README.md", () => {
+test("every tests/*_test.ts matches a family row in tests/README.md", () => {
   if (patterns.size === 0) throw new Error("tests/README.md has no family rows");
   const res = [...patterns].map(toRegExp);
   const orphans = files.filter((f) => !res.some((r) => r.test(f))).sort();
@@ -31,7 +33,7 @@ Deno.test("every tests/*_test.ts matches a family row in tests/README.md", () =>
   }
 });
 
-Deno.test("every family pattern in tests/README.md matches a file", () => {
+test("every family pattern in tests/README.md matches a file", () => {
   const dead = [...patterns].filter((p) => {
     const r = toRegExp(p);
     return !files.some((f) => r.test(f));

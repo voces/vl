@@ -3,8 +3,10 @@
 // empties has to travel: one left behind is re-derived at the lowering, and a planner that opens
 // slots then opens them twice. No assertion library, per CLAUDE.md.
 
-const ROOT = new URL("../", import.meta.url);
-const src = Deno.readTextFileSync(new URL("compiler/emit_bytes.vl", ROOT));
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+const ROOT = new URL("../../../", import.meta.url);
+const src = readFileSync(new URL("compiler/emit_bytes.vl", ROOT), "utf8");
 
 // The body of `export function <name>(` up to its closing `}` at column 0.
 const body = (name: string): string => {
@@ -24,7 +26,7 @@ const assigned = (text: string): string[] =>
     .map((m) => m[1])
     .filter((n) => !["listIdxScratchBase"].includes(n));
 
-Deno.test("lazy rows: every table the lazy-frame reset empties travels with a kept unit", () => {
+test("lazy rows: every table the lazy-frame reset empties travels with a kept unit", () => {
   const reset = assigned(body("fbResetLazyFrame"));
   const put = new Set(assigned(body("fbLazyRowsPut")));
   if (reset.length < 40) {
@@ -42,7 +44,7 @@ Deno.test("lazy rows: every table the lazy-frame reset empties travels with a ke
   }
 });
 
-Deno.test("lazy rows: the scan sees a table left behind (fault control)", () => {
+test("lazy rows: the scan sees a table left behind (fault control)", () => {
   const reset = assigned(
     "export function r() {\n  liKinds = []\n  fitGrowFn = -1\n",
   );

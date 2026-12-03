@@ -4,10 +4,15 @@
 // not, and `matrix-full` grades every shard. Each runs the real script in a scratch repository
 // holding the two commits. No assertion library, per CLAUDE.md.
 
-const SCRIPT = new URL("../scripts/matrix-select.sh", import.meta.url).pathname;
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { command } from "../support/tree.ts";
+const SCRIPT = new URL("../../../scripts/matrix-select.sh", import.meta.url).pathname;
 
 const git = (dir: string, ...args: string[]) => {
-  const r = new Deno.Command("git", {
+  const r = command("git", {
     args: [
       "-c",
       "user.name=t",
@@ -18,9 +23,7 @@ const git = (dir: string, ...args: string[]) => {
       ...args,
     ],
     cwd: dir,
-    stdout: "piped",
-    stderr: "piped",
-  }).outputSync();
+  });
   if (!r.success) {
     throw new Error(
       `git ${args.join(" ")}: ${new TextDecoder().decode(r.stderr)}`,
@@ -31,24 +34,22 @@ const git = (dir: string, ...args: string[]) => {
 
 // The selection for a repository whose one compiler file `path` goes from `before` to `after`.
 const select = (path: string, before: string, after: string, full = false) => {
-  const dir = Deno.makeTempDirSync({ prefix: "matrix-select-" });
+  const dir = mkdtempSync(join(tmpdir(), "matrix-select-"));
   try {
     git(dir, "init", "-q");
-    Deno.mkdirSync(`${dir}/compiler`);
-    Deno.writeTextFileSync(`${dir}/${path}`, before);
+    mkdirSync(`${dir}/compiler`);
+    writeFileSync(`${dir}/${path}`, before);
     git(dir, "add", "-A");
     git(dir, "commit", "-q", "-m", "base");
     const base = git(dir, "rev-parse", "HEAD");
-    Deno.writeTextFileSync(`${dir}/${path}`, after);
+    writeFileSync(`${dir}/${path}`, after);
     git(dir, "commit", "-q", "-am", "head");
     const head = git(dir, "rev-parse", "HEAD");
-    const r = new Deno.Command("bash", {
+    const r = command("bash", {
       args: [SCRIPT, "pr", base, head],
       cwd: dir,
       env: { MATRIX_DAY: "337", MATRIX_FULL: full ? "1" : "0" },
-      stdout: "piped",
-      stderr: "piped",
-    }).outputSync();
+    });
     if (!r.success) {
       throw new Error(
         `matrix-select.sh: ${new TextDecoder().decode(r.stderr)}`,
@@ -61,7 +62,7 @@ const select = (path: string, before: string, after: string, full = false) => {
     );
     return { shards, also };
   } finally {
-    Deno.removeSync(dir, { recursive: true });
+    rmSync(dir, { recursive: true, force: true });
   }
 };
 
@@ -70,7 +71,7 @@ const BROKE = [
   "fn-value-null-result-into-generic-nullable",
 ];
 
-Deno.test("matrix selection: a diff flipping FNREP_FLIP grades the fn-value templates", () => {
+test("matrix selection: a diff flipping FNREP_FLIP grades the fn-value templates", () => {
   const got = select(
     "compiler/emit_state.vl",
     "export const FNREP_FLIP = false\n",
@@ -89,7 +90,7 @@ Deno.test("matrix selection: a diff flipping FNREP_FLIP grades the fn-value temp
   }
 });
 
-Deno.test("matrix selection: a function-storage module's change grades the fn-value templates", () => {
+test("matrix selection: a function-storage module's change grades the fn-value templates", () => {
   const got = select("compiler/emit_mono.vl", "const a = 1\n", "const a = 2\n");
   if (!BROKE.every((t) => got.also.includes(t))) {
     throw new Error(
@@ -98,7 +99,7 @@ Deno.test("matrix selection: a function-storage module's change grades the fn-va
   }
 });
 
-Deno.test("matrix selection: an unrelated compiler change grades its rotating shard alone", () => {
+test("matrix selection: an unrelated compiler change grades its rotating shard alone", () => {
   const got = select("compiler/lex.vl", "const a = 1\n", "const a = 2\n");
   if (got.shards !== "[2]" || got.also.length !== 0) {
     throw new Error(
@@ -109,7 +110,7 @@ Deno.test("matrix selection: an unrelated compiler change grades its rotating sh
   }
 });
 
-Deno.test("matrix selection: matrix-full grades every shard", () => {
+test("matrix selection: matrix-full grades every shard", () => {
   const got = select("compiler/lex.vl", "const a = 1\n", "const a = 2\n", true);
   if (got.shards !== "[1,2,3,4,5,6,7,8]") {
     throw new Error(`want: shards [1,2,3,4,5,6,7,8]; got: ${got.shards}`);

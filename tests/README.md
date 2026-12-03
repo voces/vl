@@ -11,7 +11,7 @@ an assertion library**; they all `throw new Error` with want/got in the message.
 Run one file: `deno test -A --no-check tests/<file>`. A file that drives the native binary
 needs `SELFHOST_NATIVE_ALIGN=1` (its negative gates are skipped without it) and a seed:
 `scripts/refresh-compiler.sh`. The whole ladder is `scripts/gate.sh`.
-`tests/README.md` is held to the tree by `tests/tests_readme_test.ts`.
+`tests/README.md` is held to the tree by `tests/node/meta/tests_readme.ts`.
 
 ## Families
 
@@ -24,17 +24,15 @@ of each row, backticked, `*` = any run of characters).
 | `selfhost_native_release_*_test.ts`, `selfhost_native_opt_test.ts` | The `-O3` / wasm-opt / wasm-dis output shape (a subset of the row above) | `ci-native` | `ci-release-shape` (listed in its SUITES block) |
 | `vl_*_test.ts` | The `vl` CLI, compiler, linter, formatter, std and the repo's own ratchets; most spawn the binary | `ci-native` | `ci-native` shards |
 | `cases_wasm_*_test.ts` | The corpus oracle: `tests/cases/` through the seed driven as a wasm module (shard files over `tests/support/casesWasmOracle.ts`) | `deno task test` | `checks`, "Corpus oracle on the wasm compiler" |
-| `ci_*_test.ts` | The CI wiring itself: shard partition, seed-backed coverage of ci.yml's lists, the docs-only doc-reader list, which jobs a queue-gated push may skip, which matrix templates a PR's sweep grades | `deno task test` | `ci` |
 | `kill_matrix_report_test.ts` | `scripts/kill-matrix/report.ts` over a hand-made run: a failure registered through a `tests/support/` helper is credited to its test file, and non-mutant directories are not listed | `deno task test` | `ci` |
 | `fetch_seed_test.ts` | `scripts/fetch-seed.sh` installs a seed only when its checksum (and `seed-v0`'s committed hash) matches; offline, against a `file://` release | `deno task test` | `ci` |
-| `roadmap_*_test.ts` | `ROADMAP.md` and `docs/roadmap/` stay an index of open work: no closed `D<id>`, no done marker, no effort estimate, no broken link. Reads files only | `deno task test` | `ci`, and its docs-only step |
-| `cli_*_test.ts`, `budget_*_test.ts`, `keyword_*_test.ts`, `module_*_test.ts`, `tests_*_test.ts` | Single-file cross-checks of one table or one vocabulary against its twin (CLI vs host, budget targets, keywords, module gate, this index) | `deno task test` | `ci` |
+| `cli_*_test.ts`, `module_*_test.ts` | Single-file cross-checks of one table against its twin (CLI vs host, module gate) | `deno task test` | `ci` |
 | `node/oracle_*.ts` | The independent oracle (`scripts/oracle/`, which runs under Node): every `docs/spec/` example that says what it prints, run in the definitional interpreter and compared, plus its verdict table. Reads files only | `node tests` | `ci-release-shape`, and `ci`'s docs-only step (`oracle_smoke`) |
-| `ir_*_test.ts` | The IR kind lists (`Rhs`/`IrNode` unions, long IR match arms, the `lint.vl` sets mirrored from `ir.vl`) stay one member per line, so PRs adding nodes merge; the I8 holdout list only shrinks. Reads files only | `deno task test` | `ci` |
+| `node/meta/*.ts` | The repo's own wiring and indexes, seedless, under `node --test` (`npm run test:meta`): CI wiring (`ci_*`: shard partition, seed-backed coverage of ci.yml's lists, the docs-only doc-reader list, which jobs a queue-gated push may skip, which matrix templates a PR's sweep grades), `ROADMAP.md` and `docs/roadmap/` stay an index of open work (`roadmap_honest`), budget targets and the fuel grade (`budget_*`), the IR kind lists and the I8 holdouts (`ir_*`), the keyword vocabulary, and this index (`tests_readme`) | `node meta tests` | `ci`, and its docs-only step (`roadmap_honest`, `tests_readme`) |
 
 `deno task test` (`deno.json`) runs every file in `tests/` that the other rows do not claim.
 `scripts/ci-shard.sh native|release <k> <n>` is the partition of the `ci-native` and
-`ci-release-shape` files into shards; `tests/ci_shard_test.ts` holds it to a partition.
+`ci-release-shape` files into shards; `tests/node/meta/ci_shard.ts` holds it to a partition.
 The scaling-shape file is its own row (`scaling shape`) and, with the cost ratchets, runs
 only off pull requests in `ci-cost`.
 

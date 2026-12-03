@@ -443,7 +443,7 @@ Three local-only rows stay local:
   facts (D2335, D2336) and CPU rows that read "not graded" on CI runners. No mutant has been aimed
   at those facts.
 * **The seed-dependent part of `deno task test`.** It is already covered:
-  `tests/ci_seed_coverage_test.ts` fails any seed-backed test that CI runs nowhere.
+  `tests/node/meta/ci_seed_coverage.ts` fails any seed-backed test that CI runs nowhere.
 
 A new check is held to §1 from the day it lands: say which breakage it catches that nothing else does.
 

@@ -2,18 +2,18 @@
 // and the shards must partition the set: a file in no shard runs nowhere in CI, a file in two
 // runs twice. Pure: it reads ci.yml and runs the shell script, no seed needed.
 
-import { ROOT } from "./support/tree.ts";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { ROOT, commandAsync } from "../support/tree.ts";
 
-const ci = Deno.readTextFileSync(`${ROOT}/.github/workflows/ci.yml`);
+const ci = readFileSync(`${ROOT}/.github/workflows/ci.yml`, "utf8");
 
 async function shard(
   ...args: string[]
 ): Promise<{ code: number; text: string }> {
-  const out = await new Deno.Command("bash", {
+  const out = await commandAsync("bash", {
     args: [`${ROOT}/scripts/ci-shard.sh`, ...args],
-    stdout: "piped",
-    stderr: "piped",
-  }).output();
+  });
   const dec = new TextDecoder();
   return {
     code: out.code,
@@ -22,7 +22,7 @@ async function shard(
 }
 
 for (const set of ["native", "release"]) {
-  Deno.test(`ci-shard: the ${set} matrix and ci-shard.sh agree, and the shards partition`, async () => {
+  test(`ci-shard: the ${set} matrix and ci-shard.sh agree, and the shards partition`, async () => {
     const call = ci.match(
       new RegExp(`ci-shard\\.sh ${set} \\$\\{\\{ matrix\\.shard \\}\\} (\\d+)`),
     );
@@ -68,7 +68,7 @@ for (const set of ["native", "release"]) {
 
 // A SELF_SHARDED file divides its cases by `$VL_CI_SHARD=<k>/<n>`; a stale <n> would assert
 // some shares twice and others never.
-Deno.test("ci-shard: the native step's VL_CI_SHARD names the native shard count", () => {
+test("ci-shard: the native step's VL_CI_SHARD names the native shard count", () => {
   const n = ci.match(/ci-shard\.sh native \$\{\{ matrix\.shard \}\} (\d+)/)?.[1];
   const env = [...ci.matchAll(/VL_CI_SHARD: \$\{\{ matrix\.shard \}\}\/(\d+)/g)].map((m) => m[1]);
   if (!n || env.length !== 1 || env[0] !== n) {
@@ -76,7 +76,7 @@ Deno.test("ci-shard: the native step's VL_CI_SHARD names the native shard count"
   }
 });
 
-Deno.test("ci-shard: no file is in both the native and the release set", async () => {
+test("ci-shard: no file is in both the native and the release set", async () => {
   const native = await shard("native", "1", "1");
   const release = await shard("release", "1", "1");
   if (native.code !== 0 || release.code !== 0) {

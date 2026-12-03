@@ -4,13 +4,17 @@
 // file is new in this branch (a program on the base that stops running is a regression). The
 // graders hold each row to its refusal. No assertion library, per CLAUDE.md.
 
-import { holdoutFile, holdoutRows, HOLDOUTS_DIR } from "./support/holdouts.ts";
+import { statSync } from "node:fs";
+import process from "node:process";
+import { test } from "node:test";
+import { holdoutFile, holdoutRows, HOLDOUTS_DIR } from "../support/holdouts.ts";
+import { commandAsync } from "../support/tree.ts";
 
-const ROOT = new URL("../", import.meta.url);
+const ROOT = new URL("../../../", import.meta.url);
 const rows = holdoutRows();
 const here = rows.map(([, l]) => l);
 
-Deno.test("holdouts: each file is one <program> <unit> <class> <owner> row, named for its program", () => {
+test("holdouts: each file is one <program> <unit> <class> <owner> row, named for its program", () => {
   const bad: string[] = [];
   const perFile = new Map<string, number>();
   for (const [n] of rows) perFile.set(n, (perFile.get(n) ?? 0) + 1);
@@ -27,7 +31,7 @@ Deno.test("holdouts: each file is one <program> <unit> <class> <owner> row, name
       bad.push(`${n}: want it named ${holdoutFile(f[0])} for ${f[0]}`);
     }
     try {
-      Deno.statSync(new URL(f[0].split("#")[0], ROOT));
+      statSync(new URL(f[0].split("#")[0], ROOT));
     } catch {
       bad.push(`${n}: no such program: ${f[0]}`);
     }
@@ -41,18 +45,15 @@ Deno.test("holdouts: each file is one <program> <unit> <class> <owner> row, name
   }
 });
 
-Deno.test("holdouts: a new row names a program this branch adds", async () => {
-  const ref = Deno.env.get("HOLDOUTS_BASE") ?? "origin/master";
+test("holdouts: a new row names a program this branch adds", async () => {
+  const ref = process.env.HOLDOUTS_BASE ?? "origin/master";
   const git = async (
     ...args: string[]
   ): Promise<{ ok: boolean; out: string }> => {
-    const r = await new Deno.Command("git", {
+    const r = await commandAsync("git", {
       args,
       cwd: ROOT,
-      stdout: "piped",
-      stderr: "null",
-    })
-      .output();
+    });
     return { ok: r.success, out: new TextDecoder().decode(r.stdout) };
   };
   // The fork point, not the tip: a row master deleted after this tree was cut is not one it adds.
