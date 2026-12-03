@@ -580,9 +580,9 @@ units, leaves 46 programs refused the same way at a declared function's signatur
   `markStarts` already marks a start body that calls `u`.
 - **Value units stay held.** A unit that is a value elsewhere (in `valueDecls`, or any lambda unit)
   is called through a value call, which types its result by the callee value's function type,
-  held by the places of the class that holds the function value itself. Re-typing that type is the other
-  class's re-type, the place half; until it lands such a result is held, as `held-value-fn` holds a
-  parameter for the same reason.
+  held by the places of the class that holds the function value itself. Re-typing that type is the
+  other class's re-type, the place half; until it lands such a result is held, as `held-value-fn`
+  holds a parameter for the same reason.
 - **Decide rows.** `held-result` narrows to value units, and a new count `retyped-result` names the
   units whose signature was re-typed. A class still held by another reason moves there under the
   relabel rule.
