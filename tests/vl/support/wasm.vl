@@ -1,0 +1,116 @@
+// A module's sections read straight from its bytes, so a test can assert ABI shape
+// without an engine or a disassembler: the global count, the exports and the
+// function names a `--names` build carries.
+
+import { fail } from "std:test"
+import { IoError, readFile } from "std:fs"
+import { decodeUtf8Lossy } from "std:utf8"
+
+// One export entry: its public name, kind (0 func, 1 table, 2 memory, 3 global, 4 tag) and
+// the index it names in that kind's index space.
+export type ExportEntry = { name: string, kind: i32, index: i32 }
+
+// One function name from the `name` section: the function's index and its name.
+export type FnName = { index: i32, name: string }
+
+type Section = { id: i32, start: i32, end: i32 }
+type Cursor = { bytes: u8[], p: i32 }
+
+// The bytes of the module at `path`; fails the test when it cannot be read.
+export function moduleBytes(path: string): u8[] {
+  const b = readFile(path)
+  if b is IoError { fail("could not read " + path) }
+  return b
+}
+
+function uleb(c: Cursor): i32 {
+  let r = 0
+  let s = 0
+  while true {
+    const b = c.bytes[c.p] as i32
+    c.p = c.p + 1
+    r = r | ((b & 127) << s)
+    if (b & 128) == 0 { return r }
+    s = s + 7
+  }
+}
+
+function byte(c: Cursor): i32 {
+  const b = c.bytes[c.p] as i32
+  c.p = c.p + 1
+  return b
+}
+
+function name(c: Cursor): string {
+  const n = uleb(c)
+  const out: u8[] = []
+  let i = 0
+  while i < n {
+    out.push(c.bytes[c.p + i])
+    i = i + 1
+  }
+  c.p = c.p + n
+  return decodeUtf8Lossy(out)
+}
+
+function sections(bytes: u8[]): Section[] {
+  const c: Cursor = { bytes: bytes, p: 8 }
+  const out: Section[] = []
+  while c.p < bytes.length {
+    const id = byte(c)
+    const size = uleb(c)
+    out.push({ id: id, start: c.p, end: c.p + size })
+    c.p = c.p + size
+  }
+  return out
+}
+
+// The entry count of the global section (id 6); 0 when the module declares none.
+export function globalCount(bytes: u8[]): i32 {
+  for s in sections(bytes) {
+    if s.id == 6 { return uleb({ bytes: bytes, p: s.start }) }
+  }
+  return 0
+}
+
+// The export section's entries in section order; empty when the module exports nothing.
+export function exportEntries(bytes: u8[]): ExportEntry[] {
+  const out: ExportEntry[] = []
+  for s in sections(bytes) {
+    if s.id != 7 { continue }
+    const c: Cursor = { bytes: bytes, p: s.start }
+    let n = uleb(c)
+    while n > 0 {
+      const nm = name(c)
+      const kind = byte(c)
+      out.push({ name: nm, kind: kind, index: uleb(c) })
+      n = n - 1
+    }
+  }
+  return out
+}
+
+// The function names of the `name` custom section, in order; empty without one.
+export function functionNames(bytes: u8[]): FnName[] {
+  const out: FnName[] = []
+  for s in sections(bytes) {
+    if s.id != 0 { continue }
+    const c: Cursor = { bytes: bytes, p: s.start }
+    if name(c) != "name" { continue }
+    while c.p < s.end {
+      const sub = byte(c)
+      const size = uleb(c)
+      const end = c.p + size
+      if sub == 1 {
+        let n = uleb(c)
+        while n > 0 {
+          const idx = uleb(c)
+          out.push({ index: idx, name: name(c) })
+          n = n - 1
+        }
+      }
+      c.p = end
+    }
+  }
+  return out
+}

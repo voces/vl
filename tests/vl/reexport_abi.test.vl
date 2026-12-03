@@ -1,0 +1,133 @@
+// `export { … } from "dep"` aliases the PUBLIC name onto the declaring module's function in
+// the export section, following the chain past every re-export, and only the entry's own
+// re-exports reach the ABI. A dropped alias still compiles and prints the right thing, so
+// only the export section shows it; an `as` rename mid-chain stops a deeper link masking it.
+
+import { describe, expect, fail, it, toBeTrue, toEqual } from "std:test"
+import { startsWith } from "std:str"
+import { includes, sort } from "std:array"
+import { build, runLogs, scratchDir, writeIn } from "./support/harness"
+import { exportEntries, functionNames, moduleBytes } from "./support/wasm"
+
+type Src = { name: string, text: string }
+
+// Write a module graph to a fresh directory and build its `entry.vl` with `--names`.
+function buildGraph(dir: string, files: Src[]): string {
+  const d = scratchDir(dir)
+  for f in files { writeIn(d, f.name, f.text) }
+  return build(d + "/entry.vl", d + "/out.wasm", ["--names"])
+}
+
+function byText(a: string, b: string): boolean { return a < b }
+
+function exportNames(bytes: u8[]): string[] {
+  const names: string[] = []
+  for e in exportEntries(bytes) { names.push(e.name) }
+  names.sort(byText)
+  return names
+}
+
+// Whether `s` from `at` is a `$m<digits>` suffix and then `rest`.
+function hashThen(s: string, at: i32, rest: string): boolean {
+  if startsWith(s.slice(at, s.length), rest) { return true }
+  if !startsWith(s.slice(at, s.length), "$m") { return false }
+  let i = at + 2
+  while i < s.length && s[i] >= 48 && s[i] <= 57 { i = i + 1 }
+  return i > at + 2 && startsWith(s.slice(i, s.length), rest)
+}
+
+// Fails unless export `name` is a function export whose target the name section spells
+// `<fn>@<file>:…` or `<fn>$m<hash>@<file>:…`.
+function expectAliases(bytes: u8[], name: string, fn: string, file: string) {
+  let target = ""
+  for e in exportEntries(bytes) {
+    if e.name == name && e.kind == 0 {
+      for f in functionNames(bytes) {
+        if f.index == e.index { target = f.name }
+      }
+    }
+  }
+  if (
+    !(startsWith(target, fn) && hashThen(target, fn.length, "@" + file + ":"))
+  ) {
+    fail(
+      "export `\{name}` targets \"\{target}\", want `\{fn}` declared in \{file}",
+    )
+  }
+}
+
+const RENAME_CHAIN: Src[] = [
+  {
+    name: "a.vl",
+    text: "export function base(n: i32): i32 { return n * 2 }\n",
+  },
+  {
+    name: "b.vl",
+    text: "export { base } from \"./a\"\n",
+  },
+  {
+    name: "c.vl",
+    text: "export { base as doubled } from \"./b\"\n",
+  },
+  {
+    name: "entry.vl",
+    text: "export { doubled } from \"./c\"\n\nprint(doubled(21))\n",
+  },
+]
+
+describe("reexport-abi", () => {
+  it(
+    "a RENAMING re-export chain exports the entry's public name (not just the deepest link's)",
+    () => {
+      const w = buildGraph("ra-rename", RENAME_CHAIN)
+      const bytes = moduleBytes(w)
+      expect(exportNames(bytes).includes("doubled")).toBeTrue()
+      expectAliases(bytes, "doubled", "base", "a.vl")
+      expect(runLogs(w)).toEqual(["42"])
+    },
+  )
+  it("a re-export through an intermediate module exports the name once", () => {
+    const w = buildGraph(
+      "ra-once",
+      [
+        {
+          name: "home.vl",
+          text: "export function homeFn(n: i32): i32 { return n + 1 }\n",
+        },
+        { name: "mid.vl", text: "export { homeFn } from \"./home\"\n" },
+        {
+          name: "entry.vl",
+          text: "export { homeFn } from \"./mid\"\n\nprint(homeFn(41))\n",
+        },
+      ],
+    )
+    const bytes = moduleBytes(w)
+    expect(exportNames(bytes)).toEqual(["homeFn"])
+    expectAliases(bytes, "homeFn", "homeFn", "home.vl")
+  })
+  it("a DEPENDENCY's re-export is not part of the entry's ABI", () => {
+    const w = buildGraph(
+      "ra-dep",
+      [
+        {
+          name: "home.vl",
+          text: "export function passed(n: i32): i32 { return n * 2 }\n",
+        },
+        { name: "mid.vl", text: "export { passed } from \"./home\"\n" },
+        {
+          name: "entry.vl",
+          text: "import { passed } from \"./mid\"\n\nprint(passed(21))\n",
+        },
+      ],
+    )
+    expect(exportNames(moduleBytes(w)).length).toEqual(0)
+    expect(runLogs(w)).toEqual(["42"])
+  })
+  it(
+    "the root's rename resolves without the dependency rows to lean on",
+    () => {
+      const w = buildGraph("ra-root", RENAME_CHAIN)
+      expect(exportNames(moduleBytes(w))).toEqual(["doubled"])
+    },
+  )
+})
