@@ -71,6 +71,7 @@ import {
 import {
   checkBatch,
   type CheckRecord,
+  HOST_REBUILD,
   type Diag,
   inlayBatch,
   type InlayRecord,
@@ -441,6 +442,14 @@ const assertLint = (d: Directives, lints: LintDiag[]): void => {
   }
 };
 
+const exists = (path: string): boolean => {
+  try {
+    return Deno.statSync(path).isFile;
+  } catch {
+    return false;
+  }
+};
+
 const cases: Case[] = [...walk(CASES_DIR)];
 const caseName = (c: Case): string =>
   (c.kind === "single" ? c.url.href : c.dir.href).slice(CASES_DIR.href.length);
@@ -496,9 +505,11 @@ export const registerCorpusOracle = (shard: number, shards: number): void => {
         env: { VL_CHECK_KEEP_MODULES: keepDir, VL_CHECK_KEEP_MODULES_KEY: "path" },
       });
       codegen.forEach((r, k) => m.set(codegenPaths[k], r));
-      const kept = [...Deno.readDirSync(keepDir)].length;
-      if (kept === 0 && codegen.some((r) => rcOf(nativeErrors(r)) === 0)) {
-        throw new Error(`${keepDir}: \`vl check --codegen\` kept no module; the host predates $VL_CHECK_KEEP_MODULES_KEY`);
+      const clean = codegenPaths.find((p) => rcOf(nativeErrors(m.get(p)!)) === 0);
+      if (clean !== undefined && !exists(keptModule(clean))) {
+        throw new Error(
+          `\`vl check --codegen\` kept no ${keptModule(clean)}; the host predates $VL_CHECK_KEEP_MODULES_KEY. ${HOST_REBUILD}`,
+        );
       }
       const accepted = [...m].filter(([p, r]) => !holdoutPaths.has(p) && acceptedRc(rcOf(nativeErrors(r))))
         .map(([p]) => p);
@@ -509,12 +520,14 @@ export const registerCorpusOracle = (shard: number, shards: number): void => {
     if (rec === undefined) throw new Error(`no native check record for ${path}`);
     return rec;
   };
+  /** Where the `--codegen` batch keeps the module of `path` (`$VL_CHECK_KEEP_MODULES_KEY=path`). */
+  const keptModule = (path: string): string => `${keepDir}/${path.replace(/[/\\]/g, "__")}.wasm`;
   /** The graded outcome of `path`'s native record, with the module its `--codegen` check kept. */
   const outcomeOf = async (path: string): Promise<Outcome> => {
     const errs = nativeErrors(await nativeRecord(path));
     const r: Outcome = { rc: rcOf(errs), diags: errs };
     if (r.rc === 0 && codegenPaths.includes(path)) {
-      r.module = `${keepDir}/${path.replace(/[/\\]/g, "__")}.wasm`;
+      r.module = keptModule(path);
     }
     return r;
   };
