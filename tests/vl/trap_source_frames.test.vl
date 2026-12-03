@@ -149,114 +149,112 @@ function nested(i: i32): string {
   return "const a = [10, 20, 30]\nconst b = [0, 1, 9]\nfunction f(i: i32): i32 { return 1 + a[b[i]] }\nprint(f(\{i}))\n"
 }
 
-describe("trap source frames", () => {
-  it("a module-scope trap names its own line, in both hosts", () => {
+it("a module-scope trap names its own line, in both hosts", () => {
+  bothHosts(
+    "tf-module",
+    [
+      {
+        name: "m.vl",
+        text: "// depth 1 — the trap is at MODULE SCOPE.\n// line 2\nconst xs = [1, 2]\n// line 4\nprint(xs[9])\n",
+      },
+    ],
+    "m.vl",
+    ["at m.vl:5:7  in `__start__`"],
+  )
+})
+it(
+  "an out-of-bounds read names its own column, the inner one of a nested read, in both hosts",
+  () => {
     bothHosts(
-      "tf-module",
+      "tf-outer",
+      [{ name: "n.vl", text: nested(2) }],
+      "n.vl",
+      ["at n.vl:3:38  in `f`", "at n.vl:4:1  in `__start__`"],
+    )
+    bothHosts(
+      "tf-inner",
+      [{ name: "n.vl", text: nested(5) }],
+      "n.vl",
+      ["at n.vl:3:40  in `f`", "at n.vl:4:1  in `__start__`"],
+    )
+  },
+)
+it(
+  "a trap inside a function names the statement, not the declaration, in both hosts",
+  () => {
+    bothHosts(
+      "tf-fn",
       [
         {
           name: "m.vl",
-          text: "// depth 1 — the trap is at MODULE SCOPE.\n// line 2\nconst xs = [1, 2]\n// line 4\nprint(xs[9])\n",
+          text: "// line 1\n// line 2\nfunction boom(n: i32): i32 {\n  // line 4\n  const xs = [1, 2]\n  // line 6\n  return xs[n]\n}\n// line 9\nprint(boom(0))\nprint(boom(9))\n",
         },
       ],
       "m.vl",
-      ["at m.vl:5:7  in `__start__`"],
+      ["at m.vl:7:10  in `boom`", "at m.vl:11:1  in `__start__`"],
     )
-  })
-  it(
-    "an out-of-bounds read names its own column, the inner one of a nested read, in both hosts",
-    () => {
-      bothHosts(
-        "tf-outer",
-        [{ name: "n.vl", text: nested(2) }],
-        "n.vl",
-        ["at n.vl:3:38  in `f`", "at n.vl:4:1  in `__start__`"],
-      )
-      bothHosts(
-        "tf-inner",
-        [{ name: "n.vl", text: nested(5) }],
-        "n.vl",
-        ["at n.vl:3:40  in `f`", "at n.vl:4:1  in `__start__`"],
-      )
-    },
-  )
-  it(
-    "a trap inside a function names the statement, not the declaration, in both hosts",
-    () => {
-      bothHosts(
-        "tf-fn",
-        [
-          {
-            name: "m.vl",
-            text: "// line 1\n// line 2\nfunction boom(n: i32): i32 {\n  // line 4\n  const xs = [1, 2]\n  // line 6\n  return xs[n]\n}\n// line 9\nprint(boom(0))\nprint(boom(9))\n",
-          },
-        ],
-        "m.vl",
-        ["at m.vl:7:10  in `boom`", "at m.vl:11:1  in `__start__`"],
-      )
-    },
-  )
-  it(
-    "a trap inside a lifted lambda names the statement in the lambda, in both hosts",
-    () => {
-      bothHosts(
-        "tf-lambda",
-        [
-          {
-            name: "m.vl",
-            text: "// depth 3 — the trap is inside a NESTED (lambda-lifted) function.\nconst xs = [1, 2]\n\nfunction outer(): i32 {\n  const f = (k: i32) => {\n    // line 6\n    const y = xs[k]\n    return y\n  }\n  return f(9) + 0\n}\n\nprint(outer())\n",
-          },
-        ],
-        "m.vl",
-        [
-          "at m.vl:7:15  in `f`", "at m.vl:10:3  in `outer`",
-          "at m.vl:13:1  in `__start__`",
-        ],
-      )
-    },
-  )
-  it("a two-file trap spells each file entry-relative, in both hosts", () => {
+  },
+)
+it(
+  "a trap inside a lifted lambda names the statement in the lambda, in both hosts",
+  () => {
     bothHosts(
-      "tf-two",
+      "tf-lambda",
       [
         {
-          name: "lib.vl",
-          text: "// lib.vl\n// line 2\nexport function boom(n: i32): i32 {\n  const xs = [1, 2]\n  // line 5\n  return xs[n]\n}\n",
-        },
-        {
-          name: "entry.vl",
-          text: "import { boom } from \"./lib\"\n\n// line 3\nprint(boom(0))\nprint(boom(9))\n",
+          name: "m.vl",
+          text: "// depth 3 — the trap is inside a NESTED (lambda-lifted) function.\nconst xs = [1, 2]\n\nfunction outer(): i32 {\n  const f = (k: i32) => {\n    // line 6\n    const y = xs[k]\n    return y\n  }\n  return f(9) + 0\n}\n\nprint(outer())\n",
         },
       ],
-      "entry.vl",
-      ["at lib.vl:6:10  in `boom$m<id>`", "at entry.vl:5:1  in `__start__`"],
+      "m.vl",
+      [
+        "at m.vl:7:15  in `f`", "at m.vl:10:3  in `outer`",
+        "at m.vl:13:1  in `__start__`",
+      ],
     )
-  })
-  it(
-    "a module with no `vl-src` section resolves no frames, and says so by being empty",
-    () => {
-      // Without `--names` there is no section; a reader that always answered would pass above.
-      const d = materialise(
-        "tf-nosec",
-        [{ name: "m.vl", text: "const xs = [1, 2]\nprint(xs[9])\n" }],
-      )
-      const b = vl(
-        [
-          "build",
-          d + "/m.vl",
-          "--compiler",
-          env("VL_COMPILER_WASM"),
-          "-o",
-          d + "/__m.wasm",
-        ],
-      )
-      expect(b.code).toEqual(0)
-      const f = jsHostFrames(d + "/__m.wasm")
-      if f is null { fail("want a trap, got a clean run") }
-      expect(f.length).toEqual(0)
-    },
+  },
+)
+it("a two-file trap spells each file entry-relative, in both hosts", () => {
+  bothHosts(
+    "tf-two",
+    [
+      {
+        name: "lib.vl",
+        text: "// lib.vl\n// line 2\nexport function boom(n: i32): i32 {\n  const xs = [1, 2]\n  // line 5\n  return xs[n]\n}\n",
+      },
+      {
+        name: "entry.vl",
+        text: "import { boom } from \"./lib\"\n\n// line 3\nprint(boom(0))\nprint(boom(9))\n",
+      },
+    ],
+    "entry.vl",
+    ["at lib.vl:6:10  in `boom$m<id>`", "at entry.vl:5:1  in `__start__`"],
   )
 })
+it(
+  "a module with no `vl-src` section resolves no frames, and says so by being empty",
+  () => {
+    // Without `--names` there is no section; a reader that always answered would pass above.
+    const d = materialise(
+      "tf-nosec",
+      [{ name: "m.vl", text: "const xs = [1, 2]\nprint(xs[9])\n" }],
+    )
+    const b = vl(
+      [
+        "build",
+        d + "/m.vl",
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+        "-o",
+        d + "/__m.wasm",
+      ],
+    )
+    expect(b.code).toEqual(0)
+    const f = jsHostFrames(d + "/__m.wasm")
+    if f is null { fail("want a trap, got a clean run") }
+    expect(f.length).toEqual(0)
+  },
+)
 
 // The native host reads the rows through the seed; one that does not load stops `vl run`
 // with the remedy before any trap, and the frames need it.
