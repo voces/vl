@@ -3,17 +3,21 @@
 // oracle has not learned, or an oracle edit that breaks the spec, fails here. The examples it
 // cannot run yet are listed in SPEC_SKIPS by their first line, so the count can only grow.
 
-import { distilledExpectations, interpret, judge, judgeRecording, knownEmulations, knownRefusals } from "../scripts/oracle/oracle.ts";
-import { grid } from "../scripts/oracle/join-grid.ts";
-import { grid as rulingGrid } from "../scripts/oracle/ruling-grid.ts";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { distilledExpectations, interpret, judge, judgeRecording, knownEmulations, knownRefusals } from "../../scripts/oracle/oracle.ts";
+import { grid } from "../../scripts/oracle/join-grid.ts";
+import { grid as rulingGrid } from "../../scripts/oracle/ruling-grid.ts";
 
 type Example = { where: string; src: string; want: string[] };
 
 // `// prints X` per line; `// prints a, b (one per line)` is several lines.
 function examples(): Example[] {
   const out: Example[] = [];
-  for (const f of [...Deno.readDirSync("docs/spec")].map((e) => e.name).filter((n) => n.endsWith(".md")).sort()) {
-    const text = Deno.readTextFileSync(`docs/spec/${f}`);
+  for (const f of [...readdirSync("docs/spec", { withFileTypes: true })].map((e) => e.name).filter((n) => n.endsWith(".md")).sort()) {
+    const text = readFileSync(`docs/spec/${f}`, "utf8");
     let n = 0;
     for (const m of text.matchAll(/```vl\n([\s\S]*?)```/g)) {
       n++;
@@ -36,9 +40,9 @@ function examples(): Example[] {
 
 // Examples outside the oracle's subset today, by file and first two lines. Shrink it; never grow it to
 // hide a regression.
-const SPEC_SKIPS = new Set<string>(JSON.parse(Deno.readTextFileSync("scripts/oracle/spec-skips.json")));
+const SPEC_SKIPS = new Set<string>(JSON.parse(readFileSync("scripts/oracle/spec-skips.json", "utf8")));
 
-Deno.test("oracle: every spec example it runs prints what the spec says", () => {
+test("oracle: every spec example it runs prints what the spec says", () => {
   const bad: string[] = [];
   let ran = 0;
   for (const ex of examples()) {
@@ -56,7 +60,7 @@ Deno.test("oracle: every spec example it runs prints what the spec says", () => 
   if (ran < 60) throw new Error(`want at least 60 spec examples run, got ${ran}`);
 });
 
-Deno.test("oracle: verdicts", () => {
+test("oracle: verdicts", () => {
   const ok = { kind: "ok" as const, out: ["7"], msg: "" };
   const cases: [string, string][] = [
     [judge(ok, { cls: "runs", out: ["7"] }, null).v, "AGREE"],
@@ -72,7 +76,7 @@ Deno.test("oracle: verdicts", () => {
 });
 
 // Programs the oracle once got wrong, with the stdout the compiler and the spec agree on.
-Deno.test("oracle: pinned regressions", () => {
+test("oracle: pinned regressions", () => {
   const pins: [string, string][] = [
     ["print((-2147483648) - 0x7fffffff)", "1"], // a radix tree at i32: `-2147483648` is an i32 literal
     ["print(7 + 0xFFFFFFFF)", "6"],
@@ -189,7 +193,7 @@ Deno.test("oracle: pinned regressions", () => {
 });
 
 // Spec T3.6 (ruling 4.3): the oracle gives every cell of the join grid the type the rule gives.
-Deno.test("oracle: the T3.6 join grid", () => {
+test("oracle: the T3.6 join grid", () => {
   for (const c of grid()) {
     const o = interpret(c.src);
     if (o.kind !== "ok" || o.out.join("\n") !== c.want) throw new Error(`${c.name}: want ${c.want}, got ${o.kind} ${JSON.stringify(o.out)} ${o.msg}`);
@@ -198,7 +202,7 @@ Deno.test("oracle: the T3.6 join grid", () => {
 
 // D16410 and D16293 (a): the oracle gives every case of the ruling grid what the ruling gives, and
 // a check refusal (`refused`) is the oracle's type fault.
-Deno.test("oracle: the D16410 and D16293 (a) ruling grid", () => {
+test("oracle: the D16410 and D16293 (a) ruling grid", () => {
   for (const c of rulingGrid()) {
     const o = interpret(c.src);
     const got = o.kind === "fault" ? "refused" : o.kind === "ok" ? o.out.join("\n") : `${o.kind} ${o.msg}`;
@@ -208,30 +212,30 @@ Deno.test("oracle: the D16410 and D16293 (a) ruling grid", () => {
 
 // A distilled cell the corpus already grades `runs but wrong value` is COMPILED-BAD in a sweep
 // recording, never a new disagreement: the oracle prints the manifest's expectation.
-Deno.test("oracle: a known wrong-value cell in a recording is not a disagreement", async () => {
+test("oracle: a known wrong-value cell in a recording is not a disagreement", async () => {
   const cell = "scripts/silent-sweep/distilled/named/dord022.vl";
-  const dir = Deno.makeTempDirSync();
+  const dir = mkdtempSync(join(tmpdir(), "vl-"));
   try {
     const rec = `${dir}/rec.jsonl`;
-    Deno.writeTextFileSync(rec, JSON.stringify({ cell, outcome: "runs", stdout: "0000000000000000" }) + "\n");
+    writeFileSync(rec, JSON.stringify({ cell, outcome: "runs", stdout: "0000000000000000" }) + "\n");
     const rows = await judgeRecording(rec, "", 0, Date.now(), distilledExpectations());
     const got = rows?.map((r) => r.verdict).join(",");
     if (got !== "COMPILED-BAD") throw new Error(`want COMPILED-BAD, got ${got}`);
   } finally {
-    Deno.removeSync(dir, { recursive: true });
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
-Deno.test("oracle: a known/ row line files a refusal; a cell line does not", () => {
+test("oracle: a known/ row line files a refusal; a cell line does not", () => {
   const got = JSON.stringify(knownRefusals(["ar_s1_0001", "D16412  monomorphize: unsupported argument type for `", "D1  x  y"]));
   const want = JSON.stringify([{ row: "D16412", fragment: "monomorphize: unsupported argument type for `" }, { row: "D1", fragment: "x  y" }]);
   if (got !== want) throw new Error(`want ${want}, got ${got}`);
 });
 
 // An emulation reproduces an OPEN row's compiled reading; the PR that closes the row deletes it.
-Deno.test("oracle: every `(emulated)` known/ row is open", () => {
+test("oracle: every `(emulated)` known/ row is open", () => {
   for (const row of knownEmulations()) {
-    const head = Deno.readTextFileSync(new URL(`../docs/internals/inventory/${row}.md`, import.meta.url)).split("\n")[2] ?? "";
+    const head = readFileSync(new URL(`../../docs/internals/inventory/${row}.md`, import.meta.url), "utf8").split("\n")[2] ?? "";
     if (/^\*\*closed\b/.test(head)) throw new Error(`${row} is closed: delete its emulation in interp.ts and its known/ line`);
   }
 });

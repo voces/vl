@@ -3,7 +3,7 @@
 One file per inventory row, `D<id>.txt`, read as the union of their lines
 (`scripts/oracle/lists.ts`), so two changes filing different rows never edit one file. A row's
 file goes when the row closes and its cells agree. Lines starting `#` are comments; the
-`distilled`, `diff` and `recording` verdicts read the rest (tests/oracle_smoke_test.ts does not).
+`distilled`, `diff` and `recording` verdicts read the rest (tests/node/oracle_smoke.ts does not).
 
 A line is one of:
 
