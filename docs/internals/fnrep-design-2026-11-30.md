@@ -350,6 +350,14 @@ same programs listed and no class decided differently, and (3) the shadow's `dec
 classes held before and after. A rise no relabel explains still reds. FNREP-10 (narrowing
 `held-foreign-call` to builtin callees) was the first.
 
+**A hold lift may raise the late re-type row ratchet by one mechanism only** (coordinator ruling,
+2026-12-03). An FNREP hold-lift PR may raise `late-demands.vl`'s `fnrep re-type rows` only by rows
+`fnrep N {<lambda>} why=nofact` that `fnTagMarkSwap` writes when it marks the lambda leaves of a
+class the lift re-types. The body names each row (file, class, mechanism), and each is retired at
+R3. A row of any other mechanism, or a re-typed program whose output changes, still reds and needs
+its own ruling. FNREP-11 (`held-higher`) was the first: two rows in
+`tests/cases/functions/fn-type-param-names-positions.vl`.
+
 ## 3. R1: the shadow
 
 ### 3.1 Where it runs
