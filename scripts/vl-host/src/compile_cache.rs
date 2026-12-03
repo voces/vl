@@ -39,7 +39,9 @@ const MANIFEST_KEEP: usize = 4;
 const MANIFEST_MAGIC: &str = "VLCM1";
 const RESULT_MAGIC: &[u8; 8] = b"VLCR0001";
 
-/// Invisible to every output: the cache's own controls and the Cranelift module cache's.
+/// Invisible to every output: the cache's own controls, the Cranelift module cache's, and
+/// `VL_JOBS`, which sizes a pool whose report is byte-identical to one instance's
+/// (tests/vl_check_dir_test.ts, tests/vl_test_runner_test.ts).
 const INERT: &[&str] = &[
     "VL_CACHE_DIR",
     "VL_CACHE_MAX_MB",
@@ -47,6 +49,7 @@ const INERT: &[&str] = &[
     "VL_COMPILE_CACHE_MAX_MB",
     "VL_COMPILE_CACHE_TRACE",
     "VL_COMPILE_CACHE_VERIFY",
+    "VL_JOBS",
     "VL_NO_CACHE",
 ];
 

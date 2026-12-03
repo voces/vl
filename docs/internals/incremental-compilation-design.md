@@ -547,8 +547,10 @@ compiler instance's exports. The recorded **transcript** is, in order:
     store would key a result on an observation.
 - **Inert: invisible to every output.**
   - The variables: `VL_CACHE_DIR`, `VL_CACHE_MAX_MB`, `VL_COMPILE_CACHE_MAX_MB`,
-    `VL_COMPILE_CACHE_TRACE` and `VL_NO_CACHE`.
-  - The last one controls only the separate Cranelift module cache.
+    `VL_COMPILE_CACHE_TRACE`, `VL_NO_CACHE` and `VL_JOBS`.
+  - `VL_NO_CACHE` controls only the separate Cranelift module cache. `VL_JOBS` only sizes a
+    pool, and a pool's report is byte-identical to one instance's (coordinator ruling,
+    2026-12-03).
 - **Keyed: every other `VL_*` variable and every `BINARYEN_*` variable,** for example
   `VL_STD`, `VL_COMPILER_WASM`, `VL_SEED_STACK` and `VL_OPT_NO_FLAT`. Some are also
   captured through the transcript or the resolved seed hash. Keying them twice costs only

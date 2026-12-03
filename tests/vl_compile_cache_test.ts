@@ -421,6 +421,7 @@ test("controls: an inert variable hits, a bypass variable neither hits nor store
     expect((await vl(BUILD, p, { VL_COMPILE_CACHE_MAX_MB: "64" })).trace, [
       "hit",
     ], "inert variable");
+    expect((await vl(BUILD, p, { VL_JOBS: "1" })).trace, ["hit"], "VL_JOBS is inert");
     const n = files(tmp).length;
     const warm = await vl(BUILD, p, { VL_GC_STATS: "1" });
     expect(
@@ -1033,6 +1034,8 @@ test("vl check: bypass variables neither hit nor store; a forged result exits 71
       ["hit"],
       "inert variable",
     );
+    // `VL_JOBS=1` checks every root in one instance rather than a pool; the report is the same.
+    expect((await vl(["check", "."], p, { VL_JOBS: "1" })).trace, ["hit"], "VL_JOBS is inert");
     const dir = `${tmp}/cache/compile`;
     const r = files(tmp).find((f) => f.endsWith(".r"))!;
     const forged = (await Deno.readFile(`${dir}/${r}`)).slice(40);
