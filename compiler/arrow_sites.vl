@@ -13,6 +13,13 @@ import {
 } from "./check_hole_pins"
 import { nodeTyIxOf } from "./check_node_tys"
 import { T, TyFunc, TyVar, tyAt } from "./check_types"
+import {
+  arrowArgsOf,
+  arrowCount,
+  arrowHoleOf,
+  arrowOuterOf,
+} from "./check_arrow"
+import { cwEnclosingFnOf } from "./check_write_scan"
 import { bindOf } from "./check_leaf_steps"
 import { joinTys, substTyDeepOf, widenLitTy } from "./check_relate_core"
 import { elabTyClosed, fnTagMembers, fnTagSetOfTy } from "./check_elab_cap"
@@ -34,7 +41,7 @@ export function arrowSiteEntries(decl: i32, names: string[], tys: i32[]) {
           // Solving a site's result is a probe: it notes no hole pin.
           const held = holePinHeldSet(true)
           for kid in hdKidsOfBase[pt] ?? [] {
-            arrowSiteEntry(kid, b, names, tys)
+            arrowSiteEntry(kid, b, decl, names, tys)
           }
           holePinHeldSet(held)
         }
@@ -45,33 +52,27 @@ export function arrowSiteEntries(decl: i32, names: string[], tys: i32[]) {
 }
 
 // The entry for derived hole `kid` when it is a call's result: function type `fnTy`, or each
-// member of its set, at the call's arguments under `names`/`tys`. A result that is itself a
-// function value is a storage question (§10) and adds no entry.
-function arrowSiteEntry(kid: i32, fnTy: i32, names: string[], tys: i32[]) {
+// member of its set, at each argument shape the call takes in `decl` under `names`/`tys`. A
+// result that is itself a function value is a storage question (§10) and adds no entry.
+function arrowSiteEntry(
+  kid: i32,
+  fnTy: i32,
+  decl: i32,
+  names: string[],
+  tys: i32[],
+) {
   const row = hdRowOf(kid)
   if row < 0 || hdKind[row] != HD_RET { return 0 }
   const kv = tyAt(kid)
   if !(kv is TyVar) || bindOf(names, tys, kv.tvName) >= 0 { return 0 }
   const site = hdAlt[row]
   if site < 0 || site >= P.nodes.length { return 0 }
-  const c = nodeAt(site)
-  if !(c is Call) { return 0 }
-  const args: i32[] = []
-  for a in c.callArgs {
-    const t = substTyDeepOf(arrowTyAt(a), names, tys, "")
-    if t < 0 || t >= T.tys.length || !elabTyClosed(t) { return 0 }
-    args.push(widenLitTy(t))
-  }
-  // The binding's own signature at the call shape, and every member of its set, must give one
-  // result; when they disagree the call reads its result per member.
-  let r = arrowResultAt(fnTy, args)
-  const s = fnTagSetOfTy(fnTy)
-  const members = if s >= 0 { fnTagMembers(s) } else { [] }
-  for m in members {
-    const mr = arrowResultAt(arrowTyAt(m), args)
-    if mr < 0 { return 0 }
-    if r >= 0 && (joinTys(r, mr) != r || joinTys(mr, r) != mr) { return 0 }
-    r = mr
+  const shapes = arrowSiteShapes(site, decl, names, tys)
+  let r = -1
+  for args in shapes {
+    const sr = arrowShapeResult(fnTy, args)
+    if sr < 0 || (r >= 0 && !arrowSameTy(r, sr)) { return 0 }
+    r = sr
   }
   if r < 0 || r >= T.tys.length || !elabTyClosed(r) || tyAt(r) is TyFunc {
     return 0
@@ -79,6 +80,84 @@ function arrowSiteEntry(kid: i32, fnTy: i32, names: string[], tys: i32[]) {
   names.push(kv.tvName)
   tys.push(r)
   return 0
+}
+
+// The closed argument types call `site` takes under `names`/`tys`: its own arguments, or, where
+// they name another declaration's parameters, each arrow row (§4.1) whose outer call `decl`
+// makes. [] when any stays open, no row stands, or a function nested in `decl` reaches `site`:
+// its rows hold its parameters' join, while each width it is called at is its own instance.
+function arrowSiteShapes(
+  site: i32,
+  decl: i32,
+  names: string[],
+  tys: i32[],
+): i32[][] {
+  const c = nodeAt(site)
+  if !(c is Call) { return [] }
+  const own: i32[] = []
+  for a in c.callArgs { own.push(arrowTyAt(a)) }
+  const args = arrowClosedArgs(own, names, tys)
+  if args.length == own.length { return [args] }
+  const out: i32[][] = []
+  let r = 0
+  while r < arrowCount() {
+    if (
+      arrowHoleOf(r) == site
+      && arrowNestedIn(cwEnclosingFnOf(arrowOuterOf(r)), decl)
+    ) {
+      return []
+    }
+    if arrowHoleOf(r) == site && cwEnclosingFnOf(arrowOuterOf(r)) == decl {
+      const at = arrowClosedArgs(arrowArgsOf(r), names, tys)
+      if at.length != own.length || at.length != arrowArgsOf(r).length {
+        return []
+      }
+      out.push(at)
+    }
+    r = r + 1
+  }
+  return out
+}
+
+// Whether function `f` is nested, at any depth, inside function `decl`.
+function arrowNestedIn(f: i32, decl: i32): boolean {
+  let cur = if f != decl { cwEnclosingFnOf(f) } else { -1 }
+  while cur >= 0 {
+    if cur == decl { return true }
+    cur = cwEnclosingFnOf(cur)
+  }
+  return false
+}
+
+// `ts` substituted under `names`/`tys`, each closed and at its literal's default width; shorter
+// than `ts` from the first that stays open.
+function arrowClosedArgs(ts: i32[], names: string[], tys: i32[]): i32[] {
+  const out: i32[] = []
+  for a in ts {
+    const t = if a >= 0 { substTyDeepOf(a, names, tys, "") } else { -1 }
+    if t < 0 || t >= T.tys.length || !elabTyClosed(t) { return out }
+    out.push(widenLitTy(t))
+  }
+  return out
+}
+
+// The binding's own signature at argument types `args`, which every member of its set must give
+// too; -1 when they disagree, so the call reads its result per member.
+function arrowShapeResult(fnTy: i32, args: i32[]): i32 {
+  let r = arrowResultAt(fnTy, args)
+  const s = fnTagSetOfTy(fnTy)
+  const members = if s >= 0 { fnTagMembers(s) } else { [] }
+  for m in members {
+    const mr = arrowResultAt(arrowTyAt(m), args)
+    if mr < 0 || (r >= 0 && !arrowSameTy(r, mr)) { return -1 }
+    r = mr
+  }
+  return r
+}
+
+// Whether types `a` and `b` are one type: each is the other's join.
+function arrowSameTy(a: i32, b: i32): boolean {
+  return joinTys(a, b) == a && joinTys(b, a) == b
 }
 
 // Function type `fnTy`'s result with its own parameter variables at `args`; -1 when its arity
