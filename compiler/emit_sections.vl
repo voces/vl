@@ -131,7 +131,7 @@ import {
   nodeTyRecord,
 } from "./check_node_tys"
 import { scalarViewPairsSettled } from "./check_fit_rules"
-import { identDeclOf, nodeSrc } from "./symbols"
+import { identDeclOf, nodeSrcCopiesList, nodeSrcOf } from "./symbols"
 import {
   ekTys,
   elabBuiltFieldTagged,
@@ -1105,7 +1105,7 @@ export function heapWindowRead(): i32 {
 
 // Whether this module takes its memory as the `env.memory` import rather than defining it.
 // A module that touches no linear memory has none to import, so the opt-in changes nothing.
-function memImported(): boolean { return memUsed && gImportMemory != 0 }
+export function memImported(): boolean { return memUsed && gImportMemory != 0 }
 
 function emitReset() {
   // NOTE: `gImports` and `startStmts` are NOT reset here — they are assigned by
@@ -5774,6 +5774,21 @@ function emitSynthCloSig(key: string) {
   return 0
 }
 
+// The valtype kind of user function `ti`'s own result, or null for a void one: the choice
+// `emitOneFuncType` writes, read again by the declaration generator (`emit_dts.vl`).
+export function fnOwnResultKind(ti: i32): VKind | null {
+  if ti < 0 || ti >= fRetVoid.length || ti >= fnStmts.length { return null }
+  if fRetVoid[ti] == 1 { return null }
+  if fnValUsed && !cloLifted(ti) && fnSigIsClosure(ti) {
+    return cloRetValKind(ti) ?? "i32"
+  }
+  const fn = nodeAt(fnStmts[ti])
+  if fn is FuncDecl {
+    if fn.fnRet < 0 && fnReturnsClosure(ti) { return "closure" }
+  }
+  return fRetKind[ti]
+}
+
 // Type section (id 1): all WasmGC types in one recursion group, followed by the standalone
 // print/log functypes — the rec-group count excludes those. One function's `0x60` functype,
 // written to the type payload: `withEnv` decides the hidden leading `structref`, every other
@@ -5814,16 +5829,14 @@ function emitOneFuncType(ti: i32) {
       fbValtype(vtKindOfParam(params[pi]), paramStructIdxOf(params[pi]))
       pi = pi + 1
     }
-    if fRetVoid[ti] == 1 {
+    const ownK = fnOwnResultKind(ti)
+    if ownK == null {
       wU8(nRetCaps) // no result of its own — a VOID function (`()->()`)
     } else if fnValUsed && !cloLifted(ti) && fnSigIsClosure(ti) {
       // A value-eligible function's result is its `$fnsig`'s, so its body, its direct callers
       // and the table thunk around it all agree on one valtype.
       wU8(1)
-      const crk = cloRetValKind(ti)
-      let crkCode: VKind = "i32"
-      if crk != null { crkCode = crk }
-      fbValtype(crkCode, cloRetValSlot(ti))
+      fbValtype(ownK, cloRetValSlot(ti))
     } else if fn.fnRet < 0 && fnReturnsClosure(ti) {
       // A function VALUE return (un-annotated; its tail is a function value) — kind 14.
       wU8(1 + nRetCaps)
@@ -5831,7 +5844,7 @@ function emitOneFuncType(ti: i32) {
     } else {
       // The result row's kind, at the slot `cloRetValSlot` derives from its kind and type.
       wU8(1 + nRetCaps)
-      const rk = fRetKind[ti]
+      const rk = ownK
       const rs = cloRetValSlot(ti)
       // The returned lists are built at rows, or hold function sets, no one list row joins.
       if rk == "reflist" && rs == -2 {
@@ -7750,7 +7763,7 @@ function exportPublishedRows(first: {[string]: i32}): i32[] {
 }
 
 // The PUBLIC names the export section publishes, in section order.
-function exportPublicNames(): string[] {
+export function exportPublicNames(): string[] {
   const rows = exportPublishedRows(fnFirstSlotByName())
   const nms: string[] = []
   let k = 0
@@ -7763,7 +7776,7 @@ function exportPublicNames(): string[] {
 
 // The `fnStmts` slot each published name resolves to, PARALLEL to `exportPublicNames`:
 // both read the same `exportPublishedRows`, so entry k of one belongs to entry k of the other.
-function exportTargetSlots(): i32[] {
+export function exportTargetSlots(): i32[] {
   const first = fnFirstSlotByName()
   const rows = exportPublishedRows(first)
   const slots: i32[] = []
@@ -7798,6 +7811,19 @@ function exportGlobalRows(fnNames: string[]): i32[] {
 
 // Whether a used host intrinsic returns a `u8[]`, which the host builds through the module's
 // exported `__vl_u8_new__` (D18014).
+// The alias rows the export section publishes as wasm globals once the exported memory has kept
+// its name: `exportGlobalRows` minus a row named `memory` when `memExported`.
+export function exportGlobalShownRows(
+  fnNames: string[],
+  memExported: boolean,
+): i32[] {
+  const rows: i32[] = []
+  for row in exportGlobalRows(fnNames) {
+    if !(memExported && reExpName[row] == "memory") { rows.push(row) }
+  }
+  return rows
+}
+
 function hostBuildsU8List(): boolean {
   let k = 0
   while k < fsIntrinsicCount() {
@@ -7827,11 +7853,9 @@ function emitExportSection(_n: i32) {
   // and the binding stays a VL-level export only.
   const gExpNm: string[] = []
   const gExpIx: i32[] = []
-  for row in exportGlobalRows(reExpNm) {
-    if !(memExported && reExpName[row] == "memory") {
-      gExpNm.push(reExpName[row])
-      gExpIx.push(exportGlobalOfTarget(reExpTarget[row]))
-    }
+  for row in exportGlobalShownRows(reExpNm, memExported) {
+    gExpNm.push(reExpName[row])
+    gExpIx.push(exportGlobalOfTarget(reExpTarget[row]))
   }
   if memExported {
     let mci = 0
@@ -8926,15 +8950,11 @@ function writeCodeSection(codePayload: ByteRope) {
 // A declaration the monomorphizer copied reads its annotation's type, which is this
 // instance's; with no typed annotation, the type the checker recorded for its source.
 function copiedDeclTysCarry() {
-  for c in nodeSrc.keys() {
+  for c in nodeSrcCopiesList() {
     const n = nodeAt(c)
     if n is LetDecl && nodeTyIxOf(c) < 0 {
       const at = if n.letType >= 0 { nodeTyIxOf(n.letType) } else { -1 }
-      if at >= 0 {
-        nodeTyRecord(c, at)
-      } else {
-        nodeTyCarry(c, nodeSrc[c] ?? -1)
-      }
+      if at >= 0 { nodeTyRecord(c, at) } else { nodeTyCarry(c, nodeSrcOf(c)) }
     }
   }
   return 0

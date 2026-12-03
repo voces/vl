@@ -1,0 +1,713 @@
+// `vl addr2line <module.wasm> <location>...`: the source position of a module byte offset. The
+// CLI pump (`cli.vl`) drives it: `a2lBegin` and each `a2lResume` return the next request
+// (`A2L_*`) for the host to serve, until `A2L_DONE` leaves the answer in `a2lStdout`,
+// `a2lStderr` and `a2lExitCode`. It answers from the map the module's `sourceMappingURL` names,
+// then `<module>.map`, then the module's own `vl-src` rows; it never opens a URL map.
+
+import { WasmCursor, wcByte, wcNew, wcU32 } from "./wasm_read"
+import { WasmFuncs, wfAt, wfEmpty, wfName, wfNamed, wfRead } from "./wasm_funcs"
+import { srcMapText, srcRowsRead } from "./src_rows"
+import { i32ToStr } from "./ast"
+import { strLess } from "./listutil"
+import {
+  spFileStem,
+  spFold,
+  spIsAbsolute,
+  spIsFile,
+  spJoin,
+  spParent,
+} from "./src_paths"
+
+// The requests: read `a2lReqPath()`'s bytes or text, resolve it to a real path, or read stdin's
+// bytes.
+export const A2L_DONE = 0
+export const A2L_READ_BYTES = 1
+export const A2L_READ_TEXT = 2
+export const A2L_REALPATH = 3
+export const A2L_READ_STDIN = 4
+
+// What the last request awaits.
+const AW_MODULE = 0
+const AW_MAP = 1
+const AW_MAP_DIR = 2
+const AW_ENTRY = 3
+const AW_ENTRY_DIR = 4
+const AW_STDIN = 5
+
+let aModule = ""
+let aLocs: string[] = []
+let aBytes: u8[] = []
+let aCands: string[] = []
+let aCand = 0
+let aWait = 0
+let aPath = ""
+let aEntry = ""
+let aOut: u8[] = []
+let aErr: string[] = []
+let aExit = 0
+// The source map read back: its sources, then per transition its offset and, when it has a
+// position, its source index, 0-based line and column (`aHas` 0 for none).
+let aSources: string[] = []
+let aOff: i32[] = []
+let aHas: i32[] = []
+let aSrc: i32[] = []
+let aLine: i32[] = []
+let aCol: i32[] = []
+let aMapOk = false
+// The module's function bodies and names, read once.
+let aFuncs: WasmFuncs = wfEmpty()
+
+// The path the current request names.
+export function a2lReqPath(): string { return aPath }
+
+// What to print on stdout, as one text.
+export function a2lStdout(): string {
+  return __str_from_bytes__(aOut, 0, aOut.length)
+}
+
+// The lines to print on stderr.
+export function a2lStderr(): string[] { return aErr }
+
+// 0, 1 when a location had no source position or the input did not read, 2 on a usage error.
+export function a2lExitCode(): i32 { return aExit }
+
+// Starts on argv (`args[0]` is `addr2line`; a trailing `--color=` and `--compiler <path>` are
+// the pump's own); returns the first request.
+export function a2lBegin(args: string[]): i32 {
+  aOut = []
+  aErr = []
+  aExit = 0
+  aBytes = []
+  aFuncs = wfEmpty()
+  const rest: string[] = []
+  let n = args.length
+  if n > 1 && args[n - 1].length > 8 && args[n - 1].slice(0, 8) == "--color=" {
+    n = n - 1
+  }
+  let i = 1
+  while i < n {
+    if args[i] == "--compiler" && i + 1 < n {
+      i = i + 2
+    } else {
+      rest.push(args[i])
+      i = i + 1
+    }
+  }
+  if rest.length == 0 {
+    return a2lUsage(
+      "vl addr2line: missing the <module.wasm> input",
+      "    usage: vl addr2line <module.wasm> <location>...  —  see `vl help addr2line`",
+    )
+  }
+  if rest.length == 1 {
+    return a2lUsage(
+      "vl addr2line: no location given",
+      "    give a byte offset (0x12a), a trace's `wasm-function[0]:0x12a`, or `-` for stdin",
+    )
+  }
+  aModule = rest[0]
+  aLocs = rest.slice(1, rest.length)
+  aPath = aModule
+  aWait = AW_MODULE
+  return A2L_READ_BYTES
+}
+
+// Resumes with the host's answer to the last request: `found` 0 for a miss, the text read (or
+// the real path), and the bytes read. Returns the next request.
+export function a2lResume(found: i32, text: string, bytes: u8[]): i32 {
+  const w = aWait
+  if w == AW_MODULE {
+    if found == 0 {
+      return a2lFail("vl addr2line: cannot read `" + aModule + "`")
+    }
+    aBytes = bytes
+    aFuncs = wfRead(bytes)
+    aCands = []
+    const url = a2lMapUrl()
+    if url != "" && !a2lHasScheme(url) {
+      aCands.push(spJoin(spParent(aModule), url))
+    }
+    aCands.push(aModule + ".map")
+    aCand = 0
+    return a2lNextMap()
+  }
+  if w == AW_MAP {
+    if found == 0 {
+      aCand = aCand + 1
+      return a2lNextMap()
+    }
+    if !a2lParseMap(text) {
+      return a2lFail(
+        "vl addr2line: `"
+          + aCands[aCand]
+          + "` is not a source map this can read",
+      )
+    }
+    return a2lResolveFrom(spParent(aCands[aCand]), AW_MAP_DIR)
+  }
+  if w == AW_MAP_DIR || w == AW_ENTRY_DIR {
+    if found != 0 { aPath = text }
+    a2lResolveSources(aPath)
+    return a2lAnswer()
+  }
+  if w == AW_ENTRY {
+    if found == 0 { return a2lAnswer() }
+    return a2lResolveFrom(spParent(aModule), AW_ENTRY_DIR)
+  }
+  if w == AW_STDIN {
+    // A pasted trace may carry bytes that are not UTF-8; each line passes through as it came.
+    a2lStdinAnswer(__str_from_bytes__(bytes, 0, bytes.length))
+    return a2lFinish()
+  }
+  return a2lFail("vl addr2line: the pump resumed a request it never made")
+}
+
+function a2lUsage(line1: string, line2: string): i32 {
+  aErr = [line1, line2]
+  aExit = 2
+  return A2L_DONE
+}
+
+function a2lFail(line: string): i32 {
+  aErr.push(line)
+  aExit = 1
+  return A2L_DONE
+}
+
+// A `sourceMappingURL` with a scheme (`https://`) names nothing this reads.
+function a2lHasScheme(url: string): boolean {
+  let i = 0
+  while i + 3 <= url.length {
+    if url[i] == ':' && url[i + 1] == '/' && url[i + 2] == '/' { return true }
+    i = i + 1
+  }
+  return false
+}
+
+// The next map candidate to read, or the `vl-src` rows when none is left.
+function a2lNextMap(): i32 {
+  if aCand < aCands.length {
+    aPath = aCands[aCand]
+    aWait = AW_MAP
+    return A2L_READ_TEXT
+  }
+  // `vl-src` names files relative to the entry's directory and a one-file entry as "". The
+  // section does not record the entry, so it is taken to be `<stem>.vl`, the name `vl build`'s
+  // default output implies; when that file sits beside the module, every path is resolved
+  // from there, as a map's are.
+  if srcRowsRead(aBytes) == 0 {
+    return a2lFail(
+      "vl addr2line: `"
+        + aModule
+        + "` has no source positions: no `"
+        + aModule
+        + ".map`, no map its sourceMappingURL names, and no `vl-src` section — build it with "
+        + "`vl build --source-map` (or `--names` without -O/-O3)",
+    )
+  }
+  let stem = spFileStem(aModule)
+  if stem == "" { stem = "entry" }
+  aEntry = stem + ".vl"
+  if !a2lParseMap(srcMapText("", aEntry)) {
+    return a2lFail(
+      "vl addr2line: the compiler wrote a source map this cannot read",
+    )
+  }
+  aPath = spJoin(spParent(aModule), aEntry)
+  aWait = AW_ENTRY
+  return A2L_READ_TEXT
+}
+
+// Resolves the sources against `dir`, through its real path when it is absolute: the map
+// named them between real paths, so a symlinked directory's spelling climbs wrong.
+function a2lResolveFrom(dir: string, wait: i32): i32 {
+  aPath = dir
+  if !spIsAbsolute(dir) {
+    a2lResolveSources(dir)
+    return a2lAnswer()
+  }
+  aWait = wait
+  return A2L_REALPATH
+}
+
+function a2lResolveSources(dir: string) {
+  const out: string[] = []
+  for s in aSources {
+    if !spIsFile(s) || spIsAbsolute(s) {
+      out.push(s)
+    } else {
+      out.push(spFold(spJoin(dir, s)))
+    }
+  }
+  aSources = out
+}
+
+// Answers the locations on argv, or asks for stdin for `-`.
+function a2lAnswer(): i32 {
+  if aLocs.length == 1 && aLocs[0] == "-" {
+    aWait = AW_STDIN
+    return A2L_READ_STDIN
+  }
+  for loc in aLocs {
+    const off = a2lLocation(loc)
+    if !aLocOk {
+      aErr.push(
+        "vl addr2line: `"
+          + loc
+          + "` is not a location (0x12a, 298, or wasm-function[0]:0x12a)",
+      )
+      aExit = 2
+      return A2L_DONE
+    }
+    const a = a2lLine(off)
+    if a != "" {
+      a2lPut(a)
+    } else {
+      a2lPut("??  (0x" + a2lHex(off) + " has no source position)")
+      aExit = 1
+    }
+  }
+  return a2lFinish()
+}
+
+function a2lFinish(): i32 { return A2L_DONE }
+
+// A pasted stack trace: each line passes through, and every line naming a module offset is
+// followed by the source position it maps to.
+function a2lStdinAnswer(text: string) {
+  let start = 0
+  let i = 0
+  while i < text.length {
+    if text[i] == '\n' {
+      a2lStdinLine(text.slice(start, i))
+      start = i + 1
+    }
+    i = i + 1
+  }
+  if start < text.length { a2lStdinLine(text.slice(start, text.length)) }
+}
+
+function a2lStdinLine(raw: string) {
+  let line = raw
+  if line.length > 0 && line[line.length - 1] == '\r' {
+    line = line.slice(0, line.length - 1)
+  }
+  a2lPut(line)
+  const k = a2lFind(line, "wasm-function[")
+  if k < 0 { return }
+  const off = a2lLocation(line.slice(k, line.length))
+  if !aLocOk { return }
+  const a = a2lLine(off)
+  if a != "" { a2lPut("    => " + a) } else { aExit = 1 }
+}
+
+function a2lPut(line: string) {
+  let i = 0
+  while i < line.length {
+    aOut.push(line[i])
+    i = i + 1
+  }
+  aOut.push('\n')
+}
+
+function a2lFind(s: string, sub: string): i32 {
+  let i = 0
+  while i + sub.length <= s.length {
+    if s.slice(i, i + sub.length) == sub { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+// ── one answer ───────────────────────────────────────────────────────────────
+
+// `file:line:col  in `function`` for `off` (display columns 1-based), or `""` when no
+// function body holds it: a map's last segment holds its position to the end, so it would
+// answer anyway for a custom section or a stale module.
+function a2lLine(off: i32): string {
+  const f = wfAt(aFuncs, off)
+  if f < 0 { return "" }
+  let k = 0
+  let at = -1
+  while k < aOff.length && aOff[k] <= off {
+    at = k
+    k = k + 1
+  }
+  if at < 0 || aHas[at] == 0 { return "" }
+  let file = ""
+  const src = aSrc[at]
+  if src >= 0 && src < aSources.length { file = aSources[src] }
+  let pos = i32ToStr(aLine[at] + 1) + ":" + i32ToStr(aCol[at] + 1)
+  if file != "" { pos = file + ":" + pos }
+  // An unnamed function gets no index label: engines disagree on one (whether imported
+  // functions count).
+  if wfNamed(aFuncs, f) { return pos + "  in `" + wfName(aFuncs, f) + "`" }
+  return pos
+}
+
+function a2lHex(v: i32): string {
+  const digits = "0123456789abcdef"
+  let s = ""
+  let shift = 28
+  while shift >= 0 {
+    const d = (v >> shift) & 15
+    if s != "" || d != 0 || shift == 0 { s = s + digits.slice(d, d + 1) }
+    shift = shift - 4
+  }
+  return s
+}
+
+// ── locations ────────────────────────────────────────────────────────────────
+
+// Whether the last `a2lLocation` read one.
+let aLocOk = false
+
+// A location as a trap prints it: `0x12a`, `298`, or V8's `wasm-function[0]:0x12a` (whose
+// offset is module-relative, like the map's), as an unsigned 32-bit value.
+function a2lLocation(raw: string): i32 {
+  let s = a2lTrim(raw)
+  while s.length > 0 && s[s.length - 1] == ')' { s = s.slice(0, s.length - 1) }
+  let k = s.length - 3
+  while k >= 0 && s.slice(k, k + 3) != ":0x" { k = k - 1 }
+  const tail = if k >= 0 { s.slice(k + 1, s.length) } else { s }
+  if tail.length >= 2 && tail[0] == '0' && (tail[1] == 'x' || tail[1] == 'X') {
+    return a2lDigits(tail.slice(2, tail.length), 16)
+  }
+  return a2lDigits(tail, 10)
+}
+
+// `t` read in `radix` (an optional leading `+`), setting `aLocOk`; a value past 2^32 - 1 does
+// not read.
+function a2lDigits(t: string, radix: i32): i32 {
+  aLocOk = false
+  let i = 0
+  if t.length > 0 && t[0] == '+' { i = 1 }
+  if i >= t.length { return 0 }
+  let v = 0
+  let sig = 0
+  let first = ""
+  while i < t.length {
+    const c = t[i]
+    let d = -1
+    if c >= '0' && c <= '9' { d = c - '0' }
+    if radix == 16 && c >= 'a' && c <= 'f' { d = c - 'a' + 10 }
+    if radix == 16 && c >= 'A' && c <= 'F' { d = c - 'A' + 10 }
+    if d < 0 { return 0 }
+    if sig > 0 || d != 0 {
+      sig = sig + 1
+      first = first + t.slice(i, i + 1)
+    }
+    v = v * radix + d
+    i = i + 1
+  }
+  if radix == 16 && sig > 8 { return 0 }
+  if radix == 10 && (sig > 10 || (sig == 10 && strLess("4294967295", first))) {
+    return 0
+  }
+  aLocOk = true
+  return v
+}
+
+function a2lTrim(s: string): string {
+  let a = 0
+  let b = s.length
+  while a < b && a2lSpace(s[a]) { a = a + 1 }
+  while b > a && a2lSpace(s[b - 1]) { b = b - 1 }
+  return s.slice(a, b)
+}
+
+function a2lSpace(c: i32): boolean {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 11 || c == 12
+}
+
+// ── the module ───────────────────────────────────────────────────────────────
+
+// The `sourceMappingURL` the module names, or `""`.
+function a2lMapUrl(): string {
+  const b = aBytes
+  if b.length < 8 { return "" }
+  const c = wcNew(b, 8, b.length)
+  while c.pos < c.end {
+    const id = wcByte(c)
+    const size = wcU32(c)
+    if c.failed || size < 0 || size > c.end - c.pos { return "" }
+    const end = c.pos + size
+    if id == 0 {
+      const name = a2lName(c, end)
+      if name == "sourceMappingURL" { return a2lName(c, end) }
+    }
+    c.pos = end
+  }
+  return ""
+}
+
+function a2lName(c: WasmCursor, end: i32): string {
+  const n = wcU32(c)
+  if c.failed || n < 0 || n > end - c.pos { return "" }
+  const s = __str_from_bytes__(c.b, c.pos, n)
+  c.pos = c.pos + n
+  return s
+}
+
+// ── the source map ───────────────────────────────────────────────────────────
+
+// The JSON text a source map is, and the cursor `a2lParseMap` reads it with.
+let jText = ""
+let jPos = 0
+
+// Reads source map `text` into the map state: its sources (with `sourceRoot` prefixed to a
+// file) and the transitions of its first generated line. False on anything malformed.
+function a2lParseMap(text: string): boolean {
+  jText = text
+  jPos = 0
+  aSources = []
+  aOff = []
+  aHas = []
+  aSrc = []
+  aLine = []
+  aCol = []
+  const sources: string[] = []
+  let root = ""
+  let mappings = ""
+  if !jEat('{') { return false }
+  if !jEat('}') {
+    let more = true
+    while more {
+      jWs()
+      if !jIsQuote() { return false }
+      const key = jString()
+      if !aMapOk || !jEat(':') { return false }
+      if key == "sources" {
+        if !jEat('[') { return false }
+        if !jEat(']') {
+          let items = true
+          while items {
+            // A `null` source is legal JSON and names nothing.
+            jWs()
+            if jIsQuote() {
+              sources.push(jString())
+              if !aMapOk { return false }
+            } else {
+              if !jSkip() { return false }
+              sources.push("")
+            }
+            if jEat(']') { items = false }
+            else if !jEat(',') { return false }
+          }
+        }
+      } else if key == "sourceRoot" {
+        jWs()
+        if !jIsQuote() { return false }
+        root = jString()
+        if !aMapOk { return false }
+      } else if key == "mappings" {
+        jWs()
+        if !jIsQuote() { return false }
+        mappings = jString()
+        if !aMapOk { return false }
+      } else if !jSkip() {
+        return false
+      }
+      if jEat('}') { more = false }
+      else if !jEat(',') { return false }
+    }
+  }
+  if root != "" && root[root.length - 1] != '/' { root = root + "/" }
+  for s in sources {
+    if spIsFile(s) { aSources.push(root + s) } else { aSources.push(s) }
+  }
+  return a2lMappings(mappings)
+}
+
+// Decodes the first generated line of `mappings` (a wasm map has one; anything after a `;`
+// describes no module byte) into the transitions, sorted by offset, stable.
+function a2lMappings(m: string): boolean {
+  let st0 = 0
+  let st1 = 0
+  let st2 = 0
+  let st3 = 0
+  let i = 0
+  while i < m.length && m[i] != ';' {
+    let j = i
+    while j < m.length && m[j] != ',' && m[j] != ';' { j = j + 1 }
+    if j > i {
+      const fields: i32[] = []
+      let v = 0
+      let shift = 0
+      let k = i
+      while k < j {
+        const d = a2lB64(m[k])
+        if d < 0 || shift > 30 { return false }
+        v = v | ((d & 31) << shift)
+        shift = shift + 5
+        if (d & 32) == 0 {
+          const x = v >>> 1
+          fields.push(if (v & 1) == 1 { 0 - x } else { x })
+          v = 0
+          shift = 0
+        }
+        k = k + 1
+      }
+      const nf = fields.length
+      if nf > 0 { st0 = st0 + fields[0] }
+      if nf > 1 { st1 = st1 + fields[1] }
+      if nf > 2 { st2 = st2 + fields[2] }
+      if nf > 3 { st3 = st3 + fields[3] }
+      a2lInsert(st0, nf >= 4, st1, st2, st3)
+    }
+    i = j
+    if i < m.length && m[i] == ',' { i = i + 1 }
+  }
+  return true
+}
+
+// Inserts one transition after every earlier one at or before its offset.
+function a2lInsert(off: i32, has: boolean, src: i32, line: i32, col: i32) {
+  let at = aOff.length
+  while at > 0 && aOff[at - 1] > off { at = at - 1 }
+  aOff.push(0)
+  aHas.push(0)
+  aSrc.push(0)
+  aLine.push(0)
+  aCol.push(0)
+  let k = aOff.length - 1
+  while k > at {
+    aOff[k] = aOff[k - 1]
+    aHas[k] = aHas[k - 1]
+    aSrc[k] = aSrc[k - 1]
+    aLine[k] = aLine[k - 1]
+    aCol[k] = aCol[k - 1]
+    k = k - 1
+  }
+  aOff[at] = off
+  aHas[at] = if has { 1 } else { 0 }
+  aSrc[at] = src
+  aLine[at] = line
+  aCol[at] = col
+}
+
+function a2lB64(c: i32): i32 {
+  if c >= 'A' && c <= 'Z' { return c - 'A' }
+  if c >= 'a' && c <= 'z' { return c - 'a' + 26 }
+  if c >= '0' && c <= '9' { return c - '0' + 52 }
+  if c == '+' { return 62 }
+  if c == '/' { return 63 }
+  return -1
+}
+
+function jWs() {
+  while jPos < jText.length && a2lSpace(jText[jPos]) { jPos = jPos + 1 }
+}
+
+function jEat(c: i32): boolean {
+  jWs()
+  if jPos < jText.length && jText[jPos] == c {
+    jPos = jPos + 1
+    return true
+  }
+  return false
+}
+
+function jIsQuote(): boolean {
+  return jPos < jText.length && jText[jPos] == '"'
+}
+
+// The string at the cursor (just past `jWs`, on its quote); `aMapOk` says whether it read.
+function jString(): string {
+  aMapOk = false
+  jPos = jPos + 1
+  const out: u8[] = []
+  while jPos < jText.length {
+    const c = jText[jPos]
+    jPos = jPos + 1
+    if c == '"' {
+      aMapOk = true
+      return __str_from_bytes__(out, 0, out.length)
+    }
+    if c != '\\' {
+      out.push(c)
+    } else {
+      if jPos >= jText.length { return "" }
+      const e = jText[jPos]
+      jPos = jPos + 1
+      let ch = e
+      if e == 'n' { ch = 10 }
+      if e == 't' { ch = 9 }
+      if e == 'r' { ch = 13 }
+      if e == 'b' { ch = 8 }
+      if e == 'f' { ch = 12 }
+      if e == 'u' {
+        if jPos + 4 > jText.length { return "" }
+        ch = 0
+        let h = 0
+        while h < 4 {
+          const d = a2lHexDigit(jText[jPos + h])
+          if d < 0 { return "" }
+          ch = ch * 16 + d
+          h = h + 1
+        }
+        jPos = jPos + 4
+        if ch >= 0xd800 && ch <= 0xdfff { ch = 0xfffd }
+      }
+      a2lPutUtf8(out, ch)
+    }
+  }
+  return ""
+}
+
+function a2lHexDigit(c: i32): i32 {
+  if c >= '0' && c <= '9' { return c - '0' }
+  if c >= 'a' && c <= 'f' { return c - 'a' + 10 }
+  if c >= 'A' && c <= 'F' { return c - 'A' + 10 }
+  return -1
+}
+
+function a2lPutUtf8(out: u8[], ch: i32) {
+  if ch < 0x80 {
+    out.push(ch)
+  } else if ch < 0x800 {
+    out.push(0xc0 | (ch >> 6))
+    out.push(0x80 | (ch & 63))
+  } else {
+    out.push(0xe0 | (ch >> 12))
+    out.push(0x80 | ((ch >> 6) & 63))
+    out.push(0x80 | (ch & 63))
+  }
+}
+
+// Skips one value of any kind; false when it does not read.
+function jSkip(): boolean {
+  jWs()
+  if jPos >= jText.length { return false }
+  const open = jText[jPos]
+  if open == '"' {
+    jString()
+    return aMapOk
+  }
+  if open == '[' || open == '{' {
+    const close = if open == '[' { ']' } else { '}' }
+    jPos = jPos + 1
+    if jEat(close) { return true }
+    let more = true
+    while more {
+      if open == '{' {
+        jWs()
+        if !jIsQuote() { return false }
+        jString()
+        if !aMapOk || !jEat(':') { return false }
+      }
+      if !jSkip() { return false }
+      more = !jEat(close)
+      if more && !jEat(',') { return false }
+    }
+    return true
+  }
+  let n = 0
+  while jPos < jText.length {
+    const c = jText[jPos]
+    if c == ',' || c == ']' || c == '}' || a2lSpace(c) { return n > 0 }
+    jPos = jPos + 1
+    n = n + 1
+  }
+  return n > 0
+}
