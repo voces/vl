@@ -5,14 +5,19 @@
 // (D3476's sibling, found when `std/math.vl` grew and an `ax` landed under a fixture's
 // cursor). Loads the real seed; self-ignores without one.
 
-import { filePath } from "./support/filePath.ts";
-import type { ModuleReader } from "../compiler/coreTypes.ts";
-import { loadWasmChecker } from "../lsp/src/wasmCheckerNode.ts";
+//
+// Run with:  node --test tests/node/query_entry_only.ts
 
-const SEED = filePath(new URL("../build/vl-compiler.wasm", import.meta.url));
+import { statSync } from "node:fs";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import type { ModuleReader } from "../../compiler/coreTypes.ts";
+import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
+
+const SEED = fileURLToPath(new URL("../../build/vl-compiler.wasm", import.meta.url));
 const ignore = (() => {
   try {
-    Deno.statSync(SEED);
+    statSync(SEED);
     return false;
   } catch {
     return true;
@@ -27,7 +32,7 @@ const main = 'import { far } from "./util"\nfunction farAway(x: i32): i32 { x }\
 const read: ModuleReader = (key: string) =>
   ({ "/proj/util.vl": util, "/proj/main.vl": main } as Record<string, string>)[key];
 
-Deno.test({ name: "cursor queries answer from the entry file only", ignore }, async () => {
+test("cursor queries answer from the entry file only", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, () => {})!;
   // LSP coordinates: 0-based line 2, character 9 is inside `farAway` in main.vl.
   const def = await checker.definitionAt!(main, "/proj/main.vl", read, 2, 9);
