@@ -14296,3 +14296,20 @@ measure: the compiler's whole self-compile output is byte-identical and the cold
 rather than 11 s. `build.rs` refuses an artifact whose recorded seed key is not the embedded seed's,
 so a binary cannot carry two compilers. Winch and a lower Cranelift tier were not taken; a JS-engine
 seed is a separate question.
+
+## `==` and `!=` adapt a bare numeric literal as the ordering operators do (coordinator ruling, 2026-12-03) — D2980
+
+`==` and `!=` adapt a bare numeric literal to the other operand's numeric type by exactly the rule
+`<`, `<=`, `>` and `>=` use (`cmpF32LitAdopts`). Where `<` accepts the literal, `==` accepts it:
+`f32 == 3` is `f32 == 3.0`, and `f64 == 1099511627776` compares at `f64`. Where `<` refuses it,
+`==` refuses it with the same sentence: an integer literal no float holds exactly is "not exact at
+f32 — write it as a float literal to round it" (`intLitMisfitAtFloat`). Before this, `==` took the
+literal at its default type and asked for a lossless widening one way, which `i32` and `f32`, and
+`i64` and `f64`, do not have.
+
+Why: a literal has no type of its own until context gives it one. Treating the two operator
+families differently was an accident, not a contract, and `f32 == 3` meaning anything but
+`f32 == 3.0` would surprise everyone. Two values that are not literals keep the mutual-assignability
+rule.
+
+**Ruled by** the coordinator (2026-12-03), for the issues lane. The owner may overrule.
