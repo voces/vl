@@ -1,7 +1,7 @@
 // `std:date` against the platform's own calendar. JavaScript's `Date` is proleptic Gregorian
 // UTC with 86,400-second days, the same model, and its `toISOString` writes the same text,
 // expanded `±YYYYYY` years included. So over a deterministic spread of instants across its
-// whole range (±8.64e15 ms), `formatIsoUtc` must equal `toISOString`, `utcDate` must equal
+// whole range (±8.64e15 ms), `toIsoUtc` must equal `toISOString`, `utcDate` must equal
 // the `getUTC*` fields, and `parseIsoUtc` must invert both. Refusals are checked by kind and
 // offset.
 //
@@ -21,9 +21,9 @@ if (GATED && !ENABLED) {
   console.warn("[vl-std-date] skipped — missing vl binary or seed wasm.");
 }
 
-// One line per case: `F <ms>` prints formatIsoUtc, then the utcDate fields, then whether
+// One line per case: `F <ms>` prints toIsoUtc, then the utcDate fields, then whether
 // parseIsoUtc and utcMillis invert it; `P <text>` prints parseIsoUtc's result.
-const PROBE_SRC = (dir: string) => `import { utcDate, utcMillis, formatIsoUtc, parseIsoUtc, DateError } from "std:date"
+const PROBE_SRC = (dir: string) => `import { utcDate, utcMillis, toIsoUtc, parseIsoUtc, DateError } from "std:date"
 import { IoError, readTextFile } from "std:fs"
 import { parseI64, toString } from "std:fmt"
 import { split } from "std:str"
@@ -42,7 +42,7 @@ if txt is IoError {
     if line[0] == 70 {
       const ms = parseI64(arg)
       if ms is i64 {
-        const s = formatIsoUtc(ms)
+        const s = toIsoUtc(ms)
         const d = utcDate(ms)
         const back = parseIsoUtc(s)
         const inv = utcMillis(d)
@@ -128,7 +128,7 @@ const instants = (): number[] => {
 };
 
 Deno.test({
-  name: "std:date: formatIsoUtc and utcDate match JavaScript's Date, and invert exactly",
+  name: "std:date: toIsoUtc and utcDate match JavaScript's Date, and invert exactly",
   ignore: !ENABLED,
   fn: async () => {
     const xs = instants();
@@ -197,8 +197,26 @@ Deno.test({
       ["2026-12-03T00:00:00Zjunk", "syntax 20"],
       ["+12026-01-01T00:00:00Z", "syntax 1"],
       ["", "syntax 0"],
+      ["-000000-01-01T00:00:00Z", "syntax 0"],
+      ["+292278994-08-17T07:12:55.808Z", "range 0"],
+      ["-292275055-05-16T16:47:04.191Z", "range 0"],
+      ["+292278994-08-17T07:12:55.807-00:01", "range 0"],
     ];
     const got = await run(rows.map(([t]) => `P ${t}`));
     expectAll("refuse", got, rows.map(([, w]) => w));
+  },
+});
+
+Deno.test({
+  // Past JavaScript's range: the two ends of i64 milliseconds format, split and invert exactly.
+  name: "std:date: every i64 round-trips, the two extremes included",
+  ignore: !ENABLED,
+  fn: async () => {
+    const got = await run(["F 9223372036854775807", "F -9223372036854775808", "F 6311390400000000000"]);
+    expectAll("extremes", got, [
+      "+292278994-08-17T07:12:55.807Z 292278994 8 17 7 12 55 807 inverse",
+      "-292275055-05-16T16:47:04.192Z -292275055 5 16 16 47 4 192 inverse",
+      "+200001970-01-01T00:00:00.000Z 200001970 1 1 0 0 0 0 inverse",
+    ]);
   },
 });

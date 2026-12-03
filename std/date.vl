@@ -1,15 +1,17 @@
 // `std:date` — UTC calendar dates and RFC 3339 text, from and to Unix milliseconds.
 //
-//     import { utcDate, utcMillis, formatIsoUtc, parseIsoUtc, DateError } from "std:date"
+//     import { utcDate, utcMillis, toIsoUtc, parseIsoUtc, DateError } from "std:date"
 //
 // Pure arithmetic with no host import; the current time is `std:time`'s `nowMillis`. The
-// calendar is the proleptic Gregorian one, extended both ways, and every day has 86,400
-// seconds. Not here: time zones beyond a numeric offset, leap seconds, weekdays, durations,
-// or formats other than RFC 3339.
+// calendar is proleptic Gregorian, extended both ways, with 86,400-second days. `Iso` in these
+// names means the RFC 3339 profile plus signed expanded years: no date-only text, basic
+// format, week or ordinal dates, or offsets without a colon. Not here: time zones beyond a
+// numeric offset, leap seconds, weekdays, durations.
 
 // Why a conversion was refused. Branch on `kind`: `"syntax"` for text that is not RFC 3339,
 // `"range"` for a field outside its calendar range (a February 30th, hour 24, second 60).
-// `at` is a byte offset into the parsed text, and 0 from `utcMillis`; `msg` is prose.
+// `at` is a byte offset into the parsed text and may equal its length; it is 0 from
+// `utcMillis`. `msg` is prose. An instant outside i64 milliseconds is `"range"` too.
 export type DateError = { at: i32, kind: "syntax" | "range", msg: string }
 
 // A moment in UTC, split into calendar fields. `month` is 1 to 12, `day` 1 to 31, and
@@ -26,8 +28,11 @@ export type UtcDate = {
 
 const MS_PER_DAY: i64 = 86400000
 
-// The largest year whose milliseconds fit an i64, with room to spare.
-const YEAR_LIMIT = 200000000
+// The years `utcDate` can answer, the ones an i64 of milliseconds reaches.
+const YEAR_MIN = -292275055
+const YEAR_MAX = 292278994
+const I64_MAX: i64 = 9223372036854775807
+const I64_MIN: i64 = -9223372036854775807 - 1
 
 function floorDiv(a: i64, b: i64): i64 {
   const q = a / b
@@ -94,7 +99,7 @@ function syntaxErr(at: i32, msg: string): DateError {
 
 // The fields' range check, shared by `utcMillis` and the parser; `at` locates each field.
 function checkFields(d: UtcDate, at: i32[]): DateError | null {
-  if d.year < 0 - YEAR_LIMIT || d.year > YEAR_LIMIT {
+  if d.year < YEAR_MIN || d.year > YEAR_MAX {
     return rangeErr(at[0], "year out of range")
   }
   if d.month < 1 || d.month > 12 {
@@ -116,23 +121,46 @@ function checkFields(d: UtcDate, at: i32[]): DateError | null {
   return null
 }
 
-function fieldsToMillis(d: UtcDate): i64 {
+// The instant `d` names, less `offset`, or a `"range"` error at `at` when it leaves i64.
+function fieldsToMillis(d: UtcDate, offset: i64, at: i32): i64 | DateError {
   const days = daysFromCivil(d.year as i64, d.month as i64, d.day as i64)
-  return days * MS_PER_DAY
-    + (d.hour as i64) * 3600000
+  const tod = (d.hour as i64) * 3600000
     + (d.minute as i64) * 60000
     + (d.second as i64) * 1000
     + (d.millis as i64)
+  // `days * MS_PER_DAY + tod - offset`, refused instead of wrapping.
+  let r: i64 = 0
+  if days >= 0 {
+    if days > (I64_MAX - tod) / MS_PER_DAY {
+      return rangeErr(at, "instant out of range")
+    }
+    r = days * MS_PER_DAY + tod
+  } else {
+    const up = days + 1
+    if up < I64_MIN / MS_PER_DAY { return rangeErr(at, "instant out of range") }
+    const base = up * MS_PER_DAY
+    if base < I64_MIN + (MS_PER_DAY - tod) {
+      return rangeErr(at, "instant out of range")
+    }
+    r = base + (tod - MS_PER_DAY)
+  }
+  if offset > 0 && r < I64_MIN + offset {
+    return rangeErr(at, "instant out of range")
+  }
+  if offset < 0 && r > I64_MAX + offset {
+    return rangeErr(at, "instant out of range")
+  }
+  return r - offset
 }
 
 // The Unix milliseconds of `self`, the inverse of `utcDate`. Strict: a field outside its
-// range is a `"range"` error rather than rolling over, so February 30th is refused. Years
-// are limited to plus or minus 200 million.
+// range is a `"range"` error rather than rolling over, so February 30th is refused. Exact
+// over every i64: `utcMillis(utcDate(ms))` is `ms`.
 export function utcMillis(self: UtcDate): i64 | DateError {
   const zeros: i32[] = [0, 0, 0, 0, 0, 0, 0]
   const e = checkFields(self, zeros)
   if e != null { return e }
-  return fieldsToMillis(self)
+  return fieldsToMillis(self, 0, 0)
 }
 
 function pushDigits(out: i32[], v: i64, width: i32) {
@@ -150,9 +178,9 @@ function pushDigits(out: i32[], v: i64, width: i32) {
 }
 
 // `self` as RFC 3339 text in UTC with milliseconds, `YYYY-MM-DDThh:mm:ss.sssZ`. Total;
-// a year outside 0 to 9999 is written with a sign and at least six digits (`+012026`, `-000001`),
-// ISO 8601's expanded form, which `parseIsoUtc` also reads.
-export function formatIsoUtc(self: i64): string {
+// a year outside 0 to 9999 is written with a sign and at least six digits (`+012026`,
+// `-000001`), ISO 8601's expanded form. `parseIsoUtc` reads back every result exactly.
+export function toIsoUtc(self: i64): string {
   const d = utcDate(self)
   const out: i32[] = []
   if d.year < 0 || d.year > 9999 {
@@ -204,14 +232,17 @@ export function parseIsoUtc(self: string): i64 | DateError {
   if s.length > 0 && (s[0] == 43 || s[0] == 45) {
     let n = 1
     let v: i64 = 0
-    while n < s.length && isDigit(s[n]) && v <= (YEAR_LIMIT as i64) {
+    while n < s.length && isDigit(s[n]) && v <= (YEAR_MAX as i64) {
       v = v * 10 + ((s[n] - 48) as i64)
       n = n + 1
     }
     if n - 1 < 6 {
       return syntaxErr(1, "a signed year needs at least six digits")
     }
-    if v > (YEAR_LIMIT as i64) { return rangeErr(0, "year out of range") }
+    if s[0] == 45 && v == 0 {
+      return syntaxErr(0, "year -000000 is not allowed")
+    }
+    if v > (YEAR_MAX as i64) { return rangeErr(0, "year out of range") }
     year = v as% i32
     if s[0] == 45 { year = 0 - year }
     i = n
@@ -293,5 +324,5 @@ export function parseIsoUtc(self: string): i64 | DateError {
   }
   const e = checkFields(d, at)
   if e != null { return e }
-  return fieldsToMillis(d) - offset
+  return fieldsToMillis(d, offset, 0)
 }

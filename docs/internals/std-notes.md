@@ -1327,10 +1327,18 @@ Slice S3 of `docs/internals/simd-design.md` — the `F32x4` surface over the `__
 * **`DateError` follows `JsonError`/`Base64Error`**: `at` first, a literal-union `kind`, prose
   `msg`; `at` is 0 when no text was parsed, as `JsonError`'s is on render.
 * **The arithmetic is Hinnant's `days_from_civil`/`civil_from_days`** over floor division, so
-  negative instants need no special case. Years are bounded at ±200 million in `utcMillis` and
-  `parseIsoUtc`, well inside i64 milliseconds; `utcDate` is total over every i64.
+  negative instants need no special case.
 * **The oracle is JavaScript's `Date`**: the same proleptic-Gregorian, leap-second-free model,
   and `toISOString` writes the same `±YYYYYY` expanded years, so `tests/vl_std_date_test.ts`
   compares text and fields over its whole ±8.64e15 ms range.
 * **A fraction past milliseconds is truncated**, not rounded: rounding could carry into the
   seconds and across a day boundary, and truncation is what `Date.parse` does.
+* **Admission**: D2's language-story clause, as the calendar half of #11298; no in-tree
+  consumer yet.
+* **`toIsoUtc`, not `formatIsoUtc`** (review): std renders with `to*` (`toJson`, `toString`,
+  `toFixed`) and parses with `parse*`, so the pair reads like `toJson`/`parseJson`.
+* **`Iso` means the RFC 3339 profile plus expanded years**, said in the header: the name is
+  the one people search for (JavaScript's `toISOString`), and `Rfc3339` would be inexact too.
+* **Bounded by i64, not by an arbitrary year**: `utcMillis` and `parseIsoUtc` refuse only an
+  instant that leaves i64 milliseconds, so both invert `utcDate`/`toIsoUtc` over every i64.
+  `-000000` is refused, as RFC 3339 and `Date.parse` refuse it.
