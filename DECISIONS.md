@@ -14336,3 +14336,30 @@ families differently was an accident, not a contract, and `f32 == 3` meaning any
 rule.
 
 **Ruled by** the coordinator (2026-12-03), for the issues lane. The owner may overrule.
+
+## FNREP flip accepted at +3.77% L2 (coordinator ruled, 2026-12-03; owner may overrule) — #11060, #11583
+
+`FNREP_FLIP = true`: R2a's override decides every function value's storage by default. On the
+fixpoint flip seed, 0 of 8,568 `@run` programs print anything different with the override on and
+off, and every behaviour gate passes. Generated code costs +0.25% guest fuel on plumb-shape (the
+walk is skipped for a program with no function value, #11575). The self-compile costs +3.77% L2 on
+its base master: the compiler pays for the walk, the decision, the re-type and the rebuild over its
+own function values.
+
+Why accept it: that price buys the step after which the frozen holder and delivery arms can be
+deleted, which is #11060's point. R2a is a bridge: it re-types each class through the tag
+channel's own writers and a held class keeps today's storage, so the flip by itself makes no frozen
+arm dead. The cost comes back at R3/R4 (the walk and the re-type deleted), not at the next PR.
+
+Conditions:
+1. The ledger line names the per-phase L2 breakdown of the rise, and says it is returned by R3/R4.
+   Every R2/R3/R4 PR records its L2 delta against that ledger line, so the return is measured.
+2. Order: batch 1 commits an instrument printing the `decHeld*` totals by place kind over the
+   closures corpus and the full corpus (a ratchet, counts may only fall), and deletes each
+   fnrep-design §2.7 R2a arm whose hold count is already 0, in §2.7 order. Then R2b, R2c, R2d,
+   then R3, then R4. R3 waits until no class it decides is held (after R2d); fnrep-design §4 is
+   corrected to say so.
+3. `$VL_TEST_FNREP_FAULT=6` (the off switch) and `scripts/fnrep-flip-check.sh` stay until R3: while
+   R2b–R2d delete arms, the on/off A/B is the bisect tool. The R3 PR deletes them.
+
+**Ruled by** the coordinator (2026-12-03), on lane FNREP-7's measurements. The owner may overrule.
