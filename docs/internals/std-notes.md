@@ -250,7 +250,7 @@ Each now says so, in the shape the `concat`-vs-`+` bullet uses.
   `std:array`'s `sort` has the same shape for the same reason.
 - **`store8` must stay one instruction.** A read-modify-write over the containing word is
   unobservable from VL (no threads, no shared memory) but not from the host, and
-  `tests/vl_exported_memory_test.ts` reads the untouched neighbours through the exported
+  `tests/node/exported_memory.ts` reads the untouched neighbours through the exported
   memory. `store16` was two byte-wide read-modify-writes because a halfword at an address
   congruent to 3 mod 4 straddles two words; the instruction has no such difficulty.
 - **The views are `new` because VL is STRUCTURALLY typed** (`newtype-design.md`): spelled
