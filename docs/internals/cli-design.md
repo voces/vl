@@ -136,7 +136,8 @@ CMD_READ_FILE  2   // read cliCmdPath(); commit via cliFileCommit(found, data)
 CMD_WRITE_FILE 3   // write cliCmdData() to cliCmdPath(); commit via cliWriteCommit
 CMD_PRINT_OUT  4   // write cliCmdData() (+ newline) to stdout; no commit
 CMD_PRINT_ERR  5   // write cliCmdData() (+ newline) to stderr; no commit
-CMD_READ_STDIN 6   // slurp stdin; commit via cliFileCommit(found, data)
+CMD_READ_STDIN 6   // slurp stdin as text; commit via cliFileCommit(found, data). Stdin that is
+                   // not UTF-8 ends the run (rc 1) naming the offset of its first bad byte
 CMD_TEST_*   7-9   // see `test` below
 CMD_VALIDATE  10   // validate the module now in rbyte*; commit via cliValidateCommit(ok)
 CMD_TEST_ENQUEUE 11 // queue cliCmdPath() for `vl test`'s compile pool; no commit
@@ -144,9 +145,10 @@ CMD_TEST_COMPILE 12 // compile every queued file; commit each via cliTestCompile
 CMD_CHECK_*  13-15  // see `vl check`'s root pool
 CMD_READ_FILE_BYTES 16 // read cliCmdPath()'s bytes into cliBytesIn*; commit via cliFileCommit(found)
 CMD_REALPATH 17     // resolve cliCmdPath() to its real path; commit it via cliFileCommit(found)
+CMD_READ_STDIN_BYTES 18 // read stdin's bytes into cliBytesIn*; commit via cliFileCommit(found)
 ```
 
-16 and 17 are `vl addr2line`'s and need no generation bump: only an `addr2line` session
+16 to 18 are `vl addr2line`'s and need no generation bump: only an `addr2line` session
 issues them, a host routes `addr2line` to the pump only once it serves them, and a seed
 that predates them refuses `addr2line` with a usage error rather than a wrong answer.
 

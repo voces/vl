@@ -9808,6 +9808,7 @@ const CMD_CHECK_POOL: i32 = 14;
 const CMD_CHECK_ROOT_DONE: i32 = 15;
 const CMD_READ_FILE_BYTES: i32 = 16;
 const CMD_REALPATH: i32 = 17;
+const CMD_READ_STDIN_BYTES: i32 = 18;
 
 // ── TEST-ONLY fault injection ($VL_FAULT_INJECT) ──────────────────────────────
 //
@@ -10826,13 +10827,38 @@ fn pump_session(
                     .map_err(|e| Error::from(e).context(format!("writing `{path}`")))?;
             }
             CMD_READ_STDIN => {
-                // `… | vl fmt` — slurp stdin and commit it like a file read. Bytes that are
-                // not UTF-8 (a pasted trace for `vl addr2line`) arrive replaced.
+                // `… | vl fmt` — slurp stdin and commit it like a file read. A text read: stdin
+                // that is not UTF-8 stops the run naming its first bad byte, never replaced or
+                // dropped; a caller that wants bytes asks CMD_READ_STDIN_BYTES.
                 use std::io::Read;
                 sink.side_effect = true;
                 let mut raw = Vec::new();
-                std::io::stdin().read_to_end(&mut raw).ok();
-                result_in.send(&mut store, &String::from_utf8_lossy(&raw))?;
+                std::io::stdin().read_to_end(&mut raw)?;
+                match String::from_utf8(raw) {
+                    Ok(s) => {
+                        result_in.send(&mut store, &s)?;
+                        file_commit.call(&mut store, 1)?;
+                    }
+                    Err(e) => {
+                        let sub = args.first().map_or("", String::as_str);
+                        sink.err(format!(
+                            "vl {sub}: stdin is not UTF-8: invalid byte at offset {}",
+                            e.utf8_error().valid_up_to()
+                        ))?;
+                        return Ok(EXIT_FAILED);
+                    }
+                }
+            }
+            CMD_READ_STDIN_BYTES => {
+                // Stdin's raw bytes into `cliBytesIn`, as CMD_READ_FILE_BYTES stages a file's.
+                use std::io::Read;
+                sink.side_effect = true;
+                let mut raw = Vec::new();
+                std::io::stdin().read_to_end(&mut raw)?;
+                let reset = inst.get_typed_func::<(), i32>(&mut store, "cliBytesInReset")?;
+                let load = inst.get_typed_func::<i32, i32>(&mut store, "cliBytesInLoad")?;
+                reset.call(&mut store, ())?;
+                load_staged(&mut store, &inst, &load, &raw)?;
                 file_commit.call(&mut store, 1)?;
             }
             CMD_READ_FILE_BYTES => {

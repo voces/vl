@@ -1111,7 +1111,7 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
 // prints and STASH (outputs), and refuses every other code; `vl build` issues none. A
 // `vl check` action serves LIST_DIR and READ_FILE through the recorded reader, keys
 // VALIDATE on the host build, and stores no run that issued WRITE_FILE, READ_STDIN,
-// READ_FILE_BYTES or REALPATH (`vl addr2line`'s).
+// READ_FILE_BYTES, REALPATH or READ_STDIN_BYTES (`vl addr2line`'s).
 const COMMANDS: Record<string, "input" | "output" | "uncached"> = {
   CMD_DONE: "output",
   CMD_LIST_DIR: "input",
@@ -1131,6 +1131,7 @@ const COMMANDS: Record<string, "input" | "output" | "uncached"> = {
   CMD_CHECK_ROOT_DONE: "output",
   CMD_READ_FILE_BYTES: "uncached",
   CMD_REALPATH: "uncached",
+  CMD_READ_STDIN_BYTES: "uncached",
 };
 
 Deno.test("compile cache: the seed is keyed on the bytes that compile, read once", async () => {
