@@ -1899,64 +1899,6 @@ impl EmitSpans {
     }
 }
 
-/// The BYTE OFFSET an engine validation message names, or `None` when it names none.
-///
-/// wasmtime spells it two ways and both arrive here: `(at offset 0x11b)` from
-/// `Module::validate` and `at offset 188` from `Module::new`'s translation error. The
-/// LAST occurrence wins - a `Caused by:` chain repeats the inner message under the outer.
-///
-/// THE COMPILER CARRIES THE SAME PARSER IN VL (`engineFailOffset`, compiler/driver.vl):
-/// `vl check --codegen` renders its verdict inside the CLI pump, which this code never
-/// enters, so each channel reads the engine's own spelling for itself. They move together.
-fn engine_fail_offset(msg: &str) -> Option<i32> {
-    let mut found = None;
-    let mut rest = msg;
-    while let Some(k) = rest.find("at offset ") {
-        let tail = &rest[k + "at offset ".len()..];
-        let (digits, radix) = match tail.strip_prefix("0x") {
-            Some(hex) => (hex, 16),
-            None => (tail, 10),
-        };
-        let end = digits
-            .find(|c: char| !c.is_digit(radix))
-            .unwrap_or(digits.len());
-        if end > 0 {
-            if let Ok(v) = i64::from_str_radix(&digits[..end], radix) {
-                if v >= 0 && v <= i32::MAX as i64 {
-                    found = Some(v as i32);
-                }
-            }
-        }
-        rest = &rest[k + "at offset ".len()..];
-    }
-    found
-}
-
-/// `engine_fail_offset` against the case table the guest's `engineFailOffset` is graded
-/// on too (tests/vl_engine_fail_offset_test.ts), so the two parsers cannot drift apart.
-#[cfg(test)]
-mod engine_offset_tests {
-    use super::engine_fail_offset;
-
-    const CASES: &str = include_str!("../../../tests/fixtures/engine-fail-offset.txt");
-
-    #[test]
-    fn engine_offset_table() {
-        let mut n = 0;
-        for line in CASES.lines() {
-            if line.starts_with('#') || line.is_empty() {
-                continue;
-            }
-            let (want, msg) = line.split_once('|').expect("a case is `<want>|<message>`");
-            let want: i32 = want.parse().expect("a case's want is an i32");
-            let want = if want < 0 { None } else { Some(want) };
-            assert_eq!(engine_fail_offset(msg), want, "message: {msg:?}");
-            n += 1;
-        }
-        assert!(n > 0, "the case table is empty");
-    }
-}
-
 /// Read one guest string through the per-element `<name>Len(i)` / `<name>At(i, j)` ABI.
 ///
 /// STAGE 2c: the element is a UTF-8 **byte**, not a code point. Every one of the five
@@ -4445,7 +4387,7 @@ fn invalid_headline(
     }
     let located = session.and_then(|(mut store, inst)| {
         let spans = EmitSpans::probe(&mut store, &inst)?;
-        let off = engine_fail_offset(text)?;
+        let off = guest_engine_fail_offset(&mut store, &inst, text)?;
         spans.locate(&mut store, off, entry)
     });
     let headline = match &located {
@@ -7801,59 +7743,78 @@ fn strip_src(
     engine: &Engine,
     compiler: &CompilerSource,
 ) -> Result<Option<Vec<u8>>> {
+    section_op(bytes, session, engine, compiler, SectionOp::StripSrc, None)
+}
+
+/// The compiler's module-rewriting exports over the staged `optIn` (`compiler/opt_scan.vl`).
+#[derive(Clone, Copy)]
+enum SectionOp {
+    StripSrc,
+    StripCustom,
+    SetMapUrl,
+}
+
+/// `bytes` rewritten by the compiler's section export `op` with `arg` staged as its argument
+/// (`optArgLoad`); `None` when `op` answers 0.
+fn section_op(
+    bytes: &[u8],
+    session: Option<&mut (Store<()>, Instance)>,
+    engine: &Engine,
+    compiler: &CompilerSource,
+    op: SectionOp,
+    arg: Option<&str>,
+) -> Result<Option<Vec<u8>>> {
     let mut fresh = None;
     let (store, inst) = match session {
         Some(s) => s,
         None => fresh.insert(load_compiler(engine, compiler)?),
     };
     opt_stage(store, inst, bytes)?;
-    let strip = inst.get_typed_func::<(), i32>(&mut *store, "optStripSrc")?;
-    let removed = strip.call(&mut *store, ())? == 1;
+    if let Some(a) = arg {
+        opt_stage_arg(store, inst, a.as_bytes())?;
+    }
+    let f = match op {
+        SectionOp::StripSrc => inst.get_typed_func::<(), i32>(&mut *store, "optStripSrc")?,
+        SectionOp::StripCustom => inst.get_typed_func::<(), i32>(&mut *store, "optStripCustom")?,
+        SectionOp::SetMapUrl => inst.get_typed_func::<(), i32>(&mut *store, "optSetMapUrl")?,
+    };
+    let done = f.call(&mut *store, ())? == 1;
     let out = BytesOut::probe(store, inst, "optOut")?.read(store)?;
-    Ok(removed.then_some(out))
+    Ok(done.then_some(out))
 }
 
-fn put_leb_u32(out: &mut Vec<u8>, mut v: u32) {
-    loop {
-        let byte = (v & 0x7f) as u8;
-        v >>= 7;
-        if v == 0 {
-            out.push(byte);
-            return;
-        }
-        out.push(byte | 0x80);
+/// Stage `arg` as the argument of the compiler's `optStripCustom` and `optSetMapUrl`.
+fn opt_stage_arg(store: &mut Store<()>, inst: &Instance, arg: &[u8]) -> Result<()> {
+    let reset = inst.get_typed_func::<(), i32>(&mut *store, "optArgReset")?;
+    let load = inst.get_typed_func::<i32, i32>(&mut *store, "optArgLoad")?;
+    let mem = io_mem(&mut *store, inst)
+        .ok_or_else(|| Error::msg("the compiler exports no staging memory for optArgLoad"))?;
+    reset.call(&mut *store, ())?;
+    let cap = mem.data_size(&*store).max(1);
+    for chunk in arg.chunks(cap) {
+        mem.write(&mut *store, 0, chunk)?;
+        load.call(&mut *store, chunk.len() as i32)?;
     }
+    Ok(())
 }
 
-/// `bytes` without its custom section `name`, or `None` when it has none (or its section
-/// framing does not parse), so a caller rewrites a module only when something was removed.
-fn without_custom_section(bytes: &[u8], name: &str) -> Option<Vec<u8>> {
-    if bytes.len() < 8 || &bytes[0..4] != b"\0asm" {
-        return None;
-    }
-    let mut out = bytes[..8].to_vec();
-    let mut removed = false;
-    let mut i = 8usize;
-    while i < bytes.len() {
-        let start = i;
-        let id = bytes[i];
-        i += 1;
-        let size = uleb(bytes, &mut i)? as usize;
-        let end = i.checked_add(size).filter(|&e| e <= bytes.len())?;
-        let mut p = i;
-        if id == 0 && wasm_name(bytes, &mut p).as_deref() == Some(name) {
-            removed = true;
-        } else {
-            out.extend_from_slice(&bytes[start..end]);
-        }
-        i = end;
-    }
-    removed.then_some(out)
+/// Stage `arg` as the compiler's `hostArg` (`compiler/host_arg.vl`).
+fn stage_host_arg(store: &mut Store<()>, inst: &Instance, arg: &str) -> Result<()> {
+    let reset = inst.get_typed_func::<(), i32>(&mut *store, "hostArgReset")?;
+    let input = StrIn::probe(store, inst, "hostArg")?;
+    reset.call(&mut *store, ())?;
+    input.send(store, arg)
 }
 
-fn put_name(out: &mut Vec<u8>, s: &str) {
-    put_leb_u32(out, s.len() as u32);
-    out.extend_from_slice(s.as_bytes());
+/// The byte offset the engine refusal `msg` names (`hostEngineFailOffset`), or `None` when
+/// it names none or the instance cannot answer.
+fn guest_engine_fail_offset(store: &mut Store<()>, inst: &Instance, msg: &str) -> Option<i32> {
+    stage_host_arg(store, inst, msg).ok()?;
+    let f = inst
+        .get_typed_func::<(), i32>(&mut *store, "hostEngineFailOffset")
+        .ok()?;
+    let off = f.call(&mut *store, ()).ok()?;
+    (off >= 0).then_some(off)
 }
 
 /// `$VL_INLINE_FAULT`: 1 faults the census (`optInline`), 2 the decision, 3 the rewrite
@@ -11740,20 +11701,6 @@ fn transition_at(trans: &SrcTransitions, off: u32) -> Option<(u32, u32, u32)> {
     }
 }
 
-/// `bytes` with one more custom section, `sourceMappingURL` naming `url` — the section
-/// DevTools follows to a module's map. Appended, so no other byte moves.
-fn with_source_mapping_url(bytes: &[u8], url: &str) -> Vec<u8> {
-    let mut out =
-        without_custom_section(bytes, "sourceMappingURL").unwrap_or_else(|| bytes.to_vec());
-    let mut sec = Vec::new();
-    put_name(&mut sec, "sourceMappingURL");
-    put_name(&mut sec, url);
-    out.push(0);
-    put_leb_u32(&mut out, sec.len() as u32);
-    out.extend_from_slice(&sec);
-    out
-}
-
 /// The `sourceMappingURL` a module names, or `None`.
 fn source_mapping_url(bytes: &[u8]) -> Option<String> {
     use wasmparser::{Parser, Payload};
@@ -12849,17 +12796,15 @@ fn build_cmd(args: &[String]) -> Result<()> {
         // Under `-O` this is the build's only `vl-src` (the seed omits it otherwise, `--names`
         // or not), and its rows describe the emitter's bytes, which binaryen rewrites: kept
         // through `-g` they would name the wrong source line for a trap.
-        if optimizing {
+        if optimizing || !names {
             if let Some(b) = strip_src(&bytes, session.as_mut(), &compile_engine, &compiler)? {
-                bytes = b;
-            }
-        } else if !names {
-            if let Some(b) = without_custom_section(&bytes, "vl-src") {
                 bytes = b;
             }
         }
         if !names {
-            if let Some(b) = without_custom_section(&bytes, "name") {
+            let op = SectionOp::StripCustom;
+            let s = session.as_mut();
+            if let Some(b) = section_op(&bytes, s, &compile_engine, &compiler, op, Some("name"))? {
                 bytes = b;
             }
         }
@@ -12981,12 +12926,17 @@ fn build_cmd(args: &[String]) -> Result<()> {
     let final_bytes: &[u8] = final_bytes.as_deref().unwrap_or(&bytes);
     // The `sourceMappingURL` section goes on last, naming the map by its file name: the two
     // are written side by side, and a module moved with its map still finds it.
-    let mapped = map_path.as_deref().map(|mp| {
-        let url = std::path::Path::new(mp)
-            .file_name()
-            .map_or_else(|| mp.to_string(), |n| n.to_string_lossy().into_owned());
-        with_source_mapping_url(final_bytes, &url)
-    });
+    let mapped = match map_path.as_deref() {
+        Some(mp) => {
+            let url = std::path::Path::new(mp)
+                .file_name()
+                .map_or_else(|| mp.to_string(), |n| n.to_string_lossy().into_owned());
+            let s = session.as_mut();
+            let op = SectionOp::SetMapUrl;
+            section_op(final_bytes, s, &compile_engine, &compiler, op, Some(&url))?
+        }
+        None => None,
+    };
     if let Some(m) = &mapped {
         std::fs::write(&sink, m)?;
     }
