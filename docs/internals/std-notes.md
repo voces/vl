@@ -717,6 +717,25 @@ Each now says so, in the shape the `concat`-vs-`+` bullet uses.
 - **The core's `indexOf` takes no start offset** (checked: `typecheck.vl` types it at exactly
   one argument), which is why `findFrom` exists.
 
+
+### Search offsets, whitespace and ASCII classes (2026-12-03)
+
+* **Admitted by tree consumers** (coordinator ruling): `scripts/gen-std.vl`, ported from TS,
+  re-implemented them. `findFrom` is also copied in `scripts/lib/common.vl`; `isDigit`,
+  `isAlpha` and `isHex` are hand-written across several scripts and privately in `std:fmt` and
+  `std:json`. Some `isSpace` copies match `isAsciiSpace`; `render-parse-census.vl` (space, tab,
+  CR) and `census-read.vl` (Python's set) deliberately do not, so the follow-up checks each set.
+* **`indexOfFrom`, not a second `indexOf`**: the core's `indexOf` takes one argument, and a
+  std export of the same name would collide with it ("importing a second copy ... would not
+  compile").
+* **No `isIdentStart`**: identifier rules belong to a lexer, not to ASCII; `c.isAsciiAlpha() ||
+  c == '_'` spells one.
+* **No `splitSpace` or `collapseSpace`** (drafted, then dropped): the coordinator conditioned
+  them on two consumers. `splitSpace` had none; `collapseSpace` had one (`gen-std.vl`), because
+  `census-read.vl`'s `collapseWs` trims and follows Python's whitespace set, and the compiler's
+  trims too. Every collapse in the tree trims; a `normalizeSpace` would be the shared meaning.
+* **JSON quoting is `toJson(s)`**; Rust-literal quoting stays private to `gen-std.vl`.
+
 ## `std:test`
 
 - **The D941 family is why the receipt is EAGER.** Every `T`-dependent fact is computed once
