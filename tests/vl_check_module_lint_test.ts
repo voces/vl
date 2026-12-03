@@ -10,7 +10,7 @@
 //   - a DIRECTORY target lints each file as its own entry only, so a shared
 //     dependency's findings are NOT re-reported once per importer.
 //
-// GATING: same as tests/vl_check_module_diag_test.ts — env-gated
+// GATING: env-gated
 // (`SELFHOST_NATIVE_ALIGN=1`) AND requires the built binary + seed wasm.
 //
 // @test-timing native

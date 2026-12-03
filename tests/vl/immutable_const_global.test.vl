@@ -2,10 +2,18 @@
 // (and `A + 1`, `(G as i64) << 40`) into an `*.const`, and only the cells a constant
 // expression cannot replace stay globals — a ref, a start-run initializer, a `let`, an export.
 
-import { it, expect, toEqual, fail } from "std:test"
+import { expect, fail, it, toEqual } from "std:test"
 import { indexOfFrom, join, split, startsWith } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
-import { binaryen, build, env, mustRun, scratchDir, vl, writeIn } from "./support/harness"
+import {
+  binaryen,
+  build,
+  env,
+  mustRun,
+  scratchDir,
+  vl,
+  writeIn,
+} from "./support/harness"
 
 const PROGRAM = "const A = 7\nconst B = -1\nconst C: i64 = -2147483648\nconst D: f64 = -2\nconst E: f32 = -1.5\nconst F = [1, 2, 3]\nconst G = A + 1\nconst S = F[0] + 1\nconst W: i64 = (G as i64) << 40\nlet H = -4\nconst Z = -0.0\nconst M32 = -2147483648\nconst M64: i64 = -9223372036854775808\nexport const P = 9\nfunction use() {\n  H = H - 1\n  print(F[1] + A + B + G + H + S)\n  print(C)\n  print(W)\n  print(D)\n  print(E)\n  print(1.0 / Z)\n  print(M32)\n  print(M64)\n  print(P)\n  const h: i64 = -0xFFFFFFFF\n  let qp: f64 = 0xFFFFFFFF\n  print(h)\n  print(qp)\n}\nuse()"
 
@@ -41,33 +49,45 @@ function afterName(l: string): string {
   return rest.slice(sp + 1, rest.length)
 }
 
-it("immutable const global: a scalar-literal module const is read as its immediate", () => {
-  const d = scratchDir("icg")
-  const src = writeIn(d, "m.vl", PROGRAM)
-  const w = build(src, d + "/m.wasm", [])
-  const wat = mustRun(binaryen("wasm-dis"), [w])
-  const got: string[] = []
-  for l in split(wat, "\n") {
-    if startsWith(l, " (global $") { got.push(afterName(l)) }
-  }
-  if got.length != WANT_GLOBALS.length { fail("want \{WANT_GLOBALS.length} globals, got \{got.length}:\n" + join(got, "\n")) }
-  let i = 0
-  while i < got.length {
-    if !startsWith(got[i], WANT_GLOBALS[i]) { fail("global \{i}: want `\{WANT_GLOBALS[i]}…`, got `\{got[i]}`") }
-    i = i + 1
-  }
-  const useStart = wat.indexOf(" (func $0")
-  const useEnd = indexOfFrom(wat, " (func ", useStart + 1)
-  if useStart < 0 || useEnd < 0 { fail("no `use` body in:\n" + wat) }
-  const use = wat.slice(useStart, useEnd)
-  let at = 0
-  for imm in WANT_IMMEDIATES {
-    const k = indexOfFrom(use, imm, at)
-    if k < 0 { fail("`use` reads no `\{imm}` after offset \{at}:\n" + use) }
-    at = k + imm.length
-  }
-  expect(split(use, "global.get").length - 1).toEqual(WANT_USE_GLOBAL_GETS)
-  const r = vl(["run", src, "--compiler", env("VL_COMPILER_WASM")])
-  expect(r.code).toEqual(0)
-  expect(decodeUtf8Lossy(r.stdout)).toEqual("13\n-2147483648\n8796093022208\n-2\n-1.5\n-Infinity\n-2147483648\n-9223372036854775808\n9\n-4294967295\n4294967295\n")
-})
+it(
+  "immutable const global: a scalar-literal module const is read as its immediate",
+  () => {
+    const d = scratchDir("icg")
+    const src = writeIn(d, "m.vl", PROGRAM)
+    const w = build(src, d + "/m.wasm", [])
+    const wat = mustRun(binaryen("wasm-dis"), [w])
+    const got: string[] = []
+    for l in split(wat, "\n") {
+      if startsWith(l, " (global $") { got.push(afterName(l)) }
+    }
+    if got.length != WANT_GLOBALS.length {
+      fail(
+        "want \{WANT_GLOBALS.length} globals, got \{got.length}:\n"
+          + join(got, "\n"),
+      )
+    }
+    let i = 0
+    while i < got.length {
+      if !startsWith(got[i], WANT_GLOBALS[i]) {
+        fail("global \{i}: want `\{WANT_GLOBALS[i]}…`, got `\{got[i]}`")
+      }
+      i = i + 1
+    }
+    const useStart = wat.indexOf(" (func $0")
+    const useEnd = indexOfFrom(wat, " (func ", useStart + 1)
+    if useStart < 0 || useEnd < 0 { fail("no `use` body in:\n" + wat) }
+    const use = wat.slice(useStart, useEnd)
+    let at = 0
+    for imm in WANT_IMMEDIATES {
+      const k = indexOfFrom(use, imm, at)
+      if k < 0 { fail("`use` reads no `\{imm}` after offset \{at}:\n" + use) }
+      at = k + imm.length
+    }
+    expect(split(use, "global.get").length - 1).toEqual(WANT_USE_GLOBAL_GETS)
+    const r = vl(["run", src, "--compiler", env("VL_COMPILER_WASM")])
+    expect(r.code).toEqual(0)
+    expect(decodeUtf8Lossy(r.stdout)).toEqual(
+      "13\n-2147483648\n8796093022208\n-2\n-1.5\n-Infinity\n-2147483648\n-9223372036854775808\n9\n-4294967295\n4294967295\n",
+    )
+  },
+)
