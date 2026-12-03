@@ -171,13 +171,17 @@ already removes it; spend effort only on the genuinely Deno-specific residue (J1
   checkers, the one-instance probes). Each role's line splits Deno from Node. At the switch
   (after #11581 merged): 64 files; 4 oracle shards, 22 standalone (12 Deno, 10 Node), 37 seed
   hosts (36 Deno, 1 Node), 1 seed ABI.
-  - One Deno file still instantiates emitted wasm: `vl_dts_test.ts` (#11581, `vl build --dts`)
-    runs the module under a host stub that `deno check` types against the generated `.d.ts`, in a
-    spawned `deno run`. Its section reads now use `importEntries`/`exportEntries`. The stub's
-    claim is a type checker's: Node's type stripping checks nothing, and the repo has no `tsc`,
-    so it leaves Deno only with a ruling on the project's TypeScript checker after Deno (J6).
-    Every other Deno `standalone` runs its modules on `nativeRun` or `vl run`, or compiles with
-    the seed and runs natively.
+  - `vl_dts_test.ts` (#11581, `vl build --dts`) instantiated the module under a host stub that
+    `deno check` typed against the generated `.d.ts`. It is now `tests/node/dts.ts`: `tsc
+    --noEmit` checks the stub (its control, a number where an i64 is declared, is refused) and
+    Node runs it. No Deno `standalone` instantiates emitted wasm: each runs its modules on
+    `nativeRun` or `vl run`, or compiles with the seed and runs natively.
+  - **The TypeScript checker after Deno (coordinator ruling, 2026-12-03):** `typescript` is an
+    exact-pinned devDependency and `tsc --noEmit` is the check. A `.d.ts` is for TypeScript
+    consumers, so their own checker is the faithful one; keeping `deno check` would leave a Deno
+    dependency with no exit before J6. Ruled by the coordinator, not the owner. Pinned at 5.9.3,
+    plain JavaScript; the native 7.x is a later upgrade. `tests/node/dts.ts` passes
+    `--skipLibCheck`, because the repo's `@types/node` 18 predates 5.9's typed arrays.
   - Emitted wasm also meets V8 through `WebAssembly.validate`, in seed hosts that check the
     module they just compiled in-process. No `vl` command validates arbitrary bytes, so these
     leave Deno with their whole file's move to `node --test`, where V8 validating is fine:
@@ -228,7 +232,7 @@ with the TS host). Split by subject:
   rule (a failure is a thrown `Error` with want/got, which `node --test` reports as-is). Ruled by the
   coordinator, not the owner; the owner may overrule it.
 
-- **The population, by family (2026-12-03, after the V8 standalones: 261 `tests/*_test.ts`).**
+- **The population, by family (2026-12-03, after the V8 standalones: 263 `tests/*_test.ts`).**
   A family moves as one PR, with the same test count on both sides, file by file. The target
   runner follows what the file tests, not its name: TS that outlives the compiler goes to
   `node --test`, a check over repo files to a `.vl` script, a program's behaviour to `vl test`.
@@ -241,7 +245,7 @@ with the TS host). Split by subject:
   | `ci_*`, `tests_readme`, `roadmap_honest`, `budget_*`, `ir_*`, `keyword_vocabulary` | 18 | `.vl` (repo-meta) | Readers of ci.yml, docs and ratchet files. |
   | `cases_wasm_*` | 4 | `vl test` | The oracle; needs the directive-corpus runner. |
   | `selfhost_native_*` | 17 | `vl test` / `.vl` | Mixed: CLI behaviour, seed ABI, repo checks. 3 seed hosts moved (J2 PR 2). |
-  | `vl_*` | 218 | `vl test` mostly | Mixed. Its 24 census `seed host`s moved to `node --test` (J2 PR 2), and its 5 standalones that run the seed on V8 (J2 PR 6). |
+  | `vl_*` | 220 | `vl test` mostly | Mixed. Its 24 census `seed host`s moved to `node --test` (J2 PR 2), and its 5 standalones that run the seed on V8 (J2 PR 6). |
   | other (`cli_host_tables`, `fetch_seed`, `kill_matrix_report`, `module_gate_agreement`) | 4 | per file | |
 - **J2 PR 1, `lsp_*` (2026-12-03).** All 43 files moved to `tests/node/lsp_*.ts` by one scripted
   conversion: `Deno.test` to `node:test`, the seed from `tests/node/support/vl.ts`

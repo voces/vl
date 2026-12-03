@@ -14435,8 +14435,8 @@ host stages the flag and writes the bytes, with no type logic of its own. It rea
 import and export sections are written from in the same compile: the extern manifest (`ast.vl`
 `externAdd`, which now keeps each parameter's name), the print and fs floor flags, the export
 alias rows and `emitOneFuncType`'s result kind (`fnOwnResultKind`). So the declaration cannot
-name an import the binary lacks or miss one it has; `tests/vl_dts_test.ts` compares its members
-with `WebAssembly.Module.imports`/`exports` of the built module, on top of the golden.
+name an import the binary lacks or miss one it has; `tests/node/dts.ts` compares its members
+with the built module's import and export sections, on top of the golden.
 
 `VlImports` has one member per import-section module: `imports` (std's floor: the print family
 and any used `std:fs` intrinsic), `extern` (every `extern function` and `extern let`/`extern
@@ -14492,8 +14492,9 @@ and is refused), so no hole can find two home renderers.
 - **Lists, maps and records with no home renderer** stay refused. They are the derived `show<T>`'s
   (serde Stage 2), whose order is the home renderer first, then derived.
 - **Generic bodies.** A hole over a type parameter is decided per instance, as the concrete rule.
-  Not built yet: a generic body's hole is one call every instance shares, so a pinned re-check
-  refuses it, naming the gap (`scripts/capability-probes/hole-home-renderer-in-generic-body.vl`, D18343).
+  A record instance's render call takes its pick in the monomorphizer's clone (D18343, built on
+  D18356's split). A newtype or declared-union instance is still refused, naming the gap: its
+  instance is walked at its representation (D18343, open).
 - **The refusal** names the domain and why `T` is outside it: its module declares no renderer,
   its home `toString` is not a renderer, or the one in scope is this file's, not `T`'s module's.
 - **The warning** fires only in a file that declares a non-home `toString(self: T)` and
@@ -14561,3 +14562,83 @@ misses: `std:fmt` is 34 ms warm and 145 ms cold in V8. The flag adds no Rust: `v
 are parsed in `compiler/cli.vl`.
 
 **Ruled by** the coordinator (2026-12-03). The owner may overrule.
+
+## INST I3 starts with a census; I1's remaining readers fold into I3 (coordinator ruled, 2026-12-03) — INST I3-0
+
+**I3 (hole functions by substitution) starts with a read-only census, I3-0, before any code.** The
+review's §6 risk row for I3 says P4 names the population first. I3-0 is one PR holding a dated doc and the `named/` sets
+for the two §6 risk populations (polymorphic recursion through an un-annotated function; an instance
+type the template cannot express) and for the instances whose clone differs from substitution. It is time-boxed to
+about half a day. I3-1, the shadowed scheme key, follows without a second ruling unless a risk population is
+larger than about 10 programs, or any instance's type is one the template cannot express (a missing bound
+kind, which goes to L2). In either case the lane stops and reports.
+
+**I1's remaining reader migration is not its own lane.** The `isVarTyIxOf` callers already read
+through the instance frame (`nodeTyIsAt` → `tyAtIsIn`), so moving them to `tyAt` would be a rename with an identical
+answer that closes no row. The frame global `nodeTyInstEnter` goes with I3's deletion of mono's clone. Readers move
+where I3 touches them.
+
+I3-0's reading (`docs/internals/inst-i3-census-2026-12-03.md`) met the stop condition. Population 2 is 1,485
+corpus programs, mostly A1 (an open arrow key) and C2 (a literal's width). I3-1 waits on the coordinator's ruling about
+the L2 dependency.
+
+**Ruled by** the coordinator (2026-12-03), on INST-6's proposal. The owner may overrule.
+
+## I3 waits on two L2 template facts; a call shape's result is an instance-key entry (coordinator ruled, 2026-12-03) — L2-ARROW, L2-LIT
+
+**I3 waits on L2.** INST I3-0's census (`docs/internals/inst-i3-census-2026-12-03.md`) found 1,485
+corpus programs whose hole-function instance has a type the template cannot express. Substitution cannot
+key them until the template holds two facts. Each is an L2 step with its own PR:
+- **L2-ARROW**: the arrow bound from call sites. It closes A1, 1,228 programs.
+- **L2-LIT**: a literal type variable, so the template records the bound and not `i32`. It closes C2,
+  372 programs, and it also unblocks I2's substitution reader.
+
+Two alternatives were refused:
+- falling back to the elaboration's answer where the template is open is a per-reader arm, which the arm freeze forbids;
+- running I3's shadow over an exclusion list adds a list that exists only to be deleted.
+
+**L2-ARROW keys each call shape's result.** The result variable of each call of a function-valued
+parameter, L2 §2.2's `BK_ARROW` `b`, is one derived hole per call site (`?ret@<call>.<base>`). It is a
+key entry and part of the instance's identity. The parameter's own entry stays the open, storage-free
+arrow.
+- The other reading, binding the parameter at its solved arrow, puts storage into the scheme, against
+  §10's "the bundle-or-not decision over them is storage". It also cannot type a parameter called at two shapes:
+  461 programs have no single closed arrow.
+- A result carried beside the key as a coercion would be a second channel that substitution has to read. Instance
+  identity is what substitution reads.
+
+**Conditions, measured and not assumed.**
+- **Storage neutrality.** No existing program's per-(declaration, parameter) storage decision may change,
+  except by the split itself producing two instances that each decide as the old one did.
+- **Cost.** Stop and report if the instance count grows more than about 5% corpus-wide, or the seed more than about 1%.
+
+**Ruled by** the coordinator (2026-12-03), who signs off for FNREP, on INST-7's census and proposal.
+The owner may overrule.
+
+## A pick-holding template's instances are keyed by their pins' checker types (coordinator ruled, 2026-12-03) — D18356
+
+**A generic or un-annotated function whose body holds a per-instance pick (a type-bound member
+call on a type parameter, or an interpolation hole over one) builds one instance per checker
+type of a declared record, newtype or union its pins carry.** Every other template keys exactly as before, so D15262's rule (pins
+that share a record row build one instance) still holds there. `tests/vl_instance_split_pin_test.ts`
+pins that half.
+
+The defect: `g<T>(x: T) { x.describe() }` called with two same-shape records `P` and `Q` from two
+modules, each with its own type-bound `describe`, printed `P` twice. The checker types the two
+calls apart (two pinned types, each answering to one declared name), but the elaboration's
+canonical binding spelled both as `{x: i32}`, so one instance and one pick served both. The
+binding spelling (`elabKeyOf`, `elabInstSpelling`) now adds the checker's type for a declared
+type in such a template (not its name: two modules can each declare a `P`), and the pick binds
+the declaration it recorded, since both modules' functions merge
+under the plain name `describe`.
+
+**The 09:00 ruling is withdrawn.** It would have refused the call as ambiguous, reading D3870 C
+("same-shape records are one type") as making `{x: i32}` answer to both names inside `g`. A
+measurement showed the checker already distinguishes the two calls, so a refusal would refuse a
+call the checker can answer. The split uses the checker's own type identity and records no
+value's declared name, so D3870 C is untouched.
+
+Measured: 2 of 8,581 corpus `@run` programs compiled differently with the first form of the
+mark, and none once the mark was narrowed to names some module declares as a `self`-function.
+
+**Ruled by** the coordinator (2026-12-03), on SHOW-1's measurement. The owner may overrule.

@@ -283,7 +283,7 @@ Deno.test({
 // that does not load costs the frames block and nothing else: the trap's own report, its
 // exit code and its note print as they would with no `vl-src` section at all.
 Deno.test({
-  name: "native: a seed that does not load leaves the trap report without frames",
+  name: "native: a seed that does not load stops `vl run` with the remedy, before any trap",
   ignore: !ENABLED,
   fn: async () => {
     const dir = await materialise({ "m.vl": "const xs = [1, 2]\n// line 2\nprint(xs[9])\n" });
@@ -312,13 +312,10 @@ Deno.test({
       if (!withSeed.err.includes(frame)) {
         throw new Error(`with the seed: want \`${frame}\`, got\n${withSeed.err}`);
       }
-      for (const want of ["wasm trap: out of bounds array access", "note: an index outside"]) {
-        if (!without.err.includes(want)) {
-          throw new Error(`without the seed: want \`${want}\`, got\n${without.err}`);
-        }
-      }
-      if (without.err.includes("vl source frames")) {
-        throw new Error(`without the seed: want no frames block, got\n${without.err}`);
+      // The seed reads the command line, so even a prebuilt module does not run without one.
+      const remedy = "vl: the command line is read by the compiler seed, which did not load";
+      if (!without.err.includes(remedy) || without.err.includes("wasm trap")) {
+        throw new Error(`without the seed: want the remedy and no run, got\n${without.err}`);
       }
       if (withSeed.code !== 1 || without.code !== 1) {
         throw new Error(`want exit 1 both ways, got ${withSeed.code} and ${without.code}`);
