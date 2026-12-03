@@ -1,0 +1,184 @@
+// A UFCS call of a free function the module does not import names where it is exported,
+// and adds a pasteable fix when there is one: extend an existing import, add a new one when
+// the module is reachable only transitively, or import under an alias when the module
+// already binds the name. Two candidate modules get no pasteable line.
+
+import { expect, fail, it, toEqual } from "std:test"
+import { Json, parseJson } from "std:json"
+import { decodeUtf8Lossy } from "std:utf8"
+import { checkErrors, env, scratchDir, vl, writeIn } from "./support/harness"
+
+type Src = { name: string, text: string }
+
+// The error messages of `vl check --json` on `<dir>/entry.vl` after writing `files`.
+function errorsOfFiles(dir: string, files: Src[]): string[] {
+  for f in files { writeIn(dir, f.name, f.text) }
+  const r = vl(
+    [
+      "check",
+      dir + "/entry.vl",
+      "--json",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  const j = parseJson(decodeUtf8Lossy(r.stdout))
+  if !(j is Json[]) {
+    fail("vl check --json: want an array, got " + decodeUtf8Lossy(r.stdout))
+  }
+  const out: string[] = []
+  for d in j {
+    if d is { [string]: Json } {
+      const sev = d.get("severity")
+      const msg = d.get("message")
+      if sev is string && msg is string && sev == "error" { out.push(msg) }
+    }
+  }
+  return out
+}
+
+const BASE_BOX = "export type Box = { v: i32 }\n\nexport function box(v: i32): Box { return { v: v } }\n"
+const LIB_AREA = "import { Box } from \"./base\"\n\nexport function area(self: Box): i32 { return self.v * self.v }\n\nexport function helper(): i32 { return 0 }\n"
+
+it(
+  "ufcs-import suffix: the entry already imports another name from the module",
+  () => {
+    expect(
+      checkErrors(
+        scratchDir("ufcs-str"),
+        "import { join } from \"std:str\"\n\nprint(\"hi\".trim())\n",
+      ),
+    ).toEqual(
+      [
+        "'trim' is not imported — a free `trim(self: …)` accepting string is exported by \"std:str\"; a UFCS call resolves only names in scope, so import `trim` from there — add `trim` to the existing `import { … } from \"std:str\"`",
+      ],
+    )
+  },
+)
+
+it(
+  "ufcs-import suffix: a relative module the entry already imports from",
+  () => {
+    expect(
+      errorsOfFiles(
+        scratchDir("ufcs-rel"),
+        [
+          { name: "base.vl", text: BASE_BOX },
+          { name: "lib.vl", text: LIB_AREA },
+          {
+            name: "entry.vl",
+            text: "import { box } from \"./base\"\nimport { helper } from \"./lib\"\n\nprint(box(2).area())\n\nprint(helper())\n",
+          },
+        ],
+      ),
+    ).toEqual(
+      [
+        "'area' is not imported — a free `area(self: …)` accepting Box is exported by \"./lib\"; a UFCS call resolves only names in scope, so import `area` from there — add `area` to the existing `import { … } from \"./lib\"`",
+      ],
+    )
+  },
+)
+
+it(
+  "ufcs-import suffix: the module is in the graph only transitively — no existing import to extend",
+  () => {
+    expect(
+      errorsOfFiles(
+        scratchDir("ufcs-trans"),
+        [
+          {
+            name: "dep.vl",
+            text: "import { toString } from \"std:fmt\"\n\nexport function tag(n: i32): string { return \"#\" + toString(n) }\n",
+          },
+          {
+            name: "entry.vl",
+            text: "import { tag } from \"./dep\"\n\nprint(tag(3))\n\nprint(\"ab\".padLeft(5, \".\"))\n",
+          },
+        ],
+      ),
+    ).toEqual(
+      [
+        "'padLeft' is not imported — a free `padLeft(self: …)` accepting string is exported by \"std:fmt\"; a UFCS call resolves only names in scope, so import `padLeft` from there — add `import { padLeft } from \"std:fmt\"`",
+      ],
+    )
+  },
+)
+
+it(
+  "ufcs-import suffix: NEGATIVE CONTROL — two candidate modules, no suffix",
+  () => {
+    expect(
+      errorsOfFiles(
+        scratchDir("ufcs-two"),
+        [
+          {
+            name: "base.vl",
+            text: "export type Tag = { n: i32 }\n\nexport function tag(n: i32): Tag { return { n: n } }\n",
+          },
+          {
+            name: "left.vl",
+            text: "import { Tag } from \"./base\"\n\nexport function label(self: Tag): string { return \"L\" }\n\nexport function leftMark(): i32 { return 0 }\n",
+          },
+          {
+            name: "right.vl",
+            text: "import { Tag } from \"./base\"\n\nexport function label(self: Tag): string { return \"R\" }\n\nexport function marker(): i32 { return 1 }\n",
+          },
+          {
+            name: "entry.vl",
+            text: "import { tag } from \"./base\"\nimport { leftMark } from \"./left\"\nimport { marker } from \"./right\"\n\nprint(tag(1).label())\n\nprint(leftMark())\n\nprint(marker())\n",
+          },
+        ],
+      ),
+    ).toEqual(
+      [
+        "'label' is not imported — a free `label(self: …)` accepting Tag is exported by \"./left\", \"./right\"; a UFCS call resolves only names in scope, so import `label` from there",
+      ],
+    )
+  },
+)
+
+it(
+  "ufcs-import suffix: the entry binds its own same-named method — an ALIASED import (D1984)",
+  () => {
+    expect(
+      errorsOfFiles(
+        scratchDir("ufcs-alias"),
+        [
+          { name: "base.vl", text: BASE_BOX },
+          { name: "lib.vl", text: LIB_AREA },
+          {
+            name: "entry.vl",
+            text: "import { box } from \"./base\"\nimport { helper } from \"./lib\"\n\nfunction area(self: { w: string }): i32 { return self.w.length }\n\nprint(box(2).area())\n\nprint(helper())\n\nconst o = { w: \"ab\" }\nprint(o.area())\n",
+          },
+        ],
+      ),
+    ).toEqual(
+      [
+        "'area' is not imported — a free `area(self: …)` accepting Box is exported by \"./lib\"; a UFCS call resolves only names in scope, and this module already binds `area`, so import it from there under another name — add `area as areaBox` to the existing `import { … } from \"./lib\"` and call `.areaBox(…)`",
+      ],
+    )
+  },
+)
+
+it(
+  "ufcs-import suffix: the proposed alias is itself bound — the next free one is proposed",
+  () => {
+    expect(
+      errorsOfFiles(
+        scratchDir("ufcs-alias2"),
+        [
+          { name: "base.vl", text: BASE_BOX },
+          { name: "lib.vl", text: LIB_AREA },
+          {
+            name: "entry.vl",
+            text: "import { box } from \"./base\"\nimport { helper } from \"./lib\"\n\nfunction area(self: { w: string }): i32 { return self.w.length }\n\nfunction areaBox(n: i32): i32 { return n }\n\nprint(box(2).area())\n\nprint(helper())\n\nconst o = { w: \"ab\" }\nprint(o.area())\n\nprint(areaBox(1))\n",
+          },
+        ],
+      ),
+    ).toEqual(
+      [
+        "'area' is not imported — a free `area(self: …)` accepting Box is exported by \"./lib\"; a UFCS call resolves only names in scope, and this module already binds `area`, so import it from there under another name — add `area as areaBox2` to the existing `import { … } from \"./lib\"` and call `.areaBox2(…)`",
+      ],
+    )
+  },
+)
