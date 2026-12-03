@@ -11053,8 +11053,11 @@ A first use that delivered the container to a written type (`f(m)`, `return m`) 
 union, which would not fit that destination; a contradiction found at an argument or a `return`
 names the store that fixed the binding. A slot an annotation fixed keeps the plain sentence.
 
-**A redundant annotation on an empty container is a hint** (the `redundant-type` stream, deleted by
-`vl check --fix`). It fires on `const|let x: T = Map()` (or `Set()`, `[]`) only when inference would
+**A redundant annotation on an empty container is a hint** (the `redundant-type` stream), and `vl
+check --fix` removes it as it removes any other the hint names (coordinator, applying the owner's
+2026-12-03 ruling: the criterion is equality of the inferred and the annotated type, element rep
+included, not the literal's syntax; `xs: i64[] = []; xs.push(1)` and a union element are
+load-bearing). It fires on `const|let x: T = Map()` (or `Set()`, `[]`) only when inference would
 give T at the same rep. T's element, key and value are each `i32`, `string` or `boolean`: a record,
 another number or a nested container can be built at the slot's type, which makes inference from
 the stores circular. Every use is a store or a read, the first use is a store, and every stored key
