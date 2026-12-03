@@ -13,9 +13,9 @@
 // it is Deno's or the browser's, so `sourceFrames` resolves a playground trap unchanged.
 //
 // This file is dependency-free and host-agnostic on purpose: it takes bytes and a stack
-// string and returns lines. It lives in `compiler/` beside `coreTypes.ts` so BOTH the test
-// hosts (`tests/support/runWasm.ts`) and the browser playground (`playground/src/*`) import
-// the one reader; a stale re-export shim sits at `tests/support/vlSrcSection.ts`.
+// string and returns lines. It lives in `compiler/` beside `coreTypes.ts` so the browser
+// playground (`playground/src/*`) imports it with no test code; `vl_trap_source_frames_test.ts`
+// grades it against the native host's reader through `tests/support/jsHostTrapFrames.ts`.
 
 /** One `[from, to)` byte range of the module, and where its source anchor is. */
 export type SrcRow = {
@@ -173,8 +173,10 @@ export const sourceFrames = (
     const at = locate(map, frame.offset);
     if (!at) continue;
     // The name section's own `@file:line` suffix is the DECLARATION's and this line is the
-    // instruction's; printing both would read as a contradiction, so the suffix is cut.
-    const name = frame.name?.split("@")[0] ?? "";
+    // instruction's; printing both would read as a contradiction, so the suffix is cut. A V8 that
+    // qualifies the name with the name section's module name (`vl.f`, Node 22) is cut to `f`,
+    // the name wasmtime and an unqualifying V8 print.
+    const name = frame.name?.split("@")[0].replace(/^vl\./, "") ?? "";
     const where = at.file
       ? `${at.file}:${at.line}:${displayCol(at.col)}`
       : `${at.line}:${displayCol(at.col)}`;
