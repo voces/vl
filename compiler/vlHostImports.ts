@@ -72,6 +72,12 @@ export const vlHostImports = (
     extern: {
       // `nowMillis(): i64` — a wasm i64 result must be handed back as a JS bigint.
       nowMillis: () => BigInt(Date.now()),
+      // `entropyU64(): i64` — 64 bits from the platform's CSPRNG, for `std:random`.
+      entropyU64: () => {
+        const b = new BigUint64Array(1);
+        crypto.getRandomValues(b);
+        return BigInt.asIntN(64, b[0]);
+      },
     },
     imports,
   };

@@ -59,6 +59,8 @@ const { instance } = await WebAssembly.instantiate(bytes, {
   imports: { /* the print sinks the module declares */ },
   extern: {
     nowMillis: () => BigInt(Date.now()), // an i64 result is a BigInt
+    // A program importing `std:random` declares this one: 64 bits of OS entropy.
+    entropyU64: () => crypto.getRandomValues(new BigInt64Array(1))[0],
     drawRect: (x, y, w, h) => ctx.fillRect(x, y, w, h),
     log: (code) => console.log(code), // `: void`, so its return value is ignored
   },

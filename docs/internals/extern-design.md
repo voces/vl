@@ -162,7 +162,7 @@ with the module's OWN `FuncType` (so a signature drift is a named refusal, never
 answer at runtime), and refuses anything else:
 
 ```
-extern function `frobnicate` is declared but this host does not provide it (`vl` implements: nowMillis)
+extern function `frobnicate` is declared but this host does not provide it (`vl` implements: nowMillis, entropyU64)
 ```
 
 **Exit code 1**, per `cli-design.md`'s table — "the program or its compilation failed". Not 2
@@ -171,8 +171,12 @@ same shape: a `vl` predating #2535 refuses a `std:fs` program with `unknown impo
 imports::__fs_read_range__`, exit 1. The refusal fires *before* instantiation so the message
 names the function; wasmtime's own would name neither a source position nor a fix.
 
-`nowMillis(): i64` is the first and only entry — milliseconds since the Unix epoch, from
-`SystemTime`. It is glean's actual need. **`vl build` does not apply the registry**: a built
+`nowMillis(): i64` is the first entry — milliseconds since the Unix epoch, from
+`SystemTime`. It is glean's actual need. `entropyU64(): i64` is the second: 64 bits from the
+operating system's entropy source (`getrandom`; `crypto.getRandomValues` in the JS hosts),
+which `std:random`'s `randomBytes` declares as a module-private extern. The list is
+`EXTERN_FNS` in `main.rs`, which both refusals print; every JS host (`engine_shim.mjs`,
+`compiler/vlHostImports.ts`) provides the same names. **`vl build` does not apply the registry**: a built
 module is for whatever host will run it, and this list describes only the one embedded here.
 
 **`vl test` stubs what it does not implement.** A test file often imports a module only for its
