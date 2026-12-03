@@ -1546,7 +1546,7 @@ lowering something the emitter already serves everywhere, rather than by wiring 
 into nine places.
 
 **MEMOISED ON (target spelling, receiver spelling)** — two `is Cfg` sites emit ONE pair,
-pinned by a function-count differential in `tests/vl_deep_is_walker_test.ts`. A program with
+pinned by a function-count differential in `tests/vl/deep_is_walker.test.vl`. A program with
 no deep `is` pays nothing: the second pass returns on its first line, and five control
 programs emit byte-identical modules before and after.
 

@@ -1,0 +1,47 @@
+// A deep `is` against a record type emits one walker pair per (target, receiver), shared by
+// every site: two `is Cfg` sites add only the second user function, while a second target
+// adds a user function plus one walker pair. Counted in `(func …)` definitions, leaving out
+// the `__grow_<row>__` helpers, one per list shape a push grows.
+
+import { expect, it, toEqual } from "std:test"
+import { split, startsWith } from "std:str"
+import {
+  binaryen,
+  build,
+  mustRun,
+  scratchDir,
+  writeIn,
+} from "./support/harness"
+
+const PRE = "type Json = null | boolean | f64 | string | Json[] | { [string]: Json }\ntype Cfg = { port: i32, host: string | null }\n"
+const ONE = PRE
+  + "\nfunction a(r: Json): i32 { if r is Cfg { return r.port }  return 0 }\nconst m: { [string]: Json } = Map()\nprint(a(m))\n"
+const TWO_SAME = PRE
+  + "\nfunction a(r: Json): i32 { if r is Cfg { return r.port }  return 0 }\nfunction b(r: Json): i32 { if r is Cfg { return r.port + 1 }  return 0 }\nconst m: { [string]: Json } = Map()\nprint(a(m) + b(m))\n"
+const TWO_DIFF = PRE
+  + "\nfunction a(r: Json): i32 { if r is Cfg { return r.port }  return 0 }\nfunction b(r: Json): i32 { if r is string[] { return r.length }  return 0 }\nconst m: { [string]: Json } = Map()\nprint(a(m) + b(m))\n"
+
+function funcCount(dir: string, name: string, src: string): i32 {
+  const w = build(
+    writeIn(dir, name + ".vl", src),
+    dir + "/" + name + ".wasm",
+    ["--names"],
+  )
+  let n = 0
+  for l in split(mustRun(binaryen("wasm-dis"), [w]), "\n") {
+    if startsWith(l, " (func ") && !startsWith(l, " (func $__grow_") {
+      n = n + 1
+    }
+  }
+  return n
+}
+
+it(
+  "deep `is`: two sites naming one target emit ONE walker pair; a second target adds one",
+  () => {
+    const d = scratchDir("deep-is")
+    const one = funcCount(d, "one", ONE)
+    expect(funcCount(d, "two_same", TWO_SAME) - one).toEqual(1)
+    expect(funcCount(d, "two_diff", TWO_DIFF) - one).toEqual(3)
+  },
+)

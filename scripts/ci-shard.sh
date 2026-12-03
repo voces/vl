@@ -144,9 +144,7 @@ vl_inventory_rows_test.ts 0.5
 vl_no_conflict_markers_test.ts 0.5
 vl_fn_set_rep_test.ts 0.5
 vl_extern_test.ts 0.5
-vl_list_index_trap_test.ts 0.5
 vl_check_redundant_type_test.ts 0.4
-selfhost_native_conv_test.ts 0.4
 vl_no_method_suggestion_test.ts 0.4
 vl_compiler_no_interpolation_test.ts 0.4
 vl_cli_build_stdout_test.ts 0.4
@@ -157,13 +155,8 @@ vl_check_severity_test.ts 0.4
 vl_unknown_type_suggestion_test.ts 0.4
 vl_build_validate_test.ts 0.4
 vl_comment_budget_test.ts 0.3
-vl_shared_constants_test.ts 0.3
-vl_exhaustive_chain_elision_test.ts 0.3
 vl_invalid_module_position_test.ts 0.3
 vl_fmt_scale_test.ts 0.3
-vl_hoist_trap_iteration_test.ts 0.3
-vl_deep_is_walker_test.ts 0.3
-vl_as_cast_trap_message_test.ts 0.3
 vl_effects_summary_test.ts 0.2
 vl_check_hygiene_test.ts 0.2
 vl_ufcs_import_suffix_test.ts 0.2
