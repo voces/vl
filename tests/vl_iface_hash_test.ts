@@ -346,6 +346,32 @@ const chain = (name: string, want: Want, from: string, to: string): Case => ({
   to,
 });
 
+// main → mid → lib, mid's loop calling lib's one-return function: whether a loop hoists its list
+// header across a call reads the callee's body, so it may do so only for its own module's callee.
+const HOIST_MID = `import { mix } from "./lib"
+export function total(xs: i32[]): i32 {
+  let s = 0
+  let i = 0
+  while i < xs.length {
+    s = s + mix(xs[i])
+    i = i + 1
+  }
+  return s
+}
+`;
+const HOIST_LIB = `export function mix(x: i32): i32 {
+  return x + 1
+}
+`;
+const hoist = (name: string, want: Want, from: string, to: string): Case => ({
+  name,
+  want,
+  entry: 'import { total } from "./mid"\nprint(total([1, 2, 3]))\n',
+  mods: { "lib.vl": HOIST_LIB, "mid.vl": HOIST_MID },
+  from,
+  to,
+});
+
 // Bodies a dependent's own check reads: an explicit generic is checked at its call's types, and
 // an untyped parameter takes its type from the body.
 const BODY_LIB = `export function pick<T>(a: T, b: T): T { return a }
@@ -767,6 +793,12 @@ const CASES: Case[] = [
   // The chain.
   chain("chain: lib body edit", "hit", "return n * 2", "return n * 3"),
   chain("chain: lib global type edit", "miss", "let k = 1", "let k = 1.5"),
+  hoist(
+    "hoist: a lib leaf's body stops being one return",
+    "hit",
+    "  return x + 1\n",
+    "  const y = x + 1\n  return y\n",
+  ),
   chain(
     "chain: lib signature edit",
     "miss",
