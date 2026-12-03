@@ -178,6 +178,7 @@ import {
   P,
   Param,
   Paren,
+  RetStmt,
   fnNameIsLambda,
   i32ToStr,
   nodeAt,
@@ -2825,6 +2826,8 @@ export let decRetypedResult = 0
 export let decHeldResultMaker = 0
 export let decHeldResultDeclinedCaller = 0
 export let decHeldResultCall = 0
+export let decHeldResultReturn = 0
+export let decHeldResultCallee = 0
 // R4's single source for a decided result place: each unit's result storage type, by `fnStmts`
 // slot. A unit with no entry keeps today's chain (the boundary rule), deleted once holds reach 0.
 let resStore: {[i32]: i32} = Map()
@@ -2862,7 +2865,10 @@ export function irFnrepRetype(readRes: (pos: i32) => i32): i32 {
   decHeldResultMaker = 0
   decHeldResultDeclinedCaller = 0
   decHeldResultCall = 0
+  decHeldResultReturn = 0
+  decHeldResultCallee = 0
   dcByCalleeBuilt = false
+  calleeCallsOf = Map()
   flipStarts = Map()
   flipStartsAll = false
   readsByDecl = Map()
@@ -3181,6 +3187,28 @@ export function irFnrepRetype(readRes: (pos: i32) => i32): i32 {
     if declinedCaller {
       decHeldResultDeclinedCaller = decHeldResultDeclinedCaller + 1
       decWhy[r] = "held-result-declined-caller"
+      continue
+    }
+    // A return lowers its value at the value's own storage unless it is a name or a function
+    // literal, which the class's decision types (`if` arms, assignments: D18388).
+    let retOther = false
+    for u4 in resU {
+      if !returnsPlain(fnStmts[u4]) { retOther = true }
+    }
+    if retOther {
+      decHeldResultReturn = decHeldResultReturn + 1
+      decWhy[r] = "held-result-return"
+      continue
+    }
+    // A call of the unit that is itself called is dispatched with its callee read for its effects
+    // apart, a statement the lowering cannot order inside every position.
+    let calledCall = false
+    for u5 in resU {
+      if resultCalledAt(u5) { calledCall = true }
+    }
+    if calledCall {
+      decHeldResultCallee = decHeldResultCallee + 1
+      decWhy[r] = "held-result-callee"
       continue
     }
     // A function whose parameter changes storage and that is itself a value elsewhere is called
@@ -3646,17 +3674,7 @@ function resultsAgree(
   s: i32,
   readRes: (pos: i32) => i32,
 ): boolean {
-  if units.length > 0 && !dcByCalleeBuilt {
-    dcByCallee = Map()
-    let k = 0
-    while k < dcCallee.length {
-      const cs = dcByCallee[dcCallee[k]] ?? []
-      cs.push(k)
-      dcByCallee[dcCallee[k]] = cs
-      k = k + 1
-    }
-    dcByCalleeBuilt = true
-  }
+  if units.length > 0 { dcIndex() }
   for u in units {
     if !tyHolds(readRes(u), s) { return false }
     for i in dcByCallee[u] ?? [] {
@@ -3670,9 +3688,85 @@ function resultsAgree(
   }
   return true
 }
+// Whether every value function `fn` returns, outside a nested function, is a name or a function
+// literal.
+function returnsPlain(fn: i32): boolean {
+  const f = if fn >= 0 && fn < P.nodes.length { nodeAt(fn) } else { null }
+  if !(f is FuncDecl) { return false }
+  const stack = [f.fnBody]
+  while stack.length > 0 {
+    const x = stack.pop()
+    if x < 0 || x >= P.nodes.length { continue }
+    const nx = nodeAt(x)
+    if nx is FuncDecl { continue }
+    if nx is RetStmt && nx.retArg >= 0 {
+      const na = nodeAt(unwrapParen(nx.retArg))
+      if !(na is Ident || na is FuncDecl) { return false }
+    }
+    for c in nodeChildren(x) { stack.push(c) }
+  }
+  return true
+}
+
+// Whether a direct call of unit `u` is the callee of another call, in its caller's body.
+function resultCalledAt(u: i32): boolean {
+  dcIndex()
+  for i in dcByCallee[u] ?? [] {
+    const at = dcAtIx[i]
+    if at < 0 { continue }
+    const root = if dcFrom[i] >= 0 && dcFrom[i] < fnStmts.length { fnStmts[dcFrom[i]] } else { -1 }
+    if !calleeCallsOf.has(root) { calleeCallsOf[root] = calleeCallsIn(root) }
+    if (calleeCallsOf[root] ?? Map()).has(at) { return true }
+  }
+  return false
+}
+
+// The calls that are another call's callee, in function `root`'s body, or anywhere for -1.
+function calleeCallsIn(root: i32): {[i32]: boolean} {
+  const out: {[i32]: boolean} = Map()
+  const rn = if root >= 0 && root < P.nodes.length { nodeAt(root) } else { null }
+  const stack: i32[] = []
+  if rn is FuncDecl {
+    stack.push(rn.fnBody)
+  } else {
+    let k = 0
+    while k < P.nodes.length {
+      stack.push(k)
+      k = k + 1
+    }
+  }
+  while stack.length > 0 {
+    const x = stack.pop()
+    if x < 0 || x >= P.nodes.length { continue }
+    const nx = nodeAt(x)
+    if nx is Call && nx.callFn >= 0 && nodeAt(unwrapParen(nx.callFn)) is Call {
+      out[unwrapParen(nx.callFn)] = true
+    }
+    if rn is FuncDecl {
+      for c in nodeChildren(x) { stack.push(c) }
+    }
+  }
+  return out
+}
+let calleeCallsOf: {[i32]: {[i32]: boolean}} = Map()
+
 // The direct calls by callee, built once per decision from `dcCallee`.
 let dcByCallee: {[i32]: i32[]} = Map()
 let dcByCalleeBuilt = false
+
+function dcIndex() {
+  if dcByCalleeBuilt { return 0 }
+  dcByCallee = Map()
+  let k = 0
+  while k < dcCallee.length {
+    const cs = dcByCallee[dcCallee[k]] ?? []
+    cs.push(k)
+    dcByCallee[dcCallee[k]] = cs
+    k = k + 1
+  }
+  dcByCalleeBuilt = true
+  return 0
+}
 
 // Whether type `t` is a value of set `s`, or for `s` -1 a closure.
 function tyHolds(t: i32, s: i32): boolean {
