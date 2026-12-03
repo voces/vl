@@ -14499,6 +14499,10 @@ and is refused), so no hole can find two home renderers.
   union with no renderer of its own renders member by member there too: the instance's pick is
   its own `if v is A { … } else …` chain, built at the elaboration's re-check and lowered by the
   header and mono's clone alike, the shared body untouched (D18363, coordinator ruling 2026-12-03).
+  It is admitted where the header lowering is proven: a hole typed as a bare type parameter or
+  hole, at a union each member of which is a `string` or has a home renderer. A member std
+  renders, and a gradual `T | i32` local, stay refused until the chain's std arm calls are keyed
+  by the elaboration (D18368).
 - **The refusal** names the domain and why `T` is outside it: its module declares no renderer,
   its home `toString` is not a renderer, or the one in scope is this file's, not `T`'s module's.
 - **The warning** fires only in a file that declares a non-home `toString(self: T)` and
