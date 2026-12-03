@@ -5,11 +5,12 @@
 #
 # Each test file reads `$VL_BIN` (the binary, for the files that spawn it), `$VL_COMPILER_WASM`
 # (the same seed, so a spawned `vl` grades the compiler under test), `$VL_TEST_TMP` (a
-# scratch directory this script deletes) and `$VL_BINARYEN` (binaryen's tools: the caller's,
-# else the native release `scripts/fetch-binaryen.sh` pins, else npm's node-run copy in
-# node_modules/.bin, which writes the same bytes at several times the CPU). The exit code is
-# `vl test`'s, except that an empty walk, a missing summary line or zero passing tests is a
-# failure here (D18367).
+# scratch directory this script deletes), `$VL_BINARYEN` (binaryen's tools: the caller's, else
+# the native release `scripts/fetch-binaryen.sh` pins, else npm's node-run copy in
+# node_modules/.bin, which writes the same bytes at several times the CPU) and `$VL_WASM_TOOLS`
+# (a `wasm-tools` binary: the one set, else the one on PATH, else scripts/fetch-wasm-tools.sh's).
+# The exit code is `vl test`'s, except that an empty walk, a missing summary line or zero passing
+# tests is a failure here (D18367).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 VL="${1:-scripts/vl-host/target/release/vl}"
@@ -31,8 +32,9 @@ if [ -z "$BINARYEN" ] && ! BINARYEN=$(bash scripts/fetch-binaryen.sh); then
   echo "vl-test.sh: no native binaryen; the tests use npm's (slower)" >&2
   BINARYEN="$PWD/node_modules/.bin"
 fi
+WASM_TOOLS="${VL_WASM_TOOLS:-$(command -v wasm-tools || bash scripts/fetch-wasm-tools.sh)}"
 VL_BIN="$(realpath "$VL")" VL_COMPILER_WASM="$(realpath "$SEED")" VL_TEST_TMP="$TMP/scratch" \
-  VL_BINARYEN="$BINARYEN" VL_STD="$PWD/std" NO_COLOR=1 RUST_BACKTRACE=0 \
+  VL_BINARYEN="$BINARYEN" VL_WASM_TOOLS="$WASM_TOOLS" VL_STD="$PWD/std" NO_COLOR=1 RUST_BACKTRACE=0 \
   bash -c 'mkdir -p "$VL_TEST_TMP" && exec "$VL_BIN" test "$0" --compiler "$VL_COMPILER_WASM"' "$ROOT" \
   > "$LOG" 2>&1
 rc=$?

@@ -563,31 +563,29 @@ is the expected shape, not the contract.
 | **R2c elements** | list element and map value rows | P3's element and map rows; holder = elem, delivery ∈ {index, forin, map}; d17997's set; D18009 | `elabMakerSlotSigs`, the bundle-map union (D17106, D17573), the element arms of `recFreshConvert*` |
 | **R2d cells** | capture cells and module globals | P3's capture rows; holder = modlet, and any holder with write ∈ {closure, nested, twoclos}; D18030, D18034–D18036 | `monoCell*` storage arms, `elabResScanSlots`, the `fva*` adapters, the remaining `RTagClo`/`RCloTag` arms |
 
-**R2a's result places** (design for the `held-result` lift, coordinator ruling 2026-12-03). A
-class holding a result place of unit `u` is held today because the re-type rewrites the class's own
-nodes and a result place has none: `u`'s function type, and so its `fnRet`, keeps today's storage,
-while the rebuild already re-lowers `u` and its direct callers (`flipUnits` gains `u` and
-`callersByCallee()[u]` for a `p` or `r` place). The re-typed value then meets a signature that still
-says closure (D18378–D18380 under variant RV: invalid modules; variant RL, which also holds lambda
-units, leaves 46 programs refused the same way at a declared function's signature).
+**R2a's result places: parked until R4** (coordinator ruling, 2026-12-03). `held-result` holds a
+class holding a result place of unit `u`. FNREP-13 (#11673, closed unmerged) tried to lift it for
+units reached only by direct calls, and found that a result's rep is decided by the type chain in
+at least four builder readers, so guarding them one at a time is P1's pattern. The lift waits on
+R4, where the type carries no storage and the builder takes a result's rep from the class. What
+R4's result-place change must satisfy, its acceptance list:
 
-- **The re-type of `fnRet`.** For each result place of `u` in the class, `irFnrepRetype` mints `u`'s
-  function type with `fnRet` replaced by the class's storage (the same `elabFnSetTyMint` /
-  `untaggedCopy` the node re-type uses), records it on `u`'s function node and on each frame that
-  types it (`nodeTySetGrow`, `nodeTyRecordIn`), and keeps the old type to undo it as `olds` undoes a
-  node. Both `u`'s own return and a direct caller's call result read that type.
-- **The rebuild set** is unchanged: `u` and its direct callers are already in `flipUnits`, and
-  `markStarts` already marks a start body that calls `u`.
-- **Value units stay held.** A unit that is a value elsewhere (in `valueDecls`, or any lambda unit)
-  is called through a value call, which types its result by the callee value's function type,
-  held by the places of the class that holds the function value itself. Re-typing that type is the
-  other class's re-type, the place half; until it lands such a result is held, as `held-value-fn`
-  holds a parameter for the same reason.
-- **Decide rows.** `held-result` narrows to value units, and a new count `retyped-result` names the
-  units whose signature was re-typed. A class still held by another reason moves there under the
-  relabel rule.
-- **Late rows.** A re-typed result class marks its lambda leaves through `fnTagMarkSwap` like any
-  re-typed class, so late re-type rows may rise under the standing rule; no other mechanism may.
+- **The result-type chain.** `ir_build.vl`'s `resultTy` reads a unit's result from its return
+  annotation's type in the unit's frame, else `fRecRetTy[pos]`, else `fnCheckedRetTy(pos)`; neither
+  a re-type of `u`'s function node nor of its annotation node reaches it (D18385–D18387: the
+  returned value at the tag against a closure result).
+- **The lowering of each return-expression kind.** A returned assignment lowers its value at its
+  operand's storage (D18388, found by the compiler's own build in `rlLateRowsOn`); a returned
+  lambda, an intrinsic read as a value and a void closure each lower apart from the result's type
+  (D18385–D18387).
+- **The flip dispatch in callee position.** A call applied to `u()`'s result is dispatched by
+  `flipDispatchAt`, which needs the callee value at the tag (verifier rule 11, `getter()()`).
+- **Global initializers.** A module global initialized from a call of `u` is re-typed with the
+  class while the call's result is not (`global initializer coercion`).
+- **The reader check.** `readersAgree` compares a node's whole type with the class's storage; a
+  result's agreement is its function type's `fnRet`, not the function type.
+- **Value units stay held** until the place half lands: a value call types its result by the
+  callee value's function type, the class of the function value itself (D18378–D18380).
 
 **R2's sets and INST, by program.** Joined with INST-P4's substitution census (branch
 `inst-p4-census-data`, master `296145af`). Its group **A3** (a function-typed reference no

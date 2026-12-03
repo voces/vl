@@ -602,7 +602,7 @@ disagreeing about std, and `tests/std_embedded_test.ts` fails on either being st
 without needing a binary or a seed. It is checked in rather than staged by
 `build.rs` so that editing std needs no Rust toolchain. The identity both print is
 FNV-1a 64 over `<name>\0<length>\0<source>\0` per module in sorted order;
-`tests/vl_std_cmd_test.ts` makes the host and the generator hash **the same tree**
+`tests/vl/std_cmd.test.vl` makes the host and the generator hash **the same tree**
 and compares, so the digest is cross-checked rather than trusted.
 
 CI asserts the distribution contract from a directory with no tree above it

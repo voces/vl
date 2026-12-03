@@ -14665,9 +14665,13 @@ CI cache.
   matrix (gate 3) and verify mode (gate 1). The Cranelift module cache set the same precedent.
 - Why the gates stay cold: a cache defect must not hide a compiler regression, and a regression
   must not be served from the cache.
-- The trial week: agents verify every hit for a week (`.claude/settings.json`), then 1 in 20
-  (§5, "The trial week").
+- The trial week (2026-12-03 to 12-10): agents verify 1 hit in 4
+  (`VL_COMPILE_CACHE_VERIFY=sample:4` in `.claude/settings.json`), then 1 in 20. Not every hit:
+  that would make every agent hit cost a cold compile plus the lookup, and remove the saving
+  in the week it is meant to be observed. A 1-in-4 sample still verifies thousands of hits a
+  day across lanes.
+- A mismatch (exit 71) is filed as an inventory row, and `VL_NO_COMPILE_CACHE=1` goes into
+  `.claude/settings.json` until it is fixed (§5, "The trial week").
 
-**Ruled by** the coordinator (2026-12-03, the IC-8 PR series), with gate 4 kept explicitly. The
-trial week's mechanism, the `.claude/settings.json` variable, is lane IC-8's proposal in the
-same PR. The owner may overrule.
+**Ruled by** the coordinator (2026-12-03): the IC-8 PR series with gate 4 kept, and the trial
+week's `sample:4` schedule and mismatch procedure. The owner may overrule.

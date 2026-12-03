@@ -544,7 +544,7 @@ fn read_std_module(name: &str) -> Option<String> {
 /// `<name>\0<byte length>\0<source>\0` per module, in sorted name order.
 ///
 /// `stdHash` in scripts/gen-std.vl computes the same digest over the same tree,
-/// and tests/vl_std_cmd_test.ts compares the two — so the answer this prints is
+/// and tests/vl/std_cmd.test.vl compares the two — so the answer this prints is
 /// cross-checked against an independent implementation rather than trusted. The
 /// length joins the fields so no rename can forge another tree's digest. Not
 /// cryptographic: it answers "is this the std that binary was built with".

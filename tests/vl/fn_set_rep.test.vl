@@ -1,0 +1,316 @@
+// A set of un-annotated functions becomes an i32 member id only when a call goes through
+// it (D3975). A set only delivered to a declared function type builds byte-identical to the
+// spelling whose annotation forces the closure, and calls through the table; a set called
+// through makes no indirect call, and its lists, records, maps and lambdas hold member ids.
+
+import { fail, it } from "std:test"
+import { IoError, readFile } from "std:fs"
+import { join, split } from "std:str"
+import {
+  binaryen,
+  build,
+  mustRun,
+  scratchDir,
+  writeIn,
+} from "./support/harness"
+
+const MEMBERS = [
+  "function inc(a) { return a + 1 }", "function dbl(a) { return a * 2 }",
+]
+
+function sel(annotated: boolean): string[] {
+  let head = "function sel(c: boolean) {"
+  if annotated { head = "function sel(c: boolean): (a: i32) => i32 {" }
+  return [head, "  if c { return inc }", "  return dbl", "}"]
+}
+
+function cat(a: string[], b: string[], c: string[]): string[] {
+  const out: string[] = []
+  for x in a { out.push(x) }
+  for x in b { out.push(x) }
+  for x in c { out.push(x) }
+  return out
+}
+
+// Build `lines` as `<dir>/<name>.wasm`; its bytes.
+function buildLines(dir: string, name: string, lines: string[]): u8[] {
+  const src = writeIn(dir, name + ".vl", join(lines, "\n") + "\n")
+  const out = build(src, dir + "/" + name + ".wasm", [])
+  const b = readFile(out)
+  if b is IoError { fail("could not read " + out) }
+  return b
+}
+
+function dis(dir: string, name: string): string {
+  return mustRun(binaryen("wasm-dis"), [dir + "/" + name + ".wasm"])
+}
+
+function count(text: string, needle: string): i32 {
+  return split(text, needle).length - 1
+}
+
+function indirectCalls(dir: string, name: string): i32 {
+  const t = dis(dir, name)
+  return count(t, "call_indirect") + count(t, "call_ref")
+}
+
+function sameBytes(a: u8[], b: u8[]): boolean {
+  if a.length != b.length { return false }
+  let i = 0
+  while i < a.length {
+    if a[i] != b[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+type Body = { name: string, lines: string[] }
+
+it(
+  "fn-set rep: a set with no dispatching call is the closure its annotation forces",
+  () => {
+    const dir = scratchDir("fn-set-rep-closure")
+    const bodies: Body[] = [
+      {
+        name: "deliveredToDeclared",
+        lines: [
+          "function ap(f: (x: i32) => i32, x: i32) { return f(x) }",
+          "print(ap(sel(false), 3))",
+        ],
+      },
+      {
+        name: "storedInListDelivered",
+        lines: [
+          "function ap(f: (x: i32) => i32, x: i32) { return f(x) }",
+          "const fs = [sel(true), sel(false)]",
+          "print(ap(fs[0], 3))",
+        ],
+      },
+    ]
+    for b in bodies {
+      const bare = buildLines(dir, b.name, cat(MEMBERS, sel(false), b.lines))
+      const ann = buildLines(
+        dir,
+        b.name + "Ann",
+        cat(MEMBERS, sel(true), b.lines),
+      )
+      if !sameBytes(bare, ann) {
+        fail(
+          b.name
+            + ": want byte-identical modules, got \{bare.length} bytes against the annotated spelling's \{ann.length}",
+        )
+      }
+      if indirectCalls(dir, b.name) == 0 {
+        fail(b.name + ": want a call through the closure, got no indirect call")
+      }
+    }
+    const controls: Body[] = [
+      {
+        name: "calledAtOneType",
+        lines: ["const g = sel(false)", "print(g(3))"],
+      },
+      {
+        name: "calledAtTwoTypes",
+        lines: [
+          "const g = sel(false)", "print(g(3))", "print(g(2.5))",
+        ],
+      },
+      {
+        name: "calledThroughListElement",
+        lines: [
+          "const fs = [sel(true), sel(false)]", "print(fs[0](3))",
+          "print(fs[1](3))",
+        ],
+      },
+    ]
+    for c in controls {
+      buildLines(dir, c.name, cat(MEMBERS, sel(false), c.lines))
+      const n = indirectCalls(dir, c.name)
+      if n != 0 {
+        fail(c.name + ": want a dispatch with no indirect call, got \{n}")
+      }
+    }
+  },
+)
+
+it("fn-set rep: a list of members that return nothing holds member ids", () => {
+  const dir = scratchDir("fn-set-rep-void")
+  buildLines(
+    dir,
+    "voidMembers",
+    [
+      "function inner<U>(u: U) { print(u) }",
+      "function other<V>(v: V) { print(v) }",
+      "function two() {",
+      "  const fs = [inner, other]",
+      "  fs[0](1)",
+      "  fs[1](2.5)",
+      "}",
+      "two()",
+    ],
+  )
+  const tables = count(dis(dir, "voidMembers"), "(table ")
+  if tables != 0 { fail("voidMembers: want no function table, got \{tables}") }
+})
+
+// Build `lines` and require its module to place no function in a table.
+function noElems(name: string, lines: string[]) {
+  const dir = scratchDir("fn-set-rep-" + name)
+  buildLines(dir, name, lines)
+  const elems = count(dis(dir, name), "(elem ")
+  if elems != 0 { fail(name + ": want no table elements, got \{elems}") }
+}
+
+it(
+  "fn-set rep: a generic written into a list of generics joins its set",
+  () => {
+    noElems(
+      "writtenGeneric",
+      [
+        "function inner<U>(u: U) { print(u) }",
+        "function other<V>(v: V) { print(v) }",
+        "const gs = [inner]",
+        "gs[0](3)",
+        "const fs = [other]",
+        "fs[0] = inner",
+        "fs[0](true)",
+      ],
+    )
+  },
+)
+
+it("fn-set rep: a list of a set in a generic body holds member ids", () => {
+  noElems(
+    "inGenericBody",
+    [
+      "function inc(a) { return a + 1 }",
+      "function dbl(a) { return a * 2 }",
+      "function run<T>(v: T, n: i32) {",
+      "  const fs = [inc, dbl]",
+      "  print(fs[0](n) + fs[1](n))",
+      "  v",
+      "}",
+      "run(\"s\", 3)",
+      "run(1.5, 4)",
+    ],
+  )
+})
+
+it(
+  "fn-set rep: a list of a set in a hole function's body holds member ids",
+  () => {
+    noElems(
+      "inHoleBody",
+      [
+        "function inc(a) { return a + 1 }",
+        "function dbl(a) { return a * 2 }",
+        "function run(v, n: i32) {",
+        "  const fs = [inc, dbl]",
+        "  print(fs[0](n) + fs[1](n))",
+        "  v",
+        "}",
+        "run(\"s\", 3)",
+        "run(1.5, 4)",
+      ],
+    )
+  },
+)
+
+it("fn-set rep: a list of lists of a set holds member ids", () => {
+  noElems(
+    "nested",
+    [
+      "function inc0(a) { return a + 1 }",
+      "function dbl(a) { return a * 2 }",
+      "const ws = [[inc0, dbl]]",
+      "print(ws[0][1](3))",
+      "print(ws[0][0](2.5))",
+    ],
+  )
+})
+
+it(
+  "fn-set rep: a record field of lists of lists of a set holds member ids",
+  () => {
+    noElems(
+      "inRecord",
+      [
+        "function inc0(a) { return a + 1 }",
+        "function dbl(a) { return a * 2 }",
+        "const r = { fs: [[inc0, dbl]] }",
+        "const a = r.fs",
+        "print(a[0][1](3))",
+        "print(r.fs[0][0](2.5))",
+      ],
+    )
+  },
+)
+
+it("fn-set rep: a map of lists of lists of a set holds member ids", () => {
+  noElems(
+    "inMap",
+    [
+      "function inc0(a) { return a + 1 }",
+      "function dbl(a) { return a * 2 }",
+      "const m = Map()",
+      "m.set(\"k\", [[inc0, dbl]])",
+      "const y = m[\"k\"]",
+      "if y != null { print(y[0][1](5)) }",
+    ],
+  )
+})
+
+it(
+  "fn-set rep: a list of lists of a set with fewer members first holds member ids",
+  () => {
+    noElems(
+      "fewerFirst",
+      [
+        "function inc0(a) { return a + 1 }",
+        "function dbl(a) { return a * 2 }",
+        "const fs = [[inc0], [inc0, dbl]]",
+        "print(fs[1][1](3))",
+        "print(fs[0][0](2.5))",
+      ],
+    )
+  },
+)
+
+it(
+  "fn-set rep: a list of lists of a set handed to a hole parameter holds member ids",
+  () => {
+    noElems(
+      "handed",
+      [
+        "function inc0(a) { return a + 1 }",
+        "function dbl(a) { return a * 2 }",
+        "function take(v) { print(v[0][0](3)); print(v[0][1](2.5)) }",
+        "take([[inc0, dbl]])",
+      ],
+    )
+  },
+)
+
+it(
+  "fn-set rep: a nested list handed to a hole parameter whose length is read holds member ids",
+  () => {
+    noElems(
+      "length",
+      [
+        "function inc4(a) { return a + 1 }",
+        "function take4(v) {",
+        "  if v.length == 2 { print(v[0][1](3)); print(v[1][0](2.5)); return }",
+        "  print(0)",
+        "}",
+        "take4([[inc4, inc4], [inc4]])",
+      ],
+    )
+  },
+)
+
+it("fn-set rep: a lambda handed to a hole parameter is a member id", () => {
+  noElems(
+    "lambda",
+    ["function lap(f) { print(f(3)); print(f(2.5)) }", "lap((a) => a)"],
+  )
+})
