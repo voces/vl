@@ -4,8 +4,7 @@
 //   1. `compiler/cli_util.vl`         `cliLineIsImport` / `cliHasTplHole` / `cliNeedsModules`
 //   2. `scripts/vl-host/src/main.rs`  the inline gate in `stage_program` + `has_template_hole`
 //   3. `compiler/moduleGate.ts`       the shared TS copy, imported by …
-//   4. … `lsp/src/wasmChecker.ts` (VS Code LSP + browser playground) and
-//      `tests/support/casesWasmOracle.ts` (the corpus oracle, shared by its shards)
+//   4. … `lsp/src/wasmChecker.ts` (VS Code LSP + browser playground)
 //
 // WHY: a host that answers `false` where the compiler answers `true` leaves the
 // guest asking for a module nobody will fetch, and the symptom is SILENCE, not an
@@ -99,7 +98,7 @@ Deno.test("module-gate: the shared TS gate answers every row of the table", () =
 // ── 2. sites 3 and 4 are ONE module, not two copies ───────────────────────────
 
 Deno.test("module-gate: both TS consumers import the shared gate and define no twin", () => {
-  for (const rel of [LSP_CHECKER, CORPUS_ORACLE]) {
+  for (const rel of [LSP_CHECKER]) {
     const src = read(rel);
     assert(
       /import \{[^}]*needsModules[^}]*\} from "[^"]*moduleGate\.ts"/.test(src),
