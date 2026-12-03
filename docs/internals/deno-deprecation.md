@@ -95,11 +95,22 @@ with the TS host). Split by subject:
   rule (a failure is a thrown `Error` with want/got, which `node --test` reports as-is). Ruled by the
   coordinator, not the owner; the owner may overrule it.
 
-### J3 — build/dev scripts — nearly done
-`deno run scripts/*.ts` is down to ONE file:
-- **`gen-std.ts`** (embeds the `.vl` std into `std/embedded.ts`) — load-bearing; port to `.vl`
-  (dogfood) once VL has file I/O, or move to Node. Audit for `Deno.*` globals (file IO, `Deno.args`)
-  when ported.
+### J3 — build/dev scripts
+- **`gen-std` — DONE (2026-12-03):** `scripts/gen-std.vl` replaces `scripts/gen-std.ts` (ported
+  to `.vl` on `std:fs`, per the coordinator's brief). It writes the same three files; at the switch
+  their bodies were byte-identical to the TS generator's, only the header lines naming the
+  generator changed, and both computed std hash `efd45d40389c8973` over the same 20 modules.
+  `tests/vl_std_embedded_test.ts` runs `vl run scripts/gen-std.vl -- --check` and the hash checks
+  through `-- --hash <dir>`, so the freshness gate now needs the native `vl` and the seed and runs
+  in `ci-native`, not the seedless `ci` job.
+- **Not "one file":** 27 `scripts/**/*.ts` remain outside `scripts/vl-host`. Run by a gate or a
+  test: `oracle/oracle.ts` (with `gen_fnval.ts`, `gen_inst.ts`, `cases.ts`, `interp.ts`,
+  `join-grid.ts`, `ruling-grid.ts`, `lists.ts`), `alloc-census.ts`, `kill-matrix/report.ts`,
+  `pin-guard-census.ts`, `probe-rollback-census.ts`, `shared-instance-diff.ts`; the fuzz sweep
+  runs `oracle/gen.ts`, `gen_data.ts`, `gen_hof.ts`. The rest (`arm-set-census.ts`,
+  `fn-coverage.ts`, `inst-attrib.ts`, `render-parse-origins.ts`, `shared-instance-probe.ts`,
+  `oracle/fnval_report.ts`, `radix-float-grid.ts`, `syntax.ts`, `t25.ts`, `perf/*.ts`,
+  `std-math/run-v8.ts`) are referenced by no gate or test.
 - RETIRED already: `build-binary.ts`→native `build-binary.sh`; `smoke-binary.ts`, `perf*.ts`,
   `checker-parity-sweep.ts` deleted with the TS compiler; `native-golden-check.ts` retired as a
   byte-tripwire redundant with the native fixpoint + the functional corpus (→ `CHANGELOG.md`).
@@ -113,6 +124,10 @@ with the TS host). Split by subject:
   playground outputs were byte-identical to the Deno build, and `playground:verify` passed the same
   checks. `ci.yml`'s LSP step and `pages.yml` run the npm scripts; `pages.yml` no longer installs
   Deno.
+- esbuild moved to 0.25.12 for the advisory against its dev server through 0.24.2 (which no
+  script here calls). The LSP bundle's only change was parentheses around function expressions;
+  the playground's, chunk names and one copy instead of 86 of Monaco's licence banner.
+  `playground:verify` passed the same checks on both versions.
 
 ### J5 — distribution — DONE
 - The `deno compile` binary (V8 + the TS compiler + binaryen.js) is RETIRED. Distribution is now the

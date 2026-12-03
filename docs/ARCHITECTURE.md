@@ -424,7 +424,7 @@ build never reads a development tree. The test runners (Deno) resolve `std:` rel
 checkout, independently of the host. Consequence: a native probe run from an agent worktree reads
 the main checkout's `std/` unless `VL_STD` points at the worktree.
 
-**Embedded std.** `deno task gen-std` (`scripts/gen-std.ts`) walks `std/` once and writes the
+**Embedded std.** `vl run scripts/gen-std.vl` walks `std/` once and writes the
 checked-in copies: `scripts/vl-host/src/std_embedded.rs` (the binary's), `std/embedded.ts` (the
 LSP's and the playground's), and `compiler/std_receivers.vl` (std's receiver-style exports,
 which the checker's missing-import hint names without loading the module).
