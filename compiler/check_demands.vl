@@ -66,6 +66,7 @@ import {
   annTsOf,
   arenaNoteEdit,
   arenaReplaceNode,
+  binderNameAt,
   declHasExportKw,
   fillArgDefaults,
   fnRequiredArity,
@@ -73,12 +74,18 @@ import {
   i32ToStr,
   markCallRestPacked,
   mkArrayLit,
+  mkBlock,
+  mkCall,
+  mkIdent,
+  mkIf,
+  mkIsExpr,
   mkNull,
   mkParen,
   nodeAt,
   opDeclLabel,
   orderArgsByParamNames,
   ovCandText,
+  ovDemangle,
   ovFnHead,
   ovHeadCovers,
   ovInstPick,
@@ -94,19 +101,27 @@ import {
   ovSetSpecs,
   ovSiteSetOf,
   restParamIndex,
+  setAnnTs,
   stmtBraceNodes,
   stmtBraceTails,
+  tplHomeBad,
+  tplHomeFn,
+  tplNonHomeDecl,
+  tplNonHomeTy,
   tsKidCount,
   tsKidStart,
   tsKids,
   tsKind,
+  tsMkKids,
   tsText,
   tsToName,
   ufcsExportedScopeIn,
   ufcsImpMangled,
   ufcsImpName,
   ufcsImpSpec,
+  ufcsModOfNode,
   ufcsSiteRoot,
+  valueIfAdd,
 } from "./ast"
 import { flatLayoutPinMsg, resolveAnnot } from "./check_annot_resolve"
 import {
@@ -349,6 +364,10 @@ import {
   unresolvedHole,
 } from "./check_leaf_steps"
 import {
+  isTyColCap,
+  isTyColCapSet,
+  isVarTyIxCap,
+  isVarTyIxCapSet,
   lmMembersAt,
   luMembersAt,
   luPinDeclines,
@@ -400,6 +419,7 @@ import {
   nodeTyOf,
   nodeTyRecord,
   nodeTySet,
+  nodeTySetGrow,
 } from "./check_node_tys"
 import { peelParenIx } from "./check_write_effects"
 import { cexEvalAt, cexFoldedFrom, cexTreeShape } from "./check_num_lit_state"
@@ -467,7 +487,7 @@ import {
   moduleNameTyOf,
   scopeBindsNonFnNamed,
 } from "./check_scopes"
-import { jwRecordSite, noteRetJoin } from "./check_side_rows"
+import { jwRecordSite, noteRetJoin, recordTestWarning } from "./check_side_rows"
 import {
   SUBST_HOLES,
   SUBST_NESTED,
@@ -528,6 +548,7 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
+  cUnionNames,
   cUserTypes,
   mkArrayTy,
   mkMapTy,
@@ -622,6 +643,8 @@ import {
   fnNodeOfDecl,
   fnParamsOfDecl,
   identDeclOf,
+  identFrom,
+  identFromDecl,
   memberDeclOf,
   methodFnOfDecl,
 } from "./symbols"
@@ -1822,15 +1845,282 @@ export function tplHoleHandled(
       return !tyIsHole(gv) && isStringTy(softenLitTy(gv))
     }
   }
+  const home = tplHomeOf(at)
+  if home >= 0 && tplCallsDecl(callIx, home) { return false }
+  if home >= 0 && monoRecheckDepth == 0 {
+    // A user type renders through its home module's `toString`, never one in scope here.
+    const id = mkIdent(binderNameAt(home), callPos)
+    identFromDecl(id, home)
+    const call = mkCall(id, [holeIx], callPos)
+    arenaReplaceNode(callIx, call)
+    nodeTySetGrow(call, -1)
+    const rt = checkNodeHook(callIx)
+    if rt >= 0 && !(tyAt(rt) is TyErr) && !isStringTy(rt) {
+      tErr(
+        "`"
+          + binderNameAt(home)
+          + "(self: "
+          + tyToStr(at)
+          + ")` renders this hole and returns "
+          + tyToStr(rt)
+          + " — a renderer returns `string`",
+        holeIx,
+      )
+    }
+    tplNonHomeWarn(at, holeIx)
+    return true
+  }
   if assignable(at, expected) { return false }
-  tErr(
-    "an interpolation hole is `string` or "
-      + tyToStr(expected)
-      + " — this one is "
-      + tyToStr(at),
-    holeIx,
-  )
+  if (
+    monoRecheckDepth == 0
+    && tplUnionRender(callIx, callPos, holeIx, at, expected)
+  ) {
+    return true
+  }
+  tErr(tplRefuseMsg(at, expected, holeIx), holeIx)
   return true
+}
+
+// The sentence refusing a hole of type `at`: the domain, then why this type is outside it.
+export function tplRefuseMsg(at: i32, expected: i32, holeIx: i32): string {
+  let out = "an interpolation hole is `string`, "
+    + tyToStr(expected)
+    + ", or a type whose own module declares `toString(self: T): string` — this one is "
+    + tyToStr(at)
+  const t = tyAt(at)
+  if t is TyUnion {
+    for m in t.uMembers {
+      if !isStringTy(m) && !assignable(m, expected) && tplHomeOf(m) < 0 {
+        return out + ", and its member " + tyToStr(m) + tplWhyNone(m, holeIx)
+      }
+    }
+    return out
+  }
+  return out + tplWhyNone(at, holeIx)
+}
+
+// Why `ty` has no renderer, as the tail of a refusal: its module declares none, two of its names
+// declare one each, its home one is not a renderer, or the one in this file is not its home's.
+function tplWhyNone(ty: i32, holeIx: i32): string {
+  const names = tplNamesOf(ty)
+  if names.length == 0 { return "" }
+  let homes = 0
+  for nm in names {
+    if (tplHomeFn[nm] ?? -1) >= 0 { homes = homes + 1 }
+  }
+  if homes > 1 {
+    return ", one shape declared as "
+      + tplNamesText(names)
+      + ", and more than one of them declares a `toString`, so the hole cannot choose"
+  }
+  const nm = names[0]
+  if homes == 1 {
+    return ", whose module's `toString` a hole in a generic function's body does not call yet"
+      + " — bound the type parameter by `toString(): string` and interpolate `.toString()`"
+  }
+  const bad = tplHomeBad[nm] ?? -1
+  let out = ", and `"
+    + ovDemangle(nm)
+    + "`'s module declares no `toString(self: "
+    + ovDemangle(nm)
+    + "): string`"
+  if bad >= 0 {
+    out = ", and the `toString(self: "
+      + ovDemangle(nm)
+      + ", …)` in its module is not a renderer: a renderer takes `self` alone and no type parameters"
+  }
+  if tplNonHomeHere(nm, holeIx) >= 0 {
+    out = out
+      + "; the `toString(self: "
+      + ovDemangle(nm)
+      + ")` here is this file's, not `"
+      + ovDemangle(nm)
+      + "`'s module's, so it does not render holes"
+  }
+  return out
+}
+
+// The declared names a value of `ty` answers to (a record shape may have several).
+function tplNamesOf(ty: i32): string[] {
+  const out: string[] = []
+  const t = tyAt(ty)
+  if t is TyUnion {
+    for nm in cUnionNames {
+      if (cUserTypes[nm] ?? -1) == ty { out.push(nm) }
+    }
+    return out
+  }
+  for h in ovRecvHeads(ty) {
+    if h.length > 4 && h.slice(0, 4) == "rec:" {
+      out.push(h.slice(4, h.length))
+    }
+  }
+  return out
+}
+
+// `A`, `A` and `B`, or `A`, `B` and `C`.
+function tplNamesText(names: string[]): string {
+  let out = ""
+  let i = 0
+  while i < names.length {
+    if i > 0 && i == names.length - 1 { out = out + " and " }
+    else if i > 0 { out = out + ", " }
+    out = out + "`" + ovDemangle(names[i]) + "`"
+    i = i + 1
+  }
+  return out
+}
+
+// The `toString(self: T, …)` that the module holding `holeIx` declares for `T` outside `T`'s
+// module, or -1.
+function tplNonHomeHere(nm: string, holeIx: i32): i32 {
+  const m = ufcsModOfNode(holeIx)
+  let i = 0
+  while i < tplNonHomeTy.length {
+    if tplNonHomeTy[i] == nm && ufcsModOfNode(tplNonHomeDecl[i]) == m {
+      return tplNonHomeDecl[i]
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+// Warns at a non-home `toString(self: T)` in a file that interpolates a `T`: the hole calls
+// `T`'s home renderer, so this one does not change what it prints.
+function tplNonHomeWarn(ty: i32, holeIx: i32): i32 {
+  for nm in tplNamesOf(ty) {
+    const d = tplNonHomeHere(nm, holeIx)
+    if d >= 0 {
+      recordTestWarning(
+        d,
+        "non-home-to-string",
+        "this `toString(self: "
+          + ovDemangle(nm)
+          + ")` is not `"
+          + ovDemangle(nm)
+          + "`'s module's, so a hole over `"
+          + ovDemangle(nm)
+          + "` in this file calls that module's `toString`, not this one",
+      )
+    }
+  }
+  return 0
+}
+
+// A hole naming a binding of a union type renders member by member: `if u is A { … } else …`,
+// each arm through its member's renderer. False when a member has none (a `null` among them).
+function tplUnionRender(
+  callIx: i32,
+  callPos: i32,
+  holeIx: i32,
+  at: i32,
+  expected: i32,
+): boolean {
+  const h = nodeAt(holeIx)
+  if !(h is Ident) { return false }
+  const t = tyAt(at)
+  if !(t is TyUnion) { return false }
+  const c = nodeAt(callIx)
+  if !(c is Call) { return false }
+  const std = c.callFn
+  const names: string[] = []
+  const arms: i32[] = []
+  for m in t.uMembers {
+    const nm = tplMemberName(m)
+    if nm == "" { return false }
+    const id = mkIdent(h.identName, callPos)
+    identFrom(id, holeIx)
+    let arm = -1
+    const home = tplHomeOf(m)
+    if home >= 0 {
+      const f = mkIdent(binderNameAt(home), callPos)
+      identFromDecl(f, home)
+      arm = mkCall(f, [id], callPos)
+    } else if isStringTy(m) {
+      arm = id
+    } else if assignable(m, expected) {
+      const f = mkIdent(binderNameAt(identDeclOf(std)), callPos)
+      identFrom(f, std)
+      arm = mkCall(f, [id], callPos)
+    } else {
+      return false
+    }
+    names.push(nm)
+    arms.push(arm)
+  }
+  // Built innermost first: the last member is the final `else`.
+  let out = arms[arms.length - 1]
+  let k = arms.length - 2
+  while k >= 0 {
+    const id = mkIdent(h.identName, callPos)
+    identFrom(id, holeIx)
+    const cond = mkIsExpr(id, names[k], callPos)
+    setAnnTs(cond, tsMkKids(TS_NAME, names[k], []))
+    out = mkIf(
+      cond,
+      mkBlock([arms[k]], callPos),
+      mkBlock([out], callPos),
+      callPos,
+    )
+    if k > 0 { valueIfAdd(out) }
+    k = k - 1
+  }
+  // The outermost `if` takes the call's slot, so that slot is the value `if` the emitter reads.
+  arenaReplaceNode(callIx, out)
+  valueIfAdd(callIx)
+  // The type column covers the nodes minted here, so their check records what the emitter reads.
+  nodeTySetGrow(out, -1)
+  if isVarTyIxCap <= out { isVarTyIxCapSet(out + 1) }
+  if isTyColCap <= out { isTyColCapSet(out + 1) }
+  checkNodeHook(callIx)
+  return true
+}
+
+// The name an `is` test spells for union member `m`: a primitive's, or a declared type's;
+// "" for any other member.
+function tplMemberName(m: i32): string {
+  const t = tyAt(m)
+  if t is TyPrim {
+    if t.primName == "i32" || t.primName == "i64" || t.primName == "f64" {
+      return t.primName
+    }
+    if t.primName == "boolean" || t.primName == "string" { return t.primName }
+    return ""
+  }
+  const hs = ovRecvHeads(m)
+  if hs.length != 1 || hs[0].length <= 4 || hs[0].slice(0, 4) != "rec:" {
+    return ""
+  }
+  return hs[0].slice(4, hs[0].length)
+}
+
+// Whether call `callIx` already names declaration `d` (a hole rewritten onto its home renderer).
+function tplCallsDecl(callIx: i32, d: i32): boolean {
+  const c = nodeAt(callIx)
+  if c is Call { return c.callFn >= 0 && identDeclOf(c.callFn) == d }
+  return false
+}
+
+// The home renderer a hole over `ty` calls (`tplHomeFn`): the one its declared names agree on,
+// else -1.
+function tplHomeOf(ty: i32): i32 {
+  let out = -1
+  const t = tyAt(ty)
+  if t is TyUnion {
+    for nm in cUnionNames {
+      const f = tplHomeFn[nm] ?? -1
+      if f >= 0 && (cUserTypes[nm] ?? -1) == ty { return f }
+    }
+    return -1
+  }
+  for h in ovRecvHeads(ty) {
+    if h.length > 4 && h.slice(0, 4) == "rec:" {
+      const f = tplHomeFn[h.slice(4, h.length)] ?? -1
+      if f >= 0 && out >= 0 && f != out { return -1 }
+      if f >= 0 { out = f }
+    }
+  }
+  return out
 }
 
 // The member arm's own sentence, for a receiver type that is not a hole: "" when
@@ -2395,13 +2685,7 @@ export function argCstrErr(rat: i32, rexp: i32, ci: i32, ix: i32) {
     )
   }
   if bndAt(BND_ARG, ci).c == ACF_TPL {
-    return tErr(
-      "an interpolation hole is `string` or "
-        + tyToStr(rexp)
-        + " — this one is "
-        + tyToStr(rat),
-      ix,
-    )
+    return tErr(tplRefuseMsg(rat, rexp, ix), ix)
   }
   return argFlowErr(rat, rexp, ci, ix)
 }
