@@ -172,6 +172,7 @@ import {
   BinExpr,
   Call,
   FuncDecl,
+  fnNameIsLambda,
   Ident,
   LetDecl,
   Member,
@@ -2805,6 +2806,7 @@ export let decHeldRecordSig = 0
 export let decHeldRecordNested = 0
 export let decHeldContainer = 0
 export let decRetypedRecord = 0
+export let decRetypedResult = 0
 // The places an equality compares.
 let eqPlaces: i32[] = []
 // The source declarations some creation makes a value of.
@@ -2853,6 +2855,7 @@ export function irFnrepRetype(): i32 {
   decHeldRecordNested = 0
   decHeldContainer = 0
   decRetypedRecord = 0
+  decRetypedResult = 0
   const argRoots: {[i32]: boolean} = Map()
   for ap in vcArgs {
     for a in ap {
@@ -2953,6 +2956,7 @@ export function irFnrepRetype(): i32 {
   const rtPrior: i32[][] = []
   const rtCalls: i32[][] = []
   const rtArms: i32[][][] = []
+  const rtResN: i32[] = []
   let undone = 0
   for r, i in decRoot {
     const ps = placesOf[r] ?? []
@@ -3100,13 +3104,20 @@ export function irFnrepRetype(): i32 {
       decWhy[r] = "held-shared-node"
       continue
     }
-    // A function's result is typed by its signature, and through a value call by the callee
-    // value's, a type nested in another that no re-type of the class's own nodes reaches.
+    // A value call types its result by the callee value's function type, the class of the
+    // function value itself, which this class's re-type does not reach (D18378): a result of a
+    // unit that is a value is held. Any other unit's signature is re-typed with the class.
     let resultByValue = false
+    const resFns: i32[] = []
     for q in ps {
       if placeKind[q] != "r" { continue }
       const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
-      if u >= 0 { resultByValue = true }
+      if u < 0 { continue }
+      if !resultUnitDirect(u) {
+        resultByValue = true
+      } else if !i32ListHas(resFns, fnStmts[u]) {
+        resFns.push(fnStmts[u])
+      }
     }
     if resultByValue {
       decHeldResult = decHeldResult + 1
@@ -3244,6 +3255,10 @@ export function irFnrepRetype(): i32 {
     // ahead of the column, and in the column. These are legacy tag facts, R3/R4's to remove.
     markStarts(ps, callers)
     if recN.length > 0 { flipStartsAll = true }
+    for fnn in resFns {
+      nodes.push(fnn)
+      nodes.push(-1)
+    }
     const olds: i32[] = []
     let i2 = 0
     while i2 < nodes.length {
@@ -3253,7 +3268,13 @@ export function irFnrepRetype(): i32 {
       const t0 = frameTy(n, fx)
       olds.push(t0)
       if t0 < 0 { continue }
-      const t1 = if s >= 0 { elabFnSetTyMint(t0, sorted) } else { untaggedCopy(t0) }
+      const t1 = if i32ListHas(resFns, n) {
+        resultRetyped(t0, s, sorted)
+      } else if s >= 0 {
+        elabFnSetTyMint(t0, sorted)
+      } else {
+        untaggedCopy(t0)
+      }
       nodeTySetGrow(n, t1)
       if fx >= 0 { nodeTyRecordIn(fx, n, t1) }
     }
@@ -3312,6 +3333,7 @@ export function irFnrepRetype(): i32 {
     }
     decRetyped = decRetyped + 1
     if recN.length > 0 { decRetypedRecord = decRetypedRecord + 1 }
+    decRetypedResult = decRetypedResult + resFns.length
     decWhy[r] = "retyped"
     rtRoot.push(r)
     rtPs.push(ps)
@@ -3324,6 +3346,7 @@ export function irFnrepRetype(): i32 {
     rtPrior.push(prior)
     rtCalls.push(calls)
     rtArms.push(callArms)
+    rtResN.push(resFns.length)
   }
   // A container some of whose field classes are held keeps today's record: every class with a
   // field in it is held too, and so, in turn, every container such a class reaches.
@@ -3364,6 +3387,7 @@ export function irFnrepRetype(): i32 {
       )
       decRetyped = decRetyped - 1
       if rtRecN[k2].length > 0 { decRetypedRecord = decRetypedRecord - 1 }
+      decRetypedResult = decRetypedResult - rtResN[k2]
       decHeldContainer = decHeldContainer + 1
       decWhy[rtRoot[k2]] = "held-container"
       undone = undone + 1
@@ -3802,6 +3826,29 @@ function sortedI32(xs: i32[]): i32[] {
 }
 
 // A copy of function type `t` carrying no set: a closure's storage.
+// Whether unit `u` is reached only by direct calls: not a value some creation makes, and not a
+// lambda, which a value call always reaches.
+function resultUnitDirect(u: i32): boolean {
+  if u >= fnStmts.length { return false }
+  const d = srcDecl(memberOfSlot(u))
+  if valueDecls[d] ?? false { return false }
+  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  return dn is FuncDecl && !fnNameIsLambda(dn.fnName)
+}
+
+// Function type `t` with its result at the class's storage: tagged by set `s` over `sorted`, or
+// a fresh untagged copy. A fresh type per unit, so no other function's signature moves.
+function resultRetyped(t: i32, s: i32, sorted: i32[]): i32 {
+  const tf = tyAt(t)
+  if !(tf is TyFunc) { return t }
+  const r = if s >= 0 { elabFnSetTyMint(tf.fnRet, sorted) } else { untaggedCopy(tf.fnRet) }
+  const ps: i32[] = []
+  for x in tf.fnParamTypes { ps.push(x) }
+  const g: TyFunc = { fnParamTypes: ps, fnRet: r }
+  T.tys.push(g)
+  return T.tys.length - 1
+}
+
 function untaggedCopy(t: i32): i32 {
   const tf = tyAt(t)
   if !(tf is TyFunc) { return t }
