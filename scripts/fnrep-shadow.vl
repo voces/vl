@@ -9,7 +9,10 @@
 //                                                           outcome with the override on, per step
 //     vl run scripts/fnrep-shadow.vl -- --check [paths…]    the controls, then `lost`, `lost-slot` and
 //                                                           `lost-slot-call` = 0 outside `lost-allow.txt`
-//                                                           (default: tests/cases/closures)
+//                                                           (default: tests/cases/closures), and the
+//                                                           holds against their baseline (below)
+//     vl run scripts/fnrep-shadow.vl -- --holds [--write | --full] [paths…]
+//                                                           each `held-*` reason's class count
 //
 // `lost` is judged at a call (a tag dispatch's set, a devirtualized call's callee) over moves that
 // pass no container slot; a slot-carried one is `lost-slot-call`, and a slot read whose stored set
@@ -70,6 +73,16 @@ function shadowCompiler(): string {
   shadowWasm = out
   return shadowWasm
 }
+// The hold ratchet (FNREP batch 1): the classes the decision keeps at today's storage, summed per
+// `held-*` reason of the `decide` rows over the population the baseline's first line names. A rise
+// fails `--check`; a fall passes, named, and the PR that earned it rewrites it (`--holds --write`).
+const HOLDS = "scripts/fnrep-shadow/holds-baseline.txt"
+// Each hold control and the `held-*` total its `decide` row must show.
+const CONTROL_HOLD: string[][] = [
+  ["held-keyed.vl", "held-keyed", "1"],
+  ["held-none.vl", "", "0"],
+]
+
 // The gate's fast subset: a fixed sample of the closures corpus covering every place kind, tag
 // and devirtualized calls, both slot counts and each verdict (`--fast`).
 const SAMPLE = "scripts/fnrep-shadow/sample.txt"
@@ -134,18 +147,21 @@ function rowsOfEnv(files: string[], extra: string): string[] {
   const sc = shadowCompiler()
   const env = "f=$1; VL_STD=\"$PWD/std\" VL_FNREP_SHADOW=1 VL_IR_SHADOW=1 "
     + extra
+  // Each build's rows go to a file of their own: workers sharing one pipe interleave a row longer
+  // than the pipe's atomic write with another's.
   const worker = "\{env} \{VL} build \"$f\" --compiler \{sc} -o /dev/null 2>&1"
-    + " | grep '\tfnrep ' | sed \"s|^.*\tfnrep |$f fnrep |\""
+    + " | grep '\tfnrep ' | sed \"s|^.*\tfnrep |$f fnrep |\" > \"$(mktemp \{tmp}/rows.XXXXXXXX)\""
   const r = runProgram(
     "sh",
     fanOutArgv(list, jobs(), ["sh", "-c", worker, "worker"]),
   )
+  const all = if r is IoError { "" } else { sh(["sh", "-c", "cat \"$1\"/rows.* 2>/dev/null; true", "cat", tmp]) }
   sh(["rm", "-r", tmp])
   if r is IoError {
     die("fnrep-shadow: cannot run the builds: " + r.msg, 2)
   } else {
     const out: string[] = []
-    for l in split(decodeUtf8Lossy(r.stdout), "\n") {
+    for l in split(all, "\n") {
       if l != "" { out.push(l) }
     }
     return out
@@ -221,6 +237,7 @@ function allowed(): string[] {
 function controlFailures(): string[] {
   const files: string[] = []
   for c in CONTROL_LOST { files.push(CONTROLS + "/" + c[0]) }
+  for c in CONTROL_HOLD { files.push(CONTROLS + "/" + c[0]) }
   for c in CONTROL_WALK {
     const f = CONTROLS + "/" + c[0]
     if files.indexOf(f) < 0 { files.push(f) }
@@ -255,7 +272,139 @@ function controlFailures(): string[] {
       bad.push("control \{f}: want the walk \{c[1]}, got \{got}")
     }
   }
+  for c in CONTROL_HOLD {
+    const f = CONTROLS + "/" + c[0]
+    const h = holdsOf(rows.filter((r) => startsWith(r, f + " fnrep ")))
+    let total = 0
+    for k in h.keys() { total = total + (h[k] ?? 0) }
+    const got = if c[1] == "" { total } else { h[c[1]] ?? 0 }
+    if toString(got) != c[2] {
+      const what = if c[1] == "" { "holds" } else { c[1] }
+      bad.push("control \{f}: want \{what}=\{c[2]}, got \{toString(got)}")
+    }
+  }
   return bad
+}
+
+// Each `held-*` reason's class count, summed over the `decide` rows of `rows`.
+function holdsOf(rows: string[]): Map<string, i32> {
+  const out: Map<string, i32> = Map()
+  for row in rows {
+    const at = row.indexOf(" fnrep decide flips=")
+    if at < 0 { continue }
+    for w in split(row.slice(at, row.length), " ") {
+      const eq = w.indexOf("=")
+      if eq > 0 && startsWith(w, "held-") {
+        const n = parseI32(w.slice(eq + 1, w.length))
+        const v = if n is i32 { n } else { 0 }
+        out[w.slice(0, eq)] = (out[w.slice(0, eq)] ?? 0) + v
+      }
+    }
+  }
+  return out
+}
+
+// The baseline's population (its `# population` line) and its `reason count` lines.
+function holdsBaseline(
+  path: string,
+): { pop: string[], counts: Map<string, i32> } {
+  const pop: string[] = []
+  const counts: Map<string, i32> = Map()
+  for l in split(readText(path), "\n") {
+    if startsWith(l, "# population ") {
+      for p in split(l.slice(13, l.length), " ") {
+        if p != "" { pop.push(p) }
+      }
+      continue
+    }
+    if l == "" || startsWith(l, "#") { continue }
+    const sp = l.indexOf(" ")
+    const n = if sp > 0 { parseI32(l.slice(sp + 1, l.length)) } else { "" }
+    if sp > 0 && n is i32 { counts[l.slice(0, sp)] = n }
+  }
+  return { pop: pop, counts: counts }
+}
+
+// The verdicts of `got` against `want`: a rise or a reason the baseline lacks fails ("rise"), a fall
+// is named ("fell"). One line per moved reason, sorted.
+function holdsCompare(want: Map<string, i32>, got: Map<string, i32>): string[] {
+  const keys: string[] = []
+  for k in want.keys() { keys.push(k) }
+  for k in got.keys() {
+    if keys.indexOf(k) < 0 { keys.push(k) }
+  }
+  const out: string[] = []
+  for k in sorted(keys, (a: string, b: string) => a < b) {
+    const w = want[k] ?? 0
+    const g = got[k] ?? 0
+    if g > w { out.push("rise \{k} \{toString(w)} -> \{toString(g)}") }
+    if g < w { out.push("fell \{k} \{toString(w)} -> \{toString(g)}") }
+  }
+  return out
+}
+
+// The holds of `rows` against the baseline, when `pop` is the baseline's population: the number of
+// rises, each moved reason printed.
+function holdsCheck(rows: string[], pop: string[]): i32 {
+  const b = holdsBaseline(HOLDS)
+  if join(pop, " ") != join(b.pop, " ") {
+    print(
+      "fnrep-shadow: holds not checked: the population is not the baseline's (\{join(b.pop, " ")})",
+    )
+    return 0
+  }
+  let rises = 0
+  for v in holdsCompare(b.counts, holdsOf(rows)) {
+    print("  holds: \{v}")
+    if startsWith(v, "rise ") { rises = rises + 1 }
+  }
+  if rises == 0 {
+    print(
+      "fnrep-shadow: holds at or below \{HOLDS}; a fall is rewritten by the PR that earned it (--holds --write)",
+    )
+  }
+  return rises
+}
+
+// `--holds`: each reason's count over `paths`, and with `write` the baseline over its population.
+function holdsMode(args: string[]): i32 {
+  const write = args.indexOf("--write") >= 0
+  const full = args.indexOf("--full") >= 0
+  const rest = args.filter((a) => a != "--write" && a != "--full")
+  const pop = if rest.length > 0 { rest } else if full { ["tests/cases"] } else { holdsBaseline(HOLDS).pop }
+  let files: string[] = []
+  for p in pop { files = files.concat(programsUnder(p)) }
+  const h = holdsOf(rowsOf(files))
+  const keys: string[] = []
+  for k in h.keys() { keys.push(k) }
+  const lines: string[] = []
+  for k in sorted(keys, (a: string, b: string) => a < b) {
+    lines.push("\{k} \{toString(h[k] ?? 0)}")
+  }
+  for l in lines { print(l) }
+  if write {
+    const head = "# FNREP holds (scripts/fnrep-shadow.vl --holds): classes kept at today's storage, per reason.\n"
+      + "# population \{join(pop, " ")}\n"
+    const w = writeTextFile(HOLDS, head + join(lines, "\n") + "\n")
+    if w is IoError { die("fnrep-shadow: cannot write " + HOLDS, 2) }
+    print(
+      "fnrep-shadow: wrote \{HOLDS} over \{toString(files.length)} programs",
+    )
+  }
+  return 0
+}
+
+// `--holds-compare <baseline> <counts>`: `holdsCompare` over two files of `reason count` lines,
+// exit 1 on a rise (the comparison's own test, with no compiler).
+function holdsCompareFiles(baseline: string, counts: string): i32 {
+  const got = holdsBaseline(counts).counts
+  let rises = 0
+  for v in holdsCompare(holdsBaseline(baseline).counts, got) {
+    print(v)
+    if startsWith(v, "rise ") { rises = rises + 1 }
+  }
+  if rises > 0 { exit(1) }
+  return 0
 }
 
 function main() {
@@ -282,6 +431,13 @@ function main() {
     }
     return 0
   }
+  if mode == "--holds" { return holdsMode(rest) }
+  if mode == "--holds-compare" {
+    if rest.length != 2 {
+      die("usage: fnrep-shadow.vl -- --holds-compare <baseline> <counts>", 2)
+    }
+    return holdsCompareFiles(rest[0], rest[1])
+  }
   if mode == "--late" {
     return lateCensus(rest.length > 0 && rest[0] == "--write")
   }
@@ -290,13 +446,13 @@ function main() {
     for l in split(readText(SAMPLE), "\n") {
       if l != "" && !startsWith(l, "#") { sample.push(l) }
     }
-    return checkOver(sample)
+    return checkOver(sample, [])
   }
   const paths = if rest.length > 0 { rest } else if mode == "--check" { ["tests/cases/closures"] } else { ["tests/cases"] }
   if mode == "--corpus" || mode == "--check" {
     let files: string[] = []
     for p in paths { files = files.concat(programsUnder(p)) }
-    if mode == "--check" { return checkOver(files) }
+    if mode == "--check" { return checkOver(files, paths) }
     summarize(rowsOf(files))
     return 0
   }
@@ -372,10 +528,14 @@ function lateCensus(write: boolean): i32 {
 
 // The controls, then `lost`, `lost-slot` and `lost-slot-call` = 0 outside `lost-allow.txt` over
 // `files`; exits 1 on a failure.
-function checkOver(files: string[]): i32 {
+function checkOver(files: string[], pop: string[]): i32 {
   const rows = rowsOf(files)
   summarize(rows)
   const bad = controlFailures()
+  const rises = if pop.length > 0 { holdsCheck(rows, pop) } else { 0 }
+  if rises > 0 {
+    bad.push("holds: \{toString(rises)} reason(s) rose past \{HOLDS}")
+  }
   const allow = allowed()
   for row in rows {
     const sc = row.indexOf(" fnrep lost call=")
