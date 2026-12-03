@@ -17,6 +17,16 @@ export const VL = process.env.VL_HARNESS_BIN ||
 export const COMPILER = join(ROOT, "build/vl-compiler.wasm");
 export const STD = join(ROOT, "std");
 
+const noSeed = existsSync(COMPILER) ? "" : "missing seed wasm";
+if (noSeed && process.env.SELFHOST_NATIVE_ALIGN === "1") {
+  throw new Error(`SELFHOST_NATIVE_ALIGN=1 but ${noSeed}; a gated run does not skip`);
+}
+
+/** `false` when the seed is built, else the reason a suite that loads only the seed skips. */
+export const SEED_SKIP: string | false = noSeed
+  ? `${noSeed}. Build: scripts/refresh-compiler.sh`
+  : false;
+
 const missing = !existsSync(VL)
   ? "missing vl binary"
   : !existsSync(COMPILER)

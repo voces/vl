@@ -721,8 +721,12 @@ Deno.test({
         doc,
         `### D1 — runs\n**closed**\n\nRepro:\n\n${ind("print(1)")}\n`,
       );
+      // Another seed that still loads, since the seed also reads `vl run`'s own command line:
+      // the working one with a custom section appended, so its bytes differ.
       const other = `${dir}/other.wasm`;
-      await Deno.writeFile(other, new Uint8Array([0, 97, 115, 109]));
+      const seed = await Deno.readFile(COMPILER);
+      const custom = [0, 6, 5, ..."other"].map((c) => typeof c === "number" ? c : c.charCodeAt(0));
+      await Deno.writeFile(other, new Uint8Array([...seed, ...custom]));
       const got = await port(["--strict", doc], { VL_COMPILER_WASM: other });
       if (
         got.code !== 2 ||

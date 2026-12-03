@@ -85,8 +85,12 @@ mod std_embedded;
 //   unknown command/topic   one stderr line naming the offender + a `vl --help`
 //                           pointer (and a did-you-mean when one is close), exit 2.
 //
-// Exit 2 is this CLI's usage-error code everywhere (`arg_error` below,
-// `cliUsageErr` in compiler/cli.vl); 1 means the program or its compilation
+// The seed parses the whole command line and prints all of the above
+// (`compiler/cli_args.vl`, `cli_help.vl`, `cli.vl`); the host passes it argv and the
+// terminal facts, and acts on the parsed record (`parse_command_line`).
+//
+// Exit 2 is this CLI's usage-error code everywhere (`cliUsageErr` in
+// compiler/cli.vl, `argsFail2` in cli_args.vl); 1 means the program or its compilation
 // failed, and an unusable command line never got that far. 70 means THE COMPILER
 // ITSELF crashed (`EXIT_COMPILER_BUG`, and a banner saying so): a seed trap and a
 // program trap render the same, and D1500's reporter lost a session to that.
@@ -96,9 +100,9 @@ mod std_embedded;
 // `dumb`. There is deliberately NO global "colorize stdout" switch: `vl seed`'s
 // stdout is raw wasm bytes that one stray escape byte would corrupt, so styling
 // is something each printer opts into, never a wrapper every byte passes through.
-// `--color=always|never|auto` overrides the ambient rule (`ColorChoice`), and is
-// resolved HERE for every subcommand — including the ones whose rendering lives
-// in VL, which receive the answer as a synthetic argv entry (`cli_pump`).
+// `--color=always|never|auto` overrides the ambient rule, and NO_COLOR with it; the seed
+// reads it, and the host's answer for `auto` rides in as a synthetic trailing argv
+// entry (`cli_pump`).
 //
 // A RUNNING PROGRAM'S OWN `print` OUTPUT IS COLORED TOO (`Palette`), under the
 // same gate and Node's split: a rendered VALUE (number, boolean) is wrapped, a
@@ -119,8 +123,6 @@ fn color_ok(stream_is_terminal: bool) -> bool {
 /// The ANSI fragments one printer uses, resolved for one stream. All-empty when
 /// color is off, so the format strings below need no branching.
 struct Style {
-    bold: &'static str,
-    cmd: &'static str, // command and flag names
     dim: &'static str,
     reset: &'static str,
 }
@@ -129,15 +131,11 @@ impl Style {
     fn of(stream_is_terminal: bool) -> Style {
         if color_ok(stream_is_terminal) {
             Style {
-                bold: "\x1b[1m",
-                cmd: "\x1b[36m",
                 dim: "\x1b[2m",
                 reset: "\x1b[0m",
             }
         } else {
             Style {
-                bold: "",
-                cmd: "",
                 dim: "",
                 reset: "",
             }
@@ -146,45 +144,6 @@ impl Style {
     fn stdout() -> Style {
         use std::io::IsTerminal;
         Style::of(std::io::stdout().is_terminal())
-    }
-    fn stderr() -> Style {
-        use std::io::IsTerminal;
-        Style::of(std::io::stderr().is_terminal())
-    }
-}
-
-/// `--color=<when>`: the CLI's override of the ambient `color_ok` rule. `Auto` is
-/// the default and means "ask `color_ok`"; the two explicit arms are an override
-/// in the NO_COLOR spec's own sense — the spec asks software to honour the
-/// variable "when it is not overridden by a command-line option" — so
-/// `--color=always` colours a pipe with `NO_COLOR` set, which is what makes it
-/// usable for `… | less -R` and for capturing a demo.
-#[derive(Clone, Copy)]
-enum ColorChoice {
-    Always,
-    Never,
-    Auto,
-}
-
-impl ColorChoice {
-    /// `always` / `never` / `auto`, or `None` for anything else — a caller turns
-    /// that into its own usage error, because silently reading an unrecognised
-    /// `--color=purple` as "never" is a flag that lies about what it did.
-    fn parse(v: &str) -> Option<ColorChoice> {
-        match v {
-            "always" => Some(ColorChoice::Always),
-            "never" => Some(ColorChoice::Never),
-            "auto" => Some(ColorChoice::Auto),
-            _ => None,
-        }
-    }
-    /// The resolved yes/no for one stream.
-    fn resolve(self, stream_is_terminal: bool) -> bool {
-        match self {
-            ColorChoice::Always => true,
-            ColorChoice::Never => false,
-            ColorChoice::Auto => color_ok(stream_is_terminal),
-        }
     }
 }
 
@@ -240,68 +199,6 @@ impl Palette {
             sink(&format!("{open}{rendered}{close}"));
         }
     }
-}
-
-/// The subcommands `vl` knows, for existence checks and did-you-mean.
-const COMMANDS: &[&str] = &[
-    "run",
-    "build",
-    "check",
-    "fmt",
-    "test",
-    "addr2line",
-    "seed",
-    "std",
-    "help",
-];
-
-/// The flags of `cmd` that TAKE A VALUE, so a help scan never mistakes a flag's
-/// value for `--help` (`vl run -e --help` compiles the snippet `--help`).
-fn value_flags(cmd: &str) -> &'static [&'static str] {
-    match cmd {
-        "run" => &["-e", "--compiler", "--out-dir", "--extern", "--case-timeout"],
-        "build" => &["-o", "--compiler", "--dts"],
-        "check" => &[
-            "--compiler",
-            "--severity",
-            "--exclude",
-            "--budget",
-            "--budget-why",
-            "--findings",
-        ],
-        "fmt" => &["--compiler"],
-        "test" => &["--compiler", "-t", "--jobs", "--exclude", "--extern"],
-        "seed" => &["--out", "--compiler"],
-        "std" => &["--dump"],
-        _ => &[],
-    }
-}
-
-/// Whether `rest` (the args after the subcommand) asks for help: a `-h`/`--help`
-/// that is not a value-taking flag's value and sits before any literal `--`
-/// (everything after `--` belongs to the program). `stop_at_positional` is set
-/// for `vl run`, where tokens after the source file are the PROGRAM's — there
-/// `vl run p.vl --help` keeps its existing exit-2 diagnostic, which already
-/// explains how to pass `--help` through.
-fn wants_help(rest: &[String], cmd: &str, stop_at_positional: bool) -> bool {
-    let values = value_flags(cmd);
-    let mut i = 0;
-    while i < rest.len() {
-        let a = rest[i].as_str();
-        if a == "--" {
-            return false;
-        }
-        if a == "-h" || a == "--help" {
-            return true;
-        }
-        if values.contains(&a) {
-            i += 1; // skip the flag's value
-        } else if stop_at_positional && !a.starts_with('-') {
-            return false;
-        }
-        i += 1;
-    }
-    false
 }
 
 /// `vl --version` / `-V`. The host ABI generation rides along because a
@@ -376,545 +273,91 @@ fn version_report() -> String {
     out
 }
 
-/// Bare `vl`: a SHORT stderr hint — the most common commands and where the full
-/// list lives — never the overview (bare `vl` is reserved for a future REPL, and
-/// a rich bare-`vl` screen is exactly what tooling would start scraping).
-fn bare_usage_hint() -> ! {
-    let s = Style::stderr();
-    let (c, d, r) = (s.cmd, s.dim, s.reset);
-    eprintln!("vl: no command given {d}(a bare `vl` is reserved for a future REPL){r}");
-    eprintln!();
-    eprintln!("  {c}vl run{r} <file.vl>    compile and run a program");
-    eprintln!("  {c}vl check{r} [path]     typecheck and report diagnostics");
-    eprintln!("  {c}vl --help{r}           list every command");
-    std::process::exit(EXIT_USAGE);
+/// `vl`'s command line as the compiler seed parsed it (`compiler/cli_args.vl`): its fields in
+/// order, a repeated one once per value.
+struct CommandLine(Vec<(String, String)>);
+
+impl CommandLine {
+    /// The field's last value.
+    fn get(&self, key: &str) -> Option<&str> {
+        self.0.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    }
+    fn has(&self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+    fn all<'a>(&'a self, key: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        self.0.iter().filter(move |(k, _)| k == key).map(|(_, v)| v.as_str())
+    }
+    fn num<T: std::str::FromStr>(&self, key: &str) -> Option<T> {
+        self.get(key).and_then(|v| v.parse().ok())
+    }
+    fn owned(&self, key: &str) -> Option<String> {
+        self.get(key).map(String::from)
+    }
 }
 
-/// Levenshtein distance, for the did-you-mean below. Six candidate commands and
-/// short strings: the O(len²) table is at most a few dozen cells.
-fn edit_distance(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.iter().enumerate() {
-        let mut cur = vec![i + 1];
-        for (j, cb) in b.iter().enumerate() {
-            let cost = usize::from(ca != cb);
-            cur.push((prev[j] + cost).min(prev[j + 1] + 1).min(cur[j] + 1));
+/// Parses `argv` (after `vl`) in the default seed, through the pump's `args` entry: a help screen
+/// or a refusal is printed here and the process exits; anything else returns the parsed fields.
+/// The host supplies only what the seed cannot learn: whether stderr takes colour and whether
+/// stdout is a terminal (the pump adds stdout's colour).
+fn parse_command_line(argv: &[String]) -> CommandLine {
+    use std::io::IsTerminal;
+    let when = |yes: bool| if yes { "always" } else { "never" };
+    let out_tty = std::io::stdout().is_terminal();
+    let mut args = vec![
+        "args".to_string(),
+        format!("--color-stderr={}", when(color_ok(std::io::stderr().is_terminal()))),
+        format!("--stdout-tty={}", if out_tty { "yes" } else { "no" }),
+    ];
+    args.extend(argv.iter().cloned());
+    let color = format!("--color={}", when(color_ok(out_tty)));
+    let mut sink = PumpOut { capture: Some(Vec::new()), side_effect: false };
+    let session = pump_session(&args, &resolve_compiler(None), &color, None, &mut sink);
+    let code = match from_compiler(session) {
+        Ok(code) => code,
+        Err(e) if e.chain().any(|c| c.downcast_ref::<Trap>().is_some()) => report(e),
+        Err(e) => seed_unloaded(e),
+    };
+    let lines = sink.capture.unwrap_or_default();
+    let out: String = lines.iter().filter(|(to_err, _)| !to_err).map(|(_, t)| t.as_str()).collect();
+    match out.strip_prefix("vl-args\n") {
+        Some(record) if code == 0 => CommandLine(
+            record
+                .split_terminator('\n')
+                .filter_map(|line| line.split_once(' '))
+                .map(|(k, v)| (k.to_string(), unescape_field(v)))
+                .collect(),
+        ),
+        _ => {
+            print_pump_lines(&lines);
+            std::process::exit(code);
         }
-        prev = cur;
     }
-    prev[b.len()]
 }
 
-/// The closest known command within edit distance 2 — `vl chekc` suggests
-/// `check`. Deliberately not a fuzzier matcher: two edits catches the typo
-/// shapes people make (transposition, one wrong/missing letter) and nothing a
-/// suggestion would mislead on.
-fn suggest_command(bad: &str) -> Option<&'static str> {
-    COMMANDS
-        .iter()
-        .map(|c| (edit_distance(bad, c), *c))
-        .filter(|(d, _)| *d <= 2)
-        .min_by_key(|(d, _)| *d)
-        .map(|(_, c)| c)
-}
-
-/// Unknown subcommand: one line naming the offender, a did-you-mean when one is
-/// close, and the `vl --help` pointer. Stderr, exit 2.
-fn unknown_command(bad: &str) -> ! {
-    let s = Style::stderr();
-    let (c, r) = (s.cmd, s.reset);
-    match suggest_command(bad) {
-        Some(fix) => eprintln!("vl: unknown command `{bad}` — did you mean `{c}{fix}{r}`?"),
-        None => eprintln!("vl: unknown command `{bad}`"),
+/// A record value: `\\n` is a newline and `\\\\` a backslash.
+fn unescape_field(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    let mut it = v.chars();
+    while let Some(c) = it.next() {
+        if c == '\\' {
+            out.push(if it.next() == Some('n') { '\n' } else { '\\' });
+        } else {
+            out.push(c);
+        }
     }
-    eprintln!("    run `{c}vl --help{r}` for the list of commands");
-    std::process::exit(EXIT_USAGE);
+    out
 }
 
-/// `vl --help` / `-h` / `vl help`: the overview. Stdout, exit 0. Commands are
-/// grouped by purpose, one line each; details live in `vl help <command>`.
-fn print_overview() {
-    let s = Style::stdout();
-    let (b, c, d, r) = (s.bold, s.cmd, s.dim, s.reset);
-    print!(
-        "\
-vl — the VL toolchain: compile, run, check, format and test VL programs
-
-{b}Usage:{r} vl <command> [options] [path]
-
-{b}Execute:{r}
-  {c}run{r}      Compile a program in memory and run it
-             {d}vl run main.vl  |  vl run main.vl -- --prog-flag  |  echo 'print(1)' | vl run{r}
-  {c}build{r}    Compile a file to a WebAssembly module and validate it
-             {d}vl build main.vl -o main.wasm  |  vl build main.vl -O3{r}
-
-{b}Develop:{r}
-  {c}check{r}    Typecheck a file or directory; print diagnostics
-             {d}vl check  |  vl check src/main.vl --severity info{r}
-  {c}fmt{r}      Format VL source (stdin→stdout, write in place, or CI gate)
-             {d}vl fmt -w main.vl  |  vl fmt --check src/{r}
-  {c}test{r}     Discover *.test.vl files and run them in parallel
-             {d}vl test  |  vl test src/ -t parser{r}
-  {c}addr2line{r} Map a trap's wasm byte offset back to the source line
-             {d}vl addr2line app.wasm 0x12a  |  node app.mjs 2>&1 | vl addr2line app.wasm -{r}
-
-{b}Toolchain:{r}
-  {c}seed{r}     Write the resolved compiler seed (raw wasm bytes) to stdout
-             {d}vl seed --out vl-compiler.wasm  |  vl seed --path{r}
-  {c}std{r}      Report, list or write out the std this binary carries
-             {d}vl std  |  vl std --dump ./std  |  vl std --hash{r}
-  {c}help{r}     Show this overview, or one command's help
-             {d}vl help run{r}
-
-{b}Options:{r}
-  {c}-h, --help{r}     Show this overview
-  {c}-V, --version{r}  Print version, host ABI, and the seed + std in use
-
-{b}Resolution{r} {d}(first hit wins; a released `vl` takes neither development rung,
-            so the current directory never decides which compiler it is){r}
-  seed  {c}--compiler{r} <wasm> · {c}$VL_COMPILER_WASM{r} · a development tree's
-        ./build/vl-compiler.wasm · the seed embedded in this binary
-  std   {c}$VL_STD{r} · a development tree's std/ · the std embedded in this binary
-
-{b}Environment:{r}
-  {c}VL_COMPILER_WASM{r}  Compiler seed path (a `--compiler` flag wins)
-  {c}VL_STD{r}            VL's std/ directory (the ONLY candidate when set)
-  {c}NO_COLOR{r}          Disable ANSI color (also off when the stream is not a
-                    terminal, or TERM=dumb). `run`, `check`, `fmt` and `test`
-                    take `--color=always|never|auto`, which overrides it
-
-A bare `vl` is reserved for a future REPL and exits 2. Exit 70 anywhere means the
-COMPILER crashed — that is a vl bug, not your program's; please report it.
-Run `{c}vl help <command>{r}` (or `vl <command> --help`) for details on one command.
-"
+/// The seed reads the command line, so a seed that does not load ends the run: its error, then
+/// how to restore one.
+fn seed_unloaded(e: Error) -> ! {
+    eprintln!("Error: {e:#}");
+    eprintln!(
+        "vl: the command line is read by the compiler seed, which did not load — restore it with \
+         `scripts/refresh-compiler.sh --allow-refetch` in a checkout, or reinstall vl"
     );
-}
-
-/// `vl help <cmd>` / `vl <cmd> --help`: one command's help. Stdout, exit 0.
-/// The flag lists document the parser as it IS — including accepted-but-inert
-/// spellings — rather than an aspiration; each block names its parser of record.
-fn print_command_help(cmd: &str) {
-    let s = Style::stdout();
-    let (b, c, d, r) = (s.bold, s.cmd, s.dim, s.reset);
-    let xf = EXTERN_FLAG;
-    match cmd {
-        // Parser of record: `run_cmd` / `run_batch` below.
-        "run" => print!(
-            "\
-{c}vl run{r} — compile a VL program in memory and run it
-
-{b}Usage:{r} vl run <file.vl> [args...] [-- args...]
-       vl run -e <source>
-       vl run <module.wasm>       {d}a prebuilt module runs directly{r}
-       ... | vl run               {d}source on stdin (when piped){r}
-       vl run --batch --out-dir <dir> <file.vl>...
-
-Program arguments follow the source file; everything after `--` reaches the
-program verbatim — the only way to pass one that starts with `-`.
-
-{b}Flags:{r}
-  {c}-e{r} <source>          Run an inline snippet instead of a file
-  {c}--compiler{r} <wasm>    Compiler seed to use (see `vl help seed`)
-  {c}--batch{r}              Run many files in one process (the fuzz loop's shape);
-                       requires --out-dir. Per input, writes <name>.out and, on
-                       failure, <name>.err; exits 0 unless the batch itself
-                       cannot run. Two inputs with one file name are refused
-  {c}--out-dir{r} <dir>      (--batch) Where the per-case .out/.err files land
-  {c}--key-by-path{r}        (--batch) Name each case's files by its path, `/` as `__`
-  {c}--case-timeout{r} <s>   (--batch) Stop a case after <s> seconds of wall time;
-                       it gets a .err and the batch goes on
-  {c}--color={r}<when>       always | never | auto (default). Colors PRINTED VALUES
-                       — numbers and booleans, never a bare string — and only
-                       when stdout is a terminal; --batch output is never
-                       colored
-  {c}--engine={r}<name>     wasmtime (default) | node | bun | deno | js (the first of
-                       node, bun, deno installed). Runs the program on that
-                       JavaScript engine, found on PATH or at $VL_NODE, $VL_BUN
-                       or $VL_DENO, with the same host imports. Deno gets only
-                       the permissions the program's imports need
-                       ($VL_DENO_FLAGS replaces them). Bun reports no source
-                       lines for a trap. Not with --shared-memory; under
-                       --batch each case runs in its own engine process
-  {c}--shared-memory={r}<pages>
-                       Run the program over a SHARED linear memory with that
-                       max, as `vl build --shared-memory` would define it
-  {c}--initial-memory={r}<size>, {c}--max-memory={r}<size>
-                       Run the program over a memory of that initial size and
-                       max, as `vl build` would declare it (see `vl help build`)
-  {c}{xf}{r} NAME=VALUE
-                       The value of the program's `extern let`/`extern const`
-                       global NAME; repeat it once per global. i32 and i64
-                       take an integer (decimal, or hex with 0x); boolean
-                       takes true, false, 1 or 0; f32 and f64 take a number,
-                       refused if it overflows to infinity (inf, -inf, nan
-                       and -0.0 are accepted as written). Every declared
-                       extern global needs one, and each NAME must be one the
-                       program declares. `vl test` and `--batch` take it too
-  {c}-O, -O3, --names, --no-validate{r}
-                       Run the module `vl build` writes with these flags, so
-                       `vl run -O p.vl` runs what `vl build -O p.vl` writes
-                       (a source file only; refused with -e, stdin or a .wasm)
-  {c}--wat{r}               Refused: `vl run` writes no module; use `vl build --wat`
-
-{b}Environment:{r}
-  {c}VL_GC{r}               Collector for the program: auto (default) | tracing |
-                      refcount | none
-  {c}VL_GC_HEAP{r}          The program's first GC heap size, in bytes or with a K,
-                      M or G suffix (default 256M; 64M under --batch; 8M per
-                      `vl test` worker). Larger collects less often and
-                      commits more memory: a program that allocates past it
-                      holds all of it, so under a memory cap of ~256M or less
-                      set VL_GC_HEAP=64M
-  {c}VL_COMPILE_GC{r}       Collector for the compiler: auto (default: copying, from a
-                      256 MiB first heap) | copying | null (never frees: about as
-                      fast, but a large build holds every byte it allocated)
-  {c}VL_COMPILER_WASM{r}    Compiler seed path (when --compiler is not given)
-  {c}VL_STD{r}              VL's std/ directory (the only candidate when set)
-  {c}NO_COLOR{r}            Disable ANSI in printed values (also off when stdout is
-                      not a terminal, or TERM=dumb); --color= overrides it
-
-{b}Exit:{r} 0 the program ran; 1 compile or runtime failure; 2 usage error;
-      70 the compiler itself crashed (a vl bug — please report it).
-
-{b}Examples:{r}
-  vl run main.vl one two            {d}the program sees arguments `one`, `two`{r}
-  vl run main.vl -- --verbose       {d}`--verbose` reaches the program{r}
-  vl run main.vl --color=always | less -R
-  vl run main.vl {xf} CTXB=0    {d}supplies `extern let CTXB: i32`{r}
-  echo 'print(6 * 7)' | vl run
-"
-        ),
-        // Parser of record: `build_cmd` below.
-        "build" => print!(
-            "\
-{c}vl build{r} — compile a file to a WebAssembly module, then validate it
-
-{b}Usage:{r} vl build <file.vl> [-o <out.wasm>] [flags]
-
-{b}Flags:{r}
-  {c}-o{r} <out.wasm>       Output path (default: the input with `.wasm`)
-  {c}-o -{r}                Write the module to stdout; no file is created
-  {c}-O{r}                  Optimize with wasm-opt (one -O pass, which also inlines
-                      small functions). Shrinks the module and usually speeds it
-                      up, but slows some shapes: bench/results/summary.md
-  {c}-O3{r}                 The release profile (closed-world + -O3; melts union
-                      boxes), with the same caveat. Wins over -O when both are
-                      given. Both rungs require binaryen's wasm-opt and fail
-                      loudly without it
-  {c}--low-memory-unused{r}[=<bytes>] With -O/-O3: promise no access reaches the
-                      first <bytes> of memory (default 1 KiB), so `p + C` and
-                      `(p + C) as% i32` fold C into the access's offset when
-                      C plus that offset is below <bytes>. An address whose add
-                      would wrap past 4 GiB then traps instead of reading low memory
-  {c}--stable-layout{r}     With -O/-O3: keep the memory layout of every record an
-                      export or import can reach, through fields, list elements
-                      and union boxes, for a module another wasm module links
-                      against or reads field by field. By default only a record
-                      a signature names directly keeps its layout; one nested
-                      inside it may be stored inline in its parent, and a list
-                      of them may hold their fields side by side
-  {c}--names{r}             Embed the wasm \"name\" section (legible trap backtraces, and
-                      function names in profilers instead of `wasm-function[N]`);
-                      kept through -O/-O3, at the cost of the section's bytes
-  {c}--import-memory{r}     Import the linear memory as `env.memory` instead of
-                      defining and exporting it, so separately built units can
-                      share one. No effect on a module that touches no linear
-                      memory. HAZARD: each unit's std:buffer
-                      allocator starts at the same address unless each is
-                      given its own window (below)
-  {c}--shared-memory={r}<pages>
-                      Declare the linear memory SHARED with a max of <pages>
-                      64 KiB pages (1..65536), imported or defined alike, so
-                      one memory can back several instances (Web Workers).
-                      Only the memory is shared: each instance keeps its own
-                      GC heap and globals, and runs top-level code once.
-                      Every instance may allocate from std:buffer: its
-                      pointer lives in the heap's first 8 bytes, so no
-                      instance is handed another's Buf. Growth stops at the max
-  {c}--initial-memory={r}<size>
-                      Start the linear memory at <size> (bytes, or with a KiB,
-                      MiB or GiB suffix; a whole number of 64 KiB pages, at
-                      most 4 GiB; default 64 KiB). Growing a memory detaches a
-                      JS host's typed-array views of it, so a std:buffer that
-                      stays under <size> never detaches them. Imported or
-                      defined alike; no effect on a module that touches no
-                      linear memory
-  {c}--max-memory={r}<size> Declare the memory's maximum (same units; at least the
-                      initial size); a Buffer() past it traps. A shared memory
-                      declares its max with --shared-memory=<pages> instead,
-                      and the two flags are refused together
-  {c}--heap-base={r}<addr>  First byte std:buffer may hand out (default 1024;
-                      decimal or 0x hex, a nonzero multiple of 8; the first
-                      Buf is 8 bytes later under --shared-memory)
-  {c}--heap-limit={r}<addr> One past the last (a multiple of 8); a Buffer() past it
-                      TRAPS rather than growing into memory the host owns
-                      (default 2 GiB). Bytes
-                      outside [base, limit) are never touched by VL itself
-  {c}--source-map{r}        Also write <out>.map, a source map from module byte offsets
-                      to source lines that survives -O/-O3, and name it in a
-                      sourceMappingURL section (browser DevTools follow it).
-                      `vl addr2line` reads it to turn a trap's offset into a line
-  {c}--wat{r}               Also write a .wat disassembly beside the module
-                      (binaryen's wasm-dis; skipped with a note when absent)
-  {c}--dts{r} <file.d.ts>   Also write a TypeScript declaration of the module's host
-                      boundary: VlImports (each import module's members) and
-                      VlExports, generated from the import and export sections
-  {c}--no-validate{r}       Skip validating the written module
-  {c}--compiler{r} <wasm>   Compiler seed to use (see `vl help seed`)
-
-{b}Environment:{r}
-  {c}VL_WASM_OPT{r} / {c}VL_WASM_DIS{r}   Explicit binaryen tool paths (else PATH)
-  {c}VL_JOBS{r}=<N>                   With -O/-O3: wasm-opt's thread count when
-                                {c}BINARYEN_CORES{r} is unset (else at most 4)
-  {c}VL_COMPILER_WASM{r}, {c}VL_STD{r}    As in `vl help run`
-  {c}VL_COMPILE_GC{r}                 As in `vl help run`
-  {c}VL_MV_EXPLAIN{r}=1               With -O/-O3: say on stderr why each small record
-                                type and record-returning function did or did not
-                                get a multi-value twin (output unchanged)
-  {c}VL_INLINE_EXPLAIN{r}=1           With -O/-O3: say on stderr why each small record
-                                type and record-holding field was or was not stored
-                                inline in its parent, and each list of records was
-                                or was not flattened (output unchanged)
-
-{b}Exit:{r} 0 wrote a valid module; 1 compile/optimize/validate failure; 2 usage;
-      70 the compiler itself crashed (a vl bug — please report it).
-
-{b}Examples:{r}
-  vl build main.vl                  {d}writes main.wasm{r}
-  vl build main.vl -O3 -o app.wasm --wat
-  vl build main.vl -o - | wc -c     {d}the module on stdout, nothing on disk{r}
-"
-        ),
-        // Parser of record: cliParseArgs in compiler/cli.vl (inside the seed).
-        "check" => print!(
-            "\
-{c}vl check{r} — typecheck; print diagnostics
-
-{b}Usage:{r} vl check [path]... [flags]   {d}default path: the current directory{r}
-       vl check --batch [path]... [flags]
-
-A single file checks its whole resolved module graph; a directory walks
-every .vl file under it. Errors are reported wherever they sit; warnings and
-hints only for the file(s) you name, unless asked for (below).
-
-{b}Flags:{r}
-  {c}--severity{r} <s>      Gate the exit code at error | warning | info | hint
-                      (default error; also spelled --severity=<s>)
-  {c}--concise{r}           One line per diagnostic
-  {c}--json{r}              JSON diagnostics (machine output: never colored)
-  {c}--batch{r}             Take MANY paths and check them in one process. With
-                      --json, stdout is one record per input file rather than
-                      one array {d}(file, exit, diagnostics){r}, in argv order, each
-                      file graded exactly as `vl check <file>` grades it
-  {c}--codegen{r}           Also run the emitter and VALIDATE the emitted module
-  {c}--no-validate{r}       (with --codegen) skip the engine's verdict
-  {c}--fix{r}               Apply safe autofixes, writing files in place:
-                      `let` -> `const`, redundant type annotations, and unused
-                      imports (a whole import only from std:, since dropping
-                      your own module would skip its top-level code), and the
-                      import an error names when exactly one module exports
-                      the name (an undeclared name, a method not imported, a
-                      name imported from a module that does not export it).
-                      Runs in
-                      rounds until nothing is left to fix (at most 10), since
-                      one fix can expose another. Every round is compiled
-                      first, and an edit that stops the file building is
-                      declined. Annotations on exported declarations are API
-                      and are never removed.
-  {c}--skip-imports{r}      Do not lint the modules a named file imports by a
-                      relative path; by default their warnings and hints are
-                      reported with the file's own. Their ERRORS are always
-                      shown. (--include-imports undoes it.)
-  {c}--include-std{r}       Lint imported std: modules too. Without it a module
-                      imported by a prefixed specifier (std:) is not linted —
-                      nothing in std is yours to fix — and a note says so. std
-                      ERRORS are always shown: one means the toolchain is broken.
-  {c}--exclude{r} <glob>    Skip matching paths, and the warnings and hints of a
-                      matching import (repeatable; also --exclude=<glob>)
-  {c}--color={r}<when>      always | never | auto (default: color iff stdout is a
-                      terminal); an explicit value overrides NO_COLOR
-  {c}--compiler{r} <wasm>   Compiler seed to use (see `vl help seed`)
-
-{b}Environment:{r}
-  {c}VL_COMPILER_WASM{r}, {c}VL_STD{r}   As in `vl help run`
-  {c}NO_COLOR{r}                   Disable ANSI in diagnostics
-
-{b}Exit:{r} 0 clean; 1 diagnostics at or above the gate; 2 usage error;
-      70 the compiler itself crashed (a vl bug — please report it).
-
-{b}Examples:{r}
-  vl check
-  vl check src/main.vl --severity info --concise
-  vl check --batch --json a.vl b.vl c.vl   {d}one verdict record per file{r}
-"
-        ),
-        // Parser of record: cliParseArgs in compiler/cli.vl (inside the seed).
-        "fmt" => print!(
-            "\
-{c}vl fmt{r} — format VL source
-
-{b}Usage:{r} vl fmt [path]... [flags]   {d}no path: format stdin to stdout{r}
-
-Each path is a file to format or a directory to walk. The default prints the
-formatted source to stdout and writes nothing.
-
-{b}Flags:{r}
-  {c}-w, --write{r}         Write the result back in place
-  {c}--check{r}             Write nothing; exit 1 if anything would change (CI gate)
-  {c}--color={r}<when>      always | never | auto (default), as in `vl help check`
-  {c}--compiler{r} <wasm>   Compiler seed to use (see `vl help seed`)
-
-{b}Exit:{r} 0 clean; 1 --check found drift; 2 unreadable input or usage error;
-      3 internal formatter bug (the formatted output failed to re-parse);
-      70 the compiler itself crashed (a vl bug — please report it).
-
-{b}Examples:{r}
-  vl fmt -w main.vl
-  vl fmt --check src/
-  vl fmt < main.vl
-"
-        ),
-        // Parser of record: cliParseArgs in compiler/cli.vl (inside the seed).
-        "test" => print!(
-            "\
-{c}vl test{r} — discover *.test.vl files and run them in parallel
-
-{b}Usage:{r} vl test [path]... [flags]   {d}default path: the current directory{r}
-
-Files compile and run concurrently, each in its own compiler and its own
-instance; tests within one file run serially in that instance, so they can
-share setup. A trapping test fails alone — the file's remaining
-tests continue in a fresh instance.
-
-{b}Flags:{r}
-  {c}-t{r} <name>           Only tests whose name contains <name> (also -t=<name>)
-  {c}--jobs{r} <N>          Worker threads (default: $VL_JOBS, else one per core;
-                      also --jobs=<N>).
-                      Compiles are also capped by available memory; --jobs 1
-                      compiles every file in one compiler, one at a time
-  {c}--exclude{r} <glob>    Skip matching files (repeatable; also --exclude=<glob>)
-  {c}--show-output{r}       Print what a PASSING test printed too (a failing
-                      test's output is always shown), and what the top level of
-                      a file with no failure printed
-  {c}--no-capture{r}        Print each test's output to stdout as it runs, under a
-                      `=== RUN` line, one test at a time (implies --jobs 1;
-                      for a test that hangs)
-  {c}--json{r}              Write the results as one JSON document to stdout
-                      instead of the report, every test's output included
-  {c}--color={r}<when>      always | never | auto (default), for the RUNNER's own
-                      report; a test's captured output is always plain
-  {c}--compiler{r} <wasm>   Compiler seed to use (see `vl help seed`)
-  {c}{xf}{r} NAME=VALUE  An extern global's value, as in `vl help run`; a NAME no
-                      test module declares is refused
-
-{b}Environment:{r}
-  {c}VL_JOBS{r}=<N>         Worker threads when --jobs is not given (a positive integer;
-                      anything else is ignored with a warning)
-  {c}VL_TEST_TRACE{r}=1     Print per-file scheduling stamps and each phase's worker
-                      count to stderr
-  {c}VL_COMPILER_WASM{r}, {c}VL_STD{r}   As in `vl help run`
-
-{b}Exit:{r} 0 all selected tests passed; 1 any failure; 2 usage error;
-      70 the compiler itself crashed (a vl bug — please report it).
-
-{b}Examples:{r}
-  vl test
-  vl test src/ -t parser --jobs 4
-"
-        ),
-        // Parser of record: `addr2line_cmd` below.
-        "addr2line" => print!(
-            "\
-{c}vl addr2line{r} — map a wasm byte offset back to the VL source line
-
-{b}Usage:{r} vl addr2line <module.wasm> <location>...
-       ... 2>&1 | vl addr2line <module.wasm> -   {d}annotate a pasted stack trace{r}
-
-A location is a MODULE byte offset, as a trap prints it: `0x12a`, `298`, or a
-V8/Node/Deno frame's `wasm-function[0]:0x12a`. Each one prints
-`file.vl:line:col  in `function`` (the function when the module carries names),
-the line of the trapping instruction rather than the function's first line. An
-offset in no function body prints `??`.
-
-The positions come from, in order: the map the module's sourceMappingURL
-section names, `<module.wasm>.map` beside it (both written by
-`vl build --source-map`, with or without -O/-O3), then the module's own
-`vl-src` section (a `--names` build without -O/-O3).
-
-{b}Exit:{r} 0 every location resolved; 1 a location has no source position, or the
-      module carries none; 2 usage.
-
-{b}Examples:{r}
-  vl build app.vl -O3 --names --source-map
-  vl addr2line app.wasm 'wasm-function[0]:0x5a'    {d}app.vl:5:3  in `pick`{r}
-"
-        ),
-        // Parser of record: `seed_cmd` below. stdout here is a BYTE CONTRACT —
-        // the LSP seed ladder pipes it straight into WebAssembly.Module.
-        "seed" => print!(
-            "\
-{c}vl seed{r} — write the resolved compiler seed (raw wasm bytes) to stdout
-
-The seed is the compiler itself, resolved first-hit-wins: `--compiler <path>`,
-then $VL_COMPILER_WASM, then a DEVELOPMENT tree's ./build/vl-compiler.wasm,
-then the copy embedded in this binary. A released `vl` takes no development
-rung — the current directory never decides which compiler it is. The seed and
-the language are one artifact: this command is how an editor asks an installed
-`vl` for the seed that matches it.
-
-{b}Usage:{r} vl seed > vl-compiler.wasm
-       vl seed --out <path>       {d}write to a file; prints nothing{r}
-       vl seed --path             {d}print where the seed comes from: a
-                                  filesystem path, or the literal `embedded`{r}
-       vl seed --cache-dir        {d}print the directory its compiled form is
-                                  cached in: $VL_SEED_CACHE_DIR, else seed/
-                                  under the user cache directory{r}
-       vl seed --cache-files      {d}print this seed's cached compiled forms,
-                                  one per engine configuration{r}
-
-{b}Flags:{r}
-  {c}--out{r} <path>        Write the seed to <path> (parent dirs are created)
-  {c}--path{r}              Print the source instead of the bytes
-  {c}--compiler{r} <wasm>   Resolve this seed instead
-
-stdout carries the raw module and NOTHING else — no banner, no newline; and
-writing it to a terminal is refused with the redirect spelled out. Failure is
-a non-zero exit, never a zero-exit empty stdout.
-
-{b}Exit:{r} 0 bytes/paths delivered; 1 failure (unreadable seed, tty stdout).
-"
-        ),
-        "std" => print!(
-            "\
-{c}vl std{r} — report, list or write out the std this binary carries
-
-std ships INSIDE `vl`, so pinning a toolchain is copying one file. `--list`,
-`--hash` and `--dump` always speak for that embedded copy; a bare `vl std`
-answers the other question — which std THIS run will use, and whether a
-development override is in effect.
-
-std resolves first-hit-wins: $VL_STD, then a DEVELOPMENT tree's std/ (a
-checkout holding compiler/entry.vl beside it), then the embedded copy. A
-released `vl` takes no development rung, and announces $VL_STD on stderr when
-it is set, so a seed paired with someone else's std is never silent.
-
-{b}Usage:{r} vl std                     {d}where std comes from, and its hash{r}
-       vl std --list              {d}module keys and sizes, one per line{r}
-       vl std --hash              {d}the embedded std's 16-hex identity{r}
-       vl std --dump <dir>        {d}write the embedded sources to <dir>{r}
-
-{b}Flags:{r}
-  {c}--list{r}              List the embedded modules (`std:NAME<TAB>N bytes`)
-  {c}--hash{r}              Print the embedded std's identity and nothing else
-  {c}--dump{r} <dir>        Write every embedded `<name>.vl` under <dir>
-
-{b}Exit:{r} 0 delivered; 1 failure (unwritable directory); 2 unknown flag.
-"
-        ),
-        _ => print_overview(),
-    }
+    std::process::exit(EXIT_FAILED);
 }
 
 /// A `std/` directory is VL's own if it holds the modules `std/` is required to
@@ -1527,10 +970,18 @@ fn compile_engine(source_len: usize) -> Result<Engine> {
 /// pump. A serialized module loads only into an engine with the same tunables, the first
 /// GC heap size among them, so giving both the same heap makes them one configuration with
 /// one `.cwasm` sidecar instead of two copies of the same code.
+/// One per process, so the command-line parse and the command it starts share the seed
+/// `seed_module` loaded.
 fn copying_seed_engine() -> Result<Engine> {
+    static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
+    let mut slot = ENGINE.lock().unwrap();
+    if let Some(engine) = slot.as_ref() {
+        return Ok(engine.clone());
+    }
     let initial = compile_heap_initial(COPYING_COMPILE_HEAP_INITIAL)?;
     let engine = seed_engine_sized(Collector::Copying, Some(initial))?;
     register_seed_gc_engine(&engine, initial, seed_gc_grow_percent()?);
+    *slot = Some(engine.clone());
     Ok(engine)
 }
 
@@ -2433,21 +1884,12 @@ fn resolve_compiler_with_origin(explicit: Option<String>) -> (CompilerSource, Se
 /// Bytes go to stdout because the embedded copy has no path to print. `--path`
 /// answers the on-disk case for a caller that would rather mmap it than pipe it,
 /// and says `embedded` otherwise.
-fn seed_cmd(rest: &[String]) -> Result<()> {
-    let explicit = rest
-        .iter()
-        .position(|a| a == "--compiler")
-        .and_then(|i| rest.get(i + 1))
-        .cloned();
-    let source = resolve_compiler(explicit);
-    if let Some(i) = rest.iter().position(|a| a == "--precompile") {
-        let usage = || Error::msg("usage: vl seed --precompile <target triple> --out <path>");
-        let triple = rest.get(i + 1).ok_or_else(usage)?;
-        let out = rest
-            .iter()
-            .position(|a| a == "--out")
-            .and_then(|j| rest.get(j + 1))
-            .ok_or_else(usage)?;
+fn seed_cmd(cl: &CommandLine) -> Result<()> {
+    let source = resolve_compiler(cl.owned("compiler"));
+    let mode = cl.get("mode").unwrap_or_default();
+    if mode == "precompile" {
+        let triple = cl.get("triple").unwrap_or_default();
+        let out = cl.get("out").unwrap_or_default();
         let bytes: Vec<u8> = match &source {
             CompilerSource::Path(p) => std::fs::read(p)
                 .map_err(|e| Error::from(e).context(format!("reading seed `{p}`")))?,
@@ -2455,7 +1897,7 @@ fn seed_cmd(rest: &[String]) -> Result<()> {
         };
         return precompile_seed(&bytes, triple, out);
     }
-    if rest.iter().any(|a| a == "--cache-files") {
+    if mode == "cache-files" {
         // This seed's compiled forms, one per engine configuration, for a script to pack.
         let (Some(dir), CompilerSource::Path(p)) = (seed_cache_dir(), &source) else {
             return Ok(());
@@ -2478,14 +1920,14 @@ fn seed_cmd(rest: &[String]) -> Result<()> {
         }
         return Ok(());
     }
-    if rest.iter().any(|a| a == "--cache-dir") {
+    if mode == "cache-dir" {
         match seed_cache_dir() {
             Some(d) => println!("{}", d.display()),
             None => bail!("no usable seed cache directory (set $VL_SEED_CACHE_DIR, or $HOME)"),
         }
         return Ok(());
     }
-    if rest.iter().any(|a| a == "--path") {
+    if mode == "path" {
         match &source {
             CompilerSource::Path(p) => println!("{p}"),
             CompilerSource::Embedded(_) => println!("embedded"),
@@ -2500,10 +1942,7 @@ fn seed_cmd(rest: &[String]) -> Result<()> {
     };
     // `--out` exists so a build step needs no shell redirect: `deno task` refuses
     // `> file 2>/dev/null`, and a task that silently half-works is worse than a flag.
-    if let Some(i) = rest.iter().position(|a| a == "--out") {
-        let out = rest
-            .get(i + 1)
-            .ok_or_else(|| Error::msg("usage: vl seed --out <path>"))?;
+    if let Some(out) = cl.get("out") {
         if let Some(dir) = std::path::Path::new(out).parent() {
             if !dir.as_os_str().is_empty() {
                 std::fs::create_dir_all(dir)?;
@@ -2540,19 +1979,9 @@ fn seed_cmd(rest: &[String]) -> Result<()> {
 /// `--hash` say what is in there. Those three speak for the EMBEDDED copy, always
 /// — a bare `vl std` is the one that answers "and which std will this run use",
 /// naming the override when there is one.
-fn std_cmd(rest: &[String]) -> Result<()> {
-    if let Some(bad) = rest
-        .iter()
-        .find(|a| a.starts_with('-') && !["--dump", "--list", "--hash"].contains(&a.as_str()))
-    {
-        eprintln!("vl std: unknown flag `{bad}`");
-        eprintln!("    usage: vl std [--list | --hash | --dump <dir>]  —  see `vl help std`");
-        std::process::exit(EXIT_USAGE);
-    }
-    if let Some(i) = rest.iter().position(|a| a == "--dump") {
-        let dir = rest
-            .get(i + 1)
-            .ok_or_else(|| Error::msg("usage: vl std --dump <dir>"))?;
+fn std_cmd(cl: &CommandLine) -> Result<()> {
+    let mode = cl.get("mode").unwrap_or_default();
+    if let Some(dir) = cl.get("dir") {
         let root = std::path::Path::new(dir);
         for (name, src) in std_embedded::STD_MODULES {
             let path = root.join(format!("{name}.vl"));
@@ -2568,11 +1997,11 @@ fn std_cmd(rest: &[String]) -> Result<()> {
         );
         return Ok(());
     }
-    if rest.iter().any(|a| a == "--hash") {
+    if mode == "hash" {
         println!("{}", embedded_std_hash());
         return Ok(());
     }
-    if rest.iter().any(|a| a == "--list") {
+    if mode == "list" {
         for (name, src) in std_embedded::STD_MODULES {
             println!("std:{name}\t{} bytes", src.len());
         }
@@ -2629,7 +2058,7 @@ fn load_compiler_keep(
     engine: &Engine,
     source: &CompilerSource,
 ) -> Result<((Store<()>, Instance), Module)> {
-    let module = load_compiler_module(engine, source)?;
+    let module = seed_module(engine, source)?;
     start_guest_profile(engine, &module)?;
     let pair = instantiate_compiler(engine, &module, source)?;
     Ok((pair, module))
@@ -2661,6 +2090,25 @@ fn instantiate_compiler(
 /// out so `vl run --batch` can load + Cranelift-cache the compiler ONCE and then
 /// instantiate it freshly per case (a fresh Store per case keeps cases isolated;
 /// the Module — the expensive half — is engine-level and shareable).
+/// The seed's module for `engine`, loaded once per process: the command-line parse loads it
+/// first, and the command it starts compiles with the same one.
+fn seed_module(engine: &Engine, source: &CompilerSource) -> Result<Module> {
+    static LOADED: Mutex<Vec<(Engine, String, Module)>> = Mutex::new(Vec::new());
+    let id = match source {
+        CompilerSource::Path(p) => p.clone(),
+        CompilerSource::Embedded(_) => "\0embedded".to_string(),
+    };
+    let loaded = LOADED.lock().unwrap().iter()
+        .find(|(e, k, _)| Engine::same(e, engine) && *k == id)
+        .map(|(_, _, m)| m.clone());
+    if let Some(module) = loaded {
+        return Ok(module);
+    }
+    let module = load_compiler_module(engine, source)?;
+    LOADED.lock().unwrap().push((engine.clone(), id, module.clone()));
+    Ok(module)
+}
+
 fn load_compiler_module(engine: &Engine, source: &CompilerSource) -> Result<Module> {
     // Both cache paths carry the engine configuration, since a module compiled under
     // one only deserializes under a matching one (see `engine_cache_tag`).
@@ -3970,10 +3418,8 @@ struct LinkOpts {
     /// `--initial-memory=<size>` / `--max-memory=<size>`, in pages (D3560).
     initial_pages: Option<i32>,
     max_pages: Option<i32>,
-    /// `(base, limit)`, already validated by `parse_heap_window`.
+    /// `(base, limit)`, validated by the seed's parse (`compiler/cli_args.vl`).
     heap: Option<(i32, i32)>,
-    /// Whether `--heap-base=` was given, rather than defaulted beside a `--heap-limit=`.
-    heap_base_given: bool,
     /// `--low-memory-unused[=<bytes>]`: no access reaches below this address (`None`: no promise).
     low_memory: Option<i32>,
     /// `-O` / `-O3`: the seed emits the shapes binaryen scalarises (an inline map store) rather
@@ -3983,109 +3429,21 @@ struct LinkOpts {
     test_emit_refusal: bool,
 }
 
-/// The largest page count an i32-addressed memory can declare (4 GiB).
-const SHARED_PAGES_MAX: i64 = 65536;
-
-/// `--shared-memory=<pages>`'s value: plain decimal digits (no sign, no `_`) naming a page count
-/// in [1, 65536]; the error is the sentence each command prints before exiting 2.
-fn parse_shared_pages(raw: &str) -> std::result::Result<i32, String> {
-    let digits = !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_digit());
-    match raw.parse::<i64>() {
-        Ok(n) if digits && (1..=SHARED_PAGES_MAX).contains(&n) => Ok(n as i32),
-        _ => Err(format!(
-            "`--shared-memory={raw}` — expected the memory's maximum in 64 KiB pages, a \
-             decimal count from 1 to {SHARED_PAGES_MAX}"
-        )),
-    }
-}
-
-/// The sentence for a bare `--shared-memory`, shared by `vl build` and `vl run`.
-const SHARED_MEMORY_BARE: &str = "`--shared-memory` takes the memory's maximum after `=`: \
-     `--shared-memory=<pages>` (a shared memory must declare one)";
-
-/// A wasm page, the unit every memory size is declared in.
-const WASM_PAGE_BYTES: i64 = 65536;
-
-/// `--initial-memory=<size>` / `--max-memory=<size>`'s value: decimal bytes, or with a `KiB`,
-/// `MiB` or `GiB` suffix, naming a whole number of 64 KiB pages in [1, 65536]. Refused rather
-/// than rounded, like every other layout flag; the error names the size to give instead.
-fn parse_memory_size(flag: &str, raw: &str) -> std::result::Result<i32, String> {
-    let (digits, unit) = [("KiB", 1i64 << 10), ("MiB", 1 << 20), ("GiB", 1 << 30)]
-        .iter()
-        .find_map(|&(sfx, u)| raw.strip_suffix(sfx).map(|d| (d, u)))
-        .unwrap_or((raw, 1));
-    let bytes = (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| digits.parse::<i64>().ok())
-        .flatten()
-        .and_then(|n| n.checked_mul(unit));
-    let Some(bytes) = bytes else {
-        let lower = raw.to_ascii_lowercase();
-        let case = ["kib", "mib", "gib"].iter().any(|s| lower.ends_with(s));
-        return Err(format!(
-            "`{flag}={raw}` — expected a size in bytes, or with a KiB, MiB or GiB suffix \
-             (`{flag}=8MiB`){}",
-            if case {
-                "; the suffix is case-sensitive"
-            } else {
-                ""
-            }
-        ));
-    };
-    if bytes > SHARED_PAGES_MAX * WASM_PAGE_BYTES {
-        return Err(format!(
-            "`{flag}={raw}` is past 4 GiB, the most a 32-bit memory can address (VL emits no \
-             memory64)"
-        ));
-    }
-    if bytes == 0 || bytes % WASM_PAGE_BYTES != 0 {
-        let up = (bytes / WASM_PAGE_BYTES + 1) * WASM_PAGE_BYTES;
-        return Err(format!(
-            "`{flag}={raw}` — a memory is a whole number of 64 KiB pages, at least one; \
-             give {up} ({} KiB)",
-            up >> 10
-        ));
-    }
-    Ok((bytes / WASM_PAGE_BYTES) as i32)
-}
-
-/// The sentence for a bare `--initial-memory` / `--max-memory`, shared by `vl build` and `vl run`.
-fn memory_size_bare(flag: &str) -> String {
-    format!("`{flag}` takes its size after `=`: `{flag}=<size>` (bytes, or KiB, MiB, GiB)")
-}
-
-/// The three memory-size flags taken together: `--max-memory` and `--shared-memory` both
-/// declare the max, so they conflict rather than alias; the initial size is at most the max.
-fn memory_sizes_error(link: &LinkOpts) -> Option<String> {
-    if link.max_pages.is_some() && link.shared_pages.is_some() {
-        return Some(
-            "`--max-memory=` and `--shared-memory=` both declare the memory's maximum — give \
-             one: a shared memory's max is `--shared-memory=<pages>`"
-                .to_string(),
-        );
-    }
-    let max = link
-        .max_pages
-        .map(|m| (m, "--max-memory="))
-        .or(link.shared_pages.map(|m| (m, "--shared-memory=")));
-    // A heap that starts at or past the max cannot hand out a single `Buf`.
-    if let (Some((base, _)), Some((max, flag))) = (link.heap, max) {
-        if base as i64 >= max as i64 * WASM_PAGE_BYTES {
-            return Some(format!(
-                "`--heap-base={base:#x}` lies at or past the memory's maximum ({flag}, {max} \
-                 pages = {:#x} bytes) — every Buffer() would trap; lower the base or raise the max",
-                max as i64 * WASM_PAGE_BYTES
-            ));
+impl LinkOpts {
+    /// The memory and heap fields of a parsed `vl run` or `vl build` command line.
+    fn of(cl: &CommandLine) -> LinkOpts {
+        let heap = cl.num("heap-base").zip(cl.num("heap-limit"));
+        LinkOpts {
+            import_memory: cl.has("import-memory"),
+            shared_pages: cl.num("shared"),
+            initial_pages: cl.num("initial"),
+            max_pages: cl.num("max"),
+            heap,
+            low_memory: cl.num("low-memory"),
+            optimizing: cl.has("opt"),
+            test_emit_refusal: cl.has("test-emit-refusal"),
         }
     }
-    let (Some(initial), Some((max, flag))) = (link.initial_pages, max) else {
-        return None;
-    };
-    (initial > max).then(|| {
-        format!(
-            "`--initial-memory=` ({initial} pages) is above `{flag}` ({max} pages) — a memory \
-             cannot start larger than its maximum"
-        )
-    })
 }
 
 /// The refusal for a link flag the seed has no setter for.
@@ -4096,127 +3454,10 @@ fn stale_seed_for(flag: &str, export: &str) -> Error {
     ))
 }
 
-/// The default `std:buffer` window, as the compiler holds it (`gHeapBase`/`gHeapLimit`).
+/// The default `std:buffer` window's base, as the compiler holds it (`gHeapBase`).
 const HEAP_BASE_DEFAULT: i64 = 1024;
-const HEAP_LIMIT_DEFAULT: i64 = (i32::MAX as i64) & !7;
 
-/// The link flags, parsed STRICTLY: a layout flag that is misspelled, spelled with a space,
-/// given a value it does not take, or repeated exits 2 rather than falling back to the
-/// default layout — whose base 1024 may lie inside memory the host owns. `--heap-base=` /
-/// `--heap-limit=` take decimal or `0x` hex; both ends are multiples of 8 (the allocator's
-/// alignment), the base is nonzero (a `Buf` at 0 must stay impossible), limit >= base.
-fn parse_link_opts(args: &[String]) -> LinkOpts {
-    let mut import_memory = false;
-    let mut shared_pages: Option<i32> = None;
-    let mut initial_pages: Option<i32> = None;
-    let mut max_pages: Option<i32> = None;
-    let mut base: Option<i64> = None;
-    let mut limit: Option<i64> = None;
-    let parse = |name: &str, raw: &str| -> i64 {
-        let parsed = match raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
-            Some(hex) => i64::from_str_radix(&hex.replace('_', ""), 16),
-            None => raw.replace('_', "").parse::<i64>(),
-        };
-        parsed.unwrap_or_else(|_| {
-            usage_exit(&format!(
-                "`{name}={raw}` — expected a byte address, decimal or 0x hex"
-            ))
-        })
-    };
-    let once = |slot: &Option<i64>, name: &str| {
-        if slot.is_some() {
-            usage_exit(&format!("`{name}=` is given twice — give it once"));
-        }
-    };
-    for a in args.iter().skip(2) {
-        if a == "--import-memory" {
-            if import_memory {
-                usage_exit("`--import-memory` is given twice — give it once");
-            }
-            import_memory = true;
-        } else if let Some(v) = a.strip_prefix("--import-memory=") {
-            usage_exit(&format!(
-                "`--import-memory={v}` — the flag takes no value; the import is always \
-                 `env.memory`"
-            ));
-        } else if let Some(v) = a.strip_prefix("--shared-memory=") {
-            if shared_pages.is_some() {
-                usage_exit("`--shared-memory=` is given twice — give it once");
-            }
-            shared_pages = Some(parse_shared_pages(v).unwrap_or_else(|m| usage_exit(&m)));
-        } else if a == "--shared-memory" {
-            usage_exit(SHARED_MEMORY_BARE);
-        } else if let Some((flag, v, slot)) = a
-            .strip_prefix("--initial-memory=")
-            .map(|v| ("--initial-memory", v, &mut initial_pages))
-            .or_else(|| {
-                a.strip_prefix("--max-memory=")
-                    .map(|v| ("--max-memory", v, &mut max_pages))
-            })
-        {
-            if slot.is_some() {
-                usage_exit(&format!("`{flag}=` is given twice — give it once"));
-            }
-            *slot = Some(parse_memory_size(flag, v).unwrap_or_else(|m| usage_exit(&m)));
-        } else if a == "--initial-memory" || a == "--max-memory" {
-            usage_exit(&memory_size_bare(a));
-        } else if let Some(v) = a.strip_prefix("--heap-base=") {
-            once(&base, "--heap-base");
-            base = Some(parse("--heap-base", v));
-        } else if let Some(v) = a.strip_prefix("--heap-limit=") {
-            once(&limit, "--heap-limit");
-            limit = Some(parse("--heap-limit", v));
-        } else if a == "--heap-base" || a == "--heap-limit" {
-            usage_exit(&format!("`{a}` takes its value after `=`: `{a}=<addr>`"));
-        } else if ["--heap", "--import", "--shared", "--initial", "--max-mem"]
-            .iter()
-            .any(|p| a.starts_with(p))
-        {
-            usage_exit(&format!(
-                "unknown layout flag `{a}` — the layout flags are `--import-memory`, \
-                 `--shared-memory=<pages>`, `--initial-memory=<size>`, `--max-memory=<size>`, \
-                 `--heap-base=<addr>` and `--heap-limit=<addr>`"
-            ));
-        }
-    }
-    let link = LinkOpts {
-        import_memory,
-        shared_pages,
-        initial_pages,
-        max_pages,
-        heap: heap_window(base, limit),
-        heap_base_given: base.is_some(),
-        low_memory: None,
-        optimizing: false,
-        test_emit_refusal: false,
-    };
-    if let Some(m) = memory_sizes_error(&link) {
-        usage_exit(&m);
-    }
-    link
-}
-
-/// Validates a window from the two optional ends, or `None` when neither is given.
-fn heap_window(base: Option<i64>, limit: Option<i64>) -> Option<(i32, i32)> {
-    if base.is_none() && limit.is_none() {
-        return None;
-    }
-    let base = base.unwrap_or(HEAP_BASE_DEFAULT);
-    let limit = limit.unwrap_or(HEAP_LIMIT_DEFAULT);
-    if base <= 0 || base % 8 != 0 || base > HEAP_LIMIT_DEFAULT {
-        usage_exit(&format!(
-            "--heap-base={base:#x} — the base must be a nonzero multiple of 8 below 2 GiB"
-        ));
-    }
-    if limit < base || limit % 8 != 0 || limit > HEAP_LIMIT_DEFAULT {
-        usage_exit(&format!(
-            "--heap-limit={limit:#x} — the limit must be a multiple of 8, at least the base \
-             ({base:#x}), and below 2 GiB"
-        ));
-    }
-    Some((base as i32, limit as i32))
-}
-
+/// A `vl build` refusal that depends on the compiled module, exit 2.
 fn usage_exit(msg: &str) -> ! {
     eprintln!("vl build: {msg}");
     eprintln!("    see `vl help build`");
@@ -7340,76 +6581,14 @@ fn batch_out_names(files: &[String], key_by_path: bool) -> Result<Vec<String>> {
 /// The process exit code is 0 unless the batch itself cannot run (bad flags,
 /// unwritable DIR) — per-case failure is signalled by `<name>.err` existing, so
 /// one bad case never aborts the rest of the batch.
-fn run_batch(args: &[String]) -> Result<()> {
-    let mut defines: Vec<(String, String)> = Vec::new();
-    let mut compiler: Option<String> = None;
-    let mut out_dir: Option<String> = None;
-    let mut files: Vec<String> = Vec::new();
-    let mut engine = js_engine::EngineChoice::Wasmtime;
-    let mut key_by_path = false;
-    let mut case_timeout: Option<u64> = None;
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--compiler" => {
-                compiler = args.get(i + 1).cloned();
-                i += 1;
-            }
-            // Each case runs on that engine instead, one child process per case.
-            a if a.starts_with("--engine=") => {
-                engine = js_engine::parse_engine(&a["--engine=".len()..])
-                    .map_err(|m| Error::msg(format!("vl run --batch: {m}")))?;
-            }
-            "--out-dir" => {
-                out_dir = args.get(i + 1).cloned();
-                i += 1;
-            }
-            "--batch" => {}
-            "--key-by-path" => key_by_path = true,
-            "--case-timeout" => {
-                let Some(v) = args.get(i + 1) else {
-                    bail!("vl run --batch: `--case-timeout` requires a number of seconds")
-                };
-                case_timeout = match v.parse::<u64>() {
-                    Ok(n) if n > 0 => Some(n),
-                    _ => bail!("vl run --batch: `--case-timeout {v}` — a whole number of seconds, at least 1"),
-                };
-                i += 1;
-            }
-            // `--extern NAME=VALUE`, as `vl run` takes it; one command line serves every case.
-            a if a == EXTERN_FLAG => {
-                let Some(spec) = args.get(i + 1) else {
-                    bail!("vl run --batch: `{EXTERN_FLAG}` requires a value")
-                };
-                push_global_define(&mut defines, spec)
-                    .map_err(|m| Error::msg(format!("vl run --batch: {m}")))?;
-                i += 1;
-            }
-            a if a
-                .strip_prefix(EXTERN_FLAG)
-                .is_some_and(|r| r.starts_with('=')) =>
-            {
-                push_global_define(&mut defines, &a[EXTERN_FLAG.len() + 1..])
-                    .map_err(|m| Error::msg(format!("vl run --batch: {m}")))?;
-            }
-            // ACCEPTED AND INERT, and validated anyway. A `.out` file is a machine
-            // artifact the corpus compares byte-for-byte, so batch output is never
-            // coloured whatever this says — but a caller who spells the flag wrong
-            // still hears about it, rather than having `--color=purple` pass as
-            // silently as `--color=always` does.
-            a if a.starts_with("--color=") => {
-                if ColorChoice::parse(&a["--color=".len()..]).is_none() {
-                    bail!("vl run --batch: `{a}` — --color takes always, never, or auto");
-                }
-            }
-            a if !a.starts_with('-') => files.push(a.to_string()),
-            other => bail!("vl run --batch: unknown flag `{other}`"),
-        }
-        i += 1;
-    }
-    let Some(out_dir) = out_dir else {
-        bail!("usage: vl run --batch --out-dir <dir> <file.vl>...")
-    };
+fn run_batch(cl: &CommandLine) -> Result<()> {
+    let files: Vec<String> = cl.all("file").map(String::from).collect();
+    let key_by_path = cl.has("key-by-path");
+    let case_timeout: Option<u64> = cl.num("case-timeout");
+    let engine = js_engine::engine_named(cl.get("engine").unwrap_or_default());
+    let out_dir = cl.get("out-dir").unwrap_or_default();
+    let defines = defines_of(cl);
+    let compiler = cl.owned("compiler");
     let names = batch_out_names(&files, key_by_path)?;
     STRICT_DEFINES.store(false, Ordering::Relaxed);
     *GLOBAL_DEFINES.lock().unwrap() = defines;
@@ -7449,7 +6628,7 @@ fn run_batch(args: &[String]) -> Result<()> {
             }
         });
     }
-    let module = load_compiler_module(&compile_engine, &compiler)?;
+    let module = seed_module(&compile_engine, &compiler)?;
     // Pre-link once; `instantiate_pre` re-checks nothing per case.
     let pre = from_compiler(Linker::new(&compile_engine).instantiate_pre(&module))?;
     // `run_batch` is the ONE loader that bypasses `load_compiler` (it holds the
@@ -7660,71 +6839,10 @@ const BINARYEN_FEATURES: &[&str] = &[
 /// The low region binaryen's own `--low-memory-unused` assumes, fixed in binaryen 130.
 const LOW_MEMORY_BINARYEN: i64 = 1024;
 
-/// `vl build -O --low-memory-unused[=<bytes>]`: a promise that no access's effective address is
-/// below `<bytes>` (default 1 KiB), so an address `a + K` with `K` plus the access's offset below
-/// it may move `K` into the memarg offset. The two differ only where `a + K` wraps past 2^32, which
-/// lands below `K`: an access the promise excludes (DECISIONS.md, "PL-061"). The seed folds under
-/// it; a promise of at least 1 KiB also passes binaryen's flag of that name, which folds the same
-/// shapes after inlining. Only an optimizing rung reads it, and without one the flag says so.
-fn low_memory_unused_flag(args: &[String], optimizing: bool) -> Option<i64> {
-    let mut seen: Option<i64> = None;
-    for a in args.iter().skip(2) {
-        let value = if a == "--low-memory-unused" {
-            LOW_MEMORY_BINARYEN
-        } else if let Some(v) = a.strip_prefix("--low-memory-unused=") {
-            parse_low_memory(v).unwrap_or_else(|m| usage_exit(&m))
-        } else {
-            continue;
-        };
-        if seen.is_some() {
-            usage_exit("`--low-memory-unused` is given twice — give it once");
-        }
-        seen = Some(value);
-    }
-    if seen.is_some() && !optimizing {
-        usage_exit(
-            "`--low-memory-unused` changes what `-O` / `-O3` may assume, and neither is given — \
-             add one, or drop the flag",
-        );
-    }
-    seen
-}
-
-/// `vl build -O --stable-layout`: keep the layout of every record a boundary-crossing value
-/// reaches, not only of the records an export's or import's signature names, for a unit that
-/// another wasm module links against or reads field by field (inline-records-design.md §6 Q2).
-/// Only an optimizing rung changes a layout, and without one the flag says so.
-fn stable_layout_flag(args: &[String], optimizing: bool) -> bool {
-    let given = args.iter().skip(2).any(|a| a == "--stable-layout");
-    if given && !optimizing {
-        usage_exit(
-            "`--stable-layout` keeps record layouts that only `-O` / `-O3` would change, and \
-             neither is given — add one, or drop the flag",
-        );
-    }
-    given
-}
-
 /// The lowest heap base outside a `--low-memory-unused=<bytes>` promise: `bytes` rounded up to
 /// the multiple of 8 every base has to be.
 fn heap_base_above(bytes: i64) -> i64 {
     (bytes + 7) & !7
-}
-
-/// `--low-memory-unused=<bytes>`'s value: decimal or `0x` hex, 1 to 2^31 - 1.
-fn parse_low_memory(raw: &str) -> std::result::Result<i64, String> {
-    let parsed = match raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
-        Some(hex) => i64::from_str_radix(&hex.replace('_', ""), 16),
-        None => raw.replace('_', "").parse::<i64>(),
-    };
-    match parsed {
-        Ok(n) if (1..=i32::MAX as i64).contains(&n) => Ok(n),
-        _ => Err(format!(
-            "`--low-memory-unused={raw}` — expected the size of the unused low region in bytes, \
-             decimal or 0x hex, from 1 to {}",
-            i32::MAX
-        )),
-    }
 }
 
 /// Stages `bytes` as the compiler's `optIn`, through linear memory in chunks; the optimizer's
@@ -8264,66 +7382,12 @@ fn run_cache_action(
     })
 }
 
-/// The value of a value-taking `vl run` flag, or a usage error when the flag ended the
-/// command line. Not a silent fallback: `vl run p.vl --compiler` used to leave
-/// `compiler` as `None` and resolve the DEFAULT seed, so a truncated command line ran
-/// against a compiler the caller never named and said nothing about it.
-fn flag_value(v: Option<&String>, flag: &str) -> String {
-    match v {
-        Some(s) => s.clone(),
-        None => arg_error(&format!("`{flag}` requires a value"), None),
-    }
-}
-
-/// Record one `--extern NAME=VALUE`, or the usage error its shape earns (each caller exits 2
-/// with it). The value is checked against the global's type only at load, where it is known.
-fn push_global_define(defines: &mut Vec<(String, String)>, spec: &str) -> Result<(), String> {
-    let Some((name, value)) = spec.split_once('=') else {
-        return Err(format!(
-            "`{EXTERN_FLAG} {spec}` — the value is spelled NAME=VALUE, e.g. `CTXB=0`"
-        ));
-    };
-    if name.is_empty() || value.is_empty() {
-        return Err(format!(
-            "`{EXTERN_FLAG} {spec}` — both the name and the value are required"
-        ));
-    }
-    if defines.iter().any(|(n, _)| n == name) {
-        return Err(format!(
-            "`{EXTERN_FLAG}` gives `{name}` twice — give it once"
-        ));
-    }
-    defines.push((name.to_string(), value.to_string()));
-    Ok(())
-}
-
-/// One `vl run` argument-parsing usage error: the message names the OFFENDING TOKEN,
-/// then the remedy that makes the command mean what the caller meant. Exit 2, the code
-/// reserved for usage errors across this CLI (`usage()` here, `cliUsageErr` in
-/// `compiler/cli.vl`) — 1 means "the program or its compilation failed", and an
-/// unparseable command line never got as far as a program.
-///
-/// `token`, when present, is a dash-led argument the walk could not place; it is echoed
-/// into the remedy so the note is a line the caller can run rather than a template. A
-/// token that also NAMES AN EXISTING PATH gets the other remedy: a file argument
-/// beginning with `-` is indistinguishable from a flag, and `./` disambiguates it.
-fn arg_error(msg: &str, token: Option<&str>) -> ! {
-    eprintln!("vl run: {msg}");
-    if let Some(t) = token {
-        if std::path::Path::new(t).exists() {
-            eprintln!("note: `{t}` names an existing path — to run it as the source file,");
-            eprintln!("      spell it `./{t}` so it is not read as a flag.");
-        }
-        eprintln!("note: to pass `{t}` to the PROGRAM, put it after `--`:");
-        eprintln!("      vl run <file.vl> -- {t} ...");
-    }
-    eprintln!(
-        "note: `vl run` itself takes -e <source>, --compiler <wasm>, --batch, \
---color=<when>, --engine=<name>, {EXTERN_FLAG} NAME=VALUE, --shared-memory=<pages>, \
---initial-memory=<size>, --max-memory=<size>, -O/-O3, --names, --no-validate."
-    );
-    eprintln!("note: `vl help run` shows the full flag list.");
-    std::process::exit(EXIT_USAGE);
+/// The `--extern NAME=VALUE` fields of a parsed command line, each checked there.
+fn defines_of(cl: &CommandLine) -> Vec<(String, String)> {
+    cl.all("extern")
+        .filter_map(|spec| spec.split_once('='))
+        .map(|(n, v)| (n.to_string(), v.to_string()))
+        .collect()
 }
 
 /// Set while `run_built`'s build runs, so the build's `wrote …` line stays off the run's stderr.
@@ -8331,31 +7395,8 @@ static RUN_BUILD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 
 /// The module `vl build` writes for source file `file` under `vl run`'s build flags (`-O`,
 /// `-O3`, `--names`, `--no-validate`) and its link flags, read back for the run. A build the
-/// compiler refuses fails here exactly as `vl build` does. `flag` names the first build flag
-/// for the refusal of a run with no source file to build (`-e`, stdin, a prebuilt module).
-fn run_built(
-    file: Option<&str>,
-    inline: bool,
-    flag: &str,
-    build_flags: &[String],
-    host: &[String],
-) -> Result<Vec<u8>> {
-    let Some(f) = file.filter(|_| !inline) else {
-        arg_error(
-            &format!(
-                "`{flag}` builds the module through `vl build`, which reads a source file — \
-                 write the source to a file and run `vl run <file.vl> {flag}`"
-            ),
-            None,
-        )
-    };
-    let head = std::fs::read(f).map_err(|e| Error::from(e).context(format!("reading `{f}`")))?;
-    if head.starts_with(b"\0asm") {
-        arg_error(
-            &format!("`{flag}` applies to the module `vl run` builds, and `{f}` is already built"),
-            None,
-        );
-    }
+/// compiler refuses fails here exactly as `vl build` does.
+fn run_built(file: &str, cl: &CommandLine) -> Result<Vec<u8>> {
     let out = std::env::temp_dir().join(format!(
         "vl-run-{}-{}.wasm",
         std::process::id(),
@@ -8363,28 +7404,32 @@ fn run_built(
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos())
     ));
-    let mut argv: Vec<String> = vec!["vl".into(), "build".into(), f.into()];
-    argv.extend(build_flags.iter().cloned());
-    // The link flags shape the built module as they shape the in-memory compile.
-    let mut i = 0;
-    while i < host.len() {
-        let a = host[i].as_str();
-        if a == "--compiler" {
-            argv.extend(host[i..(i + 2).min(host.len())].iter().cloned());
-            i += 1;
-        } else if a == "--test-emit-refusal"
-            || a.starts_with("--shared-memory=")
-            || a.starts_with("--initial-memory=")
-            || a.starts_with("--max-memory=")
-        {
-            argv.push(a.into());
-        }
-        i += 1;
-    }
-    argv.push("-o".into());
-    argv.push(out.to_string_lossy().into_owned());
+    let builds: Vec<&str> = cl.all("build").collect();
+    let opt = if builds.contains(&"-O3") {
+        Some("-O3")
+    } else if builds.contains(&"-O") {
+        Some("-O")
+    } else {
+        None
+    };
+    let mut link = LinkOpts::of(cl);
+    link.optimizing = opt.is_some();
+    let opts = BuildOpts {
+        input: file.to_string(),
+        out: out.to_string_lossy().into_owned(),
+        compiler: cl.owned("compiler"),
+        dts: None,
+        names: builds.contains(&"--names"),
+        wat: false,
+        no_validate: builds.contains(&"--no-validate"),
+        source_map: false,
+        stable_layout: false,
+        opt,
+        low_memory: None,
+        link,
+    };
     RUN_BUILD.store(true, std::sync::atomic::Ordering::Relaxed);
-    let built = build_cmd(&argv).and_then(|()| {
+    let built = build_cmd(&opts).and_then(|()| {
         std::fs::read(&out).map_err(|e| Error::from(e).context("reading the built module"))
     });
     RUN_BUILD.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -8396,177 +7441,22 @@ fn run_built(
 /// from (in priority) `-e "<snippet>"`, a file argument, or stdin (when piped). A
 /// file whose bytes start with the wasm magic runs straight through wasmtime (a
 /// prebuilt module — lets `vl build`/`-O` output be run end to end); otherwise the
-/// source is compiled through the seed and the emitted module is run. Its own arg
-/// shape (no file with `-e`/stdin) is dispatched before the positional parsing.
-fn run_cmd(args: &[String]) -> Result<()> {
+/// source is compiled through the seed and the emitted module is run. The seed parsed
+/// the command line and refused what it could (`compiler/cli_args.vl`).
+fn run_cmd(cl: &CommandLine) -> Result<()> {
     use std::io::{IsTerminal, Read};
-    // Everything from a literal `--` onward belongs to the PROGRAM, host flags
-    // included — so the batch probe must not see it. Scanning the whole of `args`
-    // let a program argument spelled `--batch` hijack the host: `vl run p.vl --
-    // --batch x` dispatched into `run_batch`, which then rejected the separator
-    // ("vl run --batch: unknown flag `--`", exit 1). The separator is found once,
-    // here, and every host-side scan below stops at it.
-    let sep = args.iter().position(|a| a == "--").unwrap_or(args.len());
-    let (host, tail) = args.split_at(sep);
-    // `--batch` is its own arg shape (many files, --out-dir) — dispatch first.
-    if host.iter().any(|a| a == "--batch") {
-        return run_batch(args);
+    if cl.has("batch") {
+        return run_batch(cl);
     }
-    let mut engine = js_engine::EngineChoice::Wasmtime;
-    let mut compiler: Option<String> = None;
-    let mut inline: Option<String> = None;
-    // `--shared-memory=<pages>`, the one link flag `vl run` takes: it changes the memory's
-    // type, not who supplies it, so the run still creates the memory itself.
-    let mut link = LinkOpts::default();
-    // `auto` unless the caller says otherwise — see `ColorChoice`.
-    let mut color = ColorChoice::Auto;
-    let mut defines: Vec<(String, String)> = Vec::new();
-    let mut build_flags: Vec<String> = Vec::new();
-    // Positionals in order, before the file/argument split is made. The split cannot
-    // be made DURING the walk because it depends on `-e`, which may arrive later:
-    // with a `-e` snippet there is no source file, so `vl run -e <src> a b` has TWO
-    // program arguments. Assigning the first positional to `file` on sight dropped
-    // `a` on the floor — `file` is never read on the `-e` path.
-    let mut positional: Vec<String> = Vec::new();
-    let mut i = 0;
-    while i < host.len() {
-        match host[i].as_str() {
-            "--compiler" => {
-                compiler = Some(flag_value(host.get(i + 1), "--compiler"));
-                i += 1;
-            }
-            "-e" => {
-                inline = Some(flag_value(host.get(i + 1), "-e"));
-                i += 1;
-            }
-            // Build flags: the module that runs is the one `vl build` writes with them
-            // (`run_built`), so `vl run -O p.vl` runs what `vl build -O p.vl` writes.
-            "-O" | "-O3" | "--names" | "--no-validate" => build_flags.push(host[i].clone()),
-            "--wat" => arg_error(
-                "`--wat` writes a .wat beside a built module, and `vl run` writes no module \
-                 — use `vl build <file.vl> --wat`",
-                None,
-            ),
-            // Test harness only: the seed refuses a call to its test hooks, so a graded run can
-            // pin an emit refusal no capability fix moves.
-            "--test-emit-refusal" => link.test_emit_refusal = true,
-            // Refused, not inert like the four above: it changes what the module LINKS
-            // against, and `vl run` has no `env.memory` to supply — the run would fail at
-            // instantiation with a sentence about imports rather than about the flag.
-            "--import-memory" => arg_error(
-                "`--import-memory` builds a module whose memory the HOST supplies, and \
-                 `vl run` supplies none — build it with `vl build --import-memory` and \
-                 instantiate it from a host that provides `env.memory`",
-                None,
-            ),
-            a if a.starts_with("--shared-memory=") => {
-                if link.shared_pages.is_some() {
-                    arg_error("`--shared-memory=` is given twice — give it once", None);
-                }
-                let raw = &a["--shared-memory=".len()..];
-                link.shared_pages =
-                    Some(parse_shared_pages(raw).unwrap_or_else(|m| arg_error(&m, None)));
-            }
-            "--shared-memory" => arg_error(SHARED_MEMORY_BARE, None),
-            // `--engine=<name>`: run on wasmtime (the default) or an installed JavaScript engine.
-            a if a.starts_with("--engine=") => {
-                engine = js_engine::parse_engine(&a["--engine=".len()..])
-                    .unwrap_or_else(|m| arg_error(&m, None));
-            }
-            "--engine" => arg_error(
-                "`--engine` takes its value after `=`: `--engine=node` (wasmtime, node, bun, deno or js)",
-                None,
-            ),
-            // The memory's sizes shape the module like `--shared-memory` does, so `vl run`
-            // takes them too.
-            a if a.starts_with("--initial-memory=") || a.starts_with("--max-memory=") => {
-                let (flag, raw) = a.split_once('=').unwrap_or((a, ""));
-                let slot = if flag == "--initial-memory" {
-                    &mut link.initial_pages
-                } else {
-                    &mut link.max_pages
-                };
-                if slot.is_some() {
-                    arg_error(&format!("`{flag}=` is given twice — give it once"), None);
-                }
-                *slot = Some(parse_memory_size(flag, raw).unwrap_or_else(|m| arg_error(&m, None)));
-            }
-            "--initial-memory" | "--max-memory" => arg_error(&memory_size_bare(&host[i]), None),
-            // `--extern NAME=VALUE`, repeatable: the value an `extern let`/`extern const`
-            // global starts with. Its type is the declaration's, so the value stays text until
-            // the module is loaded (`register_extern_imports`).
-            a if a == EXTERN_FLAG => {
-                let spec = flag_value(host.get(i + 1), EXTERN_FLAG);
-                push_global_define(&mut defines, &spec).unwrap_or_else(|m| arg_error(&m, None));
-                i += 1;
-            }
-            a if a
-                .strip_prefix(EXTERN_FLAG)
-                .is_some_and(|r| r.starts_with('=')) =>
-            {
-                push_global_define(&mut defines, &a[EXTERN_FLAG.len() + 1..])
-                    .unwrap_or_else(|m| arg_error(&m, None));
-            }
-            a if a.starts_with("--heap-base=") || a.starts_with("--heap-limit=") => arg_error(
-                &format!(
-                    "`{a}` lays out a module for a host that shares its memory — it is a \
-                     `vl build` flag, and `vl run` owns the whole memory it creates"
-                ),
-                None,
-            ),
-            // `--color=<when>`, the `=` spelling only — the same one `vl check`
-            // takes, and the one that cannot swallow the source file the way a
-            // space-separated value would (`vl run --color p.vl`). A bare
-            // `--color` therefore falls through to the unknown-flag arm, which
-            // names the accepted spellings.
-            a if a.starts_with("--color=") => match ColorChoice::parse(&a["--color=".len()..]) {
-                Some(c) => color = c,
-                None => arg_error(
-                    &format!("`{a}` — --color takes always, never, or auto"),
-                    None,
-                ),
-            },
-            a if !a.starts_with('-') => positional.push(a.to_string()),
-            // THE `_ => {}` THIS REPLACES. An unrecognised dash-led token used to be
-            // consumed and discarded with no diagnostic and no exit code, which made
-            // every flag-shaped PROGRAM argument disappear: `vl run p.vl -v x` handed
-            // the guest one argument, `x`. Worse shapes existed — `-o out.wasm` ate
-            // the flag and injected `out.wasm` INTO argv, and a dash-led file argument
-            // (`vl run -weird.vl`) set no file at all and fell through to the stdin
-            // read, which BLOCKS FOREVER when stdin is a pipe rather than a tty.
-            other => arg_error(&format!("unknown flag `{other}`"), Some(other)),
-        }
-        i += 1;
-    }
-    if let Some(m) = memory_sizes_error(&link) {
-        arg_error(&m, None);
-    }
-    // The file/argument split, once every positional is known. Program arguments are
-    // the positionals that are not the source file, then everything after `--`
-    // verbatim — in that order, so `vl run p.vl a -- b` is `a`, `b`.
-    let mut positional = positional.into_iter();
-    // `-e` supplies the source, so on that path NO positional is a file.
-    let file: Option<String> = if inline.is_none() {
-        positional.next()
-    } else {
-        None
-    };
-    // The PROGRAM's own arguments — what `__args_count__` / `__args_get__` answer for.
-    // Two spellings, because one of them cannot express an argument beginning with `-`:
-    // every positional after the source file is a program argument, and a literal `--`
-    // ends host parsing so everything after it (flags included) passes through verbatim.
-    // A `vl run` with neither is unchanged: the list stays empty.
-    let mut prog_args: Vec<String> = positional.collect();
-    prog_args.extend(tail.iter().skip(1).cloned());
-    set_program_args(&prog_args);
-    *GLOBAL_DEFINES.lock().unwrap() = defines;
-    let compiler = resolve_compiler(compiler);
-    if engine != js_engine::EngineChoice::Wasmtime && link.shared_pages.is_some() {
-        arg_error(
-            "`--shared-memory` builds a module that runs on wasmtime only; drop `--engine`",
-            None,
-        );
-    }
+    let engine = js_engine::engine_named(cl.get("engine").unwrap_or_default());
+    let link = LinkOpts::of(cl);
+    let inline = cl.owned("inline");
+    let file = cl.owned("file");
+    // The PROGRAM's own arguments — what `__args_count__` / `__args_get__` answer for: the
+    // positionals after the source file, then everything after `--` verbatim.
+    set_program_args(&cl.all("arg").map(String::from).collect::<Vec<_>>());
+    *GLOBAL_DEFINES.lock().unwrap() = defines_of(cl);
+    let compiler = resolve_compiler(cl.owned("compiler"));
     let js = js_engine::resolve(engine);
 
     const USAGE: &str = concat!(
@@ -8580,10 +7470,16 @@ fn run_cmd(args: &[String]) -> Result<()> {
     // The program's print output goes to THIS process's stdout, so stdout is the
     // stream the auto rule asks about — a `vl run p.vl > log` is escape-free even
     // when stderr is still a terminal.
-    let palette = Palette::of(color.resolve(std::io::stdout().is_terminal()));
+    let palette = Palette::of(match cl.get("color") {
+        Some("always") => true,
+        Some("never") => false,
+        _ => color_ok(std::io::stdout().is_terminal()),
+    });
 
-    if let Some(flag) = build_flags.first() {
-        let built = run_built(file.as_deref(), inline.is_some(), flag, &build_flags, host)?;
+    // A build flag runs the module `vl build` writes; the seed refused one without a source
+    // file to build.
+    if let (true, Some(f)) = (cl.has("build"), &file) {
+        let built = run_built(f, cl)?;
         if let Some(js) = &js {
             return js_engine::run(js, &built);
         }
@@ -8591,49 +7487,21 @@ fn run_cmd(args: &[String]) -> Result<()> {
     }
 
     // A file argument (no `-e`): a prebuilt wasm runs directly; else it's source.
-    if inline.is_none() {
-        if let Some(f) = &file {
-            let raw =
-                std::fs::read(f).map_err(|e| Error::from(e).context(format!("reading `{f}`")))?;
-            if raw.starts_with(b"\0asm") {
-                // A prebuilt module's memory type was fixed when it was built.
-                let shaping = [
-                    (link.shared_pages, "--shared-memory"),
-                    (link.initial_pages, "--initial-memory"),
-                    (link.max_pages, "--max-memory"),
-                ];
-                if let Some((_, flag)) = shaping.iter().find(|(p, _)| p.is_some()) {
-                    arg_error(
-                        &format!(
-                            "`{flag}` shapes the module `vl run` compiles, and `{f}` is \
-                             already built — its memory is whatever `vl build` declared"
-                        ),
-                        None,
-                    );
-                }
-                if let Some(js) = &js {
-                    return js_engine::run(js, &raw);
-                }
-                return finish_gc_stats(gc_stats, run_program(&run_engine, &raw, palette));
+    if let (None, Some(f)) = (&inline, &file) {
+        let raw = std::fs::read(f).map_err(|e| Error::from(e).context(format!("reading `{f}`")))?;
+        if raw.starts_with(b"\0asm") {
+            if let Some(js) = &js {
+                return js_engine::run(js, &raw);
             }
-            let source = String::from_utf8(raw).map_err(|e| {
-                Error::from(e).context(format!(
-                    "`{f}` is neither UTF-8 VL source nor a wasm module"
-                ))
-            })?;
-            return finish_gc_stats(
-                gc_stats,
-                compile_and_run(
-                    &compiler,
-                    &source,
-                    f,
-                    &run_engine,
-                    palette,
-                    link,
-                    js.as_ref(),
-                ),
-            );
+            return finish_gc_stats(gc_stats, run_program(&run_engine, &raw, palette));
         }
+        let source = String::from_utf8(raw).map_err(|e| {
+            Error::from(e).context(format!("`{f}` is neither UTF-8 VL source nor a wasm module"))
+        })?;
+        return finish_gc_stats(
+            gc_stats,
+            compile_and_run(&compiler, &source, f, &run_engine, palette, link, js.as_ref()),
+        );
     }
 
     // `-e` snippet, else stdin — but only when piped: an interactive TTY has
@@ -8655,15 +7523,7 @@ fn run_cmd(args: &[String]) -> Result<()> {
     }
     finish_gc_stats(
         gc_stats,
-        compile_and_run(
-            &compiler,
-            &source,
-            "source.vl",
-            &run_engine,
-            palette,
-            link,
-            js.as_ref(),
-        ),
+        compile_and_run(&compiler, &source, "source.vl", &run_engine, palette, link, js.as_ref()),
     )
 }
 
@@ -9849,6 +8709,7 @@ const CMD_CHECK_ROOT_DONE: i32 = 15;
 const CMD_READ_FILE_BYTES: i32 = 16;
 const CMD_REALPATH: i32 = 17;
 const CMD_READ_STDIN_BYTES: i32 = 18;
+const CMD_DEFINE: i32 = 19;
 
 // ── TEST-ONLY fault injection ($VL_FAULT_INJECT) ──────────────────────────────
 //
@@ -10066,9 +8927,14 @@ fn slash_path_args(args: &[String]) -> Vec<String> {
 /// prints until the VL program reports CMD_DONE, and exit with its code.
 fn cli_pump(args: &[String]) -> Result<()> {
     use std::io::IsTerminal;
-    let args = &take_test_externs(args)[..];
     let args = &slash_path_args(args)[..];
-    // Resolve the compiler module (host mechanism): --compiler / env / default.
+    // `vl test` stages the `--extern`s the seed hands over (CMD_DEFINE) for every test module,
+    // and stubs an extern none supplies.
+    if args.first().map(String::as_str) == Some("test") {
+        STRICT_DEFINES.store(false, Ordering::Relaxed);
+        STUB_EXTERNS.store(true, Ordering::Relaxed);
+    }
+    // The seed to load is the one `--compiler` names: the one flag the host reads.
     let mut compiler: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
@@ -10091,32 +8957,10 @@ fn cli_pump(args: &[String]) -> Result<()> {
     // validates (and never, on a run that validates nothing).
     let fault = fault_injection()?;
 
-    // TTY + NO_COLOR + TERM is host mechanism; the VL formatter can't probe isatty,
-    // so the resolved decision rides in as a synthetic `--color=always|never`
-    // argument. Same per-stream gate the help screens use (`color_ok`).
-    //
-    // A CALLER'S OWN `--color=` IS AN OVERRIDE, and used not to be one: the
-    // synthetic argument is appended AFTER user argv and the VL parser takes the
-    // last one it sees, so `vl check --color=always | less -R` resolved to
-    // `never`. Resolving here — the one place that knows both the flag and the
-    // isatty — is what makes `--color` mean the same thing on `run`, `check`,
-    // `fmt` and `test`. An unrecognised value is a usage error rather than a
-    // silent "never" (`cliParseArgs` still reads its own copy leniently; it now
-    // only ever sees `always` or `never`).
-    let mut choice = ColorChoice::Auto;
-    for a in args {
-        if let Some(v) = a.strip_prefix("--color=") {
-            match ColorChoice::parse(v) {
-                Some(c) => choice = c,
-                None => {
-                    eprintln!("vl: `{a}` — --color takes always, never, or auto");
-                    std::process::exit(EXIT_USAGE);
-                }
-            }
-        }
-    }
-    let color = choice.resolve(std::io::stdout().is_terminal());
-    let color_arg = if color {
+    // TTY + NO_COLOR + TERM is host mechanism; the VL formatter can't probe isatty, so the
+    // resolved `auto` rides in as a trailing `--color=always|never`. A caller's own `--color=`
+    // is checked and applied by the seed.
+    let color_arg = if color_ok(std::io::stdout().is_terminal()) {
         "--color=always"
     } else {
         "--color=never"
@@ -10295,7 +9139,17 @@ fn pump_session(
         Some("refcount") => seed_engine(Collector::DeferredReferenceCounting)?,
         _ => copying_seed_engine()?,
     };
-    let ((mut store, inst), compiler_module) = load_compiler_keep(&engine, &compiler)?;
+    // The seed reads the command line, so one that does not load ends the run with the remedy.
+    let ((mut store, inst), compiler_module) = match load_compiler_keep(&engine, compiler) {
+        Ok(loaded) => loaded,
+        Err(e) if e.chain().any(|c| c.downcast_ref::<Trap>().is_some()) => return Err(e),
+        Err(e) => seed_unloaded(e),
+    };
+    if args.first().map(String::as_str) == Some("args")
+        && inst.get_typed_func::<(), i32>(&mut store, "cliArgsParses").is_err()
+    {
+        bail!("this compiler seed predates the command-line parser (no `cliArgsParses` export)");
+    }
 
     let arg_reset = inst.get_typed_func::<(), i32>(&mut store, "cliArgReset")?;
     let arg_push = inst.get_typed_func::<i32, i32>(&mut store, "cliArgPush")?;
@@ -10463,6 +9317,14 @@ fn pump_session(
                     }
                 }
             }
+            CMD_DEFINE => {
+                // One `vl test --extern NAME=VALUE`, already checked by the seed.
+                sink.side_effect = true;
+                let spec = cmd_data.read(&mut store)?;
+                if let Some((name, value)) = spec.split_once('=') {
+                    GLOBAL_DEFINES.lock().unwrap().push((name.to_string(), value.to_string()));
+                }
+            }
             CMD_READ_STDIN_BYTES => {
                 // Stdin's raw bytes into `cliBytesIn`, as CMD_READ_FILE_BYTES stages a file's.
                 use std::io::Read;
@@ -10544,6 +9406,9 @@ fn pump_session(
                 let trace = test_trace_on();
                 let epoch = std::time::Instant::now();
                 let queue = std::mem::take(&mut test_queue);
+                // The seed names the colour it resolved; an older seed leaves it to the host's.
+                let resolved = cmd_data.read(&mut store)?;
+                let color_arg = if resolved.starts_with("--color=") { &resolved } else { color_arg };
                 let outcomes =
                     parallel_map_stack(queue.len(), workers, Some(MAIN_THREAD_STACK), |i| {
                         let start_us = epoch.elapsed().as_micros();
@@ -10828,49 +9693,6 @@ fn pump_session(
         report_check_run(&mut store, &inst);
     }
     Ok(code)
-}
-
-/// `vl test`'s `--extern NAME=VALUE` flags, taken out of `args` before the VL parser (which
-/// knows no such flag) sees them, and staged for every test module's instantiation.
-fn take_test_externs(args: &[String]) -> Vec<String> {
-    if args.first().map(String::as_str) != Some("test") {
-        return args.to_vec();
-    }
-    let mut rest = Vec::with_capacity(args.len());
-    let mut defines: Vec<(String, String)> = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        let a = &args[i];
-        if a == EXTERN_FLAG {
-            let Some(spec) = args.get(i + 1) else {
-                eprintln!("vl test: `{EXTERN_FLAG}` requires a value");
-                std::process::exit(EXIT_USAGE);
-            };
-            test_define(&mut defines, spec);
-            i += 2;
-            continue;
-        }
-        if let Some(spec) = a
-            .strip_prefix(EXTERN_FLAG)
-            .and_then(|r| r.strip_prefix('='))
-        {
-            test_define(&mut defines, spec);
-        } else {
-            rest.push(a.clone());
-        }
-        i += 1;
-    }
-    STRICT_DEFINES.store(false, Ordering::Relaxed);
-    STUB_EXTERNS.store(true, Ordering::Relaxed);
-    *GLOBAL_DEFINES.lock().unwrap() = defines;
-    rest
-}
-
-fn test_define(defines: &mut Vec<(String, String)>, spec: &str) {
-    if let Err(m) = push_global_define(defines, spec) {
-        eprintln!("vl test: {m}");
-        std::process::exit(EXIT_USAGE);
-    }
 }
 
 /// One ULEB128 from `b` at `*i`, or `None` on a truncated or over-long encoding. Every
@@ -11326,86 +10148,24 @@ fn main() {
 fn real_main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
-        // Bare `vl` is reserved for a future REPL — see the self-discovery block.
-        None => bare_usage_hint(),
-        Some("--help") | Some("-h") => {
-            print_overview();
-            Ok(())
-        }
         Some("--version") | Some("-V") => {
             print!("{}", version_report());
             Ok(())
         }
-        Some("help") => match args.get(2).map(String::as_str) {
-            None | Some("help") => {
-                print_overview();
-                Ok(())
+        // The pump's own commands read their whole command line, `--help` included, in the seed.
+        Some("fmt" | "check" | "test" | "addr2line") => from_compiler(cli_pump(&args[1..])),
+        // Everything else is parsed by the seed too (`compiler/cli_args.vl`), which prints help
+        // and every usage error itself.
+        _ => {
+            let cl = parse_command_line(&args[1..]);
+            match cl.get("cmd").unwrap_or_default() {
+                "run" => run_cmd(&cl),
+                "build" => build_cmd(&BuildOpts::of(&cl)),
+                "seed" => seed_cmd(&cl),
+                "std" => std_cmd(&cl),
+                other => bail!("the seed parsed a command this host does not run: `{other}`"),
             }
-            Some(topic) if COMMANDS.contains(&topic) => {
-                print_command_help(topic);
-                Ok(())
-            }
-            Some(topic) => {
-                let s = Style::stderr();
-                let (c, r) = (s.cmd, s.reset);
-                match suggest_command(topic) {
-                    Some(fix) => {
-                        eprintln!("vl: no help for `{topic}` — did you mean `{c}vl help {fix}{r}`?")
-                    }
-                    None => eprintln!("vl: no help for `{topic}`"),
-                }
-                eprintln!("    run `{c}vl --help{r}` for the list of commands");
-                std::process::exit(EXIT_USAGE);
-            }
-        },
-        // `fmt`, `check` and `test` share the in-wasm CLI pump; the subcommand
-        // rides as argv[0] so the VL program dispatches on it.
-        Some(cmd @ ("fmt" | "check" | "test")) => {
-            if wants_help(&args[2..], cmd, false) {
-                print_command_help(cmd);
-                return Ok(());
-            }
-            from_compiler(cli_pump(&args[1..]))
         }
-        Some("run") => {
-            // `stop_at_positional`: after the source file, tokens are the
-            // PROGRAM's territory — `vl run p.vl --help` keeps its exit-2
-            // diagnostic, which already explains `--`.
-            if wants_help(&args[2..], "run", true) {
-                print_command_help("run");
-                return Ok(());
-            }
-            run_cmd(&args[2..])
-        }
-        Some("seed") => {
-            if wants_help(&args[2..], "seed", false) {
-                print_command_help("seed");
-                return Ok(());
-            }
-            seed_cmd(&args[2..])
-        }
-        Some("std") => {
-            if wants_help(&args[2..], "std", false) {
-                print_command_help("std");
-                return Ok(());
-            }
-            std_cmd(&args[2..])
-        }
-        Some("build") => {
-            if wants_help(&args[2..], "build", false) {
-                print_command_help("build");
-                return Ok(());
-            }
-            build_cmd(&args)
-        }
-        Some("addr2line") => {
-            if wants_help(&args[2..], "addr2line", false) {
-                print_command_help("addr2line");
-                return Ok(());
-            }
-            from_compiler(cli_pump(&args[1..]))
-        }
-        Some(other) => unknown_command(other),
     }
 }
 
@@ -11620,109 +10380,53 @@ fn read_dts(store: &mut Store<()>, inst: &Instance) -> Result<String> {
     StrOut::probe(store, inst, "dts")?.read(store)
 }
 
-/// `vl build` — see the header comment and `vl help build`. Takes the FULL argv
-/// (flags are scanned across the whole command line, as they always were).
-/// `vl build`'s flags that take no value, and the `=` spellings that carry one (`--low-memory-unused`
-/// has both). `-o` and `--compiler` take the next argument.
-const BUILD_FLAGS: &[&str] = &[
-    "-O",
-    "-O3",
-    "--names",
-    "--wat",
-    "--no-validate",
-    "--source-map",
-    "--stable-layout",
-    "--low-memory-unused",
-    "--import-memory",
-    "--test-emit-refusal",
-];
-const BUILD_EQ_FLAGS: &[&str] = &[
-    "--low-memory-unused=",
-    "--import-memory=",
-    "--shared-memory=",
-    "--initial-memory=",
-    "--max-memory=",
-    "--heap-base=",
-    "--heap-limit=",
-];
-
-/// `vl build`'s input: the first argument after `build` that is neither a flag nor the value of
-/// `-o`, `--compiler` or `--dts`, so a flag may come before or after it; a path that begins with `-` is
-/// given after `--`. Any other argument is refused by name, never ignored (D3574).
-fn build_input(args: &[String]) -> Option<&str> {
-    let mut input: Option<&str> = None;
-    let mut i = 2;
-    while i < args.len() {
-        let a = args[i].as_str();
-        if a == "--" {
-            if input.is_some() || i + 2 < args.len() || i + 1 >= args.len() {
-                build_arg_error("`--` is followed by exactly the one input file", None);
-            }
-            return args.get(i + 1).map(String::as_str);
-        }
-        if a == "-o" || a == "--compiler" || a == "--dts" {
-            if i + 1 >= args.len() {
-                build_arg_error(&format!("`{a}` needs a value after it"), None);
-            }
-            i += 2;
-            continue;
-        }
-        if a.starts_with('-') && a != "-" {
-            let known = BUILD_FLAGS.contains(&a)
-                || BUILD_EQ_FLAGS.iter().any(|p| a.starts_with(p))
-                // A layout flag's bare or misspelled form is refused by `parse_link_opts`, in its
-                // own sentence.
-                || ["--heap", "--import", "--shared", "--initial", "--max-mem"]
-                    .iter()
-                    .any(|p| a.starts_with(p));
-            if !known {
-                build_arg_error(&format!("unknown flag `{a}`"), Some(a));
-            }
-        } else if input.is_some() {
-            build_arg_error(
-                &format!("a second input `{a}` — `vl build` takes one file"),
-                Some(a),
-            );
-        } else {
-            input = Some(a);
-        }
-        i += 1;
-    }
-    input
+/// What `vl build` was asked for, from the command line the seed parsed (`compiler/cli_args.vl`),
+/// or from `vl run`'s build flags (`run_built`).
+struct BuildOpts {
+    input: String,
+    /// The output path; `-` is stdout.
+    out: String,
+    compiler: Option<String>,
+    dts: Option<String>,
+    names: bool,
+    wat: bool,
+    no_validate: bool,
+    source_map: bool,
+    stable_layout: bool,
+    /// `-O` or `-O3`.
+    opt: Option<&'static str>,
+    low_memory: Option<i64>,
+    link: LinkOpts,
 }
 
-/// Refuses a `vl build` argument line with `msg`, naming the flags it takes, and exits 2.
-fn build_arg_error(msg: &str, token: Option<&str>) -> ! {
-    eprintln!("vl build: {msg}");
-    if let Some(t) = token {
-        if t.contains(' ') {
-            eprintln!("note: `{t}` is one argument; give each flag as its own word");
+impl BuildOpts {
+    fn of(cl: &CommandLine) -> BuildOpts {
+        BuildOpts {
+            input: cl.owned("input").unwrap_or_default(),
+            out: cl.owned("out").unwrap_or_default(),
+            compiler: cl.owned("compiler"),
+            dts: cl.owned("dts"),
+            names: cl.has("names"),
+            wat: cl.has("wat"),
+            no_validate: cl.has("no-validate"),
+            source_map: cl.has("source-map"),
+            stable_layout: cl.has("stable-layout"),
+            opt: match cl.get("opt") {
+                Some("O3") => Some("-O3"),
+                Some(_) => Some("-O"),
+                None => None,
+            },
+            low_memory: cl.num("low-memory"),
+            link: LinkOpts::of(cl),
         }
     }
-    eprintln!(
-        "note: `vl build` takes -o <file>, --compiler <wasm>, --dts <file.d.ts>, -O, -O3, --names, \
---wat, --no-validate, --source-map, --stable-layout, --low-memory-unused[=<bytes>], --import-memory, \
---shared-memory=<pages>, --initial-memory=<size>, --max-memory=<size>, --heap-base=<n> and \
---heap-limit=<n>; `vl help build` shows each."
-    );
-    std::process::exit(EXIT_USAGE);
 }
 
-fn build_cmd(args: &[String]) -> Result<()> {
-    let Some(input) = build_input(args) else {
-        let s = Style::stderr();
-        let (c, r) = (s.cmd, s.reset);
-        eprintln!("vl build: missing the <file.vl> input");
-        eprintln!("    usage: vl build <file.vl> [-o out.wasm]  —  see {c}vl help build{r}");
-        std::process::exit(EXIT_USAGE);
-    };
-    let flag = |name: &str| -> Option<String> {
-        args.iter()
-            .position(|a| a == name)
-            .and_then(|i| args.get(i + 1))
-            .cloned()
-    };
-    let compiler = resolve_compiler(flag("--compiler"));
+/// `vl build` — see the header comment and `vl help build`. The seed refused every flag
+/// combination it could judge from the command line alone.
+fn build_cmd(o: &BuildOpts) -> Result<()> {
+    let input = o.input.as_str();
+    let compiler = resolve_compiler(o.compiler.clone());
 
     // `compile_engine` names the entry file's size under `$VL_COMPILE_GC_TRACE`, so the
     // source is read before the engine is built.
@@ -11735,35 +10439,10 @@ fn build_cmd(args: &[String]) -> Result<()> {
     // created. The default stays the `cc` one (`p.vl` → `p.wasm` beside the source) —
     // docs/internals/cli-design.md §"The output channel is RULED" carries the decision
     // and the alternative it declined.
-    let requested = flag("-o");
-    let to_stdout = requested.as_deref() == Some("-");
-    let out = requested
-        .unwrap_or_else(|| input.strip_suffix(".vl").unwrap_or(input).to_string() + ".wasm");
-    if to_stdout {
-        use std::io::IsTerminal;
-        // Refused rather than spewed: a wasm module is not text, and the shell that
-        // would have received it is the one the user is reading.
-        if std::io::stdout().is_terminal() {
-            eprintln!(
-                "vl build: `-o -` writes a binary module to stdout, but stdout is a terminal"
-            );
-            eprintln!("    redirect it (`-o - > out.wasm`) or pipe it (`-o - | …`)");
-            std::process::exit(EXIT_USAGE);
-        }
-        // `--wat` writes `<out>.wat` BESIDE the module; with no path there is nowhere
-        // beside. A loud refusal, not a silently skipped dump.
-        if args.iter().any(|a| a == "--wat") {
-            eprintln!("vl build: `--wat` writes a .wat beside the module and needs a path");
-            eprintln!("    it cannot combine with `-o -` — give `-o <file.wasm>` instead");
-            std::process::exit(EXIT_USAGE);
-        }
-        // `--source-map` writes `<out>.map` beside the module, the same refusal.
-        if args.iter().any(|a| a == "--source-map") {
-            eprintln!("vl build: `--source-map` writes a .map beside the module and needs a path");
-            eprintln!("    it cannot combine with `-o -` — give `-o <file.wasm>` instead");
-            std::process::exit(EXIT_USAGE);
-        }
-    }
+    // The seed refused `-o -` on a terminal, and with `--wat` or `--source-map`, which write
+    // beside a path.
+    let out = o.out.clone();
+    let to_stdout = out == "-";
     // Everything below writes and optimizes a PATH, so stdout mode borrows a temporary
     // and streams it at the end. `-O`/`-O3` therefore reach stdout optimized, which is
     // what makes the stream worth having.
@@ -11775,13 +10454,13 @@ fn build_cmd(args: &[String]) -> Result<()> {
     let sink_str = sink.to_string_lossy().into_owned();
     let out_label = if to_stdout { "<stdout>" } else { out.as_str() };
     // `--names` embeds a wasm "name" custom section (legible trap backtraces).
-    let names = args.iter().any(|a| a == "--names");
-    let optimizing = args.iter().any(|a| a == "-O" || a == "-O3");
-    let low_memory = low_memory_unused_flag(args, optimizing);
-    let stable_layout = stable_layout_flag(args, optimizing);
+    let names = o.names;
+    let optimizing = o.opt.is_some();
+    let low_memory = o.low_memory;
+    let stable_layout = o.stable_layout;
     // `--source-map` needs the `vl-src` rows the map is made from, so it asks the seed for the
     // `--names` sections and drops whichever the build did not ask for (D3561).
-    let source_map = args.iter().any(|a| a == "--source-map");
+    let source_map = o.source_map;
     let names_mode = match (names || source_map, optimizing) {
         (false, _) => Names::Off,
         (true, true) if !source_map => Names::NoSrcMap,
@@ -11789,33 +10468,12 @@ fn build_cmd(args: &[String]) -> Result<()> {
     };
     // `--import-memory`: the module imports `env.memory` instead of defining and exporting
     // it (DECISIONS.md §"Linear memory is a layout contract").
-    let mut link = parse_link_opts(args);
-    link.low_memory = low_memory.map(|n| n as i32);
-    link.optimizing = optimizing;
-    link.test_emit_refusal = args.iter().any(|a| a == "--test-emit-refusal");
-    // A heap window that starts inside the promised-unused region breaks the promise with the
-    // first allocation, so the two flags contradict each other.
-    if let (Some(n), Some((base, _))) = (low_memory, link.heap) {
-        if (base as i64) < n {
-            let at_least = heap_base_above(n);
-            if link.heap_base_given {
-                usage_exit(&format!(
-                    "`--heap-base={base:#x}` lies inside `--low-memory-unused={n}`'s region — \
-                     raise the base to at least {at_least:#x}, or shrink the promise"
-                ));
-            }
-            usage_exit(&format!(
-                "`--heap-limit=` without `--heap-base=` keeps the default heap base {base:#x}, \
-                 inside `--low-memory-unused={n}`'s region — give `--heap-base=` at least \
-                 {at_least:#x}, or shrink the promise"
-            ));
-        }
-    }
+    let link = o.link;
     // `_located`, so a written module the engine refuses names the function it came
     // from (D1578). The instance is read only on that failure path, and a module the engine
     // refuses is never stored in the compile cache, so a hit never needs one.
     // `--dts` reads the declaration off the compiler instance, which a cache hit never has.
-    let dts_path = flag("--dts");
+    let dts_path = o.dts.clone();
     let reads_session = (low_memory.is_some_and(|n| n > HEAP_BASE_DEFAULT) && link.heap.is_none())
         || (link.import_memory && link.heap.is_none() && link.shared_pages.is_none())
         || dts_path.is_some();
@@ -11952,13 +10610,7 @@ fn build_cmd(args: &[String]) -> Result<()> {
     // either rung runs — `final_bytes` is Some(..) exactly when that happened, and
     // is the one place left that still reads the sink back off disk, because it is
     // the only source of the post-optimize bytes (D1678).
-    let opt_rung = if args.iter().any(|a| a == "-O3") {
-        Some("-O3")
-    } else if args.iter().any(|a| a == "-O") {
-        Some("-O")
-    } else {
-        None
-    };
+    let opt_rung = o.opt;
     let mut final_bytes: Option<Vec<u8>> = None;
     if let Some(flag) = opt_rung {
         let map = map_path.as_deref();
@@ -12084,7 +10736,7 @@ fn build_cmd(args: &[String]) -> Result<()> {
     // `--wat`: also write a `.wat` text dump beside the module (wasm-dis,
     // when present). Reflects the `-O`-optimized module if both are given.
     // Refused above under `-o -`, which has no path to write beside.
-    if args.iter().any(|a| a == "--wat") {
+    if o.wat {
         let wat = format!("{}.wat", out.strip_suffix(".wasm").unwrap_or(&out));
         disassemble_to_wat(&out, &wat)?;
     }
@@ -12104,7 +10756,7 @@ fn build_cmd(args: &[String]) -> Result<()> {
     // `final_bytes` — the buffer already in hand — rather than re-reading the sink,
     // so a write-only or unreadable `-o` target no longer fails a check-clean
     // build (D1678).
-    if !args.iter().any(|a| a == "--no-validate") {
+    if !o.no_validate {
         if let Err(e) = phase!(
             "validate",
             validate_written_module(&compile_engine, final_bytes, out_label)

@@ -7,7 +7,7 @@
 // `compiler/cli_util.vl`, inside the seed) decides whether `check` takes the
 // module pipeline. So this file is what turns "the four gates agree" from a
 // source-text claim into a measured one for two of the four; the pure test grades
-// the shared TS copy against the same rows, and `tests/lsp_wasm_checker_test.ts`
+// the shared TS copy against the same rows, and `tests/node/lsp_wasm_checker.ts`
 // grades it through the seed-backed LSP.
 //
 // THE DISCRIMINATOR IS A DIAGNOSTIC THAT DOES NOT APPEAR. A gate that fails to arm

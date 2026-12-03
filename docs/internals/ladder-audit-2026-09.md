@@ -601,7 +601,7 @@ gate: a LINE-LEADING `import {`"* — stale, because the Rust host took the `exp
     CLI  (vl check):       [ERROR]: Cannot resolve import "./nope" (no module .../nope.vl)
 
 with the `import {` control reporting the diagnostic in both. **Guard: NONE at the time of
-the audit** — `tests/lsp_wasm_checker_test.ts:930` guarded only the *template* half of the
+the audit** — `tests/node/lsp_wasm_checker.ts:930` guarded only the *template* half of the
 same gate. Unification: export `cliNeedsModules`'s decision across the seed ABI, or one
 shared TS helper the test and the LSP both import. *(The second option is what shipped; the
 seed-ABI one stays unbuilt — the gate has to answer BEFORE the source is staged, so routing
@@ -730,10 +730,10 @@ live statement-position construct. Correctly shared by `parseImport` and `modSca
 
 | set | sites | guard |
 |---|---|---|
-| `hasTemplateHole` ×4 (`cli_util.vl:221`, `main.rs:1448`, `wasmChecker.ts:535`, `cases_wasm_test.ts:275`) | 4 | **PARTIAL.** `tests/lsp_wasm_checker_test.ts:930` proves the *LSP* arms for one template case; nothing compares the four implementations and nothing exercises the Rust copy. Byte-equivalent today. |
+| `hasTemplateHole` ×4 (`cli_util.vl:221`, `main.rs:1448`, `wasmChecker.ts:535`, `cases_wasm_test.ts:275`) | 4 | **PARTIAL.** `tests/node/lsp_wasm_checker.ts:930` proves the *LSP* arms for one template case; nothing compares the four implementations and nothing exercises the Rust copy. Byte-equivalent today. |
 | `repSigTokHasSlot` (slot-carrying kinds, 5 arms) | `emit_rep.vl:222` | **Genuinely single-source.** Every encoder mints through `repSigSlotTokOfKind:250`; every decoder skips through this predicate. |
 | Intrinsic reservation: `nameIsEmitterIntrinsic` (30) vs the `initChecker` signature registry (28) vs `emitCall` dispatch | `typecheck.vl:3593`, `:3227`, `wasmEmit.vl:14175` | **No test, but coherent and documented.** closure − registry = `{__trap__, __array_new__, __array_new_default__, __array_copy__}` (checked at `typecheck.vl:21985`); registry − closure = `{__log_string__, __store_string__}` = exactly `nameIsUnimplementedIntrinsic:3789`. #2184's third-list bug is fixed. |
-| `printDomainStr` (one string, two consumers) | `typecheck.vl:26781` → `driver.vl:1331`, `printRefRefusal:26792` | **GUARDED** by `tests/selfhost_native_diag_code_test.ts:146` and `tests/lsp_member_completion_wasm_test.ts:247`, both reading the compiler's own string. The model. |
+| `printDomainStr` (one string, two consumers) | `typecheck.vl:26781` → `driver.vl:1331`, `printRefRefusal:26792` | **GUARDED** by `tests/selfhost_native_diag_code_test.ts:146` and `tests/node/lsp_member_completion_wasm.ts:247`, both reading the compiler's own string. The model. |
 | `isStmtKeyword` shared by `parseImport` / `modScan` | `parser.vl:2715`, imported `driver.vl:97` | **Unified by import** (#2182). The arm list itself is A9. |
 | `scalarTagOfKind` / `vbHeapIdxOfKind` / `atomEqOpcodeOfKind` / `valBlockTypeOfKind` | `emit_rep.vl:2649`–`2775` | Genuinely single-source; each header names the hand-copied ladders it retired. **Keyed on integer codes, so the string scanners are blind to them** — worth noting for the next sweep. |
 | `binPrec` (parser, `TokKind`) vs `binPrecOf` (fmt_util, raw `string`) + `binOpcode`/`binOpcodeI64`/`binOpcodeF64`/`binOpcodeF32` + `upePureBinOp` (lint) + `binOpDefinedFor`/`checkBinExprNodeReal` (typecheck) | 16 ladders, 7 files | **ONE of the sixteen is guarded**: `tests/cases/operators/precedence-ladder.vl` pins `binPrec`'s 19 rungs by value, and its header names the failure mode (*"a DROPPED arm answers 0 … quietly truncates the expression"*). Nothing guards the other fifteen or compares any two. `binPrecOf` lacks `??` and `=` and runs on a different numeric SCALE (4–16 vs 1–11) while its header says it *"mirrors the parser"*. Measured latent, not live: `vl fmt` round-trips `a ?? b`, `a ?? b + 1`, `~x` byte-identically, because `??` happens to be the lowest-precedence operator so `0` is self-consistent, and `a ?? b \|\| c` is refused outright by `coalesceMixOp`. **The accident is the guard** — the next low-precedence operator falls to `0` too. |

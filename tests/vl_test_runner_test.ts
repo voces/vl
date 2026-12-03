@@ -28,7 +28,7 @@
 
 // The extension's own report parser and anchor resolver, so the editor payoff is
 // graded against the RUNNER'S REAL OUTPUT rather than a retyped sample. Pure —
-// `testDiscovery.ts` imports no `vscode` (tests/lsp_test_discovery_test.ts is the
+// `testDiscovery.ts` imports no `vscode` (tests/node/lsp_test_discovery.ts is the
 // unit half of the same pair).
 
 import { makeTempDir } from "./support/filePath.ts";

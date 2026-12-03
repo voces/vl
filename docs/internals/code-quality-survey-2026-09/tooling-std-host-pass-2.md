@@ -55,8 +55,8 @@ table could not say which had happened.
 | 9 | `run.py` takes the **ambient** std where its sibling `matrix.py` pins it (§10) | `matrix.py:506` builds `VL_STD`; `run.py:135` calls the shared `grade()` with `env=None`; measured from this worktree, `vl` pairs the worktree seed with `/home/verit/vl/std` | 2 lines | none | `run.py --sites` unchanged; the 10 probes naming `std:` |
 | 10 | the **third host** is maintained by hand and graded by nothing (§11) | 410 → **479** lines, edited by #2535 and #2578, all 17 live imports registered — and `__print_char__` is still a code point where both live hosts take a UTF-8 byte | S (delete) or M (gate) | low | a `Cargo.toml` + one gate row, or five doc edits |
 | 11 | `server.ts` writes one shape **twelve times** (§12) | 12 `wasmChecker?.X === undefined` guards, 19 log-and-swallow catches, 16 `[wasm-…] X failed` messages; `onHover` alone is **359 lines** with 9 of them | M | med — the catches have two fallbacks, not one | the whole `lsp_*` family, the `lsp suites (ci list)` row |
-| 12 | the auto-import tie-break knows about re-exports and not about the **receiver** (§13) | #2579's resolver settles 5 of 6 duplicate names correctly; `lastIndexOf` is DECLARED by `std:array` and `std:str`, so the declarer rule picks `std:array` on a string | S | low | `lsp_auto_import_test.ts` plus one case |
-| 13 | consolidated row 18 **landed and its value did not** (§14) | `Utf8Error` is offered from `std:args` (`lsp_auto_import_test.ts:314`) and **90 of 90** glean files still take it from `std:utf8`, 0 either way; nothing measures re-export uptake | S (a measurement) | none | a counter in the consumer glean, or an accepted zero |
+| 12 | the auto-import tie-break knows about re-exports and not about the **receiver** (§13) | #2579's resolver settles 5 of 6 duplicate names correctly; `lastIndexOf` is DECLARED by `std:array` and `std:str`, so the declarer rule picks `std:array` on a string | S | low | `node/lsp_auto_import.ts` plus one case |
+| 13 | consolidated row 18 **landed and its value did not** (§14) | `Utf8Error` is offered from `std:args` (`node/lsp_auto_import.ts:314`) and **90 of 90** glean files still take it from `std:utf8`, 0 either way; nothing measures re-export uptake | S (a measurement) | none | a counter in the consumer glean, or an accepted zero |
 | 14 | the five ratchet front ends still share a **26-line** argv dispatch (§15) | #2582/#2587 took the four-way intersection 41 → 28, of which 26 are `main()`'s ladder and the table tail; `--grade` on 3 of 5, `--exempt-codes` on 4 of 5 | S | low | every `--check` and `--write-baseline` byte-identical |
 | 15 | `vl --version` names **three** trees, and the shared binary is **31 commits** behind (§16) | build commit `c5d9cc9cb` (#2576), a CWD seed, an EXE-tree std; 0 of the 31 touched the host, so nothing is wrong today | S | low | `vl_std_cmd_test.ts`; it is consolidated row 19's third leg |
 | 16 | **152** live-doc mentions name a path that does not exist, 9 of them a `scripts/` instrument; `scripts/perf/`'s 27 tools have **no index** (§17) | `profiling-the-compiler.md` — the doc CLAUDE.md points at — names **0 of 27**; the emitter survey names `scripts/dead-export-budget.py`, which is `export-budget.py` | S (the 9) / M (a gate) | none | the same question `vl_inventory_refs_test.ts` asks for `D<id>` |
@@ -556,8 +556,8 @@ the receiver type is available, so prefer the offer whose `self` parameter match
 it is not (a bare identifier completion), offer both items rather than picking. **Size S,
 LSP-owned. Risk, named:** the receiver type is not available for every completion trigger, so
 the rule must DEGRADE to today's behaviour rather than dropping the item — and the tie-break
-must stay deterministic or `lsp_auto_import_test.ts` becomes flaky. **Proof:**
-`tests/lsp_auto_import_test.ts` plus one case per receiver kind, and the five re-export names
+must stay deterministic or `node/lsp_auto_import.ts` becomes flaky. **Proof:**
+`tests/node/lsp_auto_import.ts` plus one case per receiver kind, and the five re-export names
 must keep resolving as they do now.
 
 ---
@@ -565,7 +565,7 @@ must keep resolving as they do now.
 ## 14 · Consolidated row 18 landed; the value it was ranked for has not moved
 
 Row 18's value was *"86 of 86 glean files pay the second import the re-export exists to
-remove"*. #2579 landed and the mechanism is fixed and pinned — `tests/lsp_auto_import_test.ts:314`
+remove"*. #2579 landed and the mechanism is fixed and pinned — `tests/node/lsp_auto_import.ts:314`
 asserts the edit `import { Utf8Error, programArgs } from "std:args"`. Measured in `~/glean`
 today:
 
