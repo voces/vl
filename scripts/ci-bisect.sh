@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
-# Attribute a red master CI push to one commit. A newer push replaces a waiting master run, so a
-# red run proves a batch: every commit since the last green master run. Called by ci-bisect.yml
-# when a CI run completes; stateless, it re-derives the bisection from the runs that exist.
+# Attribute a red master push of a workflow (ci.yml or master-gates.yml) to one commit. A newer
+# push replaces a waiting master run, so a red run proves a batch: every
+# commit since that workflow's last green master run. Called by ci-bisect.yml when a run of either
+# completes; stateless, it re-derives the bisection from the runs that exist, per workflow.
 #
 #   a red master push      bisect its batch, unless an earlier red push in the same batch owns it.
 #   a `CI bisect` run      continue the bisection of the red push its title names.
 #
-# A commit counts as green when a master push or bisect run passed on it, or when its squashed
-# PR's run tested its exact tree (scripts/ci-verdict.sh `tree`), and red when such a run failed.
-# With the last green and first red after it adjacent, the red one is the culprit: it gets a
-# failing `ci/bisect` commit status and an error annotation. Otherwise CI is dispatched on the
-# middle unknown commit (one run at a time), and that run's completion calls this again.
+# A commit counts as green when a master push or bisect run of the same workflow passed on it, or,
+# for ci.yml alone, when its squashed PR's run tested its exact tree (scripts/ci-verdict.sh
+# `tree`); red when such a run failed. master-gates.yml grades what no PR run grades in full, so a
+# PR's run proves nothing for it. With the last green and first red after it adjacent, the red one
+# is the culprit: it gets a failing `<workflow>/bisect` commit status (`ci/bisect` for ci.yml) and
+# an error annotation. Otherwise the workflow is dispatched on the middle unknown commit (one run
+# at a time), and that run's completion calls this again.
 #
 # Usage: scripts/ci-bisect.sh <run-id>   Env: GH_TOKEN, REPO (owner/name), DRY_RUN=1 to only print.
 set -uo pipefail
@@ -19,8 +22,15 @@ REPO=${REPO:?}
 MAX=${CI_BISECT_MAX:-40}
 say() { echo "ci-bisect: $*"; }
 
-read -r event concl head title < <(gh api "repos/$REPO/actions/runs/$run_id" \
-  --jq '"\(.event) \(.conclusion) \(.head_sha) \(.display_title)"') || { say "run $run_id unreadable"; exit 1; }
+read -r event concl head path title < <(gh api "repos/$REPO/actions/runs/$run_id" \
+  --jq '"\(.event) \(.conclusion) \(.head_sha) \(.path) \(.display_title)"') || { say "run $run_id unreadable"; exit 1; }
+wf=$(basename "${path%%@*}")
+case "$wf" in
+  ci.yml) context=ci/bisect ;;
+  master-gates.yml) context=master-gates/bisect ;;
+  *) say "run $run_id is $wf: not a workflow this bisects"; exit 0 ;;
+esac
+say "$wf run $run_id"
 case "$event" in
   push)
     [ "$concl" = failure ] || { say "push run $run_id is $concl: nothing to bisect"; exit 0; }
@@ -37,10 +47,10 @@ git cat-file -e "$bad^{commit}" 2>/dev/null || { say "red push ${bad:0:9} is not
 # sha<TAB>status<TAB>conclusion for every master push run and every bisect run, newest first.
 runs() { # <query> <jq filter>: three pages, newest first (a master run per push is ~150 a day)
   local p
-  for p in 1 2 3; do gh api "repos/$REPO/actions/workflows/ci.yml/runs?$1&per_page=100&page=$p" --jq "$2" || return; done
+  for p in 1 2 3; do gh api "repos/$REPO/actions/workflows/$wf/runs?$1&per_page=100&page=$p" --jq "$2" || return; done
 }
 push_runs=$(runs "branch=master&event=push" '.workflow_runs[] | "\(.head_sha)\t\(.status)\t\(.conclusion)"')
-bisect_runs=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=workflow_dispatch&per_page=100" \
+bisect_runs=$(gh api "repos/$REPO/actions/workflows/$wf/runs?event=workflow_dispatch&per_page=100" \
   --jq '.workflow_runs[] | select(.display_title | startswith("CI bisect ")) | "\(.display_title | split(" ")[2])\t\(.status)\t\(.conclusion)"')
 
 anc() { git merge-base --is-ancestor "$1" "$2" 2>/dev/null; }
@@ -70,7 +80,7 @@ verdict() {
     $1 == s && $2 == "completed" && $3 == "success" { g = 1 }
     $1 == s && $2 == "completed" && $3 == "failure" { r = 1 }
     END { print (r ? "red" : g ? "green" : p ? "pending" : "unknown") }')
-  if [ "$v" = unknown ] &&
+  if [ "$v" = unknown ] && [ "$wf" = ci.yml ] &&
       EVENT=push REF=refs/heads/master SHA=$1 MODES=tree VERDICT_WAIT=0 VERDICT_POLL=1 GITHUB_OUTPUT= \
       REPO=$REPO bash "$(dirname "$0")/ci-verdict.sh" 2>/dev/null | grep -q '^ci-verdict: mode=tree'; then
     v=green
@@ -93,11 +103,11 @@ if [ "$hi" -eq $((lo + 1)) ]; then
   c=${cands[hi]}
   subj=$(git log -1 --format=%s "$c")
   if [ "$lo" -ge 0 ]; then last=${cands[lo]}; else last=$good; fi
-  msg="first red commit ${c:0:9} ($subj); last green before it ${last:0:9}; red push ${bad:0:9}"
+  msg="$wf: first red commit ${c:0:9} ($subj); last green before it ${last:0:9}; red push ${bad:0:9}"
   say "CULPRIT $c"
   echo "::error title=CI bisect::$msg"
   [ -n "${GITHUB_STEP_SUMMARY:-}" ] && echo "**CI bisect:** $msg" >> "$GITHUB_STEP_SUMMARY"
-  [ -n "${DRY_RUN:-}" ] || gh api -X POST "repos/$REPO/statuses/$c" -f state=failure -f context=ci/bisect \
+  [ -n "${DRY_RUN:-}" ] || gh api -X POST "repos/$REPO/statuses/$c" -f state=failure -f "context=$context" \
     -f description="first red commit of the batch ending ${bad:0:9}" \
     -f target_url="https://github.com/$REPO/actions/runs/$run_id" > /dev/null
   exit 0
@@ -107,6 +117,6 @@ for ((i = lo + 1; i < hi; i++)); do
   [ "${v[i]}" = pending ] && { say "waiting on the bisect run of ${cands[i]:0:9}"; exit 0; }
 done
 mid=${cands[(lo + hi) / 2]}
-say "dispatching CI on ${mid:0:9} ($((hi - lo - 1)) unknown between ${lo} and ${hi})"
-[ -n "${DRY_RUN:-}" ] || gh api -X POST "repos/$REPO/actions/workflows/ci.yml/dispatches" \
+say "dispatching $wf on ${mid:0:9} ($((hi - lo - 1)) unknown between ${lo} and ${hi})"
+[ -n "${DRY_RUN:-}" ] || gh api -X POST "repos/$REPO/actions/workflows/$wf/dispatches" \
   -f ref=master -f "inputs[sha]=$mid" -f "inputs[bisect]=$bad"
