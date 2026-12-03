@@ -11031,6 +11031,39 @@ use that types the list, so the receiver itself is the `K[]`, inside and after t
 D4964 are its first witnesses. The census of the compiler's default sites, each classified as
 inferable, contradictory or unconstrained, comes before any build.
 
+## Map() infers its key and value from its uses (2026-12-03)
+
+Owner ruling, 2026-12-03, stated in chat: **`const m = Map()` is the ideal spelling.** K and V are
+inferred from the map's uses, as [No default type](#no-default-type-an-empty-containers-element-is-inferred-from-its-uses-2026-11-18--d4961-d4964-d4551)
+already rules for an empty list. A written type (an annotation, or `Map<K, V>()`) is required only
+when K or V is a union, `null` included. `Set()` and `[]` follow the same rule.
+
+**The contradiction refusal names both uses and the fix** (lane LINT-1). The first use fixes the
+slot; a later store of another type is refused with that use's position and type, and, for a value or
+element, the written type that holds both. The fix ships as an LSP quick-fix
+(`empty-container-contradicted`, payload = the one edit):
+
+- ``const m = Map(); m["k"] = 1; m["j"] = "x"`` → ``cannot assign string to i32; the map's value
+  type was inferred as i32 from its first use, at 2:1; to hold both, write `Map<string, i32 | string>()` ``
+- ``const l = []; l.push(1); l.push(null)`` → ``…; to hold both, annotate it: `const l: (i32 | null)[] = []` ``
+- ``m.set("k", 1); m.set(2, 3)`` (a key) → ``…; the map's key type was inferred as string from its
+  first use, at 2:1``, with no edit: a key is not a union today.
+
+A first use that delivered the container to a written type (`f(m)`, `return m`) is named without a
+union, which would not fit that destination; a contradiction found at an argument or a `return`
+names the store that fixed the binding. A slot an annotation fixed keeps the plain sentence.
+
+**A redundant annotation on an empty container is a hint** (the `redundant-type` stream, deleted by
+`vl check --fix`). It fires on `const|let x: T = Map()` (or `Set()`, `[]`) only when inference would
+give T at the same rep: T holds no union, every use is a store or a read, the first use is a store,
+and every stored key and value has T's type on its own, with no literal, join or generic call a
+destination types. It is decided when the program's uses are all checked, and only on `check`.
+
+Measured on a master seed (coordinator, 2026-12-03): bare `Map()`/`Set()` infer from writes, inside a
+generic body and when returned; `const m = Map(); m[x] = (m[x] ?? 0) + 1` returned as
+`{[string]: i32}` runs. Before this lane the union case was refused naming only the second use, with
+no fix (`3:10: cannot assign string to i32`).
+
 ## A union of lists handed to a generic is split by type at run time (D2772 ruling (a), 2026-11-18) — D2772, D16959
 
 **The rule.** A generic call whose argument is a union of list or map types, each member of which

@@ -1,6 +1,7 @@
 // The type of an operator expression: binary and assignment operators (with a declared
 // operator function), `in`, unary operators, `as` casts and `is` tests.
 
+import { emptyPinListRefuse, emptyPinMapRefuse } from "./check_empty_pin_raise"
 import { sparseGet } from "./sparse_table"
 import { OP_SHIFTFIT } from "./check_leaf_steps"
 import { intLitIsNegated } from "./check_num_lits"
@@ -811,6 +812,26 @@ function mapStoreSlotTy(tgt: i32): i32 {
   return -1
 }
 
+// Raises `msg` as the refusal of index store `n` of `rt` into an empty container whose slot a use
+// fixed (`check_empty_pin.vl`); false where a written type fixed it.
+function emptyPinStoreRefuse(msg: string, n: BinExpr, rt: i32): boolean {
+  const t = nodeAt(n.binLeft)
+  if !(t is Index) { return false }
+  let ct = elabLiveTyOf(t.idxArr)
+  if ct < 0 { ct = nodeTyIxOf(t.idxArr) }
+  if ct < 0 || ct >= T.tys.length { return false }
+  const h = tyAt(ct)
+  if h is TyVar { ct = holeMapOf(h.tvName) }
+  if ct < 0 || ct >= T.tys.length { return false }
+  const c = tyAt(ct)
+  return match c {
+    TyMap => emptyPinMapRefuse(msg, n.binRight, c, false, rt, t.idxArr)
+    TyArray => emptyPinListRefuse(msg, n.binRight, c, rt, t.idxArr)
+    // No other row is indexed and stored into.
+    TyPrim | TyErr | TyObj | TyFunc | TyUnion | TyNullable | TyVar | TyLit | TyNeg => false
+  }
+}
+
 // The store half of assignment `n`, once an index target has pinned what it pins: `rt` must
 // be assignable to the place's storage type (not its narrowed flow type), then the write fills
 // or retires the binding's narrowings. Answers what the expression yields: `rt`, or the place's
@@ -868,11 +889,9 @@ function checkAssignStore(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
     } else {
       nlAsgTgt = n.binLeft
       nlAsgGot = rt
-      tErrWant(
-        letAssignMsg(n.binRight, rt, asgLt, "", -1) + recFieldDiffNote(rt, asgLt),
-        n.binRight,
-        asgLt,
-      )
+      const am = letAssignMsg(n.binRight, rt, asgLt, "", -1)
+        + recFieldDiffNote(rt, asgLt)
+      if !emptyPinStoreRefuse(am, n, rt) { tErrWant(am, n.binRight, asgLt) }
       nlAsgTgt = -1
     }
   } else {

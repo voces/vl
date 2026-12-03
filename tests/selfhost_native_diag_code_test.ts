@@ -969,3 +969,88 @@ Deno.test({
     sameData(diags[0].data, c.want, c.src);
   }
 });
+
+Deno.test({
+  name: "diag-code: a store contradicting an empty container's inferred type carries `empty-container-contradicted`",
+  ignore,
+}, () => {
+  // The sentence names the first use and the written type that holds both; the payload is
+  // the one edit that writes it, so the quick-fix never parses the sentence.
+  const exp = instantiate();
+  const cases: { src: string; says: string; want: VLDiagnosticData }[] = [
+    {
+      src: 'const m = Map()\nm["k"] = 1\nm["j"] = "x"\n',
+      says: "the map's value type was inferred as i32 from its first use, at 2:1; to hold both, write `Map<string, i32 | string>()`",
+      want: {
+        line: ["1"],
+        col: ["10"],
+        endLine: ["1"],
+        endCol: ["15"],
+        text: ["Map<string, i32 | string>()"],
+      },
+    },
+    {
+      src: 'const xs = []\nxs.push(1)\nxs.push(null)\n',
+      says: "the list's element type was inferred as i32 from its first use, at 2:1; to hold both, annotate it: `const xs: (i32 | null)[] = []`",
+      want: {
+        line: ["1"],
+        col: ["8"],
+        endLine: ["1"],
+        endCol: ["8"],
+        text: [": (i32 | null)[]"],
+      },
+    },
+    {
+      // A key is never a union, so the sentence names the use and offers no edit.
+      src: 'const m = Map()\nm.set("k", 1)\nm.set(2, 3)\n',
+      says: "the map's key type was inferred as string from its first use, at 2:1",
+      want: {},
+    },
+  ];
+  for (const c of cases) {
+    const { rc, diags } = check(exp, c.src);
+    if (rc !== 2) throw new Error(`expected rc 2 (type stage), got ${rc}`);
+    if (diags.length !== 1) {
+      throw new Error(`expected 1 diagnostic, got: ${JSON.stringify(diags)}`);
+    }
+    if (diags[0].code !== "empty-container-contradicted") {
+      throw new Error(`want code "empty-container-contradicted", got: ${JSON.stringify(diags[0])}`);
+    }
+    if (!diags[0].message.endsWith(c.says)) {
+      throw new Error(`want a message ending ${JSON.stringify(c.says)}, got: ${diags[0].message}`);
+    }
+    sameData(diags[0].data, c.want, c.src);
+  }
+  // A written type keeps the plain sentence and no code.
+  const { diags } = check(exp, 'const m: {[string]: i32} = Map()\nm["k"] = 1\nm["j"] = "x"\n');
+  if (diags.length !== 1 || diags[0].code !== "" || diags[0].message !== "cannot assign string to i32") {
+    throw new Error(`want the plain sentence, got: ${JSON.stringify(diags)}`);
+  }
+});
+
+Deno.test({
+  name: "redundant-type: an empty container's annotation is hinted only where its stores infer it",
+  ignore,
+}, () => {
+  // The two corpus witnesses, read through the redundant-annotation stream itself: a corpus
+  // `@hint` pins what fires, and only this pins what must not.
+  const exp = instantiate();
+  const hints = (path: string): string[] => {
+    const src = Deno.readTextFileSync(new URL(path, import.meta.url));
+    const { rc, diags } = check(exp, src);
+    if (rc !== 0) throw new Error(`${path}: want rc 0, got ${rc}: ${JSON.stringify(diags)}`);
+    const out: string[] = [];
+    for (let i = 0; i < exp.redunCount(); i++) {
+      out.push(readString(exp.redunMsgLen(i), (j) => exp.redunMsgByte(i, j)));
+    }
+    return out;
+  };
+  const yes = hints("./cases/inference/empty-container-redundant-annotation-hinted.vl");
+  const want = ["m", "l", "s", "c"];
+  const named = yes.map((h) => /^redundant type annotation: `(\w+)`/.exec(h)?.[1] ?? h);
+  if (JSON.stringify(named) !== JSON.stringify(want)) {
+    throw new Error(`want hints for ${JSON.stringify(want)}, got ${JSON.stringify(yes)}`);
+  }
+  const no = hints("./cases/inference/empty-container-owed-annotation-not-hinted.vl");
+  if (no.length !== 0) throw new Error(`want no hint, got ${JSON.stringify(no)}`);
+});

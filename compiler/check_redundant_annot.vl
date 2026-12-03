@@ -7,16 +7,46 @@ import { userSpellingOfValue } from "./check_user_spelling"
 import {
   ArrayLit,
   AsExpr,
+  BinExpr,
+  Block,
+  BoolLit,
+  BreakStmt,
   Call,
+  CharLit,
+  ContinueStmt,
+  ErrExpr,
+  FieldDef,
+  FieldInit,
+  ForIn,
+  ForRange,
   FuncDecl,
   Ident,
+  IfStmt,
+  ImportDecl,
+  Index,
+  IsExpr,
   LetDecl,
+  LoopVar,
+  MatchExpr,
+  Member,
   NullLit,
+  NumLit,
   ObjLit,
+  OptMember,
   P,
   Param,
+  Paren,
+  Program,
+  RetStmt,
+  Spread,
   StrLit,
+  TypeDecl,
+  TypeRef,
+  Unary,
+  UnionDecl,
+  WhileStmt,
   annTsWrittenOf,
+  callHasTyArgs,
   declExported,
   declNameTokOf,
   nodeAt,
@@ -24,12 +54,17 @@ import {
   tailValueLeaves,
   tsWritesParamNames,
 } from "./ast"
-import { nodeArrayElemTyIx, nodeTyOf } from "./check_node_tys"
+import { nodeArrayElemTyIx, nodeTyIxOf, nodeTyOf } from "./check_node_tys"
+import { identDeclOf } from "./symbols"
+import { nodeStartTok } from "./fmt_util"
 import { recAdAdoptedCall } from "./check_rec_adopt_rows"
 import {
   expInfPinLets,
   redun,
   redunAdoptedAnnots,
+  redunEmptyAnnots,
+  redunEmptyDecls,
+  redunEmptyWanted,
   redunTypedReadLets,
 } from "./check_state"
 import { demangleName } from "./check_suggest"
@@ -37,7 +72,10 @@ import { jwTokIsGenerated } from "./check_sym_occ"
 import { joinByWant } from "./check_tp_join"
 import { isNeverTy, isNullTy, nhOpen } from "./tyquery"
 import {
+  TY_BOOL,
   TY_ERR,
+  TY_I32,
+  TY_STR,
   TyArray,
   TyErr,
   TyFunc,
@@ -51,11 +89,16 @@ import {
   TyVar,
   tyArrayElemIx,
   tyAt,
+  tyElemOf,
   tyEq,
   tyIsPlainScalar,
+  tyKeyOf,
   tyPathCycles,
   tyPathWith,
   tyRepVaries,
+  tySame,
+  tyToStr,
+  tyValOf,
 } from "./check_types"
 import { isWideLitJoin, nodeUnwidenedTyOf } from "./check_wide_lits"
 import { fnDeclIx } from "./check_write_scan"
@@ -210,6 +253,12 @@ export function recordRedundantAnnot(
     if lin is StrLit { return 0 }
     if isWideLitJoin(nodeUnwidenedTyOf(n.letInit)) { return 0 }
   }
+  return redunPushRow(n, declIx, userSpellingOfValue(n.letInit, initTy))
+}
+
+// Records binding `n` (declared at `declIx`) as redundant at `ty`, the user spelling of its type,
+// with the span the fix deletes: from its `:` to its `=`.
+function redunPushRow(n: LetDecl, declIx: i32, ty: string) {
   const nameTok = declNameTokOf(declIx)
   if nameTok < 0 { return 0 }
   if jwTokIsGenerated(nameTok) { return 0 }
@@ -250,7 +299,7 @@ export function recordRedundantAnnot(
   redun.eCol.push(P.toks[eqTok].col)
   redun.name.push(demangleName(n.letName))
   // User-facing (the finding's message quotes it) — the user render, not the raw one.
-  redun.ty.push(userSpellingOfValue(n.letInit, initTy))
+  redun.ty.push(ty)
   redun.tok.push(nameTok)
   redun.ret.push(false)
   return 0
@@ -270,4 +319,272 @@ export function joinTypedByWant(ix: i32): boolean {
     }
   }
   return false
+}
+
+// Whether `ix` is an empty `Map()`, `Set()` or `[]` with no type written on it.
+export function emptyCtorInit(ix: i32): boolean {
+  if ix < 0 || ix >= P.nodes.length { return false }
+  const n = nodeAt(ix)
+  if n is ArrayLit { return n.arrElems.length == 0 }
+  if (
+    !(n is Call)
+    || n.callArgs.length != 0
+    || n.callFn < 0
+    || callHasTyArgs(ix)
+  ) {
+    return false
+  }
+  const f = nodeAt(n.callFn)
+  return f is Ident && (f.identName == "Map" || f.identName == "Set")
+}
+
+// Notes binding `declIx`, annotated `annot` and initialized by an empty container, for
+// `redunEmptyFinish`; a walk that checks it again replaces the type.
+export function redunEmptyNote(declIx: i32, annot: i32) {
+  if !redunEmptyWanted || declExported(declIx) || !slotTyPlain(annot, []) {
+    return 0
+  }
+  let i = 0
+  while i < redunEmptyDecls.length {
+    if redunEmptyDecls[i] == declIx {
+      redunEmptyAnnots[i] = annot
+      return 0
+    }
+    i = i + 1
+  }
+  redunEmptyDecls.push(declIx)
+  redunEmptyAnnots.push(annot)
+  return 0
+}
+
+// Whether `t` is a type inference spells the same way at the same rep: no union, nullable, literal,
+// function or open part. A record is its own row whatever its fields hold.
+function slotTyPlain(t: i32, path: i32[]): boolean {
+  if t < 0 || tyPathCycles(t, path) { return false }
+  const sub = tyPathWith(t, path)
+  const n = tyAt(t)
+  return match n {
+    TyPrim => n.primName != "null" && n.primName != "void"
+    TyObj => true
+    TyArray => slotTyPlain(tyElemOf(n), sub)
+    TyMap => slotTyPlain(tyKeyOf(n), sub) && slotTyPlain(tyValOf(n), sub)
+    TyUnion | TyNullable | TyLit | TyFunc | TyVar | TyErr | TyNeg => false
+  }
+}
+
+// The redundant rows of the noted empty-container bindings: every use is a store or a read of the
+// container, the first is a store, and each stored key and value has the annotation's type on its
+// own, with nothing a destination types. Inference then gives exactly the annotation.
+export function redunEmptyFinish() {
+  const k = redunEmptyDecls.length
+  if k == 0 { return 0 }
+  const candOf: {[i32]: i32} = Map()
+  let i = 0
+  while i < k {
+    candOf[redunEmptyDecls[i]] = i
+    i = i + 1
+  }
+  const uses: i32[] = []
+  const known: i32[] = []
+  const first: i32[] = []
+  const firstTok: i32[] = []
+  const bad: boolean[] = []
+  while i > 0 {
+    uses.push(0)
+    known.push(0)
+    first.push(-1)
+    firstTok.push(-1)
+    bad.push(false)
+    i = i - 1
+  }
+  const stores: i32[] = []
+  let x = 0
+  while x < P.nodes.length {
+    const n = nodeAt(x)
+    if n is Ident {
+      const c = candOf[identDeclOf(x)] ?? -1
+      if c >= 0 {
+        uses[c] = uses[c] + 1
+        const tk = nodeStartTok(x)
+        if firstTok[c] < 0 || tk < firstTok[c] {
+          firstTok[c] = tk
+          first[c] = x
+        }
+      }
+    } else if n is Index {
+      const c = recvCand(n.idxArr, candOf)
+      if c >= 0 { known[c] = known[c] + 1 }
+    } else if n is ForIn {
+      const c = recvCand(n.fiIter, candOf)
+      if c >= 0 { known[c] = known[c] + 1 }
+    } else if n is Member {
+      const c = recvCand(n.memObj, candOf)
+      if c >= 0 && containerReadProp(n.memProp) { known[c] = known[c] + 1 }
+    } else if n is BinExpr {
+      const t = if n.binOp == "=" { nodeAt(n.binLeft) } else { n }
+      if t is Index {
+        const c = recvCand(t.idxArr, candOf)
+        if c >= 0 {
+          stores.push(t.idxArr)
+          if !storeFits(redunEmptyAnnots[c], t.idxIndex, n.binRight) {
+            bad[c] = true
+          }
+        }
+      }
+    } else if n is Call {
+      const f = if n.callFn >= 0 { nodeAt(n.callFn) } else { n }
+      if f is Member {
+        const c = recvCand(f.memObj, candOf)
+        if c >= 0 && containerStoreProp(f.memProp) {
+          known[c] = known[c] + 1
+          stores.push(f.memObj)
+          if !callStoreFits(redunEmptyAnnots[c], f.memProp, n.callArgs) {
+            bad[c] = true
+          }
+        }
+      }
+    }
+    x = x + 1
+  }
+  i = 0
+  while i < k {
+    if (
+      !bad[i]
+      && uses[i] > 0
+      && known[i] == uses[i]
+      && i32ListHas(stores, first[i])
+    ) {
+      const d = redunEmptyDecls[i]
+      const dn = nodeAt(d)
+      if dn is LetDecl { redunPushRow(dn, d, tyToStr(redunEmptyAnnots[i])) }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// The candidate binding expression `ix` names, or -1.
+function recvCand(ix: i32, candOf: {[i32]: i32}): i32 {
+  if ix < 0 || ix >= P.nodes.length || !(nodeAt(ix) is Ident) { return -1 }
+  return candOf[identDeclOf(ix)] ?? -1
+}
+
+// Whether `.prop` of a container reads it without fixing its type.
+function containerReadProp(prop: string): boolean {
+  return prop == "length"
+    || prop == "has"
+    || prop == "get"
+    || prop == "keys"
+    || prop == "values"
+    || prop == "delete"
+    || prop == "pop"
+    || prop == "includes"
+}
+
+function containerStoreProp(prop: string): boolean {
+  return prop == "set" || prop == "add" || prop == "push"
+}
+
+// Whether `m[key] = val` into annotation `annot` stores values of its key and slot types alone.
+function storeFits(annot: i32, key: i32, val: i32): boolean {
+  const a = tyAt(annot)
+  return match a {
+    TyArray => ownTyIs(val, tyElemOf(a))
+    TyMap => a.mSet == 0 && ownTyIs(key, tyKeyOf(a)) && ownTyIs(val, tyValOf(a))
+    // `redunEmptyNote` notes only a list or map annotation.
+    TyPrim | TyErr | TyObj | TyFunc | TyUnion | TyNullable | TyVar | TyLit | TyNeg => false
+  }
+}
+
+// `storeFits` for the call `.prop(args)`.
+function callStoreFits(annot: i32, prop: string, args: i32[]): boolean {
+  const a = tyAt(annot)
+  if a is TyArray {
+    if prop != "push" || args.length == 0 { return false }
+    for v in args {
+      if !ownTyIs(v, tyElemOf(a)) { return false }
+    }
+    return true
+  }
+  if !(a is TyMap) { return false }
+  if prop == "add" {
+    return a.mSet == 1 && args.length == 1 && ownTyIs(args[0], tyKeyOf(a))
+  }
+  return prop == "set"
+    && a.mSet == 0
+    && args.length == 2
+    && ownTyIs(args[0], tyKeyOf(a))
+    && ownTyIs(args[1], tyValOf(a))
+}
+
+// Whether expression `ix` has type `want` on its own, with no destination's help: a plain integer
+// literal is `i32`, a string `string`, a boolean `boolean`; any other literal, a join, a lambda or
+// a generic call takes its type from where it lands, as an expression holding a number does
+// unless `want` is `i32`, the type such a number has unannotated.
+function ownTyIs(ix: i32, want: i32): boolean {
+  if ix < 0 || ix >= P.nodes.length { return false }
+  const n = nodeAt(ix)
+  // The types an unannotated number lands at: in any other slot a number takes the slot's type.
+  const scalar = want == TY_I32 || want == TY_STR || want == TY_BOOL
+  return match n {
+    NumLit => want == TY_I32 && intLexPlain(n.numText)
+    StrLit => want == TY_STR
+    BoolLit => want == TY_BOOL
+    Paren => ownTyIs(n.parInner, want)
+    Ident | Member | Index => tySame(nodeTyIxOf(ix), want)
+    Call => scalar && callOwnTyIs(n, ix, want)
+    BinExpr | Unary => scalar && !joinTypedByWant(ix) && tySame(nodeTyIxOf(ix), want)
+    // A literal or join a destination types, a lambda, or no value.
+    CharLit |
+      NullLit |
+      OptMember |
+      ErrExpr |
+      LetDecl |
+      Param |
+      TypeRef |
+      FuncDecl |
+      IfStmt |
+      WhileStmt |
+      BreakStmt |
+      ContinueStmt |
+      RetStmt |
+      Block |
+      Program |
+      FieldDef |
+      TypeDecl |
+      FieldInit |
+      ObjLit |
+      ArrayLit |
+      UnionDecl |
+      IsExpr |
+      AsExpr |
+      ForRange |
+      ForIn |
+      MatchExpr |
+      ImportDecl |
+      Spread |
+      LoopVar => false
+  }
+}
+
+// `ownTyIs` for call `n` at `ix`: a generic call's result, or one adopted from its destination,
+// is typed there.
+function callOwnTyIs(n: Call, ix: i32, want: i32): boolean {
+  if recAdAdoptedCall(ix) || n.callFn < 0 { return false }
+  const cn = nodeAt(n.callFn)
+  if cn is Ident && fnIsGenericDecl(fnDeclIx[cn.identName] ?? -1) {
+    return false
+  }
+  return tySame(nodeTyIxOf(ix), want)
+}
+
+// Whether `t` is a decimal integer literal that unannotated is an `i32`.
+function intLexPlain(t: string): boolean {
+  if t.length == 0 || t.length > 9 { return false }
+  let i = 0
+  while i < t.length {
+    if t[i] < 48 || t[i] > 57 { return false }
+    i = i + 1
+  }
+  return true
 }

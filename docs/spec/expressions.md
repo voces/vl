@@ -595,7 +595,7 @@ print(c.r)   // prints 18
 reads a map and has type `V | null`, which is `null` when the key is absent.
 
 ```vl
-const m: {[string]: i32} = Map()
+const m = Map()      // {[string]: i32}, from the store below
 m["a"] = 1
 print(m["a"] ?? 0)   // prints 1
 print(m["b"] ?? 0)   // prints 0
