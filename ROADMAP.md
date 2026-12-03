@@ -256,6 +256,11 @@ Each consumer keeps its own list. Re-run an ask before scheduling it.
   block bodies change what inference does.
 - **H-M2, wasm-native distribution.** Retire the Rust host by emitting WASI p1, linear memory and
   GC-string copies, and run under a stock wasmtime. It is secondary to the refactor.
+- **H-N, native code.** VL compiles its own x86-64 and aarch64 machine code and the Rust host goes:
+  an ahead-of-time compiler from VL's emitted wasm subset, plus a GC, traps and a syscall layer, all
+  in VL, graded against wasmtime on the same bytes. It depends on no #11060 step. Stages N0–N8 and
+  the owner's open questions (including whether H-M2 stays on the path) are in
+  `docs/internals/native-backend-design.md`; N0 (`native/census.vl`) can start now.
 
 ### Track J — Retire Deno
 
