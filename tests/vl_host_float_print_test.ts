@@ -1,6 +1,6 @@
 // The native host's `print` of an f64 against V8's `String(v)`: the shortest round-trip, the
 // closest candidate, and on an exact tie the even digit (ECMA-262 `Number::toString`). The JS
-// and wasm hosts sink through `String(v)` (tests/support/runWasm.ts), so this is the agreement
+// hosts sink through `String(v)` (playground/src/runtime.ts), so this is the agreement
 // that keeps a `@log` line the same under either host (D16472, D1011).
 //
 // The sample: every power of two from 2^-1074 to 2^1023, where the gap below is half the gap

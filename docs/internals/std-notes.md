@@ -980,6 +980,20 @@ Each now says so, in the shape the `concat`-vs-`+` bullet uses.
   and a fill byte would be an `i32` the store truncates silently. A non-zero fill is
   `zeroBytes` plus a loop until a consumer needs more.
 
+
+### Hex (2026-12-03)
+
+* **Admitted by tree consumers** (coordinator ruling): `hex64` is hand-written in three scripts,
+  and `std:hash` digests are printed as hex everywhere. The follow-up switches them over.
+* **`encodeHex`/`decodeHex` mirror `std:base64`'s pair** in verb, receiver and error shape
+  (`HexError { at, kind, msg }`, `Base64Error`'s fields), at the coordinator's direction.
+* **`encodeHexI64` is its own name, not an `encodeHex(self: i64)` overload**: with both in
+  scope a plain call `encodeHex(b)` is refused ("a plain call does not choose between them —
+  call it as a method"), so the overload would break every non-method caller. A bit pattern
+  and a byte list are also different questions.
+* **Lowercase out, either case in**: the spelling `sha256sum` and every digest tool writes,
+  and the one a caller pasting upper-case text expects to be read.
+
 ## `std:seed`
 
 Kept only to prove the `std:` resolution plumbing end to end — both resolvers, the Rust

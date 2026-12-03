@@ -5,7 +5,7 @@
 // arrived and nothing noticed, because nothing was counting.
 //
 // So the population is DERIVED by `scripts/wasm-runner-census.vl` and this holds it to a
-// committed classification. A new file that imports `runWasm` or `casesWasmOracle`, or
+// committed classification. A new file that imports `nativeRun` or `casesWasmOracle`, or
 // instantiates wasm itself, fails here until somebody says what it grades and by which
 // compile path — which is the question the row turned out to hinge on, since two suites run
 // corpus cells through the NATIVE `vl build` while the oracle compiles in-process.
