@@ -3,6 +3,7 @@
 // or `x += e`), joined within the literal's kind; operands do not retype it, and a use of the
 // other kind converts at the use (types.md T2.5, D3246, D3343). The pass adds no checking: a
 // binding no use constrains keeps the interpreter's default reading.
+
 import type { Expr, FnDecl, Stmt, Ty } from "./syntax.ts";
 
 export type T25Resolver = {

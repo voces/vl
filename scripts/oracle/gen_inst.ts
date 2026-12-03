@@ -4,9 +4,12 @@
 // The oracle supplies every expectation, including which arm a record takes (DECISIONS.md, D17977:
 // exact fit, then the static type it was delivered at, then the first width-conforming arm).
 //
-//   deno run -A scripts/oracle/gen_inst.ts <out-dir> [--set pairwise|all] [--list]
+//   node scripts/oracle/gen_inst.ts <out-dir> [--set pairwise|all] [--list]
 
+import { mkdirSync, writeFileSync } from "node:fs";
+import process from "node:process";
 import { pairwiseBy } from "./gen_fnval.ts";
+import { fileURLToPath } from "node:url";
 
 export const AXES = {
   generic: ["gdecl", "hole", "glist", "gmk", "gfnval", "glitw", "glitneg", "gjoin", "gnarrow", "gempty", "gemptymap"],
@@ -212,8 +215,8 @@ export function allTuples(): Tuple[] {
   return (acc as Tuple[]).filter(legal);
 }
 
-if (import.meta.main) {
-  const args = Deno.args;
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
   const dir = args[0];
   const flag = (n: string, d: string) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : d; };
   const set = flag("--set", "pairwise");
@@ -222,8 +225,8 @@ if (import.meta.main) {
   if (args.includes("--list")) {
     for (const t of tuples) console.log(tupleName(t));
     console.error(`gen_inst: ${tuples.length} of ${all.length} legal tuples`);
-    Deno.exit(0);
+    process.exit(0);
   }
-  Deno.mkdirSync(dir, { recursive: true });
-  for (const t of tuples) Deno.writeTextFileSync(`${dir}/gi_${tupleName(t)}.vl`, program(t));
+  mkdirSync(dir, { recursive: true });
+  for (const t of tuples) writeFileSync(`${dir}/gi_${tupleName(t)}.vl`, program(t));
 }
