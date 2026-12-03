@@ -216,6 +216,7 @@ import {
   emitRootIx,
   fnStmts,
   fnStmtsPosOf,
+  fnValUsed,
   fnrepFaultNow,
   fnrepFaultSet,
   fnrepMintedNote,
@@ -465,6 +466,7 @@ export function irFnrepReset() {
   declinedUnit = Map()
   decFrozen = false
   decRoot = Map()
+  progFnVals = fnValUsed || fnTagTaggedSets().length > 0
   unitVarDecl = Map()
   valueDecls = Map()
   flipUnits = []
@@ -2756,10 +2758,14 @@ export function fnrepFlipOn(): boolean { return fnrepSwitchOn() }
 // The test fault in force, 0 for none.
 export function fnrepFault(): i32 { return fnrepFaultNow() }
 
+// Whether the program makes any function value, a closure or a tagged id, std included: where it
+// makes none the walk would find no creation, so no class, and is skipped (`fnrepWalkOn`).
+let progFnVals = false
+
 // Whether FNREP's walk and decision run: under the override, or for the shadow's rows. A default
 // build pays for neither (fnrep-design §4, R2a's seed debt).
 export function fnrepWalkOn(): boolean {
-  return fnrepFlipOn() || gFnrepShadow == 1
+  return progFnVals && (fnrepFlipOn() || gFnrepShadow == 1)
 }
 
 // Node `n`'s type in frame `fx` (-1 the column), as the builder reads it.
@@ -2800,6 +2806,7 @@ export let decHeldRecordRow = 0
 export let decHeldOpenRecord = 0
 export let decHeldRecordSig = 0
 export let decHeldRecordNested = 0
+export let decHeldContainer = 0
 export let decRetypedRecord = 0
 // The places an equality compares.
 let eqPlaces: i32[] = []
@@ -2845,6 +2852,7 @@ export function irFnrepRetype(): i32 {
   decHeldOpenRecord = 0
   decHeldRecordSig = 0
   decHeldRecordNested = 0
+  decHeldContainer = 0
   decRetypedRecord = 0
   const argRoots: {[i32]: boolean} = Map()
   for ap in vcArgs {
@@ -2929,6 +2937,19 @@ export function irFnrepRetype(): i32 {
   }
   const units: {[i32]: boolean} = Map()
   const callers = callersByCallee()
+  // Each re-typed class, in decision order, with what undoes it.
+  const rtRoot: i32[] = []
+  const rtPs: i32[][] = []
+  const rtNodes: i32[][] = []
+  const rtOlds: i32[][] = []
+  const rtRecN: i32[][] = []
+  const rtRecOlds: i32[][] = []
+  const rtS: i32[] = []
+  const rtLeaves: i32[][] = []
+  const rtPrior: i32[][] = []
+  const rtCalls: i32[][] = []
+  const rtArms: i32[][][] = []
+  let undone = 0
   for r, i in decRoot {
     const ps = placesOf[r] ?? []
     const kind = decKind[i]
@@ -3273,26 +3294,8 @@ export function irFnrepRetype(): i32 {
     // reads past the node's type (an elaboration's recorded type, a pin), the re-type is undone
     // and the class keeps today's storage.
     if rowless || !readersAgree(nodes, s) {
-      fnTagMarkSwap(s, leaves, prior)
-      let i3 = 0
-      while i3 < nodes.length {
-        const t0 = olds[i3 / 2]
-        if t0 >= 0 {
-          nodeTySetGrow(nodes[i3], t0)
-          if nodes[i3 + 1] >= 0 { nodeTyRecordIn(nodes[i3 + 1], nodes[i3], t0) }
-        }
-        i3 = i3 + 2
-      }
-      let r3 = 0
-      while r3 < recN.length {
-        const t0 = recOlds[r3 / 2]
-        if t0 >= 0 {
-          nodeTySetGrow(recN[r3], t0)
-          if recN[r3 + 1] >= 0 { nodeTyRecordIn(recN[r3 + 1], recN[r3], t0) }
-        }
-        retypedRecs.delete(recN[r3])
-        r3 = r3 + 2
-      }
+      undoRetype(nodes, olds, recN, recOlds, s, leaves, prior)
+      undone = undone + 1
       if rowless {
         decHeldRecordRow = decHeldRecordRow + 1
         decWhy[r] = "held-record-row"
@@ -3302,15 +3305,80 @@ export function irFnrepRetype(): i32 {
       }
       continue
     }
-    let ci2 = 0
-    while ci2 < callArms.length {
-      flipArms[flipCallKey(calls[ci2])] = callArms[ci2]
-      ci2 = ci2 + 1
-    }
     decRetyped = decRetyped + 1
     if recN.length > 0 { decRetypedRecord = decRetypedRecord + 1 }
     decWhy[r] = "retyped"
-    for q in ps {
+    rtRoot.push(r)
+    rtPs.push(ps)
+    rtNodes.push(nodes)
+    rtOlds.push(olds)
+    rtRecN.push(recN)
+    rtRecOlds.push(recOlds)
+    rtS.push(s)
+    rtLeaves.push(leaves)
+    rtPrior.push(prior)
+    rtCalls.push(calls)
+    rtArms.push(callArms)
+  }
+  // A container some of whose field classes are held keeps today's record: every class with a
+  // field in it is held too, and so, in turn, every container such a class reaches.
+  const heldBox: {[i32]: boolean} = Map()
+  for r6, _i6 in decRoot {
+    const w6 = decWhy[r6] ?? ""
+    if w6.slice(0, 5) == "held-" {
+      markBoxes(placesOf[r6] ?? [], kidHome, heldBox)
+    }
+  }
+  const undo: boolean[] = []
+  for _r in rtRoot { undo.push(false) }
+  let grew = true
+  while grew {
+    grew = false
+    let k = 0
+    while k < rtRoot.length {
+      if !undo[k] && inBox(rtPs[k], kidHome, heldBox) {
+        undo[k] = true
+        markBoxes(rtPs[k], kidHome, heldBox)
+        grew = true
+      }
+      k = k + 1
+    }
+  }
+  // Classes of one container share its record nodes, so each is undone in reverse decision order.
+  let k2 = rtRoot.length - 1
+  while k2 >= 0 {
+    if undo[k2] {
+      undoRetype(
+        rtNodes[k2],
+        rtOlds[k2],
+        rtRecN[k2],
+        rtRecOlds[k2],
+        rtS[k2],
+        rtLeaves[k2],
+        rtPrior[k2],
+      )
+      decRetyped = decRetyped - 1
+      if rtRecN[k2].length > 0 { decRetypedRecord = decRetypedRecord - 1 }
+      decHeldContainer = decHeldContainer + 1
+      decWhy[rtRoot[k2]] = "held-container"
+      undone = undone + 1
+    }
+    k2 = k2 - 1
+  }
+  let k3 = 0
+  while k3 < rtRoot.length {
+    if undo[k3] {
+      k3 = k3 + 1
+      continue
+    }
+    const calls = rtCalls[k3]
+    const arms = rtArms[k3]
+    let ci2 = 0
+    while ci2 < arms.length {
+      flipArms[flipCallKey(calls[ci2])] = arms[ci2]
+      ci2 = ci2 + 1
+    }
+    for q in rtPs[k3] {
       if placeKind[q] == "g" {
         for gu in globalReaders[q] ?? [] { units[gu] = true }
       }
@@ -3322,19 +3390,71 @@ export function irFnrepRetype(): i32 {
         for cu in callers[u] ?? [] { units[cu] = true }
       }
     }
+    k3 = k3 + 1
   }
   for u in units.keys() {
     if u >= 0 { flipUnits.push(u) }
   }
   // Every emit memo keyed on the type epoch (the classification ladder's, `letCellKind`, the read
   // reps, ...) holds an answer from the types the re-type replaced, so each is asked again.
-  if decRetyped > 0 {
+  if decRetyped > 0 || undone > 0 {
     gckDrop()
     readRepMemoAdvance()
   }
   readsByDecl = Map()
   readsWalked = Map()
   return decRetyped
+}
+
+// Restores the types a class's re-type gave its nodes `nodes` and containers `recN` (node, frame
+// pairs) from `olds`/`recOlds`, and set `s`'s tag fact over `leaves` from `prior`.
+function undoRetype(
+  nodes: i32[],
+  olds: i32[],
+  recN: i32[],
+  recOlds: i32[],
+  s: i32,
+  leaves: i32[],
+  prior: i32[],
+) {
+  fnTagMarkSwap(s, leaves, prior)
+  let i3 = 0
+  while i3 < nodes.length {
+    const t0 = olds[i3 / 2]
+    if t0 >= 0 {
+      nodeTySetGrow(nodes[i3], t0)
+      if nodes[i3 + 1] >= 0 { nodeTyRecordIn(nodes[i3 + 1], nodes[i3], t0) }
+    }
+    i3 = i3 + 2
+  }
+  let r3 = 0
+  while r3 < recN.length {
+    const t0 = recOlds[r3 / 2]
+    if t0 >= 0 {
+      nodeTySetGrow(recN[r3], t0)
+      if recN[r3 + 1] >= 0 { nodeTyRecordIn(recN[r3 + 1], recN[r3], t0) }
+    }
+    retypedRecs.delete(recN[r3])
+    r3 = r3 + 2
+  }
+}
+
+// Marks in `box` the container of each field place of `ps`.
+function markBoxes(ps: i32[], home: {[i32]: i32}, box: {[i32]: boolean}) {
+  for q in ps {
+    if placeKind[q] != "f" { continue }
+    const cr = home[q] ?? -1
+    if cr >= 0 { box[cr] = true }
+  }
+}
+
+// Whether a field place of `ps` has its container in `box`.
+function inBox(ps: i32[], home: {[i32]: i32}, box: {[i32]: boolean}): boolean {
+  for q in ps {
+    if placeKind[q] != "f" { continue }
+    if box[home[q] ?? -1] ?? false { return true }
+  }
+  return false
 }
 
 // Value call `v`'s arms through a flipped class: each creation's member and its unit at the call's

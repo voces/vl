@@ -924,7 +924,8 @@ testOpt(
 // transcript, or the host build for the engine's own verdicts); `output` is read back and
 // never keyed; `uncached` is used only on a path no cached action runs or stores (the
 // `vl test`/`vl fmt` pump, test collect/run, a write or a stdin read, which a `check` run
-// never stores, and the rep-shadow, check-stats and keep-modules paths, which are bypasses).
+// never stores, and the rep-shadow, check-stats, keep-modules and inlay-probe paths, which are
+// bypasses).
 // The census readers (`instKeys*`, `tyCensus*`) run after the module is final, only under their
 // bypass variables ($VL_INST_KEYS, $VL_TY_CENSUS), so they are not cache inputs.
 // A new export or command joins this table only by someone deciding which it is.
@@ -932,12 +933,15 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   asgNegCount: "uncached",
   checkEntryPathCommit: "input",
   checkEntryPathPush: "input",
+  checkSrcSym: "uncached",
   checkStatsAt: "uncached",
   checkStatsCount: "uncached",
   checkStatsLen: "uncached",
   cliArgCommit: "input",
   cliArgPush: "input",
   cliArgReset: "input",
+  cliBytesInLoad: "uncached",
+  cliBytesInReset: "uncached",
   cliCheckNextRoot: "input",
   cliCheckParentOf: "input",
   cliCheckPoolStage: "input",
@@ -1050,6 +1054,14 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   // `$VL_TEST_COMPILER_TRAP` is keyed like every other `VL_*` variable (`keyed_env`), and a
   // trapped compile stores nothing; the planted-trap control below pins both.
   setTestCompilerTrap: "input",
+  srcInLoad: "input",
+  srcInReset: "input",
+  srcFunctionNameOut: "uncached",
+  srcLocateOut: "uncached",
+  srcMapJsonDirs: "output",
+  srcOut: "output",
+  srcRowsLoad: "input",
+  srcRowsMove: "input",
   // Read only after the compiler trapped, when nothing is stored.
   trapSiteBuild: "uncached",
   trapSite: "uncached",
@@ -1066,6 +1078,10 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   clsCensusAt: "uncached",
   clsCensusCount: "uncached",
   clsCensusLen: "uncached",
+  inlayModuleAt: "uncached",
+  inlayScan: "uncached",
+  inlayTypeCharAt: "uncached",
+  inlayTypeLen: "uncached",
   setClsCensus: "uncached",
   touchDumpAt: "uncached",
   touchDumpBuild: "uncached",
@@ -1100,7 +1116,8 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
 // A pooled worker answers DONE, LIST_DIR (a constant 0), READ_FILE (recorded), the two
 // prints and STASH (outputs), and refuses every other code; `vl build` issues none. A
 // `vl check` action serves LIST_DIR and READ_FILE through the recorded reader, keys
-// VALIDATE on the host build, and stores no run that issued WRITE_FILE or READ_STDIN.
+// VALIDATE on the host build, and stores no run that issued WRITE_FILE, READ_STDIN,
+// READ_FILE_BYTES, REALPATH or READ_STDIN_BYTES (`vl addr2line`'s).
 const COMMANDS: Record<string, "input" | "output" | "uncached"> = {
   CMD_DONE: "output",
   CMD_LIST_DIR: "input",
@@ -1118,6 +1135,9 @@ const COMMANDS: Record<string, "input" | "output" | "uncached"> = {
   CMD_CHECK_ENQUEUE: "input",
   CMD_CHECK_POOL: "input",
   CMD_CHECK_ROOT_DONE: "output",
+  CMD_READ_FILE_BYTES: "uncached",
+  CMD_REALPATH: "uncached",
+  CMD_READ_STDIN_BYTES: "uncached",
 };
 
 Deno.test("compile cache: the seed is keyed on the bytes that compile, read once", async () => {

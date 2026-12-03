@@ -4,13 +4,12 @@
 // WHY THIS IS NOT A `tests/cases/` FIXTURE, which is the whole reason the file
 // exists. The corpus RUN tier is adjudicated two ways and NEITHER can hand a case
 // an argv:
-//   • `tests/cases_wasm_*_test.ts` drives the case under V8, where `__args_get__`
-//     returns a WasmGC array JS can neither read nor build — the harness stubs it
-//     with a throw, which is why `tests/cases/std/args-none.vl` carries `@skip`.
-//   • `tests/selfhost_native_align_test.ts` honours no `@skip` and runs the case
-//     natively, but through `vl run --batch`, which never reaches the host's
-//     `set_program_args` (several programs share one process there, so "the
-//     program's arguments" has no meaning). Its `vl check` leg passes none either.
+//   • `tests/cases_wasm_*_test.ts` runs each case's module with `vl run <module>.wasm`
+//     and passes no arguments.
+//   • `tests/selfhost_native_align_test.ts` runs the case natively through
+//     `vl run --batch`, which never reaches the host's `set_program_args` (several
+//     programs share one process there, so "the program's arguments" has no
+//     meaning). Its `vl check` leg passes none either.
 // So the corpus can only ever see the EMPTY vector, and `args-none.vl` pins
 // exactly that. Everything that depends on argv actually arriving — that index 0
 // is the first USER argument, that an empty string survives as an argument, that
