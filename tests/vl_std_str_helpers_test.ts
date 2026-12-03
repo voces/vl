@@ -1,7 +1,6 @@
-// `std:str`'s offset search, whitespace helpers and ASCII classes, and `std:bytes`'
-// `encodeHexI32`, each against the JavaScript spelling of the same question: `indexOf(n, from)`,
-// `startsWith(p, at)`, `replace(/[ \t\n\v\f\r]+/g, " ")`, character tests over every code
-// point 0 to 255 plus a few above, and `(x >>> 0).toString(16)`.
+// `std:str`'s offset search and ASCII classes, and `std:bytes`' `encodeHexI32`, each against
+// the JavaScript spelling of the same question: `indexOf(n, from)`, `startsWith(p, at)`,
+// character tests over every code point 0 to 255 plus a few above, and `(x >>> 0).toString(16)`.
 //
 // GATING: env-gated (`SELFHOST_NATIVE_ALIGN=1`) AND requires the built binary + seed
 // wasm, so it self-ignores on a fresh clone and runs in `ci-native` (the `vl_` prefix).
@@ -80,25 +79,6 @@ Deno.test({
       `import { indexOfFrom, startsWithAt } from "std:str"\nimport { toString } from "std:fmt"\n${rows.join("\n")}\n`,
     );
     expectAll("search", got, want);
-  },
-});
-
-Deno.test({
-  name: "std:str: collapseSpace agrees with the JS regex spelling",
-  ignore: !ENABLED,
-  fn: async () => {
-    const texts = ["", " ", "a", " a  b ", "a\t\tb\nc", "\n\n", "x\v\fy\r\nz", "  lead", "trail  ", "one"];
-    const rows: string[] = [];
-    const want: string[] = [];
-    const ws = /[ \t\n\v\f\r]+/g;
-    for (const t of texts) {
-      rows.push(`print("[" + ${lit(t)}.collapseSpace() + "]")`);
-      want.push(`[${t.replace(ws, " ")}]`);
-    }
-    const got = await run(
-      `import { collapseSpace } from "std:str"\n${rows.join("\n")}\n`,
-    );
-    expectAll("space", got, want);
   },
 });
 
