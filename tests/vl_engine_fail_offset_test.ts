@@ -1,12 +1,9 @@
-// The offset an engine validation message names is parsed twice: by the guest's
-// `engineFailOffset` (compiler/engine_msg.vl, for `vl check --codegen`) and by the
-// host's `engine_fail_offset` (scripts/vl-host/src/main.rs, for `vl build`/`vl run`).
-// Both are graded on one case table, tests/fixtures/engine-fail-offset.txt.
-//
-// The guest half runs here: engine_msg.vl is a leaf, so it is copied beside a
-// generated program that prints the answer for every case. The host half is the Rust
-// `engine_offset_tests` (`cargo test engine_offset`); CI does not run cargo, so this
-// file also holds that test to the same table by source.
+// The offset an engine validation message names is parsed once, by the guest's
+// `engineFailOffset` (compiler/engine_msg.vl). `vl check --codegen` calls it in the CLI
+// pump; `vl build`/`vl run` call it through the seed's `hostEngineFailOffset`
+// (compiler/host_arg.vl), so the host carries no parser of its own. It is graded on one
+// case table, tests/fixtures/engine-fail-offset.txt: engine_msg.vl is a leaf, so it is
+// copied beside a generated program that prints the answer for every case.
 //
 // @test-timing native
 
@@ -43,11 +40,13 @@ Deno.test("engine fail offset: the table is well formed and engine_msg.vl is a l
   }
 });
 
-Deno.test("engine fail offset: the host's Rust test reads the same table", () => {
+Deno.test("engine fail offset: the host asks the seed rather than parsing", () => {
   const rs = Deno.readTextFileSync(`${ROOT}/scripts/vl-host/src/main.rs`);
-  const include = `include_str!("../../../${TABLE}")`;
-  for (const want of ["mod engine_offset_tests", "fn engine_offset_table", include]) {
-    if (!rs.includes(want)) throw new Error(`main.rs: want \`${want}\``);
+  if (!rs.includes(`"hostEngineFailOffset"`)) {
+    throw new Error("main.rs: want a call of the seed's `hostEngineFailOffset`");
+  }
+  if (/fn engine_fail_offset\b/.test(rs)) {
+    throw new Error("main.rs: want no Rust `engine_fail_offset`; the seed's parser is the one");
   }
 });
 
