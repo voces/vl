@@ -179,13 +179,9 @@ vl_diag_span_test.ts 0.1
 vl_literal_byte_write_test.ts 0.1
 vl_std_comment_audience_test.ts 0.1
 vl_emit_diag_position_test.ts 0.1
-vl_immutable_const_global_test.ts 0.1
 vl_live_sites_test.ts 0.1
-vl_literal_note_scope_test.ts 0.1
-vl_seed_abi_test.ts 0.1
 vl_engine_fail_offset_test.ts 0.1
 vl_mono_arena_tick_test.ts 0.1
-vl_check_module_diag_test.ts 0.1
 vl_errno_agreement_test.ts 0.1
 vl_scan_passes_test.ts 0.1
 vl_host_floor_test.ts 0.1

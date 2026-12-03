@@ -2,7 +2,7 @@
 // graph that position's file must be the DEFINING module's (D1519, reported by the glean
 // session as VL-024 / VL-026).
 //
-// The check path already had both properties (tests/vl_check_module_diag_test.ts is its
+// The check path already had both properties (tests/vl/check_module_diag.test.vl is its
 // guard); the emit path had neither in two places. A refusal raised by a program-wide COLLECT
 // pass printed `at <file>` with no line at all, because `emitFail` anchors at
 // `emitCurStmtIx`/`emitCurFnIx` and neither is armed before the first body is lowered. And
