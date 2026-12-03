@@ -1,3 +1,4 @@
+import { i32ToStr as i32ToStrDbg } from "./ast"
 // `inst_ty.vl` — one reader of a node's type at an elaboration instance (INST I1): `tyAt`, and under
 // a mono frame `tyAtIn`, which every frame read goes through. Each answers today's producer;
 // `tyAtIsWould` is the `is` order INST B0's shadow build reads (`instShadowReaders`).
@@ -40,6 +41,8 @@ import {
   sidLookup,
 } from "./symbols"
 import { optCallRetAtKey } from "./check_call_resolve"
+import { substTyDeep } from "./check_relate_core"
+import { i32ListHas, strListHas } from "./listutil"
 import { canonReadOn, canonReadReset } from "./check_canon_raw"
 import { fnIndexBySid, fnParent, fnStmts, fnStmtsPosOf } from "./emit_state"
 import {
@@ -56,11 +59,19 @@ import { luAlikeMemberTyOf, optGuardCall, optGuardTest } from "./emit_base"
 import { isVarTyIxOf, luIsTyOf } from "./check_list_union"
 import {
   ArrayLit,
+  BinExpr,
+  Call,
+  FieldInit,
   FuncDecl,
   Ident,
+  Index,
   LetDecl,
+  Member,
+  ObjLit,
   P,
   Param,
+  Paren,
+  Spread,
   TypeRef,
   fnRequiredArity,
   nodeAt,
@@ -322,6 +333,9 @@ function instParamBundleTy(ix: i32, inst: i32, d: FuncDecl): i32 {
 // the derivation `elabNodeTy` answers today.
 export function instTyElabIn(ix: i32, inst: i32): i32 {
   if !tyAtDeclaredInst(inst) { return elabNodeTy(ix, inst) }
+  // A holder or a read the header's pins flow into is read at the pin, as `instTyIn` reads it.
+  const own = if instParamPin.length > 0 && !(nodeAt(ix) is Ident) { instParamPin.get(ix) ?? -1 } else { -1 }
+  if own >= 0 { return own }
   const held = instTyRetypedOpen(ix, inst)
   if held >= 0 { return held }
   const e = tyAtElab(ix, inst)
@@ -480,7 +494,199 @@ export function instParamPinsNote(t: FuncDecl, c: FuncDecl, key: i32) {
     }
     i = i + 1
   }
+  if t.fnTyParams.length > 0 && pins.length > 0 { instPinFlowNote(t, pins) }
   return instParamPinSet(pins)
+}
+
+// Pins each node of declared template `t`'s body whose only source of a pinned parameter's type
+// parameter is that parameter (D4054): a fresh list or record of it, a read out of one, and a binding
+// nothing writes or hands on, each at its template type with the pins substituted.
+function instPinFlowNote(t: FuncDecl, pins: {[i32]: i32}) {
+  const names: string[] = []
+  const tys: i32[] = []
+  const srcs: i32[] = []
+  const clash: string[] = []
+  for px in t.fnParams {
+    const p = nodeAt(px)
+    const pin = pins.get(px) ?? -1
+    const a = if p is Param && p.parType >= 0 { nodeAt(p.parType) } else { null }
+    const ot = nodeTyFrameRead(px, -1)
+    const ov = if ot >= 0 && ot < T.tys.length { tyArenaAt(ot) } else { null }
+    if pin >= 0 && a is TypeRef && strListHas(t.fnTyParams, a.tyName) && ov is TyVar {
+      let at = -1
+      let k = 0
+      while k < names.length {
+        if names[k] == ov.tvName { at = k }
+        k = k + 1
+      }
+      if at < 0 {
+        names.push(ov.tvName)
+        tys.push(pin)
+      } else if !tySame(tys[at], pin) {
+        clash.push(ov.tvName)
+      }
+      srcs.push(px)
+    }
+  }
+  instPinDbg = "names=" + i32ToStrDbg(names.length) + " clash=" + i32ToStrDbg(clash.length)
+  if names.length == 0 || clash.length > 0 { return 0 }
+  const par: {[i32]: i32} = Map()
+  const order: i32[] = []
+  instPinParents(t.fnBody, par, order)
+  const locals: i32[] = []
+  for x in order {
+    const n = nodeAt(x)
+    if (
+      n is LetDecl
+      && n.letInit >= 0
+      && instPinSrc(n.letInit, srcs, locals)
+      && instPinHeld(x, par, order, srcs, locals)
+    ) {
+      locals.push(x)
+    }
+  }
+  for x in order {
+    const n = nodeAt(x)
+    const held = n is ArrayLit
+      || n is ObjLit
+      || n is Index
+      || n is Member
+      || n is Paren
+    if held && !instPinWritten(x, par) && instPinSrc(x, srcs, locals) {
+      instPinSet(pins, x, names, tys)
+    }
+  }
+  for d in locals {
+    instPinSet(pins, d, names, tys)
+    const ln = nodeAt(d)
+    if ln is LetDecl && ln.letType >= 0 {
+      instPinSet(pins, ln.letType, names, tys)
+    }
+  }
+  return 0
+}
+
+// Pins node `x` at its template type with `names` bound to `tys`, where that closes it.
+export let instPinDbg = ""
+function instPinSet(pins: {[i32]: i32}, x: i32, names: string[], tys: i32[]) {
+  const open = nodeTyFrameRead(x, -1)
+  instPinDbg = instPinDbg + " set" + i32ToStrDbg(x) + ":" + (if open >= 0 { tyToStr(open) } else { "-" }) + " names0=" + (if names.length > 0 { names[0] } else { "-" })
+  if open < 0 || !tyHasTyVar(open) { return 0 }
+  const s = substTyDeep(open, names, tys)
+  if s >= 0 && !tyHasTyVar(s) { pins.set(x, s) }
+  return 0
+}
+
+// Each node under `ix`'s parent in `par`, and the nodes in pre-order in `order`.
+function instPinParents(ix: i32, par: {[i32]: i32}, order: i32[]) {
+  const todo: i32[] = [ix]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < P.nodes.length {
+      order.push(x)
+      const kids = nodeChildren(x)
+      let k = kids.length - 1
+      while k >= 0 {
+        if kids[k] >= 0 {
+          par.set(kids[k], x)
+          todo.push(kids[k])
+        }
+        k = k - 1
+      }
+    }
+  }
+  return 0
+}
+
+// Whether node `x` is written: the target of an assignment.
+function instPinWritten(x: i32, par: {[i32]: i32}): boolean {
+  const p = par.get(x) ?? -1
+  const pn = if p >= 0 { nodeAt(p) } else { null }
+  return pn is BinExpr && pn.binOp == "=" && pn.binLeft == x
+}
+
+// Whether node `x`'s value comes only from the parameters `srcs` or the bindings `locals` they fill.
+function instPinSrc(x: i32, srcs: i32[], locals: i32[]): boolean {
+  if x < 0 || x >= P.nodes.length { return false }
+  const n = nodeAt(x)
+  if n is Paren { return instPinSrc(n.parInner, srcs, locals) }
+  if n is Ident {
+    const d = identDeclOf(x)
+    return i32ListHas(srcs, d) || i32ListHas(locals, d)
+  }
+  if n is ArrayLit {
+    if n.arrElems.length == 0 { return false }
+    for e in n.arrElems {
+      if nodeAt(e) is Spread || !instPinSrc(e, srcs, locals) { return false }
+    }
+    return true
+  }
+  if n is ObjLit {
+    let any = false
+    for f in n.objFields {
+      const fi = nodeAt(f)
+      if !(fi is FieldInit) { return false }
+      const ft = nodeTyFrameRead(fi.fiValue, -1)
+      if ft >= 0 && tyHasTyVar(ft) {
+        if !instPinSrc(fi.fiValue, srcs, locals) { return false }
+        any = true
+      }
+    }
+    return any
+  }
+  if n is Index { return instPinSrc(n.idxArr, srcs, locals) }
+  if n is Member { return instPinSrc(n.memObj, srcs, locals) }
+  // Any other kind keeps the narrow type: a call, an operator or a join may bring another layout.
+  return false
+}
+
+// Whether binding `d` is only read: each use indexes it, reads a field of it, or fills a binding
+// that is itself only read. A write, a call, a return or any other hand-on keeps the narrow type.
+function instPinHeld(
+  d: i32,
+  par: {[i32]: i32},
+  order: i32[],
+  srcs: i32[],
+  locals: i32[],
+): boolean {
+  for x in order {
+    const n = nodeAt(x)
+    if (
+      n is Ident
+      && identDeclOf(x) == d
+      && !instPinReadUse(x, par, order, srcs, locals)
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+// Whether the use of a binding at `x` only reads it (`instPinHeld`).
+function instPinReadUse(
+  x: i32,
+  par: {[i32]: i32},
+  order: i32[],
+  srcs: i32[],
+  locals: i32[],
+): boolean {
+  const p = par.get(x) ?? -1
+  if p < 0 { return false }
+  const pn = nodeAt(p)
+  const pp = par.get(p) ?? -1
+  const ppn = if pp >= 0 { nodeAt(pp) } else { null }
+  if pn is Index { return pn.idxArr == x && !instPinWritten(p, par) }
+  if pn is Member {
+    const callee = ppn is Call && ppn.callFn == p
+    return pn.memObj == x && !callee && !instPinWritten(p, par)
+  }
+  if pn is LetDecl {
+    return pn.letInit == x
+      && pn.letKw == "const"
+      && instPinHeld(p, par, order, srcs, locals)
+  }
+  // Any other use hands the binding on: an assignment, a call, a return or a capture's write.
+  return false
 }
 
 // The pin a hole parameter `ix`, or an unnarrowed read of one in frame `fx`, reads at under the
