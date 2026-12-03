@@ -5,9 +5,11 @@
 #
 # Each test file reads `$VL_BIN` (the binary, for the files that spawn it), `$VL_COMPILER_WASM`
 # (the same seed, so a spawned `vl` grades the compiler under test), `$VL_TEST_TMP` (a
-# scratch directory this script deletes) and `$VL_BINARYEN` (binaryen's tools: the native
-# release when set, else node_modules/.bin). The exit code is `vl test`'s, except that an empty
-# walk, a missing summary line or zero passing tests is a failure here (D18367).
+# scratch directory this script deletes) and `$VL_BINARYEN` (binaryen's tools: the caller's,
+# else the native release `scripts/fetch-binaryen.sh` pins, else npm's node-run copy in
+# node_modules/.bin, which writes the same bytes at several times the CPU). The exit code is
+# `vl test`'s, except that an empty walk, a missing summary line or zero passing tests is a
+# failure here (D18367).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 VL="${1:-scripts/vl-host/target/release/vl}"
@@ -24,7 +26,11 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/vl-test.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 LOG="$TMP/report.txt"
 
-BINARYEN="${VL_BINARYEN:-$PWD/node_modules/.bin}"
+BINARYEN="${VL_BINARYEN:-}"
+if [ -z "$BINARYEN" ] && ! BINARYEN=$(bash scripts/fetch-binaryen.sh); then
+  echo "vl-test.sh: no native binaryen; the tests use npm's (slower)" >&2
+  BINARYEN="$PWD/node_modules/.bin"
+fi
 VL_BIN="$(realpath "$VL")" VL_COMPILER_WASM="$(realpath "$SEED")" VL_TEST_TMP="$TMP/scratch" \
   VL_BINARYEN="$BINARYEN" VL_STD="$PWD/std" NO_COLOR=1 RUST_BACKTRACE=0 \
   bash -c 'mkdir -p "$VL_TEST_TMP" && exec "$VL_BIN" test "$0" --compiler "$VL_COMPILER_WASM"' "$ROOT" \
