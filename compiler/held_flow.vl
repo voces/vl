@@ -7,6 +7,7 @@ import {
   BinExpr,
   Call,
   FieldInit,
+  FuncDecl,
   Ident,
   Index,
   LetDecl,
@@ -20,7 +21,8 @@ import {
 } from "./ast"
 import { identDeclOf } from "./symbols"
 import { nodeTyFrameRead } from "./check_node_tys"
-import { parenPeelIx } from "./check_places"
+import { unwrapParen } from "./emit_base"
+import { recFnValueLeaves } from "./check_type_shape"
 import { tyHasTyVar } from "./tyquery"
 import { i32ListHas } from "./listutil"
 
@@ -52,6 +54,29 @@ export function heldFlowNodes(body: i32, srcs: i32[]): i32[] {
   return out
 }
 
+// The index of the parameter of function `decl` every value its body returns is, read directly or
+// out of a holder only that parameter fills (`heldFlowNodes`): `[a][0]`, `{ f: a }.f`, either
+// through a binding; -1 where they read none, or two.
+export function heldRetParamOf(decl: i32): i32 {
+  const fn = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
+  if !(fn is FuncDecl) { return -1 }
+  let p = -1
+  for lf in recFnValueLeaves(decl) {
+    const u = unwrapParen(lf)
+    if u < 0 || u >= P.nodes.length { return -1 }
+    const d = heldReadDecl(u)
+    let i = 0
+    while i < fn.fnParams.length && fn.fnParams[i] != d { i = i + 1 }
+    const direct = nodeAt(u) is Ident && identDeclOf(u) == d
+    const held = !direct && i32ListHas(heldFlowNodes(fn.fnBody, [d]), u)
+    if i >= fn.fnParams.length || !direct && !held || p >= 0 && i != p {
+      return -1
+    }
+    p = i
+  }
+  return p
+}
+
 // The parameter declaration read `x` reads whole out of a holder of it (`[a][0]`, `{ f: a }.f`,
 // either through a binding), else -1. Whether the holder is single-source is `heldFlowNodes`'s.
 export function heldReadDecl(x: i32): i32 { return hfLeafDecl(x, []) }
@@ -59,7 +84,7 @@ export function heldReadDecl(x: i32): i32 { return hfLeafDecl(x, []) }
 // The declaration value `x0` reads whole, through bindings and holders; `seen` holds the bindings
 // followed, so a revisit ends the walk.
 function hfLeafDecl(x0: i32, seen: i32[]): i32 {
-  const x = parenPeelIx(x0)
+  const x = unwrapParen(x0)
   if x < 0 || x >= P.nodes.length { return -1 }
   const h = hfReadHolder(x)
   if h >= 0 { return hfElemDecl(h, hfReadProp(x), seen) }
@@ -73,7 +98,7 @@ function hfLeafDecl(x0: i32, seen: i32[]): i32 {
 
 // The declaration every element (`prop` "") or field `prop` of holder `h0` reads whole, else -1.
 function hfElemDecl(h0: i32, prop: string, seen: i32[]): i32 {
-  const h = parenPeelIx(h0)
+  const h = unwrapParen(h0)
   if h < 0 || h >= P.nodes.length { return -1 }
   const n = nodeAt(h)
   if n is ArrayLit && prop == "" {
@@ -158,7 +183,7 @@ function hfReadOnly(x: i32, par: {[i32]: i32}): boolean {
 
 // Whether `x0`'s value comes only from the parameters `srcs` or the bindings `locals` they fill.
 function hfSrc(x0: i32, srcs: i32[], locals: i32[]): boolean {
-  const x = parenPeelIx(x0)
+  const x = unwrapParen(x0)
   if x < 0 || x >= P.nodes.length { return false }
   const h = hfReadHolder(x)
   if h >= 0 { return hfSrc(h, srcs, locals) }
