@@ -10,7 +10,7 @@
 // Run with:  deno test -A --no-check tests/vl_codegen_check_agreement_test.ts
 
 import { filePath } from "./support/filePath.ts";
-import { runWasm } from "./support/runWasm.ts";
+import { nativeRun } from "./support/nativeRun.ts";
 import { loadWasmChecker } from "../lsp/src/wasmCheckerNode.ts";
 
 const SEED = filePath(new URL("../build/vl-compiler.wasm", import.meta.url));
@@ -150,7 +150,11 @@ Deno.test({
             }"`,
         );
       }
-      const logs = (await runWasm(r.bytes)).logs;
+      const ran = await nativeRun(r.bytes);
+      if (ran.kind !== "ran") {
+        throw new Error(`${row}: want the module to run, it ${ran.kind}: ${ran.message}`);
+      }
+      const logs = ran.logs;
       if (JSON.stringify(logs) !== JSON.stringify(want)) {
         throw new Error(
           `${row}: want output ${JSON.stringify(want)}, got ${

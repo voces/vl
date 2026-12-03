@@ -97,6 +97,35 @@ const CASES: [string, string][] = [
     `const c: Box<Box<i32>>= { v: b }\nlet unusedOne = 2\n` +
     `print(c.v.v + 1)\nprint(c is Box<Box<i32>>== true)\n`,
   ],
+  // D18337: the checker's rewrites a replay must not lint. Each is a false finding on a bank
+  // that survives them.
+  [
+    "ambient-name rename (a declaration renamed in place)",
+    `type Foo = { v: i32 }\nfunction fromCodePoints(self: Foo) { return self.v + 100 }\n` +
+    `const f: Foo = { v: 10 }\nprint(f.fromCodePoints())\n`,
+  ],
+  [
+    "receiver-overload set (a callee renamed in place)",
+    `type A = { x: i32 }\ntype B = { s: string }\n` +
+    `function describe(self: A): string { return "A" }\n` +
+    `function describe(self: B): string { return "B" }\n` +
+    `const a: A = { x: 1 }\nprint(describe(a))\n`,
+  ],
+  [
+    "record `is` content check (a child pointed at an appended row)",
+    `type R = { v: string | null }\ntype Q = { v: "a" | "b" }\n` +
+    `function onR(r: R): boolean { return r is Q }\nprint(onR({ v: "a" }))\n`,
+  ],
+  [
+    "inline literal union (a declaration pushed onto the program)",
+    `function at(n: i32): "a" | "b" { if n > 0 { return "a" } else { return "b" } }\n` +
+    `const s = at(1)\nprint(s)\ns\n`,
+  ],
+  [
+    "a generic instantiated at never (the checker's never-call marks)",
+    `function fail(): never { __trap__("boom") }\n` +
+    `function call<T>(f: () => T) {\n  f()\n  print("returned")\n}\ncall(fail)\n`,
+  ],
   [
     "unused everything (a finding-heavy program)",
     `import { fmtI32 } from "std:fmt"\nfunction dead(a: i32): i32 { return a }\n` +

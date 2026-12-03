@@ -92,3 +92,11 @@ export const checkBatch = async (
   }
   return recs;
 };
+
+/** A diagnostic's start in the LSP's convention, 0-based line and column, which the editor and
+ * the corpus's `@error-at` directives use. `vl check --json` prints both 1-based; this is the one
+ * place that converts. A positionless diagnostic (line 0) comes back at line -1. */
+export const lspStart = (d: Diag): { line: number; col: number } => ({
+  line: d.line - 1,
+  col: d.col - 1,
+});
