@@ -6,12 +6,18 @@
 // hand-written: the `struct.new` control is inlined and the `global.get` one stays refused,
 // and both print the same values after `-O3`.
 //
-// GATING: `SELFHOST_NATIVE_ALIGN=1` + the seed + binaryen.js (`npm ci`).
+// The step runs through `compiler/optHost.ts`, the JS embedder's `-O` chain (the seed and
+// binaryen.js on one engine), so this runs under `node --test`. The optimized module prints
+// through the VL host ABI and runs on the native `vl run`. Needs binaryen.js (`npm ci`) and
+// skips without it.
 //
-// @test-timing opt
-
-import { COMPILER, exists } from "./support/tree.ts";
-import { optimizeModule, type Binaryen } from "../compiler/optHost.ts";
+// Run: node --test tests/node/
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { type Binaryen, optimizeModule } from "../../compiler/optHost.ts";
+import { assertEq, COMPILER, exec, SKIP as NO_VL, VL } from "./support/vl.ts";
 
 const loadBinaryen = async (): Promise<Binaryen | undefined> => {
   try {
@@ -24,10 +30,8 @@ const loadBinaryen = async (): Promise<Binaryen | undefined> => {
   }
 };
 
-const GATED = Deno.env.get("SELFHOST_NATIVE_ALIGN") === "1";
-const B = GATED ? await loadBinaryen() : undefined;
-const ENABLED = GATED && exists(COMPILER) && B !== undefined;
-if (GATED && !ENABLED) console.warn("[opt-inline-const] skipped — missing the seed or binaryen.js");
+const B = NO_VL ? undefined : await loadBinaryen();
+const SKIP = NO_VL || (B ? false : "no binaryen.js: run `npm ci`");
 
 // `$p` is built by its initializer from `OPERAND`, then its record field is replaced and read.
 const module = (operand: string) => `
@@ -35,7 +39,7 @@ const module = (operand: string) => `
   (rec
     (type $v (struct (field f64) (field f64)))
     (type $p (struct (field (mut (ref $v))) (field f64))))
-  (import "env" "print" (func $print (param f64)))
+  (import "imports" "__print_f64__" (func $print (param f64)))
   (global $g (ref $v) (struct.new $v (f64.const 1) (f64.const 2)))
   (global $p (ref $p) (struct.new $p ${operand} (f64.const 3)))
   (func $main
@@ -49,26 +53,38 @@ const module = (operand: string) => `
 
 const O_INLINE_EXPLAIN = 2;
 
-const optimized = (wat: string): { explain: string; printed: number[] } => {
-  const parsed = B.parseText(wat);
-  parsed.setFeatures(B.Features.All);
+/** Optimize `wat` at `-O3` with the inline step explaining itself; its explanation and output. */
+const optimized = (wat: string): { explain: string; out: Uint8Array } => {
+  const b = B!;
+  const parsed = b.parseText(wat);
+  parsed.setFeatures(b.Features.All);
   const bytes = parsed.emitBinary() as Uint8Array;
   parsed.dispose();
   const seed = new WebAssembly.Instance(
-    new WebAssembly.Module(Deno.readFileSync(COMPILER) as BufferSource),
+    new WebAssembly.Module(new Uint8Array(readFileSync(COMPILER))),
     {},
   );
   let explain = "";
-  const out = optimizeModule(seed.exports, B, bytes, {
+  const out = optimizeModule(seed.exports, b, bytes, {
     release: true,
     bits: O_INLINE_EXPLAIN,
     print: (t) => explain += t,
   });
-  const printed: number[] = [];
-  new WebAssembly.Instance(new WebAssembly.Module(out as BufferSource), {
-    env: { print: (x: number) => printed.push(x) },
-  });
-  return { explain, printed };
+  return { explain, out };
+};
+
+/** Run `wasm` on the native host; its printed lines. */
+const runNative = (wasm: Uint8Array): string[] => {
+  const dir = mkdtempSync(join(tmpdir(), "vl-node-opt-inline-"));
+  try {
+    const f = join(dir, "m.wasm");
+    writeFileSync(f, wasm);
+    const r = exec(VL, ["run", f]);
+    if (r.code !== 0) throw new Error(`vl run: exit ${r.code}\n${r.err}`);
+    return r.out.trim().split("\n");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 };
 
 const CASES: [string, string, RegExp][] = [
@@ -85,19 +101,12 @@ const CASES: [string, string, RegExp][] = [
 ];
 
 for (const [name, operand, want] of CASES) {
-  Deno.test({
-    name: `opt inline const: ${name}`,
-    ignore: !ENABLED,
-    fn: () => {
-      const { explain, printed } = optimized(module(operand));
-      if (!want.test(explain)) {
-        throw new Error(`explain\n  want: ${want}\n  got:  ${explain.trim()}`);
-      }
-      const first = operand.startsWith("(global.get") ? 2 : 8;
-      const wantPrinted = [first, 5, 4, 2];
-      if (JSON.stringify(printed) !== JSON.stringify(wantPrinted)) {
-        throw new Error(`printed\n  want: ${wantPrinted}\n  got:  ${printed}`);
-      }
-    },
+  test(`opt inline const: ${name}`, { skip: SKIP }, () => {
+    const { explain, out } = optimized(module(operand));
+    if (!want.test(explain)) {
+      throw new Error(`explain\n  want: ${want}\n  got:  ${explain.trim()}`);
+    }
+    const first = operand.startsWith("(global.get") ? 2 : 8;
+    assertEq(runNative(out), [first, 5, 4, 2].map(String), "printed");
   });
 }

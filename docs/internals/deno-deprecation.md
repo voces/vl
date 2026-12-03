@@ -148,12 +148,24 @@ already removes it; spend effort only on the genuinely Deno-specific residue (J1
   `importEntries`/`exportEntries` and `memoryLimits`), the flags' refusals and warnings, and
   `vl run`; the redundant `WebAssembly.validate` is gone. 40 tests became 42 (24 Deno, 18 Node):
   two shape-and-instance tests split.
-- **Open, the rest of J1:** sites whose claim is a JS embedder's, for `node --test`: V8's trap
-  offsets in `vl_addr2line`; the playground runtime in `playground_lsp_wasm` and
-  `playground_trap_frames`. Smaller: `vl_opt_inline_const` (a hand-written module importing
-  `env.print`), and the export reads in `vl_addr2line`.
-  `scripts/wasm-runner-census.vl` matches only `WebAssembly.instantiate` and misses
-  `new WebAssembly.Instance` and the playground's `runProgram`, so it lists only part of this.
+- **PR 8, trap offsets, the playground and the optimizer host (2026-12-03).**
+  - `vl_addr2line`'s cases that trap a module on V8 and map the printed offset moved to
+    `tests/node/addr2line.ts`. The two that need no trap stay on Deno.
+  - `playground_lsp_wasm` and `playground_trap_frames` moved whole to
+    `tests/node/playground_lsp_wasm.ts` and `tests/node/playground_trap_frames.ts`, and left
+    ci.yml's editor list. They test browser code on the seed, and `playground_trap_frames` grades
+    `runProgram`'s compile and diagnostic, which `jsHostTrapFrames` does not, so it was kept
+    rather than deleted.
+  - `vl_opt_inline_const` became `tests/node/opt_inline_const.ts`. Its optimizer is
+    `compiler/optHost.ts` (the seed and binaryen.js on one engine), a JS embedder's `-O` chain.
+    Its hand-written module now prints through `imports.__print_f64__`, so the optimized output
+    runs on native `vl run`.
+  - Counts: 47 tests, 47 after (2 Deno, 45 Node). A mutated expectation fails in each moved
+    file.
+- **J1 is closed for the sites listed above:** no `tests/*_test.ts` instantiates emitted wasm
+  on Deno through `WebAssembly.instantiate`. `scripts/wasm-runner-census.vl` still reads only
+  that spelling and the runner imports; widening it (`new WebAssembly.Instance`,
+  `WebAssembly.Module`/`validate`, the playground's `runProgram`) is the next step.
 - **The 13 V8-only `@skip` cases run (2026-12-03).** The fs/args floor cases carried `@skip`
   because V8 could not build a WasmGC value; the oracle runs modules natively now, so all 13 are
   graded. `intrinsics/fs-roundtrip.vl` and `std/fs-write.vl` gained the `@hint` each was never

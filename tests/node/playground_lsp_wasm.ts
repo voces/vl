@@ -6,13 +6,18 @@
 // browser's fetch) and exercising each seed-backed feature. They load the real
 // seed (`build/vl-compiler.wasm`) — absent (fresh clone, no `refresh-compiler.sh`
 // yet) they self-ignore, the same convention as the other wasm suites.
-
-import { filePath } from "./support/filePath.ts";
-import { createWasmChecker, type Exports, type WasmChecker } from "../lsp/src/wasmChecker.ts";
-import * as lsp from "../playground/src/lspAdapter.ts";
-import { runProgram } from "../playground/src/playground.ts";
-import { vlHostImports } from "../compiler/vlHostImports.ts";
-import { seedPresent } from "./support/tree.ts";
+//
+// It runs under `node --test` (the runner for JS-side tests, deno-deprecation.md J2): the
+// playground is browser code, and Node's V8 is the JS engine the project keeps.
+//
+// Run: node --test tests/node/
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { createWasmChecker, type Exports, type WasmChecker } from "../../lsp/src/wasmChecker.ts";
+import * as lsp from "../../playground/src/lspAdapter.ts";
+import { runProgram } from "../../playground/src/playground.ts";
+import { vlHostImports } from "../../compiler/vlHostImports.ts";
+import { COMPILER, SKIP } from "./support/vl.ts";
 
 const assertEquals = <T>(actual: T, expected: T, msg?: string): void => {
   const a = JSON.stringify(actual);
@@ -20,18 +25,13 @@ const assertEquals = <T>(actual: T, expected: T, msg?: string): void => {
   if (a !== e) throw new Error(`${msg ? msg + ": " : ""}expected ${e}, got ${a}`);
 };
 
-const SEED = filePath(new URL("../build/vl-compiler.wasm", import.meta.url));
-const seedExists = seedPresent(SEED);
-const ignore = !seedExists;
 
 // One compiled Module for the file, a FRESH Instance per call below. Compiling is
 // the expensive half and a `WebAssembly.Module` is immutable, so every helper still
 // hands out its own store — which is what makes the tests independent.
-const module = seedExists
-  ? new WebAssembly.Module(Deno.readFileSync(SEED) as BufferSource)
-  : undefined;
+const module = SKIP ? undefined : new WebAssembly.Module(new Uint8Array(readFileSync(COMPILER)));
 const seedInstance = (): WebAssembly.Instance => {
-  if (!module) throw new Error(`no seed at ${SEED}`);
+  if (!module) throw new Error(`no seed at ${COMPILER}`);
   return new WebAssembly.Instance(module, {});
 };
 
@@ -52,7 +52,7 @@ const seedChecker = (): WasmChecker => {
 
 const noSiblings = () => undefined;
 
-Deno.test({ name: "playground-run: compile emits wasm bytes for a clean program", ignore }, async () => {
+test("playground-run: compile emits wasm bytes for a clean program", { skip: SKIP }, async () => {
   const { bytes, diagnostics } = await seedChecker().compile("print(1 + 2)\n", "main.vl", noSiblings);
   if (diagnostics.length !== 0) {
     throw new Error(`expected no diagnostics, got: ${diagnostics.map((d) => d.message).join("; ")}`);
@@ -62,13 +62,13 @@ Deno.test({ name: "playground-run: compile emits wasm bytes for a clean program"
   assertEquals([...bytes.slice(0, 4)], [0x00, 0x61, 0x73, 0x6d], "wasm magic");
 });
 
-Deno.test({ name: "playground-run: compile yields no bytes + a diagnostic on a type error", ignore }, async () => {
+test("playground-run: compile yields no bytes + a diagnostic on a type error", { skip: SKIP }, async () => {
   const { bytes, diagnostics } = await seedChecker().compile('const x: i32 = "no"\n', "main.vl", noSiblings);
   if (bytes !== undefined) throw new Error("expected no bytes for a type error");
   if (diagnostics.length === 0) throw new Error("expected a diagnostic");
 });
 
-Deno.test({ name: "playground-run: an EMIT-stage failure yields a POSITIONED error diagnostic", ignore }, async () => {
+test("playground-run: an EMIT-stage failure yields a POSITIONED error diagnostic", { skip: SKIP }, async () => {
   // The squiggle pass (`check`) runs parse+type only; an emit-stage failure
   // surfaces solely under codegen (`compile`). Before the span fix it was
   // positionless (line 0), so the playground counted "1 error" yet the
@@ -106,7 +106,7 @@ Deno.test({ name: "playground-run: an EMIT-stage failure yields a POSITIONED err
   }
 });
 
-Deno.test({ name: "playground-run: runProgram compiles + runs + captures print output", ignore }, async () => {
+test("playground-run: runProgram compiles + runs + captures print output", { skip: SKIP }, async () => {
   const result = await runProgram("print(42)\nlet s = 0\nwhile s < 10 { s = s + 1 }\nprint(s)\n", seedChecker());
   if (result.diagnostics.some((d) => d.severity === "error")) {
     throw new Error(`unexpected errors: ${JSON.stringify(result.diagnostics)}`);
@@ -117,7 +117,7 @@ Deno.test({ name: "playground-run: runProgram compiles + runs + captures print o
 
 // ---- the host tree-shakes the print sinks to what a module declares (veldt #4) ----
 
-Deno.test("host-imports: `declared` selects the print sinks the module actually imports", () => {
+test("host-imports: `declared` selects the print sinks the module actually imports", () => {
   // No declared imports → an EMPTY sink object; the zero-glue host for a
   // print-free program.
   assertEquals(Object.keys(vlHostImports([], []).imports).length, 0, "empty selects nothing");
@@ -127,11 +127,11 @@ Deno.test("host-imports: `declared` selects the print sinks the module actually 
     ["__print_i32__"],
     "one selected",
   );
-  // Omitted → all seven (the backward-compatible default the Deno test host uses).
+  // Omitted → all seven (the backward-compatible default a test host uses).
   assertEquals(Object.keys(vlHostImports([]).imports).length, 7, "default is all seven");
 });
 
-Deno.test({ name: "host-imports: a print-free program declares no sinks and still runs", ignore }, async () => {
+test("host-imports: a print-free program declares no sinks and still runs", { skip: SKIP }, async () => {
   const checker = seedChecker();
   // A print-free program imports NOTHING under the `imports` namespace — measured
   // 2026-09-08: `const x = 1` declares [], `print(1)` declares 4 of the 7 sinks.
@@ -152,7 +152,7 @@ Deno.test({ name: "host-imports: a print-free program declares no sinks and stil
   assertEquals(result.logs, [], "no output from a print-free program");
 });
 
-Deno.test({ name: "playground-lsp: cross-file hover resolves imported names + dependent locals", ignore }, async () => {
+test("playground-lsp: cross-file hover resolves imported names + dependent locals", { skip: SKIP }, async () => {
   // The regression: a single-file LSP can't see `./mathx`, so `add`/`square`
   // (imported) come back untyped and `r` (whose type depends on them) collapses —
   // only `print` (a static builtin) worked. With the project files wired as the
@@ -178,7 +178,7 @@ Deno.test({ name: "playground-lsp: cross-file hover resolves imported names + de
   }
 });
 
-Deno.test({ name: "playground-lsp: go-to-definition jumps cross-file to an imported name's source", ignore }, async () => {
+test("playground-lsp: go-to-definition jumps cross-file to an imported name's source", { skip: SKIP }, async () => {
   // The regression: definitionAt returns the imported name's canonical decl span
   // (in the DEPENDENCY) with no module, so the host landed on the current file's
   // import line. The cross-file `importedNameSources` jump must win for imports.
@@ -201,7 +201,7 @@ Deno.test({ name: "playground-lsp: go-to-definition jumps cross-file to an impor
   }
 });
 
-Deno.test({ name: "playground-lsp: hover resolves a binding type off the seed", ignore }, async () => {
+test("playground-lsp: hover resolves a binding type off the seed", { skip: SKIP }, async () => {
   initFromSeed();
   const result = await lsp.hover("let x = 41\nprint(x + 1)\n", { line: 0, character: 4 });
   if (!result || !result.contents.includes("x: i32")) {
@@ -209,7 +209,7 @@ Deno.test({ name: "playground-lsp: hover resolves a binding type off the seed", 
   }
 });
 
-Deno.test({ name: "playground-lsp: semantic tokens are a well-formed delta stream", ignore }, async () => {
+test("playground-lsp: semantic tokens are a well-formed delta stream", { skip: SKIP }, async () => {
   initFromSeed();
   const data = await lsp.semanticTokens("let x = 1\nprint(x)\n");
   if (data.length === 0 || data.length % 5 !== 0) {
@@ -217,7 +217,7 @@ Deno.test({ name: "playground-lsp: semantic tokens are a well-formed delta strea
   }
 });
 
-Deno.test({ name: "playground-lsp: inlay hint surfaces the inferred type", ignore }, async () => {
+test("playground-lsp: inlay hint surfaces the inferred type", { skip: SKIP }, async () => {
   initFromSeed();
   const hints = await lsp.inlayHints("let x = 41\nprint(x)\n", {
     start: { line: 0, character: 0 },
@@ -228,7 +228,7 @@ Deno.test({ name: "playground-lsp: inlay hint surfaces the inferred type", ignor
   }
 });
 
-Deno.test({ name: "playground-lsp: go-to-definition jumps to the declaration", ignore }, async () => {
+test("playground-lsp: go-to-definition jumps to the declaration", { skip: SKIP }, async () => {
   initFromSeed();
   // the `x` use on line 1 (`print(x)`) → its decl on line 0.
   const def = await lsp.definition("let x = 41\nprint(x)\n", { line: 1, character: 6 });
@@ -237,7 +237,7 @@ Deno.test({ name: "playground-lsp: go-to-definition jumps to the declaration", i
   }
 });
 
-Deno.test({ name: "playground-lsp: identifier completion lists an in-scope binding", ignore }, async () => {
+test("playground-lsp: identifier completion lists an in-scope binding", { skip: SKIP }, async () => {
   initFromSeed();
   const items = await lsp.completion("let x = 1\nprint(x)\n", { line: 1, character: 7 });
   if (!items.some((c) => c.label === "x")) {
@@ -245,13 +245,13 @@ Deno.test({ name: "playground-lsp: identifier completion lists an in-scope bindi
   }
 });
 
-Deno.test({ name: "playground-lsp: member completion lists a struct's fields after `.`", ignore }, async () => {
+test("playground-lsp: member completion lists a struct's fields after `.`", { skip: SKIP }, async () => {
   initFromSeed();
   const items = await lsp.completion("let p = { x: 1, y: 2 }\nprint(p.)\n", { line: 1, character: 8 }, ".");
   assertEquals(items.map((c) => c.label).sort(), ["x", "y"]);
 });
 
-Deno.test({ name: "playground-lsp: format reprints via the self-hosted formatter", ignore }, () => {
+test("playground-lsp: format reprints via the self-hosted formatter", { skip: SKIP }, () => {
   initFromSeed();
   const formatted = lsp.format("let   x=1\nprint( x )\n");
   if (formatted === undefined || !formatted.includes("let x = 1")) {
@@ -267,20 +267,20 @@ const X_SPANS = [[0, 4], [1, 6], [2, 6]].map(([line, character]) => ({
   end: { line, character: character + 1 },
 }));
 
-Deno.test({ name: "playground-lsp: references list every occurrence, by file", ignore }, async () => {
+test("playground-lsp: references list every occurrence, by file", { skip: SKIP }, async () => {
   initFromSeed();
   const refs = await lsp.references(THREE_X, { line: 0, character: 4 }, true);
   assertEquals(refs, X_SPANS.map((range) => ({ file: "main.vl", range })));
 });
 
-Deno.test({ name: "playground-lsp: document highlights mark the declaration as a write", ignore }, async () => {
+test("playground-lsp: document highlights mark the declaration as a write", { skip: SKIP }, async () => {
   initFromSeed();
   const spans = await lsp.documentHighlights(THREE_X, { line: 1, character: 6 });
   assertEquals(spans?.map((s) => s.kind), ["write", "read", "read"]);
   assertEquals(spans?.map((s) => s.range), X_SPANS);
 });
 
-Deno.test({ name: "playground-lsp: document symbols outline each declaration with its extent", ignore }, async () => {
+test("playground-lsp: document symbols outline each declaration with its extent", { skip: SKIP }, async () => {
   initFromSeed();
   const src = "function f(): i32 {\n  return 1\n}\nconst k = 2\nprint(f() + k)\n";
   const outline = await lsp.documentSymbols(src);
@@ -290,7 +290,7 @@ Deno.test({ name: "playground-lsp: document symbols outline each declaration wit
   ]);
 });
 
-Deno.test({ name: "playground-lsp: rename edits every occurrence, across project files", ignore }, async () => {
+test("playground-lsp: rename edits every occurrence, across project files", { skip: SKIP }, async () => {
   initFromSeed();
   assertEquals(await lsp.prepareRename(THREE_X, { line: 1, character: 6 }), {
     range: X_SPANS[1],
@@ -313,7 +313,7 @@ Deno.test({ name: "playground-lsp: rename edits every occurrence, across project
   }
 });
 
-Deno.test({ name: "playground-lsp: hover carries the callee's effect summary", ignore }, async () => {
+test("playground-lsp: hover carries the callee's effect summary", { skip: SKIP }, async () => {
   initFromSeed();
   const src = "let a: i32[] = [1]\nfunction push1(xs: i32[]) {\n  xs.push(1)\n}\npush1(a)\n";
   const result = await lsp.hover(src, { line: 4, character: 1 });
@@ -322,7 +322,7 @@ Deno.test({ name: "playground-lsp: hover carries the callee's effect summary", i
   }
 });
 
-Deno.test({ name: "playground-lsp: a code action's kind filter is the protocol's", ignore }, async () => {
+test("playground-lsp: a code action's kind filter is the protocol's", { skip: SKIP }, async () => {
   initFromSeed();
   const src = 'import { trim, join } from "std:str"\nprint(trim(" x "))\n';
   const range = { start: { line: 0, character: 15 }, end: { line: 0, character: 19 } };
@@ -335,7 +335,7 @@ Deno.test({ name: "playground-lsp: a code action's kind filter is the protocol's
   assertEquals(await kinds(["quickfix"]), ["quickfix"], "quick fixes only");
 });
 
-Deno.test("playground-lsp: features degrade to empty before a seed is wired", async () => {
+test("playground-lsp: features degrade to empty before a seed is wired", async () => {
   lsp.initLsp(undefined);
   assertEquals(await lsp.semanticTokens("let x = 1\n"), []);
   assertEquals(await lsp.hover("let x = 1\n", { line: 0, character: 4 }), null);
@@ -386,7 +386,7 @@ const checkerAtAbi = (abi: number | undefined): WasmChecker => {
   return createWasmChecker(() => patched);
 };
 
-Deno.test({ name: "lsp-abi: the real seed matches, so a clean program still checks clean", ignore }, async () => {
+test("lsp-abi: the real seed matches, so a clean program still checks clean", { skip: SKIP }, async () => {
   const diags = await seedChecker().check("print(1 + 2)\n", "main.vl", noSiblings);
   if (diags.length !== 0) {
     throw new Error(
@@ -395,7 +395,7 @@ Deno.test({ name: "lsp-abi: the real seed matches, so a clean program still chec
   }
 });
 
-Deno.test({ name: "lsp-abi: a MISMATCHED seed reports, and names both generations", ignore }, async () => {
+test("lsp-abi: a MISMATCHED seed reports, and names both generations", { skip: SKIP }, async () => {
   const diags = await checkerAtAbi(1).check("print(1 + 2)\n", "main.vl", noSiblings);
   if (diags.length !== 1) {
     throw new Error(`expected exactly one diagnostic, got ${diags.length}`);
@@ -409,7 +409,7 @@ Deno.test({ name: "lsp-abi: a MISMATCHED seed reports, and names both generation
   }
 });
 
-Deno.test({ name: "lsp-abi: a PRE-STAMP seed (no hostAbi export) is a mismatch too", ignore }, async () => {
+test("lsp-abi: a PRE-STAMP seed (no hostAbi export) is a mismatch too", { skip: SKIP }, async () => {
   // Absent is not a pass: a seed exporting nothing here predates the stamp, which is
   // exactly the vintage that produces the bug.
   const diags = await checkerAtAbi(undefined).check("print(1 + 2)\n", "main.vl", noSiblings);
@@ -421,7 +421,7 @@ Deno.test({ name: "lsp-abi: a PRE-STAMP seed (no hostAbi export) is a mismatch t
   }
 });
 
-Deno.test({ name: "lsp-abi: a mismatched seed emits NO wasm from the Run path", ignore }, async () => {
+test("lsp-abi: a mismatched seed emits NO wasm from the Run path", { skip: SKIP }, async () => {
   const { bytes, diagnostics } = await checkerAtAbi(1).compile("print(1 + 2)\n", "main.vl", noSiblings);
   if (bytes !== undefined) throw new Error("a mismatched seed must not hand back bytes");
   if (diagnostics.length !== 1 || diagnostics[0].code !== "seed-abi-mismatch") {
@@ -429,7 +429,7 @@ Deno.test({ name: "lsp-abi: a mismatched seed emits NO wasm from the Run path", 
   }
 });
 
-Deno.test({ name: "lsp-abi: a mismatched seed degrades the QUERY paths to no result", ignore }, async () => {
+test("lsp-abi: a mismatched seed degrades the QUERY paths to no result", { skip: SKIP }, async () => {
   // The other surfaces stay silent on purpose — the LSP falls back to its TS path
   // and produces a right answer by another route, so a diagnostic there would be
   // noise rather than news.
