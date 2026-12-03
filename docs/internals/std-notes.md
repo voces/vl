@@ -92,15 +92,16 @@ Each now says so, in the shape the `concat`-vs-`+` bullet uses.
   nested list, a struct union and a map element, and an anonymous un-named object shape is
   the same loud emit reject `concat` already gives it, not a new carve-out.
 
-- **`sorted`'s body is `sort`'s, copied, and that is a compiler limitation.** It should
-  read `const out = …copy…; sort(out, less); return out` and cannot: a GENERIC function
-  cannot pass its own generic-typed function parameter to another generic function. The
-  direct call, the UFCS call, a forwarding local and a re-wrapping lambda were all
-  refused. `tests/cases/std/array-sort-agrees.vl` is the differential fixture that keeps
-  the two copies honest; the only intended differences are the leading copy and the
-  tail, where `sorted` returns whichever buffer holds the answer.
-  The refusal is lifted (D2552, `tests/cases/std/generic-closure-forward.vl`); collapsing
-  `sorted` onto `sort` is the pending follow-up.
+- **`sorted` is a copy followed by `sort`.** It was a second copy of the algorithm while a
+  generic function could not pass its own generic-typed function parameter on (lifted by
+  D2552, `tests/cases/std/generic-closure-forward.vl`); `tests/cases/std/array-sort-agrees.vl`
+  still compares the two.
+- **`sort` is adaptive to runs (#11303).** A merge whose two runs are already in order is a
+  copy at one comparison, two runs in strictly reverse order swap at two, and each 16-element
+  base run reverses its strictly descending prefix before the insertion sort. Sorted and
+  reversed inputs, and inputs made of sorted stretches, cost about half; random input pays
+  one or two comparisons per merge (+1 to 2% on 10,000 elements). Strictness on both reversal
+  paths is what keeps equal elements in order.
 - **`SORT_RUN` lives inside the function** rather than beside the module header: a
   module-level `const` is emitted as a wasm global whether or not anything imports the
   export that reads it, so it would be charged to callers who never sort.
@@ -1316,6 +1317,23 @@ Slice S3 of `docs/internals/simd-design.md` — the `F32x4` surface over the `__
   `atomicTableBuild`); no compiler change. Pinned by `tests/cases/std/atomic-*.vl` and
   `tests/vl_shared_memory_bands_test.ts`; the multi-instance facts it relies on are measured in
   `docs/guide/workers.md`.
+
+## `std:hash` (2026-12-03, #11297)
+
+* **Admission**: owner issue #11297, under `std-design.md` D2's "what the language story needs to
+  be complete without third parties" clause. No tree consumer switches to it in the first PR: the
+  scripts' `fnvFeed` folds must equal the Rust host's `vl std --hash` FNV-1a, which `xxh64` is not.
+* **`digest` does not consume the state** (Go's `hash.Hash.Sum` shape) rather than a `finish`, so
+  there is no use-after-finish trap and no order dependence for the rubric to flag.
+* **`xxh64` is XXH64, seed 0**, and its name says so (coordinator ruling, 2026-12-03: a
+  generic `hash64` would promise an algorithm that could be swapped): specified, published
+  vectors, one 64-bit multiply per 8 input bytes in the main loop. Not FNV-1a (byte at a time) and not wyhash (needs a 128-bit product).
+  It returns `i64`, not the ruled-but-unbuilt `u64`, like `std:bytes`'s `i32le`; with no
+  deprecation path that type is permanent, hence the `remU` line in its doc.
+* **`hmacSha256` is key-first**: a method call `k.hmacSha256(m)` is refused because the first
+  parameter is not `self`, so the swapped reading cannot be spelled as UFCS.
+* **`constantTimeEquals`**: no data-dependent branch in the loop (checked in the disassembly);
+  a length mismatch answers early, as Go's `subtle.ConstantTimeCompare` does.
 
 ## `std:random` (2026-12-03, #11299)
 
