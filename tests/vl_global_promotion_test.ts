@@ -50,7 +50,7 @@ if (!ENABLED) {
   );
 }
 
-const { runWasm } = await import("./support/runWasm.ts");
+const { nativeRun } = await import("./support/nativeRun.ts");
 
 /** Compile a corpus fixture to wasm bytes through the native tool (the real pipeline). */
 const build = async (relPath: string): Promise<Uint8Array> => {
@@ -102,6 +102,13 @@ const globalCount = (bytes: Uint8Array): number => {
   return 0;
 };
 
+/** Run a module on the native host; its print lines, or a throw naming why it did not run. */
+const runLogs = async (bytes: Uint8Array): Promise<string[]> => {
+  const r = await nativeRun(bytes);
+  if (r.kind !== "ran") throw new Error(`the module did not run: ${r.message}`);
+  return r.logs;
+};
+
 /** The `@log` lines a corpus fixture declares, in order — its behavioural oracle. */
 const expectedLogs = async (relPath: string): Promise<string[]> =>
   (await Deno.readTextFile(`${ROOT}/${relPath}`))
@@ -129,7 +136,7 @@ Deno.test({
       "the fixture's five top-level scalars must leave NO global cell behind\n" +
         "  (a nonzero count means the predicate refused a binding it should have taken)",
     );
-    const { logs } = await runWasm(bytes);
+    const logs = await runLogs(bytes);
     assertEq(
       logs,
       await expectedLogs(PROMOTED),
@@ -150,7 +157,7 @@ Deno.test({
         "  0 = the predicate promoted a binding a function reads (a wrong-frame local.get)\n" +
         "  2 = the predicate refused `promoted`, and this control tests nothing",
     );
-    const { logs } = await runWasm(bytes);
+    const logs = await runLogs(bytes);
     assertEq(
       logs,
       await expectedLogs(BLOCKED),

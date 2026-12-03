@@ -502,10 +502,11 @@ pub(crate) fn launch(engine: &JsEngine, bytes: &[u8], capture: bool) -> Result<L
         bail!("vl run --engine={name}: a --shared-memory module runs on wasmtime only");
     }
     for f in &facts.ext_funcs {
-        if f != "nowMillis" {
+        if !EXTERN_FNS.contains(&f.as_str()) {
             bail!(
                 "extern function `{f}` is declared but this host does not provide it \
-                 (`vl` implements: nowMillis)"
+                 (`vl` implements: {})",
+                EXTERN_FNS.join(", ")
             );
         }
     }
