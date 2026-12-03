@@ -2532,7 +2532,7 @@ memory, which is its initial state: nothing initialises it, so no instance can r
 
 ### N3. What pins it
 
-`tests/vl_shared_memory_test.ts` (§"two Workers, one memory"): the two-Worker witness is
+`tests/node/shared_memory.ts` (§"two Workers, one memory"): the two-Worker witness is
 positive, 2/3/4 Workers × 10,000 concurrent `Buf`s tile the heap with every stamp intact, four
 Workers racing to fill a 6-page memory over thirty rounds each trap only once nothing fits, the
 release rules hold across two Workers, a release to a mark another instance rewound below does

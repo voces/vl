@@ -1,0 +1,128 @@
+// A wasm module's function bodies and names, for the readers that map a byte offset to the
+// function holding it (`vl addr2line`, a trap's source frames).
+
+import {
+  WasmCursor,
+  wcByte,
+  wcNew,
+  wcSkipLeb,
+  wcU32,
+  wcValType,
+} from "./wasm_read"
+import { wnRead } from "./wasm_names"
+
+// `ok` is false when the section framing, the imports or the code section do not read.
+// `from`/`to` are each defined function's body bytes; `names` maps an index to its name.
+export type WasmFuncs = {
+  ok: boolean,
+  imports: i32,
+  from: i32[],
+  to: i32[],
+  names: {[i32]: string},
+}
+
+export function wfEmpty(): WasmFuncs {
+  return { ok: false, imports: 0, from: [], to: [], names: Map() }
+}
+
+// Reads module `b`'s imported function count, code bodies and function names.
+export function wfRead(b: u8[]): WasmFuncs {
+  const w = wfEmpty()
+  if b.length < 8 { return w }
+  const c = wcNew(b, 8, b.length)
+  while c.pos < c.end {
+    const id = wcByte(c)
+    const size = wcU32(c)
+    if c.failed || size < 0 || size > c.end - c.pos { return w }
+    const end = c.pos + size
+    if id == 2 && !wfImports(w, wcNew(b, c.pos, end)) { return w }
+    if id == 10 && !wfBodies(w, wcNew(b, c.pos, end)) { return w }
+    c.pos = end
+  }
+  const n = wnRead(b)
+  if n.ok {
+    let r = 0
+    while r < n.idx.length {
+      w.names[n.idx[r]] = __str_from_bytes__(b, n.at[r], n.len[r])
+      r = r + 1
+    }
+  }
+  w.ok = true
+  return w
+}
+
+// The index of the function whose body holds byte `off`, or -1.
+export function wfAt(w: WasmFuncs, off: i32): i32 {
+  if !w.ok { return -1 }
+  let i = 0
+  while i < w.from.length {
+    if off >= w.from[i] && off < w.to[i] { return w.imports + i }
+    i = i + 1
+  }
+  return -1
+}
+
+// Function `f`'s name without the name section's `@file:line` declaration suffix, or `""`
+// when it has none.
+export function wfName(w: WasmFuncs, f: i32): string {
+  const name = w.names[f]
+  if name == null { return "" }
+  let cut = 0
+  while cut < name.length && name[cut] != '@' { cut = cut + 1 }
+  return name.slice(0, cut)
+}
+
+// Whether `f` has an entry in the name section (an empty name counts).
+export function wfNamed(w: WasmFuncs, f: i32): boolean { return w.names.has(f) }
+
+function wfImports(w: WasmFuncs, c: WasmCursor): boolean {
+  const n = wcU32(c)
+  let i = 0
+  while i < n && !c.failed {
+    const modLen = wcU32(c)
+    c.pos = c.pos + modLen
+    const fieldLen = wcU32(c)
+    c.pos = c.pos + fieldLen
+    if c.pos > c.end { return false }
+    const kind = wcByte(c)
+    if kind == 0 {
+      wcU32(c)
+      w.imports = w.imports + 1
+    } else if kind == 1 {
+      wcValType(c)
+      wfLimits(c)
+    } else if kind == 2 {
+      wfLimits(c)
+    } else if kind == 3 {
+      wcValType(c)
+      wcByte(c)
+    } else if kind == 4 {
+      wcByte(c)
+      wcU32(c)
+    } else {
+      return false
+    }
+    i = i + 1
+  }
+  return !c.failed
+}
+
+function wfLimits(c: WasmCursor) {
+  const flags = wcByte(c)
+  wcSkipLeb(c)
+  if (flags & 1) != 0 { wcSkipLeb(c) }
+}
+
+function wfBodies(w: WasmFuncs, c: WasmCursor): boolean {
+  const n = wcU32(c)
+  let i = 0
+  while i < n && !c.failed {
+    const size = wcU32(c)
+    if c.failed || size < 0 || size > c.end - c.pos { return false }
+    w.from.push(c.pos)
+    w.to.push(c.pos + size)
+    c.pos = c.pos + size
+    i = i + 1
+  }
+  return !c.failed
+}
