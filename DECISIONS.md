@@ -14542,3 +14542,22 @@ Conditions:
    at 303, so no two ratchets count one row (coordinator ruling, 2026-12-03).
 
 **Ruled by** the coordinator (2026-12-03), on lane FNREP-7's measurements. The owner may overrule.
+
+## std's missing-import table is the compiler's reading of std, not a hand parse (coordinator ruled, 2026-12-03; owner may overrule) — D3122
+
+**`compiler/std_receivers.vl` is rendered from `vl check --std-exports=<names>`.** That flag checks
+a synthetic entry importing every std module and prints, from the checked graph, std's value
+exports (`exp`) and its receiver rows (`recv`). A receiver row's `self` type is the declaration's
+RESOLVED type, written in the subset `stdRecvFits` reads; a newtype over a builtin (std:date's
+`Instant`) is excluded by its brand, since only its module's import names it. `scripts/gen-std.vl`
+renders the table from those lines and no longer parses VL by hand (its receiver half, about 295
+lines, is deleted). The freshness gate is unchanged: `gen-std --check` reds when std changes and
+the table was not regenerated. At introduction the table is byte-identical to the hand parser's.
+
+**Lazy loading on the error path (b) was declined.** The check cannot fetch modules mid-check, so
+it would need a second round in five host families (the Rust compile path, the LSP, the playground,
+the in-process harnesses and the VL CLI). It would also check a std module per editor keystroke that
+misses: `std:fmt` is 34 ms warm and 145 ms cold in V8. The flag adds no Rust: `vl check`'s flags
+are parsed in `compiler/cli.vl`.
+
+**Ruled by** the coordinator (2026-12-03). The owner may overrule.
