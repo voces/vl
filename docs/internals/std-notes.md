@@ -1381,25 +1381,28 @@ Slice S3 of `docs/internals/simd-design.md` — the `F32x4` surface over the `__
 
 ## `std:date` (2026-12-03, #11298)
 
+* **Its shape follows Temporal** (coordinator ruled, 2026-12-03, on the comparison in
+  `docs/internals/std-date-design.md`): `Instant` and `Duration` are i64-nanosecond brands,
+  and `PlainDate`/`PlainTime`/`PlainDateTime` are civil records. The `Utc`-suffixed
+  conversions keep their meaning when time zones arrive, in a separate `std:tz`.
 * **Its own module, with no host import** (coordinator ruling): an embedder doing date
-  arithmetic supplies no clock; the current time comes from `std:time`.
-* **`utcMillis` is strict** (coordinator ruling): an out-of-range field is a `"range"` error,
-  never a rollover, so the inverse of `utcDate` is exact and a February 30th is refused.
+  arithmetic supplies no clock. `std:time` imports it for `now`, not the other way round.
+* **An `Instant` covers 1677 to 2262**, which is i64 nanoseconds: wide enough for any clock
+  reading. A conversion outside it is a `"range"` `DateError` and arithmetic past it traps,
+  never wraps. A `PlainDate` keeps the wide range (nine-digit years) because it is not an instant.
+* **`plus`/`minus`/`since`, not operators**: a brand refuses `Instant + Duration` ("operator
+  '+' mixes Instant and Duration") but accepts `Instant + Instant`, which means nothing, so
+  the header points at the functions. `as` mints a brand from any module, so a caller holding
+  nanoseconds writes `n as Instant`; only the millisecond conversions are exported.
+* **Strict construction** (coordinator ruling): a field out of range is a `"range"` error,
+  never a rollover. `toIso` writes a `PlainDate`'s fields as given and does not check them.
 * **`DateError` follows `JsonError`/`Base64Error`**: `at` first, a literal-union `kind`, prose
-  `msg`; `at` is 0 when no text was parsed, as `JsonError`'s is on render.
-* **The arithmetic is Hinnant's `days_from_civil`/`civil_from_days`** over floor division, so
-  negative instants need no special case.
-* **The oracle is JavaScript's `Date`**: the same proleptic-Gregorian, leap-second-free model,
-  and `toISOString` writes the same `±YYYYYY` expanded years, so `tests/vl_std_date_test.ts`
-  compares text and fields over its whole ±8.64e15 ms range.
-* **A fraction past milliseconds is truncated**, not rounded: rounding could carry into the
-  seconds and across a day boundary, and truncation is what `Date.parse` does.
-* **Admission**: D2's language-story clause, as the calendar half of #11298; no in-tree
-  consumer yet.
-* **`toIsoUtc`, not `formatIsoUtc`** (review): std renders with `to*` (`toJson`, `toString`,
-  `toFixed`) and parses with `parse*`, so the pair reads like `toJson`/`parseJson`.
-* **`Iso` means the RFC 3339 profile plus expanded years**, said in the header: the name is
-  the one people search for (JavaScript's `toISOString`), and `Rfc3339` would be inexact too.
-* **Bounded by i64, not by an arbitrary year**: `utcMillis` and `parseIsoUtc` refuse only an
-  instant that leaves i64 milliseconds, so both invert `utcDate`/`toIsoUtc` over every i64.
-  `-000000` is refused, as RFC 3339 and `Date.parse` refuse it.
+  `msg`; `at` is 0 when no text was read, as `JsonError`'s is on render.
+* **`toIsoUtc` writes three, six or nine fraction digits** (java.time's `Instant.toString`
+  groups): milliseconds always, more only when present, and `parseInstant` reads every result
+  back. Digits past nanoseconds are truncated, as `Date.parse` truncates past milliseconds.
+* **`Iso` means the RFC 3339 profile plus expanded years**: the name people search for
+  (JavaScript's `toISOString`); `-000000` is refused, as RFC 3339 and `Date.parse` refuse it.
+* **The arithmetic is Hinnant's `days_from_civil`/`civil_from_days`** over floor division. The
+  test's oracle is JavaScript's `Date` for the calendar and BigInt for the nanoseconds.
+* **Admission**: D2's language-story clause, as the calendar half of #11298.

@@ -159,3 +159,26 @@ Deno.test({
     });
   },
 });
+
+Deno.test({
+  // `now` is `nowMillis` as an `Instant`: the same reading, in nanoseconds, millisecond-aligned.
+  name: "std:time: now() is the wall clock as an Instant",
+  ignore: !ENABLED,
+  fn: async () => {
+    const before = Date.now();
+    const src = `import { now, Instant } from "std:time"
+import { epochMillis } from "std:date"
+import { toString } from "std:fmt"
+const t: Instant = now()
+print(toString(epochMillis(t)))
+print(toString((t as i64) % 1000000))
+`;
+    const out = await withProgram(src, async (e) => (await vl(["run", e, "--compiler", COMPILER])).split("\n"));
+    const after = Date.now();
+    const ms = Number(out[0]);
+    if (!(ms >= before - 1000 && ms <= after + 1000)) {
+      throw new Error(`now(): want epochMillis within [${before}, ${after}], got ${out[0]}`);
+    }
+    if (out[1] !== "0") throw new Error(`now(): want a millisecond-aligned instant, got remainder ${out[1]}`);
+  },
+});
