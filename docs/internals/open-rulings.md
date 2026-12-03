@@ -448,6 +448,9 @@ Explicitly left open by the owner pass and unimplemented. docs/error-handling-de
 **Do the load-bearing build scripts port to `.vl` (dogfood) or to Node (faster)**  
 `/workspace/ROADMAP.md:1473`
 
+**Ruled (coordinator, 2026-12-03): `.vl`, since `std:fs` exists.** `gen-std` is ported:
+`scripts/gen-std.vl` (deno-deprecation.md J3). The entry below is kept as it was filed.
+
 **The question.** Two premises need correcting. (1) It is not on the `vl` build path: `std/embedded.ts`'s own generated header says who consumes it — 'the LSP checkers via `withStd`, the playground — and who does NOT (the CLI and the Rust host read the `std/` dir directly)', which I confirmed at `main.rs`'s `std_dir()`. So 'removes the last JS from the build path' overstates it; its consumers are exactly the JS tooling Track J keeps on Node. A `.vl` port would also have to EMIT TypeScript source for those consumers. (2) The stated gate is weaker than filed: the error-handling review `std:fs` hung on was RULED 2026-07-26 (O1/O5, and O7 explicitly re-scoped `std:fs` to proceed on the measured-working shapes). What blocks (a) today is simply that `std:fs` has not been written — `ls std/` has no `fs.vl`.
 
 **Options.** (a) Port to `.vl` — dogfoods the language on a real non-compiler program and removes the last JS from the build path, but is gated on VL having the file I/O it needs (which is itself gated on the `std:fs` / error-handling chain) and is slower to get done. (b) Move to Node — faster and unblocked today, but keeps a JS toolchain dependency in the build path that Track J otherwise exists to remove. This is a priority/values call (dogfooding vs speed), not a measurable one.
