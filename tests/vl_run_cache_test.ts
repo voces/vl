@@ -200,12 +200,14 @@ test("an edited std module the program imports misses; one it does not import hi
 test("the seed's bytes are keyed, not its path", async () => {
   // Copied (its compiled forms are keyed by content, so they still apply), then
   // overwritten in place. The lookup runs before the seed loads, so a seed that cannot load
-  // still shows the miss.
+  // still shows the miss. It is named by `--compiler`, so the tree's own seed still parses
+  // the command line.
   const { tmp, p, cache } = await setup();
   try {
     const seed = `${tmp}/seed.wasm`;
     await Deno.copyFile(COMPILER, seed);
-    const env = { VL_COMPILER_WASM: seed, VL_SEED_CACHE_DIR: privateSeedCache(`${tmp}/seed-cache`) };
+    const env = { VL_SEED_CACHE_DIR: privateSeedCache(`${tmp}/seed-cache`) };
+    const RUN = ["run", "main.vl", "--compiler", seed];
     expect((await vl(RUN, p, cache, env)).trace, ["miss", "stored"], "cold");
     expect((await vl(RUN, p, cache, env)).trace, ["hit"], "warm");
     await Deno.writeFile(seed, new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]));

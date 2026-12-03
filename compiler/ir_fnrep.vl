@@ -353,6 +353,9 @@ export let placeRep: i32[] = []
 export let placeTy: i32[] = []
 // The unit a variable, parameter or result place belongs to, else -2.
 export let placeUnit: i32[] = []
+// Each such place a start body holds, at the start's position: `placeUnit`'s -2 is ambiguous
+// there, since the second start walked is at -2.
+let placeStart: {[i32]: i32} = Map()
 // Each unit's callers, by direct call or a value call's member: their builds name its wasm type.
 let ccCallee: i32[] = []
 let ccCaller: i32[] = []
@@ -442,6 +445,9 @@ export function irFnrepReset() {
   placeRep = []
   placeTy = []
   placeUnit = []
+  placeStart = Map()
+  flipStarts = Map()
+  flipStartsAll = false
   repFlags = []
   byRepMemo = Map()
   fieldKidMemo = Map()
@@ -557,7 +563,10 @@ export function placeOf(key: i64): i32 {
   placeKey[key] = p
   const kt = keyTag(key)
   if p >= 0 && p < placeKind.length { placeKind[p] = kt }
-  if kt == "v" || kt == "p" || kt == "r" { placeUnit[p] = keyA(key) }
+  if kt == "v" || kt == "p" || kt == "r" {
+    placeUnit[p] = keyA(key)
+    if keyA(key) < 0 { placeStart[p] = keyA(key) }
+  }
   return p
 }
 
@@ -2407,10 +2416,11 @@ function varSlot(f: IrFn, v: i32): i32 {
 }
 
 // Walks a claimed start body (the single start or an init function's), each at its own negative
-// position, so no two share a variable's place.
-export function irFnrepStart(f: IrFn, declVar: {[i32]: i32}) {
+// position, so no two share a variable's place; answers that position.
+export function irFnrepStart(f: IrFn, declVar: {[i32]: i32}): i32 {
   startsWalked = startsWalked + 1
-  return irFnrepUnit(0 - startsWalked, f, declVar)
+  irFnrepUnit(0 - startsWalked, f, declVar)
+  return 0 - startsWalked
 }
 
 // The `fnStmts` slot that holds member `d`'s template: mono's original slot for it, else its own.
@@ -2784,6 +2794,10 @@ function nestedFnSpell(t: i32, out: {[string]: boolean}) {
 
 // The units the re-type touched, which the prebuild builds again (`irFnrepRebuildUnits`).
 let flipUnits: i32[] = []
+// The start body positions a re-typed or undone class reaches, and whether a record re-type ran,
+// which reaches nodes no place names: such a start builds again at its claim.
+let flipStarts: {[i32]: boolean} = Map()
+let flipStartsAll = false
 export let decHeldShape = 0
 export let decHeldKeyed = 0
 export let decHeldReader = 0
@@ -2829,6 +2843,8 @@ export function irFnrepCallers(): {[i32]: i32[]} { return callersByCallee() }
 // remove those readers. A class whose places this cannot re-type keeps today's storage.
 export function irFnrepRetype(): i32 {
   flipUnits = []
+  flipStarts = Map()
+  flipStartsAll = false
   readsByDecl = Map()
   readsWalked = Map()
   decHeldShape = 0
@@ -3239,6 +3255,8 @@ export function irFnrepRetype(): i32 {
     }
     // A node is re-typed in its unit's frame, which an instance's re-check records and reads
     // ahead of the column, and in the column. These are legacy tag facts, R3/R4's to remove.
+    markStarts(ps, callers)
+    if recN.length > 0 { flipStartsAll = true }
     const olds: i32[] = []
     let i2 = 0
     while i2 < nodes.length {
@@ -3404,6 +3422,36 @@ export function irFnrepRetype(): i32 {
   readsByDecl = Map()
   readsWalked = Map()
   return decRetyped
+}
+
+// Marks each start body class places `ps` reach as touched: one holding a place, reading a
+// global place, or calling the unit of a parameter or result place.
+function markStarts(ps: i32[], callers: {[i32]: i32[]}) {
+  for q in ps {
+    if placeKind[q] == "g" {
+      for gu in globalReaders[q] ?? [] {
+        if gu < 0 { flipStarts[gu] = true }
+      }
+    }
+    const su = placeStart[q] ?? 0
+    if su < 0 { flipStarts[su] = true }
+    const kd = placeKind[q]
+    const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
+    if su == 0 && u != -2 && (kd == "p" || kd == "r") {
+      for cu in callers[u] ?? [] {
+        if cu < 0 { flipStarts[cu] = true }
+      }
+    }
+  }
+  return 0
+}
+
+// How many types the arena holds: a build that grew it minted one.
+export function irTyCount(): i32 { return T.tys.length }
+
+// Whether the re-type touched the start body walked at position `pos` (`irFnrepStart`).
+export function irFnrepStartTouched(pos: i32): boolean {
+  return flipStartsAll || (flipStarts[pos] ?? false)
 }
 
 // Restores the types a class's re-type gave its nodes `nodes` and containers `recN` (node, frame

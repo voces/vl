@@ -253,14 +253,14 @@ test("every emit_* import the IR lowering takes is classified", async () => {
       seen.add(n);
       if (!(n in TABLE)) {
         throw new Error(
-          `${f} imports \`${n}\`, which tests/ir_lower_rows_test.ts does not classify: want "row" (and an lwRow* accessor) or what it decides`,
+          `${f} imports \`${n}\`, which tests/node/meta/ir_lower_rows.ts does not classify: want "row" (and an lwRow* accessor) or what it decides`,
         );
       }
     }
   }
   for (const n of Object.keys(TABLE)) {
     if (!seen.has(n)) {
-      throw new Error(`tests/ir_lower_rows_test.ts classifies \`${n}\`, which no lowering file imports: delete its line`);
+      throw new Error(`tests/node/meta/ir_lower_rows.ts classifies \`${n}\`, which no lowering file imports: delete its line`);
     }
   }
 });

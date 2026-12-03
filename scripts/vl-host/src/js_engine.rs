@@ -23,20 +23,15 @@ pub(crate) enum EngineChoice {
     AnyJs,
 }
 
-/// The value of `--engine=`, or the usage sentence naming the accepted ones.
-pub(crate) fn parse_engine(v: &str) -> Result<EngineChoice, String> {
-    Ok(match v {
-        "wasmtime" => EngineChoice::Wasmtime,
+/// The engine a parsed `--engine=` value names (the seed checked it).
+pub(crate) fn engine_named(v: &str) -> EngineChoice {
+    match v {
         "node" => EngineChoice::Node,
         "bun" => EngineChoice::Bun,
         "deno" => EngineChoice::Deno,
         "js" => EngineChoice::AnyJs,
-        _ => {
-            return Err(format!(
-                "`--engine={v}` — --engine takes wasmtime, node, bun, deno or js"
-            ))
-        }
-    })
+        _ => EngineChoice::Wasmtime,
+    }
 }
 
 /// One JavaScript engine, found.

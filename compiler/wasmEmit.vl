@@ -17490,6 +17490,13 @@ function emitListEqGCore(kind: i32, slot: i32, fnIx: i32) {
 // After both operands of a compare across two element storages (`xrepEmitPair`): the cross-rep
 // loop over the operands' list kinds and slots, negated for `!=`.
 export function listEqXTail(e: BinExpr, fnIx: i32): i32 {
+  // A nullable side is guarded first (D18357).
+  if (
+    tyAdmitsNull(exprValueTyAt(e.binLeft, fnIx))
+    || tyAdmitsNull(exprValueTyAt(e.binRight, fnIx))
+  ) {
+    return listEqXNulTail(e, fnIx)
+  }
   const kA = eqgListKindOfExpr(e.binLeft, fnIx)
   const kB = eqgListKindOfExpr(e.binRight, fnIx)
   let sA = 0
@@ -17497,6 +17504,34 @@ export function listEqXTail(e: BinExpr, fnIx: i32): i32 {
   let sB = 0
   if kB == LBK_REF { sB = refListSlotOfExpr(e.binRight, fnIx) }
   if emitListEqXCore(kA, sA, kB, sB, fnIx) < 0 { return -1 }
+  if e.binOp == "!=" { fbI32Eqz() }
+  return 0
+}
+
+// `listEqXTail` where either list may be `null`: both parked, both null equal, one null unequal,
+// else the cross-rep loop over the two lists, negated for `!=`.
+function listEqXNulTail(e: BinExpr, fnIx: i32): i32 {
+  const kA = eqgListKindOfExpr(e.binLeft, fnIx)
+  const kB = eqgListKindOfExpr(e.binRight, fnIx)
+  const sA = if kA == LBK_REF { refListSlotOfExpr(e.binLeft, fnIx) } else { 0 }
+  const sB = if kB == LBK_REF { refListSlotOfExpr(e.binRight, fnIx) } else { 0 }
+  if kA < 0 || kB < 0 {
+    return emitFail(
+      "emitProgram: a nullable list compare across two storages has no list rep",
+    )
+  }
+  const la = irOnceRefSlotAt(catWrapIdxOf(kA, sA), 120)
+  const lb = irOnceRefSlotAt(catWrapIdxOf(kB, sB), 121)
+  fbLocalSet(lb)
+  fbLocalSet(la)
+  structEqApartNulOpen(la, lb)
+  fbLocalGet(la)
+  fbRefAsNonNull()
+  fbLocalGet(lb)
+  fbRefAsNonNull()
+  if emitListEqXCore(kA, sA, kB, sB, fnIx) < 0 { return -1 }
+  fbEnd()
+  fbEnd()
   if e.binOp == "!=" { fbI32Eqz() }
   return 0
 }
@@ -17710,10 +17745,52 @@ function xrepElemEq(
   return 0
 }
 
+// Element `i` of frame `fA`'s A wrapper and of frame `fB`'s B wrapper, records at two rows: each
+// into a local of its own row, both null equal, one null unequal, else `emitStructEqApart`.
+function emitEqGStructElemApart(
+  fA: i32,
+  fB: i32,
+  sA: i32,
+  sB: i32,
+  fnIx: i32,
+): i32 {
+  const rA = eqgElemEqRow(sA)
+  const rB = eqgElemEqRow(sB)
+  if !structEqApartTakes(rA, rB, 0) {
+    return emitFail(
+      "emitProgram: a record-list compare across two element rows has a field pair it does not compare",
+    )
+  }
+  const la = irOnceRefSlotAt(eqRowHeapIdx(rA), 64)
+  const lb = irOnceRefSlotAt(eqRowHeapIdx(rB), 65)
+  fbLocalGet(fA + 0)
+  fbStructGet(catWrapIdxOf(LBK_REF, sA), 0)
+  fbLocalGet(fA + 3)
+  fbArrayGet(catBackIdxOf(LBK_REF, sA))
+  fbLocalSet(la)
+  fbLocalGet(fB + 1)
+  fbStructGet(catWrapIdxOf(LBK_REF, sB), 0)
+  fbLocalGet(fA + 3)
+  fbArrayGet(catBackIdxOf(LBK_REF, sB))
+  fbLocalSet(lb)
+  structEqApartNulOpen(la, lb)
+  if emitStructEqApart(la, lb, rA, rB, 0, fnIx) < 0 { return -1 }
+  fbEnd()
+  fbEnd()
+  return 0
+}
+
 // `emitEqGStructElem` across two list reps of one record, one of them nullable: element `i` of
 // frame `fA`'s A wrapper and of frame `fB`'s B wrapper, both stashed at the nullable slot's
 // element type, then compared field-wise under the null guard. Leaves the 0/1 equality.
 function emitEqGStructElemX(fA: i32, fB: i32, sA: i32, sB: i32, fnIx: i32) {
+  if (
+    eqgElemHasEqRow(sA)
+    && eqgElemHasEqRow(sB)
+    && eqgElemEqRow(sA) != eqgElemEqRow(sB)
+  ) {
+    return emitEqGStructElemApart(fA, fB, sA, sB, fnIx)
+  }
   if (
     !eqgElemHasEqRow(sA)
     || !eqgElemHasEqRow(sB)
@@ -18621,6 +18698,13 @@ function structEqApartField(
 // non-null part's; -1 where it has none.
 export function structEqApartRowOf(x: i32, fnIx: i32): i32 {
   return repStructRowOfTy(nonNullTy(exprValueTyAt(x, fnIx)))
+}
+
+// Whether operands `l` and `r` are records stored at two struct rows `emitStructEqApart` compares.
+function eqRecordsApart(l: i32, r: i32, fnIx: i32): boolean {
+  const rl = structEqApartRowOf(l, fnIx)
+  const rr = structEqApartRowOf(r, fnIx)
+  return rl >= 0 && rr >= 0 && rl != rr && structEqApartTakes(rl, rr, 0)
 }
 
 // Whether `emitStructEqApart` compares rows `rowL` and `rowR`: one field set, and every field
@@ -32760,6 +32844,8 @@ export function eqRouteOf(e: BinExpr, exprIx: i32, fnIx: i32): EqRoute {
   if nulNoneEqRoute(l, r, fnIx) { return "nulNone" }
   if binEqHasNoLowering(exprIx) { return "noLowering" }
   const xrep = xrepEmitPair(e, fnIx)
+  // Two records at two rows the cross-row compare covers compare field by field (D18333).
+  if !xrep && eqRecordsApart(l, r, fnIx) { return "recordRefused" }
   if !xrep && binEqGRepUnresolved(exprIx, fnIx) { return "gRepUnresolved" }
   if xrep { return "xrep" }
   if binEqNulNiche(exprIx, fnIx) != "" { return "nulNiche" }
@@ -32850,9 +32936,14 @@ function listEqArmOf(e: BinExpr, exprIx: i32, fnIx: i32, lopK: EqCore): string {
   return if lopK != "none" && e.binOp != "+" { "nonnull" } else { "" }
 }
 
-// After one list compare operand: its narrowed read recovered and a view synced.
-export function listEqOperandTail(ix: i32, fnIx: i32): i32 {
-  if emitEqRecoverNarrowed(ix, fnIx) < 0 { return -1 }
+// After one list compare operand of compare `binIx`: its narrowed read recovered and a view
+// synced. A nullable side of a compare across storages stays raw for that compare's guard.
+export function listEqOperandTail(ix: i32, binIx: i32, fnIx: i32): i32 {
+  const e = nodeAt(binIx)
+  const raw = e is BinExpr
+    && eqRouteOf(e, binIx, fnIx) == "xrep"
+    && tyAdmitsNull(exprValueTyAt(ix, fnIx))
+  if !raw && emitEqRecoverNarrowed(ix, fnIx) < 0 { return -1 }
   svSyncRecv(ix, fnIx)
   return 0
 }

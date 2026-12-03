@@ -1,5 +1,5 @@
-// The two tables the CLI's VL brain (`compiler/cli.vl`) and its Rust host
-// (`scripts/vl-host/src/main.rs`) each spell for themselves, held to one answer.
+// The tables the CLI's VL brain (`compiler/cli.vl`, `compiler/cli_args.vl`) and its Rust
+// host (`scripts/vl-host/src/main.rs`) each spell, held to one answer.
 // A pure source scan: no seed, no binary.
 //
 // 1. Exit codes. `cli.vl` names its codes in `CliExit` and the `EXIT_*` consts;
@@ -7,14 +7,15 @@
 //    value, never a bare `process::exit(<n>)`; `docs/internals/cli-design.md` §Exit codes
 //    is the table a caller reads. All three must list the same codes, and no
 //    `cliExit` write in `cli.vl` may go back to a bare number.
-// 2. Value-taking flags. The host's `value_flags` decides which token a help scan
-//    skips as a flag's VALUE; `cliParseArgs` decides which flags take one. A flag
-//    the VL side takes a value for and the host does not list makes
+// 2. Value-taking flags. `argsValueFlags` (cli_args.vl) decides which token a help
+//    scan skips as a flag's VALUE; `cliParseArgs` decides which flags take one. A
+//    flag the parser takes a value for and the scan does not list makes
 //    `vl check <flag> --help` print help instead of the usage error.
 
 import { ROOT } from "./support/tree.ts";
 
 const CLI_VL = Deno.readTextFileSync(`${ROOT}/compiler/cli.vl`);
+const CLI_ARGS_VL = Deno.readTextFileSync(`${ROOT}/compiler/cli_args.vl`);
 const MAIN_RS = Deno.readTextFileSync(`${ROOT}/scripts/vl-host/src/main.rs`);
 const DESIGN = Deno.readTextFileSync(`${ROOT}/docs/internals/cli-design.md`);
 
@@ -111,29 +112,30 @@ function vlValueFlags(): Map<string, string[]> {
   return out;
 }
 
-function hostValueFlags(sub: string): string[] {
-  const fn = body(MAIN_RS, /^fn value_flags\(/m, "value_flags");
-  const arm = new RegExp(`"${sub}" => &\\[([^\\]]*)\\]`).exec(fn);
-  if (!arm) throw new Error(`value_flags: no "${sub}" arm`);
+function scanValueFlags(sub: string): string[] {
+  const fn = body(CLI_ARGS_VL, /^function argsValueFlags\(/m, "argsValueFlags");
+  const arm = new RegExp(`if cmd == "${sub}" \\{\\s*return \\[([^\\]]*)\\]`)
+    .exec(fn);
+  if (!arm) throw new Error(`argsValueFlags: no "${sub}" arm`);
   return [...arm[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
 }
 
-// The host strips `--extern` before the VL parser sees the argv
-// (`take_test_externs`), so only the host lists it. Every other flag is in both
-// tables: the token after a value-taking flag is always its value (owner ruling
-// 2026-10-14), so `vl check --budget --help` is the same usage error, exit 2, as
+// `cliTakeExterns` takes `vl test`'s `--extern`s out of the argv before `cliParseArgs`
+// sees it, so only the help scan lists it. Every other flag is in both tables: the
+// token after a value-taking flag is always its value (owner ruling 2026-10-14), so
+// `vl check --budget --help` is the same usage error, exit 2, as
 // `vl check --severity --help`.
-const HOST_ONLY: Record<string, string[]> = { test: ["--extern"] };
+const SCAN_ONLY: Record<string, string[]> = { test: ["--extern"] };
 
-Deno.test("value-taking flags: value_flags agrees with cliParseArgs", () => {
+Deno.test("value-taking flags: argsValueFlags agrees with cliParseArgs", () => {
   const vl = vlValueFlags();
   if (!vl.get("check")!.includes("--severity")) {
     throw new Error("the cliParseArgs scan lost `--severity`; it is broken");
   }
   for (const [sub, flags] of vl) {
-    const host = hostValueFlags(sub).filter((f) =>
-      !(HOST_ONLY[sub] ?? []).includes(f)
+    const scan = scanValueFlags(sub).filter((f) =>
+      !(SCAN_ONLY[sub] ?? []).includes(f)
     );
-    same(`\`vl ${sub}\`: value_flags against cliParseArgs`, flags, host);
+    same(`\`vl ${sub}\`: argsValueFlags against cliParseArgs`, flags, scan);
   }
 });
