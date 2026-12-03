@@ -107,6 +107,7 @@ import {
   redunModuleAt,
   srcReset,
   srcSetStr,
+  stdExportsText,
   vcDiagCode,
   vcDiagData,
   vcDiagMsg,
@@ -319,6 +320,11 @@ let cliOutIdx = 0
 // array cliBeginPrint emits before draining cliOut ("" = nothing pending).
 let cliJsonItems: string[] = []
 let cliJsonOut = ""
+// `check --std-exports=<m>,…`: the std modules (names without `std:`) a synthetic entry
+// imports, so the table `stdExportsText` reads off that check goes to stdout; "" when off.
+let cliStdExports = ""
+let cliStdExportsText = ""
+const CLI_STDX_ENTRY = "<std-exports>.vl"
 // `--batch --json`: one finished record per input file, drained to stdout ahead of the
 // stderr notes. A list rather than one joined payload, so a corpus-sized batch crosses
 // the host boundary a record at a time instead of as a single multi-megabyte string.
@@ -1386,12 +1392,19 @@ function cliParseArgs() {
       cliTestNoCapture = true
     } else if sub == "test" && a == "--json" {
       cliTestJson = true
+    } else if sub == "check" && cliHasPrefixValue(a, "--std-exports=") {
+      cliStdExports = cliPrefixValue(a, "--std-exports=")
     } else if cliIsFlag(a) {
       cliUsageErr(sub + ": unknown flag `" + a + "`")
     } else if a.length > 0 {
       cliTargets.push(a)
     }
     i = i + 1
+  }
+  if cliArgErr == "" && cliStdExports != "" && cliTargets.length > 0 {
+    cliUsageErr(
+      "check: `--std-exports=` checks std's modules and takes no path",
+    )
   }
   if (
     cliArgErr == ""
@@ -1581,6 +1594,7 @@ function cliCheckCurFileRest() {
     cliValidateMsg = ""
     return cliFixVerdict(ok)
   }
+  if cliStdExports != "" { cliStdExportsText = stdExportsText() }
   if cliSibTried == 0 && mimpMissed.length > 0 {
     cliSibTried = 1
     // The scan's candidates and cache are the run's, so a worker hands the root back.
@@ -3493,9 +3507,39 @@ function cliBeginTargets() {
     cliFileIdx = 0
     return cliStartWork()
   }
+  if cliStdExports != "" { return cliStdExportsBegin() }
   if cliTargets.length == 0 { cliTargets = ["."] }
   cliTargetIdx = 0
   return cliClassifyTarget()
+}
+
+// `--std-exports=`: check one synthetic entry importing each named std module, from the
+// source cache so no file is read for it.
+function cliStdExportsBegin() {
+  let src = ""
+  for m in cliSplitComma(cliStdExports) {
+    src = src + "import {} from \"std:" + m + "\"\n"
+  }
+  cliSrcCachePut(CLI_STDX_ENTRY, src, 1)
+  cliFiles = [CLI_STDX_ENTRY]
+  cliFileFromDir = [0]
+  cliFileIdx = 0
+  return cliStartWork()
+}
+
+// `s` split at each `,`, empty pieces dropped.
+function cliSplitComma(s: string): string[] {
+  const out: string[] = []
+  let start = 0
+  let i = 0
+  while i <= s.length {
+    if i == s.length || s[i] == ',' {
+      if i > start { out.push(s.slice(start, i)) }
+      start = i + 1
+    }
+    i = i + 1
+  }
+  return out
 }
 
 // Dispatch the per-file loop on the subcommand: `check` runs the checker, `fmt`
@@ -3524,6 +3568,7 @@ function cliStartFile() {
     cliSelfOrderEnd()
     if cliBudget == 3 { return cliBudgetWrite() }
     if cliBudget != 0 { cliBudgetFinish() } else { cliFinishSummary() }
+    if cliStdExports != "" { cliJsonOut = cliStdExportsText }
     return cliBeginPrint()
   }
   cliCurFile = cliFiles[cliFileIdx]
