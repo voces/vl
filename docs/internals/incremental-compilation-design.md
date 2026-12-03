@@ -621,14 +621,15 @@ Each says what it compares.
      compiler crash, and the two must be separable in a report. The message names both keys,
      the first differing offset, and the first transcript step whose replay disagreed, if any.
    - **The schedule (chosen here):**
-     - For Q2's trial week, agents and the CI cache job verify EVERY hit
-       (`VL_COMPILE_CACHE_VERIFY=1`).
+     - For Q2's trial week, agents verify 1 hit in 4 (`VL_COMPILE_CACHE_VERIFY=sample:4`;
+       coordinator ruling, 2026-12-03, which replaced "every hit": verifying every hit leaves
+       an agent no saving in the week the saving is meant to be observed). There is no CI cache.
      - After that week they verify a deterministic 1 in 20 (`VL_COMPILE_CACHE_VERIFY=sample:20`),
        selected by `H(result key, UTC day)`, not by the key alone: a key-only selector verifies
        the same 5% of entries forever and never the other 95%. The trace logs the selector so a
        sampled mismatch reproduces.
      - Users verify nothing.
-   - So the agent win quoted in §5 is ~95% of the hit savings after the trial week, and zero
+   - So the agent win quoted in §5 is ~95% of the hit savings after the trial week, and ~75%
      during it.
 2. **A cold-versus-hit test** (`tests/vl_compile_cache_test.ts`, new).
    - Population: a fixed, named sample of `tests/cases` modules that import (so the fetch loop
@@ -829,7 +830,7 @@ sunpa's unless stated, and anything not yet measured is marked as an estimate.
 | stage | what | effort | expected win | soundness gate | savings gate |
 | --- | --- | --- | --- | --- | --- |
 | **S0** | Phase marks: the guest reports parse, check, mono, emit and sections boundaries to `VL_PROFILE` (a fuel or clock stamp at each `emitProgram` pass-table step) | ½–1 | none directly; it turns §1's "≥ 80% emit" bound into a split, which decides S4 versus S6 | byte-identical output with marks on (marks are host-side reads) | it prints the split for sunpa and the self-compile |
-| **S1** | The whole-action file cache (§4.1–4.4, 4.7): host transcript, two-level key, results with replayed text, `VL_COMPILE_CACHE_VERIFY`, `VL_NO_COMPILE_CACHE`, `VL_COMPILE_CACHE_TRACE`, pruning; for `test`, `build`, `run`, `check` | 4–6 | an unchanged `vl test src/` goes from 25.7 s to under ~1 s (estimate); editing a small test file costs that file's compile; agents re-gating an unchanged tree skip repeated compiles: none during the trial week, when every hit is verified, and 19 in 20 after it | gates 1–4 of §4.2 | `VL_COMPILE_CACHE_TRACE` hit and miss counts on sunpa's edit loop, and on one agent day's harness compiles |
+| **S1** | The whole-action file cache (§4.1–4.4, 4.7): host transcript, two-level key, results with replayed text, `VL_COMPILE_CACHE_VERIFY`, `VL_NO_COMPILE_CACHE`, `VL_COMPILE_CACHE_TRACE`, pruning; for `test`, `build`, `run`, `check` | 4–6 | an unchanged `vl test src/` goes from 25.7 s to under ~1 s (estimate); editing a small test file costs that file's compile; agents re-gating an unchanged tree skip repeated compiles: 3 in 4 during the trial week, when 1 hit in 4 is verified, and 19 in 20 after it | gates 1–4 of §4.2 | `VL_COMPILE_CACHE_TRACE` hit and miss counts on sunpa's edit loop, and on one agent day's harness compiles |
 | **S2** | The `-O` chain cache (A2 in §4.6) | 1 | up to 10.3 s of sunpa's 32.3 s `-O3` (`27e3417`) when the emitted bytes did not move | the same verify mode; the mutation matrix gains "one emitted byte" and "one `-O` flag" | the hit rate over a week of sunpa's `-O3` builds |
 | **S3** | `--watch` for `test`, `build`, `run` and `check` (§4.9), resident, polling, pool-backed | 3–5 | no per-action speed beyond S1; the loop becomes automatic, and unchanged files cost nothing | a watch session's report must equal a cold run's after each edit in a scripted edit sequence | wall time from save to report for the beast-edit case |
 | **S4** | Keep cutting compile cost on sunpa's shape (`C-compile-hotspots` and its successors) | ongoing | the only stage that speeds the compile whose input changed; headroom suggested by the 10× per-line gap | byte-identical output, which every perf PR already shows | fuel on a committed sunpa-shaped generator, beside `plumb-shape-cost.vl` |
@@ -837,10 +838,17 @@ sunpa's unless stated, and anything not yet measured is marked as an estimate.
 | **S6** | Per-function and per-instance emit reuse: the emitter writes bodies against symbolic indices (function, type, global, string, union tag) and a late pass assigns and patches them, inside the one module; cache each body keyed on its typed body and the interface hashes of what it references | months; high risk | the edited graph's compile scales with what changed: most of a 25.0 s build when one function body changes (estimate, pending S0) | cold-versus-incremental byte identity over the whole corpus and the self-compile, run continuously; the memo census's in-place-fill lesson says this is where staleness would hide | S0's split, before and after |
 | — | separate compilation and linking (plumb) | separate track | — | — | — |
 
-**S1 as built (lane CA, opt-in).** `scripts/vl-host/src/compile_cache.rs`;
-`tests/vl_compile_cache_test.ts` holds gates 2 and 3 and the unclassified-channel guard.
-- Active only under `VL_COMPILE_CACHE=1`; `VL_NO_COMPILE_CACHE`, `VL_COMPILE_CACHE_TRACE`,
-  `VL_COMPILE_CACHE_MAX_MB` and `VL_COMPILE_CACHE_VERIFY=1` (exit 71 on a mismatch) as above.
+**S1 as built (lane CA; on by default outside CI since lane IC-8's A3).**
+`scripts/vl-host/src/compile_cache.rs`; `tests/vl_compile_cache_test.ts` holds gates 2 and 3
+and the unclassified-channel guard.
+- On unless `VL_COMPILE_CACHE=0`, `VL_NO_COMPILE_CACHE=1`, or `$CI` is set (not empty, `0` or
+  `false`) without `VL_COMPILE_CACHE=1` (Q2, answered A; coordinator ruling, 2026-12-03).
+  `VL_COMPILE_CACHE_TRACE`, `VL_COMPILE_CACHE_MAX_MB` and `VL_COMPILE_CACHE_VERIFY` (exit 71
+  on a mismatch) as above.
+- Gate 4: `gate.sh`, `native-fixpoint.sh`, `refresh-compiler.sh --prove-fixpoint` and every
+  workflow's `env:` set `VL_NO_COMPILE_CACHE=1`, and `nativeEnv` (`tests/support/tree.ts` and
+  its Node twin) does for every test spawn. The cache's own tests set it to `0`. The merge
+  queue and PR CI therefore prove every compile cold; there is no CI cache.
   Entries live in `<cache dir>/compile/` (`<manifest key>.m`, `<result key>.r`), not
   `compiles/`. The host build id is `build.rs`'s `$VL_HOST_BUILD_ID`, printed by
   `vl --version` as `host: <id> (features: …)`; the cache test re-derives it from the tree,
@@ -884,8 +892,30 @@ sunpa's unless stated, and anything not yet measured is marked as an estimate.
   compile as well as the chain; the host id re-derived. The embedded rung has no row: it is
   `sha256` of the baked bytes, the same function, and a test cannot rebuild the host with a
   seed in it.
-- Left for default-on: gate 4 (`VL_NO_COMPILE_CACHE=1` in `gate.sh` and CI); lookups before
-  the pool is sized (§4.4); the trial week.
+- Concurrency (§4.4): every entry is written to a temp file named by pid, clock and a
+  sequence number and renamed into place; a result carries its own SHA-256 and a damaged one
+  is never served; a manifest names a result only after the result is written; pruning skips
+  the writer's own entry, deletes only temp files over an hour old, and a reader whose entry
+  was pruned meanwhile reads a miss. The cache test races twelve builds on one directory
+  under a 0 MiB prune target, twice (the second verified), and requires every module to be
+  its cold bytes and no temp file to remain.
+- Left: lookups before the pool is sized (§4.4).
+
+**The trial week (2026-12-03 to 2026-12-10).** The default turns on with 1 agent hit in 4
+verified: `.claude/settings.json` sets `VL_COMPILE_CACHE_VERIFY=sample:4` for every Claude Code
+session in this repo (coordinator ruling, 2026-12-03). A sampled hit costs a cold compile as
+well; the other three keep their saving.
+- What is watched: exit 71 anywhere, and `rejected (corrupt result)` traces. The mismatch
+  message names the manifest key, the result key and the first differing offset, and the
+  `verify sample:4@<day> selects result <key>` trace line before it names the day, so
+  `VL_COMPILE_CACHE_VERIFY=sample:4@<day>` reproduces it.
+- **Reporting a mismatch:** file an inventory row (a clause-1 defect: a stale result) with
+  the mismatch message, the trace line and the command; and set `VL_NO_COMPILE_CACHE=1` in
+  `.claude/settings.json`'s `env` until the fix merges, so no agent is served from the cache
+  meanwhile.
+- On 2026-12-10, with no mismatch, the setting becomes `sample:20` (1 hit in 20, rotating
+  daily).
+- Users verify nothing: the setting is the agents' only.
 
 **The `check` action (opt-in, with S1).** One action is one `vl check` invocation, whatever
 its paths: the report is whole-run (one summary, pooled roots folded in by the parent), so it
@@ -2336,7 +2366,7 @@ caller that reads rows from a served check would need the rows banked with the m
     - the key is the whole host-to-guest transcript, recorded at the one wrapper the host calls
       the instance through;
     - over-keying of the environment by default;
-    - verify mode, full during the trial week and sampled after it;
+    - verify mode, sampled 1 in 4 during the trial week and 1 in 20 after it;
     - the mutation matrix with its controls.
   - Residual exposure: a future host-to-guest channel added without joining the transcript.
     §4.2's guard fails on any guest export the host calls, and any `CMD_*` code, that its

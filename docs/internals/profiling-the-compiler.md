@@ -71,7 +71,7 @@ Notes, each of which cost something to learn:
 
 **FUEL, PER PHASE: `VL_PROFILE_GUEST_FUEL=1` under `$VL_FUEL=1`.** Each sample then weighs the
 fuel burned since the one before, and the weights sum to the run's `[fuel] guest` total
-(`tests/vl_profile_fuel_weight_test.ts`). `vl run scripts/perf/profile-phases.vl -- <p.json>
+(`tests/vl/profile_fuel_weight.test.vl`). `vl run scripts/perf/profile-phases.vl -- <p.json>
 --fuel <n> --weighted` sums them per pipeline phase. Two runs of one seed agree to 0.01G per phase,
 where the sample shares move by a point or more with box load. `scripts/self-compile-time.sh`
 prints this split on every gate run (the pair's stage 4 is profiled this way) and under
