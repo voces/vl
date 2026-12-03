@@ -467,7 +467,9 @@ counts, it makes the soundness review's freeze mechanical (coordinator ruled, 20
   and of `recFreshConvert*` functions anywhere in `compiler/`;
 - the rows of `scripts/late-tags-baseline.txt`;
 - I1a's three old type producers, read outside INST's one reader: `nodeTyIx*`, `elab*TyAt` and
-  `monoRecheckDepth` references in `compiler/`.
+  `monoRecheckDepth` references in `compiler/`. Exception: the INST L2 solver (ARROW-2), +2 on
+  `nodeTyIx*`, coordinator ruling 2026-12-03; its reads funnel through `arrowTyAt` in
+  `compiler/arrow_sites.vl`, so INST's one reader replaces a single call.
 
 **A PR may raise one only when its body names the clause-1 row it closes**, and it writes the
 baseline (`-- --write-baseline`) in the same PR. A fall is written by the PR that earns it.
