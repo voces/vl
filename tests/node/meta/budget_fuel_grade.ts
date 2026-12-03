@@ -2,7 +2,12 @@
 // baseline only cumulatively. Each case grades a canned stage 4 (`--pair`) with no build: the
 // fuel, the base fuel and the baseline are given, so only the grading is under test.
 
-const ROOT = new URL("../", import.meta.url).pathname;
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { commandAsync } from "../support/tree.ts";
+const ROOT = new URL("../../../", import.meta.url).pathname;
 
 // A child's env merges with this process's, so a caller's base (the queue exports all three) would
 // reach the script: each case sets them, empty where it means none.
@@ -22,7 +27,7 @@ const FAKE_CENSUS = `#!/bin/sh
 printf '{"total_count":%s,"total_bytes":%s}\\n' "\${FAKE_ALLOCS:-100}" "\${FAKE_ALLOC_BYTES:-1000}"
 `;
 async function fakeCensus(dir: string): Promise<string> {
-  await Deno.writeTextFile(`${dir}/census.sh`, FAKE_CENSUS);
+  await writeFileSync(`${dir}/census.sh`, FAKE_CENSUS);
   return `sh ${dir}/census.sh`;
 }
 
@@ -46,23 +51,23 @@ type Case = {
 };
 
 async function grade(c: Case): Promise<{ code: number; out: string }> {
-  const dir = await Deno.makeTempDir({ prefix: "fuel_grade_" });
+  const dir = await mkdtempSync(join(tmpdir(), "fuel_grade_"));
   try {
-    await Deno.writeTextFile(
+    await writeFileSync(
       `${dir}/stage4.time`,
       `[fuel] guest: ${c.fuel}\n${
         gcLine(c.coll ?? 20, c.live ?? 1048576)
       }\nuser 40.0\nsys 1.0\n`,
     );
-    await Deno.writeTextFile(
+    await writeFileSync(
       `${dir}/baseline.json`,
       `{\n"fuel": ${c.baseline},\n"factor": 1.5,\n"tier": 0.01,\n"commit": "x"\n}\n`,
     );
-    await Deno.writeTextFile(
+    await writeFileSync(
       `${dir}/ledger.txt`,
       `${c.baseline}\tx\t#1\ttest baseline\n`,
     );
-    await Deno.writeTextFile(`${dir}/seed.wasm`, "");
+    await writeFileSync(`${dir}/seed.wasm`, "");
     const env: Record<string, string> = {
       VL: "/bin/true",
       SEED: `${dir}/seed.wasm`,
@@ -87,16 +92,14 @@ async function grade(c: Case): Promise<{ code: number; out: string }> {
     if (c.baseLive !== undefined) {
       env.SELF_COMPILE_BASE_LIVE_KIB = String(c.baseLive);
     }
-    const p = await new Deno.Command("bash", {
+    const p = await commandAsync("bash", {
       args: [`${ROOT}scripts/self-compile-time.sh`, "--pair", dir],
       env,
-      stdout: "piped",
-      stderr: "piped",
-    }).output();
+    });
     const dec = new TextDecoder();
     return { code: p.code, out: dec.decode(p.stdout) + dec.decode(p.stderr) };
   } finally {
-    await Deno.remove(dir, { recursive: true });
+    await rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -115,7 +118,7 @@ function expect(
 
 const G = 100_000_000_000;
 
-Deno.test("fuel grade: a batch under the tier on its base passes, whatever master's drift", async () => {
+test("fuel grade: a batch under the tier on its base passes, whatever master's drift", async () => {
   const r = await grade({
     fuel: G + G / 200,
     base: String(G),
@@ -126,12 +129,12 @@ Deno.test("fuel grade: a batch under the tier on its base passes, whatever maste
   expect("per-PR line", r, 0, "+0.50% on 100000000000 (base fuel given)");
 });
 
-Deno.test("fuel grade: a batch past the tier on its base reds", async () => {
+test("fuel grade: a batch past the tier on its base reds", async () => {
   const r = await grade({ fuel: G + G / 50, base: String(G), baseline: G });
   expect("rise", r, 1, "SELF-COMPILE FUEL ROSE +2.00% on its base");
 });
 
-Deno.test("fuel grade: past 1.5x the ledgered baseline still reds", async () => {
+test("fuel grade: past 1.5x the ledgered baseline still reds", async () => {
   const r = await grade({
     fuel: G + G / 10 * 6,
     base: String(G + G / 10 * 6),
@@ -140,7 +143,7 @@ Deno.test("fuel grade: past 1.5x the ledgered baseline still reds", async () => 
   expect("factor", r, 1, "SELF-COMPILE COST TRIPWIRE");
 });
 
-Deno.test("fuel grade: with no base, the per-PR tier falls back to the ledgered baseline", async () => {
+test("fuel grade: with no base, the per-PR tier falls back to the ledgered baseline", async () => {
   expect(
     "fallback ok",
     await grade({ fuel: G + G / 200, base: "none", baseline: G }),
@@ -156,7 +159,7 @@ Deno.test("fuel grade: with no base, the per-PR tier falls back to the ledgered 
 });
 
 // MEMORY, on the same base as fuel: collections past the base's + 2, peak live past +3%.
-Deno.test("fuel grade: collections and peak live are graded on the base", async () => {
+test("fuel grade: collections and peak live are graded on the base", async () => {
   const at = {
     fuel: G,
     base: String(G),
@@ -185,7 +188,7 @@ Deno.test("fuel grade: collections and peak live are graded on the base", async 
 });
 
 // ALLOCATION, on the same base: the count and the field bytes, each past +1%.
-Deno.test("fuel grade: allocations and allocated bytes are graded on the base", async () => {
+test("fuel grade: allocations and allocated bytes are graded on the base", async () => {
   const at = {
     fuel: G,
     base: String(G),
@@ -232,12 +235,10 @@ exit 0
 `;
 
 async function git(cwd: string, ...args: string[]) {
-  const p = await new Deno.Command("git", {
+  const p = await commandAsync("git", {
     args,
     cwd,
-    stdout: "null",
-    stderr: "piped",
-  }).output();
+  });
   if (p.code !== 0) {
     throw new Error(
       `git ${args.join(" ")}: ${new TextDecoder().decode(p.stderr)}`,
@@ -247,14 +248,14 @@ async function git(cwd: string, ...args: string[]) {
 
 /** A checkout whose HEAD edits compiler/ past its first commit, the base. */
 async function checkout(): Promise<string> {
-  const dir = await Deno.makeTempDir({ prefix: "fuel_base_" });
-  await Deno.mkdir(`${dir}/scripts`);
-  await Deno.mkdir(`${dir}/compiler`);
+  const dir = await mkdtempSync(join(tmpdir(), "fuel_base_"));
+  await mkdirSync(`${dir}/scripts`);
+  await mkdirSync(`${dir}/compiler`);
   for (const f of ["self-compile-time.sh", "self-compile-gc.sh"]) {
-    await Deno.copyFile(`${ROOT}scripts/${f}`, `${dir}/scripts/${f}`);
+    await copyFileSync(`${ROOT}scripts/${f}`, `${dir}/scripts/${f}`);
   }
-  await Deno.writeTextFile(`${dir}/deno.json`, "{}\n");
-  await Deno.writeTextFile(`${dir}/compiler/entry.vl`, "print(1)\n");
+  await writeFileSync(`${dir}/deno.json`, "{}\n");
+  await writeFileSync(`${dir}/compiler/entry.vl`, "print(1)\n");
   await git(dir, "init", "-q");
   await git(dir, "add", "-A");
   await git(
@@ -267,7 +268,7 @@ async function checkout(): Promise<string> {
     "-qm",
     "base",
   );
-  await Deno.writeTextFile(`${dir}/compiler/entry.vl`, "print(2)\n");
+  await writeFileSync(`${dir}/compiler/entry.vl`, "print(2)\n");
   await git(
     dir,
     "-c",
@@ -278,8 +279,8 @@ async function checkout(): Promise<string> {
     "-qam",
     "candidate",
   );
-  await Deno.writeTextFile(`${dir}/vl`, FAKE_VL);
-  await Deno.chmod(`${dir}/vl`, 0o755);
+  await writeFileSync(`${dir}/vl`, FAKE_VL);
+  await chmodSync(`${dir}/vl`, 0o755);
   return dir;
 }
 
@@ -290,18 +291,18 @@ async function gradeOnBase(
   fuel: number,
   explicit = true,
 ): Promise<{ code: number; out: string }> {
-  const dir = await Deno.makeTempDir({ prefix: "fuel_grade_", dir: co });
-  await Deno.writeTextFile(
+  const dir = await mkdtempSync(join(tmpdir(), "fuel_grade_"));
+  await writeFileSync(
     `${dir}/stage4.time`,
     `[fuel] guest: ${G}\n${gcLine(20, 1048576)}\nuser 40.0\nsys 1.0\n`,
   );
-  await Deno.writeTextFile(
+  await writeFileSync(
     `${dir}/baseline.json`,
     `{\n"fuel": ${G},\n"factor": 1.5,\n"tier": 0.01,\n"commit": "x"\n}\n`,
   );
-  await Deno.writeTextFile(`${dir}/ledger.txt`, `${G}\tx\t#1\ttest baseline\n`);
-  await Deno.writeTextFile(`${dir}/seed.wasm`, "candidate seed");
-  const p = await new Deno.Command("bash", {
+  await writeFileSync(`${dir}/ledger.txt`, `${G}\tx\t#1\ttest baseline\n`);
+  await writeFileSync(`${dir}/seed.wasm`, "candidate seed");
+  const p = await commandAsync("bash", {
     args: [`${co}/scripts/self-compile-time.sh`, "--pair", dir],
     env: {
       VL: `${co}/vl`,
@@ -315,9 +316,7 @@ async function gradeOnBase(
       FAKE_FUEL: String(fuel),
       ALLOC_CENSUS: await fakeCensus(dir),
     },
-    stdout: "piped",
-    stderr: "piped",
-  }).output();
+  });
   const dec = new TextDecoder();
   return { code: p.code, out: dec.decode(p.stdout) + dec.decode(p.stderr) };
 }
@@ -325,13 +324,13 @@ async function gradeOnBase(
 /** The one cached entry's stored seed. */
 async function cachedSeed(co: string): Promise<string> {
   const root = `${co}/cache/vl/base-fuel-seed`;
-  for await (const e of Deno.readDir(root)) {
+  for await (const e of readdirSync(root, { withFileTypes: true })) {
     return `${root}/${e.name}/seed.wasm`;
   }
   throw new Error(`no cache entry under ${root}`);
 }
 
-Deno.test("fuel grade: the base's L2 is cached by its fixpoint seed and read back", async () => {
+test("fuel grade: the base's L2 is cached by its fixpoint seed and read back", async () => {
   const co = await checkout();
   try {
     expect(
@@ -348,16 +347,16 @@ Deno.test("fuel grade: the base's L2 is cached by its fixpoint seed and read bac
       `+0.00% on ${G} (base `,
     );
   } finally {
-    await Deno.remove(co, { recursive: true });
+    await rmSync(co, { recursive: true, force: true });
   }
 });
 
-Deno.test("fuel grade: a stale base cache entry is refused, not read", async () => {
+test("fuel grade: a stale base cache entry is refused, not read", async () => {
   const co = await checkout();
   try {
     expect("measured", await gradeOnBase(co, "fix-a", G * 1.004), 0, "(base ");
     // The entry's stored seed no longer matches the fixpoint: its fuel is not trusted.
-    await Deno.writeTextFile(
+    await writeFileSync(
       await cachedSeed(co),
       "another lineage's fixpoint",
     );
@@ -365,11 +364,11 @@ Deno.test("fuel grade: a stale base cache entry is refused, not read", async () 
     expect("refused", r, 0, "holds another seed; measured again");
     expect("measured again", r, 0, `+0.00% on ${G} (base `);
   } finally {
-    await Deno.remove(co, { recursive: true });
+    await rmSync(co, { recursive: true, force: true });
   }
 });
 
-Deno.test("fuel grade: another fixpoint of the same tree gets its own entry", async () => {
+test("fuel grade: another fixpoint of the same tree gets its own entry", async () => {
   const co = await checkout();
   try {
     expect("first", await gradeOnBase(co, "fix-a", G * 1.004), 0, "-0.40% on ");
@@ -380,17 +379,17 @@ Deno.test("fuel grade: another fixpoint of the same tree gets its own entry", as
       `+0.00% on ${G} (base `,
     );
   } finally {
-    await Deno.remove(co, { recursive: true });
+    await rmSync(co, { recursive: true, force: true });
   }
 });
 
-Deno.test("fuel grade: a default base behind origin/master's tip is warned, naming the lag", async () => {
+test("fuel grade: a default base behind origin/master's tip is warned, naming the lag", async () => {
   const co = await checkout();
   try {
     // origin/master moved two merges past the base this branch was built on.
     await git(co, "checkout", "-q", "-b", "tip", "HEAD~1");
     for (const n of [3, 4]) {
-      await Deno.writeTextFile(`${co}/compiler/entry.vl`, `print(${n})\n`);
+      await writeFileSync(`${co}/compiler/entry.vl`, `print(${n})\n`);
       await git(
         co,
         "-c",
@@ -413,6 +412,6 @@ Deno.test("fuel grade: a default base behind origin/master's tip is warned, nami
       throw new Error(`explicit base: want no warning, got:\n${e.out}`);
     }
   } finally {
-    await Deno.remove(co, { recursive: true });
+    await rmSync(co, { recursive: true, force: true });
   }
 });

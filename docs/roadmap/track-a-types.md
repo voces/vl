@@ -1,7 +1,7 @@
 # Track A — Type system
 
 The forward items of the type-system track, linked from [`ROADMAP.md`](../../ROADMAP.md). The
-rules there apply here, and `tests/roadmap_honest_test.ts` gates this file too.
+rules there apply here, and `tests/node/meta/roadmap_honest.ts` gates this file too.
 - A finished item is deleted in the PR that adds its CHANGELOG line.
 - A defect is a row in [`inventory/`](../internals/inventory/), and this file cites only open rows.
 - A question for the owner is a section of [`open-rulings.md`](../internals/open-rulings.md).

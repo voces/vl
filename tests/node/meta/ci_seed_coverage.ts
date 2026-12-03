@@ -15,7 +15,9 @@
 // moment such a test exists. Wire a new seed-backed test into `ci-native`
 // (preferably via the `vl_*`/`selfhost_native_*` naming) and this goes green.
 
-import { ROOT } from "./support/tree.ts";
+import { readFileSync, readdirSync } from "node:fs";
+import { test } from "node:test";
+import { ROOT } from "../support/tree.ts";
 
 const TESTS_DIR = `${ROOT}/tests`;
 const CI_YML = `${ROOT}/.github/workflows/ci.yml`;
@@ -56,10 +58,10 @@ const isSeedBacked = (src: string): boolean =>
 // rule called that pure test seed-backed and failed the guard.
 const seedBackedSupport = (): RegExp[] => {
   const out: RegExp[] = [];
-  for (const entry of Deno.readDirSync(`${TESTS_DIR}/support`)) {
-    if (!entry.isFile || !entry.name.endsWith(".ts")) continue;
+  for (const entry of readdirSync(`${TESTS_DIR}/support`, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".ts")) continue;
     if (entry.name === TREE) continue;
-    const src = Deno.readTextFileSync(`${TESTS_DIR}/support/${entry.name}`);
+    const src = readFileSync(`${TESTS_DIR}/support/${entry.name}`, "utf8");
     if (!isSeedBacked(src)) continue;
     const spec = entry.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     out.push(new RegExp(`from\\s+"[^"]*support/${spec}"`));
@@ -71,15 +73,15 @@ const seedBackedSupport = (): RegExp[] => {
 const coveredByGlob = (name: string): boolean =>
   /^selfhost_native_.*_test\.ts$/.test(name) || /^vl_.*_test\.ts$/.test(name);
 
-Deno.test("ci-seed-coverage: every seed-backed test runs in ci-native (glob or explicit)", () => {
-  const ci = Deno.readTextFileSync(CI_YML);
+test("ci-seed-coverage: every seed-backed test runs in ci-native (glob or explicit)", () => {
+  const ci = readFileSync(CI_YML, "utf8");
 
   const support = seedBackedSupport();
   const seedBacked: string[] = [];
-  for (const entry of Deno.readDirSync(TESTS_DIR)) {
-    if (!entry.isFile || !entry.name.endsWith("_test.ts")) continue;
+  for (const entry of readdirSync(TESTS_DIR, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith("_test.ts")) continue;
     if (entry.name === SELF) continue;
-    const src = Deno.readTextFileSync(`${TESTS_DIR}/${entry.name}`);
+    const src = readFileSync(`${TESTS_DIR}/${entry.name}`, "utf8");
     const viaSupport = support.some((re) => re.test(src));
     if (isSeedBacked(src) || viaSupport) seedBacked.push(entry.name);
   }
@@ -97,7 +99,7 @@ Deno.test("ci-seed-coverage: every seed-backed test runs in ci-native (glob or e
         "as pure. Verify the detection still matches the self-ignore convention.",
     );
   }
-  if (!Deno.readTextFileSync(`${TESTS_DIR}/support/${TREE}`).includes("vl-compiler.wasm")) {
+  if (!readFileSync(`${TESTS_DIR}/support/${TREE}`, "utf8").includes("vl-compiler.wasm")) {
     throw new Error(
       `tests/support/${TREE} no longer defines the seed path, so excluding it ` +
         `from the support scan excludes nothing. Point TREE at whichever module ` +

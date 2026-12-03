@@ -1368,7 +1368,7 @@ export const memberCompletionsFromWasm = (
 // `playground/src/main.ts`), and three of the five had never learned `match`.
 // The consequence was user-visible: `invalidNewNameReason` reads this list, so
 // the LSP ACCEPTED renaming a binding to `match` and produced a file that does
-// not parse. `tests/keyword_vocabulary_test.ts` now DERIVES both sets from the
+// not parse. `tests/node/meta/keyword_vocabulary.ts` now DERIVES both sets from the
 // compiler's own source and fails on any disagreement — so this stays a copy,
 // but no longer an unchecked one. The old header cited `lexer.ts`'s `KEYWORDS`
 // map, a file kill-TS deleted; the authority is `compiler/lexer.vl`.

@@ -7,7 +7,9 @@
 // `git ls-files`; each such test is either listed or named below with the reason it is not
 // a reader. No assertion library, per CLAUDE.md.
 
-const ROOT = new URL("..", import.meta.url).pathname;
+import { readFileSync, readdirSync } from "node:fs";
+import { test } from "node:test";
+const ROOT = new URL("../../..", import.meta.url).pathname;
 const LIST = ".github/docs-checks.txt";
 
 // Mentions a doc only in a failure message, or reads only .md fixtures it writes itself.
@@ -29,7 +31,7 @@ const NOT_READERS: Record<string, string> = {
   "tests/vl_changelog_fold_test.ts": "fixture",
   "tests/vl_seed_provenance_test.ts": "fixture",
   "tests/vl_survey_regrade_port_test.ts": "fixture",
-  "tests/ci_docs_only_test.ts": "this guard: reads only the list and ci.yml",
+  "tests/node/meta/ci_docs_only.ts": "this guard: reads only the list and ci.yml",
 };
 
 const MAY_READ = /docs(\/|\\\/)|\.md\b|ls-files/;
@@ -37,18 +39,18 @@ const COMMENT = /^\s*(\/\/|\*|\/\*)/;
 const SEEDED =
   /import\s*\{[^}]*\b(VL|COMPILER)\b[^}]*\}\s*from\s*"\.\/support\/(tree|vl)\.ts"|vl-compiler\.wasm/;
 
-const read = (p: string) => Deno.readTextFileSync(`${ROOT}${p}`);
+const read = (p: string) => readFileSync(`${ROOT}${p}`, "utf8");
 const code = (p: string) =>
   read(p).split("\n").filter((l) => !COMMENT.test(l)).join("\n");
 
 function sources(): string[] {
   const out: string[] = [];
-  for (const e of Deno.readDirSync(`${ROOT}tests`)) {
-    if (e.isFile && e.name.endsWith("_test.ts")) out.push(`tests/${e.name}`);
+  for (const e of readdirSync(`${ROOT}tests`, { withFileTypes: true })) {
+    if (e.isFile() && e.name.endsWith("_test.ts")) out.push(`tests/${e.name}`);
   }
-  for (const d of ["tests/support", "tests/node", "tests/node/support"]) {
-    for (const e of Deno.readDirSync(`${ROOT}${d}`)) {
-      if (e.isFile && e.name.endsWith(".ts")) out.push(`${d}/${e.name}`);
+  for (const d of ["tests/support", "tests/node", "tests/node/support", "tests/node/meta"]) {
+    for (const e of readdirSync(`${ROOT}${d}`, { withFileTypes: true })) {
+      if (e.isFile() && e.name.endsWith(".ts")) out.push(`${d}/${e.name}`);
     }
   }
   return out.sort();
@@ -58,7 +60,7 @@ const listed = read(LIST).split("\n").map((l) => l.trim()).filter((l) =>
   l !== "" && !l.startsWith("#")
 );
 
-Deno.test("every test that may read a doc is in the docs-only list or named as no reader", () => {
+test("every test that may read a doc is in the docs-only list or named as no reader", () => {
   const missing = sources().filter((p) =>
     MAY_READ.test(code(p)) && !listed.includes(p) && !(p in NOT_READERS)
   );
@@ -72,7 +74,7 @@ Deno.test("every test that may read a doc is in the docs-only list or named as n
   }
 });
 
-Deno.test("every NOT_READERS entry still exists and still mentions a doc", () => {
+test("every NOT_READERS entry still exists and still mentions a doc", () => {
   const stale = Object.keys(NOT_READERS).filter((p) => {
     try {
       return !MAY_READ.test(code(p));
@@ -87,7 +89,7 @@ Deno.test("every NOT_READERS entry still exists and still mentions a doc", () =>
   }
 });
 
-Deno.test("every docs-only check exists, needs no seed, and is not also a NOT_READERS entry", () => {
+test("every docs-only check exists, needs no seed, and is not also a NOT_READERS entry", () => {
   const bad: string[] = [];
   for (const p of listed) {
     let src: string;
@@ -112,7 +114,7 @@ Deno.test("every docs-only check exists, needs no seed, and is not also a NOT_RE
   }
 });
 
-Deno.test("the ci job runs the list when the change is docs-only", () => {
+test("the ci job runs the list when the change is docs-only", () => {
   const ci = read(".github/workflows/ci.yml");
   const step =
     /if: steps\.docs_check\.outputs\.docs_only == 'true'\n\s+run: \|\n\s+deno test [^\n]*\.github\/docs-checks\.txt[^\n]*\n\s+node [^\n]*--test [^\n]*\.github\/docs-checks\.txt/;

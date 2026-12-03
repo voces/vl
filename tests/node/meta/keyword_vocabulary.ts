@@ -39,15 +39,17 @@
 //
 // PURE — no seed, no binary. It runs in the `ci` job.
 
-import { ROOT } from "./support/tree.ts";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { ROOT } from "../support/tree.ts";
 
-import { VL_HARD_KEYWORDS, VL_SOFT_KEYWORDS } from "../lsp/src/typeFeatures.ts";
+import { VL_HARD_KEYWORDS, VL_SOFT_KEYWORDS } from "../../../lsp/src/typeFeatures.ts";
 
 const assert = (cond: boolean, msg: string): void => {
   if (!cond) throw new Error(msg);
 };
 
-const read = (rel: string): string => Deno.readTextFileSync(`${ROOT}/${rel}`);
+const read = (rel: string): string => readFileSync(`${ROOT}/${rel}`, "utf8");
 
 const LEXER = "compiler/lexer.vl";
 const PARSER = "compiler/parser.vl";
@@ -157,7 +159,7 @@ const ALL = set([...HARD, ...SOFT]);
 
 // ── 1. the LSP's two lists ────────────────────────────────────────────────────
 
-Deno.test("keywords: VL_HARD_KEYWORDS is exactly the lexer's reserved set", () => {
+test("keywords: VL_HARD_KEYWORDS is exactly the lexer's reserved set", () => {
   assert(
     eq(VL_HARD_KEYWORDS, HARD),
     `${TYPE_FEATURES} VL_HARD_KEYWORDS disagrees with ${LEXER} \`keywordKind\`:\n` +
@@ -170,7 +172,7 @@ Deno.test("keywords: VL_HARD_KEYWORDS is exactly the lexer's reserved set", () =
   );
 });
 
-Deno.test("keywords: VL_SOFT_KEYWORDS is exactly the parser's contextual set", () => {
+test("keywords: VL_SOFT_KEYWORDS is exactly the parser's contextual set", () => {
   assert(
     eq(VL_SOFT_KEYWORDS, SOFT),
     `${TYPE_FEATURES} VL_SOFT_KEYWORDS disagrees with ${PARSER}'s text guards:\n` +
@@ -181,7 +183,7 @@ Deno.test("keywords: VL_SOFT_KEYWORDS is exactly the parser's contextual set", (
   );
 });
 
-Deno.test("keywords: the two sets are disjoint, and hard means reserved", () => {
+test("keywords: the two sets are disjoint, and hard means reserved", () => {
   const both = HARD.filter((k) => SOFT.includes(k));
   assert(
     both.length === 0,
@@ -193,7 +195,7 @@ Deno.test("keywords: the two sets are disjoint, and hard means reserved", () => 
 
 // ── 2. the semantic-token class (`driver.vl` `lexClassOf`) ────────────────────
 
-Deno.test("keywords: lexClassOf classifies every hard keyword the lexer mints", () => {
+test("keywords: lexClassOf classifies every hard keyword the lexer mints", () => {
   const body = declText(read(DRIVER), "function lexClassOf(", DRIVER);
   const classified = set([...body.matchAll(/kind == "([A-Z_]+)"/g)].map((m) => m[1]));
   assert(
@@ -229,7 +231,7 @@ const tmWords = (pattern: string): string[] => {
   return out;
 };
 
-Deno.test("keywords: the TextMate grammar paints exactly the hard + soft vocabulary", () => {
+test("keywords: the TextMate grammar paints exactly the hard + soft vocabulary", () => {
   const grammar = JSON.parse(read(TMLANGUAGE));
   const words: string[] = [];
   for (const group of ["keywords", "constants"]) {
@@ -254,7 +256,7 @@ Deno.test("keywords: the TextMate grammar paints exactly the hard + soft vocabul
   );
 });
 
-Deno.test("keywords: the playground's Monarch table is exactly the hard + soft vocabulary", () => {
+test("keywords: the playground's Monarch table is exactly the hard + soft vocabulary", () => {
   const src = read(MONARCH);
   const m = src.match(/keywords:\s*\[([^\]]*)\]/);
   assert(
@@ -278,8 +280,8 @@ Deno.test("keywords: the playground's Monarch table is exactly the hard + soft v
 
 // ── 4. the consequence the drift had, pinned as a fact ────────────────────────
 
-Deno.test("keywords: rename refuses every hard and soft keyword as a new name", async () => {
-  const { invalidNewNameReason } = await import("../lsp/src/rename.ts");
+test("keywords: rename refuses every hard and soft keyword as a new name", async () => {
+  const { invalidNewNameReason } = await import("../../../lsp/src/rename.ts");
   for (const kw of HARD) {
     const why = invalidNewNameReason(kw);
     assert(

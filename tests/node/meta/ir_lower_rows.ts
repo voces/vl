@@ -2,6 +2,8 @@
 // row is called only inside an `lwRow*` accessor, which checks the row against the value it lays
 // out (`valtypeFits`'s relation). Every name the lowering imports from an `emit_*` module is
 // classified here, so a new import is either routed through an accessor or says what it decides.
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
 const FILES = ["compiler/ir_lower.vl", "compiler/ir_lower_ref.vl"];
 
 // `row`: chooses a row a value is built or read at, called only inside an `lwRow*` function.
@@ -244,28 +246,28 @@ function callersOf(src: string, name: string): string[] {
   return out;
 }
 
-Deno.test("every emit_* import the IR lowering takes is classified", async () => {
+test("every emit_* import the IR lowering takes is classified", async () => {
   const seen = new Set<string>();
   for (const f of FILES) {
-    for (const n of importsOf(await Deno.readTextFile(f))) {
+    for (const n of importsOf(await readFileSync(f, "utf8"))) {
       seen.add(n);
       if (!(n in TABLE)) {
         throw new Error(
-          `${f} imports \`${n}\`, which tests/ir_lower_rows_test.ts does not classify: want "row" (and an lwRow* accessor) or what it decides`,
+          `${f} imports \`${n}\`, which tests/node/meta/ir_lower_rows.ts does not classify: want "row" (and an lwRow* accessor) or what it decides`,
         );
       }
     }
   }
   for (const n of Object.keys(TABLE)) {
     if (!seen.has(n)) {
-      throw new Error(`tests/ir_lower_rows_test.ts classifies \`${n}\`, which no lowering file imports: delete its line`);
+      throw new Error(`tests/node/meta/ir_lower_rows.ts classifies \`${n}\`, which no lowering file imports: delete its line`);
     }
   }
 });
 
-Deno.test("a row reader is called only inside an lwRow* accessor", async () => {
+test("a row reader is called only inside an lwRow* accessor", async () => {
   for (const f of FILES) {
-    const src = await Deno.readTextFile(f);
+    const src = await readFileSync(f, "utf8");
     const imp = importsOf(src);
     for (const [n, why] of Object.entries(TABLE)) {
       if (why !== "row" || !imp.has(n)) continue;

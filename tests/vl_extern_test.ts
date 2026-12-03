@@ -16,7 +16,7 @@
 // as separate instances — is `tests/node/extern.ts`, under `node --test`.
 //
 // The `vl_` prefix is load-bearing: it is one of the globs `ci-native` auto-discovers
-// (tests/ci_seed_coverage_test.ts). GATING is the usual one — `SELFHOST_NATIVE_ALIGN=1`
+// (tests/node/meta/ci_seed_coverage.ts). GATING is the usual one — `SELFHOST_NATIVE_ALIGN=1`
 // plus a built binary and seed, so a fresh clone self-ignores.
 //
 // @test-timing native

@@ -7,7 +7,7 @@
 // exactly once across the 4 files, in the order the unsharded file used.
 //
 // Adding or removing a shard means renumbering ALL of them and updating the
-// ci-native "Corpus oracle" step — `tests/ci_seed_coverage_test.ts` fails until
+// ci-native "Corpus oracle" step — `tests/node/meta/ci_seed_coverage.ts` fails until
 // every shard is named there.
 import { registerCorpusOracle } from "./support/casesWasmOracle.ts";
 
