@@ -10,7 +10,24 @@ import {
 } from "./strutil"
 import { engineFailOffset } from "./engine_msg"
 import { setTestEmitRefusal } from "./emit_state"
-import { i32ListHas, strListDropLast, strListHas } from "./listutil"
+import {
+  i32ListHas,
+  strListDropLast,
+  strListHas,
+  u8ListLoadStaged,
+} from "./listutil"
+import {
+  A2L_READ_BYTES,
+  A2L_READ_STDIN,
+  A2L_READ_TEXT,
+  A2L_REALPATH,
+  a2lBegin,
+  a2lExitCode,
+  a2lReqPath,
+  a2lResume,
+  a2lStderr,
+  a2lStdout,
+} from "./addr2line"
 import { STRICT_EQ_CODE, i32ToStr } from "./ast"
 import {
   expInfColAt,
@@ -203,6 +220,9 @@ const CMD_TEST_COMPILE = 12 // compile every queued file; commit each outcome in
 const CMD_CHECK_ENQUEUE = 13   // queue check root `cliCmdPath` for the root pool
 const CMD_CHECK_POOL = 14      // check every queued root; commit each outcome in order
 const CMD_CHECK_ROOT_DONE = 15 // worker: root `cliCheckPick` is done (`cliExit`, `cliCmdData`)
+// `vl addr2line` reads a module's bytes and needs a directory's real path; both are the host's.
+const CMD_READ_FILE_BYTES = 16 // read file `cliCmdPath` into `cliBytesIn`; commit found
+const CMD_REALPATH = 17        // resolve `cliCmdPath` to its real path; commit it as a file read
 
 // The process exit codes (`docs/internals/cli-design.md` §Exit codes). The host reports
 // the same table, and `tests/cli_host_tables_test.ts` holds the two equal.
@@ -244,6 +264,7 @@ const ST_CHECK_ENQUEUED = 26  // the host queued one root for the root pool
 const ST_CHECK_POOLED = 27    // the host committed every queued root's outcome
 const ST_CHECK_NEXT = 28      // a worker awaits its next root (`cliCheckNextRoot`)
 const ST_WI_READ = 29         // got a root's source, read for its imports before the pool
+const ST_A2L = 30             // got the answer to a `vl addr2line` request (`addr2line.vl`)
 
 // ── protocol state ────────────────────────────────────────────────────────────
 let cliArgs: string[] = []      // committed argv (cliArgs[0] = the subcommand)
@@ -254,6 +275,7 @@ let cliCmdData = ""             // data payload of the current command (a print 
 const cliResultAcc = cpAccNew() // the host pushes a file's contents here
 let cliFileSrc = ""             // last committed file contents
 let cliFileFound = 0            // 1 = the host read the file, 0 = missing
+let cliBytesIn: u8[] = []       // the bytes a CMD_READ_FILE_BYTES staged
 let cliExit: CliExit = EXIT_OK  // the process exit code, read after CMD_DONE
 // A `--codegen` file whose emitted module the engine refused. `vl check` said rc 0 to
 // reach the emitter, so an invalid module is the compiler's fault by construction and
@@ -817,6 +839,16 @@ export function cliResultPush(c: i32) {
 // so it is the LSP's own intake.
 export function cliResultLoad(count: i32) {
   cpAccLoad(cliResultAcc, count)
+  return 0
+}
+// Empties the bytes a CMD_READ_FILE_BYTES stages.
+export function cliBytesInReset() {
+  cliBytesIn = []
+  return 0
+}
+// Appends the `count` bytes the host staged at linear memory 0.
+export function cliBytesInLoad(count: i32) {
+  u8ListLoadStaged(cliBytesIn, count)
   return 0
 }
 export function cliFileCommit(found: i32) {
@@ -4816,6 +4848,9 @@ function cliFmtFinish() {
 
 // ST_INIT: parse the arguments and start the command they name.
 function cliStepInit() {
+  if cliArgs.length > 0 && cliArgs[0] == "addr2line" {
+    return cliA2lServe(a2lBegin(cliArgs))
+  }
   cliParseArgs()
   if cliArgErr != "" { return cliUsageStop(cliArgErr) }
   if cliArgs.length == 0 { return cliUsageStop("vl: no subcommand") }
@@ -4975,6 +5010,23 @@ function cliStepFmtRead() {
   return CMD_PRINT_OUT
 }
 
+// Serves one `addr2line.vl` request, or prints its answer when it is done.
+function cliA2lServe(req: i32) {
+  cliCmdPath = a2lReqPath()
+  cliState = ST_A2L
+  if req == A2L_READ_BYTES { return CMD_READ_FILE_BYTES }
+  if req == A2L_READ_TEXT { return CMD_READ_FILE }
+  if req == A2L_REALPATH { return CMD_REALPATH }
+  if req == A2L_READ_STDIN { return CMD_READ_STDIN }
+  cliJsonOut = a2lStdout()
+  cliOut = a2lStderr()
+  const code = a2lExitCode()
+  cliExit = EXIT_OK
+  if code == EXIT_FAILED { cliExit = EXIT_FAILED }
+  if code == EXIT_USAGE { cliExit = EXIT_USAGE }
+  return cliBeginPrint()
+}
+
 export function cliNext() {
   // Dispatch on a local copy of the state: `cliState == N` would narrow the global to
   // the literal `N`, and a later `cliState = …` write is then checked against that.
@@ -5105,5 +5157,8 @@ export function cliNext() {
   if st == ST_TEST_COLLECT { return cliTestPlanRun() }
   if st == ST_TEST_RUN { return cliTestReport() }
   if st == ST_PRINT { return cliEmitNextOut() }
+  if st == ST_A2L {
+    return cliA2lServe(a2lResume(cliFileFound, cliFileSrc, cliBytesIn))
+  }
   return CMD_DONE
 }

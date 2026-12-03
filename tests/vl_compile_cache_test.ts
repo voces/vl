@@ -938,6 +938,8 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   cliArgCommit: "input",
   cliArgPush: "input",
   cliArgReset: "input",
+  cliBytesInLoad: "uncached",
+  cliBytesInReset: "uncached",
   cliCheckNextRoot: "input",
   cliCheckParentOf: "input",
   cliCheckPoolStage: "input",
@@ -1052,8 +1054,9 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   setTestCompilerTrap: "input",
   srcInLoad: "input",
   srcInReset: "input",
+  srcFunctionNameOut: "uncached",
   srcLocateOut: "uncached",
-  srcMapJson: "output",
+  srcMapJsonDirs: "output",
   srcOut: "output",
   srcRowsLoad: "input",
   srcRowsMove: "input",
@@ -1107,7 +1110,8 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
 // A pooled worker answers DONE, LIST_DIR (a constant 0), READ_FILE (recorded), the two
 // prints and STASH (outputs), and refuses every other code; `vl build` issues none. A
 // `vl check` action serves LIST_DIR and READ_FILE through the recorded reader, keys
-// VALIDATE on the host build, and stores no run that issued WRITE_FILE or READ_STDIN.
+// VALIDATE on the host build, and stores no run that issued WRITE_FILE, READ_STDIN,
+// READ_FILE_BYTES or REALPATH (`vl addr2line`'s).
 const COMMANDS: Record<string, "input" | "output" | "uncached"> = {
   CMD_DONE: "output",
   CMD_LIST_DIR: "input",
@@ -1125,6 +1129,8 @@ const COMMANDS: Record<string, "input" | "output" | "uncached"> = {
   CMD_CHECK_ENQUEUE: "input",
   CMD_CHECK_POOL: "input",
   CMD_CHECK_ROOT_DONE: "output",
+  CMD_READ_FILE_BYTES: "uncached",
+  CMD_REALPATH: "uncached",
 };
 
 Deno.test("compile cache: the seed is keyed on the bytes that compile, read once", async () => {

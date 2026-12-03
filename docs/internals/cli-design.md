@@ -141,7 +141,14 @@ CMD_TEST_*   7-9   // see `test` below
 CMD_VALIDATE  10   // validate the module now in rbyte*; commit via cliValidateCommit(ok)
 CMD_TEST_ENQUEUE 11 // queue cliCmdPath() for `vl test`'s compile pool; no commit
 CMD_TEST_COMPILE 12 // compile every queued file; commit each via cliTestCompiledCommit(status)
+CMD_CHECK_*  13-15  // see `vl check`'s root pool
+CMD_READ_FILE_BYTES 16 // read cliCmdPath()'s bytes into cliBytesIn*; commit via cliFileCommit(found)
+CMD_REALPATH 17     // resolve cliCmdPath() to its real path; commit it via cliFileCommit(found)
 ```
+
+16 and 17 are `vl addr2line`'s and need no generation bump: only an `addr2line` session
+issues them, a host routes `addr2line` to the pump only once it serves them, and a seed
+that predates them refuses `addr2line` with a usage error rather than a wrong answer.
 
 11 and 12 are NEGOTIATED rather than covered by the ABI generation below: the brain issues
 them only after the host has called `cliTestPoolStage(1)`, which a host that does not know
