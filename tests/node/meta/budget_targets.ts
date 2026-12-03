@@ -5,7 +5,9 @@
 // a word. This holds the closure whole.
 // Pure: it reads source text, so it runs in the `ci` job without a seed.
 
-import { ROOT } from "./support/tree.ts";
+import { readFileSync, readdirSync } from "node:fs";
+import { test } from "node:test";
+import { ROOT } from "../support/tree.ts";
 
 const BASELINES = [
   "scripts/comment-budget-baseline.json",
@@ -24,7 +26,7 @@ function closure(start: string): Set<string> {
     const name = todo.pop()!;
     if (seen.has(name)) continue;
     seen.add(name);
-    const src = Deno.readTextFileSync(`${ROOT}/compiler/${name}`);
+    const src = readFileSync(`${ROOT}/compiler/${name}`, "utf8");
     for (const m of src.matchAll(/\bfrom\s+"\.\/([A-Za-z0-9_]+)(?:\.vl)?"/g)) {
       todo.push(`${m[1]}.vl`);
     }
@@ -32,9 +34,9 @@ function closure(start: string): Set<string> {
   return seen;
 }
 
-Deno.test("budget targets: compiler/entry_tooling.vl's import closure is every compiler/*.vl", () => {
-  const all = [...Deno.readDirSync(`${ROOT}/compiler`)]
-    .filter((e) => e.isFile && e.name.endsWith(".vl"))
+test("budget targets: compiler/entry_tooling.vl's import closure is every compiler/*.vl", () => {
+  const all = [...readdirSync(`${ROOT}/compiler`, { withFileTypes: true })]
+    .filter((e) => e.isFile() && e.name.endsWith(".vl"))
     .map((e) => e.name);
   if (all.length < 10) {
     throw new Error(`found only ${all.length} compiler/*.vl files`);
@@ -50,9 +52,9 @@ Deno.test("budget targets: compiler/entry_tooling.vl's import closure is every c
   }
 });
 
-Deno.test("budget targets: the graph-counted baselines target compiler/entry_tooling.vl", () => {
+test("budget targets: the graph-counted baselines target compiler/entry_tooling.vl", () => {
   for (const path of BASELINES) {
-    const b = JSON.parse(Deno.readTextFileSync(`${ROOT}/${path}`)) as {
+    const b = JSON.parse(readFileSync(`${ROOT}/${path}`, "utf8")) as {
       targets?: string[];
     };
     const want = JSON.stringify(["compiler/entry_tooling.vl"]);
@@ -79,9 +81,9 @@ const JOINED: Record<string, string[]> = {
   ],
 };
 
-Deno.test("budget targets: the joined-report baselines target what lint-self.sh lints", () => {
+test("budget targets: the joined-report baselines target what lint-self.sh lints", () => {
   for (const [path, want] of Object.entries(JOINED)) {
-    const text = Deno.readTextFileSync(`${ROOT}/${path}`);
+    const text = readFileSync(`${ROOT}/${path}`, "utf8");
     const b = JSON.parse(text) as { targets?: string[]; exclude?: string[] };
     const got = JSON.stringify(b.targets ?? []);
     if (got !== JSON.stringify(want)) {

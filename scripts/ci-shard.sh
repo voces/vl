@@ -12,7 +12,7 @@
 # NATIVE is the two auto-discovery globs (`selfhost_native_*`, `vl_*`) minus every file another
 # ci.yml step names: the release list above and the "Cost ratchets" step's fuel-ratio file.
 # Both lists are read FROM ci.yml, so a file leaves the native shards only by being named
-# elsewhere. tests/ci_shard_test.ts runs `--check` on both sets.
+# elsewhere. tests/node/meta/ci_shard.ts runs `--check` on both sets.
 #
 # THE SPLIT is greedy longest-first over WEIGHTS: a file's test seconds on a CI runner whose
 # seed sidecars are warm, summed over its tests even where they run concurrently (the runner's

@@ -363,6 +363,10 @@ run "scaling shape"            deno test --preload tests/support/signal_guard.ts
 run "deno lint"                deno lint
 # The `node --test` files under tests/node/ (ci.yml's "JS-side tests" step).
 run "node tests"               env SELFHOST_NATIVE_ALIGN=1 npm run test:node
+# The seedless repo-meta checks under tests/node/meta/ (ci.yml's "Repo-meta tests" step).
+run "node meta tests"          npm run test:meta
+# The `vl test` suite, tests/vl/*.test.vl (ci.yml's "vl test suite" step in `checks`).
+run "vl tests"                 bash scripts/vl-test.sh "$VL" "$SEED"
 run "rep-fuzz"                 bash scripts/rep-fuzz-check.sh
 # THE FUNCTION-VALUE GENERATOR (review 2026-11-30 §4.5): `vl check` accepts ⇒ it builds and prints
 # what the oracle prints, over gen_fnval.ts's pairwise set of function-holding places (~2 CPU-s).
@@ -388,7 +392,7 @@ else
 fi
 # Each tooling family's suite (`scripts/tooling-surface.sh --suite`) on the tooling compiler, which
 # alone carries the tool: the parse image (S5) and INST's substitution census. A row runs when the
-# diff touches its family's surface; one literal row each, so ci_proof_test.ts sees them.
+# diff touches its family's surface; one literal row each, so tests/node/meta/ci_proof.ts sees them.
 tooling_skip() { echo "gate.sh: $1 skipped (no $1 surface change)"; SKIPPED+=("$1 (no $1 surface change)"); }
 tooling_suite() { env VL_TOOLING_COMPILER="$TOOLING" bash scripts/tooling-surface.sh --run "$1"; }
 if tooling_touched parse-image; then

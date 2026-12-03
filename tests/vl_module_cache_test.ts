@@ -18,7 +18,7 @@
 // cached".
 //
 // The `vl_` prefix is load-bearing: it is one of the globs `ci-native` auto-discovers
-// (tests/ci_seed_coverage_test.ts). Gated on `SELFHOST_NATIVE_ALIGN=1` plus a built
+// (tests/node/meta/ci_seed_coverage.ts). Gated on `SELFHOST_NATIVE_ALIGN=1` plus a built
 // binary and seed, so a fresh clone self-ignores.
 //
 // @test-timing native

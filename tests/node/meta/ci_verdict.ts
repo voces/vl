@@ -5,9 +5,14 @@
 // answers from fixtures through the real `jq`, and checks every refusal answers `full`.
 // No assertion library, per CLAUDE.md.
 
-import { ROOT } from "./support/tree.ts";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import process from "node:process";
+import { test } from "node:test";
+import { ROOT, command } from "../support/tree.ts";
 
-const ci = Deno.readTextFileSync(`${ROOT}/.github/workflows/ci.yml`);
+const ci = readFileSync(`${ROOT}/.github/workflows/ci.yml`, "utf8");
 const SCRIPT = `${ROOT}/scripts/ci-verdict.sh`;
 
 // Top-level jobs of ci.yml, name -> body.
@@ -28,8 +33,8 @@ const jobIf = (b: string) => b.match(/^ {4}if: (.*)$/m)?.[1] ?? "";
 // The jobs a `tree` verdict skips: ci-verdict.sh's TREE_SKIPS, each of which the PR's run must
 // have passed. seed (the proven seed master's consumers restore), ci and ci-cost (a master
 // reading caught #5373's hang) are never among them.
-Deno.test("ci-verdict: `tree` skips exactly ci-verdict.sh's TREE_SKIPS, never seed, ci or ci-cost", () => {
-  const script = Deno.readTextFileSync(SCRIPT);
+test("ci-verdict: `tree` skips exactly ci-verdict.sh's TREE_SKIPS, never seed, ci or ci-cost", () => {
+  const script = readFileSync(SCRIPT, "utf8");
   const listed = (script.match(/^TREE_SKIPS="([^"]*)"$/m)?.[1] ?? "").split(" ")
     .filter(Boolean).sort();
   if (listed.length === 0) {
@@ -56,7 +61,7 @@ Deno.test("ci-verdict: `tree` skips exactly ci-verdict.sh's TREE_SKIPS, never se
   }
 });
 
-Deno.test("ci-verdict: the jobs that start a run decide, and the seed hands the verdict on", () => {
+test("ci-verdict: the jobs that start a run decide, and the seed hands the verdict on", () => {
   const all = jobs();
   const modes: Record<string, string> = {
     ci: "inherit",
@@ -100,17 +105,14 @@ Deno.test("ci-verdict: the jobs that start a run decide, and the seed hands the 
 // --- behavioural half ------------------------------------------------------------------
 
 const hasJq =
-  new Deno.Command("bash", { args: ["-c", "command -v jq"] }).outputSync()
+  command("bash", { args: ["-c", "command -v jq"] })
     .success;
 
 function sh(cwd: string, cmd: string): string {
-  const out = new Deno.Command("bash", {
+  const out = command("bash", {
     args: ["-c", cmd],
     cwd,
-    stdout: "piped",
-    stderr: "piped",
-  })
-    .outputSync();
+  });
   const dec = new TextDecoder();
   if (!out.success) {
     throw new Error(`setup command failed: ${cmd}\n${dec.decode(out.stderr)}`);
@@ -187,42 +189,37 @@ function verdict(
   fake: string,
   env: Record<string, string>,
 ): string {
-  const out = new Deno.Command("bash", {
+  const out = command("bash", {
     args: [SCRIPT],
     cwd,
     env: {
       ...env,
       FAKE: fake,
-      PATH: `${fake}/bin:${Deno.env.get("PATH")}`,
+      PATH: `${fake}/bin:${process.env.PATH}`,
       VERDICT_WAIT: "0",
       VERDICT_POLL: "0",
       GITHUB_OUTPUT: "",
       REPO: "o/r",
     },
-    stdout: "piped",
-    stderr: "piped",
-  }).outputSync();
+  });
   const text = new TextDecoder().decode(out.stdout);
   return text.match(/mode=(\w+)/)?.[1] ??
     `no verdict (rc ${out.code}): ${text}`;
 }
 
-Deno.test({
-  name: "ci-verdict: inherit, tree and every refusal",
-  ignore: !hasJq,
-  fn() {
-    const dir = Deno.makeTempDirSync({ prefix: "ci-verdict-" });
+test("ci-verdict: inherit, tree and every refusal", { skip: !hasJq }, () => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-verdict-"));
     try {
       const repo = `${dir}/repo`, fake = `${dir}/fake`;
-      Deno.mkdirSync(`${fake}/bin`, { recursive: true });
-      Deno.writeTextFileSync(`${fake}/bin/gh`, FAKE_GH);
-      Deno.chmodSync(`${fake}/bin/gh`, 0o755);
-      Deno.writeTextFileSync(
+      mkdirSync(`${fake}/bin`, { recursive: true });
+      writeFileSync(`${fake}/bin/gh`, FAKE_GH);
+      chmodSync(`${fake}/bin/gh`, 0o755);
+      writeFileSync(
         `${fake}/bin/rustc`,
         `#!/usr/bin/env bash\necho "${RUSTC}"\n`,
       );
-      Deno.chmodSync(`${fake}/bin/rustc`, 0o755);
-      Deno.mkdirSync(repo);
+      chmodSync(`${fake}/bin/rustc`, 0o755);
+      mkdirSync(repo);
       const g = (c: string) => sh(repo, c);
       g("git init -q -b master && git config user.email t@t && git config user.name t");
       g("echo a > a && git add a && git commit -qm base");
@@ -248,9 +245,9 @@ Deno.test({
       const tree = g("git rev-parse HEAD^{tree}");
 
       const write = (k: string, v: string) =>
-        Deno.writeTextFileSync(`${fake}/${k}.json`, v);
+        writeFileSync(`${fake}/${k}.json`, v);
       // The jobs an inherited run must have passed: every top-level job.
-      Deno.writeTextFileSync(
+      writeFileSync(
         `${dir}/ci.yml`,
         "on: push\njobs:\n  ci:\n    runs-on: x\n  seed:\n    runs-on: x\n  ci-i8-sweep:\n    runs-on: x\n",
       );
@@ -310,7 +307,7 @@ Deno.test({
           "clean catch-up, previous head green, its jobs unreadable",
           pr(clean),
           "full",
-          () => Deno.removeSync(`${fake}/jobs-99.json`),
+          () => rmSync(`${fake}/jobs-99.json`, { recursive: true, force: true }),
         ],
         [
           "clean catch-up, previous head red",
@@ -322,7 +319,7 @@ Deno.test({
           "clean catch-up, previous head never ran",
           pr(clean),
           "full",
-          () => Deno.removeSync(`${fake}/runs-${before}.json`),
+          () => rmSync(`${fake}/runs-${before}.json`, { recursive: true, force: true }),
         ],
         [
           "hand-edited merge",
@@ -457,7 +454,6 @@ Deno.test({
       }
       if (bad.length > 0) throw new Error(bad.join("\n"));
     } finally {
-      Deno.removeSync(dir, { recursive: true });
+      rmSync(dir, { recursive: true, force: true });
     }
-  },
-});
+  });

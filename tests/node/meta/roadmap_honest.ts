@@ -6,7 +6,9 @@
 // each of those. It runs no compiler, and it does not count lines (owner, 2026-10-26: size
 // is a symptom). No assertion library, per CLAUDE.md.
 
-const ROOT = new URL("..", import.meta.url).pathname;
+import { readFileSync, readdirSync, statSync, type Stats } from "node:fs";
+import { test } from "node:test";
+const ROOT = new URL("../../..", import.meta.url).pathname;
 const INVENTORIES = ["docs/internals/inventory", "docs/internals/inventory-2"];
 const TRACK_DIR = "docs/roadmap";
 
@@ -121,9 +123,9 @@ function statusOf(body: string[]): string {
 function rowStates(): Map<string, boolean[]> {
   const out = new Map<string, boolean[]>();
   for (const dir of INVENTORIES) {
-    for (const e of Deno.readDirSync(`${ROOT}${dir}`)) {
-      if (!e.isFile || !/^D\d.*\.md$/.test(e.name)) continue;
-      const lines = Deno.readTextFileSync(`${ROOT}${dir}/${e.name}`).split(
+    for (const e of readdirSync(`${ROOT}${dir}`, { withFileTypes: true })) {
+      if (!e.isFile() || !/^D\d.*\.md$/.test(e.name)) continue;
+      const lines = readFileSync(`${ROOT}${dir}/${e.name}`, "utf8").split(
         "\n",
       );
       for (let i = 0; i < lines.length; i++) {
@@ -153,8 +155,8 @@ function rowStates(): Map<string, boolean[]> {
 
 function files(): string[] {
   const out = ["ROADMAP.md"];
-  for (const e of Deno.readDirSync(`${ROOT}${TRACK_DIR}`)) {
-    if (e.isFile && e.name.endsWith(".md")) out.push(`${TRACK_DIR}/${e.name}`);
+  for (const e of readdirSync(`${ROOT}${TRACK_DIR}`, { withFileTypes: true })) {
+    if (e.isFile() && e.name.endsWith(".md")) out.push(`${TRACK_DIR}/${e.name}`);
   }
   return out.sort();
 }
@@ -165,7 +167,7 @@ type Line = { file: string; n: number; text: string; bare: string };
 function proseLines(file: string): Line[] {
   const out: Line[] = [];
   let fenced = false;
-  const lines = Deno.readTextFileSync(`${ROOT}${file}`).split("\n");
+  const lines = readFileSync(`${ROOT}${file}`, "utf8").split("\n");
   for (let i = 0; i < lines.length; i++) {
     if (/^\s*(```|~~~)/.test(lines[i])) {
       fenced = !fenced;
@@ -218,7 +220,7 @@ function anchorsOf(path: string): Set<string> {
   const out = new Set<string>();
   const seen = new Map<string, number>();
   let fenced = false;
-  for (const ln of Deno.readTextFileSync(path).split("\n")) {
+  for (const ln of readFileSync(path, "utf8").split("\n")) {
     if (/^\s*(```|~~~)/.test(ln)) fenced = !fenced;
     if (fenced) continue;
     const m = /^#{1,6}\s+(.*?)\s*#*\s*$/.exec(ln);
@@ -234,9 +236,9 @@ function anchorsOf(path: string): Set<string> {
   return out;
 }
 
-function exists(path: string): Deno.FileInfo | null {
+function exists(path: string): Stats | null {
   try {
-    return Deno.statSync(path);
+    return statSync(path);
   } catch {
     return null;
   }
@@ -257,7 +259,7 @@ function linkFault(file: string, target: string): string {
   const info = exists(abs);
   if (info === null) return `no file or directory at ${abs.slice(ROOT.length)}`;
   if (
-    anchor !== "" && info.isFile && abs.endsWith(".md") &&
+    anchor !== "" && info.isFile() && abs.endsWith(".md") &&
     !anchorsOf(abs).has(anchor)
   ) {
     return `${
@@ -267,7 +269,7 @@ function linkFault(file: string, target: string): string {
   return "";
 }
 
-Deno.test("the roadmap cites no closed row, marks nothing done, estimates nothing, and links resolve", () => {
+test("the roadmap cites no closed row, marks nothing done, estimates nothing, and links resolve", () => {
   const states = rowStates();
   if (states.size === 0) {
     throw new Error(

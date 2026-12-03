@@ -7,7 +7,7 @@
 // cannot be asserted from a recording.
 //
 // Seed-backed, and named `vl_*` so ci-native's glob runs it (see
-// tests/ci_seed_coverage_test.ts).
+// tests/node/meta/ci_seed_coverage.ts).
 
 import { loadWasmChecker } from "../lsp/src/wasmCheckerNode.ts";
 import { applyRatchetHold, invalidateRatchetBaselines } from "../lsp/src/ratchetHold.ts";

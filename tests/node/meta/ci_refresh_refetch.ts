@@ -3,20 +3,23 @@
 // source with another compiler and passed for a fixpoint. `VL=/bin/false` fails every build at
 // once, so no compiler runs and nothing is fetched.
 
-const ROOT = new URL("../", import.meta.url).pathname;
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { commandAsync } from "../support/tree.ts";
+const ROOT = new URL("../../../", import.meta.url).pathname;
 
-Deno.test("refresh-compiler: a seed that cannot compile the source exits 1 and is left as it was", async () => {
-  const dir = await Deno.makeTempDir({ prefix: "refresh_refetch_" });
+test("refresh-compiler: a seed that cannot compile the source exits 1 and is left as it was", async () => {
+  const dir = await mkdtempSync(join(tmpdir(), "refresh_refetch_"));
   try {
     const seed = `${dir}/seed.wasm`;
-    await Deno.writeTextFile(seed, "not a compiler");
-    const out = await new Deno.Command("bash", {
+    await writeFileSync(seed, "not a compiler");
+    const out = await commandAsync("bash", {
       args: ["scripts/refresh-compiler.sh", "--no-fuel-sidecars"],
       cwd: ROOT,
       env: { VL: "/bin/false", SEED: seed, OUT: seed },
-      stdout: "piped",
-      stderr: "piped",
-    }).output();
+    });
     const text = new TextDecoder().decode(out.stdout) +
       new TextDecoder().decode(out.stderr);
     if (out.code !== 1) {
@@ -32,11 +35,11 @@ Deno.test("refresh-compiler: a seed that cannot compile the source exits 1 and i
         `want the message to name --allow-refetch, got:\n${text}`,
       );
     }
-    const kept = await Deno.readTextFile(seed);
+    const kept = await readFileSync(seed, "utf8");
     if (kept !== "not a compiler") {
       throw new Error(`want the seed unchanged, got ${JSON.stringify(kept)}`);
     }
   } finally {
-    await Deno.remove(dir, { recursive: true });
+    await rmSync(dir, { recursive: true, force: true });
   }
 });

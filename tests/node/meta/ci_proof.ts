@@ -5,19 +5,19 @@
 // every gate.sh row is either covered or named local here, every covered row's command is one
 // ci.yml runs, and every setup-deno reads .dvmrc. No assertion library, per CLAUDE.md.
 
-import { ROOT } from "./support/tree.ts";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { ROOT, command } from "../support/tree.ts";
 
-const ci = Deno.readTextFileSync(`${ROOT}/.github/workflows/ci.yml`);
-const gate = Deno.readTextFileSync(`${ROOT}/scripts/gate.sh`);
+const ci = readFileSync(`${ROOT}/.github/workflows/ci.yml`, "utf8");
+const gate = readFileSync(`${ROOT}/scripts/gate.sh`, "utf8");
 const dec = new TextDecoder();
 
 function sh(cwd: string, cmd: string): string {
-  const out = new Deno.Command("bash", {
+  const out = command("bash", {
     args: ["-c", cmd],
     cwd,
-    stdout: "piped",
-    stderr: "piped",
-  }).outputSync();
+  });
   if (!out.success) {
     throw new Error(`command failed: ${cmd}\n${dec.decode(out.stderr)}`);
   }
@@ -91,6 +91,11 @@ const CI_RUNS: Record<string, string[]> = {
   ],
   "deno lint": ["run: deno lint\n"],
   "node tests": ["- name: JS-side tests (node --test)", "run: npm run test:node"],
+  "node meta tests": ["- name: Repo-meta tests (node --test)", "run: npm run test:meta"],
+  "vl tests": [
+    "- name: vl test suite (tests/vl)",
+    "run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm",
+  ],
   "inventory refs": [],
   "capability probes": [
     "-- --live-sites --compiler build/vl-compiler.wasm",
@@ -126,7 +131,7 @@ function jobs(): Map<string, string> {
   return out;
 }
 
-Deno.test("ci-proof: every gate row is covered or local, and nothing else is either", () => {
+test("ci-proof: every gate row is covered or local, and nothing else is either", () => {
   const rows = [...gate.matchAll(/^\s*run "([^"]+)"/gm)].map((m) => m[1]);
   const uniq = [...new Set(rows)];
   for (const r of uniq) {
@@ -158,7 +163,7 @@ Deno.test("ci-proof: every gate row is covered or local, and nothing else is eit
   }
 });
 
-Deno.test("ci-proof: each covered row's command is one ci.yml runs on the restored seed", () => {
+test("ci-proof: each covered row's command is one ci.yml runs on the restored seed", () => {
   for (const [row, frags] of Object.entries(CI_RUNS)) {
     for (const f of frags) {
       if (!ci.includes(f)) {
@@ -220,7 +225,7 @@ Deno.test("ci-proof: each covered row's command is one ci.yml runs on the restor
   }
 });
 
-Deno.test("ci-proof: every setup-deno in ci.yml reads .dvmrc", () => {
+test("ci-proof: every setup-deno in ci.yml reads .dvmrc", () => {
   const setups = [
     ...ci.matchAll(/uses: denoland\/setup-deno@v2\n\s+with:\n\s+(.*)\n/g),
   ].map((m) => m[1]);
@@ -231,7 +236,7 @@ Deno.test("ci-proof: every setup-deno in ci.yml reads .dvmrc", () => {
       `want every setup-deno to read .dvmrc, got ${setups.join(" | ")}`,
     );
   }
-  const v = Deno.readTextFileSync(`${ROOT}/.dvmrc`).trim();
+  const v = readFileSync(`${ROOT}/.dvmrc`, "utf8").trim();
   if (!/^\d+\.\d+\.\d+$/.test(v)) {
     throw new Error(`want .dvmrc to name one exact deno, got "${v}"`);
   }

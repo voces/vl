@@ -143,7 +143,7 @@ For the queue:
   the mechanism (IR dual-path growth, expected to shrink at I8), plus a per-train size column that
   names any single train at 1% or more (coordinator ruling, 2026-11-22; first instance #9560).
 - **Q12.** Before gating a candidate, check that every IR kind list is sorted
-  (`tests/ir_lists_layout_test.ts`), as well as every import block. Git's auto-merge unsorts both:
+  (`tests/node/meta/ir_lists_layout.ts`), as well as every import block. Git's auto-merge unsorts both:
   BJ1 (#9546 beside #9541) and BL2 (#9556 RNumIs after #9548 RNumUnionBin). A train built before a
   master scripts-only change carries that file in its first step, so its gate grades against
   master's current ratchets (queue practice).
@@ -467,7 +467,9 @@ counts, it makes the soundness review's freeze mechanical (coordinator ruled, 20
   and of `recFreshConvert*` functions anywhere in `compiler/`;
 - the rows of `scripts/late-tags-baseline.txt`;
 - I1a's three old type producers, read outside INST's one reader: `nodeTyIx*`, `elab*TyAt` and
-  `monoRecheckDepth` references in `compiler/`.
+  `monoRecheckDepth` references in `compiler/`. Exception: the INST L2 solver (ARROW-2), +2 on
+  `nodeTyIx*`, coordinator ruling 2026-12-03; its reads funnel through `arrowTyAt` in
+  `compiler/arrow_sites.vl`, so INST's one reader replaces a single call.
 
 **A PR may raise one only when its body names the clause-1 row it closes**, and it writes the
 baseline (`-- --write-baseline`) in the same PR. A fall is written by the PR that earns it.

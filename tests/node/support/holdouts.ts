@@ -2,11 +2,14 @@
 // twin of `tests/support/holdouts.ts`. Keys are checkout-relative paths, or
 // `tests/node/<file>.ts#<case>` for a program a test writes inline.
 import { readdirSync, readFileSync } from "node:fs";
-import { HOLDOUTS_DIR, holdoutMap, holdoutTestOver } from "../../support/holdoutRules.ts";
+import { HOLDOUTS_DIR, holdoutFile, holdoutMap, holdoutTestOver } from "../../support/holdoutRules.ts";
+
+export { HOLDOUTS_DIR, holdoutFile };
 
 const DIR = new URL(`../../../${HOLDOUTS_DIR}/`, import.meta.url);
 
-const rows = (): [string, string][] => {
+/** Every row of the directory, one per `.tsv` file, as `[file name, line]`, sorted by file. */
+export const holdoutRows = (): [string, string][] => {
   const out: [string, string][] = [];
   let names: string[] = [];
   try {
@@ -21,4 +24,4 @@ const rows = (): [string, string][] => {
 };
 
 /** A test body graded as holdout `key` when that key is listed (`holdoutTestOver`). */
-export const holdoutTest = holdoutTestOver(holdoutMap(rows()));
+export const holdoutTest = holdoutTestOver(holdoutMap(holdoutRows()));

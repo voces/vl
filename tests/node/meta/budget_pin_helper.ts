@@ -5,7 +5,9 @@
 // count per file: it may fall, never rise. A PR that deletes helpers lowers the
 // baseline JSON in the same PR. Pure source scan, no seed.
 
-import { ROOT } from "./support/tree.ts";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { ROOT } from "../support/tree.ts";
 
 const BASELINE = `${ROOT}/scripts/pin-helper-budget-baseline.json`;
 const FILES = ["emit_mono.vl"];
@@ -13,15 +15,15 @@ const FILES = ["emit_mono.vl"];
 function countFns(file: string): number {
   let src: string;
   try {
-    src = Deno.readTextFileSync(`${ROOT}/compiler/${file}`);
+    src = readFileSync(`${ROOT}/compiler/${file}`, "utf8");
   } catch {
     return 0; // a deleted file has no helpers left
   }
   return (src.match(/^(export )?function\s/gm) ?? []).length;
 }
 
-Deno.test("pin-helper budget: the pin and position layer never grows", () => {
-  const base = JSON.parse(Deno.readTextFileSync(BASELINE));
+test("pin-helper budget: the pin and position layer never grows", () => {
+  const base = JSON.parse(readFileSync(BASELINE, "utf8"));
   const rose: string[] = [];
   const fell: string[] = [];
   for (const f of FILES) {
@@ -49,7 +51,7 @@ Deno.test("pin-helper budget: the pin and position layer never grows", () => {
   }
 });
 
-Deno.test("pin-helper budget: a control that adds a helper reds", () => {
+test("pin-helper budget: a control that adds a helper reds", () => {
   const src =
     "function a() {}\nexport function b() {}\n  function nested() {}\n";
   const n = (src.match(/^(export )?function\s/gm) ?? []).length;
