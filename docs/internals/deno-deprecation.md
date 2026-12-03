@@ -310,11 +310,16 @@ with the TS host). Split by subject:
     `vl test` CI step, and a seed in the seedless jobs) is infrastructure that a per-file port
     would rebuild 18 times; a mechanical port to Node leaves Deno at once and costs little to
     redo.
-- **J2 PR 8–9, the first `vl test` ports (2026-12-03).** `vl test` runs in CI (#11639):
+- **J2 PR 8–13, the first `vl test` ports (2026-12-03).** `vl test` runs in CI (#11639):
   `tests/vl/*.test.vl` through `scripts/vl-test.sh`, in the `checks` job and gate.sh's `vl tests`
-  row. `vl_global_promotion` (3 → 3, #11641) and `vl_reexport_abi` (4 → 4) moved there with the
-  same names and outcomes, and their Deno files are deleted. `tests/vl/support/` holds the
-  harness (spawning `$VL_BIN`, scratch directories, `@log` lines) and a wasm-section reader.
+  row. Six standalones moved there with the same names and outcomes, and their Deno files are
+  deleted: `vl_global_promotion` (3 → 3, #11641), `vl_reexport_abi` (4 → 4, #11642),
+  `vl_large_output` (2 → 2, `vl run --engine=node`, #11643), `vl_trap_source_frames` (7 → 7, the
+  JS half still `node tests/support/jsHostTrapFrames.ts`, a child of the `.vl` test, #11644),
+  and `vl_extern_global` (8 → 8) with `vl_extern_link` (1 → 1), which brought native binaryen
+  into `checks` and moved the extern units to files under `tests/fixtures/extern-units/` that
+  `tests/node/extern.ts` reads too. `tests/vl/support/` holds the harness (spawning `$VL_BIN`,
+  scratch directories, `@log` lines, binaryen) and a wasm-section reader.
 
 ### J3 — build/dev scripts
 - **`gen-std` — DONE (2026-12-03):** `scripts/gen-std.vl` replaces `scripts/gen-std.ts` (ported
