@@ -39,7 +39,7 @@
 // stamp to compare, prefer the seed PAIRED with this server binary: that
 // pairing is the one the code actually assumes, and the build step is the only
 // thing that guarantees it. Rung 5 is consequently RARE rather than routine —
-// `bundle-seed.ts` writes a seed on every build that can reach one, so the CLI
+// `scripts/build.ts` writes a seed on every build that can reach one, so the CLI
 // rung fires only for a bundle built where neither a checkout seed nor `vl`
 // existed. The real resolution is a BUILD-IDENTITY stamp the seed exports and
 // the server compares to its own baked-in value (equal → use; different → say

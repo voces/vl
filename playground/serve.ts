@@ -1,4 +1,3 @@
-#!/usr/bin/env -S deno run -A
 // Tiny static file server for the playground (ROADMAP E: "a tiny static file
 // server is fine"). Serves playground/dist/ over HTTP so index.html can load the
 // ESM bundle with the right MIME type (a `file://` open won't run module scripts).
@@ -14,17 +13,20 @@
 // pairing backwards and a cached index.html pins a visitor to last week's
 // bundle no matter how many hashed assets you ship.
 //
-// Run via `deno task playground` (builds first, then serves) or directly:
-//   deno run -A playground/serve.ts [--port 8000]
+// Run via `npm run playground` (builds first, then serves) or directly:
+//   npm run playground:serve -- [--port 8000]
 
+import { readFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import process from "node:process";
 import { cacheControl } from "./assets.ts";
 
 const HERE = new URL(".", import.meta.url);
 const ROOT = new URL("dist/", HERE);
 
 const PORT = (() => {
-  const i = Deno.args.indexOf("--port");
-  return i !== -1 ? Number(Deno.args[i + 1]) : 8000;
+  const i = process.argv.indexOf("--port");
+  return i !== -1 ? Number(process.argv[i + 1]) : 8000;
 })();
 
 const MIME: Record<string, string> = {
@@ -41,37 +43,49 @@ const contentType = (path: string): string => {
   return (dot !== -1 && MIME[path.slice(dot)]) || "application/octet-stream";
 };
 
-const handler = async (req: Request): Promise<Response> => {
-  const url = new URL(req.url);
+const send = (
+  res: ServerResponse,
+  status: number,
+  body: string | Uint8Array,
+  headers: Record<string, string>,
+): void => {
+  res.writeHead(status, headers);
+  res.end(body);
+};
+
+const PLAIN = { "content-type": "text/plain; charset=utf-8" };
+
+const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+  const url = new URL(req.url ?? "/", "http://localhost");
   // Normalize and confine to the dist dir: strip the leading slash, default to
   // index.html, and resolve against ROOT. `new URL` collapses `..`, and we then
   // verify the result is still under ROOT so a crafted path can't escape.
   let rel = decodeURIComponent(url.pathname).replace(/^\/+/, "");
   if (rel === "" || rel.endsWith("/")) rel += "index.html";
   const target = new URL(rel, ROOT);
-  if (!target.href.startsWith(ROOT.href)) {
-    return new Response("forbidden", { status: 403 });
-  }
+  if (!target.href.startsWith(ROOT.href)) return send(res, 403, "forbidden", PLAIN);
+  let body: Uint8Array;
   try {
-    const body = await Deno.readFile(target);
-    return new Response(body, {
-      headers: {
-        "content-type": contentType(target.pathname),
-        "cache-control": cacheControl(target.pathname),
-      },
-    });
+    body = await readFile(target);
   } catch {
     // A missing index.html means the bundle was never built — say so, rather
     // than a bare 404 that looks like the server is broken.
     if (rel === "index.html") {
-      return new Response(
-        "playground/dist/index.html is missing — run `deno task playground:build` first.",
-        { status: 503, headers: { "content-type": "text/plain; charset=utf-8" } },
+      return send(
+        res,
+        503,
+        "playground/dist/index.html is missing — run `npm run playground:build` first.",
+        PLAIN,
       );
     }
-    return new Response("not found", { status: 404 });
+    return send(res, 404, "not found", PLAIN);
   }
+  send(res, 200, body, {
+    "content-type": contentType(target.pathname),
+    "cache-control": cacheControl(target.pathname),
+  });
 };
 
-console.error(`VL playground: http://localhost:${PORT}/`);
-Deno.serve({ port: PORT }, handler);
+createServer((req, res) => void handler(req, res)).listen(PORT, () => {
+  console.error(`VL playground: http://localhost:${PORT}/`);
+});

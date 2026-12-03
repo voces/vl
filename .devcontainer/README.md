@@ -55,7 +55,7 @@ Build the repo exactly as on the host (see the root [README](../README.md)):
 
 ```sh
 deno task install            # npm ci — vscode-languageclient/server for the LSP
-deno task lsp:build          # bundle the LSP extension
+npm run lsp:build            # bundle the LSP extension
 cargo build --release --manifest-path scripts/vl-host/Cargo.toml   # the native host
 scripts/fetch-seed.sh        # pull a compiler seed from GitHub
 echo 'print(6 * 7)' > /tmp/hello.vl && scripts/vl-host/target/release/vl run /tmp/hello.vl
