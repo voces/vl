@@ -28,8 +28,9 @@ import { tyHasTyVar } from "./tyquery"
 import { i32ListHas } from "./listutil"
 
 // The nodes of `body` whose value comes only from the parameters `srcs` and that nothing writes or
-// hands on whole: the `const`/`let` bindings first, then the literals and the reads out of them.
-export function heldFlowNodes(body: i32, srcs: i32[]): i32[] {
+// hands on whole, or that is one of the function's result literals `results`: the `const`/`let`
+// bindings first, then the literals and the reads out of them.
+function heldFlowNodesAt(body: i32, srcs: i32[], results: i32[]): i32[] {
   const par: {[i32]: i32} = Map()
   const order: i32[] = []
   hfParents(body, par, order)
@@ -48,9 +49,8 @@ export function heldFlowNodes(body: i32, srcs: i32[]): i32[] {
   const out: i32[] = []
   for d in locals { out.push(d) }
   for x in order {
-    if hfHolderKind(x) && hfSrc(x, srcs, locals) && hfKept(x, par, locals) {
-      out.push(x)
-    }
+    const kept = i32ListHas(results, x) || hfKept(x, par, locals)
+    if hfHolderKind(x) && hfSrc(x, srcs, locals) && kept { out.push(x) }
     const lv = hfLoopVarOf(x, par, srcs, locals)
     if lv >= 0 { out.push(lv) }
   }
@@ -74,8 +74,24 @@ function hfLoopVarOf(
   return if named || hfKept(it, par, locals) { n.fiDecl1 } else { -1 }
 }
 
+// `heldFlowNodesAt` over function `decl`'s body, where a literal the function returns stays too: the
+// instance returns it at its rep where that is wider (`instHeldRetTy`).
+export function heldFlowOf(decl: i32, srcs: i32[]): i32[] {
+  const fn = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
+  if !(fn is FuncDecl) { return [] }
+  const results: i32[] = []
+  for lf in recFnValueLeaves(decl) {
+    const u = unwrapParen(lf)
+    const lit = u >= 0
+      && u < P.nodes.length
+      && (nodeAt(u) is ArrayLit || nodeAt(u) is ObjLit)
+    if lit { results.push(u) }
+  }
+  return heldFlowNodesAt(fn.fnBody, srcs, results)
+}
+
 // The indexes of the parameters of function `decl` every value its body returns reads whole,
-// directly or out of a holder only they fill (`heldFlowNodes`): `[a][0]`, `{ f: a }.f`, `[a, a2][1]`,
+// directly or out of a holder only they fill (`heldFlowNodesAt`): `[a][0]`, `{ f: a }.f`, `[a, a2][1]`,
 // either through a binding; empty where a value reads anything else.
 export function heldRetParamsOf(decl: i32): i32[] {
   const none: i32[] = []
@@ -85,7 +101,8 @@ export function heldRetParamsOf(decl: i32): i32[] {
   for lf in recFnValueLeaves(decl) {
     const u = unwrapParen(lf)
     if u < 0 || u >= P.nodes.length { return none }
-    const ds = heldReadDecls(u)
+    const lit = nodeAt(u) is ArrayLit || nodeAt(u) is ObjLit
+    const ds = if lit { hfLitDecls(u) } else { heldReadDecls(u) }
     if ds.length == 0 { return none }
     for d in ds {
       let i = 0
@@ -96,17 +113,42 @@ export function heldRetParamsOf(decl: i32): i32[] {
     const direct = nodeAt(u) is Ident
       && ds.length == 1
       && identDeclOf(u) == ds[0]
-    if !direct && !i32ListHas(heldFlowNodes(fn.fnBody, ds), u) { return none }
+    const results: i32[] = if lit { [u] } else { [] }
+    const held = heldFlowNodesAt(fn.fnBody, ds, results)
+    if !direct && !i32ListHas(held, u) { return none }
   }
   return out
 }
 
+// The declarations a list literal's elements, or a record literal's fields a type variable types,
+// read whole (`hfValues`), each once; empty where one reads anything else.
+function hfLitDecls(u: i32): i32[] {
+  const vals: i32[] = []
+  const n = nodeAt(u)
+  if n is ObjLit {
+    for f in n.objFields {
+      const fi = nodeAt(f)
+      const name = if fi is FieldInit { fi.fiName } else { "" }
+      const ft = if fi is FieldInit { nodeTyFrameRead(fi.fiValue, -1) } else { -1 }
+      if ft < 0 || tyHasTyVar(ft) { hfFieldValues(u, name, [], vals) }
+    }
+    return hfDeclsOf(vals)
+  }
+  hfPartValues(u, "", [], vals)
+  return hfDeclsOf(vals)
+}
+
 // The declarations read `x` may read whole out of holders of them (`[a][0]`, `{ f: a }.f`,
 // `[[a]][0][0]`, any through a binding), each once; empty where it may read anything else.
-// Whether the holders are single-source is `heldFlowNodes`'s.
+// Whether the holders are single-source is `heldFlowNodesAt`'s.
 export function heldReadDecls(x: i32): i32[] {
   const vals: i32[] = []
   hfValues(x, [], vals)
+  return hfDeclsOf(vals)
+}
+
+// The declarations the parameter names `vals` hold, each once; empty where one is not a name.
+function hfDeclsOf(vals: i32[]): i32[] {
   const out: i32[] = []
   for v in vals {
     const d = if v >= 0 && nodeAt(v) is Ident { identDeclOf(v) } else { -1 }
