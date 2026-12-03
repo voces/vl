@@ -49,6 +49,11 @@ const INERT: &[&str] = &[
     "VL_NO_CACHE",
 ];
 
+/// Variables a test harness hands to the programs it runs (`scripts/vl-test.sh`), which the
+/// host never reads: a fresh `$VL_TEST_TMP` per run would otherwise key every compile apart.
+/// tests/vl_compile_cache_test.ts fails if any host source other than this file names one.
+const HARNESS: &[&str] = &["VL_BIN", "VL_BINARYEN", "VL_TEST_TMP"];
+
 /// A variable that exists to OBSERVE a compile: a hit would skip the thing measured, and a
 /// store would key a result on an observation. `VL_REP_SHADOW` prints a report the guest
 /// computes during the compile, so it is one too, as is `VL_CHECK_STATS` (read off the
@@ -101,6 +106,7 @@ fn keyed_env() -> Vec<(String, String)> {
         .filter(|(k, _)| {
             (k.starts_with("VL_") || k.starts_with("BINARYEN_") || BACKTRACE_VARS.contains(&k.as_str()))
                 && !INERT.contains(&k.as_str())
+                && !HARNESS.contains(&k.as_str())
         })
         .collect();
     v.sort();
@@ -119,9 +125,55 @@ pub fn trace(what: &str) {
     }
 }
 
-/// Whether this process may look up and store, and whether every hit is re-checked cold.
+/// Which hits are also compiled cold and compared (`$VL_COMPILE_CACHE_VERIFY`): none (unset,
+/// empty or `0`), all (`1`), or `sample:N`, the hits whose selector `H(result key, UTC day)`
+/// is 0 mod N. `sample:N@D` fixes the day, so a sampled mismatch reproduces from its trace.
+/// Any other value verifies every hit: a typo over-verifies rather than verifying nothing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Verify {
+    Off,
+    All,
+    Sample { n: u64, day: Option<u64> },
+}
+
+fn verify_mode() -> Verify {
+    let Some(v) = std::env::var_os("VL_COMPILE_CACHE_VERIFY") else {
+        return Verify::Off;
+    };
+    let v = v.to_string_lossy();
+    if v.is_empty() || v == "0" {
+        return Verify::Off;
+    }
+    let sample = v.strip_prefix("sample:").and_then(|rest| {
+        let (n, day) = match rest.split_once('@') {
+            Some((n, d)) => (n, Some(d.parse::<u64>().ok()?)),
+            None => (rest, None),
+        };
+        let n = n.parse::<u64>().ok().filter(|n| *n >= 1)?;
+        Some(Verify::Sample { n, day })
+    });
+    sample.unwrap_or(Verify::All)
+}
+
+/// The UTC day number, which rotates the sample so it does not verify the same entries forever.
+fn utc_day() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() / 86_400)
+}
+
+/// The sample selector of a result key on `day`: the first 8 bytes of
+/// `SHA-256(result key ‖ day as decimal)`, little-endian.
+fn sample_selector(rkey: &[u8; 32], day: u64) -> u64 {
+    let mut h = rkey.to_vec();
+    h.extend_from_slice(day.to_string().as_bytes());
+    let d = sha256(&h);
+    u64::from_le_bytes(d[..8].try_into().unwrap_or_default())
+}
+
+/// Whether this process may look up and store, and which hits are re-checked cold.
 /// `Err` carries why not, for the trace.
-pub fn mode() -> Result<bool, String> {
+pub fn mode() -> Result<Verify, String> {
     if std::env::var_os("VL_COMPILE_CACHE").is_none_or(|v| v != "1") {
         return Err("not enabled".to_string());
     }
@@ -134,7 +186,7 @@ pub fn mode() -> Result<bool, String> {
     {
         return Err(format!("bypass {k}"));
     }
-    Ok(std::env::var_os("VL_COMPILE_CACHE_VERIFY").is_some_and(|v| v == "1"))
+    Ok(verify_mode())
 }
 
 type Reads = Vec<(String, Option<[u8; 32]>)>;
@@ -172,7 +224,7 @@ pub fn record_read(key: &str, data: Option<&str>) {
 pub struct Action {
     dir: PathBuf,
     mkey: [u8; 32],
-    verify: bool,
+    verify: Verify,
     tag: &'static str,
     shared: bool,
 }
@@ -323,6 +375,22 @@ impl Action {
         trace(&format!("{}{what}", self.tag));
     }
 
+    /// Whether this hit is also compiled cold. A sampled decision is traced with the value
+    /// that reproduces it.
+    fn verifies(&self, rkey: &[u8; 32]) -> bool {
+        match self.verify {
+            Verify::Off => false,
+            Verify::All => true,
+            Verify::Sample { n, day } => {
+                let day = day.unwrap_or_else(utc_day);
+                let picked = sample_selector(rkey, day) % n == 0;
+                let what = if picked { "selects" } else { "skips" };
+                self.trace(&format!("verify sample:{n}@{day} {what} result {}", hex(rkey)));
+                picked
+            }
+        }
+    }
+
     fn manifest_path(&self) -> PathBuf {
         self.dir.join(format!("{}.m", hex(&self.mkey)))
     }
@@ -406,7 +474,7 @@ pub fn serve<T>(
     };
     if let Some((bytes, rkey)) = action.lookup(read) {
         action.trace("hit");
-        if !action.verify {
+        if !action.verifies(&rkey) {
             return from_hit(bytes);
         }
         let cold = compile();
