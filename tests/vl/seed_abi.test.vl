@@ -1,0 +1,43 @@
+// The host<->seed ABI stamp: the seed exports `hostAbi()` and answers the generation this
+// tree speaks. A string-unit change re-typed no export, so only this number told a stale
+// seed from a compatible one. The host refuses a seed whose `hostAbi()` is not its own
+// `HOST_ABI`, so a seed it accepts answers that number, which `vl --version` prints.
+
+import { expect, fail, it, toBeTrue } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, scratchDir, vl, writeIn } from "./support/harness"
+import { exportEntries, moduleBytes } from "./support/wasm"
+
+// The generation this tree speaks. Bump it with `compiler/driver.vl`'s `hostAbi()` and the
+// host's `HOST_ABI`, in the commit that changes the contract.
+const EXPECTED_ABI = 2
+
+it("seed exports hostAbi() and it matches the tree's generation", () => {
+  let found = 0
+  let kind = -1
+  for e in exportEntries(moduleBytes(env("VL_COMPILER_WASM"))) {
+    if e.name == "hostAbi" {
+      found = found + 1
+      kind = e.kind
+    }
+  }
+  if found != 1 {
+    fail("the seed must export `hostAbi` (found \{found} exports)")
+  }
+  if kind != 0 { fail("hostAbi must be a function, got export kind \{kind}") }
+  const v = vl(["--version"])
+  expect(decodeUtf8Lossy(v.stdout).includes("(host ABI \{EXPECTED_ABI})")).toBeTrue()
+  // The host calls the seed's `hostAbi()` before it trusts the seed: a check that runs
+  // proves the seed answered the host's generation.
+  const d = scratchDir("abi")
+  const r = vl(
+    [
+      "check",
+      writeIn(d, "m.vl", "print(1)\n"),
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  const text = decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)
+  if r.code != 0 { fail("the host refused the seed:\n" + text) }
+})

@@ -1,0 +1,116 @@
+// The offset an engine validation message names is parsed in ONE place, the seed's
+// `engineFailOffset` (compiler/engine_msg.vl, a leaf module): the host asks the seed rather
+// than parsing, and the guest's parser answers every case of the shared table.
+
+import { expect, fail, it, toEqual } from "std:test"
+import { IoError, readTextFile } from "std:fs"
+import { join, split, startsWith, trimEnd } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { scratchDir, vl, writeIn } from "./support/harness"
+
+const TABLE = "tests/fixtures/engine-fail-offset.txt"
+const LEAF = "compiler/engine_msg.vl"
+
+type Case = { want: string, msg: string }
+
+function text(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError { fail("could not read " + path) }
+  return t
+}
+
+function isWordChar(c: i32): boolean {
+  return (c >= 48 && c <= 57)
+    || (c >= 65 && c <= 90)
+    || (c >= 97 && c <= 122)
+    || c == 95
+}
+
+// Whether a line of `src` holds `word` followed by a non-word character or its end, at the
+// line's start when `lineStart`, else at its first occurrence.
+function hasWord(src: string, word: string, lineStart: boolean): boolean {
+  for l in split(src, "\n") {
+    const k = l.indexOf(word)
+    if k < 0 || (lineStart && k != 0) { continue }
+    const end = k + word.length
+    if end >= l.length || !isWordChar(l[end]) { return true }
+  }
+  return false
+}
+
+// The table's cases: `<want>|<message>` per line, `#` lines and blanks skipped.
+function cases(): Case[] {
+  const out: Case[] = []
+  for line in split(text(TABLE), "\n") {
+    if line.length == 0 || startsWith(line, "#") { continue }
+    const bar = line.indexOf("|")
+    if bar < 0 { fail("\{TABLE}: not `<want>|<message>`: " + line) }
+    const want = line.slice(0, bar)
+    const msg = line.slice(bar + 1, line.length)
+    let i = 0
+    if want.length == 0 { fail("\{TABLE}: want: " + line) }
+    if want[0] == 45 { i = 1 }
+    if i >= want.length { fail("\{TABLE}: want: " + line) }
+    while i < want.length {
+      if want[i] < 48 || want[i] > 57 { fail("\{TABLE}: want: " + line) }
+      i = i + 1
+    }
+    if msg.includes("\"") || msg.includes("\\") || msg.includes("|") {
+      fail("\{TABLE}: a message holds no `\"`, `\\` or `|`: " + line)
+    }
+    out.push({ want: want, msg: msg })
+  }
+  if out.length == 0 { fail("\{TABLE}: no cases") }
+  return out
+}
+
+it(
+  "engine fail offset: the table is well formed and engine_msg.vl is a leaf",
+  () => {
+    cases()
+    if hasWord(text(LEAF), "import", true) {
+      fail(
+        "compiler/engine_msg.vl must import nothing: this test runs it alone",
+      )
+    }
+  },
+)
+
+it("engine fail offset: the host asks the seed rather than parsing", () => {
+  const rs = text("scripts/vl-host/src/main.rs")
+  if !rs.includes("\"hostEngineFailOffset\"") {
+    fail("main.rs: want a call of the seed's `hostEngineFailOffset`")
+  }
+  if hasWord(rs, "fn engine_fail_offset", false) {
+    fail(
+      "main.rs: want no Rust `engine_fail_offset`; the seed's parser is the one",
+    )
+  }
+})
+
+it(
+  "engine fail offset: the guest's engineFailOffset answers every case",
+  () => {
+    const table = cases()
+    const d = scratchDir("efo")
+    writeIn(d, "engine_msg.vl", text(LEAF))
+    const body: string[] = []
+    for c in table { body.push("print(engineFailOffset(\"" + c.msg + "\"))") }
+    writeIn(
+      d,
+      "main.vl",
+      "import { engineFailOffset } from \"./engine_msg\"\n"
+        + join(body, "\n")
+        + "\n",
+    )
+    const r = vl(["run", d + "/main.vl"])
+    const out = decodeUtf8Lossy(r.stdout)
+    if r.code != 0 {
+      fail("vl run exited \{r.code}: " + out + decodeUtf8Lossy(r.stderr))
+    }
+    const got = split(trimEnd(out), "\n")
+    const want: string[] = []
+    for c in table { want.push(c.want) }
+    expect(got).toEqual(want)
+  },
+)

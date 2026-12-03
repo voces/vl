@@ -352,11 +352,12 @@ classes held before and after. A rise no relabel explains still reds. FNREP-10 (
 
 **A hold lift may raise the late re-type row ratchet by one mechanism only** (coordinator ruling,
 2026-12-03). An FNREP hold-lift PR may raise `late-demands.vl`'s `fnrep re-type rows` only by rows
-`fnrep N {<lambda>} why=nofact` that `fnTagMarkSwap` writes when it marks the lambda leaves of a
-class the lift re-types. The body names each row (file, class, mechanism), and each is retired at
-R3. A row of any other mechanism, or a re-typed program whose output changes, still reds and needs
-its own ruling. FNREP-11 (`held-higher`) was the first: two rows in
-`tests/cases/functions/fn-type-param-names-positions.vl`.
+`fnrep N {…} why=nofact` over a set whose leaves are all `<lambda>`, which `fnTagMarkSwap` writes
+when it marks the lambda leaves of a class the lift re-types (a two-leaf `{<lambda>,<lambda>}` set
+included, coordinator ruling 2026-12-03 on FNREP-12). The body names each row (file, class,
+mechanism), and each is retired at R3. A row of any other mechanism, or a re-typed program whose
+output changes, still reds and needs its own ruling. FNREP-11 (`held-higher`) was the first: two
+rows in `tests/cases/functions/fn-type-param-names-positions.vl`.
 
 ## 3. R1: the shadow
 

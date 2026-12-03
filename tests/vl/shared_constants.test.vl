@@ -1,0 +1,89 @@
+// A constant the program would rebuild on every evaluation is shared instead: an empty list
+// literal reads its type's shared backing, a capture-free lambda its constant closure, a
+// null-tested scalar local its unboxed value. Each fixture prints its `@log` lines and keeps
+// exactly its `@allocs` allocation sites in function bodies.
+
+import { expect, fail, it, toEqual } from "std:test"
+import { IoError, readTextFile } from "std:fs"
+import { parseI32 } from "std:fmt"
+import { endsWith, split, startsWith } from "std:str"
+import {
+  binaryen,
+  build,
+  mustRun,
+  runLogs,
+  scratchDir,
+} from "./support/harness"
+
+const DIR = "tests/fixtures/shared-constants"
+const FIXTURES = [
+  "empty-lists", "capture-free-closures", "nullable-scalar-locals",
+  "for-literal-lists",
+]
+
+function isWordChar(c: i32): boolean {
+  return (c >= 48 && c <= 57)
+    || (c >= 65 && c <= 90)
+    || (c >= 97 && c <= 122)
+    || c == 95
+}
+
+// Whether a ` (func ` line opens a runtime helper `$__<word>__`, whose sites do not count.
+function isHelper(line: string): boolean {
+  if !startsWith(line, " (func $__") { return false }
+  const rest = line.slice(8, line.length)
+  const sp = rest.indexOf(" ")
+  if sp < 0 { return false }
+  const name = rest.slice(0, sp)
+  if name.length < 5 || !endsWith(name, "__") { return false }
+  let i = 2
+  while i < name.length - 2 {
+    if !isWordChar(name[i]) { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// `(struct.new` and `(array.new` sites inside function bodies, helpers left out.
+function allocSites(wat: string): i32 {
+  let inFunc = false
+  let n = 0
+  for line in split(wat, "\n") {
+    if startsWith(line, " (") {
+      inFunc = startsWith(line, " (func ") && !isHelper(line)
+    }
+    if inFunc {
+      n = n
+        + split(line, "(struct.new").length
+        - 1
+        + split(line, "(array.new").length
+        - 1
+    }
+  }
+  return n
+}
+
+for fx in FIXTURES {
+  it(
+    "shared constants: \{fx} prints its @log and keeps only its @allocs sites",
+    () => {
+      const src = DIR + "/" + fx + ".vl"
+      const text = readTextFile(src)
+      if text is IoError { fail("could not read " + src) }
+      const logs: string[] = []
+      let allocs = -1
+      for l in split(text, "\n") {
+        if startsWith(l, "// @log ") { logs.push(l.slice(8, l.length)) }
+        if startsWith(l, "// @allocs ") {
+          const v = parseI32(l.slice(11, l.length))
+          if v is i32 { allocs = v }
+        }
+      }
+      const w = build(src, scratchDir("sc-" + fx) + "/m.wasm", ["--names"])
+      expect(runLogs(w)).toEqual(logs)
+      expect(allocSites(mustRun(binaryen("wasm-dis"), [w, "--all-features"]))).toEqual(
+        allocs,
+      )
+    },
+  )
+}

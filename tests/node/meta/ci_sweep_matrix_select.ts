@@ -1,8 +1,9 @@
 // The sweep's capability-matrix selection (scripts/matrix-select.sh, scripts/sweep.md "Matrix
 // selection") over the committed area map: a pull request that flips `FNREP_FLIP` grades the
-// fn-value templates #11583 broke beside its rotating shard, an unrelated compiler change does
-// not, and `matrix-full` grades every shard. Each runs the real script in a scratch repository
-// holding the two commits. No assertion library, per CLAUDE.md.
+// fn-value templates #11583 broke beside its rotating shard, a record compare's change grades the
+// equality templates #11640 broke, a narrowing change grades the narrowing templates, an unrelated
+// compiler change does not, and `matrix-full` grades every shard. Each runs the real script in a
+// scratch repository holding the two commits. No assertion library, per CLAUDE.md.
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -96,6 +97,46 @@ test("matrix selection: a function-storage module's change grades the fn-value t
     throw new Error(
       `want: the fn-value templates for a change to emit_mono.vl; got: ${got.also.length} also`,
     );
+  }
+});
+
+test("matrix selection: a record compare's change grades the equality templates", () => {
+  const got = select(
+    "compiler/ir_lower.vl",
+    "const s = structEqSide(a)\n",
+    "const s = structEqSide(b)\n",
+  );
+  const want = [
+    "apart-record-nullable-list-elem-row-eq",
+    "box-field-struct-eq",
+    "null-pair-compare",
+  ];
+  const missing = want.filter((t) => !got.also.includes(t));
+  if (missing.length > 0) {
+    throw new Error(
+      `want: the equality templates (matrix-areas.txt's equality rules); ` +
+        `got: missing ${missing.join(", ") || "none"} of ${got.also.length} also`,
+    );
+  }
+});
+
+test("matrix selection: a narrowing change grades the narrowing templates", () => {
+  for (
+    const [path, before, after] of [
+      ["compiler/check_narrow_flow.vl", "const a = 1\n", "const a = 2\n"],
+      ["compiler/check_flow.vl", "const k = narPinOf(a)\n", "const k = narPinOf(b)\n"],
+    ]
+  ) {
+    const got = select(path, before, after);
+    const want = ["alias-of-narrowed-name", "atom-arm-narrowed-out-of-box-joined"];
+    const missing = want.filter((t) => !got.also.includes(t));
+    if (missing.length > 0) {
+      throw new Error(
+        `want: the narrowing templates for a change to ${path} (matrix-areas.txt's narrowing ` +
+          `rule); ` +
+          `got: missing ${missing.join(", ")} of ${got.also.length} also`,
+      );
+    }
   }
 });
 
