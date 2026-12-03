@@ -4764,7 +4764,7 @@ fn shortest_sci(v: f64) -> String {
 
 /// Render an f64 exactly as JS `String(v)` does (ECMA-262 `Number::toString`, radix 10). The JS
 /// hosts (`playground/src/runtime.ts`, `vl run --engine=node`) sink through `String(v)`, so a
-/// corpus `@log` line reads the same under either host; `tests/vl_host_float_print_test.ts`
+/// corpus `@log` line reads the same under either host; `tests/node/host_float_print.ts`
 /// compares the two over every power of two, the subnormal boundaries and a random sample.
 ///
 /// The digit string is `shortest_sci`'s, the spec's step 5. This function is the layout, where
