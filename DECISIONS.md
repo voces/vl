@@ -14492,9 +14492,12 @@ and is refused), so no hole can find two home renderers.
 - **Lists, maps and records with no home renderer** stay refused. They are the derived `show<T>`'s
   (serde Stage 2), whose order is the home renderer first, then derived.
 - **Generic bodies.** A hole over a type parameter is decided per instance, as the concrete rule.
-  A record instance's render call takes its pick in the monomorphizer's clone (D18343, built on
-  D18356's split). A newtype or declared-union instance is still refused, naming the gap: its
-  instance is walked at its representation (D18343, open).
+  Each instance's render call takes its pick (D18343, built on D18356's split): a record's,
+  a newtype's and a declared union's alike. INST's header lowers the render call at the pick for
+  its key rather than declining to mono's clone, so the header keeps standing for the clone
+  (coordinator ruling (B), 2026-12-03: a header decline would be one INST has to delete). A
+  union with no renderer of its own is still refused there: its member-by-member chain is built
+  only for a concrete hole (D18363).
 - **The refusal** names the domain and why `T` is outside it: its module declares no renderer,
   its home `toString` is not a renderer, or the one in scope is this file's, not `T`'s module's.
 - **The warning** fires only in a file that declares a non-home `toString(self: T)` and
