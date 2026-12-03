@@ -8,7 +8,7 @@ oracle lacks a rule the compiler implements by a ruling, `spec:` the spec is sil
 filed row, `pin:` a wrong pin). A `msg:` family is grouped by the oracle's fault message, not by
 an ablation.
 
-Two families are filed; every other `@run` case the oracle runs agrees with its pin. A new divergence is
+Three families are filed; every other `@run` case the oracle runs agrees with its pin. A new divergence is
 delta-debugged to a minimal witness (a line stays removed only while VL still runs and the
 oracle's fault message holds) and confirmed by a one-line probe before its family is named.
 
@@ -16,6 +16,7 @@ oracle's fault message holds) and confirmed by a one-line probe before its famil
 |---|---|---|---|
 | `instance-return-join` | a function's returns join at the instance T9.1 checks (T3.6): `[1, 2, 3]` returned beside `[t, t]` at T = f64 is built as `f64[]`; the oracle erases `T`, so it builds `i32[]` | T3.6, T9.1, D2876 | `generics/generic-body-narrowed-list-read-value.vl` |
 | `instance-newtype-render` | a hole over a type parameter at a newtype instance calls the newtype's home renderer (D18343); the oracle erases `T`, and a newtype value is its base number with no brand, so it renders the base | DECISIONS.md "Generic bodies", D18343 | `templates/home-renderer-newtype-in-generic-body.vl` |
+| `instance-union-members-render` | a hole over a type parameter at an undeclared union instance renders member by member through each member's home renderer (D18363); the oracle erases `T` and finds no renderer for the union, so it faults printing the record | DECISIONS.md "Generic bodies", D18363 | `templates/home-renderer-union-members-in-generic-body.vl` |
 
 ## Scope: what the oracle skips on purpose
 
