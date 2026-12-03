@@ -7764,34 +7764,66 @@ fn section_op(
     op: SectionOp,
     arg: Option<&str>,
 ) -> Result<Option<Vec<u8>>> {
+    with_compiler(session, engine, compiler, |store, inst| {
+        opt_stage(store, inst, bytes)?;
+        if let Some(a) = arg {
+            opt_stage_arg(store, inst, a.as_bytes())?;
+        }
+        let f = match op {
+            SectionOp::StripSrc => inst.get_typed_func::<(), i32>(&mut *store, "optStripSrc")?,
+            SectionOp::StripCustom => {
+                inst.get_typed_func::<(), i32>(&mut *store, "optStripCustom")?
+            }
+            SectionOp::SetMapUrl => inst.get_typed_func::<(), i32>(&mut *store, "optSetMapUrl")?,
+        };
+        let done = f.call(&mut *store, ())? == 1;
+        let out = BytesOut::probe(store, inst, "optOut")?.read(store)?;
+        Ok(done.then_some(out))
+    })
+}
+
+/// `f` on `session` when the build still holds a compiler instance, else on a fresh one.
+fn with_compiler<T>(
+    session: Option<&mut (Store<()>, Instance)>,
+    engine: &Engine,
+    compiler: &CompilerSource,
+    f: impl FnOnce(&mut Store<()>, &Instance) -> Result<T>,
+) -> Result<T> {
     let mut fresh = None;
     let (store, inst) = match session {
         Some(s) => s,
         None => fresh.insert(load_compiler(engine, compiler)?),
     };
-    opt_stage(store, inst, bytes)?;
-    if let Some(a) = arg {
-        opt_stage_arg(store, inst, a.as_bytes())?;
-    }
-    let f = match op {
-        SectionOp::StripSrc => inst.get_typed_func::<(), i32>(&mut *store, "optStripSrc")?,
-        SectionOp::StripCustom => inst.get_typed_func::<(), i32>(&mut *store, "optStripCustom")?,
-        SectionOp::SetMapUrl => inst.get_typed_func::<(), i32>(&mut *store, "optSetMapUrl")?,
-    };
-    let done = f.call(&mut *store, ())? == 1;
-    let out = BytesOut::probe(store, inst, "optOut")?.read(store)?;
-    Ok(done.then_some(out))
+    f(store, inst)
 }
 
 /// Stage `arg` as the argument of the compiler's `optStripCustom` and `optSetMapUrl`.
 fn opt_stage_arg(store: &mut Store<()>, inst: &Instance, arg: &[u8]) -> Result<()> {
     let reset = inst.get_typed_func::<(), i32>(&mut *store, "optArgReset")?;
     let load = inst.get_typed_func::<i32, i32>(&mut *store, "optArgLoad")?;
-    let mem = io_mem(&mut *store, inst)
-        .ok_or_else(|| Error::msg("the compiler exports no staging memory for optArgLoad"))?;
     reset.call(&mut *store, ())?;
+    load_staged(store, inst, &load, arg)
+}
+
+/// Stage `bytes` as the input of the compiler's `src_rows.vl` (`srcInLoad`).
+fn src_stage(store: &mut Store<()>, inst: &Instance, bytes: &[u8]) -> Result<()> {
+    let reset = inst.get_typed_func::<(), i32>(&mut *store, "srcInReset")?;
+    let load = inst.get_typed_func::<i32, i32>(&mut *store, "srcInLoad")?;
+    reset.call(&mut *store, ())?;
+    load_staged(store, inst, &load, bytes)
+}
+
+/// `bytes` through the staging memory, one `load(count)` per window-sized chunk.
+fn load_staged(
+    store: &mut Store<()>,
+    inst: &Instance,
+    load: &TypedFunc<i32, i32>,
+    bytes: &[u8],
+) -> Result<()> {
+    let mem = io_mem(&mut *store, inst)
+        .ok_or_else(|| Error::msg("the compiler exports no staging memory"))?;
     let cap = mem.data_size(&*store).max(1);
-    for chunk in arg.chunks(cap) {
+    for chunk in bytes.chunks(cap) {
         mem.write(&mut *store, 0, chunk)?;
         load.call(&mut *store, chunk.len() as i32)?;
     }
@@ -7824,49 +7856,6 @@ fn inline_fault() -> u32 {
         .ok()
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(0)
-}
-
-/// One body of a step's output and where its ops came from: the input body `from..to` (a
-/// twin's is its function's), and per op `(old offset, new offset)` in the two modules,
-/// ascending in both.
-struct BodyMove {
-    from: u32,
-    to: u32,
-    pairs: Vec<(u32, u32)>,
-}
-
-impl BodyMove {
-    /// An input offset inside `from..=to` as this body's output offset: the op it falls in
-    /// moved as a whole.
-    fn place(&self, off: u32) -> u32 {
-        let i = self.pairs.partition_point(|&(old, _)| old <= off).max(1);
-        let (old, new) = self.pairs[i - 1];
-        new + off.saturating_sub(old)
-    }
-}
-
-/// The body moves of a step that moved code: per output body its input range and op pairs.
-fn body_moves(stream: &[u8]) -> Result<Vec<BodyMove>> {
-    let bad = || Error::msg("the compiler's -O pipeline wrote a moves stream it cannot read");
-    let mut p = 0usize;
-    let mut moved = Vec::new();
-    let n = leb_u32(stream, &mut p).ok_or_else(bad)?;
-    for _ in 0..n {
-        let from = leb_u32(stream, &mut p).ok_or_else(bad)?;
-        let to = leb_u32(stream, &mut p).ok_or_else(bad)?;
-        let pairs = leb_u32(stream, &mut p).ok_or_else(bad)?;
-        let mut v = Vec::with_capacity(pairs as usize);
-        for _ in 0..pairs {
-            let old = leb_u32(stream, &mut p).ok_or_else(bad)?;
-            let new = leb_u32(stream, &mut p).ok_or_else(bad)?;
-            v.push((old, new));
-        }
-        moved.push(BodyMove { from, to, pairs: v });
-    }
-    if p != stream.len() {
-        return Err(bad());
-    }
-    Ok(moved)
 }
 
 /// `optPipeStart`'s option bits (`O_*` in `compiler/opt_pipe.vl`), from the build's flags and
@@ -7918,7 +7907,7 @@ fn opt_pipeline(
     options: i32,
     low_memory: Option<i64>,
     map: Option<&str>,
-    moved: &mut dyn FnMut(&[BodyMove]) -> Result<()>,
+    moved: &mut dyn FnMut(&[u8]) -> Result<()>,
     engine: &Engine,
     compiler: &CompilerSource,
 ) -> Result<Vec<String>> {
@@ -7976,7 +7965,7 @@ fn opt_pipeline(
                     .get_or_insert_with(|| check.take().is_some_and(|h| h.join().unwrap_or(false)))
                     as i32,
                 4 => {
-                    moved(&body_moves(&data)?)?;
+                    moved(&data)?;
                     0
                 }
                 5..=8 => {
@@ -11220,50 +11209,6 @@ fn test_define(defines: &mut Vec<(String, String)>, spec: &str) {
     }
 }
 
-// ── `vl-src`: the module byte offset a trap frame carries → the SOURCE LINE ──────
-//
-// A trap frame is `0x118 - vl!boom@3`: an offset into the module's own bytes
-// (`FrameInfo::module_offset`) plus a name-section string, and a name-section string can
-// only be per FUNCTION — so the `@3` is where `boom` was DECLARED, not where it trapped.
-// The emitter's `vl-src` custom section carries the rest: one row per body and per
-// statement, `[from, to)` over the same module bytes, with the line and column its source
-// anchor sits on. Joining the two gives the trapping statement (ROADMAP row 22).
-//
-// The rows are the table `locate_invalid_module` asks the compiler for (D1578/D1594), plus a
-// row per STATEMENT that the compiler's own offset lookup reads past — that diagnostic's
-// position is the declaration's by contract, and a trap frame wants the instruction's.
-#[derive(Default, Clone)]
-struct SrcMap {
-    files: Vec<String>,
-    /// `(from, to, line, col, file index)`, in emission order — not sorted, and rows NEST:
-    /// a statement's range lies inside its function's. `locate` takes the narrowest.
-    rows: Vec<(u32, u32, u32, u32, u32)>,
-}
-
-impl SrcMap {
-    /// The NARROWEST row containing `off` that carries a real line. Narrowest because the
-    /// statement row is the precise answer and the enclosing body row is the fallback; a
-    /// zero line means the row's body is synthetic and has no source position at all.
-    fn locate(&self, off: u32) -> Option<(&str, u32, u32)> {
-        let mut best: Option<&(u32, u32, u32, u32, u32)> = None;
-        for r in &self.rows {
-            if off < r.0 || off >= r.1 || r.2 == 0 {
-                continue;
-            }
-            if best.is_none_or(|b| r.1 - r.0 < b.1 - b.0) {
-                best = Some(r);
-            }
-        }
-        let r = best?;
-        let file = self
-            .files
-            .get(r.4 as usize)
-            .map(String::as_str)
-            .unwrap_or("");
-        Some((file, r.2, r.3))
-    }
-}
-
 /// One ULEB128 from `b` at `*i`, or `None` on a truncated or over-long encoding. Every
 /// read is bounds-checked: this parses a section the host did not necessarily emit.
 fn uleb(b: &[u8], i: &mut usize) -> Option<u32> {
@@ -11291,90 +11236,45 @@ fn wasm_name(b: &[u8], i: &mut usize) -> Option<String> {
     Some(s)
 }
 
-/// Find and decode the `vl-src` custom section. `None` for any module without one — a
-/// build with no `--names`, a module from an older seed, or one from another producer.
-/// A malformed section is `None` too: the frames then print exactly as they did before.
-fn parse_vl_src(bytes: &[u8]) -> Option<SrcMap> {
-    if bytes.len() < 8 || &bytes[0..4] != b"\0asm" {
-        return None;
-    }
-    let mut i = 8usize;
-    while i < bytes.len() {
-        let id = *bytes.get(i)?;
-        i += 1;
-        let size = uleb(bytes, &mut i)? as usize;
-        let end = i.checked_add(size)?;
-        if end > bytes.len() {
-            return None;
-        }
-        if id == 0 {
-            let mut p = i;
-            if wasm_name(bytes, &mut p).as_deref() == Some("vl-src") {
-                let nfiles = uleb(bytes, &mut p)?;
-                let mut files = Vec::with_capacity(nfiles as usize);
-                for _ in 0..nfiles {
-                    files.push(wasm_name(bytes, &mut p)?);
-                }
-                let nrows = uleb(bytes, &mut p)?;
-                let mut rows = Vec::with_capacity(nrows as usize);
-                for _ in 0..nrows {
-                    let from = uleb(bytes, &mut p)?;
-                    let to = uleb(bytes, &mut p)?;
-                    let line = uleb(bytes, &mut p)?;
-                    let col = uleb(bytes, &mut p)?;
-                    let file = uleb(bytes, &mut p)?;
-                    rows.push((from, to, line, col, file));
-                }
-                return Some(SrcMap { files, rows });
-            }
-        }
-        i = end;
-    }
-    None
-}
-
-/// The map for the module currently running, for `report` to join a trap frame against.
-/// Set where the module's bytes are in hand and cleared nowhere: a process runs one
-/// user program, and `vl test`'s many modules each overwrite it before their own call.
-static SRC_MAP: Mutex<Option<SrcMap>> = Mutex::new(None);
+/// The module currently running, for `report` to resolve a trap frame's offset against its
+/// `vl-src` rows. Set where the module's bytes are in hand and cleared nowhere: a process runs
+/// one user program, and `vl test`'s many modules each overwrite it before their own call.
+static SRC_MODULE: Mutex<Option<Vec<u8>>> = Mutex::new(None);
 
 fn note_src_map(bytes: &[u8]) {
-    if let Ok(mut slot) = SRC_MAP.lock() {
-        *slot = parse_vl_src(bytes);
+    if let Ok(mut slot) = SRC_MODULE.lock() {
+        *slot = Some(bytes.to_vec());
     }
 }
 
 /// The `at <file>:<line>:<col>` block under a trap, one line per wasm frame that resolves.
 /// Printed BESIDE wasmtime's own backtrace rather than replacing it: the offsets and the
 /// function names are what a bug report quotes, and this adds the position they lacked.
+/// The rows are read by the compiler seed (`srcLocateOut`); a seed that does not load leaves
+/// the trap's own report as it is.
 fn source_frames(err: &Error) -> Option<String> {
     // anyhow's own downcast, not the `chain()` one: wasmtime attaches the backtrace as a
     // CONTEXT value and `WasmBacktrace` does not implement `std::error::Error`, so the
     // `&dyn Error` chain never yields it.
     let bt = err.downcast_ref::<WasmBacktrace>()?;
-    let guard = SRC_MAP.lock().ok()?;
-    let map = guard.as_ref()?;
+    if bt.frames().iter().all(|f| f.module_offset().is_none()) {
+        return None;
+    }
+    let bytes = SRC_MODULE.lock().ok()?.clone()?;
+    let mut rows = SrcLocator::new(&bytes)?;
     let mut out = String::new();
     for frame in bt.frames() {
-        let off = match frame.module_offset() {
-            Some(o) => o as u32,
-            None => continue,
+        let Some(where_) = frame.module_offset().and_then(|o| rows.at(o as u32)) else {
+            continue;
         };
-        if let Some((file, line, col)) = map.locate(off) {
-            let name = frame.func_name().unwrap_or("");
-            // The name section's own `@file:line` suffix is the DECLARATION's, and this
-            // line is the instruction's — printing both would read as a contradiction.
-            let name = name.split('@').next().unwrap_or(name);
-            let where_ = if file.is_empty() {
-                format!("{line}:{}", display_col(col as i32))
-            } else {
-                format!("{file}:{line}:{}", display_col(col as i32))
-            };
-            if name.is_empty() {
-                out.push_str(&format!("    at {where_}\n"));
-            } else {
-                out.push_str(&format!("    at {where_}  in `{name}`\n"));
-            }
+        let name = frame.func_name().unwrap_or("");
+        // The name section's own `@file:line` suffix is the DECLARATION's, and this
+        // line is the instruction's — printing both would read as a contradiction.
+        let name = name.split('@').next().unwrap_or(name);
+        if name.is_empty() {
+            out.push_str(&format!("    at {where_}\n"));
+        } else {
+            out.push_str(&format!("    at {where_}  in `{name}`\n"));
         }
     }
     if out.is_empty() {
@@ -11382,6 +11282,69 @@ fn source_frames(err: &Error) -> Option<String> {
     } else {
         Some(out)
     }
+}
+
+/// A module's `vl-src` rows on a compiler instance of their own, for a trap's source frames.
+struct SrcLocator {
+    store: Store<()>,
+    inst: Instance,
+    locate: TypedFunc<i32, i32>,
+}
+
+impl SrcLocator {
+    /// `None` when `bytes` has no rows, or the compiler seed does not load or predates them.
+    fn new(bytes: &[u8]) -> Option<Self> {
+        let engine = copying_seed_engine().ok()?;
+        let (mut store, inst) = load_compiler(&engine, &resolve_compiler(None)).ok()?;
+        if !src_rows_load(&mut store, &inst, bytes).ok()? {
+            return None;
+        }
+        let locate = inst
+            .get_typed_func::<i32, i32>(&mut store, "srcLocateOut")
+            .ok()?;
+        Some(SrcLocator {
+            store,
+            inst,
+            locate,
+        })
+    }
+
+    /// `file:line:col` (display column) of the narrowest row holding `off`, or `None`.
+    fn at(&mut self, off: u32) -> Option<String> {
+        if self.locate.call(&mut self.store, off as i32).ok()? != 1 {
+            return None;
+        }
+        let text = BytesOut::probe(&mut self.store, &self.inst, "srcOut")
+            .and_then(|o| o.read(&mut self.store))
+            .ok()?;
+        Some(String::from_utf8_lossy(&text).into_owned())
+    }
+}
+
+/// Reads `bytes`' `vl-src` rows into the compiler's `src_rows.vl`; false when it has none.
+fn src_rows_load(store: &mut Store<()>, inst: &Instance, bytes: &[u8]) -> Result<bool> {
+    src_stage(store, inst, bytes)?;
+    let load = inst.get_typed_func::<(), i32>(&mut *store, "srcRowsLoad")?;
+    Ok(load.call(&mut *store, ())? == 1)
+}
+
+/// Moves the loaded rows through a `-O` step's moves stream (`srcRowsMove`).
+fn src_rows_move(store: &mut Store<()>, inst: &Instance, moves: &[u8]) -> Result<()> {
+    src_stage(store, inst, moves)?;
+    let mv = inst.get_typed_func::<(), i32>(&mut *store, "srcRowsMove")?;
+    if mv.call(&mut *store, ())? != 1 {
+        bail!("the compiler's -O pipeline wrote a moves stream it cannot read");
+    }
+    Ok(())
+}
+
+/// The loaded rows as a source map (`srcMapJson`): a file spelled `""` is `entry`, and a
+/// file is named under `root` when `root` is not empty.
+fn src_map_text(store: &mut Store<()>, inst: &Instance, root: &str, entry: &str) -> Result<Vec<u8>> {
+    stage_host_arg(store, inst, &format!("{root}\0{entry}"))?;
+    let json = inst.get_typed_func::<(), i32>(&mut *store, "srcMapJson")?;
+    json.call(&mut *store, ())?;
+    BytesOut::probe(store, inst, "srcOut")?.read(store)
 }
 
 // ── `--source-map`: the `vl-src` rows as a wasm source map, through binaryen ─────────
@@ -11397,101 +11360,6 @@ fn source_frames(err: &Error) -> Option<String> {
 /// Some((source index, 0-based line, 0-based column)))`, or `None` from an offset that has no
 /// source position. Sorted by offset; a lookup takes the last entry at or before its offset.
 type SrcTransitions = Vec<(u32, Option<(u32, u32, u32)>)>;
-
-/// The `vl-src` rows flattened to transitions. Rows NEST (a statement inside its body), so
-/// at each boundary the narrowest row containing it wins, as `SrcMap::locate` decides.
-fn src_transitions(map: &SrcMap) -> SrcTransitions {
-    let mut rows: Vec<&(u32, u32, u32, u32, u32)> =
-        map.rows.iter().filter(|r| r.2 != 0 && r.0 < r.1).collect();
-    // Wider first at one start, so the narrowest row is pushed last and sits on top.
-    rows.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
-    let mut bounds: Vec<u32> = rows.iter().flat_map(|r| [r.0, r.1]).collect();
-    bounds.sort_unstable();
-    bounds.dedup();
-    let mut out: SrcTransitions = Vec::new();
-    let mut stack: Vec<&(u32, u32, u32, u32, u32)> = Vec::new();
-    let mut next = 0usize;
-    for p in bounds {
-        while next < rows.len() && rows[next].0 == p {
-            stack.push(rows[next]);
-            next += 1;
-        }
-        // The top row containing `p`; rows that ended are dropped as they surface.
-        while stack.last().is_some_and(|r| r.1 <= p) {
-            stack.pop();
-        }
-        let here = stack
-            .iter()
-            .rev()
-            .find(|r| r.1 > p)
-            .map(|r| (r.4, r.2 - 1, r.3));
-        if out.last().map(|e| e.1) != Some(here) {
-            out.push((p, here));
-        }
-    }
-    out
-}
-
-const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-fn put_vlq(out: &mut String, n: i64) {
-    let mut v = if n < 0 { ((-n) << 1) | 1 } else { n << 1 } as u64;
-    loop {
-        let mut digit = (v & 31) as usize;
-        v >>= 5;
-        if v != 0 {
-            digit |= 32;
-        }
-        out.push(BASE64[digit] as char);
-        if v == 0 {
-            return;
-        }
-    }
-}
-
-fn json_string(out: &mut String, s: &str) {
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
-/// The source map v3 JSON for `trans` over `sources`. A transition to no position is a
-/// one-field segment, which binaryen reads as "no location from here".
-fn source_map_json(sources: &[String], trans: &SrcTransitions) -> String {
-    let mut mappings = String::new();
-    let (mut off, mut src, mut line, mut col) = (0i64, 0i64, 0i64, 0i64);
-    for (i, (at, pos)) in trans.iter().enumerate() {
-        if i > 0 {
-            mappings.push(',');
-        }
-        put_vlq(&mut mappings, *at as i64 - off);
-        off = *at as i64;
-        if let Some((s, l, c)) = pos {
-            put_vlq(&mut mappings, *s as i64 - src);
-            put_vlq(&mut mappings, *l as i64 - line);
-            put_vlq(&mut mappings, *c as i64 - col);
-            (src, line, col) = (*s as i64, *l as i64, *c as i64);
-        }
-    }
-    let mut out = String::from("{\"version\":3,\"sources\":[");
-    for (i, s) in sources.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        json_string(&mut out, s);
-    }
-    out.push_str("],\"names\":[],\"mappings\":");
-    json_string(&mut out, &mappings);
-    out.push_str("}\n");
-    out
-}
 
 /// A source map read back: its sources (with `sourceRoot` prefixed) and its transitions.
 struct ReadSourceMap {
@@ -11595,6 +11463,8 @@ impl JsonCursor<'_> {
         }
     }
 }
+
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 fn vlq_digit(c: u8) -> Option<u32> {
     BASE64.iter().position(|&d| d == c).map(|p| p as u32)
@@ -11744,10 +11614,10 @@ fn source_is_file(s: &str) -> bool {
     !s.is_empty() && !s.contains(':')
 }
 
-/// What `vl build --source-map` writes beside the module, from the emitter's `vl-src` rows.
-/// The rows name files relative to the input's directory (an entry spelled `""` is the input
-/// itself); the map names them relative to its own, as a source map's reader resolves them.
-fn build_source_map(map: &SrcMap, input: &str, out: &str) -> String {
+/// `vl build --source-map`'s `(root, entry)` for `src_map_text`: the rows name files relative
+/// to the input's directory (an entry spelled `""` is the input itself); the map names them
+/// relative to its own, as a source map's reader resolves them.
+fn map_root_entry(input: &str, out: &str) -> (String, String) {
     let input_path = std::path::Path::new(input);
     let entry_name = input_path
         .file_name()
@@ -11761,25 +11631,20 @@ fn build_source_map(map: &SrcMap, input: &str, out: &str) -> String {
     };
     let root =
         relative_dir(&parent(std::path::Path::new(out)), &parent(input_path)).unwrap_or_default();
-    let sources: Vec<String> = map
-        .files
-        .iter()
-        .map(|f| {
-            if f.is_empty() {
-                entry_name.clone()
-            } else {
-                f.clone()
-            }
-        })
-        .map(|f| {
-            if root.is_empty() || !source_is_file(&f) {
-                f
-            } else {
-                format!("{root}/{f}")
-            }
-        })
-        .collect();
-    source_map_json(&sources, &src_transitions(map))
+    (root, entry_name)
+}
+
+/// Writes the source map of the rows loaded in `inst` to `mp`.
+fn write_source_map(
+    store: &mut Store<()>,
+    inst: &Instance,
+    mp: &str,
+    input: &str,
+    out: &str,
+) -> Result<()> {
+    let (root, entry) = map_root_entry(input, out);
+    let text = src_map_text(store, inst, &root, &entry)?;
+    std::fs::write(mp, text).map_err(|e| Error::from(e).context(format!("writing `{mp}`")))
 }
 
 /// `dir/s` with `.` and `name/..` folded away, so `out/../app.vl` reads `app.vl`.
@@ -11919,36 +11784,25 @@ fn addr2line_source(module: &str, bytes: &[u8]) -> Result<ReadSourceMap> {
             return Ok(map);
         }
     }
-    if let Some(map) = parse_vl_src(bytes) {
-        // `vl-src` names files relative to the entry's directory and a one-file entry as "".
-        // The section does not record the entry, so it is taken to be `<stem>.vl`, the name
-        // `vl build`'s default output implies; when that file sits beside the module, every
-        // path is resolved from there, as a map's are.
-        let stem = std::path::Path::new(module)
-            .file_stem()
-            .map_or_else(|| "entry".to_string(), |s| s.to_string_lossy().into_owned());
-        let entry = format!("{stem}.vl");
-        let beside = dir.join(&entry).is_file();
-        let sources = map
-            .files
-            .iter()
-            .map(|f| {
-                let f = if f.is_empty() {
-                    entry.as_str()
-                } else {
-                    f.as_str()
-                };
-                if beside {
-                    resolve_source(dir, f)
-                } else {
-                    f.to_string()
-                }
-            })
-            .collect();
-        return Ok(ReadSourceMap {
-            sources,
-            trans: src_transitions(&map),
-        });
+    // `vl-src` names files relative to the entry's directory and a one-file entry as "".
+    // The section does not record the entry, so it is taken to be `<stem>.vl`, the name
+    // `vl build`'s default output implies; when that file sits beside the module, every
+    // path is resolved from there, as a map's are.
+    let stem = std::path::Path::new(module)
+        .file_stem()
+        .map_or_else(|| "entry".to_string(), |s| s.to_string_lossy().into_owned());
+    let entry = format!("{stem}.vl");
+    let engine = copying_seed_engine()?;
+    let (mut store, inst) = load_compiler(&engine, &resolve_compiler(None))
+        .map_err(|e| e.context("reading a module's `vl-src` rows needs the compiler seed"))?;
+    if src_rows_load(&mut store, &inst, bytes)? {
+        let text = src_map_text(&mut store, &inst, "", &entry)?;
+        let mut map = parse_source_map(&String::from_utf8_lossy(&text))
+            .ok_or_else(|| Error::msg("the compiler wrote a source map this cannot read"))?;
+        if dir.join(&entry).is_file() {
+            map.sources = map.sources.iter().map(|s| resolve_source(dir, s)).collect();
+        }
+        return Ok(map);
     }
     bail!(
         "`{module}` has no source positions: no `{module}.map`, no map its sourceMappingURL \
@@ -12786,13 +12640,11 @@ fn build_cmd(args: &[String]) -> Result<()> {
     } else {
         Vec::new()
     };
-    // The rows the map was made from, kept for a step that moves code to make it again.
-    let mut map_rows: Option<SrcMap> = None;
     if let Some(mp) = &map_path {
-        let rows = parse_vl_src(&bytes).unwrap_or_default();
-        std::fs::write(mp, build_source_map(&rows, input, &out))
-            .map_err(|e| Error::from(e).context(format!("writing `{mp}`")))?;
-        map_rows = Some(rows);
+        with_compiler(session.as_mut(), &compile_engine, &compiler, |store, inst| {
+            src_rows_load(store, inst, &bytes)?;
+            write_source_map(store, inst, mp, input, &out)
+        })?;
         // Under `-O` this is the build's only `vl-src` (the seed omits it otherwise, `--names`
         // or not), and its rows describe the emitter's bytes, which binaryen rewrites: kept
         // through `-g` they would name the wrong source line for a trap.
@@ -12835,7 +12687,6 @@ fn build_cmd(args: &[String]) -> Result<()> {
     let mut final_bytes: Option<Vec<u8>> = None;
     if let Some(flag) = opt_rung {
         let map = map_path.as_deref();
-        let rows_in = map_rows.take();
         // The chain is a function of these and of `bytes` (stage S2's key); a hit skips it.
         // The seed is one of them: its `optRungArgv` reads the rung's input (`opt_pipeline`).
         let seed = compiler_hash(&compiler)
@@ -12848,27 +12699,24 @@ fn build_cmd(args: &[String]) -> Result<()> {
             map.map(|_| (emitted_bytes.as_slice(), input, out.as_str())),
         );
         let chain = || -> Result<Vec<u8>> {
-            let mut map_rows = rows_in.clone();
-            if let (Some(mp), Some(rows)) = (map, map_rows.as_ref()) {
-                std::fs::write(mp, build_source_map(rows, input, &out))
-                    .map_err(|e| Error::from(e).context(format!("writing `{mp}`")))?;
-            }
+            // The rows the map is made from, on an instance of their own, moved with each step
+            // that moves code; a twin is a copy of its function, so it gets a copy of its rows.
+            let mut rows = match map {
+                Some(mp) => {
+                    let (mut store, inst) = load_compiler(&compile_engine, &compiler)?;
+                    src_rows_load(&mut store, &inst, &emitted_bytes)?;
+                    write_source_map(&mut store, &inst, mp, input, &out)?;
+                    Some((store, inst))
+                }
+                None => None,
+            };
             std::fs::write(&sink, &bytes)?;
-            // A step that moves code has the map made again from its rows, each moved with the
-            // op it names; a twin is a copy of its function, so it gets a copy of its rows.
-            let mut remap = |moved: &[BodyMove]| -> Result<()> {
-                let (Some(mp), Some(rows)) = (map, map_rows.as_mut()) else {
+            let mut remap = |moved: &[u8]| -> Result<()> {
+                let (Some(mp), Some((store, inst))) = (map, rows.as_mut()) else {
                     return Ok(());
                 };
-                let old = std::mem::take(&mut rows.rows);
-                for body in moved {
-                    for r in old.iter().filter(|r| body.from <= r.0 && r.1 <= body.to) {
-                        rows.rows
-                            .push((body.place(r.0), body.place(r.1), r.2, r.3, r.4));
-                    }
-                }
-                std::fs::write(mp, build_source_map(rows, input, &out))
-                    .map_err(|e| Error::from(e).context(format!("writing `{mp}`")))
+                src_rows_move(store, inst, moved)?;
+                write_source_map(store, inst, mp, input, &out)
             };
             // The compiler runs the steps before the rung, in order: the inline-record step, the
             // multi-value step and the escape step (docs/internals/optimizer-in-vl.md).
