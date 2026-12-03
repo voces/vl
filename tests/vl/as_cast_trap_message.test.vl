@@ -1,0 +1,106 @@
+// A failing `as!` traps naming the cast, its position and why (`as! i32 at 17:16: not
+// exact`) on stdout, and the host's note on stderr says what kind of trap it was; a site in
+// an imported module names that module.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, scratchDir, vl, vlIn, writeIn } from "./support/harness"
+
+type Case = { name: string, want: string, note: string }
+
+const CASES: Case[] = [
+  {
+    name: "as-cast-trap-fraction.vl",
+    want: "as! i32 at 17:16: not exact",
+    note: "compiler-emitted trap",
+  },
+  {
+    name: "as-cast-u8-trap-range.vl",
+    want: "as! u8 at 14:15: not exact",
+    note: "compiler-emitted trap",
+  },
+  {
+    name: "as-cast-integral-operand-trap-range.vl",
+    want: "as! i32 at 8:17: not exact",
+    note: "outside",
+  },
+  {
+    name: "as-cast-integral-operand-trap-nan.vl",
+    want: "as! i32 at 8:17: not exact",
+    note: "NaN or",
+  },
+  {
+    name: "as-cast-integral-operand-trap-u8.vl",
+    want: "as! u8 at 7:30: not exact",
+    note: "compiler-emitted trap",
+  },
+  {
+    name: "as-cast-integral-operand-trap-shadowed.vl",
+    want: "as! i32 at 7:24: not exact",
+    note: "compiler-emitted trap",
+  },
+]
+
+for c in CASES {
+  it("as! names its failure: \{c.name}", () => {
+    const r = vl(
+      [
+        "run",
+        "tests/cases/numerics/" + c.name,
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+      ],
+    )
+    const out = decodeUtf8Lossy(r.stdout)
+    const err = decodeUtf8Lossy(r.stderr)
+    if r.code == 0 {
+      fail("\{c.name} exited 0 — the cast did not trap.\n  stdout: " + out)
+    }
+    if !out.includes(c.want) {
+      fail(
+        "\{c.name} trapped without its reason.\n  want stdout to contain: \{c.want}\n  got: "
+          + out,
+      )
+    }
+    if !err.includes(c.note) {
+      fail(
+        "\{c.name}: the host's note changed.\n  want stderr to contain: \{c.note}\n  got: "
+          + err,
+      )
+    }
+  })
+}
+
+it(
+  "as! names its failure: a site in an imported module names that module",
+  () => {
+    const d = scratchDir("as-file")
+    writeIn(
+      d,
+      "lib.vl",
+      "export function half(x: f64): i32 { return (x / 2.0) as! i32 }\n",
+    )
+    writeIn(
+      d,
+      "main.vl",
+      "import { half } from \"./lib\"\nprint(half(6.0))\nprint(half(7.0))\n",
+    )
+    const r = vlIn(
+      d,
+      ["run", d + "/main.vl", "--compiler", env("VL_COMPILER_WASM")],
+    )
+    const out = decodeUtf8Lossy(r.stdout)
+    const err = decodeUtf8Lossy(r.stderr)
+    if r.code == 0 {
+      fail("exited 0 — the cast did not trap.\n  stdout: " + out)
+    }
+    if !out.includes("as! i32 at lib.vl:1:58: not exact") {
+      fail(
+        "want stdout to contain `as! i32 at lib.vl:1:58: not exact`, got " + out,
+      )
+    }
+    if !err.includes("at lib.vl:1:") {
+      fail("want a trap frame in lib.vl, got " + err)
+    }
+  },
+)
