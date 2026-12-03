@@ -87,6 +87,8 @@ const FLAVOUR_READERS = [
   // A plain build's writer folds a local.set read straight back into a local.tee; `-O` keeps the
   // pair, whose shape binaryen's loop hoisting and optMultivalue match.
   "emit_bytes:fbPeepholes gOptimized",
+  // A plain build copies a small leaf into its caller; `-O` leaves the call to binaryen's inliner.
+  "ir_inline:inlineOn gOptimized",
   // `--low-memory-unused` (only with `-O`) folds an address's constant into the memarg.
   "wasmEmit:memLowFoldFits gLowMemUnused",
   "wasmEmit:memAddrPlanWith gLowMemUnused",
