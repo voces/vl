@@ -14435,8 +14435,8 @@ host stages the flag and writes the bytes, with no type logic of its own. It rea
 import and export sections are written from in the same compile: the extern manifest (`ast.vl`
 `externAdd`, which now keeps each parameter's name), the print and fs floor flags, the export
 alias rows and `emitOneFuncType`'s result kind (`fnOwnResultKind`). So the declaration cannot
-name an import the binary lacks or miss one it has; `tests/vl_dts_test.ts` compares its members
-with `WebAssembly.Module.imports`/`exports` of the built module, on top of the golden.
+name an import the binary lacks or miss one it has; `tests/node/dts.ts` compares its members
+with the built module's import and export sections, on top of the golden.
 
 `VlImports` has one member per import-section module: `imports` (std's floor: the print family
 and any used `std:fs` intrinsic), `extern` (every `extern function` and `extern let`/`extern

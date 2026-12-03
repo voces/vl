@@ -171,13 +171,17 @@ already removes it; spend effort only on the genuinely Deno-specific residue (J1
   checkers, the one-instance probes). Each role's line splits Deno from Node. At the switch
   (after #11581 merged): 64 files; 4 oracle shards, 22 standalone (12 Deno, 10 Node), 37 seed
   hosts (36 Deno, 1 Node), 1 seed ABI.
-  - One Deno file still instantiates emitted wasm: `vl_dts_test.ts` (#11581, `vl build --dts`)
-    runs the module under a host stub that `deno check` types against the generated `.d.ts`, in a
-    spawned `deno run`. Its section reads now use `importEntries`/`exportEntries`. The stub's
-    claim is a type checker's: Node's type stripping checks nothing, and the repo has no `tsc`,
-    so it leaves Deno only with a ruling on the project's TypeScript checker after Deno (J6).
-    Every other Deno `standalone` runs its modules on `nativeRun` or `vl run`, or compiles with
-    the seed and runs natively.
+  - `vl_dts_test.ts` (#11581, `vl build --dts`) instantiated the module under a host stub that
+    `deno check` typed against the generated `.d.ts`. It is now `tests/node/dts.ts`: `tsc
+    --noEmit` checks the stub (its control, a number where an i64 is declared, is refused) and
+    Node runs it. No Deno `standalone` instantiates emitted wasm: each runs its modules on
+    `nativeRun` or `vl run`, or compiles with the seed and runs natively.
+  - **The TypeScript checker after Deno (coordinator ruling, 2026-12-03):** `typescript` is an
+    exact-pinned devDependency and `tsc --noEmit` is the check. A `.d.ts` is for TypeScript
+    consumers, so their own checker is the faithful one; keeping `deno check` would leave a Deno
+    dependency with no exit before J6. Ruled by the coordinator, not the owner. Pinned at 5.9.3,
+    plain JavaScript; the native 7.x is a later upgrade. `tests/node/dts.ts` passes
+    `--skipLibCheck`, because the repo's `@types/node` 18 predates 5.9's typed arrays.
   - Emitted wasm also meets V8 through `WebAssembly.validate`, in seed hosts that check the
     module they just compiled in-process. No `vl` command validates arbitrary bytes, so these
     leave Deno with their whole file's move to `node --test`, where V8 validating is fine:
