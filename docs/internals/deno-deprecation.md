@@ -232,7 +232,7 @@ with the TS host). Split by subject:
   rule (a failure is a thrown `Error` with want/got, which `node --test` reports as-is). Ruled by the
   coordinator, not the owner; the owner may overrule it.
 
-- **The population, by family (2026-12-03, after the playground family: 268 `tests/*_test.ts`).**
+- **The population, by family (2026-12-03, after the V8 standalones: 263 `tests/*_test.ts`).**
   A family moves as one PR, with the same test count on both sides, file by file. The target
   runner follows what the file tests, not its name: TS that outlives the compiler goes to
   `node --test`, a check over repo files to a `.vl` script, a program's behaviour to `vl test`.
@@ -245,7 +245,7 @@ with the TS host). Split by subject:
   | `ci_*`, `tests_readme`, `roadmap_honest`, `budget_*`, `ir_*`, `keyword_vocabulary` | 18 | `.vl` (repo-meta) | Readers of ci.yml, docs and ratchet files. |
   | `cases_wasm_*` | 4 | `vl test` | The oracle; needs the directive-corpus runner. |
   | `selfhost_native_*` | 17 | `vl test` / `.vl` | Mixed: CLI behaviour, seed ABI, repo checks. 3 seed hosts moved (J2 PR 2). |
-  | `vl_*` | 223 | `vl test` mostly | Mixed. Its 24 census `seed host`s moved to `node --test` (J2 PR 2). |
+  | `vl_*` | 220 | `vl test` mostly | Mixed. Its 24 census `seed host`s moved to `node --test` (J2 PR 2), and its 5 standalones that run the seed on V8 (J2 PR 6). |
   | other (`cli_host_tables`, `fetch_seed`, `kill_matrix_report`, `module_gate_agreement`) | 4 | per file | |
 - **J2 PR 1, `lsp_*` (2026-12-03).** All 43 files moved to `tests/node/lsp_*.ts` by one scripted
   conversion: `Deno.test` to `node:test`, the seed from `tests/node/support/vl.ts`
@@ -286,6 +286,18 @@ with the TS host). Split by subject:
 - **J2 PR 5, the playground family closed (2026-12-03).** `playground_lsp_parity` (reads the
   server's and the adapter's sources) and `playground_theme` moved to `tests/node/`: 10 tests on
   Deno, 10 on Node (6, 4), same names, all passing. No `playground_*_test.ts` is left.
+- **J2 PR 6, the standalones that run the seed on V8 (2026-12-03).** `vl_codegen_check_agreement`,
+  `vl_deep_else_chain`, `vl_deep_nesting`, `vl_instance_state_leak` (the fourth
+  `WebAssembly.validate` residue) and `vl_label_block_object` moved to `tests/node/`: 67 tests on
+  Deno, 67 on Node (2, 8, 8, 11, 38), same names, all passing.
+  - `nativeRun`'s trap table and classifier moved to `tests/support/nativeOutcome.ts`, which
+    both runners' `nativeRun` import, so the table has one copy. `holdouts.ts` reads with
+    `node:fs` and serves both.
+  - `deep_nesting`'s stack-margin case re-runs itself in a child `node --stack-size`, recalibrated
+    for Node 22's V8: the case passes at 820 KB and fails at 810, so the margin is 860 (a control
+    at 800 fails). On Deno it was 940 against 890/900.
+  - Census: standalones 12 Deno and 10 Node before, 7 and 15 after. The 7 left run only native
+    `vl` (and `vl_dts`, which #11616 moves); they are `vl test` candidates.
 
 ### J3 — build/dev scripts
 - **`gen-std` — DONE (2026-12-03):** `scripts/gen-std.vl` replaces `scripts/gen-std.ts` (ported

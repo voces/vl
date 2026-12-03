@@ -18,7 +18,7 @@ const NOT_READERS: Record<string, string> = {
   "tests/vl_buffer_view_bounds_shape_test.ts": "message",
   "tests/vl_comment_budget_test.ts": "message",
   "tests/vl_gc_heap_shape_test.ts": "message",
-  "tests/vl_instance_state_leak_test.ts": "message",
+  "tests/node/instance_state_leak.ts": "message",
   "tests/vl_memo_generation_test.ts": "message",
   "tests/vl_opt_after_link_test.ts": "message",
   "tests/vl_scaling_shape_test.ts": "message",

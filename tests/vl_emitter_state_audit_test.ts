@@ -13,7 +13,7 @@
 // reset that moves out of the root's own module, reds here with the name that moved.
 //
 // WHEN D1006 OR D1007 CLOSES: the survivor leaves this list, and `OPEN_LEAKS` in
-// tests/vl_instance_state_leak_test.ts — which measures the same two flags by compiling
+// tests/node/instance_state_leak.ts — which measures the same two flags by compiling
 // one program after another on ONE instance — loses its entry in the same PR.
 //
 // The third test holds the invariant and its control: `--check` passes with 0 never-cleared
@@ -128,7 +128,7 @@ Deno.test({
           `A NEW name means a flag one builder clears and the other does not — file it, ` +
           `it leaks into the next program's start function. A MISSING name means either the ` +
           `row closed (drop it here and from OPEN_LEAKS in ` +
-          `tests/vl_instance_state_leak_test.ts) or the audit stopped seeing the side that ` +
+          `tests/node/instance_state_leak.ts) or the audit stopped seeing the side that ` +
           `resets it.\n${out}`,
       );
     }

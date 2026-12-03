@@ -20,13 +20,18 @@
 //
 // @test-timing native
 
-import { COMPILER, ROOT, VL, exists, binaryen, hostWasmDis, seedEnv } from "./support/tree.ts";
-import { createWasmChecker, type Exports } from "../lsp/src/wasmChecker.ts";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import process from "node:process";
+import { test } from "node:test";
+import { COMPILER, ROOT, VL, commandAsync, exists, binaryen, hostWasmDis, seedEnv } from "./support/tree.ts";
+import { createWasmChecker, type Exports } from "../../lsp/src/wasmChecker.ts";
 import { nativeRun } from "./support/nativeRun.ts";
 
 const N = 10_000;
 const HAVE_SEED = exists(COMPILER);
-const GATED = Deno.env.get("SELFHOST_NATIVE_ALIGN") === "1";
+const GATED = process.env.SELFHOST_NATIVE_ALIGN === "1";
 const NATIVE = GATED && HAVE_SEED && exists(VL);
 if (GATED && !NATIVE) console.warn("[deep-else-chain] skipped — missing vl binary or seed wasm.");
 
@@ -72,10 +77,8 @@ const genNest = (n: number): string =>
 const SMALL_STACK = { VL_SEED_STACK: "default" };
 
 const vl = async (args: string[], extra: Record<string, string> = {}) => {
-  const { code, stdout, stderr } = await new Deno.Command(VL, {
+  const { code, stdout, stderr } = await commandAsync(VL, {
     args,
-    stdout: "piped",
-    stderr: "piped",
     cwd: ROOT,
     env: {
       RUST_BACKTRACE: "0",
@@ -83,14 +86,14 @@ const vl = async (args: string[], extra: Record<string, string> = {}) => {
       VL_STD: `${ROOT}/std`,
       // binaryen's `wasm-dis` for `--wat`, which is a node script, hence PATH.
       VL_WASM_DIS: hostWasmDis(),
-      PATH: Deno.env.get("PATH") ?? "",
+      PATH: process.env.PATH ?? "",
       ...seedEnv(),
       ...extra,
       // node cannot start on Windows without it.
-      ...(Deno.build.os === "windows" ? { SYSTEMROOT: Deno.env.get("SYSTEMROOT") ?? "" } : {}),
+      ...(process.platform === "win32" ? { SYSTEMROOT: process.env.SYSTEMROOT ?? "" } : {}),
     },
     clearEnv: true,
-  }).output();
+  });
   const dec = new TextDecoder();
   return { code, out: dec.decode(stdout), err: dec.decode(stderr) };
 };
@@ -98,11 +101,11 @@ const vl = async (args: string[], extra: Record<string, string> = {}) => {
 for (const [name, gen, n] of PROGRAMS) {
   const src = gen(n) + probes(n);
   const WANT = want(n);
-  Deno.test({ name: `deep chain (native): a ${n}-link ${name} checks, runs and formats`, ignore: !NATIVE }, async () => {
-    const dir = await Deno.makeTempDir({ prefix: "vl-deep-chain-" });
+  test(`deep chain (native): a ${n}-link ${name} checks, runs and formats`, { skip: !NATIVE }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vl-deep-chain-"));
     try {
       const file = `${dir}/main.vl`;
-      await Deno.writeTextFile(file, src);
+      writeFileSync(file, src);
       // Three independent processes over one file, run side by side.
       const [chk, run, fmt] = await Promise.all([
         vl(["check", file, "--compiler", COMPILER], SMALL_STACK),
@@ -119,55 +122,52 @@ for (const [name, gen, n] of PROGRAMS) {
         throw new Error(`vl fmt --check: want rc 0 or 1, got ${fmt.code}\n${fmt.err.slice(0, 600)}`);
       }
     } finally {
-      await Deno.remove(dir, { recursive: true });
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 }
 
 // The control: were `VL_SEED_STACK` ignored, the chains above would prove nothing about recursion.
-Deno.test({ name: "deep chain (native): the small stack refuses a 1,000-deep if NEST with exit 70", ignore: !NATIVE }, async () => {
-  const dir = await Deno.makeTempDir({ prefix: "vl-deep-chain-" });
+test("deep chain (native): the small stack refuses a 1,000-deep if NEST with exit 70", { skip: !NATIVE }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "vl-deep-chain-"));
   try {
     const file = `${dir}/main.vl`;
-    await Deno.writeTextFile(file, genNest(1_000));
+    writeFileSync(file, genNest(1_000));
     const chk = await vl(["check", file, "--compiler", COMPILER], SMALL_STACK);
     if (chk.code !== 70 || !chk.err.includes("call stack")) {
       throw new Error(`vl check: want rc 70 and a call-stack report, got ${chk.code}\n${chk.err.slice(0, 600)}`);
     }
   } finally {
-    await Deno.remove(dir, { recursive: true });
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
-Deno.test({
-  name: `deep chain (native): the ${N}-arm dense match still lowers to one br_table`,
-  ignore: !NATIVE || !HAVE_WASM_DIS,
-}, async () => {
-  const dir = await Deno.makeTempDir({ prefix: "vl-deep-chain-" });
+test(`deep chain (native): the ${N}-arm dense match still lowers to one br_table`, { skip: !NATIVE || !HAVE_WASM_DIS }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "vl-deep-chain-"));
   try {
     const file = `${dir}/main.vl`;
-    await Deno.writeTextFile(file, genMatch(N) + probes(N));
+    writeFileSync(file, genMatch(N) + probes(N));
     const b = await vl(["build", file, "-o", `${dir}/main.wasm`, "--wat", "--compiler", COMPILER]);
     if (b.code !== 0) throw new Error(`vl build: want rc 0, got ${b.code}\n${b.err.slice(0, 600)}`);
     // `--wat` is skipped, with a note, where the disassembler is absent.
     if (!exists(`${dir}/main.wat`)) return;
-    const tables = (await Deno.readTextFile(`${dir}/main.wat`)).split("br_table").length - 1;
+    const tables = readFileSync(`${dir}/main.wat`, "utf8").split("br_table").length - 1;
     if (tables !== 1) throw new Error(`want exactly one br_table in the module, got ${tables}`);
   } finally {
-    await Deno.remove(dir, { recursive: true });
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
 // The editor half: the same seed under V8, whose stack is the LSP's and the playground's.
 const checker = () => {
-  const inst = new WebAssembly.Instance(new WebAssembly.Module(Deno.readFileSync(COMPILER) as BufferSource), {});
+  const inst = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(COMPILER) as BufferSource), {});
   return createWasmChecker(() => inst.exports as unknown as Exports);
 };
 
 for (const [name, gen, , n] of PROGRAMS) {
   const src = gen(n) + probes(n);
   const WANT = want(n);
-  Deno.test({ name: `deep chain (V8): a ${n}-link ${name} checks, formats and compiles in the editor, and runs`, ignore: !HAVE_SEED }, async () => {
+  test(`deep chain (V8): a ${n}-link ${name} checks, formats and compiles in the editor, and runs`, { skip: !HAVE_SEED }, async () => {
     const c = checker();
     const diags = await c.check(src, "/tmp/main.vl", () => undefined);
     const errs = diags.filter((d) => d.severity === "error");

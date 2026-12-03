@@ -8,14 +8,16 @@
 //
 // GATING: needs the seed; registers as ignored without it.
 
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
 import { COMPILER, exists } from "./support/tree.ts";
-import { createWasmChecker, type Exports } from "../lsp/src/wasmChecker.ts";
+import { createWasmChecker, type Exports } from "../../lsp/src/wasmChecker.ts";
 import { nativeRun } from "./support/nativeRun.ts";
 
 const HAVE_SEED = exists(COMPILER);
 
 const checker = () => {
-  const inst = new WebAssembly.Instance(new WebAssembly.Module(Deno.readFileSync(COMPILER) as BufferSource), {});
+  const inst = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(COMPILER) as BufferSource), {});
   return createWasmChecker(() => inst.exports as unknown as Exports);
 };
 
@@ -77,7 +79,7 @@ const CASES: [string, string, string[]][] = [
 ];
 
 for (const [name, src, want] of CASES) {
-  Deno.test({ name: `label vs object: ${name}`, ignore: !HAVE_SEED }, async () => {
+  test(`label vs object: ${name}`, { skip: !HAVE_SEED }, async () => {
     const { bytes, diagnostics } = await checker().compile(src, "main.vl", () => undefined);
     if (bytes === undefined) throw new Error(`want a module, got ${JSON.stringify(diagnostics).slice(0, 600)}`);
     const r = await nativeRun(bytes);
@@ -113,7 +115,7 @@ const DIAGS: [string, string, string[]][] = [
 ];
 
 for (const [name, src, want] of DIAGS) {
-  Deno.test({ name: `label vs object diagnostics: ${name}`, ignore: !HAVE_SEED }, async () => {
+  test(`label vs object diagnostics: ${name}`, { skip: !HAVE_SEED }, async () => {
     const got = (await checker().check(src, "/m.vl", () => undefined)).map((d) => d.message);
     if (JSON.stringify(got) !== JSON.stringify(want)) {
       throw new Error(`want ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
