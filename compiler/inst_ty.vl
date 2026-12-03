@@ -41,6 +41,7 @@ import {
 } from "./symbols"
 import { optCallRetAtKey } from "./check_call_resolve"
 import { substTyDeep } from "./check_relate_core"
+import { recRepWidens } from "./check_bind_adopt"
 import { heldFlowOf } from "./held_flow"
 import { strListHas, strListIndexOf } from "./listutil"
 import { canonReadOn, canonReadReset } from "./check_canon_raw"
@@ -507,7 +508,7 @@ function instParamPinsOf(
 }
 
 // Pins each node of declared template `t`'s body that only a pinned parameter fills
-// (`heldFlowNodes`) at its template type with the parameters' type variables bound to their pins.
+// (`heldFlowOf`) at its template type with the parameters' type variables bound to their pins.
 // Two parameters of one type variable at two pins pin nothing more.
 function instPinFlow(tpl: i32, t: FuncDecl, pins: {[i32]: i32}) {
   const names: string[] = []
@@ -551,6 +552,33 @@ function instPinAt(pins: {[i32]: i32}, x: i32, names: string[], tys: i32[]) {
   const s = substTyDeep(open, names, tys)
   if s >= 0 && !tyHasTyVar(s) { pins.set(x, s) }
   return 0
+}
+
+// The record result of template `decl` at elaboration key `ek` with the type variable its
+// parameters `params` are annotated with bound to `rep`, where `rep` is a wider record than that
+// variable's binding at `ek`, as `return a` returns at it (`heldRetParamsOf`); -1 otherwise. A
+// caller reads a list or other container result at its own type, so only a record widens.
+export function instHeldRetTy(
+  decl: i32,
+  ek: i32,
+  params: i32[],
+  rep: i32,
+): i32 {
+  const fn = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
+  if !(fn is FuncDecl) || params.length == 0 || rep < 0 { return -1 }
+  const names: string[] = []
+  for i in params {
+    const ot = if i < fn.fnParams.length { nodeTyFrameRead(fn.fnParams[i], -1) } else { -1 }
+    const ov = if ot >= 0 && ot < T.tys.length { tyArenaAt(ot) } else { null }
+    if !(ov is TyVar) || names.length > 0 && names[0] != ov.tvName { return -1 }
+    if names.length == 0 { names.push(ov.tvName) }
+  }
+  if !recRepWidens(elabNodeTy(fn.fnParams[params[0]], ek), rep) { return -1 }
+  const ft = nodeTyFrameRead(decl, -1)
+  const f = if ft >= 0 && ft < T.tys.length { tyArenaAt(ft) } else { null }
+  const s = if f is TyFunc { substTyDeep(f.fnRet, names, [rep]) } else { -1 }
+  const rec = s >= 0 && s < T.tys.length && tyArenaAt(s) is TyObj
+  return if rec && !tyHasTyVar(s) { s } else { -1 }
 }
 
 // Each type declared instance slot `ci`'s header reads a node at by a pin (`instParamPinsOf`):

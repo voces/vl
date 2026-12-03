@@ -21,24 +21,16 @@ import {
   nodeChildren,
 } from "./ast"
 import { identDeclOf } from "./symbols"
-import { nodeTyFrameRead, nodeTyIxOf } from "./check_node_tys"
-import { elabNodeTy } from "./emit_elab"
-import { recRepWidens } from "./check_bind_adopt"
-import { substTyDeep } from "./check_relate_core"
-import { T, TyFunc, TyObj, TyVar, tyAt as tyArenaAt } from "./check_types"
+import { nodeTyFrameRead } from "./check_node_tys"
 import { unwrapParen } from "./emit_base"
 import { recFnValueLeaves } from "./check_type_shape"
 import { tyHasTyVar } from "./tyquery"
 import { i32ListHas } from "./listutil"
 
 // The nodes of `body` whose value comes only from the parameters `srcs` and that nothing writes or
-// hands on whole: the `const`/`let` bindings first, then the literals and the reads out of them.
-export function heldFlowNodes(body: i32, srcs: i32[]): i32[] {
-  return heldFlowNodesAt(body, srcs, [])
-}
-
-// `heldFlowNodes`, where each literal of `results` is the function's result: it stays as well.
-export function heldFlowNodesAt(body: i32, srcs: i32[], results: i32[]): i32[] {
+// hands on whole, or that is one of the function's result literals `results`: the `const`/`let`
+// bindings first, then the literals and the reads out of them.
+function heldFlowNodesAt(body: i32, srcs: i32[], results: i32[]): i32[] {
   const par: {[i32]: i32} = Map()
   const order: i32[] = []
   hfParents(body, par, order)
@@ -82,8 +74,8 @@ function hfLoopVarOf(
   return if named || hfKept(it, par, locals) { n.fiDecl1 } else { -1 }
 }
 
-// `heldFlowNodes` over function `decl`'s body, where a literal the function returns stays too: the
-// instance returns it at its rep where that is wider (`heldRetTy`).
+// `heldFlowNodesAt` over function `decl`'s body, where a literal the function returns stays too: the
+// instance returns it at its rep where that is wider (`instHeldRetTy`).
 export function heldFlowOf(decl: i32, srcs: i32[]): i32[] {
   const fn = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
   if !(fn is FuncDecl) { return [] }
@@ -99,7 +91,7 @@ export function heldFlowOf(decl: i32, srcs: i32[]): i32[] {
 }
 
 // The indexes of the parameters of function `decl` every value its body returns reads whole,
-// directly or out of a holder only they fill (`heldFlowNodes`): `[a][0]`, `{ f: a }.f`, `[a, a2][1]`,
+// directly or out of a holder only they fill (`heldFlowNodesAt`): `[a][0]`, `{ f: a }.f`, `[a, a2][1]`,
 // either through a binding; empty where a value reads anything else.
 export function heldRetParamsOf(decl: i32): i32[] {
   const none: i32[] = []
@@ -146,32 +138,9 @@ function hfLitDecls(u: i32): i32[] {
   return hfDeclsOf(vals)
 }
 
-// The record result of function `decl` at elaboration key `ek` with the type variable its
-// parameters `params` are annotated with bound to `rep`, where `rep` is a wider record than that
-// variable's binding at `ek` (as `return a` returns at it); -1 otherwise.
-export function heldRetTy(decl: i32, ek: i32, params: i32[], rep: i32): i32 {
-  const fn = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
-  if !(fn is FuncDecl) || params.length == 0 || rep < 0 { return -1 }
-  const names: string[] = []
-  for i in params {
-    const ot = if i < fn.fnParams.length { nodeTyFrameRead(fn.fnParams[i], -1) } else { -1 }
-    const ov = if ot >= 0 && ot < T.tys.length { tyArenaAt(ot) } else { null }
-    if !(ov is TyVar) || names.length > 0 && names[0] != ov.tvName { return -1 }
-    if names.length == 0 { names.push(ov.tvName) }
-  }
-  if !recRepWidens(elabNodeTy(fn.fnParams[params[0]], ek), rep) { return -1 }
-  const ft = nodeTyIxOf(decl)
-  const f = if ft >= 0 && ft < T.tys.length { tyArenaAt(ft) } else { null }
-  const s = if f is TyFunc { substTyDeep(f.fnRet, names, [rep]) } else { -1 }
-  // A record result only: a caller reads a call's record at its instance's (`callTyAt`), and a
-  // list or other container at its own type, so another result would be read at two layouts.
-  const rec = s >= 0 && s < T.tys.length && tyArenaAt(s) is TyObj
-  return if rec && !tyHasTyVar(s) { s } else { -1 }
-}
-
 // The declarations read `x` may read whole out of holders of them (`[a][0]`, `{ f: a }.f`,
 // `[[a]][0][0]`, any through a binding), each once; empty where it may read anything else.
-// Whether the holders are single-source is `heldFlowNodes`'s.
+// Whether the holders are single-source is `heldFlowNodesAt`'s.
 export function heldReadDecls(x: i32): i32[] {
   const vals: i32[] = []
   hfValues(x, [], vals)
