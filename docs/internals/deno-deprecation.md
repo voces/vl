@@ -113,6 +113,10 @@ with the TS host). Split by subject:
   playground outputs were byte-identical to the Deno build, and `playground:verify` passed the same
   checks. `ci.yml`'s LSP step and `pages.yml` run the npm scripts; `pages.yml` no longer installs
   Deno.
+- esbuild moved to 0.25.12 for the advisory against its dev server through 0.24.2 (which no
+  script here calls). The LSP bundle's only change was parentheses around function expressions;
+  the playground's, chunk names and one copy instead of 86 of Monaco's licence banner.
+  `playground:verify` passed the same checks on both versions.
 
 ### J5 — distribution — DONE
 - The `deno compile` binary (V8 + the TS compiler + binaryen.js) is RETIRED. Distribution is now the
