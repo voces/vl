@@ -355,9 +355,9 @@ classes held before and after. A rise no relabel explains still reds. FNREP-10 (
 `fnrep N {…} why=nofact` over a set whose leaves are all `<lambda>`, which `fnTagMarkSwap` writes
 when it marks the lambda leaves of a class the lift re-types (a two-leaf `{<lambda>,<lambda>}` set
 included, coordinator ruling 2026-12-03 on FNREP-12). The body names each row (file, class,
-mechanism), and each is retired at R3. A row of any other mechanism, or a re-typed program whose output changes, still reds and needs
-its own ruling. FNREP-11 (`held-higher`) was the first: two rows in
-`tests/cases/functions/fn-type-param-names-positions.vl`.
+mechanism), and each is retired at R3. A row of any other mechanism, or a re-typed program whose
+output changes, still reds and needs its own ruling. FNREP-11 (`held-higher`) was the first: two
+rows in `tests/cases/functions/fn-type-param-names-positions.vl`.
 
 ## 3. R1: the shadow
 
