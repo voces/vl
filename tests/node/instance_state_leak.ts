@@ -52,19 +52,21 @@
 // `docs/internals/emitter-module-state.md`. This file does NOT reset anything in the
 // compiler; it measures, and `OPEN_LEAKS` below is what it measured.
 //
-// Run with:  deno test -A --no-check tests/vl_instance_state_leak_test.ts
+// Run with:  node --test tests/node/instance_state_leak.ts
 
+import { readFileSync, statSync } from "node:fs";
+import { test } from "node:test";
 import { holdoutTest } from "./support/holdouts.ts";
-import { filePath } from "./support/filePath.ts";
+import { fileURLToPath } from "node:url";
 import { nativeRun } from "./support/nativeRun.ts";
-import { loadWasmChecker } from "../lsp/src/wasmCheckerNode.ts";
+import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 
-const SEED = filePath(new URL("../build/vl-compiler.wasm", import.meta.url));
-const CASES = filePath(new URL("./cases/", import.meta.url));
+const SEED = fileURLToPath(new URL("../../build/vl-compiler.wasm", import.meta.url));
+const CASES = fileURLToPath(new URL("../cases/", import.meta.url));
 
 const seedExists = (() => {
   try {
-    Deno.statSync(SEED);
+    statSync(SEED);
     return true;
   } catch {
     return false;
@@ -375,7 +377,7 @@ type OpenLeak = {
 const OPEN_LEAKS: OpenLeak[] = [];
 
 const sourceOf = (p: Program): string =>
-  p.src ?? Deno.readTextFileSync(CASES + p.path!);
+  p.src ?? readFileSync(CASES + p.path!, "utf8");
 
 // ── the driver ─────────────────────────────────────────────────────────────────────────
 
@@ -432,7 +434,7 @@ const compile = (exp: Exports, src: string): Result => {
 // The seed is compiled ONCE; a fresh oracle is a fresh Instance over that Module, which is
 // what keeps ~30 fresh-instance compiles inside the time budget.
 const seedModule = seedExists
-  ? new WebAssembly.Module(Deno.readFileSync(SEED))
+  ? new WebAssembly.Module(readFileSync(SEED))
   : undefined;
 const freshInstance = (): Exports =>
   new WebAssembly.Instance(seedModule!, {}).exports as unknown as Exports;
@@ -576,11 +578,7 @@ const runSequence = (name: string, steps: Step[]): void => {
 
 // ── the tests ──────────────────────────────────────────────────────────────────────────
 
-Deno.test({
-  name:
-    "instance-leak oracle: every program compiles and its module instantiates under V8",
-  ignore,
-  fn: holdoutTest("tests/vl_instance_state_leak_test.ts#instance-leak oracle: every program compiles and its module instantiates under V8", async () => {
+test("instance-leak oracle: every program compiles and its module instantiates under V8", { skip: ignore }, holdoutTest("tests/node/instance_state_leak.ts#instance-leak oracle: every program compiles and its module instantiates under V8", async () => {
     buildOracle();
     const bad: string[] = [];
     for (const p of PROGRAMS) {
@@ -604,34 +602,18 @@ Deno.test({
           bad.join("\n  "),
       );
     }
-  }),
-});
+  }));
 
-Deno.test({
-  name: "instance-leak: listed order matches the fresh-instance oracle",
-  ignore,
-  fn: () => runSequence("listed", listed),
-});
+test("instance-leak: listed order matches the fresh-instance oracle", { skip: ignore }, () => runSequence("listed", listed));
 
-Deno.test({
-  name: "instance-leak: reverse order matches the fresh-instance oracle",
-  ignore,
-  fn: () => runSequence("reversed", reversed),
-});
+test("instance-leak: reverse order matches the fresh-instance oracle", { skip: ignore }, () => runSequence("reversed", reversed));
 
-Deno.test({
-  name: "instance-leak: the minting sandwich matches the fresh-instance oracle",
-  ignore,
-  fn: () => runSequence("minting sandwich", sandwich),
-});
+test("instance-leak: the minting sandwich matches the fresh-instance oracle", { skip: ignore }, () => runSequence("minting sandwich", sandwich));
 
 // The OPEN rows, pinned so their fix reports itself. This is the failing-shaped test: it
 // asserts the leak is STILL THERE, which is the only way an open row can be gated without
 // reddening the tree for debt the author is not editing.
-Deno.test({
-  name: "instance-leak: the OPEN rows still leak exactly as filed",
-  ignore,
-  fn: () => {
+test("instance-leak: the OPEN rows still leak exactly as filed", { skip: ignore }, () => {
     const TARGET = "print(1)\n";
     const base = compile(freshInstance(), TARGET);
     if (base.rc !== 0) {
@@ -640,7 +622,7 @@ Deno.test({
     const wrong: string[] = [];
     for (const leak of OPEN_LEAKS) {
       const exp = freshInstance();
-      const pred = compile(exp, Deno.readTextFileSync(CASES + leak.path));
+      const pred = compile(exp, readFileSync(CASES + leak.path, "utf8"));
       if (pred.rc !== 0) {
         wrong.push(
           `${leak.row}: ${leak.path} no longer compiles (rc ${pred.rc}) — repoint the row ` +
@@ -667,8 +649,7 @@ Deno.test({
       }
     }
     if (wrong.length > 0) throw new Error(wrong.join("\n"));
-  },
-});
+  });
 
 // ── the LSP server's own exposure ──────────────────────────────────────────────────────
 //
@@ -683,17 +664,13 @@ Deno.test({
 //     emitter-state leak is visible here, including both OPEN_LEAKS rows.
 //
 // Both are graded against a FRESH checker, which is the same oracle the sequences use.
-Deno.test({
-  name:
-    "instance-leak: the LSP checker surface is not contaminated by an earlier file",
-  ignore,
-  fn: async () => {
+test("instance-leak: the LSP checker surface is not contaminated by an earlier file", { skip: ignore }, async () => {
     const log = () => {};
     const noSiblings = () => undefined;
     // A MINTER, then a NON-MINTER, through one server-shaped checker — the shape a user
     // produces by opening one file and then another. The minter is deliberately NOT one of
     // the OPEN_LEAKS programs: this test asks whether anything ELSE reaches the surface.
-    const MINTER = Deno.readTextFileSync(CASES + "arrays/u8-union-tag-band.vl");
+    const MINTER = readFileSync(CASES + "arrays/u8-union-tag-band.vl", "utf8");
     const AFTER = 'const s = "hi"\nprint(s)\nprint(s.length)\n';
 
     const fresh = loadWasmChecker(SEED, log)!;
@@ -736,16 +713,13 @@ Deno.test({
         );
       }
     }
-  },
-});
+  });
 
 // A tripwire, not decoration: the sandwich is the sequence D986 needed, and it is only that
 // sequence while BOTH halves are non-empty. A refactor that renamed the `NONE` family, or a
 // program set that lost its non-minters, would leave a test that still passes and no longer
 // measures anything.
-Deno.test({
-  name: "instance-leak: the program set still covers both halves of the shape",
-  fn: () => {
+test("instance-leak: the program set still covers both halves of the shape", () => {
     if (minters.length < 20) {
       throw new Error(
         `expected >= 20 minting programs, have ${minters.length}`,
@@ -778,7 +752,7 @@ Deno.test({
     }
     for (const { id, path, why } of paths) {
       try {
-        Deno.statSync(CASES + path);
+        statSync(CASES + path);
       } catch {
         throw new Error(
           `${id} names ${path}, which is gone — repoint it at a program that arms ${why}, ` +
@@ -786,8 +760,7 @@ Deno.test({
         );
       }
     }
-  },
-});
+  });
 
 // ── the per-module scan cache, in both directions ──────────────────────────────────────
 //
@@ -807,11 +780,7 @@ const IMPORTER =
 const DEP_I32 = "export function pick(): i32 {\n  return 1\n}\n";
 const DEP_F64 = "export function pick(): f64 {\n  return 1.5\n}\n";
 
-Deno.test({
-  name:
-    "instance-leak: a dependency edit reaches the LSP checker, and reverting it comes back",
-  ignore,
-  fn: async () => {
+test("instance-leak: a dependency edit reaches the LSP checker, and reverting it comes back", { skip: ignore }, async () => {
     const c = loadWasmChecker(SEED, () => {})!;
     let dep = DEP_I32;
     const read = (key: string) => key.endsWith("util.vl") ? dep : undefined;
@@ -847,16 +816,11 @@ Deno.test({
           `importer must be clean again. got: ${again}`,
       );
     }
-  },
-});
+  });
 
-Deno.test({
-  name:
-    "instance-leak: the same two directions on the raw module protocol the LSP drives",
-  ignore,
-  fn: () => {
+test("instance-leak: the same two directions on the raw module protocol the LSP drives", { skip: ignore }, () => {
     const exp = new WebAssembly.Instance(
-      new WebAssembly.Module(Deno.readFileSync(SEED)),
+      new WebAssembly.Module(readFileSync(SEED)),
       {},
     ).exports as unknown as Exports;
     const push = (fn: (cp: number) => number, text: string) => {
@@ -913,8 +877,7 @@ Deno.test({
     if (again !== "") {
       throw new Error(`REVERT NOT SEEN on the raw protocol. got: ${again}`);
     }
-  },
-});
+  });
 
 // ── the typed links prefer-interpolation reads, across a shared instance ─────────────────
 //
@@ -935,11 +898,7 @@ const PI_OWN_PLUS = "export type Widget = new { s: string }\n" +
   "export function mk(s: string): Widget {\n  const r: Widget = { s: s }\n  return r\n}\n" +
   'function "+"(self: Widget, other: string): Widget {\n  const r: Widget = { s: other }\n  return r\n}\n';
 
-Deno.test({
-  name:
-    "instance-leak: the editor's lint never reuses another check's typed `+` links",
-  ignore,
-  fn: async () => {
+test("instance-leak: the editor's lint never reuses another check's typed `+` links", { skip: ignore }, async () => {
     const c = loadWasmChecker(SEED, () => {})!;
     const interp = () =>
       c.lint(PI_ENTRY).filter((d) => d.code === "prefer-interpolation").map((
@@ -969,8 +928,7 @@ Deno.test({
         );
       }
     }
-  },
-});
+  });
 
 // ── a stale `scaPath` outlives a parse error (review round 2) ────────────────────
 //
@@ -991,10 +949,7 @@ Deno.test({
 const UNPARSEABLE = 'const bad = "unterminated\n';
 const UNRELATED_CHAIN = 'const chain = "a" + "b" + "c" + "d"\nprint(chain)\n';
 
-Deno.test({
-  name: "instance-leak: a stale compiler/ path does not outlive a parse error",
-  ignore,
-  fn: () => {
+test("instance-leak: a stale compiler/ path does not outlive a parse error", { skip: ignore }, () => {
     const c = loadWasmChecker(SEED, () => {})!;
     const bad = c.lint(UNPARSEABLE, "compiler/bad.vl");
     if (bad.length !== 0) {
@@ -1013,5 +968,4 @@ Deno.test({
           `must not still be staged`,
       );
     }
-  },
-});
+  });

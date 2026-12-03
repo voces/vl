@@ -36,9 +36,11 @@
 // the deno-excluded `lsp/` tree, so it too is read as source text.
 //
 // Run with:
-//   deno test -A --no-check tests/playground_lsp_parity_test.ts
+//   node --test tests/node/playground_lsp_parity.ts
 
-import * as adapter from "../playground/src/lspAdapter.ts";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import * as adapter from "../../playground/src/lspAdapter.ts";
 
 // Hand-rolled asserts (repo convention — no std import map).
 const assert = (cond: boolean, msg: string): void => {
@@ -46,8 +48,8 @@ const assert = (cond: boolean, msg: string): void => {
 };
 
 // Paths are relative to this test file's directory so the test is CWD-agnostic.
-const here = new URL(".", import.meta.url);
-const read = (rel: string): string => Deno.readTextFileSync(new URL(rel, here));
+const here = new URL("../", import.meta.url);
+const read = (rel: string): string => readFileSync(new URL(rel, here), "utf8");
 
 const serverSrc = read("../lsp/src/server.ts");
 const featuresSrc = read("../lsp/src/features.ts");
@@ -195,7 +197,7 @@ const FEATURES: Parity[] = [
 
 // --- 0. the table self-validates against server.ts --------------------------
 
-Deno.test("parity table matches the live LSP surface (server.ts)", () => {
+test("parity table matches the live LSP surface (server.ts)", () => {
   for (const f of FEATURES) {
     assert(
       serverSrc.includes(f.serverMarker),
@@ -206,7 +208,7 @@ Deno.test("parity table matches the live LSP surface (server.ts)", () => {
 });
 
 // A new `server.ts` handler nobody added a row for is the reverse drift.
-Deno.test("every server.ts handler has a parity-table row", () => {
+test("every server.ts handler has a parity-table row", () => {
   const handlerRe =
     /connection\.(?:on[A-Z]\w*|languages\.\w+\.on)|documents\.onDidChangeContent/g;
   const found = new Set(serverSrc.match(handlerRe) ?? []);
@@ -231,7 +233,7 @@ Deno.test("every server.ts handler has a parity-table row", () => {
 
 // --- 1. both hosts call the same shared feature -------------------------------
 
-Deno.test("both hosts call the row's shared features.ts function", () => {
+test("both hosts call the row's shared features.ts function", () => {
   for (const f of FEATURES) {
     if (f.shared === null) continue;
     const call = `${f.shared}(`;
@@ -255,7 +257,7 @@ Deno.test("both hosts call the row's shared features.ts function", () => {
 
 // --- 2. adapter export present (real import + typeof) -----------------------
 
-Deno.test("lspAdapter.ts exports a binding for each in-parity feature", () => {
+test("lspAdapter.ts exports a binding for each in-parity feature", () => {
   const exports = adapter as unknown as Record<string, unknown>;
   for (const f of FEATURES) {
     const present = typeof exports[f.adapterExport] === "function";
@@ -277,7 +279,7 @@ Deno.test("lspAdapter.ts exports a binding for each in-parity feature", () => {
 
 // --- 3. main.ts wires the Monaco provider for each in-parity feature ---------
 
-Deno.test("main.ts registers a Monaco provider for each in-parity feature", () => {
+test("main.ts registers a Monaco provider for each in-parity feature", () => {
   for (const f of FEATURES) {
     const present = mainSrc.includes(f.mainMarker);
     if (f.knownGap) {
@@ -298,7 +300,7 @@ Deno.test("main.ts registers a Monaco provider for each in-parity feature", () =
 
 // --- 4. surface the known gaps (informational) ------------------------------
 
-Deno.test("DOCUMENTED parity gaps (informational)", () => {
+test("DOCUMENTED parity gaps (informational)", () => {
   for (const g of FEATURES.filter((f) => f.knownGap)) {
     console.log(`  parity gap — ${g.feature}: ${g.knownGap}`);
   }

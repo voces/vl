@@ -4,7 +4,7 @@
 //
 // `VL_STD` is pinned because `vl` resolves `std:` from the binary's checkout, and a worktree's
 // binary is the main checkout's.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import process from "node:process";
 import { COMPILER, ROOT as ROOT_SLASH, STD, VL } from "./vl.ts";
@@ -68,3 +68,35 @@ export const command = (
   const code = r.status ?? -1;
   return { success: code === 0, code, stdout: r.stdout, stderr: r.stderr };
 };
+
+/** `{ VL_ISA }` when the run pins the seed engine's ISA, else `{}`. */
+export const isaEnv = (): Record<string, string> =>
+  env("VL_ISA") ? { VL_ISA: env("VL_ISA")! } : {};
+
+/** What a spawn of `vl` needs to share the seed's compiled forms: the ISA pin and the seed cache. */
+export const seedEnv = (): Record<string, string> => ({ ...isaEnv(), VL_SEED_CACHE_DIR: SEED_CACHE });
+
+/** The fastest `wasm-dis`: the native one when `$VL_BINARYEN` names it, else npm's. */
+export const hostWasmDis = (): string => {
+  const native = env("VL_BINARYEN");
+  if (!native) return binaryen("wasm-dis");
+  return `${native}/wasm-dis${win ? ".exe" : ""}`;
+};
+
+/** `command`, run concurrently with other work: the process's exit code and both streams. With
+ * `clearEnv`, `env` is the whole environment instead of merged over this process's. */
+export const commandAsync = (
+  cmd: string,
+  o: { args: string[]; cwd?: string; env?: Record<string, string>; clearEnv?: boolean },
+): Promise<Output> =>
+  new Promise((resolve, reject) => {
+    const p = spawn(cmd, o.args, { cwd: o.cwd, env: o.clearEnv ? o.env : { ...process.env, ...o.env } });
+    const out: Buffer[] = [], err: Buffer[] = [];
+    p.stdout.on("data", (b: Buffer) => out.push(b));
+    p.stderr.on("data", (b: Buffer) => err.push(b));
+    p.on("error", reject);
+    p.on("close", (code) => {
+      const c = code ?? -1;
+      resolve({ success: c === 0, code: c, stdout: Buffer.concat(out), stderr: Buffer.concat(err) });
+    });
+  });

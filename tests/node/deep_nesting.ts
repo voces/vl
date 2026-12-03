@@ -17,16 +17,22 @@
 //
 // @test-timing native
 
-import { COMPILER, ROOT, VL, exists, seedEnv } from "./support/tree.ts";
-import { createWasmChecker, type Exports } from "../lsp/src/wasmChecker.ts";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import process from "node:process";
+import { test } from "node:test";
+import { COMPILER, ROOT, VL, commandAsync, exists, seedEnv } from "./support/tree.ts";
+import { createWasmChecker, type Exports } from "../../lsp/src/wasmChecker.ts";
 import { nativeRun } from "./support/nativeRun.ts";
 
 const N = 10_000;
 const FMT_N = 2_000;
-const V8_N = Deno.build.os === "darwin" ? 500 : 600;
-if (V8_N !== 600) console.warn(`[deep-nesting] editor half runs ${V8_N} levels, not 600: V8 overflows near 550 on ${Deno.build.os}/${Deno.build.arch}.`);
+const V8_N = process.platform === "darwin" ? 500 : 600;
+if (V8_N !== 600) console.warn(`[deep-nesting] editor half runs ${V8_N} levels, not 600: V8 overflows near 550 on ${process.platform}/${process.arch}.`);
 const HAVE_SEED = exists(COMPILER);
-const GATED = Deno.env.get("SELFHOST_NATIVE_ALIGN") === "1";
+const GATED = process.env.SELFHOST_NATIVE_ALIGN === "1";
 const NATIVE = GATED && HAVE_SEED && exists(VL);
 if (GATED && !NATIVE) console.warn("[deep-nesting] skipped — missing vl binary or seed wasm.");
 
@@ -91,26 +97,24 @@ const expect = (ls: Level[], a: number): number => {
 const want = (ls: Level[]) => [1, 0, -1].map((a) => String(expect(ls, a)));
 
 const vl = async (args: string[], extra: Record<string, string> = {}) => {
-  const { code, stdout, stderr } = await new Deno.Command(VL, {
+  const { code, stdout, stderr } = await commandAsync(VL, {
     args,
-    stdout: "piped",
-    stderr: "piped",
     cwd: ROOT,
-    env: { RUST_BACKTRACE: "0", NO_COLOR: "1", VL_STD: `${ROOT}/std`, PATH: Deno.env.get("PATH") ?? "", ...seedEnv(), ...extra },
+    env: { RUST_BACKTRACE: "0", NO_COLOR: "1", VL_STD: `${ROOT}/std`, PATH: process.env.PATH ?? "", ...seedEnv(), ...extra },
     clearEnv: true,
-  }).output();
+  });
   const dec = new TextDecoder();
   return { code, out: dec.decode(stdout), err: dec.decode(stderr) };
 };
 
 const withFile = async (src: string, body: (file: string) => Promise<void>) => {
-  const dir = await Deno.makeTempDir({ prefix: "vl-deep-nesting-" });
+  const dir = mkdtempSync(join(tmpdir(), "vl-deep-nesting-"));
   try {
     const file = `${dir}/main.vl`;
-    await Deno.writeTextFile(file, src);
+    writeFileSync(file, src);
     await body(file);
   } finally {
-    await Deno.remove(dir, { recursive: true });
+    rmSync(dir, { recursive: true, force: true });
   }
 };
 
@@ -124,7 +128,7 @@ const pairs = (n: number) => levels((k) => PAIRS[k % PAIRS.length], n);
 const PAIR_LEVELS = 1_800;
 const DEEP = levels((k) => (k < PAIR_LEVELS ? PAIRS[k % PAIRS.length] : "loop"), N);
 const DEEP_WANT = want(DEEP);
-Deno.test({ name: `deep nesting (native): ${N} levels, every ordered pair then loops, checks and runs`, ignore: !NATIVE }, async () => {
+test(`deep nesting (native): ${N} levels, every ordered pair then loops, checks and runs`, { skip: !NATIVE }, async () => {
   await withFile(gen(DEEP), async (file) => {
     // Two independent processes over one file, run side by side.
     const [chk, run] = await Promise.all([
@@ -139,7 +143,7 @@ Deno.test({ name: `deep nesting (native): ${N} levels, every ordered pair then l
   });
 });
 
-Deno.test({ name: `deep nesting (native): ${FMT_N} levels, every ordered pair, formats`, ignore: !NATIVE }, async () => {
+test(`deep nesting (native): ${FMT_N} levels, every ordered pair, formats`, { skip: !NATIVE }, async () => {
   await withFile(gen(pairs(FMT_N)), async (file) => {
     // `--check` answers 0 or 1 (formatted or not); a trap is 70, and a host error is 1 with
     // an `Error:` report, so the report is read too.
@@ -153,7 +157,7 @@ Deno.test({ name: `deep nesting (native): ${FMT_N} levels, every ordered pair, f
 // Where the host cannot reserve the large stack it runs the compiler on its first thread with
 // wasmtime's default wasm stack, so a deep program is the old clean refusal (exit 70), never an
 // abort from a wasm stack larger than the native one. `VL_SEED_STACK=default` forces that path.
-Deno.test({ name: "deep nesting (native): the small-stack fallback still exits 70, not an abort", ignore: !NATIVE }, async () => {
+test("deep nesting (native): the small-stack fallback still exits 70, not an abort", { skip: !NATIVE }, async () => {
   await withFile(gen(levels(SHAPES[3][1], 3_000)), async (file) => {
     const run = await vl(["run", file, "--compiler", COMPILER], { VL_SEED_STACK: "default" });
     if (run.code !== 70 || !run.err.includes("call stack")) {
@@ -164,7 +168,7 @@ Deno.test({ name: "deep nesting (native): the small-stack fallback still exits 7
 
 // The editor half: the same seed under V8, whose stack is the LSP's and the playground's.
 const checker = () => {
-  const inst = new WebAssembly.Instance(new WebAssembly.Module(Deno.readFileSync(COMPILER) as BufferSource), {});
+  const inst = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(COMPILER) as BufferSource), {});
   return createWasmChecker(() => inst.exports as unknown as Exports);
 };
 
@@ -172,7 +176,7 @@ for (const [name, pick] of SHAPES) {
   const ls = levels(pick, V8_N);
   const src = gen(ls);
   const WANT = want(ls);
-  Deno.test({ name: `deep nesting (V8): ${V8_N} levels, ${name}, checks, formats and compiles, and runs natively`, ignore: !HAVE_SEED }, async () => {
+  test(`deep nesting (V8): ${V8_N} levels, ${name}, checks, formats and compiles, and runs natively`, { skip: !HAVE_SEED }, async () => {
     const c = checker();
     const diags = await c.check(src, "/tmp/main.vl", () => undefined);
     const errs = diags.filter((d) => d.severity === "error");
@@ -188,31 +192,29 @@ for (const [name, pick] of SHAPES) {
   });
 }
 
-// The labelled-loop shape's stack margin. The editor half re-runs that case in a child `deno`
-// under a V8 stack of MARGIN_KB, about 5% below the default 984 KB; at 600 levels it passes at 900
-// and fails at 890 on linux x86_64. A change that deepens the compiler's per-level recursion then
-// fails here, not at V8's edge on one runner. Frame sizes differ elsewhere, so linux only.
-const MARGIN_KB = 940;
-Deno.test({
-  name: "deep nesting (V8): the labelled-loop case keeps its stack margin",
-  ignore: !HAVE_SEED || Deno.build.os !== "linux" || Deno.env.get("VL_DEEP_MARGIN_INNER") === "1",
-}, async () => {
-  const out = await new Deno.Command(Deno.execPath(), {
+// The labelled-loop shape's stack margin. The editor half re-runs that case in a child `node`
+// under a V8 stack of MARGIN_KB, about 5% above where it fails: at 600 levels on Node 22's V8 it
+// passes at 820 and fails at 810 on linux x86_64. A change that deepens the compiler's per-level
+// recursion then fails here, not at V8's edge on one runner. Frame sizes differ elsewhere, so linux
+// only.
+const MARGIN_KB = 860;
+test("deep nesting (V8): the labelled-loop case keeps its stack margin", { skip: !HAVE_SEED || process.platform !== "linux" || process.env.VL_DEEP_MARGIN_INNER === "1" }, async () => {
+  const out = await commandAsync(process.execPath, {
     args: [
-      "test",
-      "-A",
-      "--no-check",
-      `--v8-flags=--stack-size=${MARGIN_KB}`,
-      new URL(import.meta.url).pathname,
-      "--filter",
+      "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON",
+      `--stack-size=${MARGIN_KB}`,
+      "--test",
+      "--test-reporter=tap",
+      "--test-name-pattern",
       "labelled while loop, checks",
+      fileURLToPath(import.meta.url),
     ],
-    env: { VL_DEEP_MARGIN_INNER: "1" },
-    stdout: "piped",
-    stderr: "piped",
-  }).output();
+    // Without NODE_TEST_CONTEXT the child prints its own TAP instead of reporting to this runner.
+    env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "NODE_TEST_CONTEXT")) as Record<string, string>, VL_DEEP_MARGIN_INNER: "1" },
+    clearEnv: true,
+  });
   const text = new TextDecoder().decode(out.stdout) + new TextDecoder().decode(out.stderr);
-  if (out.code !== 0 || !text.includes("1 passed")) {
+  if (out.code !== 0 || !/^# pass 1$/m.test(text)) {
     throw new Error(`want the labelled-loop case to pass under a ${MARGIN_KB} KB stack, got exit ${out.code}\n${text.slice(-800)}`);
   }
 });
