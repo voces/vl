@@ -1,0 +1,135 @@
+// A decision module writes no bytes (ir-design-2026-11.md §10.1(a)). Each
+// `compiler/emit_plan_<family>.vl` is named by what it decides and its header says it writes no
+// bytes; it imports nothing from `wasmEmit.vl` or any `ir_*.vl`, no byte writer from
+// `emit_bytes.vl`, and no `emitExpr`.
+
+import { fail, it } from "std:test"
+import { IoError, listDir, readTextFile } from "std:fs"
+import {
+  codePoints,
+  endsWith,
+  indexOfFrom,
+  join,
+  split,
+  startsWith,
+  trim,
+} from "std:str"
+import { includes, sort } from "std:array"
+import { env } from "./support/harness"
+
+// Readers in `emit_bytes.vl` that match the writer prefixes but query the buffer or a table.
+const READERS = [
+  "wTarget", "wPeekBack", "wRangeEq", "wLen", "wIsOneScalarConst",
+  "fbLocalIsUnsetRef", "fbMapSlotOf", "ropeAt",
+]
+
+function isUpper(c: i32): boolean { return c >= 65 && c <= 90 }
+function isLowerOrDigit(c: i32): boolean {
+  return (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
+}
+
+// `w[A-Z0-9]`, `fb[A-Z0-9]` or `rope[A-Z]` at the start of `n`.
+function isWriter(n: string): boolean {
+  const c = codePoints(n)
+  const upOrDigit = (i: i32) => i < c.length && (isUpper(c[i]) || (c[i] >= 48 && c[i] <= 57))
+  if startsWith(n, "w") && upOrDigit(1) { return true }
+  if startsWith(n, "fb") && upOrDigit(2) { return true }
+  return startsWith(n, "rope") && c.length > 4 && isUpper(c[4])
+}
+
+// `emit_plan_[a-z0-9_]+.vl`.
+function isPlan(n: string): boolean {
+  if !startsWith(n, "emit_plan_") || !endsWith(n, ".vl") { return false }
+  const mid = codePoints(n.slice(10, n.length - 3))
+  if mid.length == 0 { return false }
+  for c in mid {
+    if !isLowerOrDigit(c) { return false }
+  }
+  return true
+}
+
+type Imp = { names: string[], from: string }
+
+// Each `import { … } from "…"` that starts a line.
+function importsOf(text: string): Imp[] {
+  const out: Imp[] = []
+  let at = 0
+  while at < text.length {
+    let k = indexOfFrom(text, "import", at)
+    if k < 0 { return out }
+    const lineStart = k == 0 || text.slice(k - 1, k) == "\n"
+    at = k + 6
+    if lineStart {
+      const rest = trim(text.slice(k + 6, text.length))
+      if startsWith(rest, "{") {
+        const close = indexOfFrom(rest, "}", 0)
+        if close > 0 {
+          const tail = trim(rest.slice(close + 1, rest.length))
+          if startsWith(tail, "from") {
+            const t2 = trim(tail.slice(4, tail.length))
+            if startsWith(t2, "\"") {
+              const q = indexOfFrom(t2, "\"", 1)
+              if q > 0 {
+                const names: string[] = []
+                for raw in split(rest.slice(1, close), ",") {
+                  const nm = trim(raw)
+                  if nm != "" { names.push(nm) }
+                }
+                out.push({ names: names, from: t2.slice(1, q) })
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return out
+}
+
+it("decision modules: byte-free, below wasmEmit and the IR", () => {
+  const s = env("VL_STD")
+  const dir = s.slice(0, s.length - 4) + "/compiler"
+  const all = listDir(dir)
+  if all is IoError { fail("could not list compiler") }
+  const files: string[] = []
+  for n in all {
+    if isPlan(n) { files.push(n) }
+  }
+  sort(files, (a: string, b: string) => a < b)
+  if files.length == 0 {
+    fail("want at least one compiler/emit_plan_*.vl, got none")
+  }
+  const bad: string[] = []
+  for f in files {
+    if endsWith(f, "helper.vl") || endsWith(f, "helpers.vl") {
+      bad.push(f + ": a decision module is named by what it decides")
+    }
+    const text = readTextFile(dir + "/" + f)
+    if text is IoError { fail("could not read compiler/" + f) }
+    let head = text
+    if head.length > 2000 { head = head.slice(0, 2000) }
+    if !head.includes("writes no bytes") {
+      bad.push(f + ": header must say it writes no bytes")
+    }
+    for imp in importsOf(text) {
+      if (
+        imp.from == "./wasmEmit"
+        || imp.from == "./ir"
+        || startsWith(imp.from, "./ir_")
+      ) {
+        bad.push(f + ": imports from " + imp.from)
+      }
+      for n in imp.names {
+        if (
+          n == "emitExpr"
+          || (imp.from == "./emit_bytes" && isWriter(n) && !includes(READERS, n))
+        ) {
+          bad.push(f + ": imports the writer " + n + " from " + imp.from)
+        }
+      }
+    }
+  }
+  if bad.length > 0 {
+    fail("want every decision module byte-free; got:\n  " + join(bad, "\n  "))
+  }
+})
