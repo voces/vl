@@ -563,6 +563,32 @@ is the expected shape, not the contract.
 | **R2c elements** | list element and map value rows | P3's element and map rows; holder = elem, delivery ∈ {index, forin, map}; d17997's set; D18009 | `elabMakerSlotSigs`, the bundle-map union (D17106, D17573), the element arms of `recFreshConvert*` |
 | **R2d cells** | capture cells and module globals | P3's capture rows; holder = modlet, and any holder with write ∈ {closure, nested, twoclos}; D18030, D18034–D18036 | `monoCell*` storage arms, `elabResScanSlots`, the `fva*` adapters, the remaining `RTagClo`/`RCloTag` arms |
 
+**R2a's result places** (design for the `held-result` lift, coordinator ruling 2026-12-03). A
+class holding a result place of unit `u` is held today because the re-type rewrites the class's own
+nodes and a result place has none: `u`'s function type, and so its `fnRet`, keeps today's storage,
+while the rebuild already re-lowers `u` and its direct callers (`flipUnits` gains `u` and
+`callersByCallee()[u]` for a `p` or `r` place). The re-typed value then meets a signature that still
+says closure (D18378–D18380 under variant RV: invalid modules; variant RL, which also holds lambda
+units, leaves 46 programs refused the same way at a declared function's signature).
+
+- **The re-type of `fnRet`.** For each result place of `u` in the class, `irFnrepRetype` mints `u`'s
+  function type with `fnRet` replaced by the class's storage (the same `elabFnSetTyMint` /
+  `untaggedCopy` the node re-type uses), records it on `u`'s function node and on each frame that
+  types it (`nodeTySetGrow`, `nodeTyRecordIn`), and keeps the old type to undo it as `olds` undoes a
+  node. Both `u`'s own return and a direct caller's call result read that type.
+- **The rebuild set** is unchanged: `u` and its direct callers are already in `flipUnits`, and
+  `markStarts` already marks a start body that calls `u`.
+- **Value units stay held.** A unit that is a value elsewhere (in `valueDecls`, or any lambda unit)
+  is called through a value call, which types its result by the callee value's function type,
+  held by the places of the class that holds the function value itself. Re-typing that type is the other
+  class's re-type, the place half; until it lands such a result is held, as `held-value-fn` holds a
+  parameter for the same reason.
+- **Decide rows.** `held-result` narrows to value units, and a new count `retyped-result` names the
+  units whose signature was re-typed. A class still held by another reason moves there under the
+  relabel rule.
+- **Late rows.** A re-typed result class marks its lambda leaves through `fnTagMarkSwap` like any
+  re-typed class, so late re-type rows may rise under the standing rule; no other mechanism may.
+
 **R2's sets and INST, by program.** Joined with INST-P4's substitution census (branch
 `inst-p4-census-data`, master `296145af`). Its group **A3** (a function-typed reference no
 producer closes) is FNREP's own population, storage, which §1.4's instancing at S closes. Its
