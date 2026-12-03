@@ -63,6 +63,7 @@ const FIXTURES: [string, Want][] = [
   ["proof-rows", "grid"],
   ["width-subtyped", "grid"],
   ["global-initializer-aliases", "grid"],
+  ["kept-identity-module-scope", "grid"],
   ["kept-written", "kept"],
   ["kept-nullable", "kept"],
   ["kept-subtype", "kept"],
@@ -102,6 +103,9 @@ const EXPLAIN: Record<string, RegExp> = {
   "kept-subtype": /step skipped: no struct field or array element holds a leaf record/,
   "kept-nullable": /not inlined: a value whose type admits null is stored into it/,
   "kept-identity": /refused: its identity is observable \(ref\.eq or extern\.convert_any in /,
+  // At module scope the closure captures only globals, so its class may be stored direct: no
+  // environment and no `ref.eq`, so the record is kept by its whole reads rather than its identity.
+  "kept-identity-module-scope": /not inlined: 1 of its 2 read\(s\) take the whole record/,
   "kept-export": /refused: a value of it can cross the module boundary \(export /,
   "kept-export-nullable":
     /refused: a value of it can cross the module boundary \(export origin\)/,
