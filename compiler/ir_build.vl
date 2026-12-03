@@ -24,7 +24,9 @@ import {
   irFnrepRetype,
   irFnrepRetypedRecord,
   irFnrepStart,
+  irFnrepStartTouched,
   irFnrepUnit,
+  irTyCount,
 } from "./ir_fnrep"
 import { UNROLL_COPIES, UnrollFact, irUnrollFact } from "./ir_unroll"
 import { cgNoteLegacy, cgRecord, cgReset, cgSeal } from "./ir_callgraph"
@@ -1292,6 +1294,7 @@ type PreDecline = {
 
 export function irPrebuildReset() {
   preKept = Map()
+  startKept = Map()
   startOrd = 0
   preDecl = Map()
   rbBefore = Map()
@@ -1632,11 +1635,14 @@ export function irClaimStart(
   order: i32[],
   orderGi: i32[],
   poolFill: boolean,
+  k: i32,
   out: u8[],
 ): boolean {
   declUnit = -1
   const s = claimScopeBegin()
-  const ok = claimStart(order, orderGi, poolFill, out)
+  const ks = startKept[k]
+  startKept.delete(k)
+  const ok = if ks != null { claimStartKept(order, ks, out) } else { claimStart(order, orderGi, poolFill, out) }
   claimScopeEnd(s, ok)
   if !ok && gIrGraph == 1 { cgNoteLegacy() }
   return ok
@@ -1665,8 +1671,31 @@ function claimStart(
   for r in irRecSroa(ib, ibNoValue) { count(r) }
   dceNoted(irDce(ib))
   irBce(ib)
+  return claimStartLower(out)
+}
+
+// The claim of a start body from the IR its prebuild kept (`irPrebuildStart`): its passes' rows
+// banked and its flip verdict restored as its build left them, then verified and lowered.
+function claimStartKept(order: i32[], ks: KeptStart, out: u8[]): boolean {
+  startOrd = startOrd + 1
+  ib = ks.ksIr
+  declinePending(
+    if order.length > 0 { order[0] } else { -1 },
+    "",
+    "this top-level code",
+  )
+  for r in ks.ksSroa { count(r) }
+  dceNoted(ks.ksDce)
+  flipRule = ks.ksFlipRule
+  flipMsg = ks.ksFlipMsg
+  return claimStartLower(out)
+}
+
+// Verifies the start body built in `ib` and lowers it onto `out`, in the start's global context:
+// a kept body's claim follows other units' builds, so the builder's cursor names one of theirs.
+function claimStartLower(out: u8[]): boolean {
   if verifierRefused("this top-level code") { return false }
-  const why = irLowerClaim(ib, ibGlobalCtx(), -1, out)
+  const why = irLowerClaim(ib, startGlobalCtx(), -1, out)
   for r in irLowerRowFitsTake() { count(r) }
   if why != "" {
     declineWhy("this top-level code", why)
@@ -1682,35 +1711,86 @@ function claimStart(
 // The claim order of the start body being claimed, from 1, as the decision's walk numbers them.
 let startOrd = 0
 
-// FNREP R2a: builds a start body (the single start, or an init function's) before any claim, so
-// the one decision sees its places, and keeps nothing: its claim builds it again. A body that does
-// not build is left to its claim, which refuses it.
+// A start body's IR its prebuild kept for its claim: the rows its passes banked, the flip verdict
+// its build left, and the position the decision's walk numbered it at.
+type KeptStart = {
+  ksIr: IrFn,
+  ksSroa: string[],
+  ksDce: i32,
+  ksFlipRule: i32,
+  ksFlipMsg: string,
+  ksPos: i32,
+}
+
+// By start body: -1 the single start, else the init function's index.
+let startKept: {[i32]: KeptStart} = Map()
+
+// FNREP R2a: builds start body `k` (the single start, or an init function's) before any claim, so
+// the one decision sees its places. A body that built clean, interning no rep and minting no global
+// or type, is kept for its claim and answers true; any other is left to its claim, which builds it
+// again.
 export function irPrebuildStart(
   order: i32[],
   orderGi: i32[],
   poolFill: boolean,
+  k: i32,
 ): boolean {
   declUnit = -1
   const s = claimScopeBegin()
+  const gen = repNodeGen()
+  const minted = synthMintCount()
+  const tys = irTyCount()
   const built = buildStart(order, orderGi, poolFill)
   const ok = built == "" && emitSoftMsg == ""
+  // A build that minted a type may read a different type when built again after it.
+  const keep = ok
+    && repNodeGen() == gen
+    && synthMintCount() == minted
+    && irTyCount() == tys
   if ok {
-    irRecSroa(ib, ibNoValue)
-    irDce(ib)
+    const rows = irRecSroa(ib, ibNoValue)
+    const gone = irDce(ib)
     irBce(ib)
-    if fnrepWalkOn() { irFnrepStart(ib, ibDeclVar) }
+    const pos = if fnrepWalkOn() { irFnrepStart(ib, ibDeclVar) } else { 0 }
+    if keep {
+      startKept[k] = {
+        ksIr: ib,
+        ksSroa: rows,
+        ksDce: gone,
+        ksFlipRule: flipRule,
+        ksFlipMsg: flipMsg,
+        ksPos: pos,
+      }
+    }
   }
-  claimScopeEnd(s, false)
-  return ok
+  claimScopeEnd(s, keep)
+  return keep
 }
 
 // FNREP R2a: the one decision, once every function and start body is built and none is claimed.
+// A start body the re-type touched builds again at its claim.
 export function irFnrepDecideOnce() {
   if !fnrepWalkOn() { return 0 }
   irFnrepDecide()
-  if fnrepFlipOn() { irFnrepRetype() }
+  if fnrepFlipOn() {
+    irFnrepRetype()
+    const touched: i32[] = []
+    for k, ks in startKept {
+      if irFnrepStartTouched(ks.ksPos) { touched.push(k) }
+    }
+    for k in touched { startKept.delete(k) }
+  }
   return 0
 }
+
+// Forgets start body `k`'s kept IR: its claim builds it again.
+export function irStartKeptDrop(k: i32) {
+  startKept.delete(k)
+  return 0
+}
+
+// Whether start body `k` has IR its prebuild kept.
+export function irStartKept(k: i32): boolean { return startKept.has(k) }
 
 // Under `gIrGraph`, banks how many statements `irDce` deleted from the unit being claimed.
 function dceNoted(gone: i32) {
@@ -23111,6 +23191,10 @@ function repOfNulInner(r: i32): i32 {
 // The context the function being built accesses globals in: the start function's, or a body's.
 function ibGlobalCtx(): GlobalCtx {
   if ibFnIx >= 0 { return globalCtxOf(ibFnPos) }
+  return startGlobalCtx()
+}
+
+function startGlobalCtx(): GlobalCtx {
   const c: GlobalCtx = { gcInStart: true, gcFnPos: -1, gcGuardOff: false }
   return c
 }
