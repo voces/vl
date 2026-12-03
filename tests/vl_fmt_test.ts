@@ -87,6 +87,35 @@ Deno.test({
 });
 
 Deno.test({
+  name: "vl-fmt: stdin that is not UTF-8 fails naming the byte, and prints nothing",
+  ignore: !ENABLED,
+  fn: async () => {
+    // `const x = "` then a lone 0xff at offset 11: a replacement would format and exit 0.
+    const bytes = new Uint8Array([...new TextEncoder().encode('const x = "'), 0xff, 0x22, 0x0a]);
+    {
+      const child = new Deno.Command(VL, {
+        args: ["fmt", "--compiler", COMPILER],
+        stdin: "piped",
+        stdout: "piped",
+        stderr: "piped",
+        env: nativeEnv({ NO_COLOR: "1" }),
+      }).spawn();
+      const w = child.stdin.getWriter();
+      await w.write(bytes);
+      await w.close();
+      const { code, stdout, stderr } = await child.output();
+      const err = new TextDecoder().decode(stderr);
+      if (code !== 1 || stdout.length !== 0 || !err.includes("not UTF-8") || !err.includes("offset 11")) {
+        throw new Error(
+          `vl fmt: want rc 1, no stdout and "not UTF-8 … offset 11"; got rc ${code}, ` +
+            `stdout ${stdout.length} bytes, stderr ${JSON.stringify(err)}`,
+        );
+      }
+    }
+  },
+});
+
+Deno.test({
   name: "vl-fmt: stdin formats to stdout",
   ignore: !ENABLED,
   fn: async () => {
