@@ -1,21 +1,24 @@
 // The independent oracle's command line (docs/internals/refactor-notes/2026-11-14-oracle-design.md).
 //
-//   deno run -A scripts/oracle/oracle.ts run <file.vl>
-//   deno run -A scripts/oracle/oracle.ts instances <file.vl>   (the per-instance built-at table)
-//   deno run -A scripts/oracle/oracle.ts distilled [--grades <regress.json>] [--json OUT] [--budget-ms N]
-//   deno run -A scripts/oracle/oracle.ts diff <cases-dir> <vl-batch-out-dir> [--json OUT]
-//   deno run -A scripts/oracle/oracle.ts recording <head.jsonl> [--base <base.jsonl>] [--population P] [--budget-ms N]
-//   deno run -A scripts/oracle/oracle.ts cases [--write-baseline] [--json OUT]   (cases.ts)
+//   node scripts/oracle/oracle.ts run <file.vl>
+//   node scripts/oracle/oracle.ts instances <file.vl>   (the per-instance built-at table)
+//   node scripts/oracle/oracle.ts distilled [--grades <regress.json>] [--json OUT] [--budget-ms N]
+//   node scripts/oracle/oracle.ts diff <cases-dir> <vl-batch-out-dir> [--json OUT]
+//   node scripts/oracle/oracle.ts recording <head.jsonl> [--base <base.jsonl>] [--population P] [--budget-ms N]
+//   node scripts/oracle/oracle.ts cases [--write-baseline] [--json OUT]   (cases.ts)
 //
 // `run` exits 0 on a clean run, 3 on a trap, 4 on a type fault and 5 outside the subset.
 // `distilled` and `diff` exit 1 when any DISAGREE or UNSOUND verdict is not in
 // scripts/oracle/known/, 2 on a usage or budget failure, else 0. known/ lists cells one per line,
 // and filed refusals as `D<id>  <message fragment>`, one file per row.
 
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import process from "node:process";
 import { emulating, instanceLog, Interp, KV, show, Trap, TypeFault, type Val, writeSig } from "./interp.ts";
 import { parse, Unsupported } from "./syntax.ts";
 import { KNOWN_DIR, listLines } from "./lists.ts";
 import { cases } from "./cases.ts";
+import { fileURLToPath } from "node:url";
 
 export type Outcome = { kind: "ok" | "trap" | "fault" | "unsupported"; out: string[]; msg: string };
 
@@ -145,7 +148,7 @@ export function judge(o: Outcome, c: Compiled, expect: string[] | null): { v: Ve
 }
 
 function loadJsonl(path: string): Record<string, unknown>[] {
-  return Deno.readTextFileSync(path).split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
+  return readFileSync(path, "utf8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
 }
 function classOf(s: string): Compiled["cls"] {
   if (s === "runs") return "runs";
@@ -198,7 +201,7 @@ function report(rows: Row[], jsonOut: string | null, elapsed: number, base: Set<
     }
   }
   for (const [key, n] of [...perRow].sort()) console.log(`${key}: ${n} cell(s)`);
-  if (jsonOut) Deno.writeTextFileSync(jsonOut, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+  if (jsonOut) writeFileSync(jsonOut, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
   const ran = rows.length - (counts.get("SKIP") ?? 0);
   console.log(
     `oracle: ${rows.length} cells, ${ran} in subset (${(100 * ran / Math.max(rows.length, 1)).toFixed(1)}%), ` +
@@ -241,7 +244,7 @@ function distilled(args: string[]): number {
         console.log(`oracle: wall-clock budget ${budget} ms exhausted after ${rows.length} cells`);
         return 2;
       }
-      const src = Deno.readTextFileSync(`${root}/${sub}/${cell}.vl`);
+      const src = readFileSync(`${root}/${sub}/${cell}.vl`, "utf8");
       const expect = man[cell] === "" ? [] : man[cell].split("\n");
       const cls = grades.get(cell);
       const o = interpret(src);
@@ -261,18 +264,18 @@ function diff(args: string[]): number {
   const rows: Row[] = [];
   const refusals = knownRefusals();
   const emulations = knownEmulations();
-  for (const ent of [...Deno.readDirSync(cases)].map((e) => e.name).filter((n) => n.endsWith(".vl")).sort()) {
-    const src = Deno.readTextFileSync(`${cases}/${ent}`);
+  for (const ent of [...readdirSync(cases, { withFileTypes: true })].map((e) => e.name).filter((n) => n.endsWith(".vl")).sort()) {
+    const src = readFileSync(`${cases}/${ent}`, "utf8");
     const o = interpret(src);
     let out: string[] = [];
     let err = "";
     // Each printed line ends in a newline; only that last terminator goes, so a final `print("")`
     // stays one empty line.
     try {
-      const raw = Deno.readTextFileSync(`${outDir}/${ent}.out`);
+      const raw = readFileSync(`${outDir}/${ent}.out`, "utf8");
       out = raw === "" ? [] : (raw.endsWith("\n") ? raw.slice(0, -1) : raw).split("\n");
     } catch { /* none */ }
-    try { err = Deno.readTextFileSync(`${outDir}/${ent}.err`); } catch { /* none */ }
+    try { err = readFileSync(`${outDir}/${ent}.err`, "utf8"); } catch { /* none */ }
     let cls: Compiled["cls"] = "runs";
     if (err) {
       // fuzz-vl.sh's classes: a check or parse refusal, then a module that does not build
@@ -335,12 +338,12 @@ function sigOf(r: Row): string { return `${r.cell}\t${r.verdict}\t${r.sig ?? ""}
 function cellExpect(dir: string): Record<string, string> {
   const out: Record<string, string> = {};
   try {
-    Object.assign(out, JSON.parse(Deno.readTextFileSync(`${dir}/manifest.json`)).expect ?? {});
+    Object.assign(out, JSON.parse(readFileSync(`${dir}/manifest.json`, "utf8")).expect ?? {});
   } catch { /* no manifest */ }
   try {
-    for (const e of Deno.readDirSync(dir)) {
-      if (!e.isFile || !e.name.endsWith(".out") || e.name.startsWith(".")) continue;
-      const t = Deno.readTextFileSync(`${dir}/${e.name}`).replace(/\r\n/g, "\n");
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (!e.isFile() || !e.name.endsWith(".out") || e.name.startsWith(".")) continue;
+      const t = readFileSync(`${dir}/${e.name}`, "utf8").replace(/\r\n/g, "\n");
       out[e.name.slice(0, -4)] = t.endsWith("\n") ? t.slice(0, -1) : t;
     }
   } catch { /* no directory */ }
@@ -367,7 +370,7 @@ export async function judgeRecording(path: string, only: string, budget: number,
     const outcome = String(rec.outcome);
     if (outcome === "check_clean" || outcome === "timeout") continue;
     let src: string;
-    try { src = Deno.readTextFileSync(key); } catch { continue; }
+    try { src = readFileSync(key, "utf8"); } catch { continue; }
     const o = interpret(src);
     const cls: Compiled["cls"] = outcome === "runs" ? "runs" : outcome === "check_reject" ? "rejected" : outcome === "trap" || outcome === "run_error" ? "trap" : "invalid";
     let j = judge(o, { cls, out: [] }, null);
@@ -389,27 +392,27 @@ function flag(args: string[], name: string): string | null {
   return i >= 0 && i + 1 < args.length ? args[i + 1] : null;
 }
 
-if (import.meta.main) {
-  const [cmd, ...rest] = Deno.args;
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const [cmd, ...rest] = process.argv.slice(2);
   if (cmd === "run") {
-    const o = interpret(Deno.readTextFileSync(rest[0]));
+    const o = interpret(readFileSync(rest[0], "utf8"));
     for (const l of o.out) console.log(l);
     if (o.kind !== "ok") console.error(`oracle: ${o.kind}: ${o.msg}`);
-    Deno.exit({ ok: 0, trap: 3, fault: 4, unsupported: 5 }[o.kind]);
+    process.exit({ ok: 0, trap: 3, fault: 4, unsupported: 5 }[o.kind]);
   } else if (cmd === "instances") {
     // The per-instance built-at table: `<callee>@<line>\t<key>\t<site kind>@<line>:<col>\t<type>`.
     instanceLog.on = true;
     instanceLog.sites = [];
-    const o = interpret(Deno.readTextFileSync(rest[0]));
-    if (o.kind !== "ok" || !lastInterp) { console.error(`oracle: ${o.kind}: ${o.msg}`); Deno.exit(1); }
+    const o = interpret(readFileSync(rest[0], "utf8"));
+    if (o.kind !== "ok" || !lastInterp) { console.error(`oracle: ${o.kind}: ${o.msg}`); process.exit(1); }
     for (const l of lastInterp.instTable()) console.log(l);
-    Deno.exit(0);
-  } else if (cmd === "distilled") Deno.exit(distilled(rest));
-  else if (cmd === "diff") Deno.exit(diff(rest));
-  else if (cmd === "recording") Deno.exit(await recording(rest));
-  else if (cmd === "cases") Deno.exit(cases(rest));
+    process.exit(0);
+  } else if (cmd === "distilled") process.exit(distilled(rest));
+  else if (cmd === "diff") process.exit(diff(rest));
+  else if (cmd === "recording") process.exit(await recording(rest));
+  else if (cmd === "cases") process.exit(cases(rest));
   else {
     console.error("usage: oracle.ts run <file.vl> | instances <file.vl> | distilled [--grades F] [--json OUT] [--budget-ms N] | diff <cases> <outdir> | cases [--write-baseline]");
-    Deno.exit(2);
+    process.exit(2);
   }
 }

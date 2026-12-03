@@ -3,6 +3,7 @@
 // parser defect in the compiler cannot be shared. Anything outside the subset throws
 // `Unsupported`, which the runner reports as "not in the oracle subset", never a verdict.
 
+
 export class Unsupported extends Error {}
 
 // `col` is 0-based from the line's start, as the compiler counts it.
@@ -215,7 +216,8 @@ const BIN: string[][] = [
 export class Parser {
   i = 0;
   noBrace = 0; // >0 while parsing an `if`/`while`/`for` head: `{` opens the body
-  constructor(public t: Tok[]) {}
+  t: Tok[];
+  constructor(t: Tok[]) { this.t = t; }
   peek(o = 0): Tok { return this.t[Math.min(this.i + o, this.t.length - 1)]; }
   at(v: string, o = 0): boolean { const t = this.peek(o); return (t.k === "p" || t.k === "id") && t.v === v; }
   eat(v: string): boolean { if (this.at(v)) { this.i++; return true; } return false; }

@@ -70,15 +70,15 @@ WORK="${KEEP:-$(mktemp -d)}"
 mkdir -p "$WORK/cases" "$WORK/out"
 
 case "$GEN" in
-  fnval) deno run -A scripts/oracle/gen_fnval.ts "$WORK/cases" --set "$SET" --compose "$COMPOSE" --seed "$GSEED" || exit 2 ;;
-  inst) deno run -A scripts/oracle/gen_inst.ts "$WORK/cases" --set "$SET" || exit 2 ;;
+  fnval) node scripts/oracle/gen_fnval.ts "$WORK/cases" --set "$SET" --compose "$COMPOSE" --seed "$GSEED" || exit 2 ;;
+  inst) node scripts/oracle/gen_inst.ts "$WORK/cases" --set "$SET" || exit 2 ;;
   *) echo "fnval: --gen wants fnval or inst, got $GEN"; exit 2 ;;
 esac
 find "$WORK/cases" -maxdepth 1 -name '*.vl' -print0 | sort -z \
   | xargs -0 -n 2000 "$VL" run --batch --out-dir "$WORK/out" --compiler "$SEED_WASM" >/dev/null \
   || { echo "fnval: vl run --batch failed"; exit 2; }
-deno run -A scripts/oracle/oracle.ts diff "$WORK/cases" "$WORK/out" --json "$WORK/verdicts.jsonl" >/dev/null
-deno run -A scripts/oracle/fnval_report.ts "$WORK/cases" "$WORK/out" "$WORK/verdicts.jsonl" \
+node scripts/oracle/oracle.ts diff "$WORK/cases" "$WORK/out" --json "$WORK/verdicts.jsonl" >/dev/null
+node scripts/oracle/fnval_report.ts "$WORK/cases" "$WORK/out" "$WORK/verdicts.jsonl" \
   --tsv "$WORK/failing.tsv" --classes "$WORK/classes.tsv" --gen "$GEN" | tee "$WORK/report.txt"
 [ "${PIPESTATUS[0]}" = 0 ] || exit 2
 if [ "$NIGHTLY" = 1 ]; then

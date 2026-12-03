@@ -2,20 +2,24 @@
 // arithmetic, mixed widths, casts, constant folding and evaluation order. fuzzgen's payload
 // round-trip needs no oracle; these programs need one, and the oracle is what supplies it.
 //
-//   deno run -A scripts/oracle/gen.ts <out-dir> [--seed S] [--count N]
+//   node scripts/oracle/gen.ts <out-dir> [--seed S] [--count N]
 //
 // Every program is meant to pass `vl check`: types are tracked while generating, and only
 // combinations E2.2, T2.6 and E8 permit are emitted. A subexpression that reads no variable is
 // typed at its use and run in the oracle before it is kept, so a constant the design refuses
 // (E8.2, E6.2, D2.3, T2.4) is regenerated; one that traps at run time is legal and stays.
 
+import { mkdirSync, writeFileSync } from "node:fs";
+import process from "node:process";
 import { interpret } from "./oracle.ts";
+import { fileURLToPath } from "node:url";
 
 type T = "i32" | "i64" | "f64" | "f32";
 const INTS: T[] = ["i32", "i64"];
 
 class Rng {
-  constructor(private s: number) {}
+  private s: number;
+  constructor(s: number) { this.s = s; }
   next(): number {
     this.s = (this.s + 0x6d2b79f5) | 0;
     let t = Math.imul(this.s ^ (this.s >>> 15), 1 | this.s);
@@ -39,7 +43,8 @@ class Gen {
   fns: { name: string; params: T[]; ret: T }[] = [];
   out: string[] = [];
   n = 0;
-  constructor(public r: Rng) {}
+  r: Rng;
+  constructor(r: Rng) { this.r = r; }
 
   fresh(p: string): string { return `${p}${this.n++}`; }
 
@@ -200,14 +205,14 @@ class Gen {
   }
 }
 
-if (import.meta.main) {
-  const args = Deno.args;
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
   const dir = args[0];
   const flag = (n: string, d: string) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : d; };
   const seed = Number(flag("--seed", "1")), count = Number(flag("--count", "200"));
-  Deno.mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true });
   for (let i = 0; i < count; i++) {
     const g = new Gen(new Rng(seed * 100003 + i));
-    Deno.writeTextFileSync(`${dir}/ar_s${seed}_${String(i).padStart(4, "0")}.vl`, g.program());
+    writeFileSync(`${dir}/ar_s${seed}_${String(i).padStart(4, "0")}.vl`, g.program());
   }
 }
