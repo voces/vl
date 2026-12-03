@@ -1099,8 +1099,11 @@ binds ABSOLUTELY to std's renderer through a compiler-injected import, so a stri
 meaning does not depend on the file's imports (DECISIONS.md, "A template literal's
 stringifier is bound ABSOLUTELY"). The hole domain is `string` plus whatever `std:fmt`'s renderer takes,
 read off its declared parameter rather than spelled in the compiler — so serde
-Stage 0's f64 arm widened it with no template-side edit. *Remaining: an explicit
-builder type for cases fusion cannot see.*
+Stage 0's f64 arm widened it with no template-side edit. A hole over a user type calls the
+`toString(self: T)` declared in `T`'s own module (coordinator, 2026-12-03, DECISIONS.md "An
+interpolation hole over a user type calls the type's home renderer"): the callee depends on the
+type, never on the file's imports. *Remaining: an explicit builder type for cases fusion cannot
+see, and a hole over a type parameter at a user-type instance.*
 
 **OQ-3 — the core-vs-`std` line for the method surface. RESOLVED (owner ruling): the 15
 names STAY IN `std:str`.** Not promoted to compiler intrinsics. Three reasons, in order

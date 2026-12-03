@@ -425,6 +425,11 @@ Genuinely unruled, and its own trigger has not fired. docs/error-handling-design
 **O6(b) — charter user-defined cast functions (`as(self: A): B`)?**  
 `docs/error-handling-design.md:496 (section "## Open questions for the owner" :412; sketch at :399)`
 
+**Resolution half ruled (coordinator, 2026-12-03).** A type-attached protocol resolves by the
+type's declaring module, and `T as string`, if user casts are chartered, is `T`'s home renderer
+or refused: DECISIONS.md, "An interpolation hole over a user type calls the type's home
+renderer". Chartering stays open.
+
 **The question.** Accurate as filed, with the sequencing made explicit: O6(b) composes with union-`as` propagation, and that propagation is RULED and BUILT (error-handling-design.md §Trio, shipped 2026-08-24; re-verified 2026-11-14: `p(s) as i32` over `i32 | {msg: string}` propagates the record). So a ruling here would be exercised at once, by a user cast whose union result feeds the propagating `as`. The substantive content is the part the doc says is unchanged: overload/resolution rules and the ambiguity with builtin numeric casts (`s as i32` when a user cast and a numeric conversion both apply).
 
 **Options.** Charter it — it composes with the already-RULED union-`as` propagation to give extensible fallible parsing with zero extra language machinery (`s as i32` propagates `ParseError` for free, because the user cast's union result feeds straight into the narrow-or-propagate rule); the cost is that resolution/overload rules and the ambiguity with builtin numeric casts are still unspecified. Don't charter it — `as` stays a fixed, readable set of compiler conversions and fallible parsing is ordinary named functions, at the cost of the composition being unavailable. (The two siblings this item was filed with are already ruled: `as!` is CHARTERED, `is?` is DROPPED.)
