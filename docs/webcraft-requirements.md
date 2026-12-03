@@ -182,7 +182,7 @@ export with `(offset, len)`.
 > program that does not. `instance.exports.memory` is a `WebAssembly.Memory`;
 > `DataView` and `Float32Array` overlays read guest bytes in place, and a host
 > write through such a view is visible to the guest. Proved from both hosts
-> (`tests/vl_exported_memory_test.ts`; a wasmtime 47 embedding reads the same
+> (`tests/node/exported_memory.ts`; a wasmtime 47 embedding reads the same
 > module). No host change was needed anywhere.
 >
 > Two consequences to design around:

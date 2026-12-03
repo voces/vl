@@ -1,0 +1,333 @@
+// `held_flow.vl` — the nodes of a function body that hold or read only the values of some of its
+// parameters (D4054's single-source holder): a fresh list or record of them, a read out of one, and
+// a binding of one nothing writes or hands on. A declared instance reads each at the record its
+// clone took the parameter at, so a holder of it is one layout (D18329).
+import {
+  ArrayLit,
+  BinExpr,
+  Call,
+  FieldInit,
+  ForIn,
+  FuncDecl,
+  Ident,
+  Index,
+  LetDecl,
+  Member,
+  ObjLit,
+  P,
+  Paren,
+  Spread,
+  nodeAt,
+  nodeChildren,
+} from "./ast"
+import { identDeclOf } from "./symbols"
+import { nodeTyFrameRead } from "./check_node_tys"
+import { unwrapParen } from "./emit_base"
+import { recFnValueLeaves } from "./check_type_shape"
+import { tyHasTyVar } from "./tyquery"
+import { i32ListHas } from "./listutil"
+
+// The nodes of `body` whose value comes only from the parameters `srcs` and that nothing writes or
+// hands on whole: the `const`/`let` bindings first, then the literals and the reads out of them.
+export function heldFlowNodes(body: i32, srcs: i32[]): i32[] {
+  const par: {[i32]: i32} = Map()
+  const order: i32[] = []
+  hfParents(body, par, order)
+  const locals: i32[] = []
+  for x in order {
+    const n = nodeAt(x)
+    if (
+      n is LetDecl
+      && n.letInit >= 0
+      && hfSrc(n.letInit, srcs, locals)
+      && hfBindingHeld(x, par, order)
+    ) {
+      locals.push(x)
+    }
+  }
+  const out: i32[] = []
+  for d in locals { out.push(d) }
+  for x in order {
+    if hfHolderKind(x) && hfSrc(x, srcs, locals) && hfKept(x, par, locals) {
+      out.push(x)
+    }
+    const lv = hfLoopVarOf(x, par, srcs, locals)
+    if lv >= 0 { out.push(lv) }
+  }
+  return out
+}
+
+// The element variable of loop `x` where it iterates a list only `srcs` fill that stays in the
+// body; -1 for any other node.
+function hfLoopVarOf(
+  x: i32,
+  par: {[i32]: i32},
+  srcs: i32[],
+  locals: i32[],
+): i32 {
+  const n = nodeAt(x)
+  if !(n is ForIn) || n.fiDecl1 < 0 || !hfSrc(n.fiIter, srcs, locals) {
+    return -1
+  }
+  const it = unwrapParen(n.fiIter)
+  const named = it >= 0 && it < P.nodes.length && nodeAt(it) is Ident
+  return if named || hfKept(it, par, locals) { n.fiDecl1 } else { -1 }
+}
+
+// The indexes of the parameters of function `decl` every value its body returns reads whole,
+// directly or out of a holder only they fill (`heldFlowNodes`): `[a][0]`, `{ f: a }.f`, `[a, a2][1]`,
+// either through a binding; empty where a value reads anything else.
+export function heldRetParamsOf(decl: i32): i32[] {
+  const none: i32[] = []
+  const fn = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
+  if !(fn is FuncDecl) { return none }
+  const out: i32[] = []
+  for lf in recFnValueLeaves(decl) {
+    const u = unwrapParen(lf)
+    if u < 0 || u >= P.nodes.length { return none }
+    const ds = heldReadDecls(u)
+    if ds.length == 0 { return none }
+    for d in ds {
+      let i = 0
+      while i < fn.fnParams.length && fn.fnParams[i] != d { i = i + 1 }
+      if i >= fn.fnParams.length { return none }
+      if !i32ListHas(out, i) { out.push(i) }
+    }
+    const direct = nodeAt(u) is Ident
+      && ds.length == 1
+      && identDeclOf(u) == ds[0]
+    if !direct && !i32ListHas(heldFlowNodes(fn.fnBody, ds), u) { return none }
+  }
+  return out
+}
+
+// The declarations read `x` may read whole out of holders of them (`[a][0]`, `{ f: a }.f`,
+// `[[a]][0][0]`, any through a binding), each once; empty where it may read anything else.
+// Whether the holders are single-source is `heldFlowNodes`'s.
+export function heldReadDecls(x: i32): i32[] {
+  const vals: i32[] = []
+  hfValues(x, [], vals)
+  const out: i32[] = []
+  for v in vals {
+    const d = if v >= 0 && nodeAt(v) is Ident { identDeclOf(v) } else { -1 }
+    if d < 0 { return [] }
+    if !i32ListHas(out, d) { out.push(d) }
+  }
+  return out
+}
+
+// Pushes onto `out` each node value `x0` may be, through reads out of literal holders and bindings
+// initialised once: a parameter's name, a literal, or -1 for a value the walk does not follow.
+// `path` holds the bindings being followed, so a cycle ends the walk.
+function hfValues(x0: i32, path: i32[], out: i32[]) {
+  const x = unwrapParen(x0)
+  if x < 0 || x >= P.nodes.length {
+    out.push(-1)
+    return 0
+  }
+  const h = hfReadHolder(x)
+  if h >= 0 {
+    const hs: i32[] = []
+    hfValues(h, path, hs)
+    for v in hs { hfPartValues(v, hfReadProp(x), path, out) }
+    return 0
+  }
+  const d = if nodeAt(x) is Ident { identDeclOf(x) } else { -1 }
+  const dn = if d >= 0 { nodeAt(d) } else { null }
+  if !(dn is LetDecl) || dn.letInit < 0 {
+    out.push(x)
+    return 0
+  }
+  if i32ListHas(path, d) {
+    out.push(-1)
+    return 0
+  }
+  path.push(d)
+  hfValues(dn.letInit, path, out)
+  path.pop()
+  return 0
+}
+
+// Pushes onto `out` the values every element (`prop` "") of list value `v` may be, or hands a field
+// read to `hfFieldValues`.
+function hfPartValues(v: i32, prop: string, path: i32[], out: i32[]) {
+  const n = if v >= 0 { nodeAt(v) } else { null }
+  if n is ArrayLit && prop == "" && n.arrElems.length > 0 {
+    for e in n.arrElems {
+      if nodeAt(e) is Spread { out.push(-1) } else { hfValues(e, path, out) }
+    }
+    return 0
+  }
+  return hfFieldValues(v, prop, path, out)
+}
+
+// Pushes onto `out` the values field `prop` of record value `v` may be; -1 for any other value, as a
+// call, a parameter or a join holds parts the walk does not see.
+function hfFieldValues(v: i32, prop: string, path: i32[], out: i32[]) {
+  const n = if v >= 0 { nodeAt(v) } else { null }
+  let at = -1
+  if n is ObjLit && prop != "" {
+    for f in n.objFields {
+      const fi = nodeAt(f)
+      if fi is FieldInit && fi.fiName == prop { at = fi.fiValue }
+    }
+  }
+  if at < 0 {
+    out.push(-1)
+    return 0
+  }
+  return hfValues(at, path, out)
+}
+
+// The holder read `x` reads out of: an index's list or a member's record; -1 for any other node.
+function hfReadHolder(x: i32): i32 {
+  const n = nodeAt(x)
+  if n is Index { return n.idxArr }
+  return hfFieldHolder(x)
+}
+
+// The record field read `x` reads out of; -1 for any node that is not a field read.
+function hfFieldHolder(x: i32): i32 {
+  const n = nodeAt(x)
+  return if n is Member { n.memObj } else { -1 }
+}
+
+// The field read `x` names, or "" for an element.
+function hfReadProp(x: i32): string {
+  const n = nodeAt(x)
+  return if n is Member { n.memProp } else { "" }
+}
+
+// Whether `x` is a holder literal or a read out of one.
+function hfHolderKind(x: i32): boolean {
+  const n = nodeAt(x)
+  return n is ArrayLit || n is ObjLit || n is Paren || hfReadHolder(x) >= 0
+}
+
+// Each node under `ix` keyed to its parent in `par`, and every node in pre-order in `order`.
+function hfParents(ix: i32, par: {[i32]: i32}, order: i32[]) {
+  const todo: i32[] = [ix]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < P.nodes.length {
+      order.push(x)
+      const kids = nodeChildren(x)
+      let k = kids.length - 1
+      while k >= 0 {
+        if kids[k] >= 0 {
+          par.set(kids[k], x)
+          todo.push(kids[k])
+        }
+        k = k - 1
+      }
+    }
+  }
+  return 0
+}
+
+// Whether read `x` only reads: it is not the target of an assignment and not a call's callee.
+function hfReadOnly(x: i32, par: {[i32]: i32}): boolean {
+  const p = par.get(x) ?? -1
+  const pn = if p >= 0 { nodeAt(p) } else { null }
+  const written = pn is BinExpr && pn.binOp == "=" && pn.binLeft == x
+  const callee = pn is Call && pn.callFn == x
+  return !written && !callee
+}
+
+// Whether `x0`'s value comes only from the parameters `srcs` or the bindings `locals` they fill.
+function hfSrc(x0: i32, srcs: i32[], locals: i32[]): boolean {
+  const x = unwrapParen(x0)
+  if x < 0 || x >= P.nodes.length { return false }
+  const h = hfReadHolder(x)
+  if h >= 0 { return hfSrc(h, srcs, locals) }
+  const n = nodeAt(x)
+  if n is Ident {
+    const d = identDeclOf(x)
+    return i32ListHas(srcs, d) || i32ListHas(locals, d)
+  }
+  if n is ArrayLit {
+    if n.arrElems.length == 0 { return false }
+    for e in n.arrElems {
+      if nodeAt(e) is Spread || !hfSrc(e, srcs, locals) { return false }
+    }
+    return true
+  }
+  // A record literal is the last kind that can; any other keeps the narrow type, as a call, an
+  // operator or a join may bring another layout.
+  return hfRecordSrc(x, srcs, locals)
+}
+
+// Whether `x` is a record literal holding a parameter of `srcs`, with every field a type variable
+// types coming only from them.
+function hfRecordSrc(x: i32, srcs: i32[], locals: i32[]): boolean {
+  const n = nodeAt(x)
+  if !(n is ObjLit) { return false }
+  let any = false
+  for f in n.objFields {
+    const fi = nodeAt(f)
+    if !(fi is FieldInit) { return false }
+    const ft = nodeTyFrameRead(fi.fiValue, -1)
+    if ft < 0 || tyHasTyVar(ft) {
+      if !hfSrc(fi.fiValue, srcs, locals) { return false }
+      any = true
+    }
+  }
+  return any
+}
+
+// Whether holder or read `x` stays in the body: a read only reads, and a literal is only read out
+// of, held by a kept binding, or an element or field of a kept literal.
+function hfKept(x: i32, par: {[i32]: i32}, locals: i32[]): boolean {
+  if hfReadHolder(x) >= 0 { return hfReadOnly(x, par) }
+  const p = par.get(x) ?? -1
+  if p < 0 { return false }
+  if hfReadHolder(p) == x { return hfReadOnly(p, par) }
+  const pn = nodeAt(p)
+  if pn is LetDecl { return pn.letInit == x && i32ListHas(locals, p) }
+  if hfIterated(p, x) { return true }
+  const up = hfEnclosingLit(p, par)
+  // Any other parent hands the literal on: a return, an argument, an assignment or a capture.
+  return up >= 0 && hfKept(up, par, locals)
+}
+
+// The literal node `p`, the parent of a literal, places it in: `p` itself for a parenthesis or a
+// list, the record a field belongs to; -1 for any other node.
+function hfEnclosingLit(p: i32, par: {[i32]: i32}): i32 {
+  const pn = nodeAt(p)
+  const field = pn is FieldInit
+  const wraps = pn is Paren || pn is ArrayLit
+  return if field { par.get(p) ?? -1 } else if wraps { p } else { -1 }
+}
+
+// Whether binding `d` is only read: each use indexes it, reads a field of it, or fills a `const`
+// that is itself only read. A write, a call, a return or any other hand-on keeps the narrow type.
+function hfBindingHeld(d: i32, par: {[i32]: i32}, order: i32[]): boolean {
+  for x in order {
+    if nodeAt(x) is Ident && identDeclOf(x) == d && !hfReadUse(x, par, order) {
+      return false
+    }
+  }
+  return true
+}
+
+// Whether the use of a binding at `x` only reads it (`hfBindingHeld`).
+function hfReadUse(x: i32, par: {[i32]: i32}, order: i32[]): boolean {
+  const p = par.get(x) ?? -1
+  if p < 0 { return false }
+  if hfReadHolder(p) == x { return hfReadOnly(p, par) }
+  const pn = nodeAt(p)
+  if pn is LetDecl {
+    return pn.letInit == x
+      && pn.letKw == "const"
+      && hfBindingHeld(p, par, order)
+  }
+  // A loop over it reads its elements; any other use hands it on: an assignment, a call, a return
+  // or a capture's write.
+  return hfIterated(p, x)
+}
+
+// Whether `p` is a `for … in` loop over `x`.
+function hfIterated(p: i32, x: i32): boolean {
+  const pn = nodeAt(p)
+  return pn is ForIn && pn.fiIter == x
+}

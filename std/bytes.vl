@@ -1,13 +1,13 @@
-// `std:bytes` — a zeroed `u8[]` to fill, and integers read out of one.
+// `std:bytes` — a zeroed `u8[]` to fill, integers read out of one, and hex text.
 //
-//     import { zeroBytes, u16le, i32le, i64le, i32be } from "std:bytes"
+//     import { zeroBytes, i32le, i64be, encodeHex, decodeHex, HexError } from "std:bytes"
 //
 // Each read takes the list first (`b.i32le(off)`); `zeroBytes` makes one, so has no
-// receiver. The names do not repeat `std:buffer`'s `load*`, so a file reading both a
-// `Buf` and a `u8[]` can import both sets. An offset off either end traps in the
-// list's own bounds check; nothing here answers 0 for a short read.
-// NOT here: multi-byte writes; one byte is `b[off] = v`, a read is already 0 to 255,
-// a signed one is `(b[off] << 24) >> 24`; a float is `f32fromBits(b.i32le(off))`.
+// receiver. An offset off either end traps in the list's own bounds check. Hex follows
+// `std:base64`'s pair: `encodeHex` is total and lowercase, `decodeHex` strict and either
+// case; a number's bit pattern is `encodeHexI32` (8 digits) or `encodeHexI64` (16).
+// NOT here: multi-byte writes (one byte is `b[off] = v`), a signed byte
+// (`(b[off] << 24) >> 24`), a float (`f32fromBits(b.i32le(off))`), or hex with separators.
 
 // ── constructing ─────────────────────────────────────────────────────────────
 
@@ -85,4 +85,87 @@ export function i64be(self: u8[], off: i32): i64 {
   const hi = i32be(self, off)
   const lo = i32be(self, off + 4)
   return ((lo as i64) & 0xffffffff) | ((hi as i64) << 32)
+}
+
+// ── hex ──────────────────────────────────────────────────────────────────────
+
+// Why a decode stopped. Branch on `kind`: `"character"` for a byte that is not a hex digit,
+// `"length"` for an odd number of digits. The first problem by position is reported; `at`
+// is its byte offset, the input's length for `"length"`, and `msg` is prose.
+export type HexError = { at: i32, kind: "character" | "length", msg: string }
+
+function hexDigit(v: i32): i32 {
+  if v < 10 { return 48 + v }
+  return 87 + v
+}
+
+function hexValue(c: i32): i32 {
+  if c >= 48 && c <= 57 { return c - 48 }
+  if c >= 97 && c <= 102 { return c - 87 }
+  if c >= 65 && c <= 70 { return c - 55 }
+  return -1
+}
+
+// `self` as lowercase hex, two digits per byte, first byte first: `[1, 171]` is `"01ab"`.
+// Total; `[]` encodes to `""`.
+export function encodeHex(self: u8[]): string {
+  const out: i32[] = []
+  let i = 0
+  while i < self.length {
+    const b = self[i]
+    out.push(hexDigit(b >> 4))
+    out.push(hexDigit(b & 15))
+    i = i + 1
+  }
+  return fromCodePoints(out)
+}
+
+// The bytes hex text names, either case, or why it is not: an odd length or a character
+// outside `0-9a-fA-F`, spaces and a `0x` prefix included. `""` decodes to an empty list.
+export function decodeHex(self: string): u8[] | HexError {
+  const out: u8[] = []
+  const n = self.length
+  let i = 0
+  while i + 1 < n {
+    const hi = hexValue(self[i])
+    if hi < 0 { return { at: i, kind: "character", msg: "not a hex digit" } }
+    const lo = hexValue(self[i + 1])
+    if lo < 0 {
+      return { at: i + 1, kind: "character", msg: "not a hex digit" }
+    }
+    out.push(hi * 16 + lo)
+    i = i + 2
+  }
+  if i < n {
+    if hexValue(self[i]) < 0 {
+      return { at: i, kind: "character", msg: "not a hex digit" }
+    }
+    return { at: n, kind: "length", msg: "an odd number of hex digits" }
+  }
+  return out
+}
+
+// The 64-bit pattern of `self` as 16 lowercase hex digits, most significant first, so -1 is
+// `"ffffffffffffffff"`: the usual spelling of a 64-bit hash or id. An i32 argument is
+// sign-extended first, so an i32 -1 is also sixteen `f`s; `encodeHexI32` writes its 8.
+export function encodeHexI64(self: i64): string {
+  const out: i32[] = []
+  let shift = 60
+  while shift >= 0 {
+    out.push(hexDigit(((self >>> (shift as i64)) & 15) as% i32))
+    shift = shift - 4
+  }
+  return fromCodePoints(out)
+}
+
+// The 32-bit pattern of `self` as 8 lowercase hex digits, most significant first, so -1 is
+// `"ffffffff"`. For fewer digits slice the tail: `b.encodeHexI32().slice(6, 8)` is a byte's two.
+export function encodeHexI32(self: i32): string {
+  const out: i32[] = []
+  let shift = 28
+  while shift >= 0 {
+    out.push(hexDigit((self >>> shift) & 15))
+    shift = shift - 4
+  }
+  return fromCodePoints(out)
 }

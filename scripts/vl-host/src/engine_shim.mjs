@@ -452,6 +452,8 @@ if (cfg.helper) {
 }
 const ext = {
   nowMillis: () => BigInt(Date.now()),
+  // `std:time`'s monotonic clock: nanoseconds from an arbitrary start, never going back.
+  monotonicNanos: () => BigInt(Math.round(performance.now() * 1e6)),
   // 64 bits from the platform's CSPRNG, for `std:random`.
   entropyU64: () => {
     const b = new BigUint64Array(1);

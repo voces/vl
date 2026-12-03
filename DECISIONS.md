@@ -6554,10 +6554,11 @@ resort, and the round-trip test runs in every gate rather than only in `ci-embed
 **Why a checked-in generated Rust source, not a build script.** `build.rs` reading `../../std`
 would be fresh by construction — and would make every std edit need a cargo rebuild before the
 gates could grade it, which is a toolchain tax on the people who edit std most. So
-`scripts/gen-std.ts` writes `scripts/vl-host/src/std_embedded.rs` in the same invocation, from
+`scripts/gen-std.vl` writes `scripts/vl-host/src/std_embedded.rs` in the same invocation, from
 the same walk, that writes the editor's `std/embedded.ts`: ONE generator, so the CLI and the
-editor cannot disagree about std, and `tests/std_embedded_test.ts` fails on either being stale
-with no binary and no seed in the loop. A development build reads the tree anyway, so a stale
+editor cannot disagree about std, and `tests/vl_std_embedded_test.ts` fails on either being stale.
+The generator was `scripts/gen-std.ts` under Deno until J3 ported it to VL (2026-12-03), so that
+test now runs the generator on the native `vl` and the seed. A development build reads the tree anyway, so a stale
 BINARY is harmless there; `ci-embed-seed` builds fresh and diffs `vl std --dump` against
 `std/`, which is where the end-to-end byte-identity is actually gated.
 
@@ -12015,6 +12016,11 @@ promise of no writes.
 would split (DECISIONS "Record covariance", B). A view rep (option B) is the later route for the
 refused shapes.
 
+**Declared instance headers (coordinator ruling, 2026-12-02).** A declared generic's instance is
+built from its template under the instance's bindings, so a record parameter its caller built or
+stored wider than the type parameter is read at that record: header parameter pins cover the
+parameter and its annotation node (D14760). No copy is made.
+
 **Option B's surface (owner rulings, 2026-11-12; open-rulings `width-view-*`).** A storage that
 receives two layouts becomes a view implicitly, with no spelling. `is` may narrow a view back to its
 concrete record. `==` on two views holds when the same concrete type is underneath and every field
@@ -14290,3 +14296,132 @@ measure: the compiler's whole self-compile output is byte-identical and the cold
 rather than 11 s. `build.rs` refuses an artifact whose recorded seed key is not the embedded seed's,
 so a binary cannot carry two compilers. Winch and a lower Cranelift tier were not taken; a JS-engine
 seed is a separate question.
+
+## A union first parameter's head is its members' classes (coordinator ruled, 2026-12-03) — D18336, #11559
+
+**A union first parameter, inline or declared without `new`, has its members' head classes.
+Two same-named functions overlap when their heads share a class.** So a local
+`toString(self: P)` coexists with std:fmt's `toString(self: i32 | i64 | boolean | f64)`, and
+`toString(self: string | i32)` beside it is still refused, because both have the number class.
+
+The owner's text is O1 option (a) (`builtin-methods-to-std.md` §6): *"Yes, when both are
+`self`-functions over disjoint `self` types."* The earlier clause in `receiver-overloading.md`,
+"a union … first parameter overlaps every class", was the committee's conservative
+over-approximation of that sentence, not the owner's wording. A union whose members share no
+class with the other candidate is disjoint, so the new rule implements (a) more exactly.
+
+Soundness: a method call still picks by the receiver's head class. A receiver of one class reaches
+only the candidates that cover it, and a union receiver across classes is refused or takes the one
+accepting candidate, as before. So no existing receiver sees a different callee; the only change is
+that declaration pairs once refused now coexist. `d(self: Circle | Sq)` beside `d(self: Circle)` is
+still refused, now because both cover `Circle`. A declared union was never its own class in the
+code (it read as open), so `receiver-overloading.md` no longer lists it beside records and
+newtypes.
+
+**Ruled by** the coordinator (2026-12-03), on SHOW-1's fix for D18336. The owner may overrule.
+
+## `==` and `!=` adapt a bare numeric literal as the ordering operators do (coordinator ruling, 2026-12-03) — D2980
+
+`==` and `!=` adapt a bare numeric literal to the other operand's numeric type by exactly the rule
+`<`, `<=`, `>` and `>=` use (`cmpF32LitAdopts`). Where `<` accepts the literal, `==` accepts it:
+`f32 == 3` is `f32 == 3.0`, and `f64 == 1099511627776` compares at `f64`. Where `<` refuses it,
+`==` refuses it with the same sentence: an integer literal no float holds exactly is "not exact at
+f32 — write it as a float literal to round it" (`intLitMisfitAtFloat`). Before this, `==` took the
+literal at its default type and asked for a lossless widening one way, which `i32` and `f32`, and
+`i64` and `f64`, do not have.
+
+Why: a literal has no type of its own until context gives it one. Treating the two operator
+families differently was an accident, not a contract, and `f32 == 3` meaning anything but
+`f32 == 3.0` would surprise everyone. Two values that are not literals keep the mutual-assignability
+rule.
+
+## A type parameter only a function-typed result names is bound by that result's uses (coordinator ruled, 2026-12-03) — D16564
+
+**The rule.** A call of a generic whose type parameter no parameter names and only its
+function-typed result names (`function mkId<A>(): (x: A) => A`), with no destination to bind it,
+holds that parameter open for the uses of its result, as `rtpHoldOpen` holds one open through a list
+element. Each call has its own `A`. The first use that fixes it binds it: a direct call
+(`mkId()(1.5)`), a call through a `const` or a once-bound `let`, or an escape into a typed
+destination (an argument, a `return`, a record field, an annotated `let`). The binding is written
+as the call's type arguments by the pin phase (`tyArgApply`, the "No default type" mechanism
+D16411 built), so the instance is keyed at the check. Nothing is added to the function-storage arms.
+
+**No use and conflict mirror `settleHeldPins`.**
+
+* **No use:** the parameter takes the default (`i32`) and the program runs, as an unpinned held
+  list row does. It is not refused.
+* **Conflict:** two uses that ask two types refuse the call, naming both uses and where each is.
+
+**Remainders, refused with a sentence that names the arm.**
+
+* A use at a generic body's own type parameter (`v(t)` in `h<T>`) binds nothing, because it asks a
+  different type per instance. Write `mkId<T>()`.
+* A result that leaves two such parameters open (`mk2<A, B>(): (a: A, b: B) => A`).
+* The method spelling (`n.mkF()`), which takes no type arguments. The direct call binds.
+
+The reassigned `let` needs no arm of its own. A second `mkId()` assigned into `v` takes `v`'s
+type as its destination, and a later use at another type is the conflict above.
+
+**Ruled by** the coordinator (2026-12-03), for the issues lane. The owner may overrule.
+
+## std time types follow Temporal's Instant/Plain* split (coordinator ruled, 2026-12-03; owner asked for the comparison) — #11548
+
+**`std:date`'s types are Temporal's, measured against Temporal, java.time, jiff/chrono and Go
+`time` in `docs/internals/std-date-design.md` (the evidence).** The four answers:
+
+1. **An instant is its own type**: `Instant = new i64`, nanoseconds since the epoch, beside
+   `Duration = new i64`. A brand is free, and it refuses mixing an instant with a duration.
+2. **Nanosecond precision**, as Temporal, java.time and jiff have. The i64 range, 1677 to
+   2262, is a machine timestamp's range (Go's `UnixNano`); a seconds-plus-nanos pair would be a
+   record that allocates. Wide-range dates are the civil types' job.
+3. **An exact `Duration`, and Temporal's names**: `PlainDate`, `PlainTime` and `PlainDateTime`
+   replace a `UtcDate`, and conversions carry a `Utc` suffix that stays true when zones arrive.
+   Calendar spans (`Period`, `Span`) wait for a consumer.
+4. **IANA zones come later, in a separate `std:tz` over an embedded tzdb**, as jiff, chrono-tz,
+   the JRE and Go ship one; an extern cannot carry a zone name. No name above changes.
+
+Locale formatting (Intl, CLDR) is out of scope for std. `std:time` gains an additive
+`now(): Instant`; `nowMillis` and `monotonicNanos` are unchanged.
+
+**Ruled by** the coordinator (2026-12-03), after the owner asked for the comparison. The owner
+may overrule.
+
+## The compiler generates a module's TypeScript host declaration from its manifest; no hand-written `.d.ts` (coordinator ruled, 2026-12-03; owner may overrule) — DTS-1
+
+**`vl build <in> -o <out.wasm> --dts <out.d.ts>` writes `VlImports` and `VlExports` for the module
+it built, and that file is the only declaration of a VL module's host boundary.** The generator
+is VL (`compiler/emit_dts.vl`, read through the `dtsBuild`/`dtsAt`/`dtsLen` exports); the Rust
+host stages the flag and writes the bytes, with no type logic of its own. It reads the tables the
+import and export sections are written from in the same compile: the extern manifest (`ast.vl`
+`externAdd`, which now keeps each parameter's name), the print and fs floor flags, the export
+alias rows and `emitOneFuncType`'s result kind (`fnOwnResultKind`). So the declaration cannot
+name an import the binary lacks or miss one it has; `tests/vl_dts_test.ts` compares its members
+with `WebAssembly.Module.imports`/`exports` of the built module, on top of the golden.
+
+`VlImports` has one member per import-section module: `imports` (std's floor: the print family
+and any used `std:fs` intrinsic), `extern` (every `extern function` and `extern let`/`extern
+const` under its link name, a shared link name typed and named by its first declarer), and `env`
+under `--import-memory`. `VlExports` has the exported functions, exported scalar globals and
+`memory`.
+
+The mapping is the JS↔wasm default, because that is what a host receives with no glue:
+
+| VL | TS | note |
+| --- | --- | --- |
+| `i32`, `f32`, `f64` | `number` | |
+| `i64` | `bigint` | in both directions |
+| `boolean` | `number` | the raw ABI passes 0 or 1; the member's doc comment says so, since generated glue may convert it later |
+| `void` (result) | `void` | |
+| an extern or exported global | `WebAssembly.Global` | its doc comment names the type and mutability |
+| any WasmGC value (a `string`, `u8[]`, record) | `unknown` | a JS host can hold it but neither build nor read it |
+
+**No typed `instantiate`.** A `.d.ts` can only declare a function someone else implements, so it
+would be a second thing to keep in step with no generated body behind it. A loader writes
+`WebAssembly.instantiate(bytes, { ...imports })` and casts `instance.exports` to `VlExports`
+(the shape the test's host stub uses). **No `extern … from "module"`**: that clause is deferred
+(§"Globals cross the wasm boundary"), so today's import modules are `imports`, `extern` and
+`env`. Strings and `Buf` views across externs, with generated JS glue
+(`compiler-review-2026-11-29.md` item 19), are the next step, and they extend this generator
+rather than adding another one.
+
+**Ruled by** the coordinator (2026-12-03). The owner may overrule.

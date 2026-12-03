@@ -251,7 +251,7 @@ Each now says so, in the shape the `concat`-vs-`+` bullet uses.
   `std:array`'s `sort` has the same shape for the same reason.
 - **`store8` must stay one instruction.** A read-modify-write over the containing word is
   unobservable from VL (no threads, no shared memory) but not from the host, and
-  `tests/vl_exported_memory_test.ts` reads the untouched neighbours through the exported
+  `tests/node/exported_memory.ts` reads the untouched neighbours through the exported
   memory. `store16` was two byte-wide read-modify-writes because a halfword at an address
   congruent to 3 mod 4 straddles two words; the instruction has no such difficulty.
 - **The views are `new` because VL is STRUCTURALLY typed** (`newtype-design.md`): spelled
@@ -717,6 +717,25 @@ Each now says so, in the shape the `concat`-vs-`+` bullet uses.
 - **The core's `indexOf` takes no start offset** (checked: `typecheck.vl` types it at exactly
   one argument), which is why `findFrom` exists.
 
+
+### Search offsets, whitespace and ASCII classes (2026-12-03)
+
+* **Admitted by tree consumers** (coordinator ruling): `scripts/gen-std.vl`, ported from TS,
+  re-implemented them. `findFrom` is also copied in `scripts/lib/common.vl`; `isDigit`,
+  `isAlpha` and `isHex` are hand-written across several scripts and privately in `std:fmt` and
+  `std:json`. Some `isSpace` copies match `isAsciiSpace`; `render-parse-census.vl` (space, tab,
+  CR) and `census-read.vl` (Python's set) deliberately do not, so the follow-up checks each set.
+* **`indexOfFrom`, not a second `indexOf`**: the core's `indexOf` takes one argument, and a
+  std export of the same name would collide with it ("importing a second copy ... would not
+  compile").
+* **No `isIdentStart`**: identifier rules belong to a lexer, not to ASCII; `c.isAsciiAlpha() ||
+  c == '_'` spells one.
+* **No `splitSpace` or `collapseSpace`** (drafted, then dropped): the coordinator conditioned
+  them on two consumers. `splitSpace` had none; `collapseSpace` had one (`gen-std.vl`), because
+  `census-read.vl`'s `collapseWs` trims and follows Python's whitespace set, and the compiler's
+  trims too. Every collapse in the tree trims; a `normalizeSpace` would be the shared meaning.
+* **JSON quoting is `toJson(s)`**; Rust-literal quoting stays private to `gen-std.vl`.
+
 ## `std:test`
 
 - **The D941 family is why the receipt is EAGER.** Every `T`-dependent fact is computed once
@@ -979,6 +998,20 @@ Each now says so, in the shape the `concat`-vs-`+` bullet uses.
   `std-api-review.md` §2 is critical of. Zero only, no fill byte: no consumer asked for one,
   and a fill byte would be an `i32` the store truncates silently. A non-zero fill is
   `zeroBytes` plus a loop until a consumer needs more.
+
+
+### Hex (2026-12-03)
+
+* **Admitted by tree consumers** (coordinator ruling): `hex64` is hand-written in three scripts,
+  and `std:hash` digests are printed as hex everywhere. The follow-up switches them over.
+* **`encodeHex`/`decodeHex` mirror `std:base64`'s pair** in verb, receiver and error shape
+  (`HexError { at, kind, msg }`, `Base64Error`'s fields), at the coordinator's direction.
+* **`encodeHexI64` is its own name, not an `encodeHex(self: i64)` overload**: with both in
+  scope a plain call `encodeHex(b)` is refused ("a plain call does not choose between them —
+  call it as a method"), so the overload would break every non-method caller. A bit pattern
+  and a byte list are also different questions.
+* **Lowercase out, either case in**: the spelling `sha256sum` and every digest tool writes,
+  and the one a caller pasting upper-case text expects to be read.
 
 ## `std:seed`
 
@@ -1360,3 +1393,62 @@ Slice S3 of `docs/internals/simd-design.md` — the `F32x4` surface over the `__
   provide it in one line.
 * **`nextBelow` is unsuffixed** among `nextI64`/`nextF64` because its i32 is the index width;
   an i64 bound would be `nextBelowI64`, never a second bare name.
+
+## `std:time` (2026-12-03, #11298)
+
+* **The clocks are `export extern`s in the registry, not floor slots** (coordinator ruling (A)):
+  a scalar crosses every host, the playground included, with no compiler change.
+  `nowMillis` keeps the registry's own name, which reconciles it with `docs/guide/extern.md`:
+  `import { nowMillis } from "std:time"` and a hand-written `extern function nowMillis(): i64`
+  are one import (`tests/vl_std_time_test.ts` pins it).
+* **The calendar is a separate, pure `std:date`** (coordinator ruling): importing it needs no
+  host clock, so a custom embedder doing date arithmetic supplies nothing.
+* **`monotonicNanos`'s start** is the host's: the first call in the native host (`OnceLock`
+  `Instant`), the time origin of `performance.now()` in the JS hosts. Only differences are
+  specified, so the two need not agree.
+* **Before 1970** the native host clamps `nowMillis` to 0 while the JS hosts' `Date.now()`
+  answers a negative number; reachable only by setting the system clock back, so the API text
+  does not mention it.
+* `scripts/gen-std.vl` now collects `export extern function` too, so a missing `nowMillis`
+  import gets the same "exported by `std:time`" hint as every other std value.
+
+## `std:date` (2026-12-03, #11298)
+
+* **Its shape follows Temporal** (coordinator ruled, 2026-12-03, on the comparison in
+  `docs/internals/std-date-design.md`): `Instant` and `Duration` are i64-nanosecond brands,
+  and `PlainDate`/`PlainTime`/`PlainDateTime` are civil records. The `Utc`-suffixed
+  conversions keep their meaning when time zones arrive, in a separate `std:tz`.
+* **Its own module, with no host import** (coordinator ruling): an embedder doing date
+  arithmetic supplies no clock. `std:time` imports it for `now`, not the other way round.
+* **An `Instant` covers 1677 to 2262**, which is i64 nanoseconds: wide enough for any clock
+  reading. A conversion outside it is a `"range"` `DateError` and arithmetic past it traps,
+  never wraps. A `PlainDate` keeps the wide range (nine-digit years) because it is not an instant.
+* **`plus`/`minus`/`since`, not operators**: a brand refuses `Instant + Duration` ("operator
+  '+' mixes Instant and Duration") but accepts `Instant + Instant`, which means nothing, so
+  the header points at the functions. `as` mints a brand from any module, so a caller holding
+  nanoseconds writes `n as Instant`; only the millisecond conversions are exported.
+* **Strict construction** (coordinator ruling): a field out of range is a `"range"` error,
+  never a rollover. `toIso` writes a `PlainDate`'s fields as given and does not check them.
+* **`DateError` follows `JsonError`/`Base64Error`**: `at` first, a literal-union `kind`, prose
+  `msg`; `at` is 0 when no text was read, as `JsonError`'s is on render.
+* **`toIsoUtc` writes three, six or nine fraction digits** (java.time's `Instant.toString`
+  groups): milliseconds always, more only when present, and `parseInstant` reads every result
+  back. Digits past nanoseconds are truncated, as `Date.parse` truncates past milliseconds.
+* **`Iso` means the RFC 3339 profile plus expanded years**: the name people search for
+  (JavaScript's `toISOString`); `-000000` is refused, as RFC 3339 and `Date.parse` refuse it.
+* **The arithmetic is Hinnant's `days_from_civil`/`civil_from_days`** over floor division. The
+  test's oracle is JavaScript's `Date` for the calendar and BigInt for the nanoseconds.
+* **Admission**: D2's language-story clause, as the calendar half of #11298.
+* **Three overflow behaviours, by where the value came from** (review): outside data (text,
+  fields, epoch milliseconds) is a `"range"` `DateError`; arithmetic on in-range values
+  (`plus`, `minus`, `since`, `durationFromMillis`) traps, since a union would force a match on
+  `durationFromMillis(5000)`; `+` between two `Duration`s is the brand's own i64 add and wraps.
+  The header names all three.
+* **`toIso` traps on an invalid `PlainDate`**: every date std produces is valid, so an invalid
+  one is a hand-built record, a bug; writing it would emit non-digits for a negative field.
+* **`now` is the one name that can collide**: receiver overloading separates the self-first
+  generic names (`plus`, `since`, `toIso`) from a caller's own, but a zero-argument `now` beside
+  another `now` is a duplicate binding; the caller renames the import.
+* **Importing `std:time` now carries `std:date`'s message strings**: unused functions are
+  dropped but the data segment is not, so `import { nowMillis } from "std:time"` builds to
+  about 4.3 KB against 2.2 KB for a hand-declared extern.

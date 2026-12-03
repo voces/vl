@@ -36,7 +36,7 @@
 //
 // WHAT GRADES THE MODULES, stated because the reasoning is load-bearing. D986 was V8-only,
 // so `vl run` green was half-evidence. Two rungs:
-//   1. Every ORACLE module is instantiated AND RUN under `runWasm` (a real
+//   1. Every ORACLE module is instantiated AND RUN on V8, `vl run --engine=node` (a real
 //      `WebAssembly.instantiate`, the VL host-import ABI, start function executed). That
 //      proves the oracle is a module V8 accepts, not merely bytes.
 //   2. Every SHARED-instance emission is compared BYTE-FOR-BYTE against its oracle. Given
@@ -56,7 +56,7 @@
 
 import { holdoutTest } from "./support/holdouts.ts";
 import { filePath } from "./support/filePath.ts";
-import { runWasm } from "./support/runWasm.ts";
+import { nativeRun } from "./support/nativeRun.ts";
 import { loadWasmChecker } from "../lsp/src/wasmCheckerNode.ts";
 
 const SEED = filePath(new URL("../build/vl-compiler.wasm", import.meta.url));
@@ -591,11 +591,10 @@ Deno.test({
       }
       // Rung 1 of the module grading (see the header): a REAL instantiate, with the start
       // function run. Byte-identity against this is what licenses skipping it per sequence.
-      try {
-        await runWasm(r.bytes!);
-      } catch (e) {
+      const ran = await nativeRun(r.bytes!, "node");
+      if (ran.kind !== "ran") {
         bad.push(
-          `${p.id}: the fresh-instance module did not instantiate/run — ${e}`,
+          `${p.id}: the fresh-instance module did not instantiate/run — ${ran.message}`,
         );
       }
     }

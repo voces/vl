@@ -876,7 +876,7 @@ callee-position skip) still needs no such pairing.
 - **A CI-coverage guard refuted the new test's placement.** `tests/ci_seed_coverage_test.ts` failed
   because a seed-backed test named `exported_memory_test.ts` matches neither `ci-native` glob and so
   would have run NOWHERE in CI while passing locally by self-ignoring. Renamed to
-  `vl_exported_memory_test.ts`.
+  `tests/node/exported_memory.ts`.
 - **THE LOCAL GATE RUNS A DIFFERENT COMMAND THAN CI, and that gap cost a round-trip.**
   `deno task test` is `deno test -A --no-check --parallel tests/`. `ci-native` additionally runs
   **`deno test -A tests/cases_wasm_*_test.ts` without `--no-check`** (the four shards `cases_wasm_test.ts`
@@ -910,7 +910,7 @@ than throwing**. What the hosts do about it:
 
 - **`tests/support/runWasm.ts`** now returns the instance's `exports`, and its doc comment states the
   contract: re-read `.buffer` after any guest call that can grow; never cache a view across one.
-- **The behaviour is asserted by test, not described.** `tests/vl_exported_memory_test.ts` takes a
+- **The behaviour is asserted by test, not described.** `tests/node/exported_memory.ts` takes a
   view, grows from the guest, and pins `byteLength === 0` and `view[0] === undefined`, then pins that
   a re-derived view sees the surviving data. A failed grow is pinned NOT to detach.
 - **`imports.memory` is gone** from the JS host, so there is no longer a second memory to read by
@@ -1381,7 +1381,7 @@ framing would have missed:
 1. **The access WIDTH is now the instruction's.** The `store8` emulation touched 4 bytes where the
    instruction touches 1. §J5 argued that was unobservable from VL (no threads, no shared memory)
    and it was right — but it is observable from the HOST, through the exported memory. That
-   assertion now exists (`tests/vl_exported_memory_test.ts`): the host pre-paints sixteen bytes,
+   assertion now exists (`tests/node/exported_memory.ts`): the host pre-paints sixteen bytes,
    calls a guest function that does three narrow stores, and reads back exactly 1 and 2 changed
    bytes with the neighbours intact. It is the one assertion the emulation would have failed.
 2. **`len` is UNSIGNED in both bulk instructions, and the loops it replaced were signed.** A VL
@@ -1828,7 +1828,7 @@ Ten fixtures, all under `tests/cases/std/`:
 
 Not pinned, and out of this change's file partition: **host visibility through the exported memory**.
 A view writes with the same `f32.store` into the same exported memory as every other accessor, and
-`byteAddrF32` hands a host the exact byte address, so `tests/vl_exported_memory_test.ts` needs
+`byteAddrF32` hands a host the exact byte address, so `tests/node/exported_memory.ts` needs
 nothing new to stay true — but that file was not touched and the claim is by construction rather
 than by assertion.
 
