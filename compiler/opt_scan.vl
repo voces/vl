@@ -21,6 +21,7 @@ import {
   wcValType,
 } from "./wasm_read"
 import { wmRead, wmWrite } from "./wasm_write"
+import { u8ListLoadStaged, u8ListStoreStaged } from "./listutil"
 
 // A callee at most this many body bytes, loop-free and calling no defined function, is
 // left inlinable into run-once code.
@@ -49,6 +50,7 @@ const RELEASE_PASSES = ["--closed-world", "-O3", "--gufa", "-O3"]
 
 let optIn: u8[] = []
 let optOut: u8[] = []
+let optArg: u8[] = []
 
 // What one decode of the module found. Bodies are in code-section order; call sites are
 // flattened, one row per direct call of a defined function, a body's rows from its
@@ -89,19 +91,19 @@ export function optInReset(): i32 {
 
 // Appends the `count` bytes the host staged at linear memory 0.
 export function optInLoad(count: i32): i32 {
-  let i = 0
-  while i + 4 <= count {
-    const w = __load_i32__(i)
-    optIn.push(w & 0xff)
-    optIn.push((w >> 8) & 0xff)
-    optIn.push((w >> 16) & 0xff)
-    optIn.push((w >> 24) & 0xff)
-    i = i + 4
-  }
-  while i < count {
-    optIn.push(__load_u8__(i))
-    i = i + 1
-  }
+  u8ListLoadStaged(optIn, count)
+  return 0
+}
+
+// Empties the staged argument of `optStripCustom` and `optSetMapUrl`.
+export function optArgReset(): i32 {
+  optArg = []
+  return 0
+}
+
+// Appends the `count` argument bytes the host staged at linear memory 0.
+export function optArgLoad(count: i32): i32 {
+  u8ListLoadStaged(optArg, count)
   return 0
 }
 
@@ -115,22 +117,7 @@ export function optOutAt(i: i32): i32 {
 // Writes `min(count, optOutLen() - off)` answer bytes, four per i32 word little-endian, at
 // linear memory 0 and returns how many; the host's bulk read-back.
 export function optOutStore(off: i32, count: i32): i32 {
-  let n = count
-  if n > optOut.length - off { n = optOut.length - off }
-  if n <= 0 || off < 0 { return 0 }
-  let w = 0
-  let i = 0
-  while i < n {
-    const v = optOut[off + i]
-    w = w | (v << ((i & 3) * 8))
-    i = i + 1
-    if (i & 3) == 0 {
-      __store_i32__(i - 4, w)
-      w = 0
-    }
-  }
-  if (i & 3) != 0 { __store_i32__(i - (i & 3), w) }
-  return n
+  return u8ListStoreStaged(optOut, off, count)
 }
 
 // The rung's `wasm-opt` passes over the staged module, one `\n`-terminated argument each: a
@@ -169,17 +156,35 @@ export function optRungArgv(rung: i32, names: i32, lowMemory: i32): i32 {
 // Writes the staged module without its `vl-src` custom section, whose rows describe the
 // emitter's bytes, which `-O` rewrites. Returns 1, or 0 with an empty answer when the module
 // has no such section or its section framing does not parse.
-export function optStripSrc(): i32 {
+export function optStripSrc(): i32 { return stripCustom("vl-src") }
+
+// `optStripSrc` for the custom section named by the staged argument.
+export function optStripCustom(): i32 { return stripCustom(argStr()) }
+
+// Writes the staged module without any `sourceMappingURL` section, then one naming the
+// staged argument appended last, so no other byte moves. A module whose framing does not
+// parse gets the section appended unchanged. Returns 1.
+export function optSetMapUrl(): i32 {
+  if stripCustom(MAP_URL_SECTION) == 0 { outBytes(0, optIn.length) }
+  const url = argStr()
+  const sec: u8[] = []
+  putName(sec, MAP_URL_SECTION)
+  putName(sec, url)
+  optOut.push(0)
+  putLeb(optOut, sec.length)
+  for b in sec { optOut.push(b) }
+  return 1
+}
+
+const MAP_URL_SECTION = "sourceMappingURL"
+
+function argStr(): string {
+  return __str_from_bytes__(optArg, 0, optArg.length)
+}
+
+function stripCustom(name: string): i32 {
   optOut = []
-  if (
-    optIn.length < 8
-    || optIn[0] != 0
-    || optIn[1] != 0x61
-    || optIn[2] != 0x73
-    || optIn[3] != 0x6d
-  ) {
-    return 0
-  }
+  if !sectionsParse() { return 0 }
   outBytes(0, 8)
   let removed = false
   const c = wcNew(optIn, 8, optIn.length)
@@ -187,12 +192,8 @@ export function optStripSrc(): i32 {
     const start = c.pos
     const id = wcByte(c)
     const size = wcU32(c)
-    if c.failed || size < 0 || size > c.end - c.pos {
-      optOut = []
-      return 0
-    }
     const end = c.pos + size
-    if id == 0 && isSrcName(c) {
+    if id == 0 && customNameIs(c, name) {
       removed = true
     } else {
       outBytes(start, end - start)
@@ -206,6 +207,58 @@ export function optStripSrc(): i32 {
   return 1
 }
 
+// Whether the staged module has the wasm magic and every section's framing fits the module.
+function sectionsParse(): boolean {
+  if (
+    optIn.length < 8
+    || optIn[0] != 0
+    || optIn[1] != 0x61
+    || optIn[2] != 0x73
+    || optIn[3] != 0x6d
+  ) {
+    return false
+  }
+  const c = wcNew(optIn, 8, optIn.length)
+  while c.pos < c.end {
+    wcByte(c)
+    const size = wcU32(c)
+    if c.failed || size < 0 || size > c.end - c.pos { return false }
+    c.pos = c.pos + size
+  }
+  return true
+}
+
+// Whether the custom section at the cursor is named `name`; the cursor does not move.
+function customNameIs(c: WasmCursor, name: string): boolean {
+  const n = wcNew(c.b, c.pos, c.end)
+  const len = wcU32(n)
+  if n.failed || len != name.length || len > n.end - n.pos { return false }
+  let k = 0
+  while k < len {
+    if c.b[n.pos + k] != name.charCodeAt(k) { return false }
+    k = k + 1
+  }
+  return true
+}
+
+function putLeb(out: u8[], v: i32) {
+  let x = v
+  while x >= 0x80 || x < 0 {
+    out.push((x & 0x7f) | 0x80)
+    x = x >>> 7
+  }
+  out.push(x)
+}
+
+function putName(out: u8[], s: string) {
+  putLeb(out, s.length)
+  let k = 0
+  while k < s.length {
+    out.push(s.charCodeAt(k))
+    k = k + 1
+  }
+}
+
 // Decodes the staged module with `wmRead` and writes it again with `wmWrite`, rung R4's
 // oracle. Returns 1 with `optOut` holding the written module, 0 with an empty answer when the
 // module does not decode.
@@ -215,20 +268,6 @@ export function optRoundTrip(): i32 {
   if !m.ok { return 0 }
   optOut = wmWrite(m).bytes
   return 1
-}
-
-// Whether the custom section at the cursor is named `vl-src`; the cursor does not move.
-function isSrcName(c: WasmCursor): boolean {
-  const n = wcNew(c.b, c.pos, c.end)
-  const len = wcU32(n)
-  if n.failed || len != 6 || len > n.end - n.pos { return false }
-  const at = n.pos
-  return c.b[at] == 0x76
-    && c.b[at + 1] == 0x6c
-    && c.b[at + 2] == 0x2d
-    && c.b[at + 3] == 0x73
-    && c.b[at + 4] == 0x72
-    && c.b[at + 5] == 0x63
 }
 
 // The staged module, for a pass that reads it beside this file's.

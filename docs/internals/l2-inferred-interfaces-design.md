@@ -409,7 +409,7 @@ provenance matches `compiler/*.vl`.
 | S3.6 | landed: 3.6a (two walks), 3.6b (scoped substitution context), the argument rule (#10938, the S3.4d judge) and 3.6c (one walk at the call, `ifaceSolveAt(at, SS_BIN, SS_UFCS)`). The `SS_ARG` barrier went with `validateArgCstrs`. `callFtyPinCstrs` keeps its fixed pin steps around the walk; they go with the `hole*` producers in S5 |
 | S4 | landed for its acceptance rows: S4-1 (#11099, D16272), S4-2 (#11114, #11121, D16423), return-only type parameters (#11308); D3286 and D4719 closed through COV-CALL/INST. D18098 and D18070 are refused at check until INST I2/I3 |
 | S5 | started 2026-12-02: 326 `hole*` functions (the `hole-fns` ratchet), 168 in `check_relate_core.vl`. A screen stubbing each family's refusal entries (below) found the slot-write, slot, set and cast families owning contracts the walk does not yet hold; Arg's refusals are redundant at the outcome but lose the call-site location |
-| S6, S7 | not started; `paramSolveProbe`, `cstrProbe`, `RB_SOLVE` and `RB_CSTR_PROBE` are live, and `inferQuiet` has 271 references (214 at design). Lane 3 closes it after S5 and S7 by `inferQuiet` becoming `quietDepth > 0` (coordinator ruling, 2026-12-02) |
+| S6, S7 | S6 not started. S7: `cstrProbe`, `cstrProbeBefore` and `RB_CSTR_PROBE` retired 2026-12-03 (a later declaration that owns constraints is checked ahead of its caller, `cstrCalleeFirst`); `paramSolveProbe` and `RB_SOLVE` are live (stubbed, 27 of 10,490 cases move), and `inferQuiet` has 271 references (214 at design). Lane 3 closes it after S5 and S7 by `inferQuiet` becoming `quietDepth > 0` (coordinator ruling, 2026-12-02) |
 
 **§6.1's acceptance set.** As of 2026-12-02, 34 of the 35 rows are closed; the 13 open on 2026-11-30
 closed between #11086 and #11335 except D16336, which is FNREP's (its row's re-scope).
@@ -432,7 +432,7 @@ and the distilled corpus against master's fixpoint:
 |---|---|---|---|---|---|
 | slot-write (`holeLetWritesDisagreeAt`) | 38 / 4 | 0 | 2 | 1 | one signature per written place; an argument through a slot fits what is written there (D18284) |
 | slot (`holeSlotJudge`, `holeSlotDeliveryJudge`) | 27 / 12 | 0 | 10 | 1 | the same, at deliveries |
-| set (`holeSetEarlyCallsJudge`, `holeSetJudge`, `holeSetRetDiffersAt`) | 1 / 0 | 0 | 0 | 0 | a call typed before a later, wider lambda of its set |
+| set (`holeSetEarlyCallsJudge`, `holeSetJudge`, `holeSetRetDiffersAt`) | 1 / 0 | 0 | 0 | 0 | a call typed before a later, wider lambda of its set. `holeSetJudge` stays: its refusal branch is reached by none of 10,490 cases and 5,787 filed witnesses, but the refusal it records for `fnTagDecide` is the check-time refusal of D17012 and D17888, which become emit rejects without it (re-screened 2026-12-03); the early-call refusal is open-rulings.md `set-call-before-later-lambda`; `holeSetRetDiffersAt` is read only by frozen check_fn_tag.vl |
 | cast (`holeCastPinCheck`) | 10 / 0 | 3 | 0 | 0 | not a judge: it mints the `as` miss `null` emit needs |
 | arg (`holeArg*Err`, `holeArgScalarRefused`) | 6 / 0 | 0 | 0 | 0 | nothing; the body's own check refuses, without the call site |
 

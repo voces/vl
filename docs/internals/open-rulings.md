@@ -448,6 +448,9 @@ Explicitly left open by the owner pass and unimplemented. docs/error-handling-de
 **Do the load-bearing build scripts port to `.vl` (dogfood) or to Node (faster)**  
 `/workspace/ROADMAP.md:1473`
 
+**Ruled (coordinator, 2026-12-03): `.vl`, since `std:fs` exists.** `gen-std` is ported:
+`scripts/gen-std.vl` (deno-deprecation.md J3). The entry below is kept as it was filed.
+
 **The question.** Two premises need correcting. (1) It is not on the `vl` build path: `std/embedded.ts`'s own generated header says who consumes it — 'the LSP checkers via `withStd`, the playground — and who does NOT (the CLI and the Rust host read the `std/` dir directly)', which I confirmed at `main.rs`'s `std_dir()`. So 'removes the last JS from the build path' overstates it; its consumers are exactly the JS tooling Track J keeps on Node. A `.vl` port would also have to EMIT TypeScript source for those consumers. (2) The stated gate is weaker than filed: the error-handling review `std:fs` hung on was RULED 2026-07-26 (O1/O5, and O7 explicitly re-scoped `std:fs` to proceed on the measured-working shapes). What blocks (a) today is simply that `std:fs` has not been written — `ls std/` has no `fs.vl`.
 
 **Options.** (a) Port to `.vl` — dogfoods the language on a real non-compiler program and removes the last JS from the build path, but is gated on VL having the file I/O it needs (which is itself gated on the `std:fs` / error-handling chain) and is slower to get done. (b) Move to Node — faster and unblocked today, but keeps a JS toolchain dependency in the build path that Track J otherwise exists to remove. This is a priority/values call (dogfooding vs speed), not a measurable one.
@@ -462,7 +465,7 @@ Explicitly left open by the owner pass and unimplemented. docs/error-handling-de
 
 <details><summary>verification</summary>
 
-`ls scripts/*.ts` → `scripts/gen-std.ts` only, 60 lines; `deno.json` task `"gen-std": "deno run -A scripts/gen-std.ts"`. Still load-bearing: `std/embedded.ts` is imported by `lsp/src/moduleGraph.ts:34` (`import { STD_SOURCES } from "../../std/embedded.ts"`) and its freshness is gated by `tests/std_embedded_test.ts` ('std/embedded.ts is stale — `std/*.vl` changed without regenerating'). No later ruling: `grep -n -i 'gen-std' ROADMAP.md docs/internals/deno-deprecation.md` shows the same two open framings and nothing that closes them.
+`ls scripts/*.ts` → `scripts/gen-std.ts` only, 60 lines; `deno.json` task `"gen-std": "deno run -A scripts/gen-std.ts"`. Still load-bearing: `std/embedded.ts` is imported by `lsp/src/moduleGraph.ts:34` (`import { STD_SOURCES } from "../../std/embedded.ts"`) and its freshness is gated by `tests/std_embedded_test.ts` ('std/embedded.ts is stale — `std/*.vl` changed without regenerating'). No later ruling: `grep -n -i 'gen-std' ROADMAP.md docs/internals/deno-deprecation.md` shows the same two open framings and nothing that closes them. (Since ported to `scripts/gen-std.vl`, 2026-12-03.)
 
 </details>
 
@@ -1611,6 +1614,80 @@ where it happens.
 is the confusion a type exists to catch, and nothing outside A7's own grids and fixtures uses
 it. (b) without (c) leaves no short explicit spelling.
 
+### set-call-before-later-lambda — is a call through a function set typed by members written after it? — raised 2026-12-03
+
+**Filed by the coordinator's ruling (2026-12-03) on lane L2-S5b's screen; not acted on.** A call
+through a list or binding of un-annotated functions is typed by the members the check has reached.
+A lambda written into the set after the call joins its dispatch only if its result fits that type
+(D17000). Otherwise the check refuses at the call: "this call is typed `i32` by the functions it
+may run that come before it, and a lambda written into its set later returns `f64` …; write the
+lambda before this call" (`holeSetEarlyCallsJudge`, check_relate_core.vl).
+
+**Witness** (`tests/cases/closures/error-set-call-before-later-lambda-of-wider-result.vl`):
+
+```vl
+function inc0(a) { return a + 1 }
+function dbl(a) { return a * 2 }
+const xs = [inc0, dbl]
+print(xs[1](3))
+xs.push((x) => x / 2.0)
+```
+
+D17000's own repro (`[inc0, half]`, where the earlier members already give `f64`) runs and prints
+`1.5`. The witness above is refused because its later lambda is wider than the call's type. With the
+refusal stubbed, the program passes `vl check` and then fails at emit (`convert f64 -> i32`).
+So the refusal holds a contract, and deleting it needs a language choice.
+
+**Options.**
+(a) **Order-dependent typing, as today.** The call is typed by the members before it. A wider
+later lambda is refused, and the message tells the user to move it.
+(b) **Order-independent typing.** The call is typed by the join over every member the set ever
+holds, including later lambdas, so the witness's call is `f64` and prints `6`. The check has to
+type the call after the whole program's writes into the set are known, so the solve walk needs
+the set's members before the call is typed.
+
+**Recommendation: (b), once FNREP R3 owns set membership.** It is the only option under which
+the source order of a program the design permits does not decide whether it compiles. (a) is a
+capability refusal by CLAUDE.md's standing bar.
+
+### newtype-operators — a newtype cannot restrict or redirect its base type's operators — raised 2026-12-03
+
+**A design question, filed by the coordinator** while ruling on `std:date` (#11548). A brand
+`type T = new i64` inherits every arithmetic operator of its base, only within the same brand.
+A newtype whose base operators are wrong for it cannot say so, and cannot say what `+` should mean
+across two brands. `std:date` pays for it in its header: "The brand refuses `Instant + Duration`
+but not `Instant + Instant`, so step with `plus`/`minus` and measure with `since`".
+
+**Witness** (`vl run`, seed at `origin/master` 2026-12-03):
+
+```vl
+type Instant = new i64
+type Duration = new i64
+const a = 1000 as Instant
+const b = 2000 as Instant
+print(((a + b) as i64))   // 3000: two instants add, which means nothing
+print(((a * b) as i64))   // 2000000: so do they multiply
+const e = 9223372036854775807 as Duration
+print(((e + (5 as Duration)) as i64))   // -9223372036854775804: a brand's + wraps like i64's
+// while `(1000 as Instant) + (5 as Duration)` is refused: "operator '+' mixes Instant and Duration"
+```
+
+**Options.**
+(a) **A brand inherits no operators.** Every arithmetic use goes through a function or an
+explicit `as` to the base. This is the safest choice, but it breaks every existing brand that
+adds (index and handle brands).
+(b) **Opt-in operator declarations on a brand**, as `export function "[]"` already dispatches
+indexing: `function "+"(self: Instant, d: Duration): Instant`. A declared operator replaces the
+inherited one for that pair, and an `Instant + Instant` with no declaration is refused once the
+brand declares any `"+"`.
+(c) **Status quo**, with the gap documented per module (today's `std:date` header).
+
+**Recommendation: (b).** It reuses the `"[]"` dispatch, so no new syntax is needed. It is
+additive, because a brand that declares nothing keeps today's behaviour. It lets `std:date`
+spell `t + d` and `b - a` and refuse `a + b`. A design doc owes the interaction with compound
+assignment (`+=`), with the generic numeric intrinsics (`abs`, `min`, `max`), and with how a
+cross-brand operator is found when neither operand's module is imported.
+
 ## E. Pending asks with no section above — one line each
 
 These were listed in `ROADMAP.md` with no section here. Each line states the question it owes and
@@ -1704,7 +1781,7 @@ Kept so the same 22 are not re-swept. `ALREADY-RULED` = the answer exists elsewh
 | `param-skip-syntax` | **STALE-PREMISE** | Two load-bearing premises of the doc are measurably false at b232a357. (1) `docs/guide/lambda-param-skip-design.md:8` — "Status: **design only, not yet buildable**" — and :20-22 "Self-host lambdas / closures + HOFs don't exist yet |
 | `collections-map-filter-return-type` | **STALE-PREMISE** | The surface answer already ships. Verified at b232a357: `const ys = xs.map((x: i32) => x * 2); ys.push(99); print(ys.length); print(ys[3])` → `4` then `99`, rc 0; and `const ys = xs.filter((x: i32) => x > 2); ys.push(99); print(ys |
 | `J2-js-side-test-runner` | **NOT-AN-OWNER-CALL** | The doc self-gates on a precondition that is measurably unmet, so nothing is decidable today either way: `docs/internals/deno-deprecation.md:79` — "Pick once `vl test` has absorbed the behavioral corpus and the residual TS test co |
-| `J3-scripts-vl-vs-node` | **NOT-AN-OWNER-CALL** | Population verified: `ls scripts/*.ts` → exactly one file, `scripts/gen-std.ts` — the doc's "down to ONE file" is accurate. Option (a)'s blocker is real and verified: VL has no file I/O or host ABI for scripts — `grep -rn "readFil |
+| `J3-scripts-vl-vs-node` | **NOT-AN-OWNER-CALL** | (Since ported to `scripts/gen-std.vl`, 2026-12-03.) Population verified: `ls scripts/*.ts` → exactly one file, `scripts/gen-std.ts` — the doc's "down to ONE file" is accurate. Option (a)'s blocker is real and verified: VL has no file I/O or host ABI for scripts — `grep -rn "readFil |
 | `modules-cross-module-init-order` | **STALE-PREMISE** | The cycle half of the question cannot arise, and the doc's own supporting claim is refuted. Import cycles are a HARD PARSE ERROR, unconditionally: two modules each importing a top-level `let` from the other → `vl run` rc 1, `parse |
 | `N31-formatter-wrap-architecture` | **STALE-PREMISE** | Two of the three pieces of evidence the filing cites as "New evidence for the pile" fail to reproduce at b232a357, and the parking condition names something that does not exist. (1) "`fmt --check` on wasmEmit.vl OOMs a ~3 GB null- |
 | `O8-dead-string-intrinsic-declarations` | **SHIPPED** | (1) `grep -n 'declare("__store_string__"\\|declare("__log_string__"' compiler/typecheck.vl` → 2388, 2389: both still declared. (2) `sed -n '2555,2584p' compiler/typecheck.vl` → `nameIsUnimplementedIntrinsic` names exactly these two |

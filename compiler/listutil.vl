@@ -1,7 +1,8 @@
 // Linear scans over short lists, written once: membership, lookup and equality. Every
 // caller holds a list of a few entries (a scope's names, a type's members, a walk's seen
-// set), so a scan is the right shape and a hash set would cost more than it saves. A leaf:
-// it imports nothing, so any module can reach it.
+// set), so a scan is the right shape and a hash set would cost more than it saves. Also the
+// byte copies between a list and the host's staging window at linear memory 0. A leaf: it
+// imports nothing, so any module can reach it.
 
 // Whether `v` is an element of `xs`.
 export function strListHas(xs: string[], v: string) {
@@ -160,4 +161,42 @@ export function ulebWidth(v: i32): i32 {
     w = w + 1
   }
   return w
+}
+
+// Appends the `count` bytes the host staged at linear memory 0 to `dst`.
+export function u8ListLoadStaged(dst: u8[], count: i32) {
+  let i = 0
+  while i + 4 <= count {
+    const w = __load_i32__(i)
+    dst.push(w & 0xff)
+    dst.push((w >> 8) & 0xff)
+    dst.push((w >> 16) & 0xff)
+    dst.push((w >> 24) & 0xff)
+    i = i + 4
+  }
+  while i < count {
+    dst.push(__load_u8__(i))
+    i = i + 1
+  }
+}
+
+// Writes `min(count, src.length - off)` bytes of `src` from `off`, four per i32 word
+// little-endian, at linear memory 0 and returns how many; 0 for an `off` outside `src`.
+export function u8ListStoreStaged(src: u8[], off: i32, count: i32): i32 {
+  let n = count
+  if n > src.length - off { n = src.length - off }
+  if n <= 0 || off < 0 { return 0 }
+  let w = 0
+  let i = 0
+  while i < n {
+    const v = src[off + i]
+    w = w | (v << ((i & 3) * 8))
+    i = i + 1
+    if (i & 3) == 0 {
+      __store_i32__(i - 4, w)
+      w = 0
+    }
+  }
+  if (i & 3) != 0 { __store_i32__(i - (i & 3), w) }
+  return n
 }

@@ -29,8 +29,8 @@
 //
 // The probe reads argv through the raw intrinsics `__args_count__` / `__args_get__`
 // rather than `std:args`, which is not merged; `__args_get__` returns `u8[]`, decoded
-// with the merged `std:utf8`. Both intrinsics are NATIVE-ONLY (tests/support/runWasm.ts
-// throws for them — WasmGC values cannot be built from JS), which is why this suite is
+// with the merged `std:utf8`. Both intrinsics are NATIVE-ONLY (a JS host cannot build the
+// WasmGC values they return), which is why this suite is
 // gated on the native binary.
 //
 // GATING: same as tests/vl_check_args_test.ts — env-gated (`SELFHOST_NATIVE_ALIGN=1`)

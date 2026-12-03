@@ -502,10 +502,11 @@ pub(crate) fn launch(engine: &JsEngine, bytes: &[u8], capture: bool) -> Result<L
         bail!("vl run --engine={name}: a --shared-memory module runs on wasmtime only");
     }
     for f in &facts.ext_funcs {
-        if f != "nowMillis" {
+        if !EXTERN_FNS.contains(&f.as_str()) {
             bail!(
                 "extern function `{f}` is declared but this host does not provide it \
-                 (`vl` implements: nowMillis)"
+                 (`vl` implements: {})",
+                EXTERN_FNS.join(", ")
             );
         }
     }
@@ -692,7 +693,7 @@ fn render_trap(engine: &str, bytes: &[u8], text: &str, delta: i64) -> String {
         None => writeln!(out, "Error: the program trapped").ok(),
     };
     writeln!(out, "    ({engine}: {message})").ok();
-    let map = parse_vl_src(bytes);
+    let mut map = SrcLocator::new(bytes);
     let mut frames = String::new();
     for l in lines {
         let Ok(off) = l.trim().parse::<i64>() else {
@@ -703,13 +704,8 @@ fn render_trap(engine: &str, bytes: &[u8], text: &str, delta: i64) -> String {
             continue;
         }
         let off = off as u32;
-        let Some((file, line, col)) = map.as_ref().and_then(|m| m.locate(off)) else {
+        let Some(where_) = map.as_mut().and_then(|m| m.at(off)) else {
             continue;
-        };
-        let where_ = if file.is_empty() {
-            format!("{line}:{}", display_col(col as i32))
-        } else {
-            format!("{file}:{line}:{}", display_col(col as i32))
         };
         match function_at(bytes, off).flatten() {
             Some(n) if !n.is_empty() => frames.push_str(&format!("    at {where_}  in `{n}`\n")),
