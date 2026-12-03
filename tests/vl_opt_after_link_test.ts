@@ -87,6 +87,8 @@ const FLAVOUR_READERS = [
   // A plain build's writer folds a local.set read straight back into a local.tee; `-O` keeps the
   // pair, whose shape binaryen's loop hoisting and optMultivalue match.
   "emit_bytes:fbPeepholes gOptimized",
+  // A plain build copies a small leaf into its caller; `-O` leaves the call to binaryen's inliner.
+  "ir_inline:inlineOn gOptimized",
   // `--low-memory-unused` (only with `-O`) folds an address's constant into the memarg.
   "wasmEmit:memLowFoldFits gLowMemUnused",
   "wasmEmit:memAddrPlanWith gLowMemUnused",
@@ -102,6 +104,7 @@ const readersOf = (file: string, src: string, globals = FLAVOUR_GLOBALS): string
     for (const g of globals) {
       if (!new RegExp(`\\b${g}\\b`).test(code)) continue;
       if (/^\s*[A-Za-z0-9_]+,\s*$/.test(code)) continue; // an import list entry
+      if (/^import \{[^}]*\} from /.test(code)) continue; // a one-line import
       if (/^export let /.test(code)) continue; // the declaration
       if (fn === "setOptimized" || fn === "setLowMemoryUnused") continue;
       out.add(`${file}:${fn} ${g}`);
