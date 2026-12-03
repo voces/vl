@@ -8,7 +8,9 @@
 // insert at different lines. This test names each packed or out-of-order list. Fix: one member
 // per line, in sorted order.
 
-const ROOT = new URL("../", import.meta.url).pathname;
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+const ROOT = new URL("../../../", import.meta.url).pathname;
 const ARM_FILES = ["compiler/ir.vl", "compiler/ir_verify.vl", "compiler/ir_lower.vl"];
 const UNIONS = ["Rhs", "IrNode"];
 const SETS = [
@@ -100,7 +102,7 @@ function setMembers(src: string, name: string): string[] {
   return m ? m[1].split(",").map((x) => x.trim()).filter((x) => x.length > 0) : [];
 }
 
-Deno.test("ir lists layout: the detector reds on a packed arm, union line and set (control)", () => {
+test("ir lists layout: the detector reds on a packed arm, union line and set (control)", () => {
   const arm = "  return match r {\n    RA | RB | RC | RD => 1\n  }\n";
   const cont = "    RA |\n      RB | RC |\n      RD => 1\n";
   const union = "export type Rhs = RA\n  | RB | RC\n";
@@ -128,10 +130,10 @@ Deno.test("ir lists layout: the detector reds on a packed arm, union line and se
   }
 });
 
-Deno.test("ir lists layout: the IR kind lists are one member per line, sorted", async () => {
+test("ir lists layout: the IR kind lists are one member per line, sorted", async () => {
   const found: string[] = [];
   for (const f of ARM_FILES) {
-    const src = await Deno.readTextFile(ROOT + f);
+    const src = await readFileSync(ROOT + f, "utf8");
     for (const l of packedArmLines(src)) found.push(`${f}:${l}`);
     if (f === "compiler/ir.vl") {
       for (const u of UNIONS) {
@@ -141,10 +143,10 @@ Deno.test("ir lists layout: the IR kind lists are one member per line, sorted", 
       }
     }
   }
-  const lint = await Deno.readTextFile(ROOT + "compiler/lint.vl");
+  const lint = await readFileSync(ROOT + "compiler/lint.vl", "utf8");
   for (const s of packedSets(lint, SETS)) found.push(`compiler/lint.vl: ${s}`);
   for (const f of ARM_FILES) {
-    const src = await Deno.readTextFile(ROOT + f);
+    const src = await readFileSync(ROOT + f, "utf8");
     for (const l of unsortedArms(src)) found.push(`${f}:${l} (arm not sorted)`);
     if (f === "compiler/ir.vl") {
       for (const u of UNIONS) {

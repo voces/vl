@@ -13,7 +13,7 @@
 // byte against a known pattern, and deletes it.
 //
 // The `vl_` prefix is load-bearing: it is one of the globs `ci-native` auto-discovers
-// (tests/ci_seed_coverage_test.ts), and a seed-backed test matching neither glob nor an
+// (tests/node/meta/ci_seed_coverage.ts), and a seed-backed test matching neither glob nor an
 // explicit ci.yml step runs nowhere in CI.
 //
 // GATING: same as the other `vl_*`/`selfhost_native_*` suites — env-gated

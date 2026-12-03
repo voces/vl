@@ -228,7 +228,7 @@ with the TS host). Split by subject:
   rule (a failure is a thrown `Error` with want/got, which `node --test` reports as-is). Ruled by the
   coordinator, not the owner; the owner may overrule it.
 
-- **The population, by family (2026-12-03, after the V8 standalones: 261 `tests/*_test.ts`).**
+- **The population, by family (2026-12-03, after the repo-meta move: 243 `tests/*_test.ts`).**
   A family moves as one PR, with the same test count on both sides, file by file. The target
   runner follows what the file tests, not its name: TS that outlives the compiler goes to
   `node --test`, a check over repo files to a `.vl` script, a program's behaviour to `vl test`.
@@ -238,7 +238,7 @@ with the TS host). Split by subject:
   | `lsp_*` | 0 (43 moved) | `node --test` | Done: `tests/node/lsp_*.ts`, below. |
   | `playground_*` | 0 | `node --test` | Done: 2 moved in J1 PR 8, 3 in J2 PR 3, `lsp_parity` and `theme` in J2 PR 5. |
   | `oracle_*` | 0 | `node --test` | Done: `tests/node/oracle_*.ts` with `scripts/oracle/` on Node (J2 PR 4). |
-  | `ci_*`, `tests_readme`, `roadmap_honest`, `budget_*`, `ir_*`, `keyword_vocabulary` | 18 | `.vl` (repo-meta) | Readers of ci.yml, docs and ratchet files. |
+  | `ci_*`, `tests_readme`, `roadmap_honest`, `budget_*`, `ir_*`, `keyword_vocabulary` | 0 | node now, `.vl` after `vl test` CI wiring (coordinator ruling 2026-12-03) | Readers of ci.yml, docs and ratchet files; `tests/node/meta/` (J2 PR 7). |
   | `cases_wasm_*` | 4 | `vl test` | The oracle; needs the directive-corpus runner. |
   | `selfhost_native_*` | 17 | `vl test` / `.vl` | Mixed: CLI behaviour, seed ABI, repo checks. 3 seed hosts moved (J2 PR 2). |
   | `vl_*` | 218 | `vl test` mostly | Mixed. Its 24 census `seed host`s moved to `node --test` (J2 PR 2), and its 5 standalones that run the seed on V8 (J2 PR 6). |
@@ -294,6 +294,18 @@ with the TS host). Split by subject:
     at 800 fails). On Deno it was 940 against 890/900.
   - Census: standalones 12 Deno and 10 Node before, 7 and 15 after. The 7 left run only native
     `vl` (and `vl_dts`, which #11616 moves); they are `vl test` candidates.
+- **J2 PR 7, the repo-meta family (2026-12-03).** The 18 readers of ci.yml, docs and ratchet files
+  (`ci_*`, `tests_readme`, `roadmap_honest`, `budget_*`, `ir_*`, `keyword_vocabulary`) moved to
+  `tests/node/meta/` by the same mechanical conversion: 56 tests on Deno, 56 on Node, file for
+  file, same names, all passing. They stay seedless: `npm run test:meta` runs them in the `ci`
+  job and in gate.sh's `node meta tests` row (`npm run test:node`'s glob does not descend), and
+  the docs-only path runs `roadmap_honest` and `tests_readme` from `.github/docs-checks.txt`
+  under `node --test`. Their `.vl` port waits on `vl test` CI wiring (coordinator ruling
+  2026-12-03).
+  - Ruling (coordinator, 2026-12-03): node now, `.vl` later. The `.vl` port's prerequisite (a
+    `vl test` CI step, and a seed in the seedless jobs) is infrastructure that a per-file port
+    would rebuild 18 times; a mechanical port to Node leaves Deno at once and costs little to
+    redo.
 
 ### J3 — build/dev scripts
 - **`gen-std` — DONE (2026-12-03):** `scripts/gen-std.vl` replaces `scripts/gen-std.ts` (ported

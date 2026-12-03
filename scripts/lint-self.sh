@@ -225,7 +225,7 @@ wait "$SCRIPTS_PID" || SCRIPTS_RC=$?
 # whole-graph reports), rather than each walking its targets again. The comment,
 # kind-ladder, sentinel-index and literal-byte baselines target `compiler/entry_tooling.vl`, whose import closure
 # is every compiler/*.vl; arena-scan's and unused-state's add `std`, interp's `std` and `scripts`
-# (tests/budget_targets_test.ts holds both facts). `--findings` takes one report, so the
+# (tests/node/meta/budget_targets.ts holds both facts). `--findings` takes one report, so the
 # runs' arrays are joined; a position two reports share counts once.
 join_reports() { # <out> <report>...
   local out=$1 sep="" body

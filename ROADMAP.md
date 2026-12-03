@@ -12,7 +12,7 @@ that owns each one. The detail lives in that doc, and each fact has one home.
 > **Keeping this file honest.** This file has rotted five times, each time the same way: prose
 > nothing checked, facts copied from their owning docs, done markers left in place of a deletion,
 > and a ranked table carrying a date and effort units. So it is an index, and
-> [`tests/roadmap_honest_test.ts`](tests/roadmap_honest_test.ts), run by `deno task test` and CI,
+> [`tests/node/meta/roadmap_honest.ts`](tests/node/meta/roadmap_honest.ts), run by `npm run test:meta` and CI,
 > reads it and the [`docs/roadmap/`](docs/roadmap/) track docs. The test fails on any of these:
 > - a `D<id>` whose inventory row is closed;
 > - a done marker (a check mark, strikethrough, or DONE/SHIPPED/CLOSED/LANDED as a status);
@@ -272,6 +272,9 @@ This track is secondary to the architecture refactor. Shrink the TS over time.
   (owner ruling 2026-11-29, `docs/internals/js-engine-executor-design.md`).
 - **J2.** The behavioural corpus is still driven from Deno. The surviving JS-side tests run under
   `node --test` (coordinator ruling, 2026-12-03, `docs/internals/deno-deprecation.md`).
+  - The repo-meta checks (`tests/node/meta/`) move to `.vl` after `vl test` CI wiring: a CI step
+    that runs `*.test.vl`, with a seed in the seedless `ci` job and the docs-only path
+    (coordinator ruling 2026-12-03).
 - **J3.** `gen-std` is ported to VL (`scripts/gen-std.vl`). The other `scripts/*.ts` remain (the
   full list is in `docs/internals/deno-deprecation.md` J3). Port each to VL or delete it, e.g.:
   - shared-instance-probe;

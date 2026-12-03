@@ -116,7 +116,7 @@ monaco.languages.register({
 // `keywords` is one of FIVE keyword vocabularies in the tree, and it was the
 // worst of them: it carried `fn` and `elseif`, neither of which is VL syntax at
 // all (the parser's own comment: "there is no fused `elseif` keyword"), and it
-// lacked `match`. `tests/keyword_vocabulary_test.ts` derives the hard set from
+// lacked `match`. `tests/node/meta/keyword_vocabulary.ts` derives the hard set from
 // `compiler/lexer.vl`'s `keywordKind` and the soft set from `parser.vl`'s
 // contextual guards, and requires this array to be EXACTLY their union — so an
 // invented word fails as loudly as a missing one. Soft keywords are painted for

@@ -4,7 +4,9 @@
 // field. Every map field of `IrFn` is listed here, so a new one has to be classified. The runtime
 // half is `irSharedEmptiesHeld`, checked after each lowering. No assertion library, per CLAUDE.md.
 
-const ROOT = new URL("../", import.meta.url);
+import { readFileSync, readdirSync } from "node:fs";
+import { test } from "node:test";
+const ROOT = new URL("../../../", import.meta.url);
 
 // Every map-typed field of `IrFn`: written by the builder and the passes, before a unit is kept.
 const MAP_FIELDS = [
@@ -44,7 +46,7 @@ const MAP_FIELDS = [
 // The files that run on kept units: the lowering and the analysis rows banked at a claim.
 const AFTER_KEEP = /^ir_(lower[a-z_]*|graph_rows|callgraph)\.vl$/;
 
-const read = (p: string) => Deno.readTextFileSync(new URL(p, ROOT));
+const read = (p: string) => readFileSync(new URL(p, ROOT), "utf8");
 
 // Each write to a map field in `src`, as `line: text`.
 const writesIn = (src: string): string[] => {
@@ -57,7 +59,7 @@ const writesIn = (src: string): string[] => {
   );
 };
 
-Deno.test("ir compact guard: every map field of IrFn is listed", () => {
+test("ir compact guard: every map field of IrFn is listed", () => {
   const src = read("compiler/ir.vl");
   const a = src.indexOf("export type IrFn = {");
   const b = src.indexOf("\n}\n", a);
@@ -80,8 +82,8 @@ Deno.test("ir compact guard: every map field of IrFn is listed", () => {
   }
 });
 
-Deno.test("ir compact guard: nothing that runs on a kept unit writes a map field", () => {
-  const files = [...Deno.readDirSync(new URL("compiler/", ROOT))]
+test("ir compact guard: nothing that runs on a kept unit writes a map field", () => {
+  const files = [...readdirSync(new URL("compiler/", ROOT), { withFileTypes: true })]
     .map((e) => e.name)
     .filter((n) => AFTER_KEEP.test(n))
     .sort();
@@ -100,7 +102,7 @@ Deno.test("ir compact guard: nothing that runs on a kept unit writes a map field
   }
 });
 
-Deno.test("ir compact guard: the scan sees each kind of write (fault control)", () => {
+test("ir compact guard: the scan sees each kind of write (fault control)", () => {
   const planted = [
     "  lw.irReadVar[ix] = v",
     "  f.irSpansAt.set(id, at)",

@@ -18,7 +18,7 @@
 // own row and the missing alias becomes observable.
 //
 // The `vl_` prefix is load-bearing — it is one of the globs `ci-native` auto-discovers
-// (see tests/ci_seed_coverage_test.ts); a seed-backed test matching neither glob nor an
+// (see tests/node/meta/ci_seed_coverage.ts); a seed-backed test matching neither glob nor an
 // explicit ci.yml step runs nowhere in CI.
 //
 // @test-timing native
