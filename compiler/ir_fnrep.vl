@@ -191,6 +191,7 @@ import {
   nodeSrcOf,
 } from "./symbols"
 import { monoLamTplOf, monoLamTplSlots } from "./emit_lam_tpl"
+import { fvaIsMaker } from "./check_assignable"
 import { monoGenericAliasFe } from "./emit_mono"
 import {
   elabFnSetTyMint,
@@ -2819,6 +2820,8 @@ let eqPlaces: i32[] = []
 let valueDecls: {[i32]: boolean} = Map()
 export let decRetyped = 0
 export let decRetypedResult = 0
+export let decHeldResultMaker = 0
+export let decHeldResultDeclinedCaller = 0
 // R4's single source for a decided result place: each unit's result storage type, by `fnStmts`
 // slot. A unit with no entry keeps today's chain (the boundary rule), deleted once holds reach 0.
 let resStore: {[i32]: i32} = Map()
@@ -2855,7 +2858,8 @@ export function irFnrepRetype(
   flipUnits = []
   resStore = Map()
   decRetypedResult = 0
-  scrCallDisagree = 0
+  decHeldResultMaker = 0
+  decHeldResultDeclinedCaller = 0
   flipStarts = Map()
   flipStartsAll = false
   readsByDecl = Map()
@@ -3150,6 +3154,29 @@ export function irFnrepRetype(
     if resultByValue {
       decHeldResult = decHeldResult + 1
       decWhy[r] = "held-result"
+      continue
+    }
+    // A maker's instances are built at its result before this decision (`emit_mono`'s maker
+    // readers), so a class holding a maker's result keeps today's storage.
+    let maker = false
+    for u2 in resU {
+      if fvaIsMaker(srcDecl(memberOfSlot(u2))) { maker = true }
+    }
+    if maker {
+      decHeldResultMaker = decHeldResultMaker + 1
+      decWhy[r] = "held-result-maker"
+      continue
+    }
+    // A caller legacy emits types the call by its own checked types, not by the decision.
+    let declinedCaller = false
+    for u3 in resU {
+      for cu in callers[u3] ?? [] {
+        if declinedUnit[cu] ?? false { declinedCaller = true }
+      }
+    }
+    if declinedCaller {
+      decHeldResultDeclinedCaller = decHeldResultDeclinedCaller + 1
+      decWhy[r] = "held-result-declined-caller"
       continue
     }
     // A function whose parameter changes storage and that is itself a value elsewhere is called
@@ -3616,17 +3643,13 @@ function resultsAgree(units: i32[], s: i32, readRes: (pos: i32) => i32): boolean
         const was = nodeTyInstEnter(fx)
         const ct = if fx >= 0 { scopeTyAt(dcAtIx[i], fx) } else { nodeTyAt(dcAtIx[i], -1) }
         nodeTyInstEnter(was)
-        if ct >= 0 && !tyHolds(ct, s) {
-          if gFnrepShadow == 1 { scrCallDisagree = scrCallDisagree + 1 }
-          return false
-        }
+        if ct >= 0 && !tyHolds(ct, s) { return false }
       }
       i = i + 1
     }
   }
   return true
 }
-export let scrCallDisagree = 0
 
 // Whether type `t` is a value of set `s`, or for `s` -1 a closure.
 function tyHolds(t: i32, s: i32): boolean {
