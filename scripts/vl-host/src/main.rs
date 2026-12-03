@@ -7710,17 +7710,25 @@ fn strip_src(
     engine: &Engine,
     compiler: &CompilerSource,
 ) -> Result<Option<Vec<u8>>> {
-    section_op(bytes, session, engine, compiler, "optStripSrc", None)
+    section_op(bytes, session, engine, compiler, SectionOp::StripSrc, None)
 }
 
-/// `bytes` rewritten by the compiler's section export `op` (`optStripSrc`, `optStripCustom`,
-/// `optSetMapUrl`) with `arg` staged as its `hostArg`; `None` when `op` answers 0.
+/// The compiler's module-rewriting exports over the staged `optIn` (`compiler/opt_scan.vl`).
+#[derive(Clone, Copy)]
+enum SectionOp {
+    StripSrc,
+    StripCustom,
+    SetMapUrl,
+}
+
+/// `bytes` rewritten by the compiler's section export `op` with `arg` staged as its
+/// `hostArg`; `None` when `op` answers 0.
 fn section_op(
     bytes: &[u8],
     session: Option<&mut (Store<()>, Instance)>,
     engine: &Engine,
     compiler: &CompilerSource,
-    op: &str,
+    op: SectionOp,
     arg: Option<&str>,
 ) -> Result<Option<Vec<u8>>> {
     let mut fresh = None;
@@ -7732,7 +7740,11 @@ fn section_op(
     if let Some(a) = arg {
         stage_host_arg(store, inst, a)?;
     }
-    let f = inst.get_typed_func::<(), i32>(&mut *store, op)?;
+    let f = match op {
+        SectionOp::StripSrc => inst.get_typed_func::<(), i32>(&mut *store, "optStripSrc")?,
+        SectionOp::StripCustom => inst.get_typed_func::<(), i32>(&mut *store, "optStripCustom")?,
+        SectionOp::SetMapUrl => inst.get_typed_func::<(), i32>(&mut *store, "optSetMapUrl")?,
+    };
     let done = f.call(&mut *store, ())? == 1;
     let out = BytesOut::probe(store, inst, "optOut")?.read(store)?;
     Ok(done.then_some(out))
@@ -12742,7 +12754,7 @@ fn build_cmd(args: &[String]) -> Result<()> {
             }
         }
         if !names {
-            let op = "optStripCustom";
+            let op = SectionOp::StripCustom;
             let s = session.as_mut();
             if let Some(b) = section_op(&bytes, s, &compile_engine, &compiler, op, Some("name"))? {
                 bytes = b;
@@ -12872,7 +12884,7 @@ fn build_cmd(args: &[String]) -> Result<()> {
                 .file_name()
                 .map_or_else(|| mp.to_string(), |n| n.to_string_lossy().into_owned());
             let s = session.as_mut();
-            let op = "optSetMapUrl";
+            let op = SectionOp::SetMapUrl;
             section_op(final_bytes, s, &compile_engine, &compiler, op, Some(&url))?
         }
         None => None,
