@@ -7,7 +7,7 @@ import { UM_AS_MISS_NULL, undoSetNodeI32 } from "./check_map_undo"
 
 import { OP_SHIFTFIT } from "./check_leaf_steps"
 import { shiftCountMsg } from "./check_num_lits"
-import { shiftFitWidth } from "./check_relate_core"
+import { shiftFitWidth, tplUnionRendersTy } from "./check_relate_core"
 import {
   BND_ARG,
   BND_BIN,
@@ -126,10 +126,12 @@ import {
   ufcsModOfNode,
   ufcsSiteRoot,
   valueIfAdd,
+  nodeChildren,
 } from "./ast"
 import { flatLayoutPinMsg, resolveAnnot } from "./check_annot_resolve"
 import {
   elabCapLive,
+  elabCapTy,
   elabFnSetTyMint,
   elabSlotJoinTy,
   fnTagMembers,
@@ -448,6 +450,7 @@ import {
   paramsAfterFirst,
   tplHomeOf,
   tplInstHomeOf,
+  tplMemberName,
   ufcsImportAliasAt,
   ufcsNotImportedData,
   ufcsNotImportedMsg,
@@ -2043,7 +2046,22 @@ function tplInstUnion(
     if k >= 0 { ovInstChain[k] = chain }
   }
   checkNodeHook(chain)
+  tplChainStamp(chain)
   return true
+}
+
+// Stamps the types this instance's re-check gave the nodes of `chain`, which only this hole at
+// this union reads and the elaboration banks no row for: the type column holds them.
+function tplChainStamp(chain: i32): i32 {
+  const todo: i32[] = [chain]
+  while todo.length > 0 {
+    const n = todo.pop() ?? -1
+    if n < 0 { continue }
+    const t = elabCapTy[n] ?? -1
+    if t >= 0 && !tyHasTyVar(t) { nodeTySet(n, t) }
+    for k in nodeChildren(n) { todo.push(k) }
+  }
+  return 0
 }
 
 // The row `ovInstNote` keeps for hole `site` at `recvTy`, or -1.
@@ -2065,15 +2083,7 @@ function tplUnionRenders(
   expected: i32,
 ): boolean {
   if !(nodeAt(holeIx) is Ident) || !(nodeAt(callIx) is Call) { return false }
-  const t = tyAt(at)
-  if !(t is TyUnion) { return false }
-  for m in t.uMembers {
-    if tplMemberName(m) == "" { return false }
-    if tplHomeOf(m) < 0 && !isStringTy(m) && !assignable(m, expected) {
-      return false
-    }
-  }
-  return true
+  return tplUnionRendersTy(at, expected)
 }
 
 // The type column covers the nodes minted up to `out`, so their check records what the
@@ -2139,24 +2149,6 @@ function tplUnionChain(
     k = k - 1
   }
   return out
-}
-
-// The name an `is` test spells for union member `m`: a primitive's, or a declared type's;
-// "" for any other member.
-function tplMemberName(m: i32): string {
-  const t = tyAt(m)
-  if t is TyPrim {
-    if t.primName == "i32" || t.primName == "i64" || t.primName == "f64" {
-      return t.primName
-    }
-    if t.primName == "boolean" || t.primName == "string" { return t.primName }
-    return ""
-  }
-  const hs = ovRecvHeads(m)
-  if hs.length != 1 || hs[0].length <= 4 || hs[0].slice(0, 4) != "rec:" {
-    return ""
-  }
-  return hs[0].slice(4, hs[0].length)
 }
 
 // Puts `node` in the slot of a hole's render call: the hole delivered directly, its home
