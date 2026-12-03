@@ -467,6 +467,17 @@ which names the PR by its merge range.
   shard runs on the shared 4-core box.
 * **Nightly** (`schedule`) **and on a dispatch:** all eight shards on master's head, and nothing
   else of the sweep.
+* **On every push to master** (`master-gates.yml`; coordinator rulings, 2026-12-03): all eight
+  shards, two a job, and the registration census on the merged tree, so two PRs green apart that
+  meet red on master show within about two run lengths of the merge, not at the next nightly. A
+  running grade is never cancelled; a newer push replaces the waiting one, keeping at most five
+  jobs at once. A run whose changes since the last green one are docs only (inventory rows
+  excepted) grades nothing. `ci-bisect.yml` bisects a red run as it does a red CI push
+  (`master-gates/bisect`).
+* **The nightly backstop:** GitHub created no `schedule` run of the sweep after its cron landed,
+  and fired the other nightly crons 9 to 20 hours late or not at all. The first master push of
+  each UTC day that finds no nightly sweep started since 00:00 UTC dispatches one
+  (`nightly: true`, titled `Sweep nightly`); the cron stays as a second trigger.
 * **On a pull request:** one shard, `(UTC day of year mod 8) + 1`, with `--also` naming every
   template whose `.matrix.vl` or holdout directory the PR changes. A PR that changes the grader
   (`capability-matrix.vl`, `capability-matrix-shard.vl`, `lib/probe-grade.vl`) runs all eight.
