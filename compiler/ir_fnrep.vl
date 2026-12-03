@@ -410,6 +410,7 @@ export let dcArity: i32[] = []
 // Each direct call's node and its caller unit, beside `dcCallee`.
 let dcAtIx: i32[] = []
 let dcFrom: i32[] = []
+let dcFn: IrFn[] = []
 export let unitArity: {[i32]: i32} = Map()
 export let dvDecl: i32[] = []
 // Each devirtualized call's binding place, its one callee slot and its source call node: `lost`
@@ -527,6 +528,7 @@ export function irFnrepReset() {
   dcArity = []
   dcAtIx = []
   dcFrom = []
+  dcFn = []
   resStore = []
   unitArity = Map()
   dvDecl = []
@@ -1776,6 +1778,7 @@ function directCall(fnPos: i32, f: IrFn, id: i32, dst: i32, r: RCall) {
     if id >= 0 && id < f.irNodeAt.length { f.irNodeAt[id] } else { -1 },
   )
   dcFrom.push(fnPos)
+  dcFn.push(f)
   if gFnrepShadow == 1 { fnrepDevirtFn(fnPos, f, id, r.caCallee) }
   return 0
 }
@@ -2876,7 +2879,6 @@ export function irFnrepRetype(): i32 {
   decHeldResultReturn = 0
   decHeldResultCallee = 0
   dcByCalleeBuilt = false
-  calleeCallsOf = Map()
   flipStarts = Map()
   flipStartsAll = false
   readsByDecl = Map()
@@ -3715,47 +3717,23 @@ function returnsPlain(fn: i32): boolean {
   return true
 }
 
-// Whether a direct call of unit `u` is the callee of another call, in its caller's body.
+// Whether a direct call of unit `u` is the callee of another call among the source nodes of
+// its caller's IR (`irNodeAt`).
 function resultCalledAt(u: i32): boolean {
   dcIndex()
   for i in dcByCallee[u] ?? [] {
     const at = dcAtIx[i]
     if at < 0 { continue }
-    const root = if dcFrom[i] >= 0 && dcFrom[i] < fnStmts.length { fnStmts[dcFrom[i]] } else { -1 }
-    if !calleeCallsOf.has(root) { calleeCallsOf[root] = calleeCallsIn(root) }
-    if (calleeCallsOf[root] ?? Map()).has(at) { return true }
+    for x in dcFn[i].irNodeAt {
+      if x < 0 || x >= P.nodes.length { continue }
+      const nx = nodeAt(x)
+      if nx is Call && nx.callFn >= 0 && unwrapParen(nx.callFn) == at {
+        return true
+      }
+    }
   }
   return false
 }
-
-// The calls that are another call's callee, in function `root`'s body, or anywhere for -1.
-function calleeCallsIn(root: i32): {[i32]: boolean} {
-  const out: {[i32]: boolean} = Map()
-  const rn = if root >= 0 && root < P.nodes.length { nodeAt(root) } else { null }
-  const stack: i32[] = []
-  if rn is FuncDecl {
-    stack.push(rn.fnBody)
-  } else {
-    let k = 0
-    while k < P.nodes.length {
-      stack.push(k)
-      k = k + 1
-    }
-  }
-  while stack.length > 0 {
-    const x = stack.pop()
-    if x < 0 || x >= P.nodes.length { continue }
-    const nx = nodeAt(x)
-    if nx is Call && nx.callFn >= 0 && nodeAt(unwrapParen(nx.callFn)) is Call {
-      out[unwrapParen(nx.callFn)] = true
-    }
-    if rn is FuncDecl {
-      for c in nodeChildren(x) { stack.push(c) }
-    }
-  }
-  return out
-}
-let calleeCallsOf: {[i32]: {[i32]: boolean}} = Map()
 
 // The direct calls by callee, built once per decision from `dcCallee`.
 let dcByCallee: {[i32]: i32[]} = Map()
