@@ -2161,7 +2161,7 @@ the reads are loop-invariant, the field is IMMUTABLE in the optimized type (`(st
 declaring the field mutable is NOT the blocker), the reference is non-nullable so the read cannot
 trap, and the loop allocates nothing. They stay in anyway, at every rung, because binaryen's `licm`
 is (a) not in the release pipeline and (b) written to move only TOP-LEVEL statements of the loop
-body. The two-function probe in `tests/vl_view_descriptor_melt_test.ts` is identical on both sides
+body. The two-function probe in `tests/vl/view_descriptor_melt.test.vl` is identical on both sides
 except for that nesting: `--licm` alone hoists 3 of 3 reads out of the top-level spelling and 0 of 3
 out of the one nested inside the fence's `if`, and the full release profile hoists neither (it sinks
 a single-use hoisted local straight back into the `if`).
@@ -2387,7 +2387,7 @@ Pinned by `soa-view` / `soa-at` / `axpy-at` in `tests/vl_buffer_view_bounds_shap
   the delta measures the fence and nothing else), and the fast pattern is bare. A moved cell is a
   finding in either direction and must be re-justified here in the same commit. Verified live by
   sabotage: perturbing one golden cell fails that fixture and nothing else.
-- `tests/vl_view_descriptor_melt_test.ts` — the three facts M4 turns on, pinned as shapes: the
+- `tests/vl/view_descriptor_melt.test.vl` — the three facts M4 turns on, pinned as shapes: the
   two-function `--licm` probe (binaryen hoists the top-level spelling, 3 of 3, and the nested one 0
   of 3, at every rung — the `--licm`-alone row is the live control that proves the probe is not
   inert); `scale-view` vs `scale-seedtwice` (0 in-loop reads and 1 `struct.new` against 5 and 2,

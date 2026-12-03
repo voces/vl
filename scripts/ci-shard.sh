@@ -152,8 +152,6 @@ vl_scan_passes_test.ts 0.1
 vl_host_floor_test.ts 0.1
 vl_survey_measure_test.ts 0.1
 vl_ast_value_children_test.ts 0.1
-vl_union_return_sink_test.ts 0.1
-vl_view_descriptor_melt_test.ts 0.1
 vl_buffer_view_bounds_shape_test.ts 33
 selfhost_native_release_shape_test.ts 30
 selfhost_native_release_escape_test.ts 20

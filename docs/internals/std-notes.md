@@ -236,7 +236,7 @@ Each now says so, in the shape the `concat`-vs-`+` bullet uses.
   limit - base` cannot overflow (the window lies in `[0, 2^31)`) and, because both ends are
   multiples of 8, a length that passes still fits once rounded up — so it REPLACES the old
   `next < base` overflow check instead of joining it. Adding it as a second check pushed
-  `Buffer` past the always-inline size `vl_view_descriptor_melt_test.ts` prices (§M4), and
+  `Buffer` past the always-inline size `tests/vl/view_descriptor_melt.test.vl` prices (§M4), and
   the `Buf` stopped melting; a lazy "0 means unstarted" bump pointer did the same.
 - **`ALIGN` is a performance choice, not a correctness one.** Wasm's alignment immediate
   is a hint and every load/store here is legal at any address; the unaligned cases in
