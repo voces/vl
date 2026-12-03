@@ -842,7 +842,18 @@ sunpa's unless stated, and anything not yet measured is marked as an estimate.
 - Active only under `VL_COMPILE_CACHE=1`; `VL_NO_COMPILE_CACHE`, `VL_COMPILE_CACHE_TRACE`,
   `VL_COMPILE_CACHE_MAX_MB` and `VL_COMPILE_CACHE_VERIFY=1` (exit 71 on a mismatch) as above.
   Entries live in `<cache dir>/compile/` (`<manifest key>.m`, `<result key>.r`), not
-  `compiles/`. The host build id is `build.rs`'s `$VL_HOST_BUILD_ID`.
+  `compiles/`. The host build id is `build.rs`'s `$VL_HOST_BUILD_ID`, printed by
+  `vl --version` as `host: <id> (features: …)`; the cache test re-derives it from the tree,
+  which also catches an id left stale by a build that did not re-run `build.rs`.
+- `VL_COMPILE_CACHE_VERIFY`: unset, empty or `0` verifies nothing; `1` every hit;
+  `sample:N` the hits whose selector (the first 8 bytes of `SHA-256(result key ‖ UTC day)`,
+  little-endian) is 0 mod N, tracing `verify sample:N@<day> selects|skips result <key>`;
+  `sample:N@<day>` fixes the day, so a sampled mismatch reproduces from its trace line. Any
+  other value verifies every hit.
+- The harness's own variables are inert: `VL_BIN`, `VL_BINARYEN` and `VL_TEST_TMP`
+  (`HARNESS` in `compile_cache.rs`), which `scripts/vl-test.sh` hands to the programs it runs
+  and the host never reads. A fresh `$VL_TEST_TMP` per run otherwise keyed every compile apart.
+  The cache test fails if any other host source names one.
 - Actions: `vl build`, the compile half of `vl run` (a source file, `-e` or stdin, keyed on the
   source's bytes; the run itself is never cached), each pooled `vl test` file, and each whole
   `vl check` invocation (see below).
@@ -866,10 +877,15 @@ sunpa's unless stated, and anything not yet measured is marked as an estimate.
   whose host reads the compiler instance after the compile (the `heapWindowRead` checks under
   `--low-memory-unused` or `--import-memory` without a heap window) bypasses; `wasm-opt`
   is keyed by path and file hash, without a `--version` spawn.
-- Left for default-on: the
-  verify-sample schedule (`sample:20`); gate 4 (`VL_NO_COMPILE_CACHE=1` in `gate.sh` and CI);
-  the matrix rows for each seed rung, `$VL_STD`, `BINARYEN_*`, a swapped `wasm-opt` and the
-  host id; lookups before the pool is sized (§4.4); the trial week.
+- Matrix rows (gate 3) beyond the first set: each seed rung (`$VL_COMPILER_WASM`,
+  `./build/vl-compiler.wasm`, `<tree>/build/vl-compiler.wasm` through a copy of the binary in
+  a tree of its own) misses when its file's bytes change under the same path; `$VL_STD` moved
+  and a std module edited under it; a `BINARYEN_*` variable; a swapped `wasm-opt` misses the
+  compile as well as the chain; the host id re-derived. The embedded rung has no row: it is
+  `sha256` of the baked bytes, the same function, and a test cannot rebuild the host with a
+  seed in it.
+- Left for default-on: gate 4 (`VL_NO_COMPILE_CACHE=1` in `gate.sh` and CI); lookups before
+  the pool is sized (§4.4); the trial week.
 
 **The `check` action (opt-in, with S1).** One action is one `vl check` invocation, whatever
 its paths: the report is whole-run (one summary, pooled roots folded in by the parent), so it

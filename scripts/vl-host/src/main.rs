@@ -222,6 +222,12 @@ fn version_report() -> String {
     let mut out = version_line();
     out.push('\n');
     out += &format!("commit:  {}\n", env!("VL_BUILD_COMMIT"));
+    // The compile cache keys every result on this id (build.rs `stamp_host_build_id`).
+    let features = match env!("VL_HOST_FEATURES") {
+        "" => "none",
+        f => f,
+    };
+    out += &format!("host:    {} (features: {features})\n", env!("VL_HOST_BUILD_ID"));
 
     let (seed, seed_origin) = resolve_compiler_with_origin(None);
     let (seed_where, seed_info) = match &seed {

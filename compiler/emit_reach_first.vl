@@ -1,0 +1,228 @@
+// The functions a program can reach, computed over the checked tree before the elaboration, and
+// the proof that what the emitter's references keep after every pass (`dfeLiveSlots`) stays
+// inside it. A body kept outside this reach is an internal error that names the function, so a
+// pass population later narrowed to this reach can only fail loudly, never drop a body.
+import {
+  ArrayLit,
+  AsExpr,
+  BinExpr,
+  Block,
+  BoolLit,
+  BreakStmt,
+  Call,
+  CharLit,
+  ContinueStmt,
+  ErrExpr,
+  FieldDef,
+  FieldInit,
+  ForIn,
+  ForRange,
+  FuncDecl,
+  Ident,
+  IfStmt,
+  ImportDecl,
+  Index,
+  IsExpr,
+  LetDecl,
+  LoopVar,
+  MatchExpr,
+  Member,
+  NullLit,
+  NumLit,
+  ObjLit,
+  OptMember,
+  P,
+  Param,
+  Paren,
+  Program,
+  RetStmt,
+  Spread,
+  StrLit,
+  TypeDecl,
+  TypeRef,
+  Unary,
+  UnionDecl,
+  WhileStmt,
+  declExported,
+  nodeAt,
+  nodeChildrenPush,
+} from "./ast"
+import { reExpTarget } from "./emit_state"
+import { instTemplateOf, nodeSrcOf } from "./symbols"
+
+// Per arena node below `rfMark`: whether a reached statement's walk visited it.
+let rfSeen: boolean[] = []
+let rfMark = 0
+let rfArmed = false
+
+// `name` up to its first `$` or `@`: the merge and instance suffixes, and an operator's operand
+// type, name the same function. `[]=` is `[]`'s write twin, which one index spells.
+function rfStem(name: string) {
+  let i = 0
+  while i < name.length {
+    const c = name.charCodeAt(i)
+    if c == 36 || c == 64 { return rfIndexTwin(name.slice(0, i)) }
+    i = i + 1
+  }
+  return rfIndexTwin(name)
+}
+
+function rfIndexTwin(stem: string) {
+  return if stem == "[]=" { "[]" } else { stem }
+}
+
+// The name a node spells that can stand for a function: an identifier; a member a later rewrite
+// may turn into a named call (a method, a getter, a UFCS call); an operator or an index, which
+// an overload declared for its operand type answers. "" for any other node.
+function rfSpelled(at: i32) {
+  const nd = nodeAt(at)
+  match nd {
+    Ident => {
+      return nd.identName
+    }
+    Member => {
+      return nd.memProp
+    }
+    OptMember => {
+      return nd.omProp
+    }
+    BinExpr => {
+      return nd.binOp
+    }
+    Unary => {
+      return nd.unOp
+    }
+    Index => {
+      return "[]"
+    }
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Call | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {
+      return ""
+    }
+  }
+}
+
+// Computes the reach over top-level `stmts`. Roots: every statement that is not a function
+// declaration, and every function the entry exports. A reached statement reaches each top-level
+// function whose stem one of its names spells, or that an import alias it spells renames.
+export function reachFirstCompute(stmts: i32[]) {
+  rfArmed = true
+  rfMark = P.nodes.length
+  rfSeen = []
+  while rfSeen.length < rfMark { rfSeen.push(false) }
+  const byStem: {[string]: i32[]} = Map()
+  const exported: {[string]: boolean} = Map()
+  const aliasOf: {[string]: string[]} = Map()
+  for t in reExpTarget { exported[rfStem(t)] = true }
+  const reached: boolean[] = []
+  const work: i32[] = []
+  // A statement list with no import is a single-source program: it stages its export table only
+  // after the elaboration, and every `export`-marked function is the program's.
+  let single = true
+  for st in stmts {
+    if nodeAt(st) is ImportDecl { single = false }
+  }
+  let i = 0
+  while i < stmts.length {
+    reached.push(false)
+    const nd = nodeAt(stmts[i])
+    if nd is FuncDecl {
+      const k = rfStem(nd.fnName)
+      const have = byStem[k] ?? []
+      have.push(i)
+      byStem[k] = have
+      if exported.has(k) || single && declExported(stmts[i]) {
+        reached[i] = true
+        work.push(i)
+      }
+    } else {
+      if nd is ImportDecl { rfAliases(nd, aliasOf) }
+      reached[i] = true
+      work.push(i)
+    }
+    i = i + 1
+  }
+  const todo: i32[] = []
+  while work.length > 0 {
+    const s = work.pop()
+    todo.push(stmts[s])
+    while todo.length > 0 {
+      const at = todo.pop()
+      if at >= 0 && at < rfMark && !rfSeen[at] {
+        rfSeen[at] = true
+        const name = rfSpelled(at)
+        if name != "" {
+          const k = rfStem(name)
+          rfReachStem(byStem[k] ?? [], reached, work)
+          for a in aliasOf[k] ?? [] {
+            rfReachStem(byStem[a] ?? [], reached, work)
+          }
+        }
+        nodeChildrenPush(at, todo)
+      }
+    }
+  }
+  return 0
+}
+
+// Whether this program has a reach the emitter has not checked yet.
+export function reachFirstArmed(): boolean { return rfArmed }
+
+// Marks each statement of `stmts` reached and queues the ones not reached before.
+function rfReachStem(stmts: i32[], reached: boolean[], work: i32[]) {
+  for t in stmts {
+    if !reached[t] {
+      reached[t] = true
+      work.push(t)
+    }
+  }
+  return 0
+}
+
+// Records each `import { name as local }` of `imp` in `aliasOf`, by stem: a local name a body
+// spells reaches the functions its source name declares (an aliased overload set included).
+function rfAliases(imp: ImportDecl, aliasOf: {[string]: string[]}) {
+  let j = 0
+  while j < imp.impNames.length && j < imp.impLocals.length {
+    const local = rfStem(imp.impLocals[j])
+    const name = rfStem(imp.impNames[j])
+    if local != name {
+      const have = aliasOf[local] ?? []
+      have.push(name)
+      aliasOf[local] = have
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+// The node a minted node copies, followed back to one the reach saw, or -1 when it copies none.
+export function reachFirstOrigin(ix: i32) {
+  let nd = ix
+  const seen: {[i32]: boolean} = Map()
+  while nd >= rfMark {
+    if seen.has(nd) { return -1 }
+    seen[nd] = true
+    const t = instTemplateOf(nd)
+    nd = if t >= 0 { t } else { nodeSrcOf(nd) }
+    if nd < 0 { return -1 }
+  }
+  return nd
+}
+
+// The functions `dfeLiveSlots` keeps whose declarations the reach never visited, their names
+// joined, or "" when every kept one lies inside the reach. `decls` are the kept declarations; a
+// function the passes minted from nothing the tree holds is a root of both and is skipped.
+export function reachFirstEscapee(decls: i32[]): string {
+  if !rfArmed { return "" }
+  rfArmed = false
+  let out = ""
+  for d in decls {
+    const o = reachFirstOrigin(d)
+    if o >= 0 && !rfSeen[o] {
+      const fn = nodeAt(d)
+      if out != "" { out = out + "`, `" }
+      out = out + if fn is FuncDecl { fn.fnName } else { "<node>" }
+    }
+  }
+  return out
+}
