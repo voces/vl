@@ -6554,10 +6554,11 @@ resort, and the round-trip test runs in every gate rather than only in `ci-embed
 **Why a checked-in generated Rust source, not a build script.** `build.rs` reading `../../std`
 would be fresh by construction — and would make every std edit need a cargo rebuild before the
 gates could grade it, which is a toolchain tax on the people who edit std most. So
-`scripts/gen-std.ts` writes `scripts/vl-host/src/std_embedded.rs` in the same invocation, from
+`scripts/gen-std.vl` writes `scripts/vl-host/src/std_embedded.rs` in the same invocation, from
 the same walk, that writes the editor's `std/embedded.ts`: ONE generator, so the CLI and the
-editor cannot disagree about std, and `tests/std_embedded_test.ts` fails on either being stale
-with no binary and no seed in the loop. A development build reads the tree anyway, so a stale
+editor cannot disagree about std, and `tests/vl_std_embedded_test.ts` fails on either being stale.
+The generator was `scripts/gen-std.ts` under Deno until J3 ported it to VL (2026-12-03), so that
+test now runs the generator on the native `vl` and the seed. A development build reads the tree anyway, so a stale
 BINARY is harmless there; `ci-embed-seed` builds fresh and diffs `vl std --dump` against
 `std/`, which is where the end-to-end byte-identity is actually gated.
 
@@ -12014,6 +12015,11 @@ promise of no writes.
 **Why.** Specializing keeps every write through the narrow handle on the one record, which a copy
 would split (DECISIONS "Record covariance", B). A view rep (option B) is the later route for the
 refused shapes.
+
+**Declared instance headers (coordinator ruling, 2026-12-02).** A declared generic's instance is
+built from its template under the instance's bindings, so a record parameter its caller built or
+stored wider than the type parameter is read at that record: header parameter pins cover the
+parameter and its annotation node (D14760). No copy is made.
 
 **Option B's surface (owner rulings, 2026-11-12; open-rulings `width-view-*`).** A storage that
 receives two layouts becomes a view implicitly, with no spelling. `is` may narrow a view back to its

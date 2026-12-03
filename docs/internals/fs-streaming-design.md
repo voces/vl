@@ -332,7 +332,7 @@ header after the body is written, use `writeFileRange(out, 0, header)`.
    is in §7). **`std/buffer.vl`**: add `window`, and change header line 7 to "Only the typed
    views, `window` and `storeBytes`/`loadBytes` check a range and trap". The helper is NOT
    re-exported from `std:fs`. Then run
-   `deno task gen-std` and add a `docs/internals/std-notes.md` `std:fs` entry covering four
+   `vl run scripts/gen-std.vl` and add a `docs/internals/std-notes.md` `std:fs` entry covering four
    choices: the union source, contiguity, append, and `writeFile` now PROMISING to create a
    missing file (its old comment left that to the host).
 6. **Fixtures**: an intrinsic pin for each slot (`tests/cases/intrinsics/`, `// @skip` for the
@@ -400,7 +400,7 @@ The build still owes the `std-api-reviewer` pass on its diff (build item 7). Thi
 the design-level pass. The reviewer agent's verdict on it follows at the end.
 
 - **§0 embedded map.** Build item 5 regenerates `std/embedded.ts`, and
-  `tests/std_embedded_test.ts` checks it.
+  `tests/vl_std_embedded_test.ts` checks it.
 - **§1 conventions.**
   - lowerCamelCase ✓.
   - Union returns annotated (`IoResult`) ✓.
@@ -544,5 +544,5 @@ The reviewer's `std:fs` header draft fits in 10 lines, replacing lines rather th
 // No path manipulation, no open handles, no truncating to a length, no writes past the end.
 ```
 
-The diff-level pass, including `tests/std_embedded_test.ts`, is still owed at build time
+The diff-level pass, including `tests/vl_std_embedded_test.ts`, is still owed at build time
 (build item 7).

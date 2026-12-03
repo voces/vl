@@ -16,13 +16,13 @@ and is *written down*, rather than drifting in because nobody compared.
 
 **Is the module actually shipped?** Run:
 
-    deno test -A --no-check tests/std_embedded_test.ts
+    deno test -A --no-check tests/vl_std_embedded_test.ts
 
 The CLI and the Rust host read `std/` from disk and will pass regardless. **The LSP
 checkers and the playground read only the generated map in `std/embedded.ts`** (§D3), so a
 stale map means the module does not exist in the editor while every command-line probe in
 your review succeeds. That asymmetry is why this is first and why it is mechanical: it is
-invisible from the terminal. Fix is `deno task gen-std`.
+invisible from the terminal. Fix is `vl run scripts/gen-std.vl`.
 
 ---
 
