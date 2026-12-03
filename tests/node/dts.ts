@@ -8,51 +8,27 @@
 //      export entries read off the built module's bytes, under `--import-memory`
 //      as well.
 //   3. IT TYPE-CHECKS AGAINST A HOST STUB, and the stub then instantiates the real module and
-//      calls an export. A stub that gets one type wrong fails `deno check`, so the check bites.
+//      calls an export. A stub that gets one type wrong fails `tsc --noEmit`, so the check bites.
 //
 // @test-timing native
 
-import { COMPILER, ROOT, VL, exists } from "./support/tree.ts";
-import { exportEntries, importEntries } from "./support/wasmSections.ts";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import process from "node:process";
+import { test } from "node:test";
+import { exportEntries, importEntries } from "../support/wasmSections.ts";
+import { COMPILER, exec, ROOT, SKIP, VL, withDir } from "./support/vl.ts";
 
-const STD = `${ROOT}/std`;
-const FIX = `${ROOT}/tests/fixtures/dts`;
-const GATED = Deno.env.get("SELFHOST_NATIVE_ALIGN") === "1";
-const ENABLED = GATED && exists(VL) && exists(COMPILER);
-if (GATED && !ENABLED) {
-  console.warn("[vl-dts] skipped — missing vl binary or seed wasm.");
-}
+const FIX = join(ROOT, "tests/fixtures/dts");
+const TSC = join(ROOT, "node_modules/.bin/tsc");
 
-const dec = new TextDecoder();
-const run = async (cmd: string, args: string[], cwd?: string) => {
-  const { code, stdout, stderr } = await new Deno.Command(cmd, {
-    args,
-    cwd,
-    stdout: "piped",
-    stderr: "piped",
-    env: { RUST_BACKTRACE: "0", NO_COLOR: "1", VL_STD: STD },
-  }).output();
-  return { code, out: dec.decode(stdout), err: dec.decode(stderr) };
-};
-
-/** Builds the fixture into a fresh directory; answers the module path and the declaration's text. */
-const build = async (extra: string[] = []) => {
-  const dir = await Deno.makeTempDir({ prefix: "vl_dts_" });
-  const wasm = `${dir}/entry.wasm`;
-  const dts = `${dir}/entry.d.ts`;
-  const r = await run(VL, [
-    "build",
-    `${FIX}/entry.vl`,
-    "-o",
-    wasm,
-    "--dts",
-    dts,
-    ...extra,
-    "--compiler",
-    COMPILER,
-  ]);
+/** Builds the fixture into `dir`; answers the module path and the declaration's text. */
+const build = (dir: string, extra: string[] = []) => {
+  const wasm = join(dir, "entry.wasm");
+  const dts = join(dir, "entry.d.ts");
+  const r = exec(VL, ["build", join(FIX, "entry.vl"), "-o", wasm, "--dts", dts, ...extra, "--compiler", COMPILER]);
   if (r.code !== 0) throw new Error(`vl build --dts: want exit 0, got ${r.code}\n${r.err}`);
-  return { dir, wasm, dts, text: await Deno.readTextFile(dts) };
+  return { wasm, dts, text: readFileSync(dts, "utf8") };
 };
 
 /** The `module.name` keys a declaration's members spell, one level under each interface. */
@@ -78,8 +54,8 @@ const sameList = (what: string, want: string[], got: string[]) => {
   }
 };
 
-const boundaryMatches = async (wasm: string, text: string) => {
-  const bytes = await Deno.readFile(wasm);
+const boundaryMatches = (wasm: string, text: string) => {
+  const bytes = new Uint8Array(readFileSync(wasm));
   sameList(
     "VlImports members vs the import section",
     importEntries(bytes).map((i) => `${i.module}.${i.name}`).sort(),
@@ -92,38 +68,31 @@ const boundaryMatches = async (wasm: string, text: string) => {
   );
 };
 
-Deno.test({
-  name: "vl build --dts: the golden, and the binary's own import and export entries",
-  ignore: !ENABLED,
-  fn: async () => {
-    const b = await build();
-    const golden = await Deno.readTextFile(`${FIX}/entry.d.ts`);
+test("vl build --dts: the golden, and the binary's own import and export entries", { skip: SKIP }, () =>
+  withDir("vl-node-dts-", (dir) => {
+    const b = build(dir);
+    const golden = readFileSync(join(FIX, "entry.d.ts"), "utf8");
     if (b.text !== golden) {
       const regen = `vl build tests/fixtures/dts/entry.vl -o /dev/null --dts tests/fixtures/dts/entry.d.ts`;
       throw new Error(`declaration drifted from the golden (regen: ${regen})\n--- want\n${golden}\n--- got\n${b.text}`);
     }
-    await boundaryMatches(b.wasm, b.text);
-    await Deno.remove(b.dir, { recursive: true });
-  },
-});
+    boundaryMatches(b.wasm, b.text);
+  }));
 
-Deno.test({
-  name: "vl build --dts --import-memory: env.memory is an import and memory is not exported",
-  ignore: !ENABLED,
-  fn: async () => {
-    const b = await build(["--import-memory", "--heap-base=4096"]);
+test("vl build --dts --import-memory: env.memory is an import and memory is not exported", { skip: SKIP }, () =>
+  withDir("vl-node-dts-", (dir) => {
+    const b = build(dir, ["--import-memory", "--heap-base=4096"]);
     if (!b.text.includes("  env: {\n    memory: WebAssembly.Memory;\n  };\n")) {
       throw new Error(`want an env.memory member, got:\n${b.text}`);
     }
-    await boundaryMatches(b.wasm, b.text);
-    await Deno.remove(b.dir, { recursive: true });
-  },
-});
+    boundaryMatches(b.wasm, b.text);
+  }));
 
 // The host a browser loader would write, typed by the generated declaration. `ok` instantiates
 // the real module with it and calls an export; `bad` returns a number where an i64 is declared.
 const stub = (nowMillis: string) =>
-  `import type { VlExports, VlImports } from "./entry.d.ts";
+  `import { readFileSync } from "node:fs";
+import type { VlExports, VlImports } from "./entry.d.ts";
 const imports: VlImports = {
   imports: {
     __print_i32__: (_v: number) => {},
@@ -144,7 +113,7 @@ const imports: VlImports = {
     ticks: new WebAssembly.Global({ value: "i64", mutable: true }, 0n),
   },
 };
-const bytes = await Deno.readFile(new URL("./entry.wasm", import.meta.url));
+const bytes = new Uint8Array(readFileSync(new URL("./entry.wasm", import.meta.url)));
 const { instance } = await WebAssembly.instantiate(bytes, { ...imports });
 const ex = instance.exports as unknown as VlExports;
 const ready: number = ex.step(0.75, 2n, 1);
@@ -153,25 +122,37 @@ ex.scratch(16);
 console.log(ready, sum, ex.memory.buffer.byteLength > 0);
 `;
 
-Deno.test({
-  name: "vl build --dts: a host stub type-checks against it, instantiates and runs",
-  ignore: !ENABLED,
-  fn: async () => {
-    const b = await build();
-    const deno = Deno.execPath();
-    await Deno.writeTextFile(`${b.dir}/bad.ts`, stub("1"));
-    const bad = await run(deno, ["check", "--no-config", "bad.ts"], b.dir);
-    if (bad.code === 0 || !bad.err.includes("bigint")) {
-      throw new Error(`control: want deno check to refuse a number for an i64, got exit ${bad.code}\n${bad.err}`);
+/** `tsc --noEmit` over `file`: strict, an ES module with top-level await, Node's types. The
+ * library declarations are not checked (`--skipLibCheck`): the stub is what is graded. */
+const typeCheck = (dir: string, file: string) =>
+  exec(TSC, [
+    "--noEmit",
+    "--strict",
+    "--skipLibCheck",
+    "--target", "es2022",
+    "--module", "esnext",
+    "--moduleResolution", "bundler",
+    "--allowImportingTsExtensions",
+    "--lib", "es2022,dom",
+    "--typeRoots", join(ROOT, "node_modules/@types"),
+    "--types", "node",
+    join(dir, file),
+  ]);
+
+test("vl build --dts: a host stub type-checks against it, instantiates and runs", { skip: SKIP }, () =>
+  withDir("vl-node-dts-", (dir) => {
+    build(dir);
+    writeFileSync(join(dir, "bad.ts"), stub("1"));
+    const bad = typeCheck(dir, "bad.ts");
+    if (bad.code === 0 || !(bad.out + bad.err).includes("bigint")) {
+      throw new Error(`control: want tsc to refuse a number for an i64, got exit ${bad.code}\n${bad.out}${bad.err}`);
     }
-    await Deno.writeTextFile(`${b.dir}/ok.ts`, stub("1700000000000n"));
-    const chk = await run(deno, ["check", "--no-config", "ok.ts"], b.dir);
-    if (chk.code !== 0) throw new Error(`deno check: want exit 0, got ${chk.code}\n${chk.err}`);
-    const ran = await run(deno, ["run", "--no-config", "--allow-read", "ok.ts"], b.dir);
+    writeFileSync(join(dir, "ok.ts"), stub("1700000000000n"));
+    const chk = typeCheck(dir, "ok.ts");
+    if (chk.code !== 0) throw new Error(`tsc: want exit 0, got ${chk.code}\n${chk.out}${chk.err}`);
+    const ran = exec(process.execPath, ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", join(dir, "ok.ts")]);
     // 1.5 + jitter(1700000000000n) / 2 is the stub's arithmetic; `step` answers 1 (0.75 > 0.5 and ready).
     if (ran.code !== 0 || ran.out.trim() !== "1 850000000001.5 true") {
       throw new Error(`stub run: want exit 0 and "1 850000000001.5 true", got ${ran.code} ${JSON.stringify(ran.out)}\n${ran.err}`);
     }
-    await Deno.remove(b.dir, { recursive: true });
-  },
-});
+  }));
