@@ -73,6 +73,9 @@ const vl = async (
     VL_COMPILE_CACHE_TRACE: "1",
     // An ambient verify adds `verified` lines to every trace; a case opts in itself.
     VL_COMPILE_CACHE_VERIFY: "0",
+    // A refusal printed with a backtrace is never stored; a case turns one on itself.
+    RUST_BACKTRACE: "0",
+    RUST_LIB_BACKTRACE: "0",
     NO_COLOR: "1",
     PATH,
     ...set,
@@ -420,17 +423,6 @@ test("controls: an inert variable hits, a bypass variable neither hits nor store
     expect((await vl(BUILD, p, { VL_COMPILE_CACHE: "0" })).trace, [
       "off (not enabled)",
     ], "opt-in only");
-    // A failed compile stores nothing.
-    await Deno.writeTextFile(
-      `${p}/main.vl`,
-      'import { gone } from "./missing"\nprint(gone)\n',
-    );
-    const bad = await vl(BUILD, p);
-    expect(
-      [bad.code !== 0, bad.trace, files(tmp).length],
-      [true, ["miss"], n],
-      "a failed compile",
-    );
   } finally {
     await Deno.remove(tmp, { recursive: true });
   }
@@ -486,6 +478,54 @@ test("verify mode exits 71 when a stored result differs from a cold compile", as
     if (!v.err.includes("compile cache MISMATCH")) {
       throw new Error(`no mismatch message:\n${v.err}`);
     }
+  } finally {
+    await Deno.remove(tmp, { recursive: true });
+  }
+});
+
+test("a refused compile hits with the cold run's text and exit code: build, run, a test file", async () => {
+  // The refusal reads an absent `./missing`, so the file appearing must miss it.
+  const { tmp, p } = await setup();
+  try {
+    const GONE = 'import { gone } from "./missing"\nprint(gone)\n';
+    await Deno.writeTextFile(`${p}/gone.vl`, GONE);
+    await Deno.writeTextFile(`${p}/c.test.vl`, TEST_B + 'let n: i32 = "s"\n');
+    for (
+      const args of [
+        ["build", "gone.vl", "-o", "gone.wasm"],
+        ["run", "gone.vl"],
+        ["run", "main.vl"],
+        ["test", "a.test.vl", "c.test.vl"],
+      ]
+    ) {
+      const what = args.join(" ");
+      const cold = await vl(args, p);
+      if (!cold.trace.includes("stored")) {
+        throw new Error(`${what}: want a store, got ${JSON.stringify(cold.trace)}`);
+      }
+      const hit = await vl(args, p);
+      expect([...new Set(hit.trace)], ["hit"], `${what}: warm`);
+      expect(shown(hit), shown(cold), `${what}: the hit shows what the cold run showed`);
+      const v = await vl(args, p, { VL_COMPILE_CACHE_VERIFY: "1" });
+      expect([v.code, shown(v)], [cold.code, shown(cold)], `${what}: verify agrees`);
+    }
+    const bad = await vl(["run", "gone.vl"], p);
+    if (bad.code !== 1 || !bad.err.includes("Error: ")) {
+      throw new Error(`the refusal should exit 1 with its error\n${bad.err}`);
+    }
+    await Deno.writeTextFile(`${p}/missing.vl`, "export const gone = 7\n");
+    const fixed = await vl(["run", "gone.vl"], p);
+    expect([fixed.code, fixed.trace, fixed.out], [0, ["miss", "stored"], "7\n"], "./missing written");
+    // With a backtrace the text is a function of where the error was made: not stored.
+    const bt = await vl(["build", "main.vl", "-o", "x.wasm"], p, { RUST_LIB_BACKTRACE: "1" });
+    await Deno.writeTextFile(`${p}/missing.vl`, "");
+    const n = files(tmp).length;
+    const btBad = await vl(["build", "gone.vl", "-o", "gone.wasm"], p, { RUST_LIB_BACKTRACE: "1" });
+    expect(
+      [bt.trace, btBad.code, btBad.trace, files(tmp).length],
+      [["miss", "stored"], 1, ["miss"], n],
+      "a backtrace is keyed, and a refusal printed with one is not stored",
+    );
   } finally {
     await Deno.remove(tmp, { recursive: true });
   }

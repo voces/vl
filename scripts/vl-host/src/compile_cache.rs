@@ -11,8 +11,9 @@
 // guest; when every reply matches, the guest would have asked for the same things and been
 // told the same things, so it would have emitted the same bytes, and the result is served.
 //
-// Only the guest's emitted bytes are stored. A failed compile, a trap, and any run under a
-// bypass variable store nothing. Stage S2 adds one more action kind, `opt`: the host's `-O`
+// A compile stores the guest's emitted bytes, or the text of a refusal the compiler reported,
+// which a hit prints again with the same exit code. A trap, an invalid module, and any run
+// under a bypass variable store nothing. Stage S2 adds one more action kind, `opt`: the host's `-O`
 // chain (its own steps and `wasm-opt`), keyed on the bytes it is given rather than on a
 // transcript, whose result is the final module and its source map. Kind `check` is one
 // whole `vl check` invocation: its transcript is every module read and directory listing of
@@ -87,13 +88,19 @@ fn is_bypass(k: &str) -> bool {
         || k.ends_with("_EXPLAIN")
 }
 
-/// Every `VL_*` and `BINARYEN_*` variable that is neither inert nor bypass, sorted. The
+/// What decides whether a printed error carries a backtrace: keyed, since a stored refusal's
+/// text is printed through one.
+const BACKTRACE_VARS: &[&str] = &["RUST_BACKTRACE", "RUST_LIB_BACKTRACE"];
+
+/// Every `VL_*` and `BINARYEN_*` variable that is neither inert nor bypass, and the backtrace
+/// variables, sorted. The
 /// default is over-keying: a missing input is a wrong result, an extra one only a miss.
 fn keyed_env() -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = std::env::vars_os()
         .map(|(k, val)| (k.to_string_lossy().into_owned(), val.to_string_lossy().into_owned()))
         .filter(|(k, _)| {
-            (k.starts_with("VL_") || k.starts_with("BINARYEN_")) && !INERT.contains(&k.as_str())
+            (k.starts_with("VL_") || k.starts_with("BINARYEN_") || BACKTRACE_VARS.contains(&k.as_str()))
+                && !INERT.contains(&k.as_str())
         })
         .collect();
     v.sort();
@@ -383,16 +390,16 @@ impl Action {
 }
 
 /// Run one action through the cache. On a hit, `from_hit` turns the stored bytes into the
-/// caller's result; under `VL_COMPILE_CACHE_VERIFY=1` the action is ALSO compiled cold and a
-/// difference exits with `EXIT_CACHE_MISMATCH`. On a miss, `compile` runs with this thread's
-/// module reads recorded, and `emitted` says which of its results may be stored (a failed
-/// or invalid compile returns `None` and stores nothing).
+/// caller's result, a refusal included; under `VL_COMPILE_CACHE_VERIFY=1` the action is ALSO
+/// compiled cold and a difference exits with `EXIT_CACHE_MISMATCH`. On a miss, `compile`
+/// runs with this thread's module reads recorded, and `stored` says which of its results may
+/// be stored and as what (a trap, an invalid module or an I/O failure returns `None`).
 pub fn serve<T>(
     action: Option<&Action>,
     read: &dyn Fn(&str) -> Option<String>,
     mut compile: impl FnMut() -> wasmtime::Result<T>,
-    emitted: impl Fn(&T) -> Option<Vec<u8>>,
-    from_hit: impl FnOnce(Vec<u8>) -> T,
+    stored: impl Fn(&wasmtime::Result<T>) -> Option<Vec<u8>>,
+    from_hit: impl FnOnce(Vec<u8>) -> wasmtime::Result<T>,
 ) -> wasmtime::Result<T> {
     let Some(action) = action else {
         return compile();
@@ -400,10 +407,10 @@ pub fn serve<T>(
     if let Some((bytes, rkey)) = action.lookup(read) {
         action.trace("hit");
         if !action.verify {
-            return Ok(from_hit(bytes));
+            return from_hit(bytes);
         }
-        let cold = compile()?;
-        let fresh = emitted(&cold);
+        let cold = compile();
+        let fresh = stored(&cold);
         if fresh.as_deref() != Some(&bytes[..]) {
             let at = fresh.as_ref().map_or(0, |f| {
                 f.iter().zip(&bytes).position(|(a, b)| a != b).unwrap_or(f.len().min(bytes.len()))
@@ -415,12 +422,12 @@ pub fn serve<T>(
                 hex(&action.mkey),
                 hex(&rkey),
                 bytes.len(),
-                fresh.map_or_else(|| "no module".to_string(), |f| format!("{} bytes", f.len())),
+                fresh.map_or_else(|| "no storable result".to_string(), |f| format!("{} bytes", f.len())),
             );
             std::process::exit(EXIT_CACHE_MISMATCH);
         }
         action.trace("verified");
-        return Ok(cold);
+        return cold;
     }
     action.trace("miss");
     let result;
@@ -438,12 +445,21 @@ pub fn serve<T>(
         result = compile();
         RECORDING.with(|r| r.borrow_mut().take()).unwrap_or_default()
     };
-    if let Ok(t) = &result {
-        if let Some(bytes) = emitted(t) {
-            action.store(reads, &bytes);
-        }
+    if let Some(bytes) = stored(&result) {
+        action.store(reads, &bytes);
     }
     result
+}
+
+/// Whether an error made now carries a captured backtrace in its printed form
+/// (`RUST_LIB_BACKTRACE`, else `RUST_BACKTRACE`, not `0`). A refusal's text is then a
+/// function of where it was made, so a refusal is not stored.
+pub fn backtraces_on() -> bool {
+    let on = |v: std::ffi::OsString| !v.is_empty() && v != "0";
+    match std::env::var_os("RUST_LIB_BACKTRACE") {
+        Some(v) => on(v),
+        None => std::env::var_os("RUST_BACKTRACE").is_some_and(on),
+    }
 }
 
 #[cfg(test)]
