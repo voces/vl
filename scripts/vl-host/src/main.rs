@@ -12289,7 +12289,7 @@ fn inlay_probe(args: &[String], compiler: &CompilerSource) -> Result<()> {
             None => -1,
         };
         let mut line = String::from("{\"file\":");
-        json_string(&mut line, path);
+        push_json_str(&mut line, path);
         line.push_str(&format!(",\"rc\":{rc},\"neg\":{negs},\"types\":["));
         let mut first = true;
         for h in 0..scan.call(&mut store, ())? {
@@ -12302,12 +12302,26 @@ fn inlay_probe(args: &[String], compiler: &CompilerSource) -> Result<()> {
                 line.push(',');
             }
             first = false;
-            json_string(&mut line, &ty);
+            push_json_str(&mut line, &ty);
         }
         line.push_str("]}");
         writeln!(out, "{line}")?;
     }
     Ok(())
+}
+
+/// Append `s` to `out` as a JSON string.
+fn push_json_str(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 /// `vl build`'s compile-cache action: keyed on `staged` (what `compile_vl_instance` stages:
