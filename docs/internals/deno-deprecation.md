@@ -228,7 +228,7 @@ with the TS host). Split by subject:
   rule (a failure is a thrown `Error` with want/got, which `node --test` reports as-is). Ruled by the
   coordinator, not the owner; the owner may overrule it.
 
-- **The population, by family (2026-12-03, after the `lsp_*` move: 299 `tests/*_test.ts`).**
+- **The population, by family (2026-12-03, after the seed-host move: 274 `tests/*_test.ts`).**
   A family moves as one PR, with the same test count on both sides, file by file. The target
   runner follows what the file tests, not its name: TS that outlives the compiler goes to
   `node --test`, a check over repo files to a `.vl` script, a program's behaviour to `vl test`.
@@ -240,8 +240,8 @@ with the TS host). Split by subject:
   | `oracle_*` | 3 | `node --test` | `scripts/oracle/*.ts` until J3 ports it. |
   | `ci_*`, `tests_readme`, `roadmap_honest`, `budget_*`, `ir_*`, `keyword_vocabulary` | 18 | `.vl` (repo-meta) | Readers of ci.yml, docs and ratchet files. |
   | `cases_wasm_*` | 4 | `vl test` | The oracle; needs the directive-corpus runner. |
-  | `selfhost_native_*` | 20 | `vl test` / `.vl` | Mixed: CLI behaviour, seed ABI, repo checks. |
-  | `vl_*` | 245 | `vl test` mostly | Mixed: 36 are census `seed host`s that run the seed on V8; classify per PR. |
+  | `selfhost_native_*` | 17 | `vl test` / `.vl` | Mixed: CLI behaviour, seed ABI, repo checks. 3 seed hosts moved (J2 PR 2). |
+  | `vl_*` | 223 | `vl test` mostly | Mixed. Its 24 census `seed host`s moved to `node --test` (J2 PR 2). |
   | other (`cli_host_tables`, `fetch_seed`, `kill_matrix_report`, `module_gate_agreement`) | 4 | per file | |
 - **J2 PR 1, `lsp_*` (2026-12-03).** All 43 files moved to `tests/node/lsp_*.ts` by one scripted
   conversion: `Deno.test` to `node:test`, the seed from `tests/node/support/vl.ts`
@@ -250,6 +250,22 @@ with the TS host). Split by subject:
   left ci.yml's editor list and run in `npm run test:node` (ci-release-shape, gate.sh's "node
   tests" row). `deno check` reports the same 41 type errors on the moved files as on the
   originals, which run `--no-check`.
+- **J2 PR 2, the seed hosts (2026-12-03).** The 27 Deno files the census lists as `seed host`,
+  other than the three `playground_*` ones, moved to `tests/node/` under the same scripted
+  conversion: the `vl_` or `selfhost_native_` prefix and the `_test` suffix dropped
+  (`vl_check_skip_test.ts` is `tests/node/check_skip.ts`). They run the seed on Node's V8 as
+  they ran it on Deno's, including the `WebAssembly.validate` of `parse_replay` and
+  `shared_instance_order`. The other two validate residues move with their files:
+  `playground_claim_invalid_module` with the playground files, and `vl_instance_state_leak` (a
+  census `standalone`, on `nativeRun`) with the standalones.
+  - Support: `sharedInstance.ts` and `sharedInstanceDiff.ts` moved to `tests/node/support/`
+    (`scripts/shared-instance-diff.ts` imports the latter from there), and
+    `tests/node/support/tree.ts` is `tests/support/tree.ts`'s Node twin, with `command` in
+    place of `Deno.Command`.
+  - `parse_image_stable` is the parse-image tooling family's suite: `tooling-surface.sh --run
+    <family>` now runs a family's suite on its runner, for gate.sh and sweep.yml.
+  - Counts: 144 tests on Deno (139 pass, 5 skip), 144 on Node with the same names and outcomes,
+    file for file. Census: seed hosts 30 Deno and 7 Node before, 3 and 34 after.
 
 ### J3 — build/dev scripts
 - **`gen-std` — DONE (2026-12-03):** `scripts/gen-std.vl` replaces `scripts/gen-std.ts` (ported

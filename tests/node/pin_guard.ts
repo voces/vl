@@ -14,8 +14,10 @@
 //
 // Loads the real seed (`build/vl-compiler.wasm`); absent, the suite self-ignores.
 //
-// Run with:  deno test -A tests/vl_pin_guard_test.ts
+// Run with:  node --test tests/node/pin_guard.ts
 
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
 import { COMPILER, exists } from "./support/tree.ts";
 
 const ignore = !exists(COMPILER);
@@ -29,7 +31,7 @@ type Exports = Record<string, (...args: number[]) => number>;
 
 const compiled = ignore
   ? undefined
-  : new WebAssembly.Module(Deno.readFileSync(COMPILER));
+  : new WebAssembly.Module(readFileSync(COMPILER));
 
 // An empty list pinned by its first push: a hole write outside any solve.
 const PINS = `const xs = []
@@ -62,10 +64,7 @@ const rows = (src: string, arm: number, all: number) => {
   return out;
 };
 
-Deno.test({
-  name: "pin guard: the control counts a pin made outside a solve",
-  ignore,
-  fn() {
+test("pin guard: the control counts a pin made outside a solve", { skip: ignore }, () => {
     const got = rows(PINS, 1, 1);
     const outside = [...got.keys()].filter((k) => k.includes(" | outside | "));
     if (outside.length === 0) {
@@ -75,26 +74,18 @@ Deno.test({
         }`,
       );
     }
-  },
-});
+  });
 
-Deno.test({
-  name: "pin guard: disarmed, no rows",
-  ignore,
-  fn() {
+test("pin guard: disarmed, no rows", { skip: ignore }, () => {
     const got = rows(SOLVE_WRITES, 0, 0);
     if (got.size !== 0) {
       throw new Error(
         `want no rows disarmed, got: ${JSON.stringify([...got])}`,
       );
     }
-  },
-});
+  });
 
-Deno.test({
-  name: "pin guard: a solve's own writes fall outside its delivery questions",
-  ignore,
-  fn() {
+test("pin guard: a solve's own writes fall outside its delivery questions", { skip: ignore }, () => {
     const control = rows(SOLVE_WRITES, 1, 1);
     const inSolve = [...control.keys()].filter((k) =>
       k.includes(" | solve | ")
@@ -114,5 +105,4 @@ Deno.test({
         }`,
       );
     }
-  },
-});
+  });

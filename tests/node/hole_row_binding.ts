@@ -10,8 +10,10 @@
 //
 // Loads the real seed (`build/vl-compiler.wasm`); absent, the suite self-ignores.
 //
-// Run with:  deno test -A tests/vl_hole_row_binding_test.ts
+// Run with:  node --test tests/node/hole_row_binding.ts
 
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
 import { COMPILER, exists } from "./support/tree.ts";
 
 const ignore = !exists(COMPILER);
@@ -25,7 +27,7 @@ type Exports = Record<string, (...args: number[]) => number>;
 
 const compiled = ignore
   ? undefined
-  : new WebAssembly.Module(Deno.readFileSync(COMPILER));
+  : new WebAssembly.Module(readFileSync(COMPILER));
 
 /** Check `src` on a fresh instance; how many rows the probe counted. */
 const short = (src: string) => {
@@ -59,36 +61,23 @@ function run(${runParams}) {
 run(7, add)
 `;
 
-Deno.test({
-  name:
-    "hole-row binding: a set's row short of a name its call binds is completed",
-  ignore,
-  fn() {
+test("hole-row binding: a set's row short of a name its call binds is completed", { skip: ignore }, () => {
     const got = short(program("x, h"));
     if (got != 0) throw new Error(`want 0 short rows, got: ${got}`);
-  },
-});
+  });
 
-Deno.test({
-  name: "hole-row binding: a row binding no set is still counted",
-  ignore,
-  fn() {
-    const src = Deno.readTextFileSync(
+test("hole-row binding: a row binding no set is still counted", { skip: ignore }, () => {
+    const src = readFileSync(
       new URL(
-        "./cases/functions/forwarder-literal-adapts-to-callee-param.vl",
+        "../cases/functions/forwarder-literal-adapts-to-callee-param.vl",
         import.meta.url,
-      ),
+      ), "utf8",
     );
     const got = short(src);
     if (got < 1) throw new Error(`want at least 1 short row, got: ${got}`);
-  },
-});
+  });
 
-Deno.test({
-  name: "hole-row binding: a row that is the whole binding is not counted",
-  ignore,
-  fn() {
+test("hole-row binding: a row that is the whole binding is not counted", { skip: ignore }, () => {
     const got = short(program("x: i32, h"));
     if (got != 0) throw new Error(`want 0 short rows, got: ${got}`);
-  },
-});
+  });

@@ -2,8 +2,10 @@
 // (rc, every diagnostic, module bytes) right after another program on one reused instance, as the
 // LSP, the playground and the case suite reuse one. A leak shows only after the right predecessor,
 // so each program runs after predecessors chosen to COLLIDE with it (most declared type and field
-// names in common) and one seeded random one. Used by `tests/vl_shared_instance_diff_test.ts`
+// names in common) and one seeded random one. Used by `tests/node/shared_instance_diff.ts`
 // (a sample, in the gate) and `scripts/shared-instance-diff.ts` (the whole corpus, on the sweep).
+
+import { readdirSync, readFileSync } from "node:fs";
 
 type Exports = Record<string, (...args: number[]) => number>;
 
@@ -30,19 +32,19 @@ export const corpus = (casesDir: string): Prog[] => {
   const files: string[] = [];
   const walk = (d: string) => {
     for (
-      const e of [...Deno.readDirSync(d)].sort((a, b) =>
+      const e of [...readdirSync(d, { withFileTypes: true })].sort((a, b) =>
         a.name < b.name ? -1 : 1
       )
     ) {
       const p = `${d}/${e.name}`;
-      if (e.isDirectory) walk(p);
+      if (e.isDirectory()) walk(p);
       else if (p.endsWith(".vl")) files.push(p);
     }
   };
   walk(casesDir);
   const out: Prog[] = [];
   for (const path of files) {
-    const src = Deno.readTextFileSync(path);
+    const src = readFileSync(path, "utf8");
     if (/^\s*import\b/m.test(src) || /\/\/ file:/.test(src)) continue;
     out.push({ path, src, names: declaredNames(src) });
   }

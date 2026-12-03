@@ -13,8 +13,10 @@
 //
 // Loads the real seed (`build/vl-compiler.wasm`); absent, the suite self-ignores.
 //
-// Run with:  deno test -A tests/vl_elab_arg_rep_test.ts
+// Run with:  node --test tests/node/elab_arg_rep.ts
 
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
 import { COMPILER, exists } from "./support/tree.ts";
 
 const ignore = !exists(COMPILER);
@@ -28,7 +30,7 @@ type Exports = Record<string, (...args: number[]) => number>;
 
 const compiled = ignore
   ? undefined
-  : new WebAssembly.Module(Deno.readFileSync(COMPILER));
+  : new WebAssembly.Module(readFileSync(COMPILER));
 
 /** Check `src` on a fresh instance and return the probe's grade. */
 const probe = (src: string) => {
@@ -139,104 +141,68 @@ print(id(3))
 print(id("s"))
 `;
 
-Deno.test({
-  name: "elab-arg-rep: a bundle parameter is delivered at its closures' record",
-  ignore,
-  fn() {
+test("elab-arg-rep: a bundle parameter is delivered at its closures' record", { skip: ignore }, () => {
     const got = probe(BUNDLE);
     if (got.bad !== 0 || got.bundles < 1) {
       throw new Error(`want a bundle rep and no break, got ${JSON.stringify(got)}`);
     }
-  },
-});
+  });
 
-Deno.test({
-  name: "elab-arg-rep: a record built wider is delivered at that record",
-  ignore,
-  fn() {
+test("elab-arg-rep: a record built wider is delivered at that record", { skip: ignore }, () => {
     const got = probe(WIDENED);
     if (got.bad !== 0 || got.wides < 1) {
       throw new Error(`want a wider rep and no break, got ${JSON.stringify(got)}`);
     }
-  },
-});
+  });
 
-Deno.test({
-  name: "elab-arg-rep: a plain argument is delivered at its type",
-  ignore,
-  fn() {
+test("elab-arg-rep: a plain argument is delivered at its type", { skip: ignore }, () => {
     const got = probe(PLAIN);
     if (got.bad !== 0 || got.bundles !== 0 || got.wides !== 0) {
       throw new Error(`want no rep apart from the type, got ${JSON.stringify(got)}`);
     }
-  },
-});
+  });
 
-Deno.test({
-  name: "elab-arg-rep: an argument a rep-keyed call builds wider records its built record",
-  ignore,
-  fn() {
+test("elab-arg-rep: an argument a rep-keyed call builds wider records its built record", { skip: ignore }, () => {
     const got = probe(REP_KEYED);
     if (got.bad !== 0 || got.built < 1) {
       throw new Error(`want a built record, got ${JSON.stringify(got)}`);
     }
-  },
-});
+  });
 
-Deno.test({
-  name: "elab-arg-rep: a record handed to a wider declared field records no built record",
-  ignore,
-  fn() {
+test("elab-arg-rep: a record handed to a wider declared field records no built record", { skip: ignore }, () => {
     const got = probe(COVARIANT);
     if (got.bad !== 0 || got.built !== 0) {
       throw new Error(`want no built record, got ${JSON.stringify(got)}`);
     }
-  },
-});
+  });
 
-Deno.test({
-  name: "elab-arg-rep: a lambda taking its own bundle is delivered as a closure, not a record",
-  ignore,
-  fn() {
+test("elab-arg-rep: a lambda taking its own bundle is delivered as a closure, not a record", { skip: ignore }, () => {
     const got = probe(CLOSURE_BUNDLE);
     if (got.bad !== 0 || got.closures !== 1 || got.records !== 2) {
       throw new Error(`want a closure rep and no bundle record, got ${JSON.stringify(got)}`);
     }
-  },
-});
+  });
 
-Deno.test({
-  name: "elab-arg-rep: a record written with a bundle's shape is not a delivered bundle",
-  ignore,
-  fn() {
+test("elab-arg-rep: a record written with a bundle's shape is not a delivered bundle", { skip: ignore }, () => {
     const got = probe(BUNDLE_SHAPED);
     // Records interning by structure would fold `B` into the bundle and read twins 0.
     if (got.bad !== 0 || got.delivered < 1 || got.twins < 1) {
       throw new Error(`want a delivered bundle and an undelivered twin, got ${JSON.stringify(got)}`);
     }
-  },
-});
+  });
 
-Deno.test({
-  name: "elab-arg-rep: a hole-leaf list literal is delivered built at its parameter's type",
-  ignore,
-  fn() {
+test("elab-arg-rep: a hole-leaf list literal is delivered built at its parameter's type", { skip: ignore }, () => {
     const got = probe(CONVERTED);
     if (got.bad !== 0 || got.conv < 1 || got.convBad !== 0) {
       throw new Error(`want a converting delivery, got ${JSON.stringify(got)}`);
     }
-  },
-});
+  });
 
-Deno.test({
-  name: "elab-arg-rep: a joined read and a closed list of literals record no converting delivery",
-  ignore,
-  fn() {
+test("elab-arg-rep: a joined read and a closed list of literals record no converting delivery", { skip: ignore }, () => {
     for (const src of [JOINED, CLOSED_LIST, PLAIN]) {
       const got = probe(src);
       if (got.bad !== 0 || got.conv !== 0 || got.convBad !== 0) {
         throw new Error(`want no converting delivery, got ${JSON.stringify(got)}`);
       }
     }
-  },
-});
+  });

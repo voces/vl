@@ -14,8 +14,10 @@
 //
 // Loads the real seed (`build/vl-compiler.wasm`); absent, the suite self-ignores.
 //
-// Run with:  deno test -A tests/vl_probe_rollback_test.ts
+// Run with:  node --test tests/node/probe_rollback.ts
 
+import { readdirSync, readFileSync } from "node:fs";
+import { test } from "node:test";
 import { COMPILER, exists } from "./support/tree.ts";
 
 const ignore = !exists(COMPILER);
@@ -29,7 +31,7 @@ type Exports = Record<string, (...args: number[]) => number>;
 
 const compiled = ignore
   ? undefined
-  : new WebAssembly.Module(Deno.readFileSync(COMPILER));
+  : new WebAssembly.Module(readFileSync(COMPILER));
 
 // An un-annotated return in a recursion group puts `f` through `inferReturnsPrePass`, whose
 // quiet check of the body records the mismatch and then drops it.
@@ -65,26 +67,18 @@ const rows = (src: string, arm: number, skip: number, build = false) => {
 const show = (m: Map<string, number>) =>
   [...m].map(([k, n]) => `${k}=${n}`).sort().join("; ");
 
-Deno.test({
-  name: "probe rollback: a skipped rollback is named at its probe",
-  ignore,
-  fn() {
+test("probe rollback: a skipped rollback is named at its probe", { skip: ignore }, () => {
     const got = show(rows(ERR_IN_INFERRED, 1, 1));
     const want =
       "inferReturnsPrePass | T.diags | +=1; inferReturnsPrePass | ran=1";
     if (got !== want) throw new Error(`want: ${want}\n  got:  ${got}`);
-  },
-});
+  });
 
-Deno.test({
-  name: "probe rollback: with the rollback intact the probe moves nothing",
-  ignore,
-  fn() {
+test("probe rollback: with the rollback intact the probe moves nothing", { skip: ignore }, () => {
     const got = show(rows(ERR_IN_INFERRED, 1, 0));
     const want = "inferReturnsPrePass | ran=1";
     if (got !== want) throw new Error(`want: ${want}\n  got:  ${got}`);
-  },
-});
+  });
 
 // Programs that each showed one site leaving rows behind before its set was widened; on the
 // census every one of them now moves no table at any probe.
@@ -110,14 +104,11 @@ const KEYED_LEAKED_BEFORE = [
 ];
 const KEYED_MAPS = ["tpIfJoinAt", "tpIfOkAt", "dJoinRelayed"];
 
-Deno.test({
-  name: "probe rollback: no probe leaves a keyed join map grown",
-  ignore,
-  fn() {
+test("probe rollback: no probe leaves a keyed join map grown", { skip: ignore }, () => {
     const bad: string[] = [];
     for (const f of KEYED_LEAKED_BEFORE) {
-      const src = Deno.readTextFileSync(
-        new URL(`./cases/${f}`, import.meta.url),
+      const src = readFileSync(
+        new URL(`../cases/${f}`, import.meta.url), "utf8",
       );
       const moved = [...rows(src, 1, 0, true)].filter(([k]) =>
         KEYED_MAPS.some((m) => k.includes(`| ${m} |`))
@@ -127,17 +118,13 @@ Deno.test({
     if (bad.length > 0) {
       throw new Error(`want no keyed map moved, got:\n  ${bad.join("\n  ")}`);
     }
-  },
-});
+  });
 
-Deno.test({
-  name: "probe rollback: the sites that leaked leave no table behind",
-  ignore,
-  fn() {
+test("probe rollback: the sites that leaked leave no table behind", { skip: ignore }, () => {
     const bad: string[] = [];
     for (const f of LEAKED_BEFORE) {
-      const src = Deno.readTextFileSync(
-        new URL(`./cases/${f}`, import.meta.url),
+      const src = readFileSync(
+        new URL(`../cases/${f}`, import.meta.url), "utf8",
       );
       const moved = [...rows(src, 1, 0, true)].filter(([k]) =>
         !k.endsWith("| ran")
@@ -147,20 +134,16 @@ Deno.test({
     if (bad.length > 0) {
       throw new Error(`want no table moved, got:\n  ${bad.join("\n  ")}`);
     }
-  },
-});
+  });
 
 // A re-ask nested in `assignableExpr` during an instance's elaboration re-check is a quiet probe of
 // its own: it bumps `quietDepth`, so `stampsStand()` refuses it and no rep stamp leaks from it.
 // With the bump removed this program sends the compiler into unbounded recursion.
 const NESTED_REASK = "generics/generic-complement-list-union-positions.vl";
 
-Deno.test({
-  name: "probe rollback: a re-ask inside an instance's re-check stamps nothing",
-  ignore,
-  fn() {
-    const src = Deno.readTextFileSync(
-      new URL(`./cases/${NESTED_REASK}`, import.meta.url),
+test("probe rollback: a re-ask inside an instance's re-check stamps nothing", { skip: ignore }, () => {
+    const src = readFileSync(
+      new URL(`../cases/${NESTED_REASK}`, import.meta.url), "utf8",
     );
     const moved = [...rows(src, 1, 0, true)].filter(([k]) =>
       !k.endsWith("| ran")
@@ -168,8 +151,7 @@ Deno.test({
     if (moved.length > 0) {
       throw new Error(`want no table moved, got: ${show(new Map(moved))}`);
     }
-  },
-});
+  });
 
 // Every module-level keyed map a quiet probe can reach is classified in
 // `scripts/probe-map-classes.tsv`, so a new one fails here until someone says why a probe may
@@ -190,15 +172,15 @@ const MAP_DECL =
   /^(?:export )?(?:let|const) ([A-Za-z0-9_]+)(?:: (?:\{\[|Map<)[^=]*)? = Map\(\)/;
 
 const probeReachMaps = () => {
-  const dir = new URL("../compiler/", import.meta.url);
+  const dir = new URL("../../compiler/", import.meta.url);
   const read = (m: string) => {
     try {
-      return Deno.readTextFileSync(new URL(`${m}.vl`, dir));
+      return readFileSync(new URL(`${m}.vl`, dir), "utf8");
     } catch {
       return undefined;
     }
   };
-  const todo = [...Deno.readDirSync(dir)]
+  const todo = [...readdirSync(dir, { withFileTypes: true })]
     .filter((e) => e.name.endsWith(".vl"))
     .map((e) => e.name.slice(0, -3))
     .filter((m) => /prbEnter\(\)|quietRunOpen\(\)/.test(read(m)!));
@@ -237,11 +219,11 @@ const probeReachMaps = () => {
   return out.sort();
 };
 
-Deno.test("probe rollback: every map a probe reaches is classified", () => {
+test("probe rollback: every map a probe reaches is classified", () => {
   const rows = new Map<string, [string, string]>();
   const bad: string[] = [];
-  const tsv = Deno.readTextFileSync(
-    new URL("../scripts/probe-map-classes.tsv", import.meta.url),
+  const tsv = readFileSync(
+    new URL("../../scripts/probe-map-classes.tsv", import.meta.url), "utf8",
   );
   for (const l of tsv.split("\n")) {
     if (l === "" || l.startsWith("#")) continue;
@@ -269,11 +251,7 @@ Deno.test("probe rollback: every map a probe reaches is classified", () => {
   }
 });
 
-Deno.test({
-  name: "probe rollback: disarmed, it records no row",
-  ignore,
-  fn() {
+test("probe rollback: disarmed, it records no row", { skip: ignore }, () => {
     const got = show(rows(ERR_IN_INFERRED, 0, 1));
     if (got !== "") throw new Error(`want no rows disarmed, got: ${got}`);
-  },
-});
+  });

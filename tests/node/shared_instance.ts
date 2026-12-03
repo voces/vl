@@ -8,6 +8,8 @@
 //
 // The instrument is two arms over the same programs: each on its OWN instance, then all of
 // them through one SHARED instance in order. A pair where the arms DISAGREE is a leak.
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
 import { assertSeed, seedExports } from "./support/sharedInstance.ts";
 
 type E = Record<string, (...a: number[]) => number>;
@@ -42,14 +44,11 @@ type Shape  = Circle | Rect
 const gn: Circle | null = null
 `;
 
-const VICTIM = Deno.readTextFileSync(
-  new URL("./cases/unions/paren-narrowed-receiver-read.vl", import.meta.url),
+const VICTIM = readFileSync(
+  new URL("../cases/unions/paren-narrowed-receiver-read.vl", import.meta.url), "utf8",
 );
 
-Deno.test({
-  name: "shared-instance: D1380's pair no longer leaks — the poisoner's variant seed is cleared",
-  ignore: !assertSeed(),
-  fn: () => {
+test("shared-instance: D1380's pair no longer leaks — the poisoner's variant seed is cleared", { skip: !assertSeed() }, () => {
     if (alone(POISONER) !== 0) throw new Error("the poisoner must compile clean alone");
     if (alone(VICTIM) !== 0) throw new Error("the victim must compile clean alone");
     const [p, v] = shared([POISONER, VICTIM]);
@@ -65,30 +64,22 @@ Deno.test({
           "Some boundary is arming an emit seed it does not clear (see D1563).",
       );
     }
-  },
-});
+  });
 
-Deno.test({
-  name: "shared-instance: the CONTROL pair agrees across arms, so a green above means something",
-  ignore: !assertSeed(),
-  fn: () => {
+test("shared-instance: the CONTROL pair agrees across arms, so a green above means something", { skip: !assertSeed() }, () => {
     // Without this, the leak test could pass on an instance that fails everything. The
     // reversed order is the control D1380's ablation already measured as clean.
     const [a, b] = shared([VICTIM, POISONER]);
     if (a !== 0 || b !== 0) {
       throw new Error(`reversed order must be clean, got victim rc ${a}, poisoner rc ${b}`);
     }
-  },
-});
+  });
 
 // FNREP's start prebuild keeps the start's string-accumulator scan (`strAccStartKeep`); a kept
 // scan with no rows shared the live row map, and the per-compile reset left the live rows
 // standing, so the next program's scan indexed a row map longer than its row lists.
-Deno.test({
-  name: "shared-instance: a kept start scan leaves no string-accumulator rows to the next program",
-  ignore: !assertSeed(),
-  fn: () => {
-    const read = (p: string) => Deno.readTextFileSync(new URL(`./cases/${p}`, import.meta.url));
+test("shared-instance: a kept start scan leaves no string-accumulator rows to the next program", { skip: !assertSeed() }, () => {
+    const read = (p: string) => readFileSync(new URL(`../cases/${p}`, import.meta.url), "utf8");
     const first = read("conditionals/tail-if-value-less-arm.vl");
     const second = read("eval-order/binary-operands.vl");
     if (alone(second) !== 0) throw new Error("the second program must compile clean alone");
@@ -99,5 +90,4 @@ Deno.test({
     if (a !== 0 || b !== 0) {
       throw new Error(`want rc 0 for both on one instance, got ${a} then ${b}`);
     }
-  },
-});
+  });

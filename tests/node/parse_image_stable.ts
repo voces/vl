@@ -12,14 +12,17 @@
 // parse image. gate.sh builds it once and passes `$VL_TOOLING_COMPILER` when the diff touches the
 // parse (`scripts/tooling-surface.sh parse-image`); the Sweep workflow's nightly runs it always.
 // By hand: `vl build compiler/entry_tooling.vl -o /tmp/t.wasm`, then
-// `VL_TOOLING_COMPILER=/tmp/t.wasm deno test -A tests/vl_parse_image_stable_test.ts`.
+// `VL_TOOLING_COMPILER=/tmp/t.wasm node --test tests/node/parse_image_stable.ts`.
 
+import { readFileSync } from "node:fs";
+import process from "node:process";
+import { test } from "node:test";
 import { exists } from "./support/tree.ts";
 
 // `VL_PARSE_IMAGE_COMPILER` grades another tooling compiler, for the before/after of a change to
 // the parse.
-const COMPILER = Deno.env.get("VL_PARSE_IMAGE_COMPILER") ??
-  Deno.env.get("VL_TOOLING_COMPILER") ?? "";
+const COMPILER = process.env.VL_PARSE_IMAGE_COMPILER ??
+  process.env.VL_TOOLING_COMPILER ?? "";
 
 const ENABLED = COMPILER !== "" && exists(COMPILER);
 if (!ENABLED) {
@@ -199,7 +202,7 @@ const libImages = (mode: number): string[] => {
   // One instance for every graph, so all but the first serve lib's tokens from the
   // per-instance token cache while the first tokenizes it: both paths must agree.
   const exp = new WebAssembly.Instance(
-    new WebAssembly.Module(Deno.readFileSync(COMPILER)),
+    new WebAssembly.Module(readFileSync(COMPILER)),
     {},
   ).exports as unknown as Exports;
   return GRAPHS.map((g) => {
@@ -211,10 +214,7 @@ const libImages = (mode: number): string[] => {
   });
 };
 
-Deno.test({
-  name: "parse-image: lib.vl's relative image is one text in every graph",
-  ignore: !ENABLED,
-  fn: () => {
+test("parse-image: lib.vl's relative image is one text in every graph", { skip: !ENABLED }, () => {
     const imgs = libImages(1);
     if (!imgs[0].includes("\next ") || !imgs[0].includes("\nextg ")) {
       throw new Error(
@@ -240,14 +240,9 @@ Deno.test({
         );
       }
     }
-  },
-});
+  });
 
-Deno.test({
-  name:
-    "parse-image: the absolute image (the arena as stored) moves across the same graphs",
-  ignore: !ENABLED,
-  fn: () => {
+test("parse-image: the absolute image (the arena as stored) moves across the same graphs", { skip: !ENABLED }, () => {
     const imgs = libImages(2);
     if (imgs[1] === imgs[0] || imgs[2] === imgs[0] || imgs[2] === imgs[1]) {
       throw new Error(
@@ -255,16 +250,11 @@ Deno.test({
           "arena and the relative check above is vacuous",
       );
     }
-  },
-});
+  });
 
-Deno.test({
-  name:
-    "parse-image: each image carries its own module's parse flags, not the graph's so far",
-  ignore: !ENABLED,
-  fn: () => {
+test("parse-image: each image carries its own module's parse flags, not the graph's so far", { skip: !ENABLED }, () => {
     const exp = new WebAssembly.Instance(
-      new WebAssembly.Module(Deno.readFileSync(COMPILER)),
+      new WebAssembly.Module(readFileSync(COMPILER)),
       {},
     ).exports as unknown as Exports;
     const imgs = imagesOf(exp, 1, GRAPHS[3]);
@@ -286,5 +276,4 @@ Deno.test({
         );
       }
     }
-  },
-});
+  });

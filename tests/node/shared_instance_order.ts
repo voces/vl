@@ -7,21 +7,23 @@
 // corpus oracle drive (`createWasmChecker`), which the single-module leak harness
 // (`vl_instance_state_leak_test.ts`) does not reach.
 
-import { filePath } from "./support/filePath.ts";
-import { createWasmChecker, type Exports } from "../lsp/src/wasmChecker.ts";
-import { wrapStdReader } from "../lsp/src/editorText.ts";
+import { readFileSync, statSync } from "node:fs";
+import { test } from "node:test";
+import { COMPILER } from "./support/tree.ts";
+import { createWasmChecker, type Exports } from "../../lsp/src/wasmChecker.ts";
+import { wrapStdReader } from "../../lsp/src/editorText.ts";
 
-const SEED = filePath(new URL("../build/vl-compiler.wasm", import.meta.url));
+const SEED = COMPILER;
 const seedExists = (() => {
   try {
-    Deno.statSync(SEED);
+    statSync(SEED);
     return true;
   } catch {
     return false;
   }
 })();
 const module = seedExists
-  ? new WebAssembly.Module(Deno.readFileSync(SEED) as BufferSource)
+  ? new WebAssembly.Module(readFileSync(SEED) as BufferSource)
   : undefined;
 
 const checker = () => {
@@ -68,10 +70,7 @@ const PAIRS: { row: string; a: string; b: string }[] = [
 ];
 
 for (const p of PAIRS) {
-  Deno.test({
-    name: `shared-instance order (${p.row}): both programs emit as they do alone, in either order`,
-    ignore: !seedExists,
-    fn: async () => {
+  test(`shared-instance order (${p.row}): both programs emit as they do alone, in either order`, { skip: !seedExists }, async () => {
       const aAlone = await emit(checker(), p.a);
       const bAlone = await emit(checker(), p.b);
       for (const [first, second, name] of [[p.a, p.b, "A then B"], [p.b, p.a, "B then A"]]) {
@@ -91,6 +90,5 @@ for (const p of PAIRS) {
           }
         }
       }
-    },
-  });
+    });
 }

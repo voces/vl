@@ -20,10 +20,15 @@
 //
 // GATING: needs the seed and binaryen's wasm-dis.
 
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import process from "node:process";
+import { test } from "node:test";
 import { COMPILER as TREE_COMPILER, exists, ROOT } from "./support/tree.ts";
-import { WASM_DIS } from "./support/nativeRelease.ts";
+import { command, WASM_DIS } from "./support/tree.ts";
 
-const COMPILER = Deno.env.get("VL_IFACE_HASH_COMPILER") ?? TREE_COMPILER;
+const COMPILER = process.env.VL_IFACE_HASH_COMPILER ?? TREE_COMPILER;
 const ENABLED = exists(COMPILER) && exists(WASM_DIS);
 if (!ENABLED) {
   console.warn("[iface-hash] skipped — missing the seed or wasm-dis");
@@ -70,7 +75,7 @@ const readStr = (len: number, at: (j: number) => number) => {
 
 const instance = (): Exports => {
   const exp = new WebAssembly.Instance(
-    new WebAssembly.Module(Deno.readFileSync(COMPILER)),
+    new WebAssembly.Module(readFileSync(COMPILER)),
     {},
   ).exports as unknown as Exports;
   exp.ifaceHashArm(1);
@@ -90,15 +95,15 @@ type Result = {
 // The wasm text of `bytes`, every function keyed by the file its name tags (`@lib.vl:3`), and
 // normalised up to index assignment.
 const disFunctions = (bytes: Uint8Array): Map<string, string[]> => {
-  const tmp = Deno.makeTempFileSync({ suffix: ".wasm" });
+  const dir = mkdtempSync(join(tmpdir(), "vl-iface-hash-"));
+  const tmp = join(dir, "m.wasm");
   try {
-    Deno.writeFileSync(tmp, bytes);
-    const out = new Deno.Command(WASM_DIS, { args: [tmp], stdout: "piped" })
-      .outputSync();
+    writeFileSync(tmp, bytes);
+    const out = command(WASM_DIS, { args: [tmp] });
     if (!out.success) throw new Error("wasm-dis failed");
     return splitFunctions(new TextDecoder().decode(out.stdout));
   } finally {
-    Deno.removeSync(tmp);
+    rmSync(dir, { recursive: true, force: true });
   }
 };
 
@@ -949,14 +954,11 @@ const grade = (exp: Exports, mask: number, c: Case): Verdict => {
   return { hit: ha.own === hb.own, unsound, compared };
 };
 
-const PROBE = Deno.env.get("VL_IFACE_HASH_PROBE");
-Deno.test({
-  name: "iface-hash: PROBE",
-  ignore: !ENABLED || PROBE === undefined,
-  fn: () => {
+const PROBE = process.env.VL_IFACE_HASH_PROBE;
+test("iface-hash: PROBE", { skip: !ENABLED || PROBE === undefined }, () => {
     const exp = instance();
     const mask = Number(PROBE);
-    const only = Deno.env.get("VL_IFACE_HASH_ONLY") ?? "";
+    const only = process.env.VL_IFACE_HASH_ONLY ?? "";
     exp.ifaceHashDrop(mask);
     for (const c of CASES) {
       if (only !== "" && !c.name.includes(only)) continue;
@@ -970,8 +972,7 @@ Deno.test({
       );
     }
     exp.ifaceHashDrop(0);
-  },
-});
+  });
 
 const gradeAll = (exp: Exports, mask: number) => {
   exp.ifaceHashDrop(mask);
@@ -982,11 +983,7 @@ const gradeAll = (exp: Exports, mask: number) => {
   }
 };
 
-Deno.test({
-  name:
-    "iface-hash: an unchanged interface hash leaves every dependent unchanged",
-  ignore: !ENABLED,
-  fn: () => {
+test("iface-hash: an unchanged interface hash leaves every dependent unchanged", { skip: !ENABLED }, () => {
     const exp = instance();
     const fails: string[] = [];
     const [g0] = edited(CASES[0]);
@@ -1016,8 +1013,7 @@ Deno.test({
     }
     if (fails.length > 0) throw new Error(fails.join("\n"));
     console.log(`[iface-hash] ${CASES.length} edits, ${hits} hits, 0 unsound`);
-  },
-});
+  });
 
 // Each ingredient is load-bearing: dropping it turns its witness case unsound, and the witness
 // is sound with nothing dropped. Top-level lets as exposed (1024) has no witness here: each
@@ -1089,11 +1085,7 @@ const gradeOne = (exp: Exports, mask: number, c: Case): Verdict => {
   }
 };
 
-Deno.test({
-  name:
-    "iface-hash: dropping any one ingredient makes its witness edit unsound",
-  ignore: !ENABLED,
-  fn: () => {
+test("iface-hash: dropping any one ingredient makes its witness edit unsound", { skip: !ENABLED }, () => {
     const exp = instance();
     const fails: string[] = [];
     for (const { what, mask, witness } of INGREDIENTS) {
@@ -1107,8 +1099,7 @@ Deno.test({
       }
     }
     if (fails.length > 0) throw new Error(fails.join("\n"));
-  },
-});
+  });
 
 // ── the hit rate over a program's own history ───────────────────────────────────────────────
 //
@@ -1117,25 +1108,25 @@ Deno.test({
 // it is a hit when the edited module's hash stays. An edit that does not check on its own (it
 // used something its commit added), or whose module the entry does not reach, is left out.
 
-const RATE = Number(Deno.env.get("VL_IFACE_HASH_RATE") ?? "0");
+const RATE = Number(process.env.VL_IFACE_HASH_RATE ?? "0");
 // The masks the rate is read under, each from the same check: the hash as it stands, and the
 // one before the cut of inferred-return bodies and the exposure closure. A further mask can be
 // added with `VL_IFACE_HASH_RATE_DROP=<mask>`, as `ifaceHashDrop` takes.
 const RATE_MASKS: [string, number][] = [["now", 0], ["before", 260]];
-const RATE_DROP = Deno.env.get("VL_IFACE_HASH_RATE_DROP");
+const RATE_DROP = process.env.VL_IFACE_HASH_RATE_DROP;
 if (RATE_DROP !== undefined) {
   RATE_MASKS.push([`drop ${RATE_DROP}`, Number(RATE_DROP)]);
 }
 // Another VL program's history instead, read only: `VL_IFACE_HASH_REPO=<checkout>` with
 // `VL_IFACE_HASH_ENTRY=<entry, relative to it>`; edits come from the entry's directory down.
-const REPO = Deno.env.get("VL_IFACE_HASH_REPO") ?? ROOT;
-const ENTRY = Deno.env.get("VL_IFACE_HASH_ENTRY") ?? "compiler/entry.vl";
+const REPO = process.env.VL_IFACE_HASH_REPO ?? ROOT;
+const ENTRY = process.env.VL_IFACE_HASH_ENTRY ?? "compiler/entry.vl";
 const DIR = ENTRY.includes("/")
   ? ENTRY.slice(0, ENTRY.lastIndexOf("/") + 1)
   : "";
-const REV = Deno.env.get("VL_IFACE_HASH_REV") ??
+const REV = process.env.VL_IFACE_HASH_REV ??
   (REPO === ROOT ? "origin/master" : "HEAD");
-const STD = Deno.env.get("VL_STD") ?? `${ROOT}/std`;
+const STD = process.env.VL_STD ?? `${ROOT}/std`;
 
 // The repository-relative modules a module imports, `std:` ones left out.
 const importsAt = (file: string, src: string): string[] => {
@@ -1152,13 +1143,10 @@ const importsAt = (file: string, src: string): string[] => {
 };
 
 const git = (...args: string[]): string => {
-  const out = new Deno.Command("git", {
+  const out = command("git", {
     args,
     cwd: REPO,
-    stdout: "piped",
-    stderr: "piped",
-  })
-    .outputSync();
+  });
   if (!out.success) {
     throw new Error(
       `git ${args.join(" ")}: ${new TextDecoder().decode(out.stderr)}`,
@@ -1296,11 +1284,7 @@ const historyEdits = (n: number): Map<string, Edit[]> => {
   return byRev;
 };
 
-Deno.test({
-  name:
-    "iface-hash: the hit rate over single-function edits from a program's history",
-  ignore: !ENABLED || RATE <= 0,
-  fn: () => {
+test("iface-hash: the hit rate over single-function edits from a program's history", { skip: !ENABLED || RATE <= 0 }, () => {
     const exp = instance();
     exp.ifaceHashDrop(0);
     const rel = (k: string) =>
@@ -1334,7 +1318,7 @@ Deno.test({
       const at = (k: string) => {
         if (k.startsWith("std:")) {
           if (!stdSrc.has(k)) {
-            stdSrc.set(k, Deno.readTextFileSync(`${STD}/${k.slice(4)}.vl`));
+            stdSrc.set(k, readFileSync(`${STD}/${k.slice(4)}.vl`, "utf8"));
           }
           return stdSrc.get(k);
         }
@@ -1424,5 +1408,4 @@ Deno.test({
       throw new Error(`UNSOUND —\n  ${unsound[0].join("\n  ")}`);
     }
     if (edits === 0) throw new Error("CONTROL — no edit checked");
-  },
-});
+  });

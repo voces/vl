@@ -6,6 +6,7 @@
 // `len` instances for one program. This suite counts them in the name section. A control that
 // MUST build two instances (`U = null` and `U = string`) keeps a counter that stopped seeing
 // instances from passing.
+import { test } from "node:test";
 import { assertSeed, seedExports } from "./support/sharedInstance.ts";
 
 // The function names (subsection 1) of a module's `name` custom section.
@@ -71,24 +72,16 @@ function outer<U>(x: U) { print(len(() => x)) }
 function outerAnn<U>(x: U) { print(len((): U | null => x)) }
 `;
 
-Deno.test({
-  name: "minted annotation: both faces at U = null bind one len instance",
-  ignore: !assertSeed(),
-  fn: () => {
+test("minted annotation: both faces at U = null bind one len instance", { skip: !assertSeed() }, () => {
     const got = lenInstances(LEN + "outer(null)\nouterAnn(null)\n");
     if (got.length !== 1) {
       throw new Error(`want 1 len instance, got ${got.length}: ${got.join(", ")}`);
     }
-  },
-});
+  });
 
-Deno.test({
-  name: "minted annotation: control, U = null and U = string are two len instances",
-  ignore: !assertSeed(),
-  fn: () => {
+test("minted annotation: control, U = null and U = string are two len instances", { skip: !assertSeed() }, () => {
     const got = lenInstances(LEN + "outer(null)\nouter(\"s\")\n");
     if (got.length !== 2) {
       throw new Error(`want 2 len instances, got ${got.length}: ${got.join(", ")}`);
     }
-  },
-});
+  });

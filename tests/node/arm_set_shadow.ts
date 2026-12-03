@@ -10,13 +10,15 @@
 //
 // Loads the real seed (`build/vl-compiler.wasm`); absent, the suite self-ignores.
 
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
 import { COMPILER, exists } from "./support/tree.ts";
 
 const ignore = !exists(COMPILER);
 type Exports = Record<string, (...args: number[]) => number>;
 const compiled = ignore
   ? undefined
-  : new WebAssembly.Module(Deno.readFileSync(COMPILER));
+  : new WebAssembly.Module(readFileSync(COMPILER));
 
 const diffs = (src: string, leadOff = false): string[] => {
   const exp = new WebAssembly.Instance(compiled!, {})
@@ -55,24 +57,16 @@ if u is P { print("P") } else if u is W { print("W") }
 print(arm(id(c)))
 `;
 
-Deno.test({
-  name:
-    "arm-set shadow: silent where each shape leads with its ruled arm (D18028, D18073)",
-  ignore,
-  fn() {
+test("arm-set shadow: silent where each shape leads with its ruled arm (D18028, D18073)", { skip: ignore }, () => {
     for (const src of [WITNESS, NESTED]) {
       const got = diffs(src);
       if (got.length !== 0) {
         throw new Error(`want no rows, got ${JSON.stringify(got)}`);
       }
     }
-  },
-});
+  });
 
-Deno.test({
-  name: "arm-set shadow: fires on D18028's witness with the lead turned off",
-  ignore,
-  fn() {
+test("arm-set shadow: fires on D18028's witness with the lead turned off", { skip: ignore }, () => {
     const got = diffs(WITNESS, true);
     if (
       got.length === 0 || !got.every((d) => d.includes("C into A | B: arm A"))
@@ -81,13 +75,9 @@ Deno.test({
         `want rows naming C into A | B at arm A, got ${JSON.stringify(got)}`,
       );
     }
-  },
-});
+  });
 
-Deno.test({
-  name: "arm-set shadow: silent where the ruled arm is the heap-prefix arm",
-  ignore,
-  fn() {
+test("arm-set shadow: silent where the ruled arm is the heap-prefix arm", { skip: ignore }, () => {
     const prefix = WITNESS.replaceAll("v:", "a:").replaceAll("s:", "b:");
     const declared = `type A = { v: i32 }
 type K = { id: i32 }
@@ -106,5 +96,4 @@ print(which(kOf({ id: 1, v: 2 })))
         throw new Error(`want no rows, got ${JSON.stringify(got)}`);
       }
     }
-  },
-});
+  });

@@ -15,12 +15,18 @@
 // clone, no `refresh-compiler.sh` yet) the tests self-ignore, the same
 // convention as the other seed-driven suites.
 //
-// Run with:  deno test -A tests/selfhost_native_diag_code_test.ts
+// Run with:  node --test tests/node/diag_code.ts
 
-const SEED = filePath(new URL("../build/vl-compiler.wasm", import.meta.url));
+import { readFileSync, statSync } from "node:fs";
+import { test } from "node:test";
+import { COMPILER } from "./support/tree.ts";
+import { decodeDiagData } from "../../compiler/diagnostics.ts";
+import type { VLDiagnosticData } from "../../compiler/diagnostics.ts";
+
+const SEED = COMPILER;
 const seedExists = (() => {
   try {
-    Deno.statSync(SEED);
+    statSync(SEED);
     return true;
   } catch {
     return false;
@@ -33,9 +39,6 @@ if (ignore) {
   );
 }
 
-import { filePath } from "./support/filePath.ts";
-import { decodeDiagData } from "../compiler/diagnostics.ts";
-import type { VLDiagnosticData } from "../compiler/diagnostics.ts";
 
 type Exports = Record<string, (...args: number[]) => number>;
 
@@ -45,7 +48,7 @@ type Diag = { message: string; code: string; data: VLDiagnosticData; raw: string
 // expensive half and a `WebAssembly.Module` is immutable, so hoisting it changes
 // nothing a test can observe — every test still gets its own store, which is what
 // keeps `modReset`/`srcReset` honest. The same split is `tests/support/sharedInstance.ts`.
-const module = seedExists ? new WebAssembly.Module(Deno.readFileSync(SEED)) : undefined;
+const module = seedExists ? new WebAssembly.Module(readFileSync(SEED)) : undefined;
 
 const instantiate = (): Exports => {
   if (!module) throw new Error(`no seed at ${SEED}`);
@@ -91,10 +94,7 @@ const check = (
   return { rc, diags };
 };
 
-Deno.test({
-  name: "diag-code: an emitter-capability rejection carries `unsupported-lowering`",
-  ignore,
-}, () => {
+test("diag-code: an emitter-capability rejection carries `unsupported-lowering`", { skip: ignore }, () => {
   const exp = instantiate();
   // A test-only capability refusal (`setTestUnsupported`, unreachable from a user program): what
   // this pins is the CHANNEL, that a capability admission carries a stable code. A real open gap
@@ -121,10 +121,7 @@ Deno.test({
   }
 });
 
-Deno.test({
-  name: "diag-code: a type-soundness rejection carries no code",
-  ignore,
-}, () => {
+test("diag-code: a type-soundness rejection carries no code", { skip: ignore }, () => {
   const exp = instantiate();
   const { rc, diags } = check(exp, 'const x: i32 = "nope"\nprint(x)\n');
   if (rc !== 2) throw new Error(`expected rc 2 (type stage), got ${rc}`);
@@ -136,10 +133,7 @@ Deno.test({
   }
 });
 
-Deno.test({
-  name: "diag-code: a parse diagnostic carries no code",
-  ignore,
-}, () => {
+test("diag-code: a parse diagnostic carries no code", { skip: ignore }, () => {
   const exp = instantiate();
   const { rc, diags } = check(exp, "let = 1\n");
   if (rc !== 1) throw new Error(`expected rc 1 (parse stage), got ${rc}`);
@@ -166,10 +160,7 @@ Deno.test({
 // container arms of a UNION: `i32 | i32[]` printed "not yet supported by codegen" while
 // `i32 | (() => i32)` printed the domain sentence, one rule wearing two sentences decided
 // by whether the box ABI happened to give the arm a code. Both are the domain sentence now.
-Deno.test({
-  name: "diag-code: print of a CONTAINER is a domain error, carrying no code",
-  ignore,
-}, () => {
+test("diag-code: print of a CONTAINER is a domain error, carrying no code", { skip: ignore }, () => {
   const exp = instantiate();
   const { rc, diags } = check(exp, "const xs = [1, 2, 3]\nprint(xs)\n");
   if (rc !== 2) throw new Error(`expected rc 2 (type stage), got ${rc}`);
@@ -204,10 +195,7 @@ Deno.test({
 // between order-sensitive and set-like; that is a language decision, not a missing core.
 // `silent-class-inventory` D754 carries the ruling. A change that puts map `==` back on the
 // capability channel reddens here.
-Deno.test({
-  name: "diag-code: `==` over a MAP is a domain error, carrying no code",
-  ignore,
-}, () => {
+test("diag-code: `==` over a MAP is a domain error, carrying no code", { skip: ignore }, () => {
   const exp = instantiate();
   const { rc, diags } = check(
     exp,
@@ -330,10 +318,7 @@ const MORE_SRC = [
   "",
 ].join("\n");
 
-Deno.test({
-  name: "diag-code: an un-imported UFCS method carries `ufcs-not-imported` + payload",
-  ignore,
-}, () => {
+test("diag-code: an un-imported UFCS method carries `ufcs-not-imported` + payload", { skip: ignore }, () => {
   const exp = instantiate();
   const { rc, diags } = checkGraph(
     exp,
@@ -379,10 +364,7 @@ Deno.test({
   }
 });
 
-Deno.test({
-  name: "diag-code: TWO candidate modules ride ONE diagnostic, one field each",
-  ignore,
-}, () => {
+test("diag-code: TWO candidate modules ride ONE diagnostic, one field each", { skip: ignore }, () => {
   const exp = instantiate();
   // Two ORPHAN modules export an `area(self: Box)` — neither is Box's home ("./lib"),
   // which exports no `area`, so type-bound resolution does not fire and both are live
@@ -430,10 +412,7 @@ Deno.test({
   );
 });
 
-Deno.test({
-  name: "diag-code: a member with no self-function anywhere keeps the plain sentence",
-  ignore,
-}, () => {
+test("diag-code: a member with no self-function anywhere keeps the plain sentence", { skip: ignore }, () => {
   const exp = instantiate();
   // THE CONTROL, and it runs in the SAME graph shape as the two above — the
   // registry is populated, and `nosuch` is simply not in it. A code here would
@@ -466,10 +445,7 @@ Deno.test({
 // `|` besides, and two non-ASCII characters so a byte length and a JS `.length`
 // disagree by two. A reader that split on any character, or that sliced a JS
 // string by the wire length, gets a different answer than the compiler wrote.
-Deno.test({
-  name: "diag-code: a payload holding `;` `,` `|` `\"` and non-ASCII round-trips exactly",
-  ignore,
-}, () => {
+test("diag-code: a payload holding `;` `,` `|` `\"` and non-ASCII round-trips exactly", { skip: ignore }, () => {
   const exp = instantiate();
   const recv = '{a: i32, tag: "a;b,c|d" | "éè"}';
   const { rc, diags } = checkGraph(
@@ -513,10 +489,7 @@ Deno.test({
 // and for nothing else; `declLine`/`declCol` are where that rename lands. Both are here so
 // no consumer has to parse the sentence, which is free to improve.
 
-Deno.test({
-  name: "diag-code: a non-`self` first parameter carries `ufcs-not-method` + payload",
-  ignore,
-}, () => {
+test("diag-code: a non-`self` first parameter carries `ufcs-not-method` + payload", { skip: ignore }, () => {
   const exp = instantiate();
   const { rc, diags } = check(
     exp,
@@ -568,10 +541,7 @@ Deno.test({
 // the declaration in the entry, and the declaration in the dependency, whose `declLine` /
 // `declCol` name a position in the OTHER file.
 
-Deno.test({
-  name: "diag-code: the `self`-name payload survives a merge (declaration in the entry)",
-  ignore,
-}, () => {
+test("diag-code: the `self`-name payload survives a merge (declaration in the entry)", { skip: ignore }, () => {
   const exp = instantiate();
   const { rc, diags } = checkGraph(
     exp,
@@ -611,10 +581,7 @@ Deno.test({
   );
 });
 
-Deno.test({
-  name: "diag-code: the `self`-name payload points into the DEPENDENCY that declares it",
-  ignore,
-}, () => {
+test("diag-code: the `self`-name payload points into the DEPENDENCY that declares it", { skip: ignore }, () => {
   const exp = instantiate();
   const { rc, diags } = checkGraph(
     exp,
@@ -655,10 +622,7 @@ Deno.test({
   );
 });
 
-Deno.test({
-  name: "diag-code: a `self` of another type reports `receiver`, not a missing field",
-  ignore,
-}, () => {
+test("diag-code: a `self` of another type reports `receiver`, not a missing field", { skip: ignore }, () => {
   const exp = instantiate();
   const { rc, diags } = check(
     exp,
@@ -695,11 +659,7 @@ Deno.test({
   );
 });
 
-Deno.test({
-  name:
-    "diag-code: an unresolved member with no function of that name keeps the plain sentence",
-  ignore,
-}, () => {
+test("diag-code: an unresolved member with no function of that name keeps the plain sentence", { skip: ignore }, () => {
   const exp = instantiate();
   // THE CONTROL for D1570, the twin of D1230's. `nowhere` is not a field and not a function,
   // so no code and no payload — an enrichment that fired here would have widened into every
@@ -728,10 +688,7 @@ Deno.test({
   }
 });
 
-Deno.test({
-  name: "diag-code: `ufcs-not-imported` still wins when the name is not in scope",
-  ignore,
-}, () => {
+test("diag-code: `ufcs-not-imported` still wins when the name is not in scope", { skip: ignore }, () => {
   const exp = instantiate();
   // PRECEDENCE, pinned. Both enrichments read the same member node, and D1230's answer is
   // the actionable one when the name can be imported — so it is asked first, and that has
@@ -759,10 +716,7 @@ Deno.test({
 // spells the range the way the author wrote it, the payload spells what the loop
 // would actually do, and those are deliberately different.
 
-Deno.test({
-  name: "diag-code: a never-running constant range carries `range-never-runs` + from/to/step",
-  ignore,
-}, () => {
+test("diag-code: a never-running constant range carries `range-never-runs` + from/to/step", { skip: ignore }, () => {
   const exp = instantiate();
   const { rc, diags } = check(exp, "let n = 0\nfor i in 3 to 0 { n = n + i }\nprint(n)\n");
   if (rc !== 2) throw new Error(`expected rc 2 (type stage), got ${rc}`);
@@ -782,10 +736,7 @@ Deno.test({
 // same category. Its bounds need not be constant, and here they are not — so the
 // payload carries `step` ALONE. A reader that assumed three keys would break on
 // this one; the absence is the point.
-Deno.test({
-  name: "diag-code: `step 0` carries the same category with `step` alone",
-  ignore,
-}, () => {
+test("diag-code: `step 0` carries the same category with `step` alone", { skip: ignore }, () => {
   const exp = instantiate();
   const { rc, diags } = check(
     exp,
@@ -808,10 +759,7 @@ Deno.test({
 // diagnostic channel: a NON-CONSTANT wrong-order range raises nothing at all. It
 // still runs zero times, which is what `for i in lo to hi` over a possibly-empty
 // span has always meant.
-Deno.test({
-  name: "diag-code: a non-constant wrong-order range raises no diagnostic",
-  ignore,
-}, () => {
+test("diag-code: a non-constant wrong-order range raises no diagnostic", { skip: ignore }, () => {
   const exp = instantiate();
   const { rc, diags } = check(
     exp,
@@ -827,14 +775,14 @@ Deno.test({
 
 const enc = (t: string) => new TextEncoder().encode(t);
 
-Deno.test("diag-data: an empty payload decodes to an empty record", () => {
+test("diag-data: an empty payload decodes to an empty record", () => {
   const got = decodeDiagData(new Uint8Array(0));
   if (Object.keys(got).length !== 0) {
     throw new Error(`expected {}, got ${JSON.stringify(got)}`);
   }
 });
 
-Deno.test("diag-data: a value may hold the framing characters", () => {
+test("diag-data: a value may hold the framing characters", () => {
   // `3:,` is a field whose entire value is a comma; `1::` one that is a colon.
   const got = decodeDiagData(enc("1:a,3:x,y,1:b,1::,"));
   if (JSON.stringify(got) !== JSON.stringify({ a: ["x,y"], b: [":"] })) {
@@ -842,7 +790,7 @@ Deno.test("diag-data: a value may hold the framing characters", () => {
   }
 });
 
-Deno.test("diag-data: a repeated key is a list, in wire order", () => {
+test("diag-data: a repeated key is a list, in wire order", () => {
   const got = decodeDiagData(enc("1:m,1:b,1:m,1:a,"));
   if (JSON.stringify(got) !== JSON.stringify({ m: ["b", "a"] })) {
     throw new Error(`expected wire order, got ${JSON.stringify(got)}`);
@@ -853,7 +801,7 @@ Deno.test("diag-data: a repeated key is a list, in wire order", () => {
 // toolchain: a malformed payload means the seed and the reader disagree, and a
 // quick-fix acting on the readable prefix would write an import from a module the
 // compiler never named. Every one of these yields `{}`.
-Deno.test("diag-data: a malformed payload decodes to nothing at all", () => {
+test("diag-data: a malformed payload decodes to nothing at all", () => {
   const bad = [
     "6:member",                 // no terminator
     "6:member,4:area",          // unterminated final field
@@ -871,10 +819,7 @@ Deno.test("diag-data: a malformed payload decodes to nothing at all", () => {
   }
 });
 
-Deno.test({
-  name: "diag-code: a read a call un-narrowed carries `narrowing-ended-by-call` (D2390)",
-  ignore,
-}, () => {
+test("diag-code: a read a call un-narrowed carries `narrowing-ended-by-call` (D2390)", { skip: ignore }, () => {
   // Two faces of one code: a type error in a later statement gains a note naming the call, and
   // a read inside a block the call's own statement holds (an `if` arm under a condition that
   // calls the writer) is refused outright. Both name the call; neither carries a payload.
@@ -937,10 +882,7 @@ Deno.test({
   }
 });
 
-Deno.test({
-  name: "diag-code: a `self`-function a member shadows carries `self-fn-shadowed` (D2475)",
-  ignore,
-}, () => {
+test("diag-code: a `self`-function a member shadows carries `self-fn-shadowed` (D2475)", { skip: ignore }, () => {
   // One code for both earlier rungs; `rung` says which one owns the name, so a quick-fix
   // offering a rename reads the member and the receiver from the payload, not the sentence.
   const exp = instantiate();
@@ -970,10 +912,7 @@ Deno.test({
   }
 });
 
-Deno.test({
-  name: "diag-code: a store contradicting an empty container's inferred type carries `empty-container-contradicted`",
-  ignore,
-}, () => {
+test("diag-code: a store contradicting an empty container's inferred type carries `empty-container-contradicted`", { skip: ignore }, () => {
   // The sentence names the first use and the written type that holds both; the payload is
   // the one edit that writes it, so the quick-fix never parses the sentence.
   const exp = instantiate();
@@ -1028,15 +967,12 @@ Deno.test({
   }
 });
 
-Deno.test({
-  name: "redundant-type: an empty container's annotation is hinted only where its stores infer it",
-  ignore,
-}, () => {
+test("redundant-type: an empty container's annotation is hinted only where its stores infer it", { skip: ignore }, () => {
   // The two corpus witnesses, read through the redundant-annotation stream itself: a corpus
   // `@hint` pins what fires, and only this pins what must not.
   const exp = instantiate();
   const hints = (path: string): string[] => {
-    const src = Deno.readTextFileSync(new URL(path, import.meta.url));
+    const src = readFileSync(new URL(path, import.meta.url), "utf8");
     const { rc, diags } = check(exp, src);
     if (rc !== 0) throw new Error(`${path}: want rc 0, got ${rc}: ${JSON.stringify(diags)}`);
     const out: string[] = [];
@@ -1045,12 +981,12 @@ Deno.test({
     }
     return out;
   };
-  const yes = hints("./cases/inference/empty-container-redundant-annotation-hinted.vl");
+  const yes = hints("../cases/inference/empty-container-redundant-annotation-hinted.vl");
   const want = ["m", "l", "s", "c"];
   const named = yes.map((h) => /^redundant type annotation: `(\w+)`/.exec(h)?.[1] ?? h);
   if (JSON.stringify(named) !== JSON.stringify(want)) {
     throw new Error(`want hints for ${JSON.stringify(want)}, got ${JSON.stringify(yes)}`);
   }
-  const no = hints("./cases/inference/empty-container-owed-annotation-not-hinted.vl");
+  const no = hints("../cases/inference/empty-container-owed-annotation-not-hinted.vl");
   if (no.length !== 0) throw new Error(`want no hint, got ${JSON.stringify(no)}`);
 });

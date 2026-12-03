@@ -22,8 +22,10 @@
 //
 // Loads the real seed (`build/vl-compiler.wasm`); absent, the suite self-ignores.
 //
-// Run with:  deno test -A tests/vl_ident_audit_test.ts
+// Run with:  node --test tests/node/ident_audit.ts
 
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
 import { COMPILER, exists, ROOT } from "./support/tree.ts";
 
 const ignore = !exists(COMPILER);
@@ -37,7 +39,7 @@ type Exports = Record<string, (...args: number[]) => number>;
 
 const compiled = ignore
   ? undefined
-  : new WebAssembly.Module(Deno.readFileSync(COMPILER));
+  : new WebAssembly.Module(readFileSync(COMPILER));
 
 // Mirrors `IDENT_DROP_*` in compiler/symbols.vl.
 const DROP_NONE = 0;
@@ -210,11 +212,7 @@ const ZERO: [string, string][] = [
   ["l1", L1],
 ];
 
-Deno.test({
-  name:
-    "ident audit: identifiers minted or renamed by a rewrite all carry a declaration",
-  ignore,
-  fn() {
+test("ident audit: identifiers minted or renamed by a rewrite all carry a declaration", { skip: ignore }, () => {
     for (const [name, src] of ZERO) {
       const a = audit(src, DROP_NONE);
       compiles(name, a);
@@ -226,13 +224,9 @@ Deno.test({
         );
       }
     }
-  },
-});
+  });
 
-Deno.test({
-  name: "ident audit: an unarmed compile reports nothing",
-  ignore,
-  fn() {
+test("ident audit: an unarmed compile reports nothing", { skip: ignore }, () => {
     const exp = new WebAssembly.Instance(compiled!, {})
       .exports as unknown as Exports;
     exp.identAuditDropSet(DROP_CBOX_READ);
@@ -242,8 +236,7 @@ Deno.test({
     if (rc !== 0 && rc !== 3) throw new Error(`want rc 0 or 3, got ${rc}`);
     const u = exp.identAuditUnresolved();
     if (u !== 0) throw new Error(`want 0 unresolved while disarmed, got ${u}`);
-  },
-});
+  });
 
 // rc 3 is an emit refusal: the audit has run by then, and a later pass that reads the dropped
 // identity may decline rather than answer without it, with no legacy emitter to absorb it. M04's cell holds a generic function the
@@ -276,11 +269,7 @@ const firesAt = (
   }
 };
 
-Deno.test({
-  name:
-    "ident audit fires: a capture-cell read with no declaration is counted at captureBoxRewrite",
-  ignore,
-  fn() {
+test("ident audit fires: a capture-cell read with no declaration is counted at captureBoxRewrite", { skip: ignore }, () => {
     firesAt("m02", audit(M02, DROP_CBOX_READ), "captureBoxRewrite");
     firesAt(
       "m04",
@@ -288,23 +277,13 @@ Deno.test({
       "captureBoxRewrite",
       compilesOrEmitRefuses,
     );
-  },
-});
+  });
 
-Deno.test({
-  name:
-    "ident audit fires: a renamed instance callee with no declaration is counted at monomorphize",
-  ignore,
-  fn() {
+test("ident audit fires: a renamed instance callee with no declaration is counted at monomorphize", { skip: ignore }, () => {
     firesAt("i05", audit(I05, DROP_MONO_CALLEE), "monomorphize");
-  },
-});
+  });
 
-Deno.test({
-  name:
-    "ident audit fires: a function or parameter use with its declaration unrecorded is counted as builtin although declared",
-  ignore,
-  fn() {
+test("ident audit fires: a function or parameter use with its declaration unrecorded is counted as builtin although declared", { skip: ignore }, () => {
     for (const [name, src] of [["p1", P1], ["p3", P3]]) {
       const a = audit(src, DROP_FN_DECL);
       compilesOrEmitRefuses(name, a);
@@ -323,14 +302,9 @@ Deno.test({
         }
       }
     }
-  },
-});
+  });
 
-Deno.test({
-  name:
-    "ident audit fires: a lambda parameter with its declaration unrecorded is counted as resolved to the captured binding it shadows",
-  ignore,
-  fn() {
+test("ident audit fires: a lambda parameter with its declaration unrecorded is counted as resolved to the captured binding it shadows", { skip: ignore }, () => {
     const a = audit(P8, DROP_FN_DECL);
     compilesOrEmitRefuses("p8", a);
     if (
@@ -344,14 +318,9 @@ Deno.test({
         }`,
       );
     }
-  },
-});
+  });
 
-Deno.test({
-  name:
-    "ident audit fires: a loop variable whose loop moved, its uses left behind, is counted as resolved to a non-declaration",
-  ignore,
-  fn() {
+test("ident audit fires: a loop variable whose loop moved, its uses left behind, is counted as resolved to a non-declaration", { skip: ignore }, () => {
     const a = audit(L1, DROP_LOOP_MOVE);
     compilesOrEmitRefuses("l1", a);
     // A `for … in` variable is its own declaration, left naming the node its loop moved from; a
@@ -370,17 +339,12 @@ Deno.test({
         );
       }
     }
-  },
-});
+  });
 
-Deno.test({
-  name:
-    "ident audit: D3899's lambda argument, called through an alias above its declaration, is resolved",
-  ignore,
-  fn() {
+test("ident audit: D3899's lambda argument, called through an alias above its declaration, is resolved", { skip: ignore }, () => {
     const path =
       `${ROOT}/tests/cases/functions/let-of-generic-called-above-declaration-lambda-arg-runs.vl`;
-    const a = audit(Deno.readTextFileSync(path), DROP_NONE);
+    const a = audit(readFileSync(path, "utf8"), DROP_NONE);
     compiles("D3899 fixture", a);
     if (a.unresolved + a.builtinDeclared + a.misresolved !== 0) {
       throw new Error(
@@ -389,5 +353,4 @@ Deno.test({
         })`,
       );
     }
-  },
-});
+  });

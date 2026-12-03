@@ -16,6 +16,8 @@
 //
 // GATING: the seed wasm, like the other native `vl_*` suites — the plain `ci` job builds
 // none, so every case here is `ignored` there and runs under ci-native.
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
 import { COMPILER, exists } from "./support/tree.ts";
 
 const ENABLED = exists(COMPILER);
@@ -23,7 +25,7 @@ const ENABLED = exists(COMPILER);
 type Exports = Record<string, (...args: number[]) => number>;
 
 const module = ENABLED
-  ? new WebAssembly.Module(Deno.readFileSync(COMPILER))
+  ? new WebAssembly.Module(readFileSync(COMPILER))
   : undefined;
 
 const pushString = (push: (cp: number) => number, text: string) => {
@@ -134,10 +136,7 @@ const CASES: [string, string][] = [
 ];
 
 for (const [name, src] of CASES) {
-  Deno.test({
-    name: `parse bank: lint after check == lint alone — ${name}`,
-    ignore: !ENABLED,
-    fn: () => {
+  test(`parse bank: lint after check == lint alone — ${name}`, { skip: !ENABLED }, () => {
       if (!module) throw new Error(`no seed at ${COMPILER}`);
       // ONE instance for both arms: a fresh instance per arm would also pass with the bank
       // permanently dead, which is the failure mode this file exists to see.
@@ -151,16 +150,12 @@ for (const [name, src] of CASES) {
             `--- lint alone ---\n${alone}\n--- after check ---\n${afterCheck}`,
         );
       }
-    },
-  });
+    });
 }
 
 // The same question over a program the check REWRITES and one it does not, back to back on
 // one instance: a bank that survived a second program's parse would answer here.
-Deno.test({
-  name: "parse bank: a second program does not inherit the first's tree",
-  ignore: !ENABLED,
-  fn: () => {
+test("parse bank: a second program does not inherit the first's tree", { skip: !ENABLED }, () => {
     if (!module) throw new Error(`no seed at ${COMPILER}`);
     const exp = new WebAssembly.Instance(module, {})
       .exports as unknown as Exports;
@@ -177,5 +172,4 @@ Deno.test({
         );
       }
     }
-  },
-});
+  });

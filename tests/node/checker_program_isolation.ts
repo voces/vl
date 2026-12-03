@@ -18,12 +18,14 @@
 // THE INVARIANT IS GENERAL, deliberately: compiling B after A must produce byte-identical
 // output to compiling B first. It does not encode any particular column, so it keeps
 // working for leaks nobody has thought of yet.
-import { filePath } from "./support/filePath.ts";
-const SEED = filePath(new URL("../build/vl-compiler.wasm", import.meta.url));
+import { readFileSync, statSync } from "node:fs";
+import { test } from "node:test";
+import { COMPILER } from "./support/tree.ts";
+const SEED = COMPILER;
 
 const seedExists = (() => {
   try {
-    Deno.statSync(SEED);
+    statSync(SEED);
     return true;
   } catch {
     return false;
@@ -39,7 +41,7 @@ const pushString = (push: (cp: number) => number, text: string) => {
 // The compiled Module is shared; the INSTANCE is what must be fresh, and it is. A
 // `WebAssembly.Module` is immutable, so it carries no state between the arms this
 // suite compares — the same split as `tests/support/sharedInstance.ts`.
-const module = seedExists ? new WebAssembly.Module(Deno.readFileSync(SEED)) : undefined;
+const module = seedExists ? new WebAssembly.Module(readFileSync(SEED)) : undefined;
 
 /** A FRESH instance per call — the baseline "compiled first" answer. */
 const freshInstance = (): Exports => {
@@ -142,10 +144,7 @@ function go() {
 go()
 `;
 
-Deno.test({
-  name: "checker state does not leak across programs in one instance",
-  ignore: !seedExists,
-  fn: () => {
+test("checker state does not leak across programs in one instance", { skip: !seedExists }, () => {
     const alone = compile(freshInstance(), B);
     // Non-empty, or the test would pass vacuously on a build that rejects B.
     if (alone.length === 0) throw new Error("B did not compile — fixture is stale");
@@ -169,5 +168,4 @@ Deno.test({
           `state leaked (alone ${alone.length} bytes, after ${after.length} bytes)`,
       );
     }
-  },
-});
+  });

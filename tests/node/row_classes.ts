@@ -4,6 +4,8 @@
 // about today's rows that the pass must reproduce, or explain where it does not. A case that
 // stops matching is a change in which records share a heap row, whether or not any program's
 // output moved.
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
 import { assertSeed, seedExports } from "./support/sharedInstance.ts";
 
 type Dump = {
@@ -80,10 +82,7 @@ const arm = (d: Dump, name: string) => {
   return a;
 };
 
-Deno.test({
-  name: "row classes: two arms of one shape share one row",
-  ignore: !assertSeed(),
-  fn: () => {
+test("row classes: two arms of one shape share one row", { skip: !assertSeed() }, () => {
     const d = dump(
       "type A = { n: i32 }\ntype B = { n: i32 }\ntype U = A | B\n" +
         "const b: B = { n: 4 }\nconst u: U = b\nif u is A { print(1) } else { print(2) }\n",
@@ -96,14 +95,9 @@ Deno.test({
         `want A and B on one row, got A twin=${a.twin}, B twin=${b.twin}`,
       );
     }
-  },
-});
+  });
 
-Deno.test({
-  name:
-    "row classes: a declared record and an arm holding a map each get a row, in both orders",
-  ignore: !assertSeed(),
-  fn: () => {
+test("row classes: a declared record and an arm holding a map each get a row, in both orders", { skip: !assertSeed() }, () => {
     // D15098's witness with the record declared after the holder, then before it.
     const tail = "type A = { n: i32, g: Map<string, R> }\n" +
       "type P = { m: i32 }\ntype U = A | P\nconst g: Map<string, R> = Map()\n" +
@@ -131,14 +125,9 @@ Deno.test({
         }
       }
     }
-  },
-});
+  });
 
-Deno.test({
-  name:
-    "row classes: arms whose direct record fields name different records of one shape share a row",
-  ignore: !assertSeed(),
-  fn: () => {
+test("row classes: arms whose direct record fields name different records of one shape share a row", { skip: !assertSeed() }, () => {
     // D15150's witness: `R` and `S` are one record-row class, so `A` and `B` are one layout.
     const d = dump(
       "type R = { r: i32 }\ntype S = { r: i32 }\ntype A = { n: i32, g: R }\n" +
@@ -154,8 +143,7 @@ Deno.test({
         `want A and B on one row, got twin=${a.twin} and twin=${b.twin}`,
       );
     }
-  },
-});
+  });
 
 // The row a declared type name builds at: its own row, else its arm's twin row, else the row
 // whose heap type its arm shares (an arm answering its type's own `#ref` row has no named
@@ -184,11 +172,7 @@ const CLASS_A =
   "type V = D | S\nfunction ap<T>(x: T): T { return x }\nconst c: C = { r: 1 }\nconst d: D = { r: 2 }\n" +
   "print(ap(c).r)\nprint(ap(d).r)\n";
 
-Deno.test({
-  name:
-    "row classes: D15107's class-A witness, C and D in different unions, share one row",
-  ignore: !assertSeed(),
-  fn: () => {
+test("row classes: D15107's class-A witness, C and D in different unions, share one row", { skip: !assertSeed() }, () => {
     const d = dump(CLASS_A);
     if (d.rc !== 0) throw new Error(`want rc 0, got ${d.rc}`);
     const c = rowOf(d, "C");
@@ -196,13 +180,9 @@ Deno.test({
     if (c < 0 || c !== dd) {
       throw new Error(`want C and D on one row, got C=${c}, D=${dd}`);
     }
-  },
-});
+  });
 
-Deno.test({
-  name: "row classes: D15107's no-union control, C and D share one row",
-  ignore: !assertSeed(),
-  fn: () => {
+test("row classes: D15107's no-union control, C and D share one row", { skip: !assertSeed() }, () => {
     const d = dump(CLASS_A.replace("type V = D | S\n", ""));
     if (d.rc !== 0) throw new Error(`want rc 0, got ${d.rc}`);
     const c = rowOf(d, "C");
@@ -210,13 +190,12 @@ Deno.test({
     if (c < 0 || c !== dd) {
       throw new Error(`want C and D on one row, got C=${c}, D=${dd}`);
     }
-  },
-});
+  });
 
 // D15107's class-A soundness controls: each keeps two record representations apart that differ in
 // SHAPE (a nullable field against a plain one), so the row class must keep them apart too, unlike
 // the C/D pair above, which differs only by name.
-const CASES = new URL("./cases/soundness/", import.meta.url);
+const CASES = new URL("../cases/soundness/", import.meta.url);
 const APART: [string, string, string][] = [
   ["identity-fresh-call-keeps-declared-instance-apart.vl", "Col", "J"],
   ["record-literal-through-hole-identity-into-wider-record.vl", "A", "II"],
@@ -225,11 +204,8 @@ const APART: [string, string, string][] = [
 ];
 
 for (const [file, x, y] of APART) {
-  Deno.test({
-    name: `row classes: ${file} keeps ${x} and ${y} on two rows`,
-    ignore: !assertSeed(),
-    fn: () => {
-      const d = dump(Deno.readTextFileSync(new URL(file, CASES)));
+  test(`row classes: ${file} keeps ${x} and ${y} on two rows`, { skip: !assertSeed() }, () => {
+      const d = dump(readFileSync(new URL(file, CASES), "utf8"));
       if (d.rc !== 0) throw new Error(`want rc 0, got ${d.rc}`);
       const rx = rowOf(d, x);
       const ry = rowOf(d, y);
@@ -238,20 +214,15 @@ for (const [file, x, y] of APART) {
           `want ${x} and ${y} on two rows, got ${x}=${rx}, ${y}=${ry}`,
         );
       }
-    },
-  });
+    });
 }
 
-Deno.test({
-  name:
-    "row classes: generic-identity-literal-into-union-beside-own-row keeps the literal off J's row",
-  ignore: !assertSeed(),
-  fn: () => {
+test("row classes: generic-identity-literal-into-union-beside-own-row keeps the literal off J's row", { skip: !assertSeed() }, () => {
     // The one control whose second record is an anonymous literal (`{r: i32}`) beside the arm
     // `J = {r: i32 | null}`: J's row stores the field boxed, and some other row stores it bare.
     const d = dump(
-      Deno.readTextFileSync(
-        new URL("generic-identity-literal-into-union-beside-own-row.vl", CASES),
+      readFileSync(
+        new URL("generic-identity-literal-into-union-beside-own-row.vl", CASES), "utf8",
       ),
     );
     if (d.rc !== 0) throw new Error(`want rc 0, got ${d.rc}`);
@@ -267,8 +238,7 @@ Deno.test({
         `want a second row storing r bare (0), got ${JSON.stringify(d.rows)}`,
       );
     }
-  },
-});
+  });
 
 // The record-row class (`recordRowClassOf`), computed before the elaboration: the classes must
 // agree with the rows wherever the rows say "one" or "two" (D15152).
@@ -282,10 +252,7 @@ const classOf = (d: Dump, name: string): string => {
   return c;
 };
 
-Deno.test({
-  name: "row classes: C and D are one class with and without the second union",
-  ignore: !assertSeed(),
-  fn: () => {
+test("row classes: C and D are one class with and without the second union", { skip: !assertSeed() }, () => {
     for (const src of [CLASS_A, CLASS_A.replace("type V = D | S\n", "")]) {
       const d = dump(src);
       if (classOf(d, "C") !== classOf(d, "D")) {
@@ -296,28 +263,20 @@ Deno.test({
         );
       }
     }
-  },
-});
+  });
 
 for (const [file, x, y] of APART) {
-  Deno.test({
-    name: `row classes: ${file} gives ${x} and ${y} two classes`,
-    ignore: !assertSeed(),
-    fn: () => {
-      const d = dump(Deno.readTextFileSync(new URL(file, CASES)));
+  test(`row classes: ${file} gives ${x} and ${y} two classes`, { skip: !assertSeed() }, () => {
+      const d = dump(readFileSync(new URL(file, CASES), "utf8"));
       if (classOf(d, x) === classOf(d, y)) {
         throw new Error(
           `want ${x} and ${y} two classes, got ${classOf(d, x)} for both`,
         );
       }
-    },
-  });
+    });
 }
 
-Deno.test({
-  name: "row classes: an intersection alias answers its record's class",
-  ignore: !assertSeed(),
-  fn: () => {
+test("row classes: an intersection alias answers its record's class", { skip: !assertSeed() }, () => {
     const d = dump(
       "type AB = { a: i32 } & { b: i32 }\ntype C = { a: i32, b: i32 }\n" +
         "const x: AB = { a: 1, b: 2 }\nconst y: C = { a: 3, b: 4 }\nprint(x.a + y.b)\n",
@@ -329,13 +288,9 @@ Deno.test({
         }`,
       );
     }
-  },
-});
+  });
 
-Deno.test({
-  name: "row classes: a field-order pair is one class",
-  ignore: !assertSeed(),
-  fn: () => {
+test("row classes: a field-order pair is one class", { skip: !assertSeed() }, () => {
     const d = dump(
       'type PA = { a: i32, b: string }\ntype PB = { b: string, a: i32 }\nconst pa: PA = { a: 1, b: "x" }\n' +
         'const pb: PB = { b: "y", a: 2 }\nprint(pa.a + pb.a)\n',
@@ -347,21 +302,17 @@ Deno.test({
         }`,
       );
     }
-  },
-});
+  });
 
-Deno.test({
-  name: "row classes: an inline union's layout family is one class (D15152)",
-  ignore: !assertSeed(),
-  fn: () => {
+test("row classes: an inline union's layout family is one class (D15152)", { skip: !assertSeed() }, () => {
     // `A = {kind: K, r}` and `B = {kind: string, r}` meet only in a function's `A | B`; the
     // re-lay stores the field at the string for both.
     const d = dump(
-      Deno.readTextFileSync(
+      readFileSync(
         new URL(
-          "./cases/unions/layout-family-literal-set-beside-string.vl",
+          "../cases/unions/layout-family-literal-set-beside-string.vl",
           import.meta.url,
-        ),
+        ), "utf8",
       ),
     );
     if (classOf(d, "A") !== classOf(d, "B")) {
@@ -369,14 +320,9 @@ Deno.test({
         `want A and B one class, got ${classOf(d, "A")} vs ${classOf(d, "B")}`,
       );
     }
-  },
-});
+  });
 
-Deno.test({
-  name:
-    "row classes: two arms of one union whose literal discriminants differ are one class",
-  ignore: !assertSeed(),
-  fn: () => {
+test("row classes: two arms of one union whose literal discriminants differ are one class", { skip: !assertSeed() }, () => {
     // The union literal re-lay (D1050): the two sets meet on the atom, so the arms build at one row.
     const d = dump(
       'type A = { kind: "a", x: i32 }\ntype B = { kind: "b" | "c", x: i32 }\ntype U = A | B\n' +
@@ -387,5 +333,4 @@ Deno.test({
         `want A and B one class, got ${classOf(d, "A")} vs ${classOf(d, "B")}`,
       );
     }
-  },
-});
+  });

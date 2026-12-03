@@ -13,6 +13,8 @@
 //
 // GATING: needs the seed.
 
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
 import { COMPILER, exists, STD } from "./support/tree.ts";
 
 const ENABLED = exists(COMPILER);
@@ -22,7 +24,7 @@ if (!ENABLED) console.warn("[check-within] skipped — missing the seed");
 type Exports = any;
 
 const MODULE = ENABLED
-  ? new WebAssembly.Module(Deno.readFileSync(COMPILER))
+  ? new WebAssembly.Module(readFileSync(COMPILER))
   : undefined;
 const fresh = (): Exports => new WebAssembly.Instance(MODULE!, {}).exports as Exports;
 
@@ -58,7 +60,7 @@ const load = (exp: Exports, g: Graph, entry: string): string[] => {
     }
     for (const k of pend) {
       const src = k.startsWith("std:")
-        ? Deno.readTextFileSync(`${STD}/${k.slice(4)}.vl`)
+        ? readFileSync(`${STD}/${k.slice(4)}.vl`, "utf8")
         : g[k.slice(k.lastIndexOf("/") + 1)];
       if (src === undefined) throw new Error(`no source for ${k}`);
       commit(k, src);
@@ -1068,22 +1070,15 @@ const grade = (c: Case) => {
   }
 };
 
-Deno.test({
-  name: "check-within: every target's check equals its own, and each guard is load-bearing",
-  ignore: !ENABLED,
-  fn() {
+test("check-within: every target's check equals its own, and each guard is load-bearing", { skip: !ENABLED }, () => {
     for (const c of CASES) grade(c);
     if (failures.length) throw new Error(failures.join("\n\n"));
-  },
-});
+  });
 
 // A root with no imports checks as a single source, which never consults the banks; it must
 // still read as unserved and unbanked after a served root, or the CLI prints the served
 // root's rows (none) in place of its own.
-Deno.test({
-  name: "check-within: an import-free check after a served one is its own",
-  ignore: !ENABLED,
-  fn() {
+test("check-within: an import-free check after a served one is its own", { skip: !ENABLED }, () => {
     const g: Graph = { "main.vl": TWIN_MAIN("i32"), "lib.vl": TWIN_LIB("return p.x") };
     const sh = fresh();
     sh.wiArm(1, 0);
@@ -1104,5 +1099,4 @@ Deno.test({
     if (got !== "served=0 banked=0") {
       throw new Error(`want served=0 banked=0, got ${got}`);
     }
-  },
-});
+  });

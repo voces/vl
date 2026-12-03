@@ -1,13 +1,17 @@
-// One seed, many instances — the support half of `vl_shared_instance_test.ts`.
+// One seed, many instances — the support half of `tests/node/shared_instance.ts`.
 //
 // Every caller gets a FRESH `WebAssembly.Instance` over the same compiled `Module`, because
 // the point of the suite is to compare a fresh instance against a reused one. Compiling the
 // module once and instantiating per call is what makes that cheap.
-const SEED = new URL("../../build/vl-compiler.wasm", import.meta.url);
+import { readFileSync } from "node:fs";
+import { COMPILER } from "./vl.ts";
+
+// `./vl.ts` fails the import under SELFHOST_NATIVE_ALIGN=1 when the seed is missing.
+const SEED = COMPILER;
 
 const module: WebAssembly.Module | undefined = (() => {
   try {
-    return new WebAssembly.Module(Deno.readFileSync(SEED));
+    return new WebAssembly.Module(readFileSync(SEED));
   } catch {
     return undefined; // no seed: a fresh clone, or the `ci` job. Callers self-ignore.
   }

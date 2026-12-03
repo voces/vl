@@ -403,7 +403,7 @@ fi
 # alone carries the tool: the parse image (S5) and INST's substitution census. A row runs when the
 # diff touches its family's surface; one literal row each, so ci_proof_test.ts sees them.
 tooling_skip() { echo "gate.sh: $1 skipped (no $1 surface change)"; SKIPPED+=("$1 (no $1 surface change)"); }
-tooling_suite() { env VL_TOOLING_COMPILER="$TOOLING" deno test --preload tests/support/signal_guard.ts -A --no-check "$(bash scripts/tooling-surface.sh --suite "$1")"; }
+tooling_suite() { env VL_TOOLING_COMPILER="$TOOLING" bash scripts/tooling-surface.sh --run "$1"; }
 if tooling_touched parse-image; then
   run "parse-image"            tooling_suite parse-image
 else
