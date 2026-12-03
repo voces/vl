@@ -18,6 +18,7 @@ import {
   elabBundleSigs,
   elabCallInstFrom,
   elabCheckedTyOf,
+  elabIsPatTyIn,
   elabIsTyIn,
   elabKeyAt,
   elabKeyAtPos,
@@ -25,10 +26,12 @@ import {
   elabMemberKeyAtTys,
   elabNodeTy,
   elabNodeTys,
+  elabSubstClosed,
   elabTyIn,
 } from "./emit_elab"
 import {
   fnParamsOfDecl,
+  identDeclOf,
   instTemplateOf,
   memberDeclOf,
   memberMethodOf,
@@ -37,13 +40,24 @@ import {
   sidLookup,
 } from "./symbols"
 import { optCallRetAtKey } from "./check_call_resolve"
+import { canonReadOn, canonReadReset } from "./check_canon_raw"
 import { fnIndexBySid, fnParent, fnStmts, fnStmtsPosOf } from "./emit_state"
-import { instReadFn, instReadOn, instSlotOfKey } from "./inst_src"
+import {
+  instHeaderKey,
+  instHeaderKeySet,
+  instParamPin,
+  instParamPinSet,
+  instReadFn,
+  instReadOn,
+  instSlotOfKey,
+} from "./inst_src"
 import { calleeCallOf } from "./check_cstr_rows"
-import { optGuardCall, optGuardTest } from "./emit_base"
+import { luAlikeMemberTyOf, optGuardCall, optGuardTest } from "./emit_base"
+import { isVarTyIxOf, luIsTyOf } from "./check_list_union"
 import {
   ArrayLit,
   FuncDecl,
+  Ident,
   LetDecl,
   P,
   Param,
@@ -61,6 +75,7 @@ import {
   T,
   TyArray,
   TyFunc,
+  TyObj,
   TyVar,
   tyAt as tyArenaAt,
   tyChildrenOf,
@@ -217,6 +232,8 @@ function tyAtElabRec(ix: i32, inst: i32): i32 {
 // declared instance, the elaboration's closed record, else its derivation; a node neither closes
 // keeps the frame's read.
 export function instTyIn(ix: i32, inst: i32, fx: i32): i32 {
+  const pin = instParamPinAt(ix, fx)
+  if pin >= 0 { return pin }
   if !tyAtFnInst(inst) { return nodeTyFrameRead(ix, fx) }
   const hole = !tyAtDeclaredInst(inst)
   if hole {
@@ -437,18 +454,95 @@ export function instSlotAtSig(fe: i32, sig: i32): i32 {
   return if own < 0 || instSigSame(own, sig) { fe } else { -1 }
 }
 
-// The elaboration key of the header INST's shadow builds, else -1; and whether its body holds a
-// function cell (`instHeaderHasFnCell`), whose calls the resolver leaves to the cell.
-let instHeaderKey = -1
+// Whether the body of the header being built (`instHeaderKey`) holds a function cell
+// (`instHeaderHasFnCell`), whose calls the resolver leaves to the cell.
 let instHeaderCellArms = false
+
+// Notes the pins of clone `c` of template `t` at elaboration key `key` (`instParamPin`): a
+// declared template's parameter the caller built wider than its type parameter (D14760) is one.
+export function instParamPinsNote(t: FuncDecl, c: FuncDecl, key: i32) {
+  const pins: {[i32]: i32} = Map()
+  let i = 0
+  while i < t.fnParams.length && i < c.fnParams.length {
+    const cp = nodeAt(c.fnParams[i])
+    const ct = if cp is Param && cp.parType >= 0 { nodeTyFrameRead(cp.parType, -1) } else { -1 }
+    const ht = instTyElabIn(t.fnParams[i], key)
+    const recs = t.fnTyParams.length == 0
+      || ct >= 0
+      && ht >= 0
+      && tyArenaAt(ct) is TyObj
+      && tyArenaAt(ht) is TyObj
+    if ct >= 0 && !tyHasTyVar(ct) && (ht < 0 || !tySame(ct, ht)) && recs {
+      pins.set(t.fnParams[i], ct)
+    }
+    i = i + 1
+  }
+  return instParamPinSet(pins)
+}
+
+// The pin a hole parameter `ix`, or an unnarrowed read of one in frame `fx`, reads at under the
+// header (`instParamPin`); -1 for any other node.
+function instParamPinAt(ix: i32, fx: i32): i32 {
+  if instParamPin.length == 0 || ix < 0 || ix >= P.nodes.length { return -1 }
+  const own = instParamPin.get(ix) ?? -1
+  if own >= 0 || !(nodeAt(ix) is Ident) { return own }
+  const d = identDeclOf(ix)
+  const pin = if d >= 0 { instParamPin.get(d) ?? -1 } else { -1 }
+  if pin < 0 { return -1 }
+  const rt = nodeTyFrameRead(ix, fx)
+  const dt = nodeTyFrameRead(d, fx)
+  return if rt >= 0 && dt >= 0 && tySame(rt, dt) { pin } else { -1 }
+}
+
+// Whether INST's header is being built.
+export function instHeaderOn(): boolean { return instHeaderKey >= 0 }
+
+// The arm list-union rewrite test `ix` is marked with (`luIsTyOf`), as the instance being built
+// reads it: under a declared instance's header, a mark over the template's own type parameters is
+// the test's type at the instance, as mono's copy of the test marks it (D14084).
+export function luIsTyAt(ix: i32): i32 {
+  const lu = luIsTyOf(ix)
+  if !instLuMarkOpen(lu) { return lu }
+  const r = elabIsPatTyIn(ix, instHeaderKey)
+  if r >= 0 && !tyHasTyVar(r) { return r }
+  const t = isVarTyIxOf(ix)
+  return if t >= 0 && !tyHasTyVar(t) { t } else { lu }
+}
+
+// `luAlikeMemberTyOf` as the instance being built reads it: mono's copy of a test whose mark is over
+// the template's type parameters carries no alike mark, so the header reads none there.
+export function luAlikeMemberTyAt(ix: i32): i32 {
+  return if instLuMarkOpen(luIsTyOf(ix)) { -1 } else { luAlikeMemberTyOf(ix) }
+}
+
+// Whether list-union mark `lu` (-1 for none) names the own type parameters of the declared
+// instance whose header is being built.
+function instLuMarkOpen(lu: i32): boolean {
+  if lu < 0 || !tyHasTyVar(lu) || !tyAtDeclaredInst(instHeaderKey) {
+    return false
+  }
+  return instTyBinderKind(lu, ekDecl[instHeaderKey]) == INST_OPEN_OWN
+}
+
+// The header's canon type of annotation `ix` it shares with its template: where the template spelled
+// it over type parameters (its canon type `t` open, or none), its type under the instance's binding.
+function instCanonRead(ix: i32, t: i32): i32 {
+  const col = nodeTyFrameRead(ix, -1)
+  if t >= 0 && !tyHasTyVar(t) || !tyHasTyVar(col) { return t }
+  const f = elabSubstClosed(col, instHeaderKey)
+  return if f >= 0 { f } else { t }
+}
 
 // Opens and closes the header for elaboration key `key` over body `body`.
 export function instHeaderEnter(key: i32, body: i32) {
-  instHeaderKey = key
+  instHeaderKeySet(key)
+  canonReadOn(instCanonRead)
   instHeaderCellArms = instHeaderHasFnCell(body)
 }
 export function instHeaderLeave() {
-  instHeaderKey = -1
+  instParamPinSet(Map())
+  instHeaderKeySet(-1)
+  canonReadReset()
   instHeaderCellArms = false
 }
 

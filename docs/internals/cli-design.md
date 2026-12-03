@@ -717,7 +717,7 @@ The cache dir is the embedded seed's: `$VL_CACHE_DIR` · `$XDG_CACHE_HOME/vl` ·
 | --- | --- |
 | `VL_NO_CACHE=1` | no read, no write (the seed's cache is unaffected) |
 | `VL_CACHE_MAX_MB=<n>` | prune target, default 512; a soft bound, pruned at most once a minute |
-| `VL_CACHE_TRACE=1` | one stderr line per lookup: `hit`, `miss`, `rejected (<why>)`, `off` |
+| `VL_CACHE_TRACE=1` | one stderr line per lookup: `hit`, `miss`, `rejected (<why>)`, `off`; `vl: seed cache compile: <path>` when this run compiles the seed |
 
 On Unix the cache root and `modules/` are used only when owned by the effective uid with no
 group/other write bit (`private_cache_dir`, created 0700); otherwise the module compiles

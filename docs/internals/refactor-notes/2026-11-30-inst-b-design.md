@@ -317,6 +317,34 @@ pinning) that move into the builder. Done this way, I3's oracle (CENSUS, #11165)
   - Graded by CENSUS's instance oracle (`2026-11-30-oracle-instance-typing.md`): matrix templates
     first, then the `$VL_INSTANCES=1` dump in CENSUS's line format.
 
+### §7 addendum: B3's order and when the frozen ratchet moves (coordinator ruling, 2026-12-02)
+
+B3-2 builds a `closed` hole slot's IR from its header, but the slot is still minted as a clone.
+The clone keeps the slot's name and signature, and it is the fallback when the header declines.
+So B3-2 deletes nothing. Every function that copies a template's body is shared by declared
+instances and by all three hole families (`fnvalued`, `fnfree`, `closed`), so skipping the clone
+for one family leaves none of them unreachable. A decline is known only at prebuild, after mono's
+state is gone, so the clone cannot be minted lazily on decline.
+
+The coordinator ruled that there is no standalone skip: a skip arm in `emit_mono.vl` that deletes
+nothing grows a frozen file and moves no ratchet. The order:
+
+1. **The INST shadow moves to `entry_shadow.vl`** (`inst_shadow.vl`), as FNREP's did in #11451.
+2. **`closed`'s 14 header declines are closed in the builder** (string operand coercion 7, convert
+   record → record 7), so `closed` needs no fallback. Graded on the hole programs' production
+   bytes.
+3. **B3-2b: `fnvalued`** (START-2) and **`fnfree`** (COV-CALL), in parallel, until each builds
+   from headers with no fallback.
+4. **One PR** decides the family at mono time (`instFamily` moves to `inst_ty.vl`; it needs only
+   the template and the elaboration key, both fixed at `elabDemand`), skips the clone for hole
+   slots, and deletes the hole-only plumbing, each function named: `monoMakeInstanceHoles`,
+   `monoCgcHoleN`, `monoPinHoleN`/`monoPinHoleT`, the `holeNamesTpJoin` branch, and
+   `monoCloneKeepsHoles`. **This is the first PR that lowers the frozen-functions ratchet.**
+5. **The shared body functions** (`monoCloneBody`, `monoMakeInstanceBodyPinned`/`BodyRewrite`,
+   `monoCloneGenericCalls`, `monoFoldTyParamLayout`, `monoPinBinOps` and the lambda pinning) are
+   deleted only when declared instances also build from headers: B1, then B2. This is the larger
+   deletion, after step 4.
+
 Each stage proves on its own: identity where it claims identity (B0, B2), and the corpus
 `regress.vl` (0 runs → not-runs) and the capability probes everywhere.
 
@@ -460,3 +488,108 @@ still closes it by name at the caller's instance, and the two disagree at emit (
 refutation pin). The family is D18115 (the checker, closed for nested generics), D18117 (mono, pinned),
 D18120 (the elaboration) and D18121. Route (b)'s per-instance build keys type parameters by
 binder, and the step that retires mono's substitution closes D18120 and D18121 together.
+
+**FNREP's held-keyed hold (measured 2026-12-02).** Held-keyed is first-match masking: no INST
+reader is needed so far. Re-test when R2b-1 lands.
+
+## 11. I2's production switch and the shadow's remaining differs (2026-12-02)
+
+**What switched (#11497).** A declared instance builds from its header in production when it holds
+no function value (`instFnFree`) and mono copied its clone without a rewrite (`instCloneShape`:
+same node kinds, operators, child counts and annotation spellings). Over the 10,460 `tests/cases`
+programs: 5,205 declared slots switched, 608 kept their clone for a mono rewrite, and 72 fell back
+on a header decline. The production A/B against master showed 0 build or output changes.
+
+**The declared shadow's remaining differs, with owners.** The shadow (`VL_INST_SHADOW=1`, the tooling
+entry) over the 2,384 programs with a declared generic: 7,132 same, 395 header declines, 391
+structure differs, 5 sig differs, 4 type differs, 12 flow-instanced, 3 I3, 2 both declined.
+
+| group | slots | built from in production | owner |
+| --- | --: | --- | --- |
+| a function value in the body (`kind function`, closure and record-of-function types) | 75 | clone (`instFnFree`) | INST fnvalued; a function value's own type is FNREP R2 (class 3) |
+| mono rewrites: variable sets, reads, minted indexes, members, calls, `if`, `==`, arrays, `let` | 303 | clone (`instCloneShape`) | INST: §3's rewrites move into the builder, one family per PR |
+| a block only in the header | 10 | clone | INST, with the rewrite it sits under |
+| switched slots whose rows differ (5 sig, 4 read, 2 call, 1 `is`) | 12 | header | INST; behaviour identical in the A/B, compared again when each rewrite moves |
+
+A group's count is a count of shadow rows (the first difference per slot), not an ablation.
+The shadow builds a header for every slot, so its 395 declines include slots production never admits; production saw 72.
+
+### §11 addendum: the annotation family reads at the instance (2026-12-02)
+
+Mono's clone respells an annotation over type parameters (`(i32 | T)[]` becomes `(i32 | f64)[]`), and
+the clone's own node is collected at that spelling. A header shares the template's node, which was
+collected once, with no frame, at its open type. Two per-node readers kept the template's answer:
+
+- **The mint.** `nodeMintOnRead` collects a header's annotation over type parameters once per
+  instance, in the header's frame, and banks its row per (node, key) (`annAtKeyName`, `annRlAtKey`).
+- **The canon type.** `canonTyIxOf` reads through a hook (`canonReadOn`). The header installs
+  `instCanonRead`, which answers the frame's closed type where the template spelled the node over
+  type parameters.
+
+`instCloneShape` then drops its `annotation` arm and names a respelled `is` target, which the
+annotation arm had held back by accident: the receiver of a list-union rewrite's later arm reads
+narrowed at the header, and the lowering's across plan refuses it. That is §3's `is` row, its own PR.
+
+Over the 2,385 `tests/cases` programs with a declared generic, the 374 annotation slots become 242
+switched, 128 `is target` and 4 header declines (which build their clone). The A/B against master
+over every `tests/cases` program shows 0 build or output changes.
+
+### §11 addendum: member re-dispatch (2026-12-02)
+
+Mono rewrites a method call whose receiver is a type parameter into the `self`-function the instance
+picks (`x.push(1)` at `T = boolean` becomes `push(x, 1)`). The builder already dispatches a header's
+member call on the receiver's instance type (`instHeaderMemberSlot`), so `instCloneShape` pairs such
+a call's receiver and arguments with the clone's and reads on. The 88 `call children` slots become
+86 switched and 2 header declines; the A/B over the 2,385 declared programs against the annotation
+PR's compiler shows 0 byte changes.
+
+A `??` mono folds to its left side where the instance's left side holds no null; the header's builder
+folds it the same, so `instCloneShape` reads past it: the 71 `??` slots switch, with 0 build or output
+changes in the same A/B (5 programs' bytes differ). `==` re-dispatch is not a copy this way: taking it
+from the header gives 4 invalid modules (records stored apart compared as a niche, a nullable record
+field read), so that family stays on its clones until the builder lowers mono's compare.
+
+### §11 addendum: I3's `fnfree` builds from its header (2026-12-02)
+
+`instHeaderSwitch` now admits a hole instance of the `fnfree` family beside `closed`. Two checks keep
+a slot on its clone, each under its own shadow row:
+
+- **`delivered row` (40 slots).** Mono pins a parameter at the row its callers deliver it at: the key's
+  `#r.<i>` (D15173), or a global held at its storage (D14426). The header types it at the instance's
+  elaborated record. `instParamsApart` compares the clone's pinned annotations with the instance's
+  types (D18304).
+- **`map union walk` (3 slots).** A parameter walked by `for` as a union of maps. The header's read
+  rep of the parameter is not the box, so `lmForUnionArms` finds no arms (D18303's guard).
+
+Both point at one reader: a header's read rep of a parameter (`readRepOf`'s memo is keyed by node and
+frame, not by instance). The `is target` family of §11's I2 addendum reads through it too.
+
+Over the 10,469 `tests/cases` programs, 1,438 more hole slots build from their header (5,126 → 6,564),
+and the A/B against master shows 0 build or output changes (6 programs' bytes differ). `fnvalued` stays
+on its clone, after FNREP R2 (D18306).
+
+### §11 addendum: one reader for the three clone-keeping checks (2026-12-02, INST-3)
+
+The `delivered row`, `map union walk` and `is target` checks are deleted. Each had its own cause; none
+was `readRepOf` keyed by instance (its memo's `fnIx` is the slot, which already names the instance):
+
+- **`delivered row` (D18304).** The header reads a hole parameter, and each unnarrowed read of it, at
+  the type mono's clone pins it at (`instParamPinsNote`, consulted first by `instTyIn`).
+- **`map union walk` (D18303).** `readRepOf`'s memo served a read rep from outside the per-arm override
+  (`luOvEnter`) to the frame collector. The key now names the override (`luOvGen`), and the IR
+  builder's and legacy's hand-placed `readRepMemoAdvance` calls at each override are deleted.
+- **`is target`.** Mono marks its copy of a list-union rewrite's test with the arm at the instance and
+  no alike mark (D14084). The header read the template's open mark, so `listAcrossIsPlanned` chose the
+  across plan. `luIsTyAt` and `luAlikeMemberTyAt` read the mark at the instance.
+
+A gap stays open, seen only while the `is target` slots read the template's mark: `RListIsAcross` built
+under `storedBoxTest`'s storage mark is planned again at lowering outside it.
+
+### §11 addendum: `==`/`!=` re-dispatch (2026-12-02, INST-3)
+
+Mono rewrites a compare at the instance in two ways: a dead null test folds to a constant (D2802),
+and two records of one field set stored apart compare field by field (`recEqTypedChain`, D16397).
+The header already folded the first. For the second, its builder now routes the compare to the IR's
+field-wise record compare (`structEqApartOp`, whose lowering guards a nullable side). It does this
+where `recEqFieldWise` holds at the instance types. `instCloneShape` reads past those copies, so
+the 22 `binary ==`/`!=` slots switch, with 0 build or output changes over `tests/cases`.

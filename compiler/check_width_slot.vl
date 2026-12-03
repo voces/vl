@@ -67,15 +67,20 @@ import { nodeLineOf } from "./check_capture_loss"
 import { nodeTyOf } from "./check_node_tys"
 import {
   T,
+  TyArray,
   TyNullable,
   TyObj,
+  mkArrayTy,
+  mkArrayViewTy,
   objFieldType,
   tyArrayElemIx,
   tyAt,
+  tyElemOf,
   tyEq,
   tyToStr,
   tyToStrUser,
 } from "./check_types"
+import { fvaAnnotMinted } from "./check_annot_resolve"
 import { CODE_UNSUPPORTED_LOWERING } from "./check_messages"
 import {
   wsAnnMentions,
@@ -321,18 +326,25 @@ export function slotApply(root: i32) {
   if wsSlotAt.length == 0 { return 0 }
   const par = slotWalk(root)
   const found: i32[] = []
+  const foundTy: i32[] = []
   const path: i32[] = []
   for at in wsSlotAt {
     const own: i32[] = []
     const s = slotOf(at, par, own)
-    // A `readonly` slot promises no write through it, which its dropped annotation would lose.
+    // A `readonly` slot promises no write through it, which a dropped annotation would lose; one
+    // whose lists hold the record takes the record's own type under each `readonly` instead.
+    const ro = s >= 0 && slotReadonly(s)
+    const roTy = if ro { slotReadonlyOwnTy(s, at) } else { -1 }
     const ok = s >= 0
       && !i32ListHas(slNo, s)
       && !i32ListHas(slDecl, s)
-      && !slotReadonly(s)
+      && (!ro || roTy >= 0)
     if ok && !(slSingle && found.length > 0 && !i32ListHas(found, s)) {
       for x in own { path.push(x) }
-      if !i32ListHas(found, s) { found.push(s) }
+      if !i32ListHas(found, s) {
+        found.push(s)
+        foundTy.push(roTy)
+      }
     }
   }
   if found.length == 0 { return 0 }
@@ -342,14 +354,47 @@ export function slotApply(root: i32) {
   slSnap = slotSnapshot(root)
   slPath = path
   slRound = found
-  for s in found {
+  let k = 0
+  while k < found.length {
+    const s = found[k]
     slDecl.push(s)
     const an = slotAnnOf(s)
     slAnn.push(an)
     if an >= 0 { slAnnTy[an] = nodeTyOf(an) }
-    slotSetAnn(s, -1)
+    const roTy = foundTy[k]
+    slotSetAnn(
+      s,
+      if roTy >= 0 { fvaAnnotMinted(roTy, s, nodeAt(s).pos) } else { -1 },
+    )
+    k = k + 1
   }
   return found.length
+}
+
+// The type readonly slot `s` takes for the record delivered at `at`: its declared type with that
+// record's declared shape read as the record's own, through lists that each keep their `readonly`;
+// -1 where the declared type is not lists over that shape.
+function slotReadonlyOwnTy(s: i32, at: i32): i32 {
+  let k = 0
+  while k < wsSlotAt.length && wsSlotAt[k] != at { k = k + 1 }
+  if k >= wsSlotAt.length || k >= wsSlotSrc.length || k >= wsSlotDst.length {
+    return -1
+  }
+  const an = slotAnnOf(s)
+  if an < 0 { return -1 }
+  return slotListsOver(nodeTyOf(an), wsSlotDst[k], wsSlotSrc[k], false)
+}
+
+// List type `t` over record `from` with `from` read as `to`, each list keeping its `readonly`;
+// -1 unless `t` is lists over `from` and at least one of them is `readonly`.
+function slotListsOver(t: i32, from: i32, to: i32, ro: boolean): i32 {
+  if t < 0 || t >= T.tys.length { return -1 }
+  if tyEq(t, from) { return if ro { to } else { -1 } }
+  const n = tyAt(t)
+  if !(n is TyArray) { return -1 }
+  const e = slotListsOver(tyElemOf(n), from, to, ro || n.aRead == 1)
+  if e < 0 { return -1 }
+  return if n.aRead == 1 { mkArrayViewTy(e) } else { mkArrayTy(e) }
 }
 
 // How parent `p` takes slot value `v`: 0 hands it on elsewhere, 1 ends it (a field or element read
@@ -751,7 +796,17 @@ function slotCallClause(c: Call, x: i32, dst: i32) {
 function slotFreshLit(at: i32, dst: i32, src: i32) {
   if at < 0 || at >= P.nodes.length { return slotFreshLitOf("v", dst, src) }
   const n = nodeAt(at)
-  return slotFreshLitOf(if n is Ident { n.identName } else { "v" }, dst, src)
+  const nm = if n is Ident { n.identName } else { "v" }
+  // A list delivered is built fresh one element at a time.
+  if tyIsListTy(nodeTyOf(at)) {
+    return nm
+      + ".map((x): "
+      + tyToStrUser(dst)
+      + " => ("
+      + slotFreshLitOf("x", dst, src)
+      + "))"
+  }
+  return slotFreshLitOf(nm, dst, src)
 }
 
 // The literal that builds a fresh `dst` from a value named `nm` of type `src` (-1 unknown): a

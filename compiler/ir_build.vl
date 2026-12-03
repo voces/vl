@@ -3,11 +3,12 @@ import { fnPosHeader, fnPosHeaderOn, gInstShadow } from "./inst_src"
 import {
   instHeaderCallSlot,
   instHeaderMemberSlot,
+  instHeaderOn,
   instSlotAtSig,
+  luAlikeMemberTyAt,
 } from "./inst_ty"
-import { tyToStr } from "./check_types"
-import { nodePos } from "./fmt_util"
 import { irRecSroa } from "./ir_rec_sroa"
+import { recEqFieldWise } from "./check_ty_relate"
 import { irBce } from "./ir_bce"
 import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
 import {
@@ -21,6 +22,7 @@ import {
   irFnrepFlipArms,
   irFnrepReset,
   irFnrepRetype,
+  irFnrepRetypedRecord,
   irFnrepStart,
   irFnrepUnit,
 } from "./ir_fnrep"
@@ -38,7 +40,6 @@ import {
   irLeafNote,
   irMemFoldAdds,
 } from "./ir_inline"
-import { luAlikeMemberTyOf } from "./emit_base"
 import { coerceTakesAtomAsStr } from "./emit_plan_union"
 import { msSetOfRow } from "./emit_union_registry"
 import { unRowOfTyKey } from "./emit_union_tykey_text"
@@ -424,6 +425,7 @@ import {
   closureValueCoreWhy,
   closureValueIsGeneric,
   closureValueWhy,
+  condFoldsTrue,
   directArgUnionTyOf,
   directCallInstanceArgMisfit,
   dispatchDeclinesTail,
@@ -598,7 +600,6 @@ import {
   unionNumCrossKindsOf,
   userFnCallRoutesRef,
   userFnCallTarget,
-  valueIfLitTrue,
   variantEqRowOf,
   variantFieldArmOf,
   variantFieldBoxTy,
@@ -1286,77 +1287,9 @@ export function irPrebuildReset() {
   preKept = Map()
   startOrd = 0
   preDecl = Map()
-  preShadowRows = Map()
-  headerKept = Map()
-  preSigs = Map()
   rbBefore = Map()
   irFnrepReset()
   return 0
-}
-
-// Each declared instance's IR rows (`irShadowRows`) as its prebuild left them before compaction,
-// by `fnStmts` slot, for INST B0's shadow to compare; filled only under `gInstShadow`.
-let preShadowRows: {[i32]: string[]} = Map()
-
-// The rows INST B0 compares two builds of one instance by: one per IR node (its template source
-// node, rep and type), one per variable (rep and kind), then the body. A copy's node reads as the
-// template node it copies, so the two builds pair by source position and node kind.
-export function irShadowRows(f: IrFn): string[] {
-  const rows: string[] = []
-  let i = 0
-  while i < f.irNodes.length {
-    const at = if i < f.irNodeAt.length { irShadowPos(f.irNodeAt[i]) } else { -1 }
-    const rep = if i < f.irNodeRep.length { f.irNodeRep[i] } else { -1 }
-    const ty = if i < f.irNodeTy.length { f.irNodeTy[i] } else { -1 }
-    const src = if i < f.irNodeAt.length { irShadowSrc(f.irNodeAt[i]) } else { -1 }
-    // Keyed by source position and node kind, so one node more or fewer leaves the rest aligned;
-    // the type's id and the node ride after `~` for the classifier.
-    rows.push(
-      "at "
-        + i32ToStr(at)
-        + " kind "
-        + irAstKind(src)
-        + " ~ rep "
-        + repWhat(rep)
-        + " ty "
-        + (if ty >= 0 { tyToStr(ty) } else { "-" })
-        + " ~ "
-        + i32ToStr(ty)
-        + " ~ "
-        + i32ToStr(if i < f.irNodeAt.length { f.irNodeAt[i] } else { -1 }),
-    )
-    i = i + 1
-  }
-  for v in f.irVars { rows.push("v " + repWhat(v.vRep) + " " + v.vKind) }
-  let body = "body"
-  for x in f.irBody { body = body + " " + i32ToStr(x) }
-  rows.push(body)
-  return rows
-}
-
-// The source position of the template node `ix` copies, which a clone's node and a header's share
-// even where a copy records no `nodeSrc`; -1 for none.
-function irShadowPos(ix: i32): i32 {
-  const x = irShadowSrc(ix)
-  return if x >= 0 && x < P.nodes.length { nodePos(x) } else { -1 }
-}
-
-// The template node `ix` copies through `nodeSrc`, or `ix`.
-function irShadowSrc(ix: i32): i32 {
-  let x = ix
-  const seen: i32[] = []
-  while x >= 0 && !i32ListHas(seen, x) {
-    seen.push(x)
-    const s = nodeSrc[x] ?? -1
-    if s < 0 { return x }
-    x = s
-  }
-  return x
-}
-
-// The rows slot `fnPos`'s prebuild recorded, or null where it declined or the shadow is off.
-export function irShadowRowsOf(fnPos: i32): string[] | null {
-  return preShadowRows[fnPos]
 }
 
 // The instance key of the header being built (INST B0's shadow), else -1: its calls resolve by key.
@@ -1371,10 +1304,10 @@ function headerCallSlot(ix: i32): i32 {
 // Counts one INST B0 shadow row under `key`, beside the IR's census rows.
 export function irShadowNote(key: string) { return count(key) }
 
-// INST's shadow: builds `fnIx` (an instance's header in slot `fnPos`) as the prebuild does, through
-// the verifier, and answers its rows; its claim scope stays open until `irShadowKeep` closes it. A
-// decline answers one row naming it.
-export function irShadowBuild(fnIx: i32, fnPos: i32, key: i32): string[] {
+// Builds header `fnIx` of slot `fnPos` (an instance's, at elaboration key `key`) as the prebuild
+// builds a function, through the verifier, and answers why it declined, or ""; its claim scope stays
+// open until `irHeaderKeep`, `irHeaderAside` or `irHeaderDrop` closes it.
+export function irShadowBuild(fnIx: i32, fnPos: i32, key: i32): string {
   const s = claimScopeBegin()
   const gen = repNodeGen()
   const minted = synthMintCount()
@@ -1395,57 +1328,47 @@ export function irShadowBuild(fnIx: i32, fnPos: i32, key: i32): string[] {
   }
   shadowScope = s
   shadowBuilt = why == ""
-  return if why == "" { irShadowRows(ib) } else { ["declined: " + why] }
-}
-
-// Each slot's built signature under INST's shadow (`unitSig`), which its header's must equal.
-let preSigs: {[i32]: i32[]} = Map()
-
-// Whether the header `irShadowBuild` just built has slot `fnPos`'s built signature: its result rep
-// and each parameter's, the function type its callers are written against.
-export function irShadowSigSame(fnPos: i32): boolean {
-  const w = preSigs[fnPos] ?? []
-  const g = unitSig(ib)
-  if w.length != g.length { return false }
-  let i = 0
-  while i < w.length {
-    if w[i] != g[i] { return false }
-    i = i + 1
-  }
-  return true
+  return why
 }
 
 // The claim scope `irShadowBuild` left open, and whether its build succeeded.
 let shadowScope: ClaimScope | null = null
 let shadowBuilt = false
 
-// Closes the shadow build's scope: where `keep` and it built, its compacted IR is kept aside for the
-// lowered-bytes compare (B3-2a); else it falls back, keeping nothing. Answers whether it kept.
-export function irShadowKeep(fnPos: i32, keep: boolean): boolean {
+// Closes the header build's scope for INST's shadow: where it built, its compacted IR, which the
+// slot does not take (the shadow lowers it beside the clone's); else null, keeping nothing.
+export function irHeaderAside(fnPos: i32): IrFn | null {
   const s = shadowScope
   shadowScope = null
-  const k = keep && shadowBuilt
+  const k = shadowBuilt
   if k {
     irCompact(ib)
     if !irIsLeaf(fnPos) && gIrGraph != 1 { irCompactNonLeaf(ib) }
-    headerKept[fnPos] = ib
   }
   if s != null { claimScopeEnd(s, k) }
-  return k
+  return if k { ib } else { null }
 }
 
-// Each slot's header IR `irShadowKeep` kept aside (B3-2a).
-let headerKept: {[i32]: IrFn} = Map()
-
-// Hands slot `fnPos`'s header IR to its next claim, as a prebuild hands its own IR; answers false
-// where none is kept.
-export function irHeaderKeptUse(fnPos: i32): boolean {
-  const h = headerKept[fnPos]
-  if h == null { return false }
-  preKept[fnPos] = h
-  headerKept.delete(fnPos)
-  return true
+// Closes the header build's scope as a fallback, keeping nothing it built or interned.
+export function irHeaderDrop() {
+  const s = shadowScope
+  shadowScope = null
+  if s != null { claimScopeEnd(s, false) }
+  return 0
 }
+
+// Gives slot `fnPos`'s next claim IR `f` to lower, as a prebuild gives it its own.
+export function irKeptPut(fnPos: i32, f: IrFn) {
+  preKept[fnPos] = f
+  return 0
+}
+
+// Slot `fnPos`'s built signature: its result rep, then each parameter's.
+export function irUnitSig(f: IrFn): i32[] { return unitSig(f) }
+
+// Called after a prebuild keeps a unit while INST's shadow is armed; the shadow entry installs it.
+export let instPrebuiltHook: (fnPos: i32) => i32 = prebuiltNone
+function prebuiltNone(_fnPos: i32): i32 { return 0 }
 
 // Builds function `fnIx` (slot `fnPos`) in the frame `fnFrameLayout` laid out, runs its passes and
 // the verifier, and keeps the compacted IR its claim lowers; answers whether it kept it. A unit that
@@ -1470,10 +1393,7 @@ export function irPrebuildFn(fnIx: i32, fnPos: i32): boolean {
     ok = ice == ""
   }
   if ok {
-    if gInstShadow != 0 {
-      preShadowRows[fnPos] = irShadowRows(ib)
-      preSigs[fnPos] = unitSig(ib)
-    }
+    if gInstShadow != 0 { instPrebuiltHook(fnPos) }
     keepBuilt(fnPos)
   } else {
     if ice == "" { ice = flipIceText(built, "this function") }
@@ -1912,7 +1832,7 @@ function valueRep(r: i32, ty: i32): boolean {
 // A box's `is` test at the variant rung legacy answers by the tag alone (`isArmOf` from rank 0,
 // no staged receiver, `isVariantTagPlain`), over a plain read (`isBoxGuardPlain`).
 function boxTest(b: i32[], n: IsExpr, ix: i32, rep: i32): Opnd {
-  const at = if rep == ibBool { luAlikeMemberTyOf(ix) } else { -1 }
+  const at = if rep == ibBool { luAlikeMemberTyAt(ix) } else { -1 }
   const al = if at >= 0 { alikeTagOf(n, at) } else { -2 }
   if al > -2 { return alikeTest(b, n, ix, rep, al) }
   // `emitIs`'s pre-rungs first: a test at its storage, or one decided before any rung.
@@ -2506,7 +2426,6 @@ export function irBArmSiteArm(
   const lit = armSiteAtLitSet(ix, ibFnIx)
   const mark = luOvEnter(armSiteRecv(ix), m)
   luOvEnter(ix, e)
-  readRepMemoAdvance()
   ibArmRecvIx = armSiteRecv(ix)
   ibArmRecvVar = pv
   ibArmIdxIx = on
@@ -2525,8 +2444,6 @@ export function irBArmSiteArm(
   ibArmIdxIx = -1
   ibArmIdxOps = []
   luOvLeave(mark)
-  // The read-rep memo's key names no override, so what it holds is forgotten across one.
-  readRepMemoAdvance()
   return d
 }
 
@@ -2771,8 +2688,10 @@ function iotaOf(n: i32): i32[] {
 // `objLitLayoutRowOf`, a variant's `objLitVariantLayoutOf`): each field in layout order at its
 // `plain` arm, owing no recovery, kept at its kid of the record rep, then the row's `struct.new`.
 function objLit(b: i32[], ix: i32, rep: i32): Opnd {
+  // A literal FNREP's record re-type moved is built at its own type, not a row recorded before it.
+  const moved = irFnrepRetypedRecord(ix)
   // A struct literal legacy builds at its destination's row is built at that row, at its own type.
-  if objLitArmOf(ix, ibFnIx) == "struct" {
+  if !moved && objLitArmOf(ix, ibFnIx) == "struct" {
     const row = objLitLayoutRowOf(ix, ibFnIx)
     // The delivery's record, where it names the row legacy builds at (in layout or through the
     // order stash), is the type the literal is built at: the row's own recorded type, or the
@@ -2793,7 +2712,7 @@ function objLit(b: i32[], ix: i32, rep: i32): Opnd {
     }
   }
   // A variant literal is built at its layout row's type too, where that row's rep is another.
-  if objLitArmOf(ix, ibFnIx) == "variant" {
+  if !moved && objLitArmOf(ix, ibFnIx) == "variant" {
     // Built from a wider record, a literal whose arm drops an effectful field is built there too.
     const vl = objLitVariantLayoutOf(ix, ibFnIx)
     const vi = if vl >= 0 { vl } else { objLitVariantDropStashAt(ix, objLitBuildVariantRow(ix, ibFnIx), ibFnIx) }
@@ -2803,12 +2722,14 @@ function objLit(b: i32[], ix: i32, rep: i32): Opnd {
       return objLitAtVariantRow(b, ix, vi)
     }
   }
+  // A moved literal is laid out at the row its minted type's rep names, never a destination's.
+  const mt = nodeTyAt(ix, ibFnIx)
   return objLitAt(
     b,
     ix,
     rep,
-    rowlessRecordTy(ix, nodeTyAt(ix, ibFnIx), rep),
-    -1,
+    rowlessRecordTy(ix, mt, rep),
+    if moved { structRowOfRecordTy(mt) } else { -1 },
     false,
   )
 }
@@ -3127,9 +3048,14 @@ function objLitAt(
     if clo { irCloFieldRetagNote(ib, b[b.length - 1]) }
     layout[fi] = k
     if stashRow >= 0 { src.push(k) }
-    // Under the order stash a later field's valued `if` sets every field into its slot as legacy
-    // writes it, the earlier ones at their own ends, so the `if` lands after their sets.
-    if stashRow >= 0 && !set && oi > 0 && writesInPlaceFrom(b, mark) {
+    // Under the order stash a later field's valued `if` or store sets every field into its slot as
+    // legacy writes it, the earlier ones at their own ends, so the statement lands after their sets.
+    if (
+      stashRow >= 0
+      && !set
+      && oi > 0
+      && (writesInPlaceFrom(b, mark) || stmtFrom(b, mark, "store"))
+    ) {
       set = true
       let j = 0
       while j < oi {
@@ -4017,6 +3943,8 @@ function rowlessRecordRep(ix: i32, t: i32, r: i32): i32 {
   // A read of a place holds the place's rep, which the place decides (`rowlessLetTy`).
   const nd = nodeAt(unwrapParen(ix))
   if nd is Ident || nd is Member { return r }
+  // A record FNREP's re-type moved is at its minted type's rep, which no row recorded before it.
+  if irFnrepRetypedRecord(unwrapParen(ix)) { return r }
   // A call the elaboration stamped is at its stamp's rep (`exprTyOf`), not a storage row's.
   if nd is Call && elabNodeRepAt(unwrapParen(ix), ibFnIx) >= 0 { return r }
   // An element read off a list laid out at another record's row (`elemRowTy`) is that row's; a
@@ -5557,7 +5485,7 @@ function ifValueJoin(b: i32[], n0: IfStmt, ix0: i32, rep: i32, ty0: i32): Opnd {
     conds.push(c)
     outs.push(t)
     thens.push(thenB)
-    const nx = if dk == 1 || valueIfLitTrue(n.ifCond) { -1 } else { spineLinkOf(n.ifElse) }
+    const nx = if dk == 1 || condFoldsTrue(n.ifCond, ibFnIx) { -1 } else { spineLinkOf(n.ifElse) }
     if nx < 0 { break }
     const nn = nodeAt(nx)
     if !(nn is IfStmt) { break }
@@ -5567,7 +5495,7 @@ function ifValueJoin(b: i32[], n0: IfStmt, ix0: i32, rep: i32, ty0: i32): Opnd {
   }
   let k = bs.length - 1
   let elseB: i32[] = []
-  if n.ifElse >= 0 && (dk == 1 || valueIfLitTrue(n.ifCond)) {
+  if n.ifElse >= 0 && (dk == 1 || condFoldsTrue(n.ifCond, ibFnIx)) {
     irBNode(elseB, { tpWhy: 0 }, -1, ibNoValue, n.ifElse)
   } else if n.ifElse < 0 {
     const nv = repTemp(
@@ -5816,7 +5744,8 @@ function unionIfLink(
   // A constant condition is one legacy decides off its bytes and writes a dead arm for
   // (`staticValueIfCond`): a decided `is` kills its then when `false`, and it or a literal `true`
   // kills its block `else`. Any other constant is written as built, both arms live.
-  const decided = bareConstIs(c, n.ifCond, b, cat) || valueIfLitTrue(n.ifCond)
+  const decided = bareConstIs(c, n.ifCond, b, cat)
+    || condFoldsTrue(n.ifCond, ibFnIx)
   const dk = if c is OImm && n.ifElse >= 0 && decided { if c.oiBits != 0 { 1 } else { 0 } } else { -1 }
   const t = irVarNew(ib, rep, ty, "local", -1)
   let thenB: i32[] = []
@@ -6006,7 +5935,7 @@ function refIfLink(
     )
     if ibMiss != "" { return inner }
     irBNode(elseB, { asDst: t, asSrc: inner }, -1, ibNoValue, n.ifElse)
-  } else if valueIfLitTrue(n.ifCond) || dk == 1 {
+  } else if condFoldsTrue(n.ifCond, ibFnIx) || dk == 1 {
     // Legacy writes a dead `else` as `unreachable` (`emitDeadValueArm`).
     irBNode(elseB, { tpWhy: 0 }, -1, ibNoValue, n.ifElse)
   } else {
@@ -7183,6 +7112,17 @@ function captureRead(b: i32[], n: Ident, ix: i32, rep: i32): Opnd {
     && !capCellListSame(fe, name, cr, rep)
     && !capRecordListHeld(cr, rep)
   ) {
+    // A read the checker types `null` off a capture held at a rep that holds `null` among others
+    // (an alias taken before its binding's fill) is that null, the capture unread.
+    const cn = repNodeAt(cr)
+    if repPrim(rep) == "null" && (cn is RNullable || cn is RBox) {
+      return repTemp(
+        b,
+        { nuAt: unwrapParen(ix), nuOwn: NULL_OWN_NONE, nuRead: [] },
+        ix,
+        rep,
+      )
+    }
     return irBMiss("capture binding")
   }
   const listHeld = cr != rep
@@ -8588,7 +8528,10 @@ function callRhs(b: i32[], c: Call, ix: i32): Rhs {
     return missRhs("call of a non-declaration")
   }
   // The function `emitCallCoreUserFn` calls, unless a binding of the name routes it to a closure.
-  const pos = if lf >= 0 { lf } else { userFnCallTarget(c, cf, ibFnIx) }
+  // A header shares its template's call nodes, so a generic callee its key does not name has no
+  // target here: its name reaches the template's first instance.
+  const unkeyed = lf < 0 && ibHeaderKey >= 0 && d >= 0 && monoIsGenericDecl(d)
+  const pos = if lf >= 0 { lf } else if unkeyed { -1 } else { userFnCallTarget(c, cf, ibFnIx) }
   if lf < 0 && userFnCallRoutesRef(c, cf, ibFnIx, pos) {
     return missRhs("call routed through a closure")
   }
@@ -10630,10 +10573,10 @@ function mapHasRhs(b: i32[], recvIx: i32, keyIx: i32, ix: i32): Rhs {
   const sh = mapRecvShapeOf(recvIx, ibFnIx)
   if sh == -3 { return missRhs("map has value type") }
   const ka = mapKeyArmOf(recvIx, keyIx, ibFnIx, sh)
-  if ka != "plain" && ka != "i64" && ka != "atom" {
+  if ka != "plain" && ka != "i64" && ka != "f64" && ka != "atom" {
     return missRhs("map key " + ka)
   }
-  const rk = mapRecvKeyOf(b, recvIx, keyIx, "map has receiver", ka == "i64")
+  const rk = mapRecvKeyOf(b, recvIx, keyIx, "map has receiver", mapWideTyOf(ka))
   if rk == null { return missRhs(ibMiss) }
   const r: Rhs = {
     mhSym: rk.mkSym,
@@ -10651,10 +10594,16 @@ function mapDeleteRhs(b: i32[], recvIx: i32, keyIx: i32, ix: i32): Rhs {
   const sh = mapRecvShapeOf(recvIx, ibFnIx)
   if sh == -3 { return missRhs("map delete value type") }
   const ka = mapKeyArmOf(recvIx, keyIx, ibFnIx, sh)
-  if ka != "plain" && ka != "i64" && ka != "atom" {
+  if ka != "plain" && ka != "i64" && ka != "f64" && ka != "atom" {
     return missRhs("map key " + ka)
   }
-  const rk = mapRecvKeyOf(b, recvIx, keyIx, "map delete receiver", ka == "i64")
+  const rk = mapRecvKeyOf(
+    b,
+    recvIx,
+    keyIx,
+    "map delete receiver",
+    mapWideTyOf(ka),
+  )
   if rk == null { return missRhs(ibMiss) }
   const r: Rhs = {
     mdSym: rk.mkSym,
@@ -10919,13 +10868,15 @@ function printMapScalar(b: i32[], argIx: i32, ix: i32) {
   if !(rd is Index) { return skip("print mapScalar node") }
   const sh = mapRecvShapeOf(rd.idxArr, ibFnIx)
   const ka = mapKeyArmOf(rd.idxArr, rd.idxIndex, ibFnIx, sh)
-  if ka != "plain" && ka != "i64" { return skip("print mapScalar key " + ka) }
+  if ka != "plain" && ka != "i64" && ka != "f64" {
+    return skip("print mapScalar key " + ka)
+  }
   const rk = mapRecvKeyOf(
     b,
     rd.idxArr,
     rd.idxIndex,
     "print mapScalar receiver",
-    ka == "i64",
+    mapWideTyOf(ka),
   )
   if rk == null { return skip(ibMiss) }
   const r: Rhs = {
@@ -11227,7 +11178,7 @@ function mapSet(b: i32[], recv: i32, key: i32, val: i32, ix: i32) {
   if sh == -3 { return skip("map store value type") }
   if val >= 0 && heldValuesCopyAt(val, ibFnIx) { return skip(HELD_COPY_WHY) }
   const ka = mapKeyArmOf(recv, key, ibFnIx, sh)
-  if ka != "plain" && ka != "i64" && ka != "atom" {
+  if ka != "plain" && ka != "i64" && ka != "f64" && ka != "atom" {
     return skip("map key " + ka)
   }
   let valArm: MapSetValArm = "plain"
@@ -11270,7 +11221,7 @@ function mapSet(b: i32[], recv: i32, key: i32, val: i32, ix: i32) {
     return skip("map add of a non-set")
   }
   const at = b.length
-  const k = mapKeyAt(b, recv, key, ka == "i64")
+  const k = mapKeyAt(b, recv, key, mapWideTyOf(ka))
   if ibMiss != "" { return 0 }
   const one: Opnd = { oiRep: ibBool, oiBits: 1 }
   const vAt = b.length
@@ -11345,6 +11296,11 @@ function mapSetValue(
   // An atom into a string-valued map is decoded to its member's string there, as a delivery
   // decodes it (`atomToStr`).
   if arm == "atomStr" && mr is RMap { return deliver(b, val, mr.rmVal, -1) }
+  // A `null`-valued map holds every value as its i32 sentinel, as a `null[]` does, whichever arm
+  // the value's own type takes (a never-filled `let x = null` read is the plain arm's).
+  if mr is RMap && repPrim(mr.rmVal) == "null" {
+    return nulSentinelStore(b, val, repNodeOfTy(TY_I32))
+  }
   // A hole lambda the map's record slot is written with is built as that record (D17572).
   if (
     mr is RMap
@@ -11385,14 +11341,6 @@ function mapSetValue(
   if !(mr is RMap) { return irBMiss("map store receiver rep") }
   // A `null` into an atom- or `boolean | null`-valued map is that value's sentinel, as legacy
   // writes it (`-1`, `2`: `emitNullOwn`'s).
-  // A `null`-valued map holds every value as its i32 sentinel, as a `null[]` does: a `null`-typed
-  // value's effects first (`nulSentinelStore`).
-  if (
-    (arm == "boolNull" || arm == "boolNulNone")
-    && repPrim(mr.rmVal) == "null"
-  ) {
-    return nulSentinelStore(b, val, repNodeOfTy(TY_I32))
-  }
   if arm == "boolNulNone" { return irBMiss("map store value boolNulNone rep") }
   if arm == "atomNull" || arm == "boolNull" {
     const own = if arm == "atomNull" { NULL_OWN_ATOM } else { NULL_OWN_BOOL }
@@ -12335,13 +12283,7 @@ function scalarMapEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const none: Opnd = { oiRep: ibNoValue, oiBits: 0 }
   const o1 = if left { none } else { scalarMapEqOther(b, p.smOther, k) }
   if ibMiss != "" { return o1 }
-  const rk = mapRecvKeyOf(
-    b,
-    rd.idxArr,
-    rd.idxIndex,
-    "map compare receiver",
-    false,
-  )
+  const rk = mapRecvKeyOf(b, rd.idxArr, rd.idxIndex, "map compare receiver", -1)
   if rk == null { return irBMiss(ibMiss) }
   const o = if left { scalarMapEqOther(b, p.smOther, k) } else { o1 }
   if ibMiss != "" { return o }
@@ -12813,7 +12755,29 @@ function deliver(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
     // its storage row (`localStoredAt`), as legacy declares that local; any other consumer
     // checks the rep it gets.
     if ibMiss == "" && irBOpRep(sv) != dst && repPrim(dst) != "null" {
-      return irBMiss("null read storage rep")
+      // The storage holds that null at another rep: the value is known, so the destination's own
+      // null is written in its place, the storage read dropped.
+      if !nulReadDropped(b, sv) { return irBMiss("null read storage rep") }
+      const own = nullOwnAt(ix, ibFnIx)
+      if own >= 0 && nullOwnRepFits(own, dst) {
+        return repTemp(
+          b,
+          { nuAt: unwrapParen(ix), nuOwn: own, nuRead: [] },
+          ix,
+          dst,
+        )
+      }
+      // A box writes the null tag alone, as for a `null` literal; anything else widens the unit.
+      if heldAsBox(dst) {
+        return boxTemp(b, { oiRep: ibNoValue, oiBits: 0 }, ix, dst)
+      }
+      const nu = repTemp(
+        b,
+        { nuAt: unwrapParen(ix), nuOwn: NULL_OWN_NONE, nuRead: [] },
+        ix,
+        repNodeOfNullUnit(),
+      )
+      return widenTo(b, nu, ix, dst, dstTy)
     }
     return sv
   }
@@ -13525,15 +13489,16 @@ function boxTempIn(
       return v
     }
   }
-  // A `null` the builder delivers for a node that is no `null` literal (a binding's absent
-  // initializer, an assignment of `null` used as a value) is the destination's null box, as legacy
-  // writes a bare `null`; a `null`-unit read that reads nothing is dropped (`nulReadDropped`),
-  // also where the plan's `null` arm finds that read in place of a `null` literal's immediate.
+  // A `null` immediate the node's plan does not take (a binding's absent initializer, a read
+  // narrowed to `null`, a `null` typed at the filled binding's union) is the destination's null
+  // box, as legacy writes a bare `null`; a `null`-unit read that reads nothing is dropped
+  // (`nulReadDropped`), also where the plan's `null` arm finds it in place of the immediate.
   if (
-    (p.hbArm == "ladder" || p.hbArm == "null")
-    && nullOwnRepFits(NULL_OWN_BOX, dst)
-    && (v is OImm && irBOpRep(v) == ibNoValue && p.hbArm == "ladder"
-      || repPrim(irBOpRep(v)) == "null" && nulReadDropped(b, v))
+    nullOwnRepFits(NULL_OWN_BOX, dst)
+    && (v is OImm && irBOpRep(v) == ibNoValue && boxPlanWhy(p, v, ix) != ""
+      || (p.hbArm == "ladder" || p.hbArm == "null")
+      && repPrim(irBOpRep(v)) == "null"
+      && nulReadDropped(b, v))
   ) {
     return repTemp(
       b,
@@ -16138,13 +16103,15 @@ function coalMapScalarJoin(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   if !heldAsBox(rep) { return irBMiss("coalesce mapScalarJoin rep") }
   const sh = mapRecvShapeOf(rd.idxArr, ibFnIx)
   const ka = mapKeyArmOf(rd.idxArr, rd.idxIndex, ibFnIx, sh)
-  if ka != "plain" && ka != "i64" { return irBMiss("map key " + ka) }
+  if ka != "plain" && ka != "i64" && ka != "f64" {
+    return irBMiss("map key " + ka)
+  }
   const rcv = mapRecvKeyOf(
     b,
     rd.idxArr,
     rd.idxIndex,
     "map read receiver",
-    ka == "i64",
+    mapWideTyOf(ka),
   )
   if rcv == null { return irBMiss(ibMiss) }
   const db: i32[] = []
@@ -16198,7 +16165,7 @@ function mapGetOrScalarBox(
   if !heldAsBox(rep) { return irBMiss("map read scalarBox rep") }
   const sh = mapRecvShapeOf(rd.idxArr, ibFnIx)
   const ka = mapKeyArmOf(rd.idxArr, rd.idxIndex, ibFnIx, sh)
-  if ka != "plain" && ka != "i64" && ka != "atom" {
+  if ka != "plain" && ka != "i64" && ka != "f64" && ka != "atom" {
     return irBMiss("map key " + ka)
   }
   const rcv = mapRecvKeyOf(
@@ -16206,7 +16173,7 @@ function mapGetOrScalarBox(
     rd.idxArr,
     rd.idxIndex,
     "map read receiver",
-    ka == "i64",
+    mapWideTyOf(ka),
   )
   if rcv == null { return irBMiss(ibMiss) }
   const db: i32[] = []
@@ -16679,7 +16646,7 @@ function mapGetOr(b: i32[], n: BinExpr, ix: i32, repIn: i32): Opnd {
     ibFnIx,
     mapRecvShapeOf(rd.idxArr, ibFnIx),
   )
-  if ka != "plain" && ka != "i64" && ka != "atom" {
+  if ka != "plain" && ka != "i64" && ka != "f64" && ka != "atom" {
     return irBMiss("map key " + ka)
   }
   const rp = repPrim(rep)
@@ -16696,7 +16663,7 @@ function mapGetOr(b: i32[], n: BinExpr, ix: i32, repIn: i32): Opnd {
     rd.idxArr,
     rd.idxIndex,
     "map read receiver",
-    ka == "i64",
+    mapWideTyOf(ka),
   )
   if rcv == null { return irBMiss(ibMiss) }
   // A record no row records, read off a map holding it at its storage row, is that row's record.
@@ -16796,7 +16763,7 @@ function mapGetAt(
   const arm = mapGetArmOf(ix, ibFnIx)
   const sh = mapRecvShapeOf(rd.idxArr, ibFnIx)
   const ka = mapKeyArmOf(rd.idxArr, rd.idxIndex, ibFnIx, sh)
-  if ka != "plain" && ka != "i64" && ka != "atom" {
+  if ka != "plain" && ka != "i64" && ka != "f64" && ka != "atom" {
     return irBMiss("map key " + ka)
   }
   const rk = mapRecvKeyOf(
@@ -16804,7 +16771,7 @@ function mapGetAt(
     rd.idxArr,
     rd.idxIndex,
     "map get receiver",
-    ka == "i64",
+    mapWideTyOf(ka),
   )
   if rk == null { return irBMiss(ibMiss) }
   const mr = if rk.mkSym >= 0 { irGlobalRepOf(ib, rk.mkSym) } else { irBOpRep(rk.mkLoc) }
@@ -17089,7 +17056,7 @@ function mapRecvKeyOf(
   recvIx: i32,
   keyIx: i32,
   why: string,
-  wide: boolean,
+  wide: i32,
 ): MapRecvKey | null {
   const g = mapGlobalOf(recvIx)
   const recvAt = b.length
@@ -17113,11 +17080,16 @@ function mapRecvKeyOf(
   return { mkSym: g, mkNonNull: nonNull, mkLoc: loc, mkKey: k }
 }
 
-// Map key `keyIx` of receiver `recvIx` as legacy writes it: at the `i64` an `i64`-keyed map holds
-// where `wide` (`emitScalarValue`), a key the atom hook converts at the receiver's atom key rep by
-// the hook's arm, an atom key of a string-keyed map as its member text, else as itself.
-function mapKeyAt(b: i32[], recvIx: i32, keyIx: i32, wide: boolean): Opnd {
-  if wide { return deliver(b, keyIx, repNodeOfTy(TY_I64), TY_I64) }
+// The scalar a map key arm `ka` is delivered at: `i64` or `f64`, else -1 for the key as itself.
+function mapWideTyOf(ka: string): i32 {
+  return if ka == "i64" { TY_I64 } else if ka == "f64" { irTyF64() } else { -1 }
+}
+
+// Map key `keyIx` of receiver `recvIx` as legacy writes it: at the scalar `wide` an `i64`- or
+// `f64`-keyed map holds (`emitScalarValue`), a key the atom hook converts at the receiver's atom key
+// rep by the hook's arm, an atom key of a string-keyed map as its member text, else as itself.
+function mapKeyAt(b: i32[], recvIx: i32, keyIx: i32, wide: i32): Opnd {
+  if wide >= 0 { return deliver(b, keyIx, repNodeOfTy(wide), wide) }
   if exprPrePathWhy(keyIx, ibFnIx) == "pre-path atom hook" {
     const kt = nodeMapKeyTyOf(unwrapParen(recvIx))
     const r = if kt >= 0 { repNodeOfTy(kt) } else { -1 }
@@ -17511,9 +17483,9 @@ function flipDispatchAt(b: i32[], ix: i32, decided: i32[], want: i32): Opnd {
   const rep = if want == FLIP_DROP { -1 } else { repNodeOfTy(ty) }
   if want != FLIP_DROP && rep < 0 { return flipIce() }
   const arms = flipRecord(ix, decided)
-  // One member is its direct call, which reads no id: a callee named plainly is not read at all,
-  // so no read is left unconsumed.
-  if arms.length == 2 && c.callFn >= 0 && nodeAt(c.callFn) is Ident {
+  // One member is its direct call, which reads no id: a callee named plainly, or a field read
+  // off one, is not read at all, so no read is left unconsumed.
+  if arms.length == 2 && c.callFn >= 0 && plainCallee(c.callFn) {
     if want == FLIP_DROP {
       const r1 = directCallAt(b, c, ix, arms[1], -1)
       if ibMiss == "" { irBNode(b, { efRhs: r1 }, -1, ibNoValue, ix) }
@@ -17529,6 +17501,8 @@ function flipDispatchAt(b: i32[], ix: i32, decided: i32[], want: i32): Opnd {
   const f = if tagIdBoxRep(irBOpRep(f0)) { readNonNull(b, f0, c.callFn) } else { f0 }
   if ibMiss != "" { return f }
   if repPrim(irBOpRep(f)) != "i32" { return flipIce() }
+  // One member tests no id, so the id read for the callee's effects is dropped.
+  if arms.length == 2 { irBNode(b, { dpV: f }, -1, ibNoValue, ix) }
   if want == FLIP_DROP {
     flipDropArms(b, c, ix, arms, f)
     return f
@@ -17536,6 +17510,14 @@ function flipDispatchAt(b: i32[], ix: i32, decided: i32[], want: i32): Opnd {
   const v = flipValued(b, c, ix, arms, f, rep, ty)
   if ibMiss != "" || want == FLIP_AT_CALL { return v }
   return irConvert(b, v, want, repTyOf(want), ix)
+}
+
+// Whether callee `x` reads nothing with an effect: a name, or a field of a record such a callee
+// reads.
+function plainCallee(x: i32): boolean {
+  const n = nodeAt(unwrapParen(x))
+  if n is Ident { return true }
+  return n is Member && plainCallee(n.memObj)
 }
 
 // `flipDispatchAt`'s value at the call's rep `rep` (type `ty`), from callee id `f` over `arms`.
@@ -18600,6 +18582,11 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
       return irBLetTemp(b, { aeEff: effs, aeV: t, aeAt: ix }, ix, rep)
     }
     if n.binOp == "??" { return coalesce(b, n, ix, rep, cell) }
+    // Under INST's header, two records of one field set stored apart compare field by field, as
+    // mono's copy desugars the compare at the instance (D16397).
+    if (n.binOp == "==" || n.binOp == "!=") && instRecEqApart(n) {
+      return structEqApartOp(b, n, ix, rep)
+    }
     // A union box against a concrete operand is legacy's union compare, by legacy's own route.
     if (
       (n.binOp == "==" || n.binOp == "!=")
@@ -20258,14 +20245,12 @@ function elemArmWrite(b: i32[], n: BinExpr, t: Index, ix: i32) {
     const pv = irVarNew(ib, pr, m, "local", -1)
     const ab: i32[] = []
     const mark = luOvEnter(recv, m)
-    readRepMemoAdvance()
     ibArmRecvIx = recv
     ibArmRecvVar = pv
     elemStore(ab, n, t, ix)
     ibArmRecvIx = -1
     ibArmRecvVar = -1
     luOvLeave(mark)
-    readRepMemoAdvance()
     if ibMiss != "" { return 0 }
     bodies.push(ab)
     vars.push(pv)
@@ -20599,14 +20584,12 @@ function forInMapUnion(b: i32[], n: ForIn, ix: i32) {
     const pv = irVarNew(ib, pr, m, "local", -1)
     const ab: i32[] = []
     const mark = luOvEnter(n.fiIter, m)
-    readRepMemoAdvance()
     ibArmRecvIx = recv
     ibArmRecvVar = pv
     forInStmtAt(ab, n, ix, true, pairTy)
     ibArmRecvIx = -1
     ibArmRecvVar = -1
     luOvLeave(mark)
-    readRepMemoAdvance()
     if ibMiss != "" { return 0 }
     bodies.push(ab)
     vars.push(pv)
@@ -24038,7 +24021,28 @@ export function irConvert(
   }
   const nv = neverValueInto(b, v, at, dst)
   if nv != null { return nv }
+  const nu = nullOnlyInto(b, v, at, dst)
+  if nu != null { return nu }
   return irBMiss("convert " + repWhat(irBOpRep(v)) + " -> " + repWhat(dst))
+}
+
+// A value the checker types `null`, held at a rep that holds `null` among others (a capture of an
+// alias taken before its binding's fill): its one value is null, so the `null` unit is written and
+// the read dropped, or run for its effects. Null where `dst` is no `null` unit.
+function nullOnlyInto(b: i32[], v: Opnd, at: i32, dst: i32): Opnd | null {
+  if repPrim(dst) != "null" { return null }
+  const src = repNodeAt(irBOpRep(v))
+  if !(src is RNullable || src is RBox) { return null }
+  if !nulReadDropped(b, v) {
+    const drop: IrNode = { dpV: v }
+    irBNode(b, drop, -1, ibNoValue, at)
+  }
+  return repTemp(
+    b,
+    { nuAt: unwrapParen(at), nuOwn: NULL_OWN_NONE, nuRead: [] },
+    at,
+    dst,
+  )
 }
 
 // Whether `let` `n` (binding `ix`, local `v`) holds an unwritten list's narrowed read in a cell
@@ -24628,6 +24632,15 @@ function optArmNever(ix: i32): boolean {
 
 // A `==`/`!=` over two records stored at two struct rows (`RStructEq` with `seApart`), each side
 // built as a value; the lowering reads each at its own row.
+// Whether `==` node `n` of the header being built compares two records of one field set stored
+// apart at the instance (`recEqFieldWise`), which mono's copy writes as a field-wise compare.
+function instRecEqApart(n: BinExpr): boolean {
+  if !instHeaderOn() { return false }
+  const lt = nodeTyAt(n.binLeft, ibFnIx)
+  const rt = nodeTyAt(n.binRight, ibFnIx)
+  return lt >= 0 && rt >= 0 && recEqFieldWise(lt, rt)
+}
+
 function structEqApartOp(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   if repPrim(rep) != "bool" { return irBMiss("record compare result rep") }
   const l = irBExpr(b, n.binLeft)

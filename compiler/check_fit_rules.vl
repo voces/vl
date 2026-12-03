@@ -460,6 +460,7 @@ import {
   nestViewAt,
   noteNestView,
   noteScalarView,
+  noteWidthView,
   recordWidenRetagTails,
   scalarViewPairs,
   scalarViewRoots,
@@ -513,7 +514,7 @@ import {
   scalarElemWidenServed,
   scalarStoreName,
 } from "./check_ty_relate"
-import { mapValBoxDiffers } from "./check_ty_rep"
+import { isValueUnionBox, mapValBoxDiffers } from "./check_ty_rep"
 import {
   elemAdmitsNarrowerShare,
   exprIsBrandAdoptingLiteral,
@@ -8340,6 +8341,16 @@ function objShapeAdapterless(
           ) {
             return false
           }
+          // At a union arm the record keeps its own row: the arm's lead lays the arm's fields
+          // out first, or the record is boxed under the arm's tag (union unboxing, U2).
+          if (
+            direct
+            && objShapeAtArm
+            && !litShapeDropSrcExpr(cx)
+            && objArmWidthKeeps(src, dst)
+          ) {
+            return false
+          }
           // The width lift (D622): a `Wide` flowing into a `Narrow` whose fields are the first
           // of `Wide`'s, in the canonical layout order with identical types, needs no
           // conversion — `emitTypeSection` declares a `(sub)` edge, only at a `direct` position.
@@ -8364,7 +8375,7 @@ function objShapeAdapterless(
               return objShapeListLitAdapts(ae, dst, tyElemOf(d), depth, direct)
             }
           }
-          return objShapeListElemAdapts(src, dst, s, d, cx, depth)
+          return objShapeListElemAdapts(srcExpr, src, dst, s, d, cx, depth)
         }
         // a source pairs only with a destination of its own kind
         TyPrim | TyErr | TyObj | TyFunc | TyUnion | TyNullable | TyMap | TyVar | TyLit | TyNeg => {}
@@ -8395,6 +8406,21 @@ function objShapeAdapterless(
     TyPrim | TyErr | TyUnion | TyNullable | TyVar | TyLit | TyNeg => {}
   }
   return false
+}
+
+// Whether record `src` declares every field of record `dst`, stored alike, in any order.
+function objArmWidthKeeps(src: i32, dst: i32): boolean {
+  const s = tyAt(src)
+  const d = tyAt(dst)
+  if !(s is TyObj) || !(d is TyObj) { return false }
+  if d.objFieldNames.length >= s.objFieldNames.length { return false }
+  let i = 0
+  while i < d.objFieldNames.length {
+    const sf = objFieldType(s, d.objFieldNames[i])
+    if sf < 0 || !fieldStorageEq(sf, d.objFieldTypes[i]) { return false }
+    i = i + 1
+  }
+  return true
 }
 
 // Whether a field of record `s` reaches an inference hole, leaving out a function-typed field the
@@ -8976,6 +9002,7 @@ function joinTailsOf(x: i32, out: i32[]) {
 // wording, then the element's storage class. Only a `readonly` destination over an unwritten
 // source takes the converting copy (D965); an unknown write state refuses.
 function objShapeListElemAdapts(
+  srcExpr: i32,
   src: i32,
   dst: i32,
   s: TyArray,
@@ -8991,6 +9018,16 @@ function objShapeListElemAdapts(
     return false
   }
   if nestViewTake(cx, src, dst) { return false }
+  // A list of records read as a `readonly` list of a width prefix of them shares each record
+  // under the D622 `sub` edge: a spine copy where nothing writes the source's spine, else a view.
+  if srcExpr >= 0 && d.aRead == 1 && objWidthPrefix(tyElemOf(s), tyElemOf(d)) {
+    objWidthLiftNote(tyElemOf(s), tyElemOf(d), -1)
+    const k = noteWidthView(nonNullTy(src), nonNullTy(dst), false)
+    while nestViewAt.length <= srcExpr { nestViewAt.push(0) }
+    nestViewAt[srcExpr] = k + 1
+    sparseSet(listCopyTyIx, srcExpr, dst)
+    return false
+  }
   if objShapeAdapterless(-1, tyElemOf(s), tyElemOf(d), depth - 1, false) {
     return true
   }
@@ -11655,8 +11692,44 @@ function heldListElemAdopt(x: i32, et: i32) {
   if et < 0 || et >= T.tys.length || !(tyAt(et) is TyArray) { return 0 }
   const init = freshConstInit(x)
   if init < 0 || !(nodeAt(init) is ArrayLit) { return 0 }
-  if listJoinStorageDiffers(nodeTyOf(x), et) { return 0 }
+  if (
+    listJoinStorageDiffers(nodeTyOf(x), et)
+    || listWidthPair(nodeTyOf(x), et)
+    || listUnionBoxPair(nodeTyOf(x), et)
+  ) {
+    return 0
+  }
   return recordRepTyAdopt(init, et)
+}
+
+// Whether list `s` is read as `readonly` list `d` whose element is a width prefix of its own (D4050).
+function listWidthPair(s: i32, d: i32): boolean {
+  const sn = nonNullTy(s)
+  const dn = nonNullTy(d)
+  if sn < 0 || dn < 0 || sn >= T.tys.length || dn >= T.tys.length {
+    return false
+  }
+  const sa = tyAt(sn)
+  const da = tyAt(dn)
+  return sa is TyArray
+    && da is TyArray
+    && da.aRead == 1
+    && objWidthPrefix(tyElemOf(sa), tyElemOf(da))
+}
+
+// Whether list `s` is read as `readonly` list `d` whose element is a union box its own element is
+// not (D18318): the binding keeps its own storage, and the read converts it.
+function listUnionBoxPair(s: i32, d: i32): boolean {
+  const sn = nonNullTy(s)
+  const dn = nonNullTy(d)
+  if sn < 0 || dn < 0 || sn >= T.tys.length || dn >= T.tys.length {
+    return false
+  }
+  const sa = tyAt(sn)
+  const da = tyAt(dn)
+  if !(sa is TyArray) || !(da is TyArray) || da.aRead != 1 { return false }
+  const de = tyElemOf(da)
+  return isValueUnionBox(de) && !tyEq(tyElemOf(sa), de)
 }
 
 // The member of `members` an object literal `e` of checked type `srcTy` is stored as: the

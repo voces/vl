@@ -5,7 +5,7 @@
 #
 #   > the published seed can compile *current* master.
 #
-# Each master push compiles a new seed by SELF-compiling current source with the
+# Each green master CI run compiles a new seed by SELF-compiling its source with the
 # PREVIOUS published seed (restored from cache, or fetched from `seed-latest`),
 # gates it through native-fixpoint.sh (stage3 == stage4 byte-for-byte), then
 # re-points the rolling `seed-latest` pre-release at the new seed. Consumers
@@ -20,22 +20,19 @@
 
 name: publish-seed
 
+# After CI, not beside it: a master push's CI run already ran the corpus oracle and the native
+# suites on this commit's seed (or the squashed PR's run did, on this exact tree), so this
+# workflow publishes only a commit CI passed and does not repeat them. Of the green runs waiting,
+# the newest wins (the concurrency group below), so `seed-latest` is the newest green master.
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [master]
   workflow_dispatch:
 
 permissions:
   contents: write
-
-# One run at a time, and of the runs waiting only the newest: GitHub cancels a pending run when
-# a newer one joins the group. `seed-latest` only ever needs the newest seed. NOT
-# cancel-in-progress: cancelling a run inside its publish step can leave the release with the
-# new seed and the old `.sha256`, which fetch-seed.sh refuses, so every fetch fails until a
-# later run publishes.
-concurrency:
-  group: publish-seed
-  cancel-in-progress: false
 
 env:
   # Mirror fetch-seed.sh: the producer and the consumer must agree on where the
@@ -44,9 +41,22 @@ env:
   VL_SEED_TAG: ${{ vars.VL_SEED_TAG || 'seed-latest' }}
   # The same fixed feature level as ci.yml, which shares this seed cache namespace.
   VL_ISA: x86-64-v3
+  # The commit CI passed (a dispatch publishes the branch it runs on).
+  PUBLISH_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
 
 jobs:
   publish-seed:
+    # A master push's green run only: a nightly or bisect dispatch run on master proves nothing new.
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success')
+    # One publish at a time, and of the ones waiting only the newest: GitHub cancels a pending job
+    # when a newer one joins the group. On the job, not the workflow: every CI completion (a
+    # superseded, red or bisect run too) starts this workflow, and at workflow level such a run,
+    # whose job is skipped, would displace a waiting green publish. NOT cancel-in-progress:
+    # cancelling a run inside its publish step can leave the release with the new seed and the old
+    # `.sha256`, which fetch-seed.sh refuses, so every fetch fails until a later run publishes.
+    concurrency:
+      group: publish-seed
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     steps:
       # The seed's compiled forms live in a private cache outside the checkout (DECISIONS.md,
@@ -55,6 +65,8 @@ jobs:
         run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.PUBLISH_SHA }}
 
       # Mirrors ci.yml's ci-native job (same cache keys, same skip gate): this workflow runs on
       # every master push, and an uncached `cargo build --release` cold-built vl-host each time —
@@ -181,28 +193,10 @@ jobs:
       - name: Native fixpoint (stage3 == stage4)
         run: ./scripts/native-fixpoint.sh
 
-      # ---------------------------------------------------------------------
-      # Corpus-oracle gate (docs/internals/codebase-audit-2026-07.md Phase 0):
-      # the fixpoint above only proves stage3 == stage4 byte-for-byte — it says
-      # nothing about whether the compiler still compiles CORRECTLY. A
-      # fixpointing-but-miscompiling seed would sail through unblocked (this
-      # workflow gated release only on the fixpoint + a `6*7` sanity check,
-      # independent of the `ci`/`ci-native` CI outcome on the same commit), and
-      # since the seed is the sole bootstrap source (no second compiler), a bad
-      # published seed is the worst-case event. Mirrors `ci-native` in
-      # .github/workflows/ci.yml: same `denoland/setup-deno@v2` + Deno-module
-      # cache keyed on `deno.lock`, then the SAME two suites that job runs
-      # against the seed (`tests/cases_wasm_<k>_test.ts (four shards since #2451)`, the corpus oracle at
-      # `deno test -A tests/cases_wasm_<k>_test.ts (four shards since #2451)`; and the native binary suites at
-      # `deno test -A --no-check --parallel tests/selfhost_native_*_test.ts
-      # tests/vl_*_test.ts` under SELFHOST_NATIVE_ALIGN=1). Both suites load the
-      # seed from `build/vl-compiler.wasm` by convention (see
-      # tests/cases_wasm_<k>_test.ts (four shards since #2451)'s SEED constant) — the exact path
-      # refresh-compiler.sh just wrote above, i.e. the CANDIDATE artifact about
-      # to be published, not a stale build or the currently-live seed-latest.
-      # vl-host is already built (first step), so the native suites are
-      # effectively free to add here.
-      # ---------------------------------------------------------------------
+      # The corpus oracle and the native suites on this seed are CI's (checks-suites `oracle`,
+      # ci-native), which passed on this commit before this run started. The fixpoint is unique, so
+      # CI's seed is this one byte for byte. The published seed below is a different artifact, so
+      # its oracle runs here.
       - id: setup-deno-pubseed-1
         continue-on-error: true
         uses: denoland/setup-deno@v2
@@ -220,11 +214,7 @@ jobs:
           restore-keys: |
             deno-${{ runner.os }}-
 
-      - name: Corpus oracle on the candidate seed
-        run: deno test --preload tests/support/signal_guard.ts -A --parallel tests/cases_wasm_0_test.ts tests/cases_wasm_1_test.ts tests/cases_wasm_2_test.ts tests/cases_wasm_3_test.ts
-
-      # The native suites disassemble with binaryen's `wasm-dis` from node_modules
-      # (tests/vl_rec_sroa_test.ts), so this job installs the node deps ci.yml does.
+      # optimize-seed.sh's fallback wasm-opt when the native binaryen fetch fails.
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -232,14 +222,6 @@ jobs:
 
       - name: Install node deps
         run: npm ci
-
-      # A compiler that hangs on one suite would otherwise hold this runner for the job's
-      # 6-hour default (#5373's did, for 2.5 h, across eight runs). The suites take minutes.
-      - name: Native binary suites on the candidate seed
-        timeout-minutes: 25
-        run: deno test --preload tests/support/signal_guard.ts -A --no-check --parallel tests/selfhost_native_*_test.ts tests/vl_*_test.ts
-        env:
-          SELFHOST_NATIVE_ALIGN: "1"
 
       # The published seed is binaryen `-O` without inlining (DECISIONS.md §"The published seed
       # is binaryen `-O` without inlining"): the gated fixpoint above, optimized, and refused unless
@@ -291,28 +273,25 @@ jobs:
           {
             echo "source-sha256:   $src_hash"
             echo "fixpoint-sha256: $fix_hash"
-            echo "commit:          $GITHUB_SHA"
+            echo "commit:          $PUBLISH_SHA"
           } > seed-fingerprint.txt
 
-      # Re-point the rolling `seed-latest` pre-release at the new seed. The tag is
-      # continuously overwritten (a moving "latest" pointer, not a version);
-      # softprops/action-gh-release re-creates/updates the release in place. This
-      # mirrors the release mechanism the release.yml publish TODO already names.
+      # Replace the rolling `seed-latest` pre-release's assets with the new seed. Only the assets
+      # change: this job's token is refused the update-a-release call, and the release's name,
+      # flags and tag never change. The tag is not moved: nothing reads its commit, and
+      # seed-fingerprint.txt names the published commit. A missing release is created once.
       - name: Publish to rolling seed-latest
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ env.VL_SEED_TAG }}
-          name: Rolling seed (latest)
-          prerelease: true
-          # Move the tag onto the producing commit each run so the rolling release
-          # tracks the seed it actually published.
-          target_commitish: ${{ github.sha }}
-          files: |
-            ${{ runner.temp }}/publish/vl-compiler.wasm
-            ${{ runner.temp }}/publish/vl-compiler.wasm.sha256
-            ${{ runner.temp }}/publish/seed-fingerprint.txt
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          pub="$RUNNER_TEMP/publish"
+          if ! gh release view "$VL_SEED_TAG" >/dev/null 2>&1; then
+            gh release create "$VL_SEED_TAG" --prerelease --title "Rolling seed (latest)" --notes ""
+          fi
+          gh release upload "$VL_SEED_TAG" --clobber \
+            "$pub/vl-compiler.wasm" "$pub/vl-compiler.wasm.sha256" "$pub/seed-fingerprint.txt"
 
       # One line on the `seed-lineage` branch, never master. A broken or unproven link is still
       # recorded, after a `# break:` line, so the next run links; this step then fails, naming it.
@@ -333,9 +312,9 @@ jobs:
           echo "::group::seed lineage"
           [ -s "$RUNNER_TEMP/lineage-break.txt" ] && brk=(--break "link not proven: $(cat "$RUNNER_TEMP/lineage-break.txt")")
           ./scripts/seed-lineage.sh --append "$lin/lineage.txt" "$RUNNER_TEMP/publish/vl-compiler.wasm" \
-            build/vl-compiler.wasm "$RUNNER_TEMP/lineage-parent.wasm" "$GITHUB_SHA" "${brk[@]}" || rc=$?
+            build/vl-compiler.wasm "$RUNNER_TEMP/lineage-parent.wasm" "$PUBLISH_SHA" "${brk[@]}" || rc=$?
           git -C "$lin" add lineage.txt
-          git -C "$lin" commit -q -m "seed lineage: $GITHUB_SHA"
+          git -C "$lin" commit -q -m "seed lineage: $PUBLISH_SHA"
           git -C "$lin" push -q origin seed-lineage
           echo "::endgroup::"
           if [ "$rc" != 0 ]; then

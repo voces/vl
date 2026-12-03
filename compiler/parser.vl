@@ -643,6 +643,8 @@ function binOpAfterNewlines(): i32 {
 // statement.
 function isAfterNewlines(): i32 {
   const j = afterNewlines()
+  // A line that opens `is:` is a field named `is` (`kwFieldKind`), never a guard.
+  if kindAt(j) == "IS" && j != P.pos && kindAt(j + 1) == "COLON" { return -1 }
   if kindAt(j) == "IS" && (j == P.pos || !kwUseAt(j)) { return j }
   return -1
 }
@@ -1488,6 +1490,20 @@ function parsePrimary() {
       return mkIdent(btValueName(advance().text), p0)
     }
   }
+  // `new Map()` from another language: a constructor is called directly. Named, then read
+  // as the call it meant.
+  if k == "IDENT" && peekTok().text == "new" && kindAt(P.pos + 1) == "IDENT" {
+    P.diags.push(
+      {
+        msg: "VL has no `new`; call the constructor directly: `"
+          + textAt(P.pos + 1)
+          + "()`",
+        at: P.pos,
+      },
+    )
+    advance()
+    return parsePrimary()
+  }
   if k == "NUMBER" { return mkNum(advance().text, p0) }
   if k == "STRING" { return mkStr(advance().text, p0) }
   if k == "TEMPLATE" || k == "TEMPLATE_HEAD" { return parseTemplate(p0) }
@@ -1757,11 +1773,17 @@ function bracesAreEmpty(bracePos: i32) {
   return kindAt(i) == "RBRACE"
 }
 
-// Whether the cursor is on a field name: an identifier, or `type`, which is a keyword only where
-// a declaration can start and so is free to name a field (a record's `type: i32`, `r.type`).
+// Whether the cursor is on a field name: an identifier, or a keyword a field position frees
+// (`kwFieldKind`): a record's `type: i32`, `r.type`, `c.is`, `{ match: 1 }`.
 function atFieldName(): boolean {
   const k = peekKind()
-  return k == "IDENT" || k == "TYPE"
+  return k == "IDENT" || kwFieldKind(k)
+}
+
+// The keywords that name a field after `{`, `,`, `.` or `?.`: none of them can begin a field
+// there, so a document's `type`, `is` or `match` key is spelled as written.
+function kwFieldKind(k: TokKind): boolean {
+  return k == "TYPE" || k == "IS" || k == "MATCH"
 }
 
 // An object literal `{ name: value, … }`, the cursor on the leading `{`. A field is
@@ -1787,11 +1809,15 @@ function parseObjLit() {
     let name = ""
     let stringKey = false
     let badKey = false
-    // `type` names a field only with its value spelled out: `{ type }` would read a binding
-    // no program can declare.
-    if peekKind() == "TYPE" && kindAt(P.pos + 1) != "COLON" {
+    // A keyword names a field only with its value spelled out: `{ type }` would read a
+    // binding no program can declare.
+    if kwFieldKind(peekKind()) && kindAt(P.pos + 1) != "COLON" {
+      const kw = peekTok().text
       P.diags.push(
-        { msg: "a field named `type` needs its value: `type: …`", at: P.pos },
+        {
+          msg: "a field named `" + kw + "` needs its value: `" + kw + ": …`",
+          at: P.pos,
+        },
       )
       advance()
       badKey = true
@@ -4295,7 +4321,10 @@ function parseMatchPattern(scrut: i32, binds: i32[]): i32 {
     return isIx
   }
   binds.push(-1)
-  const patMsg = "match pattern must be a type, a string literal, an integer literal, or `_`"
+  let patMsg = "match pattern must be a type, a string literal, an integer literal, or `_`"
+  if peekKind() == "ELSE" {
+    patMsg = patMsg + " — `else` is not a pattern; write `_` for the rest"
+  }
   P.diags.push({ msg: patMsg, at: P.pos })
   advance()
   return mkErr("pat", P.pos, pp)
@@ -4331,10 +4360,10 @@ function parseMatchPayloadFields(base: i32, lets: i32[]): i32 {
   let going = peekKind() != "RBRACE" && peekKind() != "EOF"
   while going {
     const fp = peekTok().start
-    // A field named `type` binds only under another name (`type: t`).
+    // A keyword field (`kwFieldKind`) binds only under another name (`type: t`, `is: i`).
     if (
       peekKind() == "IDENT"
-      || (peekKind() == "TYPE" && peek2Kind() == "COLON")
+      || (kwFieldKind(peekKind()) && peek2Kind() == "COLON")
     ) {
       const fname = advance().text
       if peekKind() == "COLON" {
@@ -4981,7 +5010,7 @@ function looksLikeObject(bracePos: i32) {
   const first = kindAt(i)
   if first == "RBRACE" { return true }
   // `type` opens a declaration only before a name, so `{ type: … }` is an object.
-  if first == "TYPE" && kindAt(i + 1) == "COLON" { return true }
+  if kwFieldKind(first) && kindAt(i + 1) == "COLON" { return true }
   if isStmtKeyword(first) { return false }
   if first == "IDENT" || first == "STRING" {
     let j = i + 1

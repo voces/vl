@@ -1,11 +1,7 @@
 // The type of reading a member, an optional member or an element, including a literal
 // union's `length` and index.
 
-import {
-  openKeyReadNote,
-  openReadNote,
-  recordTestWarning,
-} from "./check_side_rows"
+import { openKeyReadNote, openReadNote, optNullHint } from "./check_side_rows"
 import { cwIxBuild, cwIxParent, fnDeclIx } from "./check_write_scan"
 import { coalDefaultTy } from "./check_statements"
 import { unwrittenElemMsgOr } from "./check_demands"
@@ -49,7 +45,7 @@ import { assignableExpr } from "./check_assignable"
 import { strLitRecvTy } from "./check_builtin_methods"
 import { opIdxParamTy, opIdxRetTy, opSiteBank } from "./check_call_resolve"
 import { opIdxDeclared } from "./check_callee"
-import { mkDerivedHole } from "./check_coal"
+import { mkDerivedHole, noteOptHole } from "./check_coal"
 import {
   checkNodeHook,
   optReadPartOf,
@@ -88,13 +84,7 @@ import {
   hdRowOf,
   tyIsWriteLandRead,
 } from "./check_hole_pins"
-import {
-  CTN_IDX,
-  CTN_KEY,
-  arrayDemandKey,
-  holeMapDemandTy,
-  noteCtnOp,
-} from "./check_hole_rows"
+import { CTN_IDX, CTN_KEY, holeMapDemandTy, noteCtnOp } from "./check_hole_rows"
 import { lbiNoteIndex } from "./check_lbi_notes"
 import {
   ACF_INDEX,
@@ -163,6 +153,7 @@ import {
   TY_I32,
   TY_NEVER,
   TY_NULL,
+  TY_OPEN,
   TyArray,
   TyErr,
   TyFunc,
@@ -190,7 +181,13 @@ import {
   tyValOpen,
 } from "./check_types"
 import { IDENT_BUILTIN, identDeclOf, identSet } from "./symbols"
-import { arrElemValueTy, isNullTy, nonNullTy, tyHasTyVar } from "./tyquery"
+import {
+  arrElemValueTy,
+  isNullTy,
+  nhOpen,
+  nonNullTy,
+  tyHasTyVar,
+} from "./tyquery"
 
 // ── getters `get p(self: T): R` (property-access-design.md §D3a) ──────────────
 
@@ -840,7 +837,7 @@ function checkIndexHole(n: Index, at: TyVar, arrTy: i32, idxTy: i32, ix: i32) {
       if tyIsWriteLandRead(arrTy) {
         noteMemCstr(arrTy, MC_NULL_READ_MARK + OP_INDEX_GET, ix, false)
       }
-      noteCtnOp(arrayDemandKey(arrTy), CTN_KEY)
+      noteCtnOp(arrTy, CTN_KEY, ix)
       const hmi = holeMapDemandTy(at.tvName, false)
       if hmi >= 0 && hmi < T.tys.length {
         const hmt = tyAt(hmi)
@@ -862,7 +859,7 @@ function checkIndexHole(n: Index, at: TyVar, arrTy: i32, idxTy: i32, ix: i32) {
       n.idxIndex,
     )
   }
-  noteCtnOp(arrayDemandKey(arrTy), CTN_IDX)
+  noteCtnOp(arrTy, CTN_IDX, ix)
   // Admitted here and re-asked at the pin (D691): `noteCtnOp` only reaches a bound
   // receiver and refuses scalars/maps — a record/nullable/function/union pinned reaches the emitter unruled.
   noteMemCstr(arrTy, OP_INDEX_GET, ix, false)
@@ -953,14 +950,13 @@ export function checkOptMemberNode(n: OptMember, ix: i32) {
 // text it is almost certainly a slip, so that spelling gets a hint; an instance a generic or
 // un-annotated body is checked at does not.
 function optReadNullOnly(n: OptMember, ix: i32): i32 {
-  if monoRecheckDepth == 0 && !elabCapLive() && !inferQuiet {
-    recordTestWarning(
-      ix,
-      "always-null-optional",
-      "`?." + n.omProp + "` here is always null: its receiver is only ever `null`",
-    )
-  }
+  if optNullHintAsked() { optNullHint(ix, n.omProp) }
   return symMem(ix, TY_NULL)
+}
+
+// Whether a `?.` read checked now is one the "always null" hint is for: the program's own text.
+function optNullHintAsked(): boolean {
+  return monoRecheckDepth == 0 && !elabCapLive() && !inferQuiet
 }
 
 function checkOptMemberRead(n: OptMember, ix: i32) {
@@ -1022,8 +1018,14 @@ function checkOptMemberRead(n: OptMember, ix: i32) {
   }
   if baseTy < 0 {
     omGuardSet(-1, -1)
-    // `null | ⊥`, a binding only `null` initialises, is the `null` receiver (D16841).
-    if !n.omDot && et is TyNullable { return optReadNullOnly(n, ix) }
+    // `null | ⊥`, a binding only `null` initialises, is the `null` receiver (D16841), until a
+    // later write fills it: the read is a null hole of its own, filled with the field then.
+    if !n.omDot && et is TyNullable {
+      if !nhOpen(eff) { return optReadNullOnly(n, ix) }
+      const h = mkNullableTy(TY_OPEN)
+      noteOptHole(ix, eff, h, n.omProp, optNullHintAsked())
+      return symMem(ix, h)
+    }
     return TY_ERR
   }
   // `?.` reads a declared struct field, as it refuses a built-in `.length`, so a getter is

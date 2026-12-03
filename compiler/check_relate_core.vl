@@ -210,6 +210,11 @@ import {
   ihPendWant,
   mkBinOpHole,
   mkDerivedHole,
+  opPendBases,
+  opPendHint,
+  opPendHoles,
+  opPendNodes,
+  opPendProps,
 } from "./check_coal"
 import {
   cFillActive,
@@ -428,6 +433,7 @@ import {
   nhLinkA,
   nhLinkB,
   noteVoidCoerceVal,
+  optNullHint,
   recordTestWarning,
 } from "./check_side_rows"
 import {
@@ -564,6 +570,7 @@ import {
   nestParentOf,
   nomNameOfTy,
   nwTyIxs,
+  objFieldIndexOf,
   objFieldType,
   objLacksField,
   objNameSetOfRow,
@@ -831,6 +838,12 @@ function fillIfHoleNodes(h: i32) {
             }
           }
           if ix < nodeTyIx.length { nodeTySet(ix, res) }
+        } else if (
+          rf < 0
+          && fillArmDelivers(ix, h, if fitsWant { want } else { given })
+        ) {
+          // The `if` keeps the join its delivery read; the filled arm is delivered at it, as an
+          // annotated binding's arm is.
         } else {
           tErr(fillJoinOrderMsg(h, ihPendOthers[i], rf), ix)
         }
@@ -846,6 +859,93 @@ function fillIfHoleNodes(h: i32) {
           ix,
         )
       }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// Delivers the arm of the value `if` at `ix` that reads the filled hole `h` at the join `at` the
+// `if` is typed and delivered at; false when no arm ends in that read or the delivery refuses.
+function fillArmDelivers(ix: i32, h: i32, at: i32): boolean {
+  const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
+  if !(n is IfStmt) || at < 0 { return false }
+  for arm in [n.ifThen, n.ifElse] {
+    const tail = joinArmTail(arm)
+    if tail >= 0 && nodeTyOf(tail) == h {
+      // A filled record other than the join's is built at the join's row, as two records joined
+      // at check time are (`joinedRecordRowOf`).
+      const hr = nonNullTy(h)
+      const ar = nonNullTy(at)
+      if (
+        hr >= 0
+        && ar >= 0
+        && hr != ar
+        && tyAt(hr) is TyObj
+        && tyAt(ar) is TyObj
+      ) {
+        recordJoinMintedSet(true)
+      }
+      return checkerForceFn(1, tail, h, at) == 1
+    }
+  }
+  return false
+}
+
+// Fills the null hole of every pending `?.` read off the hole `h`, now filled: the field the read
+// names, at its non-null face, as the concrete `?.` types it. A fill with no such field is refused.
+function fillOptHoleNodes(h: i32) {
+  let i = 0
+  while i < opPendNodes.length {
+    if opPendBases[i] == h {
+      const ft = optHoleFieldTy(nonNullTy(h), opPendProps[i])
+      if ft < 0 {
+        tErr(
+          "`?."
+            + opPendProps[i]
+            + "` reads a binding the assignment below makes "
+            + tyToStr(h)
+            + ", which has no field `"
+            + opPendProps[i]
+            + "`",
+          opPendNodes[i],
+        )
+      } else if nhOpen(ft) {
+        nhLink(opPendHoles[i], ft)
+      } else if !isNullTy(ft) {
+        nhFillLinked(opPendHoles[i], nonNullTy(ft))
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// The type of field `prop` a `?.` reads off record `t`, or a field every member of union `t`
+// shares; -1 for none.
+function optHoleFieldTy(t: i32, prop: string): i32 {
+  if t < 0 || t >= T.tys.length { return -1 }
+  const r = tyAt(t)
+  match r {
+    TyObj => {
+      return objFieldType(r, prop)
+    }
+    TyUnion => {
+      return sharedUnionFieldTy(r, prop)
+    }
+    // No other type has fields a `?.` reads.
+    TyPrim | TyErr | TyFunc | TyNullable | TyArray | TyMap | TyVar | TyLit | TyNeg => {}
+  }
+  return -1
+}
+
+// At the program's end, a `?.` read off a hole nothing filled is always null: the hint its
+// receiver typed `null` gets.
+export function judgeOptHoleHints() {
+  let i = 0
+  while i < opPendNodes.length {
+    if opPendHint[i] && nhOpen(opPendHoles[i]) {
+      optNullHint(opPendNodes[i], opPendProps[i])
     }
     i = i + 1
   }
@@ -972,6 +1072,7 @@ export function nhFillLinked(h: i32, inner: i32) {
     tyMutBump(h, -1)
     fillCoalHoleNodes(h)
     fillIfHoleNodes(h)
+    fillOptHoleNodes(h)
   } else {
     return 0
   }
@@ -5481,6 +5582,72 @@ function assignableGo(src: i32, dst: i32) {
 // further children themselves, and call back into `checkNode` — a host miscompile once
 // prohibited this shape, fixed and pinned by `union-two-visitors.vl`.
 
+// Why record `got` does not fit record `want`: " (missing `c`)" or " (`p.a` is f64, expected
+// i32)", the first difference in `want`'s field order, nested records by path. A missing field
+// whose type admits null fits and is not named. "" when either side is no record.
+export function recFieldDiffNote(got: i32, want: i32): string {
+  const d = recFieldDiff(got, want, "", [])
+  if d == "" { return "" }
+  return " (" + d + ")"
+}
+
+// `onPath` holds the destinations being descended, so a record reached again is a cycle.
+function recFieldDiff(
+  got: i32,
+  want: i32,
+  path: string,
+  onPath: i32[],
+): string {
+  if got < 0 || want < 0 || got >= T.tys.length || want >= T.tys.length {
+    return ""
+  }
+  if i32ListHas(onPath, want) { return "" }
+  const g = tyAt(got)
+  const w = tyAt(want)
+  if !(g is TyObj) || !(w is TyObj) { return "" }
+  const n = if w.objFieldNames.length < w.objFieldTypes.length { w.objFieldNames.length } else { w.objFieldTypes.length }
+  const missing: string[] = []
+  let i = 0
+  while i < n {
+    const nm = w.objFieldNames[i]
+    if objFieldIndexOf(g, nm) < 0 && !tyAdmitsNull(w.objFieldTypes[i]) {
+      missing.push("`" + path + nm + "`")
+    }
+    i = i + 1
+  }
+  if missing.length > 0 { return "missing " + andList(missing) }
+  i = 0
+  while i < n {
+    const gi = objFieldIndexOf(g, w.objFieldNames[i])
+    if gi >= 0 && gi < g.objFieldTypes.length {
+      const gt = g.objFieldTypes[gi]
+      const wt = w.objFieldTypes[i]
+      if !assignable(gt, wt) {
+        const at = path + w.objFieldNames[i]
+        onPath.push(want)
+        const sub = recFieldDiff(gt, wt, at + ".", onPath)
+        onPath.pop()
+        if sub != "" { return sub }
+        return "`" + at + "` is " + tyToStr(gt) + ", expected " + tyToStr(wt)
+      }
+    }
+    i = i + 1
+  }
+  return ""
+}
+
+// `a`, `a and b`, `a, b and c`.
+function andList(xs: string[]): string {
+  let out = ""
+  let i = 0
+  while i < xs.length {
+    if i > 0 { out = out + (if i == xs.length - 1 { " and " } else { ", " }) }
+    out = out + xs[i]
+    i = i + 1
+  }
+  return out
+}
+
 // Reports an `argument N: expected …, got …` mismatch — one home for the wording and the
 // anchor policy, shared by the general call path and the UFCS one. The anchor is the
 // argument node, not the call, whose closing-paren anchor is a whole call away. A
@@ -5506,6 +5673,7 @@ export function argMismatchErr(
     + numUnionLossNote(at, expected)
     + storageListNote(argIx, at, expected)
     + litMemberNote(argIx, expected, 8)
+    + recFieldDiffNote(at, expected)
     + note }
   if argIx >= 0 && argIx < P.nodes.length {
     const n = nodeAt(argIx)

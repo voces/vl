@@ -3,6 +3,7 @@ import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
 import { fnPosHeader, fnPosHeaderOn } from "./inst_src"
 import { memoGenAdvance, memoGenNew, memoKeyNew, memoMoved } from "./memo"
 import { declOrigOf, identDeclOf } from "./symbols"
+import { MAP_INT_KEY_KINDS } from "./map_shapes"
 import { fnTagHeldRepOf } from "./check_elab_cap"
 import { PrimName, TyPrim, tyAt, tySame } from "./check_types"
 
@@ -1075,6 +1076,9 @@ export let annRlSlot: SparseTable = sparseNew(-1)
 // Per list-literal node: the ref-list row the intern pass minted its elements at, or -1.
 export let arrLitRlSlot: SparseTable = sparseNew(-1)
 export let annRlNul: SparseTable = sparseNew(-1)
+// `annRlSlot` and `annRlNul` of an annotation a header shares with its template, per instance:
+// `annAtKeyName` to [row, flag].
+export let annRlAtKey: {[string]: i32[]} = Map()
 // D163 — per array-literal node: the element type-name the literal's first element has
 // already committed to, or `""`. `shapeNominalOfTy` resolves a structural shape by
 // asking the struct table before the variant table, so an exact layout twin can key the
@@ -1245,10 +1249,13 @@ export let mStructI32Idx = -1
 // The i64-keyed twin (`{[i64]: V}`): `keys` is the i64 list over `ia64TypeIdx`, and the index
 // is the i32-keyed pair layout with a hash of the key as the pair's tag.
 export let mStructI64Idx = -1
+// The f64-keyed twin (`{[f64]: V}`): `keys` is the f64 list over `fa64TypeIdx`, tagged as the
+// i64 key over its canonical bits.
+export let mStructF64Idx = -1
 // Ref-valued map table (per-(key,value) parameterization): a `{[string]: V}` whose V is
 // a reference cannot ride the monomorphic i32 `vals` list, so each distinct ref value
 // type interns its own 7-field map struct. Slot `-1` is mono i32-valued, `-2` a Set, `-3`
-// unsupported, `-4`/`-5` i32-keyed, `-6`/`-7` i64-keyed; `mvKeyKind` is the second half of a slot's (key,value) identity.
+// unsupported, `-4`/`-5` i32-keyed, `-6`/`-7` i64-keyed, `-8`/`-9` f64-keyed; `mvKeyKind` is the second half of a slot's (key,value) identity.
 export let mvValName: string[] = [] // canonical value type-name per slot
 // The KEY half of the slot's identity, a `typecheck.mapKeyKindOfTy` kind: which keys list the
 // slot's map struct has (string-ref, i32 or i64). Parallel to `mvValName`; read through
@@ -1411,6 +1418,8 @@ export let gHelpMapResizeI32 = -1 // (index, count) -> index'
 // The i64-keyed probe: the pair index again, whose tag is the key's hash, so a tag match is
 // confirmed against the keys backing. A tail row; it resizes as i32-keyed.
 export let gHelpMapProbeI64 = -1 // (index, key i64, keysBack) -> probe slot
+// The f64-keyed twin, tagged and compared over the key's canonical bits.
+export let gHelpMapProbeF64 = -1 // (index, key f64, keysBack) -> probe slot
 // The two probes again, answering the slot's entry (0 a miss, else position + 1) for an op that
 // reads no slot: get, has and their kin, which then skip the index read at the site.
 export let gHelpMapEntry = -1    // `__map_probe__`'s operands -> entry
@@ -1497,6 +1506,8 @@ export const HELP_MAP_ENTRY_I32 = 524286
 export const HELP_BOX_PAYLOAD = 524284
 // The union box builder (`boxNew`).
 export const HELP_BOX_NEW = 524283
+// The f64-keyed map probe; map compaction rows stay below it.
+export const HELP_MAP_PROBE_F64 = 524282
 // A list grow helper `HELP_LIST_GROW + <grow row>`.
 export const HELP_LIST_GROW = 524288
 // A mono-valued map get helper `HELP_MAP_GET + <get row>`; grow rows stay below it.
@@ -1652,6 +1663,12 @@ export function helpMapProbeI64Fn(): i32 {
   }
   return gHelpMapProbeI64
 }
+export function helpMapProbeF64Fn(): i32 {
+  if gHelpMapProbeF64 < 0 {
+    gHelpMapProbeF64 = tailHelpPush(HELP_MAP_PROBE_F64)
+  }
+  return gHelpMapProbeF64
+}
 // Map row `row`'s compaction helper, minted on first ask; -1 where the row reserved none. A
 // reserved row reads -2 until then.
 export function helpMapCompactFn(row: i32): i32 {
@@ -1715,10 +1732,10 @@ export let rvTag: i32[] = []
 export let rvNul: i32[] = []
 export let rvViewTy: i32[] = []
 
-// A list of lists delivered as a wider `readonly` list of lists is a view at every level (D16950):
-// pair view type `npVt` reads ref-list row `npSrc` as row `npDst`, each inner list as scalar pair
-// `npLeaf`'s view, else pair `npInner`'s, `null` where `npNul`, boxed under union arm type `npArm`
-// unless -1, or each source union member of `npRebox` reboxed; function `npMkFn` makes one.
+// A wider `readonly` list delivered as a view (D16950): view type `npVt` reads row `npSrc` as row
+// `npDst`, each inner list as scalar pair `npLeaf`'s view, else pair `npInner`'s, `null` where
+// `npNul`, boxed under arm `npArm` unless -1, each member of `npRebox` reboxed, or where `npWidth`
+// each record as it stands (D4050); function `npMkFn` makes one.
 export type NvPair = {
   npSrc: i32,
   npDst: i32,
@@ -1729,6 +1746,7 @@ export type NvPair = {
   npRebox: NvLeaf[],
   npVt: i32,
   npMkFn: i32,
+  npWidth: boolean,
 }
 
 // A source union member type `nvFrom` a nested view reboxes under arm type `nvArm`, read as scalar
@@ -2052,7 +2070,7 @@ export function vbV128ListArmUsed(): boolean { return (vbV128Arms & 2) != 0 }
 // Whether a value union has a packed byte-list arm, which lifts the slot-keyed tag bands.
 export let vbU8ArmUsed = false
 // An integer-keyed map whose value rides the shared i32 `vals` list is a union member: its
-// arm takes a tag of its own above the value-atom band (`mapSlotTag`), one per key rep.
+// arm takes a tag of its own after the map twins' (`mIntMonoCode`), one per key rep.
 export let mIntMonoArmUsed = false
 // A boolean-leaf list arm shares its storage with the `i32` twin but tags apart: `boolean[]`
 // at code 17, `(boolean | null)[]` at 18, a deeper `boolean[]..[]` at `18 + depth`. The deepest
@@ -2512,6 +2530,16 @@ export function mapI64Ty(): i32 {
   return mStructI64Idx
 }
 
+// The f64-keyed map struct, minting it after the types its fields name on first ask.
+export function mapF64Ty(): i32 {
+  if mStructF64Idx < 0 {
+    lTy()
+    fa64Ty()
+    mStructF64Idx = mAllocType(TSK_MAP_F64, 0)
+  }
+  return mStructF64Idx
+}
+
 // The f32 list's backing array type, minting the backing and wrapper pair on first ask.
 export function fa32Ty(): i32 {
   if fa32TypeIdx < 0 {
@@ -2599,6 +2627,17 @@ export function mTwinCodeBase(): i32 {
   return 17
 }
 
+// The integer-keyed mono maps' codes, one per integer key kind, right after the map twins'; none
+// until a union holds one (`mIntMonoArmUsed`).
+export function mIntMonoCodeCount(): i32 {
+  return if mIntMonoArmUsed { MAP_INT_KEY_KINDS } else { 0 }
+}
+
+// The code of the integer-keyed mono map of key kind `k` (1 for `i32`, up to `MAP_INT_KEY_KINDS`).
+export function mIntMonoCode(k: i32): i32 {
+  return mTwinCodeBase() + mTwinExtra + k - 1
+}
+
 // The first packed-twin code: the first code above every value-atom and map-twin code. A union
 // with a packed twin keeps code 13 free for `u8[]`, so a code never names two arms.
 export function pkCodeBase(): i32 {
@@ -2609,9 +2648,10 @@ export function pkCodeBase(): i32 {
 // The vector list's code: the packed band's base without it, so no other code moves when no
 // union holds a vector list.
 export function v128ListCode(): i32 {
-  if mTwinExtra > 0 { return mTwinCodeBase() + mTwinExtra }
+  if mTwinExtra > 0 || mIntMonoArmUsed {
+    return mTwinCodeBase() + mTwinExtra + mIntMonoCodeCount()
+  }
   if vbBoolListTop >= 0 { return mTwinCodeBase() }
-  if mIntMonoArmUsed { return 17 }
   if vbV128Used() { return 15 }
   if vbU8ArmUsed || pkTwinRows.length > 0 { return 14 }
   return 13
@@ -2700,6 +2740,7 @@ export const TSK_CLO_CELL = 29 // the shared function-value cell
 export const TSK_V128_ARRAY = 30
 export const TSK_V128_LIST = 31
 export const TSK_NV_VIEW = 32  // slot = nested view pair
+export const TSK_MAP_F64 = 33
 // Every FuncDecl type-parameter name in the program (`<T, U>` declarations),
 // gathered by `collectA`'s pre-pass and consulted by `gaeArgIsTyParam`.
 export let genTyParamNames: string[] = []
@@ -3175,6 +3216,7 @@ export function emitStateReset() {
   listIdxScratchBase = 0
   mStructI32Idx = -1
   mStructI64Idx = -1
+  mStructF64Idx = -1
   mStructIdx = -1
   maFoldScratchBase = 0
   envCacheBase = 0
@@ -3192,8 +3234,49 @@ export function emitStateReset() {
   unionSinkBase = 0
   vbF32Idx = 0
   vbF64Idx = 0
+  fnrepTwinRows = 0
+  fnrepTwinAt = Map()
+  fnrepMintedAt = Map()
   vbI32Idx = 0
   vbI64Idx = 0
   vbV128Idx = 0
   return 0
+}
+
+// FNREP R2a's override (fnrep-design §4) and a test's switch (`$VL_TEST_FNREP_FAULT`): 1 on, 6 off
+// whatever the default; 2 drops a flipped dispatch's first arm, 3 builds it at the second arm's
+// unit, 4 leaves the last unit out of the rebuild, 5 fails a flipped dispatch's build. Kept here
+// so row registration reads it.
+export const FNREP_FLIP = false
+let gFnrepTest = 0
+let gFnrepOff = false
+
+export function fnrepFaultSet(k: i32) {
+  gFnrepOff = k == FNREP_OFF
+  gFnrepTest = if k >= 1 && k <= 5 { k } else { 0 }
+  return 0
+}
+
+// Whether the override runs in this build, and the test fault in force (0 for none).
+export const FNREP_OFF = 6
+export function fnrepSwitchOn(): boolean {
+  if gFnrepOff { return false }
+  return FNREP_FLIP || gFnrepTest > 0
+}
+export function fnrepFaultNow(): i32 { return gFnrepTest }
+
+// The twin rows `registerReachRows` minted for FNREP's record re-type, this program, and the
+// records the re-type minted. Each is found only by rep key (`repRowOfTyStruct`): a name or shape
+// rung would take a twin for a closure record, or a minted record for its closure original.
+export let fnrepTwinRows = 0
+let fnrepTwinAt: {[i32]: boolean} = Map()
+let fnrepMintedAt: {[i32]: boolean} = Map()
+export function fnrepTwinRowNote(si: i32) {
+  fnrepTwinRows = fnrepTwinRows + 1
+  fnrepTwinAt[si] = true
+}
+export function sIsTwinRow(si: i32): boolean { return fnrepTwinAt[si] ?? false }
+export function fnrepMintedNote(ty: i32) { fnrepMintedAt[ty] = true }
+export function fnrepIsMinted(ty: i32): boolean {
+  return fnrepMintedAt[ty] ?? false
 }

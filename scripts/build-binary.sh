@@ -19,12 +19,26 @@
 #
 # The seed must exist at build/vl-compiler.wasm first (scripts/fetch-seed.sh or
 # refresh-compiler.sh) — build.rs bakes it in. A cross target needs its rustup
-# target installed (this script adds it) and, for aarch64-linux, a cross linker
-# (`gcc-aarch64-linux-gnu`); the release workflow installs that on the runner.
+# target installed (this script adds it).
+#
+# The linux-gnu targets link with `cargo zigbuild` against glibc $GLIBC_FLOOR, so the
+# binary starts on any distribution at least that old (Ubuntu 20.04 and 22.04 among
+# them) rather than only on the build host's glibc; zig is also the aarch64 cross
+# linker. Needs `zig` (pip `ziglang` works) and `cargo-zigbuild` on PATH; the release
+# workflow installs both. `VL_ZIGBUILD=0` builds those targets with plain cargo instead.
+# `$CARGO_TARGET_DIR` is honoured, so a scratch build need not touch the shared target.
+#
+# Each binary also carries the seed PRECOMPILED for its target's baseline CPU (x86-64-v2,
+# or the aarch64 base ISA), so a first run deserializes it instead of spending tens of
+# seconds and a gigabyte in Cranelift; a CPU or engine it does not fit compiles as before.
+# A host helper built with every Cranelift backend writes it (`vl seed --precompile`).
+# `VL_PRECOMPILE=0` skips this and ships the seed uncompiled.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MANIFEST="$ROOT/scripts/vl-host/Cargo.toml"
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/scripts/vl-host/target}"
+GLIBC_FLOOR=2.17
 SEED="$ROOT/build/vl-compiler.wasm"
 OUT="$ROOT/dist"
 
@@ -42,6 +56,22 @@ if [ ! -f "$SEED" ]; then
   exit 1
 fi
 mkdir -p "$OUT"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+HOST_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
+
+# The precompiling helper: a host `vl` with every Cranelift backend, built once per run.
+precompile_helper() {
+  local exe="" helper
+  case "$HOST_TRIPLE" in *windows*) exe=".exe" ;; esac
+  helper="$WORK/vl-precompile$exe"
+  if [ ! -x "$helper" ]; then
+    echo "building the precompile helper (host, all Cranelift backends)" >&2
+    cargo build --release --features precompile-all-arch --manifest-path "$MANIFEST" >&2
+    cp "$TARGET_DIR/release/vl$exe" "$helper"
+  fi
+  echo "$helper"
+}
 
 # Build one artifact. Empty target = the host triple (a plain `dist/vl`, the local
 # default — fast, no cross toolchain). A named target cross-builds and emits
@@ -49,26 +79,43 @@ mkdir -p "$OUT"
 build_one() {
   local target="$1"
   local suffix="" name bin
-  local -a triple=()
+  local -a cmd=(cargo build)
 
   if [ -n "$target" ]; then
-    triple=(--target "$target")
     rustup target add "$target" >/dev/null 2>&1 || true
-    # aarch64-linux from an x86 host needs a cross linker; wire it if present.
-    if [ "$target" = "aarch64-unknown-linux-gnu" ] && command -v aarch64-linux-gnu-gcc >/dev/null; then
-      export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
-    fi
+    case "$target" in
+      *-linux-gnu)
+        if [ "${VL_ZIGBUILD:-1}" != 0 ]; then
+          # zigbuild takes the floor as a suffix and still writes target/<target>/.
+          cmd=(cargo zigbuild --target "$target.$GLIBC_FLOOR")
+        else
+          cmd+=(--target "$target")
+        fi
+        ;;
+      *) cmd+=(--target "$target") ;;
+    esac
     case "$target" in *windows*) suffix=".exe" ;; esac
     name="vl-$target$suffix"
-    bin="$ROOT/scripts/vl-host/target/$target/release/vl$suffix"
+    bin="$TARGET_DIR/$target/release/vl$suffix"
   else
     case "$(rustc -vV | sed -n 's/^host: //p')" in *windows*) suffix=".exe" ;; esac
     name="vl$suffix"
-    bin="$ROOT/scripts/vl-host/target/release/vl$suffix"
+    bin="$TARGET_DIR/release/vl$suffix"
   fi
 
-  echo "building $name (${target:-host})" >&2
-  cargo build --release --features embed-seed --manifest-path "$MANIFEST" "${triple[@]}"
+  local pre=""
+  if [ "${VL_PRECOMPILE:-1}" != 0 ]; then
+    local helper
+    helper="$(precompile_helper)"
+    pre="$WORK/seed-${target:-$HOST_TRIPLE}.bin"
+    # The artifact must match a default run's engine, so the caller's engine knobs (CI pins
+    # $VL_ISA for its own cache) are dropped for this one command; the helper refuses them.
+    env -u VL_ISA -u VL_COMPILE_GC -u VL_COMPILE_GC_HEAP -u VL_SEED_STACK -u VL_FUEL -u VL_PROFILE_GUEST \
+      "$helper" seed --compiler "$SEED" --precompile "${target:-$HOST_TRIPLE}" --out "$pre"
+  fi
+
+  echo "building $name (${target:-host}) with ${cmd[*]}" >&2
+  VL_EMBED_PRECOMPILED="$pre" "${cmd[@]}" --release --features embed-seed --manifest-path "$MANIFEST"
   cp "$bin" "$OUT/$name"
   echo "wrote $OUT/$name" >&2
 }

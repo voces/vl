@@ -486,13 +486,26 @@ match next() {
 print(n)   // prints one, 1
 ```
 
-**S7.2** The scrutinee is a union or an integer. A `string`, `boolean` or float scrutinee
-is refused.
+**S7.2** The scrutinee is a union, an integer or a string. A `boolean` or float scrutinee
+is refused. Over an integer or a string the patterns are literals of its type, compared by
+value (a string byte for byte), and a `_` arm is required: the set of values is open. A
+literal named twice is an error.
 
 ```vl
 function f(s: string): i32 {
-  return match s {   // refused: match scrutinee must be a union or an integer, got string
+  return match s {
     "a" => 1,
+    "b" | "c" => 2,
+    _ => 0,
+  }
+}
+print(f("c"))   // prints 2
+```
+
+```vl
+function f(x: f64): i32 {
+  return match x {   // refused: match scrutinee must be a union, an integer or a string, got f64
+    1.5 => 1,
     _ => 2,
   }
 }

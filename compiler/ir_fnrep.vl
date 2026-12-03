@@ -168,12 +168,15 @@ import {
   irPushBodies,
 } from "./ir"
 import {
+  BinExpr,
   Call,
   FuncDecl,
   Ident,
   LetDecl,
+  Member,
   P,
   Param,
+  Paren,
   i32ToStr,
   nodeAt,
   nodeChildren,
@@ -186,9 +189,10 @@ import {
   nodeSrc,
 } from "./symbols"
 import { monoLamTplOf, monoLamTplSlots } from "./emit_lam_tpl"
+import { monoGenericAliasFe } from "./emit_mono"
 import {
   elabFnSetTyMint,
-  fnTagMark,
+  fnTagMarkSwap,
   fnTagMembers,
   fnTagSetIsTagged,
   fnTagSetOfMembers,
@@ -203,11 +207,17 @@ import {
   nodeTySetGrow,
 } from "./check_node_tys"
 import { gckDrop } from "./emit_nullable_rets"
+import { structRowOfRecordTy } from "./emit_shape_rows"
+import { irTyOpen } from "./ir_verify"
 import { readRepMemoAdvance } from "./emit_classify"
 import {
   emitRootIx,
   fnStmts,
   fnStmtsPosOf,
+  fnrepFaultNow,
+  fnrepFaultSet,
+  fnrepMintedNote,
+  fnrepSwitchOn,
   monoGen,
   monoInstFe,
   monoInstOrig,
@@ -227,7 +237,10 @@ import { widenLitTy } from "./check_relate_core"
 import { tySameSealed } from "./emit_ty_seal"
 import {
   T,
+  TY_NEVER,
+  Ty,
   TyFunc,
+  TyObj,
   TyUnion,
   tyAt,
   tyClosedDeep,
@@ -271,7 +284,7 @@ export function irFnrepShadowSet(k: i32) {
   return 0
 }
 
-// The shadow's row hooks, which only `fnrep_shadow.vl` installs (`entry_shadow.vl`'s build); the
+// The shadow's row hooks, which only `fnrep_shadow.vl` installs (`entry_tooling.vl`'s build); the
 // default seed answers no rows and notes no devirtualised call.
 export let fnrepFinishFn: () => string[] = fnrepFinishNone
 export let fnrepDevirtFn: (fnPos: i32, f: IrFn, id: i32, callee: i32) => i32 = fnrepDevirtNone
@@ -289,9 +302,40 @@ let placeKey: {[i64]: i32} = Map()
 // or both ways for an alias). `lost` reads what reaches a place along them (plan §5, stage (e)).
 export let eFrom: i32[] = []
 export let eTo: i32[] = []
+// Under the shadow, the edges two merged classes' slots, or a layout's field slots, meeting make
+// (`eKidMerge`), and the slot accesses (`axEdge`) with the container place and slot name at each
+// end (-1 and "" at a plain place), so reach can key a slot by the literal that made its container
+// (design §4).
+export let eKidMerge: i32[] = []
+export let axEdge: i32[] = []
+// Each access's container place at its slot end, and its slot name's id (`kidNames`) times 4 plus
+// the slot's end: 0 the edge's source, 1 its destination, 2 both (`axTwo*` the destination's).
+let axC: i32[] = []
+let axNK: i32[] = []
+let axTwoC: {[i32]: i32} = Map()
+let axTwoK: {[i32]: i32} = Map()
+let kidNames: string[] = []
+let kidNameIx: {[string]: i32} = Map()
+// A read access's slot rep and type, where its type is known: what the read stores it as.
+let axReadRep: {[i32]: i32} = Map()
+let axReadTy: {[i32]: i32} = Map()
+// The container places a literal or copy creates: R2's allocation sites.
+export let sitePlace: i32[] = []
+let kidMerging = false
+// The slot accesses being walked, `axN` of them (two for a slot-to-slot move): slot place,
+// container, slot name, rep and type.
+let axN = 0
+let axSlot: i32[] = [-1, -1]
+let axCtr: i32[] = [-1, -1]
+let axKid: string[] = ["", ""]
+let axRep: i32[] = [-1, -1]
+let axTy: i32[] = [-1, -1]
 // By name, the source declarations carrying it, built at the first `srcKey`.
 let nameDecls: {[string]: i32} = Map()
 let namesBuilt = false
+// Each `Ident` under `root`, by the declaration it reads, keyed by `keyNN("r", root, decl)`.
+let readsByDecl: {[i64]: i32[]} = Map()
+let readsWalked: {[i32]: boolean} = Map()
 export let ufParent: i32[] = []
 let ufSize: i32[] = []
 let ufPtee: i32[] = []
@@ -321,6 +365,9 @@ let repPairDone: {[i64]: boolean} = Map()
 // (to check their arity against the callee's parameters), calls a binding devirtualized, and
 // places handed to the host.
 export let crPlace: i32[] = []
+// A creation into a slot (an immediate stored there): the container place and slot name, else -1.
+export let crAxC: i32[] = []
+export let crAxK: string[] = []
 export let crMember: string[] = []
 export let crCapturing: boolean[] = []
 export let vcPlace: i32[] = []
@@ -381,6 +428,8 @@ let parkPlace = -1
 
 export function irFnrepReset() {
   placeKey = Map()
+  decWhy = Map()
+  globalReaders = Map()
   ufParent = []
   ufSize = []
   ufPtee = []
@@ -397,10 +446,14 @@ export function irFnrepReset() {
   unitsWalked = 0
   startsWalked = 0
   holdsFnMemo = Map()
+  recordMintMemo = Map()
+  retypedRecs = Map()
   taggedMember = Map()
   taggedMemberBuilt = false
   repPairDone = Map()
   crPlace = []
+  crAxC = []
+  crAxK = []
   crNode = []
   kindStrs = []
   placeNode = []
@@ -431,8 +484,31 @@ export function irFnrepReset() {
   instOrigOf = Map()
   eFrom = []
   eTo = []
+  eKidMerge = []
+  axEdge = []
+  axC = []
+  axNK = []
+  axTwoC = Map()
+  axTwoK = Map()
+  kidNames = []
+  kidNameIx = Map()
+  sitePlace = []
+  kidMerging = false
+  copyFrom = -1
+  copyTo = -1
+  copyKid = ""
+  axN = 0
+  axSlot = [-1, -1]
+  axCtr = [-1, -1]
+  axKid = ["", ""]
+  axRep = [-1, -1]
+  axTy = [-1, -1]
+  axReadRep = Map()
+  axReadTy = Map()
   nameDecls = Map()
   namesBuilt = false
+  readsByDecl = Map()
+  readsWalked = Map()
   instOrigBuilt = false
   cloneSlots = Map()
   dcCallee = []
@@ -519,8 +595,10 @@ function join(a: i32, b: i32) {
       if qb < 0 {
         kb[kk] = q
       } else {
+        kidMerging = true
         edge(qb, q)
         edge(q, qb)
+        kidMerging = false
         ws.push(qb)
         ws.push(q)
       }
@@ -543,9 +621,107 @@ function join(a: i32, b: i32) {
 
 function edge(s: i32, d: i32) {
   if s >= 0 && d >= 0 && s != d {
+    if gFnrepShadow == 1 { tagEdge(s, d) }
     eFrom.push(s)
     eTo.push(d)
   }
+  return 0
+}
+
+// Tags the edge from `s` to `d` about to be pushed (`eTag`).
+function tagEdge(s: i32, d: i32) {
+  if kidMerging {
+    eKidMerge.push(eFrom.length)
+    return 0
+  }
+  if s == copyFrom && d == copyTo {
+    axTwoC[axEdge.length] = d
+    axTwoK[axEdge.length] = kidNameOf(copyKid)
+    axPush(s, copyKid, 2)
+    return 0
+  }
+  const a = axAt(s)
+  const b = axAt(d)
+  if a < 0 && b < 0 { return 0 }
+  if a >= 0 && b >= 0 {
+    axTwoC[axEdge.length] = axCtr[b]
+    axTwoK[axEdge.length] = kidNameOf(axKid[b])
+    return axPush(axCtr[a], axKid[a], 2)
+  }
+  if b >= 0 { return axPush(axCtr[b], axKid[b], 1) }
+  if axTy[a] >= 0 {
+    axReadRep[axEdge.length] = axRep[a]
+    axReadTy[axEdge.length] = axTy[a]
+  }
+  return axPush(axCtr[a], axKid[a], 0)
+}
+
+// Records the access edge about to be pushed: container `c`'s slot `k` at end `end`.
+function axPush(c: i32, k: string, end: i32) {
+  axEdge.push(eFrom.length)
+  axC.push(c)
+  axNK.push(kidNameOf(k) * 4 + end)
+  return 0
+}
+
+function kidNameOf(k: string): i32 {
+  const got = kidNameIx[k] ?? -1
+  if got >= 0 { return got }
+  kidNameIx[k] = kidNames.length
+  kidNames.push(k)
+  return kidNames.length - 1
+}
+
+// Access `x`'s container place at its source end (`from`) or destination end, -1 at a plain place.
+export function axCtrAt(x: i32, from: boolean): i32 {
+  const end = axNK[x] % 4
+  if end == 2 { return if from { axC[x] } else { axTwoC[x] ?? -1 } }
+  return if (end == 0) == from { axC[x] } else { -1 }
+}
+
+// Access `x`'s slot name at its source end (`from`) or destination end, "" at a plain place.
+export function axKidAt(x: i32, from: boolean): string {
+  const end = axNK[x] % 4
+  if end == 2 && !from { return kidNames[axTwoK[x] ?? 0] }
+  return if end == 2 || (end == 0) == from { kidNames[axNK[x] / 4] } else { "" }
+}
+
+// A read access's slot rep and type, -1 where its type is not known.
+export function axReadRepOf(x: i32): i32 { return axReadRep[x] ?? -1 }
+export function axReadTyOf(x: i32): i32 { return axReadTy[x] ?? -1 }
+
+// The open slot access whose slot place is `p`, or -1.
+function axAt(p: i32): i32 {
+  let i = 0
+  while i < axN {
+    if axSlot[i] == p { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+// Opens an access of slot `k` (place `kp`, at rep `r` and type `ty`) through container place `c`,
+// under the shadow.
+function axOpen(kp: i32, c: i32, k: string, r: i32, ty: i32) {
+  if gFnrepShadow != 1 || c < 0 || kp < 0 { return 0 }
+  if axN >= axSlot.length { return 0 }
+  axSlot[axN] = kp
+  axCtr[axN] = c
+  axKid[axN] = k
+  axRep[axN] = r
+  axTy[axN] = ty
+  axN = axN + 1
+  return 0
+}
+
+function axClose() {
+  axN = 0
+  return 0
+}
+
+// Container place `dP` is made here: an allocation site, under the shadow.
+function site(dP: i32) {
+  if gFnrepShadow == 1 && dP >= 0 { sitePlace.push(dP) }
   return 0
 }
 
@@ -700,7 +876,9 @@ function readKid(
   if gFnrepShadow == 1 && !(repNodeAt(strip(r)) is RClosure) {
     sharedSlot[kp] = true
   }
-  return flow(dRep, dP, r, kp)
+  axOpen(kp, c, k, r, ty)
+  flow(dRep, dP, r, kp)
+  return axClose()
 }
 
 // Writes operand `o` into container slot (`c`, `k`; rep-keyed `key` without `c`).
@@ -721,9 +899,10 @@ function writeKid(
   if gFnrepShadow == 1 && !(repNodeAt(strip(r)) is RClosure) {
     sharedSlot[kp] = true
   }
+  axOpen(kp, c, k, r, ty)
   flow(r, kp, opRep(f, o), sP)
   immCreation(kp, o)
-  return 0
+  return axClose()
 }
 
 // The container place operand `o` holds, or -1.
@@ -737,6 +916,55 @@ function ctrMove(fnPos: i32, f: IrFn, o: Opnd, dRep: i32, dP: i32) {
   const sP = ctrOf(fnPos, f, o)
   if sP >= 0 && dP >= 0 { move(sP, dP) } else { joinReps(dRep, opRep(f, o)) }
   return 0
+}
+
+// A copy of container operand `o`'s slots `k` into the container at `dRep`/`dP`: a `ctrMove`, which
+// the shadow's reach reads as a move from each source site's slot to each destination site's.
+function ctrCopy(fnPos: i32, f: IrFn, o: Opnd, dRep: i32, dP: i32, k: string) {
+  const sP = ctrOf(fnPos, f, o)
+  if gFnrepShadow == 1 && sP >= 0 && dP >= 0 {
+    copyFrom = sP
+    copyTo = dP
+    copyKid = k
+  }
+  ctrMove(fnPos, f, o, dRep, dP)
+  copyFrom = -1
+  copyTo = -1
+  return 0
+}
+
+let copyFrom = -1
+let copyTo = -1
+let copyKid = ""
+
+// Releases what only the shadow's site reach reads, once its rows are made.
+export function irFnrepSitesDone() {
+  eKidMerge = []
+  axEdge = []
+  axC = []
+  axNK = []
+  axTwoC = Map()
+  axTwoK = Map()
+  axReadRep = Map()
+  axReadTy = Map()
+  sitePlace = []
+  crAxC = []
+  crAxK = []
+  return 0
+}
+
+// The slot places of place `p`'s container class.
+export function classKids(p: i32): i32[] {
+  const out: i32[] = []
+  if p < 0 { return out }
+  for _, q in ufKids[find(p)] ?? Map() { out.push(q) }
+  return out
+}
+
+// Slot `k` of place `p`'s container class, or -1 when it has none.
+export function classKid(p: i32, k: string): i32 {
+  if p < 0 { return -1 }
+  return (ufKids[find(p)] ?? Map())[k] ?? -1
 }
 
 // The container place of global `sym`, or -1.
@@ -918,7 +1146,7 @@ function varPlaceOf(fnPos: i32, f: IrFn, v: i32): i32 {
   noteShape(p, iv.vRep, iv.vTy)
   // R2a's override re-types the node a function-holding variable comes from: its declaration, or
   // for a temp the node being walked, which defines it.
-  if !isCtr(iv.vRep) && placeNodeOf(p) < 0 {
+  if placeNodeOf(p) < 0 {
     const d = unitVarDecl[v] ?? -1
     setPlaceNode(p, if d >= 0 { d } else { walkNode })
   }
@@ -930,6 +1158,17 @@ let placeNode: i32[] = []
 
 export function placeNodeOf(p: i32): i32 {
   return if p >= 0 && p < placeNode.length { placeNode[p] } else { -1 }
+}
+
+// The units reading each global place, rebuilt when its class is re-typed.
+let globalReaders: {[i32]: i32[]} = Map()
+// A global's place is typed by its module declaration, which the walked write is or assigns.
+function globalPlaceNode(p: i32) {
+  if p < 0 || placeNodeOf(p) >= 0 || walkNode < 0 { return 0 }
+  const w = nodeAt(walkNode)
+  const d = if w is LetDecl { walkNode } else if w is BinExpr && nodeAt(w.binLeft) is Ident { identDeclOf(w.binLeft) } else { -1 }
+  if d >= 0 && nodeAt(d) is LetDecl { setPlaceNode(p, d) }
+  return 0
 }
 
 function setPlaceNode(p: i32, n: i32) {
@@ -1087,10 +1326,11 @@ export function srcKey(d: i32): string {
   if !namesBuilt {
     // The source tree only: mono's instances and clones hang off `fnStmts`, not the program.
     const xs: i32[] = [emitRootIx]
-    const seen: {[i32]: boolean} = Map()
+    const seen: boolean[] = []
+    while seen.length < P.nodes.length { seen.push(false) }
     while xs.length > 0 {
       const y = xs.pop()
-      if y < 0 || y >= P.nodes.length || (seen[y] ?? false) { continue }
+      if y < 0 || y >= P.nodes.length || seen[y] { continue }
       seen[y] = true
       const n = nodeAt(y)
       if n is FuncDecl { nameDecls[n.fnName] = (nameDecls[n.fnName] ?? 0) + 1 }
@@ -1213,6 +1453,20 @@ function fieldKid(rec: i32, k: i32): string {
 
 let fieldKidMemo: {[i64]: string} = Map()
 
+// A record layout's field is one place (the R2b ruling in `DECISIONS.md`): container `c`'s kid for
+// field `k` of record rep `rec` joins that field's rep-keyed place, so every record of the layout
+// stores it alike.
+function joinFieldByRec(c: i32, rec: i32, k: i32) {
+  if c < 0 { return 0 }
+  const ks = ufKids[find(c)] ?? Map()
+  const q = ks[fieldKid(rec, k)] ?? -1
+  // One storage for the layout, not a move: the shadow's site reach does not follow it.
+  kidMerging = true
+  if q >= 0 { alias(q, placeOf(keyNN("f", rec, k))) }
+  kidMerging = false
+  return 0
+}
+
 function fieldRead(dRep: i32, dP: i32, c: i32, rec: i32, k: i32, rTy: i32) {
   const ks = repNodeKids(rec)
   if k >= 0 && k < ks.length {
@@ -1225,6 +1479,7 @@ function fieldRead(dRep: i32, dP: i32, c: i32, rec: i32, k: i32, rTy: i32) {
       ks[k],
       fieldTy(rTy, rec, k),
     )
+    joinFieldByRec(c, rec, k)
   }
   return 0
 }
@@ -1250,6 +1505,7 @@ function fieldWrite(
       f,
       o,
     )
+    joinFieldByRec(c, rec, k)
   }
   return 0
 }
@@ -1454,6 +1710,9 @@ function creation(dP: i32, decl: i32, capturing: boolean) {
     return 0
   }
   crPlace.push(dP)
+  const a = axAt(dP)
+  crAxC.push(if a >= 0 { axCtr[a] } else { -1 })
+  crAxK.push(if a >= 0 { axKid[a] } else { "" })
   crNode.push(walkNode)
   crMember.push(skeyN("n", decl))
   crDecl.push(decl)
@@ -1520,11 +1779,16 @@ function noteCaller(callee: i32, caller: i32) {
 // Each unit's callers, from the pairs `noteCaller` kept.
 export function callersByCallee(): {[i32]: i32[]} {
   const out: {[i32]: i32[]} = Map()
+  const seen: {[i64]: boolean} = Map()
   let i = 0
   while i < ccCallee.length {
-    const cs = out[ccCallee[i]] ?? []
-    if !i32ListHas(cs, ccCaller[i]) { cs.push(ccCaller[i]) }
-    out[ccCallee[i]] = cs
+    const k = keyNN("c", ccCallee[i], ccCaller[i])
+    if !seen.has(k) {
+      seen[k] = true
+      const cs = out[ccCallee[i]] ?? []
+      cs.push(ccCaller[i])
+      out[ccCallee[i]] = cs
+    }
     i = i + 1
   }
   return out
@@ -1604,7 +1868,8 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
       }
     }
     RMapFilter => {
-      ctrMove(fnPos, f, r.hfV, dRep, dP)
+      site(dP)
+      ctrCopy(fnPos, f, r.hfV, dRep, dP, "m")
       valueCall(fnPos, f, id, r.hfC, [], -1, "filter")
     }
     // Equality joins its operands (design §1.4).
@@ -1636,6 +1901,10 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     RGlobalGet => {
       const g = globalRep(f, r.ggSym)
       readSlot(dRep, dP, keyN("g", r.ggSym), g, globalTy(f, r.ggSym))
+      const gp = placeOf(keyN("g", r.ggSym))
+      const rs = globalReaders[gp] ?? []
+      if !i32ListHas(rs, fnPos) { rs.push(fnPos) }
+      globalReaders[gp] = rs
     }
     // Records.
     RGetField => {
@@ -1654,6 +1923,7 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
       }
     }
     RMakeRec => {
+      site(dP)
       const rec = strip(dRep)
       if !(repNodeAt(rec) is RRecord) {
         if dP >= 0 || r.mrFields.length > 0 {
@@ -1779,25 +2049,36 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
       }
       elemWrite(lc, lr, lt, fnPos, f, r.lpX)
     }
-    RListPushMany => ctrMove(fnPos, f, r.pmL, opRep(f, r.pmV), ctrOf(fnPos, f, r.pmV))
+    RListPushMany => ctrCopy(fnPos, f, r.pmL, opRep(f, r.pmV), ctrOf(fnPos, f, r.pmV), "e")
     RListCat => {
-      ctrMove(fnPos, f, r.ljL, dRep, dP)
-      ctrMove(fnPos, f, r.ljR, dRep, dP)
+      site(dP)
+      ctrCopy(fnPos, f, r.ljL, dRep, dP, "e")
+      ctrCopy(fnPos, f, r.ljR, dRep, dP, "e")
     }
     RListCopy => {
-      for o in r.lcArgs { ctrMove(fnPos, f, o, dRep, dP) }
+      site(dP)
+      for o in r.lcArgs { ctrCopy(fnPos, f, o, dRep, dP, "e") }
     }
-    RListSlice => ctrMove(fnPos, f, r.scV, dRep, dP)
+    RListSlice => {
+      site(dP)
+      ctrCopy(fnPos, f, r.scV, dRep, dP, "e")
+    }
     RMakeList => {
+      site(dP)
       for o in r.mlElems { elemWrite(dP, dRep, varTy(f, dst), fnPos, f, o) }
     }
-    RListNew => elemWrite(dP, dRep, varTy(f, dst), fnPos, f, r.lnFill)
+    RListNew => {
+      site(dP)
+      elemWrite(dP, dRep, varTy(f, dst), fnPos, f, r.lnFill)
+    }
+    RMapNew | RListFresh | RListNewDefault => site(dP)
     RSpread => {
+      site(dP)
       for o in r.spSrcs {
         const sr = opRep(f, o)
         const ls = listsOf(sr)
         if ls.length > 0 {
-          ctrMove(fnPos, f, o, dRep, dP)
+          ctrCopy(fnPos, f, o, dRep, dP, "e")
         } else {
           elemWrite(dP, dRep, varTy(f, dst), fnPos, f, o)
         }
@@ -1844,7 +2125,10 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
                 const ep = kidPlace(dP, "e", keyN("e", l))
                 noteShape(vp, v, vt)
                 noteShape(ep, e, vt)
+                axOpen(vp, ctrOf(fnPos, f, r.miV), "m", v, vt)
+                axOpen(ep, dP, "e", e, vt)
                 flow(e, ep, v, vp)
+                axClose()
               }
             }
           }
@@ -1874,17 +2158,14 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
       RListEmptyArms |
       RListEq |
       RListFitIs |
-      RListFresh |
       RListIsAcross |
       RListLen |
-      RListNewDefault |
       RLitArms |
       RMaFoldInit |
       RMapClear |
       RMapDelete |
       RMapEq |
       RMapHas |
-      RMapNew |
       RMemAccess |
       RMemOp |
       RNulNicheEq |
@@ -1985,6 +2266,7 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
     SGlobalSet => {
       const g = globalRep(f, n.gsSym)
       writeSlot(keyN("g", n.gsSym), g, globalTy(f, n.gsSym), fnPos, f, n.gsSrc)
+      globalPlaceNode(placeOf(keyN("g", n.gsSym)))
     }
     SReturn => {
       if n.rtHas {
@@ -2389,10 +2671,13 @@ export function placeDiffers(q: i32, rep: string, msKeys: string[]): boolean {
 }
 
 // The shadow's rows once every unit is walked.
-// R2a's decision, from the classes as the walk left them: each class that flips (it holds a member,
-// and every place is a variable, parameter, result or constant tag callee) and its rep, kept in
-// `decRoot` by class root. Answers how many classes flip.
+// R2a's decision, from the classes as the walk left them: each class that flips (it holds a
+// member, and every place is a variable, parameter, result, constant tag callee, field or module
+// global) and its rep, kept in `decRoot` by class root. Answers how many classes flip.
 export let decRoot: {[i32]: i32} = Map()
+// Each decided class's outcome by root: `retyped`, `agrees` (today's storage already its rep), or
+// `held-<reason>` as the decide row counts it (R3a's census of the late-decided sets).
+export let decWhy: {[i32]: string} = Map()
 export let decHeldDeclined = 0
 let decFrozen = false
 export let decHeldInst = 0
@@ -2401,6 +2686,7 @@ let decMembers: i32[][] = []
 
 export function irFnrepDecide(): i32 {
   decRoot = Map()
+  decWhy = Map()
   decKind = []
   decMembers = []
   closeOverMembers()
@@ -2409,7 +2695,12 @@ export function irFnrepDecide(): i32 {
   while p < ufParent.length {
     const r = find(p)
     const kd = placeKind[p]
-    const ok = kd == "v" || kd == "p" || kd == "r" || kd == "t"
+    const ok = kd == "v"
+      || kd == "p"
+      || kd == "r"
+      || kd == "t"
+      || kd == "f"
+      || kd == "g"
     if !ok || isCtr(placeRep[p]) { flip[r] = false }
     else if !flip.has(r) { flip[r] = true }
     p = p + 1
@@ -2444,10 +2735,12 @@ export function irFnrepDecide(): i32 {
     if ms.length == 0 { continue }
     if byDeclined[r] ?? false {
       decHeldDeclined = decHeldDeclined + 1
+      decWhy[r] = "held-declined"
       continue
     }
     if noInst[r] ?? false {
       decHeldInst = decHeldInst + 1
+      decWhy[r] = "held-inst"
       continue
     }
     const cap = capOf[r] ?? false
@@ -2460,31 +2753,21 @@ export function irFnrepDecide(): i32 {
   return decKind.length
 }
 
-// R2a's override, off by default until the flip (fnrep-design §4, "Decide, then rebuild"), so a
-// default build's output is the legacy decision's.
-export const FNREP_FLIP = false
-
-// A test's switch (`$VL_TEST_FNREP_FAULT`): 1 turns the override on, 2 also drops a flipped
-// dispatch's first arm, 3 builds its first arm at its second arm's unit, 4 leaves the last unit out
-// of the rebuild, 5 fails a flipped dispatch's build; rule 11 must refuse 2, 3 and 5, and the
-// call-type assert 4.
-let gFnrepTest = 0
-export function setTestFnrepFault(k: i32) {
-  gFnrepTest = if k >= 1 && k <= 5 { k } else { 0 }
-  return 0
-}
+// The override's switch and its test fault live in `emit_state` (`fnrepFlipOn`, `fnrepFault`),
+// which row registration reads too.
+export function setTestFnrepFault(k: i32) { return fnrepFaultSet(k) }
 
 // Whether R2a's override runs in this build.
-export function fnrepFlipOn(): boolean { return FNREP_FLIP || gFnrepTest > 0 }
+export function fnrepFlipOn(): boolean { return fnrepSwitchOn() }
+
+// The test fault in force, 0 for none.
+export function fnrepFault(): i32 { return fnrepFaultNow() }
 
 // Whether FNREP's walk and decision run: under the override, or for the shadow's rows. A default
 // build pays for neither (fnrep-design §4, R2a's seed debt).
 export function fnrepWalkOn(): boolean {
   return fnrepFlipOn() || gFnrepShadow == 1
 }
-
-// The test fault in force, 0 for none.
-export function fnrepFault(): i32 { return gFnrepTest }
 
 // Node `n`'s type in frame `fx` (-1 the column), as the builder reads it.
 function frameTy(n: i32, fx: i32): i32 { return nodeTyIxIn(n, fx) }
@@ -2512,9 +2795,18 @@ export let decHeldSharedNode = 0
 export let decHeldForeignCall = 0
 // The class roots held for a foreign call, for the shadow's count by callee kind.
 export let decHeldForeignRoots: i32[] = []
+export let decHeldNeverCall = 0
+export let decHeldGenericAlias = 0
+export let decHeldMapResult = 0
 export let decHeldIdentity = 0
 export let decHeldHigher = 0
 export let decHeldArg = 0
+export let decHeldRecordShape = 0
+export let decHeldRecordRow = 0
+export let decHeldOpenRecord = 0
+export let decHeldRecordSig = 0
+export let decHeldRecordNested = 0
+export let decRetypedRecord = 0
 // The places an equality compares.
 let eqPlaces: i32[] = []
 // The source declarations some creation makes a value of.
@@ -2522,7 +2814,7 @@ let valueDecls: {[i32]: boolean} = Map()
 export let decRetyped = 0
 
 export function irFnrepRebuildUnits(): i32[] {
-  if gFnrepTest == 4 && flipUnits.length > 0 {
+  if fnrepFault() == 4 && flipUnits.length > 0 {
     return flipUnits.slice(0, flipUnits.length - 1)
   }
   return flipUnits
@@ -2536,6 +2828,8 @@ export function irFnrepCallers(): {[i32]: i32[]} { return callersByCallee() }
 // remove those readers. A class whose places this cannot re-type keeps today's storage.
 export function irFnrepRetype(): i32 {
   flipUnits = []
+  readsByDecl = Map()
+  readsWalked = Map()
   decHeldShape = 0
   decHeldKeyed = 0
   decHeldReader = 0
@@ -2545,9 +2839,18 @@ export function irFnrepRetype(): i32 {
   decHeldSharedNode = 0
   decHeldForeignCall = 0
   decHeldForeignRoots = []
+  decHeldNeverCall = 0
+  decHeldGenericAlias = 0
+  decHeldMapResult = 0
   decHeldIdentity = 0
   decHeldHigher = 0
   decHeldArg = 0
+  decHeldRecordShape = 0
+  decHeldRecordRow = 0
+  decHeldOpenRecord = 0
+  decHeldRecordSig = 0
+  decHeldRecordNested = 0
+  decRetypedRecord = 0
   const argRoots: {[i32]: boolean} = Map()
   for ap in vcArgs {
     for a in ap {
@@ -2608,6 +2911,27 @@ export function irFnrepRetype(): i32 {
       j0 = j0 + 2
     }
   }
+  // Each field place's container class and field name, and every class's places, for the
+  // record re-type of a field class.
+  const kidHome: {[i32]: i32} = Map()
+  const kidName: {[i32]: string} = Map()
+  for kr in ufKids.keys() {
+    const ks = ufKids[kr] ?? Map()
+    for kk in ks.keys() {
+      const q0 = ks[kk] ?? -1
+      kidHome[q0] = kr
+      kidName[q0] = if kk.slice(0, 2) == "f:" { kk.slice(2, kk.length) } else { "" }
+    }
+  }
+  const allOf: {[i32]: i32[]} = Map()
+  let pa = 0
+  while pa < ufParent.length {
+    const ra = find(pa)
+    const xs = allOf[ra] ?? []
+    xs.push(pa)
+    allOf[ra] = xs
+    pa = pa + 1
+  }
   const units: {[i32]: boolean} = Map()
   const callers = callersByCallee()
   for r, i in decRoot {
@@ -2620,7 +2944,10 @@ export function irFnrepRetype(): i32 {
     for q in ps {
       if placeDiffers(q, kind, msKeys) { differs = true }
     }
-    if !differs { continue }
+    if !differs {
+      decWhy[r] = "agrees"
+      continue
+    }
     // A value call through the class dispatches over the members' units at its signature, which
     // the IR builds itself (`irFnrepFlipArms`); a class moved to a closure needs none.
     const calls: i32[] = []
@@ -2647,7 +2974,7 @@ export function irFnrepRetype(): i32 {
       if cn < 0 || cn >= P.nodes.length { foreignCall = true }
       if cn >= 0 && cn < P.nodes.length {
         const c3 = nodeAt(cn)
-        if !(c3 is Call) || c3.callFn < 0 || !(nodeAt(c3.callFn) is Ident) {
+        if !(c3 is Call) || !namedOrFieldCallee(c3.callFn) {
           foreignCall = true
         }
       }
@@ -2664,10 +2991,12 @@ export function irFnrepRetype(): i32 {
     }
     if twin {
       decHeldIdentity = decHeldIdentity + 1
+      decWhy[r] = "held-identity"
       continue
     }
     if foreignCall && kind != "closure" {
       decHeldForeignCall = decHeldForeignCall + 1
+      decWhy[r] = "held-foreign-call"
       decHeldForeignRoots.push(r)
       continue
     }
@@ -2681,10 +3010,59 @@ export function irFnrepRetype(): i32 {
     }
     if keyed {
       decHeldKeyed = decHeldKeyed + 1
+      decWhy[r] = "held-keyed"
+      continue
+    }
+    // A call that never returns is lowered as a dead call, past the flip dispatch; a class whose
+    // functions return `never` keeps today's storage.
+    let neverCall = false
+    for q in ps {
+      const qt = if q < placeTy.length { placeTy[q] } else { -1 }
+      const ft = if qt >= 0 && qt < T.tys.length { tyAt(qt) } else { null }
+      if ft is TyFunc && ft.fnRet == TY_NEVER && calls.length > 0 {
+        neverCall = true
+      }
+    }
+    if neverCall {
+      decHeldNeverCall = decHeldNeverCall + 1
+      decWhy[r] = "held-never-call"
+      continue
+    }
+    // A global holding a generic's alias is written as that generic's closure core, which the
+    // start body builds at the cell's closure storage only.
+    let genericAlias = false
+    for q in ps {
+      const gd = if placeKind[q] == "g" { placeNodeOf(q) } else { -1 }
+      if gd >= 0 && monoGenericAliasFe(gd) >= 0 { genericAlias = true }
+    }
+    if genericAlias {
+      decHeldGenericAlias = decHeldGenericAlias + 1
+      decWhy[r] = "held-generic-alias"
+      continue
+    }
+    // Each arm returns a map at its own unit's row, where today's closure call joins them at the
+    // call's; a converter takes the two rows as one, so a multi-member class returning a map keeps
+    // today's storage (D18302).
+    let mapResult = false
+    if kind != "closure" && ms.length > 1 {
+      for q in ps {
+        const qt = if q < placeTy.length { placeTy[q] } else { -1 }
+        const ft = if qt >= 0 && qt < T.tys.length { tyAt(qt) } else { null }
+        if ft is TyFunc && ft.fnRet >= 0 {
+          const r0 = repNodeAt(repNodeOfTy(ft.fnRet))
+          const rn = if r0 is RNullable { repNodeAt(r0.rnInner) } else { r0 }
+          if rn is RMap { mapResult = true }
+        }
+      }
+    }
+    if mapResult {
+      decHeldMapResult = decHeldMapResult + 1
+      decWhy[r] = "held-map-result"
       continue
     }
     if sharedNode[r] ?? false {
       decHeldSharedNode = decHeldSharedNode + 1
+      decWhy[r] = "held-shared-node"
       continue
     }
     // A function's result is typed by its signature, and through a value call by the callee
@@ -2697,6 +3075,7 @@ export function irFnrepRetype(): i32 {
     }
     if resultByValue {
       decHeldResult = decHeldResult + 1
+      decWhy[r] = "held-result"
       continue
     }
     // A function whose parameter changes storage and that is itself a value elsewhere is called
@@ -2715,10 +3094,33 @@ export function irFnrepRetype(): i32 {
     }
     if paramOfValue {
       decHeldValueFn = decHeldValueFn + 1
+      decWhy[r] = "held-value-fn"
       continue
     }
-    if called || nodes.length == 0 {
+    const recN: i32[] = []
+    const recNm: string[] = []
+    const recOk = recordNodes(ps, kidHome, kidName, allOf, recN, recNm)
+    if called || (nodes.length == 0 && recN.length == 0) {
       decHeldShape = decHeldShape + 1
+      decWhy[r] = "held-shape"
+      continue
+    }
+    if !recOk {
+      decHeldRecordShape = decHeldRecordShape + 1
+      decWhy[r] = "held-record-shape"
+      continue
+    }
+    // A container a parameter or result carries is typed by its signature, which the record
+    // re-type does not move; such a class keeps today's storage, a counted fallback.
+    if recordContainerIn(ps, kidHome, allOf, "p", "r") {
+      decHeldRecordSig = decHeldRecordSig + 1
+      decWhy[r] = "held-record-sig"
+      continue
+    }
+    // So is a container another record's field holds: the outer record keeps its field's type.
+    if recordContainerIn(ps, kidHome, allOf, "f", "f") {
+      decHeldRecordNested = decHeldRecordNested + 1
+      decWhy[r] = "held-record-nested"
       continue
     }
     const sorted = sortedI32(ms)
@@ -2727,6 +3129,7 @@ export function irFnrepRetype(): i32 {
     // somewhere is not ours to mark.
     if s >= 0 && !fnTagSetIsTagged(s) && fnTagSetTy(s) >= 0 {
       decHeldSharedSet = decHeldSharedSet + 1
+      decWhy[r] = "held-shared-set"
       continue
     }
     // A node with no type of its own (a parameter typed by its annotation) is not re-typed.
@@ -2737,8 +3140,32 @@ export function irFnrepRetype(): i32 {
       if t0 < 0 || t0 >= T.tys.length || !(tyAt(t0) is TyFunc) { ok = false }
       i1 = i1 + 2
     }
+    // A container node is re-typed only where it is a record that has the field.
+    let r1 = 0
+    while r1 < recN.length {
+      const t0 = frameTy(recN[r1], recN[r1 + 1])
+      const o = if t0 >= 0 && t0 < T.tys.length { tyAt(t0) } else { null }
+      if !(o is TyObj) || !strListHas(o.objFieldNames, recNm[r1 / 2]) {
+        ok = false
+      }
+      r1 = r1 + 2
+    }
+    // A record re-typed in an open frame mints an open record, which every reader takes past to
+    // the closure storage it types; such a class keeps today's storage, a counted fallback.
+    let openRec = false
+    let r5 = 0
+    while r5 < recN.length {
+      if irTyOpen(frameTy(recN[r5], recN[r5 + 1])) { openRec = true }
+      r5 = r5 + 2
+    }
+    if ok && openRec {
+      decHeldOpenRecord = decHeldOpenRecord + 1
+      decWhy[r] = "held-open-record"
+      continue
+    }
     if !ok {
       decHeldShape = decHeldShape + 1
+      decWhy[r] = "held-shape"
       continue
     }
     // A signature over function types, or one another place's signature takes or returns, keys
@@ -2760,12 +3187,14 @@ export function irFnrepRetype(): i32 {
     }
     if higher {
       decHeldHigher = decHeldHigher + 1
+      decWhy[r] = "held-higher"
       continue
     }
     // An argument of a value call is converted at the callee value's parameter type, which no
     // re-type of this class reaches.
     if argRoots[r] ?? false {
       decHeldArg = decHeldArg + 1
+      decWhy[r] = "held-arg"
       continue
     }
     // A node is re-typed in its unit's frame, which an instance's re-check records and reads
@@ -2783,22 +3212,49 @@ export function irFnrepRetype(): i32 {
       nodeTySetGrow(n, t1)
       if fx >= 0 { nodeTyRecordIn(fx, n, t1) }
     }
+    // A field class's containers take a record type whose field carries the class's storage.
+    const recOlds: i32[] = []
+    let r2 = 0
+    while r2 < recN.length {
+      const n = recN[r2]
+      const fx = recN[r2 + 1]
+      const t0 = frameTy(n, fx)
+      recOlds.push(t0)
+      const t1 = recordWithField(t0, recNm[r2 / 2], s, sorted)
+      if t1 != t0 {
+        nodeTySetGrow(n, t1)
+        if fx >= 0 { nodeTyRecordIn(fx, n, t1) }
+        retypedRecs[n] = true
+      }
+      r2 = r2 + 2
+    }
+    const leaves: i32[] = []
+    const ids: i32[] = []
     if s >= 0 {
-      const leaves: i32[] = []
-      const ids: i32[] = []
       for c2 in crOf[r] ?? [] {
-        if crNode[c2] >= 0 {
+        // A leaf names its member: a creation walked at an enclosing node (an immediate inside a
+        // record literal) names none, and marking that node would deliver it as the id.
+        if namesMember(crNode[c2]) {
           leaves.push(crNode[c2])
           ids.push(crDecl[c2])
         }
       }
-      // The set's legacy tag fact, R4's to remove with `fnTagged`.
-      fnTagMark(s, leaves, ids)
     }
+    // The set's legacy tag fact, R4's to remove with `fnTagged`; `prior` undoes it if held.
+    const mark: i32[] = [1]
+    for id in ids {
+      mark.push(id)
+      mark.push(s)
+    }
+    const prior = fnTagMarkSwap(s, leaves, mark)
+    // A minted record is laid out at a struct row, and rows are final before this decision: a
+    // class whose minted record no row stores keeps today's storage, a counted fallback.
+    const rowless = !recordsHaveRows(recN)
     // Every reader the builder types a place by must now read the class's storage; where one
     // reads past the node's type (an elaboration's recorded type, a pin), the re-type is undone
     // and the class keeps today's storage.
-    if !readersAgree(nodes, s) {
+    if rowless || !readersAgree(nodes, s) {
+      fnTagMarkSwap(s, leaves, prior)
       let i3 = 0
       while i3 < nodes.length {
         const t0 = olds[i3 / 2]
@@ -2808,7 +3264,23 @@ export function irFnrepRetype(): i32 {
         }
         i3 = i3 + 2
       }
-      decHeldReader = decHeldReader + 1
+      let r3 = 0
+      while r3 < recN.length {
+        const t0 = recOlds[r3 / 2]
+        if t0 >= 0 {
+          nodeTySetGrow(recN[r3], t0)
+          if recN[r3 + 1] >= 0 { nodeTyRecordIn(recN[r3 + 1], recN[r3], t0) }
+        }
+        retypedRecs.delete(recN[r3])
+        r3 = r3 + 2
+      }
+      if rowless {
+        decHeldRecordRow = decHeldRecordRow + 1
+        decWhy[r] = "held-record-row"
+      } else {
+        decHeldReader = decHeldReader + 1
+        decWhy[r] = "held-reader"
+      }
       continue
     }
     let ci2 = 0
@@ -2817,7 +3289,12 @@ export function irFnrepRetype(): i32 {
       ci2 = ci2 + 1
     }
     decRetyped = decRetyped + 1
+    if recN.length > 0 { decRetypedRecord = decRetypedRecord + 1 }
+    decWhy[r] = "retyped"
     for q in ps {
+      if placeKind[q] == "g" {
+        for gu in globalReaders[q] ?? [] { units[gu] = true }
+      }
       const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
       if u == -2 { continue }
       units[u] = true
@@ -2836,6 +3313,8 @@ export function irFnrepRetype(): i32 {
     gckDrop()
     readRepMemoAdvance()
   }
+  readsByDecl = Map()
+  readsWalked = Map()
   return decRetyped
 }
 
@@ -2900,13 +3379,163 @@ function readersAgree(nodes: i32[], s: i32): boolean {
   return true
 }
 
+// A field place is typed by its record: the nodes of each container holding it, as
+// (node, frame, field name) into `outNodes`/`outNames`; false when a container has no node or the
+// field no name. The rep-keyed place a layout's field joins has no container and adds none.
+function recordNodes(
+  ps: i32[],
+  home: {[i32]: i32},
+  names: {[i32]: string},
+  allOf: {[i32]: i32[]},
+  outNodes: i32[],
+  outNames: string[],
+): boolean {
+  for q in ps {
+    if placeKind[q] != "f" { continue }
+    const cr = home[q] ?? -1
+    if cr < 0 { continue }
+    const nm = names[q] ?? ""
+    if nm == "" { return false }
+    const ns = retypeNodes(allOf[cr] ?? [])
+    if ns.length == 0 { return false }
+    let i = 0
+    while i < ns.length {
+      outNodes.push(ns[i])
+      outNodes.push(ns[i + 1])
+      outNames.push(nm)
+      i = i + 2
+    }
+  }
+  return true
+}
+
+// Whether the class of a container of field places `ps` holds a place of kind `k1` or `k2`.
+function recordContainerIn(
+  ps: i32[],
+  home: {[i32]: i32},
+  allOf: {[i32]: i32[]},
+  k1: string,
+  k2: string,
+): boolean {
+  for q in ps {
+    if placeKind[q] != "f" { continue }
+    const cr = home[q] ?? -1
+    if cr < 0 { continue }
+    for c in allOf[cr] ?? [] {
+      if placeKind[c] == k1 || placeKind[c] == k2 { return true }
+    }
+  }
+  return false
+}
+
+// Whether each re-typed container node of `recN` (node, frame pairs) has a struct row for its type.
+function recordsHaveRows(recN: i32[]): boolean {
+  let i = 0
+  while i < recN.length {
+    if retypedRecs[recN[i]] ?? false {
+      if structRowOfRecordTy(frameTy(recN[i], recN[i + 1])) < 0 { return false }
+    }
+    i = i + 2
+  }
+  return true
+}
+
+// Record type `t` with field `name`'s function type carrying set `s` (untagged when `s` < 0),
+// minted once per pair; `t` itself when it is no record with that field.
+function recordWithField(t: i32, name: string, s: i32, ms: i32[]): i32 {
+  if t < 0 || t >= T.tys.length { return t }
+  const o = tyAt(t)
+  if !(o is TyObj) { return t }
+  let ix = -1
+  let i = 0
+  while i < o.objFieldNames.length {
+    if o.objFieldNames[i] == name { ix = i }
+    i = i + 1
+  }
+  if ix < 0 { return t }
+  const f0 = o.objFieldTypes[ix]
+  const f1 = if s >= 0 { elabFnSetTyMint(f0, ms) } else { untaggedCopy(f0) }
+  if f1 == f0 { return t }
+  const key = keyNN("R", t, f1)
+  const got = recordMintMemo[key] ?? -1
+  if got >= 0 { return got }
+  const ns: string[] = []
+  const ts: i32[] = []
+  let j = 0
+  while j < o.objFieldNames.length {
+    ns.push(o.objFieldNames[j])
+    ts.push(if j == ix { f1 } else { o.objFieldTypes[j] })
+    j = j + 1
+  }
+  const g: Ty = {
+    objFieldNames: ns,
+    objFieldTypes: ts,
+    objFieldIx: Map(),
+    objFieldIxLen: 0,
+    objNameSet: o.objNameSet,
+    objNameSetLen: o.objNameSetLen,
+  }
+  T.tys.push(g)
+  recordMintMemo[key] = T.tys.length - 1
+  fnrepMintedNote(T.tys.length - 1)
+  return T.tys.length - 1
+}
+
+let recordMintMemo: {[i64]: i32} = Map()
+
+// The container nodes the record re-type moved to a minted record: a literal among them is built
+// at that record's rep, not at the row legacy recorded before the re-type.
+let retypedRecs: {[i32]: boolean} = Map()
+
+export function irFnrepRetypedRecord(n: i32): boolean {
+  return retypedRecs[n] ?? false
+}
+
+// Whether callee node `n` is one the IR dispatches through a flipped class: a name, or a field read
+// (R2b), under any parentheses. An element read is R2c's.
+function namedOrFieldCallee(n: i32): boolean {
+  const x = unparen(n)
+  if x < 0 || x >= P.nodes.length { return false }
+  return isNameNode(x) || isRecordFieldRead(x)
+}
+
+// Node `n` under any parentheses.
+function unparen(n: i32): i32 {
+  let x = n
+  while x >= 0 && x < P.nodes.length {
+    const pn = nodeAt(x)
+    if !(pn is Paren) { return x }
+    x = pn.parInner
+  }
+  return x
+}
+
+function isNameNode(x: i32): boolean { return nodeAt(x) is Ident }
+
+// Whether node `x` is one a function value is written by: a name or a function literal.
+function namesMember(x: i32): boolean {
+  if x < 0 || x >= P.nodes.length { return false }
+  const n = nodeAt(x)
+  return n is Ident || n is FuncDecl
+}
+
+// A member is a field read only on a record that has the field; a builtin method (`xs.map`) is a
+// foreign call.
+function isRecordFieldRead(x: i32): boolean {
+  const nd = nodeAt(x)
+  if !(nd is Member) { return false }
+  const rt = nodeTyAt(nd.memObj, -1)
+  const o = if rt >= 0 && rt < T.tys.length { tyAt(rt) } else { null }
+  return o is TyObj && strListHas(o.objFieldNames, nd.memProp)
+}
+
 // The nodes a class's places are typed by: each declaration, its annotation and its reads, and
 // each temp's defining node; [] when a place has none.
 function retypeNodes(ps: i32[]): i32[] {
   const out: i32[] = []
   for q in ps {
     const kd = placeKind[q]
-    if kd == "p" || kd == "r" || kd == "t" { continue }
+    if kd == "p" || kd == "r" || kd == "t" || kd == "f" { continue }
     const n = placeNodeOf(q)
     if n < 0 { return [] }
     const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
@@ -2935,14 +3564,29 @@ function retypeNodes(ps: i32[]): i32[] {
   return out
 }
 
-// Pushes onto `out` each `Ident` under `root` that reads declaration `d`.
+// Pushes onto `out` each `Ident` under `root` that reads declaration `d`, in the walk's order. Each
+// root is walked once a re-type (`readsIndex`), since a class's places share their roots.
 function readsOf(root: i32, d: i32, out: i32[]) {
+  if !readsWalked.has(root) { readsIndex(root) }
+  for x in readsByDecl[keyNN("r", root, d)] ?? [] {
+    if !i32ListHas(out, x) { out.push(x) }
+  }
+  return 0
+}
+
+function readsIndex(root: i32) {
+  readsWalked[root] = true
+  const seen: {[i32]: boolean} = Map()
   const stack: i32[] = [root]
   while stack.length > 0 {
     const x = stack.pop() ?? -1
     if x < 0 || x >= P.nodes.length { continue }
-    if nodeAt(x) is Ident && identDeclOf(x) == d && !i32ListHas(out, x) {
-      out.push(x)
+    if nodeAt(x) is Ident && !seen.has(x) {
+      seen[x] = true
+      const k = keyNN("r", root, identDeclOf(x))
+      const xs = readsByDecl[k] ?? []
+      xs.push(x)
+      readsByDecl[k] = xs
     }
     for k in nodeChildren(x) { stack.push(k) }
   }

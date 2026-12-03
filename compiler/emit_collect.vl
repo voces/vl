@@ -133,10 +133,12 @@ import { widenRetagToHas } from "./check_retag_rows"
 import {
   T,
   TY_BOOL,
+  TY_I32,
   TY_NEVER,
   TY_NULL,
   TY_STR,
   TY_VOID,
+  Ty,
   TyArray,
   TyErr,
   TyFunc,
@@ -320,6 +322,7 @@ import {
   TSK_VALUE_BOX,
   TSK_VARIANT,
   VKind,
+  annRlAtKey,
   annRlNul,
   annRlSlot,
   armFieldElemSame,
@@ -389,6 +392,8 @@ import {
   fnPosNoteSlotWrite,
   fnStmts,
   fnValUsed,
+  fnrepSwitchOn,
+  fnrepTwinRowNote,
   gCellIdx,
   gFoldAt,
   gFoldLen,
@@ -423,6 +428,7 @@ import {
   mAllocType,
   mIntMonoArmUsed,
   mNextType,
+  mStructF64Idx,
   mStructI32Idx,
   mStructI64Idx,
   mStructIdx,
@@ -705,6 +711,7 @@ import {
   variantLitRepUnifiable,
 } from "./emit_map_twins"
 import {
+  annAtKeyName,
   annTyNulFlag,
   recordAnnRlSlot,
   recordArrLitCommitName,
@@ -883,6 +890,7 @@ import {
   tyStepRet,
 } from "./tyquery"
 import {
+  MAP_KEY_F64,
   MAP_KEY_I32,
   MAP_KEY_I64,
   isValueUnionTyOr,
@@ -2306,6 +2314,8 @@ let arrLitMintDone: SparseTable = sparseNew(0)
 // arm list and a `Map()`/`Set()` call's value slot. Returns -1 for a node out of range.
 function nodeMintOnRead(i: i32): i32 {
   if i < 0 || i >= P.nodes.length { return -1 }
+  const kn = if nodeAt(i) is TypeRef { annAtKeyName(i) } else { "" }
+  if kn != "" { return nodeMintAtKey(i, kn) }
   if sparseGet(arrLitMintDone, i) == 1 { return 0 }
   sparseSet(arrLitMintDone, i, 1)
   const nd = nodeAt(i)
@@ -2316,6 +2326,17 @@ function nodeMintOnRead(i: i32): i32 {
   else if nd is Call { collectACallMint(i, nd) }
   else if nd is TypeRef { collectATypeRef(i, nd) }
   nodeTyInstEnter(was)
+  return 0
+}
+
+// A header's annotation over its template's type parameters mints once per instance, in the
+// header's frame, so the rows it interns are the instance's (`annAtKeyName`).
+let annMintedAtKey: {[string]: boolean} = Map()
+function nodeMintAtKey(i: i32, kn: string): i32 {
+  if annMintedAtKey.has(kn) { return 0 }
+  annMintedAtKey.set(kn, true)
+  const nd = nodeAt(i)
+  if nd is TypeRef { collectATypeRef(i, nd) }
   return 0
 }
 
@@ -3447,6 +3468,7 @@ function mResetTypeIntern() {
   mStructIdx = -1
   mStructI32Idx = -1
   mStructI64Idx = -1
+  mStructF64Idx = -1
   strTrioReset()
   return 0
 }
@@ -3554,6 +3576,7 @@ function nvPairOf(
       && p.npNul == nul
       && p.npArm == arm
       && p.npRebox.length == 0
+      && !p.npWidth
     ) {
       return k
     }
@@ -3579,8 +3602,8 @@ export function nvReserve(base: i32): i32 {
       inner = nvOfChecker[c.nsInner]
     }
     const rebox = nvLeavesOf(ck)
-    let q = if rebox.length == 0 { nvPairOf(s, d, c.nsLeaf, inner, c.nsNul, c.nsArm) } else { -1 }
-    const built = c.nsLeaf >= 0 || inner >= 0 || rebox.length > 0
+    let q = if rebox.length == 0 && !c.nsWidth { nvPairOf(s, d, c.nsLeaf, inner, c.nsNul, c.nsArm) } else { -1 }
+    const built = c.nsLeaf >= 0 || inner >= 0 || rebox.length > 0 || c.nsWidth
     if q < 0 && s >= 0 && d >= 0 && built {
       q = nvPairs.length
       const p: NvPair = {
@@ -3593,6 +3616,7 @@ export function nvReserve(base: i32): i32 {
         npRebox: rebox,
         npVt: -1,
         npMkFn: base + n,
+        npWidth: c.nsWidth,
       }
       nvPairs.push(p)
       n = n + 1
@@ -3940,6 +3964,7 @@ function rlTwinSigOf(rs: i32): string {
       const rkk = rlElemMapKeyKind(rs)
       if rkk == MAP_KEY_I32 { sig = "3:mi32" }
       if rkk == MAP_KEY_I64 { sig = "3:mi64" }
+      if rkk == MAP_KEY_F64 { sig = "3:mf64" }
     } else {
       sig = "3:" + i32ToStr(mvCanonRepOf(mmv))
     }
@@ -4608,6 +4633,7 @@ export function rlMvTablesReset() {
   annRlSlot = sparseNew(-1)
   arrLitRlSlot = sparseNew(-1)
   annRlNul = sparseNew(-1)
+  annRlAtKey = Map()
   rlElemHeap = []
   rlBackIdx = []
   rlWrapIdx = []
@@ -5053,6 +5079,7 @@ function collectAIsExpr(i: i32, nd: IsExpr) {
 export function collectUnionAndHeldRows() {
   collectTyParamNames()
   arrLitMintDone = sparseNew(0)
+  annMintedAtKey = Map()
   arrLitMintOn(nodeMintOnRead)
   heldRepMintDone = []
   heldRepMintOn(collectAHeldRep)
@@ -5114,7 +5141,66 @@ export function registerReachRows(stmts: i32[]): i32 {
     }
     vi = vi + 1
   }
+  if fnrepSwitchOn() { twinRows() }
   if uVariants.length != before { return assignTags() }
+  return 0
+}
+
+// FNREP's record re-type lays a re-typed record out at a row that stores a flipped function field
+// as its set's i32 id, and rows are final before it decides: each struct row with an untagged
+// function field takes that row's twin, the field an i32, per field and with every such field at
+// once. A twin is found by rep key alone (`sIsTwinRow`).
+function twinRows() {
+  const n = sTyIx.length
+  let si = 0
+  while si < n {
+    const t = sTyIx[si]
+    si = si + 1
+    const tt = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+    if !(tt is TyObj) || tyHasTyVar(t) { continue }
+    const fs: i32[] = []
+    let k = 0
+    while k < tt.objFieldTypes.length {
+      const ft = tt.objFieldTypes[k]
+      if (
+        ft >= 0
+        && ft < T.tys.length
+        && tyAt(ft) is TyFunc
+        && !fnTagTyIsTagged(ft)
+      ) {
+        fs.push(k)
+      }
+      k = k + 1
+    }
+    for f in fs { twinRow(tt, [f]) }
+    if fs.length > 1 { twinRow(tt, fs) }
+  }
+  return 0
+}
+
+// Record `tt` with fields `fs` held as i32, given a row where no row stores that rep.
+function twinRow(tt: TyObj, fs: i32[]) {
+  const ts: i32[] = []
+  let k = 0
+  while k < tt.objFieldTypes.length {
+    ts.push(if i32ListHas(fs, k) { TY_I32 } else { tt.objFieldTypes[k] })
+    k = k + 1
+  }
+  const g: Ty = {
+    objFieldNames: tt.objFieldNames,
+    objFieldTypes: ts,
+    objFieldIx: Map(),
+    objFieldIxLen: 0,
+    objNameSet: tt.objNameSet,
+    objNameSetLen: tt.objNameSetLen,
+  }
+  T.tys.push(g)
+  const twin = T.tys.length - 1
+  if repRowOfTyStruct(twin, sScanLim()) >= 0 { return 0 }
+  const before = sNames.length
+  internOwnShapeOfTy(twin)
+  const si = repRowOfTyStruct(twin, sScanLim())
+  if si >= before { fnrepTwinRowNote(si) }
   return 0
 }
 

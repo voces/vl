@@ -3970,6 +3970,19 @@ The 2026-09-23 grid (29 element pairs × 9 positions × read-only / write-throug
 write-through-the-original, 765 cells) moved zero verdicts under the first ruling; the second
 ruling, above, is the one that retired running programs, and it was priced first.
 
+**Update (coordinator ruling, 2026-12-02): a `readonly` list of a width prefix of its records is
+an alias, copied only where no spine write can be observed.** A `Cat[]` delivered where a
+`readonly Animal[]` is declared, `Animal`'s fields the first of `Cat`'s in the layout order
+(D622), shares every record under the struct `sub` edge. A `readonly Animal[]` bound to `cats` is
+an alias in the language, so a copy is correct only where no later spine write (a push, an
+indexed store, a re-pointing) can be observed through either name; anywhere else it would be a
+wrong value, which is why "copy, and refuse where the spine is written" was not taken. So the
+delivery is the scalar arm's split (`copySafe`, D18190): a spine copy that shares each record
+where the source's spine is unwritten, else a view that reads through it, which agrees with the
+parameter position, built per argument type. A non-prefix pair has no `sub` edge and stays
+refused (D18319). The owner's ruling above stands as the owner's; this update ruled by the
+coordinator (D4050).
+
 ## Array covariance over ALIASING lists: what VL actually owes, priced (D411, D501, D661B, D741, D742)
 
 **This is a language-design decision the compiler cannot make for itself, and it is the root of
@@ -11487,6 +11500,12 @@ same conditions: a binding held in a fresh record or list literal is built at it
 element of the destination (D15823), and a record literal nested in the binding at the one union
 arm it fits (D3566).
 
+**Narrowed 2026-12-02 (D18290)**, by lane UNION applying the owner's "Option B's surface" (2026-11-12) as
+the coordinator ruled it for D18209: the drop adoption applies only where some kept field is
+stored differently, so the delivery owes a conversion. A binding that only drops fields is
+delivered as it is and keeps its own type, which `==` compares; at a union arm its row leads with
+the arm's fields or is boxed under the arm's tag (union unboxing, U2).
+
 ## A variant is a position in a union row, and union rows are keyed by member reps (ruling, D14551)
 
 Under structural records (D3870) a plain `{r: i32}` and a union's arm of the same shape are one
@@ -12001,6 +12020,11 @@ receives two layouts becomes a view implicitly, with no spelling. `is` may narro
 concrete record. `==` on two views holds when the same concrete type is underneath and every field
 of it is equal, as Go compares interface values; comparing only the narrow type's fields is a
 backlog operator.
+
+**Readonly list face (coordinator ruling, 2026-12-02; D18319).** A `readonly` binding, return or
+assignment fed one existing wider list takes `readonly S[]` (nested readonly lists likewise), never
+`S[]`. The no-writes promise is kept, so the wait for the view rep does not apply to it. A two-shape
+`readonly` slot keeps its refusal until the view rep lands. The owner may overrule this ruling.
 
 ## A sub-word field of a `flat` record has storage semantics (owner ruling (a), 2026-11-12) — D15978
 
@@ -14178,3 +14202,91 @@ the node type and measured it: lowering stops seeing a null (`cannot yet lower �
 differ by design, not by a missing decision.
 
 **Ruled by** the coordinator on lane I8-PREP's B1 measurement. The owner may overrule.
+
+## A record layout's function field is one FNREP class (coordinator ruling (B), 2026-12-02) — FNREP R2b
+
+**The rule.** FNREP decides a field's storage per record layout, not per flow. The walk joins a
+container's place for field `k` of record rep `rec` with the rep-keyed place of that field, so
+every record of one layout stores the field alike. A read whose field the IR does not name joins
+the same place once its rep names the field; a read whose rep is genuinely unknown is held, with
+that reason and a count.
+
+**Why.** A field's storage lives in its record type, which every value of that type shares, and
+record types are structural: `{f: inc}` and `{f: dbl}` intern to one type. Deciding per flow gave
+320 of the 929 differing field classes on the closures corpus a co-sharer of their layout that
+decided different storage. Holding them (the alternative) leaves about a third of R2b's classes on
+legacy field storage for good, so neither R2b-3's deletions nor R3's could happen. Joined, 30
+remain, all reads the IR does not name.
+
+**The price.** Precision only. Two flows that never meet, on one layout, share the union of their
+members: a field each flow would have stored as one direct member becomes a tag over both. That is
+master's own storage for that layout, so no program is stored worse than on master. The `lost` gate
+becomes stricter (more members reach each call), and it reads 0 on closures. Splitting a record
+type per allocation site, which would win the precision back, is a type-system change and is noted
+as a possible later item, not R2b's.
+
+**Ruled by** the coordinator on lane COV-CLOS-3's R2b-0 measurement, choosing the join (B) over
+holding shared-layout classes (A). The owner may overrule.
+
+## `match` over a `string`: literal arms and a required `_` (coordinator ruling, 2026-12-02) — #11288
+
+**A `match` whose scrutinee is `string` dispatches on string LITERALS, and its `_` arm is
+MANDATORY, exactly as D1572 rules for an integer.** The 2026-09-03 integer ruling left `string`
+"a real future ask, NOT decided here"; this decides it.
+
+* **Arms** are string literals, or a `const` whose value is one, with `match`'s existing `|`
+  or-group. Any other pattern (a number, a type pattern) is refused at the pattern.
+* **The `_` is required.** Values that arrive from outside (message kinds, command names, JSON
+  fields) come in as open strings. A string has no closed member set to be exhaustive over, so,
+  as for an integer, the wildcard is the exhaustiveness. Without it, `match` would lose the one
+  property that sets it apart from an if-chain on the scrutinee most likely to grow a case. A
+  `match` without one is ``non-exhaustive match — a string `match` needs a `_` arm``.
+* **A duplicate literal arm is an error**, at the pattern. It is decided on the literal's text as
+  written, the key a string-literal union's members already use. **An arm after the `_` is an
+  error** for D1572's reason: the lowering makes the wildcard the chain's bare `else`, so a later
+  arm would test first.
+* **Arms compare by byte equality.** The lowering is the existing one: `desugarMatchAt` turns
+  each arm into `scrut == pat`, and `__str_eq__` tests the lengths before the bytes. A hash
+  switch for many arms is allowed and not built here.
+* A string-literal UNION scrutinee keeps its own vocabulary (complete over its members, `_`
+  optional). `string | null`, `boolean` and floats are still refused.
+
+**Ruled by** the coordinator (2026-12-02), for the issues lane. The owner may overrule.
+
+## `Map`/`Set` keys of type `f64` compare by SameValueZero (coordinator ruling, 2026-12-02) — #11302
+
+**An `f64` is a `Map` key and a `Set` element, compared as a JS `Map` compares them: SameValueZero.**
+Every NaN is one key, and `+0` and `-0` are one key. JSON numbers are `f64`, so an id read from a
+document can key a map without an `as! i32` that traps on a bad document. JS semantics are the
+least surprising choice for a value a JS-shaped document produced. `===` would make a NaN key
+unreachable once written, and `Object.is` would split `0` from `-0`.
+
+* **The lowering stores a canonical key.** Each probe rewrites its key in place to the canonical
+  value: `-0` becomes `0`, and every NaN becomes the one quiet NaN. The pair tag hashes the
+  key's bits, and a tag match is confirmed by comparing bits (`__map_probe_f64__`). On canonical
+  keys, bit equality is SameValueZero. A `-0` written reads back from `keys()` as `0`, as in JS.
+* The key kind is `MAP_KEY_F64`: the integer-keyed (tag, entry) layout over an `f64` keys list,
+  shapes `-8`/`-9`, compaction rehashing the stored bits.
+* `f32`, `boolean` and record keys are still refused. An `f64`-keyed map as a *union member*
+  refuses at emit, because the union code band holds no code for a third integer-keyed map
+  beside `i32` and `i64`. That is open work, named in the PR.
+
+**Ruled by** the coordinator (2026-12-02), for the issues lane. The owner may overrule.
+
+## A release binary carries its seed precompiled for a baseline CPU (2026-12-02) — #11490
+
+**Shape set by the coordinator's brief for #11490; details chosen by the HOST lane.** Every
+`build-binary.sh` target embeds the seed precompiled (`vl seed --precompile`, wasmtime's
+`precompile_module`) for the engine `vl build` and `vl run` use, at a baseline CPU: x86-64-v2 on
+x86_64, the base ISA on aarch64. wasmtime's load check tests an artifact's CPU flags against the
+host CPU, not against the engine's own, so one artifact serves every CPU at or above the baseline.
+A cache miss loads it, publishes it to the seed cache, and only compiles when the engine
+configuration (another collector, fuel) or the CPU does not fit. It is loaded before the compile
+lock (#11489), since a decompress does not need serialising.
+
+The artifact is zstd level 19 (about 12 MB for x86_64 from 53 MB; 0.1 s to decompress), which grows
+the release binary from about 25 MB to 38 MB. The baseline costs a newer CPU nothing it would
+measure: the compiler's whole self-compile output is byte-identical and the cold start is 0.3 s
+rather than 11 s. `build.rs` refuses an artifact whose recorded seed key is not the embedded seed's,
+so a binary cannot carry two compilers. Winch and a lower Cranelift tier were not taken; a JS-engine
+seed is a separate question.

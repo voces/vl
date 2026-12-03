@@ -17,6 +17,8 @@ import {
   RGlobalGet,
   RListGet,
   RListLen,
+  RListPush,
+  RListPushMany,
   RMemAccess,
   RPrimOp,
   Rhs,
@@ -47,10 +49,11 @@ import {
 import { IrDu, irDuDefKinds, irDuDefs, irDuOf, irDuParent } from "./ir_defuse"
 import { irRhsEffect } from "./ir_effect"
 import { i32ToStr } from "./ast"
+import { i32ListHas } from "./listutil"
 
 // One fact over list variable `bfList`: `bfIx + k` lies in `[0, len)` for every `k` in
-// `[0, bfMinus]`, the slack; or, as a length fact (`bfLen`), variable `bfIx` holds the list's
-// length less `bfMinus`. A loop tested `i < len - m` proves `i` with slack `m`, so a body reading
+// `[0, bfMinus]`, the slack; or, as a length fact (`bfLen`), variable `bfIx` holds at most the
+// list's length less `bfMinus`. A loop tested `i < len - m` proves `i` with slack `m`, so a body reading
 // `xs[i + k]` for `k <= m` is proved by the one rule, unrolled or written by hand.
 type BceFact = { bfList: i32, bfIx: i32, bfLen: boolean, bfMinus: i32 }
 
@@ -121,11 +124,11 @@ function scanBody(
       // exit test, so the condition's own nodes see the others alone.
       const inv = afterWrites(f, id, facts)
       const at = exitAt(f, node)
-      const head = if at >= 0 { headFact(f, d, id, node, at, facts) } else { null }
-      if head != null {
+      const head = if at >= 0 { headFacts(f, d, id, node, at, facts) } else { [] }
+      if head.length > 0 {
         queueBody(work, node.lpBody.slice(0, at + 1), inv)
         const past = inv.slice(0, inv.length)
-        past.push(head)
+        for h in head { past.push(h) }
         queueBody(work, node.lpBody.slice(at + 1, node.lpBody.length), past)
       } else {
         queueBody(work, node.lpBody, inv)
@@ -141,6 +144,16 @@ function scanBody(
       irPushBodies(f, id, subs, pos)
       for s in subs { queueBody(work, s, facts) }
       facts = afterWrites(f, id, facts)
+      // A `while`: its loop alone in the block its exit test leaves.
+      if node is SBlock && node.bkBody.length == 1 {
+        const lid = node.bkBody[0]
+        const lp = f.irNodes[lid]
+        if lp is SLoop {
+          for fa in fillFacts(f, d, lid, lp, node.bkLabel, b, k - 1) {
+            facts.push(fa)
+          }
+        }
+      }
     } else {
       // Every other statement holding bodies is a loop or an arm walk this does not model: its
       // bodies start from nothing.
@@ -267,7 +280,7 @@ function chainedLenFact(
   minus: i32,
   facts: BceFact[],
 ): BceFact | null {
-  if !(src is OVar) || src.ov < 0 || f.irVars[src.ov].vKind != "local" {
+  if !(src is OVar) || src.ov < 0 || f.irVars[src.ov].vKind == "temp" {
     return null
   }
   for x in facts {
@@ -442,17 +455,61 @@ function exitAt(f: IrFn, lp: SLoop): i32 {
   return k
 }
 
-// The fact the head of loop `id` proves past its exit test at body position `at`: the test's `c`
-// is `i < len(xs)` over variables, `xs` is not written inside the loop, and `i` is written only by
-// non-negative constants before it and `i = i + 1` inside.
-function headFact(
+// The facts the head of loop `id` proves past its exit test at body position `at`: the test's `c`
+// is `i < len(xs)` over variables, or `i < n` over a bound `n` that `entry` holds at most a list's
+// length, one fact per such list; `xs` and `n` are not written inside the loop, and `i` is written
+// only by non-negative constants before it and steps `i = i + k` inside.
+function headFacts(
   f: IrFn,
   d: IrDu,
   id: i32,
   lp: SLoop,
   at: i32,
   entry: BceFact[],
-): BceFact | null {
+): BceFact[] {
+  const out: BceFact[] = []
+  const iv = headIndex(f, d, id, lp, at)
+  if iv < 0 { return out }
+  const c = headTest(f, d, lp, at)
+  if c == null { return out }
+  // `i < len(xs)`, the length read again at each test.
+  const len = rhsOfTemp(f, d, c.poArgs[1])
+  if len is RListLen {
+    const xs = listKey(f, d, len.llV)
+    if c.poOp == "lt" && xs >= 0 && keyNotWrittenIn(f, d, xs, id) {
+      out.push({ bfList: xs, bfIx: iv, bfLen: false, bfMinus: 0 })
+    }
+    return out
+  }
+  // `i < n` or `i <= n` over a bound holding at most `len(xs) - m` on entry: the length is read
+  // once, so nothing in the loop may resize a list or write `xs`, and `n` only falls. The bound is
+  // itself an index past the test, at least `i`, so at least 0: slack `m - 1`.
+  const n = c.poArgs[1]
+  if !(n is OVar) || n.ov < 0 { return out }
+  for x in entry {
+    // `i < len - m` leaves slack `m`, `i <= len - m` slack `m - 1`.
+    const slack = if c.poOp == "lt" { x.bfMinus } else { x.bfMinus - 1 }
+    if x.bfLen && x.bfIx == n.ov && slack >= 0 {
+      out.push({ bfList: x.bfList, bfIx: iv, bfLen: false, bfMinus: slack })
+      if x.bfMinus >= 1 {
+        out.push(
+          { bfList: x.bfList, bfIx: n.ov, bfLen: false, bfMinus: x.bfMinus - 1 },
+        )
+      }
+    }
+  }
+  if out.length == 0 || !onlyFalls(f, d, n.ov, id) { return [] }
+  const wrote: {[i32]: boolean} = Map()
+  if !bodiesWriteOnly(f, id, wrote) { return [] }
+  const kept: BceFact[] = []
+  for x in out {
+    if keyNotWrittenIn(f, d, x.bfList, id) { kept.push(x) }
+  }
+  return kept
+}
+
+// The comparison `i < b` or `i <= b` loop `lp` tests at body position `at`, or null.
+function headTest(f: IrFn, d: IrDu, lp: SLoop, at: i32): RPrimOp | null {
   const ex = f.irNodes[lp.lpBody[at]]
   if !(ex is SIf) { return null }
   const c = rhsOfTemp(f, d, ex.siCond)
@@ -463,34 +520,199 @@ function headFact(
   ) {
     return null
   }
+  return c
+}
+
+// The variable `i` of loop `id`'s head test, when it counts up from a non-negative start; -1 else.
+function headIndex(f: IrFn, d: IrDu, id: i32, lp: SLoop, at: i32): i32 {
+  const c = headTest(f, d, lp, at)
+  if c == null { return -1 }
   const iv = c.poArgs[0]
-  if !(iv is OVar) || iv.ov < 0 || !countsUp(f, d, iv.ov, id) { return null }
-  // `i < len(xs)`, the length read again at each test.
-  const len = rhsOfTemp(f, d, c.poArgs[1])
-  if len is RListLen {
-    const xs = listKey(f, d, len.llV)
-    if c.poOp != "lt" || xs < 0 || !keyNotWrittenIn(f, d, xs, id) {
-      return null
-    }
-    return { bfList: xs, bfIx: iv.ov, bfLen: false, bfMinus: 0 }
-  }
-  // `i < n` or `i <= n` over a bound holding `len(xs)` or `len(xs) - 1` on entry: the length is
-  // read once, so nothing in the loop may resize a list, and neither `n` nor `xs` is written.
+  if !(iv is OVar) || iv.ov < 0 || !countsUp(f, d, iv.ov, id) { return -1 }
+  return iv.ov
+}
+
+// The length facts counted-fill loop `id` leaves: it tests `i < n` with `i` 0 on entry (the
+// statement at `b[at0]` holds the loop) and stepped once a pass by `i = i + 1`, and pushes onto
+// each list `xs` once a pass, so on exit `n <= len(xs)`. The loop may leave only through its test,
+// to `brk`, shrink no list and write no `n`.
+function fillFacts(
+  f: IrFn,
+  d: IrDu,
+  id: i32,
+  lp: SLoop,
+  brk: i32,
+  b: i32[],
+  at0: i32,
+): BceFact[] {
+  const out: BceFact[] = []
+  const at = exitAt(f, lp)
+  if at < 0 || exitLabel(f, lp.lpBody[at]) != brk { return out }
+  const c = headTest(f, d, lp, at)
+  if c == null || c.poOp != "lt" { return out }
+  const iv = c.poArgs[0]
   const n = c.poArgs[1]
-  if !(n is OVar) || n.ov < 0 { return null }
-  for x in entry {
-    // `i < len - m` leaves slack `m`, `i <= len - m` slack `m - 1`.
-    const slack = if c.poOp == "lt" { x.bfMinus } else { x.bfMinus - 1 }
-    if x.bfLen && x.bfIx == n.ov && slack >= 0 {
-      if !notWrittenIn(f, d, n.ov, id) || !keyNotWrittenIn(f, d, x.bfList, id) {
-        return null
-      }
-      const wrote: {[i32]: boolean} = Map()
-      if !bodiesWriteOnly(f, id, wrote) { return null }
-      return { bfList: x.bfList, bfIx: iv.ov, bfLen: false, bfMinus: slack }
+  if !(iv is OVar) || !(n is OVar) || n.ov < 0 || iv.ov < 0 { return out }
+  if f.irVars[iv.ov].vKind != "local" || !zeroBefore(f, d, iv.ov, b, at0) {
+    return out
+  }
+  if !notWrittenIn(f, d, n.ov, id) || !onlyGrows(f, id, lp, at) { return out }
+  let steps = 0
+  const lists: i32[] = []
+  let k = at + 1
+  while k < lp.lpBody.length {
+    const node = f.irNodes[lp.lpBody[k]]
+    if (
+      node is SAssign
+      && node.asDst == iv.ov
+      && stepsByOne(f, d, iv.ov, node.asSrc)
+    ) {
+      steps = steps + 1
+    }
+    const r = if node is SEffect { node.efRhs } else if node is SLet { node.lRhs } else { null }
+    if r is RListPush && r.lpV is OVar {
+      const xs = listKey(f, d, r.lpV)
+      if xs >= 0 && !i32ListHas(lists, xs) { lists.push(xs) }
+    }
+    k = k + 1
+  }
+  // Every write of `i` inside the loop is the one top-level step.
+  for w in irDuDefs(d, iv.ov) {
+    if w >= 0 && inside(d, w, id) && !i32ListHas(lp.lpBody, w) { return out }
+  }
+  if steps != 1 { return out }
+  for xs in lists {
+    out.push({ bfList: xs, bfIx: n.ov, bfLen: true, bfMinus: 0 })
+  }
+  return out
+}
+
+// Whether variable `v` is a local or parameter loop `loop` writes only by steps `v = v - k`, `k` a
+// positive constant, so it never rises inside the loop.
+function onlyFalls(f: IrFn, d: IrDu, v: i32, loop: i32): boolean {
+  if f.irVars[v].vKind == "temp" { return false }
+  for w in irDuDefs(d, v) {
+    if w < 0 { continue }
+    if inside(d, w, loop) {
+      const a = f.irNodes[w]
+      if !(a is SAssign) || !stepsDown(f, d, v, a.asSrc) { return false }
     }
   }
-  return null
+  return true
+}
+
+// Whether `o` is a temp holding `v - k` for a positive constant `k`.
+function stepsDown(f: IrFn, d: IrDu, v: i32, o: Opnd): boolean {
+  const r = rhsOfTemp(f, d, o)
+  if !(r is RPrimOp) || r.poOp != "sub" || r.poArgs.length != 2 { return false }
+  const a = r.poArgs[0]
+  const b = r.poArgs[1]
+  return a is OVar
+    && a.ov == v
+    && b is OImm
+    && b.oiBits >= 1
+    && b.oiBits <= 2147483647
+}
+
+// Whether `o` is a temp holding `v + 1`.
+function stepsByOne(f: IrFn, d: IrDu, v: i32, o: Opnd): boolean {
+  const r = rhsOfTemp(f, d, o)
+  if !(r is RPrimOp) || r.poOp != "add" || r.poArgs.length != 2 { return false }
+  const a = r.poArgs[0]
+  const b = r.poArgs[1]
+  if a is OVar && a.ov == v && b is OImm { return b.oiBits == 1 }
+  if b is OVar && b.ov == v && a is OImm { return a.oiBits == 1 }
+  return false
+}
+
+// Whether every node loop `id` holds shrinks no list and calls nothing but a push, and every
+// branch in it targets a statement inside it, but the exit test's at body position `at` and the
+// closing branch back to the loop's head.
+function onlyGrows(f: IrFn, id: i32, lp: SLoop, at: i32): boolean {
+  const labels: i32[] = []
+  const brs: i32[] = []
+  const stack: i32[] = []
+  pushBodyNodes(f, id, stack)
+  while stack.length > 0 {
+    const nid = stack[stack.length - 1]
+    stack.pop()
+    const node = f.irNodes[nid]
+    match node {
+      SLet => {
+        if !grows(node.lRhs) { return false }
+      }
+      SEffect => {
+        if !grows(node.efRhs) { return false }
+      }
+      SBr => {
+        brs.push(nid)
+      }
+      SLoop => {
+        labels.push(node.lpLabel)
+        pushBodyNodes(f, nid, stack)
+      }
+      SBlock => {
+        labels.push(node.bkLabel)
+        pushBodyNodes(f, nid, stack)
+      }
+      SIf => {
+        pushBodyNodes(f, nid, stack)
+      }
+      SAssign | SBoundsCheck | SDrop | SGlobalSet | SListSet | SReturn | SSetField | STrap => {}
+      // A walk or an arm this does not model may branch or resize as it likes.
+      SArmSite | SArmWrite | SCellSet | SCoalBox | SForIn | SIntSwitch | SRawOp | SSwitch => {
+        return false
+      }
+    }
+  }
+  const ex = f.irNodes[lp.lpBody[at]]
+  const exitBr = if ex is SIf { ex.siElse[0] } else { -1 }
+  const back = lp.lpBody[lp.lpBody.length - 1]
+  for b in brs {
+    const br = f.irNodes[b]
+    const l = if br is SBr { br.brLabel } else { -1 }
+    if (
+      !i32ListHas(labels, l)
+      && b != exitBr
+      && !(b == back && l == lp.lpLabel)
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+// The label the exit test at node `id` leaves by, or -1.
+function exitLabel(f: IrFn, id: i32): i32 {
+  const ex = f.irNodes[id]
+  if !(ex is SIf) || ex.siElse.length != 1 { return -1 }
+  const br = f.irNodes[ex.siElse[0]]
+  return if br is SBr { br.brLabel } else { -1 }
+}
+
+// Whether right side `r` changes no list's length but to grow it, and calls nothing.
+function grows(r: Rhs): boolean {
+  return r is RListPush || r is RListPushMany || !mayResize(r)
+}
+
+// Whether local `v` holds 0 at the start of statement `b[at]`: the nearest statement before it
+// that writes `v` is `v = 0`. A local is written only by its own definitions.
+function zeroBefore(f: IrFn, d: IrDu, v: i32, b: i32[], at: i32): boolean {
+  const defs = irDuDefs(d, v)
+  let k = at - 1
+  while k >= 0 {
+    const id = b[k]
+    const node = f.irNodes[id]
+    if node is SAssign && node.asDst == v {
+      const z = node.asSrc
+      return z is OImm && z.oiBits == 0
+    }
+    for w in defs {
+      if w == id || w >= 0 && inside(d, w, id) { return false }
+    }
+    k = k - 1
+  }
+  return false
 }
 
 // The right side of the one let that defines temp `o`, or null.

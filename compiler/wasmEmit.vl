@@ -6,8 +6,8 @@ import {
   mapShapeRow,
   mapShapeSetToMap,
 } from "./map_shapes"
-import { irOnceRefSlotAt } from "./emit_union_casts"
-import { instHeaderCalleeSlot } from "./inst_ty"
+import { asGradualScalar, irOnceRefSlotAt } from "./emit_union_casts"
+import { instHeaderCalleeSlot, instHeaderOn } from "./inst_ty"
 import { recArmDeliveredTy } from "./check_union_arm"
 import { cloLiftCalleeOf } from "./ir_lift_scan"
 import { cloLiftWriteCount, cloLifted, cloLiftedFes } from "./ir_lift"
@@ -32,7 +32,7 @@ import {
   sharedFieldArmTag,
 } from "./emit_obj_lit_fits"
 import { armFieldElemTyIx, armFieldStoreTy, sFieldStoreTy } from "./emit_state"
-import { exprPackedRow, readRepMemoAdvance } from "./emit_classify"
+import { exprPackedRow } from "./emit_classify"
 import { unRowOfTyKey } from "./emit_union_tykey"
 import { unionArmRowOfTy } from "./emit_local_slots"
 import { unionTyOfRecv } from "./emit_obj_lit_fits"
@@ -563,6 +563,7 @@ import {
   helpMapEntryFn,
   helpMapEntryI32Fn,
   helpMapGetFn,
+  helpMapProbeF64Fn,
   helpMapProbeFn,
   helpMapProbeI32Fn,
   helpMapProbeI64Fn,
@@ -612,7 +613,6 @@ import {
   mkListTy,
   monoCloCoerceFe,
   monoCloCoerceSetFes,
-  monoGradualAsScalar,
   monoInertCalled,
   monoInstFe,
   monoInstOrig,
@@ -728,6 +728,7 @@ import {
   fbF64ConvertI64S,
   fbF64Eq,
   fbF64Ge,
+  fbF64KeyCanon,
   fbF64Le,
   fbF64Lt,
   fbF64Neg,
@@ -756,6 +757,7 @@ import {
   fbLocalSet,
   fbLocalTee,
   fbLoop,
+  fbMapTagOfF64,
   fbMapTagOfI64,
   fbOpenIf,
   fbRefAsNonNull,
@@ -1201,6 +1203,7 @@ import {
 import {
   ListBuild,
   rlBoxIntoRowList,
+  rlSubWidens,
   rlWidenAllowed,
   rlWidenTagOf,
 } from "./emit_ref_list_kinds"
@@ -1294,6 +1297,7 @@ import {
   listGetScr,
   listIdxKindOf,
   listIdxWrapSlot,
+  mapF64KeyLocal,
   mapI32KeyLocal,
   mapI64KeyLocal,
   mapKeysScr,
@@ -1455,6 +1459,7 @@ import {
   tyPeelNul,
 } from "./tyquery"
 import {
+  MAP_KEY_F64,
   MAP_KEY_I32,
   MAP_KEY_I64,
   MAP_KEY_STR,
@@ -1892,7 +1897,12 @@ export function structFieldArmOf(
   // A same-name shape collision can code a closure-array field as a bare closure.
   if sk == "closure" && vn is ArrayLit { return "cloArray" }
   // A lambda the decision made a leaf of a tagged set is stored as its id.
-  if !fieldKindTakesClosure(sk) && vn is FuncDecl && fnTagLeafId(valIx) < 0 {
+  if (
+    !fieldKindTakesClosure(sk)
+    && vn is FuncDecl
+    && fnTagLeafId(valIx) < 0
+    && fnTagLeafId(unwrapParen(valIx)) < 0
+  ) {
     return "lambda"
   }
   // An explicit `null` is the field's own null, as an omitted one is.
@@ -9454,6 +9464,138 @@ function emitVariantFieldsEq(al: i32, ar: i32, vi: i32, fnIx: i32) {
     fbI32Bin(113) // 0x71 i32.and
     j = j + 1
   }
+  // Two views of one arm are equal only over the same concrete record, every field of it (D18209).
+  return emitArmConcreteEq(al, ar, variantHeap(vi))
+}
+
+// The heaps of the rows that subtype heap `h`, shallowest first: a record read as arm `h` may be
+// any of them, and the arm's own tag does not tell which (D18209).
+function armSubHeaps(h: i32): i32[] {
+  const heaps: i32[] = []
+  const depths: i32[] = []
+  let maxD = 0
+  let r = 0
+  while r < sHeapIdx.length {
+    const d = rowDepthBelowHeap(r, h)
+    depths.push(d)
+    if d > maxD { maxD = d }
+    r = r + 1
+  }
+  let d = 1
+  while d <= maxD {
+    r = 0
+    while r < sHeapIdx.length {
+      if depths[r] == d && !i32ListHas(heaps, sHeapIdx[r]) {
+        heaps.push(sHeapIdx[r])
+      }
+      r = r + 1
+    }
+    d = d + 1
+  }
+  return heaps
+}
+// The hops from row `r` up its declared supertypes to a row on heap `h`, or 0 where it never
+// reaches one (or sits on `h` itself).
+function rowDepthBelowHeap(r: i32, h: i32): i32 {
+  if r < 0 || r >= sHeapIdx.length || sHeapIdx[r] == h { return 0 }
+  let s = sSuperAt(r)
+  let hops = 1
+  while s >= 0 && s < sHeapIdx.length && hops <= sHeapIdx.length {
+    if sHeapIdx[s] == h { return hops }
+    s = sSuperAt(s)
+    hops = hops + 1
+  }
+  return 0
+}
+// ANDs into the arm-field answer on the stack whether the records parked in `al` and `ar`, both
+// read as heap `h`, are the same concrete record with every field of it equal. A record of `h`
+// itself adds nothing; one of a sub heap is compared at that heap's row. 0.
+function emitArmConcreteEq(al: i32, ar: i32, h: i32): i32 {
+  const subs = armSubHeaps(h)
+  if subs.length == 0 { return 0 }
+  emitConcreteHeapIdx(al, subs)
+  emitConcreteHeapIdx(ar, subs)
+  fbI32Bin(70) // 0x46 i32.eq
+  fbIf(127) // the same concrete record: its own fields decide
+  let k = 1
+  while k <= subs.length {
+    emitConcreteHeapIdx(al, subs)
+    fbI32Const(k)
+    fbI32Bin(70)
+    fbIf(127)
+    if emitSubHeapRowEq(al, ar, subs[k - 1]) < 0 { return -1 }
+    fbElse()
+    k = k + 1
+  }
+  fbI32Const(1) // a record of `h` itself: the arm fields already decided
+  k = subs.length
+  while k > 0 {
+    fbEnd()
+    k = k - 1
+  }
+  fbElse()
+  fbI32Const(0)
+  fbEnd()
+  fbI32Bin(113) // 0x71 i32.and
+  return 0
+}
+// Every field of the records parked in `al` and `ar`, both of heap `heap`, compared at that heap's
+// struct row, leaving 0/1.
+function emitSubHeapRowEq(al: i32, ar: i32, heap: i32): i32 {
+  let row = -1
+  let r = 0
+  while r < sHeapIdx.length && row < 0 {
+    if sHeapIdx[r] == heap { row = r }
+    r = r + 1
+  }
+  if row < 0 {
+    return emitFail(
+      "emitProgram: internal: a sub heap of a union arm has no struct row",
+    )
+  }
+  fbLocalGet(al)
+  fbRefCast(heap)
+  fbLocalGet(ar)
+  fbRefCast(heap)
+  const nl = structEqStashSlot(row)
+  const nr = structEqStashSlot(row + 1024)
+  fbLocalSet(nr)
+  fbLocalSet(nl)
+  const savedL = eqStashL
+  const savedR = eqStashR
+  eqStashL = nl
+  eqStashR = nr
+  const pathSi: i32[] = []
+  const pathFi: i32[] = []
+  const res = emitStructEqRec(
+    -2,
+    -3,
+    row,
+    pathSi,
+    pathFi,
+    fnIxOfNothing(),
+    EQ_ROOTS_EXPR,
+  )
+  eqStashL = savedL
+  eqStashR = savedR
+  return res
+}
+// The 1-based index into `subs` (shallowest first) of the deepest heap the record in `slot` is,
+// or 0 for none: `select` chains, the deepest test applied last. 0.
+function emitConcreteHeapIdx(slot: i32, subs: i32[]): i32 {
+  let k = subs.length
+  while k > 0 {
+    fbI32Const(k)
+    k = k - 1
+  }
+  fbI32Const(0)
+  let j = 0
+  while j < subs.length {
+    fbLocalGet(slot)
+    fbRefTest(subs[j])
+    fbSelect()
+    j = j + 1
+  }
   return 0
 }
 
@@ -11374,9 +11516,10 @@ function cmValsBack() { return mvValsBackOf(cmSlot) }
 function cmKeyKind() { return mapShapeKeyKind(cmSlot) }
 // Whether the current op's index is the (tag, entry) pair layout: an i32 or an i64 key.
 function cmKeyInt() { return cmKeyKind() != MAP_KEY_STR }
-// Slot `k` of the current op's integer-key frame: the i32 frame or the i64 one.
+// Slot `k` of the current op's integer-key frame: the i32, i64 or f64 one.
 function cmIntKeyLocal(k: i32) {
   if cmKeyKind() == MAP_KEY_I64 { return mapI64KeyLocal(k) }
+  if cmKeyKind() == MAP_KEY_F64 { return mapF64KeyLocal(k) }
   return mapI32KeyLocal(k)
 }
 // The current op's keys-list wrapper and backing heap types: the string-ref pair for the
@@ -11619,6 +11762,13 @@ function emitMapProbe(keepHash: boolean, needSlotAsked: boolean) {
     fbLocalGet(cmKeyLocal()) // the i64 key; the helper hashes it to its tag
     pushMapKeysBacking()
     fbCall(helpMapProbeI64Fn())
+  } else if pk == MAP_KEY_F64 {
+    // The key is made canonical in place first, so the append that may follow stores it so.
+    fbF64KeyCanon(cmKeyLocal())
+    pushMapIndex()
+    fbLocalGet(cmKeyLocal())
+    pushMapKeysBacking()
+    fbCall(helpMapProbeF64Fn())
   } else {
     emitMapHashOf()
     if keepHash { fbLocalTee(mapScr() + 9) }
@@ -11749,6 +11899,8 @@ export function emitMapNew(exprIx: i32, fnIx: i32) {
 // itself, `atom` widened to its member text, `i64` at its own width; the other arms are keys
 // the receiver's key rep refuses.
 export type MapKeyArm = "i64Str"
+  | "f64Str"
+  | "f64"
   | "i32Str"
   | "notStr"
   | "atom"
@@ -11765,6 +11917,10 @@ export function mapKeyArmOf(
     // An i64 key is emitted at its own width; the checker proved it is an i64.
     if exprString(keyIx, fnIx) { return "i64Str" }
     return "i64"
+  }
+  if keyK == MAP_KEY_F64 {
+    if exprString(keyIx, fnIx) { return "f64Str" }
+    return "f64"
   }
   if keyK == MAP_KEY_I32 {
     // A literal-union-keyed map hashes as i32 because its keys rep as the interned atom, so a
@@ -12265,7 +12421,13 @@ function mapGetHelperShape(recvIx: i32, fnIx: i32): i32 {
   const sh0 = mapShapeOfExpr(recvIx, fnIx)
   if sh0 == -3 { return 0 }
   const sh = mapShapeFoldSet(sh0)
-  if sh >= 0 || mapShapeKeyKind(sh) == MAP_KEY_I64 { return 0 }
+  if (
+    sh >= 0
+    || mapShapeKeyKind(sh) == MAP_KEY_I64
+    || mapShapeKeyKind(sh) == MAP_KEY_F64
+  ) {
+    return 0
+  }
   return sh
 }
 
@@ -12611,6 +12773,9 @@ export function mapKeysFrameOf(recvIx: i32, fnIx: i32): MapListFrame {
   } else if keyK == MAP_KEY_I64 {
     outBackL = mapI64KeyLocal(2)
     keysBackL = mapI64KeyLocal(3)
+  } else if keyK == MAP_KEY_F64 {
+    outBackL = mapF64KeyLocal(2)
+    keysBackL = mapF64KeyLocal(3)
   }
   const q: MapListFrame = {
     mqMapTy: mapTy,
@@ -13006,6 +13171,7 @@ export function mapSetFuncType(sh: i32) {
   const k = cmKeyKind()
   if k == MAP_KEY_I32 { fbValtype("i32", -1) }
   else if k == MAP_KEY_I64 { fbValtype("i64", -1) }
+  else if k == MAP_KEY_F64 { fbValtype("f64", -1) }
   else { fbRefValtype(sTy()) }
   if sh < 0 {
     fbValtype("i32", -1) // the mono map's value
@@ -13105,11 +13271,9 @@ function emitMapSetStore(mslot: i32, isSet: boolean) {
   if cmKeyInt() {
     pushMapIndex()
     pushMapSlotPos(0)
-    if cmKeyKind() == MAP_KEY_I64 {
-      fbMapTagOfI64(cmKeyLocal())
-    } else {
-      fbLocalGet(cmKeyLocal())
-    }
+    if cmKeyKind() == MAP_KEY_I64 { fbMapTagOfI64(cmKeyLocal()) }
+    else if cmKeyKind() == MAP_KEY_F64 { fbMapTagOfF64(cmKeyLocal()) }
+    else { fbLocalGet(cmKeyLocal()) }
     fbArraySet(aTy()) // array.set
   }
   pushMapIndex()
@@ -21272,7 +21436,7 @@ export function numCastSrcRepOf(obj: i32, fnIx: i32): string {
 function holeOptPinTy(e: AsExpr, exprIx: i32, fnIx: i32): i32 {
   const ext = instanceOperandTyOf(e.asObj, fnIx)
   if ext >= 0 { return ext }
-  if monoGradualAsScalar.get(exprIx) ?? false { return nodeTyIxOf(e.asObj) }
+  if asGradualScalar(exprIx) { return nodeTyIxOf(e.asObj) }
   return -1
 }
 
@@ -26390,6 +26554,7 @@ export function listCopyOwesNothing(exprIx: i32, fnIx: i32): boolean {
   if rlBoxIntoRowList(src, dst) && identBuiltAtUnionList(exprIx) {
     return false
   }
+  if rlSubWidens(src, dst) { return false }
   return rlWidenTagOf(src, dst) < 0
 }
 
@@ -26436,6 +26601,18 @@ function emitListCopyTail(exprIx: i32, lct: i32, fnIx: i32): i32 {
       return 0
     }
   }
+  // A list of records read as a list of a width prefix of them is a spine copy where nothing writes
+  // the source's spine, else a view of it (D4050).
+  const wsrc = exprEmittedRefListSlot(exprIx, fnIx)
+  const wdst = repSlotOfKind("reflist", instTyOrSelf(lct, fnIx))
+  if wdst >= 0 && rlSubWidens(wsrc, wdst) {
+    if copySafeRead(exprIx) {
+      emitRefListSubTop(wsrc, wdst)
+      return if emitFailed { -1 } else { 0 }
+    }
+    if emitFailed { return -1 }
+    return emitNestView(exprIx, srcTy)
+  }
   // A list of lists other handles may write is a view at every level (D16950).
   if nestViewAtNode(exprIx) { return emitNestView(exprIx, srcTy) }
   // A list of lists converts each inner list the same way (D2196).
@@ -26449,6 +26626,40 @@ function emitListCopyTail(exprIx: i32, lct: i32, fnIx: i32): i32 {
   if dst < 0 { dst = src }
   emitRefListCopy(exprIx, src, dst)
   if emitFailed { return -1 }
+  return 0
+}
+
+// Consume a list at record row `srcSlot` on the stack and leave a fresh list at record row
+// `dstSlot` holding the same records (`rlSubWidens`): the spine is copied, each element read as
+// its declared supertype, so a field written through either list shows in the other.
+function emitRefListSubTop(srcSlot: i32, dstSlot: i32) {
+  if (
+    srcSlot >= rlWrapIdx.length
+    || dstSlot >= rlWrapIdx.length
+    || srcSlot >= rlBackIdx.length
+    || dstSlot >= rlBackIdx.length
+  ) {
+    return emitFail(
+      "emitProgram: a record list's spine copy has no interned list type",
+    )
+  }
+  const srcWrap = rlWrapIdx[srcSlot]
+  const srcBack = rlBackIdx[srcSlot]
+  const dstWrap = rlWrapIdx[dstSlot]
+  const dstBack = rlBackIdx[dstSlot]
+  const sL = widenSrcWrapSlot(srcSlot)
+  const dL = widenDstBackSlot(dstSlot)
+  const iL = widenTmpSlot(0)
+  const nL = widenTmpSlot(1)
+  emitCopyLoopOpen(sL, srcWrap, nL, dstBack, dL, iL)
+  fbLocalGet(dL)
+  fbLocalGet(iL)
+  fbLocalGet(sL)
+  fbStructGet(srcWrap, 0)
+  fbLocalGet(iL)
+  fbArrayGet(srcBack)
+  fbArraySet(dstBack)
+  emitCopyLoopClose(iL, dL, nL, dstWrap)
   return 0
 }
 
@@ -28215,6 +28426,20 @@ export function isDecidedFalse(condIx: i32, fnIx: i32): boolean {
 export function valueIfLitTrue(condIx: i32): boolean {
   const c = if condIx >= 0 { nodeAt(unwrapParen(condIx)) } else { null }
   return c is BoolLit && c.boolVal == 1
+}
+
+// Whether test `condIx` of function `fnIx` writes as the literal `true`: the literal itself, or under
+// INST's header a `!=` null test of a parameter its instance proves non-null, which mono's clone
+// rewrites to that literal (`monoDeadNullTest`).
+export function condFoldsTrue(condIx: i32, fnIx: i32): boolean {
+  if valueIfLitTrue(condIx) { return true }
+  const c = if condIx >= 0 && instHeaderOn() { nodeAt(unwrapParen(condIx)) } else { null }
+  if !(c is BinExpr) || c.binOp != "!=" { return false }
+  const op = deadNullTestOperand(c, fnIx)
+  return op >= 0
+    && nodeAt(op) is Ident
+    && identDeclOf(op) >= 0
+    && nodeAt(identDeclOf(op)) is Param
 }
 
 // Whether statement `if` `ifIx`, its condition written as constant `k` (-1 for none), ends its
@@ -31246,15 +31471,12 @@ export function armSiteArmEnter(idxIx: i32, m: i32, loc: i32, fnIx: i32) {
   luOvEnter(idxIx, e)
   armOvMarks.push(mark)
   armOvMarks.push(luOvLocalEnter(recv, loc))
-  // The read-rep memo's key names no override, so what it holds is forgotten across one.
-  readRepMemoAdvance()
   return 0
 }
 
 export function armSiteArmLeave() {
   luOvLocalLeave(armOvMarks.pop() ?? 0)
   luOvLeave(armOvMarks.pop() ?? 0)
-  readRepMemoAdvance()
   return 0
 }
 
