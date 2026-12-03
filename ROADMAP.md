@@ -256,6 +256,11 @@ Each consumer keeps its own list. Re-run an ask before scheduling it.
   block bodies change what inference does.
 - **H-M2, wasm-native distribution.** Retire the Rust host by emitting WASI p1, linear memory and
   GC-string copies, and run under a stock wasmtime. It is secondary to the refactor.
+- **H-N, native code.** VL compiles its own x86-64 and aarch64 machine code and the Rust host goes:
+  an ahead-of-time compiler from VL's emitted wasm subset, plus a GC, traps and a syscall layer, all
+  in VL, graded against wasmtime on the same bytes. It depends on no #11060 step. Stages N0–N8 and
+  the owner's open questions (including whether H-M2 stays on the path) are in
+  `docs/internals/native-backend-design.md`; N0 (`native/census.vl`) can start now.
 
 ### Track J — Retire Deno
 
@@ -263,8 +268,8 @@ This track is secondary to the architecture refactor. Shrink the TS over time.
 - **J1.** Twelve test files execute emitted wasm under V8 via `support/runWasm.ts`. Move them to the
   native runner. This is the harness only: the product gains optional JS-engine executors
   (owner ruling 2026-11-29, `docs/internals/js-engine-executor-design.md`).
-- **J2.** The behavioural corpus is still driven from Deno. Which runner hosts the surviving JS-side
-  tests is an open ruling.
+- **J2.** The behavioural corpus is still driven from Deno. The surviving JS-side tests run under
+  `node --test` (coordinator ruling, 2026-12-03, `docs/internals/deno-deprecation.md`).
 - **J3.** Six `scripts/*.ts` remain. Port each to VL or delete it:
   - gen-std;
   - shared-instance-probe;
@@ -272,6 +277,4 @@ This track is secondary to the architecture refactor. Shrink the TS over time.
   - perf/lsp-keystroke;
   - perf/oracle-abi-probe;
   - std-math/run-v8.
-- **J4.** The LSP bundle is `npx esbuild` plus `bundle-seed.ts`. The playground bundler
-  (`playground/build.ts`) is still esbuild under Deno.
 - **J6.** Delete `deno.json`, `deno.lock` and the setup-deno steps once J1–J4 land.
