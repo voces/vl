@@ -33,7 +33,7 @@ Deno fills **six distinct roles**. Each is removed by a different front:
 | # | Role | What depends on it | Removed by |
 |---|------|--------------------|------------|
 | J0 | **TS-oracle brain** | ~~the `compiler/*.ts` graph, corpus adjudication~~ → DONE: TS front end DELETED; `deno check`/`deno lint` now cover only the surviving type leaves + JS tooling | — (the TWO COMPILERS are now one) |
-| J1 | **V8 wasm executor** | `runWasm` in the standalone suites; the corpus oracle runs natively (below) | Folding RUN/CHECK onto the native (wasmtime) tier — F-tiers |
+| J1 | **V8 wasm executor** | standalone suites that instantiate emitted wasm themselves; `runWasm` is gone and the corpus oracle runs natively (below) | Folding RUN/CHECK onto the native (wasmtime) tier — F-tiers |
 | J2 | **Test harness** | all 51 `tests/*.ts` (`Deno.test`) | `vl test` for behavioral `.vl`; `node --test` for TS-infra tests |
 | J3 | **Build/dev scripts** | `deno run scripts/*.ts` | port load-bearing scripts to `.vl`/Node; retire/move dev-only ones |
 | J4 | **Bundling** | ~~`lsp` esbuild build, `playground/build.ts`~~ → DONE: esbuild on Node via `npm run` | — |
@@ -125,6 +125,24 @@ already removes it; spend effort only on the genuinely Deno-specific residue (J1
 - **Open:** 13 corpus cases `@skip` the fs/args floor because V8 cannot build a WasmGC value. Under
   the native executor 11 of them pass, and 2 first need `@hint` directives for lint findings they
   were never graded on.
+- **PR 2, done (2026-12-03): `tests/support/runWasm.ts` is deleted**, with its re-export shim
+  `tests/support/vlSrcSection.ts`. Its importers moved by what each grades:
+  - to `nativeRun`: `vl_codegen_check_agreement_test.ts`;
+  - to `nativeRun(…, "node")`, which is `vl run --engine=node`, because the claim is V8's:
+    `vl_instance_state_leak_test.ts` (D986 was V8-only) and `vl_large_output_test.ts`;
+  - to `tests/node/playground_runtime.ts`, on the playground's own `runWasmBytes`: the two
+    "shared JS imports" tests of `vl_std_random_test.ts` and `vl_std_time_test.ts`;
+  - `vl_trap_source_frames_test.ts` grades its JS arm through `tests/support/jsHostTrapFrames.ts`,
+    the playground's runtime and reader on Node. That found Node 22's V8 qualifying frame names
+    (`vl.f`), which `compiler/vlSrcSection.ts` now cuts to `f`, so the playground had printed
+    `vl.f`;
+  - deleted with the harness, because they tested only it: the V8 refusals in
+    `vl_std_fs_write_test.ts` and `vl_std_process_test.ts`, the `FLOOR_NAMES` harness check in
+    `vl_host_floor_test.ts`, and `FLOOR_NAMES` itself.
+  - What still executes emitted wasm on Deno is the suites that instantiate it themselves: the
+    shared, imported and initial memory suites and addr2line, which `vl run
+    scripts/wasm-runner-census.vl` lists, and the `playground_*` suites. The census reads
+    `WebAssembly.instantiate`, not `new WebAssembly.Instance`, so it is not yet the whole list.
 - After J1 the project's tests never execute wasm on Deno; Deno only *orchestrates* `Deno.test`,
   which J2 removes. A user's `vl run --engine=deno` is the product's, not the harness's, and stays
   (owner ruling 2026-11-29, see Scope).

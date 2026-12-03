@@ -980,6 +980,20 @@ Each now says so, in the shape the `concat`-vs-`+` bullet uses.
   and a fill byte would be an `i32` the store truncates silently. A non-zero fill is
   `zeroBytes` plus a loop until a consumer needs more.
 
+
+### Hex (2026-12-03)
+
+* **Admitted by tree consumers** (coordinator ruling): `hex64` is hand-written in three scripts,
+  and `std:hash` digests are printed as hex everywhere. The follow-up switches them over.
+* **`encodeHex`/`decodeHex` mirror `std:base64`'s pair** in verb, receiver and error shape
+  (`HexError { at, kind, msg }`, `Base64Error`'s fields), at the coordinator's direction.
+* **`encodeHexI64` is its own name, not an `encodeHex(self: i64)` overload**: with both in
+  scope a plain call `encodeHex(b)` is refused ("a plain call does not choose between them —
+  call it as a method"), so the overload would break every non-method caller. A bit pattern
+  and a byte list are also different questions.
+* **Lowercase out, either case in**: the spelling `sha256sum` and every digest tool writes,
+  and the one a caller pasting upper-case text expects to be read.
+
 ## `std:seed`
 
 Kept only to prove the `std:` resolution plumbing end to end — both resolvers, the Rust
@@ -1360,3 +1374,21 @@ Slice S3 of `docs/internals/simd-design.md` — the `F32x4` surface over the `__
   provide it in one line.
 * **`nextBelow` is unsuffixed** among `nextI64`/`nextF64` because its i32 is the index width;
   an i64 bound would be `nextBelowI64`, never a second bare name.
+
+## `std:time` (2026-12-03, #11298)
+
+* **The clocks are `export extern`s in the registry, not floor slots** (coordinator ruling (A)):
+  a scalar crosses every host, the playground included, with no compiler change.
+  `nowMillis` keeps the registry's own name, which reconciles it with `docs/guide/extern.md`:
+  `import { nowMillis } from "std:time"` and a hand-written `extern function nowMillis(): i64`
+  are one import (`tests/vl_std_time_test.ts` pins it).
+* **The calendar is a separate, pure `std:date`** (coordinator ruling): importing it needs no
+  host clock, so a custom embedder doing date arithmetic supplies nothing.
+* **`monotonicNanos`'s start** is the host's: the first call in the native host (`OnceLock`
+  `Instant`), the time origin of `performance.now()` in the JS hosts. Only differences are
+  specified, so the two need not agree.
+* **Before 1970** the native host clamps `nowMillis` to 0 while the JS hosts' `Date.now()`
+  answers a negative number; reachable only by setting the system clock back, so the API text
+  does not mention it.
+* `scripts/gen-std.vl` now collects `export extern function` too, so a missing `nowMillis`
+  import gets the same "exported by `std:time`" hint as every other std value.

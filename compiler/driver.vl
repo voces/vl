@@ -203,6 +203,7 @@ import {
   TS_NAME,
   TS_OBJ,
   TS_PAREN,
+  TS_UNION,
   annTsOf,
   arenaEpochNow,
   arenaRefWritesNow,
@@ -245,6 +246,8 @@ import {
   ovCandsText,
   ovDeclPlain,
   ovFnHead,
+  ovHeadJoin,
+  ovHeadParts,
   ovHeadsOverlap,
   ovLocalCount,
   ovPlainAdd,
@@ -8305,8 +8308,8 @@ function modTokAt(m: i32, line: i32, col: i32): i32 {
   return -1
 }
 // The head class of a first-parameter spelling (`ovHeadsOverlap`): the outer constructor
-// only, so `T[]` and `string[]` are both a list. A declared record, union or newtype is
-// its own class, a one-member alias its member's; a union or anything open overlaps all.
+// only, so `T[]` and `string[]` are both a list. A declared record or newtype is its own
+// class, a union its members' classes joined (`ovHeadJoin`); anything open overlaps all.
 function modOvHeadOfTs(
   root: i32,
   tps: string[],
@@ -8323,6 +8326,17 @@ function modOvHeadOfTs(
   if k == TS_PAREN && tsKidCount[root] == 1 {
     return modOvHeadOfTs(tsKids[tsKidStart[root]], tps, tyDecls, depth - 1)
   }
+  if k == TS_UNION {
+    const hs: string[] = []
+    let i = 0
+    while i < tsKidCount[root] {
+      hs.push(
+        modOvHeadOfTs(tsKids[tsKidStart[root] + i], tps, tyDecls, depth - 1),
+      )
+      i = i + 1
+    }
+    return ovHeadJoin(hs)
+  }
   if k != TS_NAME && k != TS_APP { return "any" }
   const t = tsText[root]
   if t == "Map" { return "map" }
@@ -8338,9 +8352,14 @@ function modOvHeadOfTs(
   if dn is TypeDecl { return "rec:" + t }
   if dn is UnionDecl {
     if dn.udNew != 0 { return "rec:" + t }
-    if dn.udVariants.length > 1 { return "any" }
     const none: string[] = []
-    return modOvHeadOfTs(udTsRootAt(d, 0), none, tyDecls, depth - 1)
+    const hs: string[] = []
+    let i = 0
+    while i < dn.udVariants.length {
+      hs.push(modOvHeadOfTs(udTsRootAt(d, i), none, tyDecls, depth - 1))
+      i = i + 1
+    }
+    return ovHeadJoin(hs)
   }
   return "any"
 }
@@ -8506,14 +8525,27 @@ function modOvRecHeadsSameShape(
   b: string,
   tyDecls: {[string]: i32},
 ): boolean {
-  if a.length < 5 || b.length < 5 || a == b { return false }
-  if a.slice(0, 4) != "rec:" || b.slice(0, 4) != "rec:" { return false }
-  return modDeclSameShape(
-    tyDecls[a.slice(4, a.length)] ?? -1,
-    tyDecls[b.slice(4, b.length)] ?? -1,
-    tyDecls,
-    8,
-  )
+  if a == b { return false }
+  for x in ovHeadParts(a) {
+    for y in ovHeadParts(b) {
+      if (
+        x != y
+        && x.length > 4
+        && y.length > 4
+        && x.slice(0, 4) == "rec:"
+        && y.slice(0, 4) == "rec:"
+        && modDeclSameShape(
+          tyDecls[x.slice(4, x.length)] ?? -1,
+          tyDecls[y.slice(4, y.length)] ?? -1,
+          tyDecls,
+          8,
+        )
+      ) {
+        return true
+      }
+    }
+  }
+  return false
 }
 
 // Whether type declarations `da` and `db` are records of one shape (`modTsSameShape`).
