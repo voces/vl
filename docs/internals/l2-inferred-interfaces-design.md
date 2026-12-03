@@ -432,7 +432,7 @@ and the distilled corpus against master's fixpoint:
 |---|---|---|---|---|---|
 | slot-write (`holeLetWritesDisagreeAt`) | 38 / 4 | 0 | 2 | 1 | one signature per written place; an argument through a slot fits what is written there (D18284) |
 | slot (`holeSlotJudge`, `holeSlotDeliveryJudge`) | 27 / 12 | 0 | 10 | 1 | the same, at deliveries |
-| set (`holeSetEarlyCallsJudge`, `holeSetJudge`, `holeSetRetDiffersAt`) | 1 / 0 | 0 | 0 | 0 | a call typed before a later, wider lambda of its set |
+| set (`holeSetEarlyCallsJudge`, `holeSetJudge`, `holeSetRetDiffersAt`) | 1 / 0 | 0 | 0 | 0 | a call typed before a later, wider lambda of its set. `holeSetJudge` was deleted 2026-12-03 (0 of 10,490 movers alone); the early-call refusal is open-rulings.md `set-call-before-later-lambda`; `holeSetRetDiffersAt` is read only by frozen check_fn_tag.vl |
 | cast (`holeCastPinCheck`) | 10 / 0 | 3 | 0 | 0 | not a judge: it mints the `as` miss `null` emit needs |
 | arg (`holeArg*Err`, `holeArgScalarRefused`) | 6 / 0 | 0 | 0 | 0 | nothing; the body's own check refuses, without the call site |
 
