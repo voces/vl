@@ -1,0 +1,334 @@
+// Where a buffer view's descriptor reads stay in the loop after binaryen
+// (bench/buffer-view-bounds, buffer-design.md §M4): binaryen's LICM hoists a loop-invariant
+// `struct.get` only at the loop's top level (its `--licm` row is the live control); a kernel
+// called from a run-once driver reads no descriptor field; and forcing the constructor inline
+// removes every per-element read, at the price §M4 declines.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IoError } from "std:fs"
+import {
+  codePoints,
+  isAsciiDigit,
+  join,
+  split,
+  startsWith,
+  trim,
+} from "std:str"
+import { runProgram } from "std:process"
+import {
+  binaryen,
+  env,
+  runIn,
+  scratchDir,
+  wasmTools,
+  writeIn,
+} from "./support/harness"
+
+// The host's binaryen feature list; without it `wasm-opt` rejects every VL module.
+const FEATURES = [
+  "--enable-reference-types", "--enable-gc", "--enable-bulk-memory",
+  "--enable-tail-call",
+]
+
+// The `vl build -O3` pass list.
+const RELEASE = ["--closed-world", "-O3", "--gufa", "-O3"]
+
+function src(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4) + "/bench/buffer-view-bounds"
+}
+
+// `cmd args`; its stdout, failing the test unless it exits 0.
+function run(cmd: string, args: string[]): string {
+  const p = runProgram(cmd, args)
+  if p is IoError { fail("could not start " + cmd + ": " + p.msg) }
+  if p.code != 0 {
+    fail(
+      cmd
+        + " "
+        + join(args, " ")
+        + " exited \{p.code}: "
+        + decodeUtf8Lossy(p.stderr),
+    )
+  }
+  return decodeUtf8Lossy(p.stdout)
+}
+
+function digits(s: string): string {
+  const cps = codePoints(s)
+  let n = 0
+  while n < cps.length && isAsciiDigit(cps[n]) { n = n + 1 }
+  return s.slice(0, n)
+}
+
+// A function header's printed index (`(func $name (;N;)` or `(func (;N;)`), or -1.
+function funcIndex(line: string): i32 {
+  if !startsWith(line, "(func ") { return -1 }
+  let rest = line.slice(6, line.length)
+  if startsWith(rest, "$") {
+    const sp = split(rest, " ")
+    if sp.length < 2 { return -1 }
+    rest = rest.slice(sp[0].length + 1, rest.length)
+  }
+  if !startsWith(rest, "(;") { return -1 }
+  const d = digits(rest.slice(2, rest.length))
+  if d == "" || !startsWith(rest.slice(2 + d.length, rest.length), ";)") {
+    return -1
+  }
+  let n = 0
+  for c in codePoints(d) { n = n * 10 + (c - 48) }
+  return n
+}
+
+// The first token of a trimmed line: up to whitespace or `(`.
+function firstTok(line: string): string {
+  const cps = codePoints(line)
+  let n = 0
+  while n < cps.length && cps[n] != 32 && cps[n] != 9 && cps[n] != 40 {
+    n = n + 1
+  }
+  return line.slice(0, n)
+}
+
+// Per printed function index, the `struct.get`s lexically inside at least one `loop`, over a
+// flat `wasm-tools print` dump; -1 marks an index with no function.
+function sgetsInLoopsByFunc(wat: string): i32[] {
+  const per: i32[] = []
+  let stack: string[] = []
+  let loops = 0
+  let cur = -1
+  for raw in split(wat, "\n") {
+    const line = trim(raw)
+    const head = funcIndex(line)
+    if head >= 0 {
+      stack = []
+      loops = 0
+      cur = head
+      while per.length <= cur { per.push(-1) }
+      per[cur] = 0
+    } else {
+      const tok = firstTok(line)
+      if (
+        tok == "block"
+        || tok == "loop"
+        || tok == "if"
+        || tok == "try"
+        || tok == "try_table"
+      ) {
+        stack.push(tok)
+        if tok == "loop" { loops = loops + 1 }
+      } else if tok == "end" {
+        if stack.length > 0 {
+          const top = stack.pop()
+          if top == "loop" { loops = loops - 1 }
+        }
+      } else if loops > 0 && tok == "struct.get" && cur >= 0 {
+        per[cur] = per[cur] + 1
+      }
+    }
+  }
+  return per
+}
+
+function at(per: i32[], i: i32): i32 {
+  if i < per.length { return per[i] }
+  return -1
+}
+
+function sgetsInLoops(wat: string): i32 {
+  let n = 0
+  for v in sgetsInLoopsByFunc(wat) {
+    if v > 0 { n = n + v }
+  }
+  return n
+}
+
+function structNews(wat: string): i32 {
+  let n = 0
+  for l in split(wat, "\n") {
+    if startsWith(trim(l), "struct.new") { n = n + 1 }
+  }
+  return n
+}
+
+function cat(a: string[], b: string[]): string[] {
+  const out: string[] = []
+  for x in a { out.push(x) }
+  for x in b { out.push(x) }
+  return out
+}
+
+// Two functions over one immutable two-field struct, differing only in where the
+// loop-invariant reads sit: inside the fence's `if` (what the emitter emits) or as top-level
+// statements of the loop body (what LICM moves). Fields come from an import.
+const PROBE = "(module\n  (import \"e\" \"n\" (func $n (result i32)))\n  (memory 1)\n  (type $v (struct (field i32) (field i32)))\n  (func $nested (param $y (ref $v)) (param $x (ref $v))\n    (local $i i32)\n    (loop $L\n      (if (i32.lt_s (local.get $i) (struct.get $v 1 (local.get $y)))\n        (then\n          (f32.store\n            (i32.add (struct.get $v 0 (local.get $y))\n                     (i32.shl (local.get $i) (i32.const 2)))\n            (f32.load\n              (i32.add (struct.get $v 0 (local.get $x))\n                       (i32.shl (local.get $i) (i32.const 2)))))\n          (local.set $i (i32.add (local.get $i) (i32.const 1)))\n          (br $L)))))\n  (func $toplevel (param $y (ref $v)) (param $x (ref $v))\n    (local $i i32) (local $a i32) (local $b i32) (local $c i32)\n    (loop $L\n      (local.set $a (struct.get $v 1 (local.get $y)))\n      (local.set $b (struct.get $v 0 (local.get $y)))\n      (local.set $c (struct.get $v 0 (local.get $x)))\n      (if (i32.lt_s (local.get $i) (local.get $a))\n        (then\n          (f32.store\n            (i32.add (local.get $b) (i32.shl (local.get $i) (i32.const 2)))\n            (f32.load\n              (i32.add (local.get $c) (i32.shl (local.get $i) (i32.const 2)))))\n          (local.set $i (i32.add (local.get $i) (i32.const 1)))\n          (br $L)))))\n  (func (export \"go\")\n    (local $y (ref null $v)) (local $x (ref null $v))\n    (local.set $y (struct.new $v (call $n) (call $n)))\n    (local.set $x (struct.new $v (call $n) (call $n)))\n    (call $nested (ref.as_non_null (local.get $y)) (ref.as_non_null (local.get $x)))\n    (call $toplevel (ref.as_non_null (local.get $y)) (ref.as_non_null (local.get $x)))))\n"
+
+type LicmRow = { name: string, passes: string[], nested: i32, top: i32 }
+
+it(
+  "descriptor melt: binaryen hoists a loop-invariant struct.get only at the loop's TOP LEVEL",
+  () => {
+    const dir = scratchDir("descmelt-licm")
+    const wat = writeIn(dir, "probe.wat", PROBE)
+    const probe = dir + "/probe.wasm"
+    run(wasmTools(), ["parse", wat, "-o", probe])
+    const rows: LicmRow[] = [
+      {
+        name: "(no passes)",
+        passes: ["--closed-world"],
+        nested: 3,
+        top: 3,
+      },
+      {
+        name: "-O",
+        passes: ["--closed-world", "-O"],
+        nested: 3,
+        top: 3,
+      },
+      {
+        name: "-O3 (release profile)",
+        passes: RELEASE,
+        nested: 3,
+        top: 3,
+      },
+      {
+        name: "release + --licm",
+        passes: cat(RELEASE, ["--licm"]),
+        nested: 3,
+        top: 3,
+      },
+      {
+        name: "--licm alone",
+        passes: ["--closed-world", "--licm"],
+        nested: 3,
+        top: 0,
+      },
+    ]
+    const bad: string[] = []
+    for row in rows {
+      const out = dir + "/o.wasm"
+      run(
+        binaryen("wasm-opt"),
+        cat(cat(FEATURES, ["--no-inline=*"]), cat(row.passes, [probe, "-o", out])),
+      )
+      const per = sgetsInLoopsByFunc(run(wasmTools(), ["print", out]))
+      const n = at(per, 1)
+      const t = at(per, 2)
+      if n != row.nested || t != row.top {
+        bad.push(
+          row.name
+            + ": [nested,toplevel] in-loop struct.get = [\{n},\{t}], want [\{row.nested},\{row.top}]",
+        )
+      }
+    }
+    if bad.length > 0 {
+      fail(
+        "binaryen's loop-invariant motion for struct.get moved — "
+          + join(bad, "; ")
+          + "\n  If the NESTED column dropped to 0, binaryen learned to hoist the shape the\n  emitter produces and buffer-design.md §M4 can be reopened as shippable.\n  If the --licm row stopped moving the TOPLEVEL column, this probe has gone\n  inert and proves nothing — fix it before trusting the nested column.",
+      )
+    }
+  },
+)
+
+// `vl build <fixture>` with `flag` ("" for none), on the suite's own `wasm-opt`.
+function buildAt(fixture: string, flag: string, out: string) {
+  const argv = [
+    "env",
+    "VL_WASM_OPT=" + binaryen("wasm-opt"),
+    env("VL_BIN"),
+    "build",
+    src() + "/" + fixture + ".vl",
+    "--compiler",
+    env("VL_COMPILER_WASM"),
+    "-o",
+    out,
+  ]
+  if flag != "" { argv.push(flag) }
+  const p = runIn(src(), argv)
+  if p.code != 0 {
+    fail(
+      "vl build "
+        + fixture
+        + " "
+        + flag
+        + " exited \{p.code}: "
+        + decodeUtf8Lossy(p.stderr),
+    )
+  }
+}
+
+type Shape = { sget: i32, snew: i32 }
+
+function shapeOf(wasm: string): Shape {
+  const wat = run(wasmTools(), ["print", wasm])
+  return { sget: sgetsInLoops(wat), snew: structNews(wat) }
+}
+
+it(
+  "descriptor melt: a kernel called from a run-once driver reads no descriptor field",
+  () => {
+    const dir = scratchDir("descmelt-driver")
+    buildAt("scale-view", "-O3", dir + "/scale-view.wasm")
+    buildAt("scale-seedtwice", "-O3", dir + "/scale-seedtwice.wasm")
+    const melted = shapeOf(dir + "/scale-view.wasm")
+    const kept = shapeOf(dir + "/scale-seedtwice.wasm")
+    const bad: string[] = []
+    if melted.sget != 0 || melted.snew != 0 {
+      bad.push(
+        "scale-view: in-loop struct.get=\{melted.sget} (want 0), struct.new=\{melted.snew} (want 0)",
+      )
+    }
+    if kept.sget != 0 || kept.snew != 0 {
+      bad.push(
+        "scale-seedtwice: in-loop struct.get=\{kept.sget} (want 0), struct.new=\{kept.snew} (want 0)",
+      )
+    }
+    if bad.length > 0 {
+      fail(
+        "the descriptor melt boundary moved — "
+          + join(bad, "; ")
+          + "\n  These two sources differ ONLY in how many times an idempotent seed helper\n  is called. If they differ again, the run-once driver is absorbing its kernel\n  (V8 then runs it on the baseline tier) and buffer-design.md §M4 must be\n  re-derived in the same commit.",
+      )
+    }
+  },
+)
+
+it(
+  "descriptor melt: forcing the constructor inline removes every per-element read",
+  () => {
+    const dir = scratchDir("descmelt-inline")
+    const raw = dir + "/axpy.wasm"
+    buildAt("axpy-view", "", raw)
+    const out = dir + "/o.wasm"
+    run(binaryen("wasm-opt"), cat(cat(FEATURES, RELEASE), [raw, "-o", out]))
+    const base = shapeOf(out)
+    run(
+      binaryen("wasm-opt"),
+      cat(
+        cat(FEATURES, RELEASE),
+        ["--always-inline-max-function-size=60", raw, "-o", out],
+      ),
+    )
+    const forced = shapeOf(out)
+    const bad: string[] = []
+    if base.sget != 7 || base.snew != 2 {
+      bad.push(
+        "release profile: in-loop struct.get=\{base.sget} (want 7), struct.new=\{base.snew} (want 2)",
+      )
+    }
+    if forced.sget != 0 || forced.snew != 0 {
+      bad.push(
+        "release + always-inline<=60: in-loop struct.get=\{forced.sget} (want 0), struct.new=\{forced.snew} (want 0)",
+      )
+    }
+    if bad.length > 0 {
+      fail(
+        "the inline-threshold lever moved — "
+          + join(bad, "; ")
+          + "\n  This is the measured route around the reload that §M4 prices and declines.\n  If the baseline now melts on its own, the item is closed by binaryen and\n  §M4's 3.0x no longer holds; re-derive it before editing this file.",
+      )
+    }
+  },
+)

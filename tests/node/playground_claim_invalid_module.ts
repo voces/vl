@@ -1,6 +1,6 @@
 // The TS hosts' half of the invalid-module report (lsp/src/claimFallback.ts): a claimed module the
 // engine refuses is the compiler's bug, located in the source by the guest's spans. The native
-// host's half is tests/vl_build_validate_test.ts. The control is a claimed program's own module
+// host's half is tests/vl/build_validate.test.vl. The control is a claimed program's own module
 // with one code byte corrupted; the uncorrupted module must pass. No assertion library, per
 // CLAUDE.md.
 //

@@ -843,11 +843,17 @@ sunpa's unless stated, and anything not yet measured is marked as an estimate.
   `VL_COMPILE_CACHE_MAX_MB` and `VL_COMPILE_CACHE_VERIFY=1` (exit 71 on a mismatch) as above.
   Entries live in `<cache dir>/compile/` (`<manifest key>.m`, `<result key>.r`), not
   `compiles/`. The host build id is `build.rs`'s `$VL_HOST_BUILD_ID`.
-- Actions: `vl build`, each pooled `vl test` file, and each whole `vl check` invocation (see
-  below). Not yet `vl run`.
-- For `vl build` and `vl test`, only the guest's emitted bytes are stored, and only for a compile that succeeded and whose
-  module the engine validates. A failed compile is recomputed every time, so no printed text
-  is replayed; that is the conservative half of "the exact stdout and stderr text".
+- Actions: `vl build`, the compile half of `vl run` (a source file, `-e` or stdin, keyed on the
+  source's bytes; the run itself is never cached), each pooled `vl test` file, and each whole
+  `vl check` invocation (see below).
+- For `vl build` and `vl run` a result is either the guest's emitted bytes, for a module the
+  engine validates, or a **refusal**: the parse, type or emit error the compiler reported and
+  the IR-claim notes printed before it (`Refused`, `pack_compile` in `main.rs`). A hit on a
+  refusal prints the notes and returns the same error, so the text and the exit code (1) are
+  the cold run's. A pooled `vl test` file stores its module or its report entry. Never stored:
+  a trap, an invalid module, an error with context around it, and any refusal while
+  `RUST_LIB_BACKTRACE`/`RUST_BACKTRACE` turn backtraces on (the printed text then names where
+  the error was made). Both backtrace variables are keyed.
 - Staged values go into the manifest key rather than being replayed: the entry path, the name
   sections and link options as STAGED (never a filtered argv; flags are scanned anywhere, so
   the token after `-o` can be one), `-o` under `--source-map`, the resolved colour, the VL
@@ -860,7 +866,7 @@ sunpa's unless stated, and anything not yet measured is marked as an estimate.
   whose host reads the compiler instance after the compile (the `heapWindowRead` checks under
   `--low-memory-unused` or `--import-memory` without a heap window) bypasses; `wasm-opt`
   is keyed by path and file hash, without a `--version` spawn.
-- Left for default-on: a `vl run` action; replayed text for failed compiles; the
+- Left for default-on: the
   verify-sample schedule (`sample:20`); gate 4 (`VL_NO_COMPILE_CACHE=1` in `gate.sh` and CI);
   the matrix rows for each seed rung, `$VL_STD`, `BINARYEN_*`, a swapped `wasm-opt` and the
   host id; lookups before the pool is sized (§4.4); the trial week.
