@@ -381,7 +381,10 @@ The queue, or the IR reviewer, refuses an IR PR on any of:
 - emit re-deriving a checker fact;
 - a type-spelling classifier;
 - a phase-state rise. Named `TY_*` constants are allowed; for stage-3 moves, distinct checker
-  symbols may not rise;
+  symbols may not rise. `compiler/arrow_sites.vl` stands at surface 22 after ARROW-3 (coordinator
+  ruling 2026-12-03): the arrow-facts phase product, ARROW-P, after ARROW-4 and before list-held,
+  collapses about 15 of them to one product read; until it lands, any further rise there needs a
+  ruling;
 - a fuel rise past the tier without a ledger line (`scripts/self-compile-time.sh`);
 - a `--names` build that is not the plain build plus custom sections;
 - a parallel predicate mirror, unless legacy consumes it or an agreement check is armed;

@@ -1,0 +1,141 @@
+// A module that fails the engine's validation is a vl bug, reported at exit 70 with the
+// owning function's declaration position (or the top-level statement's) on every channel
+// that validates: `check --codegen`, `run` and `build`. `VL_FAULT_INJECT` corrupts a valid
+// program's bytes to stand in for a miscompile; a valid module is unchanged everywhere.
+
+import { expect, fail, it, toEqual } from "std:test"
+import { trim } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, runIn, scratchDir, writeIn } from "./support/harness"
+
+const EXIT_COMPILER_BUG = 70
+const BUG_LINE = "this is a bug in vl, not in your program"
+const WANT_AT = "take.vl:2:10"
+const INVALID = "const n = 6\nfunction main() {\n  print(n * 7)\n}\nmain()\n"
+const VALID = "print(6 * 7)\n"
+const START_FN_SRC = "function id(n: i32): i32 {\n  return n\n}\nprint(id(41) + 1)\n"
+
+type Run = { code: i32, out: string }
+
+// `vl <args> --compiler <seed>` from `dir` with `$VL_FAULT_INJECT` set to `fault`.
+function run(dir: string, args: string[], fault: string): Run {
+  const argv = ["env", "VL_FAULT_INJECT=" + fault, env("VL_BIN")]
+  for a in args { argv.push(a) }
+  argv.push("--compiler")
+  argv.push(env("VL_COMPILER_WASM"))
+  const r = runIn(dir, argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function assertLocated(what: string, want: string, r: Run) {
+  if r.code != EXIT_COMPILER_BUG {
+    fail(
+      "\{what}: want exit \{EXIT_COMPILER_BUG} (a vl bug), got \{r.code}\n"
+        + r.out,
+    )
+  }
+  if !r.out.includes(want) {
+    fail("\{what}: want the declaration position `\{want}`, got:\n" + r.out)
+  }
+  if !r.out.includes("failed to validate inside `main`") {
+    fail("\{what}: want the owning function named `main`, got:\n" + r.out)
+  }
+  if !r.out.includes(BUG_LINE) {
+    fail("\{what}: want the standing bug line, got:\n" + r.out)
+  }
+}
+
+function controlRuns(dir: string, file: string) {
+  const ok = run(dir, ["run", file], "")
+  if ok.code != 0 || trim(ok.out) != "42" {
+    fail("the control must run clean, got \{ok.code}: " + ok.out)
+  }
+}
+
+it("vl check --codegen positions an invalid module at its function", () => {
+  const d = scratchDir("imp-check")
+  writeIn(d, "take.vl", INVALID)
+  controlRuns(d, "take.vl")
+  assertLocated(
+    "check --codegen",
+    WANT_AT,
+    run(d, ["check", "--codegen", "take.vl"], "corrupt-validate-bytes"),
+  )
+})
+
+it("vl run positions an invalid module at its function", () => {
+  const d = scratchDir("imp-run")
+  writeIn(d, "take.vl", INVALID)
+  assertLocated(
+    "run",
+    WANT_AT + ":",
+    run(d, ["run", "take.vl"], "corrupt-validate-bytes"),
+  )
+})
+
+it("vl build positions an invalid module at its function", () => {
+  const d = scratchDir("imp-build")
+  writeIn(d, "take.vl", INVALID)
+  assertLocated(
+    "build",
+    WANT_AT + ":",
+    run(d, ["build", "take.vl", "-o", "take.wasm"], "corrupt-validate-bytes"),
+  )
+})
+
+it(
+  "vl build positions an invalid module inside the module's top-level code",
+  () => {
+    const d = scratchDir("imp-top")
+    writeIn(d, "top.vl", START_FN_SRC)
+    controlRuns(d, "top.vl")
+    const r = run(
+      d,
+      ["build", "top.vl", "-o", "top.wasm"],
+      "corrupt-start-fn-body",
+    )
+    if r.code != EXIT_COMPILER_BUG {
+      fail("build: want exit \{EXIT_COMPILER_BUG}, got \{r.code}\n" + r.out)
+    }
+    if (
+      !r.out.includes("failed to validate inside the module's top-level code")
+    ) {
+      fail("build: want the top-level code named, got:\n" + r.out)
+    }
+    if !r.out.includes("top.vl:4:") {
+      fail("build: want the statement's position (line 4), got:\n" + r.out)
+    }
+    if !r.out.includes(BUG_LINE) {
+      fail("build: want the standing bug line, got:\n" + r.out)
+    }
+    const first = run(
+      d,
+      ["build", "top.vl", "-o", "top.wasm"],
+      "corrupt-validate-bytes",
+    )
+    if !first.out.includes("failed to validate inside `id`") {
+      fail("the first-body fault must name `id`, got:\n" + first.out)
+    }
+  },
+)
+
+it("a valid module is unchanged on every channel", () => {
+  const d = scratchDir("imp-valid")
+  writeIn(d, "ok.vl", VALID)
+  const channels = [
+    ["run", "ok.vl"],
+    ["build", "ok.vl", "-o", "ok.wasm"],
+    ["check", "--codegen", "ok.vl"],
+  ]
+  for args in channels {
+    const r = run(d, args, "")
+    if r.code != 0 { fail("\{args[0]}: want exit 0, got \{r.code}\n" + r.out) }
+    if r.out.includes(BUG_LINE) || r.out.includes("failed to validate") {
+      fail("\{args[0]}: a valid module drew the bug banner:\n" + r.out)
+    }
+  }
+  expect(trim(run(d, ["run", "ok.vl"], "").out)).toEqual("42")
+})

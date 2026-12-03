@@ -1,0 +1,85 @@
+// `vl check --exclude`: a basename glob excludes a file anywhere, a bare directory name
+// gates its subtree without catching a prefix collision (`attests`), `**` crosses
+// separators, and a leading `./` and trailing `/` normalize away.
+
+import { fail, it } from "std:test"
+import { runProgram } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, scratchDir, vl, writeIn } from "./support/harness"
+
+const BAD = "let bad: string = 5\n"
+
+// A tree of type errors at the paths each rule must and must not exclude; its root.
+function makeTree(name: string): string {
+  const root = scratchDir(name)
+  runProgram(
+    "mkdir",
+    ["-p", root + "/src", root + "/attests", root + "/tests/deep/inner"],
+  )
+  writeIn(root, "src/main.vl", "print(1)\n")
+  writeIn(root, "src/gen.gen.vl", BAD)
+  writeIn(root, "tests/a.vl", BAD)
+  writeIn(root, "attests/c.vl", BAD)
+  writeIn(root, "tests/deep/inner/skip.vl", BAD)
+  return root
+}
+
+// The stderr of `vl check <root> --concise --exclude <glob>`.
+function checkExcluding(root: string, glob: string): string {
+  return decodeUtf8Lossy(
+    vl(
+      [
+        "check",
+        root,
+        "--concise",
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+        "--exclude",
+        glob,
+      ],
+    ).stderr,
+  )
+}
+
+it(
+  "vl-check-exclude: `*.gen.vl` basename glob excludes the generated file anywhere",
+  () => {
+    const err = checkExcluding(makeTree("ce-gen"), "*.gen.vl")
+    if err.includes("gen.gen.vl") {
+      fail("generated file should be excluded, got:\n" + err)
+    }
+  },
+)
+
+it(
+  "vl-check-exclude: `tests` gates the subtree but spares the `attests` prefix collision",
+  () => {
+    const err = checkExcluding(makeTree("ce-tests"), "tests")
+    if err.includes("tests/a.vl") {
+      fail("tests/ subtree should be excluded, got:\n" + err)
+    }
+    if !err.includes("attests/c.vl") {
+      fail("attests/ must NOT be excluded (prefix collision), got:\n" + err)
+    }
+  },
+)
+
+it("vl-check-exclude: `tests/**/skip.vl` — `**` crosses separators", () => {
+  const err = checkExcluding(makeTree("ce-star"), "tests/**/skip.vl")
+  if err.includes("deep/inner/skip.vl") {
+    fail("** should cross separators to exclude the nested file, got:\n" + err)
+  }
+  if !err.includes("tests/a.vl") {
+    fail("the glob must not over-match siblings, got:\n" + err)
+  }
+})
+
+it(
+  "vl-check-exclude: `./tests/` normalizes the leading `./` and trailing `/`",
+  () => {
+    const err = checkExcluding(makeTree("ce-dot"), "./tests/")
+    if err.includes("tests/a.vl") {
+      fail("./tests/ should behave like tests, got:\n" + err)
+    }
+  },
+)

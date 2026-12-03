@@ -1,0 +1,82 @@
+// An `is`-chain that provably covers its union elides the LAST arm's tag comparison, and
+// only then: an `else` arm or a member the chain may not see keeps every comparison.
+// Counted as `i32.eq` (not `i32.eqz`) lines in the module's first function.
+
+import { expect, fail, it, toEqual } from "std:test"
+import { split, startsWith } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import {
+  binaryen,
+  build,
+  env,
+  mustRun,
+  scratchDir,
+  vl,
+  writeIn,
+} from "./support/harness"
+
+const PRE = "type Circle = { r: i32 }\ntype Square = { s: i32 }\ntype Tri = { t: i32 }\n"
+
+type Spec = { name: string, src: string, want: i32, out: string }
+
+const PROGRAMS: Spec[] = [
+  {
+    name: "exhaustive",
+    src: PRE
+      + "type Shape = Circle | Square\nfunction area(sh: Shape): i32 {\n  if sh is Circle {\n    return sh.r\n  } else if sh is Square {\n    return sh.s\n  }\n}\nprint(area({ r: 2 }))\nprint(area({ s: 3 }))\n",
+    want: 1,
+    out: "2\n3\n",
+  },
+  {
+    name: "with_else",
+    src: PRE
+      + "type Shape = Circle | Square\nfunction area(sh: Shape): i32 {\n  if sh is Circle {\n    return sh.r\n  } else if sh is Square {\n    return sh.s\n  } else {\n    return 0\n  }\n}\nprint(area({ r: 2 }))\nprint(area({ s: 3 }))\n",
+    want: 2,
+    out: "2\n3\n",
+  },
+  {
+    name: "three_member",
+    src: PRE
+      + "type Shape = Circle | Square | Tri\nfunction area(sh: Shape): i32 {\n  if sh is Circle {\n    return sh.r\n  } else if sh is Square {\n    return sh.s\n  } else if sh is Tri {\n    return sh.t\n  }\n}\nprint(area({ r: 2 }))\nprint(area({ s: 3 }))\nprint(area({ t: 4 }))\n",
+    want: 2,
+    out: "2\n3\n4\n",
+  },
+]
+
+// The `i32.eq` lines in the first `(func …)` of `wat`, up to the next function or export.
+function firstFuncEqs(wat: string): i32 {
+  let inFirst = false
+  let seen = false
+  let n = 0
+  for l in split(wat, "\n") {
+    if startsWith(l, " (func ") || startsWith(l, " (export ") {
+      if seen { return n }
+      if startsWith(l, " (func ") {
+        seen = true
+        inFirst = true
+      }
+    }
+    if inFirst && l.includes("i32.eq") && !l.includes("i32.eqz") { n = n + 1 }
+  }
+  if !seen { fail("no function in the disassembly") }
+  return n
+}
+
+it(
+  "exhaustive `is`-chain: the last arm's comparison is elided, and only when it is provable",
+  () => {
+    const d = scratchDir("ece")
+    for p in PROGRAMS {
+      const src = writeIn(d, p.name + ".vl", p.src)
+      const w = build(src, d + "/" + p.name + ".wasm", [])
+      const r = vl(["run", src, "--compiler", env("VL_COMPILER_WASM")])
+      if r.code != 0 {
+        fail(
+          "running \{p.name} failed (rc \{r.code}): " + decodeUtf8Lossy(r.stderr),
+        )
+      }
+      expect(firstFuncEqs(mustRun(binaryen("wasm-dis"), [w]))).toEqual(p.want)
+      expect(decodeUtf8Lossy(r.stdout)).toEqual(p.out)
+    }
+  },
+)

@@ -140,7 +140,7 @@ Deno.test({
       }
       // …and it must say WHERE (D1578): the owning function, and the position of its
       // declaration. Only the sentence is asserted here — the per-function positions are
-      // pinned in tests/vl_invalid_module_position_test.ts.
+      // pinned in tests/vl/invalid_module_position.test.vl.
       if (!/this is a bug in vl, not in your program/.test(built.err)) {
         throw new Error(
           `the failure must say the program is not at fault, got:\n${built.err}`,
