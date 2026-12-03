@@ -965,6 +965,19 @@ the chain as action kind `opt` (`opt_cache_action`, `main.rs`), traced as `-O hi
   39.0 s / 567 MiB RSS; S1 hit with the chain run 30.7 s / 323 MiB; S1+S2 hit 0.2 s / 102 MiB;
   module and map byte-identical to the cold build, and a verify run agrees.
 
+**The command-line parse (kind `args`).** `vl run`, `vl build`, `vl seed` and `vl std` read their
+command line in the seed (`parse_command_line`, `main.rs`), so a warm command used to load the
+seed only to parse argv. That parse is an action of its own, traced `args hit`, `args miss`, ….
+- Key: the default seed's hash, the staged argv (with the resolved `--color-stderr=`,
+  `--stdout-tty=` and trailing `--color=`), the VL root, the cwd, the host build id and every keyed
+  variable. The seed has no imports, so the parse reads nothing else, except two host requests: a
+  realpath for an unknown `vl run` flag and a file's bytes under `--build`/memory flags. A parse
+  that issued either stores nothing.
+- Result: the printed lines and the exit code, as `check`'s, so help and usage errors replay too.
+  Entries live in `<cache>/args/`. Verify sampling covers it like every kind.
+- Measured warm (4-core box): `vl run x.vl` 15 → 3 ms, `vl build x.vl -o x.wasm` 20 → 4 ms,
+  `vl run x.wasm` 15 → 3 ms; `vl check` was already seedless on a hit.
+
 **S4 on eardstap's test files (2026-10-17, master `7fe51e77c`).** One `vl build` of a
 `play/*.test.vl` costs 3.4–3.9 G guest fuel. Almost all of that is the game's shared module
 graph: `play/game.vl` alone is 2.3 G, `rules/state.vl` 0.26 G, a trivial print 1.4 M.

@@ -62,7 +62,9 @@ const vl = async (
     code,
     out: new TextDecoder().decode(stdout),
     err: lines.filter((l) => !l.startsWith(PREFIX) && !l.startsWith(MODULE)).join("\n"),
-    trace: lines.filter((l) => l.startsWith(PREFIX)).map((l) => l.slice(PREFIX.length)),
+    // The command-line parse's own action (`args …`) is not the compile this file grades.
+    trace: lines.filter((l) => l.startsWith(PREFIX)).map((l) => l.slice(PREFIX.length))
+      .filter((l) => !l.startsWith("args ")),
     module: lines.filter((l) => l.startsWith(MODULE))
       .map((l) => l.slice(MODULE.length).replace(/: (?:\/|[A-Za-z]:[\\/]).*$/, "")),
   };
