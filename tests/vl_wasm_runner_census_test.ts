@@ -5,9 +5,9 @@
 // arrived and nothing noticed, because nothing was counting.
 //
 // So the population is DERIVED by `scripts/wasm-runner-census.vl` and this holds it to a
-// committed classification. A new file that imports `nativeRun` or `casesWasmOracle`, or
-// instantiates wasm itself, fails here until somebody says what it grades and by which
-// compile path — which is the question the row turned out to hinge on, since two suites run
+// committed classification. A new file that imports `nativeRun` or `casesWasmOracle`, hands
+// wasm to a JS engine itself or through a support module (a `seed host` runs the compiler seed
+// so), fails here until somebody says what it grades and by which compile path — which is the question the row turned out to hinge on, since two suites run
 // corpus cells through the NATIVE `vl build` while the oracle compiles in-process.
 //
 // It runs no emitted wasm of its own: the census reads the tests directory and its own table.
@@ -60,6 +60,16 @@ Deno.test({
     const m = out.match(/^files executing wasm: (\d+)$/m);
     if (!m || Number(m[1]) === 0) {
       throw new Error(`want a non-zero "files executing wasm: N" line, got:\n${out}`);
+    }
+    // The widened derivation (engine spellings, engine-using support modules) must keep seeing
+    // the files that run the seed itself on a JS engine, and the `node --test` tier.
+    const seed = out.match(/^ {2}seed host\s+(\d+)\s+Deno \d+, Node \d+$/m);
+    if (!seed || Number(seed[1]) === 0) {
+      throw new Error(`want a non-zero "seed host" row, got:\n${out}`);
+    }
+    const node = out.match(/^ {2}standalone\s+\d+\s+Deno \d+, Node (\d+)$/m);
+    if (!node || Number(node[1]) === 0) {
+      throw new Error(`want standalone files under node --test, got:\n${out}`);
     }
   },
 });
