@@ -4,9 +4,10 @@
 # red on master (sweep.yml); this run is where that shows. CI (ci.yml) already proves the rest of
 # the ladder on every master push.
 #
-# A newer push cancels a running one, so the newest head is always the one graded, and a red run
-# covers every commit since the last green one. ci-bisect.yml bisects that batch as it does a red CI
-# push, dispatching this workflow (`sha`, `bisect`) on the commits between.
+# A running grade is never cancelled: a newer push replaces only the waiting one, so every started
+# run finishes and a red run covers every commit since the last green one. ci-bisect.yml bisects
+# that batch as it does a red CI push, dispatching this workflow (`sha`, `bisect`) on the commits
+# between. The first push of each UTC day also dispatches the sweep's nightly grade (`nightly`).
 name: Master gates
 
 on:
@@ -26,16 +27,17 @@ on:
 # A bisect run's title names its commit and its red push; ci-bisect.sh reads it back.
 run-name: ${{ inputs.sha && format('CI bisect {0} for {1}', inputs.sha, inputs.bisect) || '' }}
 
-# `actions: read` finds the last green run of this workflow (`plan`).
+# `actions: read` finds the last green run of this workflow (`plan`) and the last nightly sweep.
 permissions:
   contents: read
   actions: read
 
-# Master pushes share one group and a newer one cancels the running one; a dispatch (a bisect
-# step, or by hand) gets a group of its own and is never cancelled.
+# Master pushes share one group that never cancels: one run grades, one waits, and a newer push
+# replaces the waiting one (coordinator ruling, 2026-12-03: every started grade finishes, at most
+# five jobs at once). A dispatch (a bisect step, or by hand) gets a group of its own.
 concurrency:
   group: master-gates-${{ github.event_name == 'push' && 'master' || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'push' }}
+  cancel-in-progress: false
 
 # The same pinned feature level as ci.yml and sweep.yml, so a seed sidecar cached there loads here.
 # No VL_IR_STRICT: the matrix grades as sweep.yml's pull request shards do.
@@ -173,16 +175,16 @@ jobs:
           if-no-files-found: error
 
   # Every capability-matrix template, in sweep.yml's eight shards (scripts/capability-matrix-shard.vl),
-  # each held to scripts/capability-probes/matrix-holdouts/. A red shard uploads its red cells as
-  # holdout files.
+  # two shards a job (K and K+4), each held to scripts/capability-probes/matrix-holdouts/. A red
+  # shard uploads its red cells as holdout files.
   matrix:
     needs: [plan, seed]
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        pair: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -192,35 +194,38 @@ jobs:
         with:
           name: master-gates-side
 
-      - name: Matrix shard ${{ matrix.shard }}/8
+      - name: Matrix shard pair ${{ matrix.pair }} (shards K/8 and K+4/8)
         run: |
-          mkdir -p side scripts/vl-host/target/release build
+          mkdir -p side scripts/vl-host/target/release build summary
           tar -I zstd -xf side.tar.zst -C side --strip-components=1
           cp side/vl scripts/vl-host/target/release/vl
           cp side/vl-compiler.wasm build/
-          n=${{ matrix.shard }}
-          set +e
-          VL_STD="$PWD/std" scripts/vl-host/target/release/vl run scripts/capability-matrix-shard.vl -- \
-            --shard "$n/8" --jobs 4 --std "$PWD/std" --work "$RUNNER_TEMP/matrix" \
-            --summary "matrix-summary-$n.txt" --emit-holdouts matrix-holdouts > shard.txt 2>&1
-          rc=$?
-          set -e
-          tail -c 200000 shard.txt
-          { echo "## Matrix shard $n/8 (exit $rc)"; echo; echo '```'; tail -c 60000 shard.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          exit "$rc"
+          worst=0
+          for n in ${{ matrix.pair }} $((${{ matrix.pair }} + 4)); do
+            set +e
+            VL_STD="$PWD/std" scripts/vl-host/target/release/vl run scripts/capability-matrix-shard.vl -- \
+              --shard "$n/8" --jobs 4 --std "$PWD/std" --work "$RUNNER_TEMP/matrix-$n" \
+              --summary "summary/matrix-summary-$n.txt" --emit-holdouts matrix-holdouts > "shard-$n.txt" 2>&1
+            rc=$?
+            set -e
+            [ "$rc" = 0 ] || worst=$rc
+            tail -c 200000 "shard-$n.txt"
+            { echo "## Matrix shard $n/8 (exit $rc)"; echo; echo '```'; tail -c 60000 "shard-$n.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          done
+          exit "$worst"
 
       - uses: actions/upload-artifact@v5
         if: always()
         with:
-          name: matrix-summary-${{ matrix.shard }}
-          path: matrix-summary-${{ matrix.shard }}.txt
+          name: matrix-summary-${{ matrix.pair }}
+          path: summary/
           retention-days: 14
           if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v5
         if: always()
         with:
-          name: matrix-holdouts-${{ matrix.shard }}
+          name: matrix-holdouts-${{ matrix.pair }}
           path: matrix-holdouts/
           retention-days: 14
           if-no-files-found: ignore
@@ -293,3 +298,27 @@ jobs:
           cat census.txt
           { echo "## Registration census (exit $rc)"; echo; echo '```'; tail -c 200000 census.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
+
+  # The sweep's nightly grade (sweep.yml, `nightly` input) on master's head, dispatched by the first
+  # master push of each UTC day that finds none started since 00:00 UTC. GitHub created no
+  # `schedule` run of sweep.yml at all, and fired ci.yml's and fuzz-nightly.yml's 9 to 20 hours
+  # late or not at all, so the cron alone is no backstop.
+  nightly-sweep:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch the nightly sweep unless one ran today
+        run: |
+          today=$(date -u +%Y-%m-%d)
+          n=$(gh api -X GET "repos/$REPO/actions/workflows/sweep.yml/runs" -f branch=master -f "created=>=$today" -f per_page=100 \
+            --jq '[.workflow_runs[] | select(.event == "schedule" or .display_title == "Sweep nightly")] | length')
+          if [ "$n" != 0 ]; then echo "a nightly sweep already started today ($n)"; exit 0; fi
+          echo "no nightly sweep since $today 00:00 UTC: dispatching one on master"
+          gh api -X POST "repos/$REPO/actions/workflows/sweep.yml/dispatches" \
+            -f ref=master -f "inputs[base_ref]=master" -f "inputs[head_ref]=master" -f "inputs[nightly]=true"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}

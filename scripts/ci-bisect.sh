@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Attribute a red master push of a workflow (ci.yml or master-gates.yml) to one commit. A newer
-# push replaces a waiting master run or cancels a running one, so a red run proves a batch: every
+# push replaces a waiting master run, so a red run proves a batch: every
 # commit since that workflow's last green master run. Called by ci-bisect.yml when a run of either
 # completes; stateless, it re-derives the bisection from the runs that exist, per workflow.
 #
