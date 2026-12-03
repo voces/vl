@@ -18,8 +18,8 @@ import { joinTys, substTyDeepOf, widenLitTy } from "./check_relate_core"
 import { elabTyClosed, fnTagMembers, fnTagSetOfTy } from "./check_elab_cap"
 
 // Appends to `names`/`tys`, a canonical binding of `decl`, the result entry of each call of a
-// parameter the binding gives a function type, in the order the calls were checked, so a call
-// whose argument is an earlier call's result reads that entry. A call left open adds none.
+// parameter the binding gives a function type, in checking order, so a call whose argument is an
+// earlier call's result reads that entry. A call left open adds none.
 export function arrowSiteEntries(decl: i32, names: string[], tys: i32[]) {
   if decl < 0 || decl >= P.nodes.length { return 0 }
   const dn = nodeAt(decl)
@@ -62,17 +62,16 @@ function arrowSiteEntry(kid: i32, fnTy: i32, names: string[], tys: i32[]) {
     if t < 0 || t >= T.tys.length || !elabTyClosed(t) { return 0 }
     args.push(widenLitTy(t))
   }
-  // A closed binding is the instance's own signature; an open one stands for its set's members.
+  // The binding's own signature at the call shape, and every member of its set, must give one
+  // result; when they disagree the call reads its result per member.
   let r = arrowResultAt(fnTy, args)
-  const s = if elabTyClosed(fnTy) && !arrowOpenParams(fnTy) { -1 } else { fnTagSetOfTy(fnTy) }
+  const s = fnTagSetOfTy(fnTy)
   const members = if s >= 0 { fnTagMembers(s) } else { [] }
-  if members.length > 0 {
-    r = -1
-    for m in members {
-      const mr = arrowResultAt(nodeTyIxOf(m), args)
-      if mr < 0 { return 0 }
-      r = if r < 0 { mr } else { joinTys(r, mr) }
-    }
+  for m in members {
+    const mr = arrowResultAt(nodeTyIxOf(m), args)
+    if mr < 0 { return 0 }
+    if r >= 0 && (joinTys(r, mr) != r || joinTys(mr, r) != mr) { return 0 }
+    r = mr
   }
   if r < 0 || r >= T.tys.length || !elabTyClosed(r) || tyAt(r) is TyFunc { return 0 }
   names.push(kv.tvName)
@@ -100,14 +99,4 @@ function arrowResultAt(fnTy: i32, args: i32[]): i32 {
   const r = substTyDeepOf(f.fnRet, pNames, pTys, "")
   if r < 0 || r >= T.tys.length || !elabTyClosed(r) { return -1 }
   return r
-}
-
-// Whether function type `fnTy` takes a parameter its own type variable types: an open signature.
-function arrowOpenParams(fnTy: i32): boolean {
-  const f = tyAt(fnTy)
-  if !(f is TyFunc) { return false }
-  for p in f.fnParamTypes {
-    if tyAt(p) is TyVar { return true }
-  }
-  return false
 }
