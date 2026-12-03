@@ -1,7 +1,9 @@
 // Generates the checked-in copies of `std/*.vl` from one walk of one tree: `std/embedded.ts`
 // (the LSP bundle's and playground's module map), `scripts/vl-host/src/std_embedded.rs` (the
-// `vl` binary's baked-in std) and `compiler/std_receivers.vl` (std's receiver-style exports,
-// which the checker's missing-import hint names without loading the module, D3122).
+// `vl` binary's baked-in std) and `compiler/std_receivers.vl` (std's value exports and
+// receiver-style functions, which the checker's missing-import hint names without loading the
+// module, D3122). That table is the compiler's own reading of std (`vl check --std-exports=`),
+// so it needs the `vl` binary and a seed.
 //
 //     vl run scripts/gen-std.vl              write all three
 //     vl run scripts/gen-std.vl -- --check   exit 1 naming each file that is stale
@@ -11,20 +13,12 @@
 // checkout root: paths resolve against it.
 
 import { IoError, listDir, pathKind, readTextFile, writeTextFile } from "std:fs"
-import { exit } from "std:process"
+import { exit, runProgram } from "std:process"
+import { getEnv } from "std:env"
+import { decodeUtf8Lossy } from "std:utf8"
 import { Utf8Error, programArgs } from "std:args"
-import {
-  indexOfFrom,
-  isAsciiAlnum,
-  isAsciiAlpha,
-  isAsciiSpace,
-  join,
-  split,
-  startsWith,
-  startsWithAt,
-  trim,
-} from "std:str"
-import { includes, indexOf, sort } from "std:array"
+import { join, split } from "std:str"
+import { indexOf, sort } from "std:array"
 import { toString } from "std:fmt"
 import { encodeHexI32, encodeHexI64 } from "std:bytes"
 import { JsonError, toJson } from "std:json"
@@ -184,316 +178,49 @@ function renderEmbeddedRust(sources: Source[]): string {
 
 // ── std's receiver-style exports ─────────────────────────────────────────────
 
-type Receiver = {
-  name: string,
-  spec: string,
-  recv: string,
-  tparams: string[],
-  min: i32,
-  max: i32,
-}
-
-function isSpace(b: i32): boolean { return b.isAsciiSpace() }
-
-function isIdentStart(b: i32): boolean { return b.isAsciiAlpha() || b == 0x5f }
-
-function isIdent(b: i32): boolean { return b.isAsciiAlnum() || b == 0x5f }
-
-function skipSpace(s: string, at: i32): i32 {
-  let i = at
-  while i < s.length && isSpace(s[i] as i32) { i = i + 1 }
-  return i
-}
-
-// The end of the identifier starting at `at`, or `at` when none starts there.
-function identEnd(s: string, at: i32): i32 {
-  if at >= s.length || !isIdentStart(s[at] as i32) { return at }
-  let i = at + 1
-  while i < s.length && isIdent(s[i] as i32) { i = i + 1 }
-  return i
-}
-
-// Every index where a line starts with `lead`.
-function lineStarts(s: string, lead: string): i32[] {
-  const out: i32[] = []
-  let at = 0
-  while at <= s.length {
-    if startsWithAt(s, lead, at) { out.push(at) }
-    const nl = indexOfFrom(s, "\n", at)
-    if nl < 0 { break }
-    at = nl + 1
-  }
-  return out
-}
-
-// Each whitespace run collapsed to one space.
-function collapseSpace(s: string): string {
-  const out: string[] = []
-  let start = 0
-  let i = 0
-  while i < s.length {
-    if isSpace(s[i] as i32) {
-      out.push(s.slice(start, i))
-      out.push(" ")
-      while i < s.length && isSpace(s[i] as i32) { i = i + 1 }
-      start = i
-    } else {
-      i = i + 1
-    }
-  }
-  out.push(s.slice(start, s.length))
-  return join(out, "")
-}
-
-// `s` split at the top-level occurrences of the one-byte `sep`, ignoring any inside
-// brackets, braces, parens or angle brackets; `=>` does not close a `<`. Pieces are
-// trimmed, and an empty last piece is dropped.
-function splitTop(s: string, sep: i32): string[] {
-  const out: string[] = []
-  let depth = 0
-  let start = 0
-  let i = 0
-  while i < s.length {
-    const c = s[i] as i32
-    if c == 0x28 || c == 0x5b || c == 0x7b || c == 0x3c {
-      depth = depth + 1
-    } else if c == 0x29 || c == 0x5d || c == 0x7d {
-      depth = depth - 1
-    } else if c == 0x3e && !(i > 0 && s[i - 1] as i32 == 0x3d) {
-      depth = depth - 1
-    } else if c == sep && depth == 0 {
-      out.push(trim(s.slice(start, i)))
-      start = i + 1
-    }
-    i = i + 1
-  }
-  const last = trim(s.slice(start, s.length))
-  if last.length > 0 { out.push(last) }
-  return out
-}
-
-const RECV_LEAVES = [
-  "i32", "i64", "f32", "f64", "boolean", "string", "null", "u8",
-]
-
-// Whether a program that imports nothing from the declaring module can hold a value of
-// receiver spelling `recv`: builtin leaves, the function's own type parameters, `[]`, a
-// leading `readonly` and `|`.
-function receiverIsBuiltinSpelled(recv: string, tparams: string[]): boolean {
-  let body = recv
-  if startsWith(body, "readonly ") { body = body.slice(9, body.length) }
-  for m in splitTop(body, 0x7c) {
-    let leaf = m
-    while leaf.length >= 2 && leaf.slice(leaf.length - 2, leaf.length) == "[]" {
-      leaf = leaf.slice(0, leaf.length - 2)
-    }
-    if !RECV_LEAVES.includes(leaf) && !tparams.includes(leaf) { return false }
-  }
-  return true
-}
-
-// Whether `p` has an `=` that is not the start of `=>`: a parameter with a default.
-function hasDefault(p: string): boolean {
-  let i = 0
-  while i < p.length {
-    if p[i] as i32 == 0x3d && !(i + 1 < p.length && p[i + 1] as i32 == 0x3e) {
-      return true
-    }
-    i = i + 1
-  }
-  return false
-}
-
-// The receiver functions one module declares, appended to `out`.
-function declaredReceivers(name: string, src: string, out: Receiver[]) {
-  for at in lineStarts(src, "export function ") {
-    const nameStart = at + 16
-    const nameEnd = identEnd(src, nameStart)
-    if nameEnd == nameStart { continue }
-    let p = skipSpace(src, nameEnd)
-    let tlist = ""
-    if p < src.length && src[p] as i32 == 0x3c {
-      // `<[^(]*>` then `\s*\(`: the last `>` before the first `(`, with only space after it.
-      const paren = indexOfFrom(src, "(", p)
-      if paren < 0 { continue }
-      let gt = paren - 1
-      while gt > p && isSpace(src[gt] as i32) { gt = gt - 1 }
-      if src[gt] as i32 != 0x3e { continue }
-      tlist = src.slice(p, gt + 1)
-      p = paren
-    }
-    p = skipSpace(src, p)
-    if p >= src.length || src[p] as i32 != 0x28 { continue }
-    const open = p + 1
-    let depth = 1
-    let i = open
-    while depth > 0 {
-      const c = src[i] as i32
-      i = i + 1
-      if c == 0x28 { depth = depth + 1 }
-      else if c == 0x29 { depth = depth - 1 }
-    }
-    const params = splitTop(collapseSpace(src.slice(open, i - 1)), 0x2c)
-    if params.length == 0 || !startsWith(params[0], "self") { continue }
-    let q = skipSpace(params[0], 4)
-    if q >= params[0].length || params[0][q] as i32 != 0x3a { continue }
-    q = skipSpace(params[0], q + 1)
-    if q >= params[0].length { continue }
-    const recv = trim(params[0].slice(q, params[0].length))
-    const tparams: string[] = []
-    if tlist.length > 0 {
-      for t in splitTop(tlist.slice(1, tlist.length - 1), 0x2c) {
-        let e = 0
-        while e < t.length && !isSpace(t[e] as i32) && t[e] as i32 != 0x3a {
-          e = e + 1
-        }
-        tparams.push(t.slice(0, e))
-      }
-    }
-    if !receiverIsBuiltinSpelled(recv, tparams) { continue }
-    let variadic = false
-    let required = 0
-    let k = 1
-    while k < params.length {
-      if startsWith(params[k], "...") { variadic = true }
-      else if !hasDefault(params[k]) { required = required + 1 }
-      k = k + 1
-    }
-    let max = params.length - 1
-    if variadic { max = -1 }
-    out.push(
-      {
-        name: src.slice(nameStart, nameEnd),
-        spec: "std:" + name,
-        recv: recv,
-        tparams: tparams,
-        min: required,
-        max: max,
-      },
+// The table the compiler reads off its own check of every std module
+// (`vl check --std-exports=<names>`): `exp` and `recv` lines, tab-separated. Run with
+// `$VL_BIN`, else the checkout's release build, against the default seed.
+function stdTable(sources: Source[]): string[][] {
+  let vl = "scripts/vl-host/target/release/vl"
+  const env = getEnv("VL_BIN")
+  if env is string && env != "" { vl = env }
+  const names: string[] = []
+  for s in sources { names.push(s.name) }
+  const r = runProgram(vl, ["check", "--std-exports=" + join(names, ",")])
+  if r is IoError { die("cannot run \{vl} (\{r.msg})") }
+  if r.code != 0 {
+    die(
+      "`vl check --std-exports=` exited \{toString(r.code)}:\n\{decodeUtf8Lossy(r.stderr)}",
     )
   }
-}
-
-// Every builtin-spelled receiver function std declares, then every RENAMING re-export of
-// one under the re-exporting module's key.
-function collectStdReceivers(sources: Source[]): Receiver[] {
-  const defs: Receiver[] = []
-  for s in sources { declaredReceivers(s.name, s.src, defs) }
-  const reexports: Receiver[] = []
-  for s in sources {
-    for at in lineStarts(s.src, "export {") {
-      const close = indexOfFrom(s.src, "}", at)
-      if close < 0 { continue }
-      if !startsWithAt(s.src, "} from \"std:", close) { continue }
-      const q = indexOfFrom(s.src, "\"", close + 12)
-      if q < 0 || q == close + 12 { continue }
-      const from = s.src.slice(close + 8, q)
-      for raw in split(s.src.slice(at + 8, close), ",") {
-        const item = trim(raw)
-        if item.length == 0 { continue }
-        const parts = splitAs(item)
-        if parts.length < 2 { continue }
-        for d in defs {
-          if d.spec == from && d.name == parts[0] {
-            reexports.push(
-              {
-                name: parts[1],
-                spec: "std:" + s.name,
-                recv: d.recv,
-                tparams: d.tparams,
-                min: d.min,
-                max: d.max,
-              },
-            )
-          }
-        }
-      }
-    }
+  const rows: string[][] = []
+  for ln in split(decodeUtf8Lossy(r.stdout), "\n") {
+    if ln.length > 0 { rows.push(split(ln, "\t")) }
   }
-  for r in reexports { defs.push(r) }
-  return defs
+  return rows
 }
-
-// `item` split at each whitespace-bounded `as`, as `split(/\s+as\s+/)` would.
-function splitAs(item: string): string[] {
-  const out: string[] = []
-  let start = 0
-  let i = 0
-  while i < item.length {
-    if isSpace(item[i] as i32) {
-      let j = skipSpace(item, i)
-      if (
-        j + 2 < item.length
-        && item.slice(j, j + 2) == "as"
-        && isSpace(item[j + 2] as i32)
-      ) {
-        out.push(item.slice(start, i))
-        start = skipSpace(item, j + 2)
-        i = start
-        continue
-      }
-      i = j
-    } else {
-      i = i + 1
-    }
-  }
-  out.push(item.slice(start, item.length))
-  return out
-}
-
-type ValueExport = { name: string, spec: string }
-
-// Every value std declares for export (`export function|const|let`, and an `export extern
-// function` host import), in source order, once per module; a `__`-prefixed name is
-// internal to std and left out.
-function collectStdValueExports(sources: Source[]): ValueExport[] {
-  const out: ValueExport[] = []
-  for s in sources {
-    const hits: ValueHit[] = []
-    for lead in ["export function ", "export extern function ", "export const ", "export let "] {
-      for at in lineStarts(s.src, lead) {
-        const e = identEnd(s.src, at + lead.length)
-        if e > at + lead.length {
-          hits.push({ at: at, name: s.src.slice(at + lead.length, e) })
-        }
-      }
-    }
-    sort(hits, (a: ValueHit, b: ValueHit) => a.at < b.at)
-    const seen: string[] = []
-    for h in hits {
-      if startsWith(h.name, "__") || seen.includes(h.name) { continue }
-      seen.push(h.name)
-      out.push({ name: h.name, spec: "std:" + s.name })
-    }
-  }
-  return out
-}
-
-type ValueHit = { at: i32, name: string }
 
 function renderStdReceivers(sources: Source[]): string {
+  const table = stdTable(sources)
   const rows: string[] = []
-  for r in collectStdReceivers(sources) {
-    const strs = [
-      json(r.name),
-      json(r.spec),
-      json(r.recv),
-      json(join(r.tparams, ",")),
-    ]
-    rows.push(
-      "  stdRecvRow(\{join(strs, ", ")}, \{toString(r.min)}, \{toString(r.max)})",
-    )
-  }
   const specs: string[] = []
   const names: string[][] = []
-  for e in collectStdValueExports(sources) {
-    let k = specs.indexOf(e.spec)
-    if k < 0 {
-      specs.push(e.spec)
-      names.push([])
-      k = specs.length - 1
+  for t in table {
+    if t[0] == "recv" && t.length == 7 {
+      const strs = [json(t[1]), json(t[2]), json(t[3]), json(t[4])]
+      rows.push("  stdRecvRow(\{join(strs, ", ")}, \{t[5]}, \{t[6]})")
+    } else if t[0] == "exp" && t.length == 3 {
+      let k = specs.indexOf(t[1])
+      if k < 0 {
+        specs.push(t[1])
+        names.push([])
+        k = specs.length - 1
+      }
+      names[k].push(t[2])
+    } else {
+      die("`vl check --std-exports=` wrote an unknown row: \{join(t, " ")}")
     }
-    names[k].push(e.name)
   }
   const exps: string[] = []
   let k = 0

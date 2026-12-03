@@ -18601,6 +18601,14 @@ function structEqApartField(
   if apartElemRowsTake(rowL, fl, rowR, fr, depth) {
     return structEqApartElems(lSlot, rSlot, rowL, fl, rowR, fr, depth, fnIx)
   }
+  const wl = apartWidenOf(rowL, fl, rowR, fr)
+  if wl != "" {
+    return structEqApartWiden(wl, lSlot, rowL, fl, rSlot, rowR, fr, fnIx)
+  }
+  const wr = apartWidenOf(rowR, fr, rowL, fl)
+  if wr != "" {
+    return structEqApartWiden(wr, rSlot, rowR, fr, lSlot, rowL, fl, fnIx)
+  }
   return emitFail(
     "emitProgram: record compare across rows over fields stored as "
       + (kl ?? "?")
@@ -18641,6 +18649,8 @@ export function structEqApartTakes(rowL: i32, rowR: i32, depth: i32): boolean {
     const same = kl == kr && (kl == "nulnone" || kl == "nulbool" || kl == "str")
       || apartListKind(rowL, fi, rowR, fr) >= 0
       || apartElemRowsTake(rowL, fi, rowR, fr, depth)
+      || apartWidenOf(rowL, fi, rowR, fr) != ""
+      || apartWidenOf(rowR, fr, rowL, fi) != ""
     const rec = eqKindIsRecord(kl)
       && eqKindIsRecord(kr)
       && structEqApartTakes(
@@ -18652,6 +18662,165 @@ export function structEqApartTakes(rowL: i32, rowR: i32, depth: i32): boolean {
     fi = fi + 1
   }
   return true
+}
+
+// How field `fa` of row `rowN` compares against the wider field `fw` of row `rowW`, its type
+// widened: "atom" a literal union against a string, "box" a scalar against a value box holding
+// its arm, "nulstr" a string against `string | null`, "nulbool" a boolean against
+// `boolean | null`; "" for any other pair.
+function apartWidenOf(rowN: i32, fa: i32, rowW: i32, fw: i32): string {
+  if rowN < 0 || rowW < 0 { return "" }
+  const kn = eqRowFieldKind(rowN, fa)
+  const kw = eqRowFieldKind(rowW, fw)
+  const tn = sFieldRowTyAt(rowN, fa)
+  if kn == "i32" && kw == "str" && tyLitMemberTexts(tn).length > 0 {
+    return "atom"
+  }
+  if kn == "str" && kw == "nulstr" { return "nulstr" }
+  if kn == "i32" && kw == "nulbool" && apartTyIsBool(tn) { return "nulbool" }
+  if kw == "union" && apartBoxTakes(tn, sFieldRowTyAt(rowW, fw)) {
+    return "box"
+  }
+  return ""
+}
+
+// Whether type `t` is `boolean`.
+function apartTyIsBool(t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
+  const p = tyAt(t)
+  return p is TyPrim && p.primName == "boolean"
+}
+
+// Whether a value of scalar type `tn` compares against value box type `tw`: a number, boolean or
+// string with no literal set, and `tw` holds an arm at its box tag.
+function apartBoxTakes(tn: i32, tw: i32): boolean {
+  if tn < 0 || tw < 0 || tyIsLitUnionOrLit(tn) || !valueBoxOfTy(tw) {
+    return false
+  }
+  const k = boxTagOfTy(tn)
+  if k < 0 || k > 5 { return false }
+  return apartTyHasTag(tw, k, [])
+}
+
+// Whether union type `t`, nullable or nested, has a member at box tag `k`; `path` holds the
+// types this walk is inside, where a revisit is a cycle.
+function apartTyHasTag(t: i32, k: i32, path: i32[]): boolean {
+  if t < 0 || i32ListHas(path, t) { return false }
+  const u = tyAt(t)
+  if u is TyNullable {
+    path.push(t)
+    const r = apartTyHasTag(u.nInner, k, path)
+    path.pop()
+    return r
+  }
+  if u is TyUnion {
+    path.push(t)
+    let r = false
+    for m in u.uMembers {
+      if !r && apartTyHasTag(m, k, path) { r = true }
+    }
+    path.pop()
+    return r
+  }
+  return boxTagOfTy(t) == k
+}
+
+// The widened field pair `how` (`apartWidenOf`): the narrow field `fa` of `rowN` in local `nSlot`
+// against the wide field `fw` of `rowW` in `wSlot`, leaving 0/1.
+function structEqApartWiden(
+  how: string,
+  nSlot: i32,
+  rowN: i32,
+  fa: i32,
+  wSlot: i32,
+  rowW: i32,
+  fw: i32,
+  fnIx: i32,
+): i32 {
+  if how == "atom" {
+    return apartAtomStrEq(
+      nSlot,
+      rowN,
+      fa,
+      wSlot,
+      rowW,
+      fw,
+      tyLitMemberTexts(sFieldRowTyAt(rowN, fa)),
+      0,
+    )
+  }
+  if how == "nulbool" {
+    apartFieldGet(nSlot, rowN, fa)
+    apartFieldGet(wSlot, rowW, fw)
+    fbI32Bin(70) // i32.eq: the null sentinel equals no boolean
+    return 0
+  }
+  if how == "nulstr" {
+    apartFieldGet(wSlot, rowW, fw)
+    fbRefIsNull()
+    fbIf(127)
+    fbI32Const(0)
+    fbElse()
+    apartFieldGet(nSlot, rowN, fa)
+    apartFieldGet(wSlot, rowW, fw)
+    fbRefAsNonNull()
+    if emitStrEqCore() < 0 { return -1 }
+    fbEnd()
+    return 0
+  }
+  if how == "box" {
+    const k = boxTagOfTy(sFieldRowTyAt(rowN, fa))
+    const qp: UnionEqPlan = { uqKind: k, uqTag: scalarTagOfKind(k) }
+    apartFieldGet(wSlot, rowW, fw)
+    unionEqTagTail(qp)
+    apartFieldGet(wSlot, rowW, fw)
+    if unionEqPayloadTail(qp) < 0 { return -1 }
+    apartFieldGet(nSlot, rowN, fa)
+    return unionEqCmpTail(qp, false, fnIx)
+  }
+  return emitFail(
+    "emitProgram: record compare across rows widens a field by an unknown rule `"
+      + how
+      + "`",
+  )
+}
+
+// Field `f` of row `row`, read off the record in local `slot`.
+function apartFieldGet(slot: i32, row: i32, f: i32) {
+  fbLocalGet(slot)
+  fbStructGet(eqRowHeapIdx(row), f)
+  return 0
+}
+
+// A literal-union atom field against a string field: the member whose interned id the atom holds,
+// its text compared with the string; one member's id per step, from member `i` on.
+function apartAtomStrEq(
+  nSlot: i32,
+  rowN: i32,
+  fa: i32,
+  wSlot: i32,
+  rowW: i32,
+  fw: i32,
+  texts: string[],
+  i: i32,
+): i32 {
+  if i >= texts.length {
+    fbI32Const(0)
+    return 0
+  }
+  apartFieldGet(nSlot, rowN, fa)
+  fbI32Const(internAtom(quoteLex(texts[i])))
+  fbI32Bin(70) // i32.eq
+  fbIf(127)
+  apartFieldGet(wSlot, rowW, fw)
+  if emitStr(mkStr(quoteLex(texts[i]), -1), -1) < 0 { return -1 }
+  if emitStrEqCore() < 0 { return -1 }
+  fbElse()
+  if apartAtomStrEq(nSlot, rowN, fa, wSlot, rowW, fw, texts, i + 1) < 0 {
+    return -1
+  }
+  fbEnd()
+  return 0
 }
 
 // A nested record field pair: both null equal, one null unequal, else the nested rows compared
