@@ -14492,8 +14492,9 @@ and is refused), so no hole can find two home renderers.
 - **Lists, maps and records with no home renderer** stay refused. They are the derived `show<T>`'s
   (serde Stage 2), whose order is the home renderer first, then derived.
 - **Generic bodies.** A hole over a type parameter is decided per instance, as the concrete rule.
-  Not built yet: a generic body's hole is one call every instance shares, so a pinned re-check
-  refuses it, naming the gap (`scripts/capability-probes/hole-home-renderer-in-generic-body.vl`, D18343).
+  A record instance's render call takes its pick in the monomorphizer's clone (D18343, built on
+  D18356's split). A newtype or declared-union instance is still refused, naming the gap: its
+  instance is walked at its representation (D18343, open).
 - **The refusal** names the domain and why `T` is outside it: its module declares no renderer,
   its home `toString` is not a renderer, or the one in scope is this file's, not `T`'s module's.
 - **The warning** fires only in a file that declares a non-home `toString(self: T)` and
@@ -14613,3 +14614,31 @@ arrow.
 
 **Ruled by** the coordinator (2026-12-03), who signs off for FNREP, on INST-7's census and proposal.
 The owner may overrule.
+
+## A pick-holding template's instances are keyed by their pins' checker types (coordinator ruled, 2026-12-03) — D18356
+
+**A generic or un-annotated function whose body holds a per-instance pick (a type-bound member
+call on a type parameter, or an interpolation hole over one) builds one instance per checker
+type of a declared record, newtype or union its pins carry.** Every other template keys exactly as before, so D15262's rule (pins
+that share a record row build one instance) still holds there. `tests/vl_instance_split_pin_test.ts`
+pins that half.
+
+The defect: `g<T>(x: T) { x.describe() }` called with two same-shape records `P` and `Q` from two
+modules, each with its own type-bound `describe`, printed `P` twice. The checker types the two
+calls apart (two pinned types, each answering to one declared name), but the elaboration's
+canonical binding spelled both as `{x: i32}`, so one instance and one pick served both. The
+binding spelling (`elabKeyOf`, `elabInstSpelling`) now adds the checker's type for a declared
+type in such a template (not its name: two modules can each declare a `P`), and the pick binds
+the declaration it recorded, since both modules' functions merge
+under the plain name `describe`.
+
+**The 09:00 ruling is withdrawn.** It would have refused the call as ambiguous, reading D3870 C
+("same-shape records are one type") as making `{x: i32}` answer to both names inside `g`. A
+measurement showed the checker already distinguishes the two calls, so a refusal would refuse a
+call the checker can answer. The split uses the checker's own type identity and records no
+value's declared name, so D3870 C is untouched.
+
+Measured: 2 of 8,581 corpus `@run` programs compiled differently with the first form of the
+mark, and none once the mark was narrowed to names some module declares as a `self`-function.
+
+**Ruled by** the coordinator (2026-12-03), on SHOW-1's measurement. The owner may overrule.
