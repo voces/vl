@@ -2,7 +2,7 @@
 // a JS function or `WebAssembly.Global` provided as the import, and one instance's exports
 // handed to the next as its `extern` imports. The import/export sections, the merged-module
 // links and the native host's refusals are `tests/vl_extern_test.ts`,
-// `tests/vl_extern_global_test.ts` and `tests/vl_extern_link_test.ts`.
+// `tests/vl/extern_global.test.vl` and `tests/vl/extern_link.test.vl`.
 //
 //   1. A `: void` extern is a result-less import (D1997): every call position reaches the
 //      host's function in order, and links to another unit's `: void` export.
@@ -17,7 +17,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { vlHostImports } from "../../compiler/vlHostImports.ts";
-import { CHAIN, CHAIN_LOGS, type Unit, VALUES, VALUES_LOGS, WITNESS } from "../support/externUnits.ts";
+import { CHAIN, CHAIN_LOGS, type Unit, VALUES, VALUES_LOGS, WITNESS, WITNESS_LOGS } from "./support/externUnits.ts";
 import { assertEq, buildFile, ROOT, SKIP, withDir } from "./support/vl.ts";
 
 const CASES = join(ROOT, "tests/cases/extern");
@@ -193,7 +193,7 @@ test("extern global: two separately built units share one global, and mutability
 // ── separately built units (D1999) ──────────────────────────────────────────────────────────
 
 test("extern link: a two-function unit's export satisfies another unit's import (D1999)", { skip: SKIP }, () =>
-  withDir("vl-node-extern-", (dir) => assertEq(link(buildUnits(dir, WITNESS)), "42,10", "logs")));
+  withDir("vl-node-extern-", (dir) => assertEq(link(buildUnits(dir, WITNESS)), WITNESS_LOGS, "logs")));
 
 test("extern link: a four-unit chain over every extern scalar and a closure unit", { skip: SKIP }, () =>
   withDir("vl-node-extern-", (dir) => {
