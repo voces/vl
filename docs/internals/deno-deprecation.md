@@ -162,10 +162,25 @@ already removes it; spend effort only on the genuinely Deno-specific residue (J1
     runs on native `vl run`.
   - Counts: 47 tests, 47 after (2 Deno, 45 Node). A mutated expectation fails in each moved
     file.
-- **J1 is closed for the sites listed above:** no `tests/*_test.ts` instantiates emitted wasm
-  on Deno through `WebAssembly.instantiate`. `scripts/wasm-runner-census.vl` still reads only
-  that spelling and the runner imports; widening it (`new WebAssembly.Instance`,
-  `WebAssembly.Module`/`validate`, the playground's `runProgram`) is the next step.
+- **The census is widened (2026-12-03).** `scripts/wasm-runner-census.vl` derives its population
+  from every engine spelling (`WebAssembly.instantiate`, `new WebAssembly.Instance`,
+  `new WebAssembly.Module`, `WebAssembly.compile`, `WebAssembly.validate`), from an import of a
+  `tests/support/` module whose code has one (`sharedInstance.ts`, `sharedInstanceDiff.ts`), and
+  from the playground's `runProgram`, over `tests/*.ts` and `tests/node/*.ts`. A new role,
+  `seed host`, is a file that runs the compiler seed itself on a JS engine (the LSP and playground
+  checkers, the one-instance probes). Each role's line splits Deno from Node. At the switch
+  (after #11581 merged): 64 files; 4 oracle shards, 22 standalone (12 Deno, 10 Node), 37 seed
+  hosts (36 Deno, 1 Node), 1 seed ABI.
+  - One Deno file still instantiates emitted wasm: `vl_dts_test.ts` (#11581, `vl build --dts`)
+    runs the module under a host stub that `deno check` types against the generated `.d.ts`. Its
+    claim is a TypeScript host's, so it is a `node --test` candidate once the stub is checked by
+    `tsc` or Node's type stripping. Every other Deno `standalone` runs its modules on `nativeRun`
+    or `vl run`, or compiles with the seed and runs natively.
+  - Emitted wasm also meets V8 through `WebAssembly.validate`, in four seed hosts that check the
+    module they just compiled in-process (`vl_instance_state_leak`, `vl_parse_replay`,
+    `vl_shared_instance_order`, `playground_claim_invalid_module`).
+  - The 36 Deno seed hosts are J2's TS-infra and probe population. They leave Deno with their
+    runner, not one by one as J1 sites.
 - **The 13 V8-only `@skip` cases run (2026-12-03).** The fs/args floor cases carried `@skip`
   because V8 could not build a WasmGC value; the oracle runs modules natively now, so all 13 are
   graded. `intrinsics/fs-roundtrip.vl` and `std/fs-write.vl` gained the `@hint` each was never
