@@ -167,8 +167,6 @@ vl_as_cast_trap_message_test.ts 0.3
 vl_effects_summary_test.ts 0.2
 vl_check_std_diag_test.ts 0.2
 vl_check_hygiene_test.ts 0.2
-vl_buffer_bytes_trap_message_test.ts 0.2
-vl_std_fs_permission_test.ts 0.2
 vl_ufcs_import_suffix_test.ts 0.2
 vl_check_module_lint_test.ts 0.2
 vl_check_exclude_test.ts 0.2
@@ -177,15 +175,9 @@ vl_std_cmd_test.ts 0.1
 vl_query_entry_only_test.ts 0.1
 vl_diag_span_test.ts 0.1
 vl_literal_byte_write_test.ts 0.1
-vl_std_comment_audience_test.ts 0.1
 vl_emit_diag_position_test.ts 0.1
-vl_immutable_const_global_test.ts 0.1
 vl_live_sites_test.ts 0.1
-vl_literal_note_scope_test.ts 0.1
-vl_seed_abi_test.ts 0.1
-vl_engine_fail_offset_test.ts 0.1
 vl_mono_arena_tick_test.ts 0.1
-vl_check_module_diag_test.ts 0.1
 vl_errno_agreement_test.ts 0.1
 vl_scan_passes_test.ts 0.1
 vl_host_floor_test.ts 0.1

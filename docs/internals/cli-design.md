@@ -174,7 +174,7 @@ successful exit code**.
 The number covers the **guest→host string element unit**, the **bulk `Load`/`Store`
 packing** over the staging window, and the **`CMD_*` table above**. Bump it in the
 same commit that changes any of them, in all three places (`hostAbi()`, `HOST_ABI`,
-and `EXPECTED_ABI` in `tests/vl_seed_abi_test.ts`).
+and `EXPECTED_ABI` in `tests/vl/seed_abi.test.vl`).
 
 **What went wrong without it.** #1848 flipped the string element unit while adding,
 removing and re-typing nothing — so every export probe still succeeded, the ABI
