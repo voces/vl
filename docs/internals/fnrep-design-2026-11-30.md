@@ -358,6 +358,10 @@ included, coordinator ruling 2026-12-03 on FNREP-12). The body names each row (f
 mechanism), and each is retired at R3. A row of any other mechanism, or a re-typed program whose
 output changes, still reds and needs its own ruling. FNREP-11 (`held-higher`) was the first: two
 rows in `tests/cases/functions/fn-type-param-names-positions.vl`.
+A named-function leaf is the same mechanism (coordinator ruling, 2026-12-03, on R4a): a row
+`fnrep N {nine} why=nofact` in `tests/cases/closures/generic-fn-value-bare-return-and-alias-to-hole-param.vl`,
+where R4a lifts `deliver() { return nine }`'s one-member result class. It is accepted on the same
+terms and retired at R3.
 
 ## 3. R1: the shadow
 
