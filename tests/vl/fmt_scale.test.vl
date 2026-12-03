@@ -1,0 +1,119 @@
+// `vl fmt` scales linearly and is idempotent on large inputs: doubling a ~1,725-line file of
+// functions, or a single-line list of 6,000 items, must not cost more than 3.5× (one retry of
+// each size absorbs a slow first run), must finish under 30 s, and must reformat to itself.
+
+import { fail, it } from "std:test"
+import { monotonicNanos } from "std:time"
+import { padStart } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, scratchDir, vl, writeIn } from "./support/harness"
+
+type Fmt = { code: i32, out: string, secs: f64 }
+
+const RATIO = 3.5
+
+function fmt(file: string): Fmt {
+  const t0 = monotonicNanos()
+  const r = vl(["fmt", file, "--compiler", env("VL_COMPILER_WASM")])
+  const secs = ((monotonicNanos() - t0) as f64) / 1000000000.0
+  return { code: r.code, out: decodeUtf8Lossy(r.stdout), secs: secs }
+}
+
+function genSource(count: i32): string {
+  let src = ""
+  let i = 0
+  while i < count {
+    src = src
+      + "function someLongishFunctionName"
+      + padStart("\{i}", 5, "0")
+      + "(argumentOne: i32): i32 {\n  argumentOne + \{i}\n}\n"
+    i = i + 1
+  }
+  return src + "print(0)\n"
+}
+
+function genListSource(count: i32): string {
+  let items = ""
+  let i = 0
+  while i < count {
+    if i > 0 { items = items + "," }
+    items = items + "\{i % 10}"
+    i = i + 1
+  }
+  return "function f() {\n  const a = ["
+    + items
+    + "]\n  print(a.length)\n}\nf()\n"
+}
+
+function check(r: Fmt, label: string, srcLen: i32) {
+  if r.code != 0 {
+    fail(
+      "fmt failed on the \{label} file (code \{r.code}) — likely the O(n²) regression",
+    )
+  }
+  if r.out.length < srcLen / 2 {
+    fail(
+      "fmt produced suspiciously little output on the \{label} file (\{r.out.length} bytes)",
+    )
+  }
+}
+
+function scaled(h: f64, b: f64): boolean {
+  let floor = h
+  if floor < 0.5 { floor = 0.5 }
+  return b > RATIO * floor
+}
+
+// Format `halfSrc` and `bigSrc` (twice the input), retry once when the ratio looks
+// superlinear, then require linear scaling and idempotence on the big one.
+function scaleCheck(
+  name: string,
+  halfSrc: string,
+  bigSrc: string,
+  what: string,
+) {
+  const d = scratchDir(name)
+  const half = writeIn(d, "half.vl", halfSrc)
+  const big = writeIn(d, "big.vl", bigSrc)
+  let rHalf = fmt(half)
+  check(rHalf, "half-size", bigSrc.length / 2)
+  let rBig = fmt(big)
+  check(rBig, "large", bigSrc.length)
+  if rBig.secs > 30.0 {
+    fail("fmt took \{rBig.secs}s on \{what} — O(n²) regression suspected")
+  }
+  if scaled(rHalf.secs, rBig.secs) {
+    const rHalf2 = fmt(half)
+    check(rHalf2, "half-size", bigSrc.length / 2)
+    const rBig2 = fmt(big)
+    check(rBig2, "large", bigSrc.length)
+    if rHalf2.secs < rHalf.secs { rHalf = rHalf2 }
+    if rBig2.secs < rBig.secs { rBig = rBig2 }
+  }
+  if scaled(rHalf.secs, rBig.secs) {
+    fail(
+      "fmt scales superlinearly on \{what}: \{rHalf.secs}s -> \{rBig.secs}s, > \{RATIO}x for 2x input — O(n²) regression suspected",
+    )
+  }
+  const r2 = fmt(writeIn(d, "big2.vl", rBig.out))
+  if r2.out != rBig.out { fail("fmt not idempotent on \{what}") }
+}
+
+it(
+  "vl-fmt-scale: a ~3500-line file formats linearly (no O(n²) crash/hang) and is idempotent",
+  () => {
+    scaleCheck("fmt-scale-fn", genSource(575), genSource(1150), "a large file")
+  },
+)
+
+it(
+  "vl-fmt-scale: a large single-line list formats linearly (no O(n²) crash/hang) and is idempotent",
+  () => {
+    scaleCheck(
+      "fmt-scale-list",
+      genListSource(6000),
+      genListSource(12000),
+      "a large single-line list",
+    )
+  },
+)

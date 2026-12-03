@@ -34,7 +34,7 @@ Every INTERNAL rule now declines unless that path is under a tree its ratchet co
 **The residual gap.** A consumer project that has its own top-level `compiler/` directory
 and runs `vl check compiler/x.vl` **relative** from its own root still gets the
 `compiler/` rules, because a relative target is trusted by spelling. Closing that with the
-staged cwd would break `tests/vl_compiler_no_interpolation_test.ts`, which pins exactly
+staged cwd would break `tests/vl/compiler_no_interpolation.test.vl`, which pins exactly
 that relative shape from a temp root, and the real fix is not a better path heuristic but
 the mechanism in [Repo-local rules](#repo-local-rules).
 
