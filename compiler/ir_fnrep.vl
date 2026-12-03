@@ -179,6 +179,7 @@ import {
   P,
   Param,
   Paren,
+  RetStmt,
   i32ToStr,
   nodeAt,
   nodeChildren,
@@ -3113,7 +3114,7 @@ export function irFnrepRetype(): i32 {
       if placeKind[q] != "r" { continue }
       const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
       if u < 0 { continue }
-      if !resultUnitDirect(u) {
+      if !resultUnitDirect(u) || !returnsRetyped(fnStmts[u], nodes) {
         resultByValue = true
       } else if !i32ListHas(resFns, fnStmts[u]) {
         resFns.push(fnStmts[u])
@@ -3836,6 +3837,35 @@ function resultUnitDirect(u: i32): boolean {
   if valueDecls[d] ?? false { return false }
   const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   return dn is FuncDecl && !fnNameIsLambda(dn.fnName)
+}
+
+// Whether every value function `fn` returns, outside a nested function, is a read or a lambda
+// among the class's re-typed nodes `nodes` (node, frame pairs): an expression such as an
+// assignment lowers its value at its operand's storage, not its node's type.
+function returnsRetyped(fn: i32, nodes: i32[]): boolean {
+  const f = if fn >= 0 && fn < P.nodes.length { nodeAt(fn) } else { null }
+  if !(f is FuncDecl) { return false }
+  const stack = [f.fnBody]
+  while stack.length > 0 {
+    const x = stack.pop()
+    if x < 0 || x >= P.nodes.length { continue }
+    const nx = nodeAt(x)
+    if nx is FuncDecl { continue }
+    if nx is RetStmt && nx.retArg >= 0 {
+      const a = unwrapParen(nx.retArg)
+      const na = nodeAt(a)
+      if !(na is Ident || na is FuncDecl) { return false }
+      let found = false
+      let i = 0
+      while i < nodes.length {
+        if nodes[i] == a { found = true }
+        i = i + 2
+      }
+      if !found { return false }
+    }
+    for c in nodeChildren(x) { stack.push(c) }
+  }
+  return true
 }
 
 // Function type `t` with its result at the class's storage: tagged by set `s` over `sorted`, or
