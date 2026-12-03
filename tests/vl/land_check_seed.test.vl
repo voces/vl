@@ -1,0 +1,34 @@
+// `scripts/land-check.sh` in a checkout with no seed of its own says so, loudly, before it asks
+// anything of GitHub: it never borrows another checkout's seed, which may predate this tree and
+// would read as the PR's build failure.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, runIn, scratchDir } from "./support/harness"
+
+// A git repo whose main checkout has a stub host and an empty seed, and a worktree `wt` with
+// neither, holding a copy of land-check.sh.
+const SETUP = "set -e\ngit init -q\necho x > README\ngit add README\ngit -c user.name=t -c user.email=t@t commit -qm x\ngit worktree add -q wt\nmkdir -p scripts/vl-host/target/release build\nprintf '#!/bin/sh\\nexit 0\\n' > scripts/vl-host/target/release/vl\nchmod 755 scripts/vl-host/target/release/vl\n: > build/vl-compiler.wasm\ncp \"$1\" wt/land-check.sh\n"
+
+it(
+  "land-check: a worktree with no seed is refused as seedless, though its main checkout has one",
+  () => {
+    const s = env("VL_STD")
+    const script = s.slice(0, s.length - 4) + "/scripts/land-check.sh"
+    const dir = scratchDir("land-check-seed")
+    const setup = runIn(dir, ["sh", "-c", SETUP, "setup", script])
+    if setup.code != 0 {
+      fail("fixture setup failed:\n" + decodeUtf8Lossy(setup.stderr))
+    }
+    const out = runIn(dir + "/wt", ["bash", dir + "/wt/land-check.sh", "1"])
+    const text = decodeUtf8Lossy(out.stdout)
+    const want = "LAND-NO: no seed for this tree (run refresh-compiler.sh)"
+    if (
+      out.code != 1
+      || !text.includes(want)
+      || text.includes("does not build")
+    ) {
+      fail("want exit 1 and \"" + want + "\", got exit \{out.code}: " + text)
+    }
+  },
+)
