@@ -333,6 +333,9 @@ let axTy: i32[] = [-1, -1]
 // By name, the source declarations carrying it, built at the first `srcKey`.
 let nameDecls: {[string]: i32} = Map()
 let namesBuilt = false
+// Each `Ident` under `root`, by the declaration it reads, keyed by `keyNN("r", root, decl)`.
+let readsByDecl: {[i64]: i32[]} = Map()
+let readsWalked: {[i32]: boolean} = Map()
 export let ufParent: i32[] = []
 let ufSize: i32[] = []
 let ufPtee: i32[] = []
@@ -504,6 +507,8 @@ export function irFnrepReset() {
   axReadTy = Map()
   nameDecls = Map()
   namesBuilt = false
+  readsByDecl = Map()
+  readsWalked = Map()
   instOrigBuilt = false
   cloneSlots = Map()
   dcCallee = []
@@ -1321,10 +1326,11 @@ export function srcKey(d: i32): string {
   if !namesBuilt {
     // The source tree only: mono's instances and clones hang off `fnStmts`, not the program.
     const xs: i32[] = [emitRootIx]
-    const seen: {[i32]: boolean} = Map()
+    const seen: boolean[] = []
+    while seen.length < P.nodes.length { seen.push(false) }
     while xs.length > 0 {
       const y = xs.pop()
-      if y < 0 || y >= P.nodes.length || (seen[y] ?? false) { continue }
+      if y < 0 || y >= P.nodes.length || seen[y] { continue }
       seen[y] = true
       const n = nodeAt(y)
       if n is FuncDecl { nameDecls[n.fnName] = (nameDecls[n.fnName] ?? 0) + 1 }
@@ -1773,11 +1779,16 @@ function noteCaller(callee: i32, caller: i32) {
 // Each unit's callers, from the pairs `noteCaller` kept.
 export function callersByCallee(): {[i32]: i32[]} {
   const out: {[i32]: i32[]} = Map()
+  const seen: {[i64]: boolean} = Map()
   let i = 0
   while i < ccCallee.length {
-    const cs = out[ccCallee[i]] ?? []
-    if !i32ListHas(cs, ccCaller[i]) { cs.push(ccCaller[i]) }
-    out[ccCallee[i]] = cs
+    const k = keyNN("c", ccCallee[i], ccCaller[i])
+    if !seen.has(k) {
+      seen[k] = true
+      const cs = out[ccCallee[i]] ?? []
+      cs.push(ccCaller[i])
+      out[ccCallee[i]] = cs
+    }
     i = i + 1
   }
   return out
@@ -2817,6 +2828,8 @@ export function irFnrepCallers(): {[i32]: i32[]} { return callersByCallee() }
 // remove those readers. A class whose places this cannot re-type keeps today's storage.
 export function irFnrepRetype(): i32 {
   flipUnits = []
+  readsByDecl = Map()
+  readsWalked = Map()
   decHeldShape = 0
   decHeldKeyed = 0
   decHeldReader = 0
@@ -3300,6 +3313,8 @@ export function irFnrepRetype(): i32 {
     gckDrop()
     readRepMemoAdvance()
   }
+  readsByDecl = Map()
+  readsWalked = Map()
   return decRetyped
 }
 
@@ -3549,14 +3564,29 @@ function retypeNodes(ps: i32[]): i32[] {
   return out
 }
 
-// Pushes onto `out` each `Ident` under `root` that reads declaration `d`.
+// Pushes onto `out` each `Ident` under `root` that reads declaration `d`, in the walk's order. Each
+// root is walked once a re-type (`readsIndex`), since a class's places share their roots.
 function readsOf(root: i32, d: i32, out: i32[]) {
+  if !readsWalked.has(root) { readsIndex(root) }
+  for x in readsByDecl[keyNN("r", root, d)] ?? [] {
+    if !i32ListHas(out, x) { out.push(x) }
+  }
+  return 0
+}
+
+function readsIndex(root: i32) {
+  readsWalked[root] = true
+  const seen: {[i32]: boolean} = Map()
   const stack: i32[] = [root]
   while stack.length > 0 {
     const x = stack.pop() ?? -1
     if x < 0 || x >= P.nodes.length { continue }
-    if nodeAt(x) is Ident && identDeclOf(x) == d && !i32ListHas(out, x) {
-      out.push(x)
+    if nodeAt(x) is Ident && !seen.has(x) {
+      seen[x] = true
+      const k = keyNN("r", root, identDeclOf(x))
+      const xs = readsByDecl[k] ?? []
+      xs.push(x)
+      readsByDecl[k] = xs
     }
     for k in nodeChildren(x) { stack.push(k) }
   }
