@@ -970,10 +970,18 @@ fn compile_engine(source_len: usize) -> Result<Engine> {
 /// pump. A serialized module loads only into an engine with the same tunables, the first
 /// GC heap size among them, so giving both the same heap makes them one configuration with
 /// one `.cwasm` sidecar instead of two copies of the same code.
+/// One per process, so the command-line parse and the command it starts share the seed
+/// `seed_module` loaded.
 fn copying_seed_engine() -> Result<Engine> {
+    static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
+    let mut slot = ENGINE.lock().unwrap();
+    if let Some(engine) = slot.as_ref() {
+        return Ok(engine.clone());
+    }
     let initial = compile_heap_initial(COPYING_COMPILE_HEAP_INITIAL)?;
     let engine = seed_engine_sized(Collector::Copying, Some(initial))?;
     register_seed_gc_engine(&engine, initial, seed_gc_grow_percent()?);
+    *slot = Some(engine.clone());
     Ok(engine)
 }
 
@@ -2050,7 +2058,7 @@ fn load_compiler_keep(
     engine: &Engine,
     source: &CompilerSource,
 ) -> Result<((Store<()>, Instance), Module)> {
-    let module = load_compiler_module(engine, source)?;
+    let module = seed_module(engine, source)?;
     start_guest_profile(engine, &module)?;
     let pair = instantiate_compiler(engine, &module, source)?;
     Ok((pair, module))
@@ -2082,6 +2090,25 @@ fn instantiate_compiler(
 /// out so `vl run --batch` can load + Cranelift-cache the compiler ONCE and then
 /// instantiate it freshly per case (a fresh Store per case keeps cases isolated;
 /// the Module — the expensive half — is engine-level and shareable).
+/// The seed's module for `engine`, loaded once per process: the command-line parse loads it
+/// first, and the command it starts compiles with the same one.
+fn seed_module(engine: &Engine, source: &CompilerSource) -> Result<Module> {
+    static LOADED: Mutex<Vec<(Engine, String, Module)>> = Mutex::new(Vec::new());
+    let id = match source {
+        CompilerSource::Path(p) => p.clone(),
+        CompilerSource::Embedded(_) => "\0embedded".to_string(),
+    };
+    let loaded = LOADED.lock().unwrap().iter()
+        .find(|(e, k, _)| Engine::same(e, engine) && *k == id)
+        .map(|(_, _, m)| m.clone());
+    if let Some(module) = loaded {
+        return Ok(module);
+    }
+    let module = load_compiler_module(engine, source)?;
+    LOADED.lock().unwrap().push((engine.clone(), id, module.clone()));
+    Ok(module)
+}
+
 fn load_compiler_module(engine: &Engine, source: &CompilerSource) -> Result<Module> {
     // Both cache paths carry the engine configuration, since a module compiled under
     // one only deserializes under a matching one (see `engine_cache_tag`).
@@ -6601,7 +6628,7 @@ fn run_batch(cl: &CommandLine) -> Result<()> {
             }
         });
     }
-    let module = load_compiler_module(&compile_engine, &compiler)?;
+    let module = seed_module(&compile_engine, &compiler)?;
     // Pre-link once; `instantiate_pre` re-checks nothing per case.
     let pre = from_compiler(Linker::new(&compile_engine).instantiate_pre(&module))?;
     // `run_batch` is the ONE loader that bypasses `load_compiler` (it holds the
