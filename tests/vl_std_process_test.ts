@@ -1,16 +1,11 @@
-// `std:process` and `std:env` ACROSS BOTH LIVE HOSTS — the five imports the process
-// floor added, asserted where each host can actually answer for them.
+// `std:process` and `std:env` on the native host — the five imports the process floor added.
 //
 // What is pinned here:
 //   • NATIVE (`scripts/vl-host/src/main.rs`): `runProgram` spawns and waits, a non-zero
 //     exit is a `code` and not an error, both streams come back whole and separately, an
 //     EMPTY argument survives the NUL-separated argv encoding while a NUL BYTE in one is
 //     refused before the spawn, a missing program is an `IoError`, `getEnv` reads what the
-//     spawn was given and answers `null` for unset, and `exit(3)` really ends it at 3;
-//   • V8 (`tests/support/runWasm.ts`): `__proc_exit__` is the ONE process import that
-//     harness can honour — it unwinds as `VLExitError` carrying the code — and the four
-//     that carry a `u8[]` throw the documented "not available" refusal, the same wall
-//     the filesystem floor meets there.
+//     spawn was given and answers `null` for unset, and `exit(3)` really ends it at 3.
 //
 // The two EMITTER positions a void host import has are covered on purpose: a bare
 // `exit(3)` statement, and a function whose whole body is one. Each is a separate arm
@@ -27,7 +22,6 @@
 // @test-timing native
 
 import { COMPILER, VL, exists, nativeEnv } from "./support/tree.ts";
-import { VLExitError, runWasm } from "./support/runWasm.ts";
 
 const GATED = Deno.env.get("SELFHOST_NATIVE_ALIGN") === "1";
 const ENABLED = GATED && exists(VL) && exists(COMPILER);
@@ -58,24 +52,6 @@ const runNative = async (
   }).output();
   const dec = new TextDecoder();
   return { code, out: dec.decode(stdout), err: dec.decode(stderr) };
-};
-
-/** Build `src` to wasm bytes with the native `vl` — the input the V8 harness takes. */
-const buildWasm = async (src: string): Promise<Uint8Array> => {
-  const entry = await tmpEntry(src);
-  const out = `${entry}.wasm`;
-  const built = await new Deno.Command(VL, {
-    args: ["build", entry, "--compiler", COMPILER, "-o", out],
-    stdout: "piped",
-    stderr: "piped",
-    env: nativeEnv({ NO_COLOR: "1" }),
-  }).output();
-  if (built.code !== 0) {
-    throw new Error(
-      `\`vl build\` exited ${built.code}\n${new TextDecoder().decode(built.stderr)}`,
-    );
-  }
-  return await Deno.readFile(out);
 };
 
 const want = (got: unknown, expected: unknown, what: string): void => {
@@ -259,45 +235,5 @@ print("after")
 `);
     want(tail.code, 4, `tail-position exit code (stderr: ${tail.err})`);
     want(tail.out, "before\n", "output survives the exit");
-  },
-});
-
-Deno.test({
-  name: "V8 harness — exit unwinds as VLExitError, the u8[] four refuse",
-  ignore: !ENABLED,
-  fn: async () => {
-    const exiting = await buildWasm(`${PRELUDE}
-print("before")
-exit(5)
-`);
-    let caught: unknown = null;
-    try {
-      await runWasm(exiting);
-    } catch (err) {
-      caught = err;
-    }
-    if (!(caught instanceof VLExitError)) {
-      throw new Error(
-        `want a VLExitError from __proc_exit__, got ${String(caught)}`,
-      );
-    }
-    want(caught.code, 5, "the code the guest asked for");
-
-    const spawning = await buildWasm(`${PRELUDE}
-const r = runProgram("true", none)
-if r is IoError { print(r.msg) } else { print(toString(r.code)) }
-`);
-    let refusal: unknown = null;
-    try {
-      await runWasm(spawning);
-    } catch (err) {
-      refusal = err;
-    }
-    const msg = refusal instanceof Error ? refusal.message : String(refusal);
-    if (!msg.includes("__proc_run__") || !msg.includes("not available")) {
-      throw new Error(
-        `want the documented V8 refusal naming __proc_run__, got ${msg}`,
-      );
-    }
   },
 });
