@@ -53,7 +53,7 @@ ratchet export-budget "$VL" check --budget scripts/export-budget-baseline.json -
 "$VL" run scripts/render-parse-census.vl --compiler "$SEED" -- --out "$T/render-parse.json" > /dev/null 2>&1
 ratchet render-parse-budget "$VL" check --budget scripts/render-parse-budget-baseline.json --findings "$T/render-parse.json" --compiler "$SEED" \
   :: "$VL" check --budget scripts/render-parse-budget-baseline.json --findings "$T/render-parse.json" --compiler "$SEED" --write-baseline
-# The pin-helper budget is a source count tests/budget_pin_helper_test.ts holds; a fall is lowered here.
+# The pin-helper budget is a source count tests/node/meta/budget_pin_helper.ts holds; a fall is lowered here.
 pin_was=$(grep -oE '"emit_mono.vl": [0-9]+' scripts/pin-helper-budget-baseline.json | grep -oE '[0-9]+$')
 pin_now=$(grep -cE '^(export )?function\s' compiler/emit_mono.vl 2>/dev/null || echo 0)
 if [ "$pin_now" -gt "$pin_was" ]; then echo "rebaseline: pin-helper-budget: ROSE $pin_was -> $pin_now, not written"; ROSE="$ROSE pin-helper-budget"

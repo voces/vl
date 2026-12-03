@@ -143,7 +143,7 @@ For the queue:
   the mechanism (IR dual-path growth, expected to shrink at I8), plus a per-train size column that
   names any single train at 1% or more (coordinator ruling, 2026-11-22; first instance #9560).
 - **Q12.** Before gating a candidate, check that every IR kind list is sorted
-  (`tests/ir_lists_layout_test.ts`), as well as every import block. Git's auto-merge unsorts both:
+  (`tests/node/meta/ir_lists_layout.ts`), as well as every import block. Git's auto-merge unsorts both:
   BJ1 (#9546 beside #9541) and BL2 (#9556 RNumIs after #9548 RNumUnionBin). A train built before a
   master scripts-only change carries that file in its first step, so its gate grades against
   master's current ratchets (queue practice).

@@ -9,7 +9,7 @@
 // byte for byte, prices it against the whole-array `writeFile`, and deletes it.
 //
 // The `vl_` prefix is load-bearing: it is one of the globs `ci-native` auto-discovers
-// (tests/ci_seed_coverage_test.ts).
+// (tests/node/meta/ci_seed_coverage.ts).
 //
 // GATING: env-gated (`SELFHOST_NATIVE_ALIGN=1`) AND requires the built binary + seed wasm,
 // so it self-ignores on a fresh clone and runs in `ci-native`.

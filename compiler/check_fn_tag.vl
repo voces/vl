@@ -442,6 +442,7 @@ export function fnTagDecide(rootIx: i32) {
   ftParamCalls = Map()
   ftListedAt = Map()
   ftLitLet = Map()
+  ftLitRet = []
   ftLetRefs = Map()
   ftLetElemCalls = Map()
   if !ftLate {
@@ -591,8 +592,8 @@ export function fnTagDecide(rootIx: i32) {
       }
     }
     // A set of two or more members whose results join to a union, held by an un-annotated list
-    // binding: its list is built at the members' ids, as one a call reads through is; closures of
-    // differing results have no one element (D17904).
+    // binding or a returned list literal: its list is built at the members' ids, as one a call
+    // reads through is; closures of differing results have no one element (D17904).
     if !ftLate && pass == 0 {
       ftDirectCountsGrow()
       for _lit, ld in ftLitLet {
@@ -600,7 +601,8 @@ export function fnTagDecide(rootIx: i32) {
         const lt = if dn is LetDecl && dn.letType < 0 { nodeTyOf(ld) } else { -1 }
         const la = if lt >= 0 && lt < T.tys.length { tyAt(lt) } else { null }
         const s = if la is TyArray { fnTagSetOfTy(tyElemOf(la)) } else { -1 }
-        const laf = if la is TyArray { tyAt(tyElemOf(la)) } else { null }
+        const lae = if la is TyArray { tyElemOf(la) } else { -1 }
+        const laf = if lae >= 0 && lae < T.tys.length { tyAt(lae) } else { null }
         if (
           s >= 0
           && fnTagMembers(s).length > 1
@@ -608,6 +610,25 @@ export function fnTagDecide(rootIx: i32) {
           && laf.fnRet >= 0
           && laf.fnRet < T.tys.length
           && tyAt(laf.fnRet) is TyUnion
+          && !i32ListHas(seen, s)
+        ) {
+          seen.push(s)
+          ftTry(rootIx, s, calls, mint)
+        }
+      }
+      for rl in ftLitRet {
+        const rt = nodeTyOf(rl)
+        const ra = if rt >= 0 && rt < T.tys.length { tyAt(rt) } else { null }
+        const s = if ra is TyArray { fnTagSetOfTy(tyElemOf(ra)) } else { -1 }
+        const rae = if ra is TyArray { tyElemOf(ra) } else { -1 }
+        const raf = if rae >= 0 && rae < T.tys.length { tyAt(rae) } else { null }
+        if (
+          s >= 0
+          && fnTagMembers(s).length > 1
+          && raf is TyFunc
+          && raf.fnRet >= 0
+          && raf.fnRet < T.tys.length
+          && tyAt(raf.fnRet) is TyUnion
           && !i32ListHas(seen, s)
         ) {
           seen.push(s)
@@ -4545,9 +4566,11 @@ export let ftHandedAt: {[i32]: i32[]} = Map()
 export let ftParamRefs: {[i32]: i32} = Map()
 export let ftParamCalls: {[i32]: i32[]} = Map()
 // Per function, the list literals naming it as an element; per list literal, the `let` it
-// initialises; per `let`, the names reading it and the calls through an element of it.
+// initialises; the list literals a `return` hands back; per `let`, the names reading it and the
+// calls through an element of it.
 export let ftListedAt: {[i32]: i32[]} = Map()
 export let ftLitLet: {[i32]: i32} = Map()
+export let ftLitRet: i32[] = []
 export let ftLetRefs: {[i32]: i32} = Map()
 export let ftLetElemCalls: {[i32]: i32[]} = Map()
 
@@ -4623,8 +4646,14 @@ function ftDirectCountsGrow() {
           ftLitLet[li] = x
         }
       }
+      RetStmt => {
+        const ri = parenPeelIx(n.retArg)
+        if ri >= 0 && ri < P.nodes.length && nodeAt(ri) is ArrayLit {
+          ftLitRet.push(ri)
+        }
+      }
       // No other node names a function.
-      NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | BinExpr | Member | OptMember | Paren | ErrExpr | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {}
+      NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | BinExpr | Member | OptMember | Paren | ErrExpr | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {}
     }
     x = x + 1
   }
@@ -7492,6 +7521,24 @@ function ftDstTakes(dst: i32, x: i32, s: i32): boolean {
   if dst == tx { return true }
   // Two lists nested alike whose function leaves both carry the set store the same ids (D15562).
   if ftListLeavesOfSet(dst, tx, s, 0) { return true }
+  // A flat list binding of the set read into another flat list of exactly the set stores its ids
+  // as they are; a literal builds its own elements, so it is not taken here (D18350).
+  const xi = parenPeelIx(x)
+  const da = if dst < T.tys.length { tyAt(dst) } else { null }
+  const xa = if tx >= 0 && tx < T.tys.length { tyAt(tx) } else { null }
+  if (
+    xi >= 0
+    && xi < P.nodes.length
+    && nodeAt(xi) is Ident
+    && da is TyArray
+    && xa is TyArray
+    && !tyElemOpen(da)
+    && !tyElemOpen(xa)
+    && fnTagSetOfTy(tyElemOf(da)) == s
+    && fnTagSetOfTy(tyElemOf(xa)) == s
+  ) {
+    return true
+  }
   // Two maps of one key whose values carry the set have one storage, a map of its ids (D15233),
   // as does a map of a set within it, decided with it (D15535).
   const dm = if dst < T.tys.length { tyAt(dst) } else { null }

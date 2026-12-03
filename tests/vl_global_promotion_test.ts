@@ -31,7 +31,7 @@
 //
 // The `vl_` prefix is load-bearing: it is one of the two globs `ci-native` auto-discovers,
 // and a seed-backed test matching neither glob nor an explicit ci.yml step runs NOWHERE
-// (`tests/ci_seed_coverage_test.ts` is the guard).
+// (`tests/node/meta/ci_seed_coverage.ts` is the guard).
 //
 // @test-timing native
 

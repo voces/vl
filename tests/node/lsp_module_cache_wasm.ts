@@ -14,7 +14,7 @@
 //     entry took the process to 2.8 GB (`docs/internals/perf-opportunities-2026-09.md` C2c).
 //
 // Correctness — a dependency edit must reach the importer, and reverting it must come
-// back — is graded in `tests/vl_instance_state_leak_test.ts`, beside the other
+// back — is graded in `tests/node/instance_state_leak.ts`, beside the other
 // one-instance-many-programs invariants.
 //
 // These load the real seed (`build/vl-compiler.wasm`); absent, they self-ignore.

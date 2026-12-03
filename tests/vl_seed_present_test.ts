@@ -6,7 +6,7 @@
 // Without `SELFHOST_NATIVE_ALIGN=1` it is ignored, and that is deliberate: the `ci` job runs
 // `deno task test` with no seed by design (ci-native builds the host before the seed exists), so a
 // fresh clone's `deno task test` grades only the seedless suites. ci-native grades the rest, and
-// `tests/ci_seed_coverage_test.ts` fails when a seed-backed test is wired into no ci-native step.
+// `tests/node/meta/ci_seed_coverage.ts` fails when a seed-backed test is wired into no ci-native step.
 //
 // The `vl_` prefix is load-bearing: it is one of the globs `ci-native` auto-discovers.
 //

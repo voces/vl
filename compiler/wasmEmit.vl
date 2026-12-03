@@ -17490,6 +17490,13 @@ function emitListEqGCore(kind: i32, slot: i32, fnIx: i32) {
 // After both operands of a compare across two element storages (`xrepEmitPair`): the cross-rep
 // loop over the operands' list kinds and slots, negated for `!=`.
 export function listEqXTail(e: BinExpr, fnIx: i32): i32 {
+  // A nullable side is guarded first (D18357).
+  if (
+    tyAdmitsNull(exprValueTyAt(e.binLeft, fnIx))
+    || tyAdmitsNull(exprValueTyAt(e.binRight, fnIx))
+  ) {
+    return listEqXNulTail(e, fnIx)
+  }
   const kA = eqgListKindOfExpr(e.binLeft, fnIx)
   const kB = eqgListKindOfExpr(e.binRight, fnIx)
   let sA = 0
@@ -17497,6 +17504,34 @@ export function listEqXTail(e: BinExpr, fnIx: i32): i32 {
   let sB = 0
   if kB == LBK_REF { sB = refListSlotOfExpr(e.binRight, fnIx) }
   if emitListEqXCore(kA, sA, kB, sB, fnIx) < 0 { return -1 }
+  if e.binOp == "!=" { fbI32Eqz() }
+  return 0
+}
+
+// `listEqXTail` where either list may be `null`: both parked, both null equal, one null unequal,
+// else the cross-rep loop over the two lists, negated for `!=`.
+function listEqXNulTail(e: BinExpr, fnIx: i32): i32 {
+  const kA = eqgListKindOfExpr(e.binLeft, fnIx)
+  const kB = eqgListKindOfExpr(e.binRight, fnIx)
+  const sA = if kA == LBK_REF { refListSlotOfExpr(e.binLeft, fnIx) } else { 0 }
+  const sB = if kB == LBK_REF { refListSlotOfExpr(e.binRight, fnIx) } else { 0 }
+  if kA < 0 || kB < 0 {
+    return emitFail(
+      "emitProgram: a nullable list compare across two storages has no list rep",
+    )
+  }
+  const la = irOnceRefSlotAt(catWrapIdxOf(kA, sA), 120)
+  const lb = irOnceRefSlotAt(catWrapIdxOf(kB, sB), 121)
+  fbLocalSet(lb)
+  fbLocalSet(la)
+  structEqApartNulOpen(la, lb)
+  fbLocalGet(la)
+  fbRefAsNonNull()
+  fbLocalGet(lb)
+  fbRefAsNonNull()
+  if emitListEqXCore(kA, sA, kB, sB, fnIx) < 0 { return -1 }
+  fbEnd()
+  fbEnd()
   if e.binOp == "!=" { fbI32Eqz() }
   return 0
 }
@@ -32901,9 +32936,14 @@ function listEqArmOf(e: BinExpr, exprIx: i32, fnIx: i32, lopK: EqCore): string {
   return if lopK != "none" && e.binOp != "+" { "nonnull" } else { "" }
 }
 
-// After one list compare operand: its narrowed read recovered and a view synced.
-export function listEqOperandTail(ix: i32, fnIx: i32): i32 {
-  if emitEqRecoverNarrowed(ix, fnIx) < 0 { return -1 }
+// After one list compare operand of compare `binIx`: its narrowed read recovered and a view
+// synced. A nullable side of a compare across storages stays raw for that compare's guard.
+export function listEqOperandTail(ix: i32, binIx: i32, fnIx: i32): i32 {
+  const e = nodeAt(binIx)
+  const raw = e is BinExpr
+    && eqRouteOf(e, binIx, fnIx) == "xrep"
+    && tyAdmitsNull(exprValueTyAt(ix, fnIx))
+  if !raw && emitEqRecoverNarrowed(ix, fnIx) < 0 { return -1 }
   svSyncRecv(ix, fnIx)
   return 0
 }

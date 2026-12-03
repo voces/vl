@@ -13,8 +13,9 @@
 # One run per head commit: adding the label while a run already sweeps this head (a PR opened
 # with the label sends both `opened` and `labeled`) does no work, and a run for an older head
 # of the same PR is cancelled by the newer one. A pull request grades the capability matrix's
-# touched templates plus one rotating eighth; the nightly schedule grades all of it on master
-# (testing-strategy.md §6, coordinator ruling 2026-12-02).
+# touched templates, those matrix-areas.txt maps its change to, and one rotating eighth, or all of
+# it under the `matrix-full` label; the nightly schedule grades all of it on master
+# (testing-strategy.md §6, coordinator rulings 2026-12-02 and 2026-12-03).
 name: Sweep
 
 on:
@@ -71,7 +72,8 @@ jobs:
           for row in $(gh api "repos/$REPO/actions/workflows/sweep.yml/runs?event=pull_request&per_page=100" \
               --jq ".workflow_runs[] | select(.status != \"completed\" and .id != $RUN and ([.pull_requests[].number] | index($PR))) | \"\(.id):\(.head_sha)\""); do
             id=${row%%:*}; sha=${row#*:}
-            if [ "$sha" != "$HEAD" ] || { [ "$ACTION" = unlabeled ] && [ "$LABEL" = sweep ]; }; then
+            if [ "$sha" != "$HEAD" ] || { [ "$ACTION" = unlabeled ] && [ "$LABEL" = sweep ]; } \
+              || { [ "$ACTION" = labeled ] && [ "$LABEL" = matrix-full ]; }; then
               echo "cancel run $id (head $sha)"
               gh api -X POST "repos/$REPO/actions/runs/$id/cancel" || echo "could not cancel $id"
             fi
@@ -135,11 +137,12 @@ jobs:
 
       # A `labeled` run has no work when another run already sweeps this head: one whose `plan`
       # ran or is running. An `opened` run whose `plan` was skipped (no label then) does not count.
+      # Adding `matrix-full` always sweeps: `supersede` cancels this head's partial runs for it.
       - name: One run per head
         id: dup
         run: |
           go=true
-          if [ "$ACTION" = labeled ]; then
+          if [ "$ACTION" = labeled ] && [ "$LABEL" != matrix-full ]; then
             for i in 1 2 3 4 5 6; do
               pending=0
               for id in $(gh api "repos/$REPO/actions/workflows/sweep.yml/runs?head_sha=$HEAD&event=pull_request&per_page=50" \
@@ -161,30 +164,22 @@ jobs:
           REPO: ${{ github.repository }}
           RUN: ${{ github.run_id }}
           ACTION: ${{ github.event.action }}
+          LABEL: ${{ github.event.label.name }}
           HEAD: ${{ steps.refs.outputs.head }}
 
-      # The matrix: every shard nightly and on a dispatch, or when a PR changes the grader; on
-      # any other PR one rotating eighth (by UTC day) plus the templates whose template or
-      # holdouts the PR touches.
+      # The matrix (scripts/matrix-select.sh, scripts/sweep.md "Matrix selection"): every shard
+      # nightly, on a dispatch, under the `matrix-full` label, or when a PR changes the grader; on
+      # any other PR one rotating eighth (by UTC day) plus the templates the PR touches and those
+      # scripts/capability-probes/matrix-areas.txt maps its change to.
       - name: Matrix shards
         id: matrix
         run: |
-          also=""
-          if [ "$MODE" != pr ] || ! git diff --quiet "$BASE" "$HEAD" -- scripts/capability-matrix.vl scripts/capability-matrix-shard.vl scripts/lib/probe-grade.vl; then
-            shards='[1,2,3,4,5,6,7,8]'
-          else
-            day=$(date -u +%j); shards="[$(( (10#$day % 8) + 1 ))]"
-            also=$(git diff --name-only "$BASE" "$HEAD" -- scripts/capability-probes/matrix scripts/capability-probes/matrix-holdouts \
-              | sed -nE 's#^scripts/capability-probes/matrix/([^/]+)\.matrix\.vl$#\1#p; s#^scripts/capability-probes/matrix-holdouts/([^/]+)/.*#\1#p' \
-              | sort -u | paste -sd, -)
-          fi
-          echo "shards=$shards" >> "$GITHUB_OUTPUT"
-          echo "also=$also" >> "$GITHUB_OUTPUT"
-          echo "matrix: shards $shards, also ${also:-none}"
+          scripts/matrix-select.sh "$MODE" "$BASE" "$HEAD" | tee -a "$GITHUB_OUTPUT"
         env:
           MODE: ${{ steps.refs.outputs.mode }}
           BASE: ${{ steps.refs.outputs.base }}
           HEAD: ${{ steps.refs.outputs.head }}
+          MATRIX_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'matrix-full') && '1' || '0' }}
 
   # One side's toolchain: the host binary, the proven fixpoint seed with its sidecars, and
   # `std/`, packed as artifact `sweep-side-<side>`. Keys and caches are ci.yml's `seed` job's,
@@ -508,6 +503,16 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+      # A step whose invocation this file spells takes its script from the same commit as this file
+      # (github.sha: the merge ref on a pull request), not from the head checked out above, so a
+      # head cut before a tooling port runs the script this YAML expects. The head's own changes
+      # to it are in the merge ref. A tooling port this job invokes adds its path here.
+      - name: Tooling from the workflow's commit
+        run: |
+          git fetch --no-tags --depth=1 origin "$SHA"
+          git checkout "$SHA" -- scripts/oracle
+        env:
+          SHA: ${{ github.sha }}
       # An `as!-trap:` owed entry (scripts/sweep.md, "Owed refusals") is accepted only where the
       # oracle traps on the same program: its verdicts, one trapping cell key a line.
       - name: Oracle verdicts for as!-trap entries
@@ -850,7 +855,8 @@ jobs:
   # The required status. A pull_request run's checks attach to the PR head SHA. `always()`, not
   # `!cancelled()`: a skipped job counts as passing, so a cancelled labelled sweep must fail.
   # FNREP R1's shadow gate (scripts/fnrep-shadow.vl, fnrep-r1-plan §7): the controls, then `lost` = 0
-  # at calls over the closures corpus and the self-compile, built by the head's shadow compiler
+  # at calls and the hold ratchet (holds-baseline.txt) over the closures corpus and the self-compile,
+  # built by the head's shadow compiler
   # (compiler/entry_tooling.vl, D18226). A pull request grades it only when its diff from the base
   # touches the FNREP surface (scripts/tooling-surface.sh fnrep); the nightly run grades it always.
   # gate.sh runs its fast subset (`--fast`) under the same filter.
@@ -900,6 +906,14 @@ jobs:
           tail -40 shadow.txt
           { echo "## FNREP shadow gate (exit $rc)"; echo; echo '```'; tail -40 shadow.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
+
+      # The holds over the whole corpus, reported nightly; `--check` above ratchets the closures
+      # corpus against scripts/fnrep-shadow/holds-baseline.txt on every run.
+      - name: FNREP holds, whole corpus
+        if: steps.surface.outputs.run == '1' && needs.plan.outputs.mode == 'nightly'
+        run: |
+          FNREP_SHADOW_COMPILER=build/shadow.wasm JOBS=4 scripts/vl-host/target/release/vl run scripts/fnrep-shadow.vl -- --holds --full > holds-full.txt 2>&1
+          { echo "## FNREP holds, tests/cases"; echo; echo '```'; cat holds-full.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - id: setup-deno-shadow
         if: steps.surface.outputs.run == '1'

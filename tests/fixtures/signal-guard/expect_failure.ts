@@ -1,5 +1,5 @@
 // A fixture, not a test: an expect-failure case whose child dies by a signal. Run without the
-// signal guard it passes, which is the hole; tests/ci_signal_guard_test.ts runs it both ways.
+// signal guard it passes, which is the hole; tests/node/meta/ci_signal_guard.ts runs it both ways.
 Deno.test("an expect-failure case whose child is SIGKILLed", async () => {
   const r = await new Deno.Command("bash", { args: ["-c", "kill -9 $$"] }).output();
   if (r.code === 0) throw new Error("want a failure");
