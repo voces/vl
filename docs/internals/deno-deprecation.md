@@ -168,13 +168,16 @@ already removes it; spend effort only on the genuinely Deno-specific residue (J1
   `tests/support/` module whose code has one (`sharedInstance.ts`, `sharedInstanceDiff.ts`), and
   from the playground's `runProgram`, over `tests/*.ts` and `tests/node/*.ts`. A new role,
   `seed host`, is a file that runs the compiler seed itself on a JS engine (the LSP and playground
-  checkers, the one-instance probes). Each role's line splits Deno from Node. At the switch: 63
-  files; 4 oracle shards, 21 standalone (11 Deno, 10 Node), 37 seed hosts (36 Deno, 1 Node), 1
-  seed ABI.
-  - No Deno file instantiates emitted wasm any more: every Deno `standalone` runs its modules on
-    `nativeRun` or `vl run`, or compiles with the seed and runs natively. What emitted wasm still
-    meets on Deno is `WebAssembly.validate`, in four seed hosts that check the module they just
-    compiled in-process (`vl_instance_state_leak`, `vl_parse_replay`,
+  checkers, the one-instance probes). Each role's line splits Deno from Node. At the switch
+  (after #11581 merged): 64 files; 4 oracle shards, 22 standalone (12 Deno, 10 Node), 37 seed
+  hosts (36 Deno, 1 Node), 1 seed ABI.
+  - One Deno file still instantiates emitted wasm: `vl_dts_test.ts` (#11581, `vl build --dts`)
+    runs the module under a host stub that `deno check` types against the generated `.d.ts`. Its
+    claim is a TypeScript host's, so it is a `node --test` candidate once the stub is checked by
+    `tsc` or Node's type stripping. Every other Deno `standalone` runs its modules on `nativeRun`
+    or `vl run`, or compiles with the seed and runs natively.
+  - Emitted wasm also meets V8 through `WebAssembly.validate`, in four seed hosts that check the
+    module they just compiled in-process (`vl_instance_state_leak`, `vl_parse_replay`,
     `vl_shared_instance_order`, `playground_claim_invalid_module`).
   - The 36 Deno seed hosts are J2's TS-infra and probe population. They leave Deno with their
     runner, not one by one as J1 sites.

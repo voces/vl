@@ -7,9 +7,9 @@
 // `let x: T = init` → `let x = init`.
 //
 // Conservatism is the rule: only flag when removal is PROVABLY type-identical. The
-// widening / hole cases (`let x: i64 = 5`, `: f64 = 5`, `: i32[] = []`,
-// `: i32 | null = null`) are NOT flagged — their context-free init type differs
-// from the annotation, so the annotation is load-bearing.
+// widening / hole cases (`let x: i64 = 5`, `: f64 = 5`, an `: i64[] = []` its pushes
+// infer as `i32[]`, `: i32 | null = null`) are NOT flagged — the type the init and its
+// uses infer differs from the annotation, so the annotation is load-bearing.
 //
 // GATING: env-gated (`SELFHOST_NATIVE_ALIGN=1`) + needs the built binary + seed.
 //
@@ -36,6 +36,24 @@ const check = async (source: string): Promise<{ code: number; err: string }> => 
       env: nativeEnv({ NO_COLOR: "1" }),
     }).output();
     return { code, err: new TextDecoder().decode(stderr) };
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+};
+
+// `vl run <file>` → its stdout.
+const run = async (source: string): Promise<string> => {
+  const dir = await Deno.makeTempDir({ prefix: "vl_redun_run_" });
+  const file = `${dir}/probe.vl`;
+  await Deno.writeTextFile(file, source);
+  try {
+    const { stdout } = await new Deno.Command(VL, {
+      args: ["run", file, "--compiler", COMPILER],
+      stdout: "piped",
+      stderr: "null",
+      env: nativeEnv({ NO_COLOR: "1" }),
+    }).output();
+    return new TextDecoder().decode(stdout);
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
@@ -86,14 +104,17 @@ Deno.test({
   name: "vl-check-redundant-type: does NOT flag widening / hole annotations (load-bearing)",
   ignore: !ENABLED,
   fn: async () => {
-    // i64/f64 widen the i32-default literal; `[]`/`null` need the annotation to
-    // infer their element/nullable type; a `const` bound to a string literal would
-    // otherwise hold the literal's type (D2198) — none is redundant.
+    // i64/f64 widen the i32-default literal; an `i64[]` its `push(1)` would infer as `i32[]` and a
+    // union element need their annotations (DECISIONS.md, "Map() infers its key and value from its
+    // uses"); `null` needs its nullable type; a `const` bound to a string literal would otherwise
+    // hold the literal's type (D2198) — none is redundant. The program checks clean, so the
+    // absence of a hint is not a program with errors withholding them.
     const r = await check(
-      "let w: i64 = 5\nlet f: f64 = 5\nlet xs: i32[] = []\nlet n: i32 | null = null\n" +
-        "const m: string = \"debug\"\n" +
-        "xs.push(1)\nprint(w + f + xs.length + m.length)\n",
+      "let w: i64 = 5\nlet f: f64 = 5\nlet xs: i64[] = []\nlet u: (i32 | string)[] = []\n" +
+        "let n: i32 | null = null\nconst m: string = \"debug\"\nxs.push(1)\nu.push(1)\n" +
+        "print(w)\nprint(f)\nprint(xs.length + u.length)\nprint(n ?? 0)\nprint(m.length)\n",
     );
+    if (r.code !== 0) throw new Error(`want a clean check, got rc ${r.code}:\n${r.err}`);
     const hits = redundantLines(r.err);
     if (hits.length !== 0) {
       throw new Error(`expected NO redundant hints, got ${hits.length}:\n${r.err}`);
@@ -152,12 +173,39 @@ Deno.test({
   name: "vl-check-redundant-type: --fix leaves widening / hole annotations in place",
   ignore: !ENABLED,
   fn: async () => {
-    const src = "let w: i64 = 5\nlet xs: i32[] = []\nxs.push(1)\nprint(w + xs.length)\n";
+    // `xs.push(1)` would infer `i32[]` and `u.push(1)` an `i32[]`, so `: i64[]` and the union are
+    // load-bearing.
+    const src = "let w: i64 = 5\nlet xs: i64[] = []\nlet u: (i32 | string)[] = []\n" +
+      "xs.push(1)\nu.push(1)\nprint(w + xs.length + u.length)\n";
     const r = await fix(src);
     // The annotations must survive (prefer-const may independently flip `let`→`const`,
     // so assert on the `name: T = …` shape, not the keyword).
-    if (!r.after.includes("w: i64 = 5") || !r.after.includes("xs: i32[] = []")) {
-      throw new Error(`a load-bearing annotation was wrongly removed:\n${r.after}`);
+    for (const keep of ["w: i64 = 5", "xs: i64[] = []", "u: (i32 | string)[] = []"]) {
+      if (!r.after.includes(keep)) {
+        throw new Error(`a load-bearing annotation (${keep}) was wrongly removed:\n${r.after}`);
+      }
+    }
+  },
+});
+
+Deno.test({
+  name: "vl-check-redundant-type: --fix removes an empty list's annotation its stores infer",
+  ignore: !ENABLED,
+  fn: async () => {
+    // `xs.push(1)` infers exactly `i32[]`, so `: i32[]` is redundant (the owner's 2026-12-03 Map()
+    // ruling, applied to `[]`); the fixed program checks clean and prints the same value.
+    const src = "let xs: i32[] = []\nxs.push(1)\nprint(xs.length + (xs[0] ?? 0))\n";
+    const r = await fix(src);
+    if (r.after.includes("xs: i32[]") || !r.after.includes("const xs = []")) {
+      throw new Error(`want the annotation removed, got:\n${r.after}`);
+    }
+    const c = await check(r.after);
+    if (c.code !== 0 || redundantLines(c.err).length !== 0) {
+      throw new Error(`want the fixed program clean, got rc ${c.code}:\n${c.err}`);
+    }
+    const [before, after] = [await run(src), await run(r.after)];
+    if (before !== "2\n" || after !== before) {
+      throw new Error(`want "2" before and after, got ${JSON.stringify(before)} → ${JSON.stringify(after)}`);
     }
   },
 });
