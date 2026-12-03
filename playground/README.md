@@ -57,12 +57,13 @@ without WasmGC, or a build that didn't ship the seed) — Run still works.
 ## Run it locally
 
 ```sh
-deno task playground
+npm ci
+npm run playground
 ```
 
 This builds the browser bundle and starts a static server, then open the printed
-URL (default <http://localhost:8000/>). The first build downloads esbuild and the
-Deno esbuild loader; subsequent builds are ~1s.
+URL (default <http://localhost:8000/>). esbuild runs on Node from `node_modules`;
+a build takes about 2s.
 
 Open the page over HTTP (not `file://`) — module scripts and the bundle's MIME
 type require it, which is what the bundled server provides. Note the served page
@@ -73,9 +74,9 @@ Sub-tasks:
 
 | Task | What it does |
 | --- | --- |
-| `deno task playground:build` | Bundle `playground/src/main.ts` -> `playground/dist/playground-<hash>.{js,css}` + the resolved `dist/index.html` |
-| `deno task playground` | Build, then serve `playground/dist/` (pass `--port N` after the script to change the port) |
-| `deno task playground:verify` | Headless check that the browser bundle compiles + runs (see below) |
+| `npm run playground:build` | Bundle `playground/src/main.ts` -> `playground/dist/playground-<hash>.{js,css}` + the resolved `dist/index.html` |
+| `npm run playground` | Build, then serve `playground/dist/` (`npm run playground -- --port N` changes the port) |
+| `npm run playground:verify` | Headless check that the browser bundle compiles + runs (see below) |
 
 The build lands in `playground/dist/` (git-ignored), which is **self-contained**:
 the resolved `index.html`, the content-hashed entry pair, the code-split chunks
@@ -119,9 +120,9 @@ resolution is a build error rather than a visitor's 404.
 
 ## How it's built
 
-`build.ts` bundles with **esbuild + `esbuild-deno-loader`** so resolution matches
-Deno (the root `deno.json` import map + the `.ts` sloppy-import graph), targeting
-`platform: browser`, `format: esm`, `conditions: ["browser"]`.
+`build.ts` bundles with **esbuild on Node**, resolving bare imports from the root
+`node_modules`, targeting `platform: browser`, `format: esm`,
+`conditions: ["browser"]`.
 
 **Code-splitting** is on (`splitting: true`, `outdir`): the entry is
 `playground-<hash>.js` (~2 MB) and everything reached only through a dynamic
@@ -136,7 +137,7 @@ it is the only way to be sure the names in `index.html` are the names on disk.
 (An entry embeds the specifier of every chunk it imports, so a change anywhere in
 the graph renames a chunk and therefore renames the entry too.)
 
-**Monaco** (`npm:monaco-editor`) is bundled through the same pipeline. Its ESM
+**Monaco** (`monaco-editor`) is bundled through the same pipeline. Its ESM
 imports `.css` (widget styles) and a `.ttf` (the codicon icon font); esbuild
 emits the CSS into a sibling `dist/playground-<hash>.css` (loaded by the built
 `index.html`) and a
@@ -148,15 +149,10 @@ plus every VL provider run on the **main thread**. (A worker-isolated provider
 setup, like the real VS Code extension's, is a deferred follow-up — see ROADMAP
 E3; it isn't needed for correctness here.)
 
-Two small esbuild plugins handle the binaryen integration:
-
-- **`binaryen-esm`** — the Deno loader resolves the bare `binaryen` import to the
-  package's `index.d.ts` (types only), which esbuild can't bundle. The plugin
-  redirects it to the real ESM `index.js`.
-- **`node-builtins-external`** — binaryen's Emscripten glue has a Node-only branch
-  (`if (isNode) await import("node:module")`) that never executes in a browser.
-  Marking `node:*` external keeps it a runtime dynamic `import()` the dead branch
-  never reaches.
+binaryen's Emscripten glue has a Node-only branch
+(`if (isNode) await import("node:module")`) that never executes in a browser.
+`external: ["node:*"]` keeps it a runtime dynamic `import()` the dead branch never
+reaches.
 
 ### binaryen in the browser (WAT only) — it works
 
@@ -173,7 +169,7 @@ status instead of a silent hang, and the editor features + Run stay disabled.
 
 ## Verifying
 
-`deno task playground:verify` is a headless proof that the **browser bundle**
+`npm run playground:verify` is a headless proof that the **browser bundle**
 works. It re-bundles the DOM-free modules (`src/playground.ts` and the pure
 `src/lspAdapter.ts`) with the identical esbuild settings, imports the artifacts,
 and asserts:
@@ -196,14 +192,14 @@ and asserts:
   and the bundle fetching that exact name.
 
 The Run-path and LSP checks drive the on-disk seed (the headless analogue of the
-page's fetch); they self-skip if it isn't built. Note: under Deno the bundle is
+page's fetch); they self-skip if it isn't built. Note: under Node the bundle is
 imported from a temp file (not a `data:` URL) because binaryen's glue (lazily
-loaded for WAT) detects `globalThis.process` and takes its Node branch; in a real
-browser `process` is undefined and that branch is skipped.
+loaded for WAT) takes its Node branch, which needs a file URL; in a real browser
+that branch is skipped.
 
 ### Manual in-browser check
 
-1. `deno task playground` and open the URL.
+1. `npm run playground` and open the URL.
 2. The status line shows "Loading compiler…" then "Ready." (the self-hosted seed
    fetched + instantiated); the Monaco editor renders with the print sample.
 3. You should see **syntax colours** (keywords, strings, numbers, and
