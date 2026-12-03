@@ -5,32 +5,40 @@
 // Nothing here decides storage; `fnTagDecide` reads it.
 
 import { i32ToStr } from "./ast"
+import { cwEnclosingFnOf } from "./check_write_scan"
 
 // One row per (outer call, hole call): the callee's type and each argument's type there, -1 for
 // an argument no bound has named.
 let arOuter: i32[] = []
+let arOuterFn: i32[] = []
 let arHole: i32[] = []
 let arCallee: i32[] = []
 let arFrom: i32[] = []
 let arArgs: i32[][] = []
 let arSlot: {[string]: i32} = Map()
+let arByHole: {[i32]: i32[]} = Map()
+let arFns: i32[][] = []
 
 // Clears the table (called with the checker's other per-run state).
 export function arrowReset() {
   arOuter = []
+  arOuterFn = []
   arHole = []
   arCallee = []
   arFrom = []
   arArgs = []
   arSlot = Map()
+  arByHole = Map()
+  arFns = []
   return 0
 }
 
-// Records that hole call `hole` in the callee of call `outer` calls `callee`, handed by the outer
-// call's argument node `from` (-1 when none), with argument `n` (1-based) of type `arg` there. A
-// later solve of the same pair overwrites what it names.
+// Records that hole call `hole` in the callee of call `outer` (declaration `outerFn`) calls
+// `callee`, handed by the outer call's argument node `from` (-1 when none), with argument `n`
+// (1-based) of type `arg` there. A later solve of the same pair overwrites what it names.
 export function arrowNote(
   outer: i32,
+  outerFn: i32,
   hole: i32,
   callee: i32,
   from: i32,
@@ -44,10 +52,15 @@ export function arrowNote(
     r = arOuter.length
     arSlot[k] = r
     arOuter.push(outer)
+    arOuterFn.push(outerFn)
     arHole.push(hole)
     arCallee.push(callee)
     arFrom.push(from)
     arArgs.push([])
+    arFns.push([])
+    const rs = arByHole.get(hole) ?? []
+    rs.push(r)
+    arByHole.set(hole, rs)
   }
   arCallee[r] = callee
   arFrom[r] = from
@@ -62,6 +75,9 @@ export function arrowCount(): i32 { return arOuter.length }
 // Row `r`'s outer call.
 export function arrowOuterOf(r: i32): i32 { return arOuter[r] }
 
+// The declaration row `r`'s outer call calls, -1 when the solve named none.
+export function arrowOuterFnOf(r: i32): i32 { return arOuterFn[r] }
+
 // Row `r`'s hole call, a call in the outer call's callee.
 export function arrowHoleOf(r: i32): i32 { return arHole[r] }
 
@@ -73,3 +89,22 @@ export function arrowFromOf(r: i32): i32 { return arFrom[r] }
 
 // Row `r`'s argument types at the outer call, -1 for an argument no bound names.
 export function arrowArgsOf(r: i32): i32[] { return arArgs[r] }
+
+// The rows whose hole call is `hole`, in noting order.
+export function arrowRowsAt(hole: i32): i32[] {
+  return arByHole.get(hole) ?? []
+}
+
+// The functions enclosing row `r`'s outer call, innermost first; [-1] when it is in none. Walked
+// once per row: a row's outer call never changes.
+export function arrowFnsOf(r: i32): i32[] {
+  if arFns[r].length == 0 {
+    let f = cwEnclosingFnOf(arOuter[r])
+    while f >= 0 {
+      arFns[r].push(f)
+      f = cwEnclosingFnOf(f)
+    }
+    if arFns[r].length == 0 { arFns[r].push(-1) }
+  }
+  return arFns[r]
+}

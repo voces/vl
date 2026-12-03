@@ -504,7 +504,7 @@ Deno.test({
 // THE SETS ARE READ FROM THE TREE, NOT COPIED INTO IT. `scripts/ladder-sets.vl`
 // re-derives every closed set from the `export type` that declares it and compares
 // against `compiler/lint.vl`'s `const kl<Name>` arrays, exiting non-zero on any drift —
-// the same contract tests/vl_scan_passes_test.ts enforces on `asPasses`. A drifting set
+// the same contract tests/vl/scan_passes.test.vl enforces on `asPasses`. A drifting set
 // The committed tree is the `kind-ladder sets` row of scripts/gate.sh and its own ci.yml step;
 // this holds the check itself to a copy of compiler/ with one new closed set, which it must name.
 const sets = async (args: string[]) => {

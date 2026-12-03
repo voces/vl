@@ -1,0 +1,139 @@
+// `vl check --severity <level>` both gates the exit code (fails on any diagnostic at or above
+// the level; default `error`) and floors what prints (with no flag, everything prints).
+// Severity order, high to low: error, warning, info, hint.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, scratchDir, vl, writeIn } from "./support/harness"
+
+type Run = { code: i32, err: string }
+
+const WARNING_SRC = "let x = 1\n"
+const HINT_SRC = "let _x = 1\n"
+const ERROR_SRC = "let x: string = 5\n"
+
+// `vl check <tmp>/probe.vl --concise` on `source` with `flags`; exit code and stderr.
+function check(name: string, source: string, flags: string[]): Run {
+  const d = scratchDir("sev-" + name)
+  const file = writeIn(d, "probe.vl", source)
+  const all = [
+    "check",
+    file,
+    "--concise",
+    "--compiler",
+    env("VL_COMPILER_WASM"),
+  ]
+  for f in flags { all.push(f) }
+  const r = vl(all)
+  return { code: r.code, err: decodeUtf8Lossy(r.stderr) }
+}
+
+it("vl-check-severity: a warning exits 0 by default (only errors fail)", () => {
+  const r = check("warn-default", WARNING_SRC, [])
+  if r.code != 0 { fail("expected exit 0, got \{r.code}") }
+})
+
+it(
+  "vl-check-severity: --severity error (explicit default) ignores a warning",
+  () => {
+    const r = check("warn-error", WARNING_SRC, ["--severity", "error"])
+    if r.code != 0 { fail("expected exit 0, got \{r.code}") }
+  },
+)
+
+it("vl-check-severity: --severity warning makes a warning fail", () => {
+  const r = check("warn-warning", WARNING_SRC, ["--severity", "warning"])
+  if r.code != 1 { fail("expected exit 1, got \{r.code}") }
+})
+
+it(
+  "vl-check-severity: --severity=warning (inline form) also fails on a warning",
+  () => {
+    const r = check("warn-inline", WARNING_SRC, ["--severity=warning"])
+    if r.code != 1 { fail("expected inline form honoured, got \{r.code}") }
+  },
+)
+
+it("vl-check-severity: a hint does NOT gate under --severity warning", () => {
+  const r = check("hint-warning", HINT_SRC, ["--severity", "warning"])
+  if r.code != 0 { fail("expected hint below warning, got \{r.code}") }
+})
+
+it("vl-check-severity: a hint DOES gate under --severity hint", () => {
+  const r = check("hint-hint", HINT_SRC, ["--severity", "hint"])
+  if r.code != 1 { fail("expected hint to gate at hint, got \{r.code}") }
+})
+
+it("vl-check-severity: an error always fails, even by default", () => {
+  const r = check("error-default", ERROR_SRC, [])
+  if r.code != 1 { fail("expected error to fail, got \{r.code}") }
+})
+
+it(
+  "vl-check-severity: an unknown --severity level errors cleanly (exit 2)",
+  () => {
+    const r = check("bogus", WARNING_SRC, ["--severity", "bogus"])
+    if r.code != 2 { fail("expected clean usage error (2), got \{r.code}") }
+    if !r.err.includes("invalid --severity") {
+      fail("expected an \"invalid --severity\" message, got:\n" + r.err)
+    }
+  },
+)
+
+it(
+  "vl-check-severity: no flag still PRINTS a warning (default shows all)",
+  () => {
+    const r = check("show-warn", WARNING_SRC, [])
+    if !(r.err.includes("warning") && r.err.includes("Unused")) {
+      fail("default should display the warning, got:\n" + r.err)
+    }
+  },
+)
+
+it("vl-check-severity: no flag still PRINTS a hint (default shows all)", () => {
+  const r = check("show-hint", HINT_SRC, [])
+  if !(r.err.includes("hint") && r.err.includes("Intentionally-unused")) {
+    fail("default should display the hint, got:\n" + r.err)
+  }
+})
+
+it(
+  "vl-check-severity: --severity warning PRINTS a warning but HIDES a hint",
+  () => {
+    const warn = check("floor-warn-w", WARNING_SRC, ["--severity", "warning"])
+    if !warn.err.includes("Unused") {
+      fail("--severity warning should display the warning, got:\n" + warn.err)
+    }
+    const hint = check("floor-warn-h", HINT_SRC, ["--severity", "warning"])
+    if (
+      hint.err.includes("Intentionally-unused")
+      || hint.err.includes("hint [")
+    ) {
+      fail("--severity warning should hide the hint, got:\n" + hint.err)
+    }
+  },
+)
+
+it(
+  "vl-check-severity: --severity error PRINTS an error but HIDES a warning",
+  () => {
+    const e = check("floor-err-e", ERROR_SRC, ["--severity", "error"])
+    if !e.err.includes("error [") {
+      fail("--severity error should display the error, got:\n" + e.err)
+    }
+    const w = check("floor-err-w", WARNING_SRC, ["--severity", "error"])
+    if w.err.includes("Unused") || w.err.includes("warning [") {
+      fail("--severity error should hide the warning, got:\n" + w.err)
+    }
+  },
+)
+
+it(
+  "vl-check-severity: --severity hint shows everything (hint is the floor)",
+  () => {
+    const r = check("floor-hint", HINT_SRC, ["--severity", "hint"])
+    if !r.err.includes("Intentionally-unused") {
+      fail("--severity hint should still display the hint, got:\n" + r.err)
+    }
+  },
+)

@@ -1,0 +1,107 @@
+// `$VL_CHECK_COST`: the checker's cost report prints only when asked, names each full check pass
+// by cause, and counts the type arena's rows beside its structurally distinct ones (#10525, S0).
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { join, replaceAll, split, startsWith } from "std:str"
+import { parseI32 } from "std:fmt"
+import { includes } from "std:array"
+import { env, runIn, scratchDir, writeIn } from "./support/harness"
+
+const PROGRAM = "const xs = []\nxs.push(1.5)\nprint(xs[0])\n"
+
+// `vl check --codegen` on PROGRAM from the checkout root, `extra` in its environment; its stderr
+// with the program's path spelled `<p>`.
+function checkCodegen(name: string, extra: string[]): string {
+  const path = writeIn(scratchDir(name), "p.vl", PROGRAM)
+  const s = env("VL_STD")
+  const argv = ["env"]
+  for e in extra { argv.push(e) }
+  for a in [
+    env("VL_BIN"),
+    "check",
+    "--codegen",
+    "--compiler",
+    env("VL_COMPILER_WASM"),
+    path,
+  ] {
+    argv.push(a)
+  }
+  return replaceAll(
+    decodeUtf8Lossy(runIn(s.slice(0, s.length - 4), argv).stderr),
+    path,
+    "<p>",
+  )
+}
+
+function num(s: string): i32 {
+  const n = parseI32(s)
+  if n is i32 { return n }
+  return -1
+}
+
+function lastWord(s: string): string {
+  const ws = split(s, " ")
+  return ws[ws.length - 1]
+}
+
+it("check cost: unset, no [check-cost] row", () => {
+  const err = checkCodegen("check-cost-off", [])
+  if err.includes("[check-cost]") {
+    fail("want no [check-cost] row unasked\ngot:\n" + err)
+  }
+})
+
+it(
+  "check cost: passes by cause, and the arena's distinct rows, minted and solved, within its rows",
+  () => {
+    const err = checkCodegen("check-cost-on", ["VL_CHECK_COST=1"])
+    const pre = "[check-cost] <p>: "
+    const rows: string[] = []
+    for l in split(err, "\n") {
+      if startsWith(l, pre) { rows.push(l.slice(pre.length, l.length)) }
+    }
+    let passes = ""
+    let first = ""
+    let arena = ""
+    for r in rows {
+      if passes == "" && startsWith(r, "passes ") { passes = r }
+      if first == "" && startsWith(r, "pass first ") { first = r }
+      if arena == "" && startsWith(r, "arena rows ") { arena = r }
+    }
+    if passes == "" || first != "pass first 1" || arena == "" {
+      fail(
+        "want a passes row, \"pass first 1\" and an arena row\ngot:\n"
+          + join(rows, "\n"),
+      )
+    }
+    const n = num(split(passes, " ")[1])
+    let byCause = 0
+    for r in rows {
+      if startsWith(r, "pass ") { byCause = byCause + num(lastWord(r)) }
+    }
+    if n < 1 || byCause != n {
+      fail("want the causes to sum to the passes (\{n})\ngot: \{byCause}")
+    }
+    const w = split(arena, " ")
+    let ok = w.length == 7
+      && w[0] == "arena"
+      && w[1] == "rows"
+      && w[3] == "distinct"
+      && w[5] == "solved"
+    if ok {
+      const arenaRows = num(w[2])
+      const minted = num(w[4])
+      const solved = num(w[6])
+      ok = arenaRows >= 0
+        && minted >= 0
+        && solved >= 1
+        && solved <= minted
+        && minted <= arenaRows
+    }
+    if !ok { fail("want 0 < solved <= distinct <= rows\ngot: " + arena) }
+    if !includes(rows, "interned stale 0") {
+      fail("want \"interned stale 0\"\ngot:\n" + join(rows, "\n"))
+    }
+  },
+)

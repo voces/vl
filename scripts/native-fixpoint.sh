@@ -16,6 +16,8 @@
 # glue — the module system carries the structure. ~6s total.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# A fixpoint is an observed compile, never a cached one.
+export VL_NO_COMPILE_CACHE=1
 
 VL="${VL:-scripts/vl-host/target/release/vl}"
 # The self-compile's collector is a CHOICE, not the default's accident: copying from a 2 GiB

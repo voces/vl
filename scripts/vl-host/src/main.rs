@@ -222,6 +222,12 @@ fn version_report() -> String {
     let mut out = version_line();
     out.push('\n');
     out += &format!("commit:  {}\n", env!("VL_BUILD_COMMIT"));
+    // The compile cache keys every result on this id (build.rs `stamp_host_build_id`).
+    let features = match env!("VL_HOST_FEATURES") {
+        "" => "none",
+        f => f,
+    };
+    out += &format!("host:    {} (features: {features})\n", env!("VL_HOST_BUILD_ID"));
 
     let (seed, seed_origin) = resolve_compiler_with_origin(None);
     let (seed_where, seed_info) = match &seed {
@@ -538,7 +544,7 @@ fn read_std_module(name: &str) -> Option<String> {
 /// `<name>\0<byte length>\0<source>\0` per module, in sorted name order.
 ///
 /// `stdHash` in scripts/gen-std.vl computes the same digest over the same tree,
-/// and tests/vl_std_cmd_test.ts compares the two — so the answer this prints is
+/// and tests/vl/std_cmd.test.vl compares the two — so the answer this prints is
 /// cross-checked against an independent implementation rather than trusted. The
 /// length joins the fields so no rename can forge another tree's digest. Not
 /// cryptographic: it answers "is this the std that binary was built with".
@@ -3485,6 +3491,86 @@ enum Names {
 ///
 /// `$VL_PROFILE_GUEST` rides in `load_compiler`, which arms the store this call runs
 /// on; `engine` has to have come from `seed_engine` or the sampler never fires.
+/// A program the compiler refused: the parse, type or emit error it reported, and the notes
+/// printed before it. Both are functions of the compile's inputs, so the compile cache stores
+/// them (`pack_compile`) and a hit prints them again and exits as the cold run did.
+struct Refused {
+    text: String,
+    notes: Vec<String>,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::fmt::Debug for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// A compile's result as a compile-cache blob: `0` and the module when `valid` accepts it,
+/// or `1`, the notes and the text of a bare `Refused`. Anything else is `None`: a trap, an
+/// invalid module, a refusal with context around it, or one printed with a backtrace.
+fn pack_compile<X>(r: &Result<(Vec<u8>, X)>, valid: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
+    match r {
+        Ok((bytes, _)) => valid(bytes).then(|| [&[0u8][..], bytes].concat()),
+        Err(e) => {
+            if compile_cache::backtraces_on() || e.chain().count() != 1 {
+                return None;
+            }
+            let refused = e.downcast_ref::<Refused>()?;
+            let mut v = vec![1u8];
+            v.extend_from_slice(&(refused.notes.len() as u64).to_le_bytes());
+            for s in refused.notes.iter().chain([&refused.text]) {
+                v.extend_from_slice(&(s.len() as u64).to_le_bytes());
+                v.extend_from_slice(s.as_bytes());
+            }
+            Some(v)
+        }
+    }
+}
+
+/// `pack_compile`'s inverse, as a hit's result: a refusal prints its notes, as the cold
+/// compile did, and returns the same error. A blob it did not write exits 71.
+fn unpack_compile<X>(blob: Vec<u8>) -> Result<(Vec<u8>, Option<X>)> {
+    fn strings(b: &[u8]) -> Option<Vec<String>> {
+        let n = usize::try_from(u64::from_le_bytes(b.get(..8)?.try_into().ok()?)).ok()?;
+        let mut at = 8;
+        let mut out = Vec::new();
+        for _ in 0..=n {
+            let len = usize::try_from(u64::from_le_bytes(b.get(at..at + 8)?.try_into().ok()?)).ok()?;
+            let s = b.get(at + 8..(at + 8).checked_add(len)?)?;
+            out.push(String::from_utf8(s.to_vec()).ok()?);
+            at += 8 + len;
+        }
+        (at == b.len()).then_some(out)
+    }
+    match blob.first() {
+        Some(0) => Ok((blob[1..].to_vec(), None)),
+        Some(1) => match strings(&blob[1..]) {
+            Some(mut notes) => {
+                let text = notes.pop().unwrap_or_default();
+                for note in &notes {
+                    eprintln!("{note}");
+                }
+                Err(Error::new(Refused { text, notes }))
+            }
+            None => malformed_cached_result(),
+        },
+        _ => malformed_cached_result(),
+    }
+}
+
+fn malformed_cached_result() -> ! {
+    eprintln!("vl: compile cache: a malformed cached result");
+    std::process::exit(compile_cache::EXIT_CACHE_MISMATCH);
+}
+
 fn compile_vl_located(
     engine: &Engine,
     compiler: &CompilerSource,
@@ -3509,10 +3595,14 @@ fn compile_vl_located(
     let soft = soft_refusals(&inst, &mut store);
     let bytes = match compiled {
         Err(refusal) => {
-            for (name, msg) in &soft {
-                eprintln!("{}", soft_note(name, msg));
+            let notes: Vec<String> = soft.iter().map(|(name, msg)| soft_note(name, msg)).collect();
+            for note in &notes {
+                eprintln!("{note}");
             }
-            return Err(refusal);
+            return Err(match refusal.downcast::<Refused>() {
+                Ok(r) => Error::new(Refused { notes, ..r }),
+                Err(e) => e,
+            });
         }
         Ok(b) => b,
     };
@@ -4251,7 +4341,10 @@ fn compile_vl_instance(
             _ => "emit",
         };
         let diags = from_compiler(render_diags(inst, store, source_path))?;
-        bail!("{stage} error\n{}", diags.trim_end());
+        return Err(Error::new(Refused {
+            text: format!("{stage} error\n{}", diags.trim_end()),
+            notes: Vec::new(),
+        }));
     }
     let bytes = from_compiler(phase!("readback", result.read(&mut store)))?;
     if rep_shadow {
@@ -7336,12 +7429,16 @@ fn compile_and_run(
                 link,
             )
         },
-        |r: &(Vec<u8>, Option<(Store<()>, Instance)>)| {
-            let m = user_module(run_engine, &r.0).ok()?;
-            *compiled.borrow_mut() = Some(m);
-            Some(r.0.clone())
+        |r: &Result<(Vec<u8>, Option<(Store<()>, Instance)>)>| {
+            pack_compile(r, |b| match user_module(run_engine, b) {
+                Ok(m) => {
+                    *compiled.borrow_mut() = Some(m);
+                    true
+                }
+                Err(_) => false,
+            })
         },
-        |b| (b, None),
+        unpack_compile,
     )?;
     // The third seam, like the other two: `None` on every real run. A bypass variable, so
     // the cache is off and `compiled` is empty whenever it fires.
@@ -7360,21 +7457,24 @@ fn compile_and_run(
 
 /// `vl run`'s compile-cache action: keyed on what `compile_vl_instance` stages (the entry
 /// path, the name sections, the link options), what `stage_program` stages (the VL root,
-/// the cwd, the entry's bytes) and the seed bytes that compile. No colour: a run stores only
-/// a compile that succeeded, which prints nothing. The run engine is not a part either:
-/// the stored result is the emitted wasm, and the module cache keys its compile apart.
+/// the cwd, the entry's bytes), the seed bytes that compile and, as `vl build` does, the
+/// resolved colour of stderr, where a refusal prints. The run engine is not a part: the
+/// stored result is the emitted wasm or a refusal, and the module cache keys its compile apart.
 fn run_cache_action(
     compiler: &CompilerSource,
     source: &str,
     source_path: &str,
     link: LinkOpts,
 ) -> Option<compile_cache::Action> {
+    use std::io::IsTerminal;
     compile_cache::Action::new("run", || {
         let (root, cwd) = staged_root_and_cwd();
         let staged = format!("{source_path}\0{:?}\0{link:?}", Names::Full);
+        let color = if color_ok(std::io::stderr().is_terminal()) { "color" } else { "plain" };
         Some(vec![
             compiler_hash(compiler)?.to_vec(),
             staged.into_bytes(),
+            color.as_bytes().to_vec(),
             root.into_bytes(),
             cwd.into_bytes(),
             sha256(source.as_bytes()).to_vec(),
@@ -8259,8 +8359,15 @@ fn compile_test_file_pooled(
         action.as_ref(),
         &read_module_key,
         || compile_test_file_cold(engine, module, source, path, color_arg),
-        |r| r.as_ref().ok().cloned(),
-        Ok,
+        |r| match r.as_ref().ok()? {
+            Ok(bytes) => Some([&[0u8][..], bytes].concat()),
+            Err(text) => Some([&[1u8][..], text.as_bytes()].concat()),
+        },
+        |b| match (b.first(), String::from_utf8(b.get(1..).unwrap_or_default().to_vec())) {
+            (Some(0), _) => Ok(Ok(b[1..].to_vec())),
+            (Some(1), Ok(text)) => Ok(Err(text)),
+            _ => malformed_cached_result(),
+        },
     )
 }
 
@@ -9073,9 +9180,12 @@ fn check_cached(
                 }
             }
         },
-        |(code, sink)| (!sink.side_effect).then(|| pack_check_result(*code, sink)),
+        |r| {
+            let (code, sink) = r.as_ref().ok()?;
+            (!sink.side_effect).then(|| pack_check_result(*code, sink))
+        },
         |bytes| match unpack_check_result(&bytes) {
-            Some(r) => r,
+            Some(r) => Ok(r),
             None => {
                 eprintln!("vl: compile cache: a malformed cached check result");
                 std::process::exit(compile_cache::EXIT_CACHE_MISMATCH);
@@ -10498,12 +10608,12 @@ fn build_cmd(o: &BuildOpts) -> Result<()> {
                 link,
             )
         },
-        |r: &(Vec<u8>, Option<(Store<()>, Instance)>)| {
-            by_module_size(r.0.len(), || Module::validate(&compile_engine, &r.0))
-                .is_ok()
-                .then(|| r.0.clone())
+        |r: &Result<(Vec<u8>, Option<(Store<()>, Instance)>)>| {
+            pack_compile(r, |b| {
+                by_module_size(b.len(), || Module::validate(&compile_engine, b)).is_ok()
+            })
         },
-        |b| (b, None),
+        unpack_compile,
     )?;
     // A unit sharing a host's memory that allocates with no window of its own starts at
     // the default base, as every other such unit does. Legal, so a warning, not a refusal.
@@ -10679,13 +10789,14 @@ fn build_cmd(o: &BuildOpts) -> Result<()> {
             action.as_ref(),
             &|_| None,
             chain,
-            |b: &Vec<u8>| {
+            |r: &Result<Vec<u8>>| {
+                let b = r.as_ref().ok()?;
                 let (m, _) = unpack_opt_result(b)?;
                 by_module_size(m.len(), || Module::validate(&compile_engine, &m))
                     .is_ok()
                     .then(|| b.clone())
             },
-            |b| b,
+            Ok,
         )?;
         let (module, map_text) = unpack_opt_result(&blob)
             .ok_or_else(|| Error::msg(format!("{flag}: a malformed cached result")))?;

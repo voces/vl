@@ -29,6 +29,8 @@ run-name: ${{ inputs.sha && format('CI bisect {0} for {1}', inputs.sha, inputs.b
 # job re-JITing the seed (scripts/vl-host `pin_seed_isa`). Every GitHub-hosted x86 runner is v3.
 env:
   VL_ISA: x86-64-v3
+  # Every compile in CI is cold (incremental-compilation-design.md §4.2, gate 4).
+  VL_NO_COMPILE_CACHE: "1"
   # An invalid IR-claimed module is a loud rc 70 in every job, never legacy's fallback bytes.
   VL_IR_STRICT: "1"
 
@@ -610,6 +612,34 @@ jobs:
           d=$(bash scripts/fetch-binaryen.sh)
           echo "VL_BINARYEN=$d" >> "$GITHUB_ENV"
 
+      # The union-sink and descriptor-melt tests in tests/vl/ disassemble with `wasm-tools`;
+      # the same cached release ci-native installs, handed over as $VL_WASM_TOOLS.
+      - name: Cache wasm-tools
+        id: wasmtools
+        uses: actions/cache@v5
+        with:
+          path: ~/.local/bin/wasm-tools
+          key: wasm-tools-${{ runner.os }}-1.258.0
+
+      - name: Install wasm-tools
+        if: steps.wasmtools.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.local/bin
+          asset="wasm-tools-1.258.0-x86_64-linux.tar.gz"
+          work="$(mktemp -d)"
+          if ! gh release download v1.258.0 --repo bytecodealliance/wasm-tools \
+                 --pattern "$asset" --dir "$work" --clobber 2>/dev/null; then
+            curl -fsSL "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.258.0/$asset" -o "$work/$asset"
+          fi
+          tar xzf "$work/$asset" -C "$work"
+          mv "$work/wasm-tools-1.258.0-x86_64-linux/wasm-tools" ~/.local/bin/wasm-tools
+          chmod +x ~/.local/bin/wasm-tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: wasm-tools for tests/vl
+        run: echo "VL_WASM_TOOLS=$HOME/.local/bin/wasm-tools" >> "$GITHUB_ENV"
+
       # The `vl test` suite (tests/vl/*.test.vl) on the proven seed. scripts/vl-test.sh also
       # fails an empty walk, a missing summary or zero passed, which `vl test` reads as green.
       - name: vl test suite (tests/vl)
@@ -945,8 +975,6 @@ jobs:
             tests/vl_closure_lift_shape_test.ts
             tests/vl_named_litset_inline_test.ts
             tests/vl_named_record_guard_tail_test.ts
-            tests/vl_union_return_sink_test.ts
-            tests/vl_view_descriptor_melt_test.ts
 
       # The JS-side tests (`tests/node/`), which run under `node --test` (deno-deprecation.md J2).
       # They are seed-backed, and this job has the binary, the seed and Node 22 together.

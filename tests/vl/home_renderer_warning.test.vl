@@ -1,0 +1,64 @@
+// `vl check --json` over the non-home `toString` warning (DECISIONS.md, "An interpolation hole
+// over a user type calls the type's home renderer"): a file that declares `toString(self: P)`
+// outside P's module and interpolates a P is warned at the declaration; the same declaration in
+// a file that interpolates no P is not. The corpus cannot pin it: it needs two modules.
+
+import { fail, it } from "std:test"
+import { Json, parseJson } from "std:json"
+import { decodeUtf8Lossy } from "std:utf8"
+import { join, trim } from "std:str"
+import { includes } from "std:array"
+import { env, scratchDir, vl, writeIn } from "./support/harness"
+
+const POINT = "export type P = { x: i32 }\n\nfunction toString(self: P) { return if self.x > 0 { \"home+\" } else { \"home\" } }\n\nexport function mk(): P { return { x: 1 } }\n"
+const WARNING = "this `toString(self: P)` is not `P`'s module's, so a hole over `P` in this file calls that module's `toString`, not this one"
+const MINE = "import { P, mk } from \"./p\"\n\nfunction toString(self: P) { return if self.x > 0 { \"mine+\" } else { \"mine\" } }\n\nconst p = mk()\nprint(p.toString())\n"
+
+// The warning messages of `vl check --json` on `<dir>/entry.vl` beside `p.vl`.
+function warnings(name: string, entry: string): string[] {
+  const dir = scratchDir(name)
+  writeIn(dir, "p.vl", POINT)
+  writeIn(dir, "entry.vl", entry)
+  const r = vl(
+    [
+      "check",
+      dir + "/entry.vl",
+      "--json",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  const j = parseJson(trim(decodeUtf8Lossy(r.stdout)))
+  if !(j is Json[]) {
+    fail("vl check --json: want an array, got " + decodeUtf8Lossy(r.stdout))
+  }
+  const out: string[] = []
+  for d in j {
+    if d is { [string]: Json } {
+      const sev = d.get("severity")
+      const msg = d.get("message")
+      if sev is string && msg is string && sev == "warning" { out.push(msg) }
+    }
+  }
+  return out
+}
+
+it(
+  "home renderer: a non-home toString in a file that interpolates the type is warned",
+  () => {
+    const got = warnings("home-renderer-warned", MINE + "print(\"\\{p}\")\n")
+    if !includes(got, WARNING) {
+      fail("want the non-home warning\n  got " + join(got, " | "))
+    }
+  },
+)
+
+it(
+  "home renderer: a non-home toString in a file that interpolates no P is not warned",
+  () => {
+    const got = warnings("home-renderer-quiet", MINE)
+    if includes(got, WARNING) {
+      fail("want no non-home warning\n  got " + join(got, " | "))
+    }
+  },
+)

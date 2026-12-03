@@ -19,6 +19,7 @@ import { cwIxCovers } from "./check_write_scan"
 import { decDigitsOf } from "./strutil"
 import { argOpenAt } from "./check_hole_links"
 import { parenPeelIx } from "./check_places"
+import { paramHoleName } from "./check_tp_join"
 import { recHoleIdentityArg } from "./check_hole_identity"
 import { a20RetWalk } from "./check_nj_gate"
 import { fnResultUnconsumed } from "./check_unconsumed"
@@ -30,6 +31,7 @@ import {
   CW_UP_OBJ,
   cwBindingOf,
   cwCalleeDeclOf,
+  cwDeclAssigned,
   cwDeclFnWrites,
   cwDeclWriteValues,
   cwEnclosingFnOf,
@@ -707,6 +709,58 @@ export function openArgEntries(
     i = i + 1
   }
   return out
+}
+
+// Appends to `names`/`tys` an open-argument entry (`openArgEntries`) per un-annotated parameter of
+// `decl` whose argument at call `ix` reads a parameter of `encDecl` that key `k` holds an unwritten
+// collection at, directly or through a copy, and that nothing reassigns: the call forwards it.
+export function elabForwardOpenEntries(
+  k: i32,
+  encDecl: i32,
+  ix: i32,
+  decl: i32,
+  names: string[],
+  tys: i32[],
+) {
+  const enc = if encDecl >= 0 && encDecl < P.nodes.length { nodeAt(encDecl) } else { nodeAt(0) }
+  const f = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { nodeAt(0) }
+  const cn = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { nodeAt(0) }
+  const open = elabKeyOpenPos[k] ?? []
+  if (
+    !(enc is FuncDecl)
+    || !(f is FuncDecl)
+    || !(cn is Call)
+    || open.length == 0
+  ) {
+    return 0
+  }
+  let i = 0
+  while i < f.fnParams.length && i < cn.callArgs.length {
+    const p = nodeAt(f.fnParams[i])
+    const hj = strListIndexOf(names, paramHoleName(f.fnName, decl, i))
+    const on = "~o." + i32ToStr(i)
+    const a = parenPeelIx(cn.callArgs[i])
+    let src = if a >= 0 && nodeAt(a) is Ident { identDeclOf(a) } else { -1 }
+    if src >= 0 && !i32ListHas(enc.fnParams, src) {
+      src = elabParamCopyOf(src, enc)
+    }
+    const q = i32ListIndexOf(enc.fnParams, src)
+    if (
+      p is Param
+      && p.parType < 0
+      && hj >= 0
+      && hj < tys.length
+      && !strListHas(names, on)
+      && q >= 0
+      && i32ListHas(open, q)
+      && !cwDeclAssigned(src)
+    ) {
+      names.push(on)
+      tys.push(tys[hj])
+    }
+    i = i + 1
+  }
+  return 0
 }
 
 // The parameter positions binding `names` holds open-argument entries at.

@@ -165,7 +165,7 @@ const c = (trap: number, call: number, sget: number): Counts => ({ trap, call, s
 // comments below describe is gone, and every `trap` cell is unchanged.
 export const TABLE: Record<string, Row> = {
   // `scale-accessor` and `scale-seedtwice` have no row: each read `scale-view`'s three
-  // cells, and every mutant that reddened either of them reddens another row here too. `vl_view_descriptor_melt_test.ts` still builds `scale-seedtwice` at `-O3`.
+  // cells, and every mutant that reddened either of them reddens another row here too. `tests/vl/view_descriptor_melt.test.vl` still builds `scale-seedtwice` at `-O3`.
   "scale-view": { none: c(0, 3, 1), O: c(2, 2, 0), O3: c(4, 1, 0) },
   "scale-buf": { none: c(0, 3, 0), O: c(0, 1, 0), O3: c(0, 1, 0) },
   "scale-hoist": { none: c(0, 1, 0), O: c(0, 1, 0), O3: c(0, 1, 0) },

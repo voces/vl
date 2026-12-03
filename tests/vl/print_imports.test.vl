@@ -1,0 +1,52 @@
+// A host print import is declared only for the prints that can call it. A plain build links
+// every function of an imported module, so a trap reason in an unused `std:buffer` function
+// reserves the four-import print family; the three wide-scalar imports are called only by
+// `print`, so a module that never prints declares none of them, however many wide types it spells.
+
+import { fail, it } from "std:test"
+import { join, startsWith } from "std:str"
+import { build, scratchDir, writeIn } from "./support/harness"
+import { importEntries, moduleBytes } from "./support/wasm"
+
+const FAMILY = "__print_i32__,__print_bool__,__print_char__,__print_str_flush__"
+
+// The `__print_*` import names of `src`'s module, in order, comma-joined.
+function printImports(name: string, src: string): string {
+  const dir = scratchDir("print-imports-" + name)
+  const wasm = build(writeIn(dir, "m.vl", src), dir + "/m.wasm", [])
+  const got: string[] = []
+  for i in importEntries(moduleBytes(wasm)) {
+    if startsWith(i.name, "__print_") { got.push(i.name) }
+  }
+  return join(got, ",")
+}
+
+function expect(name: string, src: string, want: string) {
+  const got = printImports(name, src)
+  if got != want {
+    fail("print imports\n  want: [" + want + "]\n  got:  [" + got + "]")
+  }
+}
+
+it(
+  "print imports: no print, a std module with a trap reason and wide types: the family only",
+  () => {
+    expect(
+      "family",
+      "import { Buf } from \"std:buffer\"\nexport function f(n: i32): i32 { return n + 1 }\n",
+      FAMILY,
+    )
+  },
+)
+
+it("print imports: a print of each wide type: the family and all three", () => {
+  expect(
+    "wide",
+    "const x: f64 = 1.5\nprint(x)\nprint(3 as i64)\nprint(2.5 as f32)\n",
+    FAMILY + ",__print_i64__,__print_f64__,__print_f32__",
+  )
+})
+
+it("print imports: no print and no std: none", () => {
+  expect("none", "export function f(a: f64): f64 { return a * 2.0 }\n", "")
+})

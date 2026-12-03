@@ -10,7 +10,7 @@
 //      cwd, the entry's spelling.
 //   3. Controls: an INERT variable must still HIT (a matrix that always missed would pass
 //      without it), a BYPASS variable neither hits nor stores, `VL_NO_COMPILE_CACHE` turns
-//      it off, and a failed compile prints its diagnostics every time and stores nothing.
+//      it off, and a refused compile is stored and a hit prints its diagnostics and exit code.
 //   4. A damaged result is rejected, the run compiles cold and is correct, and the entry is
 //      rewritten.
 //
@@ -48,6 +48,7 @@ const vl = async (
     env: nativeEnv({
       VL_CACHE_DIR: cache,
       VL_COMPILE_CACHE: "1",
+      VL_NO_COMPILE_CACHE: "0",
       VL_COMPILE_CACHE_TRACE: "1",
       VL_COMPILE_CACHE_VERIFY: "0",
       VL_CACHE_TRACE: "1",
@@ -217,7 +218,7 @@ test("the seed's bytes are keyed, not its path", async () => {
   }
 });
 
-test("controls: inert hits, bypass and opt-out store nothing, a failed compile reports every time", async () => {
+test("controls: inert hits, bypass and opt-out store nothing, a refused compile hits with its text", async () => {
   const { tmp, p, cache } = await setup();
   try {
     const bypass = await vl(RUN, p, cache, { VL_FUEL: "1" });
@@ -232,10 +233,10 @@ test("controls: inert hits, bypass and opt-out store nothing, a failed compile r
     await Deno.writeTextFile(`${p}/main.vl`, 'import { twice } from "./lib"\nprint(twice("x"))\n');
     const off = await vl(RUN, p, cache, { VL_COMPILE_CACHE: "0" });
     if (off.code === 0 || !off.err.includes("error")) throw new Error(`the control compiled: ${off.err}`);
-    for (const round of ["first", "second"]) {
-      const bad = await vl(RUN, p, cache);
-      expect([bad.trace, shown(bad), files(cache).length], [["miss"], shown(off), n], `failed compile, ${round}`);
-    }
+    const cold = await vl(RUN, p, cache);
+    expect([cold.trace, shown(cold), files(cache).length], [["miss", "stored"], shown(off), n + 2], "refused, cold");
+    const hit = await vl(RUN, p, cache);
+    expect([hit.trace, shown(hit)], [["hit"], shown(off)], "refused, warm");
   } finally {
     await Deno.remove(tmp, { recursive: true });
   }

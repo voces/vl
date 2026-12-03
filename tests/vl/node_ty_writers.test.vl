@@ -1,0 +1,154 @@
+// The node-type column is frozen at the end of emit prep (`nodeTyFreeze`), and an identity read
+// (`elabIdentityTy`) answers from the type each node had then. That holds only while every
+// in-place write goes through `nodeTySet`, which keeps the old type, and while the column is
+// replaced only where the checker resets it, which unfreezes. Pure source scan, no seed.
+
+import { fail, it } from "std:test"
+import { IoError, listDir, readTextFile } from "std:fs"
+import { endsWith, indexOfFrom, join, split, startsWith, trim } from "std:str"
+import { includes } from "std:array"
+import { env } from "./support/harness"
+
+const RESETS = ["check_core_state.vl", "check_program.vl"]
+
+type Src = { name: string, text: string }
+
+function sources(): Src[] {
+  const s = env("VL_STD")
+  const dir = s.slice(0, s.length - 4) + "/compiler"
+  const names = listDir(dir)
+  if names is IoError { fail("could not list compiler") }
+  const out: Src[] = []
+  for n in names {
+    if endsWith(n, ".vl") {
+      const t = readTextFile(dir + "/" + n)
+      if t is IoError { fail("could not read compiler/" + n) }
+      out.push({ name: n, text: t })
+    }
+  }
+  return out
+}
+
+function isIdent(c: i32): boolean {
+  return (c >= 65 && c <= 90)
+    || (c >= 97 && c <= 122)
+    || (c >= 48 && c <= 57)
+    || c == 95
+}
+
+function codeOf(line: string): string {
+  const c = indexOfFrom(line, "//", 0)
+  if c < 0 { return line }
+  return line.slice(0, c)
+}
+
+// The first byte at or after `i` that is not a space, tab or CR.
+function skipSpace(s: string, i: i32): i32 {
+  let j = i
+  while j < s.length && (s[j] == 32 || s[j] == 9 || s[j] == 13) { j = j + 1 }
+  return j
+}
+
+// `\bnodeTyIx\s*` then `[…]` when `indexed`, then `\s*=[^=]`.
+function writes(code: string, indexed: boolean): boolean {
+  let at = indexOfFrom(code, "nodeTyIx", 0)
+  while at >= 0 {
+    const before = at == 0 || !isIdent(code[at - 1])
+    let j = skipSpace(code, at + 8)
+    let ok = before
+    if ok && indexed {
+      if j < code.length && code[j] == 91 {
+        j = j + 1
+        while j < code.length && code[j] != 93 { j = j + 1 }
+        if j < code.length { j = skipSpace(code, j + 1) } else { ok = false }
+      } else {
+        ok = false
+      }
+    }
+    if ok && j + 1 < code.length && code[j] == 61 && code[j + 1] != 61 {
+      return true
+    }
+    at = indexOfFrom(code, "nodeTyIx", at + 1)
+  }
+  return false
+}
+
+// `\blet\s+nodeTyIx\b`.
+function declares(code: string): boolean {
+  let at = indexOfFrom(code, "let", 0)
+  while at >= 0 {
+    const before = at == 0 || !isIdent(code[at - 1])
+    const j = skipSpace(code, at + 3)
+    if (
+      before
+      && j > at + 3
+      && startsWith(code.slice(j, code.length), "nodeTyIx")
+    ) {
+      const end = j + 8
+      if end >= code.length || !isIdent(code[end]) { return true }
+    }
+    at = indexOfFrom(code, "let", at + 1)
+  }
+  return false
+}
+
+it("node-type column: nodeTySet is the only in-place writer", () => {
+  const bad: string[] = []
+  for src in sources() {
+    let i = 0
+    for line in split(src.text, "\n") {
+      i = i + 1
+      const code = codeOf(line)
+      if (
+        writes(code, true)
+        && !(src.name == "check_node_tys.vl" && trim(code) == "nodeTyIx[ix] = ty")
+      ) {
+        bad.push(src.name + ":\{i}: " + trim(line))
+      }
+    }
+  }
+  if bad.length > 0 {
+    fail(
+      "write node types through nodeTySet, so a frozen entry keeps its old type:\n"
+        + join(bad, "\n"),
+    )
+  }
+})
+
+it(
+  "node-type column: replaced only where the checker resets, with the freeze",
+  () => {
+    const bad: string[] = []
+    for src in sources() {
+      const lines = split(src.text, "\n")
+      let i = 0
+      while i < lines.length {
+        const code = codeOf(lines[i])
+        if writes(code, false) && !declares(code) {
+          let unfreezes = false
+          let k = i
+          while k < lines.length && k < i + 3 {
+            if lines[k].includes("nodeTyUnfreeze()") { unfreezes = true }
+            k = k + 1
+          }
+          if !(includes(RESETS, src.name) && unfreezes) {
+            bad.push(src.name + ":\{i + 1}: " + trim(lines[i]))
+          }
+        }
+        i = i + 1
+      }
+    }
+    if bad.length > 0 {
+      fail(
+        "a replaced node-type column must call nodeTyUnfreeze() beside it, in a checker reset:\n"
+          + join(bad, "\n"),
+      )
+    }
+  },
+)
+
+it("node-type column: the scan sees a direct write (control)", () => {
+  if !writes("  nodeTyIx[n] = t", true) {
+    fail("the direct-write pattern no longer matches a direct write")
+  }
+})

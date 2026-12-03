@@ -1,0 +1,47 @@
+// `$VL_PROFILE_GUEST_SIGINT=1`: SIGINT stops a profiled compile at its next sample with a trap, so a
+// hung build ends with the guest's backtrace and its profile written. The compile here is the
+// compiler's own source, long enough to be interrupted mid-run; `timeout -s INT 3` sends it.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IoError, pathExists } from "std:fs"
+import { env, runIn, scratchDir } from "./support/harness"
+
+it(
+  "profile sigint: a SIGINT stops the profiled guest with a trap and writes the profile",
+  () => {
+    const s = env("VL_STD")
+    const root = s.slice(0, s.length - 4)
+    const out = scratchDir("profile-sigint") + "/p.json"
+    const r = runIn(
+      root,
+      [
+        "env",
+        "VL_PROFILE_GUEST=" + out,
+        "VL_PROFILE_GUEST_SIGINT=1",
+        "timeout",
+        "-s",
+        "INT",
+        "3",
+        env("VL_BIN"),
+        "check",
+        "--codegen",
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+        "compiler/entry.vl",
+      ],
+    )
+    const err = decodeUtf8Lossy(r.stderr)
+    let tail = err
+    if err.length > 2000 { tail = err.slice(err.length - 2000, err.length) }
+    if r.code == 0 || !err.includes("stopped by SIGINT") {
+      fail(
+        "want a failed run naming the SIGINT stop\ngot rc \{r.code}:\n" + tail,
+      )
+    }
+    const e = pathExists(out)
+    if e is IoError || !e {
+      fail("want the profile written at " + out + "\ngot none:\n" + tail)
+    }
+  },
+)
