@@ -7319,7 +7319,7 @@ fn compile_and_run(
     // The third seam, like the other two: `None` on every real run. A bypass variable, so
     // the cache is off and `compiled` is empty whenever it fires.
     if let Some(f) = fault_injection()? {
-        inject_fault(f, &mut bytes)?;
+        inject_fault(&f, &mut bytes)?;
     }
     if let Some(js) = js {
         return js_engine::run(js, &bytes);
@@ -8716,499 +8716,68 @@ const CMD_DEFINE: i32 = 19;
 // the way an uninjected run does — the "test that passes by looking at nothing"
 // failure this whole change exists to remove.
 
-/// The recognized `$VL_FAULT_INJECT` faults. One variant, one seam: the enum exists
-/// so an unknown value has something to be checked against, not as a framework.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Fault {
-    /// Corrupt the FIRST function body with room for the rewrite.
-    CorruptValidateBytes,
-    /// Corrupt the SYNTHETIC START function's body (D1594). The variant above takes
-    /// whichever body comes first, which is a user function in any program that has
-    /// one - so it can never reach the start function, whose offsets had no span row
-    /// at all until D1594 and printed a bare number.
-    CorruptStartFnBody,
-    /// Rewrite the first body with room into an `array.new_fixed` of 2^32-1 elements over a
-    /// ref-element array type, against an empty stack: a count read off the module that must
-    /// never size an allocation in the host (`heap_names`).
-    HugeArrayNewFixed,
-    /// `ref.null $ty` handed to a `struct.get` of a different struct type, in body number
-    /// `body` (the first with room when `None`): the validator's `expected (ref null $type),
-    /// found (ref null $type)` with type `ty` as the found one, whatever the program was.
-    /// For the tests of the heap-type namer, which used to need a live miscompile that
-    /// produced such a sentence.
-    WrongRef { ty: u32, body: Option<u32> },
-}
-
-/// Read `$VL_FAULT_INJECT`. Unset or empty is `None` (the state every real run is
-/// in); anything else unrecognized is an error naming what IS recognized.
-///
-/// Called ONCE, before the pump loop, so a bad value fails the invocation
-/// immediately rather than at whatever file first happens to reach the seam.
-fn fault_injection() -> Result<Option<Fault>> {
-    let Some(raw) = std::env::var_os("VL_FAULT_INJECT") else {
+/// `$VL_FAULT_INJECT`, checked by `scripts/fault-inject.vl`: unset or empty is `None` (every
+/// real run). Called once before the pump loop, so a bad value fails the invocation up front.
+fn fault_injection() -> Result<Option<String>> {
+    let raw = std::env::var("VL_FAULT_INJECT").unwrap_or_default();
+    if raw.is_empty() {
         return Ok(None);
-    };
-    fault_from(raw.to_str().unwrap_or(""), "VL_FAULT_INJECT")
+    }
+    run_fault_script(&[raw.clone()])?;
+    Ok(Some(raw))
 }
 
-/// The fault `raw` names, read from `$var`: "" is none, an unknown value an error.
-fn fault_from(raw: &str, var: &str) -> Result<Option<Fault>> {
-    match Some(raw) {
-        None | Some("") => Ok(None),
-        Some("corrupt-validate-bytes") => Ok(Some(Fault::CorruptValidateBytes)),
-        Some("corrupt-start-fn-body") => Ok(Some(Fault::CorruptStartFnBody)),
-        Some("huge-array-new-fixed") => Ok(Some(Fault::HugeArrayNewFixed)),
-        Some(other) if other.starts_with("wrong-ref:") => {
-            let bad = || {
-                Error::msg(format!(
-                    "vl: `${var}={other}` is not `wrong-ref:<type>[:<body>]` \
-                     with decimal indices"
-                ))
-            };
-            let mut it = other["wrong-ref:".len()..].split(':');
-            let ty = it.next().and_then(|t| t.parse().ok()).ok_or_else(bad)?;
-            let body = match it.next() {
-                None => None,
-                Some(b) => Some(b.parse().map_err(|_| bad())?),
-            };
-            if it.next().is_some() {
-                return Err(bad());
-            }
-            Ok(Some(Fault::WrongRef { ty, body }))
-        }
-        Some(other) => bail!(
-            "vl: unrecognized ${var} fault `{other}` — the values this binary \
-             knows are `corrupt-validate-bytes`, `corrupt-start-fn-body`, \
-             `huge-array-new-fixed` and `wrong-ref:<type>[:<body>]`. \
-             ${var} is a TEST-ONLY hook for exercising the module-validation \
-             path; unset it."
-        ),
-    }
-}
-
-/// Apply `fault` to `bytes` in place. One entry point, so the two seams that can inject
-/// (`vl check --codegen`'s CMD_VALIDATE and `vl build`'s write-then-validate) cannot
-/// disagree about what a fault name means.
-fn inject_fault(fault: Fault, bytes: &mut [u8]) -> Result<()> {
-    match fault {
-        Fault::CorruptValidateBytes => corrupt_first_function_body(bytes),
-        Fault::CorruptStartFnBody => corrupt_start_function_body(bytes),
-        Fault::HugeArrayNewFixed => huge_array_new_fixed(bytes),
-        Fault::WrongRef { ty, body } => wrong_ref(bytes, ty, body),
-    }
-}
-
-/// The `Fault::WrongRef` rewrite: the chosen body becomes `00` (no locals), `ref.null
-/// $ty`, `struct.get $s 0` (the first struct type, other than `ty`, with a field),
-/// `unreachable` filler and `end`. Length-preserving. A type or body index
-/// the module does not have is an error that says how many it has, so a caller can sweep.
-fn wrong_ref(bytes: &mut [u8], ty: u32, body: Option<u32>) -> Result<()> {
-    use wasmparser::{Parser, Payload};
-    const F: &str = "VL_FAULT_INJECT=wrong-ref";
-    let (mut types, mut code, mut strukt) = (0u32, Vec::new(), None);
-    for payload in Parser::new(0).parse_all(bytes) {
-        match payload.map_err(|e| Error::msg(format!("{F}: the module does not decode: {e}")))? {
-            Payload::TypeSection(r) => {
-                for rg in r {
-                    let rg = rg.map_err(|e| Error::msg(format!("{F}: bad type section: {e}")))?;
-                    for st in rg.types() {
-                        if let wasmparser::CompositeInnerType::Struct(f) = &st.composite_type.inner
-                        {
-                            if strukt.is_none() && !f.fields.is_empty() && types != ty {
-                                strukt = Some(types);
-                            }
-                        }
-                        types += 1;
-                    }
-                }
-            }
-            Payload::CodeSectionEntry(b) => code.push(urange(b.range())),
-            _ => {}
-        }
-    }
-    if ty >= types {
-        bail!("{F}: the module has {types} types, not a type {ty}");
-    }
-    let Some(strukt) = strukt else {
-        bail!("{F}: the module has no struct type with a field other than type {ty}");
-    };
-    let sleb = |out: &mut Vec<u8>, n: u32| {
-        let mut v = n as i64;
-        loop {
-            let b = (v & 0x7f) as u8;
-            v >>= 7;
-            let done = (v == 0 && b & 0x40 == 0) || (v == -1 && b & 0x40 != 0);
-            out.push(if done { b } else { b | 0x80 });
-            if done {
-                break;
-            }
-        }
-    };
-    let mut instr = vec![0x00, 0xd0];
-    sleb(&mut instr, ty);
-    instr.extend([0xfb, 0x02]);
-    let mut at = Vec::new();
-    let mut v = strukt;
-    loop {
-        let b = (v & 0x7f) as u8;
-        v >>= 7;
-        at.push(if v == 0 { b } else { b | 0x80 });
-        if v == 0 {
-            break;
-        }
-    }
-    instr.extend(at);
-    instr.push(0x00);
-    let pick = match body {
-        Some(i) => match code.get(i as usize) {
-            Some(r) if r.end - r.start > instr.len() => Some(r.clone()),
-            Some(_) => bail!("{F}: body {i} has no room for the rewrite"),
-            None => bail!("{F}: the module has {} bodies, not a body {i}", code.len()),
-        },
-        None => code.iter().find(|r| r.end - r.start > instr.len()).cloned(),
-    };
-    let Some(r) = pick else {
-        bail!("{F}: no function body of {}+ bytes — nothing to corrupt", instr.len() + 1);
-    };
-    bytes[r.start..r.start + instr.len()].copy_from_slice(&instr);
-    for b in &mut bytes[(r.start + instr.len())..(r.end - 1)] {
-        *b = 0x00;
-    }
-    bytes[r.end - 1] = 0x0b;
+/// Rewrites `bytes` by `fault` through `scripts/fault-inject.vl`. One entry point, so the
+/// three seams cannot disagree about what a fault name means.
+fn inject_fault(fault: &str, bytes: &mut Vec<u8>) -> Result<()> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let tag = format!(
+        "vl-fault-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let dir = std::env::temp_dir();
+    let (input, output) = (dir.join(format!("{tag}.in")), dir.join(format!("{tag}.out")));
+    std::fs::write(&input, &bytes[..])?;
+    let paths = [&input, &output].map(|p| p.to_string_lossy().into_owned());
+    let out = run_fault_script(&[fault.to_string(), paths[0].clone(), paths[1].clone()])
+        .and_then(|()| Ok(std::fs::read(&output)?));
+    let _ = std::fs::remove_file(&input);
+    let _ = std::fs::remove_file(&output);
+    *bytes = out?;
     Ok(())
 }
 
-/// The `Fault::HugeArrayNewFixed` rewrite: the first body with room becomes `00` (no locals),
-/// `array.new_fixed $t 0xFFFFFFFF` for the module's first array type whose element is a
-/// concrete reference (so the engine's sentence carries the `$type` the namer reacts to),
-/// `unreachable` filler and `end`. Length-preserving, like the other two.
-fn huge_array_new_fixed(bytes: &mut [u8]) -> Result<()> {
-    use wasmparser::{CompositeInnerType, HeapType, Parser, Payload, StorageType, ValType};
-    const F: &str = "VL_FAULT_INJECT=huge-array-new-fixed";
-    let mut ty: Option<u32> = None;
-    let mut body: Option<(usize, usize)> = None;
-    let mut next = 0u32;
-    let mut code = Vec::new();
-    for payload in Parser::new(0).parse_all(bytes) {
-        match payload.map_err(|e| Error::msg(format!("{F}: the module does not decode: {e}")))? {
-            Payload::TypeSection(r) => {
-                for rg in r {
-                    let rg = rg.map_err(|e| Error::msg(format!("{F}: bad type section: {e}")))?;
-                    for st in rg.types() {
-                        if ty.is_none() {
-                            if let CompositeInnerType::Array(a) = &st.composite_type.inner {
-                                if let StorageType::Val(ValType::Ref(rt)) = a.0.element_type {
-                                    if matches!(rt.heap_type(), HeapType::Concrete(_)) {
-                                        ty = Some(next);
-                                    }
-                                }
-                            }
-                        }
-                        next += 1;
-                    }
-                }
-            }
-            Payload::CodeSectionEntry(b) => code.push(urange(b.range())),
-            _ => {}
-        }
+/// Runs the checkout's `scripts/fault-inject.vl` with `args` as a child `vl run` of this
+/// binary, without `$VL_FAULT_INJECT`: a child, so the compile it makes cannot overwrite the
+/// trap attribution this process is keeping. Its refusal becomes this run's error, verbatim.
+fn run_fault_script(args: &[String]) -> Result<()> {
+    let script = match std_source() {
+        (StdSource::Dir(d), _) => d.parent().map(|r| r.join("scripts/fault-inject.vl")),
+        _ => None,
     }
-    let Some(ty) = ty else {
-        bail!(
-            "{F}: the module has no array type with a reference element — use a program \
-               with a `string[]`"
-        );
+    .filter(|p| p.is_file());
+    let Some(script) = script else {
+        bail!("vl: $VL_FAULT_INJECT needs the checkout's scripts/fault-inject.vl");
     };
-    let mut instr = vec![0x00, 0xfb, 0x08];
-    let mut v = ty;
-    loop {
-        let b = (v & 0x7f) as u8;
-        v >>= 7;
-        if v == 0 {
-            instr.push(b);
-            break;
-        }
-        instr.push(b | 0x80);
-    }
-    instr.extend([0xff, 0xff, 0xff, 0xff, 0x0f]);
-    for r in code {
-        if r.end - r.start > instr.len() {
-            body = Some((r.start, r.end));
-            break;
-        }
-    }
-    let Some((start, end)) = body else {
-        bail!(
-            "{F}: no function body of {}+ bytes — nothing to corrupt",
-            instr.len() + 1
-        );
-    };
-    bytes[start..start + instr.len()].copy_from_slice(&instr);
-    for b in &mut bytes[(start + instr.len())..(end - 1)] {
-        *b = 0x00; // unreachable — decodable filler
-    }
-    bytes[end - 1] = 0x0b; // end
-    Ok(())
-}
-
-/// Read a u32 LEB128 at `*p`, advancing `*p`. `None` on a truncated or over-long
-/// encoding, which the caller turns into a named error rather than a wrong offset.
-fn leb_u32(bytes: &[u8], p: &mut usize) -> Option<u32> {
-    let mut out: u32 = 0;
-    let mut shift = 0;
-    loop {
-        let b = *bytes.get(*p)?;
-        *p += 1;
-        out |= ((b & 0x7f) as u32).checked_shl(shift)?;
-        if b & 0x80 == 0 {
-            return Some(out);
-        }
-        shift += 7;
-        if shift > 31 {
-            return None;
-        }
-    }
-}
-
-/// Rewrite the FIRST function body in `bytes` so the module still DECODES and fails
-/// VALIDATION with a TYPE error — the same shape of rejection a real emit bug
-/// produces, so the diagnostic the test asserts on is the one a real miscompile
-/// renders, rather than a truncation the validator rejects at the header.
-///
-/// The rewrite is length-preserving, so no section or body size LEB is re-encoded:
-/// the body becomes `00` (no local declaration groups), `6a` (`i32.add` against an
-/// empty operand stack — a function body always starts with one, so this is a
-/// guaranteed type mismatch whatever that function's signature is), `00` filler
-/// (`unreachable`, which decodes), and `0b` (`end`).
-///
-/// EVERY precondition below is an error rather than a fallback, and that is the
-/// point: this function doubles as the injecting test's proof that REAL emitted
-/// bytes reached the seam. Had the host instead SUBSTITUTED a hand-authored invalid
-/// blob, a broken `rbyte` channel handing back nothing would still have produced a
-/// validation failure and the test would still have passed — green over a dead
-/// channel. Mutating what actually arrived cannot do that.
-fn corrupt_first_function_body(bytes: &mut [u8]) -> Result<()> {
-    if bytes.len() < 8 || &bytes[..4] != b"\0asm" {
-        bail!(
-            "VL_FAULT_INJECT=corrupt-validate-bytes: the {} bytes on the `rbyte` channel are \
-             not a wasm module (no `\\0asm` magic) — the emitter or the readback is broken, \
-             which is a real failure and not something to inject a fault into",
-            bytes.len()
-        );
-    }
-    let total = bytes.len();
-    let mut p = 8;
-    while p < total {
-        let id = bytes[p];
-        p += 1;
-        let Some(size) = leb_u32(bytes, &mut p) else {
-            bail!("VL_FAULT_INJECT=corrupt-validate-bytes: bad section size LEB at {p}");
-        };
-        let sec_end = p + size as usize;
-        if sec_end > total {
+    let out = std::process::Command::new(std::env::current_exe()?)
+        .arg("run")
+        .arg(&script)
+        .arg("--")
+        .args(args)
+        .env_remove("VL_FAULT_INJECT")
+        .output()?;
+    if !out.status.success() {
+        let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if said.is_empty() {
             bail!(
-                "VL_FAULT_INJECT=corrupt-validate-bytes: section {id} runs past the end of \
-                 the {total}-byte module"
+                "vl: scripts/fault-inject.vl failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
             );
         }
-        if id != 10 {
-            p = sec_end;
-            continue;
-        }
-        // The code section. Walk its bodies for the first with room for the rewrite.
-        let Some(count) = leb_u32(bytes, &mut p) else {
-            bail!("VL_FAULT_INJECT=corrupt-validate-bytes: bad code-section function count");
-        };
-        for _ in 0..count {
-            let Some(body_size) = leb_u32(bytes, &mut p) else {
-                bail!("VL_FAULT_INJECT=corrupt-validate-bytes: bad function body size LEB");
-            };
-            let (start, body_end) = (p, p + body_size as usize);
-            if body_end > sec_end {
-                bail!(
-                    "VL_FAULT_INJECT=corrupt-validate-bytes: a function body runs past the \
-                     code section"
-                );
-            }
-            if body_size >= 3 {
-                rewrite_body_invalid(bytes, start, body_end);
-                return Ok(());
-            }
-            p = body_end;
-        }
-        bail!(
-            "VL_FAULT_INJECT=corrupt-validate-bytes: no function body of 3+ bytes in the code \
-             section — nothing to corrupt"
-        );
+        bail!("{said}");
     }
-    bail!(
-        "VL_FAULT_INJECT=corrupt-validate-bytes: the {total}-byte module has no code section \
-         — nothing to corrupt"
-    );
-}
-
-/// The length-preserving rewrite `corrupt_first_function_body` documents, applied to the
-/// body occupying `[start, end)`. Callers guarantee at least 3 bytes.
-fn rewrite_body_invalid(bytes: &mut [u8], start: usize, end: usize) {
-    bytes[start] = 0x00; // zero local declaration groups
-    bytes[start + 1] = 0x6a; // i32.add, stack empty → type mismatch
-    for b in &mut bytes[(start + 2)..(end - 1)] {
-        *b = 0x00; // unreachable — decodable filler
-    }
-    bytes[end - 1] = 0x0b; // end
-}
-
-/// Rewrite the SYNTHETIC START function's body the same way, so the failure lands where
-/// a program's MODULE-SCOPE code lives (D1594).
-///
-/// Which body that is comes off the module itself - the start section (id 8) names a
-/// function index, and subtracting the imported functions gives its position in the code
-/// section - never off a guess about emission order. Every precondition is an error for
-/// the reason `corrupt_first_function_body` gives: this doubles as the injecting test's
-/// proof that real emitted bytes reached the seam.
-fn corrupt_start_function_body(bytes: &mut [u8]) -> Result<()> {
-    const F: &str = "VL_FAULT_INJECT=corrupt-start-fn-body";
-    if bytes.len() < 8 || &bytes[..4] != b"\0asm" {
-        bail!(
-            "{F}: the {} bytes on the emitter's channel are not a wasm module (no `\\0asm` \
-             magic) — the emitter or the readback is broken, which is a real failure and not \
-             something to inject a fault into",
-            bytes.len()
-        );
-    }
-    let total = bytes.len();
-    let (mut imports, mut start_fn, mut code) = (0u32, None, None);
-    let mut p = 8;
-    while p < total {
-        let id = bytes[p];
-        p += 1;
-        let Some(size) = leb_u32(bytes, &mut p) else {
-            bail!("{F}: bad section size LEB at {p}");
-        };
-        let sec_end = p + size as usize;
-        if sec_end > total {
-            bail!("{F}: section {id} runs past the end of the {total}-byte module");
-        }
-        match id {
-            2 => imports = count_imported_funcs(bytes, p, sec_end).unwrap_or(0),
-            8 => {
-                let mut q = p;
-                start_fn = leb_u32(bytes, &mut q);
-            }
-            10 => code = Some((p, sec_end)),
-            _ => {}
-        }
-        p = sec_end;
-    }
-    let Some(start_fn) = start_fn else {
-        bail!("{F}: the module has no start section — this program emits no top-level code");
-    };
-    let Some((mut p, sec_end)) = code else {
-        bail!("{F}: the {total}-byte module has no code section — nothing to corrupt");
-    };
-    let Some(want) = start_fn.checked_sub(imports) else {
-        bail!(
-            "{F}: the start function is an IMPORT (index {start_fn} of {imports}) — the \
-               emitter does not do that, so the module is not the one this expects"
-        );
-    };
-    let Some(count) = leb_u32(bytes, &mut p) else {
-        bail!("{F}: bad code-section function count");
-    };
-    for i in 0..count {
-        let Some(body_size) = leb_u32(bytes, &mut p) else {
-            bail!("{F}: bad function body size LEB");
-        };
-        let (body_start, body_end) = (p, p + body_size as usize);
-        if body_end > sec_end {
-            bail!("{F}: a function body runs past the code section");
-        }
-        if i == want {
-            // PAST THE LOCALS VECTOR, unlike the first-body fault, which overwrites it
-            // with an empty one. The start function declares locals, so zeroing that
-            // vector shifts the mismatch into bytes no top-level statement covers and
-            // the diagnostic falls back to naming the whole body - which is the coarser
-            // half of what D1594 built. Landing on the first INSTRUCTION lands on the
-            // first module-scope statement.
-            let Some(code_start) = skip_locals_vec(bytes, body_start, body_end) else {
-                bail!("{F}: could not decode the start function's locals vector");
-            };
-            if body_end < code_start + 2 {
-                bail!("{F}: the start function's body has no room after its locals vector");
-            }
-            bytes[code_start] = 0x6a; // i32.add, stack empty → type mismatch
-            for b in &mut bytes[(code_start + 1)..(body_end - 1)] {
-                *b = 0x00; // unreachable — decodable filler
-            }
-            bytes[body_end - 1] = 0x0b; // end
-            return Ok(());
-        }
-        p = body_end;
-    }
-    bail!("{F}: the start function is body {want} of {count} — the code section is too short")
-}
-
-/// The offset of a body's FIRST INSTRUCTION: past the `vec(locals)` that opens it.
-///
-/// Every valtype is one byte except the two general reference forms, `ref null <ht>`
-/// (0x63) and `ref <ht>` (0x64), which carry a heap type - and a WasmGC module's start
-/// function is full of them, so skipping the pair is not optional here.
-fn skip_locals_vec(bytes: &[u8], mut p: usize, end: usize) -> Option<usize> {
-    let groups = leb_u32(bytes, &mut p)?;
-    for _ in 0..groups {
-        leb_u32(bytes, &mut p)?; // how many locals of this type
-        let t = *bytes.get(p)?;
-        p += 1;
-        if t == 0x63 || t == 0x64 {
-            leb_u32(bytes, &mut p)?; // the heap type index
-        }
-        if p > end {
-            return None;
-        }
-    }
-    (p <= end).then_some(p)
-}
-
-/// How many of a module's function indices come from the IMPORT section, which is the
-/// offset between a function index and its position in the code section.
-fn count_imported_funcs(bytes: &[u8], mut p: usize, end: usize) -> Option<u32> {
-    let n = leb_u32(bytes, &mut p)?;
-    let mut funcs = 0;
-    for _ in 0..n {
-        for _ in 0..2 {
-            let len = leb_u32(bytes, &mut p)? as usize;
-            p = p.checked_add(len)?;
-        }
-        if p >= end {
-            return None;
-        }
-        let kind = *bytes.get(p)?;
-        p += 1;
-        match kind {
-            0 => {
-                funcs += 1;
-                leb_u32(bytes, &mut p)?;
-            }
-            1 => {
-                p += 1; // reftype
-                let flags = *bytes.get(p)?;
-                p += 1;
-                leb_u32(bytes, &mut p)?;
-                if flags & 1 != 0 {
-                    leb_u32(bytes, &mut p)?;
-                }
-            }
-            2 => {
-                let flags = *bytes.get(p)?;
-                p += 1;
-                leb_u32(bytes, &mut p)?;
-                if flags & 1 != 0 {
-                    leb_u32(bytes, &mut p)?;
-                }
-            }
-            _ => p += 2, // global: valtype + mutability
-        }
-    }
-    Some(funcs)
+    Ok(())
 }
 
 /// The host↔seed contract generation this binary speaks. Checked against the seed's
@@ -9372,9 +8941,9 @@ fn cli_pump(args: &[String]) -> Result<()> {
 
     let gc_stats = maybe_install_gc_stats();
     let mut code = if args.first().map(String::as_str) == Some("check") {
-        check_cached(args, &compiler, color_arg, fault)?
+        check_cached(args, &compiler, color_arg, fault.as_deref())?
     } else {
-        pump_session(args, &compiler, color_arg, fault, &mut PumpOut::default())?
+        pump_session(args, &compiler, color_arg, fault.as_deref(), &mut PumpOut::default())?
     };
     finish_guest_profile();
     if gc_stats {
@@ -9447,7 +9016,7 @@ fn check_cached(
     args: &[String],
     compiler: &CompilerSource,
     color_arg: &str,
-    fault: Option<Fault>,
+    fault: Option<&str>,
 ) -> Result<i32> {
     let action = compile_cache::Action::new("check", || {
         let (root, cwd) = staged_root_and_cwd();
@@ -9528,7 +9097,7 @@ fn pump_session(
     args: &[String],
     compiler: &CompilerSource,
     color_arg: &str,
-    fault: Option<Fault>,
+    fault: Option<&str>,
     sink: &mut PumpOut,
 ) -> Result<i32> {
     use std::io::Write;
@@ -10950,7 +10519,7 @@ fn build_cmd(o: &BuildOpts) -> Result<()> {
     // one proves nothing about this sentence. Between the emitter's bytes and the
     // engine's verdict, and nowhere else.
     if let Some(f) = fault_injection()? {
-        inject_fault(f, &mut bytes)?;
+        inject_fault(&f, &mut bytes)?;
     }
     if gc_stats {
         if let Some((store, _)) = session.as_mut() {
