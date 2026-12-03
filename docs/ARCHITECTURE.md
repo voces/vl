@@ -425,8 +425,11 @@ the main checkout's `std/` unless `VL_STD` points at the worktree.
 
 **Embedded std.** `vl run scripts/gen-std.vl` walks `std/` once and writes the
 checked-in copies: `scripts/vl-host/src/std_embedded.rs` (the binary's), `std/embedded.ts` (the
-LSP's and the playground's), and `compiler/std_receivers.vl` (std's receiver-style exports,
-which the checker's missing-import hint names without loading the module).
+LSP's and the playground's), and `compiler/std_receivers.vl` (std's value exports and
+receiver-style functions, which the checker's missing-import hint names without loading the
+module). That last table is read off the compiler's own check of every std module
+(`vl check --std-exports=<names>`, `stdExportsText` in `compiler/driver.vl`), so its receiver
+types are the resolved `self` types, not spellings.
 `tests/std_embedded_test.ts` fails when any of them is stale, so an edit to `std/` is not done
 until it is regenerated.
 
