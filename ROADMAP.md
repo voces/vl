@@ -270,8 +270,8 @@ This track is secondary to the architecture refactor. Shrink the TS over time.
   (owner ruling 2026-11-29, `docs/internals/js-engine-executor-design.md`).
 - **J2.** The behavioural corpus is still driven from Deno. The surviving JS-side tests run under
   `node --test` (coordinator ruling, 2026-12-03, `docs/internals/deno-deprecation.md`).
-- **J3.** Six `scripts/*.ts` remain. Port each to VL or delete it:
-  - gen-std;
+- **J3.** `gen-std` is ported to VL (`scripts/gen-std.vl`). The other `scripts/*.ts` remain (the
+  full list is in `docs/internals/deno-deprecation.md` J3). Port each to VL or delete it, e.g.:
   - shared-instance-probe;
   - probe-rollback-census;
   - perf/lsp-keystroke;
