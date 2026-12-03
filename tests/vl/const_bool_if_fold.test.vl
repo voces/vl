@@ -1,0 +1,173 @@
+// An `if` on a module `const` bound to a literal boolean writes only the arm it selects, so a
+// function only the dead arm calls ships as its `unreachable` stub (D18253, ir_build.vl
+// `constBoolOf`). A module `let` and a `const` with a non-literal initialiser are not folded; an
+// imported `const` is folded where its literal is seen. Each case reads the callee's body out of
+// a `--names` build's `wasm-dis` dump and runs the program for its output.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { split, startsWith, trim } from "std:str"
+import {
+  binaryen,
+  env,
+  mustRun,
+  runIn,
+  scratchDir,
+  writeIn,
+} from "./support/harness"
+
+const HEAVY = "function heavy(n: i32): i32 {\n  let s = 0\n  for i in 0 until n { s = s + i * i }\n  return s\n}"
+
+// `heavy`'s body lines in a `wasm-dis` dump, or none found (`found` false).
+type Body = { found: boolean, lines: string[] }
+
+function bodyOf(wat: string, name: string): Body {
+  const lines = split(wat, "\n")
+  let at = -1
+  let i = 0
+  while i < lines.length && at < 0 {
+    if (
+      startsWith(lines[i], " (func $" + name + "@")
+      || startsWith(lines[i], " (func $" + name + "$")
+    ) {
+      at = i
+    }
+    i = i + 1
+  }
+  if at < 0 { return { found: false, lines: [] } }
+  const out: string[] = []
+  let j = at + 1
+  while j < lines.length && lines[j] != " )" {
+    out.push(lines[j])
+    j = j + 1
+  }
+  return { found: true, lines: out }
+}
+
+type File = { name: string, src: string }
+type Built = { heavy: Body, out: string }
+
+let serial = 0
+
+// Build the last file with `--names` and run it, both from the checkout root on the suite's binaryen.
+function buildAndRun(files: File[]): Built {
+  const dir = scratchDir("const-bool-\{serial}")
+  serial = serial + 1
+  let entry = ""
+  for f in files { entry = writeIn(dir, f.name, f.src) }
+  const s = env("VL_STD")
+  const root = s.slice(0, s.length - 4)
+  const pre = [
+    "env",
+    "VL_WASM_OPT=" + binaryen("wasm-opt"),
+    "VL_WASM_DIS=" + binaryen("wasm-dis"),
+    env("VL_BIN"),
+  ]
+  const b: string[] = []
+  for a in pre { b.push(a) }
+  for a in [
+    "build",
+    entry,
+    "--names",
+    "-o",
+    dir + "/m.wasm",
+    "--compiler",
+    env("VL_COMPILER_WASM"),
+  ] {
+    b.push(a)
+  }
+  const br = runIn(root, b)
+  if br.code != 0 {
+    fail("build: want 0, got \{br.code}: " + decodeUtf8Lossy(br.stderr))
+  }
+  const r: string[] = []
+  for a in pre { r.push(a) }
+  for a in ["run", entry, "--compiler", env("VL_COMPILER_WASM")] { r.push(a) }
+  const rr = runIn(root, r)
+  if rr.code != 0 {
+    fail("run: want 0, got \{rr.code}: " + decodeUtf8Lossy(rr.stderr))
+  }
+  return {
+    heavy: bodyOf(mustRun(binaryen("wasm-dis"), [dir + "/m.wasm"]), "heavy"),
+    out: trim(decodeUtf8Lossy(rr.stdout)),
+  }
+}
+
+function expect(files: File[], dead: boolean, want: string) {
+  const got = buildAndRun(files)
+  if got.out != want {
+    fail("output: want \"" + want + "\", got \"" + got.out + "\"")
+  }
+  if !got.heavy.found {
+    fail("want `heavy` in the module, got no such function")
+  }
+  const stubbed = got.heavy.lines.length == 1
+    && trim(got.heavy.lines[0]) == "(unreachable)"
+  if stubbed != dead {
+    fail(
+      "heavy stubbed: want \{dead}, got \{stubbed} (\{got.heavy.lines.length} body lines)",
+    )
+  }
+}
+
+function f(guard: string, decl: string, tail: string): string {
+  return decl
+    + "\n"
+    + HEAVY
+    + "\nfunction f(x: i32): i32 {\n  if "
+    + guard
+    + " { print(heavy(x)) }\n  return x + 1\n}\n"
+    + tail
+    + "print(f(2))\n"
+}
+
+it("const-bool if fold: a const false guard drops the callee", () => {
+  expect(
+    [{ name: "m.vl", src: f("DEBUG", "const DEBUG = false", "") }],
+    true,
+    "3",
+  )
+})
+
+it("const-bool if fold: a negated const false guard keeps the callee", () => {
+  expect(
+    [{ name: "m.vl", src: f("!DEBUG", "const DEBUG = false", "") }],
+    false,
+    "1\n3",
+  )
+})
+
+it("const-bool if fold: a module let is not folded", () => {
+  expect(
+    [
+      {
+        name: "m.vl",
+        src: f("DEBUG", "let DEBUG = false", "DEBUG = [1].length > 5\n"),
+      },
+    ],
+    false,
+    "3",
+  )
+})
+
+it(
+  "const-bool if fold: a const with a non-literal initialiser is not folded",
+  () => {
+    expect(
+      [{ name: "m.vl", src: f("DEBUG", "const DEBUG = [1].length > 5", "") }],
+      false,
+      "3",
+    )
+  },
+)
+
+it("const-bool if fold: an imported const false guard drops the callee", () => {
+  expect(
+    [
+      { name: "flags.vl", src: "export const DEBUG = false\n" },
+      { name: "m.vl", src: f("DEBUG", "import { DEBUG } from \"./flags\"", "") },
+    ],
+    true,
+    "3",
+  )
+})
