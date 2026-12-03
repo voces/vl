@@ -5866,7 +5866,7 @@ fn make_u8_list(
 ) -> Result<Val> {
     // The module's own `__vl_u8_from__` allocates the list and copies `bytes` in with one
     // `array.copy` from a byte array made here, so every value of the type is still one the module
-    // made, as its `--closed-world` (`-O3`) build assumes (D18014), at one call per list (D18341).
+    // made, as its `--closed-world` (`-O3`) build assumes (D18014), at one call per list (unfiled: D18341).
     if let Some(from) = caller
         .get_export("__vl_u8_from__")
         .and_then(|e| e.into_func())
