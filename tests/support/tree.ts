@@ -162,6 +162,9 @@ export const nativeEnv = (
   extra: Record<string, string> = {},
 ): Record<string, string> => ({
   RUST_BACKTRACE: "0",
+  // Tests grade cold compiles (incremental-compilation-design.md §4.2, gate 4); the cache's own
+  // tests pass `VL_NO_COMPILE_CACHE: "0"`.
+  VL_NO_COMPILE_CACHE: "1",
   VL_STD: STD,
   VL_COMPILER_WASM: COMPILER,
   ...seedEnv(),

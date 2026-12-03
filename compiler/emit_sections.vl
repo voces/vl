@@ -12,6 +12,12 @@ import {
   armLeadViaOf,
 } from "./emit_arm_lead"
 import { sparseNew } from "./sparse_table"
+import {
+  reachFirstArmed,
+  reachFirstCompute,
+  reachFirstEscapee,
+  reachFirstOrigin,
+} from "./emit_reach_first"
 import { armLeadBuild, armSetBuild } from "./emit_arm_set"
 import { regionsReset } from "./binding_regions"
 import { unionInstNote } from "./check_union_inst"
@@ -3765,6 +3771,7 @@ function emitModule(_stmts: i32[]) {
   const n = fnStmts.length
   // Every index below counts only the functions reachability keeps.
   fnLiveSet(dfeLiveSlots(n, _stmts))
+  if reachFirstContain(n) < 0 { return -1 }
 
   // ── start-function model (non-const module-global initializers) ──
   // A module global whose initializer is not a WasmGC constant expression cannot be emitted
@@ -5445,8 +5452,9 @@ export function elabPrepare(rootIx: i32) {
   instVecDeliveryClose()
   emitProgramReset(rootIx)
   if rootIx < 0 || !(nodeAt(rootIx) is Program) { return 0 }
-  fnTagParamWriteValsFill()
   const rp = nodeAt(rootIx)
+  if rp is Program { reachFirstCompute(rp.progStmts) }
+  fnTagParamWriteValsFill()
   if rp is Program { inlineConstRecArgs(rp.progStmts) }
   // The maker calls whose result one closed signature serves, banked before the elaboration runs.
   fvaMakerCallRows()
@@ -5580,6 +5588,7 @@ function emitProgramRun(rootIx: i32) {
     // No floor on an empty statement list (D1080): a zero-byte or comment-only file parses to a
     // `Program` with no statements, the empty module, valid wasm and accepted by `vl check`.
     if !prepared {
+      reachFirstCompute(stmts)
       fnTagParamWriteValsFill()
       inlineConstRecArgs(stmts)
       elabPrepareRun(rootIx)
@@ -8744,19 +8753,64 @@ function dfeLiveSlots(n: i32, stmts: i32[]): boolean[] {
       nodeChildrenPush(at, walk)
     }
   }
+  const sourced: i32[] = []
   for fe in 0 until n {
-    if !(parsed[fnStmts[fe]] ?? false) { dfeReach(live, work, fe) }
+    if !(parsed[fnStmts[fe]] ?? false) {
+      if reachFirstOrigin(fnStmts[fe]) < 0 {
+        dfeReach(live, work, fe)
+      } else {
+        sourced.push(fe)
+      }
+    }
   }
   for x in exportTargetSlots() { dfeReach(live, work, x) }
   const tops: i32[] = []
   for st in startStmts { tops.push(st) }
   for st in globalStmts { tops.push(st) }
   for st in tops { dfeScan(st, -1, live, work, byName, slotOf) }
+  dfeCloseOver(live, work, byName, slotOf)
+  dfeByRef = []
+  for v in live { dfeByRef.push(v) }
+  for fe in sourced { dfeReach(live, work, fe) }
+  dfeCloseOver(live, work, byName, slotOf)
+  return live
+}
+
+// The slots `dfeLiveSlots` kept before it rooted the minted functions that copy a tree node:
+// what references alone reach, which the reach before the elaboration must contain.
+let dfeByRef: boolean[] = []
+
+// Scans each queued slot's body until nothing new is kept.
+function dfeCloseOver(
+  live: boolean[],
+  work: i32[],
+  byName: {[string]: i32[]},
+  slotOf: {[i32]: i32},
+) {
   while work.length > 0 {
     const fe = work.pop() ?? -1
     if fe >= 0 { dfeScan(fnStmts[fe], fnStmts[fe], live, work, byName, slotOf) }
   }
-  return live
+  return 0
+}
+
+// Fails the emit when a function references alone keep (`dfeByRef`) lies outside the reach
+// computed before the elaboration (`reachFirstEscapee`). Every slot is kept when one is no
+// `FuncDecl`, so none is asked.
+function reachFirstContain(n: i32) {
+  if !reachFirstArmed() { return 0 }
+  const kept: i32[] = []
+  for fe in 0 until n {
+    if !(nodeAt(fnStmts[fe]) is FuncDecl) { return 0 }
+    if dfeByRef[fe] { kept.push(fnStmts[fe]) }
+  }
+  const esc = reachFirstEscapee(kept)
+  if esc == "" { return 0 }
+  return emitFail(
+    "emitProgram: internal: function(s) `"
+      + esc
+      + "` are kept by the emitter's reach but lie outside the reach computed before the elaboration",
+  )
 }
 
 // Function name `name` without the instance suffix mono appends (`id$1` is an instance of `id`).

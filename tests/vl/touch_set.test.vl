@@ -1,0 +1,74 @@
+// `$VL_TOUCH_SET=1`, each top-level function's touch set (`compiler/check_touch_set.vl`): armed, a
+// compile prints one `[touch] <path>: <fn>\t<globals>[\tlambda][\tunknown]` row per function, the
+// module globals it or anything it calls reads or writes; unarmed, it prints none. The init-order
+// work (init-order-design-2026-11.md §2.1) reads these rows.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { join, split, startsWith } from "std:str"
+import { env, runIn, scratchDir, writeIn } from "./support/harness"
+
+// The `[touch]` rows of `vl check --codegen <file>` from the checkout root, its path prefix cut.
+function rows(file: string, armed: boolean): string[] {
+  const s = env("VL_STD")
+  const argv = ["env"]
+  if armed { argv.push("VL_TOUCH_SET=1") }
+  for a in [
+    env("VL_BIN"),
+    "check",
+    "--codegen",
+    file,
+    "--compiler",
+    env("VL_COMPILER_WASM"),
+  ] {
+    argv.push(a)
+  }
+  const r = runIn(s.slice(0, s.length - 4), argv)
+  const err = decodeUtf8Lossy(r.stderr)
+  if r.code != 0 { fail("want exit 0, got \{r.code}:\n" + err) }
+  const pre = "[touch] " + file + ": "
+  const out: string[] = []
+  for l in split(err, "\n") {
+    if startsWith(l, "[touch] ") {
+      if startsWith(l, pre) {
+        out.push(l.slice(pre.length, l.length))
+      } else {
+        out.push(l)
+      }
+    }
+  }
+  return out
+}
+
+type Case = { src: string, want: string[] }
+
+it(
+  "touch set: armed rows give each function's touched globals; unarmed none",
+  () => {
+    const cases: Case[] = [
+      {
+        src: "let a = 1\nlet b = 2\nfunction f() { g() }\nfunction g() { h() }\nfunction h() { a = b }\nfunction r(n: i32): i32 { return if n > 0 { r(n - 1) + a } else { b } }\nf()\nprint(r(2))\n",
+        want: ["f\ta,b", "g\ta,b", "h\ta,b", "r\ta,b"],
+      },
+      {
+        src: "type V = { x: i32 }\nfunction \"+\"(self: V, other: V): i32 { return self.x + other.x + k }\nfunction run(h: () => i32) { return h() }\nfunction mk() { return () => k }\nconst p: V = { x: 1 }\nconst k = p.x + 1\nprint(p + p)\nprint(run(mk()))\n",
+        want: ["+@V\tk", "run\t\tunknown", "mk\t\tlambda"],
+      },
+    ]
+    const dir = scratchDir("touch-set")
+    let i = 0
+    for c in cases {
+      const file = writeIn(dir, "p\{i}.vl", c.src)
+      const off = rows(file, false)
+      if off.length != 0 {
+        fail("case \{i} unarmed: want no rows, got " + off[0])
+      }
+      const got = join(rows(file, true), "\n")
+      const want = join(c.want, "\n")
+      if got != want {
+        fail("case \{i} armed: want\n" + want + "\ngot\n" + got)
+      }
+      i = i + 1
+    }
+  },
+)

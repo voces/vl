@@ -222,6 +222,12 @@ fn version_report() -> String {
     let mut out = version_line();
     out.push('\n');
     out += &format!("commit:  {}\n", env!("VL_BUILD_COMMIT"));
+    // The compile cache keys every result on this id (build.rs `stamp_host_build_id`).
+    let features = match env!("VL_HOST_FEATURES") {
+        "" => "none",
+        f => f,
+    };
+    out += &format!("host:    {} (features: {features})\n", env!("VL_HOST_BUILD_ID"));
 
     let (seed, seed_origin) = resolve_compiler_with_origin(None);
     let (seed_where, seed_info) = match &seed {
@@ -538,7 +544,7 @@ fn read_std_module(name: &str) -> Option<String> {
 /// `<name>\0<byte length>\0<source>\0` per module, in sorted name order.
 ///
 /// `stdHash` in scripts/gen-std.vl computes the same digest over the same tree,
-/// and tests/vl_std_cmd_test.ts compares the two — so the answer this prints is
+/// and tests/vl/std_cmd.test.vl compares the two — so the answer this prints is
 /// cross-checked against an independent implementation rather than trusted. The
 /// length joins the fields so no rename can forge another tree's digest. Not
 /// cryptographic: it answers "is this the std that binary was built with".

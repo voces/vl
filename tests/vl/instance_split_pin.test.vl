@@ -1,0 +1,46 @@
+// D18356 split a generic's instances by its pins' declared names, but only for a body that holds
+// a per-instance pick. This pins the other half (D15262): two records of one shape through a
+// generic that picks nothing per instance still build ONE instance, so the module has as many
+// functions as the same program called with one record.
+
+import { fail, it } from "std:test"
+import { split, startsWith } from "std:str"
+import {
+  binaryen,
+  build,
+  mustRun,
+  scratchDir,
+  writeIn,
+} from "./support/harness"
+
+// The number of functions `wasm-dis` prints for `src`.
+function funcCount(name: string, src: string): i32 {
+  const dir = scratchDir(name)
+  const wasm = build(writeIn(dir, "x.vl", src), dir + "/x.wasm", [])
+  let n = 0
+  for l in split(mustRun(binaryen("wasm-dis"), [wasm]), "\n") {
+    if startsWith(l, " (func ") { n = n + 1 }
+  }
+  return n
+}
+
+const HEAD = "type P = { x: i32 }\ntype Q = { x: i32 }\nfunction firstX<T>(xs: T[]): T { return xs[0] }\nconst p: P = { x: 1 }\nconst q: Q = { x: 2 }\n"
+
+it(
+  "instance split pin: same-shape records with no per-instance pick share one instance",
+  () => {
+    const one = funcCount(
+      "inst-split-one",
+      HEAD + "print(firstX([p]).x)\nprint(firstX([p]).x)\n",
+    )
+    const two = funcCount(
+      "inst-split-two",
+      HEAD + "print(firstX([p]).x)\nprint(firstX([q]).x)\n",
+    )
+    if one != two {
+      fail(
+        "want one instance for P and Q (same function count)\n  want \{one}\n  got  \{two}",
+      )
+    }
+  },
+)

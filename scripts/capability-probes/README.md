@@ -203,7 +203,7 @@ literal, each naming a probe in this directory that reaches it, and the scoreboa
 both numbers with the wording one labelled as the lower bound it is.
 
     vl run scripts/capability-probes.vl -- --live-sites # re-grade every row
-    deno test -A --no-check tests/vl_live_sites_test.ts     # the structural half, in ms
+    bash scripts/vl-test.sh       # the structural half is tests/vl/live_sites.test.vl
 
 **It is a ratchet in one direction.** A row may only be ADDED with a probe that reaches its
 literal — the test refuses a row whose probe does not exist or whose header does not quote

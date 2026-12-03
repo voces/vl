@@ -49,6 +49,7 @@ WEIGHTS='
 vl_seed_gc_headroom_test.ts 8
 vl_check_filed_witnesses_test.ts 16
 selfhost_native_release_inline_test.ts 14
+selfhost_native_release_union_inst_test.ts 16
 vl_distilled_tools_test.ts 14
 vl_test_runner_test.ts 14
 vl_day_one_sampler_test.ts 12
@@ -142,15 +143,11 @@ vl_no_conflict_markers_test.ts 0.5
 vl_extern_test.ts 0.5
 vl_doc_script_paths_test.ts 0.4
 vl_effects_summary_test.ts 0.2
-vl_query_entry_only_test.ts 0.1
 vl_diag_span_test.ts 0.1
 vl_literal_byte_write_test.ts 0.1
-vl_live_sites_test.ts 0.1
 vl_mono_arena_tick_test.ts 0.1
 vl_errno_agreement_test.ts 0.1
-vl_scan_passes_test.ts 0.1
 vl_host_floor_test.ts 0.1
-vl_survey_measure_test.ts 0.1
 vl_ast_value_children_test.ts 0.1
 vl_buffer_view_bounds_shape_test.ts 33
 selfhost_native_release_shape_test.ts 30

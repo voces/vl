@@ -1,0 +1,78 @@
+// A function or start body the IR does not claim fails the build: there is no other lowering, so
+// `$VL_IR_REQUIRE_CLAIM=1` changes nothing. The decline is driven by `$VL_TEST_CLAIM_REFUSAL=1`
+// (every claim refuses before its body lowers), so the test does not depend on an open coverage
+// gap; the control is the same program with every claim taken.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { trim } from "std:str"
+import { env, runIn, scratchDir, writeIn } from "./support/harness"
+
+const SRC = "function add(a: i32, b: i32): i32 { return a + b }\nprint(add(1, 2))\n"
+
+type Res = { code: i32, out: string, err: string }
+
+let serial = 0
+
+// `vl run` on SRC with the three IR switches set as given (empty when not).
+function run(refusal: string, require: string): Res {
+  const p = writeIn(scratchDir("ir-require-claim-\{serial}"), "t.vl", SRC)
+  serial = serial + 1
+  const r = runIn(
+    "/",
+    [
+      "env",
+      "NO_COLOR=1",
+      "VL_NO_CACHE=1",
+      "VL_IR_STRICT=",
+      "VL_IR_REQUIRE_CLAIM=" + require,
+      "VL_TEST_CLAIM_REFUSAL=" + refusal,
+      env("VL_BIN"),
+      "run",
+      p,
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+it(
+  "ir-require-claim: a declined unit fails, with or without the switch",
+  () => {
+    const switches = ["", "1"]
+    for sw in switches {
+      const r = run("1", sw)
+      if r.code == 0 {
+        fail(
+          "VL_IR_REQUIRE_CLAIM=\""
+            + sw
+            + "\": want a declined unit refused, got rc 0: "
+            + r.out,
+        )
+      }
+      if !r.err.includes("test claim refusal before the body") {
+        fail(
+          "VL_IR_REQUIRE_CLAIM=\""
+            + sw
+            + "\": want the claim's own refusal, got: "
+            + r.err,
+        )
+      }
+    }
+  },
+)
+
+it(
+  "ir-require-claim: a program the IR claims whole runs under the switch",
+  () => {
+    const r = run("", "1")
+    if r.code != 0 || trim(r.out) != "3" {
+      fail("want rc 0 printing 3, got rc \{r.code}: " + r.out + r.err)
+    }
+  },
+)
