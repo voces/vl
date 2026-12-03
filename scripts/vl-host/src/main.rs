@@ -317,10 +317,38 @@ fn parse_command_line(argv: &[String]) -> CommandLine {
     ];
     args.extend(argv.iter().cloned());
     let color = format!("--color={}", when(color_ok(out_tty)));
-    let mut sink = PumpOut { capture: Some(Vec::new()), side_effect: false };
-    let session = pump_session(&args, &resolve_compiler(None), &color, None, &mut sink);
-    let code = match from_compiler(session) {
-        Ok(code) => code,
+    let compiler = resolve_compiler(None);
+    // A compile-cache action of its own (kind `args`): the parse reads only what is staged, so a
+    // hit needs no seed. A parse that asked the host about a file (`side_effect`) is not stored.
+    let action = compile_cache::Action::new("args", || {
+        let (root, cwd) = staged_root_and_cwd();
+        let mut argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        argv.push(&color);
+        Some(vec![
+            compiler_hash(&compiler)?.to_vec(),
+            argv.join("\0").into_bytes(),
+            root.into_bytes(),
+            cwd.into_bytes(),
+        ])
+    });
+    let session = compile_cache::serve(
+        action.as_ref(),
+        &read_module_key,
+        || {
+            let mut sink = PumpOut { capture: Some(Vec::new()), side_effect: false };
+            Ok((from_compiler(pump_session(&args, &compiler, &color, None, &mut sink))?, sink))
+        },
+        |r| {
+            let (code, sink) = r.as_ref().ok()?;
+            (!sink.side_effect).then(|| pack_check_result(*code, sink))
+        },
+        |bytes| match unpack_check_result(&bytes) {
+            Some(r) => Ok(r),
+            None => malformed_cached_result(),
+        },
+    );
+    let (code, sink) = match session {
+        Ok(pair) => pair,
         Err(e) if e.chain().any(|c| c.downcast_ref::<Trap>().is_some()) => report(e),
         Err(e) => seed_unloaded(e),
     };
@@ -3146,14 +3174,25 @@ fn seed_identity(path: &str) -> std::io::Result<SeedIds> {
 /// The SHA-256 of the seed bytes this process compiles with — the compile cache's compiler
 /// identity. `None` when the seed cannot be read (the compile then fails on its own).
 fn compiler_hash(source: &CompilerSource) -> Option<[u8; 32]> {
-    static HASH: std::sync::OnceLock<Option<[u8; 32]>> = std::sync::OnceLock::new();
-    *HASH.get_or_init(|| match source {
+    // Memoised per seed: the command-line parse hashes the default seed, and the command it
+    // starts may compile with another (`--compiler`).
+    static HASHES: Mutex<Vec<(String, Option<[u8; 32]>)>> = Mutex::new(Vec::new());
+    let id = match source {
+        CompilerSource::Path(p) => p.clone(),
+        CompilerSource::Embedded(_) => "\0embedded".to_string(),
+    };
+    if let Some((_, h)) = HASHES.lock().unwrap().iter().find(|(k, _)| *k == id) {
+        return *h;
+    }
+    let h = match source {
         CompilerSource::Embedded(bytes) => Some(sha256(bytes)),
-        CompilerSource::Path(p) => match seed_identity(p).ok()?.sha {
+        CompilerSource::Path(p) => seed_identity(p).ok().and_then(|ids| match ids.sha {
             Some(sha) => Some(sha),
             None => seed_bytes(p).ok().map(|b| sha256(&b)),
-        },
-    })
+        }),
+    };
+    HASHES.lock().unwrap().push((id, h));
+    h
 }
 
 /// Everything about the seed file that a rewrite of its content changes: a write moves
