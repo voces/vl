@@ -483,7 +483,8 @@ test("verify mode exits 71 when a stored result differs from a cold compile", as
   }
 });
 
-test("a refused compile hits with the cold run's text and exit code: build, run, a test file", async () => {
+test("a refused compile hits with the cold run's text and exit code: build, a test file", async () => {
+  // `vl run`'s refusal is tests/vl_run_cache_test.ts's.
   // The refusal reads an absent `./missing`, so the file appearing must miss it.
   const { tmp, p } = await setup();
   try {
@@ -493,8 +494,6 @@ test("a refused compile hits with the cold run's text and exit code: build, run,
     for (
       const args of [
         ["build", "gone.vl", "-o", "gone.wasm"],
-        ["run", "gone.vl"],
-        ["run", "main.vl"],
         ["test", "a.test.vl", "c.test.vl"],
       ]
     ) {
@@ -509,13 +508,14 @@ test("a refused compile hits with the cold run's text and exit code: build, run,
       const v = await vl(args, p, { VL_COMPILE_CACHE_VERIFY: "1" });
       expect([v.code, shown(v)], [cold.code, shown(cold)], `${what}: verify agrees`);
     }
-    const bad = await vl(["run", "gone.vl"], p);
+    const GONE_BUILD = ["build", "gone.vl", "-o", "gone.wasm"];
+    const bad = await vl(GONE_BUILD, p);
     if (bad.code !== 1 || !bad.err.includes("Error: ")) {
       throw new Error(`the refusal should exit 1 with its error\n${bad.err}`);
     }
     await Deno.writeTextFile(`${p}/missing.vl`, "export const gone = 7\n");
-    const fixed = await vl(["run", "gone.vl"], p);
-    expect([fixed.code, fixed.trace, fixed.out], [0, ["miss", "stored"], "7\n"], "./missing written");
+    const fixed = await vl(GONE_BUILD, p);
+    expect([fixed.code, fixed.trace], [0, ["miss", "stored"]], "./missing written");
     // With a backtrace the text is a function of where the error was made: not stored.
     const bt = await vl(["build", "main.vl", "-o", "x.wasm"], p, { RUST_LIB_BACKTRACE: "1" });
     await Deno.writeTextFile(`${p}/missing.vl`, "");
