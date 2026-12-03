@@ -1,0 +1,258 @@
+// `vl check`'s redundant-type-annotation hint and its `--fix`: `let x: T = init` whose
+// initializer already infers exactly `T` is flagged, and `--fix` drops `: T`. Widening and
+// hole annotations (`: i64 = 5`, an `: i64[] = []` its pushes infer as `i32[]`, a nullable
+// `null`, a list of only `null`) are load-bearing and never flagged.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IoError, readTextFile } from "std:fs"
+import { split } from "std:str"
+import { env, scratchDir, vl, writeIn } from "./support/harness"
+
+type Run = { code: i32, err: string }
+
+function checkPath(file: string): Run {
+  const r = vl(
+    ["check", file, "--concise", "--compiler", env("VL_COMPILER_WASM")],
+  )
+  return { code: r.code, err: decodeUtf8Lossy(r.stderr) }
+}
+
+function readBack(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError { fail("could not read " + path) }
+  return t
+}
+
+// `vl check <tmp>/probe.vl --concise` on `source`.
+function check(name: string, source: string): Run {
+  return checkPath(writeIn(scratchDir("redun-" + name), "probe.vl", source))
+}
+
+// `vl run` on `source`; its stdout.
+function run(name: string, source: string): string {
+  const file = writeIn(scratchDir("redun-run-" + name), "probe.vl", source)
+  return decodeUtf8Lossy(
+    vl(["run", file, "--compiler", env("VL_COMPILER_WASM")]).stdout,
+  )
+}
+
+// `vl check --fix` on `source`; the file's text afterwards.
+function fix(name: string, source: string): string {
+  const file = writeIn(scratchDir("redun-fix-" + name), "probe.vl", source)
+  vl(["check", file, "--fix", "--compiler", env("VL_COMPILER_WASM")])
+  return readBack(file)
+}
+
+function redundantLines(err: string): string[] {
+  const out: string[] = []
+  for l in split(err, "\n") {
+    if l.includes("redundant type annotation") { out.push(l) }
+  }
+  return out
+}
+
+function joined(xs: string[]): string {
+  let s = ""
+  for x in xs { s = s + x + "\n" }
+  return s
+}
+
+it(
+  "vl-check-redundant-type: flags `let`/`const` whose init already infers to the annotation",
+  () => {
+    const r = check(
+      "flags",
+      "let a: i32 = 5\nlet b: string = \"hi\"\nb = \"ho\"\na = 6\nprint(a + b.length)\n",
+    )
+    const hits = redundantLines(r.err)
+    if hits.length != 2 {
+      fail("expected 2 redundant hints, got \{hits.length}:\n" + r.err)
+    }
+    if !hits[0].includes("`a` is inferred as `i32`") {
+      fail("expected the i32 hint, got:\n" + hits[0])
+    }
+    if !hits[1].includes("`b` is inferred as `string`") {
+      fail("expected the string hint, got:\n" + hits[1])
+    }
+  },
+)
+
+it(
+  "vl-check-redundant-type: does NOT flag widening / hole annotations (load-bearing)",
+  () => {
+    const r = check(
+      "widen",
+      "let w: i64 = 5\nlet f: f64 = 5\nlet xs: i64[] = []\nlet u: (i32 | string)[] = []\nlet n: i32 | null = null\nconst m: string = \"debug\"\nxs.push(1)\nu.push(1)\nprint(w)\nprint(f)\nprint(xs.length + u.length)\nprint(n ?? 0)\nprint(m.length)\n",
+    )
+    if r.code != 0 { fail("want a clean check, got rc \{r.code}:\n" + r.err) }
+    const hits = redundantLines(r.err)
+    if hits.length != 0 {
+      fail("expected NO redundant hints, got \{hits.length}:\n" + r.err)
+    }
+  },
+)
+
+it(
+  "vl-check-redundant-type: does NOT flag a list of only `null` (removing it is refused)",
+  () => {
+    const r = check(
+      "nulls",
+      "const a: null[] = [null, null]\nconst k = 0\nlet x = null\nconst b: null[] = [a[k], a[1]]\nconst d: null[] = [x]\nconst e: null[] = if a.length > 1 { [a[0]] } else { [a[1]] }\nconst y: i32 = k + 1\nprint(b.length + d.length + e.length + y)\n",
+    )
+    const hits = redundantLines(r.err)
+    if hits.length != 1 || !hits[0].includes("`y`") {
+      fail("want one redundant hint, on `y`; got \{hits.length}:\n" + r.err)
+    }
+  },
+)
+
+it(
+  "vl-check-redundant-type: --fix removes `: T`, keeps a multi-token init intact, idempotent",
+  () => {
+    const src = "let a: i32 = 5\nconst b: i32 = 1 + 2\nlet c: string = \"hi\" + \"x\"\nlet xs: i32[] = [1, 2, 3]\nprint(a + b + c.length + xs.length)\n"
+    const after = fix("multi", src)
+    const want = "const a = 5\nconst b = 1 + 2\nconst c = \"hi\" + \"x\"\nconst xs = [1, 2, 3]\nprint(a + b + c.length + xs.length)\n"
+    if after != want { fail("unexpected --fix result:\n" + after) }
+    const again = fix("multi-2", after)
+    if again != want { fail("--fix not idempotent:\n" + again) }
+    if redundantLines(check("multi-3", after).err).length != 0 {
+      fail("fixed source still reports a redundant annotation:\n" + after)
+    }
+  },
+)
+
+it(
+  "vl-check-redundant-type: --fix leaves widening / hole annotations in place",
+  () => {
+    const src = "let w: i64 = 5\nlet xs: i64[] = []\nlet u: (i32 | string)[] = []\nxs.push(1)\nu.push(1)\nprint(w + xs.length + u.length)\n"
+    const after = fix("keep", src)
+    const keeps = ["w: i64 = 5", "xs: i64[] = []", "u: (i32 | string)[] = []"]
+    for keep in keeps {
+      if !after.includes(keep) {
+        fail(
+          "a load-bearing annotation ("
+            + keep
+            + ") was wrongly removed:\n"
+            + after,
+        )
+      }
+    }
+  },
+)
+
+it(
+  "vl-check-redundant-type: --fix removes an empty list's annotation its stores infer",
+  () => {
+    const src = "let xs: i32[] = []\nxs.push(1)\nprint(xs.length + (xs[0] ?? 0))\n"
+    const after = fix("empty", src)
+    if after.includes("xs: i32[]") || !after.includes("const xs = []") {
+      fail("want the annotation removed, got:\n" + after)
+    }
+    const c = check("empty-2", after)
+    if c.code != 0 || redundantLines(c.err).length != 0 {
+      fail("want the fixed program clean, got rc \{c.code}:\n" + c.err)
+    }
+    const before = run("empty-a", src)
+    const later = run("empty-b", after)
+    if before != "2\n" || later != before {
+      fail("want \"2\" before and after, got " + before + " → " + later)
+    }
+  },
+)
+
+it(
+  "vl-check-redundant-type: module-aware — reports + fixes the ENTRY's findings, not a dep's",
+  () => {
+    const dir = scratchDir("redun-mod")
+    writeIn(
+      dir,
+      "dep.vl",
+      "export function f(): i32 {\n  let z: i32 = 9\n  return z\n}\n",
+    )
+    const entry = writeIn(
+      dir,
+      "entry.vl",
+      "import { f } from \"./dep\"\nlet e: i32 = f()\nlet arr: i32[] = []\narr.push(e)\nprint(arr.length)\n",
+    )
+    const err = checkPath(entry).err
+    const hits = redundantLines(err)
+    if hits.length != 1 || !hits[0].includes("`e`") {
+      fail("expected exactly the entry's `e` flagged, got:\n" + err)
+    }
+    vl(["check", entry, "--fix", "--compiler", env("VL_COMPILER_WASM")])
+    const entryAfter = readBack(entry)
+    const depAfter = readBack(dir + "/dep.vl")
+    if (
+      entryAfter.includes(": i32 = f()")
+      || !(entryAfter.includes("let e = f()")
+        || entryAfter.includes("const e = f()"))
+    ) {
+      fail("entry's import-dependent annotation not removed:\n" + entryAfter)
+    }
+    if !entryAfter.includes("arr: i32[] = []") {
+      fail("empty-array annotation wrongly removed:\n" + entryAfter)
+    }
+    if !depAfter.includes("let z: i32 = 9") {
+      fail("a dependency file was wrongly modified:\n" + depAfter)
+    }
+  },
+)
+
+it(
+  "vl-check-redundant-type: flags a redundant RETURN annotation (scalar/string/string[]), and --fix keeps it",
+  () => {
+    const src = "function f(a: i32, b: i32): i32 { return b }\nfunction g(): string { return \"hi\" }\nfunction ss(): string[] {\n  const xs: string[] = []\n  xs.push(\"a\")\n  return xs\n}\nfunction widen(): i64 { return 5 }\nfunction gen(self): i32 { return self.x }\nprint(f(1, 2) + g().length + ss().length + widen() + gen({x: 1}))\n"
+    const hits = redundantLines(check("ret", src).err)
+    if hits.length != 3 {
+      fail(
+        "expected exactly f + g + ss flagged, got \{hits.length}:\n"
+          + joined(hits),
+      )
+    }
+    if (
+      !hits[0].includes("`f`")
+      || !hits[1].includes("`g`")
+      || !hits[2].includes("`ss`")
+    ) {
+      fail("expected f + g + ss, got:\n" + joined(hits))
+    }
+    const after = fix("ret", src)
+    if after != src {
+      fail("--fix must leave return annotations alone:\n" + after)
+    }
+    if (
+      !after.includes("function widen(): i64")
+      || !after.includes("function gen(self): i32")
+    ) {
+      fail("a load-bearing/excluded return was wrongly removed:\n" + after)
+    }
+  },
+)
+
+it(
+  "vl-check-redundant-type: finding messages demangle in a multi-module compile (D9 slot 5)",
+  () => {
+    const dir = scratchDir("redun-proj")
+    writeIn(
+      dir,
+      "util.vl",
+      "export type Pair = { a: i32, b: i32 }\nexport function mk(): Pair { return { a: 1, b: 2 } }\n",
+    )
+    const main = writeIn(
+      dir,
+      "main.vl",
+      "import { mk } from \"./util\"\ntype P = { a: i32 }\nfunction mkP(): P { return { a: 1 } }\nconst q: P = mkP()\nconst p2 = mk()\nconst r = p2 ?? p2\nprint(q.a + r.a)\n",
+    )
+    const err = checkPath(main).err
+    if !err.includes("`q` is inferred as `P`") {
+      fail("expected the demangled redundant-annotation hint, got:\n" + err)
+    }
+    if !err.includes("`Pair` is never null") {
+      fail("expected the demangled dead-coalesce warning, got:\n" + err)
+    }
+    if err.includes("$m") {
+      fail("a mangled name leaked into a finding message:\n" + err)
+    }
+  },
+)
