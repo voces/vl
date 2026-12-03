@@ -3768,6 +3768,13 @@ export class Interp {
       if (box && box.v instanceof Fn && nearerVar(env, name)) {
         return this.callFn(box.v, [{ name: null, v: recv, e: null }, ...e.args.map((a) => ({ name: a.name, v: null, e: a.e }))], env, e.line);
       }
+      // A std builtin imported beside local `self`-functions of its name takes the receivers none
+      // of them fits (D18336: `toString(self: P)` beside std:fmt's `toString`).
+      const selfFns = fns ? fns.filter((f) => f.decl.params[0]?.name === "self") : [];
+      if (
+        selfFns.length && box && box.v instanceof Bi && STD_METHOD.has(box.v.name) &&
+        !selfFns.some((f) => f.decl.tparams.length > 0 || !f.decl.params[0].ty || this.fits(recv, f.decl.params[0].ty, f.env))
+      ) return box.v.call([recv, ...this.evalArgs(e.args, env)], this);
       if (fns && fns.some((f) => f.decl.params[0]?.name === "self")) {
         const f = this.pickOverload(fns.filter((f) => f.decl.params[0]?.name === "self"), recv, env);
         return this.callFn(f, [{ name: null, v: recv, e: null }, ...e.args.map((a) => ({ name: a.name, v: null, e: a.e }))], env, e.line);
