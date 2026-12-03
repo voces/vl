@@ -74,22 +74,32 @@ already removes it; spend effort only on the genuinely Deno-specific residue (J1
   `vl_reexport_abi_test.ts`. Move those onto the native runner. `cases_wasm_test.ts` is the **sole
   behavioral corpus oracle** and its `EXPECTED_DIVERGENCES` list is load-bearing, so it is a
   re-host, not a delete.
-- **Done (2026-12-03):** the oracle (`cases_wasm_{0..3}_test.ts` over
+- **Scope (coordinator ruling, 2026-12-03):** all fourteen `runWasm` importers, in two PRs. PR 1 is
+  the oracle and the three files named above; PR 2 is the other ten, and deletes `runWasm.ts`
+  with the last. A third PR folds the seed-on-V8 CHECK side onto native `vl check` if PR 1's
+  measurement shows they agree; otherwise the coordinator rules on the differences first.
+- **PR 1, done (2026-12-03).** The oracle (`cases_wasm_{0..3}_test.ts` over
   `tests/support/casesWasmOracle.ts`) runs each `@run`/`@trap`/`@no-instantiate` module on
   `vl run <module>.wasm` through `tests/support/nativeRun.ts`, whose closed table maps wasmtime's
-  trap messages to the reasons `@trap` texts name. The seed still COMPILES each case in-process
-  under Deno: that half leaves with J2. Measured at the switch: 10,182 tests, 10,164 pass and 18
-  skip on both sides, with an empty per-case verdict diff. `vl_global_promotion_test.ts` runs
-  natively, and `vl_reexport_abi_test.ts` reads the export and name sections instead of calling
-  the export.
-- **Still on V8:** `vl_exported_memory_test.ts` pins the JS-embedder contract (a typed-array view
-  over `exports.memory`, detachment on grow), which wasmtime cannot express. So do the other
-  `runWasm` importers `scripts/wasm-runner-census.vl` lists. 13 corpus cases `@skip` the fs/args
-  floor because V8 cannot build a WasmGC value; under the native executor 11 of them pass, and 2
-  first need `@hint` directives for the lint findings they were never graded on. Fold the deno-side CHECK verdicts the same way when the native checker
-  gates message/span parity. After this the project's tests never execute wasm on
-  Deno; it only *orchestrates* `Deno.test`, which J2 removes. A user's `vl run --engine=deno` is
-  the product's, not the harness's, and stays (owner ruling 2026-11-29, see Scope).
+  trap messages to the reasons the `@trap` texts name. Measured at the switch: 10,182 tests, 10,164
+  pass and 18 skip on both sides, with an empty per-case verdict diff. The seed still COMPILES
+  each case in-process under Deno.
+  - One `vl run` per case, not `vl run --batch` (coordinator ruling, 2026-12-03): the oracle
+    compiles a case and reads its lint, hint and claim streams inside that case's own test, so a
+    batch needs either a second compile of every case or one deferred test for all of them. The
+    per-case spawn cost about 21 CPU-s over 8,695 runs.
+  - `vl_global_promotion_test.ts` runs natively. `vl_reexport_abi_test.ts` reads the export and
+    name sections (`tests/support/wasmSections.ts`) instead of calling the export.
+  - `vl_exported_memory_test.ts` pins a JS embedder's contract (a typed-array view over
+    `exports.memory`, detachment on grow), which wasmtime cannot express. It moved to
+    `tests/node/exported_memory.ts`, the first `node --test` file (coordinator ruling,
+    2026-12-03), run by `npm run test:node` in `ci-release-shape` and in `scripts/gate.sh`.
+- **Open:** 13 corpus cases `@skip` the fs/args floor because V8 cannot build a WasmGC value. Under
+  the native executor 11 of them pass, and 2 first need `@hint` directives for lint findings they
+  were never graded on.
+- After J1 the project's tests never execute wasm on Deno; Deno only *orchestrates* `Deno.test`,
+  which J2 removes. A user's `vl run --engine=deno` is the product's, not the harness's, and stays
+  (owner ruling 2026-11-29, see Scope).
 
 ### J2 — the test harness (the hard core)
 All 51 `tests/*.ts` are `Deno.test` (`cases_test.ts` is gone — it was a TS-parity suite, deleted
