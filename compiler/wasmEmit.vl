@@ -6,7 +6,11 @@ import {
   mapShapeRow,
   mapShapeSetToMap,
 } from "./map_shapes"
-import { asGradualScalar, irOnceRefSlotAt } from "./emit_union_casts"
+import {
+  asGradualScalar,
+  irOnceRefSlotAt,
+  irOnceSlotAt,
+} from "./emit_union_casts"
 import { instHeaderCalleeSlot, instHeaderOn } from "./inst_ty"
 import { recArmDeliveredTy } from "./check_union_arm"
 import { cloLiftCalleeOf } from "./ir_lift_scan"
@@ -1132,7 +1136,7 @@ import {
   widenSrcWrapSlot,
   widenTmpSlot,
 } from "./emit_if_arm_values"
-import { isScalarBackedListRep } from "./emit_list_rep"
+import { isScalarBackedListRep, nulListBase } from "./emit_list_rep"
 import {
   arrElemIsNulBoolAt,
   arrElemIsNullUnitAt,
@@ -1215,6 +1219,7 @@ import {
   narrowedNulStructArm,
   repStructRowOfTy,
   rlElemInnerSlot,
+  rlElemStructRow,
   rlElemVariantRow,
   rlSlotOfTyOrTwin,
   sFieldMapShape,
@@ -18431,6 +18436,7 @@ export function emitStructEqApart(
   rowL: i32,
   rowR: i32,
   depth: i32,
+  fnIx: i32,
 ): i32 {
   if (
     rowL < 0
@@ -18462,7 +18468,7 @@ export function emitStructEqApart(
           + "`",
       )
     }
-    if structEqApartField(lSlot, rSlot, rowL, fi, rowR, fr, depth) < 0 {
+    if structEqApartField(lSlot, rSlot, rowL, fi, rowR, fr, depth, fnIx) < 0 {
       return -1
     }
     if fi < cnt - 1 { fbIf(127) }
@@ -18487,6 +18493,7 @@ function structEqApartField(
   rowR: i32,
   fr: i32,
   depth: i32,
+  fnIx: i32,
 ): i32 {
   const kl = eqRowFieldKind(rowL, fl)
   const kr = eqRowFieldKind(rowR, fr)
@@ -18495,7 +18502,7 @@ function structEqApartField(
     return 0
   }
   if eqKindIsRecord(kl) && eqKindIsRecord(kr) {
-    return structEqApartNested(lSlot, rSlot, rowL, fl, rowR, fr, depth)
+    return structEqApartNested(lSlot, rSlot, rowL, fl, rowR, fr, depth, fnIx)
   }
   if apartIsNum(kl) && apartIsNum(kr) {
     const wl = apartNumWidth(kl)
@@ -18524,6 +18531,13 @@ function structEqApartField(
     fbLocalGet(rSlot)
     fbStructGet(eqRowHeapIdx(rowR), fr)
     return emitStrEqCore()
+  }
+  const lk = apartListKind(rowL, fl, rowR, fr)
+  if lk >= 0 {
+    return structEqApartList(lSlot, rSlot, rowL, fl, rowR, fr, depth, lk, fnIx)
+  }
+  if apartElemRowsTake(rowL, fl, rowR, fr, depth) {
+    return structEqApartElems(lSlot, rSlot, rowL, fl, rowR, fr, depth, fnIx)
   }
   return emitFail(
     "emitProgram: record compare across rows over fields stored as "
@@ -18563,6 +18577,8 @@ export function structEqApartTakes(rowL: i32, rowR: i32, depth: i32): boolean {
     const kr = eqRowFieldKind(rowR, fr)
     const num = apartIsNum(kl) && apartIsNum(kr)
     const same = kl == kr && (kl == "nulnone" || kl == "nulbool" || kl == "str")
+      || apartListKind(rowL, fi, rowR, fr) >= 0
+      || apartElemRowsTake(rowL, fi, rowR, fr, depth)
     const rec = eqKindIsRecord(kl)
       && eqKindIsRecord(kr)
       && structEqApartTakes(
@@ -18586,6 +18602,7 @@ function structEqApartNested(
   rowR: i32,
   fr: i32,
   depth: i32,
+  fnIx: i32,
 ): i32 {
   const nl = eqRowTgtStructIdx(rowL, fl)
   const nr = eqRowTgtStructIdx(rowR, fr)
@@ -18603,7 +18620,182 @@ function structEqApartNested(
   fbStructGet(eqRowHeapIdx(rowR), fr)
   fbLocalSet(rs)
   structEqApartNulOpen(ls, rs)
-  if emitStructEqApart(ls, rs, nl, nr, depth + 1) < 0 { return -1 }
+  if emitStructEqApart(ls, rs, nl, nr, depth + 1, fnIx) < 0 { return -1 }
+  fbEnd()
+  fbEnd()
+  return 0
+}
+
+// The list compare kind (`LBK_*`) a list field pair compares at across rows, nullable or not on
+// either side, or -1: both fields hold one list rep, a ref list at one element slot.
+function apartListKind(rowL: i32, fl: i32, rowR: i32, fr: i32): i32 {
+  if rowL < 0 || rowR < 0 { return -1 }
+  const bl = apartListBase(eqRowFieldKind(rowL, fl))
+  const br = apartListBase(eqRowFieldKind(rowR, fr))
+  if bl == null || bl != br { return -1 }
+  const kind = if bl == "list" { LBK_I32_LIST } else if bl == "reflist" { LBK_REF } else { eqScalarListKind(bl) }
+  if kind < 0 { return -1 }
+  const sl = apartListSlot(rowL, fl, kind)
+  if sl < 0 || sl != apartListSlot(rowR, fr, kind) { return -1 }
+  return kind
+}
+
+// The list rep a field kind holds with its `null` set aside, or null for a field that is no list.
+function apartListBase(k: VKind | null): VKind | null {
+  const nb = nulListBase(k)
+  if nb != null { return nb }
+  if k == "list" || k == "reflist" || eqScalarListKind(k) >= 0 { return k }
+  return null
+}
+
+// The compare slot of list field `fl` of struct row `row` at kind `kind`: a ref list's element
+// slot, a packed list's row, else 0.
+function apartListSlot(row: i32, fl: i32, kind: i32): i32 {
+  if kind == LBK_REF { return sFieldRefSlot(row, fl) }
+  if kind == LBK_U8_LIST { return fieldRowPackedRow(sFieldStart[row] + fl) }
+  return 0
+}
+
+// Whether a ref-list field pair holds records at two element rows `emitStructEqApart` compares:
+// the pair `apartListKind` refuses because its element slots differ.
+function apartElemRowsTake(
+  rowL: i32,
+  fl: i32,
+  rowR: i32,
+  fr: i32,
+  depth: i32,
+): boolean {
+  if rowL < 0 || rowR < 0 { return false }
+  if apartListBase(eqRowFieldKind(rowL, fl)) != "reflist" { return false }
+  if apartListBase(eqRowFieldKind(rowR, fr)) != "reflist" { return false }
+  const el = apartElemRowOf(sFieldRefSlot(rowL, fl))
+  const er = apartElemRowOf(sFieldRefSlot(rowR, fr))
+  return el >= 0 && er >= 0 && el != er && structEqApartTakes(el, er, depth + 1)
+}
+
+// The struct row of ref-list slot `slot`'s record element, or -1 for any other element.
+function apartElemRowOf(slot: i32): i32 {
+  if slot < 0 || slot >= rlWrapIdx.length || rlElemKindAt(slot) != RLK_STRUCT {
+    return -1
+  }
+  return rlElemStructRow(slot)
+}
+
+// A ref-list field pair over two element rows: both null equal, one null unequal, unequal
+// lengths unequal, else each element pair compared apart one level deeper.
+function structEqApartElems(
+  lSlot: i32,
+  rSlot: i32,
+  rowL: i32,
+  fl: i32,
+  rowR: i32,
+  fr: i32,
+  depth: i32,
+  fnIx: i32,
+): i32 {
+  const sl = sFieldRefSlot(rowL, fl)
+  const sr = sFieldRefSlot(rowR, fr)
+  const el = apartElemRowOf(sl)
+  const er = apartElemRowOf(sr)
+  const wl = catWrapIdxOf(LBK_REF, sl)
+  const wr = catWrapIdxOf(LBK_REF, sr)
+  const ls = irOnceRefSlotAt(wl, 96 + depth * 2)
+  const rs = irOnceRefSlotAt(wr, 97 + depth * 2)
+  const n = irOnceSlotAt([127], 112 + depth * 2)
+  const i = irOnceSlotAt([127], 113 + depth * 2)
+  const xl = irOnceRefSlotAt(eqRowHeapIdx(el), 64 + depth * 2)
+  const xr = irOnceRefSlotAt(eqRowHeapIdx(er), 65 + depth * 2)
+  fbLocalGet(lSlot)
+  fbStructGet(eqRowHeapIdx(rowL), fl)
+  fbLocalSet(ls)
+  fbLocalGet(rSlot)
+  fbStructGet(eqRowHeapIdx(rowR), fr)
+  fbLocalSet(rs)
+  structEqApartNulOpen(ls, rs)
+  fbBlock(127)
+  fbLocalGet(ls)
+  fbStructGet(wl, 1)
+  fbLocalTee(n)
+  fbLocalGet(rs)
+  fbStructGet(wr, 1)
+  fbI32Bin(71) // i32.ne
+  fbIf(64)
+  fbI32Const(0)
+  fbBr(1)
+  fbEnd()
+  fbI32Const(0)
+  fbLocalSet(i)
+  fbLoop(64)
+  fbLocalGet(i)
+  fbLocalGet(n)
+  fbI32Bin(78) // i32.ge_s: every pair equal
+  fbIf(64)
+  fbI32Const(1)
+  fbBr(2)
+  fbEnd()
+  apartElemRead(ls, wl, catBackIdxOf(LBK_REF, sl), i, xl)
+  apartElemRead(rs, wr, catBackIdxOf(LBK_REF, sr), i, xr)
+  structEqApartNulOpen(xl, xr)
+  if emitStructEqApart(xl, xr, el, er, depth + 1, fnIx) < 0 { return -1 }
+  fbEnd()
+  fbEnd()
+  fbI32Eqz()
+  fbIf(64)
+  fbI32Const(0)
+  fbBr(2)
+  fbEnd()
+  fbLocalGet(i)
+  fbI32Const(1)
+  fbI32Bin(106) // i32.add
+  fbLocalSet(i)
+  fbBr(0)
+  fbEnd()
+  fbI32Const(0) // not reached: the loop leaves only by a branch
+  fbEnd()
+  fbEnd()
+  fbEnd()
+  return 0
+}
+
+// Element `i` of the list wrapper in local `ws` (wrapper heap `wrap`, backing `back`) into `to`.
+function apartElemRead(ws: i32, wrap: i32, back: i32, i: i32, to: i32) {
+  fbLocalGet(ws)
+  fbStructGet(wrap, 0)
+  fbLocalGet(i)
+  fbArrayGet(back)
+  fbLocalSet(to)
+  return 0
+}
+
+// A list field pair at kind `kind`: both null equal, one null unequal, else the list compare
+// the same-row ladder gives that rep.
+function structEqApartList(
+  lSlot: i32,
+  rSlot: i32,
+  rowL: i32,
+  fl: i32,
+  rowR: i32,
+  fr: i32,
+  depth: i32,
+  kind: i32,
+  fnIx: i32,
+): i32 {
+  const slot = apartListSlot(rowL, fl, kind)
+  const wrap = catWrapIdxOf(kind, slot)
+  const ls = irOnceRefSlotAt(wrap, 96 + depth * 2)
+  const rs = irOnceRefSlotAt(wrap, 97 + depth * 2)
+  fbLocalGet(lSlot)
+  fbStructGet(eqRowHeapIdx(rowL), fl)
+  fbLocalSet(ls)
+  fbLocalGet(rSlot)
+  fbStructGet(eqRowHeapIdx(rowR), fr)
+  fbLocalSet(rs)
+  structEqApartNulOpen(ls, rs)
+  fbLocalGet(ls)
+  fbRefAsNonNull()
+  fbLocalGet(rs)
+  fbRefAsNonNull()
+  if emitListEqAnyRep(kind, slot, fnIx) < 0 { return -1 }
   fbEnd()
   fbEnd()
   return 0
