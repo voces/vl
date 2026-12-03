@@ -1,7 +1,7 @@
 // The playground's trap path, on Node: run a module through `playground/src/runtime.ts` and print,
 // as one JSON array on stdout, the source frames `compiler/vlSrcSection.ts` joins against V8's
 // stack, the same lines the playground shows under a runtime error. Exit 0 with the frames when
-// the module traps, exit 3 when it runs clean. `vl_trap_source_frames_test.ts` spawns it, so the
+// the module traps, exit 3 when it runs clean. `tests/vl/trap_source_frames.test.vl` spawns it, so the
 // JS reader is graded on a JS engine and the test runner executes no wasm itself.
 //
 // Run: node tests/support/jsHostTrapFrames.ts <module.wasm>
