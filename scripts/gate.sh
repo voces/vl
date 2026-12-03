@@ -372,7 +372,7 @@ run "fnval generator"          bash scripts/oracle/fnval-check.sh --gate
 # The oracle's two checker-sourced facts, whether a literal binding's adoption stood (D2996) and
 # the type a function with an unwritten parameter or result checked at: scripts/oracle/adoptions.txt
 # and fntys.txt against the compiler, over the @run cases that read them.
-run "oracle adoptions"         deno run -A scripts/oracle/oracle.ts cases --check-adoptions
+run "oracle adoptions"         node scripts/oracle/oracle.ts cases --check-adoptions
 # Its twin over generic instances and union delivery (gen_inst.ts), against its own baseline; the
 # pairwise set reaches each census group substitution cannot express (A1, C2, C5, C6, C7).
 run "inst generator"           bash scripts/oracle/fnval-check.sh --gen inst --gate

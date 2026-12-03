@@ -101,7 +101,7 @@ const CI_RUNS: Record<string, string[]> = {
   "rep-fuzz": ["run: bash scripts/rep-fuzz-check.sh"],
   "fnval generator": ["run: bash scripts/oracle/fnval-check.sh --gate"],
   "oracle adoptions": [
-    "run: deno run -A scripts/oracle/oracle.ts cases --check-adoptions",
+    "run: node scripts/oracle/oracle.ts cases --check-adoptions",
   ],
   "inst generator": [
     "run: bash scripts/oracle/fnval-check.sh --gen inst --gate",

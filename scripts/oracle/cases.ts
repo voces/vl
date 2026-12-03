@@ -2,12 +2,17 @@
 // own `@log` lines, or with its `@trap`. CI proves the compiled program prints those pins
 // (`tests/cases_wasm_*_test.ts`), so a difference here is a pin, the oracle or the spec at fault.
 //
-//   deno run -A scripts/oracle/oracle.ts cases [--write-baseline] [--json OUT]
+//   node scripts/oracle/oracle.ts cases [--write-baseline] [--json OUT]
 //
 // The divergences on file are `cases-known/`, one `<case>\t<verdict>\t<family>` line each. A
 // divergence not on file fails, so does a line whose case no longer diverges that way (the list
 // only shrinks), and so does a line whose family is UNFILED.
 
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import process from "node:process";
 import { interpret } from "./oracle.ts";
 import { fnTys, fnTysAsked, holeKindStats, keptAdoptions, moduleFacts, t25Stats, undoneAdoptions } from "./interp.ts";
 import { parseDirectives } from "../../tests/support/caseDirectives.ts";
@@ -25,10 +30,10 @@ const ROOT = "tests/cases";
 // Every case; a directory holding an `entry.vl` is one multi-file case, run from its entry,
 // whose relative imports load the sibling files (interp.ts `importFile`).
 function* walk(dir: string): Generator<{ path: string; multi: boolean }> {
-  const ents = [...Deno.readDirSync(dir)].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
-  if (ents.some((e) => e.isFile && e.name === "entry.vl")) { yield { path: `${dir}/entry.vl`, multi: true }; return; }
+  const ents = [...readdirSync(dir, { withFileTypes: true })].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  if (ents.some((e) => e.isFile() && e.name === "entry.vl")) { yield { path: `${dir}/entry.vl`, multi: true }; return; }
   for (const e of ents) {
-    if (e.isDirectory) yield* walk(`${dir}/${e.name}`);
+    if (e.isDirectory()) yield* walk(`${dir}/${e.name}`);
     else if (e.name.endsWith(".vl")) yield { path: `${dir}/${e.name}`, multi: false };
   }
 }
@@ -43,7 +48,7 @@ export function caseVerdicts(): CaseRow[] {
   const tys = loadFnTys();
   for (const { path, multi } of walk(ROOT)) {
     const name = path.slice(ROOT.length + 1);
-    const src = Deno.readTextFileSync(path);
+    const src = readFileSync(path, "utf8");
     const d = parseDirectives(src);
     if (d.mode !== "run" || d.skip || d.errors.length || d.errorsAt.length || d.emitErrors.length || d.noInstantiate.length) continue;
     undoneAdoptions.clear();
@@ -61,9 +66,9 @@ export function caseVerdicts(): CaseRow[] {
       for (const [k, t] of tys.get(file) ?? []) fnTys.set(shiftKey(k, off), t);
     };
     install(name, 0);
-    const abs = Deno.cwd() + "/" + ROOT + "/";
+    const abs = process.cwd() + "/" + ROOT + "/";
     moduleFacts.load = multi ? (p, off) => { if (p.startsWith(abs)) install(p.slice(abs.length), off); } : null;
-    const o = interpret(src, undefined, [], multi ? "file://" + Deno.cwd() + "/" + path.slice(0, path.lastIndexOf("/")) : null);
+    const o = interpret(src, undefined, [], multi ? "file://" + process.cwd() + "/" + path.slice(0, path.lastIndexOf("/")) : null);
     moduleFacts.load = null;
     undoneAdoptions.clear();
     keptAdoptions.clear();
@@ -105,7 +110,7 @@ type Adoption = { line: number; name: string; kept: boolean; ty: string };
 export function loadAdoptions(): Map<string, Adoption[]> {
   const m = new Map<string, Adoption[]>();
   let text = "";
-  try { text = Deno.readTextFileSync(ADOPTIONS); } catch { return m; }
+  try { text = readFileSync(ADOPTIONS, "utf8"); } catch { return m; }
   for (const l of text.split("\n")) {
     if (!l.trim() || l.startsWith("#")) continue;
     const [c, line, name, how, ty] = l.split("\t");
@@ -124,7 +129,7 @@ export const FNTYS = new URL("./fntys.txt", import.meta.url);
 export function loadFnTys(): Map<string, Map<string, string>> {
   const m = new Map<string, Map<string, string>>();
   let text = "";
-  try { text = Deno.readTextFileSync(FNTYS); } catch { return m; }
+  try { text = readFileSync(FNTYS, "utf8"); } catch { return m; }
   const bad = new Set<string>();
   for (const l of text.split("\n")) {
     if (!l.trim() || l.startsWith("#")) continue;
@@ -145,7 +150,7 @@ function compilerFacts(): { adoptions: string[]; fnTys: string[] } {
   // The cases whose run looks a function's type up, and only those keys, are what fntys.txt holds.
   caseVerdicts();
   const paths = [...walk(ROOT)].filter(({ path, multi }) => {
-    const src = Deno.readTextFileSync(path);
+    const src = readFileSync(path, "utf8");
     if (multi) { const d = parseDirectives(src); return d.mode === "run" && !d.skip; }
     // Only a binding of an object or list literal reads the verdict (interp.ts `held`), and only a
     // case whose run looked a function's type up reads that (interp.ts `fnTys`).
@@ -153,15 +158,15 @@ function compilerFacts(): { adoptions: string[]; fnTys: string[] } {
     const d = parseDirectives(src);
     return d.mode === "run" && !d.skip && !d.errors.length && !d.errorsAt.length && !d.emitErrors.length && !d.noInstantiate.length;
   }).map(({ path }) => path);
-  const out = Deno.makeTempDirSync({ prefix: "oracle-adopt-" });
+  const out = mkdtempSync(join(tmpdir(), "oracle-adopt-"));
   try {
-    const r = new Deno.Command("scripts/vl-host/target/release/vl", {
-      args: ["run", "--compiler", "build/vl-compiler.wasm", "--batch", "--key-by-path", "--case-timeout", "30", "--out-dir", out, ...paths],
-      env: { VL_CHECK_COST: "1", VL_STD: Deno.cwd() + "/std" },
-      stdout: "piped",
-      stderr: "piped",
-    }).outputSync();
-    const text = new TextDecoder().decode(r.stdout) + new TextDecoder().decode(r.stderr);
+    const r = spawnSync("scripts/vl-host/target/release/vl", ["run", "--compiler", "build/vl-compiler.wasm", "--batch", "--key-by-path", "--case-timeout", "30", "--out-dir", out, ...paths], {
+      env: { ...process.env, VL_CHECK_COST: "1", VL_STD: process.cwd() + "/std" },
+      encoding: "utf8",
+      maxBuffer: 1 << 30,
+    });
+    if (r.error) throw r.error;
+    const text = r.stdout + r.stderr;
     const lines: string[] = [], tys: string[] = [];
     // A row from an imported module names its file (`@lib.vl`); a multi-file case files it under
     // that sibling, and its names lose the merge's module suffix (`f$m123`, `"[]"@T$m123`). A row
@@ -188,7 +193,7 @@ function compilerFacts(): { adoptions: string[]; fnTys: string[] } {
     }
     return { adoptions: [...new Set(lines)].sort(), fnTys: [...new Set(tys)].sort() };
   } finally {
-    Deno.removeSync(out, { recursive: true });
+    rmSync(out, { recursive: true, force: true });
   }
 }
 
@@ -234,14 +239,14 @@ export function cases(args: string[]): number {
   if (args.includes("--write-adoptions") || args.includes("--check-adoptions")) {
     const facts = compilerFacts();
     if (args.includes("--write-adoptions")) {
-      Deno.writeTextFileSync(ADOPTIONS, ADOPT_HEADER + facts.adoptions.join("\n") + "\n");
-      Deno.writeTextFileSync(FNTYS, FNTY_HEADER + facts.fnTys.join("\n") + "\n");
+      writeFileSync(ADOPTIONS, ADOPT_HEADER + facts.adoptions.join("\n") + "\n");
+      writeFileSync(FNTYS, FNTY_HEADER + facts.fnTys.join("\n") + "\n");
       console.log(`oracle cases: wrote ${facts.adoptions.length} adoption line(s), ${facts.fnTys.length} function type line(s)`);
       return 0;
     }
     let red = 0;
     for (const [file, url, want] of [["adoptions.txt", ADOPTIONS, facts.adoptions], ["fntys.txt", FNTYS, facts.fnTys]] as const) {
-      const have = Deno.readTextFileSync(url).split("\n").filter((l) => l.trim() && !l.startsWith("#"));
+      const have = readFileSync(url, "utf8").split("\n").filter((l) => l.trim() && !l.startsWith("#"));
       const a = new Set(have), b = new Set(want);
       const stale = [...want.filter((l) => !a.has(l)).map((l) => "missing: " + l), ...have.filter((l) => !b.has(l)).map((l) => "stale: " + l)];
       for (const l of stale) console.log(l);
@@ -253,7 +258,7 @@ export function cases(args: string[]): number {
   const t0 = Date.now();
   const rows = caseVerdicts();
   const json = args.indexOf("--json");
-  if (json >= 0) Deno.writeTextFileSync(args[json + 1], rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+  if (json >= 0) writeFileSync(args[json + 1], rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
   const known = loadKnown();
   if (args.includes("--write-baseline")) {
     const fam = new Map(known.map((k) => [k.name, k]));
@@ -264,10 +269,10 @@ export function cases(args: string[]): number {
       const f = listFile(family.split(" ")[0]);
       files.set(f, [...files.get(f) ?? [], `${r.name}\t${r.v}\t${family}`]);
     }
-    for (const e of Deno.readDirSync(CASES_KNOWN_DIR)) {
-      if (e.isFile && e.name.endsWith(".txt")) Deno.removeSync(new URL(e.name, CASES_KNOWN_DIR));
+    for (const e of readdirSync(CASES_KNOWN_DIR, { withFileTypes: true })) {
+      if (e.isFile() && e.name.endsWith(".txt")) rmSync(new URL(e.name, CASES_KNOWN_DIR), { recursive: true, force: true });
     }
-    for (const [f, ls] of files) Deno.writeTextFileSync(new URL(f, CASES_KNOWN_DIR), ls.join("\n") + "\n");
+    for (const [f, ls] of files) writeFileSync(new URL(f, CASES_KNOWN_DIR), ls.join("\n") + "\n");
   }
   const bad = checkCases(rows, args.includes("--write-baseline") ? loadKnown() : known);
   for (const b of bad) console.log(b);

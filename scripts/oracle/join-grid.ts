@@ -2,9 +2,12 @@
 // literal × typed member × join form, each printing the literal arm's runtime type. A `.want`
 // file beside each program holds the type the rule gives; the oracle agrees with every one.
 //
-//   deno run -A scripts/oracle/join-grid.ts <out-dir>
-//   vl run --batch --out-dir <outs> <out-dir>/*.vl && deno run -A scripts/oracle/oracle.ts diff <out-dir> <outs>
+//   node scripts/oracle/join-grid.ts <out-dir>
+//   vl run --batch --out-dir <outs> <out-dir>/*.vl && node scripts/oracle/oracle.ts diff <out-dir> <outs>
 
+import { mkdirSync, writeFileSync } from "node:fs";
+import process from "node:process";
+import { fileURLToPath } from "node:url";
 const KIND = `function kind<T>(v: T): string {
   if v is i32 { return "i32" }
   if v is i64 { return "i64" }
@@ -43,11 +46,11 @@ export function grid(): { name: string; src: string; want: string }[] {
   return out;
 }
 
-if (import.meta.main) {
-  const dir = Deno.args[0];
-  Deno.mkdirSync(dir, { recursive: true });
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const dir = process.argv.slice(2)[0];
+  mkdirSync(dir, { recursive: true });
   for (const c of grid()) {
-    Deno.writeTextFileSync(`${dir}/${c.name}.vl`, c.src);
-    Deno.writeTextFileSync(`${dir}/${c.name}.want`, c.want + "\n");
+    writeFileSync(`${dir}/${c.name}.vl`, c.src);
+    writeFileSync(`${dir}/${c.name}.want`, c.want + "\n");
   }
 }

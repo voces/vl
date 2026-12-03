@@ -2,18 +2,20 @@
 // so two changes filing different rows never conflict. A single-file list beside one would be read
 // by nothing, and a line in another key's file would put that conflict back.
 
-import { CASES_KNOWN_DIR, KNOWN_DIR, listFile } from "../scripts/oracle/lists.ts";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { test } from "node:test";
+import { CASES_KNOWN_DIR, KNOWN_DIR, listFile } from "../../scripts/oracle/lists.ts";
 
 const txt = (dir: URL): string[] =>
-  [...Deno.readDirSync(dir)].filter((e) => e.isFile && e.name.endsWith(".txt")).map((e) => e.name).sort();
+  [...readdirSync(dir, { withFileTypes: true })].filter((e) => e.isFile() && e.name.endsWith(".txt")).map((e) => e.name).sort();
 const lines = (dir: URL, f: string): string[] =>
-  Deno.readTextFileSync(new URL(f, dir)).split("\n").filter((l) => l.trim() !== "" && !l.startsWith("#"));
+  readFileSync(new URL(f, dir), "utf8").split("\n").filter((l) => l.trim() !== "" && !l.startsWith("#"));
 
-Deno.test("oracle lists: no single-file list remains beside its directory", () => {
+test("oracle lists: no single-file list remains beside its directory", () => {
   for (const f of ["known.txt", "cases-known.txt"]) {
     let found = true;
     try {
-      Deno.statSync(new URL(`../scripts/oracle/${f}`, import.meta.url));
+      statSync(new URL(`../../scripts/oracle/${f}`, import.meta.url));
     } catch {
       found = false;
     }
@@ -21,7 +23,7 @@ Deno.test("oracle lists: no single-file list remains beside its directory", () =
   }
 });
 
-Deno.test("oracle lists: each known/ file is one row's, D<id>.txt", () => {
+test("oracle lists: each known/ file is one row's, D<id>.txt", () => {
   for (const f of txt(KNOWN_DIR)) {
     const row = f.match(/^(D\d+)\.txt$/)?.[1];
     if (!row) throw new Error(`known/${f}: want D<id>.txt`);
@@ -32,7 +34,7 @@ Deno.test("oracle lists: each known/ file is one row's, D<id>.txt", () => {
   }
 });
 
-Deno.test("oracle lists: each cases-known/ line is in its family's file", () => {
+test("oracle lists: each cases-known/ line is in its family's file", () => {
   for (const f of txt(CASES_KNOWN_DIR)) {
     for (const l of lines(CASES_KNOWN_DIR, f)) {
       const family = (l.split("\t")[2] ?? "").split(" ")[0];
