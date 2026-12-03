@@ -324,15 +324,23 @@ one class, so it has nothing to adapt. Deleted at R2d, with the last `RTagClo`.
 
 ### 2.7 What each step deletes
 
-| step | deletes |
-| --- | --- |
-| R1 | nothing (shadow) |
-| R2a | `fnTagRet`, `fnTagArms*` and `fnTagBind` for uncaptured locals; the parameter and returned bundle deciders; `constLambdaPos`'s own Direct rule; the callback bake's `exprIsClosure` key |
-| R2b | `recCopyCrossesTag`, `boxRecordIsTagSet` (and `tagBoxReady` is rewritten as the union-arm injection), `recFreshConvert*`'s field arms, `elabBuiltFieldTagged` |
-| R2c | `recFreshConvert*`'s element arms, `elabSlotBundleFacts`, the map bundle union |
-| R2d | `tagCrossOf` / `tagCrossTakes` and the TAGCLO/CLOTAG convert kinds, the `fva*` adapters, `bundleRecordTyOf`, `fnTagBind`'s cell half, `monoCell*`'s storage arms |
-| R3 | `fnTagRedecide`, the 16-round loop, the 17 `elabMint*`, the 13 `mint*Note`, `late-tags-baseline.txt` |
-| R4 | `fnTagDecide`'s storage half, `fnTagged` and `fnTagMark`, the response re-typing, `ftLeafTys`, `ikStorageRows` |
+| step | deletes | hold count |
+| --- | --- | --- |
+| R1 | nothing (shadow) | — |
+| R2a | `fnTagRet`, `fnTagArms*` and `fnTagBind` for uncaptured locals; the parameter and returned bundle deciders; `constLambdaPos`'s own Direct rule; the callback bake's `exprIsClosure` key | 2,166 |
+| R2b | `recCopyCrossesTag`, `boxRecordIsTagSet` (and `tagBoxReady` is rewritten as the union-arm injection), `recFreshConvert*`'s field arms, `elabBuiltFieldTagged` | — |
+| R2c | `recFreshConvert*`'s element arms, `elabSlotBundleFacts`, the map bundle union | — |
+| R2d | `tagCrossOf` / `tagCrossTakes` and the TAGCLO/CLOTAG convert kinds, the `fva*` adapters, `bundleRecordTyOf`, `fnTagBind`'s cell half, `monoCell*`'s storage arms | — |
+| R3 | `fnTagRedecide`, the 16-round loop, the 17 `elabMint*`, the 13 `mint*Note`, `late-tags-baseline.txt` | — |
+| R4 | `fnTagDecide`'s storage half, `fnTagged` and `fnTagMark`, the response re-typing, `ftLeafTys`, `ikStorageRows` | — |
+
+**Hold count** (FNREP batch 1, coordinator ruling 2026-12-03): the classes the decision keeps at
+today's storage, summed over every `held-*` reason of `scripts/fnrep-shadow/holds-baseline.txt`
+(the closures corpus and the self-compile, master `09a4bf8ea`). A step's arms are deleted only once
+the holds of the classes they serve are 0; R2a's serve every class the decision holds today, so none
+is deleted yet. The baseline ratchets in `fnrep-shadow.vl --check`: a rise reds, a fall passes named
+and is rewritten (`--holds --write`) by the PR that earned it. `--holds --full` reads all of
+`tests/cases` (nightly).
 
 ## 3. R1: the shadow
 
