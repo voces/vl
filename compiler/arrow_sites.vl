@@ -19,6 +19,9 @@ import { bindOf } from "./check_leaf_steps"
 import { joinTys, substTyDeepOf, widenLitTy } from "./check_relate_core"
 import { elabTyClosed, fnTagMembers, fnTagSetOfTy } from "./check_elab_cap"
 
+// The members whose bodies are being solved, innermost last.
+let arrowActive: i32[] = []
+
 // Appends to `names`/`tys`, a canonical binding of `decl`, the result entry of each call of a
 // parameter the binding gives a function type, in checking order, so a call whose argument is an
 // earlier call's result reads that entry. A call left open adds none.
@@ -114,7 +117,13 @@ function arrowClosedArgs(ts: i32[], names: string[], tys: i32[]): i32[] {
   const out: i32[] = []
   for a in ts {
     const t = if a >= 0 { substTyDeepOf(a, names, tys, "") } else { -1 }
-    if t < 0 || t >= T.tys.length || !elabTyClosed(t) { return out }
+    if (
+      t < 0
+      || t >= T.tys.length
+      || (!elabTyClosed(t) && !(tyAt(t) is TyFunc))
+    ) {
+      return out
+    }
     out.push(widenLitTy(t))
   }
   return out
@@ -127,10 +136,43 @@ function arrowShapeResult(fnTy: i32, args: i32[]): i32 {
   const s = fnTagSetOfTy(fnTy)
   const members = if s >= 0 { fnTagMembers(s) } else { [] }
   for m in members {
-    const mr = arrowResultAt(arrowTyAt(m), args)
+    const mr = arrowMemberResultAt(m, args)
     if mr < 0 || (r >= 0 && !arrowSameTy(r, mr)) { return -1 }
     r = mr
   }
+  return r
+}
+
+// Member `m`'s result at `args`. A function-valued argument first keys the calls `m` makes
+// through it, so `m`'s own result holes close; a member already being solved reads its signature.
+function arrowMemberResultAt(m: i32, args: i32[]): i32 {
+  const mt = arrowTyAt(m)
+  if m < 0 || m >= P.nodes.length || i32ListHas(arrowActive, m) {
+    return arrowResultAt(mt, args)
+  }
+  const md = nodeAt(m)
+  if !(md is FuncDecl) || md.fnParams.length != args.length {
+    return arrowResultAt(mt, args)
+  }
+  const names: string[] = []
+  const tys: i32[] = []
+  let i = 0
+  while i < args.length {
+    const pv = tyAt(arrowTyAt(md.fnParams[i]))
+    if pv is TyVar {
+      names.push(pv.tvName)
+      tys.push(args[i])
+    }
+    i = i + 1
+  }
+  arrowActive.push(m)
+  arrowSiteEntries(m, names, tys)
+  arrowActive.pop()
+  if mt < 0 || mt >= T.tys.length { return -1 }
+  const f = tyAt(mt)
+  if !(f is TyFunc) { return -1 }
+  const r = substTyDeepOf(f.fnRet, names, tys, "")
+  if r < 0 || r >= T.tys.length || !elabTyClosed(r) { return -1 }
   return r
 }
 
