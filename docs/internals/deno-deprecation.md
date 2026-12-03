@@ -312,7 +312,8 @@ with the TS host). Split by subject:
     redo.
 - **J2 PR 8–9, the first `vl test` ports (2026-12-03).** `vl test` runs in CI (#11639):
   `tests/vl/*.test.vl` through `scripts/vl-test.sh`, in the `checks` job and gate.sh's `vl tests`
-  row. `vl_global_promotion` (3 → 3, #11641) and `vl_reexport_abi` (4 → 4) moved there with the
+  row. `vl_global_promotion` (3 → 3, #11641) and `vl_reexport_abi` (4 → 4) and `vl_large_output` (2 → 2, `vl run
+  --engine=node`) moved there with the
   same names and outcomes, and their Deno files are deleted. `tests/vl/support/` holds the
   harness (spawning `$VL_BIN`, scratch directories, `@log` lines) and a wasm-section reader.
 

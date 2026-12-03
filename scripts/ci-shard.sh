@@ -85,7 +85,6 @@ vl_help_test.ts 2.0
 vl_addr2line_test.ts 1.8
 vl_std_float_text_test.ts 1.7
 vl_invalid_module_types_test.ts 1.7
-vl_large_output_test.ts 1.5
 vl_std_process_test.ts 1.5
 vl_sentinel_index_test.ts 1.5
 vl_dup_census_test.ts 1.5
