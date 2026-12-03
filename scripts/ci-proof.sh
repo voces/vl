@@ -15,7 +15,6 @@ set -uo pipefail
 # and the filed witnesses (CI grades them in two --shard runs).
 ROWS=(
   "ci-native"
-  "lsp suites (ci list)"
   "lsp typecheck"
   "lsp lint"
   "lint-self + fmt"

@@ -6,12 +6,16 @@
 //   - declaration order: every top-level function may be declared before or after its uses.
 // Like gen.ts the programs carry no expectation; the oracle supplies it.
 //
-//   deno run -A scripts/oracle/gen_hof.ts <out-dir> [--seed S] [--count N] [--stmts K] [--omit a,b]
+//   node scripts/oracle/gen_hof.ts <out-dir> [--seed S] [--count N] [--stmts K] [--omit a,b]
 // `--stmts 1` makes one statement a program, so a failure names its case (the `// case` line);
 // `--omit 7,8` leaves cases out, to look past a filed family.
 
+import { mkdirSync, writeFileSync } from "node:fs";
+import process from "node:process";
+import { fileURLToPath } from "node:url";
 export class Rng {
-  constructor(private s: number) {}
+  private s: number;
+  constructor(s: number) { this.s = s; }
   next(): number {
     this.s = (this.s + 0x6d2b79f5) | 0;
     let t = Math.imul(this.s ^ (this.s >>> 15), 1 | this.s);
@@ -53,7 +57,9 @@ const HELPERS = [
 class Gen {
   body: string[] = [];
   n = 0;
-  constructor(public r: Rng, public omit = new Set<number>()) {}
+  r: Rng;
+  omit: Set<number>;
+  constructor(r: Rng, omit = new Set<number>()) { this.r = r; this.omit = omit; }
   fresh(p: string): string { return `${p}${this.n++}`; }
   lit(t: T): string { const l = this.r.pick(LIT[t]); return l.startsWith("-") ? `(${l})` : l; }
   fnAt(t: T): string {
@@ -164,16 +170,16 @@ class Gen {
   }
 }
 
-if (import.meta.main) {
-  const args = Deno.args;
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
   const dir = args[0];
   const flag = (n: string, d: string) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : d; };
   const seed = Number(flag("--seed", "1")), count = Number(flag("--count", "200"));
   const stmts = Number(flag("--stmts", "0"));
   const omit = new Set(flag("--omit", "").split(",").filter((x) => x !== "").map(Number));
-  Deno.mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true });
   for (let i = 0; i < count; i++) {
     const g = new Gen(new Rng(seed * 300007 + i), omit);
-    Deno.writeTextFileSync(`${dir}/ho_s${seed}_${String(i).padStart(4, "0")}.vl`, g.program(stmts));
+    writeFileSync(`${dir}/ho_s${seed}_${String(i).padStart(4, "0")}.vl`, g.program(stmts));
   }
 }

@@ -90,9 +90,16 @@ jobs:
 
       # Every *.md is read by one of these (vl_doc_script_paths walks them all), so a
       # docs-only change is not unchecked; none of them needs the seed.
+      # The list's tests/node/ files run under node --test, which strips types from Node 22.18.
+      - uses: actions/setup-node@v5
+        if: steps.docs_check.outputs.docs_only == 'true'
+        with:
+          node-version: 22
       - name: Doc checks (docs-only change)
         if: steps.docs_check.outputs.docs_only == 'true'
-        run: deno test --preload tests/support/signal_guard.ts -A --no-check --parallel $(grep -v '^#' .github/docs-checks.txt)
+        run: |
+          deno test --preload tests/support/signal_guard.ts -A --no-check --parallel $(grep -v '^#' .github/docs-checks.txt | grep -v '^tests/node/')
+          node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test $(grep '^tests/node/' .github/docs-checks.txt)
 
       # The LSP bundle is built with esbuild on Node (`npm run lsp:build`), so Node +
       # node_modules are needed for that step.
@@ -162,7 +169,7 @@ jobs:
   # end with zero TS/deno in the compile+run loop past the seed, as a job GRAPH:
   #
   #   seed ──┬── ci-native (5)        the auto-discovered native suites, split by weight
-  #          ├── checks               ratchets, probes, self-lint, corpus oracle, editor suites
+  #          ├── checks               ratchets, probes, self-lint, corpus oracle
   #          ├── ci-release-shape (1) the binaryen-backed suites
   #          ├── ci-cost (2)         fuel/RSS cost ratchets
   #          ├── ci-distilled         the distilled census corpus (no working cell stops running)
@@ -523,7 +530,7 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # checks — the ratchets, the capability probes and the self-lint on the proven seed. The
-  # corpus oracle and the seed-backed editor suites run beside it, in `checks-suites`.
+  # corpus oracle runs beside it, in `checks-suites`.
   # ---------------------------------------------------------------------------
   checks:
     needs: seed
@@ -545,6 +552,10 @@ jobs:
       # github.com release downloads 504 intermittently; npm carries the same pinned build.
       - if: steps.setup-deno-3.outcome == 'failure'
         run: npm i -g deno@$(tr -d ' \r\nv' < .dvmrc) && deno --version
+      # The oracle (scripts/oracle/) runs under Node, which strips types from 22.18.
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
 
       - name: Cache Deno modules
         uses: actions/cache@v5
@@ -666,7 +677,7 @@ jobs:
       # The gate's `oracle adoptions` row: the oracle's one checker-sourced fact, each literal
       # binding's adoption verdict (D2996), against the compiler. About 15 s.
       - name: Oracle adoption verdicts are fresh
-        run: deno run -A scripts/oracle/oracle.ts cases --check-adoptions
+        run: node scripts/oracle/oracle.ts cases --check-adoptions
 
       # The gate's `inst generator` row: gen_inst.ts's pairwise set of generic instances delivered
       # into unions, by the same contract against scripts/oracle/inst-baseline.txt. About 3 s.
@@ -700,21 +711,13 @@ jobs:
           exit "$(cat /tmp/lint-self.rc)"
 
   # ---------------------------------------------------------------------------
-  # checks-suites — the seed-backed Deno suites that are not native: the editor features and
-  # the corpus oracle. A job of their own so they run beside `checks`'s ratchets rather than
-  # after them; the editor step stays first, followed by another step, because
-  # scripts/gate.sh reads its file list up to the next `- name:`.
+  # checks-suites — the corpus oracle, the seed-backed Deno suite that is not native. A job of
+  # its own so it runs beside `checks`'s ratchets rather than after them.
   # ---------------------------------------------------------------------------
   checks-suites:
     needs: seed
     if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true'
     runs-on: ubuntu-latest
-    # Two runners, not two steps in turn: the editor suites (~16 s) and the oracle (~21 s) were
-    # this job's whole 54 s and the CI critical path behind `seed` (run 41197363355).
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [editor, oracle]
     steps:
       - name: Seed cache location
         run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
@@ -764,28 +767,12 @@ jobs:
           grep -m1 'model name' /proc/cpuinfo
           bash scripts/warm-seed.sh
 
-      # The seed-backed LSP / playground editor-feature suites. They gate on
-      # build/vl-compiler.wasm and self-ignore in the `ci` job (no seed), so they run
-      # explicitly here. tests/ci_seed_coverage_test.ts enforces the set complete, and
-      # scripts/gate.sh extracts this list by the step's NAME.
-      - name: Editor features on the wasm compiler
-        if: matrix.part == 'editor'
-        # A missing seed fails here instead of skipping (tests/support/tree.ts seedPresent).
-        env:
-          SELFHOST_NATIVE_ALIGN: "1"
-        run: >-
-          deno test --preload tests/support/signal_guard.ts -A --no-check --parallel
-          tests/playground_completion_test.ts
-          tests/playground_import_actions_test.ts
-          tests/playground_claim_invalid_module_test.ts
-
       # The corpus oracle on the wasm compiler: the full directive corpus adjudicated by the
       # proven seed on the native host, Deno only orchestrating. It carries the corpus's content: the native shards assert only
       # the host-face subset of it. Four files so `--parallel` spreads it over the cores; listed
       # rather than globbed so the seed-coverage test can hold this step to naming every
-      # shard. (No test path in this comment: gate.sh's editor-list read runs into it.)
+      # shard.
       - name: Corpus oracle on the wasm compiler
-        if: matrix.part == 'oracle'
         run: >-
           deno test --preload tests/support/signal_guard.ts -A --parallel
           tests/cases_wasm_0_test.ts

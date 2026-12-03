@@ -232,7 +232,7 @@ with the TS host). Split by subject:
   rule (a failure is a thrown `Error` with want/got, which `node --test` reports as-is). Ruled by the
   coordinator, not the owner; the owner may overrule it.
 
-- **The population, by family (2026-12-03, after the seed-host move: 274 `tests/*_test.ts`).**
+- **The population, by family (2026-12-03, after the oracle move: 269 `tests/*_test.ts`).**
   A family moves as one PR, with the same test count on both sides, file by file. The target
   runner follows what the file tests, not its name: TS that outlives the compiler goes to
   `node --test`, a check over repo files to a `.vl` script, a program's behaviour to `vl test`.
@@ -240,8 +240,8 @@ with the TS host). Split by subject:
   | Family | Files | Target | Notes |
   |---|---|---|---|
   | `lsp_*` | 0 (43 moved) | `node --test` | Done: `tests/node/lsp_*.ts`, below. |
-  | `playground_*` | 5 | `node --test` | 2 moved in J1 PR 8. `lsp_parity` and `theme` read repo files; check before moving. |
-  | `oracle_*` | 3 | `node --test` | `scripts/oracle/*.ts` until J3 ports it. |
+  | `playground_*` | 2 | `node --test` | 2 moved in J1 PR 8, 3 in J2 PR 3. `lsp_parity` and `theme` read repo files; check before moving. |
+  | `oracle_*` | 0 | `node --test` | Done: `tests/node/oracle_*.ts` with `scripts/oracle/` on Node (J2 PR 4). |
   | `ci_*`, `tests_readme`, `roadmap_honest`, `budget_*`, `ir_*`, `keyword_vocabulary` | 18 | `.vl` (repo-meta) | Readers of ci.yml, docs and ratchet files. |
   | `cases_wasm_*` | 4 | `vl test` | The oracle; needs the directive-corpus runner. |
   | `selfhost_native_*` | 17 | `vl test` / `.vl` | Mixed: CLI behaviour, seed ABI, repo checks. 3 seed hosts moved (J2 PR 2). |
@@ -270,6 +270,19 @@ with the TS host). Split by subject:
     <family>` now runs a family's suite on its runner, for gate.sh and sweep.yml.
   - Counts: 144 tests on Deno (139 pass, 5 skip), 144 on Node with the same names and outcomes,
     file for file. Census: seed hosts 30 Deno and 7 Node before, 3 and 34 after.
+- **J2 PR 3, the last seed-backed playground files (2026-12-03).** `playground_completion`,
+  `playground_import_actions` and `playground_claim_invalid_module` (with its
+  `WebAssembly.validate`) moved to `tests/node/` under the same conversion: 15 tests on Deno, 15
+  on Node (7, 7, 1), same names, all passing. They were the last files of ci.yml's "Editor features
+  on the wasm compiler" step, so the step is gone with `checks-suites`'s one-part matrix, and so
+  are gate.sh's `lsp suites (ci list)` row, its extraction from ci.yml, and
+  `ci_seed_coverage_test.ts`'s test of that extraction. Census: no Deno seed host is left (37
+  Node).
+- **J2 PR 4, the oracle family (2026-12-03).** `oracle_cases`, `oracle_lists` and `oracle_smoke`
+  moved to `tests/node/` with `scripts/oracle/` (J3, below): 12 tests on Deno, 12 on Node (1, 3,
+  8), same names, all passing. `oracle_smoke` reads `docs/spec/`, so it stays on
+  `.github/docs-checks.txt`; the docs-only step runs that list's `tests/node/` entries under
+  `node --test`, and `ci_docs_only_test.ts` now scans `tests/node/` for doc readers too.
 
 ### J3 — build/dev scripts
 - **`gen-std` — DONE (2026-12-03):** `scripts/gen-std.vl` replaces `scripts/gen-std.ts` (ported
@@ -279,7 +292,13 @@ with the TS host). Split by subject:
   `tests/vl_std_embedded_test.ts` runs `vl run scripts/gen-std.vl -- --check` and the hash checks
   through `-- --hash <dir>`, so the freshness gate now needs the native `vl` and the seed and runs
   in `ci-native`, not the seedless `ci` job.
-- **Not "one file":** 27 `scripts/**/*.ts` remain outside `scripts/vl-host`. Run by a gate or a
+- **`scripts/oracle/` runs under Node (2026-12-03, J2 PR 4).** Its 15 modules lost what Node's
+  type stripping refuses (constructor parameter properties, a type imported as a value) and their
+  `Deno` calls, and `import.meta.main` became a comparison with `process.argv[1]`. Every caller
+  (gate.sh, ci.yml's `checks`, sweep.yml's `diff`, fuzz-nightly, `fnval-check.sh`, `fuzz.sh`,
+  `fuzz-sweep.sh`) runs `node scripts/oracle/…`, and those jobs set up Node 22.
+- **Not "one file":** 27 `scripts/**/*.ts` remained outside `scripts/vl-host` before the oracle
+  moved to Node. Run by a gate or a
   test: `oracle/oracle.ts` (with `gen_fnval.ts`, `gen_inst.ts`, `cases.ts`, `interp.ts`,
   `join-grid.ts`, `ruling-grid.ts`, `lists.ts`), `alloc-census.ts`, `kill-matrix/report.ts`,
   `pin-guard-census.ts`, `probe-rollback-census.ts`, `shared-instance-diff.ts`; the fuzz sweep

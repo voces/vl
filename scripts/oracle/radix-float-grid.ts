@@ -2,9 +2,12 @@
 // literal in a float context is the value its digits spell, rounded to the float. One program per
 // literal × position; a `.want` beside each holds the oracle's answer under the rule.
 //
-//   deno run -A scripts/oracle/radix-float-grid.ts <out-dir>
-//   vl run --batch --out-dir <outs> <out-dir>/*.vl && deno run -A scripts/oracle/oracle.ts diff <out-dir> <outs>
+//   node scripts/oracle/radix-float-grid.ts <out-dir>
+//   vl run --batch --out-dir <outs> <out-dir>/*.vl && node scripts/oracle/oracle.ts diff <out-dir> <outs>
+import { mkdirSync, writeFileSync } from "node:fs";
+import process from "node:process";
 import { interpret } from "./oracle.ts";
+import { fileURLToPath } from "node:url";
 
 const LITS = [
   "0x0", "0x7F", "0xFF", "0x7FFFFFFF", "0x80000000", "0x80000001", "0xC0000000", "0xFFFFFF00",
@@ -36,11 +39,11 @@ export function grid(): { name: string; src: string; want: string }[] {
   return out;
 }
 
-if (import.meta.main) {
-  const dir = Deno.args[0];
-  Deno.mkdirSync(dir, { recursive: true });
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const dir = process.argv.slice(2)[0];
+  mkdirSync(dir, { recursive: true });
   for (const c of grid()) {
-    Deno.writeTextFileSync(`${dir}/${c.name}.vl`, c.src);
-    Deno.writeTextFileSync(`${dir}/${c.name}.want`, c.want + "\n");
+    writeFileSync(`${dir}/${c.name}.vl`, c.src);
+    writeFileSync(`${dir}/${c.name}.want`, c.want + "\n");
   }
 }

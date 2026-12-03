@@ -44,13 +44,13 @@ mkdir -p "$WORK/cases" "$WORK/out"
 
 for s in $(seq 1 "$SEEDS"); do
   if [ "$GEN" = arith ] || [ "$GEN" = both ] || [ "$GEN" = all ]; then
-    deno run -A scripts/oracle/gen.ts "$WORK/cases" --seed "$s" --count "$COUNT" || exit 2
+    node scripts/oracle/gen.ts "$WORK/cases" --seed "$s" --count "$COUNT" || exit 2
   fi
   if [ "$GEN" = data ] || [ "$GEN" = all ]; then
-    deno run -A scripts/oracle/gen_data.ts "$WORK/cases" --seed "$s" --count "$COUNT" || exit 2
+    node scripts/oracle/gen_data.ts "$WORK/cases" --seed "$s" --count "$COUNT" || exit 2
   fi
   if [ "$GEN" = hof ] || [ "$GEN" = all ]; then
-    deno run -A scripts/oracle/gen_hof.ts "$WORK/cases" --seed "$s" --count "$COUNT" || exit 2
+    node scripts/oracle/gen_hof.ts "$WORK/cases" --seed "$s" --count "$COUNT" || exit 2
   fi
   if [ "$GEN" = rep ] || [ "$GEN" = both ] || [ "$GEN" = all ]; then
     sed -e "s/^let SEED = .*/let SEED = $s/" -e "s/^let COUNT = .*/let COUNT = $COUNT/" \
@@ -68,7 +68,7 @@ done
 find "$WORK/cases" -maxdepth 1 -name '*.vl' -print0 | sort -z \
   | xargs -0 -n 2000 "$VL" run --batch --out-dir "$WORK/out" --compiler "$SEED_WASM" >/dev/null \
   || { echo "oracle-fuzz: vl run --batch failed"; exit 2; }
-deno run -A scripts/oracle/oracle.ts diff "$WORK/cases" "$WORK/out" --json "$WORK/verdicts.jsonl"
+node scripts/oracle/oracle.ts diff "$WORK/cases" "$WORK/out" --json "$WORK/verdicts.jsonl"
 rc=$?
 # `--report-only arith,hof`: those generators' new DISAGREE, UNSOUND and COMPILED-BAD cells are
 # listed but do not fail the run; the rest, and every generator's refusal ceiling, still do.

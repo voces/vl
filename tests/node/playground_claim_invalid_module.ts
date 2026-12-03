@@ -4,13 +4,15 @@
 // with one code byte corrupted; the uncorrupted module must pass. No assertion library, per
 // CLAUDE.md.
 //
-// Run with:  deno test -A tests/playground_claim_invalid_module_test.ts
+// Run with:  node --test tests/node/playground_claim_invalid_module.ts
 
-import { engineRefusal, invalidClaimedModule, invalidHeadline } from "../lsp/src/claimFallback.ts";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { engineRefusal, invalidClaimedModule, invalidHeadline } from "../../lsp/src/claimFallback.ts";
 import { COMPILER, exists } from "./support/tree.ts";
 
 const ignore = !exists(COMPILER);
-const compiled = ignore ? undefined : new WebAssembly.Module(Deno.readFileSync(COMPILER));
+const compiled = ignore ? undefined : new WebAssembly.Module(readFileSync(COMPILER));
 
 type Exports = Record<string, (...args: number[]) => number>;
 
@@ -57,10 +59,7 @@ const firstBodyOp = (b: Uint8Array): number => {
   return -1;
 };
 
-Deno.test({
-  name: "claim invalid module: a claimed module the engine refuses is reported, located",
-  ignore,
-  fn: () => {
+test("claim invalid module: a claimed module the engine refuses is reported, located", { skip: ignore }, () => {
     const { exp, bytes } = compile();
     if (invalidClaimedModule(exp, bytes)) throw new Error("want the uncorrupted module valid");
     const at = firstBodyOp(bytes);
@@ -72,5 +71,4 @@ Deno.test({
     if (!where.headline.includes("the emitted module failed to validate")) {
       throw new Error(`want the validator's headline, got ${where.headline}`);
     }
-  },
-});
+  });

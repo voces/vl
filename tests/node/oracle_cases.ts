@@ -3,13 +3,14 @@
 // scripts/oracle/cases-known/ fails, and so does a filed line that no longer diverges, so a pin
 // that disagrees with the language's value semantics cannot hide behind CI's compiled == pin.
 
-import { caseVerdicts, checkCases, loadKnown } from "../scripts/oracle/cases.ts";
+import { test } from "node:test";
+import { caseVerdicts, checkCases, loadKnown } from "../../scripts/oracle/cases.ts";
 
-Deno.test("oracle: tests/cases pins diverge from the oracle only where cases-known/ files it", () => {
+test("oracle: tests/cases pins diverge from the oracle only where cases-known/ files it", () => {
   const bad = checkCases(caseVerdicts(), loadKnown());
   if (bad.length) {
     throw new Error(
-      `${bad.length} problem(s); want none (run \`deno run -A scripts/oracle/oracle.ts cases\`):\n` + bad.slice(0, 40).join("\n"),
+      `${bad.length} problem(s); want none (run \`node scripts/oracle/oracle.ts cases\`):\n` + bad.slice(0, 40).join("\n"),
     );
   }
 });
