@@ -4,13 +4,13 @@
 // shorthand inner objects (`{ b }`, `{ b, c }`) included, and a labelled block is `@B { … }`
 // wherever it stands. These shapes live here rather than in a `tests/cases` fixture because
 // `vl fmt` spells a shorthand key out, which would erase the shape under test. Each program
-// runs on the seed and prints the value it reads back.
+// compiles on the seed, runs on the native host, and prints the value it reads back.
 //
 // GATING: needs the seed; registers as ignored without it.
 
 import { COMPILER, exists } from "./support/tree.ts";
 import { createWasmChecker, type Exports } from "../lsp/src/wasmChecker.ts";
-import { runProgram } from "../playground/src/playground.ts";
+import { nativeRun } from "./support/nativeRun.ts";
 
 const HAVE_SEED = exists(COMPILER);
 
@@ -78,9 +78,11 @@ const CASES: [string, string, string[]][] = [
 
 for (const [name, src, want] of CASES) {
   Deno.test({ name: `label vs object: ${name}`, ignore: !HAVE_SEED }, async () => {
-    const r = await runProgram(src, checker());
-    if (!r.compiled || JSON.stringify(r.logs) !== JSON.stringify(want)) {
-      throw new Error(`want ${JSON.stringify(want)}, got compiled=${r.compiled} logs=${JSON.stringify(r.logs)}`);
+    const { bytes, diagnostics } = await checker().compile(src, "main.vl", () => undefined);
+    if (bytes === undefined) throw new Error(`want a module, got ${JSON.stringify(diagnostics).slice(0, 600)}`);
+    const r = await nativeRun(bytes);
+    if (r.kind !== "ran" || JSON.stringify(r.logs) !== JSON.stringify(want)) {
+      throw new Error(`want ${JSON.stringify(want)}, got ${JSON.stringify(r).slice(0, 600)}`);
     }
   });
 }
