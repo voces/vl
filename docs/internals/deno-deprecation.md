@@ -18,7 +18,7 @@ kill already removes it.
 **End-state runtimes:** the `vl` brain runs under **wasmtime + WASI** (ROADMAP Track H, H-M2). The
 JS/TS tooling that outlives the TS compiler (LSP bundle, playground) runs under **Node**. Behavioral
 tests run under **`vl test`** (ROADMAP Next + `docs/internals/test-runner-design.md`); surviving JS-side tests
-run under **`node --test`** (or another runner — open decision).
+run under **`node --test`** (coordinator ruling, 2026-12-03; see J2).
 
 This doc is the inventory behind ROADMAP **Track J**. It exists because "kill Deno" reads like one
 task but is six, on different timelines — most of the surface dies as a side effect of work already
@@ -36,7 +36,7 @@ Deno fills **six distinct roles**. Each is removed by a different front:
 | J1 | **V8 wasm executor** | `runWasm` in the standalone suites; the corpus oracle runs natively (below) | Folding RUN/CHECK onto the native (wasmtime) tier — F-tiers |
 | J2 | **Test harness** | all 51 `tests/*.ts` (`Deno.test`) | `vl test` for behavioral `.vl`; `node --test` for TS-infra tests |
 | J3 | **Build/dev scripts** | `deno run scripts/*.ts` | port load-bearing scripts to `.vl`/Node; retire/move dev-only ones |
-| J4 | **Bundling** | `lsp` esbuild build, `playground/build.ts` | esbuild-on-Node (deps already node-resolvable) |
+| J4 | **Bundling** | ~~`lsp` esbuild build, `playground/build.ts`~~ → DONE: esbuild on Node via `npm run` | — |
 | J5 | **Distribution** | ~~`deno compile`~~ → DONE: native `vl` host, seed embedded (`release.yml`) | — (shipped, H-M2) |
 
 The single largest role is **J0** — and it requires *zero Deno-specific work*. When the TS compiler
@@ -103,8 +103,10 @@ with the TS host). Split by subject:
   `symbols_test`, `stringify_type_test`, `source_map_test`, etc. These test TS that *outlives* the
   compiler (the LSP server, the bundler). They move to **`node --test`** when their subsystem is
   ported, or ride along under Deno until then.
-- **Open decision:** `node --test` vs another runner (vitest/uvu) for the surviving JS-side tests.
-  Pick once `vl test` has absorbed the behavioral corpus and the residual TS test count is known.
+- **Runner — coordinator ruling, 2026-12-03:** the JS-side tests that outlive Deno run under
+  **`node --test`**. It is built into Node, adds no dependency, and fits the "no assertion library"
+  rule (a failure is a thrown `Error` with want/got, which `node --test` reports as-is). Ruled by the
+  coordinator, not the owner; the owner may overrule it.
 
 ### J3 — build/dev scripts — nearly done
 `deno run scripts/*.ts` is down to ONE file:
@@ -115,13 +117,15 @@ with the TS host). Split by subject:
   `checker-parity-sweep.ts` deleted with the TS compiler; `native-golden-check.ts` retired as a
   byte-tripwire redundant with the native fixpoint + the functional corpus (→ `CHANGELOG.md`).
 
-### J4 — bundling (independent; cleanest early win)
-- LSP: `cd lsp && deno task build` (esbuild under Deno). Playground: `playground/build.ts`,
-  `serve.ts`, `verify.ts` (esbuild + a dev server under Deno).
-- All their deps are already **node-resolvable** (`binaryen`, `vscode-languageserver*`,
-  `monaco-editor` — see `package.json`). CI already runs `setup-node` + `npm ci` for the LSP step.
-- **Action:** swap to esbuild-on-Node via `npm` scripts. Fully decoupled from compiler work — can
-  land first, before anything else in Track J.
+### J4 — bundling — DONE
+- `npm run lsp:build` (`lsp/scripts/build.ts`, which absorbed `bundle-seed.ts`) and
+  `npm run playground:build` / `playground:verify` / `playground` (`playground/build.ts`,
+  `serve.ts`, `verify.ts`) run esbuild on Node, with `esbuild` pinned in `package.json`. The scripts
+  stay `.ts` and run under Node's type stripping (Node ≥ 22.18).
+- Equivalence when it landed: with esbuild 0.24.2 on both sides, the LSP's five outputs and all 188
+  playground outputs were byte-identical to the Deno build, and `playground:verify` passed the same
+  checks. `ci.yml`'s LSP step and `pages.yml` run the npm scripts; `pages.yml` no longer installs
+  Deno.
 
 ### J5 — distribution — DONE
 - The `deno compile` binary (V8 + the TS compiler + binaryen.js) is RETIRED. Distribution is now the
@@ -145,7 +149,7 @@ Once J0–J5 land:
 ## Sequence & dependencies
 
 ```
-J4 (bundling)            ── independent, anytime ──────────────┐
+J4 (bundling)            ── DONE ──────────────────────────────┐
 J0 (TS-oracle brain)     ── rides the TS-host kill ────────────┤
 J1 (V8 executor)         ── finishes with F-tiers ─────────────┤
 J2 behavioral corpus     ── needs `vl test` (ROADMAP Next) ────┤

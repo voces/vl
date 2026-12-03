@@ -264,8 +264,8 @@ This track is secondary to the architecture refactor. Shrink the TS over time.
   standalone suites that import `support/runWasm.ts` still execute under V8. Move them to the
   native runner. This is the harness only: the product gains optional JS-engine executors
   (owner ruling 2026-11-29, `docs/internals/js-engine-executor-design.md`).
-- **J2.** The behavioural corpus is still driven from Deno. Which runner hosts the surviving JS-side
-  tests is an open ruling.
+- **J2.** The behavioural corpus is still driven from Deno. The surviving JS-side tests run under
+  `node --test` (coordinator ruling, 2026-12-03, `docs/internals/deno-deprecation.md`).
 - **J3.** Six `scripts/*.ts` remain. Port each to VL or delete it:
   - gen-std;
   - shared-instance-probe;
@@ -273,6 +273,4 @@ This track is secondary to the architecture refactor. Shrink the TS over time.
   - perf/lsp-keystroke;
   - perf/oracle-abi-probe;
   - std-math/run-v8.
-- **J4.** The LSP bundle is `npx esbuild` plus `bundle-seed.ts`. The playground bundler
-  (`playground/build.ts`) is still esbuild under Deno.
 - **J6.** Delete `deno.json`, `deno.lock` and the setup-deno steps once J1–J4 land.
