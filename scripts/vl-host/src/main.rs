@@ -260,7 +260,7 @@ const COMMANDS: &[&str] = &[
 fn value_flags(cmd: &str) -> &'static [&'static str] {
     match cmd {
         "run" => &["-e", "--compiler", "--out-dir", "--extern", "--case-timeout"],
-        "build" => &["-o", "--compiler"],
+        "build" => &["-o", "--compiler", "--dts"],
         "check" => &[
             "--compiler",
             "--severity",
@@ -658,6 +658,9 @@ program verbatim — the only way to pass one that starts with `-`.
                       `vl addr2line` reads it to turn a trap's offset into a line
   {c}--wat{r}               Also write a .wat disassembly beside the module
                       (binaryen's wasm-dis; skipped with a note when absent)
+  {c}--dts{r} <file.d.ts>   Also write a TypeScript declaration of the module's host
+                      boundary: VlImports (each import module's members) and
+                      VlExports, generated from the import and export sections
   {c}--no-validate{r}       Skip validating the written module
   {c}--compiler{r} <wasm>   Compiler seed to use (see `vl help seed`)
 
@@ -9843,6 +9846,9 @@ const CMD_TEST_COMPILE: i32 = 12;
 const CMD_CHECK_ENQUEUE: i32 = 13;
 const CMD_CHECK_POOL: i32 = 14;
 const CMD_CHECK_ROOT_DONE: i32 = 15;
+const CMD_READ_FILE_BYTES: i32 = 16;
+const CMD_REALPATH: i32 = 17;
+const CMD_READ_STDIN_BYTES: i32 = 18;
 
 // ── TEST-ONLY fault injection ($VL_FAULT_INJECT) ──────────────────────────────
 //
@@ -10866,13 +10872,70 @@ fn pump_session(
                     .map_err(|e| Error::from(e).context(format!("writing `{path}`")))?;
             }
             CMD_READ_STDIN => {
-                // `… | vl fmt` — slurp stdin and commit it like a file read.
+                // `… | vl fmt` — slurp stdin and commit it like a file read. A text read: stdin
+                // that is not UTF-8 stops the run naming its first bad byte, never replaced or
+                // dropped; a caller that wants bytes asks CMD_READ_STDIN_BYTES.
                 use std::io::Read;
                 sink.side_effect = true;
-                let mut s = String::new();
-                std::io::stdin().read_to_string(&mut s).ok();
-                result_in.send(&mut store, &s)?;
+                let mut raw = Vec::new();
+                std::io::stdin().read_to_end(&mut raw)?;
+                match String::from_utf8(raw) {
+                    Ok(s) => {
+                        result_in.send(&mut store, &s)?;
+                        file_commit.call(&mut store, 1)?;
+                    }
+                    Err(e) => {
+                        let sub = args.first().map_or("", String::as_str);
+                        sink.err(format!(
+                            "vl {sub}: stdin is not UTF-8: invalid byte at offset {}",
+                            e.utf8_error().valid_up_to()
+                        ))?;
+                        return Ok(EXIT_FAILED);
+                    }
+                }
+            }
+            CMD_READ_STDIN_BYTES => {
+                // Stdin's raw bytes into `cliBytesIn`, as CMD_READ_FILE_BYTES stages a file's.
+                use std::io::Read;
+                sink.side_effect = true;
+                let mut raw = Vec::new();
+                std::io::stdin().read_to_end(&mut raw)?;
+                let reset = inst.get_typed_func::<(), i32>(&mut store, "cliBytesInReset")?;
+                let load = inst.get_typed_func::<i32, i32>(&mut store, "cliBytesInLoad")?;
+                reset.call(&mut store, ())?;
+                load_staged(&mut store, &inst, &load, &raw)?;
                 file_commit.call(&mut store, 1)?;
+            }
+            CMD_READ_FILE_BYTES => {
+                // Raw bytes through the staging memory into `cliBytesIn`; a miss commits 0. Not a
+                // recorded read, so a run that issues it stores nothing.
+                sink.side_effect = true;
+                let path = cmd_path.read(&mut store)?;
+                match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        let reset = inst.get_typed_func::<(), i32>(&mut store, "cliBytesInReset")?;
+                        let load = inst.get_typed_func::<i32, i32>(&mut store, "cliBytesInLoad")?;
+                        reset.call(&mut store, ())?;
+                        load_staged(&mut store, &inst, &load, &bytes)?;
+                        file_commit.call(&mut store, 1)?;
+                    }
+                    Err(_) => {
+                        file_commit.call(&mut store, 0)?;
+                    }
+                }
+            }
+            CMD_REALPATH => {
+                sink.side_effect = true;
+                let path = cmd_path.read(&mut store)?;
+                match real_path(&path) {
+                    Some(real) => {
+                        result_in.send(&mut store, &real)?;
+                        file_commit.call(&mut store, 1)?;
+                    }
+                    None => {
+                        file_commit.call(&mut store, 0)?;
+                    }
+                }
             }
             CMD_PRINT_OUT => {
                 // Raw stdout (no added newline) — formatted source carries its own
@@ -11341,6 +11404,22 @@ impl SrcLocator {
         })
     }
 
+    /// The name of the function whose body holds `off` (`srcFunctionNameOut`), or `None` when
+    /// that function has no name or no body holds it.
+    fn function_name(&mut self, off: u32) -> Option<String> {
+        let name = self
+            .inst
+            .get_typed_func::<i32, i32>(&mut self.store, "srcFunctionNameOut")
+            .ok()?;
+        if name.call(&mut self.store, off as i32).ok()? != 1 {
+            return None;
+        }
+        let text = BytesOut::probe(&mut self.store, &self.inst, "srcOut")
+            .and_then(|o| o.read(&mut self.store))
+            .ok()?;
+        Some(String::from_utf8_lossy(&text).into_owned())
+    }
+
     /// `file:line:col` (display column) of the narrowest row holding `off`, or `None`.
     fn at(&mut self, off: u32) -> Option<String> {
         if self.locate.call(&mut self.store, off as i32).ok()? != 1 {
@@ -11370,15 +11449,6 @@ fn src_rows_move(store: &mut Store<()>, inst: &Instance, moves: &[u8]) -> Result
     Ok(())
 }
 
-/// The loaded rows as a source map (`srcMapJson`): a file spelled `""` is `entry`, and a
-/// file is named under `root` when `root` is not empty.
-fn src_map_text(store: &mut Store<()>, inst: &Instance, root: &str, entry: &str) -> Result<Vec<u8>> {
-    stage_host_arg(store, inst, &format!("{root}\0{entry}"))?;
-    let json = inst.get_typed_func::<(), i32>(&mut *store, "srcMapJson")?;
-    json.call(&mut *store, ())?;
-    BytesOut::probe(store, inst, "srcOut")?.read(store)
-}
-
 // ── `--source-map`: the `vl-src` rows as a wasm source map, through binaryen ─────────
 //
 // The `vl-src` rows describe the EMITTER's bytes, which `-O`/`-O3` rewrite (DECISIONS.md,
@@ -11388,285 +11458,21 @@ fn src_map_text(store: &mut Store<()>, inst: &Instance, root: &str, entry: &str)
 // DevTools reads off a `sourceMappingURL` section, and what `vl addr2line` reads offline — so
 // the build writes one, and every `wasm-opt` run threads it (D3561).
 
-/// A wasm source map's content, as the positions in force from each byte offset on: `(offset,
-/// Some((source index, 0-based line, 0-based column)))`, or `None` from an offset that has no
-/// source position. Sorted by offset; a lookup takes the last entry at or before its offset.
-type SrcTransitions = Vec<(u32, Option<(u32, u32, u32)>)>;
-
-/// A source map read back: its sources (with `sourceRoot` prefixed) and its transitions.
-struct ReadSourceMap {
-    sources: Vec<String>,
-    trans: SrcTransitions,
-}
-
-/// The JSON subset a source map is: one object whose values this skips or reads. `None` on
-/// anything malformed — the caller then says the map could not be read.
-struct JsonCursor<'a> {
-    b: &'a [u8],
-    i: usize,
-}
-
-impl JsonCursor<'_> {
-    fn ws(&mut self) {
-        while self.b.get(self.i).is_some_and(|c| c.is_ascii_whitespace()) {
-            self.i += 1;
-        }
-    }
-    fn eat(&mut self, c: u8) -> bool {
-        self.ws();
-        if self.b.get(self.i) == Some(&c) {
-            self.i += 1;
-            true
-        } else {
-            false
-        }
-    }
-    fn string(&mut self) -> Option<String> {
-        if !self.eat(b'"') {
-            return None;
-        }
-        let mut out: Vec<u8> = Vec::new();
-        loop {
-            let c = *self.b.get(self.i)?;
-            self.i += 1;
-            match c {
-                b'"' => return String::from_utf8(out).ok(),
-                b'\\' => {
-                    let e = *self.b.get(self.i)?;
-                    self.i += 1;
-                    let ch = match e {
-                        b'n' => '\n',
-                        b't' => '\t',
-                        b'r' => '\r',
-                        b'b' => '\u{8}',
-                        b'f' => '\u{c}',
-                        b'u' => {
-                            let hex = std::str::from_utf8(self.b.get(self.i..self.i + 4)?).ok()?;
-                            self.i += 4;
-                            char::from_u32(u32::from_str_radix(hex, 16).ok()?).unwrap_or('\u{fffd}')
-                        }
-                        other => other as char,
-                    };
-                    let mut buf = [0u8; 4];
-                    out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
-                }
-                _ => out.push(c),
-            }
-        }
-    }
-    /// Skip one value of any kind.
-    fn skip(&mut self) -> Option<()> {
-        self.ws();
-        match *self.b.get(self.i)? {
-            b'"' => self.string().map(|_| ()),
-            open @ (b'[' | b'{') => {
-                let close = if open == b'[' { b']' } else { b'}' };
-                self.i += 1;
-                if self.eat(close) {
-                    return Some(());
-                }
-                loop {
-                    if open == b'{' {
-                        self.string()?;
-                        if !self.eat(b':') {
-                            return None;
-                        }
-                    }
-                    self.skip()?;
-                    if self.eat(close) {
-                        return Some(());
-                    }
-                    if !self.eat(b',') {
-                        return None;
-                    }
-                }
-            }
-            _ => {
-                let start = self.i;
-                while self
-                    .b
-                    .get(self.i)
-                    .is_some_and(|c| !matches!(c, b',' | b']' | b'}') && !c.is_ascii_whitespace())
-                {
-                    self.i += 1;
-                }
-                (self.i > start).then_some(())
-            }
-        }
-    }
-}
-
-const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-fn vlq_digit(c: u8) -> Option<u32> {
-    BASE64.iter().position(|&d| d == c).map(|p| p as u32)
-}
-
-fn parse_source_map(text: &str) -> Option<ReadSourceMap> {
-    let mut j = JsonCursor {
-        b: text.as_bytes(),
-        i: 0,
-    };
-    if !j.eat(b'{') {
-        return None;
-    }
-    let (mut sources, mut root, mut mappings) = (Vec::new(), String::new(), String::new());
-    if !j.eat(b'}') {
-        loop {
-            let key = j.string()?;
-            if !j.eat(b':') {
-                return None;
-            }
-            match key.as_str() {
-                "sources" => {
-                    if !j.eat(b'[') {
-                        return None;
-                    }
-                    if !j.eat(b']') {
-                        loop {
-                            // A `null` source is legal JSON and names nothing.
-                            j.ws();
-                            if j.b.get(j.i) == Some(&b'"') {
-                                sources.push(j.string()?);
-                            } else {
-                                j.skip()?;
-                                sources.push(String::new());
-                            }
-                            if j.eat(b']') {
-                                break;
-                            }
-                            if !j.eat(b',') {
-                                return None;
-                            }
-                        }
-                    }
-                }
-                "sourceRoot" => root = j.string()?,
-                "mappings" => mappings = j.string()?,
-                _ => j.skip()?,
-            }
-            if j.eat(b'}') {
-                break;
-            }
-            if !j.eat(b',') {
-                return None;
-            }
-        }
-    }
-    if !root.is_empty() && !root.ends_with('/') {
-        root.push('/');
-    }
-    let sources = sources
-        .into_iter()
-        .map(|s| {
-            if source_is_file(&s) {
-                format!("{root}{s}")
-            } else {
-                s
-            }
-        })
-        .collect();
-    // A wasm map has one generated line; anything after a `;` describes no module byte.
-    let line0 = mappings.split(';').next().unwrap_or("");
-    let mut trans: SrcTransitions = Vec::new();
-    let mut st = [0i64; 4];
-    for seg in line0.split(',').filter(|s| !s.is_empty()) {
-        let mut fields: Vec<i64> = Vec::new();
-        let (mut v, mut shift) = (0u64, 0u32);
-        for c in seg.bytes() {
-            let d = vlq_digit(c)? as u64;
-            v |= (d & 31).checked_shl(shift)?;
-            shift += 5;
-            if d & 32 == 0 {
-                let n = (v >> 1) as i64;
-                fields.push(if v & 1 == 1 { -n } else { n });
-                (v, shift) = (0, 0);
-            }
-        }
-        for (k, x) in fields.iter().take(4).enumerate() {
-            st[k] += x;
-        }
-        let pos = (fields.len() >= 4).then(|| (st[1] as u32, st[2] as u32, st[3] as u32));
-        trans.push((st[0] as u32, pos));
-    }
-    trans.sort_by_key(|e| e.0);
-    Some(ReadSourceMap { sources, trans })
-}
-
-/// The position in force at `off`: the last transition at or before it.
-fn transition_at(trans: &SrcTransitions, off: u32) -> Option<(u32, u32, u32)> {
-    let k = trans.partition_point(|e| e.0 <= off);
-    if k == 0 {
-        None
+/// `p`'s real path, for `CMD_REALPATH` and the source map's directories: symlinks resolved,
+/// `/`-separated, without Windows' `\\?\` prefix. `None` when it does not resolve.
+fn real_path(p: &str) -> Option<String> {
+    let real = std::fs::canonicalize(p).ok()?;
+    let s = real.to_string_lossy();
+    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    Some(if cfg!(windows) {
+        s.replace('\\', "/")
     } else {
-        trans[k - 1].1
-    }
+        s.to_string()
+    })
 }
 
-/// The `sourceMappingURL` a module names, or `None`.
-fn source_mapping_url(bytes: &[u8]) -> Option<String> {
-    use wasmparser::{Parser, Payload};
-    for payload in Parser::new(0).parse_all(bytes) {
-        if let Ok(Payload::CustomSection(c)) = payload {
-            if c.name() == "sourceMappingURL" {
-                let mut i = 0usize;
-                return wasm_name(c.data(), &mut i);
-            }
-        }
-    }
-    None
-}
-
-/// `to` written relative to the directory `from`, both resolved against the working
-/// directory, so a map beside the module finds sources beside the input. `None` when
-/// either cannot be resolved; the map then names its sources bare.
-fn relative_dir(from: &std::path::Path, to: &std::path::Path) -> Option<String> {
-    let from = std::fs::canonicalize(from).ok()?;
-    let to = std::fs::canonicalize(to).ok()?;
-    let a: Vec<_> = from.components().collect();
-    let b: Vec<_> = to.components().collect();
-    // Two Windows drives share no root, so there is no relative form: name `to` absolutely,
-    // without `canonicalize`'s `\\?\` prefix and with `/` separators.
-    if a.first() != b.first() {
-        let s = to.to_string_lossy();
-        return Some(s.strip_prefix(r"\\?\").unwrap_or(&s).replace('\\', "/"));
-    }
-    let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    let mut parts: Vec<String> = vec!["..".to_string(); a.len() - common];
-    parts.extend(
-        b[common..]
-            .iter()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned()),
-    );
-    Some(parts.join("/"))
-}
-
-/// A source spelled with a scheme (`std:str`) names no file, so no directory applies to it.
-fn source_is_file(s: &str) -> bool {
-    !s.is_empty() && !s.contains(':')
-}
-
-/// `vl build --source-map`'s `(root, entry)` for `src_map_text`: the rows name files relative
-/// to the input's directory (an entry spelled `""` is the input itself); the map names them
-/// relative to its own, as a source map's reader resolves them.
-fn map_root_entry(input: &str, out: &str) -> (String, String) {
-    let input_path = std::path::Path::new(input);
-    let entry_name = input_path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| input.to_string());
-    let parent = |p: &std::path::Path| {
-        p.parent()
-            .filter(|d| !d.as_os_str().is_empty())
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_else(|| std::path::PathBuf::from("."))
-    };
-    let root =
-        relative_dir(&parent(std::path::Path::new(out)), &parent(input_path)).unwrap_or_default();
-    (root, entry_name)
-}
-
-/// Writes the source map of the rows loaded in `inst` to `mp`.
+/// Writes the source map of the rows loaded in `inst` to `mp`. The seed names the sources
+/// relative to the map's directory from the real paths of it and the input's (`srcMapJsonDirs`).
 fn write_source_map(
     store: &mut Store<()>,
     inst: &Instance,
@@ -11674,257 +11480,27 @@ fn write_source_map(
     input: &str,
     out: &str,
 ) -> Result<()> {
-    let (root, entry) = map_root_entry(input, out);
-    let text = src_map_text(store, inst, &root, &entry)?;
+    let real_dir = |p: &str| {
+        let d = std::path::Path::new(p)
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .map_or_else(|| ".".to_string(), |d| d.to_string_lossy().into_owned());
+        real_path(&d).unwrap_or_default()
+    };
+    let input_arg = if cfg!(windows) {
+        input.replace('\\', "/")
+    } else {
+        input.to_string()
+    };
+    stage_host_arg(
+        store,
+        inst,
+        &format!("{}\0{}\0{input_arg}", real_dir(out), real_dir(input)),
+    )?;
+    let json = inst.get_typed_func::<(), i32>(&mut *store, "srcMapJsonDirs")?;
+    json.call(&mut *store, ())?;
+    let text = BytesOut::probe(store, inst, "srcOut")?.read(store)?;
     std::fs::write(mp, text).map_err(|e| Error::from(e).context(format!("writing `{mp}`")))
-}
-
-/// `dir/s` with `.` and `name/..` folded away, so `out/../app.vl` reads `app.vl`.
-fn resolve_source(dir: &std::path::Path, s: &str) -> String {
-    if !source_is_file(s) || std::path::Path::new(s).is_absolute() {
-        return s.to_string();
-    }
-    use std::path::Component;
-    // `relative_dir` wrote `s` between CANONICAL paths, so an absolute `dir` is climbed from
-    // canonically too: through a symlinked directory (macOS's `/var` -> `/private/var`) the
-    // spelled one has a different depth, and its `..`s land above the root.
-    #[cfg(unix)]
-    let canon = dir
-        .is_absolute()
-        .then(|| std::fs::canonicalize(dir).ok())
-        .flatten();
-    #[cfg(unix)]
-    let dir = canon.as_deref().unwrap_or(dir);
-    // The root is an empty first segment, so the join spells `/a` (or `C:/a` after a Windows
-    // drive prefix); `roots` counts the segments a `..` cannot climb past.
-    let mut parts: Vec<String> = Vec::new();
-    let mut roots = 0;
-    for c in dir.join(s).components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir
-                if parts.len() > roots && parts.last().is_some_and(|p| p != "..") =>
-            {
-                parts.pop();
-            }
-            Component::Prefix(p) => {
-                let p = p.as_os_str().to_string_lossy();
-                parts.push(p.strip_prefix(r"\\?\").unwrap_or(&p).to_string());
-                roots = parts.len();
-            }
-            Component::RootDir => {
-                if parts.is_empty() {
-                    parts.push(String::new());
-                }
-                roots = parts.len();
-            }
-            other => parts.push(other.as_os_str().to_string_lossy().into_owned()),
-        }
-    }
-    if parts.len() == 1 && parts[0].is_empty() {
-        return "/".to_string();
-    }
-    parts.join("/")
-}
-
-/// `Some(name)` for the function whose body holds `off`, `Some(None)` when that function has
-/// no name, and `None` when no body holds it. An unnamed function gets no index label: engines
-/// disagree on one (V8 13.6 counts imported functions in `wasm-function[i]`, V8 15 does not).
-fn function_at(bytes: &[u8], off: u32) -> Option<Option<String>> {
-    use wasmparser::{Name, Parser, Payload, TypeRef};
-    let (mut n_imports, mut defined, mut found) = (0u32, 0u32, None);
-    let mut names: std::collections::HashMap<u32, String> = Default::default();
-    for payload in Parser::new(0).parse_all(bytes) {
-        match payload.ok()? {
-            Payload::ImportSection(r) => {
-                for imp in r.into_imports() {
-                    if matches!(imp.ok()?.ty, TypeRef::Func(_) | TypeRef::FuncExact(_)) {
-                        n_imports += 1;
-                    }
-                }
-            }
-            Payload::CodeSectionEntry(body) => {
-                let range = body.range();
-                if (range.start as u32..range.end as u32).contains(&off) {
-                    found = Some(n_imports + defined);
-                }
-                defined += 1;
-            }
-            Payload::CustomSection(c) => {
-                if let wasmparser::KnownCustom::Name(r) = c.as_known() {
-                    for sub in r {
-                        if let Ok(Name::Function(map)) = sub {
-                            for n in map.into_iter().flatten() {
-                                names.insert(n.index, n.name.to_string());
-                            }
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    let f = found?;
-    // The name section's `@file:line` suffix is the DECLARATION's line; the answer's own
-    // line is the instruction's, so the suffix would read as a contradiction.
-    Some(
-        names
-            .get(&f)
-            .map(|n| n.split('@').next().unwrap_or(n).to_string()),
-    )
-}
-
-/// A location as a trap prints it: `0x12a`, `298`, or V8's `wasm-function[0]:0x12a` (whose
-/// offset is MODULE-relative, like the map's). `None` for anything else.
-fn parse_wasm_location(s: &str) -> Option<u32> {
-    let s = s.trim().trim_end_matches(')');
-    let tail = match s.rfind(":0x") {
-        Some(k) => &s[k + 1..],
-        None => s,
-    };
-    match tail.strip_prefix("0x").or_else(|| tail.strip_prefix("0X")) {
-        Some(hex) => u32::from_str_radix(hex, 16).ok(),
-        None => tail.parse().ok(),
-    }
-}
-
-/// The source positions a module answers by, best first: the map its `sourceMappingURL`
-/// names, `<module>.map` beside it, then its own `vl-src` section (a `--names` build that
-/// was not optimized). `Err` names what was looked for.
-fn addr2line_source(module: &str, bytes: &[u8]) -> Result<ReadSourceMap> {
-    let dir = std::path::Path::new(module)
-        .parent()
-        .unwrap_or(std::path::Path::new(""));
-    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-    if let Some(url) = source_mapping_url(bytes) {
-        if !url.contains("://") {
-            candidates.push(dir.join(url));
-        }
-    }
-    candidates.push(std::path::PathBuf::from(format!("{module}.map")));
-    for c in &candidates {
-        if let Ok(text) = std::fs::read_to_string(c) {
-            let mut map = parse_source_map(&text).ok_or_else(|| {
-                Error::msg(format!(
-                    "`{}` is not a source map this can read",
-                    c.display()
-                ))
-            })?;
-            // A map's sources are relative to the map; the answer names them from here.
-            let at = c.parent().unwrap_or(std::path::Path::new(""));
-            map.sources = map.sources.iter().map(|s| resolve_source(at, s)).collect();
-            return Ok(map);
-        }
-    }
-    // `vl-src` names files relative to the entry's directory and a one-file entry as "".
-    // The section does not record the entry, so it is taken to be `<stem>.vl`, the name
-    // `vl build`'s default output implies; when that file sits beside the module, every
-    // path is resolved from there, as a map's are.
-    let stem = std::path::Path::new(module)
-        .file_stem()
-        .map_or_else(|| "entry".to_string(), |s| s.to_string_lossy().into_owned());
-    let entry = format!("{stem}.vl");
-    let engine = copying_seed_engine()?;
-    let (mut store, inst) = load_compiler(&engine, &resolve_compiler(None))
-        .map_err(|e| e.context("reading a module's `vl-src` rows needs the compiler seed"))?;
-    if src_rows_load(&mut store, &inst, bytes)? {
-        let text = src_map_text(&mut store, &inst, "", &entry)?;
-        let mut map = parse_source_map(&String::from_utf8_lossy(&text))
-            .ok_or_else(|| Error::msg("the compiler wrote a source map this cannot read"))?;
-        if dir.join(&entry).is_file() {
-            map.sources = map.sources.iter().map(|s| resolve_source(dir, s)).collect();
-        }
-        return Ok(map);
-    }
-    bail!(
-        "`{module}` has no source positions: no `{module}.map`, no map its sourceMappingURL \
-         names, and no `vl-src` section — build it with `vl build --source-map` \
-         (or `--names` without -O/-O3)"
-    )
-}
-
-/// One location's answer: `file:line:col  in `function`` (display columns are 1-based).
-/// `None` for an offset in no function body (a custom section, past the end, a stale
-/// module): a map's last segment holds its position to the end, so it would answer anyway.
-fn addr2line_answer(map: &ReadSourceMap, bytes: &[u8], off: u32) -> Option<String> {
-    let f = function_at(bytes, off)?;
-    let (src, line, col) = transition_at(&map.trans, off)?;
-    let file = map
-        .sources
-        .get(src as usize)
-        .map(String::as_str)
-        .unwrap_or("");
-    let at = if file.is_empty() {
-        format!("{}:{}", line + 1, col + 1)
-    } else {
-        format!("{file}:{}:{}", line + 1, col + 1)
-    };
-    Some(match f {
-        Some(f) => format!("{at}  in `{f}`"),
-        None => at,
-    })
-}
-
-/// `vl addr2line <module.wasm> <location>...` — see `vl help addr2line`.
-fn addr2line_cmd(args: &[String]) -> Result<()> {
-    let Some((module, locs)) = args.split_first() else {
-        eprintln!("vl addr2line: missing the <module.wasm> input");
-        eprintln!(
-            "    usage: vl addr2line <module.wasm> <location>...  —  see `vl help addr2line`"
-        );
-        std::process::exit(EXIT_USAGE);
-    };
-    if locs.is_empty() {
-        eprintln!("vl addr2line: no location given");
-        eprintln!(
-            "    give a byte offset (0x12a), a trace's `wasm-function[0]:0x12a`, or `-` for stdin"
-        );
-        std::process::exit(EXIT_USAGE);
-    }
-    let bytes =
-        std::fs::read(module).map_err(|e| Error::from(e).context(format!("reading `{module}`")))?;
-    let map = addr2line_source(module, &bytes)?;
-    let mut missed = false;
-    if locs.len() == 1 && locs[0] == "-" {
-        // A pasted stack trace: each line passes through, and every line naming a module
-        // offset is followed by the source position it maps to.
-        let mut text = String::new();
-        let mut raw = Vec::new();
-        std::io::Read::read_to_end(&mut std::io::stdin(), &mut raw)?;
-        // A pasted trace may carry bytes that are not UTF-8; they pass through replaced.
-        text.push_str(&String::from_utf8_lossy(&raw));
-        for line in text.lines() {
-            println!("{line}");
-            let Some(k) = line.find("wasm-function[") else {
-                continue;
-            };
-            let Some(off) = parse_wasm_location(&line[k..]) else {
-                continue;
-            };
-            match addr2line_answer(&map, &bytes, off) {
-                Some(a) => println!("    => {a}"),
-                None => missed = true,
-            }
-        }
-    } else {
-        for loc in locs {
-            let Some(off) = parse_wasm_location(loc) else {
-                eprintln!("vl addr2line: `{loc}` is not a location (0x12a, 298, or wasm-function[0]:0x12a)");
-                std::process::exit(EXIT_USAGE);
-            };
-            match addr2line_answer(&map, &bytes, off) {
-                Some(a) => println!("{a}"),
-                None => {
-                    println!("??  (0x{off:x} has no source position)");
-                    missed = true;
-                }
-            }
-        }
-    }
-    if missed {
-        std::process::exit(EXIT_FAILED);
-    }
-    Ok(())
 }
 
 // ── which module trapped ─────────────────────────────────────────────────────
@@ -12258,7 +11834,7 @@ fn real_main() -> Result<()> {
                 print_command_help("addr2line");
                 return Ok(());
             }
-            addr2line_cmd(&args[2..])
+            from_compiler(cli_pump(&args[1..]))
         }
         Some(other) => unknown_command(other),
     }
@@ -12465,6 +12041,16 @@ fn unpack_opt_result(blob: &[u8]) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
     }
 }
 
+/// The `--dts` declaration the compiler instance renders from its last compile
+/// (`compiler/emit_dts.vl`); the host only carries the text.
+fn read_dts(store: &mut Store<()>, inst: &Instance) -> Result<String> {
+    let build = inst
+        .get_typed_func::<(), i32>(&mut *store, "dtsBuild")
+        .map_err(|_| stale_seed_for("--dts", "dtsBuild"))?;
+    build.call(&mut *store, ())?;
+    StrOut::probe(store, inst, "dts")?.read(store)
+}
+
 /// `vl build` — see the header comment and `vl help build`. Takes the FULL argv
 /// (flags are scanned across the whole command line, as they always were).
 /// `vl build`'s flags that take no value, and the `=` spellings that carry one (`--low-memory-unused`
@@ -12492,7 +12078,7 @@ const BUILD_EQ_FLAGS: &[&str] = &[
 ];
 
 /// `vl build`'s input: the first argument after `build` that is neither a flag nor the value of
-/// `-o` or `--compiler`, so a flag may come before or after it; a path that begins with `-` is
+/// `-o`, `--compiler` or `--dts`, so a flag may come before or after it; a path that begins with `-` is
 /// given after `--`. Any other argument is refused by name, never ignored (D3574).
 fn build_input(args: &[String]) -> Option<&str> {
     let mut input: Option<&str> = None;
@@ -12505,7 +12091,7 @@ fn build_input(args: &[String]) -> Option<&str> {
             }
             return args.get(i + 1).map(String::as_str);
         }
-        if a == "-o" || a == "--compiler" {
+        if a == "-o" || a == "--compiler" || a == "--dts" {
             if i + 1 >= args.len() {
                 build_arg_error(&format!("`{a}` needs a value after it"), None);
             }
@@ -12545,8 +12131,8 @@ fn build_arg_error(msg: &str, token: Option<&str>) -> ! {
         }
     }
     eprintln!(
-        "note: `vl build` takes -o <file>, --compiler <wasm>, -O, -O3, --names, --wat, \
---no-validate, --source-map, --stable-layout, --low-memory-unused[=<bytes>], --import-memory, \
+        "note: `vl build` takes -o <file>, --compiler <wasm>, --dts <file.d.ts>, -O, -O3, --names, \
+--wat, --no-validate, --source-map, --stable-layout, --low-memory-unused[=<bytes>], --import-memory, \
 --shared-memory=<pages>, --initial-memory=<size>, --max-memory=<size>, --heap-base=<n> and \
 --heap-limit=<n>; `vl help build` shows each."
     );
@@ -12659,8 +12245,11 @@ fn build_cmd(args: &[String]) -> Result<()> {
     // `_located`, so a written module the engine refuses names the function it came
     // from (D1578). The instance is read only on that failure path, and a module the engine
     // refuses is never stored in the compile cache, so a hit never needs one.
+    // `--dts` reads the declaration off the compiler instance, which a cache hit never has.
+    let dts_path = flag("--dts");
     let reads_session = (low_memory.is_some_and(|n| n > HEAP_BASE_DEFAULT) && link.heap.is_none())
-        || (link.import_memory && link.heap.is_none() && link.shared_pages.is_none());
+        || (link.import_memory && link.heap.is_none() && link.shared_pages.is_none())
+        || dts_path.is_some();
     // Keyed on the values staged, never on a filtered argv: flags are scanned anywhere, so
     // `-o --names` both names the output and turns names on.
     let staged = format!(
@@ -12738,6 +12327,15 @@ fn build_cmd(args: &[String]) -> Result<()> {
         }
         print_compile_gc_stats();
     }
+    // `--dts`: the compiler renders the declaration from the tables this compile left, so it is
+    // read now, before any later step reuses the instance; it is written beside the module below.
+    let dts_text = match (&dts_path, session.as_mut()) {
+        (Some(_), Some((store, inst))) => Some(read_dts(store, inst)?),
+        (Some(_), None) => {
+            bail!("vl build: `--dts` needs the compiler instance, and none was kept")
+        }
+        (None, _) => None,
+    };
     // `--source-map`: the map is made from the rows here, while they still describe these
     // bytes. Both sections it borrowed are appended after the code, so dropping them moves no
     // byte the map names; `vl-src` stays only in an unoptimized `--names` build, as before.
@@ -12909,6 +12507,10 @@ fn build_cmd(args: &[String]) -> Result<()> {
     }
     if let Some(mp) = &map_path {
         eprintln!("wrote {mp}");
+    }
+    if let (Some(dp), Some(text)) = (&dts_path, &dts_text) {
+        std::fs::write(dp, text).map_err(|e| Error::from(e).context(format!("writing `{dp}`")))?;
+        eprintln!("wrote {dp}");
     }
     // `--wat`: also write a `.wat` text dump beside the module (wasm-dis,
     // when present). Reflects the `-O`-optimized module if both are given.

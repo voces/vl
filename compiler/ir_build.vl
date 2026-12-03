@@ -1021,7 +1021,8 @@ import {
   declOrigOf,
   identDeclOf,
   instTemplateOf,
-  nodeSrc,
+  nodeSrcOf,
+  nodeSrcOr,
   sidOfNode,
 } from "./symbols"
 import { regionSplitOf } from "./binding_regions"
@@ -4712,7 +4713,7 @@ function placeHoldsRecord(p: HeldPlace): boolean {
       x >= 0
         && x < P.nodes.length
         && nodeAt(x) is Call
-        && elabCallKeepsRecordAt(nodeSrc[x] ?? x, elabKeyOfFn(ibFnIx))
+        && elabCallKeepsRecordAt(nodeSrcOr(x), elabKeyOfFn(ibFnIx))
     }
     SpResult => p.spResultOf >= 0
       && p.spResultOf < fnStmts.length
@@ -5392,8 +5393,8 @@ function sameBindingDecl(a: i32, b: i32): boolean {
   return a == b
     || declOrigOf(a) == b
     || declOrigOf(b) == a
-    || (nodeSrc[a] ?? -1) == b
-    || (nodeSrc[b] ?? -1) == a
+    || (nodeSrcOf(a)) == b
+    || (nodeSrcOf(b)) == a
 }
 
 // The local variable holding wasm local `w`, or -1.
@@ -7464,7 +7465,7 @@ function capTyOf(fe: i32, name: string): i32 {
   const lb = if nodeAt(d) is LetDecl { heldTy(letBindTy(d, frame)) } else { -1 }
   if lb >= 0 && lb != ty && !irTyOpen(lb) { return lb }
   // An instance's parameter carries its key's annotation; its source's tells a hole parameter.
-  const sd = nodeSrc[d] ?? d
+  const sd = nodeSrcOr(d)
   const pd = if sd >= 0 && sd < P.nodes.length { nodeAt(sd) } else { null }
   return if pd is Param && pd.parType < 0 { capSlotRowTy(fe, name, ty) } else { ty }
 }
@@ -8590,7 +8591,7 @@ function declaredCalleeTy(cf: i32, call: i32): i32 {
   // Mono re-points a clone's call through an alias at the instance it picked; the template call
   // still reads the binding.
   if li < 0 {
-    const src = nodeSrc[call] ?? -1
+    const src = nodeSrcOf(call)
     const sc = if src >= 0 && src < P.nodes.length { nodeAt(src) } else { null }
     const sf = if sc is Call && sc.callFn >= 0 { unwrapParen(sc.callFn) } else { -1 }
     li = if sf >= 0 && nodeAt(sf) is Ident { identDeclOf(sf) } else { -1 }
@@ -17313,7 +17314,7 @@ function tagSetCloKey(arms: i32[]): string {
 // the call's type, as `tagDispatch` joins its arms.
 function unionRecCall(b: i32[], ix: i32): Opnd {
   const c = nodeAt(ix)
-  const t = nodeSrc[ix] ?? ix
+  const t = nodeSrcOr(ix)
   const ms = elabUnionCallMembersOf(t)
   const recs = elabUnionCallRecsOf(t)
   const ty = heldTy(nodeTyAt(ix, ibFnIx))
@@ -18403,7 +18404,7 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
   if pre == "pre-path dead never" { return deadNeverTemp(b, ix, -1) }
   if pre == "pre-path tag leaf" { return tagLeaf(ix) }
   if pre == "pre-path tag dispatch" { return tagDispatch(b, ix) }
-  if pre == "" && elabUnionCallMembersOf(nodeSrc[ix] ?? ix).length >= 2 {
+  if pre == "" && elabUnionCallMembersOf(nodeSrcOr(ix)).length >= 2 {
     return unionRecCall(b, ix)
   }
   if pre == "pre-path null unit read" { return nulUnitPlaceRead(b, ix, cell) }
@@ -20865,7 +20866,7 @@ function forRangeStmt(b: i32[], n: ForRange, ix: i32) {
   const v = if again { prior } else { irVarNew(ib, ri, TY_I32, "local", vw) }
   ibDeclVar[ix] = v
   // An instance's loop is a clone whose body reads still name the source's declaration.
-  const src = nodeSrc[ix] ?? -1
+  const src = nodeSrcOf(ix)
   if src >= 0 { ibDeclVar[src] = v }
   irBNode(b, { asDst: v, asSrc: a }, -1, ibNoValue, ix)
   let bound: Opnd = { oiRep: ri, oiBits: 0 }
@@ -21363,9 +21364,7 @@ function forRangeUnrolled(b: i32[], n: ForRange, ix: i32, v: i32): i32 {
 function rangeImmAt(d: i32): i32 {
   let k = ibRangeImmAt.length - 1
   while k >= 0 {
-    if ibRangeImmAt[k] == d || (nodeSrc[ibRangeImmAt[k]] ?? -1) == d {
-      return k
-    }
+    if ibRangeImmAt[k] == d || (nodeSrcOf(ibRangeImmAt[k])) == d { return k }
     k = k - 1
   }
   return -1
@@ -21812,7 +21811,7 @@ function fieldHolderPick(b: i32[], valIx: i32, dst: i32): Opnd {
   if !(repNodeAt(irBOpRep(rec)) is RRecord) {
     return irBMiss("holder pick record")
   }
-  const m = elabStoreMemberOf(nodeSrc[valIx] ?? valIx)
+  const m = elabStoreMemberOf(nodeSrcOr(valIx))
   return repTemp(b, { hkV: rec, hkM: m, hkArg: valIx }, valIx, dst)
 }
 
@@ -24654,10 +24653,7 @@ function optArmNever(ix: i32): boolean {
   const c = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
   if !(c is Call) || c.callFn < 0 { return false }
   const f = c.callFn
-  if (
-    optCallCalleeOfMember(f) < 0
-    && optCallCalleeOfMember(nodeSrc[f] ?? -1) < 0
-  ) {
+  if (optCallCalleeOfMember(f) < 0 && optCallCalleeOfMember(nodeSrcOf(f)) < 0) {
     return false
   }
   return nodeTyAt(ix, ibFnIx) == TY_NEVER
