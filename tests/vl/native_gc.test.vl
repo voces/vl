@@ -1,0 +1,62 @@
+// Every `$VL_GC` collector (auto, tracing, refcount, none) runs a built module to the same
+// output, its corpus case's `@log` lines; an unknown collector name is a loud error that
+// names the variable, not a silent default.
+
+import { expect, fail, it, toBeTrue, toEqual } from "std:test"
+import { ProcessOutput, runProgram } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { build, env, expectedLogs, scratchDir } from "./support/harness"
+import { replaceAll, split } from "std:str"
+
+const CASES = [
+  "objects/struct.vl", "strings/basics.vl", "maps/basics.vl",
+  "arrays/basics.vl", "functions/closure.vl",
+]
+const COLLECTORS = ["auto", "tracing", "refcount", "none"]
+
+// `vl <args>` with `$VL_GC` set to `gc`.
+function vlGc(gc: string, args: string[]): ProcessOutput {
+  const argv = ["VL_GC=" + gc, env("VL_BIN")]
+  for a in args { argv.push(a) }
+  argv.push("--compiler")
+  argv.push(env("VL_COMPILER_WASM"))
+  const r = runProgram("env", argv)
+  if r is ProcessOutput { return r }
+  fail("could not start env: " + r.msg)
+}
+
+for rel in CASES {
+  it("native-gc: \{rel} — every $VL_GC collector reproduces @log", () => {
+    const src = "tests/cases/" + rel
+    const want = expectedLogs(src)
+    const w = build(
+      src,
+      scratchDir("gc-" + rel.replaceAll("/", "-")) + "/case.wasm",
+      [],
+    )
+    for gc in COLLECTORS {
+      const r = vlGc(gc, ["run", w])
+      if r.code != 0 {
+        fail(
+          "\{rel}: VL_GC=\{gc} exited \{r.code}: " + decodeUtf8Lossy(r.stderr),
+        )
+      }
+      const out = decodeUtf8Lossy(r.stdout)
+      const got: string[] = []
+      if out.length > 0 {
+        const ls = split(out, "\n")
+        if ls[ls.length - 1] == "" { ls.pop() }
+        for l in ls { got.push(l) }
+      }
+      expect(got).toEqual(want)
+    }
+  })
+}
+
+it("native-gc: an unknown $VL_GC is a loud error, not a silent default", () => {
+  const r = vlGc("nonesuch", ["run", "-e", "print(1)"])
+  if r.code == 0 {
+    fail("VL_GC=nonesuch was accepted; expected a nonzero exit")
+  }
+  expect(decodeUtf8Lossy(r.stderr).includes("VL_GC")).toBeTrue()
+})
