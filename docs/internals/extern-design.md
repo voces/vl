@@ -248,8 +248,8 @@ intrinsic's `u8[]`, an exported function's `string`) is `unknown`. The spread is
 an `interface` has no index signature, so `VlImports` is not assignable to `WebAssembly.Imports`
 as it stands. No hand-written `.d.ts` exists for a VL module, and the mapping and the reasons are
 `DECISIONS.md` §"The compiler generates a module's TypeScript host declaration". Pinned by
-`tests/vl_dts_test.ts` (a golden, the binary's own entries, and a host stub that type-checks
-and runs).
+`tests/node/dts.ts` (a golden, the binary's own entries, and a host stub that `tsc` type-checks
+and Node runs).
 
 ---
 

@@ -14435,8 +14435,8 @@ host stages the flag and writes the bytes, with no type logic of its own. It rea
 import and export sections are written from in the same compile: the extern manifest (`ast.vl`
 `externAdd`, which now keeps each parameter's name), the print and fs floor flags, the export
 alias rows and `emitOneFuncType`'s result kind (`fnOwnResultKind`). So the declaration cannot
-name an import the binary lacks or miss one it has; `tests/vl_dts_test.ts` compares its members
-with `WebAssembly.Module.imports`/`exports` of the built module, on top of the golden.
+name an import the binary lacks or miss one it has; `tests/node/dts.ts` compares its members
+with the built module's import and export sections, on top of the golden.
 
 `VlImports` has one member per import-section module: `imports` (std's floor: the print family
 and any used `std:fs` intrinsic), `extern` (every `extern function` and `extern let`/`extern
@@ -14582,3 +14582,34 @@ corpus programs, mostly A1 (an open arrow key) and C2 (a literal's width). I3-1 
 the L2 dependency.
 
 **Ruled by** the coordinator (2026-12-03), on INST-6's proposal. The owner may overrule.
+
+## I3 waits on two L2 template facts; a call shape's result is an instance-key entry (coordinator ruled, 2026-12-03) — L2-ARROW, L2-LIT
+
+**I3 waits on L2.** INST I3-0's census (`docs/internals/inst-i3-census-2026-12-03.md`) found 1,485
+corpus programs whose hole-function instance has a type the template cannot express. Substitution cannot
+key them until the template holds two facts. Each is an L2 step with its own PR:
+- **L2-ARROW**: the arrow bound from call sites. It closes A1, 1,228 programs.
+- **L2-LIT**: a literal type variable, so the template records the bound and not `i32`. It closes C2,
+  372 programs, and it also unblocks I2's substitution reader.
+
+Two alternatives were refused:
+- falling back to the elaboration's answer where the template is open is a per-reader arm, which the arm freeze forbids;
+- running I3's shadow over an exclusion list adds a list that exists only to be deleted.
+
+**L2-ARROW keys each call shape's result.** The result variable of each call of a function-valued
+parameter, L2 §2.2's `BK_ARROW` `b`, is one derived hole per call site (`?ret@<call>.<base>`). It is a
+key entry and part of the instance's identity. The parameter's own entry stays the open, storage-free
+arrow.
+- The other reading, binding the parameter at its solved arrow, puts storage into the scheme, against
+  §10's "the bundle-or-not decision over them is storage". It also cannot type a parameter called at two shapes:
+  461 programs have no single closed arrow.
+- A result carried beside the key as a coercion would be a second channel that substitution has to read. Instance
+  identity is what substitution reads.
+
+**Conditions, measured and not assumed.**
+- **Storage neutrality.** No existing program's per-(declaration, parameter) storage decision may change,
+  except by the split itself producing two instances that each decide as the old one did.
+- **Cost.** Stop and report if the instance count grows more than about 5% corpus-wide, or the seed more than about 1%.
+
+**Ruled by** the coordinator (2026-12-03), who signs off for FNREP, on INST-7's census and proposal.
+The owner may overrule.

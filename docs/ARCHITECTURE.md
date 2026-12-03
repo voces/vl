@@ -217,7 +217,7 @@ Every host that runs `-O`:
 
 The two JavaScript hosts answer the same requests through `compiler/optHost.ts`, a leaf
 adapter over binaryen.js (pinned to the native host's binaryen version), and their `-O` module
-is byte-identical to `vl build -O`'s (`tests/vl_opt_js_host_test.ts`). They do not serve
+is byte-identical to `vl build -O`'s (`tests/node/opt_js_host.ts`). They do not serve
 `--source-map` under `-O` or the pass dumps.
 
 Detail: `docs/internals/opt-profile-design.md`, `docs/internals/binaryen-transition.md`,
@@ -390,7 +390,7 @@ stand, because the pass that keeps the result reads them. So a keyed map a probe
 a node or type-arena column, an index over a table the probe does not truncate, a memo whose answer
 the probe cannot change, the record of a tree rewrite, or the probe's own answer. Each map a
 probe site can reach carries one of those classes, or `unwritten`, with a reason in
-`scripts/probe-map-classes.tsv`, and `tests/vl_probe_rollback_test.ts` fails on a map with no row.
+`scripts/probe-map-classes.tsv`, and `tests/node/probe_rollback.ts` fails on a map with no row.
 Restoring such a map is not neutral: it drops a fact the standing pass reads (L4 log, 2026-10-24).
 
 ### 4.4 `emitFail` does not halt

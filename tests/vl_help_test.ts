@@ -286,8 +286,9 @@ Deno.test({
   },
 });
 
-// Help is rendered by the compiler seed (compiler/cli_help.vl), so a seed that does not load
-// costs it: the load error prints, then one line naming the remedy, and nothing reaches stdout.
+// The command line is read, and help rendered, by the compiler seed (compiler/cli_args.vl,
+// cli_help.vl), so a seed that does not load costs them: the load error prints, then one line
+// naming the remedy, and nothing reaches stdout.
 Deno.test({
   name: "vl help: a seed that does not load prints its error, then how to restore one",
   ignore: !ENABLED,
@@ -302,7 +303,7 @@ Deno.test({
         const last = lines[lines.length - 1];
         if (
           r.code !== 1 || r.out !== "" || !r.err.includes("loading compiler module") ||
-          !last.startsWith("vl: help is rendered by the compiler seed, which did not load") ||
+          !last.startsWith("vl: the command line is read by the compiler seed, which did not load") ||
           !last.includes("scripts/refresh-compiler.sh")
         ) {
           throw new Error(
