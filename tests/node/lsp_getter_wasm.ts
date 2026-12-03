@@ -3,7 +3,7 @@
 // completion offers the getter with the `property` kind (and never as a UFCS method under its
 // minted name), and go-to-definition on `.x` lands on the `get x` declaration. Seed-gated like
 // the rest of the wasm suite; the pure conversions run unconditionally.
-//   deno test -A --no-check tests/node/lsp_getter_wasm.ts
+//   node --test tests/node/lsp_getter_wasm.ts
 
 import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";

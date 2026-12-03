@@ -6,7 +6,7 @@
 // `memberCompletions`. Seed-gated (loads the real `build/vl-compiler.wasm`); when
 // absent (fresh clone) the seed-backed cases self-ignore, like the rest of the
 // wasm suite. The pure `memberCompletionsFromWasm` conversion runs unconditionally.
-//   deno test -A --no-check tests/node/lsp_member_completion_wasm.ts
+//   node --test tests/node/lsp_member_completion_wasm.ts
 
 import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";

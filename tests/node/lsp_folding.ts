@@ -3,10 +3,8 @@
 //
 // Both halves of the slot are PURE: folding is a token scan over `vlLex.ts`,
 // and the language configuration is JSON the editor reads directly. Neither
-// touches the compiler seed, so this file runs in the `ci` job under
-// `deno task test` and needs no `ci-native` wiring (`ci_seed_coverage_test.ts`
-// classifies a test as seed-backed only if it names `vl-compiler.wasm` AND
-// gates on its presence; this one does neither).
+// touches the compiler seed, so this file needs neither the seed nor the binary; it runs in
+// `npm run test:node` with the other `node --test` files.
 //
 // The language-configuration half is here rather than in a file of its own
 // because the two ship one user-visible behaviour between them — where a block
@@ -14,7 +12,7 @@
 // indent rule that treats `// {` as an opener while folding does not) is
 // exactly what a shared test file catches.
 //
-// Run: deno test -A --no-check tests/node/lsp_folding.ts
+// Run: node --test tests/node/lsp_folding.ts
 
 
 import { readFileSync } from "node:fs";

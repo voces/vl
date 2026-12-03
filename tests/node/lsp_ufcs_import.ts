@@ -21,7 +21,7 @@
 // Seed-gated (loads the real `build/vl-compiler.wasm`); the pure helpers
 // (`ufcsProbeSource` / `ufcsCompletions` / `ufcsMissingImportAt` /
 // `ufcsImportModules` / `ufcsImportFixes`) run unconditionally.
-//   deno test -A --no-check tests/node/lsp_ufcs_import.ts
+//   node --test tests/node/lsp_ufcs_import.ts
 
 import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";

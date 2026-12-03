@@ -6,8 +6,8 @@
 // `scopeAt`/`scopeNameLen`/… exports are exercised by the seed-dependent
 // integration suite, not here). As with the other LSP helper tests, the request
 // plumbing in `server.ts` can't be imported under Deno. Run with:
-//   deno test -A --no-check tests/node/lsp_scope_completion.ts
-// (also included in `deno task test`).
+//   node --test tests/node/lsp_scope_completion.ts
+// (also included in `npm run test:node`).
 
 import { test } from "node:test";
 import {

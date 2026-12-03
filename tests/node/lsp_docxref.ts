@@ -10,8 +10,8 @@
 // exercised in `node/lsp_wasm_checker.ts`.)
 //
 // Run with:
-//   deno test -A --no-check tests/node/lsp_docxref.ts
-// (also included in `deno task test`).
+//   node --test tests/node/lsp_docxref.ts
+// (also included in `npm run test:node`).
 
 import { test } from "node:test";
 import {

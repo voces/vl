@@ -10,7 +10,7 @@
 // file yields NO edits, so `editor.codeActionsOnSave` is byte-stable and the
 // server offers no action rather than an empty one.
 //
-// Run: deno test -A --no-check tests/node/lsp_organize_imports.ts
+// Run: node --test tests/node/lsp_organize_imports.ts
 
 import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";

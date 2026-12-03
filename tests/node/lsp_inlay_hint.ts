@@ -4,8 +4,8 @@
 // type, and honouring the request range.
 //
 // Run with:
-//   deno test -A --no-check tests/node/lsp_inlay_hint.ts
-// (also included in `deno task test`).
+//   node --test tests/node/lsp_inlay_hint.ts
+// (also included in `npm run test:node`).
 
 import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";

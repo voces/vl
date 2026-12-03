@@ -7,8 +7,8 @@
 // that code's findings publishes as a warning saying how far over the file is.
 //
 // No seed: `applyRatchetHold` is a pure re-grade of a diagnostic list against a
-// baseline JSON, so this runs in the `ci` job's `deno task test` like any other
-// pure test.
+// baseline JSON, so this needs neither the seed nor the binary; it runs in
+// `npm run test:node` with the other `node --test` files.
 
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -303,7 +303,7 @@ test("ratchet-hold: a same-size rewrite at the same mtime is still seen", async 
   // failed there while passing alone.
   //
   // Both facts a stat key is made of are held fixed here BY CONSTRUCTION rather than by
-  // how fast the box is: one digit keeps the size, and `Deno.utime` puts the mtime back.
+  // how fast the box is: one digit keeps the size, and `utimes` puts the mtime back.
   // So this reds on a stat-keyed cache every time, on any machine.
   const dir = await workspace(LADDER, {
     "compiler/x.vl": { "kind-ladder-incomplete": 3 },

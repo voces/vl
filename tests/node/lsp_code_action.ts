@@ -7,7 +7,7 @@
 // source and check the resulting text, so a regression in the offset math fails
 // loudly.
 //
-// Run with: deno test -A --no-check tests/node/lsp_code_action.ts
+// Run with: node --test tests/node/lsp_code_action.ts
 
 import { test } from "node:test";
 import {

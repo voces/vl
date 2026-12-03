@@ -3,9 +3,8 @@
 // filter plan, and the `vl test` report parser.
 //
 // Pure by construction — no `vscode`, no seed, no child process — so this file
-// runs in the `ci` job under `deno task test` and needs no `ci-native` wiring
-// (`ci_seed_coverage_test.ts` classifies a test as seed-backed only if it names
-// `vl-compiler.wasm` AND gates on its presence; this one does neither).
+// needs neither the seed nor the binary; it runs in `npm run test:node` with the
+// other `node --test` files.
 //
 // The report fixtures below are the runner's REAL output, captured from
 // `vl test` on 2026-09-01 (seed 5446e243, `dist/vl` of the same build) rather

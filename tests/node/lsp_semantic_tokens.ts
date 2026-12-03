@@ -8,8 +8,8 @@
 // tokenModifiers]` 5-tuples; we decode back to absolute (line, char, length,
 // typeName, isDecl) and assert on those, so the tests read in terms of
 // classifications rather than raw deltas. Run with:
-//   deno test -A --no-check tests/node/lsp_semantic_tokens.ts
-// (also included in `deno task test`).
+//   node --test tests/node/lsp_semantic_tokens.ts
+// (also included in `npm run test:node`).
 
 import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";

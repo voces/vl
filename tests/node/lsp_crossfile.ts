@@ -8,7 +8,7 @@
 // under Deno (Node-only `vscode-languageserver`). Cross-file go-to-def / doc-xref
 // (the import/export pass) is covered by `tests/node/lsp_crossfile_wasm.ts`.
 //
-// Run: deno test -A --no-check tests/node/lsp_crossfile.ts
+// Run: node --test tests/node/lsp_crossfile.ts
 
 import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";

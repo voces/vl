@@ -48,8 +48,8 @@
 //     delete informative hints from correct programs, so it is excluded.
 //
 // Run with:
-//   deno test -A --no-check tests/node/lsp_undisplayable_type.ts
-// (also included in `deno task test`).
+//   node --test tests/node/lsp_undisplayable_type.ts
+// (also included in `npm run test:node`).
 
 import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";

@@ -7,7 +7,7 @@
 // `scopeAt` module filter these items depend on (dep-module bindings no longer
 // leak into entry completions — only the entry's own bindings + its imports).
 //
-// Run: deno test -A --no-check tests/node/lsp_auto_import.ts
+// Run: node --test tests/node/lsp_auto_import.ts
 
 import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
