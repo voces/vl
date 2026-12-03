@@ -717,6 +717,22 @@ Each now says so, in the shape the `concat`-vs-`+` bullet uses.
 - **The core's `indexOf` takes no start offset** (checked: `typecheck.vl` types it at exactly
   one argument), which is why `findFrom` exists.
 
+
+### Search offsets, whitespace and ASCII classes (2026-12-03)
+
+* **Admitted by tree consumers** (coordinator ruling): `scripts/gen-std.vl`, ported from TS,
+  re-implemented them. `findFrom` is also copied in `scripts/lib/common.vl`; `isSpace`,
+  `isDigit`, `isAlpha` and `isHex` are hand-written across several scripts and privately in
+  `std:fmt` and `std:json`. The follow-up switches them.
+* **`indexOfFrom`, not a second `indexOf`**: the core's `indexOf` takes one argument, and a
+  std export of the same name would collide with it ("importing a second copy ... would not
+  compile").
+* **No `isIdentStart`**: identifier rules belong to a lexer, not to ASCII; `c.isAsciiAlpha() ||
+  c == '_'` spells one.
+* **No `splitSpace`** (drafted, then dropped): no tree consumer, and the coordinator conditioned
+  it on two.
+* **JSON quoting is `toJson(s)`**; Rust-literal quoting stays private to `gen-std.vl`.
+
 ## `std:test`
 
 - **The D941 family is why the receipt is EAGER.** Every `T`-dependent fact is computed once

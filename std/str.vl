@@ -1,18 +1,22 @@
 // `std:str` — the string methods the language core does not have.
 //
-//     import { split, join, trim, replaceAll, startsWith, padStart } from "std:str"
+//     import { split, join, trim, replaceAll, startsWith, indexOfFrom } from "std:str"
 //
-// Each takes the string first, so it reads as a method: `s.trim()`. Indices and
-// lengths are the core's own units, so they compose with `slice` and `indexOf`.
-// Case maps name their range: `toUpperAscii`/`toLowerAscii`, and `toUpperLatin1`
-// (no lower twin). None does full Unicode, so `ß` stays `ß`. `trim` is ASCII-only.
-// No regex and no pattern arguments — `includes`, `indexOf` and `slice` stay in
-// the core, and importing a second copy of one of those names would not compile.
+// Each takes the string first, so it reads as a method: `s.trim()`; the `isAscii*` classes
+// take a byte or code point the same way. Indices are the core's units, so they compose with
+// `slice` and `indexOf`. Case maps name their range (`toUpperAscii`, `toUpperLatin1`), and
+// `trim` and `collapseSpace` know ASCII whitespace only, so `ß` stays `ß`.
+// No regex and no pattern arguments: `includes`, `indexOf` and `slice` stay in the core,
+// and importing a second copy of one of those names would not compile.
 
 // ── the shared cores ─────────────────────────────────────────────────────────
 
-// Whether `needle` occurs at index `at`. An out-of-range `at` — negative, or a
-// needle that would run off the end — is `false` rather than a trap.
+// Whether `prefix` occurs in `self` starting at index `at`. An out-of-range `at`, negative
+// or one that runs the prefix off the end, is `false` rather than a trap.
+export function startsWithAt(self: string, prefix: string, at: i32): boolean {
+  return matchAt(self, prefix, at)
+}
+
 function matchAt(self: string, needle: string, at: i32): boolean {
   if at < 0 { return false }
   if at + needle.length > self.length { return false }
@@ -24,8 +28,12 @@ function matchAt(self: string, needle: string, at: i32): boolean {
   return true
 }
 
-// The index of the first `needle` at or after `from`, or -1. An empty needle
-// is found immediately at `from`, matching the core's `indexOf("") == 0`.
+// The index of the first `needle` at or after `from`, or -1: the core's `indexOf` with a
+// start. A negative `from` counts as 0; an empty needle is found at `from` itself.
+export function indexOfFrom(self: string, needle: string, from: i32): i32 {
+  return findFrom(self, needle, from)
+}
+
 function findFrom(self: string, needle: string, from: i32): i32 {
   let i = from
   if i < 0 { i = 0 }
@@ -124,15 +132,45 @@ function bytesStr(buf: u8[]): string {
   return __str_from_bytes__(buf, 0, buf.length)
 }
 
-// The six ASCII whitespace characters.
-function isSpace(c: i32): boolean {
-  return c == ' '
-    || c == '\t'
-    || c == '\n'
-    || c == '\v'
-    || c == '\f'
-    || c == '\r'
+// ── ASCII character classes ──────────────────────────────────────────────────
+
+// Whether `self`, a byte or code point, is one of the six ASCII whitespace characters:
+// space, `\t`, `\n`, `\v`, `\f`, `\r`. Anything above 0x7f is `false`, so is U+00A0.
+export function isAsciiSpace(self: i32): boolean {
+  return self == ' '
+    || self == '\t'
+    || self == '\n'
+    || self == '\v'
+    || self == '\f'
+    || self == '\r'
 }
+
+// Whether `self`, a byte or code point, is `0` to `9`. Anything above 0x7f is `false`.
+export function isAsciiDigit(self: i32): boolean {
+  return self >= '0' && self <= '9'
+}
+
+// Whether `self`, a byte or code point, is `a` to `z` or `A` to `Z`. Anything above 0x7f,
+// `é` included, is `false`.
+export function isAsciiAlpha(self: i32): boolean {
+  return (self >= 'a' && self <= 'z') || (self >= 'A' && self <= 'Z')
+}
+
+// Whether `self`, a byte or code point, is an ASCII letter or digit. Anything above 0x7f is
+// `false`.
+export function isAsciiAlnum(self: i32): boolean {
+  return isAsciiAlpha(self) || isAsciiDigit(self)
+}
+
+// Whether `self`, a byte or code point, is `0` to `9`, `a` to `f` or `A` to `F`. Anything
+// above 0x7f is `false`.
+export function isAsciiHexDigit(self: i32): boolean {
+  return isAsciiDigit(self)
+    || (self >= 'a' && self <= 'f')
+    || (self >= 'A' && self <= 'F')
+}
+
+function isSpace(c: i32): boolean { return isAsciiSpace(c) }
 
 // The index of the first non-whitespace character, or `self.length` when there
 // is none.
@@ -153,6 +191,26 @@ function spanEnd(self: string): i32 {
     i = i - 1
   }
   return 0
+}
+
+// ── whitespace ───────────────────────────────────────────────────────────────
+
+// `self` with each run of ASCII whitespace replaced by one space. Nothing is trimmed, so
+// `" a  b "` is `" a b "`; chain `.trim()` for both.
+export function collapseSpace(self: string): string {
+  const buf: u8[] = []
+  let i = 0
+  while i < self.length {
+    if isSpace(self[i]) {
+      buf.push(32)
+      while i < self.length && isSpace(self[i]) { i = i + 1 }
+    } else {
+      const start = i
+      while i < self.length && !isSpace(self[i]) { i = i + 1 }
+      pushRange(buf, self, start, i)
+    }
+  }
+  return bytesStr(buf)
 }
 
 // ── searching ────────────────────────────────────────────────────────────────
