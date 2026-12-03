@@ -13,10 +13,12 @@
 //
 // @test-timing native
 
-import { makeTempDir } from "./support/filePath.ts";
-import { COMPILER, ROOT, VL, exists } from "./support/tree.ts";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { test } from "node:test";
+import { COMPILER, command, exists, ROOT, VL } from "./support/tree.ts";
 
-const GATED = Deno.env.get("SELFHOST_NATIVE_ALIGN") === "1";
+const GATED = process.env.SELFHOST_NATIVE_ALIGN === "1";
 const ENABLED = GATED && exists(VL) && exists(COMPILER);
 if (GATED && !ENABLED) {
   console.warn("[vl-host-float-print] skipped — missing vl binary or seed wasm.");
@@ -63,10 +65,7 @@ const sample = (): bigint[] => {
   return [...out, ...out.map((b) => b | SIGN)];
 };
 
-Deno.test({
-  name: "host float print: the native `print` of an f64 is V8's `String(v)`, bit for bit",
-  ignore: !ENABLED,
-  fn: async () => {
+test("host float print: the native `print` of an f64 is V8's `String(v)`, bit for bit", { skip: !ENABLED }, () => {
     const bits = sample();
     const pairs = bits.map((b) => `${b >> 32n}, ${b & 0xFFFFFFFFn}`).join(",\n  ");
     const src = `const xs: i64[] = [\n  ${pairs},\n]
@@ -76,16 +75,14 @@ while i < xs.length {
   i = i + 2
 }
 `;
-    const dir = await makeTempDir({ prefix: "vl_host_float_print_" });
+    const dir = mkdtempSync(`${tmpdir()}/vl_host_float_print_`);
     try {
       const entry = `${dir}/probe.vl`;
-      await Deno.writeTextFile(entry, src);
-      const { code, stdout, stderr } = await new Deno.Command(VL, {
+      writeFileSync(entry, src);
+      const { code, stdout, stderr } = command(VL, {
         args: ["run", entry, "--compiler", COMPILER],
-        stdout: "piped",
-        stderr: "piped",
         env: { RUST_BACKTRACE: "0", NO_COLOR: "1", VL_STD: `${ROOT}/std` },
-      }).output();
+      });
       const dec = new TextDecoder();
       if (code !== 0) {
         throw new Error(`\`vl run\` exited ${code}:\n${dec.decode(stderr)}`);
@@ -105,7 +102,6 @@ while i < xs.length {
         );
       }
     } finally {
-      await Deno.remove(dir, { recursive: true });
+      rmSync(dir, { recursive: true, force: true });
     }
-  },
 });
