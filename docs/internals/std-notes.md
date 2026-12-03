@@ -92,15 +92,16 @@ Each now says so, in the shape the `concat`-vs-`+` bullet uses.
   nested list, a struct union and a map element, and an anonymous un-named object shape is
   the same loud emit reject `concat` already gives it, not a new carve-out.
 
-- **`sorted`'s body is `sort`'s, copied, and that is a compiler limitation.** It should
-  read `const out = …copy…; sort(out, less); return out` and cannot: a GENERIC function
-  cannot pass its own generic-typed function parameter to another generic function. The
-  direct call, the UFCS call, a forwarding local and a re-wrapping lambda were all
-  refused. `tests/cases/std/array-sort-agrees.vl` is the differential fixture that keeps
-  the two copies honest; the only intended differences are the leading copy and the
-  tail, where `sorted` returns whichever buffer holds the answer.
-  The refusal is lifted (D2552, `tests/cases/std/generic-closure-forward.vl`); collapsing
-  `sorted` onto `sort` is the pending follow-up.
+- **`sorted` is a copy followed by `sort`.** It was a second copy of the algorithm while a
+  generic function could not pass its own generic-typed function parameter on (lifted by
+  D2552, `tests/cases/std/generic-closure-forward.vl`); `tests/cases/std/array-sort-agrees.vl`
+  still compares the two.
+- **`sort` is adaptive to runs (#11303).** A merge whose two runs are already in order is a
+  copy at one comparison, two runs in strictly reverse order swap at two, and each 16-element
+  base run reverses its strictly descending prefix before the insertion sort. Sorted and
+  reversed inputs, and inputs made of sorted stretches, cost about half; random input pays
+  one or two comparisons per merge (+1 to 2% on 10,000 elements). Strictness on both reversal
+  paths is what keeps equal elements in order.
 - **`SORT_RUN` lives inside the function** rather than beside the module header: a
   module-level `const` is emitted as a wasm global whether or not anything imports the
   export that reads it, so it would be charged to callers who never sort.
