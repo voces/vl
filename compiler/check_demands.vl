@@ -90,6 +90,8 @@ import {
   ovFnHead,
   ovHeadCovers,
   ovInstPick,
+  ovInstChain,
+  ovInstChainAt,
   ovInstPickDecl,
   ovInstRecv,
   ovInstRecvTy,
@@ -1891,6 +1893,9 @@ export function tplHoleHandled(
   if template && tplUnionRender(callIx, callPos, holeIx, at, expected) {
     return true
   }
+  if !template && tplInstUnion(callIx, callPos, holeIx, at, expected) {
+    return true
+  }
   tErr(tplRefuseMsg(at, expected, holeIx), holeIx)
   return true
 }
@@ -2005,36 +2010,115 @@ function tplUnionRender(
   at: i32,
   expected: i32,
 ): boolean {
-  const h = nodeAt(holeIx)
-  if !(h is Ident) { return false }
+  const out = tplUnionChain(callIx, callPos, holeIx, at, expected)
+  if out < 0 { return false }
+  // The outermost `if` takes the call's slot, so that slot is the value `if` the emitter reads.
+  tplRewrite(callIx, out)
+  valueIfAdd(callIx)
+  tplChainCaps(out)
+  checkNodeHook(callIx)
+  return true
+}
+
+// A hole over a type parameter at a union instance renders member by member too: the instance
+// dispatches through a chain of its own, the shared body untouched. Only an instance's re-check
+// builds it (`ovInstChainAt`); a call's re-check of the body asks whether every member renders.
+function tplInstUnion(
+  callIx: i32,
+  callPos: i32,
+  holeIx: i32,
+  at: i32,
+  expected: i32,
+): boolean {
+  if !tplUnionRenders(callIx, holeIx, at, expected) { return false }
+  if !elabCapLive() { return true }
+  let chain = ovInstChainAt(holeIx, at)
+  if chain < 0 {
+    chain = tplUnionChain(callIx, callPos, holeIx, at, expected)
+    if chain < 0 { return false }
+    valueIfAdd(chain)
+    tplChainCaps(chain)
+    ovInstNote(holeIx, at, tyToStrUser(at), "", -1)
+    const k = ovInstChainRow(holeIx, at)
+    if k >= 0 { ovInstChain[k] = chain }
+  }
+  checkNodeHook(chain)
+  return true
+}
+
+// The row `ovInstNote` keeps for hole `site` at `recvTy`, or -1.
+function ovInstChainRow(site: i32, recvTy: i32): i32 {
+  const at = ufcsSiteRoot(site)
+  let k = 0
+  while k < ovInstSite.length {
+    if ovInstSite[k] == at && ovInstRecvTy[k] == recvTy { return k }
+    k = k + 1
+  }
+  return -1
+}
+
+// Whether every member of union `at` renders (`tplUnionChain` builds an arm for it).
+function tplUnionRenders(
+  callIx: i32,
+  holeIx: i32,
+  at: i32,
+  expected: i32,
+): boolean {
+  if !(nodeAt(holeIx) is Ident) || !(nodeAt(callIx) is Call) { return false }
   const t = tyAt(at)
   if !(t is TyUnion) { return false }
+  for m in t.uMembers {
+    if tplMemberName(m) == "" { return false }
+    if tplHomeOf(m) < 0 && !isStringTy(m) && !assignable(m, expected) {
+      return false
+    }
+  }
+  return true
+}
+
+// The type column covers the nodes minted up to `out`, so their check records what the
+// emitter reads.
+function tplChainCaps(out: i32): i32 {
+  nodeTySetGrow(out, -1)
+  if isVarTyIxCap <= out { isVarTyIxCapSet(out + 1) }
+  if isTyColCap <= out { isTyColCapSet(out + 1) }
+  return 0
+}
+
+// The `if u is A { … } else …` chain rendering hole `holeIx` over union `at`, its outermost
+// `if` not yet a value `if`; -1 when a member has no renderer.
+function tplUnionChain(
+  callIx: i32,
+  callPos: i32,
+  holeIx: i32,
+  at: i32,
+  expected: i32,
+): i32 {
+  if !tplUnionRenders(callIx, holeIx, at, expected) { return -1 }
+  const h = nodeAt(holeIx)
+  if !(h is Ident) { return -1 }
+  const t = tyAt(at)
+  if !(t is TyUnion) { return -1 }
   const c = nodeAt(callIx)
-  if !(c is Call) { return false }
+  if !(c is Call) { return -1 }
   const std = c.callFn
   const names: string[] = []
   const arms: i32[] = []
   for m in t.uMembers {
-    const nm = tplMemberName(m)
-    if nm == "" { return false }
     const id = mkIdent(h.identName, callPos)
     identFrom(id, holeIx)
-    let arm = -1
+    let arm = id
     const home = tplHomeOf(m)
     if home >= 0 {
       const f = mkIdent(binderNameAt(home), callPos)
       identFromDecl(f, home)
       arm = mkCall(f, [id], callPos)
-    } else if isStringTy(m) {
-      arm = id
-    } else if assignable(m, expected) {
+    } else if !isStringTy(m) {
       const f = mkIdent(binderNameAt(identDeclOf(std)), callPos)
       identFrom(f, std)
       arm = mkCall(f, [id], callPos)
-    } else {
-      return false
     }
-    names.push(nm)
+    names.push(tplMemberName(m))
     arms.push(arm)
   }
   // Built innermost first: the last member is the final `else`.
@@ -2054,15 +2138,7 @@ function tplUnionRender(
     if k > 0 { valueIfAdd(out) }
     k = k - 1
   }
-  // The outermost `if` takes the call's slot, so that slot is the value `if` the emitter reads.
-  tplRewrite(callIx, out)
-  valueIfAdd(callIx)
-  // The type column covers the nodes minted here, so their check records what the emitter reads.
-  nodeTySetGrow(out, -1)
-  if isVarTyIxCap <= out { isVarTyIxCapSet(out + 1) }
-  if isTyColCap <= out { isTyColCapSet(out + 1) }
-  checkNodeHook(callIx)
-  return true
+  return out
 }
 
 // The name an `is` test spells for union member `m`: a primitive's, or a declared type's;
@@ -4307,6 +4383,7 @@ export function ovInstNote(
   ovInstPick.push(pick)
   ovInstRecvTy.push(recvTy)
   ovInstPickDecl.push(pickDecl)
+  ovInstChain.push(-1)
   return 0
 }
 
