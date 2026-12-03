@@ -355,7 +355,7 @@ fn seed_unloaded(e: Error) -> ! {
     eprintln!("Error: {e:#}");
     eprintln!(
         "vl: the command line is read by the compiler seed, which did not load — restore it with \
-         `scripts/fetch-seed.sh` or `scripts/refresh-compiler.sh` in a checkout, or reinstall vl"
+         `scripts/refresh-compiler.sh --allow-refetch` in a checkout, or reinstall vl"
     );
     std::process::exit(EXIT_FAILED);
 }
@@ -9810,6 +9810,9 @@ fn pump_session(
                 let trace = test_trace_on();
                 let epoch = std::time::Instant::now();
                 let queue = std::mem::take(&mut test_queue);
+                // The seed names the colour it resolved; an older seed leaves it to the host's.
+                let resolved = cmd_data.read(&mut store)?;
+                let color_arg = if resolved.starts_with("--color=") { &resolved } else { color_arg };
                 let outcomes =
                     parallel_map_stack(queue.len(), workers, Some(MAIN_THREAD_STACK), |i| {
                         let start_us = epoch.elapsed().as_micros();
