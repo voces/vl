@@ -924,7 +924,8 @@ testOpt(
 // transcript, or the host build for the engine's own verdicts); `output` is read back and
 // never keyed; `uncached` is used only on a path no cached action runs or stores (the
 // `vl test`/`vl fmt` pump, test collect/run, a write or a stdin read, which a `check` run
-// never stores, and the rep-shadow, check-stats and keep-modules paths, which are bypasses).
+// never stores, and the rep-shadow, check-stats, keep-modules and inlay-probe paths, which are
+// bypasses).
 // The census readers (`instKeys*`, `tyCensus*`) run after the module is final, only under their
 // bypass variables ($VL_INST_KEYS, $VL_TY_CENSUS), so they are not cache inputs.
 // A new export or command joins this table only by someone deciding which it is.
@@ -932,6 +933,7 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   asgNegCount: "uncached",
   checkEntryPathCommit: "input",
   checkEntryPathPush: "input",
+  checkSrcSym: "uncached",
   checkStatsAt: "uncached",
   checkStatsCount: "uncached",
   checkStatsLen: "uncached",
@@ -1066,6 +1068,10 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   clsCensusAt: "uncached",
   clsCensusCount: "uncached",
   clsCensusLen: "uncached",
+  inlayModuleAt: "uncached",
+  inlayScan: "uncached",
+  inlayTypeCharAt: "uncached",
+  inlayTypeLen: "uncached",
   setClsCensus: "uncached",
   touchDumpAt: "uncached",
   touchDumpBuild: "uncached",

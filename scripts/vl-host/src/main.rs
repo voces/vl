@@ -12415,14 +12415,12 @@ fn inlay_probe(args: &[String], compiler: &CompilerSource) -> Result<()> {
     let engine = copying_seed_engine()?;
     let (mut store, inst) = load_compiler(&engine, compiler)?;
     stage_vl_root_and_cwd(&mut store, &inst)?;
-    let f0 = |store: &mut Store<()>, name: &str| inst.get_typed_func::<(), i32>(&mut *store, name);
-    let f1 = |store: &mut Store<()>, name: &str| inst.get_typed_func::<i32, i32>(&mut *store, name);
-    let mod_reset = f0(&mut store, "modReset")?;
-    let check = f0(&mut store, "checkSrcSym")?;
-    let neg = f0(&mut store, "asgNegCount").ok();
-    let scan = f0(&mut store, "inlayScan")?;
-    let module_at = f1(&mut store, "inlayModuleAt")?;
-    let type_len = f1(&mut store, "inlayTypeLen")?;
+    let mod_reset = inst.get_typed_func::<(), i32>(&mut store, "modReset")?;
+    let check = inst.get_typed_func::<(), i32>(&mut store, "checkSrcSym")?;
+    let neg = inst.get_typed_func::<(), i32>(&mut store, "asgNegCount").ok();
+    let scan = inst.get_typed_func::<(), i32>(&mut store, "inlayScan")?;
+    let module_at = inst.get_typed_func::<i32, i32>(&mut store, "inlayModuleAt")?;
+    let type_len = inst.get_typed_func::<i32, i32>(&mut store, "inlayTypeLen")?;
     let type_at = inst.get_typed_func::<(i32, i32), i32>(&mut store, "inlayTypeCharAt")?;
     let mut out = std::io::stdout().lock();
     for path in files {
