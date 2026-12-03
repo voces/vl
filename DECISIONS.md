@@ -14296,3 +14296,32 @@ measure: the compiler's whole self-compile output is byte-identical and the cold
 rather than 11 s. `build.rs` refuses an artifact whose recorded seed key is not the embedded seed's,
 so a binary cannot carry two compilers. Winch and a lower Cranelift tier were not taken; a JS-engine
 seed is a separate question.
+
+## A type parameter only a function-typed result names is bound by that result's uses (coordinator ruled, 2026-12-03) — D16564
+
+**The rule.** A call of a generic whose type parameter no parameter names and only its
+function-typed result names (`function mkId<A>(): (x: A) => A`), with no destination to bind it,
+holds that parameter open for the uses of its result, as `rtpHoldOpen` holds one open through a list
+element. Each call has its own `A`. The first use that fixes it binds it: a direct call
+(`mkId()(1.5)`), a call through a `const` or a once-bound `let`, or an escape into a typed
+destination (an argument, a `return`, a record field, an annotated `let`). The binding is written
+as the call's type arguments by the pin phase (`tyArgApply`, the "No default type" mechanism
+D16411 built), so the instance is keyed at the check. Nothing is added to the function-storage arms.
+
+**No use and conflict mirror `settleHeldPins`.**
+
+* **No use:** the parameter takes the default (`i32`) and the program runs, as an unpinned held
+  list row does. It is not refused.
+* **Conflict:** two uses that ask two types refuse the call, naming both uses and where each is.
+
+**Remainders, refused with a sentence that names the arm.**
+
+* A use at a generic body's own type parameter (`v(t)` in `h<T>`) binds nothing, because it asks a
+  different type per instance. Write `mkId<T>()`.
+* A result that leaves two such parameters open (`mk2<A, B>(): (a: A, b: B) => A`).
+* The method spelling (`n.mkF()`), which takes no type arguments. The direct call binds.
+
+The reassigned `let` needs no arm of its own. A second `mkId()` assigned into `v` takes `v`'s
+type as its destination, and a later use at another type is the conflict above.
+
+**Ruled by** the coordinator (2026-12-03), for the issues lane. The owner may overrule.

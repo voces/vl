@@ -13,7 +13,7 @@ import { BND_ARG, bndAt, bndCount } from "./check_iface"
 import { rowParamIsSlot, rowSlotBound } from "./check_row_param"
 import { decDigitsOf } from "./strutil"
 import { declTyOf, identTyOf } from "./check_nar_store"
-import { heldListRetTy, rtpHeldUfcsTake, rtpHoldOpen } from "./check_rtp_hold"
+import { heldListRetTy, rtpFnHeldParams, rtpHeldUfcsTake, rtpHoldOpen } from "./check_rtp_hold"
 import {
   optCallLandWrapNote,
   optCallLandWraps,
@@ -406,7 +406,8 @@ import {
 import {
   noteUnboundDefaultBinds,
   noteUnboundDefaultCall,
-  ubNoteUse,
+  ubNoteCallArg,
+  ubNoteEscape,
   unboundDefaultNote,
 } from "./check_mismatch_notes"
 import { nodeTyIxOf, nodeTyOf, nodeTySet } from "./check_node_tys"
@@ -1875,13 +1876,25 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   // After the arguments, so a mismatched argument gets the more specific diagnostic first;
   // the answer itself is the callee's declaration, not this site's bindings.
   let rtpRefused = false
+  const fnHeld: string[] = []
   if cfn is Ident {
     let rtpDecl = fnDeclIx[cfn.identName] ?? CSTR_NODECL
     if rtpDecl == CSTR_NODECL { rtpDecl = identFnAliasOf(n.callFn) }
     const rtpBound = if explicitTa { bNames } else { rtpHoldOpen(rtpDecl, ft.fnRet, bNames, ix) }
+    // A type parameter only a function-typed result names is bound by the uses of that result.
+    const rtpAll: string[] = []
+    for b in rtpBound { rtpAll.push(b) }
+    if !explicitTa {
+      for tp in rtpFnHeldParams(rtpDecl, ft.fnRet, rtpBound) {
+        fnHeld.push(tp)
+        rtpAll.push(tp)
+        bNames.push(tp)
+        bTys.push(unboundDefaultTy())
+      }
+    }
     if (
       !explicitTa
-      && checkRetTyParamBound(rtpDecl, cfn.identName, ix, ft.fnRet, rtpBound)
+      && checkRetTyParamBound(rtpDecl, cfn.identName, ix, ft.fnRet, rtpAll)
     ) {
       rtpRefused = true
     }
@@ -1913,6 +1926,10 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
     vNames,
     vTys,
   )
+  if fnHeld.length > 0 && cfn is Ident {
+    for tp in fnHeld { noteUnboundDefaultCall(ix, cfn.identName, tp) }
+    noteUnboundDefaultBinds(ix, vNames, vTys)
+  }
   if !inferQuiet && !explicitTa && !rtpRefused && cfn is Ident {
     adoptLambdaRetBinds(
       args,
@@ -3235,7 +3252,8 @@ function callFtyArgAssign(
   widenRetagGenArgSet(savedGenArg)
   if !argOk && !elabHoleArgFits(n, at, expected) {
     const callFnTy = nodeTyIxOf(n.callFn)
-    ubNoteUse(callFnTy, at, n.callFn, args[i])
+    ubNoteCallArg(callFnTy, i, at, n.callFn, args[i])
+    ubNoteEscape(args[i], expected)
     // Anchored at the offending argument (or its offending return site),
     // never at the call node — see `argMismatchErr`.
     const cd = wsCalleeDecl(n)
