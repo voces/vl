@@ -1,21 +1,24 @@
-#!/usr/bin/env -S deno run -A
 // Headless verification that the BROWSER bundle actually works — most importantly
 // that binaryen instantiates client-side (the ROADMAP E key risk).
 //
 // Strategy: bundle the DOM-free core (`src/playground.ts`) with the exact same
 // esbuild settings as the real build (platform: browser, format: esm,
 // conditions: browser, node: builtins external), then import that bundle and run
-// it. The bundle is the browser artifact — no Deno/std imports, only the inlined
+// it. The bundle is the browser artifact — no Node imports, only the inlined
 // binaryen wasm + the compiler — so if its TLA-driven binaryen init and codegen
 // run here, they run in a page too. We assert: clean program -> diagnostics +
 // captured `log`; broken program -> an error diagnostic with a position; WAT is
 // emitted on request.
 //
-// Run via `deno task playground:verify`. Exits non-zero on any failure.
+// Run via `npm run playground:verify`. Exits non-zero on any failure.
 
-import { filePath } from "../tests/support/filePath.ts";
 import * as esbuild from "esbuild";
-import { denoPlugins } from "esbuild-deno-loader";
+import { readFileSync, rmSync } from "node:fs";
+import { access, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import process from "node:process";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createWasmChecker, type Exports } from "../lsp/src/wasmChecker.ts";
 import {
   cacheControl,
@@ -35,14 +38,14 @@ const DIST = new URL("dist/", HERE);
 // `./scripts/refresh-compiler.sh`; absent on a fresh clone, in which case the
 // seed-backed feature checks self-skip (the same convention as the wasm test
 // suites), and the page would likewise disable those features.
-const SEED = filePath(new URL("build/vl-compiler.wasm", ROOT));
+const SEED = fileURLToPath(new URL("build/vl-compiler.wasm", ROOT));
 
 // Build a checker over the on-disk seed (the headless analogue of
 // `wasmCheckerBrowser.ts`'s fetch), or undefined when the seed isn't built.
 const loadSeedChecker = () => {
   let bytes: Uint8Array;
   try {
-    bytes = Deno.readFileSync(SEED);
+    bytes = readFileSync(SEED);
   } catch {
     return undefined;
   }
@@ -54,42 +57,15 @@ const loadSeedChecker = () => {
   return createWasmChecker(() => exports);
 };
 
-const binaryenEntry = (): string =>
-  filePath(new URL(import.meta.resolve("binaryen"))).replace(
-    /index\.d\.ts$/,
-    "index.js",
-  );
-
 // Bundle a single DOM-free browser entry with the real build's settings and
 // return its JS text (no `write`). Used for the modules we can evaluate headless
 // (the compiler core and the pure LSP adapter); the full DOM bundle (main.ts +
 // Monaco) is only *built*, not evaluated (see `verifyFullBundleBuilds`).
 const bundleCore = async (entry: string): Promise<string> => {
   const out = await esbuild.build({
-    plugins: [
-      {
-        name: "binaryen-esm",
-        setup(build) {
-          const e = binaryenEntry();
-          build.onResolve({ filter: /^binaryen$/ }, () => Promise.resolve({ path: e }));
-        },
-      },
-      {
-        name: "node-builtins-external",
-        setup(build) {
-          build.onResolve(
-            { filter: /^node:/ },
-            (a) => Promise.resolve({ path: a.path, external: true }),
-          );
-        },
-      },
-      ...denoPlugins({
-        configPath: filePath(new URL("deno.json", ROOT)),
-        nodeModulesDir: "manual",
-      }),
-    ],
-    absWorkingDir: filePath(ROOT),
-    entryPoints: [filePath(new URL(entry, HERE))],
+    external: ["node:*"],
+    absWorkingDir: fileURLToPath(ROOT),
+    entryPoints: [fileURLToPath(new URL(entry, HERE))],
     bundle: true,
     format: "esm",
     platform: "browser",
@@ -102,35 +78,14 @@ const bundleCore = async (entry: string): Promise<string> => {
 
 // Build the FULL playground bundle the page loads (main.ts → Monaco + the
 // compiler + the LSP adapter). We don't evaluate it (Monaco needs the DOM), but
-// building it confirms Monaco bundles through the deno-loader pipeline with the
+// building it confirms Monaco bundles through the real build pipeline with the
 // CSS/`.ttf` loaders — the headline E/Monaco integration risk. Asserts the JS +
 // the sibling CSS (Monaco's styles) are both emitted.
 const verifyFullBundleBuilds = async (): Promise<void> => {
   const out = await esbuild.build({
-    plugins: [
-      {
-        name: "binaryen-esm",
-        setup(build) {
-          const e = binaryenEntry();
-          build.onResolve({ filter: /^binaryen$/ }, () => Promise.resolve({ path: e }));
-        },
-      },
-      {
-        name: "node-builtins-external",
-        setup(build) {
-          build.onResolve(
-            { filter: /^node:/ },
-            (a) => Promise.resolve({ path: a.path, external: true }),
-          );
-        },
-      },
-      ...denoPlugins({
-        configPath: filePath(new URL("deno.json", ROOT)),
-        nodeModulesDir: "manual",
-      }),
-    ],
-    absWorkingDir: filePath(ROOT),
-    entryPoints: [filePath(new URL("src/main.ts", HERE))],
+    external: ["node:*"],
+    absWorkingDir: fileURLToPath(ROOT),
+    entryPoints: [fileURLToPath(new URL("src/main.ts", HERE))],
     bundle: true,
     format: "esm",
     platform: "browser",
@@ -139,7 +94,7 @@ const verifyFullBundleBuilds = async (): Promise<void> => {
     loader: { ".ttf": "dataurl" },
     // An `outdir` (vs an `outfile`) is needed so esbuild has an output path for
     // the CSS asset Monaco's imports produce; `write: false` keeps it in memory.
-    outdir: filePath(new URL("dist", HERE)),
+    outdir: fileURLToPath(new URL("dist", HERE)),
     write: false,
   });
   const js = out.outputFiles.find((f) => f.path.endsWith(".js"));
@@ -169,13 +124,12 @@ const verifyFullBundleBuilds = async (): Promise<void> => {
 
 const fail = (msg: string): never => {
   console.error(`FAIL: ${msg}`);
-  esbuild.stop();
-  Deno.exit(1);
+  process.exit(1);
 };
 
 const exists = async (u: URL): Promise<boolean> => {
   try {
-    await Deno.stat(u);
+    await access(u);
     return true;
   } catch {
     return false;
@@ -188,7 +142,7 @@ const exists = async (u: URL): Promise<boolean> => {
 // loudly when it is skipped, so a green run can't be mistaken for a full one.
 const verifyCacheBusting = async (): Promise<void> => {
   // --- always-on: the template still has its placeholders --------------------
-  const template = await Deno.readTextFile(TEMPLATE);
+  const template = await readFile(TEMPLATE, "utf8");
   if (template.length === 0) fail("playground/index.html is empty");
   for (const token of ["{{JS}}", "{{CSS}}"]) {
     if (!template.includes(token)) {
@@ -237,12 +191,12 @@ const verifyCacheBusting = async (): Promise<void> => {
   const builtIndex = new URL("index.html", DIST);
   if (!await exists(builtIndex)) {
     console.error(
-      "SKIP: playground/dist/index.html not built (deno task playground:build) — " +
+      "SKIP: playground/dist/index.html not built (npm run playground:build) — " +
         "emitted-asset checks skipped",
     );
     return;
   }
-  const page = await Deno.readTextFile(builtIndex);
+  const page = await readFile(builtIndex, "utf8");
   if (page.length === 0) fail("playground/dist/index.html is empty");
 
   // Every LOCAL reference the page makes must be content-addressed and present.
@@ -272,7 +226,7 @@ const verifyCacheBusting = async (): Promise<void> => {
     if (seed.name === SEED_FALLBACK) fail("hashedSeed returned the un-hashed fallback name");
     // …and the bundle must FETCH that name, not the old stable one.
     const bundle = refs.find((r) => r.endsWith(".js"));
-    const js = await Deno.readTextFile(new URL(bundle!.replace(/^\.\//, ""), DIST));
+    const js = await readFile(new URL(bundle!.replace(/^\.\//, ""), DIST), "utf8");
     if (js.length === 0) fail("the built entry bundle is empty");
     if (!js.includes(seed.name)) {
       fail(`the built bundle does not fetch ${seed.name} (it would request a stale seed)`);
@@ -282,6 +236,30 @@ const verifyCacheBusting = async (): Promise<void> => {
     `OK: dist/index.html references ${refs.length} assets, all content-hashed and present` +
       (seed ? `; bundle fetches ${seed.name}` : ""),
   );
+};
+
+// Every bundle this run evaluates goes in one temp dir, removed on exit.
+const TMP = await mkdtemp(join(tmpdir(), "vl-playground-verify-"));
+process.on("exit", () => rmSync(TMP, { recursive: true, force: true }));
+let bundles = 0;
+
+const importBundle = async (code: string): Promise<unknown> => {
+  const file = join(TMP, `bundle-${bundles++}.mjs`);
+  await writeFile(file, code);
+  return await import(pathToFileURL(file).href);
+};
+
+// The page's `localStorage`, held in memory: the part of the Storage API `projects.ts` uses.
+const installMemoryStorage = (): void => {
+  const items = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (k: string) => items.get(k) ?? null,
+      setItem: (k: string, v: string) => void items.set(k, String(v)),
+      removeItem: (k: string) => void items.delete(k),
+    },
+  });
 };
 
 const main = async (): Promise<void> => {
@@ -297,17 +275,11 @@ const main = async (): Promise<void> => {
   const code = await bundleCore("src/playground.ts");
 
   // Import the freshly built browser bundle. Write it to a real temp file rather
-  // than a data: URL so `import.meta.url` is a file URL: under Deno, binaryen's
-  // Emscripten glue (lazily imported by `wasmToWat`) detects `globalThis.process`
-  // and takes its node branch (`createRequire(import.meta.url)`), which rejects
-  // data: URLs. In a browser `process` is undefined and that branch is skipped —
-  // a Deno-host detail, not a browser concern; either way the SAME bundled
-  // binaryen renders the WAT below.
-  const tmp = await Deno.makeTempFile({ suffix: ".mjs" });
-  await Deno.writeTextFile(tmp, code);
-  const mod = await import(
-    new URL(`file://${tmp}`).href
-  ) as typeof import("./src/playground.ts");
+  // than a data: URL so `import.meta.url` is a file URL: under Node, binaryen's
+  // Emscripten glue (lazily imported by `wasmToWat`) takes its node branch
+  // (`createRequire(import.meta.url)`), which rejects data: URLs. In a browser
+  // that branch is skipped; either way the SAME bundled binaryen renders the WAT.
+  const mod = await importBundle(code) as typeof import("./src/playground.ts");
   console.error("bundle evaluated");
 
   // The Run path compiles on the self-hosted seed (the headless analogue of the
@@ -342,7 +314,7 @@ const main = async (): Promise<void> => {
 
     // 1b. The same program under `-O`: the compiler's optimizer on a fresh seed, with the
     // BUNDLED binaryen answering its requests. It must log the same and shrink the module.
-    const seedModule = new WebAssembly.Module(Deno.readFileSync(SEED) as BufferSource);
+    const seedModule = new WebAssembly.Module(readFileSync(SEED) as BufferSource);
     for (const release of [false, true]) {
       const opt = await mod.runProgram(
         `print(42)\nlet s = 0\nwhile s < 10 { s = s + 1 }\nprint(s)`,
@@ -379,11 +351,7 @@ const main = async (): Promise<void> => {
   // "language server" running client-side: diagnostics, semantic tokens, hover.
   console.error("\nbundling the browser LSP adapter (DOM-free)…");
   const lspCode = await bundleCore("src/lspAdapter.ts");
-  const lspTmp = await Deno.makeTempFile({ suffix: ".mjs" });
-  await Deno.writeTextFile(lspTmp, lspCode);
-  const lsp = await import(
-    new URL(`file://${lspTmp}`).href
-  ) as typeof import("./src/lspAdapter.ts");
+  const lsp = await importBundle(lspCode) as typeof import("./src/lspAdapter.ts");
 
   const src = `let x = 41\nlet _unused = 1\nprint(x + 1)\n`;
 
@@ -521,7 +489,7 @@ const main = async (): Promise<void> => {
 
   // 4. The shareable-link encode/decode round-trip (E4).
   // `share.ts` uses only built-in browser APIs (CompressionStream / btoa / atob)
-  // that Deno also exposes natively — no bundling needed; import it directly.
+  // that Node also exposes natively — no bundling needed; import it directly.
   console.error("\nchecking shareable-link round-trip…");
   const share = await import("./src/share.ts");
   const testSrc = `print(42)\nlet x = 1\nprint(x)\n`;
@@ -545,9 +513,10 @@ const main = async (): Promise<void> => {
   );
 
   // 5. Last-session persistence ("remember what we did last"). `projects.ts`
-  // touches only `localStorage` (which Deno exposes), so import it directly — no
-  // bundling — like `share.ts`. There is ONE remembered session, not a list.
+  // touches only `localStorage`, which Node lacks without a backing file, so it
+  // gets an in-memory Storage. There is ONE remembered session, not a list.
   console.error("\nchecking last-session persistence…");
+  installMemoryStorage();
   const proj = await import("./src/projects.ts");
   // Start clean so prior runs don't skew the assertions.
   proj.clearLastSession();
@@ -607,7 +576,6 @@ const main = async (): Promise<void> => {
   console.error(
     "\nALL CHECKS PASSED — binaryen + the client-side LSP run via the bundle.",
   );
-  esbuild.stop();
 };
 
 await main();
