@@ -137,9 +137,18 @@ already removes it; spend effort only on the genuinely Deno-specific residue (J1
   `exportEntries` and run `vl_extern_global`'s merged modules on `nativeRun`. The `node --test`
   files share `tests/node/support/vl.ts`. 25 tests became 26 (16 Deno, 10 Node): the export test
   split into its section read and its instance.
-- **Open, the rest of J1:** sites whose claim is a JS embedder's, for `node --test`:
-  `vl_import_memory` (`vl run` refuses the link flags); the views in `vl_initial_memory` and
-  `vl_shared_memory`; the Workers of `vl_shared_memory` and `vl_shared_memory_bands`; V8's trap
+- **PR 7, the memory suites (2026-12-03).** Their JS-embedder halves moved to `node --test`:
+  `tests/node/import_memory.ts` (a host-owned `env.memory`, the heap window at run time, two
+  merged units over one memory), `tests/node/initial_memory.ts` (a view kept across an
+  allocation), `tests/node/shared_memory.ts` (the Workers, the single-thread two-instance release,
+  growth to the max) and `tests/node/shared_memory_bands.ts` (the whole of
+  `vl_shared_memory_bands`, deleted). The Workers are `node:worker_threads` behind a web-Worker
+  shim (`tests/node/support/workers.ts`), so each worker source is unchanged; a mutated
+  expectation in each Worker suite fails. The Deno halves keep the module shape (read with
+  `importEntries`/`exportEntries` and `memoryLimits`), the flags' refusals and warnings, and
+  `vl run`; the redundant `WebAssembly.validate` is gone. 40 tests became 42 (24 Deno, 18 Node):
+  two shape-and-instance tests split.
+- **Open, the rest of J1:** sites whose claim is a JS embedder's, for `node --test`: V8's trap
   offsets in `vl_addr2line`; the playground runtime in `playground_lsp_wasm` and
   `playground_trap_frames`. Smaller: `vl_opt_inline_const` (a hand-written module importing
   `env.print`), and the export reads in `vl_addr2line`.

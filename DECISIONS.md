@@ -6988,8 +6988,8 @@ the merged module re-exports `memory` from the provider. The layout flags are pa
 a misspelled, space-separated, valued or repeated layout flag exits 2 — because falling back to
 the default window silently puts a unit's heap at 1024, which may be inside the host's image.
 A `vl link` command wrapping the recipe is a separate follow-up. Pinned by
-`tests/vl_import_memory_test.ts`, including the two-unit collision, its fix, and the recipe's one
-memory.
+`tests/vl_import_memory_test.ts` and `tests/node/import_memory.ts`, the latter with the two-unit
+collision, its fix, and the recipe's one memory.
 
 ## A shared memory is a build flag: `--shared-memory=<pages>` (owner, 2026-09-24) — plumb's parallel guest threads
 
@@ -7037,7 +7037,7 @@ in the shared memory itself (§"std:buffer's allocator over a shared memory", be
   default wasmtime feature, which already turns the proposal on.
 
 Atomics are a separate lane; wrappers over the raw intrinsics are queued in `ROADMAP.md`, each
-through the std review. Pinned by `tests/vl_shared_memory_test.ts`, which runs one module in two
+through the std review. Pinned by `tests/node/shared_memory.ts`, which runs one module in two
 Workers over one `WebAssembly.Memory({ shared: true })`.
 
 ## A memory's size is a build flag: `--initial-memory=<size>`, `--max-memory=<size>` (owner, 2026-10-03) — sunpa SP-011
@@ -7064,8 +7064,8 @@ Rust/Zig `--initial-memory`, AssemblyScript `--initialMemory`) over a `std:buffe
   `memory.size`, so a memory that starts large enough never grows. `--max-memory` caps growth
   the way `--shared-memory` does, and a `Buffer()` past it traps.
 - **`vl run` takes both**, like `--shared-memory`, because they change the memory's type and not
-  who supplies it. Pinned by `tests/vl_initial_memory_test.ts`, whose control shows the default
-  one-page memory detaching a view under V8.
+  who supplies it. Pinned by `tests/vl_initial_memory_test.ts` and `tests/node/initial_memory.ts`,
+  whose control shows the default one-page memory detaching a view under V8.
 
 ## std:buffer's allocator over a shared memory (owner direction, 2026-09-24) — every instance allocates, none overlap
 
@@ -7138,7 +7138,7 @@ must be able to call `Buffer` without landing on another's live allocation.
   `Buffer` costs one `memory.size`, one atomic load and one `cmpxchg` when nothing contends and
   nothing grows.
 
-Pinned by `tests/vl_shared_memory_test.ts`: B's first `Buffer` follows A's and A's stamps
+Pinned by `tests/node/shared_memory.ts`: B's first `Buffer` follows A's and A's stamps
 survive; 2, 3 and 4 Workers each make 10,000 `Buf`s at once with none overlapping, every stamp
 intact and the `Buf`s tiling the heap exactly; 4 Workers race to fill a 6-page memory in thirty
 rounds and each traps only once nothing more fits, with nothing claimed past the max; release
