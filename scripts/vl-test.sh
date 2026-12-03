@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# The `vl test` suite: every `tests/vl/*.test.vl`, run by the native binary on a given seed.
+#
+#   bash scripts/vl-test.sh [<vl> [<seed>]]      (defaults: the dev tree's binary and seed)
+#
+# Each test file reads `$VL_BIN` (the binary, for the files that spawn it), `$VL_COMPILER_WASM`
+# (the same seed, so a spawned `vl` grades the compiler under test) and `$VL_TEST_TMP` (a
+# scratch directory this script deletes). The exit code is `vl test`'s, except that an empty
+# walk, a missing summary line or zero passing tests is a failure here (D18367).
+set -uo pipefail
+cd "$(dirname "$0")/.."
+VL="${1:-scripts/vl-host/target/release/vl}"
+SEED="${2:-build/vl-compiler.wasm}"
+ROOT=tests/vl
+
+n=$(find "$ROOT" -name '*.test.vl' 2>/dev/null | wc -l)
+if [ "$n" -eq 0 ]; then
+  echo "vl-test.sh: no *.test.vl under $ROOT" >&2
+  exit 1
+fi
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/vl-test.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+LOG="$TMP/report.txt"
+
+VL_BIN="$(realpath "$VL")" VL_COMPILER_WASM="$(realpath "$SEED")" VL_TEST_TMP="$TMP/scratch" \
+  VL_STD="$PWD/std" NO_COLOR=1 RUST_BACKTRACE=0 \
+  bash -c 'mkdir -p "$VL_TEST_TMP" && exec "$VL_BIN" test "$0" --compiler "$VL_COMPILER_WASM"' "$ROOT" \
+  > "$LOG" 2>&1
+rc=$?
+cat "$LOG"
+
+summary=$(grep -E '^[0-9]+ files? · [0-9]+ passed · [0-9]+ failed' "$LOG" | tail -1)
+if [ -z "$summary" ]; then
+  echo "vl-test.sh: no summary line in vl test's report (rc $rc)" >&2
+  [ "$rc" -ne 0 ] && exit "$rc"; exit 1
+fi
+passed=$(sed -E 's/.* ([0-9]+) passed .*/\1/' <<<"$summary")
+if [ "$passed" -eq 0 ]; then
+  echo "vl-test.sh: $n file(s) and 0 tests passed" >&2
+  [ "$rc" -ne 0 ] && exit "$rc"; exit 1
+fi
+exit "$rc"
