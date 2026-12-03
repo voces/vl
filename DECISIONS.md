@@ -14473,11 +14473,11 @@ never disagree with the hole. Chartering user casts stays the owner's question.
 **Ruled by** the coordinator (2026-12-03), on SHOW-1's draft: home renderer need not be exported,
 nullable stays refused, the warning narrowed. The owner may overrule.
 
-## A pick-holding template's instances are keyed by their pins' declared names (coordinator ruled, 2026-12-03) — D18356
+## A pick-holding template's instances are keyed by their pins' checker types (coordinator ruled, 2026-12-03) — D18356
 
 **A generic or un-annotated function whose body holds a per-instance pick (a type-bound member
-call on a type parameter, or an interpolation hole over one) builds one instance per declared
-name its pins answer to.** Every other template keys exactly as before, so D15262's rule (pins
+call on a type parameter, or an interpolation hole over one) builds one instance per checker
+type of a declared record, newtype or union its pins carry.** Every other template keys exactly as before, so D15262's rule (pins
 that share a record row build one instance) still holds there. `tests/vl_instance_split_pin_test.ts`
 pins that half.
 
@@ -14485,8 +14485,9 @@ The defect: `g<T>(x: T) { x.describe() }` called with two same-shape records `P`
 modules, each with its own type-bound `describe`, printed `P` twice. The checker types the two
 calls apart (two pinned types, each answering to one declared name), but the elaboration's
 canonical binding spelled both as `{x: i32}`, so one instance and one pick served both. The
-binding spelling (`elabKeyOf`, `elabInstSpelling`) now adds the declared name for such a
-template, and the pick binds the declaration it recorded, since both modules' functions merge
+binding spelling (`elabKeyOf`, `elabInstSpelling`) now adds the checker's type for a declared
+type in such a template (not its name: two modules can each declare a `P`), and the pick binds
+the declaration it recorded, since both modules' functions merge
 under the plain name `describe`.
 
 **The 09:00 ruling is withdrawn.** It would have refused the call as ambiguous, reading D3870 C
