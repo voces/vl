@@ -1,0 +1,42 @@
+// `vl check`'s exit code and report, driven through the binary under test: a clean
+// program is rc 0, a type error is rc 1 and names its position.
+
+import { describe, expect, fail, it, toBeTrue, toEqual } from "std:test"
+import { getEnv } from "std:env"
+import { ProcessOutput, runProgram } from "std:process"
+import { IoError, writeTextFile } from "std:fs"
+import { decodeUtf8Lossy } from "std:utf8"
+
+function env(name: string): string {
+  const v = getEnv(name)
+  if v is string { return v }
+  fail("$" + name + " is unset; run this suite through scripts/vl-test.sh")
+}
+
+function vl(args: string[]): ProcessOutput {
+  const r = runProgram(env("VL_BIN"), args)
+  if r is ProcessOutput { return r }
+  fail("could not start " + env("VL_BIN") + ": " + r.msg)
+}
+
+function source(name: string, text: string): string {
+  const path = env("VL_TEST_TMP") + "/" + name
+  if writeTextFile(path, text) is IoError { fail("could not write " + path) }
+  return path
+}
+
+describe("vl check", () => {
+  it("exits 0 on a clean program", () => {
+    const r = vl(["check", source("clean.vl", "const x: i32 = 1\nprint(x)\n")])
+    expect(r.code).toEqual(0)
+  })
+  it("exits 1 on a type error and reports its position", () => {
+    const r = vl(
+      ["check", source("bad.vl", "const x: i32 = \"no\"\nprint(x)\n")],
+    )
+    expect(r.code).toEqual(1)
+    const text = decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)
+    expect(text.includes("cannot assign string to 'x' of type i32")).toBeTrue()
+    expect(text.includes("bad.vl:1:16")).toBeTrue()
+  })
+})
