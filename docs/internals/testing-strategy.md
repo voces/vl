@@ -467,6 +467,11 @@ which names the PR by its merge range.
   shard runs on the shared 4-core box.
 * **Nightly** (`schedule`) **and on a dispatch:** all eight shards on master's head, and nothing
   else of the sweep.
+* **On every push to master** (`master-gates.yml`, coordinator's INFRA-2 brief, 2026-12-03): all
+  eight shards and the registration census on the merged tree, so two PRs green apart that meet
+  red on master show on the next master run, not the next nightly. A newer push cancels a running
+  one; a run whose changes since the last green one are docs only (inventory rows excepted) grades
+  nothing. `ci-bisect.yml` bisects a red run as it does a red CI push (`master-gates/bisect`).
 * **On a pull request:** one shard, `(UTC day of year mod 8) + 1`, with `--also` naming every
   template whose `.matrix.vl` or holdout directory the PR changes. A PR that changes the grader
   (`capability-matrix.vl`, `capability-matrix-shard.vl`, `lib/probe-grade.vl`) runs all eight.
