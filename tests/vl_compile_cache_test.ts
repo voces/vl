@@ -52,9 +52,10 @@ const realWasmOpt = (): string | undefined =>
 // The `-O` cases need binaryen; with none they register ignored, like the other `-O` suites.
 const HAVE_OPT = realWasmOpt() !== undefined;
 
-type Ran = { code: number; out: string; err: string; trace: string[] };
+type Ran = { code: number; out: string; err: string; trace: string[]; args: string[] };
 
 const PREFIX = "vl: compile cache ";
+const ARGS = "args ";
 
 /** Run `vl` with the cache on; an `extra` value of `null` removes that variable from the
  * inherited environment rather than setting it (an empty `$VL_WASM_OPT` is a path, not unset). */
@@ -99,11 +100,15 @@ const vl = async (
     code,
     out: new TextDecoder().decode(stdout),
     err,
-    trace: err.split("\n").filter((l) => l.startsWith(PREFIX)).map((l) =>
-      l.slice(PREFIX.length)
-    ),
+    trace: traced(err).filter((l) => !l.startsWith(ARGS)),
+    args: traced(err).filter((l) => l.startsWith(ARGS)).map((l) => l.slice(ARGS.length)),
   };
 };
+
+/** The cache's trace lines in `err`, prefix removed. The command-line parse's own action
+ * (`args …`) is read apart from the compile it starts. */
+const traced = (err: string) =>
+  err.split("\n").filter((l) => l.startsWith(PREFIX)).map((l) => l.slice(PREFIX.length));
 
 const expect = (got: unknown, want: unknown, what: string) => {
   const g = JSON.stringify(got), w = JSON.stringify(want);
@@ -421,6 +426,7 @@ test("controls: an inert variable hits, a bypass variable neither hits nor store
     expect((await vl(BUILD, p, { VL_COMPILE_CACHE_MAX_MB: "64" })).trace, [
       "hit",
     ], "inert variable");
+    expect((await vl(BUILD, p, { VL_JOBS: "1" })).trace, ["hit"], "VL_JOBS is inert");
     const n = files(tmp).length;
     const warm = await vl(BUILD, p, { VL_GC_STATS: "1" });
     expect(
@@ -562,6 +568,75 @@ const altSeed = async (): Promise<{ bytes: Uint8Array; cleanup: () => Promise<vo
   };
 };
 
+test("args: the command-line parse is an action; each flag family misses, a hit replays it", async () => {
+  // `vl run`, `vl build`, `vl seed` and `vl std` parse their command line in the seed. That
+  // parse is its own action (`args …` in the trace), so a warm command loads no seed for it.
+  // Each row is a new key (a miss that stores) whose rerun hits and prints what the cold run
+  // printed with its exit code; a parse that asked the host about a file stores nothing.
+  const { tmp, p } = await setup();
+  const alt = await altSeed();
+  try {
+    await Deno.writeTextFile(`${p}/built.wasm`, "");
+    const rows: [string, string[], Record<string, string>][] = [
+      ["run: a file", ["run", "main.vl"], {}],
+      ["run: a program argument", ["run", "main.vl", "a"], {}],
+      ["run: arguments after --", ["run", "main.vl", "--", "-x"], {}],
+      ["run: -e", ["run", "-e", "print(1)"], {}],
+      ["run: --engine", ["run", "main.vl", "--engine", "wasmtime"], {}],
+      ["run: --color=", ["run", "main.vl", "--color=never"], {}],
+      ["run: --extern", ["run", "main.vl", "--extern", "k=1"], {}],
+      ["build: -o", ["build", "main.vl", "-o", "a.wasm"], {}],
+      ["build: --names", ["build", "main.vl", "-o", "a.wasm", "--names"], {}],
+      ["build: --wat", ["build", "main.vl", "-o", "a.wat", "--wat"], {}],
+      ["build: a usage error", ["build"], {}],
+      ["std", ["std", "--help"], {}],
+      ["help", ["help", "run"], {}],
+      ["an unknown command", ["frobnicate"], {}],
+    ];
+    for (const [what, argv, env] of rows) {
+      const cold = await vl(argv, p, env);
+      expect(cold.args, ["miss", "stored"], `${what}: cold`);
+      const warm = await vl(argv, p, env);
+      expect(
+        [warm.args, warm.code, warm.out, shown(warm)],
+        [["hit"], cold.code, cold.out, shown(cold)],
+        `${what}: warm replays the cold run`,
+      );
+    }
+    // The cwd and the seed that parses (`$VL_COMPILER_WASM`'s bytes) are keyed.
+    await Deno.mkdir(`${p}/sub`);
+    expect((await vl(["run", "../main.vl"], `${p}/sub`)).args, ["miss", "stored"], "another cwd");
+    const seed = `${tmp}/seed.wasm`;
+    await Deno.copyFile(COMPILER, seed);
+    expect((await vl(["run", "main.vl"], p, { VL_COMPILER_WASM: seed })).args, ["miss", "stored"], "a seed copy, cold");
+    expect((await vl(["run", "main.vl"], p, { VL_COMPILER_WASM: seed })).args, ["hit"], "a seed copy, warm");
+    await Deno.writeFile(seed, alt.bytes);
+    expect((await vl(["run", "main.vl"], p, { VL_COMPILER_WASM: seed })).args[0], "miss", "the seed overwritten");
+    // A parse that asked the host about a file stores nothing: an unknown flag (its realpath
+    // words the error) and a memory flag on a file (its bytes are read for the wasm magic).
+    const refused = ["miss", "not stored (the parse asked the host)"];
+    for (const argv of [["run", "--bogus"], ["run", "built.wasm", "--initial-memory=65536"]]) {
+      expect((await vl(argv, p)).args, refused, `${argv.join(" ")}: not stored`);
+      expect((await vl(argv, p)).args, refused, `${argv.join(" ")}: still a miss`);
+    }
+    // Any request at all refuses the store, so a host request a later seed's parse adds is
+    // refused too: `$VL_TEST_ARGS_REQUEST=1` counts one on a parse that asked nothing.
+    for (let i = 0; i < 2; i++) {
+      expect((await vl(["run", "main.vl"], p, { VL_TEST_ARGS_REQUEST: "1" })).args, refused, "a faked request");
+    }
+    // Controls: an inert variable hits, a keyed one misses, a bypass one is off, and verify
+    // mode covers the kind.
+    const argv = ["run", "main.vl"];
+    expect((await vl(argv, p, { VL_COMPILE_CACHE_MAX_MB: "64" })).args, ["hit"], "inert");
+    expect((await vl(argv, p, { VL_OPT_NO_FLAT: "1" })).args, ["miss", "stored"], "keyed");
+    expect((await vl(argv, p, { VL_FUEL: "1" })).args, ["off (bypass VL_FUEL)"], "bypass");
+    expect((await vl(argv, p, { VL_COMPILE_CACHE_VERIFY: "1" })).args, ["hit", "verified"], "verify");
+  } finally {
+    await alt.cleanup();
+    await Deno.remove(tmp, { recursive: true });
+  }
+});
+
 test("each seed rung is keyed by the bytes it supplies", async () => {
   // Each rung warms on COMPILER's bytes; the same file then takes another seed's bytes, with
   // every path and variable unchanged. The embedded rung is `sha256` of the baked bytes, the
@@ -612,8 +687,7 @@ test("each seed rung is keyed by the bytes it supplies", async () => {
         clearEnv: true,
         env,
       }).output();
-      return new TextDecoder().decode(stderr).split("\n").filter((l) => l.startsWith(PREFIX))
-        .map((l) => l.slice(PREFIX.length));
+      return traced(new TextDecoder().decode(stderr)).filter((l) => !l.startsWith(ARGS));
     };
     await inTree();
     expect(await inTree(), ["hit"], "<tree>/build warm");
@@ -1033,6 +1107,8 @@ test("vl check: bypass variables neither hit nor store; a forged result exits 71
       ["hit"],
       "inert variable",
     );
+    // `VL_JOBS=1` checks every root in one instance rather than a pool; the report is the same.
+    expect((await vl(["check", "."], p, { VL_JOBS: "1" })).trace, ["hit"], "VL_JOBS is inert");
     const dir = `${tmp}/cache/compile`;
     const r = files(tmp).find((f) => f.endsWith(".r"))!;
     const forged = (await Deno.readFile(`${dir}/${r}`)).slice(40);

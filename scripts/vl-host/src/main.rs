@@ -317,10 +317,38 @@ fn parse_command_line(argv: &[String]) -> CommandLine {
     ];
     args.extend(argv.iter().cloned());
     let color = format!("--color={}", when(color_ok(out_tty)));
-    let mut sink = PumpOut { capture: Some(Vec::new()), side_effect: false };
-    let session = pump_session(&args, &resolve_compiler(None), &color, None, &mut sink);
-    let code = match from_compiler(session) {
-        Ok(code) => code,
+    let compiler = resolve_compiler(None);
+    // A compile-cache action of its own (kind `args`): the parse reads only what is staged, so a
+    // hit needs no seed. A parse that asked the host about a file (`side_effect`) is not stored.
+    let action = compile_cache::Action::new("args", || {
+        let (root, cwd) = staged_root_and_cwd();
+        let mut argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        argv.push(&color);
+        Some(vec![
+            compiler_hash(&compiler)?.to_vec(),
+            argv.join("\0").into_bytes(),
+            root.into_bytes(),
+            cwd.into_bytes(),
+        ])
+    });
+    let session = compile_cache::serve(
+        action.as_ref(),
+        &read_module_key,
+        || {
+            let mut sink = PumpOut { capture: Some(Vec::new()), side_effect: false, requests: 0 };
+            Ok((from_compiler(pump_session(&args, &compiler, &color, None, &mut sink))?, sink))
+        },
+        |r| {
+            let (code, sink) = r.as_ref().ok()?;
+            args_storable(sink).then(|| pack_check_result(*code, sink))
+        },
+        |bytes| match unpack_check_result(&bytes) {
+            Some(r) => Ok(r),
+            None => malformed_cached_result(),
+        },
+    );
+    let (code, sink) = match session {
+        Ok(pair) => pair,
         Err(e) if e.chain().any(|c| c.downcast_ref::<Trap>().is_some()) => report(e),
         Err(e) => seed_unloaded(e),
     };
@@ -339,6 +367,19 @@ fn parse_command_line(argv: &[String]) -> CommandLine {
             std::process::exit(code);
         }
     }
+}
+
+/// Whether a command-line parse may be stored: its key covers only what is staged, so a parse
+/// that asked the host anything at all (a realpath, a file's bytes, or a request a later seed
+/// adds) is never stored. `$VL_TEST_ARGS_REQUEST=1` counts one more request, for the test that
+/// a new one is refused.
+fn args_storable(sink: &PumpOut) -> bool {
+    let faked = std::env::var("VL_TEST_ARGS_REQUEST").is_ok_and(|v| v == "1");
+    let ok = !sink.side_effect && sink.requests + usize::from(faked) == 0;
+    if !ok {
+        compile_cache::trace("args not stored (the parse asked the host)");
+    }
+    ok
 }
 
 /// A record value: `\\n` is a newline and `\\\\` a backslash.
@@ -3146,14 +3187,25 @@ fn seed_identity(path: &str) -> std::io::Result<SeedIds> {
 /// The SHA-256 of the seed bytes this process compiles with — the compile cache's compiler
 /// identity. `None` when the seed cannot be read (the compile then fails on its own).
 fn compiler_hash(source: &CompilerSource) -> Option<[u8; 32]> {
-    static HASH: std::sync::OnceLock<Option<[u8; 32]>> = std::sync::OnceLock::new();
-    *HASH.get_or_init(|| match source {
+    // Memoised per seed: the command-line parse hashes the default seed, and the command it
+    // starts may compile with another (`--compiler`).
+    static HASHES: Mutex<Vec<(String, Option<[u8; 32]>)>> = Mutex::new(Vec::new());
+    let id = match source {
+        CompilerSource::Path(p) => p.clone(),
+        CompilerSource::Embedded(_) => "\0embedded".to_string(),
+    };
+    if let Some((_, h)) = HASHES.lock().unwrap().iter().find(|(k, _)| *k == id) {
+        return *h;
+    }
+    let h = match source {
         CompilerSource::Embedded(bytes) => Some(sha256(bytes)),
-        CompilerSource::Path(p) => match seed_identity(p).ok()?.sha {
+        CompilerSource::Path(p) => seed_identity(p).ok().and_then(|ids| match ids.sha {
             Some(sha) => Some(sha),
             None => seed_bytes(p).ok().map(|b| sha256(&b)),
-        },
-    })
+        }),
+    };
+    HASHES.lock().unwrap().push((id, h));
+    h
 }
 
 /// Everything about the seed file that a rewrite of its content changes: a write moves
@@ -9097,6 +9149,8 @@ fn cli_pump(args: &[String]) -> Result<()> {
 struct PumpOut {
     capture: Option<Vec<(bool, String)>>,
     side_effect: bool,
+    /// How many commands the guest issued other than printing and finishing.
+    requests: usize,
 }
 
 impl PumpOut {
@@ -9171,7 +9225,7 @@ fn check_cached(
         action.as_ref(),
         &read_module_key,
         || {
-            let mut sink = PumpOut { capture: Some(Vec::new()), side_effect: false };
+            let mut sink = PumpOut { capture: Some(Vec::new()), side_effect: false, requests: 0 };
             match pump_session(args, compiler, color_arg, fault, &mut sink) {
                 Ok(code) => Ok((code, sink)),
                 Err(e) => {
@@ -9224,7 +9278,7 @@ fn unpack_check_result(b: &[u8]) -> Option<(i32, PumpOut)> {
         lines.push((to_err, String::from_utf8(text.to_vec()).ok()?));
         at += 9 + n;
     }
-    Some((code, PumpOut { capture: Some(lines), side_effect: false }))
+    Some((code, PumpOut { capture: Some(lines), side_effect: false, requests: 0 }))
 }
 
 /// One pump session in a fresh compiler instance: load the compiler, stage argv (with
@@ -9344,7 +9398,11 @@ fn pump_session(
         if step.is_err() {
             note_trap_site(&mut store, &inst);
         }
-        match step? {
+        let cmd = step?;
+        if !matches!(cmd, CMD_DONE | CMD_PRINT_OUT | CMD_PRINT_ERR) {
+            sink.requests += 1;
+        }
+        match cmd {
             CMD_DONE => break,
             CMD_LIST_DIR => {
                 // List one directory (no recursion, no skip-list, no glob — all VL
