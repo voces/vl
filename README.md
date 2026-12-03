@@ -215,8 +215,8 @@ deno task install               # = npm ci
 | Task | What it does |
 |---|---|
 | `deno task test` | Run the suite (`tests/` — the `.vl` corpus + unit tests). |
-| `deno task playground` | Build the in-browser playground (Monaco + client-side LSP) and serve it. |
-| `deno task playground:build` / `:verify` | Build / verify just the playground bundle. |
+| `npm run playground` | Build the in-browser playground (Monaco + client-side LSP) and serve it. |
+| `npm run playground:build` / `playground:verify` | Build / verify just the playground bundle. |
 
 ### Developing on Windows
 
