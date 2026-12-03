@@ -51,6 +51,11 @@ in §2.5.
   now; the 1.25× bar is a guide, not a cutoff; wasmtime's remaining roles are broader targeting
   and the CI oracle; the LSP should be VL compiled to wasm and run in Node. The tree's numbers
   support Node: V8 runs VL modules about 2× faster than wasmtime.
+- **What native can do that wasm cannot** (§6): 22 rows. 16 are transparent speed-ups, such as
+  SIMD and word-at-a-time scans over strings, hardware CRC (14.0× **[ran]**), zero-copy reads
+  (D18341) and bounds-check elision. Four are capabilities with a browser fallback, and a C ABI
+  is native-only. Inline aggregates, unboxed unions, zero-copy slices and layout control need
+  (c). The rest (b) reaches through VL-private opcodes and hints that the browser build lowers.
 - **Size:** about 35–55k VL lines to replace wasmtime on the five release targets at baseline
   code quality, and 10–20k more for an optimizing tier **[est.]**. The compiler is 507k lines
   today **[ran]**.
@@ -545,6 +550,7 @@ relayed by the coordinator). Those comments are recorded below as statements, no
 | Q7 | Where does the LSP server run? | VL compiled to wasm and run in Node behind a thin JS interface; a native `vl lsp`; keep TS | **VL compiled to wasm, in Node** where the editor supplies Node, as the owner prefers. The data agrees (below). Native `vl lsp` only if a measurement shows a large gain |
 | Q8 | Does native code keep the "no sandbox" contract (`main.rs`, host floor)? | full user privileges, as today; a capability layer at the syscall boundary | **As today.** A capability model is a language design question; the syscall layer is where it would land |
 | Q9 | How does tool logic in VL (§4.0 I-1) reach the host without giving the seed imports? | the seed imports the floor, and the browser hosts stub it; two artifacts from one source: an import-free compiler and a driver that imports the floor | **Two artifacts.** The editors and the playground keep loading an import-free compiler |
+| Q10 | How is a native-only (class C, §6.1) API gated so the browser build refuses it? | a `std:native` module a wasm-target build refuses, like Rust's `cfg`; a per-module target annotation; a runtime capability check | **none yet.** §6.1 states the question |
 
 **The owner's statements, 2026-12-03.**
 - **Q1:** "This is ultra long range. I don't think we need to decide now. If we want to do
@@ -578,6 +584,99 @@ measurement in the tree covers an LSP request or a self-compile on Node.
   today's architecture with the TS feature logic moved into VL.
 - A native `vl lsp` from (b) at baseline quality would be slower than Cranelift's code, which is
   itself slower than V8's. So a native server is not expected to beat V8 before N7, if ever.
+
+## 6. What a native target can do that wasm cannot
+
+The owner asked for this catalogue to plan (b) and a later (c) by functionality and performance.
+The wasm target stays, because browsers run only wasm, so every row also asks what the browser
+build does. Proposal phases are from the WebAssembly
+[proposals README](https://github.com/WebAssembly/proposals) and
+[finished-proposals.md](https://github.com/WebAssembly/proposals/blob/main/finished-proposals.md),
+read on 2026-12-03 **[cited]**. "#n" refers to a WasmGC constraint in
+[memory-gc-design.md §2](memory-gc-design.md#2-what-wasmgc-structurally-cannot-do).
+
+What native needs:
+- **(b)**: transparent to VL source. `vlc-aot` does it from the plain wasm VL emits today.
+- **(b)+hint**: (b) plus a VL-private extension opcode or custom-section hint (§6.2).
+- **(c)**: the layout or the proof is fixed when wasm is emitted, so only the IR-direct backend
+  can choose differently.
+
+Class (§6.1): **A** is a transparent optimization, **B** a capability with a wasm or browser
+fallback, **C** native-only.
+
+| # | item | kind | wasm today; proposal (phase) | browser fallback | native needs | value, with evidence | class |
+|--:|---|---|---|---|---|---|:-:|
+| 1 | SIMD over string and byte data in GC arrays | perf | `v128` addresses only linear memory (#1). **Multibyte Array Access**, which adds multi-byte access to `(array i8)`, is at Phase 2 | none for GC arrays | (b)+hint | `str-eq`'s ladder: 59 ns for a 64-char compare on a GC array unrolled 8×, 2.9 ns with `i8x16.eq` on linear memory, about 1.9 ns for `rustc -O` (perf-landscape §4.1) **[read]** | A |
+| 2 | wider vectors (AVX2, AVX-512, NEON, SVE) and table-driven byte classification | perf | SIMD is fixed at 128 bits. **Flexible Vectors** is at Phase 1. Relaxed SIMD is finished (3.0), but VL keeps it off (§1.2) | 128-bit SIMD, over linear memory only | (b)+hint | unmeasured. The tree's remaining gap on `i32-accum` is "entirely SIMD width" (perf-landscape) **[read]** | A |
+| 3 | word-at-a-time (SWAR) compare, hash and UTF-8 checks | perf | no reinterpretation of an array (#4). Multibyte Array Access (Phase 2) would add it for `(array i8)` | none for GC arrays | (b)+hint | the same ladder: an `i64.load` of 8 bytes a step takes 4.5 ns against 59 ns (perf-landscape §4.1) **[read]** | A |
+| 4 | inline aggregates (a flat `Point[]`, inline hash entries) | perf | an array of structs holds references (#2). No proposal | none | (c) | 80% of the self-compile's 241.6M allocations are list headers and backings (perf-review-2026-12 §6) **[read]**. No Swiss table (memory-gc §2.1) | A |
+| 5 | zero-copy slices and substrings | perf | no interior pointers (#3). No proposal | an offset-and-length view object: no copy, but one allocation | (c) | a slice copies today. Unmeasured | A (immutable data) |
+| 6 | unboxed or tagged unions | perf | one type per field (#7). `i31ref` (GC, finished 3.0) holds 31-bit scalars only | `i31ref` | (c) | a `{tag, value}` box is one allocation per union value (DECISIONS). Its share of allocations is unmeasured | A |
+| 7 | layout control: field order, alignment, packing | perf | packed i8 and i16 fields only (#5). No proposal | none | (c) | unmeasured. Nothing in the tree depends on it today | A |
+| 8 | proven bounds-check and cast elision | perf | the engine checks every `array.get`, `array.set` and `ref.cast`. No proposal | the engine's own elision (V8, Cranelift) | (b) for what analysis of the wasm recovers; (c) for what the checker proved | 25,090 `ref.cast` and 54,773 bounds checks in the seed (§2.6) **[ran]**. In D18342, 36 bounds checks and 66 `struct.get` in one SHA-256 block function hold about 5× **[read]** | A |
+| 9 | arena allocation with bulk free | perf | no free and no collector hint (#9). **Memory control** (Phase 1) covers linear memory only | the null collector (wasmtime) or none | (b)+hint ("this instance's heap dies with it") | the null collector beats a tracing one on the self-compile by 2.59 s to 3.92 s (memory-gc §4.2) **[read]**, but it peaks at 2.4 GB on `game.vl` (§1.2). A region is both fast and bounded | A |
+| 10 | identity hashing | perf | `ref.eq` but no address or stable hash (#6). No proposal | a side counter stamped into each object (A15) | (b)+hint (a header hash bit that survives a move) | one field per identity-keyed object. Unmeasured | A |
+| 11 | zero-copy I/O and mmap | perf | no copy between a GC array and linear memory (#10), so the host fills arrays element by element. Memory control (Phase 1) maps into linear memory only | `ArrayBuffer` copies into linear memory in bulk | (b): the runtime owns the array layout, so `read` writes into the backing | D18341: a 26 MB `readFile` takes 4.59 s at about 175 ns a byte, against under 0.1 s to read and hash it with `sha256sum` **[read]** | A |
+| 12 | crc32, AES, SHA, clmul, pext/pdep and 64×64→128 multiply | perf | none of these instructions. **Wide Arithmetic** (128-bit add and wide multiply) is at Phase 4 | the portable VL code | (b)+hint (a VL-private opcode that `std:hash` uses) | CRC32C over 64 MiB: 2.120 ns/B with a table, 0.151 ns/B with SSE4.2, so **14.0×**. The high word of a 64×64 multiply: 0.884 ns native, 3.753 ns from four 32×32 products, so **4.2×** (§A) **[ran]**. `std:hash`'s `sha256` runs at about 40 MB/s against `sha256sum`'s 800 MB/s (D18342) **[read]** | A |
+| 13 | CPU-specific tuning and AOT startup | perf | V8 compiles at load. wasmtime precompiles for a baseline ISA (`.cwasm`) | none | (b) | unmeasured. V8's compile of the 6 MB seed is the open item in §5 | A |
+| 14 | cheaper host calls and direct syscalls | perf | each import costs about 17 ns in wasmtime and 3–5 ns in V8 (memory-gc §1.3) **[read]** | none | (b): the host floor becomes VL | the per-call channels left measured small (9,790 calls, 0 ms) **[read]**. The value is in row 11 | A |
+| 15 | threads over a shared GC heap | func | WasmGC references cannot cross threads. **Shared-Everything Threads** is at Phase 1. Threads over linear memory are at Phase 4 and ship in browsers behind COOP/COEP | Web Workers with message passing; a `Buffer` in shared linear memory (concurrency-design §1) | (b)+hint and a std API, plus a GC with safepoints that stops every thread | the parallelism concurrency-design wants and wasm does not have **[read]** | B for message passing; C for a shared mutable heap until the proposal ships |
+| 16 | weak references and finalization | func | no proposal, active or finished (#8) | JS `WeakRef` and `FinalizationRegistry` via `externref`, one JS hop each | (b)+hint and a std API (the GC clears a weak table) | interning and memo tables can only grow (#8). Unmeasured | B |
+| 17 | stack switching: coroutines and green threads | func | **Stack Switching** is at Phase 3. wasmtime has fibers for async host calls | **JS Promise Integration (JSPI)**, Phase 5 (standardized) | (b): our own stacks, ahead of the standard | concurrency-design's I/O step 4 **[read]** | B |
+| 18 | deep recursion on large or growable stacks | func | the engine fixes the stack. wasmtime's `max_wasm_stack` is configurable; a browser's is not | none: a program that recurses past the browser's limit traps there | (b): a large `mmap`'d stack, or a growable one | D2182: about 950 nested blocks overflow the compiler at the default (§1.2) **[read]** | B |
+| 19 | a C ABI: FFI to C libraries, VL embedded as a library | func | imports and exports only. Component Model is at Phase 1 | `extern` to JS, if the library exists for the web | (b)+hint: `extern` lowered to a C call, with pinned or copied GC values | no FFI today (§2.7) **[read]** | C |
+| 20 | mmap'd files, signals, processes and sockets | func | a host import per service. WASI p1 has no `fork` or `exec` (§2.1) | `fetch` and WebSocket through JS; no processes or signals | (b): the syscall layer | `std:process` exists only through the Rust host (§2.1) **[read]** | A for read-only file mapping inside `readFile`; B for sockets; C for processes and signals |
+| 21 | native debuggers and profilers (DWARF, `perf`) | func | wasmtime's `GuestProfiler` today. A browser debugs wasm in its devtools | devtools | (b): DWARF and our own frame table | tooling only. Unmeasured | A |
+| 22 | a single static binary | func | a release is `vl` with wasmtime and the precompiled seed inside. A user program needs `vl run` or a JS loader | the loader of §1.4 | (b) | deployment. Unmeasured | A |
+
+Proposals from the README with no row: FP16, Rounding Variants and Compilation Hints (Phase 2)
+and Custom Page Sizes (Phase 3) are either available to wasm as well or not needed by VL. No
+proposal covers casts, inline aggregates, interior pointers or address hashing.
+
+### 6.1 One source program, two targets
+
+Of the 22 rows, 16 are **A**: the same program with the same output, faster on native, so no VL
+source chooses a target. Row 20's read-only file mapping is A too. Rows 16–18 are **B**, a
+capability whose browser build falls back (to JS weak references, to JSPI, or to a trap at the
+browser's stack limit), and so are row 15's message passing and row 20's sockets. Row 19 is
+**C**, and so are a shared mutable heap (row 15, until Shared-Everything Threads ships) and
+processes and signals (row 20).
+
+A **B** item needs a std API whose contract both builds meet. A program that uses a **C** item
+does not build for the browser, so the C API must be gated.
+
+**Open question for the owner (Q10).** How is a C API gated? One shape is a `std:native` module
+that a wasm-target build refuses to import, the way Rust's `cfg(target_…)` removes items.
+Others are a per-module target annotation, or a runtime capability check that traps. This
+document does not decide it.
+
+### 6.2 How (b) gets the A rows from wasm input
+
+(b) reads wasm, but nothing stops VL from emitting wasm that only `vlc-aot` reads.
+- **VL-private extension opcodes** in a reserved prefix. Examples are a CRC32 step, a wide
+  multiply, an SWAR load from `(array i8)` or a scan over 32-byte vectors. Only the native build
+  emits them. The browser build lowers each to the portable sequence, so its wasm validates
+  everywhere. Rows 1–3 can use ops shaped like Multibyte Array Access's on the native path now,
+  and the browser path can switch to the standard ops if they ship.
+- **Custom-section hints** that a browser ignores or `wasm-opt` strips. Examples are "this
+  instance's heap dies with it" (row 9), "this type is identity-hashed" (row 10) and "this loop's
+  bounds checks are proven" (row 8, where the checker supplies the proof and `vlc-aot` uses it).
+  A wrong hint is a memory-safety bug, so a hint must name something `vlc-aot` can check, or it
+  stays an optimization of checks `vlc-aot` can still prove itself.
+- **Rows that need (c) instead**: 4, 5, 6 and 7, and the checker-proved part of 8. Each is a
+  layout or a proof fixed when wasm is emitted. A hint cannot turn an array of references into an
+  array of structs. These are §2.6's layout items, and they are where (c)'s higher ceiling comes
+  from.
+
+### 6.3 Why a wasmtime fork does not help
+
+A fork that adds the A rows to wasmtime moves away from the goal on three counts. It stays Rust,
+and removing Rust is the point. It is a large, fast-moving codebase to rebase. wasmtime 49 is
+the current pin, and the copying collector arrived only in 45.0.0 (§2.5). And everything it adds
+is non-standard wasm that browsers reject, so the browser artifact still needs the lowering that
+§6.2 gives `vlc-aot`. Writing the extension once in our own AOT does the same job without the
+fork. A fork is worth a few days only as a throwaway prototype, to measure a row's value (say,
+row 1 or 12 on the self-compile) before `vlc-aot` exists.
 
 ## A. Commands
 
@@ -619,6 +718,12 @@ Run from the checkout root at `d3b50926`. `$S` is a scratch directory.
     git clone --depth 1 --filter=blob:none --no-checkout https://github.com/wasmerio/wasmer
     git clone --depth 1 --filter=blob:none --no-checkout https://github.com/tetratelabs/wazero
     # then sparse-checkout the directories in §2.5 and `find … | xargs cat | wc -l`
+
+    # 6 row 12: one C file, gcc 13.3 -O2 -msse4.2, Xeon @ 2.30 GHz, `taskset -c 2`, min of 5.
+    # CRC32C (Castagnoli) over 64 MiB of pseudo-random bytes: a 256-entry table, one byte a step,
+    # against _mm_crc32_u64 eight bytes a step. The high 64 bits of a[i]*a[i+1] over 8M u64s:
+    # unsigned __int128 against four 32x32->64 products and carries. Both pairs agree on results.
+    gcc -O2 -msse4.2 m.c -o m && taskset -c 2 ./m
 
     # 3 ratchets and #11060
     cat scripts/arch-ratchets-baseline.txt
