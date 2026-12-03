@@ -24,8 +24,7 @@ of each row, backticked, `*` = any run of characters).
 | `selfhost_native_release_*_test.ts`, `selfhost_native_opt_test.ts` | The `-O3` / wasm-opt / wasm-dis output shape (a subset of the row above) | `ci-native` | `ci-release-shape` (listed in its SUITES block) |
 | `vl_*_test.ts` | The `vl` CLI, compiler, linter, formatter, std and the repo's own ratchets; most spawn the binary | `ci-native` | `ci-native` shards |
 | `cases_wasm_*_test.ts` | The corpus oracle: `tests/cases/` through the seed driven as a wasm module (shard files over `tests/support/casesWasmOracle.ts`) | `deno task test` | `checks`, "Corpus oracle on the wasm compiler" |
-| `playground_*_test.ts` | The browser playground's theme and LSP parity (the seed-backed ones are `tests/node/playground_*.ts`) | `deno task test` | `ci` |
-| `ci_*_test.ts` | The CI wiring itself: shard partition, seed-backed coverage of ci.yml's lists, the docs-only doc-reader list, which jobs a queue-gated push may skip | `deno task test` | `ci` |
+| `ci_*_test.ts` | The CI wiring itself: shard partition, seed-backed coverage of ci.yml's lists, the docs-only doc-reader list, which jobs a queue-gated push may skip, which matrix templates a PR's sweep grades | `deno task test` | `ci` |
 | `kill_matrix_report_test.ts` | `scripts/kill-matrix/report.ts` over a hand-made run: a failure registered through a `tests/support/` helper is credited to its test file, and non-mutant directories are not listed | `deno task test` | `ci` |
 | `fetch_seed_test.ts` | `scripts/fetch-seed.sh` installs a seed only when its checksum (and `seed-v0`'s committed hash) matches; offline, against a `file://` release | `deno task test` | `ci` |
 | `roadmap_*_test.ts` | `ROADMAP.md` and `docs/roadmap/` stay an index of open work: no closed `D<id>`, no done marker, no effort estimate, no broken link. Reads files only | `deno task test` | `ci`, and its docs-only step |

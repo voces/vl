@@ -27,6 +27,7 @@ import {
   irFnrepStartTouched,
   irFnrepUnit,
   irTyCount,
+  startPosOf,
 } from "./ir_fnrep"
 import { UNROLL_COPIES, UnrollFact, irUnrollFact } from "./ir_unroll"
 import { cgNoteLegacy, cgRecord, cgReset, cgSeal } from "./ir_callgraph"
@@ -198,6 +199,8 @@ import {
   isBareBlockIf,
   nodeAt,
   nodeChildrenPush,
+  nodeIsTplHole,
+  ovInstPickDeclAt,
   spreadArgOf,
 } from "./ast"
 import {
@@ -1295,7 +1298,7 @@ type PreDecline = {
 export function irPrebuildReset() {
   preKept = Map()
   startKept = Map()
-  startOrd = 0
+  startPos = 0
   preDecl = Map()
   rbBefore = Map()
   irFnrepReset()
@@ -1640,6 +1643,7 @@ export function irClaimStart(
 ): boolean {
   declUnit = -1
   const s = claimScopeBegin()
+  startPos = startPosOf(k)
   const ks = startKept[k]
   startKept.delete(k)
   const ok = if ks != null { claimStartKept(order, ks, out) } else { claimStart(order, orderGi, poolFill, out) }
@@ -1654,7 +1658,6 @@ function claimStart(
   poolFill: boolean,
   out: u8[],
 ): boolean {
-  startOrd = startOrd + 1
   const gen = repNodeGen()
   const minted = synthMintCount()
   const built = buildStart(order, orderGi, poolFill)
@@ -1677,7 +1680,6 @@ function claimStart(
 // The claim of a start body from the IR its prebuild kept (`irPrebuildStart`): its passes' rows
 // banked and its flip verdict restored as its build left them, then verified and lowered.
 function claimStartKept(order: i32[], ks: KeptStart, out: u8[]): boolean {
-  startOrd = startOrd + 1
   ib = ks.ksIr
   declinePending(
     if order.length > 0 { order[0] } else { -1 },
@@ -1708,18 +1710,17 @@ function claimStartLower(out: u8[]): boolean {
   return true
 }
 
-// The claim order of the start body being claimed, from 1, as the decision's walk numbers them.
-let startOrd = 0
+// The unit position of the start body being built (`startPosOf`), as the decision's walk names it.
+let startPos = 0
 
-// A start body's IR its prebuild kept for its claim: the rows its passes banked, the flip verdict
-// its build left, and the position the decision's walk numbered it at.
+// A start body's IR its prebuild kept for its claim: the rows its passes banked and the flip
+// verdict its build left.
 type KeptStart = {
   ksIr: IrFn,
   ksSroa: string[],
   ksDce: i32,
   ksFlipRule: i32,
   ksFlipMsg: string,
-  ksPos: i32,
 }
 
 // By start body: -1 the single start, else the init function's index.
@@ -1736,6 +1737,7 @@ export function irPrebuildStart(
   k: i32,
 ): boolean {
   declUnit = -1
+  startPos = startPosOf(k)
   const s = claimScopeBegin()
   const gen = repNodeGen()
   const minted = synthMintCount()
@@ -1751,7 +1753,7 @@ export function irPrebuildStart(
     const rows = irRecSroa(ib, ibNoValue)
     const gone = irDce(ib)
     irBce(ib)
-    const pos = if fnrepWalkOn() { irFnrepStart(ib, ibDeclVar) } else { 0 }
+    if fnrepWalkOn() { irFnrepStart(ib, ibDeclVar, k) }
     if keep {
       startKept[k] = {
         ksIr: ib,
@@ -1759,7 +1761,6 @@ export function irPrebuildStart(
         ksDce: gone,
         ksFlipRule: flipRule,
         ksFlipMsg: flipMsg,
-        ksPos: pos,
       }
     }
   }
@@ -1775,8 +1776,8 @@ export function irFnrepDecideOnce() {
   if fnrepFlipOn() {
     irFnrepRetype()
     const touched: i32[] = []
-    for k, ks in startKept {
-      if irFnrepStartTouched(ks.ksPos) { touched.push(k) }
+    for k, _ks in startKept {
+      if irFnrepStartTouched(k) { touched.push(k) }
     }
     for k in touched { startKept.delete(k) }
   }
@@ -8634,6 +8635,9 @@ function callRhs(b: i32[], c: Call, ix: i32): Rhs {
   }
   // A loop variable holding a function value is a closure call too.
   if d >= 0 && nodeAt(d) is LoopVar { return closureCallRhs(b, c, ix) }
+  // In a header's build, a template hole's render call reaches the renderer its instance picked.
+  const tp = if ibHeaderKey >= 0 { tplPickSlot(c) } else { -1 }
+  if tp >= 0 { return directCallAt(b, c, ix, tp, -1) }
   // In a header's build (INST B0/B1), a call the elaboration keyed reaches the slot built for its key.
   const hs = if lf < 0 && ibHeaderKey >= 0 { headerCallSlot(ix) } else { -1 }
   if hs >= 0 { return directCallAt(b, c, ix, hs, -1) }
@@ -8662,6 +8666,14 @@ function callRhs(b: i32[], c: Call, ix: i32): Rhs {
     return missRhs("binding call misfit")
   }
   return directCallAt(b, c, ix, pos, -1)
+}
+
+// The slot of the renderer render call `c`'s template hole picked at this instance, or -1.
+function tplPickSlot(c: Call): i32 {
+  if c.callArgs.length != 1 || !nodeIsTplHole(c.callArgs[0]) { return -1 }
+  const h = c.callArgs[0]
+  const d = ovInstPickDeclAt(h, nodeTyAt(h, ibFnIx))
+  return if d >= 0 { fnStmtsPosOf(d) } else { -1 }
 }
 
 // The type the binding callee `cf` of call `call` reads is declared at, in this instance; -1 for an
@@ -14016,13 +14028,19 @@ function listEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const lead = [l0]
   if (!stageLeadBelow(b, ls, at, lead, n.binLeft)) { return r }
   const l = lead[0]
-  if (
-    !(repNodeAt(irBOpRep(l)) is RList)
-    || !(repNodeAt(irBOpRep(r)) is RList)
-  ) {
+  // A list stored apart may be nullable on either side: the compare across storages guards it.
+  const xr = eqRouteOf(n, ix, ibFnIx) == "xrep"
+  if !listEqOperandRep(irBOpRep(l), xr) || !listEqOperandRep(irBOpRep(r), xr) {
     return irBMiss("list compare operand rep")
   }
   return irBLetTemp(b, { qeL: l, qeR: r, qeAt: ix }, ix, rep)
+}
+
+// Whether rep `o` is a list a list compare reads: a list, or under `nul` a nullable list.
+function listEqOperandRep(o: i32, nul: boolean): boolean {
+  const r = repNodeAt(o)
+  if r is RList { return true }
+  return nul && r is RNullable && repNodeAt(r.rnInner) is RList
 }
 
 // Two lists at the concat's rep, concatenated by legacy's concat (`listCatRouteOf` "plain").
@@ -17647,11 +17665,11 @@ function flipValued(
   const n = arms.length / 2
   if n == 1 { return flipArm(b, c, ix, arms[1], rep, ty) }
   irBNode(b, { efRhs: { tgsV: f } }, -1, ibNoValue, ix)
-  if !(repNodeAt(rep) is RNullable) {
+  if !(repNodeAt(rep) is RNullable) && rep != repNodeOfNullUnit() {
     return flipChainValued(b, c, ix, arms, rep, ty)
   }
-  // A nullable result is written by each arm into one local through statement `if`s: a valued `if`
-  // at a call opens at a join only the non-null reference reps have.
+  // A nullable or `null` result is written by each arm into one local through statement `if`s: a
+  // valued `if` at a call opens at a join only the non-null reference reps have.
   const out = irVarNew(ib, rep, ty, "local", -1)
   const bs: i32[][] = []
   const conds: Opnd[] = []
@@ -17818,10 +17836,10 @@ function flipArm(b: i32[], c: Call, ix: i32, fe: i32, rep: i32, ty: i32): Opnd {
   return tagArmConverted(b, lv, ix, rep, ty)
 }
 
-// The arms R2a recorded for call `ix` in the unit being built: a start body by its claim order.
+// The arms R2a recorded for call `ix` in the unit being built: a start body at its position.
 function flipArmsHere(ix: i32): i32[] {
   if !fnrepFlipOn() { return [] }
-  const pos = if ibFnIx >= 0 { ibFnPos } else { 0 - startOrd }
+  const pos = if ibFnIx >= 0 { ibFnPos } else { startPos }
   return irFnrepFlipArms(pos, unwrapParen(ix))
 }
 
