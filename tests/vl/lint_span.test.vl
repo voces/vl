@@ -1,0 +1,522 @@
+// Every lint rule's `[col, endCol)` covers the thing its message names. Each expectation is
+// derived by slicing the source and comparing with what the message names (the backticked
+// identifier, the read, the line), never a recorded column.
+
+import { fail, it } from "std:test"
+import { Json, parseJson } from "std:json"
+import { decodeUtf8Lossy } from "std:utf8"
+import {
+  endsWith,
+  indexOfFrom,
+  join,
+  split,
+  startsWith,
+  trimEnd,
+} from "std:str"
+import { env, runIn, scratchDir, writeIn } from "./support/harness"
+
+type Diag = {
+  file: string,
+  code: string,
+  line: i32,
+  col: i32,
+  endCol: i32,
+  message: string,
+}
+
+function str(d: { [string]: Json }, k: string): string {
+  const v = d.get(k)
+  if v is string { return v }
+  return ""
+}
+
+function num(d: { [string]: Json }, k: string): i32 {
+  const v = d.get(k)
+  if v is f64 { return v as! i32 }
+  fail("diagnostic field " + k + " is not a number")
+}
+
+// `vl check <name> --severity info --json` from `dir`; the findings in `name`.
+function check(dir: string, name: string): Diag[] {
+  const r = runIn(
+    dir,
+    [
+      env("VL_BIN"),
+      "check",
+      name,
+      "--severity",
+      "info",
+      "--json",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  if r.code > 1 {
+    fail("vl check " + name + " exited \{r.code}: " + decodeUtf8Lossy(r.stderr))
+  }
+  const j = parseJson(decodeUtf8Lossy(r.stdout))
+  if !(j is Json[]) {
+    fail("vl check --json: want an array, got " + decodeUtf8Lossy(r.stdout))
+  }
+  const out: Diag[] = []
+  for x in j {
+    if x is { [string]: Json } {
+      const file = str(x, "file")
+      if endsWith(file, name) {
+        out.push(
+          {
+            file: file,
+            code: str(x, "code"),
+            line: num(x, "line"),
+            col: num(x, "col"),
+            endCol: num(x, "endCol"),
+            message: str(x, "message"),
+          },
+        )
+      }
+    }
+  }
+  return out
+}
+
+function lineOf(src: string, n: i32): string {
+  const ls = split(src, "\n")
+  if n < 1 || n > ls.length { return "" }
+  return ls[n - 1]
+}
+
+// The source text a finding's `[col, endCol)` underlines.
+function spanText(src: string, d: Diag): string {
+  const l = lineOf(src, d.line)
+  let a = d.col - 1
+  let b = d.endCol - 1
+  if b > l.length { b = l.length }
+  if a > b { a = b }
+  return l.slice(a, b)
+}
+
+// The first backticked run of a message.
+function backticked(msg: string): string {
+  const a = indexOfFrom(msg, "`", 0)
+  if a < 0 { return "" }
+  const b = indexOfFrom(msg, "`", a + 1)
+  if b < 0 { return "" }
+  return msg.slice(a + 1, b)
+}
+
+// The finding's line from `col` to the end of its code (a `//` comment cut, trailing space cut).
+function codeFrom(src: string, d: Diag): string {
+  const l = lineOf(src, d.line)
+  let c = indexOfFrom(l, "//", 0)
+  if c < 0 { c = l.length }
+  return trimEnd(l.slice(d.col - 1, c))
+}
+
+type Got = { src: string, diags: Diag[] }
+
+let serial = 0
+
+// Write `src` as `name` in a fresh root and check it there. A repo-policy rule grades
+// `compiler/` alone, so its fixtures are named `compiler/<file>`.
+function run(name: string, lines: string[]): Got {
+  const src = join(lines, "\n")
+  const dir = scratchDir("lint-span-\{serial}")
+  serial = serial + 1
+  if startsWith(name, "compiler/") { runIn(dir, ["mkdir", "compiler"]) }
+  writeIn(dir, name, src)
+  return { src: src, diags: check(dir, name) }
+}
+
+function ofCode(diags: Diag[], code: string): Diag[] {
+  const out: Diag[] = []
+  for d in diags {
+    if d.code == code { out.push(d) }
+  }
+  return out
+}
+
+function one(diags: Diag[], code: string): Diag {
+  const mine = ofCode(diags, code)
+  if mine.length != 1 {
+    let at = ""
+    for d in mine { at = at + " \{d.line}:\{d.col}-\{d.endCol}" }
+    fail("want exactly one " + code + ", got \{mine.length}:" + at)
+  }
+  return mine[0]
+}
+
+function first(diags: Diag[], code: string): Diag {
+  const mine = ofCode(diags, code)
+  if mine.length == 0 { fail("no " + code + " fired") }
+  return mine[0]
+}
+
+function want(got: string, expect: string, what: string) {
+  if got != expect {
+    fail(what + ": want the span to be \"" + expect + "\", got \"" + got + "\"")
+  }
+}
+
+function spans(g: Got, code: string): string {
+  const out: string[] = []
+  for d in ofCode(g.diags, code) { out.push(spanText(g.src, d)) }
+  return join(out, " | ")
+}
+
+it("lint span: byte-as-code-point covers the whole `s[i]` read (D3641)", () => {
+  const g = run(
+    "bytes.vl",
+    [
+      "type Named = { name: string }",
+      "function glyphOf(cp: i32) { return cp }",
+      "function f(r: Named) { return glyphOf(r.name[1]) + fromCodePoint(r.name[0]).length }",
+      "print(f({ name: \"Hrímey\" }))",
+      "",
+    ],
+  )
+  want(
+    spans(g, "byte-as-code-point"),
+    "r.name[1] | r.name[0]",
+    "byte-as-code-point",
+  )
+})
+
+it(
+  "lint span: unused-pure-expression covers the discarded statement (D3673)",
+  () => {
+    const g = run(
+      "discard.vl",
+      [
+        "type Cam = { x: f64, y: f64 }",
+        "function f(a: f64, b: f64, c: Cam) {",
+        "  const w = a * 3.0",
+        "    -b * 3.5",
+        "  const v = a * 3.0",
+        "    - b * 3.5",
+        "  c.x - c.y",
+        "  w",
+        "}",
+        "print(f(1.0, 1.0, { x: 1.0, y: 2.0 }))",
+        "",
+      ],
+    )
+    want(
+      spans(g, "unused-pure-expression"),
+      "-b * 3.5 | c.x - c.y",
+      "unused-pure-expression",
+    )
+  },
+)
+
+it(
+  "lint span: a `-` line after an `if` statement is told a space will not help (D3698)",
+  () => {
+    const g = run(
+      "after-if.vl",
+      [
+        "function f(c: boolean, k: i32) {",
+        "  let r = 1",
+        "  if c { r = 2 }",
+        "  - k * 2",
+        "  r = r + 1",
+        "  -k * 2",
+        "  r",
+        "}",
+        "print(f(true, 3))",
+        "",
+      ],
+    )
+    const got: string[] = []
+    for d in ofCode(g.diags, "unused-pure-expression") {
+      let advice = "space"
+      if d.message.includes("parentheses") { advice = "parens" }
+      got.push(spanText(g.src, d) + "/" + advice)
+    }
+    want(
+      join(got, " | "),
+      "- k * 2/parens | -k * 2/space",
+      "unused-pure-expression",
+    )
+  },
+)
+
+it(
+  "lint span: sentinel-index-unguarded covers the whole read, not the table",
+  () => {
+    const g = run(
+      "compiler/sentinel.vl",
+      [
+        "type Node = { nKid: i32 }",
+        "let nodes: Node[] = []",
+        "function holeOf(n: Node) {",
+        "  if n.nKid < 0 { return -1 }",
+        "  n.nKid",
+        "}",
+        "function readIt(n: Node) {",
+        "  const kid = nodes[n.nKid]",
+        "  kid.nKid",
+        "}",
+        "print(holeOf({ nKid: 1 }) + readIt({ nKid: 0 }))",
+        "",
+      ],
+    )
+    const d = one(g.diags, "sentinel-index-unguarded")
+    want(spanText(g.src, d), backticked(d.message), "sentinel-index-unguarded")
+    want(
+      spanText(g.src, d),
+      "nodes[n.nKid]",
+      "sentinel-index-unguarded (literal)",
+    )
+  },
+)
+
+it(
+  "lint span: kind-ladder-incomplete covers the ladder's first arm line",
+  () => {
+    const g = run(
+      "compiler/ladder.vl",
+      [
+        "function pick(k: string): i32 {",
+        "  if k == \"nulbool\" { return 1 }   // a trailing comment is not the ladder",
+        "  if k == \"f64list\" { return 2 }",
+        "  if k == \"u8list\" { return 3 }",
+        "  -1",
+        "}",
+        "",
+      ],
+    )
+    const d = one(g.diags, "kind-ladder-incomplete")
+    if !startsWith(d.message, "`pick`") {
+      fail("precondition: the message must name the function, got " + d.message)
+    }
+    want(spanText(g.src, d), codeFrom(g.src, d), "kind-ladder-incomplete")
+    want(
+      spanText(g.src, d),
+      "if k == \"nulbool\" { return 1 }",
+      "kind-ladder-incomplete (literal)",
+    )
+  },
+)
+
+it(
+  "lint span: arena-scan-outside-pass covers the while head through its bound",
+  () => {
+    const g = run(
+      "compiler/scan.vl",
+      [
+        "type Node = { nKid: i32 }",
+        "let sNames: string[] = []",
+        "function perThing(seed: i32) {",
+        "  let i = 0",
+        "  let n = seed",
+        "  while i < sNames.length {",
+        "    n = n + i",
+        "    i = i + 1",
+        "  }",
+        "  n",
+        "}",
+        "print(perThing(1))",
+        "",
+      ],
+    )
+    want(
+      spanText(g.src, one(g.diags, "arena-scan-outside-pass")),
+      "while i < sNames.length",
+      "arena-scan-outside-pass",
+    )
+  },
+)
+
+it("lint span: a name-token rule covers the whole NAME", () => {
+  const g = run(
+    "names.vl",
+    [
+      "function neverCalledHelper(unusedParameterName: i32) {",
+      "  let neverReassignedLocal = 1",
+      "  neverReassignedLocal + 2",
+      "}",
+      "print(1)",
+      "",
+    ],
+  )
+  const codes = ["unused-function", "unused-variable"]
+  for code in codes {
+    const d = first(g.diags, code)
+    want(spanText(g.src, d), backticked(d.message), code)
+    if spanText(g.src, d).length < 2 {
+      fail(code + ": a multi-letter name must not span one column")
+    }
+  }
+  want(spanText(g.src, one(g.diags, "prefer-const")), "let", "prefer-const")
+})
+
+it(
+  "lint span: a ONE-LETTER name is one column wide, and that is correct",
+  () => {
+    const g = run(
+      "short.vl",
+      ["function f(q: i32) {", "  1", "}", "print(1)", ""],
+    )
+    for d in g.diags {
+      if d.code == "unused-variable" || d.code == "unused-function" {
+        want(spanText(g.src, d), backticked(d.message), d.code)
+        if d.endCol - d.col != 1 {
+          fail(d.code + ": a one-letter name must span exactly one column")
+        }
+      }
+    }
+  },
+)
+
+it("lint span: a comment rule covers the comment LINE it is about", () => {
+  const g = run(
+    "compiler/comments.vl",
+    [
+      "print(0)",
+      "",
+      "// a block that runs past the four-line budget on purpose",
+      "// second line",
+      "// third line",
+      "// fourth line",
+      "// fifth line, ALWAYS SHOUTING here",
+      "print(1)",
+      "",
+    ],
+  )
+  const codes = ["comment-block-too-long", "comment-shouting"]
+  for code in codes {
+    const d = first(g.diags, code)
+    want(spanText(g.src, d), lineOf(g.src, d.line), code)
+  }
+  if (
+    first(g.diags, "comment-block-too-long").line
+    == first(g.diags, "comment-shouting").line
+  ) {
+    fail("precondition: the block rule and the line rule must differ here")
+  }
+})
+
+it(
+  "lint span: a node-anchored rule spans its anchor TOKEN, which is the node's last",
+  () => {
+    const g = run(
+      "anchored.vl",
+      [
+        "function f(n: i32): i32 {",
+        "  if false { return 7 }",
+        "  return n",
+        "  print(99)",
+        "}",
+        "print(f(1))",
+        "",
+      ],
+    )
+    want(
+      spanText(g.src, one(g.diags, "constant-condition")),
+      "}",
+      "constant-condition",
+    )
+    want(
+      spanText(g.src, one(g.diags, "unreachable-code")),
+      ")",
+      "unreachable-code",
+    )
+    for d in g.diags {
+      if spanText(g.src, d).length == 0 {
+        fail(d.code + ": an empty span at \{d.line}:\{d.col}")
+      }
+      if d.endCol <= d.col { fail(d.code + ": endCol must exceed col") }
+    }
+  },
+)
+
+it("lint span: no finding's span runs past its own line", () => {
+  const g = run(
+    "compiler/wide.vl",
+    [
+      "// a header block that runs past the four-line budget on purpose",
+      "// second line",
+      "// third line",
+      "// fourth line",
+      "// fifth",
+      "function neverCalledHelper(p: i32) {",
+      "  const s = `a template",
+      "spanning lines`",
+      "  s.length + p",
+      "}",
+      "print(1)",
+      "",
+    ],
+  )
+  if g.diags.length == 0 {
+    fail("precondition: this fixture must produce findings")
+  }
+  for d in g.diags {
+    const len = lineOf(g.src, d.line).length
+    if d.endCol - 1 > len {
+      fail(
+        d.code
+          + " at \{d.line}:\{d.col}: endCol \{d.endCol} runs past the \{len}-char line",
+      )
+    }
+  }
+})
+
+it(
+  "lint span: prefer-interpolation covers the whole chain on its first line",
+  () => {
+    const g = run(
+      "interp.vl",
+      [
+        "function hex(i: i32) { return \"\\{i}\" }",
+        "const id = hex(1) + \"-\" + hex(2) + \"-\" + hex(3) + \"-\" + hex(4)   // trailing",
+        "const two = \"x\" +",
+        "  hex(1) + \"y\" + hex(2) + \"z\"",
+        "print(id + two)",
+        "",
+      ],
+    )
+    const mine = ofCode(g.diags, "prefer-interpolation")
+    if mine.length != 2 {
+      fail("want two prefer-interpolation findings, got \{mine.length}")
+    }
+    want(
+      spanText(g.src, mine[0]),
+      codeFrom(g.src, mine[0]),
+      "prefer-interpolation (one line)",
+    )
+    want(
+      spanText(g.src, mine[0]),
+      "hex(1) + \"-\" + hex(2) + \"-\" + hex(3) + \"-\" + hex(4)",
+      "prefer-interpolation (literal)",
+    )
+    want(
+      spanText(g.src, mine[1]),
+      "\"x\" +",
+      "prefer-interpolation (first line of two)",
+    )
+  },
+)
+
+it(
+  "lint span: the walk's rank regroup keeps each finding's own end column (D2306)",
+  () => {
+    const g = run(
+      "regroup.vl",
+      [
+        "const xs = [1, 2, 3]",
+        "let sum = 0",
+        "for i in 0 to xs.length { sum = sum + xs[i] }",
+        "sum = sum + 1 / 0",
+        "print(sum)",
+        "",
+      ],
+    )
+    want(
+      spanText(g.src, one(g.diags, "range-inclusive-length")),
+      "length",
+      "range-inclusive-length",
+    )
+    want(spanText(g.src, one(g.diags, "divide-by-zero")), "0", "divide-by-zero")
+  },
+)
