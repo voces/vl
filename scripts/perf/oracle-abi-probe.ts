@@ -1,11 +1,12 @@
 // Where the CORPUS ORACLE's seconds go, in one process, split by cost centre:
 // the per-code-point intake it uses vs the bulk `srcLoad` the Rust host uses,
 // `checkSrc`, `lintSrc` (a SECOND parse of every clean case), `compileSrc`, the
-// per-byte `rbyteAt` read-back, and V8's own compile+run of each emitted module.
+// per-byte `rbyteAt` read-back, V8's compile of each emitted module, and its run on the native
+// host (`nativeRun`), where the oracle runs it.
 // Also answers whether per-case cost DRIFTS on the one instance the oracle keeps.
 //   deno run -A scripts/perf/oracle-abi-probe.ts [n-cases]
 import { filePath } from "../../tests/support/filePath.ts";
-import { runWasm } from "../../tests/support/runWasm.ts";
+import { nativeRun } from "../../tests/support/nativeRun.ts";
 const SEED = filePath(new URL("../../build/vl-compiler.wasm", import.meta.url));
 const DIR = filePath(new URL("../../tests/cases/", import.meta.url));
 type Ex = Record<string, (...a: number[]) => number> & {
@@ -51,7 +52,7 @@ const T: Record<string, number> = {
   compileSrc: 0,
   rbyteAt: 0,
   v8Module: 0,
-  runWasm: 0,
+  nativeRun: 0,
 };
 const bump = (k: string, f: () => void) => {
   const t = t0();
@@ -101,10 +102,8 @@ for (const s of srcs) {
         } catch { /* @no-instantiate cases */ }
       });
       const tr = t0();
-      try {
-        await runWasm(b);
-      } catch { /* @trap / @no-instantiate cases */ }
-      T.runWasm += t0() - tr;
+      await nativeRun(b);
+      T.nativeRun += t0() - tr;
     }
   }
   drift.push(t0() - t);

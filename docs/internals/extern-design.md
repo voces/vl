@@ -162,7 +162,7 @@ with the module's OWN `FuncType` (so a signature drift is a named refusal, never
 answer at runtime), and refuses anything else:
 
 ```
-extern function `frobnicate` is declared but this host does not provide it (`vl` implements: nowMillis, entropyU64)
+extern function `frobnicate` is declared but this host does not provide it (`vl` implements: nowMillis, entropyU64, monotonicNanos)
 ```
 
 **Exit code 1**, per `cli-design.md`'s table — "the program or its compilation failed". Not 2
@@ -174,7 +174,10 @@ names the function; wasmtime's own would name neither a source position nor a fi
 `nowMillis(): i64` is the first entry — milliseconds since the Unix epoch, from
 `SystemTime`. It is glean's actual need. `entropyU64(): i64` is the second: 64 bits from the
 operating system's entropy source (`getrandom`; `crypto.getRandomValues` in the JS hosts),
-which `std:random`'s `randomBytes` declares as a module-private extern. The list is
+which `std:random`'s `randomBytes` declares as a module-private extern. `monotonicNanos(): i64`
+is the third: nanoseconds from the first reading (`Instant`; `performance.now()` in the JS
+hosts). `std:time` declares both clocks as `export extern`, so `import { nowMillis } from
+"std:time"` and a program's own `extern function nowMillis(): i64` are one import. The list is
 `EXTERN_FNS` in `main.rs`, which both refusals print; every JS host (`engine_shim.mjs`,
 `compiler/vlHostImports.ts`) provides the same names. **`vl build` does not apply the registry**: a built
 module is for whatever host will run it, and this list describes only the one embedded here.

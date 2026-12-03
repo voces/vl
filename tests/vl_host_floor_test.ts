@@ -4,24 +4,18 @@
 //
 //   - the emitter's per-slot predicates, the checker's declarations and the builtin list;
 //   - `HOST_FLOOR` in scripts/vl-host/src/main.rs, which pairs each name with a handler and
-//     takes its signature from the table through build.rs (cargo test floor_);
-//   - tests/support/runWasm.ts, whose stubs are `FLOOR_NAMES` from tests/support/hostFloor.ts.
+//     takes its signature from the table through build.rs (cargo test floor_).
 //
 // This file holds HOST_FLOOR to the table's names, refuses a signature spelled in HOST_FLOOR
-// and a floor name spelled by hand in the checker, the builtin list or the Deno harness.
+// and a floor name spelled by hand in the checker or the builtin list.
 // Every check is a function of source text, and each one is shown red on a perturbed copy.
 
 import { ROOT } from "./support/tree.ts";
-import {
-  FLOOR_NAMES,
-  INTRINSICS_SRC,
-  parseFloorRows,
-} from "./support/hostFloor.ts";
+import { INTRINSICS_SRC, parseFloorRows } from "./support/hostFloor.ts";
 
 const read = (p: string) => Deno.readTextFileSync(`${ROOT}/${p}`);
 const MAIN_RS = read("scripts/vl-host/src/main.rs");
 const BUILD_RS = read("scripts/vl-host/build.rs");
-const RUN_WASM = read("tests/support/runWasm.ts");
 const DERIVED = ["check_core_state.vl", "driver.vl"].map((f) => ({
   f: `compiler/${f}`,
   src: read(`compiler/${f}`),
@@ -84,30 +78,6 @@ function spelledNames(src: string): string[] {
   );
 }
 
-// The Deno harness: its stubs come from `FLOOR_NAMES`, it spells no floor name as a string,
-// and each handler it defines by key (`__proc_exit__:`) is a slot of the table.
-function harnessProblems(intrinsics: string, runWasm: string): string[] {
-  const slots = new Set(parseFloorRows(intrinsics).map((r) => r.name));
-  const bad: string[] = [];
-  if (!/^import \{ FLOOR_NAMES \} from "\.\/hostFloor\.ts";$/m.test(runWasm)) {
-    bad.push("tests/support/runWasm.ts does not import FLOOR_NAMES");
-  }
-  if (!runWasm.includes("FLOOR_NAMES.map(")) {
-    bad.push("tests/support/runWasm.ts does not stub FLOOR_NAMES");
-  }
-  for (const n of spelledNames(runWasm)) {
-    bad.push(`tests/support/runWasm.ts spells "${n}" by hand`);
-  }
-  for (const m of runWasm.matchAll(/^\s+(__[a-z_]+__): \(/gm)) {
-    if (FLOOR_NAME.test(m[1]) && !slots.has(m[1])) {
-      bad.push(
-        `tests/support/runWasm.ts defines ${m[1]}, not an FS_FLOOR slot`,
-      );
-    }
-  }
-  return bad;
-}
-
 // The checker and the builtin list read the table rather than spelling a floor name.
 function derivedProblems(files: { f: string; src: string }[]): string[] {
   return files.flatMap(({ f, src }) =>
@@ -142,25 +112,15 @@ function perturb(src: string, from: string, to: string): string {
   return src.replace(from, to);
 }
 
-Deno.test("host floor: the table parses, and the harness reads all of it", () => {
+Deno.test("host floor: the table parses", () => {
   const rows = parseFloorRows(INTRINSICS_SRC);
   if (rows.length < 10) {
     throw new Error(`parsed too little: want >=10 slots, got ${rows.length}`);
   }
-  clean(
-    "hostFloor.ts FLOOR_NAMES",
-    differ("FLOOR_NAMES against FS_FLOOR", rows.map((r) => r.name), [
-      ...FLOOR_NAMES,
-    ]),
-  );
 });
 
 Deno.test("host floor: HOST_FLOOR names the table's imports and states no signature", () => {
   clean("HOST_FLOOR", hostProblems(INTRINSICS_SRC, MAIN_RS, BUILD_RS));
-});
-
-Deno.test("host floor: the Deno harness stubs the table's names", () => {
-  clean("runWasm.ts", harnessProblems(INTRINSICS_SRC, RUN_WASM));
 });
 
 Deno.test("host floor: the checker and the builtin list read the table", () => {
@@ -196,16 +156,6 @@ Deno.test("host floor: every check is red on a perturbed source", () => {
         '("__env_get__", "(u8[]) => u8[]", floor_env_get)',
       ),
       BUILD_RS,
-    ));
-  red("a harness listing a floor name by hand", () =>
-    harnessProblems(
-      INTRINSICS_SRC,
-      perturb(RUN_WASM, "FLOOR_NAMES.map(", '["__fs_read__"].map('),
-    ));
-  red("a harness handler for a name the table lacks", () =>
-    harnessProblems(
-      perturb(INTRINSICS_SRC, '  "__proc_exit__", "(i32) => void", "",\n', ""),
-      RUN_WASM,
     ));
   red(
     "the checker spelling a floor name",

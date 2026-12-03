@@ -5427,7 +5427,7 @@ fn shortest_sci(v: f64) -> String {
 }
 
 /// Render an f64 exactly as JS `String(v)` does (ECMA-262 `Number::toString`, radix 10). The JS
-/// hosts (`tests/support/runWasm.ts`, `playground/src/runtime.ts`) sink through `String(v)`, so a
+/// hosts (`playground/src/runtime.ts`, `vl run --engine=node`) sink through `String(v)`, so a
 /// corpus `@log` line reads the same under either host; `tests/vl_host_float_print_test.ts`
 /// compares the two over every power of two, the subnormal boundaries and a random sample.
 ///
@@ -6833,7 +6833,15 @@ fn floor_env_get(
 }
 
 /// The extern functions every `vl` host provides, in the order a refusal lists them.
-pub(crate) const EXTERN_FNS: &[&str] = &["nowMillis", "entropyU64"];
+pub(crate) const EXTERN_FNS: &[&str] = &["nowMillis", "entropyU64", "monotonicNanos"];
+
+/// Nanoseconds since this process first asked, the value `monotonicNanos()` answers. The
+/// anchor is the first call, so the first reading is near 0 and later ones never go back.
+fn monotonic_nanos() -> i64 {
+    static ANCHOR: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let start = *ANCHOR.get_or_init(std::time::Instant::now);
+    i64::try_from(start.elapsed().as_nanos()).unwrap_or(i64::MAX)
+}
 
 /// Milliseconds since the Unix epoch, the value `nowMillis()` answers. A clock before the
 /// epoch is 0 rather than negative, and a clock past `i64::MAX` ms saturates: neither is
@@ -6931,6 +6939,14 @@ fn register_extern_imports(
                 expect_extern_sig(&name, &ft, &[], &["i64"])?;
                 linker.func_new("extern", "nowMillis", ft, move |_c, _a, results| {
                     results[0] = Val::I64(now_millis());
+                    Ok(())
+                })?;
+            }
+            // `std:time`'s monotonic clock, for measuring intervals and time-outs.
+            "monotonicNanos" => {
+                expect_extern_sig(&name, &ft, &[], &["i64"])?;
+                linker.func_new("extern", "monotonicNanos", ft, move |_c, _a, results| {
+                    results[0] = Val::I64(monotonic_nanos());
                     Ok(())
                 })?;
             }
@@ -7251,8 +7267,8 @@ fn instantiate_program(
     // THE FS IMPORTS ARE LIVE AT THAT MOMENT, and that is the whole reason this host can
     // implement them while the V8 harness cannot: a `Caller` carries store access, so a
     // handler firing from the start function can read and allocate GC objects without
-    // ever naming the instance — which does not exist yet. `tests/support/runWasm.ts`
-    // has no such handle (measured: `instance` is `undefined` for every import call made
+    // ever naming the instance — which does not exist yet. A JS host has no such
+    // handle (measured: `instance` is `undefined` for every import call made
     // from a VL top level), and V8 gives JS no way to build a WasmGC object regardless.
     let instance = from_user(linker.instantiate(&mut store, module))?;
     Ok((store, instance))

@@ -14296,3 +14296,43 @@ measure: the compiler's whole self-compile output is byte-identical and the cold
 rather than 11 s. `build.rs` refuses an artifact whose recorded seed key is not the embedded seed's,
 so a binary cannot carry two compilers. Winch and a lower Cranelift tier were not taken; a JS-engine
 seed is a separate question.
+
+## A union first parameter's head is its members' classes (coordinator ruled, 2026-12-03) — D18336, #11559
+
+**A union first parameter, inline or declared without `new`, has its members' head classes.
+Two same-named functions overlap when their heads share a class.** So a local
+`toString(self: P)` coexists with std:fmt's `toString(self: i32 | i64 | boolean | f64)`, and
+`toString(self: string | i32)` beside it is still refused, because both have the number class.
+
+The owner's text is O1 option (a) (`builtin-methods-to-std.md` §6): *"Yes, when both are
+`self`-functions over disjoint `self` types."* The earlier clause in `receiver-overloading.md`,
+"a union … first parameter overlaps every class", was the committee's conservative
+over-approximation of that sentence, not the owner's wording. A union whose members share no
+class with the other candidate is disjoint, so the new rule implements (a) more exactly.
+
+Soundness: a method call still picks by the receiver's head class. A receiver of one class reaches
+only the candidates that cover it, and a union receiver across classes is refused or takes the one
+accepting candidate, as before. So no existing receiver sees a different callee; the only change is
+that declaration pairs once refused now coexist. `d(self: Circle | Sq)` beside `d(self: Circle)` is
+still refused, now because both cover `Circle`. A declared union was never its own class in the
+code (it read as open), so `receiver-overloading.md` no longer lists it beside records and
+newtypes.
+
+**Ruled by** the coordinator (2026-12-03), on SHOW-1's fix for D18336. The owner may overrule.
+
+## `==` and `!=` adapt a bare numeric literal as the ordering operators do (coordinator ruling, 2026-12-03) — D2980
+
+`==` and `!=` adapt a bare numeric literal to the other operand's numeric type by exactly the rule
+`<`, `<=`, `>` and `>=` use (`cmpF32LitAdopts`). Where `<` accepts the literal, `==` accepts it:
+`f32 == 3` is `f32 == 3.0`, and `f64 == 1099511627776` compares at `f64`. Where `<` refuses it,
+`==` refuses it with the same sentence: an integer literal no float holds exactly is "not exact at
+f32 — write it as a float literal to round it" (`intLitMisfitAtFloat`). Before this, `==` took the
+literal at its default type and asked for a lossless widening one way, which `i32` and `f32`, and
+`i64` and `f64`, do not have.
+
+Why: a literal has no type of its own until context gives it one. Treating the two operator
+families differently was an accident, not a contract, and `f32 == 3` meaning anything but
+`f32 == 3.0` would surprise everyone. Two values that are not literals keep the mutual-assignability
+rule.
+
+**Ruled by** the coordinator (2026-12-03), for the issues lane. The owner may overrule.

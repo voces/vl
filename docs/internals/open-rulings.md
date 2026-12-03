@@ -1614,6 +1614,80 @@ where it happens.
 is the confusion a type exists to catch, and nothing outside A7's own grids and fixtures uses
 it. (b) without (c) leaves no short explicit spelling.
 
+### set-call-before-later-lambda — is a call through a function set typed by members written after it? — raised 2026-12-03
+
+**Filed by the coordinator's ruling (2026-12-03) on lane L2-S5b's screen; not acted on.** A call
+through a list or binding of un-annotated functions is typed by the members the check has reached.
+A lambda written into the set after the call joins its dispatch only if its result fits that type
+(D17000). Otherwise the check refuses at the call: "this call is typed `i32` by the functions it
+may run that come before it, and a lambda written into its set later returns `f64` …; write the
+lambda before this call" (`holeSetEarlyCallsJudge`, check_relate_core.vl).
+
+**Witness** (`tests/cases/closures/error-set-call-before-later-lambda-of-wider-result.vl`):
+
+```vl
+function inc0(a) { return a + 1 }
+function dbl(a) { return a * 2 }
+const xs = [inc0, dbl]
+print(xs[1](3))
+xs.push((x) => x / 2.0)
+```
+
+D17000's own repro (`[inc0, half]`, where the earlier members already give `f64`) runs and prints
+`1.5`. The witness above is refused because its later lambda is wider than the call's type. With the
+refusal stubbed, the program passes `vl check` and then fails at emit (`convert f64 -> i32`).
+So the refusal holds a contract, and deleting it needs a language choice.
+
+**Options.**
+(a) **Order-dependent typing, as today.** The call is typed by the members before it. A wider
+later lambda is refused, and the message tells the user to move it.
+(b) **Order-independent typing.** The call is typed by the join over every member the set ever
+holds, including later lambdas, so the witness's call is `f64` and prints `6`. The check has to
+type the call after the whole program's writes into the set are known, so the solve walk needs
+the set's members before the call is typed.
+
+**Recommendation: (b), once FNREP R3 owns set membership.** It is the only option under which
+the source order of a program the design permits does not decide whether it compiles. (a) is a
+capability refusal by CLAUDE.md's standing bar.
+
+### newtype-operators — a newtype cannot restrict or redirect its base type's operators — raised 2026-12-03
+
+**A design question, filed by the coordinator** while ruling on `std:date` (#11548). A brand
+`type T = new i64` inherits every arithmetic operator of its base, only within the same brand.
+A newtype whose base operators are wrong for it cannot say so, and cannot say what `+` should mean
+across two brands. `std:date` pays for it in its header: "The brand refuses `Instant + Duration`
+but not `Instant + Instant`, so step with `plus`/`minus` and measure with `since`".
+
+**Witness** (`vl run`, seed at `origin/master` 2026-12-03):
+
+```vl
+type Instant = new i64
+type Duration = new i64
+const a = 1000 as Instant
+const b = 2000 as Instant
+print(((a + b) as i64))   // 3000: two instants add, which means nothing
+print(((a * b) as i64))   // 2000000: so do they multiply
+const e = 9223372036854775807 as Duration
+print(((e + (5 as Duration)) as i64))   // -9223372036854775804: a brand's + wraps like i64's
+// while `(1000 as Instant) + (5 as Duration)` is refused: "operator '+' mixes Instant and Duration"
+```
+
+**Options.**
+(a) **A brand inherits no operators.** Every arithmetic use goes through a function or an
+explicit `as` to the base. This is the safest choice, but it breaks every existing brand that
+adds (index and handle brands).
+(b) **Opt-in operator declarations on a brand**, as `export function "[]"` already dispatches
+indexing: `function "+"(self: Instant, d: Duration): Instant`. A declared operator replaces the
+inherited one for that pair, and an `Instant + Instant` with no declaration is refused once the
+brand declares any `"+"`.
+(c) **Status quo**, with the gap documented per module (today's `std:date` header).
+
+**Recommendation: (b).** It reuses the `"[]"` dispatch, so no new syntax is needed. It is
+additive, because a brand that declares nothing keeps today's behaviour. It lets `std:date`
+spell `t + d` and `b - a` and refuse `a + b`. A design doc owes the interaction with compound
+assignment (`+=`), with the generic numeric intrinsics (`abs`, `min`, `max`), and with how a
+cross-brand operator is found when neither operand's module is imported.
+
 ## E. Pending asks with no section above — one line each
 
 These were listed in `ROADMAP.md` with no section here. Each line states the question it owes and
