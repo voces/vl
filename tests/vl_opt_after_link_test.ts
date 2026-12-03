@@ -104,6 +104,7 @@ const readersOf = (file: string, src: string, globals = FLAVOUR_GLOBALS): string
     for (const g of globals) {
       if (!new RegExp(`\\b${g}\\b`).test(code)) continue;
       if (/^\s*[A-Za-z0-9_]+,\s*$/.test(code)) continue; // an import list entry
+      if (/^import \{[^}]*\} from /.test(code)) continue; // a one-line import
       if (/^export let /.test(code)) continue; // the declaration
       if (fn === "setOptimized" || fn === "setLowMemoryUnused") continue;
       out.add(`${file}:${fn} ${g}`);
