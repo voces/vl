@@ -693,6 +693,11 @@ test("the harness's own variables are inert, and the host never reads one", asyn
   } finally {
     await Deno.remove(tmp, { recursive: true });
   }
+  // Nor can the guest: the seed imports nothing, so it reaches the environment only through
+  // the host's export calls and commands classified below, none of which forwards a variable;
+  // and no compiler or std source names one.
+  const seed = new WebAssembly.Module(await Deno.readFile(COMPILER));
+  expect(WebAssembly.Module.imports(seed), [], "the seed's imports");
   const cache = await Deno.readTextFile(`${ROOT}/scripts/vl-host/src/compile_cache.rs`);
   const list = cache.match(/const HARNESS: &\[&str\] = &\[([^\]]*)\]/)?.[1];
   const names = [...(list ?? "").matchAll(/"([A-Z_]+)"/g)].map((x) => x[1]);
@@ -704,6 +709,16 @@ test("the harness's own variables are inert, and the host never reads one", asyn
       if (new RegExp(`"${n}"`).test(text)) {
         throw new Error(`${e.name} reads ${n}, which the compile cache treats as inert`);
       }
+    }
+  }
+  const guest = (dir: string): string[] =>
+    [...Deno.readDirSync(dir)].flatMap((e) =>
+      e.isDirectory ? guest(`${dir}/${e.name}`) : e.name.endsWith(".vl") ? [`${dir}/${e.name}`] : []
+    );
+  for (const f of [...guest(`${ROOT}/compiler`), ...guest(`${ROOT}/std`)]) {
+    const text = await Deno.readTextFile(f);
+    for (const n of names) {
+      if (text.includes(n)) throw new Error(`${f} names ${n}, which the compile cache treats as inert`);
     }
   }
 });
