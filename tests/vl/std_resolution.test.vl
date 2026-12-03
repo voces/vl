@@ -1,0 +1,192 @@
+// `std:` resolution and import-specifier refusals: a std module may import another std
+// module, but never a relative path; an absolute, backslash or drive path is refused naming
+// the spelling that works; a malformed `std:` shape and a bare name stay unsupported.
+
+import { fail, it } from "std:test"
+import { runProgram } from "std:process"
+import { startsWith } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, runIn, scratchDir, writeIn } from "./support/harness"
+
+type Mod = { name: string, src: string }
+type Run = { code: i32, text: string }
+
+// A fresh workspace `<dir>/std/<name>.vl` per module plus `<dir>/main.vl`; then
+// `vl check main.vl` with `$VL_STD` pinned to its std dir.
+function checkIn(name: string, std: Mod[], entrySrc: string): Run {
+  const d = scratchDir(name)
+  runProgram("mkdir", ["-p", d + "/std"])
+  for m in std { writeIn(d, "std/" + m.name + ".vl", m.src) }
+  const entry = writeIn(d, "main.vl", entrySrc)
+  const r = runIn(
+    d,
+    [
+      "env",
+      "VL_STD=" + d + "/std",
+      env("VL_BIN"),
+      "check",
+      entry,
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  return {
+    code: r.code,
+    text: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+it(
+  "vl-std: a well-formed std: chain (incl. std-importing-std) resolves clean",
+  () => {
+    const r = checkIn(
+      "stdres-chain",
+      [
+        {
+          name: "outerseed",
+          src: "import { inner } from \"std:innerseed\"\n\nexport function outer(): i32 {\n  return inner() + 1\n}\n",
+        },
+        {
+          name: "innerseed",
+          src: "export function inner(): i32 {\n  return 41\n}\n",
+        },
+      ],
+      "import { outer } from \"std:outerseed\"\n\nprint(outer())\n",
+    )
+    if r.code != 0 {
+      fail(
+        "std-to-std chain should check clean, got code \{r.code}:\n" + r.text,
+      )
+    }
+  },
+)
+
+it(
+  "vl-std: a relative import INSIDE a std module is rejected (the std-internal guard)",
+  () => {
+    const r = checkIn(
+      "stdres-rel",
+      [
+        {
+          name: "badseed",
+          src: "import { helper } from \"./helper\"\n\nexport function broken(): i32 {\n  return helper()\n}\n",
+        },
+      ],
+      "import { broken } from \"std:badseed\"\n\nprint(broken())\n",
+    )
+    if r.code == 0 {
+      fail(
+        "expected the std-internal guard error, but check passed:\n" + r.text,
+      )
+    }
+    if (
+      !r.text.includes("Unsupported import specifier \"./helper\"")
+      || !r.text.includes("std modules import only via `std:` specifiers")
+    ) {
+      fail("expected the std-internal guard diagnostic, got:\n" + r.text)
+    }
+  },
+)
+
+it(
+  "vl-std: an absolute path is refused as one, naming the relative spelling (DV-003)",
+  () => {
+    const r = checkIn(
+      "stdres-abs",
+      [],
+      "import { x } from \"/abs/helper\"\n\nprint(x())\n",
+    )
+    const want = "Unsupported import specifier \"/abs/helper\" — an absolute path is not an import specifier; write the path relative to this file"
+    if r.code == 0 || !r.text.includes(want) {
+      fail("want rc != 0 and \"\{want}\", got \{r.code}:\n" + r.text)
+    }
+    if r.text.includes("a bare name") {
+      fail("an absolute path is not bare:\n" + r.text)
+    }
+  },
+)
+
+type Case = { spec: string, want: string }
+
+it(
+  "vl-std: a backslash path names its forward-slash spelling, and a drive path is absolute",
+  () => {
+    const cases: Case[] = [
+      {
+        spec: ".\\helper",
+        want: "an import path uses forward slashes: write \"./helper\"",
+      },
+      {
+        spec: "..\\lib\\x",
+        want: "an import path uses forward slashes: write \"../lib/x\"",
+      },
+      {
+        spec: "./lib\\x",
+        want: "an import path uses forward slashes: write \"./lib/x\"",
+      },
+      {
+        spec: "C:/proj/helper",
+        want: "an absolute path is not an import specifier",
+      },
+      {
+        spec: "C:\\proj\\helper",
+        want: "an absolute path is not an import specifier",
+      },
+      {
+        spec: "std:a\\b",
+        want: "Unsupported import specifier",
+      },
+    ]
+    let i = 0
+    for c in cases {
+      const r = checkIn(
+        "stdres-bs\{i}",
+        [],
+        "import { x } from \"" + c.spec + "\"\n\nprint(x())\n",
+      )
+      let wrong = r.text.includes("a bare name")
+        || r.text.includes("write \"C:")
+      if startsWith(c.spec, "std:") { wrong = r.text.includes("std:a/b") }
+      if r.code == 0 || !r.text.includes(c.want) || wrong {
+        fail(
+          "\{c.spec}: want rc != 0 and \"\{c.want}\", got \{r.code}:\n" + r.text,
+        )
+      }
+      i = i + 1
+    }
+  },
+)
+
+it("vl-std: malformed std: shapes and bare specifiers stay unsupported", () => {
+  const cases: Case[] = [
+    {
+      spec: "std:Fmt",
+      want: "a std module is `std:` then lower-case segments",
+    },
+    {
+      spec: "fmt",
+      want: "an import names a relative path (\"./fmt\") or a std module (\"std:fmt\")",
+    },
+  ]
+  let i = 0
+  for c in cases {
+    const r = checkIn(
+      "stdres-bad\{i}",
+      [],
+      "import { x } from \"" + c.spec + "\"\n\nprint(x())\n",
+    )
+    if r.code == 0 {
+      fail("`\{c.spec}` should be unsupported, but check passed:\n" + r.text)
+    }
+    if (
+      !r.text.includes("Unsupported import specifier")
+      || !r.text.includes(c.want)
+    ) {
+      fail(
+        "`\{c.spec}` should report an unsupported specifier with \"\{c.want}\", got:\n"
+          + r.text,
+      )
+    }
+    i = i + 1
+  }
+})
