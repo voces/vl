@@ -613,9 +613,15 @@ test("args: the command-line parse is an action; each flag family misses, a hit 
     expect((await vl(["run", "main.vl"], p, { VL_COMPILER_WASM: seed })).args[0], "miss", "the seed overwritten");
     // A parse that asked the host about a file stores nothing: an unknown flag (its realpath
     // words the error) and a memory flag on a file (its bytes are read for the wasm magic).
+    const refused = ["miss", "not stored (the parse asked the host)"];
     for (const argv of [["run", "--bogus"], ["run", "built.wasm", "--initial-memory=65536"]]) {
-      expect((await vl(argv, p)).args, ["miss"], `${argv.join(" ")}: not stored`);
-      expect((await vl(argv, p)).args, ["miss"], `${argv.join(" ")}: still a miss`);
+      expect((await vl(argv, p)).args, refused, `${argv.join(" ")}: not stored`);
+      expect((await vl(argv, p)).args, refused, `${argv.join(" ")}: still a miss`);
+    }
+    // Any request at all refuses the store, so a host request a later seed's parse adds is
+    // refused too: `$VL_TEST_ARGS_REQUEST=1` counts one on a parse that asked nothing.
+    for (let i = 0; i < 2; i++) {
+      expect((await vl(["run", "main.vl"], p, { VL_TEST_ARGS_REQUEST: "1" })).args, refused, "a faked request");
     }
     // Controls: an inert variable hits, a keyed one misses, a bypass one is off, and verify
     // mode covers the kind.

@@ -335,12 +335,12 @@ fn parse_command_line(argv: &[String]) -> CommandLine {
         action.as_ref(),
         &read_module_key,
         || {
-            let mut sink = PumpOut { capture: Some(Vec::new()), side_effect: false };
+            let mut sink = PumpOut { capture: Some(Vec::new()), side_effect: false, requests: 0 };
             Ok((from_compiler(pump_session(&args, &compiler, &color, None, &mut sink))?, sink))
         },
         |r| {
             let (code, sink) = r.as_ref().ok()?;
-            (!sink.side_effect).then(|| pack_check_result(*code, sink))
+            args_storable(sink).then(|| pack_check_result(*code, sink))
         },
         |bytes| match unpack_check_result(&bytes) {
             Some(r) => Ok(r),
@@ -367,6 +367,19 @@ fn parse_command_line(argv: &[String]) -> CommandLine {
             std::process::exit(code);
         }
     }
+}
+
+/// Whether a command-line parse may be stored: its key covers only what is staged, so a parse
+/// that asked the host anything at all (a realpath, a file's bytes, or a request a later seed
+/// adds) is never stored. `$VL_TEST_ARGS_REQUEST=1` counts one more request, for the test that
+/// a new one is refused.
+fn args_storable(sink: &PumpOut) -> bool {
+    let faked = std::env::var("VL_TEST_ARGS_REQUEST").is_ok_and(|v| v == "1");
+    let ok = !sink.side_effect && sink.requests + usize::from(faked) == 0;
+    if !ok {
+        compile_cache::trace("args not stored (the parse asked the host)");
+    }
+    ok
 }
 
 /// A record value: `\\n` is a newline and `\\\\` a backslash.
@@ -9136,6 +9149,8 @@ fn cli_pump(args: &[String]) -> Result<()> {
 struct PumpOut {
     capture: Option<Vec<(bool, String)>>,
     side_effect: bool,
+    /// How many commands the guest issued other than printing and finishing.
+    requests: usize,
 }
 
 impl PumpOut {
@@ -9210,7 +9225,7 @@ fn check_cached(
         action.as_ref(),
         &read_module_key,
         || {
-            let mut sink = PumpOut { capture: Some(Vec::new()), side_effect: false };
+            let mut sink = PumpOut { capture: Some(Vec::new()), side_effect: false, requests: 0 };
             match pump_session(args, compiler, color_arg, fault, &mut sink) {
                 Ok(code) => Ok((code, sink)),
                 Err(e) => {
@@ -9263,7 +9278,7 @@ fn unpack_check_result(b: &[u8]) -> Option<(i32, PumpOut)> {
         lines.push((to_err, String::from_utf8(text.to_vec()).ok()?));
         at += 9 + n;
     }
-    Some((code, PumpOut { capture: Some(lines), side_effect: false }))
+    Some((code, PumpOut { capture: Some(lines), side_effect: false, requests: 0 }))
 }
 
 /// One pump session in a fresh compiler instance: load the compiler, stage argv (with
@@ -9383,7 +9398,11 @@ fn pump_session(
         if step.is_err() {
             note_trap_site(&mut store, &inst);
         }
-        match step? {
+        let cmd = step?;
+        if !matches!(cmd, CMD_DONE | CMD_PRINT_OUT | CMD_PRINT_ERR) {
+            sink.requests += 1;
+        }
+        match cmd {
             CMD_DONE => break,
             CMD_LIST_DIR => {
                 // List one directory (no recursion, no skip-list, no glob — all VL
