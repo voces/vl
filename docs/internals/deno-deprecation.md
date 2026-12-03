@@ -232,7 +232,7 @@ with the TS host). Split by subject:
   rule (a failure is a thrown `Error` with want/got, which `node --test` reports as-is). Ruled by the
   coordinator, not the owner; the owner may overrule it.
 
-- **The population, by family (2026-12-03, after the oracle move: 269 `tests/*_test.ts`).**
+- **The population, by family (2026-12-03, after the playground family: 268 `tests/*_test.ts`).**
   A family moves as one PR, with the same test count on both sides, file by file. The target
   runner follows what the file tests, not its name: TS that outlives the compiler goes to
   `node --test`, a check over repo files to a `.vl` script, a program's behaviour to `vl test`.
@@ -240,7 +240,7 @@ with the TS host). Split by subject:
   | Family | Files | Target | Notes |
   |---|---|---|---|
   | `lsp_*` | 0 (43 moved) | `node --test` | Done: `tests/node/lsp_*.ts`, below. |
-  | `playground_*` | 2 | `node --test` | 2 moved in J1 PR 8, 3 in J2 PR 3. `lsp_parity` and `theme` read repo files; check before moving. |
+  | `playground_*` | 0 | `node --test` | Done: 2 moved in J1 PR 8, 3 in J2 PR 3, `lsp_parity` and `theme` in J2 PR 5. |
   | `oracle_*` | 0 | `node --test` | Done: `tests/node/oracle_*.ts` with `scripts/oracle/` on Node (J2 PR 4). |
   | `ci_*`, `tests_readme`, `roadmap_honest`, `budget_*`, `ir_*`, `keyword_vocabulary` | 18 | `.vl` (repo-meta) | Readers of ci.yml, docs and ratchet files. |
   | `cases_wasm_*` | 4 | `vl test` | The oracle; needs the directive-corpus runner. |
@@ -283,6 +283,9 @@ with the TS host). Split by subject:
   8), same names, all passing. `oracle_smoke` reads `docs/spec/`, so it stays on
   `.github/docs-checks.txt`; the docs-only step runs that list's `tests/node/` entries under
   `node --test`, and `ci_docs_only_test.ts` now scans `tests/node/` for doc readers too.
+- **J2 PR 5, the playground family closed (2026-12-03).** `playground_lsp_parity` (reads the
+  server's and the adapter's sources) and `playground_theme` moved to `tests/node/`: 10 tests on
+  Deno, 10 on Node (6, 4), same names, all passing. No `playground_*_test.ts` is left.
 
 ### J3 — build/dev scripts
 - **`gen-std` — DONE (2026-12-03):** `scripts/gen-std.vl` replaces `scripts/gen-std.ts` (ported
