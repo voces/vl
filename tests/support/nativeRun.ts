@@ -58,14 +58,16 @@ const reasonOf = (trap: string): string => {
 const lines = (text: string): string[] =>
   text === "" ? [] : text.replace(/\n$/, "").split("\n");
 
-/** Run `wasm` on the native host. The module file lives only for the spawn. */
-export const nativeRun = async (wasm: Uint8Array): Promise<NativeOutcome> => {
+/** Run `wasm` on the native host, or with `engine` on that JavaScript engine through
+ * `vl run --engine=<engine>` (a test pinning a JS engine's limits). The module file lives only for
+ * the spawn; a trap is classified only on wasmtime, whose messages `TRAP_REASONS` names. */
+export const nativeRun = async (wasm: Uint8Array, engine?: "node"): Promise<NativeOutcome> => {
   const file = await Deno.makeTempFile({ prefix: "vl-oracle-", suffix: ".wasm" });
   await Deno.writeFile(file, wasm);
   let out: Deno.CommandOutput;
   try {
     out = await new Deno.Command(VL, {
-      args: ["run", file],
+      args: engine ? ["run", `--engine=${engine}`, file] : ["run", file],
       env: { RUST_BACKTRACE: "0", NO_COLOR: "1" },
       stdout: "piped",
       stderr: "piped",
@@ -81,6 +83,7 @@ export const nativeRun = async (wasm: Uint8Array): Promise<NativeOutcome> => {
   const stdout = new TextDecoder().decode(out.stdout);
   if (out.success) return { kind: "ran", logs: lines(stdout) };
   const stderr = new TextDecoder().decode(out.stderr);
+  if (engine) return { kind: "refused", message: stderr.trim() };
   // A memory fault nests the trap under a numbered cause: `1: wasm trap: ...`.
   const trap = stderr.match(/^\s*(?:\d+:\s*)?wasm trap: (.*)$/m);
   if (trap === null) return { kind: "refused", message: stderr.trim() };

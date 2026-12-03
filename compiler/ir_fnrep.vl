@@ -207,6 +207,7 @@ import {
   nodeTyRecordIn,
   nodeTySetGrow,
 } from "./check_node_tys"
+import { unwrapParen } from "./emit_base"
 import { gckDrop } from "./emit_nullable_rets"
 import { structRowOfRecordTy } from "./emit_shape_rows"
 import { irTyOpen } from "./ir_verify"
@@ -219,6 +220,7 @@ import {
   fnrepFaultSet,
   fnrepMintedNote,
   fnrepSwitchOn,
+  lvExitLoops,
   monoGen,
   monoInstFe,
   monoInstOrig,
@@ -1930,11 +1932,10 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
           i = i + 1
         }
       } else {
+        // `mrFields` is in kid order already; `mrLayout` orders the row's slots, not the kids.
         let i = 0
         while i < r.mrFields.length {
-          const k = if i < r.mrLayout.length { r.mrLayout[i] } else { i }
-          const o = r.mrFields[i]
-          fieldWrite(dP, rec, k, varTy(f, dst), fnPos, f, o)
+          fieldWrite(dP, rec, i, varTy(f, dst), fnPos, f, r.mrFields[i])
           i = i + 1
         }
       }
@@ -2789,6 +2790,7 @@ export let decHeldForeignCall = 0
 export let decHeldForeignRoots: i32[] = []
 export let decHeldNeverCall = 0
 export let decHeldGenericAlias = 0
+export let decHeldLoopValue = 0
 export let decHeldMapResult = 0
 export let decHeldIdentity = 0
 export let decHeldHigher = 0
@@ -2833,6 +2835,7 @@ export function irFnrepRetype(): i32 {
   decHeldForeignRoots = []
   decHeldNeverCall = 0
   decHeldGenericAlias = 0
+  decHeldLoopValue = 0
   decHeldMapResult = 0
   decHeldIdentity = 0
   decHeldHigher = 0
@@ -3032,6 +3035,28 @@ export function irFnrepRetype(): i32 {
       decWhy[r] = "held-generic-alias"
       continue
     }
+    // A loop or labelled block's value reaches its binding through a carrier the loop-value rewrite
+    // typed at today's storage; a class one of whose values leaves such a loop keeps it.
+    let loopValue = false
+    for c3 in crOf[r] ?? [] {
+      if (
+        c3 >= 0
+        && c3 < crNode.length
+        && lvExitLoops.has(unwrapParen(crNode[c3]))
+      ) {
+        loopValue = true
+      }
+    }
+    let i5 = 0
+    while i5 < nodes.length {
+      if lvExitLoops.has(nodes[i5]) { loopValue = true }
+      i5 = i5 + 2
+    }
+    if loopValue {
+      decHeldLoopValue = decHeldLoopValue + 1
+      decWhy[r] = "held-loop-value"
+      continue
+    }
     // Each arm returns a map at its own unit's row, where today's closure call joins them at the
     // call's; a converter takes the two rows as one, so a multi-member class returning a map keeps
     // today's storage (D18302).
@@ -3092,7 +3117,9 @@ export function irFnrepRetype(): i32 {
     const recN: i32[] = []
     const recNm: string[] = []
     const recOk = recordNodes(ps, kidHome, kidName, allOf, recN, recNm)
-    if called || (nodes.length == 0 && recN.length == 0) {
+    // A place the re-type cannot name (`retypeNodes`' empty answer) would keep today's storage
+    // beside a re-typed record; the class is held whole.
+    if called || nodes.length == 0 && (recN.length == 0 || unnamedPlace(ps)) {
       decHeldShape = decHeldShape + 1
       decWhy[r] = "held-shape"
       continue
@@ -3523,6 +3550,16 @@ function isRecordFieldRead(x: i32): boolean {
 
 // The nodes a class's places are typed by: each declaration, its annotation and its reads, and
 // each temp's defining node; [] when a place has none.
+// Whether a place `retypeNodes` re-types has no node to name.
+function unnamedPlace(ps: i32[]): boolean {
+  for q in ps {
+    const kd = placeKind[q]
+    if kd == "p" || kd == "r" || kd == "t" || kd == "f" { continue }
+    if placeNodeOf(q) < 0 { return true }
+  }
+  return false
+}
+
 function retypeNodes(ps: i32[]): i32[] {
   const out: i32[] = []
   for q in ps {
@@ -3566,6 +3603,27 @@ function readsOf(root: i32, d: i32, out: i32[]) {
   return 0
 }
 
+function readsNote(root: i32, d: i32, x: i32) {
+  const k = keyNN("r", root, d)
+  const xs = readsByDecl[k] ?? []
+  xs.push(x)
+  readsByDecl[k] = xs
+  return 0
+}
+
+// The `Ident` an assignment `x = v` (or a parenthesised one) at node `n` writes, or -1.
+function assignTargetOf(n: i32): i32 {
+  let x = n
+  while x >= 0 && x < P.nodes.length && nodeAt(x) is Paren {
+    const pn = nodeAt(x)
+    x = if pn is Paren { pn.parInner } else { -1 }
+  }
+  if x < 0 || x >= P.nodes.length { return -1 }
+  const b = nodeAt(x)
+  if !(b is BinExpr) || b.binOp != "=" || b.binCompound != "" { return -1 }
+  return if nodeAt(b.binLeft) is Ident { b.binLeft } else { -1 }
+}
+
 function readsIndex(root: i32) {
   readsWalked[root] = true
   const seen: {[i32]: boolean} = Map()
@@ -3575,10 +3633,13 @@ function readsIndex(root: i32) {
     if x < 0 || x >= P.nodes.length { continue }
     if nodeAt(x) is Ident && !seen.has(x) {
       seen[x] = true
-      const k = keyNN("r", root, identDeclOf(x))
-      const xs = readsByDecl[k] ?? []
-      xs.push(x)
-      readsByDecl[k] = xs
+      readsNote(root, identDeclOf(x), x)
+    }
+    // An assignment's value is its target's: it, and the parentheses around it, read the target.
+    const at = assignTargetOf(x)
+    if at >= 0 && !seen.has(x) {
+      seen[x] = true
+      readsNote(root, identDeclOf(at), x)
     }
     for k in nodeChildren(x) { stack.push(k) }
   }
