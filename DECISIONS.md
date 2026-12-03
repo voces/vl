@@ -12016,6 +12016,11 @@ promise of no writes.
 would split (DECISIONS "Record covariance", B). A view rep (option B) is the later route for the
 refused shapes.
 
+**Declared instance headers (coordinator ruling, 2026-12-02).** A declared generic's instance is
+built from its template under the instance's bindings, so a record parameter its caller built or
+stored wider than the type parameter is read at that record: header parameter pins cover the
+parameter and its annotation node (D14760). No copy is made.
+
 **Option B's surface (owner rulings, 2026-11-12; open-rulings `width-view-*`).** A storage that
 receives two layouts becomes a view implicitly, with no spelling. `is` may narrow a view back to its
 concrete record. `==` on two views holds when the same concrete type is underneath and every field
