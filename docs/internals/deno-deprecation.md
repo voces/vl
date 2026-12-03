@@ -128,13 +128,21 @@ already removes it; spend effort only on the genuinely Deno-specific residue (J1
   `vl_extern_link`'s merged modules. `vl_print_imports` and `vl_host_gc_constructors` read
   imports with `importEntries` (`tests/support/wasmSections.ts`, checked against V8's list on 18
   modules) instead of `WebAssembly.Module`.
-- **Open, the rest of J1:** sites whose claim is a JS embedder's, for `node --test`: the
-  `linkV8` halves and JS-function externs of `vl_extern_link`, `vl_extern`, `vl_extern_global`;
+- **PR 6, the extern suites (2026-12-03).** The JS embedder's half of `extern` moved to
+  `tests/node/extern.ts`: the JS-function externs of `vl_extern` (`: void` in every position, a
+  `: void` link, the `: never` trap, the loop variable), `vl_extern_global`'s host
+  `WebAssembly.Global` cells, live exported globals and its link (with the mutability
+  LinkErrors), and `vl_extern_link`'s three instance links, over units now shared through
+  `tests/support/externUnits.ts`. The Deno halves read sections with `importEntries`/
+  `exportEntries` and run `vl_extern_global`'s merged modules on `nativeRun`. The `node --test`
+  files share `tests/node/support/vl.ts`. 25 tests became 26 (16 Deno, 10 Node): the export test
+  split into its section read and its instance.
+- **Open, the rest of J1:** sites whose claim is a JS embedder's, for `node --test`:
   `vl_import_memory` (`vl run` refuses the link flags); the views in `vl_initial_memory` and
   `vl_shared_memory`; the Workers of `vl_shared_memory` and `vl_shared_memory_bands`; V8's trap
   offsets in `vl_addr2line`; the playground runtime in `playground_lsp_wasm` and
   `playground_trap_frames`. Smaller: `vl_opt_inline_const` (a hand-written module importing
-  `env.print`), and the import/export reads in `vl_extern`, `vl_extern_global`, `vl_addr2line`.
+  `env.print`), and the export reads in `vl_addr2line`.
   `scripts/wasm-runner-census.vl` matches only `WebAssembly.instantiate` and misses
   `new WebAssembly.Instance` and the playground's `runProgram`, so it lists only part of this.
 - **The 13 V8-only `@skip` cases run (2026-12-03).** The fs/args floor cases carried `@skip`
