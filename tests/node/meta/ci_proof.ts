@@ -92,6 +92,10 @@ const CI_RUNS: Record<string, string[]> = {
   "deno lint": ["run: deno lint\n"],
   "node tests": ["- name: JS-side tests (node --test)", "run: npm run test:node"],
   "node meta tests": ["- name: Repo-meta tests (node --test)", "run: npm run test:meta"],
+  "vl tests": [
+    "- name: vl test suite (tests/vl)",
+    "run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm",
+  ],
   "inventory refs": [],
   "capability probes": [
     "-- --live-sites --compiler build/vl-compiler.wasm",

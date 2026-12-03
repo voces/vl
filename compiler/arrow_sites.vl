@@ -1,0 +1,108 @@
+// The instance-key entries of L2's arrow bound (l2 design §2.2): one per call, in a function's
+// body, of a parameter its binding gives a function value. Each binds that call's result hole
+// to the value's own result at the call's arguments, the join over a set's members (§4.1). The
+// parameter's entry stays the open signature; storage is not decided here (§10).
+import { Call, FuncDecl, P, nodeAt } from "./ast"
+import {
+  HD_RET,
+  hdAlt,
+  hdKidsOfBase,
+  hdKind,
+  hdRowOf,
+  holePinHeldSet,
+} from "./check_hole_pins"
+import { nodeTyIxOf } from "./check_node_tys"
+import { T, TyFunc, TyVar, tyAt } from "./check_types"
+import { bindOf } from "./check_leaf_steps"
+import { joinTys, substTyDeepOf, widenLitTy } from "./check_relate_core"
+import { elabTyClosed, fnTagMembers, fnTagSetOfTy } from "./check_elab_cap"
+
+// Appends to `names`/`tys`, a canonical binding of `decl`, the result entry of each call of a
+// parameter the binding gives a function type, in checking order, so a call whose argument is an
+// earlier call's result reads that entry. A call left open adds none.
+export function arrowSiteEntries(decl: i32, names: string[], tys: i32[]) {
+  if decl < 0 || decl >= P.nodes.length { return 0 }
+  const dn = nodeAt(decl)
+  if !(dn is FuncDecl) { return 0 }
+  for p in dn.fnParams {
+    const pt = arrowTyAt(p)
+    if pt >= 0 && pt < T.tys.length {
+      const pv = tyAt(pt)
+      if pv is TyVar {
+        const b = bindOf(names, tys, pv.tvName)
+        if b >= 0 && b < T.tys.length && tyAt(b) is TyFunc {
+          // Solving a site's result is a probe: it notes no hole pin.
+          const held = holePinHeldSet(true)
+          for kid in hdKidsOfBase[pt] ?? [] {
+            arrowSiteEntry(kid, b, names, tys)
+          }
+          holePinHeldSet(held)
+        }
+      }
+    }
+  }
+  return 0
+}
+
+// The entry for derived hole `kid` when it is a call's result: function type `fnTy`, or each
+// member of its set, at the call's arguments under `names`/`tys`. A result that is itself a
+// function value is a storage question (§10) and adds no entry.
+function arrowSiteEntry(kid: i32, fnTy: i32, names: string[], tys: i32[]) {
+  const row = hdRowOf(kid)
+  if row < 0 || hdKind[row] != HD_RET { return 0 }
+  const kv = tyAt(kid)
+  if !(kv is TyVar) || bindOf(names, tys, kv.tvName) >= 0 { return 0 }
+  const site = hdAlt[row]
+  if site < 0 || site >= P.nodes.length { return 0 }
+  const c = nodeAt(site)
+  if !(c is Call) { return 0 }
+  const args: i32[] = []
+  for a in c.callArgs {
+    const t = substTyDeepOf(arrowTyAt(a), names, tys, "")
+    if t < 0 || t >= T.tys.length || !elabTyClosed(t) { return 0 }
+    args.push(widenLitTy(t))
+  }
+  // The binding's own signature at the call shape, and every member of its set, must give one
+  // result; when they disagree the call reads its result per member.
+  let r = arrowResultAt(fnTy, args)
+  const s = fnTagSetOfTy(fnTy)
+  const members = if s >= 0 { fnTagMembers(s) } else { [] }
+  for m in members {
+    const mr = arrowResultAt(arrowTyAt(m), args)
+    if mr < 0 { return 0 }
+    if r >= 0 && (joinTys(r, mr) != r || joinTys(mr, r) != mr) { return 0 }
+    r = mr
+  }
+  if r < 0 || r >= T.tys.length || !elabTyClosed(r) || tyAt(r) is TyFunc {
+    return 0
+  }
+  names.push(kv.tvName)
+  tys.push(r)
+  return 0
+}
+
+// Function type `fnTy`'s result with its own parameter variables at `args`; -1 when its arity
+// differs or the result stays open.
+function arrowResultAt(fnTy: i32, args: i32[]): i32 {
+  if fnTy < 0 || fnTy >= T.tys.length { return -1 }
+  const f = tyAt(fnTy)
+  if !(f is TyFunc) || f.fnParamTypes.length != args.length { return -1 }
+  const pNames: string[] = []
+  const pTys: i32[] = []
+  let i = 0
+  while i < args.length {
+    const pv = tyAt(f.fnParamTypes[i])
+    if pv is TyVar {
+      pNames.push(pv.tvName)
+      pTys.push(args[i])
+    }
+    i = i + 1
+  }
+  const r = substTyDeepOf(f.fnRet, pNames, pTys, "")
+  if r < 0 || r >= T.tys.length || !elabTyClosed(r) { return -1 }
+  return r
+}
+
+// Node `ix`'s template type: the solver's one read of the checker's type column, so INST's single
+// reader replaces this call alone.
+function arrowTyAt(ix: i32): i32 { return nodeTyIxOf(ix) }

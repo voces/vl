@@ -85,7 +85,6 @@ vl_help_test.ts 2.0
 vl_addr2line_test.ts 1.8
 vl_std_float_text_test.ts 1.7
 vl_invalid_module_types_test.ts 1.7
-vl_large_output_test.ts 1.5
 vl_std_process_test.ts 1.5
 vl_sentinel_index_test.ts 1.5
 vl_dup_census_test.ts 1.5
@@ -172,11 +171,9 @@ vl_check_hygiene_test.ts 0.2
 vl_buffer_bytes_trap_message_test.ts 0.2
 vl_std_fs_permission_test.ts 0.2
 vl_ufcs_import_suffix_test.ts 0.2
-vl_reexport_abi_test.ts 0.2
 vl_check_module_lint_test.ts 0.2
 vl_check_exclude_test.ts 0.2
 vl_empty_array_cast_hint_test.ts 0.2
-vl_global_promotion_test.ts 0.2
 vl_std_cmd_test.ts 0.1
 vl_query_entry_only_test.ts 0.1
 vl_diag_span_test.ts 0.1
