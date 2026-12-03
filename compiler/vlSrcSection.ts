@@ -14,7 +14,7 @@
 //
 // This file is dependency-free and host-agnostic on purpose: it takes bytes and a stack
 // string and returns lines. It lives in `compiler/` beside `coreTypes.ts` so the browser
-// playground (`playground/src/*`) imports it with no test code; `vl_trap_source_frames_test.ts`
+// playground (`playground/src/*`) imports it with no test code; `tests/vl/trap_source_frames.test.vl`
 // grades it against the native host's reader through `tests/support/jsHostTrapFrames.ts`.
 
 /** One `[from, to)` byte range of the module, and where its source anchor is. */

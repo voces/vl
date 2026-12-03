@@ -134,7 +134,6 @@ vl_list_walk_hoist_test.ts 0.7
 vl_export_budget_test.ts 0.7
 vl_std_base64_test.ts 0.7
 vl_seed_size_test.ts 0.7
-vl_trap_source_frames_test.ts 0.7
 vl_shorthand_first_field_test.ts 0.7
 selfhost_native_gc_test.ts 0.6
 vl_compiler_trap_banner_test.ts 0.6
