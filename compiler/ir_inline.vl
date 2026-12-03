@@ -51,7 +51,6 @@ import {
 import { Call, nodeAt, ufcsModOfNode } from "./ast"
 import { emitFail } from "./emit_bytes"
 import { fnStmts, gOptimized } from "./emit_state"
-import { repNeverRep } from "./emit_rep"
 import {
   memAccessPlanOf,
   memAddrPlanWith,
@@ -211,7 +210,7 @@ function leafRoot(f: IrFn): i32 {
 }
 
 // Whether leaf `f` ending at `root` reads each parameter exactly once, in parameter order, so a
-// copy can read the caller's argument temps where they stand; otherwise they are spilled.
+// copy can read the caller's argument temps where they stand (`copyUnordered` otherwise).
 function leafOrdered(f: IrFn, root: i32): boolean {
   const reads: i32[] = []
   leafReads(f, root, reads)
@@ -431,7 +430,9 @@ function inlineAt(f: IrFn, bd: IlBody, i: i32): boolean {
     return false
   }
   if c.caArgs.length != g.irParams.length { return false }
-  if !oneModule(f.irNodeAt[callId], c.caCallee) { return false }
+  if !memLowFoldFits(0) && !oneModule(f.irNodeAt[callId], c.caCallee) {
+    return false
+  }
   const root = ilRoot[c.caCallee] ?? -1
   if root < 0 { return false }
   const gEnd = g.irNodes[root]
@@ -454,7 +455,7 @@ function inlineAt(f: IrFn, bd: IlBody, i: i32): boolean {
     cp.icArgs[g.irParams[p]] = a
     p = p + 1
   }
-  if !leafOrdered(g, root) { return spillAt(f, bd, i, cp, c) }
+  if !leafOrdered(g, root) { return copyUnordered(f, bd, i, cp, c) }
   // The leaf's reads in lowering order: each argument temp anchors the copies after it, which
   // keeps the caller's pending temps in the order they are read.
   const reads = ilReads[c.caCallee] ?? []
@@ -552,6 +553,7 @@ function copyEnd(f: IrFn, callId: i32, cp: IlCopy, callee: i32): boolean {
 // Whether call node `callAt` and the function at `fnStmts` slot `callee` belong to one module. A
 // copy of another module's body would let a body edit that keeps its interface hash change this
 // module's code, which the incremental cache would not rebuild. A build with no merge is one file.
+// The low-memory promise copies accessors across modules as it always has (PL-061).
 function oneModule(callAt: i32, callee: i32): boolean {
   if callee < 0 || callee >= fnStmts.length { return false }
   const m = ufcsModOfNode(fnStmts[callee])
@@ -559,34 +561,27 @@ function oneModule(callAt: i32, callee: i32): boolean {
   return ufcsModOfNode(callAt) == m
 }
 
-// Copies the call at `b[i]` of a leaf that reads a parameter twice or out of order: each argument
-// temp is first assigned, in argument order, to a local of its own, which the copy reads as often
-// as the leaf does; the copy's lets then follow, all just before the call.
-function spillAt(f: IrFn, bd: IlBody, i: i32, cp: IlCopy, c: RCall): boolean {
+// Copies the call at `b[i]` of a leaf that reads a parameter twice, out of order or not at all,
+// where no `-O` follows: only when every argument is a parameter, a local or a constant, which
+// the copy may read as often as it likes; an argument temp may be staged, so the call stays.
+function copyUnordered(
+  f: IrFn,
+  bd: IlBody,
+  i: i32,
+  cp: IlCopy,
+  c: RCall,
+): boolean {
   const g = cp.icF
-  const callId = bd.ibB[i]
-  const at = f.irNodeAt[callId]
-  const list = bd.ibBefore[i] ?? []
-  let p = 0
-  while p < g.irParams.length {
-    const a = c.caArgs[p]
+  // The inliner runs only where no `-O` follows or under the low-memory promise (`inlineOn`).
+  if memLowFoldFits(0) { return false }
+  for a in c.caArgs {
     if a is OVar {
-      if a.ov >= 0 && a.ov < f.irVars.length && f.irVars[a.ov].vKind == "temp" {
-        const l = irVarNew(
-          f,
-          f.irVars[a.ov].vRep,
-          f.irVars[a.ov].vTy,
-          "local",
-          -1,
-        )
-        const asg: IrNode = { asDst: l, asSrc: a }
-        list.push(irNodeNew(f, asg, -1, repNeverRep(), at))
-        const lo: Opnd = { ov: l }
-        cp.icArgs[g.irParams[p]] = lo
+      if a.ov < 0 || a.ov >= f.irVars.length || f.irVars[a.ov].vKind == "temp" {
+        return false
       }
     }
-    p = p + 1
   }
+  const list = bd.ibBefore[i] ?? []
   for v in ilReads[c.caCallee] ?? [] {
     if g.irVars[v].vKind != "param" {
       const d = leafDef(g, v)
@@ -606,7 +601,7 @@ function spillAt(f: IrFn, bd: IlBody, i: i32, cp: IlCopy, c: RCall): boolean {
     }
   }
   bd.ibBefore[i] = list
-  return copyEnd(f, callId, cp, c.caCallee)
+  return copyEnd(f, bd.ibB[i], cp, c.caCallee)
 }
 
 // The immediate a copied i32 operation of immediates at rep `rep` computes, or null: an argument
