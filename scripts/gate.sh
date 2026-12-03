@@ -34,6 +34,10 @@ case "$PWD" in */.claude/worktrees/*) [ "${GATE_IN_WORKTREE:-0}" = 1 ] || [[ " $
 export VL_STD="${VL_STD:-$PWD/std}"
 # An invalid IR-claimed module is a loud rc 70 in every row, never legacy's fallback bytes.
 export VL_IR_STRICT=1
+# Every row compiles cold: a compile-cache defect must not hide a compiler regression, nor a
+# regression be served from the cache (incremental-compilation-design.md §4.2, gate 4). The
+# cache's own tests turn it back on per spawn.
+export VL_NO_COMPILE_CACHE=1
 # scripts/compat/ stands in for a GNU tool a host lacks (macOS has no `timeout`). It goes LAST
 # on PATH, so wherever the real tool exists (Linux, CI) it still wins and nothing changes.
 export PATH="$PATH:$PWD/scripts/compat"

@@ -70,6 +70,7 @@ const vl = async (
   const env = nativeEnv({
     VL_CACHE_DIR: `${cwd}/../cache`,
     VL_COMPILE_CACHE: "1",
+    VL_NO_COMPILE_CACHE: "0",
     VL_COMPILE_CACHE_TRACE: "1",
     // An ambient verify adds `verified` lines to every trace; a case opts in itself.
     VL_COMPILE_CACHE_VERIFY: "0",
@@ -427,9 +428,14 @@ test("controls: an inert variable hits, a bypass variable neither hits nor store
       [["off (bypass VL_GC_STATS)"], n],
       "bypass on a warm cache",
     );
+    // On by default outside CI; `$CI` turns it off unless asked for by name.
     expect((await vl(BUILD, p, { VL_COMPILE_CACHE: "0" })).trace, [
-      "off (not enabled)",
-    ], "opt-in only");
+      "off (VL_COMPILE_CACHE=0)",
+    ], "turned off by name");
+    expect((await vl(BUILD, p, { VL_COMPILE_CACHE: null, CI: null })).trace, ["hit"], "default, not CI");
+    expect((await vl(BUILD, p, { VL_COMPILE_CACHE: null, CI: "true" })).trace, ["off (CI)"], "default in CI");
+    expect((await vl(BUILD, p, { VL_COMPILE_CACHE: null, CI: "false" })).trace, ["hit"], "CI=false");
+    expect((await vl(BUILD, p, { CI: "true" })).trace, ["hit"], "VL_COMPILE_CACHE=1 in CI");
   } finally {
     await Deno.remove(tmp, { recursive: true });
   }
@@ -592,7 +598,7 @@ test("each seed rung is keyed by the bytes it supplies", async () => {
     const inTree = async () => {
       const env: Record<string, string> = {
         ...Deno.env.toObject(),
-        ...nativeEnv({ VL_CACHE_DIR: `${tmp}/cache`, VL_COMPILE_CACHE: "1" }),
+        ...nativeEnv({ VL_CACHE_DIR: `${tmp}/cache`, VL_COMPILE_CACHE: "1", VL_NO_COMPILE_CACHE: "0" }),
         VL_COMPILE_CACHE_TRACE: "1",
         VL_COMPILE_CACHE_VERIFY: "0",
         PATH,
@@ -780,6 +786,40 @@ test("verify sample:N verifies the hits its day selector picks, and says which",
       "a selected hit is verified",
     );
     expect((await vl(BUILD, p, { VL_COMPILE_CACHE_VERIFY: "sample:1" })).code, 71, "sample:1 is every hit");
+  } finally {
+    await Deno.remove(tmp, { recursive: true });
+  }
+});
+
+test("concurrent processes on one cache dir: every result is a cold one, under pruning", async () => {
+  // Agents share one cache dir. Twelve builds race: six of one key, six of keys of their own,
+  // with a prune target of 0 MiB so a prune deletes every entry but the writer's own. Each must
+  // write its cold bytes, a verified rerun must agree, and no temp file may be left behind.
+  const { tmp, p } = await setup();
+  try {
+    const N = 6;
+    for (let i = 0; i < N; i++) await Deno.writeTextFile(`${p}/p${i}.vl`, `print(${i})\n`);
+    const jobs = [
+      ...Array.from({ length: N }, (_, i) => ["build", "main.vl", "-o", `m${i}.wasm`]),
+      ...Array.from({ length: N }, (_, i) => ["build", `p${i}.vl`, "-o", `p${i}.wasm`]),
+    ];
+    const cold: Record<string, Uint8Array> = {};
+    for (const src of ["main", ...Array.from({ length: N }, (_, i) => `p${i}`)]) {
+      await vl(["build", `${src}.vl`, "-o", `cold-${src}.wasm`], p, { VL_COMPILE_CACHE: "0" });
+      cold[src] = await Deno.readFile(`${p}/cold-${src}.wasm`);
+    }
+    const race = async (env: Record<string, string>) => {
+      const runs = await Promise.all(jobs.map((a) => vl(a, p, { VL_COMPILE_CACHE_MAX_MB: "0", ...env })));
+      expect(runs.map((r) => r.code), jobs.map(() => 0), `every build exits 0 (${JSON.stringify(env)})`);
+      for (const a of jobs) {
+        const src = a[1].replace(".vl", "");
+        expect((await Deno.readFile(`${p}/${a[3]}`)).join(), cold[src].join(), `${a[3]} is ${src}'s cold bytes`);
+      }
+    };
+    await race({});
+    await race({ VL_COMPILE_CACHE_VERIFY: "1" });
+    const tmps = [...Deno.readDirSync(`${tmp}/cache/compile`)].map((e) => e.name).filter((n) => n.endsWith(".tmp"));
+    expect(tmps, [], "no temp file left");
   } finally {
     await Deno.remove(tmp, { recursive: true });
   }
