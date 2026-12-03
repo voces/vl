@@ -100,17 +100,17 @@ nodenv install "$(cat lsp/.node-version)"   # e.g. 24.11.1
    the bundle to resolve):
 
    ```sh
-   deno task install        # = npm ci, at the repo root
+   npm ci                   # at the repo root
    ```
 
 2. **Build the extension** (bundles client + server into `lsp/dist/`):
 
    ```sh
-   deno task lsp:build      # = (cd lsp && deno task build)
+   npm run lsp:build        # at the repo root; esbuild on Node
    ```
 
    Produces `lsp/dist/extension.js` and `lsp/dist/server.mjs`. Use
-   `deno task lsp:dev` to rebuild the server on change while developing.
+   `npm run lsp:dev` to rebuild the server on change while developing.
 
 3. **Register it with VSCode** by symlinking this folder into the per-user
    extensions directory. The link name should be `<publisher>.<name>-<version>`
@@ -136,7 +136,7 @@ Re-run the build; the symlink points at the live folder, so VSCode picks up the
 new `dist/` on the next window reload:
 
 ```sh
-deno task lsp:build      # then reload the VSCode window
+npm run lsp:build        # then reload the VSCode window
 ```
 
 ### Uninstall

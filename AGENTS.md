@@ -63,7 +63,7 @@ file; the lexer/parser are the grammar.
   `--fix` (the `prefer-const` lint fix), and takes a file OR a
   directory (recursive; `vl check` ≡ `vl check .`; `--exclude <glob>`). `vl` is a command-queue
   pump — all CLI policy is VL (`compiler/cli.vl`); see [`docs/internals/cli-design.md`](docs/internals/cli-design.md).
-- **After ANY compiler change, rebuild the LSP bundle:** `cd lsp && deno task build` (the compiler core
+- **After ANY compiler change, rebuild the LSP bundle:** `npm run lsp:build` (the compiler core
   is bundled into the LSP; `lsp/dist` is gitignored). CI also builds it.
 
 ## Hard constraints

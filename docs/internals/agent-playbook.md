@@ -124,7 +124,7 @@ Two consequences worth stating:
   a suite no enumeration of mine included, and the suite's own comment already stated the contract
   the change broke. An enumerated list of suites is a list that goes stale; the directory does not.
   Keep the three `ci` steps alongside it (`deno check compiler/*.ts`, `deno lint`,
-  `(cd lsp && deno task build)`), plus rep-fuzz and both seed-ladder legs.
+  `npm run lsp:build`), plus rep-fuzz and both seed-ladder legs.
 - ~~**`ci-native` runs SIX suite groups and my gate list covered only three.**~~ A real
   failure hid there: PR #1450's `ci-native` went red on
   `tests/lsp_undisplayable_type_test.ts`, a corpus-wide sweep asserting the LSP's
@@ -160,16 +160,12 @@ Two consequences worth stating:
 
       deno check compiler/*.ts        # the TS side of the compiler still type-checks
       deno lint                       # repo-wide; separate from scripts/lint-self.sh
-      (cd lsp && deno task build)     # the LSP bundle compiles
+      npm run lsp:build               # the LSP bundle compiles
 
   The last one is the **dual-runtime constraint** made executable: `compiler/` is
   bundled into both the Deno CLI and the **Node** LSP server, so an unguarded
   `Deno`/`process` global or a top-level side effect breaks the server while every
-  native gate stays green. **Note the `working-directory: lsp`** — `deno task build`
-  from the repo root matches no task, so Deno prints the task list and exits 1. That
-  is not a failing gate, it is the wrong directory; the root has `lsp:build` instead.
-  Two separate mistakes of mine live in that sentence, so read it before concluding a
-  CI step is vacuous.
+  native gate stays green. It runs from the repo root (esbuild on Node, J4).
 - **A red `ci` with a green `ci-native` is often infrastructural.** #1444's `ci` died
   in *Set up job*, before a single test ran: GitHub codeload returned 503, then 502,
   then 429 fetching the `setup-deno` action. Read the failure log before touching the
