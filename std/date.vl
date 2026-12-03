@@ -1,0 +1,459 @@
+// `std:date` — instants, durations and civil dates, with UTC conversion and ISO 8601 text.
+//
+//     import { Instant, Duration, PlainDate, toPlainDateTimeUtc, toIsoUtc } from "std:date"
+//
+// `Instant` and `Duration` are i64 nanoseconds (`n as Instant`, `t as i64`); an `Instant`
+// covers 1677 to 2262. Text, fields or epoch milliseconds outside that are a `"range"`
+// `DateError`, never a wrap. The brand refuses `Instant + Duration` but not `Instant + Instant`,
+// so step with `plus`/`minus` and measure with `since`, which trap past the range; durations
+// add with `+` and wrap. Proleptic Gregorian, 86,400-second days; `Iso` is RFC 3339 with signed
+// expanded years. No host import. Not here: zones beyond an offset, leap seconds, weekdays, spans.
+
+// A point in time: nanoseconds since the Unix epoch, UTC; `n as Instant` and `t as i64`
+// convert.
+export type Instant = new i64
+
+// An exact elapsed time in nanoseconds, negative for backwards; about 292 years either way.
+export type Duration = new i64
+
+// A calendar date. `month` is 1 to 12 and `day` 1 to 31; `year` 0 is 1 BC and earlier years
+// are negative, nine digits at most. A conversion checks the fields when it reads them.
+export type PlainDate = { year: i32, month: i32, day: i32 }
+
+// A wall-clock time of day: `hour` 0 to 23, `minute` and `second` 0 to 59, `nanosecond`
+// 0 to 999,999,999.
+export type PlainTime = { hour: i32, minute: i32, second: i32, nanosecond: i32 }
+
+// A calendar date and a time of day, in no particular zone.
+export type PlainDateTime = { date: PlainDate, time: PlainTime }
+
+// Why a conversion was refused. Branch on `kind`: `"syntax"` for text that is not the format,
+// `"range"` for a field outside its range (a February 30th, hour 24) or an instant outside
+// the years 1677 to 2262. `at` is a byte offset into the parsed text and may equal its
+// length; it is 0 when no text was read. `msg` is prose.
+export type DateError = { at: i32, kind: "syntax" | "range", msg: string }
+
+const NS_PER_DAY: i64 = 86400000000000
+const NS_PER_MS: i64 = 1000000
+const I64_MAX: i64 = 9223372036854775807
+const I64_MIN: i64 = -9223372036854775807 - 1
+// The years a plain date may name: nine digits each way.
+const YEAR_BOUND = 999999999
+
+function floorDiv(a: i64, b: i64): i64 {
+  const q = a / b
+  if (a % b != 0) && ((a < 0) != (b < 0)) { return q - 1 }
+  return q
+}
+
+function rangeErr(at: i32, msg: string): DateError {
+  return { at: at, kind: "range", msg: msg }
+}
+
+function syntaxErr(at: i32, msg: string): DateError {
+  return { at: at, kind: "syntax", msg: msg }
+}
+
+// ── instants and durations ───────────────────────────────────────────────────
+
+// `self` moved by `d`. Traps when the result leaves the years 1677 to 2262.
+export function plus(self: Instant, d: Duration): Instant {
+  const a = self as i64
+  const b = d as i64
+  if (b > 0 && a > I64_MAX - b) || (b < 0 && a < I64_MIN - b) {
+    __trap__("std:date.plus: the instant leaves the years 1677 to 2262")
+  }
+  return (a + b) as Instant
+}
+
+// `self` moved back by `d`. Traps when the result leaves the years 1677 to 2262.
+export function minus(self: Instant, d: Duration): Instant {
+  const a = self as i64
+  const b = d as i64
+  if (b > 0 && a < I64_MIN + b) || (b < 0 && a > I64_MAX + b) {
+    __trap__("std:date.minus: the instant leaves the years 1677 to 2262")
+  }
+  return (a - b) as Instant
+}
+
+// The time from `earlier` to `self`, negative when `earlier` is later. Traps only when the two
+// are more than about 292 years apart.
+export function since(self: Instant, earlier: Instant): Duration {
+  const a = self as i64
+  const b = earlier as i64
+  if (b < 0 && a > I64_MAX + b) || (b > 0 && a < I64_MIN + b) {
+    __trap__("std:date.since: the instants are more than 292 years apart")
+  }
+  return (a - b) as Duration
+}
+
+// The instant `ms` milliseconds after the epoch, or a `"range"` error outside 1677 to 2262.
+export function instantFromEpochMillis(ms: i64): Instant | DateError {
+  if ms > I64_MAX / NS_PER_MS || ms < I64_MIN / NS_PER_MS {
+    return rangeErr(0, "instant out of range")
+  }
+  return (ms * NS_PER_MS) as Instant
+}
+
+// Whole milliseconds since the epoch, rounded down: one nanosecond before it is -1.
+export function epochMillis(self: Instant): i64 {
+  return floorDiv(self as i64, NS_PER_MS)
+}
+
+// A duration of `n` milliseconds. Traps beyond about 292 years either way.
+export function durationFromMillis(n: i64): Duration {
+  if n > I64_MAX / NS_PER_MS || n < I64_MIN / NS_PER_MS {
+    __trap__("std:date.durationFromMillis: more than 292 years")
+  }
+  return (n * NS_PER_MS) as Duration
+}
+
+// Whole milliseconds in `self`, rounded toward zero, so -1.5 ms is -1.
+export function totalMillis(self: Duration): i64 {
+  return (self as i64) / NS_PER_MS
+}
+
+// ── the calendar ─────────────────────────────────────────────────────────────
+
+function isLeap(y: i64): boolean {
+  return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+}
+
+function daysInMonth(y: i64, m: i32): i32 {
+  if m == 2 {
+    if isLeap(y) { return 29 }
+    return 28
+  }
+  if m == 4 || m == 6 || m == 9 || m == 11 { return 30 }
+  return 31
+}
+
+// Days from the Unix epoch to a civil date (Hinnant's `days_from_civil`).
+function daysFromCivil(y0: i64, m: i64, d: i64): i64 {
+  const y = if m <= 2 { y0 - 1 } else { y0 }
+  const era = floorDiv(y, 400)
+  const yoe = y - era * 400
+  const mp = if m > 2 { m - 3 } else { m + 9 }
+  const doy = (153 * mp + 2) / 5 + d - 1
+  const doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+  return era * 146097 + doe - 719468
+}
+
+// The civil date `days` after the epoch (Hinnant's `civil_from_days`).
+function civilFromDays(days: i64): PlainDate {
+  const z = days + 719468
+  const era = floorDiv(z, 146097)
+  const doe = z - era * 146097
+  const yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  const doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  const mp = (5 * doy + 2) / 153
+  const day = (doy - (153 * mp + 2) / 5 + 1) as% i32
+  const month = (if mp < 10 { mp + 3 } else { mp - 9 }) as% i32
+  const year = (yoe + era * 400 + (if month <= 2 { 1 } else { 0 })) as% i32
+  return { year: year, month: month, day: day }
+}
+
+// The date's range check; `at` locates year, month and day for a parse.
+function checkDate(d: PlainDate, at: i32[]): DateError | null {
+  if d.year < 0 - YEAR_BOUND || d.year > YEAR_BOUND {
+    return rangeErr(at[0], "year out of range")
+  }
+  if d.month < 1 || d.month > 12 {
+    return rangeErr(at[1], "month out of range")
+  }
+  if d.day < 1 || d.day > daysInMonth(d.year as i64, d.month) {
+    return rangeErr(at[2], "day out of range for its month")
+  }
+  return null
+}
+
+function checkTime(t: PlainTime, at: i32[]): DateError | null {
+  if t.hour < 0 || t.hour > 23 { return rangeErr(at[3], "hour out of range") }
+  if t.minute < 0 || t.minute > 59 {
+    return rangeErr(at[4], "minute out of range")
+  }
+  if t.second < 0 || t.second > 59 {
+    return rangeErr(at[5], "second out of range")
+  }
+  if t.nanosecond < 0 || t.nanosecond > 999999999 {
+    return rangeErr(at[6], "nanosecond out of range")
+  }
+  return null
+}
+
+// The instant `dt` names in UTC, less `offset` nanoseconds, or `"range"` outside the years
+// an i64 of nanoseconds reaches.
+function civilToInstant(
+  dt: PlainDateTime,
+  offset: i64,
+  at: i32,
+): Instant | DateError {
+  const days = daysFromCivil(
+    dt.date.year as i64,
+    dt.date.month as i64,
+    dt.date.day as i64,
+  )
+  const t = dt.time
+  const tod = (t.hour as i64) * 3600000000000
+    + (t.minute as i64) * 60000000000
+    + (t.second as i64) * 1000000000
+    + (t.nanosecond as i64)
+  // `days * NS_PER_DAY + tod - offset`, refused instead of wrapping.
+  let r: i64 = 0
+  if days >= 0 {
+    if days > (I64_MAX - tod) / NS_PER_DAY {
+      return rangeErr(at, "instant out of range")
+    }
+    r = days * NS_PER_DAY + tod
+  } else {
+    const up = days + 1
+    if up < I64_MIN / NS_PER_DAY { return rangeErr(at, "instant out of range") }
+    const base = up * NS_PER_DAY
+    if base < I64_MIN + (NS_PER_DAY - tod) {
+      return rangeErr(at, "instant out of range")
+    }
+    r = base + (tod - NS_PER_DAY)
+  }
+  if offset > 0 && r < I64_MIN + offset {
+    return rangeErr(at, "instant out of range")
+  }
+  if offset < 0 && r > I64_MAX + offset {
+    return rangeErr(at, "instant out of range")
+  }
+  return (r - offset) as Instant
+}
+
+// The UTC date and time of `self`. Total: every instant has one.
+export function toPlainDateTimeUtc(self: Instant): PlainDateTime {
+  const ns = self as i64
+  const days = floorDiv(ns, NS_PER_DAY)
+  const rem = ns - days * NS_PER_DAY
+  const secs = (rem / 1000000000) as% i32
+  return {
+    date: civilFromDays(days),
+    time: {
+      hour: secs / 3600,
+      minute: (secs / 60) % 60,
+      second: secs % 60,
+      nanosecond: (rem % 1000000000) as% i32,
+    },
+  }
+}
+
+// The instant `self` names read as UTC. Strict: a field outside its range is a `"range"`
+// error rather than rolling over, and so is a date-time outside the years 1677 to 2262.
+export function toInstantUtc(self: PlainDateTime): Instant | DateError {
+  const zeros: i32[] = [0, 0, 0, 0, 0, 0, 0]
+  const de = checkDate(self.date, zeros)
+  if de != null { return de }
+  const te = checkTime(self.time, zeros)
+  if te != null { return te }
+  return civilToInstant(self, 0, 0)
+}
+
+// ── text ─────────────────────────────────────────────────────────────────────
+
+function pushDigits(out: i32[], v: i64, width: i32) {
+  const digits: i32[] = []
+  let n = v
+  while n > 0 || digits.length < width {
+    digits.push(48 + ((n % 10) as% i32))
+    n = n / 10
+  }
+  let i = digits.length - 1
+  while i >= 0 {
+    out.push(digits[i])
+    i = i - 1
+  }
+}
+
+// `YYYY-MM-DD`, or a sign and at least six digits for a year outside 0 to 9999.
+function pushDate(out: i32[], d: PlainDate) {
+  const y = d.year as i64
+  if y < 0 || y > 9999 {
+    if y < 0 { out.push(45) } else { out.push(43) }
+    pushDigits(out, if y < 0 { 0 - y } else { y }, 6)
+  } else {
+    pushDigits(out, y, 4)
+  }
+  out.push(45)
+  pushDigits(out, d.month as i64, 2)
+  out.push(45)
+  pushDigits(out, d.day as i64, 2)
+}
+
+// `self` as `YYYY-MM-DD`, with a sign and at least six digits for a year outside 0 to 9999.
+// Traps on a date `parsePlainDate` would refuse, such as February 30th.
+export function toIso(self: PlainDate): string {
+  const zeros: i32[] = [0, 0, 0]
+  if checkDate(self, zeros) != null {
+    __trap__("std:date.toIso: not a valid date")
+  }
+  const out: i32[] = []
+  pushDate(out, self)
+  return fromCodePoints(out)
+}
+
+// `self` as `YYYY-MM-DDThh:mm:ss.sssZ` in UTC, with three, six or nine fraction digits as the
+// nanoseconds need. `parseInstant` reads back every result exactly.
+export function toIsoUtc(self: Instant): string {
+  const dt = toPlainDateTimeUtc(self)
+  const out: i32[] = []
+  pushDate(out, dt.date)
+  out.push(84)
+  pushDigits(out, dt.time.hour as i64, 2)
+  out.push(58)
+  pushDigits(out, dt.time.minute as i64, 2)
+  out.push(58)
+  pushDigits(out, dt.time.second as i64, 2)
+  out.push(46)
+  const ns = dt.time.nanosecond as i64
+  if ns % 1000000 == 0 { pushDigits(out, ns / 1000000, 3) }
+  else if ns % 1000 == 0 { pushDigits(out, ns / 1000, 6) }
+  else { pushDigits(out, ns, 9) }
+  out.push(90)
+  return fromCodePoints(out)
+}
+
+function isDigit(c: i32): boolean { return c >= 48 && c <= 57 }
+
+// `n` digits of `s` at `i` as a number, or -1 when one is missing or not a digit.
+function digitsAt(s: string, i: i32, n: i32): i32 {
+  if i + n > s.length { return -1 }
+  let v = 0
+  let k = 0
+  while k < n {
+    const c = s[i + k]
+    if !isDigit(c) { return -1 }
+    v = v * 10 + (c - 48)
+    k = k + 1
+  }
+  return v
+}
+
+// A parsed date, where it ends, and where each field sits for a later range error.
+type DateAt = { date: PlainDate, end: i32, at: i32[] }
+
+// `YYYY-MM-DD` (or a signed expanded year) at the start of `s`, range-checked.
+function parseDateAt(s: string): DateAt | DateError {
+  let i = 0
+  let year = 0
+  if s.length > 0 && (s[0] == 43 || s[0] == 45) {
+    let n = 1
+    let v: i64 = 0
+    while n < s.length && isDigit(s[n]) && v <= (YEAR_BOUND as i64) {
+      v = v * 10 + ((s[n] - 48) as i64)
+      n = n + 1
+    }
+    if n - 1 < 6 {
+      return syntaxErr(1, "a signed year needs at least six digits")
+    }
+    if s[0] == 45 && v == 0 {
+      return syntaxErr(0, "year -000000 is not allowed")
+    }
+    if v > (YEAR_BOUND as i64) { return rangeErr(0, "year out of range") }
+    year = v as% i32
+    if s[0] == 45 { year = 0 - year }
+    i = n
+  } else {
+    year = digitsAt(s, 0, 4)
+    if year < 0 { return syntaxErr(0, "expected a four-digit year") }
+    i = 4
+  }
+  const at: i32[] = [0, i + 1, i + 4, i + 7, i + 10, i + 13, i + 16]
+  if i >= s.length || s[i] != 45 {
+    return syntaxErr(i, "expected '-' after the year")
+  }
+  const month = digitsAt(s, i + 1, 2)
+  if month < 0 { return syntaxErr(i + 1, "expected a two-digit month") }
+  if i + 3 >= s.length || s[i + 3] != 45 {
+    return syntaxErr(i + 3, "expected '-' after the month")
+  }
+  const day = digitsAt(s, i + 4, 2)
+  if day < 0 { return syntaxErr(i + 4, "expected a two-digit day") }
+  const d: PlainDate = { year: year, month: month, day: day }
+  const e = checkDate(d, at)
+  if e != null { return e }
+  return { date: d, end: i + 6, at: at }
+}
+
+// The date `self` names, `YYYY-MM-DD` or a signed six-to-nine-digit year, and nothing after;
+// or why it is not one. February 30th is a `"range"` error.
+export function parsePlainDate(self: string): PlainDate | DateError {
+  const r = parseDateAt(self)
+  if r is DateError { return r }
+  if r.end != self.length {
+    return syntaxErr(r.end, "unexpected text after the date")
+  }
+  return r.date
+}
+
+// The instant RFC 3339 text names: a date, `T`, `t` or a space, `hh:mm:ss`, an optional
+// fraction (digits past nanoseconds are dropped, not rounded), then `Z`, `z` or an offset
+// `+hh:mm`/`-hh:mm`. Outside the years 1677 to 2262 is a `"range"` error.
+export function parseInstant(self: string): Instant | DateError {
+  const s = self
+  const r = parseDateAt(s)
+  if r is DateError { return r }
+  let i = r.end
+  const at = r.at
+  if i >= s.length || (s[i] != 84 && s[i] != 116 && s[i] != 32) {
+    return syntaxErr(i, "expected 'T' between the date and the time")
+  }
+  const hour = digitsAt(s, i + 1, 2)
+  if hour < 0 { return syntaxErr(i + 1, "expected a two-digit hour") }
+  if i + 3 >= s.length || s[i + 3] != 58 {
+    return syntaxErr(i + 3, "expected ':' after the hour")
+  }
+  const minute = digitsAt(s, i + 4, 2)
+  if minute < 0 { return syntaxErr(i + 4, "expected a two-digit minute") }
+  if i + 6 >= s.length || s[i + 6] != 58 {
+    return syntaxErr(i + 6, "expected ':' after the minute")
+  }
+  const second = digitsAt(s, i + 7, 2)
+  if second < 0 { return syntaxErr(i + 7, "expected two-digit seconds") }
+  i = i + 9
+  let nanos = 0
+  if i < s.length && s[i] == 46 {
+    i = i + 1
+    const start = i
+    let scale = 100000000
+    while i < s.length && isDigit(s[i]) {
+      nanos = nanos + (s[i] - 48) * scale
+      scale = scale / 10
+      i = i + 1
+    }
+    if i == start { return syntaxErr(i, "expected digits after '.'") }
+  }
+  let offset: i64 = 0
+  if i >= s.length { return syntaxErr(i, "expected 'Z' or an offset") }
+  const z = s[i]
+  if z == 90 || z == 122 {
+    i = i + 1
+  } else if z == 43 || z == 45 {
+    const oh = digitsAt(s, i + 1, 2)
+    if oh < 0 { return syntaxErr(i + 1, "expected a two-digit offset hour") }
+    if i + 3 >= s.length || s[i + 3] != 58 {
+      return syntaxErr(i + 3, "expected ':' in the offset")
+    }
+    const om = digitsAt(s, i + 4, 2)
+    if om < 0 { return syntaxErr(i + 4, "expected two-digit offset minutes") }
+    if oh > 23 { return rangeErr(i + 1, "offset hour out of range") }
+    if om > 59 { return rangeErr(i + 4, "offset minute out of range") }
+    offset = ((oh * 60 + om) as i64) * 60000000000
+    if z == 45 { offset = 0 - offset }
+    i = i + 6
+  } else {
+    return syntaxErr(i, "expected 'Z' or an offset")
+  }
+  if i != s.length { return syntaxErr(i, "unexpected text after the time") }
+  const t: PlainTime = {
+    hour: hour,
+    minute: minute,
+    second: second,
+    nanosecond: nanos,
+  }
+  const te = checkTime(t, at)
+  if te != null { return te }
+  return civilToInstant({ date: r.date, time: t }, offset, 0)
+}

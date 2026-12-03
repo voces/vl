@@ -21,6 +21,7 @@ import {
   ROOT,
   VL,
 } from "./support/tree.ts";
+import { exportEntries, importEntries } from "./support/wasmSections.ts";
 
 const GATED = Deno.env.get("SELFHOST_NATIVE_ALIGN") === "1";
 const ENABLED = GATED && exists(VL) && exists(COMPILER);
@@ -165,13 +166,9 @@ Deno.test({
     try {
       await Deno.writeTextFile(`${dir}/floor.vl`, FLOOR);
       await build(`${dir}/floor.vl`, "", `${dir}/f.wasm`);
-      const mod = new WebAssembly.Module(await Deno.readFile(`${dir}/f.wasm`));
-      const imports = new Set(
-        WebAssembly.Module.imports(mod).map((i) => i.name),
-      );
-      const exports = new Set(
-        WebAssembly.Module.exports(mod).map((e) => e.name),
-      );
+      const bytes = await Deno.readFile(`${dir}/f.wasm`);
+      const imports = new Set(importEntries(bytes).map((i) => i.name));
+      const exports = new Set(exportEntries(bytes).map((e) => e.name));
       const missing = rows.filter((r) => !imports.has(r.name)).map((r) =>
         r.name
       );
