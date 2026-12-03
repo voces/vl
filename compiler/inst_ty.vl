@@ -40,6 +40,9 @@ import {
   sidLookup,
 } from "./symbols"
 import { optCallRetAtKey } from "./check_call_resolve"
+import { substTyDeep } from "./check_relate_core"
+import { heldFlowNodes } from "./held_flow"
+import { strListHas, strListIndexOf } from "./listutil"
 import { canonReadOn, canonReadReset } from "./check_canon_raw"
 import { fnIndexBySid, fnParent, fnStmts, fnStmtsPosOf } from "./emit_state"
 import {
@@ -322,6 +325,10 @@ function instParamBundleTy(ix: i32, inst: i32, d: FuncDecl): i32 {
 // the derivation `elabNodeTy` answers today.
 export function instTyElabIn(ix: i32, inst: i32): i32 {
   if !tyAtDeclaredInst(inst) { return elabNodeTy(ix, inst) }
+  // A node the header's pins flow into is read at its pin, as `instTyIn` reads it.
+  const named = ix < 0 || ix >= P.nodes.length || nodeAt(ix) is Ident
+  const own = if instParamPin.length > 0 && !named { instParamPin.get(ix) ?? -1 } else { -1 }
+  if own >= 0 { return own }
   const held = instTyRetypedOpen(ix, inst)
   if held >= 0 { return held }
   const e = tyAtElab(ix, inst)
@@ -458,10 +465,15 @@ export function instSlotAtSig(fe: i32, sig: i32): i32 {
 // (`instHeaderHasFnCell`), whose calls the resolver leaves to the cell.
 let instHeaderCellArms = false
 
-// Notes the pins of clone `c` of template `t` at elaboration key `key` (`instParamPin`): a
-// declared template's parameter the caller built wider than its type parameter (D14760) is one,
-// at the parameter and at its annotation, which lays out its local.
+// Notes the pins of clone `c` of template `t` at elaboration key `key` (`instParamPin`).
 export function instParamPinsNote(t: FuncDecl, c: FuncDecl, key: i32) {
+  return instParamPinSet(instParamPinsOf(t, c, key))
+}
+
+// The pins of clone `c` of template `t` at elaboration key `key`: a declared template's parameter
+// the caller built wider than its type parameter (D14760) is one, at the parameter and at its
+// annotation, which lays out its local; so is each node only it fills (`instPinFlow`).
+function instParamPinsOf(t: FuncDecl, c: FuncDecl, key: i32): {[i32]: i32} {
   const pins: {[i32]: i32} = Map()
   let i = 0
   while i < t.fnParams.length && i < c.fnParams.length {
@@ -480,7 +492,70 @@ export function instParamPinsNote(t: FuncDecl, c: FuncDecl, key: i32) {
     }
     i = i + 1
   }
-  return instParamPinSet(pins)
+  if t.fnTyParams.length > 0 && pins.length > 0 { instPinFlow(t, pins) }
+  return pins
+}
+
+// Pins each node of declared template `t`'s body that only a pinned parameter fills
+// (`heldFlowNodes`) at its template type with the parameters' type variables bound to their pins.
+// Two parameters of one type variable at two pins pin nothing more.
+function instPinFlow(t: FuncDecl, pins: {[i32]: i32}) {
+  const names: string[] = []
+  const tys: i32[] = []
+  const srcs: i32[] = []
+  for px in t.fnParams {
+    const p = nodeAt(px)
+    const pin = pins.get(px) ?? -1
+    const a = if p is Param && p.parType >= 0 { nodeAt(p.parType) } else { null }
+    const ot = nodeTyFrameRead(px, -1)
+    const ov = if ot >= 0 && ot < T.tys.length { tyArenaAt(ot) } else { null }
+    if (
+      pin >= 0
+      && a is TypeRef
+      && strListHas(t.fnTyParams, a.tyName)
+      && ov is TyVar
+    ) {
+      const at = strListIndexOf(names, ov.tvName)
+      if at < 0 {
+        names.push(ov.tvName)
+        tys.push(pin)
+      } else if !tySame(tys[at], pin) {
+        return 0
+      }
+      srcs.push(px)
+    }
+  }
+  if names.length == 0 { return 0 }
+  for x in heldFlowNodes(t.fnBody, srcs) {
+    instPinAt(pins, x, names, tys)
+    const n = nodeAt(x)
+    if n is LetDecl && n.letType >= 0 { instPinAt(pins, n.letType, names, tys) }
+  }
+  return 0
+}
+
+// Pins node `x` at its template type with `names` bound to `tys`, where that closes it.
+function instPinAt(pins: {[i32]: i32}, x: i32, names: string[], tys: i32[]) {
+  const open = nodeTyFrameRead(x, -1)
+  if open < 0 || !tyHasTyVar(open) { return 0 }
+  const s = substTyDeep(open, names, tys)
+  if s >= 0 && !tyHasTyVar(s) { pins.set(x, s) }
+  return 0
+}
+
+// Each type declared instance slot `ci`'s header reads a node at by a pin (`instParamPinsOf`):
+// their rows are registered before rows are final.
+export function instPinTysAt(ci: i32): i32[] {
+  const out: i32[] = []
+  const c = nodeAt(fnStmts[ci])
+  const tpl = instTemplateOf(fnStmts[ci])
+  const t = if tpl >= 0 { nodeAt(tpl) } else { null }
+  const key = if t is FuncDecl && t.fnTyParams.length > 0 { elabKeyAt(fnStmts[ci]) } else { -1 }
+  if c is FuncDecl && t is FuncDecl && key >= 0 {
+    const pins = instParamPinsOf(t, c, key)
+    for x in pins.keys() { out.push(pins.get(x) ?? -1) }
+  }
+  return out
 }
 
 // The pin a hole parameter `ix`, or an unnarrowed read of one in frame `fx`, reads at under the

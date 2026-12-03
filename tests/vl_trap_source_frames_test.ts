@@ -8,7 +8,7 @@
 // names its file, a single-file program's included (sunpa's diagnostics D).
 //
 // ONE EXPECTED BLOCK GRADES BOTH HOSTS, which is the point of this file's shape. The native
-// host reads the section in Rust and the Deno host in TypeScript, and two readers of one
+// host reads the section in Rust and the playground in TypeScript (run on Node), and two readers of one
 // format drift silently — so every case asserts the SAME array against both. That is sound
 // because the join key is the same number in each engine: wasmtime's
 // `FrameInfo::module_offset()` and V8's `wasm-function[N]:0xNNN` print the same offsets for
@@ -22,8 +22,20 @@
 //
 // @test-timing instrument
 
-import { COMPILER, STD, VL, exists } from "./support/tree.ts";
-import { VLRuntimeError, runWasm } from "./support/runWasm.ts";
+import { COMPILER, ROOT, STD, VL, exists } from "./support/tree.ts";
+
+/** The frames the playground's trap path prints for `wasm` (`support/jsHostTrapFrames.ts`, on
+ * Node), or `null` when the module ran clean. */
+const jsHostFrames = async (wasm: string): Promise<string[] | null> => {
+  const out = await new Deno.Command("node", {
+    args: ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", `${ROOT}/tests/support/jsHostTrapFrames.ts`, wasm],
+    stdout: "piped",
+    stderr: "piped",
+  }).output();
+  if (out.code === 3) return null;
+  if (out.code !== 0) throw new Error(`jsHostTrapFrames: exit ${out.code}\n${new TextDecoder().decode(out.stderr)}`);
+  return JSON.parse(new TextDecoder().decode(out.stdout));
+};
 
 const ENABLED = exists(VL) && exists(COMPILER);
 if (!ENABLED) {
@@ -53,12 +65,12 @@ const nativeFrames = async (dir: string, entry: string): Promise<string[]> => {
   return text.split("\n").filter((l) => l.startsWith("    at ")).map((l) => l.trim());
 };
 
-/** The same lines the DENO host attaches to its `VLRuntimeError`.
+/** The same lines the JS host (the playground's runtime and reader, on Node) prints.
  *
  * The module is built by the native `vl build --names` — this grades the READER, not a
  * second compile path, and `--names` is what the section rides. `vl run` enables names for
  * itself, which is why the native arm above needs no flag. */
-const denoFrames = async (dir: string, entry: string): Promise<string[]> => {
+const jsFrames = async (dir: string, entry: string): Promise<string[]> => {
   const out = `${dir}/__m.wasm`;
   const p = new Deno.Command(VL, {
     args: ["build", `${dir}/${entry}`, "--compiler", COMPILER, "-o", out, "--names"],
@@ -68,16 +80,11 @@ const denoFrames = async (dir: string, entry: string): Promise<string[]> => {
   });
   const built = await p.output();
   if (built.code !== 0) {
-    throw new Error(`deno: build failed\n${new TextDecoder().decode(built.stderr)}`);
+    throw new Error(`js host: build failed\n${new TextDecoder().decode(built.stderr)}`);
   }
-  const bytes = await Deno.readFile(out);
-  try {
-    await runWasm(bytes);
-  } catch (e) {
-    if (e instanceof VLRuntimeError) return [...e.sourceFrames];
-    throw e;
-  }
-  throw new Error("deno: want a trap, got a clean run");
+  const frames = await jsHostFrames(out);
+  if (frames === null) throw new Error("js host: want a trap, got a clean run");
+  return frames;
 };
 
 /** Grade BOTH hosts against one expected block. */
@@ -92,21 +99,21 @@ const bothHosts = async (
     // A merged name carries its module's stable id, a hash of its key: both hosts must agree on
     // it, and the expectation spells it `$m<id>`.
     const rawNative = await nativeFrames(dir, entry);
-    const rawDeno = await denoFrames(dir, entry);
-    if (JSON.stringify(rawNative) !== JSON.stringify(rawDeno)) {
+    const rawJs = await jsFrames(dir, entry);
+    if (JSON.stringify(rawNative) !== JSON.stringify(rawJs)) {
       throw new Error(
-        `${what}: the hosts disagree\n  native ${JSON.stringify(rawNative)}\n  deno   ${JSON.stringify(rawDeno)}`,
+        `${what}: the hosts disagree\n  native ${JSON.stringify(rawNative)}\n  js     ${JSON.stringify(rawJs)}`,
       );
     }
     const ids = (fs: string[]) => fs.map((f) => f.replace(/\$m\d+/g, () => "$m<id>"));
     const native = ids(rawNative);
-    const deno = ids(rawDeno);
+    const js = ids(rawJs);
     const e = JSON.stringify(expect);
     if (JSON.stringify(native) !== e) {
       throw new Error(`${what} (native)\n  want ${e}\n  got  ${JSON.stringify(native)}`);
     }
-    if (JSON.stringify(deno) !== e) {
-      throw new Error(`${what} (deno)\n  want ${e}\n  got  ${JSON.stringify(deno)}`);
+    if (JSON.stringify(js) !== e) {
+      throw new Error(`${what} (js host)\n  want ${e}\n  got  ${JSON.stringify(js)}`);
     }
   } finally {
     await Deno.remove(dir, { recursive: true });
@@ -261,19 +268,11 @@ Deno.test({
       });
       const built = await p.output();
       if (built.code !== 0) throw new Error("build failed");
-      const bytes = await Deno.readFile(out);
-      try {
-        await runWasm(bytes);
-      } catch (e) {
-        if (!(e instanceof VLRuntimeError)) throw e;
-        if (e.sourceFrames.length !== 0) {
-          throw new Error(
-            `want no frames without the section, got ${JSON.stringify(e.sourceFrames)}`,
-          );
-        }
-        return;
+      const frames = await jsHostFrames(out);
+      if (frames === null) throw new Error("want a trap, got a clean run");
+      if (frames.length !== 0) {
+        throw new Error(`want no frames without the section, got ${JSON.stringify(frames)}`);
       }
-      throw new Error("want a trap, got a clean run");
     } finally {
       await Deno.remove(dir, { recursive: true });
     }

@@ -1,8 +1,8 @@
 // The VL host-import ABI for running an emitted module in JavaScript — the
-// `print` sinks and the `extern` registry both JS hosts provide: the browser
-// playground (`playground/src/runtime.ts`) and the Deno test host
-// (`tests/support/runWasm.ts`). The native host is Rust (`scripts/vl-host`) and
-// is necessarily separate.
+// `print` sinks and the `extern` registry the browser playground provides
+// (`playground/src/runtime.ts`), and a JS embedder reading a module's exports
+// (`tests/node/exported_memory.ts`). The native host is Rust (`scripts/vl-host`), and
+// `vl run --engine=node` has its own shim (`scripts/vl-host/src/engine_shim.mjs`).
 //
 // A program that uses linear memory DEFINES and exports its own, and no emitted
 // module imports the legacy `__log__`/`__log_string__` decoders or a host memory
