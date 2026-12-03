@@ -15,6 +15,8 @@
 
 import { COMPILER, exists, ROOT, VL, binaryen } from "./support/tree.ts";
 import { vlHostImports } from "../compiler/vlHostImports.ts";
+import { nativeRun } from "./support/nativeRun.ts";
+
 
 const STD = `${ROOT}/std`;
 const WASM_MERGE = binaryen("wasm-merge");
@@ -205,12 +207,11 @@ const mergeAll = async (dir: string, wasms: string[]): Promise<string> => {
   return acc;
 };
 
-/** Run one self-contained module; its start functions print, so instantiating is running. */
+/** Run one self-contained module on the native host; the logs, in order. */
 const runOne = async (w: string): Promise<string> => {
-  const logs: string[] = [];
-  const { imports } = vlHostImports(logs);
-  new WebAssembly.Instance(new WebAssembly.Module(await Deno.readFile(w)), { imports });
-  return logs.join(",");
+  const r = await nativeRun(await Deno.readFile(w));
+  if (r.kind !== "ran") throw new Error(`${w}: want it to run, got ${JSON.stringify(r)}`);
+  return r.logs.join(",");
 };
 
 const withDir = async (f: (dir: string) => Promise<void>): Promise<void> => {

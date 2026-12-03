@@ -108,6 +108,21 @@ already removes it; spend effort only on the genuinely Deno-specific residue (J1
     They were D18337 (#11565), which this PR stacks on. On a seed without that fix the folded
     oracle reds exactly those 7 cases. The sibling-file import suggestion the native check adds to
     one message was ruled accepted, and the substring match needs no change for it.
+- **PR 5, the standalone runs that need no JS embedder (2026-12-03).** Emitted modules that only
+  print now run on `nativeRun`: `vl_label_block_object`, the editor halves of `vl_deep_else_chain`
+  and `vl_deep_nesting` (the seed still compiles under V8, which is their claim), and
+  `vl_extern_link`'s merged modules. `vl_print_imports` and `vl_host_gc_constructors` read
+  imports with `importEntries` (`tests/support/wasmSections.ts`, checked against V8's list on 18
+  modules) instead of `WebAssembly.Module`.
+- **Open, the rest of J1:** sites whose claim is a JS embedder's, for `node --test`: the
+  `linkV8` halves and JS-function externs of `vl_extern_link`, `vl_extern`, `vl_extern_global`;
+  `vl_import_memory` (`vl run` refuses the link flags); the views in `vl_initial_memory` and
+  `vl_shared_memory`; the Workers of `vl_shared_memory` and `vl_shared_memory_bands`; V8's trap
+  offsets in `vl_addr2line`; the playground runtime in `playground_lsp_wasm` and
+  `playground_trap_frames`. Smaller: `vl_opt_inline_const` (a hand-written module importing
+  `env.print`), and the import/export reads in `vl_extern`, `vl_extern_global`, `vl_addr2line`.
+  `scripts/wasm-runner-census.vl` matches only `WebAssembly.instantiate` and misses
+  `new WebAssembly.Instance` and the playground's `runProgram`, so it lists only part of this.
 - **The 13 V8-only `@skip` cases run (2026-12-03).** The fs/args floor cases carried `@skip`
   because V8 could not build a WasmGC value; the oracle runs modules natively now, so all 13 are
   graded. `intrinsics/fs-roundtrip.vl` and `std/fs-write.vl` gained the `@hint` each was never

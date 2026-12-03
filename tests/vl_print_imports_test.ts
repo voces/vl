@@ -10,6 +10,7 @@
 // @test-timing native
 
 import { COMPILER, exists, nativeEnv, VL } from "./support/tree.ts";
+import { importEntries } from "./support/wasmSections.ts";
 
 const ENABLED = exists(VL) && exists(COMPILER);
 if (!ENABLED) console.warn("[print-imports] skipped — missing vl binary or seed wasm");
@@ -51,8 +52,7 @@ for (const [name, src, want] of CASES) {
         if (!r.success) {
           throw new Error(`vl build: want exit 0, got ${r.code}\n${new TextDecoder().decode(r.stderr)}`);
         }
-        const mod = new WebAssembly.Module(Deno.readFileSync(`${dir}/m.wasm`) as BufferSource);
-        const got = WebAssembly.Module.imports(mod)
+        const got = importEntries(Deno.readFileSync(`${dir}/m.wasm`))
           .filter((i) => i.name.startsWith("__print_"))
           .map((i) => i.name);
         if (JSON.stringify(got) !== JSON.stringify(want)) {
