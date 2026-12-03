@@ -7,7 +7,7 @@
 //     pure, plus the source-level agreement checks on the two mirrored copies;
 //   • `tests/vl_module_gate_test.ts`        — the native `vl check`, which runs the
 //     Rust host's gate and the compiler's `cliNeedsModules` in series;
-//   • `tests/lsp_wasm_checker_test.ts`      — the seed-backed LSP checker.
+//   • `tests/node/lsp_wasm_checker.ts`      — the seed-backed LSP checker.
 //
 // See `compiler/moduleGate.ts` for what the gate is and why it exists four times.
 

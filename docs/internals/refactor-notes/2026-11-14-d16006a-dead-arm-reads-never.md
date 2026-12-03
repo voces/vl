@@ -24,7 +24,7 @@ collector uses it at the `is` complement and the `==` complement over a closed o
   fall-through stays `ifChainExhausts`'s.
 * **Inference.** A function inside a dead arm whose tail is `never` infers `never`, not
   D1972's trap-only `void`, so a use of its result checks too.
-* **Hover** shows `never` for the operand in the dead arm (`tests/lsp_wasm_checker_test.ts`).
+* **Hover** shows `never` for the operand in the dead arm (`tests/node/lsp_wasm_checker.ts`).
 
 **Matrix** (master → now; every "now" case also carries the warning):
 
