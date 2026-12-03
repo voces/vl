@@ -3636,7 +3636,7 @@ sees does not change. Hover, `vl check --json`, diagnostics and every printed ty
   every node whose type is still `_[]` or `_[] | null`. No pin runs after it, so the hole has
   closed.
 * `nodeTyIx` keeps the hole. Hover, `--json` and diagnostics read it, so they print `_[]` as
-  before. `tests/lsp_undisplayable_type_test.ts` pins this on a closed hole: hover reads
+  before. `tests/node/lsp_undisplayable_type.ts` pins this on a closed hole: hover reads
   `_[] | null` on the binding and `() => _[]` on the function.
 * `repOfNodeAt` asks `nodeHoleElemOf` only when the type it is asked at is the node's own
   recorded type. Then `_[]` reads `repOfArray(i32)` and `_[] | null` reads

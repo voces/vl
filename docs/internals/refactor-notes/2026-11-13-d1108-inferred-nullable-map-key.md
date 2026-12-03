@@ -21,7 +21,7 @@ that was missing.
 
 The map arm admits every key a map struct is minted for: `string`, `i32` and `i64`. A `Set` stays
 out. That is D16037, now the `unsupported-lowering` channel tests' witness, the sixth time it has
-moved (`tests/selfhost_native_diag_code_test.ts`, `tests/lsp_wasm_checker_test.ts`).
+moved (`tests/selfhost_native_diag_code_test.ts`, `tests/node/lsp_wasm_checker.ts`).
 
 ## Proof
 

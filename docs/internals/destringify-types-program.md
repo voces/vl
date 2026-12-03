@@ -31735,7 +31735,7 @@ Both now point at the STORAGE-CLASS dispatch (`fnAssignRetKind` → `letCellKind
 disagreeing set. What is genuinely still open is carried over rather than dropped: the
 EMPTY-`[]` rows are fixed but unpinnable (the checker types `v = []` as the empty literal's
 own type, so the inferred return renders `<none>[]` and
-`tests/lsp_undisplayable_type_test.ts`'s corpus control rightly rejects it), filed at
+`tests/node/lsp_undisplayable_type.ts`'s corpus control rightly rejects it), filed at
 `fnAssignRetTargetName`; the remaining rows are listed with counts at `fnAssignRetKind`.
 
 **THE ROLE OF BOTH FILES CHANGED AND SAYING SO IS THE POINT.** They were minted as the

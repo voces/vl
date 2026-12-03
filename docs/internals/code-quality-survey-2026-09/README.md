@@ -52,7 +52,7 @@ editor-latency and host-parity findings, not compiler ones; it carries its own t
 | 15 | `checkFuncDeclNode` (1,288 lines) and `checkCallNode` (996) split at seams with ≤ 12 and 2 live locals | front end #6, #7 | the two largest functions halve; 31 untested diagnostics get a named home | byte-identical seed — **landed #2591** |
 | 16 | `tyToEmitNameGo` / `tyToNominalNameGo` are 83% identical and must agree character for character | front end #5 | one drift surface; DONE 2026-09-05 as `tyToNameGo(ix, ctx, nominal)`, one atom bank, and `nameKidCtx` for the one divergence the survey did not name (§2.1) | byte-identical seed — **landed #2585** |
 | 17 | five ratchet scripts share 41 verbatim lines; `const ROOT` in 59 test files, 35 of 54 spawners pin no `VL_STD` | tooling #6, #7 | one core; a bare `deno test` from a worktree grades the right std | the gate — **landed #2582, #2587** |
-| 18 | `moduleSurface` omits re-exports; 86 of 86 consumer files pay a second import | tooling #3 | three LSP features at once | `lsp_auto_import_test.ts` — **landed #2579** |
+| 18 | `moduleSurface` omits re-exports; 86 of 86 consumer files pay a second import | tooling #3 | three LSP features at once | `node/lsp_auto_import.ts` — **landed #2579** |
 | 19 | the seed anchors on the CWD, std on the EXE's tree; one `vl --version` names two checkouts | tooling #2 | the trap documented twice and filed by the consumer three times | an owner ruling, then `vl_std_cmd_test.ts` — **ruling pending (owner)** |
 | 20 | 100 single-call delegation wrappers exist because VL has no default parameter values | emitter §6.5 | a language question, not a refactor | an owner ruling — **ruling pending (owner)** |
 
@@ -298,7 +298,7 @@ Measure:
 Measure:
 
     kind: none
-    why: the row's proof is lsp_auto_import_test.ts, which the gate runs; the 86-of-86 figure described the tree before the fix
+    why: the row's proof is node/lsp_auto_import.ts, which the gate runs; the 86-of-86 figure described the tree before the fix
 
 ### row 19 — the seed anchors on the CWD, std on the EXE's tree
 

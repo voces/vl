@@ -162,10 +162,29 @@ already removes it; spend effort only on the genuinely Deno-specific residue (J1
     runs on native `vl run`.
   - Counts: 47 tests, 47 after (2 Deno, 45 Node). A mutated expectation fails in each moved
     file.
-- **J1 is closed for the sites listed above:** no `tests/*_test.ts` instantiates emitted wasm
-  on Deno through `WebAssembly.instantiate`. `scripts/wasm-runner-census.vl` still reads only
-  that spelling and the runner imports; widening it (`new WebAssembly.Instance`,
-  `WebAssembly.Module`/`validate`, the playground's `runProgram`) is the next step.
+- **The census is widened (2026-12-03).** `scripts/wasm-runner-census.vl` derives its population
+  from every engine spelling (`WebAssembly.instantiate`, `new WebAssembly.Instance`,
+  `new WebAssembly.Module`, `WebAssembly.compile`, `WebAssembly.validate`), from an import of a
+  `tests/support/` module whose code has one (`sharedInstance.ts`, `sharedInstanceDiff.ts`), and
+  from the playground's `runProgram`, over `tests/*.ts` and `tests/node/*.ts`. A new role,
+  `seed host`, is a file that runs the compiler seed itself on a JS engine (the LSP and playground
+  checkers, the one-instance probes). Each role's line splits Deno from Node. At the switch
+  (after #11581 merged): 64 files; 4 oracle shards, 22 standalone (12 Deno, 10 Node), 37 seed
+  hosts (36 Deno, 1 Node), 1 seed ABI.
+  - One Deno file still instantiates emitted wasm: `vl_dts_test.ts` (#11581, `vl build --dts`)
+    runs the module under a host stub that `deno check` types against the generated `.d.ts`, in a
+    spawned `deno run`. Its section reads now use `importEntries`/`exportEntries`. The stub's
+    claim is a type checker's: Node's type stripping checks nothing, and the repo has no `tsc`,
+    so it leaves Deno only with a ruling on the project's TypeScript checker after Deno (J6).
+    Every other Deno `standalone` runs its modules on `nativeRun` or `vl run`, or compiles with
+    the seed and runs natively.
+  - Emitted wasm also meets V8 through `WebAssembly.validate`, in seed hosts that check the
+    module they just compiled in-process. No `vl` command validates arbitrary bytes, so these
+    leave Deno with their whole file's move to `node --test`, where V8 validating is fine:
+    `vl_instance_state_leak`, `vl_parse_replay`, `vl_shared_instance_order`, and
+    `playground_claim_invalid_module`.
+  - The 36 Deno seed hosts are J2's TS-infra and probe population. They leave Deno with their
+    runner, not one by one as J1 sites.
 - **The 13 V8-only `@skip` cases run (2026-12-03).** The fs/args floor cases carried `@skip`
   because V8 could not build a WasmGC value; the oracle runs modules natively now, so all 13 are
   graded. `intrinsics/fs-roundtrip.vl` and `std/fs-write.vl` gained the `@hint` each was never
@@ -193,7 +212,7 @@ already removes it; spend effort only on the genuinely Deno-specific residue (J1
   (owner ruling 2026-11-29, see Scope).
 
 ### J2 — the test harness (the hard core)
-All 51 `tests/*.ts` are `Deno.test` (`cases_test.ts` is gone — it was a TS-parity suite, deleted
+Every `tests/*_test.ts` is `Deno.test` (`cases_test.ts` is gone — it was a TS-parity suite, deleted
 with the TS host). Split by subject:
 - **Behavioral `.vl` corpus** — `cases_wasm_test.ts` and the `selfhost_*` suites.
   Migrate to native + `*.test.vl` under **`vl test`** (designed: `docs/internals/test-runner-design.md`;
@@ -208,6 +227,29 @@ with the TS host). Split by subject:
   **`node --test`**. It is built into Node, adds no dependency, and fits the "no assertion library"
   rule (a failure is a thrown `Error` with want/got, which `node --test` reports as-is). Ruled by the
   coordinator, not the owner; the owner may overrule it.
+
+- **The population, by family (2026-12-03, after the `lsp_*` move: 299 `tests/*_test.ts`).**
+  A family moves as one PR, with the same test count on both sides, file by file. The target
+  runner follows what the file tests, not its name: TS that outlives the compiler goes to
+  `node --test`, a check over repo files to a `.vl` script, a program's behaviour to `vl test`.
+
+  | Family | Files | Target | Notes |
+  |---|---|---|---|
+  | `lsp_*` | 0 (43 moved) | `node --test` | Done: `tests/node/lsp_*.ts`, below. |
+  | `playground_*` | 5 | `node --test` | 2 moved in J1 PR 8. `lsp_parity` and `theme` read repo files; check before moving. |
+  | `oracle_*` | 3 | `node --test` | `scripts/oracle/*.ts` until J3 ports it. |
+  | `ci_*`, `tests_readme`, `roadmap_honest`, `budget_*`, `ir_*`, `keyword_vocabulary` | 18 | `.vl` (repo-meta) | Readers of ci.yml, docs and ratchet files. |
+  | `cases_wasm_*` | 4 | `vl test` | The oracle; needs the directive-corpus runner. |
+  | `selfhost_native_*` | 20 | `vl test` / `.vl` | Mixed: CLI behaviour, seed ABI, repo checks. |
+  | `vl_*` | 245 | `vl test` mostly | Mixed: 36 are census `seed host`s that run the seed on V8; classify per PR. |
+  | other (`cli_host_tables`, `fetch_seed`, `kill_matrix_report`, `module_gate_agreement`) | 4 | per file | |
+- **J2 PR 1, `lsp_*` (2026-12-03).** All 43 files moved to `tests/node/lsp_*.ts` by one scripted
+  conversion: `Deno.test` to `node:test`, the seed from `tests/node/support/vl.ts`
+  (`SEED_SKIP`: a missing seed skips, and fails under `SELFHOST_NATIVE_ALIGN=1`), `Deno` file
+  calls to `node:fs`. 552 tests on Deno, 552 on Node, file for file, none skipped on either. They
+  left ci.yml's editor list and run in `npm run test:node` (ci-release-shape, gate.sh's "node
+  tests" row). `deno check` reports the same 41 type errors on the moved files as on the
+  originals, which run `--no-check`.
 
 ### J3 — build/dev scripts
 - **`gen-std` — DONE (2026-12-03):** `scripts/gen-std.vl` replaces `scripts/gen-std.ts` (ported

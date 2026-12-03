@@ -2636,7 +2636,7 @@ Each is pinned in `tests/vl_lossless_recovery_test.ts` by the message that must 
 the suite was validated in BOTH directions — sabotage the gate to never block and two tests fail;
 sabotage it to always block and five fail. The RESET has its own control and needs one: delete
 `dgLosslessReset()` from `vcDgReset` and every gate stays green except the one test written for
-it (`tests/lsp_lossless_recovery_wasm_test.ts`, "the flag column does not leak across checks on
+it (`tests/node/lsp_lossless_recovery_wasm.ts`, "the flag column does not leak across checks on
 one instance"), which then reports the real `wrong number of arguments` phantom on the second
 check of a single wasm instance. Nothing else in the tree re-enters the driver twice with a
 lossless file first, which is exactly the sequence an editor types. **Stage 2 converts the lossy skip sites one at a time,
@@ -2676,7 +2676,7 @@ are wired: `parseArgs`, `parseArrayLit`, `parseObjLit`, `parseParamList`.
 **`{` is deliberately NOT an element start**, even though an object literal begins with one.
 After a complete element a `{` is far more often a missing closer than a missing comma, and it is
 already `expectClose`'s own scan bound — so `[{x: 1} {x: 2}]` keeps the lossy skip and keeps the
-bail. That is the case `tests/lsp_lossless_recovery_wasm_test.ts` now uses as its LOSSY control,
+bail. That is the case `tests/node/lsp_lossless_recovery_wasm.ts` now uses as its LOSSY control,
 having previously used `f(1 2)`: the conversion would otherwise have left that suite green with
 its control no longer controlling anything.
 
@@ -14511,3 +14511,74 @@ never disagree with the hole. Chartering user casts stays the owner's question.
 
 **Ruled by** the coordinator (2026-12-03), on SHOW-1's draft: home renderer need not be exported,
 nullable stays refused, the warning narrowed. The owner may overrule.
+
+## FNREP flip accepted at +3.77% L2 (coordinator ruled, 2026-12-03; owner may overrule) — #11060, #11583
+
+`FNREP_FLIP = true`: R2a's override decides every function value's storage by default. On the
+fixpoint flip seed, 0 of 8,568 `@run` programs print anything different with the override on and
+off, and every behaviour gate passes. Generated code costs +0.25% guest fuel on plumb-shape (the
+walk is skipped for a program with no function value, #11575). The self-compile costs +3.77% L2 on
+its base master: the compiler pays for the walk, the decision, the re-type and the rebuild over its
+own function values.
+
+Why accept it: that price buys the step after which the frozen holder and delivery arms can be
+deleted, which is #11060's point. R2a is a bridge: it re-types each class through the tag
+channel's own writers and a held class keeps today's storage, so the flip by itself makes no frozen
+arm dead. The cost comes back at R3/R4 (the walk and the re-type deleted), not at the next PR.
+
+Conditions:
+1. The ledger line names the per-phase L2 breakdown of the rise, and says it is returned by R3/R4.
+   Every R2/R3/R4 PR records its L2 delta against that ledger line, so the return is measured.
+2. Order: batch 1 commits an instrument printing the `decHeld*` totals by place kind over the
+   closures corpus and the full corpus (a ratchet, counts may only fall), and deletes each
+   fnrep-design §2.7 R2a arm whose hold count is already 0, in §2.7 order. Then R2b, R2c, R2d,
+   then R3, then R4. R3 waits until no class it decides is held (after R2d); fnrep-design §4 is
+   corrected to say so.
+3. `$VL_TEST_FNREP_FAULT=6` (the off switch) and `scripts/fnrep-flip-check.sh` stay until R3: while
+   R2b–R2d delete arms, the on/off A/B is the bisect tool. The R3 PR deletes them.
+4. The 19 late tag rows the re-type marks (`fnTagMarkSwap`, a decision the override makes late by
+   design) join the price. They are counted only by the `fnrep` re-type ratchet (baseline 19, may
+   only fall, 0 at R3); the arch ratchet's `late-tag-rows` counts elaboration rows alone and stays
+   at 303, so no two ratchets count one row (coordinator ruling, 2026-12-03).
+
+**Ruled by** the coordinator (2026-12-03), on lane FNREP-7's measurements. The owner may overrule.
+
+## std's missing-import table is the compiler's reading of std, not a hand parse (coordinator ruled, 2026-12-03; owner may overrule) — D3122
+
+**`compiler/std_receivers.vl` is rendered from `vl check --std-exports=<names>`.** That flag checks
+a synthetic entry importing every std module and prints, from the checked graph, std's value
+exports (`exp`) and its receiver rows (`recv`). A receiver row's `self` type is the declaration's
+RESOLVED type, written in the subset `stdRecvFits` reads; a newtype over a builtin (std:date's
+`Instant`) is excluded by its brand, since only its module's import names it. `scripts/gen-std.vl`
+renders the table from those lines and no longer parses VL by hand (its receiver half, about 295
+lines, is deleted). The freshness gate is unchanged: `gen-std --check` reds when std changes and
+the table was not regenerated. At introduction the table is byte-identical to the hand parser's.
+
+**Lazy loading on the error path (b) was declined.** The check cannot fetch modules mid-check, so
+it would need a second round in five host families (the Rust compile path, the LSP, the playground,
+the in-process harnesses and the VL CLI). It would also check a std module per editor keystroke that
+misses: `std:fmt` is 34 ms warm and 145 ms cold in V8. The flag adds no Rust: `vl check`'s flags
+are parsed in `compiler/cli.vl`.
+
+**Ruled by** the coordinator (2026-12-03). The owner may overrule.
+
+## INST I3 starts with a census; I1's remaining readers fold into I3 (coordinator ruled, 2026-12-03) — INST I3-0
+
+**I3 (hole functions by substitution) starts with a read-only census, I3-0, before any code.** The
+review's §6 risk row for I3 says P4 names the population first. I3-0 is one PR holding a dated doc and the `named/` sets
+for the two §6 risk populations (polymorphic recursion through an un-annotated function; an instance
+type the template cannot express) and for the instances whose clone differs from substitution. It is time-boxed to
+about half a day. I3-1, the shadowed scheme key, follows without a second ruling unless a risk population is
+larger than about 10 programs, or any instance's type is one the template cannot express (a missing bound
+kind, which goes to L2). In either case the lane stops and reports.
+
+**I1's remaining reader migration is not its own lane.** The `isVarTyIxOf` callers already read
+through the instance frame (`nodeTyIsAt` → `tyAtIsIn`), so moving them to `tyAt` would be a rename with an identical
+answer that closes no row. The frame global `nodeTyInstEnter` goes with I3's deletion of mono's clone. Readers move
+where I3 touches them.
+
+I3-0's reading (`docs/internals/inst-i3-census-2026-12-03.md`) met the stop condition. Population 2 is 1,485
+corpus programs, mostly A1 (an open arrow key) and C2 (a literal's width). I3-1 waits on the coordinator's ruling about
+the L2 dependency.
+
+**Ruled by** the coordinator (2026-12-03), on INST-6's proposal. The owner may overrule.

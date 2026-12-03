@@ -42,7 +42,7 @@ per result, a live set copied whole at every function — where the first pass's
 | # | finding | evidence | size | risk | proof a landing owes |
 | --- | --- | --- | --- | --- | --- |
 | 1 | `srcIsUnannotatedObjBinding` (`typecheck.vl:14593`) resolves a name by first arena match, so an unrelated earlier binding disables D938's soundness refusal (§2) | witness: `vl check` rc 1 → **rc 0 + invalid wasm** when a decoy moves above the const; decoy below it, refusal holds | S | low | the two-arm ablation flipping back to rc 1; `regress.py` 0 `runs → not-runs`; an inventory row and a `tests/cases` fixture — **landed #2622** (D1609) |
-| 2 | `symRefAt` re-runs `symOccAt` plus a second full `symOccTok` scan per `k`, and the LSP calls it once per result (§3) | same file, cursor moved only: 252 refs 0.5 ms, 2,002 refs **22.9 ms**; 1-ref control 0.0 ms at every size | S | low | the ladder flat in the reference count; `lsp_crossfile_refs_wasm_test.ts`, `lsp_rename_wasm_test.ts`, `lsp_document_highlight_wasm_test.ts` — **landed #2639** |
+| 2 | `symRefAt` re-runs `symOccAt` plus a second full `symOccTok` scan per `k`, and the LSP calls it once per result (§3) | same file, cursor moved only: 252 refs 0.5 ms, 2,002 refs **22.9 ms**; 1-ref control 0.0 ms at every size | S | low | the ladder flat in the reference count; `node/lsp_crossfile_refs_wasm.ts`, `node/lsp_rename_wasm.ts`, `node/lsp_document_highlight_wasm.ts` — **landed #2639** |
 | 3 | `daSnapshot`/`daClear`/`daRestore` copy the whole live set at every function body; the set holds every module binding until pass 2 reaches it (§4) | **2.75% of a self-compile**; `daSnapshot` 91.4% reached from `checkFuncDeclNode`; same file reordered **1.82 s → 0.19 s** at N=8,000 F=800 | M | low | the order control at ratio ≤ 1.5; `regress.py`; `deno task test` + `--prove-fixpoint` (the seed changes) — **landed #2639** (the body) and **#2652** (the `if` fork/join), the family 2.74% → 0.08% of a self-compile and 51.4% → 0.33% of `genUnions(3200, 1)`; the order ratio is 5.2× and the residue §9's |
 | 4 | `recordRedundantAnnot`'s `=`-token scan runs to the end of the token stream after it has the answer (`typecheck.vl:6140`–`:6156`) (§5) | **0.64% self**, 100% of its samples reached from `checkLetDeclNode`; the loop body is guarded by `if eqTok < 0` and the loop condition is not | XS | low | byte-identical seed; profile A/B |
 | 5 | the deferred-constraint layer is **8 families, 37 hand-written columns, 37 push sites, 18 functions, 663 lines**, with nothing enforcing lockstep (§6) | `typecheck.vl:613`–`:754` declarations, `:15770`–`:17521` writers and readers | M | medium | byte-identical seed; a test that a family's columns are equal length after a check |
@@ -207,8 +207,8 @@ Fix: one scan that fills a result column, read back by index — the idiom `symS
 (`:958`) and `symUfcsScanAt` (`:752`) already use, filling `sigPar*` / `ufc*` in
 `check_state.vl` and exposing `…CountAt` / `…At(i)` accessors. `refsCountAt` becomes the
 fill, `refAt(k)` an array read. Size S. Risk low: the ABI shape is unchanged, and the
-existing suites (`lsp_crossfile_refs_wasm_test.ts`, `lsp_rename_wasm_test.ts`,
-`lsp_document_highlight_wasm_test.ts`) pin the answers. Proof: the ladder above flat in
+existing suites (`node/lsp_crossfile_refs_wasm.ts`, `node/lsp_rename_wasm.ts`,
+`node/lsp_document_highlight_wasm.ts`) pin the answers. Proof: the ladder above flat in
 `n`.
 
 **Landed #2639** as `symRefFillAt` over the `symRefOcc` column, memoised on the cursor and
