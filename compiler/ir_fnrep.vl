@@ -2776,17 +2776,6 @@ export function fnrepWalkOn(): boolean {
 // Node `n`'s type in frame `fx` (-1 the column), as the builder reads it.
 function frameTy(n: i32, fx: i32): i32 { return nodeTyIxIn(n, fx) }
 
-// Records in `out` the spelling of function type `t`, or of each function type a union `t` holds.
-function nestedFnSpell(t: i32, out: {[string]: boolean}) {
-  if t < 0 || t >= T.tys.length || !holdsFn(t) { return 0 }
-  out[tyToStrUser(t)] = true
-  const u = tyAt(t)
-  if u is TyUnion {
-    for m in u.uMembers { nestedFnSpell(m, out) }
-  }
-  return 0
-}
-
 // The units the re-type touched, which the prebuild builds again (`irFnrepRebuildUnits`).
 let flipUnits: i32[] = []
 // The start body positions a re-typed or undone class reaches, and whether a record re-type ran,
@@ -2902,15 +2891,6 @@ export function irFnrepRetype(): i32 {
   }
   // A node two classes re-type is read by both; one class's storage cannot be written there.
   const nodeOwner: {[i32]: i32} = Map()
-  // The spellings of the function types any place's signature takes or returns.
-  const nested: {[string]: boolean} = Map()
-  for pt0 in placeTy {
-    const ft = if pt0 >= 0 && pt0 < T.tys.length { tyAt(pt0) } else { null }
-    if ft is TyFunc {
-      for pt in ft.fnParamTypes { nestedFnSpell(pt, nested) }
-      nestedFnSpell(ft.fnRet, nested)
-    }
-  }
   // The classes holding a place of each function type spelling.
   const spellRoots: {[string]: i32[]} = Map()
   let sp0 = 0
@@ -3226,33 +3206,26 @@ export function irFnrepRetype(): i32 {
       decWhy[r] = "held-shape"
       continue
     }
-    // A signature over function types keys entries by its spelling, which the re-type moves: a
-    // class of that spelling left at today's storage then disagrees at a shared entry (D18366).
-    // So such a class is held, unless its only function-holding positions are parameters that are
-    // themselves function types and no other class holds a place of its spelling.
-    let higher = false
+    // A signature whose parameters hold functions keys entries by its spelling, which the re-type
+    // moves: a class of that spelling left at today's storage then disagrees at a shared entry
+    // (D18366). So such a class is held while another class holds a place of its spelling.
     let paramFn = false
     let shared = false
     let i4 = 0
     while i4 < nodes.length {
       const ty4 = frameTy(nodes[i4], nodes[i4 + 1])
       const t4 = if ty4 >= 0 && ty4 < T.tys.length { tyAt(ty4) } else { null }
-      if nested[tyToStrUser(ty4)] ?? false { higher = true }
       if t4 is TyFunc {
         for pt in t4.fnParamTypes {
-          if holdsFn(pt) {
-            if tyAt(pt) is TyFunc { paramFn = true } else { higher = true }
-          }
+          if holdsFn(pt) { paramFn = true }
         }
-        if holdsFn(t4.fnRet) { higher = true }
         for sr in spellRoots[tyToStrUser(ty4)] ?? [] {
           if sr != r { shared = true }
         }
       }
       i4 = i4 + 2
     }
-    if paramFn && shared { higher = true }
-    if higher {
+    if paramFn && shared {
       decHeldHigher = decHeldHigher + 1
       decWhy[r] = "held-higher"
       continue
