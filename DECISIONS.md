@@ -14435,8 +14435,8 @@ host stages the flag and writes the bytes, with no type logic of its own. It rea
 import and export sections are written from in the same compile: the extern manifest (`ast.vl`
 `externAdd`, which now keeps each parameter's name), the print and fs floor flags, the export
 alias rows and `emitOneFuncType`'s result kind (`fnOwnResultKind`). So the declaration cannot
-name an import the binary lacks or miss one it has; `tests/vl_dts_test.ts` compares its members
-with `WebAssembly.Module.imports`/`exports` of the built module, on top of the golden.
+name an import the binary lacks or miss one it has; `tests/node/dts.ts` compares its members
+with the built module's import and export sections, on top of the golden.
 
 `VlImports` has one member per import-section module: `imports` (std's floor: the print family
 and any used `std:fs` intrinsic), `extern` (every `extern function` and `extern let`/`extern
@@ -14561,3 +14561,24 @@ misses: `std:fmt` is 34 ms warm and 145 ms cold in V8. The flag adds no Rust: `v
 are parsed in `compiler/cli.vl`.
 
 **Ruled by** the coordinator (2026-12-03). The owner may overrule.
+
+## INST I3 starts with a census; I1's remaining readers fold into I3 (coordinator ruled, 2026-12-03) — INST I3-0
+
+**I3 (hole functions by substitution) starts with a read-only census, I3-0, before any code.** The
+review's §6 risk row for I3 says P4 names the population first. I3-0 is one PR holding a dated doc and the `named/` sets
+for the two §6 risk populations (polymorphic recursion through an un-annotated function; an instance
+type the template cannot express) and for the instances whose clone differs from substitution. It is time-boxed to
+about half a day. I3-1, the shadowed scheme key, follows without a second ruling unless a risk population is
+larger than about 10 programs, or any instance's type is one the template cannot express (a missing bound
+kind, which goes to L2). In either case the lane stops and reports.
+
+**I1's remaining reader migration is not its own lane.** The `isVarTyIxOf` callers already read
+through the instance frame (`nodeTyIsAt` → `tyAtIsIn`), so moving them to `tyAt` would be a rename with an identical
+answer that closes no row. The frame global `nodeTyInstEnter` goes with I3's deletion of mono's clone. Readers move
+where I3 touches them.
+
+I3-0's reading (`docs/internals/inst-i3-census-2026-12-03.md`) met the stop condition. Population 2 is 1,485
+corpus programs, mostly A1 (an open arrow key) and C2 (a literal's width). I3-1 waits on the coordinator's ruling about
+the L2 dependency.
+
+**Ruled by** the coordinator (2026-12-03), on INST-6's proposal. The owner may overrule.
