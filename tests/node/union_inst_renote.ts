@@ -5,6 +5,8 @@
 //
 // Loads the real seed (`build/vl-compiler.wasm`); absent, the suite self-ignores.
 
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
 import { COMPILER, exists } from "./support/tree.ts";
 
 const ignore = !exists(COMPILER);
@@ -31,12 +33,9 @@ const noted = (exp: Exports): string => {
   return out.sort((a, b) => a - b).join(",");
 };
 
-Deno.test({
-  name: "union-inst: a second run of the judgment notes the same set (D17994)",
-  ignore,
-  fn() {
+test("union-inst: a second run of the judgment notes the same set (D17994)", { skip: ignore }, () => {
     const exp = new WebAssembly.Instance(
-      new WebAssembly.Module(Deno.readFileSync(COMPILER)),
+      new WebAssembly.Module(readFileSync(COMPILER)),
       {},
     ).exports as unknown as Exports;
     exp.setOptimized(1);
@@ -53,5 +52,4 @@ Deno.test({
     if (second !== first) {
       throw new Error(`want the set a re-run notes: ${first}; got: ${second}`);
     }
-  },
-});
+  });

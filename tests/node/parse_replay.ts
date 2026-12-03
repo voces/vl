@@ -15,10 +15,13 @@
 //
 // GATING: needs the seed.
 
+import { readFileSync } from "node:fs";
+import process from "node:process";
+import { test } from "node:test";
 import { COMPILER as TREE_COMPILER, exists, ROOT } from "./support/tree.ts";
 
 // `VL_PARSE_REPLAY_COMPILER` grades another seed (the mutation check uses it).
-const COMPILER = Deno.env.get("VL_PARSE_REPLAY_COMPILER") ?? TREE_COMPILER;
+const COMPILER = process.env.VL_PARSE_REPLAY_COMPILER ?? TREE_COMPILER;
 
 const ENABLED = exists(COMPILER);
 if (!ENABLED) {
@@ -165,7 +168,7 @@ const compilerGraph = (name: string, edit?: [string, string]): Graph => {
     dep: (k) => {
       if (edit && k === edit[0]) return edit[1];
       try {
-        return Deno.readTextFileSync(k);
+        return readFileSync(k, "utf8");
       } catch {
         return undefined;
       }
@@ -183,7 +186,7 @@ const SLICE = [
 const EDITED = `${ROOT}/compiler/listutil.vl`;
 const EDIT: [string, string] = [
   EDITED,
-  Deno.readTextFileSync(EDITED) +
+  readFileSync(EDITED, "utf8") +
   "\nexport function pbReplayEdit(n: i32): i32 { return n + 1 }\n",
 ];
 
@@ -304,7 +307,7 @@ const run = (exp: Exports, g: Graph, mode: Mode): Step => {
 
 const instance = (replay: number): Exports => {
   const exp = new WebAssembly.Instance(
-    new WebAssembly.Module(Deno.readFileSync(COMPILER)),
+    new WebAssembly.Module(readFileSync(COMPILER)),
     {},
   ).exports as unknown as Exports;
   exp.parseReplaySet(replay);
@@ -367,11 +370,7 @@ const agree = (
   return { on: a, off: b, hits: on.parseReplayStat(1) };
 };
 
-Deno.test({
-  name:
-    "parse-replay: graphs A–D compile to the same wasm with the bank on and off",
-  ignore: !ENABLED,
-  fn: () => {
+test("parse-replay: graphs A–D compile to the same wasm with the bank on and off", { skip: !ENABLED }, () => {
     const [A, B, C, D] = GRAPHS;
     // lib.vl edited under its own key, then restored: the slot is replaced, never served stale.
     const A2 = fixed("A, lib.vl edited", A.entry, {
@@ -418,14 +417,9 @@ Deno.test({
         `CONTROL — want at least 6 replayed modules / got ${hits}`,
       );
     }
-  },
-});
+  });
 
-Deno.test({
-  name:
-    "parse-replay: a slice of the compiler's own graph checks the same before and after a one-module edit",
-  ignore: !ENABLED,
-  fn: () => {
+test("parse-replay: a slice of the compiler's own graph checks the same before and after a one-module edit", { skip: !ENABLED }, () => {
     const orig = compilerGraph("compiler");
     const edited = compilerGraph("compiler, listutil.vl edited", EDIT);
     const { on, off, hits } = agree([[orig, "check"], [edited, "sym"]]);
@@ -440,5 +434,4 @@ Deno.test({
         on[1].ms.toFixed(0)
       } ms, off ${off[1].ms.toFixed(0)} ms; ${hits} modules replayed in all`,
     );
-  },
-});
+  });

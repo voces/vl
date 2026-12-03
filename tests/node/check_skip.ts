@@ -18,6 +18,9 @@
 //
 // GATING: needs the seed.
 
+import { readFileSync } from "node:fs";
+import process from "node:process";
+import { test } from "node:test";
 import { COMPILER, exists, STD } from "./support/tree.ts";
 
 const ENABLED = exists(COMPILER);
@@ -72,7 +75,7 @@ type Exports = {
 };
 
 const MODULE = ENABLED
-  ? new WebAssembly.Module(Deno.readFileSync(COMPILER))
+  ? new WebAssembly.Module(readFileSync(COMPILER))
   : undefined;
 
 const instance = (skip: boolean, drop = 0): Exports => {
@@ -119,7 +122,7 @@ const load = (exp: Exports, g: Graph, entry = "main.vl") => {
     }
     for (const k of keys) {
       const src = k.startsWith("std:")
-        ? g[k] ?? Deno.readTextFileSync(`${STD}/${k.slice(4)}.vl`)
+        ? g[k] ?? readFileSync(`${STD}/${k.slice(4)}.vl`, "utf8")
         : g[k.slice(k.lastIndexOf("/") + 1)];
       if (src === undefined) throw new Error(`no source for ${k}`);
       commit(k, src);
@@ -266,7 +269,7 @@ const HUB_USES =
   'import { gp } from "./gen"\nimport { hub } from "./hub"\nprint(gp(1))\nprint(hub())\n';
 
 // std:fmt's own source, for an edit to the template renderer.
-const FMT = ENABLED ? Deno.readTextFileSync(`${STD}/fmt.vl`) : "";
+const FMT = ENABLED ? readFileSync(`${STD}/fmt.vl`, "utf8") : "";
 
 type Want = "serve" | "decline" | "any";
 type Case = {
@@ -1396,10 +1399,7 @@ const bytesEq = (a: Uint8Array | number, b: Uint8Array | number) =>
     ? a === b
     : a.length === b.length && a.every((x, i) => x === b[i]);
 
-Deno.test({
-  name: "a served module check gives the whole check's diagnostics and build",
-  ignore: !ENABLED,
-  fn() {
+test("a served module check gives the whole check's diagnostics and build", { skip: !ENABLED }, () => {
     const fails: string[] = [];
     const table: string[] = [];
     let reordered = 0;
@@ -1440,7 +1440,7 @@ Deno.test({
         }
       }
     }
-    if (Deno.env.get("VL_CHECK_SKIP_TABLE")) {
+    if (process.env.VL_CHECK_SKIP_TABLE) {
       console.log(
         `${
           table.join("\n")
@@ -1452,13 +1452,9 @@ Deno.test({
         `want every served check sound, got:\n  ${fails.join("\n  ")}`,
       );
     }
-  },
-});
+  });
 
-Deno.test({
-  name: "a hash missing an ingredient serves an edit it must not",
-  ignore: !ENABLED,
-  fn() {
+test("a hash missing an ingredient serves an edit it must not", { skip: !ENABLED }, () => {
     // `IH_NO_INFERRED_TYPE | IH_NO_MENTIONS` hides a cut return's type, `SK_NO_EFFECT` what a
     // callee writes (the banked write questions are not asked again).
     const witness: [string, number][] = [
@@ -1572,14 +1568,9 @@ Deno.test({
         }`,
       );
     }
-  },
-});
+  });
 
-Deno.test({
-  name:
-    "a second edit on top of a served check is served from the refreshed bank",
-  ignore: !ENABLED,
-  fn() {
+test("a second edit on top of a served check is served from the refreshed bank", { skip: !ENABLED }, () => {
     // Main's self-function error carries data, and a served module's readings are carried, so
     // every step is compared with the whole check's rows and with its hashes.
     const uses = "function get(self: {[i32]: i32}, k: i32): i32 { return k }\n";
@@ -1616,13 +1607,9 @@ Deno.test({
         );
       }
     });
-  },
-});
+  });
 
-Deno.test({
-  name: "an entry checked between two checks of another keeps the other's bank",
-  ignore: !ENABLED,
-  fn() {
+test("an entry checked between two checks of another keeps the other's bank", { skip: !ENABLED }, () => {
     const [g0, g1] = graphs(CASES[0], true);
     const other =
       `import { area } from "./lib"\nprint(area(2))\nconst no: string = 1\n`;
@@ -1644,8 +1631,7 @@ Deno.test({
         );
       }
     });
-  },
-});
+  });
 
 // The graph lint after the last check, as `module line:col [code] message` rows.
 const lintRows = (exp: Exports, paired: boolean) => {
@@ -1670,11 +1656,7 @@ const lintRows = (exp: Exports, paired: boolean) => {
   return out;
 };
 
-Deno.test({
-  name:
-    "a lint paired with a served check reads the served module's typed sites",
-  ignore: !ENABLED,
-  fn() {
+test("a lint paired with a served check reads the served module's typed sites", { skip: !ENABLED }, () => {
     // `prefer-interpolation` judges a chain opening with a parameter only from the typed `+`
     // links, so lib's chain is reported by a paired lint and not by an unpaired one; main's
     // chain is in a served module, whose links the served check carries from the bank.
@@ -1715,5 +1697,4 @@ print(greet(shout("x")))
         }] for both`,
       );
     }
-  },
-});
+  });

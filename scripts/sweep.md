@@ -164,7 +164,7 @@ case, compiled right after each of three predecessors on one instance (two that 
 of its type and field names, one seeded random), must match its compile on a fresh instance in rc,
 every diagnostic and module bytes. The LSP, the playground and the case suite reuse one instance,
 so a checker global no per-compile reset reaches is a defect there ([D18108](../docs/internals/inventory/D18108.md)).
-The gate runs every 40th case (`tests/vl_shared_instance_diff_test.ts`).
+The gate runs every 40th case (`tests/node/shared_instance_diff.ts`).
 
 `sweep-gate` requires all three.
 

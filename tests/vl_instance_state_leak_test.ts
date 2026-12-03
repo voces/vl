@@ -30,7 +30,7 @@
 // THE INVARIANT, deliberately general: **compiling program P on an instance that has
 // already compiled other programs must produce byte-identical output to compiling P on a
 // fresh instance.** It encodes no particular column, so it keeps working for leaks nobody
-// has thought of yet. `tests/vl_checker_program_isolation_test.ts` pins the same invariant
+// has thought of yet. `tests/node/checker_program_isolation.ts` pins the same invariant
 // for ONE hand-built A/B pair; this is the systematic version over the emitter's flag
 // families, in three orders, plus the LSP surface at the bottom.
 //

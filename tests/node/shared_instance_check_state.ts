@@ -5,13 +5,15 @@
 //
 // Loads the real seed (`build/vl-compiler.wasm`); absent, the suite self-ignores.
 
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
 import { COMPILER, exists } from "./support/tree.ts";
 
 const ignore = !exists(COMPILER);
 type Exports = Record<string, (...args: number[]) => number>;
 
-const BEFORE = Deno.readTextFileSync(
-  new URL("./cases/unions/layout-family-literal-set-beside-string.vl", import.meta.url),
+const BEFORE = readFileSync(
+  new URL("../cases/unions/layout-family-literal-set-beside-string.vl", import.meta.url), "utf8",
 );
 
 const LIFTED = `type A = { v: i32 }
@@ -40,12 +42,9 @@ const check = (exp: Exports, src: string): string[] => {
   return out;
 };
 
-Deno.test({
-  name: "shared instance: a record lift checks the same after another program (D18108)",
-  ignore,
-  fn() {
+test("shared instance: a record lift checks the same after another program (D18108)", { skip: ignore }, () => {
     const exp = new WebAssembly.Instance(
-      new WebAssembly.Module(Deno.readFileSync(COMPILER)),
+      new WebAssembly.Module(readFileSync(COMPILER)),
       {},
     ).exports as unknown as Exports;
     const alone = check(exp, LIFTED);
@@ -55,5 +54,4 @@ Deno.test({
     if (after.length !== 0) {
       throw new Error(`want: no diagnostics after another program; got: ${after.join(" | ")}`);
     }
-  },
-});
+  });

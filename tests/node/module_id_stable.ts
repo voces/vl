@@ -12,18 +12,24 @@
 //
 // GATING: needs the built binary and the seed; reads the name section itself, no wasm-dis.
 
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import process from "node:process";
+import { test } from "node:test";
 import {
+  command,
   COMPILER as TREE_COMPILER,
   exists,
   nativeEnv,
   VL as TREE_VL,
 } from "./support/tree.ts";
-import { createWasmChecker, type Exports } from "../lsp/src/wasmChecker.ts";
-import { projectRootFor } from "../lsp/src/vlRoot.ts";
+import { createWasmChecker, type Exports } from "../../lsp/src/wasmChecker.ts";
+import { projectRootFor } from "../../lsp/src/vlRoot.ts";
 
 // `VL_MODULE_ID_VL` and `VL_MODULE_ID_COMPILER` grade another host and seed, for a before/after.
-const VL = Deno.env.get("VL_MODULE_ID_VL") ?? TREE_VL;
-const COMPILER = Deno.env.get("VL_MODULE_ID_COMPILER") ?? TREE_COMPILER;
+const VL = process.env.VL_MODULE_ID_VL ?? TREE_VL;
+const COMPILER = process.env.VL_MODULE_ID_COMPILER ?? TREE_COMPILER;
 
 const ENABLED = exists(VL) && exists(COMPILER);
 if (!ENABLED) {
@@ -97,16 +103,16 @@ const GRAPHS: [string, string][] = [
 ];
 
 // The function names of each graph's build, sorted.
-const namesFrom = async (): Promise<string[][]> => {
-  const dir = Deno.makeTempDirSync({ prefix: "vl-module-id-" });
+const namesFrom = (): string[][] => {
+  const dir = mkdtempSync(join(tmpdir(), "vl-module-id-"));
   try {
-    Deno.writeTextFileSync(`${dir}/lib.vl`, LIB);
-    Deno.writeTextFileSync(`${dir}/other.vl`, OTHER);
-    Deno.writeTextFileSync(`${dir}/via.vl`, VIA);
+    writeFileSync(`${dir}/lib.vl`, LIB);
+    writeFileSync(`${dir}/other.vl`, OTHER);
+    writeFileSync(`${dir}/via.vl`, VIA);
     const out: string[][] = [];
     for (const [i, [, src]] of GRAPHS.entries()) {
-      Deno.writeTextFileSync(`${dir}/e${i}.vl`, src);
-      const p = await new Deno.Command(VL, {
+      writeFileSync(`${dir}/e${i}.vl`, src);
+      const p = command(VL, {
         args: [
           "build",
           `e${i}.vl`,
@@ -118,9 +124,7 @@ const namesFrom = async (): Promise<string[][]> => {
         ],
         cwd: dir,
         env: nativeEnv(),
-        stdout: "piped",
-        stderr: "piped",
-      }).output();
+      });
       if (!p.success) {
         throw new Error(
           `vl build e${i}.vl failed:\n${new TextDecoder().decode(p.stdout)}${
@@ -128,20 +132,16 @@ const namesFrom = async (): Promise<string[][]> => {
           }`,
         );
       }
-      out.push(namesOf(Deno.readFileSync(`${dir}/e${i}.wasm`)).sort());
+      out.push(namesOf(readFileSync(`${dir}/e${i}.wasm`)).sort());
     }
     return out;
   } finally {
-    Deno.removeSync(dir, { recursive: true });
+    rmSync(dir, { recursive: true, force: true });
   }
 };
 
-Deno.test({
-  name:
-    "module-id-stable: lib.vl's merged names do not move when the graph around it does",
-  ignore: !ENABLED,
-}, async () => {
-  const got = await namesFrom();
+test("module-id-stable: lib.vl's merged names do not move when the graph around it does", { skip: !ENABLED }, () => {
+  const got = namesFrom();
   const fns = got.map((ns) => ns.filter((n) => n.includes("@lib.vl:")));
   if (!fns[0].some((n) => /^hello\$m\d+@lib\.vl:/.test(n))) {
     throw new Error(
@@ -168,19 +168,15 @@ const libSuffixed = (bytes: Uint8Array): string[] =>
     return m === null ? [] : [m[1]];
   }).sort();
 
-Deno.test({
-  name:
-    "module-id-stable: one graph names lib.vl alike from two working directories and the editor",
-  ignore: !ENABLED,
-}, async () => {
+test("module-id-stable: one graph names lib.vl alike from two working directories and the editor", { skip: !ENABLED }, async () => {
   // The project root is the temp dir, marked by `deno.json`; the modules sit one level down.
-  const dir = Deno.makeTempDirSync({ prefix: "vl-module-id-root-" });
+  const dir = mkdtempSync(join(tmpdir(), "vl-module-id-root-"));
   try {
-    Deno.mkdirSync(`${dir}/sub`);
-    Deno.writeTextFileSync(`${dir}/deno.json`, "{}\n");
-    Deno.writeTextFileSync(`${dir}/sub/lib.vl`, LIB);
+    mkdirSync(`${dir}/sub`);
+    writeFileSync(`${dir}/deno.json`, "{}\n");
+    writeFileSync(`${dir}/sub/lib.vl`, LIB);
     const main = 'import { hello, mk } from "./lib"\nprint(hello(2) + mk().y)';
-    Deno.writeTextFileSync(`${dir}/sub/main.vl`, main);
+    writeFileSync(`${dir}/sub/main.vl`, main);
     const arms: [string, string[]][] = [];
     for (
       const [where, cwd, entry] of [
@@ -188,7 +184,7 @@ Deno.test({
         ["the module's own directory", `${dir}/sub`, "main.vl"],
       ]
     ) {
-      const p = await new Deno.Command(VL, {
+      const p = command(VL, {
         args: [
           "build",
           entry,
@@ -200,9 +196,7 @@ Deno.test({
         ],
         cwd,
         env: nativeEnv(),
-        stdout: "piped",
-        stderr: "piped",
-      }).output();
+      });
       if (!p.success) {
         throw new Error(
           `vl build from ${where} failed:\n${
@@ -212,11 +206,11 @@ Deno.test({
       }
       arms.push([
         `vl build from ${where}`,
-        libSuffixed(Deno.readFileSync(`${dir}/out.wasm`)),
+        libSuffixed(readFileSync(`${dir}/out.wasm`)),
       ]);
     }
     const inst = new WebAssembly.Instance(
-      new WebAssembly.Module(Deno.readFileSync(COMPILER)),
+      new WebAssembly.Module(readFileSync(COMPILER)),
       {},
     );
     const checker = createWasmChecker(
@@ -229,7 +223,7 @@ Deno.test({
     const { bytes, diagnostics } = await checker.compile(
       main,
       `${dir}/sub/main.vl`,
-      (key) => Promise.resolve(Deno.readTextFileSync(key)),
+      (key) => Promise.resolve(readFileSync(key, "utf8")),
     );
     if (bytes === undefined) {
       throw new Error(
@@ -256,7 +250,7 @@ Deno.test({
       }
     }
   } finally {
-    Deno.removeSync(dir, { recursive: true });
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -264,12 +258,8 @@ Deno.test({
 // canonical type order used to read the suffixed names as they are, so one source built in
 // two directories emitted its struct and list types at different indices. Eight sibling directories, so a
 // compiler whose bytes depend on the path cannot agree by luck.
-Deno.test({
-  name:
-    "module-id-stable: a two-module program builds to the same bytes in any marker-less directory",
-  ignore: !ENABLED,
-}, async () => {
-  const dir = Deno.makeTempDirSync({ prefix: "vl-module-id-noroot-" });
+test("module-id-stable: a two-module program builds to the same bytes in any marker-less directory", { skip: !ENABLED }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "vl-module-id-noroot-"));
   try {
     for (
       let d = dir;
@@ -291,19 +281,17 @@ Deno.test({
     const builds: [string, Uint8Array][] = [];
     for (let i = 0; i < 8; i++) {
       const sub = `${dir}/d${i}`;
-      Deno.mkdirSync(sub);
-      Deno.writeTextFileSync(`${sub}/lib.vl`, lib);
-      Deno.writeTextFileSync(`${sub}/main.vl`, main);
+      mkdirSync(sub);
+      writeFileSync(`${sub}/lib.vl`, lib);
+      writeFileSync(`${sub}/main.vl`, main);
       const [cwd, entry] = i % 2 === 0
         ? [sub, "main.vl"]
         : [dir, `${sub}/main.vl`];
-      const p = await new Deno.Command(VL, {
+      const p = command(VL, {
         args: ["build", entry, "-o", `${sub}/out.wasm`, "--compiler", COMPILER],
         cwd,
         env: nativeEnv(),
-        stdout: "piped",
-        stderr: "piped",
-      }).output();
+      });
       if (!p.success) {
         throw new Error(
           `vl build in ${sub} failed:\n${new TextDecoder().decode(p.stdout)}${
@@ -311,7 +299,7 @@ Deno.test({
           }`,
         );
       }
-      builds.push([sub, Deno.readFileSync(`${sub}/out.wasm`)]);
+      builds.push([sub, readFileSync(`${sub}/out.wasm`)]);
     }
     const [want, wantBytes] = builds[0];
     for (const [where, got] of builds.slice(1)) {
@@ -327,7 +315,7 @@ Deno.test({
       }
     }
   } finally {
-    Deno.removeSync(dir, { recursive: true });
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -335,12 +323,8 @@ Deno.test({
 // root, so one source emitted other bytes once an ancestor gained `.git` or `package.json`, or when
 // it sat at another depth below a root. The order reads each module's path from the entry instead.
 // One program (six local modules, a `std:` import, a module reached through `../`) built five ways.
-Deno.test({
-  name:
-    "module-id-stable: a multi-module program builds to the same bytes with or without an ancestor root marker",
-  ignore: !ENABLED,
-}, async () => {
-  const dir = Deno.makeTempDirSync({ prefix: "vl-module-id-root-" });
+test("module-id-stable: a multi-module program builds to the same bytes with or without an ancestor root marker", { skip: !ENABLED }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "vl-module-id-root-"));
   try {
     for (
       let d = dir;
@@ -356,22 +340,22 @@ Deno.test({
       }
     }
     const write = (app: string) => {
-      Deno.mkdirSync(`${app}/src`, { recursive: true });
-      Deno.mkdirSync(`${app}/lib`, { recursive: true });
-      Deno.writeTextFileSync(
+      mkdirSync(`${app}/src`, { recursive: true });
+      mkdirSync(`${app}/lib`, { recursive: true });
+      writeFileSync(
         `${app}/lib/pt.vl`,
         "export type Pt = { x: i32, y: f64 }\n" +
           "export function pt(n: i32): Pt { return { x: n, y: n as f64 } }\n",
       );
       const ks = ["a", "b", "c", "d", "e", "f"];
       for (const k of ks) {
-        Deno.writeTextFileSync(
+        writeFileSync(
           `${app}/src/${k}.vl`,
           `export type T${k} = { ${k}x: i32, ${k}y: f64 }\n` +
             `export function mk${k}(n: i32): T${k} { return { ${k}x: n, ${k}y: n as f64 } }\n`,
         );
       }
-      Deno.writeTextFileSync(
+      writeFileSync(
         `${app}/src/main.vl`,
         ks.map((k) => `import { T${k}, mk${k} } from "./${k}"\n`).join("") +
           'import { Pt, pt } from "../lib/pt"\nimport { join } from "std:str"\n' +
@@ -383,8 +367,8 @@ Deno.test({
           '  return s + ps[0].x + join(["a", "b"], ",").length\n}\n',
       );
     };
-    const build = async (src: string): Promise<Uint8Array> => {
-      const p = await new Deno.Command(VL, {
+    const build = (src: string): Uint8Array => {
+      const p = command(VL, {
         args: [
           "build",
           "main.vl",
@@ -395,9 +379,7 @@ Deno.test({
         ],
         cwd: src,
         env: nativeEnv(),
-        stdout: "piped",
-        stderr: "piped",
-      }).output();
+      });
       if (!p.success) {
         throw new Error(
           `vl build in ${src} failed:\n${new TextDecoder().decode(p.stdout)}${
@@ -405,25 +387,25 @@ Deno.test({
           }`,
         );
       }
-      return Deno.readFileSync(`${dir}/out.wasm`);
+      return readFileSync(`${dir}/out.wasm`);
     };
     const builds: [string, Uint8Array][] = [];
     write(`${dir}/r/app`);
-    builds.push(["no root marker", await build(`${dir}/r/app/src`)]);
-    Deno.mkdirSync(`${dir}/r/.git`);
-    builds.push(["`.git` two levels up", await build(`${dir}/r/app/src`)]);
-    Deno.mkdirSync(`${dir}/r/app/.git`);
-    builds.push(["`.git` one level up", await build(`${dir}/r/app/src`)]);
+    builds.push(["no root marker", build(`${dir}/r/app/src`)]);
+    mkdirSync(`${dir}/r/.git`);
+    builds.push(["`.git` two levels up", build(`${dir}/r/app/src`)]);
+    mkdirSync(`${dir}/r/app/.git`);
+    builds.push(["`.git` one level up", build(`${dir}/r/app/src`)]);
     write(`${dir}/m/x/y/app`);
-    Deno.writeTextFileSync(`${dir}/m/package.json`, "{}");
+    writeFileSync(`${dir}/m/package.json`, "{}");
     builds.push([
       "`package.json` four levels up",
-      await build(`${dir}/m/x/y/app/src`),
+      build(`${dir}/m/x/y/app/src`),
     ]);
     write(`${dir}/m/x/app`);
     builds.push([
       "`package.json` three levels up",
-      await build(`${dir}/m/x/app/src`),
+      build(`${dir}/m/x/app/src`),
     ]);
     const [want, wantBytes] = builds[0];
     for (const [where, got] of builds.slice(1)) {
@@ -439,6 +421,6 @@ Deno.test({
       }
     }
   } finally {
-    Deno.removeSync(dir, { recursive: true });
+    rmSync(dir, { recursive: true, force: true });
   }
 });

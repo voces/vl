@@ -3,6 +3,8 @@
 // a victim; and a SAMPLE of the corpus (every 40th import-free case), each after its colliding
 // predecessors and one random one (tests/support/sharedInstanceDiff.ts). The whole corpus runs on
 // the sweep (`scripts/shared-instance-diff.ts`). Loads the real seed; absent, the suite self-ignores.
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
 import { COMPILER, exists, ROOT } from "./support/tree.ts";
 import {
   compileSig,
@@ -15,7 +17,7 @@ import {
 const ignore = !exists(COMPILER);
 const module = ignore
   ? undefined
-  : new WebAssembly.Module(Deno.readFileSync(COMPILER));
+  : new WebAssembly.Module(readFileSync(COMPILER));
 
 // D18108: the record storage rule's flag, left set by the first program, refused the second's lift.
 // Instance registry: the elaboration read the first program's instances before `monomorphize`
@@ -40,8 +42,8 @@ print(x.s)
     name: "instance registry",
     before:
       "tests/cases/closures/record-seeded-by-hole-param-field-written-with-named-fn.vl",
-    victim: Deno.readTextFileSync(
-      `${ROOT}/tests/cases/closures/uncalled-hole-fn-param-written-in-closure.vl`,
+    victim: readFileSync(
+      `${ROOT}/tests/cases/closures/uncalled-hole-fn-param-written-in-closure.vl`, "utf8",
     ),
   },
   {
@@ -61,23 +63,19 @@ const xs = [r2]
   {
     name: "D18242",
     before: "tests/cases/index/operator-in-function-bodies.vl",
-    victim: Deno.readTextFileSync(
-      `${ROOT}/tests/cases/closures/empty-map-and-set-per-instance-of-hole-template.vl`,
+    victim: readFileSync(
+      `${ROOT}/tests/cases/closures/empty-map-and-set-per-instance-of-hole-template.vl`, "utf8",
     ),
   },
 ];
 
-Deno.test({
-  name:
-    "shared instance: each pinned pair compiles its victim as a fresh instance does",
-  ignore,
-  fn() {
+test("shared instance: each pinned pair compiles its victim as a fresh instance does", { skip: ignore }, () => {
     const bad: string[] = [];
     for (const p of PINNED) {
       const progs: Prog[] = [
         {
           path: p.before,
-          src: Deno.readTextFileSync(`${ROOT}/${p.before}`),
+          src: readFileSync(`${ROOT}/${p.before}`, "utf8"),
           names: new Set(),
         },
         { path: `${p.name} victim`, src: p.victim, names: new Set() },
@@ -97,14 +95,9 @@ Deno.test({
     if (bad.length > 0) {
       throw new Error(`want: no disagreement; got:\n${bad.join("\n")}`);
     }
-  },
-});
+  });
 
-Deno.test({
-  name:
-    "shared instance: a corpus sample compiles as on a fresh instance after colliding programs",
-  ignore,
-  fn() {
+test("shared instance: a corpus sample compiles as on a fresh instance after colliding programs", { skip: ignore }, () => {
     const progs = corpus(`${ROOT}/tests/cases`);
     if (progs.length < 1000) {
       throw new Error(`want: the corpus; got: ${progs.length} programs`);
@@ -116,5 +109,4 @@ Deno.test({
     if (bad.length > 0) {
       throw new Error(`want: no disagreement; got:\n${bad.join("\n")}`);
     }
-  },
-});
+  });

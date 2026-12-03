@@ -7,8 +7,10 @@
 //
 // Loads the real seed (`build/vl-compiler.wasm`); absent, the suite self-ignores.
 //
-// Run with:  deno test -A tests/vl_elab_rets_reach_test.ts
+// Run with:  node --test tests/node/elab_rets_reach.ts
 
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
 import { COMPILER, exists } from "./support/tree.ts";
 
 const ignore = !exists(COMPILER);
@@ -22,7 +24,7 @@ type Exports = Record<string, (...args: number[]) => number>;
 
 const compiled = ignore
   ? undefined
-  : new WebAssembly.Module(Deno.readFileSync(COMPILER));
+  : new WebAssembly.Module(readFileSync(COMPILER));
 
 /** Check `src` on a fresh instance and return the probe's answer bits. */
 const probe = (src: string) => {
@@ -50,24 +52,16 @@ print(f1()(1))
 print(f2()("s"))
 `;
 
-Deno.test({
-  name: "elab-rets-reach: a repeated query for one value still walks",
-  ignore,
-  fn() {
+test("elab-rets-reach: a repeated query for one value still walks", { skip: ignore }, () => {
     const got = probe(BOTH_RETURN_G);
     if (got !== 7) {
       throw new Error(`want 7 (g reaches f1, f2, then f1 again), got ${got}`);
     }
-  },
-});
+  });
 
-Deno.test({
-  name: "elab-rets-reach: control, a function that returns another value is not reached",
-  ignore,
-  fn() {
+test("elab-rets-reach: control, a function that returns another value is not reached", { skip: ignore }, () => {
     const got = probe(ONLY_F1);
     if (got !== 5) {
       throw new Error(`want 5 (g reaches f1 twice, not f2), got ${got}`);
     }
-  },
-});
+  });

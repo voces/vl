@@ -24,11 +24,13 @@
 // Loads the real seed (`build/vl-compiler.wasm`); absent, the suite self-ignores,
 // the same convention as the other seed-driven suites.
 //
-// Run with:  deno test -A tests/selfhost_native_bulk_intake_test.ts
+// Run with:  node --test tests/node/bulk_intake.ts
 
 // This repo's test files carry their own assert (no `@std/assert` in the import
 // map) — same three lines as `node/lsp_docxref.ts`.
-import { filePath } from "./support/filePath.ts";
+import { readFileSync, statSync } from "node:fs";
+import { test } from "node:test";
+import { COMPILER } from "./support/tree.ts";
 const assertEquals = <T>(actual: T, expected: T, msg?: string): void => {
   const a = JSON.stringify(actual);
   const e = JSON.stringify(expected);
@@ -37,10 +39,10 @@ const assertEquals = <T>(actual: T, expected: T, msg?: string): void => {
   }
 };
 
-const SEED = filePath(new URL("../build/vl-compiler.wasm", import.meta.url));
+const SEED = COMPILER;
 const seedExists = (() => {
   try {
-    Deno.statSync(SEED);
+    statSync(SEED);
     return true;
   } catch {
     return false;
@@ -58,7 +60,7 @@ type Exports = Record<string, (...args: number[]) => number> & {
   ioMem?: WebAssembly.Memory;
 };
 
-const moduleBytes = seedExists ? Deno.readFileSync(SEED) : new Uint8Array();
+const moduleBytes = seedExists ? readFileSync(SEED) : new Uint8Array();
 const compiled = seedExists ? new WebAssembly.Module(moduleBytes) : undefined;
 const instantiate = (): Exports =>
   new WebAssembly.Instance(compiled!, {}).exports as unknown as Exports;
@@ -122,10 +124,7 @@ const CAP = (() => {
   return (stagingMemory(instantiate()).buffer.byteLength / 4) | 0;
 })();
 
-Deno.test({
-  name: "bulk intake: the ABI is exported (memory + all four Load channels)",
-  ignore,
-  fn: () => {
+test("bulk intake: the ABI is exported (memory + all four Load channels)", { skip: ignore }, () => {
     const exp = instantiate();
     stagingMemory(exp); // throws if the memory section vanished
     for (
@@ -138,26 +137,18 @@ Deno.test({
           `one call per code point and this whole item is inert`,
       );
     }
-  },
-});
+  });
 
-Deno.test({
-  name: "bulk intake: the staging window is a whole 64 KiB page",
-  ignore,
-  fn: () => {
+test("bulk intake: the staging window is a whole 64 KiB page", { skip: ignore }, () => {
     // Not a performance assertion — a PROTOCOL one. The host derives its chunk
     // size from `memory.data_size() / 4`, so both sides must agree, and a memory
     // that came out 0 pages would make the host's `cap > 0` guard silently take
     // the fallback with no other symptom.
     assertEquals(stagingMemory(instantiate()).buffer.byteLength, 65536);
     assertEquals(CAP, 16384);
-  },
-});
+  });
 
-Deno.test({
-  name: "bulk intake: bulk == push, exactly, across the chunk seam",
-  ignore,
-  fn: () => {
+test("bulk intake: bulk == push, exactly, across the chunk seam", { skip: ignore }, () => {
     // `x` is arbitrary but position-sensitive: every code point differs from its
     // neighbours modulo 26, so a drop, a duplicate and a swap are all visible.
     const gen = (n: number) =>
@@ -185,13 +176,9 @@ Deno.test({
         `bulk and per-code-point intake disagree at ${n} code points`,
       );
     }
-  },
-});
+  });
 
-Deno.test({
-  name: "bulk intake: non-ASCII and astral code points survive the round trip",
-  ignore,
-  fn: () => {
+test("bulk intake: non-ASCII and astral code points survive the round trip", { skip: ignore }, () => {
     // The INTAKE pipe is UTF-32LE, so a BMP char and an astral one are one element each
     // on the way IN. A host that wrote UTF-16 code UNITS would pass ASCII and fail here.
     // On the way back OUT the same text is UTF-8 bytes (Stage 2c), which is what makes
@@ -199,13 +186,9 @@ Deno.test({
     const payload = "kÿ→漢字🙂/emoji🚀.vl";
     assertEquals(roundTripKey(payload, "load"), payload);
     assertEquals(roundTripKey(payload, "load"), roundTripKey(payload, "push"));
-  },
-});
+  });
 
-Deno.test({
-  name: "bulk intake: a program compiles identically through either path",
-  ignore,
-  fn: () => {
+test("bulk intake: a program compiles identically through either path", { skip: ignore }, () => {
     // End-to-end: the emitted module must not depend on how the source arrived.
     const src = "function f(a: i32, b: i32) { return a * b + 1 }\nprint(f(6, 7))\n";
     const compile = (mode: "push" | "load"): Uint8Array => {
@@ -221,5 +204,4 @@ Deno.test({
       return out;
     };
     assertEquals(compile("load"), compile("push"));
-  },
-});
+  });

@@ -37,11 +37,13 @@
 // Loads the real seed (`build/vl-compiler.wasm`); absent, the suite self-ignores,
 // the same convention as the other seed-driven suites.
 //
-// Run with:  deno test -A tests/selfhost_native_bulk_readback_test.ts
+// Run with:  node --test tests/node/bulk_readback.ts
 
 // This repo's test files carry their own assert (no `@std/assert` in the import
 // map) — same three lines as `node/lsp_docxref.ts`.
-import { filePath } from "./support/filePath.ts";
+import { readFileSync, statSync } from "node:fs";
+import { test } from "node:test";
+import { COMPILER } from "./support/tree.ts";
 const assertEquals = <T>(actual: T, expected: T, msg?: string): void => {
   const a = JSON.stringify(actual);
   const e = JSON.stringify(expected);
@@ -50,10 +52,10 @@ const assertEquals = <T>(actual: T, expected: T, msg?: string): void => {
   }
 };
 
-const SEED = filePath(new URL("../build/vl-compiler.wasm", import.meta.url));
+const SEED = COMPILER;
 const seedExists = (() => {
   try {
-    Deno.statSync(SEED);
+    statSync(SEED);
     return true;
   } catch {
     return false;
@@ -71,7 +73,7 @@ type Exports = Record<string, (...args: number[]) => number> & {
   ioMem?: WebAssembly.Memory;
 };
 
-const moduleBytes = seedExists ? Deno.readFileSync(SEED) : new Uint8Array();
+const moduleBytes = seedExists ? readFileSync(SEED) : new Uint8Array();
 const compiled = seedExists ? new WebAssembly.Module(moduleBytes) : undefined;
 const instantiate = (): Exports =>
   new WebAssembly.Instance(compiled!, {}).exports as unknown as Exports;
@@ -236,10 +238,7 @@ const cpsBulk = (
 
 // ── the assertions ────────────────────────────────────────────────────────────
 
-Deno.test({
-  name: "bulk readback: the ABI is exported (memory + both Store channels)",
-  ignore,
-  fn: () => {
+test("bulk readback: the ABI is exported (memory + both Store channels)", { skip: ignore }, () => {
     const exp = instantiate();
     stagingMemory(exp); // throws if the memory section vanished
     for (const name of ["rbyteStore", "cliCmdDataStore"]) {
@@ -255,26 +254,18 @@ Deno.test({
     // presence probe exercised on every `vl check`. If it ever grows a `Store`,
     // update `perf-program.md` §7 — do not just delete this line.
     assertEquals(typeof exp.cliCmdPathStore, "undefined");
-  },
-});
+  });
 
-Deno.test({
-  name: "bulk readback: the staging window is a whole 64 KiB page",
-  ignore,
-  fn: () => {
+test("bulk readback: the staging window is a whole 64 KiB page", { skip: ignore }, () => {
     // A PROTOCOL assertion, not a performance one: the host derives its read-back
     // chunk from `memory.data_size()` — in BYTES for both channels since Stage 2c — and
     // its INTAKE chunk from that over 4, because the intake element is still an i32 code
     // point. A window that came out a different size would silently change both.
     assertEquals(BYTE_CAP, 65536);
     assertEquals(CP_CAP, 16384);
-  },
-});
+  });
 
-Deno.test({
-  name: "bulk readback: bytes — bulk == per-call across the chunk seam",
-  ignore,
-  fn: () => {
+test("bulk readback: bytes — bulk == per-call across the chunk seam", { skip: ignore }, () => {
     const exp = bigEmit();
     const len = exp.rbyteLen();
     if (len <= 2 * BYTE_CAP) {
@@ -296,13 +287,9 @@ Deno.test({
         `rbyteStore(${off}, ${count}) content differs from rbyteAt`,
       );
     }
-  },
-});
+  });
 
-Deno.test({
-  name: "bulk readback: bytes — a whole module round-trips identically",
-  ignore,
-  fn: () => {
+test("bulk readback: bytes — a whole module round-trips identically", { skip: ignore }, () => {
     // End-to-end, the host's own loop: chunk until the payload is consumed. The
     // emitted module must not depend on how it was read out.
     const exp = bigEmit();
@@ -323,13 +310,9 @@ Deno.test({
     // ...and the first bytes really are a wasm module, so a channel that returned
     // plausible-looking garbage is still caught.
     assertEquals(bulk.slice(0, 4), [0x00, 0x61, 0x73, 0x6d]);
-  },
-});
+  });
 
-Deno.test({
-  name: "bulk readback: cli data — bulk == per-call across the chunk seam",
-  ignore,
-  fn: () => {
+test("bulk readback: cli data — bulk == per-call across the chunk seam", { skip: ignore }, () => {
     const exp = bigPrint();
     const len = exp.cliCmdDataLen();
     if (len <= 2 * BYTE_CAP) {
@@ -351,13 +334,9 @@ Deno.test({
         `cliCmdDataStore(${off}, ${count}) content differs from cliCmdDataAt`,
       );
     }
-  },
-});
+  });
 
-Deno.test({
-  name: "bulk readback: cli data — an astral character is FOUR elements, and survives",
-  ignore,
-  fn: () => {
+test("bulk readback: cli data — an astral character is FOUR elements, and survives", { skip: ignore }, () => {
     // The pipe is packed UTF-8. A channel that wrote one element per WORD, or that
     // re-encoded each byte as its own character, would pass every ASCII assertion above
     // and desynchronise here.
@@ -388,13 +367,9 @@ Deno.test({
     // unit moving, and that it still reads 3,000 is the payload surviving.
     assertEquals(whole.filter((c) => c === 0xf0).length, PRINT_LINES);
     assertEquals(len, whole.length);
-  },
-});
+  });
 
-Deno.test({
-  name: "bulk readback: the guest clamps at the end instead of over-reading",
-  ignore,
-  fn: () => {
+test("bulk readback: the guest clamps at the end instead of over-reading", { skip: ignore }, () => {
     // The host never asks past the end, but the clamp is what makes "returned 0"
     // mean "nothing left" rather than "the accumulator moved" — and the host
     // FAILS on a 0 mid-payload, so the two halves have to agree exactly.
@@ -408,5 +383,4 @@ Deno.test({
     assertEquals(cps.cliCmdDataStore(clen, 16), 0);
     assertEquals(cps.cliCmdDataStore(clen - 3, 16), 3);
     assertEquals(cps.cliCmdDataStore(clen + 99, 16), 0);
-  },
-});
+  });
