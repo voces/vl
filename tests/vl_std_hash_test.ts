@@ -26,9 +26,9 @@ if (GATED && !ENABLED) {
 //   S a        sha256(a)
 //   I a _ n    a Sha256 fed in n-byte pieces, `digest` asked after every piece
 //   H a b      hmacSha256(key a, msg b)
-//   X a        hash64(a), as a decimal i64
+//   X a        xxh64(a), as a decimal i64
 //   E a b      constantTimeEquals(a, b)
-const PROBE_SRC = (dir: string) => `import { sha256, Sha256, hmacSha256, hash64, constantTimeEquals } from "std:hash"
+const PROBE_SRC = (dir: string) => `import { sha256, Sha256, hmacSha256, xxh64, constantTimeEquals } from "std:hash"
 import { IoError, readTextFile } from "std:fs"
 import { split } from "std:str"
 import { toString } from "std:fmt"
@@ -88,7 +88,7 @@ if txt is IoError {
     const b = unhex(f[2])
     if op == "S" { print(hexOf(sha256(a))) }
     if op == "H" { print(hexOf(hmacSha256(a, b))) }
-    if op == "X" { print(toString(hash64(a))) }
+    if op == "X" { print(toString(xxh64(a))) }
     if op == "E" { print(toString(constantTimeEquals(a, b))) }
     if op == "I" {
       const n = decimal(f[3])
@@ -303,7 +303,7 @@ Deno.test({
 Deno.test({
   // Every length 0..140 (all padding shapes around the 55/56/64 boundaries) plus long
   // inputs, against WebCrypto for SHA-256 and HMAC, and the oracle for XXH64.
-  name: "std:hash: sha256, hmacSha256 and hash64 agree with independent implementations",
+  name: "std:hash: sha256, hmacSha256 and xxh64 agree with independent implementations",
   ignore: !ENABLED,
   fn: async () => {
     const inputs = randomInputs();
