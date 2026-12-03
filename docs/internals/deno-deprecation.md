@@ -232,7 +232,7 @@ with the TS host). Split by subject:
   rule (a failure is a thrown `Error` with want/got, which `node --test` reports as-is). Ruled by the
   coordinator, not the owner; the owner may overrule it.
 
-- **The population, by family (2026-12-03, after the seed-host move: 274 `tests/*_test.ts`).**
+- **The population, by family (2026-12-03, after the playground move: 271 `tests/*_test.ts`).**
   A family moves as one PR, with the same test count on both sides, file by file. The target
   runner follows what the file tests, not its name: TS that outlives the compiler goes to
   `node --test`, a check over repo files to a `.vl` script, a program's behaviour to `vl test`.
@@ -240,7 +240,7 @@ with the TS host). Split by subject:
   | Family | Files | Target | Notes |
   |---|---|---|---|
   | `lsp_*` | 0 (43 moved) | `node --test` | Done: `tests/node/lsp_*.ts`, below. |
-  | `playground_*` | 5 | `node --test` | 2 moved in J1 PR 8. `lsp_parity` and `theme` read repo files; check before moving. |
+  | `playground_*` | 2 | `node --test` | 2 moved in J1 PR 8, 3 in J2 PR 3. `lsp_parity` and `theme` read repo files; check before moving. |
   | `oracle_*` | 3 | `node --test` | `scripts/oracle/*.ts` until J3 ports it. |
   | `ci_*`, `tests_readme`, `roadmap_honest`, `budget_*`, `ir_*`, `keyword_vocabulary` | 18 | `.vl` (repo-meta) | Readers of ci.yml, docs and ratchet files. |
   | `cases_wasm_*` | 4 | `vl test` | The oracle; needs the directive-corpus runner. |
@@ -270,6 +270,14 @@ with the TS host). Split by subject:
     <family>` now runs a family's suite on its runner, for gate.sh and sweep.yml.
   - Counts: 144 tests on Deno (139 pass, 5 skip), 144 on Node with the same names and outcomes,
     file for file. Census: seed hosts 30 Deno and 7 Node before, 3 and 34 after.
+- **J2 PR 3, the last seed-backed playground files (2026-12-03).** `playground_completion`,
+  `playground_import_actions` and `playground_claim_invalid_module` (with its
+  `WebAssembly.validate`) moved to `tests/node/` under the same conversion: 15 tests on Deno, 15
+  on Node (7, 7, 1), same names, all passing. They were the last files of ci.yml's "Editor features
+  on the wasm compiler" step, so the step is gone with `checks-suites`'s one-part matrix, and so
+  are gate.sh's `lsp suites (ci list)` row, its extraction from ci.yml, and
+  `ci_seed_coverage_test.ts`'s test of that extraction. Census: no Deno seed host is left (37
+  Node).
 
 ### J3 — build/dev scripts
 - **`gen-std` — DONE (2026-12-03):** `scripts/gen-std.vl` replaces `scripts/gen-std.ts` (ported

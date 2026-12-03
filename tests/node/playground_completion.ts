@@ -12,23 +12,24 @@
 // (the wire form `server.ts` speaks); `main.ts` bridges Monaco's 1-based coords.
 //
 // Run with:
-//   deno test -A --no-check tests/playground_completion_test.ts
+//   node --test tests/node/playground_completion.ts
 // (also included in `deno task test`).
 
-import { filePath } from "./support/filePath.ts";
-import { type CompletionItem, completion, initLsp } from "../playground/src/lspAdapter.ts";
-import { createWasmChecker, type Exports } from "../lsp/src/wasmChecker.ts";
-import { seedPresent } from "./support/tree.ts";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { type CompletionItem, completion, initLsp } from "../../playground/src/lspAdapter.ts";
+import { createWasmChecker, type Exports } from "../../lsp/src/wasmChecker.ts";
+import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 
-const SEED = filePath(new URL("../build/vl-compiler.wasm", import.meta.url));
-const seedExists = seedPresent(SEED);
+const SEED = COMPILER;
+const seedExists = !SEED_SKIP;
 const ignore = !seedExists;
 
 // One compiled Module for the file, a FRESH Instance per call. Compiling is the
 // expensive half and a `WebAssembly.Module` is immutable, so each test still gets
 // its own store.
 const module = seedExists
-  ? new WebAssembly.Module(Deno.readFileSync(SEED) as BufferSource)
+  ? new WebAssembly.Module(readFileSync(SEED) as BufferSource)
   : undefined;
 
 // Wire a seed-backed checker into the adapter (the page does this via
@@ -55,7 +56,7 @@ const find = (cs: CompletionItem[], label: string) =>
 
 // ---- member completion (after `.`) -----------------------------------------
 
-Deno.test({ name: "completion: member completion after `.` lists a struct's fields", ignore }, async () => {
+test("completion: member completion after `.` lists a struct's fields", { skip: ignore }, async () => {
   init();
   // `p.` should offer the object's fields, NOT keywords/snippets.
   const src = "let p = { x: 1, y: 2 }\nconst v = p.\n";
@@ -76,7 +77,7 @@ Deno.test({ name: "completion: member completion after `.` lists a struct's fiel
   );
 });
 
-Deno.test({ name: "completion: member completion resolves a parameter's declared object type", ignore }, async () => {
+test("completion: member completion resolves a parameter's declared object type", { skip: ignore }, async () => {
   init();
   const src = "type Point = { x: i32, y: i32 }\n" +
     "function f(p: Point): i32 {\n" +
@@ -87,7 +88,7 @@ Deno.test({ name: "completion: member completion resolves a parameter's declared
   assertEquals(labels(cs).sort(), ["x", "y"], "fields of `Point`");
 });
 
-Deno.test({ name: "completion: a `.` with no resolvable receiver yields no items", ignore }, async () => {
+test("completion: a `.` with no resolvable receiver yields no items", { skip: ignore }, async () => {
   init();
   // `nope` isn't declared; an unresolved receiver gives nothing (not wrong items).
   const src = "const v = nope.\n";
@@ -95,7 +96,7 @@ Deno.test({ name: "completion: a `.` with no resolvable receiver yields no items
   assertEquals(cs, [], "unknown receiver → empty member list");
 });
 
-Deno.test({ name: "completion: a `.` detected from the line prefix (no triggerChar) still completes members", ignore }, async () => {
+test("completion: a `.` detected from the line prefix (no triggerChar) still completes members", { skip: ignore }, async () => {
   init();
   // Monaco fires completion on typing too (not only the `.` trigger); the adapter
   // falls back to the char before the cursor, inside the shared `completionsAt`.
@@ -106,7 +107,7 @@ Deno.test({ name: "completion: a `.` detected from the line prefix (no triggerCh
 
 // ---- identifier completion (non-member) ------------------------------------
 
-Deno.test({ name: "completion: non-member position offers in-scope identifiers + keywords + snippets", ignore }, async () => {
+test("completion: non-member position offers in-scope identifiers + keywords + snippets", { skip: ignore }, async () => {
   init();
   const src = "let a = 1\nfunction f(p: i32): i32 {\n  return \n}\n";
   // Cursor at end of `return ` on line 3 (0-based 2).
@@ -127,7 +128,7 @@ Deno.test({ name: "completion: non-member position offers in-scope identifiers +
   assert(!!fnSnippet?.insertText?.includes("${"), "snippet carries a tab-stop");
 });
 
-Deno.test({ name: "completion: a typed binding renders its type inline + in the doc panel", ignore }, async () => {
+test("completion: a typed binding renders its type inline + in the doc panel", { skip: ignore }, async () => {
   init();
   const src = "function f(p: i32): i32 {\n  return \n}\n";
   const cs = await completion(src, { line: 1, character: 9 });
@@ -136,7 +137,7 @@ Deno.test({ name: "completion: a typed binding renders its type inline + in the 
   assertEquals(p?.documentation, "```vital\ni32\n```", "highlighted doc fence");
 });
 
-Deno.test({ name: "completion: a local from another function is NOT offered at top level", ignore }, async () => {
+test("completion: a local from another function is NOT offered at top level", { skip: ignore }, async () => {
   init();
   const src = "function f(): i32 {\n  let b = 1\n  return b\n}\nlet c = 2\n";
   // Cursor at top level on line 5 (0-based 4).

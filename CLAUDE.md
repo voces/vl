@@ -105,9 +105,8 @@ The parts:
 
 1. `deno task test`
 2. `SELFHOST_NATIVE_ALIGN=1 deno test -A --no-check --parallel tests/selfhost_native_*_test.ts tests/vl_*_test.ts`
-   (CI: the `ci-native` shards plus `ci-release-shape`). gate.sh also runs the seed-backed
-   lsp/playground suites listed in ci.yml's "Editor features on the wasm compiler" step, extracted
-   from ci.yml at run time (`tests/ci_seed_coverage_test.ts` guards the anchor).
+   (CI: the `ci-native` shards plus `ci-release-shape`). The seed-backed LSP and playground
+   suites are `node --test` files under `tests/node/` (gate.sh's `node tests` row).
 3. `scripts/native-fixpoint.sh` and `scripts/lint-self.sh`, plus **`deno lint`** whenever a `.ts`
    file changes (`lint-self.sh` does not cover it; watch `no-import-prefix` and
    `no-unversioned-import`). **No test under `tests/` imports an assertion library**; failures
