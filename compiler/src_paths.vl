@@ -1,0 +1,143 @@
+// Path text for the readers of source positions (`src_rows.vl`, `addr2line.vl`): `/` is the
+// only separator, a leading `/` or a drive (`C:`) is a root, and nothing here touches the
+// file system. A directory's real path is the host's (`CMD_REALPATH`), handed in as text.
+
+// A source spelled with a scheme (`std:str`) names no file, so no directory applies to it.
+export function spIsFile(s: string): boolean {
+  if s == "" { return false }
+  let i = 0
+  while i < s.length {
+    if s[i] == ':' { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// Whether `p` starts at a root: `/`, or a drive and `/`.
+export function spIsAbsolute(p: string): boolean {
+  if p.length > 0 && p[0] == '/' { return true }
+  return p.length > 2 && spIsDrive(p.slice(0, 2)) && p[2] == '/'
+}
+
+// `p`'s directory: `""` for a bare name, `/` for a file at the root.
+export function spParent(p: string): string {
+  let end = p.length
+  while end > 1 && p[end - 1] == '/' { end = end - 1 }
+  let k = end - 1
+  while k >= 0 && p[k] != '/' { k = k - 1 }
+  if k < 0 { return "" }
+  let d = k
+  while d > 0 && p[d - 1] == '/' { d = d - 1 }
+  if d == 0 { return "/" }
+  return p.slice(0, d)
+}
+
+// `p`'s last segment, or `""` when it has none (empty, a root, or `..`).
+export function spFileName(p: string): string {
+  let end = p.length
+  while end > 0 && p[end - 1] == '/' { end = end - 1 }
+  let k = end - 1
+  while k >= 0 && p[k] != '/' { k = k - 1 }
+  const name = p.slice(k + 1, end)
+  if name == ".." || name == "." { return "" }
+  return name
+}
+
+// `p`'s last segment without its extension; a name whose only dot leads keeps it.
+export function spFileStem(p: string): string {
+  const name = spFileName(p)
+  let k = name.length - 1
+  while k > 0 && name[k] != '.' { k = k - 1 }
+  if k <= 0 { return name }
+  return name.slice(0, k)
+}
+
+// `rel` under `dir`; `rel` itself when it is absolute or `dir` is empty.
+export function spJoin(dir: string, rel: string): string {
+  if dir == "" || spIsAbsolute(rel) { return rel }
+  if dir[dir.length - 1] == '/' { return dir + rel }
+  return dir + "/" + rel
+}
+
+// `p` with `.` dropped and `name/..` folded away, so `out/../app.vl` reads `app.vl`; a `..`
+// never climbs past a root, and a leading one that has nothing to climb stays.
+export function spFold(p: string): string {
+  const parts = spSegments(p)
+  const out: string[] = []
+  let roots = 0
+  for seg in parts {
+    if seg == "" || (out.length == 0 && spIsDrive(seg)) {
+      out.push(seg)
+      roots = out.length
+    } else if seg == "." {
+      // dropped
+    } else if seg == ".." && out.length > roots && out[out.length - 1] != ".." {
+      out.pop()
+    } else {
+      out.push(seg)
+    }
+  }
+  if out.length == 1 && out[0] == "" { return "/" }
+  return spJoinAll(out)
+}
+
+// `to` written relative to the directory `from`, both real paths; `to` itself when the two
+// share no root (two drives).
+export function spRelative(from: string, to: string): string {
+  const a = spSegments(from)
+  const b = spSegments(to)
+  if a.length == 0 || b.length == 0 || a[0] != b[0] { return to }
+  let common = 0
+  while common < a.length && common < b.length && a[common] == b[common] {
+    common = common + 1
+  }
+  const parts: string[] = []
+  let i = common
+  while i < a.length {
+    parts.push("..")
+    i = i + 1
+  }
+  i = common
+  while i < b.length {
+    parts.push(b[i])
+    i = i + 1
+  }
+  return spJoinAll(parts)
+}
+
+// `p`'s segments: a root first as `""` (after a drive segment when it has one), then each
+// non-empty segment; `.` after the first segment is dropped.
+function spSegments(p: string): string[] {
+  const out: string[] = []
+  if p.length > 0 && p[0] == '/' { out.push("") }
+  let start = 0
+  let i = 0
+  while i <= p.length {
+    if i == p.length || p[i] == '/' {
+      if i > start {
+        const seg = p.slice(start, i)
+        if seg != "." || out.length == 0 { out.push(seg) }
+      }
+      start = i + 1
+    }
+    i = i + 1
+  }
+  return out
+}
+
+function spIsDrive(seg: string): boolean {
+  if seg.length != 2 || seg[1] != ':' { return false }
+  const c = seg[0]
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+function spJoinAll(parts: string[]): string {
+  let s = ""
+  let i = 0
+  while i < parts.length {
+    if i > 0 { s = s + "/" }
+    s = s + parts[i]
+    i = i + 1
+  }
+  return s
+}
