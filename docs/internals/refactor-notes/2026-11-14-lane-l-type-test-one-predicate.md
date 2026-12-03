@@ -28,7 +28,7 @@ close. D4087's partial fit (a runtime field test, D4089's capability) and D2719'
 - The table in the PR: every cell this PR owns runs in all three spellings, with distinct values.
 - Seed fixpoint. `deno task test` green, after one fix: `tyTestMeet` first kept a member
   `sameVariantTy` matched through an error-typed field, so `{foo: string} | {bar: any}` narrowed
-  wrongly and a return type was lost (`lsp_undisplayable_type_test.ts`).
+  wrongly and a return type was lost (`node/lsp_undisplayable_type.ts`).
 - Net compiler lines +111 (184 added, 73 removed); emit_mono.vl functions unchanged at 908.
 
 ## Residue

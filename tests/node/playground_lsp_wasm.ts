@@ -1,7 +1,7 @@
 // The browser playground's LSP adapter (`playground/src/lspAdapter.ts`) drives
 // the SAME self-hosted seed the Node LSP runs, through the env-agnostic
 // `createWasmChecker` core. `playground/verify.ts` proves the full bundled path
-// end-to-end, but it isn't part of `deno task test`; these tests pin the adapter
+// end-to-end, but it isn't part of `npm run test:node`; these tests pin the adapter
 // in CI by injecting a seed-backed checker (the headless analogue of the
 // browser's fetch) and exercising each seed-backed feature. They load the real
 // seed (`build/vl-compiler.wasm`) — absent (fresh clone, no `refresh-compiler.sh`

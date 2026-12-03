@@ -1561,7 +1561,7 @@ const escapeRegExp = (s: string): string =>
  * specifier IS its key (verbatim); a relative specifier resolves against
  * `fromKey`'s directory with `.`/`..` normalization and `.vl` appended;
  * everything else (bare specifiers, a backslash anywhere, relative-inside-std)
- * is unresolvable. `tests/lsp_rename_wasm_test.ts` holds it to the seed.
+ * is unresolvable. `tests/node/lsp_rename_wasm.ts` holds it to the seed.
  */
 export const resolveImportSpecifier = (spec: string, fromKey: string): string => {
   if (/^std:[a-z0-9_]+(\/[a-z0-9_]+)*$/.test(spec)) return spec;

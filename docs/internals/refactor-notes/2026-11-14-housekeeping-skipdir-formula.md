@@ -39,6 +39,6 @@ Lane B, three owner-ruled items. Net compiler lines: +3 / −5 (−2). Pin-helpe
 - `tests/ci_seed_coverage_test.ts` previously recognised a seed-backed test by the strings
   `statSync` or `exists(`, and would have stopped seeing all 38 suites. It now also recognises
   `seedPresent(`.
-- Control: `lsp_utf16_columns_test.ts` with no seed fails under the flag ("SELFHOST_NATIVE_ALIGN=1
+- Control: `node/lsp_utf16_columns.ts` with no seed fails under the flag ("SELFHOST_NATIVE_ALIGN=1
   but the seed is missing: …") and skips without it (1 passed, 7 ignored). With the seed, the 38
   suites pass (439 tests).
