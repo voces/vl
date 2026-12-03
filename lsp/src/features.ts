@@ -814,7 +814,12 @@ export const codeActionsAt = <D extends FixableDiagnostic>(
   if (kindMatchesOnly(QUICK_FIX, only)) {
     const known = cached();
     for (const diag of fixableDiagnosticsForRange(contextDiagnostics, known, range)) {
-      const fixes = quickFixesForDiagnostic(text, diag.code, diag.range);
+      const fixes = quickFixesForDiagnostic(
+        text,
+        diag.code,
+        diag.range,
+        diag.data,
+      );
       // The modules that can supply a missing UFCS import ride the diagnostic.
       const ufcsName = ufcsMissingImportAt(text, diag);
       if (ufcsName !== undefined) {

@@ -16,6 +16,7 @@ import {
   strListHas,
   u8ListLoadStaged,
 } from "./listutil"
+import { helpCommand, helpIsCommand, helpStyled, helpSuggest } from "./cli_help"
 import {
   A2L_READ_BYTES,
   A2L_READ_STDIN,
@@ -4896,6 +4897,7 @@ function cliFmtFinish() {
 
 // ST_INIT: parse the arguments and start the command they name.
 function cliStepInit() {
+  if cliArgs.length > 0 && cliArgs[0] == "help" { return cliHelp() }
   if cliArgs.length > 0 && cliArgs[0] == "addr2line" {
     return cliA2lServe(a2lBegin(cliArgs))
   }
@@ -5056,6 +5058,70 @@ function cliStepFmtRead() {
   cliCmdData = cliFmtResult
   cliState = ST_FMT_AFTER
   return CMD_PRINT_OUT
+}
+
+// `vl help [topic]`, and the host's `--bare` (a bare `vl`) and `--for-unknown-command <name>`.
+// Help goes to stdout under `--color=`; a usage error to stderr under `--color-stderr=`, exit 2.
+function cliHelp() {
+  let topic = ""
+  let hasTopic = false
+  let colorOut = false
+  let colorErr = false
+  let mode = 0
+  let i = 1
+  while i < cliArgs.length {
+    const a = cliArgs[i]
+    if a == "--color=always" || a == "--color=never" {
+      colorOut = a == "--color=always"
+    } else if a == "--color-stderr=always" || a == "--color-stderr=never" {
+      colorErr = a == "--color-stderr=always"
+    } else if a == "--bare" {
+      mode = 1
+    } else if a == "--for-unknown-command" {
+      mode = 2
+    } else if !hasTopic {
+      topic = a
+      hasTopic = true
+    }
+    i = i + 1
+  }
+  const c = if colorErr { "\x1b[36m" } else { "" }
+  const r = if colorErr { "\x1b[0m" } else { "" }
+  const listLine = "    run `"
+    + c
+    + "vl --help"
+    + r
+    + "` for the list of commands"
+  cliOut = []
+  cliExit = EXIT_USAGE
+  if mode == 1 {
+    for line in [
+      "vl: no command given {d}(a bare `vl` is reserved for a future REPL){r}",
+      "",
+      "  {c}vl run{r} <file.vl>    compile and run a program",
+      "  {c}vl check{r} [path]     typecheck and report diagnostics",
+      "  {c}vl --help{r}           list every command",
+    ] {
+      cliOut.push(helpStyled(line, colorErr))
+    }
+    return cliBeginPrint()
+  }
+  if mode == 2 || (hasTopic && topic != "help" && !helpIsCommand(topic)) {
+    const fix = helpSuggest(topic)
+    let head = "vl: no help for `" + topic + "`"
+    if mode == 2 { head = "vl: unknown command `" + topic + "`" }
+    if fix != "" {
+      let want = "vl help " + fix
+      if mode == 2 { want = fix }
+      head = head + " — did you mean `" + c + want + r + "`?"
+    }
+    cliOut.push(head)
+    cliOut.push(listLine)
+    return cliBeginPrint()
+  }
+  cliExit = EXIT_OK
+  cliJsonOut = helpCommand(topic, colorOut)
+  return cliBeginPrint()
 }
 
 // Serves one `addr2line.vl` request, or prints its answer when it is done.

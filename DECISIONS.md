@@ -6988,8 +6988,8 @@ the merged module re-exports `memory` from the provider. The layout flags are pa
 a misspelled, space-separated, valued or repeated layout flag exits 2 — because falling back to
 the default window silently puts a unit's heap at 1024, which may be inside the host's image.
 A `vl link` command wrapping the recipe is a separate follow-up. Pinned by
-`tests/vl_import_memory_test.ts`, including the two-unit collision, its fix, and the recipe's one
-memory.
+`tests/vl_import_memory_test.ts` and `tests/node/import_memory.ts`, the latter with the two-unit
+collision, its fix, and the recipe's one memory.
 
 ## A shared memory is a build flag: `--shared-memory=<pages>` (owner, 2026-09-24) — plumb's parallel guest threads
 
@@ -7037,7 +7037,7 @@ in the shared memory itself (§"std:buffer's allocator over a shared memory", be
   default wasmtime feature, which already turns the proposal on.
 
 Atomics are a separate lane; wrappers over the raw intrinsics are queued in `ROADMAP.md`, each
-through the std review. Pinned by `tests/vl_shared_memory_test.ts`, which runs one module in two
+through the std review. Pinned by `tests/node/shared_memory.ts`, which runs one module in two
 Workers over one `WebAssembly.Memory({ shared: true })`.
 
 ## A memory's size is a build flag: `--initial-memory=<size>`, `--max-memory=<size>` (owner, 2026-10-03) — sunpa SP-011
@@ -7064,8 +7064,8 @@ Rust/Zig `--initial-memory`, AssemblyScript `--initialMemory`) over a `std:buffe
   `memory.size`, so a memory that starts large enough never grows. `--max-memory` caps growth
   the way `--shared-memory` does, and a `Buffer()` past it traps.
 - **`vl run` takes both**, like `--shared-memory`, because they change the memory's type and not
-  who supplies it. Pinned by `tests/vl_initial_memory_test.ts`, whose control shows the default
-  one-page memory detaching a view under V8.
+  who supplies it. Pinned by `tests/vl_initial_memory_test.ts` and `tests/node/initial_memory.ts`,
+  whose control shows the default one-page memory detaching a view under V8.
 
 ## std:buffer's allocator over a shared memory (owner direction, 2026-09-24) — every instance allocates, none overlap
 
@@ -7138,7 +7138,7 @@ must be able to call `Buffer` without landing on another's live allocation.
   `Buffer` costs one `memory.size`, one atomic load and one `cmpxchg` when nothing contends and
   nothing grows.
 
-Pinned by `tests/vl_shared_memory_test.ts`: B's first `Buffer` follows A's and A's stamps
+Pinned by `tests/node/shared_memory.ts`: B's first `Buffer` follows A's and A's stamps
 survive; 2, 3 and 4 Workers each make 10,000 `Buf`s at once with none overlapping, every stamp
 intact and the `Buf`s tiling the heap exactly; 4 Workers race to fill a 6-page memory in thirty
 rounds and each traps only once nothing more fits, with nothing claimed past the max; release
@@ -11030,6 +11030,46 @@ empty receiver under an `is K[]` arm as a fresh empty `K[]`. Ruling (1) makes th
 use that types the list, so the receiver itself is the `K[]`, inside and after the arm. D4961 and
 D4964 are its first witnesses. The census of the compiler's default sites, each classified as
 inferable, contradictory or unconstrained, comes before any build.
+
+## Map() infers its key and value from its uses (2026-12-03)
+
+Owner ruling, 2026-12-03, stated in chat: **`const m = Map()` is the ideal spelling.** K and V are
+inferred from the map's uses, as [No default type](#no-default-type-an-empty-containers-element-is-inferred-from-its-uses-2026-11-18--d4961-d4964-d4551)
+already rules for an empty list. A written type (an annotation, or `Map<K, V>()`) is required only
+when K or V is a union, `null` included. `Set()` and `[]` follow the same rule.
+
+**The contradiction refusal names both uses and the fix** (lane LINT-1). The first use fixes the
+slot; a later store of another type is refused with that use's position and type, and, for a value or
+element, the written type that holds both. The fix ships as an LSP quick-fix
+(`empty-container-contradicted`, payload = the one edit):
+
+- ``const m = Map(); m["k"] = 1; m["j"] = "x"`` → ``cannot assign string to i32; the map's value
+  type was inferred as i32 from its first use, at 2:1; to hold both, write `Map<string, i32 | string>()` ``
+- ``const l = []; l.push(1); l.push(null)`` → ``…; to hold both, annotate it: `const l: (i32 | null)[] = []` ``
+- ``m.set("k", 1); m.set(2, 3)`` (a key) → ``…; the map's key type was inferred as string from its
+  first use, at 2:1``, with no edit: a key is not a union today.
+
+A first use that delivered the container to a written type (`f(m)`, `return m`) is named without a
+union, which would not fit that destination; a contradiction found at an argument or a `return`
+names the store that fixed the binding. A slot an annotation fixed keeps the plain sentence.
+
+**A redundant annotation on an empty container is a hint** (the `redundant-type` stream), and `vl
+check --fix` removes it as it removes any other the hint names (coordinator, applying the owner's
+2026-12-03 ruling: the criterion is equality of the inferred and the annotated type, element rep
+included, not the literal's syntax; `xs: i64[] = []; xs.push(1)` and a union element are
+load-bearing). It fires on `const|let x: T = Map()` (or `Set()`, `[]`) only when inference would
+give T at the same rep. T's element, key and value are each `i32`, `string` or `boolean`: a record,
+another number or a nested container can be built at the slot's type, which makes inference from
+the stores circular. Every use is a store or a read, the first use is a store, and every stored key
+and value has T's type on its own: no literal, join or generic call a destination types. The hint is
+decided on the first read of the stream, which a build never makes. On the 150 single-file corpus
+cases it fires on, `--fix` gives a module whose index-normalised disassembly is identical and whose
+run output is identical.
+
+Measured on a master seed (coordinator, 2026-12-03): bare `Map()`/`Set()` infer from writes, inside a
+generic body and when returned; `const m = Map(); m[x] = (m[x] ?? 0) + 1` returned as
+`{[string]: i32}` runs. Before this lane the union case was refused naming only the second use, with
+no fix (`3:10: cannot assign string to i32`).
 
 ## A union of lists handed to a generic is split by type at run time (D2772 ruling (a), 2026-11-18) — D2772, D16959
 
