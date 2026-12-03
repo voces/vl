@@ -162,7 +162,7 @@ jobs:
   # end with zero TS/deno in the compile+run loop past the seed, as a job GRAPH:
   #
   #   seed ──┬── ci-native (5)        the auto-discovered native suites, split by weight
-  #          ├── checks               ratchets, probes, self-lint, corpus oracle, editor suites
+  #          ├── checks               ratchets, probes, self-lint, corpus oracle
   #          ├── ci-release-shape (1) the binaryen-backed suites
   #          ├── ci-cost (2)         fuel/RSS cost ratchets
   #          ├── ci-distilled         the distilled census corpus (no working cell stops running)
@@ -523,7 +523,7 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # checks — the ratchets, the capability probes and the self-lint on the proven seed. The
-  # corpus oracle and the seed-backed editor suites run beside it, in `checks-suites`.
+  # corpus oracle runs beside it, in `checks-suites`.
   # ---------------------------------------------------------------------------
   checks:
     needs: seed
@@ -700,21 +700,13 @@ jobs:
           exit "$(cat /tmp/lint-self.rc)"
 
   # ---------------------------------------------------------------------------
-  # checks-suites — the seed-backed Deno suites that are not native: the editor features and
-  # the corpus oracle. A job of their own so they run beside `checks`'s ratchets rather than
-  # after them; the editor step stays first, followed by another step, because
-  # scripts/gate.sh reads its file list up to the next `- name:`.
+  # checks-suites — the corpus oracle, the seed-backed Deno suite that is not native. A job of
+  # its own so it runs beside `checks`'s ratchets rather than after them.
   # ---------------------------------------------------------------------------
   checks-suites:
     needs: seed
     if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true'
     runs-on: ubuntu-latest
-    # Two runners, not two steps in turn: the editor suites (~16 s) and the oracle (~21 s) were
-    # this job's whole 54 s and the CI critical path behind `seed` (run 41197363355).
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [editor, oracle]
     steps:
       - name: Seed cache location
         run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
@@ -764,28 +756,12 @@ jobs:
           grep -m1 'model name' /proc/cpuinfo
           bash scripts/warm-seed.sh
 
-      # The seed-backed LSP / playground editor-feature suites. They gate on
-      # build/vl-compiler.wasm and self-ignore in the `ci` job (no seed), so they run
-      # explicitly here. tests/ci_seed_coverage_test.ts enforces the set complete, and
-      # scripts/gate.sh extracts this list by the step's NAME.
-      - name: Editor features on the wasm compiler
-        if: matrix.part == 'editor'
-        # A missing seed fails here instead of skipping (tests/support/tree.ts seedPresent).
-        env:
-          SELFHOST_NATIVE_ALIGN: "1"
-        run: >-
-          deno test --preload tests/support/signal_guard.ts -A --no-check --parallel
-          tests/playground_completion_test.ts
-          tests/playground_import_actions_test.ts
-          tests/playground_claim_invalid_module_test.ts
-
       # The corpus oracle on the wasm compiler: the full directive corpus adjudicated by the
       # proven seed on the native host, Deno only orchestrating. It carries the corpus's content: the native shards assert only
       # the host-face subset of it. Four files so `--parallel` spreads it over the cores; listed
       # rather than globbed so the seed-coverage test can hold this step to naming every
-      # shard. (No test path in this comment: gate.sh's editor-list read runs into it.)
+      # shard.
       - name: Corpus oracle on the wasm compiler
-        if: matrix.part == 'oracle'
         run: >-
           deno test --preload tests/support/signal_guard.ts -A --parallel
           tests/cases_wasm_0_test.ts

@@ -13,18 +13,19 @@
 // std-resolving reader wrapper the browser uses (`wasmCheckerBrowser.ts`'s
 // `wrapReader`), because a UFCS import fix needs `import "std:test"` to resolve.
 
-import { filePath } from "./support/filePath.ts";
-import { codeActions, completion, diagnostics, initLsp, organizeImports, setWorkspace } from "../playground/src/lspAdapter.ts";
-import { createWasmChecker, type Exports, type WasmChecker } from "../lsp/src/wasmChecker.ts";
-import { wrapStdReader } from "../lsp/src/editorText.ts";
-import { seedPresent } from "./support/tree.ts";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { codeActions, completion, diagnostics, initLsp, organizeImports, setWorkspace } from "../../playground/src/lspAdapter.ts";
+import { createWasmChecker, type Exports, type WasmChecker } from "../../lsp/src/wasmChecker.ts";
+import { wrapStdReader } from "../../lsp/src/editorText.ts";
+import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 
-const SEED = filePath(new URL("../build/vl-compiler.wasm", import.meta.url));
-const seedExists = seedPresent(SEED);
+const SEED = COMPILER;
+const seedExists = !SEED_SKIP;
 const ignore = !seedExists;
 
 const module = seedExists
-  ? new WebAssembly.Module(Deno.readFileSync(SEED) as BufferSource)
+  ? new WebAssembly.Module(readFileSync(SEED) as BufferSource)
   : undefined;
 
 // Returns the checker so a test can read its `graphCheckCount` call-counter.
@@ -44,7 +45,7 @@ const assert = (cond: boolean, msg: string): void => {
 
 // ---- std auto-import completions --------------------------------------------
 
-Deno.test({ name: "auto-import: an unimported std name is offered with its import edit", ignore }, async () => {
+test("auto-import: an unimported std name is offered with its import edit", { skip: ignore }, async () => {
   init();
   // `trim` (std:str) is used but not imported. The identifier-position completion
   // must include it as an auto-import item carrying the import rewrite.
@@ -59,7 +60,7 @@ Deno.test({ name: "auto-import: an unimported std name is offered with its impor
   );
 });
 
-Deno.test({ name: "auto-import: a name already in scope is NOT re-offered as an import", ignore }, async () => {
+test("auto-import: a name already in scope is NOT re-offered as an import", { skip: ignore }, async () => {
   init();
   // `trim` is imported, so it must not appear a SECOND time with an import edit.
   const src = 'import { trim } from "std:str"\n\nprint(trim("  x  "))\n';
@@ -72,7 +73,7 @@ Deno.test({ name: "auto-import: a name already in scope is NOT re-offered as an 
 
 // ---- UFCS import quick-fix ---------------------------------------------------
 
-Deno.test({ name: "ufcs-fix: a missing UFCS import offers the module the checker named", ignore }, async () => {
+test("ufcs-fix: a missing UFCS import offers the module the checker named", { skip: ignore }, async () => {
   init();
   // `area` is an ORPHAN self-function: `Box`'s home ("./shapes") does not export it, so a
   // type-bound `.area()` does not resolve and the import is still needed (D1230's domain).
@@ -106,7 +107,7 @@ Deno.test({ name: "ufcs-fix: a missing UFCS import offers the module the checker
 
 // ---- organize imports --------------------------------------------------------
 
-Deno.test({ name: "organize: an unused specifier is dropped", ignore }, async () => {
+test("organize: an unused specifier is dropped", { skip: ignore }, async () => {
   init();
   const edits = await organizeImports('import { trim, join } from "std:str"\nprint(trim("  x  "))\n');
   assert(edits.length === 1, `one edit, got ${JSON.stringify(edits)}`);
@@ -116,7 +117,7 @@ Deno.test({ name: "organize: an unused specifier is dropped", ignore }, async ()
   );
 });
 
-Deno.test({ name: "organize: a duplicate specifier is dropped", ignore }, async () => {
+test("organize: a duplicate specifier is dropped", { skip: ignore }, async () => {
   init();
   const edits = await organizeImports('import { trim, trim } from "std:str"\nprint(trim("  x  "))\n');
   assert(edits.length === 1, `one edit, got ${JSON.stringify(edits)}`);
@@ -126,7 +127,7 @@ Deno.test({ name: "organize: a duplicate specifier is dropped", ignore }, async 
   );
 });
 
-Deno.test({ name: "organize: an already-organized file yields no edits", ignore }, async () => {
+test("organize: an already-organized file yields no edits", { skip: ignore }, async () => {
   init();
   const edits = await organizeImports('import { trim } from "std:str"\nprint(trim("  x  "))\n');
   assert(edits.length === 0, `no edits, got ${JSON.stringify(edits)}`);
@@ -134,7 +135,7 @@ Deno.test({ name: "organize: an already-organized file yields no edits", ignore 
 
 // ---- the code-action path reuses the editor's diagnostics, not a re-check ----
 
-Deno.test({ name: "cache: a code-action request re-uses the diagnostics pass, not a second check", ignore }, async () => {
+test("cache: a code-action request re-uses the diagnostics pass, not a second check", { skip: ignore }, async () => {
   const checker = init();
   const src = 'import { trim, join } from "std:str"\n\nexpect(1 + 2).toEqual(3)\n';
   const range = { start: { line: 2, character: 14 }, end: { line: 2, character: 21 } };

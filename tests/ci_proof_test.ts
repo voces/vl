@@ -57,7 +57,6 @@ const CI_RUNS: Record<string, string[]> = {
     "bash scripts/ci-shard.sh native ${{ matrix.shard }} 5",
     "bash scripts/ci-shard.sh release ${{ matrix.shard }} 1",
   ],
-  "lsp suites (ci list)": ["- name: Editor features on the wasm compiler"],
   "lsp typecheck": [
     "run: deno check --node-modules-dir=none --config lsp/deno.json lsp/src/*.ts",
   ],
