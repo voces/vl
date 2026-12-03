@@ -1,0 +1,74 @@
+// Which globals take the read-before-init guard (D2652), not what it says. A needless guard prints
+// the same output, so the corpus cannot see it: each witness is built with `--names` and the
+// module is asked whether it carries `__init_fail__`, which the emitter adds only when a global is
+// guarded. The `unguarded` witnesses were once over-approximated; `guarded` are their controls.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, runIn, scratchDir } from "./support/harness"
+import { moduleBytes } from "./support/wasm"
+
+let serial = 0
+
+function hasGuard(name: string): boolean {
+  const s = env("VL_STD")
+  const root = s.slice(0, s.length - 4)
+  const out = scratchDir("init-guard-\{serial}") + "/m.wasm"
+  serial = serial + 1
+  const r = runIn(
+    root,
+    [
+      env("VL_BIN"),
+      "build",
+      root + "/tests/cases/" + name,
+      "--names",
+      "-o",
+      out,
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  if r.code != 0 {
+    fail(name + ": build failed (\{r.code}): " + decodeUtf8Lossy(r.stderr))
+  }
+  return decodeUtf8Lossy(moduleBytes(out)).includes("__init_fail__")
+}
+
+function expect(name: string, want: boolean) {
+  const got = hasGuard(name)
+  if got != want { fail(name + ": want guard=\{want}, got guard=\{got}") }
+}
+
+it("init guard: globals/guard-member-name-not-a-call.vl unguarded", () => {
+  expect("globals/guard-member-name-not-a-call.vl", false)
+})
+
+it(
+  "init guard: globals/guard-module-lambda-called-after-init.vl unguarded",
+  () => {
+    expect("globals/guard-module-lambda-called-after-init.vl", false)
+  },
+)
+
+it("init guard: globals/guard-assign-target-not-a-read.vl unguarded", () => {
+  expect("globals/guard-assign-target-not-a-read.vl", false)
+})
+
+it("init guard: globals/read-before-init-via-method-traps.vl guarded", () => {
+  expect("globals/read-before-init-via-method-traps.vl", true)
+})
+
+it(
+  "init guard: globals/read-before-init-via-module-lambda-traps.vl guarded",
+  () => {
+    expect("globals/read-before-init-via-module-lambda-traps.vl", true)
+  },
+)
+
+it("init guard: globals/read-before-init-via-closure-traps.vl guarded", () => {
+  expect("globals/read-before-init-via-closure-traps.vl", true)
+})
+
+it("init guard: globals/write-before-init-via-closure-traps.vl guarded", () => {
+  expect("globals/write-before-init-via-closure-traps.vl", true)
+})
