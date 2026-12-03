@@ -7,21 +7,19 @@
 // `true` leaves the guest asking for a module nobody will fetch — and the symptom
 // is SILENCE, not an error: the diagnostic the CLI prints simply never appears.
 //
-// THE PREDICATE THEREFORE EXISTS FOUR TIMES, IN THREE LANGUAGES, and the four have
+// THE PREDICATE THEREFORE EXISTS THREE TIMES, IN THREE LANGUAGES, and the three have
 // to agree:
 //
 //   1. `compiler/cli_util.vl`      `cliLineIsImport` → `cliHasImports` → `cliNeedsModules`
 //   2. `scripts/vl-host/src/main.rs`  the inline gate in `stage_program` (~:1510)
 //   3. THIS FILE                   imported by `lsp/src/wasmChecker.ts` (the VS Code
 //                                  LSP *and* the browser playground, which bundles
-//                                  the same checker) …
-//   4. …and by `tests/cases_wasm_test.ts` (the corpus oracle's harness)
+//                                  the same checker)
 //
-// 3 and 4 used to be two hand-maintained copies. They are one module now: the two
-// consumers live in different BUNDLES but the same Deno module graph, so sharing
-// costs an import and nothing else. 1 and 2 cannot import this file, so they stay
-// MIRRORED — and `tests/module_gate_agreement_test.ts` is the guard that makes the
-// mirroring checkable: it extracts each copy's arm set from its own source and
+// The LSP and the corpus oracle used to keep two hand-maintained copies; the oracle now
+// stages its cases through 2. 1 and 2 cannot import this file, so they stay MIRRORED —
+// and `tests/module_gate_agreement_test.ts` is the guard that makes the mirroring
+// checkable: it extracts each copy's arm set from its own source and
 // requires all three to agree with {@link MODULE_LINE_KEYWORDS}, plus grades this
 // implementation against a behavioural table the native and LSP suites re-run.
 //
