@@ -24,12 +24,13 @@ const CMD_PRINT_ERR = 5;
 const CMD_REALPATH = 17;
 const CMD_DEFINE = 19;
 
-let compiled: WebAssembly.Module | undefined;
+const compiled = ignore
+  ? undefined
+  : (await WebAssembly.instantiate(Deno.readFileSync(SEED), {})).module;
 
 /** One pump session over `argv`, the host's trailing `--color=never` added. */
 function pump(argv: string[]) {
-  compiled ??= new WebAssembly.Module(Deno.readFileSync(SEED));
-  const exp = new WebAssembly.Instance(compiled, {})
+  const exp = new WebAssembly.Instance(compiled!, {})
     .exports as unknown as Exports;
   exp.cliArgReset();
   for (const a of [...argv, "--color=never"]) {
