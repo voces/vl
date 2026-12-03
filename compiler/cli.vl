@@ -16,6 +16,7 @@ import {
   strListHas,
   u8ListLoadStaged,
 } from "./listutil"
+import { helpCommand, helpIsCommand, helpStyled, helpSuggest } from "./cli_help"
 import {
   A2L_READ_BYTES,
   A2L_READ_STDIN,
@@ -28,6 +29,21 @@ import {
   a2lStderr,
   a2lStdout,
 } from "./addr2line"
+import {
+  ARGS_READ_BYTES,
+  ARGS_REALPATH,
+  argsBegin,
+  argsColorErr,
+  argsExitCode,
+  argsExternErr,
+  argsExternName,
+  argsHelpTopic,
+  argsRecord,
+  argsReqPath,
+  argsResume,
+  argsStderr,
+  argsWantsHelp,
+} from "./cli_args"
 import { STRICT_EQ_CODE, i32ToStr } from "./ast"
 import {
   expInfColAt,
@@ -107,6 +123,7 @@ import {
   redunModuleAt,
   srcReset,
   srcSetStr,
+  stdExportsText,
   vcDiagCode,
   vcDiagData,
   vcDiagMsg,
@@ -224,6 +241,7 @@ const CMD_CHECK_ROOT_DONE = 15 // worker: root `cliCheckPick` is done (`cliExit`
 const CMD_READ_FILE_BYTES = 16  // read file `cliCmdPath` into `cliBytesIn`; commit found
 const CMD_REALPATH = 17         // resolve `cliCmdPath` to its real path; commit it as a file read
 const CMD_READ_STDIN_BYTES = 18 // read stdin into `cliBytesIn`; commit found
+const CMD_DEFINE = 19           // `vl test`: `cliCmdData` is one `--extern NAME=VALUE` spec
 
 // The process exit codes (`docs/internals/cli-design.md` §Exit codes). The host reports
 // the same table, and `tests/cli_host_tables_test.ts` holds the two equal.
@@ -266,9 +284,13 @@ const ST_CHECK_POOLED = 27    // the host committed every queued root's outcome
 const ST_CHECK_NEXT = 28      // a worker awaits its next root (`cliCheckNextRoot`)
 const ST_WI_READ = 29         // got a root's source, read for its imports before the pool
 const ST_A2L = 30             // got the answer to a `vl addr2line` request (`addr2line.vl`)
+const ST_ARGS = 31            // got the answer to a command-line request (`cli_args.vl`)
+const ST_DEFINE = 32          // the host took one `--extern`; hand it the next
 
 // ── protocol state ────────────────────────────────────────────────────────────
 let cliArgs: string[] = []      // committed argv (cliArgs[0] = the subcommand)
+let cliDefines: string[] = []   // `vl test`'s `--extern` specs, still to hand the host
+let cliDefineIdx = 0
 let cliArgAcc: i32[] = []       // the in-flight argument's code points
 let cliState = 0                // see the ST_* constants above
 let cliCmdPath = ""             // path payload of the current command
@@ -319,6 +341,11 @@ let cliOutIdx = 0
 // array cliBeginPrint emits before draining cliOut ("" = nothing pending).
 let cliJsonItems: string[] = []
 let cliJsonOut = ""
+// `check --std-exports=<m>,…`: the std modules (names without `std:`) a synthetic entry
+// imports, so the table `stdExportsText` reads off that check goes to stdout; "" when off.
+let cliStdExports = ""
+let cliStdExportsText = ""
+const CLI_STDX_ENTRY = "<std-exports>.vl"
 // `--batch --json`: one finished record per input file, drained to stdout ahead of the
 // stderr notes. A list rather than one joined payload, so a corpus-sized batch crosses
 // the host boundary a record at a time instead of as a single multi-megabyte string.
@@ -652,6 +679,8 @@ export function cliArgReset() {
   cliValidateMsg = ""
   cliJson = 0
   cliColor = 0
+  cliDefines = []
+  cliDefineIdx = 0
   cliSeverity = "error"
   cliSeverityGiven = 0
   cliExcludes = []
@@ -669,6 +698,8 @@ export function cliArgReset() {
   cliRepGate = []
   cliRepIx = []
   cliJsonOut = ""
+  cliStdExports = ""
+  cliStdExportsText = ""
   cliBatchOut = []
   cliBatchIdx = 0
   cliBatchUnread = 0
@@ -869,6 +900,8 @@ export function cliExitCode() { return cliExit }
 // 1: a `--codegen` CMD_VALIDATE names its file in `cliCmdPath`. A seed without this export
 // leaves an unrelated path there, so the host keeps no module it could misfile.
 export function cliValidateNamesFile(): i32 { return 1 }
+// 1: the pump serves the host-only `args` entry, which parses `vl`'s command line.
+export function cliArgsParses(): i32 { return 1 }
 
 // ── directory-listing intake (host commits one CMD_LIST_DIR result) ─────────────
 export function cliDirNamePush(c: i32) {
@@ -1288,6 +1321,7 @@ function cliParseArgs() {
       b = b + 1
     }
   }
+  let userColor = -1
   let i = 1
   while i < cliArgs.length {
     const a = cliArgs[i]
@@ -1328,7 +1362,15 @@ function cliParseArgs() {
       cliSeverity = cliPrefixValue(a, "--severity=")
       cliSeverityGiven = 1
     } else if cliHasPrefixValue(a, "--color=") {
-      if cliPrefixValue(a, "--color=") == "always" {
+      // The host's resolution of `auto` rides last; a caller's own `always` or `never` wins.
+      const v = cliPrefixValue(a, "--color=")
+      if i < cliArgs.length - 1 {
+        userColor = -1
+        if v == "always" { userColor = 1 }
+        if v == "never" { userColor = 0 }
+      } else if userColor >= 0 {
+        cliColor = userColor
+      } else if v == "always" {
         cliColor = 1
       } else {
         cliColor = 0
@@ -1386,12 +1428,19 @@ function cliParseArgs() {
       cliTestNoCapture = true
     } else if sub == "test" && a == "--json" {
       cliTestJson = true
+    } else if sub == "check" && cliHasPrefixValue(a, "--std-exports=") {
+      cliStdExports = cliPrefixValue(a, "--std-exports=")
     } else if cliIsFlag(a) {
       cliUsageErr(sub + ": unknown flag `" + a + "`")
     } else if a.length > 0 {
       cliTargets.push(a)
     }
     i = i + 1
+  }
+  if cliArgErr == "" && cliStdExports != "" && cliTargets.length > 0 {
+    cliUsageErr(
+      "check: `--std-exports=` checks std's modules and takes no path",
+    )
   }
   if (
     cliArgErr == ""
@@ -1581,6 +1630,7 @@ function cliCheckCurFileRest() {
     cliValidateMsg = ""
     return cliFixVerdict(ok)
   }
+  if cliStdExports != "" { cliStdExportsText = stdExportsText() }
   if cliSibTried == 0 && mimpMissed.length > 0 {
     cliSibTried = 1
     // The scan's candidates and cache are the run's, so a worker hands the root back.
@@ -2347,6 +2397,9 @@ function cliTestStart() {
 // compile them. Outcomes come back through `cliTestCompiledCommit`, in queue order.
 function cliTestEnqueueNext() {
   if cliTestEnqIdx >= cliFiles.length {
+    // The colour the caller resolved, which each pooled file's diagnostics take.
+    cliCmdData = "--color=never"
+    if cliColor != 0 { cliCmdData = "--color=always" }
     cliState = ST_TEST_POOLED
     return CMD_TEST_COMPILE
   }
@@ -3493,9 +3546,39 @@ function cliBeginTargets() {
     cliFileIdx = 0
     return cliStartWork()
   }
+  if cliStdExports != "" { return cliStdExportsBegin() }
   if cliTargets.length == 0 { cliTargets = ["."] }
   cliTargetIdx = 0
   return cliClassifyTarget()
+}
+
+// `--std-exports=`: check one synthetic entry importing each named std module, from the
+// source cache so no file is read for it.
+function cliStdExportsBegin() {
+  let src = ""
+  for m in cliSplitComma(cliStdExports) {
+    src = src + "import {} from \"std:" + m + "\"\n"
+  }
+  cliSrcCachePut(CLI_STDX_ENTRY, src, 1)
+  cliFiles = [CLI_STDX_ENTRY]
+  cliFileFromDir = [0]
+  cliFileIdx = 0
+  return cliStartWork()
+}
+
+// `s` split at each `,`, empty pieces dropped.
+function cliSplitComma(s: string): string[] {
+  const out: string[] = []
+  let start = 0
+  let i = 0
+  while i <= s.length {
+    if i == s.length || s[i] == ',' {
+      if i > start { out.push(s.slice(start, i)) }
+      start = i + 1
+    }
+    i = i + 1
+  }
+  return out
 }
 
 // Dispatch the per-file loop on the subcommand: `check` runs the checker, `fmt`
@@ -3524,6 +3607,7 @@ function cliStartFile() {
     cliSelfOrderEnd()
     if cliBudget == 3 { return cliBudgetWrite() }
     if cliBudget != 0 { cliBudgetFinish() } else { cliFinishSummary() }
+    if cliStdExports != "" { cliJsonOut = cliStdExportsText }
     return cliBeginPrint()
   }
   cliCurFile = cliFiles[cliFileIdx]
@@ -4849,6 +4933,78 @@ function cliFmtFinish() {
 
 // ST_INIT: parse the arguments and start the command they name.
 function cliStepInit() {
+  if cliArgs.length > 0 && cliArgs[0] == "args" { return cliArgsStart() }
+  if cliArgs.length > 0 && cliArgs[0] == "help" { return cliHelp() }
+  // The caller's own argv is all but the host's trailing `--color=`.
+  const n = cliArgs.length - 1
+  if n > 0 && argsWantsHelp(cliArgs[0], cliArgs.slice(1, n)) {
+    cliOut = []
+    cliExit = EXIT_OK
+    cliJsonOut = helpCommand(cliArgs[0], cliArgs[n] == "--color=always")
+    return cliBeginPrint()
+  }
+  if n > 0 && cliArgs[0] == "test" {
+    const err = cliTakeExterns(n)
+    if err != "" { return cliUsageStop("vl test: " + err) }
+  }
+  let k = 1
+  while k < cliArgs.length - 1 {
+    if cliArgs[k].length >= 8 && cliArgs[k].slice(0, 8) == "--color=" {
+      const err = argsColorErr(cliArgs[k])
+      if err != "" { return cliUsageStop("vl: " + err) }
+    }
+    k = k + 1
+  }
+  if cliDefines.length > 0 { return cliStepDefine() }
+  return cliStepStart()
+}
+
+// `vl test`'s `--extern NAME=VALUE` flags, taken out of `cliArgs` (whose last `n` - 1 are the
+// caller's) for the host to stage; the usage error, or `""`.
+function cliTakeExterns(n: i32): string {
+  const kept: string[] = [cliArgs[0]]
+  const names: string[] = []
+  let i = 1
+  while i < cliArgs.length {
+    const a = cliArgs[i]
+    let spec = ""
+    let isSpec = false
+    if i < n && a == "--extern" {
+      if i + 1 >= n { return "`--extern` requires a value" }
+      spec = cliArgs[i + 1]
+      isSpec = true
+      i = i + 1
+    } else if i < n && a.length >= 9 && a.slice(0, 9) == "--extern=" {
+      spec = a.slice(9, a.length)
+      isSpec = true
+    } else {
+      kept.push(a)
+    }
+    if isSpec {
+      const err = argsExternErr(spec, names)
+      if err != "" { return err }
+      names.push(argsExternName(spec))
+      cliDefines.push(spec)
+    }
+    i = i + 1
+  }
+  cliArgs = kept
+  return ""
+}
+
+// Hands the host the next `--extern`, then starts the command.
+function cliStepDefine() {
+  if cliDefineIdx < cliDefines.length {
+    cliCmdData = cliDefines[cliDefineIdx]
+    cliDefineIdx = cliDefineIdx + 1
+    cliState = ST_DEFINE
+    return CMD_DEFINE
+  }
+  return cliStepStart()
+}
+
+// Starts the command `cliArgs` names, its help and host-side flags already handled.
+function cliStepStart() {
   if cliArgs.length > 0 && cliArgs[0] == "addr2line" {
     return cliA2lServe(a2lBegin(cliArgs))
   }
@@ -5011,6 +5167,136 @@ function cliStepFmtRead() {
   return CMD_PRINT_OUT
 }
 
+// The host-only `args` entry: `args --color-stderr=<when> --stdout-tty=<yes|no> [<argv>...]`, the
+// command line after `vl`. Run, build, seed and std parse in `cli_args.vl`; a bare `vl`, `--help`,
+// `help` and an unknown command print their help as the host once asked `cliHelp` for it.
+function cliArgsStart() {
+  const n = cliArgs.length - 1
+  const facts = cliArgs.slice(0, 3)
+  let colorArg = cliArgs[n]
+  cliColor = 0
+  if colorArg == "--color=always" { cliColor = 1 }
+  const cmd = if n > 3 { cliArgs[3] } else { "" }
+  if (
+    cmd == "run"
+    || cmd == "build"
+    || cmd == "seed"
+    || cmd == "std"
+    || helpIsCommand(cmd) && cmd != "help"
+  ) {
+    return cliArgsServe(argsBegin(cliArgs.slice(0, n)))
+  }
+  const help: string[] = ["help"]
+  let extra = ""
+  let hasExtra = false
+  if n <= 3 {
+    help.push("--bare")
+  } else if cmd == "help" {
+    // `vl help` reads one topic.
+    hasExtra = n > 4
+    if hasExtra { extra = cliArgs[4] }
+  } else if cmd != "--help" && cmd != "-h" {
+    help.push("--for-unknown-command")
+    extra = cmd
+    hasExtra = true
+  }
+  if hasExtra { help.push(extra) }
+  // That argument is also read as the caller's colour choice.
+  if extra.length >= 8 && extra.slice(0, 8) == "--color=" {
+    const err = argsColorErr(extra)
+    if err != "" { return cliUsageStop("vl: " + err) }
+    if extra != "--color=auto" { colorArg = extra }
+  }
+  help.push(facts[1])
+  help.push(colorArg)
+  cliArgs = help
+  return cliHelp()
+}
+
+// Serves one `cli_args.vl` request, or prints its answer: a help screen, the parsed record
+// (`vl-args` and one field per line) or a refusal.
+function cliArgsServe(req: i32) {
+  cliCmdPath = argsReqPath()
+  cliState = ST_ARGS
+  if req == ARGS_REALPATH { return CMD_REALPATH }
+  if req == ARGS_READ_BYTES { return CMD_READ_FILE_BYTES }
+  cliOut = argsStderr()
+  const code = argsExitCode()
+  cliExit = EXIT_OK
+  if code == EXIT_FAILED { cliExit = EXIT_FAILED }
+  if code == EXIT_USAGE { cliExit = EXIT_USAGE }
+  if argsHelpTopic() != "" {
+    cliJsonOut = helpCommand(argsHelpTopic(), cliColor != 0)
+  } else if code == 0 {
+    cliJsonOut = "vl-args\n" + argsRecord()
+  }
+  return cliBeginPrint()
+}
+
+// `vl help [topic]`, and the host's `--bare` (a bare `vl`) and `--for-unknown-command <name>`.
+// Help goes to stdout under `--color=`; a usage error to stderr under `--color-stderr=`, exit 2.
+function cliHelp() {
+  let topic = ""
+  let hasTopic = false
+  let colorOut = false
+  let colorErr = false
+  let mode = 0
+  let i = 1
+  while i < cliArgs.length {
+    const a = cliArgs[i]
+    if a == "--color=always" || a == "--color=never" {
+      colorOut = a == "--color=always"
+    } else if a == "--color-stderr=always" || a == "--color-stderr=never" {
+      colorErr = a == "--color-stderr=always"
+    } else if a == "--bare" {
+      mode = 1
+    } else if a == "--for-unknown-command" {
+      mode = 2
+    } else if !hasTopic {
+      topic = a
+      hasTopic = true
+    }
+    i = i + 1
+  }
+  const c = if colorErr { "\x1b[36m" } else { "" }
+  const r = if colorErr { "\x1b[0m" } else { "" }
+  const listLine = "    run `"
+    + c
+    + "vl --help"
+    + r
+    + "` for the list of commands"
+  cliOut = []
+  cliExit = EXIT_USAGE
+  if mode == 1 {
+    for line in [
+      "vl: no command given {d}(a bare `vl` is reserved for a future REPL){r}",
+      "",
+      "  {c}vl run{r} <file.vl>    compile and run a program",
+      "  {c}vl check{r} [path]     typecheck and report diagnostics",
+      "  {c}vl --help{r}           list every command",
+    ] {
+      cliOut.push(helpStyled(line, colorErr))
+    }
+    return cliBeginPrint()
+  }
+  if mode == 2 || (hasTopic && topic != "help" && !helpIsCommand(topic)) {
+    const fix = helpSuggest(topic)
+    let head = "vl: no help for `" + topic + "`"
+    if mode == 2 { head = "vl: unknown command `" + topic + "`" }
+    if fix != "" {
+      let want = "vl help " + fix
+      if mode == 2 { want = fix }
+      head = head + " — did you mean `" + c + want + r + "`?"
+    }
+    cliOut.push(head)
+    cliOut.push(listLine)
+    return cliBeginPrint()
+  }
+  cliExit = EXIT_OK
+  cliJsonOut = helpCommand(topic, colorOut)
+  return cliBeginPrint()
+}
+
 // Serves one `addr2line.vl` request, or prints its answer when it is done.
 function cliA2lServe(req: i32) {
   cliCmdPath = a2lReqPath()
@@ -5161,5 +5447,7 @@ export function cliNext() {
   if st == ST_A2L {
     return cliA2lServe(a2lResume(cliFileFound, cliFileSrc, cliBytesIn))
   }
+  if st == ST_ARGS { return cliArgsServe(argsResume(cliFileFound, cliBytesIn)) }
+  if st == ST_DEFINE { return cliStepDefine() }
   return CMD_DONE
 }

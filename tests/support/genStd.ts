@@ -9,7 +9,8 @@ export const genStd = async (args: string[]): Promise<{ code: number; out: strin
     cwd: ROOT,
     stdout: "piped",
     stderr: "piped",
-    env: nativeEnv({ NO_COLOR: "1" }),
+    // The generator runs `vl check --std-exports=` itself, on this same binary.
+    env: nativeEnv({ NO_COLOR: "1", VL_BIN: VL }),
   }).output();
   const dec = new TextDecoder();
   return { code: r.code, out: dec.decode(r.stdout) + dec.decode(r.stderr) };
