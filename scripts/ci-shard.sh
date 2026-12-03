@@ -172,7 +172,6 @@ vl_check_hygiene_test.ts 0.2
 vl_buffer_bytes_trap_message_test.ts 0.2
 vl_std_fs_permission_test.ts 0.2
 vl_ufcs_import_suffix_test.ts 0.2
-vl_reexport_abi_test.ts 0.2
 vl_check_module_lint_test.ts 0.2
 vl_check_exclude_test.ts 0.2
 vl_empty_array_cast_hint_test.ts 0.2
