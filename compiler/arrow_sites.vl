@@ -1,7 +1,7 @@
 // The instance-key entries of L2's arrow bound (l2 design §2.2): one per call, in a function's
 // body, of a parameter its binding gives a function value. Each binds that call's result hole
-// to the value's own result at the call's arguments. The parameter's entry stays the value's
-// open signature, and nothing here decides how the value is stored (§10).
+// to the value's own result at the call's arguments, the join over a set's members (§4.1). The
+// parameter's entry stays the open signature; storage is not decided here (§10).
 import { Call, FuncDecl, P, nodeAt } from "./ast"
 import {
   HD_RET,
@@ -14,8 +14,8 @@ import {
 import { nodeTyIxOf } from "./check_node_tys"
 import { T, TyFunc, TyVar, tyAt } from "./check_types"
 import { bindOf } from "./check_leaf_steps"
-import { substTyDeepOf, widenLitTy } from "./check_relate_core"
-import { elabTyClosed } from "./check_elab_cap"
+import { joinTys, substTyDeepOf, widenLitTy } from "./check_relate_core"
+import { elabTyClosed, fnTagMembers, fnTagSetOfTy } from "./check_elab_cap"
 
 // Appends to `names`/`tys`, a canonical binding of `decl`, the result entry of each call of a
 // parameter the binding gives a function type, in the order the calls were checked, so a call
@@ -44,8 +44,9 @@ export function arrowSiteEntries(decl: i32, names: string[], tys: i32[]) {
   return 0
 }
 
-// The entry for derived hole `kid` when it is a call's result: function type `fnTy` with its
-// own parameter variables at the call's arguments under `names`/`tys`, appended when closed.
+// The entry for derived hole `kid` when it is a call's result: function type `fnTy`, or each
+// member of its set, at the call's arguments under `names`/`tys`. A result that is itself a
+// function value is a storage question (§10) and adds no entry.
 function arrowSiteEntry(kid: i32, fnTy: i32, names: string[], tys: i32[]) {
   const row = hdRowOf(kid)
   if row < 0 || hdKind[row] != HD_RET { return 0 }
@@ -54,25 +55,49 @@ function arrowSiteEntry(kid: i32, fnTy: i32, names: string[], tys: i32[]) {
   const site = hdAlt[row]
   if site < 0 || site >= P.nodes.length { return 0 }
   const c = nodeAt(site)
+  if !(c is Call) { return 0 }
+  const args: i32[] = []
+  for a in c.callArgs {
+    const t = substTyDeepOf(nodeTyIxOf(a), names, tys, "")
+    if t < 0 || t >= T.tys.length || !elabTyClosed(t) { return 0 }
+    args.push(widenLitTy(t))
+  }
+  const s = fnTagSetOfTy(fnTy)
+  const members = if s >= 0 { fnTagMembers(s) } else { [] }
+  let r = -1
+  if members.length == 0 {
+    r = arrowResultAt(fnTy, args)
+  } else {
+    for m in members {
+      const mr = arrowResultAt(nodeTyIxOf(m), args)
+      if mr < 0 { return 0 }
+      r = if r < 0 { mr } else { joinTys(r, mr) }
+    }
+  }
+  if r < 0 || r >= T.tys.length || !elabTyClosed(r) || tyAt(r) is TyFunc { return 0 }
+  names.push(kv.tvName)
+  tys.push(r)
+  return 0
+}
+
+// Function type `fnTy`'s result with its own parameter variables at `args`; -1 when its arity
+// differs or the result stays open.
+function arrowResultAt(fnTy: i32, args: i32[]): i32 {
+  if fnTy < 0 || fnTy >= T.tys.length { return -1 }
   const f = tyAt(fnTy)
-  if !(c is Call) || !(f is TyFunc) { return 0 }
-  if c.callArgs.length != f.fnParamTypes.length { return 0 }
+  if !(f is TyFunc) || f.fnParamTypes.length != args.length { return -1 }
   const pNames: string[] = []
   const pTys: i32[] = []
   let i = 0
-  while i < c.callArgs.length {
+  while i < args.length {
     const pv = tyAt(f.fnParamTypes[i])
     if pv is TyVar {
-      const a = substTyDeepOf(nodeTyIxOf(c.callArgs[i]), names, tys, "")
-      if a < 0 || a >= T.tys.length || !elabTyClosed(a) { return 0 }
       pNames.push(pv.tvName)
-      pTys.push(widenLitTy(a))
+      pTys.push(args[i])
     }
     i = i + 1
   }
   const r = substTyDeepOf(f.fnRet, pNames, pTys, "")
-  if r < 0 || r >= T.tys.length || !elabTyClosed(r) { return 0 }
-  names.push(kv.tvName)
-  tys.push(r)
-  return 0
+  if r < 0 || r >= T.tys.length || !elabTyClosed(r) { return -1 }
+  return r
 }
