@@ -276,8 +276,8 @@ run "lsp typecheck"            deno check --node-modules-dir=none --config lsp/d
 # Same hole, for lint: root deno.json's top-level `exclude` drops lsp/ from the
 # "deno lint" row below too, silently — even a path passed explicitly on the
 # CLI is skipped. lsp/deno.json carries no exclude, so linting through it sees
-# lsp/src/. Mirrors ci.yml's "Lint (lsp)" step.
-run "lsp lint"                 deno lint --config lsp/deno.json lsp/src/
+# lsp/src/ and lsp/scripts/. Mirrors ci.yml's "Lint (lsp)" step.
+run "lsp lint"                 deno lint --config lsp/deno.json lsp/src/ lsp/scripts/
 # THE SELF-COMPILE PAIR: the native fixpoint, the L2 fuel and heap tripwire, and the survey's
 # share rows, read off ONE pair of self-compiles — the seed's `--names` build, then that build
 # compiling the compiler under fuel, GC stats and the guest profiler. Each verdict is still its
@@ -374,6 +374,8 @@ run "render-parse budget"      render_parse_budget
 # ~40 s, and it reds on the pre-#2419 compiler.
 run "scaling shape"            deno test --preload tests/support/signal_guard.ts -A --no-check tests/vl_scaling_shape_test.ts
 run "deno lint"                deno lint
+# The `node --test` files under tests/node/ (ci.yml's "JS-side tests" step).
+run "node tests"               env SELFHOST_NATIVE_ALIGN=1 npm run test:node
 run "rep-fuzz"                 bash scripts/rep-fuzz-check.sh
 # THE FUNCTION-VALUE GENERATOR (review 2026-11-30 §4.5): `vl check` accepts ⇒ it builds and prints
 # what the oracle prints, over gen_fnval.ts's pairwise set of function-holding places (~2 CPU-s).
