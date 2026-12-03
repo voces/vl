@@ -472,9 +472,10 @@ site's expected type must equal its callee's; a mismatch is an internal compiler
 
 **R2a's seed debt** (coordinator ruling, 2026-12-01). R2a lands its override behind a switch that
 is off by default (ruling (c)), adding +42,363 seed bytes that do nothing until the flip. The debt
-is repaid by the flip and R3, one deliverable in the lane: one PR, or the flip then R3 with nothing
-between. What each deletion frees, as wasm-dis's call graph of the named seed reads it (the set's
-functions plus every function only they reach; a lower bound, since callers that stay also shrink):
+is repaid by the flip, then R2b–R2d, then R3 (coordinator ruling, 2026-12-03): R3 waits until no
+class it decides is held, as below. What each deletion frees, as wasm-dis's call graph of the named
+seed reads it (the set's functions plus every function only they reach; a lower bound, since
+callers that stay also shrink):
 
 | removed | functions | body bytes | net of R2a's +42,363 |
 | --- | --- | --- | --- |

@@ -2,22 +2,12 @@
 // each carrying its `// @directive` expectations, adjudicated by the SELF-HOSTED
 // compiler seed (`build/vl-compiler.wasm`). This is the SOLE behavioral corpus
 // oracle; the directives are the spec. Every VERDICT and diagnostic comes from the
-// native `vl check --batch --json`, one batch per shard (`@emit-error` cases under
-// `--codegen`), with positions read through `lspStart`. The seed runs under Deno
-// only to compile a run-mode case the check accepted, and for the editor's inlay
-// hints; the emitted module RUNS on the native host (`vl run <module>.wasm`),
-// through `tests/support/nativeRun.ts` (deno-deprecation.md J1).
-//
-// Seed loading follows `lsp/src/wasmChecker.ts`: `WebAssembly.Module`/
-// `Instance` over the seed with an EMPTY import object, then the driver
-// exports from `compiler/driver.vl` — `srcReset`/`srcPush` (one
-// call per code point), `checkSrc` (parse + typecheck) / `compileSrc` (+ emit;
-// rc 0|1|2|3 = ok|parse|type|emit), `rbyteLen`/`rbyteAt` for the emitted
-// bytes, `diagCount`/`diagMsgLen`/`diagMsgAt`/`diagLine`/`diagCol` for
-// structured diagnostics, and the module-table protocol (`modReset`/
-// `modKeyPush`/`modSrcPush`/`modCommit`/`modPending*`) for multi-file cases.
-// The module table persists across compiles by design, so EVERY case starts
-// with `modReset()`.
+// native `vl check --batch --json`, with positions read through `lspStart`. Run-mode,
+// `@emit-error` and holdout cases are checked under `--codegen`, which keeps each
+// accepted module (`$VL_CHECK_KEEP_MODULES`), and that module RUNS on the native host
+// (`vl run <module>.wasm`, `tests/support/nativeRun.ts`). The editor's inlay hints come
+// from the native host too (`inlayBatch`), so the seed never runs under Deno here
+// (deno-deprecation.md J1).
 //
 // Directive semantics (the corpus's `// @directive` contract), with the wasm
 // tier's documented deltas:
@@ -33,7 +23,7 @@
 //     so the span is the spec like everything else here. A malformed directive is an
 //     ERROR, not a silent drop: `@error-at <line>` alone asserted nothing for eight
 //     files, five of which had drifted a line off.
-//   - @emit-error asserts the FULL compile (`compileSrc`) fails at the EMIT
+//   - @emit-error asserts the `--codegen` check fails at the EMIT
 //     stage (rc 3) with a message containing TEXT — the emitter's fail-loudly
 //     rejects (shapes the checker accepts but the emitter has no rep for),
 //     which the checker-tier @error cannot pin. Exclusive with @run/@trap and
@@ -42,11 +32,9 @@
 //     refuses it — a load failure, not a runtime trap). This is the MISCOMPILE
 //     tier: a well-typed program the checker is right to accept and the emitter
 //     lowers wrong, which `@trap` explicitly rejects. An optional TEXT matches
-//     the engine's message. (`vl check --codegen` DOES see this class now — it
-//     validates its bytes and reports `invalid-module`; the two gates agree by
-//     construction, asserted in tests/vl_check_codegen_test.ts. This comment used
-//     to say `--codegen` could not see it, which was true when it was written.)
-//     See tests/cases/soundness/README.vl, `xfail-miscompile-*`.
+//     the engine's message. `vl check --codegen` validates its bytes and keeps only a
+//     module that validates, so such a case is graded by the `invalid-module` error
+//     its check reports. See tests/cases/soundness/README.vl, `xfail-miscompile-*`.
 //   - @trap asserts a runtime trap (`nativeRun`'s `trap` outcome) and
 //     matches MESSAGE substrings only, against the reason `nativeRun` maps from
 //     wasmtime's trap message. `line:col` trap substrings are skipped:
@@ -68,9 +56,10 @@
 // `tests/cases_wasm_<k>_test.ts` files are the n callers — one FILE per shard
 // because `deno test --parallel` gives one worker per file, and this corpus
 // was 44 s of the ci-native job on one core. The adjudication below is
-// untouched by the split: a case is graded by the same code in the same order
-// against its own fresh `modReset`/`srcReset`, and the shards partition the
-// case list so every case is graded exactly once.
+// untouched by the split: a case is graded by the same code in the same order,
+// and the shards partition the case list so every case is graded exactly once.
+// Each shard runs three native batches, from its first test: a plain check,
+// `--codegen` for the cases above, and the inlay probe over the cases accepted.
 //
 // Run with:  deno test -A --parallel tests/cases_wasm_*_test.ts
 
@@ -79,23 +68,21 @@ import {
   EXPECTED_DIVERGENCES,
   parseDirectives,
 } from "./caseDirectives.ts";
-import { checkBatch, type CheckRecord, type Diag, lspStart } from "./checkBatch.ts";
+import {
+  checkBatch,
+  type CheckRecord,
+  HOST_REBUILD,
+  type Diag,
+  inlayBatch,
+  type InlayRecord,
+  lspStart,
+} from "./checkBatch.ts";
 import { filePath } from "./filePath.ts";
-import { nativeRun } from "./nativeRun.ts";
-// The module-arming gate — the SHARED TS copy. `compiler/moduleGate.ts` is a LEAF
-// (it imports nothing and carries no runtime), so this oracle keeps its "no
-// dependency on the TS front end" property while stopping being a second hand-
-// maintained spelling of the predicate. Four implementations exist across three
-// languages; that file's header names them and `tests/module_gate_agreement_test.ts`
-// is the guard that keeps them agreeing.
-import { needsModules } from "../../compiler/moduleGate.ts";
-import { isStdKey } from "../../lsp/src/editorText.ts";
+import { nativeRunFile } from "./nativeRun.ts";
 import { HOLDOUTS, holdoutVerdict } from "./holdouts.ts";
 import { isDisplayableType } from "../../lsp/src/typeFeatures.ts";
-import { engineRefusal, invalidClaimedModule, invalidHeadline, softRefusals } from "../../lsp/src/claimFallback.ts";
 
 const CASES_DIR = new URL("../cases/", import.meta.url);
-const STD_DIR = new URL("../../std/", import.meta.url);
 const SEED = filePath(new URL("../../build/vl-compiler.wasm", import.meta.url));
 
 const seedExists = (() => {
@@ -106,34 +93,6 @@ const seedExists = (() => {
     return false;
   }
 })();
-
-type Exports = Record<string, (...args: number[]) => number>;
-
-/** One wasm call per code point — fine at corpus scale. */
-const pushString = (push: (cp: number) => number, text: string) => {
-  for (const ch of text) push(ch.codePointAt(0)!);
-};
-
-/**
- * STAGE 2c: the element is a UTF-8 BYTE, not a code point. `String.fromCodePoint` over
- * bytes renders every multi-byte character as its bytes read as Latin-1 (`—` becomes
- * `â\u0080\u0094`), which is the same double-decode the Rust host had to stop doing —
- * this is the sixth copy of that loop and the last one. Lossy by design (§Validity).
- */
-const readString = (len: number, at: (j: number) => number): string => {
-  const bytes = new Uint8Array(len);
-  for (let j = 0; j < len; j++) bytes[j] = at(j);
-  return new TextDecoder().decode(bytes);
-};
-
-const exports: Exports | undefined = seedExists
-  ? (() => {
-    const bytes = Deno.readFileSync(SEED);
-    const module = new WebAssembly.Module(bytes);
-    return new WebAssembly.Instance(module, {})
-      .exports as unknown as Exports;
-  })()
-  : undefined;
 
 type Case =
   | { kind: "single"; url: URL }
@@ -161,22 +120,6 @@ const walk = function* (dir: URL): Generator<Case> {
   }
 };
 
-/**
- * Read a module source for the fetch loop. Keys are absolute filesystem paths,
- * except `std:NAME` which maps to `<repo>/std/NAME.vl` (slash segments are
- * subdirectories) — the same mapping the Rust host and the LSP reader apply.
- * `undefined` = unreadable (the COMPILER emits the cannot-resolve diagnostic).
- */
-const readModuleSrc = (key: string): string | undefined => {
-  try {
-    return Deno.readTextFileSync(
-      isStdKey(key) ? new URL(`${key.slice("std:".length)}.vl`, STD_DIR) : key,
-    );
-  } catch {
-    return undefined;
-  }
-};
-
 /** An error-tier diagnostic. LINE and COL are 0-based, the directives' convention. */
 type WasmDiag = {
   message: string;
@@ -184,22 +127,6 @@ type WasmDiag = {
   col: number;
   /** `parse`, `import`, `type` or `emit`, as `vl check --json` names the stage. */
   stage: string;
-};
-
-/** The seed's own diagnostics, read only off a run-mode compile that the native check
- * accepted and the emit then refused; `diagLine` is 1-based, `diagCol` 0-based. */
-const readDiags = (exp: Exports): WasmDiag[] => {
-  const out: WasmDiag[] = [];
-  const count = exp.diagCount();
-  for (let i = 0; i < count; i++) {
-    out.push({
-      message: readString(exp.diagMsgLen(i), (j) => exp.diagMsgAt(i, j)),
-      line: exp.diagLine(i) - 1,
-      col: exp.diagCol(i),
-      stage: "emit",
-    });
-  }
-  return out;
 };
 
 /** The error tier of a native record. */
@@ -231,136 +158,22 @@ const nativeLints = (rec: CheckRecord): LintDiag[] =>
     code: d.code,
   }));
 
-/** Stage a case on the shared instance: a fresh module table (with the pending-import fetch
- * loop when imports are in play) and the entry source. */
-const stageCase = (
-  exp: Exports,
-  entryKey: string,
-  src: string,
-  isModule: boolean,
-): void => {
-  exp.modReset();
-  if (isModule || needsModules(src)) {
-    const commit = (key: string, source: string | undefined) => {
-      pushString(exp.modKeyPush, key);
-      if (source !== undefined) pushString(exp.modSrcPush, source);
-      exp.modCommit(source !== undefined ? 1 : 0);
-    };
-    commit(entryKey, src);
-    for (;;) {
-      const n = exp.modPendingCount();
-      if (n === 0) break;
-      // Snapshot the pending keys FIRST — committing mutates the set.
-      const keys: string[] = [];
-      for (let i = 0; i < n; i++) {
-        keys.push(
-          readString(exp.modPendingLen(i), (j) => exp.modPendingAt(i, j)),
-        );
-      }
-      for (const key of keys) commit(key, readModuleSrc(key));
-    }
-  }
-  exp.srcReset();
-  pushString(exp.srcPush, src);
-};
-
 /**
  * THE EDITOR'S HINTS ON CORRECT CODE, for a case the checker accepted: how many inlay hints
  * the entry module offers, and the types among them the editor would drop as undisplayable
  * (`isDisplayableType`). A drop means a type producer rendered an absence token (`<error>`,
- * `<?>`) for a type the program determines. Read off a symbol check of a fresh staging, as the
- * editor reads it; run after the case's own tiers, because a symbol check changes what the
- * lint pass reports on the same staging.
+ * `<?>`) for a type the program determines. Read off the native symbol check (`inlayBatch`).
  */
 const hintsOfCase = (
-  exp: Exports,
   entryKey: string,
-  src: string,
-  isModule: boolean,
+  rec: InlayRecord,
 ): { hints: number; undisplayable: string[] } => {
-  const undisplayable: string[] = [];
-  if (typeof exp.inlayScan !== "function") return { hints: 0, undisplayable };
-  stageCase(exp, entryKey, src, isModule);
-  const rc = exp.checkSrcSym();
   // A clean check never asks `assignable` about a negative type (no record, a pending result):
   // each such question was answered `false` on a guess the checker should not have made.
-  const neg = rc === 0 && exp.asgNegCount ? exp.asgNegCount() : 0;
-  if (neg > 0) {
-    throw new Error(`${entryKey}: want 0 negative-type assignable questions on a clean check, got ${neg}`);
+  if (rec.rc === 0 && rec.neg > 0) {
+    throw new Error(`${entryKey}: want 0 negative-type assignable questions on a clean check, got ${rec.neg}`);
   }
-  let hints = 0;
-  const count = exp.inlayScan();
-  for (let i = 0; i < count; i++) {
-    if (exp.inlayModuleAt(i) !== 0) continue;
-    const len = exp.inlayTypeLen(i);
-    if (len <= 0) continue;
-    hints++;
-    const type = readString(len, (j) => exp.inlayTypeCharAt(i, j));
-    if (!isDisplayableType(type)) undisplayable.push(type);
-  }
-  return { hints, undisplayable };
-};
-
-/**
- * Drive one case through the seed: reset the module table, feed the module
- * fetch loop when imports are in play, push the entry source, and run
- * `checkSrc`, or `compileSrc` for a run-mode case (emit included).
- * Returns the rc, the structured diagnostics, and (rc 0 under compile) the
- * emitted bytes.
- */
-/** The module the last clean compile wrote. */
-const moduleBytes = (exp: Exports): Uint8Array => {
-  const n = exp.rbyteLen();
-  const bytes = new Uint8Array(n);
-  for (let i = 0; i < n; i++) bytes[i] = exp.rbyteAt(i);
-  return bytes;
-};
-
-const driveCase = (
-  exp: Exports,
-  entryKey: string,
-  src: string,
-  emit: boolean,
-  isModule: boolean,
-): { rc: number; diags: WasmDiag[]; bytes?: Uint8Array } => {
-  stageCase(exp, entryKey, src, isModule);
-  const rc = emit ? exp.compileSrc() : exp.checkSrc();
-  // A claim that recorded a refusal beside a module the compile wrote is the compiler's bug.
-  const soft = emit && rc === 0 ? softRefusals(exp) : [];
-  if (soft.length > 0) {
-    const [name, msg] = soft[0];
-    throw new Error(
-      `${entryKey}: inside \`${name}\`: ${msg}\nan IR claim refused, yet the compile wrote a module`,
-    );
-  }
-  // A claimed module the engine refuses is the compiler's bug.
-  const claimed = emit && rc === 0 ? moduleBytes(exp) : undefined;
-  if (claimed !== undefined && invalidClaimedModule(exp, claimed)) {
-    throw new Error(`${invalidHeadline(exp, engineRefusal(claimed), entryKey).headline}\ninvalid module`);
-  }
-  // rc 0 means no diagnostics (the Rust host reads them only on failure) —
-  // and the instance is shared across cases, so don't trust `diagCount` on a
-  // success: a stale emit failure could still be sitting in its store.
-  const diags = rc === 0 ? [] : readDiags(exp);
-  // A clean compile never asks `assignable` about a negative type (no record, a pending result):
-  // each such question was answered `false` on a guess the checker should not have made.
-  const neg = rc === 0 && exp.asgNegCount ? exp.asgNegCount() : 0;
-  if (neg > 0) {
-    throw new Error(
-      `${entryKey}: want 0 negative-type assignable questions on a clean compile, got ${neg}`,
-    );
-  }
-  const bytes = emit && rc === 0 ? moduleBytes(exp) : undefined;
-  if (emit && rc === 3) {
-    // The emit-failure store resets only at `emitProgram`'s start, so a failed
-    // emit would leak its message into every later case's diagnostics on this
-    // shared instance; a minimal clean compile flushes it.
-    exp.modReset();
-    exp.srcReset();
-    pushString(exp.srcPush, "print(1)\n");
-    exp.compileSrc();
-  }
-  return { rc, diags, bytes };
+  return { hints: rec.types.length, undisplayable: rec.types.filter((t) => !isDisplayableType(t)) };
 };
 
 const fmtDiags = (diags: WasmDiag[]): string =>
@@ -377,13 +190,20 @@ const fold = (s: string): string =>
 const matches = (message: string, want: string): boolean =>
   fold(message).includes(fold(want));
 
+/** A case's graded outcome: the compile's rc (`rcOf`), its error tier, and the module a clean
+ * `--codegen` check kept. */
+type Outcome = { rc: number; diags: WasmDiag[]; module?: string };
+
+/** A program the checker accepted: rc 0, or an emit refusal past a clean check. */
+const acceptedRc = (rc: number): boolean => rc === 0 || rc === 3;
+
 /** A `line:col` trap substring asserts the source-map-located message; the
  * wasm pipeline has no source map, so only message-text substrings apply. */
 const isTrapPosition = (want: string): boolean => /^:?\d+:\d+/.test(want);
 
 const assertCase = async (
   d: Directives,
-  r: { rc: number; diags: WasmDiag[]; bytes?: Uint8Array },
+  r: Outcome,
 ): Promise<void> => {
   if (d.unknown.length) {
     throw new Error(
@@ -485,9 +305,9 @@ const assertCase = async (
   }
 
   if (d.mode === "run") {
-    if (r.bytes === undefined) {
+    if (r.module === undefined) {
       throw new Error(
-        `@run but compileSrc rc=${r.rc}; diagnostics: ${fmtDiags(r.diags)}`,
+        `@run but the compile's rc=${r.rc}; diagnostics: ${fmtDiags(r.diags)}`,
       );
     }
     if (d.noInstantiate.length) {
@@ -495,7 +315,7 @@ const assertCase = async (
       // emitted module the engine refuses to instantiate. `@trap` cannot pin this: it asserts a
       // trap from a module that DID load, and rejects the load failure this
       // produces. See tests/cases/soundness/README.vl, `xfail-miscompile-*`.
-      const ni = await nativeRun(r.bytes);
+      const ni = await nativeRunFile(r.module);
       if (ni.kind === "ran") {
         throw new Error(
           "@no-instantiate expected the module to fail instantiation, but it ran",
@@ -521,7 +341,7 @@ const assertCase = async (
       return;
     }
     if (d.trap.length) {
-      const thrown = await nativeRun(r.bytes);
+      const thrown = await nativeRunFile(r.module);
       if (thrown.kind !== "trap") {
         throw new Error(
           `@trap expected a runtime trap, but the program ` +
@@ -541,7 +361,7 @@ const assertCase = async (
         }
       }
     } else {
-      const ran = await nativeRun(r.bytes);
+      const ran = await nativeRunFile(r.module);
       if (ran.kind !== "ran") {
         throw new Error(
           `@run expected the program to run, but it ${
@@ -622,6 +442,14 @@ const assertLint = (d: Directives, lints: LintDiag[]): void => {
   }
 };
 
+const exists = (path: string): boolean => {
+  try {
+    return Deno.statSync(path).isFile;
+  } catch {
+    return false;
+  }
+};
+
 const cases: Case[] = [...walk(CASES_DIR)];
 const caseName = (c: Case): string =>
   (c.kind === "single" ? c.url.href : c.dir.href).slice(CASES_DIR.href.length);
@@ -657,22 +485,51 @@ export const registerCorpusOracle = (shard: number, shards: number): void => {
   let hintsSeen = 0, casesRun = 0;
   const lo = Math.floor((shard * cases.length) / shards);
   const hi = Math.floor(((shard + 1) * cases.length) / shards);
-  // The shard's check verdicts, one native batch for the whole shard, run by its first test:
-  // `@emit-error` cases under `--codegen` (they pin the emit stage), the rest without.
-  const checkPaths: string[] = [], codegenPaths: string[] = [];
+  // The shard's check verdicts, native batches for the whole shard, run by its first test:
+  // the cases that emit (run mode, `@emit-error`, holdouts) under `--codegen`, which keeps each
+  // module it accepts in `keepDir`, keyed by path; the rest without. Then the inlay probe over
+  // every graded case the checker accepted.
+  const checkPaths: string[] = [], codegenPaths: string[] = [], holdoutPaths = new Set<string>();
+  let keepDir: string | undefined;
+  const inlays = new Map<string, InlayRecord>();
   let verdicts: Promise<Map<string, CheckRecord>> | undefined;
   const nativeRecord = async (path: string): Promise<CheckRecord> => {
     verdicts ??= (async () => {
       const m = new Map<string, CheckRecord>();
-      const plain = await checkBatch(checkPaths, { args: ["--severity", "hint", "--skip-imports"] });
+      const args = ["--severity", "hint", "--skip-imports"];
+      const plain = await checkBatch(checkPaths, { args });
       plain.forEach((r, k) => m.set(checkPaths[k], r));
-      const codegen = await checkBatch(codegenPaths, { args: ["--codegen", "--severity", "hint"] });
+      keepDir = await Deno.makeTempDir({ prefix: "vl-oracle-" });
+      const codegen = await checkBatch(codegenPaths, {
+        args: ["--codegen", ...args],
+        env: { VL_CHECK_KEEP_MODULES: keepDir, VL_CHECK_KEEP_MODULES_KEY: "path" },
+      });
       codegen.forEach((r, k) => m.set(codegenPaths[k], r));
+      const clean = codegenPaths.find((p) => rcOf(nativeErrors(m.get(p)!)) === 0);
+      if (clean !== undefined && !exists(keptModule(clean))) {
+        throw new Error(
+          `\`vl check --codegen\` kept no ${keptModule(clean)}; the host predates $VL_CHECK_KEEP_MODULES_KEY. ${HOST_REBUILD}`,
+        );
+      }
+      const accepted = [...m].filter(([p, r]) => !holdoutPaths.has(p) && acceptedRc(rcOf(nativeErrors(r))))
+        .map(([p]) => p);
+      (await inlayBatch(accepted)).forEach((r, k) => inlays.set(accepted[k], r));
       return m;
     })();
     const rec = (await verdicts).get(path);
     if (rec === undefined) throw new Error(`no native check record for ${path}`);
     return rec;
+  };
+  /** Where the `--codegen` batch keeps the module of `path` (`$VL_CHECK_KEEP_MODULES_KEY=path`). */
+  const keptModule = (path: string): string => `${keepDir}/${path.replace(/[/\\]/g, "__")}.wasm`;
+  /** The graded outcome of `path`'s native record, with the module its `--codegen` check kept. */
+  const outcomeOf = async (path: string): Promise<Outcome> => {
+    const errs = nativeErrors(await nativeRecord(path));
+    const r: Outcome = { rc: rcOf(errs), diags: errs };
+    if (r.rc === 0 && codegenPaths.includes(path)) {
+      r.module = keptModule(path);
+    }
+    return r;
   };
   for (let i = lo; i < hi; i++) {
     const c = cases[i];
@@ -687,8 +544,11 @@ export const registerCorpusOracle = (shard: number, shards: number): void => {
       ? d.skip
       : EXPECTED_DIVERGENCES[name];
     const entryKey = filePath(c.kind === "single" ? c.url : c.entry).replaceAll("\\", "/");
-    const graded = (skip === undefined || skip === null) && !HOLDOUTS.has(`tests/cases/${name}`);
-    if (graded) (d.emitErrors.length > 0 ? codegenPaths : checkPaths).push(entryKey);
+    if (skip === undefined || skip === null) {
+      const holdout = HOLDOUTS.has(`tests/cases/${name}`);
+      if (holdout) holdoutPaths.add(entryKey);
+      (holdout || d.mode === "run" || d.emitErrors.length > 0 ? codegenPaths : checkPaths).push(entryKey);
+    }
 
     Deno.test({
       name,
@@ -697,20 +557,16 @@ export const registerCorpusOracle = (shard: number, shards: number): void => {
         const holdout = `tests/cases/${name}`;
         if (HOLDOUTS.has(holdout)) {
           // A holdout is graded by its refusal alone: no directive, lint or hint tier.
-          const h = driveCase(exports!, entryKey, src, true, c.kind === "module");
+          const h = await outcomeOf(entryKey);
           const why = holdoutVerdict(holdout, h.rc === 3, h.diags.map((x) => x.message).join("\n"));
           if (why !== "") throw new Error(why);
           casesRun++;
           return;
         }
-        // The verdict and every diagnostic come from the native `vl check`. A run-mode case the
-        // check accepts is compiled on the seed for the module `nativeRun` executes.
+        // The verdict, every diagnostic and the module a run-mode case runs come from the native
+        // `vl check`.
         const rec = await nativeRecord(entryKey);
-        const errs = nativeErrors(rec);
-        let r: { rc: number; diags: WasmDiag[]; bytes?: Uint8Array } = { rc: rcOf(errs), diags: errs };
-        if (d.mode === "run" && errs.length === 0) {
-          r = driveCase(exports!, entryKey, src, true, c.kind === "module");
-        }
+        const r = await outcomeOf(entryKey);
         await assertCase(d, r);
         // The lint tier (.vl lint pass) — adjudicated on SINGLE-FILE cases that
         // type-check cleanly (no `@error`/`@error-at`). Lint is a quality pass over
@@ -725,9 +581,10 @@ export const registerCorpusOracle = (shard: number, shards: number): void => {
           assertLint(d, nativeLints(rec));
         }
         casesRun++;
-        // A program the checker accepted: rc 0, or an emit refusal past a clean check.
-        if (r.rc === 0 || r.rc === 3) {
-          const h = hintsOfCase(exports!, entryKey, src, c.kind === "module");
+        if (acceptedRc(r.rc)) {
+          const ir = inlays.get(entryKey);
+          if (ir === undefined) throw new Error(`no inlay record for ${entryKey}`);
+          const h = hintsOfCase(entryKey, ir);
           hintsSeen += h.hints;
           if (h.undisplayable.length) {
             throw new Error(
@@ -748,7 +605,8 @@ export const registerCorpusOracle = (shard: number, shards: number): void => {
   Deno.test({
     name: `corpus oracle shard ${shard}: the inlay-hint check saw hints`,
     ignore: !seedExists,
-    fn: () => {
+    fn: async () => {
+      if (keepDir !== undefined) await Deno.remove(keepDir, { recursive: true });
       if (casesRun > 0 && hintsSeen === 0) {
         throw new Error(
           `${casesRun} cases ran and offered no inlay hint — the hint check is vacuous`,

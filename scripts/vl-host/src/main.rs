@@ -119,7 +119,6 @@ fn color_ok(stream_is_terminal: bool) -> bool {
 /// The ANSI fragments one printer uses, resolved for one stream. All-empty when
 /// color is off, so the format strings below need no branching.
 struct Style {
-    bold: &'static str,
     cmd: &'static str, // command and flag names
     dim: &'static str,
     reset: &'static str,
@@ -129,14 +128,12 @@ impl Style {
     fn of(stream_is_terminal: bool) -> Style {
         if color_ok(stream_is_terminal) {
             Style {
-                bold: "\x1b[1m",
                 cmd: "\x1b[36m",
                 dim: "\x1b[2m",
                 reset: "\x1b[0m",
             }
         } else {
             Style {
-                bold: "",
                 cmd: "",
                 dim: "",
                 reset: "",
@@ -243,24 +240,12 @@ impl Palette {
 }
 
 /// The subcommands `vl` knows, for existence checks and did-you-mean.
-const COMMANDS: &[&str] = &[
-    "run",
-    "build",
-    "check",
-    "fmt",
-    "test",
-    "addr2line",
-    "seed",
-    "std",
-    "help",
-];
-
 /// The flags of `cmd` that TAKE A VALUE, so a help scan never mistakes a flag's
 /// value for `--help` (`vl run -e --help` compiles the snippet `--help`).
 fn value_flags(cmd: &str) -> &'static [&'static str] {
     match cmd {
         "run" => &["-e", "--compiler", "--out-dir", "--extern", "--case-timeout"],
-        "build" => &["-o", "--compiler"],
+        "build" => &["-o", "--compiler", "--dts"],
         "check" => &[
             "--compiler",
             "--severity",
@@ -379,538 +364,28 @@ fn version_report() -> String {
 /// Bare `vl`: a SHORT stderr hint — the most common commands and where the full
 /// list lives — never the overview (bare `vl` is reserved for a future REPL, and
 /// a rich bare-`vl` screen is exactly what tooling would start scraping).
-fn bare_usage_hint() -> ! {
-    let s = Style::stderr();
-    let (c, d, r) = (s.cmd, s.dim, s.reset);
-    eprintln!("vl: no command given {d}(a bare `vl` is reserved for a future REPL){r}");
-    eprintln!();
-    eprintln!("  {c}vl run{r} <file.vl>    compile and run a program");
-    eprintln!("  {c}vl check{r} [path]     typecheck and report diagnostics");
-    eprintln!("  {c}vl --help{r}           list every command");
-    std::process::exit(EXIT_USAGE);
-}
-
-/// Levenshtein distance, for the did-you-mean below. Six candidate commands and
-/// short strings: the O(len²) table is at most a few dozen cells.
-fn edit_distance(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.iter().enumerate() {
-        let mut cur = vec![i + 1];
-        for (j, cb) in b.iter().enumerate() {
-            let cost = usize::from(ca != cb);
-            cur.push((prev[j] + cost).min(prev[j + 1] + 1).min(cur[j] + 1));
+/// `vl help` and the usage lines for a bare `vl` and an unknown command, rendered by the seed
+/// (`compiler/cli_help.vl`) through the CLI pump. `extra` follows `help`; the stderr colour is
+/// resolved here, as `cli_pump` resolves stdout's.
+fn help_pump(extra: &[&str]) -> Result<()> {
+    use std::io::IsTerminal;
+    let mut args = vec!["help".to_string()];
+    args.extend(extra.iter().map(|a| a.to_string()));
+    let err = if color_ok(std::io::stderr().is_terminal()) { "always" } else { "never" };
+    args.push(format!("--color-stderr={err}"));
+    match from_compiler(cli_pump(&args)) {
+        Ok(()) => Ok(()),
+        // A trap is the compiler's own bug and reports as one; anything else kept the seed from
+        // loading, which is the one way help fails, so its error is followed by the remedy.
+        Err(e) if e.chain().any(|c| c.downcast_ref::<Trap>().is_some()) => Err(e),
+        Err(e) => {
+            eprintln!("Error: {e:#}");
+            eprintln!(
+                "vl: help is rendered by the compiler seed, which did not load — restore it with \
+                 `scripts/refresh-compiler.sh` in a checkout, or reinstall vl"
+            );
+            std::process::exit(EXIT_FAILED);
         }
-        prev = cur;
-    }
-    prev[b.len()]
-}
-
-/// The closest known command within edit distance 2 — `vl chekc` suggests
-/// `check`. Deliberately not a fuzzier matcher: two edits catches the typo
-/// shapes people make (transposition, one wrong/missing letter) and nothing a
-/// suggestion would mislead on.
-fn suggest_command(bad: &str) -> Option<&'static str> {
-    COMMANDS
-        .iter()
-        .map(|c| (edit_distance(bad, c), *c))
-        .filter(|(d, _)| *d <= 2)
-        .min_by_key(|(d, _)| *d)
-        .map(|(_, c)| c)
-}
-
-/// Unknown subcommand: one line naming the offender, a did-you-mean when one is
-/// close, and the `vl --help` pointer. Stderr, exit 2.
-fn unknown_command(bad: &str) -> ! {
-    let s = Style::stderr();
-    let (c, r) = (s.cmd, s.reset);
-    match suggest_command(bad) {
-        Some(fix) => eprintln!("vl: unknown command `{bad}` — did you mean `{c}{fix}{r}`?"),
-        None => eprintln!("vl: unknown command `{bad}`"),
-    }
-    eprintln!("    run `{c}vl --help{r}` for the list of commands");
-    std::process::exit(EXIT_USAGE);
-}
-
-/// `vl --help` / `-h` / `vl help`: the overview. Stdout, exit 0. Commands are
-/// grouped by purpose, one line each; details live in `vl help <command>`.
-fn print_overview() {
-    let s = Style::stdout();
-    let (b, c, d, r) = (s.bold, s.cmd, s.dim, s.reset);
-    print!(
-        "\
-vl — the VL toolchain: compile, run, check, format and test VL programs
-
-{b}Usage:{r} vl <command> [options] [path]
-
-{b}Execute:{r}
-  {c}run{r}      Compile a program in memory and run it
-             {d}vl run main.vl  |  vl run main.vl -- --prog-flag  |  echo 'print(1)' | vl run{r}
-  {c}build{r}    Compile a file to a WebAssembly module and validate it
-             {d}vl build main.vl -o main.wasm  |  vl build main.vl -O3{r}
-
-{b}Develop:{r}
-  {c}check{r}    Typecheck a file or directory; print diagnostics
-             {d}vl check  |  vl check src/main.vl --severity info{r}
-  {c}fmt{r}      Format VL source (stdin→stdout, write in place, or CI gate)
-             {d}vl fmt -w main.vl  |  vl fmt --check src/{r}
-  {c}test{r}     Discover *.test.vl files and run them in parallel
-             {d}vl test  |  vl test src/ -t parser{r}
-  {c}addr2line{r} Map a trap's wasm byte offset back to the source line
-             {d}vl addr2line app.wasm 0x12a  |  node app.mjs 2>&1 | vl addr2line app.wasm -{r}
-
-{b}Toolchain:{r}
-  {c}seed{r}     Write the resolved compiler seed (raw wasm bytes) to stdout
-             {d}vl seed --out vl-compiler.wasm  |  vl seed --path{r}
-  {c}std{r}      Report, list or write out the std this binary carries
-             {d}vl std  |  vl std --dump ./std  |  vl std --hash{r}
-  {c}help{r}     Show this overview, or one command's help
-             {d}vl help run{r}
-
-{b}Options:{r}
-  {c}-h, --help{r}     Show this overview
-  {c}-V, --version{r}  Print version, host ABI, and the seed + std in use
-
-{b}Resolution{r} {d}(first hit wins; a released `vl` takes neither development rung,
-            so the current directory never decides which compiler it is){r}
-  seed  {c}--compiler{r} <wasm> · {c}$VL_COMPILER_WASM{r} · a development tree's
-        ./build/vl-compiler.wasm · the seed embedded in this binary
-  std   {c}$VL_STD{r} · a development tree's std/ · the std embedded in this binary
-
-{b}Environment:{r}
-  {c}VL_COMPILER_WASM{r}  Compiler seed path (a `--compiler` flag wins)
-  {c}VL_STD{r}            VL's std/ directory (the ONLY candidate when set)
-  {c}NO_COLOR{r}          Disable ANSI color (also off when the stream is not a
-                    terminal, or TERM=dumb). `run`, `check`, `fmt` and `test`
-                    take `--color=always|never|auto`, which overrides it
-
-A bare `vl` is reserved for a future REPL and exits 2. Exit 70 anywhere means the
-COMPILER crashed — that is a vl bug, not your program's; please report it.
-Run `{c}vl help <command>{r}` (or `vl <command> --help`) for details on one command.
-"
-    );
-}
-
-/// `vl help <cmd>` / `vl <cmd> --help`: one command's help. Stdout, exit 0.
-/// The flag lists document the parser as it IS — including accepted-but-inert
-/// spellings — rather than an aspiration; each block names its parser of record.
-fn print_command_help(cmd: &str) {
-    let s = Style::stdout();
-    let (b, c, d, r) = (s.bold, s.cmd, s.dim, s.reset);
-    let xf = EXTERN_FLAG;
-    match cmd {
-        // Parser of record: `run_cmd` / `run_batch` below.
-        "run" => print!(
-            "\
-{c}vl run{r} — compile a VL program in memory and run it
-
-{b}Usage:{r} vl run <file.vl> [args...] [-- args...]
-       vl run -e <source>
-       vl run <module.wasm>       {d}a prebuilt module runs directly{r}
-       ... | vl run               {d}source on stdin (when piped){r}
-       vl run --batch --out-dir <dir> <file.vl>...
-
-Program arguments follow the source file; everything after `--` reaches the
-program verbatim — the only way to pass one that starts with `-`.
-
-{b}Flags:{r}
-  {c}-e{r} <source>          Run an inline snippet instead of a file
-  {c}--compiler{r} <wasm>    Compiler seed to use (see `vl help seed`)
-  {c}--batch{r}              Run many files in one process (the fuzz loop's shape);
-                       requires --out-dir. Per input, writes <name>.out and, on
-                       failure, <name>.err; exits 0 unless the batch itself
-                       cannot run. Two inputs with one file name are refused
-  {c}--out-dir{r} <dir>      (--batch) Where the per-case .out/.err files land
-  {c}--key-by-path{r}        (--batch) Name each case's files by its path, `/` as `__`
-  {c}--case-timeout{r} <s>   (--batch) Stop a case after <s> seconds of wall time;
-                       it gets a .err and the batch goes on
-  {c}--color={r}<when>       always | never | auto (default). Colors PRINTED VALUES
-                       — numbers and booleans, never a bare string — and only
-                       when stdout is a terminal; --batch output is never
-                       colored
-  {c}--engine={r}<name>     wasmtime (default) | node | bun | deno | js (the first of
-                       node, bun, deno installed). Runs the program on that
-                       JavaScript engine, found on PATH or at $VL_NODE, $VL_BUN
-                       or $VL_DENO, with the same host imports. Deno gets only
-                       the permissions the program's imports need
-                       ($VL_DENO_FLAGS replaces them). Bun reports no source
-                       lines for a trap. Not with --shared-memory; under
-                       --batch each case runs in its own engine process
-  {c}--shared-memory={r}<pages>
-                       Run the program over a SHARED linear memory with that
-                       max, as `vl build --shared-memory` would define it
-  {c}--initial-memory={r}<size>, {c}--max-memory={r}<size>
-                       Run the program over a memory of that initial size and
-                       max, as `vl build` would declare it (see `vl help build`)
-  {c}{xf}{r} NAME=VALUE
-                       The value of the program's `extern let`/`extern const`
-                       global NAME; repeat it once per global. i32 and i64
-                       take an integer (decimal, or hex with 0x); boolean
-                       takes true, false, 1 or 0; f32 and f64 take a number,
-                       refused if it overflows to infinity (inf, -inf, nan
-                       and -0.0 are accepted as written). Every declared
-                       extern global needs one, and each NAME must be one the
-                       program declares. `vl test` and `--batch` take it too
-  {c}-O, -O3, --names, --no-validate{r}
-                       Run the module `vl build` writes with these flags, so
-                       `vl run -O p.vl` runs what `vl build -O p.vl` writes
-                       (a source file only; refused with -e, stdin or a .wasm)
-  {c}--wat{r}               Refused: `vl run` writes no module; use `vl build --wat`
-
-{b}Environment:{r}
-  {c}VL_GC{r}               Collector for the program: auto (default) | tracing |
-                      refcount | none
-  {c}VL_GC_HEAP{r}          The program's first GC heap size, in bytes or with a K,
-                      M or G suffix (default 256M; 64M under --batch; 8M per
-                      `vl test` worker). Larger collects less often and
-                      commits more memory: a program that allocates past it
-                      holds all of it, so under a memory cap of ~256M or less
-                      set VL_GC_HEAP=64M
-  {c}VL_COMPILE_GC{r}       Collector for the compiler: auto (default: copying, from a
-                      256 MiB first heap) | copying | null (never frees: about as
-                      fast, but a large build holds every byte it allocated)
-  {c}VL_COMPILER_WASM{r}    Compiler seed path (when --compiler is not given)
-  {c}VL_STD{r}              VL's std/ directory (the only candidate when set)
-  {c}NO_COLOR{r}            Disable ANSI in printed values (also off when stdout is
-                      not a terminal, or TERM=dumb); --color= overrides it
-
-{b}Exit:{r} 0 the program ran; 1 compile or runtime failure; 2 usage error;
-      70 the compiler itself crashed (a vl bug — please report it).
-
-{b}Examples:{r}
-  vl run main.vl one two            {d}the program sees arguments `one`, `two`{r}
-  vl run main.vl -- --verbose       {d}`--verbose` reaches the program{r}
-  vl run main.vl --color=always | less -R
-  vl run main.vl {xf} CTXB=0    {d}supplies `extern let CTXB: i32`{r}
-  echo 'print(6 * 7)' | vl run
-"
-        ),
-        // Parser of record: `build_cmd` below.
-        "build" => print!(
-            "\
-{c}vl build{r} — compile a file to a WebAssembly module, then validate it
-
-{b}Usage:{r} vl build <file.vl> [-o <out.wasm>] [flags]
-
-{b}Flags:{r}
-  {c}-o{r} <out.wasm>       Output path (default: the input with `.wasm`)
-  {c}-o -{r}                Write the module to stdout; no file is created
-  {c}-O{r}                  Optimize with wasm-opt (one -O pass, which also inlines
-                      small functions). Shrinks the module and usually speeds it
-                      up, but slows some shapes: bench/results/summary.md
-  {c}-O3{r}                 The release profile (closed-world + -O3; melts union
-                      boxes), with the same caveat. Wins over -O when both are
-                      given. Both rungs require binaryen's wasm-opt and fail
-                      loudly without it
-  {c}--low-memory-unused{r}[=<bytes>] With -O/-O3: promise no access reaches the
-                      first <bytes> of memory (default 1 KiB), so `p + C` and
-                      `(p + C) as% i32` fold C into the access's offset when
-                      C plus that offset is below <bytes>. An address whose add
-                      would wrap past 4 GiB then traps instead of reading low memory
-  {c}--stable-layout{r}     With -O/-O3: keep the memory layout of every record an
-                      export or import can reach, through fields, list elements
-                      and union boxes, for a module another wasm module links
-                      against or reads field by field. By default only a record
-                      a signature names directly keeps its layout; one nested
-                      inside it may be stored inline in its parent, and a list
-                      of them may hold their fields side by side
-  {c}--names{r}             Embed the wasm \"name\" section (legible trap backtraces, and
-                      function names in profilers instead of `wasm-function[N]`);
-                      kept through -O/-O3, at the cost of the section's bytes
-  {c}--import-memory{r}     Import the linear memory as `env.memory` instead of
-                      defining and exporting it, so separately built units can
-                      share one. No effect on a module that touches no linear
-                      memory. HAZARD: each unit's std:buffer
-                      allocator starts at the same address unless each is
-                      given its own window (below)
-  {c}--shared-memory={r}<pages>
-                      Declare the linear memory SHARED with a max of <pages>
-                      64 KiB pages (1..65536), imported or defined alike, so
-                      one memory can back several instances (Web Workers).
-                      Only the memory is shared: each instance keeps its own
-                      GC heap and globals, and runs top-level code once.
-                      Every instance may allocate from std:buffer: its
-                      pointer lives in the heap's first 8 bytes, so no
-                      instance is handed another's Buf. Growth stops at the max
-  {c}--initial-memory={r}<size>
-                      Start the linear memory at <size> (bytes, or with a KiB,
-                      MiB or GiB suffix; a whole number of 64 KiB pages, at
-                      most 4 GiB; default 64 KiB). Growing a memory detaches a
-                      JS host's typed-array views of it, so a std:buffer that
-                      stays under <size> never detaches them. Imported or
-                      defined alike; no effect on a module that touches no
-                      linear memory
-  {c}--max-memory={r}<size> Declare the memory's maximum (same units; at least the
-                      initial size); a Buffer() past it traps. A shared memory
-                      declares its max with --shared-memory=<pages> instead,
-                      and the two flags are refused together
-  {c}--heap-base={r}<addr>  First byte std:buffer may hand out (default 1024;
-                      decimal or 0x hex, a nonzero multiple of 8; the first
-                      Buf is 8 bytes later under --shared-memory)
-  {c}--heap-limit={r}<addr> One past the last (a multiple of 8); a Buffer() past it
-                      TRAPS rather than growing into memory the host owns
-                      (default 2 GiB). Bytes
-                      outside [base, limit) are never touched by VL itself
-  {c}--source-map{r}        Also write <out>.map, a source map from module byte offsets
-                      to source lines that survives -O/-O3, and name it in a
-                      sourceMappingURL section (browser DevTools follow it).
-                      `vl addr2line` reads it to turn a trap's offset into a line
-  {c}--wat{r}               Also write a .wat disassembly beside the module
-                      (binaryen's wasm-dis; skipped with a note when absent)
-  {c}--no-validate{r}       Skip validating the written module
-  {c}--compiler{r} <wasm>   Compiler seed to use (see `vl help seed`)
-
-{b}Environment:{r}
-  {c}VL_WASM_OPT{r} / {c}VL_WASM_DIS{r}   Explicit binaryen tool paths (else PATH)
-  {c}VL_JOBS{r}=<N>                   With -O/-O3: wasm-opt's thread count when
-                                {c}BINARYEN_CORES{r} is unset (else at most 4)
-  {c}VL_COMPILER_WASM{r}, {c}VL_STD{r}    As in `vl help run`
-  {c}VL_COMPILE_GC{r}                 As in `vl help run`
-  {c}VL_MV_EXPLAIN{r}=1               With -O/-O3: say on stderr why each small record
-                                type and record-returning function did or did not
-                                get a multi-value twin (output unchanged)
-  {c}VL_INLINE_EXPLAIN{r}=1           With -O/-O3: say on stderr why each small record
-                                type and record-holding field was or was not stored
-                                inline in its parent, and each list of records was
-                                or was not flattened (output unchanged)
-
-{b}Exit:{r} 0 wrote a valid module; 1 compile/optimize/validate failure; 2 usage;
-      70 the compiler itself crashed (a vl bug — please report it).
-
-{b}Examples:{r}
-  vl build main.vl                  {d}writes main.wasm{r}
-  vl build main.vl -O3 -o app.wasm --wat
-  vl build main.vl -o - | wc -c     {d}the module on stdout, nothing on disk{r}
-"
-        ),
-        // Parser of record: cliParseArgs in compiler/cli.vl (inside the seed).
-        "check" => print!(
-            "\
-{c}vl check{r} — typecheck; print diagnostics
-
-{b}Usage:{r} vl check [path]... [flags]   {d}default path: the current directory{r}
-       vl check --batch [path]... [flags]
-
-A single file checks its whole resolved module graph; a directory walks
-every .vl file under it. Errors are reported wherever they sit; warnings and
-hints only for the file(s) you name, unless asked for (below).
-
-{b}Flags:{r}
-  {c}--severity{r} <s>      Gate the exit code at error | warning | info | hint
-                      (default error; also spelled --severity=<s>)
-  {c}--concise{r}           One line per diagnostic
-  {c}--json{r}              JSON diagnostics (machine output: never colored)
-  {c}--batch{r}             Take MANY paths and check them in one process. With
-                      --json, stdout is one record per input file rather than
-                      one array {d}(file, exit, diagnostics){r}, in argv order, each
-                      file graded exactly as `vl check <file>` grades it
-  {c}--codegen{r}           Also run the emitter and VALIDATE the emitted module
-  {c}--no-validate{r}       (with --codegen) skip the engine's verdict
-  {c}--fix{r}               Apply safe autofixes, writing files in place:
-                      `let` -> `const`, redundant type annotations, and unused
-                      imports (a whole import only from std:, since dropping
-                      your own module would skip its top-level code), and the
-                      import an error names when exactly one module exports
-                      the name (an undeclared name, a method not imported, a
-                      name imported from a module that does not export it).
-                      Runs in
-                      rounds until nothing is left to fix (at most 10), since
-                      one fix can expose another. Every round is compiled
-                      first, and an edit that stops the file building is
-                      declined. Annotations on exported declarations are API
-                      and are never removed.
-  {c}--skip-imports{r}      Do not lint the modules a named file imports by a
-                      relative path; by default their warnings and hints are
-                      reported with the file's own. Their ERRORS are always
-                      shown. (--include-imports undoes it.)
-  {c}--include-std{r}       Lint imported std: modules too. Without it a module
-                      imported by a prefixed specifier (std:) is not linted —
-                      nothing in std is yours to fix — and a note says so. std
-                      ERRORS are always shown: one means the toolchain is broken.
-  {c}--exclude{r} <glob>    Skip matching paths, and the warnings and hints of a
-                      matching import (repeatable; also --exclude=<glob>)
-  {c}--color={r}<when>      always | never | auto (default: color iff stdout is a
-                      terminal); an explicit value overrides NO_COLOR
-  {c}--compiler{r} <wasm>   Compiler seed to use (see `vl help seed`)
-
-{b}Environment:{r}
-  {c}VL_COMPILER_WASM{r}, {c}VL_STD{r}   As in `vl help run`
-  {c}NO_COLOR{r}                   Disable ANSI in diagnostics
-
-{b}Exit:{r} 0 clean; 1 diagnostics at or above the gate; 2 usage error;
-      70 the compiler itself crashed (a vl bug — please report it).
-
-{b}Examples:{r}
-  vl check
-  vl check src/main.vl --severity info --concise
-  vl check --batch --json a.vl b.vl c.vl   {d}one verdict record per file{r}
-"
-        ),
-        // Parser of record: cliParseArgs in compiler/cli.vl (inside the seed).
-        "fmt" => print!(
-            "\
-{c}vl fmt{r} — format VL source
-
-{b}Usage:{r} vl fmt [path]... [flags]   {d}no path: format stdin to stdout{r}
-
-Each path is a file to format or a directory to walk. The default prints the
-formatted source to stdout and writes nothing.
-
-{b}Flags:{r}
-  {c}-w, --write{r}         Write the result back in place
-  {c}--check{r}             Write nothing; exit 1 if anything would change (CI gate)
-  {c}--color={r}<when>      always | never | auto (default), as in `vl help check`
-  {c}--compiler{r} <wasm>   Compiler seed to use (see `vl help seed`)
-
-{b}Exit:{r} 0 clean; 1 --check found drift; 2 unreadable input or usage error;
-      3 internal formatter bug (the formatted output failed to re-parse);
-      70 the compiler itself crashed (a vl bug — please report it).
-
-{b}Examples:{r}
-  vl fmt -w main.vl
-  vl fmt --check src/
-  vl fmt < main.vl
-"
-        ),
-        // Parser of record: cliParseArgs in compiler/cli.vl (inside the seed).
-        "test" => print!(
-            "\
-{c}vl test{r} — discover *.test.vl files and run them in parallel
-
-{b}Usage:{r} vl test [path]... [flags]   {d}default path: the current directory{r}
-
-Files compile and run concurrently, each in its own compiler and its own
-instance; tests within one file run serially in that instance, so they can
-share setup. A trapping test fails alone — the file's remaining
-tests continue in a fresh instance.
-
-{b}Flags:{r}
-  {c}-t{r} <name>           Only tests whose name contains <name> (also -t=<name>)
-  {c}--jobs{r} <N>          Worker threads (default: $VL_JOBS, else one per core;
-                      also --jobs=<N>).
-                      Compiles are also capped by available memory; --jobs 1
-                      compiles every file in one compiler, one at a time
-  {c}--exclude{r} <glob>    Skip matching files (repeatable; also --exclude=<glob>)
-  {c}--show-output{r}       Print what a PASSING test printed too (a failing
-                      test's output is always shown), and what the top level of
-                      a file with no failure printed
-  {c}--no-capture{r}        Print each test's output to stdout as it runs, under a
-                      `=== RUN` line, one test at a time (implies --jobs 1;
-                      for a test that hangs)
-  {c}--json{r}              Write the results as one JSON document to stdout
-                      instead of the report, every test's output included
-  {c}--color={r}<when>      always | never | auto (default), for the RUNNER's own
-                      report; a test's captured output is always plain
-  {c}--compiler{r} <wasm>   Compiler seed to use (see `vl help seed`)
-  {c}{xf}{r} NAME=VALUE  An extern global's value, as in `vl help run`; a NAME no
-                      test module declares is refused
-
-{b}Environment:{r}
-  {c}VL_JOBS{r}=<N>         Worker threads when --jobs is not given (a positive integer;
-                      anything else is ignored with a warning)
-  {c}VL_TEST_TRACE{r}=1     Print per-file scheduling stamps and each phase's worker
-                      count to stderr
-  {c}VL_COMPILER_WASM{r}, {c}VL_STD{r}   As in `vl help run`
-
-{b}Exit:{r} 0 all selected tests passed; 1 any failure; 2 usage error;
-      70 the compiler itself crashed (a vl bug — please report it).
-
-{b}Examples:{r}
-  vl test
-  vl test src/ -t parser --jobs 4
-"
-        ),
-        // Parser of record: `addr2line_cmd` below.
-        "addr2line" => print!(
-            "\
-{c}vl addr2line{r} — map a wasm byte offset back to the VL source line
-
-{b}Usage:{r} vl addr2line <module.wasm> <location>...
-       ... 2>&1 | vl addr2line <module.wasm> -   {d}annotate a pasted stack trace{r}
-
-A location is a MODULE byte offset, as a trap prints it: `0x12a`, `298`, or a
-V8/Node/Deno frame's `wasm-function[0]:0x12a`. Each one prints
-`file.vl:line:col  in `function`` (the function when the module carries names),
-the line of the trapping instruction rather than the function's first line. An
-offset in no function body prints `??`.
-
-The positions come from, in order: the map the module's sourceMappingURL
-section names, `<module.wasm>.map` beside it (both written by
-`vl build --source-map`, with or without -O/-O3), then the module's own
-`vl-src` section (a `--names` build without -O/-O3).
-
-{b}Exit:{r} 0 every location resolved; 1 a location has no source position, or the
-      module carries none; 2 usage.
-
-{b}Examples:{r}
-  vl build app.vl -O3 --names --source-map
-  vl addr2line app.wasm 'wasm-function[0]:0x5a'    {d}app.vl:5:3  in `pick`{r}
-"
-        ),
-        // Parser of record: `seed_cmd` below. stdout here is a BYTE CONTRACT —
-        // the LSP seed ladder pipes it straight into WebAssembly.Module.
-        "seed" => print!(
-            "\
-{c}vl seed{r} — write the resolved compiler seed (raw wasm bytes) to stdout
-
-The seed is the compiler itself, resolved first-hit-wins: `--compiler <path>`,
-then $VL_COMPILER_WASM, then a DEVELOPMENT tree's ./build/vl-compiler.wasm,
-then the copy embedded in this binary. A released `vl` takes no development
-rung — the current directory never decides which compiler it is. The seed and
-the language are one artifact: this command is how an editor asks an installed
-`vl` for the seed that matches it.
-
-{b}Usage:{r} vl seed > vl-compiler.wasm
-       vl seed --out <path>       {d}write to a file; prints nothing{r}
-       vl seed --path             {d}print where the seed comes from: a
-                                  filesystem path, or the literal `embedded`{r}
-       vl seed --cache-dir        {d}print the directory its compiled form is
-                                  cached in: $VL_SEED_CACHE_DIR, else seed/
-                                  under the user cache directory{r}
-       vl seed --cache-files      {d}print this seed's cached compiled forms,
-                                  one per engine configuration{r}
-
-{b}Flags:{r}
-  {c}--out{r} <path>        Write the seed to <path> (parent dirs are created)
-  {c}--path{r}              Print the source instead of the bytes
-  {c}--compiler{r} <wasm>   Resolve this seed instead
-
-stdout carries the raw module and NOTHING else — no banner, no newline; and
-writing it to a terminal is refused with the redirect spelled out. Failure is
-a non-zero exit, never a zero-exit empty stdout.
-
-{b}Exit:{r} 0 bytes/paths delivered; 1 failure (unreadable seed, tty stdout).
-"
-        ),
-        "std" => print!(
-            "\
-{c}vl std{r} — report, list or write out the std this binary carries
-
-std ships INSIDE `vl`, so pinning a toolchain is copying one file. `--list`,
-`--hash` and `--dump` always speak for that embedded copy; a bare `vl std`
-answers the other question — which std THIS run will use, and whether a
-development override is in effect.
-
-std resolves first-hit-wins: $VL_STD, then a DEVELOPMENT tree's std/ (a
-checkout holding compiler/entry.vl beside it), then the embedded copy. A
-released `vl` takes no development rung, and announces $VL_STD on stderr when
-it is set, so a seed paired with someone else's std is never silent.
-
-{b}Usage:{r} vl std                     {d}where std comes from, and its hash{r}
-       vl std --list              {d}module keys and sizes, one per line{r}
-       vl std --hash              {d}the embedded std's 16-hex identity{r}
-       vl std --dump <dir>        {d}write the embedded sources to <dir>{r}
-
-{b}Flags:{r}
-  {c}--list{r}              List the embedded modules (`std:NAME<TAB>N bytes`)
-  {c}--hash{r}              Print the embedded std's identity and nothing else
-  {c}--dump{r} <dir>        Write every embedded `<name>.vl` under <dir>
-
-{b}Exit:{r} 0 delivered; 1 failure (unwritable directory); 2 unknown flag.
-"
-        ),
-        _ => print_overview(),
     }
 }
 
@@ -3858,8 +3333,7 @@ fn stage_program(
     //   1. `compiler/cli_util.vl`        `cliLineIsImport` / `cliHasTplHole` / `cliNeedsModules`
     //   2. HERE (`stage_program`)        this gate + `has_template_hole`
     //   3. `compiler/moduleGate.ts`      the shared TS copy, imported by …
-    //   4. … `lsp/src/wasmChecker.ts` (VS Code LSP + browser playground) and
-    //      `tests/cases_wasm_test.ts` (the corpus oracle)
+    //   4. … `lsp/src/wasmChecker.ts` (VS Code LSP + browser playground)
     // 3 and 4 were two hand-maintained copies until they lost the `export {` arm
     // #2182 added here; they are one module now. 1 and 2 cannot import it, so
     // they stay MIRRORED — `tests/module_gate_agreement_test.ts` is the guard:
@@ -5864,9 +5338,25 @@ fn make_u8_list(
     at: &ArrayType,
     bytes: &[u8],
 ) -> Result<Val> {
-    // The module's own `__vl_u8_new__` allocates the list, so every value of the type is one the
-    // module made, as its `--closed-world` (`-O3`) build assumes (D18014). Its exported setter
-    // keeps the backing's contents unknown to that analysis, so writing them here is sound.
+    // The module's own `__vl_u8_from__` allocates the list and copies `bytes` in with one
+    // `array.copy` from a byte array made here, so every value of the type is still one the module
+    // made, as its `--closed-world` (`-O3`) build assumes (D18014), at one call per list (D18341).
+    if let Some(from) = caller
+        .get_export("__vl_u8_from__")
+        .and_then(|e| e.into_func())
+    {
+        let src_pre = ArrayRefPre::new(&mut *caller, at.clone());
+        let src = ArrayRef::new_from_i8_slice(&mut *caller, &src_pre, bytes)?;
+        let mut out = [Val::AnyRef(None)];
+        from.call(&mut *caller, &[Val::AnyRef(Some(src.to_anyref()))], &mut out)?;
+        if !matches!(&out[0], Val::AnyRef(Some(_))) {
+            bail!("fs intrinsic: `__vl_u8_from__` answered a null u8[]");
+        }
+        return Ok(out[0].clone());
+    }
+    // A module built before `__vl_u8_from__`: its `__vl_u8_new__` allocates and each byte is set.
+    // Its exported setter keeps the backing's contents unknown to that analysis, so writing them
+    // here is sound.
     if let Some(ctor) = caller.get_export("__vl_u8_new__").and_then(|e| e.into_func()) {
         let n = i32::try_from(bytes.len())
             .map_err(|_| Error::msg("fs intrinsic: payload larger than i32 can index"))?;
@@ -8210,7 +7700,7 @@ fn compile_and_run(
     // The third seam, like the other two: `None` on every real run. A bypass variable, so
     // the cache is off and `compiled` is empty whenever it fires.
     if let Some(f) = fault_injection()? {
-        inject_fault(f, &mut bytes)?;
+        inject_fault(&f, &mut bytes)?;
     }
     if let Some(js) = js {
         return js_engine::run(js, &bytes);
@@ -9463,8 +8953,10 @@ fn compile_test_file_cold(
 /// `$VL_CHECK_KEEP_MODULES=<dir>`: under `vl check --codegen`, keep every module the engine
 /// accepts as `<dir>/<file name>.wasm`, compiled with the names `vl run` compiles with, so a
 /// caller that has just checked a file runs those bytes instead of compiling it again (the
-/// distilled corpus grader). Files are keyed by name alone, so a run's file names must differ.
-/// A seed whose CMD_VALIDATE does not name its file keeps nothing, and says so.
+/// distilled corpus grader). Files are keyed by name alone, so a run's file names must differ;
+/// under `$VL_CHECK_KEEP_MODULES_KEY=path` a file is keyed by its path as given, `/` as `__`
+/// (the corpus oracle, whose cases share names). A seed whose CMD_VALIDATE does not name its
+/// file keeps nothing, and says so.
 fn keep_modules_dir(
     store: &mut Store<()>,
     inst: &Instance,
@@ -9489,10 +8981,14 @@ fn keep_modules_dir(
 
 /// Write the validated module of source `path` under `dir` (see `keep_modules_dir`).
 fn keep_module(dir: &std::path::Path, path: &str, bytes: &[u8]) -> Result<()> {
-    let name = std::path::Path::new(path)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.to_string());
+    let name = match std::env::var("VL_CHECK_KEEP_MODULES_KEY").ok().as_deref() {
+        Some("path") => path.replace(['/', '\\'], "__"),
+        Some("name") | None => std::path::Path::new(path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string()),
+        Some(other) => bail!("$VL_CHECK_KEEP_MODULES_KEY={other}: want `name` or `path`"),
+    };
     let out = dir.join(format!("{name}.wasm"));
     std::fs::write(&out, bytes)
         .map_err(|e| Error::from(e).context(format!("writing {}", out.display())))
@@ -9822,6 +9318,9 @@ const CMD_TEST_COMPILE: i32 = 12;
 const CMD_CHECK_ENQUEUE: i32 = 13;
 const CMD_CHECK_POOL: i32 = 14;
 const CMD_CHECK_ROOT_DONE: i32 = 15;
+const CMD_READ_FILE_BYTES: i32 = 16;
+const CMD_REALPATH: i32 = 17;
+const CMD_READ_STDIN_BYTES: i32 = 18;
 
 // ── TEST-ONLY fault injection ($VL_FAULT_INJECT) ──────────────────────────────
 //
@@ -9855,499 +9354,68 @@ const CMD_CHECK_ROOT_DONE: i32 = 15;
 // the way an uninjected run does — the "test that passes by looking at nothing"
 // failure this whole change exists to remove.
 
-/// The recognized `$VL_FAULT_INJECT` faults. One variant, one seam: the enum exists
-/// so an unknown value has something to be checked against, not as a framework.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Fault {
-    /// Corrupt the FIRST function body with room for the rewrite.
-    CorruptValidateBytes,
-    /// Corrupt the SYNTHETIC START function's body (D1594). The variant above takes
-    /// whichever body comes first, which is a user function in any program that has
-    /// one - so it can never reach the start function, whose offsets had no span row
-    /// at all until D1594 and printed a bare number.
-    CorruptStartFnBody,
-    /// Rewrite the first body with room into an `array.new_fixed` of 2^32-1 elements over a
-    /// ref-element array type, against an empty stack: a count read off the module that must
-    /// never size an allocation in the host (`heap_names`).
-    HugeArrayNewFixed,
-    /// `ref.null $ty` handed to a `struct.get` of a different struct type, in body number
-    /// `body` (the first with room when `None`): the validator's `expected (ref null $type),
-    /// found (ref null $type)` with type `ty` as the found one, whatever the program was.
-    /// For the tests of the heap-type namer, which used to need a live miscompile that
-    /// produced such a sentence.
-    WrongRef { ty: u32, body: Option<u32> },
-}
-
-/// Read `$VL_FAULT_INJECT`. Unset or empty is `None` (the state every real run is
-/// in); anything else unrecognized is an error naming what IS recognized.
-///
-/// Called ONCE, before the pump loop, so a bad value fails the invocation
-/// immediately rather than at whatever file first happens to reach the seam.
-fn fault_injection() -> Result<Option<Fault>> {
-    let Some(raw) = std::env::var_os("VL_FAULT_INJECT") else {
+/// `$VL_FAULT_INJECT`, checked by `scripts/fault-inject.vl`: unset or empty is `None` (every
+/// real run). Called once before the pump loop, so a bad value fails the invocation up front.
+fn fault_injection() -> Result<Option<String>> {
+    let raw = std::env::var("VL_FAULT_INJECT").unwrap_or_default();
+    if raw.is_empty() {
         return Ok(None);
-    };
-    fault_from(raw.to_str().unwrap_or(""), "VL_FAULT_INJECT")
+    }
+    run_fault_script(&[raw.clone()])?;
+    Ok(Some(raw))
 }
 
-/// The fault `raw` names, read from `$var`: "" is none, an unknown value an error.
-fn fault_from(raw: &str, var: &str) -> Result<Option<Fault>> {
-    match Some(raw) {
-        None | Some("") => Ok(None),
-        Some("corrupt-validate-bytes") => Ok(Some(Fault::CorruptValidateBytes)),
-        Some("corrupt-start-fn-body") => Ok(Some(Fault::CorruptStartFnBody)),
-        Some("huge-array-new-fixed") => Ok(Some(Fault::HugeArrayNewFixed)),
-        Some(other) if other.starts_with("wrong-ref:") => {
-            let bad = || {
-                Error::msg(format!(
-                    "vl: `${var}={other}` is not `wrong-ref:<type>[:<body>]` \
-                     with decimal indices"
-                ))
-            };
-            let mut it = other["wrong-ref:".len()..].split(':');
-            let ty = it.next().and_then(|t| t.parse().ok()).ok_or_else(bad)?;
-            let body = match it.next() {
-                None => None,
-                Some(b) => Some(b.parse().map_err(|_| bad())?),
-            };
-            if it.next().is_some() {
-                return Err(bad());
-            }
-            Ok(Some(Fault::WrongRef { ty, body }))
-        }
-        Some(other) => bail!(
-            "vl: unrecognized ${var} fault `{other}` — the values this binary \
-             knows are `corrupt-validate-bytes`, `corrupt-start-fn-body`, \
-             `huge-array-new-fixed` and `wrong-ref:<type>[:<body>]`. \
-             ${var} is a TEST-ONLY hook for exercising the module-validation \
-             path; unset it."
-        ),
-    }
-}
-
-/// Apply `fault` to `bytes` in place. One entry point, so the two seams that can inject
-/// (`vl check --codegen`'s CMD_VALIDATE and `vl build`'s write-then-validate) cannot
-/// disagree about what a fault name means.
-fn inject_fault(fault: Fault, bytes: &mut [u8]) -> Result<()> {
-    match fault {
-        Fault::CorruptValidateBytes => corrupt_first_function_body(bytes),
-        Fault::CorruptStartFnBody => corrupt_start_function_body(bytes),
-        Fault::HugeArrayNewFixed => huge_array_new_fixed(bytes),
-        Fault::WrongRef { ty, body } => wrong_ref(bytes, ty, body),
-    }
-}
-
-/// The `Fault::WrongRef` rewrite: the chosen body becomes `00` (no locals), `ref.null
-/// $ty`, `struct.get $s 0` (the first struct type, other than `ty`, with a field),
-/// `unreachable` filler and `end`. Length-preserving. A type or body index
-/// the module does not have is an error that says how many it has, so a caller can sweep.
-fn wrong_ref(bytes: &mut [u8], ty: u32, body: Option<u32>) -> Result<()> {
-    use wasmparser::{Parser, Payload};
-    const F: &str = "VL_FAULT_INJECT=wrong-ref";
-    let (mut types, mut code, mut strukt) = (0u32, Vec::new(), None);
-    for payload in Parser::new(0).parse_all(bytes) {
-        match payload.map_err(|e| Error::msg(format!("{F}: the module does not decode: {e}")))? {
-            Payload::TypeSection(r) => {
-                for rg in r {
-                    let rg = rg.map_err(|e| Error::msg(format!("{F}: bad type section: {e}")))?;
-                    for st in rg.types() {
-                        if let wasmparser::CompositeInnerType::Struct(f) = &st.composite_type.inner
-                        {
-                            if strukt.is_none() && !f.fields.is_empty() && types != ty {
-                                strukt = Some(types);
-                            }
-                        }
-                        types += 1;
-                    }
-                }
-            }
-            Payload::CodeSectionEntry(b) => code.push(urange(b.range())),
-            _ => {}
-        }
-    }
-    if ty >= types {
-        bail!("{F}: the module has {types} types, not a type {ty}");
-    }
-    let Some(strukt) = strukt else {
-        bail!("{F}: the module has no struct type with a field other than type {ty}");
-    };
-    let sleb = |out: &mut Vec<u8>, n: u32| {
-        let mut v = n as i64;
-        loop {
-            let b = (v & 0x7f) as u8;
-            v >>= 7;
-            let done = (v == 0 && b & 0x40 == 0) || (v == -1 && b & 0x40 != 0);
-            out.push(if done { b } else { b | 0x80 });
-            if done {
-                break;
-            }
-        }
-    };
-    let mut instr = vec![0x00, 0xd0];
-    sleb(&mut instr, ty);
-    instr.extend([0xfb, 0x02]);
-    let mut at = Vec::new();
-    let mut v = strukt;
-    loop {
-        let b = (v & 0x7f) as u8;
-        v >>= 7;
-        at.push(if v == 0 { b } else { b | 0x80 });
-        if v == 0 {
-            break;
-        }
-    }
-    instr.extend(at);
-    instr.push(0x00);
-    let pick = match body {
-        Some(i) => match code.get(i as usize) {
-            Some(r) if r.end - r.start > instr.len() => Some(r.clone()),
-            Some(_) => bail!("{F}: body {i} has no room for the rewrite"),
-            None => bail!("{F}: the module has {} bodies, not a body {i}", code.len()),
-        },
-        None => code.iter().find(|r| r.end - r.start > instr.len()).cloned(),
-    };
-    let Some(r) = pick else {
-        bail!("{F}: no function body of {}+ bytes — nothing to corrupt", instr.len() + 1);
-    };
-    bytes[r.start..r.start + instr.len()].copy_from_slice(&instr);
-    for b in &mut bytes[(r.start + instr.len())..(r.end - 1)] {
-        *b = 0x00;
-    }
-    bytes[r.end - 1] = 0x0b;
+/// Rewrites `bytes` by `fault` through `scripts/fault-inject.vl`. One entry point, so the
+/// three seams cannot disagree about what a fault name means.
+fn inject_fault(fault: &str, bytes: &mut Vec<u8>) -> Result<()> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let tag = format!(
+        "vl-fault-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let dir = std::env::temp_dir();
+    let (input, output) = (dir.join(format!("{tag}.in")), dir.join(format!("{tag}.out")));
+    std::fs::write(&input, &bytes[..])?;
+    let paths = [&input, &output].map(|p| p.to_string_lossy().into_owned());
+    let out = run_fault_script(&[fault.to_string(), paths[0].clone(), paths[1].clone()])
+        .and_then(|()| Ok(std::fs::read(&output)?));
+    let _ = std::fs::remove_file(&input);
+    let _ = std::fs::remove_file(&output);
+    *bytes = out?;
     Ok(())
 }
 
-/// The `Fault::HugeArrayNewFixed` rewrite: the first body with room becomes `00` (no locals),
-/// `array.new_fixed $t 0xFFFFFFFF` for the module's first array type whose element is a
-/// concrete reference (so the engine's sentence carries the `$type` the namer reacts to),
-/// `unreachable` filler and `end`. Length-preserving, like the other two.
-fn huge_array_new_fixed(bytes: &mut [u8]) -> Result<()> {
-    use wasmparser::{CompositeInnerType, HeapType, Parser, Payload, StorageType, ValType};
-    const F: &str = "VL_FAULT_INJECT=huge-array-new-fixed";
-    let mut ty: Option<u32> = None;
-    let mut body: Option<(usize, usize)> = None;
-    let mut next = 0u32;
-    let mut code = Vec::new();
-    for payload in Parser::new(0).parse_all(bytes) {
-        match payload.map_err(|e| Error::msg(format!("{F}: the module does not decode: {e}")))? {
-            Payload::TypeSection(r) => {
-                for rg in r {
-                    let rg = rg.map_err(|e| Error::msg(format!("{F}: bad type section: {e}")))?;
-                    for st in rg.types() {
-                        if ty.is_none() {
-                            if let CompositeInnerType::Array(a) = &st.composite_type.inner {
-                                if let StorageType::Val(ValType::Ref(rt)) = a.0.element_type {
-                                    if matches!(rt.heap_type(), HeapType::Concrete(_)) {
-                                        ty = Some(next);
-                                    }
-                                }
-                            }
-                        }
-                        next += 1;
-                    }
-                }
-            }
-            Payload::CodeSectionEntry(b) => code.push(urange(b.range())),
-            _ => {}
-        }
+/// Runs the checkout's `scripts/fault-inject.vl` with `args` as a child `vl run` of this
+/// binary, without `$VL_FAULT_INJECT`: a child, so the compile it makes cannot overwrite the
+/// trap attribution this process is keeping. Its refusal becomes this run's error, verbatim.
+fn run_fault_script(args: &[String]) -> Result<()> {
+    let script = match std_source() {
+        (StdSource::Dir(d), _) => d.parent().map(|r| r.join("scripts/fault-inject.vl")),
+        _ => None,
     }
-    let Some(ty) = ty else {
-        bail!(
-            "{F}: the module has no array type with a reference element — use a program \
-               with a `string[]`"
-        );
+    .filter(|p| p.is_file());
+    let Some(script) = script else {
+        bail!("vl: $VL_FAULT_INJECT needs the checkout's scripts/fault-inject.vl");
     };
-    let mut instr = vec![0x00, 0xfb, 0x08];
-    let mut v = ty;
-    loop {
-        let b = (v & 0x7f) as u8;
-        v >>= 7;
-        if v == 0 {
-            instr.push(b);
-            break;
-        }
-        instr.push(b | 0x80);
-    }
-    instr.extend([0xff, 0xff, 0xff, 0xff, 0x0f]);
-    for r in code {
-        if r.end - r.start > instr.len() {
-            body = Some((r.start, r.end));
-            break;
-        }
-    }
-    let Some((start, end)) = body else {
-        bail!(
-            "{F}: no function body of {}+ bytes — nothing to corrupt",
-            instr.len() + 1
-        );
-    };
-    bytes[start..start + instr.len()].copy_from_slice(&instr);
-    for b in &mut bytes[(start + instr.len())..(end - 1)] {
-        *b = 0x00; // unreachable — decodable filler
-    }
-    bytes[end - 1] = 0x0b; // end
-    Ok(())
-}
-
-/// Read a u32 LEB128 at `*p`, advancing `*p`. `None` on a truncated or over-long
-/// encoding, which the caller turns into a named error rather than a wrong offset.
-fn leb_u32(bytes: &[u8], p: &mut usize) -> Option<u32> {
-    let mut out: u32 = 0;
-    let mut shift = 0;
-    loop {
-        let b = *bytes.get(*p)?;
-        *p += 1;
-        out |= ((b & 0x7f) as u32).checked_shl(shift)?;
-        if b & 0x80 == 0 {
-            return Some(out);
-        }
-        shift += 7;
-        if shift > 31 {
-            return None;
-        }
-    }
-}
-
-/// Rewrite the FIRST function body in `bytes` so the module still DECODES and fails
-/// VALIDATION with a TYPE error — the same shape of rejection a real emit bug
-/// produces, so the diagnostic the test asserts on is the one a real miscompile
-/// renders, rather than a truncation the validator rejects at the header.
-///
-/// The rewrite is length-preserving, so no section or body size LEB is re-encoded:
-/// the body becomes `00` (no local declaration groups), `6a` (`i32.add` against an
-/// empty operand stack — a function body always starts with one, so this is a
-/// guaranteed type mismatch whatever that function's signature is), `00` filler
-/// (`unreachable`, which decodes), and `0b` (`end`).
-///
-/// EVERY precondition below is an error rather than a fallback, and that is the
-/// point: this function doubles as the injecting test's proof that REAL emitted
-/// bytes reached the seam. Had the host instead SUBSTITUTED a hand-authored invalid
-/// blob, a broken `rbyte` channel handing back nothing would still have produced a
-/// validation failure and the test would still have passed — green over a dead
-/// channel. Mutating what actually arrived cannot do that.
-fn corrupt_first_function_body(bytes: &mut [u8]) -> Result<()> {
-    if bytes.len() < 8 || &bytes[..4] != b"\0asm" {
-        bail!(
-            "VL_FAULT_INJECT=corrupt-validate-bytes: the {} bytes on the `rbyte` channel are \
-             not a wasm module (no `\\0asm` magic) — the emitter or the readback is broken, \
-             which is a real failure and not something to inject a fault into",
-            bytes.len()
-        );
-    }
-    let total = bytes.len();
-    let mut p = 8;
-    while p < total {
-        let id = bytes[p];
-        p += 1;
-        let Some(size) = leb_u32(bytes, &mut p) else {
-            bail!("VL_FAULT_INJECT=corrupt-validate-bytes: bad section size LEB at {p}");
-        };
-        let sec_end = p + size as usize;
-        if sec_end > total {
+    let out = std::process::Command::new(std::env::current_exe()?)
+        .arg("run")
+        .arg(&script)
+        .arg("--")
+        .args(args)
+        .env_remove("VL_FAULT_INJECT")
+        .output()?;
+    if !out.status.success() {
+        let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if said.is_empty() {
             bail!(
-                "VL_FAULT_INJECT=corrupt-validate-bytes: section {id} runs past the end of \
-                 the {total}-byte module"
+                "vl: scripts/fault-inject.vl failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
             );
         }
-        if id != 10 {
-            p = sec_end;
-            continue;
-        }
-        // The code section. Walk its bodies for the first with room for the rewrite.
-        let Some(count) = leb_u32(bytes, &mut p) else {
-            bail!("VL_FAULT_INJECT=corrupt-validate-bytes: bad code-section function count");
-        };
-        for _ in 0..count {
-            let Some(body_size) = leb_u32(bytes, &mut p) else {
-                bail!("VL_FAULT_INJECT=corrupt-validate-bytes: bad function body size LEB");
-            };
-            let (start, body_end) = (p, p + body_size as usize);
-            if body_end > sec_end {
-                bail!(
-                    "VL_FAULT_INJECT=corrupt-validate-bytes: a function body runs past the \
-                     code section"
-                );
-            }
-            if body_size >= 3 {
-                rewrite_body_invalid(bytes, start, body_end);
-                return Ok(());
-            }
-            p = body_end;
-        }
-        bail!(
-            "VL_FAULT_INJECT=corrupt-validate-bytes: no function body of 3+ bytes in the code \
-             section — nothing to corrupt"
-        );
+        bail!("{said}");
     }
-    bail!(
-        "VL_FAULT_INJECT=corrupt-validate-bytes: the {total}-byte module has no code section \
-         — nothing to corrupt"
-    );
-}
-
-/// The length-preserving rewrite `corrupt_first_function_body` documents, applied to the
-/// body occupying `[start, end)`. Callers guarantee at least 3 bytes.
-fn rewrite_body_invalid(bytes: &mut [u8], start: usize, end: usize) {
-    bytes[start] = 0x00; // zero local declaration groups
-    bytes[start + 1] = 0x6a; // i32.add, stack empty → type mismatch
-    for b in &mut bytes[(start + 2)..(end - 1)] {
-        *b = 0x00; // unreachable — decodable filler
-    }
-    bytes[end - 1] = 0x0b; // end
-}
-
-/// Rewrite the SYNTHETIC START function's body the same way, so the failure lands where
-/// a program's MODULE-SCOPE code lives (D1594).
-///
-/// Which body that is comes off the module itself - the start section (id 8) names a
-/// function index, and subtracting the imported functions gives its position in the code
-/// section - never off a guess about emission order. Every precondition is an error for
-/// the reason `corrupt_first_function_body` gives: this doubles as the injecting test's
-/// proof that real emitted bytes reached the seam.
-fn corrupt_start_function_body(bytes: &mut [u8]) -> Result<()> {
-    const F: &str = "VL_FAULT_INJECT=corrupt-start-fn-body";
-    if bytes.len() < 8 || &bytes[..4] != b"\0asm" {
-        bail!(
-            "{F}: the {} bytes on the emitter's channel are not a wasm module (no `\\0asm` \
-             magic) — the emitter or the readback is broken, which is a real failure and not \
-             something to inject a fault into",
-            bytes.len()
-        );
-    }
-    let total = bytes.len();
-    let (mut imports, mut start_fn, mut code) = (0u32, None, None);
-    let mut p = 8;
-    while p < total {
-        let id = bytes[p];
-        p += 1;
-        let Some(size) = leb_u32(bytes, &mut p) else {
-            bail!("{F}: bad section size LEB at {p}");
-        };
-        let sec_end = p + size as usize;
-        if sec_end > total {
-            bail!("{F}: section {id} runs past the end of the {total}-byte module");
-        }
-        match id {
-            2 => imports = count_imported_funcs(bytes, p, sec_end).unwrap_or(0),
-            8 => {
-                let mut q = p;
-                start_fn = leb_u32(bytes, &mut q);
-            }
-            10 => code = Some((p, sec_end)),
-            _ => {}
-        }
-        p = sec_end;
-    }
-    let Some(start_fn) = start_fn else {
-        bail!("{F}: the module has no start section — this program emits no top-level code");
-    };
-    let Some((mut p, sec_end)) = code else {
-        bail!("{F}: the {total}-byte module has no code section — nothing to corrupt");
-    };
-    let Some(want) = start_fn.checked_sub(imports) else {
-        bail!(
-            "{F}: the start function is an IMPORT (index {start_fn} of {imports}) — the \
-               emitter does not do that, so the module is not the one this expects"
-        );
-    };
-    let Some(count) = leb_u32(bytes, &mut p) else {
-        bail!("{F}: bad code-section function count");
-    };
-    for i in 0..count {
-        let Some(body_size) = leb_u32(bytes, &mut p) else {
-            bail!("{F}: bad function body size LEB");
-        };
-        let (body_start, body_end) = (p, p + body_size as usize);
-        if body_end > sec_end {
-            bail!("{F}: a function body runs past the code section");
-        }
-        if i == want {
-            // PAST THE LOCALS VECTOR, unlike the first-body fault, which overwrites it
-            // with an empty one. The start function declares locals, so zeroing that
-            // vector shifts the mismatch into bytes no top-level statement covers and
-            // the diagnostic falls back to naming the whole body - which is the coarser
-            // half of what D1594 built. Landing on the first INSTRUCTION lands on the
-            // first module-scope statement.
-            let Some(code_start) = skip_locals_vec(bytes, body_start, body_end) else {
-                bail!("{F}: could not decode the start function's locals vector");
-            };
-            if body_end < code_start + 2 {
-                bail!("{F}: the start function's body has no room after its locals vector");
-            }
-            bytes[code_start] = 0x6a; // i32.add, stack empty → type mismatch
-            for b in &mut bytes[(code_start + 1)..(body_end - 1)] {
-                *b = 0x00; // unreachable — decodable filler
-            }
-            bytes[body_end - 1] = 0x0b; // end
-            return Ok(());
-        }
-        p = body_end;
-    }
-    bail!("{F}: the start function is body {want} of {count} — the code section is too short")
-}
-
-/// The offset of a body's FIRST INSTRUCTION: past the `vec(locals)` that opens it.
-///
-/// Every valtype is one byte except the two general reference forms, `ref null <ht>`
-/// (0x63) and `ref <ht>` (0x64), which carry a heap type - and a WasmGC module's start
-/// function is full of them, so skipping the pair is not optional here.
-fn skip_locals_vec(bytes: &[u8], mut p: usize, end: usize) -> Option<usize> {
-    let groups = leb_u32(bytes, &mut p)?;
-    for _ in 0..groups {
-        leb_u32(bytes, &mut p)?; // how many locals of this type
-        let t = *bytes.get(p)?;
-        p += 1;
-        if t == 0x63 || t == 0x64 {
-            leb_u32(bytes, &mut p)?; // the heap type index
-        }
-        if p > end {
-            return None;
-        }
-    }
-    (p <= end).then_some(p)
-}
-
-/// How many of a module's function indices come from the IMPORT section, which is the
-/// offset between a function index and its position in the code section.
-fn count_imported_funcs(bytes: &[u8], mut p: usize, end: usize) -> Option<u32> {
-    let n = leb_u32(bytes, &mut p)?;
-    let mut funcs = 0;
-    for _ in 0..n {
-        for _ in 0..2 {
-            let len = leb_u32(bytes, &mut p)? as usize;
-            p = p.checked_add(len)?;
-        }
-        if p >= end {
-            return None;
-        }
-        let kind = *bytes.get(p)?;
-        p += 1;
-        match kind {
-            0 => {
-                funcs += 1;
-                leb_u32(bytes, &mut p)?;
-            }
-            1 => {
-                p += 1; // reftype
-                let flags = *bytes.get(p)?;
-                p += 1;
-                leb_u32(bytes, &mut p)?;
-                if flags & 1 != 0 {
-                    leb_u32(bytes, &mut p)?;
-                }
-            }
-            2 => {
-                let flags = *bytes.get(p)?;
-                p += 1;
-                leb_u32(bytes, &mut p)?;
-                if flags & 1 != 0 {
-                    leb_u32(bytes, &mut p)?;
-                }
-            }
-            _ => p += 2, // global: valtype + mutability
-        }
-    }
-    Some(funcs)
+    Ok(())
 }
 
 /// The host↔seed contract generation this binary speaks. Checked against the seed's
@@ -10483,6 +9551,11 @@ fn cli_pump(args: &[String]) -> Result<()> {
         i += 1;
     }
     let compiler = resolve_compiler(compiler);
+    if args.first().map(String::as_str) == Some("check")
+        && std::env::var("VL_INLAY_PROBE").is_ok_and(|v| v == "1")
+    {
+        return inlay_probe(args, &compiler);
+    }
 
     // TEST-ONLY, and `None` on every real run — see the `$VL_FAULT_INJECT` block
     // above CMD_VALIDATE. Read HERE rather than at the seam so an unrecognized
@@ -10523,9 +9596,9 @@ fn cli_pump(args: &[String]) -> Result<()> {
 
     let gc_stats = maybe_install_gc_stats();
     let mut code = if args.first().map(String::as_str) == Some("check") {
-        check_cached(args, &compiler, color_arg, fault)?
+        check_cached(args, &compiler, color_arg, fault.as_deref())?
     } else {
-        pump_session(args, &compiler, color_arg, fault, &mut PumpOut::default())?
+        pump_session(args, &compiler, color_arg, fault.as_deref(), &mut PumpOut::default())?
     };
     finish_guest_profile();
     if gc_stats {
@@ -10598,7 +9671,7 @@ fn check_cached(
     args: &[String],
     compiler: &CompilerSource,
     color_arg: &str,
-    fault: Option<Fault>,
+    fault: Option<&str>,
 ) -> Result<i32> {
     let action = compile_cache::Action::new("check", || {
         let (root, cwd) = staged_root_and_cwd();
@@ -10679,7 +9752,7 @@ fn pump_session(
     args: &[String],
     compiler: &CompilerSource,
     color_arg: &str,
-    fault: Option<Fault>,
+    fault: Option<&str>,
     sink: &mut PumpOut,
 ) -> Result<i32> {
     use std::io::Write;
@@ -10840,13 +9913,70 @@ fn pump_session(
                     .map_err(|e| Error::from(e).context(format!("writing `{path}`")))?;
             }
             CMD_READ_STDIN => {
-                // `… | vl fmt` — slurp stdin and commit it like a file read.
+                // `… | vl fmt` — slurp stdin and commit it like a file read. A text read: stdin
+                // that is not UTF-8 stops the run naming its first bad byte, never replaced or
+                // dropped; a caller that wants bytes asks CMD_READ_STDIN_BYTES.
                 use std::io::Read;
                 sink.side_effect = true;
-                let mut s = String::new();
-                std::io::stdin().read_to_string(&mut s).ok();
-                result_in.send(&mut store, &s)?;
+                let mut raw = Vec::new();
+                std::io::stdin().read_to_end(&mut raw)?;
+                match String::from_utf8(raw) {
+                    Ok(s) => {
+                        result_in.send(&mut store, &s)?;
+                        file_commit.call(&mut store, 1)?;
+                    }
+                    Err(e) => {
+                        let sub = args.first().map_or("", String::as_str);
+                        sink.err(format!(
+                            "vl {sub}: stdin is not UTF-8: invalid byte at offset {}",
+                            e.utf8_error().valid_up_to()
+                        ))?;
+                        return Ok(EXIT_FAILED);
+                    }
+                }
+            }
+            CMD_READ_STDIN_BYTES => {
+                // Stdin's raw bytes into `cliBytesIn`, as CMD_READ_FILE_BYTES stages a file's.
+                use std::io::Read;
+                sink.side_effect = true;
+                let mut raw = Vec::new();
+                std::io::stdin().read_to_end(&mut raw)?;
+                let reset = inst.get_typed_func::<(), i32>(&mut store, "cliBytesInReset")?;
+                let load = inst.get_typed_func::<i32, i32>(&mut store, "cliBytesInLoad")?;
+                reset.call(&mut store, ())?;
+                load_staged(&mut store, &inst, &load, &raw)?;
                 file_commit.call(&mut store, 1)?;
+            }
+            CMD_READ_FILE_BYTES => {
+                // Raw bytes through the staging memory into `cliBytesIn`; a miss commits 0. Not a
+                // recorded read, so a run that issues it stores nothing.
+                sink.side_effect = true;
+                let path = cmd_path.read(&mut store)?;
+                match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        let reset = inst.get_typed_func::<(), i32>(&mut store, "cliBytesInReset")?;
+                        let load = inst.get_typed_func::<i32, i32>(&mut store, "cliBytesInLoad")?;
+                        reset.call(&mut store, ())?;
+                        load_staged(&mut store, &inst, &load, &bytes)?;
+                        file_commit.call(&mut store, 1)?;
+                    }
+                    Err(_) => {
+                        file_commit.call(&mut store, 0)?;
+                    }
+                }
+            }
+            CMD_REALPATH => {
+                sink.side_effect = true;
+                let path = cmd_path.read(&mut store)?;
+                match real_path(&path) {
+                    Some(real) => {
+                        result_in.send(&mut store, &real)?;
+                        file_commit.call(&mut store, 1)?;
+                    }
+                    None => {
+                        file_commit.call(&mut store, 0)?;
+                    }
+                }
             }
             CMD_PRINT_OUT => {
                 // Raw stdout (no added newline) — formatted source carries its own
@@ -11136,15 +10266,21 @@ fn pump_session(
                 if let Some(f) = fault {
                     inject_fault(f, &mut bytes)?;
                 }
-                match by_module_size(bytes.len(), || Module::validate(&engine, &bytes)) {
+                // As `vl build` refuses it: a claim that recorded a refusal beside a written module.
+                let soft = soft_refusals(&inst, &mut store);
+                let verdict = match soft.first() {
+                    Some((name, msg)) => Err(soft_strict(name, msg)),
+                    None => by_module_size(bytes.len(), || Module::validate(&engine, &bytes))
+                        .map_err(|e| format!("{e}")),
+                };
+                match verdict {
                     Ok(()) => {
                         if let Some(dir) = &keep_dir {
                             keep_module(dir, &cmd_path.read(&mut store)?, &bytes)?;
                         }
                         validate_commit.call(&mut store, 1)?;
                     }
-                    Err(e) => {
-                        let text = format!("{e}");
+                    Err(text) => {
                         let text =
                             name_heap_types(&bytes, &text, &mut store, &inst).unwrap_or(text);
                         result_in.send(&mut store, &text)?;
@@ -11309,6 +10445,22 @@ impl SrcLocator {
         })
     }
 
+    /// The name of the function whose body holds `off` (`srcFunctionNameOut`), or `None` when
+    /// that function has no name or no body holds it.
+    fn function_name(&mut self, off: u32) -> Option<String> {
+        let name = self
+            .inst
+            .get_typed_func::<i32, i32>(&mut self.store, "srcFunctionNameOut")
+            .ok()?;
+        if name.call(&mut self.store, off as i32).ok()? != 1 {
+            return None;
+        }
+        let text = BytesOut::probe(&mut self.store, &self.inst, "srcOut")
+            .and_then(|o| o.read(&mut self.store))
+            .ok()?;
+        Some(String::from_utf8_lossy(&text).into_owned())
+    }
+
     /// `file:line:col` (display column) of the narrowest row holding `off`, or `None`.
     fn at(&mut self, off: u32) -> Option<String> {
         if self.locate.call(&mut self.store, off as i32).ok()? != 1 {
@@ -11338,15 +10490,6 @@ fn src_rows_move(store: &mut Store<()>, inst: &Instance, moves: &[u8]) -> Result
     Ok(())
 }
 
-/// The loaded rows as a source map (`srcMapJson`): a file spelled `""` is `entry`, and a
-/// file is named under `root` when `root` is not empty.
-fn src_map_text(store: &mut Store<()>, inst: &Instance, root: &str, entry: &str) -> Result<Vec<u8>> {
-    stage_host_arg(store, inst, &format!("{root}\0{entry}"))?;
-    let json = inst.get_typed_func::<(), i32>(&mut *store, "srcMapJson")?;
-    json.call(&mut *store, ())?;
-    BytesOut::probe(store, inst, "srcOut")?.read(store)
-}
-
 // ── `--source-map`: the `vl-src` rows as a wasm source map, through binaryen ─────────
 //
 // The `vl-src` rows describe the EMITTER's bytes, which `-O`/`-O3` rewrite (DECISIONS.md,
@@ -11356,285 +10499,21 @@ fn src_map_text(store: &mut Store<()>, inst: &Instance, root: &str, entry: &str)
 // DevTools reads off a `sourceMappingURL` section, and what `vl addr2line` reads offline — so
 // the build writes one, and every `wasm-opt` run threads it (D3561).
 
-/// A wasm source map's content, as the positions in force from each byte offset on: `(offset,
-/// Some((source index, 0-based line, 0-based column)))`, or `None` from an offset that has no
-/// source position. Sorted by offset; a lookup takes the last entry at or before its offset.
-type SrcTransitions = Vec<(u32, Option<(u32, u32, u32)>)>;
-
-/// A source map read back: its sources (with `sourceRoot` prefixed) and its transitions.
-struct ReadSourceMap {
-    sources: Vec<String>,
-    trans: SrcTransitions,
-}
-
-/// The JSON subset a source map is: one object whose values this skips or reads. `None` on
-/// anything malformed — the caller then says the map could not be read.
-struct JsonCursor<'a> {
-    b: &'a [u8],
-    i: usize,
-}
-
-impl JsonCursor<'_> {
-    fn ws(&mut self) {
-        while self.b.get(self.i).is_some_and(|c| c.is_ascii_whitespace()) {
-            self.i += 1;
-        }
-    }
-    fn eat(&mut self, c: u8) -> bool {
-        self.ws();
-        if self.b.get(self.i) == Some(&c) {
-            self.i += 1;
-            true
-        } else {
-            false
-        }
-    }
-    fn string(&mut self) -> Option<String> {
-        if !self.eat(b'"') {
-            return None;
-        }
-        let mut out: Vec<u8> = Vec::new();
-        loop {
-            let c = *self.b.get(self.i)?;
-            self.i += 1;
-            match c {
-                b'"' => return String::from_utf8(out).ok(),
-                b'\\' => {
-                    let e = *self.b.get(self.i)?;
-                    self.i += 1;
-                    let ch = match e {
-                        b'n' => '\n',
-                        b't' => '\t',
-                        b'r' => '\r',
-                        b'b' => '\u{8}',
-                        b'f' => '\u{c}',
-                        b'u' => {
-                            let hex = std::str::from_utf8(self.b.get(self.i..self.i + 4)?).ok()?;
-                            self.i += 4;
-                            char::from_u32(u32::from_str_radix(hex, 16).ok()?).unwrap_or('\u{fffd}')
-                        }
-                        other => other as char,
-                    };
-                    let mut buf = [0u8; 4];
-                    out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
-                }
-                _ => out.push(c),
-            }
-        }
-    }
-    /// Skip one value of any kind.
-    fn skip(&mut self) -> Option<()> {
-        self.ws();
-        match *self.b.get(self.i)? {
-            b'"' => self.string().map(|_| ()),
-            open @ (b'[' | b'{') => {
-                let close = if open == b'[' { b']' } else { b'}' };
-                self.i += 1;
-                if self.eat(close) {
-                    return Some(());
-                }
-                loop {
-                    if open == b'{' {
-                        self.string()?;
-                        if !self.eat(b':') {
-                            return None;
-                        }
-                    }
-                    self.skip()?;
-                    if self.eat(close) {
-                        return Some(());
-                    }
-                    if !self.eat(b',') {
-                        return None;
-                    }
-                }
-            }
-            _ => {
-                let start = self.i;
-                while self
-                    .b
-                    .get(self.i)
-                    .is_some_and(|c| !matches!(c, b',' | b']' | b'}') && !c.is_ascii_whitespace())
-                {
-                    self.i += 1;
-                }
-                (self.i > start).then_some(())
-            }
-        }
-    }
-}
-
-const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-fn vlq_digit(c: u8) -> Option<u32> {
-    BASE64.iter().position(|&d| d == c).map(|p| p as u32)
-}
-
-fn parse_source_map(text: &str) -> Option<ReadSourceMap> {
-    let mut j = JsonCursor {
-        b: text.as_bytes(),
-        i: 0,
-    };
-    if !j.eat(b'{') {
-        return None;
-    }
-    let (mut sources, mut root, mut mappings) = (Vec::new(), String::new(), String::new());
-    if !j.eat(b'}') {
-        loop {
-            let key = j.string()?;
-            if !j.eat(b':') {
-                return None;
-            }
-            match key.as_str() {
-                "sources" => {
-                    if !j.eat(b'[') {
-                        return None;
-                    }
-                    if !j.eat(b']') {
-                        loop {
-                            // A `null` source is legal JSON and names nothing.
-                            j.ws();
-                            if j.b.get(j.i) == Some(&b'"') {
-                                sources.push(j.string()?);
-                            } else {
-                                j.skip()?;
-                                sources.push(String::new());
-                            }
-                            if j.eat(b']') {
-                                break;
-                            }
-                            if !j.eat(b',') {
-                                return None;
-                            }
-                        }
-                    }
-                }
-                "sourceRoot" => root = j.string()?,
-                "mappings" => mappings = j.string()?,
-                _ => j.skip()?,
-            }
-            if j.eat(b'}') {
-                break;
-            }
-            if !j.eat(b',') {
-                return None;
-            }
-        }
-    }
-    if !root.is_empty() && !root.ends_with('/') {
-        root.push('/');
-    }
-    let sources = sources
-        .into_iter()
-        .map(|s| {
-            if source_is_file(&s) {
-                format!("{root}{s}")
-            } else {
-                s
-            }
-        })
-        .collect();
-    // A wasm map has one generated line; anything after a `;` describes no module byte.
-    let line0 = mappings.split(';').next().unwrap_or("");
-    let mut trans: SrcTransitions = Vec::new();
-    let mut st = [0i64; 4];
-    for seg in line0.split(',').filter(|s| !s.is_empty()) {
-        let mut fields: Vec<i64> = Vec::new();
-        let (mut v, mut shift) = (0u64, 0u32);
-        for c in seg.bytes() {
-            let d = vlq_digit(c)? as u64;
-            v |= (d & 31).checked_shl(shift)?;
-            shift += 5;
-            if d & 32 == 0 {
-                let n = (v >> 1) as i64;
-                fields.push(if v & 1 == 1 { -n } else { n });
-                (v, shift) = (0, 0);
-            }
-        }
-        for (k, x) in fields.iter().take(4).enumerate() {
-            st[k] += x;
-        }
-        let pos = (fields.len() >= 4).then(|| (st[1] as u32, st[2] as u32, st[3] as u32));
-        trans.push((st[0] as u32, pos));
-    }
-    trans.sort_by_key(|e| e.0);
-    Some(ReadSourceMap { sources, trans })
-}
-
-/// The position in force at `off`: the last transition at or before it.
-fn transition_at(trans: &SrcTransitions, off: u32) -> Option<(u32, u32, u32)> {
-    let k = trans.partition_point(|e| e.0 <= off);
-    if k == 0 {
-        None
+/// `p`'s real path, for `CMD_REALPATH` and the source map's directories: symlinks resolved,
+/// `/`-separated, without Windows' `\\?\` prefix. `None` when it does not resolve.
+fn real_path(p: &str) -> Option<String> {
+    let real = std::fs::canonicalize(p).ok()?;
+    let s = real.to_string_lossy();
+    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    Some(if cfg!(windows) {
+        s.replace('\\', "/")
     } else {
-        trans[k - 1].1
-    }
+        s.to_string()
+    })
 }
 
-/// The `sourceMappingURL` a module names, or `None`.
-fn source_mapping_url(bytes: &[u8]) -> Option<String> {
-    use wasmparser::{Parser, Payload};
-    for payload in Parser::new(0).parse_all(bytes) {
-        if let Ok(Payload::CustomSection(c)) = payload {
-            if c.name() == "sourceMappingURL" {
-                let mut i = 0usize;
-                return wasm_name(c.data(), &mut i);
-            }
-        }
-    }
-    None
-}
-
-/// `to` written relative to the directory `from`, both resolved against the working
-/// directory, so a map beside the module finds sources beside the input. `None` when
-/// either cannot be resolved; the map then names its sources bare.
-fn relative_dir(from: &std::path::Path, to: &std::path::Path) -> Option<String> {
-    let from = std::fs::canonicalize(from).ok()?;
-    let to = std::fs::canonicalize(to).ok()?;
-    let a: Vec<_> = from.components().collect();
-    let b: Vec<_> = to.components().collect();
-    // Two Windows drives share no root, so there is no relative form: name `to` absolutely,
-    // without `canonicalize`'s `\\?\` prefix and with `/` separators.
-    if a.first() != b.first() {
-        let s = to.to_string_lossy();
-        return Some(s.strip_prefix(r"\\?\").unwrap_or(&s).replace('\\', "/"));
-    }
-    let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    let mut parts: Vec<String> = vec!["..".to_string(); a.len() - common];
-    parts.extend(
-        b[common..]
-            .iter()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned()),
-    );
-    Some(parts.join("/"))
-}
-
-/// A source spelled with a scheme (`std:str`) names no file, so no directory applies to it.
-fn source_is_file(s: &str) -> bool {
-    !s.is_empty() && !s.contains(':')
-}
-
-/// `vl build --source-map`'s `(root, entry)` for `src_map_text`: the rows name files relative
-/// to the input's directory (an entry spelled `""` is the input itself); the map names them
-/// relative to its own, as a source map's reader resolves them.
-fn map_root_entry(input: &str, out: &str) -> (String, String) {
-    let input_path = std::path::Path::new(input);
-    let entry_name = input_path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| input.to_string());
-    let parent = |p: &std::path::Path| {
-        p.parent()
-            .filter(|d| !d.as_os_str().is_empty())
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_else(|| std::path::PathBuf::from("."))
-    };
-    let root =
-        relative_dir(&parent(std::path::Path::new(out)), &parent(input_path)).unwrap_or_default();
-    (root, entry_name)
-}
-
-/// Writes the source map of the rows loaded in `inst` to `mp`.
+/// Writes the source map of the rows loaded in `inst` to `mp`. The seed names the sources
+/// relative to the map's directory from the real paths of it and the input's (`srcMapJsonDirs`).
 fn write_source_map(
     store: &mut Store<()>,
     inst: &Instance,
@@ -11642,257 +10521,27 @@ fn write_source_map(
     input: &str,
     out: &str,
 ) -> Result<()> {
-    let (root, entry) = map_root_entry(input, out);
-    let text = src_map_text(store, inst, &root, &entry)?;
+    let real_dir = |p: &str| {
+        let d = std::path::Path::new(p)
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .map_or_else(|| ".".to_string(), |d| d.to_string_lossy().into_owned());
+        real_path(&d).unwrap_or_default()
+    };
+    let input_arg = if cfg!(windows) {
+        input.replace('\\', "/")
+    } else {
+        input.to_string()
+    };
+    stage_host_arg(
+        store,
+        inst,
+        &format!("{}\0{}\0{input_arg}", real_dir(out), real_dir(input)),
+    )?;
+    let json = inst.get_typed_func::<(), i32>(&mut *store, "srcMapJsonDirs")?;
+    json.call(&mut *store, ())?;
+    let text = BytesOut::probe(store, inst, "srcOut")?.read(store)?;
     std::fs::write(mp, text).map_err(|e| Error::from(e).context(format!("writing `{mp}`")))
-}
-
-/// `dir/s` with `.` and `name/..` folded away, so `out/../app.vl` reads `app.vl`.
-fn resolve_source(dir: &std::path::Path, s: &str) -> String {
-    if !source_is_file(s) || std::path::Path::new(s).is_absolute() {
-        return s.to_string();
-    }
-    use std::path::Component;
-    // `relative_dir` wrote `s` between CANONICAL paths, so an absolute `dir` is climbed from
-    // canonically too: through a symlinked directory (macOS's `/var` -> `/private/var`) the
-    // spelled one has a different depth, and its `..`s land above the root.
-    #[cfg(unix)]
-    let canon = dir
-        .is_absolute()
-        .then(|| std::fs::canonicalize(dir).ok())
-        .flatten();
-    #[cfg(unix)]
-    let dir = canon.as_deref().unwrap_or(dir);
-    // The root is an empty first segment, so the join spells `/a` (or `C:/a` after a Windows
-    // drive prefix); `roots` counts the segments a `..` cannot climb past.
-    let mut parts: Vec<String> = Vec::new();
-    let mut roots = 0;
-    for c in dir.join(s).components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir
-                if parts.len() > roots && parts.last().is_some_and(|p| p != "..") =>
-            {
-                parts.pop();
-            }
-            Component::Prefix(p) => {
-                let p = p.as_os_str().to_string_lossy();
-                parts.push(p.strip_prefix(r"\\?\").unwrap_or(&p).to_string());
-                roots = parts.len();
-            }
-            Component::RootDir => {
-                if parts.is_empty() {
-                    parts.push(String::new());
-                }
-                roots = parts.len();
-            }
-            other => parts.push(other.as_os_str().to_string_lossy().into_owned()),
-        }
-    }
-    if parts.len() == 1 && parts[0].is_empty() {
-        return "/".to_string();
-    }
-    parts.join("/")
-}
-
-/// `Some(name)` for the function whose body holds `off`, `Some(None)` when that function has
-/// no name, and `None` when no body holds it. An unnamed function gets no index label: engines
-/// disagree on one (V8 13.6 counts imported functions in `wasm-function[i]`, V8 15 does not).
-fn function_at(bytes: &[u8], off: u32) -> Option<Option<String>> {
-    use wasmparser::{Name, Parser, Payload, TypeRef};
-    let (mut n_imports, mut defined, mut found) = (0u32, 0u32, None);
-    let mut names: std::collections::HashMap<u32, String> = Default::default();
-    for payload in Parser::new(0).parse_all(bytes) {
-        match payload.ok()? {
-            Payload::ImportSection(r) => {
-                for imp in r.into_imports() {
-                    if matches!(imp.ok()?.ty, TypeRef::Func(_) | TypeRef::FuncExact(_)) {
-                        n_imports += 1;
-                    }
-                }
-            }
-            Payload::CodeSectionEntry(body) => {
-                let range = body.range();
-                if (range.start as u32..range.end as u32).contains(&off) {
-                    found = Some(n_imports + defined);
-                }
-                defined += 1;
-            }
-            Payload::CustomSection(c) => {
-                if let wasmparser::KnownCustom::Name(r) = c.as_known() {
-                    for sub in r {
-                        if let Ok(Name::Function(map)) = sub {
-                            for n in map.into_iter().flatten() {
-                                names.insert(n.index, n.name.to_string());
-                            }
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    let f = found?;
-    // The name section's `@file:line` suffix is the DECLARATION's line; the answer's own
-    // line is the instruction's, so the suffix would read as a contradiction.
-    Some(
-        names
-            .get(&f)
-            .map(|n| n.split('@').next().unwrap_or(n).to_string()),
-    )
-}
-
-/// A location as a trap prints it: `0x12a`, `298`, or V8's `wasm-function[0]:0x12a` (whose
-/// offset is MODULE-relative, like the map's). `None` for anything else.
-fn parse_wasm_location(s: &str) -> Option<u32> {
-    let s = s.trim().trim_end_matches(')');
-    let tail = match s.rfind(":0x") {
-        Some(k) => &s[k + 1..],
-        None => s,
-    };
-    match tail.strip_prefix("0x").or_else(|| tail.strip_prefix("0X")) {
-        Some(hex) => u32::from_str_radix(hex, 16).ok(),
-        None => tail.parse().ok(),
-    }
-}
-
-/// The source positions a module answers by, best first: the map its `sourceMappingURL`
-/// names, `<module>.map` beside it, then its own `vl-src` section (a `--names` build that
-/// was not optimized). `Err` names what was looked for.
-fn addr2line_source(module: &str, bytes: &[u8]) -> Result<ReadSourceMap> {
-    let dir = std::path::Path::new(module)
-        .parent()
-        .unwrap_or(std::path::Path::new(""));
-    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-    if let Some(url) = source_mapping_url(bytes) {
-        if !url.contains("://") {
-            candidates.push(dir.join(url));
-        }
-    }
-    candidates.push(std::path::PathBuf::from(format!("{module}.map")));
-    for c in &candidates {
-        if let Ok(text) = std::fs::read_to_string(c) {
-            let mut map = parse_source_map(&text).ok_or_else(|| {
-                Error::msg(format!(
-                    "`{}` is not a source map this can read",
-                    c.display()
-                ))
-            })?;
-            // A map's sources are relative to the map; the answer names them from here.
-            let at = c.parent().unwrap_or(std::path::Path::new(""));
-            map.sources = map.sources.iter().map(|s| resolve_source(at, s)).collect();
-            return Ok(map);
-        }
-    }
-    // `vl-src` names files relative to the entry's directory and a one-file entry as "".
-    // The section does not record the entry, so it is taken to be `<stem>.vl`, the name
-    // `vl build`'s default output implies; when that file sits beside the module, every
-    // path is resolved from there, as a map's are.
-    let stem = std::path::Path::new(module)
-        .file_stem()
-        .map_or_else(|| "entry".to_string(), |s| s.to_string_lossy().into_owned());
-    let entry = format!("{stem}.vl");
-    let engine = copying_seed_engine()?;
-    let (mut store, inst) = load_compiler(&engine, &resolve_compiler(None))
-        .map_err(|e| e.context("reading a module's `vl-src` rows needs the compiler seed"))?;
-    if src_rows_load(&mut store, &inst, bytes)? {
-        let text = src_map_text(&mut store, &inst, "", &entry)?;
-        let mut map = parse_source_map(&String::from_utf8_lossy(&text))
-            .ok_or_else(|| Error::msg("the compiler wrote a source map this cannot read"))?;
-        if dir.join(&entry).is_file() {
-            map.sources = map.sources.iter().map(|s| resolve_source(dir, s)).collect();
-        }
-        return Ok(map);
-    }
-    bail!(
-        "`{module}` has no source positions: no `{module}.map`, no map its sourceMappingURL \
-         names, and no `vl-src` section — build it with `vl build --source-map` \
-         (or `--names` without -O/-O3)"
-    )
-}
-
-/// One location's answer: `file:line:col  in `function`` (display columns are 1-based).
-/// `None` for an offset in no function body (a custom section, past the end, a stale
-/// module): a map's last segment holds its position to the end, so it would answer anyway.
-fn addr2line_answer(map: &ReadSourceMap, bytes: &[u8], off: u32) -> Option<String> {
-    let f = function_at(bytes, off)?;
-    let (src, line, col) = transition_at(&map.trans, off)?;
-    let file = map
-        .sources
-        .get(src as usize)
-        .map(String::as_str)
-        .unwrap_or("");
-    let at = if file.is_empty() {
-        format!("{}:{}", line + 1, col + 1)
-    } else {
-        format!("{file}:{}:{}", line + 1, col + 1)
-    };
-    Some(match f {
-        Some(f) => format!("{at}  in `{f}`"),
-        None => at,
-    })
-}
-
-/// `vl addr2line <module.wasm> <location>...` — see `vl help addr2line`.
-fn addr2line_cmd(args: &[String]) -> Result<()> {
-    let Some((module, locs)) = args.split_first() else {
-        eprintln!("vl addr2line: missing the <module.wasm> input");
-        eprintln!(
-            "    usage: vl addr2line <module.wasm> <location>...  —  see `vl help addr2line`"
-        );
-        std::process::exit(EXIT_USAGE);
-    };
-    if locs.is_empty() {
-        eprintln!("vl addr2line: no location given");
-        eprintln!(
-            "    give a byte offset (0x12a), a trace's `wasm-function[0]:0x12a`, or `-` for stdin"
-        );
-        std::process::exit(EXIT_USAGE);
-    }
-    let bytes =
-        std::fs::read(module).map_err(|e| Error::from(e).context(format!("reading `{module}`")))?;
-    let map = addr2line_source(module, &bytes)?;
-    let mut missed = false;
-    if locs.len() == 1 && locs[0] == "-" {
-        // A pasted stack trace: each line passes through, and every line naming a module
-        // offset is followed by the source position it maps to.
-        let mut text = String::new();
-        let mut raw = Vec::new();
-        std::io::Read::read_to_end(&mut std::io::stdin(), &mut raw)?;
-        // A pasted trace may carry bytes that are not UTF-8; they pass through replaced.
-        text.push_str(&String::from_utf8_lossy(&raw));
-        for line in text.lines() {
-            println!("{line}");
-            let Some(k) = line.find("wasm-function[") else {
-                continue;
-            };
-            let Some(off) = parse_wasm_location(&line[k..]) else {
-                continue;
-            };
-            match addr2line_answer(&map, &bytes, off) {
-                Some(a) => println!("    => {a}"),
-                None => missed = true,
-            }
-        }
-    } else {
-        for loc in locs {
-            let Some(off) = parse_wasm_location(loc) else {
-                eprintln!("vl addr2line: `{loc}` is not a location (0x12a, 298, or wasm-function[0]:0x12a)");
-                std::process::exit(EXIT_USAGE);
-            };
-            match addr2line_answer(&map, &bytes, off) {
-                Some(a) => println!("{a}"),
-                None => {
-                    println!("??  (0x{off:x} has no source position)");
-                    missed = true;
-                }
-            }
-        }
-    }
-    if missed {
-        std::process::exit(EXIT_FAILED);
-    }
-    Ok(())
 }
 
 // ── which module trapped ─────────────────────────────────────────────────────
@@ -12150,43 +10799,18 @@ fn real_main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         // Bare `vl` is reserved for a future REPL — see the self-discovery block.
-        None => bare_usage_hint(),
-        Some("--help") | Some("-h") => {
-            print_overview();
-            Ok(())
-        }
+        None => help_pump(&["--bare"]),
+        Some("--help") | Some("-h") => help_pump(&[]),
         Some("--version") | Some("-V") => {
             print!("{}", version_report());
             Ok(())
         }
-        Some("help") => match args.get(2).map(String::as_str) {
-            None | Some("help") => {
-                print_overview();
-                Ok(())
-            }
-            Some(topic) if COMMANDS.contains(&topic) => {
-                print_command_help(topic);
-                Ok(())
-            }
-            Some(topic) => {
-                let s = Style::stderr();
-                let (c, r) = (s.cmd, s.reset);
-                match suggest_command(topic) {
-                    Some(fix) => {
-                        eprintln!("vl: no help for `{topic}` — did you mean `{c}vl help {fix}{r}`?")
-                    }
-                    None => eprintln!("vl: no help for `{topic}`"),
-                }
-                eprintln!("    run `{c}vl --help{r}` for the list of commands");
-                std::process::exit(EXIT_USAGE);
-            }
-        },
+        Some("help") => help_pump(&args[2..].iter().take(1).map(String::as_str).collect::<Vec<_>>()),
         // `fmt`, `check` and `test` share the in-wasm CLI pump; the subcommand
         // rides as argv[0] so the VL program dispatches on it.
         Some(cmd @ ("fmt" | "check" | "test")) => {
             if wants_help(&args[2..], cmd, false) {
-                print_command_help(cmd);
-                return Ok(());
+                return help_pump(&[cmd]);
             }
             from_compiler(cli_pump(&args[1..]))
         }
@@ -12195,41 +10819,112 @@ fn real_main() -> Result<()> {
             // PROGRAM's territory — `vl run p.vl --help` keeps its exit-2
             // diagnostic, which already explains `--`.
             if wants_help(&args[2..], "run", true) {
-                print_command_help("run");
-                return Ok(());
+                return help_pump(&["run"]);
             }
             run_cmd(&args[2..])
         }
         Some("seed") => {
             if wants_help(&args[2..], "seed", false) {
-                print_command_help("seed");
-                return Ok(());
+                return help_pump(&["seed"]);
             }
             seed_cmd(&args[2..])
         }
         Some("std") => {
             if wants_help(&args[2..], "std", false) {
-                print_command_help("std");
-                return Ok(());
+                return help_pump(&["std"]);
             }
             std_cmd(&args[2..])
         }
         Some("build") => {
             if wants_help(&args[2..], "build", false) {
-                print_command_help("build");
-                return Ok(());
+                return help_pump(&["build"]);
             }
             build_cmd(&args)
         }
         Some("addr2line") => {
             if wants_help(&args[2..], "addr2line", false) {
-                print_command_help("addr2line");
-                return Ok(());
+                return help_pump(&["addr2line"]);
             }
-            addr2line_cmd(&args[2..])
+            from_compiler(cli_pump(&args[1..]))
         }
-        Some(other) => unknown_command(other),
+        Some(other) => help_pump(&["--for-unknown-command", other]),
     }
+}
+
+/// `$VL_INLAY_PROBE=1 vl check --batch <file>...`: instead of diagnostics, one JSON line per file
+/// with the editor's view of it, read as `lsp/src/wasmChecker.ts` reads it on one instance: the
+/// symbol check's rc, how many `assignable` questions it asked about a negative type (-1 on a seed
+/// without `asgNegCount`), and the type of each inlay hint in the file's own module. A test
+/// instrument (the corpus oracle's hint check); it takes only file paths and `--compiler`.
+fn inlay_probe(args: &[String], compiler: &CompilerSource) -> Result<()> {
+    use std::io::Write;
+    let mut files: Vec<&str> = Vec::new();
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--batch" => {}
+            "--compiler" => i += 1,
+            a if a.starts_with('-') => bail!("$VL_INLAY_PROBE: `vl check {a}` is not supported"),
+            a => files.push(a),
+        }
+        i += 1;
+    }
+    let engine = copying_seed_engine()?;
+    let (mut store, inst) = load_compiler(&engine, compiler)?;
+    stage_vl_root_and_cwd(&mut store, &inst)?;
+    let mod_reset = inst.get_typed_func::<(), i32>(&mut store, "modReset")?;
+    let check = inst.get_typed_func::<(), i32>(&mut store, "checkSrcSym")?;
+    let neg = inst.get_typed_func::<(), i32>(&mut store, "asgNegCount").ok();
+    let scan = inst.get_typed_func::<(), i32>(&mut store, "inlayScan")?;
+    let module_at = inst.get_typed_func::<i32, i32>(&mut store, "inlayModuleAt")?;
+    let type_len = inst.get_typed_func::<i32, i32>(&mut store, "inlayTypeLen")?;
+    let type_at = inst.get_typed_func::<(i32, i32), i32>(&mut store, "inlayTypeCharAt")?;
+    let mut out = std::io::stdout().lock();
+    for path in files {
+        let source = std::fs::read_to_string(path)
+            .map_err(|e| Error::from(e).context(format!("reading {path}")))?;
+        // The module table outlives a check, and a single-source staging does not reset it.
+        mod_reset.call(&mut store, ())?;
+        stage_program(&mut store, &inst, &source, path)?;
+        let rc = check.call(&mut store, ())?;
+        let negs = match &neg {
+            Some(f) => f.call(&mut store, ())?,
+            None => -1,
+        };
+        let mut line = String::from("{\"file\":");
+        push_json_str(&mut line, path);
+        line.push_str(&format!(",\"rc\":{rc},\"neg\":{negs},\"types\":["));
+        let mut first = true;
+        for h in 0..scan.call(&mut store, ())? {
+            let len = type_len.call(&mut store, h)?;
+            if module_at.call(&mut store, h)? != 0 || len <= 0 {
+                continue;
+            }
+            let ty = read_guest_str(len, |j| Ok(type_at.call(&mut store, (h, j))?))?;
+            if !first {
+                line.push(',');
+            }
+            first = false;
+            push_json_str(&mut line, &ty);
+        }
+        line.push_str("]}");
+        writeln!(out, "{line}")?;
+    }
+    Ok(())
+}
+
+/// Append `s` to `out` as a JSON string.
+fn push_json_str(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 /// `vl build`'s compile-cache action: keyed on `staged` (what `compile_vl_instance` stages:
@@ -12357,6 +11052,16 @@ fn unpack_opt_result(blob: &[u8]) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
     }
 }
 
+/// The `--dts` declaration the compiler instance renders from its last compile
+/// (`compiler/emit_dts.vl`); the host only carries the text.
+fn read_dts(store: &mut Store<()>, inst: &Instance) -> Result<String> {
+    let build = inst
+        .get_typed_func::<(), i32>(&mut *store, "dtsBuild")
+        .map_err(|_| stale_seed_for("--dts", "dtsBuild"))?;
+    build.call(&mut *store, ())?;
+    StrOut::probe(store, inst, "dts")?.read(store)
+}
+
 /// `vl build` — see the header comment and `vl help build`. Takes the FULL argv
 /// (flags are scanned across the whole command line, as they always were).
 /// `vl build`'s flags that take no value, and the `=` spellings that carry one (`--low-memory-unused`
@@ -12384,7 +11089,7 @@ const BUILD_EQ_FLAGS: &[&str] = &[
 ];
 
 /// `vl build`'s input: the first argument after `build` that is neither a flag nor the value of
-/// `-o` or `--compiler`, so a flag may come before or after it; a path that begins with `-` is
+/// `-o`, `--compiler` or `--dts`, so a flag may come before or after it; a path that begins with `-` is
 /// given after `--`. Any other argument is refused by name, never ignored (D3574).
 fn build_input(args: &[String]) -> Option<&str> {
     let mut input: Option<&str> = None;
@@ -12397,7 +11102,7 @@ fn build_input(args: &[String]) -> Option<&str> {
             }
             return args.get(i + 1).map(String::as_str);
         }
-        if a == "-o" || a == "--compiler" {
+        if a == "-o" || a == "--compiler" || a == "--dts" {
             if i + 1 >= args.len() {
                 build_arg_error(&format!("`{a}` needs a value after it"), None);
             }
@@ -12437,8 +11142,8 @@ fn build_arg_error(msg: &str, token: Option<&str>) -> ! {
         }
     }
     eprintln!(
-        "note: `vl build` takes -o <file>, --compiler <wasm>, -O, -O3, --names, --wat, \
---no-validate, --source-map, --stable-layout, --low-memory-unused[=<bytes>], --import-memory, \
+        "note: `vl build` takes -o <file>, --compiler <wasm>, --dts <file.d.ts>, -O, -O3, --names, \
+--wat, --no-validate, --source-map, --stable-layout, --low-memory-unused[=<bytes>], --import-memory, \
 --shared-memory=<pages>, --initial-memory=<size>, --max-memory=<size>, --heap-base=<n> and \
 --heap-limit=<n>; `vl help build` shows each."
     );
@@ -12551,8 +11256,11 @@ fn build_cmd(args: &[String]) -> Result<()> {
     // `_located`, so a written module the engine refuses names the function it came
     // from (D1578). The instance is read only on that failure path, and a module the engine
     // refuses is never stored in the compile cache, so a hit never needs one.
+    // `--dts` reads the declaration off the compiler instance, which a cache hit never has.
+    let dts_path = flag("--dts");
     let reads_session = (low_memory.is_some_and(|n| n > HEAP_BASE_DEFAULT) && link.heap.is_none())
-        || (link.import_memory && link.heap.is_none() && link.shared_pages.is_none());
+        || (link.import_memory && link.heap.is_none() && link.shared_pages.is_none())
+        || dts_path.is_some();
     // Keyed on the values staged, never on a filtered argv: flags are scanned anywhere, so
     // `-o --names` both names the output and turns names on.
     let staged = format!(
@@ -12622,7 +11330,7 @@ fn build_cmd(args: &[String]) -> Result<()> {
     // one proves nothing about this sentence. Between the emitter's bytes and the
     // engine's verdict, and nowhere else.
     if let Some(f) = fault_injection()? {
-        inject_fault(f, &mut bytes)?;
+        inject_fault(&f, &mut bytes)?;
     }
     if gc_stats {
         if let Some((store, _)) = session.as_mut() {
@@ -12630,6 +11338,15 @@ fn build_cmd(args: &[String]) -> Result<()> {
         }
         print_compile_gc_stats();
     }
+    // `--dts`: the compiler renders the declaration from the tables this compile left, so it is
+    // read now, before any later step reuses the instance; it is written beside the module below.
+    let dts_text = match (&dts_path, session.as_mut()) {
+        (Some(_), Some((store, inst))) => Some(read_dts(store, inst)?),
+        (Some(_), None) => {
+            bail!("vl build: `--dts` needs the compiler instance, and none was kept")
+        }
+        (None, _) => None,
+    };
     // `--source-map`: the map is made from the rows here, while they still describe these
     // bytes. Both sections it borrowed are appended after the code, so dropping them moves no
     // byte the map names; `vl-src` stays only in an unoptimized `--names` build, as before.
@@ -12801,6 +11518,10 @@ fn build_cmd(args: &[String]) -> Result<()> {
     }
     if let Some(mp) = &map_path {
         eprintln!("wrote {mp}");
+    }
+    if let (Some(dp), Some(text)) = (&dts_path, &dts_text) {
+        std::fs::write(dp, text).map_err(|e| Error::from(e).context(format!("writing `{dp}`")))?;
+        eprintln!("wrote {dp}");
     }
     // `--wat`: also write a `.wat` text dump beside the module (wasm-dis,
     // when present). Reflects the `-O`-optimized module if both are given.

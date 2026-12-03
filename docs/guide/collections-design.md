@@ -61,10 +61,19 @@ print(it.index["main"] ?? -1)
 ```
 
 Keys must be `string`, `i32` or `i64` (anything else is a named refusal, at `Map<f64, i32>` as
-at `{[f64]: i32}`). An EMPTY collection needs its key and value types from somewhere: a
-constructor that names them (`const m = Map<string, i32>()`), an annotation on its
-destination, or a later use. `const m = Map()` with none of those is
-`cannot infer a type for 'm'`, exactly as `const xs = []` is.
+at `{[f64]: i32}`). **Write `const m = Map()`**: an empty map takes its key and value types from
+its uses, the first of which fixes them, as an empty `[]` and `Set()` do (owner ruling,
+2026-12-03). Write the type (`Map<string, i32 | null>()`, or an annotation on the binding) only
+when the key or value is a union, `null` included. A later use of another type is refused naming
+the first use and the constructor that holds both; an annotation inference already gives is a
+`redundant type annotation` hint.
+
+```vl
+const m = Map()
+m["a"] = 1           // fixes {[string]: i32}
+m["b"] = "x"         // refused: …inferred as i32 from its first use, at 2:1;
+                     // to hold both, write `Map<string, i32 | string>()`
+```
 
 **Every collection counts with `.length`, and other languages' spellings are refused with
 the VL one named** (owner ruling Q9, 2026-09-25; DECISIONS.md §"Every collection counts with

@@ -12,6 +12,7 @@ import {
   OStr,
   OVar,
   Opnd,
+  PrimOp,
   RCall,
   RMemAccess,
   RNumCast,
@@ -45,9 +46,11 @@ import {
   irPushBodies,
   irRhsOpnds,
   irVarNew,
+  repPrim,
 } from "./ir"
-import { Call, nodeAt } from "./ast"
+import { Call, nodeAt, ufcsModOfNode } from "./ast"
 import { emitFail } from "./emit_bytes"
+import { fnStmts, gOptimized } from "./emit_state"
 import {
   memAccessPlanOf,
   memAddrPlanWith,
@@ -79,9 +82,9 @@ export function irIsLeaf(pos: i32): boolean {
   return ilCount > 0 && ilLeaf.has(pos)
 }
 
-// Whether the inliner runs: only under the low-memory promise, where it lets an accessor's address
-// fold; elsewhere binaryen's `-O` inlines the same leaves and a plain build only grows.
-function inlineOn(): boolean { return memLowFoldFits(0) }
+// Whether the inliner runs: in a build no `-O` follows, which has no binaryen pass to inline a
+// leaf, and under the low-memory promise, where it lets an accessor's address fold.
+function inlineOn(): boolean { return gOptimized == 0 || memLowFoldFits(0) }
 
 // Keeps function `f`, just claimed at `fnStmts` slot `pos`, when it is a leaf.
 export function irLeafNote(pos: i32, f: IrFn) {
@@ -184,18 +187,12 @@ function leafRoot(f: IrFn): i32 {
     return -1
   }
   leafReads(f, last, reads)
-  // Each variable read once: the params in order, then nothing else repeats.
-  let p = 0
+  // Each temp read once; a parameter may repeat, which `leafOrdered` tells apart.
   const seen: {[i32]: boolean} = Map()
   for v in reads {
-    if seen[v] ?? false { return -1 }
+    if f.irVars[v].vKind != "param" && (seen[v] ?? false) { return -1 }
     seen[v] = true
-    if f.irVars[v].vKind == "param" {
-      if p >= f.irParams.length || f.irParams[p] != v { return -1 }
-      p = p + 1
-    }
   }
-  if p != f.irParams.length { return -1 }
   // Every let is read; the returned temp's let is the end's own value.
   if end is SReturn {
     const rv = end.rtV
@@ -210,6 +207,21 @@ function leafRoot(f: IrFn): i32 {
     k = k + 1
   }
   return last
+}
+
+// Whether leaf `f` ending at `root` reads each parameter exactly once, in parameter order, so a
+// copy can read the caller's argument temps where they stand (`copyUnordered` otherwise).
+function leafOrdered(f: IrFn, root: i32): boolean {
+  const reads: i32[] = []
+  leafReads(f, root, reads)
+  let p = 0
+  for v in reads {
+    if f.irVars[v].vKind == "param" {
+      if p >= f.irParams.length || f.irParams[p] != v { return false }
+      p = p + 1
+    }
+  }
+  return p == f.irParams.length
 }
 
 // Whether `v` is a temp of `f` a let of its body defines.
@@ -298,7 +310,12 @@ function leafReads(f: IrFn, id: i32, out: i32[]) {
 
 // One copy in progress: the callee, the caller's arguments by parameter, and each callee temp's
 // caller temp.
-type IlCopy = { icF: IrFn, icArgs: {[i32]: Opnd}, icTemp: {[i32]: i32} }
+type IlCopy = {
+  icF: IrFn,
+  icArgs: {[i32]: Opnd},
+  icTemp: {[i32]: i32},
+  icImm: {[i32]: Opnd},
+}
 
 // Replaces each direct call of a leaf in `f` by a copy of the leaf; answers how many.
 export function irInlineCalls(f: IrFn): i32 {
@@ -413,6 +430,9 @@ function inlineAt(f: IrFn, bd: IlBody, i: i32): boolean {
     return false
   }
   if c.caArgs.length != g.irParams.length { return false }
+  if !memLowFoldFits(0) && !oneModule(f.irNodeAt[callId], c.caCallee) {
+    return false
+  }
   const root = ilRoot[c.caCallee] ?? -1
   if root < 0 { return false }
   const gEnd = g.irNodes[root]
@@ -427,7 +447,7 @@ function inlineAt(f: IrFn, bd: IlBody, i: i32): boolean {
   } else if gEnd is SReturn {
     if !(leafRhs(g, root) is RMemAccess) { return false }
   }
-  const cp: IlCopy = { icF: g, icArgs: Map(), icTemp: Map() }
+  const cp: IlCopy = { icF: g, icArgs: Map(), icTemp: Map(), icImm: Map() }
   let p = 0
   while p < g.irParams.length {
     const a = c.caArgs[p]
@@ -435,6 +455,7 @@ function inlineAt(f: IrFn, bd: IlBody, i: i32): boolean {
     cp.icArgs[g.irParams[p]] = a
     p = p + 1
   }
+  if !leafOrdered(g, root) { return copyUnordered(f, bd, i, cp, c) }
   // The leaf's reads in lowering order: each argument temp anchors the copies after it, which
   // keeps the caller's pending temps in the order they are read.
   const reads = ilReads[c.caCallee] ?? []
@@ -481,6 +502,11 @@ function inlineAt(f: IrFn, bd: IlBody, i: i32): boolean {
       }
     } else {
       const d = leafDef(g, v)
+      const folded = foldImm(copyRhs(cp, leafRhs(g, d)), g.irNodeRep[d])
+      if folded != null {
+        cp.icImm[v] = folded
+        continue
+      }
       const t = irVarNew(f, g.irVars[v].vRep, g.irVars[v].vTy, "temp", -1)
       cp.icTemp[v] = t
       const nodeCopy: IrNode = { lDst: t, lRhs: copyRhs(cp, leafRhs(g, d)) }
@@ -499,6 +525,14 @@ function inlineAt(f: IrFn, bd: IlBody, i: i32): boolean {
       bd.ibBefore[at] = list
     }
   }
+  return copyEnd(f, callId, cp, c.caCallee)
+}
+
+// Rewrites call node `callId` of `f` to the end of the leaf `cp` copies, as `inlineAt` does.
+function copyEnd(f: IrFn, callId: i32, cp: IlCopy, callee: i32): boolean {
+  const g = cp.icF
+  const root = ilRoot[callee] ?? -1
+  const cn = f.irNodes[callId]
   f.irInlOwn = f.irAt
   // The end takes the call's own node, so its spans and tail marks keep pointing at it.
   const endRhs = copyRhs(cp, leafRhs(g, root))
@@ -514,6 +548,108 @@ function inlineAt(f: IrFn, bd: IlBody, i: i32): boolean {
   f.irNodeTy[callId] = g.irNodeTy[endDef]
   f.irNodeRep[callId] = g.irNodeRep[endDef]
   return true
+}
+
+// Whether call node `callAt` and the function at `fnStmts` slot `callee` belong to one module. A
+// copy of another module's body would let a body edit that keeps its interface hash change this
+// module's code, which the incremental cache would not rebuild. A build with no merge is one file.
+// The low-memory promise copies accessors across modules as it always has (PL-061).
+function oneModule(callAt: i32, callee: i32): boolean {
+  if callee < 0 || callee >= fnStmts.length { return false }
+  const m = ufcsModOfNode(fnStmts[callee])
+  if m < 0 { return ufcsModOfNode(0) < 0 }
+  return ufcsModOfNode(callAt) == m
+}
+
+// Copies the call at `b[i]` of a leaf that reads a parameter twice, out of order or not at all,
+// where no `-O` follows: only when every argument is a parameter, a local or a constant, which
+// the copy may read as often as it likes; an argument temp may be staged, so the call stays.
+function copyUnordered(
+  f: IrFn,
+  bd: IlBody,
+  i: i32,
+  cp: IlCopy,
+  c: RCall,
+): boolean {
+  const g = cp.icF
+  // The inliner runs only where no `-O` follows or under the low-memory promise (`inlineOn`).
+  if memLowFoldFits(0) { return false }
+  for a in c.caArgs {
+    if a is OVar {
+      if a.ov < 0 || a.ov >= f.irVars.length || f.irVars[a.ov].vKind == "temp" {
+        return false
+      }
+    }
+  }
+  const list = bd.ibBefore[i] ?? []
+  for v in ilReads[c.caCallee] ?? [] {
+    if g.irVars[v].vKind != "param" {
+      const d = leafDef(g, v)
+      const r = copyRhs(cp, leafRhs(g, d))
+      const folded = foldImm(r, g.irNodeRep[d])
+      if folded != null {
+        cp.icImm[v] = folded
+        continue
+      }
+      const t = irVarNew(f, g.irVars[v].vRep, g.irVars[v].vTy, "temp", -1)
+      cp.icTemp[v] = t
+      const nodeCopy: IrNode = { lDst: t, lRhs: r }
+      list.push(
+        irNodeNew(f, nodeCopy, g.irNodeTy[d], g.irNodeRep[d], g.irNodeAt[d]),
+      )
+      f.irInlTemp[t] = g.irAt
+    }
+  }
+  bd.ibBefore[i] = list
+  return copyEnd(f, bd.ibB[i], cp, c.caCallee)
+}
+
+// The immediate a copied i32 operation of immediates at rep `rep` computes, or null: an argument
+// that is a constant leaves no arithmetic on constants behind in the copy.
+function foldImm(r: Rhs, rep: i32): Opnd | null {
+  if !(r is RPrimOp) || r.poArgs.length != 2 || repPrim(rep) != "i32" {
+    return null
+  }
+  const a = r.poArgs[0]
+  const b = r.poArgs[1]
+  if !(a is OImm) || !(b is OImm) || a.oiRep != rep || b.oiRep != rep {
+    return null
+  }
+  const v = foldI32(r.poOp, a.oiBits as% i32, b.oiBits as% i32)
+  if v == null { return null }
+  const o: Opnd = { oiRep: rep, oiBits: v as i64 }
+  return o
+}
+
+// `x op y` at i32, shift counts taken mod 32 as wasm takes them; null for an operation not folded.
+function foldI32(op: PrimOp, x: i32, y: i32): i32 | null {
+  return match op {
+    "add" => x + y
+    "sub" => x - y
+    "mul" => x * y
+    "and" => x & y
+    "or" => x | y
+    "xor" => x ^ y
+    "shl" => x << (y & 31)
+    "shr" => x >> (y & 31)
+    "shru" => x >>> (y & 31)
+    "div" |
+      "divu" |
+      "rem" |
+      "remu" |
+      "eq" |
+      "ne" |
+      "lt" |
+      "ltu" |
+      "le" |
+      "leu" |
+      "gt" |
+      "gtu" |
+      "ge" |
+      "geu" |
+      "neg" |
+      "not" => null
+  }
 }
 
 // The body index a copy of leaf temp `v` goes before when no argument temp is read ahead of it:
@@ -553,7 +689,7 @@ function copyRhs(cp: IlCopy, r: Rhs): Rhs {
   const out: Opnd[] = []
   for o in os {
     if o is OVar {
-      const a = cp.icArgs[o.ov] ?? null
+      const a = cp.icArgs[o.ov] ?? cp.icImm[o.ov] ?? null
       if a != null {
         out.push(a)
       } else {
