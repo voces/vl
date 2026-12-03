@@ -1406,3 +1406,16 @@ Slice S3 of `docs/internals/simd-design.md` — the `F32x4` surface over the `__
 * **The arithmetic is Hinnant's `days_from_civil`/`civil_from_days`** over floor division. The
   test's oracle is JavaScript's `Date` for the calendar and BigInt for the nanoseconds.
 * **Admission**: D2's language-story clause, as the calendar half of #11298.
+* **Three overflow behaviours, by where the value came from** (review): outside data (text,
+  fields, epoch milliseconds) is a `"range"` `DateError`; arithmetic on in-range values
+  (`plus`, `minus`, `since`, `durationFromMillis`) traps, since a union would force a match on
+  `durationFromMillis(5000)`; `+` between two `Duration`s is the brand's own i64 add and wraps.
+  The header names all three.
+* **`toIso` traps on an invalid `PlainDate`**: every date std produces is valid, so an invalid
+  one is a hand-built record, a bug; writing it would emit non-digits for a negative field.
+* **`now` is the one name that can collide**: receiver overloading separates the self-first
+  generic names (`plus`, `since`, `toIso`) from a caller's own, but a zero-argument `now` beside
+  another `now` is a duplicate binding; the caller renames the import.
+* **Importing `std:time` now carries `std:date`'s message strings**: unused functions are
+  dropped but the data segment is not, so `import { nowMillis } from "std:time"` builds to
+  about 4.3 KB against 2.2 KB for a hand-declared extern.

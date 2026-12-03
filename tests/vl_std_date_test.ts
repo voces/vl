@@ -283,7 +283,7 @@ Deno.test({
 // A program that must trap, and the message it must trap with.
 const TRAPS: [string, string][] = [
   ["(9223372036854775807 as Instant).plus(durationFromMillis(1))", "std:date.plus"],
-  ["((-9223372036854775807 - 1) as Instant).minus(durationFromMillis(1))", "std:date.plus"],
+  ["((-9223372036854775807 - 1) as Instant).minus(durationFromMillis(1))", "std:date.minus"],
   ["(9223372036854775807 as Instant).since((-1) as Instant)", "std:date.since"],
   ["durationFromMillis(9223372036855)", "std:date.durationFromMillis"],
 ];
@@ -313,6 +313,33 @@ Deno.test({
       } finally {
         await Deno.remove(dir, { recursive: true });
       }
+    }
+  },
+});
+
+Deno.test({
+  name: "std:date: toIso traps on a hand-built date parsePlainDate would refuse",
+  ignore: !ENABLED,
+  fn: async () => {
+    const dir = await makeTempDir({ prefix: "vl_date_trap_" });
+    try {
+      const entry = `${dir}/probe.vl`;
+      await Deno.writeTextFile(
+        entry,
+        `import { PlainDate, toIso } from "std:date"\nconst d: PlainDate = { year: 2024, month: -1, day: 5 }\nprint(toIso(d))\n`,
+      );
+      const { code, stdout, stderr } = await new Deno.Command(VL, {
+        args: ["run", entry, "--compiler", COMPILER],
+        stdout: "piped",
+        stderr: "piped",
+        env: { RUST_BACKTRACE: "0", NO_COLOR: "1", VL_STD: STD },
+      }).output();
+      const all = new TextDecoder().decode(stdout) + new TextDecoder().decode(stderr);
+      if (code === 0 || !all.includes("std:date.toIso")) {
+        throw new Error(`want a trap naming std:date.toIso, got exit ${code}:\n${all}`);
+      }
+    } finally {
+      await Deno.remove(dir, { recursive: true });
     }
   },
 });

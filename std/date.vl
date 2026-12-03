@@ -2,21 +2,22 @@
 //
 //     import { Instant, Duration, PlainDate, toPlainDateTimeUtc, toIsoUtc } from "std:date"
 //
-// `Instant` and `Duration` are i64 nanoseconds, so an `Instant` covers the years 1677 to 2262;
-// a conversion outside that is a `"range"` `DateError`, never a wrap. The brands stop `+` across
-// kinds but not between two instants, so step with `plus`/`minus` and measure with `since`.
-// The calendar is proleptic Gregorian with 86,400-second days. `Iso` means the RFC 3339 profile
-// with signed expanded years. No host import; the clock is `std:time`'s `now`. Not here: time
-// zones beyond a numeric offset, leap seconds, weekdays, calendar spans, locale formatting.
+// `Instant` and `Duration` are i64 nanoseconds (`n as Instant`, `t as i64`); an `Instant`
+// covers 1677 to 2262. Text, fields or epoch milliseconds outside that are a `"range"`
+// `DateError`, never a wrap. The brand refuses `Instant + Duration` but not `Instant + Instant`,
+// so step with `plus`/`minus` and measure with `since`, which trap past the range; durations
+// add with `+` and wrap. Proleptic Gregorian, 86,400-second days; `Iso` is RFC 3339 with signed
+// expanded years. No host import. Not here: zones beyond an offset, leap seconds, weekdays, spans.
 
-// A point in time: nanoseconds since the Unix epoch, UTC.
+// A point in time: nanoseconds since the Unix epoch, UTC; `n as Instant` and `t as i64`
+// convert.
 export type Instant = new i64
 
 // An exact elapsed time in nanoseconds, negative for backwards; about 292 years either way.
 export type Duration = new i64
 
 // A calendar date. `month` is 1 to 12 and `day` 1 to 31; `year` 0 is 1 BC and earlier years
-// are negative. Its fields are not checked until a conversion reads them.
+// are negative, nine digits at most. A conversion checks the fields when it reads them.
 export type PlainDate = { year: i32, month: i32, day: i32 }
 
 // A wall-clock time of day: `hour` 0 to 23, `minute` and `second` 0 to 59, `nanosecond`
@@ -65,11 +66,14 @@ export function plus(self: Instant, d: Duration): Instant {
   return (a + b) as Instant
 }
 
-// `self` moved back by `d`: `plus` with `d` negated, trapping where `plus` does.
+// `self` moved back by `d`. Traps when the result leaves the years 1677 to 2262.
 export function minus(self: Instant, d: Duration): Instant {
+  const a = self as i64
   const b = d as i64
-  if b == I64_MIN { __trap__("std:date.minus: the duration cannot be negated") }
-  return plus(self, (0 - b) as Duration)
+  if (b > 0 && a < I64_MIN + b) || (b < 0 && a > I64_MAX + b) {
+    __trap__("std:date.minus: the instant leaves the years 1677 to 2262")
+  }
+  return (a - b) as Instant
 }
 
 // The time from `earlier` to `self`, negative when `earlier` is later. Traps only when the two
@@ -279,8 +283,12 @@ function pushDate(out: i32[], d: PlainDate) {
 }
 
 // `self` as `YYYY-MM-DD`, with a sign and at least six digits for a year outside 0 to 9999.
-// The fields are written as given; `parsePlainDate` and `toInstantUtc` are the checks.
+// Traps on a date `parsePlainDate` would refuse, such as February 30th.
 export function toIso(self: PlainDate): string {
+  const zeros: i32[] = [0, 0, 0]
+  if checkDate(self, zeros) != null {
+    __trap__("std:date.toIso: not a valid date")
+  }
   const out: i32[] = []
   pushDate(out, self)
   return fromCodePoints(out)
