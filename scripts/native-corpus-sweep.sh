@@ -44,7 +44,7 @@ classify() {
     echo "CHECKFAIL	$f" >> "$RESULTS"; return
   fi
   # Leading whitespace is STRIPPED before matching, because the TS harness does
-  # `raw.trim()` before it looks for `//` (tests/cases_wasm_test.ts) — so a fixture
+  # `raw.trim()` before it looks for `//` (tests/support/caseDirectives.ts) — so a fixture
   # may put its `@log` directives INLINE and INDENTED next to the code they describe,
   # and many do. Anchoring this to column 0 made every such file look like a runtime
   # mismatch: the sweep read only the unindented subset as "expected" and diffed it
