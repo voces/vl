@@ -327,7 +327,7 @@ one class, so it has nothing to adapt. Deleted at R2d, with the last `RTagClo`.
 | step | deletes | hold count |
 | --- | --- | --- |
 | R1 | nothing (shadow) | — |
-| R2a | `fnTagRet`, `fnTagArms*` and `fnTagBind` for uncaptured locals; the parameter and returned bundle deciders; `constLambdaPos`'s own Direct rule; the callback bake's `exprIsClosure` key | 2,166 |
+| R2a | `fnTagRet`, `fnTagArms*` and `fnTagBind` for uncaptured locals; the parameter and returned bundle deciders; `constLambdaPos`'s own Direct rule; the callback bake's `exprIsClosure` key | 1,870 |
 | R2b | `recCopyCrossesTag`, `boxRecordIsTagSet` (and `tagBoxReady` is rewritten as the union-arm injection), `recFreshConvert*`'s field arms, `elabBuiltFieldTagged` | — |
 | R2c | `recFreshConvert*`'s element arms, `elabSlotBundleFacts`, the map bundle union | — |
 | R2d | `tagCrossOf` / `tagCrossTakes` and the TAGCLO/CLOTAG convert kinds, the `fva*` adapters, `bundleRecordTyOf`, `fnTagBind`'s cell half, `monoCell*`'s storage arms | — |
@@ -335,12 +335,20 @@ one class, so it has nothing to adapt. Deleted at R2d, with the last `RTagClo`.
 | R4 | `fnTagDecide`'s storage half, `fnTagged` and `fnTagMark`, the response re-typing, `ftLeafTys`, `ikStorageRows` | — |
 
 **Hold count** (FNREP batch 1, coordinator ruling 2026-12-03): the classes the decision keeps at
-today's storage, summed over every `held-*` reason of `scripts/fnrep-shadow/holds-baseline.txt`
-(the closures corpus and the self-compile, master `09a4bf8ea`). A step's arms are deleted only once
-the holds of the classes they serve are 0; R2a's serve every class the decision holds today, so none
-is deleted yet. The baseline ratchets in `fnrep-shadow.vl --check`: a rise reds, a fall passes named
-and is rewritten (`--holds --write`) by the PR that earned it. `--holds --full` reads all of
-`tests/cases` (nightly).
+today's storage, summed over the `held-*` reasons of `scripts/fnrep-shadow/holds-baseline.txt`
+(the closures corpus and the self-compile), not counting the `held-foreign-<callee kind>` lines,
+which split `held-foreign-call`. A step's arms are deleted only once the holds of the classes they
+serve are 0; R2a's serve every class the decision holds today, so none is deleted yet. The baseline
+ratchets in `fnrep-shadow.vl --check`: a rise reds, a fall passes named and is rewritten
+(`--holds --write`) by the PR that earned it. `--holds --full` reads all of `tests/cases` (nightly).
+
+**A relabel may rewrite the baseline** (coordinator ruling, 2026-12-03). When a PR narrows one hold,
+the classes it no longer holds may fall to a later hold, so other reasons rise. Such a PR rewrites
+the baseline only if (1) the total falls or stays equal, (2) its body carries the per-reason table
+(before, after, delta) with every rise matched to classes that moved out of the narrowed reason, the
+same programs listed and no class decided differently, and (3) the shadow's `decide` rows show those
+classes held before and after. A rise no relabel explains still reds. FNREP-10 (narrowing
+`held-foreign-call` to builtin callees) was the first.
 
 ## 3. R1: the shadow
 

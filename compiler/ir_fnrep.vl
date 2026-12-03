@@ -2993,18 +2993,11 @@ export function irFnrepRetype(): i32 {
       }
     }
     const called = armless
-    // The IR dispatches a source call of a named callee; a builtin's own call of a callback handed
-    // to it (`xs.map(f)`) has none, so its class keeps today's storage (D18221).
+    // The IR dispatches every source call through the class; a builtin's own call of a callback
+    // handed to it (`xs.map(f)`) has none, so its class keeps today's storage (D18221).
     let foreignCall = false
     for v3 in calls {
-      const cn = vcAt[v3]
-      if cn < 0 || cn >= P.nodes.length { foreignCall = true }
-      if cn >= 0 && cn < P.nodes.length {
-        const c3 = nodeAt(cn)
-        if !(c3 is Call) || !namedOrFieldCallee(c3.callFn) {
-          foreignCall = true
-        }
-      }
+      if builtinCallOf(vcAt[v3]) { foreignCall = true }
     }
     // A compared class of two or more members is held unless each is a named declaration: a
     // lambda (a generic's delivery wrapper among them) compares by the function it wraps today.
@@ -3674,40 +3667,24 @@ export function irFnrepRetypedRecord(n: i32): boolean {
 
 // Whether callee node `n` is one the IR dispatches through a flipped class: a name, or a field read
 // (R2b), under any parentheses. An element read is R2c's.
-function namedOrFieldCallee(n: i32): boolean {
-  const x = unparen(n)
-  if x < 0 || x >= P.nodes.length { return false }
-  return isNameNode(x) || isRecordFieldRead(x)
+// Whether value call `cn` is a builtin's own call of a function handed to it: no call node, or a
+// list's or map's method the function is an argument of.
+function builtinCallOf(cn: i32): boolean {
+  if cn < 0 || cn >= P.nodes.length { return true }
+  const c = nodeAt(cn)
+  if !(c is Call) || c.callFn < 0 { return true }
+  const f = nodeAt(c.callFn)
+  if !(f is Member) { return false }
+  const r0 = repNodeAt(repNodeOfTy(nodeTyAt(f.memObj, -1)))
+  const rn = if r0 is RNullable { repNodeAt(r0.rnInner) } else { r0 }
+  return rn is RList || rn is RMap
 }
-
-// Node `n` under any parentheses.
-function unparen(n: i32): i32 {
-  let x = n
-  while x >= 0 && x < P.nodes.length {
-    const pn = nodeAt(x)
-    if !(pn is Paren) { return x }
-    x = pn.parInner
-  }
-  return x
-}
-
-function isNameNode(x: i32): boolean { return nodeAt(x) is Ident }
 
 // Whether node `x` is one a function value is written by: a name or a function literal.
 function namesMember(x: i32): boolean {
   if x < 0 || x >= P.nodes.length { return false }
   const n = nodeAt(x)
   return n is Ident || n is FuncDecl
-}
-
-// A member is a field read only on a record that has the field; a builtin method (`xs.map`) is a
-// foreign call.
-function isRecordFieldRead(x: i32): boolean {
-  const nd = nodeAt(x)
-  if !(nd is Member) { return false }
-  const rt = nodeTyAt(nd.memObj, -1)
-  const o = if rt >= 0 && rt < T.tys.length { tyAt(rt) } else { null }
-  return o is TyObj && strListHas(o.objFieldNames, nd.memProp)
 }
 
 // The nodes a class's places are typed by: each declaration, its annotation and its reads, and
