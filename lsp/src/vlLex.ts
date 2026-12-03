@@ -32,7 +32,7 @@
 //
 // Positions are 0-based LSP coordinates (`line` / `character`). A line break is
 // `\n`, `\r\n` or a lone `\r`, as in the lexer, so CRLF, LF and CR-only
-// documents tokenize alike. `tests/lsp_lex_agreement_wasm_test.ts` holds this
+// documents tokenize alike. `tests/node/lsp_lex_agreement_wasm.ts` holds this
 // file to the seed's lexer over `tests/cases/`.
 //
 // Consumers: `testDiscovery.ts` (comments dropped — the `describe`/`it` scan

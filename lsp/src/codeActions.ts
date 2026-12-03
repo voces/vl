@@ -477,6 +477,48 @@ export const fixableDiagnosticsForRange = <D extends FixableDiagnostic>(
   return result;
 };
 
+/** The one string `data[key]` holds, when it really is a one-string list. */
+const dataOne = (data: unknown, key: string): string | undefined => {
+  if (typeof data !== "object" || data === null) return undefined;
+  const v = (data as Record<string, unknown>)[key];
+  if (!Array.isArray(v) || v.length !== 1 || typeof v[0] !== "string") {
+    return undefined;
+  }
+  return v[0];
+};
+
+/**
+ * Quick-fix for `empty-container-contradicted`: a store contradicted the type an
+ * empty `Map()` or `[]` inferred from its first use, and the checker's payload is
+ * the one edit that writes the union type — `Map()` replaced by
+ * `Map<string, i32 | string>()`, or `: (i32 | string)[]` inserted after a list
+ * binding's name. `line`/`endLine` are 1-based, `col`/`endCol` 0-based. Absent
+ * when the checker found no single edit (a map built away from its binding).
+ */
+export const emptyContainerFix = (data: unknown): QuickFix | null => {
+  const text = dataOne(data, "text");
+  const nums = ["line", "col", "endLine", "endCol"].map((k) =>
+    Number(dataOne(data, k))
+  );
+  if (text === undefined || nums.some((n) => !Number.isInteger(n))) return null;
+  const [line, col, endLine, endCol] = nums;
+  if (line < 1 || endLine < line) return null;
+  return {
+    title: text.startsWith(":")
+      ? `Annotate the list \`${text.slice(1).trim()}\``
+      : `Write \`${text}\``,
+    kind: "quickfix",
+    isPreferred: true,
+    edits: [{
+      range: {
+        start: { line: line - 1, character: col },
+        end: { line: endLine - 1, character: endCol },
+      },
+      newText: text,
+    }],
+  };
+};
+
 /**
  * All quick-fixes offered for one lint diagnostic, dispatched on its `code`.
  * `code`/`range` come straight from the `VLDiagnostic`. Unknown codes yield no
@@ -486,8 +528,13 @@ export const quickFixesForDiagnostic = (
   source: string,
   code: string | number | undefined,
   range: LspRange,
+  data?: unknown,
 ): QuickFix[] => {
   switch (code) {
+    case "empty-container-contradicted": {
+      const fix = emptyContainerFix(data);
+      return fix ? [fix] : [];
+    }
     case "unused-variable": {
       const fixes: QuickFix[] = [];
       const remove = removeBindingFix(source, range);

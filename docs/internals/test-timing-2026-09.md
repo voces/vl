@@ -263,10 +263,10 @@ already documents. Minimum of 5 runs, each file alone:
 | `playground_lsp_wasm_test.ts` | 15 | 0.67 s | **0.27 s** | 617 ms | 253 ms |
 | `playground_completion_test.ts` | 6 | 0.31 s | **0.16 s** | 279 ms | 144 ms |
 | `vl_checker_program_isolation_test.ts` | 2 | 0.33 s | **0.24 s** | 276 ms | 159 ms |
-| `lsp_prepared_memo_wasm_test.ts` | 2 | 0.70 s | **0.57 s** | 540 ms | 373 ms |
+| `node/lsp_prepared_memo_wasm.ts` | 2 | 0.70 s | **0.57 s** | 540 ms | 373 ms |
 | **total** | **40** | **2.62 s** | **1.47 s** | 2,200 ms | 1,118 ms |
 
-**1.78× on those files, −1.15 CPU-seconds.** `lsp_module_cache_wasm_test.ts` has one such
+**1.78× on those files, −1.15 CPU-seconds.** `node/lsp_module_cache_wasm.ts` has one such
 site inside a single test, so it repeats nothing and was left alone.
 
 Re-read from CI's own logs — run A against this branch's run
@@ -279,7 +279,7 @@ Re-read from CI's own logs — run A against this branch's run
 | `playground_lsp_wasm_test.ts` | 285 ms | 74 ms | 3.9× | 19 → 19 |
 | `playground_completion_test.ts` | 106 ms | 25 ms | 4.2× | 7 → 7 |
 | `vl_checker_program_isolation_test.ts` | 342 ms | 197 ms | 1.7× | 1 → 1 |
-| `lsp_prepared_memo_wasm_test.ts` | 237 ms | 163 ms | 1.5× | 11 → 11 |
+| `node/lsp_prepared_memo_wasm.ts` | 237 ms | 163 ms | 1.5× | 11 → 11 |
 | **total** | **8,969 ms** | **696 ms** | **12.9×** | |
 
 **Believe the 1.78×, not the 12.9×.** The CI figure is two different runners on two

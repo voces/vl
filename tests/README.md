@@ -1,7 +1,11 @@
 # tests/ — what each kind of test is for and how to run it
 
-Everything under `tests/` is a Deno test file named `<family>_<topic>_test.ts`. **The prefix
-is load-bearing**: `gate.sh` and `ci.yml` select suites by glob on it. **No test here imports
+Everything directly under `tests/` is a Deno test file named `<family>_<topic>_test.ts`. **The
+prefix is load-bearing**: `gate.sh` and `ci.yml` select suites by glob on it. The JS-side tests
+that outlive Deno are `tests/node/<topic>.ts`, run by `npm run test:node` (`node --test`;
+gate.sh's `node tests` row, ci.yml's "JS-side tests" step in `ci-release-shape`): the editor
+features (`node/lsp_*.ts`), the playground's runtime and LSP, and the JS-embedder claims
+(`deno-deprecation.md` J1, J2). Their shared harness is `tests/node/support/`. **No test here imports
 an assertion library**; they all `throw new Error` with want/got in the message.
 
 Run one file: `deno test -A --no-check tests/<file>`. A file that drives the native binary
@@ -20,8 +24,7 @@ of each row, backticked, `*` = any run of characters).
 | `selfhost_native_release_*_test.ts`, `selfhost_native_opt_test.ts` | The `-O3` / wasm-opt / wasm-dis output shape (a subset of the row above) | `ci-native` | `ci-release-shape` (listed in its SUITES block) |
 | `vl_*_test.ts` | The `vl` CLI, compiler, linter, formatter, std and the repo's own ratchets; most spawn the binary | `ci-native` | `ci-native` shards |
 | `cases_wasm_*_test.ts` | The corpus oracle: `tests/cases/` through the seed driven as a wasm module (shard files over `tests/support/casesWasmOracle.ts`) | `deno task test` | `checks`, "Corpus oracle on the wasm compiler" |
-| `lsp_*_test.ts` | Editor features (hover, completion, rename, inlay hints, semantic tokens) | `lsp suites (ci list)` for the seed-backed ones, else `deno task test` | `checks`, "Editor features on the wasm compiler", else `ci` |
-| `playground_*_test.ts` | The browser playground's LSP, completion, trap frames and theme | as `lsp_*` | as `lsp_*` |
+| `playground_*_test.ts` | The browser playground's theme and LSP parity (the seed-backed ones are `tests/node/playground_*.ts`) | `deno task test` | `ci` |
 | `ci_*_test.ts` | The CI wiring itself: shard partition, seed-backed coverage of ci.yml's lists, the docs-only doc-reader list, which jobs a queue-gated push may skip | `deno task test` | `ci` |
 | `kill_matrix_report_test.ts` | `scripts/kill-matrix/report.ts` over a hand-made run: a failure registered through a `tests/support/` helper is credited to its test file, and non-mutant directories are not listed | `deno task test` | `ci` |
 | `fetch_seed_test.ts` | `scripts/fetch-seed.sh` installs a seed only when its checksum (and `seed-v0`'s committed hash) matches; offline, against a `file://` release | `deno task test` | `ci` |

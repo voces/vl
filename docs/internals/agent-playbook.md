@@ -120,22 +120,22 @@ Two consequences worth stating:
 - **STOP ENUMERATING SUITES — run `SELFHOST_NATIVE_ALIGN=1 deno task test`.** That is
   `deno test -A --no-check --parallel tests/`, i.e. the **whole** `tests/` tree: **4,181 tests**,
   against the ~2,100 my hand-listed groups covered. I expanded that list twice and it was still
-  incomplete both times — the second miss let a real defect through `lsp_wasm_checker_test.ts`,
+  incomplete both times — the second miss let a real defect through `node/lsp_wasm_checker.ts`,
   a suite no enumeration of mine included, and the suite's own comment already stated the contract
   the change broke. An enumerated list of suites is a list that goes stale; the directory does not.
   Keep the three `ci` steps alongside it (`deno check compiler/*.ts`, `deno lint`,
   `npm run lsp:build`), plus rep-fuzz and both seed-ladder legs.
 - ~~**`ci-native` runs SIX suite groups and my gate list covered only three.**~~ A real
   failure hid there: PR #1450's `ci-native` went red on
-  `tests/lsp_undisplayable_type_test.ts`, a corpus-wide sweep asserting the LSP's
+  `tests/node/lsp_undisplayable_type.ts`, a corpus-wide sweep asserting the LSP's
   undisplayable-type filter drops inlay hints **only** on files that carry an error
   diagnostic — with its exceptions pinned **by name** *"so a second such file fails this
   test instead of hiding in a count"*. It did exactly that. Run all of it:
 
       SELFHOST_NATIVE_ALIGN=1 deno test -A --no-check --parallel \
         tests/selfhost_native_*_test.ts tests/vl_*_test.ts
-      deno test -A --no-check tests/lsp_inlay_hint_test.ts \
-        tests/lsp_semantic_tokens_test.ts tests/lsp_undisplayable_type_test.ts
+      deno test -A --no-check tests/node/lsp_inlay_hint.ts \
+        tests/node/lsp_semantic_tokens.ts tests/node/lsp_undisplayable_type.ts
       deno test -A --parallel tests/cases_wasm_*_test.ts
 
   **The env var is load-bearing on the first line**: without it that command reads

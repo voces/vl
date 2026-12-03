@@ -1,5 +1,5 @@
-// NATIVE `vl` SELF-DISCOVERY — the help/usage surface of the Rust host
-// (scripts/vl-host/src/main.rs, the self-discovery block).
+// NATIVE `vl` SELF-DISCOVERY — the help/usage surface of `vl` (its texts and the suggestion in
+// compiler/cli_help.vl, served through the CLI pump; the dispatch in scripts/vl-host/src/main.rs).
 //
 // The contracts under test, each load-bearing for a real consumer:
 //   * bare `vl` is RESERVED for a future REPL: a SHORT stderr hint, exit 2 —
@@ -279,6 +279,38 @@ Deno.test({
       }
       if (!r.err.includes("after `--`")) {
         throw new Error(`the diagnostic should explain \`--\`, got:\n${r.err}`);
+      }
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});
+
+// The command line is read, and help rendered, by the compiler seed (compiler/cli_args.vl,
+// cli_help.vl), so a seed that does not load costs them: the load error prints, then one line
+// naming the remedy, and nothing reaches stdout.
+Deno.test({
+  name: "vl help: a seed that does not load prints its error, then how to restore one",
+  ignore: !ENABLED,
+  fn: async () => {
+    const dir = await Deno.makeTempDir();
+    try {
+      const broken = `${dir}/broken.wasm`;
+      await Deno.writeTextFile(broken, "not a wasm module");
+      for (const args of [["--help"], ["help", "run"], ["check", "--help"]]) {
+        const r = await run(args, { VL_COMPILER_WASM: broken });
+        const lines = r.err.trimEnd().split("\n");
+        const last = lines[lines.length - 1];
+        if (
+          r.code !== 1 || r.out !== "" || !r.err.includes("loading compiler module") ||
+          !last.startsWith("vl: the command line is read by the compiler seed, which did not load") ||
+          !last.includes("scripts/refresh-compiler.sh")
+        ) {
+          throw new Error(
+            `vl ${args.join(" ")} on a broken seed: want rc 1, no stdout, the load error and ` +
+              `then the remedy line; got rc ${r.code}, stdout ${JSON.stringify(r.out)}, stderr:\n${r.err}`,
+          );
+        }
       }
     } finally {
       await Deno.remove(dir, { recursive: true });

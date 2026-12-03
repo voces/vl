@@ -37,7 +37,7 @@ with the extension.
   literal, which the checker's token surface deliberately omits, and the runner
   itself discovers by *instantiating* the module, which an editor must not do
   per keystroke. That module is pure (no `vscode`) and unit-tested by
-  [`tests/lsp_test_discovery_test.ts`](../tests/lsp_test_discovery_test.ts).
+  [`tests/node/lsp_test_discovery.ts`](../tests/node/lsp_test_discovery.ts).
 - A **failure anchors at the MATCHER that failed**, not at the `it` line. The
   runner reports the position — each `std:test` matcher (`toEqual`, `toBeTrue`,
   `toBeFalse`) carries a `caller: CallerLoc = __callsite__` default, so a
@@ -84,7 +84,7 @@ with the extension.
   and surrounding pairs, `indentationRules`, and the `onEnterRules` that continue a `//` or
   `///` comment block (and stop on an empty one). There is deliberately no block-comment
   rule: VL's lexer has no block comment, so the pair would auto-close into a syntax error.
-  Both are asserted by [`tests/lsp_folding_test.ts`](../tests/lsp_folding_test.ts).
+  Both are asserted by [`tests/node/lsp_folding.ts`](../tests/node/lsp_folding.ts).
 
 ## Build & install (run from the repo root)
 

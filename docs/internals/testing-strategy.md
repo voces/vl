@@ -129,7 +129,7 @@ one revert no longer type-checks against the tree, and 51 were graded.
 * **The costliest single tests caught nothing here, and their intent lies outside
   `compiler/`:**
   * `vl_seed_gc_headroom_test.ts` (44 s) guards the host's GC policy;
-  * `lsp_undisplayable_type_test.ts` (31 s) guards the editor's filter.
+  * `node/lsp_undisplayable_type.ts` (31 s) guards the editor's filter.
 
   A compiler mutant cannot judge either one. Deciding them needs mutants of the host and
   `lsp/src`.
@@ -139,7 +139,7 @@ redundant. The cheap wins it found were tooling and plain waste (§4).
 
 ### The first fold: the editor's corpus sweep, 2026-10-31
 
-`lsp_undisplayable_type_test.ts` asserted, in one serial test, that the editor drops no inlay
+`node/lsp_undisplayable_type.ts` asserted, in one serial test, that the editor drops no inlay
 hint from a program the checker accepts. It did that by walking all of `tests/cases` and
 running a `check` and an `inlayHintsAt` on every file. The `check` half was the corpus
 oracle's own walk done again: 10.7 s of the sweep's 24.5 s, measured over 6,417 files. The
@@ -157,7 +157,7 @@ renders `<error>` in hints only:
 | check | before the fold | after the fold |
 | --- | --- | --- |
 | corpus oracle | 6,600 pass | 1,488 cases fail |
-| `lsp_undisplayable_type_test.ts` | the sweep fails | 8 pass |
+| `node/lsp_undisplayable_type.ts` | the sweep fails | 8 pass |
 | the other 37 editor suites | 430 pass | 430 pass |
 
 Before the fold the sweep was the only catcher; after it, the oracle is. Two broader
@@ -340,7 +340,7 @@ coordinator ruled to keep the arm, 2026-12-01.
 
 The LSP, the playground and the case suite compile many programs on one instance, so compiler
 state one program leaves is a clause-1 defect for the next. The shared-instance differential
-(`tests/vl_shared_instance_diff_test.ts`, the whole corpus on the sweep) catches it by behaviour.
+(`tests/node/shared_instance_diff.ts`, the whole corpus on the sweep) catches it by behaviour.
 Two ratchets in `tests/vl_checker_state_ratchet_test.ts` catch it by shape:
 
 * **checker state:** a `compiler/check_*.vl` global that no function on the per-compile reset

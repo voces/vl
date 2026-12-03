@@ -78,7 +78,6 @@ function owner(cls: string, body: string): string {
 const DENO_ROWS = new Set([
   "deno task test",
   "ci-native",
-  "lsp suites (ci list)",
   "scaling shape",
   "inventory refs",
   "conflict markers",

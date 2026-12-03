@@ -19,8 +19,8 @@ import {
   logsOf,
   ROOT,
   rustList,
-  vlList,
   vl,
+  vlList,
   WASM_DIS,
   WASM_OPT,
 } from "./support/nativeRelease.ts";
@@ -94,10 +94,33 @@ Deno.test({
           "OPT_PASSES no longer raises --always-inline-max-function-size",
         );
       }
+      // The control's input is the module the `-O` path hands binaryen, captured by a stand-in
+      // `wasm-opt` that copies its first input through: a plain build is a different module,
+      // since the IR inliner copies leaves where no `-O` follows (D18342).
       const plain = `${tmp}/plain.wasm`;
-      const b = await vl(["build", SRC, "--names", "-o", plain]);
-      if (b.code !== 0) {
-        throw new Error(`plain vl build failed: ${b.err.trim()}`);
+      const shim = `${tmp}/capture-wasm-opt.sh`;
+      Deno.writeTextFileSync(
+        shim,
+        `#!/usr/bin/env bash\nin=""; out=""; prev=""\n` +
+          `for a in "$@"; do\n` +
+          `  if [ "$prev" = "-o" ]; then out="$a"; elif [ -z "$in" ] && [ -f "$a" ]; then in="$a"; fi\n` +
+          `  prev="$a"\ndone\n` +
+          `[ -f "${plain}" ] || cp "$in" "${plain}"\n[ -n "$out" ] && cp "$in" "$out"\nexit 0\n`,
+      );
+      Deno.chmodSync(shim, 0o755);
+      const b = await vl([
+        "build",
+        SRC,
+        "-O",
+        "--names",
+        "-o",
+        `${tmp}/captured.wasm`,
+      ], {
+        VL_WASM_OPT: shim,
+        VL_COMPILE_CACHE: "0",
+      });
+      if (b.code !== 0 || !Deno.statSync(plain).isFile) {
+        throw new Error(`control capture build failed: ${b.err.trim()}`);
       }
       const opt = await run(WASM_OPT, [
         plain,

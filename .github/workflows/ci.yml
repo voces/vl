@@ -162,7 +162,7 @@ jobs:
   # end with zero TS/deno in the compile+run loop past the seed, as a job GRAPH:
   #
   #   seed ──┬── ci-native (5)        the auto-discovered native suites, split by weight
-  #          ├── checks               ratchets, probes, self-lint, corpus oracle, editor suites
+  #          ├── checks               ratchets, probes, self-lint, corpus oracle
   #          ├── ci-release-shape (1) the binaryen-backed suites
   #          ├── ci-cost (2)         fuel/RSS cost ratchets
   #          ├── ci-distilled         the distilled census corpus (no working cell stops running)
@@ -523,7 +523,7 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # checks — the ratchets, the capability probes and the self-lint on the proven seed. The
-  # corpus oracle and the seed-backed editor suites run beside it, in `checks-suites`.
+  # corpus oracle runs beside it, in `checks-suites`.
   # ---------------------------------------------------------------------------
   checks:
     needs: seed
@@ -700,21 +700,13 @@ jobs:
           exit "$(cat /tmp/lint-self.rc)"
 
   # ---------------------------------------------------------------------------
-  # checks-suites — the seed-backed Deno suites that are not native: the editor features and
-  # the corpus oracle. A job of their own so they run beside `checks`'s ratchets rather than
-  # after them; the editor step stays first, followed by another step, because
-  # scripts/gate.sh reads its file list up to the next `- name:`.
+  # checks-suites — the corpus oracle, the seed-backed Deno suite that is not native. A job of
+  # its own so it runs beside `checks`'s ratchets rather than after them.
   # ---------------------------------------------------------------------------
   checks-suites:
     needs: seed
     if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true'
     runs-on: ubuntu-latest
-    # Two runners, not two steps in turn: the editor suites (~16 s) and the oracle (~21 s) were
-    # this job's whole 54 s and the CI critical path behind `seed` (run 41197363355).
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [editor, oracle]
     steps:
       - name: Seed cache location
         run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
@@ -764,67 +756,12 @@ jobs:
           grep -m1 'model name' /proc/cpuinfo
           bash scripts/warm-seed.sh
 
-      # The seed-backed LSP / playground editor-feature suites. They gate on
-      # build/vl-compiler.wasm and self-ignore in the `ci` job (no seed), so they run
-      # explicitly here. tests/ci_seed_coverage_test.ts enforces the set complete, and
-      # scripts/gate.sh extracts this list by the step's NAME.
-      - name: Editor features on the wasm compiler
-        if: matrix.part == 'editor'
-        # A missing seed fails here instead of skipping (tests/support/tree.ts seedPresent).
-        env:
-          SELFHOST_NATIVE_ALIGN: "1"
-        run: >-
-          deno test --preload tests/support/signal_guard.ts -A --no-check --parallel
-          tests/lsp_semantic_tokens_test.ts
-          tests/lsp_inlay_hint_test.ts
-          tests/lsp_undisplayable_type_test.ts
-          tests/lsp_wasm_checker_test.ts
-          tests/lsp_scope_module_key_test.ts
-          tests/lsp_crossfile_test.ts
-          tests/lsp_crossfile_wasm_test.ts
-          tests/lsp_crossfile_refs_wasm_test.ts
-          tests/lsp_receiver_overload_wasm_test.ts
-          tests/lsp_member_completion_wasm_test.ts
-          tests/lsp_getter_wasm_test.ts
-          tests/lsp_unused_export_wasm_test.ts
-          tests/lsp_document_highlight_wasm_test.ts
-          tests/lsp_prepared_memo_wasm_test.ts
-          tests/lsp_module_cache_wasm_test.ts
-          tests/lsp_latest_wins_test.ts
-          tests/lsp_check_skip_wasm_test.ts
-          tests/lsp_seed_status_test.ts
-          tests/lsp_document_symbols_wasm_test.ts
-          tests/lsp_code_lens_wasm_test.ts
-          tests/lsp_rename_wasm_test.ts
-          tests/lsp_signature_help_wasm_test.ts
-          tests/lsp_lex_agreement_wasm_test.ts
-          tests/lsp_auto_import_test.ts
-          tests/lsp_ufcs_import_test.ts
-          tests/lsp_organize_imports_test.ts
-          tests/lsp_organize_imports_duplicate_test.ts
-          tests/lsp_lossless_recovery_wasm_test.ts
-          tests/lsp_hover_docs_test.ts
-          tests/lsp_exact_const_hover_test.ts
-          tests/lsp_completion_docs_test.ts
-          tests/lsp_ufcs_docs_test.ts
-          tests/lsp_field_docs_test.ts
-          tests/lsp_type_completion_test.ts
-          tests/lsp_large_file_wasm_test.ts
-          tests/lsp_vl_root_test.ts
-          tests/lsp_utf16_columns_test.ts
-          tests/playground_lsp_wasm_test.ts
-          tests/playground_completion_test.ts
-          tests/playground_trap_frames_test.ts
-          tests/playground_import_actions_test.ts
-          tests/playground_claim_invalid_module_test.ts
-
       # The corpus oracle on the wasm compiler: the full directive corpus adjudicated by the
       # proven seed on the native host, Deno only orchestrating. It carries the corpus's content: the native shards assert only
       # the host-face subset of it. Four files so `--parallel` spreads it over the cores; listed
       # rather than globbed so the seed-coverage test can hold this step to naming every
-      # shard. (No test path in this comment: gate.sh's editor-list read runs into it.)
+      # shard.
       - name: Corpus oracle on the wasm compiler
-        if: matrix.part == 'oracle'
         run: >-
           deno test --preload tests/support/signal_guard.ts -A --parallel
           tests/cases_wasm_0_test.ts
@@ -979,8 +916,6 @@ jobs:
             tests/vl_named_record_guard_tail_test.ts
             tests/vl_union_return_sink_test.ts
             tests/vl_view_descriptor_melt_test.ts
-            tests/vl_opt_js_host_test.ts
-            tests/vl_opt_inline_const_test.ts
 
       # The JS-side tests (`tests/node/`), which run under `node --test` (deno-deprecation.md J2).
       # They are seed-backed, and this job has the binary, the seed and Node 22 together.
