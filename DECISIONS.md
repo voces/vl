@@ -14297,6 +14297,29 @@ rather than 11 s. `build.rs` refuses an artifact whose recorded seed key is not 
 so a binary cannot carry two compilers. Winch and a lower Cranelift tier were not taken; a JS-engine
 seed is a separate question.
 
+## A union first parameter's head is its members' classes (coordinator ruled, 2026-12-03) — D18336, #11559
+
+**A union first parameter, inline or declared without `new`, has its members' head classes.
+Two same-named functions overlap when their heads share a class.** So a local
+`toString(self: P)` coexists with std:fmt's `toString(self: i32 | i64 | boolean | f64)`, and
+`toString(self: string | i32)` beside it is still refused, because both have the number class.
+
+The owner's text is O1 option (a) (`builtin-methods-to-std.md` §6): *"Yes, when both are
+`self`-functions over disjoint `self` types."* The earlier clause in `receiver-overloading.md`,
+"a union … first parameter overlaps every class", was the committee's conservative
+over-approximation of that sentence, not the owner's wording. A union whose members share no
+class with the other candidate is disjoint, so the new rule implements (a) more exactly.
+
+Soundness: a method call still picks by the receiver's head class. A receiver of one class reaches
+only the candidates that cover it, and a union receiver across classes is refused or takes the one
+accepting candidate, as before. So no existing receiver sees a different callee; the only change is
+that declaration pairs once refused now coexist. `d(self: Circle | Sq)` beside `d(self: Circle)` is
+still refused, now because both cover `Circle`. A declared union was never its own class in the
+code (it read as open), so `receiver-overloading.md` no longer lists it beside records and
+newtypes.
+
+**Ruled by** the coordinator (2026-12-03), on SHOW-1's fix for D18336. The owner may overrule.
+
 ## A type parameter only a function-typed result names is bound by that result's uses (coordinator ruled, 2026-12-03) — D16564
 
 **The rule.** A call of a generic whose type parameter no parameter names and only its
