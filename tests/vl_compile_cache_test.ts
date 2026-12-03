@@ -338,15 +338,14 @@ test("the token after -o is still a flag: `-o --names` and `-o --initial-memory=
 test("the seed's bytes are keyed, not its path", async () => {
   // The seed is copied (its compiled forms are keyed by content, so they still apply),
   // and then overwritten in place: the path and every variable stay the same. The lookup
-  // runs before the seed loads, so a seed that cannot load still shows the miss.
+  // runs before the seed loads, so a seed that cannot load still shows the miss. It is
+  // named by `--compiler`, so the tree's own seed still parses the command line.
   const { tmp, p } = await setup();
   try {
     const seed = `${tmp}/seed.wasm`;
     await Deno.copyFile(COMPILER, seed);
-    const env = {
-      VL_COMPILER_WASM: seed,
-      VL_SEED_CACHE_DIR: privateSeedCache(`${tmp}/seed-cache`),
-    };
+    const env = { VL_SEED_CACHE_DIR: privateSeedCache(`${tmp}/seed-cache`) };
+    const BUILD = ["build", "main.vl", "-o", "out.wasm", "--compiler", seed];
     expect((await vl(BUILD, p, env)).trace, ["miss", "stored"], "cold");
     expect((await vl(BUILD, p, env)).trace, ["hit"], "warm");
     await Deno.writeFile(
@@ -993,6 +992,7 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   cliTestTopOutPush: "uncached",
   cliValidateCommit: "input",
   cliValidateNamesFile: "uncached",
+  cliArgsParses: "uncached",
   cwdCommit: "input",
   cwdPush: "input",
   diagAt: "output",
@@ -1164,6 +1164,7 @@ const COMMANDS: Record<string, "input" | "output" | "uncached"> = {
   CMD_READ_FILE_BYTES: "uncached",
   CMD_REALPATH: "uncached",
   CMD_READ_STDIN_BYTES: "uncached",
+  CMD_DEFINE: "uncached",
 };
 
 Deno.test("compile cache: the seed is keyed on the bytes that compile, read once", async () => {
