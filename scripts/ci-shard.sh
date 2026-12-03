@@ -176,7 +176,6 @@ vl_reexport_abi_test.ts 0.2
 vl_check_module_lint_test.ts 0.2
 vl_check_exclude_test.ts 0.2
 vl_empty_array_cast_hint_test.ts 0.2
-vl_global_promotion_test.ts 0.2
 vl_std_cmd_test.ts 0.1
 vl_query_entry_only_test.ts 0.1
 vl_diag_span_test.ts 0.1
