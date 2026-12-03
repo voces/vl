@@ -1,6 +1,6 @@
 // D9 slot 8 — the pure half of the VS Code Testing API integration (per-test
 // click-to-run for `*.test.vl`). Three parts, none of which imports `vscode`,
-// so all three are Deno-testable (tests/lsp_test_discovery_test.ts) the same way
+// so all three are Deno-testable (tests/node/lsp_test_discovery.ts) the same way
 // `rename.ts` / `typeFeatures.ts` split planning from wiring:
 //
 //   1. DISCOVERY — `discoverTests(source)` scans a test file into the

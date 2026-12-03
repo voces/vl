@@ -2636,7 +2636,7 @@ Each is pinned in `tests/vl_lossless_recovery_test.ts` by the message that must 
 the suite was validated in BOTH directions — sabotage the gate to never block and two tests fail;
 sabotage it to always block and five fail. The RESET has its own control and needs one: delete
 `dgLosslessReset()` from `vcDgReset` and every gate stays green except the one test written for
-it (`tests/lsp_lossless_recovery_wasm_test.ts`, "the flag column does not leak across checks on
+it (`tests/node/lsp_lossless_recovery_wasm.ts`, "the flag column does not leak across checks on
 one instance"), which then reports the real `wrong number of arguments` phantom on the second
 check of a single wasm instance. Nothing else in the tree re-enters the driver twice with a
 lossless file first, which is exactly the sequence an editor types. **Stage 2 converts the lossy skip sites one at a time,
@@ -2676,7 +2676,7 @@ are wired: `parseArgs`, `parseArrayLit`, `parseObjLit`, `parseParamList`.
 **`{` is deliberately NOT an element start**, even though an object literal begins with one.
 After a complete element a `{` is far more often a missing closer than a missing comma, and it is
 already `expectClose`'s own scan bound — so `[{x: 1} {x: 2}]` keeps the lossy skip and keeps the
-bail. That is the case `tests/lsp_lossless_recovery_wasm_test.ts` now uses as its LOSSY control,
+bail. That is the case `tests/node/lsp_lossless_recovery_wasm.ts` now uses as its LOSSY control,
 having previously used `f(1 2)`: the conversion would otherwise have left that suite green with
 its control no longer controlling anything.
 

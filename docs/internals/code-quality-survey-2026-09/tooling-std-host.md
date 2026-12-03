@@ -36,14 +36,14 @@ the module surface do not. Six of the top ten are that shape.
 | --- | --- | --- | --- | --- | --- |
 | 1 | `gate.sh`'s per-gate TIME column is a running maximum, not a per-gate time — 19 of 21 rows read the same 80.2 s (§7.1) | the budget CLAUDE.md gates on is unreadable; a slow gate hides behind the slowest | ~6 lines | none | the rows stop being identical; compare against the replica in §9 — **landed #2564** |
 | 2 | the seed anchors on the **CWD**, std on the **EXE's tree** (§3.1) — measured: a worktree pairs its own seed with `/home/verit/vl/std` | the trap CLAUDE.md documents twice and the consumer filed three times (VL-006/007/022) | S–M | low | `vl --version` names one tree; `tests/vl_std_cmd_test.ts`, ci-native — **ruling pending (owner)** |
-| 3 | `moduleSurface` omits re-exports (§3.5) — `std:args` reports 1 export, `std:fmt` 5 | 86 of 86 glean files pay the second import the re-export exists to remove | S (driver.vl) | med — the unused-export hint reads the same table | `lsp_auto_import_test.ts`, `lsp_unused_export_wasm_test.ts`, `deno task test` — **landed #2579** |
+| 3 | `moduleSurface` omits re-exports (§3.5) — `std:args` reports 1 export, `std:fmt` 5 | 86 of 86 glean files pay the second import the re-export exists to remove | S (driver.vl) | med — the unused-export hint reads the same table | `node/lsp_auto_import.ts`, `node/lsp_unused_export_wasm.ts`, `deno task test` — **landed #2579** |
 | 4 | `vl run`/`vl build` print a **0-based** diagnostic column; `vl check` and `--json` print 1-based (§4.2) | one diagnostic, two positions; a test pins the disagreement | 1 line + test | med — pinned today | `tests/vl_invalid_module_position_test.ts` (must be edited), `vl_check_json_test.ts` — **landed #2564** |
 | 5 | `lint()` walks the whole arena **seven times** and re-splits the source **four** ways (§5.1) | every keystroke in the editor pays it | M | med — merging walks reorders same-position ties | byte-identical `lint-self.sh` output, `vl_comment_budget_test.ts`, `deno task test` — **landed #2588, #2595, #2601** |
 | 6 | five ratchet scripts, one shape — **41 code lines verbatim in all four** lint ratchets, 134 shared by two (§7.3) | `--why` exists on 2 of 5 though CLAUDE.md asks for it on every one | M | low | every `--check` and `--write-baseline` unchanged; `vl_comment_budget_test.ts`, `vl_kind_ladder_test.ts`, `vl_sentinel_index_test.ts` — **landed #2582, #2587** |
 | 7 | the test harness re-declares its footing: `const ROOT` in **59** files, `exists` verbatim in **56**, and **35 of 54** binary-spawning files pin neither `VL_STD` nor the shared helper (§7.4) | a bare `deno test` from a worktree grades the main repo's std | M | low | `deno task test` + ci-native unchanged; `nativeRelease.vl()` gains one env entry — **landed #2582** |
 | 8 | `vl_scaling_shape_test.ts` runs **three times per `gate.sh`**, concurrently with itself, and it is the ratio test (§7.2) | it failed at 2.73/2.50 inside the fan-out and passed alone | S | low | the gate table; the suite's own 9 cases — **landed #2592** |
 | 9 | `lsp/src/*.ts` (9,958 lines) is linted by **nothing** (§8.3) | one standing hit today | S | none | a gate row beside the existing `lsp typecheck` — **landed #2592** |
-| 10 | ✅ **LANDED (§8.1)** — one-entry prepared-state memo in `wasmChecker`, keyed on (source, entryKey, reader, reader generation) | a hover is 1 graph check, not 3; a keystroke burst 2, not 7; 26 modules 4,293 → 1,449 ms | M | med — the key needs the reader's identity AND a host bump | `tests/lsp_prepared_memo_wasm_test.ts`, the whole `lsp_*` family, the `lsp suites (ci list)` gate row — **landed #2593** |
+| 10 | ✅ **LANDED (§8.1)** — one-entry prepared-state memo in `wasmChecker`, keyed on (source, entryKey, reader, reader generation) | a hover is 1 graph check, not 3; a keystroke burst 2, not 7; 26 modules 4,293 → 1,449 ms | M | med — the key needs the reader's identity AND a host bump | `tests/node/lsp_prepared_memo_wasm.ts`, the whole `lsp_*` family, the `lsp suites (ci list)` gate row — **landed #2593** |
 
 ---
 
@@ -109,7 +109,7 @@ no method 'lastIndexOf' for string — the free function `lastIndexOf` takes `se
 
 (measured; the diagnostic is excellent, the completion is wrong). The completion fires at a
 `.`, so the receiver type is available: rank candidates by whether the receiver matches
-`self`, or offer both items. LSP-owned, small. Proof: `tests/lsp_auto_import_test.ts` plus one
+`self`, or offer both items. LSP-owned, small. Proof: `tests/node/lsp_auto_import.ts` plus one
 new case.
 
 ### 2.4 What the rubric would pass
@@ -282,8 +282,8 @@ times, and the mechanism explains it: the editor never offered it.
 `expDeclCol`/`expKwLine`/`expKwCol`, positioned at the re-export's own name token and
 `export` keyword. **Risk, named:** `unusedExportHints` would then consider a re-exported name
 for the "export used nowhere" hint, which is a different question for a re-export than for a
-declaration. Proof: `tests/lsp_unused_export_wasm_test.ts` (the hint must not fire on
-`std:fmt`'s three), `tests/lsp_auto_import_test.ts`, `lsp_document_symbols_wasm_test.ts`,
+declaration. Proof: `tests/node/lsp_unused_export_wasm.ts` (the hint must not fire on
+`std:fmt`'s three), `tests/node/lsp_auto_import.ts`, `node/lsp_document_symbols_wasm.ts`,
 `deno task test`, the `lsp suites (ci list)` gate row.
 
 ---
@@ -637,7 +637,7 @@ and 87 hold 77%. By file:
 | `vl_buffer_view_bounds_shape_test.ts` | 21.0 s | 18 | 1,167 ms |
 | `vl_buffer_view_bounds_contract_test.ts` | 12.0 s | 1 | 12,000 ms |
 | the four `cases_wasm_*` shards | 27.8 s | 2,356 | 12 ms |
-| `lsp_undisplayable_type_test.ts` | 6.2 s | 7 | 879 ms |
+| `node/lsp_undisplayable_type.ts` | 6.2 s | 7 | 879 ms |
 
 Every one of the heavy files is *doing real work* — compiling programs and disassembling
 modules — so this is not the "100 ms for reasons other than the work" class the corpus oracle
@@ -697,7 +697,7 @@ at 1 / 4 / 26 modules of the kind §C2 asks for.
 `onDocumentSymbol` (`server.ts:609-647`) uses `nestedDocumentSymbols` when `declExtentsAt`
 returns extents and falls back to `flatDocumentSymbols` when it does not. The comment at
 `:619-621` states the ambiguity (older seed vs no declarations) and why it costs nothing, and
-`tests/lsp_document_symbols_wasm_test.ts` exercises both paths directly. Nothing left half
+`tests/node/lsp_document_symbols_wasm.ts` exercises both paths directly. Nothing left half
 done. The one thing the seam inherits is §3.5: `exportedNames` comes from `moduleSurface`, so
 a re-exported name is not marked `export` in the outline.
 
