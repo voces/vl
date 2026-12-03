@@ -23,7 +23,19 @@ if [ "$n" -eq 0 ]; then
   exit 1
 fi
 
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/vl-test.XXXXXX")
+# The scratch directory is the same path on every run from this checkout, so a program a test
+# writes there keys the compile cache the same way each run. flock keeps two runs out of one
+# directory; the second, or a machine without flock, takes a fresh mktemp one instead.
+TMP=""
+BASE="${TMPDIR:-/tmp}/vl-test-$(id -u)-$(printf %s "$PWD" | cksum | cut -d' ' -f1)"
+if command -v flock >/dev/null && mkdir -p -m 700 "$BASE" 2>/dev/null && [ -O "$BASE" ] \
+  && exec 9>>"$BASE/lock" && flock -n 9 && [ "$BASE/lock" -ef /dev/fd/9 ]; then
+  TMP="$BASE"
+  rm -rf "$TMP/scratch" "$TMP/report.txt"
+else
+  exec 9>&-
+  TMP=$(mktemp -d "${TMPDIR:-/tmp}/vl-test.XXXXXX")
+fi
 trap 'rm -rf "$TMP"' EXIT
 LOG="$TMP/report.txt"
 
