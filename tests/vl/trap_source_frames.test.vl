@@ -1,0 +1,314 @@
+// A trap frame names the line the trapping instruction came from, in both hosts: the native
+// host joins the frame's offset against the `vl-src` section in Rust, the playground's
+// runtime (TypeScript, on Node through tests/support/jsHostTrapFrames.ts) joins it in JS.
+// One expected block grades both, since two readers of one format drift silently. Each
+// control traps on a line that differs from its declaration's, so the old answer cannot pass.
+
+import {
+  describe,
+  expect,
+  fail,
+  it,
+  toBeFalse,
+  toBeTrue,
+  toEqual,
+} from "std:test"
+import { Json, parseJson } from "std:json"
+import { IoError, ProcessOutput, runProgram } from "std:process"
+import { split, startsWith, trim } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, scratchDir, vl, writeIn } from "./support/harness"
+
+type Src = { name: string, text: string }
+
+const NODE_NEEDS = "needs node >= 22.18 on PATH (it runs tests/support/jsHostTrapFrames.ts with type stripping)"
+
+function materialise(dir: string, files: Src[]): string {
+  const d = scratchDir(dir)
+  for f in files { writeIn(d, f.name, f.text) }
+  return d
+}
+
+function lines(xs: string[]): string {
+  let s = ""
+  for x in xs { s = s + x + "\n" }
+  return s
+}
+
+// The `at …` lines the native host prints under a trap, in order.
+function nativeFrames(dir: string, entry: string): string[] {
+  const r = vl(
+    ["run", dir + "/" + entry, "--compiler", env("VL_COMPILER_WASM")],
+  )
+  const text = decodeUtf8Lossy(r.stderr)
+  if r.code == 0 { fail("native: want a trap, got exit 0\n" + text) }
+  const out: string[] = []
+  for l in split(text, "\n") {
+    if startsWith(l, "    at ") { out.push(trim(l)) }
+  }
+  return out
+}
+
+// The frames the playground's trap path prints for `wasm`, or null when it ran clean.
+function jsHostFrames(wasm: string): string[] | null {
+  const r = runProgram(
+    "node",
+    [
+      "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON",
+      "tests/support/jsHostTrapFrames.ts",
+      wasm,
+    ],
+  )
+  if r is IoError {
+    fail("could not start node: " + r.msg + "; this test " + NODE_NEEDS)
+  }
+  if r.code == 3 { return null }
+  if r.code != 0 {
+    fail(
+      "jsHostTrapFrames: exit \{r.code}; this test "
+        + NODE_NEEDS
+        + "\n"
+        + decodeUtf8Lossy(r.stderr),
+    )
+  }
+  const j = parseJson(decodeUtf8Lossy(r.stdout))
+  const out: string[] = []
+  if j is Json[] {
+    for e in j {
+      if e is string {
+        out.push(e)
+      } else {
+        fail("jsHostTrapFrames: a frame that is not a string")
+      }
+    }
+    return out
+  }
+  fail(
+    "jsHostTrapFrames: want a JSON array of frames, got "
+      + decodeUtf8Lossy(r.stdout),
+  )
+}
+
+// The same lines from the JS host, over the module the native `vl build --names` writes.
+function jsFrames(dir: string, entry: string): string[] {
+  const out = dir + "/__m.wasm"
+  const b = vl(
+    [
+      "build",
+      dir + "/" + entry,
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+      "-o",
+      out,
+      "--names",
+    ],
+  )
+  if b.code != 0 { fail("js host: build failed\n" + decodeUtf8Lossy(b.stderr)) }
+  const f = jsHostFrames(out)
+  if f is null { fail("js host: want a trap, got a clean run") }
+  return f
+}
+
+// `$m<digits>` spelled `$m<id>`: a merged name's module id is a hash both hosts must share.
+function ids(frames: string[]): string[] {
+  const out: string[] = []
+  for f in frames {
+    let s = ""
+    let i = 0
+    while i < f.length {
+      if f[i] == 36 && i + 1 < f.length && f[i + 1] == 109 {
+        let j = i + 2
+        while j < f.length && f[j] >= 48 && f[j] <= 57 { j = j + 1 }
+        if j > i + 2 {
+          s = s + "$m<id>"
+          i = j
+          continue
+        }
+      }
+      s = s + f.slice(i, i + 1)
+      i = i + 1
+    }
+    out.push(s)
+  }
+  return out
+}
+
+// Grade both hosts against one expected block.
+function bothHosts(dir: string, files: Src[], entry: string, want: string[]) {
+  const d = materialise(dir, files)
+  const native = nativeFrames(d, entry)
+  const js = jsFrames(d, entry)
+  if lines(native) != lines(js) {
+    fail("the hosts disagree\n  native \{lines(native)}  js     \{lines(js)}")
+  }
+  expect(lines(ids(native))).toEqual(lines(want))
+  expect(lines(ids(js))).toEqual(lines(want))
+}
+
+function nested(i: i32): string {
+  return "const a = [10, 20, 30]\nconst b = [0, 1, 9]\nfunction f(i: i32): i32 { return 1 + a[b[i]] }\nprint(f(\{i}))\n"
+}
+
+describe("trap source frames", () => {
+  it("a module-scope trap names its own line, in both hosts", () => {
+    bothHosts(
+      "tf-module",
+      [
+        {
+          name: "m.vl",
+          text: "// depth 1 — the trap is at MODULE SCOPE.\n// line 2\nconst xs = [1, 2]\n// line 4\nprint(xs[9])\n",
+        },
+      ],
+      "m.vl",
+      ["at m.vl:5:7  in `__start__`"],
+    )
+  })
+  it(
+    "an out-of-bounds read names its own column, the inner one of a nested read, in both hosts",
+    () => {
+      bothHosts(
+        "tf-outer",
+        [{ name: "n.vl", text: nested(2) }],
+        "n.vl",
+        ["at n.vl:3:38  in `f`", "at n.vl:4:1  in `__start__`"],
+      )
+      bothHosts(
+        "tf-inner",
+        [{ name: "n.vl", text: nested(5) }],
+        "n.vl",
+        ["at n.vl:3:40  in `f`", "at n.vl:4:1  in `__start__`"],
+      )
+    },
+  )
+  it(
+    "a trap inside a function names the statement, not the declaration, in both hosts",
+    () => {
+      bothHosts(
+        "tf-fn",
+        [
+          {
+            name: "m.vl",
+            text: "// line 1\n// line 2\nfunction boom(n: i32): i32 {\n  // line 4\n  const xs = [1, 2]\n  // line 6\n  return xs[n]\n}\n// line 9\nprint(boom(0))\nprint(boom(9))\n",
+          },
+        ],
+        "m.vl",
+        ["at m.vl:7:10  in `boom`", "at m.vl:11:1  in `__start__`"],
+      )
+    },
+  )
+  it(
+    "a trap inside a lifted lambda names the statement in the lambda, in both hosts",
+    () => {
+      bothHosts(
+        "tf-lambda",
+        [
+          {
+            name: "m.vl",
+            text: "// depth 3 — the trap is inside a NESTED (lambda-lifted) function.\nconst xs = [1, 2]\n\nfunction outer(): i32 {\n  const f = (k: i32) => {\n    // line 6\n    const y = xs[k]\n    return y\n  }\n  return f(9) + 0\n}\n\nprint(outer())\n",
+          },
+        ],
+        "m.vl",
+        [
+          "at m.vl:7:15  in `f`", "at m.vl:10:3  in `outer`",
+          "at m.vl:13:1  in `__start__`",
+        ],
+      )
+    },
+  )
+  it("a two-file trap spells each file entry-relative, in both hosts", () => {
+    bothHosts(
+      "tf-two",
+      [
+        {
+          name: "lib.vl",
+          text: "// lib.vl\n// line 2\nexport function boom(n: i32): i32 {\n  const xs = [1, 2]\n  // line 5\n  return xs[n]\n}\n",
+        },
+        {
+          name: "entry.vl",
+          text: "import { boom } from \"./lib\"\n\n// line 3\nprint(boom(0))\nprint(boom(9))\n",
+        },
+      ],
+      "entry.vl",
+      ["at lib.vl:6:10  in `boom$m<id>`", "at entry.vl:5:1  in `__start__`"],
+    )
+  })
+  it(
+    "a module with no `vl-src` section resolves no frames, and says so by being empty",
+    () => {
+      // Without `--names` there is no section; a reader that always answered would pass above.
+      const d = materialise(
+        "tf-nosec",
+        [{ name: "m.vl", text: "const xs = [1, 2]\nprint(xs[9])\n" }],
+      )
+      const b = vl(
+        [
+          "build",
+          d + "/m.vl",
+          "--compiler",
+          env("VL_COMPILER_WASM"),
+          "-o",
+          d + "/__m.wasm",
+        ],
+      )
+      expect(b.code).toEqual(0)
+      const f = jsHostFrames(d + "/__m.wasm")
+      if f is null { fail("want a trap, got a clean run") }
+      expect(f.length).toEqual(0)
+    },
+  )
+})
+
+// The native host reads the rows through the seed; one that does not load stops `vl run`
+// with the remedy before any trap, and the frames need it.
+describe("native", () => {
+  it(
+    "a seed that does not load stops `vl run` with the remedy, before any trap",
+    () => {
+      const d = materialise(
+        "tf-seed",
+        [
+          {
+            name: "m.vl",
+            text: "const xs = [1, 2]\n// line 2\nprint(xs[9])\n",
+          },
+        ],
+      )
+      const b = vl(
+        [
+          "build",
+          d + "/m.vl",
+          "--compiler",
+          env("VL_COMPILER_WASM"),
+          "-o",
+          d + "/m.wasm",
+          "--names",
+        ],
+      )
+      if b.code != 0 { fail("build failed\n" + decodeUtf8Lossy(b.stderr)) }
+      const withSeed = runWith(env("VL_COMPILER_WASM"), d + "/m.wasm")
+      const without = runWith(d + "/no-such-seed.wasm", d + "/m.wasm")
+      const withErr = decodeUtf8Lossy(withSeed.stderr)
+      const withoutErr = decodeUtf8Lossy(without.stderr)
+      expect(withErr.includes("    at m.vl:3:7  in `__start__`")).toBeTrue()
+      expect(
+        withoutErr.includes(
+          "vl: the command line is read by the compiler seed, which did not load",
+        ),
+      ).toBeTrue()
+      expect(withoutErr.includes("wasm trap")).toBeFalse()
+      expect(withSeed.code).toEqual(1)
+      expect(without.code).toEqual(1)
+    },
+  )
+})
+
+// `vl run <wasm>` with `$VL_COMPILER_WASM` set to `seed`, through `env`, since runProgram
+// passes the environment through unchanged.
+function runWith(seed: string, wasm: string): ProcessOutput {
+  const r = runProgram(
+    "env",
+    ["VL_COMPILER_WASM=" + seed, env("VL_BIN"), "run", wasm],
+  )
+  if r is ProcessOutput { return r }
+  fail("could not start env: " + r.msg)
+}

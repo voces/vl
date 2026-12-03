@@ -1,7 +1,7 @@
 // THE TRAPPING INSTRUCTION'S LINE, IN THE PLAYGROUND (ROADMAP row 22 / row 27 residue).
 //
 // The native host and the playground's runtime on Node already print the
-// `at <line>:<col>  in `fn`` block under a trap (`tests/vl_trap_source_frames_test.ts`), joined from the emitter's `vl-src`
+// `at <line>:<col>  in `fn`` block under a trap (`tests/vl/trap_source_frames.test.vl`), joined from the emitter's `vl-src`
 // custom section against the trap frame's byte offset. This suite is the PLAYGROUND's half:
 // `runProgram` enables the section for the run-path compile (`setEmitNames`), runs the module
 // on the browser's `WebAssembly.instantiate` (`runtime.ts`), and — on a trap — resolves the
@@ -9,7 +9,7 @@
 //
 // The join key is V8's `wasm-function[N]:0xNNN` offset, and V8 is V8 whether it is Node's
 // (here) or the browser's, so this grades the reader the page runs. The EXPECTED block is
-// the same array `tests/vl_trap_source_frames_test.ts` asserts for the same program — that is
+// the same array `tests/vl/trap_source_frames.test.vl` asserts for the same program — that is
 // the point: one format, read once, so the two hosts cannot drift.
 //
 // Loads the real seed (`build/vl-compiler.wasm`). It runs under `node --test` (deno-deprecation.md
