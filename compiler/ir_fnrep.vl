@@ -2911,6 +2911,20 @@ export function irFnrepRetype(): i32 {
       nestedFnSpell(ft.fnRet, nested)
     }
   }
+  // The classes holding a place of each function type spelling.
+  const spellRoots: {[string]: i32[]} = Map()
+  let sp0 = 0
+  while sp0 < placeTy.length {
+    const st = placeTy[sp0]
+    if st >= 0 && st < T.tys.length && tyAt(st) is TyFunc {
+      const k = tyToStrUser(st)
+      const rs = spellRoots[k] ?? []
+      const r = find(sp0)
+      if !i32ListHas(rs, r) { rs.push(r) }
+      spellRoots[k] = rs
+    }
+    sp0 = sp0 + 1
+  }
   const sharedNode: {[i32]: boolean} = Map()
   for r0, _i0 in decRoot {
     const ns0 = retypeNodes(placesOf[r0] ?? [])
@@ -3212,23 +3226,32 @@ export function irFnrepRetype(): i32 {
       decWhy[r] = "held-shape"
       continue
     }
-    // A signature over function types, or one another place's signature takes or returns, keys
-    // entry signatures by the same spelling, which the re-type would move; such a class is held.
+    // A signature over function types keys entries by its spelling, which the re-type moves: a
+    // class of that spelling left at today's storage then disagrees at a shared entry (D18366).
+    // So such a class is held, unless its only function-holding positions are parameters that are
+    // themselves function types and no other class holds a place of its spelling.
     let higher = false
+    let paramFn = false
+    let shared = false
     let i4 = 0
     while i4 < nodes.length {
-      const t4 = tyAt(frameTy(nodes[i4], nodes[i4 + 1]))
-      if nested[tyToStrUser(frameTy(nodes[i4], nodes[i4 + 1]))] ?? false {
-        higher = true
-      }
+      const ty4 = frameTy(nodes[i4], nodes[i4 + 1])
+      const t4 = tyAt(ty4)
+      if nested[tyToStrUser(ty4)] ?? false { higher = true }
       if t4 is TyFunc {
         for pt in t4.fnParamTypes {
-          if holdsFn(pt) { higher = true }
+          if holdsFn(pt) {
+            if tyAt(pt) is TyFunc { paramFn = true } else { higher = true }
+          }
         }
         if holdsFn(t4.fnRet) { higher = true }
+        for sr in spellRoots[tyToStrUser(ty4)] ?? [] {
+          if sr != r { shared = true }
+        }
       }
       i4 = i4 + 2
     }
+    if paramFn && shared { higher = true }
     if higher {
       decHeldHigher = decHeldHigher + 1
       decWhy[r] = "held-higher"
