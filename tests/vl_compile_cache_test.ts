@@ -227,6 +227,28 @@ test("vl test: each pooled file hits on an unchanged rerun, with the same report
   }
 });
 
+test("vl build --dts: a warm cache is not consulted, and the declaration is written", async () => {
+  const { tmp, p } = await setup();
+  try {
+    const warm = await vl(BUILD, p);
+    expect(warm.trace, ["miss", "stored"], "warm build");
+    const d = await vl([...BUILD, "--dts", "out.d.ts"], p);
+    expect(
+      [d.code, d.trace],
+      [0, ["off (the build reads the compiler instance)"]],
+      "--dts build after a warm one",
+    );
+    const text = await Deno.readTextFile(`${p}/out.d.ts`);
+    if (!text.includes("export interface VlImports {")) {
+      throw new Error(`want a declaration in out.d.ts, got:\n${text}`);
+    }
+    // The --dts build stored nothing, so the plain build still hits its own entry.
+    expect((await vl(BUILD, p)).trace, ["hit"], "plain build after --dts");
+  } finally {
+    await Deno.remove(tmp, { recursive: true });
+  }
+});
+
 /** Warm `args` in `cwd`, apply `mutate`, and return the next lookup's trace. */
 const afterMutation = async (
   p: string,
@@ -1053,6 +1075,10 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   // Read only after the compiler trapped, when nothing is stored.
   trapSiteBuild: "uncached",
   trapSite: "uncached",
+  // `vl build --dts` reads the declaration off the instance, so that build turns the cache off:
+  // nothing is looked up or stored (`build_cache_action`'s `reads_session`), pinned below.
+  dtsBuild: "uncached",
+  dts: "uncached",
   setRequireClaim: "input",
   idShadowAt: "uncached",
   idShadowCount: "uncached",
