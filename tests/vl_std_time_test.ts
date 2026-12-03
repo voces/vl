@@ -139,3 +139,23 @@ Deno.test({
     if (out !== "true\n") throw new Error(`want "true", got ${JSON.stringify(out)}`);
   },
 });
+
+Deno.test({
+  // `vl check` names the module to import from when a clock is used without its import.
+  name: "std:time: a clock used without its import gets the std:time hint",
+  ignore: !ENABLED,
+  fn: async () => {
+    await withProgram("print(monotonicNanos())\n", async (e) => {
+      const { stdout, stderr } = await new Deno.Command(VL, {
+        args: ["check", e, "--compiler", COMPILER],
+        stdout: "piped",
+        stderr: "piped",
+        env: { RUST_BACKTRACE: "0", NO_COLOR: "1", VL_STD: STD },
+      }).output();
+      const all = new TextDecoder().decode(stdout) + new TextDecoder().decode(stderr);
+      if (!all.includes('import { monotonicNanos } from "std:time"')) {
+        throw new Error(`want the std:time import hint, got:\n${all}`);
+      }
+    });
+  },
+});

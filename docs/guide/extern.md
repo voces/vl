@@ -20,7 +20,8 @@ the names like any other binding.
 
 For the clock itself, use `std:time`: `import { nowMillis, monotonicNanos } from "std:time"`.
 Its `nowMillis` is this same extern, so the declaration above and the import are one import,
-and `vl`'s hosts also provide `monotonicNanos` for measuring intervals.
+but importing anything from `std:time` declares both clocks, so an embedder that runs it
+supplies `monotonicNanos` too. `vl`'s hosts provide both.
 
 ## Types that cross
 

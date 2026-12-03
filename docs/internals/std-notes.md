@@ -1355,3 +1355,8 @@ Slice S3 of `docs/internals/simd-design.md` — the `F32x4` surface over the `__
 * **`monotonicNanos`'s start** is the host's: the first call in the native host (`OnceLock`
   `Instant`), the time origin of `performance.now()` in the JS hosts. Only differences are
   specified, so the two need not agree.
+* **Before 1970** the native host clamps `nowMillis` to 0 while the JS hosts' `Date.now()`
+  answers a negative number; reachable only by setting the system clock back, so the API text
+  does not mention it.
+* `scripts/gen-std.ts` now collects `export extern function` too, so a missing `nowMillis`
+  import gets the same "exported by `std:time`" hint as every other std value.

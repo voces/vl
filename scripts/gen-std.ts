@@ -245,7 +245,7 @@ export const collectStdReceivers = (sources: [string, string][]): StdReceiver[] 
  * A `__`-prefixed name is internal to std and never offered. */
 export const collectStdValueExports = (sources: [string, string][]): [string, string][] => {
   const out: [string, string][] = [];
-  const head = /^export (?:function|const|let) ([A-Za-z_][A-Za-z0-9_]*)/gm;
+  const head = /^export (?:extern function|function|const|let) ([A-Za-z_][A-Za-z0-9_]*)/gm;
   for (const [name, src] of sources) {
     const seen = new Set<string>();
     for (const m of src.matchAll(head)) {
