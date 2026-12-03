@@ -22,7 +22,7 @@
 
 import { COMPILER, ROOT, VL, exists, binaryen, hostWasmDis, seedEnv } from "./support/tree.ts";
 import { createWasmChecker, type Exports } from "../lsp/src/wasmChecker.ts";
-import { runProgram } from "../playground/src/playground.ts";
+import { nativeRun } from "./support/nativeRun.ts";
 
 const N = 10_000;
 const HAVE_SEED = exists(COMPILER);
@@ -167,15 +167,18 @@ const checker = () => {
 for (const [name, gen, , n] of PROGRAMS) {
   const src = gen(n) + probes(n);
   const WANT = want(n);
-  Deno.test({ name: `deep chain (V8): a ${n}-link ${name} checks, formats and runs in the editor`, ignore: !HAVE_SEED }, async () => {
+  Deno.test({ name: `deep chain (V8): a ${n}-link ${name} checks, formats and compiles in the editor, and runs`, ignore: !HAVE_SEED }, async () => {
     const c = checker();
     const diags = await c.check(src, "/tmp/main.vl", () => undefined);
     const errs = diags.filter((d) => d.severity === "error");
     if (errs.length !== 0) throw new Error(`check: want no errors, got ${JSON.stringify(errs).slice(0, 600)}`);
     if (c.formatSrc(src) === undefined) throw new Error("formatSrc: want a rendering, got undefined");
-    const r = await runProgram(src, c);
-    if (!r.compiled || JSON.stringify(r.logs) !== JSON.stringify(WANT)) {
-      throw new Error(`run: want ${WANT}, got compiled=${r.compiled} logs=${JSON.stringify(r.logs)}`);
+    // The editor's compile; its module runs on the native host.
+    const { bytes, diagnostics } = await c.compile(src, "/tmp/main.vl", () => undefined);
+    if (bytes === undefined) throw new Error(`compile: want a module, got ${JSON.stringify(diagnostics).slice(0, 600)}`);
+    const r = await nativeRun(bytes);
+    if (r.kind !== "ran" || JSON.stringify(r.logs) !== JSON.stringify(WANT)) {
+      throw new Error(`run: want ${WANT}, got ${JSON.stringify(r).slice(0, 600)}`);
     }
   });
 }
