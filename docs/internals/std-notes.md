@@ -1342,3 +1342,16 @@ Slice S3 of `docs/internals/simd-design.md` — the `F32x4` surface over the `__
   provide it in one line.
 * **`nextBelow` is unsuffixed** among `nextI64`/`nextF64` because its i32 is the index width;
   an i64 bound would be `nextBelowI64`, never a second bare name.
+
+## `std:time` (2026-12-03, #11298)
+
+* **The clocks are `export extern`s in the registry, not floor slots** (coordinator ruling (A)):
+  a scalar crosses every host, the playground included, with no compiler change.
+  `nowMillis` keeps the registry's own name, which reconciles it with `docs/guide/extern.md`:
+  `import { nowMillis } from "std:time"` and a hand-written `extern function nowMillis(): i64`
+  are one import (`tests/vl_std_time_test.ts` pins it).
+* **The calendar is a separate, pure `std:date`** (coordinator ruling): importing it needs no
+  host clock, so a custom embedder doing date arithmetic supplies nothing.
+* **`monotonicNanos`'s start** is the host's: the first call in the native host (`OnceLock`
+  `Instant`), the time origin of `performance.now()` in the JS hosts. Only differences are
+  specified, so the two need not agree.

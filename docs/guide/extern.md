@@ -18,6 +18,10 @@ the manifest. Declaring one name in two modules is one import, provided the two 
 agree. `export extern function …` lets one module own the host boundary while the rest import
 the names like any other binding.
 
+For the clock itself, use `std:time`: `import { nowMillis, monotonicNanos } from "std:time"`.
+Its `nowMillis` is this same extern, so the declaration above and the import are one import,
+and `vl`'s hosts also provide `monotonicNanos` for measuring intervals.
+
 ## Types that cross
 
 Parameters and results are `i32`, `i64`, `f32`, `f64` or `boolean` (a `boolean` is an `i32`
@@ -61,6 +65,8 @@ const { instance } = await WebAssembly.instantiate(bytes, {
     nowMillis: () => BigInt(Date.now()), // an i64 result is a BigInt
     // A program importing `std:random` declares this one: 64 bits of OS entropy.
     entropyU64: () => crypto.getRandomValues(new BigInt64Array(1))[0],
+    // And `std:time` declares this one beside `nowMillis`.
+    monotonicNanos: () => BigInt(Math.round(performance.now() * 1e6)),
     drawRect: (x, y, w, h) => ctx.fillRect(x, y, w, h),
     log: (code) => console.log(code), // `: void`, so its return value is ignored
   },
