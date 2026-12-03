@@ -1,4 +1,4 @@
-// The shared-instance differential over the corpus (tests/support/sharedInstanceDiff.ts): every
+// The shared-instance differential over the corpus (tests/node/support/sharedInstanceDiff.ts): every
 // import-free single-file case, each after its colliding predecessors and one random one, against
 // its own fresh-instance compile. Exit 1 on any disagreement, naming the pair.
 //
@@ -9,7 +9,7 @@ import {
   corpus,
   diffAfter,
   predecessors,
-} from "../tests/support/sharedInstanceDiff.ts";
+} from "../tests/node/support/sharedInstanceDiff.ts";
 
 const args = [...Deno.args];
 const opt = (name: string, dflt: string): string => {
