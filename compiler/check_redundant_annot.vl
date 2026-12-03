@@ -54,7 +54,7 @@ import {
   tailValueLeaves,
   tsWritesParamNames,
 } from "./ast"
-import { nodeArrayElemTyIx, nodeTyIxOf, nodeTyOf } from "./check_node_tys"
+import { nodeArrayElemTyIx, nodeTyOf } from "./check_node_tys"
 import { identDeclOf } from "./symbols"
 import { nodeStartTok } from "./fmt_util"
 import { recAdAdoptedCall } from "./check_rec_adopt_rows"
@@ -64,7 +64,7 @@ import {
   redunAdoptedAnnots,
   redunEmptyAnnots,
   redunEmptyDecls,
-  redunEmptyWanted,
+  redunEmptyRow,
   redunTypedReadLets,
 } from "./check_state"
 import { demangleName } from "./check_suggest"
@@ -72,6 +72,7 @@ import { jwTokIsGenerated } from "./check_sym_occ"
 import { joinByWant } from "./check_tp_join"
 import { isNeverTy, isNullTy, nhOpen } from "./tyquery"
 import {
+  T,
   TY_BOOL,
   TY_ERR,
   TY_I32,
@@ -341,49 +342,45 @@ export function emptyCtorInit(ix: i32): boolean {
 // Notes binding `declIx`, annotated `annot` and initialized by an empty container, for
 // `redunEmptyFinish`; a walk that checks it again replaces the type.
 export function redunEmptyNote(declIx: i32, annot: i32) {
-  if !redunEmptyWanted || declExported(declIx) || !slotTyPlain(annot, []) {
+  if declExported(declIx) || !annotScalar(annot) { return 0 }
+  const r = redunEmptyRow[declIx] ?? -1
+  if r >= 0 {
+    redunEmptyAnnots[r] = annot
     return 0
   }
-  let i = 0
-  while i < redunEmptyDecls.length {
-    if redunEmptyDecls[i] == declIx {
-      redunEmptyAnnots[i] = annot
-      return 0
-    }
-    i = i + 1
-  }
+  redunEmptyRow[declIx] = redunEmptyDecls.length
   redunEmptyDecls.push(declIx)
   redunEmptyAnnots.push(annot)
   return 0
 }
 
-// Whether `t` is a type inference spells the same way at the same rep: no union, nullable, literal,
-// function or open part. A record is its own row whatever its fields hold.
-function slotTyPlain(t: i32, path: i32[]): boolean {
-  if t < 0 || tyPathCycles(t, path) { return false }
-  const sub = tyPathWith(t, path)
+// Whether annotation `t` is a list, map or set whose element, key and value are each a type a
+// store's own value has whatever it is delivered to: `i32`, `string` or `boolean`. Any other
+// element can be built at the slot's type, so inference from the stores is not the annotation.
+function annotScalar(t: i32): boolean {
+  if t < 0 { return false }
   const n = tyAt(t)
   return match n {
-    TyPrim => n.primName != "null" && n.primName != "void"
-    TyObj => true
-    TyArray => slotTyPlain(tyElemOf(n), sub)
-    TyMap => slotTyPlain(tyKeyOf(n), sub) && slotTyPlain(tyValOf(n), sub)
-    TyUnion | TyNullable | TyLit | TyFunc | TyVar | TyErr | TyNeg => false
+    TyArray => ownScalar(tyElemOf(n))
+    TyMap => ownScalar(tyKeyOf(n)) && (n.mSet == 1 || ownScalar(tyValOf(n)))
+    TyPrim | TyErr | TyObj | TyFunc | TyUnion | TyNullable | TyVar | TyLit | TyNeg => false
   }
 }
 
-// The redundant rows of the noted empty-container bindings: every use is a store or a read of the
-// container, the first is a store, and each stored key and value has the annotation's type on its
-// own, with nothing a destination types. Inference then gives exactly the annotation.
+function ownScalar(t: i32): boolean {
+  return t == TY_I32 || t == TY_STR || t == TY_BOOL
+}
+
+// The redundant rows of the noted empty-container bindings, once: every use is a store or a read
+// of the container, the first is a store, and each stored key and value has the annotation's type
+// on its own, with nothing a destination types. Inference then gives exactly the annotation. A
+// program with errors reports none, as `pinHintReport` withholds the rest.
 export function redunEmptyFinish() {
   const k = redunEmptyDecls.length
   if k == 0 { return 0 }
-  const candOf: {[i32]: i32} = Map()
-  let i = 0
-  while i < k {
-    candOf[redunEmptyDecls[i]] = i
-    i = i + 1
-  }
+  if T.diags.length > 0 { return redunEmptyDrop() }
+  const candOf = redunEmptyRow
+  let i = k
   const uses: i32[] = []
   const known: i32[] = []
   const first: i32[] = []
@@ -460,6 +457,13 @@ export function redunEmptyFinish() {
     }
     i = i + 1
   }
+  return redunEmptyDrop()
+}
+
+function redunEmptyDrop() {
+  redunEmptyDecls.clear()
+  redunEmptyAnnots.clear()
+  redunEmptyRow.clear()
   return 0
 }
 
@@ -517,23 +521,22 @@ function callStoreFits(annot: i32, prop: string, args: i32[]): boolean {
     && ownTyIs(args[1], tyValOf(a))
 }
 
-// Whether expression `ix` has type `want` on its own, with no destination's help: a plain integer
-// literal is `i32`, a string `string`, a boolean `boolean`; any other literal, a join, a lambda or
-// a generic call takes its type from where it lands, as an expression holding a number does
-// unless `want` is `i32`, the type such a number has unannotated.
+// Whether expression `ix`, stored at an `i32`, `string` or `boolean` slot `want`, has that type on
+// its own: a plain integer literal is `i32`, a string `string`, a boolean `boolean`. Any other
+// literal, a join, a lambda or a generic call takes its type from where it lands.
 function ownTyIs(ix: i32, want: i32): boolean {
   if ix < 0 || ix >= P.nodes.length { return false }
   const n = nodeAt(ix)
-  // The types an unannotated number lands at: in any other slot a number takes the slot's type.
-  const scalar = want == TY_I32 || want == TY_STR || want == TY_BOOL
+  const scalar = ownScalar(want)
   return match n {
     NumLit => want == TY_I32 && intLexPlain(n.numText)
     StrLit => want == TY_STR
     BoolLit => want == TY_BOOL
     Paren => ownTyIs(n.parInner, want)
-    Ident | Member | Index => tySame(nodeTyIxOf(ix), want)
+    // A name bound to a literal is built at the type its delivery asks (D3008); a scalar is not.
+    Ident | Member | Index => scalar && tySame(nodeTyOf(ix), want)
     Call => scalar && callOwnTyIs(n, ix, want)
-    BinExpr | Unary => scalar && !joinTypedByWant(ix) && tySame(nodeTyIxOf(ix), want)
+    BinExpr | Unary => scalar && !joinTypedByWant(ix) && tySame(nodeTyOf(ix), want)
     // A literal or join a destination types, a lambda, or no value.
     CharLit |
       NullLit |
@@ -575,7 +578,7 @@ function callOwnTyIs(n: Call, ix: i32, want: i32): boolean {
   if cn is Ident && fnIsGenericDecl(fnDeclIx[cn.identName] ?? -1) {
     return false
   }
-  return tySame(nodeTyIxOf(ix), want)
+  return tySame(nodeTyOf(ix), want)
 }
 
 // Whether `t` is a decimal integer literal that unannotated is an `i32`.

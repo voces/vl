@@ -11055,9 +11055,13 @@ names the store that fixed the binding. A slot an annotation fixed keeps the pla
 
 **A redundant annotation on an empty container is a hint** (the `redundant-type` stream, deleted by
 `vl check --fix`). It fires on `const|let x: T = Map()` (or `Set()`, `[]`) only when inference would
-give T at the same rep: T holds no union, every use is a store or a read, the first use is a store,
-and every stored key and value has T's type on its own, with no literal, join or generic call a
-destination types. It is decided when the program's uses are all checked, and only on `check`.
+give T at the same rep. T's element, key and value are each `i32`, `string` or `boolean`: a record,
+another number or a nested container can be built at the slot's type, which makes inference from
+the stores circular. Every use is a store or a read, the first use is a store, and every stored key
+and value has T's type on its own: no literal, join or generic call a destination types. The hint is
+decided on the first read of the stream, which a build never makes. On the 150 single-file corpus
+cases it fires on, `--fix` gives a module whose index-normalised disassembly is identical and whose
+run output is identical.
 
 Measured on a master seed (coordinator, 2026-12-03): bare `Map()`/`Set()` infer from writes, inside a
 generic body and when returned; `const m = Map(); m[x] = (m[x] ?? 0) + 1` returned as
