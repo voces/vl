@@ -245,7 +245,7 @@ impl Palette {
 fn value_flags(cmd: &str) -> &'static [&'static str] {
     match cmd {
         "run" => &["-e", "--compiler", "--out-dir", "--extern", "--case-timeout"],
-        "build" => &["-o", "--compiler"],
+        "build" => &["-o", "--compiler", "--dts"],
         "check" => &[
             "--compiler",
             "--severity",
@@ -11483,6 +11483,16 @@ fn unpack_opt_result(blob: &[u8]) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
     }
 }
 
+/// The `--dts` declaration the compiler instance renders from its last compile
+/// (`compiler/emit_dts.vl`); the host only carries the text.
+fn read_dts(store: &mut Store<()>, inst: &Instance) -> Result<String> {
+    let build = inst
+        .get_typed_func::<(), i32>(&mut *store, "dtsBuild")
+        .map_err(|_| stale_seed_for("--dts", "dtsBuild"))?;
+    build.call(&mut *store, ())?;
+    StrOut::probe(store, inst, "dts")?.read(store)
+}
+
 /// `vl build` — see the header comment and `vl help build`. Takes the FULL argv
 /// (flags are scanned across the whole command line, as they always were).
 /// `vl build`'s flags that take no value, and the `=` spellings that carry one (`--low-memory-unused`
@@ -11510,7 +11520,7 @@ const BUILD_EQ_FLAGS: &[&str] = &[
 ];
 
 /// `vl build`'s input: the first argument after `build` that is neither a flag nor the value of
-/// `-o` or `--compiler`, so a flag may come before or after it; a path that begins with `-` is
+/// `-o`, `--compiler` or `--dts`, so a flag may come before or after it; a path that begins with `-` is
 /// given after `--`. Any other argument is refused by name, never ignored (D3574).
 fn build_input(args: &[String]) -> Option<&str> {
     let mut input: Option<&str> = None;
@@ -11523,7 +11533,7 @@ fn build_input(args: &[String]) -> Option<&str> {
             }
             return args.get(i + 1).map(String::as_str);
         }
-        if a == "-o" || a == "--compiler" {
+        if a == "-o" || a == "--compiler" || a == "--dts" {
             if i + 1 >= args.len() {
                 build_arg_error(&format!("`{a}` needs a value after it"), None);
             }
@@ -11563,8 +11573,8 @@ fn build_arg_error(msg: &str, token: Option<&str>) -> ! {
         }
     }
     eprintln!(
-        "note: `vl build` takes -o <file>, --compiler <wasm>, -O, -O3, --names, --wat, \
---no-validate, --source-map, --stable-layout, --low-memory-unused[=<bytes>], --import-memory, \
+        "note: `vl build` takes -o <file>, --compiler <wasm>, --dts <file.d.ts>, -O, -O3, --names, \
+--wat, --no-validate, --source-map, --stable-layout, --low-memory-unused[=<bytes>], --import-memory, \
 --shared-memory=<pages>, --initial-memory=<size>, --max-memory=<size>, --heap-base=<n> and \
 --heap-limit=<n>; `vl help build` shows each."
     );
@@ -11677,8 +11687,11 @@ fn build_cmd(args: &[String]) -> Result<()> {
     // `_located`, so a written module the engine refuses names the function it came
     // from (D1578). The instance is read only on that failure path, and a module the engine
     // refuses is never stored in the compile cache, so a hit never needs one.
+    // `--dts` reads the declaration off the compiler instance, which a cache hit never has.
+    let dts_path = flag("--dts");
     let reads_session = (low_memory.is_some_and(|n| n > HEAP_BASE_DEFAULT) && link.heap.is_none())
-        || (link.import_memory && link.heap.is_none() && link.shared_pages.is_none());
+        || (link.import_memory && link.heap.is_none() && link.shared_pages.is_none())
+        || dts_path.is_some();
     // Keyed on the values staged, never on a filtered argv: flags are scanned anywhere, so
     // `-o --names` both names the output and turns names on.
     let staged = format!(
@@ -11756,6 +11769,15 @@ fn build_cmd(args: &[String]) -> Result<()> {
         }
         print_compile_gc_stats();
     }
+    // `--dts`: the compiler renders the declaration from the tables this compile left, so it is
+    // read now, before any later step reuses the instance; it is written beside the module below.
+    let dts_text = match (&dts_path, session.as_mut()) {
+        (Some(_), Some((store, inst))) => Some(read_dts(store, inst)?),
+        (Some(_), None) => {
+            bail!("vl build: `--dts` needs the compiler instance, and none was kept")
+        }
+        (None, _) => None,
+    };
     // `--source-map`: the map is made from the rows here, while they still describe these
     // bytes. Both sections it borrowed are appended after the code, so dropping them moves no
     // byte the map names; `vl-src` stays only in an unoptimized `--names` build, as before.
@@ -11927,6 +11949,10 @@ fn build_cmd(args: &[String]) -> Result<()> {
     }
     if let Some(mp) = &map_path {
         eprintln!("wrote {mp}");
+    }
+    if let (Some(dp), Some(text)) = (&dts_path, &dts_text) {
+        std::fs::write(dp, text).map_err(|e| Error::from(e).context(format!("writing `{dp}`")))?;
+        eprintln!("wrote {dp}");
     }
     // `--wat`: also write a `.wat` text dump beside the module (wasm-dis,
     // when present). Reflects the `-O`-optimized module if both are given.
