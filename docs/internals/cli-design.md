@@ -863,7 +863,7 @@ merge a function call is a direct call and a global access is a `global.get`/`gl
 defining unit's own global, and no `extern` import is left. `--rename-export-conflicts` is needed
 because the facade's re-export and the defining unit's own export share a name (the renamed
 copies are the only trace). An imported MUTABLE global re-exported through the facade is still
-one cell (pinned in `tests/vl_extern_global_test.ts`). The facade is the recipe for now, not an
+one cell (pinned in `tests/vl/extern_global.test.vl`). The facade is the recipe for now, not an
 `extern … from "module"` clause (`DECISIONS.md` §"Globals cross the wasm boundary"). Add the
 memory provider from the recipe above as one more input when the units use `--import-memory`.
 

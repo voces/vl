@@ -7213,7 +7213,7 @@ import a mutable global another unit (or the embedder) owns, and a unit to expor
   those. The alternative, a boolean-specific import name, would have changed the ABI every other
   host links against.
 
-Pinned by `tests/vl_extern_global_test.ts` (sections, a host `WebAssembly.Global` written from both
+Pinned by `tests/vl/extern_global.test.vl` (sections, a host `WebAssembly.Global` written from both
 sides, V8 and `wasm-merge` + `-O3` links, the mutability `LinkError`, the `vl run` refusal) and the
 `tests/cases/extern/global-*` / `error-global-*` fixtures.
 
