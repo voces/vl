@@ -14319,3 +14319,43 @@ code (it read as open), so `receiver-overloading.md` no longer lists it beside r
 newtypes.
 
 **Ruled by** the coordinator (2026-12-03), on SHOW-1's fix for D18336. The owner may overrule.
+
+## The compiler generates a module's TypeScript host declaration from its manifest; no hand-written `.d.ts` (coordinator ruled, 2026-12-03; owner may overrule) — DTS-1
+
+**`vl build <in> -o <out.wasm> --dts <out.d.ts>` writes `VlImports` and `VlExports` for the module
+it built, and that file is the only declaration of a VL module's host boundary.** The generator
+is VL (`compiler/emit_dts.vl`, read through the `dtsBuild`/`dtsAt`/`dtsLen` exports); the Rust
+host stages the flag and writes the bytes, with no type logic of its own. It reads the tables the
+import and export sections are written from in the same compile: the extern manifest (`ast.vl`
+`externAdd`, which now keeps each parameter's name), the print and fs floor flags, the export
+alias rows and `emitOneFuncType`'s result kind (`fnOwnResultKind`). So the declaration cannot
+name an import the binary lacks or miss one it has; `tests/vl_dts_test.ts` compares its members
+with `WebAssembly.Module.imports`/`exports` of the built module, on top of the golden.
+
+`VlImports` has one member per import-section module: `imports` (std's floor: the print family
+and any used `std:fs` intrinsic), `extern` (every `extern function` and `extern let`/`extern
+const` under its link name, a shared link name typed and named by its first declarer), and `env`
+under `--import-memory`. `VlExports` has the exported functions, exported scalar globals and
+`memory`.
+
+The mapping is the JS↔wasm default, because that is what a host receives with no glue:
+
+| VL | TS | note |
+| --- | --- | --- |
+| `i32`, `f32`, `f64` | `number` | |
+| `i64` | `bigint` | in both directions |
+| `boolean` | `number` | the raw ABI passes 0 or 1; the member's doc comment says so, since generated glue may convert it later |
+| `void` (result) | `void` | |
+| an extern or exported global | `WebAssembly.Global` | its doc comment names the type and mutability |
+| any WasmGC value (a `string`, `u8[]`, record) | `unknown` | a JS host can hold it but neither build nor read it |
+
+**No typed `instantiate`.** A `.d.ts` can only declare a function someone else implements, so it
+would be a second thing to keep in step with no generated body behind it. A loader writes
+`WebAssembly.instantiate(bytes, { ...imports })` and casts `instance.exports` to `VlExports`
+(the shape the test's host stub uses). **No `extern … from "module"`**: that clause is deferred
+(§"Globals cross the wasm boundary"), so today's import modules are `imports`, `extern` and
+`env`. Strings and `Buf` views across externs, with generated JS glue
+(`compiler-review-2026-11-29.md` item 19), are the next step, and they extend this generator
+rather than adding another one.
+
+**Ruled by** the coordinator (2026-12-03). The owner may overrule.

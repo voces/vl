@@ -1,0 +1,329 @@
+// A TypeScript declaration of a built module's host boundary (`vl build --dts`): `VlImports`,
+// one member per import-section module, and `VlExports`. Built after a compile from the tables
+// the import and export sections are written from — the extern manifest, the print and fs
+// floor flags and the export alias rows — so the declaration and the binary cannot disagree.
+// Scalars map to their JS marshalling (`i64` is a `bigint`); a WasmGC value is `unknown`.
+// Generated JS glue for strings and `Buf` is a later step and is meant to extend this generator.
+import {
+  FuncDecl,
+  Param,
+  TypeRef,
+  extGMut,
+  extGNames,
+  extGTys,
+  externArityAt,
+  externCount,
+  externGlobalCount,
+  externNameAt,
+  externParamAt,
+  externParamNameAt,
+  externRetAt,
+  i32ToStr,
+  nodeAt,
+} from "./ast"
+import { tyToStr } from "./check_types"
+import { inferRetTyIxByNode } from "./check_infer_ret"
+import { topLetScalarOf } from "./check_nj_join"
+import {
+  fsIntrinsicCount,
+  fsIntrinsicNameAt,
+  fsIntrinsicSig,
+} from "./check_intrinsics"
+import {
+  VKind,
+  fnStmts,
+  fsUsedAt,
+  gHelpU8New,
+  gImports,
+  gNeedsF32Print,
+  gNeedsF64Print,
+  gNeedsI64Print,
+  memUsed,
+  reExpName,
+  reExpTarget,
+} from "./emit_state"
+import {
+  exportGlobalShownRows,
+  exportPublicNames,
+  exportTargetSlots,
+  fnOwnResultKind,
+  memImported,
+} from "./emit_sections"
+import { vtKindOfParam } from "./emit_nullable_rets"
+
+let dtsText = ""
+
+// The TS type of a WasmGC reference, which a JS host can neither build nor read.
+function dtsOfReference(): string { return "unknown" }
+
+// The TS type a VL scalar spelling crosses as; any other spelling is a reference.
+function dtsOfSpelling(t: string): string {
+  if t == "i32" || t == "f32" || t == "f64" || t == "boolean" {
+    return "number"
+  }
+  if t == "i64" { return "bigint" }
+  if t == "void" || t == "never" || t == "" { return "void" }
+  return dtsOfReference()
+}
+
+// The TS type a wasm valtype kind crosses as: a scalar's JS marshalling; every other kind is a
+// reference.
+function dtsOfKind(k: VKind): string {
+  if k == "i32" || k == "f32" || k == "f64" { return "number" }
+  if k == "i64" { return "bigint" }
+  return dtsOfReference()
+}
+
+// `name` as a TS parameter name: `arg<i>` when the declaration gave none, and a trailing `_`
+// on a word TS reserves, which a parameter may not be called.
+function dtsParamName(name: string, i: i32): string {
+  if name == "" { return "arg" + i32ToStr(i) }
+  const reserved = [
+    "break", "case", "catch", "class", "const", "continue", "debugger",
+    "default", "delete", "do", "else", "enum", "export", "extends", "false",
+    "finally", "for", "function", "if", "import", "in", "instanceof", "new",
+    "null", "return", "super", "switch", "this", "throw", "true", "try",
+    "typeof", "var", "void", "while", "with",
+  ]
+  for w in reserved {
+    if w == name { return name + "_" }
+  }
+  return name
+}
+
+// The doc comment a member carries when a VL `boolean` crosses as its raw 0/1, or "".
+function dtsBoolNote(
+  boolParams: string[],
+  boolRet: boolean,
+  ind: string,
+): string {
+  if boolParams.length == 0 && !boolRet { return "" }
+  let what = ""
+  let i = 0
+  while i < boolParams.length {
+    if i > 0 { what = what + ", " }
+    what = what + "`" + boolParams[i] + "`"
+    i = i + 1
+  }
+  if boolRet {
+    if what != "" {
+      what = what + " and the result"
+    } else {
+      what = "The result"
+    }
+  }
+  let verb = " is a VL boolean"
+  if boolParams.length + (if boolRet { 1 } else { 0 }) > 1 {
+    verb = " are VL booleans"
+  }
+  return ind + "/** " + what + verb + ": the raw ABI passes 0 or 1. */\n"
+}
+
+// One std:fs intrinsic, typed from its `(T, …) => R` signature. Its `u8[]` is a WasmGC value,
+// so only a host that builds one (the `vl` CLI) can provide the member.
+function dtsFsMember(name: string, vlSig: string): string {
+  const close = vlSig.indexOf(") => ")
+  if close < 1 { return "    " + name + "(...args: unknown[]): unknown;\n" }
+  const inner = vlSig.slice(1, close)
+  let sig = ""
+  let n = 0
+  let from = 0
+  while from <= inner.length && inner.length > 0 {
+    let to = inner.slice(from, inner.length).indexOf(", ")
+    if to < 0 { to = inner.length } else { to = from + to }
+    if n > 0 { sig = sig + ", " }
+    sig = sig
+      + "arg"
+      + i32ToStr(n)
+      + ": "
+      + dtsOfSpelling(inner.slice(from, to))
+    n = n + 1
+    from = to + 2
+  }
+  return "    /** `"
+    + vlSig
+    + "`: only a host that builds WasmGC values provides it. */\n    "
+    + name
+    + "("
+    + sig
+    + "): "
+    + dtsOfSpelling(vlSig.slice(close + 5, vlSig.length))
+    + ";\n"
+}
+
+// The `imports` member: std's host floor, which `print` and `std:fs` lower to.
+function dtsImportsFloor(): string {
+  if gImports == 0 { return "" }
+  let out = "  /** The std host floor: `print` and `std:fs` lower to these. */\n  imports: {\n"
+  out = out + "    __print_i32__(value: number): void;\n"
+  out = out + "    __print_bool__(value: number): void;\n"
+  out = out + "    __print_char__(value: number): void;\n"
+  out = out + "    __print_str_flush__(): void;\n"
+  if gNeedsI64Print { out = out + "    __print_i64__(value: bigint): void;\n" }
+  if gNeedsF64Print { out = out + "    __print_f64__(value: number): void;\n" }
+  if gNeedsF32Print { out = out + "    __print_f32__(value: number): void;\n" }
+  let k = 0
+  while k < fsIntrinsicCount() {
+    if fsUsedAt(k) {
+      out = out + dtsFsMember(fsIntrinsicNameAt(k), fsIntrinsicSig(k))
+    }
+    k = k + 1
+  }
+  return out + "  };\n"
+}
+
+// One `extern function` link row as a method signature, named by its first declaration.
+function dtsExternFn(r: i32): string {
+  let sig = ""
+  const boolPs: string[] = []
+  let i = 0
+  while i < externArityAt(r) {
+    const nm = dtsParamName(externParamNameAt(r, i), i)
+    const ty = externParamAt(r, i)
+    if ty == "boolean" { boolPs.push(nm) }
+    if i > 0 { sig = sig + ", " }
+    sig = sig + nm + ": " + dtsOfSpelling(ty)
+    i = i + 1
+  }
+  const ret = externRetAt(r)
+  return dtsBoolNote(boolPs, ret == "boolean", "    ")
+    + "    "
+    + externNameAt(r)
+    + "("
+    + sig
+    + "): "
+    + dtsOfSpelling(ret)
+    + ";\n"
+}
+
+// The `extern` member: every `extern function` and `extern let`/`extern const`, by link name.
+function dtsExternMember(): string {
+  if externCount() == 0 && externGlobalCount() == 0 { return "" }
+  let out = "  /** Every `extern` the program declares, under its link name. */\n  extern: {\n"
+  let r = 0
+  while r < externCount() {
+    out = out + dtsExternFn(r)
+    r = r + 1
+  }
+  let g = 0
+  while g < externGlobalCount() {
+    let mut = "An immutable"
+    if extGMut[g] == 1 { mut = "A mutable" }
+    out = out
+      + "    /** "
+      + mut
+      + " `"
+      + extGTys[g]
+      + "` global (`"
+      + (if extGMut[g] == 1 { "extern let" } else { "extern const" })
+      + "`). */\n    "
+      + extGNames[g]
+      + ": WebAssembly.Global;\n"
+    g = g + 1
+  }
+  return out + "  };\n"
+}
+
+// Whether the annotation node `ty` spells `boolean`.
+function dtsAnnIsBool(ty: i32): boolean {
+  if ty < 0 { return false }
+  const t = nodeAt(ty)
+  if t is TypeRef { return t.tyName == "boolean" }
+  return false
+}
+
+// One exported function, typed by the valtype kinds `emitOneFuncType` writes for it.
+function dtsExportFn(name: string, ti: i32): string {
+  if ti < 0 || ti >= fnStmts.length { return "" }
+  const fn = nodeAt(fnStmts[ti])
+  if fn is FuncDecl {
+    let sig = ""
+    const boolPs: string[] = []
+    let i = 0
+    while i < fn.fnParams.length {
+      const pix = fn.fnParams[i]
+      let nm = ""
+      let ann = -1
+      const p = nodeAt(pix)
+      if p is Param {
+        nm = p.parName
+        ann = p.parType
+      }
+      nm = dtsParamName(nm, i)
+      const ty = dtsOfKind(vtKindOfParam(pix))
+      if ty == "number" && dtsAnnIsBool(ann) { boolPs.push(nm) }
+      if i > 0 { sig = sig + ", " }
+      sig = sig + nm + ": " + ty
+      i = i + 1
+    }
+    const rk = fnOwnResultKind(ti)
+    let ret = "void"
+    let boolRet = false
+    if rk != null {
+      ret = dtsOfKind(rk)
+      if ret == "number" {
+        if fn.fnRet >= 0 {
+          boolRet = dtsAnnIsBool(fn.fnRet)
+        } else {
+          const it = inferRetTyIxByNode(fnStmts[ti])
+          boolRet = it >= 0 && tyToStr(it) == "boolean"
+        }
+      }
+    }
+    return dtsBoolNote(boolPs, boolRet, "  ")
+      + "  "
+      + name
+      + "("
+      + sig
+      + "): "
+      + ret
+      + ";\n"
+  }
+  return ""
+}
+
+function dtsExports(): string {
+  const names = exportPublicNames()
+  const slots = exportTargetSlots()
+  const memExported = memUsed && !memImported()
+  let out = ""
+  let k = 0
+  while k < names.length && k < slots.length {
+    out = out + dtsExportFn(names[k], slots[k])
+    k = k + 1
+  }
+  for row in exportGlobalShownRows(names, memExported) {
+    out = out
+      + "  /** The module binding's `"
+      + topLetScalarOf(reExpTarget[row])
+      + "` cell. */\n  "
+      + reExpName[row]
+      + ": WebAssembly.Global;\n"
+  }
+  if gHelpU8New >= 0 {
+    out = out
+      + "  /** Builds the `u8[]` a std:fs intrinsic hands back; called by the host, not by a program. */\n"
+      + "  __vl_u8_new__(length: number): unknown;\n"
+      + "  __vl_u8_set__(list: unknown, index: number, byte: number): number;\n"
+  }
+  if memExported { out = out + "  memory: WebAssembly.Memory;\n" }
+  return out
+}
+
+// Builds the declaration from the tables the last compile left, and returns its length.
+export function dtsBuild(): i32 {
+  let out = "// Generated by `vl build --dts` from the module's import and export sections; do not edit.\n\n"
+  out = out
+    + "export interface VlImports {\n"
+    + dtsImportsFloor()
+    + dtsExternMember()
+  if memImported() {
+    out = out + "  env: {\n    memory: WebAssembly.Memory;\n  };\n"
+  }
+  out = out + "}\n\nexport interface VlExports {\n" + dtsExports() + "}\n"
+  dtsText = out
+  return dtsText.length
+}
+
+export function dtsLen() { return dtsText.length }
+export function dtsAt(j: i32) { return dtsText[j] }
