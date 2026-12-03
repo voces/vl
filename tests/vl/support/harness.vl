@@ -1,0 +1,77 @@
+// What a `tests/vl/` file that drives the binary needs: the variables `scripts/vl-test.sh`
+// sets, a spawn of the binary under test, and a module's printed lines.
+
+import { fail } from "std:test"
+import { getEnv } from "std:env"
+import { ProcessOutput, runProgram } from "std:process"
+import { IoError, readTextFile, writeTextFile } from "std:fs"
+import { decodeUtf8Lossy } from "std:utf8"
+import { split, startsWith } from "std:str"
+
+// The value of `$name`; fails the test when it is unset, which means the file ran outside
+// `scripts/vl-test.sh`.
+export function env(name: string): string {
+  const v = getEnv(name)
+  if v is string { return v }
+  fail("$" + name + " is unset; run this suite through scripts/vl-test.sh")
+}
+
+// Run the binary under test (`$VL_BIN`) with `args`; fails the test when it cannot start.
+export function vl(args: string[]): ProcessOutput {
+  const r = runProgram(env("VL_BIN"), args)
+  if r is ProcessOutput { return r }
+  fail("could not start " + env("VL_BIN") + ": " + r.msg)
+}
+
+// A fresh directory `$VL_TEST_TMP/<name>`, emptied if it exists; its path. Files run in
+// parallel, so each test names a directory of its own.
+export function scratchDir(name: string): string {
+  const dir = env("VL_TEST_TMP") + "/" + name
+  const r = runProgram("sh", ["-c", "rm -rf \"$0\" && mkdir -p \"$0\"", dir])
+  if r is IoError { fail("could not start sh: " + r.msg) }
+  if r.code != 0 { fail("could not make " + dir) }
+  return dir
+}
+
+// Write `text` to `<dir>/<name>`; the path written.
+export function writeIn(dir: string, name: string, text: string): string {
+  const path = dir + "/" + name
+  if writeTextFile(path, text) is IoError { fail("could not write " + path) }
+  return path
+}
+
+// `vl build <src> -o <out>` on the seed under test, with `flags` after it; fails the test on
+// a nonzero exit, quoting stderr. Returns `out`.
+export function build(src: string, out: string, flags: string[]): string {
+  const args = ["build", src, "-o", out, "--compiler", env("VL_COMPILER_WASM")]
+  for f in flags { args.push(f) }
+  const r = vl(args)
+  if r.code != 0 {
+    fail("vl build \{src}: rc \{r.code}\n\{decodeUtf8Lossy(r.stderr)}")
+  }
+  return out
+}
+
+// The stdout of `vl run <wasm>`, one entry per line; fails the test unless it exits 0.
+export function runLogs(wasm: string): string[] {
+  const r = vl(["run", wasm])
+  if r.code != 0 {
+    fail("vl run \{wasm}: rc \{r.code}\n\{decodeUtf8Lossy(r.stderr)}")
+  }
+  const text = decodeUtf8Lossy(r.stdout)
+  if text == "" { return [] }
+  const lines = split(text, "\n")
+  if lines[lines.length - 1] == "" { lines.pop() }
+  return lines
+}
+
+// The `// @log` lines a corpus fixture declares, in order.
+export function expectedLogs(fixture: string): string[] {
+  const text = readTextFile(fixture)
+  if text is IoError { fail("could not read " + fixture) }
+  const out: string[] = []
+  for l in split(text, "\n") {
+    if startsWith(l, "// @log ") { out.push(l.slice(8, l.length)) }
+  }
+  return out
+}
