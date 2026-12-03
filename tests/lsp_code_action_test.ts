@@ -403,3 +403,33 @@ Deno.test("cached prefer-const diagnostic yields the let->const fix end to end",
     `fixes: ${JSON.stringify(fixes.map((f) => f.title))}`,
   );
 });
+
+Deno.test("empty-container-contradicted rewrites the constructor from the diagnostic's payload", () => {
+  // The payload the checker raises (tests/selfhost_native_diag_code_test.ts pins it).
+  const src = 'const m = Map()\nm["k"] = 1\nm["j"] = "x"\n';
+  const data = {
+    line: ["1"],
+    col: ["10"],
+    endLine: ["1"],
+    endCol: ["15"],
+    text: ["Map<string, i32 | string>()"],
+  };
+  const fixes = quickFixesForDiagnostic(src, "empty-container-contradicted", rangeOf(2, 9, 12), data);
+  if (fixes.length !== 1) throw new Error(`want 1 fix, got ${fixes.length}`);
+  const got = applyEdit(src, fixes[0].edits[0]);
+  const want = 'const m = Map<string, i32 | string>()\nm["k"] = 1\nm["j"] = "x"\n';
+  if (got !== want) throw new Error(`want ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
+  if (fixes[0].title !== "Write `Map<string, i32 | string>()`") {
+    throw new Error(`title: ${fixes[0].title}`);
+  }
+  // A list's fix inserts the annotation after its name.
+  const lsrc = "const xs = []\nxs.push(1)\nxs.push(null)\n";
+  const ldata = { line: ["1"], col: ["8"], endLine: ["1"], endCol: ["8"], text: [": (i32 | null)[]"] };
+  const lf = quickFixesForDiagnostic(lsrc, "empty-container-contradicted", rangeOf(2, 0, 13), ldata);
+  const lgot = lf.length === 1 ? applyEdit(lsrc, lf[0].edits[0]) : "";
+  if (!lgot.startsWith("const xs: (i32 | null)[] = []\n")) throw new Error(`got ${JSON.stringify(lgot)}`);
+  if (lf[0].title !== "Annotate the list `(i32 | null)[]`") throw new Error(`title: ${lf[0].title}`);
+  // No payload (a key contradiction, or a map built away from its binding): no fix.
+  const none = quickFixesForDiagnostic(src, "empty-container-contradicted", rangeOf(2, 0, 1), {});
+  if (none.length !== 0) throw new Error(`want no fix, got ${JSON.stringify(none)}`);
+});

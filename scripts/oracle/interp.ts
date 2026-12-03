@@ -2708,7 +2708,7 @@ export class Interp {
       }
       case "float": return new Lit(null, e.v, false, parseRat(e.raw));
       case "str": return e.v;
-      case "interp": return e.parts.map((p) => typeof p === "string" ? p : this.render(this.eval(p, env, null))).join("");
+      case "interp": return e.parts.map((p) => typeof p === "string" ? p : this.renderHole(p, this.eval(p, env, null), env)).join("");
       case "bool": return e.v;
       case "null": return null;
       case "id": {
@@ -3117,6 +3117,52 @@ export class Interp {
   tagFits(f: { name: string; e: Expr } | undefined, t: Ty, env: Env): boolean {
     if (!f || !["str", "int", "bool", "float"].includes(f.e.k)) return true;
     try { return this.fits(this.eval(f.e, env, null), t, env); } catch { return true; }
+  }
+
+  // A hole over a user type calls its home renderer: the `toString(self: T)` the module that
+  // declares `T` holds, found by the hole's declared type, else by the type the value was built
+  // at (a union's member). Anything else renders as std's renderer does.
+  renderHole(e: Expr, v: Val, env: Env): string {
+    let st: Ty | null = null;
+    try { st = this.declTy(e, env) ?? this.staticTy(e, env); } catch { st = null; }
+    let f = st && st.k === "name" ? this.homeRenderer(st.name, env) : null;
+    // A union with no renderer of its own renders by the member the value is.
+    if (!f && st) {
+      let arms: Ty[] = [];
+      try {
+        const r = this.resolve(st, env);
+        arms = r.k === "union" ? r.arms : [];
+      } catch { arms = []; }
+      if (arms.length > 1) {
+        const arm = arms.find((a) => a.k === "name" && this.isTest(v, a, env, false));
+        if (arm && arm.k === "name") f = this.homeRenderer(arm.name, env);
+      }
+    }
+    if (!f && v instanceof Rec) {
+      const at = namedAt.get(v);
+      if (at) f = this.homeRenderer(at.name, at.env);
+    }
+    if (!f) return this.render(v);
+    const out = this.callFn(f, [{ name: null, v, e: null }], env, 0);
+    if (typeof out !== "string") throw new TypeFault("a home renderer returned " + show(out));
+    return out;
+  }
+
+  // `toString(self: T)` with `self` its one parameter, declared beside type `tn`, or null.
+  homeRenderer(tn: string, env: Env): Fn | null {
+    for (let e: Env | null = env; e; e = e.parent) {
+      const def = e.types.get(tn);
+      if (!def) continue;
+      if (def === "param") return null;
+      const home = tyDefHome.get(def) ?? e;
+      const fs = (home.fns.get("toString") ?? []).filter((f) => {
+        const p = f.decl.params;
+        return p.length === 1 && p[0].name === "self" && f.decl.tparams.length === 0 &&
+          p[0].ty?.k === "name" && p[0].ty.name === tn;
+      });
+      return fs.length === 1 ? fs[0] : null;
+    }
+    return null;
   }
 
   render(v: Val): string {

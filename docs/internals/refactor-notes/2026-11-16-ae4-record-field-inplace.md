@@ -84,7 +84,7 @@ filter was narrowed; the narrower filter caught 83 of the 84 refusals the wide s
   (`$VL_INLINE_REBOX` lifts it).
 - In a constant expression, the record operand must be a `struct.new`. The emitter writes only
   nested literal `struct.new`s there, so the `global.get` arm is reached only by a hand-written
-  module (`tests/vl_opt_inline_const_test.ts`).
+  module (`tests/node/opt_inline_const.ts`).
 
 No language-visible change: nested records stay reference-typed, and the rule holds only where
 reference and value semantics cannot be told apart.

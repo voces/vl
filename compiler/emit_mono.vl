@@ -1,4 +1,5 @@
 import { heldRetParamsOf } from "./held_flow"
+import { instHeldRetTy } from "./inst_ty"
 import {
   monoLamTplNote,
   monoLamTplReset,
@@ -426,8 +427,9 @@ import {
   instTemplateNote,
   memberIsTypeBound,
   memberMethodOf,
-  nodeSrc,
   nodeSrcNote,
+  nodeSrcOf,
+  nodeSrcOr,
   sidArrGet,
   sidArrPut,
   sidLookup,
@@ -9328,17 +9330,17 @@ function monoCallInstByName(calleeIx: i32, instFe: i32, instName: string) {
   return 0
 }
 
-// The instance's return annotation node: `elabRetOf` substituted through its binding, or the
-// rep `retRep` its returned parameter is delivered at (`elabCallArgRep`) where that is a bundle's
-// or a wider record, or `heldRep` one read out of a holder only it fills is, where that is wider; the declared node where it names no type parameter; -1 for none, -2 when a
-// union it mints cannot be registered. `ELAB_REP_NO_ROW` is a recorded failure.
+// The instance's return annotation node: `elabRetOf` substituted through its binding, or the rep
+// `retRep` its returned parameter is delivered at where that is a bundle's or a wider record, or
+// `heldRet` (`instHeldRetTy`); the declared node where it names no type parameter; -1 for none, -2 when
+// a union it mints cannot be registered. `ELAB_REP_NO_ROW` is a recorded failure.
 function monoInstanceRet(
   fn: FuncDecl,
   ek: i32,
   tps: string[],
   retRep: i32,
   retParam: i32,
-  heldRep: i32,
+  heldRet: i32,
   pinned: string[],
   pinTys: i32[],
 ): i32 {
@@ -9359,7 +9361,7 @@ function monoInstanceRet(
   let r = elabRetOf(ek)
   // A parameter delivered at a wider record than its type is returned at that record.
   if r >= 0 && retRep >= 0 && recRepWidens(r, retRep) { r = retRep }
-  if r >= 0 && heldRep >= 0 && recRepWidens(r, heldRep) { r = heldRep }
+  if r >= 0 && heldRet >= 0 { r = heldRet }
   if r < 0 {
     if fn.fnRet < 0 { return -1 }
     return emitFail(
@@ -9416,9 +9418,9 @@ export function litAliasTyOrSelf(t: i32): i32 {
 function monoArgSrcOf(a: i32): i32 {
   let x = unwrapParen(a)
   const seen: i32[] = []
-  while x >= 0 && (nodeSrc[x] ?? -1) >= 0 && !i32ListHas(seen, x) {
+  while x >= 0 && (nodeSrcOf(x)) >= 0 && !i32ListHas(seen, x) {
     seen.push(x)
-    x = nodeSrc[x] ?? -1
+    x = nodeSrcOf(x)
   }
   return x
 }
@@ -10348,6 +10350,8 @@ function monoMakeInstanceGo(
       // Parameters delivered at two reps return at none of them.
       heldRep = if heldRep == -1 || hr == heldRep { hr } else { -2 }
     }
+    // Its result with their type variable at that rep, where the rep is wider (`instHeldRetTy`).
+    const heldRet = instHeldRetTy(monoOrigNode[origFe], ek, heldParams, heldRep)
     // Everything this build mints is demanded under this instance.
     elabWalkPush(ek)
     cadWalkFn.push(0 - 3)
@@ -10361,7 +10365,7 @@ function monoMakeInstanceGo(
       k.tps,
       retRep,
       retParam,
-      heldRep,
+      heldRet,
       pinned,
       pinTys,
     )
@@ -10898,7 +10902,7 @@ function monoCoerceFnValueTys(
             monoTyClosedFn(det)
             && monoFrameIsGenericInstance(ctx)
             && (i32ListHas(mfrMinted, unwrapParen(y))
-              || i32ListHas(mfrMinted, nodeSrc[unwrapParen(y)] ?? -1))
+              || i32ListHas(mfrMinted, nodeSrcOf(unwrapParen(y))))
             && !monoTyClosedFn(elabStampAt(unwrapParen(y), ctx))
             && monoSlotPinNameTys(exprIx, path, ctx, ptys, pft) == ""
           ) {
@@ -11127,7 +11131,7 @@ function monoWrittenGenLetFrame(at: i32, ctx: i32): i32[] {
   if !(d is LetDecl) || d.letType >= 0 || d.letKw != "let" { return none }
   if !monoLetWrittenIn(lf) { return none }
   if d.letInit < 0 { return none }
-  const src = nodeSrc[lf[1]] ?? -1
+  const src = nodeSrcOf(lf[1])
   const srcKey = if src >= 0 { monoDeclCanon(src) } else { -1 }
   if (
     !(monoWrittenLetGen[monoDeclCanon(lf[1])]
@@ -16551,7 +16555,7 @@ function monoRecordOpen(x: i32, t: i32, wf: i32) {
 // Whether node `x` belongs to frame `wf` alone: any frame but a generic one, whose instances
 // each own a copy of the body (`nodeSrc`), so the template's own node is shared.
 function monoNodeOwnedBy(x: i32, wf: i32): boolean {
-  return !monoFrameIsGenericInstance(wf) || (nodeSrc[x] ?? -1) >= 0
+  return !monoFrameIsGenericInstance(wf) || (nodeSrcOf(x)) >= 0
 }
 
 // The value of field `name`, an open list of functions `fty`, in each record literal of `stored`
@@ -16620,7 +16624,7 @@ function monoStoredSlotFnTy(lf0: i32[], path: string[], vals: i32[][]): i32 {
   let pinFts: i32[] = []
   let pins = monoDeclPathKeys(lf, path, false, pinFts)
   // A generic instance's copy of a literal keys no slot of its own: its template's slots do.
-  const src = nodeSrc[lf0[1]] ?? -1
+  const src = nodeSrcOf(lf0[1])
   if pins.length == 0 && src >= 0 {
     lf = [lf0[0], src]
     pins = monoDeclPathKeys(lf, path, false, pinFts)
@@ -19161,7 +19165,7 @@ function monoElemFnPinTys(
 ): boolean {
   const got: i32[] = []
   // An instance's clone of the element reads its calls at the template's parameter.
-  const p = nodeSrc[par] ?? par
+  const p = nodeSrcOr(par)
   const ok = elabValueAgreedCallTys(p, skip, got)
     || (monoElemArgNamesFn(arg, ctx)
     && monoElemPinTysUnder(p, bNames, bTys, skip, got))
@@ -22091,7 +22095,7 @@ function monoArgClosedTyIn(ax: i32, ctx: i32, pinTy: i32): i32 {
     const seen: i32[] = []
     while src >= cwIxCoveredLen() && !i32ListHas(seen, src) {
       seen.push(src)
-      src = nodeSrc[src] ?? -1
+      src = nodeSrcOf(src)
     }
     const from = if ctx >= 0 { elabKeyAt(ctx) } else { elabWalkTop() }
     const dt = if src >= 0 { elabArgDeliveredTy(src, from) } else { -1 }
@@ -27812,7 +27816,7 @@ function monoBindingAdoptInit(i: i32, k: i32) {
   if (et >= 0 && et < T.tys.length && elabTyClosed(et) && !tyHoldsHole(et)) {
     // A captured binding holds a one-element cell of the value the elaboration types.
     const cl = cboxCellLits[d.letInit]
-      ?? (cboxCellLits[nodeSrc[d.letInit] ?? -1] ?? -1)
+      ?? (cboxCellLits[nodeSrcOf(d.letInit)] ?? -1)
     const io = tyAt(it)
     if cl >= 0 && io is TyArray && tySameSealed(tyElemOf(io), et) {
       if monoSameTyCtor(bt, it) { nodeTyRecord(i, it) }

@@ -10,45 +10,9 @@
 // except under SELFHOST_NATIVE_ALIGN=1, where a missing one fails.
 //
 // Run: node --test tests/node/
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import process from "node:process";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { runWasmBytes } from "../../playground/src/runtime.ts";
-
-const ROOT = fileURLToPath(new URL("../../", import.meta.url));
-const VL = process.env.VL_HARNESS_BIN ||
-  join(ROOT, "scripts/vl-host/target/release", process.platform === "win32" ? "vl.exe" : "vl");
-const COMPILER = join(ROOT, "build/vl-compiler.wasm");
-
-const missing = !existsSync(VL) ? "missing vl binary" : !existsSync(COMPILER) ? "missing seed wasm" : "";
-if (missing && process.env.SELFHOST_NATIVE_ALIGN === "1") {
-  throw new Error(`SELFHOST_NATIVE_ALIGN=1 but ${missing}; a gated run does not skip`);
-}
-const SKIP = missing
-  ? `${missing}. Build: (cd scripts/vl-host && cargo build --release); scripts/refresh-compiler.sh`
-  : false;
-
-/** Compile VL source to wasm bytes through the native tool, with the tree's own std. */
-const build = (src: string): Uint8Array => {
-  const tmp = mkdtempSync(join(tmpdir(), "vl-playground-runtime-"));
-  try {
-    const f = join(tmp, "t.vl");
-    const o = join(tmp, "t.wasm");
-    writeFileSync(f, src);
-    const r = spawnSync(VL, ["build", f, "-o", o, "--compiler", COMPILER], {
-      env: { ...process.env, RUST_BACKTRACE: "0", VL_STD: join(ROOT, "std"), VL_COMPILER_WASM: COMPILER },
-      encoding: "utf8",
-    });
-    if (r.status !== 0) throw new Error(`vl build failed: ${(r.stderr ?? "").trim()}`);
-    return new Uint8Array(readFileSync(o));
-  } finally {
-    rmSync(tmp, { recursive: true, force: true });
-  }
-};
+import { build, SKIP } from "./support/vl.ts";
 
 // `tests/vl_std_random_test.ts`'s BYTES_SRC: two 4,099-byte draws, their lengths, how often they
 // agree, and how many bits are set.

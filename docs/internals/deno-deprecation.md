@@ -128,15 +128,59 @@ already removes it; spend effort only on the genuinely Deno-specific residue (J1
   `vl_extern_link`'s merged modules. `vl_print_imports` and `vl_host_gc_constructors` read
   imports with `importEntries` (`tests/support/wasmSections.ts`, checked against V8's list on 18
   modules) instead of `WebAssembly.Module`.
-- **Open, the rest of J1:** sites whose claim is a JS embedder's, for `node --test`: the
-  `linkV8` halves and JS-function externs of `vl_extern_link`, `vl_extern`, `vl_extern_global`;
-  `vl_import_memory` (`vl run` refuses the link flags); the views in `vl_initial_memory` and
-  `vl_shared_memory`; the Workers of `vl_shared_memory` and `vl_shared_memory_bands`; V8's trap
-  offsets in `vl_addr2line`; the playground runtime in `playground_lsp_wasm` and
-  `playground_trap_frames`. Smaller: `vl_opt_inline_const` (a hand-written module importing
-  `env.print`), and the import/export reads in `vl_extern`, `vl_extern_global`, `vl_addr2line`.
-  `scripts/wasm-runner-census.vl` matches only `WebAssembly.instantiate` and misses
-  `new WebAssembly.Instance` and the playground's `runProgram`, so it lists only part of this.
+- **PR 6, the extern suites (2026-12-03).** The JS embedder's half of `extern` moved to
+  `tests/node/extern.ts`: the JS-function externs of `vl_extern` (`: void` in every position, a
+  `: void` link, the `: never` trap, the loop variable), `vl_extern_global`'s host
+  `WebAssembly.Global` cells, live exported globals and its link (with the mutability
+  LinkErrors), and `vl_extern_link`'s three instance links, over units now shared through
+  `tests/support/externUnits.ts`. The Deno halves read sections with `importEntries`/
+  `exportEntries` and run `vl_extern_global`'s merged modules on `nativeRun`. The `node --test`
+  files share `tests/node/support/vl.ts`. 25 tests became 26 (16 Deno, 10 Node): the export test
+  split into its section read and its instance.
+- **PR 7, the memory suites (2026-12-03).** Their JS-embedder halves moved to `node --test`:
+  `tests/node/import_memory.ts` (a host-owned `env.memory`, the heap window at run time, two
+  merged units over one memory), `tests/node/initial_memory.ts` (a view kept across an
+  allocation), `tests/node/shared_memory.ts` (the Workers, the single-thread two-instance release,
+  growth to the max) and `tests/node/shared_memory_bands.ts` (the whole of
+  `vl_shared_memory_bands`, deleted). The Workers are `node:worker_threads` behind a web-Worker
+  shim (`tests/node/support/workers.ts`), so each worker source is unchanged; a mutated
+  expectation in each Worker suite fails. The Deno halves keep the module shape (read with
+  `importEntries`/`exportEntries` and `memoryLimits`), the flags' refusals and warnings, and
+  `vl run`; the redundant `WebAssembly.validate` is gone. 40 tests became 42 (24 Deno, 18 Node):
+  two shape-and-instance tests split.
+- **PR 8, trap offsets, the playground and the optimizer host (2026-12-03).**
+  - `vl_addr2line`'s cases that trap a module on V8 and map the printed offset moved to
+    `tests/node/addr2line.ts`. The two that need no trap stay on Deno.
+  - `playground_lsp_wasm` and `playground_trap_frames` moved whole to
+    `tests/node/playground_lsp_wasm.ts` and `tests/node/playground_trap_frames.ts`, and left
+    ci.yml's editor list. They test browser code on the seed, and `playground_trap_frames` grades
+    `runProgram`'s compile and diagnostic, which `jsHostTrapFrames` does not, so it was kept
+    rather than deleted.
+  - `vl_opt_inline_const` became `tests/node/opt_inline_const.ts`. Its optimizer is
+    `compiler/optHost.ts` (the seed and binaryen.js on one engine), a JS embedder's `-O` chain.
+    Its hand-written module now prints through `imports.__print_f64__`, so the optimized output
+    runs on native `vl run`.
+  - Counts: 47 tests, 47 after (2 Deno, 45 Node). A mutated expectation fails in each moved
+    file.
+- **The census is widened (2026-12-03).** `scripts/wasm-runner-census.vl` derives its population
+  from every engine spelling (`WebAssembly.instantiate`, `new WebAssembly.Instance`,
+  `new WebAssembly.Module`, `WebAssembly.compile`, `WebAssembly.validate`), from an import of a
+  `tests/support/` module whose code has one (`sharedInstance.ts`, `sharedInstanceDiff.ts`), and
+  from the playground's `runProgram`, over `tests/*.ts` and `tests/node/*.ts`. A new role,
+  `seed host`, is a file that runs the compiler seed itself on a JS engine (the LSP and playground
+  checkers, the one-instance probes). Each role's line splits Deno from Node. At the switch
+  (after #11581 merged): 64 files; 4 oracle shards, 22 standalone (12 Deno, 10 Node), 37 seed
+  hosts (36 Deno, 1 Node), 1 seed ABI.
+  - One Deno file still instantiates emitted wasm: `vl_dts_test.ts` (#11581, `vl build --dts`)
+    runs the module under a host stub that `deno check` types against the generated `.d.ts`. Its
+    claim is a TypeScript host's, so it is a `node --test` candidate once the stub is checked by
+    `tsc` or Node's type stripping. Every other Deno `standalone` runs its modules on `nativeRun`
+    or `vl run`, or compiles with the seed and runs natively.
+  - Emitted wasm also meets V8 through `WebAssembly.validate`, in four seed hosts that check the
+    module they just compiled in-process (`vl_instance_state_leak`, `vl_parse_replay`,
+    `vl_shared_instance_order`, `playground_claim_invalid_module`).
+  - The 36 Deno seed hosts are J2's TS-infra and probe population. They leave Deno with their
+    runner, not one by one as J1 sites.
 - **The 13 V8-only `@skip` cases run (2026-12-03).** The fs/args floor cases carried `@skip`
   because V8 could not build a WasmGC value; the oracle runs modules natively now, so all 13 are
   graded. `intrinsics/fs-roundtrip.vl` and `std/fs-write.vl` gained the `@hint` each was never

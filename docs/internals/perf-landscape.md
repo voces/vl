@@ -1403,3 +1403,48 @@ commands for the five worst rows:
   hazard
 - `bench-arrays-matmul.md` — the 4-level representation ladder and the V8-vs-wasmtime control that
   pins the cause on Cranelift
+
+## Parked: monomorphization for a program whose only higher-order code is concrete
+
+Coordinator ruling, 2026-12-03 (PERF-2). Trigger to unpark: the compiler adopts a function-typed
+parameter.
+
+`monomorphize` runs when a program has a generic declaration or when `monoHasConcreteHOFParam()`
+finds a concrete parameter of function type (callback specialization). The compiler has neither, so
+one comparator parameter turns the whole pass on. Measured on master b285d50c3 with `srSort`'s
+boolean flag restored to `before: (a: i32, b: i32) => boolean`, L2 self-compile fuel was
+121,656,961,055 → 127,463,172,754 (+4.77%). `monomorphize` itself rose 0.149G → 2.635G:
+`monoPruneTemplates` 0.67G, `monoPinLamAtDelivery` 0.29G, `monoProgTopOf` 0.26G, `monoWalkFnBody`
+0.20G, `fnTagValueArms` 0.17G, the rest under 0.11G each. The other +3.3G was the miss-path
+`nodeSrc` hash probe under `elabTyRecorded`/`scopeTyAt`, which #11596 removed (−0.76% L2 in this
+scenario).
+
+**What specialization buys.** A variant compiler whose `monoHasConcreteHOFParam()` answers false
+builds 28 of 10,566 programs (tests/cases plus every bench main.vl) differently, and no benchmark:
+each imports a std generic, so mono runs either way. All 28 keep their exit code and output.
+Their run fuel totals 284.0M with specialization and 301.0M without (+6.0%), mostly two hot
+indirect-call loops: `functions/tail-call-depth-void-union-indirect.vl` +8.9% (101.0M → 110.0M)
+and `functions/tail-call-depth-void-arm-value.vl` +4.4% (183.0M → 191.0M). So the pass stays on.
+
+The other 26 of the 28 (all in tests/cases), each a small count where the percentage is noise:
+`closures/` concrete-hof-specialization, lambda-empty-list-of-deeply-nested-record,
+collapsing-union-closure-param, fn-value-nullable-fn-param, remade-callback-call-records-type,
+nullable-record-list-fn-value, value-call-arg-takes-param-shape, fn-value-call-result-readonly-view,
+lambda-widens-struct-field, single-literal-result-fn-value,
+fn-record-list-and-map-value-rows-keyed-by-type, loop-var-shadows-callback-param,
+uncalled-lambda-fn-param-call, lift-callback-specialised-host; `literal-unions/`
+coalesce-baked-callback-nullable-atom, one-literal-nullable-lambda-and-null-list,
+fn-value-lambda-adopts-num-litunion; `types/` numlitunion-alias-under-closure-type,
+coalesce-callee-param-fn-value, newtype-record-twin-of-union-arm; `simd/f32x4-function-values`;
+`soundness/recursive-callback-read-only-keeps-narrowing`; `expressions/optchain-receiver-scratch-frames`;
+`functions/` nested-same-name-fn-value, never-callback-specialized-value-positions;
+`modules/lift-callback-host-across-modules`.
+
+**The scoped pass, sketched.** When the concrete-HOF test is the only trigger (no generic
+declaration, no annotated callback key), run only `monoSpecializeConcrete` over the call sites of
+the concrete higher-order functions, and skip `monoShadowRename`, `monoPruneTemplates` (there are
+no templates), `monoProgTopOf`, the lambda pins at delivery and the `P.nodes`-wide lambda loops:
+the 2.5G above. Risk: those passes also write tables later stages read (fnTag rows, elaboration join
+rows), so the scoped pass must leave the same tables for such a module. Bar: the 28 programs and
+the tests/cases A/B identical, `regress.vl` and the capability probes at 0 runs→not-runs, and the
+L2 of the comparator tree above as the cost reading.

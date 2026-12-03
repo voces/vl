@@ -3,7 +3,7 @@
 //
 //   1. THE IMPORT SECTION IS THE MANIFEST. Declarations fold to one import per NAME, in the
 //      `extern` namespace and not `imports` — the split a host uses to tell a user extern
-//      from a std intrinsic. Read through `WebAssembly.Module.imports` (see `sections`).
+//      from a std intrinsic. Read from the module's bytes (see `sections`).
 //   2. AN `export extern` PUBLISHES A VL NAME, NEVER A WASM ONE — the export section of a
 //      module whose only export is an extern is empty.
 //   3. A MODULE-PRIVATE EXTERN is unreachable from another module, by either route.
@@ -11,9 +11,9 @@
 //      enforcement half of the design; a fixture that ran it would just fail.
 //   5. `vl check` NEEDS NO PROVIDER. The same program checks clean, because checking a
 //      program never instantiates it.
-//   6. A `: void` EXTERN IS A RESULT-LESS IMPORT (D1997). Its fixture builds, runs every
-//      call position in order against a host that provides it, and links to another
-//      unit's `export function f(a: i32): void` — the engine compares the two functypes.
+//
+// A JS embedder's half — a JS function or `WebAssembly.Global` as the import, and units linked
+// as separate instances — is `tests/node/extern.ts`, under `node --test`.
 //
 // The `vl_` prefix is load-bearing: it is one of the globs `ci-native` auto-discovers
 // (tests/ci_seed_coverage_test.ts). GATING is the usual one — `SELFHOST_NATIVE_ALIGN=1`
@@ -22,7 +22,7 @@
 // @test-timing native
 
 import { COMPILER, ROOT, VL, exists } from "./support/tree.ts";
-import { vlHostImports } from "../compiler/vlHostImports.ts";
+import { type ExportEntry, exportEntries, type ImportEntry, importEntries } from "./support/wasmSections.ts";
 
 const STD = `${ROOT}/std`;
 const CASES = `${ROOT}/tests/cases/extern`;
@@ -54,21 +54,9 @@ const tmp = async (name: string, src: string): Promise<string> => {
   return p;
 };
 
-type Sections = {
-  externs: WebAssembly.ModuleImportDescriptor[];
-  imports: WebAssembly.ModuleImportDescriptor[];
-  exports: WebAssembly.ModuleExportDescriptor[];
-};
+type Sections = { externs: ImportEntry[]; imports: ImportEntry[]; exports: ExportEntry[] };
 
-/**
- * Build `entry` and read its import/export sections through `WebAssembly.Module`.
- *
- * The engine is the reader, deliberately: `ci-native` installs no npm packages, so
- * `node_modules/.bin/wasm-dis` exists on a developer box and nowhere else — a suite that
- * shells out to it is green here and red in CI. `WebAssembly.Module.imports` /
- * `.exports` need no toolchain, and V8 parses this module's WasmGC types already (the
- * corpus oracle instantiates them), so compiling it is also a validity check.
- */
+/** Build `entry` and read its import and export sections from the module's bytes. */
 const sections = async (entry: string): Promise<Sections> => {
   const dir = await Deno.makeTempDir({ prefix: "vl_extern_sect_" });
   const out = `${dir}/entry.wasm`;
@@ -77,21 +65,23 @@ const sections = async (entry: string): Promise<Sections> => {
     if (built.code !== 0) {
       throw new Error(`\`vl build ${entry}\` exited ${built.code}\n${built.err}`);
     }
-    const mod = new WebAssembly.Module(await Deno.readFile(out));
-    const imports = WebAssembly.Module.imports(mod);
+    const bytes = await Deno.readFile(out);
+    const imports = importEntries(bytes);
     return {
       imports,
       externs: imports.filter((i) => i.module === "extern"),
-      exports: WebAssembly.Module.exports(mod),
+      exports: exportEntries(bytes),
     };
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
 };
 
+const KINDS = ["function", "table", "memory", "global", "tag"];
+
 /** `module.name (kind)` per entry, for a failure message that names what it found. */
-const show = (xs: WebAssembly.ModuleImportDescriptor[]): string =>
-  xs.map((i) => `${i.module}.${i.name} (${i.kind})`).join(", ");
+const show = (xs: ImportEntry[]): string =>
+  xs.map((i) => `${i.module}.${i.name} (${KINDS[i.kind]})`).join(", ");
 
 Deno.test({
   name: "extern: two modules declaring one extern emit ONE import, in the `extern` namespace",
@@ -103,7 +93,7 @@ Deno.test({
         `want exactly 1 \`extern\` import, got ${s.externs.length}: ${show(s.externs)}`,
       );
     }
-    if (s.externs[0].name !== "nowMillis" || s.externs[0].kind !== "function") {
+    if (s.externs[0].name !== "nowMillis" || s.externs[0].kind !== 0) {
       throw new Error(
         `want \`extern.nowMillis (function)\`, got ${show(s.externs)}`,
       );
@@ -137,7 +127,7 @@ Deno.test({
       );
     }
     for (const name of want) {
-      if (!s.externs.some((i) => i.name === name && i.kind === "function")) {
+      if (!s.externs.some((i) => i.name === name && i.kind === 0)) {
         throw new Error(`no \`extern.${name} (function)\` entry: ${show(s.externs)}`);
       }
     }
@@ -146,7 +136,7 @@ Deno.test({
     if (s.exports.length !== 0) {
       throw new Error(
         `an exported extern leaked into the wasm export section: ${
-          s.exports.map((e) => `${e.name} (${e.kind})`).join(", ")
+          s.exports.map((e) => `${e.name} (${KINDS[e.kind]})`).join(", ")
         }`,
       );
     }
@@ -304,120 +294,6 @@ Deno.test({
       }
     } finally {
       await Deno.remove(p.replace(/\/[^/]+$/, ""), { recursive: true });
-    }
-  },
-});
-
-/** Build `entry` to a module, throwing the compiler's stderr on a non-zero exit. */
-const buildModule = async (entry: string): Promise<WebAssembly.Module> => {
-  const dir = await Deno.makeTempDir({ prefix: "vl_extern_void_" });
-  const out = `${dir}/out.wasm`;
-  try {
-    const built = await vl(["build", entry, "-o", out]);
-    if (built.code !== 0) {
-      throw new Error(`\`vl build ${entry}\` exited ${built.code}\n${built.err}`);
-    }
-    return new WebAssembly.Module(await Deno.readFile(out));
-  } finally {
-    await Deno.remove(dir, { recursive: true });
-  }
-};
-
-Deno.test({
-  name: "extern: a `: void` extern is called in every statement position, in order",
-  ignore: !ENABLED,
-  fn: async () => {
-    const mod = await buildModule(`${CASES}/void-result.vl`);
-    const calls: number[] = [];
-    const { imports } = vlHostImports([]);
-    // The top level runs as the start function, so instantiating IS running it.
-    new WebAssembly.Instance(mod, {
-      imports,
-      extern: {
-        sink: (a: number) => {
-          calls.push(a);
-        },
-      },
-    });
-    const want = [1, 2, 3, 4, 5, 6, 7, 8, 90, 11, -1];
-    if (calls.join(",") !== want.join(",")) {
-      throw new Error(`want sink calls ${want.join(",")}, got ${calls.join(",")}`);
-    }
-  },
-});
-
-Deno.test({
-  name: "extern: a `: void` extern links to another unit's `: void` export",
-  ignore: !ENABLED,
-  fn: async () => {
-    const dir = await Deno.makeTempDir({ prefix: "vl_extern_link_" });
-    try {
-      // Unit A holds TWO functions, so the link also covers D1999: each functype is its own
-      // rectype, the same type the import declares, which is what lets the engine match them.
-      await Deno.writeTextFile(
-        `${dir}/a.vl`,
-        "export function f(a: i32): void {\n  print(a * 2)\n}\n" +
-          "export function other(a: i32): i32 { return a + 1 }\n",
-      );
-      await Deno.writeTextFile(`${dir}/b.vl`, "extern function f(a: i32): void\nf(21)\nf(5)\n");
-      const logs: string[] = [];
-      const { imports } = vlHostImports(logs);
-      const a = new WebAssembly.Instance(await buildModule(`${dir}/a.vl`), { imports });
-      // A result list that disagreed with the export's would be a LinkError here.
-      new WebAssembly.Instance(await buildModule(`${dir}/b.vl`), {
-        imports,
-        extern: { f: a.exports.f },
-      });
-      if (logs.join(",") !== "42,10") {
-        throw new Error(`want logs 42,10, got ${logs.join(",")}`);
-      }
-    } finally {
-      await Deno.remove(dir, { recursive: true });
-    }
-  },
-});
-
-Deno.test({
-  name: "extern: a `: never` extern is a result-less import, and a call that returns traps (D2027)",
-  ignore: !ENABLED,
-  fn: async () => {
-    const dir = await Deno.makeTempDir({ prefix: "vl_extern_never_" });
-    try {
-      await Deno.writeTextFile(
-        `${dir}/a.vl`,
-        "export function exit(code: i32): void {\n  print(code * 10)\n}\n",
-      );
-      const logs: string[] = [];
-      const { imports } = vlHostImports(logs);
-      const a = new WebAssembly.Instance(await buildModule(`${dir}/a.vl`), { imports });
-      const mod = await buildModule(`${CASES}/never-result.vl`);
-      // A result list on the import would make linking the `: void` export a LinkError.
-      let trapped = "";
-      try {
-        new WebAssembly.Instance(mod, { imports, extern: { exit: a.exports.exit } });
-      } catch (e) {
-        trapped = e instanceof WebAssembly.RuntimeError ? "trap" : `other: ${e}`;
-      }
-      if (trapped !== "trap" || logs.join(",") !== "2,yes!,20") {
-        throw new Error(`want logs 2,yes!,20 then a trap, got ${logs.join(",")} / ${trapped}`);
-      }
-    } finally {
-      await Deno.remove(dir, { recursive: true });
-    }
-  },
-});
-
-Deno.test({
-  name: "extern: a module-scope loop variable spelled like an extern is the variable, not the import",
-  ignore: !ENABLED,
-  fn: async () => {
-    const mod = await buildModule(`${CASES}/loop-var-shadows-extern.vl`);
-    const logs: string[] = [];
-    const { imports } = vlHostImports(logs);
-    new WebAssembly.Instance(mod, { imports, extern: { g: () => 999 } });
-    const want = "11,21,12,22,999";
-    if (logs.join(",") !== want) {
-      throw new Error(`want logs ${want}, got ${logs.join(",")}`);
     }
   },
 });
