@@ -165,12 +165,8 @@ vl_hoist_trap_iteration_test.ts 0.3
 vl_deep_is_walker_test.ts 0.3
 vl_as_cast_trap_message_test.ts 0.3
 vl_effects_summary_test.ts 0.2
-vl_check_std_diag_test.ts 0.2
 vl_check_hygiene_test.ts 0.2
 vl_ufcs_import_suffix_test.ts 0.2
-vl_check_module_lint_test.ts 0.2
-vl_check_exclude_test.ts 0.2
-vl_empty_array_cast_hint_test.ts 0.2
 vl_std_cmd_test.ts 0.1
 vl_query_entry_only_test.ts 0.1
 vl_diag_span_test.ts 0.1
