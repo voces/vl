@@ -206,6 +206,7 @@ import {
   TS_UNION,
   annTsOf,
   arenaEpochNow,
+  arenaRefWritesNow,
   callHasTyArgs,
   callNever,
   callRestPacked,
@@ -238,6 +239,7 @@ import {
   mkObjLit,
   mkProgram,
   mkStr,
+  nodeChildrenPush,
   nodeToks,
   opDeclOpOf,
   ovCandText,
@@ -1021,6 +1023,7 @@ let vcEpTokN = 0
 let vcEpDeclN = 0
 let vcEpTplN = 0
 let vcEpDupN = 0
+let vcEpRefs = -1
 
 // Releases the bank. Every entry token load takes it, since that load is what precedes a
 // fresh parse; module mode and the graph lint take it for the same reason, one module ahead.
@@ -1038,6 +1041,7 @@ function vcEpBank(src: string, root: i32): i32 {
   vcEpSrc = src
   vcEpRoot = root
   vcEpEpoch = arenaEpochNow()
+  vcEpRefs = arenaRefWritesNow()
   vcEpNodeN = P.nodes.length
   vcEpTokN = nodeToks.length
   vcEpDeclN = declNameTok.length
@@ -1049,14 +1053,17 @@ function vcEpBank(src: string, root: i32): i32 {
 // The banked root for `src` when the check left that tree intact, or -1. What a check leaves,
 // table by table, is `perf-opportunities-2026-09.md` §B6c: rows APPENDED past these lengths,
 // which the pop drops; four spellings rewritten in place, which the sweep's own bank puts
-// back; and six slot rewrites, which the epoch retires the bank for.
+// back; slot rewrites and renames, which the epoch and the ref-write count retire it for.
 function vcEpReplay(src: string): i32 {
   if vcEpEpoch < 0 || vcEpRoot < 0 { return -1 }
-  if arenaEpochNow() != vcEpEpoch { return -1 }
+  if arenaEpochNow() != vcEpEpoch || arenaRefWritesNow() != vcEpRefs {
+    return -1
+  }
   if vcEpSrc != src { return -1 }
   if P.nodes.length < vcEpNodeN || nodeToks.length < vcEpTokN { return -1 }
   if declNameTok.length < vcEpDeclN || tplHole.length < vcEpTplN { return -1 }
   if recDupField.length < vcEpDupN { return -1 }
+  if vcEpPointsPast(vcEpNodeN) { return -1 }
   canonRestoreSpellings()
   while P.nodes.length > vcEpNodeN { P.nodes.pop() }
   sidNodeTruncate(vcEpNodeN)
@@ -1065,6 +1072,22 @@ function vcEpReplay(src: string): i32 {
   while tplHole.length > vcEpTplN { tplHole.pop() }
   while recDupField.length > vcEpDupN { recDupField.pop() }
   return vcEpRoot
+}
+
+// Whether a banked node's child is a row the check appended: an `is` given its minted content
+// check, or a declaration pushed onto the program. The pop would leave that child dangling.
+const vcEpKids: i32[] = []
+function vcEpPointsPast(n: i32): boolean {
+  let i = 0
+  while i < n {
+    while vcEpKids.length > 0 { vcEpKids.pop() }
+    nodeChildrenPush(i, vcEpKids)
+    for k in vcEpKids {
+      if k >= n { return true }
+    }
+    i = i + 1
+  }
+  return false
 }
 
 // The top-level names a single-source program declared under an ambient function's name, each
@@ -1858,6 +1881,10 @@ function lintSrcRun(): i32 {
   // below are what a re-parse needs, and there is nothing to re-parse.
   const banked = vcEpReplay(vcSource())
   if banked >= 0 {
+    // The checker marked never-returning calls by type, per instance; the lint reads the
+    // declaration-only marks a re-parse would leave.
+    callNever = sparseNew(0)
+    markNeverCallsByDecl()
     lintSetSource(vcSource())
     plusLinksFor(0, vcSource())
     importedNamesBuild(0)
