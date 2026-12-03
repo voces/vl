@@ -80,14 +80,14 @@ oracle_new_cells() {
       seed="$(sed -E 's/^[a-z]+_s([0-9]+)_.*/\1/' <<< "$cell")"
       path="/tmp/oc/$cell.vl"
       case "$cell" in
-        ar_*) gen="deno run -A scripts/oracle/gen.ts /tmp/oc --seed $seed --count $COUNT" ;;
-        da_*) gen="deno run -A scripts/oracle/gen_data.ts /tmp/oc --seed $seed --count $COUNT" ;;
-        ho_*) gen="deno run -A scripts/oracle/gen_hof.ts /tmp/oc --seed $seed --count $COUNT" ;;
+        ar_*) gen="node scripts/oracle/gen.ts /tmp/oc --seed $seed --count $COUNT" ;;
+        da_*) gen="node scripts/oracle/gen_data.ts /tmp/oc --seed $seed --count $COUNT" ;;
+        ho_*) gen="node scripts/oracle/gen_hof.ts /tmp/oc --seed $seed --count $COUNT" ;;
         *) gen="scripts/oracle/fuzz.sh --seeds $seed --count $COUNT --gen rep --keep /tmp/oc"; path="/tmp/oc/cases/$cell.vl" ;;
       esac
       echo "✗ $verdict $cell"
       echo "    regenerate: mkdir -p /tmp/oc && $gen"
-      echo "    compare:    scripts/vl-host/target/release/vl run $path; deno run -A scripts/oracle/oracle.ts run $path"
+      echo "    compare:    scripts/vl-host/target/release/vl run $path; node scripts/oracle/oracle.ts run $path"
     done
 }
 

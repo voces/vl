@@ -9,7 +9,8 @@
 // unwritten parameter or result checks at (`fnTys`), which is inference; it is read only to pick
 // such a function's arm in a union of function types. Every other type it reads is its own.
 
-import { Expr, FnDecl, lex, parse, Parser, Stmt, Ty, Unsupported } from "./syntax.ts";
+import { readFileSync } from "node:fs";
+import { type Expr, type FnDecl, lex, parse, Parser, type Stmt, type Ty, Unsupported } from "./syntax.ts";
 import { type T25Resolver, useJoin } from "./t25.ts";
 
 export class Trap extends Error {}
@@ -20,7 +21,7 @@ export class LitFault extends Unsupported {}
 
 // ── values ─────────────────────────────────────────────────────────────────────────
 // i32 = JS number, i64 = bigint, f64/f32 = Flt, exact constant (E9.1, T2.4) = Lit.
-export class Flt { constructor(public v: number, public w: 32 | 64) {} }
+export class Flt { v: number; w: 32 | 64; constructor(v: number, w: 32 | 64) { this.v = v; this.w = w; } }
 // A float constant also carries its exact rational value `q` while it has one (E9.1).
 // `radix` is 0, or the pattern width of the widest radix literal in the tree (32 or 64, T2.3).
 // `wideDec`: the tree holds a decimal literal outside i32, which makes a radix tree i64-wide.
@@ -37,9 +38,13 @@ export class Lit {
   trap64 = false; // its 64-bit reading divides by zero
   arm: Expr | null = null; // a join's taken float constant arm, for an f32 peer to fold again (Q9)
 
-  constructor(public i: bigint | null, public f: number | null, public radix: number | boolean, public q: [bigint, bigint] | null = null) {}
+  i: bigint | null;
+  f: number | null;
+  radix: number | boolean;
+  q: [bigint, bigint] | null;
+  constructor(i: bigint | null, f: number | null, radix: number | boolean, q: [bigint, bigint] | null = null) { this.i = i; this.f = f; this.radix = radix; this.q = q; }
 }
-export class Rec { constructor(public f: Map<string, Val>) {} }
+export class Rec { f: Map<string, Val>; constructor(f: Map<string, Val>) { this.f = f; } }
 
 // The f32 nearest the integer `n`, ties to even, rounded once (a double first would round twice).
 function bigToF32(n: bigint): number {
@@ -200,7 +205,7 @@ function adoptedTy(spelling: string): Ty | null {
 // The empty `[]`, `Map()` or `Set()` a container was built from: the program's writes into it fix
 // its element (D18027). A map's write is its key and value, as a `KV`.
 const siteOf = new WeakMap<object, object>();
-export class KV { constructor(public k: Val, public v: Val) {} }
+export class KV { k: Val; v: Val; constructor(k: Val, v: Val) { this.k = k; this.v = v; } }
 
 // A container write in the program text: `recv.push(x)`, `recv.add(x)`, `recv.set(k, x)` or
 // `recv[k] = x`, whose receiver is a name the scanned body binds or sees. Each operand is a
@@ -288,19 +293,19 @@ export function writeSig(v: Val | KV): string {
   if (v instanceof Lit) return v.i !== null ? "int" : "float";
   return numKind(v) ?? (v === null ? "null" : Array.isArray(v) ? "list" : typeof v === "object" ? v.constructor.name : typeof v);
 }
-export class Fn { constructor(public decl: FnDecl, public env: Env) {} }
-export class Bi { constructor(public name: string, public call: (args: Val[], ctx: Interp) => Val) {} }
+export class Fn { decl: FnDecl; env: Env; constructor(decl: FnDecl, env: Env) { this.decl = decl; this.env = env; } }
+export class Bi { name: string; call: (args: Val[], ctx: Interp) => Val; constructor(name: string, call: (args: Val[], ctx: Interp) => Val) { this.name = name; this.call = call; } }
 export const VOID = Symbol("void");
 export type Val = number | bigint | Flt | Lit | boolean | string | null | Val[] | Rec | VMap | VSet | Fn | Bi | typeof VOID;
 
-class Ret { constructor(public v: Val) {} }
-class Brk { constructor(public label: string | null, public v: Val | undefined = undefined) {} }
+class Ret { v: Val; constructor(v: Val) { this.v = v; } }
+class Brk { label: string | null; v: Val | undefined; constructor(label: string | null, v: Val | undefined = undefined) { this.label = label; this.v = v; } }
 // The value a `break v` left a loop with, by the loop's body (S6.4).
 const brkVals = new WeakMap<Stmt[], Val>();
-class Cont { constructor(public label: string | null) {} }
+class Cont { label: string | null; constructor(label: string | null) { this.label = label; } }
 // A bare `as` that failed: the enclosing function returns null (E8.2), or, for a cast selecting a
 // member of a union, the operand itself, the remainder (DECISIONS.md "a union `as` puts its remainder").
-class NullOut { constructor(public v: Val = null) {} }
+class NullOut { v: Val; constructor(v: Val = null) { this.v = v; } }
 
 // `tree`: an un-annotated `const`'s float constant tree, folded again at each read's use type (E9.1).
 // `init`: an un-annotated binding's initializer, which `staticTy` reads its static type through.
@@ -403,7 +408,8 @@ export class Env {
   lookupPlace(k: string): Val | undefined {
     return this.places.has(k) ? this.places.get(k) : this.parent?.lookupPlace(k);
   }
-  constructor(public parent: Env | null) {}
+  parent: Env | null;
+  constructor(parent: Env | null) { this.parent = parent; }
   lookup(n: string): Box | null {
     return this.vars.get(n) ?? this.parent?.lookup(n) ?? null;
   }
@@ -1054,7 +1060,10 @@ export class Interp {
   scopes: [Stmt[], Env][] = [];
   scopesOf = new Map<Stmt[], number>();
   litFed = new Set<object>();
-  constructor(public fuel = 5_000_000, public prior: Map<object, Val[]> | null = null, public pins: Map<object, Val[]> | null = null) {}
+  fuel: number;
+  prior: Map<object, Val[]> | null;
+  pins: Map<object, Val[]> | null;
+  constructor(fuel = 5_000_000, prior: Map<object, Val[]> | null = null, pins: Map<object, Val[]> | null = null) { this.fuel = fuel; this.prior = prior; this.pins = pins; }
 
   // The writes the program text holds into each empty-literal site, resolved through the scopes
   // this run entered: a write in an arm not taken or a closure never called pins its list as an
@@ -2059,7 +2068,7 @@ export class Interp {
     if (m === null) throw new Unsupported("module import cycle");
     if (!m) {
       this.fileMods.set(path, null);
-      const src = Deno.readTextFileSync(path);
+      const src = readFileSync(path, "utf8");
       const off = 1_000_000 * (this.stdMods.size + this.fileMods.size + 8);
       const prog = new Parser(lex(src).map((t) => ({ ...t, line: t.line + off }))).program();
       moduleFacts.load?.(path, off);
@@ -2098,7 +2107,7 @@ export class Interp {
     this.stdMods.set(from, null);
     if (!STD_SOURCE.has(from)) return null;
     let src: string;
-    try { src = Deno.readTextFileSync(new URL("../../std/" + from.slice(4) + ".vl", import.meta.url)); } catch { return null; }
+    try { src = readFileSync(new URL("../../std/" + from.slice(4) + ".vl", import.meta.url), "utf8"); } catch { return null; }
     const off = 1_000_000 * (this.stdMods.size);
     const prog = new Parser(lex(src).map((t) => ({ ...t, line: t.line + off }))).program();
     const ambient = new Env(null);

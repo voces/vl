@@ -3,14 +3,17 @@
 // program is one tuple of those axes; the file name carries the tuple, so a verdict groups by it.
 // Like gen_hof.ts the programs carry no expectation; the oracle supplies it.
 //
-//   deno run -A scripts/oracle/gen_fnval.ts <out-dir> [--set pairwise|all|none] [--seed S]
+//   node scripts/oracle/gen_fnval.ts <out-dir> [--set pairwise|all|none] [--seed S]
 //                                           [--compose N] [--list]
 // `--set pairwise` (the default) writes a fixed set covering every pair of axis values; `all` the
 // whole filtered product; `none` neither. `--compose N` adds N programs whose holder is a path of
 // two or three field and element steps (`[{ f: m }]` read as `a[0].f`), the other axes drawn at
 // random from the legal tuples; `--seed` picks them. `--list` prints the tuples and writes nothing.
 
+import { mkdirSync, writeFileSync } from "node:fs";
+import process from "node:process";
 import { Rng } from "./gen_hof.ts";
+import { fileURLToPath } from "node:url";
 
 export const AXES = {
   holder: ["param", "copy", "local", "modlet", "field", "elem"],
@@ -339,8 +342,8 @@ export function pairwiseBy<T extends Record<string, string>>(legalSet: T[], name
   return out;
 }
 
-if (import.meta.main) {
-  const args = Deno.args;
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
   const dir = args[0];
   const flag = (n: string, d: string) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : d; };
   const set = flag("--set", "pairwise");
@@ -351,9 +354,9 @@ if (import.meta.main) {
   if (args.includes("--list")) {
     for (const t of tuples) console.log(tupleName(t));
     console.error(`gen_fnval: ${tuples.length} of ${all.length} legal tuples`);
-    Deno.exit(0);
+    process.exit(0);
   }
-  Deno.mkdirSync(dir, { recursive: true });
-  for (const t of tuples) Deno.writeTextFileSync(`${dir}/fv_${tupleName(t)}.vl`, program(t));
-  for (const c of composed(seed, compose)) Deno.writeTextFileSync(`${dir}/fc_${c.name}.vl`, c.src);
+  mkdirSync(dir, { recursive: true });
+  for (const t of tuples) writeFileSync(`${dir}/fv_${tupleName(t)}.vl`, program(t));
+  for (const c of composed(seed, compose)) writeFileSync(`${dir}/fc_${c.name}.vl`, c.src);
 }
