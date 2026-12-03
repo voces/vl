@@ -56,7 +56,7 @@
 
 import { readFileSync, statSync } from "node:fs";
 import { test } from "node:test";
-import { holdoutTest } from "../support/holdouts.ts";
+import { holdoutTest } from "./support/holdouts.ts";
 import { fileURLToPath } from "node:url";
 import { nativeRun } from "./support/nativeRun.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
