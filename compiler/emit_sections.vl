@@ -72,6 +72,8 @@ import {
   irRebuildBegin,
   irRebuildEnd,
   irShadowBegin,
+  irStartKept,
+  irStartKeptDrop,
 } from "./ir_build"
 import { irAstKind, irInitProgressHook, irStartPrologueHook } from "./ir_lower"
 import {
@@ -1358,6 +1360,9 @@ export type LocalFrame = {
 }
 
 let preFrames: {[i32]: LocalFrame} = Map()
+// Each start body's frame its prebuild kept, by start body (-1 the single start, else the init
+// function's index), which its claim reopens.
+let preStartFrames: {[i32]: LocalFrame} = Map()
 
 export function localFrameTake(
   nLocals: i32,
@@ -2275,7 +2280,12 @@ function emitStartBodyCode(out: u8[], k: i32) {
   uSinkFired = 0
   uSinkCanon = false
   envCacheOpen(-1)
+  // A start body whose prebuild kept its IR reopens the frame that build left.
+  const lf = startFrameKept(k, nStartLocals)
+  if lf != null { localFramePut(lf) }
   fbBeginFunc(0, nStartLocals)
+  const rows = if lf != null { lf.lfRows } else { null }
+  if rows != null { fbLazyRowsPut(rows) }
   const ent = startMergeOrder()
   // A start body the IR claims (the single start, or init function `k`) has its code entry
   // written by the lowering, in the frame laid out above, and legacy's does not run.
@@ -2285,11 +2295,21 @@ function emitStartBodyCode(out: u8[], k: i32) {
   const orderGi: i32[] = []
   startIrOrder(ent, order, orderGi)
   coalChainsPrimeStart(order)
-  if irClaimStart(order, orderGi, k < 0, out) {
+  if irClaimStart(order, orderGi, k < 0, k, out) {
     fbEndFunc()
     return 0
   }
   return emitUnclaimed(startUnit)
+}
+
+// Start body `k`'s frame its prebuild kept, taken for its claim, or null where none is kept. A
+// frame whose declared locals the claim counts apart is dropped with the IR built in it.
+function startFrameKept(k: i32, nStartLocals: i32): LocalFrame | null {
+  const lf = preStartFrames[k]
+  preStartFrames.delete(k)
+  if lf != null && irStartKept(k) && lf.lfNLocals == nStartLocals { return lf }
+  irStartKeptDrop(k)
+  return null
 }
 
 // Empties the emit-time scope and loop bookkeeping before the start body is lowered.
@@ -7987,6 +8007,7 @@ function fnAddrTakenRuns(n: i32): i32 {
 function prebuildFns(n: i32) {
   irPrebuildReset()
   preFrames = Map()
+  preStartFrames = Map()
   instHeaderReset()
   if gInstShadow != 0 { instShadowResetHook() }
   if gInstShadowAsked != 0 && gInstShadow == 0 {
@@ -8049,7 +8070,8 @@ function prebuildAgain(cis: i32[]) {
 }
 
 // FNREP R2a: each start body built once before any claim, framed as its claim frames it
-// (`emitStartFnCode`, `emitInitFnCode`), so the decision sees its places; nothing is kept.
+// (`emitStartFnCode`, `emitInitFnCode`), so the decision sees its places; a body the re-type does
+// not touch keeps its IR and its frame (`preStartFrames`) for its claim.
 function prebuildStarts() {
   emitCurFnIx = -1
   emitCurFnPos = -1
@@ -8101,7 +8123,9 @@ function prebuildStartBody(k: i32) {
   const orderGi: i32[] = []
   startIrOrder(ent, order, orderGi)
   coalChainsPrimeStart(order)
-  irPrebuildStart(order, orderGi, k < 0)
+  if irPrebuildStart(order, orderGi, k < 0, k) {
+    preStartFrames[k] = localFrameTake(nStartLocals, true, framePredsNow())
+  }
   fbEndFunc()
   return 0
 }

@@ -1006,8 +1006,9 @@ axis(
 // The same callback beside 800 long bodies that call nothing, against the loop. Mono's passes
 // before the walk read only the statements holding a function value, so the bodies cost the
 // callback nothing. The override walks every unit and prebuilds starts once a program has any
-// function value, which the loop arm does not make. The bar is deliberately tight: fuel is a
-// count, and the margin is the compiler changing.
+// function value, which the loop arm does not make; a start the re-type does not touch is claimed
+// from that build. The bar is deliberately tight: fuel is a count, and the margin is the compiler
+// changing.
 const genOneCallbackLongBodies = (n: number, lam: boolean): string => {
   const o: string[] = ["type Fact = { k: i32, v: i32 }"];
   for (let k = 0; k < n; k++) {
@@ -1036,7 +1037,7 @@ const genOneCallbackLongBodies = (n: number, lam: boolean): string => {
 };
 axis(
   "one list callback beside many long bodies",
-  1.10,
+  1.09,
   "A `monomorphize` pass before the walk (`monoFlowReads`, `monoInertReach`, `monoCallReturnedRecReads`, compiler/emit_mono.vl) is reading statements that hold no function value.",
   (d) =>
     twoFiles(
