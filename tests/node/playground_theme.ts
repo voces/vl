@@ -5,8 +5,9 @@
 // sync with the copy in main.ts; the logic is small and stable.
 //
 // Run with:
-//   deno test -A --no-check tests/playground_theme_test.ts
+//   node --test tests/node/playground_theme.ts
 
+import { test } from "node:test";
 type Mode = "light" | "dark";
 
 /**
@@ -35,7 +36,7 @@ const assertEquals = <T>(actual: T, expected: T, msg?: string): void => {
 // ---------------------------------------------------------------------------
 // Scenario 1: OS=dark, user is in AUTO (showing dark).
 //   Click once → next=light, which ≠ system(dark) → pin "light" override.
-Deno.test("auto(OS=dark): click once pins light", () => {
+test("auto(OS=dark): click once pins light", () => {
   assertEquals(
     nextThemeState("dark", "dark"),
     { override: "light", mode: "light" },
@@ -45,7 +46,7 @@ Deno.test("auto(OS=dark): click once pins light", () => {
 
 // Scenario 2: OS=dark, user has "light" pinned (showing light).
 //   Click again → next=dark, which === system(dark) → clear override (back to AUTO).
-Deno.test("pinned-light(OS=dark): click reverts to auto(dark)", () => {
+test("pinned-light(OS=dark): click reverts to auto(dark)", () => {
   assertEquals(
     nextThemeState("light", "dark"),
     { override: null, mode: "dark" },
@@ -55,7 +56,7 @@ Deno.test("pinned-light(OS=dark): click reverts to auto(dark)", () => {
 
 // Scenario 3: OS=light, user is in AUTO (showing light).
 //   Click → next=dark, which ≠ system(light) → pin "dark".
-Deno.test("auto(OS=light): click once pins dark", () => {
+test("auto(OS=light): click once pins dark", () => {
   assertEquals(
     nextThemeState("light", "light"),
     { override: "dark", mode: "dark" },
@@ -65,7 +66,7 @@ Deno.test("auto(OS=light): click once pins dark", () => {
 
 // Scenario 4: OS=light, user has "dark" pinned (showing dark).
 //   Click → next=light, which === system(light) → clear override (back to AUTO).
-Deno.test("pinned-dark(OS=light): click reverts to auto(light)", () => {
+test("pinned-dark(OS=light): click reverts to auto(light)", () => {
   assertEquals(
     nextThemeState("dark", "light"),
     { override: null, mode: "light" },
