@@ -14335,4 +14335,93 @@ families differently was an accident, not a contract, and `f32 == 3` meaning any
 `f32 == 3.0` would surprise everyone. Two values that are not literals keep the mutual-assignability
 rule.
 
+## A type parameter only a function-typed result names is bound by that result's uses (coordinator ruled, 2026-12-03) — D16564
+
+**The rule.** A call of a generic whose type parameter no parameter names and only its
+function-typed result names (`function mkId<A>(): (x: A) => A`), with no destination to bind it,
+holds that parameter open for the uses of its result, as `rtpHoldOpen` holds one open through a list
+element. Each call has its own `A`. The first use that fixes it binds it: a direct call
+(`mkId()(1.5)`), a call through a `const` or a once-bound `let`, or an escape into a typed
+destination (an argument, a `return`, a record field, an annotated `let`). The binding is written
+as the call's type arguments by the pin phase (`tyArgApply`, the "No default type" mechanism
+D16411 built), so the instance is keyed at the check. Nothing is added to the function-storage arms.
+
+**No use and conflict mirror `settleHeldPins`.**
+
+* **No use:** the parameter takes the default (`i32`) and the program runs, as an unpinned held
+  list row does. It is not refused.
+* **Conflict:** two uses that ask two types refuse the call, naming both uses and where each is.
+
+**Remainders, refused with a sentence that names the arm.**
+
+* A use at a generic body's own type parameter (`v(t)` in `h<T>`) binds nothing, because it asks a
+  different type per instance. Write `mkId<T>()`.
+* A result that leaves two such parameters open (`mk2<A, B>(): (a: A, b: B) => A`).
+* The method spelling (`n.mkF()`), which takes no type arguments. The direct call binds.
+
+The reassigned `let` needs no arm of its own. A second `mkId()` assigned into `v` takes `v`'s
+type as its destination, and a later use at another type is the conflict above.
+
 **Ruled by** the coordinator (2026-12-03), for the issues lane. The owner may overrule.
+
+## std time types follow Temporal's Instant/Plain* split (coordinator ruled, 2026-12-03; owner asked for the comparison) — #11548
+
+**`std:date`'s types are Temporal's, measured against Temporal, java.time, jiff/chrono and Go
+`time` in `docs/internals/std-date-design.md` (the evidence).** The four answers:
+
+1. **An instant is its own type**: `Instant = new i64`, nanoseconds since the epoch, beside
+   `Duration = new i64`. A brand is free, and it refuses mixing an instant with a duration.
+2. **Nanosecond precision**, as Temporal, java.time and jiff have. The i64 range, 1677 to
+   2262, is a machine timestamp's range (Go's `UnixNano`); a seconds-plus-nanos pair would be a
+   record that allocates. Wide-range dates are the civil types' job.
+3. **An exact `Duration`, and Temporal's names**: `PlainDate`, `PlainTime` and `PlainDateTime`
+   replace a `UtcDate`, and conversions carry a `Utc` suffix that stays true when zones arrive.
+   Calendar spans (`Period`, `Span`) wait for a consumer.
+4. **IANA zones come later, in a separate `std:tz` over an embedded tzdb**, as jiff, chrono-tz,
+   the JRE and Go ship one; an extern cannot carry a zone name. No name above changes.
+
+Locale formatting (Intl, CLDR) is out of scope for std. `std:time` gains an additive
+`now(): Instant`; `nowMillis` and `monotonicNanos` are unchanged.
+
+**Ruled by** the coordinator (2026-12-03), after the owner asked for the comparison. The owner
+may overrule.
+
+## The compiler generates a module's TypeScript host declaration from its manifest; no hand-written `.d.ts` (coordinator ruled, 2026-12-03; owner may overrule) — DTS-1
+
+**`vl build <in> -o <out.wasm> --dts <out.d.ts>` writes `VlImports` and `VlExports` for the module
+it built, and that file is the only declaration of a VL module's host boundary.** The generator
+is VL (`compiler/emit_dts.vl`, read through the `dtsBuild`/`dtsAt`/`dtsLen` exports); the Rust
+host stages the flag and writes the bytes, with no type logic of its own. It reads the tables the
+import and export sections are written from in the same compile: the extern manifest (`ast.vl`
+`externAdd`, which now keeps each parameter's name), the print and fs floor flags, the export
+alias rows and `emitOneFuncType`'s result kind (`fnOwnResultKind`). So the declaration cannot
+name an import the binary lacks or miss one it has; `tests/vl_dts_test.ts` compares its members
+with `WebAssembly.Module.imports`/`exports` of the built module, on top of the golden.
+
+`VlImports` has one member per import-section module: `imports` (std's floor: the print family
+and any used `std:fs` intrinsic), `extern` (every `extern function` and `extern let`/`extern
+const` under its link name, a shared link name typed and named by its first declarer), and `env`
+under `--import-memory`. `VlExports` has the exported functions, exported scalar globals and
+`memory`.
+
+The mapping is the JS↔wasm default, because that is what a host receives with no glue:
+
+| VL | TS | note |
+| --- | --- | --- |
+| `i32`, `f32`, `f64` | `number` | |
+| `i64` | `bigint` | in both directions |
+| `boolean` | `number` | the raw ABI passes 0 or 1; the member's doc comment says so, since generated glue may convert it later |
+| `void` (result) | `void` | |
+| an extern or exported global | `WebAssembly.Global` | its doc comment names the type and mutability |
+| any WasmGC value (a `string`, `u8[]`, record) | `unknown` | a JS host can hold it but neither build nor read it |
+
+**No typed `instantiate`.** A `.d.ts` can only declare a function someone else implements, so it
+would be a second thing to keep in step with no generated body behind it. A loader writes
+`WebAssembly.instantiate(bytes, { ...imports })` and casts `instance.exports` to `VlExports`
+(the shape the test's host stub uses). **No `extern … from "module"`**: that clause is deferred
+(§"Globals cross the wasm boundary"), so today's import modules are `imports`, `extern` and
+`env`. Strings and `Buf` views across externs, with generated JS glue
+(`compiler-review-2026-11-29.md` item 19), are the next step, and they extend this generator
+rather than adding another one.
+
+**Ruled by** the coordinator (2026-12-03). The owner may overrule.

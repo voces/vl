@@ -38,7 +38,7 @@ Deno.test({
   ignore,
 }, async () => {
   const orig = STD_SOURCES["std:str"];
-  const anchor = "// The six ASCII whitespace characters.";
+  const anchor = "// ── ASCII character classes";
   if (!orig.includes(anchor)) {
     throw new Error(`want the anchor in std:str, got none`);
   }
