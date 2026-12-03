@@ -27,7 +27,7 @@
 // Run with:  deno test -A tests/selfhost_native_bulk_intake_test.ts
 
 // This repo's test files carry their own assert (no `@std/assert` in the import
-// map) — same three lines as `lsp_docxref_test.ts`.
+// map) — same three lines as `node/lsp_docxref.ts`.
 import { filePath } from "./support/filePath.ts";
 const assertEquals = <T>(actual: T, expected: T, msg?: string): void => {
   const a = JSON.stringify(actual);
