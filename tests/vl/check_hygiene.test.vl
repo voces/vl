@@ -1,0 +1,123 @@
+// `vl check` hygiene: an adversarial `--exclude` glob completes without exponential
+// backtracking, `*` stops at `/` while `**` crosses it, a too-deep import chain is a
+// positioned diagnostic rather than a trap, a trailing slash on the target never labels
+// `dir//file.vl`, and an identically positioned repeat diagnostic is reported once.
+
+import { fail, it } from "std:test"
+import { monotonicNanos } from "std:time"
+import { repeat, split } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, scratchDir, vl, writeIn } from "./support/harness"
+import { runProgram } from "std:process"
+
+type Run = { code: i32, err: string }
+
+function run(args: string[]): Run {
+  const all: string[] = []
+  for a in args { all.push(a) }
+  all.push("--compiler")
+  all.push(env("VL_COMPILER_WASM"))
+  const r = vl(all)
+  return { code: r.code, err: decodeUtf8Lossy(r.stderr) }
+}
+
+it(
+  "check: an adversarial --exclude glob completes (no exponential backtrack)",
+  () => {
+    const d = scratchDir("hyg-glob")
+    writeIn(d, repeat("a", 60) + ".vl", "print(1)\n")
+    const t0 = monotonicNanos()
+    const r = run(["check", d, "--exclude", "*a*a*a*a*a*a*a*a*a*a*a*a*a*a*ab"])
+    const ms = (monotonicNanos() - t0) / 1000000
+    if r.code != 0 { fail("expected exit 0, got \{r.code}: " + r.err) }
+    if !r.err.includes("Checked 1 file") {
+      fail("the non-matching pattern must not exclude: " + r.err)
+    }
+    if ms > 30000 { fail("glob match took \{ms}ms — backtracking regression") }
+  },
+)
+
+it(
+  "check: --exclude glob semantics hold (`*` stops at `/`, `**` crosses)",
+  () => {
+    const d = scratchDir("hyg-star")
+    runProgram("mkdir", ["-p", d + "/tests/deep"])
+    writeIn(d, "a.vl", "print(1)\n")
+    writeIn(d, "tests/deep/d.vl", "print(1)\n")
+    const single = run(["check", d, "--exclude", "te*p"])
+    if !single.err.includes("Checked 2 files") {
+      fail("`*` must not cross `/`: " + single.err)
+    }
+    const double = run(["check", d, "--exclude", "te**p"])
+    if !double.err.includes("Checked 1 file,") {
+      fail("`**` must cross `/`: " + double.err)
+    }
+    const subtree = run(["check", d, "--exclude", "tests"])
+    if !subtree.err.includes("Checked 1 file,") {
+      fail("`tests` must prune its subtree: " + subtree.err)
+    }
+  },
+)
+
+it(
+  "check: a too-deep import chain is a positioned diagnostic, not a trap",
+  () => {
+    const d = scratchDir("hyg-deep")
+    const n = 258
+    let i = 0
+    while i < n {
+      if i == n - 1 {
+        writeIn(d, "f\{i}.vl", "export const v\{i} = 0\n")
+      } else {
+        writeIn(
+          d,
+          "f\{i}.vl",
+          "import { v\{i + 1} } from \"./f\{i + 1}\"\nexport const v\{i} = v\{i + 1} + 1\n",
+        )
+      }
+      i = i + 1
+    }
+    const r = run(["check", d + "/f0.vl"])
+    if r.code != 1 { fail("expected exit 1, got \{r.code}: " + r.err) }
+    if !r.err.includes("Import chain exceeds the maximum depth") {
+      fail("expected the depth-cap diagnostic, got: " + r.err)
+    }
+    if !r.err.includes("f256.vl:1:") {
+      fail("expected the anchor at f256.vl's import, got: " + r.err)
+    }
+  },
+)
+
+it("check: a trailing slash on the target never labels `dir//file.vl`", () => {
+  const d = scratchDir("hyg-slash")
+  writeIn(d, "a.vl", "let x = 1\nprint(x)\n")
+  const r = run(["check", d + "/", "--severity", "info", "--concise"])
+  if r.code != 1 { fail("expected exit 1, got \{r.code}: " + r.err) }
+  if r.err.includes("//") { fail("double slash in a file label: " + r.err) }
+  if !r.err.includes(d + "/a.vl") {
+    fail("expected the normalized label, got: " + r.err)
+  }
+})
+
+it(
+  "check: an identically-positioned repeat diagnostic is reported once",
+  () => {
+    const d = scratchDir("hyg-repeat")
+    writeIn(
+      d,
+      "a.vl",
+      "type Box<T> = { val: T }\nconst _b: Box<i32, string> = { val: 1 }\nconst _c: Box = { val: 2 }\n",
+    )
+    const r = run(["check", d + "/a.vl", "--concise"])
+    if r.code != 1 { fail("expected exit 1, got \{r.code}: " + r.err) }
+    if split(r.err, "expects 1 type arguments but got 2").length - 1 != 1 {
+      fail("expected the arity error once, got: " + r.err)
+    }
+    if (
+      split(r.err, "expects type arguments but was used without any").length - 1
+      != 1
+    ) {
+      fail("expected the bare-use error once, got: " + r.err)
+    }
+  },
+)
