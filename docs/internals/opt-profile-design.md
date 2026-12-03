@@ -83,7 +83,7 @@ which took the four sites of the unreached `__str_concat__` and `__utf8_enc__` h
 out of the four list rows.
 
 The four `union-sink-*` fixtures in the same directory belong to the box sink and
-are pinned by `tests/vl_union_return_sink_test.ts`, not here.
+are pinned by `tests/vl/union_return_sink.test.vl`, not here.
 
 **The headline: what decides whether a union box melts is the number of
 CONSTRUCTION SITES, and the rung needed follows from it.** At one site plain escape
