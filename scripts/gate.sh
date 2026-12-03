@@ -431,7 +431,7 @@ run "filed witnesses"          bash -c "\"$VL\" run scripts/check-filed-witnesse
 # `deno task test` and the ci-native `vl_*_test.ts` glob; its own row here so the table
 # names it rather than burying it in a suite of hundreds.
 run "inventory refs"           deno test --preload tests/support/signal_guard.ts -A --no-check tests/vl_inventory_refs_test.ts
-# THE PROBES' BEHAVIOURAL HALF. `tests/vl_live_sites_test.ts` checks the list's STRUCTURE
+# THE PROBES' BEHAVIOURAL HALF. `tests/vl/live_sites.test.vl` checks the list's STRUCTURE
 # and says the compiling half is `capability-probes.vl --live-sites`, which no gate ran: on 2026-09-24 four
 # of its rows had moved (one a compiler trap, one invalid wasm) and nothing was red (D2301).
 # `--floor` holds every probe to clause 1; a refusal passes, a trap or bad module does not.

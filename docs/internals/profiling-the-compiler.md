@@ -14,7 +14,7 @@ vl run scripts/profile-rank.vl -- /tmp/p.json 20   # rank by SELF time
 ...`) stops the guest at its next sample with a trap, so a compile that never ends prints the guest's
 backtrace (a `--names` seed names the frames) and writes the profile; inclusive time in it shows the
 looping frame where the trap's innermost frame is only where the sample landed. Off by default, and
-unix only (`tests/vl_profile_sigint_test.ts`).
+unix only (`tests/vl/profile_sigint.test.vl`).
 
 **EVERY ENTRY THE HOST DRIVES TAKES IT** — `check`, `build`, `run`, `fmt`, `test`, and the
 `--batch` / `--json` forms. The sampler is a per-STORE epoch-deadline callback

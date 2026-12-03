@@ -1,0 +1,305 @@
+// scripts/capability-probes/live-sites.json lists refusal literals a witness provably reaches.
+// Each row must rest on a probe: the literal is still in compiler/*.vl, the probe exists, and
+// its header quotes the literal and states a `Should print` contract. An empty list needs an
+// `empty` note naming the probe run and every probe still refusing. Structure only: the
+// behavioural half is `vl run scripts/capability-probes.vl -- --live-sites`.
+
+import { fail, it } from "std:test"
+import { IoError, listDir, pathExists, readTextFile } from "std:fs"
+import { Json, parseJson } from "std:json"
+import {
+  codePoints,
+  endsWith,
+  isAsciiDigit,
+  join,
+  replaceAll,
+  split,
+  startsWith,
+  trim,
+} from "std:str"
+import { includes } from "std:array"
+import { env } from "./support/harness"
+
+const LIST = "scripts/capability-probes/live-sites.json"
+const PROBES = "scripts/capability-probes"
+const SRC = "compiler"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+function readOr(rel: string): string | null {
+  const t = readTextFile(root() + "/" + rel)
+  if t is IoError { return null }
+  return t
+}
+
+function exists(rel: string): boolean {
+  const e = pathExists(root() + "/" + rel)
+  if e is IoError { return false }
+  return e
+}
+
+function field(o: { [string]: Json }, k: string): string | null {
+  const v = o.get(k)
+  if v is string { return v }
+  return null
+}
+
+function quoted(v: Json | null): string {
+  if v is string { return "\"" + v + "\"" }
+  if v == null { return "undefined" }
+  return "a non-string"
+}
+
+function allDigits(s: string): boolean {
+  if s == "" { return false }
+  for c in codePoints(s) {
+    if !isAsciiDigit(c) { return false }
+  }
+  return true
+}
+
+function isDate(s: string): boolean {
+  const p = split(s, "-")
+  return p.length == 3
+    && p[0].length == 4
+    && p[1].length == 2
+    && p[2].length == 2
+    && allDigits(p[0])
+    && allDigits(p[1])
+    && allDigits(p[2])
+}
+
+function toInt(s: string): i32 {
+  let n = 0
+  for c in codePoints(s) { n = n * 10 + (c - 48) }
+  return n
+}
+
+// Runs of whitespace collapsed to one space.
+function squash(s: string): string {
+  const t = replaceAll(
+    replaceAll(replaceAll(s, "\n", " "), "\t", " "),
+    "\r",
+    " ",
+  )
+  const words: string[] = []
+  for w in split(t, " ") {
+    if w != "" { words.push(w) }
+  }
+  let out = join(words, " ")
+  if startsWith(t, " ") { out = " " + out }
+  if endsWith(t, " ") && words.length > 0 { out = out + " " }
+  return out
+}
+
+// A probe's leading `//` comment as one line, so a literal broken across lines still reads.
+function header(text: string): string {
+  const lines: string[] = []
+  for ln in split(text, "\n") {
+    if !startsWith(ln, "//") { return squash(join(lines, " ")) }
+    lines.push(ln.slice(2, ln.length))
+  }
+  return squash(join(lines, " "))
+}
+
+function checkEmptyNote(e: { [string]: Json }) {
+  const bad: string[] = []
+  const names = ["why", "date", "commit", "probes"]
+  for f in names {
+    const v = field(e, f)
+    if v == null || trim(v) == "" {
+      bad.push("missing the `" + f + "` field, got " + quoted(e.get(f)))
+    }
+  }
+  const date = field(e, "date")
+  if date != null && !isDate(date) {
+    bad.push("want `date` as YYYY-MM-DD, got \"" + date + "\"")
+  }
+  const probes = field(e, "probes")
+  let passed = -1
+  let total = -1
+  if probes != null {
+    const p = split(probes, "/")
+    if p.length == 2 && allDigits(p[0]) && allDigits(p[1]) {
+      passed = toInt(p[0])
+      total = toInt(p[1])
+    }
+  }
+  if passed < 0 {
+    bad.push(
+      "want `probes` as the runner's passed/total, got " + quoted(e.get("probes")),
+    )
+  }
+  const gaps = e.get("gaps")
+  if !(gaps is Json[]) {
+    bad.push("want a `gaps` array, got " + quoted(gaps))
+  } else {
+    if passed >= 0 && total - passed != gaps.length {
+      bad.push(
+        "want one `gaps` entry per probe still refusing (\{total - passed} by "
+          + quoted(e.get("probes"))
+          + "), got \{gaps.length}",
+      )
+    }
+    for g in gaps {
+      let probe = ""
+      let stage = ""
+      if g is { [string]: Json } {
+        const p = field(g, "probe")
+        const s = field(g, "stage")
+        if p != null { probe = p }
+        if s != null { stage = s }
+      }
+      if !exists(PROBES + "/" + probe) {
+        bad.push(
+          "gap names probe \""
+            + probe
+            + "\", which does not exist in "
+            + PROBES
+            + "/",
+        )
+      }
+      if stage == "emit" {
+        bad.push(
+          "gap \""
+            + probe
+            + "\" refuses at emit: that is a live site, so want its row in `sites`, not an empty list",
+        )
+      } else if stage != "check" && stage != "parse" {
+        bad.push(
+          "want gap \""
+            + probe
+            + "\"'s `stage` as check, parse or emit, got \""
+            + stage
+            + "\"",
+        )
+      }
+    }
+  }
+  if bad.length > 0 {
+    fail(
+      LIST
+        + ": the `empty` note does not justify an empty list:\n  "
+        + join(bad, "\n  "),
+    )
+  }
+}
+
+function clip(s: string, n: i32): string {
+  if s.length <= n { return s }
+  return s.slice(0, n)
+}
+
+it("every witness-backed refusal site rests on a probe that names it", () => {
+  const text = readOr(LIST)
+  if text == null { fail("could not read " + LIST) }
+  const raw = parseJson(text)
+  if !(raw is { [string]: Json }) { fail(LIST + " is not a JSON object") }
+  const sites = raw.get("sites")
+  const empty = raw.get("empty")
+  if sites is Json[] && sites.length == 0 && empty is { [string]: Json } {
+    checkEmptyNote(empty)
+    return
+  }
+  if empty is { [string]: Json } {
+    fail(
+      LIST
+        + ": want no `empty` note beside a non-empty `sites` list, got one dated "
+        + quoted(empty.get("date"))
+        + ". Delete the note when a row comes back.",
+    )
+  }
+  if !(sites is Json[]) || sites.length == 0 {
+    fail(
+      LIST
+        + ": want a non-empty `sites` array. An empty list is not \"clause 2 met\" — it is a list nobody has written a witness for.",
+    )
+  }
+  let src = ""
+  const names = listDir(root() + "/" + SRC)
+  if names is IoError { fail("could not list " + SRC) }
+  for n in names {
+    if endsWith(n, ".vl") {
+      const t = readOr(SRC + "/" + n)
+      if t != null { src = src + t + "\n" }
+    }
+  }
+  const bad: string[] = []
+  const seen: string[] = []
+  for s in sites {
+    if !(s is { [string]: Json }) {
+      bad.push(LIST + ": a row that is not an object")
+    } else {
+      const lit = field(s, "literal")
+      let shown = ""
+      if lit != null { shown = clip(lit, 50) }
+      const at = LIST + ": \"" + shown + "\""
+      const need = ["literal", "probe", "witnessed", "why"]
+      for f in need {
+        const v = field(s, f)
+        if v == null || trim(v) == "" {
+          bad.push(
+            at + " — missing the `" + f + "` field, got " + quoted(s.get(f)),
+          )
+        }
+      }
+      const probeName = field(s, "probe")
+      if lit != null && probeName != null {
+        if includes(seen, lit) {
+          bad.push(at + " — listed twice; one literal, one row")
+        }
+        seen.push(lit)
+        if !src.includes("\"" + lit) {
+          bad.push(
+            at
+              + " — no such literal in "
+              + SRC
+              + "/*.vl. Want the quoted spelling to appear verbatim; the site was deleted or reworded, so retire the row.",
+          )
+        }
+        const probe = readOr(PROBES + "/" + probeName)
+        if probe == null {
+          bad.push(
+            at
+              + " — names probe \""
+              + probeName
+              + "\", which does not exist in "
+              + PROBES
+              + "/. A row may only be added with a witness.",
+          )
+        } else {
+          const head = header(probe)
+          if !head.includes(squash(lit)) {
+            bad.push(
+              at
+                + " — "
+                + probeName
+                + "'s header does not quote the literal it witnesses.\n      want: the header comment to contain \""
+                + clip(lit, 60)
+                + "\"\n      got:  \""
+                + clip(head, 160)
+                + "\"",
+            )
+          }
+          if !head.includes("Should print ") {
+            bad.push(
+              at
+                + " — "
+                + probeName
+                + " has no `Should print ...` contract in its header",
+            )
+          }
+        }
+      }
+    }
+  }
+  if bad.length > 0 {
+    fail(
+      "\{bad.length} witness-backed refusal row(s) do not rest on a runnable witness:\n  "
+        + join(bad, "\n  "),
+    )
+  }
+})
