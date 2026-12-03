@@ -26,7 +26,10 @@ const module = ignore
 // callee node, outlived the first program, so the second's `bound` shared one `Map()` across calls.
 // Open-argument instances: `monoArgInstFe`, cleared only when the emit passes began, was read by the
 // second program's elaboration at the first program's call nodes; its emit refused a ref type.
-const PINNED: { name: string; before: string; victim: string }[] = [
+// Spread links: `elabSpreadInner`, cleared only by `elabRun`, kept the first program's minted
+// spread runs, so the second's literal at one of their node indices was built at a record row
+// (alone rc=0, shared rc=3 "convert list -> record"). Both inline: the collision is index-exact.
+const PINNED: { name: string; before: string; beforeSrc?: string; victim: string }[] = [
   {
     name: "D18108",
     before: "tests/cases/unions/layout-family-literal-set-beside-string.vl",
@@ -67,6 +70,61 @@ const xs = [r2]
       `${ROOT}/tests/cases/closures/empty-map-and-set-per-instance-of-hole-template.vl`, "utf8",
     ),
   },
+  {
+    name: "spread links",
+    before: "spread links before",
+    beforeSrc: `const s = [{ x: 1 }, null]
+const v = [...s, { x: 2.5 }]
+print((v[0] ?? { x: 0.0 }).x + 0.25)
+print(v[1] == null)
+print((s[0] ?? { x: 0.0 }).x + 0.25)
+print((s[0] ?? { x: 0 }).x)
+const e = s[0]
+if e != null { print(e.x + 0.25) }
+const a: { x: f64 } | null = { x: 2.5 }
+const s2 = [{ x: 1 }, null]
+const w = [a, ...s2]
+print((w[1] ?? { x: 0.0 }).x + 0.25)
+const s3 = [{ x: 1 }]
+const u = [...s3, { x: 2.5 }]
+print((s3.pop() ?? { x: 0.0 }).x + 0.25)
+print(u.length)
+`,
+    victim: `type R = { k: f64[] }
+type S = { k: f64[], m: f64 }
+type T = { k: i32[], m: i32 }
+type B = { k: boolean }
+type I = { h: i32 }
+type N = { k: string }
+type K = "a" | "b"
+type L = { j: K }
+function assigned() {
+  let v: R = { k: [1.5] }
+  v = { k: [1, 2] }
+  return v.k[1] / 4.0
+}
+function mk() { return { k: [1, 2] } }
+function assignedTwo() {
+  let v: S = { k: [1.5], m: 1.5 }
+  v = { k: [3], m: 1 }
+  return v.k[0] / 2.0
+}
+function mkT(): T { return { k: [5], m: 6 } }
+function main() {
+  print(assigned())
+  const r: R = mk()
+  print(r.k[1] / 4.0)
+  print(assignedTwo() + mkT().m - 6.0)
+  const b: B = { k: true }
+  const n = { k: 7 }
+  print(n.k)
+  print(b.k)
+  const xs = [1, 2]
+  const li = { h: xs }
+}
+main()
+`,
+  },
 ];
 
 test("shared instance: each pinned pair compiles its victim as a fresh instance does", { skip: ignore }, () => {
@@ -75,7 +133,7 @@ test("shared instance: each pinned pair compiles its victim as a fresh instance 
       const progs: Prog[] = [
         {
           path: p.before,
-          src: readFileSync(`${ROOT}/${p.before}`, "utf8"),
+          src: p.beforeSrc ?? readFileSync(`${ROOT}/${p.before}`, "utf8"),
           names: new Set(),
         },
         { path: `${p.name} victim`, src: p.victim, names: new Set() },
