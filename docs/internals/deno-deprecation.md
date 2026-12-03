@@ -94,6 +94,20 @@ already removes it; spend effort only on the genuinely Deno-specific residue (J1
     `exports.memory`, detachment on grow), which wasmtime cannot express. It moved to
     `tests/node/exported_memory.ts`, the first `node --test` file (coordinator ruling,
     2026-12-03), run by `npm run test:node` in `ci-release-shape` and in `scripts/gate.sh`.
+- **PR 3, the CHECK fold, done (2026-12-03).** Every verdict and diagnostic the oracle grades comes
+  from native `vl check --batch --json`, one batch per shard, run by its first test (`@emit-error`
+  cases in a second batch under `--codegen`). Positions go through `lspStart`
+  (`tests/support/checkBatch.ts`), the one place that turns the CLI's 1-based line and column into
+  the LSP's 0-based pair that `@error-at` uses. The seed's `lintSrc` and `redun`/`rcoal`/`isval`/
+  `expInf` readers are deleted. The seed still compiles a run-mode case the check accepted (for
+  the module `nativeRun` executes) and still runs the inlay-hint probe, which now also holds the
+  negative-`assignable` invariant for check-mode cases.
+  - Measured at the switch: 10,166 pass and 18 skip on both sides, with an identical per-case list.
+    The cost rose from 182 to 227 CPU-s (61 s to 75 s wall).
+  - The parity read before the switch had 7 lint differences, all of them native false positives.
+    They were D18337 (#11565), which this PR stacks on. On a seed without that fix the folded
+    oracle reds exactly those 7 cases. The sibling-file import suggestion the native check adds to
+    one message was ruled accepted, and the substring match needs no change for it.
 - **Open:** 13 corpus cases `@skip` the fs/args floor because V8 cannot build a WasmGC value. Under
   the native executor 11 of them pass, and 2 first need `@hint` directives for lint findings they
   were never graded on.
