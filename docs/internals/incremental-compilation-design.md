@@ -837,10 +837,17 @@ sunpa's unless stated, and anything not yet measured is marked as an estimate.
 | **S6** | Per-function and per-instance emit reuse: the emitter writes bodies against symbolic indices (function, type, global, string, union tag) and a late pass assigns and patches them, inside the one module; cache each body keyed on its typed body and the interface hashes of what it references | months; high risk | the edited graph's compile scales with what changed: most of a 25.0 s build when one function body changes (estimate, pending S0) | cold-versus-incremental byte identity over the whole corpus and the self-compile, run continuously; the memo census's in-place-fill lesson says this is where staleness would hide | S0's split, before and after |
 | — | separate compilation and linking (plumb) | separate track | — | — | — |
 
-**S1 as built (lane CA, opt-in).** `scripts/vl-host/src/compile_cache.rs`;
-`tests/vl_compile_cache_test.ts` holds gates 2 and 3 and the unclassified-channel guard.
-- Active only under `VL_COMPILE_CACHE=1`; `VL_NO_COMPILE_CACHE`, `VL_COMPILE_CACHE_TRACE`,
-  `VL_COMPILE_CACHE_MAX_MB` and `VL_COMPILE_CACHE_VERIFY=1` (exit 71 on a mismatch) as above.
+**S1 as built (lane CA; on by default outside CI since lane IC-8's A3).**
+`scripts/vl-host/src/compile_cache.rs`; `tests/vl_compile_cache_test.ts` holds gates 2 and 3
+and the unclassified-channel guard.
+- On unless `VL_COMPILE_CACHE=0`, `VL_NO_COMPILE_CACHE=1`, or `$CI` is set (not empty, `0` or
+  `false`) without `VL_COMPILE_CACHE=1` (Q2, answered A; coordinator ruling, 2026-12-03).
+  `VL_COMPILE_CACHE_TRACE`, `VL_COMPILE_CACHE_MAX_MB` and `VL_COMPILE_CACHE_VERIFY` (exit 71
+  on a mismatch) as above.
+- Gate 4: `gate.sh`, `native-fixpoint.sh`, `refresh-compiler.sh --prove-fixpoint` and every
+  workflow's `env:` set `VL_NO_COMPILE_CACHE=1`, and `nativeEnv` (`tests/support/tree.ts` and
+  its Node twin) does for every test spawn. The cache's own tests set it to `0`. The merge
+  queue and PR CI therefore prove every compile cold; there is no CI cache.
   Entries live in `<cache dir>/compile/` (`<manifest key>.m`, `<result key>.r`), not
   `compiles/`. The host build id is `build.rs`'s `$VL_HOST_BUILD_ID`, printed by
   `vl --version` as `host: <id> (features: …)`; the cache test re-derives it from the tree,
@@ -884,8 +891,26 @@ sunpa's unless stated, and anything not yet measured is marked as an estimate.
   compile as well as the chain; the host id re-derived. The embedded rung has no row: it is
   `sha256` of the baked bytes, the same function, and a test cannot rebuild the host with a
   seed in it.
-- Left for default-on: gate 4 (`VL_NO_COMPILE_CACHE=1` in `gate.sh` and CI); lookups before
-  the pool is sized (§4.4); the trial week.
+- Concurrency (§4.4): every entry is written to a temp file named by pid, clock and a
+  sequence number and renamed into place; a result carries its own SHA-256 and a damaged one
+  is never served; a manifest names a result only after the result is written; pruning skips
+  the writer's own entry, deletes only temp files over an hour old, and a reader whose entry
+  was pruned meanwhile reads a miss. The cache test races twelve builds on one directory
+  under a 0 MiB prune target, twice (the second verified), and requires every module to be
+  its cold bytes and no temp file to remain.
+- Left: lookups before the pool is sized (§4.4).
+
+**The trial week (2026-12-03 to 2026-12-10).** The default turns on with every agent hit
+verified: `.claude/settings.json` sets `VL_COMPILE_CACHE_VERIFY=1` for every Claude Code
+session in this repo, so a hit costs a cold compile as well and saves nothing, and any
+mismatch exits 71.
+- What is watched: exit 71 anywhere (a mismatch is a cache defect, filed as a clause-1 row),
+  and `rejected (corrupt result)` traces.
+- On 2026-12-10, with no mismatch, the setting becomes `sample:20` (1 hit in 20 verified,
+  rotating daily). A mismatch instead stops the trial: the setting goes back to `1` for
+  another week once the defect is fixed, and the default goes back off if the coordinator
+  rules it.
+- Users verify nothing: the setting is the agents' only.
 
 **The `check` action (opt-in, with S1).** One action is one `vl check` invocation, whatever
 its paths: the report is whole-run (one summary, pooled roots folded in by the parent), so it

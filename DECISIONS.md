@@ -14650,3 +14650,24 @@ Measured: 2 of 8,581 corpus `@run` programs compiled differently with the first 
 mark, and none once the mark was narrowed to names some module declares as a `self`-function.
 
 **Ruled by** the coordinator (2026-12-03), on SHOW-1's measurement. The owner may overrule.
+
+## The compile cache is on by default outside CI; every gate compiles cold (coordinator ruled, 2026-12-03) — IC-8 A3
+
+The ruling answers incremental-compilation-design.md §6 Q2 with option A: the compile cache is on
+by default, in the user cache directory, for every `vl build`, `vl run`, pooled `vl test` file and
+`vl check`. It is off when `$CI` is set unless `VL_COMPILE_CACHE=1`.
+
+Gate 4 stands. `gate.sh`, the fixpoint proofs, every workflow and every test spawn set
+`VL_NO_COMPILE_CACHE=1`, so the merge queue and PR CI prove every compile cold, and there is no
+CI cache.
+
+- Why on: a hit is shown equal to a cold compile by the transcript argument (§4.1), the mutation
+  matrix (gate 3) and verify mode (gate 1). The Cranelift module cache set the same precedent.
+- Why the gates stay cold: a cache defect must not hide a compiler regression, and a regression
+  must not be served from the cache.
+- The trial week: agents verify every hit for a week (`.claude/settings.json`), then 1 in 20
+  (§5, "The trial week").
+
+**Ruled by** the coordinator (2026-12-03, the IC-8 PR series), with gate 4 kept explicitly. The
+trial week's mechanism, the `.claude/settings.json` variable, is lane IC-8's proposal in the
+same PR. The owner may overrule.

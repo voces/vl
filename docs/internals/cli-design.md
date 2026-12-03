@@ -749,7 +749,7 @@ eight most recently used seeds. `vl seed --cache-dir` prints the directory and `
 --cache-files` this seed's entries. DECISIONS.md §"The seed sidecar lives only in the user's
 private cache"; `tests/vl_seed_sidecar_dir_test.ts`.
 
-### The compile cache (host, opt-in)
+### The compile cache (host, on by default outside CI)
 
 `VL_COMPILE_CACHE=1` keeps the module a `vl build`, a `vl run` of a source file, or a pooled `vl test` file, emitted (or the
 error the compiler refused it with, which a hit prints again with exit 1) under
@@ -757,7 +757,8 @@ error the compiler refused it with, which a hit prints again with exit 1) under
 stages and every module the compiler was handed (incremental-compilation-design.md §4.1, S1).
 Under `-O`/`-O3` it also keeps the optimized module (and its `--source-map` map), keyed on the
 bytes the `-O` chain was given, so a hit skips the host's steps and `wasm-opt` (S2); its trace
-lines read `-O hit`, `-O miss`, …. Off by default.
+lines read `-O hit`, `-O miss`, …. On by default; off under `VL_COMPILE_CACHE=0`, and when
+`$CI` is set unless `VL_COMPILE_CACHE=1`.
 
 | variable | effect |
 | --- | --- |

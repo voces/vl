@@ -48,6 +48,7 @@ const vl = async (
     env: nativeEnv({
       VL_CACHE_DIR: cache,
       VL_COMPILE_CACHE: "1",
+      VL_NO_COMPILE_CACHE: "0",
       VL_COMPILE_CACHE_TRACE: "1",
       VL_COMPILE_CACHE_VERIFY: "0",
       VL_CACHE_TRACE: "1",
