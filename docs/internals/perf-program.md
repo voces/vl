@@ -2187,7 +2187,7 @@ binding reached outside `emitStartFnCode`'s context window (`gPromoInStart`) is 
 **Sabotage B is the finding worth keeping.** The behavioural corpus — 1,720 files with
 `@log` oracles — is COMPLETELY BLIND to this optimization being switched off, because a
 correct program is correct in either storage class. That is exactly why
-`tests/vl_global_promotion_test.ts` counts global-section entries instead of trusting the
+`tests/vl/global_promotion.test.vl` counts global-section entries instead of trusting the
 oracle, and why the inverted control asserts EXACTLY ONE rather than "at least one": zero
 would mean a binding a function reads got promoted, two would mean the fixture stopped
 testing anything.
