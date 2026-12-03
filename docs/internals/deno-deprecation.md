@@ -298,10 +298,10 @@ with the TS host). Split by subject:
     at 800 fails). On Deno it was 940 against 890/900.
   - Census: standalones 12 Deno and 10 Node before, 7 and 15 after. The 7 left run only native
     `vl` (and `vl_dts`, which #11616 moves); they are `vl test` candidates.
-- **J2 PR 7, the repo-meta family (2026-12-03).** The 18 readers of ci.yml, docs and ratchet files
+- **J2 PR 7, the repo-meta family (2026-12-03).** The 19 readers of ci.yml, docs and ratchet files
   (`ci_*`, `tests_readme`, `roadmap_honest`, `budget_*`, `ir_*`, `keyword_vocabulary`) moved to
-  `tests/node/meta/` by the same mechanical conversion: 56 tests on Deno, 56 on Node, file for
-  file, same names, all passing. They stay seedless: `npm run test:meta` runs them in the `ci`
+  `tests/node/meta/` by the same mechanical conversion: 60 tests on Deno, 60 on Node, file for
+  file (`ci_sweep_matrix_select`, which master added meanwhile, 4 → 4), same names, all passing. They stay seedless: `npm run test:meta` runs them in the `ci`
   job and in gate.sh's `node meta tests` row (`npm run test:node`'s glob does not descend), and
   the docs-only path runs `roadmap_honest` and `tests_readme` from `.github/docs-checks.txt`
   under `node --test`. Their `.vl` port waits on `vl test` CI wiring (coordinator ruling
