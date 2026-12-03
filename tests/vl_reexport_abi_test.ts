@@ -38,7 +38,8 @@ if (!ENABLED) {
   );
 }
 
-const { runWasm } = await import("./support/runWasm.ts");
+const { nativeRun } = await import("./support/nativeRun.ts");
+const { exportEntries, functionNames } = await import("./support/wasmSections.ts");
 
 /** Write a module graph to a temp dir and build `entry.vl` through the native tool. */
 const buildGraph = async (
@@ -51,7 +52,8 @@ const buildGraph = async (
     }
     const out = `${dir}/out.wasm`;
     const { code, stderr } = await new Deno.Command(VL, {
-      args: ["build", `${dir}/entry.vl`, "-o", out, "--compiler", COMPILER],
+      // `--names` so an export's target function can be identified by its declared name.
+      args: ["build", `${dir}/entry.vl`, "-o", out, "--names", "--compiler", COMPILER],
       stdout: "piped",
       stderr: "piped",
       env: nativeEnv(),
@@ -67,12 +69,34 @@ const buildGraph = async (
   }
 };
 
-// `.slice()` re-backs the bytes with a plain `ArrayBuffer` — `Deno.readFile`'s
-// `ArrayBufferLike` does not satisfy `BufferSource` under `deno check`.
 const exportNames = (bytes: Uint8Array): string[] =>
-  WebAssembly.Module.exports(new WebAssembly.Module(bytes.slice().buffer))
-    .map((e) => e.name)
-    .sort();
+  exportEntries(bytes).map((e) => e.name).sort();
+
+/**
+ * The declared function an exported name resolves to, as the name section spells it:
+ * `<fn>$m<hash>@<file>:<line>`, or `<fn>@<file>:<line>`. Undefined when `name` exports no function.
+ */
+const exportTarget = (bytes: Uint8Array, name: string): string | undefined => {
+  const e = exportEntries(bytes).find((x) => x.name === name && x.kind === 0);
+  return e && functionNames(bytes).get(e.index);
+};
+
+/** Throw unless the export `name` aliases function `fn` declared in `file`. */
+const assertAliases = (bytes: Uint8Array, name: string, fn: string, file: string) => {
+  const target = exportTarget(bytes, name);
+  if (target === undefined || !new RegExp(`^${fn}(\\$m\\d+)?@${file.replace(".", "\\.")}:`).test(target)) {
+    throw new Error(
+      `export \`${name}\` targets ${JSON.stringify(target)}, want \`${fn}\` declared in ${file}`,
+    );
+  }
+};
+
+/** The module's print lines on the native host; throws when it does not run. */
+const runLogs = async (bytes: Uint8Array): Promise<string[]> => {
+  const r = await nativeRun(bytes);
+  if (r.kind !== "ran") throw new Error(`the module did not run: ${r.message}`);
+  return r.logs;
+};
 
 Deno.test({
   name:
@@ -98,13 +122,8 @@ Deno.test({
     }
 
     // …and the alias must point at the real function, not merely exist.
-    const { exports, logs } = await runWasm(bytes);
-    if (typeof exports.doubled !== "function") {
-      throw new Error(`exports.doubled is ${typeof exports.doubled}, want function`);
-    }
-    if ((exports.doubled as (n: number) => number)(21) !== 42) {
-      throw new Error("exports.doubled did not resolve to a's `base`");
-    }
+    assertAliases(bytes, "doubled", "base", "a.vl");
+    const logs = await runLogs(bytes);
     if (JSON.stringify(logs) !== JSON.stringify(["42"])) {
       throw new Error(`top level logs = ${JSON.stringify(logs)}, want ["42"]`);
     }
@@ -130,10 +149,7 @@ Deno.test({
         `exports = ${JSON.stringify(names)}, want exactly ["homeFn"]`,
       );
     }
-    const { exports } = await runWasm(bytes);
-    if ((exports.homeFn as (n: number) => number)(41) !== 42) {
-      throw new Error("exports.homeFn did not resolve to home's declaration");
-    }
+    assertAliases(bytes, "homeFn", "homeFn", "home.vl");
   },
 });
 
@@ -165,7 +181,7 @@ Deno.test({
         } — a dependency's re-export leaked`,
       );
     }
-    const { logs } = await runWasm(bytes);
+    const logs = await runLogs(bytes);
     if (JSON.stringify(logs) !== JSON.stringify(["42"])) {
       throw new Error(`top level logs = ${JSON.stringify(logs)}, want ["42"]`);
     }

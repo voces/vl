@@ -29,6 +29,7 @@ ROWS=(
   "render-parse budget"
   "scaling shape"
   "deno lint"
+  "node tests"
   "inventory refs"
   "capability probes"
   "conflict markers"

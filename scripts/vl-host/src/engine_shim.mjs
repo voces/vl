@@ -450,7 +450,17 @@ if (cfg.helper) {
   );
   helper = new WebAssembly.Instance(h, {}).exports;
 }
-const ext = { nowMillis: () => BigInt(Date.now()) };
+const ext = {
+  nowMillis: () => BigInt(Date.now()),
+  // `std:time`'s monotonic clock: nanoseconds from an arbitrary start, never going back.
+  monotonicNanos: () => BigInt(Math.round(performance.now() * 1e6)),
+  // 64 bits from the platform's CSPRNG, for `std:random`.
+  entropyU64: () => {
+    const b = new BigUint64Array(1);
+    crypto.getRandomValues(b);
+    return BigInt.asIntN(64, b[0]);
+  },
+};
 for (const g of cfg.externs) {
   let value;
   if (g.type === "i32") value = Number(BigInt.asIntN(32, BigInt(g.value)));

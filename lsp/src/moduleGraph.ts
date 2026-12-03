@@ -68,7 +68,7 @@ export const pathToUri = (path: string): string => {
  *      disk, and a workspace WITHOUT the file falls through; this is what lets
  *      dogfooding in this repo see `std/` edits live, ahead of the embedded
  *      map bundled with the extension;
- *   2. the GENERATED embedded map (`std/embedded.ts`, `deno task gen-std`) —
+ *   2. the GENERATED embedded map (`std/embedded.ts`, `vl run scripts/gen-std.vl`) —
  *      the no-filesystem path the bundled LSP and the playground rely on.
  * Every other key passes through unchanged. Used by {@link makeWorkspaceReader}
  * and by the wasm checker's fetch loop (`wasmCheckerNode.ts`), so the editor

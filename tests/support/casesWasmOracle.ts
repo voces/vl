@@ -2,10 +2,9 @@
 // each carrying its `// @directive` expectations, adjudicated by the SELF-HOSTED
 // wasm compiler seed (`build/vl-compiler.wasm`) running under Deno. This is the
 // SOLE behavioral corpus oracle — the TS compiler is retired, so there is no
-// second compiler to compare against; the directives are the spec. `runWasm`
-// (the V8 instantiate + print capture) is harness plumbing — it lives in the
-// compiler-free `tests/support/runWasm.ts` so this oracle carries no dependency
-// on the TS front end (which kill-TS deleted, `compiler/compile.ts` included).
+// second compiler to compare against; the directives are the spec. The emitted
+// module RUNS on the native host (`vl run <module>.wasm`, wasmtime), through
+// `tests/support/nativeRun.ts`, never on Deno's engine (deno-deprecation.md J1).
 //
 // Seed loading follows `lsp/src/wasmChecker.ts`: `WebAssembly.Module`/
 // `Instance` over the seed with an EMPTY import object, then the driver
@@ -40,7 +39,7 @@
 //     which the checker-tier @error cannot pin. Exclusive with @run/@trap and
 //     with @error/@error-at (a checker reject never reaches emit).
 //   - @no-instantiate asserts the emitted module FAILS TO INSTANTIATE (the engine
-//     refuses it — a CompileError, not a VLRuntimeError). This is the MISCOMPILE
+//     refuses it — a load failure, not a runtime trap). This is the MISCOMPILE
 //     tier: a well-typed program the checker is right to accept and the emitter
 //     lowers wrong, which `@trap` explicitly rejects. An optional TEXT matches
 //     the engine's message. (`vl check --codegen` DOES see this class now — it
@@ -48,8 +47,9 @@
 //     construction, asserted in tests/vl_check_codegen_test.ts. This comment used
 //     to say `--codegen` could not see it, which was true when it was written.)
 //     See tests/cases/soundness/README.vl, `xfail-miscompile-*`.
-//   - @trap asserts a runtime trap (a `VLRuntimeError` from `runWasm`) and
-//     matches MESSAGE substrings only. `line:col` trap substrings are skipped:
+//   - @trap asserts a runtime trap (`nativeRun`'s `trap` outcome) and
+//     matches MESSAGE substrings only, against the reason `nativeRun` maps from
+//     wasmtime's trap message. `line:col` trap substrings are skipped:
 //     they assert the source-map-located message, and the wasm pipeline does
 //     not produce a source map.
 //   - Strictness is per-severity over what the wasm tier CAN see: every wasm
@@ -80,7 +80,7 @@ import {
   parseDirectives,
 } from "./caseDirectives.ts";
 import { filePath } from "./filePath.ts";
-import { runWasm, VLRuntimeError } from "./runWasm.ts";
+import { nativeRun } from "./nativeRun.ts";
 // The module-arming gate — the SHARED TS copy. `compiler/moduleGate.ts` is a LEAF
 // (it imports nothing and carries no runtime), so this oracle keeps its "no
 // dependency on the TS front end" property while stopping being a second hand-
@@ -462,52 +462,40 @@ const assertCase = async (
     if (d.noInstantiate.length) {
       // The MISCOMPILE tier. A well-typed program the checker is right to accept, whose
       // emitted module the engine refuses to instantiate. `@trap` cannot pin this: it asserts a
-      // VLRuntimeError from a module that DID load, and rejects the CompileError this
+      // trap from a module that DID load, and rejects the load failure this
       // produces. See tests/cases/soundness/README.vl, `xfail-miscompile-*`.
-      let thrownNI: unknown;
-      try {
-        await runWasm(r.bytes);
-      } catch (err) {
-        thrownNI = err;
-      }
-      if (thrownNI === undefined) {
+      const ni = await nativeRun(r.bytes);
+      if (ni.kind === "ran") {
         throw new Error(
           "@no-instantiate expected the module to fail instantiation, but it ran",
         );
       }
-      if (thrownNI instanceof VLRuntimeError) {
+      if (ni.kind === "trap") {
         throw new Error(
           "@no-instantiate expected an instantiation failure, but the module " +
-            `loaded and trapped at runtime: ${(thrownNI as Error).message} ` +
+            `loaded and trapped at runtime: ${ni.message} ` +
             "(use @trap for a runtime trap)",
         );
       }
       for (const want of d.noInstantiate) {
         if (!want) continue;
-        if (!matches((thrownNI as Error).message, want)) {
+        if (!matches(ni.message, want)) {
           throw new Error(
             `@no-instantiate message mismatch\n  expected to contain: ${
               JSON.stringify(want)
-            }\n  actual:              ${
-              JSON.stringify((thrownNI as Error).message)
-            }`,
+            }\n  actual:              ${JSON.stringify(ni.message)}`,
           );
         }
       }
       return;
     }
     if (d.trap.length) {
-      let thrown: unknown;
-      try {
-        await runWasm(r.bytes);
-      } catch (err) {
-        thrown = err;
-      }
-      if (!(thrown instanceof VLRuntimeError)) {
+      const thrown = await nativeRun(r.bytes);
+      if (thrown.kind !== "trap") {
         throw new Error(
           `@trap expected a runtime trap, but the program ` +
-            (thrown
-              ? `threw ${(thrown as Error).name}: ${(thrown as Error).message}`
+            (thrown.kind === "refused"
+              ? `failed without trapping: ${thrown.message}`
               : `ran without trapping`),
         );
       }
@@ -522,7 +510,15 @@ const assertCase = async (
         }
       }
     } else {
-      const { logs } = await runWasm(r.bytes);
+      const ran = await nativeRun(r.bytes);
+      if (ran.kind !== "ran") {
+        throw new Error(
+          `@run expected the program to run, but it ${
+            ran.kind === "trap" ? "trapped" : "failed"
+          }: ${ran.message}`,
+        );
+      }
+      const { logs } = ran;
       if (JSON.stringify(logs) !== JSON.stringify(d.logs)) {
         throw new Error(
           `log mismatch\n  expected: ${JSON.stringify(d.logs)}\n` +

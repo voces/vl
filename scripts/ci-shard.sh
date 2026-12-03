@@ -169,7 +169,6 @@ vl_compiler_no_interpolation_test.ts 0.4
 vl_cli_build_stdout_test.ts 0.4
 vl_std_resolution_test.ts 0.4
 vl_doc_script_paths_test.ts 0.4
-vl_exported_memory_test.ts 0.4
 selfhost_native_bulk_intake_test.ts 0.4
 vl_lint_span_test.ts 0.4
 vl_check_severity_test.ts 0.4
