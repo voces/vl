@@ -16,9 +16,9 @@ in §2.5.
 
 - **The Rust that ships is 14,810 lines in 6 files** **[ran]**. The brief's 56 files and 16.9k
   lines also count 50 benchmark comparators under `bench/` (2,066 lines), which ship to no one.
-  `main.rs` is 13,014 of the 14,810. Only about 4,400 lines (the wasmtime embedding and the host imports) are tied to wasmtime.
-  The other ~8,600 are a CLI, a cache, a test runner, source maps and profiling knobs, and they
-  could be VL today, on any runtime.
+  `main.rs` is 13,014 of the 14,810. Only about 4,400 lines (the wasmtime embedding and the host
+  imports) are tied to wasmtime. The other ~8,600 are a CLI, caches, a test runner, source maps
+  and profiling knobs, and about 7,000 of them can move into VL on any runtime (§4.0).
 - **The compiler seed imports nothing and uses 101 distinct wasm opcodes** **[ran]**. It is a pure
   function over exported memory. By static count it is ordinary GC code: `struct.get`, `call`,
   `if` and `local.*`, plus 12,655 `return_call`s. The 8,985 `tests/cases` modules use 193 opcodes
@@ -30,21 +30,27 @@ in §2.5.
   prerequisite**, its correctness oracle is wasmtime running the same bytes, and the wasm
   validator remains VL's memory-safety proof. Wizard (Virgil) and wazero (Go) are working
   precedents for a wasm engine written in a non-Rust language.
-- **Option (c), a second backend from VL's IR, is the wrong first move.** It doubles every
-  lowering defect class while §4.5 TOTAL is open (901 refusal templates and 753 legacy imports
-  remain in the IR builder **[ran]**). It also gives up the validator as the safety proof. It
-  becomes a sensible *later* front-end into the same machine layer that (b) builds, once FNREP,
-  INST, BUILT and TOTAL have landed (§3).
+- **Option (c), a backend from VL's IR, has the higher long-run ceiling, but it is the wrong
+  first move** (§2.6). The wasm hides types (25,090 `ref.cast`s in the seed), layouts (80% of
+  the self-compile's allocations are list headers and backings) and call targets. But (c) waits
+  on FNREP, INST, BUILT and TOTAL (901 refusal templates and 753 legacy imports remain **[ran]**),
+  and about three quarters of (b) is the machine layer and runtime that (c) would reuse.
+- **Existing backends** (§2.7): only LLVM and Cranelift guarantee both the tail calls and the
+  precise moving GC that VL needs. Both keep a large non-VL toolchain, and VL has no FFI to drive
+  either without a host in its language.
 - **Option (a), WASI under a stock wasmtime (H-M2), is a waypoint the plan does not need.** It
   deletes our embedding and keeps Rust as a dependency we do not write. Q4 asks whether to park it.
 - **The wasm backend never goes away.** The browser runs only wasm, through JS. The native
   backend is a second *target*, not a replacement. The JS a browser forces is a loader (a few
   hundred lines, which `vl build --js` could generate, #11295), the playground's DOM glue, and the
   VS Code client stub. The LSP server (~10.7k lines of TS) can become VL.
-- **First step, startable now and touching no lane's files:** `native/census.vl`, an
-  input-language census and ratchet over the seed and the `tests/cases` modules (§4.1, N0). Then
-  N1: a Linux x86-64 ELF for the scalar, control and call subset, graded against wasmtime on
-  `tests/cases`.
+- **Intermediate steps worth doing now** (§4.0): move about 7,000 of the Rust host's lines (CLI,
+  test runner, caches, source maps) into VL, which every long-range option needs. Separately, N0
+  (`native/census.vl`), a one-PR census of the wasm VL emits. Neither waits on #11060.
+- **The owner's comments of 2026-12-03** are recorded in §5 as statements: no decision is needed
+  now; the 1.25× bar is a guide, not a cutoff; wasmtime's remaining roles are broader targeting
+  and the CI oracle; the LSP should be VL compiled to wasm and run in Node. The tree's numbers
+  support Node: V8 runs VL modules about 2× faster than wasmtime.
 - **Size:** about 35–55k VL lines to replace wasmtime on the five release targets at baseline
   code quality, and 10–20k more for an optimizing tier **[est.]**. The compiler is 507k lines
   today **[ran]**.
@@ -155,8 +161,8 @@ count over each module **[ran]**:
 
 | what | lines | where it runs | a browser forces it to stay JS? |
 |---|--:|---|---|
-| LSP server: `lsp/src/*.ts` minus `extension.ts` | 10,694 | Node, inside the VS Code extension host | **no.** A language server is a process speaking JSON-RPC over stdio. `vl lsp` can be VL, as `gopls` is Go and `rust-analyzer` is Rust |
-| LSP client: `lsp/src/extension.ts` | 953 | VS Code extension host | **yes**, the extension API is JS. It shrinks to a launcher for `vl lsp` |
+| LSP server: `lsp/src/*.ts` minus `extension.ts` | 10,694 | Node, inside the VS Code extension host | **no.** Its feature logic can be VL compiled to wasm, run in Node behind a thin JS interface (Q7) |
+| LSP client: `lsp/src/extension.ts` | 953 | VS Code extension host | **yes**, the extension API is JS |
 | playground: `playground/**` (ts, html) | 3,973 | browser, plus `build.ts`, `serve.ts` and `verify.ts` at build time | the DOM glue and the wasm loader, **yes**; the checker and LSP logic it calls, **no** (it can be the VL LSP core compiled to wasm) |
 | `compiler/optHost.ts`, `compiler/vlHostImports.ts` | 346 | bundled into the LSP and playground | the browser half of the host floor, **yes**, as a loader |
 | `std/embedded.ts` | 29 | generated; embeds `std/` for the LSP and playground | **no.** It is data; it dies with the TS server |
@@ -166,9 +172,8 @@ count over each module **[ran]**:
 **The browser's floor.** A page reaches wasm only through JS: compile and instantiate, imports,
 and every DOM, worker and fetch call. That floor is a loader of a few hundred lines plus whatever
 DOM glue the page needs. Everything else (checking, completions, formatting, the LSP's features)
-is compiler logic, and it can be VL compiled to wasm in the browser and to native code everywhere
-else. The end state is one VL LSP core with two hosts: `vl lsp` over stdio, and a Web Worker
-behind a JS adapter in the playground.
+is compiler logic, and it can be VL compiled to wasm. The end state is one VL LSP core compiled to wasm, with two thin JS hosts: Node inside
+VS Code, and a Web Worker in the playground (Q7).
 
 ---
 
@@ -308,6 +313,95 @@ What the table says about (b) in VL **[est.]**:
 | **to replace wasmtime on five targets, baseline quality** | **~35–55k** | |
 | optimizing tier (inlining is already in VL's IR; this is global regalloc and instruction selection) | +10–20k | wazero's backend minus the ISA encoders |
 
+### 2.6 Over a long horizon, does (b) still beat (c)?
+
+The owner asked this, and the honest answer is: **not on code quality. (c) has the higher ceiling.**
+(b) wins on how soon wasmtime and Rust can go and on how little it depends on unfinished compiler
+work. Over decades, the deciding question is how much of (b) survives into (c).
+
+**What an IR backend sees that the wasm hides.** Each item is a cost that wasm charges for every
+program, and that a backend reading the wasm cannot fully take back. Counts are from the seed
+(§1.3) **[ran]**.
+
+| what wasm forces | in the seed | what (c) could do instead |
+|---|--:|---|
+| a `ref.cast` wherever VL's types are finer than wasm's | 25,090 | omit it: the checker already proved the type |
+| a bounds check on every `array.get`/`array.set` | 54,773 | keep only what `ir_bce.vl` cannot prove away. (b) can redo BCE, but with less information |
+| a signature check on every `call_indirect`, the only way function values are called (§1.3) | 77 sites, and every closure call in 1,957 corpus modules | a direct call through a typed code pointer; `fnRep` `Direct` and `Tag` classes need no table at all |
+| no array inside a struct, so a list is a header object plus a backing array | 80% of the self-compile's 241.6M allocations are list headers and backings (perf-review-2026-12 §6) | one object with an inline or a pointer-swapped backing; a layout the GC agrees to |
+| no interior pointers, no unboxed unions, no `i31` choice of our own | – | the union-unboxing and flat-record designs without wasm's limits |
+| structured control flow and one value stack | – | irrelevant for VL's own code; no cost after register allocation |
+| suspension only through a host (JSPI or stack switching) | – | the I/O concurrency design's suspension directly on our own stacks |
+
+Some of these, like casts, signature checks and bounds checks, a wasm-to-native compiler can
+partly recover by analysis, as V8 and Cranelift already do. The layout ones (list headers,
+unions, interior pointers) are decided at emit time, and only an IR backend can choose otherwise.
+
+**What (b) carries into (c).** (d3) builds (b) so that the answer is "most of it":
+
+| piece of (b) | carries into (c)? |
+|---|---|
+| machine layer: SSA with virtual registers, register allocator, frame layout | **yes**, unchanged. (c) is a second producer of the same input |
+| x86-64 and aarch64 encoders, ELF, Mach-O and PE writers, code signing | **yes**, unchanged |
+| syscall layer, host floor, trap and unwind path, frame and source tables | **yes**, unchanged |
+| GC: collector, stack maps, safepoints | **the collector and stack maps, yes. The object model changes** if (c) adopts its own layouts, and every layout change is a GC scanning change |
+| the differential harness against wasmtime | **yes**, and it becomes a harness between two front ends of the same backend |
+| wasm decoder and validator, wasm-op lowering | **no.** It stays as the fallback and oracle path: about 2–3k decode lines and the per-op lowering |
+
+By the §2.5 sizes, roughly three quarters of (b) is the shared machine layer and runtime **[est.]**.
+The rest is the price of starting before TOTAL. The other path is to wait for TOTAL and go
+straight to (c). That skips the decoder but delays any removal of wasmtime or Rust until #11060
+is finished, and it starts the backend against an IR that is still changing.
+
+**Performance, measured.** V8 runs the same VL module about 2× faster than wasmtime 49
+(perf-review-2026-12 §5; `struct.new` 5.8 against 14.8 ns, an allocation-free loop 11.5 against
+20.8 ns) **[read]**. A single-pass backend produces slower code than Cranelift does (§2.5). So
+(b) at baseline quality is slower than today's `vl`, and parity takes N7's optimizing tier.
+(c)'s advantages above are what could put VL past V8 rather than level with wasmtime.
+
+### 2.7 Existing tooling, or write it ourselves?
+
+The owner asked this too. An existing backend replaces the **machine layer, the ISA encoders and
+the optimizing tier**, roughly 20–35k of §2.5's estimate. It does not replace the GC runtime, the
+syscall layer, the front end that lowers wasm or IR into it, or (for most of them) the linker.
+Sizes marked **[ran]** are from shallow clones at the commits given. The rest are **[cited]**.
+
+| backend | language, size | how VL would drive it | precise moving GC | guaranteed tail calls | targets, output | licence | code quality |
+|---|---|---|---|---|---|---|---|
+| **LLVM** | C++; millions of lines (unsourced) | text `.ll` through an installed `llc`/`clang`, or the C API (`llvm-c`) from a host that links it | yes: `gc.statepoint` and stack maps ([Statepoints](https://llvm.org/docs/Statepoints.html)) | yes: `musttail` with `tailcc` ([test](https://llvm.googlesource.com/llvm-project/+/refs/heads/main/llvm/test/Verifier/tailcc-musttail.ll)) | everything we ship; object files, then a linker | Apache-2.0 with LLVM exception | the reference point |
+| **Cranelift** | Rust; `codegen/src` 127.6k `.rs` + 66.7k ISLE, with x64 21.4k and aarch64 46.1k of that (`b6f9d53`) **[ran]** | a Rust crate with no C API, so a Rust host stays | user stack maps; a maintainer says it now reloads values after a safepoint, so moving GC works, though the docs lag ([source](https://raw.githubusercontent.com/bytecodealliance/wasmtime/main/cranelift/codegen/src/ir/user_stack_maps.rs), [Zulip](https://bytecodealliance.github.io/zulip-archive/stream/217117-cranelift/topic/Support.20for.20moving.20GCs.20via.20user.20stack.20maps.html)) | yes: `return_call` under the `tail` convention | x86-64, aarch64, s390x, riscv64 ([README](https://github.com/bytecodealliance/wasmtime/blob/main/cranelift/README.md)); objects via `cranelift-object` | Apache-2.0 with LLVM exception | about 14% slower than an LLVM-based compiler, about 10× faster to compile (README) |
+| **QBE** | C; under 8k lines ([llvm.txt](https://sources.debian.org/src/qbe/1.2-3/doc/llvm.txt)) | text IL in, assembly out, as a separate process. Then a system assembler and linker | no | not found | amd64 (SysV, Apple, Windows), arm64 (incl. Apple), rv64 ([1.3](https://c9x.me/compile/release/qbe-1.3.html)) | MIT | "70% of the performance … in 10% of the code"; about 63% on CoreMark ([LWN](https://lwn.net/Articles/1080519)) |
+| **MIR** | C; 41.4k lines at the top level, all ISAs and the interpreter included (`b1360f3`) **[ran]** | C API from a host that links it, or textual MIR | not mentioned ([MIR.md](https://raw.githubusercontent.com/vnmakarov/mir/master/MIR.md)) | **no general tail call**: `JCALL` takes no arguments | x86-64 and aarch64 on Linux and macOS, ppc64le, s390x, riscv64; JIT in memory, or C | MIT | 91% of GCC `-O2` on 15 small benchmarks ([README](https://github.com/vnmakarov/mir)) |
+| **libgccjit** | part of GCC | C API from a host that links it | no | yes: `require_tail_call` ([test](https://gnu.googlesource.com/gcc/+/12a4785c9120beeef42f1bded52cc2674e206f57/gcc/testsuite/jit.dg/test-factorial-must-tail-call.c)) | GCC's targets; can write an executable ([docs](https://gnu.googlesource.com/gcc/+/feeb0d68f1c7085199c3734e6517a3a4b58309ef/gcc/jit/docs/topics/compilation.rst)) | GPL-3.0+, which constrains shipping it linked into `vl` | GCC's |
+| **TPDE** | C++; its LLVM-IR backend is under 8k lines | LLVM IR, so LLVM's IR library comes too | not mentioned | not found | x86-64 and aarch64, ELF only ([repo](https://github.com/tpde2/tpde)) | Apache-2.0 with LLVM exception | close to LLVM `-O0`, 8–24× faster to compile ([arXiv](https://arxiv.org/abs/2505.22610)) |
+
+**Two hard requirements thin the list.** VL emits a tail call at 12,655 sites in the seed, and
+its collector should be allowed to move objects. Only **LLVM** and **Cranelift** guarantee both.
+QBE, MIR and libgccjit would force a shadow stack, which memory-gc-design.md names as the cost
+that rules out a self-managed heap. MIR and possibly QBE would also lose the tail calls.
+
+**What each gives up of the goal.** None of them is "VL writes its own machine code", and none
+removes a non-VL toolchain:
+- **LLVM** is a much larger C++ dependency than wasmtime, shipped or required at the user's site.
+- **Cranelift** is the code generator inside wasmtime. Using it directly keeps Rust and saves
+  only wasmtime's runtime half, which (b) would rewrite in VL anyway.
+- **QBE** is small and MIT-licensed, and could be vendored. It needs an assembler and a linker,
+  and fails both hard requirements.
+- **MIR** and **libgccjit** need a C host linked into `vl`, and libgccjit brings GPL.
+
+VL also has no foreign-function interface to call a C or Rust library from VL code. Every
+library route therefore keeps a host in that library's language, which is the Rust we want gone.
+The text-IR routes (`.ll`, QBE IL) avoid that, but need the tool installed at the user's site.
+
+**A middle path, not a recommendation.** This is Zig's: our own backend for fast debug builds,
+with LLVM optional for release builds, until the in-house backend is good enough
+([0.15.1](https://ziglang.org/download/0.15.1/release-notes.html), [#16270](https://github.com/ziglang/zig/issues/16270)).
+For VL that would be N1–N6 as planned, plus `vl build --release` writing `.ll` for a user who
+has `clang`, in place of N7. It saves N7's 10–20k lines and keeps LLVM entirely optional. It
+costs a second lowering to maintain (`.ll` beside our own machine input) and an oracle that
+users can see. It needs no decision now.
+
+
 ---
 
 ## 3. What each option needs from the #11060 architecture work
@@ -346,6 +440,40 @@ parallel, and independent of the backend, move the Rust host's tool logic into V
 below), because that Rust dies under every option. Finish (a) only if a Rust-free `vl` slips
 past the point where shipping a WASI build would help users (Q4).
 
+### 4.0 Intermediate steps worth doing now
+
+The owner called the goal ultra long range and welcomed intermediate steps. These two pay off
+under every long-range answer, including "use an existing backend" (§2.7), and neither waits on
+#11060.
+
+**I-1. Move the Rust host's tool logic into VL (stage H).** A closer read of the ~8,600 lines in
+§1.1 that are not tied to wasmtime splits them three ways **[ran, by the role split and `grep`]**:
+
+| part | Rust lines | needs | portable now? |
+|---|--:|---|---|
+| help, usage, version, command suggestions; source maps, `vl-src` rows, `addr2line`, the trap-line mapping; the wasm-rewriting fault injection | ~3,000 | only the existing floor (`fs_read`, `fs_write`, `args`, `env`) | **yes**. The help and flag logic partly lives in `compiler/cli.vl` (5,109 lines) already |
+| the `vl test` runner and check pool, std and seed resolution, the rest of the CLI, the `-O` pipe, the opt and check caches | ~4,000 | host calls the floor lacks: `remove`, `rename`, `mkdir -p`, `canonicalize`, a clock, a SIGINT hook, and running work in parallel (the Rust uses 21 thread or `rayon` sites; VL has no threads, by [concurrency-design.md](concurrency-design.md)). Parallelism becomes processes: a non-blocking `__proc_spawn__` and a wait | **after about eight new floor rows**, each a small `FS_FLOOR` row, a Rust handler and a `std:fs` or `std:process` export (std review applies) |
+| fuel and profiler knobs, the `.cwasm` caches | ~1,500 | the runtime itself | **no.** These belong to whichever runtime runs the program, so they are rewritten at N3, not ported |
+
+- **Size:** about 7,000 Rust lines out, about 7–9k VL lines in, in 8–12 PRs, each a rung graded
+  identical against the Rust it replaces, as the `-O` port was ([optimizer-in-vl.md](optimizer-in-vl.md)) **[est.]**.
+- **Depends on:** one structural decision first. The seed imports nothing today, and the LSP and
+  playground load it in a browser. If the driver's I/O moves into VL, either the seed gains floor
+  imports (and the browser hosts stub them), or the build produces two artifacts from one source:
+  an import-free compiler for editors and a driver that imports the floor for `vl`. The second
+  keeps the seed's property and is the recommendation (Q9).
+- **Helps every option:** (a) must have it, because a WASI `vl` contains its own tool logic. (b)
+  and (c) must have it to delete Rust. An external backend (§2.7) also needs it unless Rust stays.
+  It also shrinks `main.rs` regardless of whether any backend is ever built.
+- **Collisions:** it touches `scripts/vl-host/src/main.rs`, `compiler/cli*.vl`, `std/fs.vl` and
+  `std/process.vl`. STD-1 owns `std/*.vl`, so the floor rows wait for STD-1 or go through it.
+
+**I-2. N0, the input census.** It is cheap. This document's census took three commands and about
+ten minutes of CPU over the corpus. As `native/census.vl` over `compiler/wasm_read.vl`, it is one PR
+of 300–500 lines. It gives every option a measured contract of what VL emits, and an emitter
+change that adds an opcode becomes visible in review. It is worth doing even if no backend
+follows.
+
 ### 4.1 Stages
 
 Each stage ships something a user or a gate can run, and deletes something where it can.
@@ -356,7 +484,7 @@ Each stage ships something a user or a gate can run, and deletes something where
 | **N0** input census | `native/census.vl`: opcode, type-feature and import census of a `.wasm`, over the seed and every `tests/cases` module; a baseline of the *input language*; a test that reds when the emitter adds an opcode the AOT's table does not list | – (it is the contract) | 0.3–0.5k | its own baseline; runs in seconds |
 | **N1** first native executable | `vl build --target=x86_64-linux`: decode, validate, single-pass lowering of scalars, control flow, `call`, `return_call`, globals and linear memory; ELF writer; `write`/`exit`/`mmap` syscalls; the print family | – | 8–12k | graded on the integer and control subset of `tests/cases`; unsupported input is a loud `cannot yet target` naming the opcode, counted by N0 |
 | **N2** GC and traps; the seed runs native | WasmGC structs and arrays, `ref.*`, casts, `call_indirect` over a `funcref` table; precise semispace GC with stack maps; explicit trap checks with `vl-src` lines; stack-limit checks. **`vlc-aot build/vl-compiler.wasm` → a native compiler for linux-x64** | the null-collector and `.cwasm` paths for the compile on linux-x64, behind a flag | 5–8k | the self-compile's output is byte-identical to the wasmtime-run seed's; the full `tests/cases` graded |
-| **H** (parallel, any time) tool logic into VL | the CLI, cache, `vl test` runner, source maps and `addr2line` as VL over the existing host floor, ported rung by rung beside the Rust and graded identical, as `-O` was | ~8,600 Rust lines | 7–10k VL | the existing CLI and test suites, identical |
+| **H** (parallel, any time) tool logic into VL | §4.0 I-1: the CLI, the test runner, the caches, source maps and `addr2line` as VL, ported rung by rung beside the Rust and graded identical, as `-O` was | ~7,000 Rust lines (the other ~1,500 go at N3) | 7–9k VL | the existing CLI and test suites, identical |
 | **N3** `vl` on linux-x64 without wasmtime | the host floor (`fs`, `args`, `env`, `proc` via `fork`/`execve`/`pipe`) as VL over raw syscalls; `vl run` = compile, AOT and exec. An instrumented mode counts executed wasm ops for the fuel gates (Q3) | on linux-x64: the embedding (~2,600) and floor ABI (~1,800). wasmtime remains for the other targets and as the oracle | 3–5k | everything in `scripts/gate.sh` on a native-built `vl`; fuel gates rebaselined once (Q3) |
 | **N4** linux-aarch64 | arm64 encoder and lowering | the zigbuild cross step for that target | 4–6k | as N3, on an arm64 runner |
 | **N5** macOS (x64, arm64) | Mach-O with an ad-hoc code signature; system calls through `libSystem`, because Darwin syscalls are not a stable ABI | Rust on macOS | 2–3k | as N3 |
@@ -370,10 +498,11 @@ Rust host disappears at N6 + H. wasmtime then stays only as a test oracle in CI,
 dependency like binaryen is now, unless Q5 rules otherwise.
 
 **JS track** (independent of N): (J-a) `vl build --js` emits the loader (#11295), so loaders
-become generated output; (J-b) the LSP server's logic moves into VL behind one core, run as
-`vl lsp` and as a Web Worker in the playground; (J-c) `extension.ts` shrinks to a launcher.
-After J-b, the JS a user receives is the loader, the playground's DOM glue, the VS Code client
-stub and `engine_shim.mjs`.
+become generated output; (J-b) the LSP server's feature logic moves into one VL core compiled
+to wasm, hosted by a thin JS interface in Node (VS Code) and in a Web Worker (the playground), as
+the owner prefers (Q7); (J-c) `extension.ts` and the server's TS shrink to that interface. After
+J-b, the JS a user receives is the loader, the LSP and playground interfaces, the playground's DOM
+glue and `engine_shim.mjs`.
 
 ### 4.2 The first step that can start now
 
@@ -402,20 +531,53 @@ function, graded against wasmtime in one `tests/vl_*` file.
 
 ## 5. Open questions for the owner
 
-None is ruled here. Each has a recommendation.
+None is ruled. Each has a recommendation. The owner commented on the first draft (2026-12-03,
+relayed by the coordinator). Those comments are recorded below as statements, not rulings.
 
 | # | question | options | recommendation |
 |---|---|---|---|
-| Q1 | Which option is the long-term plan? | (a) WASI under stock wasmtime; (b) wasm AOT in VL; (c) IR backend; (d3) (b) shaped to accept (c) later | **(d3).** It meets "VL compiles its own machine code", depends on no open architecture step, and keeps the validator as the safety proof |
-| Q2 | What performance bar must native code meet before it becomes the default `vl`? | parity with wasmtime; within 1.5×; within 2× while shipping as opt-in | **opt-in at any speed; default at ≤ 1.25× wasmtime's self-compile wall time** on the same machine. Users feel `vl build` time |
+| Q1 | Which option is the long-term plan? | (a) WASI under stock wasmtime; (b) wasm AOT in VL; (c) IR backend; (d3) (b) shaped to accept (c) later; an external backend (§2.7) | **(d3)**, and no need to decide now. §2.6 answers whether (b) holds up against (c) over a long horizon; §2.7 compares writing our own with using existing tooling |
+| Q2 | What performance bar must native code meet before it becomes the default `vl`? | a fixed ratio; a judgement at the time | **opt-in at any speed. As a guide, not a cutoff: default once its self-compile wall time is at most 1.25 × wasmtime's on the same machine, that is, up to 25% slower** |
 | Q3 | What measures fuel once wasmtime is gone? | keep wasmtime in CI as the fuel instrument; a counting mode in `vlc-aot` (one count per executed wasm op), rebaselined once; switch the gates to wall time | **wasmtime in CI until N6, then the counting mode**, rebaselined with one ledger line. Wall time is too noisy to gate (CLAUDE.md, "Grade cost by fuel, not time") |
-| Q4 | Is H-M2 (WASI) still worth building? | finish it as a waypoint; drop it | **Drop it from the critical path.** Keep it parked: it is useful only if users need a sandboxed `.wasm` CLI before N6 |
-| Q5 | Does wasmtime stay as a *user-facing* engine after N6, like `--engine=node`? | yes, as `--engine=wasmtime` if installed; no, CI only | **CI only.** A user-facing engine we do not ship is a support surface with no user asking for it |
+| Q4 | Is H-M2 (WASI) still worth building? | finish it as a waypoint; park it | **Park it.** It stays useful only as a sandboxed `.wasm` CLI for users before N6, or for an architecture the native backend does not cover |
+| Q5 | Does wasmtime stay after N6? | as a user-facing `--engine=wasmtime`; in CI only; not at all | **In CI only**, as the differential oracle and (until the counting mode) the fuel instrument |
 | Q6 | Which targets are "the architectures we care about"? | today's five release triples; add riscv64 or wasm32-wasi later | **the five release triples** (`scripts/build-binary.sh`). Others on request |
-| Q7 | Does the LSP server move to VL (J-b)? | yes, one VL core for `vl lsp` and the playground; no, keep TS under Node | **Yes**, after N3. Before then it would run on wasmtime, which is fine, but it would compete for the same lanes as H |
+| Q7 | Where does the LSP server run? | VL compiled to wasm and run in Node behind a thin JS interface; a native `vl lsp`; keep TS | **VL compiled to wasm, in Node** where the editor supplies Node, as the owner prefers. The data agrees (below). Native `vl lsp` only if a measurement shows a large gain |
 | Q8 | Does native code keep the "no sandbox" contract (`main.rs`, host floor)? | full user privileges, as today; a capability layer at the syscall boundary | **As today.** A capability model is a language design question; the syscall layer is where it would land |
+| Q9 | How does tool logic in VL (§4.0 I-1) reach the host without giving the seed imports? | the seed imports the floor, and the browser hosts stub it; two artifacts from one source: an import-free compiler and a driver that imports the floor | **Two artifacts.** The editors and the playground keep loading an import-free compiler |
 
----
+**The owner's statements, 2026-12-03.**
+- **Q1:** "This is ultra long range. I don't think we need to decide now. If we want to do
+  something intermediate, I'm fine with that." The owner asked two questions: over a very long
+  horizon, does (b) make sense compared with (c) (answered in §2.6), and should we use existing
+  tooling or write everything ourselves (answered in §2.7). The intermediate steps are §4.0.
+- **Q2:** "1.25×" read as ambiguous. It is now defined above. The owner does not want a strict
+  cutoff.
+- **Q4 and Q5:** "What's the point of keeping it around if we don't need it? I guess it might
+  give us broader targeting for architectures we don't support?" The remaining reasons to keep
+  wasmtime are therefore two: broader targeting (any architecture wasmtime supports and the
+  native backend does not), and its role in CI as the oracle for the native backend.
+- **Q7:** where the host hands us Node (VS Code), the owner prefers the LSP as VL compiled to wasm
+  and run in Node behind a tiny JS interface. No native implementation ships unless it gives a
+  significant performance gain. The owner believes Node runs it faster than wasmtime.
+
+**What the tree says about Q7.** The owner's belief holds for steady-state code. No
+measurement in the tree covers an LSP request or a self-compile on Node.
+- The same module runs about **2× faster on V8 than on wasmtime 49**: `struct.new` 5.8 against
+  14.8 ns, an allocation-free loop 11.5 against 20.8 ns, `toString(i32)` 31.7 against 65 ns
+  (perf-review-2026-12 §5). That review traces the gap to Cranelift's code and wasmtime's
+  allocation sequence, not to the host's configuration **[read]**.
+- On a WasmGC `f64` array kernel V8 is 2.95× faster. On the same kernel over linear memory,
+  wasmtime is 1.13× faster (perf-landscape.md) **[read]**.
+- A decode benchmark takes 1.7× as long on wasmtime as on V8 (perf/decode-bench-gap-2026-09.md)
+  **[read]**.
+- Unmeasured: the cost of V8 compiling the 6 MB seed at server start. A long-lived language
+  server pays it once. The `ci-engine` corpus timings (js-engine-executor-design.md §3) have no
+  wasmtime column, so they say nothing about speed.
+- The LSP already loads the seed in Node (`lsp/src/wasmCheckerNode.ts`). The owner's shape is
+  today's architecture with the TS feature logic moved into VL.
+- A native `vl lsp` from (b) at baseline quality would be slower than Cranelift's code, which is
+  itself slower than V8's. So a native server is not expected to beat V8 before N7, if ever.
 
 ## A. Commands
 
