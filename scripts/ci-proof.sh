@@ -30,6 +30,7 @@ ROWS=(
   "deno lint"
   "node tests"
   "node meta tests"
+  "vl tests"
   "inventory refs"
   "capability probes"
   "conflict markers"

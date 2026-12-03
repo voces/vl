@@ -365,6 +365,8 @@ run "deno lint"                deno lint
 run "node tests"               env SELFHOST_NATIVE_ALIGN=1 npm run test:node
 # The seedless repo-meta checks under tests/node/meta/ (ci.yml's "Repo-meta tests" step).
 run "node meta tests"          npm run test:meta
+# The `vl test` suite, tests/vl/*.test.vl (ci.yml's "vl test suite" step in `checks`).
+run "vl tests"                 bash scripts/vl-test.sh "$VL" "$SEED"
 run "rep-fuzz"                 bash scripts/rep-fuzz-check.sh
 # THE FUNCTION-VALUE GENERATOR (review 2026-11-30 §4.5): `vl check` accepts ⇒ it builds and prints
 # what the oracle prints, over gen_fnval.ts's pairwise set of function-holding places (~2 CPU-s).
