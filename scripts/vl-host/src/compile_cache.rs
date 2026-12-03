@@ -1,5 +1,6 @@
 // The whole-compile file cache, stage S1 of docs/internals/incremental-compilation-design.md
-// (§4.1, §4.2). OPT-IN: active only under `VL_COMPILE_CACHE=1`.
+// (§4.1, §4.2). On by default outside CI: `VL_COMPILE_CACHE=0` or `VL_NO_COMPILE_CACHE=1` turns
+// it off, `$CI` set turns it off unless `VL_COMPILE_CACHE=1`.
 //
 // An ACTION is one compile in a fresh compiler instance (`vl build`, `vl run` of a source
 // file, one pooled `vl test` file). Its key has two levels. The MANIFEST key hashes everything the host knows before
@@ -171,11 +172,20 @@ fn sample_selector(rkey: &[u8; 32], day: u64) -> u64 {
     u64::from_le_bytes(d[..8].try_into().unwrap_or_default())
 }
 
+/// Whether `$CI` names a CI run (set, and not empty, `0` or `false`): the merge queue and PR
+/// CI prove every compile cold, so the cache is on there only when asked for by name.
+fn in_ci() -> bool {
+    std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "0" && v != "false")
+}
+
 /// Whether this process may look up and store, and which hits are re-checked cold.
 /// `Err` carries why not, for the trace.
 pub fn mode() -> Result<Verify, String> {
-    if std::env::var_os("VL_COMPILE_CACHE").is_none_or(|v| v != "1") {
-        return Err("not enabled".to_string());
+    match std::env::var_os("VL_COMPILE_CACHE") {
+        Some(v) if v == "0" => return Err("VL_COMPILE_CACHE=0".to_string()),
+        Some(v) if v == "1" => {}
+        _ if in_ci() => return Err("CI".to_string()),
+        _ => {}
     }
     if env_on("VL_NO_COMPILE_CACHE") {
         return Err("VL_NO_COMPILE_CACHE".to_string());
@@ -299,7 +309,11 @@ fn parse_manifest(text: &str) -> Vec<Reads> {
 fn publish(path: &Path, bytes: &[u8]) {
     static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = path.with_extension(format!("{}.{n}.tmp", std::process::id()));
+    // The clock as well as the pid: processes in different pid namespaces can share a cache.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let tmp = path.with_extension(format!("{}.{nanos}.{n}.tmp", std::process::id()));
     if std::fs::write(&tmp, bytes).is_err() || std::fs::rename(&tmp, path).is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
