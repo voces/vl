@@ -14811,6 +14811,45 @@ function hoistSafeMemCall(callIx: i32, fnIx: i32): boolean {
   return false
 }
 
+// Whether `callIx` directly calls a function whose body is one return of an expression over its own
+// parameters, literals, operators and casts: it calls and writes nothing, so it reallocates no list.
+function hoistSafeLeafCall(callIx: i32, fnIx: i32): boolean {
+  const c = nodeAt(callIx)
+  if !(c is Call) || c.callFn < 0 { return false }
+  const callee = nodeAt(c.callFn)
+  if !(callee is Ident) { return false }
+  const fe = userFnCallTarget(c, callee, fnIx)
+  if (
+    fe < 0
+    || fe >= fnStmts.length
+    || userFnCallRoutesRef(c, callee, fnIx, fe)
+  ) {
+    return false
+  }
+  const d = nodeAt(fnStmts[fe])
+  if !(d is FuncDecl) || d.fnBody < 0 { return false }
+  const b = nodeAt(d.fnBody)
+  if !(b is Block) || b.blkStmts.length != 1 { return false }
+  const r = nodeAt(b.blkStmts[0])
+  return r is RetStmt && leafPureExpr(r.retArg, d.fnParams)
+}
+
+// Whether expression `ix` reads only the parameters `params` and literals, through operators,
+// parentheses and casts; every other kind may call, write or read through a getter.
+function leafPureExpr(ix: i32, params: i32[]): boolean {
+  if ix < 0 { return false }
+  const e = nodeAt(ix)
+  return match e {
+    NumLit | CharLit | BoolLit => true
+    Ident => i32ListHas(params, identDeclOf(ix))
+    Paren => leafPureExpr(e.parInner, params)
+    Unary => leafPureExpr(e.unArg, params)
+    AsExpr => leafPureExpr(e.asObj, params)
+    BinExpr => leafPureExpr(e.binLeft, params) && leafPureExpr(e.binRight, params)
+    StrLit | NullLit | IsExpr | Member | Index | Call | OptMember | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => false
+  }
+}
+
 // The soundness condition for list-header hoisting: across a loop body that cannot
 // reallocate a list, its backing ref and `len` are loop-invariant, so hoisting reads them
 // once before the loop instead of per access. Declines on a rebinding, a nullable receiver,
@@ -14863,7 +14902,11 @@ function hoistSafeExpr(ix: i32, fnIx: i32): boolean {
     Call => {
       // A counted push of an open build region moves only its own fresh list, which nothing
       // else holds and the region never indexes (D3623).
-      if !hoistSafeMemCall(ix, fnIx) && listBuildRegionOf(ix) < 0 {
+      if (
+        !hoistSafeMemCall(ix, fnIx)
+        && !hoistSafeLeafCall(ix, fnIx)
+        && listBuildRegionOf(ix) < 0
+      ) {
         return false
       }
       const args = e.callArgs
