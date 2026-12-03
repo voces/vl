@@ -1111,7 +1111,7 @@ constructs and no read occurs inside it, and materialising the box at the window
 That is §6's candidate (c), local scalarization, filed there as *"the signature layer"* and
 not recommended: it changes what a union-typed local IS between two program points, which
 is a representation question and not a peephole. **A measured "this is bigger than filed"
-is the result for this row**, and `tests/vl_union_return_sink_test.ts` keeps it pinned at 2
+is the result for this row**, and `tests/vl/union_return_sink.test.vl` keeps it pinned at 2
 so a future attempt has its before-number.
 
 §13 is the independent re-derivation of that verdict on the disassembly, and it corrects

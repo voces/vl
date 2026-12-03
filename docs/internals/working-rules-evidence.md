@@ -458,7 +458,7 @@ grades **21 LIVE / 20 UNREACHABLE / 7 UNDECIDED** — **≈226–302 reachable**
 159–368), while thirteen of the fourteen literals the predicate DOES match were witnessed as
 floors on 2026-09-02. **`scripts/capability-probes/live-sites.json` is the honest count**: one
 row per refusal literal a witness reaches, 21 of them, all invisible to the wording list;
-`capability-probes.vl --live-sites` re-grades them and `tests/vl_live_sites_test.ts` refuses a row with no
+`capability-probes.vl --live-sites` re-grades them and `tests/vl/live_sites.test.vl` refuses a row with no
 probe. `docs/internals/emit-refusal-wording-2026-09.md`.
 
 **The corpus holds no emit reject and no clause-1 cell.** On 2026-11-01 `baseline.jsonl` held

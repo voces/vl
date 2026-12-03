@@ -10,8 +10,8 @@
 // `scripts/survey-regrade.vl` re-runs each row's `Measure:` block. This is the CHEAP half
 // of that discipline, the same split `tests/vl_inventory_rows_test.ts` makes: it asserts
 // the STRUCTURE a re-runnable row must have and never runs a command or reads a profile,
-// so it costs milliseconds, needs no compiler, and rides `deno task test`
-// where every PR sees it. The behavioural half is the `survey measurements` gate row.
+// so it costs milliseconds, needs no compiler, and rides `npm run test:meta`
+// (and the docs-only check list) where every PR sees it. The behavioural half is the `survey measurements` gate row.
 //
 // THE KIND VOCABULARY IS READ OUT OF THE GRADER, not re-spelled here. Two copies drift, and
 // the drift is silent in the direction that matters: a kind the script accepts and this
@@ -20,7 +20,9 @@
 //
 // No assertion library, per CLAUDE.md: every failure is a `throw new Error` naming want/got.
 
-import { ROOT } from "./support/tree.ts";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+const ROOT = new URL("../../..", import.meta.url).pathname.replace(/\/$/, "");
 
 const DOC = `${ROOT}/docs/internals/code-quality-survey-2026-09/README.md`;
 const SCRIPT = `${ROOT}/scripts/survey-regrade.vl`;
@@ -71,10 +73,10 @@ function blocks(lines: string[]): Map<string, Record<string, string>> {
   return out;
 }
 
-Deno.test("survey: every ranked row carries a parseable Measure: block", async () => {
-  const src = await Deno.readTextFile(DOC);
+test("survey: every ranked row carries a parseable Measure: block", () => {
+  const src = readFileSync(DOC, "utf8");
   const lines = src.split("\n");
-  const known = kinds(await Deno.readTextFile(SCRIPT));
+  const known = kinds(readFileSync(SCRIPT, "utf8"));
   const found = blocks(lines);
 
   // THE POPULATION IS THE RANKING TABLES, not the blocks — a row that has no block at all

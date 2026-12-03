@@ -1,0 +1,162 @@
+// The union-box sink, counted structurally: a union value produced on several branches is
+// constructed once past the merge (return position and `let`/`const` if-expression
+// position), so Heap2Local sees one allocation site. The output cannot see it, so each
+// fixture's unoptimized `struct.new` count of the box type is pinned exactly, with controls
+// that must not move (passthrough, branch-local writes with no merge point).
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { codePoints, isAsciiDigit, split, startsWith, trim } from "std:str"
+import {
+  build,
+  env,
+  expectedLogs,
+  runLogs,
+  scratchDir,
+  wasmTools,
+} from "./support/harness"
+import { runProgram } from "std:process"
+import { IoError } from "std:fs"
+
+function melt(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4) + "/tests/fixtures/opt-melt"
+}
+
+// The leading run of ASCII digits in `s`.
+function digits(s: string): string {
+  const cps = codePoints(s)
+  let n = 0
+  while n < cps.length && isAsciiDigit(cps[n]) { n = n + 1 }
+  return s.slice(0, n)
+}
+
+// The type index of the union box `(struct (field i32) (field anyref))` in `wat`, possibly
+// printed as a `(sub final <super> ...)` subtype; "" when the module has none.
+function boxType(wat: string): string {
+  for raw in split(wat, "\n") {
+    const l = trim(raw)
+    if startsWith(l, "(type (;") {
+      const ix = digits(l.slice(8, l.length))
+      let rest = l.slice(8 + ix.length, l.length)
+      if ix != "" && startsWith(rest, ";) ") {
+        rest = rest.slice(3, rest.length)
+        if startsWith(rest, "(sub ") {
+          rest = rest.slice(5, rest.length)
+          if startsWith(rest, "final ") { rest = rest.slice(6, rest.length) }
+          const sup = digits(rest)
+          if sup != "" && startsWith(rest.slice(sup.length, rest.length), " ") {
+            rest = rest.slice(sup.length + 1, rest.length)
+          }
+        }
+        if startsWith(rest, "(struct (field i32) (field anyref)))") {
+          return ix
+        }
+      }
+    }
+  }
+  return ""
+}
+
+type Got = { sites: i32, out: string[] }
+
+// The unoptimized module's union-box construction sites, and what the program prints.
+function boxSitesAndOutput(fixture: string): Got {
+  const dir = scratchDir("union-sink-" + fixture)
+  const wasm = build(melt() + "/" + fixture + ".vl", dir + "/m.wasm", [])
+  const d = runProgram(wasmTools(), ["print", wasm])
+  if d is IoError { fail("could not start wasm-tools: " + d.msg) }
+  if d.code != 0 { fail("wasm-tools print failed for " + fixture) }
+  const wat = decodeUtf8Lossy(d.stdout)
+  const ty = boxType(wat)
+  let sites = 0
+  if ty != "" {
+    for l in split(wat, "\n") {
+      if trim(l) == "struct.new " + ty { sites = sites + 1 }
+    }
+  }
+  return { sites: sites, out: runLogs(wasm) }
+}
+
+function show(xs: string[]): string {
+  let s = ""
+  for x in xs { s = s + "[" + x + "]" }
+  return s
+}
+
+// One fixture's row: its exact site count, and its printed lines equal to its `@log`s.
+function row(fixture: string, sites: i32) {
+  const got = boxSitesAndOutput(fixture)
+  const want = expectedLogs(melt() + "/" + fixture + ".vl")
+  if show(got.out) != show(want) {
+    fail(
+      fixture
+        + ": behaviour changed\n  want "
+        + show(want)
+        + "\n  got  "
+        + show(got.out),
+    )
+  }
+  if got.sites != sites {
+    fail(
+      fixture
+        + ": union-box construction sites moved\n  want \{sites}\n  got  \{got.sites}\n  UP means the return sink stopped firing for this shape.\n  DOWN on a control means it started reaching a shape it must not.",
+    )
+  }
+}
+
+it(
+  "union-return-sink: union-sink-two-arm constructs the box at exactly 1 site(s) — two returns merge onto one exit",
+  () => {
+    row("union-sink-two-arm", 1)
+  },
+)
+
+it(
+  "union-return-sink: union-sink-three-arm constructs the box at exactly 1 site(s) — three returns merge onto one exit",
+  () => {
+    row("union-sink-three-arm", 1)
+  },
+)
+
+it(
+  "union-return-sink: union-sink-if-expression constructs the box at exactly 1 site(s) — one `return` of an if-expression splits into per-arm exits that merge onto one",
+  () => {
+    row("union-sink-if-expression", 1)
+  },
+)
+
+it(
+  "union-return-sink: union-sink-let-if constructs the box at exactly 1 site(s) — a binding's if-expression arms write the sink pair and the box is built once after the `if`",
+  () => {
+    row("union-sink-let-if", 1)
+  },
+)
+
+it(
+  "union-return-sink: union-sink-passthrough constructs the box at exactly 2 site(s) — both exits pass a union through; the two sites are the caller's arguments",
+  () => {
+    row("union-sink-passthrough", 2)
+  },
+)
+
+it(
+  "union-return-sink: union-box-branch-local constructs the box at exactly 2 site(s) — an init and a later assignment have no merge point, so neither sink sees them",
+  () => {
+    row("union-box-branch-local", 2)
+  },
+)
+
+it(
+  "union-return-sink: union-box-branch-local-read constructs the box at exactly 2 site(s) — the same two writes with the payload CONSUMED — still no merge point",
+  () => {
+    row("union-box-branch-local-read", 2)
+  },
+)
+
+it(
+  "union-return-sink: union-box-payload-read constructs the box at exactly 1 site(s) — two returns merge onto one exit",
+  () => {
+    row("union-box-payload-read", 1)
+  },
+)

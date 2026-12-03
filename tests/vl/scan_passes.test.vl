@@ -1,0 +1,101 @@
+// compiler/lint.vl's `asPasses` (the passes `arena-scan-outside-pass` exempts) names every pass
+// `runEmitPass` dispatches in compiler/emit_sections.vl; a pass added there and not here moves
+// the ratchet for no reason a reader can find. Pure file reads.
+
+import { fail, it } from "std:test"
+import { IoError, readTextFile } from "std:fs"
+import { codePoints, indexOfFrom, join, split } from "std:str"
+import { includes, sort } from "std:array"
+import { env } from "./support/harness"
+
+function read(rel: string): string {
+  const s = env("VL_STD")
+  const path = s.slice(0, s.length - 4) + "/" + rel
+  const t = readTextFile(path)
+  if t is IoError { fail("could not read " + path) }
+  return t
+}
+
+// The quoted entries of `const <name> = [` ... `]` (each on its own line) in a VL source.
+function vlList(src: string, name: string): string[] {
+  const lines = split(src, "\n")
+  let i = 0
+  while i < lines.length && lines[i] != "const " + name + " = [" { i = i + 1 }
+  if i == lines.length {
+    fail("compiler/lint.vl has no `const " + name + " = [`")
+  }
+  const out: string[] = []
+  i = i + 1
+  while i < lines.length && lines[i] != "]" {
+    const parts = split(lines[i], "\"")
+    let k = 1
+    while k < parts.length - 1 {
+      out.push(parts[k])
+      k = k + 2
+    }
+    i = i + 1
+  }
+  if i == lines.length {
+    fail("compiler/lint.vl's `" + name + "` has no closing `]` line")
+  }
+  return out
+}
+
+function isIdent(c: i32): boolean {
+  return (c >= 65 && c <= 90)
+    || (c >= 97 && c <= 122)
+    || (c >= 48 && c <= 57)
+    || c == 95
+}
+
+// The names `runEmitPass` returns a call of: `return <name>(`.
+function emitPassNames(): string[] {
+  const src = read("compiler/emit_sections.vl")
+  const i = indexOfFrom(src, "function runEmitPass(", 0)
+  if i < 0 { fail("compiler/emit_sections.vl has no `function runEmitPass(`") }
+  let end = indexOfFrom(src, "\n}\n", i)
+  if end < 0 { end = src.length }
+  const body = src.slice(i, end)
+  const out: string[] = []
+  let at = indexOfFrom(body, "return", 0)
+  while at >= 0 {
+    const rest = body.slice(at + 6, body.length)
+    const cps = codePoints(rest)
+    let j = 0
+    while j < cps.length && (cps[j] == 32 || cps[j] == 10 || cps[j] == 9) {
+      j = j + 1
+    }
+    const s = j
+    while j < cps.length && isIdent(cps[j]) { j = j + 1 }
+    if j > s && s > 0 && j < cps.length && cps[j] == 40 {
+      const name = rest.slice(s, j)
+      if !includes(out, name) { out.push(name) }
+    }
+    at = indexOfFrom(body, "return", at + 6)
+  }
+  return out
+}
+
+it(
+  "arena-scan: compiler/lint.vl's asPasses names every pass runEmitPass dispatches",
+  () => {
+    const passes = vlList(read("compiler/lint.vl"), "asPasses")
+    const emit = emitPassNames()
+    if emit.length == 0 {
+      fail(
+        "found no pass in runEmitPass — the reader is blind, not the list complete",
+      )
+    }
+    const missing: string[] = []
+    for p in emit {
+      if !includes(passes, p) { missing.push(p) }
+    }
+    sort(missing, (a: string, b: string) => a < b)
+    if missing.length > 0 {
+      fail(
+        "compiler/lint.vl's `asPasses` is missing pass(es) that `runEmitPass` dispatches: "
+          + join(missing, " "),
+      )
+    }
+  },
+)

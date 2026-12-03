@@ -351,7 +351,7 @@ Deno.test({
         ["a"],
         "vl run p.vl --no-validate a",
       );
-      // `--compiler X` AFTER the file — the spelling tests/vl_union_return_sink_test.ts
+      // `--compiler X` AFTER the file — the spelling tests/vl/union_return_sink.test.vl
       // and tests/vl_diag_pos use. Neither the flag nor its value reaches argv.
       expectArgs(
         await run([file, "--compiler", COMPILER, "a"]),
