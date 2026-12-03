@@ -168,6 +168,31 @@ The gate runs every 40th case (`tests/node/shared_instance_diff.ts`).
 
 `sweep-gate` requires all three.
 
+### Matrix selection
+
+A pull request's sweep also grades capability-matrix templates (`matrix` jobs,
+`scripts/capability-matrix-shard.vl`). `scripts/matrix-select.sh` picks them in `plan`:
+
+* **Every shard** nightly, on a dispatch, when the PR changes the grader, or when the PR carries
+  the **`matrix-full`** label. The coordinator applies `matrix-full` to a decision-switch PR (a
+  flip, a changed default, a rep-epoch change); a lane may ask for it in its READY. Adding the label
+  sweeps the head again in full and cancels that head's partial run.
+* **Otherwise one rotating eighth** (by UTC day), plus the templates the PR touches, plus every
+  template `scripts/capability-probes/matrix-areas.txt` maps its change to. A rule there names a
+  changed-path regex, a regex over the added and removed lines of its `compiler/*.vl` changes, and
+  a template stem glob; either trigger adds the templates. The first rule maps the function-storage
+  modules, and any compiler change naming `fnrep`, `FNREP` or `fnTag`, to `fn-value-*`.
+  `tests/ci_sweep_matrix_select_test.ts` holds that rule: a diff flipping `FNREP_FLIP` must select
+  the two templates #11583 broke.
+
+Why (coordinator ruling, 2026-12-03): #11583 flipped `FNREP_FLIP` and edited no template, so its
+sweep graded shard 2 of 8 and merged ten compiler faults in shard 6 (`fn-value-lambda-result-null`,
+`fn-value-null-result-into-generic-nullable`), which master-gates found after the merge and #11628
+fixed. A shard costs about 5 runner-minutes and all eight 40 to 70, so the map adds only the
+templates a change can reach, and the label pays for the whole matrix only where a switch can move
+any cell. Rotating the shard by head commit instead of day was ruled out: it still grades one
+eighth and catches nothing deterministically. The day rotation stays as baseline coverage.
+
 Another job, `drain-order`, reports and gates nothing, so it runs nightly and on a dispatch, not on a
 pull request. It builds the head compiler with
 `ELAB_SETTLE_REVERSED` (the elaboration walks each settle's keys last first) and diffs that
