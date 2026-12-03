@@ -704,12 +704,15 @@ fn render_trap(engine: &str, bytes: &[u8], text: &str, delta: i64) -> String {
             continue;
         }
         let off = off as u32;
-        let Some(where_) = map.as_mut().and_then(|m| m.at(off)) else {
+        let Some(m) = map.as_mut() else {
             continue;
         };
-        match function_at(bytes, off).flatten() {
-            Some(n) if !n.is_empty() => frames.push_str(&format!("    at {where_}  in `{n}`\n")),
-            _ => frames.push_str(&format!("    at {where_}\n")),
+        let Some(where_) = m.at(off) else {
+            continue;
+        };
+        match m.function_name(off) {
+            Some(n) => frames.push_str(&format!("    at {where_}  in `{n}`\n")),
+            None => frames.push_str(&format!("    at {where_}\n")),
         }
     }
     if !frames.is_empty() {

@@ -227,6 +227,28 @@ test("vl test: each pooled file hits on an unchanged rerun, with the same report
   }
 });
 
+test("vl build --dts: a warm cache is not consulted, and the declaration is written", async () => {
+  const { tmp, p } = await setup();
+  try {
+    const warm = await vl(BUILD, p);
+    expect(warm.trace, ["miss", "stored"], "warm build");
+    const d = await vl([...BUILD, "--dts", "out.d.ts"], p);
+    expect(
+      [d.code, d.trace],
+      [0, ["off (the build reads the compiler instance)"]],
+      "--dts build after a warm one",
+    );
+    const text = await Deno.readTextFile(`${p}/out.d.ts`);
+    if (!text.includes("export interface VlImports {")) {
+      throw new Error(`want a declaration in out.d.ts, got:\n${text}`);
+    }
+    // The --dts build stored nothing, so the plain build still hits its own entry.
+    expect((await vl(BUILD, p)).trace, ["hit"], "plain build after --dts");
+  } finally {
+    await Deno.remove(tmp, { recursive: true });
+  }
+});
+
 /** Warm `args` in `cwd`, apply `mutate`, and return the next lookup's trace. */
 const afterMutation = async (
   p: string,
@@ -940,6 +962,8 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   cliArgCommit: "input",
   cliArgPush: "input",
   cliArgReset: "input",
+  cliBytesInLoad: "uncached",
+  cliBytesInReset: "uncached",
   cliCheckNextRoot: "input",
   cliCheckParentOf: "input",
   cliCheckPoolStage: "input",
@@ -1054,14 +1078,19 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   setTestCompilerTrap: "input",
   srcInLoad: "input",
   srcInReset: "input",
+  srcFunctionNameOut: "uncached",
   srcLocateOut: "uncached",
-  srcMapJson: "output",
+  srcMapJsonDirs: "output",
   srcOut: "output",
   srcRowsLoad: "input",
   srcRowsMove: "input",
   // Read only after the compiler trapped, when nothing is stored.
   trapSiteBuild: "uncached",
   trapSite: "uncached",
+  // `vl build --dts` reads the declaration off the instance, so that build turns the cache off:
+  // nothing is looked up or stored (`build_cache_action`'s `reads_session`), pinned below.
+  dtsBuild: "uncached",
+  dts: "uncached",
   setRequireClaim: "input",
   idShadowAt: "uncached",
   idShadowCount: "uncached",
@@ -1113,7 +1142,8 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
 // A pooled worker answers DONE, LIST_DIR (a constant 0), READ_FILE (recorded), the two
 // prints and STASH (outputs), and refuses every other code; `vl build` issues none. A
 // `vl check` action serves LIST_DIR and READ_FILE through the recorded reader, keys
-// VALIDATE on the host build, and stores no run that issued WRITE_FILE or READ_STDIN.
+// VALIDATE on the host build, and stores no run that issued WRITE_FILE, READ_STDIN,
+// READ_FILE_BYTES, REALPATH or READ_STDIN_BYTES (`vl addr2line`'s).
 const COMMANDS: Record<string, "input" | "output" | "uncached"> = {
   CMD_DONE: "output",
   CMD_LIST_DIR: "input",
@@ -1131,6 +1161,9 @@ const COMMANDS: Record<string, "input" | "output" | "uncached"> = {
   CMD_CHECK_ENQUEUE: "input",
   CMD_CHECK_POOL: "input",
   CMD_CHECK_ROOT_DONE: "output",
+  CMD_READ_FILE_BYTES: "uncached",
+  CMD_REALPATH: "uncached",
+  CMD_READ_STDIN_BYTES: "uncached",
 };
 
 Deno.test("compile cache: the seed is keyed on the bytes that compile, read once", async () => {

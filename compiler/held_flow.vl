@@ -7,6 +7,7 @@ import {
   BinExpr,
   Call,
   FieldInit,
+  ForIn,
   FuncDecl,
   Ident,
   Index,
@@ -50,80 +51,132 @@ export function heldFlowNodes(body: i32, srcs: i32[]): i32[] {
     if hfHolderKind(x) && hfSrc(x, srcs, locals) && hfKept(x, par, locals) {
       out.push(x)
     }
+    const lv = hfLoopVarOf(x, par, srcs, locals)
+    if lv >= 0 { out.push(lv) }
   }
   return out
 }
 
-// The index of the parameter of function `decl` every value its body returns is, read directly or
-// out of a holder only that parameter fills (`heldFlowNodes`): `[a][0]`, `{ f: a }.f`, either
-// through a binding; -1 where they read none, or two.
-export function heldRetParamOf(decl: i32): i32 {
+// The element variable of loop `x` where it iterates a list only `srcs` fill that stays in the
+// body; -1 for any other node.
+function hfLoopVarOf(
+  x: i32,
+  par: {[i32]: i32},
+  srcs: i32[],
+  locals: i32[],
+): i32 {
+  const n = nodeAt(x)
+  if !(n is ForIn) || n.fiDecl1 < 0 || !hfSrc(n.fiIter, srcs, locals) {
+    return -1
+  }
+  const it = unwrapParen(n.fiIter)
+  const named = it >= 0 && it < P.nodes.length && nodeAt(it) is Ident
+  return if named || hfKept(it, par, locals) { n.fiDecl1 } else { -1 }
+}
+
+// The indexes of the parameters of function `decl` every value its body returns reads whole,
+// directly or out of a holder only they fill (`heldFlowNodes`): `[a][0]`, `{ f: a }.f`, `[a, a2][1]`,
+// either through a binding; empty where a value reads anything else.
+export function heldRetParamsOf(decl: i32): i32[] {
+  const none: i32[] = []
   const fn = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
-  if !(fn is FuncDecl) { return -1 }
-  let p = -1
+  if !(fn is FuncDecl) { return none }
+  const out: i32[] = []
   for lf in recFnValueLeaves(decl) {
     const u = unwrapParen(lf)
-    if u < 0 || u >= P.nodes.length { return -1 }
-    const d = heldReadDecl(u)
-    let i = 0
-    while i < fn.fnParams.length && fn.fnParams[i] != d { i = i + 1 }
-    const direct = nodeAt(u) is Ident && identDeclOf(u) == d
-    const held = !direct && i32ListHas(heldFlowNodes(fn.fnBody, [d]), u)
-    if i >= fn.fnParams.length || !direct && !held || p >= 0 && i != p {
-      return -1
+    if u < 0 || u >= P.nodes.length { return none }
+    const ds = heldReadDecls(u)
+    if ds.length == 0 { return none }
+    for d in ds {
+      let i = 0
+      while i < fn.fnParams.length && fn.fnParams[i] != d { i = i + 1 }
+      if i >= fn.fnParams.length { return none }
+      if !i32ListHas(out, i) { out.push(i) }
     }
-    p = i
+    const direct = nodeAt(u) is Ident
+      && ds.length == 1
+      && identDeclOf(u) == ds[0]
+    if !direct && !i32ListHas(heldFlowNodes(fn.fnBody, ds), u) { return none }
   }
-  return p
+  return out
 }
 
-// The parameter declaration read `x` reads whole out of a holder of it (`[a][0]`, `{ f: a }.f`,
-// either through a binding), else -1. Whether the holder is single-source is `heldFlowNodes`'s.
-export function heldReadDecl(x: i32): i32 { return hfLeafDecl(x, []) }
+// The declarations read `x` may read whole out of holders of them (`[a][0]`, `{ f: a }.f`,
+// `[[a]][0][0]`, any through a binding), each once; empty where it may read anything else.
+// Whether the holders are single-source is `heldFlowNodes`'s.
+export function heldReadDecls(x: i32): i32[] {
+  const vals: i32[] = []
+  hfValues(x, [], vals)
+  const out: i32[] = []
+  for v in vals {
+    const d = if v >= 0 && nodeAt(v) is Ident { identDeclOf(v) } else { -1 }
+    if d < 0 { return [] }
+    if !i32ListHas(out, d) { out.push(d) }
+  }
+  return out
+}
 
-// The declaration value `x0` reads whole, through bindings and holders; `seen` holds the bindings
-// followed, so a revisit ends the walk.
-function hfLeafDecl(x0: i32, seen: i32[]): i32 {
+// Pushes onto `out` each node value `x0` may be, through reads out of literal holders and bindings
+// initialised once: a parameter's name, a literal, or -1 for a value the walk does not follow.
+// `path` holds the bindings being followed, so a cycle ends the walk.
+function hfValues(x0: i32, path: i32[], out: i32[]) {
   const x = unwrapParen(x0)
-  if x < 0 || x >= P.nodes.length { return -1 }
+  if x < 0 || x >= P.nodes.length {
+    out.push(-1)
+    return 0
+  }
   const h = hfReadHolder(x)
-  if h >= 0 { return hfElemDecl(h, hfReadProp(x), seen) }
+  if h >= 0 {
+    const hs: i32[] = []
+    hfValues(h, path, hs)
+    for v in hs { hfPartValues(v, hfReadProp(x), path, out) }
+    return 0
+  }
   const d = if nodeAt(x) is Ident { identDeclOf(x) } else { -1 }
   const dn = if d >= 0 { nodeAt(d) } else { null }
-  if !(dn is LetDecl) || dn.letInit < 0 { return d }
-  if i32ListHas(seen, d) { return -1 }
-  seen.push(d)
-  return hfLeafDecl(dn.letInit, seen)
+  if !(dn is LetDecl) || dn.letInit < 0 {
+    out.push(x)
+    return 0
+  }
+  if i32ListHas(path, d) {
+    out.push(-1)
+    return 0
+  }
+  path.push(d)
+  hfValues(dn.letInit, path, out)
+  path.pop()
+  return 0
 }
 
-// The declaration every element (`prop` "") or field `prop` of holder `h0` reads whole, else -1.
-function hfElemDecl(h0: i32, prop: string, seen: i32[]): i32 {
-  const h = unwrapParen(h0)
-  if h < 0 || h >= P.nodes.length { return -1 }
-  const n = nodeAt(h)
-  if n is ArrayLit && prop == "" {
-    let d = -1
+// Pushes onto `out` the values every element (`prop` "") of list value `v` may be, or hands a field
+// read to `hfFieldValues`.
+function hfPartValues(v: i32, prop: string, path: i32[], out: i32[]) {
+  const n = if v >= 0 { nodeAt(v) } else { null }
+  if n is ArrayLit && prop == "" && n.arrElems.length > 0 {
     for e in n.arrElems {
-      const q = if nodeAt(e) is Spread { -1 } else { hfLeafDecl(e, seen) }
-      if q < 0 || d >= 0 && q != d { return -1 }
-      d = q
+      if nodeAt(e) is Spread { out.push(-1) } else { hfValues(e, path, out) }
     }
-    return d
+    return 0
   }
+  return hfFieldValues(v, prop, path, out)
+}
+
+// Pushes onto `out` the values field `prop` of record value `v` may be; -1 for any other value, as a
+// call, a parameter or a join holds parts the walk does not see.
+function hfFieldValues(v: i32, prop: string, path: i32[], out: i32[]) {
+  const n = if v >= 0 { nodeAt(v) } else { null }
+  let at = -1
   if n is ObjLit && prop != "" {
     for f in n.objFields {
       const fi = nodeAt(f)
-      if fi is FieldInit && fi.fiName == prop {
-        return hfLeafDecl(fi.fiValue, seen)
-      }
+      if fi is FieldInit && fi.fiName == prop { at = fi.fiValue }
     }
-    return -1
   }
-  const d = if n is Ident { identDeclOf(h) } else { -1 }
-  const dn = if d >= 0 { nodeAt(d) } else { null }
-  if !(dn is LetDecl) || dn.letInit < 0 || i32ListHas(seen, d) { return -1 }
-  seen.push(d)
-  return hfElemDecl(dn.letInit, prop, seen)
+  if at < 0 {
+    out.push(-1)
+    return 0
+  }
+  return hfValues(at, path, out)
 }
 
 // The holder read `x` reads out of: an index's list or a member's record; -1 for any other node.
@@ -231,6 +284,7 @@ function hfKept(x: i32, par: {[i32]: i32}, locals: i32[]): boolean {
   if hfReadHolder(p) == x { return hfReadOnly(p, par) }
   const pn = nodeAt(p)
   if pn is LetDecl { return pn.letInit == x && i32ListHas(locals, p) }
+  if hfIterated(p, x) { return true }
   const up = hfEnclosingLit(p, par)
   // Any other parent hands the literal on: a return, an argument, an assignment or a capture.
   return up >= 0 && hfKept(up, par, locals)
@@ -267,6 +321,13 @@ function hfReadUse(x: i32, par: {[i32]: i32}, order: i32[]): boolean {
       && pn.letKw == "const"
       && hfBindingHeld(p, par, order)
   }
-  // Any other use hands the binding on: an assignment, a call, a return or a capture's write.
-  return false
+  // A loop over it reads its elements; any other use hands it on: an assignment, a call, a return
+  // or a capture's write.
+  return hfIterated(p, x)
+}
+
+// Whether `p` is a `for … in` loop over `x`.
+function hfIterated(p: i32, x: i32): boolean {
+  const pn = nodeAt(p)
+  return pn is ForIn && pn.fiIter == x
 }
