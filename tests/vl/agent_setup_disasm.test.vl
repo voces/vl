@@ -1,0 +1,56 @@
+// `agent-setup.sh --host-check` stops on a worktree whose `node_modules/.bin/wasm-dis` is missing:
+// disassembly is how a codegen fix is graded. The passing control gives it a stub, and
+// the check moves on to the host (which then fails on the missing seed, a different message).
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, runIn, scratchDir, writeIn } from "./support/harness"
+
+const MISSING = "node_modules/.bin/wasm-dis is not executable here"
+
+type Run = { code: i32, err: string }
+
+// `agent-setup.sh --host-check` in a fresh directory, with a stub disassembler when `withDis`.
+function hostCheck(name: string, withDis: boolean): Run {
+  const s = env("VL_STD")
+  const script = s.slice(0, s.length - 4) + "/scripts/agent-setup.sh"
+  const root = scratchDir(name)
+  if withDis {
+    runIn(root, ["mkdir", "-p", "node_modules/.bin"])
+    writeIn(root, "node_modules/.bin/wasm-dis", "#!/bin/sh\n")
+    runIn(root, ["chmod", "755", "node_modules/.bin/wasm-dis"])
+  }
+  const r = runIn(
+    root,
+    ["env", "MAIN_CHECKOUT=" + root, "bash", script, "--host-check"],
+  )
+  return { code: r.code, err: decodeUtf8Lossy(r.stderr) }
+}
+
+it(
+  "agent-setup --host-check: a worktree with no wasm-dis fails, naming the link",
+  () => {
+    const r = hostCheck("agent-setup-none", false)
+    if r.code == 0 || !r.err.includes(MISSING) || !r.err.includes("ln -s") {
+      fail(
+        "want a failure naming the missing wasm-dis and the link, got exit \{r.code}:\n"
+          + r.err,
+      )
+    }
+  },
+)
+
+it(
+  "agent-setup --host-check: with wasm-dis the check moves on to the host",
+  () => {
+    const r = hostCheck("agent-setup-stub", true)
+    if (
+      r.err.includes(MISSING)
+      || !r.err.includes("no seed at build/vl-compiler.wasm")
+    ) {
+      fail(
+        "want the host check's own no-seed message, got exit \{r.code}:\n" + r.err,
+      )
+    }
+  },
+)
