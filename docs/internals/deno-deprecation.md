@@ -108,6 +108,20 @@ already removes it; spend effort only on the genuinely Deno-specific residue (J1
     They were D18337 (#11565), which this PR stacks on. On a seed without that fix the folded
     oracle reds exactly those 7 cases. The sibling-file import suggestion the native check adds to
     one message was ruled accepted, and the substring match needs no change for it.
+- **PR 4, the one-pass oracle, done (2026-12-03).** The seed no longer runs under Deno in the
+  oracle. Run-mode, `@emit-error` and holdout cases go through one `vl check --batch --codegen`,
+  which keeps each module that validates (`$VL_CHECK_KEEP_MODULES`, keyed by path under
+  `$VL_CHECK_KEEP_MODULES_KEY=path` because 228 cases are named `entry.vl`), and `nativeRunFile`
+  runs it. The inlay-hint probe reads `$VL_INLAY_PROBE=1 vl check --batch` (`inlayBatch`). The
+  seed-compile asserts have native homes: an invalid module is the check's `invalid-module` error,
+  and `--codegen` now refuses a soft IR refusal beside a written module as `vl build` does.
+  - Measured on one 4-core box, oracle alone: 248 CPU-s at PR 3 (DENO-2 read 227 on its box),
+    158 after, wall 82 s to 55 s. Per-case lists identical. The native probe matches the V8 one
+    on all 10,166 files (rc, negative-`assignable` count, and all 106,079 hint types).
+  - Where PR 3's cost went: V8 tiering the 7 MB seed up to TurboFan was about 57 CPU-s, and the
+    probe's checks another ~50; the native probe is 33 CPU-s on a cached compile. The `--codegen`
+    batch costs 55 CPU-s more than a plain check of the same cases (the emit), and replaces the
+    seed compile.
 - **PR 5, the standalone runs that need no JS embedder (2026-12-03).** Emitted modules that only
   print now run on `nativeRun`: `vl_label_block_object`, the editor halves of `vl_deep_else_chain`
   and `vl_deep_nesting` (the seed still compiles under V8, which is their claim), and
@@ -123,9 +137,10 @@ already removes it; spend effort only on the genuinely Deno-specific residue (J1
   `env.print`), and the import/export reads in `vl_extern`, `vl_extern_global`, `vl_addr2line`.
   `scripts/wasm-runner-census.vl` matches only `WebAssembly.instantiate` and misses
   `new WebAssembly.Instance` and the playground's `runProgram`, so it lists only part of this.
-- **Open:** 13 corpus cases `@skip` the fs/args floor because V8 cannot build a WasmGC value. Under
-  the native executor 11 of them pass, and 2 first need `@hint` directives for lint findings they
-  were never graded on.
+- **The 13 V8-only `@skip` cases run (2026-12-03).** The fs/args floor cases carried `@skip`
+  because V8 could not build a WasmGC value; the oracle runs modules natively now, so all 13 are
+  graded. `intrinsics/fs-roundtrip.vl` and `std/fs-write.vl` gained the `@hint` each was never
+  graded on, and the comments that described the V8 harness are gone.
 - **PR 2, done (2026-12-03): `tests/support/runWasm.ts` is deleted**, with its re-export shim
   `tests/support/vlSrcSection.ts`. Its importers moved by what each grades:
   - to `nativeRun`: `vl_codegen_check_agreement_test.ts`;
