@@ -14425,3 +14425,49 @@ would be a second thing to keep in step with no generated body behind it. A load
 rather than adding another one.
 
 **Ruled by** the coordinator (2026-12-03). The owner may overrule.
+
+## An interpolation hole over a user type calls the type's home renderer (coordinator ruled, 2026-12-03)
+
+**A hole `\{e}` with `e: T`, `T` a declared record, newtype or union, calls `T`'s home renderer:
+the `toString(self: T)` declared in the module that declares `T`, with `self` its one
+parameter and no type parameters.** It needs no import or export. `string` is still delivered
+directly, and `i32 | i64 | boolean | f64` still binds absolutely to `std:fmt`'s renderer; a file
+cannot declare a renderer for a built-in type.
+
+This keeps the reason for "A template literal's stringifier is bound ABSOLUTELY" (owner,
+2026-09-01): a literal's meaning must not depend on the file's imports. The callee depends on
+`T` alone. A `toString(self: T)` in any other file renders that file's method calls, never a
+hole, so deleting an import or adding a local function cannot change a message. "One per type,
+program-wide" follows from `T` having one declaring module, where the overload rule already
+refuses two `toString` heads for `T`. A one-member alias is its member, so its member's module
+is the home. No structural-duplicate case exists: two declared names never share a type (records
+of one shape stay distinct, an alias is its member, and an anonymous record literal has no name
+and is refused), so no hole can find two home renderers.
+
+- **Unions.** A declared union with its own home renderer uses it. Any other union renders
+  member by member (`if u is A { … } else …`), each member through the rules above, and is
+  refused, naming the member, when one has no renderer. The member-by-member form is built when
+  the hole names a binding.
+- **Nullable.** `T | null` stays refused; `\{n ?? "none"}` is the spelling.
+- **Lists, maps and records with no home renderer** stay refused. They are the derived `show<T>`'s
+  (serde Stage 2), whose order is the home renderer first, then derived.
+- **Generic bodies.** A hole over a type parameter is decided per instance, as the concrete rule.
+  Not built yet: a generic body's hole is one call every instance shares, so a pinned re-check
+  refuses it, naming the gap (`scripts/capability-probes/hole-home-renderer-in-generic-body.vl`, D18343).
+- **The refusal** names the domain and why `T` is outside it: its module declares no renderer,
+  its home `toString` is not a renderer, or the one in scope is this file's, not `T`'s module's.
+- **The warning** fires only in a file that declares a non-home `toString(self: T)` and
+  interpolates a `T`. Helpers in tests and other modules are legitimate, so a non-home
+  declaration alone is not warned. The `Showable`-bounded generic call with `T` joins it with
+  the generic-body work.
+- **Cost.** No hole becomes a dynamic dispatch: `T` is known at check time, so a hole is one
+  static call (std's renderer, the home function, or a tag branch for a union). A program whose
+  holes are all built-in compiles byte-identically.
+
+**O6(b), the resolution half only** (open-rulings.md, eh-user-defined-cast-functions). A
+type-attached protocol resolves by `T`'s declaring module, not by the importer's scope. If user
+casts are ever chartered, `T as string` is either `T`'s home renderer or refused, so a cast can
+never disagree with the hole. Chartering user casts stays the owner's question.
+
+**Ruled by** the coordinator (2026-12-03), on SHOW-1's draft: home renderer need not be exported,
+nullable stays refused, the warning narrowed. The owner may overrule.

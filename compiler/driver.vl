@@ -245,6 +245,7 @@ import {
   ovCandText,
   ovCandsText,
   ovDeclPlain,
+  ovDemangle,
   ovFnHead,
   ovHeadJoin,
   ovHeadParts,
@@ -270,6 +271,10 @@ import {
   setDeclGpBase,
   setMatchPatValueName,
   tplHole,
+  tplHomeBad,
+  tplHomeFn,
+  tplNonHomeDecl,
+  tplNonHomeTy,
   tsKidCount,
   tsKidStart,
   tsKids,
@@ -5359,6 +5364,7 @@ function modCompile(emit: i32): i32 {
   modCheckReservedAll(roots)
   if vcParseBlocked() { return 1 }
   modRewriteAll(roots)
+  modTplHomes(roots)
   // A duplicate binding is never lossless-flagged, so this stays a hard stop: a name two
   // overlapping declarations share has no answer the checker could improve on.
   modCheckOverloads(roots)
@@ -8362,6 +8368,90 @@ function modOvHeadOfTs(
     return ovHeadJoin(hs)
   }
   return "any"
+}
+// Records each declared type's home renderer (`tplHomeFn`): a `toString(self: T)` with that one
+// parameter and no type parameters, declared in the module that declares `T`. A home one of
+// another shape goes to `tplHomeBad`, and one declared elsewhere to `tplNonHome*`.
+function modTplHomes(roots: i32[]): i32 {
+  tplHomeFn = Map()
+  tplHomeBad = Map()
+  tplNonHomeTy = []
+  tplNonHomeDecl = []
+  const tyMod: {[string]: i32} = Map()
+  let o = 0
+  while o < roots.length && o < modOrder.length {
+    const r = nodeAt(roots[o])
+    if r is Program {
+      for si in r.progStmts {
+        const t = modTplTyNameOf(si)
+        if t != "" { tyMod[t] = o }
+      }
+    }
+    o = o + 1
+  }
+  o = 0
+  while o < roots.length && o < modOrder.length {
+    const r = nodeAt(roots[o])
+    if r is Program {
+      for si in r.progStmts {
+        const st = nodeAt(si)
+        if st is FuncDecl {
+          const t = modTplSelfTy(st)
+          const home = tyMod[t] ?? -1
+          if t != "" && home == o {
+            if modTplWellFormed(st) {
+              tplHomeFn[t] = si
+            } else {
+              tplHomeBad[t] = si
+            }
+          } else if t != "" && home >= 0 {
+            tplNonHomeTy.push(t)
+            tplNonHomeDecl.push(si)
+          }
+        }
+      }
+    }
+    o = o + 1
+  }
+  return 0
+}
+// The merged name of the record, newtype or union statement `si` declares, or "".
+function modTplTyNameOf(si: i32): string {
+  const st = nodeAt(si)
+  if st is TypeDecl { return modDeclBase(si, st.tdName) }
+  return modTplUnionNameOf(si)
+}
+// The merged name of the union or newtype statement `si` declares, or "". A one-member alias is
+// its member, so its member's module is the home.
+function modTplUnionNameOf(si: i32): string {
+  const st = nodeAt(si)
+  if st is UnionDecl {
+    if st.udNew != 0 || st.udVariants.length > 1 {
+      return modDeclBase(si, st.udName)
+    }
+  }
+  return ""
+}
+// The declared type a `toString` names as its `self`, or "": `toString(self: T, …)`, `T` a
+// bare name.
+function modTplSelfTy(fd: FuncDecl): string {
+  if (
+    ovDemangle(ovDeclPlain(fd.fnName)) != "toString"
+    || fd.fnParams.length == 0
+  ) {
+    return ""
+  }
+  const p0 = nodeAt(fd.fnParams[0])
+  if p0 is Param {
+    if p0.parName != "self" || p0.parType < 0 || p0.parRest != 0 { return "" }
+    const ts = annTsOf(p0.parType)
+    if ts >= 0 && tsKind[ts] == TS_NAME { return tsText[ts] }
+  }
+  return ""
+}
+// Whether a `toString(self: T, …)` is a renderer: `self` its one parameter, no type parameters.
+function modTplWellFormed(fd: FuncDecl): boolean {
+  return fd.fnParams.length == 1 && fd.fnTyParams.length == 0
 }
 // The head class of function declaration `ix`'s first parameter; "none" with no parameters.
 function modOvHeadOfFn(ix: i32, tyDecls: {[string]: i32}): string {

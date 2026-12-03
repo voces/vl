@@ -1,0 +1,583 @@
+// TEST-ONLY: the `$VL_FAULT_INJECT` rewrites. The host runs this only when the variable is set,
+// between the emitter's bytes and the engine's verdict (`vl check --codegen`'s CMD_VALIDATE,
+// `vl build`, `vl run`), so the validate-and-render path is exercised without a live compiler
+// bug: the emitter really ran and the validator really refuses; only the reason is synthetic.
+//
+//     vl run scripts/fault-inject.vl -- <fault>                  checks the value
+//     vl run scripts/fault-inject.vl -- <fault> <in> <out>       writes the rewritten module
+//
+// It prints why and exits 1 when the value is unknown or a precondition fails: every
+// precondition is an error rather than a fallback, so a fault that fired proves real emitted
+// bytes reached the seam. Each rewrite is length-preserving, so no size LEB is re-encoded.
+
+import { readFile, writeFile } from "std:fs"
+import { programArgs } from "std:args"
+import { exit } from "std:process"
+import { WasmCursor, wcNew, wcU32, wcValIdx } from "../compiler/wasm_read"
+import { wfRead } from "../compiler/wasm_funcs"
+
+const CV = "VL_FAULT_INJECT=corrupt-validate-bytes"
+const CS = "VL_FAULT_INJECT=corrupt-start-fn-body"
+const HA = "VL_FAULT_INJECT=huge-array-new-fixed"
+const WR = "VL_FAULT_INJECT=wrong-ref"
+
+// Why the run failed; `""` while it has not.
+let why = ""
+
+function fail(msg: string): boolean {
+  why = msg
+  return false
+}
+
+// ── the value ────────────────────────────────────────────────────────────────
+
+// The fault `raw` names: its kind (1 corrupt-validate-bytes, 2 corrupt-start-fn-body,
+// 3 huge-array-new-fixed, 4 wrong-ref), and for wrong-ref its type and body (-1 for the first
+// body with room). Kind 0 with `why` set for anything else.
+type Fault = { kind: i32, ty: i32, body: i32 }
+
+function parseFault(raw: string): Fault {
+  const f: Fault = { kind: 0, ty: 0, body: -1 }
+  if raw == "corrupt-validate-bytes" {
+    f.kind = 1
+  } else if raw == "corrupt-start-fn-body" {
+    f.kind = 2
+  } else if raw == "huge-array-new-fixed" {
+    f.kind = 3
+  } else if raw.length >= 10 && raw.slice(0, 10) == "wrong-ref:" {
+    const parts = splitColon(raw.slice(10, raw.length))
+    const ty = if parts.length >= 1 { decimal(parts[0]) } else { -1 }
+    const body = if parts.length >= 2 { decimal(parts[1]) } else { -1 }
+    if ty < 0 || parts.length > 2 || (parts.length == 2 && body < 0) {
+      why = "vl: `$VL_FAULT_INJECT=\{raw}` is not `wrong-ref:<type>[:<body>]` with decimal indices"
+      return f
+    }
+    f.kind = 4
+    f.ty = ty
+    f.body = body
+  } else {
+    why = "vl: unrecognized $VL_FAULT_INJECT fault `\{raw}` — the values this binary knows are `corrupt-validate-bytes`, `corrupt-start-fn-body`, `huge-array-new-fixed` and `wrong-ref:<type>[:<body>]`. $VL_FAULT_INJECT is a TEST-ONLY hook for exercising the module-validation path; unset it."
+  }
+  return f
+}
+
+function splitColon(s: string): string[] {
+  const out: string[] = []
+  let start = 0
+  let i = 0
+  while i <= s.length {
+    if i == s.length || s[i] == ':' {
+      out.push(s.slice(start, i))
+      start = i + 1
+    }
+    i = i + 1
+  }
+  return out
+}
+
+// `t` as a decimal index (an optional leading `+`), or -1.
+function decimal(t: string): i32 {
+  let i = 0
+  if t.length > 0 && t[0] == '+' { i = 1 }
+  if i >= t.length { return -1 }
+  let v = 0
+  while i < t.length {
+    if t[i] < '0' || t[i] > '9' || v > 214748363 { return -1 }
+    v = v * 10 + (t[i] - '0')
+    i = i + 1
+  }
+  return v
+}
+
+// ── module reading ───────────────────────────────────────────────────────────
+
+// A u32 LEB128 at `c`; `c.failed` on a truncated or over-long one.
+function leb(c: WasmCursor): i32 { return wcU32(c) }
+
+function isWasm(b: u8[]): boolean {
+  return b.length >= 8
+    && b[0] == 0
+    && b[1] == 0x61
+    && b[2] == 0x73
+    && b[3] == 0x6d
+}
+
+// The body ranges of the code section, each `[from, to)` past its size; false (and `why`)
+// when the module does not decode, prefixed `f`.
+let bodyFrom: i32[] = []
+let bodyTo: i32[] = []
+
+function readBodies(b: u8[], f: string): boolean {
+  bodyFrom = []
+  bodyTo = []
+  if !isWasm(b) {
+    return fail(f + ": the module does not decode: no `\\0asm` magic")
+  }
+  const c = wcNew(b, 8, b.length)
+  while c.pos < c.end {
+    const id = b[c.pos]
+    c.pos = c.pos + 1
+    const size = leb(c)
+    if c.failed || size < 0 || size > c.end - c.pos {
+      return fail(f + ": the module does not decode: bad section framing")
+    }
+    const end = c.pos + size
+    if id == 10 {
+      const s = wcNew(b, c.pos, end)
+      const n = leb(s)
+      let i = 0
+      while i < n && !s.failed {
+        const bs = leb(s)
+        if s.failed || bs < 0 || bs > s.end - s.pos {
+          return fail(f + ": the module does not decode: bad code section")
+        }
+        bodyFrom.push(s.pos)
+        bodyTo.push(s.pos + bs)
+        s.pos = s.pos + bs
+        i = i + 1
+      }
+      if s.failed {
+        return fail(f + ": the module does not decode: bad code section")
+      }
+    }
+    c.pos = end
+  }
+  return true
+}
+
+// Per type index in the type section: 1 for a struct with a field, 2 for an array whose
+// element is a concrete reference, 0 for any other; false (and `why`) when it does not read.
+let typeKinds: i32[] = []
+
+function readTypes(b: u8[], f: string): boolean {
+  typeKinds = []
+  const c = wcNew(b, 8, b.length)
+  while c.pos < c.end {
+    const id = b[c.pos]
+    c.pos = c.pos + 1
+    const size = leb(c)
+    if c.failed || size < 0 || size > c.end - c.pos {
+      return fail(f + ": the module does not decode: bad section framing")
+    }
+    const end = c.pos + size
+    if id == 1 && !readTypeSection(wcNew(b, c.pos, end)) {
+      return fail(f + ": bad type section")
+    }
+    c.pos = end
+  }
+  return true
+}
+
+function readTypeSection(c: WasmCursor): boolean {
+  const groups = leb(c)
+  let g = 0
+  while g < groups && !c.failed {
+    let n = 1
+    if c.pos < c.end && c.b[c.pos] == 0x4e {
+      c.pos = c.pos + 1
+      n = leb(c)
+    }
+    let k = 0
+    while k < n && !c.failed {
+      typeKinds.push(readSubType(c))
+      k = k + 1
+    }
+    g = g + 1
+  }
+  return !c.failed && c.pos == c.end
+}
+
+function readSubType(c: WasmCursor): i32 {
+  if c.pos < c.end && (c.b[c.pos] == 0x50 || c.b[c.pos] == 0x4f) {
+    c.pos = c.pos + 1
+    const supers = leb(c)
+    let s = 0
+    while s < supers && !c.failed {
+      leb(c)
+      s = s + 1
+    }
+  }
+  // A descriptor or describes clause (custom descriptors) names one type each.
+  while c.pos < c.end && (c.b[c.pos] == 0x4d || c.b[c.pos] == 0x4c) {
+    c.pos = c.pos + 1
+    leb(c)
+  }
+  if c.pos >= c.end {
+    c.failed = true
+    return 0
+  }
+  const form = c.b[c.pos]
+  c.pos = c.pos + 1
+  if form == 0x5f {
+    const fields = leb(c)
+    let i = 0
+    while i < fields && !c.failed {
+      storage(c)
+      c.pos = c.pos + 1
+      i = i + 1
+    }
+    return if fields > 0 { 1 } else { 0 }
+  }
+  if form == 0x5e {
+    const elem = storage(c)
+    c.pos = c.pos + 1
+    return if elem >= 0 { 2 } else { 0 }
+  }
+  if form == 0x60 {
+    let side = 0
+    while side < 2 && !c.failed {
+      const n = leb(c)
+      let i = 0
+      while i < n && !c.failed {
+        wcValIdx(c)
+        i = i + 1
+      }
+      side = side + 1
+    }
+    return 0
+  }
+  c.failed = true
+  return 0
+}
+
+// A field's storage type: its concrete reference's type index, else a negative number.
+function storage(c: WasmCursor): i32 {
+  if c.pos < c.end && (c.b[c.pos] == 0x78 || c.b[c.pos] == 0x77) {
+    c.pos = c.pos + 1
+    return -1
+  }
+  return wcValIdx(c)
+}
+
+function putUleb(out: u8[], n: i32) {
+  let v = n
+  let more = true
+  while more {
+    const b = v & 0x7f
+    v = v >>> 7
+    more = v != 0
+    out.push(if more { b | 0x80 } else { b })
+  }
+}
+
+function putSleb(out: u8[], n: i32) {
+  let v = n
+  let more = true
+  while more {
+    const b = v & 0x7f
+    v = v >> 7
+    const done = (v == 0 && (b & 0x40) == 0) || (v == -1 && (b & 0x40) != 0)
+    out.push(if done { b } else { b | 0x80 })
+    more = !done
+  }
+}
+
+// Writes `instr` at `from`, `unreachable` filler, and `end` at `to - 1`.
+function overwrite(b: u8[], from: i32, to: i32, instr: u8[]) {
+  let i = 0
+  while i < instr.length {
+    b[from + i] = instr[i]
+    i = i + 1
+  }
+  let p = from + instr.length
+  while p < to - 1 {
+    b[p] = 0x00
+    p = p + 1
+  }
+  b[to - 1] = 0x0b
+}
+
+// ── the four rewrites ────────────────────────────────────────────────────────
+
+// The first function body with room becomes `00` (no locals), `i32.add` against an empty
+// stack (a type mismatch whatever its signature), `unreachable` filler and `end`: the shape
+// of rejection a real emit bug produces, not a truncation refused at the header.
+function corruptFirstBody(b: u8[]): boolean {
+  if !isWasm(b) {
+    return fail(
+      "\{CV}: the \{b.length} bytes on the `rbyte` channel are not a wasm module (no `\\0asm` magic) — the emitter or the readback is broken, which is a real failure and not something to inject a fault into",
+    )
+  }
+  const total = b.length
+  const c = wcNew(b, 8, total)
+  while c.pos < total {
+    const id = b[c.pos]
+    c.pos = c.pos + 1
+    const size = leb(c)
+    if c.failed { return fail("\{CV}: bad section size LEB at \{c.pos}") }
+    const secEnd = c.pos + size
+    if size < 0 || secEnd > total {
+      return fail(
+        "\{CV}: section \{id} runs past the end of the \{total}-byte module",
+      )
+    }
+    if id != 10 {
+      c.pos = secEnd
+      continue
+    }
+    const count = leb(c)
+    if c.failed { return fail(CV + ": bad code-section function count") }
+    let i = 0
+    while i < count {
+      const bodySize = leb(c)
+      if c.failed { return fail(CV + ": bad function body size LEB") }
+      const start = c.pos
+      const bodyEnd = start + bodySize
+      if bodySize < 0 || bodyEnd > secEnd {
+        return fail(CV + ": a function body runs past the code section")
+      }
+      if bodySize >= 3 {
+        overwrite(b, start, bodyEnd, [0x00, 0x6a])
+        return true
+      }
+      c.pos = bodyEnd
+      i = i + 1
+    }
+    return fail(
+      CV
+        + ": no function body of 3+ bytes in the code section — nothing to corrupt",
+    )
+  }
+  return fail(
+    "\{CV}: the \{total}-byte module has no code section — nothing to corrupt",
+  )
+}
+
+// The synthetic start function's body, rewritten the same way past its locals vector, so the
+// failure lands on the first module-scope statement (D1594). Which body that is comes off the
+// start section and the imported function count, never off a guess about emission order.
+function corruptStartBody(b: u8[]): boolean {
+  if !isWasm(b) {
+    return fail(
+      "\{CS}: the \{b.length} bytes on the emitter's channel are not a wasm module (no `\\0asm` magic) — the emitter or the readback is broken, which is a real failure and not something to inject a fault into",
+    )
+  }
+  const total = b.length
+  const imports = wfRead(b).imports
+  let startFn = -1
+  let codeAt = -1
+  let codeEnd = -1
+  const c = wcNew(b, 8, total)
+  while c.pos < total {
+    const id = b[c.pos]
+    c.pos = c.pos + 1
+    const size = leb(c)
+    if c.failed { return fail("\{CS}: bad section size LEB at \{c.pos}") }
+    const secEnd = c.pos + size
+    if size < 0 || secEnd > total {
+      return fail(
+        "\{CS}: section \{id} runs past the end of the \{total}-byte module",
+      )
+    }
+    if id == 8 {
+      const q = wcNew(b, c.pos, secEnd)
+      const s = leb(q)
+      if !q.failed { startFn = s }
+    }
+    if id == 10 {
+      codeAt = c.pos
+      codeEnd = secEnd
+    }
+    c.pos = secEnd
+  }
+  if startFn < 0 {
+    return fail(
+      CS
+        + ": the module has no start section — this program emits no top-level code",
+    )
+  }
+  if codeAt < 0 {
+    return fail(
+      "\{CS}: the \{total}-byte module has no code section — nothing to corrupt",
+    )
+  }
+  const want = startFn - imports
+  if want < 0 {
+    return fail(
+      "\{CS}: the start function is an IMPORT (index \{startFn} of \{imports}) — the emitter "
+        + "does not do that, so the module is not the one this expects",
+    )
+  }
+  const s = wcNew(b, codeAt, codeEnd)
+  const count = leb(s)
+  if s.failed { return fail(CS + ": bad code-section function count") }
+  let i = 0
+  while i < count {
+    const bodySize = leb(s)
+    if s.failed { return fail(CS + ": bad function body size LEB") }
+    const bodyStart = s.pos
+    const bodyEnd = bodyStart + bodySize
+    if bodySize < 0 || bodyEnd > codeEnd {
+      return fail(CS + ": a function body runs past the code section")
+    }
+    if i == want {
+      const codeStart = skipLocals(b, bodyStart, bodyEnd)
+      if codeStart < 0 {
+        return fail(
+          CS + ": could not decode the start function's locals vector",
+        )
+      }
+      if bodyEnd < codeStart + 2 {
+        return fail(
+          CS
+            + ": the start function's body has no room after its locals vector",
+        )
+      }
+      overwrite(b, codeStart, bodyEnd, [0x6a])
+      return true
+    }
+    s.pos = bodyEnd
+    i = i + 1
+  }
+  return fail(
+    "\{CS}: the start function is body \{want} of \{count} — the code section is too short",
+  )
+}
+
+// The offset of a body's first instruction, past its `vec(locals)`; -1 when it does not read.
+// A `ref null <ht>` or `ref <ht>` local carries its heap type.
+function skipLocals(b: u8[], from: i32, end: i32): i32 {
+  const c = wcNew(b, from, b.length)
+  const groups = leb(c)
+  let g = 0
+  while g < groups && !c.failed {
+    leb(c)
+    if c.pos >= c.end { return -1 }
+    const t = b[c.pos]
+    c.pos = c.pos + 1
+    if t == 0x63 || t == 0x64 { leb(c) }
+    if c.pos > end { return -1 }
+    g = g + 1
+  }
+  if c.failed || c.pos > end { return -1 }
+  return c.pos
+}
+
+// The first body with room becomes `00` (no locals), `array.new_fixed $t 0xFFFFFFFF` over the
+// module's first array type with a concrete reference element (so the engine's sentence names
+// a `$type`), `unreachable` filler and `end`: a count no host may size an allocation by.
+function hugeArrayNewFixed(b: u8[]): boolean {
+  if !readTypes(b, HA) || !readBodies(b, HA) { return false }
+  let ty = -1
+  let i = 0
+  while i < typeKinds.length && ty < 0 {
+    if typeKinds[i] == 2 { ty = i }
+    i = i + 1
+  }
+  if ty < 0 {
+    return fail(
+      HA
+        + ": the module has no array type with a reference element — use a program with a "
+        + "`string[]`",
+    )
+  }
+  const instr: u8[] = [0x00, 0xfb, 0x08]
+  putUleb(instr, ty)
+  for x in [0xff, 0xff, 0xff, 0xff, 0x0f] { instr.push(x) }
+  i = 0
+  while i < bodyFrom.length {
+    if bodyTo[i] - bodyFrom[i] > instr.length {
+      overwrite(b, bodyFrom[i], bodyTo[i], instr)
+      return true
+    }
+    i = i + 1
+  }
+  return fail(
+    "\{HA}: no function body of \{instr.length + 1}+ bytes — nothing to corrupt",
+  )
+}
+
+// Body `body` (the first with room when -1) becomes `00` (no locals), `ref.null $ty`,
+// `struct.get $s 0` (the first struct type other than `ty` with a field), `unreachable` filler
+// and `end`: the validator's `expected (ref null $type), found (ref null $type)` with `ty` the
+// found one. An index the module does not have says how many it has, so a caller can sweep.
+function wrongRef(b: u8[], ty: i32, body: i32): boolean {
+  if !readTypes(b, WR) || !readBodies(b, WR) { return false }
+  const types = typeKinds.length
+  if ty >= types {
+    return fail("\{WR}: the module has \{types} types, not a type \{ty}")
+  }
+  let strukt = -1
+  let i = 0
+  while i < types && strukt < 0 {
+    if typeKinds[i] == 1 && i != ty { strukt = i }
+    i = i + 1
+  }
+  if strukt < 0 {
+    return fail(
+      "\{WR}: the module has no struct type with a field other than type \{ty}",
+    )
+  }
+  const instr: u8[] = [0x00, 0xd0]
+  putSleb(instr, ty)
+  instr.push(0xfb)
+  instr.push(0x02)
+  putUleb(instr, strukt)
+  instr.push(0x00)
+  let pick = -1
+  if body >= 0 {
+    if body >= bodyFrom.length {
+      return fail(
+        "\{WR}: the module has \{bodyFrom.length} bodies, not a body \{body}",
+      )
+    }
+    if bodyTo[body] - bodyFrom[body] <= instr.length {
+      return fail("\{WR}: body \{body} has no room for the rewrite")
+    }
+    pick = body
+  } else {
+    i = 0
+    while i < bodyFrom.length && pick < 0 {
+      if bodyTo[i] - bodyFrom[i] > instr.length { pick = i }
+      i = i + 1
+    }
+  }
+  if pick < 0 {
+    return fail(
+      "\{WR}: no function body of \{instr.length + 1}+ bytes — nothing to corrupt",
+    )
+  }
+  overwrite(b, bodyFrom[pick], bodyTo[pick], instr)
+  return true
+}
+
+// ── main ─────────────────────────────────────────────────────────────────────
+
+function apply(f: Fault, b: u8[]): boolean {
+  if f.kind == 1 { return corruptFirstBody(b) }
+  if f.kind == 2 { return corruptStartBody(b) }
+  if f.kind == 3 { return hugeArrayNewFixed(b) }
+  return wrongRef(b, f.ty, f.body)
+}
+
+function main(args: string[]): i32 {
+  if args.length != 1 && args.length != 3 {
+    print(
+      "usage: vl run scripts/fault-inject.vl -- <fault> [<in.wasm> <out.wasm>]",
+    )
+    return 2
+  }
+  const f = parseFault(args[0])
+  if f.kind == 0 {
+    print(why)
+    return 1
+  }
+  if args.length == 1 { return 0 }
+  const input = readFile(args[1])
+  if !(input is u8[]) {
+    print("fault-inject: cannot read " + args[1])
+    return 1
+  }
+  if !apply(f, input) {
+    print(why)
+    return 1
+  }
+  if writeFile(args[2], input) != null {
+    print("fault-inject: cannot write " + args[2])
+    return 1
+  }
+  return 0
+}
+
+const argv = programArgs()
+if argv is string[] { exit(main(argv)) } else { exit(2) }
