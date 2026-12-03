@@ -1,0 +1,75 @@
+// A list element, map key or map value is read only through `tyElemOf`/`tyKeyOf`/`tyValOf` and
+// tested only with `tyOpen` (check_types.vl): an open child is stored as a hole code that only
+// those functions decode, so a direct `.aElem`/`.mKey`/`.mVal` read elsewhere sees the code, not
+// the type. Pure source scan, no seed; comment lines are skipped.
+
+import { fail, it } from "std:test"
+import { IoError, listDir, readTextFile } from "std:fs"
+import {
+  codePoints,
+  endsWith,
+  indexOfFrom,
+  join,
+  split,
+  startsWith,
+  trim,
+} from "std:str"
+import { env } from "./support/harness"
+
+const OWNER = "check_types.vl"
+
+function isIdent(c: i32): boolean {
+  return (c >= 65 && c <= 90)
+    || (c >= 97 && c <= 122)
+    || (c >= 48 && c <= 57)
+    || c == 95
+}
+
+// Whether `code` holds `.<field>` not followed by an identifier character.
+function readsField(code: string, field: string): boolean {
+  const pat = "." + field
+  let at = indexOfFrom(code, pat, 0)
+  while at >= 0 {
+    const after = codePoints(code.slice(at + pat.length, code.length))
+    if after.length == 0 || !isIdent(after[0]) { return true }
+    at = indexOfFrom(code, pat, at + 1)
+  }
+  return false
+}
+
+it("type children: no direct child-field read outside check_types.vl", () => {
+  const s = env("VL_STD")
+  const dir = s.slice(0, s.length - 4) + "/compiler"
+  const names = listDir(dir)
+  if names is IoError { fail("could not list " + dir) }
+  const fields = ["aElem", "mKey", "mVal"]
+  const hits: string[] = []
+  for name in names {
+    if endsWith(name, ".vl") && name != OWNER {
+      const text = readTextFile(dir + "/" + name)
+      if text is IoError { fail("could not read compiler/" + name) }
+      let n = 0
+      for line in split(text, "\n") {
+        n = n + 1
+        if !startsWith(trim(line), "//") {
+          let code = line
+          const c = indexOfFrom(line, "//", 0)
+          if c >= 0 { code = line.slice(0, c) }
+          let hit = false
+          for f in fields {
+            if readsField(code, f) { hit = true }
+          }
+          if hit && !line.includes("ft.aElem = nulFoldTiedTyAt(") {
+            hits.push("compiler/" + name + ":\{n}: " + trim(line))
+          }
+        }
+      }
+    }
+  }
+  if hits.length > 0 {
+    fail(
+      "want every child read through tyElemOf/tyKeyOf/tyValOf, got \{hits.length}:\n"
+        + join(hits, "\n"),
+    )
+  }
+})

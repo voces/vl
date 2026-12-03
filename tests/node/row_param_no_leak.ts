@@ -6,12 +6,23 @@
 // rewrite's former `__W<i>`, which these hovers showed before the slot printed as its bound.
 // Each function here is called with a wider row, so the rewrite applies to it.
 
-import { filePath } from "./support/filePath.ts";
-import { loadWasmChecker } from "../lsp/src/wasmCheckerNode.ts";
-import { seedPresent } from "./support/tree.ts";
+//
+// Run with:  node --test tests/node/row_param_no_leak.ts
 
-const SEED = filePath(new URL("../build/vl-compiler.wasm", import.meta.url));
-const ignore = !seedPresent(SEED);
+import { statSync } from "node:fs";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
+
+const SEED = fileURLToPath(new URL("../../build/vl-compiler.wasm", import.meta.url));
+const ignore = (() => {
+  try {
+    statSync(SEED);
+    return false;
+  } catch {
+    return true;
+  }
+})();
 
 const SRC = [
   /* 0 */ "type P = { y: i32 }",
@@ -37,10 +48,7 @@ const WANT: [number, number, string][] = [
   [8, 0, "(P) => void"], // the lambda's binding at a call that passes the wider row
 ];
 
-Deno.test({
-  name: "row-param: a hover shows the record, never the row slot",
-  ignore,
-  fn: async () => {
+test("row-param: a hover shows the record, never the row slot", { skip: ignore }, async () => {
     const checker = loadWasmChecker(SEED, () => {})!;
     const bad: string[] = [];
     for (const [line, col, want] of WANT) {
@@ -54,5 +62,4 @@ Deno.test({
       if (got !== want) bad.push(`${line}:${col} want ${want}, got ${got}`);
     }
     if (bad.length > 0) throw new Error(bad.join("\n"));
-  },
 });
