@@ -11,7 +11,7 @@
 // seed cache keyed by content, so the copy shares them and no case compiles the seed.
 // DECISIONS.md, "The seed's identity is memoised by its stat".
 //
-// The `vl_` prefix puts this in `ci-native` (tests/ci_seed_coverage_test.ts). Gated on
+// The `vl_` prefix puts this in `ci-native` (tests/node/meta/ci_seed_coverage.ts). Gated on
 // `SELFHOST_NATIVE_ALIGN=1` plus a built binary and seed; the memo is Unix only.
 //
 // @test-timing native

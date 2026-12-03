@@ -9,7 +9,7 @@
 // sharing a shift expression.
 //
 // The `vl_` prefix is load-bearing: it is one of the globs `ci-native`
-// auto-discovers (tests/ci_seed_coverage_test.ts), and a seed-backed test
+// auto-discovers (tests/node/meta/ci_seed_coverage.ts), and a seed-backed test
 // matching neither glob nor an explicit ci.yml step runs nowhere in CI.
 //
 // GATING: env-gated (`SELFHOST_NATIVE_ALIGN=1`) AND requires the built binary +

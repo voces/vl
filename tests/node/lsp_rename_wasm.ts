@@ -99,7 +99,7 @@ test("rename: new-name validation accepts identifiers, refuses grammar + keyword
 // LSP accepted the rename and wrote a file that does not parse. Kept as its own
 // named test — a loop over a list cannot say which entry mattered, and the whole
 // point of the defect is that a list entry was absent.
-// (`tests/keyword_vocabulary_test.ts` is the standing guard: it derives the
+// (`tests/node/meta/keyword_vocabulary.ts` is the standing guard: it derives the
 // reserved set from `compiler/lexer.vl` and fails if any list drifts again.)
 test("rename: `match` is refused as a new name (it was accepted, and broke the file)", () => {
   const reason = invalidNewNameReason("match");

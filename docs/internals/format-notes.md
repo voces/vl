@@ -418,7 +418,7 @@ one member per line lets two such PRs merge.
 
 **A seed built before #9380 undoes both rules.** Its formatter rejoins one-per-line arms and
 refills one-per-line lists, so `vl fmt -w` on a branch that has just merged master must run
-after `scripts/refresh-compiler.sh`. `tests/ir_lists_layout_test.ts` names any IR kind list
+after `scripts/refresh-compiler.sh`. `tests/node/meta/ir_lists_layout.ts` names any IR kind list
 that comes back packed.
 
 **The IR kind lists are also sorted** (coordinator ruling, 2026-11-21). One member per line

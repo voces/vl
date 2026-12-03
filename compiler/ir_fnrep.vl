@@ -353,9 +353,6 @@ export let placeRep: i32[] = []
 export let placeTy: i32[] = []
 // The unit a variable, parameter or result place belongs to, else -2.
 export let placeUnit: i32[] = []
-// Each such place a start body holds, at the start's position: `placeUnit`'s -2 is ambiguous
-// there, since the second start walked is at -2.
-let placeStart: {[i32]: i32} = Map()
 // Each unit's callers, by direct call or a value call's member: their builds name its wasm type.
 let ccCallee: i32[] = []
 let ccCaller: i32[] = []
@@ -445,7 +442,6 @@ export function irFnrepReset() {
   placeRep = []
   placeTy = []
   placeUnit = []
-  placeStart = Map()
   flipStarts = Map()
   flipStartsAll = false
   repFlags = []
@@ -563,10 +559,7 @@ export function placeOf(key: i64): i32 {
   placeKey[key] = p
   const kt = keyTag(key)
   if p >= 0 && p < placeKind.length { placeKind[p] = kt }
-  if kt == "v" || kt == "p" || kt == "r" {
-    placeUnit[p] = keyA(key)
-    if keyA(key) < 0 { placeStart[p] = keyA(key) }
-  }
+  if kt == "v" || kt == "p" || kt == "r" { placeUnit[p] = keyA(key) }
   return p
 }
 
@@ -2415,13 +2408,15 @@ function varSlot(f: IrFn, v: i32): i32 {
   return if v >= 0 && v < f.irVars.length { f.irVars[v].vSlot } else { -1 }
 }
 
-// Walks a claimed start body (the single start or an init function's), each at its own negative
-// position, so no two share a variable's place; answers that position.
-export function irFnrepStart(f: IrFn, declVar: {[i32]: i32}): i32 {
+// Walks start body `k` (-1 the single start, else init function `k`) at its position.
+export function irFnrepStart(f: IrFn, declVar: {[i32]: i32}, k: i32) {
   startsWalked = startsWalked + 1
-  irFnrepUnit(0 - startsWalked, f, declVar)
-  return 0 - startsWalked
+  return irFnrepUnit(startPosOf(k), f, declVar)
 }
+
+// The unit position of start body `k`, which its walk and its claims both name: each start its
+// own, below -2, so none is `placeUnit`'s "no unit".
+export function startPosOf(k: i32): i32 { return -4 - k }
 
 // The `fnStmts` slot that holds member `d`'s template: mono's original slot for it, else its own.
 function slotOfDecl(d: i32, hint: i32): i32 {
@@ -3433,11 +3428,10 @@ function markStarts(ps: i32[], callers: {[i32]: i32[]}) {
         if gu < 0 { flipStarts[gu] = true }
       }
     }
-    const su = placeStart[q] ?? 0
-    if su < 0 { flipStarts[su] = true }
     const kd = placeKind[q]
     const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
-    if su == 0 && u != -2 && (kd == "p" || kd == "r") {
+    if u < -2 { flipStarts[u] = true }
+    if u >= 0 && (kd == "p" || kd == "r") {
       for cu in callers[u] ?? [] {
         if cu < 0 { flipStarts[cu] = true }
       }
@@ -3449,9 +3443,9 @@ function markStarts(ps: i32[], callers: {[i32]: i32[]}) {
 // How many types the arena holds: a build that grew it minted one.
 export function irTyCount(): i32 { return T.tys.length }
 
-// Whether the re-type touched the start body walked at position `pos` (`irFnrepStart`).
-export function irFnrepStartTouched(pos: i32): boolean {
-  return flipStartsAll || (flipStarts[pos] ?? false)
+// Whether the re-type touched start body `k`.
+export function irFnrepStartTouched(k: i32): boolean {
+  return flipStartsAll || (flipStarts[startPosOf(k)] ?? false)
 }
 
 // Restores the types a class's re-type gave its nodes `nodes` and containers `recN` (node, frame

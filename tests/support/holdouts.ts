@@ -4,14 +4,18 @@
 // checkout-relative paths (`tests/cases/...`), or `tests/<file>.ts#<case>` for a program a test
 // writes inline. Side-effect free apart from reading the directory.
 
-export const HOLDOUTS_DIR = "scripts/ir-i8-census/holdouts";
-export const HOLDOUT_REFUSAL = "cannot yet lower";
+import {
+  HOLDOUT_REFUSAL,
+  HOLDOUTS_DIR,
+  holdoutFile,
+  holdoutMap,
+  holdoutTestOver,
+  holdoutVerdict,
+} from "./holdoutRules.ts";
+
+export { HOLDOUT_REFUSAL, HOLDOUTS_DIR, holdoutFile, holdoutVerdict };
 
 const DIR = new URL(`../../${HOLDOUTS_DIR}/`, import.meta.url);
-
-/** The file a holdout row for `prog` lives in, checkout-relative. */
-export const holdoutFile = (prog: string): string =>
-  `${HOLDOUTS_DIR}/${prog.replace(/[^A-Za-z0-9._-]/g, "_")}.tsv`;
 
 /** Every row of the directory, one per `.tsv` file, as `[file name, line]`, sorted by file. */
 export const holdoutRows = (): [string, string][] => {
@@ -34,31 +38,7 @@ export const holdoutRows = (): [string, string][] => {
 };
 
 /** Each holdout's program mapped to its class; empty when the directory is absent. */
-export const HOLDOUTS: ReadonlyMap<string, string> = (() => {
-  const out = new Map<string, string>();
-  for (const [, line] of holdoutRows()) {
-    const f = line.split("\t");
-    out.set(f[0], f[2] ?? "");
-  }
-  return out;
-})();
-
-/** "" when holdout `prog`'s build was refused with `cannot yet lower`, else why it fails. */
-export const holdoutVerdict = (
-  prog: string,
-  refused: boolean,
-  err: string,
-): string => {
-  if (!refused) {
-    return `holdout ${prog} is no longer refused: delete its file, ${
-      holdoutFile(prog)
-    }`;
-  }
-  if (!err.includes(HOLDOUT_REFUSAL)) {
-    return `holdout ${prog} fails without \`${HOLDOUT_REFUSAL}\`: ${err}`;
-  }
-  return "";
-};
+export const HOLDOUTS: ReadonlyMap<string, string> = holdoutMap(holdoutRows());
 
 /**
  * For a test that builds program `key` itself: null when `key` is not a holdout (grade it as
@@ -76,16 +56,4 @@ export const holdoutCheck = (
  * listed: it passes only while it fails with `cannot yet lower`, and fails once it passes. An
  * unlisted key runs `fn` unchanged.
  */
-export const holdoutTest =
-  (key: string, fn: () => void | Promise<void>): () => Promise<void> =>
-  async () => {
-    if (!HOLDOUTS.has(key)) return await fn();
-    let err = "";
-    try {
-      await fn();
-    } catch (e) {
-      err = e instanceof Error ? e.message : String(e);
-    }
-    const why = holdoutVerdict(key, err !== "", err);
-    if (why !== "") throw new Error(why);
-  };
+export const holdoutTest = holdoutTestOver(HOLDOUTS);
