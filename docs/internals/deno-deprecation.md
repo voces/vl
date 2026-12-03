@@ -122,6 +122,21 @@ already removes it; spend effort only on the genuinely Deno-specific residue (J1
     probe's checks another ~50; the native probe is 33 CPU-s on a cached compile. The `--codegen`
     batch costs 55 CPU-s more than a plain check of the same cases (the emit), and replaces the
     seed compile.
+- **PR 5, the standalone runs that need no JS embedder (2026-12-03).** Emitted modules that only
+  print now run on `nativeRun`: `vl_label_block_object`, the editor halves of `vl_deep_else_chain`
+  and `vl_deep_nesting` (the seed still compiles under V8, which is their claim), and
+  `vl_extern_link`'s merged modules. `vl_print_imports` and `vl_host_gc_constructors` read
+  imports with `importEntries` (`tests/support/wasmSections.ts`, checked against V8's list on 18
+  modules) instead of `WebAssembly.Module`.
+- **Open, the rest of J1:** sites whose claim is a JS embedder's, for `node --test`: the
+  `linkV8` halves and JS-function externs of `vl_extern_link`, `vl_extern`, `vl_extern_global`;
+  `vl_import_memory` (`vl run` refuses the link flags); the views in `vl_initial_memory` and
+  `vl_shared_memory`; the Workers of `vl_shared_memory` and `vl_shared_memory_bands`; V8's trap
+  offsets in `vl_addr2line`; the playground runtime in `playground_lsp_wasm` and
+  `playground_trap_frames`. Smaller: `vl_opt_inline_const` (a hand-written module importing
+  `env.print`), and the import/export reads in `vl_extern`, `vl_extern_global`, `vl_addr2line`.
+  `scripts/wasm-runner-census.vl` matches only `WebAssembly.instantiate` and misses
+  `new WebAssembly.Instance` and the playground's `runProgram`, so it lists only part of this.
 - **Open:** 13 corpus cases `@skip` the fs/args floor because V8 cannot build a WasmGC value. Under
   the native executor 11 of them pass, and 2 first need `@hint` directives for lint findings they
   were never graded on.
