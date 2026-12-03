@@ -33,7 +33,7 @@ Deno fills **six distinct roles**. Each is removed by a different front:
 | # | Role | What depends on it | Removed by |
 |---|------|--------------------|------------|
 | J0 | **TS-oracle brain** | ~~the `compiler/*.ts` graph, corpus adjudication~~ → DONE: TS front end DELETED; `deno check`/`deno lint` now cover only the surviving type leaves + JS tooling | — (the TWO COMPILERS are now one) |
-| J1 | **V8 wasm executor** | `runWasm` in **four** tests (the deno-side golden + emit suites are gone) | Folding RUN/CHECK onto the native (wasmtime) tier — F-tiers |
+| J1 | **V8 wasm executor** | `runWasm` in the standalone suites; the corpus oracle runs natively (below) | Folding RUN/CHECK onto the native (wasmtime) tier — F-tiers |
 | J2 | **Test harness** | all 51 `tests/*.ts` (`Deno.test`) | `vl test` for behavioral `.vl`; `node --test` for TS-infra tests |
 | J3 | **Build/dev scripts** | `deno run scripts/*.ts` | port load-bearing scripts to `.vl`/Node; retire/move dev-only ones |
 | J4 | **Bundling** | `lsp` esbuild build, `playground/build.ts` | esbuild-on-Node (deps already node-resolvable) |
@@ -73,7 +73,20 @@ already removes it; spend effort only on the genuinely Deno-specific residue (J1
   `cases_wasm_test.ts`, `vl_exported_memory_test.ts`, `vl_global_promotion_test.ts`,
   `vl_reexport_abi_test.ts`. Move those onto the native runner. `cases_wasm_test.ts` is the **sole
   behavioral corpus oracle** and its `EXPECTED_DIVERGENCES` list is load-bearing, so it is a
-  re-host, not a delete. Fold the deno-side CHECK verdicts the same way when the native checker
+  re-host, not a delete.
+- **Done (2026-12-03):** the oracle (`cases_wasm_{0..3}_test.ts` over
+  `tests/support/casesWasmOracle.ts`) runs each `@run`/`@trap`/`@no-instantiate` module on
+  `vl run <module>.wasm` through `tests/support/nativeRun.ts`, whose closed table maps wasmtime's
+  trap messages to the reasons `@trap` texts name. The seed still COMPILES each case in-process
+  under Deno: that half leaves with J2. Measured at the switch: 10,182 tests, 10,164 pass and 18
+  skip on both sides, with an empty per-case verdict diff. `vl_global_promotion_test.ts` runs
+  natively, and `vl_reexport_abi_test.ts` reads the export and name sections instead of calling
+  the export.
+- **Still on V8:** `vl_exported_memory_test.ts` pins the JS-embedder contract (a typed-array view
+  over `exports.memory`, detachment on grow), which wasmtime cannot express. So do the other
+  `runWasm` importers `scripts/wasm-runner-census.vl` lists. 13 corpus cases `@skip` the fs/args
+  floor because V8 cannot build a WasmGC value; under the native executor 11 of them pass, and 2
+  first need `@hint` directives for the lint findings they were never graded on. Fold the deno-side CHECK verdicts the same way when the native checker
   gates message/span parity. After this the project's tests never execute wasm on
   Deno; it only *orchestrates* `Deno.test`, which J2 removes. A user's `vl run --engine=deno` is
   the product's, not the harness's, and stays (owner ruling 2026-11-29, see Scope).
