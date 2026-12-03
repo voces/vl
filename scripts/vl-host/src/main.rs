@@ -5864,9 +5864,25 @@ fn make_u8_list(
     at: &ArrayType,
     bytes: &[u8],
 ) -> Result<Val> {
-    // The module's own `__vl_u8_new__` allocates the list, so every value of the type is one the
-    // module made, as its `--closed-world` (`-O3`) build assumes (D18014). Its exported setter
-    // keeps the backing's contents unknown to that analysis, so writing them here is sound.
+    // The module's own `__vl_u8_from__` allocates the list and copies `bytes` in with one
+    // `array.copy` from a byte array made here, so every value of the type is still one the module
+    // made, as its `--closed-world` (`-O3`) build assumes (D18014), at one call per list (D18341).
+    if let Some(from) = caller
+        .get_export("__vl_u8_from__")
+        .and_then(|e| e.into_func())
+    {
+        let src_pre = ArrayRefPre::new(&mut *caller, at.clone());
+        let src = ArrayRef::new_from_i8_slice(&mut *caller, &src_pre, bytes)?;
+        let mut out = [Val::AnyRef(None)];
+        from.call(&mut *caller, &[Val::AnyRef(Some(src.to_anyref()))], &mut out)?;
+        if !matches!(&out[0], Val::AnyRef(Some(_))) {
+            bail!("fs intrinsic: `__vl_u8_from__` answered a null u8[]");
+        }
+        return Ok(out[0].clone());
+    }
+    // A module built before `__vl_u8_from__`: its `__vl_u8_new__` allocates and each byte is set.
+    // Its exported setter keeps the backing's contents unknown to that analysis, so writing them
+    // here is sound.
     if let Some(ctor) = caller.get_export("__vl_u8_new__").and_then(|e| e.into_func()) {
         let n = i32::try_from(bytes.len())
             .map_err(|_| Error::msg("fs intrinsic: payload larger than i32 can index"))?;

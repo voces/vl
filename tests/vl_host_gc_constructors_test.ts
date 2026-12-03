@@ -1,12 +1,13 @@
 // THE HOST BUILDS NO GC VALUE ITSELF (D18014). `-O3` runs binaryen under `--closed-world`, which
 // assumes every GC value of the module's types is one the module allocated. A `u8[]` the host
 // builds outside the module broke that: under `-O3` GUFA found no write to the list's fields and
-// folded a read of an argument to `unreachable`. The module now exports `__vl_u8_new__` and
-// `__vl_u8_set__`, and every executor builds the `u8[]` it hands in through them.
+// folded a read of an argument to `unreachable`. The module now exports `__vl_u8_new__`,
+// `__vl_u8_set__` and the bulk `__vl_u8_from__` (D18341), and every executor builds the `u8[]` it
+// hands in through them.
 //
 // 1. THE GUARD, table-driven: every host floor intrinsic answers a scalar or a `u8[]` (a new GC
 //    result type needs its own exported constructor first), and a module importing one that
-//    answers a `u8[]` exports both helpers.
+//    answers a `u8[]` exports all three helpers.
 // 2. THE WITNESS: a bare argument read runs under `-O3`, as plain and `-O` do.
 // 3. EVERY FLOOR INTRINSIC once under `-O3`: one program imports all of them and prints what
 //    its plain build prints.
@@ -182,7 +183,7 @@ Deno.test({
           }`,
         );
       }
-      for (const want of ["__vl_u8_new__", "__vl_u8_set__"]) {
+      for (const want of ["__vl_u8_new__", "__vl_u8_set__", "__vl_u8_from__"]) {
         if (!exports.has(want)) {
           throw new Error(
             `a module importing ${
