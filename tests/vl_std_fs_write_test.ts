@@ -18,7 +18,6 @@
 
 import { makeTempDir } from "./support/filePath.ts";
 import { COMPILER, VL, exists, nativeEnv } from "./support/tree.ts";
-import { runWasm } from "./support/runWasm.ts";
 
 const GATED = Deno.env.get("SELFHOST_NATIVE_ALIGN") === "1";
 const ENABLED = GATED && exists(VL) && exists(COMPILER);
@@ -322,50 +321,6 @@ if e6 != null { print(e6.msg) }
       check(await Deno.readTextFile(`${dir}/a.bin`), "ABC", "append created, then appended");
       check(await Deno.readTextFile(`${dir}/r.bin`), "AB", "range at 0 created");
       check(await Deno.readTextFile(`${dir}/w.bin`), "ABAB", "append after write");
-    } finally {
-      await Deno.remove(dir, { recursive: true });
-    }
-  },
-});
-
-Deno.test({
-  // The V8 harness cannot run the floor (a `u8[]` path is opaque to JS), so both new slots
-  // must refuse with the documented sentence rather than answer something.
-  name: "V8 harness — the two write slots refuse by name",
-  ignore: !ENABLED,
-  fn: async () => {
-    const dir = await makeTempDir({ prefix: "vl_fs_write_v8_" });
-    try {
-      const cases: [string, string][] = [
-        [
-          "__fs_write_at__",
-          `import { appendFile } from "std:fs"
-const e = appendFile("/tmp/vl-fs-write-v8.bin", [1])
-if e != null { print(e.msg) }
-`,
-        ],
-        [
-          "__fs_write_from__",
-          `import { Buffer } from "std:buffer"
-import { writeFileRange } from "std:fs"
-const e = writeFileRange("/tmp/vl-fs-write-v8.bin", 0, Buffer(4))
-if e != null { print(e.msg) }
-`,
-        ],
-      ];
-      for (const [slot, src] of cases) {
-        const wasm = await Deno.readFile(await build(dir, slot, src));
-        let refusal: unknown = null;
-        try {
-          await runWasm(wasm);
-        } catch (err) {
-          refusal = err;
-        }
-        const msg = refusal instanceof Error ? refusal.message : String(refusal);
-        if (!msg.includes(slot) || !msg.includes("not available under the V8 harness")) {
-          throw new Error(`want the documented V8 refusal naming ${slot}, got ${msg}`);
-        }
-      }
     } finally {
       await Deno.remove(dir, { recursive: true });
     }

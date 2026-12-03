@@ -1,11 +1,12 @@
 // The corpus oracle (ROADMAP "Kill the TS host"): the `tests/cases/**` files,
 // each carrying its `// @directive` expectations, adjudicated by the SELF-HOSTED
-// wasm compiler seed (`build/vl-compiler.wasm`) running under Deno. This is the
-// SOLE behavioral corpus oracle — the TS compiler is retired, so there is no
-// second compiler to compare against; the directives are the spec. `runWasm`
-// (the V8 instantiate + print capture) is harness plumbing — it lives in the
-// compiler-free `tests/support/runWasm.ts` so this oracle carries no dependency
-// on the TS front end (which kill-TS deleted, `compiler/compile.ts` included).
+// compiler seed (`build/vl-compiler.wasm`). This is the SOLE behavioral corpus
+// oracle; the directives are the spec. Every VERDICT and diagnostic comes from the
+// native `vl check --batch --json`, one batch per shard (`@emit-error` cases under
+// `--codegen`), with positions read through `lspStart`. The seed runs under Deno
+// only to compile a run-mode case the check accepted, and for the editor's inlay
+// hints; the emitted module RUNS on the native host (`vl run <module>.wasm`),
+// through `tests/support/nativeRun.ts` (deno-deprecation.md J1).
 //
 // Seed loading follows `lsp/src/wasmChecker.ts`: `WebAssembly.Module`/
 // `Instance` over the seed with an EMPTY import object, then the driver
@@ -21,15 +22,13 @@
 // Directive semantics (the corpus's `// @directive` contract), with the wasm
 // tier's documented deltas:
 //   - @warning/@info/@hint are adjudicated on SINGLE-FILE cases that carry no
-//     error-tier directive, against the union of the streams the CLI itself
-//     reports from: the parse-only lint pass (`lintSrc`) and the TYPE-INFORMED
-//     findings (`redun*`/`rcoal*`/`isval*`, populated by the check/compile
-//     run — invisible to `lintSrc`, so read separately; see `readRedun`).
+//     error-tier directive, against every finding below error that `vl check`
+//     reports: the lint pass and the checker's type-informed findings alike.
 //     Strict per severity in both directions. An error-tier or multi-file case
 //     skips the lint tier — see the gate at the call site for why.
 //   - @error-at is `<line>:<col> <text>`, and all three are asserted. LINE and COL
-//     are both 0-BASED — the lexer's convention, which `diagCol` carries and every
-//     renderer shifts once (docs/internals/cli-design.md). The column was parsed and
+//     are both 0-BASED — the LSP's convention, which `lspStart` (checkBatch.ts)
+//     converts `vl check --json`'s 1-based pair to (docs/internals/cli-design.md). The column was parsed and
 //     ignored while two checkers disagreed about anchors; the TS compiler is retired,
 //     so the span is the spec like everything else here. A malformed directive is an
 //     ERROR, not a silent drop: `@error-at <line>` alone asserted nothing for eight
@@ -40,7 +39,7 @@
 //     which the checker-tier @error cannot pin. Exclusive with @run/@trap and
 //     with @error/@error-at (a checker reject never reaches emit).
 //   - @no-instantiate asserts the emitted module FAILS TO INSTANTIATE (the engine
-//     refuses it — a CompileError, not a VLRuntimeError). This is the MISCOMPILE
+//     refuses it — a load failure, not a runtime trap). This is the MISCOMPILE
 //     tier: a well-typed program the checker is right to accept and the emitter
 //     lowers wrong, which `@trap` explicitly rejects. An optional TEXT matches
 //     the engine's message. (`vl check --codegen` DOES see this class now — it
@@ -48,8 +47,9 @@
 //     construction, asserted in tests/vl_check_codegen_test.ts. This comment used
 //     to say `--codegen` could not see it, which was true when it was written.)
 //     See tests/cases/soundness/README.vl, `xfail-miscompile-*`.
-//   - @trap asserts a runtime trap (a `VLRuntimeError` from `runWasm`) and
-//     matches MESSAGE substrings only. `line:col` trap substrings are skipped:
+//   - @trap asserts a runtime trap (`nativeRun`'s `trap` outcome) and
+//     matches MESSAGE substrings only, against the reason `nativeRun` maps from
+//     wasmtime's trap message. `line:col` trap substrings are skipped:
 //     they assert the source-map-located message, and the wasm pipeline does
 //     not produce a source map.
 //   - Strictness is per-severity over what the wasm tier CAN see: every wasm
@@ -79,8 +79,9 @@ import {
   EXPECTED_DIVERGENCES,
   parseDirectives,
 } from "./caseDirectives.ts";
+import { checkBatch, type CheckRecord, type Diag, lspStart } from "./checkBatch.ts";
 import { filePath } from "./filePath.ts";
-import { runWasm, VLRuntimeError } from "./runWasm.ts";
+import { nativeRun } from "./nativeRun.ts";
 // The module-arming gate — the SHARED TS copy. `compiler/moduleGate.ts` is a LEAF
 // (it imports nothing and carries no runtime), so this oracle keeps its "no
 // dependency on the TS front end" property while stopping being a second hand-
@@ -176,25 +177,59 @@ const readModuleSrc = (key: string): string | undefined => {
   }
 };
 
+/** An error-tier diagnostic. LINE and COL are 0-based, the directives' convention. */
 type WasmDiag = {
   message: string;
-  /** 1-based; 0 = positionless. */
   line: number;
   col: number;
+  /** `parse`, `import`, `type` or `emit`, as `vl check --json` names the stage. */
+  stage: string;
 };
 
+/** The seed's own diagnostics, read only off a run-mode compile that the native check
+ * accepted and the emit then refused; `diagLine` is 1-based, `diagCol` 0-based. */
 const readDiags = (exp: Exports): WasmDiag[] => {
   const out: WasmDiag[] = [];
   const count = exp.diagCount();
   for (let i = 0; i < count; i++) {
     out.push({
       message: readString(exp.diagMsgLen(i), (j) => exp.diagMsgAt(i, j)),
-      line: exp.diagLine(i),
+      line: exp.diagLine(i) - 1,
       col: exp.diagCol(i),
+      stage: "emit",
     });
   }
   return out;
 };
+
+/** The error tier of a native record. */
+const nativeErrors = (rec: CheckRecord): WasmDiag[] =>
+  rec.diagnostics.filter((d) => d.severity === "error").map((d) => ({
+    message: d.message,
+    ...lspStart(d),
+    stage: d.stage ?? "",
+  }));
+
+/** The compile's rc as `compileSrc` numbers it (0 ok, 1 parse, 2 type, 3 emit) for a set of
+ * native errors. */
+const rcOf = (errs: WasmDiag[]): number =>
+  errs.length === 0
+    ? 0
+    : errs.some((e) => e.stage === "parse")
+    ? 1
+    : errs.every((e) => e.stage === "emit")
+    ? 3
+    : 2;
+
+/** The lint tier of a native record: every finding below error, the parse-only lint and the
+ * checker's type-informed findings alike, as `vl check` reports them. */
+const nativeLints = (rec: CheckRecord): LintDiag[] =>
+  rec.diagnostics.filter((d: Diag) => d.severity !== "error").map((d) => ({
+    sev: d.severity,
+    ...lspStart(d),
+    msg: d.message,
+    code: d.code,
+  }));
 
 /** Stage a case on the shared instance: a fresh module table (with the pending-import fetch
  * loop when imports are in play) and the entry source. */
@@ -246,7 +281,13 @@ const hintsOfCase = (
   const undisplayable: string[] = [];
   if (typeof exp.inlayScan !== "function") return { hints: 0, undisplayable };
   stageCase(exp, entryKey, src, isModule);
-  exp.checkSrcSym();
+  const rc = exp.checkSrcSym();
+  // A clean check never asks `assignable` about a negative type (no record, a pending result):
+  // each such question was answered `false` on a guess the checker should not have made.
+  const neg = rc === 0 && exp.asgNegCount ? exp.asgNegCount() : 0;
+  if (neg > 0) {
+    throw new Error(`${entryKey}: want 0 negative-type assignable questions on a clean check, got ${neg}`);
+  }
   let hints = 0;
   const count = exp.inlayScan();
   for (let i = 0; i < count; i++) {
@@ -263,7 +304,7 @@ const hintsOfCase = (
 /**
  * Drive one case through the seed: reset the module table, feed the module
  * fetch loop when imports are in play, push the entry source, and run
- * `checkSrc` (@check tier) or `compileSrc` (@run/@trap tier — emit included).
+ * `checkSrc`, or `compileSrc` for a run-mode case (emit included).
  * Returns the rc, the structured diagnostics, and (rc 0 under compile) the
  * emitted bytes.
  */
@@ -281,7 +322,7 @@ const driveCase = (
   src: string,
   emit: boolean,
   isModule: boolean,
-): { rc: number; diags: WasmDiag[]; bytes?: Uint8Array; redun: LintDiag[] } => {
+): { rc: number; diags: WasmDiag[]; bytes?: Uint8Array } => {
   stageCase(exp, entryKey, src, isModule);
   const rc = emit ? exp.compileSrc() : exp.checkSrc();
   // A claim that recorded a refusal beside a module the compile wrote is the compiler's bug.
@@ -309,16 +350,6 @@ const driveCase = (
       `${entryKey}: want 0 negative-type assignable questions on a clean compile, got ${neg}`,
     );
   }
-  // All three TYPE-INFORMED finding streams, read HERE while this compile's token
-  // table is still standing: `redunModuleAt` / `rcoalModuleAt` / `isvalModuleAt`
-  // resolve each finding's owner through `modOfTok`, and the later `lintSrc`
-  // re-parse resets that table.
-  const redun = [
-    ...readRedun(exp),
-    ...readRcoal(exp),
-    ...readIsval(exp),
-    ...readExpInf(exp),
-  ];
   const bytes = emit && rc === 0 ? moduleBytes(exp) : undefined;
   if (emit && rc === 3) {
     // The emit-failure store resets only at `emitProgram`'s start, so a failed
@@ -329,7 +360,7 @@ const driveCase = (
     pushString(exp.srcPush, "print(1)\n");
     exp.compileSrc();
   }
-  return { rc, diags, bytes, redun };
+  return { rc, diags, bytes };
 };
 
 const fmtDiags = (diags: WasmDiag[]): string =>
@@ -417,10 +448,10 @@ const assertCase = async (
     }
   }
   for (const want of d.errorsAt) {
-    // Both directive numbers are 0-based; `diagLine` is 1-based and `diagCol` already
-    // 0-based, so only the line shifts. The COLUMN is asserted — see the header.
+    // Both directive numbers are 0-based, as every diagnostic here is (`lspStart`). The
+    // COLUMN is asserted — see the header.
     const onLine = r.diags.filter((di) =>
-      di.line - 1 === want.line && matches(di.message, want.text)
+      di.line === want.line && matches(di.message, want.text)
     );
     if (onLine.length === 0) {
       throw new Error(
@@ -462,52 +493,40 @@ const assertCase = async (
     if (d.noInstantiate.length) {
       // The MISCOMPILE tier. A well-typed program the checker is right to accept, whose
       // emitted module the engine refuses to instantiate. `@trap` cannot pin this: it asserts a
-      // VLRuntimeError from a module that DID load, and rejects the CompileError this
+      // trap from a module that DID load, and rejects the load failure this
       // produces. See tests/cases/soundness/README.vl, `xfail-miscompile-*`.
-      let thrownNI: unknown;
-      try {
-        await runWasm(r.bytes);
-      } catch (err) {
-        thrownNI = err;
-      }
-      if (thrownNI === undefined) {
+      const ni = await nativeRun(r.bytes);
+      if (ni.kind === "ran") {
         throw new Error(
           "@no-instantiate expected the module to fail instantiation, but it ran",
         );
       }
-      if (thrownNI instanceof VLRuntimeError) {
+      if (ni.kind === "trap") {
         throw new Error(
           "@no-instantiate expected an instantiation failure, but the module " +
-            `loaded and trapped at runtime: ${(thrownNI as Error).message} ` +
+            `loaded and trapped at runtime: ${ni.message} ` +
             "(use @trap for a runtime trap)",
         );
       }
       for (const want of d.noInstantiate) {
         if (!want) continue;
-        if (!matches((thrownNI as Error).message, want)) {
+        if (!matches(ni.message, want)) {
           throw new Error(
             `@no-instantiate message mismatch\n  expected to contain: ${
               JSON.stringify(want)
-            }\n  actual:              ${
-              JSON.stringify((thrownNI as Error).message)
-            }`,
+            }\n  actual:              ${JSON.stringify(ni.message)}`,
           );
         }
       }
       return;
     }
     if (d.trap.length) {
-      let thrown: unknown;
-      try {
-        await runWasm(r.bytes);
-      } catch (err) {
-        thrown = err;
-      }
-      if (!(thrown instanceof VLRuntimeError)) {
+      const thrown = await nativeRun(r.bytes);
+      if (thrown.kind !== "trap") {
         throw new Error(
           `@trap expected a runtime trap, but the program ` +
-            (thrown
-              ? `threw ${(thrown as Error).name}: ${(thrown as Error).message}`
+            (thrown.kind === "refused"
+              ? `failed without trapping: ${thrown.message}`
               : `ran without trapping`),
         );
       }
@@ -522,7 +541,15 @@ const assertCase = async (
         }
       }
     } else {
-      const { logs } = await runWasm(r.bytes);
+      const ran = await nativeRun(r.bytes);
+      if (ran.kind !== "ran") {
+        throw new Error(
+          `@run expected the program to run, but it ${
+            ran.kind === "trap" ? "trapped" : "failed"
+          }: ${ran.message}`,
+        );
+      }
+      const { logs } = ran;
       if (JSON.stringify(logs) !== JSON.stringify(d.logs)) {
         throw new Error(
           `log mismatch\n  expected: ${JSON.stringify(d.logs)}\n` +
@@ -533,113 +560,13 @@ const assertCase = async (
   }
 };
 
-// ── Lint tier (the .vl lint pass, via the driver's `lintSrc`) ──────────────────
+// ── Lint tier (every finding below error in the native record) ─────────────────
 type LintDiag = {
   sev: string;
   line: number;
   col: number;
   msg: string;
   code?: string;
-};
-
-/**
- * The redundant-annotation findings (`redun*`) as lint diagnostics.
- *
- * This stream is TYPE-INFORMED — the checker populates it during
- * `checkSrc`/`compileSrc` — so it is NOT in the parse-only `lintSrc` stream, and
- * an oracle that reads `lintSrc` alone cannot see a `redundant type annotation`
- * hint the CLI reports for the very same file. `cli.vl` folds the two streams
- * (plus the error tier) into one report; this is the harness's half of that fold,
- * with `redunMsgAt`'s single spelling of the message read over the driver's
- * `redunMsg*` byte ABI so the wording cannot drift from the CLI's.
- *
- * Entry module only (`redunModuleAt == 0`), mirroring `cli.vl`: a graph compile
- * merges every module's AST and only the entry's findings carry positions that
- * map onto the file being adjudicated. MUST be read while the compile that
- * produced it still owns the token table — see the call in `driveCase`.
- */
-const readRedun = (exp: Exports): LintDiag[] => {
-  const out: LintDiag[] = [];
-  const n = exp.redunCount();
-  for (let i = 0; i < n; i++) {
-    if (exp.redunModuleAt(i) !== 0) continue;
-    out.push({
-      sev: "hint",
-      line: exp.redunSLineAt(i),
-      col: exp.redunSColAt(i),
-      msg: readString(exp.redunMsgLen(i), (j) => exp.redunMsgByte(i, j)),
-    });
-  }
-  return out;
-};
-
-/**
- * The dead-`??`-default findings (`rcoal*`) as lint diagnostics — `readRedun`'s twin,
- * for the same reason: the finding is TYPE-informed (a `??` whose left operand's type
- * admits no null), so it is invisible to the parse-only `lintSrc` stream this harness
- * otherwise adjudicates `@warning` against. Entry module only, and the message comes
- * over `rcoalMsg*` so the wording cannot drift from `cli.vl`'s.
- */
-const readRcoal = (exp: Exports): LintDiag[] => {
-  const out: LintDiag[] = [];
-  const n = exp.rcoalCount();
-  for (let i = 0; i < n; i++) {
-    if (exp.rcoalModuleAt(i) !== 0) continue;
-    out.push({
-      sev: exp.rcoalIsInfo(i) === 1 ? "info" : "warning",
-      line: exp.rcoalLineAt(i),
-      col: exp.rcoalColAt(i),
-      msg: readString(exp.rcoalMsgLen(i), (j) => exp.rcoalMsgByte(i, j)),
-    });
-  }
-  return out;
-};
-
-/**
- * The collapsed-operand `is` findings (`isval*`) as lint diagnostics — the third
- * member of the `readRedun`/`readRcoal` family, type-informed for the same reason:
- * the checker decides it (from the provenance the subsumed-arm collapse recorded),
- * so it is invisible to the parse-only `lintSrc` stream. Entry module only, message
- * over `isvalMsg*` so the wording cannot drift from `cli.vl`'s.
- *
- * A seed built before this stream exists lacks the exports; yield [] then, so the
- * suite still runs against an older seed instead of throwing.
- */
-const readIsval = (exp: Exports): LintDiag[] => {
-  const out: LintDiag[] = [];
-  if (typeof exp.isvalCount !== "function") return out;
-  const n = exp.isvalCount();
-  for (let i = 0; i < n; i++) {
-    if (exp.isvalModuleAt(i) !== 0) continue;
-    out.push({
-      sev: "hint",
-      line: exp.isvalLineAt(i),
-      col: exp.isvalColAt(i),
-      msg: readString(exp.isvalMsgLen(i), (j) => exp.isvalMsgByte(i, j)),
-    });
-  }
-  return out;
-};
-
-/**
- * The inferred-export-parameter hints (`expInf*`, D3817): an uncalled entry export's
- * untyped parameter the checker annotated from its body. Type-informed like the three
- * above; entry module only, message over `expInfMsg*`. An older seed lacks the exports.
- */
-const readExpInf = (exp: Exports): LintDiag[] => {
-  const out: LintDiag[] = [];
-  if (typeof exp.expInfCount !== "function") return out;
-  const n = exp.expInfCount();
-  for (let i = 0; i < n; i++) {
-    if (exp.expInfModuleAt(i) !== 0) continue;
-    out.push({
-      sev: "hint",
-      line: exp.expInfLineAt(i),
-      col: exp.expInfColAt(i),
-      msg: readString(exp.expInfMsgLen(i), (j) => exp.expInfMsgByte(i, j)),
-    });
-  }
-  return out;
 };
 
 // Two codes are graded one way only: `unused-container` and `unused-field` are asserted
@@ -650,35 +577,6 @@ const readExpInf = (exp: Exports): LintDiag[] => {
 // and sentinel-index rules, …) grade only the VL tree's own `compiler/`/`std/`, and a
 // case is linted with no path staged, so they decline by themselves
 // (docs/internals/lint-rule-scope.md); a case that saw one would be that scoping broken.
-
-/**
- * Run the self-hosted lint pass over `src` and read its diagnostics. Called only right
- * after `driveCase` checked this same single-file `src`, which is what licenses pairing
- * the lint with that check (`lintUseCheck`) — the CLI's own order, so a typed rule
- * (`prefer-interpolation`) grades here as `vl check` reports it.
- */
-const driveLint = (exp: Exports, src: string): LintDiag[] => {
-  const gen = typeof exp.checkGen === "function" ? exp.checkGen() : -1;
-  exp.modReset();
-  exp.srcReset();
-  pushString(exp.srcPush, src);
-  if (typeof exp.lintUseCheck === "function") exp.lintUseCheck(gen);
-  const n = exp.lintSrc();
-  const out: LintDiag[] = [];
-  if (n < 0) return out; // a lex/parse error — lint needs a valid AST
-  for (let i = 0; i < n; i++) {
-    out.push({
-      sev: readString(exp.lintSevLen(i), (j) => exp.lintSevByte(i, j)),
-      line: exp.lintLineAt(i),
-      col: exp.lintColAt(i),
-      msg: readString(exp.lintMsgLen(i), (j) => exp.lintMsgByte(i, j)),
-      code: typeof exp.lintCodeLen === "function"
-        ? readString(exp.lintCodeLen(i), (j) => exp.lintCodeByte(i, j))
-        : undefined,
-    });
-  }
-  return out;
-};
 
 /**
  * Adjudicate the lint directives (@warning/@info/@hint) against the lint diags,
@@ -759,6 +657,23 @@ export const registerCorpusOracle = (shard: number, shards: number): void => {
   let hintsSeen = 0, casesRun = 0;
   const lo = Math.floor((shard * cases.length) / shards);
   const hi = Math.floor(((shard + 1) * cases.length) / shards);
+  // The shard's check verdicts, one native batch for the whole shard, run by its first test:
+  // `@emit-error` cases under `--codegen` (they pin the emit stage), the rest without.
+  const checkPaths: string[] = [], codegenPaths: string[] = [];
+  let verdicts: Promise<Map<string, CheckRecord>> | undefined;
+  const nativeRecord = async (path: string): Promise<CheckRecord> => {
+    verdicts ??= (async () => {
+      const m = new Map<string, CheckRecord>();
+      const plain = await checkBatch(checkPaths, { args: ["--severity", "hint", "--skip-imports"] });
+      plain.forEach((r, k) => m.set(checkPaths[k], r));
+      const codegen = await checkBatch(codegenPaths, { args: ["--codegen", "--severity", "hint"] });
+      codegen.forEach((r, k) => m.set(codegenPaths[k], r));
+      return m;
+    })();
+    const rec = (await verdicts).get(path);
+    if (rec === undefined) throw new Error(`no native check record for ${path}`);
+    return rec;
+  };
   for (let i = lo; i < hi; i++) {
     const c = cases[i];
     const name = caseName(c);
@@ -771,14 +686,14 @@ export const registerCorpusOracle = (shard: number, shards: number): void => {
       : d.skip !== null
       ? d.skip
       : EXPECTED_DIVERGENCES[name];
+    const entryKey = filePath(c.kind === "single" ? c.url : c.entry).replaceAll("\\", "/");
+    const graded = (skip === undefined || skip === null) && !HOLDOUTS.has(`tests/cases/${name}`);
+    if (graded) (d.emitErrors.length > 0 ? codegenPaths : checkPaths).push(entryKey);
 
     Deno.test({
       name,
       ignore: skip !== undefined && skip !== null,
       fn: async () => {
-        const entryKey = filePath(
-          c.kind === "single" ? c.url : c.entry,
-        ).replaceAll("\\", "/");
         const holdout = `tests/cases/${name}`;
         if (HOLDOUTS.has(holdout)) {
           // A holdout is graded by its refusal alone: no directive, lint or hint tier.
@@ -788,14 +703,14 @@ export const registerCorpusOracle = (shard: number, shards: number): void => {
           casesRun++;
           return;
         }
-        const r = driveCase(
-          exports!,
-          entryKey,
-          src,
-          // @emit-error pins the EMIT stage, so it needs the full compile too.
-          d.mode === "run" || d.emitErrors.length > 0,
-          c.kind === "module",
-        );
+        // The verdict and every diagnostic come from the native `vl check`. A run-mode case the
+        // check accepts is compiled on the seed for the module `nativeRun` executes.
+        const rec = await nativeRecord(entryKey);
+        const errs = nativeErrors(rec);
+        let r: { rc: number; diags: WasmDiag[]; bytes?: Uint8Array } = { rc: rcOf(errs), diags: errs };
+        if (d.mode === "run" && errs.length === 0) {
+          r = driveCase(exports!, entryKey, src, true, c.kind === "module");
+        }
         await assertCase(d, r);
         // The lint tier (.vl lint pass) — adjudicated on SINGLE-FILE cases that
         // type-check cleanly (no `@error`/`@error-at`). Lint is a quality pass over
@@ -807,7 +722,7 @@ export const registerCorpusOracle = (shard: number, shards: number): void => {
           c.kind === "single" && d.errors.length === 0 &&
           d.errorsAt.length === 0 && d.emitErrors.length === 0
         ) {
-          assertLint(d, [...driveLint(exports!, src), ...r.redun]);
+          assertLint(d, nativeLints(rec));
         }
         casesRun++;
         // A program the checker accepted: rc 0, or an emit refusal past a clean check.

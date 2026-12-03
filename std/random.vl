@@ -1,0 +1,73 @@
+// `std:random` — a small seedable generator, and bytes from the system's entropy source.
+//
+//     import { Rng, randomBytes } from "std:random"   // Rng's methods need no import
+//
+// `Rng` is SplitMix64: a seed fixes every value its methods return, stable between
+// releases and equal on every host. It is fast and well mixed but predictable, so it is
+// not for keys or tokens; `randomBytes` is. Importing the module declares the host import
+// `extern.entropyU64`, which every `vl` host provides. Not here: shuffling, sampling, other
+// distributions, or a cryptographic generator seeded by the caller.
+
+// A SplitMix64 generator; `state` is the whole of it. Assignment SHARES the generator, so
+// `const b = a` draws from the same stream; `Rng(a.state)` forks a copy that repeats it.
+export type Rng = { state: i64 }
+
+// A generator whose stream is fixed by `seed`. Every seed is valid, 0 included, and two
+// generators from one seed produce the same numbers. For a different stream each run,
+// seed it from the system: `Rng(randomBytes(8).i64le(0))` (`i64le` is `std:bytes`').
+export function Rng(seed: i64): Rng { return { state: seed } }
+
+// The next 64 random bits, as an i64 bit pattern: about half are negative. Advances `self`.
+export function nextI64(self: Rng): i64 {
+  self.state = self.state + -7046029254386353131
+  let z = self.state
+  z = (z ^ (z >>> 30)) * -4658895280553007687
+  z = (z ^ (z >>> 27)) * -7723592293110705685
+  return z ^ (z >>> 31)
+}
+
+// A uniform integer in `0` to `n - 1`, without modulo bias; it may draw more than once.
+// Traps when `n` is not positive. The bound is an i32 because it indexes a list.
+export function nextBelow(self: Rng, n: i32): i32 {
+  if n <= 0 { __trap__("std:random.nextBelow: n must be positive") }
+  const span = n as i64
+  // Lemire's method: the high half of a 32-bit draw times `n`, rejecting the few low
+  // halves that would favour some results.
+  let m = (nextI64(self) >>> 32) * span
+  let low = m & 0xffffffff
+  if low < span {
+    const floor = (0x100000000 - span) % span
+    while low < floor {
+      m = (nextI64(self) >>> 32) * span
+      low = m & 0xffffffff
+    }
+  }
+  return (m >>> 32) as% i32
+}
+
+// A uniform float in `[0, 1)`: 0 can occur, 1 cannot. Uses 53 bits of one draw.
+export function nextF64(self: Rng): f64 {
+  const bits = nextI64(self) >>> 11
+  return (bits as f64) * 0.00000000000000011102230246251565
+}
+
+// 64 bits from the operating system's entropy source. Every host `vl` ships provides it.
+extern function entropyU64(): i64
+
+// `n` bytes from the operating system's entropy source, suitable for keys, nonces and
+// tokens. A NEW list each call; `randomBytes(0)` is empty. Traps on a negative `n` or one
+// too large to allocate, and stops the program if the system cannot supply entropy: it
+// never answers weaker bytes.
+export function randomBytes(n: i32): u8[] {
+  if n < 0 { __trap__("std:random.randomBytes: a length cannot be negative") }
+  const out: u8[] = []
+  let v: i64 = 0
+  let i = 0
+  while i < n {
+    if i % 8 == 0 { v = entropyU64() }
+    out.push(v as% u8)
+    v = v >>> 8
+    i = i + 1
+  }
+  return out
+}

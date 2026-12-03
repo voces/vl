@@ -91,6 +91,7 @@ const CI_RUNS: Record<string, string[]> = {
     "run: deno test --preload tests/support/signal_guard.ts -A --no-check tests/vl_scaling_shape_test.ts",
   ],
   "deno lint": ["run: deno lint\n"],
+  "node tests": ["- name: JS-side tests (node --test)", "run: npm run test:node"],
   "inventory refs": [],
   "capability probes": [
     "-- --live-sites --compiler build/vl-compiler.wasm",
