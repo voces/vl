@@ -1348,7 +1348,7 @@ Slice S3 of `docs/internals/simd-design.md` — the `F32x4` surface over the `__
   fixtures and the guide, on aillu's #9677 and plumb's queued ask. xor is left out for want of one.
 - The wrappers lower to the existing `__atomic_*__` intrinsics (`check_intrinsics.vl`
   `atomicTableBuild`); no compiler change. Pinned by `tests/cases/std/atomic-*.vl` and
-  `tests/vl_shared_memory_bands_test.ts`; the multi-instance facts it relies on are measured in
+  `tests/node/shared_memory_bands.ts`; the multi-instance facts it relies on are measured in
   `docs/guide/workers.md`.
 
 ## `std:hash` (2026-12-03, #11297)

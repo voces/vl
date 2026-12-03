@@ -13,8 +13,8 @@ strings and records never cross between workers. What crosses is bytes in a `Buf
 ## Three facts about a shared-memory instance
 
 Each answer was read from the compiler's output and a probe run (Deno 2.9.6, V8), not from
-docs. The probes are pinned in `tests/vl_shared_memory_bands_test.ts` and
-`tests/vl_shared_memory_test.ts`.
+docs. The probes are pinned in `tests/node/shared_memory_bands.ts` and
+`tests/node/shared_memory.ts`.
 
 ### 1. Every instance runs the module's top-level code
 
@@ -138,7 +138,7 @@ function barrier(b: Buf, n: i32) {
 
 ## The pattern: an owner, a job counter, and bands
 
-`tests/fixtures/shared-bands/bands.vl` is the whole module. `tests/vl_shared_memory_bands_test.ts`
+`tests/fixtures/shared-bands/bands.vl` is the whole module. `tests/node/shared_memory_bands.ts`
 runs it with 0, 1, 2 and 3 helpers and checks every total and every cell against a serial
 model, bit for bit.
 

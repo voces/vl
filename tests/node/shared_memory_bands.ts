@@ -4,44 +4,21 @@
 // its own rows and the owner combines the partial sums in band order, so the totals and the grid
 // must equal a serial JS model bit for bit, for 0, 1, 2 and 3 helpers alike.
 //
-// Gated like the other native suites (binary + seed). The `vl_` prefix puts it in the ci-native
-// glob; `vl_shared_memory_test.ts` pins the memory shape and the shared allocator.
+// The Workers are `node:worker_threads` behind a web-Worker shim (`support/workers.ts`);
+// `tests/vl_shared_memory_test.ts` pins the memory shape and `tests/node/shared_memory.ts` the
+// shared allocator.
 //
-// @test-timing native
+// Run: node --test tests/node/
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import type { Worker } from "node:worker_threads";
+import { build, buildFile, ROOT, SKIP, withDir } from "./support/vl.ts";
+import { spawn } from "./support/workers.ts";
 
-import { COMPILER, exists, nativeEnv, ROOT, VL } from "./support/tree.ts";
-
-const ENABLED = exists(VL) && exists(COMPILER);
-const SRC = `${ROOT}/tests/fixtures/shared-bands/bands.vl`;
+const SRC = join(ROOT, "tests/fixtures/shared-bands/bands.vl");
+const FLAGS = ["--import-memory", "--shared-memory=16"];
 const W = 256, H = 96, BANDS = 8, TICKS = 3;
-
-const build = async (src: string): Promise<Uint8Array> => {
-  const tmp = await Deno.makeTempDir();
-  try {
-    const out = `${tmp}/bands.wasm`;
-    const r = await new Deno.Command(VL, {
-      args: [
-        "build",
-        src,
-        "-o",
-        out,
-        "--compiler",
-        COMPILER,
-        "--import-memory",
-        "--shared-memory=16",
-      ],
-      stdout: "piped",
-      stderr: "piped",
-      env: nativeEnv(),
-    }).output();
-    if (r.code !== 0) {
-      throw new Error(`vl build failed: ${new TextDecoder().decode(r.stderr)}`);
-    }
-    return await Deno.readFile(out);
-  } finally {
-    await Deno.remove(tmp, { recursive: true });
-  }
-};
 
 // Each Worker instantiates the module over the memory it is handed, then calls one export per
 // message. `serve` blocks the helper inside wasm until the owner's `stop`.
@@ -65,14 +42,19 @@ self.onmessage = async (e) => {
 
 type Reply = { v?: unknown; err?: string };
 
+/** Post `m` to `w` and answer its reply's value; a reply carrying `err` rejects. */
 const call = (w: Worker, m: Record<string, unknown>): Promise<unknown> =>
   new Promise((res, rej) => {
-    w.onmessage = (e: MessageEvent<Reply>) =>
-      e.data.err !== undefined ? rej(new Error(e.data.err)) : res(e.data.v);
-    w.onerror = (e) => {
-      e.preventDefault();
-      rej(new Error(e.message));
+    const onError = (e: Error) => {
+      w.off("message", onMessage);
+      rej(e);
     };
+    const onMessage = (d: Reply) => {
+      w.off("error", onError);
+      d.err !== undefined ? rej(new Error(d.err)) : res(d.v);
+    };
+    w.once("message", onMessage);
+    w.once("error", onError);
     w.postMessage(m);
   });
 
@@ -119,15 +101,9 @@ const runBands = async (
     maximum: 16,
     shared: true,
   });
-  const url = URL.createObjectURL(
-    new Blob([WORKER_SRC], { type: "text/javascript" }),
-  );
-  const ws = Array.from(
-    { length: helpers + 1 },
-    () => new Worker(url, { type: "module" }),
-  );
+  const ws = Array.from({ length: helpers + 1 }, () => spawn(WORKER_SRC));
   const [owner, ...rest] = ws;
-  let timer = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, rej) => {
     timer = setTimeout(
       () => rej(new Error(`${what}: no result in 60 s`)),
@@ -177,17 +153,17 @@ const runBands = async (
     return await Promise.race([work(), deadline]);
   } finally {
     clearTimeout(timer);
-    for (const w of ws) w.terminate();
-    URL.revokeObjectURL(url);
+    await Promise.all(ws.map((w) => w.terminate()));
   }
 };
 
-Deno.test({
-  name:
-    "shared-memory bands: one module in an owner and 0..3 helper Workers sums every band deterministically",
-  ignore: !ENABLED,
-  async fn() {
-    const module = await WebAssembly.compile(await build(SRC) as BufferSource);
+test(
+  "shared-memory bands: one module in an owner and 0..3 helper Workers sums every band deterministically",
+  { skip: SKIP },
+  async () => {
+    const module = await withDir("vl-node-bands-", (dir) =>
+      new WebAssembly.Module(new Uint8Array(readFileSync(buildFile(SRC, join(dir, "bands.wasm"), FLAGS))))
+    );
     const want = model();
     const runs = [[2, 0], [0, 0], [1, 0], [3, 0], [2, 1], [1, TICKS + 1]];
     for (const [helpers, lateBy] of runs) {
@@ -212,7 +188,7 @@ Deno.test({
       }
     }
   },
-});
+);
 
 // The guide's first answer: top-level code is the module's start function, so it runs once in
 // EVERY instance — here it bumps a shared word and allocates — while what one instance wrote to
@@ -224,17 +200,12 @@ export function startHits(): i32 { return hits }
 export function topBase(): i32 { return top.base }
 `;
 
-Deno.test({
-  name:
-    "shared-memory bands: top-level code runs in every instance, and leaves the shared memory's other bytes alone",
-  ignore: !ENABLED,
-  async fn() {
-    const tmp = await Deno.makeTempDir();
-    try {
-      await Deno.writeTextFile(`${tmp}/start.vl`, START);
-      const module = await WebAssembly.compile(
-        await build(`${tmp}/start.vl`) as BufferSource,
-      );
+test(
+  "shared-memory bands: top-level code runs in every instance, and leaves the shared memory's other bytes alone",
+  { skip: SKIP },
+  async () => {
+    {
+      const module = new WebAssembly.Module(build(START, FLAGS) as BufferSource);
       const memory = new WebAssembly.Memory({
         initial: 1,
         maximum: 16,
@@ -265,23 +236,22 @@ Deno.test({
           `[word 64, hits A, hits B, top A, top B, word 1200]\n  want ${want}\n  got  ${got}`,
         );
       }
-    } finally {
-      await Deno.remove(tmp, { recursive: true });
     }
   },
-});
+);
 
 // The guide's barrier, built from `std:atomic` alone: four Workers × 500 rounds, and no party
 // ever passes it before every other party's write of that round is visible.
-Deno.test({
-  name:
-    "shared-memory bands: the guide's generation barrier holds across four Workers",
-  ignore: !ENABLED,
-  async fn() {
-    const module = await WebAssembly.compile(
-      await build(
-        `${ROOT}/tests/fixtures/shared-bands/barrier.vl`,
-      ) as BufferSource,
+test(
+  "shared-memory bands: the guide's generation barrier holds across four Workers",
+  { skip: SKIP },
+  async () => {
+    const module = await withDir("vl-node-bands-", (dir) =>
+      new WebAssembly.Module(
+        new Uint8Array(
+          readFileSync(buildFile(join(ROOT, "tests/fixtures/shared-bands/barrier.vl"), join(dir, "b.wasm"), FLAGS)),
+        ),
+      )
     );
     const memory = new WebAssembly.Memory({
       initial: 1,
@@ -294,14 +264,8 @@ Deno.test({
         .exports as Record<string, (...a: number[]) => number>;
     const N = 4, ROUNDS = 500;
     const at = x.make(), slots = x.slotsOf(N);
-    const url = URL.createObjectURL(
-      new Blob([WORKER_SRC], { type: "text/javascript" }),
-    );
-    const ws = Array.from(
-      { length: N },
-      () => new Worker(url, { type: "module" }),
-    );
-    let timer = 0;
+    const ws = Array.from({ length: N }, () => spawn(WORKER_SRC));
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_, rej) => {
       timer = setTimeout(
         () => rej(new Error("barrier: no result in 60 s")),
@@ -327,8 +291,7 @@ Deno.test({
       }
     } finally {
       clearTimeout(timer);
-      for (const w of ws) w.terminate();
-      URL.revokeObjectURL(url);
+      await Promise.all(ws.map((w) => w.terminate()));
     }
   },
-});
+);
