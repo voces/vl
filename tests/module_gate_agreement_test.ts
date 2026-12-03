@@ -29,7 +29,7 @@
 // the `export` arm from either reddens this test by name. The behavioural table
 // is shared: `tests/vl_module_gate_test.ts` re-runs it through the native `vl`
 // binary (which exercises sites 1 AND 2 in series) and
-// `tests/lsp_wasm_checker_test.ts` runs its re-export row through the seed-backed
+// `tests/node/lsp_wasm_checker.ts` runs its re-export row through the seed-backed
 // LSP checker (site 3), so the same rows are graded by three executors.
 //
 // PURE — no seed, no binary, no network. It runs in the `ci` job.
