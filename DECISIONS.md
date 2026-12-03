@@ -14334,7 +14334,9 @@ This keeps the reason for "A template literal's stringifier is bound ABSOLUTELY"
 hole, so deleting an import or adding a local function cannot change a message. "One per type,
 program-wide" follows from `T` having one declaring module, where the overload rule already
 refuses two `toString` heads for `T`. A one-member alias is its member, so its member's module
-is the home.
+is the home. No structural-duplicate case exists: two declared names never share a type (records
+of one shape stay distinct, an alias is its member, and an anonymous record literal has no name
+and is refused), so no hole can find two home renderers.
 
 - **Unions.** A declared union with its own home renderer uses it. Any other union renders
   member by member (`if u is A { … } else …`), each member through the rules above, and is

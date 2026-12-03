@@ -1822,15 +1822,14 @@ export function tplHoleHandled(
   at: i32,
   expected: i32,
 ) {
+  // No rewrite under a pinned re-check: the body is every instance's.
+  const template = monoRecheckDepth == 0
   // A string-literal type or a union of them is a set of strings, delivered as one (D1485).
-  // Not rewritten under a pinned re-check: the body is every instance's, and the emitter
-  // delivers a string-pinned hole itself (`tplStrHoleOf`, D2241).
+  // The emitter delivers a string-pinned hole itself (`tplStrHoleOf`, D2241).
   if isStringTy(softenLitTy(at)) {
     // A literal-set hole decodes to a string at the set it reads.
     atomReadStamp(holeIx)
-    if monoRecheckDepth == 0 {
-      arenaReplaceNode(callIx, mkParen(holeIx, callPos))
-    }
+    if template { tplRewrite(callIx, mkParen(holeIx, callPos)) }
     return true
   }
   if at < 0 { return false }
@@ -1848,12 +1847,12 @@ export function tplHoleHandled(
   }
   const home = tplHomeOf(at)
   if home >= 0 && tplCallsDecl(callIx, home) { return false }
-  if home >= 0 && monoRecheckDepth == 0 {
+  if home >= 0 && template {
     // A user type renders through its home module's `toString`, never one in scope here.
     const id = mkIdent(binderNameAt(home), callPos)
     identFromDecl(id, home)
     const call = mkCall(id, [holeIx], callPos)
-    arenaReplaceNode(callIx, call)
+    tplRewrite(callIx, call)
     nodeTySetGrow(call, -1)
     const rt = checkNodeHook(callIx)
     if rt >= 0 && !(tyAt(rt) is TyErr) && !isStringTy(rt) {
@@ -1872,10 +1871,7 @@ export function tplHoleHandled(
     return true
   }
   if assignable(at, expected) { return false }
-  if (
-    monoRecheckDepth == 0
-    && tplUnionRender(callIx, callPos, holeIx, at, expected)
-  ) {
+  if template && tplUnionRender(callIx, callPos, holeIx, at, expected) {
     return true
   }
   tErr(tplRefuseMsg(at, expected, holeIx), holeIx)
@@ -1884,7 +1880,7 @@ export function tplHoleHandled(
 
 // The sentence refusing a hole of type `at`: the domain, then why this type is outside it.
 export function tplRefuseMsg(at: i32, expected: i32, holeIx: i32): string {
-  let out = "an interpolation hole is `string`, "
+  const out = "an interpolation hole is `string`, "
     + tyToStr(expected)
     + ", or a type whose own module declares `toString(self: T): string` — this one is "
     + tyToStr(at)
@@ -1905,17 +1901,8 @@ export function tplRefuseMsg(at: i32, expected: i32, holeIx: i32): string {
 function tplWhyNone(ty: i32, holeIx: i32): string {
   const names = tplNamesOf(ty)
   if names.length == 0 { return "" }
-  let homes = 0
-  for nm in names {
-    if (tplHomeFn[nm] ?? -1) >= 0 { homes = homes + 1 }
-  }
-  if homes > 1 {
-    return ", one shape declared as "
-      + tplNamesText(names)
-      + ", and more than one of them declares a `toString`, so the hole cannot choose"
-  }
   const nm = names[0]
-  if homes == 1 {
+  if (tplHomeFn[nm] ?? -1) >= 0 {
     return ", whose module's `toString` a hole in a generic function's body does not call yet"
       + " — bound the type parameter by `toString(): string` and interpolate `.toString()`"
   }
@@ -1955,19 +1942,6 @@ function tplNamesOf(ty: i32): string[] {
     if h.length > 4 && h.slice(0, 4) == "rec:" {
       out.push(h.slice(4, h.length))
     }
-  }
-  return out
-}
-
-// `A`, `A` and `B`, or `A`, `B` and `C`.
-function tplNamesText(names: string[]): string {
-  let out = ""
-  let i = 0
-  while i < names.length {
-    if i > 0 && i == names.length - 1 { out = out + " and " }
-    else if i > 0 { out = out + ", " }
-    out = out + "`" + ovDemangle(names[i]) + "`"
-    i = i + 1
   }
   return out
 }
@@ -2067,7 +2041,7 @@ function tplUnionRender(
     k = k - 1
   }
   // The outermost `if` takes the call's slot, so that slot is the value `if` the emitter reads.
-  arenaReplaceNode(callIx, out)
+  tplRewrite(callIx, out)
   valueIfAdd(callIx)
   // The type column covers the nodes minted here, so their check records what the emitter reads.
   nodeTySetGrow(out, -1)
@@ -2095,6 +2069,13 @@ function tplMemberName(m: i32): string {
   return hs[0].slice(4, hs[0].length)
 }
 
+// Puts `node` in the slot of a hole's render call: the hole delivered directly, its home
+// renderer's call, or its member-by-member `if`.
+function tplRewrite(callIx: i32, node: i32): i32 {
+  arenaReplaceNode(callIx, node)
+  return 0
+}
+
 // Whether call `callIx` already names declaration `d` (a hole rewritten onto its home renderer).
 function tplCallsDecl(callIx: i32, d: i32): boolean {
   const c = nodeAt(callIx)
@@ -2102,10 +2083,8 @@ function tplCallsDecl(callIx: i32, d: i32): boolean {
   return false
 }
 
-// The home renderer a hole over `ty` calls (`tplHomeFn`): the one its declared names agree on,
-// else -1.
+// The home renderer a hole over `ty` calls (`tplHomeFn`), or -1.
 function tplHomeOf(ty: i32): i32 {
-  let out = -1
   const t = tyAt(ty)
   if t is TyUnion {
     for nm in cUnionNames {
@@ -2117,11 +2096,10 @@ function tplHomeOf(ty: i32): i32 {
   for h in ovRecvHeads(ty) {
     if h.length > 4 && h.slice(0, 4) == "rec:" {
       const f = tplHomeFn[h.slice(4, h.length)] ?? -1
-      if f >= 0 && out >= 0 && f != out { return -1 }
-      if f >= 0 { out = f }
+      if f >= 0 { return f }
     }
   }
-  return out
+  return -1
 }
 
 // The member arm's own sentence, for a receiver type that is not a hole: "" when
