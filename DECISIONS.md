@@ -14336,3 +14336,25 @@ families differently was an accident, not a contract, and `f32 == 3` meaning any
 rule.
 
 **Ruled by** the coordinator (2026-12-03), for the issues lane. The owner may overrule.
+
+## std time types follow Temporal's Instant/Plain* split (coordinator ruled, 2026-12-03; owner asked for the comparison) — #11548
+
+**`std:date`'s types are Temporal's, measured against Temporal, java.time, jiff/chrono and Go
+`time` in `docs/internals/std-date-design.md` (the evidence).** The four answers:
+
+1. **An instant is its own type**: `Instant = new i64`, nanoseconds since the epoch, beside
+   `Duration = new i64`. A brand is free, and it refuses mixing an instant with a duration.
+2. **Nanosecond precision**, as Temporal, java.time and jiff have. The i64 range, 1677 to
+   2262, is a machine timestamp's range (Go's `UnixNano`); a seconds-plus-nanos pair would be a
+   record that allocates. Wide-range dates are the civil types' job.
+3. **An exact `Duration`, and Temporal's names**: `PlainDate`, `PlainTime` and `PlainDateTime`
+   replace a `UtcDate`, and conversions carry a `Utc` suffix that stays true when zones arrive.
+   Calendar spans (`Period`, `Span`) wait for a consumer.
+4. **IANA zones come later, in a separate `std:tz` over an embedded tzdb**, as jiff, chrono-tz,
+   the JRE and Go ship one; an extern cannot carry a zone name. No name above changes.
+
+Locale formatting (Intl, CLDR) is out of scope for std. `std:time` gains an additive
+`now(): Instant`; `nowMillis` and `monotonicNanos` are unchanged.
+
+**Ruled by** the coordinator (2026-12-03), after the owner asked for the comparison. The owner
+may overrule.

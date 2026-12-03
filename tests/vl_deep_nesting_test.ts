@@ -19,7 +19,7 @@
 
 import { COMPILER, ROOT, VL, exists, seedEnv } from "./support/tree.ts";
 import { createWasmChecker, type Exports } from "../lsp/src/wasmChecker.ts";
-import { runProgram } from "../playground/src/playground.ts";
+import { nativeRun } from "./support/nativeRun.ts";
 
 const N = 10_000;
 const FMT_N = 2_000;
@@ -172,15 +172,18 @@ for (const [name, pick] of SHAPES) {
   const ls = levels(pick, V8_N);
   const src = gen(ls);
   const WANT = want(ls);
-  Deno.test({ name: `deep nesting (V8): ${V8_N} levels, ${name}, checks, formats and runs`, ignore: !HAVE_SEED }, async () => {
+  Deno.test({ name: `deep nesting (V8): ${V8_N} levels, ${name}, checks, formats and compiles, and runs natively`, ignore: !HAVE_SEED }, async () => {
     const c = checker();
     const diags = await c.check(src, "/tmp/main.vl", () => undefined);
     const errs = diags.filter((d) => d.severity === "error");
     if (errs.length !== 0) throw new Error(`check: want no errors, got ${JSON.stringify(errs).slice(0, 600)}`);
     if (c.formatSrc(src) === undefined) throw new Error("formatSrc: want a rendering, got undefined");
-    const r = await runProgram(src, c);
-    if (!r.compiled || JSON.stringify(r.logs) !== JSON.stringify(WANT)) {
-      throw new Error(`run: want ${WANT}, got compiled=${r.compiled} logs=${JSON.stringify(r.logs)}`);
+    // The editor's compile; its module runs on the native host.
+    const { bytes, diagnostics } = await c.compile(src, "/tmp/main.vl", () => undefined);
+    if (bytes === undefined) throw new Error(`compile: want a module, got ${JSON.stringify(diagnostics).slice(0, 600)}`);
+    const r = await nativeRun(bytes);
+    if (r.kind !== "ran" || JSON.stringify(r.logs) !== JSON.stringify(WANT)) {
+      throw new Error(`run: want ${WANT}, got ${JSON.stringify(r).slice(0, 600)}`);
     }
   });
 }
