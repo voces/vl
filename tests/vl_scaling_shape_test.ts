@@ -2361,7 +2361,7 @@ const genGenericChain = (depth: number, calleeFirst: boolean): string => {
 axis(
   "generic chain declared callee-first",
   1.25,
-  "A generic body is walked for its constraints and then again for real (`cstrProbeBefore`, compiler/typecheck.vl).",
+  "A generic body is checked more than once across the order pair (`cstrCalleeFirst`, compiler/check_top_level.vl).",
   (d) => twoFiles(d, genGenericChain(60, true), genGenericChain(60, false)),
 );
 
