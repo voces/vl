@@ -1,0 +1,265 @@
+// `check_empty_pin.vl` — the refusal of a store that contradicts an empty container's inferred
+// slot. `Map()`, `Set()` and `[]` take their key, value and element from their first use; a later
+// store of another type is refused naming that use, its type, and the written type that holds
+// both (DECISIONS.md, "Map() infers its key and value from its uses"). A slot a written type
+// pinned keeps the plain sentence.
+
+import {
+  ArrayLit,
+  BinExpr,
+  Call,
+  Ident,
+  Index,
+  LetDecl,
+  Member,
+  P,
+  i32ToStr,
+  nodeAt,
+} from "./ast"
+import { nodeTyOf } from "./check_node_tys"
+import { nodeLastTok, nodeStartTok } from "./fmt_util"
+import {
+  T,
+  TY_STR,
+  TyArray,
+  TyMap,
+  pinSiteOfChild,
+  tyAt,
+  tyElemMinted,
+  tyElemOf,
+  tyKeyMinted,
+  tyKeyOf,
+  tySame,
+  tyToStr,
+  tyValMinted,
+  tyValOf,
+} from "./check_types"
+import { isNumeric } from "./tyquery"
+import { identDeclOf } from "./symbols"
+import { diagDataField } from "./check_overload"
+
+// A refusal's note and its quick-fix payload; both "" when the refusal takes none.
+export type EmptyPinNote = { note: string, data: string }
+
+function noPinNote(): EmptyPinNote {
+  const r: EmptyPinNote = { note: "", data: "" }
+  return r
+}
+
+// The note a store of `got` at `at` through receiver `recv` into list `rt` takes when a use inferred
+// its element: that use and the written type that holds both. "" when a written type pinned it.
+export function emptyPinListNote(
+  at: i32,
+  rt: TyArray,
+  got: i32,
+  recv: i32,
+): EmptyPinNote {
+  const site = inferredPinSite(tyElemMinted(rt), at)
+  if site < 0 { return noPinNote() }
+  const want = tyElemOf(rt)
+  if isNumeric(got) && isNumeric(want) { return noPinNote() }
+  const annot = "(" + tyToStr(want) + " | " + tyToStr(got) + ")[]"
+  let note = pinNote("list's element", want, site)
+  let data = ""
+  const d = recvLetDecl(if recv >= 0 { recv } else { callRecvOf(at) })
+  const dn = if d >= 0 { nodeAt(d) } else { nodeAt(at) }
+  if !siteIsStore(site) {
+    // A delivery to a written type fixed it: a union there would not fit that destination.
+  } else if dn is LetDecl {
+    note = note
+      + "; to hold both, annotate it: `"
+      + dn.letKw
+      + " "
+      + dn.letName
+      + ": "
+      + annot
+      + " = []`"
+    data = annotInsertData(d, ": " + annot)
+  } else {
+    note = note + "; to hold both, annotate the list as `" + annot + "`"
+  }
+  const r: EmptyPinNote = { note: note, data: data }
+  return r
+}
+
+// `emptyPinListNote` for map or set `rt`: its key when `key`, else its value.
+export function emptyPinMapNote(
+  at: i32,
+  rt: TyMap,
+  key: boolean,
+  got: i32,
+  recv: i32,
+): EmptyPinNote {
+  const site = inferredPinSite(
+    if key { tyKeyMinted(rt) } else { tyValMinted(rt) },
+    at,
+  )
+  if site < 0 { return noPinNote() }
+  const want = if key { tyKeyOf(rt) } else { tyValOf(rt) }
+  // A numeric widening has its own sentence, and its fix is a width, not a union.
+  if isNumeric(got) && isNumeric(want) { return noPinNote() }
+  const what = if rt.mSet == 1 { "set's element" } else if key { "map's key" } else { "map's value" }
+  let note = pinNote(what, want, site)
+  let data = ""
+  if !key && siteIsStore(site) {
+    const spelled = "Map<"
+      + tyToStr(mapKeyTy(rt))
+      + ", "
+      + tyToStr(want)
+      + " | "
+      + tyToStr(got)
+      + ">()"
+    note = note + "; to hold both, write `" + spelled + "`"
+    data = ctorReplaceData(recv, spelled)
+  }
+  const r: EmptyPinNote = { note: note, data: data }
+  return r
+}
+
+// The note a value `ix` refused at a destination takes when it is a binding of an empty container
+// whose slot a use inferred, naming that use; "" otherwise. `want` picks the slot that differs.
+export function emptyPinUseNote(ix: i32, want: i32): string {
+  const d = recvLetDecl(ix)
+  if d < 0 { return "" }
+  const dn = nodeAt(d)
+  if !(dn is LetDecl) || dn.letType >= 0 { return "" }
+  const ct = nodeTyOf(ix)
+  if ct < 0 || ct >= T.tys.length { return "" }
+  const c = tyAt(ct)
+  const w = if want >= 0 && want < T.tys.length { tyAt(want) } else { tyAt(ct) }
+  let code = -1
+  let what = ""
+  let got = -1
+  if c is TyArray {
+    code = tyElemMinted(c)
+    what = "element"
+    got = tyElemOf(c)
+  } else if c is TyMap {
+    const keyDiffers = w is TyMap && !tySame(tyKeyOf(w), tyKeyOf(c))
+    code = if keyDiffers || c.mSet == 1 { tyKeyMinted(c) } else { tyValMinted(c) }
+    what = if c.mSet == 1 { "element" } else if keyDiffers { "key" } else { "value" }
+    got = if keyDiffers || c.mSet == 1 { tyKeyOf(c) } else { tyValOf(c) }
+  }
+  const site = inferredPinSite(code, ix)
+  if site < 0 { return "" }
+  return " (`"
+    + dn.letName
+    + "`'s "
+    + what
+    + " type was inferred as "
+    + tyToStr(got)
+    + " from its first use, at "
+    + nodePosStr(site)
+    + ")"
+}
+
+// The receiver of member call `ix`, or -1 when `ix` is none.
+function callRecvOf(ix: i32): i32 {
+  if ix < 0 || ix >= P.nodes.length { return -1 }
+  const n = nodeAt(ix)
+  if !(n is Call) || n.callFn < 0 { return -1 }
+  const f = nodeAt(n.callFn)
+  return if f is Member { f.memObj } else { -1 }
+}
+
+// Whether `site` stores into a container: an index assignment, or a `.set`, `.add` or `.push` call.
+function siteIsStore(site: i32): boolean {
+  const n = nodeAt(site)
+  if n is BinExpr { return n.binOp == "=" && nodeAt(n.binLeft) is Index }
+  if !(n is Call) || n.callFn < 0 { return false }
+  const f = nodeAt(n.callFn)
+  return f is Member
+    && (f.memProp == "set" || f.memProp == "add" || f.memProp == "push")
+}
+
+// The node a use pinned hole `code` at, or -1 when none did, a written type did, or it is `at`.
+function inferredPinSite(code: i32, at: i32): i32 {
+  const site = pinSiteOfChild(code)
+  if site < 0 || site == at || site >= P.nodes.length || at < 0 { return -1 }
+  return if pinIsUse(site) { site } else { -1 }
+}
+
+function pinNote(what: string, want: i32, site: i32): string {
+  return "; the "
+    + what
+    + " type was inferred as "
+    + tyToStr(want)
+    + " from its first use, at "
+    + nodePosStr(site)
+}
+
+// The key type of a map row, for the constructor the fix spells; `string` while still open.
+function mapKeyTy(c: TyMap): i32 {
+  const k = tyKeyOf(c)
+  return if k >= 0 { k } else { TY_STR }
+}
+
+// Whether `site`, the node that solved a slot, is a use rather than a written type: an annotated
+// binding's initializer pins its holes while the binding is checked.
+function pinIsUse(site: i32): boolean {
+  const n = nodeAt(site)
+  if n is LetDecl { return n.letType < 0 }
+  return true
+}
+
+// `line:col` of node `ix`'s first token, 1-based as a diagnostic prints it.
+function nodePosStr(ix: i32): string {
+  const tk = nodeStartTok(ix)
+  if tk < 0 || tk >= P.toks.length { return "an earlier line" }
+  return i32ToStr(P.toks[tk].line) + ":" + i32ToStr(P.toks[tk].col + 1)
+}
+
+// The `let` declaration receiver `recv` names when it is a bare identifier bound by one, else -1.
+function recvLetDecl(recv: i32): i32 {
+  if recv < 0 || recv >= P.nodes.length { return -1 }
+  if !(nodeAt(recv) is Ident) { return -1 }
+  const d = identDeclOf(recv)
+  if d < 0 || d >= P.nodes.length { return -1 }
+  return if nodeAt(d) is LetDecl { d } else { -1 }
+}
+
+// The quick-fix payload replacing the `Map()` initializer of `recv`'s binding by `text`; "" when
+// the binding is not initialized by a bare constructor call.
+function ctorReplaceData(recv: i32, text: string): string {
+  const d = recvLetDecl(recv)
+  if d < 0 { return "" }
+  const n = nodeAt(d)
+  if !(n is LetDecl) || n.letInit < 0 { return "" }
+  const c = nodeAt(n.letInit)
+  if !(c is Call) || c.callArgs.length != 0 || c.callFn < 0 { return "" }
+  const f = nodeAt(c.callFn)
+  if !(f is Ident) || f.identName != "Map" { return "" }
+  const a = nodeStartTok(n.letInit)
+  const b = nodeLastTok(n.letInit)
+  if a < 0 || b < a || b >= P.toks.length { return "" }
+  return editData(
+    P.toks[a].line,
+    P.toks[a].col,
+    P.toks[b].line,
+    P.toks[b].col + P.toks[b].text.length,
+    text,
+  )
+}
+
+// The quick-fix payload inserting `text` after binding `d`'s name, when its initializer is `[]`.
+function annotInsertData(d: i32, text: string): string {
+  const n = nodeAt(d)
+  if !(n is LetDecl) || n.letType >= 0 || n.letInit < 0 { return "" }
+  const init = nodeAt(n.letInit)
+  if !(init is ArrayLit) || init.arrElems.length != 0 { return "" }
+  const a = nodeStartTok(d)
+  if a < 0 || a + 1 >= P.toks.length { return "" }
+  const nm = P.toks[a + 1]
+  if nm.text != n.letName { return "" }
+  const col = nm.col + nm.text.length
+  return editData(nm.line, col, nm.line, col, text)
+}
+
+// One text edit, as the quick-fix reads it: 1-based lines, 0-based columns.
+function editData(l0: i32, c0: i32, l1: i32, c1: i32, text: string): string {
+  return diagDataField("line", i32ToStr(l0))
+    + diagDataField("col", i32ToStr(c0))
+    + diagDataField("endLine", i32ToStr(l1))
+    + diagDataField("endCol", i32ToStr(c1))
+    + diagDataField("text", text)
+}
