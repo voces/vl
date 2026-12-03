@@ -1,11 +1,14 @@
 // The acceptance grid for two owner rulings of 2026-11-15: D16410 (a call's destination type
 // binds a type parameter no argument binds) and D16293 (a) (an integer literal `let` stored a
 // float takes the float, spec 4.3 at stores). Each case states what the ruling makes it print, or
-// `refused` for a check refusal; the oracle gives every one (tests/oracle_smoke_test.ts).
+// `refused` for a check refusal; the oracle gives every one (tests/node/oracle_smoke.ts).
 //
-//   deno run -A scripts/oracle/ruling-grid.ts write <dir>
-//   vl run --batch --out-dir <outs> <dir>/*.vl && deno run -A scripts/oracle/ruling-grid.ts check <dir> <outs>
+//   node scripts/oracle/ruling-grid.ts write <dir>
+//   vl run --batch --out-dir <outs> <dir>/*.vl && node scripts/oracle/ruling-grid.ts check <dir> <outs>
 
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import process from "node:process";
+import { fileURLToPath } from "node:url";
 const KIND = `function kind<T>(v: T): string {
   if v is i32 { return "i32" }
   if v is i64 { return "i64" }
@@ -59,8 +62,8 @@ function check(dir: string, outs: string): number {
   let bad = 0;
   for (const c of grid()) {
     let out = "", err = "";
-    try { out = Deno.readTextFileSync(`${outs}/${c.name}.vl.out`).replace(/\n$/, ""); } catch { /* none */ }
-    try { err = Deno.readTextFileSync(`${outs}/${c.name}.vl.err`); } catch { /* none */ }
+    try { out = readFileSync(`${outs}/${c.name}.vl.out`, "utf8").replace(/\n$/, ""); } catch { /* none */ }
+    try { err = readFileSync(`${outs}/${c.name}.vl.err`, "utf8"); } catch { /* none */ }
     const got = err ? (/type error/.test(err) ? "refused" : err.split("\n").find((l) => l.trim()) ?? "error") : out;
     const ok = got === c.want;
     if (!ok) bad++;
@@ -70,17 +73,17 @@ function check(dir: string, outs: string): number {
   return bad ? 1 : 0;
 }
 
-if (import.meta.main) {
-  const [mode, dir, outs] = Deno.args;
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const [mode, dir, outs] = process.argv.slice(2);
   if (mode === "write") {
-    Deno.mkdirSync(dir, { recursive: true });
+    mkdirSync(dir, { recursive: true });
     for (const c of grid()) {
-      Deno.writeTextFileSync(`${dir}/${c.name}.vl`, c.src);
-      Deno.writeTextFileSync(`${dir}/${c.name}.want`, c.want + "\n");
+      writeFileSync(`${dir}/${c.name}.vl`, c.src);
+      writeFileSync(`${dir}/${c.name}.want`, c.want + "\n");
     }
-  } else if (mode === "check") Deno.exit(check(dir, outs));
+  } else if (mode === "check") process.exit(check(dir, outs));
   else {
     console.error("usage: ruling-grid.ts write <dir> | check <dir> <outs>");
-    Deno.exit(2);
+    process.exit(2);
   }
 }

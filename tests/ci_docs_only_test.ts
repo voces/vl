@@ -35,7 +35,7 @@ const NOT_READERS: Record<string, string> = {
 const MAY_READ = /docs(\/|\\\/)|\.md\b|ls-files/;
 const COMMENT = /^\s*(\/\/|\*|\/\*)/;
 const SEEDED =
-  /import\s*\{[^}]*\b(VL|COMPILER)\b[^}]*\}\s*from\s*"\.\/support\/tree\.ts"|vl-compiler\.wasm/;
+  /import\s*\{[^}]*\b(VL|COMPILER)\b[^}]*\}\s*from\s*"\.\/support\/(tree|vl)\.ts"|vl-compiler\.wasm/;
 
 const read = (p: string) => Deno.readTextFileSync(`${ROOT}${p}`);
 const code = (p: string) =>
@@ -46,8 +46,10 @@ function sources(): string[] {
   for (const e of Deno.readDirSync(`${ROOT}tests`)) {
     if (e.isFile && e.name.endsWith("_test.ts")) out.push(`tests/${e.name}`);
   }
-  for (const e of Deno.readDirSync(`${ROOT}tests/support`)) {
-    if (e.isFile && e.name.endsWith(".ts")) out.push(`tests/support/${e.name}`);
+  for (const d of ["tests/support", "tests/node", "tests/node/support"]) {
+    for (const e of Deno.readDirSync(`${ROOT}${d}`)) {
+      if (e.isFile && e.name.endsWith(".ts")) out.push(`${d}/${e.name}`);
+    }
   }
   return out.sort();
 }
@@ -113,7 +115,7 @@ Deno.test("every docs-only check exists, needs no seed, and is not also a NOT_RE
 Deno.test("the ci job runs the list when the change is docs-only", () => {
   const ci = read(".github/workflows/ci.yml");
   const step =
-    /if: steps\.docs_check\.outputs\.docs_only == 'true'\n\s+run: deno test [^\n]*\.github\/docs-checks\.txt/;
+    /if: steps\.docs_check\.outputs\.docs_only == 'true'\n\s+run: \|\n\s+deno test [^\n]*\.github\/docs-checks\.txt[^\n]*\n\s+node [^\n]*--test [^\n]*\.github\/docs-checks\.txt/;
   if (!step.test(ci)) {
     throw new Error(
       `want a ci.yml step gated on docs_only == 'true' that runs ${LIST}, got none`,

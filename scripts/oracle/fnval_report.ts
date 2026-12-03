@@ -2,7 +2,7 @@
 // by verdict, its axis tuple and the compiler's first message, then how often each axis value is in
 // a failing cell.
 //
-//   deno run -A scripts/oracle/fnval_report.ts <cases> <out> <verdicts.jsonl> [--tsv FILE]
+//   node scripts/oracle/fnval_report.ts <cases> <out> <verdicts.jsonl> [--tsv FILE]
 //                                             [--classes FILE] [--gen fnval|inst]
 // `--tsv` writes `verdict<TAB>tuple<TAB>message` per failing cell, sorted. `--classes` writes
 // `CLASS<TAB>tuple` per failing cell `known/` does not list, sorted, in rep-fuzz-check.sh's
@@ -10,12 +10,14 @@
 // check refusal of a program the oracle runs, which no baseline holds), PARSE (a cell that does not
 // parse) and GENERATOR (a cell both sides refuse): the last two are template faults.
 
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import process from "node:process";
 import * as fnval from "./gen_fnval.ts";
 import * as inst from "./gen_inst.ts";
 import { KNOWN_DIR, listLines } from "./lists.ts";
 
-const [cases, out, verdicts] = Deno.args;
-const flag = (n: string) => { const i = Deno.args.indexOf(n); return i >= 0 ? Deno.args[i + 1] : ""; };
+const [cases, out, verdicts] = process.argv.slice(2);
+const flag = (n: string) => { const a = process.argv.slice(2), i = a.indexOf(n); return i >= 0 ? a[i + 1] : ""; };
 // `--gen inst` reads gen_inst.ts's cells (`gi_`), else gen_fnval.ts's (`fv_` and composed `fc_`).
 const GEN = flag("--gen") || "fnval";
 const AXES: Record<string, readonly string[]> = GEN === "inst" ? inst.AXES : fnval.AXES;
@@ -26,7 +28,7 @@ const names = Object.keys(AXES);
 // A compiler message without its path and position, so two cells failing alike read alike.
 function messageOf(cell: string): string {
   let err = "";
-  try { err = Deno.readTextFileSync(`${out}/${cell}.vl.err`); } catch { return ""; }
+  try { err = readFileSync(`${out}/${cell}.vl.err`, "utf8"); } catch { return ""; }
   const lines = err.split("\n").map((l) => l.trim());
   const line = lines.find((l) => /\.vl:\d+:\d+: /.test(l)) ?? lines.find((l) => /^(emitProgram:|wasm trap:)/.test(l)) ?? lines[0];
   return line.replace(/^.*?\.vl:\d+:\d+: /, "").replace(/inside `[^`]+`/, "inside _").slice(0, 160);
@@ -34,7 +36,7 @@ function messageOf(cell: string): string {
 
 // Whether the compiled side refused the cell at parse (its `.vl.err` opens with `parse error`).
 function parsesNot(cell: string): boolean {
-  try { return Deno.readTextFileSync(`${out}/${cell}.vl.err`).startsWith("parse error"); } catch { return false; }
+  try { return readFileSync(`${out}/${cell}.vl.err`, "utf8").startsWith("parse error"); } catch { return false; }
 }
 
 // The cells `known/` files: tracked by their rows, not baselined (D18057's ruling).
@@ -70,7 +72,7 @@ function classOf(verdict: string, msg: string): string {
 // `fv_` cells are the product's tuples, `fc_` the composed programs (`--compose`).
 const rows: { verdict: string; cell: string; tuple: string; msg: string }[] = [];
 let total = 0;
-for (const l of Deno.readTextFileSync(verdicts).split("\n").filter((l) => l.trim())) {
+for (const l of readFileSync(verdicts, "utf8").split("\n").filter((l) => l.trim())) {
   const r = JSON.parse(l);
   const cell = String(r.cell);
   if (!CELL.test(cell)) continue;
@@ -94,7 +96,7 @@ for (const r of rows) console.log(`  ${r.verdict.padEnd(13)} ${r.tuple}\n    ${r
 // Each axis value's share of the failing cells, against its share of all cells.
 if (rows.length > 0) {
   const all = new Map<string, number>(), bad = new Map<string, number>();
-  for (const e of Deno.readDirSync(cases)) {
+  for (const e of readdirSync(cases, { withFileTypes: true })) {
     if (!e.name.startsWith(PRODUCT)) continue;
     e.name.slice(3, -3).split("-").forEach((v, i) => { const k = `${names[i]}=${v}`; all.set(k, (all.get(k) ?? 0) + 1); });
   }
@@ -125,7 +127,7 @@ if (classes) {
   const lines = rows.filter((r) => !filed(r)).map((r) => `${classOf(r.verdict, r.msg)}\t${r.cell.startsWith("fc_") ? r.cell : r.tuple}`);
   const tracked = rows.filter(filed).length;
   console.log(`fnval: ${tracked} failing cell(s) known/ tracks`);
-  Deno.writeTextFileSync(classes, lines.sort().join("\n") + (lines.length ? "\n" : ""));
+  writeFileSync(classes, lines.sort().join("\n") + (lines.length ? "\n" : ""));
 }
 const tsv = flag("--tsv");
-if (tsv) Deno.writeTextFileSync(tsv, rows.map((r) => `${r.verdict}\t${r.tuple}\t${r.msg}`).join("\n") + (rows.length ? "\n" : ""));
+if (tsv) writeFileSync(tsv, rows.map((r) => `${r.verdict}\t${r.tuple}\t${r.msg}`).join("\n") + (rows.length ? "\n" : ""));

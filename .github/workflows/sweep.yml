@@ -504,20 +504,17 @@ jobs:
       # The independent oracle (scripts/oracle/, docs/internals/refactor-notes/2026-11-14-oracle-design.md)
       # re-runs the distilled cells as a definitional interpreter and compares stdout hashes with
       # the head recording: no compiles, a 30 s budget, red on a disagreement known/ does not list.
-      - id: setup-deno-oracle
-        continue-on-error: true
-        uses: denoland/setup-deno@v2
+      # It runs under Node, which strips types from 22.18.
+      - uses: actions/setup-node@v5
         with:
-          deno-version-file: .dvmrc
-      - if: steps.setup-deno-oracle.outcome == 'failure'
-        run: npm i -g deno@$(tr -d ' \r\nv' < .dvmrc) && deno --version
+          node-version: 22
       # An `as!-trap:` owed entry (scripts/sweep.md, "Owed refusals") is accepted only where the
       # oracle traps on the same program: its verdicts, one trapping cell key a line.
       - name: Oracle verdicts for as!-trap entries
         run: |
           : > out/oracle-traps.txt
           grep -E '^[^#].* as!-trap: ' scripts/sweep-owed.txt 2>/dev/null | while read -r key _; do
-            if timeout 60 deno run -A scripts/oracle/oracle.ts run "$key" 2>&1 | grep -q '^oracle: trap'; then
+            if timeout 60 node scripts/oracle/oracle.ts run "$key" 2>&1 | grep -q '^oracle: trap'; then
               echo "$key" >> out/oracle-traps.txt
             fi
           done
@@ -536,7 +533,7 @@ jobs:
               *'#'*) awk '/^Repro:/{f=1;next} /^(Want:|####)/{f=0} f' "${key%%#*}" | sed 's/^    //' > "$prog" ;;
               *) cp "$key" "$prog" ;;
             esac
-            if timeout 60 deno run -A scripts/oracle/oracle.ts run "$prog" > "out/oracle-out/o$n.txt" 2>/dev/null; then
+            if timeout 60 node scripts/oracle/oracle.ts run "$prog" > "out/oracle-out/o$n.txt" 2>/dev/null; then
               printf '%s\t%s\n' "$key" "out/oracle-out/o$n.txt" >> out/oracle-out.txt
             fi
           done
@@ -567,7 +564,7 @@ jobs:
       - name: Oracle
         run: |
           set +e
-          timeout 60 deno run -A scripts/oracle/oracle.ts recording out/head.jsonl --base out/base.jsonl \
+          timeout 60 node scripts/oracle/oracle.ts recording out/head.jsonl --base out/base.jsonl \
             --population scripts/silent-sweep/distilled/ --budget-ms 30000 > out/oracle.txt
           rc=$?
           set -e
@@ -625,7 +622,7 @@ jobs:
 
   # The shared-instance differential over the whole corpus (scripts/shared-instance-diff.ts): each
   # import-free case compiled after its colliding predecessors on one instance against its fresh
-  # compile. The gate runs a sample (tests/vl_shared_instance_diff_test.ts).
+  # compile. The gate runs a sample (tests/node/shared_instance_diff.ts).
   shared-instance:
     needs: [plan, record]
     runs-on: ubuntu-latest
@@ -963,6 +960,11 @@ jobs:
           deno-version-file: .dvmrc
       - if: steps.surface.outputs.families != '' && steps.setup-deno.outcome == 'failure'
         run: npm i -g deno@$(tr -d ' \r\nv' < .dvmrc) && deno --version
+      # A suite under tests/node/ runs under node --test, which strips types from Node 22.18.
+      - uses: actions/setup-node@v5
+        if: steps.surface.outputs.families != ''
+        with:
+          node-version: 22
 
       - name: Tooling suites
         if: steps.surface.outputs.families != ''
@@ -977,7 +979,7 @@ jobs:
           rc=0
           for fam in $FAMILIES; do
             echo "== $fam"
-            VL_TOOLING_COMPILER="$RUNNER_TEMP/tooling.wasm" deno test --preload tests/support/signal_guard.ts -A --no-check "$(bash scripts/tooling-surface.sh --suite "$fam")" || rc=1
+            VL_TOOLING_COMPILER="$RUNNER_TEMP/tooling.wasm" bash scripts/tooling-surface.sh --run "$fam" || rc=1
           done
           exit "$rc"
 

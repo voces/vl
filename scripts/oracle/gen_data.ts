@@ -3,10 +3,14 @@
 // that capture by reference (E14.2), loops with break and continue, and strings. Like gen.ts,
 // the programs carry no expectation: the oracle supplies it.
 //
-//   deno run -A scripts/oracle/gen_data.ts <out-dir> [--seed S] [--count N]
+//   node scripts/oracle/gen_data.ts <out-dir> [--seed S] [--count N]
 
+import { mkdirSync, writeFileSync } from "node:fs";
+import process from "node:process";
+import { fileURLToPath } from "node:url";
 class Rng {
-  constructor(private s: number) {}
+  private s: number;
+  constructor(s: number) { this.s = s; }
   next(): number {
     this.s = (this.s + 0x6d2b79f5) | 0;
     let t = Math.imul(this.s ^ (this.s >>> 15), 1 | this.s);
@@ -46,7 +50,8 @@ class Gen {
   maps: string[] = [];
   strs: string[] = [];
   closures: string[] = [];
-  constructor(public r: Rng) {}
+  r: Rng;
+  constructor(r: Rng) { this.r = r; }
   fresh(p: string): string { return `${p}${this.n++}`; }
   tag(): string { return `"${String.fromCharCode(97 + this.r.int(26))}${this.n++}"`; }
 
@@ -286,14 +291,14 @@ class Gen {
   }
 }
 
-if (import.meta.main) {
-  const args = Deno.args;
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
   const dir = args[0];
   const flag = (n: string, d: string) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : d; };
   const seed = Number(flag("--seed", "1")), count = Number(flag("--count", "200"));
-  Deno.mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true });
   for (let i = 0; i < count; i++) {
     const g = new Gen(new Rng(seed * 200003 + i));
-    Deno.writeTextFileSync(`${dir}/da_s${seed}_${String(i).padStart(4, "0")}.vl`, g.program());
+    writeFileSync(`${dir}/da_s${seed}_${String(i).padStart(4, "0")}.vl`, g.program());
   }
 }

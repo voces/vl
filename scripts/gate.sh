@@ -163,7 +163,6 @@ row_mem() {
     "inst generator") echo 1200 ;;
     "deno task test") echo 4300 ;;
     "plumb-shape cost") echo 1400 ;;
-    "lsp suites (ci list)") echo 1100 ;;
     "scaling shape") echo 1000 ;;
     "capability probes"|"kind-ladder sets") echo 800 ;;
     "dead-export budget"|"render-parse budget") echo 600 ;;
@@ -230,24 +229,14 @@ OWN_ROW=$'tests/vl_scaling_shape_test.ts\ntests/vl_inventory_refs_test.ts\ntests
 # LIST is order-sensitive (measured: the same flag, same files, excluded the file with one
 # argument order and not another).
 CI_NATIVE=$(ls tests/selfhost_native_*_test.ts tests/vl_*_test.ts | grep -vxF "$OWN_ROW")
-# The ci-native JOB also runs an EXPLICIT list of seed-backed editor suites that match
-# neither glob (ci.yml's "Editor features on the wasm compiler" step). Measured gap,
-# 2026-09-01: nine local gates were green while master's ci-native was red on exactly
-# those files (#2104×#2105). The list is extracted FROM ci.yml so the two cannot drift —
-# ci_seed_coverage_test.ts guards ci.yml's side — and an empty extraction now aborts the
-# whole run rather than reddening one row, because it also silently un-excludes those
-# files from the row below.
-LSP_CI=$(awk '/Editor features on the wasm compiler/{f=1; next} f && /- name:/{exit} f{print}' \
-           .github/workflows/ci.yml | grep -oE "tests/[a-zA-Z0-9_]+\.ts" | sort -u)
-[ -n "$LSP_CI" ] || { echo "no lsp suite list extracted from ci.yml — the step name that anchors the extraction was renamed or removed; fix .github/workflows/ci.yml and scripts/gate.sh together" >&2; exit 1; }
-DEDUPE=$(printf '%s\n%s\n%s\n' "$CI_NATIVE" "$LSP_CI" "$OWN_ROW" | sort -u | paste -sd, -)
+DEDUPE=$(printf '%s\n%s\n' "$CI_NATIVE" "$OWN_ROW" | sort -u | paste -sd, -)
 
 # ROW 1 TAKES THE COMPLEMENT. `deno task test` is the row that gives way, not ci-native:
 # every `ignore:` in the 57 files reading SELFHOST_NATIVE_ALIGN is a NEGATIVE gate, so
 # ci-native's face is a strict SUPERSET, and the other 46 run identically either way.
 #
-# $CI_NATIVE / $LSP_CI are deliberately UNQUOTED — the word split on their newlines is what
-# turns each list into argv, and they hold `tests/<name>.ts` and nothing else. Through a
+# $CI_NATIVE is deliberately UNQUOTED — the word split on its newlines is what
+# turns the list into argv, and they hold `tests/<name>.ts` and nothing else. Through a
 # `bash -c` instead, every newline would be a COMMAND separator (measured: 78 of
 # ci-native's 79 files ran as commands, rc=126).
 # THE CORPUS ORACLE (tests/cases_wasm_{0..3}_test.ts) is the V8 face of the ~5,300-fixture
@@ -262,8 +251,6 @@ ORACLE=$(ls tests/cases_wasm_*_test.ts | paste -sd, -)
 run "deno task test"           deno test --preload tests/support/signal_guard.ts -A --no-check --parallel --ignore="$ROW1_IGNORE" tests/
 # shellcheck disable=SC2086
 run "ci-native"                env SELFHOST_NATIVE_ALIGN=1 deno test --preload tests/support/signal_guard.ts -A --no-check --parallel $CI_NATIVE
-# shellcheck disable=SC2086
-run "lsp suites (ci list)"     env SELFHOST_NATIVE_ALIGN=1 deno test --preload tests/support/signal_guard.ts -A --no-check --parallel $LSP_CI
 # Root deno.json excludes lsp/ and every suite runs --no-check, so a type error
 # in lsp/src/*.ts is invisible to all the other gates (esbuild strips types
 # without checking). Mirrors ci.yml's "Type-check (lsp)" step.
@@ -385,7 +372,7 @@ run "fnval generator"          bash scripts/oracle/fnval-check.sh --gate
 # The oracle's two checker-sourced facts, whether a literal binding's adoption stood (D2996) and
 # the type a function with an unwritten parameter or result checked at: scripts/oracle/adoptions.txt
 # and fntys.txt against the compiler, over the @run cases that read them.
-run "oracle adoptions"         deno run -A scripts/oracle/oracle.ts cases --check-adoptions
+run "oracle adoptions"         node scripts/oracle/oracle.ts cases --check-adoptions
 # Its twin over generic instances and union delivery (gen_inst.ts), against its own baseline; the
 # pairwise set reaches each census group substitution cannot express (A1, C2, C5, C6, C7).
 run "inst generator"           bash scripts/oracle/fnval-check.sh --gen inst --gate
@@ -403,7 +390,7 @@ fi
 # alone carries the tool: the parse image (S5) and INST's substitution census. A row runs when the
 # diff touches its family's surface; one literal row each, so ci_proof_test.ts sees them.
 tooling_skip() { echo "gate.sh: $1 skipped (no $1 surface change)"; SKIPPED+=("$1 (no $1 surface change)"); }
-tooling_suite() { env VL_TOOLING_COMPILER="$TOOLING" deno test --preload tests/support/signal_guard.ts -A --no-check "$(bash scripts/tooling-surface.sh --suite "$1")"; }
+tooling_suite() { env VL_TOOLING_COMPILER="$TOOLING" bash scripts/tooling-surface.sh --run "$1"; }
 if tooling_touched parse-image; then
   run "parse-image"            tooling_suite parse-image
 else
