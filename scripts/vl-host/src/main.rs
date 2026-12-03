@@ -6833,7 +6833,15 @@ fn floor_env_get(
 }
 
 /// The extern functions every `vl` host provides, in the order a refusal lists them.
-pub(crate) const EXTERN_FNS: &[&str] = &["nowMillis", "entropyU64"];
+pub(crate) const EXTERN_FNS: &[&str] = &["nowMillis", "entropyU64", "monotonicNanos"];
+
+/// Nanoseconds since this process first asked, the value `monotonicNanos()` answers. The
+/// anchor is the first call, so the first reading is near 0 and later ones never go back.
+fn monotonic_nanos() -> i64 {
+    static ANCHOR: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let start = *ANCHOR.get_or_init(std::time::Instant::now);
+    i64::try_from(start.elapsed().as_nanos()).unwrap_or(i64::MAX)
+}
 
 /// Milliseconds since the Unix epoch, the value `nowMillis()` answers. A clock before the
 /// epoch is 0 rather than negative, and a clock past `i64::MAX` ms saturates: neither is
@@ -6931,6 +6939,14 @@ fn register_extern_imports(
                 expect_extern_sig(&name, &ft, &[], &["i64"])?;
                 linker.func_new("extern", "nowMillis", ft, move |_c, _a, results| {
                     results[0] = Val::I64(now_millis());
+                    Ok(())
+                })?;
+            }
+            // `std:time`'s monotonic clock, for measuring intervals and time-outs.
+            "monotonicNanos" => {
+                expect_extern_sig(&name, &ft, &[], &["i64"])?;
+                linker.func_new("extern", "monotonicNanos", ft, move |_c, _a, results| {
+                    results[0] = Val::I64(monotonic_nanos());
                     Ok(())
                 })?;
             }

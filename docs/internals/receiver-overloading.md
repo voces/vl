@@ -10,11 +10,13 @@ by a 6–0 committee; sunpa SP-051 and the std:str / std:array name collisions a
 
 `string` · a list (any element type, `readonly` or not) · `Map` · `Set` · `boolean` · one
 numeric class (`i32`, `i64`, `f32`, `f64`, `u8`, `u32`, `u64` together, because literals adapt)
-· a function · each declared record, union or newtype name · NONE (no parameters).
+· a function · each declared record or newtype name · NONE (no parameters).
 
-A bare type parameter, an un-annotated (hole) parameter, an anonymous record, a union or a
-nullable first parameter overlaps every class. A one-member alias (`type Id = i32`) is its
-member's class. Two NONE candidates overlap.
+A bare type parameter, an un-annotated (hole) parameter, an anonymous record or a nullable
+first parameter overlaps every class. A union, inline or declared without `new`, is its members'
+classes, and overlaps a head that shares one (D18336): `i32 | boolean` beside a record is
+disjoint, beside `f64` it is not. A one-member alias (`type Id = i32`) is its member's class.
+Two NONE candidates overlap.
 
 ## Rules
 
