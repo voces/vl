@@ -123,9 +123,10 @@ already removes it; spend effort only on the genuinely Deno-specific residue (J1
   `env.print`), and the import/export reads in `vl_extern`, `vl_extern_global`, `vl_addr2line`.
   `scripts/wasm-runner-census.vl` matches only `WebAssembly.instantiate` and misses
   `new WebAssembly.Instance` and the playground's `runProgram`, so it lists only part of this.
-- **Open:** 13 corpus cases `@skip` the fs/args floor because V8 cannot build a WasmGC value. Under
-  the native executor 11 of them pass, and 2 first need `@hint` directives for lint findings they
-  were never graded on.
+- **The 13 V8-only `@skip` cases run (2026-12-03).** The fs/args floor cases carried `@skip`
+  because V8 could not build a WasmGC value; the oracle runs modules natively now, so all 13 are
+  graded. `intrinsics/fs-roundtrip.vl` and `std/fs-write.vl` gained the `@hint` each was never
+  graded on, and the comments that described the V8 harness are gone.
 - **PR 2, done (2026-12-03): `tests/support/runWasm.ts` is deleted**, with its re-export shim
   `tests/support/vlSrcSection.ts`. Its importers moved by what each grades:
   - to `nativeRun`: `vl_codegen_check_agreement_test.ts`;
