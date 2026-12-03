@@ -11053,15 +11053,14 @@ A first use that delivered the container to a written type (`f(m)`, `return m`) 
 union, which would not fit that destination; a contradiction found at an argument or a `return`
 names the store that fixed the binding. A slot an annotation fixed keeps the plain sentence.
 
-**A redundant annotation on an empty container is a hint** (the `redundant-type` stream). `vl check
---fix` leaves it in place, as it leaves a return annotation: an empty literal's annotation is removed
-by hand (coordinator ruling, 2026-12-03, on `tests/vl_check_redundant_type_test.ts`'s hole case). It fires on `const|let x: T = Map()` (or `Set()`, `[]`) only when inference would
+**A redundant annotation on an empty container is a hint** (the `redundant-type` stream, deleted by
+`vl check --fix`). It fires on `const|let x: T = Map()` (or `Set()`, `[]`) only when inference would
 give T at the same rep. T's element, key and value are each `i32`, `string` or `boolean`: a record,
 another number or a nested container can be built at the slot's type, which makes inference from
 the stores circular. Every use is a store or a read, the first use is a store, and every stored key
 and value has T's type on its own: no literal, join or generic call a destination types. The hint is
 decided on the first read of the stream, which a build never makes. On the 150 single-file corpus
-cases it fires on, removing the annotation gives a module whose index-normalised disassembly is identical and whose
+cases it fires on, `--fix` gives a module whose index-normalised disassembly is identical and whose
 run output is identical.
 
 Measured on a master seed (coordinator, 2026-12-03): bare `Map()`/`Set()` infer from writes, inside a
