@@ -13,7 +13,16 @@
 // `--wasm` takes already-built modules in place of programs. `--no-same-output` skips the
 // uninstrumented reference run and reports `sameOutput: null`: the gates use it where another
 // run already proves the output. `$VL` names the host binary.
-import { runWasm } from "../tests/support/runWasm.ts";
+import { vlHostImports } from "../compiler/vlHostImports.ts";
+
+/** Instantiate `wasm` over the shared JS imports: its printed lines, and its exports, which carry
+ * the census's `__ac_*` counter globals. */
+const runWasm = async (wasm: Uint8Array) => {
+  const logs: string[] = [];
+  const { extern, imports } = vlHostImports(logs);
+  const { instance } = await WebAssembly.instantiate(wasm as BufferSource, { extern, imports });
+  return { logs, exports: instance.exports };
+};
 
 const KINDS = [
   "union_box",

@@ -5485,7 +5485,7 @@ fn shortest_sci(v: f64) -> String {
 }
 
 /// Render an f64 exactly as JS `String(v)` does (ECMA-262 `Number::toString`, radix 10). The JS
-/// hosts (`tests/support/runWasm.ts`, `playground/src/runtime.ts`) sink through `String(v)`, so a
+/// hosts (`playground/src/runtime.ts`, `vl run --engine=node`) sink through `String(v)`, so a
 /// corpus `@log` line reads the same under either host; `tests/vl_host_float_print_test.ts`
 /// compares the two over every power of two, the subnormal boundaries and a random sample.
 ///
@@ -7325,8 +7325,8 @@ fn instantiate_program(
     // THE FS IMPORTS ARE LIVE AT THAT MOMENT, and that is the whole reason this host can
     // implement them while the V8 harness cannot: a `Caller` carries store access, so a
     // handler firing from the start function can read and allocate GC objects without
-    // ever naming the instance — which does not exist yet. `tests/support/runWasm.ts`
-    // has no such handle (measured: `instance` is `undefined` for every import call made
+    // ever naming the instance — which does not exist yet. A JS host has no such
+    // handle (measured: `instance` is `undefined` for every import call made
     // from a VL top level), and V8 gives JS no way to build a WasmGC object regardless.
     let instance = from_user(linker.instantiate(&mut store, module))?;
     Ok((store, instance))

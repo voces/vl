@@ -24,7 +24,7 @@
 // @test-timing native
 
 import { COMPILER, VL, exists, nativeEnv } from "./support/tree.ts";
-import { runWasm } from "./support/runWasm.ts";
+import { nativeRun } from "./support/nativeRun.ts";
 
 const GATED = Deno.env.get("SELFHOST_NATIVE_ALIGN") === "1";
 const ENABLED = GATED && exists(VL) && exists(COMPILER);
@@ -85,9 +85,9 @@ Deno.test({
       if (bytes.length <= OLD_CEILING) {
         throw new Error(`fixture drifted: want a module past ${OLD_CEILING} bytes, got ${bytes.length}`);
       }
-      const { logs } = await runWasm(bytes);
-      if (logs.join("\n") !== String(2 * n)) {
-        throw new Error(`running big.wasm under V8: want ${2 * n}, got ${JSON.stringify(logs)}`);
+      const ran = await nativeRun(bytes, "node");
+      if (ran.kind !== "ran" || ran.logs.join("\n") !== String(2 * n)) {
+        throw new Error(`running big.wasm under V8: want ${2 * n}, got ${JSON.stringify(ran)}`);
       }
     });
   },
@@ -108,9 +108,9 @@ Deno.test({
       if (r.code !== 0 || text.includes(BODY_LIMIT_MSG) || text.includes("allocation size too large")) {
         throw new Error(`vl build main.vl: want rc 0 with no body limit and no trap, got ${show(r)}`);
       }
-      const { logs } = await runWasm(await Deno.readFile(out));
-      if (logs.join("\n") !== String(n)) {
-        throw new Error(`running body.wasm under V8: want ${n}, got ${JSON.stringify(logs)}`);
+      const ran = await nativeRun(await Deno.readFile(out), "node");
+      if (ran.kind !== "ran" || ran.logs.join("\n") !== String(n)) {
+        throw new Error(`running body.wasm under V8: want ${n}, got ${JSON.stringify(ran)}`);
       }
     });
   },

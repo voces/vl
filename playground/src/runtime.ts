@@ -24,8 +24,8 @@ export const runWasmBytes = async (wasm: Uint8Array): Promise<string[]> => {
   // DEFINES and exports its own, and none imports a host memory or the legacy log
   // decoders; the playground provides no fs floor, so a program using it
   // LinkErrors, which is the design's enforcement.
-  // `as BufferSource` bridges the same `ArrayBufferLike`/`ArrayBuffer` variance
-  // gap `runWasm.ts` documents — invisible to this API, which accepts the bytes.
+  // `as BufferSource` bridges the `ArrayBufferLike`/`ArrayBuffer` variance gap of a
+  // `Uint8Array` — invisible to this API, which accepts the bytes.
   const module = await WebAssembly.compile(wasm as BufferSource);
   const declared = WebAssembly.Module.imports(module)
     .filter((i) => i.module === "imports")
