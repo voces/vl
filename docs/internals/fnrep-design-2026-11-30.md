@@ -587,6 +587,28 @@ R4's result-place change must satisfy, its acceptance list:
 - **Value units stay held** until the place half lands: a value call types its result by the
   callee value's function type, the class of the function value itself (D18378–D18380).
 
+**R4a: a decided result's storage is a table the builder reads** (coordinator rulings,
+2026-12-03). The decision writes each lifted unit's result storage type into `resStore`
+(`ir_fnrep.vl`). `resultTy` and the header's `fnOwnResultKind` read it first, through one helper,
+`fnrepResultTyOf`. A unit without an entry keeps today's chain (the boundary rule), and that
+helper is deleted once the holds reach 0. The function node is not re-typed. The lift covers
+units that only direct calls reach, which the decision holds apart:
+
+| hold | what it keeps at today's storage |
+| --- | --- |
+| `held-result` | a value unit (`valueDecls`) or a lambda; R4b |
+| `held-result-maker` | a maker, whose instances `emit_mono` builds at its result before the decision |
+| `held-result-declined-caller` | a unit a declined (legacy-emitted) unit calls |
+| `held-result-call` | a direct call's node, in its caller's frame, that does not read as the class's storage (`resultsAgree`) |
+
+The planned R4a-1, which made each return-expression kind deliver at the result's rep, was
+dropped as a separate change. With the table in place, no program reached a return-lowering
+failure: D18385–D18387 lift and run with no return change, and D18388 is held by
+`held-result-call`. The return-delivery fix lands only with D18388 as its witness, when that
+check is relaxed. RV's breakers, re-derived on `e800bf7a` (56 of the 3,421 `tests/cases`
+programs containing `=>`), are R4a's and R4b's acceptance set:
+[`scripts/fnrep-shadow/result-rv-breakers.txt`](../../scripts/fnrep-shadow/result-rv-breakers.txt).
+
 **R2's sets and INST, by program.** Joined with INST-P4's substitution census (branch
 `inst-p4-census-data`, master `296145af`). Its group **A3** (a function-typed reference no
 producer closes) is FNREP's own population, storage, which §1.4's instancing at S closes. Its

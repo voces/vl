@@ -172,13 +172,13 @@ import {
   BinExpr,
   Call,
   FuncDecl,
-  fnNameIsLambda,
   Ident,
   LetDecl,
   Member,
   P,
   Param,
   Paren,
+  fnNameIsLambda,
   i32ToStr,
   nodeAt,
   nodeChildren,
@@ -1770,7 +1770,9 @@ function directCall(fnPos: i32, f: IrFn, id: i32, dst: i32, r: RCall) {
   noteCaller(r.caCallee, fnPos)
   dcCallee.push(r.caCallee)
   dcArity.push(ops.length)
-  dcAtIx.push(if id >= 0 && id < f.irNodeAt.length { f.irNodeAt[id] } else { -1 })
+  dcAtIx.push(
+    if id >= 0 && id < f.irNodeAt.length { f.irNodeAt[id] } else { -1 },
+  )
   dcFrom.push(fnPos)
   if gFnrepShadow == 1 { fnrepDevirtFn(fnPos, f, id, r.caCallee) }
   return 0
@@ -2822,6 +2824,7 @@ export let decRetyped = 0
 export let decRetypedResult = 0
 export let decHeldResultMaker = 0
 export let decHeldResultDeclinedCaller = 0
+export let decHeldResultCall = 0
 // R4's single source for a decided result place: each unit's result storage type, by `fnStmts`
 // slot. A unit with no entry keeps today's chain (the boundary rule), deleted once holds reach 0.
 let resStore: {[i32]: i32} = Map()
@@ -2852,14 +2855,14 @@ export function irFnrepCallers(): {[i32]: i32[]} { return callersByCallee() }
 // R2a's bridge (fnrep-design §4, R2a): each decided class whose storage today differs from its
 // rep is re-typed through the tag channel's own writers, so every legacy reader agrees; R3/R4
 // remove those readers. A class whose places this cannot re-type keeps today's storage.
-export function irFnrepRetype(
-  readRes: (pos: i32) => i32,
-): i32 {
+export function irFnrepRetype(readRes: (pos: i32) => i32): i32 {
   flipUnits = []
   resStore = Map()
   decRetypedResult = 0
   decHeldResultMaker = 0
   decHeldResultDeclinedCaller = 0
+  decHeldResultCall = 0
+  dcByCalleeBuilt = false
   flipStarts = Map()
   flipStartsAll = false
   readsByDecl = Map()
@@ -3135,8 +3138,9 @@ export function irFnrepRetype(
       decWhy[r] = "held-shared-node"
       continue
     }
-    // A function's result is typed by its signature, and through a value call by the callee
-    // value's, a type nested in another that no re-type of the class's own nodes reaches.
+    // A value call types its result by the callee value's function type, which this class's
+    // decision does not reach (D18378): a result of a unit that is a value or a lambda is held.
+    // Any other unit's result takes the class's storage from `resStore`.
     let resultByValue = false
     const resU: i32[] = []
     const resQ: i32[] = []
@@ -3372,13 +3376,17 @@ export function irFnrepRetype(
     // Every reader the builder types a place by must now read the class's storage; where one
     // reads past the node's type (an elaboration's recorded type, a pin), the re-type is undone
     // and the class keeps today's storage.
-    if rowless || !readersAgree(nodes, s) || !resultsAgree(resU, s, readRes) {
+    const readers = !rowless && readersAgree(nodes, s)
+    if rowless || !readers || !resultsAgree(resU, s, readRes) {
       for u0 in resU { resStore.delete(u0) }
       undoRetype(nodes, olds, recN, recOlds, s, leaves, prior)
       undone = undone + 1
       if rowless {
         decHeldRecordRow = decHeldRecordRow + 1
         decWhy[r] = "held-record-row"
+      } else if readers {
+        decHeldResultCall = decHeldResultCall + 1
+        decWhy[r] = "held-result-call"
       } else {
         decHeldReader = decHeldReader + 1
         decWhy[r] = "held-reader"
@@ -3633,23 +3641,38 @@ function readersAgree(nodes: i32[], s: i32): boolean {
 
 // Whether each result unit of `units` reads, through the builder's own result reader `readRes` and
 // in each direct caller's frame at the call's node, as a value of set `s` (or, for -1, a closure).
-function resultsAgree(units: i32[], s: i32, readRes: (pos: i32) => i32): boolean {
+function resultsAgree(
+  units: i32[],
+  s: i32,
+  readRes: (pos: i32) => i32,
+): boolean {
+  if units.length > 0 && !dcByCalleeBuilt {
+    dcByCallee = Map()
+    let k = 0
+    while k < dcCallee.length {
+      const cs = dcByCallee[dcCallee[k]] ?? []
+      cs.push(k)
+      dcByCallee[dcCallee[k]] = cs
+      k = k + 1
+    }
+    dcByCalleeBuilt = true
+  }
   for u in units {
     if !tyHolds(readRes(u), s) { return false }
-    let i = 0
-    while i < dcCallee.length {
-      if dcCallee[i] == u && dcAtIx[i] >= 0 {
-        const fx = if dcFrom[i] >= 0 && dcFrom[i] < fnStmts.length { fnStmts[dcFrom[i]] } else { -1 }
-        const was = nodeTyInstEnter(fx)
-        const ct = if fx >= 0 { scopeTyAt(dcAtIx[i], fx) } else { nodeTyAt(dcAtIx[i], -1) }
-        nodeTyInstEnter(was)
-        if ct >= 0 && !tyHolds(ct, s) { return false }
-      }
-      i = i + 1
+    for i in dcByCallee[u] ?? [] {
+      if dcAtIx[i] < 0 { continue }
+      const fx = if dcFrom[i] >= 0 && dcFrom[i] < fnStmts.length { fnStmts[dcFrom[i]] } else { -1 }
+      const was = nodeTyInstEnter(fx)
+      const ct = if fx >= 0 { scopeTyAt(dcAtIx[i], fx) } else { nodeTyAt(dcAtIx[i], -1) }
+      nodeTyInstEnter(was)
+      if ct >= 0 && !tyHolds(ct, s) { return false }
     }
   }
   return true
 }
+// The direct calls by callee, built once per decision from `dcCallee`.
+let dcByCallee: {[i32]: i32[]} = Map()
+let dcByCalleeBuilt = false
 
 // Whether type `t` is a value of set `s`, or for `s` -1 a closure.
 function tyHolds(t: i32, s: i32): boolean {
