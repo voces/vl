@@ -64,7 +64,6 @@ import { opIdxDecls, opIdxFns, opIdxOps } from "./check_callee"
 import {
   cFillActiveSet,
   checkNodeHook,
-  cstrProbeSet,
   gaParamCount,
   gaParamNames,
   gaParamStart,
@@ -76,15 +75,7 @@ import {
 } from "./check_core_state"
 import { crStmtEnter } from "./check_cr_walk"
 import { crAskForSet } from "./check_capture_rows"
-import {
-  cstrCandAny,
-  cstrCandIx,
-  cstrCandLeft,
-  cstrCandState,
-  cstrPrePass,
-  cstrProbeVisit,
-  cstrProbeWalk,
-} from "./check_cstr_probe"
+import { cstrCandIx, cstrPrePass } from "./check_cstr_probe"
 import { markCtnLitBinding } from "./check_ctn_lit_bind"
 import {
   cBoundDeclsSetAt,
@@ -101,7 +92,6 @@ import {
 import { bareBraceUndelivered } from "./check_demands"
 import { constStrLitBound, inferNoBasisErr } from "./check_fit_rules"
 import {
-  checkFuncDeclNode,
   hoistParamTys,
   hoistRetTy,
   inferGroupFixpoint,
@@ -126,7 +116,6 @@ import {
 import {
   aliasRefIsPlainRoot,
   binOpDeadSelf,
-  cstrRowCount,
   globalInitFnAlias,
   letDeclIsUnannotCtnLit,
   letDeclIsUnannotObjLit,
@@ -150,7 +139,6 @@ import {
   tErrBuiltinTyDecl,
 } from "./check_relate_core"
 import {
-  RB_CSTR_PROBE,
   RB_GLOBAL_INIT,
   RB_LINT,
   RB_RETURNS,
@@ -277,49 +265,6 @@ function globalInitPrePass(lets: i32[]) {
   return 0
 }
 
-// Before pass 2 checks top-level statement `stmt`, quietly records the deferred constraints of
-// every generic it reaches that no earlier statement did, callee before caller, so a call
-// adjudicates its callee whatever the source order (D3062). Run per statement so a body sees the
-// module values the statement sees; a cycle iterates while a table grows.
-function cstrProbeBefore(stmt: i32) {
-  if stmt >= 0 { return 0 }
-  if !cstrCandAny || cstrCandLeft == 0 { return 0 }
-  const order: i32[] = []
-  let cyc = false
-  const sn = nodeAt(stmt)
-  if sn is FuncDecl {
-    if (cstrCandIx[sn.fnName] ?? -1) == stmt {
-      if (cstrCandState[sn.fnName] ?? 0) == 0 {
-        cyc = cstrProbeVisit(stmt, order)
-      }
-    } else {
-      cyc = cstrProbeWalk(sn.fnBody, order)
-    }
-  } else {
-    cyc = cstrProbeWalk(stmt, order)
-  }
-  // The statement itself is checked for real next, so outside a cycle it needs no probe.
-  if !cyc && order.length > 0 && order[order.length - 1] == stmt { order.pop() }
-  if order.length == 0 { return 0 }
-  const r = quietRunOpen()
-  cstrProbeSet(true)
-  let rounds = 0
-  let growing = true
-  while growing && rounds < 4 {
-    rounds = rounds + 1
-    const before = cstrRowCount()
-    for oi in order {
-      const fd = nodeAt(oi)
-      if fd is FuncDecl { checkFuncDeclNode(fd, oi) }
-    }
-    growing = cyc && cstrRowCount() > before
-  }
-  cstrProbeSet(false)
-  quietRunEnd(r)
-  quietRunDrop(r, RB_CSTR_PROBE, "cstrProbeBefore")
-  return 0
-}
-
 // The program root: pass 0 registers `type` declarations (structs, then unions over
 // them), pass 1 hoists function signatures (call-before-decl + mutual recursion),
 // pass 2 checks every top-level statement.
@@ -401,7 +346,7 @@ export function checkProgramNode(n: Program) {
   // included, via the binding-group fixpoint) BEFORE checking bodies, so pass 2 sees
   // final return types and a recursive function needs no return annotation.
   const cycFns = inferReturnsPrePass()
-  // Pass 1.9: the generic bodies pass 2 walks for their constraints (`cstrProbeBefore`).
+  // Pass 1.9: the declarations pass 2 checks ahead of their callers (`cstrCalleeFirst`).
   cstrPrePass(stmts)
   // Pass 2: check every top-level statement (bodies included).
   const stmtAt: {[i32]: i32} = Map()
@@ -496,6 +441,9 @@ function progCheckCalleeFirst(
       && eagerIn
       && nodeAt(stmts[j]) is FuncDecl
       && !readsModuleLet(fnBodyOf(d))
+    // A later generic is checked ahead of its caller, so the constraints it records are there
+    // when the caller's call reads them; it takes its callees with it.
+    const cand = k > j && free && cstrCalleeFirst(d)
     const first = k >= 0
       && !done[k]
       && (all
@@ -503,7 +451,7 @@ function progCheckCalleeFirst(
       || (own
       && ((eager && free) || retPending(d) || weSummaryUnsettled(d)))
       || (k > j && fnWritesHoleParam(d))
-      || (k > j && free && cstrCalleeFirst(d)))
+      || cand)
     crAskForSet(-1)
     if first {
       progCheckCalleeFirst(
@@ -512,12 +460,11 @@ function progCheckCalleeFirst(
         stmtAt,
         onCycle,
         done,
-        all || lifted || (eager && own),
+        all || lifted || (eager && own) || cand,
       )
     }
   }
   ckDeclIx = stmts[j]
-  cstrProbeBefore(stmts[j])
   markValDiscard(stmts[j])
   crStmtEnter(stmts[j])
   checkNodeHook(stmts[j])
@@ -538,7 +485,9 @@ function progCheckCalleeFirst(
 // first and its rows are recorded before a caller's call reads them (D3062).
 function cstrCalleeFirst(d: i32): boolean {
   const fd = nodeAt(d)
-  return fd is FuncDecl && (cstrCandIx[fd.fnName] ?? -1) == d && ownFactsStand(d)
+  return fd is FuncDecl
+    && (cstrCandIx[fd.fnName] ?? -1) == d
+    && ownFactsStand(d)
 }
 
 // Whether unchecked top-level function `d` may be checked ahead of the statement that names it:
