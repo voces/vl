@@ -36,7 +36,11 @@ import {
 } from "./check_hand_back"
 import { tyEqSealed, tySameSealed } from "./emit_ty_seal"
 import { primTyOfName, unboundDefaultTy } from "./check_decl_scan"
-import { cwIxCoveredLen, cwIxReadCovered } from "./check_write_scan"
+import {
+  cwDeclAssigned,
+  cwIxCoveredLen,
+  cwIxReadCovered,
+} from "./check_write_scan"
 import { i32ListEq } from "./listutil"
 import { recFieldTyOf } from "./emit_rec_field_codes"
 import {
@@ -74,6 +78,7 @@ import {
   elabCallDemandOff,
   elabCapPop,
   elabCapPush,
+  elabKeyOpenHas,
   elabKeyOpenSet,
   openArgEntries,
   openArgEntryName,
@@ -4931,6 +4936,7 @@ function elabOneAt(k: i32) {
       if !plainRoot {
         elabStorageEntries(elabCallIx[c], elabCallD[c], cn, ct, k)
       }
+      elabForwardOpenEntries(k, elabCallIx[c], elabCallD[c], cn, ct)
       if elabParentFor(elabCallD[c], k) == 0 - 2 {
         elabHandedNote(k, elabCallD[c], elabCallIx[c], cn, ct, k)
       } else {
@@ -4964,6 +4970,49 @@ function elabOneAt(k: i32) {
       elabReachNote(k, cbk, -1)
     }
     b = b + 1
+  }
+  return 0
+}
+
+// Appends to `names`/`tys` an open-argument entry (`openArgEntries`) per un-annotated parameter of
+// `decl` whose argument at call `ix` reads a parameter instance `k` holds an unwritten collection
+// at, directly or through a copy, and that nothing reassigns: the call forwards that collection.
+function elabForwardOpenEntries(
+  k: i32,
+  ix: i32,
+  decl: i32,
+  names: string[],
+  tys: i32[],
+) {
+  const enc = if k >= 0 && k < ekDecl.length { nodeAt(ekDecl[k]) } else { nodeAt(0) }
+  const f = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { nodeAt(0) }
+  const cn = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { nodeAt(0) }
+  if !(enc is FuncDecl) || !(f is FuncDecl) || !(cn is Call) { return 0 }
+  let i = 0
+  while i < f.fnParams.length && i < cn.callArgs.length {
+    const p = nodeAt(f.fnParams[i])
+    const hj = strListIndexOf(names, paramHoleName(f.fnName, decl, i))
+    const on = "~o." + i32ToStr(i)
+    const a = parenPeelIx(cn.callArgs[i])
+    let src = if a >= 0 && nodeAt(a) is Ident { identDeclOf(a) } else { -1 }
+    if src >= 0 && !i32ListHas(enc.fnParams, src) {
+      src = elabParamCopyOf(src, enc)
+    }
+    const q = i32ListIndexOf(enc.fnParams, src)
+    if (
+      p is Param
+      && p.parType < 0
+      && hj >= 0
+      && hj < tys.length
+      && !strListHas(names, on)
+      && q >= 0
+      && elabKeyOpenHas(k, q)
+      && !cwDeclAssigned(src)
+    ) {
+      names.push(on)
+      tys.push(tys[hj])
+    }
+    i = i + 1
   }
   return 0
 }
