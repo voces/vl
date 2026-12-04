@@ -5,7 +5,7 @@
 > VALUE TREE plus a parser and a renderer over it. Nothing here is built. The owner answered
 > seven surface questions on 2026-09-01 and those answers are recorded in §0 as facts this
 > doc does not re-open. Three critiques (`docs/internals/json-critique-{std,crosslang,
-> usability}.md`) were synthesised in `docs/internals/json-critique-synthesis.md`; the
+> usability}.md`) were synthesised in [`docs/internals/json-critique-synthesis.md`](https://github.com/voces/vl/blob/182434809de3f58d6d28a78001a822c46a06ea2e/docs/internals/json-critique-synthesis.md); the
 > unanimous and measured changes are written INTO the sections below (each marked
 > *post-critique*), and §6 now lists only what the owner still has to rule.
 >
@@ -804,7 +804,7 @@ first program that reads a tree:
 The critique round's five decisions (names; silent rounding; the single error type;
 `string`-only input; helpers) came back unanimous on four and split on one. The four are
 closed above (§2.4, §2.3, §2.2, §2.9). What remains, with the synthesis's recommendation
-in bold (`docs/internals/json-critique-synthesis.md` §2 has the votes and the
+in bold ([`docs/internals/json-critique-synthesis.md`](https://github.com/voces/vl/blob/182434809de3f58d6d28a78001a822c46a06ea2e/docs/internals/json-critique-synthesis.md) §2 has the votes and the
 measurements):
 
 1. ~~**Helpers** — (a) none in v1; (b) `jsonGet`/`jsonAt` returning `Json`, missing = null;
