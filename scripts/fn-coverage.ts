@@ -5,13 +5,17 @@
 //
 //   vl build compiler/entry.vl --names -o /tmp/names.wasm
 //   deno run -A scripts/fn-coverage.ts --names /tmp/names.wasm [--list <file>] [--matrix]
-//     [--jobs 4] [--out <never.json>]
+//     [--jobs 4] [--out <never.json>] [--per-program <out.jsonl>]
 //
 // The default population is every `.vl` under tests/, std/, scripts/ and bench/, plus
 // compiler/entry.vl; `--matrix` adds every cell program the capability-matrix templates generate
 // (`capability-matrix.vl --generate`), which the tree holds only as templates. A function this reports is one `compileSrc` never reached on that population,
 // not a dead one: the CLI, lint, fmt, LSP and optimiser entries are not driven, and a refusal or an
 // env-gated instrument never fires on a corpus that holds no emit reject.
+//
+// `--per-program` also writes each program's own reach, one line per program:
+// `{"path": ..., "sites": <base64 bitset of the ids it fired>}`, sorted by path; `<out>.sites.json`
+// names the function each id sits in. Ids are per instrumented seed, so compare lines of one run only.
 
 const ROOT = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
 const BIN = `${ROOT}/node_modules/.bin`;
@@ -49,20 +53,41 @@ const readOr = (paths: string[]): string => {
   return "";
 };
 
-// Worker mode: compile shard `shard` of `n` of the list, writing the ids that fired.
+// The ids set in `cur` as a base64 bitset, clearing them.
+const drain = (cur: Uint8Array): string => {
+  let last = -1;
+  for (let i = 0; i < cur.length; i++) if (cur[i]) last = i;
+  const bits = new Uint8Array((last >> 3) + 1);
+  for (let i = 0; i <= last; i++) {
+    if (cur[i]) {
+      bits[i >> 3] |= 1 << (i & 7);
+      cur[i] = 0;
+    }
+  }
+  let s = "";
+  for (const b of bits) s += String.fromCharCode(b);
+  return btoa(s);
+};
+
+// Worker mode: compile shard `shard` of `n` of the list, writing the ids that fired, and each
+// program's own ids to `<out>.per` when `per` is set.
 const worker = (
   wasm: string,
   list: string,
   shard: number,
   n: number,
   out: string,
+  per: boolean,
 ) => {
   const mod = new WebAssembly.Module(Deno.readFileSync(wasm));
   const hit = new Uint8Array(1 << 20);
+  const cur = new Uint8Array(1 << 20);
+  const lines: string[] = [];
   const imports = {
     env: {
       log_execution: (i: number) => {
         hit[i] = 1;
+        cur[i] = 1;
       },
     },
   };
@@ -105,6 +130,7 @@ const worker = (
     } catch {
       threw++;
     }
+    if (per) lines.push(JSON.stringify({ path: f, sites: drain(cur) }));
   }
   const ids: number[] = [];
   for (let i = 0; i < hit.length; i++) if (hit[i]) ids.push(i);
@@ -112,6 +138,12 @@ const worker = (
     out,
     JSON.stringify({ files: files.length, threw, ids }),
   );
+  if (per) {
+    Deno.writeTextFileSync(
+      `${out}.per`,
+      lines.map((l) => l + "\n").join(""),
+    );
+  }
 };
 
 // The function each logged id sits in, from the instrumented module's text.
@@ -202,7 +234,14 @@ const main = async () => {
   const shard = arg("--shard");
   if (shard !== undefined) {
     const [i, n] = shard.split("/").map(Number);
-    worker(arg("--wasm")!, arg("--list")!, i, n, arg("--out")!);
+    worker(
+      arg("--wasm")!,
+      arg("--list")!,
+      i,
+      n,
+      arg("--out")!,
+      Deno.args.includes("--per"),
+    );
     return;
   }
   const names = arg("--names");
@@ -234,6 +273,7 @@ const main = async () => {
       }
       Deno.writeTextFileSync(list, progs.join("\n") + "\n");
     }
+    const perOut = arg("--per-program");
     const self = new URL(import.meta.url).pathname;
     await Promise.all([...Array(jobs).keys()].map((i) =>
       run(Deno.execPath(), [
@@ -248,8 +288,27 @@ const main = async () => {
         list,
         "--out",
         `${tmp}/ids-${i}.json`,
+        ...(perOut === undefined ? [] : ["--per"]),
       ])
     ));
+    if (perOut !== undefined) {
+      const lines: string[] = [];
+      for (let i = 0; i < jobs; i++) {
+        lines.push(
+          ...Deno.readTextFileSync(`${tmp}/ids-${i}.json.per`).split("\n")
+            .filter((l) => l !== ""),
+        );
+      }
+      const keyed = lines.map((l) => [JSON.parse(l).path as string, l]);
+      keyed.sort((a, b) => a[0] < b[0] ? -1 : 1);
+      Deno.writeTextFileSync(perOut, keyed.map((k) => k[1] + "\n").join(""));
+      const sites: (string | null)[] = [];
+      for (const [id, f] of byId) sites[id] = f;
+      Deno.writeTextFileSync(
+        `${perOut}.sites.json`,
+        JSON.stringify(sites) + "\n",
+      );
+    }
     const ran = new Set<string>();
     let files = 0;
     let threw = 0;
