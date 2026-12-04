@@ -1,0 +1,310 @@
+// Folds a value cannot show, read in the disassembly.
+//
+// A literal lane index is one lane instruction (property-access-design.md §A7, §E3): at `-O` and
+// `-O3`, `lane(i)` / `withLane(i, x)` with a literal fold `std:simd`'s `Lane4` ladder to exactly
+// one `f32x4.extract_lane N` / `f32x4.replace_lane N`, and the `.x`–`.w` getters to one each; a
+// lane known only at run time keeps all four arms. The vector is loaded from a `Buf` so nothing
+// constant-folds away.
+//
+// The zero-extending load fold (plumb PL-048, `zextLoadOf` in compiler/wasmEmit.vl): a 32-bit load
+// widened and masked to its width is one `i64.load32_u`, and an unsigned narrow load widened to
+// i64 one `i64.load8_u` / `i64.load16_u`, at no rung and at `-O`; a mask that drops a bit, a
+// narrower mask and a signed widening are declined. tests/cases/memory/load-zero-extend-fold-
+// values.vl grades the values.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { indexOfFrom, join, split } from "std:str"
+import {
+  binaryen,
+  env,
+  mustRun,
+  runIn,
+  scratchDir,
+  writeIn,
+} from "../vl/support/harness"
+
+// `src` built with `flags` into `<dir>/<name><tag>.wasm` and disassembled.
+function dis(
+  dir: string,
+  name: string,
+  src: string,
+  tag: string,
+  flags: string[],
+): string {
+  const out = dir + "/" + name + tag + ".wasm"
+  const argv = [
+    "env",
+    "VL_WASM_OPT=" + binaryen("wasm-opt"),
+    "VL_WASM_DIS=" + binaryen("wasm-dis"),
+    env("VL_BIN"),
+    "build",
+    src,
+    "-o",
+    out,
+    "--compiler",
+    env("VL_COMPILER_WASM"),
+  ]
+  for f in flags { argv.push(f) }
+  const b = runIn(dir, argv)
+  if b.code != 0 {
+    fail(
+      "vl build "
+        + name
+        + " "
+        + join(flags, " ")
+        + " failed: "
+        + decodeUtf8Lossy(b.stderr),
+    )
+  }
+  return mustRun(
+    binaryen("wasm-dis"),
+    ["--enable-simd", "--enable-threads", out],
+  )
+}
+
+function count(s: string, needle: string): i32 {
+  let n = 0
+  let at = indexOfFrom(s, needle, 0)
+  while at >= 0 {
+    n = n + 1
+    at = indexOfFrom(s, needle, at + needle.length)
+  }
+  return n
+}
+
+const PRE = "import { Buffer } from \"std:buffer\"\n"
+  + "import { Lane4, loadF32x4, storeF32x4 } from \"std:simd\"\n"
+  + "const b = Buffer(64)\n"
+  + "b.storeF32(8, 7.5)\n"
+  + "const v = b.loadF32x4(0)\n"
+
+const PICK = "function pick(n: i32): Lane4 {\n"
+  + "  if n == 0 { return 0 }\n"
+  + "  if n == 1 { return 1 }\n"
+  + "  if n == 2 { return 2 }\n"
+  + "  return 3\n"
+  + "}\n"
+
+type LaneCase = {
+  name: string,
+  tail: string,
+  extract: i32,
+  replace: i32,
+  imm: string,
+}
+
+it(
+  "simd lane codegen: a literal lane index folds to one lane instruction",
+  () => {
+    const dir = scratchDir("opt-folds-simd-lane")
+    const cases: LaneCase[] = [
+      {
+        name: "laneLiteral",
+        tail: "print(v.lane(2))\n",
+        extract: 1,
+        replace: 0,
+        imm: "f32x4.extract_lane 2",
+      },
+      {
+        name: "withLaneLiteral",
+        tail: "b.storeF32x4(16, v.withLane(1, 2.5))\n",
+        extract: 0,
+        replace: 1,
+        imm: "f32x4.replace_lane 1",
+      },
+      {
+        name: "getterY",
+        tail: "print(v.y)\n",
+        extract: 1,
+        replace: 0,
+        imm: "f32x4.extract_lane 1",
+      },
+      {
+        name: "getterW",
+        tail: "print(v.w)\n",
+        extract: 1,
+        replace: 0,
+        imm: "f32x4.extract_lane 3",
+      },
+      {
+        name: "laneRuntime",
+        tail: PICK + "print(v.lane(pick(b.loadI32(32) + 2)))\n",
+        extract: 4,
+        replace: 0,
+        imm: "",
+      },
+    ]
+    for c in cases {
+      const src = writeIn(dir, c.name + ".vl", PRE + c.tail)
+      for rung in ["-O", "-O3"] {
+        const wat = dis(dir, c.name, src, rung, [rung])
+        const e = count(wat, "f32x4.extract_lane")
+        const r = count(wat, "f32x4.replace_lane")
+        if e != c.extract || r != c.replace {
+          fail(
+            c.name
+              + " "
+              + rung
+              + ": want \{c.extract} extract_lane / \{c.replace} replace_lane, got \{e} / \{r}\n"
+              + wat,
+          )
+        }
+        if c.imm != "" && count(wat, c.imm) != 1 {
+          fail(c.name + " " + rung + ": want one `" + c.imm + "`, got\n" + wat)
+        }
+      }
+    }
+  },
+)
+
+// `wat` with every run of whitespace collapsed to one space.
+function flat(wat: string): string {
+  const out: string[] = []
+  for part in split(wat, "\n") {
+    for w in split(part, " ") {
+      for x in split(w, "\t") {
+        if x != "" { out.push(x) }
+      }
+    }
+  }
+  return join(out, " ")
+}
+
+function isDigit(s: string, i: i32): boolean {
+  const c = s.slice(i, i + 1)
+  return c >= "0" && c <= "9"
+}
+
+// The disassembled body of the module's function `f` (`(func $f (` or `(func $f@<n> (`), up to
+// the next function.
+function fBody(wat: string): string {
+  const s = flat(wat)
+  const head = "(func $f"
+  let at = indexOfFrom(s, head, 0)
+  while at >= 0 {
+    let k = at + head.length
+    if s.slice(k, k + 1) == "@" {
+      let j = k + 1
+      while j < s.length && isDigit(s, j) { j = j + 1 }
+      if j > k + 1 { k = j } else { k = -1 }
+    }
+    if k >= 0 && s.slice(k, k + 2) == " (" {
+      const next = indexOfFrom(s, " (func ", at + 1)
+      if next < 0 { return s.slice(at, s.length) }
+      return s.slice(at, next)
+    }
+    at = indexOfFrom(s, head, at + 1)
+  }
+  fail("no function $f in\n" + wat)
+}
+
+type ZextCase = { name: string, fn: string, want: string[], notWant: string[] }
+
+it(
+  "zero-extending load fold: the folded load is what the emitter writes",
+  () => {
+    const dir = scratchDir("opt-folds-zext")
+    const cases: ZextCase[] = [
+    // plumb's guest load, exactly.
+    {
+      name: "plumbLoad",
+      fn: "export function f(p: i32): i64 { return (__load_i32__(p, 8) as% i64) & 4294967295 }",
+      want: ["(i64.load32_u offset=8 (local.get $0) )"],
+      notWant: ["i64.and", "extend", "load32_s"],
+    },
+    // plumb's generated chunks mask twice; the mask names an i64 const in its runtime.
+    {
+      name: "twiceByConst",
+      fn: "const M32: i64 = 4294967295\n"
+        + "export function f(p: i32): i64 { return (((__load_i32__(p, 12) as% i64) & M32)) & M32 }",
+      want: ["(i64.load32_u offset=12 (local.get $0) )"],
+      notWant: ["i64.and", "extend"],
+    },
+    // The plain cast and the mask on the left.
+    {
+      name: "propLeft",
+      fn: "export function f(p: i32): i64 { return 0xffff_ffff & (__load_i32__(p) as i64) }",
+      want: ["(i64.load32_u (local.get $0) )"],
+      notWant: ["i64.and", "extend"],
+    },
+    // An unsigned narrow load under a mask that covers its width.
+    {
+      name: "u8Masked",
+      fn: "export function f(p: i32): i64 { return ((__load_u8__(p, 3) as% i64)) & 4294967295 }",
+      want: ["(i64.load8_u offset=3 (local.get $0) )"],
+      notWant: ["i64.and", "extend"],
+    },
+    {
+      name: "u16Masked",
+      fn: "export function f(p: i32): i64 { return (__load_u16__(p, 6) as% i64) & 65535 }",
+      want: ["(i64.load16_u offset=6 (local.get $0) )"],
+      notWant: ["i64.and", "extend"],
+    },
+    // An unsigned narrow load widened with no mask at all.
+    {
+      name: "u16Bare",
+      fn: "export function f(p: i32): i64 { return __load_u16__(p) as i64 }",
+      want: ["(i64.load16_u (local.get $0) )"],
+      notWant: ["extend"],
+    },
+    // The intrinsics, spelled directly.
+    {
+      name: "intrinsics",
+      fn: "export function f(p: i32): i64 { return __load_u32_i64__(p) + __load_u16_i64__(p, 2) + __load_u8_i64__(p, 3) }",
+      want: ["i64.load32_u", "i64.load16_u offset=2", "i64.load8_u offset=3"],
+      notWant: ["extend", "i64.and"],
+    },
+    // Declines. A mask that drops a bit is not a zero-extend.
+    {
+      name: "dropBitStays",
+      fn: "export function f(p: i32): i64 { return (__load_i32__(p) as% i64) & 4294967294 }",
+      want: ["i64.and", "(i64.const 4294967294)"],
+      notWant: ["load32_u"],
+    },
+    // A mask narrower than the load keeps its `and`; the widening under it still folds.
+    {
+      name: "narrowMaskStays",
+      fn: "export function f(p: i32): i64 { return (__load_u16__(p) as% i64) & 255 }",
+      want: ["(i64.and (i64.load16_u (local.get $0) ) (i64.const 255) )"],
+      notWant: [],
+    },
+    // A sign-extended i32 load with no mask stays signed.
+    {
+      name: "signedStays",
+      fn: "export function f(p: i32): i64 { return __load_i32__(p) as i64 }",
+      want: [],
+      notWant: ["load32_u"],
+    },
+  ]
+    for c in cases {
+      const src = writeIn(dir, c.name + ".vl", c.fn + "\n")
+      const rungs: string[][] = [[], ["-O"]]
+      for rung in rungs {
+        const flags = ["--names"]
+        for r in rung { flags.push(r) }
+        const body = fBody(dis(dir, c.name, src, join(rung, ""), flags))
+        for w in c.want {
+          if count(body, w) < 1 {
+            fail(
+              c.name + " " + join(rung, " ") + ": want `" + w + "`, got\n" + body,
+            )
+          }
+        }
+        for w in c.notWant {
+          if count(body, w) > 0 {
+            fail(
+              c.name
+                + " "
+                + join(rung, " ")
+                + ": want no `"
+                + w
+                + "`, got\n"
+                + body,
+            )
+          }
+        }
+      }
+    }
+  },
+)

@@ -138,9 +138,7 @@ vl_fn_type_param_names_test.ts 1
 vl_label_codemod_test.ts 1
 vl_module_gate_test.ts 1
 vl_sentinel_index_test.ts 1
-vl_simd_lane_codegen_test.ts 1
 vl_std_fs_range_test.ts 1
-vl_zext_load_fold_test.ts 1
 vl_closure_lift_shape_test.ts 0.9
 vl_compiler_trap_banner_test.ts 0.9
 vl_paren_newline_test.ts 0.9
