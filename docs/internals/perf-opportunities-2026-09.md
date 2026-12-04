@@ -319,7 +319,7 @@ under `vl check`, best of two:
 Exponents 1.10 and 1.02. Nothing in its ranking grows faster than the input by enough to
 matter (`siWorkAt` ×8.1 for ×4, on 57 of 1,993 samples).
 
-**The module-scope BINDING shape still is**, and `check-scaling.sh`'s `calls` rows are that
+**The module-scope BINDING shape still is**, and `check-scaling.sh` (removed in #11798; in git history)'s `calls` rows are that
 shape (`const v$i = g(i, i)`), which is what B6 renamed:
 
 | N bindings | `vl check` | samples | growth |

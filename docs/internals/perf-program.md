@@ -1973,7 +1973,7 @@ followed.**
 2. *"47 `.kind` READS, and `tok.kind` never crosses the wasm boundary"* — **44 reads**: there
    are 49 `.kind` occurrences in `compiler/*.vl` and 5 of them are inside COMMENTS. (The WRITE
    surface is 5 sites — `mkTok`, `driver.vl`'s two lexer→parser token bridges, its token-cache
-   replay, and `scripts/lint-harness.vl`'s — plus the 84 producer sites in the lexer's four
+   replay, and `scripts/lint-harness.vl` (removed in #11798; in git history)'s — plus the 84 producer sites in the lexer's four
    `*CharKind`/`keywordKind` tables.) The boundary claim needs splitting. As a VALUE it is
    true and load-bearing: no export carries a kind (the LSP's `lexClassAt` hands out an i32
    CLASS from `lexClassOf`, not a tag). As a SPELLING it is **false** — the tag reaches the host
@@ -3161,7 +3161,7 @@ should be re-priced before the item is taken.
 
 ### 15.3 The harness
 
-`scripts/p7-time.sh` is kept, and is the piece worth reusing: it reports
+`scripts/p7-time.sh` (removed in #11798; in git history) was kept, and is the piece worth reusing: it reports
 **MIN and MEDIAN of (user+sys) CPU milliseconds** rather than wall clock — far
 less contention-sensitive on a shared box, which is this repo's normal condition
 — interleaves every module once per round, and **asserts every module's stdout is

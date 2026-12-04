@@ -31,7 +31,7 @@ everything VL does to the module around it.
 
 Each rung lands as a VL export the host calls, behind a selector variable with three values:
 `rust` (the default until parity), `vl`, and `both`, which runs the two and fails the build
-when they disagree. The general oracle is `scripts/opt-parity.sh VAR=rust VAR=vl`: it builds every
+when they disagree. The general oracle is `scripts/opt-parity.sh VAR=rust VAR=vl` (removed in #11798; in git history): it builds every
 program twice and compares exit status, the argv of every `wasm-opt` run (through a shim), and
 the written module byte for byte; a timed-out build is UNCOMPARED, never agreeing. A side may also be the path of a `vl` binary,
 which is how a retirement is graded: a host built before the Rust was deleted against the one

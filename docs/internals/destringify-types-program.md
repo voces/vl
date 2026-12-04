@@ -28922,7 +28922,7 @@ not claim #1232's number was wrong — only that its own harness cannot produce 
 | `lint-self.sh` (incl. `vl fmt --check`) | 0 | clean — after `vl fmt` expanded `emit_mono.vl`'s new import, which shipped over-width on the first write |
 | `deno check compiler/*.ts` · `deno lint` · `lsp deno task build` | 0 · 0 · 0 | clean |
 | `rep-fuzz-check.sh` | 0 | exact — 1 baselined (0 unsound / 1 reject), 0 new / 0 stale |
-| `native-corpus-sweep.sh` | 0 | PASS=1209 CHECKFAIL=3 RUNFAIL=0 LOGDIFF=0 (the 3 are the documented `// @run`-in-prose noise) |
+| `native-corpus-sweep.sh` (removed in #11798; in git history) | 0 | PASS=1209 CHECKFAIL=3 RUNFAIL=0 LOGDIFF=0 (the 3 are the documented `// @run`-in-prose noise) |
 | corpus A/B vs master, 6 readings, 1,532 files | 0 | 0 on all six |
 | fuzz A/B, PINNED seeds 1–7 × depths 4–6 × 200 × {plain, declared} | 0 | 42 runs/side, 0 lines differing |
 | **`cmp` the two COMPILERS** | **0** | **byte-identical, sha256 `65f06850…`** |

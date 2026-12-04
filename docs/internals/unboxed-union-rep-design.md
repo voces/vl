@@ -1129,7 +1129,7 @@ binding spelling; all three spellings must now read the same, and do.
 | `union-box-payload-read` (unmoved) | 1 | 3 | 2 | 2 |
 | `union-sink-if-expression` (unmoved) | 1 | 3 | 2 | 2 |
 
-100 M trips of the same loop, interleaved A/B, **CPU milliseconds** (`scripts/p7-time.sh`,
+100 M trips of the same loop, interleaved A/B, **CPU milliseconds** (`scripts/p7-time.sh` (removed in #11798; in git history),
 min and median of 7) because the box was at load 80–88 and a wall-clock ratio on the same
 runs swung between 1.02× and 1.40× at one rung. The optimizer's having RUN is asserted
 structurally in each timed artifact, per §10.7.

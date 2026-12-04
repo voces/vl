@@ -19,7 +19,7 @@
 //     neighbours.
 //
 // THE STRUCTURAL BLINDNESS. `vl` compiles once per process, so the CLI, the corpus sweep
-// (`scripts/native-corpus-sweep.sh`, one process per file) and every native suite are blind
+// (`scripts/native-corpus-sweep.sh` (removed in #11798; in git history), one process per file) and every native suite are blind
 // to this class **at any corpus size**. The two drivers that are not blind are the two that
 // found the bugs by accident: `cases_wasm_*_test.ts` (one instance over ~2,500 cases) and the
 // LSP server (one instance over every keystroke — `lsp/src/wasmCheckerNode.ts`: "one
