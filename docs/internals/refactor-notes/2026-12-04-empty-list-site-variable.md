@@ -33,9 +33,24 @@ binding and hands no handle on.
 
 **Proof.** `join-open-member-write-positions.matrix.vl` grades 12 write spellings and the built-in
 delivery positions over `either(true, [], [1])`. Each cell prints the `is` answer before the write.
-The result is 72 of 72 RUNS, against 65 on master. Hand witnesses vs the oracle: 59 of 68, master 47,
+The result is 82 of 82 RUNS with the `unknown_*` cells, against 75 on master. Hand witnesses vs the oracle: 59 of 68, master 47,
 0 right→wrong.
 
-**What stays open.** A packed `u8[]` has no capacity word to carry the mark (D18434). One binding
-that takes two literals is answered per binding, not per value (x39/n2). `lwf*` and
-`settleListIsPins` remain for PR2.
+**Unknown pins.** The test answers "unknown" for a consumer it cannot model, and unknown pins. The
+`unknown_*` matrix cells show both sides: where the unknown consumer writes (a callee value, a
+lambda argument, an annotated holder), the pin is the only right answer; where it only reads (a
+spread, an operand), the pin is the price (D18444).
+
+**The remainder** (coordinator ruling, 2026-12-04): `neverOpenPlanOf`, `emitListOpenTest`,
+`LE_FIT_OPEN` and `listIsOpenOnly` lower the mark, unchanged. Their destination is the IR, which will
+own the open tag (`makeList` writing it from `tyAt`, the test in `RListEmptyArms`). That move is a
+later PR. `listLitIsOpen` had one caller and is folded into `arrLitMarkOf`.
+
+**What stays open** (each filed by witness, wrong on master too):
+* D18434: a packed `u8[]` has no capacity word for the mark (parked on the rep layer).
+* D18443: one binding that takes two literals is answered per binding (parked on L2 S5).
+* D18444: a `+` operand is an unknown consumer.
+* D18445: a write of another type through a narrowing.
+* D18446: the oracle misses a write in a never-entered `for` body.
+
+`lwf*` and `settleListIsPins` are left for PR2.

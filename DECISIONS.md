@@ -12185,6 +12185,14 @@ indexing and delivery. Dropping the pin outright lost writes through a reassigne
 literal's representation (n7, D18433). The join row lives only in the checker
 (`compiler/check_open_join.vl`); emit sees `K[]` and the open mark.
 
+**Unknown pins** (coordinator, 2026-12-04). Sometimes the write test cannot model a consumer of the
+joined value: a callee value, an annotated holder, a spread, an operand (D18444). Then the literal
+is fixed at `K`, which is master's answer. A pin costs at most an `is` answered by `K` for a literal
+nothing writes. A mark on a value something writes would let a narrowed write store another element
+in a `K` list. **An `is` operand is an accounted use** in the covariant write analysis
+(`cwUseAccounted`, coordinator, 2026-12-04): the test narrows the same binding and hands no
+reference on.
+
 ## An `is` that can never match is a warning, and its branch reads the operand as `never` (2026-11-14) — D16047
 
 **Ruled by the owner 2026-11-14.** An `is` test whose type can never match its operand is a
