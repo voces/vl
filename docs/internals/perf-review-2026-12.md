@@ -201,6 +201,24 @@ The 2× is Cranelift's codegen and wasmtime's allocation sequence. **It is not a
 lever.** On the VL side the lever is the number of objects per operation — §1.3 and §1.4 — which
 every engine charges for.
 
+### Bench gaps that are the engine's, not the lowering's (PERF-5, 2026-12-04)
+
+Read before filing one of these as a lowering defect. Ratios from `bench/results/summary.md` (the
+2026-11-29 sweep, `eebe27fc8`); `V8←VL` runs VL's own module under deno, so a gap it shares is not
+VL's code.
+
+| bench | vl / deno | V8←VL / deno | what the module does |
+| --- | ---: | ---: | --- |
+| `arrays/reverse-inplace` | 3.65 | 3.28 | backing hoisted out of the loop, `ir_bce` removed VL's bounds checks; only wasm's own `array.get`/`array.set` checks remain |
+| `arrays/matmul` | 2.68 | 2.03 | the same loop shape |
+| `arrays/struct-soa` | 2.29 | 1.46 | the same loop shape |
+| `arrays/fill-sum` | 2.25 | 1.94 | the same loop shape |
+| `arith/i32-accum` (IDIOM-GAP 3.65× to `opt.vl`) | 1.55 | 1.66 | one accumulator; `opt.vl` unrolls into four, the instruction-level parallelism rustc gets by vectorizing; Cranelift does not vectorize |
+
+These are Liftoff-tier and WasmGC array access on V8 and Cranelift codegen on wasmtime. A lowering
+change would not move them; an IR-level unroll for `i32-accum` would be an optimizer feature, not a
+fix.
+
 ## 6. Lists — the self-compile's allocation load
 
 The self-compile's census is dominated by lists, not strings: 122,406,343 list headers and
