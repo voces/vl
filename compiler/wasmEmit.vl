@@ -14090,6 +14090,9 @@ let lwfAnnotated: {[i32]: boolean} = Map()
 // parameter.
 let lwfTo: {[i32]: i32[]} = Map()
 let lwfMemo: {[i32]: i32} = Map()
+// The bindings an enclosing `if name is T` narrows at the walk's point; a write through one is at
+// the narrowed type and fixes nothing.
+let lwfNarrowed: {[i32]: i32} = Map()
 // Whether the walk is in the program's own tree, whose annotations are the source's; an instance's
 // clone carries its instance's types, which fix nothing.
 let lwfInTree = false
@@ -14102,6 +14105,7 @@ function lwfBuild() {
   lwfAnnotated = Map()
   lwfTo = Map()
   lwfMemo = Map()
+  lwfNarrowed = Map()
   const seen: {[i32]: boolean} = Map()
   lwfInTree = true
   lwfWalk(emitRootIx, -1, seen)
@@ -14182,6 +14186,24 @@ function lwfWalk(ix: i32, fn: i32, seen: {[i32]: boolean}) {
         lwfAnnotated[p] = true
       }
     }
+    // A function body starts under no narrowing.
+    const outer = lwfNarrowed
+    lwfNarrowed = Map()
+    for k in nodeChildren(ix) { lwfWalk(k, at, seen) }
+    lwfNarrowed = outer
+    return 0
+  } else if n is IfStmt {
+    const c = lwfUnwrap(n.ifCond)
+    const cn = (if c >= 0 { nodeAt(c) } else { null })
+    const d = if cn is IsExpr { lwfDeclOf(cn.isObj) } else { -1 }
+    if d >= 0 {
+      lwfWalk(n.ifCond, at, seen)
+      lwfNarrowed[d] = (lwfNarrowed[d] ?? 0) + 1
+      lwfWalk(n.ifThen, at, seen)
+      lwfNarrowed[d] = (lwfNarrowed[d] ?? 1) - 1
+      lwfWalk(n.ifElse, at, seen)
+      return 0
+    }
   } else if n is LetDecl {
     if lwfInTree && lwfTypeFixes(n.letType, fn) { lwfAnnotated[ix] = true }
     if lwfEmptyLit(n.letInit) { lwfLitDecl[lwfUnwrap(n.letInit)] = ix }
@@ -14194,7 +14216,7 @@ function lwfWalk(ix: i32, fn: i32, seen: {[i32]: boolean}) {
       && (fm.memProp == "push" || fm.memProp == "add" || fm.memProp == "set")
     ) {
       const d = lwfDeclOf(fm.memObj)
-      if d >= 0 { lwfWritten[d] = true }
+      if d >= 0 && (lwfNarrowed[d] ?? 0) == 0 { lwfWritten[d] = true }
     }
     const fe = lwfCallee(n)
     const fd = (if fe >= 0 { nodeAt(fe) } else { null })
@@ -14220,7 +14242,7 @@ function lwfWalk(ix: i32, fn: i32, seen: {[i32]: boolean}) {
       if d >= 0 { lwfReassigned[d] = true }
     } else if ln is Index {
       const d = lwfDeclOf(ln.idxArr)
-      if d >= 0 { lwfWritten[d] = true }
+      if d >= 0 && (lwfNarrowed[d] ?? 0) == 0 { lwfWritten[d] = true }
     }
   }
   for k in nodeChildren(ix) { lwfWalk(k, at, seen) }
@@ -31070,6 +31092,7 @@ export function wasmEmitStateReset() {
   forIterLits = Map()
   forIterScanned = 0
   lwfDone = false
+  lwfNarrowed = Map()
   lwfLitDecl = Map()
   lwfWritten = Map()
   lwfReassigned = Map()

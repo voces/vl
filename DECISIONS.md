@@ -12570,9 +12570,10 @@ t([])        // 10: nothing writes this list
 **The proof.** The mark is proven, never guessed: a literal is fixed when its binding carries an
 annotation naming no type parameter, or when a write (`push`, `add`, `set`, an element store)
 goes through its binding, an alias of it (`const ys = xs`) or a direct callee's parameter it is
-handed to, none of them ever reassigned. A narrowing of the binding is the binding. Any other path
-proves nothing (a record field, a returned value, a list element, [D18423](docs/internals/inventory/D18423.md)), and an unproven list
-answers as before.
+handed to, none of them ever reassigned. A write under `if xs is K[]` is at `K`, not at the
+binding's type, so it fixes nothing ([D4995](docs/internals/inventory/D4995.md) writes at the arm's own `K`;
+[D18428](docs/internals/inventory/D18428.md) is the price). Any other path proves nothing (a record field, a returned value,
+a list element, [D18423](docs/internals/inventory/D18423.md)), and an unproven list answers as before.
 
 **Why a fixed mark, not an open one.** Marking the lists nothing writes was built first and
 rejected: deciding "nothing writes" takes an analysis that must over-approximate, and an
