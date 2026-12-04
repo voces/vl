@@ -376,7 +376,8 @@ on separate runners, a stale shard table. Fix these first, because they cost no 
 
 ## 5 · The budget
 
-* **`gate.sh`: ~90 s wall on the owner's 24-thread box** (CLAUDE.md, "Gates"). Measured
+* **`gate.sh`: about 1,100 CPU-s on the 4-core queue box, budgeted in CPU, not wall** (CLAUDE.md,
+  "Gates"; it was ~90 s wall on the owner's 24-thread box). Measured
   2026-10-12 at 173 s; 2026-10-31 on a 4-core container, 4 m 58 s wall and ~970 CPU-s, with
   `ci-native` 328, `filed witnesses` 205 and `distilled corpus` 96 CPU-s at the top.
 * **CI: the critical path behind `seed`.** After #5253 that is about 78 s, on the native

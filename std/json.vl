@@ -384,7 +384,8 @@ type Scan = {
   i: i32,
   err: JsonError | null,
   sealed: boolean,
-  names: string[],
+  names: string[][],
+  hit: boolean,
 }
 
 // The byte at `i`, or -1 at end of input. Every read goes through this: an
@@ -434,6 +435,7 @@ function isWs(c: i32): boolean {
 }
 
 function skipWs(p: Scan) {
+  if p.i < p.s.length && p.s[p.i] > 32 { return }
   while p.i < p.s.length && isWs(p.s[p.i]) { p.i = p.i + 1 }
 }
 
@@ -586,77 +588,123 @@ function pString(p: Scan): string {
   return out
 }
 
-// The member name at `p.i`, the `mi`th of its object. Objects of one shape repeat
-// their names in order, so the name the last such object held at `mi` is reused
-// when its bytes match, and a new name replaces it.
-function pName(p: Scan, mi: i32): string {
+// The `mi`th member name; `names[mi]` is reused, setting `p.hit`, when its bytes match.
+function pName(p: Scan, mi: i32, names: string[]): string {
   const s = p.s
   const at = p.i + 1
-  if mi < p.names.length {
-    const old = p.names[mi]
+  if mi < names.length {
+    const old = names[mi]
     const n = old.length
     if at + n < s.length && s[at + n] == 34 {
       let k = 0
       while k < n && s[at + k] == old[k] { k = k + 1 }
       if k == n {
         p.i = at + n + 1
+        p.hit = true
         return old
       }
     }
   }
-  const name = pString(p)
-  // Only a name read with no escape is kept: an escape always shortens the text,
-  // and a kept name must match its own raw bytes.
-  if p.err == null && p.i - at - 1 == name.length {
-    if mi < p.names.length { p.names[mi] = name }
-    else if mi == p.names.length { p.names.push(name) }
-  }
-  return name
+  p.hit = false
+  return pString(p)
 }
 
-// A number lexeme validated against RFC 8259 §6 by hand, then converted.
-// `parseF64` is the conversion and never the gate — it accepts `01`, `NaN` and
-// `Infinity`, which JSON does not.
+// Store name `k` at `mi`, cutting the list where `k` recurs so it stays duplicate-free.
+function keepName(names: string[], mi: i32, k: string) {
+  if mi == names.length {
+    names.push(k)
+    return
+  }
+  names[mi] = k
+  let j = mi + 1
+  while j < names.length {
+    if names[j] == k {
+      while names.length > mi + 1 { names.pop() }
+      return
+    }
+    j = j + 1
+  }
+}
+
+// A number, validated against RFC 8259 §6 while its digits are gathered. At most
+// 15 significant digits scaled by at most 10^22 is exact in one operation; any
+// other goes to `parseF64`, never the gate (it accepts `01`, `NaN`, `Infinity`).
 function pNumber(p: Scan): Json {
+  const s = p.s
+  const n = s.length
   const start = p.i
-  if byteAt(p, p.i) == 45 { p.i = p.i + 1 }
-  const intStart = p.i
-  if byteAt(p, p.i) == 48 {
-    p.i = p.i + 1
-    if isDigit(byteAt(p, p.i)) {
-      raise(p, intStart, "syntax", "a number may not have a leading zero")
+  let i = start
+  const neg = i < n && s[i] == 45
+  if neg { i = i + 1 }
+  let m = 0.0
+  let sig = 0
+  let scale = 0
+  if i < n && s[i] == 48 {
+    i = i + 1
+    if i < n && isDigit(s[i]) {
+      raise(p, i - 1, "syntax", "a number may not have a leading zero")
       return null
     }
   } else {
-    if !isDigit(byteAt(p, p.i)) {
-      raise(p, p.i, "syntax", "a number needs a digit")
+    if i >= n || !isDigit(s[i]) {
+      raise(p, i, "syntax", "a number needs a digit")
       return null
     }
-    while isDigit(byteAt(p, p.i)) { p.i = p.i + 1 }
+    while i < n && isDigit(s[i]) {
+      sig = sig + 1
+      m = m * 10.0 + ((s[i] - 48) as f64)
+      i = i + 1
+    }
   }
-  if byteAt(p, p.i) == 46 {
-    p.i = p.i + 1
-    if !isDigit(byteAt(p, p.i)) {
-      raise(p, p.i, "syntax", "a fraction needs a digit after the point")
+  if i < n && s[i] == 46 {
+    i = i + 1
+    if i >= n || !isDigit(s[i]) {
+      raise(p, i, "syntax", "a fraction needs a digit after the point")
       return null
     }
-    while isDigit(byteAt(p, p.i)) { p.i = p.i + 1 }
+    while i < n && isDigit(s[i]) {
+      const c = s[i]
+      if sig > 0 || c != 48 { sig = sig + 1 }
+      m = m * 10.0 + ((c - 48) as f64)
+      scale = scale - 1
+      i = i + 1
+    }
   }
-  const e = byteAt(p, p.i)
-  if e == 101 || e == 69 {
-    p.i = p.i + 1
-    const sign = byteAt(p, p.i)
-    if sign == 43 || sign == 45 { p.i = p.i + 1 }
-    if !isDigit(byteAt(p, p.i)) {
-      raise(p, p.i, "syntax", "an exponent needs a digit")
+  if i < n && (s[i] == 101 || s[i] == 69) {
+    i = i + 1
+    let eneg = false
+    if i < n && (s[i] == 43 || s[i] == 45) {
+      eneg = s[i] == 45
+      i = i + 1
+    }
+    if i >= n || !isDigit(s[i]) {
+      raise(p, i, "syntax", "an exponent needs a digit")
       return null
     }
-    while isDigit(byteAt(p, p.i)) { p.i = p.i + 1 }
+    const eStart = i
+    let e = 0
+    while i < n && isDigit(s[i]) {
+      if i - eStart < 3 { e = e * 10 + s[i] - 48 }
+      i = i + 1
+    }
+    // Longer than three digits goes the slow way.
+    if i - eStart > 3 { sig = 16 }
+    scale = if eneg { scale - e } else { scale + e }
   }
-  const fast = numFast(p.s, start, p.i)
-  if fast != null { return fast }
-  const lex = p.s.slice(start, p.i)
-  const v = parseF64(lex)
+  p.i = i
+  if sig <= 15 && scale >= -22 && scale <= 22 {
+    let pw = 1.0
+    let k = if scale < 0 { 0 - scale } else { scale }
+    while k > 0 {
+      pw = pw * 10.0
+      k = k - 1
+    }
+    const v = if scale < 0 { m / pw } else { m * pw }
+    // Negated by a multiply, so `-0` keeps its sign.
+    if neg { return v * -1.0 }
+    return v
+  }
+  const v = parseF64(s.slice(start, i))
   if v == null {
     raise(p, start, "syntax", "not a number")
     return null
@@ -665,57 +713,6 @@ function pNumber(p: Scan): Json {
     raise(p, start, "nonfinite", "number out of range for a double")
     return null
   }
-  return v
-}
-
-// The value of the validated number lexeme `s[from .. to]` when it is exact by
-// scaling: at most 15 significant digits and a power of ten up to 10^22, both
-// exact doubles, so one correctly rounded operation is the answer. Else null.
-function numFast(s: string, from: i32, to: i32): f64 | null {
-  let i = from
-  const neg = s[i] == 45
-  if neg { i = i + 1 }
-  let m = 0.0
-  let sig = 0
-  let scale = 0
-  let frac = false
-  while i < to {
-    const c = s[i]
-    if c == 46 {
-      frac = true
-    } else if c == 101 || c == 69 {
-      // The exponent, at most three digits here; longer goes the slow way.
-      i = i + 1
-      let eneg = false
-      if s[i] == 45 || s[i] == 43 {
-        eneg = s[i] == 45
-        i = i + 1
-      }
-      if to - i > 3 { return null }
-      let e = 0
-      while i < to {
-        e = e * 10 + s[i] - 48
-        i = i + 1
-      }
-      scale = if eneg { scale - e } else { scale + e }
-    } else {
-      if sig > 0 || c != 48 { sig = sig + 1 }
-      if sig > 15 { return null }
-      m = m * 10.0 + ((c - 48) as f64)
-      if frac { scale = scale - 1 }
-    }
-    i = i + 1
-  }
-  if scale < -22 || scale > 22 { return null }
-  let pw = 1.0
-  let k = if scale < 0 { 0 - scale } else { scale }
-  while k > 0 {
-    pw = pw * 10.0
-    k = k - 1
-  }
-  const v = if scale < 0 { m / pw } else { m * pw }
-  // Negated by a multiply, so `-0` keeps its sign.
-  if neg { return v * -1.0 }
   return v
 }
 
@@ -781,6 +778,11 @@ function pObject(p: Scan, depth: i32): Json {
   }
   p.i = p.i + 1
   const o: { [string]: Json } = Map()
+  // The names of the last object at this depth, in order; `run` while this
+  // object's names so far are `names[0 .. mi)`.
+  while p.names.length <= depth { p.names.push([]) }
+  const names = p.names[depth]
+  let run = true
   let mi = 0
   skipWs(p)
   if byteAt(p, p.i) == 125 {
@@ -794,17 +796,28 @@ function pObject(p: Scan, depth: i32): Json {
       raiseHere(p, p.i, "syntax", "expected a '\"'-quoted member name")
       return null
     }
-    const k = pName(p, mi)
-    mi = mi + 1
+    const k = pName(p, mi, names)
     if p.err != null {
       sealErr(p, "")
       return null
     }
-    // A repeated member name is refused, with `at` at the SECOND occurrence.
-    if o.has(k) {
-      raiseHere(p, keyAt, "duplicate", "duplicate member name")
-      return null
+    // A repeated member name is refused, with `at` at the SECOND occurrence. A
+    // hit during `run` needs no check: the list holds no duplicate.
+    if !run || !p.hit {
+      if o.has(k) {
+        raiseHere(p, keyAt, "duplicate", "duplicate member name")
+        return null
+      }
+      if run {
+        // A name with an escape is not kept: a kept name must match its raw bytes.
+        if p.i - keyAt - 2 == k.length {
+          keepName(names, mi, k)
+        } else {
+          run = false
+        }
+      }
     }
+    mi = mi + 1
     skipWs(p)
     if byteAt(p, p.i) != 58 {
       raiseHere(p, p.i, "syntax", "expected ':' after a member name")
@@ -895,7 +908,14 @@ export function parseJson(self: string): Json | JsonError {
   if self.length >= 3 && self[0] == 239 && self[1] == 187 && self[2] == 191 {
     return jsonErr(0, "syntax", "", "leading byte-order mark")
   }
-  const p: Scan = { s: self, i: 0, err: null, sealed: false, names: [] }
+  const p: Scan = {
+    s: self,
+    i: 0,
+    err: null,
+    sealed: false,
+    names: [],
+    hit: false,
+  }
   skipWs(p)
   if p.i >= self.length {
     return jsonErr(self.length, "syntax", "", "unexpected end of input")
