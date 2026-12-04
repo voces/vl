@@ -1,0 +1,644 @@
+// Braces in a parser's two hard spots. An unbraced `if` / `while` / `for` / `else` body costs one
+// diagnostic and the parse continues: `parseBracedBody` (compiler/parser.vl) takes the one statement
+// as the arm, where it used to cascade into a phantom `expected }`; the count and exact span are
+// asserted here because the corpus oracle matches diagnostics by message. And braces opening
+// `{ name, …` are an object literal in every value position (D3475), kept as written by `vl fmt`
+// (D3478); the guards that a lone `{ name }` stays a block live in tests/cases/parser/.
+
+import { fail, it } from "std:test"
+import { join, split, startsWith } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { Json, parseJson } from "std:json"
+import { ProcessOutput, runProgram } from "std:process"
+import { env, scratchDir, vl, writeIn } from "./support/harness"
+
+// ---- unbraced bodies ----
+
+type Diag = {
+  severity: string,
+  line: i32,
+  col: i32,
+  endCol: i32,
+  message: string,
+}
+
+function num(v: Json | null): i32 {
+  if v is f64 { return v as! i32 }
+  return 0
+}
+
+function str(v: Json | null): string {
+  if v is string { return v }
+  return ""
+}
+
+function diagsIn(items: Json[]): Diag[] {
+  const out: Diag[] = []
+  for d in items {
+    if d is { [string]: Json } {
+      out.push(
+        {
+          severity: str(d.get("severity")),
+          line: num(d.get("line")),
+          col: num(d.get("col")),
+          endCol: num(d.get("endCol")),
+          message: str(d.get("message")),
+        },
+      )
+    }
+  }
+  return out
+}
+
+// `vl check --json` on `src`, written to `<dir>/<name>.vl`.
+function diagsOf(dir: string, name: string, src: string): Diag[] {
+  const file = writeIn(dir, name + ".vl", src)
+  const r = vl(["check", file, "--json", "--compiler", env("VL_COMPILER_WASM")])
+  const j = parseJson(decodeUtf8Lossy(r.stdout))
+  if !(j is Json[]) {
+    fail(
+      name + ": --json stdout is not a JSON array: " + decodeUtf8Lossy(r.stdout),
+    )
+  }
+  return diagsIn(j)
+}
+
+type Checked = { file: string, diags: Diag[] }
+
+// `diagsOf` for every case at once: each case is still its own file and its own record,
+// graded by one `vl check --batch --json` process.
+function diagsOfAll(dir: string, names: string[], srcs: string[]): Checked[] {
+  const files: string[] = []
+  let i = 0
+  while i < names.length {
+    files.push(writeIn(dir, names[i] + ".vl", srcs[i]))
+    i = i + 1
+  }
+  const args = ["check", "--batch", "--json"]
+  for f in files { args.push(f) }
+  args.push("--compiler")
+  args.push(env("VL_COMPILER_WASM"))
+  const r = vl(args)
+  const out: Checked[] = []
+  for line in split(decodeUtf8Lossy(r.stdout), "\n") {
+    if line.length == 0 { continue }
+    const rec = parseJson(line)
+    if !(rec is { [string]: Json }) {
+      fail("vl check --batch: not a record: " + line)
+    }
+    const ds = rec.get("diagnostics")
+    if !(ds is Json[]) {
+      fail("vl check --batch: a record without diagnostics: " + line)
+    }
+    out.push({ file: files[out.length], diags: diagsIn(ds) })
+  }
+  if out.length != files.length {
+    fail("vl check --batch: want \{files.length} records, got \{out.length}")
+  }
+  return out
+}
+
+function fmtDiags(ds: Diag[]): string {
+  const parts: string[] = []
+  for d in ds {
+    parts.push(
+      "\{d.line}:\{d.col}-\{d.endCol} [" + d.severity + "] " + d.message,
+    )
+  }
+  if parts.length == 0 { return "(none)" }
+  return join(parts, "; ")
+}
+
+// One diagnostic, with the exact message and the exact span: the offending statement's first
+// token, so `endCol - col` is that token's length.
+type OneCase = {
+  name: string,
+  src: string,
+  message: string,
+  line: i32,
+  col: i32,
+  endCol: i32,
+}
+
+const ONE: OneCase[] = [
+  {
+    name: "if-statement",
+    src: "const c = true\nif c print(1)\n",
+    message: "an `if` body requires braces: `if cond { … }`",
+    line: 2,
+    col: 6,
+    endCol: 11,
+  },
+  {
+    name: "else-if",
+    src: "const c = true\nif c { print(1) } else if c print(2)\n",
+    message: "an `if` body requires braces: `if cond { … }`",
+    line: 2,
+    col: 29,
+    endCol: 34,
+  },
+  {
+    name: "if-body-assignment",
+    src: "const c = true\nlet x = 0\nif c x = 1\nprint(x)\n",
+    message: "an `if` body requires braces: `if cond { … }`",
+    line: 3,
+    col: 6,
+    endCol: 7,
+  },
+  {
+    name: "value-position-if",
+    src: "const c = true\nconst x = if c 1 else { 2 }\nprint(x)\n",
+    message: "an `if` body requires braces: `if cond { … }`",
+    line: 2,
+    col: 16,
+    endCol: 17,
+  },
+  {
+    name: "while",
+    src: "let i = 0\nwhile i < 3 i = i + 1\nprint(i)\n",
+    message: "a `while` body requires braces: `while cond { … }`",
+    line: 2,
+    col: 13,
+    endCol: 14,
+  },
+  {
+    name: "labelled-while",
+    src: "let i = 0\n@outer while i < 3 i = i + 1\nprint(i)\n",
+    message: "a `while` body requires braces: `while cond { … }`",
+    line: 2,
+    col: 20,
+    endCol: 21,
+  },
+  {
+    name: "for-range",
+    src: "for i in 0 to 3 print(i)\n",
+    message: "a `for` body requires braces: `for v in … { … }`",
+    line: 1,
+    col: 17,
+    endCol: 22,
+  },
+  {
+    name: "for-range-step",
+    src: "for i in 0 to 6 step 2 print(i)\n",
+    message: "a `for` body requires braces: `for v in … { … }`",
+    line: 1,
+    col: 24,
+    endCol: 29,
+  },
+  {
+    name: "for-in",
+    src: "const a = [1, 2]\nfor v in a print(v)\n",
+    message: "a `for` body requires braces: `for v in … { … }`",
+    line: 2,
+    col: 12,
+    endCol: 17,
+  },
+  {
+    name: "else-call",
+    src: "const c = false\nif c { print(1) } else print(2)\n",
+    message: "an `else` body requires braces: `else { … }`",
+    line: 2,
+    col: 24,
+    endCol: 29,
+  },
+  {
+    name: "else-assign",
+    src: "const c = false\nlet x = 0\nif c { x = 1 } else x = 2\nprint(x)\n",
+    message: "an `else` body requires braces: `else { … }`",
+    line: 3,
+    col: 21,
+    endCol: 22,
+  },
+  {
+    name: "else-value",
+    src: "const c = false\nconst x = if c { 1 } else 2\nprint(x)\n",
+    message: "an `else` body requires braces: `else { … }`",
+    line: 2,
+    col: 27,
+    endCol: 28,
+  },
+  {
+    name: "else-return",
+    src: "function f(v: i32) {\n  if v > 0 { return 1 }\n  else return 2\n}\nprint(f(-1))\n",
+    message: "an `else` body requires braces: `else { … }`",
+    line: 3,
+    col: 8,
+    endCol: 14,
+  },
+]
+
+it(
+  "unbraced body: exactly one diagnostic, spanning the arm's first token",
+  () => {
+    const names: string[] = []
+    const srcs: string[] = []
+    for c in ONE {
+      names.push(c.name)
+      srcs.push(c.src)
+    }
+    const all = diagsOfAll(scratchDir("unbraced-one"), names, srcs)
+    let i = 0
+    while i < ONE.length {
+      const c = ONE[i]
+      const diags = all[i].diags
+      i = i + 1
+      if diags.length != 1 {
+        fail(
+          c.name
+            + ": want exactly 1 diagnostic, got \{diags.length}: "
+            + fmtDiags(diags),
+        )
+      }
+      const d = diags[0]
+      if d.message != c.message {
+        fail(
+          c.name
+            + ": want message \""
+            + c.message
+            + "\", got \""
+            + d.message
+            + "\"",
+        )
+      }
+      if d.line != c.line || d.col != c.col || d.endCol != c.endCol {
+        fail(
+          c.name
+            + ": want span \{c.line}:\{c.col}-\{c.endCol}, got \{d.line}:\{d.col}-\{d.endCol}",
+        )
+      }
+    }
+  },
+)
+
+// Two unbraced bodies are two mistakes and cost two diagnostics: the recovery is per arm.
+it("unbraced body: one diagnostic PER unbraced arm", () => {
+  const diags = diagsOf(
+    scratchDir("unbraced-nested"),
+    "nested",
+    "const c = true\nconst d = true\nif c if d print(1)\n",
+  )
+  if diags.length != 2 {
+    fail(
+      "want 2 diagnostics (outer + inner if), got \{diags.length}: "
+        + fmtDiags(diags),
+    )
+  }
+  for d in diags {
+    if !startsWith(d.message, "an `if` body requires braces") {
+      fail("unexpected message: " + d.message)
+    }
+  }
+  if diags[0].col != 6 || diags[1].col != 11 {
+    fail("want cols 6 and 11, got " + fmtDiags(diags))
+  }
+})
+
+// The recovered arm is exactly one statement, so later independent errors still report from
+// their own positions.
+function laterErrors(name: string, src: string, first: string) {
+  const diags = diagsOf(scratchDir("unbraced-" + name), name, src)
+  const want = [
+    first,
+    "expected `in` in for-loop",
+    "postfix `++` target must be a name, a field or an element",
+  ]
+  if diags.length != want.length {
+    fail(
+      "want \{want.length} diagnostics, got \{diags.length}: " + fmtDiags(diags),
+    )
+  }
+  let i = 0
+  while i < want.length {
+    if diags[i].message != want[i] {
+      fail(
+        "diagnostic \{i}: want \""
+          + want[i]
+          + "\", got \""
+          + diags[i].message
+          + "\"",
+      )
+    }
+    i = i + 1
+  }
+  if diags[0].line != 2 || diags[1].line != 3 || diags[2].line != 5 {
+    fail("want lines 2, 3, 5; got " + fmtDiags(diags))
+  }
+}
+
+it("unbraced body: later independent errors still surface", () => {
+  laterErrors(
+    "continues",
+    "const c = true\nif c print(1)\nfor x 0 to 3 { print(x) }\nlet o = { x: 1 }\n(1)++\n",
+    "an `if` body requires braces: `if cond { … }`",
+  )
+})
+
+type WantCase = { name: string, src: string, want: string }
+
+// The recovery is gated on the offending token plausibly starting a statement: a closer or a
+// truncated construct keeps the plain `expected {`, since a body was not written at all.
+it("unbraced body: a non-statement-start keeps the plain `expected {`", () => {
+  const cases: WantCase[] = [
+    {
+      name: "if-rbrace",
+      src: "const c = true\nfunction f() {\n  if c }\n}\n",
+      want: "expected `{` but found `}`",
+    },
+    {
+      name: "while-rbrace",
+      src: "const c = true\nfunction f() {\n  while c }\n}\n",
+      want: "expected `{` but found `}`",
+    },
+    {
+      name: "for-rbrace",
+      src: "const a = [1]\nfunction f() {\n  for v in a }\n}\n",
+      want: "expected `{` but found `}`",
+    },
+    {
+      name: "if-else-no-then-branch",
+      src: "const c = true\nif c else { print(1) }\n",
+      want: "expected `{` but found `else`",
+    },
+    {
+      name: "if-eof",
+      src: "const c = true\nif c\n",
+      want: "expected `{` but found end of line",
+    },
+    {
+      name: "else-rbrace",
+      src: "const c = true\nfunction f() {\n  if c { print(1) } else }\n}\n",
+      want: "expected `{` but found `}`",
+    },
+    {
+      name: "else-rparen",
+      src: "const c = true\nfunction f() {\n  if c { print(1) } else )\n}\n",
+      want: "expected `{` but found `)`",
+    },
+    {
+      name: "else-eol",
+      src: "const c = true\nif c { print(1) } else\n",
+      want: "expected `{` but found end of line",
+    },
+  ]
+  const names: string[] = []
+  const srcs: string[] = []
+  for c in cases {
+    names.push(c.name)
+    srcs.push(c.src)
+  }
+  const all = diagsOfAll(scratchDir("unbraced-nonstart"), names, srcs)
+  let i = 0
+  while i < cases.length {
+    const c = cases[i]
+    const diags = all[i].diags
+    i = i + 1
+    let found = false
+    let recovered = false
+    for d in diags {
+      if d.message == c.want { found = true }
+      if d.message.includes("requires braces") { recovered = true }
+    }
+    if !found {
+      fail(
+        c.name + ": want a diagnostic \"" + c.want + "\", got " + fmtDiags(diags),
+      )
+    }
+    if recovered {
+      fail(c.name + ": recovered a body it must not: " + fmtDiags(diags))
+    }
+  }
+})
+
+type RunCase = { name: string, src: string, stdout: string }
+
+// The braced spellings stay legal: `else if` is an `if` in the else slot, not an unbraced body,
+// and `else { a: 2 }` is braced (`looksLikeObject` decides it reads as a value).
+it("else: `else if`, a block, and a braced object literal stay legal", () => {
+  const cases: RunCase[] = [
+    {
+      name: "else-block",
+      src: "const c = false\nif c { print(1) } else { print(2) }\n",
+      stdout: "2\n",
+    },
+    {
+      name: "else-empty-block",
+      src: "const c = true\nif c { print(1) } else {}\n",
+      stdout: "1\n",
+    },
+    {
+      name: "else-if-statement",
+      src: "const c = false\nconst d = true\nif c { print(1) } else if d { print(2) } else { print(3) }\n",
+      stdout: "2\n",
+    },
+    {
+      name: "else-if-value",
+      src: "const c = false\nconst d = true\nconst x = if c { 1 } else if d { 2 } else { 3 }\nprint(x)\n",
+      stdout: "2\n",
+    },
+    {
+      name: "else-object-literal",
+      src: "const c = false\nconst o = if c { { a: 1 } } else { a: 2 }\nprint(o.a)\n",
+      stdout: "2\n",
+    },
+    {
+      name: "else-on-its-own-line",
+      src: "const c = false\nif c { print(1) }\nelse { print(2) }\n",
+      stdout: "2\n",
+    },
+  ]
+  const names: string[] = []
+  const srcs: string[] = []
+  for c in cases {
+    names.push(c.name)
+    srcs.push(c.src)
+  }
+  const all = diagsOfAll(scratchDir("unbraced-legal"), names, srcs)
+  let i = 0
+  while i < cases.length {
+    const c = cases[i]
+    const checked = all[i]
+    i = i + 1
+    if checked.diags.length != 0 {
+      fail(c.name + ": want no diagnostics, got " + fmtDiags(checked.diags))
+    }
+    const r = vl(["run", checked.file, "--compiler", env("VL_COMPILER_WASM")])
+    const out = decodeUtf8Lossy(r.stdout)
+    if r.code != 0 || out != c.stdout {
+      fail(
+        c.name
+          + ": want stdout \""
+          + c.stdout
+          + "\" at exit 0, got \""
+          + out
+          + "\" at exit \{r.code}: "
+          + decodeUtf8Lossy(r.stderr),
+      )
+    }
+  }
+})
+
+// An unbraced `else` is bounded the same way: later independent errors still surface.
+it("else: unbraced arm recovers and later errors still surface", () => {
+  laterErrors(
+    "else-continues",
+    "const c = false\nif c { print(1) } else print(2)\nfor x 0 to 3 { print(x) }\nlet o = { x: 1 }\n(1)++\n",
+    "an `else` body requires braces: `else { … }`",
+  )
+})
+
+// ---- shorthand fields in value position ----
+
+const SRC = join(
+  [
+    "type P = { id: i32, x: f64 }",
+    "type Q = { id: i32 }",
+    "type N = { id: i32, p: P }",
+    "function make(id: i32, x: f64): P {",
+    "  return { id, x: x }",
+    "}",
+    "function makeShort(id: i32, x: f64): P {",
+    "  return { id, x }",
+    "}",
+    "function makeTrailing(id: i32): Q {",
+    "  return { id, }",
+    "}",
+    "function makeLines(id: i32, x: f64): P {",
+    "  return {",
+    "    id,",
+    "    x,",
+    "  }",
+    "}",
+    "function makeAfterStmt(id: i32, x: f64): P {",
+    "  const y = x * 2.0",
+    "  return { id, x: y }",
+    "}",
+    "function pick(id: i32, x: f64, b: boolean): P {",
+    "  return if b { id, x } else { id, x: 0.0 }",
+    "}",
+    "function arm(id: i32, x: f64, k: i32): P {",
+    "  return match k {",
+    "    1 => { id, x: 1.0 },",
+    "    _ => { id, x },",
+    "  }",
+    "}",
+    "function nest(id: i32, x: f64): N {",
+    "  return { id, p: { id, x } }",
+    "}",
+    "function show(p: P) { return \"\\{p.id} \\{p.x}\" }",
+    "const id = 7",
+    "const x = 2.5",
+    "print(show(make(id, x)))",
+    "print(show(makeShort(id, x)))",
+    "print(makeTrailing(id).id)",
+    "print(show(makeLines(id, x)))",
+    "print(show(makeAfterStmt(id, x)))",
+    "print(show(pick(id, x, true)))",
+    "print(show(pick(id, x, false)))",
+    "print(show(arm(id, x, 1)))",
+    "print(show(arm(id, x, 2)))",
+    "const n = nest(id, x)",
+    "print(\"\\{n.id} \\{show(n.p)}\")",
+    "const lam = (id: i32, x: f64): P => { id, x }",
+    "print(show(lam(1, 1.5)))",
+    "const lamLines = (id: i32, x: f64): P => {",
+    "  return {",
+    "    id,",
+    "    x: x + 1.0,",
+    "  }",
+    "}",
+    "print(show(lamLines(2, 1.5)))",
+    "",
+  ],
+  "\n",
+)
+
+const WANT = join(
+  [
+    "7 2.5",
+    "7 2.5",
+    "7",
+    "7 2.5",
+    "7 5",
+    "7 2.5",
+    "7 0",
+    "7 1",
+    "7 2.5",
+    "7 7 2.5",
+    "1 1.5",
+    "2 2.5",
+    "",
+  ],
+  "\n",
+)
+
+type Ran = { code: i32, out: string, err: string }
+
+function ran(r: ProcessOutput): Ran {
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+// `vl fmt` reading `file` on its stdin: std:process gives a child no stdin, so `sh` redirects
+// it, with every path passed as a positional argument rather than spliced into the script.
+function fmtStdin(file: string): Ran {
+  const r = runProgram(
+    "sh",
+    [
+      "-c",
+      "exec \"$0\" fmt --compiler \"$1\" < \"$2\"",
+      env("VL_BIN"),
+      env("VL_COMPILER_WASM"),
+      file,
+    ],
+  )
+  if r is ProcessOutput { return ran(r) }
+  fail("could not start sh: " + r.msg)
+}
+
+it(
+  "D3475: a value opening with a shorthand field is an object, and its formatted form agrees",
+  () => {
+    const dir = scratchDir("shorthand-first")
+    const a = writeIn(dir, "a.vl", SRC)
+    const ra = ran(vl(["run", a, "--compiler", env("VL_COMPILER_WASM")]))
+    if ra.code != 0 || ra.out != WANT {
+      fail(
+        "the shorthand spelling: want rc 0 and \""
+          + WANT
+          + "\", got rc \{ra.code} and \""
+          + ra.out
+          + "\"\n"
+          + ra.err,
+      )
+    }
+    const f = fmtStdin(a)
+    if f.code != 0 { fail("vl fmt rejected it (rc \{f.code}):\n" + f.err) }
+    for kept in [
+      "{ id, x: x }", "return { id, }", "return { id, p: { id, x } }",
+      "=> { id, x }",
+    ] {
+      if !f.out.includes(kept) {
+        fail("want the formatted source to hold `" + kept + "`, got:\n" + f.out)
+      }
+    }
+    const b = writeIn(dir, "b.vl", f.out)
+    const again = fmtStdin(b)
+    if again.out != f.out {
+      fail("the formatted form is not a fixed point:\n" + again.out)
+    }
+    const rb = ran(vl(["run", b, "--compiler", env("VL_COMPILER_WASM")]))
+    if rb.code != 0 || rb.out != WANT {
+      fail(
+        "the formatted spelling: want rc 0 and \""
+          + WANT
+          + "\", got rc \{rb.code} and \""
+          + rb.out
+          + "\"\n"
+          + rb.err,
+      )
+    }
+  },
+)

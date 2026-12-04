@@ -381,6 +381,25 @@ on separate runners, a stale shard table. Fix these first, because they cost no 
   `ci-native` 328, `filed witnesses` 205 and `distilled corpus` 96 CPU-s at the top.
 * **CI: the critical path behind `seed`.** After #5253 that is about 78 s, on the native
   shard that holds the GC headroom test.
+* **A Deno port moves cost; it is judged by the net.** Ruling (coordinator, 2026-12-04): a PR
+  that ports Deno files reports the `ci-native` row's fall, the receiving `vl` row's rise and
+  the net, five-run medians with file counts checked, and the net stays within +0.5 CPU-s per
+  batch. The two sides are measured directly, not by re-running the whole `ci-native` row: the
+  fall is the batch's deleted Deno files run as one invocation from the base tree under that
+  row's environment, and the rise is the receiving root standalone, base against head
+  (coordinator ruling; batch 32 cross-checked it once against the full row). It also shows the
+  native shard weights falling and the `vl test` step's CI wall, so the queue box's budget is
+  tracked. The `tests/vl` 55 and `tests/vl-opt` 70 CPU-s lines are
+  split triggers, not caps: past one (or a standalone wall past ~60 s on the 4-core box) the
+  root splits by subject into another root and `checks` step, in a PR of its own
+  (`docs/internals/deno-deprecation.md`, "VL first").
+* **The seed group runs on its surface (coordinator ruled, 2026-12-04).** `tests/vl-seed` holds the
+  seed-cache and recovery files. It runs per PR only when `scripts/seed-surface.sh` finds a change
+  to what they execute or read (the host, the seed scripts and what they source, `hostAbi()`'s
+  two entries, the suite, its harness and std, the workflow), under the `sweep` label, and
+  nightly on master, red on failure; a PR off that surface cannot change their outcome.
+  `vl_seed_recovery` (123 CPU-s, two self-compiles) is trimmed on the way: both bad seeds are
+  checked for the remedy line and the restore runs once, from the corrupt seed.
 
 A gate that pushes either past budget is what needs rethinking, not the budget.
 

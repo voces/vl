@@ -48,7 +48,6 @@ WEIGHTS='
 vl_emitter_state_audit_test.ts 89
 vl_check_filed_witnesses_test.ts 65
 vl_seed_sidecar_dir_test.ts 56
-vl_seed_recovery_test.ts 51
 vl_seed_compile_lock_test.ts 41
 vl_invalid_module_types_test.ts 37
 selfhost_native_release_inline_test.ts 33.2
@@ -134,18 +133,13 @@ vl_opt_after_link_test.ts 1.1
 selfhost_native_release_leaf_test.ts 1
 selfhost_native_release_loops_test.ts 1
 vl_check_args_test.ts 1
-vl_emit_refusal_sites_test.ts 1
 vl_export_budget_test.ts 1
 vl_fn_type_param_names_test.ts 1
-vl_goal_scoreboard_test.ts 1
-vl_grade_test.ts 1
 vl_label_codemod_test.ts 1
 vl_module_gate_test.ts 1
 vl_sentinel_index_test.ts 1
-vl_shorthand_first_field_test.ts 1
 vl_simd_lane_codegen_test.ts 1
 vl_std_fs_range_test.ts 1
-vl_unbraced_body_recovery_test.ts 1
 vl_zext_load_fold_test.ts 1
 vl_closure_lift_shape_test.ts 0.9
 vl_compiler_trap_banner_test.ts 0.9
@@ -158,9 +152,6 @@ vl_alloc_census_sites_test.ts 0.6
 vl_extern_test.ts 0.6
 selfhost_native_release_test.ts 0.5
 vl_addr2line_test.ts 0.4
-vl_lint_rule_scope_test.ts 0.4
-vl_fixpoint_seed_test.ts 0.1
-vl_trap_atom_message_test.ts 0.1
 '
 
 usage() { echo "usage: ci-shard.sh <native|release> <k> <n> | --check <native|release> <n>" >&2; exit 2; }

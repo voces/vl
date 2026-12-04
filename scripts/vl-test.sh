@@ -6,7 +6,8 @@
 #
 # tests/vl-opt holds the -O builds and costly per-PR files, a checks step of its own.
 # tests/vl-heavy holds the files too costly for that job; sweep.yml's fnrep-shadow job runs it,
-# and nothing else walks it.
+# and nothing else walks it. tests/vl-seed holds the seed-cache and recovery files; ci.yml's
+# vl-seed job runs it when scripts/seed-surface.sh says the change reaches them, and nightly.
 #
 # Each test file reads `$VL_BIN` (the binary, for the files that spawn it), `$VL_COMPILER_WASM`
 # (the same seed, so a spawned `vl` grades the compiler under test), `$VL_TEST_TMP` (a

@@ -31,7 +31,7 @@
 //   section below — deleting a pin without standing a witness in its place is
 //   how this file would quietly stop meaning anything.
 //
-// GATING: same as tests/vl_unbraced_body_recovery_test.ts — env-gated
+// GATING: same as tests/vl_check_json_test.ts — env-gated
 // (`SELFHOST_NATIVE_ALIGN=1`) AND requires the built binary + seed wasm.
 //
 // @test-timing native
