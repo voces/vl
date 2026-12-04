@@ -89,10 +89,10 @@ Three commands, all additions to the existing pump (`compiler/cli.vl` ↔
 The brain's phases:
 
 1. **Discover** — the shared walk with a `*.test.vl` predicate (`cliEndsTestVl`).
-2. **Compile** — with two or more files and a host that staged a pool, every file
-   is queued (`CMD_TEST_ENQUEUE`) and compiled concurrently (`CMD_TEST_COMPILE`,
-   §"The compile pool"). Otherwise, and always under `--jobs 1`, one file at a time
-   in this instance: read → resolve imports → `compileSrc()` → `CMD_TEST_STASH`.
+2. **Compile** — with a host that staged a pool, every file is queued
+   (`CMD_TEST_ENQUEUE`) and compiled in a fresh instance of its own (`CMD_TEST_COMPILE`,
+   §"The compile pool"); `--jobs 1` is a pool of one. Otherwise one file at a time in
+   this instance: read → resolve imports → `compileSrc()` → `CMD_TEST_STASH`.
    Either way a nonzero rc records the rendered diagnostics as that file's one
    report entry and the run moves on.
 3. **Collect** — `CMD_TEST_COLLECT`. Instantiating a test module RUNS its start
@@ -197,8 +197,8 @@ sidecar load), and drives each through this state machine in COMPILE-ONE mode
 with either `CMD_TEST_STASH` (exit 0) or its file's report entry in `cliCmdData`
 (exit 1). The host stashes the modules and commits the outcomes in queue order, so
 stash order, registry attribution and the report are exactly the serial path's —
-`tests/vl_test_runner_test.ts` asserts the report is byte-identical to `--jobs 1`'s
-over the mixed fixture set, and that a module two test files import is FRESH in
+`tests/vl_test_runner_test.ts` asserts the report is byte-identical to the
+one-instance compile's (under `$VL_FUEL`) and to `--jobs 1`'s over the mixed fixture set, and that a module two test files import is FRESH in
 each. A compiler failure (a trap inside a worker) fails the run as the serial
 compile would, naming the first such file in queue order.
 
@@ -218,9 +218,10 @@ workers that did start drain the queue, and with none started the calling thread
 compiles every file. The runner test pins both halves: a 3,000-deep expression
 compiles in a pool worker, and under `VL_SEED_STACK=default` it traps into the same
 exit-70 banner, naming the same file, pooled and serial.
-`--jobs 1` and a one-file run keep the single-instance path, so neither pays an
-extra instance. `$VL_FUEL` and `$VL_PROFILE_GUEST` also keep it, because both read
-the one pump store and a pool would move the compile out of their sight.
+`--jobs 1` and a one-file run are pools of one worker: each file is a compile-cache
+action, at one extra instance per compiled file (+3% CPU on a cold `tests/vl`, and half
+the warm cost). `$VL_FUEL` and `$VL_PROFILE_GUEST` keep the single-instance path, because
+both read the one pump store and a pool would move the compile out of their sight.
 
 **Measured** 2026-10-06 (24 cores, load ~4, `VL_TEST_TRACE=1`, warm `.cwasm`):
 
