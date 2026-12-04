@@ -326,7 +326,7 @@ with the TS host). Split by subject:
   to `.vl` on `std:fs`, per the coordinator's brief). It writes the same three files; at the switch
   their bodies were byte-identical to the TS generator's, only the header lines naming the
   generator changed, and both computed std hash `efd45d40389c8973` over the same 20 modules.
-  `tests/vl_std_embedded_test.ts` runs `vl run scripts/gen-std.vl -- --check` and the hash checks
+  `tests/node/std_embedded.ts` runs `vl run scripts/gen-std.vl -- --check` and the hash checks
   through `-- --hash <dir>`, so the freshness gate now needs the native `vl` and the seed and runs
   in `ci-native`, not the seedless `ci` job.
 - **`scripts/oracle/` runs under Node (2026-12-03, J2 PR 4).** Its 15 modules lost what Node's

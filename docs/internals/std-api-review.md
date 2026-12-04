@@ -16,7 +16,7 @@ and is *written down*, rather than drifting in because nobody compared.
 
 **Is the module actually shipped?** Run:
 
-    deno test -A --no-check tests/vl_std_embedded_test.ts
+    node --test tests/node/std_embedded.ts
 
 The CLI and the Rust host read `std/` from disk and will pass regardless. **The LSP
 checkers and the playground read only the generated map in `std/embedded.ts`** (§D3), so a

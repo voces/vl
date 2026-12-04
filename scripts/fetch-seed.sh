@@ -23,7 +23,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 # `$VL_SEED_BASE` (a URL prefix, `file://` included) replaces the release download, for
-# a mirror and for tests/vl_fetch_seed_test.ts. The checksum rules below apply to it too.
+# a mirror and for tests/fetch_seed_test.ts. The checksum rules below apply to it too.
 fetch() {
   if [ -n "${VL_SEED_BASE:-}" ]; then
     curl -fsSL "$VL_SEED_BASE/$1" -o "$WORK/$1"
