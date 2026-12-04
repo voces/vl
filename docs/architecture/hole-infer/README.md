@@ -1,0 +1,109 @@
+# Hole inference (`hole-infer`)
+
+[Architecture](../README.md) › `hole-infer`
+
+**Status:** partial
+
+**Invariant.** An un-annotated (hole) parameter's type is solved from one constraint scheme over
+its body's demands and its call sites; no reader decides it.
+
+## How it works
+
+An un-annotated parameter is a **hole**: a type variable of its function. Its type is a fact of the
+function's **interface**, a scheme `∀ᾱ. B ⇒ τ̄ → ρ` whose bounds `B` are the demands the body makes
+of its holes.
+
+1. **Order.** Un-annotated functions are checked callee-first over the strongly connected
+   components of the call graph. A later declaration that owns constraints is checked ahead of the
+   statement that calls it, so its bounds exist before any call reads them. Inside one component
+   the members share monomorphic variables; the component generalises when it closes.
+2. **Body check, once.** Each operation on a hole appends a **bound** to its owner's interface
+   instead of judging the hole: a row read or write, a call through it (an arrow bound per call
+   shape), a container demand, an operator, a lower bound from a write, a narrowing, a deferred
+   member resolution, a nested generic instantiation. Bounds keep body order, which is the order
+   the solver replays them in. A derived hole (a field, element, return or operand read off another
+   hole) records its derivation, so a later pin can re-base it on the hole it came from.
+3. **Return inference.** An un-annotated return is inferred from the body's returns once the body is
+   checked. A recursion group has no callee to check first, so its members settle by a fixpoint:
+   each member settles, tentative answers a cycle break left are reset, and the group settles
+   again until no fewer remain.
+4. **At each call.** The solver instantiates the scheme with fresh variables, unifies each
+   parameter with its argument's type, and solves the bounds in body order (rows by width
+   subtyping, arrows against the argument's function type or each member of its set at the call
+   shape, operators by the operator table, narrowings by subtraction). A failed bound is reported
+   at the call, against the printed signature. The solved instantiation is a vector of `TyId`s,
+   which is the instance key the [`inst`](../inst/README.md) mechanism builds from.
+5. **Uncalled holes.** A hole function no call reaches has no instance. An argument made only of
+   such functions is keyed at the `() => void` stub, so the caller's instance is still closed.
+
+A hole function parameter's **type** (its arrow bounds and the solved instantiation) is this
+mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
+[`fnrep`](../fnrep/README.md).
+
+## Interface
+
+- **Producers** (write the fact):
+  - `compiler/check_iface.vl:bndPush`: records one deferred demand on its owner's interface.
+  - `compiler/check_hole_rows.vl:holeDemandTy`: a hole's demanded shape from its body's uses.
+  - `compiler/check_inferred_return.vl:finishInferredReturn`: an un-annotated function's return.
+  - `compiler/elab_stub.vl:elabStubArgsPrime`: the stub key of an argument of uncalled hole
+    functions.
+- **Readers** (consume it):
+  - `compiler/check_assignable.vl:ifaceSolveAt`: the call-site solver, which walks the callee's
+    bounds in body order.
+  - `compiler/check_calls.vl:callFtyPinCstrs`: validates a call's pins against the callee's
+    bounds and answers the substituted return.
+  - The elaboration and mono, which key instances by the solved instantiation.
+
+## Entry points
+
+- `compiler/check_infer_groups.vl:inferCycleMembers`: the recursion groups among un-annotated
+  functions.
+- `compiler/check_fn_decl.vl:inferGroupFixpoint`: settles a recursion group's inferred returns.
+- `compiler/check_fn_decl.vl:checkFuncDeclNode`: checks a declaration's body once, recording its
+  bounds.
+- `compiler/check_iface.vl:bndPush`: the one writer of a bound.
+- `compiler/check_assignable.vl:ifaceSolveAt`: solves a callee's bounds at a call.
+- `compiler/check_fn_decl.vl:solveUnannotParams`: the legacy body probe that solves a top-level
+  hole from its first concrete destination.
+- `compiler/elab_stub.vl:elabStubArgsPrime`: keys uncalled hole-function arguments at the stub.
+
+## How it is checked
+
+Not checked mechanically yet as an invariant. `scripts/arch-ratchets.vl` holds the legacy
+deciders it replaces to a may-only-fall baseline (`scripts/arch-ratchets-baseline.txt`): the
+`hole*` judge functions and the reads of the quiet-mode flag the re-check probes run under.
+
+## Prevents by construction
+
+A hole parameter whose type depends on which reader asked, in what order, or under which quiet
+re-check.
+
+## Status and gaps
+
+Partial: the scheme, the callee-first order and the one solver walk exist, but per-position judges
+and quiet re-checks still decide part of a hole's type.
+- Per-position `hole*` judges in the relate and fit rules still accept, refuse or pin a delivery
+  that meets a hole, beside the scheme.
+- The call keeps fixed pin steps around the solver walk, so part of the solve is a replay in a
+  fixed order rather than the bounds' body order.
+- A quiet body probe still solves a top-level hole from its first concrete destination, and an
+  instance's re-check solves what the template left open again at its own bindings.
+- The substitution context the solver runs under is ambient module state, so a rule's answer can
+  depend on its caller's mode.
+- A never-filled hole is a nullable of the sentinel `-1` rather than a type index
+  (`compiler/check_null_holes.vl:noteNullHole`, `compiler/check_null_holes.vl:flushNullHoles`,
+  `compiler/check_leaf_steps.vl:dstTyOpen`, `compiler/check_leaf_steps.vl:noteLitElemCstrs`), so
+  a non-null of it cannot return the hole (`compiler/tyquery.vl:nonNullTy` returns the nullable
+  itself); a hole should carry a type index (a `TyHole`).
+- Un-annotated locals, fields, module bindings and open `[]` or `Map()` elements are not in the
+  scheme: the first destination wins and the answer can depend on declaration order.
+- Function-holding places (slots, fields, re-pointed bindings, captured cells) are judged
+  position by position, with no check-time class joining them by moves.
+
+## Detail
+
+Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
+- demand-rows: from `docs/internals/l2-inferred-interfaces-design.md`
+- return-inference (the SCC fixpoint): from `docs/internals/return-context-inference-design.md`, `docs/internals/l2-inferred-interfaces-design.md`
+- uncalled-stubs: from `docs/internals/l2-inferred-interfaces-design.md`, `docs/internals/write-inference-through-narrowed-params.md`
