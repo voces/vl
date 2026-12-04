@@ -129,6 +129,91 @@ print(ratio)
 exit(3)
 `;
 
+// The directory rows and a spawn in a directory: each prints a code or a fact, never a path, so
+// every engine's stdout is wasmtime's byte for byte. The link test is removeTree's contract: a
+// link inside the tree, or at its root, never reaches the directory it points to.
+// No row names `/` or any path outside the scratch dir: a regressed guard would remove it.
+const DIRS_PROGRAM = `
+import { ensureDir, removeTree, writeTextFile, pathExists, IoError } from "std:fs"
+import { runProgram, runProgramWith, ProcessOutput } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { programArgs } from "std:args"
+function code(r: IoError | null): i32 {
+  if r is IoError { return r.code }
+  return 0
+}
+const a = programArgs()
+if a is string[] {
+  const d = a[0]
+  print(code(ensureDir(d + "/t/x/y")))
+  print(code(ensureDir(d + "/t/x/y")))
+  writeTextFile(d + "/f.txt", "f")
+  print(code(ensureDir(d + "/f.txt")))
+  print(code(ensureDir(d + "/f.txt/z")))
+  ensureDir(d + "/out")
+  writeTextFile(d + "/out/keep.txt", "keep")
+  runProgram("ln", ["-s", d + "/out", d + "/t/x/link"])
+  runProgram("ln", ["-s", d + "/out", d + "/rootlink"])
+  print(code(removeTree(d + "/rootlink")))
+  print(code(removeTree(d + "/rootlink/")))
+  print(code(removeTree(d + "/f.txt")))
+  print(code(removeTree(d + "/nope")))
+  print(code(removeTree(d + "/t/.")))
+  print(code(removeTree(d + "/t")))
+  print(pathExists(d + "/t") == false)
+  print(pathExists(d + "/out/keep.txt") == true)
+  print(pathExists(d + "/rootlink") == true)
+  writeTextFile(d + "/out/x.sh", "#!/bin/sh\\necho in-out\\n")
+  runProgram("chmod", ["+x", d + "/out/x.sh"])
+  const r = runProgramWith("./x.sh", [], { cwd: d + "/out" })
+  if r is ProcessOutput { print(decodeUtf8Lossy(r.stdout)) }
+  const w = runProgramWith("pwd", [], { cwd: d + "/out" })
+  if w is ProcessOutput { print(decodeUtf8Lossy(w.stdout) == d + "/out\\n") }
+  for cwd in [d + "/missing", d + "/out/keep.txt"] {
+    const m = runProgramWith("ls", [], { cwd: cwd })
+    if m is IoError { print(m.code); print(m.msg.indexOf("working directory") >= 0) }
+  }
+  const n = runProgramWith("no-such-prog-x", [], { cwd: d })
+  if n is IoError { print(n.code); print(n.msg.indexOf("working directory") >= 0) }
+  const z = runProgramWith("true", [], { cwd: null })
+  if z is ProcessOutput { print(z.code) }
+}
+`;
+
+const DIRS_WANT = "0\n0\n20\n54\n54\n54\n54\n44\n28\n0\ntrue\ntrue\ntrue\nin-out\n\ntrue\n" +
+  "44\ntrue\n54\ntrue\n44\nfalse\n0\n";
+
+Deno.test({
+  name:
+    "vl run --engine: ensureDir, removeTree and runProgramWith answer as on wasmtime, on each engine",
+  ignore: !ENABLED,
+  async fn() {
+    await withDir(async (dir) => {
+      const src = `${dir}/dirs.vl`;
+      await Deno.writeTextFile(src, DIRS_PROGRAM);
+      const go = async (engine: string, env: Record<string, string>) => {
+        const work = `${dir}/work-${engine}`;
+        await Deno.mkdir(work);
+        return await run(
+          ["run", `--engine=${engine}`, src, "--compiler", COMPILER, "--", work],
+          env,
+        );
+      };
+      const want = await go("wasmtime", {});
+      expect(`wasmtime stdout (stderr: ${want.err})`, want.out, DIRS_WANT);
+      for (const [engine, bin] of Object.entries(ENGINES)) {
+        if (bin === null) {
+          skipOrFail(engine, "dirs");
+          continue;
+        }
+        const got = await go(engine, { [ENGINE_VAR[engine]]: bin });
+        expect(`${engine} stdout (stderr: ${got.err})`, got.out, want.out);
+        expect(`${engine} exit code`, got.code, want.code);
+      }
+    });
+  },
+});
+
 Deno.test("vl run --engine: the shim implements exactly the floor rows FS_FLOOR lists", async () => {
   const table = await Deno.readTextFile(`${ROOT}/compiler/check_intrinsics.vl`);
   const block = table.slice(
@@ -149,6 +234,92 @@ Deno.test("vl run --engine: the shim implements exactly the floor rows FS_FLOOR 
     throw new Error(`parsed too few FS_FLOOR rows: ${want.length}`);
   }
   expect("the shim's floor rows", got.join(" "), want.join(" "));
+});
+
+// The shim's `__fs_rmtree__` refuses a filesystem root, the home directory and a strict ancestor of
+// the cwd on its own, whatever std checked. Only the check runs, taken from the shim's text with a
+// scratch home and cwd: nothing here removes a directory that is not empty, so a regressed check
+// reds without deleting anything.
+Deno.test("vl run --engine: the shim's rmtree check refuses a root, home and a cwd ancestor", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const shim = await Deno.readTextFile(
+    `${ROOT}/scripts/vl-host/src/engine_shim.mjs`,
+  );
+  const at = shim.indexOf("function rmtreeRoot(");
+  if (at < 0) throw new Error("engine_shim.mjs: no `function rmtreeRoot(`");
+  const src = shim.slice(at, at + shim.slice(at).indexOf("\n}\n") + 2);
+  const WASI = { EINVAL: 28, ENOTDIR: 54 };
+  const d = await Deno.makeTempDir({ prefix: "vl-rmtree-root-" });
+  const os = { homedir: () => `${d}/home` };
+  const proc = { cwd: () => `${d}/sub/deep` };
+  const make = new Function(
+    "fs",
+    "path",
+    "WASI",
+    "os",
+    "process",
+    `${src}\nreturn rmtreeRoot;`,
+  );
+  const rmtreeRoot = make(fs, path, WASI, os, proc) as (
+    p: string,
+  ) => string | number;
+  try {
+    for (const sub of ["home", "sub", "sub/deep", "sub/de"]) {
+      await Deno.mkdir(`${d}/${sub}`);
+    }
+    await Deno.writeTextFile(`${d}/f`, "f");
+    await Deno.symlink("/", `${d}/toroot`);
+    await Deno.symlink(`${d}/home`, `${d}/tohome`);
+    const up = Array(Deno.cwd().split("/").length + 1).fill("..").join("/");
+    const rows: [string, string | number][] = [
+      ["/", WASI.EINVAL],
+      ["//", WASI.EINVAL],
+      ["/.", WASI.EINVAL],
+      ["/./", WASI.EINVAL],
+      ["/..", WASI.EINVAL],
+      ["/../..", WASI.EINVAL],
+      [`${d}/../../../../../../../../..`, WASI.EINVAL],
+      [up, WASI.EINVAL],
+      [`${d}/toroot/.`, WASI.EINVAL],
+      [`${d}/toroot/./`, WASI.EINVAL],
+      [`${d}/home`, WASI.EINVAL],
+      [`${d}/home/`, WASI.EINVAL],
+      [`${d}/sub/../home`, WASI.EINVAL],
+      [`${d}/tohome/.`, WASI.EINVAL],
+      [`${d}/sub`, WASI.EINVAL],
+      [`${d}/sub/deep/..`, WASI.EINVAL],
+      [d, WASI.EINVAL],
+      [`${d}/toroot`, WASI.ENOTDIR],
+      [`${d}/toroot/`, WASI.ENOTDIR],
+      [`${d}/tohome`, WASI.ENOTDIR],
+      [`${d}/f`, WASI.ENOTDIR],
+      [`${d}/sub/deep`, `${d}/sub/deep`],
+      [`${d}/sub/deep//`, `${d}/sub/deep`],
+      [`${d}/sub/de`, `${d}/sub/de`],
+    ];
+    const bad = rows.map(([p, want]) => [p, want, rmtreeRoot(p)])
+      .filter(([, want, got]) => want !== got);
+    if (bad.length > 0) {
+      throw new Error(
+        `rmtreeRoot rows (path, want, got): ${JSON.stringify(bad)}`,
+      );
+    }
+  } finally {
+    // One entry at a time: never a recursive remove beside a link to `/`.
+    for (const e of [
+      "toroot",
+      "tohome",
+      "f",
+      "home",
+      "sub/deep",
+      "sub/de",
+      "sub",
+      "",
+    ]) {
+      await Deno.remove(`${d}/${e}`).catch(() => {});
+    }
+  }
 });
 
 Deno.test({

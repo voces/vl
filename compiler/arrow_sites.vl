@@ -16,36 +16,62 @@ import { elabTyClosed, fnTagMembers, fnTagSetOfTy } from "./check_elab_cap"
 const arrowActive: i32[] = []
 
 // Appends to `names`/`tys`, a canonical binding of `decl`, the result entry of each call of a
-// parameter the binding gives a function type, in checking order, so a call whose argument is an
-// earlier call's result reads that entry. A call left open adds none.
+// parameter the binding gives a function type, so a call whose argument is another call's result
+// reads that entry whichever parameter is declared first: each pass solves the calls still open
+// and the next runs only while one closed and another stayed open. A call left open adds none.
 export function arrowSiteEntries(decl: i32, names: string[], tys: i32[]) {
   if decl < 0 || decl >= P.nodes.length { return 0 }
   const dn = nodeAt(decl)
   if !(dn is FuncDecl) { return 0 }
-  for p in dn.fnParams {
-    const pt = arrowTyAt(p)
-    if pt >= 0 && pt < T.tys.length {
-      const pv = tyAt(pt)
-      if pv is TyVar {
-        const b = bindOf(names, tys, pv.tvName)
-        if b >= 0 && b < T.tys.length && tyAt(b) is TyFunc {
-          // Solving a site's result is a probe: it notes no hole pin.
-          const held = holePinHeldSet(true)
-          for site in arrowResultSites(pt, decl) {
-            arrowSiteEntry(site, b, names, tys)
-          }
-          holePinHeldSet(held)
-        }
-      }
-    }
+  // [added, left open] by the pass.
+  const tally = [1, 1]
+  while tally[0] > 0 && tally[1] > 0 {
+    tally[0] = 0
+    tally[1] = 0
+    for p in dn.fnParams { arrowParamEntries(p, decl, names, tys, tally) }
   }
   return 0
 }
 
+// One pass of `arrowSiteEntries` over parameter `p`'s calls, counting into `tally` the entries it
+// adds and the calls it leaves open.
+function arrowParamEntries(
+  p: i32,
+  decl: i32,
+  names: string[],
+  tys: i32[],
+  tally: i32[],
+) {
+  const pt = arrowTyAt(p)
+  if pt < 0 || pt >= T.tys.length { return 0 }
+  const pv = tyAt(pt)
+  if !(pv is TyVar) { return 0 }
+  const b = bindOf(names, tys, pv.tvName)
+  if b < 0 || b >= T.tys.length || !(tyAt(b) is TyFunc) { return 0 }
+  // Solving a site's result is a probe: it notes no hole pin.
+  const held = holePinHeldSet(true)
+  for site in arrowResultSites(pt, decl) {
+    if bindOf(names, tys, site.asName) < 0 {
+      if arrowSiteEntry(site, b, names, tys) > 0 {
+        tally[0] = tally[0] + 1
+      } else {
+        tally[1] = tally[1] + 1
+      }
+    }
+  }
+  holePinHeldSet(held)
+  return 0
+}
+
 // The entry for result hole `s` of the binding's function type `fnTy`, or each member of its set,
-// at each argument shape the call takes under `names`/`tys`. A result that is itself a
-// function value is a storage question (§10) and adds no entry.
-function arrowSiteEntry(s: ArrowSite, fnTy: i32, names: string[], tys: i32[]) {
+// at each argument shape the call takes under `names`/`tys`; 1 when it adds it. A result that is
+// itself a function value is a storage question (§10) and adds no entry.
+function arrowSiteEntry(
+  s: ArrowSite,
+  fnTy: i32,
+  names: string[],
+  tys: i32[],
+): i32 {
   if bindOf(names, tys, s.asName) >= 0 { return 0 }
   let r = -1
   for args in arrowSiteShapes(s, names, tys) {
@@ -58,7 +84,7 @@ function arrowSiteEntry(s: ArrowSite, fnTy: i32, names: string[], tys: i32[]) {
   }
   names.push(s.asName)
   tys.push(r)
-  return 0
+  return 1
 }
 
 // The closed argument types hole `s`'s call takes under `names`/`tys`: its own arguments, or,

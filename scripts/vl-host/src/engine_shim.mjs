@@ -79,7 +79,10 @@ const NEEDS = {
   __fs_write_at__: "--allow-write",
   __fs_write_from__: "--allow-write",
   __env_get__: "--allow-env",
-  __proc_run__: "--allow-run",
+  __proc_run__: "--allow-run and --allow-env",
+  __proc_run_in__: "--allow-run and --allow-env",
+  __fs_mkdirs__: "--allow-write",
+  __fs_rmtree__: "--allow-write and --allow-sys=homedir",
 };
 function errnoOf(row, e) {
   if (e && (e.name === "NotCapable" || e.name === "PermissionDenied")) {
@@ -99,6 +102,37 @@ function errnoOf(row, e) {
   if (helper && e instanceof TypeError) refuseCompanion(e);
   const code = e && typeof e.code === "string" ? (ALIAS[e.code] ?? e.code) : "";
   return WASI[code] ?? WASI.EIO;
+}
+
+// The directory `__fs_rmtree__` may remove for `p`, or the errno it answers instead: ENOTDIR for a
+// file or link; EINVAL for a filesystem root, the home directory or a strict ancestor of the cwd,
+// each compared once `.`, `..` and links are resolved. Removes nothing; tests/vl_engine_test.ts
+// runs it from this text.
+function rmtreeRoot(p) {
+  // A trailing `/` makes lstat follow a link at the root.
+  let end = p.length;
+  while (end > 1 && p[end - 1] === "/") end--;
+  const root = p.slice(0, end);
+  if (!fs.lstatSync(root).isDirectory()) return WASI.ENOTDIR;
+  const isRoot = (q) => path.isAbsolute(q) && path.dirname(q) === q;
+  if (isRoot(root)) return WASI.EINVAL;
+  const real = fs.realpathSync(root);
+  // A home or cwd that does not resolve (a removed cwd) matches nothing; a home the engine
+  // withholds is refused by errnoOf.
+  const resolved = (q) => {
+    try {
+      return fs.realpathSync(q());
+    } catch {
+      return null;
+    }
+  };
+  const home = os.homedir();
+  const cwd = resolved(() => process.cwd());
+  if (
+    isRoot(real) || (home !== "" && resolved(() => home) === real) ||
+    (cwd !== null && cwd !== real && cwd.startsWith(real + path.sep))
+  ) return WASI.EINVAL;
+  return root;
 }
 
 let helper = null;
@@ -161,6 +195,60 @@ function writeMode(p, off, data, mode) {
   }
 }
 const sigNum = (s) => os.constants.signals[s] ?? 0;
+
+// The spawn both process rows share: the argv block, run in `cwd` when one is given.
+function procRun(row, block, cwd) {
+  const parts = [];
+  let start = 0;
+  for (let i = 0; i <= block.length; i++) {
+    if (i === block.length || block[i] === 0) {
+      parts.push(block.subarray(start, i));
+      start = i + 1;
+    }
+  }
+  procIo = [EMPTY, EMPTY];
+  if (parts.length === 0 || parts[0].length === 0) {
+    errno = WASI.EINVAL;
+    return -WASI.EINVAL;
+  }
+  // Deno spawns into a `cwd` that is a file and reports a clean exit, so the directory is
+  // checked first; the native host learns the same from its `chdir`.
+  if (cwd !== undefined) {
+    try {
+      if (!fs.statSync(cwd).isDirectory()) {
+        errno = WASI.ENOTDIR;
+        return -errno;
+      }
+    } catch (e) {
+      errno = errnoOf(row, e);
+      return -errno;
+    }
+  }
+  flushOut();
+  let r;
+  try {
+    r = child.spawnSync(
+      dec.decode(parts[0]),
+      parts.slice(1).map((a) => dec.decode(a)),
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+        cwd,
+        maxBuffer: 1 << 30,
+      },
+    );
+  } catch (e) {
+    errno = errnoOf(row, e);
+    return -errno;
+  }
+  if (r.error) {
+    errno = errnoOf(row, r.error);
+    return -errno;
+  }
+  errno = 0;
+  procIo = [r.stdout ?? EMPTY, r.stderr ?? EMPTY];
+  if (r.status !== null) return r.status;
+  return r.signal ? 128 + sigNum(r.signal) : 128;
+}
 
 const floor = {
   __fs_errno__: () => errno,
@@ -323,44 +411,30 @@ const floor = {
     }
     return -errno;
   },
-  __proc_run__: (b) => {
-    const block = bytesOf(b);
-    const parts = [];
-    let start = 0;
-    for (let i = 0; i <= block.length; i++) {
-      if (i === block.length || block[i] === 0) {
-        parts.push(block.subarray(start, i));
-        start = i + 1;
-      }
-    }
-    procIo = [EMPTY, EMPTY];
-    if (parts.length === 0 || parts[0].length === 0) {
-      errno = WASI.EINVAL;
-      return -WASI.EINVAL;
-    }
-    flushOut();
-    let r;
+  __proc_run__: (b) => procRun("__proc_run__", bytesOf(b), undefined),
+  __proc_run_in__: (d, b) =>
+    procRun("__proc_run_in__", bytesOf(b), dec.decode(bytesOf(d))),
+  __fs_mkdirs__: (p) => {
     try {
-      r = child.spawnSync(
-        dec.decode(parts[0]),
-        parts.slice(1).map((a) => dec.decode(a)),
-        {
-          stdio: ["ignore", "pipe", "pipe"],
-          maxBuffer: 1 << 30,
-        },
-      );
+      // A string path: Deno's mkdirSync and rmSync take no Buffer, and a std path is UTF-8.
+      fs.mkdirSync(dec.decode(bytesOf(p)), { recursive: true });
+      errno = 0;
     } catch (e) {
-      errno = errnoOf("__proc_run__", e);
-      return -errno;
+      errno = errnoOf("__fs_mkdirs__", e);
     }
-    if (r.error) {
-      errno = errnoOf("__proc_run__", r.error);
-      return -errno;
+    return -errno;
+  },
+  // The root is read with lstat, so a file or a link there is ENOTDIR and nothing is removed;
+  // rmSync removes the links inside as links.
+  __fs_rmtree__: (p) => {
+    try {
+      const root = rmtreeRoot(dec.decode(bytesOf(p)));
+      errno = typeof root === "number" ? root : 0;
+      if (errno === 0) fs.rmSync(root, { recursive: true });
+    } catch (e) {
+      errno = errnoOf("__fs_rmtree__", e);
     }
-    errno = 0;
-    procIo = [r.stdout ?? EMPTY, r.stderr ?? EMPTY];
-    if (r.status !== null) return r.status;
-    return r.signal ? 128 + sigNum(r.signal) : 128;
+    return -errno;
   },
   __proc_out__: () => listOf(procIo[0]),
   __proc_err__: () => listOf(procIo[1]),

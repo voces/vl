@@ -455,9 +455,35 @@ Each now says so, in the shape the `concat`-vs-`+` bullet uses.
   seeking (`readFileRange` and `writeFileRange` are positional, so a stream needs none,
   and a handle waits on scope-exit cleanup, Q1); no truncating to a length (Q5); no ranged
   TEXT read, since a byte range can split a UTF-8 sequence; no metadata beyond
-  file-or-directory and size; no mkdir, remove, rename or symlink inspection — each is a
-  floor intrinsic that does not exist, and a std wrapper for a syscall VL cannot make is
+  file-or-directory and size; no rename, single-file remove or symlink inspection — each is
+  a floor intrinsic that does not exist, and a std wrapper for a syscall VL cannot make is
   a name that fails at emit.
+- **`ensureDir` and `removeTree` (2026-12-04, IC-9 P5).** Two floor rows, `__fs_mkdirs__` and
+  `__fs_rmtree__`, each `0` or `-errno`. The consumer is `tests/vl/support/harness.vl`, which
+  spawned `sh`, `rm` and `mkdir` for every scratch directory.
+  - `ensureDir`, not `createDir` (std-api-reviewer, shapes pass): "create" reads as an exclusive
+    create, and an existing directory here is success, so "mkdir as a lock" would succeed twice
+    silently. `createDir` stays free for an exclusive create. No boolean `parents` flag: it
+    always creates them. `EEXIST` is exported so its error arm can be spelled.
+  - `removeTree` refuses a root that is not a real directory (`ENOTDIR`, read with `lstat`):
+    std has no single-file remove, the most destructive call in std should fail loudly on the
+    wrong path, and one rule ("the root is a directory") replaces three. Links inside are
+    removed as links and never followed (Rust's `remove_dir_all`, node's `rmSync`). A last
+    part of `.` or `..` is `EINVAL` in std itself, so no engine empties `.` before failing to
+    remove it. It stops at the first error and keeps what it removed; the floor answers one
+    errno, so the message names only the root. `ENOTEMPTY` is named but not exported: only
+    another writer filling the tree mid-walk produces it.
+  - Every engine agrees byte for byte (`tests/vl_engine_test.ts`). The JS shim passes these two
+    a string path: Deno's `mkdirSync`/`rmSync` take no `Buffer`, and a std path is UTF-8.
+  - The floor refuses on its own, in every engine and whatever std checked, a directory that
+    resolves (`.`, `..`, links) to a filesystem root, the home directory, or a strict ancestor of
+    the cwd: `EINVAL`, removing nothing (#11720 for the root, after a red control on std's guard
+    deleted `/etc` in a lane's container; home and cwd after it; coordinator ruling, 2026-12-04).
+    It only refuses, and it reads launch state only: no std export moves the cwd. The cwd itself
+    may go, since removing the directory you work in is a normal cleanup. The home directory is
+    `home_dir()` on the host and `os.homedir()` on JS engines, both falling back to the passwd
+    entry when `$HOME` is unset. The message is the generic `failed()` one: the floor answers one
+    errno, and a second channel for the cause would cost more than it tells.
 
 ## `std:process`
 
@@ -509,10 +535,27 @@ Each now says so, in the shape the `concat`-vs-`+` bullet uses.
   `vl check`-clean program becoming invalid wasm (`exit(3)` and
   `function bail(n: i32) { exit(n) }`). Both now ask `fsRetIsVoid` on the slot rather than
   a spelling; the two positions are pinned by `tests/vl_std_process_test.ts`.
+- **`runProgramWith` and `ProcessOptions` (2026-12-04, IC-9 P5).** A working directory is the
+  floor row `__proc_run_in__(dir, argv)`; its streams come back through `__proc_out__` and
+  `__proc_err__` as `__proc_run__`'s do.
+  - An options record, not `runProgramIn(dir, cmd, args)` (std-api-reviewer, shapes pass): two
+    adjacent strings swap without a type error, and each later option (environment overrides
+    are the likely next one) would need a new name. A record literal may leave a nullable field
+    out, so a later `env: … | null` field breaks no call site. `runProgram`'s own signature is
+    unchanged: an optional parameter would break a caller holding it as a function value. It is
+    std's first options record; `ProcessOptions` pairs with `ProcessOutput`.
+  - A missing working directory and a missing program are both `ENOENT` from every host, so on
+    `ENOENT`/`ENOTDIR` std asks `pathKind(cwd)` once, after the failure, and names the
+    directory when it is the cause. A success costs nothing and cannot race it.
+  - `cmd` and relative arguments resolve from `cwd` on every engine, which is what the harness's
+    `cd "$0" && exec "$@"` gave. Deno spawns into a `cwd` that is a file and reports a clean
+    exit, so the JS shim checks the directory first; the native host learns it from `chdir`.
+  - On Deno every spawn needs `--allow-env` as well as `--allow-run`: `spawnSync` reads the
+    environment it hands the child. Before this, a program that spawned without also calling
+    `getEnv` was refused on Deno; the floor parity program called `getEnv` and hid it.
 - **Not here, and why:** no shell (the block is an argv, so nothing expands or splits); no
-  stdin; no streaming, pipelines or background processes; no working directory and no
-  environment overrides — the last two are the most likely next ask and neither of the two
-  scheduled script ports needs them.
+  stdin; no streaming, pipelines or background processes; no environment overrides — the
+  likely next `ProcessOptions` field, which no consumer needs yet.
 
 ## `std:env`
 
