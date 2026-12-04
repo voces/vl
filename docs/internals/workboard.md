@@ -1120,7 +1120,7 @@ row where the byte band is fine-grained enough to notice added per-iteration wor
 
 ### Phase 2 — a CPU-time baseline
 
-`scripts/p7-time.sh` is the primitive: interleaved min+median of **user+sys CPU
+`scripts/p7-time.sh` (removed in #11798; in git history) is the primitive: interleaved min+median of **user+sys CPU
 milliseconds**, with stdout equality asserted across modules before any timing.
 
 CPU time is the load-bearing choice. Measured on this box at **load average ~100**

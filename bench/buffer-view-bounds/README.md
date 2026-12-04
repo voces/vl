@@ -117,7 +117,7 @@ and the speed are not a trade.
 
 `scale-seedtwice` is `scale-view` with the idempotent seed helper called twice
 and no other difference. Its own interleaved run against `scale-view`, CPU-time
-median of 5 reps with the R=0 control subtracted (`scripts/p7-time.sh`, which
+median of 5 reps with the R=0 control subtracted (`scripts/p7-time.sh` (removed in #11798; in git history), which
 reports user+sys rather than wall because this box swings ~2.5x under
 contention — the numbers below were taken at loadavg 5-27 and moved <3% across
 reps):

@@ -488,7 +488,10 @@ and the PR that earns it rewrites the baseline with a ledger line of its own.
 
 **`legacy-emit-lines` may only fall, with no ledger** (coordinator ruled, 2026-12-04): the code
 lines of `wasmEmit.vl` and every `emit_*.vl` but the ones the IR path owns (the `emit_plan_*`
-layer both emitters read, `emit_inst_key.vl`, `emit_dts.vl`). New semantics belong in `ir_*.vl`.
+layer both emitters read, `emit_inst_key.vl`, `emit_dts.vl`, and `emit_rep.vl`, the type-to-rep
+reader, moved by a coordinator ruling on 2026-12-04 as a reclassification, not a deletion). New
+semantics belong in `ir_*.vl`. `ir-build-legacy-imports` counts only names from `wasmEmit.vl` and
+the legacy `emit_*.vl`, so an import from an `IR_OWNED` file is not a legacy import.
 `--write-baseline` never writes a rise of this row. Both sets are explicit lists in the script
 (`LEGACY_EMIT`, `IR_OWNED`): a `compiler/emit_*.vl` in neither fails the run until it is
 classified, and moving a file between them needs a coordinator ruling named in the PR body.
