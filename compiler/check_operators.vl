@@ -83,6 +83,7 @@ import {
   mkUnary,
   nodeAt,
   valueIfAdd,
+  nodeChildren,
 } from "./ast"
 import {
   narrowedFromTySet,
@@ -553,7 +554,7 @@ import {
 } from "./check_union_mint"
 import { isWideLitJoin } from "./check_wide_lits"
 import { cwUseInOtherFrame, fnDeclIx } from "./check_write_scan"
-import { identDeclOf, sidOfNode } from "./symbols"
+import { identDeclOf, listIsOpenOnly, sidOfNode } from "./symbols"
 import {
   arrElemValueTy,
   flattenVariantsInto,
@@ -3504,6 +3505,94 @@ function isPinnedDecl(d: i32): boolean {
   }
 }
 
+// Whether an argument the function enclosing list test `ix` is handed at the tested parameter may
+// be an empty list literal returned by a call: a callee returning one, or returning a parameter
+// some call of it hands one (D18397).
+function listTestReturnOpen(ix: i32): boolean {
+  const o = i32ListIndexOf(listIsOwnNode, ix)
+  if o < 0 { return false }
+  const d = listIsOwnDecl[o]
+  const pos = listIsOwnPos[o]
+  if d < 0 { return false }
+  const seen: i32[] = []
+  let c = 0
+  while c < listCallDecl.length {
+    if listCallDecl[c] == d && (pos < 0 || listCallPos[c] == pos || listCallPos[c] < 0) {
+      const a = parenPeelIx(listCallArg[c])
+      if a >= 0 && nodeAt(a) is Call && lroYieldsEmpty(a, seen) { return true }
+    }
+    c = c + 1
+  }
+  return false
+}
+
+let lroCalls: {[i32]: i32[]} = Map()
+let lroCollected = false
+let lroRoot = -1
+
+// Whether expression `x` may be an empty list literal: one itself, or a direct call whose function
+// returns one; `seen` holds the functions already asked.
+function lroYieldsEmpty(x: i32, seen: i32[]): boolean {
+  const e = parenPeelIx(x)
+  if e < 0 || e >= P.nodes.length { return false }
+  const n = nodeAt(e)
+  if n is ArrayLit { return n.arrElems.length == 0 }
+  if !(n is Call) { return false }
+  const f = identFnDeclOf(n.callFn)
+  if f < 0 || i32ListHas(seen, f) { return false }
+  seen.push(f)
+  const fd = nodeAt(f)
+  if !(fd is FuncDecl) { return false }
+  const rets: i32[] = []
+  lroReturns(fd.fnBody, rets)
+  for r in rets {
+    if lroYieldsEmpty(r, seen) { return true }
+    const rv = parenPeelIx(r)
+    const k = if rv >= 0 && nodeAt(rv) is Ident { i32ListIndexOf(fd.fnParams, identDeclOf(rv)) } else { -1 }
+    if k >= 0 {
+      for call in lroCallsOf(f) {
+        const cn = nodeAt(call)
+        if cn is Call && k < cn.callArgs.length && lroYieldsEmpty(cn.callArgs[k], seen) { return true }
+      }
+    }
+  }
+  return false
+}
+
+// The values the `return`s under `ix` give, outside any nested function.
+function lroReturns(ix: i32, out: i32[]) {
+  if ix < 0 || ix >= P.nodes.length { return 0 }
+  const n = nodeAt(ix)
+  if n is FuncDecl { return 0 }
+  if n is RetStmt && n.retArg >= 0 { out.push(n.retArg) }
+  for k in nodeChildren(ix) { lroReturns(k, out) }
+  return 0
+}
+
+// The calls of function `f` in the program, gathered on the first ask.
+function lroCallsOf(f: i32): i32[] {
+  if !lroCollected {
+    lroCollected = true
+    lroCollect(lroRoot)
+  }
+  return lroCalls[f] ?? []
+}
+
+function lroCollect(ix: i32) {
+  if ix < 0 || ix >= P.nodes.length { return 0 }
+  const n = nodeAt(ix)
+  if n is Call {
+    const f = identFnDeclOf(n.callFn)
+    if f >= 0 {
+      const xs = lroCalls[f] ?? []
+      xs.push(ix)
+      lroCalls[f] = xs
+    }
+  }
+  for k in nodeChildren(ix) { lroCollect(k) }
+  return 0
+}
+
 // A call argument the function enclosing `is` test `ix` is handed that no annotation or write
 // fixed: an empty literal, or a list the unbound default settled; -1 for none. Where the test
 // reads a parameter, only an argument at that parameter's position counts. With `apartOnly`, an
@@ -3633,7 +3722,10 @@ let listIsPinDone = false
 // meeting the tested element is tested as `never`, as the annotated spelling is; any other a fixed
 // list reaches answers per instance (`listIsFixedReached`). One an empty literal also reaches is
 // refused at the fixed call, naming the literal.
-export function settleListIsPins() {
+export function settleListIsPins(rootIx: i32) {
+  lroCalls = Map()
+  lroCollected = false
+  lroRoot = rootIx
   listIsPinDone = true
   // A disjoint pin whose list the unbound default settled is an open list after all.
   let q = 0
@@ -3683,7 +3775,11 @@ export function settleListIsPins() {
     if listIsPinFixed[k] > 0 && (noOpen || litAt < 0) {
       listIsFixedReachSet.push(ix)
     }
-    if allApart && noOpen {
+    if allApart && noOpen && listTestReturnOpen(ix) {
+      // An empty literal may reach the test through a call's return: the test stays a runtime one,
+      // which only a list carrying the open mark passes (D18397).
+      listIsOpenOnly.push(ix)
+    } else if allApart && noOpen {
       listIsNeverSet.push(ix)
       settleIsNever(ix)
     } else if mixed && litAt >= 0 {
