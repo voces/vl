@@ -11,6 +11,7 @@ function want(name: string, src: string, out: string[]) {
   }
 }
 
+// unfiled: D18446 (ISSUES-7 files its row)
 // D18446 (D17968's ruling): a write pins an unwritten list's element whether or not the code holding
 // it runs, a loop body over the empty list included.
 test("oracle: a write in a loop body never entered pins the list (D18446)", () => {
