@@ -34,21 +34,23 @@
 //
 // PURE — no seed, no binary, no network. It runs in the `ci` job.
 
-import { ROOT } from "./support/tree.ts";
+import { readdirSync, readFileSync } from "node:fs";
+import { test } from "node:test";
+import { ROOT } from "../support/tree.ts";
 
 import {
   hasImports,
   hasTemplateHole,
   MODULE_LINE_KEYWORDS,
   needsModules,
-} from "../compiler/moduleGate.ts";
-import { GATE_CASES } from "./support/moduleGateCases.ts";
+} from "../../../compiler/moduleGate.ts";
+import { GATE_CASES } from "../../support/moduleGateCases.ts";
 
 const assert = (cond: boolean, msg: string): void => {
   if (!cond) throw new Error(msg);
 };
 
-const read = (rel: string): string => Deno.readTextFileSync(`${ROOT}/${rel}`);
+const read = (rel: string): string => readFileSync(`${ROOT}/${rel}`, "utf8");
 
 const CLI_UTIL = "compiler/cli_util.vl";
 const MAIN_RS = "scripts/vl-host/src/main.rs";
@@ -60,7 +62,7 @@ const sorted = (xs: Iterable<string>): string[] => [...new Set(xs)].sort();
 
 // ── 1. the shared TS implementation answers the table ─────────────────────────
 
-Deno.test("module-gate: the shared TS gate answers every row of the table", () => {
+test("module-gate: the shared TS gate answers every row of the table", () => {
   for (const c of GATE_CASES) {
     const got = needsModules(c.source);
     assert(
@@ -97,7 +99,7 @@ Deno.test("module-gate: the shared TS gate answers every row of the table", () =
 
 // ── 2. sites 3 and 4 are ONE module, not two copies ───────────────────────────
 
-Deno.test("module-gate: both TS consumers import the shared gate and define no twin", () => {
+test("module-gate: both TS consumers import the shared gate and define no twin", () => {
   for (const rel of [LSP_CHECKER]) {
     const src = read(rel);
     assert(
@@ -115,14 +117,14 @@ Deno.test("module-gate: both TS consumers import the shared gate and define no t
   }
 });
 
-Deno.test("module-gate: no fifth implementation has appeared", () => {
+test("module-gate: no fifth implementation has appeared", () => {
   const scan = (dir: string): string[] => {
     const out: string[] = [];
-    for (const e of Deno.readDirSync(`${ROOT}/${dir}`)) {
-      if (!e.isFile || !e.name.endsWith(".ts")) continue;
+    for (const e of readdirSync(`${ROOT}/${dir}`, { withFileTypes: true })) {
+      if (!e.isFile() || !e.name.endsWith(".ts")) continue;
       const rel = `${dir}/${e.name}`;
       if (rel === GATE_TS) continue;
-      const src = Deno.readTextFileSync(`${ROOT}/${rel}`);
+      const src = readFileSync(`${ROOT}/${rel}`, "utf8");
       if (/(const|function)\s+(hasImports|needsModules)\s*[=(]/.test(src)) out.push(rel);
     }
     return out;
@@ -155,7 +157,7 @@ const declText = (src: string, header: string, rel: string): string => {
   return rest.slice(0, next < 0 ? rest.length : next);
 };
 
-Deno.test("module-gate: compiler/cli_util.vl arms exactly the shared keyword set", () => {
+test("module-gate: compiler/cli_util.vl arms exactly the shared keyword set", () => {
   const body = declText(read(CLI_UTIL), "export function cliLineIsImport(", CLI_UTIL);
   const arms = sorted(
     [...body.matchAll(/cliLineStartsKwBrace\(\s*line\s*,\s*"([^"]+)"\s*\)/g)].map((m) => m[1]),
@@ -174,7 +176,7 @@ Deno.test("module-gate: compiler/cli_util.vl arms exactly the shared keyword set
   );
 });
 
-Deno.test("module-gate: scripts/vl-host/src/main.rs arms exactly the shared keyword set", () => {
+test("module-gate: scripts/vl-host/src/main.rs arms exactly the shared keyword set", () => {
   const src = read(MAIN_RS);
   const at = src.indexOf("let has_imports = source.lines().any(");
   assert(at >= 0, `${MAIN_RS}: could not find the \`has_imports\` gate — extraction is stale`);
@@ -207,7 +209,7 @@ Deno.test("module-gate: scripts/vl-host/src/main.rs arms exactly the shared keyw
 // a gate that answers `false` where the compiler answers `true` fails SILENTLY,
 // which is the whole reason this file exists.
 
-Deno.test("module-gate: both mirrored hole scans skip comments and scan BOTH literal forms", () => {
+test("module-gate: both mirrored hole scans skip comments and scan BOTH literal forms", () => {
   const checks: [string, string, [string, string][]][] = [
     [CLI_UTIL, "export function cliHasTplHole(", [
       ["a `//` comment skip", "s[i + 1] == '/'"],
@@ -243,7 +245,7 @@ Deno.test("module-gate: both mirrored hole scans skip comments and scan BOTH lit
 
 // ── 5. the stale comment that stood in for a guard must not come back ─────────
 
-Deno.test("module-gate: no source claims the gate is `import {` only", () => {
+test("module-gate: no source claims the gate is `import {` only", () => {
   const stale = "Mirrors the Rust host's module gate: a LINE-LEADING `import {`";
   for (const rel of [LSP_CHECKER, CORPUS_ORACLE, GATE_TS, CLI_UTIL, MAIN_RS]) {
     assert(

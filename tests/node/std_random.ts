@@ -9,24 +9,26 @@
 //
 // @test-timing native
 
-import { makeTempDir } from "./support/filePath.ts";
-import { COMPILER, ROOT, VL, exists } from "./support/tree.ts";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { commandAsync, COMPILER, exists, ROOT, VL } from "./support/tree.ts";
 
 const STD = `${ROOT}/std`;
 
-const GATED = Deno.env.get("SELFHOST_NATIVE_ALIGN") === "1";
+const GATED = process.env.SELFHOST_NATIVE_ALIGN === "1";
 const ENABLED = GATED && exists(VL) && exists(COMPILER);
 if (GATED && !ENABLED) {
   console.warn("[vl-std-random] skipped — missing vl binary or seed wasm.");
 }
 
 const vl = async (args: string[]): Promise<string> => {
-  const { code, stdout, stderr } = await new Deno.Command(VL, {
+  const { code, stdout, stderr } = await commandAsync(VL, {
     args,
-    stdout: "piped",
-    stderr: "piped",
     env: { RUST_BACKTRACE: "0", NO_COLOR: "1", VL_STD: STD },
-  }).output();
+  });
   const dec = new TextDecoder();
   if (code !== 0) {
     throw new Error(`\`vl ${args.join(" ")}\` exited ${code}\n${dec.decode(stdout)}\n${dec.decode(stderr)}`);
@@ -35,13 +37,13 @@ const vl = async (args: string[]): Promise<string> => {
 };
 
 const withProgram = async <T>(src: string, f: (entry: string, dir: string) => Promise<T>): Promise<T> => {
-  const dir = await makeTempDir({ prefix: "vl_random_" });
+  const dir = mkdtempSync(join(tmpdir(), "vl_random_"));
   try {
     const entry = `${dir}/probe.vl`;
-    await Deno.writeTextFile(entry, src);
+    writeFileSync(entry, src);
     return await f(entry, dir);
   } finally {
-    await Deno.remove(dir, { recursive: true });
+    rmSync(dir, { recursive: true, force: true });
   }
 };
 
@@ -83,9 +85,9 @@ const REFERENCE_1234567 = [
   0xE3B8346708CB5ECDn,
 ];
 
-Deno.test({
-  name: "std:random: the SplitMix64 oracle reproduces the reference outputs",
-  fn: () => {
+test(
+  "std:random: the SplitMix64 oracle reproduces the reference outputs",
+  () => {
     const got = splitmix(1234567n, 5);
     for (let i = 0; i < 5; i++) {
       if (got[i] !== REFERENCE_1234567[i]) {
@@ -93,7 +95,7 @@ Deno.test({
       }
     }
   },
-});
+);
 
 const STREAM_SRC = `import { Rng } from "std:random"
 import { toString } from "std:fmt"
@@ -158,10 +160,10 @@ const derived = (): string[] => {
   return out;
 };
 
-Deno.test({
-  name: "std:random: Rng's stream and its derived draws are the specified ones",
-  ignore: !ENABLED,
-  fn: async () => {
+test(
+  "std:random: Rng's stream and its derived draws are the specified ones",
+  { skip: !ENABLED },
+  async () => {
     const got = await withProgram(STREAM_SRC, async (entry) =>
       lines(await vl(["run", entry, "--compiler", COMPILER]))
     );
@@ -172,7 +174,7 @@ Deno.test({
     expectAll("stream", got, want);
     if (got[0] !== signed(REFERENCE_1234567[0])) throw new Error(`first output ${got[0]}`);
   },
-});
+);
 
 // Two calls of 4,099 bytes each (not a multiple of 8, so the tail path runs) plus the edges.
 const BYTES_SRC = `import { randomBytes } from "std:random"
@@ -210,33 +212,33 @@ const checkBytes = (host: string, out: string[]) => {
   if (ones < 15000 || ones > 17800) throw new Error(`${host}: ${ones} of 32792 bits set`);
 };
 
-Deno.test({
-  name: "std:random: randomBytes on wasmtime (`vl run`)",
-  ignore: !ENABLED,
-  fn: async () => {
+test(
+  "std:random: randomBytes on wasmtime (`vl run`)",
+  { skip: !ENABLED },
+  async () => {
     const out = await withProgram(BYTES_SRC, async (entry) =>
       lines(await vl(["run", entry, "--compiler", COMPILER]))
     );
     checkBytes("wasmtime", out);
   },
-});
+);
 
 const hasNode = (() => {
   try {
-    return new Deno.Command("node", { args: ["--version"], stdout: "null", stderr: "null" }).outputSync().success;
+    return spawnSync("node", ["--version"]).status === 0;
   } catch {
     return false;
   }
 })();
 
-Deno.test({
-  name: "std:random: randomBytes on a JavaScript engine (`vl run --engine=node`)",
-  ignore: !ENABLED || !hasNode,
-  fn: async () => {
+test(
+  "std:random: randomBytes on a JavaScript engine (`vl run --engine=node`)",
+  { skip: !ENABLED || !hasNode },
+  async () => {
     const out = await withProgram(BYTES_SRC, async (entry) =>
       lines(await vl(["run", entry, "--engine=node", "--compiler", COMPILER]))
     );
     checkBytes("node", out);
   },
-});
+);
 
