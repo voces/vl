@@ -21,9 +21,10 @@ const [cases, out, verdicts] = process.argv.slice(2);
 const flag = (n: string) => { const a = process.argv.slice(2), i = a.indexOf(n); return i >= 0 ? a[i + 1] : ""; };
 // `--gen inst` reads gen_inst.ts's cells (`gi_`), else gen_fnval.ts's (`fv_` and composed `fc_`).
 const GEN = flag("--gen") || "fnval";
-const AXES: Record<string, readonly string[]> = GEN === "inst" ? inst.AXES : fnval.AXES;
-const PRODUCT = GEN === "inst" ? "gi_" : "fv_";
-const CELL = GEN === "inst" ? /^gi_/ : /^f[vc]_/;
+// `--gen typed` reads gen_typed.ts's cells (`gt_s<seed>_<k>`): no axes, a cell is named by its seed.
+const AXES: Record<string, readonly string[]> = GEN === "inst" ? inst.AXES : GEN === "typed" ? {} : fnval.AXES;
+const PRODUCT = GEN === "inst" ? "gi_" : GEN === "typed" ? "gt_" : "fv_";
+const CELL = GEN === "inst" ? /^gi_/ : GEN === "typed" ? /^gt_/ : /^f[vc]_/;
 const names = Object.keys(AXES);
 
 // A compiler message without its path and position, so two cells failing alike read alike.
@@ -95,7 +96,7 @@ console.log(`fnval: ${total} cells, ${total - rows.length} AGREE, PARSE ${by.get
 for (const r of rows) console.log(`  ${r.verdict.padEnd(13)} ${r.tuple}\n    ${r.msg}`);
 
 // Each axis value's share of the failing cells, against its share of all cells.
-if (rows.length > 0) {
+if (rows.length > 0 && GEN !== "typed") {
   const all = new Map<string, number>(), bad = new Map<string, number>();
   for (const e of readdirSync(cases, { withFileTypes: true })) {
     if (!e.name.startsWith(PRODUCT)) continue;
@@ -125,7 +126,7 @@ if (classes) {
     const grew = hits[i] > Math.max(2 * u.last, u.last + 4);
     console.log(`fnval rule ${u.row} ${u.cls} matched ${hits[i]} (last ${u.last})${grew ? " GREW" : ""}`);
   });
-  const lines = rows.filter((r) => !filed(r)).map((r) => `${classOf(r.verdict, r.msg)}\t${r.cell.startsWith("fc_") ? r.cell : r.tuple}`);
+  const lines = rows.filter((r) => !filed(r)).map((r) => `${classOf(r.verdict, r.msg)}\t${r.cell.startsWith("fc_") || r.cell.startsWith("gt_") ? r.cell : r.tuple}`);
   const tracked = rows.filter(filed).length;
   console.log(`fnval: ${tracked} failing cell(s) known/ tracks`);
   writeFileSync(classes, lines.sort().join("\n") + (lines.length ? "\n" : ""));

@@ -1,0 +1,747 @@
+// A recursive, type-directed generator of well-typed VL programs, aimed at function values and
+// generic instances (soundness-architecture-review-2026-11-30.md §4.5). An expression of a type is
+// an introduction of that type or an elimination path from any value in scope whose type contains
+// it, so a function value reaches every holder and delivery position by recursion, not by a list.
+// Generic functions are written once and spelled declared (`<A>`) or hole (annotations erased).
+// The programs carry no expectation; the oracle supplies it.
+// Kind: generator
+//
+//   node scripts/oracle/gen_typed.ts <out-dir> [--seed S] [--count N] [--tags]
+// Cell `k` of seed `S` is `gt_s<S>_<k>.vl`; the same (S, k) writes the same bytes. `--tags` also
+// writes each cell's productions to `<cell>.tags`, one per line (the coverage report reads them).
+
+import { mkdirSync, writeFileSync } from "node:fs";
+import process from "node:process";
+import { fileURLToPath } from "node:url";
+import { Rng } from "./gen_hof.ts";
+
+// ---- types ----------------------------------------------------------------------------------
+
+export type Ty =
+  | { k: "i32" } | { k: "f64" } | { k: "str" } | { k: "bool" }
+  | { k: "list"; e: Ty } | { k: "map"; v: Ty } | { k: "rec"; name: string | null; fs: [string, Ty][] }
+  | { k: "fn"; ps: Ty[]; r: Ty } | { k: "opt"; t: Ty } | { k: "var"; n: string } | { k: "union"; ts: Ty[] };
+
+const I32: Ty = { k: "i32" }, F64: Ty = { k: "f64" }, STR: Ty = { k: "str" }, BOOL: Ty = { k: "bool" };
+
+export function tyEq(a: Ty, b: Ty): boolean {
+  if (a.k !== b.k) return false;
+  switch (a.k) {
+    case "i32": case "f64": case "str": case "bool": return true;
+    case "list": return tyEq(a.e, (b as typeof a).e);
+    case "map": return tyEq(a.v, (b as typeof a).v);
+    case "opt": return tyEq(a.t, (b as typeof a).t);
+    case "var": return a.n === (b as typeof a).n;
+    case "union": return a.ts.length === (b as typeof a).ts.length && a.ts.every((t, i) => tyEq(t, (b as typeof a).ts[i]));
+    case "rec": {
+      const fs = (b as typeof a).fs;
+      return a.fs.length === fs.length && a.fs.every(([n, t], i) => fs[i][0] === n && tyEq(t, fs[i][1]));
+    }
+    case "fn": {
+      const o = b as typeof a;
+      return a.ps.length === o.ps.length && a.ps.every((p, i) => tyEq(p, o.ps[i])) && tyEq(a.r, o.r);
+    }
+  }
+}
+
+export function hasVar(t: Ty): boolean {
+  switch (t.k) {
+    case "i32": case "f64": case "str": case "bool": return false;
+    case "var": return true;
+    case "union": return false;
+    case "list": return hasVar(t.e);
+    case "map": return hasVar(t.v);
+    case "opt": return hasVar(t.t);
+    case "rec": return t.fs.some(([, f]) => hasVar(f));
+    case "fn": return t.ps.some(hasVar) || hasVar(t.r);
+  }
+}
+
+function hasFn(t: Ty): boolean {
+  switch (t.k) {
+    case "i32": case "f64": case "str": case "bool": case "var": case "union": return false;
+    case "fn": return true;
+    case "list": return hasFn(t.e);
+    case "map": return hasFn(t.v);
+    case "opt": return hasFn(t.t);
+    case "rec": return t.fs.some(([, f]) => hasFn(f));
+  }
+}
+
+// The spelling of a type. A function or union inside a list, union or result is parenthesised.
+export function tyStr(t: Ty): string {
+  const inner = (u: Ty) => (u.k === "fn" || u.k === "opt" || u.k === "union" ? `(${tyStr(u)})` : tyStr(u));
+  switch (t.k) {
+    case "i32": return "i32";
+    case "f64": return "f64";
+    case "str": return "string";
+    case "bool": return "boolean";
+    case "var": return t.n;
+    case "union": return t.ts.map(inner).join(" | ");
+    case "list": return `${inner(t.e)}[]`;
+    case "map": return `{[string]: ${tyStr(t.v)}}`;
+    case "opt": return `${t.t.k === "fn" ? `(${tyStr(t.t)})` : tyStr(t.t)} | null`;
+    case "rec": return t.name ?? `{ ${t.fs.map(([n, f]) => `${n}: ${tyStr(f)}`).join(", ")} }`;
+    case "fn": return `(${t.ps.map((p, i) => `p${i}: ${tyStr(p)}`).join(", ")}) => ${inner(t.r)}`;
+  }
+}
+
+function subst(t: Ty, s: Map<string, Ty>): Ty {
+  switch (t.k) {
+    case "i32": case "f64": case "str": case "bool": return t;
+    case "var": return s.get(t.n) ?? t;
+    case "union": return t;
+    case "list": return { k: "list", e: subst(t.e, s) };
+    case "map": return { k: "map", v: subst(t.v, s) };
+    case "opt": return { k: "opt", t: subst(t.t, s) };
+    case "rec": return { k: "rec", name: null, fs: t.fs.map(([n, f]) => [n, subst(f, s)] as [string, Ty]) };
+    case "fn": return { k: "fn", ps: t.ps.map((p) => subst(p, s)), r: subst(t.r, s) };
+  }
+}
+
+// Binds the generic's variables in `pat` so it equals `t`; false when they cannot agree.
+function unify(pat: Ty, t: Ty, vars: Set<string>, s: Map<string, Ty>): boolean {
+  if (pat.k === "var" && vars.has(pat.n)) {
+    const b = s.get(pat.n);
+    if (b) return tyEq(b, t);
+    s.set(pat.n, t);
+    return true;
+  }
+  if (pat.k !== t.k) return false;
+  switch (pat.k) {
+    case "i32": case "f64": case "str": case "bool": return true;
+    case "var": return pat.n === (t as typeof pat).n;
+    case "union": return tyEq(pat, t);
+    case "list": return unify(pat.e, (t as typeof pat).e, vars, s);
+    case "map": return unify(pat.v, (t as typeof pat).v, vars, s);
+    case "opt": return unify(pat.t, (t as typeof pat).t, vars, s);
+    case "rec": {
+      const fs = (t as typeof pat).fs;
+      return pat.fs.length === fs.length && pat.fs.every(([n, f], i) => fs[i][0] === n && unify(f, fs[i][1], vars, s));
+    }
+    case "fn": {
+      const o = t as typeof pat;
+      return pat.ps.length === o.ps.length && pat.ps.every((p, i) => unify(p, o.ps[i], vars, s)) && unify(pat.r, o.r, vars, s);
+    }
+  }
+}
+
+// ---- the tree the minimiser edits -----------------------------------------------------------
+
+// An expression keeps its type and the smallest expression of that type in its scope, so the
+// minimiser can replace it and stay well-typed. A statement is deletable unless it declares a name.
+export type Node = string | Ex | Blk;
+export interface Ex { kind: "e"; ty: Ty; parts: Node[]; leaf: string | null }
+// A declaration also carries its annotation's text (`ann`) and name, so an ablation can write or
+// erase the annotation and swap `let` for `const`.
+export interface St { kind: "s"; parts: Node[]; alt?: Node[]; useAlt?: boolean; tag?: string; ann?: string; name?: string }
+export interface Blk { kind: "b"; stmts: St[] }
+
+const ex = (ty: Ty, parts: Node[], leaf: string | null): Ex => ({ kind: "e", ty, parts, leaf });
+const st = (...parts: Node[]): St => ({ kind: "s", parts });
+// A return is never deleted: a body without one is a different program, not a smaller one.
+const ret = (e: Ex): St => ({ kind: "s", parts: ["return ", e], tag: "return" });
+
+export function render(n: Node, ind = ""): string {
+  if (typeof n === "string") return n;
+  if (n.kind === "e") return n.parts.map((p) => render(p, ind)).join("");
+  if (n.kind === "s") return (n.useAlt && n.alt ? n.alt : n.parts).map((p) => render(p, ind)).join("");
+  if (n.stmts.length === 0) return "{}";
+  return "{\n" + n.stmts.map((s) => ind + "  " + render(s, ind + "  ")).join("\n") + "\n" + ind + "}";
+}
+export function renderProgram(top: Blk): string {
+  return top.stmts.map((s) => render(s, "")).join("\n") + "\n";
+}
+
+// ---- scopes ---------------------------------------------------------------------------------
+
+interface Var { name: string; ty: Ty; mut: boolean }
+interface TopFn { name: string; vars: string[]; ps: Ty[]; r: Ty; hole: boolean }
+interface Scope {
+  vars: Var[];
+  fns: TopFn[];
+  // The type variables in scope: a generic body's. Annotations naming one are not written, so the
+  // body is legal in both of its spellings.
+  tvars: string[];
+  // Inside a `for` body: no push and no effect call, so no loop can grow the list it walks.
+  inLoop: boolean;
+  frame: string;
+  // Inside a lambda: a call reaches only an immutable binding, a parameter or a named function,
+  // so no closure can reach itself through a cell written after it was made.
+  inLambda: boolean;
+  // The lists this frame made itself; only they may grow, so no callee grows a list its caller walks.
+  owned: Set<string>;
+}
+const child = (s: Scope, over: Partial<Scope> = {}): Scope => ({ ...s, vars: [...s.vars], ...over });
+
+class NoGen extends Error {}
+
+const FIELDS = ["a", "b", "c"];
+const KEYS = ["k0", "k1"];
+
+export class Gen {
+  r: Rng;
+  n = 0;
+  tags = new Set<string>();
+  recs: { name: string; ty: Ty }[] = [];
+  constructor(seed: number) { this.r = new Rng(seed); }
+  fresh(p: string): string { return `${p}${this.n++}`; }
+  tag(t: string) { this.tags.add(t); }
+
+  // A random type of depth at most `d`, over the scope's type variables.
+  ty(sc: Scope, d: number, base = true): Ty {
+    const leaves: Ty[] = [I32, I32, STR, F64, BOOL, ...sc.tvars.map((n) => ({ k: "var", n }) as Ty)];
+    if (d <= 0 || (base && this.r.chance(0.4))) return this.r.pick(leaves);
+    switch (this.r.int(7)) {
+      case 6: {
+        const pool: Ty[] = [I32, STR, F64, BOOL, { k: "list", e: I32 }, { k: "list", e: STR }];
+        const a = this.r.int(pool.length);
+        const b = (a + 1 + this.r.int(pool.length - 1)) % pool.length;
+        return { k: "union", ts: [pool[a], pool[b]] };
+      }
+      case 0: return { k: "list", e: this.ty(sc, d - 1) };
+      case 1: return { k: "map", v: this.ty(sc, d - 1) };
+      case 2: {
+        const n = 1 + this.r.int(2);
+        const t: Ty = { k: "rec", name: null, fs: FIELDS.slice(0, n).map((f) => [f, this.ty(sc, d - 1)] as [string, Ty]) };
+        if (!hasVar(t) && this.r.chance(0.3)) {
+          const old = this.recs.find((x) => tyEq(x.ty, t));
+          if (old) return { ...t, name: old.name } as Ty;
+          const name = `R${this.recs.length}`;
+          this.recs.push({ name, ty: t });
+          return { ...t, name } as Ty;
+        }
+        return t;
+      }
+      case 3: {
+        const t = this.ty(sc, d - 1);
+        return { k: "opt", t: t.k === "opt" || t.k === "union" ? I32 : t };
+      }
+      default: {
+        const ps = Array.from({ length: this.r.int(2) + (this.r.chance(0.8) ? 1 : 0) }, () => this.ty(sc, d - 1));
+        return { k: "fn", ps: ps.length ? ps : [I32], r: this.ty(sc, d - 1) };
+      }
+    }
+  }
+  // A function-holding type, the generator's aim.
+  fnTy(sc: Scope, d: number): Ty {
+    // Often an instance of a declared generic's signature, so the generic can be the value held.
+    const gs = sc.fns.filter((x) => x.vars.length);
+    const f: Ty = gs.length && this.r.chance(0.4)
+      ? (() => { const g = this.r.pick(gs); return subst({ k: "fn", ps: g.ps, r: g.r }, new Map(g.vars.map((v) => [v, this.ty({ ...sc, tvars: [] }, 1)]))); })()
+      : { k: "fn", ps: [this.ty(sc, 0)], r: this.ty(sc, d > 1 ? 1 : 0) };
+    switch (this.r.int(6)) {
+      case 0: return { k: "list", e: f };
+      case 1: return { k: "map", v: f };
+      case 2: return { k: "rec", name: null, fs: [["a", f], ["b", this.ty(sc, 0)]] };
+      case 3: return { k: "opt", t: f };
+      default: return f;
+    }
+  }
+
+  lit(t: Ty): string {
+    switch (t.k) {
+      case "i32": return this.r.pick(["0", "1", "2", "7", "-3", "100"]);
+      case "f64": return this.r.pick(["1.5", "-0.25", "2.0"]);
+      case "str": return this.r.pick(['"a"', '"bc"', '""']);
+      case "bool": return this.r.pick(["true", "false"]);
+      default: throw new NoGen();
+    }
+  }
+
+  // ---- expressions ----
+
+  // `expect`: the context states the type (an annotated binding, a declared parameter, a typed
+  // slot), so an empty literal (`[]`, `Map()`, `null`) is legal there.
+  expr(sc: Scope, t: Ty, fuel: number, expect: boolean): Ex {
+    for (let tries = 0; tries < 12; tries++) {
+      try {
+        const roll = this.r.next();
+        if (fuel <= 0 || roll < 0.15) return this.leaf(sc, t, expect);
+        if (roll < 0.5) return this.path(sc, t, fuel);
+        if (roll < 0.7) return this.intro(sc, t, fuel, expect);
+        if (roll < 0.88) return this.call(sc, t, fuel);
+        return this.join(sc, t, fuel, expect);
+      } catch (e) {
+        if (!(e instanceof NoGen)) throw e;
+      }
+    }
+    return this.leaf(sc, t, expect);
+  }
+
+  // The smallest expression of `t`: a literal, an empty container where the context types it,
+  // a variable, or a lambda returning a leaf.
+  leafStr(sc: Scope, t: Ty, expect: boolean): string {
+    const v = sc.vars.filter((x) => tyEq(x.ty, t));
+    switch (t.k) {
+      case "i32": case "f64": case "str": case "bool": return this.lit(t);
+      case "var": if (v.length) return v[0].name; throw new NoGen();
+      case "union":
+        if (expect) return this.leafStr(sc, t.ts[0], true);
+        if (v.length) return v[0].name;
+        throw new NoGen();
+      case "list":
+        if (expect) return "[]";
+        if (v.length) return v[0].name;
+        return `[${this.leafStr(sc, t.e, false)}]`;
+      case "map":
+        if (expect) return "Map()";
+        if (v.length) return v[0].name;
+        throw new NoGen();
+      case "opt":
+        if (expect) return "null";
+        if (v.length) return v[0].name;
+        throw new NoGen();
+      case "rec":
+        if (v.length && !expect) return v[0].name;
+        return `{ ${t.fs.map(([n, f]) => `${n}: ${this.leafStr(sc, f, expect)}`).join(", ")} }`;
+      case "fn": {
+        if (v.length) return v[0].name;
+        if (t.ps.some(hasVar)) throw new NoGen();
+        const inner = child(sc);
+        const ps = t.ps.map((p) => { const n = this.fresh("q"); inner.vars.push({ name: n, ty: p, mut: false }); return `${n}: ${tyStr(p)}`; });
+        const body = this.leafStr(inner, t.r, false);
+        return `((${ps.join(", ")}) => ${body})`;
+      }
+    }
+  }
+  leaf(sc: Scope, t: Ty, expect: boolean): Ex {
+    const s = this.leafStr(sc, t, expect);
+    return ex(t, [s], s);
+  }
+  // A leaf for the minimiser, or null where none exists without the context.
+  leafOr(sc: Scope, t: Ty): string | null {
+    try { return this.leafStr(sc, t, false); } catch (e) { if (e instanceof NoGen) return null; throw e; }
+  }
+
+  // An introduction of `t`.
+  intro(sc: Scope, t: Ty, fuel: number, expect: boolean): Ex {
+    const lf = this.leafOr(sc, t);
+    switch (t.k) {
+      case "i32": {
+        const a = this.expr(sc, I32, fuel - 1, false), b = this.expr(sc, I32, fuel - 1, false);
+        return ex(t, ["(", a, this.r.pick([" + ", " - ", " * "]), b, ")"], lf);
+      }
+      case "f64": return ex(t, ["(", this.expr(sc, F64, fuel - 1, false), " + ", this.expr(sc, F64, fuel - 1, false), ")"], lf);
+      case "str": return ex(t, ["(", this.expr(sc, STR, fuel - 1, false), " + ", this.expr(sc, STR, fuel - 1, false), ")"], lf);
+      case "bool": {
+        // A type test, on a value whose type a test can split: a type variable, a list of one, or a union.
+        const tested = sc.vars.filter((v) => v.ty.k === "var" || v.ty.k === "union" || (v.ty.k === "list" && v.ty.e.k === "var"));
+        if (tested.length && this.r.chance(0.6)) {
+          const v = this.r.pick(tested);
+          const opts: Ty[] = v.ty.k === "union" ? v.ty.ts
+            : v.ty.k === "list" ? [{ k: "list", e: I32 }, { k: "list", e: STR }, { k: "list", e: F64 }]
+            : [I32, STR, F64, { k: "list", e: I32 }, { k: "list", e: STR }];
+          this.tag(v.ty.k === "union" ? "test:is-union" : "test:is-var");
+          return ex(t, [`(${v.name} is ${tyStr(this.r.pick(opts))})`], lf);
+        }
+        return ex(t, ["(", this.expr(sc, I32, fuel - 1, false), this.r.pick([" > ", " == "]), this.expr(sc, I32, fuel - 1, false), ")"], lf);
+      }
+      case "var": throw new NoGen();
+      case "union": {
+        if (!expect) throw new NoGen();
+        this.tag("deliver:union");
+        return ex(t, [this.expr(sc, this.r.pick(t.ts), fuel - 1, true)], lf);
+      }
+      case "list": {
+        if (expect && this.r.chance(0.2)) { this.tag("empty:list"); return ex(t, ["[]"], "[]"); }
+        const n = 1 + this.r.int(2);
+        const parts: Node[] = ["["];
+        for (let i = 0; i < n; i++) parts.push(...(i ? [", "] : []), this.expr(sc, t.e, fuel - 1, expect));
+        if (hasFn(t.e)) this.tag("holder:elem");
+        return ex(t, [...parts, "]"], lf);
+      }
+      case "map": if (expect) { this.tag("empty:map"); return ex(t, ["Map()"], "Map()"); } throw new NoGen();
+      case "opt":
+        // Without a stated type a value of `T` binds as `T`, not `T | null`.
+        if (!expect) throw new NoGen();
+        if (this.r.chance(0.3)) return ex(t, ["null"], "null");
+        if (hasFn(t.t)) this.tag("holder:opt");
+        return ex(t, [this.expr(sc, t.t, fuel - 1, expect)], lf);
+      case "rec": {
+        const parts: Node[] = ["{ "];
+        t.fs.forEach(([n, f], i) => parts.push(...(i ? [", "] : []), `${n}: `, this.expr(sc, f, fuel - 1, expect)));
+        if (t.fs.some(([, f]) => hasFn(f))) this.tag("holder:field");
+        return ex(t, [...parts, " }"], lf);
+      }
+      case "fn": return this.lambda(sc, t, fuel);
+    }
+  }
+
+  // A lambda of `t`: an expression body, or a block body that may write what it captures.
+  lambda(sc: Scope, t: Ty & { k: "fn" }, fuel: number): Ex {
+    if (t.ps.some(hasVar)) throw new NoGen();
+    const inner = child(sc, { inLoop: false, inLambda: true, owned: new Set() });
+    const outer = new Set(sc.vars.map((v) => v.name));
+    const ps = t.ps.map((p) => { const n = this.fresh("p"); inner.vars.push({ name: n, ty: p, mut: false }); return `${n}: ${tyStr(p)}`; });
+    let parts: Node[];
+    if (this.r.chance(0.35) && fuel > 1) {
+      const body = this.block(inner, 1 + this.r.int(2), fuel - 1);
+      body.stmts.push(ret(this.expr(inner, t.r, fuel - 1, false)));
+      parts = [`(${ps.join(", ")}) => `, body];
+      this.tag("fn:lambda-block");
+    } else {
+      parts = [`(${ps.join(", ")}) => `, this.expr(inner, t.r, fuel - 1, false)];
+      this.tag("fn:lambda");
+    }
+    const text = render(ex(t, parts, null));
+    if ([...outer].some((v) => new RegExp(`\\b${v}\\b`).test(text))) this.tag(sc.frame === "top" ? "fn:capture" : "fn:encl");
+    return ex(t, parts, this.leafOr(sc, t));
+  }
+
+  // An elimination path to `t` from a value in scope, of one to three steps: a field, a guarded
+  // element, a map entry with its fallback, a call, or a null fallback.
+  path(sc: Scope, t: Ty, fuel: number): Ex {
+    type P = { parts: Node[]; ty: Ty; pure: boolean; steps: string[]; mut: boolean; hole?: boolean };
+    let frontier: P[] = sc.vars.map((v) => ({ parts: [v.name], ty: v.ty, pure: true, steps: [], mut: v.mut }));
+    for (const f of sc.fns) if (f.vars.length === 0) frontier.push({ parts: [f.name], ty: { k: "fn", ps: f.ps, r: f.r }, pure: true, steps: ["named"], mut: false, hole: f.hole });
+    const hits: P[] = frontier.filter((p) => tyEq(p.ty, t) && p.parts.length === 1 && !p.steps.length);
+    // A generic function named as a value, instanced at the slot's function type.
+    if (t.k === "fn" && !hasVar(t)) {
+      for (const f of sc.fns.filter((x) => x.vars.length)) {
+        const s = new Map<string, Ty>();
+        if (unify({ k: "fn", ps: f.ps, r: f.r }, t, new Set(f.vars), s) && f.vars.every((v) => s.has(v))) {
+          hits.push({ parts: [f.name], ty: t, pure: true, steps: [f.hole ? "hole-generic-value" : "generic-value"], mut: false });
+        }
+      }
+    }
+    for (let depth = 0; depth < 3; depth++) {
+      const next: P[] = [];
+      for (const p of frontier) {
+        const at = p.ty;
+        if (at.k === "rec") for (const [n, f] of at.fs) next.push({ ...p, parts: [...p.parts, `.${n}`], ty: f, steps: [...p.steps, "field"] });
+        if (at.k === "list" && p.pure) next.push({ parts: ["_ELEM_"], ty: at.e, pure: false, steps: [...p.steps, "index"], ...{ src: p } } as P);
+        if (at.k === "map") next.push({ parts: ["_MAP_"], ty: at.v, pure: false, steps: [...p.steps, "map"], ...{ src: p } } as P);
+        if (at.k === "opt") next.push({ parts: ["_OPT_"], ty: at.t, pure: false, steps: [...p.steps, "nullable"], ...{ src: p } } as P);
+        const callable = !sc.inLambda || (!p.mut && (p.steps.length === 0 || (p.steps.length === 1 && p.steps[0] === "named")));
+        if (at.k === "fn" && !at.ps.some(hasVar) && callable) next.push({ parts: ["_CALL_"], ty: at.r, pure: false, steps: [...p.steps, "call"], ...{ src: p } } as P);
+      }
+      frontier = next;
+      hits.push(...next.filter((p) => tyEq(p.ty, t)));
+    }
+    if (!hits.length) throw new NoGen();
+    const pick = this.r.pick(hits);
+    const lf = this.leafOr(sc, t);
+    const build = (p: P): Node[] => {
+      const src = (p as P & { src?: P }).src;
+      if (!src) return p.parts.map((x) => x);
+      const head = p.parts[0];
+      const rest = p.parts.slice(1);
+      const s = build(src);
+      const srcTy = src.ty;
+      let core: Node[];
+      if (head === "_ELEM_") {
+        const sx = render(ex(srcTy, s, null));
+        core = [`(if ${sx}.length > 0 { ${sx}[0] } else { `, this.expr(sc, (srcTy as { e: Ty }).e, fuel - 1, true), " })"];
+      } else if (head === "_MAP_") {
+        core = ["(", ...s, `["${this.r.pick(KEYS)}"] ?? `, this.expr(sc, (srcTy as { v: Ty }).v, fuel - 1, true), ")"];
+      } else if (head === "_OPT_") {
+        core = ["(", ...s, " ?? ", this.expr(sc, (srcTy as { t: Ty }).t, fuel - 1, true), ")"];
+      } else {
+        const f = srcTy as Ty & { k: "fn" };
+        const args: Node[] = [];
+        // A hole function's parameter states no type, so its argument cannot be an empty literal.
+        f.ps.forEach((pt, i) => args.push(...(i ? [", "] : []), this.expr(sc, pt, fuel - 1, !(src as P).hole)));
+        const callee = s.length === 1 && typeof s[0] === "string" && /^[\w.]+$/.test(s[0]) ? s : ["(", ...s, ")"];
+        core = [...callee, "(", ...args, ")"];
+      }
+      return [...core, ...rest];
+    };
+    for (const s of pick.steps) this.tag(`delivery:${s}`);
+    return ex(t, build(pick), lf);
+  }
+
+  // A call of a top-level function whose result unifies with `t`; a generic one is instanced there.
+  call(sc: Scope, t: Ty, fuel: number): Ex {
+    const cands = sc.fns.filter((f) => unify(f.r, t, new Set(f.vars), new Map()));
+    if (!cands.length) throw new NoGen();
+    const f = this.r.pick(cands);
+    const s = new Map<string, Ty>();
+    unify(f.r, t, new Set(f.vars), s);
+    for (const v of f.vars) if (!s.has(v)) s.set(v, this.ty(sc, 1));
+    const args: Node[] = [];
+    f.ps.forEach((p, i) => {
+      const pt = subst(p, s);
+      const loose = f.hole || f.vars.length > 0;
+      // An unwritten `[]` handed where the parameter states no element: the instance's open list.
+      // Its element reads at the read-only default (DECISIONS.md, D16272), so only an `i32[]` slot.
+      const arg = loose && pt.k === "list" && pt.e.k === "i32" && this.r.chance(0.5) ? (this.tag("empty:arg"), ex(pt, ["[]"], "[]")) : this.expr(sc, pt, fuel - 1, !loose);
+      args.push(...(i ? [", "] : []), arg);
+    });
+    this.tag(f.vars.length ? (f.hole ? "call:hole-generic" : "call:generic") : (f.hole ? "call:hole" : "call:closed"));
+    if (f.vars.length) this.instances.push(`${f.name}:${f.vars.map((v) => tyStr(s.get(v)!)).join(",")}`);
+    return ex(t, [`${f.name}(`, ...args, ")"], this.leafOr(sc, t));
+  }
+  instances: string[] = [];
+
+  // A valued `if` joining two expressions of `t`.
+  join(sc: Scope, t: Ty, fuel: number, expect: boolean): Ex {
+    const c = this.expr(sc, BOOL, fuel - 1, false);
+    const a = this.expr(sc, t, fuel - 1, expect), b = this.expr(sc, t, fuel - 1, expect);
+    this.tag("join:if");
+    return ex(t, ["(if ", c, " { ", a, " } else { ", b, " })"], this.leafOr(sc, t));
+  }
+
+  // ---- statements ----
+
+  // Prints a value of a concrete type `t` read at `x`, deep enough to see a lost write.
+  show(sc: Scope, x: string, t: Ty, d = 0): St[] {
+    if (hasVar(t)) return [];
+    switch (t.k) {
+      case "i32": case "f64": case "str": case "bool": return [st(`print(${x})`)];
+      case "var": return [];
+      case "union": {
+        const u = this.fresh("u");
+        const arms = t.ts.map((m, i) => [`${i ? " else " : ""}if ${u} is ${tyStr(m)} `, { kind: "b", stmts: this.show(sc, u, m, d + 1) } as Blk]).flat();
+        return [st(`const ${u} = ${x}`), st(...arms, ` else { print("none") }`)];
+      }
+      case "list": {
+        if (d > 1) return [st(`print(${x}.length)`)];
+        const e = this.fresh("e");
+        return [st(`print(${x}.length)`), st(`for ${e} in ${x} `, { kind: "b", stmts: this.show(sc, e, t.e, d + 1) })];
+      }
+      case "map": {
+        const out: St[] = [];
+        for (const k of KEYS) {
+          const v = this.fresh("m");
+          out.push(st(`const ${v} = ${x}["${k}"]`), st(`if ${v} != null `, { kind: "b", stmts: this.show(sc, v, t.v, d + 1) }, ` else { print("-") }`));
+        }
+        return out;
+      }
+      case "opt": {
+        const v = this.fresh("o");
+        return [st(`const ${v} = ${x}`), st(`if ${v} != null `, { kind: "b", stmts: this.show(sc, v, t.t, d + 1) }, ` else { print("null") }`)];
+      }
+      case "rec": return t.fs.flatMap(([n, f]) => this.show(sc, `${x}.${n}`, f, d + 1));
+      case "fn": {
+        if (d > 2) return [];
+        const v = this.fresh("r");
+        let args: string[];
+        try { args = t.ps.map((p) => this.leafStr(sc, p, true)); } catch (e) { if (e instanceof NoGen) return []; throw e; }
+        const call = /^[\w.]+$/.test(x) ? x : `(${x})`;
+        return [st(`const ${v} = ${call}(${args.join(", ")})`), ...this.show(sc, v, t.r, d + 1)];
+      }
+    }
+  }
+
+  decl(sc: Scope, fuel: number): St[] {
+    const t = this.r.chance(0.55) ? this.fnTy(sc, 2) : this.ty(sc, 2);
+    const ann = !hasVar(t) && this.r.chance(0.5);
+    const mut = this.r.chance(0.5);
+    const name = this.fresh("v");
+    const e = this.expr(sc, t, fuel, ann);
+    sc.vars.push({ name, ty: t, mut });
+    sc.owned.add(name);
+    if (hasFn(t)) this.tag(sc.frame === "top" ? "holder:modlet" : "holder:local");
+    if (!ann) this.tag("bind:inferred");
+    const d = st(`${mut ? "let" : "const"} ${name}`, ann ? `: ${tyStr(t)}` : "", " = ", e);
+    if (!hasVar(t)) d.ann = `: ${tyStr(t)}`;
+    d.name = name;
+    d.tag = "decl";
+    return [d];
+  }
+
+  // A writable place reachable without a call: a variable, then fields.
+  places(sc: Scope): { x: string; ty: Ty; root: string }[] {
+    const out: { x: string; ty: Ty; root: string }[] = [];
+    const walk = (x: string, ty: Ty, root: string, d: number) => {
+      out.push({ x, ty, root });
+      if (ty.k === "rec" && d < 2) for (const [n, f] of ty.fs) walk(`${x}.${n}`, f, root, d + 1);
+    };
+    for (const v of sc.vars) walk(v.name, v.ty, v.name, 0);
+    return out;
+  }
+
+  stmt(sc: Scope, fuel: number): St[] {
+    const roll = this.r.int(10);
+    const pl = this.places(sc);
+    if (roll < 3 || !pl.length) return this.decl(sc, fuel);
+    if (roll === 3) {
+      const ls = sc.vars.filter((v) => v.mut && !hasVar(v.ty));
+      const vs = sc.vars.filter((v) => v.mut);
+      const v = vs.length ? this.r.pick(this.r.chance(0.7) && ls.length ? ls : vs) : null;
+      if (!v) return this.decl(sc, fuel);
+      this.tag(sc.frame === "lambda" ? "write:closure" : "write:reassign");
+      return [st(`${v.name} = `, this.expr(sc, v.ty, fuel, true))];
+    }
+    if (roll === 4) {
+      const ls = pl.filter((p) => p.ty.k === "list" && !sc.inLoop && !sc.inLambda && sc.owned.has(p.root));
+      if (!ls.length) return this.decl(sc, fuel);
+      const p = this.r.pick(ls);
+      this.tag(hasFn(p.ty) ? "write:push-fn" : "write:push");
+      return [st(`${p.x}.push(`, this.expr(sc, (p.ty as { e: Ty }).e, fuel, true), ")")];
+    }
+    if (roll === 5) {
+      const ms = pl.filter((p) => p.ty.k === "map");
+      if (!ms.length) return this.decl(sc, fuel);
+      const p = this.r.pick(ms);
+      this.tag(hasFn(p.ty) ? "write:mapset-fn" : "write:mapset");
+      return [st(`${p.x}["${this.r.pick(KEYS)}"] = `, this.expr(sc, (p.ty as { v: Ty }).v, fuel, true))];
+    }
+    if (roll === 6) {
+      const fs = pl.filter((p) => p.x.includes("."));
+      if (!fs.length) return this.decl(sc, fuel);
+      const p = this.r.pick(fs);
+      this.tag(hasFn(p.ty) ? "write:field-fn" : "write:field");
+      return [st(`${p.x} = `, this.expr(sc, p.ty, fuel, true))];
+    }
+    if (roll === 7) {
+      const ls = pl.filter((p) => p.ty.k === "list");
+      if (!ls.length) return this.decl(sc, fuel);
+      const p = this.r.pick(ls);
+      const e = this.fresh("x");
+      const inner = child(sc, { inLoop: true });
+      inner.vars.push({ name: e, ty: (p.ty as { e: Ty }).e, mut: false });
+      this.tag("delivery:forin");
+      return [st(`for ${e} in ${p.x} `, this.block(inner, 1 + this.r.int(2), fuel - 1))];
+    }
+    if (roll === 8 && !sc.inLoop && fuel > 1) {
+      // An effect closure: written now, called later, so a write it makes is read after the call.
+      const name = this.fresh("w");
+      const inner = child(sc, { frame: "lambda", inLoop: false, inLambda: true, owned: new Set() });
+      const body = this.block(inner, 1 + this.r.int(2), fuel - 1);
+      sc.vars.push({ name, ty: { k: "fn", ps: [], r: I32 }, mut: false });
+      body.stmts.push({ kind: "s", parts: ["return 0"], tag: "return" });
+      this.tag("fn:effect-closure");
+      return [st(`const ${name} = () => `, body), st(`${name}()`)];
+    }
+    const c = this.expr(sc, BOOL, 1, false);
+    this.tag("stmt:if");
+    // Each arm prints its mark, so a test that answers wrongly is seen.
+    const mark = this.fresh("");
+    const a = this.block(child(sc), 1, fuel - 1), b = this.block(child(sc), 1, fuel - 1);
+    a.stmts.unshift(st(`print("t${mark}")`));
+    b.stmts.unshift(st(`print("e${mark}")`));
+    return [st("if ", c, " ", a, " else ", b)];
+  }
+
+  block(sc: Scope, n: number, fuel: number): Blk {
+    const b: Blk = { kind: "b", stmts: [] };
+    for (let i = 0; i < n; i++) {
+      // A statement no production can fill (a map of a type variable with no map in scope) is
+      // dropped; a declaration it made is undone so later statements never name it.
+      const before = sc.vars.length;
+      try { b.stmts.push(...this.stmt(sc, fuel)); } catch (e) {
+        if (!(e instanceof NoGen)) throw e;
+        sc.vars.length = before;
+      }
+    }
+    return b;
+  }
+
+  // ---- top-level functions ----
+
+  // A generic function, written once; its statement carries both spellings (`parts` declared,
+  // `alt` hole). The body uses no operation specific to its type variable, so both are legal.
+  generic(sc: Scope): St {
+    const name = this.fresh("g");
+    const vars = this.r.chance(0.3) ? ["A", "B"] : ["A"];
+    const inner: Scope = child(sc, { tvars: vars, frame: "fn", owned: new Set() });
+    const A: Ty = { k: "var", n: "A" };
+    const ps: Ty[] = [A];
+    for (let i = 0, n = this.r.int(3); i < n; i++) {
+      ps.push(this.r.pick<Ty>([
+        { k: "fn", ps: [A], r: vars.length > 1 ? { k: "var", n: "B" } : A },
+        { k: "fn", ps: [A], r: I32 },
+        { k: "list", e: A },
+        I32,
+        { k: "var", n: vars[vars.length - 1] },
+      ]));
+    }
+    if (vars.length > 1 && !ps.some((p) => JSON.stringify(p).includes('"B"'))) ps.push({ k: "var", n: "B" });
+    const pn = ps.map((p) => { const n = this.fresh("x"); inner.vars.push({ name: n, ty: p, mut: false }); return n; });
+    const r: Ty = this.r.pick<Ty>([A, { k: "list", e: A }, { k: "rec", name: null, fs: [["a", A], ["b", I32]] }, { k: "opt", t: A }, ps[ps.length - 1]]);
+    const body = this.block(inner, this.r.int(3), 2);
+    body.stmts.push(ret(this.expr(inner, r, 2, false)));
+    const hole = this.r.chance(0.5);
+    sc.fns.push({ name, vars, ps, r, hole });
+    this.tag(hole ? "fn:hole" : "fn:generic");
+    const declared: Node[] = [`function ${name}<${vars.join(", ")}>(${pn.map((n, i) => `${n}: ${tyStr(ps[i])}`).join(", ")}): ${tyStr(r)} `, body];
+    const holed: Node[] = [`function ${name}(${pn.join(", ")}) `, body];
+    return { kind: "s", parts: declared, alt: holed, useAlt: hole, tag: "generic" };
+  }
+
+  // A concrete function, annotated or (hole) with its annotations erased.
+  closed(sc: Scope): St {
+    const name = this.fresh("f");
+    const inner: Scope = child(sc, { frame: "fn", owned: new Set() });
+    const ps: Ty[] = Array.from({ length: 1 + this.r.int(2) }, () => (this.r.chance(0.5) ? this.fnTy(sc, 1) : this.ty(sc, 1)));
+    const pn = ps.map((p) => { const n = this.fresh("x"); inner.vars.push({ name: n, ty: p, mut: false }); return n; });
+    const r: Ty = this.r.chance(0.5) ? this.fnTy(sc, 1) : this.ty(sc, 1);
+    const body = this.block(inner, this.r.int(3), 2);
+    body.stmts.push(ret(this.expr(inner, r, 2, false)));
+    const hole = this.r.chance(0.4);
+    sc.fns.push({ name, vars: [], ps, r, hole });
+    if (hasFn(r)) this.tag("holder:ret");
+    if (ps.some(hasFn)) this.tag("holder:param");
+    this.tag(hole ? "fn:hole-closed" : "fn:closed");
+    const declared: Node[] = [`function ${name}(${pn.map((n, i) => `${n}: ${tyStr(ps[i])}`).join(", ")}): ${tyStr(r)} `, body];
+    const holed: Node[] = [`function ${name}(${pn.join(", ")}) `, body];
+    return { kind: "s", parts: declared, alt: holed, useAlt: hole, tag: "closed" };
+  }
+
+  program(): Blk {
+    const sc: Scope = { vars: [], fns: [], tvars: [], inLoop: false, frame: "top", inLambda: false, owned: new Set() };
+    const fns: St[] = [];
+    const nf = 1 + this.r.int(3);
+    for (let i = 0; i < nf; i++) {
+      try { fns.push(this.r.chance(0.6) ? this.generic(sc) : this.closed(sc)); } catch (e) {
+        if (!(e instanceof NoGen)) throw e;
+      }
+    }
+    const frame = this.r.pick(["top", "fn", "fn"]);
+    const main: Scope = child(sc, { frame: frame === "top" ? "top" : "fn", owned: new Set() });
+    const body = this.block(main, 3 + this.r.int(4), 3);
+    // Every generic is instanced at least twice, at two types where it can be.
+    for (const f of sc.fns.filter((x) => x.vars.length)) {
+      for (let i = 0; i < 2; i++) {
+        const t = subst(f.r, new Map(f.vars.map((v) => [v, this.ty(main, 1)])));
+        const name = this.fresh("v");
+        try { body.stmts.push(st(`const ${name} = `, this.call({ ...main, fns: [f] }, t, 2))); } catch (e) {
+          if (!(e instanceof NoGen)) throw e;
+          continue;
+        }
+        main.vars.push({ name, ty: t, mut: false });
+      }
+    }
+    for (const v of main.vars) body.stmts.push(...this.show(main, v.name, v.ty));
+    this.tag(`frame:${frame}`);
+    const insts = new Map<string, Set<string>>();
+    for (const i of this.instances) { const [f, ts] = i.split(":"); insts.set(f, (insts.get(f) ?? new Set()).add(ts)); }
+    for (const [, s] of insts) this.tag(`instances:${Math.min(s.size, 3)}`);
+    const types = this.recs.map((r) => st(`type ${r.name} = ${tyStr({ ...r.ty, name: null } as Ty)}`));
+    const out: Blk = { kind: "b", stmts: [...types, ...fns] };
+    if (frame === "top") out.stmts.push(...body.stmts);
+    else out.stmts.push({ kind: "s", parts: ["function run() ", body], tag: "frame" }, { kind: "s", parts: ["run()"], tag: "return" });
+    return out;
+  }
+}
+
+// The program of cell `k` of seed `seed`, as its tree, plus the productions it used.
+export function generate(seed: number, k: number): { tree: Blk; tags: string[] } {
+  const g = new Gen((seed * 1000003 + k * 7919) | 0);
+  const tree = g.program();
+  return { tree, tags: [...g.tags].sort() };
+}
+
+export function cellName(seed: number, k: number): string {
+  return `gt_s${seed}_${String(k).padStart(4, "0")}`;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  const dir = args[0];
+  const flag = (n: string, d: string) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : d; };
+  const seed = Number(flag("--seed", "1")), count = Number(flag("--count", "50"));
+  if (!dir || !Number.isInteger(seed) || !Number.isInteger(count)) {
+    console.error("usage: gen_typed.ts <out-dir> [--seed S] [--count N] [--tags]");
+    process.exit(2);
+  }
+  mkdirSync(dir, { recursive: true });
+  for (let k = 0; k < count; k++) {
+    const { tree, tags } = generate(seed, k);
+    const name = cellName(seed, k);
+    writeFileSync(`${dir}/${name}.vl`, `// gen_typed --seed ${seed} --index ${k}\n` + renderProgram(tree));
+    if (args.includes("--tags")) writeFileSync(`${dir}/${name}.tags`, tags.join("\n") + "\n");
+  }
+}

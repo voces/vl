@@ -44,6 +44,7 @@ ROWS=(
   "fnval generator"
   "oracle adoptions"
   "inst generator"
+  "typed generator"
   "splice scan"
   "ir debt"
 )

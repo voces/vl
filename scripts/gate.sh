@@ -166,6 +166,7 @@ row_mem() {
     "fnval generator") echo 1200 ;;
     "oracle adoptions") echo 1200 ;;
     "inst generator") echo 1200 ;;
+    "typed generator") echo 1200 ;;
     "deno task test") echo 4300 ;;
     "plumb-shape cost") echo 1400 ;;
     "scaling shape") echo 1000 ;;
@@ -394,6 +395,10 @@ run "oracle adoptions"         node scripts/oracle/oracle.ts cases --check-adopt
 # Its twin over generic instances and union delivery (gen_inst.ts), against its own baseline; the
 # pairwise set reaches each census group substitution cannot express (A1, C2, C5, C6, C7).
 run "inst generator"           bash scripts/oracle/fnval-check.sh --gen inst --gate
+# The recursive, type-directed generator (gen_typed.ts) that replaces the two above: 150 pinned
+# programs whose function values and generic instances reach every holder by recursion, by the
+# same contract against scripts/oracle/typed-baseline.txt (~4 CPU-s).
+run "typed generator"          bash scripts/oracle/fnval-check.sh --gen typed --gate
 # FNREP R1's shadow gate, fast subset (fnrep-r1-plan §7): the three controls, then `lost` = 0 at
 # calls over a fixed 40-program sample covering every place kind. It builds the shadow compiler
 # (compiler/entry_tooling.vl, D18226), so it runs only when the diff from origin/master touches the
