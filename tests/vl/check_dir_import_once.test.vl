@@ -1,0 +1,90 @@
+// `vl check <dir>`: an imported module's diagnostic is reported once (#11289). A directory run
+// checks every root, and a module several roots import is checked from each; its diagnostic is
+// reported once per (file, position, severity, message) and the summary counts what is listed,
+// however the path is spelled, whatever `$VL_JOBS` is, and in `--json`. Distinct diagnostics
+// beside each root's own are check_one_worker_order.test.vl's.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { Json, parseJson } from "std:json"
+import { split } from "std:str"
+import { env, runIn, scratchDir, writeIn } from "./support/harness"
+
+const LIB = "export function f(): i32 { return \"x\" }\n"
+const ROOT = "import { f } from \"./lib\"\nprint(f())\n"
+const MSG = "return type mismatch: expected i32, got string"
+
+type Run = { code: i32, out: string }
+
+function setup(name: string): string {
+  const dir = scratchDir("check-once-" + name)
+  runIn(dir, ["mkdir", "p"])
+  writeIn(dir, "p/lib.vl", LIB)
+  const roots = ["r1", "r2", "r3"]
+  for r in roots { writeIn(dir, "p/" + r + ".vl", ROOT) }
+  return dir
+}
+
+// `vl check <target> --compiler <seed> <extra>` from `cwd`, `vars` in its environment.
+function check(
+  cwd: string,
+  target: string,
+  extra: string[],
+  vars: string[],
+): Run {
+  const argv = ["env"]
+  for v in vars { argv.push(v) }
+  for a in [env("VL_BIN"), "check", target, "--compiler", env("VL_COMPILER_WASM")] {
+    argv.push(a)
+  }
+  for e in extra { argv.push(e) }
+  const r = runIn(cwd, argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function count(s: string, needle: string): i32 {
+  return split(s, needle).length - 1
+}
+
+function once(r: Run, what: string) {
+  const n = count(r.out, MSG)
+  if n != 1 {
+    fail(what + ": want the import's error once, got \{n}:\n" + r.out)
+  }
+  if !r.out.includes("Found 1 error.") {
+    fail(what + ": want \"Found 1 error.\", got:\n" + r.out)
+  }
+  if r.code == 0 { fail(what + ": want a failing exit, got 0") }
+}
+
+it(
+  "vl-check-dir-import-once: a module three roots import reports its error once",
+  () => {
+    const dir = setup("three")
+    once(check(dir, "p", [], []), "vl check p")
+    once(check(dir, "p", ["--concise"], []), "vl check p --concise")
+    once(check(dir + "/p", ".", [], []), "vl check . (the ./lib.vl spelling)")
+    once(check(dir, "p", [], ["VL_JOBS=1"]), "vl check p, one instance")
+  },
+)
+
+it(
+  "vl-check-dir-import-once: the --json array holds the import's error once",
+  () => {
+    const dir = setup("json")
+    const r = check(dir, "p", ["--json"], [])
+    const j = parseJson(split(r.out, "\n")[0])
+    if !(j is Json[]) { fail("want a JSON array, got:\n" + r.out) }
+    let n = 0
+    for d in j {
+      if d is { [string]: Json } {
+        const m = d.get("message")
+        if m is string && m == MSG { n = n + 1 }
+      }
+    }
+    if n != 1 { fail("want 1 JSON item, got \{n}:\n" + r.out) }
+  },
+)
