@@ -1,0 +1,128 @@
+// `vl run --batch` names each case's `.out`/`.err` in its DIR. Two inputs with one file name (two
+// modules' `entry.vl`) used to write the same pair, the later case silently replacing the earlier;
+// the batch now refuses them, and `--key-by-path` names each case by its path. `--case-timeout`
+// stops one case that does not finish, which then gets a `.err` while the rest of the batch runs.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IoError, readTextFile } from "std:fs"
+import { trim } from "std:str"
+import { env, runIn, scratchDir, writeIn } from "./support/harness"
+
+type Run = { code: i32, err: string }
+
+function batch(dir: string, args: string[]): Run {
+  const argv = [env("VL_BIN"), "run", "--batch"]
+  for a in args { argv.push(a) }
+  const r = runIn(dir, argv)
+  return { code: r.code, err: decodeUtf8Lossy(r.stderr) }
+}
+
+// The text at `p`, or "<none>" when it does not exist.
+function read(p: string): string {
+  const t = readTextFile(p)
+  if t is IoError { return "<none>" }
+  return t
+}
+
+function fixture(name: string): string {
+  const dir = scratchDir("run-batch-names-" + name)
+  runIn(dir, ["mkdir", "a", "b"])
+  writeIn(dir, "a/entry.vl", "print(1)\n")
+  writeIn(dir, "b/entry.vl", "print(2)\n")
+  return dir
+}
+
+it(
+  "run --batch: two inputs with one file name are refused, naming both",
+  () => {
+    const dir = fixture("dup")
+    const r = batch(dir, ["--out-dir", "out", "a/entry.vl", "b/entry.vl"])
+    if r.code == 0 { fail("want a non-zero exit, got 0") }
+    const names = ["a/entry.vl", "b/entry.vl", "--key-by-path"]
+    for w in names {
+      if !r.err.includes(w) {
+        fail("want stderr naming " + w + ", got: " + trim(r.err))
+      }
+    }
+    if read(dir + "/out/entry.vl.out") != "<none>" {
+      fail("want no case run, got out/entry.vl.out")
+    }
+  },
+)
+
+type Want = { name: string, out: string }
+
+it(
+  "run --batch --key-by-path: two entry.vl files in one batch give two outputs",
+  () => {
+    const dir = fixture("by-path")
+    const r = batch(
+      dir,
+      [
+        "--key-by-path", "--out-dir", "out", "a/entry.vl", "./b/entry.vl",
+      ],
+    )
+    if r.code != 0 { fail("want exit 0, got \{r.code}: " + trim(r.err)) }
+    const wants: Want[] = [
+      { name: "a__entry.vl", out: "1\n" },
+      { name: "b__entry.vl", out: "2\n" },
+    ]
+    for w in wants {
+      const got = read(dir + "/out/" + w.name + ".out")
+      if got != w.out {
+        fail(w.name + ".out: want \"" + w.out + "\", got \"" + got + "\"")
+      }
+      if read(dir + "/out/" + w.name + ".err") != "<none>" {
+        fail(w.name + ": want no .err")
+      }
+    }
+  },
+)
+
+it(
+  "run --batch --case-timeout: a case that does not finish gets a .err and the next case runs",
+  () => {
+    const dir = fixture("timeout")
+    writeIn(
+      dir,
+      "spin.vl",
+      "let n = 0\nwhile n >= 0 { n = (n + 1) % 7 }\nprint(n)\n",
+    )
+    const r = batch(
+      dir,
+      [
+        "--case-timeout", "1", "--out-dir", "out", "spin.vl", "a/entry.vl",
+      ],
+    )
+    if r.code != 0 { fail("want exit 0, got \{r.code}: " + trim(r.err)) }
+    const err = read(dir + "/out/spin.vl.err")
+    if !err.includes("--case-timeout") {
+      fail("spin.vl.err: want the timeout named, got \"" + err + "\"")
+    }
+    const got = read(dir + "/out/entry.vl.out")
+    if got != "1\n" { fail("entry.vl.out: want \"1\\n\", got \"" + got + "\"") }
+  },
+)
+
+it(
+  "run --batch --case-timeout: a value that is not a whole number of seconds is refused",
+  () => {
+    const dir = fixture("bad-timeout")
+    const values = ["0", "1.5", "x"]
+    for v in values {
+      const r = batch(
+        dir,
+        ["--case-timeout", v, "--out-dir", "out", "a/entry.vl"],
+      )
+      if r.code == 0 || !r.err.includes("--case-timeout") {
+        fail(
+          "--case-timeout "
+            + v
+            + ": want a refusal naming the flag, got \{r.code}: "
+            + trim(r.err),
+        )
+      }
+    }
+  },
+)
