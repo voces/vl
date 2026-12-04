@@ -40,6 +40,7 @@ import {
   sidLookup,
 } from "./symbols"
 import { optCallRetAtKey } from "./check_call_resolve"
+import { genValueDstTy } from "./check_assignable"
 import { substTyDeep } from "./check_relate_core"
 import { recRepWidens } from "./check_bind_adopt"
 import { heldFlowOf } from "./held_flow"
@@ -101,10 +102,19 @@ export const TYAT_COLUMN = 4
 // Node `ix`'s type at instance `inst` (an elaboration key, -1 for none), with no frame: the
 // elaboration's closed record, else its derivation, else the column.
 export function tyAt(ix: i32, inst: i32): i32 {
+  const v = tyAtValueDst(ix, inst)
+  if v >= 0 { return v }
   const a = tyAtArm(ix, inst)
   if a == TYAT_ELAB { return tyAtElab(ix, inst) }
   if a == TYAT_SUBST { return tyAtSubst(ix, inst) }
   return nodeTyFrameRead(ix, -1)
+}
+
+// A generic function read as a value at `ix`, at instance `inst`: the type its delivery names there
+// (`genValueDstTy`) where that closes; -1 for any other read.
+function tyAtValueDst(ix: i32, inst: i32): i32 {
+  const d = if inst >= 0 { genValueDstTy.get(ix) ?? -1 } else { -1 }
+  return if d >= 0 { elabSubstClosed(d, inst) } else { -1 }
 }
 
 // Which producer `tyAt` answers node `ix` at instance `inst` from.
@@ -238,6 +248,8 @@ function tyAtElabRec(ix: i32, inst: i32): i32 {
 export function instTyIn(ix: i32, inst: i32, fx: i32): i32 {
   const pin = instParamPinAt(ix, fx)
   if pin >= 0 { return pin }
+  const v = tyAtValueDst(ix, inst)
+  if v >= 0 { return v }
   if !tyAtFnInst(inst) { return nodeTyFrameRead(ix, fx) }
   const hole = !tyAtDeclaredInst(inst)
   if hole {
@@ -668,6 +680,14 @@ export function instHeaderCallSlot(call: i32): i32 {
   if instHeaderKey < 0 || call < 0 || call >= P.nodes.length { return -1 }
   const k = instCallKeyFrom(call, instHeaderKey)
   return if k >= 0 { instSlotOfKey.get(k) ?? -1 } else { -1 }
+}
+
+// Under a header, the slot of `fe`'s declaration a function name read as a value at `ix` names:
+// the instance whose signature is the read's type at this instance, as mono's copy of the read names.
+export function instHeaderValueSlot(fe: i32, ix: i32): i32 {
+  if instHeaderKey < 0 || fe < 0 { return fe }
+  const at = instSlotAtSig(fe, tyAt(ix, instHeaderKey))
+  return if at >= 0 { at } else { fe }
 }
 
 // The keyed slot for the callee named at `atIx` (an identifier or member callee) under the
