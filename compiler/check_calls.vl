@@ -128,7 +128,6 @@ import {
   holeChoiceArmCstrsIn,
   holeDeclCstrsAt,
   holeDeclCstrsBind,
-  holeFnArgOpenRow,
   holeFnArgUnionRetTy,
   holeLambdaDefers,
   holeLambdaSeedTy,
@@ -1581,30 +1580,57 @@ function adoptLambdaRetBindAt(
   return 0
 }
 
-// Un-annotated lambda `a`, checked at closed `at`, handed to hole `holeTy` that the callee hands on
-// to a generic's open function parameter (`holeFnArgOpenRow`): typed at that parameter bound from
-// its returns (`adoptLambdaRetBindAt`), or left at `at` when the binding does not close it.
+// Un-annotated lambda `a`, checked at closed `at`, handed to hole `holeTy` whose parameter's one
+// use hands it to a generic's function parameter open only in its result (the hole's `BND_ARG`
+// rows, all of one type): typed at that parameter bound from its returns (`adoptLambdaRetBindAt`),
+// or left at `at` when the binding does not close it.
 function holeHandOnAdopt(calleeFn: i32, holeTy: i32, a: i32, at: i32): i32 {
   const lx = parenPeelIx(a)
   const ln = if lx >= 0 && lx < P.nodes.length { nodeAt(lx) } else { null }
-  if !(ln is FuncDecl) || ln.fnTyParams.length > 0 || ln.fnRet >= 0 {
+  const fn = if calleeFn >= 0 && calleeFn < P.nodes.length { nodeAt(calleeFn) } else { null }
+  const hv = if holeTy >= 0 && holeTy < T.tys.length { tyAt(holeTy) } else { null }
+  if (
+    !(ln is FuncDecl)
+    || ln.fnTyParams.length > 0
+    || ln.fnRet >= 0
+    || !(fn is FuncDecl)
+    || !(hv is TyVar)
+    || at < 0
+    || at >= T.tys.length
+    || !(tyAt(at) is TyFunc)
+    || tyHasTyVar(at)
+  ) {
     return at
   }
-  if at < 0 || at >= T.tys.length || !(tyAt(at) is TyFunc) || tyHasTyVar(at) {
-    return at
+  let ci = -1
+  let k = 0
+  while k < bndCount(BND_ARG) {
+    const r = bndAt(BND_ARG, k)
+    const on = if r.on >= 0 && r.on < T.tys.length { tyAt(r.on) } else { null }
+    if (
+      r.c == ACF_PLAIN
+      && r.fn == calleeFn
+      && on is TyVar
+      && on.tvName == hv.tvName
+    ) {
+      if ci >= 0 && !tySame(bndAt(BND_ARG, ci).a, r.a) { return at }
+      ci = k
+    }
+    k = k + 1
   }
-  const ci = holeFnArgOpenRow(calleeFn, holeTy)
   if ci < 0 { return at }
   const r = bndAt(BND_ARG, ci)
   const gd = fnDeclIx[r.s] ?? -1
   const g = if gd >= 0 && gd < P.nodes.length { nodeAt(gd) } else { null }
-  if !(g is FuncDecl) || g.fnTyParams.length == 0 { return at }
-  if r.a < 0 || r.a >= T.tys.length { return at }
+  const pf = if r.a >= 0 && r.a < T.tys.length { tyAt(r.a) } else { null }
   const lf = tyAt(at)
-  const pf = tyAt(r.a)
   if (
-    !(lf is TyFunc)
+    !(g is FuncDecl)
+    || g.fnTyParams.length == 0
     || !(pf is TyFunc)
+    || pf.fnRet < 0
+    || !tyHasTyVar(pf.fnRet)
+    || !(lf is TyFunc)
     || lf.fnParamTypes.length != pf.fnParamTypes.length
   ) {
     return at
@@ -1614,6 +1640,26 @@ function holeHandOnAdopt(calleeFn: i32, holeTy: i32, a: i32, at: i32): i32 {
     if !tySame(lf.fnParamTypes[i], pf.fnParamTypes[i]) { return at }
     i = i + 1
   }
+  // The parameter the hole names must have no other use.
+  let pd = -1
+  let pi = 0
+  while pi < fn.fnParams.length {
+    if paramHoleName(fn.fnName, calleeFn, pi) == hv.tvName {
+      pd = fn.fnParams[pi]
+    }
+    pi = pi + 1
+  }
+  if pd < 0 { return at }
+  let uses = 0
+  const todo: i32[] = [fn.fnBody]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < P.nodes.length {
+      if nodeAt(x) is Ident && identDeclOf(x) == pd { uses = uses + 1 }
+      for c in nodeChildren(x) { todo.push(c) }
+    }
+  }
+  if uses != 1 { return at }
   nodeTySet(a, r.a)
   adoptLambdaRetBindAt(a, r.a, g.fnTyParams, [], [])
   const nt = nodeTyOf(a)
@@ -2484,21 +2530,28 @@ function callFtyCheckArg(
     fnLetOpenHandNote(parenPeelIx(args[i]))
     fnOpenHandNote(parenPeelIx(args[i]))
   }
-  // What a call hands an un-annotated parameter decides whether a binding it is written to holds
-  // a set's id (D15053).
-  if !inferQuiet && !holePinHeld && tyIsHole(params[i]) {
-    fnParamHandNote(
-      identFnDeclOf(parenPeelIx(n.callFn)),
-      i,
-      at,
-      curFnDeclIx,
-      parenPeelIx(args[i]),
-    )
-  }
-  // A lambda at a hole the callee hands on to a generic's open function parameter takes that
-  // parameter as its expected type, as at a direct call (D18326).
-  if !inferQuiet && tyIsHole(params[i]) && cfn is Ident {
-    at = holeHandOnAdopt(fnDeclIx[cfn.identName] ?? -1, params[i], args[i], at)
+  if !inferQuiet && tyIsHole(params[i]) {
+    // What a call hands an un-annotated parameter decides whether a binding it is written to
+    // holds a set's id (D15053).
+    if !holePinHeld {
+      fnParamHandNote(
+        identFnDeclOf(parenPeelIx(n.callFn)),
+        i,
+        at,
+        curFnDeclIx,
+        parenPeelIx(args[i]),
+      )
+    }
+    // A lambda at a hole the callee hands on to a generic's open function parameter takes that
+    // parameter as its expected type, as at a direct call (D18326).
+    if cfn is Ident {
+      at = holeHandOnAdopt(
+        fnDeclIx[cfn.identName] ?? -1,
+        params[i],
+        args[i],
+        at,
+      )
+    }
   }
   // A function value at a hole the callee hands on to a generic's union-result function
   // parameter is delivered at that parameter's bound type (D10210).
