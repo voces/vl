@@ -209,9 +209,12 @@ export class KV { k: Val; v: Val; constructor(k: Val, v: Val) { this.k = k; this
 
 // A container write in the program text: `recv.push(x)`, `recv.add(x)`, `recv.set(k, x)` or
 // `recv[k] = x`, whose receiver is a name the scanned body binds or sees. Each operand is a
-// literal (`args`) or an unshadowed name (`names`), else null in both.
-type TextWrite = { recv: string; op: "push" | "add" | "set" | "index"; args: (Expr | null)[]; names: (string | null)[]; line: number };
+// literal (`args`) or an unshadowed name (`names`), else null in both. `at` is the write's node.
+type TextWrite = { recv: string; op: "push" | "add" | "set" | "index"; args: (Expr | null)[]; names: (string | null)[]; line: number; at: Expr };
 const textWrites = new WeakMap<Stmt[], TextWrite[]>();
+// The write nodes whose receiver an enclosing `if recv is T` of the same function body narrows: a
+// write at `T` (D16047), which a scan of a body enclosing that `if` marks.
+const narrowedWrites = new WeakSet<Expr>();
 
 // The writes in `body` and everything nested in it, whether or not they run (D16047, D18043). A
 // name a nested scope declares (a parameter, a loop variable, a nested block's binding) shadows
@@ -221,17 +224,23 @@ function writesIn(body: Stmt[]): TextWrite[] {
   if (hit) return hit;
   const out: TextWrite[] = [];
   const declsOf = (b: Stmt[]) => b.flatMap((x) => x.k === "let" ? [x.name] : x.k === "fn" ? [x.fn.name] : []);
+  // The names an enclosing `if name is T` narrows here; a function body starts with none.
+  let nw = new Set<string>();
   const scope = (b: Stmt[], sh: Set<string>, extra: string[]) => stmts(b, new Set([...sh, ...extra, ...declsOf(b)]));
   const fnBody = (f: FnDecl, sh: Set<string>) => {
     const ps = f.params.map((x) => x.name);
+    const outer = nw;
+    nw = new Set();
     if (Array.isArray(f.body)) scope(f.body, sh, ps);
     else expr(f.body, new Set([...sh, ...ps]));
+    nw = outer;
   };
-  const record = (recv: Expr, op: TextWrite["op"], xs: Expr[], line: number, sh: Set<string>) => {
+  const record = (at: Expr, recv: Expr, op: TextWrite["op"], xs: Expr[], line: number, sh: Set<string>) => {
     if (recv.k !== "id" || sh.has(recv.name)) return;
     const args = xs.map((x) => isNumLit(x) || x.k === "str" || x.k === "bool" ? x : null);
     const names = xs.map((x) => x.k === "id" && !sh.has(x.name) ? x.name : null);
-    out.push({ recv: recv.name, op, args, names, line });
+    if (nw.has(recv.name)) narrowedWrites.add(at);
+    out.push({ recv: recv.name, op, args, names, line, at });
   };
   function stmts(b: Stmt[], sh: Set<string>) {
     for (const x of b) {
@@ -262,19 +271,30 @@ function writesIn(body: Stmt[]): TextWrite[] {
       case "bin": expr(e.l, sh); expr(e.r, sh); return;
       case "index": expr(e.e, sh); expr(e.i, sh); return;
       case "assign":
-        if (e.op === "=" && e.target.k === "index") record(e.target.e, "index", [e.target.i, e.e], e.line, sh);
+        if (e.op === "=" && e.target.k === "index") record(e, e.target.e, "index", [e.target.i, e.e], e.line, sh);
         expr(e.target, sh); expr(e.e, sh);
         return;
       case "call":
         if (e.f.k === "member" && (e.f.name === "push" || e.f.name === "add")) {
-          for (const a of e.args) if (a.e.k !== "spread") record(e.f.e, e.f.name, [a.e], e.line, sh);
+          for (const a of e.args) if (a.e.k !== "spread") record(e, e.f.e, e.f.name, [a.e], e.line, sh);
         }
-        if (e.f.k === "member" && e.f.name === "set" && e.args.length === 2) record(e.f.e, "set", e.args.map((a) => a.e), e.line, sh);
+        if (e.f.k === "member" && e.f.name === "set" && e.args.length === 2) record(e, e.f.e, "set", e.args.map((a) => a.e), e.line, sh);
         expr(e.f, sh);
         for (const a of e.args) expr(a.e, sh);
         return;
       case "lambda": fnBody(e.fn, sh); return;
-      case "if": expr(e.c, sh); scope(e.t, sh, []); if (e.f) scope(e.f, sh, []); return;
+      case "if": {
+        expr(e.c, sh);
+        // A then-block under `name is T` writes through the narrowed name; a nested scope that
+        // rebinds the name (`sh`) is not that name.
+        const n = e.c.k === "is" && !e.c.neg && e.c.e.k === "id" ? e.c.e.name : null;
+        const outer = nw;
+        if (n !== null) nw = new Set([...nw, n]);
+        scope(e.t, sh, []);
+        nw = outer;
+        if (e.f) scope(e.f, sh, []);
+        return;
+      }
       case "block": scope(e.body, sh, []); return;
       case "match":
         expr(e.e, sh);
@@ -1071,8 +1091,12 @@ export class Interp {
   // at most its first 32 scopes; a written value that is neither a literal nor a name is not read.
   textPins(): Map<object, Val[]> {
     const found = new Map<object, { v: Val; line: number; key: string }[]>();
+    // Every body is scanned first, so an `if` that narrows a nested block's receiver has marked it.
+    for (const [body] of this.scopes) writesIn(body);
     for (const [body, env] of this.scopes) {
       for (const w of writesIn(body)) {
+        // A write through a narrowed name is at the narrowed type, which the run's own write says.
+        if (narrowedWrites.has(w.at)) continue;
         const o = env.lookup(w.recv)?.v;
         if (!(Array.isArray(o) || o instanceof VMap || o instanceof VSet) || builtAt.has(o)) continue;
         const site = siteOf.get(o);
