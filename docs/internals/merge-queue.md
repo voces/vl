@@ -477,6 +477,22 @@ counts, it makes the soundness review's freeze mechanical (coordinator ruled, 20
 **A PR may raise one only when its body names the clause-1 row it closes**, and it writes the
 baseline (`-- --write-baseline`) in the same PR. A fall is written by the PR that earns it.
 
+**Compiler code lines** (coordinator ruled, 2026-12-04): the same run counts the non-blank,
+non-`//` lines of `compiler/*.vl`, in total and for `check_fn_tag.vl`, `emit_elab.vl`,
+`emit_mono.vl`, `check_calls.vl`, `check_operators.vl`, `wasmEmit.vl`, `ir_build.vl` and
+`ir_lower.vl`. A rise lands only with `--write-baseline` and a new last line in
+`scripts/compiler-lines-ledger.txt` naming the total, the PR, the plan step
+(`soundness-architecture-review-2026-11-30.md` §5.1), the lines added and deleted, and what it
+retires; `--check` refuses a baseline whose total that last line does not name. A fall passes,
+and the PR that earns it rewrites the baseline with a ledger line of its own.
+
+**`legacy-emit-lines` may only fall, with no ledger** (coordinator ruled, 2026-12-04): the code
+lines of `wasmEmit.vl` and every `emit_*.vl` but the ones the IR path owns (the `emit_plan_*`
+layer both emitters read, `emit_inst_key.vl`, `emit_dts.vl`). New semantics belong in `ir_*.vl`.
+`--write-baseline` never writes a rise of this row. Both sets are explicit lists in the script
+(`LEGACY_EMIT`, `IR_OWNED`): a `compiler/emit_*.vl` in neither fails the run until it is
+classified, and moving a file between them needs a coordinator ruling named in the PR body.
+
 ## Fuel drift
 
 The per-PR fuel tier grades a candidate against its base master's own L2, so master's accumulated
