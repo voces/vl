@@ -371,6 +371,8 @@ run "node tests"               env SELFHOST_NATIVE_ALIGN=1 npm run test:node
 run "node meta tests"          npm run test:meta
 # The `vl test` suite, tests/vl/*.test.vl (ci.yml's "vl test suite" step in `checks`).
 run "vl tests"                 bash scripts/vl-test.sh "$VL" "$SEED"
+# tests/vl-scripts/*.test.vl: the repo's own scripts and ratchets (ci.yml's tests/vl-scripts step).
+run "vl scripts tests"         bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-scripts
 # tests/vl-opt/*.test.vl: the -O builds and costly per-PR files (ci.yml's tests/vl-opt step).
 run "vl opt tests"             bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-opt
 # tests/vl-instruments/*.test.vl: the instruments' own suites (ci.yml's tests/vl-instruments step).
@@ -438,7 +440,7 @@ run "filed witnesses"          bash -c "\"$VL\" run scripts/check-filed-witnesse
 # `deno task test` and the ci-native `vl_*_test.ts` glob; its own row here so the table
 # names it rather than burying it in a suite of hundreds.
 run "inventory refs"           deno test --preload tests/support/signal_guard.ts -A --no-check tests/vl_inventory_refs_test.ts
-# THE PROBES' BEHAVIOURAL HALF. `tests/vl/live_sites.test.vl` checks the list's STRUCTURE
+# THE PROBES' BEHAVIOURAL HALF. `tests/vl-scripts/live_sites.test.vl` checks the list's STRUCTURE
 # and says the compiling half is `capability-probes.vl --live-sites`, which no gate ran: on 2026-09-24 four
 # of its rows had moved (one a compiler trap, one invalid wasm) and nothing was red (D2301).
 # `--floor` holds every probe to clause 1; a refusal passes, a trap or bad module does not.

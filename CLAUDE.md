@@ -230,7 +230,7 @@ Why: [evidence](docs/internals/working-rules-evidence.md#capability-gap).
   when you find a gap; each ZERO row in `--sites` needs a hand-written probe.
 * Count refusal sites with `scripts/emit-refusal-sites.vl`, never a grep. Count MESSAGE LITERALS,
   never grep-matched lines. `scripts/capability-probes/live-sites.json` is the honest live count
-  (`capability-probes.vl --live-sites`; `tests/vl/live_sites.test.vl` refuses a row with no probe).
+  (`capability-probes.vl --live-sites`; `tests/vl-scripts/live_sites.test.vl` refuses a row with no probe).
 * When the scoreboard's phrase list matters, re-derive it from the tree (`grep -hoE
   '"[^"]{12,}"' compiler/*.vl` against the current regex). Do NOT widen it to bare `unsupported` or
   `are not supported`; a phrase earns a place only if it admits the refused program was legal.
