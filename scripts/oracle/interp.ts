@@ -704,12 +704,13 @@ function floatJoinTree(e: Expr): boolean {
   return !isConstTree(e) && leaf(e);
 }
 
-function isConstTree(e: Expr): boolean {
+function isConstTree(e: Expr, env?: Env): boolean {
   if (isNumLit(e)) return true;
-  // A name whose only declaration is a `const` of a constant tree is that constant (T2.4, Q8).
-  if (e.k === "id") return constNames.has(e.name);
-  if (e.k === "un") return (e.op === "-" || e.op === "~") && isConstTree(e.e);
-  return e.k === "bin" && ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(e.op) && isConstTree(e.l) && isConstTree(e.r);
+  // A name whose only declaration is a `const` of a constant tree is that constant (T2.4, Q8); a
+  // block-local one is, once declared, when `env` is given (D18473).
+  if (e.k === "id") return constNames.has(e.name) || !!env?.lookup(e.name)?.tree;
+  if (e.k === "un") return (e.op === "-" || e.op === "~") && isConstTree(e.e, env);
+  return e.k === "bin" && ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(e.op) && isConstTree(e.l, env) && isConstTree(e.r, env);
 }
 
 // A constant tree that may also hold an `if` whose arms are constant trees: a literal join, whose
@@ -751,12 +752,13 @@ function radixShaped(e: Expr): boolean {
 }
 
 // Whether a constant tree holds a radix literal, or a float literal.
-function treeHas(e: Expr, what: "radix" | "float"): boolean {
+// A name reads the tree of the `const` it names: a local one's from `env`, else a module one's.
+function treeHas(e: Expr, what: "radix" | "float", env?: Env): boolean {
   if (e.k === "int") return what === "radix" && !!e.radix;
   if (e.k === "float") return what === "float";
-  if (e.k === "id") { const d = constInits.get(e.name); return !!d && treeHas(d, what); }
-  if (e.k === "un") return treeHas(e.e, what);
-  return e.k === "bin" && (treeHas(e.l, what) || treeHas(e.r, what));
+  if (e.k === "id") { const d = env?.lookup(e.name)?.tree ?? constInits.get(e.name); return !!d && treeHas(d, what, env); }
+  if (e.k === "un") return treeHas(e.e, what, env);
+  return e.k === "bin" && (treeHas(e.l, what, env) || treeHas(e.r, what, env));
 }
 const F64_TY: Ty = { k: "name", name: "f64", args: [] };
 const I64_TY: Ty = { k: "name", name: "i64", args: [] };
@@ -2189,7 +2191,7 @@ export class Interp {
           if (s.ty) v = this.deliver(this.litSetAtFloat(v, s.e, s.ty, env), s.ty, env, `binding '${s.name}'`);
           else if (v === VOID) throw new TypeFault(`binding '${s.name}' to a void value`);
         } else if (!s.ty) throw new Unsupported("let without type or initialiser");
-        const tree = s.kind === "const" && !s.ty && s.e && isConstTree(s.e) && (treeHas(s.e, "float") || treeHas(s.e, "radix")) ? s.e : undefined;
+        const tree = s.kind === "const" && !s.ty && s.e && isConstTree(s.e, env) && (treeHas(s.e, "float", env) || treeHas(s.e, "radix", env)) ? s.e : undefined;
         env.pending.delete(s.name);
         // A binding that holds only a literal adopts its deliveries' record type (DECISIONS.md "Record
         // covariance: only a fresh value widens", D3339 (A)), so it is rebuilt in place, unless the
