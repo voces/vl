@@ -3,7 +3,7 @@
 [Architecture](../README.md) › Proposals
 
 A proposal is the spec of a mechanism that is not built yet. It follows the level-1 page template
-with status `planned`, plus a "Replaces" section (today's code it would delete or subsume) and an
+with status `planned`, saying what it would replace in "How it would be built", and an
 "Open questions" section (the rulings it needs).
 
 ## Index
