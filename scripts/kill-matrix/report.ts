@@ -3,21 +3,23 @@
 // checks a greedy pass can drop, most expensive first, while every caught mutant keeps at
 // least one catcher. docs/internals/testing-strategy.md says how a deletion is decided.
 //
-//   deno run -A scripts/kill-matrix/report.ts [DIR] [--json OUT]
+//   node scripts/kill-matrix/report.ts [DIR] [--json OUT]
 //
 // A CHECK is a gate.sh row, except that a row running `deno test` is split into its test
 // files (from the row's junit), so a suite is weighed file by file. A row's cost is its CPU
 // seconds in the pristine run; a file's is its summed test seconds there.
 
-const args = Deno.args.slice();
+import { type Dirent, readdirSync, readFileSync, writeFileSync } from "node:fs";
+
+const args = process.argv.slice(2);
 const jsonAt = args.indexOf("--json");
 const jsonOut = jsonAt >= 0 ? args.splice(jsonAt, 2)[1] : "";
 const dir = args[0] ??
-  `${Deno.env.get("TMPDIR") ?? "/tmp"}/vl-kill-matrix`;
+  `${process.env.TMPDIR ?? "/tmp"}/vl-kill-matrix`;
 
 function read(p: string): string {
   try {
-    return Deno.readTextFileSync(p);
+    return readFileSync(p, "utf8");
   } catch {
     return "";
   }
@@ -36,9 +38,10 @@ function parse(d: string): Run {
     )
   ) rows.set(m[1].trim(), { ok: m[4] === "ok", cpu: Number(m[3]) });
   const files = new Map<string, { ok: boolean; secs: number }>();
-  let logs: Deno.DirEntry[] = [];
+  let logs: Dirent[] = [];
   try {
-    logs = [...Deno.readDirSync(`${d}/logs`)];
+    logs = readdirSync(`${d}/logs`, { withFileTypes: true })
+      .sort((a, b) => a.name < b.name ? -1 : 1);
   } catch { /* no logs */ }
   for (const e of logs) {
     if (!/^j\d+\.xml$/.test(e.name)) continue;
@@ -94,9 +97,9 @@ const pristineRed = [...pristine.rows].filter(([, v]) => !v.ok).map(([r]) => r);
 const caught = new Map<string, Set<string>>(); // mutant -> checks
 const other: string[] = [];
 for (
-  const e of [...Deno.readDirSync(dir)].sort((a, b) => a.name < b.name ? -1 : 1)
+  const e of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)
 ) {
-  if (!e.isDirectory || e.name === "pristine" || e.name.startsWith(".")) {
+  if (!e.isDirectory() || e.name === "pristine" || e.name.startsWith(".")) {
     continue;
   }
   const st = read(`${dir}/${e.name}/status`).trim();
@@ -177,7 +180,7 @@ for (const c of dropped.filter((c) => cost.get(c)! >= 1)) {
   );
 }
 if (jsonOut) {
-  Deno.writeTextFileSync(
+  writeFileSync(
     jsonOut,
     JSON.stringify(
       {

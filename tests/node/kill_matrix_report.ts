@@ -2,8 +2,14 @@
 // tests/support/ helper is credited to the test file its stack names, and a directory that is
 // not a mutant (a claim, the tool dir) is not listed as one.
 
-const REPORT =
-  new URL("../scripts/kill-matrix/report.ts", import.meta.url).pathname;
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { ROOT } from "./support/tree.ts";
+
+const REPORT = `${ROOT}/scripts/kill-matrix/report.ts`;
 
 function junit(cases: string): string {
   return `<?xml version="1.0" encoding="UTF-8"?>\n<testsuites>\n${cases}\n</testsuites>\n`;
@@ -14,24 +20,22 @@ function tc(name: string, cls: string, failure = ""): string {
   return `<testcase name="${name}" classname="./${cls}" time="0.5">${body}</testcase>`;
 }
 
-Deno.test("kill-matrix report: a helper-registered failure belongs to its test file", async () => {
-  const dir = await Deno.makeTempDir();
+test("kill-matrix report: a helper-registered failure belongs to its test file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "vl-kill-matrix-report-"));
   try {
-    const write = async (p: string, s: string) => {
-      await Deno.mkdir(`${dir}/${p.slice(0, p.lastIndexOf("/"))}`, {
-        recursive: true,
-      });
-      await Deno.writeTextFile(`${dir}/${p}`, s);
+    const write = (p: string, s: string) => {
+      mkdirSync(`${dir}/${p.slice(0, p.lastIndexOf("/"))}`, { recursive: true });
+      writeFileSync(`${dir}/${p}`, s);
     };
     const passing = [
       tc("helped", "tests/support/concurrentTests.ts"),
       tc("oracle case", "tests/support/casesWasmOracle.ts"),
       tc("plain", "tests/plain_test.ts"),
     ].join("\n");
-    await write("pristine/logs/j1.xml", junit(passing));
-    await write("pristine/status", "gate-rc=0\n");
-    await write("m1/status", "gate-rc=1\n");
-    await write(
+    write("pristine/logs/j1.xml", junit(passing));
+    write("pristine/status", "gate-rc=0\n");
+    write("m1/status", "gate-rc=1\n");
+    write(
       "m1/logs/j1.xml",
       junit([
         tc(
@@ -47,34 +51,32 @@ Deno.test("kill-matrix report: a helper-registered failure belongs to its test f
         tc("plain", "tests/plain_test.ts"),
       ].join("\n")),
     );
-    await write(".claim-m1/owner", "1\n");
-    await write("bin/wasm-tools", "");
+    write(".claim-m1/owner", "1\n");
+    write("bin/wasm-tools", "");
 
     const json = `${dir}/out.json`;
-    const out = await new Deno.Command(Deno.execPath(), {
-      args: ["run", "-A", REPORT, dir, "--json", json],
-      stdout: "piped",
-      stderr: "piped",
-    }).output();
-    const text = new TextDecoder().decode(out.stdout);
-    if (!out.success) {
-      throw new Error(`report failed: ${new TextDecoder().decode(out.stderr)}`);
+    const out = spawnSync(
+      process.execPath,
+      ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", REPORT, dir, "--json", json],
+      { encoding: "utf8" },
+    );
+    if (out.status !== 0) {
+      throw new Error(`report failed: ${out.stderr}`);
     }
 
-    const got = JSON.parse(await Deno.readTextFile(json)).caught.m1.join(" ");
-    const want =
-      "file:tests/owner_escape_test.ts file:tests/support/casesWasmOracle.ts";
+    const got = JSON.parse(readFileSync(json, "utf8")).caught.m1.join(" ");
+    const want = "file:tests/owner_escape_test.ts file:tests/support/casesWasmOracle.ts";
     if (got !== want) {
       throw new Error(`caught by\n  want: ${want}\n  got:  ${got}`);
     }
 
-    const head = text.split("\n")[0];
+    const head = out.stdout.split("\n")[0];
     if (!head.endsWith(": 1 graded, 0 not graded")) {
       throw new Error(
         `summary\n  want: ...: 1 graded, 0 not graded\n  got:  ${head}`,
       );
     }
   } finally {
-    await Deno.remove(dir, { recursive: true });
+    rmSync(dir, { recursive: true, force: true });
   }
 });
