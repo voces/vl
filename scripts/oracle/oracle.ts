@@ -72,12 +72,14 @@ export function interpret(src: string, fuel = 2_000_000, emulate: string[] = [],
   }
 }
 
-// The text's writes, when one a run did not execute is news about a site that run tested or fed
-// a literal: a written kind no executed write into that site had.
+// The text's writes, when one is news about a site the run tested or fed a literal: a written kind
+// no executed write into that site had, or any write into a site an `is` tested, which a later run
+// that skips the write's call would otherwise forget (D16047: a write fixes the element program-wide).
 function newPins(it: Interp): Map<object, Val[]> | null {
   const pins = it.textPins();
   for (const [site, xs] of pins) {
-    if (!it.asked.has(site) && !it.litFed.has(site)) continue;
+    if (it.asked.has(site) && xs.length > 0) return pins;
+    if (!it.litFed.has(site)) continue;
     const ran = new Set((it.writes.get(site) ?? []).map(writeSig));
     if (xs.some((v) => !ran.has(writeSig(v)))) return pins;
   }
