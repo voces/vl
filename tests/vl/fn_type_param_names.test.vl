@@ -1,0 +1,116 @@
+// Parameter names in a function type are not its identity (owner ruling A1, DECISIONS.md
+// "Parameter names in a function type are documentation"). One program, spelled four ways (every
+// function type unnamed, named, renamed, and named on alternate lines only, so values cross
+// between spellings that disagree), must build to the same bytes and print the same thing. A name
+// that leaked into a canon string, a type key, a join, a monomorphization key or a union's member
+// set would split an instance or a type and change the module.
+//
+// `@name:` in the template marks a function-type parameter name; each variant decides what it
+// becomes. The positions match `tests/cases/functions/fn-type-param-names-*.vl`, which grade the
+// printed values.
+
+import { fail, it } from "std:test"
+import { IoError, readFile } from "std:fs"
+import { join, split } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { isAsciiAlnum, isAsciiAlpha } from "std:str"
+import { scratchDir, vl, writeIn } from "./support/harness"
+
+const TEMPLATE = "type Un = (@x: i32) => i32\ntype Bin = (@a: i32, @b: i32) => i32\ntype S = { f: (@x: i32) => i32, g: Bin }\ntype Box<T> = { v: T }\ntype NF = Un | null\ntype Pair<A, B> = { a: A, b: B }\nfunction dbl(x: i32) { return x * 2 }\nfunction ex(s: string) { return s + \"!\" }\nfunction add(a: i32, b: i32) { return a + b }\nfunction apply(f: (@x: i32) => i32, v: i32) { return f(v) }\nfunction mk(k: i32): (@x: i32) => i32 { return (v: i32) => v * k }\nfunction id<T>(x: T): T { return x }\nfunction callG<T>(f: (@x: T) => T, v: T): T { return f(v) }\nfunction twice(f: (@cb: (@x: i32) => i32, @v: i32) => i32) { return f(dbl, 5) }\nfunction run(v: ((@x: i32) => i32) | string) {\n  if v is string { return v }\n  return \"fn \\{v(4)}\"\n}\nfunction orNull(c: boolean): ((@x: i32) => i32) | null {\n  if c { return dbl }\n  return null\n}\nconst u: Un = dbl\nconst u2: (@y: i32) => i32 = u\nlet u3: (@z: i32) => i32 = mk(3)\nu3 = u2\nconst s: S = { f: u, g: add }\nconst s2: { f: (@q: i32) => i32, g: (@m: i32, @n: i32) => i32 } = s\nconst fs: ((@x: i32) => i32)[] = [dbl, u, u2, mk(4)]\nconst fs2: Un[] = fs\nconst bx: Box<(@x: i32) => i32> = { v: dbl }\nconst bx2: Box<Un> = bx\nconst mp: {[string]: (@x: i32) => i32} = Map()\nmp[\"a\"] = u2\nconst p: Pair<(@x: i32) => i32, (@y: string) => string> = { a: dbl, b: ex }\nconst p2: Pair<Un, (@t: string) => string> = p\nconst nfs: NF[] = [dbl, null]\nconst pick = if u(0) == 0 { u } else { u2 }\nprint(pick(23) + u3(3) + s2.f(7) + s2.g(8, 9) + fs[3](10) + fs2[1](11) + bx2.v(13))\nprint((mp[\"a\"] ?? dbl)(14) + apply(u2, 15) + id(u)(18) + id(u2)(19) + callG(u, 20))\nprint(twice((cb: (@x: i32) => i32, v: i32): i32 => cb(v) + 1))\nprint(run(dbl) + \" \" + run(\"str\") + \" \" + p2.b(\"yo\") + \" \\{nfs.length}\")\nconst on = orNull(true)\nif on != null { print(on(22)) }\n"
+
+function identStart(c: i32): boolean { return isAsciiAlpha(c) || c == 95 }
+function identPart(c: i32): boolean { return isAsciiAlnum(c) || c == 95 }
+
+// `line` with each `@name:` and the spaces after it replaced by what `kind` makes of `name`:
+// nothing (unnamed), `name: ` (named) or `nameZ: ` (renamed).
+function mark(line: string, kind: string): string {
+  const b = line.bytes()
+  let out = ""
+  let i = 0
+  let from = 0
+  while i < b.length {
+    if b[i] == 64 && i + 1 < b.length && identStart(b[i + 1] as i32) {
+      let j = i + 1
+      while j < b.length && identPart(b[j] as i32) { j = j + 1 }
+      if j < b.length && b[j] == 58 {
+        const name = line.slice(i + 1, j)
+        let k = j + 1
+        while k < b.length && (b[k] == 32 || b[k] == 9) { k = k + 1 }
+        out = out + line.slice(from, i)
+        if kind == "named" { out = out + name + ": " }
+        if kind == "renamed" { out = out + name + "Z: " }
+        i = k
+        from = k
+        continue
+      }
+    }
+    i = i + 1
+  }
+  return out + line.slice(from, line.length)
+}
+
+function variant(kind: string): string {
+  const lines: string[] = []
+  let i = 0
+  for line in split(TEMPLATE, "\n") {
+    if kind == "unnamed" || (kind == "alternate" && i % 2 == 1) {
+      lines.push(mark(line, "unnamed"))
+    } else if kind == "renamed" {
+      lines.push(mark(line, "renamed"))
+    } else {
+      lines.push(mark(line, "named"))
+    }
+    i = i + 1
+  }
+  return join(lines, "\n")
+}
+
+it(
+  "fn-type parameter names: four spellings build to the same bytes and print the same",
+  () => {
+    const dir = scratchDir("fn-type-param-names")
+    const kinds = ["unnamed", "named", "renamed", "alternate"]
+    const bytes: u8[][] = []
+    const outs: string[] = []
+    for k in kinds {
+      const src = writeIn(dir, k + ".vl", variant(k))
+      const b = vl(["build", src, "-o", dir + "/" + k + ".wasm"])
+      if b.code != 0 {
+        fail(
+          k
+            + ": vl build failed:\n"
+            + decodeUtf8Lossy(b.stdout)
+            + decodeUtf8Lossy(b.stderr),
+        )
+      }
+      const w = readFile(dir + "/" + k + ".wasm")
+      if w is IoError { fail(k + ": no module written") }
+      bytes.push(w)
+      const r = vl(["run", src])
+      const text = decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)
+      if r.code != 0 { fail(k + ": vl run failed:\n" + text) }
+      outs.push(text)
+    }
+    const want = "171\n172\n11\nfn 8 str yo! 2\n44\n"
+    if outs[0] != want { fail("unnamed: want " + want + ", got " + outs[0]) }
+    let i = 0
+    for k in kinds {
+      if outs[i] != outs[0] {
+        fail(k + ": printed " + outs[i] + ", unnamed printed " + outs[0])
+      }
+      let same = bytes[i].length == bytes[0].length
+      let j = 0
+      while same && j < bytes[i].length {
+        if bytes[i][j] != bytes[0][j] { same = false }
+        j = j + 1
+      }
+      if !same {
+        fail(
+          k
+            + ": \{bytes[i].length} bytes, unnamed \{bytes[0].length}: a parameter name reached the module",
+        )
+      }
+      i = i + 1
+    }
+  },
+)

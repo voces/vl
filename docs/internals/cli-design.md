@@ -747,7 +747,7 @@ above; it is separate so a run that isolates `$VL_CACHE_DIR` does not recompile 
 the same `private_cache_dir` check or the seed runs uncached with a stderr note, and keeps the
 eight most recently used seeds. `vl seed --cache-dir` prints the directory and `vl seed
 --cache-files` this seed's entries. DECISIONS.md §"The seed sidecar lives only in the user's
-private cache"; `tests/vl_seed_sidecar_dir_test.ts`.
+private cache"; `tests/vl-seed/seed_cache.test.vl`.
 
 ### The compile cache (host, on by default outside CI)
 

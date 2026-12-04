@@ -337,7 +337,7 @@ For the queue:
   own change goes to the soundness lane S2, which files and fixes it express (coordinator ruling,
   2026-11-24).
 - **Q63.** `gate.sh --fast` runs neither `tests/vl_ir_door_guard_test.ts` nor
-  `tests/vl_emitter_state_audit_test.ts`, so a lane runs both directly before every READY and
+  `tests/vl-instruments/emitter_state_audit.test.vl`, so a lane runs both directly before every READY and
   quotes them. A train went red on both in its full gate after a green fast tier: a new module
   `let` no reset clears, and door guards still pinning a miss the PR removed (queue ruling,
   2026-11-24).

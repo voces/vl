@@ -1,0 +1,178 @@
+// `std:fs` through the native host. It tells a POSIX EPERM from an EACCES: writing
+// `/proc/self/uid_map` answers EPERM, and reading a mode-000 file as a non-root user answers
+// EACCES (root reads it, so that half runs only off root). And `readFileRange` seeks: over a
+// 4 MiB file no single read would materialise (the corpus's `tests/cases/std/fs-range.vl` pins
+// the edge matrix on sixteen bytes), a window holds its own offset's bytes, the last window is
+// short and the next empty, and `fileSize` tracks the file as it grows.
+
+import { expect, fail, it, toEqual } from "std:test"
+import { ProcessOutput, runProgram } from "std:process"
+import { endsWith, join, startsWith, trim, trimEnd } from "std:str"
+import { IoError, writeFile } from "std:fs"
+import { decodeUtf8Lossy } from "std:utf8"
+import { scratchDir, vl, writeIn } from "./support/harness"
+
+const PROGRAM = "import { writeTextFile, readFile, IoError, errnoName } from \"std:fs\"\nimport { programArgs, Utf8Error } from \"std:args\"\nconst a = programArgs()\nif a is Utf8Error { print(\"bad args\") } else {\n  const w = writeTextFile(\"/proc/self/uid_map\", \"0 0 1\\n\")\n  if w == null { print(\"uid_map: ok\") } else { print(\"uid_map: \" + errnoName(w.code)) }\n  if a.length > 0 {\n    const r = readFile(a[0])\n    if r is IoError { print(\"mode 000: \" + errnoName(r.code)) } else { print(\"mode 000: ok\") }\n  }\n}\n"
+
+function sh(cmd: string, args: string[]): string {
+  const r = runProgram(cmd, args)
+  if r is ProcessOutput {
+    if r.code != 0 { fail("`\{cmd}` exited \{r.code}") }
+    return decodeUtf8Lossy(r.stdout)
+  }
+  fail("could not start \{cmd}: " + r.msg)
+}
+
+it(
+  "std:fs: a POSIX EPERM answers EPERM and a POSIX EACCES answers EACCES",
+  () => {
+    if trim(sh("uname", ["-s"])) != "Linux" { return }
+    const d = scratchDir("fsperm")
+    const entry = writeIn(d, "perm.vl", PROGRAM)
+    const root = trim(sh("id", ["-u"])) == "0"
+    const locked = writeIn(d, "locked", "x")
+    sh("chmod", ["000", locked])
+    const args = ["run", entry, "--"]
+    if !root { args.push(locked) }
+    const r = vl(args)
+    const got = trimEnd(decodeUtf8Lossy(r.stdout))
+    if r.code != 0 {
+      fail(
+        "`vl run` exited \{r.code}\nstdout:\n\{got}\nstderr:\n"
+          + decodeUtf8Lossy(r.stderr),
+      )
+    }
+    let want = "uid_map: EPERM (operation not permitted)"
+    if !root { want = want + "\nmode 000: EACCES (permission denied)" }
+    expect(got).toEqual(want)
+  },
+)
+
+// 4 MiB: enough windows for a scan loop to iterate rather than finish on its first call.
+const SIZE = 4 * 1024 * 1024
+
+// Byte `i` holds `i % 251`: a prime stride, so a window read from the wrong offset carries
+// different bytes at every position rather than the same ones shifted.
+function patterned(path: string, size: i32) {
+  const buf: u8[] = []
+  let i = 0
+  while i < size {
+    buf.push((i % 251) as! u8)
+    i = i + 1
+  }
+  if writeFile(path, buf) is IoError { fail("could not write " + path) }
+}
+
+function zeros(path: string, size: i32) {
+  const buf: u8[] = []
+  let i = 0
+  while i < size {
+    buf.push(0)
+    i = i + 1
+  }
+  if writeFile(path, buf) is IoError { fail("could not write " + path) }
+}
+
+// A probe over `path`: the size, one window at `off`, and a scan that advances by what came back
+// and stops on the empty answer, knowing nothing of the file's length.
+function probeSrc(path: string, off: i32, len: i32): string {
+  return "import { toString } from \"std:fmt\"\n"
+    + "import { IoError, fileSize, readFileRange } from \"std:fs\"\n\n"
+    + "const p = \""
+    + path
+    + "\"\n\n"
+    + "const n = fileSize(p)\n"
+    + "if n is IoError { print(\"SIZEERR \" + toString(n.code)) } else { print(\"SIZE \" + toString(n)) }\n\n"
+    + "const w = readFileRange(p, \{off}, \{len})\n"
+    + "if w is IoError {\n  print(\"WERR \" + toString(w.code))\n} else {\n"
+    + "  let s = \"W \" + toString(w.length)\n  let i = 0\n"
+    + "  while i < w.length {\n    s = s + \" \" + toString(w[i])\n    i = i + 1\n  }\n  print(s)\n}\n\n"
+    + "let total: i64 = 0\nlet at: i64 = 0\nlet going = true\n"
+    + "while going {\n  const c = readFileRange(p, at, 1048576)\n"
+    + "  if c is IoError {\n    print(\"SCANERR \" + toString(c.code))\n    going = false\n"
+    + "  } else {\n    if c.length == 0 {\n      going = false\n    } else {\n"
+    + "      total = total + c.length\n      at = at + c.length\n    }\n  }\n}\n"
+    + "print(\"TOTAL \" + toString(total))\n"
+}
+
+// `vl run` of the probe; its stdout without the trailing newline.
+function runProbe(dir: string, src: string): string {
+  const entry = writeIn(dir, "probe.vl", src)
+  const r = vl(["run", entry])
+  const out = trimEnd(decodeUtf8Lossy(r.stdout))
+  if r.code != 0 {
+    fail(
+      "`vl run` exited \{r.code}\nstdout:\n"
+        + out
+        + "\nstderr:\n"
+        + decodeUtf8Lossy(r.stderr),
+    )
+  }
+  return out
+}
+
+function wantWindow(off: i32, len: i32): string {
+  const parts = ["W \{len}"]
+  let k = 0
+  while k < len {
+    parts.push("\{(off + k) % 251}")
+    k = k + 1
+  }
+  return join(parts, " ")
+}
+
+// The fact `readFileRange` exists for: the offset is a seek, so a window from 3 MiB in holds
+// the bytes that live there.
+it(
+  "std:fs: readFileRange seeks — a window past 3 MiB holds that offset's bytes",
+  () => {
+    const dir = scratchDir("fs-range-data")
+    const path = dir + "/pattern.bin"
+    patterned(path, SIZE)
+    const off = 3 * 1024 * 1024 + 12345
+    const got = runProbe(dir, probeSrc(path, off, 12))
+    const want = "SIZE \{SIZE}\n" + wantWindow(off, 12) + "\nTOTAL \{SIZE}"
+    if got != want { fail("want:\n" + want + "\ngot:\n" + got) }
+  },
+)
+
+// A window that runs off the end is short and the read after it empty without an error,
+// together the whole stop condition of a scan, at a real end of file.
+it(
+  "std:fs: the last window is short and the one after it is empty, not an error",
+  () => {
+    const dir = scratchDir("fs-range-tail")
+    const path = dir + "/pattern.bin"
+    patterned(path, SIZE)
+    const off = SIZE - 5
+    const got = runProbe(dir, probeSrc(path, off, 64))
+    const want = "SIZE \{SIZE}\n" + wantWindow(off, 5) + "\nTOTAL \{SIZE}"
+    if got != want { fail("want:\n" + want + "\ngot:\n" + got) }
+  },
+)
+
+// `fileSize` is read from the file system each time: a file grown between two runs answers
+// its new size, and a scan reads back exactly that.
+it(
+  "std:fs: fileSize tracks the file, and matches what a scan reads back",
+  () => {
+    const dir = scratchDir("fs-range-size")
+    const path = dir + "/grow.bin"
+    zeros(path, 1000)
+    const first = runProbe(dir, probeSrc(path, 0, 4))
+    if !startsWith(first, "SIZE 1000\n") {
+      fail("want SIZE 1000 first\ngot:\n" + first)
+    }
+    if !endsWith(first, "TOTAL 1000") {
+      fail("want TOTAL 1000\ngot:\n" + first)
+    }
+    zeros(path, 2500)
+    const second = runProbe(dir, probeSrc(path, 0, 4))
+    if !startsWith(second, "SIZE 2500\n") {
+      fail("want SIZE 2500 after the growth\ngot:\n" + second)
+    }
+    if !endsWith(second, "TOTAL 2500") {
+      fail("want TOTAL 2500\ngot:\n" + second)
+    }
+  },
+)
