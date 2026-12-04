@@ -6,14 +6,48 @@
 // the checker resets them (`covarWriteReset`) and reports through `tErr`.
 // This module imports `./ast`, `./check_node_tys`, `./check_ty_relate`, `./check_types` and
 // `./check_write_scan`.
-import { cwIxCovers } from "./check_write_scan"
+import { cwIxBuild, cwIxCovers } from "./check_write_scan"
 import {
   ArrayLit,
+  AsExpr,
   BinExpr,
+  Block,
+  BoolLit,
+  BreakStmt,
   Call,
+  CharLit,
+  ContinueStmt,
+  ErrExpr,
+  FieldDef,
+  FieldInit,
+  ForIn,
+  ForRange,
+  FuncDecl,
+  Ident,
+  IfStmt,
+  ImportDecl,
+  Index,
+  IsExpr,
   LetDecl,
+  LoopVar,
+  MatchExpr,
   Member,
+  NullLit,
+  NumLit,
+  ObjLit,
+  OptMember,
   P,
+  Param,
+  Paren,
+  Program,
+  RetStmt,
+  Spread,
+  StrLit,
+  TypeDecl,
+  TypeRef,
+  Unary,
+  UnionDecl,
+  WhileStmt,
   hasNamedArgs,
   nodeAt,
 } from "./ast"
@@ -35,24 +69,38 @@ import {
   tyAt,
   tyElemOf,
   tyElemOpen,
+  tyFieldTyOf,
   tySame,
+  tyValOf,
 } from "./check_types"
 import {
+  CM_STORES,
   CW_ELEM_FLD,
   CW_OCC_BIND,
   CW_OCC_USE,
   CW_UP_ARG,
+  CW_UP_ARM,
+  CW_UP_ASG_LHS,
   CW_UP_ASG_RHS,
   CW_UP_CALLEE,
+  CW_UP_CMP,
+  CW_UP_COAL,
   CW_UP_ELEM,
   CW_UP_FIELD,
+  CW_UP_IS,
+  CW_UP_ITER,
   CW_UP_LETINIT,
+  CW_UP_NONE,
   CW_UP_OBJ,
+  CW_UP_RET,
+  CW_UP_TAIL,
+  collMethodKind,
   covarRootName,
   cwAdd,
   cwAnswers,
   cwArenaSync,
   cwArgParamKey,
+  cwAsgRight,
   cwBindAnnOf,
   cwCallResultNodes,
   cwCalleeArgOff,
@@ -65,14 +113,20 @@ import {
   cwEscapedHandleNodes,
   cwFieldNameOf,
   cwFileEscape,
+  cwFrameOfDecl,
   cwHas,
   cwIsEscapedHandle,
+  cwIxKind,
+  cwIxNode,
   cwIxUp,
   cwIxUpAux,
   cwIxUpKind,
   cwKeyOfDecl,
   cwKeyOfRoot,
   cwLastWriteAt,
+  cwMutatesList,
+  cwOccNext,
+  cwOccWalk,
   cwParamAnnOfDecl,
   cwParamOfDecl,
   cwPeel,
@@ -493,6 +547,147 @@ export function covarValueWriteAt(key: i32): i32 {
     m = m + 1
   }
   return -1
+}
+
+// Whether a write reaches the value the expressions `xs` (every node of type `row`) yield: 0 none,
+// 1 one does, 2 unknown. A consumer that keeps the value at `row` is another of `xs`; one that
+// hands it to a binding or parameter of another type asks that binding's closure.
+export function covarRowWriteState(xs: i32[], row: i32): i32 {
+  cwArenaSync()
+  cwIxBuild()
+  let ans = 0
+  for x in xs {
+    const p = cwPeel(x)
+    let st = 2
+    if p >= 0 && p < P.nodes.length {
+      const n = nodeAt(p)
+      st = if n is LetDecl || n is Param { covarRowBinding(p, row) } else { covarRowUse(p, row) }
+    }
+    if st == 1 { return 1 }
+    if st == 2 { ans = 2 }
+  }
+  return ans
+}
+
+// What the uses of binding `d`, of type `row`, do with its value, a use narrowed to another type
+// included: 1 when one writes it, 2 when one is unknown, else 0.
+function covarRowBinding(d: i32, row: i32): i32 {
+  let ans = 0
+  const w = cwOccWalk(d)
+  while cwOccNext(w) {
+    if cwIxKind[w.row] == CW_OCC_USE {
+      const st = covarRowUse(cwIxNode[w.row], row)
+      if st == 1 { return 1 }
+      if st == 2 { ans = 2 }
+    }
+  }
+  return ans
+}
+
+// What the consumer of expression `p`, of type `row`, does with its value.
+function covarRowUse(p: i32, row: i32): i32 {
+  if !cwIxCovers(p) { return 2 }
+  const k = cwIxUpKind[p]
+  const up = cwIxUp[p]
+  // An assignment's own value, where nothing consumes it, is discarded.
+  if k == CW_UP_NONE && cwAsgRight(p) >= 0 { return 0 }
+  if k == CW_UP_IS || k == CW_UP_CMP || k == CW_UP_ITER || k == CW_UP_ASG_LHS {
+    return 0
+  }
+  if up < 0 || up >= P.nodes.length { return 2 }
+  if k == CW_UP_OBJ { return covarRowRecv(up) }
+  if k == CW_UP_LETINIT {
+    if nodeTyIxOf(up) == row { return 0 }
+    return covarValueWriteState(cwKeyOfDecl(up))
+  }
+  if k == CW_UP_ASG_RHS {
+    const an = nodeAt(up)
+    if an is BinExpr {
+      const l = cwPeel(an.binLeft)
+      if nodeTyIxOf(l) == row || covarPlaceHolds(l, row) { return 0 }
+      return covarValueWriteState(cwKeyOfRoot(an.binLeft))
+    }
+    return 2
+  }
+  if k == CW_UP_ARG { return covarRowArg(p, up, row) }
+  if k == CW_UP_TAIL { return covarFnReturns(up, row) }
+  if k == CW_UP_RET { return covarFnReturns(cwFrameOfDecl(up), row) }
+  if k == CW_UP_ARM || k == CW_UP_COAL {
+    return if nodeTyIxOf(up) == row { 0 } else { 2 }
+  }
+  if k == CW_UP_FIELD {
+    const ft = tyFieldTyOf(nodeTyIxOf(up), cwFieldNameOf(cwIxUpAux[p]))
+    return if ft == row { 0 } else { 2 }
+  }
+  if k == CW_UP_ELEM {
+    return if covarListElemIs(nodeTyIxOf(up), row) { 0 } else { 2 }
+  }
+  return 2
+}
+
+// Whether function `f` returns its result at type `row`: 0 when it does, else 2.
+function covarFnReturns(f: i32, row: i32): i32 {
+  if f < 0 || f >= P.nodes.length { return 2 }
+  const ft = nodeTyIxOf(f)
+  if ft < 0 || ft >= T.tys.length { return 2 }
+  const t = tyAt(ft)
+  if t is TyFunc { return if t.fnRet == row { 0 } else { 2 } }
+  return 2
+}
+
+// A value consumed as the object of place `up`: a mutating method or a store through an index
+// writes it; any other member or index reads it.
+function covarRowRecv(up: i32): i32 {
+  const un = nodeAt(up)
+  return match un {
+    Member => if cwMutatesList(un.memProp) { 1 } else { 0 }
+    Index => if cwIxCovers(up) && cwIxUpKind[up] == CW_UP_ASG_LHS { 1 } else { 0 }
+    OptMember => 0
+    // no other kind takes an object
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => 2
+  }
+}
+
+// A value handed to call `c` as argument `p`: a declared parameter's closure, or a built-in store
+// into a list or map whose element or value is `row`.
+function covarRowArg(p: i32, c: i32, row: i32): i32 {
+  const pk = cwArgParamKey(p)
+  if pk != -1 { return covarValueWriteState(pk) }
+  const cn = nodeAt(c)
+  if cn is Call {
+    const cf = nodeAt(cwPeel(cn.callFn))
+    if cf is Member {
+      if collMethodKind(cf.memProp) == CM_STORES {
+        if covarHolds(nodeTyIxOf(cwPeel(cf.memObj)), row) { return 0 }
+      }
+    }
+  }
+  return 2
+}
+
+// Whether `t` is a list row whose element is `row`.
+function covarListElemIs(t: i32, row: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
+  const a = tyAt(t)
+  if a is TyArray { return tyElemOf(a) == row }
+  return false
+}
+
+// Whether `t` is a list or map row whose element or value is `row`.
+function covarHolds(t: i32, row: i32): boolean {
+  if covarListElemIs(t, row) { return true }
+  if t < 0 || t >= T.tys.length { return false }
+  const m = tyAt(t)
+  if m is TyMap { return tyValOf(m) == row }
+  return false
+}
+
+// Whether place `l` is an index into a list or map holding `row`.
+function covarPlaceHolds(l: i32, row: i32): boolean {
+  if l < 0 || l >= P.nodes.length { return false }
+  const n = nodeAt(l)
+  if n is Index { return covarHolds(nodeTyIxOf(cwPeel(n.idxArr)), row) }
+  return false
 }
 
 // Whether the list `ix` delivers is a `const` bound once to a list literal, the one provenance

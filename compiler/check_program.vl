@@ -745,7 +745,16 @@ import {
   rcwBlockTail,
 } from "./check_write_scan"
 import { numLexFitsI32 } from "./emit_bignum"
-import { identDeclOf } from "./symbols"
+import { identDeclOf, listIsOpenOnly } from "./symbols"
+import {
+  openJoinCount,
+  openJoinNodeNote,
+  openJoinNodesAt,
+  openJoinRowAt,
+  openJoinSettle,
+  openJoinTagTestsInto,
+} from "./check_open_join"
+import { covarRowWriteState } from "./check_covar_write"
 import {
   callBuiltRowsNote,
   callBuiltTy,
@@ -4821,6 +4830,26 @@ function checkExternGlobals() {
 
 // One walk of the program; `initChecker()` must have run first. Every module table this walk
 // fills is emptied there, so a walk over a stale one reads another program's rows.
+// Settles each join row by the write predicate over the nodes of its type, before the flush reads
+// a member still open; a written row pins its members first, so no unwritten row tags them.
+function settleOpenJoins() {
+  const n = openJoinCount()
+  const written: boolean[] = []
+  let i = 0
+  while i < n {
+    written.push(covarRowWriteState(openJoinNodesAt(i), openJoinRowAt(i)) != 0)
+    if written[i] { openJoinSettle(i, true) }
+    i = i + 1
+  }
+  i = 0
+  while i < n {
+    if !written[i] { openJoinSettle(i, false) }
+    i = i + 1
+  }
+  openJoinTagTestsInto(listIsOpenOnly)
+  return 0
+}
+
 export function checkProgramPass(rootIx: i32) {
   ckPassNote()
   neverIsReset()
@@ -4910,8 +4939,10 @@ export function checkProgramPass(rootIx: i32) {
   holeSetEarlyCallsJudge()
   // Each type parameter a named function names only as whole parameter annotations, which a
   // generic handed to two of them may pin apart (D6090); read once every body is checked.
+  const joins = openJoinCount() > 0
   let bo = 0
   while bo < P.nodes.length {
+    if joins { openJoinNodeNote(bo, nodeTyIxOf(bo)) }
     const bn = nodeAt(bo)
     if bn is FuncDecl && bn.fnName != "" {
       for tp in bn.fnTyParams {
@@ -4921,12 +4952,13 @@ export function checkProgramPass(rootIx: i32) {
     bo = bo + 1
   }
   cwPicksFinalSet(true)
+  settleOpenJoins()
   // The global scope (depth 0) is never popped, so flush its un-annotated
   // empty-collection bindings here: any still-open hole is genuinely uninferable.
   flushUninferred(0)
   settleHeldPins()
   settleOpenUnionRows()
-  settleListIsPins(rootIx)
+  settleListIsPins()
   settleNeverIsTests()
   settleOpenLetNames()
   flushDeferredRetFloors()
