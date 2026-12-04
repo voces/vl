@@ -114,13 +114,17 @@ The parts:
    suites are `node --test` files under `tests/node/` (gate.sh's `node tests` row).
 3. `scripts/self-compile-pair.sh` (the fixpoint) and `scripts/lint-self.sh`, plus **`deno lint`** whenever a `.ts`
    file changes (`lint-self.sh` does not cover it; watch `no-import-prefix` and
-   `no-unversioned-import`). **No test under `tests/` imports an assertion library**; failures
+   `no-unversioned-import`), and `deno check compiler/*.ts` when a `compiler/*.ts` leaf changes
+   (CI's `ci` job runs it; `gate.sh` does not). **No test under `tests/` imports an assertion library**; failures
    `throw new Error` with want/got.
 4. `scripts/rep-fuzz-check.sh` — **mandatory** for anything touching the rep layer or the interner.
 5. **`scripts/silent-sweep/distilled/regress.vl`**: `cells/` (derived, one per behavioural class)
    plus `named/` (curated cells a regression named). It exits non-zero when a `runs` cell stops
    running, when a floor-set cell goes silent, and under `--verify-fresh` (gate.sh passes it on
    master) when any cell moves; other movements are printed and read.
+6. `scripts/mono-tyaram-grid.sh` for monomorphizer changes. Not a gate row: its cells are
+   `regress.vl`'s `mono-tyaram` floor set, and the script is the on-demand and sabotage
+   instrument for the class (its header).
 
 * The census, the corpus files and named sets: [`rules-census.md`](docs/internals/rules-census.md).
   The seed-size, generated-code, self-compile fuel, architecture and late-demand ratchets:
