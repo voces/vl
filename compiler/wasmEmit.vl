@@ -14340,14 +14340,16 @@ function lwfIdentChar(c: i32): boolean {
 // Whether empty literal `lit` is proven open: every place its value reaches only reads it (an
 // `is` test, `.length`, an element read), through bindings nothing annotates, direct callees'
 // un-annotated parameters and un-annotated returns to calls that read only. Any other place, a
-// write under a narrowing included, proves nothing. Built only for a program with an `is K[]`.
+// write under a narrowing included, proves nothing. Built only for a program with a test the
+// checker left to the open mark (`listIsOpenOnly`).
 export function listLitIsOpen(lit: i32): boolean {
+  if listIsOpenOnly.length == 0 { return false }
   if !lwoDone { lwoBuild() }
-  return lwoOn && lwoSafe(lit)
+  const l = nodeSrcOr(lit)
+  return (lwoParent[l] ?? -1) >= 0 && lwoSafe(l)
 }
 
 let lwoDone = false
-let lwoOn = false
 // Each node's parent; each binding's reads by name; each function's direct calls; and the
 // functions named other than as a direct callee.
 let lwoParent: {[i32]: i32} = Map()
@@ -14358,6 +14360,10 @@ let lwoEscapes: {[i32]: boolean} = Map()
 // node's `fnStmts` slot.
 let lwoTree: {[i32]: boolean} = Map()
 let lwoSlot: {[i32]: i32} = Map()
+// The functions the walk visited, and each call's direct callee as the walk resolved it: a
+// function made later has no recorded reads, so it proves nothing.
+let lwoWalked: {[i32]: boolean} = Map()
+let lwoCallee: {[i32]: i32} = Map()
 // 1 safe, 0 not or still being decided: a cycle proves nothing.
 let lwoMemo: {[i32]: i32} = Map()
 // The program's empty literals, and whether any is proven open (-1 not yet asked).
@@ -14368,10 +14374,8 @@ function lwoAnyOpen(): boolean {
   if !lwoDone { lwoBuild() }
   if lwoAny < 0 {
     lwoAny = 0
-    if lwoOn {
-      for l in lwoLits {
-        if lwoAny == 0 && lwoSafe(l) { lwoAny = 1 }
-      }
+    for l in lwoLits {
+      if lwoAny == 0 && lwoSafe(l) { lwoAny = 1 }
     }
   }
   return lwoAny == 1
@@ -14388,16 +14392,28 @@ function lwoBuild() {
   lwoAny = -1
   lwoTree = Map()
   lwoSlot = Map()
+  lwoWalked = Map()
+  lwoCallee = Map()
   let i = 0
   while i < fnStmts.length {
     lwoSlot[fnStmts[i]] = i
     i = i + 1
   }
+  // Only the program's own tree: an instance's body is a copy of its original's, so the
+  // original's reads and calls stand for every instance's.
   const seen: {[i32]: boolean} = Map()
   lwoWalk(emitRootIx, seen)
   for k in seen.keys() { lwoTree[k] = true }
-  for fd in fnStmts {
-    if !(seen[fd] ?? false) { lwoWalk(fd, seen) }
+  // Callees and escapes as the original functions they stand for, once the tree is known.
+  for c in lwoCallee.keys() {
+    const f = lwoCallee[c] ?? -1
+    const sf = if f >= 0 { lwoSrcFn(f) } else { -1 }
+    lwoCallee[c] = sf
+    if sf >= 0 { lwoPush(lwoCalls, sf, c) }
+  }
+  for f in lwoEscapes.keys() {
+    const sf = lwoSrcFn(f)
+    if sf >= 0 { lwoEscapes[sf] = true }
   }
   return 0
 }
@@ -14440,9 +14456,11 @@ function lwoPush(m: {[i32]: i32[]}, k: i32, v: i32) {
 function lwoWalk(ix: i32, seen: {[i32]: boolean}) {
   if ix < 0 || ix >= P.nodes.length { return 0 }
   const n = nodeAt(ix)
-  if n is FuncDecl { seen[ix] = true }
+  if n is FuncDecl {
+    seen[ix] = true
+    lwoWalked[ix] = true
+  }
   if n is ArrayLit && n.arrElems.length == 0 { lwoLits.push(ix) }
-  if n is IsExpr && lwoListVariant(n.isVariant) { lwoOn = true }
   if n is Ident {
     const d = identDeclOf(ix)
     if d >= 0 {
@@ -14456,8 +14474,7 @@ function lwoWalk(ix: i32, seen: {[i32]: boolean}) {
       }
     }
   } else if n is Call {
-    const fd = lwfCallee(n)
-    if fd >= 0 { lwoPush(lwoCalls, fd, ix) }
+    lwoCallee[ix] = lwfCallee(n)
   }
   for k in nodeChildren(ix) {
     if k >= 0 { lwoParent[k] = ix }
@@ -14501,7 +14518,7 @@ function lwoSafeAt(x: i32): boolean {
     if n.letInit != x || n.letType >= 0 { return false }
     return lwoAllSafe(lwoUses[p] ?? [])
   }
-  if n is Call { return lwoArgSafe(n, x) }
+  if n is Call { return lwoArgSafe(n, p, x) }
   if n is RetStmt { return n.retArg == x && lwoReturnSafe(p) }
   return false
 }
@@ -14515,11 +14532,12 @@ function lwoAllSafe(xs: i32[]): boolean {
 
 // Argument `x` of call `c`: handed to a direct callee's un-annotated, non-rest parameter that is
 // only read.
-function lwoArgSafe(c: Call, x: i32): boolean {
+function lwoArgSafe(c: Call, cIx: i32, x: i32): boolean {
   for nm in c.callArgNames {
     if nm != "" { return false }
   }
-  const fe = lwfCallee(c)
+  const fe = lwoCallee[cIx] ?? -1
+  if !(lwoWalked[fe] ?? false) { return false }
   const fd = (if fe >= 0 { nodeAt(fe) } else { null })
   if !(fd is FuncDecl) { return false }
   let i = 0
@@ -14543,6 +14561,7 @@ function lwoReturnSafe(r: i32): boolean {
   while f >= 0 && !(nodeAt(f) is FuncDecl) { f = lwoParent[f] ?? -1 }
   const fd = (if f >= 0 { nodeAt(f) } else { null })
   if !(fd is FuncDecl) || fd.fnName == "" || !lwoUnannotated(f, 0, true) { return false }
+  if !(lwoWalked[f] ?? false) { return false }
   if lwoEscapes[f] ?? false { return false }
   return lwoAllSafe(lwoCalls[f] ?? [])
 }
@@ -31365,7 +31384,6 @@ export function wasmEmitStateReset() {
   forIterScanned = 0
   lwfDone = false
   lwoDone = false
-  lwoOn = false
   lwoParent = Map()
   lwoUses = Map()
   lwoCalls = Map()
@@ -31375,6 +31393,8 @@ export function wasmEmitStateReset() {
   lwoAny = -1
   lwoTree = Map()
   lwoSlot = Map()
+  lwoWalked = Map()
+  lwoCallee = Map()
   lwfLitDecl = Map()
   lwfWritten = Map()
   lwfReassigned = Map()
