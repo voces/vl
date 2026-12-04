@@ -47,8 +47,8 @@ that owns each one. The detail lives in that doc, and each fact has one home.
 2. **Clause-1 defects:** run `ls.vl -- --status open` and grep for `clause 1`.
 3. **Initialization order** (DECISIONS.md, "Initialization order"). Make init-before-read a compile
    error and reorder initializers.
-4. **Generated-code performance:** B-range (D4000) waits for the IR's bounds-check pass, and
-   B-hint is parked on its measurement. Both are in [Track B](docs/roadmap/track-b-codegen.md).
+4. **Generated-code performance:** B-range (D4000) is open beside the IR's bounds-check pass
+   (`ir_bce.vl`), and B-hint is parked on its measurement. Both are in [Track B](docs/roadmap/track-b-codegen.md).
 5. **Reference identity and equality (A15)**, after the owner reconfirms the ruling. See
    [Track A](docs/roadmap/track-a-types.md).
 6. **Width subtyping, the container half**, in [Track A](docs/roadmap/track-a-types.md).
@@ -65,16 +65,10 @@ unmeasured.
 
 | item | ruling | owner |
 |---|---|---|
-| 1 bench sweep (+ -O, V8←VL columns) and per-benchmark guest-fuel ratchet | adopted | START-2 |
 | 2 gate guest allocation beside fuel; time the collector once | adopted | START-2 |
-| 3 count full check passes per build | adopted, first: it decides 12/13 | START-2 |
-| 4 frame-time probe in bench/ | adopted | START-2 |
-| 5 document what -O/-O3 buy | adopted, corrected on the 2026-11-29 sweep (coordinator ruling 2026-11-29): they are not size rungs only. They shrink the module and usually speed it up (geomean 0.96× and 0.95× of the default build over 47 benchmarks), but `-O` slows seven by more than 10% ([cli-design.md](docs/internals/cli-design.md), "What the rungs buy in speed"), and map-string is a tie | START-2 |
-| 6 build all IR before lowering any | adopted, one serialized IR lane | COV-START, after range-loop PR 1 |
-| 7 DFE, then SCC inlining, then effect summaries, then LVN, then header hoist/LICM | adopted, in that order, each on the fuel ratchet | COV-START, after 6 |
 | 8 identical-body folding at lowering | adopted | COV-CALL, after the list-header surplus unit (coordinator re-prioritisation 2026-11-29) |
 | 9 never-written fields immutable | adopted | COV-CALL, after 8 |
-| 10, 11, 17 scalar replacement, unboxed nullable scalars, value types | adopted, after 7 | unassigned |
+| 11, 17 unboxed nullable scalars, value types | adopted (scalar replacement, item 10, is built: `ir_rec_sroa.vl`) | unassigned |
 | 12 checker structures | adopted. The profile (profiling-the-compiler.md, 2026-11-29) put the cross-query `assignable` memo first: it is built, with an epoch. Hash-consed types were measured (`refactor-notes/2026-11-29-type-hashcons-function-rows.md`): the duplicates are function rows, which are rarely compared, so interning wins under 0.1% of fuel and allocations. It is not a fuel unit; it waits for L2, which needs id equality. The prepass dedup and the single if-condition walk were measured below the 3% bar (−0.04% and ≈0.6% of build). Integer hole ids come next, then an expected type in `checkNode` | CENSUS |
 | 13 worklist | declined, coordinator 2026-11-29: item 3's reading has the self-compile and 92.0% of the corpus (8,798 of 9,563 `tests/cases` programs; 624 run 2 passes, 55 run 3, 2 run 7, 84 parse errors run 0) on one check pass, so a worklist has almost nothing to save; the re-check causes are `pin:literal` 248, `etaAgain` 207, `pin:lamRet` 176, `settle:literal` 40, `pin:width` 31, `deepIs` 19, `pin:slot` 8, `settle:slot` 2, `pin:expParam` 2 | — |
 | 14 incremental check by module | with L2 | unassigned |
@@ -82,13 +76,14 @@ unmeasured.
 | 16 native collector story | the native collector is not redesigned; `vl run` gains optional JS-engine executors (Deno, Node, Bun), wasmtime staying the default, after the frame probe (`bench/frame-probe/README.md`) (owner ruling 2026-11-29). Design: `docs/internals/js-engine-executor-design.md` | START-2 |
 | 24 nominal variants | the owner keeps the 2026-11-14 ruling, unions stay structural, to be revisited once L2 lands (owner ruling 2026-11-29) | — |
 | — L2 inferred interfaces | in progress. S0–S4 landed (`fnTagRedecide` is FNREP R3's); S5 (the `hole*` judges), S7 and the `inferQuiet` → `quietDepth` swap left; 34 of the 35 acceptance rows closed ([l2 design §8.1](docs/internals/l2-inferred-interfaces-design.md)). Items 14 and 24 and type interning wait on it | CENSUS |
-| — union unboxing with hidden variant id | adopted (coordinator, 2026-11-29; owner delegated); design pending ([union-unboxing-design-2026-11.md](docs/internals/union-unboxing-design-2026-11.md)) | COV-IS |
-| 22 second engine in CI | done: `ci-engine` runs every `@run` case on Node (V8) and Bun (JavaScriptCore) against wasmtime, stdout and failure compared exactly (`scripts/engine-parity.vl`, docs/internals/js-engine-executor-design.md §3) | START-2 |
-| 26, 27 arithmetic fuzz gate, chained seed | adopted | the next lane to free up |
+| — union unboxing with hidden variant id | in progress: U1–U4 landed ([union-unboxing-design-2026-11.md](docs/internals/union-unboxing-design-2026-11.md)) | COV-IS |
 | 18–21, 23, 25 | noted, not scheduled | — |
 
 ## Parked: ruled low priority, or built on ask
 
+- Compiler review item 7's SCC inlining, effect summaries, LVN and LICM, parked on their censuses
+  ([7b](docs/internals/refactor-notes/2026-11-30-item7b-inlining-parked.md),
+  [item 7 closed](docs/internals/refactor-notes/2026-12-01-item7-lvn-licm-parked-item7-closed.md)).
 - `vl test --trace` inline run values, and `vl compile` to a standalone executable.
 - A-LISTAS: list `as` conversion (`b as K[]`), until someone asks.
 - SIMD f64x2 and relaxed SIMD, when a consumer asks (SIMD/threads ruling).
@@ -147,12 +142,6 @@ unmeasured.
   ruling builds resolves to the one instance, as an optimisation. DECISIONS.md §"A union of lists
   handed to a generic is split by type at run time".
 
-- **Dead-code elimination in a plain build** (2026-11-16, not active work). A plain `vl build`
-  links every function of an imported module, so unused std functions cost bytes and pull in host
-  imports. A `Buf` import alone declares the four print imports, and the seed is a plain build. A
-  missed call edge would be a trap, so it needs an audit of every call the emitter synthesises.
-  [Track B](docs/roadmap/track-b-codegen.md), emoji-sheep-tag.
-
 ## Consumers
 
 Each consumer keeps its own list. Re-run an ask before scheduling it.
@@ -184,14 +173,11 @@ Each consumer keeps its own list. Re-run an ask before scheduling it.
 
 - **C5, distribution.** `release.yml` is a draft that builds and checksums each target. The publish
   job and a release tag remain, and the coordinator decides when; the Homebrew formula is backlogged.
-- **C-test-cache.** It is built opt-in. Two things remain:
-  - the coordinator's call on flipping the default once the trial ends (`VL_NO_COMPILE_CACHE`,
-    `--no-cache`, `vl cache clean`);
-  - the `VERIFY=sample:N` mode.
 - **C-incremental**, in [`incremental-compilation-design.md`](docs/internals/incremental-compilation-design.md):
   - S5 is in progress, S3 `--watch` and S6 are not started, and S4 is ongoing;
   - Q2 and Q3 wait on a coordinator ruling;
-  - the check-skip's residual declines (27 of 30 replayed commits served).
+  - the check-skip's residual declines: the compiler graph served 11 of 27 in-graph edits at
+    #4917, mostly edits that leave the checked graph unchanged; unmeasured since #4930.
 - **C-extern-read.** `vl run` refuses every declared extern global, even one that only an imported
   module declares and nothing reads. The goal is to refuse only a global that reachable code reads or
   writes.
