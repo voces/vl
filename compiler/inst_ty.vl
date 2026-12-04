@@ -45,7 +45,7 @@ import { genValueDstTy } from "./check_assignable"
 import { substTyDeep } from "./check_relate_core"
 import { recRepWidens } from "./check_bind_adopt"
 import { heldFlowOf } from "./held_flow"
-import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
+import { strListHas, strListIndexOf } from "./listutil"
 import { canonReadOn, canonReadReset } from "./check_canon_raw"
 import { fnIndexBySid, fnParent, fnStmts, fnStmtsPosOf } from "./emit_state"
 import {
@@ -87,15 +87,8 @@ import {
   T,
   TY_NULL,
   TyArray,
-  TyErr,
   TyFunc,
-  TyLit,
-  TyMap,
-  TyNeg,
-  TyNullable,
   TyObj,
-  TyPrim,
-  TyUnion,
   TyVar,
   tyAt as tyArenaAt,
   tyChildrenOf,
@@ -699,21 +692,21 @@ export function instHeaderCallSlot(call: i32): i32 {
 }
 
 // Under a header, the slot of `fe`'s declaration a function read as a value at `ix` names: the
-// instance whose signature is the read's type in the header's frame, as mono's copy of the read names.
+// instance whose signature is the read's type at this instance, as mono's copy of the read names.
 export function instHeaderValueSlot(fe: i32, ix: i32): i32 {
   if instHeaderKey < 0 || fe < 0 { return fe }
-  const at = instSlotAtSig(fe, nodeTyIxOf(ix))
+  const at = instSlotAtSig(fe, tyAt(ix, instHeaderKey))
   return if at >= 0 { at } else { fe }
 }
 
-// Whether some elaboration key of declaration `d` binds a type holding a bare `never` or `null`: the
-// template's dead-branch reads follow that key, so a header at another key would fold them too.
+// Whether some elaboration key of declaration `d` binds a dead type (`instTyHasDeadPart`): the
+// template's dead-branch reads follow that key.
 export function instDeclBindsDead(d: i32): boolean {
   let k = 0
   while k < ekDecl.length {
     if ekDecl[k] == d {
       for t in ekTys[k] {
-        if instTyHasDeadPart(t, []) { return true }
+        if instTyHasDeadPart(t) { return true }
       }
     }
     k = k + 1
@@ -721,25 +714,16 @@ export function instDeclBindsDead(d: i32): boolean {
   return false
 }
 
-// Whether type `t` is, or holds as a field, element, parameter or result, a bare `never` or `null`; a
-// union, nullable or map holds `null` as a member a value may take, which no branch folds dead.
-function instTyHasDeadPart(t: i32, seen: i32[]): boolean {
-  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return false }
+// Whether type `t` is a bare `never` or `null`, or a record with a field that is one: a key binding
+// it types the template's dead branches, which a header at another key would fold too.
+function instTyHasDeadPart(t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
   if t == TY_NULL || isNeverTy(t) { return true }
-  seen.push(t)
   const a = tyArenaAt(t)
-  return match a {
-    TyObj => instTysHaveDeadPart(a.objFieldTypes, seen)
-    TyArray => instTyHasDeadPart(tyElemOf(a), seen)
-    TyFunc => instTysHaveDeadPart(a.fnParamTypes, seen) || instTyHasDeadPart(a.fnRet, seen)
-    TyPrim | TyErr | TyUnion | TyNullable | TyMap | TyVar | TyLit | TyNeg => false
-  }
-}
-
-// Whether any of `ts` holds a bare `never` or `null` (`instTyHasDeadPart`).
-function instTysHaveDeadPart(ts: i32[], seen: i32[]): boolean {
-  for x in ts {
-    if instTyHasDeadPart(x, seen) { return true }
+  if a is TyObj {
+    for f in a.objFieldTypes {
+      if f == TY_NULL || isNeverTy(f) { return true }
+    }
   }
   return false
 }
