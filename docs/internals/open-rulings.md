@@ -1036,7 +1036,32 @@ Full entry: [open-rulings.md at `0136e6f99b47`, line 1873](https://github.com/vo
 
 ### The binaryen inline budget (C3's second knob) — RULED 2026-08-18: a flag, never a default
 
-Full entry: [open-rulings.md at `0136e6f99b47`, line 1914](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1914).
+**Ruling: expose the inline budget as a build flag; do not put it in `RELEASE_PASSES`.**
+
+`--always-inline-max-function-size=60` melts the view descriptor outright — `axpy-view`
+1.736 → 0.636 ns/elem in a kernel module 113 B *smaller* — but costs the 1.16 MB compiler module
+**+82% bytes** (955,265 → 1,740,871) and **+127% `wasm-opt` time** (22 s → 50 s) for no self-compile
+speedup at all. `--flexible-inline-max-function-size=60` is the shippable half: 1.45x for +28%
+compiler size.
+
+Same shape and same answer as **C10** (the names section): a large fixed tax on every module to buy
+a win only some modules want, so the consumer passes the flag. Worth keeping next to the flag when
+it is documented: the hand-written spelling needs no flag and beats both budgets — hoist
+`byteAddrF32(0)` and `.length`, then bare `__load_f32__`/`__store_f32__`, 0.296–0.500 ns/element at
+all three rungs — so the flag is a convenience over an existing route, not the only one.
+
+**Filing note.** This had been ruled in conversation before and never written down, which is the
+exact failure mode this index exists to catch; it resurfaced as an open blocker on the workboard.
+Recorded here and in `DECISIONS.md`.
+
+**RE-OPENED FOR THE OWNER 2026-10-11 (lane PF, diderven DV-1000/DV-1001).** New evidence:
+V8 scales its own wasm inlining budget by the module's share of small functions, so after
+`-O3` strips VL's small stubs, a helper binaryen leaves alone is often inlined by nobody.
+This is why `-O3` measures slower than the default on both DV kernels. Measurements and four
+options are in [`docs/internals/perf/v8-inline-budget-2026-10.md`](https://github.com/voces/vl/blob/182434809de3f58d6d28a78001a822c46a06ea2e/docs/internals/perf/v8-inline-budget-2026-10.md). The recommendation is
+`--flexible-inline-max-function-size 40` in `RELEASE_PASSES` (+5.7% on the compiler at
+`-O3`, +2.9% on diderven's game, DV-1000 at `-O3` 1.5x faster). The flag ruled here has
+never been built.
 
 ### `N5-variance-defaults-and-surface` (workboard C8) — RULED 2026-08-18: inferred, no surface
 

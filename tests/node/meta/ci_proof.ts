@@ -128,6 +128,9 @@ const CI_RUNS: Record<string, string[]> = {
   "inst generator": [
     "run: bash scripts/oracle/fnval-check.sh --gen inst --gate",
   ],
+  "typed generator": [
+    "run: bash scripts/oracle/fnval-check.sh --gen typed --gate",
+  ],
   "ir debt": [
     "vl run scripts/ir-debt.vl --compiler build/vl-compiler.wasm -- --check",
   ],

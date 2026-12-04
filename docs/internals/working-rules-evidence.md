@@ -1,26 +1,14 @@
 # Working rules — the evidence
 
 `CLAUDE.md` holds the working rules and loads into every session; this file holds what each
-rule was distilled from: the dated measurements, incidents and worked examples. Each section
-below is the full text that stood under the same heading in `CLAUDE.md` before the 2026-11-10
-trim, kept verbatim (rule sentences included, so the evidence reads in context). A citation
-here is a measurement with a date on it: re-run it before quoting it.
-
-## Preamble
-
-Repo-wide instructions. Subsystem detail lives in `docs/internals/`; `ROADMAP.md` owns the
-forward plan, `CHANGELOG.md` the shipped work, `DECISIONS.md` the non-obvious rationale.
-
-A refactor measurement goes in a new dated file under `docs/internals/refactor-notes/`, never into
-`architecture-target-2026-10.md`. A PR adds only its own note: the orchestrator folds notes into that doc's
-Status section and the notes index, so lanes never conflict on a shared line.
+rule was distilled from: the dated measurements, incidents and worked examples. The rules
+themselves are `CLAUDE.md` and the `rules-*.md` files it points to; a rule sentence left here is
+context for its evidence, and where it differs from those files they win. A citation here is a
+measurement with a date on it: re-run it before quoting it.
 
 <a id="std-review"></a>
 
 ## `std:*` changes get a second pass — required
-
-**Any change that adds or alters an export in `std/*.vl` MUST be reviewed by the
-`std-api-reviewer` agent before it merges.** Rubric: `docs/internals/std-api-review.md`.
 
 This is not style policing. std is version-locked to the compiler, there is no package
 ecosystem to route around a bad decision, and there is **no deprecation story** — a std
@@ -109,8 +97,7 @@ table has been per gate since #2564 (before that it read elapsed-to-report, and 
 seconds for all nine" was that broken reading), and it now carries TWO columns: WALL is still
 each row's contended elapsed, CPU is its own user+sys, so a row that is slow and a row that is
 merely starved (WALL >> CPU) can be told apart. A merge gate that takes longer than a coffee
-stops being run, so treat ~90 s as the budget it has to keep — if a gate is added that pushes
-the wall past a couple of minutes, the gate is what needs rethinking, not the budget.
+stops being run; the budget is now stated in CPU, not wall (`CLAUDE.md`, "Gates").
 
 **The proof sweep is `scripts/sweep.vl`; CI runs it on the `sweep` label** (`scripts/sweep.md`).
 
@@ -141,8 +128,8 @@ The parts, and what each is for:
    splits it exactly that way since #2623 gave the 584 curated cells that had no
    `expected.jsonl` row one. The population it divides by, 256,089, is the census plus one
    per curated cell; `index.vl` owns those rows and the grader refuses a cell without one.
-   It exits non-zero **only** on `runs → not-runs`; `→ silent` and every other
-   movement is printed and read, not blocked on. A program that did not work before and does
+   It exits non-zero on `runs → not-runs` and on a floor-set cell going silent (and under
+   `--verify-fresh` on any movement); every other movement is printed and read, not blocked on. A program that did not work before and does
    not work now has not regressed in the sense a gate should stop the world for.
 
    **Why a subset is sound here when the census README says it isn't.** That README proves a

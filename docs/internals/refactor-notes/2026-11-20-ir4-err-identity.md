@@ -12,7 +12,7 @@ it.
   compared too, at no extra build. Today 68 programs fail under both, and several are emit
   refusals (`emitProgram: …`).
 - **Every filed witness whose outcome is an emit reject** (59 today) is now built under both
-  seeds. `scripts/inventory/witnesses.vl` writes the witnesses out, reading the same row grammar
+  seeds. `scripts/inventory/witnesses.vl` (removed in #11798; in git history) writes the witnesses out, reading the same row grammar
   as `ls.vl --status`. Each is compared on its exit code and its first diagnostic line, or on its
   wasm when both seeds build it (`witnesses: same N, differ N`). Every one is an emit refusal
   today. Three of them (D15155, D15157, D15158) refuse only through the test-only hook
