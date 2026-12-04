@@ -13,6 +13,13 @@ import { mapShapeOfTyPeeled } from "./emit_union_atoms"
 // shape it cannot lower is a named miss, never a guess. It writes through the plain byte writers
 // into its own buffer and leaves the emitter's state as found.
 import { irEffectPure, irRhsEffect } from "./ir_effect"
+import {
+  STK_AT_USE,
+  STK_LOCAL,
+  STK_NONE,
+  STK_STACK,
+  stackifyShadow,
+} from "./ir_stackify"
 import { fnEnvIdxOf, readNarrowedBoxToNull } from "./emit_capture_frames"
 import {
   heapFits,
@@ -1327,6 +1334,19 @@ function lwRowCheck(sub: i32, sup: i32, who: string) {
     lwRowFits.push("row fit: " + who)
   }
   return 0
+}
+
+// Where each temp of `f` waited in the lowering just done (`stackifyMarks`' marks).
+function lwTempMarks(f: IrFn): i32[] {
+  const out: i32[] = []
+  let v = 0
+  while v < f.irVars.length {
+    out.push(
+      if f.irVars[v].vKind != "temp" { STK_NONE } else if tempSlotOf(v) >= 0 { STK_LOCAL } else if v < lwStackVal.length && lwStackVal[v] { STK_STACK } else { STK_AT_USE },
+    )
+    v = v + 1
+  }
+  return out
 }
 
 // The `row fit` rows lowering has noted since the last take: a row a plan chose that the IR rep
@@ -9622,13 +9642,18 @@ export function irLowerClaim(
   lwMarked = false
   lwFullFresh = false
   let got = entry(f, ctx)
+  let tries = 1
   while tempsRetry() {
     if lwMarked { markStackStmts(f) }
     while dfeCallee.length > callees0 { dfeCallee.pop() }
     fbResetLazyFrame()
     got = entry(f, ctx)
+    tries = tries + 1
   }
   lwTempKept = []
+  if gIrShadow == 1 && lwMiss == "" {
+    for r in stackifyShadow(f, lwTempMarks(f), tries) { lwRowFits.push(r) }
+  }
   if gTestClaimRefusal == 2 {
     emitFail("emitProgram: test claim refusal after the body")
   }
