@@ -14081,6 +14081,10 @@ let lwoRetCalls: {[i32]: i32[]} = Map()
 // The functions the walk entered, and each argument handed to a function's parameter: an argument
 // to one it never entered (an instance's clone) may be written there.
 let lwoSeenFn: {[i32]: boolean} = Map()
+let lwoSeenList: i32[] = []
+// The names of functions read as values: a call through such a value reaches their returns
+// unseen, as does any call of a lambda.
+let lwoFnValueNames: string[] = []
 let lwoArgFn: i32[] = []
 let lwoArgAt: i32[] = []
 
@@ -14092,6 +14096,8 @@ function lwoBuild() {
   lwoTo = []
   lwoRetCalls = Map()
   lwoSeenFn = Map()
+  lwoSeenList = []
+  lwoFnValueNames = []
   lwoArgFn = []
   lwoArgAt = []
   lwoWalk(emitRootIx, -1)
@@ -14103,6 +14109,13 @@ function lwoBuild() {
   while q < lwoArgFn.length {
     if !(lwoSeenFn[lwoArgFn[q]] ?? false) { lwoMark(lwoArgAt[q]) }
     q = q + 1
+  }
+  // A function's returns are traced only through its direct calls, so one also read as a value,
+  // or never called directly, returns to places the walk did not see.
+  for fd in lwoSeenList {
+    const f = nodeAt(fd)
+    const named = f is FuncDecl && !strListHas(lwoFnValueNames, f.fnName)
+    if !named || (lwoRetCalls[fd] ?? []).length == 0 { lwoMark(lwoRetKey(fd)) }
   }
   let changed = true
   while changed {
@@ -14161,11 +14174,20 @@ function lwoWalk(ix: i32, fn: i32) {
   if n is Ident {
     const d = identDeclOf(ix)
     if d >= 0 { lwoEdge(d, ix) }
+    const fe = if d < 0 { fnIndexOfNode(ix) } else { -1 }
+    const fd = if d >= 0 { d } else if fe >= 0 && fe < fnStmts.length { fnStmts[fe] } else { -1 }
+    const fnode = (if fd >= 0 && fd < P.nodes.length { nodeAt(fd) } else { null })
+    if fnode is FuncDecl { lwoFnValueNames.push(fnode.fnName) }
     return 0
   }
   if n is FuncDecl {
     lwoSeenFn[ix] = true
+    lwoSeenList.push(ix)
     for p in n.fnParams { lwoWalk(p, ix) }
+    // An expression body is the function's return.
+    if !((if n.fnBody >= 0 && n.fnBody < P.nodes.length { nodeAt(n.fnBody) } else { null }) is Block) {
+      lwoEdge(lwoUnwrap(n.fnBody), lwoRetKey(ix))
+    }
     return lwoWalk(n.fnBody, ix)
   }
   if n is Call {
@@ -14181,7 +14203,7 @@ function lwoWalk(ix: i32, fn: i32) {
     if fm is Member {
       if !lwoPureMethod(fm.memProp) { lwoMark(lwoUnwrap(fm.memObj)) }
       lwoWalk(fm.memObj, fn)
-    } else {
+    } else if !(fe >= 0 && (if f >= 0 && f < P.nodes.length { nodeAt(f) } else { null }) is Ident) {
       lwoWalk(n.callFn, fn)
     }
     const fd = (if fe >= 0 && fe < P.nodes.length { nodeAt(fe) } else { null })
@@ -14228,6 +14250,13 @@ function lwoWalk(ix: i32, fn: i32) {
       lwoMark(lwoUnwrap(n.binRight))
       lwoWalk(n.binLeft, fn)
     }
+    return lwoWalk(n.binRight, fn)
+  }
+  // `??`, `||` and `&&` yield an operand.
+  if n is BinExpr && (n.binOp == "??" || n.binOp == "||" || n.binOp == "&&") {
+    lwoEdge(lwoUnwrap(n.binLeft), ix)
+    lwoEdge(lwoUnwrap(n.binRight), ix)
+    lwoWalk(n.binLeft, fn)
     return lwoWalk(n.binRight, fn)
   }
   // Reads of a list's length, an element, a field, a test or a walk leave it as it is.
