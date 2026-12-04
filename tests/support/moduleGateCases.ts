@@ -3,7 +3,7 @@
 //
 // It lives here rather than in a test file so the three EXECUTORS can share it
 // without importing each other's `Deno.test` registrations:
-//   • `tests/node/module_gate_agreement.ts` — the shared TS gate (`compiler/moduleGate.ts`),
+//   • `tests/node/meta/module_gate_agreement.ts` — the shared TS gate (`compiler/moduleGate.ts`),
 //     pure, plus the source-level agreement checks on the two mirrored copies;
 //   • `tests/vl_module_gate_test.ts`        — the native `vl check`, which runs the
 //     Rust host's gate and the compiler's `cliNeedsModules` in series;

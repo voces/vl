@@ -36,15 +36,15 @@
 
 import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
-import { ROOT } from "./support/tree.ts";
+import { ROOT } from "../support/tree.ts";
 
 import {
   hasImports,
   hasTemplateHole,
   MODULE_LINE_KEYWORDS,
   needsModules,
-} from "../../compiler/moduleGate.ts";
-import { GATE_CASES } from "../support/moduleGateCases.ts";
+} from "../../../compiler/moduleGate.ts";
+import { GATE_CASES } from "../../support/moduleGateCases.ts";
 
 const assert = (cond: boolean, msg: string): void => {
   if (!cond) throw new Error(msg);

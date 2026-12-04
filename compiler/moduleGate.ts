@@ -18,7 +18,7 @@
 //
 // The LSP and the corpus oracle used to keep two hand-maintained copies; the oracle now
 // stages its cases through 2. 1 and 2 cannot import this file, so they stay MIRRORED —
-// and `tests/node/module_gate_agreement.ts` is the guard that makes the mirroring
+// and `tests/node/meta/module_gate_agreement.ts` is the guard that makes the mirroring
 // checkable: it extracts each copy's arm set from its own source and
 // requires all three to agree with {@link MODULE_LINE_KEYWORDS}, plus grades this
 // implementation against a behavioural table the native and LSP suites re-run.

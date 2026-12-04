@@ -1,5 +1,5 @@
 // THE MODULE-ARMING GATE, graded NATIVELY — the executor for the shared table in
-// `tests/node/module_gate_agreement.ts`.
+// `tests/node/meta/module_gate_agreement.ts`.
 //
 // `vl check <entry>` runs BOTH mirrored copies of the gate in series: the Rust
 // host's inline one (`stage_program`, `scripts/vl-host/src/main.rs`) arms the
@@ -78,7 +78,7 @@ Deno.test({
         throw new Error(
           `the native module gates (scripts/vl-host/src/main.rs + ` +
             `compiler/cli_util.vl \`cliNeedsModules\`) disagree with the shared ` +
-            `table in tests/node/module_gate_agreement.ts:\n\n` +
+            `table in tests/node/meta/module_gate_agreement.ts:\n\n` +
             failures.join("\n\n"),
         );
       }

@@ -53,7 +53,7 @@ const isSeedBacked = (src: string): boolean =>
 // them would read as pure — and a shard that runs nowhere in CI is exactly the
 // hole this guard exists to close.
 //
-// It has to be the IMPORT SPECIFIER and not a mention: `tests/node/module_gate_agreement.ts`
+// It has to be the IMPORT SPECIFIER and not a mention: `tests/node/meta/module_gate_agreement.ts`
 // names `tests/support/casesWasmOracle.ts` as a string it READS, and a `.includes`
 // rule called that pure test seed-backed and failed the guard.
 const seedBackedSupport = (): RegExp[] => {
