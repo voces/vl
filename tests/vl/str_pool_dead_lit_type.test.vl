@@ -1,0 +1,65 @@
+// The string pool holds a literal type only when a node the reach keeps has a type that holds it
+// (D18407): a literal type only dead code spells adds no string global, and a reached one keeps
+// its global. Each case counts the globals in a `wasm-dis` dump and runs the program.
+
+import { expect, fail, it } from "std:test"
+import { split, startsWith } from "std:str"
+import {
+  binaryen,
+  build,
+  mustRun,
+  scratchDir,
+  vl,
+  writeIn,
+} from "./support/harness"
+import { decodeUtf8Lossy } from "std:utf8"
+
+let serial = 0
+
+type Built = { globals: i32, out: string }
+
+// Build `src`, count the string globals its module defines, and run it.
+function built(src: string): Built {
+  const dir = scratchDir("str-pool-dead-lit-\{serial}")
+  serial = serial + 1
+  const file = writeIn(dir, "p.vl", src)
+  const wasm = build(file, dir + "/p.wasm", [])
+  let globals = 0
+  for line in split(mustRun(binaryen("wasm-dis"), [wasm]), "\n") {
+    if startsWith(line, " (global ") { globals = globals + 1 }
+  }
+  const r = vl(["run", wasm])
+  if r.code != 0 { fail("vl run \{file}: rc \{r.code}") }
+  return { globals: globals, out: decodeUtf8Lossy(r.stdout) }
+}
+
+it(
+  "a literal type only a dead function spells adds no string global (D18407)",
+  () => {
+    const dead = [
+      "function unused(x: \"dead-lit-type\" | \"other\"): i32 { return 0 }\nprint(1)\n",
+      "function unused(x: string): boolean { return x is \"dead-lit-type\" }\nprint(1)\n",
+    ]
+    for src in dead {
+      const b = built(src)
+      expect(b.globals).toEqual(0)
+      expect(b.out).toEqual("1\n")
+    }
+  },
+)
+
+it("a literal type live code reaches keeps its string global", () => {
+  const live = [
+    "function used(x: \"live-lit-type\" | \"other\"): i32 { return if x is \"live-lit-type\" { 1 } else { 2 } }\nprint(used(\"other\"))\n",
+    "type K = \"alpha-key\" | \"beta-key\"\nfunction show(k: K): string { return k }\nconst ks: K[] = [\"alpha-key\", \"beta-key\"]\nfor k in ks { print(show(k)) }\n",
+    "function pick(x: string): boolean { return x is \"live-is-lit\" }\nprint(pick(\"live-is-lit\"))\n",
+  ]
+  const want = ["2\n", "alpha-key\nbeta-key\n", "true\n"]
+  let i = 0
+  while i < live.length {
+    const b = built(live[i])
+    if b.globals < 1 { fail("live case \{i}: no string global left") }
+    expect(b.out).toEqual(want[i])
+    i = i + 1
+  }
+})
