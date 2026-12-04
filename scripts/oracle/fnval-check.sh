@@ -8,7 +8,10 @@
 #
 # `--gen inst` runs scripts/oracle/gen_inst.ts (generic instances and union delivery) instead of
 # gen_fnval.ts (function values), against its own baseline, scripts/oracle/inst-baseline.txt; it
-# has no `--compose`.
+# has no `--compose`. `--gen typed` runs scripts/oracle/gen_typed.ts (the recursive, type-directed
+# generator): its pinned set is `--count` cells of each seed in TYPED_SEEDS (default "1 2 3",
+# 50 each); with `--seed S` it writes `--count` cells of that seed alone. A failing typed cell
+# reduces with scripts/oracle/minimise_typed.ts.
 #
 # Without `--gate` it reports and exits 0. `--gate` is the gate.sh row, rep-fuzz-check.sh's
 # contract over the axis tuples: the failing cells known/ does not track, as `CLASS<TAB>tuple`,
@@ -34,6 +37,8 @@ NIGHTLY=0
 GEN=fnval
 COMPOSE=0
 GSEED=1
+GSEED_SET=0
+COUNT=50
 while [ $# -gt 0 ]; do
   case "$1" in
     --set) SET="$2"; shift 2 ;;
@@ -43,7 +48,8 @@ while [ $# -gt 0 ]; do
     --nightly) NIGHTLY=1; shift ;;
     --gen) GEN="$2"; shift 2 ;;
     --compose) COMPOSE="$2"; shift 2 ;;
-    --seed) GSEED="$2"; shift 2 ;;
+    --seed) GSEED="$2"; GSEED_SET=1; shift 2 ;;
+    --count) COUNT="$2"; shift 2 ;;
     *) echo "unknown arg: $1"; exit 2 ;;
   esac
 done
@@ -72,10 +78,13 @@ mkdir -p "$WORK/cases" "$WORK/out"
 case "$GEN" in
   fnval) node scripts/oracle/gen_fnval.ts "$WORK/cases" --set "$SET" --compose "$COMPOSE" --seed "$GSEED" || exit 2 ;;
   inst) node scripts/oracle/gen_inst.ts "$WORK/cases" --set "$SET" || exit 2 ;;
-  *) echo "fnval: --gen wants fnval or inst, got $GEN"; exit 2 ;;
+  typed)
+    if [ "$GSEED_SET" = 1 ]; then seeds="$GSEED"; else seeds="${TYPED_SEEDS:-1 2 3}"; fi
+    for s in $seeds; do node scripts/oracle/gen_typed.ts "$WORK/cases" --seed "$s" --count "$COUNT" || exit 2; done ;;
+  *) echo "fnval: --gen wants fnval, inst or typed, got $GEN"; exit 2 ;;
 esac
 find "$WORK/cases" -maxdepth 1 -name '*.vl' -print0 | sort -z \
-  | xargs -0 -n 2000 "$VL" run --batch --out-dir "$WORK/out" --compiler "$SEED_WASM" >/dev/null \
+  | xargs -0 -n 2000 "$VL" run --batch --case-timeout 20 --out-dir "$WORK/out" --compiler "$SEED_WASM" >/dev/null \
   || { echo "fnval: vl run --batch failed"; exit 2; }
 node scripts/oracle/oracle.ts diff "$WORK/cases" "$WORK/out" --json "$WORK/verdicts.jsonl" >/dev/null
 node scripts/oracle/fnval_report.ts "$WORK/cases" "$WORK/out" "$WORK/verdicts.jsonl" \
@@ -101,7 +110,7 @@ if [ "$NIGHTLY" = 1 ]; then
 fi
 [ "$GATE" = 1 ] || exit 0
 
-total=$(find "$WORK/cases" -maxdepth 1 \( -name 'fv_*.vl' -o -name 'gi_*.vl' \) | wc -l)
+total=$(find "$WORK/cases" -maxdepth 1 \( -name 'fv_*.vl' -o -name 'gi_*.vl' -o -name 'gt_*.vl' \) | wc -l)
 checks=$(grep -c $'^CHECK\t' "$WORK/classes.tsv" || true)
 grep -v $'^CHECK\t' "$WORK/classes.tsv" > "$WORK/now.tsv" || true
 if [ "$WRITE" = 1 ]; then
@@ -111,7 +120,8 @@ if [ "$WRITE" = 1 ]; then
     echo "$bad" | sed 's/^/    ! /'
     exit 1
   fi
-  { echo "# scripts/oracle/fnval-check.sh --gen $GEN --set $SET: every emit refusal the gate holds, one CLASS<TAB>tuple"
+  if [ "$GEN" = typed ]; then what="--gen typed (seeds ${TYPED_SEEDS:-1 2 3}, $COUNT each)"; else what="--gen $GEN --set $SET"; fi
+  { echo "# scripts/oracle/fnval-check.sh $what: every emit refusal the gate holds, one CLASS<TAB>tuple"
     echo "# per line. Only REJECT lines; written by --write-baseline, burned down by fixes."
     cat "$WORK/now.tsv"; } > "$BASELINE"
   echo "fnval: wrote $BASELINE ($(wc -l < "$WORK/now.tsv") lines)"
