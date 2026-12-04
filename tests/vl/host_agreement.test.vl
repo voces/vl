@@ -1,0 +1,601 @@
+// The tables the native host (`scripts/vl-host/src/main.rs`) shares with the compiler and std,
+// held to one answer by reading source text.
+// Errno: `mod wasi` in main.rs and std/fs.vl's `E*` consts each give WASI preview1's number;
+// a code on one side only is listed with its reason; main.rs spells no errno as a literal
+// outside `mod wasi`; std/fs.vl is std's only errno source and `errnoName` names each code.
+// Floor: `FS_FLOOR` (compiler/check_intrinsics.vl) states every import beneath std:fs, std:args,
+// std:process and std:env; `HOST_FLOOR` names exactly its rows and states no signature, and
+// the checker and the builtin list spell no floor name. Each floor check is red on a control.
+
+import { fail, it } from "std:test"
+import { IoError, listDir, readTextFile } from "std:fs"
+import { sort } from "std:array"
+import { endsWith, indexOfFrom, join, split, startsWith, trim } from "std:str"
+import { parseI64 } from "std:fmt"
+import { env } from "./support/harness"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+function read(rel: string): string {
+  const t = readTextFile(root() + "/" + rel)
+  if t is IoError { fail("could not read " + rel) }
+  return t
+}
+
+function isUpper(c: i32): boolean { return c >= 65 && c <= 90 }
+function isDigit(c: i32): boolean { return c >= 48 && c <= 57 }
+function isLower(c: i32): boolean { return c >= 97 && c <= 122 }
+function isIdent(c: i32): boolean {
+  return isUpper(c) || isLower(c) || isDigit(c) || c == 95
+}
+function isSpace(c: i32): boolean { return c == 32 || c == 9 }
+
+function sorted(xs: string[]): string[] {
+  const out: string[] = []
+  for x in xs { out.push(x) }
+  sort(out, (a: string, b: string) => a < b)
+  return out
+}
+
+// ---- errno ----
+
+// WASI preview1's `errno` enum, in declaration order: a code's value is its position.
+const WASI_ORDER = "SUCCESS 2BIG ACCES ADDRINUSE ADDRNOTAVAIL AFNOSUPPORT AGAIN ALREADY BADF BADMSG BUSY CANCELED CHILD CONNABORTED CONNREFUSED CONNRESET DEADLK DESTADDRREQ DOM DQUOT EXIST FAULT FBIG HOSTUNREACH IDRM ILSEQ INPROGRESS INTR INVAL IO ISCONN ISDIR LOOP MFILE MLINK MSGSIZE MULTIHOP NAMETOOLONG NETDOWN NETRESET NETUNREACH NFILE NOBUFS NODEV NOENT NOEXEC NOLCK NOLINK NOMEM NOMSG NOPROTOOPT NOSPC NOSYS NOTCONN NOTDIR NOTEMPTY NOTRECOVERABLE NOTSOCK NOTSUP NOTTY NXIO OVERFLOW OWNERDEAD PERM PIPE PROTO PROTONOSUPPORT PROTOTYPE RANGE ROFS SPIPE SRCH STALE TIMEDOUT TXTBSY XDEV NOTCAPABLE"
+
+function wasi(): Map<string, i32> {
+  const m: Map<string, i32> = Map()
+  let i = 0
+  for n in split(WASI_ORDER, " ") {
+    m.set("E" + n, i)
+    i = i + 1
+  }
+  return m
+}
+
+// Codes the host answers that std reports by number ("errno N"), as its header says.
+const HOST_ONLY = "EAGAIN EBADF EBUSY EDQUOT EFBIG EINTR ELOOP EMFILE EMLINK ENAMETOOLONG ENFILE ENOMEM ENOSYS ENOTSUP EROFS ESPIPE EXDEV"
+
+// Codes std names that the native host never answers, each with why that is allowed. None
+// today: every exported code is one the host can answer.
+const STD_ONLY: string[] = []
+
+// `E` then one or more of [A-Z0-9], the whole of `s`.
+function isCodeName(s: string): boolean {
+  if s.length < 2 || s[0] != 69 { return false }
+  let i = 1
+  while i < s.length {
+    if !isUpper(s[i]) && !isDigit(s[i]) { return false }
+    i = i + 1
+  }
+  return true
+}
+
+type Table = { names: string[], nums: Map<string, i32> }
+
+function emptyTable(): Table { return { names: [], nums: Map() } }
+
+function add(t: Table, name: string, n: i32, where: string) {
+  if t.nums.get(name) != null { fail(where + ": " + name + " declared twice") }
+  t.names.push(name)
+  t.nums.set(name, n)
+}
+
+function num(s: string): i32 {
+  if s.length == 0 { return -1 }
+  let i = 0
+  while i < s.length {
+    if !isDigit(s[i]) { return -1 }
+    i = i + 1
+  }
+  const v = parseI64(s)
+  if v is i64 { return v as! i32 }
+  return -1
+}
+
+type HostTable = { table: Table, open: i32, close: i32 }
+
+// `mod wasi` in main.rs: one `pub const E…: i32 = N;` per line.
+function hostTable(src: string): HostTable {
+  const open = indexOfFrom(src, "\nmod wasi {\n", 0)
+  if open < 0 { fail("main.rs: want a `mod wasi {` block, got none") }
+  const close = indexOfFrom(src, "\n}\n", open)
+  const block = src.slice(open, close)
+  const t = emptyTable()
+  const lines = split(block, "\n")
+  let i = 2
+  while i < lines.length {
+    const line = lines[i]
+    i = i + 1
+    if trim(line) == "" { continue }
+    const body = trim(line)
+    const colon = indexOfFrom(body, ": i32 = ", 0)
+    let ok = startsWith(body, "pub const ") && endsWith(body, ";") && colon > 0
+    let name = ""
+    let n = -1
+    if ok {
+      name = body.slice(10, colon)
+      n = num(body.slice(colon + 8, body.length - 1))
+      ok = isCodeName(name) && n >= 0
+    }
+    if !ok {
+      fail(
+        "main.rs mod wasi: want `pub const E…: i32 = N;`, got \"" + line + "\"",
+      )
+    }
+    add(t, name, n, "main.rs mod wasi")
+  }
+  return { table: t, open: open, close: close }
+}
+
+// A top-level `const E… [: i32] = N` line (optionally exported): its name and number, or an
+// empty name when the line is not one.
+type ConstLine = { name: string, n: i32 }
+
+function constLine(line: string): ConstLine {
+  const none: ConstLine = { name: "", n: -1 }
+  let s = line
+  if startsWith(s, "export ") { s = s.slice(7, s.length) }
+  if !startsWith(s, "const E") { return none }
+  let k = 6
+  while k < s.length && isIdent(s[k]) { k = k + 1 }
+  const name = s.slice(6, k)
+  if !isCodeName(name) { return none }
+  let rest = trim(s.slice(k, s.length))
+  if startsWith(rest, ":") {
+    rest = trim(rest.slice(1, rest.length))
+    if !startsWith(rest, "i32") { return none }
+    rest = trim(rest.slice(3, rest.length))
+  }
+  if !startsWith(rest, "=") { return none }
+  const n = num(trim(rest.slice(1, rest.length)))
+  if n < 0 { return none }
+  return { name: name, n: n }
+}
+
+function stdTable(src: string): Table {
+  const t = emptyTable()
+  for line in split(src, "\n") {
+    const c = constLine(line)
+    if c.name != "" { add(t, c.name, c.n, "std/fs.vl") }
+  }
+  return t
+}
+
+function checkWasi(side: string, t: Table, w: Map<string, i32>): string[] {
+  const bad: string[] = []
+  for name in t.names {
+    const want = w.get(name)
+    const n = t.nums.get(name) ?? -1
+    if want == null {
+      bad.push(side + ": " + name + " is not a WASI preview1 errno")
+    } else if n != want {
+      bad.push("\{side}: \{name} want \{want} (WASI preview1), got \{n}")
+    }
+  }
+  return bad
+}
+
+it("errno: host and std agree with each other and with WASI preview1", () => {
+  const w = wasi()
+  const host = hostTable(read("scripts/vl-host/src/main.rs")).table
+  const std = stdTable(read("std/fs.vl"))
+  if host.names.length < 10 || std.names.length < 5 {
+    fail(
+      "parsed too little: want >=10 host and >=5 std codes, got \{host.names.length} and \{std.names.length}",
+    )
+  }
+  const bad = checkWasi("main.rs", host, w)
+  for b in checkWasi("std/fs.vl", std, w) { bad.push(b) }
+  for name in std.names {
+    const h = host.nums.get(name)
+    const n = std.nums.get(name) ?? -1
+    if h != null && h != n {
+      bad.push("\{name}: main.rs says \{h}, std/fs.vl says \{n}")
+    }
+  }
+  const hostOnly: string[] = []
+  for n in host.names {
+    if std.nums.get(n) == null { hostOnly.push(n) }
+  }
+  const stdOnly: string[] = []
+  for n in std.names {
+    if host.nums.get(n) == null { stdOnly.push(n) }
+  }
+  const wantHost = join(sorted(split(HOST_ONLY, " ")), ",")
+  const wantStd = join(sorted(STD_ONLY), ",")
+  const gotHost = join(sorted(hostOnly), ",")
+  const gotStd = join(sorted(stdOnly), ",")
+  if gotHost != wantHost {
+    bad.push(
+      "named only in main.rs: want [\{wantHost}] (HOST_ONLY), got [\{gotHost}]",
+    )
+  }
+  if gotStd != wantStd {
+    bad.push(
+      "named only in std/fs.vl: want [\{wantStd}] (STD_ONLY), got [\{gotStd}]",
+    )
+  }
+  if bad.length > 0 { fail("errno disagreement:\n  " + join(bad, "\n  ")) }
+})
+
+// A number (optionally `)`, then `,` or `;`) followed by a `// E<NAME>` comment, as in
+// `2, // EACCES`; the number starts at a word boundary and the name has three or more letters.
+function commentedLiteral(line: string): boolean {
+  let from = 0
+  while true {
+    const k = indexOfFrom(line, "//", from)
+    if k < 0 { return false }
+    from = k + 1
+    let j = k + 2
+    while j < line.length && isSpace(line[j]) { j = j + 1 }
+    let e = j
+    if e < line.length && line[e] == 69 {
+      e = e + 1
+      while e < line.length && isUpper(line[e]) { e = e + 1 }
+    }
+    if e - j - 1 < 3 || (e < line.length && isIdent(line[e])) { continue }
+    let b = k - 1
+    while b >= 0 && isSpace(line[b]) { b = b - 1 }
+    if b >= 0 && (line[b] == 44 || line[b] == 59) { b = b - 1 }
+    while b >= 0 && isSpace(line[b]) { b = b - 1 }
+    if b >= 0 && line[b] == 41 { b = b - 1 }
+    if b < 0 || !isDigit(line[b]) { continue }
+    while b >= 0 && isDigit(line[b]) { b = b - 1 }
+    if b < 0 || !isIdent(line[b]) { return true }
+  }
+}
+
+// `Err(<digits>)` at a word boundary.
+function errLiteral(line: string): boolean {
+  let from = 0
+  while true {
+    const k = indexOfFrom(line, "Err(", from)
+    if k < 0 { return false }
+    from = k + 1
+    if k > 0 && isIdent(line[k - 1]) { continue }
+    let j = k + 4
+    const s = j
+    while j < line.length && isDigit(line[j]) { j = j + 1 }
+    if j > s && j < line.length && line[j] == 41 { return true }
+  }
+}
+
+it("errno: main.rs states no errno as a literal outside `mod wasi`", () => {
+  const src = read("scripts/vl-host/src/main.rs")
+  const h = hostTable(src)
+  const bad: string[] = []
+  let at = 0
+  let i = 0
+  for line in split(src, "\n") {
+    const inside = at > h.open && at < h.close
+    at = at + line.length + 1
+    i = i + 1
+    if inside { continue }
+    if commentedLiteral(line) || errLiteral(line) {
+      bad.push("main.rs:\{i}: " + trim(line))
+    }
+  }
+  if bad.length > 0 {
+    fail(
+      "want every errno spelled `wasi::E…`, got \{bad.length} literal(s):\n  "
+        + join(bad, "\n  "),
+    )
+  }
+})
+
+it(
+  "errno: std/fs.vl is std's only errno source, and errnoName names every code",
+  () => {
+    const fs = read("std/fs.vl")
+    const std = stdTable(fs)
+    const unnamed: string[] = []
+    for n in std.names {
+      if !fs.includes("if code == " + n + " {") { unnamed.push(n) }
+    }
+    if unnamed.length > 0 {
+      fail(
+        "errnoName: want a branch for every code, got none for ["
+          + join(unnamed, ",")
+          + "]",
+      )
+    }
+    const w = wasi()
+    const dir = root() + "/std"
+    const names = listDir(dir)
+    if names is IoError { fail("could not list " + dir) }
+    const elsewhere: string[] = []
+    for name in sorted(names) {
+      if !endsWith(name, ".vl") || name == "fs.vl" { continue }
+      const src = read("std/" + name)
+      for line in split(src, "\n") {
+        const c = constLine(line)
+        if c.name != "" && w.get(c.name) != null {
+          elsewhere.push("std/" + name + ": " + c.name)
+        }
+      }
+    }
+    if elsewhere.length > 0 {
+      fail(
+        "want errno numbers only in std/fs.vl, got:\n  " + join(elsewhere, "\n  "),
+      )
+    }
+  },
+)
+
+// ---- the host floor ----
+
+type FloorRows = { names: string[], err: string }
+
+// The `FS_FLOOR` rows of check_intrinsics.vl, one `  "__name__", "(params) => result",
+// "" | "memory",` per quoted line; `err` names the first malformed line or repeated name.
+function floorRows(src: string): FloorRows {
+  const head = "const FS_FLOOR:"
+  const at = indexOfFrom(src, head, 0)
+  if at < 0 {
+    return { names: [], err: "check_intrinsics.vl: `" + head + "` not found" }
+  }
+  const end = indexOfFrom(src, "\n]\n", at)
+  if end < 0 {
+    return { names: [], err: "check_intrinsics.vl: FS_FLOOR has no end" }
+  }
+  const names: string[] = []
+  const lines = split(src.slice(at, end), "\n")
+  let i = 1
+  while i < lines.length {
+    const line = lines[i]
+    i = i + 1
+    if !startsWith(line, "  \"") { continue }
+    const parts = split(line.slice(2, line.length), "\", \"")
+    let ok = parts.length == 3 && endsWith(line, "\",")
+    let name = ""
+    if ok {
+      name = parts[0].slice(1, parts[0].length)
+      const sig = parts[1]
+      const mem = parts[2].slice(0, parts[2].length - 2)
+      ok = floorName(name, false)
+        && startsWith(sig, "(")
+        && sig.includes(") => ")
+        && !sig.includes("\"")
+        && (mem == "" || mem == "memory")
+      const arrow = indexOfFrom(sig, ") => ", 0)
+      ok = ok && arrow + 5 < sig.length
+    }
+    if !ok {
+      return {
+        names: [],
+        err: "check_intrinsics.vl FS_FLOOR: not a row `\"name\", \"(params) => result\", \"\" | \"memory\",`: "
+          + line,
+      }
+    }
+    for n in names {
+      if n == name {
+        return {
+          names: [],
+          err: "check_intrinsics.vl FS_FLOOR: " + name + " listed twice",
+        }
+      }
+    }
+    names.push(name)
+  }
+  if names.length == 0 {
+    return { names: [], err: "check_intrinsics.vl FS_FLOOR: no rows" }
+  }
+  return { names: names, err: "" }
+}
+
+// `__[a-z_]+__`; with `family`, also one of the four floor families (`__fs_`, `__args_`,
+// `__proc_`, `__env_`).
+function floorName(s: string, family: boolean): boolean {
+  if s.length < 5 || !startsWith(s, "__") || !endsWith(s, "__") { return false }
+  let i = 0
+  while i < s.length {
+    if !isLower(s[i]) && s[i] != 95 { return false }
+    i = i + 1
+  }
+  if !family { return true }
+  return startsWith(s, "__fs_")
+    || startsWith(s, "__args_")
+    || startsWith(s, "__proc_")
+    || startsWith(s, "__env_")
+}
+
+// The text from `head` to the next line that is a lone `}`, `]` or `];`.
+function block(src: string, head: string, what: string): string {
+  const at = indexOfFrom(src, head, 0)
+  if at < 0 { fail(what + ": `" + head + "` not found") }
+  let best = -1
+  for close in ["\n}\n", "\n]\n", "\n];\n"] {
+    const k = indexOfFrom(src, close, at)
+    if k >= 0 && (best < 0 || k < best) { best = k }
+  }
+  if best < 0 { fail(what + ": no end after `" + head + "`") }
+  return src.slice(at, best)
+}
+
+// `HOST_FLOOR`'s names: each `("<name>", floor_<handler>)` entry.
+function hostNames(mainRs: string): string[] {
+  const body = block(mainRs, "const HOST_FLOOR:", "main.rs")
+  const out: string[] = []
+  let from = 0
+  while true {
+    const k = indexOfFrom(body, "(", from)
+    if k < 0 { return out }
+    from = k + 1
+    let j = k + 1
+    while j < body.length && (isSpace(body[j]) || body[j] == 10) { j = j + 1 }
+    if j >= body.length || body[j] != 34 { continue }
+    const q = indexOfFrom(body, "\"", j + 1)
+    if q < 0 || q == j + 1 { continue }
+    let r = q + 1
+    if r >= body.length || body[r] != 44 { continue }
+    r = r + 1
+    while r < body.length && (isSpace(body[r]) || body[r] == 10) { r = r + 1 }
+    if !startsWith(body.slice(r, body.length), "floor_") { continue }
+    r = r + 6
+    const hs = r
+    while r < body.length && (isLower(body[r]) || body[r] == 95) { r = r + 1 }
+    if r == hs { continue }
+    if r < body.length && body[r] == 44 { r = r + 1 }
+    while r < body.length && (isSpace(body[r]) || body[r] == 10) { r = r + 1 }
+    if r < body.length && body[r] == 41 { out.push(body.slice(j + 1, q)) }
+  }
+}
+
+// HOST_FLOOR against the table: the same names, each once, and no signature restated.
+function hostProblems(
+  intrinsics: string,
+  mainRs: string,
+  buildRs: string,
+): string[] {
+  const rows = floorRows(intrinsics)
+  if rows.err != "" { return [rows.err] }
+  const host = hostNames(mainRs)
+  const bad: string[] = []
+  const w = join(sorted(rows.names), ", ")
+  const g = join(sorted(host), ", ")
+  if w != g {
+    bad.push(
+      "main.rs HOST_FLOOR against FS_FLOOR\n  want: " + w + "\n  got:  " + g,
+    )
+  }
+  const seen: string[] = []
+  for n in host {
+    for m in seen {
+      if m == n { bad.push("main.rs HOST_FLOOR: a name listed twice") }
+    }
+    seen.push(n)
+  }
+  const body = block(mainRs, "const HOST_FLOOR:", "main.rs")
+  const sigs: string[] = []
+  const quoted = split(body, "\"")
+  let i = 1
+  while i < quoted.length {
+    if quoted[i].includes("=>") { sigs.push("\"" + quoted[i] + "\"") }
+    i = i + 2
+  }
+  if sigs.length > 0 {
+    bad.push("main.rs HOST_FLOOR spells a signature: " + join(sigs, ", "))
+  }
+  if !buildRs.includes("compiler/check_intrinsics.vl") {
+    bad.push("build.rs does not read FS_FLOOR")
+  }
+  return bad
+}
+
+type Source = { f: string, src: string }
+
+// The checker and the builtin list read the table rather than spelling a floor name.
+function derivedProblems(files: Source[]): string[] {
+  const bad: string[] = []
+  for s in files {
+    const quoted = split(s.src, "\"")
+    let i = 1
+    while i < quoted.length {
+      if floorName(quoted[i], true) {
+        bad.push(s.f + ": \"" + quoted[i] + "\" spelled by hand")
+      }
+      i = i + 1
+    }
+  }
+  return bad
+}
+
+function derived(): Source[] {
+  const out: Source[] = []
+  for f in ["check_core_state.vl", "driver.vl"] {
+    out.push({ f: "compiler/" + f, src: read("compiler/" + f) })
+  }
+  return out
+}
+
+function clean(what: string, bad: string[]) {
+  if bad.length > 0 { fail(what + "\n  " + join(bad, "\n  ")) }
+}
+
+// `src` with `from` replaced once; fails the test when `from` is absent, which would void the
+// control rather than pass it.
+function perturb(src: string, from: string, to: string): string {
+  const k = indexOfFrom(src, from, 0)
+  if k < 0 { fail("control text not found: " + from) }
+  return src.slice(0, k) + to + src.slice(k + from.length, src.length)
+}
+
+function red(what: string, bad: string[]) {
+  if bad.length == 0 { fail("control stayed green: " + what) }
+}
+
+it("host floor: the table parses", () => {
+  const rows = floorRows(read("compiler/check_intrinsics.vl"))
+  if rows.err != "" { fail(rows.err) }
+  if rows.names.length < 10 {
+    fail("parsed too little: want >=10 slots, got \{rows.names.length}")
+  }
+})
+
+it(
+  "host floor: HOST_FLOOR names the table's imports and states no signature",
+  () => {
+    clean(
+      "HOST_FLOOR",
+      hostProblems(
+        read("compiler/check_intrinsics.vl"),
+        read("scripts/vl-host/src/main.rs"),
+        read("scripts/vl-host/build.rs"),
+      ),
+    )
+  },
+)
+
+it("host floor: the checker and the builtin list read the table", () => {
+  clean("a floor name not read from FS_FLOOR", derivedProblems(derived()))
+})
+
+it("host floor: every check is red on a perturbed source", () => {
+  const intr = read("compiler/check_intrinsics.vl")
+  const main = read("scripts/vl-host/src/main.rs")
+  const build = read("scripts/vl-host/build.rs")
+  const row = "  \"__env_get__\", \"(u8[]) => u8[]\", \"\","
+  red(
+    "a malformed FS_FLOOR row",
+    hostProblems(
+      perturb(intr, row, "  \"__env_get__\", \"(u8[]) => u8[]\","),
+      main,
+      build,
+    ),
+  )
+  red(
+    "a renamed FS_FLOOR row",
+    hostProblems(
+      perturb(intr, row, "  \"__env_got__\", \"(u8[]) => u8[]\", \"\","),
+      main,
+      build,
+    ),
+  )
+  red(
+    "a HOST_FLOOR row dropped",
+    hostProblems(
+      intr,
+      perturb(main, "    (\"__env_get__\", floor_env_get),\n", ""),
+      build,
+    ),
+  )
+  red(
+    "a HOST_FLOOR row restating its signature",
+    hostProblems(
+      intr,
+      perturb(
+        main,
+        "(\"__env_get__\", floor_env_get)",
+        "(\"__env_get__\", \"(u8[]) => u8[]\", floor_env_get)",
+      ),
+      build,
+    ),
+  )
+  red(
+    "the checker spelling a floor name",
+    derivedProblems([{ f: "control.vl", src: "const n = \"__fs_read__\"" }]),
+  )
+})
