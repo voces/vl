@@ -339,6 +339,28 @@ with the TS host). Split by subject:
     (standalone, cold, the median of quiet runs). `extern_global`, `extern_link`,
     `view_descriptor_melt` and `cli_build_stdout` moved there by that charter; both roots run in
     `checks` on every PR, so where a file sits moves no coverage, only which cap it counts against.
+- **Where a Deno file goes: VL first.** Ruling (coordinator, 2026-12-04, on the owner's direction
+  off Deno and off JS where possible): a port is a `.vl` test, including a source-only check that
+  reads files through `std:fs`. `tests/node` (or `tests/node/meta`) takes a file only when it
+  tests the JS-hosted surface (the wasm checker, the LSP, the playground), or when it hits a
+  NAMED VL gap, recorded in the PR body and under ROADMAP J2. Gaps named so far:
+  - the docs-only CI path builds no `vl` binary or seed, so a doc reader stays on
+    `.github/docs-checks.txt` as `tests/node/meta/doc_script_paths.ts`;
+  - std has no wasm embedding and the host-only `args` entry is unreachable from VL, so the parsed
+    record and `--extern` defines stay in `tests/node/cli_args_entry.ts` (its refusals and help are
+    `tests/vl/cli_args_entry.test.vl`). No host flag is added to expose them.
+- **A port is judged by net gate CPU.** Ruling (coordinator, 2026-12-04), superseding the 55/70
+  CPU-s lines above as caps: they are split triggers. Each port PR reports the `ci-native` row's
+  fall, the receiving root's rise and the net, five-run medians with file counts checked; the net
+  stays within +0.5 CPU-s per batch, and a port that costs more in VL than it saved in Deno is a
+  finding to explain and trim. The two sides are measured directly: the fall is the batch's
+  deleted Deno files as one invocation from the base tree under the row's environment, the rise
+  is the receiving root standalone, base against head (batch 32 cross-checked this once against
+  the whole row). The PR also shows the native shard weights falling and the `vl test` step's CI
+  wall. A root past its line (or past ~60 s standalone wall on the 4-core box) splits by subject
+  into another root and `checks` step, in a PR of its own. Each heavy file (emitter_state_audit,
+  check_filed_witnesses, the seed_* group) gets a one-paragraph shape with its cost before it is
+  ported (`testing-strategy.md` §5).
 
 ### J3 — build/dev scripts
 - **`gen-std` — DONE (2026-12-03):** `scripts/gen-std.vl` replaces `scripts/gen-std.ts` (ported

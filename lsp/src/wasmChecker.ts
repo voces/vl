@@ -572,7 +572,7 @@ export type WasmChecker = {
   /**
    * The effects dump: one `name<bindings>: summary` line per top-level function and
    * getter of the entry module, each followed by the instances its calls pinned. The
-   * fixture reader for `tests/vl_effects_summary_test.ts`. "" when the seed predates it.
+   * fixture reader for `tests/node/effects_summary.ts`. "" when the seed predates it.
    */
   effectsDump?: (
     source: string,

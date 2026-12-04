@@ -5014,7 +5014,7 @@ fn report_program_fuel(store: &Store<()>) {
 
 /// The WASI preview1 errnos this host can answer, and the only place it states their
 /// numbers: every handler below names one of these, never a literal.
-/// `tests/vl_errno_agreement_test.ts` holds this block, `std/fs.vl` and the WASI
+/// `tests/vl/host_agreement.test.vl` holds this block, `std/fs.vl` and the WASI
 /// numbering in agreement, so a code added here or there without the other fails there.
 mod wasi {
     pub const EACCES: i32 = 2;

@@ -5,8 +5,16 @@
 
 import { fail, it } from "std:test"
 import { decodeUtf8Lossy } from "std:utf8"
-import { IoError, readTextFile } from "std:fs"
-import { split, trim } from "std:str"
+import {
+  IoError,
+  ensureDir,
+  readTextFile,
+  writeFile,
+  writeTextFile,
+} from "std:fs"
+import { encodeHex } from "std:bytes"
+import { sha256 } from "std:hash"
+import { join, split, trim } from "std:str"
 import { env, runIn, scratchDir, writeIn } from "./support/harness"
 
 const COMMIT = "1111111111111111111111111111111111111111"
@@ -187,4 +195,142 @@ it("seed-lineage: a malformed line and a missing seed file are refused", () => {
     "exit 2 on a missing file",
     a.err,
   )
+})
+
+// ---- the fixpoint seed ----
+//
+// A tool that measures the seed itself (its bytes, size or fuel) reads the plain fixpoint, never a
+// working seed `refresh-compiler.sh --optimized` derived from it (DECISIONS.md, "The published seed
+// is binaryen `-O` without inlining"). scripts/fixpoint-seed.sh answers the fixpoint or refuses,
+// each reader goes through it, and CI hands no ratchet the working seed as the seed it measures.
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+// The tools that read the seed's own bytes, size or fuel, or start a fixpoint ladder from it.
+const READERS = [
+  "scripts/seed-size.vl",
+  "scripts/plumb-shape-cost.vl",
+  "scripts/late-demands.vl",
+  "scripts/self-compile-time.sh",
+  "scripts/native-fixpoint.sh",
+  "scripts/self-compile-pair.sh",
+  "scripts/optimize-seed.sh",
+  "scripts/ci-proven-seed.sh",
+  "scripts/seed-cache-trim.sh",
+  "scripts/gate.sh",
+]
+
+type Ran = { code: i32, out: string, err: string }
+
+function helper(work: string): Ran {
+  const r = runIn(root(), ["bash", root() + "/scripts/fixpoint-seed.sh", work])
+  return {
+    code: r.code,
+    out: trim(decodeUtf8Lossy(r.stdout)),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function put(path: string, bytes: u8[]) {
+  if writeFile(path, bytes) is IoError { fail("could not write " + path) }
+}
+
+function read(rel: string): string {
+  const t = readTextFile(root() + "/" + rel)
+  if t is IoError { fail("could not read " + rel) }
+  return t
+}
+
+it("fixpoint-seed answers the working seed, its fixpoint, or a refusal", () => {
+  const dir = scratchDir("fixpoint-seed")
+  const work = dir + "/vl-compiler.wasm"
+  const fix = dir + "/vl-compiler.fixpoint.wasm"
+  put(work, [1, 2, 3])
+  let r = helper(work)
+  if r.code != 0 || r.out != work {
+    fail(
+      "no marker: want " + work + " rc 0, got \"" + r.out + "\" rc \{r.code}",
+    )
+  }
+  put(fix, [4, 5, 6])
+  const marker = "vl-compiler.fixpoint.wasm "
+    + encodeHex(sha256([4, 5, 6]))
+    + "\n"
+  if writeTextFile(work + ".optimized", marker) is IoError {
+    fail("could not write the marker")
+  }
+  r = helper(work)
+  if r.code != 0 || r.out != fix {
+    fail(
+      "good marker: want " + fix + " rc 0, got \"" + r.out + "\" rc \{r.code}",
+    )
+  }
+  put(fix, [7])
+  r = helper(work)
+  if r.code == 0 || !r.err.includes("does not match") {
+    fail(
+      "altered fixpoint: want a refusal, got rc \{r.code} out \""
+        + r.out
+        + "\" err \""
+        + r.err
+        + "\"",
+    )
+  }
+  // The same marker beside no fixpoint file at all.
+  const bare = dir + "/missing"
+  if ensureDir(bare) is IoError { fail("could not make " + bare) }
+  put(bare + "/vl-compiler.wasm", [1, 2, 3])
+  if writeTextFile(bare + "/vl-compiler.wasm.optimized", marker) is IoError {
+    fail("could not write the marker")
+  }
+  r = helper(bare + "/vl-compiler.wasm")
+  if r.code == 0 || !r.err.includes("missing") {
+    fail(
+      "missing fixpoint: want a refusal, got rc \{r.code} out \"" + r.out + "\"",
+    )
+  }
+})
+
+it(
+  "every tool that measures the seed itself reads it through fixpoint-seed",
+  () => {
+    const missing: string[] = []
+    for p in READERS {
+      const s = read(p)
+      if !s.includes("fixpoint-seed") && !s.includes("fixpointSeed") {
+        missing.push(p)
+      }
+    }
+    if missing.length > 0 {
+      fail(
+        "want every reader to name scripts/fixpoint-seed.sh or fixpointSeed, got none in: "
+          + join(missing, ", "),
+      )
+    }
+  },
+)
+
+it("CI hands no ratchet the working seed, and its seed job derives it", () => {
+  const ci = read(".github/workflows/ci.yml")
+  const bad: string[] = []
+  let refreshOptimized = false
+  for l in split(ci, "\n") {
+    if l.includes("--seed build/vl-compiler.wasm") { bad.push(l) }
+    const k = l.indexOf("refresh-compiler.sh ")
+    if k >= 0 && l.slice(k, l.length).includes("--optimized") {
+      refreshOptimized = true
+    }
+  }
+  if bad.length > 0 {
+    fail(
+      "want no `--seed build/vl-compiler.wasm` in ci.yml (read the fixpoint), got:\n"
+        + join(bad, "\n"),
+    )
+  }
+  if !refreshOptimized {
+    fail("want the seed job's refresh to pass --optimized, got none in ci.yml")
+  }
 })
