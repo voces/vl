@@ -1,0 +1,158 @@
+// The phase-state ratchet, validated against a control it must fire on.
+// `scripts/phase-state-census.vl -- --check` is silent on a healthy tree, and a silent detector
+// proves nothing about itself. This builds a two-module miniature under `--root`: a checker module
+// whose function consumes a global its caller in an emit module sets, and asserts the census names
+// it under all three metrics, an empty baseline reds on each, a written baseline passes, and a
+// second hidden global reds it again; a type-arena accessor is not checker surface.
+
+import { fail, it } from "std:test"
+import { IoError, ensureDir } from "std:fs"
+import { decodeUtf8Lossy } from "std:utf8"
+import { join, split, startsWith } from "std:str"
+import { build, env, runIn, scratchDir, writeIn } from "./support/harness"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+let built = ""
+
+// scripts/phase-state-census.vl built once from the checkout root, then reused.
+function script(): string {
+  if built == "" {
+    const dir = scratchDir("phase-state-script")
+    built = build(
+      root() + "/scripts/phase-state-census.vl",
+      dir + "/census.wasm",
+      [],
+    )
+  }
+  return built
+}
+
+type Res = { code: i32, out: string }
+
+function census(args: string[]): Res {
+  const argv = [env("VL_BIN"), "run", script(), "--"]
+  for a in args { argv.push(a) }
+  const r = runIn(root(), argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+// `take` consumes `seat` at entry; `give`, in another phase, sets it before the call.
+const CHECKER = "export let seat = -1\n\nexport function take(): i32 {\n  const s = seat\n  seat = -1\n  return s\n}\n"
+const EMITTER = "import { seat, take } from \"./check_seat\"\n\nexport function give(): i32 {\n  seat = 3\n  take()\n}\n"
+// A scoped global: saved, set and restored around a call.
+const SCOPED = "let depth = 0\n\nexport function walk(n: i32): i32 {\n  const was = depth\n  depth = n\n  const r = depth + 1\n  depth = was\n  return r\n}\n"
+
+// The miniature's `compiler/` and `scripts/` directories under `dir`.
+function layout(dir: string) {
+  for d in ["compiler", "scripts"] {
+    if ensureDir(dir + "/" + d) is IoError { fail("could not make " + d) }
+  }
+}
+
+function want(cond: boolean, what: string, got: string) {
+  if !cond { fail("want " + what + ", got:\n" + got) }
+}
+
+it(
+  "phase-state ratchet: fires on a hidden argument, passes on its baseline",
+  () => {
+    const dir = scratchDir("phase-state")
+    layout(dir)
+    writeIn(dir, "compiler/check_seat.vl", CHECKER)
+    writeIn(dir, "compiler/emit_user.vl", EMITTER)
+
+    const list = census(["--root", dir, "--list"])
+    want(list.code == 0, "--list to exit 0", list.out)
+    want(
+      list.out.includes(
+        "hidden\tcheck_seat.vl:1\tseat\tconsumed in take check_seat.vl:4",
+      ),
+      "the consumed global named with its consuming function",
+      list.out,
+    )
+    want(
+      list.out.includes("cross\tcheck_seat.vl:1\tseat\tw[check,emit]"),
+      "the global written by two phases counted as cross-phase",
+      list.out,
+    )
+    want(
+      list.out.includes("surface 2 imports of 2 distinct checker symbols"),
+      "the emit module's two checker imports",
+      list.out,
+    )
+
+    // An empty baseline reds every metric the control moves.
+    writeIn(dir, "scripts/phase-state-baseline.txt", "# empty\n")
+    const red = census(["--root", dir, "--check"])
+    want(red.code == 1, "--check against an empty baseline to exit 1", red.out)
+    for row in [
+      "hidden rose in compiler/check_seat.vl: 0 -> 1",
+      "cross rose in compiler/check_seat.vl: 0 -> 1",
+      "surface rose in compiler/emit_user.vl: 0 -> 2",
+    ] {
+      want(red.out.includes(row), "\"" + row + "\"", red.out)
+    }
+
+    // The written baseline passes ...
+    const wrote = census(["--root", dir, "--write-baseline"])
+    want(wrote.code == 0, "--write-baseline to exit 0", wrote.out)
+    const ok = census(["--root", dir, "--check"])
+    want(
+      ok.code == 0 && ok.out.includes("phase-state-census: ok"),
+      "--check ok",
+      ok.out,
+    )
+
+    // ... and a scoped global added to another module reds it again.
+    writeIn(dir, "compiler/emit_walk.vl", SCOPED)
+    const again = census(["--root", dir, "--check"])
+    want(
+      again.code == 1
+        && again.out.includes("hidden rose in compiler/emit_walk.vl: 0 -> 1"),
+      "a new scoped global to red --check",
+      again.out,
+    )
+  },
+)
+
+// The type-arena accessors are the session's interner, not checker facts: an import of one is
+// counted as `arena`, not `surface`, and a listed accessor the module does not export stops the
+// census.
+const ARENA = "export function tyPinElem(t: i32, v: i32): i32 { return t + v }\nexport function tyPinKey(t: i32, v: i32): i32 { return t + v }\nexport function tyPinVal(t: i32, v: i32): i32 { return t + v }\nexport function tyAt(t: i32): i32 { return t }\nexport function tyLinkElem(a: i32, b: i32): boolean { return a == b }\nexport function tyLinkKey(a: i32, b: i32): boolean { return a == b }\nexport function tyLinkVal(a: i32, b: i32): boolean { return a == b }\nexport function tyOpen(t: i32): boolean { return t < 0 }\nexport function declKeyOf(t: i32): i32 { return t }\nexport function holeReset(): i32 { return 0 }\nexport function tyElemOf(t: i32): i32 { return t }\nexport function tyKeyOf(t: i32): i32 { return t }\nexport function tyValOf(t: i32): i32 { return t }\nexport function tyElemOpen(t: i32): boolean { return t < 0 }\nexport function tyKeyOpen(t: i32): boolean { return t < 0 }\nexport function tyValOpen(t: i32): boolean { return t < 0 }\nexport function tyPathCycles(t: i32, p: i32[]): boolean { return t < 0 }\nexport function tyPathWith(t: i32, p: i32[]): i32[] { return p }\nexport function tySameKey(t: i32): i32 { return t }\nexport function judge(t: i32): i32 { return t }\n"
+const ARENA_USER = "import { judge, tyPinElem } from \"./check_types\"\n\nexport function use(): i32 { judge(tyPinElem(1, 2)) }\n"
+
+it("phase-state ratchet: a type-arena accessor is not checker surface", () => {
+  const dir = scratchDir("phase-state-arena")
+  layout(dir)
+  writeIn(dir, "compiler/check_types.vl", ARENA)
+  writeIn(dir, "compiler/emit_user.vl", ARENA_USER)
+  const r = census(["--root", dir])
+  want(
+    r.code == 0
+      && r.out.includes(
+      "surface 1 imports of 1 distinct checker symbols, beside 1 imports of the type-arena accessors",
+    ),
+    "the accessor counted as arena and the judgement as surface",
+    r.out,
+  )
+
+  // A listed accessor the module no longer exports stops the census.
+  const kept: string[] = []
+  for l in split(ARENA, "\n") {
+    if !startsWith(l, "export function tyPinKey") { kept.push(l) }
+  }
+  writeIn(dir, "compiler/check_types.vl", join(kept, "\n"))
+  const stale = census(["--root", dir])
+  want(
+    stale.code == 2 && stale.out.includes("TY_ARENA_API lists tyPinKey"),
+    "a stale TY_ARENA_API entry to exit 2 naming it",
+    stale.out,
+  )
+})

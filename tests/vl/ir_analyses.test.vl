@@ -1,0 +1,265 @@
+// The IR analyses against hand-computed answers: under `$VL_IR_GRAPH=1` each claimed function
+// banks its def-use rows per parameter and local (compiler/ir_graph_rows.vl), the call graph at
+// the seal, each right-hand side's effect class and dead-code elimination's deletions; the
+// fixtures under tests/ir-analyses/ pin each against a hand count, and with the switch unset no
+// row is banked and the output is the same.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { indexOfFrom, isAsciiDigit, join, split, startsWith } from "std:str"
+import { includes, sort } from "std:array"
+import { env, runIn } from "./support/harness"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+const FIXTURE = "tests/ir-analyses/defuse.vl"
+const CG_FIXTURE = "tests/ir-analyses/callgraph.vl"
+const EFF_FIXTURE = "tests/ir-analyses/effect.vl"
+const DCE_FIXTURE = "tests/ir-analyses/dce.vl"
+
+// `count  row`: how many variables bank that row, then the row.
+const WANT_DU: string[] = [
+  // `xs` is read by the `for` (line 4); `s` and `n` are written by their `let` and inside the
+  // loop (`^4`, the `for` holds the assignment), and read inside it (`@4`) and after it.
+  "1 du loopSum param def 0:param use 4",
+  "1 du loopSum local def 2:assign,5:assign^4 use 5@4,8",
+  "1 du loopSum local def 3:assign,6:assign^4 use 6@4,8",
+  "1 du loopSum local def 4:loopVar use 5@4",
+  // `c` and `b` are both read on line 12, so they bank one row twice.
+  "2 du pick param def 0:param use 12",
+  "1 du pick param def 0:param use 11",
+  "1 du pick local def 11:assign,12:assign^12 use 13",
+  // The `while`'s condition is read inside its loop.
+  "1 du count param def 0:param use 17@17",
+  "1 du count local def 16:assign,18:assign^17,19:assign^17 use 17@17,18@17,19@17,21",
+  // The `if`'s out variable: each arm assigns it, and `y`'s initialiser reads it.
+  "2 du outOf param def 0:param use 24",
+  "1 du outOf local def 24:assign use 25",
+  "1 du outOf local def 24:assign^24,24:assign^24 use 24",
+  // The range loop is two native loops: a main loop of four copies while `i < lim`, then the
+  // rolled loop. `i` is set by its start and each loop's step, and read by both tests, the five
+  // copies and both steps; the bound's local by the wrap test, `lim`'s `n - 3` and the rolled
+  // test; `lim` is the wrap-safe start value, then `n - 3` under the test, read by the main test.
+  "1 du rangeSum param def 0:param use 29",
+  "1 du rangeSum local def 28:assign,29:assign^29,29:assign^29,29:assign^29,29:assign^29,29:assign^29 use 29@29,29@29,29@29,29@29,29@29,30",
+  "1 du rangeSum local def 29:assign,29:assign^29,29:assign^29 use 29@29,29@29,29@29,29@29,29@29,29@29,29@29,29@29,29@29",
+  "1 du rangeSum local def 29:assign use 29,29,29@29",
+  "1 du rangeSum local def 29:assign,29:assign^29 use 29@29",
+  // Each call of `inc` passes `m` as a capture and writes it back after.
+  "1 du bump local def 33:assign,37:writeBack,38:writeBack use 37,38,39",
+  "1 du __lambda_0 param def 0:param,35:assign use 35",
+]
+
+// The call graph of `callgraph.vl`, banked at the seal: each site as `cg <caller> <kind> <callee>
+// <line>`, each function's callers count and whether it escapes (its node count is checked to be
+// positive, not pinned), the components callees first, and completeness.
+const WANT_CG: string[] = [
+  "1 callers leaf 2 local",
+  "1 cg mid direct leaf 2",
+  "1 callers mid 1 local",
+  "1 cg top direct mid 3",
+  "1 cg top direct leaf 3",
+  "1 callers top 1 local",
+  "1 cg isEven direct isOdd 6",
+  "1 callers isEven 2 local",
+  "1 cg isOdd direct isEven 10",
+  "1 callers isOdd 1 local",
+  // `twice` calls its parameter twice; the call site is specialised to `twice$cb0`, which calls
+  // `sq` directly, so `twice` itself has no caller.
+  "2 cg twice indirect ? 12",
+  "1 callers twice 0 local",
+  // `sq` is called twice by `twice$cb0` and made into a closure by the top level: it escapes.
+  "1 callers sq 3 escapes",
+  "2 cg twice$cb0 direct sq 12",
+  "1 callers twice$cb0 1 local",
+  "1 cg @start direct top 14",
+  "1 cg @start direct isEven 15",
+  "1 cg @start closure sq 16",
+  "1 cg @start direct twice$cb0 16",
+  "1 scc 0 leaf",
+  "1 scc 1 mid",
+  "1 scc 2 top",
+  "1 scc 3 isEven,isOdd",
+  "1 scc 4 twice",
+  "1 scc 5 sq",
+  "1 scc 6 twice$cb0",
+  "1 cg complete true",
+]
+
+// The effect class of each line of `effect.vl` holding a right-hand side, one function per class.
+const WANT_EFF: string[] = [
+  "1 eff addUp 2 pure",
+  "1 eff addUp 3 pure",
+  "1 eff divide 6 trap",
+  "1 eff grow 10 trap,write",
+  // `.length` reads the list, which the class keeps as may-trap.
+  "1 eff grow 11 trap",
+  "1 eff down 14 pure",
+  "1 eff down 15 call",
+  "1 eff down 16 pure",
+]
+
+// How many statements dead-code elimination deletes from each unit of `dce.vl`.
+const WANT_DCE = ["1 dce bare 4", "1 dce keepsRead 0", "1 dce @start 0"]
+
+type Res = { code: i32, out: string, err: string }
+
+function run(graph: string, fixture: string): Res {
+  const r = runIn(
+    root(),
+    [
+      "env",
+      "VL_NO_CACHE=1",
+      "VL_NO_COMPILE_CACHE=1",
+      "VL_IR_SHADOW=1",
+      "VL_IR_GRAPH=" + graph,
+      "VL_TEST_CLAIM_REFUSAL=",
+      env("VL_BIN"),
+      "run",
+      fixture,
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+// The `[ir] <path>: <n>\t<row>` lines whose row starts with one of `kinds`, as `n row`.
+function irRows(err: string, kinds: string[]): string[] {
+  const out: string[] = []
+  for l in split(err, "\n") {
+    if startsWith(l, "[ir] ") {
+      const tab = indexOfFrom(l, "\t", 0)
+      if tab > 0 {
+        let d = tab
+        while d > 0 && isAsciiDigit(l[d - 1]) { d = d - 1 }
+        if d < tab && d >= 2 && l[d - 1] == 32 && l[d - 2] == 58 {
+          const row = l.slice(tab + 1, l.length)
+          for k in kinds {
+            if startsWith(row, k + " ") {
+              out.push(l.slice(d, tab) + " " + row)
+            }
+          }
+        }
+      }
+    }
+  }
+  return out
+}
+
+function sameRows(what: string, got: string[], want: string[]) {
+  const g = got.slice(0, got.length)
+  const w = want.slice(0, want.length)
+  sort(g, (a: string, b: string) => a < b)
+  sort(w, (a: string, b: string) => a < b)
+  if join(g, "\n") == join(w, "\n") { return }
+  const missing: string[] = []
+  for x in want {
+    if !includes(got, x) { missing.push(x) }
+  }
+  const extra: string[] = []
+  for x in got {
+    if !includes(want, x) { extra.push(x) }
+  }
+  fail(
+    "want the hand-computed "
+      + what
+      + " rows\nmissing:\n  "
+      + join(missing, "\n  ")
+      + "\nextra:\n  "
+      + join(extra, "\n  "),
+  )
+}
+
+// The call-graph rows, each ` size <k>` suffix checked positive and dropped.
+function cgRows(err: string): string[] {
+  const out: string[] = []
+  for r in irRows(err, ["cg", "callers", "scc"]) {
+    const at = indexOfFrom(r, " size ", 0)
+    if at >= 0 {
+      const n = r.slice(at + 6, r.length)
+      let ok = n.length > 0
+      let i = 0
+      if startsWith(n, "-") { i = 1 }
+      if i >= n.length { ok = false }
+      while i < n.length {
+        if !isAsciiDigit(n[i]) { ok = false }
+        i = i + 1
+      }
+      if ok {
+        if startsWith(n, "-") || n == "0" || allZero(n) {
+          fail("want a positive node count, got: " + r)
+        }
+        out.push(r.slice(0, at))
+      } else {
+        out.push(r)
+      }
+    } else {
+      out.push(r)
+    }
+  }
+  return out
+}
+
+function allZero(s: string): boolean {
+  let i = 0
+  while i < s.length {
+    if s[i] != 48 { return false }
+    i = i + 1
+  }
+  return true
+}
+
+it("ir-analyses: def-use rows match the hand-computed answers", () => {
+  const r = run("1", FIXTURE)
+  if r.code != 0 { fail("want rc 0, got \{r.code}: " + r.err) }
+  if r.out != "9\n5\n3\n0\n6\n3\n" {
+    fail("want the fixture's output 9 5 3 0 6 3, got: " + r.out)
+  }
+  sameRows("def-use", irRows(r.err, ["du"]), WANT_DU)
+})
+
+it("ir-analyses: no row without the switch, and the same output", () => {
+  const r = run("", FIXTURE)
+  if r.code != 0 || r.out != "9\n5\n3\n0\n6\n3\n" {
+    fail("want rc 0 and 9 5 3 0 6 3, got rc \{r.code}: " + r.out)
+  }
+  const got = irRows(r.err, ["du"])
+  if got.length != 0 {
+    fail("want no du row with $VL_IR_GRAPH unset, got:\n  " + join(got, "\n  "))
+  }
+})
+
+it("ir-analyses: call-graph rows match the hand-computed answers", () => {
+  const r = run("1", CG_FIXTURE)
+  if r.code != 0 || r.out != "12\ntrue\n81\n" {
+    fail("want rc 0 and 12 true 81, got rc \{r.code}: " + r.out + r.err)
+  }
+  sameRows("call-graph", cgRows(r.err), WANT_CG)
+})
+
+it("ir-analyses: effect classes match the hand-computed answers", () => {
+  const r = run("1", EFF_FIXTURE)
+  if r.code != 0 || r.out != "10\n3\n4\n10\n" {
+    fail("want rc 0 and 10 3 4 10, got rc \{r.code}: " + r.out + r.err)
+  }
+  sameRows("effect", irRows(r.err, ["eff"]), WANT_EFF)
+})
+
+it(
+  "ir-analyses: dead-code elimination deletes the hand-counted statements",
+  () => {
+    const r = run("1", DCE_FIXTURE)
+    if r.code != 0 || r.out != "3\n1\n" {
+      fail("want rc 0 and 3 1, got rc \{r.code}: " + r.out + r.err)
+    }
+    sameRows("dce", irRows(r.err, ["dce"]), WANT_DCE)
+  },
+)
