@@ -1,0 +1,127 @@
+// The keyed-method hint fires only where the method would run. A refused `a.ltA(b)` or
+// `ltA(a, b)` gains `; did you mean \`a.lt(b)\`, the \`lt\` that takes \`A\`?` when a
+// receiver-overload set `lt` the call reaches has a candidate on the type the name ends in
+// (`ovKeyedSplit`). The corpus matches messages by substring, so whole messages are compared here.
+
+import { fail, it } from "std:test"
+import { join } from "std:str"
+import { checkErrors, scratchDir } from "./support/harness"
+
+const BASE = "type A = { x: i32 }\ntype B = { y: string }\ntype C = { z: boolean }\nfunction lt(self: A, o: A): boolean { return self.x < o.x }\nfunction lt(self: B, o: B): boolean { return self.y < o.y }\nfunction foo(self: A): i32 { return self.x }\nconst a: A = { x: 1 }\nconst a2: A = { x: 2 }\nconst b: B = { y: \"s\" }\nconst c: C = { z: true }"
+const SIMD = "import { splatF32, splatU8 } from \"std:simd\"\nconst a = splatF32(1.0)\nconst b = splatF32(2.0)"
+
+let serial = 0
+
+function expectOnly(head: string, line: string, want: string) {
+  const got = checkErrors(
+    scratchDir("keyed-hint-\{serial}"),
+    head + "\n" + line + "\n",
+  )
+  serial = serial + 1
+  if got.length != 1 || got[0] != want {
+    fail("want exactly [" + want + "], got [" + join(got, " | ") + "]")
+  }
+}
+
+it(
+  "keyed-method hint (std:simd): a retired name as a function value keeps master's import note",
+  () => {
+    expectOnly(
+      SIMD,
+      "const f = ltF32x4",
+      "undeclared identifier 'ltF32x4'; did you mean 'F32x4'? — `F32x4` is exported by \"std:simd\"; add it to the existing `import { … } from \"std:simd\"`",
+    )
+  },
+)
+
+it(
+  "keyed-method hint (std:simd): a retired name with no near type as a function value gets no hint",
+  () => {
+    expectOnly(
+      SIMD,
+      "const f = addSatU8x16",
+      "undeclared identifier 'addSatU8x16'",
+    )
+  },
+)
+
+it(
+  "keyed-method hint (std:simd): a retired member read as a value gets no hint",
+  () => {
+    expectOnly(
+      SIMD,
+      "const g = a.ltF32x4",
+      "member access '.ltF32x4' on non-object F32x4",
+    )
+  },
+)
+
+it(
+  "keyed-method hint (std:simd): a retired member call whose argument count no candidate takes gets no hint",
+  () => {
+    expectOnly(
+      SIMD,
+      "print(a.ltF32x4())",
+      "member access '.ltF32x4' on non-object F32x4",
+    )
+  },
+)
+
+it(
+  "keyed-method hint (std:simd): the near-miss call replaces master's type note with the method (a deliberate supersession)",
+  () => {
+    expectOnly(
+      SIMD,
+      "print(ltF32x4(a, b).anyTrue())",
+      "undeclared identifier 'ltF32x4'; did you mean `a.lt(b)`, the `lt` that takes `F32x4`?",
+    )
+  },
+)
+
+it(
+  "keyed-method hint: a member call on a set's head type suggests the method",
+  () => {
+    expectOnly(
+      BASE,
+      "print(a.ltA(a2))",
+      "no field 'ltA' on A; did you mean `a.lt(a2)`, the `lt` that takes `A`?",
+    )
+  },
+)
+
+it(
+  "keyed-method hint: a plain call suggests the method on its first argument",
+  () => {
+    expectOnly(
+      BASE,
+      "print(ltA(a, a2))",
+      "undeclared identifier 'ltA'; did you mean `a.lt(a2)`, the `lt` that takes `A`?",
+    )
+  },
+)
+
+it(
+  "keyed-method hint: a suffix that is a type but no head of the set does not suggest",
+  () => {
+    expectOnly(BASE, "print(c.ltC(c))", "no field 'ltC' on C")
+  },
+)
+
+it("keyed-method hint: a prefix with no set does not suggest", () => {
+  expectOnly(BASE, "print(a.fooA())", "no field 'fooA' on A")
+})
+
+it(
+  "keyed-method hint: a local binding that shadows the method does not suggest",
+  () => {
+    expectOnly(
+      BASE,
+      "function g(lt: i32) { print(a.ltA(a2)) }\ng(1)",
+      "no field 'ltA' on A",
+    )
+  },
+)
+
+it("keyed-method hint: a receiver of another head does not suggest", () => {
+  expectOnly(BASE, "print(b.ltA(a2))", "no field 'ltA' on B")
+})

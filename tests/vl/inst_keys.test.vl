@@ -1,0 +1,143 @@
+// `$VL_INST_KEYS` (STORE A0): the instance-key shadow prints its rows only when asked, and an
+// unasked compile's output is byte-identical to one with no shadow at all. Armed, it prints one
+// summary (equal keys between the check and the elaboration), and storage, seed and setcall
+// summaries.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { indexOfFrom, join, replaceAll, split, startsWith } from "std:str"
+import { parseI32 } from "std:fmt"
+import { env, runIn, scratchDir, writeIn } from "./support/harness"
+
+const PROGRAM = "function id(x) { return x }\nfunction twice(f, x) { return f(f(x)) }\nfunction inc(a) { return a + 1 }\nprint(id(3))\nprint(id(\"s\"))\nprint(twice(inc, 4))\nfunction app(f, x) { return f(x) }\nprint(app(inc, 4))\nfunction dbl(a) { return a * 2 }\nfunction sw(h) {\n  let hh = h\n  hh = dbl\n  return hh(1)\n}\nprint(sw(inc))\nfunction app2(f, x) { return f(x) + 1 }\nfor g in [app, app2] { print(g(inc, 2)) }\n"
+
+type Res = { out: string, err: string, code: i32 }
+
+let serial = 0
+
+// `vl check --codegen` on PROGRAM from the checkout root, `vars` in its environment.
+function checkCodegen(vars: string[]): Res {
+  const path = writeIn(scratchDir("inst-keys-\{serial}"), "p.vl", PROGRAM)
+  serial = serial + 1
+  const s = env("VL_STD")
+  const argv = ["env"]
+  for v in vars { argv.push(v) }
+  for a in [
+    env("VL_BIN"),
+    "check",
+    "--codegen",
+    "--compiler",
+    env("VL_COMPILER_WASM"),
+    path,
+  ] {
+    argv.push(a)
+  }
+  const r = runIn(s.slice(0, s.length - 4), argv)
+  return {
+    out: decodeUtf8Lossy(r.stdout),
+    err: replaceAll(decodeUtf8Lossy(r.stderr), path, "<p>"),
+    code: r.code,
+  }
+}
+
+// The integer after `key=` in `line`, or -1.
+function field(line: string, key: string): i32 {
+  const at = indexOfFrom(line, key + "=", 0)
+  if at < 0 { return -1 }
+  const rest = split(line.slice(at + key.length + 1, line.length), " ")[0]
+  const n = parseI32(rest)
+  if n is i32 { return n }
+  return -1
+}
+
+function rowsWith(rows: string[], part: string): string[] {
+  const out: string[] = []
+  for r in rows {
+    if r.includes(part) { out.push(r) }
+  }
+  return out
+}
+
+it(
+  "inst keys: unset, no [inst] row and the same output as an explicit 0",
+  () => {
+    const unset = checkCodegen([])
+    const zero = checkCodegen(["VL_INST_KEYS=0"])
+    if unset.err.includes("[inst]") {
+      fail("want no [inst] row unset, got:\n" + unset.err)
+    }
+    if (
+      unset.out != zero.out
+      || unset.err != zero.err
+      || unset.code != zero.code
+    ) {
+      fail(
+        "want byte-identical output unset and at 0\nunset: \{unset.code}\n"
+          + unset.out
+          + unset.err
+          + "\nzero: \{zero.code}\n"
+          + zero.out
+          + zero.err,
+      )
+    }
+  },
+)
+
+it(
+  "inst keys: set, one summary row and the check's keys agree with the elaboration's",
+  () => {
+    const on = checkCodegen(["VL_INST_KEYS=1"])
+    const off = checkCodegen([])
+    if on.out != off.out || on.code != off.code {
+      fail(
+        "want the same stdout and exit armed\n" + on.out + "\nvs\n" + off.out,
+      )
+    }
+    const rows: string[] = []
+    for l in split(on.err, "\n") {
+      if startsWith(l, "[inst] ") { rows.push(l) }
+    }
+    const summary = rowsWith(rows, ": summary ")
+    if summary.length != 1 {
+      fail("want one summary row, got \{summary.length}:\n" + on.err)
+    }
+    if (
+      field(summary[0], "equal") < 3
+      || field(summary[0], "check-only") < 0
+      || field(summary[0], "elab-only") < 0
+    ) {
+      fail("want at least 3 equal keys (id twice, twice), got:\n" + summary[0])
+    }
+    const storage = rowsWith(rows, ": storage summary ")
+    if (
+      storage.length != 1
+      || field(storage[0], "rows") < 1
+      || field(storage[0], "complete") < 1
+    ) {
+      fail(
+        "want one storage summary with a complete row, got:\n"
+          + join(storage, "\n"),
+      )
+    }
+    const seed = rowsWith(rows, ": seed summary ")
+    if seed.length != 1 || field(seed[0], "equal") < 1 {
+      fail(
+        "want one seed summary with an equal join, got:\n" + join(seed, "\n"),
+      )
+    }
+    const setcall = rowsWith(rows, ": setcall summary ")
+    let ok = setcall.length == 1
+    if ok {
+      const n = field(setcall[0], "rows")
+      ok = n >= 2
+        && field(setcall[0], "expected") == n
+        && field(setcall[0], "extra") == 0
+    }
+    if !ok {
+      fail(
+        "want one setcall summary, every row expected, got:\n"
+          + join(setcall, "\n"),
+      )
+    }
+  },
+)
