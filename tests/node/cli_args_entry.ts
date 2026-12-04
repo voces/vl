@@ -1,18 +1,15 @@
 // The pump's host-only `args` entry (`compiler/cli_args.vl`), driven in-process on the seed the
-// way the host drives it: argv in, the requests served, and the record, help or refusal it
-// prints read back. Each case pins one answer the host acts on.
+// way the host drives it: argv in, the requests served, and the record and `--extern` defines it
+// hands the host read back. Here because they are visible only in-process: std has no wasm
+// embedding and the args entry is unreachable from VL. The refusals and help the host prints
+// are tests/vl/cli_args_entry.test.vl.
 
-import { filePath } from "./support/filePath.ts";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { COMPILER as SEED, SEED_SKIP } from "./support/vl.ts";
 
-const SEED = filePath(new URL("../build/vl-compiler.wasm", import.meta.url));
-const ignore = (() => {
-  try {
-    Deno.statSync(SEED);
-    return false;
-  } catch {
-    return true;
-  }
-})();
+const skip = SEED_SKIP;
+const ignore = !!SEED_SKIP;
 
 type Exports = Record<string, (...args: number[]) => number>;
 
@@ -26,7 +23,7 @@ const CMD_DEFINE = 19;
 
 const compiled = ignore
   ? undefined
-  : (await WebAssembly.instantiate(Deno.readFileSync(SEED), {})).module;
+  : (await WebAssembly.instantiate(readFileSync(SEED), {})).module;
 
 /** One pump session over `argv`, the host's trailing `--color=never` added. */
 function pump(argv: string[]) {
@@ -70,10 +67,10 @@ function expect(what: string, got: unknown, want: unknown) {
   if (g !== w) throw new Error(`${what}\n  want: ${w}\n  got:  ${g}`);
 }
 
-Deno.test({
-  name: "args entry: `vl run` parses into one record field per value, in order",
-  ignore,
-  fn: () => {
+test(
+  "args entry: `vl run` parses into one record field per value, in order",
+  { skip },
+  () => {
     const r = args(["run", "p.vl", "a", "--extern", "N=1", "--", "--b"]);
     expect("rc", r.code, 0);
     expect(
@@ -98,58 +95,12 @@ Deno.test({
       "inline a\\\\b\\nc",
     );
   },
-});
+);
 
-Deno.test({
-  name: "args entry: a refusal is the host's text and exit code",
-  ignore,
-  fn: () => {
-    expect("heap base", args(["build", "p.vl", "--heap-base=-8"]), {
-      out: "",
-      err: [
-        "vl build: --heap-base=0xfffffffffffffff8 — the base must be a nonzero multiple of 8 below 2 GiB",
-        "    see `vl help build`",
-      ],
-      defines: [],
-      code: 2,
-    });
-    const r = args(["run", "--nope", "p.vl"]);
-    expect("run rc", r.code, 2);
-    expect("run first lines", r.err.slice(0, 3), [
-      "vl run: unknown flag `--nope`",
-      "note: to pass `--nope` to the PROGRAM, put it after `--`:",
-      "      vl run <file.vl> -- --nope ...",
-    ]);
-    expect("batch", args(["run", "--batch", "p.vl"]).err, [
-      "Error: usage: vl run --batch --out-dir <dir> <file.vl>...",
-    ]);
-    expect(
-      "unknown command",
-      args(["chekc"]).err[0],
-      "vl: unknown command `chekc` — did you mean `check`?",
-    );
-  },
-});
-
-Deno.test({
-  name: "args entry: `--help` prints the command's help to stdout, exit 0",
-  ignore,
-  fn: () => {
-    const r = args(["build", "-o", "x.wasm", "--help"]);
-    expect("rc", r.code, 0);
-    if (!r.out.startsWith("vl build — compile a file")) {
-      throw new Error(`got:\n${r.out}`);
-    }
-    // After the source file, `--help` is the program's.
-    expect("program's", args(["run", "p.vl", "--help"]).code, 2);
-  },
-});
-
-Deno.test({
-  name:
-    "pump: `vl test` hands each `--extern` to the host and refuses a malformed one",
-  ignore,
-  fn: () => {
+test(
+  "pump: `vl test` hands each `--extern` to the host and refuses a malformed one",
+  { skip },
+  () => {
     expect(
       "defines",
       pump(["test", "--extern", "A=1", "--extern=B=2", "t.vl"]).defines,
@@ -165,4 +116,4 @@ Deno.test({
       "vl: `--color=purple` — --color takes always, never, or auto",
     ]);
   },
-});
+);

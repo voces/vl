@@ -1,0 +1,65 @@
+// The host-only `args` entry (compiler/cli_args.vl), seen from outside through the real host:
+// a refusal is the entry's text on stderr with its exit code, and `--help` prints the command's
+// help to stdout. The parsed record and the `--extern` defines the host is handed are read
+// in-process by tests/node/cli_args_entry.ts, since a vl test cannot instantiate the seed.
+
+import { fail, it } from "std:test"
+import { join, split, startsWith } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { scratchDir, vlIn } from "./support/harness"
+
+type Ran = { out: string, err: string[], code: i32 }
+
+// `vl <argv>` from a fresh dir, its stderr as lines.
+function host(argv: string[]): Ran {
+  const r = vlIn(scratchDir("cli-args-entry"), argv)
+  const err = split(decodeUtf8Lossy(r.stderr), "\n")
+  if err.length > 0 && err[err.length - 1] == "" { err.pop() }
+  return { out: decodeUtf8Lossy(r.stdout), err: err, code: r.code }
+}
+
+function expect(what: string, got: string, want: string) {
+  if got != want { fail(what + "\n  want: " + want + "\n  got:  " + got) }
+}
+
+function lines(xs: string[], n: i32): string {
+  let k = n
+  if k > xs.length { k = xs.length }
+  return join(xs.slice(0, k), " | ")
+}
+
+it("args entry: a refusal is the host's text and exit code", () => {
+  const heap = host(["build", "p.vl", "--heap-base=-8"])
+  expect("heap base rc", "\{heap.code}", "2")
+  expect("heap base out", heap.out, "")
+  expect(
+    "heap base err",
+    join(heap.err, " | "),
+    "vl build: --heap-base=0xfffffffffffffff8 — the base must be a nonzero multiple of 8 below 2 GiB |     see `vl help build`",
+  )
+  const r = host(["run", "--nope", "p.vl"])
+  expect("run rc", "\{r.code}", "2")
+  expect(
+    "run first lines",
+    lines(r.err, 3),
+    "vl run: unknown flag `--nope` | note: to pass `--nope` to the PROGRAM, put it after `--`: |       vl run <file.vl> -- --nope ...",
+  )
+  expect(
+    "batch",
+    join(host(["run", "--batch", "p.vl"]).err, " | "),
+    "Error: usage: vl run --batch --out-dir <dir> <file.vl>...",
+  )
+  expect(
+    "unknown command",
+    lines(host(["chekc"]).err, 1),
+    "vl: unknown command `chekc` — did you mean `check`?",
+  )
+})
+
+it("args entry: `--help` prints the command's help to stdout, exit 0", () => {
+  const r = host(["build", "-o", "x.wasm", "--help"])
+  expect("rc", "\{r.code}", "0")
+  if !startsWith(r.out, "vl build — compile a file") { fail("got:\n" + r.out) }
+  // After the source file, `--help` is the program's.
+  expect("program's", "\{host(["run", "p.vl", "--help"]).code}", "2")
+})
