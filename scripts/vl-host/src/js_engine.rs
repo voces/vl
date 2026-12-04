@@ -431,6 +431,10 @@ fn deno_permissions(rows: &[String]) -> Vec<&'static str> {
     ]) {
         out.push("--allow-write");
     }
+    // The rmtree floor refuses the home directory, so it reads where that is.
+    if any(&["__fs_rmtree__"]) {
+        out.push("--allow-sys=homedir");
+    }
     // Deno's `child_process.spawnSync` reads the environment it hands the child, so a spawn
     // needs `--allow-env` as well as `--allow-run`.
     let spawns = any(&["__proc_run__", "__proc_run_in__"]);

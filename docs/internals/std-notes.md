@@ -475,6 +475,15 @@ Each now says so, in the shape the `concat`-vs-`+` bullet uses.
     another writer filling the tree mid-walk produces it.
   - Every engine agrees byte for byte (`tests/vl_engine_test.ts`). The JS shim passes these two
     a string path: Deno's `mkdirSync`/`rmSync` take no `Buffer`, and a std path is UTF-8.
+  - The floor refuses on its own, in every engine and whatever std checked, a directory that
+    resolves (`.`, `..`, links) to a filesystem root, the home directory, or a strict ancestor of
+    the cwd: `EINVAL`, removing nothing (#11720 for the root, after a red control on std's guard
+    deleted `/etc` in a lane's container; home and cwd after it; coordinator ruling, 2026-12-04).
+    It only refuses, and it reads launch state only: no std export moves the cwd. The cwd itself
+    may go, since removing the directory you work in is a normal cleanup. The home directory is
+    `home_dir()` on the host and `os.homedir()` on JS engines, both falling back to the passwd
+    entry when `$HOME` is unset. The message is the generic `failed()` one: the floor answers one
+    errno, and a second channel for the cause would cost more than it tells.
 
 ## `std:process`
 

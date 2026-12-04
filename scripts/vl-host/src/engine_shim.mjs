@@ -82,7 +82,7 @@ const NEEDS = {
   __proc_run__: "--allow-run and --allow-env",
   __proc_run_in__: "--allow-run and --allow-env",
   __fs_mkdirs__: "--allow-write",
-  __fs_rmtree__: "--allow-write",
+  __fs_rmtree__: "--allow-write and --allow-sys=homedir",
 };
 function errnoOf(row, e) {
   if (e && (e.name === "NotCapable" || e.name === "PermissionDenied")) {
@@ -105,8 +105,9 @@ function errnoOf(row, e) {
 }
 
 // The directory `__fs_rmtree__` may remove for `p`, or the errno it answers instead: ENOTDIR for a
-// file or link, EINVAL for a filesystem root as spelled or once `.`, `..` and links are resolved.
-// Removes nothing; tests/vl_engine_test.ts runs it from this text.
+// file or link; EINVAL for a filesystem root, the home directory or a strict ancestor of the cwd,
+// each compared once `.`, `..` and links are resolved. Removes nothing; tests/vl_engine_test.ts
+// runs it from this text.
 function rmtreeRoot(p) {
   // A trailing `/` makes lstat follow a link at the root.
   let end = p.length;
@@ -114,7 +115,23 @@ function rmtreeRoot(p) {
   const root = p.slice(0, end);
   if (!fs.lstatSync(root).isDirectory()) return WASI.ENOTDIR;
   const isRoot = (q) => path.isAbsolute(q) && path.dirname(q) === q;
-  if (isRoot(root) || isRoot(fs.realpathSync(root))) return WASI.EINVAL;
+  if (isRoot(root)) return WASI.EINVAL;
+  const real = fs.realpathSync(root);
+  // A home or cwd that does not resolve (a removed cwd) matches nothing; a home the engine
+  // withholds is refused by errnoOf.
+  const resolved = (q) => {
+    try {
+      return fs.realpathSync(q());
+    } catch {
+      return null;
+    }
+  };
+  const home = os.homedir();
+  const cwd = resolved(() => process.cwd());
+  if (
+    isRoot(real) || (home !== "" && resolved(() => home) === real) ||
+    (cwd !== null && cwd !== real && cwd.startsWith(real + path.sep))
+  ) return WASI.EINVAL;
   return root;
 }
 
