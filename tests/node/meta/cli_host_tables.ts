@@ -12,12 +12,14 @@
 //    flag the parser takes a value for and the scan does not list makes
 //    `vl check <flag> --help` print help instead of the usage error.
 
-import { ROOT } from "./support/tree.ts";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { ROOT } from "../support/tree.ts";
 
-const CLI_VL = Deno.readTextFileSync(`${ROOT}/compiler/cli.vl`);
-const CLI_ARGS_VL = Deno.readTextFileSync(`${ROOT}/compiler/cli_args.vl`);
-const MAIN_RS = Deno.readTextFileSync(`${ROOT}/scripts/vl-host/src/main.rs`);
-const DESIGN = Deno.readTextFileSync(`${ROOT}/docs/internals/cli-design.md`);
+const CLI_VL = readFileSync(`${ROOT}/compiler/cli.vl`, "utf8");
+const CLI_ARGS_VL = readFileSync(`${ROOT}/compiler/cli_args.vl`, "utf8");
+const MAIN_RS = readFileSync(`${ROOT}/scripts/vl-host/src/main.rs`, "utf8");
+const DESIGN = readFileSync(`${ROOT}/docs/internals/cli-design.md`, "utf8");
 
 function same(what: string, want: string[], got: string[]) {
   const w = [...new Set(want)].sort().join(", ");
@@ -36,7 +38,7 @@ function body(src: string, head: RegExp, what: string): string {
   return rest.slice(0, end);
 }
 
-Deno.test("exit codes: cli.vl, the host and cli-design.md list one table", () => {
+test("exit codes: cli.vl, the host and cli-design.md list one table", () => {
   const union = /^type CliExit = ([0-9 |]+)$/m.exec(CLI_VL);
   if (!union) throw new Error("cli.vl: `type CliExit = …` not found");
   const members = union[1].split("|").map((s) => s.trim());
@@ -127,7 +129,7 @@ function scanValueFlags(sub: string): string[] {
 // `vl check --severity --help`.
 const SCAN_ONLY: Record<string, string[]> = { test: ["--extern"] };
 
-Deno.test("value-taking flags: argsValueFlags agrees with cliParseArgs", () => {
+test("value-taking flags: argsValueFlags agrees with cliParseArgs", () => {
   const vl = vlValueFlags();
   if (!vl.get("check")!.includes("--severity")) {
     throw new Error("the cliParseArgs scan lost `--severity`; it is broken");
