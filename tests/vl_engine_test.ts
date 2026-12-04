@@ -129,6 +129,89 @@ print(ratio)
 exit(3)
 `;
 
+// The directory rows and a spawn in a directory: each prints a code or a fact, never a path, so
+// every engine's stdout is wasmtime's byte for byte. The link test is removeTree's contract: a
+// link inside the tree, or at its root, never reaches the directory it points to.
+const DIRS_PROGRAM = `
+import { ensureDir, removeTree, writeTextFile, pathExists, IoError } from "std:fs"
+import { runProgram, runProgramWith, ProcessOutput } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { programArgs } from "std:args"
+function code(r: IoError | null): i32 {
+  if r is IoError { return r.code }
+  return 0
+}
+const a = programArgs()
+if a is string[] {
+  const d = a[0]
+  print(code(ensureDir(d + "/t/x/y")))
+  print(code(ensureDir(d + "/t/x/y")))
+  writeTextFile(d + "/f.txt", "f")
+  print(code(ensureDir(d + "/f.txt")))
+  print(code(ensureDir(d + "/f.txt/z")))
+  ensureDir(d + "/out")
+  writeTextFile(d + "/out/keep.txt", "keep")
+  runProgram("ln", ["-s", d + "/out", d + "/t/x/link"])
+  runProgram("ln", ["-s", d + "/out", d + "/rootlink"])
+  print(code(removeTree(d + "/rootlink")))
+  print(code(removeTree(d + "/f.txt")))
+  print(code(removeTree(d + "/nope")))
+  print(code(removeTree(d + "/t/.")))
+  print(code(removeTree(d + "/t")))
+  print(pathExists(d + "/t") == false)
+  print(pathExists(d + "/out/keep.txt") == true)
+  print(pathExists(d + "/rootlink") == true)
+  writeTextFile(d + "/out/x.sh", "#!/bin/sh\\necho in-out\\n")
+  runProgram("chmod", ["+x", d + "/out/x.sh"])
+  const r = runProgramWith("./x.sh", [], { cwd: d + "/out" })
+  if r is ProcessOutput { print(decodeUtf8Lossy(r.stdout)) }
+  const w = runProgramWith("pwd", [], { cwd: d + "/out" })
+  if w is ProcessOutput { print(decodeUtf8Lossy(w.stdout) == d + "/out\\n") }
+  for cwd in [d + "/missing", d + "/out/keep.txt"] {
+    const m = runProgramWith("ls", [], { cwd: cwd })
+    if m is IoError { print(m.code); print(m.msg.indexOf("working directory") >= 0) }
+  }
+  const n = runProgramWith("no-such-prog-x", [], { cwd: d })
+  if n is IoError { print(n.code); print(n.msg.indexOf("working directory") >= 0) }
+  const z = runProgramWith("true", [], { cwd: null })
+  if z is ProcessOutput { print(z.code) }
+}
+`;
+
+const DIRS_WANT = "0\n0\n20\n54\n54\n54\n44\n28\n0\ntrue\ntrue\ntrue\nin-out\n\ntrue\n" +
+  "44\ntrue\n54\ntrue\n44\nfalse\n0\n";
+
+Deno.test({
+  name:
+    "vl run --engine: ensureDir, removeTree and runProgramWith answer as on wasmtime, on each engine",
+  ignore: !ENABLED,
+  async fn() {
+    await withDir(async (dir) => {
+      const src = `${dir}/dirs.vl`;
+      await Deno.writeTextFile(src, DIRS_PROGRAM);
+      const go = async (engine: string, env: Record<string, string>) => {
+        const work = `${dir}/work-${engine}`;
+        await Deno.mkdir(work);
+        return await run(
+          ["run", `--engine=${engine}`, src, "--compiler", COMPILER, "--", work],
+          env,
+        );
+      };
+      const want = await go("wasmtime", {});
+      expect(`wasmtime stdout (stderr: ${want.err})`, want.out, DIRS_WANT);
+      for (const [engine, bin] of Object.entries(ENGINES)) {
+        if (bin === null) {
+          skipOrFail(engine, "dirs");
+          continue;
+        }
+        const got = await go(engine, { [ENGINE_VAR[engine]]: bin });
+        expect(`${engine} stdout (stderr: ${got.err})`, got.out, want.out);
+        expect(`${engine} exit code`, got.code, want.code);
+      }
+    });
+  },
+});
+
 Deno.test("vl run --engine: the shim implements exactly the floor rows FS_FLOOR lists", async () => {
   const table = await Deno.readTextFile(`${ROOT}/compiler/check_intrinsics.vl`);
   const block = table.slice(

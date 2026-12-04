@@ -5486,6 +5486,9 @@ const HOST_FLOOR: &[(&str, FloorFn)] = &[
     ("__fs_list__", floor_fs_list),
     ("__args_get__", floor_args_get),
     ("__proc_run__", floor_proc_run),
+    ("__proc_run_in__", floor_proc_run_in),
+    ("__fs_mkdirs__", floor_fs_mkdirs),
+    ("__fs_rmtree__", floor_fs_rmtree),
     ("__proc_out__", floor_proc_out),
     ("__proc_err__", floor_proc_err),
     ("__env_get__", floor_env_get),
@@ -6132,7 +6135,35 @@ fn floor_proc_run(
     results: &mut [Val],
 ) -> Result<()> {
     let block = read_u8_list(c, &args[0])?;
-    let mut parts = split_argv(&block);
+    proc_run(f, &block, None, results);
+    Ok(())
+}
+
+/// `__proc_run_in__(dir, argv)` — `__proc_run__` with the child started in `dir`, so a
+/// relative command or argument resolves from there. A `dir` that is missing or not a
+/// directory fails the spawn (`-ENOENT`/`-ENOTDIR`): the child never ran.
+fn floor_proc_run_in(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let dir = read_u8_list(c, &args[0])?;
+    let block = read_u8_list(c, &args[1])?;
+    match os_path(&dir) {
+        Ok(d) => proc_run(f, &block, Some(d), results),
+        Err(code) => {
+            *f.proc_io.lock().unwrap() = (Vec::new(), Vec::new());
+            f.set_errno(code);
+            results[0] = Val::I32(-code);
+        }
+    }
+    Ok(())
+}
+
+/// The spawn both process rows share: the argv block, run in `dir` when one is given.
+fn proc_run(f: &Floor, block: &[u8], dir: Option<std::path::PathBuf>, results: &mut [Val]) {
+    let mut parts = split_argv(block);
     // Cleared before the spawn, so a failed one leaves the previous run's output
     // unreadable rather than answering it a second time.
     *f.proc_io.lock().unwrap() = (Vec::new(), Vec::new());
@@ -6147,6 +6178,9 @@ fn floor_proc_run(
             Ok(p) => {
                 let mut cmd = std::process::Command::new(&p);
                 cmd.stdin(std::process::Stdio::null());
+                if let Some(d) = &dir {
+                    cmd.current_dir(d);
+                }
                 for a in &parts {
                     match os_string(a) {
                         Err(bad) => {
@@ -6172,6 +6206,53 @@ fn floor_proc_run(
     }
     f.set_errno(code);
     results[0] = Val::I32(if code != 0 { -code } else { rc });
+}
+
+/// `__fs_mkdirs__(path)` — make `path` a directory, creating any missing parents: 0, or
+/// -errno. One that already exists is 0; a non-directory at `path` is `-EEXIST`, and one
+/// on the way to it `-ENOTDIR`.
+fn floor_fs_mkdirs(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let path = read_u8_list(c, &args[0])?;
+    let code = match os_path(&path) {
+        Err(code) => code,
+        Ok(p) => match std::fs::create_dir_all(&p) {
+            Ok(()) => 0,
+            Err(err) => wasi_errno(&err),
+        },
+    };
+    f.set_errno(code);
+    results[0] = Val::I32(-code);
+    Ok(())
+}
+
+/// `__fs_rmtree__(path)` — remove the directory `path` and everything under it: 0, or
+/// -errno. The root is read with `lstat`, so a file or a link there is `-ENOTDIR` and nothing
+/// is removed; `remove_dir_all` removes the links inside as links and never follows one.
+fn floor_fs_rmtree(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let path = read_u8_list(c, &args[0])?;
+    let code = match os_path(&path) {
+        Err(code) => code,
+        Ok(p) => match std::fs::symlink_metadata(&p) {
+            Err(err) => wasi_errno(&err),
+            Ok(m) if !m.file_type().is_dir() => wasi::ENOTDIR,
+            Ok(_) => match std::fs::remove_dir_all(&p) {
+                Ok(()) => 0,
+                Err(err) => wasi_errno(&err),
+            },
+        },
+    };
+    f.set_errno(code);
+    results[0] = Val::I32(-code);
     Ok(())
 }
 

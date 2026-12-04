@@ -6,22 +6,34 @@
 // captured streams whole. There is NO SHELL, so nothing expands a glob or splits on a
 // space, and the child gets no stdin. A non-zero exit is an ANSWER, not an error — only
 // a program that could not be started at all is. Output is bytes; text is a decoding on
-// top, as it is for a file. No pipelines, no background processes, no stdin, no working
-// directory or environment overrides, and nothing writes a variable.
+// top, as it is for a file. No pipelines, no background processes, no stdin, no environment
+// overrides, and nothing writes a variable; `runProgramWith` sets only the working directory.
 
-import { EINVAL, IoError, errnoName } from "std:fs"
+import { EINVAL, ENOENT, ENOTDIR, IoError, errnoName, pathKind } from "std:fs"
 import { encodeUtf8 } from "std:utf8"
 import { toString } from "std:fmt"
 
 // Re-exported so a caller can spell `runProgram`'s error arm and branch on the codes this
 // module answers with, without a second import. They are `std:fs`'s own names rather than
 // copies, so one `IoError` vocabulary covers every module that answers with one.
-export { EACCES, EINVAL, ENOENT, EPERM, IoError, errnoName } from "std:fs"
+export {
+  EACCES,
+  EINVAL,
+  ENOENT,
+  ENOTDIR,
+  EPERM,
+  IoError,
+  errnoName,
+} from "std:fs"
 
 // What a finished program left behind. `code` is its own exit status — 0 by
 // convention means success, and `128 + N` reports the signal N that killed it — and
 // the two streams are everything it wrote, captured whole rather than streamed.
 export type ProcessOutput = { code: i32, stdout: u8[], stderr: u8[] }
+
+// How `runProgramWith` starts a program: `cwd` is its working directory, or `null` for this
+// program's own. A record, so a later option is a new field rather than a new function.
+export type ProcessOptions = { cwd: string | null }
 
 // The errno the last floor call recorded, as a positive number; 0 when it did not fail.
 function lastErrno(): i32 {
@@ -64,10 +76,10 @@ function argvBlock(cmd: string, args: readonly string[]): u8[] {
 }
 
 // The one message for a value that cannot cross the argument block intact.
-function nulMsg(what: string): IoError {
+function nulMsg(op: string, what: string): IoError {
   return {
     code: EINVAL,
-    msg: "process.runProgram: " + what + " contains a NUL byte",
+    msg: "process." + op + ": " + what + " contains a NUL byte",
   }
 }
 
@@ -79,21 +91,74 @@ export function runProgram(
   cmd: string,
   args: readonly string[],
 ): ProcessOutput | IoError {
+  return run("runProgram", cmd, args, null)
+}
+
+// `runProgram` with `opts`: a non-null `cwd` starts the program there, and `cmd` and relative
+// arguments then resolve from it. A missing or non-directory `cwd` is `ENOENT`/`ENOTDIR` and the
+// message names the directory. With `{ cwd: null }` this is `runProgram`.
+export function runProgramWith(
+  cmd: string,
+  args: readonly string[],
+  opts: ProcessOptions,
+): ProcessOutput | IoError {
+  return run("runProgramWith", cmd, args, opts.cwd)
+}
+
+// The one spawn behind both exports; `op` names the export in every message.
+function run(
+  op: string,
+  cmd: string,
+  args: readonly string[],
+  cwd: string | null,
+): ProcessOutput | IoError {
   if cmd.length == 0 {
-    return { code: EINVAL, msg: "process.runProgram: the command is empty" }
+    return { code: EINVAL, msg: "process." + op + ": the command is empty" }
   }
-  if hasNul(cmd) { return nulMsg("the command") }
+  if hasNul(cmd) { return nulMsg(op, "the command") }
   let i = 0
   while i < args.length {
-    if hasNul(args[i]) { return nulMsg("argument " + toString(i)) }
+    if hasNul(args[i]) { return nulMsg(op, "argument " + toString(i)) }
     i = i + 1
   }
-  const code = __proc_run__(argvBlock(cmd, args))
+  let code = 0
+  if cwd is string {
+    if cwd.length == 0 {
+      return {
+        code: EINVAL,
+        msg: "process." + op + ": the working directory is empty",
+      }
+    }
+    if hasNul(cwd) { return nulMsg(op, "the working directory") }
+    code = __proc_run_in__(encodeUtf8(cwd), argvBlock(cmd, args))
+  } else {
+    code = __proc_run__(argvBlock(cmd, args))
+  }
   // The errno decides, not the sign of `code`: an exit status is the child's own
   // number and a platform is free to make it negative.
   const e = lastErrno()
   if e != 0 {
-    return { code: e, msg: "process.runProgram " + cmd + ": " + errnoName(e) }
+    if cwd is string && (e == ENOENT || e == ENOTDIR) {
+      // Asked only after the spawn failed, so a success costs nothing and cannot race it.
+      const k = pathKind(cwd)
+      let why = 0
+      if k is IoError { why = k.code }
+      else if k == "file" { why = ENOTDIR }
+      if why != 0 {
+        return {
+          code: why,
+          msg: "process."
+            + op
+            + " "
+            + cmd
+            + ": working directory "
+            + cwd
+            + ": "
+            + errnoName(why),
+        }
+      }
+    }
+    return { code: e, msg: "process." + op + " " + cmd + ": " + errnoName(e) }
   }
   return { code: code, stdout: __proc_out__(), stderr: __proc_err__() }
 }
