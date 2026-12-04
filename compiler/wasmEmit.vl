@@ -14085,6 +14085,7 @@ let lwoSeenList: i32[] = []
 // The names of functions read as values: a call through such a value reaches their returns
 // unseen, as does any call of a lambda.
 let lwoFnValueNames: string[] = []
+let lwoFnNames: {[string]: boolean} = Map()
 let lwoArgFn: i32[] = []
 let lwoArgAt: i32[] = []
 
@@ -14098,6 +14099,11 @@ function lwoBuild() {
   lwoSeenFn = Map()
   lwoSeenList = []
   lwoFnValueNames = []
+  lwoFnNames = Map()
+  for fd in fnStmts {
+    const f = (if fd >= 0 && fd < P.nodes.length { nodeAt(fd) } else { null })
+    if f is FuncDecl { lwoFnNames[f.fnName] = true }
+  }
   lwoArgFn = []
   lwoArgAt = []
   lwoWalk(emitRootIx, -1)
@@ -14117,16 +14123,24 @@ function lwoBuild() {
     const named = f is FuncDecl && !strListHas(lwoFnValueNames, f.fnName)
     if !named || (lwoRetCalls[fd] ?? []).length == 0 { lwoMark(lwoRetKey(fd)) }
   }
-  let changed = true
-  while changed {
-    changed = false
-    let e = 0
-    while e < lwoFrom.length {
-      if (lwoWritten[lwoTo[e]] ?? false) && !(lwoWritten[lwoFrom[e]] ?? false) {
-        lwoWritten[lwoFrom[e]] = true
-        changed = true
+  // Each written key passes the mark back along its incoming edges, once.
+  const back: {[i32]: i32[]} = Map()
+  let e = 0
+  while e < lwoFrom.length {
+    const xs = back[lwoTo[e]] ?? []
+    xs.push(lwoFrom[e])
+    back[lwoTo[e]] = xs
+    e = e + 1
+  }
+  const work: i32[] = []
+  for k in lwoWritten.keys() { work.push(k) }
+  while work.length > 0 {
+    const k = work.pop() ?? 0
+    for src in back[k] ?? [] {
+      if !(lwoWritten[src] ?? false) {
+        lwoWritten[src] = true
+        work.push(src)
       }
-      e = e + 1
     }
   }
   return 0
@@ -14144,6 +14158,13 @@ function lwoEdge(from: i32, to: i32) {
 function lwoMark(ix: i32) {
   lwoWritten[ix] = true
   return 0
+}
+
+// Whether node `ix` can hold a list: any type but a primitive (a union may), or untyped.
+function lwoHolds(ix: i32): boolean {
+  const t = nodeTyIxOf(ix)
+  if t < 0 || t >= T.tys.length { return true }
+  return !(tyAt(t) is TyPrim)
 }
 
 // Whether method `name` only reads its receiver list.
@@ -14174,7 +14195,7 @@ function lwoWalk(ix: i32, fn: i32) {
   if n is Ident {
     const d = identDeclOf(ix)
     if d >= 0 { lwoEdge(d, ix) }
-    const fe = if d < 0 { fnIndexOfNode(ix) } else { -1 }
+    const fe = if d < 0 && (lwoFnNames[n.identName] ?? false) { fnIndexOfNode(ix) } else { -1 }
     const fd = if d >= 0 { d } else if fe >= 0 && fe < fnStmts.length { fnStmts[fe] } else { -1 }
     const fnode = (if fd >= 0 && fd < P.nodes.length { nodeAt(fd) } else { null })
     if fnode is FuncDecl { lwoFnValueNames.push(fnode.fnName) }
@@ -14251,6 +14272,26 @@ function lwoWalk(ix: i32, fn: i32) {
       lwoWalk(n.binLeft, fn)
     }
     return lwoWalk(n.binRight, fn)
+  }
+  // A record literal holds its fields' values, field-insensitively: a write through the record or
+  // any of its container fields reaches them all.
+  if n is ObjLit {
+    for fi in n.objFields {
+      const f = (if fi >= 0 && fi < P.nodes.length { nodeAt(fi) } else { null })
+      if f is FieldInit {
+        lwoEdge(lwoUnwrap(f.fiValue), ix)
+        lwoWalk(f.fiValue, fn)
+      } else {
+        lwoMark(lwoUnwrap(fi))
+        lwoWalk(fi, fn)
+      }
+    }
+    return 0
+  }
+  // A container-typed field read yields a value its receiver holds; a scalar read yields none.
+  if n is Member {
+    if lwoHolds(ix) { lwoEdge(lwoUnwrap(n.memObj), ix) }
+    return lwoWalk(n.memObj, fn)
   }
   // `??`, `||` and `&&` yield an operand.
   if n is BinExpr && (n.binOp == "??" || n.binOp == "||" || n.binOp == "&&") {
