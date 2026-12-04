@@ -31,8 +31,8 @@ family="${1:-}"
 # Every family's surface holds the tooling entry and this script.
 common='compiler/entry_tooling\.vl|scripts/tooling-surface\.sh'
 case "$family" in
-  # The FNREP files, the shadow's own and the libraries it imports, its vl-heavy test and that
-  # test's runner, and the frozen function-storage files (recFreshConvert* is in ir_build.vl), per
+  # The FNREP files, the shadow's own and the libraries it imports, its vl-heavy tests and their
+  # runner, and the frozen function-storage files (recFreshConvert* is in ir_build.vl), per
   # CLAUDE.md's function-storage freeze (D18226).
   fnrep)
     [ "${FNREP_SHADOW:-0}" = 1 ] && exit 0
