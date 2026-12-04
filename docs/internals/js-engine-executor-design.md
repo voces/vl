@@ -120,9 +120,11 @@ scratch directory, which it is granted by path.
 
 ## 3. Behaviour parity, as a gate
 
-**The gate** is `scripts/engine-parity.vl`, run by CI's `ci-engine` jobs. It takes every `@run`
-case under `tests/cases`, 8,071 of them. Each directory's cases go through
-`vl run --batch --out-dir`, once on wasmtime and once with `--engine=<e>`. Every case's stdout
+**The gate** is `scripts/engine-parity.vl`, run by CI's `ci-engine` job for Node and Bun at once
+(`--engine=node,bun`). It takes every `@run` case under `tests/cases`. Each case compiles once
+(`vl check --codegen` keeping the module, the bytes `vl run` builds), and each directory's modules go
+through `vl run --batch --out-dir` on wasmtime and on each engine; a case with no kept module runs
+from source on every face. Every case's stdout
 must be identical, and it must fail on both faces or on neither. A difference the design owns goes
 in `scripts/engine-parity-divergences.txt`. Each entry cites a filed row and a reason. The list
 only shrinks: an entry whose case agrees again fails the gate. The list starts empty. `--require`

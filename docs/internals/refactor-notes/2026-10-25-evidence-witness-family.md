@@ -130,7 +130,7 @@ Each item: what it is, how big, the general mechanism that replaces it, and what
   - 56 pairs exist in both a syntax and a type form (`repOfNode`/`repOfTy`,
     `structIndexOfExpr`/`structIndexOfTy`, ...).
   - The L2 `let`-tail rules exist because "the element type does not decide the row, because the value
-    already has one" (render-parse-residue-2026-10.md, #4808).
+    already has one" ([render-parse-residue-2026-10.md](https://github.com/voces/vl/blob/182434809de3f58d6d28a78001a822c46a06ea2e/docs/internals/render-parse-residue-2026-10.md), #4808).
 - Mechanism: `repOf(ty)`, compositional and memoised by type id, with one row per canonical type.
 - Deletes: the syntax side of each twin, the name family (`rlSlotByNameTwin`, `letInitDeliversRow`), the
   twin-row helpers (`structNamesTwoRows` emit_ref_list_kinds.vl:553, `rsRowsDiffer` :913,
