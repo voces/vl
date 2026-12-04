@@ -94,7 +94,8 @@ Why: [evidence](docs/internals/working-rules-evidence.md#disk).
 * What earns a place in the gate: `docs/internals/testing-strategy.md` — a check stays while it
   catches a breakage nothing else catches (kill matrix, `scripts/kill-matrix/`); a redundant one is
   deleted with its intent folded into a survivor.
-* **Byte identity is not a gate** (coordinator ruling, 2026-11-26); behaviour is, through each
+* **Byte identity is not a gate** (coordinator ruling, 2026-11-25; DECISIONS.md, "Byte identity with
+  legacy stops being a gate"); behaviour is, through each
   program's pinned output (the corpus oracle, the distilled corpus, the filed witnesses, the
   probes) and ready-check's sweep. A case that prints carries `@run`: `@log` alone is unread.
 * **`scripts/gate.sh` runs the whole ladder and is the thing to run.** The full gate refuses inside
