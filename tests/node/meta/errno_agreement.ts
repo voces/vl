@@ -152,7 +152,7 @@ test("errno: main.rs states no errno as a literal outside `mod wasi`", () => {
   }
 });
 
-test("errno: std/fs.vl is std's only errno source, and errnoName names every code", async () => {
+test("errno: std/fs.vl is std's only errno source, and errnoName names every code", () => {
   const fs = readFileSync(STD_FS, "utf8");
   const std = stdTable(fs);
   const unnamed = [...std.keys()].filter((n) =>
