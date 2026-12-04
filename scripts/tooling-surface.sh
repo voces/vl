@@ -16,7 +16,7 @@ case "${1:-}" in
   --suite)
     case "${2:-}" in
       parse-image) echo tests/node/parse_image_stable.ts ;;
-      inst-census) echo tests/vl_inst_ty_census_frame_test.ts ;;
+      inst-census) echo tests/vl/inst_ty_census_frame.test.vl ;;
     esac
     exit 0 ;;
   --run)
@@ -24,15 +24,17 @@ case "${1:-}" in
     [ -n "$suite" ] || { echo "tooling-surface: no suite for '${2:-}'" >&2; exit 2; }
     case "$suite" in
       tests/node/*) exec node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test "$suite" ;;
-      *) exec deno test --preload tests/support/signal_guard.ts -A --no-check "$suite" ;;
+      # A `vl test` file runs alone through the suite's runner; it needs no wasm-tools.
+      *.test.vl) VL_WASM_TOOLS="" exec bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm "$suite" ;;
+      *) echo "tooling-surface: no runner for $suite (want tests/node/*.ts or *.test.vl)" >&2; exit 2 ;;
     esac ;;
 esac
 family="${1:-}"
 # Every family's surface holds the tooling entry and this script.
 common='compiler/entry_tooling\.vl|scripts/tooling-surface\.sh'
 case "$family" in
-  # The FNREP files, the shadow's own and the libraries it imports, its vl-heavy test and that
-  # test's runner, and the frozen function-storage files (recFreshConvert* is in ir_build.vl), per
+  # The FNREP files, the shadow's own and the libraries it imports, its vl-heavy tests and their
+  # runner, and the frozen function-storage files (recFreshConvert* is in ir_build.vl), per
   # CLAUDE.md's function-storage freeze (D18226).
   fnrep)
     [ "${FNREP_SHADOW:-0}" = 1 ] && exit 0
@@ -42,7 +44,7 @@ case "$family" in
     files='compiler/(lexer|parser|ast|parse_bank|parse_image|parse_image_hook|driver)\.vl|compiler/parse_[^/]*\.vl|tests/node/parse_image_stable\.ts' ;;
   # INST's substitution census reads the elaboration's record and mono's clone of each instance.
   inst-census)
-    files='compiler/inst_[^/]*\.vl|compiler/check_inst_keys\.vl|compiler/emit_inst_key\.vl|compiler/emit_elab\.vl|compiler/emit_mono\.vl|tests/vl_inst_ty_census_frame_test\.ts' ;;
+    files='compiler/inst_[^/]*\.vl|compiler/check_inst_keys\.vl|compiler/emit_inst_key\.vl|compiler/emit_elab\.vl|compiler/emit_mono\.vl|tests/vl/inst_ty_census_frame\.test\.vl' ;;
   *)
     echo "tooling-surface: unknown family '$family' (want one of: $FAMILIES)" >&2
     exit 2 ;;

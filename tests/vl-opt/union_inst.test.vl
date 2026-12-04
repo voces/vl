@@ -1,0 +1,111 @@
+// A union parameter handed one known member is instanced at it in every build, and every program
+// prints at `-O` and `-O3` what its plain build prints. tests/fixtures/opt-union-inst/ holds the
+// pins (two of them failing controls); its named-set.txt lists the programs an unrestricted pass
+// broke, each graded plain against `-O`, so a later widening of eligibility keeps them running.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IoError, listDir, readTextFile } from "std:fs"
+import { endsWith, split, startsWith, trim } from "std:str"
+import { sort } from "std:array"
+import { binaryen, env, runIn, scratchDir } from "../vl/support/harness"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+const DIR = root() + "/tests/fixtures/opt-union-inst"
+
+function pins(): string[] {
+  const names = listDir(DIR)
+  if names is IoError { fail("could not list " + DIR) }
+  const out: string[] = []
+  for n in names {
+    if endsWith(n, ".vl") { out.push(n) }
+  }
+  sort(out, (a: string, b: string) => a < b)
+  return out
+}
+
+function named(): string[] {
+  const t = readTextFile(DIR + "/named-set.txt")
+  if t is IoError { fail("could not read " + DIR + "/named-set.txt") }
+  const out: string[] = []
+  for l in split(t, "\n") {
+    const c = trim(l)
+    if c.length > 0 { out.push(c) }
+  }
+  return out
+}
+
+// `vl <args> --compiler <seed>` with binaryen's wasm-opt and wasm-dis.
+function vlOpt(
+  dir: string,
+  args: string[],
+): { code: i32, out: string, err: string } {
+  const argv = [
+    "env",
+    "VL_WASM_OPT=" + binaryen("wasm-opt"),
+    "VL_WASM_DIS=" + binaryen("wasm-dis"),
+    env("VL_BIN"),
+  ]
+  for a in args { argv.push(a) }
+  argv.push("--compiler")
+  argv.push(env("VL_COMPILER_WASM"))
+  const r = runIn(dir, argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+// The program's stdout and exit code at `rung` ("" for plain), or the build's failure.
+function runAt(src: string, rung: string, dir: string): string {
+  const out = dir + "/m" + rung + ".wasm"
+  const args = ["build", src]
+  if rung != "" { args.push(rung) }
+  args.push("-o")
+  args.push(out)
+  const b = vlOpt(dir, args)
+  if b.code != 0 { return "build failed: " + split(trim(b.err), "\n")[0] }
+  const r = vlOpt(dir, ["run", out])
+  return r.out + "rc=\{r.code}"
+}
+
+function sameAtRungs(src: string, rungs: string[], tag: string) {
+  const dir = scratchDir("union-inst-" + tag)
+  const want = runAt(src, "", dir)
+  if startsWith(want, "build failed") {
+    fail(src + ": the plain build fails, so this pins nothing: " + want)
+  }
+  for rung in rungs {
+    const got = runAt(src, rung, dir)
+    if got != want {
+      fail(
+        "\{src} \{rung}: prints other than its plain build\n  want \"\{want}\"\n  got  \"\{got}\"",
+      )
+    }
+  }
+}
+
+let k = 0
+for pin in pins() {
+  const tag = "pin-\{k}"
+  it("union-member instancing pin prints its plain output: " + pin, () => {
+    sameAtRungs(DIR + "/" + pin, ["-O", "-O3"], tag)
+  })
+  k = k + 1
+}
+
+for cell in named() {
+  const tag = "named-\{k}"
+  it(
+    "union-member instancing named set prints its plain output at -O: " + cell,
+    () => {
+      sameAtRungs(root() + "/" + cell, ["-O"], tag)
+    },
+  )
+  k = k + 1
+}

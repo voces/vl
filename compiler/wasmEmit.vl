@@ -1352,6 +1352,7 @@ import {
   fnIndexOfInScopeChainAt,
   globalNulListCellRead,
   ifJoinAdaptsScalar,
+  listFitShadowRecvOf,
   listFitShadowRow,
   litAtomWidenTexts,
   mapReadScalarBoxKind,
@@ -4944,7 +4945,10 @@ export function listFitShadowSet(
   const slot = heaps[0]
   const back = heaps[1]
   const wrap = heaps[2]
-  const recvLoc = localIndexOf(fnIx, listFitShadowRootOf(unwrapParen(nd.isObj)))
+  const recvLoc = listFitShadowRecvOf(
+    fnIx,
+    listFitShadowRootOf(unwrapParen(nd.isObj)),
+  )
   const grow = listFitGrowRow(unwrapParen(nd.isObj), kTy, fnIx)
   let loc = listFitShadowLocalOf(isIx, fnIx)
   if loc < 0 {
@@ -4983,12 +4987,21 @@ export function listFitShadowPlanOf(
   fnIx: i32,
 ): i32 {
   const nd = nodeAt(isIx)
-  if !(nd is IsExpr) || fnIx < 0 { return -1 }
+  if !(nd is IsExpr) { return -1 }
   // A field chain over a local (`w.f.g`) is planned as its root name is (D18175).
   const ri = if listFitShadowKey(unwrapParen(nd.isObj)) != "" { listFitShadowRootOf(unwrapParen(nd.isObj)) } else { -1 }
   const r = if ri >= 0 && ri < P.nodes.length { nodeAt(ri) } else { nd }
+  if !(r is Ident) || depth != 1 { return -1 }
+  // At module scope the root, a global or a start-frame local, is held in a start-frame local
+  // only while no function can write it or an earlier alias of it (D18403).
+  if fnIx < 0 {
+    if listFitShadowRecvOf(-1, ri) == -1 || !listFitRootUnwritten(ri) {
+      return -1
+    }
+    return 1
+  }
   const fn = nodeAt(fnIx)
-  if !(r is Ident) || !(fn is FuncDecl) || depth != 1 { return -1 }
+  if !(fn is FuncDecl) { return -1 }
   const kTy = isVarTyIxOf(isIx)
   if kTy < 0 || kTy >= T.tys.length { return -1 }
   const kt = tyAt(kTy)
@@ -5011,6 +5024,78 @@ export function listFitShadowPlanOf(
   }
   if localIndexOf(fnIx, ri) < 0 { return -1 }
   return if listFitGrowRow(unwrapParen(nd.isObj), kTy, fnIx) >= 0 { 2 } else { 1 }
+}
+
+// Whether no function names module-scope root `ri` other than to read one of its fields, writes one
+// of those fields, or calls a method on it, and no binding before the test aliases it: a write there
+// would leave its start-frame shadow stale.
+function listFitRootUnwritten(ri: i32): boolean {
+  const r = nodeAt(ri)
+  const decl = identDeclOf(ri)
+  if !(r is Ident) || decl < 0 { return false }
+  return listFitRootWalk(emitRootIx, decl, r.pos, false, false)
+}
+
+// `listFitRootUnwritten`'s walk of `ix`: `inFn` under a function, `inRegion` under an earlier test's
+// region over the root, whose reads take its shadow, not the root.
+function listFitRootWalk(
+  ix: i32,
+  decl: i32,
+  at: i32,
+  inFn: boolean,
+  inRegion: boolean,
+): boolean {
+  if ix < 0 || ix >= P.nodes.length { return true }
+  const n = nodeAt(ix)
+  if n is Ident {
+    if identDeclOf(ix) != decl { return true }
+    return !inFn && (inRegion || n.pos >= at)
+  }
+  if (
+    (n is Member && listFitRootIs(n.memObj, decl))
+    || (n is IsExpr && listFitRootIs(n.isObj, decl))
+  ) {
+    return true
+  }
+  if inFn && n is Call && listFitMemberOf(n.callFn, decl) { return false }
+  if (
+    inFn
+    && n is BinExpr
+    && n.binOp == "="
+    && listFitMemberOf(n.binLeft, decl)
+  ) {
+    return false
+  }
+  if n is FuncDecl {
+    return listFitRootWalk(n.fnBody, decl, at, true, inRegion)
+  }
+  const c = if n is IfStmt { nodeAt(unwrapParen(n.ifCond)) } else { null }
+  if n is IfStmt && c is IsExpr && listFitRootIs(c.isObj, decl) {
+    return listFitRootWalk(n.ifThen, decl, at, inFn, true)
+      && listFitRootWalk(n.ifElse, decl, at, inFn, inRegion)
+  }
+  for k in nodeChildren(ix) {
+    if !listFitRootWalk(k, decl, at, inFn, inRegion) { return false }
+  }
+  return true
+}
+
+// Whether `ix` names root `decl`.
+function listFitRootIs(ix: i32, decl: i32): boolean {
+  const e = unwrapParen(ix)
+  return e >= 0
+    && e < P.nodes.length
+    && nodeAt(e) is Ident
+    && identDeclOf(e) == decl
+}
+
+// Whether `ix` is a field or element of root `decl` (`w.f`, `w[i]`).
+function listFitMemberOf(ix: i32, decl: i32): boolean {
+  const e = unwrapParen(ix)
+  if e < 0 || e >= P.nodes.length { return false }
+  const n = nodeAt(e)
+  if n is Member { return listFitRootIs(n.memObj, decl) }
+  return n is Index && listFitRootIs(n.idxArr, decl)
 }
 
 // The `K[]` of `is K[]` test `isIx`, a `shadow` row's type.
@@ -5044,7 +5129,10 @@ export function listFitShadowLocalOf(isIx: i32, fnIx: i32): i32 {
   const key = listFitShadowKey(unwrapParen(nd.isObj))
   if key == "" { return -1 }
   const kTy = isVarTyIxOf(isIx)
-  const recvLoc = localIndexOf(fnIx, listFitShadowRootOf(unwrapParen(nd.isObj)))
+  const recvLoc = listFitShadowRecvOf(
+    fnIx,
+    listFitShadowRootOf(unwrapParen(nd.isObj)),
+  )
   let loc = -1
   let i = 0
   while i < fitShName.length {
