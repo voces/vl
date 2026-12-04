@@ -213,7 +213,8 @@ base_fuel() {
   tree=$(git rev-parse --verify --quiet "$ref:compiler") || { echo "base $ref: no compiler/ tree" >&2; return 1; }
   dir="$WORK/base"; mkdir -p "$dir"
   # std/ too, which the census reads an import from; a base without one archives none.
-  git archive "$ref" compiler deno.json $(git ls-tree --name-only "$ref" std) | tar -x -C "$dir" || return 1
+  git archive "$ref" compiler deno.json $(git ls-tree --name-only "$ref" std) | tar -x -C "$dir" \
+    || { echo "base $ref: exporting its tree failed" >&2; return 1; }
   # Built from inside the exported tree by the same relative path as the candidate's $SRC: the
   # path is compiled in, so another spelling of it costs other fuel.
   local vl seed; vl=$(realpath "$VL"); seed=$(realpath "$SEED")
@@ -221,9 +222,13 @@ base_fuel() {
     fix=$(realpath "$SELF_COMPILE_BASE_SEED") || return 1
   else
     # Rung 1: this seed builds the base compiler; rung 2: that builds itself, the base's own codegen.
+    # A rung that fails names itself and the tail of what it printed, so the fallback below
+    # is never silent about why there was no base to grade against.
     ( cd "$dir" || exit 1
-      timeout 600 "$vl" build "$SRC" -o "$WORK/b1.wasm" --compiler "$seed" > /dev/null 2>&1 || exit 1
-      timeout 600 "$vl" build "$SRC" -o "$WORK/b2.wasm" --compiler "$WORK/b1.wasm" > /dev/null 2>&1 ) || return 1
+      timeout 600 "$vl" build "$SRC" -o "$WORK/b1.wasm" --compiler "$seed" > /dev/null 2> "$WORK/rung.err" \
+        || { echo "base $ref: rung 1 (this seed builds the base compiler) failed, rc $?:" >&2; head -n 20 "$WORK/rung.err" >&2; exit 1; }
+      timeout 600 "$vl" build "$SRC" -o "$WORK/b2.wasm" --compiler "$WORK/b1.wasm" > /dev/null 2> "$WORK/rung.err" \
+        || { echo "base $ref: rung 2 (the base compiler builds itself) failed, rc $?:" >&2; head -n 20 "$WORK/rung.err" >&2; exit 1; } ) || return 1
     fix="$WORK/b2.wasm"
   fi
   key=$( { echo "$tree"; sha256sum < "$fix"; sha256sum < "$VL"; echo "$SRC $VL_COMPILE_GC $VL_COMPILE_GC_HEAP"; } \
@@ -245,13 +250,16 @@ base_fuel() {
   ( cd "$dir" || exit 1
     VL_FUEL=1 timeout 600 "$vl" build "$WORK/warm.vl" -o "$WORK/warm.wasm" --compiler "$fix" > /dev/null 2>&1
     VL_FUEL=1 VL_GC_STATS=1 timeout 600 "$vl" build "$SRC" -o "$WORK/b3.wasm" --compiler "$fix" \
-      > /dev/null 2> "$WORK/bt" ) || return 1
+      > /dev/null 2> "$WORK/bt" ) \
+    || { echo "base $ref: rung 3 (the fueled rebuild) failed, rc $?:" >&2; tail -n 20 "$WORK/bt" >&2; return 1; }
   cmp -s "$fix" "$WORK/b3.wasm" || { echo "base $ref: its seed does not rebuild itself, not a fixpoint" >&2; return 1; }
   local f c l; f=$(awk '/^\[fuel\] guest: [0-9]+$/{print $3}' "$WORK/bt")
   c=$(sed -n 's/.*compile gc collections: \([0-9][0-9]*\),.*/\1/p' "$WORK/bt")
   l=$(sed -n 's/.*peak live after a collection: \([0-9][0-9]*\) KiB.*/\1/p' "$WORK/bt")
-  [ -n "$f" ] && [ -n "$c" ] && [ -n "$l" ] || return 1
-  local am a1 a2; am=$(alloc_of "$fix" "$dir") || return 1
+  [ -n "$f" ] && [ -n "$c" ] && [ -n "$l" ] \
+    || { echo "base $ref: rung 3 printed no fuel, collections or live set:" >&2; tail -n 20 "$WORK/bt" >&2; return 1; }
+  local am a1 a2; am=$(alloc_of "$fix" "$dir") \
+    || { echo "base $ref: its allocation census failed:" >&2; tail -n 20 "$WORK/ac.err" >&2; return 1; }
   read -r a1 a2 <<< "$am"
   mkdir -p "$cache" && cp "$fix" "$cache/seed.wasm" && echo "$f" > "$cache/fuel" \
     && echo "$c" > "$cache/collections" && echo "$l" > "$cache/live" \
