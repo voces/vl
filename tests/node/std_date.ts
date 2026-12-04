@@ -12,12 +12,15 @@
 //
 // @test-timing native
 
-import { makeTempDir } from "./support/filePath.ts";
-import { COMPILER, ROOT, VL, exists } from "./support/tree.ts";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { commandAsync, COMPILER, exists, ROOT, VL } from "./support/tree.ts";
 
 const STD = `${ROOT}/std`;
 
-const GATED = Deno.env.get("SELFHOST_NATIVE_ALIGN") === "1";
+const GATED = process.env.SELFHOST_NATIVE_ALIGN === "1";
 const ENABLED = GATED && exists(VL) && exists(COMPILER);
 if (GATED && !ENABLED) {
   console.warn("[vl-std-date] skipped — missing vl binary or seed wasm.");
@@ -101,17 +104,15 @@ if txt is IoError {
 `;
 
 const run = async (cases: string[]): Promise<string[]> => {
-  const dir = await makeTempDir({ prefix: "vl_date_" });
+  const dir = mkdtempSync(join(tmpdir(), "vl_date_"));
   try {
     const entry = `${dir}/probe.vl`;
-    await Deno.writeTextFile(entry, PROBE_SRC(dir));
-    await Deno.writeTextFile(`${dir}/cases.txt`, cases.join("\n") + "\n");
-    const { code, stdout, stderr } = await new Deno.Command(VL, {
+    writeFileSync(entry, PROBE_SRC(dir));
+    writeFileSync(`${dir}/cases.txt`, cases.join("\n") + "\n");
+    const { code, stdout, stderr } = await commandAsync(VL, {
       args: ["run", entry, "--compiler", COMPILER],
-      stdout: "piped",
-      stderr: "piped",
       env: { RUST_BACKTRACE: "0", NO_COLOR: "1", VL_STD: STD },
-    }).output();
+    });
     const dec = new TextDecoder();
     const out = dec.decode(stdout);
     if (code !== 0) {
@@ -123,7 +124,7 @@ const run = async (cases: string[]): Promise<string[]> => {
     }
     return lines;
   } finally {
-    await Deno.remove(dir, { recursive: true });
+    rmSync(dir, { recursive: true, force: true });
   }
 };
 
@@ -189,20 +190,20 @@ const instants = (): bigint[] => {
   return out;
 };
 
-Deno.test({
-  name: "std:date: toIsoUtc and toPlainDateTimeUtc match Date and BigInt over every Instant, and invert",
-  ignore: !ENABLED,
-  fn: async () => {
+test(
+  "std:date: toIsoUtc and toPlainDateTimeUtc match Date and BigInt over every Instant, and invert",
+  { skip: !ENABLED },
+  async () => {
     const xs = instants();
     const got = await run(xs.map((ns) => `F ${ns}`));
     expectAll("format", got, xs.map(expectF));
   },
-});
+);
 
-Deno.test({
-  name: "std:date: parseInstant reads the RFC 3339 profile, to the nanosecond",
-  ignore: !ENABLED,
-  fn: async () => {
+test(
+  "std:date: parseInstant reads the RFC 3339 profile, to the nanosecond",
+  { skip: !ENABLED },
+  async () => {
     const msTexts = [
       "1970-01-01T00:00:00Z",
       "2026-12-03T00:40:12.345Z",
@@ -227,12 +228,12 @@ Deno.test({
     ];
     expectAll("parse", got, want);
   },
-});
+);
 
-Deno.test({
-  name: "std:date: refusals carry their kind and offset; one past either end of Instant is range",
-  ignore: !ENABLED,
-  fn: async () => {
+test(
+  "std:date: refusals carry their kind and offset; one past either end of Instant is range",
+  { skip: !ENABLED },
+  async () => {
     const rows: [string, string][] = [
       ["P 2026-02-30T00:00:00Z", "range 8"],
       ["P 2025-02-29T00:00:00Z", "range 8"],
@@ -266,19 +267,19 @@ Deno.test({
     const got = await run(rows.map(([c]) => c));
     expectAll("refuse", got, rows.map(([, w]) => w));
   },
-});
+);
 
-Deno.test({
-  name: "std:date: plus, minus and since step and measure exactly",
-  ignore: !ENABLED,
-  fn: async () => {
+test(
+  "std:date: plus, minus and since step and measure exactly",
+  { skip: !ENABLED },
+  async () => {
     const rows: [bigint, bigint][] = [[0n, 1500n], [1764720000123456789n, -86400000n], [-5n, 1n]];
     const got = await run(rows.map(([t, ms]) => `A ${t} ${ms}`));
     expectAll("arith", got, rows.map(([t, ms]) =>
       `${t + ms * 1000000n} ${t - ms * 1000000n} ${ms} ${-ms}`
     ));
   },
-});
+);
 
 // A program that must trap, and the message it must trap with.
 const TRAPS: [string, string][] = [
@@ -288,58 +289,54 @@ const TRAPS: [string, string][] = [
   ["durationFromMillis(9223372036855)", "std:date.durationFromMillis"],
 ];
 
-Deno.test({
-  name: "std:date: arithmetic past either end of Instant traps rather than wraps",
-  ignore: !ENABLED,
-  fn: async () => {
+test(
+  "std:date: arithmetic past either end of Instant traps rather than wraps",
+  { skip: !ENABLED },
+  async () => {
     for (const [expr, msg] of TRAPS) {
-      const dir = await makeTempDir({ prefix: "vl_date_trap_" });
+      const dir = mkdtempSync(join(tmpdir(), "vl_date_trap_"));
       try {
         const entry = `${dir}/probe.vl`;
-        await Deno.writeTextFile(
+        writeFileSync(
           entry,
           `import { Instant, durationFromMillis, minus, plus, since } from "std:date"\nprint(((${expr}) as i64))\n`,
         );
-        const { code, stdout, stderr } = await new Deno.Command(VL, {
+        const { code, stdout, stderr } = await commandAsync(VL, {
           args: ["run", entry, "--compiler", COMPILER],
-          stdout: "piped",
-          stderr: "piped",
           env: { RUST_BACKTRACE: "0", NO_COLOR: "1", VL_STD: STD },
-        }).output();
+        });
         const all = new TextDecoder().decode(stdout) + new TextDecoder().decode(stderr);
         if (code === 0 || !all.includes(msg)) {
           throw new Error(`${expr}: want a trap naming ${msg}, got exit ${code}:\n${all}`);
         }
       } finally {
-        await Deno.remove(dir, { recursive: true });
+        rmSync(dir, { recursive: true, force: true });
       }
     }
   },
-});
+);
 
-Deno.test({
-  name: "std:date: toIso traps on a hand-built date parsePlainDate would refuse",
-  ignore: !ENABLED,
-  fn: async () => {
-    const dir = await makeTempDir({ prefix: "vl_date_trap_" });
+test(
+  "std:date: toIso traps on a hand-built date parsePlainDate would refuse",
+  { skip: !ENABLED },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vl_date_trap_"));
     try {
       const entry = `${dir}/probe.vl`;
-      await Deno.writeTextFile(
+      writeFileSync(
         entry,
         `import { PlainDate, toIso } from "std:date"\nconst d: PlainDate = { year: 2024, month: -1, day: 5 }\nprint(toIso(d))\n`,
       );
-      const { code, stdout, stderr } = await new Deno.Command(VL, {
+      const { code, stdout, stderr } = await commandAsync(VL, {
         args: ["run", entry, "--compiler", COMPILER],
-        stdout: "piped",
-        stderr: "piped",
         env: { RUST_BACKTRACE: "0", NO_COLOR: "1", VL_STD: STD },
-      }).output();
+      });
       const all = new TextDecoder().decode(stdout) + new TextDecoder().decode(stderr);
       if (code === 0 || !all.includes("std:date.toIso")) {
         throw new Error(`want a trap naming std:date.toIso, got exit ${code}:\n${all}`);
       }
     } finally {
-      await Deno.remove(dir, { recursive: true });
+      rmSync(dir, { recursive: true, force: true });
     }
   },
-});
+);
