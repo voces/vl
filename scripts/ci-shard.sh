@@ -129,9 +129,7 @@ vl_std_fs_into_test.ts 1.5
 selfhost_native_diag_pos_test.ts 1.4
 vl_print_color_test.ts 1.3
 vl_self_compile_accept_test.ts 1.3
-vl_host_gc_constructors_test.ts 1.2
 vl_import_memory_test.ts 1.2
-vl_rec_sroa_test.ts 1.2
 vl_seed_size_test.ts 1.2
 vl_check_json_test.ts 1.1
 vl_gc_heap_shape_test.ts 1.1
