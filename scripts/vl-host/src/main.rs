@@ -6233,31 +6233,120 @@ fn floor_fs_mkdirs(
 /// `__fs_rmtree__(path)` — remove the directory `path` and everything under it: 0, or
 /// -errno. The root is read with `lstat`, so a file or a link there is `-ENOTDIR` and nothing
 /// is removed; `remove_dir_all` removes the links inside as links and never follows one.
+/// A path that resolves to a filesystem root is `-EINVAL`, whatever the caller checked.
 fn floor_fs_rmtree(
     f: &Floor,
     c: &mut Caller<'_, ()>,
     args: &[Val],
     results: &mut [Val],
 ) -> Result<()> {
-    let mut path = read_u8_list(c, &args[0])?;
-    // A trailing `/` makes `lstat` follow a link at the root; std strips it too.
-    while path.len() > 1 && path.last() == Some(&b'/') {
-        path.pop();
-    }
-    let code = match os_path(&path) {
+    let path = read_u8_list(c, &args[0])?;
+    let code = match rmtree_root(&path) {
         Err(code) => code,
-        Ok(p) => match std::fs::symlink_metadata(&p) {
+        Ok(p) => match std::fs::remove_dir_all(&p) {
+            Ok(()) => 0,
             Err(err) => wasi_errno(&err),
-            Ok(m) if !m.file_type().is_dir() => wasi::ENOTDIR,
-            Ok(_) => match std::fs::remove_dir_all(&p) {
-                Ok(()) => 0,
-                Err(err) => wasi_errno(&err),
-            },
         },
     };
     f.set_errno(code);
     results[0] = Val::I32(-code);
     Ok(())
+}
+
+/// The directory `__fs_rmtree__` may remove for `path`, or the errno it answers instead:
+/// `ENOTDIR` for a file or link, `EINVAL` for a filesystem root. Removes nothing.
+fn rmtree_root(path: &[u8]) -> Result<std::path::PathBuf, i32> {
+    let mut end = path.len();
+    // A trailing `/` makes `lstat` follow a link at the root.
+    while end > 1 && path[end - 1] == b'/' {
+        end -= 1;
+    }
+    let p = os_path(&path[..end])?;
+    match std::fs::symlink_metadata(&p) {
+        Err(err) => Err(wasi_errno(&err)),
+        Ok(m) if !m.file_type().is_dir() => Err(wasi::ENOTDIR),
+        Ok(_) if names_fs_root(&p) => Err(wasi::EINVAL),
+        Ok(_) => Ok(p),
+    }
+}
+
+/// Whether `p` is a filesystem root as spelled, or once `.`, `..` and links are resolved.
+fn names_fs_root(p: &std::path::Path) -> bool {
+    let is_root = |q: &std::path::Path| q.has_root() && q.parent().is_none();
+    is_root(p) || std::fs::canonicalize(p).is_ok_and(|c| is_root(&c))
+}
+
+#[cfg(test)]
+mod rmtree_root_tests {
+    use super::{rmtree_root, wasi};
+
+    /// A fresh directory under the system temp dir holding an empty `sub`.
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("vl-rmtree-{tag}-{}", std::process::id()));
+        std::fs::create_dir(&d).unwrap();
+        std::fs::create_dir(d.join("sub")).unwrap();
+        d
+    }
+
+    /// Unlinks what `scratch` and a test made, one entry at a time: no recursive remove.
+    fn unscratch(d: &std::path::Path) {
+        for f in ["toroot", "f"] {
+            let _ = std::fs::remove_file(d.join(f));
+        }
+        std::fs::remove_dir(d.join("sub")).unwrap();
+        std::fs::remove_dir(d).unwrap();
+    }
+
+    fn check(path: &str) -> Result<String, i32> {
+        rmtree_root(path.as_bytes()).map(|p| p.display().to_string())
+    }
+
+    // Only the check runs here: nothing in this module removes a directory that is not empty.
+    #[test]
+    fn every_spelling_of_the_root_is_einval() {
+        let d = scratch("root");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/", d.join("toroot")).unwrap();
+        let depth = std::env::current_dir().unwrap().components().count();
+        let up = vec![".."; depth + 1].join("/");
+        let mut rows = vec![
+            "/".to_string(),
+            "//".to_string(),
+            "///".to_string(),
+            "/.".to_string(),
+            "/./".to_string(),
+            "/..".to_string(),
+            "/../..".to_string(),
+            format!("{}/../../../../../../../../../..", d.display()),
+            up,
+        ];
+        if cfg!(unix) {
+            rows.push(format!("{}/toroot/.", d.display()));
+            rows.push(format!("{}/toroot/./", d.display()));
+        }
+        let got: Vec<_> = rows.iter().filter(|r| check(r) != Err(wasi::EINVAL)).collect();
+        unscratch(&d);
+        assert!(got.is_empty(), "not refused as a root: {got:?}");
+    }
+
+    #[test]
+    fn a_directory_passes_and_a_link_or_file_is_enotdir() {
+        let d = scratch("dir");
+        std::fs::write(d.join("f"), "f").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/", d.join("toroot")).unwrap();
+        let ds = d.display().to_string();
+        let sub = format!("{ds}/sub");
+        assert_eq!(check(&sub), Ok(sub.clone()));
+        assert_eq!(check(&format!("{ds}/sub//")), Ok(sub.clone()));
+        assert_eq!(check(&format!("{ds}/f")), Err(wasi::ENOTDIR));
+        assert_eq!(check(&format!("{ds}/missing")).err(), Some(wasi::ENOENT));
+        if cfg!(unix) {
+            assert_eq!(check(&format!("{ds}/toroot")), Err(wasi::ENOTDIR));
+            assert_eq!(check(&format!("{ds}/toroot/")), Err(wasi::ENOTDIR));
+        }
+        unscratch(&d);
+    }
 }
 
 /// `__proc_out__()` — the last `__proc_run__`'s captured stdout, EMPTY before the first run

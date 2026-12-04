@@ -236,6 +236,60 @@ Deno.test("vl run --engine: the shim implements exactly the floor rows FS_FLOOR 
   expect("the shim's floor rows", got.join(" "), want.join(" "));
 });
 
+// The shim's `__fs_rmtree__` refuses a filesystem root on its own, whatever std checked. Only the
+// check runs, taken from the shim's text: nothing here removes a directory that is not empty, so
+// a regressed check reds without deleting anything.
+Deno.test("vl run --engine: the shim's rmtree check refuses every spelling of a root", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const shim = await Deno.readTextFile(
+    `${ROOT}/scripts/vl-host/src/engine_shim.mjs`,
+  );
+  const at = shim.indexOf("function rmtreeRoot(");
+  if (at < 0) throw new Error("engine_shim.mjs: no `function rmtreeRoot(`");
+  const src = shim.slice(at, at + shim.slice(at).indexOf("\n}\n") + 2);
+  const WASI = { EINVAL: 28, ENOTDIR: 54 };
+  const make = new Function("fs", "path", "WASI", `${src}\nreturn rmtreeRoot;`);
+  const rmtreeRoot = make(fs, path, WASI) as (p: string) => string | number;
+  const d = await Deno.makeTempDir({ prefix: "vl-rmtree-root-" });
+  try {
+    await Deno.mkdir(`${d}/sub`);
+    await Deno.writeTextFile(`${d}/f`, "f");
+    await Deno.symlink("/", `${d}/toroot`);
+    const up = Array(Deno.cwd().split("/").length + 1).fill("..").join("/");
+    const rows: [string, string | number][] = [
+      ["/", WASI.EINVAL],
+      ["//", WASI.EINVAL],
+      ["/.", WASI.EINVAL],
+      ["/./", WASI.EINVAL],
+      ["/..", WASI.EINVAL],
+      ["/../..", WASI.EINVAL],
+      [`${d}/../../../../../../../../..`, WASI.EINVAL],
+      [up, WASI.EINVAL],
+      [`${d}/toroot/.`, WASI.EINVAL],
+      [`${d}/toroot/./`, WASI.EINVAL],
+      [`${d}/toroot`, WASI.ENOTDIR],
+      [`${d}/toroot/`, WASI.ENOTDIR],
+      [`${d}/f`, WASI.ENOTDIR],
+      [`${d}/sub`, `${d}/sub`],
+      [`${d}/sub//`, `${d}/sub`],
+    ];
+    const bad = rows.map(([p, want]) => [p, want, rmtreeRoot(p)])
+      .filter(([, want, got]) => want !== got);
+    if (bad.length > 0) {
+      throw new Error(
+        `rmtreeRoot rows (path, want, got): ${JSON.stringify(bad)}`,
+      );
+    }
+  } finally {
+    // One entry at a time: never a recursive remove beside a link to `/`.
+    await Deno.remove(`${d}/toroot`);
+    await Deno.remove(`${d}/f`);
+    await Deno.remove(`${d}/sub`);
+    await Deno.remove(d);
+  }
+});
+
 Deno.test({
   name:
     "vl run --engine: a missing engine is refused, naming the binary and its override",
