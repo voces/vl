@@ -4,7 +4,8 @@
 #   bash scripts/vl-test.sh [<vl> [<seed> [<root>]]]   (defaults: the dev tree's binary and seed,
 #                                                        root tests/vl)
 #
-# tests/vl-opt holds the -O builds and costly per-PR files, a checks step of its own.
+# tests/vl-opt holds the -O builds and costly per-PR files, a checks step of its own;
+# tests/vl-instruments the instruments' own suites, another.
 # tests/vl-heavy holds the files too costly for that job; sweep.yml's fnrep-shadow job runs it,
 # and nothing else walks it. tests/vl-seed holds the seed-cache and recovery files; ci.yml's
 # vl-seed job runs it when scripts/seed-surface.sh says the change reaches them, and nightly.

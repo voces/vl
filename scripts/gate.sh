@@ -183,7 +183,7 @@ GATE_MEM_BUDGET_MB="${GATE_MEM_BUDGET_MB:-0}"
 # native suite) and ends with a line no merge tooling reads as a pass.
 FAST=0
 for a in "$@"; do [ "$a" = --fast ] && FAST=1; done
-SLOW_ROWS="|ci-native|scaling shape|filed witnesses|distilled corpus|baseline freshness|self-compile pair|rep-fuzz|plumb-shape cost|"
+SLOW_ROWS="|ci-native|scaling shape|filed witnesses|distilled corpus|baseline freshness|self-compile pair|rep-fuzz|plumb-shape cost|vl instruments tests|vl seed tests|"
 SKIPPED=()
 # A queued row polls the finish stamps rather than `wait -n`, which bash 3.2 (macOS) lacks and
 # which, on bash 5.2, blocks for the NEXT exit when a row exited between the scan and the call.
@@ -318,8 +318,8 @@ run "arch ratchets"            env VL_BIN="$VL" "$VL" run scripts/arch-ratchets.
 # No Python anywhere in the tree: a tracked .py file or a python invocation in a script fails.
 run "no-python"                "$VL" run scripts/no-python.vl
 # No `emitter state` row: lane L7's invariant (`emitter-state-audit.vl --check`, 0 never-cleared)
-# is held by tests/vl_emitter_state_audit_test.ts, which `ci-native` runs - it asserts --check
-# exits 0 on the tree and reds when one reset's clears are ignored.
+# is held by ci.yml's `checks` step running --check on the tree, and by
+# tests/vl-instruments/emitter_state_audit.test.vl, which reds when one reset's clears are ignored.
 # THE COST OF GENERATED CODE: guest fuel and peak RSS of one `-O` build of each of two 2 MB
 # plumb-shaped units (a median one, and a one-function tail one), against a committed
 # baseline, plus two exact facts about the rung input. Fuel, RSS and the facts come from one
@@ -373,6 +373,8 @@ run "node meta tests"          npm run test:meta
 run "vl tests"                 bash scripts/vl-test.sh "$VL" "$SEED"
 # tests/vl-opt/*.test.vl: the -O builds and costly per-PR files (ci.yml's tests/vl-opt step).
 run "vl opt tests"             bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-opt
+# tests/vl-instruments/*.test.vl: the instruments' own suites (ci.yml's tests/vl-instruments step).
+run "vl instruments tests"     bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-instruments
 # tests/vl-seed/*.test.vl: the seed cache and seed recovery, only when the change touches the seed
 # surface (scripts/seed-surface.sh), as ci.yml's `vl-seed` job runs them.
 run "vl seed tests"            bash -c 'bash scripts/seed-surface.sh || { echo "no seed surface change"; exit 0; }; bash scripts/vl-test.sh "$0" "$1" tests/vl-seed' "$VL" "$SEED"
@@ -428,7 +430,7 @@ fi
 #
 # `--self-test` first: the grader's outcome vocabulary and its `Want:` output rule are each
 # seen to fire on specimens before the rows are graded by them. The grader is the VL port;
-# the Python stays beside it, and tests/vl_check_filed_witnesses_test.ts holds them equal.
+# tests/vl-instruments/check_filed_witnesses.test.vl pins its report.
 run "filed witnesses"          bash -c "\"$VL\" run scripts/check-filed-witnesses.vl --compiler \"$SEED\" -- --self-test >/dev/null && \"$VL\" run scripts/check-filed-witnesses.vl --compiler \"$SEED\" -- --strict --gate docs/internals/inventory docs/internals/inventory-2"
 # THE OTHER HALF: a row that stopped EXISTING. #2405 resolved a conflict in the inventory's
 # tail and deleted a ROW, with its citations left standing, and every gate was green —
