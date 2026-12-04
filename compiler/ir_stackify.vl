@@ -109,7 +109,7 @@ export function stackifyMarks(f: IrFn, forced: {[i32]: boolean}): StackMarks {
       kwStaged: Map(),
       kwMoved: false,
     }
-    skBody(w, f.irBody, -1)
+    skWalk(w, f.irBody)
     again = w.kwMoved
   }
   return out
@@ -139,20 +139,93 @@ function skLocal(w: SkWalk, v: i32) {
   return 0
 }
 
-// Walks body `b`, whose last node writes `out` when it is an arm of a valued statement.
-function skBody(w: SkWalk, b: i32[], out: i32) {
-  const pending: i32[] = []
-  let i = 0
-  while i < b.length {
-    const armOut = if i == b.length - 1 { out } else { -1 }
-    skNode(w, b[i], pending, armOut)
-    i = i + 1
+// The walk's work list, one loop and no recursion, so a 10,000-link `else if` chain costs no
+// stack: a body being walked (its nodes, the next one's position, its pending values and the out
+// its last node writes), or, after a node's bodies, that node's staged values and out to hand back
+// to the body holding it (`skAfter`).
+type SkStack = {
+  ksBody: i32[][],
+  ksAt: i32[],
+  ksPend: i32[][],
+  ksOut: i32[],
+  ksRoots: i32[][],
+  ksAfterOut: i32[],
+  ksAfter: boolean[],
+}
+
+// Walks body `b0` and every body it holds.
+function skWalk(w: SkWalk, b0: i32[]) {
+  const st: SkStack = {
+    ksBody: [],
+    ksAt: [],
+    ksPend: [],
+    ksOut: [],
+    ksRoots: [],
+    ksAfterOut: [],
+    ksAfter: [],
+  }
+  skPushBody(st, b0, -1)
+  while st.ksBody.length > 0 {
+    const top = st.ksBody.length - 1
+    const b = st.ksBody[top]
+    const i = st.ksAt[top]
+    const pending = st.ksPend[top]
+    if st.ksAfter[top] {
+      const roots = st.ksRoots[top]
+      const out = st.ksAfterOut[top]
+      skPop(st)
+      for r in roots { pending.push(r) }
+      skOut(w, out, pending)
+    } else if i >= b.length {
+      skPop(st)
+    } else {
+      st.ksAt[top] = i + 1
+      const armOut = if i == b.length - 1 { st.ksOut[top] } else { -1 }
+      skNode(w, st, b[i], pending, armOut)
+    }
   }
   return 0
 }
 
+// Queues body `b`, a fresh run of pending values, whose last node writes `out`.
+function skPushBody(st: SkStack, b: i32[], out: i32) {
+  const pend: i32[] = []
+  st.ksBody.push(b)
+  st.ksAt.push(0)
+  st.ksPend.push(pend)
+  st.ksOut.push(out)
+  st.ksRoots.push([])
+  st.ksAfterOut.push(-1)
+  st.ksAfter.push(false)
+  return 0
+}
+
+// Queues the end of a node whose bodies are queued after it: `roots` and out `out` go back onto
+// `pending`, the run of the body holding the node.
+function skAfter(st: SkStack, pending: i32[], roots: i32[], out: i32) {
+  st.ksBody.push([])
+  st.ksAt.push(0)
+  st.ksPend.push(pending)
+  st.ksOut.push(-1)
+  st.ksRoots.push(roots)
+  st.ksAfterOut.push(out)
+  st.ksAfter.push(true)
+  return 0
+}
+
+function skPop(st: SkStack) {
+  st.ksBody.pop()
+  st.ksAt.pop()
+  st.ksPend.pop()
+  st.ksOut.pop()
+  st.ksRoots.pop()
+  st.ksAfterOut.pop()
+  st.ksAfter.pop()
+  return 0
+}
+
 // Node `id` against the values `pending` its body defined and no node has consumed yet.
-function skNode(w: SkWalk, id: i32, pending: i32[], armOut: i32) {
+function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
   const f = w.kwF
   if id < 0 || id >= f.irNodes.length { return 0 }
   // A reader that could not take the values pending here in order finds those left on the stack
@@ -209,9 +282,8 @@ function skNode(w: SkWalk, id: i32, pending: i32[], armOut: i32) {
         && n.siElse.length == 0
       const roots = if exitBr || inline || brIf { [] } else { skStage(w, id, [n.siCond], pending) }
       skClear(pending)
-      skBodies(w, id, n.siOut)
-      for r in roots { pending.push(r) }
-      skOut(w, n.siOut, pending)
+      skAfter(st, pending, roots, n.siOut)
+      skBodies(w, st, id, n.siOut)
     }
     SCoalBox => {
       const cs: Opnd[] = [n.cbL]
@@ -221,25 +293,22 @@ function skNode(w: SkWalk, id: i32, pending: i32[], armOut: i32) {
       if ix != null { cs.push(ix) }
       const roots = skStage(w, id, cs, pending)
       skClear(pending)
-      skBody(w, n.cbLB, -1)
-      skBody(w, n.cbNull, n.cbOut)
-      for r in roots { pending.push(r) }
-      skOut(w, n.cbOut, pending)
+      skAfter(st, pending, roots, n.cbOut)
+      skPushBody(st, n.cbNull, n.cbOut)
+      skPushBody(st, n.cbLB, -1)
     }
     SArmSite => {
       const roots = skStage(w, id, n.saOps, pending)
       skClear(pending)
-      for a in n.saArms { skBody(w, a, n.saOut) }
-      for r in roots { pending.push(r) }
-      skOut(w, n.saOut, pending)
+      skAfter(st, pending, roots, n.saOut)
+      for a in n.saArms { skPushBody(st, a, n.saOut) }
     }
     SIntSwitch => {
       const roots = skStage(w, id, [n.isOn], pending)
       skClear(pending)
-      for a in n.isArms { skBody(w, a, n.isOut) }
-      skBody(w, n.isElse, n.isOut)
-      for r in roots { pending.push(r) }
-      skOut(w, n.isOut, pending)
+      skAfter(st, pending, roots, n.isOut)
+      skPushBody(st, n.isElse, n.isOut)
+      for a in n.isArms { skPushBody(st, a, n.isOut) }
     }
     SEffect => {
       const r = n.efRhs
@@ -256,7 +325,7 @@ function skNode(w: SkWalk, id: i32, pending: i32[], armOut: i32) {
     SListSet => skStore(w, id, [n.lsV, n.lsIx, n.lsSrc], pending)
     SSwitch => {
       skClear(pending)
-      skBodies(w, id, n.swOut)
+      skBodies(w, st, id, n.swOut)
     }
     // A bounds check writes nothing; the values pending before it wait for the next node.
     SBoundsCheck => {}
@@ -271,7 +340,7 @@ function skNode(w: SkWalk, id: i32, pending: i32[], armOut: i32) {
       SReturn |
       STrap => {
       skClear(pending)
-      skBodies(w, id, -1)
+      skBodies(w, st, id, -1)
     }
   }
   return 0
@@ -313,13 +382,13 @@ function skStore(w: SkWalk, id: i32, cs: Opnd[], pending: i32[]) {
   return 0
 }
 
-// Walks the bodies node `id` holds, each a fresh run of pending values; `out` is what their last
-// nodes write.
-function skBodies(w: SkWalk, id: i32, out: i32) {
+// Queues the bodies node `id` holds, each a fresh run of pending values; `out` is what their
+// last nodes write.
+function skBodies(w: SkWalk, st: SkStack, id: i32, out: i32) {
   const bodies: i32[][] = []
   const pos: i32[] = []
   irPushBodies(w.kwF, id, bodies, pos)
-  for b in bodies { skBody(w, b, out) }
+  for b in bodies { skPushBody(st, b, out) }
   return 0
 }
 
