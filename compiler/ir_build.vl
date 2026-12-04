@@ -198,6 +198,8 @@ import {
   hasNamedArgs,
   i32ToStr,
   isBareBlockIf,
+  listFitShadowKey,
+  listFitShadowRootOf,
   nodeAt,
   nodeChildrenPush,
   nodeIsTplHole,
@@ -2196,7 +2198,8 @@ function fitShadowVar(n: IsExpr, ix: i32, recvTy: i32, depth: i32): i32 {
   const r = unwrapParen(n.isObj)
   if r < 0 || r >= P.nodes.length { return -1 }
   const rn = nodeAt(r)
-  if !(rn is Ident) { return -1 }
+  const key = if rn is Ident { rn.identName } else { listFitShadowKey(r) }
+  if key == "" { return -1 }
   const pl = listFitShadowPlanOf(ix, recvTy, depth, ibFnIx)
   if pl < 0 {
     irBMiss("is empty fit shadow refused")
@@ -2204,11 +2207,11 @@ function fitShadowVar(n: IsExpr, ix: i32, recvTy: i32, depth: i32): i32 {
   }
 
   const kTy = listFitShadowTyOf(ix)
-  const recv = localIndexOf(ibFnIx, r)
+  const recv = localIndexOf(ibFnIx, listFitShadowRootOf(r))
   let i = 0
   while i < ibFitShName.length {
     if (
-      ibFitShName[i] == rn.identName
+      ibFitShName[i] == key
       && listFitShadowSameTy(ibFitShTy[i], kTy)
       && ibFitShRecv[i] == recv
     ) {
@@ -2222,7 +2225,7 @@ function fitShadowVar(n: IsExpr, ix: i32, recvTy: i32, depth: i32): i32 {
     return -1
   }
   const v = irVarNew(ib, fr, kTy, "local", -1)
-  ibFitShName.push(rn.identName)
+  ibFitShName.push(key)
   ibFitShTy.push(kTy)
   ibFitShRecv.push(recv)
   ibFitShVar.push(v)
@@ -2239,6 +2242,28 @@ function fitShadowReadVar(n: Ident, ix: i32): i32 {
   while i < ibFitShName.length {
     if (
       ibFitShName[i] == n.identName
+      && ibFitShRecv[i] == recv
+      && listFitShadowReadsRow(ibFitShTy[i], ix, ibFnIx)
+    ) {
+      return ibFitShVar[i]
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+// A field read of a `shadow` arm's receiver chain takes the arm's variable, as `fitShadowReadVar`
+// gives a name's read (D18175).
+function fitShadowMemberReadVar(ix: i32): i32 {
+  if ibFitShName.length == 0 { return -1 }
+  const key = listFitShadowKey(unwrapParen(ix))
+  if key == "" { return -1 }
+  const recv = localIndexOf(ibFnIx, listFitShadowRootOf(unwrapParen(ix)))
+  if recv < 0 { return -1 }
+  let i = 0
+  while i < ibFitShName.length {
+    if (
+      ibFitShName[i] == key
       && ibFitShRecv[i] == recv
       && listFitShadowReadsRow(ibFitShTy[i], ix, ibFnIx)
     ) {
@@ -19055,7 +19080,17 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
       && listPlaceHoldsRow(n.idxArr, rr)
     return irBNoteRow(irIndexHook(b, ix, if held { rr } else { rep }), row)
   }
-  if n is Member { return irMemberHook(b, ix, rep) }
+  if n is Member {
+    const fv = fitShadowMemberReadVar(ix)
+    if fv >= 0 {
+      if ib.irVars[fv].vRep != rep {
+        return irBMiss("is empty fit shadow read rep")
+      }
+      const fo: Opnd = { ov: fv }
+      return fo
+    }
+    return irMemberHook(b, ix, rep)
+  }
   // A literal typed at a union (an open scrutinee's arms, D1885) is its string, boxed there.
   if n is StrLit && heldAsBox(rep) && !strLitTakesAtom(ix, ibFnIx) {
     const sl = strLit(ix, repNodeOfTy(TY_STR))
@@ -24213,7 +24248,7 @@ function nullOnlyInto(b: i32[], v: Opnd, at: i32, dst: i32): Opnd | null {
 function letOfUnwrittenNarrowedRead(n: LetDecl, ix: i32, v: i32): boolean {
   const ini = unwrapParen(n.letInit)
   const inn = if ini >= 0 && ini < P.nodes.length { nodeAt(ini) } else { null }
-  const sv = if inn is Ident { fitShadowReadVar(inn, ini) } else { -1 }
+  const sv = if inn is Ident { fitShadowReadVar(inn, ini) } else if inn is Member { fitShadowMemberReadVar(ini) } else { -1 }
   if (
     sv >= 0
     && letCellKind(ix, ibFnIx) != (repSigKindOfTy(ib.irVars[sv].vTy) ?? "")
