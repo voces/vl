@@ -11561,8 +11561,14 @@ function arrLitBackWrap(back: i32, wrap: i32, n: i32): i32 {
 }
 
 // After a list's backing: the length and capacity, both `n`, and `struct.new` of wrapper `wrap`.
-// The capacity of a never-written empty list (`listLitIsOpen`): no write grows it (D18178).
+// The capacity of a never-written empty list (`listLitIsOpen`, D18178). A push grows any list
+// whose length reaches its capacity or past it, so a mark the analysis set wrongly costs only the
+// `is` answer an empty list gave before it.
 const LIST_OPEN_CAP = -1
+// Test-only, 0 in every build that ships: 1 lets a push of an open-marked list trap (a self-build
+// then finds any list the analysis marked wrongly), 2 marks every empty literal open (every push
+// takes the open grow).
+const LIST_OPEN_TEST = 0
 
 function arrLitLenCap(n: i32, wrap: i32): i32 {
   fbI32Const(n) // len
@@ -14069,6 +14075,7 @@ function fbBacking(ty: i32, n: i32) {
 // and returns, takes it. One walk builds the flow edges and the written seeds; the mark spreads
 // back along the edges (D18178).
 export function listLitIsOpen(lit: i32): boolean {
+  if LIST_OPEN_TEST == 2 { return true }
   if !lwoDone { lwoBuild() }
   return !(lwoWritten[lit] ?? false)
 }
@@ -25931,10 +25938,10 @@ function emitPushAppend(
     fbLocalGet(lbCnt[reg])
     fbStructSet(lbWrap[reg], 1) // len
   }
-  // if len(L) == cap(L)
+  // if len(L) >= cap(L): an open list's capacity is below its length (`LIST_OPEN_CAP`)
   pushListLen(lIdx, lTy)
   pushListCap(lIdx, lTy)
-  fbI32Bin(70) // 0x46 i32.eq
+  fbI32Bin(if LIST_OPEN_TEST == 1 { 70 } else { 78 }) // 0x46 i32.eq, 0x4e i32.ge_s
   fbIf(64)     // 0x04 if, 0x40 void blocktype
   // The grow is the shape's one shared helper, except in an optimised build, which grows inline
   // where binaryen can see the list does not escape and melt or drop the grow (as map sets do).
@@ -28493,8 +28500,8 @@ function emitMfInvoke(
   return 0
 }
 
-// The grow arm of a push into list local `lIdx`, inline: the new capacity (4 when empty, else
-// twice) into `capIdx`, a fresh backing into `backIdx`, the live prefix copied over, both
+// The grow arm of a push into list local `lIdx`, inline: the new capacity (4 when it has none or
+// the open mark, else twice) into `capIdx`, a fresh backing into `backIdx`, the live prefix copied over, both
 // stored back. `__grow_<row>__` is the same block over its parameter.
 function pushGrowInline(
   lIdx: i32,
@@ -28504,7 +28511,8 @@ function pushGrowInline(
   backIdx: i32,
 ) {
   pushListCap(lIdx, lTy)
-  fbI32Eqz()
+  fbI32Const(0)
+  fbI32Bin(76) // 0x4c i32.le_s
   fbIf(127)
   fbI32Const(4)
   fbElse()
