@@ -1,0 +1,153 @@
+// A record that never leaves its function is not built (D17967): each field is held in a local.
+// The corpus cannot see this, since a split and an unsplit record print the same, so this counts
+// the `struct.new` sites a plain build emits for each program and runs it for its output.
+// The escaping control must still build its record, so a counter that sees nothing reds.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { indexOfFrom, join, trim } from "std:str"
+import {
+  binaryen,
+  build,
+  env,
+  expectedLogs,
+  mustRun,
+  runIn,
+  scratchDir,
+  vl,
+  writeIn,
+} from "../vl/support/harness"
+
+type Case = { name: string, src: string, sites: i32, out: string }
+
+const CASES: Case[] = [
+  {
+    name: "a record read in a called function",
+    src: "function step(i: i32): i32 {\n  const p = { a: i, b: i + 1 }\n  return p.a + p.b\n}\nlet s = 0\nlet i = 0\nwhile i < 1000 {\n  s = (s + step(i)) % 1_000_003\n  i = i + 1\n}\nprint(s)\n",
+    sites: 0,
+    out: "1000000",
+  },
+  {
+    name: "a record built in a loop, read where an assignment's right side opens",
+    src: "type Cell = { a: i32, b: i32, c: i32 }\nfunction main() {\n  let s = 0\n  let i = 0\n  while i < 10 {\n    const t: Cell = { a: i, b: i & 7, c: 1 }\n    s = s + t.a + t.b + t.c\n    i = i + 1\n  }\n  print(s)\n}\nmain()\n",
+    sites: 0,
+    out: "84",
+  },
+  {
+    name: "a record stored to in a loop and read after it",
+    src: "type V3 = { x: i32, y: i32, z: i32 }\nfunction main() {\n  const p: V3 = { x: 1, y: 2, z: 3 }\n  let i = 0\n  while i < 10 {\n    p.x = (p.x + 3) & 1023\n    p.y = p.y + p.x\n    i = i + 1\n  }\n  print(p.x + p.y + p.z)\n}\nmain()\n",
+    sites: 0,
+    out: "211",
+  },
+  {
+    name: "a record holding record literals, read and stored through its nested fields",
+    src: "type V3 = { x: i32, y: i32, z: i32 }\ntype Body = { pos: V3, vel: V3, mass: i32 }\nfunction main() {\n  const b: Body = { pos: { x: 1, y: 2, z: 3 }, vel: { x: 5, y: 7, z: 11 }, mass: 1 }\n  let acc = 0\n  let i = 0\n  while i < 10 {\n    b.pos.x = (b.pos.x + b.vel.x) & 1023\n    b.vel.x = (b.vel.x + 1) & 63\n    acc = acc + b.pos.x + b.pos.y + b.mass\n    i = i + 1\n  }\n  print(acc)\n}\nmain()\n",
+    sites: 0,
+    out: "480",
+  },
+  {
+    name: "control: a returned record is built",
+    src: "type P = { x: i32, y: i32 }\nfunction make(i: i32): P {\n  const p: P = { x: i, y: 2 }\n  return p\n}\nconst q = make(5)\nprint(q.x + q.y)\n",
+    sites: 1,
+    out: "7",
+  },
+]
+
+function isWordChar(c: i32): boolean {
+  return (c >= 48 && c <= 57)
+    || (c >= 65 && c <= 90)
+    || (c >= 97 && c <= 122)
+    || c == 95
+}
+
+// The `struct.new` instructions in `text`, not counting `struct.new_default` and the like.
+function structNews(text: string): i32 {
+  let n = 0
+  let from = 0
+  while true {
+    const k = indexOfFrom(text, "struct.new", from)
+    if k < 0 { return n }
+    const e = k + 10
+    if e >= text.length || !isWordChar(text[e]) { n = n + 1 }
+    from = e
+  }
+}
+
+it(
+  "rec sroa: a local record builds no struct, an escaping one still does",
+  () => {
+    const dir = scratchDir("rec-sroa")
+    const bad: string[] = []
+    let k = 0
+    for c in CASES {
+      const src = writeIn(dir, "c\{k}.vl", c.src)
+      const wasm = dir + "/c\{k}.wasm"
+      k = k + 1
+      const b = vl(
+        [
+          "build",
+          src,
+          "--compiler",
+          env("VL_COMPILER_WASM"),
+          "-o",
+          wasm,
+        ],
+      )
+      if b.code != 0 {
+        bad.push("\{c.name}: the build failed:\n\{decodeUtf8Lossy(b.stderr)}")
+        continue
+      }
+      const sites = structNews(mustRun(binaryen("wasm-dis"), [wasm]))
+      const out = trim(decodeUtf8Lossy(vl(["run", wasm]).stdout))
+      if sites != c.sites || out != c.out {
+        bad.push(
+          "\{c.name}: want \{c.sites} struct.new and output \{c.out}, got \{sites} and \"\{out}\"",
+        )
+      }
+    }
+    if bad.length > 0 { fail(join(bad, "\n")) }
+  },
+)
+
+// The record fixtures at `-O`, where binaryen runs over the split locals: each prints its `@log`.
+const FIXTURES = [
+  "local-record-stays-local",
+  "local-record-escapes",
+  "local-record-escape-shapes",
+  "local-record-in-union",
+  "local-record-nested",
+]
+
+it("rec sroa: the record fixtures print their logs at -O", () => {
+  const dir = scratchDir("rec-sroa-o")
+  const s = env("VL_STD")
+  const root = s.slice(0, s.length - 4)
+  const bad: string[] = []
+  for name in FIXTURES {
+    const src = root + "/tests/cases/records/" + name + ".vl"
+    const want = join(expectedLogs(src), "\n")
+    const wasm = dir + "/" + name + ".wasm"
+    const b = runIn(
+      dir,
+      [
+        "env",
+        "VL_WASM_OPT=" + binaryen("wasm-opt"),
+        env("VL_BIN"),
+        "build",
+        src,
+        "-O",
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+        "-o",
+        wasm,
+      ],
+    )
+    if b.code != 0 {
+      bad.push("\{name}: the -O build failed:\n\{decodeUtf8Lossy(b.stderr)}")
+      continue
+    }
+    const got = trim(decodeUtf8Lossy(vl(["run", wasm]).stdout))
+    if got != want { bad.push("\{name} at -O: want\n\{want}\ngot\n\{got}") }
+  }
+  if bad.length > 0 { fail(join(bad, "\n")) }
+})

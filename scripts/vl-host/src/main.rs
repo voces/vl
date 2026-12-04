@@ -6300,6 +6300,8 @@ fn rmtree_refuses(
         || cwd.and_then(resolved).is_some_and(|w| w != real && w.starts_with(real))
 }
 
+/// `rmtree_root`'s refusals, one row per spelling a caller can pass (extra slashes, `.`, `..`, a
+/// link), with `home` and the cwd standing in as directories under a fresh temp dir.
 #[cfg(test)]
 mod rmtree_root_tests {
     use super::{rmtree_root, wasi};
