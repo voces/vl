@@ -104,6 +104,20 @@ function errnoOf(row, e) {
   return WASI[code] ?? WASI.EIO;
 }
 
+// The directory `__fs_rmtree__` may remove for `p`, or the errno it answers instead: ENOTDIR for a
+// file or link, EINVAL for a filesystem root as spelled or once `.`, `..` and links are resolved.
+// Removes nothing; tests/vl_engine_test.ts runs it from this text.
+function rmtreeRoot(p) {
+  // A trailing `/` makes lstat follow a link at the root.
+  let end = p.length;
+  while (end > 1 && p[end - 1] === "/") end--;
+  const root = p.slice(0, end);
+  if (!fs.lstatSync(root).isDirectory()) return WASI.ENOTDIR;
+  const isRoot = (q) => path.isAbsolute(q) && path.dirname(q) === q;
+  if (isRoot(root) || isRoot(fs.realpathSync(root))) return WASI.EINVAL;
+  return root;
+}
+
 let helper = null;
 let memory = null;
 function bytesOf(list) {
@@ -396,13 +410,10 @@ const floor = {
   // The root is read with lstat, so a file or a link there is ENOTDIR and nothing is removed;
   // rmSync removes the links inside as links.
   __fs_rmtree__: (p) => {
-    const path = dec.decode(bytesOf(p));
     try {
-      if (!fs.lstatSync(path).isDirectory()) errno = WASI.ENOTDIR;
-      else {
-        fs.rmSync(path, { recursive: true });
-        errno = 0;
-      }
+      const root = rmtreeRoot(dec.decode(bytesOf(p)));
+      errno = typeof root === "number" ? root : 0;
+      if (errno === 0) fs.rmSync(root, { recursive: true });
     } catch (e) {
       errno = errnoOf("__fs_rmtree__", e);
     }
