@@ -250,7 +250,7 @@ Why this over (a) and (b):
 
 *Cost:* moderate — the `vl.json` reader in both hosts (shared with (a)), a host path that
 compiles a module and calls one export with two strings and reads records back (the
-playground Run path and `lint-harness.vl` are the nearest existing shapes), a cache keyed
+playground Run path and `lint-harness.vl` (removed in #11798; in git history) are the nearest existing shapes), a cache keyed
 on the rule module's source, then the relocation of the four walks and retirement of the
 Python twins as separate PRs. Roughly a week for the mechanism, then a PR per rule family.
 Open questions for the owner: the file name (`vl.json` is a placeholder — no project file
