@@ -880,8 +880,11 @@ function litArith(op: string, a: Lit, b: Lit, expK: string | null = null): Val {
     // E9.1 (owner ruling 2026-11-15): a float constant folds in IEEE, as at run time; an integer
     // operand converts to the nearest double first. JS numbers are IEEE doubles, `%` is `fmod`.
     // A tree used at `f32` folds in f32 arithmetic instead (`expK`, or `f32Fold` at a binding).
-    const at = f32Fold || expK === "f32" ? (v: number) => f32Finite(v, Math.fround(v)) : (v: number) => v;
-    const x = at(a.f ?? Number(a.i)), y = at(b.f ?? Number(b.i));
+    const f32 = f32Fold || expK === "f32";
+    const at = f32 ? (v: number) => f32Finite(v, Math.fround(v)) : (v: number) => v;
+    // At f32 a written leaf rounds once from its exact value, not again from its double.
+    const leaf = (l: Lit) => f32 && l.q ? f32Finite(l.f ?? Number(l.i), ratToF32(l.q[0], l.q[1])) : at(l.f ?? Number(l.i));
+    const x = leaf(a), y = leaf(b);
     switch (op) {
       case "+": return new Lit(null, at(x + y), false);
       case "-": return new Lit(null, at(x - y), false);
