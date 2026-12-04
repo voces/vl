@@ -2,7 +2,7 @@
 
 **Landed 2026-09-03.** Rule in `compiler/lint.vl`, tree-wide census in
 `scripts/sentinel-census.vl`, ratchet `vl check --budget scripts/sentinel-budget-baseline.json`, agreement pinned by
-`tests/vl_sentinel_index_test.ts`.
+`tests/vl/lint_ratchets.test.vl`.
 
 ## Why
 
@@ -253,7 +253,7 @@ nothing measured) but it is a hardening, not a fix, and no hit here needs it.
 ## The false positives the rule had to design out
 
 Each was a real over-report during the build, and each is pinned as a fixture in
-`tests/vl_sentinel_index_test.ts`:
+`tests/vl/lint_ratchets.test.vl`:
 
 * **`while tbl.length <= k { tbl.push(-1) }` then `tbl[k]`.** The grow loop IS the bound.
   Eleven of these were reported until `siBoundAt` stopped letting the path reader eat the
@@ -277,7 +277,7 @@ Each was a real over-report during the build, and each is pinned as a fixture in
   fall-through-`i32`-parameter arm inside a function whose header wraps: `monoMakeInstance`
   (13), `emitStructExprAsVariantBox` (6), `emitVariantFieldsEq` (2). The ratchet therefore
   ROSE, 358 → 379, which is a detector seeing more rather than a tree getting worse, and
-  `tests/vl_sentinel_index_test.ts`'s `wrapped.vl` fixture pins both directions.
+  `tests/fixtures/sentinel-index/wrapped.src` fixture pins both directions.
 
 ## Agreement, and why there are two implementations
 

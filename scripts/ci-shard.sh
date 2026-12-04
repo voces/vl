@@ -132,14 +132,8 @@ vl_getter_body_shape_test.ts 1.1
 vl_opt_after_link_test.ts 1.1
 selfhost_native_release_leaf_test.ts 1
 selfhost_native_release_loops_test.ts 1
-vl_check_args_test.ts 1
-vl_export_budget_test.ts 1
-vl_fn_type_param_names_test.ts 1
-vl_label_codemod_test.ts 1
 vl_module_gate_test.ts 1
-vl_sentinel_index_test.ts 1
 vl_simd_lane_codegen_test.ts 1
-vl_std_fs_range_test.ts 1
 vl_zext_load_fold_test.ts 1
 vl_closure_lift_shape_test.ts 0.9
 vl_compiler_trap_banner_test.ts 0.9

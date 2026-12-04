@@ -3,7 +3,7 @@
 // over the command-queue pump. Exit codes and `--severity` gating match the
 // pretty renderer; stdout is pure JSON (no ANSI, no summary line).
 //
-// GATING: same as tests/vl_check_args_test.ts — env-gated (`SELFHOST_NATIVE_ALIGN=1`)
+// GATING: env-gated (`SELFHOST_NATIVE_ALIGN=1`)
 // AND requires the built binary + seed wasm.
 //
 // @test-timing native
