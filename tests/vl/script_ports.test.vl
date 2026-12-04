@@ -1,0 +1,293 @@
+// Tools ported from Python to VL, each held to the output its Python printed on a fixed input,
+// recorded before the Python was deleted: `scripts/emit-refusal-sites.vl`,
+// `scripts/goal-scoreboard.vl` and `scripts/silent-sweep/grade.vl`. Where a port differs on
+// purpose (usage errors on stdout, since VL has no stderr sink; a VL script name in a hint), the
+// difference is in the pinned output. Inputs and pins are under `tests/fixtures/<tool>/`; each
+// script is built once and its module run per case.
+
+import { fail, it } from "std:test"
+import {
+  IoError,
+  ensureDir,
+  listDir,
+  readFile,
+  readTextFile,
+  writeFile,
+  writeTextFile,
+} from "std:fs"
+import { indexOfFrom, join, replaceAll, split } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, runIn, scratchDir, vlIn } from "./support/harness"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+function text(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError { fail("could not read " + path) }
+  return t
+}
+
+function mkdir(path: string) {
+  if ensureDir(path) is IoError { fail("could not make " + path) }
+}
+
+function copy(src: string, dst: string) {
+  const b = readFile(src)
+  if b is IoError { fail("could not read " + src) }
+  if writeFile(dst, b) is IoError { fail("could not write " + dst) }
+}
+
+// Every file directly in `src`, copied into `dst`.
+function copyDir(src: string, dst: string) {
+  mkdir(dst)
+  const names = listDir(src)
+  if names is IoError { fail("could not list " + src) }
+  for n in names { copy(src + "/" + n, dst + "/" + n) }
+}
+
+// `script` (relative to `cwd`) built once from `cwd` into the scratch dir `into`.
+function built(cwd: string, script: string, into: string): string {
+  const out = into + "/built.wasm"
+  const r = vlIn(
+    cwd,
+    ["build", script, "-o", out, "--compiler", env("VL_COMPILER_WASM")],
+  )
+  if r.code != 0 {
+    fail("vl build " + script + ": rc \{r.code}\n" + decodeUtf8Lossy(r.stderr))
+  }
+  return out
+}
+
+type Ran = { code: i32, out: string, err: string }
+
+// `vl run <wasm> -- <argv>` from `cwd`.
+function run(cwd: string, wasm: string, argv: string[]): Ran {
+  const args = [env("VL_BIN"), "run", wasm, "--"]
+  for a in argv { args.push(a) }
+  const r = runIn(cwd, args)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+type Mode = { name: string, args: string[], code: i32 }
+
+it("emit-refusal-sites: every mode prints what its Python printed", () => {
+  const fix = root() + "/tests/fixtures/emit-refusal-sites"
+  const dir = scratchDir("script-ports-ers")
+  copyDir(fix + "/compiler", dir + "/compiler")
+  copy(
+    root() + "/scripts/emit-refusal-sites.vl",
+    dir + "/emit-refusal-sites.vl",
+  )
+  // Built where it lives (it imports its siblings), run from the fixture tree it reads.
+  const wasm = built(
+    root(),
+    "scripts/emit-refusal-sites.vl",
+    scratchDir("script-ports-ers-bin"),
+  )
+  const modes: Mode[] = [
+    { name: "default", args: [], code: 0 },
+    { name: "groups", args: ["--groups"], code: 0 },
+    { name: "full", args: ["--full"], code: 0 },
+    {
+      name: "sample-pool",
+      args: ["--sample", "10"],
+      code: 0,
+    },
+    {
+      name: "sample-set",
+      args: ["--sample", "5", "--seed", "3"],
+      code: 0,
+    },
+    { name: "bad-flag", args: ["--bogus"], code: 2 },
+    { name: "json", args: ["--json", "out.json"], code: 0 },
+    { name: "ir", args: ["--ir"], code: 0 },
+  ]
+  const bad: string[] = []
+  for c in modes {
+    const r = run(dir, wasm, c.args)
+    const want = text(fix + "/" + c.name + ".txt")
+    if r.code != c.code || r.out != want {
+      bad.push(
+        "["
+          + c.name
+          + "] want exit \{c.code}:\n"
+          + want
+          + "got exit \{r.code}:\n"
+          + r.out,
+      )
+    }
+  }
+  const json = text(dir + "/out.json")
+  const wantJson = text(fix + "/sites.json")
+  if json != wantJson {
+    bad.push("[sites.json] want:\n" + wantJson + "\ngot:\n" + json)
+  }
+  if bad.length > 0 { fail(join(bad, "\n\n")) }
+})
+
+// The scoreboard run from `dir` with `argv`, held to `<gold>/<slug>.txt` (exit code first, the
+// scratch dir spelled `@D@`); its output.
+function pin(
+  gold: string,
+  dir: string,
+  wasm: string,
+  slug: string,
+  argv: string[],
+  want: i32,
+): string {
+  const g = text(gold + "/" + slug + ".txt")
+  const r = run(dir, wasm, argv)
+  const out = r.out + r.err
+  const got = "exit \{r.code}\n" + replaceAll(out, dir, "@D@")
+  if got != g {
+    fail(
+      slug
+        + ": the scoreboard disagrees with the Python's pinned report ("
+        + gold
+        + "/"
+        + slug
+        + ".txt).\nwant:\n"
+        + g
+        + "\ngot:\n"
+        + got,
+    )
+  }
+  if r.code != want { fail(slug + ": want exit \{want}, got \{r.code}") }
+  return out
+}
+
+it(
+  "goal scoreboard: the report is the Python's pinned one, byte for byte",
+  () => {
+    const gold = root() + "/tests/fixtures/goal-scoreboard"
+    const dir = scratchDir("script-ports-gs")
+    for d in [
+      "/scripts/silent-sweep/distilled", "/scripts/capability-probes",
+      "/scripts/lib",
+    ] {
+      mkdir(dir + d)
+    }
+    copy(
+      root() + "/scripts/goal-scoreboard.vl",
+      dir + "/scripts/goal-scoreboard.vl",
+    )
+    for l in ["common.vl", "probe-grade.vl"] {
+      copy(root() + "/scripts/lib/" + l, dir + "/scripts/lib/" + l)
+    }
+    copy(
+      gold + "/tree/baseline.jsonl",
+      dir + "/scripts/silent-sweep/distilled/baseline.jsonl",
+    )
+    copy(gold + "/tree/other.jsonl", dir + "/other.jsonl")
+    copyDir(gold + "/tree/compiler", dir + "/compiler")
+    copy(
+      gold + "/tree/live-sites.json",
+      dir + "/scripts/capability-probes/live-sites.json",
+    )
+    const wasm = built(
+      dir,
+      "scripts/goal-scoreboard.vl",
+      scratchDir("script-ports-gs-bin"),
+    )
+    const all = pin(gold, dir, wasm, "report", [], 0)
+    for v in ["0.12%", "WORDING", "WITNESS", "clause 1 — silent: 3 cells"] {
+      if !all.includes(v) {
+        fail("the fixture must reach `" + v + "`; the report is:\n" + all)
+      }
+    }
+    const sites = pin(gold, dir, wasm, "sites", ["--sites", "--top", "1"], 0)
+    for v in ["HIT ", "ZERO", "WORDED", "UNSEEN"] {
+      if !sites.includes("  " + v) {
+        fail("--sites must reach " + v + "; it printed:\n" + sites)
+      }
+    }
+    pin(gold, dir, wasm, "top0", ["--top=0", "--si"], 0)
+    pin(gold, dir, wasm, "baseline", ["--base", "./other.jsonl"], 0)
+    pin(gold, dir, wasm, "json", ["--json", "out.json"], 0)
+    const wantJson = text(gold + "/json.out.json")
+    const gotJson = text(dir + "/out.json")
+    if gotJson != wantJson {
+      fail(
+        "--json wrote a different file.\nwant:\n"
+          + wantJson
+          + "\ngot:\n"
+          + gotJson,
+      )
+    }
+    // Inside the working directory an absolute path prints relative.
+    pin(gold, dir, wasm, "baseline", ["--baseline", dir + "/other.jsonl"], 0)
+    // An argument error: one stdout line naming the VL script.
+    const usage = "usage: goal-scoreboard.vl [-h] [--baseline BASELINE] [--sites] [--top TOP] [--json OUT]\n"
+    const errs = [
+      "--nope|unrecognized arguments: --nope",
+      "--top x|argument --top: invalid int value: 'x'",
+      "--json|argument --json: expected one argument",
+    ]
+    for e in errs {
+      const bar = indexOfFrom(e, "|", 0)
+      const argv = split(e.slice(0, bar), " ")
+      const want = usage
+        + "goal-scoreboard.vl: error: "
+        + e.slice(bar + 1, e.length)
+        + "\n"
+      const r = run(dir, wasm, argv)
+      const out = r.out + r.err
+      if r.code != 2 || out != want {
+        fail(
+          join(argv, ",")
+            + ": want exit 2 and\n"
+            + want
+            + "got exit \{r.code}:\n"
+            + out,
+        )
+      }
+    }
+  },
+)
+
+it("grade: every outcome column and the csv over a fixed sweep", () => {
+  const fix = root() + "/tests/fixtures/grade"
+  const dir = scratchDir("script-ports-grade")
+  copyDir(fix + "/cells", dir + "/cells")
+  copyDir(fix + "/res", dir + "/res")
+  const wasm = built(
+    root(),
+    "scripts/silent-sweep/grade.vl",
+    scratchDir("script-ports-grade-bin"),
+  )
+  const csv = dir + "/out.csv"
+  const g = run(root(), wasm, [dir + "/cells", dir + "/res", "--csv", csv])
+  const want = replaceAll(text(fix + "/stdout.txt"), "@CSV@", csv)
+  if g.code != 0 || g.out != want {
+    fail("want exit 0:\n" + want + "got exit \{g.code}:\n" + g.out)
+  }
+  const gotCsv = text(csv)
+  const wantCsv = text(fix + "/out.csv")
+  if gotCsv != wantCsv { fail("csv: want:\n" + wantCsv + "got:\n" + gotCsv) }
+  const u = run(root(), wasm, [dir + "/cells"])
+  const usage = "usage: vl run scripts/silent-sweep/grade.vl -- <celldir> <resdir> [--csv out.csv]\n"
+  if u.code != 2 || u.out != usage {
+    fail("usage: want exit 2:\n" + usage + "got \{u.code}:\n" + u.out)
+  }
+  mkdir(dir + "/bad")
+  writeText(
+    dir + "/bad/manifest.json",
+    "{\"cells\":{\"z\":{\"expected\":[1]}}}",
+  )
+  const b = run(root(), wasm, [dir + "/bad", dir + "/res"])
+  const wantBad = "grade: z.expected holds a non-string\n"
+  if b.code != 1 || b.out != wantBad {
+    fail("non-string: want exit 1:\n" + wantBad + "got \{b.code}:\n" + b.out)
+  }
+})
+
+function writeText(path: string, t: string) {
+  if writeTextFile(path, t) is IoError { fail("could not write " + path) }
+}
