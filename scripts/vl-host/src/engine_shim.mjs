@@ -82,7 +82,7 @@ const NEEDS = {
   __proc_run__: "--allow-run and --allow-env",
   __proc_run_in__: "--allow-run and --allow-env",
   __fs_mkdirs__: "--allow-write",
-  __fs_rmtree__: "--allow-write",
+  __fs_rmtree__: "--allow-write and --allow-sys=homedir",
 };
 function errnoOf(row, e) {
   if (e && (e.name === "NotCapable" || e.name === "PermissionDenied")) {
@@ -102,6 +102,37 @@ function errnoOf(row, e) {
   if (helper && e instanceof TypeError) refuseCompanion(e);
   const code = e && typeof e.code === "string" ? (ALIAS[e.code] ?? e.code) : "";
   return WASI[code] ?? WASI.EIO;
+}
+
+// The directory `__fs_rmtree__` may remove for `p`, or the errno it answers instead: ENOTDIR for a
+// file or link; EINVAL for a filesystem root, the home directory or a strict ancestor of the cwd,
+// each compared once `.`, `..` and links are resolved. Removes nothing; tests/vl_engine_test.ts
+// runs it from this text.
+function rmtreeRoot(p) {
+  // A trailing `/` makes lstat follow a link at the root.
+  let end = p.length;
+  while (end > 1 && p[end - 1] === "/") end--;
+  const root = p.slice(0, end);
+  if (!fs.lstatSync(root).isDirectory()) return WASI.ENOTDIR;
+  const isRoot = (q) => path.isAbsolute(q) && path.dirname(q) === q;
+  if (isRoot(root)) return WASI.EINVAL;
+  const real = fs.realpathSync(root);
+  // A home or cwd that does not resolve (a removed cwd) matches nothing; a home the engine
+  // withholds is refused by errnoOf.
+  const resolved = (q) => {
+    try {
+      return fs.realpathSync(q());
+    } catch {
+      return null;
+    }
+  };
+  const home = os.homedir();
+  const cwd = resolved(() => process.cwd());
+  if (
+    isRoot(real) || (home !== "" && resolved(() => home) === real) ||
+    (cwd !== null && cwd !== real && cwd.startsWith(real + path.sep))
+  ) return WASI.EINVAL;
+  return root;
 }
 
 let helper = null;
@@ -396,13 +427,10 @@ const floor = {
   // The root is read with lstat, so a file or a link there is ENOTDIR and nothing is removed;
   // rmSync removes the links inside as links.
   __fs_rmtree__: (p) => {
-    const path = dec.decode(bytesOf(p));
     try {
-      if (!fs.lstatSync(path).isDirectory()) errno = WASI.ENOTDIR;
-      else {
-        fs.rmSync(path, { recursive: true });
-        errno = 0;
-      }
+      const root = rmtreeRoot(dec.decode(bytesOf(p)));
+      errno = typeof root === "number" ? root : 0;
+      if (errno === 0) fs.rmSync(root, { recursive: true });
     } catch (e) {
       errno = errnoOf("__fs_rmtree__", e);
     }
