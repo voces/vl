@@ -91,8 +91,8 @@ path that still decides part of the fact), **planned** (a proposal).
 | [`fnrep`](fnrep/README.md) | every class of function-holding places joined by moves has exactly one representation | partial |
 | [`union-arms`](union-arms/README.md) | a union value's layout is a pure function of its type, and `is` reads its tag | partial |
 | [`rep`](rep/README.md) | a value's wasm type is a function of its rep alone, over an exhaustive match | partial |
-| [`records`](records/README.md) | a record's layout is its name-sorted row; width is a prefix subtype; a delivery never copies | built |
-| [`collections`](collections/README.md) | lists are a header over a typed backing; maps are insertion-ordered per key kind with JS-Map walks | built |
+| [`records`](records/README.md) | a record's layout is its name-sorted row; a wider record stands in by prefix subtype or a reader specialised to its row; a delivery never copies | built |
+| [`collections`](collections/README.md) | lists are a header over a typed backing; maps are insertion-ordered per key kind with JS-Map walks | partial |
 | [`strings`](strings.md) | a string is an immutable UTF-8 slice view; building a string is a lowering, never a spelling | built |
 | [`num-lits`](num-lits.md) | a numeric literal or constant tree is evaluated exactly and rounded once, at its use's width | partial |
 | [`effects`](effects.md) | a call's write effect summarises what it may run; a narrowing dies only by a write that reaches it | partial |
@@ -146,5 +146,5 @@ program compiled by the previous seed.
   acceptance it becomes a level-1 page and a row above; on rejection it is deleted, with the
   reason in `DECISIONS.md`.
 - **Rows.** An inventory row's `Mechanism:` line names one id from the table above (or proposes
-  one), so `vl run scripts/inventory/mechanisms.vl` counts the open defects against each
+  one), so `vl run scripts/inventory/ls.vl -- --status open --by-mechanism` counts the open defects against each
   mechanism. Owners and order are in `ROADMAP.md`.
