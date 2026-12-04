@@ -1100,10 +1100,12 @@ import {
   TY_NEVER,
   TY_NUL_STR,
   TY_STR,
+  TyNullable,
   TyObj,
   mkNullableTy,
   mkObjTy,
   tyAt,
+  tyHasInferHole,
   tyIsRecord,
   tyScalarBasePrim,
 } from "./check_types"
@@ -11604,6 +11606,9 @@ function mapSetStageLeads(
 // A `.pop()` at a value position over any list legacy pops (`popAnyPlanOf`): its receiver, then
 // legacy's scalar pop tail (`popScalarTail`). A ref or string list is legacy's.
 function popValueRhs(b: i32[], m: Member, ix: i32): Rhs {
+  if popRecvNeverWritten(m.memObj, ix) {
+    return neverWrittenRead(b, [m.memObj], ix)
+  }
   if popAnyPlanOf(ix, ibFnIx) == null { return missRhs("method pop") }
   const v = irBExpr(b, m.memObj)
   if ibMiss != "" { return missRhsKept() }
@@ -11614,9 +11619,40 @@ function popValueRhs(b: i32[], m: Member, ix: i32): Rhs {
   return r
 }
 
+// Whether `pop`/`get` call `ix` over `recv`, a binding of an un-annotated `[]`, reads an element
+// nothing filled (typed `_ | null`): no write ever typed it, so the list is empty forever (D18406).
+function popRecvNeverWritten(recv: i32, ix: i32): boolean {
+  const r = unwrapParen(recv)
+  if r < 0 || r >= P.nodes.length || !(nodeAt(r) is Ident) { return false }
+  const d = identDeclOf(r)
+  const dn = if d >= 0 { nodeAt(d) } else { null }
+  if !(dn is LetDecl) || dn.letType >= 0 || dn.letInit < 0 { return false }
+  const init = nodeAt(unwrapParen(dn.letInit))
+  if !(init is ArrayLit) || init.arrElems.length > 0 { return false }
+  // `_` is an inner with no type, or an inference hole nothing filled.
+  const t = nodeTyInOf(ix, ibFnIx)
+  const tn = if t >= 0 { tyAt(t) } else { null }
+  return tn is TyNullable && (tn.nInner < 0 || tyHasInferHole(tn.nInner))
+}
+
+// The `null` a never-written list's `pop` or `get` at `ix` reads: `ops` (the receiver, an index)
+// written for their effects and dropped, then the null `ix` delivers.
+function neverWrittenRead(b: i32[], ops: i32[], ix: i32): Rhs {
+  for o in ops {
+    const v = irBExpr(b, o)
+    if ibMiss != "" { return missRhsKept() }
+    irBNode(b, { dpV: v }, -1, ibNoValue, ix)
+  }
+  const r: Rhs = { nuAt: ix, nuOwn: nullOwnAt(ix, ibFnIx), nuRead: [] }
+  return r
+}
+
 // A list `.get(i)` on legacy's arm, `.pop`'s body with a bound (`emitPop`): the receiver, then the
 // index, which legacy writes from the call twice, so only an index it re-reads in place is taken.
 function getValueRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
+  if popRecvNeverWritten(m.memObj, ix) {
+    return neverWrittenRead(b, [m.memObj, c.callArgs[0]], ix)
+  }
   if popAnyPlanOf(ix, ibFnIx) == null { return missRhs("method get") }
   const reRead = listGetIdxReReadable(c.callArgs[0])
   const la = b.length
