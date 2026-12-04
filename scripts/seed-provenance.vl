@@ -10,94 +10,20 @@
 // Identities, never timestamps. Run from the checkout root: paths resolve against the
 // working directory. VL has no stderr sink, so everything prints to stdout.
 
-import { IoError, listDir, readFile, readTextFile, writeTextFile } from "std:fs"
+import { IoError, writeTextFile } from "std:fs"
 import { exit, runProgram } from "std:process"
 import { programArgs } from "std:args"
 import { Utf8Error, decodeUtf8Lossy } from "std:utf8"
 import { toString } from "std:fmt"
-import { encodeHexI64 } from "std:bytes"
-import { insert } from "std:array"
-import { endsWith, join, split, startsWith } from "std:str"
-import { die, findFrom, stripWs, wsLen } from "./lib/common"
+import {} from "std:bytes"
+import {} from "std:array"
+import { join, startsWith } from "std:str"
+import { die, findFrom, stripWs } from "./lib/common"
+import { recordedIdentity, sourceIdentity } from "./lib/seed-identity"
 
 const SEED = "build/vl-compiler.wasm"
 const ROOT = "."
 const SELF_TEST_SRC = "// a compiler source whose bytes are the whole point\n"
-
-function fnvFeed(h0: i64, data: u8[]): i64 {
-  let h = h0
-  let i = 0
-  while i < data.length {
-    h = (h ^ (data[i] as i64)) * 1099511628211
-    i = i + 1
-  }
-  return h
-}
-
-// FNV-1a over every `compiler/*.vl` in sorted name order, and how many there were.
-type Identity = { hash: string, files: i32 }
-
-function under(root: string, name: string): string {
-  if root == "." { return name }
-  return root + "/" + name
-}
-
-// `names` in byte order (UTF-8 byte order is code point order, as Python's `sorted`).
-function sortNames(names: string[]): string[] {
-  const out: string[] = []
-  for n in names {
-    let at = out.length
-    while at > 0 && n < out[at - 1] { at = at - 1 }
-    out.insert(at, n)
-  }
-  return out
-}
-
-function sourceIdentity(root: string): Identity {
-  const dir = under(root, "compiler")
-  const listed = listDir(dir)
-  if listed is IoError {
-    die("seed-provenance: cannot list \{dir} (\{listed.msg})", 1)
-    return { hash: "", files: 0 }
-  }
-  const all: string[] = []
-  for n in listed {
-    if endsWith(n, ".vl") { all.push(n) }
-  }
-  const names = sortNames(all)
-  const zero: u8[] = [0]
-  let h: i64 = -3750763034362895579
-  for n in names {
-    const src = readFile(dir + "/" + n)
-    if src is IoError {
-      die("seed-provenance: cannot read \{dir}/\{n} (\{src.msg})", 1)
-      return { hash: "", files: 0 }
-    }
-    h = fnvFeed(h, n.bytes())
-    h = fnvFeed(h, zero)
-    h = fnvFeed(h, toString(src.length).bytes())
-    h = fnvFeed(h, zero)
-    h = fnvFeed(h, src)
-    h = fnvFeed(h, zero)
-  }
-  return { hash: encodeHexI64(h), files: names.length }
-}
-
-// What `refresh-compiler.sh` wrote: the first non-blank, non-`#` line's first word, or ""
-// when the seed has no recorded provenance.
-function recordedIdentity(sidecar: string): string {
-  const t = readTextFile(sidecar)
-  if t is IoError { return "" }
-  for raw in t.split("\n") {
-    const line = stripWs(raw)
-    if line != "" && !startsWith(line, "#") {
-      let e = 0
-      while e < line.length && wsLen(line, e) == 0 { e = e + 1 }
-      return line.slice(0, e)
-    }
-  }
-  return ""
-}
 
 // The verdict (`match`, `differ` or `unknown`) and the summary line. `sabotage` forces
 // `match`, which is how the self-test proves its specimens would notice a guard that stopped
@@ -106,7 +32,7 @@ type Verdict = { status: string, line: string }
 
 function check(root: string, sidecar: string, sabotage: boolean): Verdict {
   if sabotage { return { status: "match", line: "sabotaged" } }
-  const have = sourceIdentity(root)
+  const have = sourceIdentity(root, "seed-provenance")
   const want = recordedIdentity(sidecar)
   const n = toString(have.files)
   if want == "" {
@@ -189,7 +115,10 @@ function specimen(writeSidecar: boolean, mutate: string): string {
   sh("mkdir", ["-p", d + "/compiler", d + "/build"])
   put(d + "/compiler/entry.vl", SELF_TEST_SRC)
   if writeSidecar {
-    put(d + "/build/vl-compiler.wasm.src", sourceIdentity(d).hash + "\n")
+    put(
+      d + "/build/vl-compiler.wasm.src",
+      sourceIdentity(d, "seed-provenance").hash + "\n",
+    )
   }
   if mutate != "" { put(d + "/compiler/entry.vl", mutate) }
   return d
@@ -269,7 +198,7 @@ function main(args: string[]): i32 {
   }
   if write {
     const side = seed + ".src"
-    const id = sourceIdentity(ROOT)
+    const id = sourceIdentity(ROOT, "seed-provenance")
     put(
       side,
       "\{id.hash}\n# fnv1a-64 over \{toString(id.files)} compiler/*.vl, `std_hash`'s fold; written by scripts/refresh-compiler.sh\n",
