@@ -871,6 +871,8 @@ It found **eight of sixteen** rows already fixed on first use. Grade the doc aga
 rather than against memory, and **run the repro verbatim**: a hand-retyped witness that
 differs in one type tells you nothing about the row.
 
+**It grades with the checkout's `build/vl-compiler.wasm`; `vl run --compiler <seed>` picks only the seed that runs the checker**, so an A/B grades the base side by running it in a checkout whose `build/` holds the base seed (INST-7, 2026-12-04: four PRs' "on both seeds" lines graded the candidate twice).
+
 **Pass `--strict`, and read all FOUR columns.** Without it a row the checker cannot grade at
 all — no `Repro:` block, or a status line naming no outcome in its vocabulary — is reported
 in the fourth column and the script still **exits 0**. So `94 graded · 94 as filed · 0 MOVED

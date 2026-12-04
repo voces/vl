@@ -1,0 +1,123 @@
+// Dead-function elimination (`dfeLiveSlots`, compiler/emit_sections.vl) keeps every function a
+// program can call and drops the rest before any index is assigned. Each case reaches one
+// function through a single route (an operator, an index, a getter, a method call, a value, a
+// const cell, a minted compare) beside an `unused*` function nothing calls: the program prints
+// its answer, the `--names` build keeps the reached function and lists no `unused*` one.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { endsWith, join, startsWith, trim } from "std:str"
+import { env, runIn, scratchDir, writeIn } from "./support/harness"
+import { functionNames, moduleBytes } from "./support/wasm"
+
+type Case = { name: string, src: string, out: string, kept: string }
+
+const CASES: Case[] = [
+  {
+    name: "an operator function, reached only by `+`",
+    src: "type V = { a: i32 }\nfunction \"+\"(self: V, o: V): i32 { return self.a + o.a }\nfunction unusedOp(x: i32): i32 { return x }\nconst p: V = { a: 2 }\nconst q: V = { a: 3 }\nprint(p + q)\n",
+    out: "5",
+    kept: "+",
+  },
+  {
+    name: "an index operator, reached only by `v[i]`",
+    src: "type V = { a: i32 }\nfunction \"[]\"(self: V, i: i32): i32 { return self.a * 10 + i }\nfunction unusedIdx(x: i32): i32 { return x }\nconst v: V = { a: 4 }\nprint(v[2])\n",
+    out: "42",
+    kept: "[]",
+  },
+  {
+    name: "a getter, reached only by a member read",
+    src: "type V = new { a: i32 }\nget twice(self: V): i32 { return self.a * 2 }\nfunction unusedGet(x: i32): i32 { return x }\nconst v: V = { a: 21 }\nprint(v.twice)\n",
+    out: "42",
+    kept: "twice",
+  },
+  {
+    name: "a self-function, reached only by a method call",
+    src: "type V = { a: i32 }\nfunction bump(self: V): i32 { return self.a + 1 }\nfunction unusedUfcs(x: i32): i32 { return x }\nconst v: V = { a: 6 }\nprint(v.bump())\n",
+    out: "7",
+    kept: "bump",
+  },
+  {
+    name: "a function reached only as a value",
+    src: "function sq(x: i32): i32 { return x * x }\nfunction unusedClo(x: i32): i32 { return x }\nfunction apply(f: (x: i32) => i32, x: i32): i32 { return f(x) }\nprint(apply(sq, 7))\n",
+    out: "49",
+    kept: "sq",
+  },
+  {
+    name: "a function reached only through a const cell the start reads",
+    src: "function inner(): i32 { return 11 }\nfunction seed(): i32 { return inner() }\nfunction unusedCell(x: i32): i32 { return x }\nconst base = seed() * 2\nprint(base)\n",
+    out: "22",
+    kept: "inner",
+  },
+  {
+    name: "a recursive record's minted compare, reached only by `==`",
+    src: "type Node = { v: i32, next: Node | null }\nfunction unusedEq(x: i32): i32 { return x }\nconst a: Node = { v: 1, next: { v: 2, next: null } }\nconst b: Node = { v: 1, next: { v: 2, next: null } }\nprint(a == b)\n",
+    out: "true",
+    kept: "",
+  },
+]
+
+// A name up to its first `@` or `$`.
+function base(n: string): string {
+  let i = 0
+  while i < n.length {
+    if n[i] == 64 || n[i] == 36 { return n.slice(0, i) }
+    i = i + 1
+  }
+  return n
+}
+
+let k = 0
+for c in CASES {
+  const tag = "dfe-\{k}"
+  it("dfe: " + c.name, () => {
+    const dir = scratchDir(tag)
+    writeIn(dir, "p.vl", c.src)
+    const b = runIn(
+      dir,
+      [
+        env("VL_BIN"),
+        "build",
+        "--names",
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+        "p.vl",
+        "-o",
+        "p.wasm",
+      ],
+    )
+    if b.code != 0 {
+      fail(
+        "want the build to succeed, got exit \{b.code}:\n"
+          + decodeUtf8Lossy(b.stderr),
+      )
+    }
+    const r = runIn(dir, [env("VL_BIN"), "run", "p.wasm"])
+    const out = trim(decodeUtf8Lossy(r.stdout))
+    if r.code != 0 || out != c.out {
+      fail(
+        "want output "
+          + c.out
+          + ", got exit \{r.code}: "
+          + out
+          + "\n"
+          + decodeUtf8Lossy(r.stderr),
+      )
+    }
+    const names: string[] = []
+    for f in functionNames(moduleBytes(dir + "/p.wasm")) { names.push(f.name) }
+    for n in names {
+      if startsWith(base(n), "unused") {
+        fail("want no unused* function, got: " + join(names, ", "))
+      }
+    }
+    if c.kept != "" {
+      let found = false
+      for n in names {
+        if endsWith(base(n), c.kept) { found = true }
+      }
+      if !found { fail("want " + c.kept + " kept, got: " + join(names, ", ")) }
+    }
+  })
+  k = k + 1
+}
