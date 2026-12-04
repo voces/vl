@@ -124,6 +124,12 @@ The parts:
 * The census, the corpus files and named sets: [`rules-census.md`](docs/internals/rules-census.md).
   The seed-size, generated-code, self-compile fuel, architecture and late-demand ratchets:
   [`rules-ratchets.md`](docs/internals/rules-ratchets.md).
+* **The compiler shrinks** (coordinator ruling, 2026-12-04). (1) A compiler PR is net ≤ 0 in
+  `compiler-lines`, or its ledger line names the plan step AND the PR that deletes what it
+  supersedes, and that deletion is the lane's next PR. (2) A pure addition needs a measured payoff:
+  a clause-1 fix, an owed capability no general step covers, or ≥ 1% self-compile fuel or paired
+  wall, measured before coding. (3) Generalise before adding: show why an existing mechanism
+  cannot carry it; a parallel rewrite is refused. Rows and the PR-body line: `merge-queue.md` §READY.
 
 Why: [evidence](docs/internals/working-rules-evidence.md#gates).
 
