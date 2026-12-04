@@ -14675,3 +14675,19 @@ CI cache.
 
 **Ruled by** the coordinator (2026-12-03): the IC-8 PR series with gate 4 kept, and the trial
 week's `sample:4` schedule and mismatch procedure. The owner may overrule.
+
+## The rmtree floor refuses a root, the home directory and a strict ancestor of the cwd (coordinator ruled, 2026-12-04) — IC-10
+
+`__fs_rmtree__`, in the native host and the JS shim alike, answers `EINVAL` and removes nothing
+for a directory that resolves to a filesystem root, the home directory, or a strict ancestor of
+the cwd, independently of std's own checks.
+
+- Why: #11710's engine test row `removeTree("/")` was safe only while std's guard held. A red
+  control that removed that guard deleted `/etc` in a lane's container. A destructive floor must
+  not depend on its one caller being correct.
+- Why the cwd itself is allowed: removing the directory you work in is a legitimate cleanup.
+  Its ancestors are not.
+- Tests call only the check (`rmtree_root`, `rmtreeRoot`), never a remove, so a regressed guard
+  reds without deleting anything.
+
+**Ruled by** the coordinator (2026-12-04), on IC-10's proposal. The owner may overrule.

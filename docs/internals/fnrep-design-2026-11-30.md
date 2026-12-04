@@ -358,6 +358,10 @@ included, coordinator ruling 2026-12-03 on FNREP-12). The body names each row (f
 mechanism), and each is retired at R3. A row of any other mechanism, or a re-typed program whose
 output changes, still reds and needs its own ruling. FNREP-11 (`held-higher`) was the first: two
 rows in `tests/cases/functions/fn-type-param-names-positions.vl`.
+A named-function leaf is the same mechanism (coordinator ruling, 2026-12-03, on R4a): a row
+`fnrep N {nine} why=nofact` in `tests/cases/closures/generic-fn-value-bare-return-and-alias-to-hole-param.vl`,
+where R4a lifts `deliver() { return nine }`'s one-member result class. It is accepted on the same
+terms and retired at R3.
 
 ## 3. R1: the shadow
 
@@ -586,6 +590,32 @@ R4's result-place change must satisfy, its acceptance list:
   result's agreement is its function type's `fnRet`, not the function type.
 - **Value units stay held** until the place half lands: a value call types its result by the
   callee value's function type, the class of the function value itself (D18378–D18380).
+
+**R4a: a decided result's storage is a table the builder reads** (coordinator rulings,
+2026-12-03). The decision writes each lifted unit's result storage type into `resStore`
+(`ir_fnrep.vl`). `resultTy` and the header's `fnOwnResultKind` read it first, through one helper,
+`fnrepResultTyOf`. A unit without an entry keeps today's chain (the boundary rule), and that
+helper is deleted once the holds reach 0. The function node is not re-typed. The lift covers
+units that only direct calls reach, which the decision holds apart:
+
+| hold | what it keeps at today's storage |
+| --- | --- |
+| `held-result` | a value unit (`valueDecls`) or a lambda; R4b |
+| `held-result-maker` | a maker, whose instances `emit_mono` builds at its result before the decision |
+| `held-result-declined-caller` | a unit a declined (legacy-emitted) unit calls |
+| `held-result-call` | a direct call's node, in its caller's frame, that does not read as the class's storage (`resultsAgree`) |
+| `held-result-return` | a unit returning anything but a name or a function literal: a value `if`'s arms and an assignment lower at their own storage ([D18390](inventory/D18390.md), D18388) |
+| `held-result-callee` | a unit with a direct call that is another call's callee: the one-member flip dispatch drops its callee as a statement no position orders ([D18391](inventory/D18391.md)) |
+| `held-result-hole` | a class with a hole member that also holds a parameter its unit annotates: a hole member has no closure core at the declared signature ([D18402](inventory/D18402.md)); released by building that core |
+
+The planned R4a-1, which made each return-expression kind deliver at the result's rep, was
+dropped as a separate change; its hazard is `held-result-return` (coordinator rulings,
+2026-12-03). The matrix found both last holds' cells (`census/r4a-result-holds.json`).
+D18385–D18387 are held by them again and run. Next in this lane: D18391's fix lifts
+`held-result-callee`, then D18390's lifts `held-result-return`, each graded on matrix shards 4 and
+5. RV's breakers, re-derived on `e800bf7a` (56 of the 3,421 `tests/cases`
+programs containing `=>`), are R4a's and R4b's acceptance set:
+[`scripts/fnrep-shadow/result-rv-breakers.txt`](../../scripts/fnrep-shadow/result-rv-breakers.txt).
 
 **R2's sets and INST, by program.** Joined with INST-P4's substitution census (branch
 `inst-p4-census-data`, master `296145af`). Its group **A3** (a function-typed reference no
