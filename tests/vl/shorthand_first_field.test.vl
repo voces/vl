@@ -1,0 +1,167 @@
+// D3475 (sunpa SP-001): braces opening `{ name, …` are an object literal in every value position:
+// a `return`, after statements, an `if`/`else` branch, a `match` arm and an arrow body, with a keyed
+// second field, all shorthand, a trailing comma, across lines and nested. `vl fmt` keeps a
+// shorthand field as written (D3478), including the comma that makes a lone `{ id, }` an object
+// rather than a block; the formatted source must be a fixed point and print the same. The guards
+// that a lone `{ name }` stays a block live in `tests/cases/parser/shorthand-lone-name-*.vl`.
+
+import { fail, it } from "std:test"
+import { join } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { ProcessOutput, runProgram } from "std:process"
+import { env, scratchDir, vl, writeIn } from "./support/harness"
+
+const SRC = join(
+  [
+    "type P = { id: i32, x: f64 }",
+    "type Q = { id: i32 }",
+    "type N = { id: i32, p: P }",
+    "function make(id: i32, x: f64): P {",
+    "  return { id, x: x }",
+    "}",
+    "function makeShort(id: i32, x: f64): P {",
+    "  return { id, x }",
+    "}",
+    "function makeTrailing(id: i32): Q {",
+    "  return { id, }",
+    "}",
+    "function makeLines(id: i32, x: f64): P {",
+    "  return {",
+    "    id,",
+    "    x,",
+    "  }",
+    "}",
+    "function makeAfterStmt(id: i32, x: f64): P {",
+    "  const y = x * 2.0",
+    "  return { id, x: y }",
+    "}",
+    "function pick(id: i32, x: f64, b: boolean): P {",
+    "  return if b { id, x } else { id, x: 0.0 }",
+    "}",
+    "function arm(id: i32, x: f64, k: i32): P {",
+    "  return match k {",
+    "    1 => { id, x: 1.0 },",
+    "    _ => { id, x },",
+    "  }",
+    "}",
+    "function nest(id: i32, x: f64): N {",
+    "  return { id, p: { id, x } }",
+    "}",
+    "function show(p: P) { return \"\\{p.id} \\{p.x}\" }",
+    "const id = 7",
+    "const x = 2.5",
+    "print(show(make(id, x)))",
+    "print(show(makeShort(id, x)))",
+    "print(makeTrailing(id).id)",
+    "print(show(makeLines(id, x)))",
+    "print(show(makeAfterStmt(id, x)))",
+    "print(show(pick(id, x, true)))",
+    "print(show(pick(id, x, false)))",
+    "print(show(arm(id, x, 1)))",
+    "print(show(arm(id, x, 2)))",
+    "const n = nest(id, x)",
+    "print(\"\\{n.id} \\{show(n.p)}\")",
+    "const lam = (id: i32, x: f64): P => { id, x }",
+    "print(show(lam(1, 1.5)))",
+    "const lamLines = (id: i32, x: f64): P => {",
+    "  return {",
+    "    id,",
+    "    x: x + 1.0,",
+    "  }",
+    "}",
+    "print(show(lamLines(2, 1.5)))",
+    "",
+  ],
+  "\n",
+)
+
+const WANT = join(
+  [
+    "7 2.5",
+    "7 2.5",
+    "7",
+    "7 2.5",
+    "7 5",
+    "7 2.5",
+    "7 0",
+    "7 1",
+    "7 2.5",
+    "7 7 2.5",
+    "1 1.5",
+    "2 2.5",
+    "",
+  ],
+  "\n",
+)
+
+type Ran = { code: i32, out: string, err: string }
+
+function ran(r: ProcessOutput): Ran {
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+// `vl fmt` reading `file` on its stdin: std:process gives a child no stdin, so `sh` redirects
+// it, with every path passed as a positional argument rather than spliced into the script.
+function fmtStdin(file: string): Ran {
+  const r = runProgram(
+    "sh",
+    [
+      "-c",
+      "exec \"$0\" fmt --compiler \"$1\" < \"$2\"",
+      env("VL_BIN"),
+      env("VL_COMPILER_WASM"),
+      file,
+    ],
+  )
+  if r is ProcessOutput { return ran(r) }
+  fail("could not start sh: " + r.msg)
+}
+
+it(
+  "D3475: a value opening with a shorthand field is an object, and its formatted form agrees",
+  () => {
+    const dir = scratchDir("shorthand-first")
+    const a = writeIn(dir, "a.vl", SRC)
+    const ra = ran(vl(["run", a, "--compiler", env("VL_COMPILER_WASM")]))
+    if ra.code != 0 || ra.out != WANT {
+      fail(
+        "the shorthand spelling: want rc 0 and \""
+          + WANT
+          + "\", got rc \{ra.code} and \""
+          + ra.out
+          + "\"\n"
+          + ra.err,
+      )
+    }
+    const f = fmtStdin(a)
+    if f.code != 0 { fail("vl fmt rejected it (rc \{f.code}):\n" + f.err) }
+    for kept in [
+      "{ id, x: x }", "return { id, }", "return { id, p: { id, x } }",
+      "=> { id, x }",
+    ] {
+      if !f.out.includes(kept) {
+        fail("want the formatted source to hold `" + kept + "`, got:\n" + f.out)
+      }
+    }
+    const b = writeIn(dir, "b.vl", f.out)
+    const again = fmtStdin(b)
+    if again.out != f.out {
+      fail("the formatted form is not a fixed point:\n" + again.out)
+    }
+    const rb = ran(vl(["run", b, "--compiler", env("VL_COMPILER_WASM")]))
+    if rb.code != 0 || rb.out != WANT {
+      fail(
+        "the formatted spelling: want rc 0 and \""
+          + WANT
+          + "\", got rc \{rb.code} and \""
+          + rb.out
+          + "\"\n"
+          + rb.err,
+      )
+    }
+  },
+)

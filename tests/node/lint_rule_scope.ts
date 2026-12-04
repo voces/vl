@@ -1,27 +1,16 @@
-// A lint rule that enforces the VL tree's own policy fires only inside that tree.
-//
-// Every code `compiler/lint.vl` emits is classified in docs/internals/lint-rule-scope.md
-// as LANGUAGE (useful to any VL user) or INTERNAL (the repo's own policy, ratcheted by
-// a script under `scripts/`). The INTERNAL ones decline for any path their ratchet does
-// not cover — and a file outside any VL checkout reaches `lint()` with the path "",
-// which no ratchet covers. That was not so: the comment rules excluded only `std/`, so
-// a consumer's `vl check` and editor both reported `comment-shouting` against a rubric
-// in a repo the consumer does not have.
-//
-// One fixture trips every INTERNAL code when it sits at `compiler/x.vl`, plus
-// `prefer-const` as the LANGUAGE control. Three placements, each through both faces:
-// the CLI (`vl check`, relative to a temp root, the shape lint-self.sh uses; and by
-// absolute path, the shape a consumer uses) and the editor (`wasmChecker.lint`, fed
-// the path `lintPathFor` answers — undefined outside a checkout).
-//
-// The CLI half is env-gated (`SELFHOST_NATIVE_ALIGN=1`) and needs the binary; the
-// editor half needs only the seed.
-//
-// @test-timing native
+// A lint rule that enforces the VL tree's own policy fires only inside that tree, seen from the
+// editor: `wasmChecker.lint` fed the path `lintPathFor` answers (undefined outside a checkout,
+// so "" in the seed). The CLI face is tests/vl/lint_rule_scope.test.vl; the rule classes are in
+// docs/internals/lint-rule-scope.md. One fixture trips every INTERNAL code at `compiler/x.vl`,
+// with `prefer-const` as the LANGUAGE control.
 
-import { loadWasmChecker } from "../lsp/src/wasmCheckerNode.ts";
-import { lintPathFor, resetVlRootCache } from "../lsp/src/vlRoot.ts";
-import { COMPILER, exists, nativeEnv, VL } from "./support/tree.ts";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
+import { lintPathFor, resetVlRootCache } from "../../lsp/src/vlRoot.ts";
+import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 
 /** The INTERNAL codes this fixture trips under `compiler/`. `comment-block-too-long`,
  * `comment-history` and `comment-shouting` share one block; the measurement line
@@ -130,91 +119,26 @@ const wantInTree = (where: string, codes: Codes) => {
   }
 };
 
-const withTree = async (fn: (dir: string) => Promise<void> | void) => {
-  const dir = await Deno.makeTempDir({ prefix: "vl_lint_rule_scope_" });
+const withTree = (fn: (dir: string) => void) => {
+  const dir = mkdtempSync(join(tmpdir(), "vl_lint_rule_scope_"));
   try {
-    await Deno.mkdir(`${dir}/compiler`);
-    await Deno.mkdir(`${dir}/src/compiler`, { recursive: true });
-    await Deno.writeTextFile(`${dir}/compiler/x.vl`, FIXTURE);
-    await Deno.writeTextFile(`${dir}/src/compiler/x.vl`, FIXTURE);
-    await Deno.writeTextFile(`${dir}/main.vl`, FIXTURE);
-    await fn(dir);
+    mkdirSync(`${dir}/compiler`);
+    mkdirSync(`${dir}/src/compiler`, { recursive: true });
+    writeFileSync(`${dir}/compiler/x.vl`, FIXTURE);
+    writeFileSync(`${dir}/src/compiler/x.vl`, FIXTURE);
+    writeFileSync(`${dir}/main.vl`, FIXTURE);
+    fn(dir);
   } finally {
-    await Deno.remove(dir, { recursive: true });
+    rmSync(dir, { recursive: true, force: true });
   }
 };
-
-// ── the CLI face ────────────────────────────────────────────────────────────
-
-const GATED = Deno.env.get("SELFHOST_NATIVE_ALIGN") === "1";
-const CLI = GATED && exists(VL) && exists(COMPILER);
-if (GATED && !CLI) {
-  console.warn(
-    "[vl-lint-rule-scope] CLI half skipped — missing vl binary or seed wasm.",
-  );
-}
-
-const cliCodes = async (cwd: string, target: string): Promise<Codes> => {
-  const { code, stdout, stderr } = await new Deno.Command(VL, {
-    args: [
-      "check",
-      target,
-      "--severity",
-      "info",
-      "--json",
-      "--compiler",
-      COMPILER,
-    ],
-    cwd,
-    stdout: "piped",
-    stderr: "piped",
-    env: nativeEnv({ NO_COLOR: "1" }),
-  }).output();
-  if (code > 1) {
-    throw new Error(
-      `vl check ${target} exited ${code}: ${new TextDecoder().decode(stderr)}`,
-    );
-  }
-  const all = JSON.parse(new TextDecoder().decode(stdout)) as {
-    code?: string;
-  }[];
-  return new Set(all.map((d) => d.code ?? ""));
-};
-
-Deno.test({
-  name:
-    "lint rule scope (CLI): a consumer path and a foreign src/compiler/ get no INTERNAL code; compiler/ does",
-  ignore: !CLI,
-  fn: () =>
-    withTree(async (dir) => {
-      // A file outside any checkout, by absolute path: `lintScopeKeyOf` answers "".
-      wantConsumer("absolute main.vl", await cliCodes("/", `${dir}/main.vl`));
-      wantConsumer(
-        "absolute src/compiler/x.vl",
-        await cliCodes("/", `${dir}/src/compiler/x.vl`),
-      );
-      // Relative to its own root, the shape a consumer runs from their project.
-      wantConsumer("relative main.vl", await cliCodes(dir, "main.vl"));
-      wantConsumer(
-        "relative src/compiler/x.vl",
-        await cliCodes(dir, "src/compiler/x.vl"),
-      );
-      wantInTree(
-        "relative compiler/x.vl",
-        await cliCodes(dir, "compiler/x.vl"),
-      );
-    }),
-});
 
 // ── the editor face ─────────────────────────────────────────────────────────
 
-const SEED = exists(COMPILER);
-
-Deno.test({
-  name:
-    "lint rule scope (editor): the path lintPathFor answers keeps INTERNAL codes out of a consumer file",
-  ignore: !SEED,
-  fn: () =>
+test(
+  "lint rule scope (editor): the path lintPathFor answers keeps INTERNAL codes out of a consumer file",
+  { skip: SEED_SKIP },
+  () =>
     withTree((dir) => {
       resetVlRootCache();
       const checker = loadWasmChecker(COMPILER, () => {})!;
@@ -234,4 +158,4 @@ Deno.test({
       // And back: a consumer file after an in-tree one sees no carried-over path.
       wantConsumer("editor, no checkout again", codesAt(undefined));
     }),
-});
+);
