@@ -142,10 +142,8 @@ vl_grade_test.ts 1
 vl_label_codemod_test.ts 1
 vl_module_gate_test.ts 1
 vl_sentinel_index_test.ts 1
-vl_shorthand_first_field_test.ts 1
 vl_simd_lane_codegen_test.ts 1
 vl_std_fs_range_test.ts 1
-vl_unbraced_body_recovery_test.ts 1
 vl_zext_load_fold_test.ts 1
 vl_closure_lift_shape_test.ts 0.9
 vl_compiler_trap_banner_test.ts 0.9
@@ -158,9 +156,6 @@ vl_alloc_census_sites_test.ts 0.6
 vl_extern_test.ts 0.6
 selfhost_native_release_test.ts 0.5
 vl_addr2line_test.ts 0.4
-vl_lint_rule_scope_test.ts 0.4
-vl_fixpoint_seed_test.ts 0.1
-vl_trap_atom_message_test.ts 0.1
 '
 
 usage() { echo "usage: ci-shard.sh <native|release> <k> <n> | --check <native|release> <n>" >&2; exit 2; }

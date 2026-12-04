@@ -26,7 +26,7 @@ relative to the VL checkout or `""`:
 * **Editor** — `lintPathFor` (`lsp/src/vlRoot.ts`) walks up from the document itself for
   `compiler/entry.vl` + `std/fmt.vl`; outside a checkout it answers `undefined`, and
   `wasmChecker.lint` then commits an empty path, so the seed sees `""`. Pinned by the
-  editor half of `tests/vl_lint_rule_scope_test.ts`.
+  editor half, `tests/node/lint_rule_scope.ts`.
 
 Every INTERNAL rule now declines unless that path is under a tree its ratchet covers, so
 `""` and an unrelated project's `src/compiler/x.vl` both get none of them.
