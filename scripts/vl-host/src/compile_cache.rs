@@ -19,7 +19,9 @@
 // transcript, whose result is the final module and its source map. Kind `check` is one
 // whole `vl check` invocation: its transcript is every module read and directory listing of
 // the run and its pool workers, as a set, and its result is the printed text and the exit
-// code. A check that wrote a file or read stdin stores nothing.
+// code. A check that wrote a file or read stdin stores nothing. Kind `args` is the seed's parse
+// of a `vl run`/`build`/`seed`/`std` command line, with the same result; one that asked the host
+// about a file stores nothing. Its entries live in `<cache>/args/`.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -39,7 +41,9 @@ const MANIFEST_KEEP: usize = 4;
 const MANIFEST_MAGIC: &str = "VLCM1";
 const RESULT_MAGIC: &[u8; 8] = b"VLCR0001";
 
-/// Invisible to every output: the cache's own controls and the Cranelift module cache's.
+/// Invisible to every output: the cache's own controls, the Cranelift module cache's, and
+/// `VL_JOBS`, which sizes a pool whose report is byte-identical to one instance's
+/// (tests/vl_check_dir_test.ts, tests/vl_test_runner_test.ts).
 const INERT: &[&str] = &[
     "VL_CACHE_DIR",
     "VL_CACHE_MAX_MB",
@@ -47,6 +51,7 @@ const INERT: &[&str] = &[
     "VL_COMPILE_CACHE_MAX_MB",
     "VL_COMPILE_CACHE_TRACE",
     "VL_COMPILE_CACHE_VERIFY",
+    "VL_JOBS",
     "VL_NO_CACHE",
 ];
 
@@ -239,10 +244,14 @@ pub struct Action {
     shared: bool,
 }
 
-/// The trace prefix of an action kind: the `-O` chain's lines read `-O hit`, `-O miss`, …,
-/// so a build that runs both actions reports each.
+/// The trace prefix of an action kind: the `-O` chain's lines read `-O hit`, `-O miss`, …, and
+/// the command-line parse's `args hit`, …, so a command that runs several actions reports each.
 fn tag_of(kind: &str) -> &'static str {
-    if kind == "opt" { "-O " } else { "" }
+    match kind {
+        "opt" => "-O ",
+        "args" => "args ",
+        _ => "",
+    }
 }
 
 /// One length-prefixed field of a key, so no two field lists hash alike.
@@ -358,7 +367,9 @@ impl Action {
             }
         };
         let root = user_cache_root()?;
-        let dir = root.join("compile");
+        // The command-line parse's small entries live apart, so they neither prune nor crowd
+        // the compiles' entries.
+        let dir = root.join(if kind == "args" { "args" } else { "compile" });
         if private_cache_dir(&root).is_err() || private_cache_dir(&dir).is_err() {
             trace(&format!("{tag}off (unsafe dir)"));
             return None;

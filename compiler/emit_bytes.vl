@@ -6,6 +6,7 @@
 
 import { f32Bytes, f64Bytes, gIeeeOverflow } from "./emit_bignum"
 import { i32ListHas } from "./listutil"
+import { i32ToStr } from "./ast"
 import {
   MAP_KEY_F64,
   MAP_KEY_I32,
@@ -163,6 +164,7 @@ import {
   localIsRef,
   localStructIdx,
   localUnset,
+  mNextType,
   maFoldScratchBase,
   mapF64Ty,
   mapI32Ty,
@@ -3398,6 +3400,22 @@ export function nulScalarListFieldWrapHeap(code: i32, row: i32): i32 {
   if code == FC_NUL_U8_LIST { return pkWrapAt(row) }
   return -1
 }
+// Writes heap type index `ix` a ref valtype names; fails the emit when no heap type sits at `ix`,
+// so a row or local whose type nothing minted is an internal error, not an invalid module.
+function wHeapRef(ix: i32) {
+  wSLEB(ix)
+  if ix < 0 || ix >= mNextType {
+    return emitFail(
+      "emitProgram: a ref valtype names heap type "
+        + i32ToStr(ix)
+        + ", which no heap type was allocated at ("
+        + i32ToStr(mNextType)
+        + " allocated)",
+    )
+  }
+  return 0
+}
+
 // The wasm storage valtype of a struct/union-variant field, from the field's type code
 // and ref-table slot — the one table both `emitTypeSection`'s field list and the D1510
 // order-stash local read, so the two cannot disagree. `emitFail` does not halt, so an
@@ -3405,10 +3423,10 @@ export function nulScalarListFieldWrapHeap(code: i32, row: i32): i32 {
 export function pushFieldStorage(code: i32, refSlot: i32) {
   if code == FC_STR {
     wU8(100)
-    wSLEB(sTy())
+    wHeapRef(sTy())
   } else if code == FC_I32_LIST {
     wU8(100)
-    wSLEB(lTy())
+    wHeapRef(lTy())
   } else if code == FC_REF_LIST {
     if refSlot < 0 || refSlot >= rlWrapIdx.length {
       wU8(127)
@@ -3417,13 +3435,13 @@ export function pushFieldStorage(code: i32, refSlot: i32) {
       )
     }
     wU8(100)
-    wSLEB(rlWrapIdx[refSlot])
+    wHeapRef(rlWrapIdx[refSlot])
   } else if code == FC_STR_LIST {
     wU8(100)
-    wSLEB(mkListTy())
+    wHeapRef(mkListTy())
   } else if code == FC_CLOSURE {
     wU8(100)
-    wSLEB(cloStructIdx)
+    wHeapRef(cloStructIdx)
   } else if code == FC_STRUCT {
     if refSlot < 0 || refSlot >= sHeapIdx.length {
       wU8(127)
@@ -3432,10 +3450,10 @@ export function pushFieldStorage(code: i32, refSlot: i32) {
       )
     }
     wU8(99)
-    wSLEB(sHeapIdx[refSlot])
+    wHeapRef(sHeapIdx[refSlot])
   } else if code == FC_UNION {
     wU8(100)
-    wSLEB(uBoxIdx)
+    wHeapRef(uBoxIdx)
   } else if code == FC_F64 {
     wU8(124)
   } else if code == FC_I64 {
@@ -3448,25 +3466,25 @@ export function pushFieldStorage(code: i32, refSlot: i32) {
     // D1008 — the packed byte list field: a non-null ref to the u8 list WRAPPER, the same
     // heap type the `u8[]` global / param / return / binding already store.
     wU8(100)
-    wSLEB(pkWrapAt(refSlot))
+    wHeapRef(pkWrapAt(refSlot))
   } else if code == FC_F64_LIST {
     wU8(100)
-    wSLEB(fl64Ty())
+    wHeapRef(fl64Ty())
   } else if code == FC_I64_LIST {
     wU8(100)
-    wSLEB(il64Ty())
+    wHeapRef(il64Ty())
   } else if code == FC_F32_LIST {
     wU8(100)
-    wSLEB(fl32Ty())
+    wHeapRef(fl32Ty())
   } else if code == FC_V128_LIST {
     wU8(100)
-    wSLEB(fl128Ty())
+    wHeapRef(fl128Ty())
   } else if code == FC_NUL_I32_LIST {
     wU8(99)
-    wSLEB(lTy())
+    wHeapRef(lTy())
   } else if nulScalarListFieldWrapHeap(code, refSlot) >= 0 {
     wU8(99)
-    wSLEB(nulScalarListFieldWrapHeap(code, refSlot))
+    wHeapRef(nulScalarListFieldWrapHeap(code, refSlot))
   } else if code == FC_NUL_REF_LIST {
     if refSlot < 0 || refSlot >= rlWrapIdx.length {
       wU8(127)
@@ -3475,19 +3493,19 @@ export function pushFieldStorage(code: i32, refSlot: i32) {
       )
     }
     wU8(99)
-    wSLEB(rlWrapIdx[refSlot])
+    wHeapRef(rlWrapIdx[refSlot])
   } else if code == FC_MAP {
     wU8(100)
-    wSLEB(mapTypeIdxOf(refSlot))
+    wHeapRef(mapTypeIdxOf(refSlot))
   } else if code == FC_NUL_MAP {
     wU8(99)
-    wSLEB(mapTypeIdxOf(refSlot))
+    wHeapRef(mapTypeIdxOf(refSlot))
   } else if code == FC_NUL_STR {
     wU8(99)
-    wSLEB(sTy())
+    wHeapRef(sTy())
   } else if code == FC_NUL_CLOSURE {
     wU8(99)
-    wSLEB(cloStructIdx)
+    wHeapRef(cloStructIdx)
   } else if code == FC_NUL_NONE {
     wU8(HT_NONE) // `nullref`, the `null` unit type's one-value slot (D4671)
   } else {
@@ -3878,99 +3896,99 @@ export function fbValtype(kind: VKind, structIdx: i32) {
     }
     "struct" | "variant" => {
       wU8(RT_REF)
-      wSLEB(sHeapIdx[si])
+      wHeapRef(sHeapIdx[si])
     }
     "list" => {
       wU8(RT_REF)
-      wSLEB(lTy())
+      wHeapRef(lTy())
     }
     "str" => {
       wU8(RT_REF)
-      wSLEB(sTy())
+      wHeapRef(sTy())
     }
     "union" => {
       wU8(RT_REF)
-      wSLEB(uBoxIdx)
+      wHeapRef(uBoxIdx)
     }
     "reflist" => {
       wU8(RT_REF)
-      wSLEB(rlWrapIdx[si])
+      wHeapRef(rlWrapIdx[si])
     }
     "map" => {
       wU8(RT_REF)
-      wSLEB(mapTypeIdxOf(si))
+      wHeapRef(mapTypeIdxOf(si))
     }
     "strlist" => {
       wU8(RT_REF)
-      wSLEB(mkListTy())
+      wHeapRef(mkListTy())
     }
     "f64list" => {
       wU8(RT_REF)
-      wSLEB(fl64Ty())
+      wHeapRef(fl64Ty())
     }
     "i64list" => {
       wU8(RT_REF)
-      wSLEB(il64Ty())
+      wHeapRef(il64Ty())
     }
     "f32list" => {
       wU8(RT_REF)
-      wSLEB(fl32Ty())
+      wHeapRef(fl32Ty())
     }
     "v128list" => {
       wU8(RT_REF)
-      wSLEB(fl128Ty())
+      wHeapRef(fl128Ty())
     }
     "u8list" => {
       wU8(RT_REF)
-      wSLEB(pkWrapAt(si)) // the packed list wrapper, its row in the slot
+      wHeapRef(pkWrapAt(si)) // the packed list wrapper, its row in the slot
     }
     "closure" => {
       wU8(RT_REF)
-      wSLEB(cloStructIdx)
+      wHeapRef(cloStructIdx)
     }
     "nulstruct" | "nulvariant" => {
       wU8(RT_REF_NULL)
-      wSLEB(sHeapIdx[si])
+      wHeapRef(sHeapIdx[si])
     }
     "nullist" => {
       wU8(RT_REF_NULL)
-      wSLEB(lTy())
+      wHeapRef(lTy())
     }
     "nulstr" => {
       wU8(RT_REF_NULL)
-      wSLEB(sTy())
+      wHeapRef(sTy())
     }
     "nulreflist" => {
       wU8(RT_REF_NULL)
-      wSLEB(rlWrapIdx[si])
+      wHeapRef(rlWrapIdx[si])
     }
     "nulclosure" => {
       wU8(RT_REF_NULL)
-      wSLEB(cloStructIdx)
+      wHeapRef(cloStructIdx)
     }
     "nulstrlist" => {
       wU8(RT_REF_NULL)
-      wSLEB(mkListTy())
+      wHeapRef(mkListTy())
     }
     "nulf64list" => {
       wU8(RT_REF_NULL)
-      wSLEB(fl64Ty())
+      wHeapRef(fl64Ty())
     }
     "nuli64list" => {
       wU8(RT_REF_NULL)
-      wSLEB(il64Ty())
+      wHeapRef(il64Ty())
     }
     "nulf32list" => {
       wU8(RT_REF_NULL)
-      wSLEB(fl32Ty())
+      wHeapRef(fl32Ty())
     }
     "nulv128list" => {
       wU8(RT_REF_NULL)
-      wSLEB(fl128Ty())
+      wHeapRef(fl128Ty())
     }
     "nulu8list" => {
       wU8(RT_REF_NULL)
-      wSLEB(pkWrapAt(structIdx))
+      wHeapRef(pkWrapAt(structIdx))
     }
     "nulmap" => {
       // `{[string]: V} | null` — the map struct ref made NULLABLE (`0x63`). The heap
@@ -3978,7 +3996,7 @@ export function fbValtype(kind: VKind, structIdx: i32) {
       // non-null `"map"` arm; only the ref nullability differs (the `struct → nulstruct`
       // relationship, hoisted to the map struct).
       wU8(RT_REF_NULL)
-      wSLEB(mapTypeIdxOf(si))
+      wHeapRef(mapTypeIdxOf(si))
     }
     "nulnone" => {
       // `nullref` — the one-byte abstract form (`0x71`), not `0x63 <typeidx>`: `none` is

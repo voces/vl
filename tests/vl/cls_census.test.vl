@@ -1,0 +1,115 @@
+// `$VL_CLS_CENSUS=1`, the classifier phase census (`compiler/emit_cls_census.vl`): armed, a
+// compile prints one `[cls] <path>: <fn>\t<site>\t<phase>\t<n>` row per classifier, call site
+// and emit phase it counted; unarmed it prints none. `scripts/classifier-census.vl` reads these
+// rows, so a host or seed that stopped printing them would leave the census reading zeros.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IoError, readTextFile } from "std:fs"
+import { indexOfFrom, join, split, startsWith } from "std:str"
+import { parseI32 } from "std:fmt"
+import { includes } from "std:array"
+import { env, runIn, scratchDir, writeIn } from "./support/harness"
+
+const PHASES = [
+  "passes", "monomorphizing", "monomorphized", "capsCached", "arenaFinal",
+]
+const PROGRAMS = [
+  "type P = { q: i32 }\nfunction mk(n: i32): P[] { return [{ q: n }] }\nfor p in mk(3) { print(p.q) }\n",
+  "function inc0(a) { return a + 1 }\nfunction mk<T>(x: T) { return { fs: [inc0], x: x } }\nconst rs = [mk(1), mk(2)]\nprint(rs[1].fs[0](rs[0].x))\n",
+  "import { filled } from \"std:array\"\nconst flags = filled<string | null>(2, null)\nprint(flags.length)\n",
+]
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+// The names `clsCensusEnter("…")` probes in compiler/emit_classify.vl.
+function probed(): string[] {
+  const t = readTextFile(root() + "/compiler/emit_classify.vl")
+  if t is IoError { fail("could not read compiler/emit_classify.vl") }
+  const out: string[] = []
+  const pat = "clsCensusEnter(\""
+  let at = indexOfFrom(t, pat, 0)
+  while at >= 0 {
+    const s = at + pat.length
+    const e = indexOfFrom(t, "\")", s)
+    if e > s && !includes(out, t.slice(s, e)) { out.push(t.slice(s, e)) }
+    at = indexOfFrom(t, pat, at + 1)
+  }
+  return out
+}
+
+// The `[cls] ` rows of `vl check --codegen <file>` from the checkout root.
+function rows(file: string, armed: boolean): string[] {
+  const argv = ["env", "NO_COLOR=1"]
+  if armed { argv.push("VL_CLS_CENSUS=1") }
+  for a in [
+    env("VL_BIN"),
+    "check",
+    "--codegen",
+    file,
+    "--compiler",
+    env("VL_COMPILER_WASM"),
+  ] {
+    argv.push(a)
+  }
+  const r = runIn(root(), argv)
+  const err = decodeUtf8Lossy(r.stderr)
+  if r.code != 0 { fail("want exit 0, got \{r.code}:\n" + err) }
+  const out: string[] = []
+  for l in split(err, "\n") {
+    if startsWith(l, "[cls] ") { out.push(l) }
+  }
+  return out
+}
+
+it(
+  "cls-census: armed rows name a probed classifier, a site and a phase; unarmed none; none once nothing is probed",
+  () => {
+    const names = probed()
+    const dir = scratchDir("cls-census")
+    const on: string[] = []
+    let i = 0
+    for p in PROGRAMS {
+      const file = writeIn(dir, "p\{i}.vl", p)
+      i = i + 1
+      const off = rows(file, false)
+      if off.length != 0 {
+        fail("unarmed: want no rows, got \{off.length}: " + off[0])
+      }
+      for r in rows(file, true) { on.push(r) }
+    }
+    if names.length == 0 {
+      if on.length != 0 {
+        fail("nothing probed: want no rows, got \{on.length}: " + on[0])
+      }
+      return
+    }
+    if on.length == 0 {
+      fail("armed: want rows, got none (probed: " + join(names, ", ") + ")")
+    }
+    for row in on {
+      const f = split(
+        row.slice(indexOfFrom(row, ": ", 0) + 2, row.length),
+        "\t",
+      )
+      let ok = f.length == 4 && f[1] == "-1" && includes(PHASES, f[2])
+      if ok {
+        const n = parseI32(f[3])
+        ok = n is i32 && n > 0
+      }
+      if !ok { fail("want <fn>\\t-1\\t<phase>\\t<n>, got " + row) }
+      if !includes(names, f[0]) {
+        fail(
+          "want a probed classifier, got "
+            + f[0]
+            + " (probed: "
+            + join(names, ", ")
+            + ")",
+        )
+      }
+    }
+  },
+)

@@ -1,0 +1,155 @@
+// `check_arrow_shapes.vl` — the arrow facts the instance keys read (l2 design §2.2, §4.1): per
+// parameter's result hole and declaration, the call's own argument types and each shape the arrow
+// rows (`check_arrow.vl`) give it, unsubstituted. A function of the rows and the hole table, kept
+// in `check_arrow.vl` until either moves; `arrow_sites.vl` substitutes it per instance.
+
+import { Call, FuncDecl, P, i32ToStr, nodeAt } from "./ast"
+import {
+  ArrowSite,
+  arrowArgsOf,
+  arrowFnsOf,
+  arrowFromOf,
+  arrowOuterFnOf,
+  arrowOuterOf,
+  arrowRowsAt,
+  arrowSitesKeep,
+  arrowSitesKept,
+} from "./check_arrow"
+import { HD_RET, hdAlt, hdKidsOfBase, hdKind, hdRowOf } from "./check_hole_pins"
+import { nodeTyIxOf } from "./check_node_tys"
+import { TyVar, tyAt } from "./check_types"
+import { substTyDeepOf } from "./check_relate_core"
+import { i32ListHas } from "./listutil"
+
+// Off only in a local A/B build that checks the kept sites change no key.
+const ARROW_KEEP = true
+
+// The result holes of parameter type `pt` that declaration `decl`'s body calls, in minting order,
+// each as the arrow rows give its call (§4.1). Kept per (`pt`, `decl`) until a row or a kid of
+// `pt` is added or a row changes.
+export function arrowResultSites(pt: i32, decl: i32): ArrowSite[] {
+  const kids = hdKidsOfBase[pt] ?? []
+  const k = i32ToStr(pt) + ":" + i32ToStr(decl)
+  const m = if ARROW_KEEP { arrowSitesKept(k, kids.length) } else { null }
+  if m != null { return m }
+  const out: ArrowSite[] = []
+  for kid in kids {
+    const row = hdRowOf(kid)
+    const kv = tyAt(kid)
+    const site = if row >= 0 && hdKind[row] == HD_RET { hdAlt[row] } else { -1 }
+    if kv is TyVar && site >= 0 && site < P.nodes.length {
+      const c = nodeAt(site)
+      if c is Call { out.push(arrowSiteOf(kv.tvName, site, c, decl)) }
+    }
+  }
+  arrowSitesKeep(k, kids.length, out)
+  return out
+}
+
+// Hole `name` called at `site` (`c`), from `decl`'s rows. A row a function nested in `decl` makes
+// stands in for the rows `decl` makes through that function, whose argument types are re-derived
+// from its call rather than read from the row, which holds its parameters' join.
+function arrowSiteOf(name: string, site: i32, c: Call, decl: i32): ArrowSite {
+  const own: i32[] = []
+  for a in c.callArgs { own.push(arrowTyAt(a)) }
+  const inner: i32[] = []
+  let gives = false
+  for r in arrowRowsAt(site) {
+    const fns = arrowFnsOf(r)
+    if fns[0] != decl && i32ListHas(fns, decl) {
+      gives = gives || !arrowCalledOnlyIn(fns[0], decl, site)
+      inner.push(fns[0])
+    }
+  }
+  const shapes: i32[][] = []
+  if !gives {
+    for r in arrowRowsAt(site) {
+      if arrowFnsOf(r)[0] == decl {
+        if i32ListHas(inner, arrowOuterFnOf(r)) {
+          for t in arrowDerivedArgs(r, site, []) { shapes.push(t) }
+        } else {
+          shapes.push(arrowArgsOf(r))
+        }
+      }
+    }
+  }
+  return {
+    asName: name,
+    asSite: site,
+    asOwn: own,
+    asShapes: shapes,
+    asGivesUp: gives,
+  }
+}
+
+// Whether each row at `site` whose outer call may call nested function `f` names `f` and is made
+// in `decl`, so the rows `decl` makes reach every instance of `f`.
+function arrowCalledOnlyIn(f: i32, decl: i32, site: i32): boolean {
+  for r in arrowRowsAt(site) {
+    const g = arrowOuterFnOf(r)
+    if g < 0 || (g == f && !i32ListHas(arrowFnsOf(r), decl)) { return false }
+  }
+  return true
+}
+
+// Call `site`'s argument types at row `r`, from the argument nodes of `r`'s outer call down each
+// nested call to the one whose callee hands `site` its callee. [[-1]] when a step has no row or
+// reaches a row on `deriving`, the rows being derived.
+function arrowDerivedArgs(r: i32, site: i32, deriving: i32[]): i32[][] {
+  const f = arrowOuterFnOf(r)
+  if arrowFromOf(r) >= 0 {
+    const c = nodeAt(site)
+    if !(c is Call) { return [[-1]] }
+    const own: i32[] = []
+    for a in c.callArgs { own.push(arrowTyAt(a)) }
+    return [arrowSubstParams(own, f, arrowOuterOf(r))]
+  }
+  if i32ListHas(deriving, r) { return [[-1]] }
+  deriving.push(r)
+  const out: i32[][] = []
+  for q in arrowRowsAt(site) {
+    if arrowFnsOf(q)[0] == f {
+      for t in arrowDerivedArgs(q, site, deriving) {
+        out.push(arrowSubstParams(t, f, arrowOuterOf(r)))
+      }
+    }
+  }
+  deriving.pop()
+  if out.length == 0 { return [[-1]] }
+  return out
+}
+
+// `ts` with function `f`'s parameter variables at the types of call `call`'s argument nodes; [-1]
+// when the arity differs or any of `ts` is -1.
+function arrowSubstParams(ts: i32[], f: i32, call: i32): i32[] {
+  const fd = if f >= 0 && f < P.nodes.length { nodeAt(f) } else { null }
+  const c = if call >= 0 && call < P.nodes.length { nodeAt(call) } else { null }
+  if (
+    !(fd is FuncDecl)
+    || !(c is Call)
+    || fd.fnParams.length != c.callArgs.length
+  ) {
+    return [-1]
+  }
+  const pNames: string[] = []
+  const pTys: i32[] = []
+  let i = 0
+  while i < fd.fnParams.length {
+    const pv = tyAt(arrowTyAt(fd.fnParams[i]))
+    if pv is TyVar {
+      pNames.push(pv.tvName)
+      pTys.push(arrowTyAt(c.callArgs[i]))
+    }
+    i = i + 1
+  }
+  const out: i32[] = []
+  for t in ts {
+    if t < 0 { return [-1] }
+    out.push(substTyDeepOf(t, pNames, pTys, ""))
+  }
+  return out
+}
+
+// Node `ix`'s template type: the arrow solve's one read of the checker's type column, so INST's
+// single reader replaces this call alone.
+export function arrowTyAt(ix: i32): i32 { return nodeTyIxOf(ix) }

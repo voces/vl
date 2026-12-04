@@ -547,8 +547,10 @@ compiler instance's exports. The recorded **transcript** is, in order:
     store would key a result on an observation.
 - **Inert: invisible to every output.**
   - The variables: `VL_CACHE_DIR`, `VL_CACHE_MAX_MB`, `VL_COMPILE_CACHE_MAX_MB`,
-    `VL_COMPILE_CACHE_TRACE` and `VL_NO_CACHE`.
-  - The last one controls only the separate Cranelift module cache.
+    `VL_COMPILE_CACHE_TRACE`, `VL_NO_CACHE` and `VL_JOBS`.
+  - `VL_NO_CACHE` controls only the separate Cranelift module cache. `VL_JOBS` only sizes a
+    pool, and a pool's report is byte-identical to one instance's (coordinator ruling,
+    2026-12-03).
 - **Keyed: every other `VL_*` variable and every `BINARYEN_*` variable,** for example
   `VL_STD`, `VL_COMPILER_WASM`, `VL_SEED_STACK` and `VL_OPT_NO_FLAT`. Some are also
   captured through the transcript or the resolved seed hash. Keying them twice costs only
@@ -603,10 +605,9 @@ takes its own:
 **Which `vl test` compiles are actions.**
 - An action is a compile in a FRESH instance: a pooled worker in compile-one mode, or a `vl
   build`/`run`/`check` one-shot.
-- A `--jobs 1` (or single-file) `vl test` compiles every file in one shared instance, so its
-  transcript is the whole run, not one file's. In S1 that path stores and looks up nothing.
-  Making it per-file means a fresh instance per file, which is a scheduling change, not a cache
-  change.
+- A `--jobs 1` (or single-file) `vl test` is a pool of one worker, so each file is an action
+  as under the wider pool. Only the one-instance path (`$VL_FUEL`, a guest profile, a host
+  without a pool) stores and looks up nothing.
 
 ### 4.2 Correctness: how a cached result is shown equal to a fresh compile
 
@@ -712,8 +713,8 @@ whether that keying costs hits for nothing:
 - **Lookups first.** The host resolves every queued file's lookup before it sizes the pool.
   Only misses take a worker, so a run where one file changed starts one instance, not three.
 - **One transcript per worker.** Each pooled worker is a fresh instance that services its own
-  commands, so its transcript is per file already. The serial `--jobs 1` path is not an action
-  in S1 (§4.1), because its one instance carries state from file to file.
+  commands, so its transcript is per file already. `--jobs 1` is a pool of one; the
+  one-instance path is not an action (§4.1), because its instance carries state from file to file.
 - **Same key in two processes** (two agents on one cache directory): both compile, and both
   write identical bytes by temp-file and rename. Last writer wins, and either copy is correct;
   verify mode would expose the case where they are not.
@@ -962,6 +963,19 @@ the chain as action kind `opt` (`opt_cache_action`, `main.rs`), traced as `-O hi
 - Measured on sunpa `91667c7`'s `build:vl` (`-O3 --names --source-map`, binaryen.js 130): cold
   39.0 s / 567 MiB RSS; S1 hit with the chain run 30.7 s / 323 MiB; S1+S2 hit 0.2 s / 102 MiB;
   module and map byte-identical to the cold build, and a verify run agrees.
+
+**The command-line parse (kind `args`).** `vl run`, `vl build`, `vl seed` and `vl std` read their
+command line in the seed (`parse_command_line`, `main.rs`), so a warm command used to load the
+seed only to parse argv. That parse is an action of its own, traced `args hit`, `args miss`, ….
+- Key: the default seed's hash, the staged argv (with the resolved `--color-stderr=`,
+  `--stdout-tty=` and trailing `--color=`), the VL root, the cwd, the host build id and every keyed
+  variable. The seed has no imports, so the parse reads nothing else, except two host requests: a
+  realpath for an unknown `vl run` flag and a file's bytes under `--build`/memory flags. A parse
+  that issued either stores nothing.
+- Result: the printed lines and the exit code, as `check`'s, so help and usage errors replay too.
+  Entries live in `<cache>/args/`. Verify sampling covers it like every kind.
+- Measured warm (4-core box): `vl run x.vl` 15 → 3 ms, `vl build x.vl -o x.wasm` 20 → 4 ms,
+  `vl run x.wasm` 15 → 3 ms; `vl check` was already seedless on a hit.
 
 **S4 on eardstap's test files (2026-10-17, master `7fe51e77c`).** One `vl build` of a
 `play/*.test.vl` costs 3.4–3.9 G guest fuel. Almost all of that is the game's shared module

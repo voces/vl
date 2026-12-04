@@ -1,6 +1,7 @@
 import { rowFieldOrder } from "./emit_arm_lead"
 import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
 import { cloLiftCapN, cloLiftWrReset, cloLiftedFes } from "./ir_lift"
+import { reachFirstDeadAt } from "./emit_reach_first"
 import { instPinTysAt } from "./inst_ty"
 import {
   PrimName,
@@ -624,6 +625,7 @@ import {
 import {
   armRowsStoreAlike,
   fieldRowIsRecordRef,
+  sFieldTypeAt,
   sScanLim,
   sioMemoReset,
   structFieldNameIxReset,
@@ -632,6 +634,7 @@ import {
   structTyIxAlias,
   structTyIxReset,
   structTyMarkAliasable,
+  variantFieldTypeAt,
 } from "./emit_atom_kinds"
 import { fieldRowsStoreAlike } from "./emit_atom_kinds"
 import {
@@ -1606,6 +1609,10 @@ export function collectCloSigs() {
     const idents: i32[] = []
     let ci = 0
     while ci < P.nodes.length {
+      if reachFirstDeadAt(ci) {
+        ci = ci + 1
+        continue
+      }
       const cn = nodeAt(ci)
       if cn is Call { callees[cn.callFn] = 1 }
       if cn is Ident { idents.push(ci) }
@@ -1734,6 +1741,10 @@ export function collectCloSigs() {
   // real functype. Only fires where the sig is not already value-eligible.
   let ai = 0
   while ai < P.nodes.length {
+    if reachFirstDeadAt(ai) {
+      ai = ai + 1
+      continue
+    }
     const an = nodeAt(ai)
     if an is ObjLit {
       const fs = an.objFields
@@ -2443,7 +2454,14 @@ export function mapCtorRowsMint() {
 }
 
 function mapCtorRowMint(c: i32) {
-  if c < 0 || c >= P.nodes.length || !(nodeAt(c) is Call) { return 0 }
+  if (
+    c < 0
+    || c >= P.nodes.length
+    || reachFirstDeadAt(c)
+    || !(nodeAt(c) is Call)
+  ) {
+    return 0
+  }
   return nodeMintOnRead(c)
 }
 
@@ -3280,7 +3298,12 @@ export function scanExprArmLocals() {
   let i = 0
   while i < valueIfNodes.length {
     const ix = valueIfNodes[i]
-    if ix >= 0 && ix < P.nodes.length && nodeAt(ix) is IfStmt {
+    if (
+      ix >= 0
+      && ix < P.nodes.length
+      && !reachFirstDeadAt(ix)
+      && nodeAt(ix) is IfStmt
+    ) {
       if firstLocalDeclIn(ix) >= 0 {
         exprArmLocalsAny = true
         return 0
@@ -4089,6 +4112,31 @@ function mAssignScalarListPairs() {
   return 0
 }
 
+// Whether any struct row or union variant row stores a function-typed field.
+function rowsHoldClosureField(): boolean {
+  let si = 0
+  while si < sFieldStart.length && si < sFieldCount.length {
+    let fj = 0
+    while fj < sFieldCount[si] {
+      const c = sFieldTypeAt(si, fj)
+      if c == FC_CLOSURE || c == FC_NUL_CLOSURE { return true }
+      fj = fj + 1
+    }
+    si = si + 1
+  }
+  let vi = 0
+  while vi < uFieldStart.length && vi < uFieldCount.length {
+    let fj = 0
+    while fj < uFieldCount[vi] {
+      const c = variantFieldTypeAt(vi, fj)
+      if c == FC_CLOSURE || c == FC_NUL_CLOSURE { return true }
+      fj = fj + 1
+    }
+    vi = vi + 1
+  }
+  return false
+}
+
 // Mint the closure fat-pointer struct, one `$fnsig` per value-call signature and one env struct
 // per capturing lifted function into `fnEnvIdx` (-1 for a non-capturing one), when `fnValUsed`.
 function mAssignClosureTypes() {
@@ -4097,6 +4145,8 @@ function mAssignClosureTypes() {
   // the env-leading functype `$fnsig`, mutually recursive in one rec group. Then one env struct
   // per capturing lifted function, capture order being field order. Only when `fnValUsed`.
   fnEnvIdx = []
+  // A row that stores a function field names the closure struct, whichever pass minted it.
+  if !fnValUsed && rowsHoldClosureField() { fnValUsed = true }
   if fnValUsed {
     cloStructIdx = mAllocType(TSK_CLOSURE, 0)
     // A CLOSURE-element ref-list slot (kind 5, `((i32) => i32)[]`) backs onto the closure
@@ -5421,6 +5471,10 @@ export function collectAnnShapes() {
     const nLim = P.nodes.length
     let li = 0
     while li < nLim {
+      if reachFirstDeadAt(li) {
+        li = li + 1
+        continue
+      }
       if nodeAt(li) is ObjLit { mintUnionFieldObjRow(li) }
       li = li + 1
     }
@@ -5571,6 +5625,10 @@ function mintCtorHolderRows() {
   const nLim = P.nodes.length
   let li = 0
   while li < nLim {
+    if reachFirstDeadAt(li) {
+      li = li + 1
+      continue
+    }
     if nodeAt(li) is ObjLit {
       const lt = nodeTyIxOf(li)
       if (
@@ -5880,6 +5938,10 @@ function collectAnonShapes() {
   if uVariants.length > 0 {
     let pi = 0
     while pi < P.nodes.length {
+      if reachFirstDeadAt(pi) {
+        pi = pi + 1
+        continue
+      }
       const pn = nodeAt(pi)
       if pn is ObjLit {
         let pk = 0
@@ -5900,6 +5962,10 @@ function collectAnonShapes() {
   // A call the record solve copies back to its own record lands in that record's row (D15246).
   let ci = 0
   while ci < P.nodes.length {
+    if reachFirstDeadAt(ci) {
+      ci = ci + 1
+      continue
+    }
     if recCopyFromOf(ci) >= 0 {
       const ct = recCopyTyOf(ci)
       if ct >= 0 && ct < T.tys.length && tyAt(ct) is TyObj {
@@ -5913,6 +5979,10 @@ function collectAnonShapes() {
   const late: i32[] = []
   let ai = 0
   while ai < P.nodes.length {
+    if reachFirstDeadAt(ai) {
+      ai = ai + 1
+      continue
+    }
     const an = nodeAt(ai)
     if an is ObjLit {
       if anonHolderAwaitsElemRow(ai, false) {
@@ -8381,7 +8451,7 @@ function collectInlineUnions(stmts: i32[]) {
   // bindings in its arms here: a narrowed box bound there, the list-union rewrite's receiver
   // among them, names its union (D16896).
   for ix in valueIfNodes {
-    if ix >= 0 && ix < P.nodes.length && nodeAt(ix) is IfStmt {
+    if (ix >= 0 && ix < P.nodes.length && nodeAt(ix) is IfStmt) {
       if collectInlineUnionsIn(stmts, [ix]) < 0 { return -1 }
     }
   }
@@ -8712,6 +8782,10 @@ export function collectU(stmts: i32[]) {
   // nowhere, so without this the row is never minted.
   let iau = 0
   while iau < P.nodes.length {
+    if reachFirstDeadAt(iau) {
+      iau = iau + 1
+      continue
+    }
     const an = nodeAt(iau)
     // A numeric union operator's minted result boxes members no annotation names.
     if an is BinExpr { markNumUnionResultAtoms(an.binOp, nodeTyIxOf(iau)) }
@@ -8747,6 +8821,10 @@ export function collectU(stmts: i32[]) {
   // no niche to hide absence in, so without this the box is never interned (D1174).
   let ipu = 0
   while ipu < P.nodes.length {
+    if reachFirstDeadAt(ipu) {
+      ipu = ipu + 1
+      continue
+    }
     const pn = nodeAt(ipu)
     if pn is Call && pn.callFn >= 0 {
       const pcf = nodeAt(pn.callFn)
@@ -9234,7 +9312,7 @@ function collectInferredUnions(stmts: i32[]) {
   let li = 0
   while li < funcDeclNodes.length {
     const fx = funcDeclNodes[li]
-    if fx < P.nodes.length && nodeAt(fx) is FuncDecl && !ciuFnSeen.has(fx) {
+    if (fx < P.nodes.length && nodeAt(fx) is FuncDecl && !ciuFnSeen.has(fx)) {
       ciuFnSeen.set(fx, true)
       const one: i32[] = []
       one.push(fx)
@@ -9300,6 +9378,10 @@ function collectInferredUnions(stmts: i32[]) {
 export function collectFnValUse() {
   let i = 0
   while i < P.nodes.length {
+    if reachFirstDeadAt(i) {
+      i = i + 1
+      continue
+    }
     const nd = nodeAt(i)
     match nd {
       LetDecl => {
@@ -9382,6 +9464,10 @@ export function collectMapFilterUse() {
   mfPinCalls = Map()
   let i = 0
   while i < P.nodes.length {
+    if reachFirstDeadAt(i) {
+      i = i + 1
+      continue
+    }
     const nd = nodeAt(i)
     if nd is Call && nd.callFn >= 0 {
       const callee = nodeAt(nd.callFn)

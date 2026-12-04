@@ -15,8 +15,12 @@ import { sparseNew } from "./sparse_table"
 import {
   reachFirstArmed,
   reachFirstCompute,
+  reachFirstDeadAt,
   reachFirstEscapee,
+  reachFirstLive,
   reachFirstOrigin,
+  reachFirstReset,
+  reachFirstRootReplaced,
 } from "./emit_reach_first"
 import { armLeadBuild, armSetBuild } from "./emit_arm_set"
 import { regionsReset } from "./binding_regions"
@@ -294,6 +298,7 @@ import {
   isDefaultGlobalRef,
   isExprKid,
   letInitAt,
+  mkProgram,
   nodeAt,
   nodeChildren,
   nodeChildrenPush,
@@ -2021,6 +2026,10 @@ export function computeGlobalPromotion() {
     }
     let ai = 0
     while ai < P.nodes.length {
+      if reachFirstDeadAt(ai) {
+        ai = ai + 1
+        continue
+      }
       const nd = nodeAt(ai)
       if nd is Ident {
         // A module-`const` parameter default vetoes promotion unconditionally, marked or not. The
@@ -3572,6 +3581,10 @@ function collectStrPool() {
   const isLexes: string[] = []
   let i = 0
   while i < P.nodes.length {
+    if reachFirstDeadAt(i) {
+      i = i + 1
+      continue
+    }
     const nd = nodeAt(i)
     if nd is StrLit { strLitCollect(nd.strText) }
     if nd is IsExpr && strPoolIsTest(nd, i) {
@@ -5185,6 +5198,7 @@ function emitProgramReset(rootIx: i32) {
   // ARENA index, so a value surviving into the next program on a shared instance names a
   // node that program never minted.
   emitRootIx = rootIx
+  reachFirstReset()
   stubWriteRhsReset()
   eqgCoresReset()
 }
@@ -5582,19 +5596,26 @@ function emitProgramRun(rootIx: i32) {
   elabPreparedFor = -1
   if !prepared { emitProgramReset(rootIx) }
   if rootIx < 0 { return emitFail("emitProgram: empty arena (root index < 0)") }
-  const root = nodeAt(rootIx)
-  if root is Program {
-    const stmts = root.progStmts
+  const whole = nodeAt(rootIx)
+  if whole is Program {
     // No floor on an empty statement list (D1080): a zero-byte or comment-only file parses to a
     // `Program` with no statements, the empty module, valid wasm and accepted by `vl check`.
     if !prepared {
-      reachFirstCompute(stmts)
+      reachFirstCompute(whole.progStmts)
       fnTagParamWriteValsFill()
-      inlineConstRecArgs(stmts)
+      inlineConstRecArgs(whole.progStmts)
       elabPrepareRun(rootIx)
       elabLitSlotCallees()
     }
-    if runEmitPasses(stmts, rootIx) < 0 { return -1 }
+    // The passes and the module see only the functions the reach keeps.
+    const stmts = reachFirstLive(whole.progStmts)
+    const liveIx = if stmts.length < whole.progStmts.length { mkProgram(stmts, whole.pos) } else { rootIx }
+    if liveIx != rootIx {
+      // The narrowed root stands for the program from here on; the whole one reads as dead.
+      emitRootIx = liveIx
+      reachFirstRootReplaced(liveIx)
+    }
+    if runEmitPasses(stmts, liveIx) < 0 { return -1 }
     identAuditRun(stmts, fnStmts)
     // The last row has run, so nothing rewrites the arena from here on and a whole-program
     // index is safe to build. Its own contract is on the declaration.
