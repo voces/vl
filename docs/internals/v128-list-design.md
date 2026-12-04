@@ -4,7 +4,7 @@ Status: the flat list landed 2026-11-15 (`v128list`), after the element-kind ref
 map value (`MVK_V128`, D16891), a list of vector lists (`RLK_V128_LIST`) and the nullable twin
 (`nulv128list`, which also carries a vector-list map value) 2026-11-17. A vector list as a
 value-union member has no atom yet (D16943). Measured outcome in
-`refactor-notes/2026-11-15-lane-l-v128list.md`. It closes D1981's array and map faces, the last
+[`refactor-notes/2026-11-15-lane-l-v128list.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-15-lane-l-v128list.md). It closes D1981's array and map faces, the last
 of its four (the struct field closed with `FC_V128`, the nullable and union members with D2633).
 
 ## What the tree does

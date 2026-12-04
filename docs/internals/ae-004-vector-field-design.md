@@ -1,7 +1,7 @@
 # AE-004: a vector stored in a record field
 
 Status: the struct-field proposal landed 2026-11-15 (`FC_V128`). Measured outcome in
-`refactor-notes/2026-11-15-lane-l-fc-v128.md`. Rows: [D16480](inventory/D16480.md) (perf),
+[`refactor-notes/2026-11-15-lane-l-fc-v128.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-15-lane-l-fc-v128.md). Rows: [D16480](inventory/D16480.md) (perf),
 [D16481](inventory/D16481.md) (clause 2), [D1981](inventory/D1981.md) (clause 2, the
 struct-field face).
 
@@ -101,7 +101,7 @@ unaffected, because the compiler holds no vectors.
 Landed 2026-11-16 another way than the one below: the record type is never written, so a copy
 cannot be told from the shared box and no alias analysis is needed. The `-O` inline-record step
 already stored such a field's record in its parent, and it now takes apart a global
-initializer too (D3679). Measured in `refactor-notes/2026-11-16-ae4-record-field-inplace.md`.
+initializer too (D3679). Measured in [`refactor-notes/2026-11-16-ae4-record-field-inplace.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-16-ae4-record-field-inplace.md).
 The text below is the analysis as it stood before.
 
 

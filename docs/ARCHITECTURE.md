@@ -277,7 +277,7 @@ from rep tokens, so it is a type key. Three keys look like spellings and are not
 - **`sNameIx`** maps a struct row's own name to the row: a declared record's name, an identifier,
   or the `#anonN` handle a record literal's mint gave it, which is the row's own key, not a
   spelling of a type (`anonRowTyOfName`, `anonPinRow`)
-  ([contract](internals/refactor-notes/2026-11-12-step7-snameix-contract.md)).
+  ([contract](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-12-step7-snameix-contract.md)).
 - **The spelling index** (`unNameAdoptTyKeyRow`, `annShapeIndexOf`) resolves a source name to the
   row its type found. It answers an identifier, never a type question.
 - **A type parameter's name** is an identifier. Whether a declared record shadows it is a scoping
@@ -293,8 +293,8 @@ different sets. Two separately declared records keep their own rows, linked as l
 share one heap type (D732), so declaration identity separates compiler rows, never runtime storage. Mono's anonymous-pin discriminator decides by the pin's type, not its text.
 
 **Type equality.** "Are these two types one?" has seven answers, each a contract. Each draws its
-line on purpose, and two of them disagree on a pair only where their lines differ ([notes](internals/refactor-notes/2026-11-12-step7-registries-and-equality.md),
-[the three vectors graded](internals/refactor-notes/2026-11-12-step7-equality-vectors-graded.md)).
+line on purpose, and two of them disagree on a pair only where their lines differ ([notes](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-12-step7-registries-and-equality.md),
+[the three vectors graded](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-12-step7-equality-vectors-graded.md)).
 A caller picks the notion whose line is its question. It never picks another notion and patches
 the difference.
 
