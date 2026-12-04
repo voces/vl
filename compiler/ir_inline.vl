@@ -354,7 +354,9 @@ export function irInlineCalls(f: IrFn): i32 {
     n = n + inlineBody(f, bodies[k], open[k])
     for id in bodies[k] {
       irPushBodies(f, id, bodies, pos)
-      while open.length < bodies.length { open.push(open[k] && stmtBodyOwner(f.irNodes[id])) }
+      while open.length < bodies.length {
+        open.push(open[k] && stmtBodyOwner(f.irNodes[id]))
+      }
     }
     k = k + 1
   }
@@ -1024,11 +1026,10 @@ function genRhsOk(f: IrFn, r: Rhs): boolean {
 // function index each copied node lowers under.
 type GenCopy = { gcF: IrFn, gcVar: {[i32]: Opnd} }
 
-// Copies the call at `b[i]` of a callee the general rule claimed: true when it did. Each argument
-// an operand the copy may read as often as it likes (an immediate, a parameter or local the callee
-// never assigns) is read in place; any other is assigned to a local of its own first, in reverse
-// order, as the stack holds them. The copy's statements go before the call, and the call becomes
-// its returned value, its discard, or nothing.
+// Copies the call at `b[i]` of a general-rule callee; true when it did. An argument read the same
+// however often (an immediate, or a parameter or local the callee never assigns) is read in place;
+// any other is assigned to a local first, last argument first, as the stack holds them. A staged
+// temp argument is never read twice in place: that is the stack-order miss #11578 named.
 function genAt(f: IrFn, bd: IlBody, i: i32): boolean {
   const callId = bd.ibB[i]
   const cn = f.irNodes[callId]
@@ -1094,7 +1095,9 @@ function genAt(f: IrFn, bd: IlBody, i: i32): boolean {
   }
   let k = 0
   while k < gb.length {
-    if gb[k] != endId || !(gEnd is SReturn) { list.push(genCopyNode(f, cp, gb[k])) }
+    if gb[k] != endId || !(gEnd is SReturn) {
+      list.push(genCopyNode(f, cp, gb[k]))
+    }
     k = k + 1
   }
   bd.ibBefore[i] = list
@@ -1192,7 +1195,11 @@ function genFieldsOk(
       if !(m is Member) || !(v is OVar) || v.ov < 0 { return false }
       const k = pidx[v.ov] ?? -1
       const a = if k >= 0 { args[k] } else { null }
-      if a is OVar && f.irVars[a.ov].vKind != "temp" && !(spill[v.ov] ?? false) {
+      if (
+        a is OVar
+        && f.irVars[a.ov].vKind != "temp"
+        && !(spill[v.ov] ?? false)
+      ) {
         if varFieldRow(f, a.ov, m.memProp) < 0 { spill[v.ov] = true }
       }
       if genRowOf(g, v.ov, m.memProp) < 0 { return false }
@@ -1221,10 +1228,32 @@ function genRowOf(g: IrFn, w: i32, name: string): i32 {
 function genAssigned(g: IrFn, b: i32[], into: {[i32]: boolean}) {
   for id in b {
     const n = g.irNodes[id]
-    if n is SAssign { into[n.asDst] = true }
-    if n is SIf {
-      genAssigned(g, n.siThen, into)
-      genAssigned(g, n.siElse, into)
+    match n {
+      SAssign => into[n.asDst] = true
+      SIf => {
+        genAssigned(g, n.siThen, into)
+        genAssigned(g, n.siElse, into)
+      }
+      SArmSite |
+        SArmWrite |
+        SBlock |
+        SBoundsCheck |
+        SBr |
+        SCellSet |
+        SCoalBox |
+        SDrop |
+        SEffect |
+        SForIn |
+        SGlobalSet |
+        SIntSwitch |
+        SLet |
+        SListSet |
+        SLoop |
+        SRawOp |
+        SReturn |
+        SSetField |
+        SSwitch |
+        STrap => 0
     }
   }
   return 0
@@ -1240,19 +1269,37 @@ function genOrigin(g: IrFn, id: i32): i32 {
   if st >= 0 { return st }
   const ef = g.irInlEff[id] ?? -1
   if ef >= 0 { return ef }
+  // A let or a return of a copied value carries its copy's index on the temp.
   const n = g.irNodes[id]
-  if n is SLet {
-    const t = g.irInlTemp[n.lDst] ?? -1
-    if t >= 0 { return t }
-  }
-  if n is SReturn {
-    const o = n.rtV
-    if o is OVar && o.ov >= 0 {
-      const t = g.irInlTemp[o.ov] ?? -1
-      if t >= 0 { return t }
+  const v = match n {
+    SLet => n.lDst
+    SReturn => {
+      const o = n.rtV
+      if o is OVar { o.ov } else { -1 }
     }
+    SArmSite |
+      SArmWrite |
+      SAssign |
+      SBlock |
+      SBoundsCheck |
+      SBr |
+      SCellSet |
+      SCoalBox |
+      SDrop |
+      SEffect |
+      SForIn |
+      SGlobalSet |
+      SIf |
+      SIntSwitch |
+      SListSet |
+      SLoop |
+      SRawOp |
+      SSetField |
+      SSwitch |
+      STrap => -1
   }
-  return g.irAt
+  const t = if v >= 0 { g.irInlTemp[v] ?? -1 } else { -1 }
+  return if t >= 0 { t } else { g.irAt }
 }
 
 // The caller operand callee operand `o` reads in copy `cp`: a temp or local's copy, a parameter's
@@ -1267,7 +1314,13 @@ function genVar(f: IrFn, cp: GenCopy, v: i32): i32 {
   const have = cp.gcVar[v] ?? null
   if have is OVar { return have.ov }
   const g = cp.gcF
-  const nv = irVarNew(f, g.irVars[v].vRep, g.irVars[v].vTy, g.irVars[v].vKind, -1)
+  const nv = irVarNew(
+    f,
+    g.irVars[v].vRep,
+    g.irVars[v].vTy,
+    g.irVars[v].vKind,
+    -1,
+  )
   genLayout(f, nv, g, v)
   const o: Opnd = { ov: nv }
   cp.gcVar[v] = o
@@ -1326,6 +1379,10 @@ function genCopyNode(f: IrFn, cp: GenCopy, id: i32): i32 {
       siJoinNul: n.siJoinNul,
       siAtDst: false,
     }
+  } else if !(n is SReturn) {
+    emitFail(
+      "emitProgram: internal: the inliner copied a statement `genNodeCost` refuses: SArmSite, SArmWrite, SBlock, SBr, SCellSet, SCoalBox, SForIn, SGlobalSet, SIntSwitch, SListSet, SLoop, SRawOp, SSetField or SSwitch",
+    )
   }
   const nid = irNodeNew(f, out, g.irNodeTy[id], g.irNodeRep[id], g.irNodeAt[id])
   f.irInlStmt[nid] = at
@@ -1353,7 +1410,9 @@ function genRhs(cp: GenCopy, r: Rhs): Rhs {
   }
   const os = leafOpnds(r)
   if os == null {
-    emitFail("emitProgram: internal: the inliner copied a right side it does not copy")
+    emitFail(
+      "emitProgram: internal: the inliner copied a right side it does not copy",
+    )
     return r
   }
   const out: Opnd[] = []
