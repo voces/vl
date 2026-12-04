@@ -96,6 +96,10 @@ const CI_RUNS: Record<string, string[]> = {
     "- name: vl test suite (tests/vl)",
     "run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm",
   ],
+  "vl opt tests": [
+    "- name: vl test suite (tests/vl-opt)",
+    "run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-opt",
+  ],
   "inventory refs": [],
   "capability probes": [
     "-- --live-sites --compiler build/vl-compiler.wasm",
