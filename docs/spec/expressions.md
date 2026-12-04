@@ -202,7 +202,7 @@ print(true < false)   // refused: comparison expects numeric operands, got boole
 **E3.4** `===` and `!==` compare reference identity (one `ref.eq`). They take a record, a list, a
 map, a function value, or a nullable of one; on a scalar or a `string` they are a check error
 pointing at `==` (DECISIONS.md, "Referential identity is `===`/`!==`"). `==` on two function
-values is to be refused (types.md §T8.4).
+values is refused, pointing at `===` (types.md §T8.4).
 
 ## E4. Logical operators
 
