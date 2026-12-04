@@ -1214,32 +1214,46 @@ jobs:
           SELFHOST_NATIVE_ALIGN: "1"
           VL_SCALING_SHARD: ${{ matrix.part }}/2
 
-      # The base master's L2 readings, keyed inside by its compiler/ tree and the host, so any
-      # earlier cache is safe to restore; each run saves what it measured.
-      - name: Cache the base masters' L2 fuel
+      # The base master the L2 tripwire grades against: the merge-base with origin/master, so the
+      # shallow checkout is deepened first, its own commit only (a bare `--deepen` fetched every
+      # branch: 83 s against 2.5 s, the same merge-base).
+      - name: The base master for the L2 tripwire
+        id: l2base
         if: env.RUN == 'true' && (matrix.part == '2')
-        uses: actions/cache@v5
+        run: |
+          git fetch --no-tags --depth=100 origin master:refs/remotes/origin/master || true
+          git fetch --no-tags --deepen=100 origin "+$(git rev-parse HEAD):refs/remotes/ci/head" || true
+          echo "sha=$(git merge-base HEAD origin/master 2>/dev/null || true)" >> "$GITHUB_OUTPUT"
+
+      # That base's readings and fixpoint, as the master push of that very commit recorded them
+      # (scripts/self-compile-time.sh, "the tree is its own base"). Only master pushes save, under
+      # the commit and the host binary's key, so a pull request reads master's entry or none, and
+      # a miss measures the base as before. The candidate's own L2 is always measured.
+      - name: Restore the base master's L2 readings
+        if: env.RUN == 'true' && (matrix.part == '2') && steps.l2base.outputs.sha != ''
+        uses: actions/cache/restore@v5
         with:
-          # Where scripts/self-compile-time.sh's base_fuel keeps its readings.
           path: ~/.cache/vl/base-fuel-seed
-          key: vl-base-fuel-${{ github.run_id }}
-          restore-keys: vl-base-fuel-
+          key: vl-base-fuel-m-${{ steps.l2base.outputs.sha }}-${{ needs.seed.outputs.bin_key }}
 
       # The L2 tripwire: the candidate compiling the compiler, in guest fuel. Fails past the
-      # per-PR +1% tier on the base master's own L2 (the merge-base with origin/master, so the
-      # shallow checkout is deepened first), past 1.5x scripts/self-compile-baseline.json, on a
-      # baseline scripts/self-compile-ledger.txt does not name, when the live set nears the
+      # per-PR +1% tier on the base master's own L2, past 1.5x scripts/self-compile-baseline.json,
+      # on a baseline scripts/self-compile-ledger.txt does not name, when the live set nears the
       # heap's cap, and on memory against the same base: collections past +2, peak live past +3%. Its class is a pass that scales with the program, which shows only one
       # bootstrap step late (D1090); the seed job's fixpoint proves the bytes, not the cost.
       # On the shard that carries no plumb build.
       - name: Self-compile fuel (L2 tripwire)
         if: env.RUN == 'true' && (matrix.part == '2')
-        run: |
-          git fetch --no-tags --depth=100 origin master:refs/remotes/origin/master || true
-          # Deepen the checked-out commit's history only: a bare `--deepen` fetched every branch
-          # (83 s against 2.5 s, the same merge-base).
-          git fetch --no-tags --deepen=100 origin "+$(git rev-parse HEAD):refs/remotes/ci/head" || true
-          bash scripts/self-compile-time.sh
+        run: bash scripts/self-compile-time.sh
+        env:
+          SELF_COMPILE_BASE_TRUST_CACHE: "1"
+
+      - name: Save this commit's L2 readings for the pull requests based on it
+        if: env.RUN == 'true' && (matrix.part == '2') && github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.cache/vl/base-fuel-seed
+          key: vl-base-fuel-m-${{ github.sha }}-${{ needs.seed.outputs.bin_key }}
 
   # ---------------------------------------------------------------------------
   # ci-distilled — the distilled census corpus (scripts/silent-sweep/distilled/regress.vl), the

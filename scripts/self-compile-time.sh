@@ -47,6 +47,7 @@
 #   SELF_COMPILE_BASE_ALLOCS=<n>                   # that base's allocation count (else the baseline's)
 #   SELF_COMPILE_BASE_ALLOC_BYTES=<bytes>          # that base's allocated field bytes (else the baseline's)
 #   SELF_COMPILE_BASE_SEED=<wasm>                  # that base's fixpoint seed, saving its two rebuilds
+#   SELF_COMPILE_BASE_TRUST_CACHE=1                # take the base's fixpoint and readings from a cached entry
 #
 # THE PHASE SPLIT is printed, never graded: the run's fuel shared out by guest-profile sample
 # (scripts/perf/profile-phases.vl), so a rise can be read by phase. The pair's stage 4 is already
@@ -208,6 +209,24 @@ awk -v c="$FUEL" -v b="$BASE" -v d="$DRIFT" 'BEGIN{exit !(c > b * (1 + d))}' && 
 # entry is read only while its stored seed is that seed byte for byte: a seed from another lineage
 # fixes the same tree at other bytes and other fuel. $SELF_COMPILE_BASE_SEED (the base's fixpoint)
 # skips rebuilding it; otherwise rungs 1 and 2 build it every run and only the fueled rung caches.
+# A base entry's key: the base's compiler/ tree, its fixpoint seed, this host and the build env.
+BF_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/vl/base-fuel-seed"
+bf_key() { # <tree> <seed>
+  { echo "$1"; sha256sum < "$2"; sha256sum < "$VL"; echo "$SRC $VL_COMPILE_GC $VL_COMPILE_GC_HEAP"; } \
+    | sha256sum | cut -c1-24
+}
+# A cached fixpoint of <tree>: an entry whose key recomputes from its own seed, so the tree, the
+# host and the env match. Read only under $SELF_COMPILE_BASE_TRUST_CACHE=1, which ci.yml sets
+# where the cache holds only the entry the base commit's own master push wrote; elsewhere another
+# lineage's fixpoint of the tree could be read in place of the one this seed builds.
+bf_lookup() { # <tree>
+  local d
+  for d in "$BF_ROOT"/*/; do
+    [ -s "$d/seed.wasm" ] && [ "$(bf_key "$1" "$d/seed.wasm")" = "$(basename "$d")" ] \
+      && { echo "${d%/}/seed.wasm"; return 0; }
+  done
+  return 1
+}
 base_fuel() {
   local ref="$1" tree key cache dir fix
   tree=$(git rev-parse --verify --quiet "$ref:compiler") || { echo "base $ref: no compiler/ tree" >&2; return 1; }
@@ -220,6 +239,8 @@ base_fuel() {
   local vl seed; vl=$(realpath "$VL"); seed=$(realpath "$SEED")
   if [ -n "${SELF_COMPILE_BASE_SEED:-}" ]; then
     fix=$(realpath "$SELF_COMPILE_BASE_SEED") || return 1
+  elif [ "${SELF_COMPILE_BASE_TRUST_CACHE:-0}" = 1 ] && fix=$(bf_lookup "$tree"); then
+    echo "base $ref: its fixpoint and readings from cache entry $(basename "$(dirname "$fix")")" >&2
   else
     # Rung 1: this seed builds the base compiler; rung 2: that builds itself, the base's own codegen.
     # A rung that fails names itself and the tail of what it printed, so the fallback below
@@ -231,9 +252,8 @@ base_fuel() {
         || { echo "base $ref: rung 2 (the base compiler builds itself) failed, rc $?:" >&2; head -n 20 "$WORK/rung.err" >&2; exit 1; } ) || return 1
     fix="$WORK/b2.wasm"
   fi
-  key=$( { echo "$tree"; sha256sum < "$fix"; sha256sum < "$VL"; echo "$SRC $VL_COMPILE_GC $VL_COMPILE_GC_HEAP"; } \
-    | sha256sum | cut -c1-24 ) || return 1
-  cache="${XDG_CACHE_HOME:-$HOME/.cache}/vl/base-fuel-seed/$key"
+  key=$(bf_key "$tree" "$fix") || return 1
+  cache="$BF_ROOT/$key"
   # An entry from before the memory readings has no collections or live set: measured again. One
   # from before the allocation readings takes its census alone.
   if [ -s "$cache/fuel" ] && [ -s "$cache/collections" ] && [ -s "$cache/live" ]; then
@@ -310,6 +330,15 @@ if [ -z "$PRBASE" ] && [ -n "$BASEREF" ] && [ "$BASEREF" != none ] \
   && git diff --quiet HEAD -- compiler deno.json 2>/dev/null; then
   PRBASE="$FUEL"; PRCOLL="$COLL"; PRLIVE="$LIVE_KIB"; PRALLOCS="$ALLOCS"; PRALLOCB="$ALLOC_BYTES"
   PRFROM="the tree is its own base"
+  # Recorded as this commit's base entry, which ci.yml saves on a master push for the pull
+  # requests based on it; only from a seed that rebuilt itself, and not from the --names build.
+  if [ "$PHASES" = 0 ] && [ -z "$PAIR" ] && cmp -s "$SEED" "$WORK/l2.wasm"; then
+    BFDIR="$BF_ROOT/$(bf_key "$(git rev-parse HEAD:compiler)" "$SEED")"
+    mkdir -p "$BFDIR" && cp "$SEED" "$BFDIR/seed.wasm" && echo "$FUEL" > "$BFDIR/fuel" \
+      && echo "$COLL" > "$BFDIR/collections" && echo "$LIVE_KIB" > "$BFDIR/live" \
+      && echo "$ALLOCS" > "$BFDIR/allocs" && echo "$ALLOC_BYTES" > "$BFDIR/alloc_bytes" \
+      && echo "recorded this commit's base entry $(basename "$BFDIR")"
+  fi
 fi
 if [ -z "$PRBASE" ] && [ -n "$BASEREF" ] && [ "$BASEREF" != none ]; then
   [ -f "$WORK/warm.vl" ] || printf 'print(1)\n' > "$WORK/warm.vl"
