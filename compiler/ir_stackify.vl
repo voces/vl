@@ -1,16 +1,17 @@
-// STACK's stackify pass (review §4.4): one walk over a built function that decides, per temp,
-// where its value waits between its `let` and its one use. A temp is written at its use, or, when
-// a statement that reads other operands first opens between the two (a valued `if`, a `??` box,
-// an arm site, an integer switch, a stash, a store), written before that statement and left on
-// the stack beneath it. Lowering's own order checks are what this replaces; until then it is
-// compared with them under `$VL_IR_SHADOW` (`stackifyShadow`), and decides nothing.
+// STACK's stackify pass (review §4.4): one walk over a function that decides, per temp and per
+// valued statement's out, where its value waits between its definition and its one use. Lowering
+// reads the marks and has no order to prove. A temp is written at its use; or, when a statement
+// that reads other operands first opens between the two (a valued `if`, a `??` box, an arm site,
+// an integer switch, a stash, a store), before that statement, left on the stack beneath it; or,
+// where its reader cannot take it from the stack in order, at its `let`, into a local. A local's
+// value is written at its `let`, so every temp pending there is written by then too.
 
 import {
   IrFn,
   OImm,
-  OStr,
   OVar,
   Opnd,
+  RListPush,
   RRawOp,
   RStashSet,
   RTagStash,
@@ -41,18 +42,26 @@ import {
   irPushBodies,
   irRhsOpnds,
 } from "./ir"
-import { i32ToStr } from "./ast"
+import { irDuOf, irDuUses } from "./ir_defuse"
 
-// Where a temp's value waits: not a temp, written at its one use, left on the stack below a
-// statement that opens before its use, held in a local, or consumed by a push of its own.
+// Where a value waits: not a temp or out, written at its one use, left on the stack below a
+// statement that opens before its use, written at its `let` into a local, or a helper's push.
 export const STK_NONE = -1
 export const STK_AT_USE = 0
 export const STK_STACK = 1
 export const STK_LOCAL = 2
 export const STK_PUSH = 3
+// Staged below a statement as `STK_STACK` is, then set into a local there instead of left on the
+// stack.
+export const STK_SPILL = 4
 
-// The mark of each variable of `f`, by variable index.
-export function stackifyMarks(f: IrFn): i32[] {
+// The marks of a function's variables, by index, and by staging node the pending values it
+// leaves on the stack beneath itself, in definition order.
+export type StackMarks = { skMark: i32[], skRoots: {[i32]: i32[]} }
+
+// The marks of `f`. `forced` names nodes whose pending values its lowering found it could not
+// read in order (an equality write's, `irLRetry`): each takes a local.
+export function stackifyMarks(f: IrFn, forced: {[i32]: boolean}): StackMarks {
   const marks: i32[] = []
   const defs: Rhs[] = []
   const has: boolean[] = []
@@ -62,57 +71,125 @@ export function stackifyMarks(f: IrFn): i32[] {
     defs.push(none)
     has.push(false)
   }
+  let anyTemp = false
   for n in f.irNodes {
     if n is SLet && n.lDst >= 0 && n.lDst < defs.length {
       defs[n.lDst] = n.lRhs
       has[n.lDst] = true
+      anyTemp = true
     }
   }
-  skBody(f, f.irBody, -1, marks, defs, has)
-  return marks
+  const out: StackMarks = { skMark: marks, skRoots: Map() }
+  if !anyTemp { return out }
+  // A temp nothing reads is written at its `let` and left in its local.
+  const du = irDuOf(f)
+  let v = 0
+  while v < marks.length {
+    if has[v] && f.irVars[v].vKind == "temp" && irDuUses(du, v).length == 0 {
+      marks[v] = STK_LOCAL
+    }
+    v = v + 1
+  }
+  // A local only adds locals, so the walk settles.
+  let again = true
+  while again {
+    out.skRoots = Map()
+    v = 0
+    while v < marks.length {
+      if marks[v] == STK_STACK && has[v] { marks[v] = STK_AT_USE }
+      v = v + 1
+    }
+    const w: SkWalk = {
+      kwF: f,
+      kwMark: marks,
+      kwDefs: defs,
+      kwHas: has,
+      kwForced: forced,
+      kwRoots: out.skRoots,
+      kwStaged: Map(),
+      kwMoved: false,
+    }
+    skBody(w, f.irBody, -1)
+    again = w.kwMoved
+  }
+  return out
+}
+
+// One walk's state: the function, its marks and definitions, the forced nodes, the roots each
+// staging node leaves, and whether the walk moved a value to a local.
+type SkWalk = {
+  kwF: IrFn,
+  kwMark: i32[],
+  kwDefs: Rhs[],
+  kwHas: boolean[],
+  kwForced: {[i32]: boolean},
+  kwRoots: {[i32]: i32[]},
+  kwStaged: {[i32]: boolean},
+  kwMoved: boolean,
+}
+
+// Marks `v` local where it would wait elsewhere.
+function skLocal(w: SkWalk, v: i32) {
+  if v < 0 || v >= w.kwMark.length { return 0 }
+  const m = w.kwMark[v]
+  if m == STK_AT_USE || m == STK_STACK {
+    w.kwMark[v] = STK_LOCAL
+    w.kwMoved = true
+  }
+  return 0
 }
 
 // Walks body `b`, whose last node writes `out` when it is an arm of a valued statement.
-function skBody(
-  f: IrFn,
-  b: i32[],
-  out: i32,
-  marks: i32[],
-  defs: Rhs[],
-  has: boolean[],
-): i32[] {
+function skBody(w: SkWalk, b: i32[], out: i32) {
   const pending: i32[] = []
   let i = 0
   while i < b.length {
     const armOut = if i == b.length - 1 { out } else { -1 }
-    skNode(f, b[i], pending, armOut, marks, defs, has)
+    skNode(w, b[i], pending, armOut)
     i = i + 1
   }
-  return pending
+  return 0
 }
 
-// Node `id` against the temps `pending` its body defined and no node has consumed yet.
-function skNode(
-  f: IrFn,
-  id: i32,
-  pending: i32[],
-  armOut: i32,
-  marks: i32[],
-  defs: Rhs[],
-  has: boolean[],
-) {
+// Node `id` against the values `pending` its body defined and no node has consumed yet.
+function skNode(w: SkWalk, id: i32, pending: i32[], armOut: i32) {
+  const f = w.kwF
   if id < 0 || id >= f.irNodes.length { return 0 }
+  // A reader that could not take the values pending here in order finds those left on the stack
+  // (staged temps, valued statements' outs) in their locals.
+  if w.kwForced.has(id) {
+    for p in pending {
+      if !w.kwHas[p] {
+        skLocal(w, p)
+      } else if w.kwMark[p] == STK_STACK {
+        w.kwMark[p] = STK_SPILL
+        w.kwMoved = true
+      }
+    }
+  }
+
   const n = f.irNodes[id]
   match n {
     SLet => {
       const v = n.lDst
-      if v < 0 || v >= marks.length || f.irVars[v].vKind != "temp" { return 0 }
-      const r = n.lRhs
-      if r is RRawOp && r.rwOp == "push" {
-        marks[v] = STK_PUSH
+      if v < 0 || v >= w.kwMark.length || f.irVars[v].vKind != "temp" {
         return 0
       }
-      marks[v] = STK_AT_USE
+      const r = n.lRhs
+      if r is RRawOp && r.rwOp == "push" {
+        w.kwMark[v] = STK_PUSH
+        return 0
+      }
+      skPushReads(w, r, pending)
+      // Written at its `let`, it needs every temp pending there written already: each takes a
+      // local too.
+      if w.kwMark[v] == STK_LOCAL {
+        for p in pending {
+          if w.kwMark[p] == STK_AT_USE { skLocal(w, p) }
+        }
+        return 0
+      }
+      if w.kwMark[v] == STK_NONE { w.kwMark[v] = STK_AT_USE }
       pending.push(v)
     }
     SIf => {
@@ -124,11 +201,17 @@ function skNode(
         && skTrue(n.siCond)
         && n.siElse.length == 0
         && !n.siElseKw
-      const roots = if exitBr || inline { [] } else { skStage([n.siCond], pending, marks, defs, has) }
+      // A helper's `if c { br L }` is a `br_if` on the condition alone.
+      const brIf = f.irHelper
+        && n.siOut < 0
+        && n.siThen.length == 1
+        && f.irNodes[n.siThen[0]] is SBr
+        && n.siElse.length == 0
+      const roots = if exitBr || inline || brIf { [] } else { skStage(w, id, [n.siCond], pending) }
       skClear(pending)
-      skBodies(f, id, n.siOut, marks, defs, has)
+      skBodies(w, id, n.siOut)
       for r in roots { pending.push(r) }
-      if n.siOut >= 0 { pending.push(n.siOut) }
+      skOut(w, n.siOut, pending)
     }
     SCoalBox => {
       const cs: Opnd[] = [n.cbL]
@@ -136,45 +219,46 @@ function skNode(
       if mp != null { cs.push(mp.prKey) }
       const ix = n.cbIdx
       if ix != null { cs.push(ix) }
-      const roots = skStage(cs, pending, marks, defs, has)
+      const roots = skStage(w, id, cs, pending)
       skClear(pending)
-      skBody(f, n.cbLB, -1, marks, defs, has)
-      skBody(f, n.cbNull, n.cbOut, marks, defs, has)
+      skBody(w, n.cbLB, -1)
+      skBody(w, n.cbNull, n.cbOut)
       for r in roots { pending.push(r) }
-      pending.push(n.cbOut)
+      skOut(w, n.cbOut, pending)
     }
     SArmSite => {
-      const roots = skStage(n.saOps, pending, marks, defs, has)
+      const roots = skStage(w, id, n.saOps, pending)
       skClear(pending)
-      for a in n.saArms { skBody(f, a, n.saOut, marks, defs, has) }
+      for a in n.saArms { skBody(w, a, n.saOut) }
       for r in roots { pending.push(r) }
-      pending.push(n.saOut)
+      skOut(w, n.saOut, pending)
     }
     SIntSwitch => {
-      const roots = skStage([n.isOn], pending, marks, defs, has)
+      const roots = skStage(w, id, [n.isOn], pending)
       skClear(pending)
-      for a in n.isArms { skBody(f, a, n.isOut, marks, defs, has) }
-      skBody(f, n.isElse, n.isOut, marks, defs, has)
+      for a in n.isArms { skBody(w, a, n.isOut) }
+      skBody(w, n.isElse, n.isOut)
       for r in roots { pending.push(r) }
-      if n.isOut >= 0 { pending.push(n.isOut) }
+      skOut(w, n.isOut, pending)
     }
     SEffect => {
       const r = n.efRhs
+      skPushReads(w, r, pending)
       const cs: Opnd[] = if r is RTagStash { [r.tgsV] } else if r is RStashSet { [r.ssV] } else if r is RUnionStage { [r.usV] } else { [] }
-      skStore(cs, pending, marks, defs, has)
+      skStore(w, id, cs, pending)
     }
     SAssign => {
       const cs: Opnd[] = if armOut >= 0 && n.asDst == armOut { [] } else { [n.asSrc] }
-      skStore(cs, pending, marks, defs, has)
+      skStore(w, id, cs, pending)
     }
-    SGlobalSet => skStore([n.gsSrc], pending, marks, defs, has)
-    SSetField => skStore([n.sfV, n.sfSrc], pending, marks, defs, has)
-    SListSet => skStore([n.lsV, n.lsIx, n.lsSrc], pending, marks, defs, has)
+    SGlobalSet => skStore(w, id, [n.gsSrc], pending)
+    SSetField => skStore(w, id, [n.sfV, n.sfSrc], pending)
+    SListSet => skStore(w, id, [n.lsV, n.lsIx, n.lsSrc], pending)
     SSwitch => {
       skClear(pending)
-      skBodies(f, id, n.swOut, marks, defs, has)
+      skBodies(w, id, n.swOut)
     }
-    // A bounds check writes nothing; the temps pending before it wait for the next node.
+    // A bounds check writes nothing; the values pending before it wait for the next node.
     SBoundsCheck => {}
     SArmWrite |
       SBlock |
@@ -187,66 +271,71 @@ function skNode(
       SReturn |
       STrap => {
       skClear(pending)
-      skBodies(f, id, -1, marks, defs, has)
+      skBodies(w, id, -1)
     }
   }
   return 0
 }
 
-// A store or stash reading operands `cs`: the pending temps no operand of it reads stage below
+// A list push may read its value before its receiver (its plan's order, not the stack's): with
+// the receiver staged below, the valued statements' outs pending above it wait in their locals.
+function skPushReads(w: SkWalk, r: Rhs, pending: i32[]) {
+  if !(r is RListPush) { return 0 }
+  const rv = r.lpV
+  if !(rv is OVar) || rv.ov < 0 || rv.ov >= w.kwMark.length { return 0 }
+  if w.kwMark[rv.ov] != STK_STACK { return 0 }
+  let above = false
+  for p in pending {
+    if above && !w.kwHas[p] { skLocal(w, p) }
+    if p == rv.ov { above = true }
+  }
+  return 0
+}
+
+// A valued statement's out `t` waits on the stack for its reader, unless it takes a local.
+function skOut(w: SkWalk, t: i32, pending: i32[]) {
+  if t < 0 || t >= w.kwMark.length { return 0 }
+  if w.kwMark[t] == STK_NONE { w.kwMark[t] = STK_STACK }
+  if w.kwMark[t] != STK_LOCAL { pending.push(t) }
+  return 0
+}
+
+// A store or stash reading operands `cs`: the pending values no operand of it reads stage below
 // it and wait for their reader after it, and it consumes the rest.
-function skStore(
-  cs: Opnd[],
-  pending: i32[],
-  marks: i32[],
-  defs: Rhs[],
-  has: boolean[],
-) {
+function skStore(w: SkWalk, id: i32, cs: Opnd[], pending: i32[]) {
   if cs.length == 0 || pending.length == 0 {
     skClear(pending)
     return 0
   }
-  const roots = skStage(cs, pending, marks, defs, has)
+  const roots = skStage(w, id, cs, pending)
   skClear(pending)
   for r in roots { pending.push(r) }
   return 0
 }
 
-// Walks the bodies node `id` holds, each a fresh run of pending temps; `out` is what their last
+// Walks the bodies node `id` holds, each a fresh run of pending values; `out` is what their last
 // nodes write.
-function skBodies(
-  f: IrFn,
-  id: i32,
-  out: i32,
-  marks: i32[],
-  defs: Rhs[],
-  has: boolean[],
-) {
+function skBodies(w: SkWalk, id: i32, out: i32) {
   const bodies: i32[][] = []
   const pos: i32[] = []
-  irPushBodies(f, id, bodies, pos)
-  for b in bodies { skBody(f, b, out, marks, defs, has) }
+  irPushBodies(w.kwF, id, bodies, pos)
+  for b in bodies { skBody(w, b, out) }
   return 0
 }
 
-// Stages, below a node reading `cs`, the pending temps defined before the first one `cs` reads
-// that no other pending temp's definition reads; they are marked stack-carried. Leaves `pending`
-// holding the temps from that first one on, and returns the staged ones.
-function skStage(
-  cs: Opnd[],
-  pending: i32[],
-  marks: i32[],
-  defs: Rhs[],
-  has: boolean[],
-): i32[] {
+// Stages, below node `id` reading `cs`, the pending values defined before the first one `cs`
+// reads that no other pending temp's definition reads; a temp among them is marked stack-carried.
+// Leaves `pending` holding the values from that first one on, and returns and records the staged
+// ones.
+function skStage(w: SkWalk, id: i32, cs: Opnd[], pending: i32[]): i32[] {
   const roots: i32[] = []
   if pending.length == 0 { return roots }
   const inCond: {[i32]: boolean} = Map()
-  for c in cs { skReads(c, inCond, marks, defs, has) }
+  for c in cs { skReads(w, c, inCond) }
   const readBy: {[i32]: boolean} = Map()
   for v in pending {
-    if v >= 0 && v < marks.length && marks[v] == STK_AT_USE && has[v] {
-      for o in irRhsOpnds(defs[v]) {
+    if skUnwritten(w, v) {
+      for o in irRhsOpnds(w.kwDefs[v]) {
         if o is OVar { readBy[o.ov] = true }
       }
     }
@@ -258,9 +347,9 @@ function skStage(
     const v = pending[i]
     if !readBy.has(v) {
       roots.push(v)
-      if v >= 0 && v < marks.length && marks[v] == STK_AT_USE {
-        marks[v] = STK_STACK
-      }
+      // A spilled temp stages as a stack-carried one does.
+      w.kwStaged[v] = true
+      if w.kwMark[v] == STK_AT_USE { w.kwMark[v] = STK_STACK }
     }
     i = i + 1
   }
@@ -271,24 +360,19 @@ function skStage(
   }
   skClear(pending)
   for v in rest { pending.push(v) }
+  if roots.length > 0 { w.kwRoots[id] = roots }
   return roots
 }
 
 // Marks in `into` the variable `c` reads and every temp a written-at-use definition among them
 // reads.
-function skReads(
-  c: Opnd,
-  into: {[i32]: boolean},
-  marks: i32[],
-  defs: Rhs[],
-  has: boolean[],
-) {
-  if !(c is OVar) || c.ov < 0 || c.ov >= marks.length || into.has(c.ov) {
+function skReads(w: SkWalk, c: Opnd, into: {[i32]: boolean}) {
+  if !(c is OVar) || c.ov < 0 || c.ov >= w.kwMark.length || into.has(c.ov) {
     return 0
   }
   into[c.ov] = true
-  if marks[c.ov] != STK_AT_USE || !has[c.ov] { return 0 }
-  for o in irRhsOpnds(defs[c.ov]) { skReads(o, into, marks, defs, has) }
+  if !skUnwritten(w, c.ov) { return 0 }
+  for o in irRhsOpnds(w.kwDefs[c.ov]) { skReads(w, o, into) }
   return 0
 }
 
@@ -299,123 +383,10 @@ function skClear(xs: i32[]) {
   return 0
 }
 
-// Under `$VL_IR_SHADOW`: the marks of `f` against what its lowering did, `actual` by variable
-// (a mark each), after `tries` lowerings. One row per function, and one per temp that differs.
-export function stackifyShadow(f: IrFn, actual: i32[], tries: i32): string[] {
-  const rows: string[] = []
-  const marks = stackifyMarks(f)
-  let differs = 0
-  let v = 0
-  while v < marks.length {
-    const want = marks[v]
-    const got = if v < actual.length { actual[v] } else { STK_NONE }
-    if want != STK_NONE && want != STK_PUSH && want != got {
-      differs = differs + 1
-      rows.push("stackify differs " + skWhat(want) + " -> " + skWhat(got))
-      rows.push(
-        "stackify differs "
-          + skWhat(want)
-          + " -> "
-          + skWhat(got)
-          + " in "
-          + f.irName,
-      )
-      rows.push(
-        "stackify witness "
-          + f.irName
-          + " v"
-          + i32ToStr(v)
-          + ": "
-          + skBodyOf(f, v),
-      )
-    }
-    v = v + 1
+// Whether temp `v` is pending and not yet written: at its use, or a spill not yet staged.
+function skUnwritten(w: SkWalk, v: i32): boolean {
+  if v < 0 || v >= w.kwMark.length || !w.kwHas[v] || w.kwStaged.has(v) {
+    return false
   }
-  if tries > 1 { rows.push("stackify retried") }
-  rows.push(
-    if differs == 0 { "stackify fn agrees" } else { "stackify fn differs" },
-  )
-  return rows
-}
-
-function skWhat(m: i32): string {
-  if m == STK_AT_USE { return "at-use" }
-  if m == STK_STACK { return "stack" }
-  if m == STK_LOCAL { return "local" }
-  if m == STK_PUSH { return "push" }
-  return "none"
-}
-
-// The body holding temp `v`'s `let`, one node a word, for a witness row.
-function skBodyOf(f: IrFn, v: i32): string {
-  for b in skAllBodies(f) {
-    for id in b {
-      const n = f.irNodes[id]
-      if n is SLet && n.lDst == v {
-        let out = ""
-        for x in b { out = out + skNodeWord(f, x) + "; " }
-        return out
-      }
-    }
-  }
-  return "?"
-}
-
-function skAllBodies(f: IrFn): i32[][] {
-  const all: i32[][] = [f.irBody]
-  let i = 0
-  while i < all.length {
-    for id in all[i] {
-      const bodies: i32[][] = []
-      const pos: i32[] = []
-      irPushBodies(f, id, bodies, pos)
-      for b in bodies { all.push(b) }
-    }
-    i = i + 1
-  }
-  return all
-}
-
-function skNodeWord(f: IrFn, id: i32): string {
-  const n = f.irNodes[id]
-  return match n {
-    SLet => {
-      let w = "v" + i32ToStr(n.lDst) + "=("
-      for o in irRhsOpnds(n.lRhs) { w = w + skOp(o) + " " }
-      w + ")"
-    }
-    SIf => "if(" + skOp(n.siCond) + ")->v" + i32ToStr(n.siOut)
-    SCoalBox => "coal(" + skOp(n.cbL) + ")->v" + i32ToStr(n.cbOut)
-    SArmSite => "armsite->v" + i32ToStr(n.saOut)
-    SIntSwitch => "intswitch(" + skOp(n.isOn) + ")"
-    SEffect => {
-      let w = "eff("
-      for o in irRhsOpnds(n.efRhs) { w = w + skOp(o) + " " }
-      w + ")"
-    }
-    SAssign => "v" + i32ToStr(n.asDst) + ":=" + skOp(n.asSrc)
-    SGlobalSet => "g:=" + skOp(n.gsSrc)
-    SSetField => "setfield(" + skOp(n.sfV) + " " + skOp(n.sfSrc) + ")"
-    SListSet => "listset(" + skOp(n.lsV) + " " + skOp(n.lsIx) + " " + skOp(n.lsSrc) + ")"
-    SSwitch => "switch"
-    SArmWrite => "armwrite"
-    SBlock => "block"
-    SBoundsCheck => "bounds"
-    SBr => "br"
-    SCellSet => "cellset"
-    SDrop => "drop(" + skOp(n.dpV) + ")"
-    SForIn => "forin"
-    SLoop => "loop"
-    SRawOp => "rawop"
-    SReturn => "return(" + skOp(n.rtV) + ")"
-    STrap => "trap"
-  }
-}
-
-function skOp(o: Opnd): string {
-  return match o {
-    OVar => "v" + i32ToStr(o.ov)
-    OImm => "imm"
-    OStr => "str"
-  }
+  return w.kwMark[v] == STK_AT_USE || w.kwMark[v] == STK_SPILL
 }
