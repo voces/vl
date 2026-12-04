@@ -14797,8 +14797,9 @@ member is", so a union of records compares. The equality generator compares two 
 first (different tags are unequal), then recurses on the matching arm pair; a union against a
 concrete value is a tag test, then the payload. Maps stay refused until their own ruling.
 
-- Lands with the generator's union step (step 3 of the entry above), graded by a capability-matrix
-  template over union-of-records shapes: same members, overlapping members, union against a
-  concrete value, nested, recursive. The template is checked against the oracle.
+- Not part of the generator's migration, which stays a pure replacement: the same accepted
+  programs, the same outputs, less code. It comes after the generator lands, if bandwidth allows,
+  as a small `isEquatable` change once the generator's union recursion exists. The priority is
+  moving the compiler onto the IR, not new features (owner, relayed by the coordinator).
 
 **Ruled by** the owner (2026-12-04), relayed by the coordinator.
