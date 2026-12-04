@@ -1200,6 +1200,7 @@ export function irLPlanRetry(why: string) {
 // changes anything (`retryPending`), the compiler faults with `fault`.
 function retryOrFault(fault: string) {
   if lwMiss != "" { return 0 }
+  lwRetryWhy = fault
   lwMiss = "stack-order retry"
   localRun()
   if !retryPending() {
@@ -1947,6 +1948,22 @@ function escalateRun() {
 
 // Whether a try left temps a legacy tail re-derived that no earlier try kept; each is marked kept
 // for the next try. The kept set only grows, so the tries end.
+// The order miss that asked for the try being lowered again, for `$VL_IR_SHADOW`.
+let lwRetryWhy = ""
+
+// `tempsRetry`, noting in `why` under `$VL_IR_SHADOW` what each retry moves.
+function tempsRetryWhy(why: string[]): boolean {
+  const tail = lwTempSkipped.length > 0
+  const order = lwFullFresh
+  const go = tempsRetry()
+  if go && gIrShadow == 1 {
+    if order { why.push("order: " + lwRetryWhy) }
+    if tail { why.push("a legacy tail re-reads a temp") }
+  }
+  lwRetryWhy = ""
+  return go
+}
+
 function tempsRetry(): boolean {
   let fresh = false
   for v in lwTempSkipped {
@@ -9643,7 +9660,8 @@ export function irLowerClaim(
   lwFullFresh = false
   let got = entry(f, ctx)
   let tries = 1
-  while tempsRetry() {
+  let why: string[] = []
+  while tempsRetryWhy(why) {
     if lwMarked { markStackStmts(f) }
     while dfeCallee.length > callees0 { dfeCallee.pop() }
     fbResetLazyFrame()
@@ -9653,6 +9671,7 @@ export function irLowerClaim(
   lwTempKept = []
   if gIrShadow == 1 && lwMiss == "" {
     for r in stackifyShadow(f, lwTempMarks(f), tries) { lwRowFits.push(r) }
+    for w in why { lwRowFits.push("stackify retry: " + w) }
   }
   if gTestClaimRefusal == 2 {
     emitFail("emitProgram: test claim refusal after the body")

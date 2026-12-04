@@ -8,6 +8,7 @@
 import {
   IrFn,
   OImm,
+  OStr,
   OVar,
   Opnd,
   RRawOp,
@@ -40,6 +41,7 @@ import {
   irPushBodies,
   irRhsOpnds,
 } from "./ir"
+import { i32ToStr } from "./ast"
 
 // Where a temp's value waits: not a temp, written at its one use, left on the stack below a
 // statement that opens before its use, held in a local, or consumed by a push of its own.
@@ -172,9 +174,10 @@ function skNode(
       skClear(pending)
       skBodies(f, id, n.swOut, marks, defs, has)
     }
+    // A bounds check writes nothing; the temps pending before it wait for the next node.
+    SBoundsCheck => {}
     SArmWrite |
       SBlock |
-      SBoundsCheck |
       SBr |
       SCellSet |
       SDrop |
@@ -317,6 +320,14 @@ export function stackifyShadow(f: IrFn, actual: i32[], tries: i32): string[] {
           + " in "
           + f.irName,
       )
+      rows.push(
+        "stackify witness "
+          + f.irName
+          + " v"
+          + i32ToStr(v)
+          + ": "
+          + skBodyOf(f, v),
+      )
     }
     v = v + 1
   }
@@ -333,4 +344,78 @@ function skWhat(m: i32): string {
   if m == STK_LOCAL { return "local" }
   if m == STK_PUSH { return "push" }
   return "none"
+}
+
+// The body holding temp `v`'s `let`, one node a word, for a witness row.
+function skBodyOf(f: IrFn, v: i32): string {
+  for b in skAllBodies(f) {
+    for id in b {
+      const n = f.irNodes[id]
+      if n is SLet && n.lDst == v {
+        let out = ""
+        for x in b { out = out + skNodeWord(f, x) + "; " }
+        return out
+      }
+    }
+  }
+  return "?"
+}
+
+function skAllBodies(f: IrFn): i32[][] {
+  const all: i32[][] = [f.irBody]
+  let i = 0
+  while i < all.length {
+    for id in all[i] {
+      const bodies: i32[][] = []
+      const pos: i32[] = []
+      irPushBodies(f, id, bodies, pos)
+      for b in bodies { all.push(b) }
+    }
+    i = i + 1
+  }
+  return all
+}
+
+function skNodeWord(f: IrFn, id: i32): string {
+  const n = f.irNodes[id]
+  return match n {
+    SLet => {
+      let w = "v" + i32ToStr(n.lDst) + "=("
+      for o in irRhsOpnds(n.lRhs) { w = w + skOp(o) + " " }
+      w + ")"
+    }
+    SIf => "if(" + skOp(n.siCond) + ")->v" + i32ToStr(n.siOut)
+    SCoalBox => "coal(" + skOp(n.cbL) + ")->v" + i32ToStr(n.cbOut)
+    SArmSite => "armsite->v" + i32ToStr(n.saOut)
+    SIntSwitch => "intswitch(" + skOp(n.isOn) + ")"
+    SEffect => {
+      let w = "eff("
+      for o in irRhsOpnds(n.efRhs) { w = w + skOp(o) + " " }
+      w + ")"
+    }
+    SAssign => "v" + i32ToStr(n.asDst) + ":=" + skOp(n.asSrc)
+    SGlobalSet => "g:=" + skOp(n.gsSrc)
+    SSetField => "setfield(" + skOp(n.sfV) + " " + skOp(n.sfSrc) + ")"
+    SListSet => "listset(" + skOp(n.lsV) + " " + skOp(n.lsIx) + " " + skOp(n.lsSrc) + ")"
+    SSwitch => "switch"
+    SArmWrite => "armwrite"
+    SBlock => "block"
+    SBoundsCheck => "bounds"
+    SBr => "br"
+    SCellSet => "cellset"
+    SDrop => "drop(" + skOp(n.dpV) + ")"
+    SForIn => "forin"
+    SLoop => "loop"
+    SRawOp => "rawop"
+    SReturn => "return(" + skOp(n.rtV) + ")"
+    STrap => "trap"
+  }
+}
+
+function skOp(o: Opnd): string {
+  return match o {
+    OVar => "v" + i32ToStr(o.ov)
+    OImm => "imm"
+    OStr => "str"
+  }
 }
