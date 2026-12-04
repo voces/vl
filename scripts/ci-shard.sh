@@ -134,11 +134,8 @@ vl_opt_after_link_test.ts 1.1
 selfhost_native_release_leaf_test.ts 1
 selfhost_native_release_loops_test.ts 1
 vl_check_args_test.ts 1
-vl_emit_refusal_sites_test.ts 1
 vl_export_budget_test.ts 1
 vl_fn_type_param_names_test.ts 1
-vl_goal_scoreboard_test.ts 1
-vl_grade_test.ts 1
 vl_label_codemod_test.ts 1
 vl_module_gate_test.ts 1
 vl_sentinel_index_test.ts 1
