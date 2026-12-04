@@ -1,13 +1,13 @@
-// `std:fs` — reading, writing and appending files, whole or by byte range, and listing directories.
+// `std:fs` — reading, writing and appending files, whole or by byte range; listing, making and
+// removing directories.
 //
 //     import { readTextFile, writeTextFile, listDir, IoError } from "std:fs"
 //
-// Errors are VALUES: every fallible export answers `T | IoError` and nothing traps.
-// `IoError`, the errno constants and `errnoName` are also what `std:process` and
-// `std:env` answer in. FREE functions, not methods — the thing operated on is the FILE,
-// so `path` leads. Contents are bytes, to and from a `u8[]` or a `Buf` (re-exported from
-// `std:buffer`); text is UTF-8, whole or appended, never a byte range, which can split a character.
-// No path manipulation, no open handles, no truncating to a length, no write that leaves a gap.
+// Errors are VALUES: a fallible export answers `T | IoError` and nothing traps; `std:process`
+// and `std:env` answer in the same `IoError`, errno constants and `errnoName`. FREE functions,
+// not methods — the thing operated on is the FILE, so `path` leads. Contents are bytes, a `u8[]`
+// or a `Buf` (re-exported from `std:buffer`); text is UTF-8 and never a byte range.
+// No path manipulation, handles, truncation, gap-leaving writes, exclusive create or file removal.
 
 import { Utf8Error, decodeUtf8, decodeUtf8At, encodeUtf8 } from "std:utf8"
 import { toString } from "std:fmt"
@@ -33,6 +33,7 @@ export type FileKind = "file" | "dir"
 // The errnos worth naming, in WASI preview1's numbering. Everything else is
 // reported by number.
 export const EACCES = 2
+export const EEXIST = 20
 export const EILSEQ = 25
 export const EINVAL = 28
 export const EIO = 29
@@ -42,14 +43,16 @@ export const ENOSPC = 51
 export const ENOTDIR = 54
 export const EPERM = 63
 
-// Named by `errnoName` but not exported: a `Buf` from `Buffer(n)` never produces it.
+// Named by `errnoName`, not exported: `Buffer(n)` never makes one, a racing writer the other.
 const EFAULT = 21
+const ENOTEMPTY = 55
 
 // The errno as a short name and a plain-English reason, or `"errno N"` for one this
 // module does not name. Every module that answers an `IoError` renders its `code`
 // through this, so a reason reads the same wherever it came from.
 export function errnoName(code: i32) {
   if code == EACCES { return "EACCES (permission denied)" }
+  if code == EEXIST { return "EEXIST (file exists)" }
   if code == EFAULT { return "EFAULT (a Buf outside linear memory)" }
   if code == EILSEQ { return "EILSEQ (invalid byte sequence)" }
   if code == EINVAL { return "EINVAL (invalid argument)" }
@@ -58,6 +61,7 @@ export function errnoName(code: i32) {
   if code == ENOENT { return "ENOENT (no such file or directory)" }
   if code == ENOSPC { return "ENOSPC (no space left on device)" }
   if code == ENOTDIR { return "ENOTDIR (not a directory)" }
+  if code == ENOTEMPTY { return "ENOTEMPTY (directory not empty)" }
   if code == EPERM { return "EPERM (operation not permitted)" }
   return "errno " + toString(code)
 }
@@ -410,4 +414,42 @@ export function pathExists(path: string): boolean | IoError {
     return k
   }
   return true
+}
+
+// Make `path` a directory, creating any missing parents. One that already exists is success, so
+// this is not an exclusive create; a non-directory at `path` is `EEXIST`, and one on the way to
+// it `ENOTDIR`.
+export function ensureDir(path: string): IoResult {
+  if path.length == 0 {
+    return { code: EINVAL, msg: emptyPathMsg("ensureDir") }
+  }
+  return writeResult("ensureDir", path, __fs_mkdirs__(encodeUtf8(path)))
+}
+
+// Remove the directory `path` and everything under it; a link is removed, never followed. A
+// missing `path` is `ENOENT`, a file or link there `ENOTDIR`, and `/` or a last part of `.` or
+// `..` `EINVAL`. On failure what was already removed stays removed; the message names only `path`.
+export function removeTree(path: string): IoResult {
+  if path.length == 0 {
+    return { code: EINVAL, msg: emptyPathMsg("removeTree") }
+  }
+  // A trailing `/` would make the host's `lstat` follow a link at the root.
+  let end = path.length
+  while end > 0 && path.slice(end - 1, end) == "/" { end = end - 1 }
+  const root = path.slice(0, end)
+  if end == 0 || endsInDots(root) {
+    return {
+      code: EINVAL,
+      msg: "fs.removeTree " + path + ": names `/`, `.` or `..`",
+    }
+  }
+  return writeResult("removeTree", path, __fs_rmtree__(encodeUtf8(root)))
+}
+
+// Whether the last part of `path`, which ends in no `/`, is `.` or `..`.
+function endsInDots(path: string): boolean {
+  let start = path.length
+  while start > 0 && path.slice(start - 1, start) != "/" { start = start - 1 }
+  const last = path.slice(start, path.length)
+  return last == "." || last == ".."
 }
