@@ -772,7 +772,7 @@ coordinator's error ruling and returns the 11 programs it refused. Recorded in D
 
 ### width-view-implicit-or-spelled — does a storage that holds two record layouts become a view silently, or must the source spell it? — RULED (owner) 2026-11-12: implicit
 
-Width subtyping option B ([note](refactor-notes/2026-11-12-w315-width-b-view-rep.md), #7592) lets one
+Width subtyping option B ([note](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-12-w315-width-b-view-rep.md), #7592) lets one
 `Pos` storage hold existing records of two wider layouts through a view rep. Today the one-layout
 contract refuses it. The witness, re-run on `16dd6059` (`vl check` rc 1, both deliveries refused
 with "`p` is given records of two layouts"):
@@ -1935,7 +1935,7 @@ Recorded here and in `DECISIONS.md`.
 V8 scales its own wasm inlining budget by the module's share of small functions, so after
 `-O3` strips VL's small stubs, a helper binaryen leaves alone is often inlined by nobody.
 This is why `-O3` measures slower than the default on both DV kernels. Measurements and four
-options are in `docs/internals/perf/v8-inline-budget-2026-10.md`. The recommendation is
+options are in [`docs/internals/perf/v8-inline-budget-2026-10.md`](https://github.com/voces/vl/blob/182434809de3f58d6d28a78001a822c46a06ea2e/docs/internals/perf/v8-inline-budget-2026-10.md). The recommendation is
 `--flexible-inline-max-function-size 40` in `RELEASE_PASSES` (+5.7% on the compiler at
 `-O3`, +2.9% on diderven's game, DV-1000 at `-O3` 1.5x faster). The flag ruled here has
 never been built.

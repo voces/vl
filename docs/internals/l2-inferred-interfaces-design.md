@@ -6,9 +6,9 @@ owner ruled on 2026-11-15 that exports are frozen at the module boundary (DECISI
 frozen at the module boundary"), and this design is written for that ruling.
 
 It builds on four other lanes' designs:
-- `relate` → `Coercion`, lane M3 (`refactor-notes/2026-11-15-relate-recorder-design.md`);
+- `relate` → `Coercion`, lane M3 ([`refactor-notes/2026-11-15-relate-recorder-design.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-15-relate-recorder-design.md));
 - the typed IR, L1 (`ir-design-2026-11.md`);
-- `TyId`, lane H (`refactor-notes/2026-11-14-type-hashcons-design.md`);
+- `TyId`, lane H ([`refactor-notes/2026-11-14-type-hashcons-design.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-14-type-hashcons-design.md));
 - the phase products, lane Q (`refactor-notes/2026-11-14-phase-products-design.md`).
 
 ## 0. Summary
@@ -199,7 +199,7 @@ value, and `holeDemandOk` refuses to pin a demand the body was already checked a
 body's node types would be stale. A binding written a parameter holds a function set's id only when
 every call hands it a member (D15053). Both are the solver at the call, so that exemption goes at S3,
 with D16630 as its acceptance witness. A call cycle keeps source order and today's fixpoint in
-S1, so choice 3 (§9) does not gate it. Measured in `refactor-notes/2026-11-15-g80-l2-s1-callee-first.md`.
+S1, so choice 3 (§9) does not gate it. Measured in [`refactor-notes/2026-11-15-g80-l2-s1-callee-first.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-15-g80-l2-s1-callee-first.md).
 
 ### 3.2 What a body check records
 
@@ -215,7 +215,7 @@ The last rule is what instance-local generalization means. D16423's inner `[]` i
 
 **When a scheme closes.** A scheme is built once, when the body's loud check ends (`bodyChecked`).
 - The quiet return-inference pre-pass does not close it. A pre-pass read sees a partial body, and
-  its answer is the pre-pass's own (`refactor-notes/2026-11-15-l2-close-and-storage.md`).
+  its answer is the pre-pass's own ([`refactor-notes/2026-11-15-l2-close-and-storage.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-15-l2-close-and-storage.md)).
 - A lambda or nested function closes with its enclosing top-level declaration. Its bounds belong to
   that declaration's scheme.
 - A function value bound at module level, with no enclosing declaration, closes at the statement
@@ -265,7 +265,7 @@ of `TyId`s, which is H stage 5's instance key and lane Q's `InstReq` type part (
 ### 4.3 Function sets at a call, and hand-backs (settled 2026-11-16)
 
 These are the two facts the single storage decider reads (§10), built at check time by
-`check_set_bind.vl` (`refactor-notes/2026-11-16-store-set-bind-sources-1.md`).
+`check_set_bind.vl` ([`refactor-notes/2026-11-16-store-set-bind-sources-1.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-16-store-set-bind-sources-1.md)).
 - **A set reaching a parameter at a call is solver output, keyed by the call, never in an `Iface`.**
   - It is the call's instantiation of the parameter's `BK_ARROW` bounds. One row per (call,
     parameter, set): `on` the parameter's type, `a` its position, `b` the set, `c` the caller's
@@ -470,7 +470,7 @@ Replies received 2026-11-15:
 
 - **M3** (relate → Coercion):
   - **Relate pins no hole, measured dynamically, not by construction** (#8323,
-    `refactor-notes/2026-11-15-relate-c1-quiet-brackets-measured.md` §3).
+    [`refactor-notes/2026-11-15-relate-c1-quiet-brackets-measured.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-15-relate-c1-quiet-brackets-measured.md) §3).
     - On the 20,384-program corpus, a counter in `holeSolve`/`holeLink` saw 0 hole writes across
       445,464 loud `assignableExpr` deliveries.
     - It saw writes in 2,003 programs overall, which validates the counter: holes are pinned outside

@@ -80,13 +80,9 @@ rules there apply here, and `tests/node/meta/roadmap_honest.ts` gates this file 
   `JsonError.kind` (std-api-reviewer), a JSON-pointer path in the walker, and a position matrix
   before the checker narrows.
 - **Destringify types, the standing check.** Its "How to verify" section in
-  [`destringify-types-program.md`](../internals/destringify-types-program.md) shows three live
-  rendered-type comparisons:
-  - `call_bind_shadow.vl:76`;
-  - `check_match_desugar.vl:216`;
-  - `check_narrow_flow.vl:1343`.
-
-  Classify each as nominal or diagnostic, or fix it. The migration's L6 work may delete them.
+  [`destringify-types-program.md`](../internals/destringify-types-program.md) still finds
+  rendered-type comparisons in `compiler/`; some are emptiness tests (`!= ""`), not a comparison of
+  two renders. Run it, and classify each hit as nominal or diagnostic, or fix it. The migration's L6 work may delete them.
 - **A clamp-to-range `std:math` helper** is the ruled substitute for saturating casts (DECISIONS,
   "saturation is a std helper"). Confirm it exists or file it.
 - **B21.3, `match` over literal members.** Check which numeric-literal spelling (`n is 0`) still
