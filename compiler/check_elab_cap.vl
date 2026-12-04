@@ -785,7 +785,7 @@ export function elabForwardOpenEntries(
         }
       } else if xn is Call {
         const g = identFnDeclOf(parenPeelIx(xn.callFn))
-        const at = elabHandsBackParam(g, [])
+        const at = elabHandsBackParam(g, [], -1)
         if at >= 0 && at < xn.callArgs.length { next = xn.callArgs[at] }
       }
       x = parenPeelIx(next)
@@ -833,38 +833,49 @@ export function elabBareTyParamOf(fn: FuncDecl, i: i32): string {
 }
 
 // The un-annotated parameter every value `fn` returns reads, as it is or through another such hole
-// call, and nothing else reads, else -1: the call hands that argument back. `seen` holds the
-// declarations on the current walk's path, so a recursive pair answers -1.
-function elabHandsBackParam(fnIx: i32, seen: i32[]): i32 {
+// call, and nothing else reads, else -1: the call hands that argument back. `path` holds the
+// declarations on the walk as (declaration, assumed index) pairs; `expect` is the index a caller's
+// argument fixes, -1 at the root, where a return of the parameter itself must name it.
+function elabHandsBackParam(fnIx: i32, path: i32[], expect: i32): i32 {
   const fn = if fnIx >= 0 && fnIx < P.nodes.length { nodeAt(fnIx) } else { nodeAt(0) }
-  if (
-    !(fn is FuncDecl)
-    || fn.fnBody < 0
-    || fn.fnTyParams.length > 0
-    || i32ListHas(seen, fnIx)
-  ) {
+  if !(fn is FuncDecl) || fn.fnBody < 0 || fn.fnTyParams.length > 0 {
     return -1
   }
-  seen.push(fnIx)
+  // A declaration already on the walk hands back its assumed index (D18395).
+  let k = 0
+  while k + 1 < path.length {
+    if path[k] == fnIx { return path[k + 1] }
+    k = k + 2
+  }
   const vs: i32[] = []
   a20RetWalk(fn.fnBody, true, vs)
-  const rets: i32[] = []
-  let at = -1
-  for v in vs {
-    let x = parenPeelIx(v)
-    // A returned hole call that hands back its argument returns that argument.
-    while x >= 0 && x < P.nodes.length && nodeAt(x) is Call {
-      const xc = nodeAt(x)
-      const j = if xc is Call { elabHandsBackParam(identFnDeclOf(parenPeelIx(xc.callFn)), seen.slice(0)) } else { -1 }
-      x = if xc is Call && j >= 0 && j < xc.callArgs.length { parenPeelIx(xc.callArgs[j]) } else { -1 }
+  let at = expect
+  if at < 0 {
+    // The candidate: what the returns read with this declaration's own recursion left unknown.
+    const probe = path.slice(0)
+    probe.push(fnIx)
+    probe.push(0 - 2)
+    for v in vs {
+      const x = elabHandBackLeaf(v, fnIx, probe)
+      const i = if x >= 0 && nodeAt(x) is Ident { i32ListIndexOf(fn.fnParams, identDeclOf(x)) } else { -1 }
+      if i >= 0 && at >= 0 && i != at { return -1 }
+      if i >= 0 { at = i }
     }
-    const i = if x >= 0 && nodeAt(x) is Ident { i32ListIndexOf(fn.fnParams, identDeclOf(x)) } else { -1 }
-    if i < 0 || at >= 0 && i != at { return -1 }
-    at = i
+  }
+  if at < 0 || at >= fn.fnParams.length { return -1 }
+  const p = nodeAt(fn.fnParams[at])
+  if !(p is Param) || p.parType >= 0 { return -1 }
+  const walk = path.slice(0)
+  walk.push(fnIx)
+  walk.push(at)
+  const rets: i32[] = []
+  for v in vs {
+    const x = elabHandBackLeaf(v, fnIx, walk)
+    if x < 0 || !(nodeAt(x) is Ident) || identDeclOf(x) != fn.fnParams[at] {
+      return -1
+    }
     rets.push(x)
   }
-  const p = if at >= 0 { nodeAt(fn.fnParams[at]) } else { nodeAt(fn.fnBody) }
-  if !(p is Param) || p.parType >= 0 { return -1 }
   const todo: i32[] = [fn.fnBody]
   while todo.length > 0 {
     const x = todo.pop() ?? -1
@@ -880,6 +891,66 @@ function elabHandsBackParam(fnIx: i32, seen: i32[]): i32 {
     }
   }
   return at
+}
+
+// The node returned value `v` of declaration `fnIx` hands back once each returned hole call is
+// followed to the argument it hands back (`elabHandsBackParam` under `path`), else -1. A call to a
+// declaration not on `path` takes its index from the one argument reading `fnIx`'s assumed parameter.
+function elabHandBackLeaf(v: i32, fnIx: i32, path: i32[]): i32 {
+  const fn = nodeAt(fnIx)
+  let mine = -1
+  let k = 0
+  while k + 1 < path.length {
+    if path[k] == fnIx { mine = path[k + 1] }
+    k = k + 2
+  }
+  let x = parenPeelIx(v)
+  while x >= 0 && x < P.nodes.length && nodeAt(x) is Call {
+    const xc = nodeAt(x)
+    let j = -1
+    if xc is Call {
+      const g = identFnDeclOf(parenPeelIx(xc.callFn))
+      // The argument reading the assumed parameter fixes the callee's index; two of them fix none.
+      let want = -1
+      let n = 0
+      if fn is FuncDecl && mine >= 0 && mine < fn.fnParams.length {
+        let q = 0
+        while q < xc.callArgs.length {
+          const aq = parenPeelIx(xc.callArgs[q])
+          if (
+            aq >= 0
+            && nodeAt(aq) is Ident
+            && identDeclOf(aq) == fn.fnParams[mine]
+          ) {
+            want = q
+            n = n + 1
+          }
+          q = q + 1
+        }
+      }
+      const onPath = elabPathHas(path, g)
+      if onPath || mine < 0 { j = elabHandsBackParam(g, path, -1) }
+      else if n == 1 { j = elabHandsBackParam(g, path, want) }
+      if j >= 0 && j < xc.callArgs.length {
+        x = parenPeelIx(xc.callArgs[j])
+      } else {
+        x = -1
+      }
+    } else {
+      x = -1
+    }
+  }
+  return x
+}
+
+// Whether declaration `d` is on walk `path` ((declaration, index) pairs).
+function elabPathHas(path: i32[], d: i32): boolean {
+  let k = 0
+  while k + 1 < path.length {
+    if path[k] == d { return true }
+    k = k + 2
+  }
+  return false
 }
 
 // The parameter positions binding `names` holds open-argument entries at.
