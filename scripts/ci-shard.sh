@@ -166,12 +166,7 @@ vl_lint_rule_scope_test.ts 0.4
 vl_literal_byte_write_test.ts 0.4
 vl_cli_args_entry_test.ts 0.2
 vl_diag_span_test.ts 0.2
-vl_doc_script_paths_test.ts 0.2
-vl_ast_value_children_test.ts 0.1
-vl_errno_agreement_test.ts 0.1
 vl_fixpoint_seed_test.ts 0.1
-vl_host_floor_test.ts 0.1
-vl_mono_arena_tick_test.ts 0.1
 vl_trap_atom_message_test.ts 0.1
 '
 

@@ -28,14 +28,15 @@
 //
 // PURE — reads two `.vl` files as text. No seed, no binary, so it runs in the `ci` job.
 
-import { filePath } from "./support/filePath.ts";
-const ROOT = filePath(new URL("../", import.meta.url)).replace(/[\\/]$/, "");
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { ROOT } from "../support/tree.ts";
 
 const assert = (cond: boolean, msg: string): void => {
   if (!cond) throw new Error(msg);
 };
 
-const read = (rel: string): string => Deno.readTextFileSync(`${ROOT}/${rel}`);
+const read = (rel: string): string => readFileSync(`${ROOT}/${rel}`, "utf8");
 
 // ── the declared axis ──────────────────────────────────────────────────────────────────
 //
@@ -172,7 +173,7 @@ const VALUES = ladder(bodyOf(AST, "nodeValueChildren"));
 
 const show = (xs: string[]): string => `[${xs.join(", ")}]`;
 
-Deno.test("ast: `nodeValueChildren` delegates its default to `nodeChildren`", () => {
+test("ast: `nodeValueChildren` delegates its default to `nodeChildren`", () => {
   assert(
     VALUES.tail.replace(/^return /, "") === "nodeKidsOf(n)",
     `nodeValueChildren's default must be \`nodeKidsOf(n)\`, nodeChildren's arm table — the delegation is what ` +
@@ -185,7 +186,7 @@ Deno.test("ast: `nodeValueChildren` delegates its default to `nodeChildren`", ()
   );
 });
 
-Deno.test("ast: `nodeValueChildren` may only DROP slots `nodeChildren` names", () => {
+test("ast: `nodeValueChildren` may only DROP slots `nodeChildren` names", () => {
   for (const [kind, slots] of VALUES.arms) {
     assert(
       CHILDREN.arms.has(kind),
@@ -206,7 +207,7 @@ Deno.test("ast: `nodeValueChildren` may only DROP slots `nodeChildren` names", (
   }
 });
 
-Deno.test("ast: the derived value children equal the declared table, for every Node kind", () => {
+test("ast: the derived value children equal the declared table, for every Node kind", () => {
   assert(
     KINDS.length >= 37,
     `only ${KINDS.length} Node kinds parsed — the reader is wrong`,
@@ -228,7 +229,7 @@ Deno.test("ast: the derived value children equal the declared table, for every N
   );
 });
 
-Deno.test("ast: every declared kind is a real Node kind", () => {
+test("ast: every declared kind is a real Node kind", () => {
   const unknown = Object.keys(VALUE_CHILDREN).filter((k) => !KINDS.includes(k));
   assert(
     unknown.length === 0,
@@ -236,7 +237,7 @@ Deno.test("ast: every declared kind is a real Node kind", () => {
   );
 });
 
-Deno.test("json_walk: both recursive walks take their children from `nodeValueChildren`", () => {
+test("json_walk: both recursive walks take their children from `nodeValueChildren`", () => {
   const jw = read("compiler/json_walk.vl");
   assert(
     !jw.includes("jwKids"),

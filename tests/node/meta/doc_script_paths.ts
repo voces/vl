@@ -11,6 +11,10 @@
 // run on its date carries `<!-- paths-as-of: <date> -->` instead, next to a note naming
 // what replaced each tool. No assertion library, per CLAUDE.md.
 
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { test } from "node:test";
+import { ROOT } from "../support/tree.ts";
+
 // History by construction: the changelog and its pending entries, the one-file-per-row inventories
 // (each row's witness and record are dated), the dated refactor notes, and the Python-removal
 // ledger, which names planned ports.
@@ -25,11 +29,11 @@ const DATED = /<!--\s*paths-as-of:\s*\d{4}-\d{2}-\d{2}\s*-->/;
 function markdownFiles(): string[] {
   const out: string[] = [];
   const walk = (dir: string) => {
-    for (const e of Deno.readDirSync(dir || ".")) {
+    for (const e of readdirSync(dir ? `${ROOT}/${dir}` : ROOT, { withFileTypes: true })) {
       const p = dir ? `${dir}/${e.name}` : e.name;
-      if (e.isDirectory) {
+      if (e.isDirectory()) {
         if (!SKIP_DIR.has(e.name)) walk(p);
-      } else if (e.isFile && p.endsWith(".md") && !SKIP_FILE.some((r) => r.test(p))) {
+      } else if (e.isFile() && p.endsWith(".md") && !SKIP_FILE.some((r) => r.test(p))) {
         out.push(p);
       }
     }
@@ -46,18 +50,18 @@ function exists(p: string): boolean {
   const cargo = CARGO_OUTPUT.exec(p);
   if (cargo) return exists(`${cargo[1]}/Cargo.toml`);
   try {
-    Deno.statSync(p);
+    statSync(`${ROOT}/${p}`);
     return true;
   } catch {
     return false;
   }
 }
 
-Deno.test("every scripts/ path a doc names exists, or the line says it is gone", () => {
+test("every scripts/ path a doc names exists, or the line says it is gone", () => {
   const dangling: string[] = [];
   let mentions = 0;
   for (const f of markdownFiles()) {
-    const text = Deno.readTextFileSync(f);
+    const text = readFileSync(`${ROOT}/${f}`, "utf8");
     if (DATED.test(text)) continue;
     text.split("\n").forEach((line, i) => {
       for (const m of line.matchAll(MENTION)) {
@@ -79,7 +83,7 @@ Deno.test("every scripts/ path a doc names exists, or the line says it is gone",
 });
 
 // A control: the matcher must see a dangling path, or a green run means nothing.
-Deno.test("the scripts/ path matcher sees a dangling path and honours the historical words", () => {
+test("the scripts/ path matcher sees a dangling path and honours the historical words", () => {
   const got = [..."run `scripts/no-such-tool.py --check` now".matchAll(MENTION)].map((m) => m[0]);
   if (got.join() !== "scripts/no-such-tool.py") throw new Error(`want [scripts/no-such-tool.py], got [${got}]`);
   if (exists(got[0])) throw new Error(`want ${got[0]} absent, got present`);

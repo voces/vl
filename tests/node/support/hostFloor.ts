@@ -1,9 +1,10 @@
-// The host floor's rows as the Deno side reads them: `FS_FLOOR` in
+// The host floor's rows as the tests read them: `FS_FLOOR` in
 // compiler/check_intrinsics.vl, the compiler's one statement of every import beneath
 // `std:fs`, `std:args`, `std:process` and `std:env`, read here at load time for the host
-// floor agreement test. Deno-only: it reads the checkout it is imported from.
+// floor agreement test.
 
-import { filePath } from "./filePath.ts";
+import { readFileSync } from "node:fs";
+import { ROOT } from "./tree.ts";
 
 /** One `FS_FLOOR` row: the import name, its signature, and whether it touches memory. */
 export type FloorRow = { name: string; sig: string; memory: boolean };
@@ -46,6 +47,7 @@ export function parseFloorRows(src: string): FloorRow[] {
 }
 
 /** The text of the check_intrinsics.vl beside this checkout. */
-export const INTRINSICS_SRC = Deno.readTextFileSync(
-  filePath(new URL("../../compiler/check_intrinsics.vl", import.meta.url)),
+export const INTRINSICS_SRC = readFileSync(
+  `${ROOT}/compiler/check_intrinsics.vl`,
+  "utf8",
 );

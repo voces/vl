@@ -14,7 +14,9 @@
 //      `Err(<number>)` outside `mod wasi`;
 //   5. std/fs.vl is std's only source of errno numbers, and `errnoName` names each one.
 
-import { ROOT } from "./support/tree.ts";
+import { readdirSync, readFileSync } from "node:fs";
+import { test } from "node:test";
+import { ROOT } from "../support/tree.ts";
 
 const HOST = `${ROOT}/scripts/vl-host/src/main.rs`;
 const STD_FS = `${ROOT}/std/fs.vl`;
@@ -93,9 +95,9 @@ function checkWasi(side: string, table: Map<string, number>): string[] {
   return bad;
 }
 
-Deno.test("errno: host and std agree with each other and with WASI preview1", () => {
-  const host = hostTable(Deno.readTextFileSync(HOST)).table;
-  const std = stdTable(Deno.readTextFileSync(STD_FS));
+test("errno: host and std agree with each other and with WASI preview1", () => {
+  const host = hostTable(readFileSync(HOST, "utf8")).table;
+  const std = stdTable(readFileSync(STD_FS, "utf8"));
   if (host.size < 10 || std.size < 5) {
     throw new Error(
       `parsed too little: want >=10 host and >=5 std codes, got ${host.size} and ${std.size}`,
@@ -125,8 +127,8 @@ Deno.test("errno: host and std agree with each other and with WASI preview1", ()
   if (bad.length) throw new Error(`errno disagreement:\n  ${bad.join("\n  ")}`);
 });
 
-Deno.test("errno: main.rs states no errno as a literal outside `mod wasi`", () => {
-  const src = Deno.readTextFileSync(HOST);
+test("errno: main.rs states no errno as a literal outside `mod wasi`", () => {
+  const src = readFileSync(HOST, "utf8");
   const [open, close] = hostTable(src).body;
   const bad: string[] = [];
   let at = 0;
@@ -150,8 +152,8 @@ Deno.test("errno: main.rs states no errno as a literal outside `mod wasi`", () =
   }
 });
 
-Deno.test("errno: std/fs.vl is std's only errno source, and errnoName names every code", async () => {
-  const fs = Deno.readTextFileSync(STD_FS);
+test("errno: std/fs.vl is std's only errno source, and errnoName names every code", async () => {
+  const fs = readFileSync(STD_FS, "utf8");
   const std = stdTable(fs);
   const unnamed = [...std.keys()].filter((n) =>
     !new RegExp(`if code == ${n} \\{`).test(fs)
@@ -162,9 +164,9 @@ Deno.test("errno: std/fs.vl is std's only errno source, and errnoName names ever
     );
   }
   const elsewhere: string[] = [];
-  for await (const e of Deno.readDir(STD_DIR)) {
-    if (!e.isFile || !e.name.endsWith(".vl") || e.name === "fs.vl") continue;
-    const src = Deno.readTextFileSync(`${STD_DIR}/${e.name}`);
+  for (const e of readdirSync(STD_DIR, { withFileTypes: true })) {
+    if (!e.isFile() || !e.name.endsWith(".vl") || e.name === "fs.vl") continue;
+    const src = readFileSync(`${STD_DIR}/${e.name}`, "utf8");
     for (
       const m of src.matchAll(
         /^(?:export )?const (E[A-Z0-9]+)(?:\s*:\s*i32)?\s*=\s*\d+\s*$/gm,

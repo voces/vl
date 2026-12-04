@@ -10,10 +10,12 @@
 // and a floor name spelled by hand in the checker or the builtin list.
 // Every check is a function of source text, and each one is shown red on a perturbed copy.
 
-import { ROOT } from "./support/tree.ts";
-import { INTRINSICS_SRC, parseFloorRows } from "./support/hostFloor.ts";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { ROOT } from "../support/tree.ts";
+import { INTRINSICS_SRC, parseFloorRows } from "../support/hostFloor.ts";
 
-const read = (p: string) => Deno.readTextFileSync(`${ROOT}/${p}`);
+const read = (p: string) => readFileSync(`${ROOT}/${p}`, "utf8");
 const MAIN_RS = read("scripts/vl-host/src/main.rs");
 const BUILD_RS = read("scripts/vl-host/build.rs");
 const DERIVED = ["check_core_state.vl", "driver.vl"].map((f) => ({
@@ -112,22 +114,22 @@ function perturb(src: string, from: string, to: string): string {
   return src.replace(from, to);
 }
 
-Deno.test("host floor: the table parses", () => {
+test("host floor: the table parses", () => {
   const rows = parseFloorRows(INTRINSICS_SRC);
   if (rows.length < 10) {
     throw new Error(`parsed too little: want >=10 slots, got ${rows.length}`);
   }
 });
 
-Deno.test("host floor: HOST_FLOOR names the table's imports and states no signature", () => {
+test("host floor: HOST_FLOOR names the table's imports and states no signature", () => {
   clean("HOST_FLOOR", hostProblems(INTRINSICS_SRC, MAIN_RS, BUILD_RS));
 });
 
-Deno.test("host floor: the checker and the builtin list read the table", () => {
+test("host floor: the checker and the builtin list read the table", () => {
   clean("a floor name not read from FS_FLOOR", derivedProblems(DERIVED));
 });
 
-Deno.test("host floor: every check is red on a perturbed source", () => {
+test("host floor: every check is red on a perturbed source", () => {
   const row = '  "__env_get__", "(u8[]) => u8[]", "",';
   red("a malformed FS_FLOOR row", () =>
     hostProblems(

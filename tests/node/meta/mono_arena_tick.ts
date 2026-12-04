@@ -20,7 +20,9 @@
 //
 // No assertion library, per CLAUDE.md: every failure is a `throw new Error` naming want and got.
 
-import { ROOT } from "./support/tree.ts";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { ROOT } from "../support/tree.ts";
 
 const SRC = `${ROOT}/compiler/emit_mono.vl`;
 
@@ -99,8 +101,8 @@ const classify = (lines: string[]): Hit[] => {
   return hits;
 };
 
-Deno.test("mono arena tick: every function-slot write tells buildFnMap or is named exempt", () => {
-  const hits = classify(Deno.readTextFileSync(SRC).split("\n"));
+test("mono arena tick: every function-slot write tells buildFnMap or is named exempt", () => {
+  const hits = classify(readFileSync(SRC, "utf8").split("\n"));
 
   // A classifier that matched nothing would pass this file silently forever. The floor is
   // well under the 13 sites standing today, so it fails only on a broken pattern.
@@ -135,7 +137,7 @@ Deno.test("mono arena tick: every function-slot write tells buildFnMap or is nam
   }
 });
 
-Deno.test("mono arena tick: the scanner reports a slot write that does not tell buildFnMap (control)", () => {
+test("mono arena tick: the scanner reports a slot write that does not tell buildFnMap (control)", () => {
   // The slot rule's own control, both exits exercised, for the reason every scanner here has one.
   const control = [
     "  fnStmts[tSlot] = clone", //                 1 — re-points, unnoted
@@ -169,7 +171,7 @@ Deno.test("mono arena tick: the scanner reports a slot write that does not tell 
   }
 });
 
-Deno.test("mono arena tick: a `//` inside a string literal is not a comment (control)", () => {
+test("mono arena tick: a `//` inside a string literal is not a comment (control)", () => {
   // The comment strip decides which text the pattern reads. Getting it wrong in this
   // direction would drop real writes on any line whose string holds a `//`.
   const control = ['  nd.identName = "a//b"', '  // nd.identName = "dead"'];
