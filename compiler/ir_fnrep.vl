@@ -2352,8 +2352,8 @@ export function irFnrepUnit(fnPos: i32, f: IrFn, declVar: {[i32]: i32}) {
   if gFnrepShadow == 1 {
     for kd, kv in declVar { unitDeclVar[srcNodeOf(kd)] = kv }
   }
-  // A tag dispatch's id temp is a function value whatever type it carries; marked before the
-  // walk, so the move that fills it joins.
+  // A tag dispatch's id temp, a closure's id and the id a closure is made from are function
+  // values whatever type they carry; marked before the walk, so the moves through them join.
   tagIdVars = Map()
   for n in f.irNodes {
     if n is SLet && n.lRhs is RTagStash && n.lRhs.tgsV is OVar {
@@ -2361,6 +2361,10 @@ export function irFnrepUnit(fnPos: i32, f: IrFn, declVar: {[i32]: i32}) {
     }
     if n is SEffect && n.efRhs is RTagStash && n.efRhs.tgsV is OVar {
       tagIdVars[n.efRhs.tgsV.ov] = true
+    }
+    if n is SLet && n.lRhs is RCloTag { tagIdVars[n.lDst] = true }
+    if n is SLet && n.lRhs is RTagClo && n.lRhs.tcV is OVar {
+      tagIdVars[n.lRhs.tcV.ov] = true
     }
   }
   if fnPos >= 0 && fnPos < fnStmts.length {
@@ -2672,6 +2676,17 @@ export let reachKeys: string[] = []
 
 // Whether place `q`'s storage today differs from class rep `rep` over members `msKeys`: a closure
 // against an id, or a tagged set other than the class's members (its indices would move).
+// Whether class places `ps` hold a field and every place with a storage today is a tag id.
+function tagFieldClass(ps: i32[]): boolean {
+  let field = false
+  for q in ps {
+    if placeKind[q] == "f" { field = true }
+    const t = todayOf(q)
+    if t != "" && t != "tag" { return false }
+  }
+  return field
+}
+
 export function placeDiffers(q: i32, rep: string, msKeys: string[]): boolean {
   const t = todayOf(q)
   if t == "" { return false }
@@ -2803,6 +2818,8 @@ let flipStarts: {[i32]: boolean} = Map()
 let flipStartsAll = false
 export let decHeldShape = 0
 export let decHeldKeyed = 0
+export let decServedField = 0
+export let decHeldFieldClosure = 0
 export let decHeldReader = 0
 export let decHeldSharedSet = 0
 export let decHeldResult = 0
@@ -2864,6 +2881,8 @@ export function irFnrepRetype(): i32 {
   readsWalked = Map()
   decHeldShape = 0
   decHeldKeyed = 0
+  decServedField = 0
+  decHeldFieldClosure = 0
   decHeldReader = 0
   decHeldSharedSet = 0
   decHeldResult = 0
@@ -3053,6 +3072,28 @@ export function irFnrepRetype(): i32 {
     for q in ps {
       const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
       if u >= 0 && elabKeyAtPos(u) >= 0 { keyed = true }
+    }
+    // A keyed field class that is a tag id today and stays one keeps the key's reps: its calls
+    // dispatch over the class's members (`flipArms`), so a member written into the field is called.
+    if keyed && kind == "tag" && !called && tagFieldClass(ps) {
+      decServedField = decServedField + 1
+      decWhy[r] = "served-field"
+      let ci = 0
+      while ci < callArms.length {
+        flipArms[flipCallKey(calls[ci])] = callArms[ci]
+        ci = ci + 1
+      }
+      for q in ps {
+        const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
+        if u >= 0 { units[u] = true }
+      }
+      continue
+    }
+    // One a capturing member moves to a closure would change the key's reps: held, counted apart.
+    if keyed && kind == "closure" && tagFieldClass(ps) {
+      decHeldFieldClosure = decHeldFieldClosure + 1
+      decWhy[r] = "held-field-closure"
+      continue
     }
     if keyed {
       decHeldKeyed = decHeldKeyed + 1
