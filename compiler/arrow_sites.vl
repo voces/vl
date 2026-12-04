@@ -23,26 +23,45 @@ export function arrowSiteEntries(decl: i32, names: string[], tys: i32[]) {
   if decl < 0 || decl >= P.nodes.length { return 0 }
   const dn = nodeAt(decl)
   if !(dn is FuncDecl) { return 0 }
+  // Each parameter the binding gives a function type: its binding and its result sites.
+  const fns: i32[] = []
+  const sites: ArrowSite[][] = []
+  for p in dn.fnParams {
+    const pt = arrowTyAt(p)
+    const pv = if pt >= 0 && pt < T.tys.length { tyAt(pt) } else { null }
+    if pv is TyVar {
+      const b = bindOf(names, tys, pv.tvName)
+      if b >= 0 && b < T.tys.length && tyAt(b) is TyFunc {
+        fns.push(b)
+        sites.push(arrowResultSites(pt, decl))
+      }
+    }
+  }
   // [added, left open] by the pass.
   const tally = [1, 1]
   while tally[0] > 0 && tally[1] > 0 {
     tally[0] = 0
     tally[1] = 0
-    for p in dn.fnParams { arrowParamEntries(p, decl, names, tys, tally) }
+    let i = 0
+    while i < fns.length {
+      arrowParamEntries(sites[i], fns[i], names, tys, tally)
+      i = i + 1
+    }
   }
-  for p in dn.fnParams { arrowJoinEntry(p, decl, names, tys) }
+  for ss in sites { arrowJoinEntry(ss, names, tys) }
   return 0
 }
 
-// The entry for parameter `p`'s site-less result hole, which a join of its calls' results reads
-// (a reassigned `let`, a loop's accumulator): the one result every site entry agrees on. None when
-// a call of `p` has no entry or two disagree.
-function arrowJoinEntry(p: i32, decl: i32, names: string[], tys: i32[]) {
-  const pt = arrowTyAt(p)
-  if pt < 0 || pt >= T.tys.length || !(tyAt(pt) is TyVar) { return 0 }
+// The entry for a parameter's site-less result hole in `ss`, which a join of its calls' results
+// reads (a reassigned `let`, a loop's accumulator): the one result every site entry agrees on.
+// None when a call has no entry or two disagree.
+function arrowJoinEntry(ss: ArrowSite[], names: string[], tys: i32[]) {
+  let joined = false
+  for site in ss { joined = joined || site.asSite < 0 }
+  if !joined { return 0 }
   let r = -1
   const joins: string[] = []
-  for site in arrowResultSites(pt, decl) {
+  for site in ss {
     if site.asSite < 0 {
       if (
         bindOf(names, tys, site.asName) < 0
@@ -64,24 +83,18 @@ function arrowJoinEntry(p: i32, decl: i32, names: string[], tys: i32[]) {
   return 0
 }
 
-// One pass of `arrowSiteEntries` over parameter `p`'s calls, counting into `tally` the entries it
-// adds and the calls it leaves open.
+// One pass over a parameter's result sites `ss`, its binding `b`, counting into `tally` the
+// entries it adds and the calls it leaves open.
 function arrowParamEntries(
-  p: i32,
-  decl: i32,
+  ss: ArrowSite[],
+  b: i32,
   names: string[],
   tys: i32[],
   tally: i32[],
 ) {
-  const pt = arrowTyAt(p)
-  if pt < 0 || pt >= T.tys.length { return 0 }
-  const pv = tyAt(pt)
-  if !(pv is TyVar) { return 0 }
-  const b = bindOf(names, tys, pv.tvName)
-  if b < 0 || b >= T.tys.length || !(tyAt(b) is TyFunc) { return 0 }
   // Solving a site's result is a probe: it notes no hole pin.
   const held = holePinHeldSet(true)
-  for site in arrowResultSites(pt, decl) {
+  for site in ss {
     if site.asSite >= 0 && bindOf(names, tys, site.asName) < 0 {
       if arrowSiteEntry(site, b, names, tys) > 0 {
         tally[0] = tally[0] + 1
