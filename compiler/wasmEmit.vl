@@ -6,6 +6,7 @@ import {
   mapShapeRow,
   mapShapeSetToMap,
 } from "./map_shapes"
+import { mapShapeAt } from "./ir_rep"
 import {
   asGradualScalar,
   irOnceRefSlotAt,
@@ -7774,7 +7775,7 @@ export function emitNicheReadTail(exprIx: i32, ak: i32, fnIx: i32) {
     fbRefNull(cloStructIdx)
   } else if ak == NICHE_NUL_MAP {
     // A map's niche is its nullable struct, the one the read's consumer is typed against.
-    const mt = mapTypeIdxOf(mapShapeOfExpr(exprIx, fnIx))
+    const mt = mapTypeIdxOf(mapShapeAt(exprIx, fnIx))
     fbIfRefNul(mt, true)
     fbRefNull(mt)
     fbElse()
@@ -7858,7 +7859,7 @@ function emitPlaceNarrowContainerUnbox(exprIx: i32, fnIx: i32): i32 {
     // `mapShapeOfExpr` answers the mono sentinel -1 for an atom-valued map exactly as the
     // name resolver does, and `mapTypeIdxOf(-1)` is the shared `$mStructIdx` — so the miss
     // and the hit agree here for the same reason they do in `emitMapUnionUnboxRead`.
-    fbRefCast(mapTypeIdxOf(mapShapeOfExpr(exprIx, fnIx)))
+    fbRefCast(mapTypeIdxOf(mapShapeAt(exprIx, fnIx)))
     return 1
   }
   return 0
@@ -8004,7 +8005,7 @@ function listFitWrapPossible(wrap: i32): boolean {
 export function mapUnionUnboxTail(exprIx: i32, fnIx: i32) {
   boxPayload(BOX_ARM_ANY) // 0xfb 0x02 <box ht> field 1: value (anyref)
   // The arm's map-value slot, the one `mapShapeOfExpr` types this read's consumer against.
-  fbRefCast(mapTypeIdxOf(mapShapeOfExpr(exprIx, fnIx))) // the payload IS the map struct ref
+  fbRefCast(mapTypeIdxOf(mapShapeAt(exprIx, fnIx))) // the payload IS the map struct ref
   return 0
 }
 
@@ -8106,7 +8107,7 @@ function cloArmBoxHead(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
 // where the arm names none. The shape is member type `memTy`'s where a plan names one (else -1, the
 // node's). The value and the `struct.new` follow (`emitHoleBox`'s `map`).
 function mapArmBoxHead(unionTy: i32, memTy: i32, exprIx: i32, fnIx: i32): i32 {
-  const sh = if memTy >= 0 { mapShapeOfTyPeeled(memTy) } else { mapShapeOfExpr(exprIx, fnIx) }
+  const sh = if memTy >= 0 { mapShapeOfTyPeeled(memTy) } else { mapShapeAt(exprIx, fnIx) }
   const tag = mapBoxTagOf(sh, unionTy, exprIx, fnIx)
   if tag < 0 { return -1 }
   return fbI32Const(tag)
@@ -8478,9 +8479,7 @@ export function holeBoxHead(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
     "rec" | "obj" | "recCopy" | "narrowBox" => boxHead(p.hbKind, boxPlanSelf(p, exprIx, fnIx))
     "refList" | "armLit" => fbI32Const(p.hbKind)
     "map" => mapArmBoxHead(p.hbKind, p.hbSrc, exprIx, fnIx)
-    "nulMap" => nulMapArmBoxHead(
-      mapBoxTagOf(mapShapeOfExpr(exprIx, fnIx), p.hbKind, exprIx, fnIx),
-    )
+    "nulMap" => nulMapArmBoxHead(mapBoxTagOf(mapShapeAt(exprIx, fnIx), p.hbKind, exprIx, fnIx))
     "clo" => cloArmBoxHead(p.hbKind, exprIx, fnIx)
     "lit" => {
       fbI32Const(scalarTagOfKind(p.hbKind))
@@ -8549,7 +8548,7 @@ function unionBoxArgGoMapRead(exprIx: i32, fnIx: i32): boolean {
   if boxOperandIsNulNone(exprIx, fnIx) { return false }
   const rd = nodeAt(unwrapParen(exprIx))
   if !(rd is Index) || !exprMap(rd.idxArr, fnIx) { return false }
-  const sh = mapShapeOfExpr(rd.idxArr, fnIx)
+  const sh = mapShapeAt(rd.idxArr, fnIx)
   return sh >= 0 && sh < mvValRep.length && mvValKindAt(sh) == "union"
 }
 
@@ -12045,7 +12044,7 @@ function mapNewCallAt(ix: i32): boolean {
 // -1/-4/-6 the mono map by key, an mv slot >= 0 that value type's map struct, -3 none.
 export function mapNewShapeOf(exprIx: i32, fnIx: i32): i32 {
   const mt = litRepTyAt(exprIx, fnIx)
-  const slot = if mt >= 0 { mapCtorShapeOf(exprIx, mt) } else { mapShapeOfExpr(exprIx, fnIx) }
+  const slot = if mt >= 0 { mapCtorShapeOf(exprIx, mt) } else { mapShapeAt(exprIx, fnIx) }
   return mapShapeSetToMap(slot)
 }
 
@@ -12971,7 +12970,7 @@ export type MapListFrame = {
 // `emitMapKeys`'s frame for map receiver `recvIx`: the keys list of the key rep.
 export function mapKeysFrameOf(recvIx: i32, fnIx: i32): MapListFrame {
   // A Set's keys() runs on the mono machinery of its own KEY rep.
-  const shape = mapShapeFoldSet(mapShapeOfExpr(recvIx, fnIx))
+  const shape = mapShapeFoldSet(mapShapeAt(recvIx, fnIx))
   // The KEY rep, from the mono sentinel OR the mv slot's own column — the same question
   // `cmKeyKind` asks. A `{[i32]: string}`'s `.keys()` is an `i32[]` even though its shape
   // is an mv slot, so this cannot key off the sentinel alone.
@@ -13079,13 +13078,13 @@ export function mapListStep(q: MapListFrame, step: i32) {
 // Whether map receiver `recvIx` is a Set, whose `.values()` are its elements, its keys: for both
 // key reps, which is why the Set sentinel is a pair.
 export function mapValuesAreKeys(recvIx: i32, fnIx: i32): boolean {
-  return mapShapeIsSet(mapShapeOfExpr(recvIx, fnIx))
+  return mapShapeIsSet(mapShapeAt(recvIx, fnIx))
 }
 
 // `emitMapValues`'s frame for map receiver `recvIx`, no Set: the vals list. A mono map's frame is its
 // own `mapValsScr()`; an mv map's is its slot's out and source with the keys frame's live and cursors.
 export function mapValsFrameOf(recvIx: i32, fnIx: i32): MapListFrame {
-  const shape = mapShapeOfExpr(recvIx, fnIx)
+  const shape = mapShapeAt(recvIx, fnIx)
   const mapTy = mapTypeIdxOf(shape)
   const valsWrap = mvValsWrapOf(shape)
   const valsBack = mvValsBackOf(shape)
@@ -21745,7 +21744,7 @@ function nulNicheHeapOf(obj: i32, payload: i32, fnIx: i32): i32 {
   }
   if exprNulClosure(obj, fnIx) { return cloStructIdx }
   if exprNullableMap(obj, fnIx) {
-    let ms = mapShapeOfExpr(obj, fnIx)
+    let ms = mapShapeAt(obj, fnIx)
     if ms == -3 { ms = mapShapeOfTyPeeled(nodeTyAt(obj, fnIx)) }
     if ms != -3 { return mapTypeIdxOf(ms) }
   }
@@ -32366,7 +32365,7 @@ export function objStructNewTail(si: i32): i32 {
 
 // After map receiver `recvIx`'s value: its live entry count, field 5 (`size`) of its map struct.
 export function mapSizeTail(recvIx: i32, fnIx: i32): i32 {
-  fbStructGet(mapTypeIdxOf(mapShapeFoldSet(mapShapeOfExpr(recvIx, fnIx))), 5)
+  fbStructGet(mapTypeIdxOf(mapShapeFoldSet(mapShapeAt(recvIx, fnIx))), 5)
   return 0
 }
 
