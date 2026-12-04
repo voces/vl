@@ -76,7 +76,7 @@ unmeasured.
 | 16 native collector story | the native collector is not redesigned; `vl run` gains optional JS-engine executors (Deno, Node, Bun), wasmtime staying the default, after the frame probe (`bench/frame-probe/README.md`) (owner ruling 2026-11-29). Design: `docs/internals/js-engine-executor-design.md` | START-2 |
 | 24 nominal variants | the owner keeps the 2026-11-14 ruling, unions stay structural, to be revisited once L2 lands (owner ruling 2026-11-29) | — |
 | — L2 inferred interfaces | in progress. S0–S4 landed (`fnTagRedecide` is FNREP R3's); S5 (the `hole*` judges), S7 and the `inferQuiet` → `quietDepth` swap left; 34 of the 35 acceptance rows closed ([l2 design §8.1](docs/internals/l2-inferred-interfaces-design.md)). Items 14 and 24 and type interning wait on it | CENSUS |
-| — union unboxing with hidden variant id | in progress: U1–U4 landed ([union-unboxing-design-2026-11.md](docs/internals/union-unboxing-design-2026-11.md)) | COV-IS |
+| — union unboxing with hidden variant id | in progress: steps 1–3, U1–U4 and UNION (2) landed; U5–U9 next ([union-unboxing-design-2026-11.md](docs/internals/union-unboxing-design-2026-11.md)) | UNION (lane 6) |
 | 18–21, 23, 25 | noted, not scheduled | — |
 
 ## Parked: ruled low priority, or built on ask

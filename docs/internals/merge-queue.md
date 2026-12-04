@@ -23,6 +23,11 @@ The sha is the head the lane proved. A READY with no PR number, or a short sha, 
 a master merge the lane sends a new READY with the new sha, and says whether the resolution was
 mechanical (lists, imports) and so proved by `scripts/gate.sh --fast` alone.
 
+The `sweep` label goes on the PR when the lane is about to send READY, after its last planned
+push, never when the PR opens (coordinator ruling, 2026-12-04, on PERF-6's measurement: superseded
+Sweep runs cost about 2,185 job-minutes a day and delayed every lane's queue). CI still runs on
+every push, and a push after READY reruns Sweep on its own.
+
 ## Who may merge on what
 
 - **IR PRs** need the IR reviewer's OK on the head being merged. A non-mechanical change after
