@@ -2969,13 +2969,7 @@ export class Interp {
         }
         if (placed) activePlaces++;
         let v: Val;
-        const armCtx = this.radixArmCtx(tk, ok, env, exp);
-        try { v = taken ? this.blockValue(taken, armEnv, armCtx) : null; } finally { if (armEnv.places.size) activePlaces -= 1; }
-        // An empty list arm the other arm's list typed is built at that type, as an annotation
-        // builds it: it is not an unwritten list (coordinator ruling 2026-12-04).
-        if (armCtx !== exp && armCtx && Array.isArray(v) && v.length === 0 && tk?.k === "expr" && tk.e.k === "list") {
-          try { const r = this.resolve(armCtx, env); if (r.k === "list") builtAt.set(v, { t: r, env }); } catch { /* unwritten */ }
-        }
+        try { v = taken ? this.blockValue(taken, armEnv, this.radixArmCtx(tk, ok, env, exp)) : null; } finally { if (armEnv.places.size) activePlaces -= 1; }
         // D2666: a join of two map types whose key or value reps differ is their union, so the
         // value is tagged with the arm it came from and `is` answers by that arm.
         if (v instanceof VMap && !exp && tk?.k === "expr" && ok?.k === "expr") {
@@ -4310,31 +4304,7 @@ export class Interp {
   // 4.3: a join decides a radix tree's context before its destination does, so a tree that is not
   // constant, beside a typed integer arm, runs at that arm's width (a constant one is re-run in
   // `litJoin`). Otherwise the arm takes the join's own context `exp`.
-  // A non-empty list literal's type when every element names one: string, boolean and integer or
-  // float literals, or bindings `staticTy` types. Null otherwise.
-  listLitTy(e: Extract<Expr, { k: "list" }>, env: Env): Ty | null {
-    const el = (x: Expr): Ty | null => {
-      if (x.k === "str") return { k: "name", name: "string", args: [] };
-      if (x.k === "bool") return { k: "name", name: "boolean", args: [] };
-      if (x.k === "int") return { k: "name", name: "i32", args: [] };
-      if (x.k === "float") return { k: "name", name: "f64", args: [] };
-      return x.k === "spread" ? null : this.staticTy(x, env);
-    };
-    const ts = e.items.map(el);
-    if (!ts.length || ts.some((t) => t === null)) return null;
-    const first = ts[0]!;
-    return ts.every((t) => showTy(t!) === showTy(first)) ? { k: "list", el: first } : null;
-  }
   radixArmCtx(tk: Stmt | null, ok: Stmt | null, env: Env, exp: Ty | null): Ty | null {
-    // An empty list arm takes the join's type, which the other arm's list fixes (coordinator ruling
-    // 2026-12-04: an empty literal takes its destination's type, and its destination is the join).
-    if (tk && tk.k === "expr" && tk.e.k === "list" && tk.e.items.length === 0 && ok && ok.k === "expr") {
-      try {
-        const t = ok.e.k === "list" ? this.listLitTy(ok.e, env) : this.staticTy(ok.e, env);
-        const r = t && !mentionsParam(t, env) ? this.resolve(t, env) : null;
-        if (r && r.k === "list") return t;
-      } catch { /* the context it had */ }
-    }
     if (!tk || tk.k !== "expr" || isConstTree(tk.e) || !radixShaped(tk.e)) return exp;
     const k = ok && ok.k === "expr" ? this.staticKind(ok.e, env) : null;
     return k === "i32" || k === "i64" ? { k: "name", name: k, args: [] } : exp;
