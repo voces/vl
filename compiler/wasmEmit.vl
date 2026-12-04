@@ -14093,6 +14093,9 @@ let lwoSeenList: i32[] = []
 // unseen, as does any call of a lambda.
 let lwoFnValueNames: string[] = []
 let lwoFnNames: {[string]: boolean} = Map()
+// Whether the walk is in the program's own tree, whose annotations are the source's; an instance's
+// clone carries its instance's types, which fix nothing.
+let lwoInTree = false
 let lwoArgFn: i32[] = []
 let lwoArgAt: i32[] = []
 
@@ -14113,7 +14116,9 @@ function lwoBuild() {
   }
   lwoArgFn = []
   lwoArgAt = []
+  lwoInTree = true
   lwoWalk(emitRootIx, -1)
+  lwoInTree = false
   // An instance's clone is a function of its own, outside the program's tree.
   for fd in fnStmts {
     if !(lwoSeenFn[fd] ?? false) { lwoWalk(fd, -1) }
@@ -14153,6 +14158,37 @@ function lwoBuild() {
     }
   }
   return 0
+}
+
+// Whether annotation `ty` fixes a list's element in function `fn`: present, and naming none of
+// `fn`'s type parameters.
+function lwoTypeFixes(ty: i32, fn: i32): boolean {
+  const t = (if ty >= 0 && ty < P.nodes.length { nodeAt(ty) } else { null })
+  if !(t is TypeRef) { return false }
+  const f = (if fn >= 0 && fn < P.nodes.length { nodeAt(fn) } else { null })
+  if !(f is FuncDecl) { return true }
+  for tp in f.fnTyParams {
+    if lwoNamesWord(t.tyName, tp) { return false }
+  }
+  return true
+}
+
+// Whether `word` appears in `text` as a whole identifier.
+function lwoNamesWord(text: string, word: string): boolean {
+  let i = 0
+  while i + word.length <= text.length {
+    if text.slice(i, i + word.length) == word {
+      const before = if i == 0 { 32 } else { text[i - 1] as i32 }
+      const after = if i + word.length >= text.length { 32 } else { text[i + word.length] as i32 }
+      if !lwoIdentChar(before) && !lwoIdentChar(after) { return true }
+    }
+    i = i + 1
+  }
+  return false
+}
+
+function lwoIdentChar(c: i32): boolean {
+  return c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 95
 }
 
 // The key standing for the values function `fn` returns.
@@ -14216,7 +14252,14 @@ function lwoWalk(ix: i32, fn: i32) {
   if n is FuncDecl {
     lwoSeenFn[ix] = true
     lwoSeenList.push(ix)
-    for p in n.fnParams { lwoWalk(p, ix) }
+    // An annotation fixes the element type of every list it is delivered at, as a write does
+    // (owner ruling (a), 2026-11-16), but one naming a type parameter fixes nothing.
+    for p in n.fnParams {
+      const pn = (if p >= 0 && p < P.nodes.length { nodeAt(p) } else { null })
+      if lwoInTree && pn is Param && lwoTypeFixes(pn.parType, ix) { lwoMark(p) }
+      lwoWalk(p, ix)
+    }
+    if lwoInTree && lwoTypeFixes(n.fnRet, ix) { lwoMark(lwoRetKey(ix)) }
     // An expression body is the function's return.
     if !((if n.fnBody >= 0 && n.fnBody < P.nodes.length { nodeAt(n.fnBody) } else { null }) is Block) {
       lwoEdge(lwoUnwrap(n.fnBody), lwoRetKey(ix))
@@ -14258,6 +14301,7 @@ function lwoWalk(ix: i32, fn: i32) {
     return 0
   }
   if n is LetDecl {
+    if lwoInTree && lwoTypeFixes(n.letType, fn) { lwoMark(ix) }
     if n.letInit >= 0 {
       lwoEdge(lwoUnwrap(n.letInit), ix)
       lwoWalk(n.letInit, fn)
