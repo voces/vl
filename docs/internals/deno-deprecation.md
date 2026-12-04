@@ -361,6 +361,10 @@ with the TS host). Split by subject:
   into another root and `checks` step, in a PR of its own. Each heavy file (emitter_state_audit,
   check_filed_witnesses, the seed_* group) gets a one-paragraph shape with its cost before it is
   ported (`testing-strategy.md` §5).
+  - Ruled (coordinator, 2026-12-04): `tests/vl-seed` holds the seed-cache and recovery files, run
+    by ci.yml's `vl-seed` job when `scripts/seed-surface.sh` reports a change on its surface,
+    under the `sweep` label and nightly; gate.sh's `vl seed tests` row runs it on the same test.
+    Each file there gives its children a private seed cache, so it never prunes the user's.
 
 ### J3 — build/dev scripts
 - **`gen-std` — DONE (2026-12-03):** `scripts/gen-std.vl` replaces `scripts/gen-std.ts` (ported

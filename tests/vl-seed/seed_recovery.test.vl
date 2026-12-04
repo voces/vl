@@ -1,0 +1,176 @@
+// The seed reads `vl`'s command line, so a default seed that does not load stops `vl build`, the
+// command a seed is rebuilt with. Its remedy line names one command, and that command alone
+// restores a working `vl build`: refresh-compiler.sh --allow-refetch installs the published seed
+// (here a `file://` release) and self-compiles. Both bad seeds are checked for the remedy line;
+// the restore, one self-compile, runs once, from the corrupt seed (coordinator ruling,
+// 2026-12-04: both detection paths, one restore path). The restore uses a seed cache of its own,
+// pre-filled with this seed's compiled forms, so it neither JITs the seed cold nor prunes the
+// user's cache (the host keeps the last few seeds' forms only).
+
+import { fail, it } from "std:test"
+import {
+  IoError,
+  ensureDir,
+  listDir,
+  readFile,
+  writeFile,
+  writeTextFile,
+} from "std:fs"
+import { encodeHex } from "std:bytes"
+import { sha256 } from "std:hash"
+import { decodeUtf8Lossy } from "std:utf8"
+import { lastIndexOf, split, startsWith, trim } from "std:str"
+import { env, runIn, scratchDir, writeIn } from "../vl/support/harness"
+
+const REMEDY = "scripts/refresh-compiler.sh --allow-refetch"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+type Ran = { code: i32, text: string }
+
+// `argv` from the checkout root with `vars` (`NAME=value`) in its environment.
+function run(vars: string[], argv: string[]): Ran {
+  const full = ["env"]
+  for v in vars { full.push(v) }
+  for a in argv { full.push(a) }
+  const r = runIn(root(), full)
+  return {
+    code: r.code,
+    text: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function put(path: string, bytes: u8[]) {
+  if writeFile(path, bytes) is IoError { fail("could not write " + path) }
+}
+
+// A private seed cache under `dir`, holding every compiled form the user's cache has of the
+// seed under test; its path.
+function seedCache(dir: string): string {
+  const cache = dir + "/seed-cache"
+  if ensureDir(cache) is IoError { fail("could not make " + cache) }
+  const listed = run(
+    [],
+    [
+      env("VL_BIN"),
+      "seed",
+      "--cache-files",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  // One line per engine configuration; every one shares the seed's content key.
+  const file = trim(split(trim(listed.text), "\n")[0])
+  const slash = lastIndexOf(file, "/")
+  const name = file.slice(slash + 1, file.length)
+  // `seed-<content>-<engine>.cwasm`: every engine's form of this content.
+  const stem = name.slice(0, lastIndexOf(name, "-") + 1)
+  const from = file.slice(0, slash)
+  const names = listDir(from)
+  if names is IoError { return cache }
+  for n in names {
+    if startsWith(n, stem) {
+      const b = readFile(from + "/" + n)
+      if b is IoError { continue }
+      put(cache + "/" + n, b)
+    }
+  }
+  return cache
+}
+
+// A scratch dir holding `seed.wasm` (the given bytes) and `p.vl`.
+type Case = { dir: string, seed: string, build: string[] }
+
+function setup(name: string, bytes: u8[]): Case {
+  const dir = scratchDir(name)
+  const seed = dir + "/seed.wasm"
+  put(seed, bytes)
+  writeIn(dir, "p.vl", "print(6 * 7)\n")
+  return {
+    dir: dir,
+    seed: seed,
+    build: [env("VL_BIN"), "build", dir + "/p.vl", "-o", dir + "/p.wasm"],
+  }
+}
+
+// `vl build` on the bad seed fails at rc 1 and names the remedy command.
+function namesRemedy(what: string, c: Case) {
+  // A cache of its own: the ABI-less module is valid wasm, so loading it caches a compiled form.
+  const before = run(
+    [
+      "VL_SEED_CACHE_DIR=" + c.dir + "/bad-seed-cache",
+      "VL_COMPILER_WASM=" + c.seed,
+    ],
+    c.build,
+  )
+  if before.code != 1 || !before.text.includes(REMEDY) {
+    fail(
+      what
+        + ": want rc 1 naming `"
+        + REMEDY
+        + "`, got \{before.code}:\n"
+        + before.text,
+    )
+  }
+}
+
+it(
+  "seed recovery: a corrupt seed and a seed with no host ABI each name the remedy line",
+  () => {
+    namesRemedy(
+      "a corrupt seed",
+      setup("seed-recovery-corrupt", "not a compiler".bytes()),
+    )
+    // The eight bytes of an empty module: valid wasm, no `hostAbi` export.
+    namesRemedy(
+      "a seed with no host ABI",
+      setup("seed-recovery-noabi", [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]),
+    )
+  },
+)
+
+it(
+  "seed recovery: from a corrupt seed, the remedy line's command restores `vl build`",
+  () => {
+    const c = setup("seed-recovery-restore", "not a compiler".bytes())
+    namesRemedy("a corrupt seed", c)
+    const rel = c.dir + "/release"
+    if ensureDir(rel) is IoError { fail("could not make " + rel) }
+    const good = readFile(env("VL_COMPILER_WASM"))
+    if good is IoError { fail("could not read the seed under test") }
+    put(rel + "/vl-compiler.wasm", good)
+    if (
+      writeTextFile(
+        rel + "/vl-compiler.wasm.sha256",
+        encodeHex(sha256(good)) + "  vl-compiler.wasm\n",
+      ) is IoError
+    ) {
+      fail("could not write the release checksum")
+    }
+    const cache = "VL_SEED_CACHE_DIR=" + seedCache(c.dir)
+    const fixed = run(
+      [
+        cache,
+        "VL_COMPILER_WASM=" + c.seed,
+        "VL=" + env("VL_BIN"),
+        "SEED=" + c.seed,
+        "OUT=" + c.seed,
+        "VL_SEED_BASE=file://" + rel,
+      ],
+      [
+        "bash", "scripts/refresh-compiler.sh", "--allow-refetch",
+        "--no-fuel-sidecars",
+      ],
+    )
+    if fixed.code != 0 {
+      fail("the remedy failed, rc \{fixed.code}:\n" + fixed.text)
+    }
+    const after = run([cache, "VL_COMPILER_WASM=" + c.seed], c.build)
+    if after.code != 0 {
+      fail("vl build after the remedy, rc \{after.code}:\n" + after.text)
+    }
+  },
+)
