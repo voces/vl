@@ -103,7 +103,6 @@ vl_std_time_test.ts 2.8
 vl_std_base64_test.ts 2.7
 selfhost_native_release_bounds_test.ts 2.5
 vl_std_bytes_test.ts 2.4
-vl_std_date_test.ts 2.2
 vl_seed_provenance_test.ts 2.1
 vl_std_float_text_test.ts 2.1
 vl_check_dir_test.ts 2
