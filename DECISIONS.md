@@ -12018,7 +12018,7 @@ The owner may overrule.
 
 ## How step 7's classifier half finishes (orchestrator ruling, 2026-11-10)
 
-Input: `docs/internals/refactor-notes/2026-11-09-step7-classifiers-remaining.md` (42 classifiers, grouped by the fact each would need).
+Input: [`docs/internals/refactor-notes/2026-11-09-step7-classifiers-remaining.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-09-step7-classifiers-remaining.md) (42 classifiers, grouped by the fact each would need).
 
 - **A classifier that reads the emitter's own storage stays.** The cell, field code, companion slot or descriptor the emitter wrote the value with *is* the rep the emitter reconciles. The accounting's group 1 (8) moves to `NOT_BLIND` with its reason recorded in the census. It is not a step-7 debt.
 - **A missing EMITTER fact is a rep record kept where the emitter already computes it,** so a typed reader can ask for it. Recording it in the type would be the emitter choosing a type, which it may not. This covers groups 2, 3, 4, 6 and 8. For group 7, a named alias or intersection row is minted where the binding's type is first LOWERED. That is a first-reader mint, so it is allowed; a mint on a miss in a question reader is still excluded.
@@ -12035,7 +12035,7 @@ Orchestrator ruling over `docs/internals/refactor-notes/2026-11-10-step7-vkind-c
 
 ## A named function in a record field is a set id, as in a list (2026-11-10) — D15640
 
-Orchestrator ruling, option 1 of `docs/internals/refactor-notes/2026-11-10-d15640-record-of-named-function-options.md`. Steps 3 and 4 make a named function value a singleton set type, and a record field is one more holder of it, like a list element. So `{ f: dbl }` holds `{dbl}`'s id from the check onward, and the late tag decision decides it as it decides `[dbl]`. The record-adoption pin (`recAdPinLet`) may not fix the field at a closure type. Not yet built: the position count is in `2026-11-10-d15640-record-field-matrix.md`.
+Orchestrator ruling, option 1 of [`docs/internals/refactor-notes/2026-11-10-d15640-record-of-named-function-options.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-10-d15640-record-of-named-function-options.md). Steps 3 and 4 make a named function value a singleton set type, and a record field is one more holder of it, like a list element. So `{ f: dbl }` holds `{dbl}`'s id from the check onward, and the late tag decision decides it as it decides `[dbl]`. The record-adoption pin (`recAdPinLet`) may not fix the field at a closure type. Not yet built: the position count is in `2026-11-10-d15640-record-field-matrix.md`.
 
 ## Width subtyping of an existing record: specialize per concrete record (owner ruling A, B later, 2026-11-12) — D4054
 
@@ -12286,7 +12286,7 @@ precedent for specialising where possible and carrying a table where not.
 ## Spot fixes stop on rows an architecture item closes (2026-11-14) — engineering review 2026-11, Order
 
 **Ruled by the owner 2026-11-14: option B.** A clause-2 row (a program the design permits that VL
-refuses) whose ablated mechanism `docs/internals/refactor-notes/2026-11-14-clause2-architecture-map.md`
+refuses) whose ablated mechanism [`docs/internals/refactor-notes/2026-11-14-clause2-architecture-map.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-14-clause2-architecture-map.md)
 assigns to the slot store, L3, L2, L1 or the Rep and hash-consed-type items is not fixed on its
 own; it becomes an acceptance row for that item. Spot fixes are for the map's local-fix bucket and
 for any clause-1 defect (a program `vl check` accepts that then builds or runs wrong), which always
@@ -13139,7 +13139,7 @@ check, per instance key and parameter; a set's tag is derived from those rows. T
 
 **Why.** Every late class but the producer gap needs a fact keyed by instance (G's two instantiations, S's
 join, T's lambda and generic bodies); one bit per set cannot hold it, and a second decider after the
-elaboration is what the per-row decision removes. Design: `refactor-notes/2026-11-17-store-storage-per-key-param-design.md`.
+elaboration is what the per-row decision removes. Design: [`refactor-notes/2026-11-17-store-storage-per-key-param-design.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-17-store-storage-per-key-param-design.md).
 
 ## A `readonly` destination over a written source is a live view (2026-11-18, the coordinator applying the 2026-09-06 ruling; the owner may reverse it) — D3040, D3056
 
@@ -13220,13 +13220,13 @@ stage still reports its net lines and the late rows it moves.
 
 ## A module global's cell takes its storage rep, and a read takes legacy's rep carrier (2026-11-21, coordinator ruling) — D14426, D14434
 
-**Ruled by the coordinator 2026-11-21, option 1 of `refactor-notes/2026-11-21-ir-global-cell-rep-pair.md`.**
+**Ruled by the coordinator 2026-11-21, option 1 of [`refactor-notes/2026-11-21-ir-global-cell-rep-pair.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-21-ir-global-cell-rep-pair.md).**
 In the IR, a module global's cell is at its storage type's rep (`letBindTy`). A read of it takes its
 rep from the rep fact legacy already computed and stored for that node, never from its checked type.
 This is D14426's shape for parameters, and there is no second rep channel.
 
 **Why.** Neither type alone matches legacy. At the binding rep the initializer misses, and at the
-storage rep every read the checker typed at the binding misses (`refactor-notes/2026-11-21-ir-global-cell-rep-pair.md`).
+storage rep every read the checker typed at the binding misses ([`refactor-notes/2026-11-21-ir-global-cell-rep-pair.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-21-ir-global-cell-rep-pair.md)).
 A rep pair on the global (option 2) is a second rep channel. Leaving it to the elaboration
 (option 3) parks 116 functions behind work that is not scheduled.
 
@@ -13957,7 +13957,7 @@ component per call signature in the class, not a single-signature `Closure`. The
 This supersedes STORE B0–B3 (2026-11-17), which moved the decision into the check. The late decision
 (`fnTagRedecide`) is deleted by FNREP R3, not by L2 S3.4d, whose storage steps are withdrawn.
 
-**Why.** P3 (`docs/internals/refactor-notes/2026-11-30-p3-all-closure.md`) ran master `8fe1c97da` with no
+**Why.** P3 ([`docs/internals/refactor-notes/2026-11-30-p3-all-closure.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-30-p3-all-closure.md)) ran master `8fe1c97da` with no
 set tagged, no callee fold and no baked callback, validated against a switch-off control. A
 single-signature closure cannot stand in for a tag:
 - 816 `tests/cases` programs lose `runs`, 617 of them holding one value at two or more signatures;

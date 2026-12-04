@@ -772,7 +772,7 @@ coordinator's error ruling and returns the 11 programs it refused. Recorded in D
 
 ### width-view-implicit-or-spelled — does a storage that holds two record layouts become a view silently, or must the source spell it? — RULED (owner) 2026-11-12: implicit
 
-Width subtyping option B ([note](refactor-notes/2026-11-12-w315-width-b-view-rep.md), #7592) lets one
+Width subtyping option B ([note](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-12-w315-width-b-view-rep.md), #7592) lets one
 `Pos` storage hold existing records of two wider layouts through a view rep. Today the one-layout
 contract refuses it. The witness, re-run on `16dd6059` (`vl check` rc 1, both deliveries refused
 with "`p` is given records of two layouts"):
