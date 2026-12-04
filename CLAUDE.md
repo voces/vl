@@ -153,7 +153,8 @@ The parts:
   `compiler/*.vl`** (non-blank, non-`//`), in total and for the eight largest legacy files: a rise
   lands only with `--write-baseline` and a new last line in `scripts/compiler-lines-ledger.txt`
   (total, PR, plan step, lines added/deleted, what it retires); a baseline the ledger's last line
-  does not name reds (coordinator ruling, 2026-12-04).
+  does not name reds. `legacy-emit-lines` (`wasmEmit.vl` and the `emit_*.vl` the IR does not own)
+  may only fall, with no ledger: new semantics go in `ir_*.vl` (coordinator rulings, 2026-12-04).
 * **Late demands are gated:** `vl run scripts/late-demands.vl -- --check` against
   `scripts/late-demands-baseline.txt`. A rise fails; a fall passes and is named, and the PR that
   earned it runs `--write-baseline`, **written from a FIXPOINT seed** (refresh until a second

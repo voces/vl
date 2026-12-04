@@ -9,7 +9,8 @@
 // prints the counts. Run from the checkout root: paths resolve against the working directory.
 // The refusal-template count runs `scripts/emit-refusal-sites.vl` through `$VL_BIN`, else the
 // checkout's host. The `compiler-lines` rows may rise only with a line in
-// `scripts/compiler-lines-ledger.txt`, whose last line must name the baseline's total.
+// `scripts/compiler-lines-ledger.txt`, whose last line must name the baseline's total;
+// `legacy-emit-lines` may only fall, with no ledger (new semantics belong in `ir_*.vl`).
 
 import { IoError, listDir, readTextFile, writeTextFile } from "std:fs"
 import { programArgs } from "std:args"
@@ -98,6 +99,26 @@ function identCount(text: string, prefix: string, whole: boolean): i32 {
   return n
 }
 
+// The legacy emitter is `wasmEmit.vl` and every `emit_*.vl` but these, which the IR path owns: the
+// plan layer both emitters read, the canonical instance key INST adopts, and the `--dts` writer.
+const IR_OWNED_PREFIX = "emit_plan_"
+const IR_OWNED = ["emit_inst_key.vl", "emit_dts.vl"]
+
+// The legacy emitter's files, sorted.
+function legacyEmitFiles(): string[] {
+  const out = ["compiler/wasmEmit.vl"]
+  for f in compilerFiles("emit_") {
+    const name = f.slice(9, f.length)
+    if startsWith(name, IR_OWNED_PREFIX) { continue }
+    let owned = false
+    for o in IR_OWNED {
+      if o == name { owned = true }
+    }
+    if !owned { out.push(f) }
+  }
+  return out
+}
+
 // Lines of `text` that are neither blank nor a `//` comment.
 function codeLines(text: string): i32 {
   let n = 0
@@ -119,6 +140,15 @@ function lineCounts(): Count[] {
       what: "code lines in compiler/*.vl (rises need a ledger line)",
     },
   ]
+  let legacy = 0
+  for f in legacyEmitFiles() { legacy = legacy + codeLines(readText(f)) }
+  out.push(
+    {
+      name: "legacy-emit-lines",
+      n: legacy,
+      what: "code lines in wasmEmit.vl and the legacy emit_*.vl (may only fall; no ledger)",
+    },
+  )
   for f in LINED {
     out.push(
       {
@@ -395,7 +425,19 @@ function main(args: string[]): i32 {
   const cs = counts()
   if mode == "--write-baseline" {
     let text = "# architecture ratchets, may only fall: vl run scripts/arch-ratchets.vl -- --write-baseline\n"
-    for c in cs { text = text + c.name + "\t" + toString(c.n) + "\n" }
+    const old = baseline()
+    for c in cs {
+      let n = c.n
+      // The legacy emitter has no escape: a rise is never written, so --check stays red.
+      const was = old[c.name] ?? -1
+      if c.name == "legacy-emit-lines" && was >= 0 && n > was {
+        print(
+          "arch-ratchets: legacy-emit-lines rose \{toString(was)} -> \{toString(n)}; it may only fall, so the baseline keeps \{toString(was)}",
+        )
+        n = was
+      }
+      text = text + c.name + "\t" + toString(n) + "\n"
+    }
     const e = writeTextFile(BASELINE, text)
     if e != null { return fail("cannot write \{BASELINE}") }
     print("arch-ratchets: wrote \{BASELINE}")

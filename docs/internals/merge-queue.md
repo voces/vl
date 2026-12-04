@@ -486,6 +486,11 @@ non-`//` lines of `compiler/*.vl`, in total and for `check_fn_tag.vl`, `emit_ela
 retires; `--check` refuses a baseline whose total that last line does not name. A fall passes,
 and the PR that earns it rewrites the baseline with a ledger line of its own.
 
+**`legacy-emit-lines` may only fall, with no ledger** (coordinator ruled, 2026-12-04): the code
+lines of `wasmEmit.vl` and every `emit_*.vl` but the ones the IR path owns (the `emit_plan_*`
+layer both emitters read, `emit_inst_key.vl`, `emit_dts.vl`; `IR_OWNED` in the script). New
+semantics belong in `ir_*.vl`. `--write-baseline` never writes a rise of this row.
+
 ## Fuel drift
 
 The per-PR fuel tier grades a candidate against its base master's own L2, so master's accumulated
