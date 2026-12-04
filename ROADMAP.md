@@ -42,7 +42,7 @@ that owns each one. The detail lives in that doc, and each fact has one home.
 1. **The architecture migration**, in [target §3](docs/internals/architecture-target-2026-10.md)
    order. Per-step status is the target's status section; the dated measurements are in
    [`refactor-notes/`](docs/internals/refactor-notes/README.md), and the forward items after the first
-   landings in [§3.1's notes](docs/internals/refactor-notes/2026-10-25-first-landings-findings.md),
+   landings in [§3.1's notes](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-10-25-first-landings-findings.md),
    "Open after #5115". The lane table is in [the plan](docs/internals/architecture-refactor-plan.md).
 2. **Clause-1 defects:** run `ls.vl -- --status open` and grep for `clause 1`.
 3. **Initialization order** (DECISIONS.md, "Initialization order"). Make init-before-read a compile
@@ -69,21 +69,21 @@ unmeasured.
 | 8 identical-body folding at lowering | adopted | COV-CALL, after the list-header surplus unit (coordinator re-prioritisation 2026-11-29) |
 | 9 never-written fields immutable | adopted | COV-CALL, after 8 |
 | 11, 17 unboxed nullable scalars, value types | adopted (scalar replacement, item 10, is built: `ir_rec_sroa.vl`) | unassigned |
-| 12 checker structures | adopted. The profile (profiling-the-compiler.md, 2026-11-29) put the cross-query `assignable` memo first: it is built, with an epoch. Hash-consed types were measured (`refactor-notes/2026-11-29-type-hashcons-function-rows.md`): the duplicates are function rows, which are rarely compared, so interning wins under 0.1% of fuel and allocations. It is not a fuel unit; it waits for L2, which needs id equality. The prepass dedup and the single if-condition walk were measured below the 3% bar (−0.04% and ≈0.6% of build). Integer hole ids come next, then an expected type in `checkNode` | CENSUS |
+| 12 checker structures | adopted. The profile (profiling-the-compiler.md, 2026-11-29) put the cross-query `assignable` memo first: it is built, with an epoch. Hash-consed types were measured ([`refactor-notes/2026-11-29-type-hashcons-function-rows.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-29-type-hashcons-function-rows.md)): the duplicates are function rows, which are rarely compared, so interning wins under 0.1% of fuel and allocations. It is not a fuel unit; it waits for L2, which needs id equality. The prepass dedup and the single if-condition walk were measured below the 3% bar (−0.04% and ≈0.6% of build). Integer hole ids come next, then an expected type in `checkNode` | CENSUS |
 | 13 worklist | declined, coordinator 2026-11-29: item 3's reading has the self-compile and 92.0% of the corpus (8,798 of 9,563 `tests/cases` programs; 624 run 2 passes, 55 run 3, 2 run 7, 84 parse errors run 0) on one check pass, so a worklist has almost nothing to save; the re-check causes are `pin:literal` 248, `etaAgain` 207, `pin:lamRet` 176, `settle:literal` 40, `pin:width` 31, `deepIs` 19, `pin:slot` 8, `settle:slot` 2, `pin:expParam` 2 | — |
 | 14 incremental check by module | with L2 | unassigned |
-| 15 compiler allocation | closed as measured (coordinator ruling 2026-11-29): the collector is about 5% of the self-compile wall, under a 10% noise floor, so allocation cuts are not a wall lever at the current heap ([note](docs/internals/refactor-notes/2026-11-29-allocation-wall-ceiling.md)) | — |
+| 15 compiler allocation | closed as measured (coordinator ruling 2026-11-29): the collector is about 5% of the self-compile wall, under a 10% noise floor, so allocation cuts are not a wall lever at the current heap ([note](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-29-allocation-wall-ceiling.md)) | — |
 | 16 native collector story | the native collector is not redesigned; `vl run` gains optional JS-engine executors (Deno, Node, Bun), wasmtime staying the default, after the frame probe (`bench/frame-probe/README.md`) (owner ruling 2026-11-29). Design: `docs/internals/js-engine-executor-design.md` | START-2 |
 | 24 nominal variants | the owner keeps the 2026-11-14 ruling, unions stay structural, to be revisited once L2 lands (owner ruling 2026-11-29) | — |
 | — L2 inferred interfaces | in progress. S0–S4 landed (`fnTagRedecide` is FNREP R3's); S5 (the `hole*` judges), S7 and the `inferQuiet` → `quietDepth` swap left; 34 of the 35 acceptance rows closed ([l2 design §8.1](docs/internals/l2-inferred-interfaces-design.md)). Items 14 and 24 and type interning wait on it | CENSUS |
-| — union unboxing with hidden variant id | in progress: U1–U4 landed ([union-unboxing-design-2026-11.md](docs/internals/union-unboxing-design-2026-11.md)) | COV-IS |
+| — union unboxing with hidden variant id | in progress: steps 1–3, U1–U4 and UNION (2) landed; U5–U9 next ([union-unboxing-design-2026-11.md](docs/internals/union-unboxing-design-2026-11.md)) | UNION (lane 6) |
 | 18–21, 23, 25 | noted, not scheduled | — |
 
 ## Parked: ruled low priority, or built on ask
 
 - Compiler review item 7's SCC inlining, effect summaries, LVN and LICM, parked on their censuses
-  ([7b](docs/internals/refactor-notes/2026-11-30-item7b-inlining-parked.md),
-  [item 7 closed](docs/internals/refactor-notes/2026-12-01-item7-lvn-licm-parked-item7-closed.md)).
+  ([7b](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-30-item7b-inlining-parked.md),
+  [item 7 closed](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-12-01-item7-lvn-licm-parked-item7-closed.md)).
 - `vl test --trace` inline run values, and `vl compile` to a standalone executable.
 - A-LISTAS: list `as` conversion (`b as K[]`), until someone asks.
 - SIMD f64x2 and relaxed SIMD, when a consumer asks (SIMD/threads ruling).
@@ -176,7 +176,8 @@ Each consumer keeps its own list. Re-run an ask before scheduling it.
 - **C-incremental**, in [`incremental-compilation-design.md`](docs/internals/incremental-compilation-design.md):
   - S5 is in progress, S3 `--watch` and S6 are not started, and S4 is ongoing;
   - Q2 and Q3 wait on a coordinator ruling;
-  - the check-skip's residual declines (27 of 30 replayed commits served).
+  - the check-skip's residual declines: the compiler graph served 11 of 27 in-graph edits at
+    #4917, mostly edits that leave the checked graph unchanged; unmeasured since #4930.
 - **C-extern-read.** `vl run` refuses every declared extern global, even one that only an imported
   module declares and nothing reads. The goal is to refuse only a global that reachable code reads or
   writes.

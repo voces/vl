@@ -510,7 +510,7 @@ VL_PROFILE=1 $VL build compiler/entry.vl -o /tmp/next.wasm
 VL_PROFILE_GUEST=/tmp/prof.json $VL build compiler/entry.vl -o /tmp/next.wasm
 
 # correctness gates
-bash scripts/native-corpus-sweep.sh    # expect 997 PASS / 3 CHECKFAIL / 0 RUNFAIL
+bash scripts/native-corpus-sweep.sh    # removed in #11798 (in git history); expected 997 PASS / 3 CHECKFAIL / 0 RUNFAIL
 bash scripts/native-fixpoint.sh        # expect stage3 == stage4 byte-for-byte
 ```
 
