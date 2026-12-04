@@ -912,7 +912,7 @@ pass over the same instance) and the unused-export hints' `moduleSurface` (which
 module table); each discards a checked graph, so whatever the check left was gone before the
 hover asked. `server.ts` runs the check LAST.
 
-`scripts/perf/lsp-keystroke.ts`'s PAIR section times both orders. Both arms in one process,
+`scripts/perf/lsp-keystroke.ts` (removed in #11801)'s PAIR section times both orders. Both arms in one process,
 rounds interleaved, medians of 5 at load 96 → 68:
 
 | case | before | after | speedup | checks |
@@ -942,7 +942,7 @@ globals. So over the text already staged it keeps the check, and the inlay reque
 is free. The DIFFERENT-source arm still drops the staging, because the instance then holds a
 program the memo does not describe.
 
-`scripts/perf/lsp-keystroke.ts`'s BURST section, both arms in one process, rounds interleaved,
+`scripts/perf/lsp-keystroke.ts` (removed in #11801)'s BURST section, both arms in one process, rounds interleaved,
 medians of 3 at load 17 → 13 and again at load 10:
 
 | case | before | after | speedup | burst checks |

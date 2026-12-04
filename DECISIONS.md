@@ -14106,7 +14106,7 @@ extending the reserving arm, a third arm), the box stays refused with a sentence
 dispatch per arm read) would change the rep of every reader of the arm, for the same result. A
 phantom field in the reserving arm's VL field list would put a field no program wrote in front of
 every field iterator (about 330 references). The id's template already centralises what a slot
-past the id means. The corpus has one lifted conflict set (`scripts/arm-set-census.ts` over
+past the id means. The corpus has one lifted conflict set (`scripts/arm-set-census.ts` (removed in #11801) over
 tests/cases, the distilled cells and named: 1 lifted of 23 conflict-set shapes), so the cost, one
 reserved slot per object of the reserving arm, falls in that one program.
 
