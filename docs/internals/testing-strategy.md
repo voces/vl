@@ -384,8 +384,12 @@ on separate runners, a stale shard table. Fix these first, because they cost no 
 * **A Deno port moves cost; it is judged by the net.** Ruling (coordinator, 2026-12-04): a PR
   that ports Deno files reports the `ci-native` row's fall, the receiving `vl` row's rise and
   the net, five-run medians with file counts checked, and the net stays within +0.5 CPU-s per
-  batch. It also shows the native shard weights falling and the `vl test` step's CI wall, so
-  the queue box's budget is tracked. The `tests/vl` 55 and `tests/vl-opt` 70 CPU-s lines are
+  batch. The two sides are measured directly, not by re-running the whole `ci-native` row: the
+  fall is the batch's deleted Deno files run as one invocation from the base tree under that
+  row's environment, and the rise is the receiving root standalone, base against head
+  (coordinator ruling; batch 32 cross-checked it once against the full row). It also shows the
+  native shard weights falling and the `vl test` step's CI wall, so the queue box's budget is
+  tracked. The `tests/vl` 55 and `tests/vl-opt` 70 CPU-s lines are
   split triggers, not caps: past one (or a standalone wall past ~60 s on the 4-core box) the
   root splits by subject into another root and `checks` step, in a PR of its own
   (`docs/internals/deno-deprecation.md`, "VL first").
