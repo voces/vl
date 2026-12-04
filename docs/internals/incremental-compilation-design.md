@@ -1,6 +1,8 @@
 # Incremental and cached compilation (lane IC)
 
-Status: **S1 and S2 built OPT-IN (lanes CA and S2, 2026-10-07)** — `VL_COMPILE_CACHE=1`, for
+Status: **S1 and S2 built**; the cache is on by default outside CI (`VL_COMPILE_CACHE=0` or
+`VL_NO_COMPILE_CACHE=1` turns it off; `scripts/vl-host/src/compile_cache.rs`). First built opt-in
+(lanes CA and S2, 2026-10-07), for
 `vl build` and each pooled `vl test` file, and the `-O` chain; see §5's S1 and S2 rows and "S1 as
 built" and "S2 as built" below them. Written 2026-10-06 for
 the owner's direction of that day:
