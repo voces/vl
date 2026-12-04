@@ -368,6 +368,9 @@ with the TS host). Split by subject:
     by ci.yml's `vl-seed` job when `scripts/seed-surface.sh` reports a change on its surface,
     under the `sweep` label and nightly; gate.sh's `vl seed tests` row runs it on the same test.
     Each file there gives its children a private seed cache, so it never prunes the user's.
+    `seed_sidecar_dir` and `seed_compile_lock` are its `seed_cache.test.vl`, merged by subject;
+    the concurrency is `bash -c '… & … & wait'` with per-child output files in scratch
+    (coordinator ruling, 2026-12-04).
 
 ### J3 — build/dev scripts
 - **`gen-std` — DONE (2026-12-03):** `scripts/gen-std.vl` replaces `scripts/gen-std.ts` (ported
