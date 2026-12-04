@@ -1,0 +1,112 @@
+// FNREP R2a's flipped dispatch and verifier rule 11. `$VL_TEST_FNREP_FAULT=1` turns the override
+// on and `6` off, whatever the build's default: the classes below (three members and two) are
+// called through the IR's own dispatch and the program prints what it prints with the override
+// off. Faults 2 (an arm dropped) and 3 (an arm built at another member's unit) must be refused by
+// rule 11, fault 4 (a unit left out of the rebuild) by the call-type assert, and fault 5 (a
+// dispatch the builder fails) as an internal compiler error. A host or seed that ignores the knob
+// fails those refusals, never skips them.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { trim } from "std:str"
+import { env, runIn, scratchDir, writeIn } from "./support/harness"
+
+const SRC = "let seen = 0\nfunction note(x: i32): i32 {\n  seen = seen + x\n  return x\n}\nfunction inc(x: i32): i32 { return x + 1 }\nfunction dbl(x: i32): i32 { return x * 2 }\nfunction both(g: (i32) => i32, x: i32) {\n  const r = g(x)\n  print(r)\n}\nfunction each(h: (i32) => i32, x: i32) { h(x) }\nfunction main() {\n  both(note, 4)\n  both(inc, 4)\n  both(dbl, 4)\n  each(note, 2)\n  each(inc, 2)\n  print(seen)\n}\nmain()\n"
+const WANT = "4\n5\n8\n6"
+
+type Res = { code: i32, out: string, err: string }
+
+// `vl run` of SRC with `$VL_TEST_FNREP_FAULT=<fault>`, uncached.
+function run(fault: string): Res {
+  const dir = scratchDir("fnrep-flip-verify-" + fault)
+  const p = writeIn(dir, "t.vl", SRC)
+  const r = runIn(
+    dir,
+    [
+      "env",
+      "VL_NO_CACHE=1",
+      "VL_NO_COMPILE_CACHE=1",
+      "VL_TEST_FNREP_FAULT=" + fault,
+      env("VL_BIN"),
+      "run",
+      p,
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+it(
+  "fnrep flip: the override's dispatch runs as the program does without it",
+  () => {
+    for fault in ["", "1", "6"] {
+      const r = run(fault)
+      if r.code != 0 || trim(r.out) != WANT {
+        fail(
+          "fault=\""
+            + fault
+            + "\": want rc 0 printing "
+            + WANT
+            + ", got rc \{r.code}: "
+            + r.out
+            + r.err,
+        )
+      }
+    }
+  },
+)
+
+it(
+  "fnrep flip: the call-type assert refuses a unit left out of the rebuild",
+  () => {
+    const r = run("4")
+    const msg = "after R2a's rebuild, function"
+    if r.code == 0 || !r.err.includes(msg) {
+      fail(
+        "fault=4: want the assert ("
+          + msg
+          + "), got rc \{r.code}: "
+          + r.out
+          + r.err,
+      )
+    }
+  },
+)
+
+it(
+  "fnrep flip: a flipped dispatch the builder cannot build is an internal compiler error",
+  () => {
+    const r = run("5")
+    const msg = "breaks verifier rule 11 (a flipped dispatch the builder cannot build)"
+    if (
+      r.code == 0
+      || !r.err.includes("internal compiler error")
+      || !r.err.includes(msg)
+    ) {
+      fail(
+        "fault=5: want the ICE (" + msg + "), got rc \{r.code}: " + r.out + r.err,
+      )
+    }
+  },
+)
+
+it(
+  "fnrep flip: rule 11 refuses a dispatch missing an arm or calling the wrong unit",
+  () => {
+    const want = [["2", "members before its last"], ["3", "calls unit"]]
+    for w in want {
+      const r = run(w[0])
+      if r.code == 0 {
+        fail("fault=" + w[0] + ": want a refusal, got rc 0: " + r.out)
+      }
+      if !r.err.includes("breaks verifier rule 11") || !r.err.includes(w[1]) {
+        fail("fault=" + w[0] + ": want rule 11 (" + w[1] + "), got: " + r.err)
+      }
+    }
+  },
+)
