@@ -149,7 +149,11 @@ The parts:
 * **Architecture ratchets are gated:** `vl run scripts/arch-ratchets.vl -- --check` against
   `scripts/arch-ratchets-baseline.txt`: `hole*` functions, `inferQuiet` references, IR decline
   templates, names `ir_build.vl` imports from legacy, staging-helper references. Each may only
-  fall; the PR that lowers one runs `--write-baseline`.
+  fall; the PR that lowers one runs `--write-baseline`. The same run counts **code lines in
+  `compiler/*.vl`** (non-blank, non-`//`), in total and for the eight largest legacy files: a rise
+  lands only with `--write-baseline` and a new last line in `scripts/compiler-lines-ledger.txt`
+  (total, PR, plan step, lines added/deleted, what it retires); a baseline the ledger's last line
+  does not name reds (coordinator ruling, 2026-12-04).
 * **Late demands are gated:** `vl run scripts/late-demands.vl -- --check` against
   `scripts/late-demands-baseline.txt`. A rise fails; a fall passes and is named, and the PR that
   earned it runs `--write-baseline`, **written from a FIXPOINT seed** (refresh until a second
