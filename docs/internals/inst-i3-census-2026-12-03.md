@@ -119,3 +119,20 @@ export VL_TY_CENSUS=1 VL_STD=$PWD/std
 
 Write one file per program. A shared pipe interleaves long rows: in one pass, 883 of 382,863 lines were torn.
 That pass took 6 m 24 s wall and 17 m 34 s user at 4 jobs.
+## F4c: the unframed open key beside a closed one (parked behind FNREP R4)
+
+Measured on the F4e seed (2026-12-04; coordinator ruling: parked behind FNREP R4, recorded here so it is not re-measured):
+- **Count.** Of the census's 654 unframed open keys, 501 sit beside a framed closed key of the same declaration, in 192 programs (17 of them A1). No row under any of them has a mono clone. 1,024 of their 1,138 rows return a type from the elaboration's reader.
+- **Dead keys.** 37 keys have no body row at all. They are keys of unread parameters, uncalled hole functions, and generic lambdas handed to an unread parameter.
+- **Per-call coverage.** A scratch call→key map over every call in every emitted function (root-frame calls not included) found, in 16 of the 17 A1 programs, no emitted frame calling the open key. In `closures/set-call-arms-agree-through-a-parameter-beside-a-direct-call`, `take`'s frame calls `t5`'s and `t5b`'s open keys twice each.
+- **A/B.** A scratch build that stops minting such a key had a firing counter, because a first build's open test matched nothing and its clean readings were vacuous. The counter showed it suppressing 6 keys in that program and 25 in `generics/hole-call-generic-lambda-arg`. The first program's output moved from `4` / `3.5` to a loud emit reject ("a generic function taken as a value reaches no call that fixes its type").
+- **Conclusion.** So the keys are live, and not minting them is not a fix. F4c's remaining shape, binding a closure's captured names from its maker's keys, waits on FNREP R4's set-call-arms storage case.
+
+## F4d: a generic callee's type parameter left in a hole function's template (parked with F5)
+
+Measured on the F4e seed (2026-12-04). The coordinator parked F4d with F5: small yield, large blast radius, nothing clause 1.
+- **The census measure.** Rows in a hole function whose substituted type names an upper-case type name that neither the closed elaboration nor the key carries: 87 rows in 55 keys in 24 programs.
+- **Alias display, not leaks (16).** The name is a `type` alias (`K`, `J`, `Color` …): the substituted type prints the alias while the elaboration prints its structure. A future measure must exclude aliases (check `type NAME` in the source).
+- **Real leaks (7, 5 of them A1).** These leak a generic callee's own type parameter through a hole call: `a3_f5_annotated_generic`, `a4_f4d_generic_empty_literal`, and `generics/hole-call-generic-lambda-arg`, `hole-call-of-generic-at-its-own-instance`, `hole-param-fn-value-into-generic`, `closures/generic-written-into-map-through-param-called-at-two-types`, `record-seeded-by-hole-param-field-called-at-param-type`.
+- **Outcome.** All 24 run correct.
+- **Why parked.** Closing the 7 needs the hole-call solve to instantiate a generic callee's type parameters per call (`?tp@<call>.T`, coordinator's naming). An elab-only entry binds nothing, because the template names the declaration's own `T`.

@@ -182,6 +182,7 @@ import { lbiArenaReset, lbiKeptDeclUnread } from "./check_num_lit_state"
 import {
   T,
   TyLit,
+  tyChildrenOf,
   tyHasHole,
   tyHasInferHole,
   tyIsLitUnionOrLit,
@@ -1020,6 +1021,7 @@ import {
   instHeaderLeave,
   instParamPinsNote,
   instShadowReaders,
+  tyAt as instTyAt,
   tyAtInstall,
 } from "./inst_ty"
 import { elabKeyAt, elabKeyAtPos } from "./emit_elab"
@@ -3580,12 +3582,15 @@ function collectStrPool() {
   gStrFillOff = []
   gStrFillSeg = -1
   const isLexes: string[] = []
+  const tyLits: {[i32]: boolean} = Map()
+  const tySeen: {[i32]: boolean} = Map()
   let i = 0
   while i < P.nodes.length {
     if reachFirstDeadAt(i) {
       i = i + 1
       continue
     }
+    strPoolTyLits(instTyAt(i, -1), tySeen, tyLits)
     const nd = nodeAt(i)
     if nd is StrLit { strLitCollect(nd.strText) }
     if nd is IsExpr && strPoolIsTest(nd, i) {
@@ -3603,10 +3608,30 @@ function collectStrPool() {
     strPoolAdd(isLexes[j])
     j = j + 1
   }
-  for t in T.tys {
-    if t is TyLit && t.litKind == "str" { strPoolAdd(quoteLex(t.litText)) }
+  // A string literal type a live node's type reaches, in arena order; one only dead code names
+  // pools nothing (D18407).
+  let ti = 0
+  while ti < T.tys.length {
+    const t = T.tys[ti]
+    if t is TyLit && t.litKind == "str" && tyLits.has(ti) {
+      strPoolAdd(quoteLex(t.litText))
+    }
+    ti = ti + 1
   }
   strFillPlan()
+}
+
+// Marks in `out` every string literal type that type `ty` holds, through its children
+// (`tyChildrenOf`); `seen` keeps a shared or cyclic type to one visit.
+function strPoolTyLits(ty: i32, seen: {[i32]: boolean}, out: {[i32]: boolean}) {
+  if ty < 0 || ty >= T.tys.length || seen.has(ty) { return 0 }
+  seen[ty] = true
+  const t = T.tys[ty]
+  if t is TyLit && t.litKind == "str" { out[ty] = true }
+  const kids: i32[] = []
+  tyChildrenOf(ty, kids)
+  for k in kids { strPoolTyLits(k, seen, out) }
+  return 0
 }
 
 // Bytes a module pays to fill pool entries from a segment at all: `__str_fill__`'s type and
