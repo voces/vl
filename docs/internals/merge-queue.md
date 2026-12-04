@@ -23,6 +23,11 @@ The sha is the head the lane proved. A READY with no PR number, or a short sha, 
 a master merge the lane sends a new READY with the new sha, and says whether the resolution was
 mechanical (lists, imports) and so proved by `scripts/gate.sh --fast` alone.
 
+The `sweep` label goes on the PR when the lane is about to send READY, after its last planned
+push, never when the PR opens (coordinator ruling, 2026-12-04, on PERF-6's measurement: superseded
+Sweep runs cost about 2,185 job-minutes a day and delayed every lane's queue). CI still runs on
+every push, and a push after READY reruns Sweep on its own.
+
 ## Who may merge on what
 
 - **IR PRs** need the IR reviewer's OK on the head being merged. A non-mechanical change after
@@ -402,8 +407,8 @@ program's behaviour is its pinned output, graded as the vetoes above say.
 ## Folds
 
 About every 25 merges the coordinator folds `changelog.d/` (`scripts/changelog-fold.vl`,
-`changelog.d/README.md`) and the refactor notes into architecture-target's Status and the notes
-index, in one docs PR. At each fold it also lists every open IR PR that is in no batch, with
+`changelog.d/README.md`) and updates architecture-target's Status from the merged PRs' bodies,
+in one docs PR (refactor notes go in the PR body: coordinator ruling, 2026-12-04). At each fold it also lists every open IR PR that is in no batch, with
 why (Q4).
 
 ## Corpus files merge by cell

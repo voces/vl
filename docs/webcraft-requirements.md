@@ -896,7 +896,7 @@ eliminate some checks; "some" isn't a contract.)
 > or — fastest and still fenced — hoists `xbase(v)` and `v.length` into locals
 > and indexes through `getXAt`/`setXAt`.** Making `x[i]` itself close this is a
 > codegen change, planned for after the IR cutover
-> (`refactor-notes/2026-11-23-view-global-reload.md`).
+> ([`refactor-notes/2026-11-23-view-global-reload.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-23-view-global-reload.md)).
 
 ### P1.5 Nominal/opaque types (vl A14) — id safety  ✅ SHIPPED
 

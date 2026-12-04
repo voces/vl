@@ -6,12 +6,12 @@ the published `seed-latest` (sha256 `6790af04…`, 4,980,869 bytes). Every count
 §A. A count over refusal **messages** is labelled a message count; none of them was ablated.
 
 The design is written against the landed or planned shapes of four prerequisites:
-- `TyId`, lane H (`refactor-notes/2026-11-14-type-hashcons-design.md`, stage 4a);
-- `RepId`, lane E (`refactor-notes/2026-11-14-rep-adt-design.md`, `2026-11-15-rep-adt-stage2-plan.md`);
+- `TyId`, lane H ([`refactor-notes/2026-11-14-type-hashcons-design.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-14-type-hashcons-design.md), stage 4a);
+- `RepId`, lane E ([`refactor-notes/2026-11-14-rep-adt-design.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-14-rep-adt-design.md), `2026-11-15-rep-adt-stage2-plan.md`);
 - `Coercion`, lane M3 (relate() → Coercion, just started);
 - `InstReq`, `FnCtx` and `Lowered`, lane Q (`refactor-notes/2026-11-14-phase-products-design.md`).
 
-It also assumes lane S's slot store (`refactor-notes/2026-11-14-slot-store-design.md` §7) and the
+It also assumes lane S's slot store ([`refactor-notes/2026-11-14-slot-store-design.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-14-slot-store-design.md) §7) and the
 owner's 2026-11-15 ruling that exports freeze at the module boundary.
 
 ## 0. Summary
@@ -133,7 +133,7 @@ does, and no `IrVar` carries a slot bound late. The copy count is legacy's plan
 *Retired 2026-11-29* (coordinator ruling, lane COV-START): every range loop lowers as a native
 `SLoop`. `ir_unroll.vl` decides a partial unroll from a proven induction, a range loop or a
 `while` alike, and the copies read `v + k` as temps. `ir_bce` proves their guards at every rung
-(`docs/internals/refactor-notes/2026-11-29-range-forin-native-scope.md`). `SForIn` remains.
+([`docs/internals/refactor-notes/2026-11-29-range-forin-native-scope.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-29-range-forin-native-scope.md)). `SForIn` remains.
 
 **Signedness lives on the op, not the rep.** `u32` and `u64` share their valtype, and so their
 rep, with `i32` and `i64` (`unsigned-types-design.md`). So `PrimOp` carries signedness: `div`/`divu`,
@@ -472,7 +472,7 @@ proves the mint order held.
 **The claim rule (2026-11-21).** As shipped, a function is claimed when the IR builds, verifies and
 lowers it. No per-build check compares its bytes with legacy's: that would run legacy beside every
 claim, which measured +18.5% L2 self-compile fuel and +12% to +14% on ordinary builds (the armed
-shadow's cost, `refactor-notes/2026-11-21-ir-claimless-gate.md`). Identity is enforced at gate
+shadow's cost, [`refactor-notes/2026-11-21-ir-claimless-gate.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-21-ir-claimless-gate.md)). Identity is enforced at gate
 time instead, by building each population under the shipped compiler and under the same tree with
 `CLAIMED` empty, comparing wasm and exit code. `ir-identity.sh --cases` does this for `tests/cases`
 and the probes, and `--claimless` for the distilled cells and the inventory witnesses filed `runs`.
@@ -693,7 +693,7 @@ These were sent to each lane before this PR. **One item is pending: `IrCallee` (
 `RCoerce`'s payload is agreed with M3 (§1.5). They do not block this design: each is a single-type substitution
 (§1.5, §1.1). The replies received so far are recorded below.
 
-- **M3, answered** (`refactor-notes/2026-11-15-relate-recorder-design.md`).
+- **M3, answered** ([`refactor-notes/2026-11-15-relate-recorder-design.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-15-relate-recorder-design.md)).
   - The value is `Coercion{conv: CoerceKind, at: TyId}`, from one pure query,
     `coercionAt(ix, inst)` (§1.5). It has no `kids` and no checker-side table.
   - The delivery position is the IR builder's own knowledge, not a parameter or a global.
@@ -862,7 +862,7 @@ the node it marks: legacy builds the value, then one conversion read off the che
 IR knows its delivery sites, so each one builds the operand and, where the reps differ, appends the
 op the shared plan names (`RNumWiden`, `RBox`, `RUnbox`, `RAtomStr`), lowered through legacy's
 tail. A record at a position the IR does not build leaves its function a miss. The design and its
-parts are in `refactor-notes/2026-11-16-ir-i8-coercion-ops.md`.
+parts are in [`refactor-notes/2026-11-16-ir-i8-coercion-ops.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-16-ir-i8-coercion-ops.md).
 
 **What it does not change.** Phase B (I9) still waits for every function to be on the IR.
 Movers (SSwitch, the local allocator, SDrop's removal and the I10 passes) still land as their
