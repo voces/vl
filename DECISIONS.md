@@ -14790,16 +14790,21 @@ right) rep pair. A child pair calls its own `$eq`, so a recursive record termina
 
 **Ruled by** the coordinator (2026-12-04), on ISSUES-8's design. The owner may overrule.
 
-## A union is equatable when every member is (owner ruling, 2026-12-04) — ISSUES-8
+## A union is equatable when every member is; maps compare as key sets (owner rulings, 2026-12-04) — ISSUES-8
 
 `isEquatable`'s union arm changes from "only a literal union's one cell" to "equatable when every
 member is", so a union of records compares. The equality generator compares two union values tag
 first (different tags are unequal), then recurses on the matching arm pair; a union against a
-concrete value is a tag test, then the payload. Maps stay refused until their own ruling.
+concrete value is a tag test, then the payload.
 
-- Not part of the generator's migration, which stays a pure replacement: the same accepted
-  programs, the same outputs, less code. It comes after the generator lands, if bandwidth allows,
-  as a small `isEquatable` change once the generator's union recursion exists. The priority is
-  moving the compiler onto the IR, not new features (owner, relayed by the coordinator).
+- The priority is moving the compiler onto the IR, not new features, so the generator's
+  migration builds nothing extra to get this. Per the owner, "If the rewrite happens to easily
+  adopt new functionality, that's to be embraced": when the union arm falls out of the generator's
+  tag-then-arm recursion at low cost, it lands behind the `isEquatable` change, with a
+  capability-matrix template over union-of-records shapes graded against the oracle.
+- Maps (owner ruling, same day): `==` on maps ignores insertion order. Two maps are equal when they
+  have the same key set and each key's values are `==`. `===` is identity (the same object in
+  memory). Maps follow the same rule: they are adopted when the generator takes them cheaply (a
+  size check, then a lookup per key, recursing on the value pair); otherwise they wait.
 
-**Ruled by** the owner (2026-12-04), relayed by the coordinator.
+**Ruled by** the owner (2026-12-04), both rulings, relayed by the coordinator.
