@@ -36,7 +36,7 @@ owner may overrule any of them.
 
 ## Rulings (coordinator, 2026-11-25)
 
-**O1. The scoreboard is the I8 census.** `scripts/ir-i8-census/census.sh` plus `summary.sh` over
+**O1. The scoreboard is the I8 census.** `scripts/ir-i8-census/census.sh` (removed in #11809) plus `summary.sh` over
 all five populations, re-run on master at least daily by the census lane, and published as a dated
 refactor note. A coverage lane picks its class from the latest ranked table. Its PR quotes that
 class's distinct-function count on `tests/cases` and the witnesses, before and after, from a census
