@@ -54,7 +54,8 @@ import {
   irVarRowNote,
   repPrim,
 } from "./ir"
-import { Call, Member, nodeAt, ufcsModOfNode } from "./ast"
+import { Call, FuncDecl, Member, nodeAt, ufcsModOfNode } from "./ast"
+import { inlineShapeOk } from "./inline_shape"
 import { repStructRowOfTy } from "./emit_shape_rows"
 import { sFieldIndex } from "./emit_struct_order"
 import { emitFail } from "./emit_bytes"
@@ -481,7 +482,7 @@ function inlineAt(f: IrFn, bd: IlBody, i: i32): boolean {
     return false
   }
   if c.caArgs.length != g.irParams.length { return false }
-  if !memLowFoldFits(0) && !oneModule(f.irNodeAt[callId], c.caCallee) {
+  if !memLowFoldFits(0) && !copyReaches(f.irNodeAt[callId], c.caCallee, g) {
     return false
   }
   const root = ilRoot[c.caCallee] ?? -1
@@ -599,6 +600,35 @@ function copyEnd(f: IrFn, callId: i32, cp: IlCopy, callee: i32): boolean {
   f.irNodeTy[callId] = g.irNodeTy[endDef]
   f.irNodeRep[callId] = g.irNodeRep[endDef]
   return true
+}
+
+// Whether callee `g`, at `fnStmts` slot `callee`, may be copied at call node `callAt`: in the call's
+// own module, or across modules when its body and the body of every function copied into it are
+// ones their module's interface hash covers (`inlineShapeOk`), so an edit to any re-keys the caller.
+function copyReaches(callAt: i32, callee: i32, g: IrFn): boolean {
+  if oneModule(callAt, callee) { return true }
+  // A generic's instance has no source module of its own and is not copied across modules.
+  if callee < 0 || callee >= fnStmts.length || ufcsModOfNode(fnStmts[callee]) < 0 {
+    return false
+  }
+  if !shapeAt(g.irAt) { return false }
+  for at in g.irInlStmt.values() {
+    if !shapeAt(at) { return false }
+  }
+  for at in g.irInlTemp.values() {
+    if !shapeAt(at) { return false }
+  }
+  for at in g.irInlEff.values() {
+    if !shapeAt(at) { return false }
+  }
+  return true
+}
+
+// Whether function `at` (its declaration's node) has a body `inlineShapeOk` admits.
+function shapeAt(at: i32): boolean {
+  if at < 0 { return false }
+  const d = nodeAt(at)
+  return d is FuncDecl && d.fnTyParams.length == 0 && inlineShapeOk(d)
 }
 
 // Whether call node `callAt` and the function at `fnStmts` slot `callee` belong to one module. A
@@ -1041,7 +1071,7 @@ function genAt(f: IrFn, bd: IlBody, i: i32): boolean {
     return false
   }
   if c.caArgs.length != g.irParams.length { return false }
-  if !oneModule(callSiteAt(f, callId), c.caCallee) { return false }
+  if !copyReaches(callSiteAt(f, callId), c.caCallee, g) { return false }
   const gb = g.irBody
   const endId = gb[gb.length - 1]
   const gEnd = g.irNodes[endId]

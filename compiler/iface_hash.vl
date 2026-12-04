@@ -58,6 +58,7 @@ import { tyHasTyVar, tyHoldsHole } from "./tyquery"
 import { strListHas, strMapListPush } from "./listutil"
 import { recFnValueLeaves } from "./check_type_shape"
 import { cwPeel } from "./check_write_scan"
+import { inlineShapeOk } from "./inline_shape"
 
 let ihArmed = false
 // Ingredients a mutation check removes, one bit each (see `ifaceHashDrop`).
@@ -87,6 +88,7 @@ const IH_NO_AMB_GENERIC = 8388608
 const IH_NO_REACH_TOKENS = 16777216
 const IH_NO_AMB_ARENA = 33554432
 const IH_NO_AMB_SHADOW = 67108864
+const IH_NO_INLINE_BODIES = 134217728
 
 // Statement kinds.
 const IH_ST_ROOT = 0
@@ -116,6 +118,10 @@ let ihStCutRet: boolean[] = []
 let ihStCutAny: boolean[] = []
 let ihStBody: i32[] = []
 let ihStMen: i32[] = []
+// Whether a function's body may be copied into a dependent (`inlineShapeOk`), and its whole
+// body's hash, which a dependent holding the copy depends on.
+let ihStInl: boolean[] = []
+let ihStInlBody: i32[] = []
 // The top-level names a statement's hashed tokens spell (`ihStIdLo`..`ihStIdHi` into `ihIds`),
 // and the names its body mentions (`ihStCallLo`..`ihStCallHi` into `ihCalls`).
 let ihStIdLo: i32[] = []
@@ -281,6 +287,8 @@ export function ihBegin(keys: string[]): i32 {
   ihStCutAny = []
   ihStBody = []
   ihStMen = []
+  ihStInl = []
+  ihStInlBody = []
   ihStIdLo = []
   ihStIdHi = []
   ihIds = []
@@ -595,6 +603,8 @@ function ihStClose(cutRet: boolean, cutAny: boolean, body: i32, men: i32) {
   ihStCutAny.push(cutAny)
   ihStBody.push(body)
   ihStMen.push(men)
+  ihStInl.push(false)
+  ihStInlBody.push(IH_SEED)
   ihStIdHi.push(ihIds.length)
   ihStCallHi.push(ihCalls.length)
 }
@@ -1998,6 +2008,14 @@ export function ihModule(
       }
       ihTokens(start, end, cutLo, cutHi, tops)
       ihStClose(cutRet, cutLo >= 0, body, men)
+      if st is FuncDecl && inlineShapeOk(st) {
+        const close = nodeToks[st.fnBody]
+        const open = ihOpenOf(close, start)
+        if open >= start && close < end {
+          ihStInl[ihStInl.length - 1] = true
+          ihStInlBody[ihStInlBody.length - 1] = ihTokHash(open + 1, close)
+        }
+      }
       at = end
       si = si + 1
     }
@@ -2156,6 +2174,29 @@ export function ihFinish(): i32 {
     }
     q = q + 1
   }
+  // A body the inliner may copy into a dependent is part of what the dependent built: each such
+  // function exposed, and each such function one of their bodies calls, closed over calls.
+  const inl: boolean[] = []
+  const iq: i32[] = []
+  s = 0
+  while s < n {
+    const on = exposed[s] && ihStKind[s] == IH_ST_FN && ihStInl[s]
+    inl.push(on)
+    if on { iq.push(s) }
+    s = s + 1
+  }
+  q = 0
+  while q < iq.length {
+    const x = iq[q]
+    if ihStInl[x] {
+      let i = ihStCallLo[x]
+      while i < ihStCallHi[x] {
+        ihReach(byName, ihStMod[x], ihCalls[i], inl, iq)
+        i = i + 1
+      }
+    }
+    q = q + 1
+  }
   const men: i32[] = []
   let d = 0
   while d < ihOwn.length {
@@ -2186,6 +2227,9 @@ export function ihFinish(): i32 {
       }
     } else if called[s] && ihStKind[s] == IH_ST_FN && !ihOn(IH_NO_MENTIONS) {
       men[m] = men[m] + ihMixInt(ihMixStr(IH_SEED, ihStMerged[s]), ihStMen[s])
+    }
+    if inl[s] && ihStInl[s] && !ihOn(IH_NO_INLINE_BODIES) {
+      ihOwn[m] = ihMixInt(ihOwn[m], ihStInlBody[s])
     }
     s = s + 1
   }
