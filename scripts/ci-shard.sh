@@ -90,7 +90,6 @@ vl_render_parse_budget_test.ts 3.4
 vl_budget_mode_test.ts 3.2
 vl_capability_matrix_port_test.ts 3.2
 selfhost_native_release_shape_test.ts 3.1
-vl_merge_cells_test.ts 3.1
 vl_shared_memory_test.ts 3.1
 vl_std_process_test.ts 3.1
 selfhost_native_opt_test.ts 3
@@ -112,7 +111,6 @@ vl_dup_census_test.ts 2
 vl_inventory_refs_test.ts 2
 vl_match_br_table_test.ts 2
 vl_no_conflict_markers_test.ts 2
-vl_queue_candidate_test.ts 2
 vl_seed_memo_test.ts 2
 vl_shift_mask_fold_test.ts 2
 vl_widen_hint_test.ts 2
@@ -128,7 +126,6 @@ vl_regress_seed_arg_test.ts 1.5
 vl_std_fs_into_test.ts 1.5
 selfhost_native_diag_pos_test.ts 1.4
 vl_print_color_test.ts 1.3
-vl_self_compile_accept_test.ts 1.3
 vl_host_gc_constructors_test.ts 1.2
 vl_import_memory_test.ts 1.2
 vl_rec_sroa_test.ts 1.2
