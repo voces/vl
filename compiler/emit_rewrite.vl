@@ -274,7 +274,14 @@ import { externLinkTyAt } from "./check_program"
 import { exprReReadable } from "./emit_obj_lit_fits"
 import { shapeNominalOfTy } from "./emit_shape_rows"
 import { structFieldNameUsed } from "./emit_atom_kinds"
-import { eqgCoreAdd, eqgCoresReset, eqgRowIsCyclic } from "./emit_eq_rows"
+import {
+  eqgCoreAdd,
+  eqgCoreHasRow,
+  eqgCoresReset,
+  eqgRowElemFlat,
+  eqgRowIsCyclic,
+} from "./emit_eq_rows"
+import { eqRecElemCompares } from "./check_ty_relate"
 import { nliForgetLet } from "./emit_union_atoms"
 import { fnIndexOfInScopeChainAt } from "./emit_value_sites"
 import {
@@ -6171,13 +6178,81 @@ export function synthRecEqCores() {
     }
     ix = ix + 1
   }
-  if pos < 0 { return 0 }
-  let r = 0
-  while r < sNames.length {
-    if !sIsRefRow(r) && eqgRowIsCyclic(r) { synthRecEqCoreFn(r, pos) }
-    r = r + 1
+  if pos >= 0 {
+    let r = 0
+    while r < sNames.length {
+      if !sIsRefRow(r) && eqgRowIsCyclic(r) { synthRecEqCoreFn(r, pos) }
+      r = r + 1
+    }
+  }
+  synthElemEqCores()
+  return 0
+}
+
+// A list element record that is not flat compares by a call to its minted core, minted here
+// for each row whose type `eqRecElemCompares` admits, the predicate the checker admitted the
+// `==` by. A row whose fields hold such a list is flat once that core exists, hence the rounds.
+function synthElemEqCores() {
+  const elems: i32[] = []
+  const seen: i32[] = []
+  let pos = -1
+  let ix = 0
+  while ix < P.nodes.length {
+    const n = nodeAt(ix)
+    if n is BinExpr {
+      if (n.binOp == "==" || n.binOp == "!=") && n.binIdent == 0 {
+        const before = elems.length
+        recEqElemRecs(nodeTyIxOf(n.binLeft), false, elems, seen)
+        recEqElemRecs(nodeTyIxOf(n.binRight), false, elems, seen)
+        if pos < 0 && elems.length > before { pos = n.pos }
+      }
+    }
+    ix = ix + 1
+  }
+  if elems.length == 0 { return 0 }
+  let grew = true
+  while grew {
+    grew = false
+    let r = 0
+    while r < sNames.length {
+      if !sIsRefRow(r) && !eqgCoreHasRow(r) && !eqgRowElemFlat(r) {
+        const rt = slotRowTyOf(r)
+        if rt >= 0 && recEqElemListed(elems, rt) && eqRecElemCompares(rt) {
+          synthRecEqCoreFn(r, pos)
+          grew = true
+        }
+      }
+      r = r + 1
+    }
   }
   return 0
+}
+
+// Collects into `out` each record type `ty` holds as a list element, through record fields,
+// list elements, nullable inners and union members; `inList` says `ty` is itself an element.
+function recEqElemRecs(ty: i32, inList: boolean, out: i32[], seen: i32[]) {
+  if ty < 0 || ty >= T.tys.length { return 0 }
+  const t = tyAt(ty)
+  if inList && t is TyObj && !recEqElemListed(out, ty) { out.push(ty) }
+  if i32ListHas(seen, ty) { return 0 }
+  seen.push(ty)
+  if t is TyObj {
+    for f in t.objFieldTypes { recEqElemRecs(f, false, out, seen) }
+  } else if t is TyArray {
+    recEqElemRecs(tyElemOf(t), true, out, seen)
+  } else if t is TyNullable {
+    recEqElemRecs(t.nInner, inList, out, seen)
+  } else if t is TyUnion {
+    for m in t.uMembers { recEqElemRecs(m, inList, out, seen) }
+  }
+  return 0
+}
+
+function recEqElemListed(tys: i32[], ty: i32): boolean {
+  for x in tys {
+    if x == ty || tySameSealed(x, ty) { return true }
+  }
+  return false
 }
 
 // Whether arena type `ty` reaches a type already on `onPath` through record fields, list

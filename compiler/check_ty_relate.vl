@@ -458,6 +458,41 @@ function eqStructElemFlatTy(ty: i32, depth: i32): boolean {
 // The records `eqStructElemFlatTy` is inside, outermost first.
 const eqFlatPath: i32[] = []
 
+// Whether record `ty` compares as a list element: field-wise inline when flat, else through
+// the `<row>$eqc` core `synthRecEqCores` mints for it, which runs the record's own `==`. The
+// emitter mints by this same predicate, so the two cannot disagree about which records compare.
+export function eqRecElemCompares(ty: i32): boolean {
+  if ty < 0 || ty >= T.tys.length { return false }
+  if !(tyAt(ty) is TyObj) { return false }
+  if eqStructElemFlatTy(ty, 0) { return true }
+  const seen: i32[] = []
+  if !isEquatable(ty, seen) { return false }
+  return eqRecFieldsLower(ty)
+}
+
+// Whether every field of record `ty`, and of each record it holds, has a compare core. A record
+// met again on the path compares through its minted core.
+function eqRecFieldsLower(ty: i32): boolean {
+  if i32ListHas(eqFlatPath, ty) { return true }
+  if eqFlatPath.length > 16 { return false }
+  const t = tyAt(ty)
+  if !(t is TyObj) { return false }
+  eqFlatPath.push(ty)
+  let ok = true
+  let i = 0
+  while i < t.objFieldTypes.length && ok {
+    const f = t.objFieldTypes[i]
+    if f >= 0 && tyAt(f) is TyObj {
+      ok = eqRecFieldsLower(f)
+    } else if eqCmpKindOfTy(f) == "none" {
+      ok = false
+    }
+    i = i + 1
+  }
+  eqFlatPath.pop()
+  return ok
+}
+
 // One field of a record compared as a list element: a native scalar, a string, a
 // string-literal union, a list of one of these or of such records, or a nested record of
 // the same kind. A list of lists is left out, and so is a record list nested deeper than
@@ -574,7 +609,7 @@ function eqCmpKindOfArrayElem(elem: i32): EqCmpKind {
     // `(boolean | null)[]` all along. The box- and ref-niche nullables stay "none". A struct
     // element, field-wise, is the flat subset D752 answers.
     TyObj => {
-      if eqStructElemFlatTy(elem, 0) { return "glist" }
+      if eqRecElemCompares(elem) { return "glist" }
       return "none"
     }
     TyNullable => {
