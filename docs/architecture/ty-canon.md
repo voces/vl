@@ -97,5 +97,6 @@ not an identity.
 ## Detail
 
 Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
-- type equality notions: from `docs/ARCHITECTURE.md` §3.3
-- registries and spelling keys: from `docs/internals/refactor-notes/` (the registries-and-equality notes)
+- registries keyed by type: from `docs/internals/registry-by-type-id.md` and
+  `docs/internals/union-registry-by-type.md`
+- symbol ids under the keys: from `docs/internals/identifier-interning-design.md`

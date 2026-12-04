@@ -66,7 +66,7 @@ test("every entry point an architecture page names is a declaration that exists"
   }
 });
 
-test("the architecture tree is at most <id>/<topic>/<page>.md deep, every page links up, and no page cites a row", () => {
+test("the architecture tree is at most <id>/<topic>/<page>.md deep, every page links up, every link resolves, and no page cites a row", () => {
   const faults: string[] = [];
   for (const p of pages()) {
     const depth = p.slice(DIR.length + 1).split("/").length; // README.md = 1
@@ -75,6 +75,18 @@ test("the architecture tree is at most <id>/<topic>/<page>.md deep, every page l
     if (p !== `${DIR}/README.md`) {
       const up = p.endsWith("/README.md") ? "../README.md" : "README.md";
       if (!text.includes(`](${up})`)) faults.push(`${p}: no link to its parent (${up})`);
+    }
+    for (const m of text.matchAll(/\]\(([^)#\s]+\.md)(?:#[^)]*)?\)/g)) {
+      const target = m[1];
+      if (/^[a-z]+:/.test(target)) continue;
+      const from = p.slice(0, p.lastIndexOf("/"));
+      const parts = `${from}/${target}`.split("/");
+      const norm: string[] = [];
+      for (const seg of parts) {
+        if (seg === "..") norm.pop();
+        else if (seg !== "." && seg !== "") norm.push(seg);
+      }
+      if (!isFile(norm.join("/"))) faults.push(`${p}: link to ${target} resolves to nothing`);
     }
     const row = ROW_ID.exec(text);
     if (row) faults.push(`${p}: cites inventory row ${row[0]}; a page names mechanisms, never rows`);

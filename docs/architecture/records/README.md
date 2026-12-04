@@ -1,0 +1,104 @@
+# Record layout (`records`)
+
+[Architecture](../README.md) › `records`
+
+**Status:** built
+
+**Invariant.** A record's layout is its name-sorted field row; a wider record stands where a
+narrower one is expected only as a WasmGC prefix subtype of that row or through a reader
+specialised to its own row; a delivery never copies a record, so every alias sees every write.
+
+## How it works
+
+The fact is a struct row: a heap type, a field order and a storage code per field. It is decided
+in the emitter's collect passes from checked record types, and the checker guarantees no delivery
+asks for a copy.
+
+1. **One row per record type and storage.** `collectS` (`emit_collect.vl`) fills the struct table
+   from declared records, and the shape interner (`emit_shape_intern.vl`) adds rows for inline
+   and nested record types as they are met. A row is keyed by the record type and its field
+   storage codes, never by a spelling: an inline-spelled record and its structurally equal
+   declared twin share a row, and a record whose function field holds a tagged set is a second
+   row of its type. Two separately declared records of one layout keep their own rows, linked as
+   layout twins that share one heap type.
+2. **Field order.** `rowFieldOrder` lays fields out by name. A row whose type leads with a union
+   arm puts that arm's fields first, in the arm's order, and the rest by name after them, so the
+   arm is a prefix of the row.
+3. **Lookup by type.** `structIndexOfTy` finds a type's row and `recordHeapOfTy` its heap, with a
+   `new` brand erased to its base. A union arm is a reference to its record's row, not a second
+   layout ([union-arms](../union-arms/README.md)).
+4. **Width as a prefix subtype.** `buildStructSupers` declares, for every row, the longest
+   proper-prefix row in the module as its WasmGC supertype, so a record whose fields begin with
+   another's (same names, same storage, same order) is a valid value of the narrower heap
+   (`recordHeapSubOf`). A union arm takes a wider record the same way: the same reference, cast
+   by the arm's tag.
+5. **Width by specialisation.** Where the extra fields do not sort last, no prefix exists. A
+   record-typed parameter is checked as a row variable bounded by its declared record and
+   instantiated per concrete row, and a declared binding or return fed only that record takes the
+   record's own type, at any depth. A storage that would hold two layouts is refused.
+6. **No copy on delivery.** The checker queues every delivery and join that could widen an
+   existing record and judges them once per pass (`recRunPending`). An existing record delivered
+   where the destination stores a field differently (`fieldStorageEq`) is refused, with the
+   copy-it-yourself fix named; only a fresh literal is built at its destination's row. So every
+   delivery of an existing record moves the same reference.
+7. **The IR.** A record is built by `RMakeRec` at a row. A record variable names its struct row,
+   its rep is that row's, and it lives on that row's heap. A `-O` pass may scalar-replace or
+   inline a record (`irRecSroa`) only where its identity cannot be observed.
+
+A `flat` record is an ordinary record to the emitter. Its declared byte layout (declaration order,
+no padding) applies only to linear-memory row views, and the checker folds its constants before
+emission.
+
+## Interface
+
+- **Producers** (write the fact): `compiler/emit_collect.vl:collectS` (the struct table),
+  `compiler/emit_shape_intern.vl:internShapeDeepTy` (rows for inline and nested records),
+  `compiler/emit_arm_lead.vl:rowFieldOrder` (field order),
+  `compiler/emit_sections.vl:buildStructSupers` (prefix supertypes).
+- **Readers** (consume it): `compiler/emit_atom_kinds.vl:structIndexOfTy` (a type's row),
+  `compiler/emit_shape_intern.vl:recordHeapOfTy` and `compiler/emit_shape_intern.vl:recordHeapSubOf`
+  (heap and subtyping), `compiler/ir.vl:RMakeRec` (construction),
+  `compiler/check_ty_relate.vl:fieldStorageEq` (the checker's storage question).
+
+## Entry points
+
+- `compiler/emit_collect.vl:collectS`: collects the struct rows and runs the shape passes.
+- `compiler/emit_arm_lead.vl:rowFieldOrder`: the layout order of a row's fields.
+- `compiler/emit_atom_kinds.vl:structIndexOfTy`: finds a record type's row.
+- `compiler/emit_sections.vl:buildStructSupers`: declares each row's longest prefix row its supertype.
+- `compiler/emit_shape_intern.vl:recordHeapSubOf`: whether one record's heap is a declared supertype of another's.
+- `compiler/check_program.vl:recRunPending`: judges every queued record delivery, refusing a widening copy.
+- `compiler/check_ty_relate.vl:fieldStorageEq`: whether two records store every field alike.
+
+## How it is checked
+
+- `compiler/ir_verify.vl:varRowsWhy` (inside `compiler/ir_verify.vl:irVerify`): every record
+  variable's rep is its row's (or its nullable) and it is built on its row's heap.
+- WasmGC validation of the emitted module: a wider record passed where a narrower heap is expected
+  fails to validate unless the type section declares that heap its supertype.
+- Pinned programs that write through one alias and read through another:
+  `tests/cases/records/wider-record-write-value-in-each-position.vl`,
+  `tests/cases/records/union-arm-subtype-stored-at-prefix.vl`,
+  `tests/cases/records/wider-record-into-narrower-parameter-positions.vl`.
+
+## Prevents by construction
+
+A write through one name of a record that another name for the same record does not see.
+
+## Status and gaps
+
+Built: every record has one row, width is a prefix subtype or a per-row specialisation, and no
+delivery copies. The known holes are refusals of programs the design permits, not breaks of the
+invariant.
+
+- A storage that would hold records of two layouts (a slot fed two shapes, a join, a map value, a
+  capture) is refused until a view rep exists.
+- A wider record in a list element or map value position is not lifted into a union arm.
+- A fresh record adopted at a destination row is built at a type stamped beside its checked type,
+  so some readers see the checked row ([rep](../rep/README.md)).
+
+## Detail
+
+Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
+- layout: from `docs/internals/inline-records-design.md` and `docs/internals/flat-records-design.md`
+- width-and-aliasing: from `docs/internals/record-spread-design.md` and `docs/internals/property-access-design.md`
