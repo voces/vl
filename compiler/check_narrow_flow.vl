@@ -591,6 +591,7 @@ import {
   recordArmJoin,
   recordDeadTest,
   sharedReadCopyAts,
+  sharedReadCopyOwner,
 } from "./check_side_rows"
 import { symEnabled, symMemGetter, symMemGetterDecl } from "./check_state"
 import { joinClashMsg, joinClashMsgSet } from "./check_subst"
@@ -681,7 +682,7 @@ import {
   wePartTextOf,
   weTargetShape,
 } from "./check_write_effects"
-import { i32ListHas, i32ListWith, strListHas } from "./listutil"
+import { i32ListHas, i32ListIndexOf, i32ListWith, strListHas } from "./listutil"
 import {
   declOutermostOf,
   declShadowOf,
@@ -1907,13 +1908,15 @@ export function flushUninferred(depth: i32) {
     fi = fi + 1
   }
   flushNulListPins(depth)
-  // A read-only copy of a shared place takes the default its early path would have, now that every
-  // write in its scope has had its chance to fix the row, and before the place's own entry asks.
+  // A read-only copy of a shared place takes the default its early path would have once the scope
+  // that owns the place closes, after every write to it, and before the place's own entry asks.
   let si = 0
   while si < pendNames.length {
+    const sc = i32ListIndexOf(sharedReadCopyAts, pendAts[si])
     if (
       pendDepths[si] == depth
-      && i32ListHas(sharedReadCopyAts, pendAts[si])
+      && sc >= 0
+      && (sharedReadCopyOwner[sc] ?? 0) >= depth
       && unresolvedHole(pendTys[si])
     ) {
       defaultReadOnlyContainer(pendTys[si])
@@ -1926,7 +1929,19 @@ export function flushUninferred(depth: i32) {
   const keepD: i32[] = []
   let i = 0
   while i < pendNames.length {
+    const own = i32ListIndexOf(sharedReadCopyAts, pendAts[i])
     if (
+      own >= 0
+      && pendDepths[i] == depth
+      && (sharedReadCopyOwner[own] ?? 0) < depth
+      && unresolvedHole(pendTys[i])
+    ) {
+      // A copy closing inside the scope that owns its place waits for that scope.
+      keepN.push(pendNames[i])
+      keepT.push(pendTys[i])
+      keepA.push(pendAts[i])
+      keepD.push(sharedReadCopyOwner[own] ?? 0)
+    } else if (
       pendDepths[i] == depth
       && depth > 0
       && holdsDefaultableHole(pendTys[i])
