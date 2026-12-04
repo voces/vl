@@ -1,0 +1,829 @@
+// `scripts/check-filed-witnesses.vl` re-runs every inventory row's own witness and reports which
+// rows no longer behave as filed. This runs it on a fixture inventory that reaches every column
+// of the report (as filed, MOVED, `wrong_output`, a parse-error witness, a negated status, two
+// `Want:` blocks, an unparsed heading, a multi-file witness, a wrapped status) in the monolith,
+// split-directory and README-fallback forms, plus `--json` and `--self-test`, and requires the
+// exact report and exit code. Grading runs with `JOBS=2`, so the `xargs -P` fan-out is pinned.
+// The rows and goldens are `tests/fixtures/check-filed-witnesses/`, rows as `.row` and the
+// monolith as `.txt` so that a change to one is never read as docs-only; each is written into
+// the scratch dir as the `.md` the grader reads, and `<DIR>` stands for that dir. The seed's provenance hashes are not pinned, only its `match` verdict, so a
+// stale seed fails with that sentence rather than as a report diff.
+
+import { fail, it } from "std:test"
+import {
+  IoError,
+  ensureDir,
+  listDir,
+  readFile,
+  readTextFile,
+  writeFile,
+  writeTextFile,
+} from "std:fs"
+import { Json, parseJson } from "std:json"
+import {
+  endsWith,
+  indexOfFrom,
+  isAsciiDigit,
+  isAsciiHexDigit,
+  join,
+  replaceAll,
+  split,
+  startsWith,
+} from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { monotonicNanos } from "std:time"
+import { env, runIn, scratchDir, vlIn } from "../vl/support/harness"
+
+const SCRIPT = "scripts/check-filed-witnesses.vl"
+const PROV = "seed provenance: <seed> · compiler/*.vl <seed> over <n> files — match"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+function fix(name: string): string {
+  return root() + "/tests/fixtures/check-filed-witnesses/" + name
+}
+
+function text(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError { fail("could not read " + path) }
+  return t
+}
+
+function mkdir(path: string) {
+  if ensureDir(path) is IoError { fail("could not make " + path) }
+}
+
+function put(path: string, body: string) {
+  if writeTextFile(path, body) is IoError { fail("could not write " + path) }
+}
+
+// Four spaces before every non-empty line: a Repro or Want block's body.
+function ind(src: string): string {
+  const out: string[] = []
+  for l in split(src, "\n") {
+    if l == "" { out.push("") } else { out.push("    " + l) }
+  }
+  return join(out, "\n")
+}
+
+let graderWasm = ""
+
+// The grader, built once from the checkout root.
+function grader(): string {
+  if graderWasm != "" { return graderWasm }
+  const out = scratchDir("cfw-bin") + "/grader.wasm"
+  const r = vlIn(
+    root(),
+    ["build", SCRIPT, "-o", out, "--compiler", env("VL_COMPILER_WASM")],
+  )
+  if r.code != 0 {
+    fail("vl build " + SCRIPT + ": rc \{r.code}\n" + decodeUtf8Lossy(r.stderr))
+  }
+  graderWasm = out
+  return out
+}
+
+type Out = { code: i32, out: string }
+
+// The grader on `argv` from `cwd`, with `vars` (`NAME=value`) over the defaults; its stdout.
+function portIn(cwd: string, argv: string[], vars: string[]): Out {
+  const full = [
+    "env", "NO_COLOR=1", "JOBS=2", "WITNESS_CACHE=0", "VL_NO_COMPILE_CACHE=1",
+  ]
+  for v in vars { full.push(v) }
+  full.push(env("VL_BIN"))
+  full.push("run")
+  full.push(grader())
+  full.push("--")
+  for a in argv { full.push(a) }
+  const r = runIn(cwd, full)
+  return { code: r.code, out: decodeUtf8Lossy(r.stdout) }
+}
+
+function port(argv: string[], vars: string[]): Out {
+  return portIn(root(), argv, vars)
+}
+
+// Whether `s` is non-empty and every byte of it satisfies `pred`.
+function allOf(s: string, pred: (i32) => boolean): boolean {
+  if s.length == 0 { return false }
+  for b in s.bytes() {
+    if !pred(b as i32) { return false }
+  }
+  return true
+}
+
+function hex(c: i32): boolean { return isAsciiHexDigit(c) }
+function digit(c: i32): boolean { return isAsciiDigit(c) }
+
+// `seed provenance: <hex> · compiler/*.vl <hex> over <digits> files — match`, exactly.
+function isMatchedProvenance(line: string): boolean {
+  const head = "seed provenance: "
+  const mid = " · compiler/*.vl "
+  const tail = " files — match"
+  if !startsWith(line, head) || !endsWith(line, tail) { return false }
+  const a = indexOfFrom(line, mid, head.length)
+  if a < 0 { return false }
+  const b = indexOfFrom(line, " over ", a + mid.length)
+  if b < 0 { return false }
+  return allOf(line.slice(head.length, a), hex)
+    && allOf(line.slice(a + mid.length, b), hex)
+    && allOf(line.slice(b + 6, line.length - tail.length), digit)
+}
+
+// `out` with the scratch dir spelled `<DIR>` and a matched provenance line spelled `PROV`.
+function norm(out: string, dir: string): string {
+  const lines: string[] = []
+  for l in split(replaceAll(out, dir, "<DIR>"), "\n") {
+    if isMatchedProvenance(l) { lines.push(PROV) } else { lines.push(l) }
+  }
+  return join(lines, "\n")
+}
+
+function stale(out: string): boolean {
+  if out.includes("UNKNOWN") { return true }
+  for l in split(out, "\n") {
+    if startsWith(l, "seed provenance: ") && l.includes(" — DIFFER") {
+      return true
+    }
+  }
+  return false
+}
+
+function firstDiff(want: string, got: string): string {
+  const a = split(want, "\n")
+  const b = split(got, "\n")
+  let i = 0
+  while i < a.length && i < b.length && a[i] == b[i] { i = i + 1 }
+  let wa = "<end>"
+  if i < a.length { wa = a[i] }
+  let gb = "<end>"
+  if i < b.length { gb = b[i] }
+  return "first differing line \{i + 1}:\nwant: " + wa + "\ngot:  " + gb
+}
+
+function expectReport(
+  dir: string,
+  label: string,
+  argv: string[],
+  code: i32,
+  want: string,
+) {
+  const got = port(argv, [])
+  if stale(got.out) {
+    fail(
+      label
+        + ": the seed's provenance does not match compiler/*.vl — run "
+        + "scripts/refresh-compiler.sh first.\n"
+        + got.out,
+    )
+  }
+  const out = norm(got.out, dir)
+  if got.code != code || out != want {
+    fail(
+      label
+        + ": want exit \{code}, got \{got.code}; "
+        + firstDiff(want, out)
+        + "\nfull output:\n"
+        + got.out,
+    )
+  }
+}
+
+function obj(j: Json, what: string): { [string]: Json } {
+  if j is { [string]: Json } { return j }
+  fail(what + ": not a JSON object")
+}
+
+function str(j: Json | null): string {
+  if j is string { return j }
+  return "<not a string>"
+}
+
+// The `--json` file's rows.
+function jsonRows(path: string): { [string]: Json }[] {
+  const j = parseJson(text(path))
+  const out: { [string]: Json }[] = []
+  if j is Json[] {
+    for r in j { out.push(obj(r, path)) }
+    return out
+  }
+  fail(path + ": not a JSON array")
+}
+
+// A row as `["id",line,"declared","actual",agrees]`, the golden's spelling.
+function brief(r: { [string]: Json }): string {
+  const line = r.get("line")
+  let n = "<not a number>"
+  if line is f64 { n = "\{line as! i32}" }
+  const ok = r.get("agrees")
+  let a = "<not a boolean>"
+  if ok is boolean {
+    if ok { a = "true" } else { a = "false" }
+  }
+  return "[\""
+    + str(r.get("id"))
+    + "\","
+    + n
+    + ",\""
+    + str(r.get("declared"))
+    + "\",\""
+    + str(r.get("actual"))
+    + "\","
+    + a
+    + "]"
+}
+
+const SPLIT_IDS = ["D10", "D9", "D2", "D11"]
+const ALL_IDS = [
+  "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12",
+  "D13", "D14",
+]
+
+it("check-filed-witnesses: the report is pinned in every input form", () => {
+  const dir = scratchDir("cfw-report")
+  const mono = dir + "/inventory.md"
+  put(mono, text(fix("inventory.txt")))
+  const splitDir = dir + "/split"
+  mkdir(splitDir)
+  for id in SPLIT_IDS {
+    put(splitDir + "/" + id + ".md", text(fix("rows/" + id + ".row")))
+  }
+  const fallback = dir + "/fallback"
+  mkdir(fallback)
+  put(
+    fallback + "/README.md",
+    "# rows\n\n<!-- inventory-split: source " + mono + " -->\n",
+  )
+  const lenient = text(fix("lenient.txt"))
+  expectReport(
+    dir,
+    "--strict on the monolith",
+    ["--strict", mono],
+    1,
+    text(fix("strict.txt")),
+  )
+  expectReport(dir, "the monolith, non-strict", [mono], 1, lenient)
+  expectReport(dir, "a README fallback directory", [fallback], 1, lenient)
+  expectReport(
+    dir,
+    "a split directory, in id order",
+    ["--strict", splitDir + "/"],
+    1,
+    text(fix("split.txt")),
+  )
+  expectReport(
+    dir,
+    "a single row file",
+    [splitDir + "/D9.md"],
+    0,
+    text(fix("single.txt")),
+  )
+  expectReport(
+    dir,
+    "--json",
+    ["--json", dir + "/out.json", mono],
+    1,
+    lenient + "\nwrote <DIR>/out.json\n",
+  )
+
+  const rows = jsonRows(dir + "/out.json")
+  const got: string[] = []
+  for r in rows { got.push(brief(r)) }
+  const want = text(fix("json-rows.txt"))
+  if join(got, "\n") + "\n" != want {
+    fail("--json rows:\nwant:\n" + want + "got:\n" + join(got, "\n"))
+  }
+  let d6Seen = false
+  for r in rows {
+    if str(r.get("id")) == "D6" {
+      d6Seen = true
+      if (
+        str(r.get("detail")) != "prints \"\\u00fc\", Want \"u\""
+        || str(r.get("want")) != "u\n"
+        || str(r.get("doc")) != mono
+      ) {
+        fail(
+          "--json D6: want the Want mismatch detail, got detail "
+            + str(r.get("detail"))
+            + ", want "
+            + str(r.get("want"))
+            + ", doc "
+            + str(r.get("doc")),
+        )
+      }
+    }
+  }
+  if !d6Seen { fail("--json: no D6 row") }
+
+  const st = port(["--self-test"], [])
+  if (
+    st.code != 0
+    || !st.out.includes("15 specimens · 15 routed correctly · 0 wrong")
+  ) {
+    fail(
+      "--self-test: want exit 0 and 15 of 15 routed, got \{st.code}:\n" + st.out,
+    )
+  }
+  const usage = port([], [])
+  if usage.code != 2 || !startsWith(usage.out, "usage:") {
+    fail(
+      "no argument: want exit 2 and the usage text, got \{usage.code}:\n"
+        + usage.out,
+    )
+  }
+  // A loud failure is one line on stdout (VL has no stderr sink) and exit 1.
+  const up = dir + "/split/../fallback/.."
+  const loud: string[][] = [
+    [
+      dir + "/absent.md",
+      "check-filed-witnesses: cannot read "
+        + dir
+        + "/absent.md",
+    ],
+    [
+      up,
+      up
+        + ": holds no `D*.md` rows, and "
+        + up
+        + "/README.md carries no "
+        + "`<!-- inventory-split: source ... -->` line to fall back to",
+    ],
+  ]
+  for pair in loud {
+    const b = port([pair[0]], [])
+    if b.code != 1 || !startsWith(b.out, pair[1]) {
+      fail(
+        "loud failure on "
+          + pair[0]
+          + ": want exit 1 and\n  "
+          + pair[1]
+          + "\ngot \{b.code}:\n"
+          + b.out,
+      )
+    }
+  }
+})
+
+// `--shard K/N` is what CI's two ci-witnesses jobs run: each row lands in exactly one shard,
+// and the shards together grade every row exactly as one unsharded run does.
+it(
+  "check-filed-witnesses: --shard K/N partitions the rows and grades each as a whole run does",
+  () => {
+    const dir = scratchDir("cfw-shard")
+    const docs = dir + "/rows"
+    mkdir(docs)
+    for id in ALL_IDS {
+      put(docs + "/" + id + ".md", text(fix("rows/" + id + ".row")))
+    }
+    const graded = (extra: string[], out: string): Map<string, string> => {
+      const argv = ["--json", out]
+      for e in extra { argv.push(e) }
+      argv.push(docs)
+      port(argv, [])
+      const m: Map<string, string> = Map()
+      for r in jsonRows(out) {
+        m.set(
+          str(r.get("id")),
+          str(r.get("declared")) + "/" + str(r.get("actual")),
+        )
+      }
+      return m
+    }
+    const whole = graded([], dir + "/whole.json")
+    const a = graded(["--shard", "1/2"], dir + "/a.json")
+    const b = graded(["--shard", "2/2"], dir + "/b.json")
+    const both: string[] = []
+    for id in a.keys() {
+      if b.has(id) { both.push(id) }
+    }
+    if both.length > 0 || a.length == 0 || b.length == 0 {
+      fail(
+        "want two non-empty disjoint shards, got \{a.length} and \{b.length} sharing "
+          + join(both, ", "),
+      )
+    }
+    const bad: string[] = []
+    for id in whole.keys() {
+      const w = whole.get(id) ?? ""
+      const u = a.get(id) ?? (b.get(id) ?? "<absent>")
+      if u != w { bad.push(id) }
+    }
+    if a.length + b.length != whole.length || bad.length > 0 {
+      fail(
+        "want the shards to grade the \{whole.length} rows a whole run does, got \{a.length + b.length}, differing on "
+          + join(bad, ", "),
+      )
+    }
+    for spec in ["0/2", "3/2", "2", "a/b"] {
+      const r = port(["--shard", spec, docs], [])
+      if r.code != 2 || !r.out.includes("--shard needs K/N") {
+        fail(
+          "--shard "
+            + spec
+            + ": want exit 2 and the K/N message, got \{r.code}:\n"
+            + r.out,
+        )
+      }
+    }
+  },
+)
+
+// A channel `timeout` stopped is the box's load, not the witness: it is retried once, then
+// reported not graded, never graded as a filed outcome.
+it(
+  "check-filed-witnesses: a witness stopped by its timeout is not graded, never a filed outcome",
+  () => {
+    const dir = scratchDir("cfw-timeout")
+    const doc = dir + "/rows.md"
+    // The witness blocks opening a FIFO nothing writes, so each wait costs no CPU.
+    const fifo = dir + "/never-written"
+    const mk = runIn(dir, ["mkfifo", fifo])
+    if mk.code != 0 { fail("mkfifo " + fifo + ": exit \{mk.code}") }
+    const src = "import { readTextFile } from \"std:fs\"\n"
+      + "const t = readTextFile(\""
+      + fifo
+      + "\")\nprint(t is string)"
+    put(
+      doc,
+      "### D1 — a witness that never finishes\n**check-clean invalid wasm**\n\nRepro:\n\n"
+        + ind(src)
+        + "\n",
+    )
+    grader()
+    const t0 = monotonicNanos()
+    const r = port([doc], ["JOBS=1", "WITNESS_TIMEOUT=2"])
+    const secs = ((monotonicNanos() - t0) as f64) / 1000000000.0
+    const want = "0 graded · 0 as filed · 0 MOVED · 1 not graded"
+    if (
+      r.code != 0
+      || !r.out.includes(want)
+      || !r.out.includes("`vl run` was stopped after 2 s twice")
+    ) {
+      fail(
+        "want exit 0, \""
+          + want
+          + "\" and the timeout reason, got exit \{r.code}:\n"
+          + r.out,
+      )
+    }
+    // The batch run and both solo tries each wait out the 2 s bound, so a grader that dropped
+    // the retry finishes in two bounds; load can only add to this, never take away.
+    if secs < 5.5 {
+      fail(
+        "want three 2 s waits (the retry included), the grader took \{secs} s",
+      )
+    }
+  },
+)
+
+// `<len>:<text>` fields, lengths in bytes: the cache's record encoding.
+function field(s: string): string { return "\{s.bytes().length}:" + s }
+
+function fields(b: u8[]): string[] {
+  const out: string[] = []
+  let i = 0
+  while i < b.length {
+    let j = i
+    let n = 0
+    while j < b.length && b[j] != 58 {
+      n = n * 10 + ((b[j] as i32) - 48)
+      j = j + 1
+    }
+    const from = j + 1
+    const part: u8[] = []
+    let k = from
+    while k < from + n && k < b.length {
+      part.push(b[k])
+      k = k + 1
+    }
+    out.push(decodeUtf8Lossy(part))
+    i = from + n
+  }
+  return out
+}
+
+// The cache's record files, `<16 hex>.rec`.
+function recs(cache: string): string[] {
+  const names = listDir(cache)
+  if names is IoError { fail("could not list " + cache) }
+  const out: string[] = []
+  for n in names {
+    if n.length == 20 && endsWith(n, ".rec") && allOf(n.slice(0, 16), hex) {
+      out.push(n)
+    }
+  }
+  return out
+}
+
+// The outcome cache (`$WITNESS_CACHE`): a warm run prints the cold run's report, a witness that
+// touches the file system is never kept, the cached answer is what the warm run grades (a
+// poisoned record moves its row), a `VL_*` setting is part of the key, and a witness routed past
+// the run batch by a stale hint is still graded by what it does.
+it(
+  "check-filed-witnesses: the outcome cache answers exactly what a fresh run would",
+  () => {
+    const dir = scratchDir("cfw-cache")
+    const doc = dir + "/rows.md"
+    put(
+      doc,
+      join(
+        [
+          "### D1 — runs\n**closed**\n\nRepro:\n\n" + ind("print(6 * 7)") + "\n",
+          "### D2 — a check reject\n**loud check reject**\n\nRepro:\n\n"
+            + ind("const x: i32 = \"nope\"\nprint(x)")
+            + "\n",
+          "### D3 — reads the file system\n**closed**\n\nRepro:\n\n"
+            + ind("import { fileSize } from \"std:fs\"\nprint(fileSize(\"/\") is i64)")
+            + "\n",
+        ],
+        "\n",
+      ),
+    )
+    const cache = dir + "/cache"
+    // A check reject's detail is cut at 200 code points and names its row directory, so under
+    // a long $TMPDIR the cut lands inside that path and the record is rightly not kept.
+    const run = (vars: string[]): Out => {
+      const all = ["WITNESS_CACHE=" + cache, "TMPDIR=/tmp"]
+      for v in vars { all.push(v) }
+      return port(["--strict", doc], all)
+    }
+    const cold = run([])
+    if cold.code != 0 || !cold.out.includes("3 graded · 3 as filed · 0 MOVED") {
+      fail("cold: want exit 0 and 3 as filed, got \{cold.code}:\n" + cold.out)
+    }
+    const keys = recs(cache)
+    if keys.length != 1 {
+      fail("cold: want one record file, got " + join(keys, ", "))
+    }
+    const recPath = cache + "/" + keys[0]
+    const rec = readFile(recPath)
+    if rec is IoError { fail("could not read " + recPath) }
+    const kept: string[] = []
+    const fs = fields(rec)
+    let i = 1
+    while i < fs.length {
+      kept.push(fs[i])
+      i = i + 5
+    }
+    const recText = decodeUtf8Lossy(rec)
+    let has67 = false
+    let hasNope = false
+    for w in kept {
+      if w.includes("6 * 7") { has67 = true }
+      if w.includes("nope") { hasNope = true }
+    }
+    if kept.length != 2 || !has67 || !hasNope || recText.includes("std:fs") {
+      fail("cold: want D1 and D2 kept and D3 not, got " + join(kept, " | "))
+    }
+    const hints = text(cache + "/hints.rec")
+    if !hints.includes("nope") || hints.includes("6 * 7") {
+      fail("cold: want D2 hinted and D1 not, got " + hints)
+    }
+
+    const warm = run([])
+    if warm.code != cold.code || warm.out != cold.out {
+      fail("warm: want the cold report, got \{warm.code}:\n" + warm.out)
+    }
+
+    const poisoned = replaceAll(recText, "12:check_reject", "4:runs")
+    if poisoned == recText { fail("the record holds no check_reject") }
+    put(recPath, poisoned)
+    const hit = run([])
+    let moved = false
+    for l in split(hit.out, "\n") {
+      if (
+        startsWith(l, "D2 ")
+        && l.includes(" check_reject ")
+        && l.includes(" runs ")
+        && endsWith(l, "** MOVED **")
+      ) {
+        moved = true
+      }
+    }
+    if hit.code != 1 || !moved {
+      fail(
+        "poisoned: want D2 MOVED, so the record was read, got \{hit.code}:\n"
+          + hit.out,
+      )
+    }
+    const rekeyed = run(["VL_CFW_CACHE_PROBE=1"])
+    if rekeyed.out != cold.out || recs(cache).length != 2 {
+      fail(
+        "another VL_* setting: want a fresh key and the cold report, got "
+          + join(recs(cache), ", ")
+          + ":\n"
+          + rekeyed.out,
+      )
+    }
+
+    const fresh = dir + "/hinted"
+    mkdir(fresh)
+    let body = field("check-filed-witnesses hints 1")
+    for w in kept {
+      body = body
+        + field(w)
+        + field("check_reject")
+        + field("")
+        + field("")
+        + field("0")
+    }
+    put(fresh + "/hints.rec", body)
+    const routed = port(
+      ["--strict", doc],
+      ["WITNESS_CACHE=" + fresh, "TMPDIR=/tmp"],
+    )
+    if routed.out != cold.out {
+      fail("a stale hint: want the cold report, got:\n" + routed.out)
+    }
+  },
+)
+
+// A repro's `// file: batch-*.vl` files are checked before its entry on one instance, and the
+// entry is graded by its own record in that batch: a clean entry by its run, a refused one as a
+// check reject, a refusal in a `batch-*` file moving neither.
+it(
+  "check-filed-witnesses: a batch-* file is checked before the entry it precedes",
+  () => {
+    const dir = scratchDir("cfw-batch")
+    const doc = dir + "/rows.md"
+    const before = "// file: batch-a.vl\nconst x: i32 = \"nope\"\nprint(x)\n// file: main.vl\n"
+    put(
+      doc,
+      join(
+        [
+          "### D1 — runs after a refused program\n**closed**\n\nRepro:\n\n"
+            + ind(before + "print(6 * 7)")
+            + "\n\nWant:\n\n    42\n",
+          "### D2 — refused after a refused program\n**loud check reject**\n\nRepro:\n\n"
+            + ind(before + "const y: i32 = \"no\"\nprint(y)")
+            + "\n",
+        ],
+        "\n",
+      ),
+    )
+    const got = port(["--strict", doc], [])
+    if got.code != 0 || !got.out.includes("2 graded · 2 as filed · 0 MOVED") {
+      fail("want exit 0 and 2 as filed, got \{got.code}:\n" + got.out)
+    }
+  },
+)
+
+it(
+  "check-filed-witnesses: a $VL_COMPILER_WASM naming another seed is refused, not ignored",
+  () => {
+    const dir = scratchDir("cfw-seed")
+    const doc = dir + "/rows.md"
+    put(doc, "### D1 — runs\n**closed**\n\nRepro:\n\n" + ind("print(1)") + "\n")
+    // Another seed that still loads, since the seed also reads `vl run`'s own command line: the
+    // working one with a custom section appended, so its bytes differ.
+    const other = dir + "/other.wasm"
+    const seed = readFile(env("VL_COMPILER_WASM"))
+    if seed is IoError { fail("could not read the seed under test") }
+    for c in [0, 6, 5] { seed.push(c as! u8) }
+    for c in "other".bytes() { seed.push(c) }
+    if writeFile(other, seed) is IoError { fail("could not write " + other) }
+    grader()
+    const got = port(["--strict", doc], ["VL_COMPILER_WASM=" + other])
+    if (
+      got.code != 2
+      || !got.out.includes("REFUSING — $VL_COMPILER_WASM names")
+    ) {
+      fail("want exit 2 and the refusal, got \{got.code}:\n" + got.out)
+    }
+  },
+)
+
+// A row whose witness prints 7, filed with `status`, and a `Want:` block unless `want` is "".
+function row7(id: string, want: string, status: string): string {
+  let s = "### "
+    + id
+    + " — a row whose witness prints 7\n**"
+    + status
+    + "**\n\nRepro:\n\n"
+    + ind("print(7)")
+    + "\n"
+  if want != "" { s = s + "\nWant:\n\n" + ind(want) + "\n" }
+  return s
+}
+
+// A directory `<dir>/<name>` holding one `<id>.md` per pair.
+function docsOf(dir: string, name: string, rows: string[][]): string {
+  const d = dir + "/" + name
+  mkdir(d)
+  for r in rows { put(d + "/" + r[0] + ".md", r[1]) }
+  return d
+}
+
+// A PR that fixes a filed row must not red the gate: under `--gate` a row that now prints its
+// `Want:` block passes and is named for closure. Any other movement still fails, and without
+// `--gate` (the auditing reading) a fixed row is MOVED.
+it(
+  "check-filed-witnesses: --gate passes a row that now meets its Want and fails any other movement",
+  () => {
+    const reject = "loud check reject"
+    const dir = scratchDir("cfw-gate")
+    const met = docsOf(dir, "met", [["D1", row7("D1", "7", reject)]])
+    const line = "D1 now meets its Want: close it"
+    const g = port(["--strict", "--gate", met], ["GITHUB_ACTIONS=true"])
+    if (
+      g.code != 0
+      || !g.out.includes(line)
+      || !g.out.includes("::warning file=")
+      || !g.out.includes(
+        "1 graded · 0 as filed · 0 MOVED · 0 not graded · 0 UNPARSED · 1 meet their Want\n",
+      )
+    ) {
+      fail(
+        "--strict --gate on a row meeting its Want: want exit 0, the closure line and its annotation, got \{g.code}:\n"
+          + g.out,
+      )
+    }
+    // Without `--gate` the report is today's: the row is MOVED and the summary has no count.
+    const s = port(["--strict", met], [])
+    if (
+      s.code != 1
+      || !s.out.includes("1 MOVED")
+      || s.out.includes(line)
+      || s.out.includes("meet their Want")
+    ) {
+      fail(
+        "--strict alone on the same row: want exit 1 and MOVED, got \{s.code}:\n"
+          + s.out,
+      )
+    }
+    // A row filed `runs` that prints its Want did not move: it is as filed, never met.
+    const kept = docsOf(
+      dir,
+      "kept",
+      [["D1", row7("D1", "7", "runs today and must keep running")]],
+    )
+    const k = port(["--strict", "--gate", kept], [])
+    if (
+      k.code != 0
+      || k.out.includes(line)
+      || !k.out.includes("1 as filed · 0 MOVED")
+      || !k.out.includes("UNPARSED · 0 meet their Want\n")
+    ) {
+      fail(
+        "--gate on a row filed runs: want exit 0, as filed and none met, got \{k.code}:\n"
+          + k.out,
+      )
+    }
+    // Failing controls: beside the met row, a row printing other than its Want, and a row with
+    // no Want that now runs. Each alone reds `--gate`.
+    const others: string[][] = [
+      ["mismatch", row7("D2", "8", reject)],
+      ["unpinned", row7("D2", "", reject)],
+    ]
+    for o in others {
+      const d = docsOf(
+        dir,
+        o[0],
+        [["D1", row7("D1", "7", reject)], ["D2", o[1]]],
+      )
+      const r = port(["--strict", "--gate", d], [])
+      if (
+        r.code != 1
+        || !r.out.includes("· 1 MOVED ·")
+        || !r.out.includes("UNPARSED · 1 meet their Want\n")
+      ) {
+        fail(
+          "--gate with a "
+            + o[0]
+            + " row: want exit 1, one MOVED and one met, got \{r.code}:\n"
+            + r.out,
+        )
+      }
+    }
+  },
+)
+
+// A grader with no host must refuse before it grades: run from a directory with no
+// `scripts/vl-host`, it must stop, name the path, and grade nothing.
+it(
+  "check-filed-witnesses: a missing host fails loudly before any row is graded",
+  () => {
+    const dir = scratchDir("cfw-nohost")
+    mkdir(dir + "/inv")
+    put(
+      dir + "/inv/D1.md",
+      "### D1 — a check reject\n**loud check reject**\n\nRepro:\n\n    print(1 + \"a\")\n",
+    )
+    const r = portIn(dir, ["--strict", "inv"], [])
+    const want = "check-filed-witnesses: no host at ./scripts/vl-host/target/release/vl"
+    if (
+      r.code != 2
+      || !r.out.includes(want)
+      || !r.out.includes("nothing was graded")
+    ) {
+      fail("want exit 2 naming the missing host, got \{r.code}:\n" + r.out)
+    }
+    if r.out.includes("as filed") || r.out.includes("graded ·") {
+      fail("a row was graded with no host:\n" + r.out)
+    }
+  },
+)

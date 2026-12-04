@@ -393,6 +393,12 @@ on separate runners, a stale shard table. Fix these first, because they cost no 
   split triggers, not caps: past one (or a standalone wall past ~60 s on the 4-core box) the
   root splits by subject into another root and `checks` step, in a PR of its own
   (`docs/internals/deno-deprecation.md`, "VL first").
+* **The instruments' suites are a root of their own (coordinator ruled, 2026-12-04).**
+  `tests/vl-instruments` holds the suites that re-run an instrument over the tree
+  (`check_filed_witnesses`, `emitter_state_audit`), a `checks` step and a `gate.sh` row of its
+  own, split at the 70 CPU-s / ~60 s wall line. The emitter-state suite keeps its must-red
+  controls only: `--check` holding on the tree is CI's own `checks` step, and a frame root
+  declared nowhere exits the audit 2, so the suite holds just the floor of two roots.
 * **The seed group runs on its surface (coordinator ruled, 2026-12-04).** `tests/vl-seed` holds the
   seed-cache and recovery files. It runs per PR only when `scripts/seed-surface.sh` finds a change
   to what they execute or read (the host, the seed scripts and what they source, `hostAbi()`'s
