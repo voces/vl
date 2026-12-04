@@ -1,0 +1,82 @@
+// The pin-spelling shadow (`monoPinSpellOf` / `monoPinSpellNote`, compiler/emit_mono.vl). Under
+// `$VL_REP_SHADOW`, every instance mono makes notes each parameter pin and type-parameter binding
+// against `monoPinSpellOf` of its pin type. Each witness lands in named classes with exact counts;
+// the disagreeing row is the control: a shadow that stopped computing the producer would read
+// "producer has no spelling", one that stopped comparing would read "agree", and either fails.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { indexOfFrom, join, split } from "std:str"
+import { sort } from "std:array"
+import { env, runIn, scratchDir, writeIn } from "./support/harness"
+
+type Case = { name: string, src: string, want: string[] }
+
+const CASES: Case[] = [
+  {
+    // A declared record, a union written out of the rule's order, and a list of a union: the
+    // cascade's atom pin is the rule's own spelling, so all three agree.
+    name: "record, union order",
+    src: "type Circle = { r: i32 }\nfunction id<T>(x: T): T { return x }\nconst c: Circle = { r: 2 }\nprint(id(c).r)\nconst u: string | i32 = 3\nprint(id(u))\nconst xs: (i32 | string)[] = [1, \"a\"]\nprint(id(xs).length)\n",
+    want: ["param/agree ->  x3", "typaram/agree ->  x3"],
+  },
+  {
+    // A hole function's `=>` signature key, which the rule does not spell (the control row), and
+    // two declared names over one row: the row's registered name is the first declared, so a
+    // `Circle[]` argument's element binds `T` at `Dot` and its pin agrees with the rule.
+    name: "fn sig key, two names one row",
+    src: "type Dot = { r: i32 }\ntype Circle = { r: i32 }\nfunction inc(x: i32): i32 { return x + 1 }\nfunction call1(f, x) { return f(x) }\nfunction rr(p) { return p.r }\nprint(call1(inc, 4))\nconst c: Circle = { r: 2 }\nconst d: Dot = { r: 5 }\nprint(rr(d))\nprint(rr(c))\nprint(rr({ r: 7 }))\nfunction first<T>(xs: T[]): T { return xs[0] }\nconst cs: Circle[] = [c]\nprint(first(cs).r)\n",
+    want: [
+      "param/agree ->  x5",
+      "param/fn sig key -> =>i>i ~ (i32)=>i32 x1",
+      "typaram/agree ->  x1",
+    ],
+  },
+]
+
+const TAG = "repAB/pinSpell "
+
+it("pin-spelling shadow: each witness's pins by class", () => {
+  const s = env("VL_STD")
+  const root = s.slice(0, s.length - 4)
+  const dir = scratchDir("pin-spell-shadow")
+  const bad: string[] = []
+  let i = 0
+  for c in CASES {
+    const src = writeIn(dir, "\{i}.vl", c.src)
+    const r = runIn(
+      root,
+      [
+        "env",
+        "VL_REP_SHADOW=1",
+        env("VL_BIN"),
+        "build",
+        src,
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+        "-o",
+        dir + "/\{i}.wasm",
+      ],
+    )
+    const text = decodeUtf8Lossy(r.stderr) + decodeUtf8Lossy(r.stdout)
+    const got: string[] = []
+    for line in split(text, "\n") {
+      const at = indexOfFrom(line, TAG, 0)
+      if at >= 0 { got.push(line.slice(at + TAG.length, line.length)) }
+    }
+    sort(got, (a: string, b: string) => a < b)
+    const want = c.want.slice(0, c.want.length)
+    sort(want, (a: string, b: string) => a < b)
+    if join(got, "\n") != join(want, "\n") {
+      bad.push(
+        c.name
+          + ":\n    want: "
+          + join(c.want, " | ")
+          + "\n    got:  "
+          + join(got, " | "),
+      )
+    }
+    i = i + 1
+  }
+  if bad.length > 0 { fail(join(bad, "\n  ")) }
+})

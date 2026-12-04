@@ -2105,7 +2105,7 @@ test("wasm-symbols: a lambda-bound value and a function-typed parameter keep the
 //     has to arm the loop for a file with no `import` line in it at all.
 //
 // The shared table both arms are graded against lives in
-// `tests/support/moduleGateCases.ts`; `tests/module_gate_agreement_test.ts` runs
+// `tests/support/moduleGateCases.ts`; `tests/node/meta/module_gate_agreement.ts` runs
 // it against the TS gate and checks the two mirrored copies' source, and
 // `tests/vl_module_gate_test.ts` runs it through the native `vl`.
 test("wasm-checker: a re-export of a missing module is diagnosed (the `export {` arm)", { skip: ignore }, async () => {

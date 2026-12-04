@@ -1,0 +1,238 @@
+// `vl build`'s output channel: the status line goes to stderr, so a bare redirect captures
+// nothing; `-o -` streams the module (optimized when asked) to stdout and writes no file; and
+// `-o -` is refused with `--wat` or onto a terminal. The default still writes `<src>.wasm`
+// beside the source (docs/internals/cli-design.md, "The output channel is RULED").
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IoError, pathExists, readFile, writeFile } from "std:fs"
+import { endsWith, replaceAll, split, startsWith, trim } from "std:str"
+import {
+  binaryen,
+  env,
+  hasNumbered,
+  runIn,
+  scratchDir,
+  writeIn,
+} from "../vl/support/harness"
+
+type Res = { code: i32, out: u8[], err: string }
+
+// `vl <args> --compiler <seed>` from `dir`, with `extra` (`NAME=value`) in its environment;
+// stdout kept as bytes.
+function vlEnv(dir: string, args: string[], extra: string[]): Res {
+  const argv = ["env"]
+  for e in extra { argv.push(e) }
+  argv.push(env("VL_BIN"))
+  for a in args { argv.push(a) }
+  argv.push("--compiler")
+  argv.push(env("VL_COMPILER_WASM"))
+  const r = runIn(dir, argv)
+  return { code: r.code, out: r.stdout, err: decodeUtf8Lossy(r.stderr) }
+}
+
+function vlx(dir: string, args: string[]): Res { return vlEnv(dir, args, []) }
+
+// A fresh directory holding `probe.vl`.
+function probeDir(name: string): string {
+  const d = scratchDir("build-stdout-" + name)
+  writeIn(d, "probe.vl", "print(6 * 7)\n")
+  return d
+}
+
+function isModule(b: u8[]): boolean {
+  return b.length > 8 && b[0] == 0 && b[1] == 97 && b[2] == 115 && b[3] == 109
+}
+
+function bytesOf(path: string): u8[] {
+  const b = readFile(path)
+  if b is IoError { fail("could not read " + path + ": " + b.msg) }
+  return b
+}
+
+// Whether a line of `err` reads `wrote <...name> (<N> bytes)`.
+function wroteLine(err: string, name: string): boolean {
+  for l in split(err, "\n") {
+    if (
+      startsWith(l, "wrote ")
+      && endsWith(l, " bytes)")
+      && hasNumbered(l, name + " (", " bytes)")
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+function exists(path: string): boolean {
+  const e = pathExists(path)
+  if e is IoError { return false }
+  return e
+}
+
+it(
+  "vl-cli-build: the row's witness — a bare redirect captures NOTHING, the status is stderr",
+  () => {
+    const dir = probeDir("bare")
+    const r = vlx(dir, ["build", dir + "/probe.vl"])
+    if r.code != 0 { fail("build failed (rc \{r.code}):\n" + r.err) }
+    if r.out.length != 0 {
+      fail(
+        "want an EMPTY stdout from a plain build, got \{r.out.length} bytes: "
+          + decodeUtf8Lossy(r.out),
+      )
+    }
+    if !wroteLine(r.err, "probe.wasm") {
+      fail("want the \"wrote … (N bytes)\" line on stderr, got: " + r.err)
+    }
+    if !isModule(bytesOf(dir + "/probe.wasm")) {
+      fail("probe.wasm is not a wasm module")
+    }
+  },
+)
+
+it(
+  "vl-cli-build: `-o -` streams the module to stdout and creates no file",
+  () => {
+    const dir = probeDir("dash")
+    const r = vlx(dir, ["build", dir + "/probe.vl", "-o", "-"])
+    if r.code != 0 { fail("build -o - failed (rc \{r.code}):\n" + r.err) }
+    if !isModule(r.out) {
+      fail("want a wasm module on stdout, got \{r.out.length} bytes")
+    }
+    if exists(dir + "/probe.wasm") {
+      fail("`-o -` wrote probe.wasm to disk; it must write no file at all")
+    }
+    if !wroteLine(r.err, "wrote <stdout>") {
+      fail("want \"wrote <stdout> (N bytes)\" on stderr, got: " + r.err)
+    }
+  },
+)
+
+function sameBytes(a: u8[], b: u8[], what: string) {
+  if a.length != b.length {
+    fail(what + " disagree in length: \{a.length} vs \{b.length}")
+  }
+  let i = 0
+  while i < a.length {
+    if a[i] != b[i] { fail(what + " differ at byte \{i}") }
+    i = i + 1
+  }
+}
+
+it(
+  "vl-cli-build: the streamed module is byte-identical to the file spelling, and RUNS",
+  () => {
+    const dir = probeDir("same")
+    const src = dir + "/probe.vl"
+    const streamed = vlx(dir, ["build", src, "-o", "-"])
+    const filed = vlx(dir, ["build", src, "-o", dir + "/f.wasm"])
+    if filed.code != 0 { fail("control build failed:\n" + filed.err) }
+    sameBytes(streamed.out, bytesOf(dir + "/f.wasm"), "stream and file")
+    if writeFile(dir + "/piped.wasm", streamed.out) is IoError {
+      fail("could not write piped.wasm")
+    }
+    const ran = vlx(dir, ["run", dir + "/piped.wasm"])
+    const out = trim(decodeUtf8Lossy(ran.out))
+    if ran.code != 0 || out != "42" {
+      fail("the streamed module did not run: rc \{ran.code}, out " + out)
+    }
+  },
+)
+
+it(
+  "vl-cli-build: `-O3 -o -` streams the OPTIMIZED bytes, not the pre-optimize ones",
+  () => {
+    const dir = probeDir("o3")
+    const src = dir + "/probe.vl"
+    const opt = ["VL_WASM_OPT=" + binaryen("wasm-opt")]
+    const streamed = vlEnv(dir, ["build", src, "-O3", "-o", "-"], opt)
+    if streamed.code != 0 {
+      fail("-O3 -o - failed (rc \{streamed.code}):\n" + streamed.err)
+    }
+    const filed = vlEnv(dir, ["build", src, "-O3", "-o", dir + "/o3.wasm"], opt)
+    if filed.code != 0 { fail("-O3 -o file failed:\n" + filed.err) }
+    sameBytes(
+      streamed.out,
+      bytesOf(dir + "/o3.wasm"),
+      "-O3 stream and -O3 file",
+    )
+    const plain = vlEnv(dir, ["build", src, "-o", dir + "/plain.wasm"], opt)
+    if plain.code != 0 { fail("plain build failed:\n" + plain.err) }
+    const plainBytes = bytesOf(dir + "/plain.wasm")
+    if !(streamed.out.length < plainBytes.length) {
+      fail(
+        "-O3 stream (\{streamed.out.length}) is not smaller than the plain build (\{plainBytes.length}) — the optimizer did not reach the stream",
+      )
+    }
+    if writeFile(dir + "/o3piped.wasm", streamed.out) is IoError {
+      fail("could not write o3piped.wasm")
+    }
+    const ran = vlEnv(dir, ["run", dir + "/o3piped.wasm"], opt)
+    const out = trim(decodeUtf8Lossy(ran.out))
+    if ran.code != 0 || out != "42" {
+      fail("the -O3 stream did not run: rc \{ran.code}, out " + out)
+    }
+  },
+)
+
+it(
+  "vl-cli-build: `--wat` with `-o -` is refused loudly, not silently skipped",
+  () => {
+    const dir = probeDir("wat")
+    const r = vlx(dir, ["build", dir + "/probe.vl", "-o", "-", "--wat"])
+    if r.code != 2 {
+      fail("want rc 2 for --wat with -o -, got \{r.code}\n" + r.err)
+    }
+    if !r.err.includes("--wat") || !r.err.includes("-o -") {
+      fail("the refusal must name both flags, got: " + r.err)
+    }
+    if r.out.length != 0 {
+      fail(
+        "a refused build must write nothing to stdout, got \{r.out.length} bytes",
+      )
+    }
+  },
+)
+
+function shQuote(s: string): string {
+  return "'" + replaceAll(s, "'", "'\\''") + "'"
+}
+
+// A real pty through util-linux `script` (`-e` keeps the command's exit code), since the
+// guard reads `is_terminal()` and a pipe cannot exercise it.
+it("vl-cli-build: `-o -` onto a TERMINAL is refused rather than spewed", () => {
+  const dir = probeDir("tty")
+  const src = dir + "/probe.vl"
+  const argv = [
+    env("VL_BIN"),
+    "build",
+    src,
+    "-o",
+    "-",
+    "--compiler",
+    env("VL_COMPILER_WASM"),
+  ]
+  let cmd = ""
+  for a in argv {
+    if cmd != "" { cmd = cmd + " " }
+    cmd = cmd + shQuote(a)
+  }
+  const run = runIn(dir, ["script", "-qefc", cmd + " </dev/null", "/dev/null"])
+  const text = decodeUtf8Lossy(run.stdout)
+  if run.code != 2 {
+    fail("want rc 2 for `-o -` onto a tty, got \{run.code}: " + text)
+  }
+  if !text.includes("stdout is a terminal") {
+    fail("the refusal must say why, got: " + text)
+  }
+  if text.includes("^@asm") {
+    fail("the module reached the terminal despite the refusal")
+  }
+  const piped = vlx(dir, ["build", src, "-o", "-"])
+  if piped.code != 0 || !isModule(piped.out) {
+    fail(
+      "the terminal guard also fired on a PIPE (rc \{piped.code}) — it must only refuse a tty",
+    )
+  }
+})

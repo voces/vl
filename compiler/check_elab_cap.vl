@@ -30,6 +30,7 @@ import {
   CW_UP_LETINIT,
   CW_UP_OBJ,
   cwBindingOf,
+  cwBindingOnlyRead,
   cwCalleeDeclOf,
   cwDeclAssigned,
   cwDeclFnWrites,
@@ -67,6 +68,7 @@ import {
   cwSlotValuesFrom,
   cwSlotWrittenValues,
   cwUseCaptures,
+  cwUseOnlyReads,
   fnDeclIx,
 } from "./check_write_scan"
 import {
@@ -856,7 +858,7 @@ function elabHandsBackParam(fnIx: i32, path: i32[], expect: i32): i32 {
     probe.push(fnIx)
     probe.push(0 - 2)
     for v in vs {
-      const x = elabHandBackLeaf(v, fnIx, probe)
+      const x = elabHandBackLeaf(v, fnIx, probe, [])
       const i = if x >= 0 && nodeAt(x) is Ident { i32ListIndexOf(fn.fnParams, identDeclOf(x)) } else { -1 }
       if i >= 0 && at >= 0 && i != at { return -1 }
       if i >= 0 { at = i }
@@ -869,13 +871,17 @@ function elabHandsBackParam(fnIx: i32, path: i32[], expect: i32): i32 {
   walk.push(fnIx)
   walk.push(at)
   const rets: i32[] = []
+  const calls: i32[] = []
   for v in vs {
-    const x = elabHandBackLeaf(v, fnIx, walk)
+    const x = elabHandBackLeaf(v, fnIx, walk, calls)
     if x < 0 || !(nodeAt(x) is Ident) || identDeclOf(x) != fn.fnParams[at] {
       return -1
     }
     rets.push(x)
   }
+  if cwDeclAssigned(fn.fnParams[at]) { return -1 }
+  // Any other read can neither store nor re-point the value: a read-only use, a binding only read,
+  // or an argument whose parameter hands it back from a returned call or is only read.
   const todo: i32[] = [fn.fnBody]
   while todo.length > 0 {
     const x = todo.pop() ?? -1
@@ -884,6 +890,9 @@ function elabHandsBackParam(fnIx: i32, path: i32[], expect: i32): i32 {
         nodeAt(x) is Ident
         && identDeclOf(x) == fn.fnParams[at]
         && !i32ListHas(rets, x)
+        && !elabOwnReadOnly(x, fnIx)
+        && !elabBoundReadOnly(x, fnIx)
+        && !elabArgReadOnly(x, fnIx, calls, walk)
       ) {
         return -1
       }
@@ -893,10 +902,87 @@ function elabHandsBackParam(fnIx: i32, path: i32[], expect: i32): i32 {
   return at
 }
 
+// Whether `u` is a read-only use made in `fnIx`'s own body, outside any closure it builds.
+function elabOwnReadOnly(u: i32, fnIx: i32): boolean {
+  return cwUseOnlyReads(u) && cwEnclosingFnOf(u) == fnIx
+}
+
+// Whether `u` initialises an un-annotated `let` in `fnIx`'s own body that every use only reads,
+// none of them inside a closure.
+function elabBoundReadOnly(u: i32, fnIx: i32): boolean {
+  const b = if u >= 0 && u < cwIxParent.length { cwIxParent[u] } else { -1 }
+  const bn = if b >= 0 && b < P.nodes.length { nodeAt(b) } else { null }
+  if !(bn is LetDecl) || bn.letInit != u || bn.letType >= 0 { return false }
+  if cwEnclosingFnOf(u) != fnIx || !cwBindingOnlyRead(b) { return false }
+  return elabUsesOwn(b, fnIx)
+}
+
+// Whether every read of declaration `d` sits in `fnIx`'s own body, outside any closure it builds.
+function elabUsesOwn(d: i32, fnIx: i32): boolean {
+  const fn = nodeAt(fnIx)
+  if !(fn is FuncDecl) { return false }
+  const todo: i32[] = [fn.fnBody]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < P.nodes.length {
+      if (
+        nodeAt(x) is Ident
+        && identDeclOf(x) == d
+        && cwEnclosingFnOf(x) != fnIx
+      ) {
+        return false
+      }
+      for c in nodeChildren(x) { todo.push(c) }
+    }
+  }
+  return true
+}
+
+// Whether `u` is a direct argument, in `fnIx`'s own body, of a call to a declared function whose
+// un-annotated, never re-pointed parameter there is only read, or, on a returned hand-back call
+// among `calls`, hands it back under `walk`.
+function elabArgReadOnly(
+  u: i32,
+  fnIx: i32,
+  calls: i32[],
+  walk: i32[],
+): boolean {
+  const c = if u >= 0 && u < cwIxParent.length { cwIxParent[u] } else { -1 }
+  const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+  if !(cn is Call) || cwEnclosingFnOf(u) != fnIx { return false }
+  const q = i32ListIndexOf(cn.callArgs, u)
+  const g = identFnDeclOf(parenPeelIx(cn.callFn))
+  const gn = if g >= 0 && g < P.nodes.length { nodeAt(g) } else { null }
+  if !(gn is FuncDecl) || gn.fnBody < 0 || q < 0 || q >= gn.fnParams.length {
+    return false
+  }
+  const p = nodeAt(gn.fnParams[q])
+  if !(p is Param) || p.parType >= 0 || cwDeclAssigned(gn.fnParams[q]) {
+    return false
+  }
+  if i32ListHas(calls, c) && elabHandsBackParam(g, walk, q) == q { return true }
+  const todo: i32[] = [gn.fnBody]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < P.nodes.length {
+      if (
+        nodeAt(x) is Ident
+        && identDeclOf(x) == gn.fnParams[q]
+        && !elabOwnReadOnly(x, g)
+      ) {
+        return false
+      }
+      for k in nodeChildren(x) { todo.push(k) }
+    }
+  }
+  return true
+}
+
 // The node returned value `v` of declaration `fnIx` hands back once each returned hole call is
 // followed to the argument it hands back (`elabHandsBackParam` under `path`), else -1. A call to a
-// declaration not on `path` takes its index from the one argument reading `fnIx`'s assumed parameter.
-function elabHandBackLeaf(v: i32, fnIx: i32, path: i32[]): i32 {
+// declaration not on `path` takes its index from an argument reading `fnIx`'s assumed parameter; each
+// call followed is pushed to `calls`.
+function elabHandBackLeaf(v: i32, fnIx: i32, path: i32[], calls: i32[]): i32 {
   const fn = nodeAt(fnIx)
   let mine = -1
   let k = 0
@@ -909,10 +995,11 @@ function elabHandBackLeaf(v: i32, fnIx: i32, path: i32[]): i32 {
     const xc = nodeAt(x)
     let j = -1
     if xc is Call {
+      calls.push(x)
       const g = identFnDeclOf(parenPeelIx(xc.callFn))
-      // The argument reading the assumed parameter fixes the callee's index; two of them fix none.
-      let want = -1
-      let n = 0
+      // An argument reading the assumed parameter fixes the callee's index; where several do, the
+      // first the callee verifies handing back is taken, as each hands back the same value.
+      const wants: i32[] = []
       if fn is FuncDecl && mine >= 0 && mine < fn.fnParams.length {
         let q = 0
         while q < xc.callArgs.length {
@@ -922,15 +1009,19 @@ function elabHandBackLeaf(v: i32, fnIx: i32, path: i32[]): i32 {
             && nodeAt(aq) is Ident
             && identDeclOf(aq) == fn.fnParams[mine]
           ) {
-            want = q
-            n = n + 1
+            wants.push(q)
           }
           q = q + 1
         }
       }
       const onPath = elabPathHas(path, g)
-      if onPath || mine < 0 { j = elabHandsBackParam(g, path, -1) }
-      else if n == 1 { j = elabHandsBackParam(g, path, want) }
+      if onPath || mine < 0 {
+        j = elabHandsBackParam(g, path, -1)
+      } else {
+        for q in wants {
+          if j < 0 && elabHandsBackParam(g, path, q) == q { j = q }
+        }
+      }
       if j >= 0 && j < xc.callArgs.length {
         x = parenPeelIx(xc.callArgs[j])
       } else {
@@ -1974,6 +2065,28 @@ export function elabFnSetTyMint(t: i32, ms: i32[]): i32 {
   const ps: i32[] = []
   for p in tf.fnParamTypes { ps.push(p) }
   const g: Ty = { fnParamTypes: ps, fnRet: tf.fnRet }
+  T.tys.push(g)
+  const fresh = T.tys.length - 1
+  elabFnSetTy[fresh] = s
+  fnJoinMemo[key] = fresh
+  return fresh
+}
+
+// Function type `t` re-signed at result `ret`, carrying the set of members `ms` (ascending,
+// non-empty): `elabFnSetTyMint(t, ms)` when `ret` is already its result, else a copy minted once
+// per `t`, set and result.
+export function elabFnSetTyMintAt(t: i32, ms: i32[], ret: i32): i32 {
+  if t < 0 || t >= T.tys.length || ms.length == 0 { return t }
+  const tf = tyAt(t)
+  if !(tf is TyFunc) { return t }
+  if ret == tf.fnRet { return elabFnSetTyMint(t, ms) }
+  const s = fnSetIntern(ms)
+  const key = "idr" + i32ToStr(s) + "," + i32ToStr(t) + "," + i32ToStr(ret)
+  const memo = fnJoinMemo[key] ?? -1
+  if memo >= 0 && memo < T.tys.length { return memo }
+  const ps: i32[] = []
+  for p in tf.fnParamTypes { ps.push(p) }
+  const g: Ty = { fnParamTypes: ps, fnRet: ret }
   T.tys.push(g)
   const fresh = T.tys.length - 1
   elabFnSetTy[fresh] = s

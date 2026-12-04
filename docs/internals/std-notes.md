@@ -1416,7 +1416,7 @@ Slice S3 of `docs/internals/simd-design.md` — the `F32x4` surface over the `__
 * **Admission**: owner issue #11299, under `std-design.md` D2's language-story clause.
 * **`Rng` is SplitMix64** (Steele, Lea and Flood 2014; Vigna's reference constants): one `i64`
   of state so the seed IS the state, every seed valid, period 2^64, passes BigCrush. Its stream
-  is pinned in `tests/vl_std_random_test.ts` against the published seed-1234567 outputs; a
+  is pinned in `tests/node/std_random.ts` against the published seed-1234567 outputs; a
   change to it, or to how `nextBelow`/`nextF64` consume it, is a breaking change.
 * **`nextBelow`** is Lemire's multiply-and-reject over the high 32 bits of a draw, so it is
   unbiased and usually takes one draw. **`nextF64`** takes the top 53 bits times 2^-53.

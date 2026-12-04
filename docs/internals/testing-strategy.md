@@ -29,7 +29,7 @@ measured against broken compilers:
 
 ```sh
 scripts/kill-matrix/run.sh [--out DIR] [MUTANT...]   # ~5 min per mutant on 4 cores
-deno run -A scripts/kill-matrix/report.ts [DIR]
+node scripts/kill-matrix/report.ts [DIR]
 ```
 
 `run.sh` takes each mutant in turn and does four things:
@@ -243,7 +243,7 @@ Two runs, 57 graded mutants in all.
   * interner and function-value mutants aimed at `rep-fuzz` and the `fnval generator`.
 
 `report.ts` now credits a failure registered through a `tests/support/` helper to the test
-file its stack names (`tests/kill_matrix_report_test.ts`).
+file its stack names (`tests/node/kill_matrix_report.ts`).
 
 Across both runs, these checks were the sole catcher of some mutant:
 

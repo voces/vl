@@ -1,0 +1,259 @@
+// The host builds no GC value itself (D18014). `-O3` runs binaryen under `--closed-world`, which
+// assumes every GC value of the module's types is one the module allocated, so the module exports
+// `__vl_u8_new__`, `__vl_u8_set__` and `__vl_u8_from__` and every executor builds a `u8[]` with them.
+// 1. The guard: every floor intrinsic answers a scalar or a `u8[]`, and a module importing one
+//    that answers a `u8[]` exports all three helpers.
+// 2. The witness: a bare argument read runs under `-O3`, as plain and `-O` do.
+// 3. Every floor intrinsic once under `-O3`, printing what its plain build prints.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IoError, ensureDir, readTextFile } from "std:fs"
+import { includes } from "std:array"
+import {
+  endsWith,
+  indexOfFrom,
+  join,
+  lastIndexOf,
+  startsWith,
+  trim,
+} from "std:str"
+import {
+  binaryen,
+  env,
+  runIn,
+  scratchDir,
+  writeIn,
+} from "../vl/support/harness"
+import { exportEntries, importEntries, moduleBytes } from "../vl/support/wasm"
+
+type Row = { name: string, result: string }
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+function nameChar(c: i32): boolean { return (c >= 97 && c <= 122) || c == 95 }
+
+// The floor table's (name, result) rows, read from the checker's own table: a quoted
+// `__fs_*__`, `__args_*__`, `__env_*__` or `__proc_*__` name, then its `"(...) => result"` type.
+function floorRows(): Row[] {
+  const path = root() + "/compiler/check_intrinsics.vl"
+  const src = readTextFile(path)
+  if src is IoError { fail("could not read " + path) }
+  const rows: Row[] = []
+  let from = 0
+  while true {
+    const k = indexOfFrom(src, "\"__", from)
+    if k < 0 { return rows }
+    from = k + 1
+    let e = k + 1
+    while e < src.length && nameChar(src[e]) { e = e + 1 }
+    const name = src.slice(k + 1, e)
+    const body = name.slice(2, name.length)
+    const family = startsWith(body, "fs_")
+      || startsWith(body, "args_")
+      || startsWith(body, "env_")
+      || startsWith(body, "proc_")
+    if (
+      !family
+      || !endsWith(name, "__")
+      || !startsWith(src.slice(e, src.length), "\", \"(")
+    ) {
+      continue
+    }
+    const open = e + 4
+    const close = indexOfFrom(src, "\"", open)
+    if close < 0 { continue }
+    const ty = src.slice(open, close)
+    const arrow = lastIndexOf(ty, ") => ")
+    if arrow < 0 || arrow + 5 >= ty.length { continue }
+    rows.push({ name: name, result: trim(ty.slice(arrow + 5, ty.length)) })
+  }
+}
+
+type Out = { code: i32, out: string, err: string }
+
+// `vl <args>` with binaryen's wasm-opt and `extra` (`NAME=value` entries) in its environment.
+function vlOpt(dir: string, args: string[], extra: string[]): Out {
+  const argv = ["env", "VL_WASM_OPT=" + binaryen("wasm-opt")]
+  for x in extra { argv.push(x) }
+  argv.push(env("VL_BIN"))
+  for a in args { argv.push(a) }
+  const r = runIn(dir, argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function buildAt(dir: string, src: string, rung: string, out: string) {
+  const args = ["build", src]
+  if rung != "" { args.push(rung) }
+  for a in ["-o", out, "--compiler", env("VL_COMPILER_WASM")] { args.push(a) }
+  const b = vlOpt(dir, args, [])
+  if b.code != 0 {
+    let label = rung
+    if rung == "" { label = "(plain)" }
+    fail("vl build \{label}: want a module, got rc \{b.code}: \{b.err}")
+  }
+}
+
+const FLOOR = "import { programArgs } from \"std:args\"
+import { getEnv } from \"std:env\"
+import { ProcessOutput, exit, runProgram } from \"std:process\"
+import { decodeUtf8Lossy } from \"std:utf8\"
+import { Buffer, loadU8 } from \"std:buffer\"
+import {
+  appendFile,
+  fileSize,
+  listDir,
+  pathKind,
+  readFileInto,
+  readFileRange,
+  readTextFile,
+  writeFileRange,
+  writeTextFile,
+} from \"std:fs\"
+
+const a = programArgs()
+if a is string[] {
+  print(a.length)
+  const d = a[0]
+  const p = d + \"/f.txt\"
+  print(writeTextFile(p, \"hello\") == null)
+  const t = readTextFile(p)
+  if t is string { print(t) }
+  const n = fileSize(p)
+  if n is i64 { print(n) }
+  const r = readFileRange(p, 1, 3)
+  if r is u8[] { print(decodeUtf8Lossy(r)) }
+  const ls = listDir(d)
+  if ls is string[] { print(ls.length) }
+  const k = pathKind(p)
+  if k is string { print(k) }
+  const b = Buffer(8)
+  const got = readFileInto(p, b, 0)
+  if got is i32 { print(got) }
+  print(loadU8(b, 0))
+  print(writeFileRange(p, 5, b) == null)
+  print(appendFile(p, [33]) == null)
+  const t2 = readTextFile(p)
+  if t2 is string { print(t2.length) }
+  const e = getEnv(\"VL_GUARD\")
+  if e is string { print(e) }
+  const o = runProgram(\"echo\", [\"out\"])
+  if o is ProcessOutput {
+    print(o.code)
+    print(decodeUtf8Lossy(o.stdout).length)
+    print(o.stderr.length)
+  }
+}
+exit(3)
+"
+
+it(
+  "host gc constructors: every floor result is a scalar or a u8[], and a u8[] import comes with its constructor",
+  () => {
+    const rows = floorRows()
+    if rows.length < 17 {
+      fail("floor table: want at least 17 rows, got \{rows.length}")
+    }
+    const gc: Row[] = []
+    const other: string[] = []
+    for r in rows {
+      if r.result != "i32" && r.result != "i64" && r.result != "void" {
+        gc.push(r)
+        if r.result != "u8[]" { other.push(r.name + " => " + r.result) }
+      }
+    }
+    if other.length > 0 {
+      fail(
+        "a floor intrinsic answers a GC type the module has no exported constructor for: "
+          + join(other, ", ")
+          + " — export one beside `__vl_u8_new__` and build the value through it in every executor",
+      )
+    }
+    const dir = scratchDir("host-gc-guard")
+    const src = writeIn(dir, "floor.vl", FLOOR)
+    buildAt(dir, src, "", dir + "/f.wasm")
+    const bytes = moduleBytes(dir + "/f.wasm")
+    const imports: string[] = []
+    for i in importEntries(bytes) { imports.push(i.name) }
+    const exports: string[] = []
+    for x in exportEntries(bytes) { exports.push(x.name) }
+    const missing: string[] = []
+    for r in rows {
+      if !includes(imports, r.name) { missing.push(r.name) }
+    }
+    if missing.length > 0 {
+      fail(
+        "the floor program must import every intrinsic; it misses "
+          + join(missing, ", "),
+      )
+    }
+    const gcNames: string[] = []
+    for r in gc { gcNames.push(r.name) }
+    for want in ["__vl_u8_new__", "__vl_u8_set__", "__vl_u8_from__"] {
+      if !includes(exports, want) {
+        fail(
+          "a module importing "
+            + join(gcNames, ", ")
+            + " must export "
+            + want
+            + "; exports: "
+            + join(exports, ", "),
+        )
+      }
+    }
+  },
+)
+
+it(
+  "host gc constructors: an argument read runs under -O3, as plain and -O do (D18014)",
+  () => {
+    const dir = scratchDir("host-gc-witness")
+    const src = writeIn(
+      dir,
+      "w.vl",
+      "if __args_count__() > 0 { print(__args_get__(0).length) } else { print(0) }\n",
+    )
+    for rung in ["", "-O", "-O3"] {
+      buildAt(dir, src, rung, dir + "/w.wasm")
+      const r = vlOpt(dir, ["run", dir + "/w.wasm", "abc"], [])
+      if r.code != 0 || r.out != "3\n" {
+        let label = rung
+        if rung == "" { label = "(plain)" }
+        fail(
+          "vl build \{label} + run abc: want 3, got rc \{r.code}: \"\{r.out}\" \{r.err}",
+        )
+      }
+    }
+  },
+)
+
+it(
+  "host gc constructors: every floor intrinsic runs once under -O3 and prints what plain prints",
+  () => {
+    const dir = scratchDir("host-gc-floor")
+    const src = writeIn(dir, "floor.vl", FLOOR)
+    const want = "1\ntrue\nhello\n5\nell\n1\nfile\n5\n104\ntrue\ntrue\n14\nyes\n0\n4\n0\n"
+    let k = 0
+    for rung in ["", "-O3"] {
+      const data = dir + "/data\{k}"
+      if ensureDir(data) is IoError { fail("could not make " + data) }
+      buildAt(dir, src, rung, dir + "/f\{k}.wasm")
+      const r = vlOpt(dir, ["run", dir + "/f\{k}.wasm", data], ["VL_GUARD=yes"])
+      if r.code != 3 || r.out != want {
+        let label = "-O3"
+        if k == 0 { label = "plain" }
+        fail(
+          "\{label} floor run: want exit 3 and \"\{want}\", got rc \{r.code}: \"\{r.out}\"",
+        )
+      }
+      k = k + 1
+    }
+  },
+)
