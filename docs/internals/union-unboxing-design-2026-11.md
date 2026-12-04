@@ -3,7 +3,8 @@
 **Adopted (coordinator, 2026-11-29; owner delegated).** Record unions are
 lowered unboxed: each member record carries a hidden `i32` variant id, and a
 union value is the member's own reference. No language change; nominal syntax
-stays off the table. This note is the design; nothing is built. The measurements
+stays off the table. This note is the design. U1–U4 have landed (#11093, #11119, #11166,
+#11183). The measurements
 behind the ruling are
 [tagged-variants-study-2026-11.md](tagged-variants-study-2026-11.md) (option
 1′). Written by lane COV-IS.

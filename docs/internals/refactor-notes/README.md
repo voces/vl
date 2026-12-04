@@ -281,7 +281,6 @@ Newest first:
 - [2026-11-22-fix-strlist-nullable-arm](2026-11-22-fix-strlist-nullable-arm.md): Fix D17053: `x is S[]` over a `(string | null)[]` arm (2026-11-22, lane IR-N1)
 - [2026-11-22-fix-atom-list-arm-tag](2026-11-22-fix-atom-list-arm-tag.md): Fix D17052: `x is S[]` over `i32[] | string[]` (2026-11-22, lane IR-N1)
 - [2026-11-22-claimed-vs-claimless-sweep](2026-11-22-claimed-vs-claimless-sweep.md): Claimed vs claimless discovery sweep (D17048), 2026-11-22
-- [2026-11-22-narrowed-field-matrix](2026-11-22-narrowed-field-matrix.md): Capability matrix: a narrowed box-field read × its field's storage rep (2026-11-22, lane IR-N1)
 - [2026-11-22-ir-uninit-let](2026-11-22-ir-uninit-let.md): IR coverage: an uninitialized binding, and the shadow reads the frame the claim reads (2026-11-22, lane IR-N7)
 - [2026-11-22-ir-tag-global-callee](2026-11-22-ir-tag-global-callee.md): IR coverage: a tagged call's module-global callee is read as its cell stores it (2026-11-22, lane IR-N7)
 - [2026-11-22-ir-tag-dispatch-result](2026-11-22-ir-tag-dispatch-result.md): IR coverage: a tagged call's result admitted by legacy's own kind (2026-11-22, lane IR-N7)
