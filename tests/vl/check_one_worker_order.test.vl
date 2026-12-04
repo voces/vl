@@ -1,0 +1,85 @@
+// `vl check` with one worker checks its roots in the instance, importers first, then moves each
+// root's report back to walk order before the repeats of an import's errors are dropped
+// (D18405). The report must equal the pooled one, whatever order the roots are named in.
+
+import { expect, fail, it } from "std:test"
+import { split } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, runIn, scratchDir, writeIn } from "./support/harness"
+
+const LIB = "export function f(): i32 { return \"x\" }\nexport function g(): i32 { return true }\n"
+const R1 = "import { f, g } from \"./lib\"\nprint(f() + g())\nconst bad: i32 = \"s\"\nprint(bad)\n"
+const R2 = "import { f } from \"./lib\"\nprint(f())\nconst bad2: string = 1\nprint(bad2)\n"
+
+// `vl check <targets> --concise` in `dir` on `jobs` workers: stderr and stdout, in that order.
+// Uncached, since a check's cache key does not name its worker count.
+function check(dir: string, jobs: string, targets: string[]): string {
+  const argv = [
+    "env",
+    "VL_JOBS=" + jobs,
+    "VL_NO_COMPILE_CACHE=1",
+    env("VL_BIN"),
+    "check",
+  ]
+  for t in targets { argv.push(t) }
+  argv.push("--concise")
+  argv.push("--compiler")
+  argv.push(env("VL_COMPILER_WASM"))
+  const r = runIn(dir, argv)
+  return decodeUtf8Lossy(r.stderr) + decodeUtf8Lossy(r.stdout)
+}
+
+function witness(): string {
+  const dir = scratchDir("check-one-worker-order")
+  writeIn(dir, "lib.vl", LIB)
+  writeIn(dir, "r1.vl", R1)
+  writeIn(dir, "r2.vl", R2)
+  return dir
+}
+
+// Each root's own error once, and four errors in all: lib's two are reported once whichever
+// root reached them first.
+function mustHoldEach(out: string, prefix: string) {
+  const own = [
+    prefix
+      + "r1.vl: error [3:18] cannot assign string to 'bad' of type i32",
+    prefix
+      + "r2.vl: error [3:22] cannot assign i32 to 'bad2' of type string",
+  ]
+  for line in own {
+    if out.indexOf(line) < 0 { fail("missing `" + line + "` in:\n" + out) }
+  }
+  if (
+    out.indexOf("Found 4 errors.") < 0
+    || out.split("error [1:35]").length != 2
+  ) {
+    fail("lib's first error is not reported exactly once, of four, in:\n" + out)
+  }
+}
+
+it(
+  "vl check <dir> on one worker reports every root's own error, as two workers do",
+  () => {
+    const dir = witness()
+    const one = check(dir, "1", ["."])
+    mustHoldEach(one, "./")
+    expect(one).toEqual(check(dir, "2", ["."]))
+  },
+)
+
+it(
+  "vl check on one worker reports the same lines in every naming order of its roots",
+  () => {
+    const dir = witness()
+    const orders = [
+      ["lib.vl", "r1.vl", "r2.vl"],
+      ["r1.vl", "r2.vl", "lib.vl"],
+      ["r2.vl", "lib.vl", "r1.vl"],
+    ]
+    for o in orders {
+      const one = check(dir, "1", o)
+      mustHoldEach(one, "")
+      expect(one).toEqual(check(dir, "2", o))
+    }
+  },
+)
