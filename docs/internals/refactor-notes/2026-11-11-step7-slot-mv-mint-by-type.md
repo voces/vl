@@ -68,7 +68,7 @@ D3919 still refuses as filed.
 
 ## What is left
 
-`vkind-census.vl --slots`: the map-value bank's name producers go from 1 to 0. The spelling
+`vkind-census.vl --slots` (removed in #11801; in git history): the map-value bank's name producers go from 1 to 0. The spelling
 residue (`mvValNamesCompat`'s render side, `mapValKindLowerable`, `mvValKindOfSpelling`) is
 unchanged. It stays by design while its callers hold no type.
 

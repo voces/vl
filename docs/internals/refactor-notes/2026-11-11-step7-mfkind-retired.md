@@ -67,7 +67,7 @@ map to an int is added.
   them.
 - `reserveMfKindOfSlot` becomes `reserveListKindOfSlot`, and `pendingKindOfMf` becomes
   `pendingKindOfList`.
-- `compiler/lint.vl`'s closed-set table and `scripts/vkind-census.vl` name `ListKind`.
+- `compiler/lint.vl`'s closed-set table and `scripts/vkind-census.vl` (removed in #11801; in git history) name `ListKind`.
 
 ## By design, and left
 

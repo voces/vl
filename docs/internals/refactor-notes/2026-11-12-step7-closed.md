@@ -18,7 +18,7 @@ Graded against the list in `2026-11-11-step7-exit-criteria.md`:
 | L2: classifiers reading NAME (call sites) | 51 (106) | 6 (11) | `rep-classifier-census.vl -- --summary` |
 | L2: classifiers reading SPELLING (call sites) | 12 (29) | 0 (0) | the same |
 | L2: ARENA + NAME / ARENA + SPELLING pairs | 14 / 2 | 2 / 0 | the same |
-| L6: slot-layer name producers | 15 | 1 (`structIndexByName`, the `sNameIx` reader) | `vkind-census.vl -- --slots-list` |
+| L6: slot-layer name producers | 15 | 1 (`structIndexByName`, the `sNameIx` reader) | `vkind-census.vl -- --slots-list` (removed in #11801; in git history) |
 | L6: `canonUnionKeyOfName` / `nliInferLet` | 21 / 3 | 0 / 0 | live grep |
 
 The renders are a different measure from the line's figure. The census now counts every renderer

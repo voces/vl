@@ -38,7 +38,7 @@ It stacks on #7211, for `repOfListOf`. Base is master `6138cd39`.
 
 ## The rungs that stand, and the instrument
 
-`vkind-census.vl` now takes a `RULED` table. A producer whose kind literal is a node or storage
+`vkind-census.vl` (removed in #11801; in git history) now takes a `RULED` table. A producer whose kind literal is a node or storage
 rung, or an uncovered default, that a ruling keeps is filed as "ruled rung or default". The
 table names the reason:
 

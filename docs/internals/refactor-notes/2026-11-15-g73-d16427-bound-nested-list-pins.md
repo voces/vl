@@ -30,5 +30,5 @@ D16426.
   later direct write (refused as before).
 - Two callers and two levels deep now run. Fixture:
   `closures/bound-nested-list-written-by-hole-callee.vl`.
-- `regress.vl`: no moves. `decl-order-ab.vl`: no new mover.
+- `regress.vl`: no moves. `decl-order-ab.vl` (removed in #11801; in git history): no new mover.
 - `check-filed-witnesses --strict`: 5134 graded, all as filed.

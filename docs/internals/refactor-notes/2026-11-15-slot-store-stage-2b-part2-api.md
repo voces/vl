@@ -28,7 +28,7 @@ Fixpoint seeds: master `287507121` and this branch, each byte-identical on a sec
 | check | reading |
 |---|---|
 | distilled corpus, per cell (class and message) | 12,037 of 12,037 identical to master |
-| `decl-order-ab.vl` | 83 of 5,150 cases move, 6 to a clause-1 outcome, the same as master |
+| `decl-order-ab.vl` (removed in #11801; in git history) | 83 of 5,150 cases move, 6 to a clause-1 outcome, the same as master |
 | late demands | 2 in 2 files of 6,901 built: the baseline |
 | L2 self-compile guest fuel | 87.178e9 against 87.168e9: +0.01% |
 | seed size | +216 bytes |

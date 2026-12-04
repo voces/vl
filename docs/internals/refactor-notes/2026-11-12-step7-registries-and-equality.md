@@ -9,9 +9,9 @@ Two items the exit criteria (`2026-11-11-step7-exit-criteria.md`) left owed unde
 Both are measured on master `77d45015` (#7288), whose fixpoint seed is 6,623,600 bytes. The
 population is the sweep's 23,925 programs.
 
-## The registries: `scripts/registry-census.vl`
+## The registries: `scripts/registry-census.vl` (removed in #11801; in git history)
 
-A text walk, like `vkind-census.vl`. It finds every module-scope map annotated `{[string]: V}` in
+A text walk, like `vkind-census.vl` (removed in #11801; in git history). It finds every module-scope map annotated `{[string]: V}` in
 `compiler/emit_*.vl` and `wasmEmit.vl`, and every function, in any compiler module that declares
 or imports the map, that reads, writes or resets it. A mention in a comment is not counted.
 

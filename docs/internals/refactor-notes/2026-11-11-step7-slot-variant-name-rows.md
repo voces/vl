@@ -54,7 +54,7 @@ rung is reached at all. The counts below are **programs**.
   `exact` flag of `variantRowOwnRender`, `jrSameFieldSeq` and `jrSpelledAlike`. Their last `true`
   caller was `variantIndexOfOwnRender`.
 
-`vkind-census.vl --slots`: the variant bank's name producers go from 4 to 1.
+`vkind-census.vl --slots` (removed in #11801; in git history): the variant bank's name producers go from 4 to 1.
 
 ## `variantIndexOf` stands, with Family B
 

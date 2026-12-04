@@ -83,7 +83,7 @@ master's. The rest ran at the final head, merged with master `64a0f4dac`.
 | check | reading |
 |---|---|
 | distilled corpus, per cell | 12,101 of 12,101 identical to master `6015bf3ed`; at the final head, no cell changes class against the committed baseline |
-| `decl-order-ab.vl` | 71 of 5,166 cases move, 1 to clause 1, the same as master; at the final head, 0 movers outside the baseline |
+| `decl-order-ab.vl` (removed in #11801; in git history) | 71 of 5,166 cases move, 1 to clause 1, the same as master; at the final head, 0 movers outside the baseline |
 | late demands | 2 in 2 files: the baseline |
 | L2 self-compile fuel | 88.028e9 against the baseline's 87.367e9: +0.8% |
 | L2 peak live set | 1,007 MiB, 49% of the 2 GiB heap |

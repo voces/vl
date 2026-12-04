@@ -36,4 +36,4 @@ builds two record rows.
 - 445 templates (hole, inferred, record, empty): 0 runs→not-runs. 35 cells move SILENT→runs: 34
   in `hole-param-record-empty-list-field` and `argument` (un-annotated) of
   `empty-list-shared-record`, the cell D16365 was found in.
-- `decl-order-ab.vl` on the merged tree: master's baseline, unchanged.
+- `decl-order-ab.vl` (removed in #11801; in git history) on the merged tree: master's baseline, unchanged.

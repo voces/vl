@@ -54,7 +54,7 @@ count:
 | --- | --- | --- |
 | emitter type-string parses (render-parse census) | 34 | 28 |
 | `emit_shape_rows.vl` parses | 9 | 4 (all lane H's) |
-| slot-layer name producers (`vkind-census.vl -- --slots-list`) | 13 | 12 (`shapeElemDeclaredStructIdx` is gone) |
+| slot-layer name producers (`vkind-census.vl -- --slots-list` (removed in #11801; in git history)) | 13 | 12 (`shapeElemDeclaredStructIdx` is gone) |
 | compiler lines | — | −444 |
 | seed bytes | 6,735,818 | 6,730,261 |
 

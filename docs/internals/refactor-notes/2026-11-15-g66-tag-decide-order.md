@@ -34,7 +34,7 @@ lowers at one signature.
 `--before` master `5683d3b2`.
 
 - D16381 prints `1.5`. All 13 of lane S's cells run with their functions last.
-- `scripts/decl-order-ab.vl`: 313 of 5133 cases moved, 39 to a clause-1 outcome, before. 168
+- `scripts/decl-order-ab.vl` (removed in #11801; in git history): 313 of 5133 cases moved, 39 to a clause-1 outcome, before. 168
   and 17 after, with no new clause-1 mover. The baseline is rewritten.
   - On top of lane J's #8165, master's baseline holds 297 movers, 31 of them clause-1. With this
     change 165 of 5139 move and 17 are clause-1, again with no new clause-1 mover. D16301 keeps

@@ -47,7 +47,7 @@ Fixpoint seeds on both sides, `--before` #8028's head.
   with a list-of-functions field (`d15204_run_record_field`, `_set`, `d15220_cell_bound_record`).
   The fact path is now limited to records that hold a map.
 - `rep-fuzz-check.sh`: exact, 0 new, 0 stale.
-- `scripts/dup-struct-rows.vl` reports 0 duplicate rows before and after on the 19 spellings. It
+- `scripts/dup-struct-rows.vl` (removed in #11801; in git history) reports 0 duplicate rows before and after on the 19 spellings. It
   cannot see this class, because a refused program never reaches the end of emit. The fix raises the
   programs reaching it from 12 to 17.
 - An assert in `internInlineShape`'s layout-reuse branch (a closed type reusing a row recorded at

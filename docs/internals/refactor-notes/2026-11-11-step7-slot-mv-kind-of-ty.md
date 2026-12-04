@@ -101,7 +101,7 @@ point in the order, so only the type numbering moves.
   and `vl_scaling_shape_test.ts`.
 - `check-filed-witnesses --strict` on both inventories: 4,704 as filed, 0 moved.
 
-`vkind-census.vl --slots`: the map-value bank's name producers go from 5 to 1.
+`vkind-census.vl --slots` (removed in #11801; in git history): the map-value bank's name producers go from 5 to 1.
 
 ## What is left
 

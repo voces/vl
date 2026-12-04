@@ -112,7 +112,7 @@ the same PR.
   and `vl_scaling_shape_test.ts`.
 - `check-filed-witnesses --strict` on both inventories: 4,703 as filed, 0 moved.
 
-`vkind-census.vl --slots`: the map-value bank's name producers go from 9 to 5.
+`vkind-census.vl --slots` (removed in #11801; in git history): the map-value bank's name producers go from 9 to 5.
 
 ## What is left in the bank
 

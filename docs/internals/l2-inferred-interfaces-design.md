@@ -366,7 +366,7 @@ Estimate: about −14k to −22k lines net. Most of the deletion falls at S3 and
 The gates for every step:
 - two `refresh-compiler.sh` runs give cmp-identical seeds;
 - `regress.vl` reports 0 `runs → not-runs`;
-- `decl-order-ab.vl` shows no new clause-1 mover;
+- `decl-order-ab.vl` (removed in #11801; in git history) shows no new clause-1 mover;
 - the full `GATE_IN_WORKTREE=1 scripts/gate.sh` passes;
 - the 224 hole and inferred matrices lose no `runs` cell.
 

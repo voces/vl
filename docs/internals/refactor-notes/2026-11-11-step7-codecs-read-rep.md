@@ -52,7 +52,7 @@ Every writer of both strings held the kind as a `VKind` at the point it wrote th
 - 0 `runs → not-runs`;
 - 0 new compiler traps.
 
-`vkind-census.vl`: 77 → 75 functions return a `VKind`. The census graded both deleted functions
+`vkind-census.vl` (removed in #11801; in git history): 77 → 75 functions return a `VKind`. The census graded both deleted functions
 as `forward`, the family that fell by 2.
 
 ## Proof

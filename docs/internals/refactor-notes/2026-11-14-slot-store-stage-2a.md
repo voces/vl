@@ -18,7 +18,7 @@ things:
    `m2` needs `half@f64` because `fnMap`'s close demanded it. 2b gives that order to the engine,
    which demands each member at its class's signature in one pass after the build, and then
    deletes the cascade too.
-3. **Show order-freedom.** The 38 cells of D16301's named set stop moving in `decl-order-ab.vl`.
+3. **Show order-freedom.** The 38 cells of D16301's named set stop moving in `decl-order-ab.vl` (removed in #11801; in git history).
 
 Expected net for 2b: about −1,300 (the walk) and about −700 (the cascade), so about −1,250 for the
 pair. If 2b cannot delete the value cascade, the coordinator hears that before 2b is written.

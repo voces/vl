@@ -7,10 +7,10 @@ sweep's 24,170 programs.
 
 ## Re-measured before the cut
 
-`vkind-census.vl -- --slots-list` lists 13 name producers: struct 8, variant 1, reflist 4.
+`vkind-census.vl -- --slots-list` (removed in #11801; in git history) lists 13 name producers: struct 8, variant 1, reflist 4.
 
 - **Already gone:** `structIndexOfTypeName` and `structIndexOfTypeNameGo`. `sitnMemo` went with
-  them, so `registry-census.vl` no longer lists it.
+  them, so `registry-census.vl` (removed in #11801; in git history) no longer lists it.
 - **`retStructRowIndex`'s declared-name rung:** deleted in #7546. Its `#anon` handle rung is
   left. The #7414 census grades it by design: the handle is the literal row's identity.
 

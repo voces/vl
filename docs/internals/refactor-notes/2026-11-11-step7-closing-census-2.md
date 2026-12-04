@@ -11,7 +11,7 @@ Each item of step 7's three lists (`architecture-target-2026-10.md` §3) gets on
   note names one;
 - **BY DESIGN**, with the ruling that keeps it.
 
-Counts come from the instruments where one exists: `vkind-census.vl`, `render-parse-census.vl`,
+Counts come from the instruments where one exists: `vkind-census.vl` (removed in #11801; in git history), `render-parse-census.vl`,
 `rep-classifier-census.vl`, `classifier-census.vl`, `capability-probes.vl`, `goal-scoreboard.vl`
 and `check-filed-witnesses.vl`. A **grep count** counts whole-word occurrences in
 `compiler/*.vl` and is labelled. Its "live" figure leaves out comment lines.

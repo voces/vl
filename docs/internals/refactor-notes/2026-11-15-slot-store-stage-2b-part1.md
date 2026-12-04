@@ -43,7 +43,7 @@ Fixpoint seeds: master `f211a3f9a` and this branch, each byte-identical on a sec
 |---|---|
 | distilled corpus, per cell (class and message) | 12,036 of 12,037 identical to master. The one mover is `dord011`: `trap_loads` → loud emit reject (`a function value is called at two signatures, and the closure it holds was built for one`). That is a trap now refused, not a lost `runs` |
 | filed witnesses, `--strict`, both inventories | ok (the gate's row) |
-| `decl-order-ab.vl` | 299 of 5,141 cases move, 31 to a clause-1 outcome. Master has 32; one case not in the baseline appears on both |
+| `decl-order-ab.vl` (removed in #11801; in git history) | 299 of 5,141 cases move, 31 to a clause-1 outcome. Master has 32; one case not in the baseline appears on both |
 | late demands | 2 in 2 files of 6,885 built, against master's 4 in 4: no file rises, and two fall (`error-record-field-of-generic-called-under-shadowing-name`, `error-written-record-field-of-generic-called-and-read-under-is`). The baseline is lowered for the falls only, written from this branch's fixpoint seed |
 | L2 self-compile guest fuel (`VL_FUEL=1`, each seed building its own tree) | 86.876e9 against master's 86.896e9: −0.02% |
 | seed size | 6,894,177 bytes: +3,920 (+0.06%) over master's fixpoint (gate: ok) |
@@ -51,7 +51,7 @@ Fixpoint seeds: master `f211a3f9a` and this branch, each byte-identical on a sec
 
 ## Declaration order: what part 1 can and cannot move
 
-This was measured on the 38 clause-1 movers of `decl-order-ab-baseline.txt`. Each was run as
+This was measured on the 38 clause-1 movers of `decl-order-ab-baseline.txt` (removed in #11801; in git history). Each was run as
 written and with its functions last, with slot facts dumped from a scratch build.
 
 - **21 record no slot fact in either order.** Their dependence is the keying of calls through

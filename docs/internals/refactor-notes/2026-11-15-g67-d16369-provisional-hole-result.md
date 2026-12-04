@@ -33,7 +33,7 @@ annotation, and pass 2 has not checked its body (`fnInferredUnchecked`), as it a
 - On top of #8201 (master `7e5a0ce4` and later):
   - `regress.vl`: 0 runs→not-runs. 11 `dord*` cells move to runs, and their baseline lines are
     rewritten.
-  - `decl-order-ab.vl`: master's 85 movers, 6 of them clause-1, fall to 72 movers and 2 clause-1,
+  - `decl-order-ab.vl` (removed in #11801; in git history): master's 85 movers, 6 of them clause-1, fall to 72 movers and 2 clause-1,
     none new. The baseline is rewritten.
   - The witnesses of D16281 and D16301 run. Each is re-graded to the one remaining mover it owns,
     reduced (`c4([dbl], 2.5)` builds an invalid module, and a returned closure over `[inc0, half]`

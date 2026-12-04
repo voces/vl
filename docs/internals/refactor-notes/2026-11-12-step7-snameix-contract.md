@@ -1,7 +1,7 @@
 # Step 7, L6: the spelling-keyed registries, and `sNameIx`'s contract, 2026-11-12
 
 The L6 exit asks each spelling-keyed registry to be re-keyed by type or to carry a contract.
-`vl run scripts/registry-census.vl` on master `8bd438de` lists 76 string-keyed registries. Census 5
+`vl run scripts/registry-census.vl` (removed in #11801; in git history) on master `8bd438de` lists 76 string-keyed registries. Census 5
 (`2026-11-12-step7-closing-census-5.md`) grades 5 of them as keyed by a type's spelling:
 
 | registry | owner |

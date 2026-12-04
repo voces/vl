@@ -6,7 +6,7 @@ ref-list element-kind table:
 - `rlElemKindAt`'s `RLK_STRUCT`, `RLK_MAP` and `RLK_CLOSURE`;
 - `rlElemListRepAt` for the lists.
 
-It was one of the five codecs `vkind-census.vl` lists outside the descriptor. This change reads
+It was one of the five codecs `vkind-census.vl` (removed in #11801; in git history) lists outside the descriptor. This change reads
 the element type's rep (`repOfTy(rlElemTyIx[slot])`) instead.
 
 The base is master `3293f74c`, with a fixpoint seed on both sides.

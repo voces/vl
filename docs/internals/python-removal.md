@@ -43,8 +43,8 @@ the oracle of its `tests/vl_*_port_test.ts` and goes with that test's oracle hal
 
 Rows 1-5 are done and `ratchet.py` is deleted. The four inline python heredocs in shell are
 done (T3): `mono-tyaram-grid.sh` generates its cells with `scripts/mono-tyaram-cells.vl` (the 261
-cells are byte-identical to the Python's), `scripts/perf/seed-sections.sh` calls
-`scripts/perf/seed-sections.vl`, `scripts/run-lint-diff.sh` splices the source with `sed -z`, and
+cells are byte-identical to the Python's), `scripts/perf/seed-sections.sh` (removed in #11801; in git history) calls
+`scripts/perf/seed-sections.vl` (removed in #11801; in git history), `scripts/run-lint-diff.sh` splices the source with `sed -z`, and
 `bench/run.sh` reads each `meta.json` with `bench/meta.vl` and writes its report with
 `bench/report.vl`. The bench harness also lost its Python column (the `main.py` rows above are
 now unreferenced by it), so `results.json` and `summary.md` have no `python` members from the next
@@ -169,15 +169,15 @@ sed and awk, and `seed-sections.sh` calls `scripts/perf/seed-sections.vl`.
 | `scripts/perf/profile-phases.py` | 104 | D | doc tool (+4) | done: deleted; `scripts/perf/profile-phases.vl` matched it on real inputs, pinned by `tests/vl_perf_tools_test.ts` |
 | `scripts/perf/string-concat-sites.py` | 94 | D | doc tool (+4) | done: deleted; `scripts/perf/string-concat-sites.vl` matched it on real inputs, pinned by `tests/vl_perf_tools_test.ts` |
 | `scripts/rep-classifier-census.py` | 650 | D | doc tool (+4) | done: `scripts/rep-classifier-census.vl`, the `.py` deleted; `tests/vl_ladder_census_test.ts` pins the Python's output on a fixture tree |
-| `scripts/silent-sweep/census/coverage.py` | 77 | D | scripts/silent-sweep/census/README.md | done: deleted; `census/coverage.vl`, pinned by `tests/vl_census_readers_test.ts` |
+| `scripts/silent-sweep/census/coverage.py` | 77 | D | scripts/silent-sweep/census/README.md | done: deleted; `census/coverage.vl` (removed in #11801; in git history), pinned by `tests/vl_census_readers_test.ts` |
 | `scripts/silent-sweep/census/delta.py` | 117 | D | scripts/silent-sweep/census/README.md scripts/silent-sweep/d243/README.md | done: deleted; `census/delta.vl`, pinned by `tests/vl_census_readers_test.ts` |
-| `scripts/silent-sweep/census/families.py` | 120 | D | scripts/silent-sweep/census/README.md | done: deleted; `census/families.vl`, pinned by `tests/vl_census_readers_test.ts` |
+| `scripts/silent-sweep/census/families.py` | 120 | D | scripts/silent-sweep/census/README.md | done: deleted; `census/families.vl` (removed in #11801; in git history), pinned by `tests/vl_census_readers_test.ts` |
 | `scripts/silent-sweep/census/gencensus.py` | 867 | D | scripts/silent-sweep/census/README.md scripts/silent-sweep/d181/README.md (+2) | done: `scripts/silent-sweep/census/gencensus.vl`, the `.py` deleted; `tests/vl_census_generators_test.ts` |
 | `scripts/silent-sweep/census/mkmatrix.py` | 233 | D | scripts/silent-sweep/census/README.md | done: `scripts/silent-sweep/census/mkmatrix.vl`, the `.py` deleted; `tests/vl_census_generators_test.ts` |
-| `scripts/silent-sweep/census/rescue.py` | 81 | D | scripts/silent-sweep/census/README.md scripts/silent-sweep/d181/README.md | done: deleted; `census/rescue.vl`, pinned by `tests/vl_census_readers_test.ts` |
+| `scripts/silent-sweep/census/rescue.py` | 81 | D | scripts/silent-sweep/census/README.md scripts/silent-sweep/d181/README.md | done: deleted; `census/rescue.vl` (removed in #11801; in git history), pinned by `tests/vl_census_readers_test.ts` |
 | `scripts/silent-sweep/census/rows.py` | 73 | D | scripts/silent-sweep/census/README.md | done: deleted; its coordinate predicates were written for D155–D158 alone |
 | `scripts/silent-sweep/census/sabcensus.py` | 141 | D | scripts/silent-sweep/census/README.md | done: `scripts/silent-sweep/census/sabcensus.vl`, the `.py` deleted; `tests/vl_census_generators_test.ts` |
-| `scripts/silent-sweep/census/siblings.py` | 76 | D | scripts/silent-sweep/census/README.md | done: deleted; `census/siblings.vl`, pinned by `tests/vl_census_readers_test.ts` |
+| `scripts/silent-sweep/census/siblings.py` | 76 | D | scripts/silent-sweep/census/README.md | done: deleted; `census/siblings.vl` (removed in #11801; in git history), pinned by `tests/vl_census_readers_test.ts` |
 | `scripts/silent-sweep/counts.py` | 61 | D | docs/internals/inventory/README.md scripts/silent-sweep/REPRODUCE.md | done: deleted; `REPRODUCE.md` kept as the dated record of the 2026-08 sweep |
 | `scripts/silent-sweep/d111/ablate111.py` | 117 | D | scripts/silent-sweep/d111/README.md scripts/silent-sweep/d131/README.md | done: deleted; closed grid, README kept and dated, cells in `distilled/named/` |
 | `scripts/silent-sweep/d111/gen111.py` | 212 | D | scripts/silent-sweep/d111/README.md | done: deleted; closed grid, README kept and dated, cells in `distilled/named/` |

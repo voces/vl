@@ -1,6 +1,6 @@
 # INST I2-0: which readers break I1b's 34 (2026-11-30)
 
-The attribution step of `2026-11-30-inst-i2-design.md`. `scripts/inst-attrib.ts` builds one probe
+The attribution step of `2026-11-30-inst-i2-design.md`. `scripts/inst-attrib.ts` (removed in #11801; in git history) builds one probe
 seed per flip, from a scratch copy of `compiler/` (`build/` is only read). It runs
 `scripts/inst-attrib/cases.txt` under the base seed and each probe:
 - **acceptance:** I1b's 34 cases. All run today and must still run under I2.
@@ -208,4 +208,4 @@ rejects now runs. `runs-differs` means its output changed.
 | guard | `tests/cases/generics/recursive-generic-union-alias-self-call.vl` | runs | same | same | same | same | same | same | same |
 | guard | `tests/cases/generics/value-call-callee-pinned-per-instance.vl` | runs | same | same | same | same | reject | same | same |
 | guard | `tests/cases/objects/width-record-param-specialized-per-record-runs.vl` | runs | reject | reject | same | same | same | reject | reject |
-| witness | `scripts/inst-attrib/d18078.vl` | reject | same | same | same | same | same | same | same |
+| witness | `scripts/inst-attrib/d18078.vl` (removed in #11801; in git history) | reject | same | same | same | same | same | same | same |

@@ -28,4 +28,4 @@ there is no return to read yet. The explicit refusal is the outcome that is hone
   (oracle 7,736 / 0) and no distilled cell (0 `runs -> not-runs`, the same 28 pre-existing
   movements). The accept was not load-bearing, so the refusal costs nothing.
 - `scripts/gate.sh` passes in full, on a fixpoint seed.
-- `decl-order-ab.vl`: 315 of 5,097 cases move, 38 to a clause-1 outcome, 0 not in the baseline.
+- `decl-order-ab.vl` (removed in #11801; in git history): 315 of 5,097 cases move, 38 to a clause-1 outcome, 0 not in the baseline.

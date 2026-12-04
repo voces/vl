@@ -51,7 +51,7 @@ covers those. The seed is 128 bytes smaller.
 ## Counts
 
 - Spelling-keyed registries: 5 → **1**. `sNameIx` is left, with lane B.
-- String-keyed registries (`registry-census.vl`): 76 → 74.
+- String-keyed registries (`registry-census.vl` (removed in #11801; in git history)): 76 → 74.
 - `monoTypedKeys` and `instKeyFirst` stay keyed by text, but the text is a type key by
   construction: `tyCanonKey` per pin, slots, frames and callback names.
 - Floors left in the typed key: the pin discriminators `monoAnonPinDiscrim` and

@@ -31,7 +31,7 @@ is 2,051 → 2,048 bytes with the same 51 types, one local fewer and the same ou
 ## Counts
 
 - `rlSlotByName` and `rlSlotByNameK`: deleted.
-- The reflist name producers in `vkind-census.vl -- --slots-list` drop from 4 to 2:
+- The reflist name producers in `vkind-census.vl -- --slots-list` (removed in #11801; in git history) drop from 4 to 2:
   - `calleeAnnRetRefListSlot` stays a floor by kind: it resolves the callee function's symbol and
     finds no row by a type spelling;
   - `rlRowOfOpenTyMinted` is listed because it takes the stored label as a string. Its key is the

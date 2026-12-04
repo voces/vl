@@ -64,7 +64,7 @@ them, and no name does.
 
 ## The ref-list name producers: none is keyed by a name
 
-`vkind-census.vl -- --slots-list` classifies a producer by its first parameter. After cut 5 it
+`vkind-census.vl -- --slots-list` (removed in #11801; in git history) classifies a producer by its first parameter. After cut 5 it
 still listed two reflist producers as `name`. Neither was keyed by a name, so this cut changes
 their signatures:
 

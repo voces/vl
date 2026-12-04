@@ -39,7 +39,7 @@ first (`2026-11-16-l2-s2-tyix-bounds.md`, #8500). It moves `isCstr` and `retCstr
   - `lint-self.sh` is clean.
   The gates below ran before the merge, against `c040079c`.
 - `regress.vl`: 0 runs → not-runs, no cell changed class.
-- `decl-order-ab.vl`: 16 of 5,246 cases move, 0 to a clause-1 outcome, 0 not in the baseline.
+- `decl-order-ab.vl` (removed in #11801; in git history): 16 of 5,246 cases move, 0 to a clause-1 outcome, 0 not in the baseline.
 - The 227 hole and inferred matrices, `--before` master against `--after` this seed: 0
   runs → not-runs, 0 of 15,410 rows changed.
 - `GATE_IN_WORKTREE=1 scripts/gate.sh`: all gates pass.

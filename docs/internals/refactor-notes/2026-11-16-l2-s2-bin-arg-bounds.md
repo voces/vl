@@ -55,7 +55,7 @@ Before that merge, on master `2f28e2ae` with #8538's step under this one:
   fingerprint identically, both seeds run from one worktree.
 - `regress.vl`: 0 runs → not-runs. Its 23 "other movement" `d551_*` cells are master's own (see
   #8538's note).
-- `decl-order-ab.vl`: 16 of 5,259 cases move, 0 to a clause-1 outcome, 0 not in the baseline.
+- `decl-order-ab.vl` (removed in #11801; in git history): 16 of 5,259 cases move, 0 to a clause-1 outcome, 0 not in the baseline.
 - The 227 hole and inferred matrices: 0 runs → not-runs, 0 of 15,410 rows changed.
 - **`GATE_IN_WORKTREE=1 scripts/gate.sh`.**
   - The first run caught `vl_arena_write_fields_test`: an `Iface` field named `binOp` shared its

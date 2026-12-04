@@ -11,7 +11,7 @@ Lane F's cut 1 of the ref-list name producers. Base is master `cf01f012`, fixpoi
 | `emit_shape_rows.vl` parses | the same | 11: 5 in `refArrShapeKindGo` (F), 2 `mapValNameOf` in `shapeFieldElemName` (F), 4 H's |
 | `rlRowNameOfTy` calls (lines naming it, with imports and a comment) | grep | 15 (19) |
 | `rlSlotByName` calls | grep | 5 |
-| reflist name producers | `vkind-census.vl -- --slots-list` | 4 |
+| reflist name producers | `vkind-census.vl -- --slots-list` (removed in #11801; in git history) | 4 |
 
 `nulRefElemEmitName` no longer renders (`2026-11-12-w311-nulref-elem-nominal.md`), so D1's render
 is gone.

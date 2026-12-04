@@ -4,7 +4,7 @@
 stored in a struct row is `struct`. The coordinator ruled that rung BY DESIGN. It is a storage
 rule, not a type question, the same ruling as `ifExprRefKindOf`'s variant rung.
 
-`vkind-census.vl`'s `RULED` table now names it. `vl run scripts/vkind-census.vl` on master
+`vkind-census.vl` (removed in #11801; in git history)'s `RULED` table now names it. `vl run scripts/vkind-census.vl` on master
 `1125cf29` with this change reads 87 functions:
 
 | family | before | after |

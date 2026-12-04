@@ -367,7 +367,7 @@ is to fall, it falls with a change that keys those guards by the elaboration's i
 ## 8. Acceptance
 
 - **Must run with the oracle's output (B1):** the 31 acceptance programs in
-  `scripts/inst-attrib/cases.txt`, graded by `scripts/inst-attrib.ts`. This includes the 23 no
+  `scripts/inst-attrib/cases.txt`, graded by `scripts/inst-attrib.ts` (removed in #11801; in git history). This includes the 23 no
   reader family explains, and the 8 that classes 1 and 3 explain must stay running.
 - **Must keep running:**
   - the 37 guards in `cases.txt` (the 25 guard cells among them);

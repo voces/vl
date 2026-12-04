@@ -55,7 +55,7 @@ All on fixpoint seeds, with master `b75afba1f` merged in to `e6dae9f66`.
 | `cases_wasm` | 3,941 passed, 0 failed |
 | late demands | 2 in 2 files: the baseline |
 | filed witnesses (`--strict`) | 5,144 of 5,145 as filed; [D16472](../inventory/D16472.md) reads `wrong_output` on master's seed too, until the shared host is rebuilt for #8314 |
-| `decl-order-ab.vl` | 0 movers outside the baseline |
+| `decl-order-ab.vl` (removed in #11801; in git history) | 0 movers outside the baseline |
 | L2 self-compile fuel | +0.0% on the baseline; peak live set 1,008 MiB |
 | seed size | +0.4% |
 | plumb-shape cost | ok |

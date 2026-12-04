@@ -72,7 +72,7 @@ The 8 outside the descriptor and outside a ruling:
 | `scalarListRepOfName` (`emit_mv_slots.vl`) | rendered name | open; its only callers are codecs |
 | `nulScalarListKind` (`emit_shape_rows.vl`) | rendered name | open; the same |
 
-**The slot layer (A4).** `vkind-census.vl -- --slots-list`, the 15 name-input producers:
+**The slot layer (A4).** `vkind-census.vl -- --slots-list` (removed in #11801; in git history), the 15 name-input producers:
 
 - **struct (10):**
   - `structIndexByName` (grep 36);

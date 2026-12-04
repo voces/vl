@@ -30,7 +30,7 @@ graded cells.
 
 `check-filed-witnesses.vl` already compared a row's `Want:` block exactly
 (`normOutput(stdout) != normOutput(want)`), and is unchanged. The day-one sampler and
-`decl-order-ab.vl` grade with no want, so they are unaffected.
+`decl-order-ab.vl` (removed in #11801; in git history) grade with no want, so they are unaffected.
 
 ## The re-grade
 

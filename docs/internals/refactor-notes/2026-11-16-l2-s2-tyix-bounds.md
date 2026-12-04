@@ -58,7 +58,7 @@ nested-list types, not in running the new code. Flattening to one log per kind, 
   20,535 programs of `tests/fixtures`, `tests/cases`, `distilled/cells` and `distilled/named`,
   byte-identical to the master fixpoint seed.
 - `regress.vl`: 0 runs → not-runs, no cell changed class.
-- `decl-order-ab.vl`: 16 of 5,246 cases move, 0 to a clause-1 outcome, 0 not in the baseline.
+- `decl-order-ab.vl` (removed in #11801; in git history): 16 of 5,246 cases move, 0 to a clause-1 outcome, 0 not in the baseline.
 - The 227 hole and inferred matrices (`ls matrix/ | grep -E "hole|infer"`; the design counted 224),
   `--before` master against `--after` this seed: 0 runs → not-runs, 0 of 15,410 rows changed. 9,803 of 13,003
   graded cells run on both.

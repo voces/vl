@@ -77,9 +77,9 @@ four are converted by their lanes.
 
 | measure | census 3 / exit criteria | now | instrument |
 | --- | --- | --- | --- |
-| spelling-keyed registries | 7 (2026-11-12, `registry-census.vl`) | **6** | `registry-census.vl`, read by key |
+| spelling-keyed registries | 7 (2026-11-12, `registry-census.vl` (removed in #11801; in git history)) | **6** | `registry-census.vl`, read by key |
 | string-keyed registries | 77 | 76 | the same |
-| slot-layer name producers | 15 | **9** | `vkind-census.vl -- --slots-list` |
+| slot-layer name producers | 15 | **9** | `vkind-census.vl -- --slots-list` (removed in #11801; in git history) |
 | the union registry's name-taking entries | 36 | **26** of the 36 still take a string, 166 call lines (grep) | the 36 entries of `2026-11-11-step7-union-registry-census.md`, by signature |
 | `canonUnionKeyOfName` | 21 | **0**, deleted | grep |
 | `structIndexByName` / `variantIndexOf` | 35 / 68 | 15 / 27 | grep |

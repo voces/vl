@@ -37,7 +37,7 @@ Net compiler lines **+17** (+24 / −7). Pin helpers (`emit_mono.vl` functions):
 - **Distilled corpus**, `regress.vl` on this seed and on the master-tip fixpoint (`b09064cee`):
   byte-identical output, 0 runs → not-runs, 0 → silent. Both print the same six
   `d16363_*` "other movement" cells (invalid wasm → runs), which is a stale baseline on master.
-- **`scripts/decl-order-ab.vl`**, this seed and master's: 312 of 5121 cases move, 38 to a clause-1
+- **`scripts/decl-order-ab.vl` (removed in #11801; in git history)**, this seed and master's: 312 of 5121 cases move, 38 to a clause-1
   outcome, 0 not in the baseline, on both.
 - `scripts/gate.sh`: all gates pass.
 

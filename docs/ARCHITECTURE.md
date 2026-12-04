@@ -271,7 +271,7 @@ for a gap with no closed type to read. `scripts/render-parse-budget-baseline.jso
   text, checked again as source.
 
 A registry is keyed by a type key, an identifier, literal content or an index memo, never by a
-type's spelling (`scripts/registry-census.vl`). `cloSigPosBy` is keyed by the `$fnsig` key built
+type's spelling (`scripts/registry-census.vl` (removed in #11801; in git history)). `cloSigPosBy` is keyed by the `$fnsig` key built
 from rep tokens, so it is a type key. Three keys look like spellings and are not:
 
 - **`sNameIx`** maps a struct row's own name to the row: a declared record's name, an identifier,

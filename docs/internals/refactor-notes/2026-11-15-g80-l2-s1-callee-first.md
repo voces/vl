@@ -31,7 +31,7 @@ Three variants, each against the master seed:
 
 - The as-written column compares each `@run` file's output and exit code under both seeds.
 - **41 programs no longer move**; the other 16 movers are all among master's 57.
-  `scripts/decl-order-ab-baseline.txt` is rewritten from 57 lines to 16. All 16 move to a loud
+  `scripts/decl-order-ab-baseline.txt` (removed in #11801; in git history) is rewritten from 57 lines to 16. All 16 move to a loud
   check or emit refusal.
 - **Losses the exceptions avoid:**
   - Deleting the exemption outright refuses `closures/fn-map-get-through-hole-param.vl` and

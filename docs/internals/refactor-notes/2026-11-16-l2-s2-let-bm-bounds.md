@@ -40,7 +40,7 @@ Before that merge, on master `32ee97e5` with #8518's step under this one:
 - **Identical.** Two refreshes from master's fixpoint seed are cmp-identical, and 20,568 programs
   fingerprint identically, both seeds run from one worktree.
 - `regress.vl`: 0 runs → not-runs.
-- `decl-order-ab.vl`: 16 of 5,256 cases move, 0 to a clause-1 outcome, 0 not in the baseline.
+- `decl-order-ab.vl` (removed in #11801; in git history): 16 of 5,256 cases move, 0 to a clause-1 outcome, 0 not in the baseline.
 - The 227 hole and inferred matrices: 0 runs → not-runs, 0 of 15,410 rows changed.
 - `lint-self.sh`: clean. Seed size: +0.4% on the baseline file.
 - **L2 self-compile guest fuel**, master seed compiling each source at one path length:
