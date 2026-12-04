@@ -279,7 +279,6 @@ import {
   defaultReadOnlyContainer,
   elemFactFor,
   elemOnlyKeyOf,
-  freshContainerExpr,
   ifChainExhausts,
   letFnWriteRow,
   letUnionWriteNarrows,
@@ -371,7 +370,6 @@ import {
   declFnAliasSet,
   declLayerSharedAt,
   declareDecl,
-  identDepthOf,
   identFnAliasOf,
   identFnDeclOf,
   slotTyAt,
@@ -386,8 +384,6 @@ import {
   noteRetBareLambda,
   noteValBindLambda,
   recordDeadTest,
-  sharedReadCopyAts,
-  sharedReadCopyOwner,
 } from "./check_side_rows"
 import { redunAdoptedAnnots, redunTypedReadLets } from "./check_state"
 import { symDecl, symNameIsMinted } from "./check_sym_occ"
@@ -1356,20 +1352,6 @@ function letDeclInitVerdicts(
   return initTy
 }
 
-// The scope depth of the binding place `ix` reads through (a name, or a field or element of one),
-// the frame that holds it; 0, the module's, where no local binding does.
-function placeOwnerDepth(ix: i32): i32 {
-  let x = parenPeelIx(ix)
-  while x >= 0 && (nodeAt(x) is Index || nodeAt(x) is Member) {
-    const xn = nodeAt(x)
-    x = if xn is Index { parenPeelIx(xn.idxArr) } else if xn is Member { parenPeelIx(xn.memObj) } else { -1 }
-  }
-  const r = if x >= 0 { nodeAt(x) } else { null }
-  if !(r is Ident) { return 0 }
-  const d = identDepthOf(x, r.identName)
-  return if d < 0 { 0 } else { d }
-}
-
 // The type an un-annotated `let` node `ix` binds from its initializer's type `initTy`, and
 // the rows an if-expression, `?.`, `??` or optional-call initializer exports to the emitter.
 function letDeclInferredBound(n: LetDecl, ix: i32, initTy: i32): i32 {
@@ -1392,10 +1374,6 @@ function letDeclInferredBound(n: LetDecl, ix: i32, initTy: i32): i32 {
   // top-level writes after this body still pin, and its own declaration flushes (D16364).
   const later = ini is Ident
     && globalBeforeDecl(parenPeelIx(n.letInit), ini.identName)
-  // A copy of a place another name holds shares its row, which a write through that name may still
-  // fix: it takes the default at its scope's close instead, after every write there (D18418).
-  const shared = (ini is Ident || ini is Member || ini is Index)
-    && !freshContainerExpr(n.letInit)
   // A read delivered to a typed destination fixes the element there instead (`pinOpenReadFromDest`).
   if (
     unresolvedHole(bound)
@@ -1404,12 +1382,7 @@ function letDeclInferredBound(n: LetDecl, ix: i32, initTy: i32): i32 {
     && !listReadTyped(bound, ix)
   ) {
     mapPinFromTypedReads(bound, ix)
-    if shared {
-      sharedReadCopyAts.push(ix)
-      sharedReadCopyOwner.push(placeOwnerDepth(n.letInit))
-    } else {
-      defaultReadOnlyContainer(bound)
-    }
+    defaultReadOnlyContainer(bound)
   }
   const om: i32[] = [-1]
   if (unresolvedHole(bound) || recOpenHolePath(bound, om) != "") && !later {
