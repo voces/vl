@@ -9,45 +9,13 @@
 import { cwIxBuild, cwIxCovers } from "./check_write_scan"
 import {
   ArrayLit,
-  AsExpr,
   BinExpr,
-  Block,
-  BoolLit,
-  BreakStmt,
   Call,
-  CharLit,
-  ContinueStmt,
-  ErrExpr,
-  FieldDef,
-  FieldInit,
-  ForIn,
-  ForRange,
-  FuncDecl,
-  Ident,
-  IfStmt,
-  ImportDecl,
   Index,
-  IsExpr,
   LetDecl,
-  LoopVar,
-  MatchExpr,
   Member,
-  NullLit,
-  NumLit,
-  ObjLit,
-  OptMember,
   P,
   Param,
-  Paren,
-  Program,
-  RetStmt,
-  Spread,
-  StrLit,
-  TypeDecl,
-  TypeRef,
-  Unary,
-  UnionDecl,
-  WhileStmt,
   hasNamedArgs,
   nodeAt,
 } from "./ast"
@@ -66,10 +34,10 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
+  objFieldType,
   tyAt,
   tyElemOf,
   tyElemOpen,
-  tyFieldTyOf,
   tySame,
   tyValOf,
 } from "./check_types"
@@ -124,7 +92,6 @@ import {
   cwKeyOfDecl,
   cwKeyOfRoot,
   cwLastWriteAt,
-  cwMutatesList,
   cwOccNext,
   cwOccWalk,
   cwParamAnnOfDecl,
@@ -132,6 +99,7 @@ import {
   cwPeel,
   cwProgramHasWrite,
   cwRecvDeclOf,
+  cwRecvUse,
   cwRetFrames,
   cwRootKeys,
   cwSetOccs,
@@ -155,9 +123,8 @@ function cwParamIsView(callFnIx: i32, argIx: i32): boolean {
 // recorded, not off the name: `canonEmitTypeNames` rewrites a view's name into the list the
 // emitter spells, and this closure is asked on both sides of that rewrite.
 function cwAnnIsView(annIx: i32): boolean {
-  if annIx < 0 { return false }
-  const ty = nodeTyIxOf(annIx)
-  if ty < 0 || ty >= T.tys.length { return false }
+  const ty = cwNodeTy(annIx)
+  if ty < 0 { return false }
   const t = tyAt(ty)
   if t is TyArray { return t.aRead == 1 }
   return false
@@ -179,10 +146,18 @@ function cwPushIntoNamed(callFnIx: i32): boolean {
   return false
 }
 
+// The type row the checker recorded for node `ix`, or -1 for a node outside the arena or a type
+// outside the table.
+function cwNodeTy(ix: i32): i32 {
+  if ix < 0 || ix >= P.nodes.length { return -1 }
+  const t = nodeTyIxOf(ix)
+  return if t >= 0 && t < T.tys.length { t } else { -1 }
+}
+
 // Is the receiver at `ix` typed as a map?
 function cwRecvIsMap(ix: i32): boolean {
-  const t = nodeTyIxOf(ix)
-  if t < 0 || t >= T.tys.length { return false }
+  const t = cwNodeTy(ix)
+  if t < 0 { return false }
   const mt = tyAt(t)
   if mt is TyMap { return true }
   return false
@@ -390,7 +365,7 @@ function cwListOfAnnTy(ty: i32): i32 {
 // checker has not recorded yet. A nullable list (`Circle[] | null`) fixes its list's storage.
 function cwElemKindOfAnn(annIx: i32): i32 {
   if annIx < 0 { return 0 }
-  const ty = cwListOfAnnTy(nodeTyIxOf(annIx))
+  const ty = cwListOfAnnTy(cwNodeTy(annIx))
   if ty < 0 || ty >= T.tys.length { return 0 }
   const t = tyAt(ty)
   if t is TyArray {
@@ -420,7 +395,7 @@ function cwElemKindOfAnn(annIx: i32): i32 {
 // union the emitter boxes, else -1 — the identity half of `cwElemKindOfAnn`.
 function cwUnionElemTyOfAnn(annIx: i32): i32 {
   if annIx < 0 { return -1 }
-  const ty = cwListOfAnnTy(nodeTyIxOf(annIx))
+  const ty = cwListOfAnnTy(cwNodeTy(annIx))
   if ty < 0 || ty >= T.tys.length { return -1 }
   const t = tyAt(ty)
   if t is TyArray {
@@ -549,19 +524,21 @@ export function covarValueWriteAt(key: i32): i32 {
   return -1
 }
 
-// Whether a write reaches the value the expressions `xs` (every node of type `row`) yield: 0 none,
-// 1 one does, 2 unknown. A consumer that keeps the value at `row` is another of `xs`; one that
-// hands it to a binding or parameter of another type asks that binding's closure.
+// Whether a write reaches the value the nodes `xs` of type `row` yield: 0 none, 1 one does, 2
+// unknown. A consumer that keeps the value at `row` is another of `xs`, or a slot of that type;
+// one that hands it to a binding or parameter of another type asks that binding's closure.
 export function covarRowWriteState(xs: i32[], row: i32): i32 {
   cwArenaSync()
   cwIxBuild()
+  const on: {[i32]: boolean} = Map()
+  for x in xs { on[x] = true }
   let ans = 0
   for x in xs {
     const p = cwPeel(x)
     let st = 2
     if p >= 0 && p < P.nodes.length {
       const n = nodeAt(p)
-      st = if n is LetDecl || n is Param { covarRowBinding(p, row) } else { covarRowUse(p, row) }
+      st = if n is LetDecl || n is Param { covarRowBinding(p, row, on) } else { covarRowUse(p, row, on) }
     }
     if st == 1 { return 1 }
     if st == 2 { ans = 2 }
@@ -569,14 +546,13 @@ export function covarRowWriteState(xs: i32[], row: i32): i32 {
   return ans
 }
 
-// What the uses of binding `d`, of type `row`, do with its value, a use narrowed to another type
-// included: 1 when one writes it, 2 when one is unknown, else 0.
-function covarRowBinding(d: i32, row: i32): i32 {
+// What the uses of binding `d` do with its value, a use narrowed to another type included.
+function covarRowBinding(d: i32, row: i32, on: {[i32]: boolean}): i32 {
   let ans = 0
   const w = cwOccWalk(d)
   while cwOccNext(w) {
     if cwIxKind[w.row] == CW_OCC_USE {
-      const st = covarRowUse(cwIxNode[w.row], row)
+      const st = covarRowUse(cwIxNode[w.row], row, on)
       if st == 1 { return 1 }
       if st == 2 { ans = 2 }
     }
@@ -584,8 +560,8 @@ function covarRowBinding(d: i32, row: i32): i32 {
   return ans
 }
 
-// What the consumer of expression `p`, of type `row`, does with its value.
-function covarRowUse(p: i32, row: i32): i32 {
+// What the consumer of expression `p` does with its value of type `row`.
+function covarRowUse(p: i32, row: i32, on: {[i32]: boolean}): i32 {
   if !cwIxCovers(p) { return 2 }
   const k = cwIxUpKind[p]
   const up = cwIxUp[p]
@@ -595,61 +571,49 @@ function covarRowUse(p: i32, row: i32): i32 {
     return 0
   }
   if up < 0 || up >= P.nodes.length { return 2 }
-  if k == CW_UP_OBJ { return covarRowRecv(up) }
-  if k == CW_UP_LETINIT {
-    if nodeTyIxOf(up) == row { return 0 }
-    return covarValueWriteState(cwKeyOfDecl(up))
-  }
+  if k == CW_UP_OBJ { return cwRecvUse(up) }
+  if on[up] ?? false { return 0 }
+  if k == CW_UP_LETINIT { return covarValueWriteState(cwKeyOfDecl(up)) }
   if k == CW_UP_ASG_RHS {
     const an = nodeAt(up)
     if an is BinExpr {
       const l = cwPeel(an.binLeft)
-      if nodeTyIxOf(l) == row || covarPlaceHolds(l, row) { return 0 }
+      if (on[l] ?? false) || covarPlaceHolds(l, row) { return 0 }
       return covarValueWriteState(cwKeyOfRoot(an.binLeft))
     }
     return 2
   }
   if k == CW_UP_ARG { return covarRowArg(p, up, row) }
-  if k == CW_UP_TAIL { return covarFnReturns(up, row) }
-  if k == CW_UP_RET { return covarFnReturns(cwFrameOfDecl(up), row) }
-  if k == CW_UP_ARM || k == CW_UP_COAL {
-    return if nodeTyIxOf(up) == row { 0 } else { 2 }
-  }
-  if k == CW_UP_FIELD {
-    const ft = tyFieldTyOf(nodeTyIxOf(up), cwFieldNameOf(cwIxUpAux[p]))
-    return if ft == row { 0 } else { 2 }
-  }
-  if k == CW_UP_ELEM {
-    return if covarListElemIs(nodeTyIxOf(up), row) { 0 } else { 2 }
+  const fld = if k == CW_UP_FIELD { cwFieldNameOf(cwIxUpAux[p]) } else if k == CW_UP_ELEM { CW_ELEM_FLD } else { CW_RET_FLD }
+  if k == CW_UP_RET { return covarSlotIs(cwFrameOfDecl(up), fld, row) }
+  if k == CW_UP_TAIL || k == CW_UP_FIELD || k == CW_UP_ELEM {
+    return covarSlotIs(up, fld, row)
   }
   return 2
 }
 
-// Whether function `f` returns its result at type `row`: 0 when it does, else 2.
-function covarFnReturns(f: i32, row: i32): i32 {
-  if f < 0 || f >= P.nodes.length { return 2 }
-  const ft = nodeTyIxOf(f)
-  if ft < 0 || ft >= T.tys.length { return 2 }
-  const t = tyAt(ft)
-  if t is TyFunc { return if t.fnRet == row { 0 } else { 2 } }
-  return 2
-}
+// A function's result, as a slot of its type.
+const CW_RET_FLD = "()"
 
-// A value consumed as the object of place `up`: a mutating method or a store through an index
-// writes it; any other member or index reads it.
-function covarRowRecv(up: i32): i32 {
-  const un = nodeAt(up)
-  return match un {
-    Member => if cwMutatesList(un.memProp) { 1 } else { 0 }
-    Index => if cwIxCovers(up) && cwIxUpKind[up] == CW_UP_ASG_LHS { 1 } else { 0 }
-    OptMember => 0
-    // no other kind takes an object
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => 2
+// Whether slot `fld` of node `c`'s type holds `row`: 0 when it does, else 2. The slot is a field
+// name, `CW_ELEM_FLD` for a list's element or a map's value, or `CW_RET_FLD` for a result.
+function covarSlotIs(c: i32, fld: string, row: i32): i32 {
+  const t = cwNodeTy(c)
+  if t < 0 { return 2 }
+  const ty = tyAt(t)
+  const s = match ty {
+    TyArray => if fld == CW_ELEM_FLD { tyElemOf(ty) } else { -1 }
+    TyMap => if fld == CW_ELEM_FLD { tyValOf(ty) } else { -1 }
+    TyFunc => if fld == CW_RET_FLD { ty.fnRet } else { -1 }
+    TyObj => objFieldType(ty, fld)
+    // no other type has a slot
+    TyPrim | TyErr | TyVar | TyUnion | TyNullable | TyLit | TyNeg => -1
   }
+  return if s == row && s >= 0 { 0 } else { 2 }
 }
 
 // A value handed to call `c` as argument `p`: a declared parameter's closure, or a built-in store
-// into a list or map whose element or value is `row`.
+// into a list or map that holds `row`.
 function covarRowArg(p: i32, c: i32, row: i32): i32 {
   const pk = cwArgParamKey(p)
   if pk != -1 { return covarValueWriteState(pk) }
@@ -658,35 +622,18 @@ function covarRowArg(p: i32, c: i32, row: i32): i32 {
     const cf = nodeAt(cwPeel(cn.callFn))
     if cf is Member {
       if collMethodKind(cf.memProp) == CM_STORES {
-        if covarHolds(nodeTyIxOf(cwPeel(cf.memObj)), row) { return 0 }
+        return covarSlotIs(cwPeel(cf.memObj), CW_ELEM_FLD, row)
       }
     }
   }
   return 2
 }
 
-// Whether `t` is a list row whose element is `row`.
-function covarListElemIs(t: i32, row: i32): boolean {
-  if t < 0 || t >= T.tys.length { return false }
-  const a = tyAt(t)
-  if a is TyArray { return tyElemOf(a) == row }
-  return false
-}
-
-// Whether `t` is a list or map row whose element or value is `row`.
-function covarHolds(t: i32, row: i32): boolean {
-  if covarListElemIs(t, row) { return true }
-  if t < 0 || t >= T.tys.length { return false }
-  const m = tyAt(t)
-  if m is TyMap { return tyValOf(m) == row }
-  return false
-}
-
-// Whether place `l` is an index into a list or map holding `row`.
+// Whether place `l` is an index into a list or map that holds `row`.
 function covarPlaceHolds(l: i32, row: i32): boolean {
   if l < 0 || l >= P.nodes.length { return false }
   const n = nodeAt(l)
-  if n is Index { return covarHolds(nodeTyIxOf(cwPeel(n.idxArr)), row) }
+  if n is Index { return covarSlotIs(cwPeel(n.idxArr), CW_ELEM_FLD, row) == 0 }
   return false
 }
 
