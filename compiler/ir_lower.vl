@@ -2637,19 +2637,22 @@ function call(c: RCall, tail: boolean) {
   return 0
 }
 
-// The slot and depth each `RCallRefHead` written and not yet read left for its `RCallRef`; heads
-// nest as their calls do.
-let lwHeadSlot: i32[] = []
-let lwHeadDepth: i32[] = []
+// The slot and depth each `RCallRefHead` written and not yet read left for its `RCallRef`, by the
+// head's temp: a call's arguments may hold calls whose heads are written after its own.
+let lwHeadSlot: {[i32]: i32} = Map()
+let lwHeadDepth: {[i32]: i32} = Map()
 
 // `RCallRefHead`: the closure, its stash and its env, as `callRef` writes them before its arguments.
 function callRefHead(r: RCallRefHead) {
+  const n = lwBuildDst.length
+  const v = if n > 0 { lwBuildDst[n - 1] } else { -1 }
+  if v < 0 { return irLMiss("call_ref head temp") }
   irLOpnd(r.chFn)
   const d = callRefDepth
   const s = callRefStash()
   callRefEnvOpen(s, d)
-  lwHeadSlot.push(s)
-  lwHeadDepth.push(d)
+  lwHeadSlot[v] = s
+  lwHeadDepth[v] = d
   return 0
 }
 
@@ -2659,8 +2662,9 @@ function callRefHead(r: RCallRefHead) {
 function callRef(r: RCallRef, tail: boolean) {
   irLOpnd(r.crFn)
   // A staged head wrote the callee, stash and env already, and left its slot and depth.
-  const d = if r.crHead { lwHeadDepth.pop() ?? -1 } else { callRefDepth }
-  const s = if r.crHead { lwHeadSlot.pop() ?? -1 } else { callRefStash() }
+  const h = if r.crHead && r.crFn is OVar { r.crFn.ov } else { -1 }
+  const d = if r.crHead { lwHeadDepth[h] ?? -1 } else { callRefDepth }
+  const s = if r.crHead { lwHeadSlot[h] ?? -1 } else { callRefStash() }
   if s < 0 || d < 0 { return irLMiss("call_ref head") }
   if !r.crHead { callRefEnvOpen(s, d) }
   for a in r.crArgs { irLOpnd(a) }
@@ -9311,8 +9315,8 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   }
   lwSeq = []
   lwFrames = []
-  lwHeadSlot = []
-  lwHeadDepth = []
+  lwHeadSlot = Map()
+  lwHeadDepth = Map()
   lwLvLabels = []
   lwSpanOpen = []
   lwSpanAt = []
