@@ -647,7 +647,7 @@ function join(a: i32, b: i32) {
 
 function edge(s: i32, d: i32) {
   if s >= 0 && d >= 0 && s != d {
-    if gFnrepShadow == 1 { tagEdge(s, d) }
+    tagEdge(s, d)
     eFrom.push(s)
     eTo.push(d)
   }
@@ -729,7 +729,7 @@ function axAt(p: i32): i32 {
 // Opens an access of slot `k` (place `kp`, at rep `r` and type `ty`) through container place `c`,
 // under the shadow.
 function axOpen(kp: i32, c: i32, k: string, r: i32, ty: i32) {
-  if gFnrepShadow != 1 || c < 0 || kp < 0 { return 0 }
+  if c < 0 || kp < 0 { return 0 }
   if axN >= axSlot.length { return 0 }
   axSlot[axN] = kp
   axCtr[axN] = c
@@ -747,7 +747,7 @@ function axClose() {
 
 // Container place `dP` is made here: an allocation site, under the shadow.
 function site(dP: i32) {
-  if gFnrepShadow == 1 && dP >= 0 { sitePlace.push(dP) }
+  if dP >= 0 { sitePlace.push(dP) }
   return 0
 }
 
@@ -899,7 +899,7 @@ function readKid(
   if inert(dRep, dP) || !kidHolds(r, ty, dP) { return 0 }
   const kp = kidPlace(c, k, key)
   noteShape(kp, r, ty)
-  if gFnrepShadow == 1 && !(repNodeAt(strip(r)) is RClosure) {
+  if !(repNodeAt(strip(r)) is RClosure) {
     sharedSlot[kp] = true
   }
   axOpen(kp, c, k, r, ty)
@@ -923,7 +923,7 @@ function writeKid(
   const kp = kidPlace(c, k, key)
   if setFieldWrite { setKids.push(kp) }
   noteShape(kp, r, ty)
-  if gFnrepShadow == 1 && !(repNodeAt(strip(r)) is RClosure) {
+  if !(repNodeAt(strip(r)) is RClosure) {
     sharedSlot[kp] = true
   }
   axOpen(kp, c, k, r, ty)
@@ -949,7 +949,7 @@ function ctrMove(fnPos: i32, f: IrFn, o: Opnd, dRep: i32, dP: i32) {
 // the shadow's reach reads as a move from each source site's slot to each destination site's.
 function ctrCopy(fnPos: i32, f: IrFn, o: Opnd, dRep: i32, dP: i32, k: string) {
   const sP = ctrOf(fnPos, f, o)
-  if gFnrepShadow == 1 && sP >= 0 && dP >= 0 {
+  if sP >= 0 && dP >= 0 {
     copyFrom = sP
     copyTo = dP
     copyKid = k
@@ -1013,7 +1013,7 @@ function slot(key: i64, r: i32, ty: i32, otherP: i32): i32 {
   if isContainer(r) && !isCtr(r) { return -1 }
   if !(isCtr(r) || leafRep(r) || otherP >= 0 || holdsFn(ty)) { return -1 }
   const p = placeOf(key)
-  if gFnrepShadow == 1 && !(repNodeAt(strip(r)) is RClosure) {
+  if !(repNodeAt(strip(r)) is RClosure) {
     sharedSlot[p] = true
   }
   noteShape(p, r, ty)
@@ -3598,6 +3598,10 @@ function lostGuard() {
     }
     c = c + 1
   }
+  // The class test is the prefilter: a class's members may never reach a given call, so a hit
+  // is judged by the members reaching the call's callee place, slot-carried ones included.
+  const cand: i32[] = []
+  const todays: string[][] = []
   let v = 0
   while v < vcPlace.length {
     const r = find(vcPlace[v])
@@ -3605,14 +3609,34 @@ function lostGuard() {
     if s >= 0 && (fieldRoot[r] ?? false) {
       const today: string[] = []
       for t in fnTagMembers(s) { today.push(srcKey(t)) }
+      let miss = false
       for m in msOf[r] ?? [] {
-        if !strListHas(today, m) {
-          emitFailAt(LOST_FIELD_MSG, vcAt[v])
+        if !strListHas(today, m) { miss = true }
+      }
+      if miss {
+        cand.push(v)
+        todays.push(today)
+      }
+    }
+    v = v + 1
+  }
+  if cand.length == 0 { return 0 }
+  const gate = reachSets(true)
+  const sts: {[i32]: i32[]} = Map()
+  const slotIx: {[string]: i32} = Map()
+  const all = reachSites(sts, slotIx)
+  let i = 0
+  while i < cand.length {
+    const p = vcPlace[cand[i]]
+    for ms in [gate[p] ?? [], all[p] ?? []] {
+      for m in ms {
+        if m < reachKeys.length && !strListHas(todays[i], reachKeys[m]) {
+          emitFailAt(LOST_FIELD_MSG, vcAt[cand[i]])
           return 0
         }
       }
     }
-    v = v + 1
+    i = i + 1
   }
   return 0
 }
@@ -4150,4 +4174,639 @@ function untaggedCopy(t: i32): i32 {
   const g: TyFunc = { fnParamTypes: ps, fnRet: tf.fnRet }
   T.tys.push(g)
   return T.tys.length - 1
+}
+
+// Whether place `p` is a container slot (element, field, map value, box arm), whose class merges
+// distinct objects' slots until R2's allocation sites.
+export function isSlotPlace(p: i32): boolean {
+  const k = if p >= 0 && p < placeKind.length { placeKind[p] } else { "" }
+  return k == "e" || k == "f" || k == "m" || k == "a"
+}
+
+export function reachSets(slotFree: boolean): {[i32]: i32[]} {
+  const adj: {[i32]: i32[]} = Map()
+  let e = 0
+  while e < eFrom.length {
+    if slotFree && (isSlotPlace(eFrom[e]) || isSlotPlace(eTo[e])) {
+      e = e + 1
+      continue
+    }
+    const a = adj[eFrom[e]] ?? []
+    a.push(eTo[e])
+    adj[eFrom[e]] = a
+    e = e + 1
+  }
+  const keyIx: {[string]: i32} = Map()
+  reachKeys = []
+  const pts: {[i32]: i32[]} = Map()
+  const work: i32[] = []
+  let c = 0
+  while c < crPlace.length {
+    if crDecl[c] >= 0 {
+      const k = srcKey(crDecl[c])
+      let ix = keyIx[k] ?? -1
+      if ix < 0 {
+        ix = reachKeys.length
+        reachKeys.push(k)
+        keyIx[k] = ix
+      }
+      const at = pts[crPlace[c]] ?? []
+      if !i32ListHas(at, ix) {
+        at.push(ix)
+        pts[crPlace[c]] = at
+        work.push(crPlace[c])
+      }
+    }
+    c = c + 1
+  }
+  while work.length > 0 {
+    const p = work.pop()
+    const from = pts[p] ?? []
+    for q in adj[p] ?? [] {
+      const to = pts[q] ?? []
+      let grew = false
+      for m in from {
+        if !i32ListHas(to, m) {
+          to.push(m)
+          grew = true
+        }
+      }
+      if grew {
+        pts[q] = to
+        work.push(q)
+      }
+    }
+  }
+  return pts
+}
+
+// The member index of each creation's source key (-1 for none), filling `reachKeys`.
+export function memberIxs(): i32[] {
+  const keyIx: {[string]: i32} = Map()
+  reachKeys = []
+  const out: i32[] = []
+  for d in crDecl {
+    if d < 0 {
+      out.push(-1)
+      continue
+    }
+    const k = srcKey(d)
+    let ix = keyIx[k] ?? -1
+    if ix < 0 {
+      ix = reachKeys.length
+      reachKeys.push(k)
+      keyIx[k] = ix
+    }
+    out.push(ix)
+  }
+  return out
+}
+
+// Adds what is in `from` and not in `to` to `to`; answers whether it grew.
+export function addAll(to: i32[], from: i32[]): boolean {
+  let grew = false
+  for m in from {
+    if !i32ListHas(to, m) {
+      to.push(m)
+      grew = true
+    }
+  }
+  return grew
+}
+
+// Reach with each container slot keyed by its allocation site (design §4): a site moves along the
+// directed edges as a member does, and an access reaches that slot of each site its container holds.
+// A site slot answers at the class slot that first reached it; a container holding no site falls
+// back to its class's slot, counted in `sitelessAccesses`.
+export let sitelessAccesses = 0
+
+// `sts` and `slotIx` are filled with each place's sites and each slot node by "site|name" (its
+// node is `ufParent.length` past its index), for `siteReadMisses`.
+export function reachSites(
+  sts: {[i32]: i32[]},
+  slotIx: {[string]: i32},
+): {[i32]: i32[]} {
+  sitelessAccesses = 0
+  const rel = relevantClasses()
+  const n0 = ufParent.length
+  const adj: {[i32]: i32[]} = Map()
+  const adjSeen: {[i64]: boolean} = Map()
+  // Both lists hold edge indices in push order, so one pass skips them.
+  let km = 0
+  let ka = 0
+  let e = 0
+  while e < eFrom.length {
+    while km < eKidMerge.length && eKidMerge[km] < e { km = km + 1 }
+    while ka < axEdge.length && axEdge[ka] < e { ka = ka + 1 }
+    const skipped = (km < eKidMerge.length && eKidMerge[km] == e)
+      || (ka < axEdge.length && axEdge[ka] == e)
+    if !skipped {
+      const a = adj[eFrom[e]] ?? []
+      a.push(eTo[e])
+      adj[eFrom[e]] = a
+    }
+    e = e + 1
+  }
+  const axOf: {[i32]: i32[]} = Map()
+  let i = 0
+  while i < axEdge.length {
+    const fc = axCtrAt(i, true)
+    const tc = axCtrAt(i, false)
+    if !axRelevant(i, rel) {
+      i = i + 1
+      continue
+    }
+    if fc >= 0 {
+      const l = axOf[fc] ?? []
+      l.push(i)
+      axOf[fc] = l
+    }
+    if tc >= 0 && tc != fc {
+      const l = axOf[tc] ?? []
+      l.push(i)
+      axOf[tc] = l
+    }
+    i = i + 1
+  }
+  const mix = memberIxs()
+  const pts: {[i32]: i32[]} = Map()
+  const crOf: {[i32]: i32[]} = Map()
+  const work: i32[] = []
+  let c = 0
+  while c < crPlace.length {
+    if mix[c] >= 0 {
+      if c < crAxC.length && crAxC[c] >= 0 {
+        const l = crOf[crAxC[c]] ?? []
+        l.push(c)
+        crOf[crAxC[c]] = l
+      } else {
+        const at = pts[crPlace[c]] ?? []
+        if !i32ListHas(at, mix[c]) {
+          at.push(mix[c])
+          pts[crPlace[c]] = at
+          work.push(crPlace[c])
+        }
+      }
+    }
+    c = c + 1
+  }
+  let si = 0
+  while si < sitePlace.length {
+    if !(rel[find(sitePlace[si])] ?? false) {
+      si = si + 1
+      continue
+    }
+    const at = sts[sitePlace[si]] ?? []
+    at.push(si)
+    sts[sitePlace[si]] = at
+    work.push(sitePlace[si])
+    si = si + 1
+  }
+  // Slot nodes, `n0 + j`: by "site|name", and each one's class slot.
+  const slotKp: i32[] = []
+  const slotK: string[] = []
+  // Containers holding no site at the fixpoint, and the class slots their accesses fall back to,
+  // by "root|name".
+  const loose: {[i32]: boolean} = Map()
+  const looseKp: {[string]: i32} = Map()
+  const stDone: {[i32]: i32} = Map()
+  while true {
+    while work.length > 0 {
+      const p = work.pop()
+      const ss = sts[p] ?? []
+      const d = stDone[p] ?? 0
+      if d < ss.length {
+        stDone[p] = ss.length
+        let j = d
+        while j < ss.length {
+          const st = ss[j]
+          for x in axOf[p] ?? [] {
+            const fromN = axEnd(
+              x,
+              true,
+              p,
+              st,
+              sts,
+              loose,
+              slotIx,
+              slotKp,
+              slotK,
+              looseKp,
+              n0,
+              adj,
+              adjSeen,
+            )
+            const toN = axEnd(
+              x,
+              false,
+              p,
+              st,
+              sts,
+              loose,
+              slotIx,
+              slotKp,
+              slotK,
+              looseKp,
+              n0,
+              adj,
+              adjSeen,
+            )
+            for a in fromN {
+              for b in toN {
+                if adjAdd(adj, adjSeen, a, b) { work.push(a) }
+              }
+            }
+            if axCtrAt(x, true) == p && axCtrAt(x, false) == p {
+              // Both ends through `p`: this site's slot meets every site's at the other end.
+              const fromAll = axEndAll(
+                x,
+                true,
+                sts,
+                loose,
+                slotIx,
+                slotKp,
+                slotK,
+                looseKp,
+                n0,
+                adj,
+                adjSeen,
+              )
+              const toAll = axEndAll(
+                x,
+                false,
+                sts,
+                loose,
+                slotIx,
+                slotKp,
+                slotK,
+                looseKp,
+                n0,
+                adj,
+                adjSeen,
+              )
+              for a in fromN {
+                for b in toAll {
+                  if adjAdd(adj, adjSeen, a, b) { work.push(a) }
+                }
+              }
+              for a in fromAll {
+                for b in toN {
+                  if adjAdd(adj, adjSeen, a, b) { work.push(a) }
+                }
+              }
+            }
+          }
+          for cr in crOf[p] ?? [] {
+            const q = slotNode(
+              st,
+              crAxK[cr],
+              crPlace[cr],
+              slotIx,
+              slotKp,
+              slotK,
+              looseKp,
+              n0,
+              adj,
+              adjSeen,
+            )
+            const at = pts[q] ?? []
+            if !i32ListHas(at, mix[cr]) {
+              at.push(mix[cr])
+              pts[q] = at
+              work.push(q)
+            }
+          }
+          j = j + 1
+        }
+      }
+      for q in adj[p] ?? [] {
+        const tp = pts[q] ?? []
+        const ts = sts[q] ?? []
+        const g1 = addAll(tp, pts[p] ?? [])
+        const g2 = addAll(ts, sts[p] ?? [])
+        if g1 { pts[q] = tp }
+        if g2 { sts[q] = ts }
+        if g1 || g2 { work.push(q) }
+      }
+    }
+    // Accesses through a container that holds no site take their class's slot, as R1 did.
+    let grew = false
+    let x = 0
+    while x < axEdge.length {
+      if !axRelevant(x, rel) {
+        x = x + 1
+        continue
+      }
+      for cc in [axCtrAt(x, true), axCtrAt(x, false)] {
+        if cc >= 0 && (sts[cc] ?? []).length == 0 && !(loose[cc] ?? false) {
+          loose[cc] = true
+          grew = true
+          sitelessAccesses = sitelessAccesses + 1
+        }
+      }
+      x = x + 1
+    }
+    if !grew { break }
+    x = 0
+    while x < axEdge.length {
+      if !axRelevant(x, rel) {
+        x = x + 1
+        continue
+      }
+      const fc = axCtrAt(x, true)
+      const tc = axCtrAt(x, false)
+      const fl = fc >= 0 && (loose[fc] ?? false)
+      const tl = tc >= 0 && (loose[tc] ?? false)
+      if fl || tl {
+        const eix = axEdge[x]
+        const fk = if fl { endKp(x, true) } else { -1 }
+        const tk = if tl { endKp(x, false) } else { -1 }
+        if fk >= 0 {
+          looseSlot(
+            find(fk),
+            axKidAt(x, true),
+            fk,
+            slotKp,
+            slotK,
+            looseKp,
+            n0,
+            adj,
+            adjSeen,
+          )
+        }
+        if tk >= 0 {
+          looseSlot(
+            find(tk),
+            axKidAt(x, false),
+            tk,
+            slotKp,
+            slotK,
+            looseKp,
+            n0,
+            adj,
+            adjSeen,
+          )
+        }
+        const fromN = if fc < 0 {
+          [eFrom[eix]]
+        } else if fl {
+          if fk >= 0 { [fk] } else { [] }
+        } else {
+          axEndAll(
+            x,
+            true,
+            sts,
+            loose,
+            slotIx,
+            slotKp,
+            slotK,
+            looseKp,
+            n0,
+            adj,
+            adjSeen,
+          )
+        }
+        const toN = if tc < 0 {
+          [eTo[eix]]
+        } else if tl {
+          if tk >= 0 { [tk] } else { [] }
+        } else {
+          axEndAll(
+            x,
+            false,
+            sts,
+            loose,
+            slotIx,
+            slotKp,
+            slotK,
+            looseKp,
+            n0,
+            adj,
+            adjSeen,
+          )
+        }
+        for a in fromN {
+          for b in toN {
+            if adjAdd(adj, adjSeen, a, b) { work.push(a) }
+          }
+        }
+      }
+      x = x + 1
+    }
+    for p in pts.keys() { work.push(p) }
+    for p in sts.keys() { work.push(p) }
+  }
+  return pts
+}
+
+// The container classes whose slots, at any depth, carry a member under the class-level reach:
+// a site or access of any other class moves no function, so the site reach skips it.
+export function relevantClasses(): {[i32]: boolean} {
+  const cls = reachSets(false)
+  const rel: {[i32]: boolean} = Map()
+  const done: {[i32]: boolean} = Map()
+  // Kid edges reversed, so a carrying class marks every class holding it.
+  const holders: {[i32]: i32[]} = Map()
+  const work: i32[] = []
+  let p = 0
+  while p < ufParent.length {
+    const r = find(p)
+    if !(done[r] ?? false) {
+      done[r] = true
+      for q in classKids(r) {
+        const qr = find(q)
+        const l = holders[qr] ?? []
+        l.push(r)
+        holders[qr] = l
+        if (cls[q] ?? []).length > 0 && !(rel[r] ?? false) {
+          rel[r] = true
+          work.push(r)
+        }
+      }
+    }
+    p = p + 1
+  }
+  while work.length > 0 {
+    const r = work.pop()
+    for h in holders[r] ?? [] {
+      if !(rel[h] ?? false) {
+        rel[h] = true
+        work.push(h)
+      }
+    }
+  }
+  return rel
+}
+
+// Whether access `x`'s container, at either end, is of a class `relevantClasses` keeps.
+export function axRelevant(x: i32, rel: {[i32]: boolean}): boolean {
+  const fc = axCtrAt(x, true)
+  const tc = axCtrAt(x, false)
+  return (fc >= 0 && (rel[find(fc)] ?? false))
+    || (tc >= 0 && (rel[find(tc)] ?? false))
+}
+
+// Adds edge `a` to `b` once; answers whether it is new.
+export function adjAdd(
+  adj: {[i32]: i32[]},
+  seen: {[i64]: boolean},
+  a: i32,
+  b: i32,
+): boolean {
+  if a == b { return false }
+  const k = (a as i64) * 4294967296 + (b as i64)
+  if seen[k] ?? false { return false }
+  seen[k] = true
+  const l = adj[a] ?? []
+  l.push(b)
+  adj[a] = l
+  return true
+}
+
+// The node of slot `k` of site `st`, first reached through class slot `kp`; a slot of a class
+// whose accesses fall back to its class slot meets that slot both ways.
+export function slotNode(
+  st: i32,
+  k: string,
+  kp: i32,
+  slotIx: {[string]: i32},
+  slotKp: i32[],
+  slotK: string[],
+  looseKp: {[string]: i32},
+  n0: i32,
+  adj: {[i32]: i32[]},
+  seen: {[i64]: boolean},
+): i32 {
+  const key = i32ToStr(st) + "|" + k
+  const got = slotIx[key] ?? -1
+  if got >= 0 { return n0 + got }
+  const j = slotKp.length
+  slotIx[key] = j
+  slotKp.push(kp)
+  slotK.push(k)
+  const lk = if kp < 0 { -1 } else { looseKp[i32ToStr(find(kp)) + "|" + k] ?? -1 }
+  if lk >= 0 {
+    adjAdd(adj, seen, lk, n0 + j)
+    adjAdd(adj, seen, n0 + j, lk)
+  }
+  return n0 + j
+}
+
+// Class slot `kp` (slot `k` of class `root`) takes the accesses of a container holding no site:
+// it meets every site slot of its class and name both ways.
+export function looseSlot(
+  root: i32,
+  k: string,
+  kp: i32,
+  slotKp: i32[],
+  slotK: string[],
+  looseKp: {[string]: i32},
+  n0: i32,
+  adj: {[i32]: i32[]},
+  seen: {[i64]: boolean},
+) {
+  const key = i32ToStr(root) + "|" + k
+  if kp < 0 || (looseKp[key] ?? -1) >= 0 { return 0 }
+  looseKp[key] = kp
+  let j = 0
+  while j < slotKp.length {
+    if slotK[j] == k && slotKp[j] >= 0 && find(slotKp[j]) == root {
+      adjAdd(adj, seen, kp, n0 + j)
+      adjAdd(adj, seen, n0 + j, kp)
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+// The nodes at one end (`from`) of access `x` when site `st` reaches container `p`: a plain
+// place, this site's slot when the end is through `p`, else the slot of each site its container
+// holds.
+export function axEnd(
+  x: i32,
+  from: boolean,
+  p: i32,
+  st: i32,
+  sts: {[i32]: i32[]},
+  loose: {[i32]: boolean},
+  slotIx: {[string]: i32},
+  slotKp: i32[],
+  slotK: string[],
+  looseKp: {[string]: i32},
+  n0: i32,
+  adj: {[i32]: i32[]},
+  seen: {[i64]: boolean},
+): i32[] {
+  const cc = axCtrAt(x, from)
+  const eix = axEdge[x]
+  const plain = if from { eFrom[eix] } else { eTo[eix] }
+  if cc < 0 { return [plain] }
+  if cc != p {
+    return axEndAll(
+      x,
+      from,
+      sts,
+      loose,
+      slotIx,
+      slotKp,
+      slotK,
+      looseKp,
+      n0,
+      adj,
+      seen,
+    )
+  }
+  const k = axKidAt(x, from)
+  return [
+    slotNode(
+      st,
+      k,
+      endKp(x, from),
+      slotIx,
+      slotKp,
+      slotK,
+      looseKp,
+      n0,
+      adj,
+      seen,
+    ),
+  ]
+}
+
+// The class slot at one end of access `x`: the slot place itself, or for a copy, which names the
+// containers, their class's slot (-1 when the class has none).
+export function endKp(x: i32, from: boolean): i32 {
+  const eix = axEdge[x]
+  const plain = if from { eFrom[eix] } else { eTo[eix] }
+  if isSlotPlace(plain) { return plain }
+  return classKid(plain, axKidAt(x, from))
+}
+
+// The nodes at one end of access `x` over every site its container holds (its class slot too when
+// the container holds none).
+export function axEndAll(
+  x: i32,
+  from: boolean,
+  sts: {[i32]: i32[]},
+  loose: {[i32]: boolean},
+  slotIx: {[string]: i32},
+  slotKp: i32[],
+  slotK: string[],
+  looseKp: {[string]: i32},
+  n0: i32,
+  adj: {[i32]: i32[]},
+  seen: {[i64]: boolean},
+): i32[] {
+  const cc = axCtrAt(x, from)
+  const eix = axEdge[x]
+  const plain = if from { eFrom[eix] } else { eTo[eix] }
+  if cc < 0 { return [plain] }
+  const k = axKidAt(x, from)
+  const out: i32[] = []
+  const kp = endKp(x, from)
+  for st in sts[cc] ?? [] {
+    out.push(slotNode(st, k, kp, slotIx, slotKp, slotK, looseKp, n0, adj, seen))
+  }
+  if (loose[cc] ?? false) && kp >= 0 { out.push(kp) }
+  return out
 }
