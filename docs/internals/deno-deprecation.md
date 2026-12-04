@@ -321,8 +321,8 @@ with the TS host). Split by subject:
   `tests/node/extern.ts` reads too. `tests/vl/support/` holds the harness (spawning `$VL_BIN`,
   scratch directories, `@log` lines, binaryen) and a wasm-section reader.
 - **The `tests/vl` CPU cap.** `tests/vl` stays under **60 CPU-s**, cold (`VL_NO_COMPILE_CACHE=1`).
-  Files that cost more go to a root of their own: `tests/vl-opt` (the costly per-PR files, a
-  `checks` step of its own) or `tests/vl-heavy` (sweep.yml's fnrep-shadow job, which runs only
+  Files that cost more go to a root of their own: `tests/vl-opt` (the `-O` builds and the costly
+  per-PR files, a `checks` step of its own, under **70 CPU-s** judged the same way) or `tests/vl-heavy` (sweep.yml's fnrep-shadow job, which runs only
   when the fnrep surface changes, and nightly).
   - Ruling (coordinator, 2026-12-04): the cap is judged by a standalone cold run of
     `scripts/vl-test.sh` on a quiet box, never by gate.sh's `vl tests` row, which shares the CPU
@@ -334,6 +334,11 @@ with the TS host). Split by subject:
     from many emit files, so a path trigger in `tests/vl-heavy` would miss a PR that changes rep
     output indirectly, and a third root would be wiring for no gain; the cost is affordable
     against the gate's ~1,100 CPU-s budget.
+  - Ruling (coordinator, 2026-12-04): the charters are `tests/vl`, no `-O` build, and
+    `tests/vl-opt`, `-O` builds and costly per-PR files, with a stop line of its own at 70 CPU-s
+    (standalone, cold, the median of quiet runs). `extern_global`, `extern_link`,
+    `view_descriptor_melt` and `cli_build_stdout` moved there by that charter; both roots run in
+    `checks` on every PR, so where a file sits moves no coverage, only which cap it counts against.
 
 ### J3 — build/dev scripts
 - **`gen-std` — DONE (2026-12-03):** `scripts/gen-std.vl` replaces `scripts/gen-std.ts` (ported
