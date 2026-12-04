@@ -1,4 +1,5 @@
 import { irDce } from "./ir_dce"
+import { injectRecArm, injectRecCopyArm, injectRecRow } from "./ir_union"
 import { fnrepResultTyOf } from "./fnrep_state"
 import { fnPosHeader, fnPosHeaderOn, gInstShadow } from "./inst_src"
 import {
@@ -301,6 +302,7 @@ import {
   recValRetag,
   repNullRefFits,
   sIf,
+  RMakeRec,
 } from "./ir"
 import {
   boxListRetag,
@@ -639,6 +641,7 @@ import {
   nullInstanceIsResult,
   scalarAtomNameOfKind,
   variantCoerceArmOf,
+  misarmedBoxFail,
 } from "./emit_plan_union"
 import {
   AtomEqPlan,
@@ -13702,7 +13705,7 @@ function boxTempIn(
     }
     return repTemp(b, { nnV: v, nnPay: false, nnAt: ix }, ix, dst)
   }
-  let p = holeBoxPlanOf(ix, uTy, ibFnIx)
+  let p = recRepPlan(b, holeBoxPlanOf(ix, uTy, ibFnIx), v, ix, uTy)
   // A call that never returns has no value to box: its temp takes the box's rep, its consumer's,
   // as legacy writes the call alone (`callIsNever`).
   if neverCallTempIn(b, v) {
@@ -13741,7 +13744,7 @@ function boxTempIn(
   // legacy's box writes (its null box tag is the program's, whatever the record names).
   const dTy = repTyOf(dst)
   if p.hbArm == "ladder" && dTy >= 0 && dTy != uTy {
-    const rp = holeBoxPlanOf(ix, dTy, ibFnIx)
+    const rp = recRepPlan(b, holeBoxPlanOf(ix, dTy, ibFnIx), v, ix, dTy)
     if rp.hbArm != "ladder" {
       p = rp
       uTy = dTy
@@ -13753,7 +13756,7 @@ function boxTempIn(
   const a0 = nodeAt(unwrapParen(ix))
   if p.hbArm == "ladder" && a0 is BinExpr && a0.binOp == "=" {
     const tgt = unwrapParen(a0.binLeft)
-    const tp = if tgt >= 0 && tgt < P.nodes.length && nodeAt(tgt) is Ident { holeBoxPlanOf(tgt, uTy, ibFnIx) } else { p }
+    const tp = if tgt >= 0 && tgt < P.nodes.length && nodeAt(tgt) is Ident { recRepPlan(b, holeBoxPlanOf(tgt, uTy, ibFnIx), v, tgt, uTy) } else { p }
     if tp.hbArm == "atom" {
       p = tp
       pAt = tgt
@@ -13831,6 +13834,31 @@ function boxTempIn(
   )
 }
 
+// Plan `p` with a `recRep` arm decided by built record `v`'s rep and type (`injectRecArm`): the arm
+// it is boxed under as itself, else the arm it is copied onto (`injectRecCopyArm`), else the
+// ladder. A row that extends another arm than the rule's is refused (D18089).
+function recRepPlan(b: i32[], p: HoleBox, v: Opnd, ix: i32, uTy: i32): HoleBox {
+  if p.hbArm != "recRep" { return p }
+  const ladder: HoleBox = { hbArm: "ladder", hbKind: -1, hbSrc: -1 }
+  const r = irBOpRep(v)
+  const st = if v is OVar && v.ov >= 0 && v.ov < ib.irVars.length { ib.irVars[v.ov].vTy } else { repTyOf(r) }
+  const fr = letRhsIn(b, b.length, v)
+  const built = if fr != null && fr is RMakeRec { if fr.mrRow >= 0 { fr.mrRow } else { fr.mrBuiltRow } } else { -1 }
+  const a = injectRecArm(r, st, uTy, built)
+  if a >= 0 {
+    const rp: HoleBox = { hbArm: "rec", hbKind: a, hbSrc: -1 }
+    return rp
+  }
+  if a == -2 {
+    misarmedBoxFail(st, injectRecRow(r), uTy, ix)
+    return ladder
+  }
+  const c = injectRecCopyArm(injectRecRow(r), st, uTy)
+  if c < 0 { return ladder }
+  const cp: HoleBox = { hbArm: "recCopy", hbKind: c, hbSrc: -1 }
+  return cp
+}
+
 // Whether plan `p` boxes at a wide number atom with no source kind: the value is taken to the
 // atom's width first (`asgAtomValue`).
 function wideAtomPlan(p: HoleBox): boolean {
@@ -13857,7 +13885,7 @@ function boxPlanWhy(p: HoleBox, v: Opnd, ix: i32): string {
     "atomAsStr" => repNodeAt(r) is RAtom
     "nulNiche" => refNullable(r) || strNullable(r)
     "nulBool" => repBoolNiche(r)
-    "rec" | "obj" | "recCopy" => repNodeAt(r) is RRecord
+    "rec" | "obj" | "recCopy" | "recRep" => repNodeAt(r) is RRecord
     "refList" | "atomList" | "armLit" => repNodeAt(r) is RList
     // A scalar map read is built as the probe's own box (`mapGetAt`), which this plan writes as is.
     "mapScalar" => boxedNullable(r)
@@ -19832,6 +19860,7 @@ function memberBoxTagOf(kr: i32, vr: i32): i32 {
       "nulBool" |
       "obj" |
       "recCopy" |
+      "recRep" |
       "numRebox" |
       "narrowBox" |
       "armLit" |

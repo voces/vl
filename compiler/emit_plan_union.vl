@@ -423,7 +423,6 @@ import {
   mapExactHeldTyOf,
   mapReadScalarBoxKind,
   memReadBoxAmbiguous,
-  unionArmLandingForStructExpr,
   unionArmVariantForObj,
   unionArmVariantForStructExpr,
 } from "./emit_value_sites"
@@ -2125,6 +2124,7 @@ export type HoleBoxArm = "null"
   | "rec"
   | "obj"
   | "recCopy"
+  | "recRep"
   | "numRebox"
   | "narrowBox"
   | "refList"
@@ -2236,6 +2236,16 @@ export function holeBoxPlanOf(exprIx: i32, unionTy: i32, fnIx: i32): HoleBox {
   if bare is Ident && isNullTy(nodeTyIxOf(bareIx)) {
     return holeBox("null", -1, -1)
   }
+  // A record that cannot be null and is built elsewhere is boxed under the arm its rep and type
+  // take, which the IR decides once the value is built (`injectRecArm`).
+  if (
+    !(bare is ObjLit)
+    && (exprVariantIndex(exprIx, fnIx) >= 0 || structIndexOfExpr(exprIx, fnIx) >= 0)
+    && !nodeTyIsNullable(bareIx)
+    && !tyBearsNull(nodeTyAt(bareIx, fnIx))
+  ) {
+    return holeBox("recRep", -1, -1)
+  }
   // `emitUnionArmValueBox`'s two plain rungs: a record boxed as itself under its arm.
   const rv = recArmPlainOf(unionTy, exprIx, fnIx)
   if rv >= 0 { return holeBox("rec", rv, -1) }
@@ -2278,17 +2288,6 @@ export function holeBoxPlanOf(exprIx: i32, unionTy: i32, fnIx: i32): HoleBox {
     && !tyBearsNull(nodeTyAt(bareIx, fnIx))
   ) {
     return holeBox("rec", sv, -1)
-  }
-  // `emitUnionCoerceRecord`'s copy rungs: a record at another row, copied field by field onto the
-  // arm it matches or lands on (`emitStructExprAsVariantBox`), then boxed under that arm.
-  const cv = recCopyArmOf(unionTy, exprIx, fnIx)
-  if (
-    cv >= 0
-    && !(bare is ObjLit)
-    && !nodeTyIsNullable(bareIx)
-    && !tyBearsNull(nodeTyAt(bareIx, fnIx))
-  ) {
-    return holeBox("recCopy", cv, -1)
   }
   // `emitUnionMapArmBox`'s nullable rung: a `M | null` under its map arm's tag, or the null box.
   if (
@@ -2699,17 +2698,6 @@ export function nulBoolBoxesInto(
   return exprNulBool(nnIx, fnIx)
     && unionSetHasNullTy(unionKey, unionTy)
     && vbHeapIdxOfKind(1) >= 0
-}
-
-// The arm `emitUnionCoerceRecord` copies record `exprIx` onto before boxing it into `unionTy`: the
-// arm its layout matches, else the one its row lands on; -1 for a value with no row or no such arm.
-function recCopyArmOf(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
-  if !exprStruct(exprIx, fnIx) || structIndexOfExpr(exprIx, fnIx) < 0 {
-    return -1
-  }
-  const rb = unionArmVariantForStructExpr(unionTy, exprIx, fnIx)
-  if rb >= 0 { return rb }
-  return unionArmLandingForStructExpr(unionTy, exprIx, fnIx)
 }
 
 // The arm whose variant heap struct value `exprIx` is on, which `emitUnionCoerceRecord` boxes it
@@ -4457,7 +4445,7 @@ function misarmedText(st: i32, row: i32, unionTy: i32): string {
 
 // The arm among `arms` struct row `row` extends that extends every other one it extends: the
 // nearest on its supertype chain; -1 where it extends none.
-function deepestArmOfRow(row: i32, arms: i32[]): i32 {
+export function deepestArmOfRow(row: i32, arms: i32[]): i32 {
   const cs: i32[] = []
   for t in arms {
     if t >= 0 && t < uTags.length && rowExtendsVariant(row, t) { cs.push(t) }
