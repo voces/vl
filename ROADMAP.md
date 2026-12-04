@@ -98,9 +98,9 @@ Owners and parkings are a coordinator ruling (2026-12-04).
 | `union-arms` | UNION-1 | U5–U9 of the unboxing design |
 | `rep`, `ir-verify` | VERIFY-1 | B1b: one `repValtype` over an exhaustive `RepNode` match; the verifier checks every move |
 | `built-ty` | VERIFY-1 | B1a, parked behind INST (instances keyed by the adopted type); comparison operands join the delivery relation |
-| `ir-closed` | unassigned | the TOTAL ratchets: refusal templates, legacy names `ir_build.vl` imports |
-| `stackify` | START-2 | K1 strict ANF behind a flag, K2 the stackify pass |
-| `oracle` | lane 8 (CLAUSE-1 + ORACLE) | the function-value and instance generator in a gate |
+| `ir-closed` | DENO-7 (the TOTAL lane) | the TOTAL ratchets: refusal templates, legacy names `ir_build.vl` imports |
+| `stackify` | STACK-1 | K1 strict ANF behind a flag, K2 the stackify pass |
+| `oracle` | ORACLE-1 | the function-value and instance generator in a gate |
 | `list-elem-fact` | ISSUES-7, with FNREP-9 | built as the second client of FNREP's class analysis. Acceptance: D18040, D18396, D18423, D18425, D18428, D18434, D18437, D18438, D18439, D18441, D18447, D18451, D18452 |
 | `op-admission` | ISSUES-9 | the string-literal-union Rule A is its first row; ISSUES-8's `isEquatable` and UNION-1's U7b consume it. Acceptance: D18054, D18147, D18179, D18214, D18483, D18484, D18486, D18487 |
 | `eq-plan` | ISSUES-8 | the equality plan as ruled (DECISIONS, "Equality is one IR op lowered by recursion on the operands' reps"). Acceptance: D18436, D18461, D18480, D18481, D18482 |

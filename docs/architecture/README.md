@@ -6,11 +6,14 @@ fact guarantees. This page is level 0: what the compiler is, its pipeline, its c
 structures, and the table of mechanisms. Each mechanism has a level-1 page with the spec; a
 mechanism that needs depth is a folder whose pages under it are level 2.
 
-The spec is normative. When the code and a page disagree, one of them is a defect: either the code
-breaks the invariant (the page's status and gaps say so), or the page is wrong and changes in the
-same PR as the code. What VL programs mean is the language specification (`docs/spec/`); why a
-choice was made is `DECISIONS.md`; the order of work is `ROADMAP.md`; defects are rows in
-`docs/internals/inventory/`.
+**The language spec and this spec.** `docs/spec/` is normative for what VL programs mean; this
+directory is how the compiler implements it. Links go one way, from here to the spec: the language
+spec never names a mechanism. A refusal cites the spec rule it enforces.
+
+This directory is normative for the implementation. When the code and a page disagree, one of them
+is a defect: either the code breaks the invariant (the page's status and gaps say so), or the page
+is wrong and changes in the same PR as the code. Why a choice was made is `DECISIONS.md`; the
+order of work is `ROADMAP.md`; defects are rows in `docs/internals/inventory/`.
 
 ## 1. What the compiler guarantees
 
