@@ -1,0 +1,326 @@
+// Every in-place write in `compiler/emit_mono.vl` that re-points a function slot (`fnStmts[i]`,
+// `fnParent[i]`) or rewrites `.fnRet`/`.fnName` tells `buildFnMap` within three lines above it
+// (`buildFnMapNoteFnSlotWrite()`, or the row note for its own slot), or carries
+// `// arena-tick exempt: <reason>` on one of the two lines above. A write is a line whose code
+// (comments stripped, quote-aware) is not a declaration and assigns through a field or an index.
+// Each scanner is shown red on a control every run.
+
+import { fail, it } from "std:test"
+import { IoError, readTextFile } from "std:fs"
+import { indexOfFrom, join, split, trim } from "std:str"
+import { env } from "./support/harness"
+
+const EXEMPT_WINDOW = 2
+const NOTE_WINDOW = 3
+const EXEMPT_MARK = "arena-tick exempt:"
+const SLOT_NOTE_CALL = "buildFnMapNoteFnSlotWrite("
+const SLOT_ROW_NOTE_CALL = "buildFnMapNoteFnStmtWrite("
+const PARENT_NOTE_CALL = "buildFnMapNoteFnParentWrite("
+
+function isIdent(c: i32): boolean {
+  return (c >= 48 && c <= 57)
+    || (c >= 65 && c <= 90)
+    || (c >= 97 && c <= 122)
+    || c == 95
+}
+
+function isIdentStart(c: i32): boolean {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+function isSpace(c: i32): boolean { return c == 32 || c == 9 }
+
+// The code half of a line: everything before an unquoted `//`.
+function stripComment(line: string): string {
+  let inStr = false
+  let i = 0
+  while i < line.length {
+    const c = line[i]
+    if inStr && c == 92 {
+      i = i + 2
+      continue
+    }
+    if c == 34 {
+      inStr = !inStr
+    } else if !inStr && c == 47 && i + 1 < line.length && line[i + 1] == 47 {
+      return line.slice(0, i)
+    }
+    i = i + 1
+  }
+  return line
+}
+
+// A binding rather than a write: the line opens with `const`, `let` or `export`.
+function isDecl(code: string): boolean {
+  const t = trim(code)
+  for kw in ["const", "let", "export"] {
+    if t.length >= kw.length && t.slice(0, kw.length) == kw {
+      if t.length == kw.length || !isIdent(t[kw.length]) { return true }
+    }
+  }
+  return false
+}
+
+// The start of the `[` matching the `]` at `close`, with no `]` between; -1 when there is none.
+function openOf(code: string, close: i32): i32 {
+  let k = close - 1
+  while k >= 0 {
+    if code[k] == 93 { return -1 }
+    if code[k] == 91 { return k }
+    k = k - 1
+  }
+  return -1
+}
+
+// The left side's last part for the `=` at `eq`: "[" for an index, ".name" for a field, or ""
+// when the `=` is a comparison or assigns to a bare name. `base` is set to where that part starts.
+type Lhs = { kind: string, word: string, at: i32 }
+
+function lhsOf(code: string, eq: i32): Lhs {
+  const none: Lhs = { kind: "", word: "", at: -1 }
+  if eq + 1 < code.length && code[eq + 1] == 61 { return none }
+  let k = eq - 1
+  while k >= 0 && isSpace(code[k]) { k = k - 1 }
+  if k < 0 { return none }
+  if code[k] == 93 {
+    const o = openOf(code, k)
+    if o < 0 { return none }
+    let w = o - 1
+    while w >= 0 && isSpace(code[w]) { w = w - 1 }
+    let s = w
+    while s >= 0 && isIdent(code[s]) { s = s - 1 }
+    return { kind: "[", word: code.slice(s + 1, w + 1), at: o }
+  }
+  if !isIdent(code[k]) { return none }
+  let s = k
+  while s >= 0 && isIdent(code[s]) { s = s - 1 }
+  if s < 0 || code[s] != 46 { return none }
+  const name = code.slice(s + 1, k + 1)
+  if !isIdentStart(name[0]) { return none }
+  return { kind: ".", word: name, at: s }
+}
+
+// A write through a field or an index, the `=` not part of a comparison.
+function isWrite(code: string): boolean {
+  let from = 0
+  while true {
+    const eq = indexOfFrom(code, "=", from)
+    if eq < 0 { return false }
+    from = eq + 1
+    if eq > 0 && code[eq - 1] == 61 { continue }
+    const l = lhsOf(code, eq)
+    if l.kind == "." && l.at > 0 {
+      const c = code[l.at - 1]
+      if isIdent(c) || c == 93 || c == 41 { return true }
+    } else if l.kind == "[" && l.at > 0 {
+      const c = code[l.at - 1]
+      if isIdent(c) || c == 93 || c == 41 { return true }
+    }
+  }
+}
+
+// The word before `at`, ignoring spaces, is `name` and starts at a word boundary.
+function precededBy(code: string, at: i32, name: string): boolean {
+  let w = at - 1
+  while w >= 0 && isSpace(code[w]) { w = w - 1 }
+  const s = w + 1 - name.length
+  if s < 0 || code.slice(s, w + 1) != name { return false }
+  return s == 0 || !isIdent(code[s - 1])
+}
+
+// A slot write: `fnStmts[..] =` / `fnParent[..] =`, or `.fnRet =` / `.fnName =`.
+function isSlotWrite(code: string): boolean {
+  let from = 0
+  while true {
+    const eq = indexOfFrom(code, "=", from)
+    if eq < 0 { return false }
+    from = eq + 1
+    if eq > 0 && code[eq - 1] == 61 { continue }
+    const l = lhsOf(code, eq)
+    if l.kind == "[" {
+      if (
+        precededBy(code, l.at, "fnStmts")
+        || precededBy(code, l.at, "fnParent")
+      ) {
+        return true
+      }
+    } else if l.kind == "." {
+      if l.word == "fnRet" || l.word == "fnName" { return true }
+    }
+  }
+}
+
+// `name` followed (after spaces) by `[`, at a word boundary, anywhere in `code`.
+function indexes(code: string, name: string): boolean {
+  let from = 0
+  while true {
+    const k = indexOfFrom(code, name, from)
+    if k < 0 { return false }
+    from = k + 1
+    if k > 0 && isIdent(code[k - 1]) { continue }
+    let j = k + name.length
+    while j < code.length && isSpace(code[j]) { j = j + 1 }
+    if j < code.length && code[j] == 91 { return true }
+  }
+}
+
+type Hit = {
+  line: i32,
+  text: string,
+  exempt: string,
+  hasExempt: boolean,
+  repoints: boolean,
+  slotNoted: boolean,
+}
+
+function classify(lines: string[]): Hit[] {
+  const hits: Hit[] = []
+  let i = 0
+  while i < lines.length {
+    const code = stripComment(lines[i])
+    if !isDecl(code) && isWrite(code) {
+      let mark = ""
+      let hasMark = false
+      let b = i - EXEMPT_WINDOW
+      if b < 0 { b = 0 }
+      while b < i {
+        if !hasMark && lines[b].includes(EXEMPT_MARK) {
+          hasMark = true
+          const at = indexOfFrom(lines[b], EXEMPT_MARK, 0)
+          mark = trim(lines[b].slice(at + EXEMPT_MARK.length, lines[b].length))
+        }
+        b = b + 1
+      }
+      const stmts = indexes(code, "fnStmts")
+      const parent = indexes(code, "fnParent")
+      let noted = false
+      let a = i - NOTE_WINDOW
+      if a < 0 { a = 0 }
+      while a < i {
+        const l = lines[a]
+        if (
+          l.includes(SLOT_NOTE_CALL)
+          || (stmts && l.includes(SLOT_ROW_NOTE_CALL))
+          || (parent && l.includes(PARENT_NOTE_CALL))
+        ) {
+          noted = true
+        }
+        a = a + 1
+      }
+      hits.push(
+        {
+          line: i + 1,
+          text: trim(lines[i]),
+          exempt: mark,
+          hasExempt: hasMark,
+          repoints: isSlotWrite(code),
+          slotNoted: noted,
+        },
+      )
+    }
+    i = i + 1
+  }
+  return hits
+}
+
+it(
+  "mono arena tick: every function-slot write tells buildFnMap or is named exempt",
+  () => {
+    const s = env("VL_STD")
+    const path = s.slice(0, s.length - 4) + "/compiler/emit_mono.vl"
+    const src = readTextFile(path)
+    if src is IoError { fail("could not read " + path) }
+    const hits = classify(split(src, "\n"))
+    // A classifier that matched nothing would pass silently forever; the floor is well under
+    // the sites standing today, so it fails only on a broken pattern.
+    if hits.length < 8 {
+      fail(
+        "the in-place-write pattern found \{hits.length} site(s) in compiler/emit_mono.vl; want at least 8. Either the file lost most of its writes or the pattern stopped matching; check the pattern first.",
+      )
+    }
+    const unslotted: string[] = []
+    const mute: string[] = []
+    for h in hits {
+      if h.repoints && !h.slotNoted && !h.hasExempt {
+        unslotted.push("  emit_mono.vl:\{h.line}  \{h.text}")
+      }
+      if h.hasExempt && h.exempt.length == 0 {
+        mute.push("  emit_mono.vl:\{h.line}  \{h.text}")
+      }
+    }
+    if unslotted.length > 0 {
+      fail(
+        "\{unslotted.length} function-slot write(s) in compiler/emit_mono.vl do not tell buildFnMap:\n"
+          + join(unslotted, "\n")
+          + "\n\nbuildFnMap resumes on the fnStmts prefix between two monoRegisterInstance calls, and its row comes off P.nodes[fnStmts[i]] and fnParent[i]; so re-pointing either must call \{SLOT_NOTE_CALL}) within \{NOTE_WINDOW} lines ABOVE the write.",
+      )
+    }
+    if mute.length > 0 {
+      fail(
+        "\{mute.length} \"\{EXEMPT_MARK}\" line(s) in compiler/emit_mono.vl carry no reason:\n"
+          + join(mute, "\n")
+          + "\n\nThe marker is the claim that buildFnMap cannot see this write, and the next reader has to be able to check it.",
+      )
+    }
+  },
+)
+
+it(
+  "mono arena tick: the scanner reports a slot write that does not tell buildFnMap (control)",
+  () => {
+    const control = [
+      "  fnStmts[tSlot] = clone",
+      "  k = k + 1",
+      "  buildFnMapNoteFnSlotWrite()",
+      "  fnParent[msl] = instFe",
+      "  k = k + 1",
+      "  cal.identName = specName",
+      "  k = k + 1",
+      "  fn.fnRet = synthTypeRef(nm, -1)",
+      "  k = k + 1",
+      "  buildFnMapNoteFnStmtWrite(origFe, nfn)",
+      "  fnStmts[origFe] = nfn",
+      "  k = k + 1",
+      "  buildFnMapNoteFnStmtWrite(origFe, nfn)",
+      "  fnParent[origFe] = instFe",
+      "  k = k + 1",
+      "  buildFnMapNoteFnStmtWrite(origFe, nfn)",
+      "  fn.fnName = nm",
+      "  k = k + 1",
+    ]
+    const got: string[] = []
+    for h in classify(control) {
+      let tag = "n/a"
+      if h.repoints {
+        tag = "UNNOTED"
+        if h.slotNoted { tag = "noted" }
+      }
+      got.push("\{h.line}:\{tag}")
+    }
+    const want = [
+      "1:UNNOTED", "4:noted", "6:n/a", "8:UNNOTED", "11:noted", "14:UNNOTED",
+      "17:UNNOTED",
+    ]
+    if join(got, " ") != join(want, " ") {
+      fail(
+        "the slot scanner mis-read its own control; want [\{join(want, ", ")}], got [\{join(got, ", ")}]. A classifier blind to an untold slot write cannot guard the resume.",
+      )
+    }
+  },
+)
+
+it(
+  "mono arena tick: a `//` inside a string literal is not a comment (control)",
+  () => {
+    const hits = classify(
+      ["  nd.identName = \"a//b\"", "  // nd.identName = \"dead\""],
+    )
+    if hits.length != 1 || hits[0].line != 1 {
+      const got: string[] = []
+      for h in hits { got.push("\{h.line}:\{h.text}") }
+      fail(
+        "comment stripping is wrong; want exactly the line-1 write, got [\{join(got, ", ")}]",
+      )
+    }
+  },
+)
