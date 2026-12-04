@@ -1,0 +1,178 @@
+// scripts/ci-published-seed.sh hands a green master CI run's proven seed to publish-seed.yml.
+// A round trip installs the fixpoint and the published form where the publish reads them. The
+// controls: a missing bundle, a checksum mismatch, an extra file and a dispatch with no run id
+// each print `reused=false`, exit 0 and leave build/ and the publish dir untouched, so the
+// workflow runs its full path. Fake seeds are files whose bytes are their names.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IoError, ensureDir, readTextFile } from "std:fs"
+import { trim } from "std:str"
+import { env, runIn, scratchDir, writeIn } from "../vl/support/harness"
+
+type Res = { code: i32, out: string }
+
+function script(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4) + "/scripts/ci-published-seed.sh"
+}
+
+function sh(dir: string, cmd: string): Res {
+  const r = runIn(dir, ["sh", "-c", cmd])
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+// `ci-published-seed.sh <args>` from `dir`, publishing into `dir`/pub.
+function run(dir: string, args: string): Res {
+  return sh(
+    dir,
+    "PUBLISH_DIR=\"$PWD/pub\" GITHUB_OUTPUT= bash '"
+      + script()
+      + "' "
+      + args,
+  )
+}
+
+function readOr(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError { return "<absent>" }
+  return t
+}
+
+function expect(ok: boolean, what: string, got: string) {
+  if !ok { fail("want " + what + "\n  got: " + trim(got)) }
+}
+
+// A CI build/: the working seed PUB, derived from the fixpoint FIX its marker names.
+function packed(tag: string): string {
+  const dir = scratchDir("published-seed-" + tag)
+  ensureDir(dir + "/build")
+  writeIn(dir, "build/vl-compiler.wasm", "PUB")
+  writeIn(dir, "build/vl-compiler.fixpoint.wasm", "FIX")
+  const m = sh(
+    dir,
+    "printf 'vl-compiler.fixpoint.wasm %s\\n' \"$(sha256sum build/vl-compiler.fixpoint.wasm | cut -d' ' -f1)\" > build/vl-compiler.wasm.optimized",
+  )
+  expect(m.code == 0, "the marker written", m.out)
+  const r = run(dir, "pack")
+  expect(r.code == 0, "pack to exit 0", r.out)
+  return dir + "/build/published-seed.tar"
+}
+
+// A publish checkout whose build/ holds an older seed, OLD.
+function publisher(tag: string): string {
+  const dir = scratchDir("published-seed-pub-" + tag)
+  ensureDir(dir + "/build")
+  writeIn(dir, "build/vl-compiler.wasm", "OLD")
+  return dir
+}
+
+function refused(dir: string, r: Res, why: string) {
+  expect(r.code == 0, "exit 0 on a refusal", r.out)
+  expect(r.out.includes("reused=false"), "reused=false", r.out)
+  expect(r.out.includes(why), "the reason `" + why + "`", r.out)
+  expect(
+    readOr(dir + "/build/vl-compiler.wasm") == "OLD",
+    "build/ untouched",
+    r.out,
+  )
+  expect(
+    readOr(dir + "/pub/vl-compiler.wasm") == "<absent>",
+    "no published seed",
+    r.out,
+  )
+}
+
+// Unpack `bundle` into `dir`/t, apply `edit` there, and pack it back as `dir`/bad.tar.
+function tampered(dir: string, bundle: string, edit: string): string {
+  const r = sh(
+    dir,
+    "mkdir t && tar -xf '"
+      + bundle
+      + "' -C t && (cd t && "
+      + edit
+      + ") && tar -cf bad.tar -C t .",
+  )
+  expect(r.code == 0, "the tampered bundle built", r.out)
+  return dir + "/bad.tar"
+}
+
+it(
+  "published seed: a packed bundle installs the fixpoint and the published form",
+  () => {
+    const bundle = packed("a")
+    const dir = publisher("a")
+    const r = run(dir, "install '" + bundle + "'")
+    expect(r.code == 0 && r.out.includes("reused=true"), "reused=true", r.out)
+    expect(
+      readOr(dir + "/build/vl-compiler.wasm") == "FIX",
+      "build/ holds the fixpoint",
+      r.out,
+    )
+    expect(
+      readOr(dir + "/pub/vl-compiler.wasm") == "PUB",
+      "the publish dir holds the published form",
+      r.out,
+    )
+  },
+)
+
+it(
+  "published seed: pack refuses a working seed that is not --optimized",
+  () => {
+    const dir = scratchDir("published-seed-plain")
+    ensureDir(dir + "/build")
+    writeIn(dir, "build/vl-compiler.wasm", "PUB")
+    const r = run(dir, "pack")
+    expect(
+      r.code != 0 && r.out.includes("--optimized"),
+      "a refusal naming --optimized",
+      r.out,
+    )
+  },
+)
+
+it("published seed: a missing bundle runs the full path", () => {
+  const dir = publisher("b")
+  refused(dir, run(dir, "install nope.tar"), "no bundle")
+})
+
+it(
+  "published seed: a seed whose bytes differ from the manifest runs the full path",
+  () => {
+    const bundle = packed("c")
+    const dir = publisher("c")
+    refused(
+      dir,
+      run(
+        dir,
+        "install '" + tampered(dir, bundle, "printf X >> published.wasm") + "'",
+      ),
+      "checksum mismatch",
+    )
+  },
+)
+
+it(
+  "published seed: a bundle with a file the manifest does not name runs the full path",
+  () => {
+    const bundle = packed("d")
+    const dir = publisher("d")
+    refused(
+      dir,
+      run(dir, "install '" + tampered(dir, bundle, "printf E > extra.wasm") + "'"),
+      "not [",
+    )
+  },
+)
+
+it(
+  "published seed: a publish with no CI run (a dispatch) runs the full path",
+  () => {
+    const dir = publisher("e")
+    refused(dir, run(dir, "fetch '' published-seed-x"), "no CI run id")
+  },
+)

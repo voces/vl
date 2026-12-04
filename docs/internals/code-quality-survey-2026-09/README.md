@@ -17,7 +17,7 @@ named-argument resolver, the dead token fields, the gate table's time column, th
 diagnostic column base); the rest stand on the surveys' own measurements.
 
 A fourth survey covers the EDITOR layer — the VS Code language server and the browser
-playground — and is ranked on its own page: [lsp and playground](lsp-and-playground.md)
+playground — and is ranked on its own page: [lsp and playground](https://github.com/voces/vl/blob/182434809de3f58d6d28a78001a822c46a06ea2e/docs/internals/code-quality-survey-2026-09/lsp-and-playground.md)
 (surveyed at `aadacc574`). It is not folded into the ranking below because its rows are
 editor-latency and host-parity findings, not compiler ones; it carries its own tranches.
 
