@@ -183,7 +183,7 @@ GATE_MEM_BUDGET_MB="${GATE_MEM_BUDGET_MB:-0}"
 # native suite) and ends with a line no merge tooling reads as a pass.
 FAST=0
 for a in "$@"; do [ "$a" = --fast ] && FAST=1; done
-SLOW_ROWS="|ci-native|scaling shape|filed witnesses|distilled corpus|baseline freshness|self-compile pair|rep-fuzz|plumb-shape cost|"
+SLOW_ROWS="|ci-native|scaling shape|filed witnesses|distilled corpus|baseline freshness|self-compile pair|rep-fuzz|plumb-shape cost|vl instruments tests|vl seed tests|"
 SKIPPED=()
 # A queued row polls the finish stamps rather than `wait -n`, which bash 3.2 (macOS) lacks and
 # which, on bash 5.2, blocks for the NEXT exit when a row exited between the scan and the call.
