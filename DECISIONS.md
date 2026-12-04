@@ -12549,15 +12549,14 @@ empty list answers per call.
 by both a fixed and an open empty list at one un-annotated parameter is refused loudly, naming the
 two calls; the refusal lifts with L2.
 
-## A never-written empty list answers `is` by a mark it carries (2026-12-04, coordinator ruled) — D18178, D18002, implements owner ruling (a) of 2026-11-16
+## An empty list proven fixed answers `is` by a mark it carries (2026-12-04, coordinator ruled) — D18178, follows owner ruling (a) of 2026-11-16
 
-**The rule.** An empty list literal that no write can reach, under the program-wide write rule
-(D16047), is built with the open mark: length 0, capacity -1. An `is K[]` that has no static answer
-and reaches an empty list answers `true` only for a list that carries the mark. So the answer comes
-per value: one function handed both a fixed empty list and an open one answers each call by its
-own list. This is the per-call answer owner ruling (a) ("An annotation fixes an empty list's
-element type wherever the value goes") asks for. It ends that ruling's interim: a function reached
-by both a fixed and an open empty list at one un-annotated parameter is no longer refused.
+**The rule.** An empty list literal whose element type a write or an annotation provably fixes,
+under the program-wide write rule (D16047), is built with the fixed mark: length 0, capacity -1. An
+`is K[]` with no static answer that reaches an empty list fits it unless it carries the mark. One
+function handed both a list a later write fixes and a literal nothing writes then answers each call
+by its own list, the per-value answer owner ruling (a) ("An annotation fixes an empty list's element
+type wherever the value goes") asks for.
 
 ```vl
 function t(a) { if a is f64[] { print(10) } else { print(0) } }
@@ -12568,28 +12567,28 @@ w(xs)
 t([])        // 10: nothing writes this list
 ```
 
-**The analysis.** Whether a literal is never written is a flow fact, not a type fact: a shared
-non-generic parameter joins the two lists' types. One walk of the program, and of every function
-instance, records where each value goes. Edges run from an argument to the direct callee's
-parameter, from an initializer to its binding, from a binding to each use, and from a returned
-value to the function's direct calls. `??`, `||` and `&&` pass an operand on, a record literal
-passes its fields, and a container-typed field read passes its receiver. A write seeds the
-"written" mark: a mutating method, a field or element store, an unmodelled holder, an indirect
-call, a callee the walk never entered, or a return of a lambda or of a function also read as a
-value. The mark spreads back along the edges. Anything the walk does not model counts as written,
-so a doubt costs only the open answer.
+**The proof.** The mark is proven, never guessed: a literal is fixed when its binding carries an
+annotation naming no type parameter, or when a write (`push`, `add`, `set`, an element store)
+goes through its binding, an alias of it (`const ys = xs`) or a direct callee's parameter it is
+handed to, none of them ever reassigned. A narrowing of the binding is the binding. Any other path
+proves nothing (a record field, a returned value, a list element, [D18423](docs/internals/inventory/D18423.md)), and an unproven list
+answers as before.
 
-**Why a capacity mark.** A per-type open backing array was tried first. A module global's constant
-initializer cannot read a synthetic global, so globals lost the mark. The capacity is a field the
-constant initializer writes anyway: no global and no allocation per site. A push grows any list
-whose length reaches its capacity or exceeds it, and the grow treats a capacity at or below 0 as
-none. So a mark set wrongly would only give the `is` answer an empty list gave before the mark
-existed, never a trap or a lost element.
+**Why a fixed mark, not an open one.** Marking the lists nothing writes was built first and
+rejected: deciding "nothing writes" takes an analysis that must over-approximate, and an
+over-approximate one marks an open list written through a function another caller fixes
+(`idL(u) { return u }` with `const v: i32[] = idL(y)` elsewhere), so the open list's true answer
+turns false. A new wrong value, which the capability matrix showed in 23 cells. Marking only what is
+proven fixed costs a doubt the fix, never a new wrong value.
 
-**Not taken.** Waiting for L2 S3's per-call binding facts: the per-value mark gives the same answer
-now, and it covers values that reach a function through a holder or a return, not only those
-handed straight to a parameter. Refusing the mixed call, the interim: it rejects programs the
-design permits.
+**Why the capacity.** A module global's constant initializer writes the capacity anyway, where it
+cannot read a synthetic global: no global and no allocation per site. A push grows any list whose
+length reaches its capacity or passes it, and the grow treats a capacity at or below 0 as none, so
+a marked list grows as an unmarked one does.
+
+**The interim refusal stays.** Owner ruling (a)'s refusal of a parameter reached by both a fixed and
+an open empty list stands. Lifting it where the fixed partner is provable is a later change with its
+own ruling.
 
 ## A radix literal tree under `as%` is its exact value (2026-11-16, coordinator ruling) — D16494, follows "Exact constant arithmetic" (D3053)
 
