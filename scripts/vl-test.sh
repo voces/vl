@@ -9,11 +9,12 @@
 #
 # Each test file reads `$VL_BIN` (the binary, for the files that spawn it), `$VL_COMPILER_WASM`
 # (the same seed, so a spawned `vl` grades the compiler under test), `$VL_TEST_TMP` (a
-# scratch directory this script deletes), `$VL_BINARYEN` (binaryen's tools: the native
-# release when set, else node_modules/.bin) and `$VL_WASM_TOOLS` (a `wasm-tools` binary: the
-# one set, else the one on PATH, else scripts/fetch-wasm-tools.sh's; set it empty for a root
-# that needs none). The exit code is `vl test`'s, except that an empty walk, a missing summary
-# line or zero passing tests is a failure here (D18367).
+# scratch directory this script deletes), `$VL_BINARYEN` (binaryen's tools: the caller's, else
+# the native release `scripts/fetch-binaryen.sh` pins, else npm's node-run copy in
+# node_modules/.bin, which writes the same bytes at several times the CPU) and `$VL_WASM_TOOLS`
+# (a `wasm-tools` binary: the one set, else the one on PATH, else scripts/fetch-wasm-tools.sh's;
+# set it empty for a root that needs none). The exit code is `vl test`'s, except that an empty
+# walk, a missing summary line or zero passing tests is a failure here (D18367).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 VL="${1:-scripts/vl-host/target/release/vl}"
@@ -26,11 +27,27 @@ if [ "$n" -eq 0 ]; then
   exit 1
 fi
 
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/vl-test.XXXXXX")
+# The scratch directory is the same path on every run from this checkout, so a program a test
+# writes there keys the compile cache the same way each run. flock keeps two runs out of one
+# directory; the second, or a machine without flock, takes a fresh mktemp one instead.
+TMP=""
+BASE="${TMPDIR:-/tmp}/vl-test-$(id -u)-$(printf %s "$PWD" | cksum | cut -d' ' -f1)"
+if command -v flock >/dev/null && mkdir -p -m 700 "$BASE" 2>/dev/null && [ -O "$BASE" ] \
+  && exec 9>>"$BASE/lock" && flock -n 9 && [ "$BASE/lock" -ef /dev/fd/9 ]; then
+  TMP="$BASE"
+  rm -rf "$TMP/scratch" "$TMP/report.txt"
+else
+  exec 9>&-
+  TMP=$(mktemp -d "${TMPDIR:-/tmp}/vl-test.XXXXXX")
+fi
 trap 'rm -rf "$TMP"' EXIT
 LOG="$TMP/report.txt"
 
-BINARYEN="${VL_BINARYEN:-$PWD/node_modules/.bin}"
+BINARYEN="${VL_BINARYEN:-}"
+if [ -z "$BINARYEN" ] && ! BINARYEN=$(bash scripts/fetch-binaryen.sh); then
+  echo "vl-test.sh: no native binaryen; the tests use npm's (slower)" >&2
+  BINARYEN="$PWD/node_modules/.bin"
+fi
 WASM_TOOLS="${VL_WASM_TOOLS-$(command -v wasm-tools || bash scripts/fetch-wasm-tools.sh)}"
 VL_BIN="$(realpath "$VL")" VL_COMPILER_WASM="$(realpath "$SEED")" VL_TEST_TMP="$TMP/scratch" \
   VL_BINARYEN="$BINARYEN" VL_WASM_TOOLS="$WASM_TOOLS" VL_STD="$PWD/std" NO_COLOR=1 RUST_BACKTRACE=0 \

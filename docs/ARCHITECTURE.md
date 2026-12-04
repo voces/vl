@@ -196,11 +196,12 @@ a positive WASI errno on failure (`wasi_errno`) and `__fs_errno__` reads it (`st
 seed's own ABI is checked when the host loads it (`check_seed_abi`, against the checker's
 `speaksAbi`), so a seed and a host that disagree refuse rather than miscompile.
 
-**The compile cache** (`scripts/vl-host/src/compile_cache.rs`, opt-in with
-`VL_COMPILE_CACHE=1`) stores the bytes a compile emitted, keyed on what the host knows before
+**The compile cache** (`scripts/vl-host/src/compile_cache.rs`, on by default outside CI;
+`VL_COMPILE_CACHE=0` or `VL_NO_COMPILE_CACHE=1` turns it off, and every gate does) stores the
+bytes a compile emitted, or the error the compiler refused it with, keyed on what the host knows before
 the guest runs (seed, host build, environment, arguments, entry file) plus a transcript of every
 module the guest asked for and the hash of each reply. A lookup replays the transcript against
-the filesystem instead of running the guest. A failed compile stores nothing, and a verify mode
+the filesystem instead of running the guest. A trap stores nothing, and a verify mode
 recompiles and exits 71 on a mismatch. Separately, the host caches the seed's compiled machine
 code beside it (`seed_cache_path`). Detail: `docs/internals/incremental-compilation-design.md`.
 

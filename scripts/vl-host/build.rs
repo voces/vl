@@ -65,6 +65,7 @@ fn stamp_host_build_id() {
         eat(f.as_bytes());
     }
     println!("cargo:rustc-env=VL_HOST_BUILD_ID={h:016x}");
+    println!("cargo:rustc-env=VL_HOST_FEATURES={}", features.join(","));
     for f in ["src", "build.rs", "Cargo.toml", "Cargo.lock"] {
         println!("cargo:rerun-if-changed={f}");
     }

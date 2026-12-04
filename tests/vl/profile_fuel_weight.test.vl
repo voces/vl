@@ -1,0 +1,96 @@
+// `VL_PROFILE_GUEST_FUEL=1` under `$VL_FUEL=1` weighs each guest-profile sample by the fuel burned
+// since the one before, and the tail after the last as one more, so the weights sum to the run's
+// `[fuel] guest` total exactly and a phase's share is its fuel
+// (scripts/perf/profile-phases.vl `--weighted`). Without it the weights are time: the control.
+// Each run spawns `vl` under `$VL_FUEL=1`, so it needs the seed's fuel sidecars warm
+// (`scripts/warm-seed.sh --fuel`); without them the first spawn compiles the seed.
+
+import { fail, it } from "std:test"
+import { Json, JsonError, parseJson } from "std:json"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IoError, readTextFile } from "std:fs"
+import { split, startsWith } from "std:str"
+import { parseI64 } from "std:fmt"
+import { env, runIn, scratchDir } from "./support/harness"
+
+type Prof = { fuel: f64, weight: f64, n: i32 }
+
+function field(o: Json, k: string): Json {
+  if o is { [string]: Json } {
+    const v = o.get(k)
+    if v != null { return v }
+  }
+  fail("profile JSON has no `" + k + "`")
+}
+
+// Build goal-scoreboard.vl under the guest profiler, weighed by fuel when `byFuel`.
+function profiled(dir: string, byFuel: boolean): Prof {
+  const s = env("VL_STD")
+  const json = dir + "/p" + (if byFuel { "f" } else { "t" }) + ".json"
+  const argv = ["env", "NO_COLOR=1", "VL_FUEL=1", "VL_PROFILE_GUEST=" + json]
+  if byFuel { argv.push("VL_PROFILE_GUEST_FUEL=1") }
+  for a in [
+    env("VL_BIN"),
+    "build",
+    "scripts/goal-scoreboard.vl",
+    "--compiler",
+    env("VL_COMPILER_WASM"),
+    "-o",
+    dir + "/o.wasm",
+  ] {
+    argv.push(a)
+  }
+  const r = runIn(s.slice(0, s.length - 4), argv)
+  const text = decodeUtf8Lossy(r.stderr)
+  if r.code != 0 { fail("build failed (\{r.code}):\n" + text) }
+  let fuel = -1.0
+  for l in split(text, "\n") {
+    if startsWith(l, "[fuel] guest: ") {
+      const n = parseI64(l.slice(14, l.length))
+      if n is i64 { fuel = n as f64 }
+    }
+  }
+  if fuel < 0.0 { fail("want a [fuel] line, got:\n" + text) }
+  const raw = readTextFile(json)
+  if raw is IoError { fail("no profile written at " + json) }
+  const doc = parseJson(raw)
+  if doc is JsonError { fail("profile JSON does not parse: " + doc.msg) }
+  const threads = field(doc, "threads")
+  if !(threads is Json[]) || threads.length == 0 {
+    fail("profile JSON has no threads")
+  }
+  const samples = field(threads[0], "samples")
+  let weight = 0.0
+  const deltas = field(samples, "threadCPUDelta")
+  if deltas is Json[] {
+    for x in deltas {
+      if x is f64 { weight = weight + x }
+    }
+  }
+  const stack = field(samples, "stack")
+  let n = 0
+  if stack is Json[] { n = stack.length }
+  return { fuel: fuel, weight: weight, n: n }
+}
+
+it(
+  "profile fuel weights: they sum to the run's fuel, and time weights do not",
+  () => {
+    const dir = scratchDir("profile-fuel-weight")
+    const f = profiled(dir, true)
+    if f.n < 20 { fail("want at least 20 samples to weigh, got \{f.n}") }
+    if f.weight != f.fuel {
+      fail(
+        "want weights summing to the fuel exactly: fuel \{f.fuel}, weights \{f.weight}",
+      )
+    }
+    const t = profiled(dir, false)
+    let d = t.weight - t.fuel
+    if d < 0.0 { d = 0.0 - d }
+    if d <= 0.05 * t.fuel {
+      fail(
+        "want time weights far from the fuel (the control): fuel \{t.fuel}, weights \{t.weight}",
+      )
+    }
+  },
+)

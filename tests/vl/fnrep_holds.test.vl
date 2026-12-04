@@ -1,0 +1,97 @@
+// The FNREP hold ratchet's comparison (`scripts/fnrep-shadow.vl --holds-compare`, the one `--check`
+// applies against scripts/fnrep-shadow/holds-baseline.txt): a reason above its baseline fails, a
+// reason the baseline lacks fails, and a fall passes, named. The control is the committed baseline
+// against the hold control's own count (one `held-keyed` class): it passes there, and reds against
+// the baseline with its `held-keyed` line dropped. A pure comparison: no shadow compile.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IoError, readTextFile } from "std:fs"
+import { join, split, startsWith, trim } from "std:str"
+import { env, runIn, scratchDir, writeIn } from "./support/harness"
+
+type Run = { code: i32, out: string }
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+let serial = 0
+
+function compare(baseline: string, counts: string): Run {
+  const dir = scratchDir("fnrep-holds-\{serial}")
+  serial = serial + 1
+  const b = writeIn(dir, "baseline.txt", baseline)
+  const c = writeIn(dir, "counts.txt", counts)
+  const r = runIn(
+    root(),
+    [
+      env("VL_BIN"),
+      "run",
+      "scripts/fnrep-shadow.vl",
+      "--",
+      "--holds-compare",
+      b,
+      c,
+    ],
+  )
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function want(ok: boolean, what: string, got: Run) {
+  if !ok { fail("want: " + what + "; got: exit \{got.code}\n" + got.out) }
+}
+
+it("fnrep holds: equal counts pass, a fall passes named", () => {
+  const same = compare(
+    "held-keyed 3\nheld-shape 1\n",
+    "held-keyed 3\nheld-shape 1\n",
+  )
+  want(same.code == 0 && trim(same.out) == "", "exit 0, nothing printed", same)
+  const fell = compare("held-keyed 3\n", "held-keyed 2\n")
+  want(
+    fell.code == 0 && fell.out.includes("fell held-keyed 3 -> 2"),
+    "exit 0 naming the fall",
+    fell,
+  )
+})
+
+it("fnrep holds: a rise, or a reason the baseline lacks, fails", () => {
+  const rose = compare("held-keyed 3\n", "held-keyed 4\n")
+  want(
+    rose.code == 1 && rose.out.includes("rise held-keyed 3 -> 4"),
+    "exit 1 naming the rise",
+    rose,
+  )
+  const added = compare("held-keyed 3\n", "held-keyed 3\nheld-shape 1\n")
+  want(
+    added.code == 1 && added.out.includes("rise held-shape 0 -> 1"),
+    "exit 1 naming the new reason",
+    added,
+  )
+})
+
+it("fnrep holds: the committed baseline holds the control's class", () => {
+  const text = readTextFile(root() + "/scripts/fnrep-shadow/holds-baseline.txt")
+  if text is IoError { fail("could not read holds-baseline.txt") }
+  const ok = compare(text, "held-keyed 1\n")
+  want(
+    ok.code == 0,
+    "the control's one held-keyed class within the committed baseline",
+    ok,
+  )
+  const kept: string[] = []
+  for l in split(text, "\n") {
+    if !startsWith(l, "held-keyed ") { kept.push(l) }
+  }
+  const red = compare(join(kept, "\n"), "held-keyed 1\n")
+  want(
+    red.code == 1,
+    "a red once the baseline's held-keyed line is dropped",
+    red,
+  )
+})

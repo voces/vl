@@ -1,0 +1,139 @@
+// The tooling compiler's entry (compiler/entry_tooling.vl) re-exports every name of
+// compiler/entry.vl, the host's ABI, from ./entry, except a name a tooling module overrides
+// (D18226), and adds only the tooling modules' own names. An export added to entry.vl and not
+// here would build a tooling compiler the host cannot load.
+
+import { fail, it } from "std:test"
+import { IoError, readTextFile } from "std:fs"
+import { indexOfFrom, join, split, startsWith, trim } from "std:str"
+import { includes } from "std:array"
+import { env } from "./support/harness"
+
+// Each name the tooling entry takes from a tooling module instead of ./entry.
+type Override = { name: string, from: string }
+const TOOLING = ["./parse_image", "./inst_ty_census"]
+
+type Exp = { name: string, from: string }
+
+// Each name of an `export { … } from "…"` block, comments stripped; a repeat fails the test.
+function exportsOf(rel: string): Exp[] {
+  const s = env("VL_STD")
+  const t = readTextFile(s.slice(0, s.length - 4) + "/" + rel)
+  if t is IoError { fail("could not read " + rel) }
+  const out: Exp[] = []
+  let at = indexOfFrom(t, "export", 0)
+  while at >= 0 {
+    const rest = trim(t.slice(at + 6, t.length))
+    if startsWith(rest, "{") {
+      const close = indexOfFrom(rest, "}", 0)
+      const tail = trim(rest.slice(close + 1, rest.length))
+      if close > 0 && startsWith(tail, "from") {
+        const t2 = trim(tail.slice(4, tail.length))
+        const q = indexOfFrom(t2, "\"", 1)
+        if startsWith(t2, "\"") && q > 0 {
+          const from = t2.slice(1, q)
+          for raw in split(rest.slice(1, close), ",") {
+            const kept: string[] = []
+            for l in split(raw, "\n") {
+              const c = indexOfFrom(l, "//", 0)
+              if c >= 0 { kept.push(l.slice(0, c)) } else { kept.push(l) }
+            }
+            const name = trim(join(kept, "\n"))
+            if name != "" {
+              for e in out {
+                if e.name == name {
+                  fail(
+                    rel
+                      + ": "
+                      + name
+                      + " exported twice, from "
+                      + e.from
+                      + " and "
+                      + from,
+                  )
+                }
+              }
+              out.push({ name: name, from: from })
+            }
+          }
+        }
+      }
+    }
+    at = indexOfFrom(t, "export", at + 6)
+  }
+  return out
+}
+
+function fromOf(xs: Exp[], name: string): string {
+  for e in xs {
+    if e.name == name { return e.from }
+  }
+  return ""
+}
+
+it(
+  "entry_tooling.vl re-exports entry.vl's ABI, overriding only the tooling modules' names",
+  () => {
+    const overrides: Override[] = [
+      {
+        name: "setFnrepShadow",
+        from: "./fnrep_shadow",
+      },
+      {
+        name: "setInstShadow",
+        from: "./inst_shadow",
+      },
+    ]
+    const entry = exportsOf("compiler/entry.vl")
+    const tooling = exportsOf("compiler/entry_tooling.vl")
+    if entry.length < 100 {
+      fail("entry.vl: want its export blocks read, got \{entry.length} names")
+    }
+    const missing: string[] = []
+    for e in entry {
+      if fromOf(tooling, e.name) == "" { missing.push(e.name) }
+    }
+    if missing.length > 0 {
+      fail(
+        "entry_tooling.vl: want every entry.vl name; missing "
+          + join(missing, ", "),
+      )
+    }
+    for t in tooling {
+      if fromOf(entry, t.name) == "" {
+        if !includes(TOOLING, t.from) {
+          fail(
+            "entry_tooling.vl: "
+              + t.name
+              + " is not entry.vl's; want it from a tooling module ("
+              + join(TOOLING, ", ")
+              + "), got "
+              + t.from,
+          )
+        }
+      } else {
+        let want = "./entry"
+        for o in overrides {
+          if o.name == t.name { want = o.from }
+        }
+        if t.from != want {
+          fail(
+            "entry_tooling.vl: "
+              + t.name
+              + " want from "
+              + want
+              + ", got "
+              + t.from,
+          )
+        }
+      }
+    }
+    for m in TOOLING {
+      let seen = false
+      for t in tooling {
+        if t.from == m { seen = true }
+      }
+      if !seen { fail("entry_tooling.vl: want names from " + m + ", got none") }
+    }
+  },
+)

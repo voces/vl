@@ -9,8 +9,9 @@
 //   * a green run exits 0, any failure exits 1, a usage error exits 2;
 //   * files really are SCHEDULED in parallel (their stamped run intervals
 //     overlap under `--jobs 4` and are disjoint under `--jobs 1`);
-//   * files are COMPILED in parallel too, each in a compiler instance of its own,
-//     and the report is byte-identical to the one-instance `--jobs 1` compile;
+//   * files are COMPILED in parallel too, each in a compiler instance of its own
+//     (`--jobs 1` is a pool of one), and the report is byte-identical to the
+//     one-instance compile a host without a pool runs (`$VL_FUEL` forces it);
 //   * a failed `expect` reports WHERE IT WAS WRITTEN (track-caller), and that
 //     position is the `expect` line rather than the `it` line — the claim the
 //     editor's failure anchor is built on.
@@ -797,8 +798,9 @@ Deno.test({
   fn: async () => {
     // SP-041: the compiles used to run one after another inside the one compiler
     // instance, so N files importing one large module paid N full compiles in
-    // series. The pool gives each file a fresh compiler instance; `--jobs 1` keeps
-    // the single-instance path. Read off the schedule, as the run-phase test does.
+    // series. The pool gives each file a fresh compiler instance, and `--jobs 1` is
+    // a pool of one, so each file is a compile-cache action under it too. Read off
+    // the schedule, as the run-phase test does.
     const { par, ser } = await tracedSlow();
     if (par.code !== 0 || ser.code !== 0) {
       throw new Error(`the slow fixtures must all pass:\n${par.err}\n${ser.err}`);
@@ -819,12 +821,12 @@ Deno.test({
           `are serial:\n${par.err}`,
       );
     }
-    // `--jobs 1` compiles in the brain's own instance, which stamps nothing.
+    // `--jobs 1` is a pool of one worker: every file stamped, one at a time.
     const serCompiles = traceIntervals(ser.err, "compile");
-    if (serCompiles.length !== 0) {
+    if (serCompiles.length !== 4 || peakConcurrency(serCompiles) !== 1) {
       throw new Error(
-        `--jobs 1 used the compile pool (${serCompiles.length} stamps); it must ` +
-          `compile every file in one instance:\n${ser.err}`,
+        `--jobs 1 stamped ${serCompiles.length} compile intervals, at most ` +
+          `${peakConcurrency(serCompiles)} at once; want 4, one at a time:\n${ser.err}`,
       );
     }
     if (reportOnly(par.err) !== reportOnly(ser.err)) {
@@ -843,22 +845,33 @@ Deno.test({
     // The mixed set: a file that does not compile, a failing one, a trapping one,
     // skips. Every line of the report — file order, test order, the compile
     // failure's diagnostic and its position — must not depend on which path
-    // compiled the files.
+    // compiled the files. The serial path is one instance compiling every file, as a
+    // host without a pool does; `$VL_FUEL` turns the pool off, and `--jobs 1` is a pool
+    // of one, so it is graded against both.
     const par = await runTest(FIXTURES, ["--jobs", "4"], { VL_TEST_TRACE: "1" });
-    const ser = await runTest(FIXTURES, ["--jobs", "1"]);
+    const ser = await runTest(FIXTURES, ["--jobs", "1"], { VL_FUEL: "1", VL_TEST_TRACE: "1" });
+    const one = await runTest(FIXTURES, ["--jobs", "1"], { VL_TEST_TRACE: "1" });
+    if (traceIntervals(ser.err, "compile").length !== 0) {
+      throw new Error(`under $VL_FUEL the files must compile in one instance:\n${ser.err}`);
+    }
+    if (reportOnly(one.err) !== reportOnly(ser.err) || one.code !== ser.code) {
+      throw new Error(
+        `the pool of one and the serial reports differ:\n--- jobs 1\n${one.err}\n--- serial\n${ser.err}`,
+      );
+    }
     if (par.code !== 1 || ser.code !== 1) {
       throw new Error(`want exit 1 from both, got ${par.code} and ${ser.code}`);
     }
     if (traceIntervals(par.err, "compile").length !== 6) {
       throw new Error(`--jobs 4 did not pool all six files:\n${par.err}`);
     }
-    if (reportOnly(par.err) !== ser.err) {
+    if (reportOnly(par.err) !== reportOnly(ser.err)) {
       throw new Error(
         `the pooled and serial reports differ:\n--- jobs 4\n${par.err}\n--- jobs 1\n${ser.err}`,
       );
     }
     // The order itself, pinned: files sorted, the compile failure in its place.
-    const files = lines(ser.err).filter((l) => l.endsWith(".test.vl"));
+    const files = lines(reportOnly(ser.err)).filter((l) => l.endsWith(".test.vl"));
     const want = ["broken", "fail", "generic", "pass", "trap", "union"].map(
       (n) => `${FIXTURES}/${n}.test.vl`,
     );

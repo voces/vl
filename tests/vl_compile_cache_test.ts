@@ -52,9 +52,10 @@ const realWasmOpt = (): string | undefined =>
 // The `-O` cases need binaryen; with none they register ignored, like the other `-O` suites.
 const HAVE_OPT = realWasmOpt() !== undefined;
 
-type Ran = { code: number; out: string; err: string; trace: string[] };
+type Ran = { code: number; out: string; err: string; trace: string[]; args: string[] };
 
 const PREFIX = "vl: compile cache ";
+const ARGS = "args ";
 
 /** Run `vl` with the cache on; an `extra` value of `null` removes that variable from the
  * inherited environment rather than setting it (an empty `$VL_WASM_OPT` is a path, not unset). */
@@ -70,6 +71,7 @@ const vl = async (
   const env = nativeEnv({
     VL_CACHE_DIR: `${cwd}/../cache`,
     VL_COMPILE_CACHE: "1",
+    VL_NO_COMPILE_CACHE: "0",
     VL_COMPILE_CACHE_TRACE: "1",
     // An ambient verify adds `verified` lines to every trace; a case opts in itself.
     VL_COMPILE_CACHE_VERIFY: "0",
@@ -81,7 +83,10 @@ const vl = async (
     ...set,
   });
   const inherited = Deno.env.toObject();
-  for (const k of unset) delete inherited[k];
+  for (const k of unset) {
+    delete inherited[k];
+    delete env[k];
+  }
   const { code, stdout, stderr } = await new Deno.Command(VL, {
     args,
     cwd,
@@ -95,11 +100,15 @@ const vl = async (
     code,
     out: new TextDecoder().decode(stdout),
     err,
-    trace: err.split("\n").filter((l) => l.startsWith(PREFIX)).map((l) =>
-      l.slice(PREFIX.length)
-    ),
+    trace: traced(err).filter((l) => !l.startsWith(ARGS)),
+    args: traced(err).filter((l) => l.startsWith(ARGS)).map((l) => l.slice(ARGS.length)),
   };
 };
+
+/** The cache's trace lines in `err`, prefix removed. The command-line parse's own action
+ * (`args …`) is read apart from the compile it starts. */
+const traced = (err: string) =>
+  err.split("\n").filter((l) => l.startsWith(PREFIX)).map((l) => l.slice(PREFIX.length));
 
 const expect = (got: unknown, want: unknown, what: string) => {
   const g = JSON.stringify(got), w = JSON.stringify(want);
@@ -285,6 +294,10 @@ test("the mutation matrix: each input class misses", async () => {
         "a keyed variable set",
         () => Promise.resolve({ env: { VL_OPT_NO_FLAT: "1" } }),
       ],
+      [
+        "a BINARYEN_* variable set",
+        () => Promise.resolve({ env: { BINARYEN_CORES: "3" } }),
+      ],
       ["the cwd changed", async () => {
         const q = `${tmp}/q`;
         await Deno.mkdir(q, { recursive: true });
@@ -413,6 +426,7 @@ test("controls: an inert variable hits, a bypass variable neither hits nor store
     expect((await vl(BUILD, p, { VL_COMPILE_CACHE_MAX_MB: "64" })).trace, [
       "hit",
     ], "inert variable");
+    expect((await vl(BUILD, p, { VL_JOBS: "1" })).trace, ["hit"], "VL_JOBS is inert");
     const n = files(tmp).length;
     const warm = await vl(BUILD, p, { VL_GC_STATS: "1" });
     expect(
@@ -420,9 +434,14 @@ test("controls: an inert variable hits, a bypass variable neither hits nor store
       [["off (bypass VL_GC_STATS)"], n],
       "bypass on a warm cache",
     );
+    // On by default outside CI; `$CI` turns it off unless asked for by name.
     expect((await vl(BUILD, p, { VL_COMPILE_CACHE: "0" })).trace, [
-      "off (not enabled)",
-    ], "opt-in only");
+      "off (VL_COMPILE_CACHE=0)",
+    ], "turned off by name");
+    expect((await vl(BUILD, p, { VL_COMPILE_CACHE: null, CI: null })).trace, ["hit"], "default, not CI");
+    expect((await vl(BUILD, p, { VL_COMPILE_CACHE: null, CI: "true" })).trace, ["off (CI)"], "default in CI");
+    expect((await vl(BUILD, p, { VL_COMPILE_CACHE: null, CI: "false" })).trace, ["hit"], "CI=false");
+    expect((await vl(BUILD, p, { CI: "true" })).trace, ["hit"], "VL_COMPILE_CACHE=1 in CI");
   } finally {
     await Deno.remove(tmp, { recursive: true });
   }
@@ -526,6 +545,355 @@ test("a refused compile hits with the cold run's text and exit code: build, a te
       [["miss", "stored"], 1, ["miss"], n],
       "a backtrace is keyed, and a refusal printed with one is not stored",
     );
+  } finally {
+    await Deno.remove(tmp, { recursive: true });
+  }
+});
+
+/** A seed that compiles exactly as COMPILER does but whose bytes differ (one empty custom
+ * section appended), its compiled forms ported under its own key so no case recompiles it.
+ * Returns the bytes and a cleanup for the ported sidecars. */
+const altSeed = async (): Promise<{ bytes: Uint8Array; cleanup: () => Promise<void> }> => {
+  const bytes = new Uint8Array([...await Deno.readFile(COMPILER), 0, 2, 1, 0x78]);
+  const key = seedContentKey(bytes);
+  const ported = cwasmSidecars(seedContentKey(await Deno.readFile(COMPILER))).map((
+    [path, tag],
+  ) => [path, `${SEED_CACHE}/seed-${key}-${tag}.cwasm`]);
+  for (const [from, to] of ported) await Deno.copyFile(from, to);
+  return {
+    bytes,
+    cleanup: async () => {
+      for (const [, to] of ported) await Deno.remove(to).catch(() => {});
+    },
+  };
+};
+
+test("args: the command-line parse is an action; each flag family misses, a hit replays it", async () => {
+  // `vl run`, `vl build`, `vl seed` and `vl std` parse their command line in the seed. That
+  // parse is its own action (`args …` in the trace), so a warm command loads no seed for it.
+  // Each row is a new key (a miss that stores) whose rerun hits and prints what the cold run
+  // printed with its exit code; a parse that asked the host about a file stores nothing.
+  const { tmp, p } = await setup();
+  const alt = await altSeed();
+  try {
+    await Deno.writeTextFile(`${p}/built.wasm`, "");
+    const rows: [string, string[], Record<string, string>][] = [
+      ["run: a file", ["run", "main.vl"], {}],
+      ["run: a program argument", ["run", "main.vl", "a"], {}],
+      ["run: arguments after --", ["run", "main.vl", "--", "-x"], {}],
+      ["run: -e", ["run", "-e", "print(1)"], {}],
+      ["run: --engine", ["run", "main.vl", "--engine", "wasmtime"], {}],
+      ["run: --color=", ["run", "main.vl", "--color=never"], {}],
+      ["run: --extern", ["run", "main.vl", "--extern", "k=1"], {}],
+      ["build: -o", ["build", "main.vl", "-o", "a.wasm"], {}],
+      ["build: --names", ["build", "main.vl", "-o", "a.wasm", "--names"], {}],
+      ["build: --wat", ["build", "main.vl", "-o", "a.wat", "--wat"], {}],
+      ["build: a usage error", ["build"], {}],
+      ["std", ["std", "--help"], {}],
+      ["help", ["help", "run"], {}],
+      ["an unknown command", ["frobnicate"], {}],
+    ];
+    for (const [what, argv, env] of rows) {
+      const cold = await vl(argv, p, env);
+      expect(cold.args, ["miss", "stored"], `${what}: cold`);
+      const warm = await vl(argv, p, env);
+      expect(
+        [warm.args, warm.code, warm.out, shown(warm)],
+        [["hit"], cold.code, cold.out, shown(cold)],
+        `${what}: warm replays the cold run`,
+      );
+    }
+    // The cwd and the seed that parses (`$VL_COMPILER_WASM`'s bytes) are keyed.
+    await Deno.mkdir(`${p}/sub`);
+    expect((await vl(["run", "../main.vl"], `${p}/sub`)).args, ["miss", "stored"], "another cwd");
+    const seed = `${tmp}/seed.wasm`;
+    await Deno.copyFile(COMPILER, seed);
+    expect((await vl(["run", "main.vl"], p, { VL_COMPILER_WASM: seed })).args, ["miss", "stored"], "a seed copy, cold");
+    expect((await vl(["run", "main.vl"], p, { VL_COMPILER_WASM: seed })).args, ["hit"], "a seed copy, warm");
+    await Deno.writeFile(seed, alt.bytes);
+    expect((await vl(["run", "main.vl"], p, { VL_COMPILER_WASM: seed })).args[0], "miss", "the seed overwritten");
+    // A parse that asked the host about a file stores nothing: an unknown flag (its realpath
+    // words the error) and a memory flag on a file (its bytes are read for the wasm magic).
+    const refused = ["miss", "not stored (the parse asked the host)"];
+    for (const argv of [["run", "--bogus"], ["run", "built.wasm", "--initial-memory=65536"]]) {
+      expect((await vl(argv, p)).args, refused, `${argv.join(" ")}: not stored`);
+      expect((await vl(argv, p)).args, refused, `${argv.join(" ")}: still a miss`);
+    }
+    // Any request at all refuses the store, so a host request a later seed's parse adds is
+    // refused too: `$VL_TEST_ARGS_REQUEST=1` counts one on a parse that asked nothing.
+    for (let i = 0; i < 2; i++) {
+      expect((await vl(["run", "main.vl"], p, { VL_TEST_ARGS_REQUEST: "1" })).args, refused, "a faked request");
+    }
+    // Controls: an inert variable hits, a keyed one misses, a bypass one is off, and verify
+    // mode covers the kind.
+    const argv = ["run", "main.vl"];
+    expect((await vl(argv, p, { VL_COMPILE_CACHE_MAX_MB: "64" })).args, ["hit"], "inert");
+    expect((await vl(argv, p, { VL_OPT_NO_FLAT: "1" })).args, ["miss", "stored"], "keyed");
+    expect((await vl(argv, p, { VL_FUEL: "1" })).args, ["off (bypass VL_FUEL)"], "bypass");
+    expect((await vl(argv, p, { VL_COMPILE_CACHE_VERIFY: "1" })).args, ["hit", "verified"], "verify");
+  } finally {
+    await alt.cleanup();
+    await Deno.remove(tmp, { recursive: true });
+  }
+});
+
+test("each seed rung is keyed by the bytes it supplies", async () => {
+  // Each rung warms on COMPILER's bytes; the same file then takes another seed's bytes, with
+  // every path and variable unchanged. The embedded rung is `sha256` of the baked bytes, the
+  // same function; it has no row because a test cannot rebuild the host with a seed in it.
+  const { tmp, p } = await setup();
+  const alt = await altSeed();
+  try {
+    const seed = `${tmp}/seed.wasm`;
+    // `$VL_COMPILER_WASM`.
+    await Deno.copyFile(COMPILER, seed);
+    const viaEnv = { VL_COMPILER_WASM: seed };
+    await vl(BUILD, p, viaEnv);
+    expect((await vl(BUILD, p, viaEnv)).trace, ["hit"], "$VL_COMPILER_WASM warm");
+    await Deno.writeFile(seed, alt.bytes);
+    expect((await vl(BUILD, p, viaEnv)).trace, ["miss", "stored"], "$VL_COMPILER_WASM's bytes");
+    // `./build/vl-compiler.wasm`, with `$VL_COMPILER_WASM` removed so the ladder reaches it.
+    await Deno.mkdir(`${p}/build`);
+    await Deno.copyFile(COMPILER, `${p}/build/vl-compiler.wasm`);
+    const noEnv = { VL_COMPILER_WASM: null };
+    await vl(BUILD, p, noEnv);
+    expect((await vl(BUILD, p, noEnv)).trace, ["hit"], "./build warm");
+    await Deno.writeFile(`${p}/build/vl-compiler.wasm`, alt.bytes);
+    expect((await vl(BUILD, p, noEnv)).trace, ["miss", "stored"], "./build's bytes");
+    await Deno.remove(`${p}/build`, { recursive: true });
+    // `<tree>/build/vl-compiler.wasm`: a copy of the binary in a tree of its own.
+    const tree = `${tmp}/tree`;
+    await Deno.mkdir(`${tree}/compiler`, { recursive: true });
+    await Deno.mkdir(`${tree}/build`);
+    await Deno.writeTextFile(`${tree}/compiler/entry.vl`, "");
+    await Deno.symlink(`${ROOT}/std`, `${tree}/std`);
+    await Deno.copyFile(VL, `${tree}/vl`);
+    await Deno.chmod(`${tree}/vl`, 0o755);
+    await Deno.copyFile(COMPILER, `${tree}/build/vl-compiler.wasm`);
+    const inTree = async () => {
+      const env: Record<string, string> = {
+        ...Deno.env.toObject(),
+        ...nativeEnv({ VL_CACHE_DIR: `${tmp}/cache`, VL_COMPILE_CACHE: "1", VL_NO_COMPILE_CACHE: "0" }),
+        VL_COMPILE_CACHE_TRACE: "1",
+        VL_COMPILE_CACHE_VERIFY: "0",
+        PATH,
+      };
+      delete env.VL_COMPILER_WASM;
+      const { stderr } = await new Deno.Command(`${tree}/vl`, {
+        args: BUILD,
+        cwd: p,
+        stdout: "piped",
+        stderr: "piped",
+        clearEnv: true,
+        env,
+      }).output();
+      return traced(new TextDecoder().decode(stderr)).filter((l) => !l.startsWith(ARGS));
+    };
+    await inTree();
+    expect(await inTree(), ["hit"], "<tree>/build warm");
+    await Deno.writeFile(`${tree}/build/vl-compiler.wasm`, alt.bytes);
+    expect(await inTree(), ["miss", "stored"], "<tree>/build's bytes");
+  } finally {
+    await alt.cleanup();
+    await Deno.remove(tmp, { recursive: true });
+  }
+});
+
+test("$VL_STD: the variable is keyed, and an edited std module under it misses", async () => {
+  const { tmp, p } = await setup();
+  try {
+    const std = `${tmp}/std`;
+    await Deno.mkdir(std);
+    for (const e of Deno.readDirSync(`${ROOT}/std`)) {
+      if (e.isFile) await Deno.copyFile(`${ROOT}/std/${e.name}`, `${std}/${e.name}`);
+    }
+    await Deno.writeTextFile(
+      `${p}/s.vl`,
+      'import { startsWith } from "std:str"\nprint(startsWith("ab", "a"))\n',
+    );
+    const S = ["build", "s.vl", "-o", "s.wasm"];
+    await vl(S, p);
+    expect((await vl(S, p, { VL_STD: std })).trace[0], "miss", "$VL_STD moved");
+    expect((await vl(S, p, { VL_STD: std })).trace, ["hit"], "$VL_STD warm");
+    await Deno.writeTextFile(`${std}/str.vl`, "\n", { append: true });
+    expect((await vl(S, p, { VL_STD: std })).trace[0], "miss", "std:str edited");
+  } finally {
+    await Deno.remove(tmp, { recursive: true });
+  }
+});
+
+/** The host's FNV-1a in build.rs `stamp_host_build_id`: each part's bytes, then its length. */
+const fnvHostId = (parts: Uint8Array[]): string => {
+  const M = (1n << 64n) - 1n;
+  let h = 0xcbf29ce484222325n;
+  for (const part of parts) {
+    const len = new Uint8Array(8);
+    new DataView(len.buffer).setBigUint64(0, BigInt(part.length), true);
+    for (const b of [...part, ...len]) h = ((h ^ BigInt(b)) * 0x100000001b3n) & M;
+  }
+  return h.toString(16).padStart(16, "0");
+};
+
+test("the host build id is the hash of every host source the binary was built from", async () => {
+  // Every result is keyed on this id, so a host edit misses only if the id moves with it. Re-deriving
+  // it from the tree also catches a stale id (build.rs not re-run after an edit). A binary
+  // older than this tree's host sources reds here: rebuild it.
+  const dir = `${ROOT}/scripts/vl-host`;
+  const srcs = [...Deno.readDirSync(`${dir}/src`)].map((e) => e.name).sort();
+  const files = [
+    ...srcs.map((n) => [n, `${dir}/src/${n}`]),
+    ...["build.rs", "Cargo.toml", "Cargo.lock"].map((n) => [n, `${dir}/${n}`]),
+    ["check_intrinsics.vl", `${ROOT}/compiler/check_intrinsics.vl`],
+  ];
+  const { stdout } = await new Deno.Command(VL, { args: ["--version"], stdout: "piped" }).output();
+  const line = new TextDecoder().decode(stdout).split("\n").find((l) => l.startsWith("host:"));
+  const m = line?.match(/^host: +([0-9a-f]{16}) \(features: (.*)\)$/);
+  if (!m) throw new Error(`no host line in vl --version: ${line}`);
+  const features = m[2] === "none" ? [] : m[2].split(",");
+  const parts: Uint8Array[] = [];
+  for (const [name, path] of files) {
+    parts.push(enc(name), await Deno.readFile(path).catch(() => new Uint8Array()));
+  }
+  for (const f of features) parts.push(enc(f));
+  expect(m[1], fnvHostId(parts), "the host id re-derived from the tree");
+});
+
+/** The entry count of a wasm module's import section (id 2), read from the bytes: 0 when the
+ * module has none. */
+const importCount = (b: Uint8Array): number => {
+  let at = 8;
+  const leb = () => {
+    let v = 0, shift = 0, byte;
+    do {
+      byte = b[at++];
+      v += (byte & 0x7f) * 2 ** shift;
+      shift += 7;
+    } while (byte & 0x80);
+    return v;
+  };
+  while (at < b.length) {
+    const id = b[at++];
+    const size = leb();
+    if (id === 2) return leb();
+    at += size;
+  }
+  return 0;
+};
+
+test("the harness's own variables are inert, and the host never reads one", async () => {
+  // `scripts/vl-test.sh` mints a fresh `$VL_TEST_TMP` per run, so keying it would make two runs
+  // share nothing. It is safe only while no host source reads it.
+  const { tmp, p } = await setup();
+  try {
+    await vl(BUILD, p);
+    const t = await vl(BUILD, p, {
+      VL_TEST_TMP: `${tmp}/x${Math.random()}`,
+      VL_BIN: `${tmp}/vl`,
+      VL_BINARYEN: `${tmp}/bin`,
+    });
+    expect(t.trace, ["hit"], "harness variables changed");
+  } finally {
+    await Deno.remove(tmp, { recursive: true });
+  }
+  // Nor can the guest: the seed imports nothing, so it reaches the environment only through
+  // the host's export calls and commands classified below, none of which forwards a variable;
+  // and no compiler or std source names one.
+  expect(importCount(await Deno.readFile(COMPILER)), 0, "the seed's imports");
+  const cache = await Deno.readTextFile(`${ROOT}/scripts/vl-host/src/compile_cache.rs`);
+  const list = cache.match(/const HARNESS: &\[&str\] = &\[([^\]]*)\]/)?.[1];
+  const names = [...(list ?? "").matchAll(/"([A-Z_]+)"/g)].map((x) => x[1]);
+  expect(names, ["VL_BIN", "VL_BINARYEN", "VL_TEST_TMP"], "the HARNESS list");
+  for (const e of Deno.readDirSync(`${ROOT}/scripts/vl-host/src`)) {
+    if (e.name === "compile_cache.rs") continue;
+    const text = await Deno.readTextFile(`${ROOT}/scripts/vl-host/src/${e.name}`);
+    for (const n of names) {
+      if (new RegExp(`"${n}"`).test(text)) {
+        throw new Error(`${e.name} reads ${n}, which the compile cache treats as inert`);
+      }
+    }
+  }
+  const guest = (dir: string): string[] =>
+    [...Deno.readDirSync(dir)].flatMap((e) =>
+      e.isDirectory ? guest(`${dir}/${e.name}`) : e.name.endsWith(".vl") ? [`${dir}/${e.name}`] : []
+    );
+  for (const f of [...guest(`${ROOT}/compiler`), ...guest(`${ROOT}/std`)]) {
+    const text = await Deno.readTextFile(f);
+    for (const n of names) {
+      if (text.includes(n)) throw new Error(`${f} names ${n}, which the compile cache treats as inert`);
+    }
+  }
+});
+
+test("verify sample:N verifies the hits its day selector picks, and says which", async () => {
+  // A forged result (one byte flipped) stands in for a stale entry: a selected hit exits 71,
+  // a skipped one is served. The selector is H(result key ‖ day) mod N, re-derived here.
+  const { tmp, p } = await setup();
+  try {
+    await vl(BUILD, p);
+    const dir = `${tmp}/cache/compile`;
+    const r = files(tmp).find((n) => n.endsWith(".r"))!;
+    const real = (await Deno.readFile(`${dir}/${r}`)).slice(40);
+    const forged = real.slice();
+    forged[forged.length - 1] ^= 0xff;
+    await Deno.writeFile(`${dir}/${r}`, new Uint8Array([...enc("VLCR0001"), ...await sha(forged), ...forged]));
+    const rkey = unhex(r.slice(0, 64));
+    const pick = async (day: number) => {
+      const d = await sha(new Uint8Array([...rkey, ...enc(String(day))]));
+      return new DataView(d.buffer).getBigUint64(0, true) % 2n === 0n;
+    };
+    let sel = -1, skip = -1;
+    for (let day = 20000; sel < 0 || skip < 0; day++) {
+      if (await pick(day)) sel = sel < 0 ? day : sel;
+      else skip = skip < 0 ? day : skip;
+    }
+    // Served unverified: the forged module is written, and the build's validation refuses it.
+    const s = await vl(BUILD, p, { VL_COMPILE_CACHE_VERIFY: `sample:2@${skip}` });
+    expect(
+      [s.code, s.trace, (await Deno.readFile(`${p}/out.wasm`)).join()],
+      [70, ["hit", `verify sample:2@${skip} skips result ${r.slice(0, 64)}`], forged.slice(1).join()],
+      "a skipped hit is served unverified",
+    );
+    const v = await vl(BUILD, p, { VL_COMPILE_CACHE_VERIFY: `sample:2@${sel}` });
+    expect(
+      [v.code, v.trace.slice(0, 2)],
+      [71, ["hit", `verify sample:2@${sel} selects result ${r.slice(0, 64)}`]],
+      "a selected hit is verified",
+    );
+    expect((await vl(BUILD, p, { VL_COMPILE_CACHE_VERIFY: "sample:1" })).code, 71, "sample:1 is every hit");
+  } finally {
+    await Deno.remove(tmp, { recursive: true });
+  }
+});
+
+test("concurrent processes on one cache dir: every result is a cold one, under pruning", async () => {
+  // Agents share one cache dir. Twelve builds race: six of one key, six of keys of their own,
+  // with a prune target of 0 MiB so a prune deletes every entry but the writer's own. Each must
+  // write its cold bytes, a verified rerun must agree, and no temp file may be left behind.
+  const { tmp, p } = await setup();
+  try {
+    const N = 6;
+    for (let i = 0; i < N; i++) await Deno.writeTextFile(`${p}/p${i}.vl`, `print(${i})\n`);
+    const jobs = [
+      ...Array.from({ length: N }, (_, i) => ["build", "main.vl", "-o", `m${i}.wasm`]),
+      ...Array.from({ length: N }, (_, i) => ["build", `p${i}.vl`, "-o", `p${i}.wasm`]),
+    ];
+    const cold: Record<string, Uint8Array> = {};
+    for (const src of ["main", ...Array.from({ length: N }, (_, i) => `p${i}`)]) {
+      await vl(["build", `${src}.vl`, "-o", `cold-${src}.wasm`], p, { VL_COMPILE_CACHE: "0" });
+      cold[src] = await Deno.readFile(`${p}/cold-${src}.wasm`);
+    }
+    const race = async (env: Record<string, string>) => {
+      const runs = await Promise.all(jobs.map((a) => vl(a, p, { VL_COMPILE_CACHE_MAX_MB: "0", ...env })));
+      expect(runs.map((r) => r.code), jobs.map(() => 0), `every build exits 0 (${JSON.stringify(env)})`);
+      for (const a of jobs) {
+        const src = a[1].replace(".vl", "");
+        expect((await Deno.readFile(`${p}/${a[3]}`)).join(), cold[src].join(), `${a[3]} is ${src}'s cold bytes`);
+      }
+    };
+    await race({});
+    await race({ VL_COMPILE_CACHE_VERIFY: "1" });
+    const tmps = [...Deno.readDirSync(`${tmp}/cache/compile`)].map((e) => e.name).filter((n) => n.endsWith(".tmp"));
+    expect(tmps, [], "no temp file left");
   } finally {
     await Deno.remove(tmp, { recursive: true });
   }
@@ -739,6 +1107,8 @@ test("vl check: bypass variables neither hit nor store; a forged result exits 71
       ["hit"],
       "inert variable",
     );
+    // `VL_JOBS=1` checks every root in one instance rather than a pool; the report is the same.
+    expect((await vl(["check", "."], p, { VL_JOBS: "1" })).trace, ["hit"], "VL_JOBS is inert");
     const dir = `${tmp}/cache/compile`;
     const r = files(tmp).find((f) => f.endsWith(".r"))!;
     const forged = (await Deno.readFile(`${dir}/${r}`)).slice(40);
@@ -862,10 +1232,11 @@ testOpt(
       const viaWrapper = { VL_WASM_OPT: wrapper };
       await vl(OPT, p, viaWrapper);
       await wrap(": swapped\n");
+      const swapped = (await vl(OPT, p, viaWrapper)).trace;
       expect(
-        optTrace((await vl(OPT, p, viaWrapper)).trace)[0],
-        "-O miss",
-        "the wrapper's bytes changed",
+        [swapped[0], optTrace(swapped)[0]],
+        ["miss", "-O miss"],
+        "the wrapper's bytes changed: the compile and the chain both miss",
       );
       // No wasm-opt at all: never served, so the build still refuses. `$VL_WASM_OPT` overrides
       // the PATH scan, so it is removed from the inherited environment.

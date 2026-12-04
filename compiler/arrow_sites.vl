@@ -2,18 +2,11 @@
 // body, of a parameter its binding gives a function value. Each binds that call's result hole
 // to the value's own result at the call's arguments, the join over a set's members (§4.1). The
 // parameter's entry stays the open signature; storage is not decided here (§10).
-import { Call, FuncDecl, P, nodeAt } from "./ast"
-import {
-  HD_RET,
-  hdAlt,
-  hdKidsOfBase,
-  hdKind,
-  hdRowOf,
-  holePinHeldSet,
-} from "./check_hole_pins"
-import { nodeTyIxOf } from "./check_node_tys"
+import { FuncDecl, P, nodeAt } from "./ast"
+import { holePinHeldSet } from "./check_hole_pins"
 import { T, TyFunc, TyVar, tyAt } from "./check_types"
-import { arrowArgsOf, arrowFnsOf, arrowRowsAt } from "./check_arrow"
+import { ArrowSite } from "./check_arrow"
+import { arrowResultSites, arrowTyAt } from "./check_arrow_shapes"
 import { i32ListHas } from "./listutil"
 import { bindOf } from "./check_leaf_steps"
 import { joinTys, substTyDeepOf, widenLitTy } from "./check_relate_core"
@@ -38,8 +31,8 @@ export function arrowSiteEntries(decl: i32, names: string[], tys: i32[]) {
         if b >= 0 && b < T.tys.length && tyAt(b) is TyFunc {
           // Solving a site's result is a probe: it notes no hole pin.
           const held = holePinHeldSet(true)
-          for kid in hdKidsOfBase[pt] ?? [] {
-            arrowSiteEntry(kid, b, decl, names, tys)
+          for site in arrowResultSites(pt, decl) {
+            arrowSiteEntry(site, b, names, tys)
           }
           holePinHeldSet(held)
         }
@@ -49,25 +42,13 @@ export function arrowSiteEntries(decl: i32, names: string[], tys: i32[]) {
   return 0
 }
 
-// The entry for derived hole `kid` when it is a call's result: function type `fnTy`, or each
-// member of its set, at each argument shape the call takes in `decl` under `names`/`tys`. A
-// result that is itself a function value is a storage question (§10) and adds no entry.
-function arrowSiteEntry(
-  kid: i32,
-  fnTy: i32,
-  decl: i32,
-  names: string[],
-  tys: i32[],
-) {
-  const row = hdRowOf(kid)
-  if row < 0 || hdKind[row] != HD_RET { return 0 }
-  const kv = tyAt(kid)
-  if !(kv is TyVar) || bindOf(names, tys, kv.tvName) >= 0 { return 0 }
-  const site = hdAlt[row]
-  if site < 0 || site >= P.nodes.length { return 0 }
-  const shapes = arrowSiteShapes(site, decl, names, tys)
+// The entry for result hole `s` of the binding's function type `fnTy`, or each member of its set,
+// at each argument shape the call takes under `names`/`tys`. A result that is itself a
+// function value is a storage question (§10) and adds no entry.
+function arrowSiteEntry(s: ArrowSite, fnTy: i32, names: string[], tys: i32[]) {
+  if bindOf(names, tys, s.asName) >= 0 { return 0 }
   let r = -1
-  for args in shapes {
+  for args in arrowSiteShapes(s, names, tys) {
     const sr = arrowShapeResult(fnTy, args)
     if sr < 0 || (r >= 0 && !arrowSameTy(r, sr)) { return 0 }
     r = sr
@@ -75,38 +56,23 @@ function arrowSiteEntry(
   if r < 0 || r >= T.tys.length || !elabTyClosed(r) || tyAt(r) is TyFunc {
     return 0
   }
-  names.push(kv.tvName)
+  names.push(s.asName)
   tys.push(r)
   return 0
 }
 
-// The closed argument types call `site` takes under `names`/`tys`: its own arguments, or, where
-// they name another declaration's parameters, each arrow row (§4.1) whose outer call `decl`
-// makes. [] when any stays open, no row stands, or a function nested in `decl` reaches `site`:
-// its rows hold its parameters' join, while each width it is called at is its own instance.
-function arrowSiteShapes(
-  site: i32,
-  decl: i32,
-  names: string[],
-  tys: i32[],
-): i32[][] {
-  const c = nodeAt(site)
-  if !(c is Call) { return [] }
-  const own: i32[] = []
-  for a in c.callArgs { own.push(arrowTyAt(a)) }
-  const args = arrowClosedArgs(own, names, tys)
-  if args.length == own.length { return [args] }
+// The closed argument types hole `s`'s call takes under `names`/`tys`: its own arguments, or,
+// where they name another declaration's parameters, each shape its arrow rows give it. [] when
+// any stays open, none stands, or the rows give up.
+function arrowSiteShapes(s: ArrowSite, names: string[], tys: i32[]): i32[][] {
+  const args = arrowClosedArgs(s.asOwn, names, tys)
+  if args.length == s.asOwn.length { return [args] }
+  if s.asGivesUp { return [] }
   const out: i32[][] = []
-  for r in arrowRowsAt(site) {
-    const fns = arrowFnsOf(r)
-    if fns[0] != decl && i32ListHas(fns, decl) { return [] }
-    if fns[0] == decl {
-      const at = arrowClosedArgs(arrowArgsOf(r), names, tys)
-      if at.length != own.length || at.length != arrowArgsOf(r).length {
-        return []
-      }
-      out.push(at)
-    }
+  for t in s.asShapes {
+    const at = arrowClosedArgs(t, names, tys)
+    if at.length != s.asOwn.length || at.length != t.length { return [] }
+    out.push(at)
   }
   return out
 }
@@ -202,7 +168,3 @@ function arrowResultAt(fnTy: i32, args: i32[]): i32 {
   if r < 0 || r >= T.tys.length || !elabTyClosed(r) { return -1 }
   return r
 }
-
-// Node `ix`'s template type: the solver's one read of the checker's type column, so INST's single
-// reader replaces this call alone.
-function arrowTyAt(ix: i32): i32 { return nodeTyIxOf(ix) }

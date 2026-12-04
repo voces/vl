@@ -1,0 +1,103 @@
+// The changelog fold, pinned: `scripts/changelog-fold.vl` on a fixture checkout. The fold moves
+// each `changelog.d/` entry to the head of its CHANGELOG section in file-name order, rewrites the
+// `FOLDED` pin and deletes the entries; `--check` writes nothing and refuses a CHANGELOG.md the
+// pin does not match. It resolves paths against the working directory, so it runs in a scratch
+// directory and never touches the real tree.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import {
+  IoError,
+  listDir,
+  pathExists,
+  readFile,
+  readTextFile,
+  writeTextFile,
+} from "std:fs"
+import { join } from "std:str"
+import { sort } from "std:array"
+import { env, runIn, scratchDir, writeIn } from "./support/harness"
+
+// `bytes <n> fnv1a32 <h>` over `b`, as the fold writes the pin.
+function pinOf(b: u8[]): string {
+  let h: i64 = 2166136261
+  for x in b { h = ((h ^ (x as i64)) * 16777619) & 4294967295 }
+  return "bytes \{b.length} fnv1a32 \{h}"
+}
+
+type Run = { code: i32, out: string }
+
+function fold(dir: string, args: string[]): Run {
+  const s = env("VL_STD")
+  const argv = [
+    "env",
+    "NO_COLOR=1",
+    env("VL_BIN"),
+    "run",
+    s.slice(0, s.length - 4) + "/scripts/changelog-fold.vl",
+    "--compiler",
+    env("VL_COMPILER_WASM"),
+    "--",
+  ]
+  for a in args { argv.push(a) }
+  const r = runIn(dir, argv)
+  return { code: r.code, out: decodeUtf8Lossy(r.stdout) }
+}
+
+function want(label: string, w: string, g: string) {
+  if w != g { fail(label + ": want " + w + ", got " + g) }
+}
+
+function text(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError { fail("could not read " + path) }
+  return t
+}
+
+it("changelog-fold round-trips two entries and refuses a direct edit", () => {
+  const dir = scratchDir("changelog-fold")
+  runIn(dir, ["mkdir", "changelog.d"])
+  const log = writeIn(
+    dir,
+    "CHANGELOG.md",
+    "# T\n\n## Alpha\n\n- old a\n\n## Beta\n\n- old b\n",
+  )
+  const bytes = readFile(log)
+  if bytes is IoError { fail("could not read " + log) }
+  writeIn(dir, "changelog.d/FOLDED", pinOf(bytes) + "\n")
+  writeIn(dir, "changelog.d/README.md", "not an entry\n")
+  writeIn(dir, "changelog.d/b.md", "## Beta\n\n- two\n  more\n")
+  writeIn(dir, "changelog.d/a.md", "\n## Alpha\n- one\n\n")
+  const c = fold(dir, ["--check"])
+  want("--check exit", "0", "\{c.code}")
+  const kept = pathExists(dir + "/changelog.d/a.md")
+  want(
+    "--check leaves the entries",
+    "true",
+    if kept is IoError { "error" } else { "\{kept}" },
+  )
+  const f = fold(dir, [])
+  want("fold exit", "0", "\{f.code}")
+  want(
+    "folded CHANGELOG.md",
+    "# T\n\n## Alpha\n\n- one\n- old a\n\n## Beta\n\n- two\n  more\n- old b\n",
+    text(log),
+  )
+  const left = listDir(dir + "/changelog.d")
+  if left is IoError { fail("could not list changelog.d") }
+  sort(left, (a: string, b: string) => a < b)
+  want("entries deleted, README kept", "FOLDED,README.md", join(left, ","))
+  want("pin rewritten", "0", "\{fold(dir, ["--check"]).code}")
+  if writeTextFile(log, text(log) + "- direct\n") is IoError {
+    fail("could not write " + log)
+  }
+  const d = fold(dir, ["--check"])
+  want("a direct edit is refused", "1", "\{d.code}")
+  want(
+    "the refusal says so",
+    "true",
+    "\{d.out.includes("edited outside the fold")}",
+  )
+  want("--repin exit", "0", "\{fold(dir, ["--repin"]).code}")
+  want("--repin accepts the edit", "0", "\{fold(dir, ["--check"]).code}")
+})

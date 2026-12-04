@@ -1,0 +1,72 @@
+// A `vl check --batch` wave compiles many programs on one compiler instance, so each program's
+// verdict must not depend on the one before it. A program whose emit fails inside a function
+// left that frame's local registry behind, and the next program's mono read its locals as
+// closures; `emitProgramReset` now empties it. The pair below is the one that found it.
+
+import { fail, it } from "std:test"
+import { Json, parseJson } from "std:json"
+import { decodeUtf8Lossy } from "std:utf8"
+import { join, split, trim } from "std:str"
+import { env, vl } from "./support/harness"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+// One `exit: message | message` verdict per record of `vl check --batch --json --codegen`.
+function batch(files: string[]): string[] {
+  const args = ["check", "--batch", "--json", "--codegen"]
+  for f in files { args.push(f) }
+  args.push("--compiler")
+  args.push(env("VL_COMPILER_WASM"))
+  const out: string[] = []
+  for l in split(decodeUtf8Lossy(vl(args).stdout), "\n") {
+    if trim(l) != "" {
+      const j = parseJson(l)
+      if !(j is { [string]: Json }) { fail("want a JSON record, got " + l) }
+      let exit = ""
+      const e = j.get("exit")
+      if e is f64 { exit = "\{e as! i32}" }
+      const msgs: string[] = []
+      const ds = j.get("diagnostics")
+      if ds is Json[] {
+        for d in ds {
+          if d is { [string]: Json } {
+            const m = d.get("message")
+            if m is string { msgs.push(m) }
+          }
+        }
+      }
+      out.push(exit + ": " + join(msgs, " | "))
+    }
+  }
+  return out
+}
+
+function at(xs: string[], i: i32): string {
+  if i < xs.length { return xs[i] }
+  return "<no record>"
+}
+
+it(
+  "check --batch: a program after an emit failure inside a function gets its solo verdict",
+  () => {
+    const first = root()
+      + "/tests/cases/closures/error-hole-lambda-alias-chain-too-long.vl"
+    const second = root()
+      + "/tests/cases/closures/listed-hole-fn-escaping-list.vl"
+    const alone = at(batch([second]), 0)
+    const after = at(batch([first, second]), 1)
+    if after != alone {
+      fail(
+        "want the solo verdict after "
+          + first
+          + "\n  want: "
+          + alone
+          + "\n  got:  "
+          + after,
+      )
+    }
+  },
+)

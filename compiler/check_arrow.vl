@@ -10,6 +10,7 @@ import { cwEnclosingFnOf } from "./check_write_scan"
 // One row per (outer call, hole call): the callee's type and each argument's type there, -1 for
 // an argument no bound has named.
 let arOuter: i32[] = []
+let arOuterFn: i32[] = []
 let arHole: i32[] = []
 let arCallee: i32[] = []
 let arFrom: i32[] = []
@@ -17,10 +18,28 @@ let arArgs: i32[][] = []
 let arSlot: {[string]: i32} = Map()
 let arByHole: {[i32]: i32[]} = Map()
 let arFns: i32[][] = []
+// A result hole of a parameter, called at `asSite`: the call's own argument types and, per arrow
+// row the declaration asked about makes, the argument types that row gives the call, unsubstituted.
+// `asGivesUp` when a function nested in it reaches the call and may be called from outside it.
+export type ArrowSite = {
+  asName: string,
+  asSite: i32,
+  asOwn: i32[],
+  asShapes: i32[][],
+  asGivesUp: boolean,
+}
+type ArrowKept = { akEpoch: i32, akKids: i32, akSites: ArrowSite[] }
+
+// Moves whenever `arrowNote` adds a row or changes what one holds, so no memo outlives its rows.
+let arEpoch = 0
+// `check_arrow_shapes.vl`'s result sites by parameter type and declaration, each with the epoch
+// and kid count it reads at.
+let arSites: {[string]: ArrowKept} = Map()
 
 // Clears the table (called with the checker's other per-run state).
 export function arrowReset() {
   arOuter = []
+  arOuterFn = []
   arHole = []
   arCallee = []
   arFrom = []
@@ -28,14 +47,17 @@ export function arrowReset() {
   arSlot = Map()
   arByHole = Map()
   arFns = []
+  arEpoch = 0
+  arSites = Map()
   return 0
 }
 
-// Records that hole call `hole` in the callee of call `outer` calls `callee`, handed by the outer
-// call's argument node `from` (-1 when none), with argument `n` (1-based) of type `arg` there. A
-// later solve of the same pair overwrites what it names.
+// Records that hole call `hole` in the callee of call `outer` (declaration `outerFn`) calls
+// `callee`, handed by the outer call's argument node `from` (-1 when none), with argument `n`
+// (1-based) of type `arg` there. A later solve of the same pair overwrites what it names.
 export function arrowNote(
   outer: i32,
+  outerFn: i32,
   hole: i32,
   callee: i32,
   from: i32,
@@ -49,6 +71,7 @@ export function arrowNote(
     r = arOuter.length
     arSlot[k] = r
     arOuter.push(outer)
+    arOuterFn.push(outerFn)
     arHole.push(hole)
     arCallee.push(callee)
     arFrom.push(from)
@@ -57,11 +80,29 @@ export function arrowNote(
     const rs = arByHole.get(hole) ?? []
     rs.push(r)
     arByHole.set(hole, rs)
+    arEpoch = arEpoch + 1
   }
   arCallee[r] = callee
+  if arFrom[r] != from || arArgs[r].length < n || arArgs[r][n - 1] != arg {
+    arEpoch = arEpoch + 1
+  }
   arFrom[r] = from
   while arArgs[r].length < n { arArgs[r].push(-1) }
   arArgs[r][n - 1] = arg
+  return 0
+}
+
+// The result sites kept under `k`, when no row has moved since and the parameter still has `kids`
+// kids; null otherwise.
+export function arrowSitesKept(k: string, kids: i32): ArrowSite[] | null {
+  const m = arSites.get(k)
+  if m == null || m.akEpoch != arEpoch || m.akKids != kids { return null }
+  return m.akSites
+}
+
+// Keeps result sites `sites` under `k`, read with the parameter at `kids` kids.
+export function arrowSitesKeep(k: string, kids: i32, sites: ArrowSite[]) {
+  arSites.set(k, { akEpoch: arEpoch, akKids: kids, akSites: sites })
   return 0
 }
 
@@ -70,6 +111,9 @@ export function arrowCount(): i32 { return arOuter.length }
 
 // Row `r`'s outer call.
 export function arrowOuterOf(r: i32): i32 { return arOuter[r] }
+
+// The declaration row `r`'s outer call calls, -1 when the solve named none.
+export function arrowOuterFnOf(r: i32): i32 { return arOuterFn[r] }
 
 // Row `r`'s hole call, a call in the outer call's callee.
 export function arrowHoleOf(r: i32): i32 { return arHole[r] }
