@@ -76,9 +76,10 @@ import {
 } from "./ast"
 import { memberRungOnTy } from "./check_builtin_methods"
 import { elabTyClosed } from "./check_elab_cap"
-import { tyExcludesNull, tyHasTyVar } from "./tyquery"
+import { isNeverTy, tyExcludesNull, tyHasTyVar } from "./tyquery"
 import {
   T,
+  TY_NULL,
   TyArray,
   TyFunc,
   TyObj,
@@ -690,6 +691,41 @@ export function instHeaderValueSlot(fe: i32, ix: i32): i32 {
   if instHeaderKey < 0 || fe < 0 { return fe }
   const at = instSlotAtSig(fe, nodeTyIxOf(ix))
   return if at >= 0 { at } else { fe }
+}
+
+// Whether some elaboration key of declaration `d` binds a type holding a bare `never` or `null`: the
+// template's dead-branch reads follow that key, so a header at another key would fold them too.
+export function instDeclBindsDead(d: i32): boolean {
+  let k = 0
+  while k < ekDecl.length {
+    if ekDecl[k] == d {
+      for t in ekTys[k] {
+        if instTyHasDeadPart(t, 0) { return true }
+      }
+    }
+    k = k + 1
+  }
+  return false
+}
+
+// Whether type `t` is, or holds as a field, element, parameter or result, a bare `never` or `null`.
+function instTyHasDeadPart(t: i32, depth: i32): boolean {
+  if t < 0 || t >= T.tys.length || depth > 8 { return false }
+  if t == TY_NULL || isNeverTy(t) { return true }
+  const a = tyArenaAt(t)
+  if a is TyObj {
+    for f in a.objFieldTypes {
+      if instTyHasDeadPart(f, depth + 1) { return true }
+    }
+  }
+  if a is TyArray { return instTyHasDeadPart(tyElemOf(a), depth + 1) }
+  if a is TyFunc {
+    for p in a.fnParamTypes {
+      if instTyHasDeadPart(p, depth + 1) { return true }
+    }
+    return instTyHasDeadPart(a.fnRet, depth + 1)
+  }
+  return false
 }
 
 // Whether declaration `d` has instance slots at more than one elaboration key, so a call of it names
