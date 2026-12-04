@@ -202,7 +202,7 @@ consistent with a long tail, not convergence.
   across ~920 cases with manual state hygiene (including a compile-`print(1)`-to-flush
   workaround, `cases_wasm_test.ts:318-337`); **parser (6 files) and lexer (7) are thin** for a
   hand-written front end; and **nothing can test `typecheck.vl` or the emitter in isolation** —
-  the only sub-pipeline harness is the sed/heredoc assembly hack in `run-lint-diff.sh`, lint-only.
+  the only sub-pipeline harness is the sed/heredoc assembly hack in `run-lint-diff.sh` (removed in #11798; in git history), lint-only.
 - **CI**: ~3m15s total, gating fixpoint ladder (64 s), pinned rep-fuzz (68 s), 573 native tests,
   corpus, self-lint, embed-seed smoke. High engineering quality (rustc-keyed caches,
   `ci_seed_coverage_test.ts` closing the "seed-backed test runs nowhere" rot hole). Gaps:
