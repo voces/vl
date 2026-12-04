@@ -210,7 +210,9 @@ export class KV { k: Val; v: Val; constructor(k: Val, v: Val) { this.k = k; this
 // A container write in the program text: `recv.push(x)`, `recv.add(x)`, `recv.set(k, x)` or
 // `recv[k] = x`, whose receiver is a name the scanned body binds or sees. Each operand is a
 // literal (`args`) or an unshadowed name (`names`), else null in both. `at` is the write's node.
-type TextWrite = { recv: string; op: "push" | "add" | "set" | "index"; args: (Expr | null)[]; names: (string | null)[]; line: number; at: Expr };
+// `self[i]`: operand `i` is the variable of an enclosing `for` over the receiver itself, an element of
+// the list written back into it (D18446).
+type TextWrite = { recv: string; op: "push" | "add" | "set" | "index"; args: (Expr | null)[]; names: (string | null)[]; self: boolean[]; line: number; at: Expr };
 const textWrites = new WeakMap<Stmt[], TextWrite[]>();
 // The write nodes whose receiver an enclosing `if recv is T` of the same function body narrows: a
 // write at `T` (D16047), which a scan of a body enclosing that `if` marks.
@@ -226,6 +228,8 @@ function writesIn(body: Stmt[]): TextWrite[] {
   const declsOf = (b: Stmt[]) => b.flatMap((x) => x.k === "let" ? [x.name] : x.k === "fn" ? [x.fn.name] : []);
   // The names an enclosing `if name is T` narrows here; a function body starts with none.
   let nw = new Set<string>();
+  // Each enclosing `for v in name` loop's variable, mapped to the name it walks.
+  let loopOf = new Map<string, string>();
   const scope = (b: Stmt[], sh: Set<string>, extra: string[]) => stmts(b, new Set([...sh, ...extra, ...declsOf(b)]));
   const fnBody = (f: FnDecl, sh: Set<string>) => {
     const ps = f.params.map((x) => x.name);
@@ -239,8 +243,9 @@ function writesIn(body: Stmt[]): TextWrite[] {
     if (recv.k !== "id" || sh.has(recv.name)) return;
     const args = xs.map((x) => isNumLit(x) || x.k === "str" || x.k === "bool" ? x : null);
     const names = xs.map((x) => x.k === "id" && !sh.has(x.name) ? x.name : null);
+    const self = xs.map((x) => x.k === "id" && loopOf.get(x.name) === recv.name);
     if (nw.has(recv.name)) narrowedWrites.add(at);
-    out.push({ recv: recv.name, op, args, names, line, at });
+    out.push({ recv: recv.name, op, args, names, self, line, at });
   };
   function stmts(b: Stmt[], sh: Set<string>) {
     for (const x of b) {
@@ -250,7 +255,14 @@ function writesIn(body: Stmt[]): TextWrite[] {
         case "expr": expr(x.e, sh); break;
         case "return": if (x.e) expr(x.e, sh); break;
         case "while": expr(x.c, sh); scope(x.body, sh, []); break;
-        case "forIn": expr(x.e, sh); scope(x.body, sh, x.v2 ? [x.v, x.v2] : [x.v]); break;
+        case "forIn": {
+          expr(x.e, sh);
+          const outer = loopOf;
+          if (x.e.k === "id" && !x.v2) loopOf = new Map([...loopOf, [x.v, x.e.name]]);
+          scope(x.body, sh, x.v2 ? [x.v, x.v2] : [x.v]);
+          loopOf = outer;
+          break;
+        }
         case "forRange":
           expr(x.a, sh); expr(x.b, sh); if (x.step) expr(x.step, sh);
           scope(x.body, sh, [x.v]);
@@ -1106,7 +1118,10 @@ export class Interp {
         const vals = w.args.map((a, i): Val | undefined => {
           if (a) { try { return this.eval(a, env, null); } catch { return undefined; } }
           const n = w.names[i];
-          return n ? env.lookup(n)?.v : undefined;
+          const v = n ? env.lookup(n)?.v : undefined;
+          // An element of the list written back into it, by a loop the run never entered: the list
+          // is written, at the read-only default element (D18446; D17968's ruling).
+          return v === undefined && w.self[i] ? 0 : v;
         });
         if (vals.some((v) => v === undefined || v === VOID)) continue;
         const last = vals[vals.length - 1] as Val;
@@ -2960,6 +2975,22 @@ export class Interp {
         if (v instanceof VMap && !exp && tk?.k === "expr" && ok?.k === "expr") {
           const a = this.mapArmTy(tk.e, env), b = this.mapArmTy(ok.e, env);
           if (a && b && this.mapRepsDiffer(a, b, env)) { const c = this.canonTy(a, env), w = this.mapHandle(v, c, c); mapArm.set(w, c); v = w; }
+        }
+        // A join of a hole function with a function whose parameters are stated is typed by them, and
+        // an empty literal handed through the join takes that type (coordinator ruling 2026-12-04:
+        // an empty literal takes its destination's type).
+        if (v instanceof Fn && ok?.k === "expr" && v.decl.params.some((p) => !p.ty && !p.rest)) {
+          let other: (Ty | null)[] | null = null;
+          if (ok.e.k === "lambda") other = ok.e.fn.params.map((p) => p.ty ?? null);
+          else {
+            try { const t = this.staticTy(ok.e, env); if (t && t.k === "fn" && !mentionsParam(t, env)) other = t.params; } catch { other = null; }
+          }
+          if (other && other.every((t) => t !== null)) {
+            const params = v.decl.params.map((p, i) => !p.ty && !p.rest && i < other!.length ? { ...p, ty: other![i]! } : p);
+            const w = new Fn({ ...v.decl, params }, v.env);
+            fnOrigin.set(w, fnOrigin.get(v) ?? v);
+            v = w;
+          }
         }
         return this.litJoin(v, tk, ok, env, exp);
       }
