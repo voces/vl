@@ -4,11 +4,20 @@
 // parameter's entry stays the open signature; storage is not decided here (§10).
 import { FuncDecl, P, nodeAt } from "./ast"
 import { holePinHeldSet } from "./check_hole_pins"
-import { T, TyFunc, TyVar, tyAt } from "./check_types"
+import {
+  T,
+  TyArray,
+  TyFunc,
+  TyVar,
+  mkArrayTy,
+  tyAt,
+  tyElemOf,
+} from "./check_types"
 import { ArrowSite } from "./check_arrow"
 import { arrowResultSites, arrowTyAt } from "./check_arrow_shapes"
 import { i32ListHas, strListHas } from "./listutil"
 import { bindOf } from "./check_leaf_steps"
+import { unboundDefaultTy } from "./check_decl_scan"
 import { joinTys, substTyDeepOf, widenLitTy } from "./check_relate_core"
 import {
   elabFnSetTyMintAt,
@@ -185,7 +194,9 @@ function arrowSiteShapes(s: ArrowSite, names: string[], tys: i32[]): i32[][] {
 function arrowClosedArgs(ts: i32[], names: string[], tys: i32[]): i32[] {
   const out: i32[] = []
   for a in ts {
-    const t = if a >= 0 { substTyDeepOf(a, names, tys, "") } else { -1 }
+    const t = arrowUnwrittenAt(
+      if a >= 0 { substTyDeepOf(a, names, tys, "") } else { -1 },
+    )
     if (
       t < 0
       || t >= T.tys.length
@@ -196,6 +207,26 @@ function arrowClosedArgs(ts: i32[], names: string[], tys: i32[]): i32[] {
     out.push(widenLitTy(t))
   }
   return out
+}
+
+// Unwritten list `t` (an element no write pinned, or an unbound hole, at any depth) at the
+// element the elaboration defaults it to (D4551), where the callee's instance is keyed; else `t`.
+function arrowUnwrittenAt(t: i32): i32 {
+  if t < 0 || t >= T.tys.length || elabTyClosed(t) { return t }
+  const ta = tyAt(t)
+  if !(ta is TyArray) || ta.aRead != 0 { return t }
+  const el = tyElemOf(ta)
+  const ev = if el >= 0 && el < T.tys.length { tyAt(el) } else { null }
+  let e = el
+  if (
+    ev == null
+    || ev is TyVar && (ev.tvName.length == 0 || ev.tvName[0] == '?')
+  ) {
+    e = unboundDefaultTy()
+  } else if ev is TyArray {
+    e = arrowUnwrittenAt(el)
+  }
+  return if e >= 0 && e != el && elabTyClosed(e) { mkArrayTy(e) } else { t }
 }
 
 // The binding's own signature at argument types `args`, which every member of its set must give
