@@ -1,0 +1,121 @@
+// A `$VL_REP_SHADOW` sweep: each program is built with the shadow on, and its
+// `rep-shadow[...]: unsup <family>/<bucket> xN` lines are summed per bucket.
+
+import { fail } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IoError, listDir, pathKind, readTextFile } from "std:fs"
+import {
+  endsWith,
+  indexOfFrom,
+  isAsciiDigit,
+  split,
+  startsWith,
+  trim,
+} from "std:str"
+import { sort } from "std:array"
+import { env, runIn, scratchDir } from "../../vl/support/harness"
+
+export function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+// The non-blank lines of a checkout-relative list file.
+export function listOf(rel: string): string[] {
+  const t = readTextFile(root() + "/" + rel)
+  if t is IoError { fail("could not read " + rel) }
+  const out: string[] = []
+  for l in split(t, "\n") {
+    const s = trim(l)
+    if s != "" { out.push(s) }
+  }
+  return out
+}
+
+// Every `.vl` file under the checkout-relative `dir`, recursively, in sorted order.
+export function walk(dir: string): string[] {
+  const out: string[] = []
+  walkInto(dir, out)
+  sort(out, (a: string, b: string) => a < b)
+  return out
+}
+
+function walkInto(dir: string, out: string[]) {
+  const names = listDir(root() + "/" + dir)
+  if names is IoError { fail("could not list " + dir) }
+  for n in names {
+    const rel = dir + "/" + n
+    const k = pathKind(root() + "/" + rel)
+    if k == "dir" { walkInto(rel, out) }
+    else if endsWith(n, ".vl") { out.push(rel) }
+  }
+}
+
+export type Tally = { checked: i32, bad: string[] }
+
+// Builds each of `files` under `$VL_REP_SHADOW=1` and sums the `<family>/checked` and
+// `<family>/disagree` buckets; `bad` names each program with a disagreement and its count.
+export function sweep(files: string[], family: string, tag: string): Tally {
+  const dir = scratchDir(tag)
+  let checked = 0
+  const bad: string[] = []
+  let i = 0
+  for rel in files {
+    const r = runIn(
+      root(),
+      [
+        "env",
+        "VL_REP_SHADOW=1",
+        env("VL_BIN"),
+        "build",
+        rel,
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+        "-o",
+        dir + "/\{i}.wasm",
+      ],
+    )
+    const text = decodeUtf8Lossy(r.stderr) + decodeUtf8Lossy(r.stdout)
+    let disagree = 0
+    for line in split(text, "\n") {
+      if startsWith(line, "rep-shadow[") {
+        const close = indexOfFrom(line, "]: ", 0)
+        if close >= 0 {
+          const rest = line.slice(close + 3, line.length)
+          const head = "unsup " + family + "/"
+          if startsWith(rest, head) {
+            const sp = indexOfFrom(rest, " x", head.length)
+            if sp > 0 {
+              const bucket = rest.slice(6, sp)
+              const num = rest.slice(sp + 2, rest.length)
+              if count(num) >= 0 && indexOfFrom(bucket, " ", 0) < 0 {
+                if bucket == family + "/checked" {
+                  checked = checked + count(num)
+                }
+                if bucket == family + "/disagree" {
+                  disagree = disagree + count(num)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    if disagree > 0 { bad.push(rel + " (\{disagree})") }
+    i = i + 1
+  }
+  return { checked: checked, bad: bad }
+}
+
+// The value of an all-digit string, or -1.
+function count(s: string): i32 {
+  if s == "" { return -1 }
+  let n = 0
+  let i = 0
+  while i < s.length {
+    if !isAsciiDigit(s[i]) { return -1 }
+    n = n * 10 + (s[i] - 48)
+    i = i + 1
+  }
+  return n
+}
