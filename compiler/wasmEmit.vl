@@ -434,7 +434,6 @@ import {
   RLK_V128_LIST,
   SYNTH_CLOSURE,
   SYNTH_EMPTY_BACKING,
-  synthOpenBackingIdx,
   V128_LIST_KIND,
   VKind,
   aTy,
@@ -5508,13 +5507,11 @@ function narrowReadDisjointUnder(
   return false
 }
 
-// The open backing global a depth-1 list of kind `kind` (ref row `slot`) holds while never
-// written, or -1 for a kind read through a view or a packed backing, tested by length alone.
-function listOpenBackingOf(kind: ListKind, slot: i32): i32 {
-  if kind == "u8list" || kind == "reflist" && refViewMay(slot) { return -1 }
-  if spreadWrapIdx(kind, slot) < 0 { return -1 }
-  const back = spreadBackIdx(kind, slot)
-  return if back >= 0 { synthOpenBackingIdx(back) } else { -1 }
+// Whether a depth-1 list of kind `kind` (ref row `slot`) carries the open capacity: not one read
+// through a view or a packed backing, which is tested by length alone.
+function listOpenTestable(kind: ListKind, slot: i32): boolean {
+  if kind == "u8list" || kind == "reflist" && refViewMay(slot) { return false }
+  return spreadWrapIdx(kind, slot) >= 0
 }
 
 // Whether every list at nesting `at` and below of the list on the stack is empty, leaving 1 or
@@ -5527,10 +5524,9 @@ export function emitListEmptyLoop(
   slot: i32,
 ) {
   if at >= slots.length {
-    // At depth 1 an empty list fits only while it holds the open backing (`listLitIsOpen`): a list
+    // At depth 1 an empty list fits only while it holds the open capacity (`listLitIsOpen`): a list
     // some write fixes, empty for now, does not (D18178).
-    const og = if slots.length == 0 { listOpenBackingOf(kind, slot) } else { -1 }
-    if og >= 0 {
+    if slots.length == 0 && listOpenTestable(kind, slot) {
       const oL = listFitSlot(kind, slot, 11)
       fbLocalSet(oL)
       fbLocalGet(oL)
@@ -5538,9 +5534,9 @@ export function emitListEmptyLoop(
       fbI32Eqz()
       fbIf(127)
       fbLocalGet(oL)
-      fbStructGet(spreadWrapIdx(kind, slot), 0)
-      fbGlobalGet(og)
-      fbRefEq()
+      fbStructGet(spreadWrapIdx(kind, slot), 2)
+      fbI32Const(LIST_OPEN_CAP)
+      fbI32Bin(70) // 0x46 i32.eq
       fbElse()
       fbI32Const(0)
       fbEnd()
@@ -11565,9 +11561,12 @@ function arrLitBackWrap(back: i32, wrap: i32, n: i32): i32 {
 }
 
 // After a list's backing: the length and capacity, both `n`, and `struct.new` of wrapper `wrap`.
+// The capacity of a never-written empty list (`listLitIsOpen`): no write grows it (D18178).
+const LIST_OPEN_CAP = -1
+
 function arrLitLenCap(n: i32, wrap: i32): i32 {
   fbI32Const(n) // len
-  fbI32Const(n) // cap
+  fbI32Const(if n == 0 && arrLitOpenNow { LIST_OPEN_CAP } else { n }) // cap
   fbStructNew(wrap)
   return 0
 }
@@ -14049,8 +14048,8 @@ function arrLitDataZero(form: i32, out: u8[]): i32 {
 // A fresh backing array of type `ty` from the `n` elements on the stack. An empty one reads the
 // module's one zero-length array of that type instead: every list and map holding it has
 // capacity 0, so its first store reallocates, and nothing compares backings by identity.
-// Whether the empty literal being written is never written (`listLitIsOpen`): it holds the open
-// backing, the mark an `is K[]` with no static answer reads.
+// Whether the empty literal being written is never written (`listLitIsOpen`): its capacity is the
+// open mark `LIST_OPEN_CAP`, which an `is K[]` with no static answer reads.
 let arrLitOpenNow = false
 export function arrLitOpenSet(open: boolean) {
   arrLitOpenNow = open
@@ -14058,10 +14057,6 @@ export function arrLitOpenSet(open: boolean) {
 }
 
 function fbBacking(ty: i32, n: i32) {
-  if n == 0 && arrLitOpenNow {
-    const og = synthOpenBackingIdx(ty)
-    if og >= 0 { return fbGlobalGet(og) }
-  }
   if n == 0 {
     const g = synthGlobalIdx(SYNTH_EMPTY_BACKING, ty)
     if g >= 0 { return fbGlobalGet(g) }
