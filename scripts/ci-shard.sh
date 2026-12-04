@@ -49,7 +49,6 @@ WEIGHTS='
 vl_seed_gc_headroom_test.ts 8
 vl_check_filed_witnesses_test.ts 16
 selfhost_native_release_inline_test.ts 14
-selfhost_native_release_union_inst_test.ts 16
 vl_distilled_tools_test.ts 14
 vl_test_runner_test.ts 14
 vl_day_one_sampler_test.ts 12
