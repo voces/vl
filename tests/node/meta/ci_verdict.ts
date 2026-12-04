@@ -167,6 +167,7 @@ function runJobs(over: Record<string, string> = {}): string {
     "ci-witnesses (1)",
     "ci-witnesses (2)",
     "ci-i8-sweep",
+    "vl-seed",
   ];
   return JSON.stringify({
     jobs: names.map((name, i) => ({

@@ -46,7 +46,6 @@ FUEL_WARM=8
 # 1/n of it.
 WEIGHTS='
 vl_seed_sidecar_dir_test.ts 56
-vl_seed_recovery_test.ts 51
 vl_seed_compile_lock_test.ts 41
 vl_invalid_module_types_test.ts 37
 selfhost_native_release_inline_test.ts 33.2

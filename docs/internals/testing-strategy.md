@@ -399,6 +399,13 @@ on separate runners, a stale shard table. Fix these first, because they cost no 
   own, split at the 70 CPU-s / ~60 s wall line. The emitter-state suite keeps its must-red
   controls only: `--check` holding on the tree is CI's own `checks` step, and a frame root
   declared nowhere exits the audit 2, so the suite holds just the floor of two roots.
+* **The seed group runs on its surface (coordinator ruled, 2026-12-04).** `tests/vl-seed` holds the
+  seed-cache and recovery files. It runs per PR only when `scripts/seed-surface.sh` finds a change
+  to what they execute or read (the host, the seed scripts and what they source, `hostAbi()`'s
+  two entries, the suite, its harness and std, the workflow), under the `sweep` label, and
+  nightly on master, red on failure; a PR off that surface cannot change their outcome.
+  `vl_seed_recovery` (123 CPU-s, two self-compiles) is trimmed on the way: both bad seeds are
+  checked for the remedy line and the restore runs once, from the corrupt seed.
 
 A gate that pushes either past budget is what needs rethinking, not the budget.
 

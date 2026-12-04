@@ -33,6 +33,7 @@ ROWS=(
   "vl tests"
   "vl opt tests"
   "vl instruments tests"
+  "vl seed tests"
   "inventory refs"
   "capability probes"
   "conflict markers"

@@ -12591,6 +12591,37 @@ a marked list grows as an unmarked one does.
 an open empty list stands. Lifting it where the fixed partner is provable is a later change with its
 own ruling.
 
+## An empty list nothing writes answers `is` by an open mark (2026-12-04, coordinator ruled) — D18397
+
+**The rule.** Where the instance's type answers an `is K[]` false but an empty literal a call's
+return hands back may reach the test, the checker leaves the test live (`listIsOpenOnly`), and the
+test answers by a mark the list carries: capacity -2, the open mark. An empty literal carries it
+only when every place its value reaches just reads it.
+
+```vl
+function t(x) { if x is string[] { print("collection") } else { print("other") } }
+function either(c, a, b) { if c { return a } return b }
+t(either(true, [], [1]))   // collection: the returned [] is never written
+```
+
+**The proof.** The value may flow through un-annotated bindings, a direct callee's un-annotated
+parameters, and the returns of a named, un-annotated function never taken as a value, to calls that
+only read. Reads are `is`, `.length` and an element read. Any other place proves nothing, and so does
+any write, a write under `if xs is K[]` included (the [D18428](docs/internals/inventory/D18428.md)
+rule). The proof walks the program's own tree only: an instance's body is a copy of its original's,
+and a callee or literal the walk did not visit proves nothing. Annotations are the source
+declaration's. A literal proven fixed is never open; debug builds refuse one proven both.
+
+**Why under-approximating, at both ends.** A wrong open mark turns an answer master gets right into
+a wrong one, so the mark and the checker's gate each fall back to today's constant when unsure. The
+spellings the gate does not reach yet are [D18433](docs/internals/inventory/D18433.md); receivers
+with no readable capacity are [D18434](docs/internals/inventory/D18434.md); an `&&` operand is
+[D18435](docs/internals/inventory/D18435.md).
+
+**Evidence.** A debug build traps on any grow of an open-marked list. Over the distilled corpus it
+answers every cell as the normal build does, and a control that forces the mark onto a literal
+written through a record field traps.
+
 ## A radix literal tree under `as%` is its exact value (2026-11-16, coordinator ruling) — D16494, follows "Exact constant arithmetic" (D3053)
 
 **The rule.** A tree of radix literals folds exactly, as every literal tree does under ruling A, and
