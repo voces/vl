@@ -655,13 +655,18 @@ export class Gen {
 
   decl(sc: Scope, fuel: number): St[] {
     // With the width family declared, a binding of a wider member, so a narrower slot can take it.
-    const t = this.fam && this.r.chance(0.3) ? this.r.pick([this.fam.W, this.fam.C, this.fam.P, this.fam.P]) : this.r.chance(0.55) ? this.fnTy(sc, 2) : this.ty(sc, 2);
-    const ann = !hasVar(t) && this.r.chance(0.5);
+    const t = this.fam && this.r.chance(0.15) && sc.vars.some((v) => v.ty.k === "rec" && !v.ty.nom && (wider(v.ty, this.fam!.P)))
+      ? { k: "union", ts: [this.fam.P, this.fam.W] } as Ty
+      : this.fam && this.r.chance(0.3) ? this.r.pick([this.fam.W, this.fam.C, this.fam.P, this.fam.P]) : this.r.chance(0.55) ? this.fnTy(sc, 2) : this.ty(sc, 2);
+    const ann = !hasVar(t) && (t.k === "union" || this.r.chance(0.5));
     const mut = this.r.chance(0.5);
     const name = this.fresh("v");
     // A union binding is often filled from a binding of one member's type (gen_inst's redeliver).
-    const held = t.k === "union" && ann ? sc.vars.filter((v) => t.ts.some((m) => tyEq(m, v.ty))) : [];
-    const e = held.length && this.r.chance(0.5) ? (this.tag("deliver:union-redeliver"), ex(t, [this.r.pick(held).name], null)) : this.expr(sc, t, fuel, ann);
+    // A record wider than every arm (a `C` into `P | W`) takes its first conforming arm.
+    const held = t.k === "union" && ann ? sc.vars.filter((v) => t.ts.some((m) => tyEq(m, v.ty) || wider(v.ty, m))) : [];
+    const hv = held.length && this.r.chance(0.5) ? this.r.pick(held) : null;
+    if (hv && t.k === "union" && !t.ts.some((m) => tyEq(m, hv.ty))) this.tag("union:width-wider");
+    const e = hv ? (this.tag("deliver:union-redeliver"), ex(t, [hv.name], null)) : this.expr(sc, t, fuel, ann);
     sc.vars.push({ name, ty: t, mut });
     sc.owned.add(name);
     if (hasFn(t)) this.tag(sc.frame === "top" ? "holder:modlet" : "holder:local");
