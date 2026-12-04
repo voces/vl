@@ -9,7 +9,8 @@
 //
 // Needs only the seed: it lints through `wasmChecker.lint` with the path staged.
 
-import { loadWasmChecker } from "../lsp/src/wasmCheckerNode.ts";
+import { test } from "node:test";
+import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import { COMPILER, exists } from "./support/tree.ts";
 
 const CODE = "walk-limit";
@@ -70,11 +71,7 @@ const linesAt = (path: string, src = SRC): number[] => {
 
 const SEED = exists(COMPILER);
 
-Deno.test({
-  name:
-    "walk-limit: fires on literal, constant, countdown, camel-case and walk-length limits, not on a mode flag, an arithmetic bound, a sentinel exit, a computed local depth or a non-counter",
-  ignore: !SEED,
-  fn: () => {
+test("walk-limit: fires on literal, constant, countdown, camel-case and walk-length limits, not on a mode flag, an arithmetic bound, a sentinel exit, a computed local depth or a non-counter", { skip: !SEED }, () => {
     const got = linesAt("compiler/x.vl");
     const want = [4, 5, 6, 7, 14, 33, 34];
     if (JSON.stringify(got) !== JSON.stringify(want)) {
@@ -84,13 +81,9 @@ Deno.test({
         }`,
       );
     }
-  },
 });
 
-Deno.test({
-  name: "walk-limit: the span covers the comparison and the message quotes it",
-  ignore: !SEED,
-  fn: () => {
+test("walk-limit: the span covers the comparison and the message quotes it", { skip: !SEED }, () => {
     const checker = loadWasmChecker(COMPILER, () => {})!;
     const d = checker.lint(SRC, "compiler/x.vl").find((x) =>
       x.code === CODE && x.range.start.line === 3
@@ -110,13 +103,9 @@ Deno.test({
         }`,
       );
     }
-  },
 });
 
-Deno.test({
-  name: "walk-limit: silent outside compiler/ and with no path",
-  ignore: !SEED,
-  fn: () => {
+test("walk-limit: silent outside compiler/ and with no path", { skip: !SEED }, () => {
     for (const path of ["scripts/x.vl", "src/compiler/x.vl", ""]) {
       const got = linesAt(path);
       if (got.length !== 0) {
@@ -127,5 +116,4 @@ Deno.test({
         );
       }
     }
-  },
 });

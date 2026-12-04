@@ -3,32 +3,32 @@
 // character tests over every code point 0 to 255 plus a few above, and `(x >>> 0).toString(16)`.
 //
 // GATING: env-gated (`SELFHOST_NATIVE_ALIGN=1`) AND requires the built binary + seed
-// wasm, so it self-ignores on a fresh clone and runs in `ci-native` (the `vl_` prefix).
+// wasm, so it self-ignores on a fresh clone; `npm run test:node` runs it with both.
 //
 // @test-timing native
 
-import { makeTempDir } from "./support/filePath.ts";
-import { COMPILER, ROOT, VL, exists } from "./support/tree.ts";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { test } from "node:test";
+import { COMPILER, command, exists, ROOT, VL } from "./support/tree.ts";
 
 const STD = `${ROOT}/std`;
 
-const GATED = Deno.env.get("SELFHOST_NATIVE_ALIGN") === "1";
+const GATED = process.env.SELFHOST_NATIVE_ALIGN === "1";
 const ENABLED = GATED && exists(VL) && exists(COMPILER);
 if (GATED && !ENABLED) {
   console.warn("[vl-std-str-helpers] skipped — missing vl binary or seed wasm.");
 }
 
-const run = async (src: string): Promise<string[]> => {
-  const dir = await makeTempDir({ prefix: "vl_strh_" });
+const run = (src: string): string[] => {
+  const dir = mkdtempSync(`${tmpdir()}/vl_strh_`);
   try {
     const entry = `${dir}/probe.vl`;
-    await Deno.writeTextFile(entry, src);
-    const { code, stdout, stderr } = await new Deno.Command(VL, {
+    writeFileSync(entry, src);
+    const { code, stdout, stderr } = command(VL, {
       args: ["run", entry, "--compiler", COMPILER],
-      stdout: "piped",
-      stderr: "piped",
       env: { RUST_BACKTRACE: "0", NO_COLOR: "1", VL_STD: STD },
-    }).output();
+    });
     const dec = new TextDecoder();
     const out = dec.decode(stdout);
     if (code !== 0) {
@@ -36,7 +36,7 @@ const run = async (src: string): Promise<string[]> => {
     }
     return out.split("\n").slice(0, -1);
   } finally {
-    await Deno.remove(dir, { recursive: true });
+    rmSync(dir, { recursive: true, force: true });
   }
 };
 
@@ -56,10 +56,7 @@ const lit = (s: string) =>
   '"' + s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\t/g, "\\t")
     .replace(/\r/g, "\\r").replace(/\v/g, "\\u{b}").replace(/\f/g, "\\u{c}") + '"';
 
-Deno.test({
-  name: "std:str: indexOfFrom and startsWithAt agree with indexOf(n, from) and startsWith(p, at)",
-  ignore: !ENABLED,
-  fn: async () => {
+test("std:str: indexOfFrom and startsWithAt agree with indexOf(n, from) and startsWith(p, at)", { skip: !ENABLED }, () => {
     const hay = "abcabcab";
     const needles = ["", "a", "b", "ab", "cab", "abcabcab", "abcabcabc", "x"];
     const froms = [-3, 0, 1, 2, 3, 6, 7, 8, 9];
@@ -75,21 +72,17 @@ Deno.test({
         want.push(String(f >= 0 && f + n.length <= hay.length && hay.startsWith(n, f)));
       }
     }
-    const got = await run(
+    const got = run(
       `import { indexOfFrom, startsWithAt } from "std:str"\nimport { toString } from "std:fmt"\n${rows.join("\n")}\n`,
     );
     expectAll("search", got, want);
-  },
 });
 
-Deno.test({
-  name: "std:str: the isAscii* classes over 0..255 and a few code points above",
-  ignore: !ENABLED,
-  fn: async () => {
+test("std:str: the isAscii* classes over 0..255 and a few code points above", { skip: !ENABLED }, () => {
     const cps: number[] = [];
     for (let c = 0; c < 256; c++) cps.push(c);
     cps.push(0x2028, 0x3000, 0xff10, 0x1d7ce);
-    const got = await run(`import { isAsciiAlnum, isAsciiAlpha, isAsciiDigit, isAsciiHexDigit, isAsciiSpace } from "std:str"
+    const got = run(`import { isAsciiAlnum, isAsciiAlpha, isAsciiDigit, isAsciiHexDigit, isAsciiSpace } from "std:str"
 const cps: i32[] = [${cps.join(", ")}]
 for c in cps {
   let line = ""
@@ -112,17 +105,12 @@ for c in cps {
       ].join("");
     });
     expectAll("class", got, want);
-  },
 });
 
-Deno.test({
-  name: "std:bytes: encodeHexI32 writes the 32-bit pattern, 8 digits",
-  ignore: !ENABLED,
-  fn: async () => {
+test("std:bytes: encodeHexI32 writes the 32-bit pattern, 8 digits", { skip: !ENABLED }, () => {
     const xs = [0, 1, 15, 255, -1, -2147483648, 2147483647, 0x0123abcd];
-    const got = await run(
+    const got = run(
       `import { encodeHexI32 } from "std:bytes"\n${xs.map((x) => `print(encodeHexI32(${x < 0 ? `(${x})` : x}))`).join("\n")}\n`,
     );
     expectAll("hex32", got, xs.map((x) => (x >>> 0).toString(16).padStart(8, "0")));
-  },
 });
