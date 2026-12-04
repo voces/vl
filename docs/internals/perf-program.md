@@ -1973,7 +1973,7 @@ followed.**
 2. *"47 `.kind` READS, and `tok.kind` never crosses the wasm boundary"* — **44 reads**: there
    are 49 `.kind` occurrences in `compiler/*.vl` and 5 of them are inside COMMENTS. (The WRITE
    surface is 5 sites — `mkTok`, `driver.vl`'s two lexer→parser token bridges, its token-cache
-   replay, and `scripts/lint-harness.vl`'s — plus the 84 producer sites in the lexer's four
+   replay, and `scripts/lint-harness.vl` (removed in #11798; in git history)'s — plus the 84 producer sites in the lexer's four
    `*CharKind`/`keywordKind` tables.) The boundary claim needs splitting. As a VALUE it is
    true and load-bearing: no export carries a kind (the LSP's `lexClassAt` hands out an i32
    CLASS from `lexClassOf`, not a tag). As a SPELLING it is **false** — the tag reaches the host
@@ -2796,7 +2796,7 @@ field loads, priced by rows 2 and 3 of the same ladder at 0.15 + 0.14 = **0.29 n
 ladder's own arithmetic caps the follow-on at ~1.26x, and 10.6x is the same saving counted
 a second time.
 
-Measured rather than left as arithmetic. Three constructed witnesses, `scripts/p7-time.sh`
+Measured rather than left as arithmetic. Three constructed witnesses, `scripts/p7-time.sh` (removed in #11798)
 (interleaved, min+median of user+sys CPU ms, `taskset -c 2-5`), stdout asserted equal
 across every module before timing, and a **byte-identical copy of the A module timed as its
 own configuration** so the floor is per-witness rather than per-rig.
@@ -3161,7 +3161,7 @@ should be re-priced before the item is taken.
 
 ### 15.3 The harness
 
-`scripts/p7-time.sh` is kept, and is the piece worth reusing: it reports
+`scripts/p7-time.sh` (removed in #11798; in git history) was kept, and is the piece worth reusing: it reports
 **MIN and MEDIAN of (user+sys) CPU milliseconds** rather than wall clock — far
 less contention-sensitive on a shared box, which is this repo's normal condition
 — interleaves every module once per round, and **asserts every module's stdout is
@@ -3717,7 +3717,7 @@ more often than it inserts them.
 Same shape as `perf-landscape.md` §4.6's sweep: 100k-entry `{[string]: i32}`, a 2N
 probe array (N hit, N miss) built as **distinct objects**, `r = 120` differenced
 against `r = 20` so construction and the map build subtract out — **20M lookups
-per cell**. Min-of-7 CPU ms, `scripts/p7-time.sh`, default rung.
+per cell**. Min-of-7 CPU ms, `scripts/p7-time.sh` (removed in #11798), default rung.
 
 | ~key length | miss-only (hash + one index read) | hit+miss |
 | --- | ---: | ---: |

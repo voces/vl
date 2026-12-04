@@ -176,7 +176,8 @@ Each consumer keeps its own list. Re-run an ask before scheduling it.
 - **C-incremental**, in [`incremental-compilation-design.md`](docs/internals/incremental-compilation-design.md):
   - S5 is in progress, S3 `--watch` and S6 are not started, and S4 is ongoing;
   - Q2 and Q3 wait on a coordinator ruling;
-  - the check-skip's residual declines (27 of 30 replayed commits served).
+  - the check-skip's residual declines: the compiler graph served 11 of 27 in-graph edits at
+    #4917, mostly edits that leave the checked graph unchanged; unmeasured since #4930.
 - **C-extern-read.** `vl run` refuses every declared extern global, even one that only an imported
   module declares and nothing reads. The goal is to refuse only a global that reachable code reads or
   writes.
