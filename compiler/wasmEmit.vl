@@ -434,6 +434,7 @@ import {
   RLK_V128_LIST,
   SYNTH_CLOSURE,
   SYNTH_EMPTY_BACKING,
+  synthOpenBackingIdx,
   V128_LIST_KIND,
   VKind,
   aTy,
@@ -5507,6 +5508,15 @@ function narrowReadDisjointUnder(
   return false
 }
 
+// The open backing global a depth-1 list of kind `kind` (ref row `slot`) holds while never
+// written, or -1 for a kind read through a view or a packed backing, tested by length alone.
+function listOpenBackingOf(kind: ListKind, slot: i32): i32 {
+  if kind == "u8list" || kind == "reflist" && refViewMay(slot) { return -1 }
+  if spreadWrapIdx(kind, slot) < 0 { return -1 }
+  const back = spreadBackIdx(kind, slot)
+  return if back >= 0 { synthOpenBackingIdx(back) } else { -1 }
+}
+
 // Whether every list at nesting `at` and below of the list on the stack is empty, leaving 1 or
 // 0: `slots[at]`'s ref list is walked while `at` is inside `slots`, and the innermost list, of
 // frame kind `kind` (ref-list row `slot` for a ref list), answers by its length.
@@ -5517,6 +5527,25 @@ export function emitListEmptyLoop(
   slot: i32,
 ) {
   if at >= slots.length {
+    // At depth 1 an empty list fits only while it holds the open backing (`listLitIsOpen`): a list
+    // some write fixes, empty for now, does not (D18178).
+    const og = if slots.length == 0 { listOpenBackingOf(kind, slot) } else { -1 }
+    if og >= 0 {
+      const oL = listFitSlot(kind, slot, 11)
+      fbLocalSet(oL)
+      fbLocalGet(oL)
+      emitListLenOnStack(kind, slot)
+      fbI32Eqz()
+      fbIf(127)
+      fbLocalGet(oL)
+      fbStructGet(spreadWrapIdx(kind, slot), 0)
+      fbGlobalGet(og)
+      fbRefEq()
+      fbElse()
+      fbI32Const(0)
+      fbEnd()
+      return 0
+    }
     emitListLenOnStack(kind, slot)
     fbI32Eqz()
     return 0
@@ -14020,12 +14049,219 @@ function arrLitDataZero(form: i32, out: u8[]): i32 {
 // A fresh backing array of type `ty` from the `n` elements on the stack. An empty one reads the
 // module's one zero-length array of that type instead: every list and map holding it has
 // capacity 0, so its first store reallocates, and nothing compares backings by identity.
+// Whether the empty literal being written is never written (`listLitIsOpen`): it holds the open
+// backing, the mark an `is K[]` with no static answer reads.
+let arrLitOpenNow = false
+export function arrLitOpenSet(open: boolean) {
+  arrLitOpenNow = open
+  return 0
+}
+
 function fbBacking(ty: i32, n: i32) {
+  if n == 0 && arrLitOpenNow {
+    const og = synthOpenBackingIdx(ty)
+    if og >= 0 { return fbGlobalGet(og) }
+  }
   if n == 0 {
     const g = synthGlobalIdx(SYNTH_EMPTY_BACKING, ty)
     if g >= 0 { return fbGlobalGet(g) }
   }
   return fbArrayNewFixed(ty, n)
+}
+
+// Whether empty literal `lit` is never written under the program-wide write rule (D16047): no
+// write, field store or holder its value may flow to, through bindings, direct calls' parameters
+// and returns, takes it. One walk builds the flow edges and the written seeds; the mark spreads
+// back along the edges (D18178).
+export function listLitIsOpen(lit: i32): boolean {
+  if !lwoDone { lwoBuild() }
+  return !(lwoWritten[lit] ?? false)
+}
+
+let lwoDone = false
+let lwoWritten: {[i32]: boolean} = Map()
+let lwoFrom: i32[] = []
+let lwoTo: i32[] = []
+let lwoRetCalls: {[i32]: i32[]} = Map()
+// The functions the walk entered, and each argument handed to a function's parameter: an argument
+// to one it never entered (an instance's clone) may be written there.
+let lwoSeenFn: {[i32]: boolean} = Map()
+let lwoArgFn: i32[] = []
+let lwoArgAt: i32[] = []
+
+// Fills `lwoWritten` from one walk of the program, then spreads it back along the edges.
+function lwoBuild() {
+  lwoDone = true
+  lwoWritten = Map()
+  lwoFrom = []
+  lwoTo = []
+  lwoRetCalls = Map()
+  lwoSeenFn = Map()
+  lwoArgFn = []
+  lwoArgAt = []
+  lwoWalk(emitRootIx, -1)
+  // An instance's clone is a function of its own, outside the program's tree.
+  for fd in fnStmts {
+    if !(lwoSeenFn[fd] ?? false) { lwoWalk(fd, -1) }
+  }
+  let q = 0
+  while q < lwoArgFn.length {
+    if !(lwoSeenFn[lwoArgFn[q]] ?? false) { lwoMark(lwoArgAt[q]) }
+    q = q + 1
+  }
+  let changed = true
+  while changed {
+    changed = false
+    let e = 0
+    while e < lwoFrom.length {
+      if (lwoWritten[lwoTo[e]] ?? false) && !(lwoWritten[lwoFrom[e]] ?? false) {
+        lwoWritten[lwoFrom[e]] = true
+        changed = true
+      }
+      e = e + 1
+    }
+  }
+  return 0
+}
+
+// The key standing for the values function `fn` returns.
+function lwoRetKey(fn: i32): i32 { return -2 - fn }
+
+function lwoEdge(from: i32, to: i32) {
+  lwoFrom.push(from)
+  lwoTo.push(to)
+  return 0
+}
+
+function lwoMark(ix: i32) {
+  lwoWritten[ix] = true
+  return 0
+}
+
+// Whether method `name` only reads its receiver list.
+function lwoPureMethod(name: string): boolean {
+  return strListHas(
+    ["includes", "indexOf", "slice", "join", "map", "filter", "get", "some", "every", "find", "toString", "concat"],
+    name,
+  )
+}
+
+// `unwrapParen` of `x`, or -1 for an absent node.
+function lwoUnwrap(x: i32): i32 { return if x < 0 || x >= P.nodes.length { -1 } else { unwrapParen(x) } }
+
+// The function a call's callee names directly, or -1.
+function lwoCallee(c: Call): i32 {
+  const f = lwoUnwrap(c.callFn)
+  if !((if f >= 0 && f < P.nodes.length { nodeAt(f) } else { null }) is Ident) { return -1 }
+  const d0 = identDeclOf(f)
+  const fe = if d0 >= 0 { -1 } else { fnIndexOfNode(f) }
+  const d = if d0 >= 0 { d0 } else if fe >= 0 && fe < fnStmts.length { fnStmts[fe] } else { -1 }
+  return if (if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }) is FuncDecl { d } else { -1 }
+}
+
+// Records where the value of child `k` of `n` goes (`fn` the enclosing function), then walks `k`.
+function lwoWalk(ix: i32, fn: i32) {
+  if ix < 0 || ix >= P.nodes.length { return 0 }
+  const n = nodeAt(ix)
+  if n is Ident {
+    const d = identDeclOf(ix)
+    if d >= 0 { lwoEdge(d, ix) }
+    return 0
+  }
+  if n is FuncDecl {
+    lwoSeenFn[ix] = true
+    for p in n.fnParams { lwoWalk(p, ix) }
+    return lwoWalk(n.fnBody, ix)
+  }
+  if n is Call {
+    const f = lwoUnwrap(n.callFn)
+    const fe = lwoCallee(n)
+    if fe >= 0 {
+      const cs = lwoRetCalls[fe] ?? []
+      cs.push(ix)
+      lwoRetCalls[fe] = cs
+      lwoEdge(lwoRetKey(fe), ix)
+    }
+    const fm = (if f >= 0 && f < P.nodes.length { nodeAt(f) } else { null })
+    if fm is Member {
+      if !lwoPureMethod(fm.memProp) { lwoMark(lwoUnwrap(fm.memObj)) }
+      lwoWalk(fm.memObj, fn)
+    } else {
+      lwoWalk(n.callFn, fn)
+    }
+    const fd = (if fe >= 0 && fe < P.nodes.length { nodeAt(fe) } else { null })
+    let i = 0
+    while i < n.callArgs.length {
+      const a = lwoUnwrap(n.callArgs[i])
+      const pr = if fd is FuncDecl && i < fd.fnParams.length { fd.fnParams[i] } else { -1 }
+      const pn = (if pr >= 0 && pr < P.nodes.length { nodeAt(pr) } else { null })
+      if pn is Param && pn.parRest != 1 && !((if a >= 0 && a < P.nodes.length { nodeAt(a) } else { null }) is Spread) {
+        lwoEdge(a, pr)
+        lwoArgFn.push(fe)
+        lwoArgAt.push(a)
+      } else {
+        lwoMark(a)
+      }
+      lwoWalk(n.callArgs[i], fn)
+      i = i + 1
+    }
+    return 0
+  }
+  if n is LetDecl {
+    if n.letInit >= 0 {
+      lwoEdge(lwoUnwrap(n.letInit), ix)
+      lwoWalk(n.letInit, fn)
+    }
+    return 0
+  }
+  if n is RetStmt {
+    if n.retArg >= 0 {
+      if fn >= 0 { lwoEdge(lwoUnwrap(n.retArg), lwoRetKey(fn)) } else { lwoMark(lwoUnwrap(n.retArg)) }
+      lwoWalk(n.retArg, fn)
+    }
+    return 0
+  }
+  if n is BinExpr && n.binOp == "=" {
+    const l = lwoUnwrap(n.binLeft)
+    const ln = (if l >= 0 && l < P.nodes.length { nodeAt(l) } else { null })
+    if ln is Ident {
+      const d = identDeclOf(l)
+      if d >= 0 { lwoEdge(lwoUnwrap(n.binRight), d) } else { lwoMark(lwoUnwrap(n.binRight)) }
+    } else {
+      if ln is Member { lwoMark(lwoUnwrap(ln.memObj)) }
+      if ln is Index { lwoMark(lwoUnwrap(ln.idxArr)) }
+      lwoMark(lwoUnwrap(n.binRight))
+      lwoWalk(n.binLeft, fn)
+    }
+    return lwoWalk(n.binRight, fn)
+  }
+  // Reads of a list's length, an element, a field, a test or a walk leave it as it is.
+  if n is Member || n is Index || n is IsExpr || n is ForIn || n is BinExpr || n is IfStmt {
+    for k in nodeChildren(ix) { lwoWalk(k, fn) }
+    return 0
+  }
+  if n is Paren {
+    lwoEdge(lwoUnwrap(n.parInner), ix)
+    return lwoWalk(n.parInner, fn)
+  }
+  // A block's statements hold no value but a bare name or literal, which a valued block yields.
+  if n is Block || n is Program {
+    for k in nodeChildren(ix) {
+      const kn = (if lwoUnwrap(k) >= 0 && lwoUnwrap(k) < P.nodes.length { nodeAt(lwoUnwrap(k)) } else { null })
+      if kn is Ident || kn is ArrayLit { lwoMark(lwoUnwrap(k)) }
+      lwoWalk(k, fn)
+    }
+    return 0
+  }
+  // Any other holder of a value (a list or record element, a cast) may write it.
+  for k in nodeChildren(ix) {
+    const kn = (if lwoUnwrap(k) >= 0 && lwoUnwrap(k) < P.nodes.length { nodeAt(lwoUnwrap(k)) } else { null })
+    if !(kn is LetDecl || kn is FuncDecl || kn is Block || kn is RetStmt || kn is IfStmt || kn is ForIn) {
+      lwoMark(lwoUnwrap(k))
+    }
+    lwoWalk(k, fn)
+  }
+  return 0
 }
 
 // The list literals that are a `for` walk's own iterable (`unwrapParen(fiIter)`), scanned from the
@@ -30835,6 +31071,7 @@ export function wasmEmitStateReset() {
   eqStashR = -1
   forIterLits = Map()
   forIterScanned = 0
+  lwoDone = false
   pushRunLits = Map()
   hmFn = -2
   hmIdxSeen = 0
