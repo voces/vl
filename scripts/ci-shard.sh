@@ -129,8 +129,6 @@ vl_opt_after_link_test.ts 1.1
 selfhost_native_release_leaf_test.ts 1
 selfhost_native_release_loops_test.ts 1
 vl_module_gate_test.ts 1
-vl_simd_lane_codegen_test.ts 1
-vl_zext_load_fold_test.ts 1
 vl_closure_lift_shape_test.ts 0.9
 vl_compiler_trap_banner_test.ts 0.9
 vl_paren_newline_test.ts 0.9

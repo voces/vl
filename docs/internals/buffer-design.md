@@ -761,7 +761,7 @@ A mask is an integer literal or a top-level `i64` const bound to one. Any other 
 zero-extend and keeps its `i64.and` — `& 0xfffffffe`, or `& 0xff` over a 16-bit load; an `i32`
 const is refused because widening it sign-extends. Binaryen already folds the widening of a narrow
 unsigned load but never drops the mask, so without the fold every such load cost one `i64.and`.
-`tests/vl_zext_load_fold_test.ts` reads the instructions at both rungs.
+`tests/vl-opt/opt_folds.test.vl` reads the instructions at both rungs.
 
 ### H3. Exported memory, and its gate
 

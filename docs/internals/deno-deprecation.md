@@ -349,6 +349,11 @@ with the TS host). Split by subject:
   - std has no wasm embedding and the host-only `args` entry is unreachable from VL, so the parsed
     record and `--extern` defines stay in `tests/node/cli_args_entry.ts` (its refusals and help are
     `tests/vl/cli_args_entry.test.vl`). No host flag is added to expose them.
+  - `tests/vl_module_gate_test.ts` stays in Deno for now (coordinator ruling, 2026-12-04): its
+    rows are `tests/support/moduleGateCases.ts`, the table `tests/node/meta/module_gate_agreement.ts`
+    and the LSP's `tests/node/lsp_wasm_checker.ts` also grade, and moving that shared table to a
+    format VL reads is a decision of its own. It comes back when the rest of the native Deno
+    suite is gone.
 - **A port is judged by net gate CPU.** Ruling (coordinator, 2026-12-04), superseding the 55/70
   CPU-s lines above as caps: they are split triggers. Each port PR reports the `ci-native` row's
   fall, the receiving root's rise and the net, five-run medians with file counts checked; the net
