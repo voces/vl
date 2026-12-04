@@ -38,3 +38,12 @@ test("oracle: an empty literal handed through a join takes the join's parameter 
     "f([])",
   ].join("\n"), ["other"]);
 });
+
+// The same ruling at a join: the empty arm's destination is the join, which `[""]` fixes at
+// `string[]`, so the value is a `string[]`, not an unwritten list.
+test("oracle: an empty list arm of a join takes the other arm's list type", () => {
+  want("i2", [
+    'const v: i32[] | string[] = if true { [] } else { [""] }',
+    'if v is i32[] { print("i32s") } else { print("strs") }',
+  ].join("\n"), ["strs"]);
+});
