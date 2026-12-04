@@ -418,6 +418,9 @@ import {
   LBK_REF,
   LBK_STR_LIST,
   LBK_U8_LIST,
+  LIST_OPEN_CAP,
+  LIST_OPEN_DEBUG,
+  LIST_OPEN_TEST,
   ListKind,
   PK_I16,
   PK_U16,
@@ -694,9 +697,6 @@ import {
   unionSinkBase,
   variantHeap,
   variantRowOf,
-  LIST_OPEN_CAP,
-  LIST_OPEN_DEBUG,
-  LIST_OPEN_TEST,
 } from "./emit_state"
 import {
   catBackIdxOf,
@@ -4628,9 +4628,32 @@ export type EmptyFitPlan = {
   efKind: ListKind,
   efSlot: i32,
   efRepWhy: string,
+  // Whether a test the instance's type answers false reads the open mark instead, as a depth-1
+  // list of kind `efKind` (ref row `efSlot`) (`neverOpenPlanOf`).
+  efOpen: boolean,
 }
 
 export function emptyFitPlanOf(isIx: i32, fnIx: i32): EmptyFitPlan {
+  const p = emptyFitPlanGo(isIx, fnIx)
+  const depth1 = p.efArm == "decline"
+    || p.efArm == "loop" && p.efSlots.length == 0
+  if !depth1 { return p }
+  const o = neverOpenPlanOf(isIx, fnIx)
+  if !o.noOk { return p }
+  const q: EmptyFitPlan = {
+    efArm: p.efArm,
+    efRecvTy: p.efRecvTy,
+    efDepth: p.efDepth,
+    efSlots: p.efSlots,
+    efKind: if p.efArm == "loop" { p.efKind } else { o.noKind },
+    efSlot: if p.efArm == "loop" { p.efSlot } else { o.noSlot },
+    efRepWhy: p.efRepWhy,
+    efOpen: p.efRepWhy == "",
+  }
+  return q
+}
+
+function emptyFitPlanGo(isIx: i32, fnIx: i32): EmptyFitPlan {
   const no: EmptyFitPlan = {
     efArm: "decline",
     efRecvTy: -1,
@@ -4639,6 +4662,7 @@ export function emptyFitPlanOf(isIx: i32, fnIx: i32): EmptyFitPlan {
     efKind: "list",
     efSlot: 0,
     efRepWhy: "",
+    efOpen: false,
   }
   const nd = nodeAt(isIx)
   if !(nd is IsExpr) || isTestsNull(isIx) { return no }
@@ -4658,6 +4682,7 @@ export function emptyFitPlanOf(isIx: i32, fnIx: i32): EmptyFitPlan {
       efKind: "list",
       efSlot: 0,
       efRepWhy: "",
+      efOpen: false,
     }
     return p0
   }
@@ -4714,6 +4739,7 @@ export function emptyFitPlanOf(isIx: i32, fnIx: i32): EmptyFitPlan {
     efKind: kind,
     efSlot: slot,
     efRepWhy: why,
+    efOpen: false,
   }
   return p
 }
@@ -5527,8 +5553,13 @@ export type NeverOpenPlan = { noOk: boolean, noKind: ListKind, noSlot: i32 }
 export function neverOpenPlanOf(isIx: i32, fnIx: i32): NeverOpenPlan {
   const no: NeverOpenPlan = { noOk: false, noKind: "list", noSlot: 0 }
   const nd = nodeAt(isIx)
-  if !(nd is IsExpr) || isTestsNull(isIx) || !lwoListVariant(nd.isVariant) { return no }
-  if !i32ListHas(listIsOpenOnly, isIx) && !i32ListHas(listIsOpenOnly, nodeSrcOr(isIx)) {
+  if !(nd is IsExpr) || isTestsNull(isIx) || !lwoListVariant(nd.isVariant) {
+    return no
+  }
+  if (
+    !i32ListHas(listIsOpenOnly, isIx)
+    && !i32ListHas(listIsOpenOnly, nodeSrcOr(isIx))
+  ) {
     return no
   }
   if exprUnion(nd.isObj, fnIx) || nodeTyIsNullable(nd.isObj) { return no }
@@ -14424,7 +14455,12 @@ function lwoSrcFn(f: i32): i32 {
   if lwoTree[f] ?? false { return f }
   let s = lwoSlot[f] ?? -1
   let guard = 0
-  while s >= 0 && s < fnInstOrigin.length && fnInstOrigin[s] >= 0 && guard < fnStmts.length {
+  while (
+    s >= 0
+    && s < fnInstOrigin.length
+    && fnInstOrigin[s] >= 0
+    && guard < fnStmts.length
+  ) {
     s = fnInstOrigin[s]
     guard = guard + 1
   }
@@ -14507,12 +14543,15 @@ function lwoSafeAt(x: i32): boolean {
   if n is Member {
     const pp = lwoParent[p] ?? -1
     const ppn = (if pp >= 0 { nodeAt(pp) } else { null })
-    return n.memObj == x && n.memProp == "length" && !(ppn is Call && ppn.callFn == p)
+    return n.memObj == x
+      && n.memProp == "length"
+      && !(ppn is Call && ppn.callFn == p)
   }
   if n is Index {
     const pp = lwoParent[p] ?? -1
     const ppn = (if pp >= 0 { nodeAt(pp) } else { null })
-    return n.idxArr == x && !(ppn is BinExpr && ppn.binOp == "=" && ppn.binLeft == p)
+    return n.idxArr == x
+      && !(ppn is BinExpr && ppn.binOp == "=" && ppn.binLeft == p)
   }
   if n is LetDecl {
     if n.letInit != x || n.letType >= 0 { return false }
@@ -14546,7 +14585,9 @@ function lwoArgSafe(c: Call, cIx: i32, x: i32): boolean {
       if i >= fd.fnParams.length { return false }
       const pr = fd.fnParams[i]
       const pn = (if pr >= 0 && pr < P.nodes.length { nodeAt(pr) } else { null })
-      if !(pn is Param) || pn.parRest == 1 || !lwoUnannotated(fe, i, false) { return false }
+      if !(pn is Param) || pn.parRest == 1 || !lwoUnannotated(fe, i, false) {
+        return false
+      }
       return lwoAllSafe(lwoUses[pr] ?? [])
     }
     i = i + 1
@@ -14560,7 +14601,9 @@ function lwoReturnSafe(r: i32): boolean {
   let f = lwoParent[r] ?? -1
   while f >= 0 && !(nodeAt(f) is FuncDecl) { f = lwoParent[f] ?? -1 }
   const fd = (if f >= 0 { nodeAt(f) } else { null })
-  if !(fd is FuncDecl) || fd.fnName == "" || !lwoUnannotated(f, 0, true) { return false }
+  if !(fd is FuncDecl) || fd.fnName == "" || !lwoUnannotated(f, 0, true) {
+    return false
+  }
   if !(lwoWalked[f] ?? false) { return false }
   if lwoEscapes[f] ?? false { return false }
   return lwoAllSafe(lwoCalls[f] ?? [])
