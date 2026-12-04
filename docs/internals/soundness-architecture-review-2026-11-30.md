@@ -398,32 +398,6 @@ arrow facts and a retry, which is the machinery F1a's rows are filed against; on
 instance exists and the analysis is one unification. P3 is the measurement that decides it. If
 the ruling stands, lane 2 becomes "finish B1–B3" and closes F1a only.
 
-### 5.2 Mechanisms from the family census
-
-The [family census](family-census-2026-12-04.md) mapped the 262 open rows of 2026-12-04 to the
-§5.1 steps. 181 close by a step and 2 no longer reproduce (D18412 and D18435, since closed). The
-mechanisms below cover the rows no step closes; 17 diagnostics rows are not listed here. Owners
-and parkings are **(coordinator ruling, 2026-12-04)**. Each acceptance set is the row ids: a step
-that claims a mechanism re-grades every row in its set.
-
-| | mechanism | rows | clause 1 | owner | acceptance set |
-| --- | --- | --: | --: | --- | --- |
-| M1 | check-time function place classes (`placeSig` / `setOf(class)` on types, at check) | 11 | 0 | ruling pending a design note from FNREP-9 comparing check-time `placeSig` with emit-only FNREP against these rows | D2101, D3470, D5018, D15197, D16095, D16453, D16836, D16860, D18300, D18328, D18353 |
-| M2 | reaching-write narrowing at check (`reach(read)`) | 3 | 0 | parked against its nearest step, L2 | D16096, D16180, D16552 |
-| M3 | unwritten-list element fact (`elemOf(listClass)`: "none yet" or the joined written element) | 13 | 9 | ISSUES-7, built as the second client of FNREP's class analysis, with FNREP-9 | D18040, D18396, D18423, D18425, D18428, D18434, D18437, D18438, D18439, D18441, D18447, D18451, D18452 |
-| M4 | equality as one derived plan (`eqPlan(ty)`) | 5 | 1 | ISSUES-8, its equality plan as ruled (DECISIONS, "Equality is one IR op lowered by recursion on the operands' reps") | D18436, D18461, D18480, D18481, D18482 |
-| M5 | structural operation admission (`supports(ty, op)`) | 8 | 0 | ISSUES-9. Its string-literal-union Rule A is the first row. ISSUES-8's `isEquatable` and UNION-1's U7b checker change consume it | D18054, D18147, D18179, D18214, D18483, D18484, D18486, D18487 |
-| M6 | conversion views over stored-apart values (arrow adapters, element and record views, a per-site union arm view) | 8 | 0 | UNION-1, after U7 | D12454, D16331, D16706, D16786, D17003, D17004, D18103, D18106 |
-| M7 | solved types for every un-annotated place (L2's scheme beyond hole parameters) | 4 | 0 | parked on L2 | D4150, D16650, D18167, D18477 |
-| M8 | comparison operands as a literal-adoption delivery | 2 | 1 | folds into VERIFY-1's B1 | D18462, D18469 |
-| M9 | exact constant trees evaluated at the destination | 1 | 1 | parked against its nearest step, INST I3 (D18472 is its instance face) | D18473 |
-| M10 | one value join and one contextual-typing rule | 2 | 0 | parked against its nearest step, L2 | D17032, D17912 |
-| M11 | write-reachability for narrowed deliveries (`writtenAfter(place, at)`) | 1 | 0 | parked against its nearest step, FNREP R2 (place classes with `ir_effect`) | D14827 |
-
-The census's §3 gives each mechanism's one fact, who decides it, who reads it and what it would
-delete. The nearest steps for M2, M9, M10 and M11 are the census's reading of the
-coordinator's "parked against their nearest step".
-
 ---
 
 ## 6. Row policy
