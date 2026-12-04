@@ -14796,3 +14796,45 @@ the cwd, independently of std's own checks.
   reds without deleting anything.
 
 **Ruled by** the coordinator (2026-12-04), on IC-10's proposal. The owner may overrule.
+
+## Equality is one IR op lowered by recursion on the operands' reps (coordinator ruled, 2026-12-04) — ISSUES-8
+
+Every `==`/`!=` that is not a `null` literal test builds one IR op, `RValEq`. `ir_lower` lowers it
+by recursion on the two operands' `RepNode`s and mints one `$eq` function per interned (left,
+right) rep pair. A child pair calls its own `$eq`, so a recursive record terminates by self-call.
+
+- Why: equality grew a compare core, routing arm or refusal key per shape: five list cores, a
+  record-core mint, stored-apart and cross-rep variants, and a checker capability gate mirroring
+  the emitter. That is about 5,500 lines, and each missing shape was filed as a row
+  (D18415, D18416, D18436). The direction is the owner's guidance, relayed by the coordinator:
+  a general recursive approach in place of per-shape code.
+- Why the IR: the I8 holdout list is empty, so the legacy compare cores have no caller once the IR
+  stops calling into them, and they are deleted rather than kept for holdouts.
+- What stays refused is the design's rule, stated once in the checker: a type that is not
+  equatable, a pair sharing no value, a lossy number pair (D15090), v128. Equatability is a
+  property of the normalized type, never of storage (D18147).
+- Steps, one PR each, every one reporting lines, regress, plumb-shape cost, seed size and L2:
+  (1) `RValEq` and the generator, routed for lists; (2) records; (3) unions, atoms, literals
+  and niches; (4) strings and closures; (5) `eqRefusals` keeps only its design branches. Target
+  net about −6,000 lines.
+
+**Ruled by** the coordinator (2026-12-04), on ISSUES-8's design. The owner may overrule.
+
+## A union is equatable when every member is; maps compare as key sets (owner rulings, 2026-12-04) — ISSUES-8
+
+`isEquatable`'s union arm changes from "only a literal union's one cell" to "equatable when every
+member is", so a union of records compares. The equality generator compares two union values tag
+first (different tags are unequal), then recurses on the matching arm pair; a union against a
+concrete value is a tag test, then the payload.
+
+- The priority is moving the compiler onto the IR, not new features, so the generator's
+  migration builds nothing extra to get this. Per the owner, "If the rewrite happens to easily
+  adopt new functionality, that's to be embraced": when the union arm falls out of the generator's
+  tag-then-arm recursion at low cost, it lands behind the `isEquatable` change, with a
+  capability-matrix template over union-of-records shapes graded against the oracle.
+- Maps (owner ruling, same day): `==` on maps ignores insertion order. Two maps are equal when they
+  have the same key set and each key's values are `==`. `===` is identity (the same object in
+  memory). Maps follow the same rule: they are adopted when the generator takes them cheaply (a
+  size check, then a lookup per key, recursing on the value pair); otherwise they wait.
+
+**Ruled by** the owner (2026-12-04), both rulings, relayed by the coordinator.

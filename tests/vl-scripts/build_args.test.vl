@@ -1,0 +1,334 @@
+// `vl build`'s input is the first argument that is neither a flag nor a flag's value (D18024): a
+// flag may come before or after the file, and a path that begins with `-` is given after `--`.
+// Any other argument is refused by name with exit 2, never ignored (D3574). The seed comes from
+// `$VL_COMPILER_WASM`, as in every spelling but the one that passes `--compiler`.
+//
+// `vl check`, `vl fmt` and `vl test` take several paths, files and directories alike, each
+// handled once (DV-102), every path checked to exist before anything is written. An unknown flag
+// is a usage error (exit 2), and a value-taking flag never swallows the host's trailing
+// `--color=<v>` as its value (compiler/cli.vl `cliParseArgs`).
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IoError, ensureDir, pathExists, readTextFile } from "std:fs"
+import { join } from "std:str"
+import { env, runIn, scratchDir, writeIn } from "../vl/support/harness"
+
+type Run = { code: i32, err: string }
+
+function vlx(dir: string, args: string[]): Run {
+  const argv = [env("VL_BIN")]
+  for a in args { argv.push(a) }
+  const r = runIn(dir, argv)
+  return { code: r.code, err: decodeUtf8Lossy(r.stderr) }
+}
+
+function wrote(dir: string): boolean {
+  const e = pathExists(dir + "/a.wasm")
+  if e is IoError { return false }
+  return e
+}
+
+function clear(dir: string) { runIn(dir, ["rm", "-f", "a.wasm"]) }
+
+it(
+  "build: a flag before the input file is a flag, and `--` gives a dash-led path",
+  () => {
+    const dir = scratchDir("build-args-order")
+    writeIn(dir, "p.vl", "print(1)\n")
+    writeIn(dir, "-dash.vl", "print(2)\n")
+    const spellings = [
+      ["build", "--names", "p.vl", "-o", "a.wasm"],
+      ["build", "-o", "a.wasm", "p.vl"],
+      [
+        "build",
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+        "p.vl",
+        "-o",
+        "a.wasm",
+      ],
+      ["build", "p.vl", "--names", "-o", "a.wasm"],
+      ["build", "-o", "a.wasm", "--", "-dash.vl"],
+    ]
+    for args in spellings {
+      clear(dir)
+      const r = vlx(dir, args)
+      if r.code != 0 || !wrote(dir) {
+        fail(
+          "vl "
+            + join(args, " ")
+            + ": want a.wasm written, got rc \{r.code}: "
+            + r.err,
+        )
+      }
+    }
+    const none = vlx(dir, ["build", "--names", "-o", "a.wasm"])
+    if none.code == 0 || !none.err.includes("missing the <file.vl> input") {
+      fail(
+        "vl build --names -o a.wasm: want the missing-input usage error, got rc \{none.code}: "
+          + none.err,
+      )
+    }
+  },
+)
+
+type Wrong = { flags: string[], said: string }
+
+it(
+  "build: every flag spelled right builds, and a misspelled or unknown one exits 2 naming it (D3574)",
+  () => {
+    const dir = scratchDir("build-args-flags")
+    writeIn(dir, "p.vl", "print(1)\n")
+    const right = [
+      ["--names"],
+      ["--no-validate"],
+      ["--source-map"],
+      ["--wat"],
+      ["--initial-memory=1MiB"],
+      ["--max-memory=16MiB"],
+      ["--compiler", env("VL_COMPILER_WASM")],
+    ]
+    for f in right {
+      clear(dir)
+      const args = ["build", "p.vl"]
+      for x in f { args.push(x) }
+      args.push("-o")
+      args.push("a.wasm")
+      const r = vlx(dir, args)
+      if r.code != 0 {
+        fail(
+          "vl build p.vl "
+            + join(f, " ")
+            + ": want a module, got rc \{r.code}: "
+            + r.err,
+        )
+      }
+    }
+    const wrong: Wrong[] = [
+      {
+        flags: ["--bogus"],
+        said: "unknown flag `--bogus`",
+      },
+      { flags: ["--name"], said: "unknown flag `--name`" },
+      {
+        flags: ["-O3 --names"],
+        said: "unknown flag `-O3 --names`",
+      },
+      { flags: ["-03"], said: "unknown flag `-03`" },
+      { flags: ["q.vl"], said: "a second input `q.vl`" },
+    ]
+    for w in wrong {
+      clear(dir)
+      const args = ["build", "p.vl"]
+      for x in w.flags { args.push(x) }
+      args.push("-o")
+      args.push("a.wasm")
+      const r = vlx(dir, args)
+      const made = wrote(dir)
+      if r.code != 2 || !r.err.includes(w.said) || made {
+        fail(
+          "vl build p.vl "
+            + join(w.flags, " ")
+            + ": want exit 2 naming "
+            + w.said
+            + " and no module, got rc \{r.code}, wrote \{made}: "
+            + r.err,
+        )
+      }
+    }
+  },
+)
+
+type Got = { code: i32, out: string, err: string }
+
+// `vl <args> --compiler <seed>` from `dir`.
+function vlc(dir: string, args: string[]): Got {
+  const argv = [env("VL_BIN")]
+  for a in args { argv.push(a) }
+  argv.push("--compiler")
+  argv.push(env("VL_COMPILER_WASM"))
+  const r = runIn(dir, argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+// A scratch dir holding `probe.vl`, a valid file to point positional arguments at.
+function probe(name: string): string {
+  const dir = scratchDir(name)
+  writeIn(dir, "probe.vl", "print(1)\n")
+  return dir
+}
+
+function mkdir(path: string) {
+  if ensureDir(path) is IoError { fail("could not make " + path) }
+}
+
+function readText(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError { fail("could not read " + path) }
+  return t
+}
+
+const PASSING = "import { it, expect } from \"std:test\"\nit(\"t\", () => { expect(1).toEqual(1) })\n"
+
+it(
+  "check: several paths are each checked in turn, files and directories alike (DV-102)",
+  () => {
+    const dir = probe("check-args-paths")
+    const file = dir + "/probe.vl"
+    const other = writeIn(dir, "other.vl", "print(2)\n")
+    mkdir(dir + "/sub")
+    writeIn(dir, "sub/bad.vl", "print(zz)\n")
+    const two = vlc(dir, ["check", file, other])
+    if two.code != 0 || !two.err.includes("Checked 2 files, no errors.") {
+      fail(
+        "two clean files: want rc 0 and \"Checked 2 files\", got \{two.code}: "
+          + two.err,
+      )
+    }
+    const mixed = vlc(dir, ["check", file, dir + "/sub"])
+    if mixed.code != 1 || !mixed.err.includes("undeclared identifier 'zz'") {
+      fail(
+        "a file and a directory: want the directory's error, got \{mixed.code}: "
+          + mixed.err,
+      )
+    }
+    const missing = vlc(dir, ["check", file, dir + "/nope.vl"])
+    if (
+      missing.code != 2
+      || !missing.err.includes("cannot read " + dir + "/nope.vl")
+    ) {
+      fail(
+        "a missing second path: want exit 2 naming it, got \{missing.code}: "
+          + missing.err,
+      )
+    }
+  },
+)
+
+it("fmt and test: several paths are each handled in turn (DV-102)", () => {
+  const dir = probe("check-args-fmt-test")
+  const other = writeIn(dir, "other.vl", "const   x=1\nprint(x)\n")
+  const fmt = vlc(dir, ["fmt", "-w", dir + "/probe.vl", other])
+  if fmt.code != 0 { fail("fmt -w: want rc 0, got \{fmt.code}: " + fmt.err) }
+  const after = readText(other)
+  if after != "const x = 1\nprint(x)\n" { fail("fmt -w left: " + after) }
+  mkdir(dir + "/sub")
+  writeIn(dir, "a.test.vl", PASSING)
+  writeIn(dir, "sub/b.test.vl", PASSING)
+  const t = vlc(dir, ["test", dir + "/a.test.vl", dir + "/sub"])
+  if t.code != 0 || !(t.out + t.err).includes("2 files") {
+    fail("test: want both files run, got \{t.code}: " + t.out + t.err)
+  }
+})
+
+it("check: an unknown flag is a usage error (exit 2)", () => {
+  const dir = probe("check-args-unknown")
+  const r = vlc(dir, ["check", dir + "/probe.vl", "--frobnicate"])
+  if r.code != 2 { fail("expected exit 2, got \{r.code}: " + r.err) }
+  if !r.err.includes("unknown flag `--frobnicate`") {
+    fail("expected unknown-flag usage error, got: " + r.err)
+  }
+})
+
+it(
+  "check: a trailing valueless --severity errors instead of swallowing the host's --color",
+  () => {
+    // The host appends a synthetic `--color=<v>` after the user's arguments; a bare `--severity`
+    // must not take it as its value.
+    const dir = probe("check-args-severity")
+    const r = vlc(dir, ["check", dir + "/probe.vl", "--severity"])
+    if r.code != 2 { fail("expected exit 2, got \{r.code}: " + r.err) }
+    if !r.err.includes("--severity requires a value") {
+      fail("expected severity-value usage error, got: " + r.err)
+    }
+    if r.err.includes("--color") {
+      fail("--severity swallowed the injected --color: " + r.err)
+    }
+  },
+)
+
+it("fmt: a check-only flag is a usage error (exit 2)", () => {
+  const dir = probe("check-args-fmt-fix")
+  const r = vlc(dir, ["fmt", dir + "/probe.vl", "--fix"])
+  if r.code != 2 { fail("expected exit 2, got \{r.code}: " + r.err) }
+  if !r.err.includes("fmt: unknown flag `--fix`") {
+    fail("expected fmt unknown-flag usage error, got: " + r.err)
+  }
+})
+
+it("check: valid flags still parse (severity value, exclude value)", () => {
+  const dir = probe("check-args-valid")
+  const ok = vlc(dir, ["check", dir + "/probe.vl", "--severity", "warning"])
+  if ok.code != 0 { fail("expected exit 0, got \{ok.code}: " + ok.err) }
+  const eq = vlc(dir, ["check", dir + "/probe.vl", "--severity=warning"])
+  if eq.code != 0 { fail("expected exit 0, got \{eq.code}: " + eq.err) }
+})
+
+it(
+  "several paths: two directories with different files, deduplicated, all checked to exist first",
+  () => {
+    const dir = probe("check-args-dedup")
+    const file = dir + "/probe.vl"
+    mkdir(dir + "/d1")
+    mkdir(dir + "/d2")
+    writeIn(dir, "d1/c.vl", "print(1)\n")
+    writeIn(dir, "d1/e.vl", "print(2)\n")
+    writeIn(dir, "d2/f.vl", "print(3)\n")
+    for order in [["d1", "d2"], ["d2", "d1"]] {
+      const r = vlc(dir, ["check", dir + "/" + order[0], dir + "/" + order[1]])
+      if r.code != 0 || !r.err.includes("Checked 3 files, no errors.") {
+        fail(
+          "check " + join(order, " ") + ": want 3 files, got \{r.code}: " + r.err,
+        )
+      }
+    }
+    const dup = vlc(
+      dir,
+      [
+        "check",
+        file,
+        file,
+        dir + "/./probe.vl",
+        dir + "/d1",
+        dir + "/d1/c.vl",
+        dir + "/d2/../d1/c.vl",
+      ],
+    )
+    if dup.code != 0 || !dup.err.includes("Checked 3 files, no errors.") {
+      fail(
+        "repeated paths count once: want 3 files, got \{dup.code}: " + dup.err,
+      )
+    }
+    const t = (n: i32): string => "import { it, expect } from \"std:test\"\nit(\"t\{n}\", () => { expect(1).toEqual(1) })\n"
+    mkdir(dir + "/t1")
+    mkdir(dir + "/t2")
+    writeIn(dir, "t1/x.test.vl", t(1))
+    writeIn(dir, "t2/y.test.vl", t(2))
+    writeIn(dir, "t2/z.test.vl", t(3))
+    const tt = vlc(dir, ["test", dir + "/t1", dir + "/t2", dir + "/t1"])
+    const tout = tt.out + tt.err
+    if (
+      tt.code != 0
+      || !tout.includes("3 files · 3 passed · 0 failed")
+      || tout.includes("cannot read")
+    ) {
+      fail("test t1 t2 t1: want 3 files passed, got \{tt.code}: " + tout)
+    }
+    const messy = writeIn(dir, "messy.vl", "const   x=1\nprint(x)\n")
+    const fm = vlc(dir, ["fmt", "-w", messy, dir + "/nope.vl"])
+    if (
+      fm.code != 2
+      || !fm.err.includes("fmt: cannot read " + dir + "/nope.vl")
+    ) {
+      fail("a missing path: want exit 2 naming it, got \{fm.code}: " + fm.err)
+    }
+    if readText(messy) != "const   x=1\nprint(x)\n" {
+      fail("a missing path must stop the run before any file is written")
+    }
+  },
+)

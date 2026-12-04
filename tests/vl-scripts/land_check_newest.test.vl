@@ -1,0 +1,233 @@
+// scripts/land-check-newest.jq, the filter land-check.sh holds a PR on: each check is judged by
+// its newest run on the head alone, across every check suite. A cancelled duplicate cannot
+// block, an older success cannot hide a newer red, and an unfinished newest run is not ready.
+
+import { fail, it } from "std:test"
+import { join, split } from "std:str"
+import { env, mustRun, scratchDir, writeIn } from "../vl/support/harness"
+
+// One check run as a JSON object; an empty `conclusion` or `completed` is null.
+function run(
+  name: string,
+  status: string,
+  conclusion: string,
+  started: string,
+  completed: string,
+): string {
+  let c = "null"
+  if conclusion != "" { c = "\"" + conclusion + "\"" }
+  let d = "null"
+  if completed != "" { d = "\"" + completed + "\"" }
+  return "{\"name\":\""
+    + name
+    + "\",\"status\":\""
+    + status
+    + "\",\"conclusion\":"
+    + c
+    + ",\"started_at\":\""
+    + started
+    + "\",\"completed_at\":"
+    + d
+    + "}"
+}
+
+// The names land-check would hold the PR on, for these check runs.
+function notGreen(tag: string, runs: string[]): string[] {
+  const s = env("VL_STD")
+  const filter = s.slice(0, s.length - 4) + "/scripts/land-check-newest.jq"
+  const dir = scratchDir("land-check-newest-" + tag)
+  const input = writeIn(dir, "runs.jsonl", join(runs, "\n"))
+  const out: string[] = []
+  for l in split(mustRun("jq", ["-rs", "-f", filter, input]), "\n") {
+    if l != "" { out.push(l) }
+  }
+  return out
+}
+
+function expect(got: string[], want: string[], what: string) {
+  if join(got, ",") != join(want, ",") {
+    fail(
+      what
+        + "\n  want: ["
+        + join(want, ",")
+        + "]\n  got:  ["
+        + join(got, ",")
+        + "]",
+    )
+  }
+}
+
+it(
+  "land-check newest: an older cancelled copy under a newer success passes",
+  () => {
+    const got = notGreen(
+      "a",
+      [
+        run(
+          "sweep-gate",
+          "completed",
+          "failure",
+          "2026-12-01T00:57:04Z",
+          "2026-12-01T00:57:06Z",
+        ),
+        run(
+          "diff",
+          "completed",
+          "cancelled",
+          "2026-12-01T00:56:39Z",
+          "2026-12-01T00:57:00Z",
+        ),
+        run(
+          "diff",
+          "completed",
+          "success",
+          "2026-12-01T01:05:49Z",
+          "2026-12-01T01:10:00Z",
+        ),
+        run(
+          "sweep-gate",
+          "completed",
+          "success",
+          "2026-12-01T01:13:34Z",
+          "2026-12-01T01:13:40Z",
+        ),
+        run(
+          "lint",
+          "completed",
+          "skipped",
+          "2026-12-01T00:56:00Z",
+          "2026-12-01T00:56:01Z",
+        ),
+      ],
+    )
+    expect(got, [], "superseded cancelled and failed copies")
+  },
+)
+
+it("land-check newest: an older success under a newer failure fails", () => {
+  const got = notGreen(
+    "b",
+    [
+      run(
+        "diff",
+        "completed",
+        "success",
+        "2026-12-01T00:56:39Z",
+        "2026-12-01T01:00:00Z",
+      ),
+      run(
+        "diff",
+        "completed",
+        "failure",
+        "2026-12-01T01:05:49Z",
+        "2026-12-01T01:10:00Z",
+      ),
+      run(
+        "census",
+        "completed",
+        "success",
+        "2026-12-01T01:05:45Z",
+        "2026-12-01T01:09:00Z",
+      ),
+    ],
+  )
+  expect(got, ["diff"], "a newer red behind an older green")
+})
+
+it("land-check newest: an unfinished newest run is not ready", () => {
+  const got = notGreen(
+    "c",
+    [
+      run(
+        "seed",
+        "completed",
+        "success",
+        "2026-12-01T00:57:12Z",
+        "2026-12-01T00:58:00Z",
+      ),
+      run("seed", "in_progress", "", "2026-12-01T01:16:00Z", ""),
+      run(
+        "plan",
+        "completed",
+        "cancelled",
+        "2026-12-01T00:56:38Z",
+        "2026-12-01T00:57:00Z",
+      ),
+      run("plan", "queued", "", "2026-12-01T01:16:05Z", ""),
+    ],
+  )
+  expect(got, ["plan", "seed"], "newest runs still queued or running")
+})
+
+it(
+  "land-check newest: a matrix job cancelled before it expanded is superseded by newer legs",
+  () => {
+    const passes = notGreen(
+      "d1",
+      [
+        run(
+          "record",
+          "completed",
+          "cancelled",
+          "2026-12-01T00:56:39Z",
+          "2026-12-01T00:57:00Z",
+        ),
+        run(
+          "record (base, 1)",
+          "completed",
+          "success",
+          "2026-12-01T01:02:42Z",
+          "2026-12-01T01:08:00Z",
+        ),
+        run(
+          "record (head, 1)",
+          "completed",
+          "success",
+          "2026-12-01T01:00:57Z",
+          "2026-12-01T01:06:00Z",
+        ),
+      ],
+    )
+    expect(passes, [], "a bare cancelled matrix job under newer legs")
+    const legRed = notGreen(
+      "d2",
+      [
+        run(
+          "record",
+          "completed",
+          "cancelled",
+          "2026-12-01T00:56:39Z",
+          "2026-12-01T00:57:00Z",
+        ),
+        run(
+          "record (base, 1)",
+          "completed",
+          "failure",
+          "2026-12-01T01:02:42Z",
+          "2026-12-01T01:08:00Z",
+        ),
+      ],
+    )
+    expect(legRed, ["record (base, 1)"], "a red leg is still red")
+    const olderLegs = notGreen(
+      "d3",
+      [
+        run(
+          "record (base, 1)",
+          "completed",
+          "success",
+          "2026-12-01T00:50:00Z",
+          "2026-12-01T00:55:00Z",
+        ),
+        run(
+          "record",
+          "completed",
+          "cancelled",
+          "2026-12-01T00:56:39Z",
+          "2026-12-01T00:57:00Z",
+        ),
+      ],
+    )
+    expect(olderLegs, ["record"], "a cancelled job whose legs are all older")
+  },
+)

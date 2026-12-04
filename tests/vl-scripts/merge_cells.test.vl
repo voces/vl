@@ -1,0 +1,252 @@
+// Merge by cell: scripts/merge-cells.vl merges the one-cell-per-line corpus files by key. The
+// controls: two sides changing different cells merge with no conflict, and two sides changing the
+// same cell differently is a reported conflict with both versions kept, never a silent pick. The
+// last case runs a real `git merge` through the `.gitattributes` entry, in a scratch repository.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IoError, readTextFile } from "std:fs"
+import { Json, parseJson } from "std:json"
+import { join, startsWith, trim } from "std:str"
+import { env, runIn, scratchDir, writeIn } from "../vl/support/harness"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+function expect(ok: boolean, what: string, got: string) {
+  if !ok { fail("want " + what + "\n  got: " + trim(got)) }
+}
+
+type Res = { code: i32, out: string }
+
+function sh(dir: string, argv: string[]): Res {
+  const r = runIn(dir, argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function readIn(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError { fail("could not read " + path) }
+  return t
+}
+
+type Merged = { code: i32, out: string, text: string }
+
+// Merges three versions of `name` with the driver; its exit, report, and the merged text.
+function merge(
+  tag: string,
+  name: string,
+  base: string,
+  ours: string,
+  theirs: string,
+): Merged {
+  const dir = scratchDir("merge-cells-" + tag)
+  writeIn(dir, "O", base)
+  writeIn(dir, "A", ours)
+  writeIn(dir, "B", theirs)
+  const r = sh(
+    root(),
+    [
+      env("VL_BIN"),
+      "run",
+      root() + "/scripts/merge-cells.vl",
+      "--",
+      dir + "/O",
+      dir + "/A",
+      dir + "/B",
+      name,
+    ],
+  )
+  return { code: r.code, out: r.out, text: readIn(dir + "/A") }
+}
+
+function row(cell: string, cls: string): string {
+  return "{\"cell\": \""
+    + cell
+    + "\", \"class\": \""
+    + cls
+    + "\", \"msg\": \"\"}\n"
+}
+
+it(
+  "merge-cells: a cellmap's disjoint changes merge, sorted, with no conflict",
+  () => {
+    const base = row("a1", "runs") + row("a3", "runs")
+    const r = merge(
+      "disjoint",
+      "baseline.jsonl",
+      base,
+      base + row("a2", "runs"),
+      row("a1", "runs")
+        + row("a3", "loud check reject")
+        + row("a4", "runs"),
+    )
+    expect(r.code == 0, "exit 0", r.out)
+    expect(
+      r.text
+        == row("a1", "runs")
+        + row("a2", "runs")
+        + row("a3", "loud check reject")
+        + row("a4", "runs"),
+      "a1, a2, a3 (theirs), a4, sorted, each once",
+      r.text,
+    )
+  },
+)
+
+it(
+  "merge-cells: one cell changed differently on both sides is a reported conflict",
+  () => {
+    const base = row("a1", "runs") + row("a2", "runs")
+    const r = merge(
+      "conflict",
+      "baseline.jsonl",
+      base,
+      row("a1", "runs") + row("a2", "loud check reject"),
+      row("a1", "runs")
+        + row("a2", "loud emit reject")
+        + row("a5", "runs"),
+    )
+    expect(r.code == 1, "exit 1", r.out)
+    expect(r.out.includes("a2"), "the report names a2", r.out)
+    expect(
+      r.text.includes("loud check reject")
+        && r.text.includes("loud emit reject")
+        && r.text.includes("<<<<<<< ours: a2")
+        && r.text.includes(">>>>>>> theirs: a2"),
+      "both versions of a2 between markers",
+      r.text,
+    )
+    expect(
+      startsWith(r.text, row("a1", "runs") + row("a5", "runs")),
+      "the cells that merged, written once before the markers",
+      r.text,
+    )
+  },
+)
+
+it(
+  "merge-cells: the same change on both sides, and a delete one side made, merge cleanly",
+  () => {
+    const base = row("a1", "runs") + row("a2", "runs") + row("a3", "runs")
+    const r = merge(
+      "same",
+      "expected.jsonl",
+      base,
+      row("a1", "runs") + row("a2", "x"),
+      row("a1", "runs") + row("a2", "x") + row("a3", "runs"),
+    )
+    expect(r.code == 0, "exit 0", r.out)
+    expect(
+      r.text == row("a1", "runs") + row("a2", "x"),
+      "a1, a2 once, a3 deleted",
+      r.text,
+    )
+  },
+)
+
+function named(header: string, cells: string[]): string {
+  const lines: string[] = []
+  for c in cells { lines.push("  " + c) }
+  return "{\n \"note\": \""
+    + header
+    + "\",\n \"cells\": {\n"
+    + join(lines, ",\n")
+    + "\n }\n}\n"
+}
+
+function c(k: string, v: string): string {
+  return "\"" + k + "\": {\"class\": \"" + v + "\"}"
+}
+
+it(
+  "merge-cells: a named set's cells merge by key and stay JSON; a two-sided change conflicts",
+  () => {
+    const base = named("n", [c("a1", "runs"), c("a3", "runs")])
+    const ok = merge(
+      "named-ok",
+      "census/set.json",
+      base,
+      named("n", [c("a1", "runs"), c("a2", "runs"), c("a3", "runs")]),
+      named("n", [c("a1", "runs"), c("a3", "runs"), c("a4", "runs")]),
+    )
+    expect(ok.code == 0, "exit 0", ok.out)
+    const j = parseJson(ok.text)
+    let keys = ""
+    let note = ""
+    if j is { [string]: Json } {
+      const cells = j.get("cells")
+      if cells is { [string]: Json } {
+        const ks: string[] = []
+        for k in cells.keys() { ks.push(k) }
+        keys = join(ks, ",")
+      }
+      const n = j.get("note")
+      if n is string { note = n }
+    }
+    expect(
+      keys == "a1,a2,a3,a4" && note == "n",
+      "cells a1..a4 under the unchanged header",
+      ok.text,
+    )
+    const bad = merge(
+      "named-bad",
+      "census/set.json",
+      base,
+      named("n", [c("a1", "x"), c("a3", "runs")]),
+      named("n", [c("a1", "y"), c("a3", "runs")]),
+    )
+    expect(bad.code == 1, "exit 1", bad.out)
+    expect(bad.out.includes("a1"), "the report names a1", bad.out)
+  },
+)
+
+it(
+  "merge-cells: git merges a cellmap through the .gitattributes driver",
+  () => {
+    const dir = scratchDir("merge-cells-git")
+    const git = (args: string[]): Res => {
+      const a = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+      for x in args { a.push(x) }
+      return sh(dir, a)
+    }
+    git(["init", "-q", "-b", "main"])
+    sh(dir, ["cp", root() + "/.gitattributes", dir + "/.gitattributes"])
+    git(
+      [
+        "config",
+        "merge.vlcells.driver",
+        env("VL_BIN") + " run " + root() + "/scripts/merge-cells.vl -- %O %A %B %P",
+      ],
+    )
+    const f = "scripts/silent-sweep/distilled/baseline.jsonl"
+    sh(dir, ["mkdir", "-p", "scripts/silent-sweep/distilled"])
+    writeIn(dir, f, row("a1", "runs") + row("a3", "runs"))
+    git(["add", "-A"])
+    git(["commit", "-qm", "base"])
+    git(["checkout", "-qb", "side"])
+    writeIn(dir, f, row("a1", "runs") + row("a3", "runs") + row("a4", "runs"))
+    git(["commit", "-qam", "side"])
+    git(["checkout", "-q", "main"])
+    // Both sides append at the end: a text merge conflicts there, a merge by cell does not.
+    writeIn(dir, f, row("a1", "runs") + row("a3", "runs") + row("a2x", "runs"))
+    git(["commit", "-qam", "main"])
+    const m = git(["merge", "--no-edit", "-q", "side"])
+    expect(m.code == 0, "the merge succeeds", m.out)
+    const t = readIn(dir + "/" + f)
+    expect(
+      t
+        == row("a1", "runs")
+        + row("a2x", "runs")
+        + row("a3", "runs")
+        + row("a4", "runs"),
+      "a1, a2x, a3, a4, each once and sorted",
+      t,
+    )
+  },
+)

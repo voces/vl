@@ -1,0 +1,268 @@
+// scripts/queue-candidate.sh resolves only purely additive list conflicts, and refuses the rest.
+// Each case builds a throwaway repository: a base, two branches each replacing `f.vl` whole, and
+// the candidate built from them; no worktree may be left behind. A resolved `.vl` file is checked
+// with `vl fmt --check`, so the script runs with `$VL` and `$SEED` set to the binary and seed
+// under test.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { endsWith, indexOfFrom, join, split, startsWith, trim } from "std:str"
+import {
+  env,
+  hasNumbered,
+  runIn,
+  scratchDir,
+  writeIn,
+} from "../vl/support/harness"
+
+type Res = { code: i32, out: string, err: string }
+
+function run(dir: string, argv: string[]): Res {
+  const a = [
+    "env",
+    "VL=" + env("VL_BIN"),
+    "SEED=" + env("VL_COMPILER_WASM"),
+    "GIT_AUTHOR_NAME=queue-test",
+    "GIT_AUTHOR_EMAIL=queue-test@example.invalid",
+    "GIT_COMMITTER_NAME=queue-test",
+    "GIT_COMMITTER_EMAIL=queue-test@example.invalid",
+  ]
+  for x in argv { a.push(x) }
+  const r = runIn(dir, a)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function git(dir: string, args: string[]): string {
+  const a = ["git"]
+  for x in args { a.push(x) }
+  const r = run(dir, a)
+  if r.code != 0 { fail("git " + join(args, " ") + ": " + r.err) }
+  return trim(r.out)
+}
+
+// A repository whose base commits `base`, with branch `a` and branch `b` each replacing it whole.
+function repo(tag: string, base: string, a: string, b: string): string {
+  const dir = scratchDir("queue-candidate-" + tag)
+  git(dir, ["init", "-q", "-b", "main"])
+  writeIn(dir, "f.vl", base)
+  git(dir, ["add", "f.vl"])
+  git(dir, ["commit", "-q", "-m", "base"])
+  for nt in [["a", a], ["b", b]] {
+    git(dir, ["checkout", "-q", "-b", nt[0], "main"])
+    writeIn(dir, "f.vl", nt[1])
+    git(dir, ["commit", "-q", "-am", nt[0]])
+  }
+  git(dir, ["checkout", "-q", "main"])
+  return dir
+}
+
+function candidate(dir: string): Res {
+  const s = env("VL_STD")
+  const r = run(
+    dir,
+    [
+      "bash",
+      s.slice(0, s.length - 4) + "/scripts/queue-candidate.sh",
+      "main",
+      "a",
+      "b",
+    ],
+  )
+  const n = split(git(dir, ["worktree", "list"]), "\n").length
+  if n != 1 { fail("want no worktree left behind, got \{n} listed") }
+  return r
+}
+
+// The sha of the output's `candidate <40 hex>` line, or "".
+function candidateSha(out: string): string {
+  for l in split(out, "\n") {
+    if startsWith(l, "candidate ") {
+      const sha = l.slice(10, l.length)
+      let ok = sha.length == 40
+      let i = 0
+      while i < sha.length {
+        const c = sha[i]
+        if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { ok = false }
+        i = i + 1
+      }
+      if ok { return sha }
+    }
+  }
+  return ""
+}
+
+// `s` with the first occurrence of `a` replaced by `b`.
+function replaceOnce(s: string, a: string, b: string): string {
+  const at = indexOfFrom(s, a, 0)
+  if at < 0 { fail("no `" + a + "` to replace") }
+  return s.slice(0, at) + b + s.slice(at + a.length, s.length)
+}
+
+const UNION = "type U = RA\n  | RC\n  | RE\n\nconst ks = [\n  \"RA\",\n  \"RC\",\n  \"RE\",\n]\n"
+
+it(
+  "queue-candidate: two members added at one slot of a sorted list merge, sorted",
+  () => {
+    const a = replaceOnce(
+      replaceOnce(UNION, "  | RC\n", "  | RC\n  | RD\n"),
+      "  \"RC\",\n",
+      "  \"RC\",\n  \"RD\",\n",
+    )
+    const b = replaceOnce(
+      replaceOnce(UNION, "  | RC\n", "  | RC\n  | RCc\n"),
+      "  \"RC\",\n",
+      "  \"RC\",\n  \"RCc\",\n",
+    )
+    const dir = repo("sorted", UNION, a, b)
+    const r = candidate(dir)
+    if r.code != 0 { fail("want exit 0, got \{r.code}:\n" + r.out + r.err) }
+    const sha = candidateSha(r.out)
+    if sha == "" { fail("want a candidate sha, got:\n" + r.out) }
+    const got = git(dir, ["show", sha + ":f.vl"])
+    const want = trim(
+      replaceOnce(
+        replaceOnce(UNION, "  | RC\n", "  | RC\n  | RCc\n  | RD\n"),
+        "  \"RC\",\n",
+        "  \"RC\",\n  \"RCc\",\n  \"RD\",\n",
+      ),
+    )
+    if got != want {
+      fail("want the sorted union:\n" + want + "\ngot:\n" + got)
+    }
+    if !hasNumbered(r.out, "resolved f.vl:", ": 1 + 1 lines (sorted)") {
+      fail("want each resolved hunk printed, got:\n" + r.out)
+    }
+  },
+)
+
+const ARMS = "function f(r: U): i32 {\n  return match r {\n    RA => 1\n    RZ => 9\n  }\n}\n"
+
+function withArm(arm: string): string {
+  return replaceOnce(ARMS, "    RZ => 9\n", arm + "    RZ => 9\n")
+}
+
+it(
+  "queue-candidate: two whole one-line arms, or two type declarations, at one slot merge",
+  () => {
+    const pairs = [
+      [withArm("    RB => 2\n"), withArm("    RC => 3\n")],
+      [
+        ARMS + "// A.\nexport type TA = { a: i32 }\n",
+        ARMS
+          + "// B, which\n// takes two lines.\nexport type TB = { b: i32 }\n",
+      ],
+    ]
+    let k = 0
+    for p in pairs {
+      const dir = repo("items-\{k}", ARMS, p[0], p[1])
+      const r = candidate(dir)
+      const sha = candidateSha(r.out)
+      if (
+        r.code != 0
+        || sha == ""
+        || !r.out.includes("whole items, ours then theirs")
+      ) {
+        fail("want both items resolved, got \{r.code}:\n" + r.out + r.err)
+      }
+      const got = git(dir, ["show", sha + ":f.vl"])
+      for want in p {
+        for line in split(want, "\n") {
+          if line != "" && !ARMS.includes(line) && !got.includes(line) {
+            fail("want \"" + line + "\" in the candidate, got:\n" + got)
+          }
+        }
+      }
+      k = k + 1
+    }
+  },
+)
+
+it(
+  "queue-candidate: a duplicate head, an or-pattern arm or a non-fmt-clean result is refused",
+  () => {
+    const cases = [
+      [
+        withArm("    RB => 2\n"),
+        withArm("    RB => 3\n"),
+        "both sides add an item headed arm RB",
+      ],
+      [
+        withArm("    RB | RC => 2\n"),
+        withArm("    RD => 3\n"),
+        "neither a list member nor a whole one-line arm or type",
+      ],
+      [
+        ARMS + "export type TA = { a: i32 }   \n",
+        ARMS + "export type TB = { b: i32 }\n",
+        "not vl fmt clean",
+      ],
+    ]
+    let k = 0
+    for c in cases {
+      const dir = repo("refused-\{k}", ARMS, c[0], c[1])
+      const r = candidate(dir)
+      if r.code != 1 || !r.err.includes(c[2]) {
+        fail("want exit 1 and " + c[2] + ", got \{r.code}:\n" + r.out + r.err)
+      }
+      k = k + 1
+    }
+  },
+)
+
+it(
+  "queue-candidate: two arms that end alike are refused, not joined (control)",
+  () => {
+    const base = "match r {\n    RA => {\n      f()\n    }\n}\n"
+    const a = "match r {\n    RA => {\n      f()\n    }\n    RB => {\n      g()\n    }\n}\n"
+    const b = "match r {\n    RA => {\n      f()\n    }\n    RC => {\n      h()\n    }\n}\n"
+    const dir = repo("alike", base, a, b)
+    const r = candidate(dir)
+    if (
+      r.code != 1
+      || !hasNumbered(
+        r.err,
+        "REFUSED f.vl:",
+        ": ours adds a line that is neither a list member nor a whole one-line arm or type",
+      )
+    ) {
+      fail("want exit 1 naming the hunk, got \{r.code}:\n" + r.out + r.err)
+    }
+  },
+)
+
+it("queue-candidate: a conflict that edits a base line is refused", () => {
+  const dir = repo(
+    "edits",
+    UNION,
+    replaceOnce(UNION, "  | RC\n", "  | RX\n"),
+    replaceOnce(UNION, "  | RC\n", "  | RY\n"),
+  )
+  const r = candidate(dir)
+  if (
+    r.code != 1
+    || !hasNumbered(r.err, "REFUSED f.vl:", ": the hunk changes a base line")
+  ) {
+    fail("want exit 1 naming the hunk, got \{r.code}:\n" + r.out + r.err)
+  }
+})
+
+it("queue-candidate: disjoint branches merge clean", () => {
+  const dir = repo(
+    "disjoint",
+    UNION,
+    replaceOnce(UNION, "  | RE\n", "  | RE\n  | RF\n"),
+    replaceOnce(UNION, "  \"RA\",\n", "  \"RA\",\n  \"RB\",\n"),
+  )
+  const r = candidate(dir)
+  let clean = 0
+  for l in split(r.out, "\n") {
+    if endsWith(l, ": clean") { clean = clean + 1 }
+  }
+  if r.code != 0 || clean != 2 {
+    fail("want two clean merges, got \{r.code}:\n" + r.out + r.err)
+  }
+})

@@ -1,0 +1,167 @@
+// Two lowerings of neighbouring baseline rows merge without a conflict. `vl check --budget
+// <baseline> --write-baseline` keeps a loaded file row or entry at zero and writes a blank line
+// after each, so two branches that lower different files touch separate hunks. This writes a
+// baseline from a findings report in a scratch git repo, lowers two alphabetically adjacent files
+// on two branches (one to zero), merges them, and requires a clean merge holding the combined tree.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IoError, readTextFile } from "std:fs"
+import { Json, parseJson } from "std:json"
+import { join, trim } from "std:str"
+import { env, runIn, scratchDir, writeIn } from "../vl/support/harness"
+
+type Finding = { file: string, code: string, text: string }
+
+const FILES = ["src/a.vl", "src/b.vl", "src/c.vl", "src/d.vl"]
+
+// Three findings in each of four files, so lowering one file leaves its neighbours' rows and
+// entries in place on both sides of it.
+function all(): Finding[] {
+  const out: Finding[] = []
+  for f in FILES {
+    for k in [1, 2, 3] {
+      out.push({ file: f, code: "t-code", text: "line \{k} of " + f })
+    }
+  }
+  return out
+}
+
+function report(fs: Finding[]): string {
+  const rows: string[] = []
+  let i = 0
+  for f in fs {
+    rows.push(
+      "{\"file\":\""
+        + f.file
+        + "\",\"line\":\{i + 1},\"col\":1,\"severity\":\"warning\",\"code\":\""
+        + f.code
+        + "\",\"message\":\"m\",\"text\":\""
+        + f.text
+        + "\"}",
+    )
+    i = i + 1
+  }
+  return "[" + join(rows, ",") + "]"
+}
+
+type Run = { code: i32, out: string }
+
+function run(dir: string, argv: string[]): Run {
+  const r = runIn(dir, argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function must(dir: string, argv: string[]): string {
+  const r = run(dir, argv)
+  if r.code != 0 { fail(join(argv, " ") + " exited \{r.code}: " + r.out) }
+  return r.out
+}
+
+function git(dir: string, args: string[]): string {
+  const argv = ["git"]
+  for a in args { argv.push(a) }
+  return must(dir, argv)
+}
+
+function check(dir: string, fs: Finding[], write: boolean) {
+  writeIn(dir, "f.json", report(fs))
+  const argv = [
+    env("VL_BIN"),
+    "check",
+    "--budget",
+    "b.json",
+    "--findings",
+    "f.json",
+    "--compiler",
+    env("VL_COMPILER_WASM"),
+  ]
+  if write { argv.push("--write-baseline") }
+  must(dir, argv)
+}
+
+it("budget baselines: lowerings of neighbouring rows merge cleanly", () => {
+  const dir = scratchDir("budget-merge")
+  git(dir, ["init", "-q"])
+  git(dir, ["config", "user.email", "t@t"])
+  git(dir, ["config", "user.name", "t"])
+  writeIn(
+    dir,
+    "b.json",
+    "{\"label\": \"t\", \"targets\": [\"src\"], \"codes\": [\"t-code\"], \"files\": {}, \"entries\": []}\n",
+  )
+  const ALL = all()
+  check(dir, ALL, true)
+  git(dir, ["add", "b.json"])
+  git(dir, ["commit", "-qm", "base"])
+  const base = trim(git(dir, ["branch", "--show-current"]))
+
+  // b.vl drops one finding on one branch; c.vl, its neighbour, drops all three on the other.
+  const dropB: Finding[] = []
+  const dropC: Finding[] = []
+  const both: Finding[] = []
+  for f in ALL {
+    if f.text != "line 3 of src/b.vl" { dropB.push(f) }
+    if f.file != "src/c.vl" {
+      dropC.push(f)
+      if f.text != "line 3 of src/b.vl" { both.push(f) }
+    }
+  }
+  git(dir, ["checkout", "-qb", "x"])
+  check(dir, dropB, true)
+  git(dir, ["commit", "-qam", "x"])
+  git(dir, ["checkout", "-q", base])
+  git(dir, ["checkout", "-qb", "y"])
+  check(dir, dropC, true)
+  git(dir, ["commit", "-qam", "y"])
+
+  const merged = run(dir, ["git", "merge", "-q", "x", "-m", "m"])
+  const text = readTextFile(dir + "/b.json")
+  if text is IoError { fail("could not read b.json") }
+  if merged.code != 0 {
+    fail("the two lowerings conflict:\n" + merged.out + "\n" + text)
+  }
+  const b = parseJson(text)
+  if !(b is { [string]: Json }) { fail("b.json is not an object:\n" + text) }
+  const got: string[] = []
+  const files = b.get("files")
+  if files is { [string]: Json } {
+    for k in files.keys() {
+      const row = files.get(k)
+      let n = "?"
+      if row is { [string]: Json } {
+        const v = row.get("t-code")
+        if v is f64 { n = "\{v as! i32}" }
+      }
+      got.push(k + ":" + n)
+    }
+  }
+  const want = "src/a.vl:3, src/b.vl:2, src/c.vl:0, src/d.vl:3"
+  if join(got, ", ") != want {
+    fail("merged rows: want " + want + ", got " + join(got, ", "))
+  }
+  check(dir, both, false)
+  // The zero row and entries are kept, so a third lowering edits lines and deletes none.
+  let kept = false
+  const entries = b.get("entries")
+  if entries is Json[] {
+    for e in entries {
+      if e is Json[] && e.length > 2 {
+        const s = e[1]
+        const n = e[2]
+        if (
+          s is string
+          && s == "src/c.vl: line 1 of src/c.vl"
+          && n is f64
+          && n == 0.0
+        ) {
+          kept = true
+        }
+      }
+    }
+  }
+  if !kept { fail("the zeroed file's entries were dropped:\n" + text) }
+})

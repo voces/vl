@@ -1,0 +1,279 @@
+// The four comment rules (docs/internals/comment-style.md, implemented in compiler/lint.vl)
+// fire on exactly the pinned lines of each fixture, skip a std module, and the ratchet
+// baseline counts the compiler graph alone.
+
+import { fail, it } from "std:test"
+import { Json, parseJson } from "std:json"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IoError, readTextFile } from "std:fs"
+import { sort } from "std:array"
+import { endsWith, join, startsWith } from "std:str"
+import { env, runIn, scratchDir, writeIn } from "../vl/support/harness"
+
+const TOO_LONG = "comment-block-too-long"
+const UNCITED = "comment-measurement-uncited"
+const SHOUTING = "comment-shouting"
+const HISTORY = "comment-history"
+const CODES = [TOO_LONG, UNCITED, SHOUTING, HISTORY]
+
+// `n` comment lines reading "line N of the block": no unit, date, capitals or history, so
+// a long run trips the length rule only.
+function dull(n: i32, tag: string): string {
+  const out: string[] = []
+  let i = 1
+  while i <= n {
+    out.push("// " + tag + " line \{i} of the block")
+    i = i + 1
+  }
+  return join(out, "\n")
+}
+
+type Want = { code: string, lines: i32[] }
+type Fixture = { name: string, src: string, want: Want[], says: string }
+
+function fixtures(): Fixture[] {
+  return [
+    {
+      name: "clean.vl",
+      src: "// The adder's invariant: both operands are already range-checked by\n// the caller, so this never traps.\nexport function add(a: i32, b: i32): i32 { return a + b }\n\n// Scale by a constant; see DECISIONS.md for why the factor is not a parameter.\nexport function scale(a: i32): i32 { return a * 10 }\n",
+      want: [],
+      says: "",
+    },
+    {
+      name: "dirty.vl",
+      src: dull(3, "head")
+        + "\nexport function hdr(): i32 { 0 }\n\n"
+        + dull(13, "thirteen")
+        + "\nexport function a(): i32 { 1 }\n\n"
+        + dull(40, "forty")
+        + "\nexport function b(): i32 { 2 }\n\n// Measured 2026-09-02: 48 cells moved loud to silent.\nexport function c(): i32 { 3 }\n\n// Measured 2026-09-02: 48 cells moved loud to silent (specimen row id D1230).\nexport function d(): i32 { 4 }\n\n// Measured 2026-09-02: 48 cells moved loud to silent — DECISIONS.md has the shape.\nexport function e(): i32 { 5 }\n",
+      want: [
+        { code: TOO_LONG, lines: [6, 21] },
+        { code: UNCITED, lines: [63] },
+        { code: HISTORY, lines: [63, 66, 69] },
+      ],
+      says: "",
+    },
+    {
+      name: "headers.vl",
+      src: dull(10, "head")
+        + "\nexport function a(): i32 { 1 }\n\n"
+        + dull(10, "mid")
+        + "\nexport function b(): i32 { 2 }\n",
+      want: [{ code: TOO_LONG, lines: [13] }],
+      says: "comment block of 10 lines exceeds the 4-line budget",
+    },
+    {
+      name: "bigheader.vl",
+      src: "import {\n  dep,\n} from \"./dep\"\n\n"
+        + dull(20, "head")
+        + "\nexport function a(): i32 { dep() }\n",
+      want: [{ code: TOO_LONG, lines: [5] }],
+      says: "module header of 20 lines exceeds the 12-line budget",
+    },
+    {
+      name: "voice.vl",
+      src: "// A quiet first line, so the hit cannot just be the block's start.\n// It lands on THE SECOND LINE, where the capitals are.\n// A quiet third line, to pin that one block reports once.\nexport function a(): i32 { return 1 }\n\n// The pair WASM ABI is on the allow-list; `ALPHA BETA` sits in backticks.\n// Neither fires, and one shouted word alone is not a run: ONLY this.\nexport function b(): i32 { return 2 }\n\n// This line used to say something else.\n// A second line that was history too, to pin one report per block.\nexport function c(): i32 { return 3 }\n\n// The word `was` in backticks names a field, so this line is quiet.\nexport function d(): i32 { return 4 }\n\n// A date is history with no verb: 2026-09-02.\nexport function e(): i32 { return 5 }\n",
+      want: [
+        { code: UNCITED, lines: [17] },
+        { code: SHOUTING, lines: [2] },
+        { code: HISTORY, lines: [10, 17] },
+      ],
+      says: "",
+    },
+  ]
+}
+
+type Diag = { file: string, code: string, line: i32, message: string }
+
+// `vl check <rel> --severity info --json` from `dir`; every finding.
+function lintIn(dir: string, rel: string): Diag[] {
+  const r = runIn(
+    dir,
+    [
+      env("VL_BIN"),
+      "check",
+      rel,
+      "--severity",
+      "info",
+      "--json",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  if r.code > 1 {
+    fail("vl check " + rel + " exited \{r.code}: " + decodeUtf8Lossy(r.stderr))
+  }
+  const j = parseJson(decodeUtf8Lossy(r.stdout))
+  if !(j is Json[]) {
+    fail("vl check --json: want an array, got " + decodeUtf8Lossy(r.stdout))
+  }
+  const out: Diag[] = []
+  for x in j {
+    if x is { [string]: Json } {
+      const f = x.get("file")
+      const c = x.get("code")
+      const l = x.get("line")
+      const m = x.get("message")
+      let file = ""
+      let code = ""
+      let line = 0
+      let message = ""
+      if f is string { file = f }
+      if c is string { code = c }
+      if l is f64 { line = l as! i32 }
+      if m is string { message = m }
+      out.push({ file: file, code: code, line: line, message: message })
+    }
+  }
+  return out
+}
+
+function linesOf(diags: Diag[], code: string): i32[] {
+  const out: i32[] = []
+  for d in diags {
+    if d.code == code { out.push(d.line) }
+  }
+  sort(out, (a: i32, b: i32) => a < b)
+  return out
+}
+
+function show(xs: i32[]): string {
+  let s = "["
+  for x in xs {
+    if s != "[" { s = s + "," }
+    s = s + "\{x}"
+  }
+  return s + "]"
+}
+
+function wantOf(f: Fixture, code: string): i32[] {
+  for w in f.want {
+    if w.code == code { return w.lines }
+  }
+  return []
+}
+
+it(
+  "comment rules: the lint grades every fixture to the line, all four codes",
+  () => {
+    const dir = scratchDir("comment-budget")
+    runIn(dir, ["mkdir", "compiler"])
+    writeIn(dir, "compiler/dep.vl", "export function dep(): i32 { return 7 }\n")
+    for f in fixtures() {
+      const path = "compiler/" + f.name
+      writeIn(dir, path, f.src)
+      const diags: Diag[] = []
+      for d in lintIn(dir, path) {
+        if endsWith(d.file, "/" + path) || d.file == path { diags.push(d) }
+      }
+      for c in CODES {
+        const want = wantOf(f, c)
+        const got = linesOf(diags, c)
+        if show(got) != show(want) {
+          fail(
+            f.name
+              + ": want "
+              + c
+              + " at lines "
+              + show(want)
+              + ", compiler/lint.vl got "
+              + show(got),
+          )
+        }
+      }
+      if f.says != "" {
+        const msgs: string[] = []
+        for d in diags {
+          if d.code == TOO_LONG { msgs.push(d.message) }
+        }
+        if msgs.length != 1 || !msgs[0].includes(f.says) {
+          fail(
+            f.name
+              + ": the "
+              + TOO_LONG
+              + " message must name the budget it applied — want one message containing \""
+              + f.says
+              + "\", got "
+              + join(msgs, " | "),
+          )
+        }
+      }
+    }
+  },
+)
+
+const SCOPED_HEAD = "// A header of three lines, so the run below is a plain block.\n// It is not the block under test; the block under test is the next one.\n// Two of these lines exist only to take the header slot.\nexport function hdr(): i32 { 0 }\n\n"
+const SCOPED_TAIL = "\nexport function long(): i32 { 1 }\n\n// This line SHOUTS TWICE in capitals, which is rule 5.\nexport function loud(): i32 { 2 }\n\n// This one narrates: the field used to be an i32 before the widening.\nexport function told(): i32 { 3 }\n"
+
+it(
+  "comment rules: the four codes skip a std module and fire on a compiler one",
+  () => {
+    const dir = scratchDir("comment-scope")
+    runIn(dir, ["mkdir", "std", "compiler"])
+    const scoped = SCOPED_HEAD + dull(13, "body") + SCOPED_TAIL
+    writeIn(dir, "std/scoped.vl", scoped)
+    writeIn(dir, "compiler/scoped.vl", scoped)
+    const inCompiler = lintIn(dir, "compiler/scoped.vl")
+    let fired = 0
+    for c in CODES {
+      if linesOf(inCompiler, c).length > 0 { fired = fired + 1 }
+    }
+    if fired != 3 {
+      fail(
+        "the compiler-path twin must fire three of the four codes (the fixture carries no measurement), got \{fired}",
+      )
+    }
+    const inStd = lintIn(dir, "std/scoped.vl")
+    for c in CODES {
+      const ls = linesOf(inStd, c)
+      if ls.length != 0 {
+        fail(
+          c
+            + " fired on a std module at lines "
+            + show(ls)
+            + " — comment-style.md is the compiler's rubric; std is graded by std-comment-audience (D1601)",
+        )
+      }
+    }
+  },
+)
+
+it("comment rules: the ratchet baseline counts the compiler graph only", () => {
+  const s = env("VL_STD")
+  const path = s.slice(0, s.length - 4)
+    + "/scripts/comment-budget-baseline.json"
+  const text = readTextFile(path)
+  if text is IoError { fail("could not read " + path) }
+  const b = parseJson(text)
+  if !(b is { [string]: Json }) { fail("the baseline is not a JSON object") }
+  const targets = b.get("targets")
+  let ok = false
+  if targets is Json[] {
+    if targets.length == 1 {
+      const t = targets[0]
+      if t is string { ok = t == "compiler/entry_tooling.vl" }
+    }
+  }
+  if !ok {
+    fail(
+      "the comment ratchet must count compiler/entry_tooling.vl's graph alone — the lint no longer produces std counts, so a baseline for them can never fall",
+    )
+  }
+  const codes = b.get("codes")
+  for c in CODES {
+    let seen = false
+    if codes is Json[] {
+      for x in codes {
+        if x is string && x == c { seen = true }
+      }
+    }
+    if !seen { fail("the baseline budgets no " + c) }
+  }
+  const files = b.get("files")
+  if files is { [string]: Json } {
+    for k in files.keys() {
+      if startsWith(k, "std/") { fail("the baseline holds std rows: " + k) }
+    }
+  }
+})

@@ -1,0 +1,266 @@
+// Self-compile fuel, an accepted rise: scripts/self-compile-time.sh grades the per-PR tier on the
+// baseline a tree accepts (its baseline moved off the base's, and the ledger's new last line
+// names it), not on the base's measured L2. The controls: an unaccepted rise reds, a baseline move
+// with no ledger line reds, and a ledger line naming another PR reds. A scratch git repository
+// holds the script, a base commit and a tree commit; `--pair` hands it a stage 4 reading.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { trim } from "std:str"
+import { env, runIn, scratchDir, writeIn } from "../vl/support/harness"
+
+const BASE_FUEL = "100000000000"
+const RISEN = "101200000000"
+const LEDGER_HEAD = "# the test ledger\n"
+
+function baseline(fuel: string): string {
+  return "{\n \"fuel\": "
+    + fuel
+    + ",\n \"collections\": 20,\n \"peak_live_kib\": 1300000,\n \"factor\": 1.5,\n \"tier\": 0.01,\n \"commit\": \"x\",\n \"note\": \"test\"\n}\n"
+}
+
+function ledgerLine(fuel: string, pr: string): string {
+  return fuel + "\tdeadbeef\t" + pr + "\ttest mechanism\n"
+}
+
+type Res = { code: i32, out: string }
+
+// `argv` in `dir` with the git identity set and `vars` (`K=V`) in its environment.
+function run(dir: string, argv: string[], vars: string[]): Res {
+  const a = [
+    "env", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t",
+    "GIT_COMMITTER_EMAIL=t@t",
+  ]
+  for v in vars { a.push(v) }
+  for x in argv { a.push(x) }
+  const r = runIn(dir, a)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function must(dir: string, argv: string[]) {
+  const r = run(dir, argv, [])
+  if r.code != 0 { fail(argv[0] + " " + argv[1] + ": " + r.out) }
+}
+
+// A repository whose base commit holds a ledgered baseline at BASE_FUEL; the tree commit on top
+// writes the given baseline fuel and ledger. Returns the grade of a stage 4 reading `fuel`.
+function grade(
+  tag: string,
+  baselineFuel: string,
+  ledger: string,
+  baseLedger: string,
+  fuel: string,
+  vars: string[],
+): Res {
+  const dir = scratchDir("sct-accept-" + tag)
+  const s = env("VL_STD")
+  const root = s.slice(0, s.length - 4)
+  must(dir, ["mkdir", "-p", "scripts", "compiler", "pair"])
+  must(
+    dir,
+    [
+      "cp",
+      root + "/scripts/self-compile-time.sh",
+      root + "/scripts/self-compile-gc.sh",
+      "scripts/",
+    ],
+  )
+  writeIn(dir, "compiler/entry.vl", "print(1)\n")
+  writeIn(dir, "fake-vl", "#!/bin/sh\nexit 0\n")
+  // A stand-in allocation census: one canned row, so the grade never builds or runs a seed.
+  writeIn(
+    dir,
+    "fake-census",
+    "#!/bin/sh\nprintf '{\"total_count\":100,\"total_bytes\":1000}\\n'\n",
+  )
+  must(dir, ["chmod", "755", "fake-vl", "fake-census"])
+  writeIn(dir, "seed.wasm", "seed")
+  writeIn(dir, "scripts/self-compile-baseline.json", baseline(BASE_FUEL))
+  writeIn(dir, "scripts/self-compile-ledger.txt", baseLedger)
+  must(dir, ["git", "init", "-q"])
+  must(dir, ["git", "add", "-A"])
+  must(dir, ["git", "commit", "-qm", "base"])
+  const base = trim(run(dir, ["git", "rev-parse", "HEAD"], []).out)
+  writeIn(dir, "scripts/self-compile-baseline.json", baseline(baselineFuel))
+  writeIn(dir, "scripts/self-compile-ledger.txt", ledger)
+  must(dir, ["git", "add", "-A"])
+  must(dir, ["git", "commit", "-qm", "tree", "--allow-empty"])
+  writeIn(
+    dir,
+    "pair/stage4.time",
+    "[fuel] guest: "
+      + fuel
+      + "\ncompile gc collections: 20, 1 s\npeak live after a collection: 1300000 KiB\nuser 1.0\nsys 0.1\n",
+  )
+  // Hermetic: a CI runner's own pull request (GITHUB_REF) must not reach the script.
+  const all = [
+    "VL=" + dir + "/fake-vl",
+    "SEED=seed.wasm",
+    "SELF_COMPILE_BASE=" + base,
+    "SELF_COMPILE_BASE_FUEL=" + BASE_FUEL,
+    "ALLOC_CENSUS=" + dir + "/fake-census",
+    "GITHUB_REF=",
+    "SELF_COMPILE_PR=",
+    "HOME=" + dir,
+  ]
+  for v in vars { all.push(v) }
+  return run(
+    dir,
+    ["bash", "scripts/self-compile-time.sh", "--pair", "pair"],
+    all,
+  )
+}
+
+function expect(ok: boolean, what: string, out: string) {
+  if !ok { fail("want " + what + "\n  got:\n" + trim(out)) }
+}
+
+const BASE_LEDGER = LEDGER_HEAD + ledgerLine(BASE_FUEL, "#1")
+const ACCEPTED_LEDGER = LEDGER_HEAD
+  + ledgerLine(BASE_FUEL, "#1")
+  + ledgerLine(RISEN, "#42")
+
+it(
+  "self-compile accept: control — an unaccepted rise past the tier reds",
+  () => {
+    const r = grade("a", BASE_FUEL, BASE_LEDGER, BASE_LEDGER, RISEN, [])
+    expect(
+      r.code == 1 && r.out.includes("SELF-COMPILE FUEL ROSE"),
+      "exit 1, fuel rose",
+      r.out,
+    )
+  },
+)
+
+it(
+  "self-compile accept: a rise accepted by a new baseline and a ledger line naming it passes",
+  () => {
+    const r = grade(
+      "b",
+      RISEN,
+      ACCEPTED_LEDGER,
+      BASE_LEDGER,
+      RISEN,
+      ["SELF_COMPILE_PR=42"],
+    )
+    expect(
+      r.code == 0
+        && r.out.includes("the baseline this tree accepts, ledgered by #42")
+        && r.out.includes("self-compile time ok"),
+      "exit 0, graded on the accepted baseline",
+      r.out,
+    )
+  },
+)
+
+it(
+  "self-compile accept: the PR number is read from a pull request's GITHUB_REF",
+  () => {
+    const r = grade(
+      "c1",
+      RISEN,
+      ACCEPTED_LEDGER,
+      BASE_LEDGER,
+      RISEN,
+      ["GITHUB_REF=refs/pull/42/merge"],
+    )
+    expect(r.code == 0, "exit 0 for #42", r.out)
+    const other = grade(
+      "c2",
+      RISEN,
+      ACCEPTED_LEDGER,
+      BASE_LEDGER,
+      RISEN,
+      ["GITHUB_REF=refs/pull/43/merge"],
+    )
+    expect(
+      other.code == 1 && other.out.includes("names #42, and this is #43"),
+      "exit 1 for #43",
+      other.out,
+    )
+  },
+)
+
+it("self-compile accept: with no PR known, a new ledger line is enough", () => {
+  const r = grade("d", RISEN, ACCEPTED_LEDGER, BASE_LEDGER, RISEN, [])
+  expect(r.code == 0, "exit 0", r.out)
+})
+
+it(
+  "self-compile accept: control — a baseline move with no ledger line reds",
+  () => {
+    const r = grade("e", RISEN, BASE_LEDGER, BASE_LEDGER, RISEN, [])
+    expect(
+      r.code == 1 && r.out.includes("SELF-COMPILE LEDGER"),
+      "exit 1, the ledger refuses it",
+      r.out,
+    )
+  },
+)
+
+it(
+  "self-compile accept: control — a ledger line naming another PR reds",
+  () => {
+    const r = grade(
+      "f",
+      RISEN,
+      ACCEPTED_LEDGER,
+      BASE_LEDGER,
+      RISEN,
+      ["SELF_COMPILE_PR=43"],
+    )
+    expect(
+      r.code == 1
+        && r.out.includes("SELF-COMPILE BASELINE")
+        && r.out.includes("names #42, and this is #43"),
+      "exit 1 naming the PR mismatch",
+      r.out,
+    )
+  },
+)
+
+it(
+  "self-compile accept: control — a ledger line already on the base does not accept a move",
+  () => {
+    // The base's ledger ends RISEN (#1), then BASE_FUEL (#2). The tree drops that last line and
+    // moves the baseline back to RISEN: the ledger's last line names it, but the base has it.
+    const r = grade(
+      "g",
+      RISEN,
+      LEDGER_HEAD + ledgerLine(RISEN, "#1"),
+      LEDGER_HEAD
+        + ledgerLine(RISEN, "#1")
+        + ledgerLine(BASE_FUEL, "#2"),
+      RISEN,
+      [],
+    )
+    expect(
+      r.code == 1 && r.out.includes("already on the base"),
+      "exit 1, the line is the base's",
+      r.out,
+    )
+  },
+)
+
+it(
+  "self-compile accept: an accepted rise still reds past the tier on the accepted baseline",
+  () => {
+    // RISEN * 1.02, rounded.
+    const r = grade(
+      "h",
+      RISEN,
+      ACCEPTED_LEDGER,
+      BASE_LEDGER,
+      "103224000000",
+      ["SELF_COMPILE_PR=42"],
+    )
+    expect(
+      r.code == 1 && r.out.includes("SELF-COMPILE FUEL ROSE"),
+      "exit 1",
+      r.out,
+    )
+  },
+)

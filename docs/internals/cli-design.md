@@ -451,7 +451,7 @@ compares the baseline's stored `entries` with this run, by name (`LEFT`, `ENTERE
 moved). `--write-baseline` rewrites the baseline from this run — its `label`/`targets`/`exclude`
 kept, one file row and one entry per line with a blank line after each, and a row or entry the
 loaded baseline held kept at zero, so two lowerings of different rows edit separate hunks and
-merge without a conflict (`tests/vl/budget_merge.test.vl`) — unless it names a `writer`, which
+merge without a conflict (`tests/vl-scripts/budget_merge.test.vl`) — unless it names a `writer`, which
 then owns it and is what the remedy line names. It records no commit. `--exempt-codes` prints the codes whose `total` is still above
 zero, for `lint-self.sh`. `compiler/cli_budget.vl`; the first ratchet on it is interp
 (architecture-refactor-plan T2), which has no script any more: `tests/vl_budget_mode_test.ts`

@@ -21,7 +21,7 @@ import { parseI32, toString } from "std:fmt"
 import { endsWith, split, startsWith, trim } from "std:str"
 import { findFrom } from "./lib/common"
 import { sortStrings } from "./lib/corpus"
-import { concat } from "std:array"
+import { concat, includes } from "std:array"
 
 const BASELINE = "scripts/arch-ratchets-baseline.txt"
 const LEDGER = "scripts/compiler-lines-ledger.txt"
@@ -99,23 +99,94 @@ function identCount(text: string, prefix: string, whole: boolean): i32 {
   return n
 }
 
-// The legacy emitter is `wasmEmit.vl` and every `emit_*.vl` but these, which the IR path owns: the
-// plan layer both emitters read, the canonical instance key INST adopts, and the `--dts` writer.
-const IR_OWNED_PREFIX = "emit_plan_"
-const IR_OWNED = ["emit_inst_key.vl", "emit_dts.vl"]
+// The legacy emitter: `wasmEmit.vl` and these `emit_*.vl`. Every `compiler/emit_*.vl` is in this
+// list or in `IR_OWNED`, by hand; one in neither fails the run, and moving a file between the two
+// needs a coordinator ruling named in its PR (2026-12-04).
+const LEGACY_EMIT = [
+  "emit_anon_fields.vl",
+  "emit_arm_lead.vl",
+  "emit_arm_set.vl",
+  "emit_atom_kinds.vl",
+  "emit_base.vl",
+  "emit_bignum.vl",
+  "emit_bundle.vl",
+  "emit_bytes.vl",
+  "emit_capture_frames.vl",
+  "emit_classify.vl",
+  "emit_closure_callee.vl",
+  "emit_closure_sites.vl",
+  "emit_cls_census.vl",
+  "emit_collect.vl",
+  "emit_elab.vl",
+  "emit_eq_rows.vl",
+  "emit_field_codes.vl",
+  "emit_fn_ret_kinds.vl",
+  "emit_fn_scans.vl",
+  "emit_if_arm_values.vl",
+  "emit_join_records.vl",
+  "emit_lam_tpl.vl",
+  "emit_list_rep.vl",
+  "emit_lit_atoms.vl",
+  "emit_local_scope.vl",
+  "emit_local_slots.vl",
+  "emit_map_twins.vl",
+  "emit_map_value_slots.vl",
+  "emit_mono.vl",
+  "emit_mv_slots.vl",
+  "emit_nullable_rets.vl",
+  "emit_obj_lit_fits.vl",
+  "emit_query.vl",
+  "emit_reach_first.vl",
+  "emit_rec_field_codes.vl",
+  "emit_ref_list_kinds.vl",
+  "emit_rep_slot.vl",
+  "emit_rewrite.vl",
+  "emit_row_dump.vl",
+  "emit_sections.vl",
+  "emit_shape_intern.vl",
+  "emit_shape_rows.vl",
+  "emit_sig_tokens.vl",
+  "emit_start_block.vl",
+  "emit_state.vl",
+  "emit_struct_order.vl",
+  "emit_ty_canon.vl",
+  "emit_ty_seal.vl",
+  "emit_type_order.vl",
+  "emit_union_atoms.vl",
+  "emit_union_casts.vl",
+  "emit_union_registry.vl",
+  "emit_union_tykey.vl",
+  "emit_union_tykey_text.vl",
+  "emit_value_sites.vl",
+  "emit_variant_sig.vl",
+]
 
-// The legacy emitter's files, sorted.
+// The `emit_*.vl` the IR path owns: the plan layer both emitters read, the canonical instance key
+// INST adopts, the `--dts` writer, and the rep tree, the type-to-rep reader the IR reads types by
+// (moved here by a coordinator ruling, 2026-12-04: a reclassification, not a deletion).
+const IR_OWNED = [
+  "emit_dts.vl",
+  "emit_inst_key.vl",
+  "emit_plan_coerce.vl",
+  "emit_plan_if_join.vl",
+  "emit_plan_list.vl",
+  "emit_plan_null.vl",
+  "emit_plan_union.vl",
+  "emit_rep.vl",
+]
+
+// The legacy emitter's files; fails on a `compiler/emit_*.vl` in neither list.
 function legacyEmitFiles(): string[] {
-  const out = ["compiler/wasmEmit.vl"]
   for f in compilerFiles("emit_") {
     const name = f.slice(9, f.length)
-    if startsWith(name, IR_OWNED_PREFIX) { continue }
-    let owned = false
-    for o in IR_OWNED {
-      if o == name { owned = true }
+    if !includes(LEGACY_EMIT, name) && !includes(IR_OWNED, name) {
+      fail(
+        "compiler/\{name} is in neither LEGACY_EMIT nor IR_OWNED: classify it (a coordinator ruling)",
+      )
     }
-    if !owned { out.push(f) }
   }
+  const out = ["compiler/wasmEmit.vl"]
+  for name in LEGACY_EMIT { out.push("compiler/" + name) }
   return out
 }
 
@@ -264,7 +335,8 @@ function stagingRefs(): i32 {
   return n
 }
 
-// Names `compiler/ir_build.vl` imports from `./emit_*` and `./wasmEmit`.
+// Names `compiler/ir_build.vl` imports from `./wasmEmit` and the legacy `./emit_*`; a name from an
+// `IR_OWNED` file is not a legacy import (coordinator ruling, 2026-12-04).
 function legacyImports(): i32 {
   const t = readText("compiler/ir_build.vl")
   let n = 0
@@ -276,7 +348,8 @@ function legacyImports(): i32 {
     const fromEnd = if from < 0 { -1 } else { findFrom(t, "\"", from + 1) }
     if fromEnd < 0 { break }
     const mod = t.slice(from + 1, fromEnd)
-    if startsWith(mod, "./emit_") || mod == "./wasmEmit" {
+    const owned = includes(IR_OWNED, mod.slice(2, mod.length) + ".vl")
+    if (startsWith(mod, "./emit_") && !owned) || mod == "./wasmEmit" {
       for line in split(t.slice(at + 8, close), "\n") {
         const code = split(line, "//")[0]
         for name in split(code, ",") {
@@ -333,7 +406,7 @@ function counts(): Count[] {
     {
       name: "ir-build-legacy-imports",
       n: legacyImports(),
-      what: "names ir_build.vl imports from emit_*/wasmEmit",
+      what: "names ir_build.vl imports from wasmEmit and the legacy emit_* (IR_OWNED excluded)",
     },
     {
       name: "staging-helper-refs",

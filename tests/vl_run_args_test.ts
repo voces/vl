@@ -1,7 +1,7 @@
 // NATIVE `vl run` ARGUMENT ROUTING — which tokens are the HOST's and which are the
 // PROGRAM's. `vl run` is the only subcommand that has both: `check`/`fmt`/`test`
 // parse strictly in VL (compiler/cli.vl `cliParseArgs`, pinned by
-// tests/vl/build_args.test.vl) and `vl run --batch` bails on an unknown flag, but
+// tests/vl-scripts/build_args.test.vl) and `vl run --batch` bails on an unknown flag, but
 // the plain `vl run` walk ended in `_ => {}` — every unrecognised dash-led token was
 // consumed and discarded with no diagnostic and no exit code. Measured on 26fa381c:
 //

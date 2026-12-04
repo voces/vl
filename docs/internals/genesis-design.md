@@ -125,7 +125,7 @@ alone, because those are the only seed bytes that survive:
 3. The head commit's `compiler/`, built from that regenerated parent, reproduces the head
    line's fixpoint and published hashes.
 
-`tests/vl/seed_lineage.test.vl` holds the two controls: a tampered hash fails `--verify-last`,
+`tests/vl-scripts/seed_lineage.test.vl` holds the two controls: a tampered hash fails `--verify-last`,
 and a broken parent link fails `--check`.
 
 **The chain starts at its first line, not at `seed-v0`.** The seeds published between `seed-v0`
