@@ -6239,7 +6239,11 @@ fn floor_fs_rmtree(
     args: &[Val],
     results: &mut [Val],
 ) -> Result<()> {
-    let path = read_u8_list(c, &args[0])?;
+    let mut path = read_u8_list(c, &args[0])?;
+    // A trailing `/` makes `lstat` follow a link at the root; std strips it too.
+    while path.len() > 1 && path.last() == Some(&b'/') {
+        path.pop();
+    }
     let code = match os_path(&path) {
         Err(code) => code,
         Ok(p) => match std::fs::symlink_metadata(&p) {

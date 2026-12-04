@@ -154,6 +154,8 @@ if a is string[] {
   runProgram("ln", ["-s", d + "/out", d + "/t/x/link"])
   runProgram("ln", ["-s", d + "/out", d + "/rootlink"])
   print(code(removeTree(d + "/rootlink")))
+  print(code(removeTree(d + "/rootlink/")))
+  print(code(removeTree("/")))
   print(code(removeTree(d + "/f.txt")))
   print(code(removeTree(d + "/nope")))
   print(code(removeTree(d + "/t/.")))
@@ -178,7 +180,7 @@ if a is string[] {
 }
 `;
 
-const DIRS_WANT = "0\n0\n20\n54\n54\n54\n44\n28\n0\ntrue\ntrue\ntrue\nin-out\n\ntrue\n" +
+const DIRS_WANT = "0\n0\n20\n54\n54\n54\n28\n54\n44\n28\n0\ntrue\ntrue\ntrue\nin-out\n\ntrue\n" +
   "44\ntrue\n54\ntrue\n44\nfalse\n0\n";
 
 Deno.test({

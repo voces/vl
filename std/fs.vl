@@ -43,8 +43,7 @@ export const ENOSPC = 51
 export const ENOTDIR = 54
 export const EPERM = 63
 
-// Named by `errnoName` but not exported: a `Buf` from `Buffer(n)` never produces the first, and
-// the second only comes from a directory another writer fills while `removeTree` empties it.
+// Named by `errnoName`, not exported: `Buffer(n)` never makes one, a racing writer the other.
 const EFAULT = 21
 const ENOTEMPTY = 55
 
@@ -427,28 +426,30 @@ export function ensureDir(path: string): IoResult {
   return writeResult("ensureDir", path, __fs_mkdirs__(encodeUtf8(path)))
 }
 
-// Remove the directory `path` and everything under it; a link is removed, never followed. A missing
-// `path` is `ENOENT`, a file or link there `ENOTDIR`, and a last part of `.` or `..` `EINVAL`. On
-// failure what was already removed stays removed, and the message names only `path`.
+// Remove the directory `path` and everything under it; a link is removed, never followed. A
+// missing `path` is `ENOENT`, a file or link there `ENOTDIR`, and `/` or a last part of `.` or
+// `..` `EINVAL`. On failure what was already removed stays removed; the message names only `path`.
 export function removeTree(path: string): IoResult {
   if path.length == 0 {
     return { code: EINVAL, msg: emptyPathMsg("removeTree") }
   }
-  if endsInDots(path) {
+  // A trailing `/` would make the host's `lstat` follow a link at the root.
+  let end = path.length
+  while end > 0 && path.slice(end - 1, end) == "/" { end = end - 1 }
+  const root = path.slice(0, end)
+  if end == 0 || endsInDots(root) {
     return {
       code: EINVAL,
-      msg: "fs.removeTree " + path + ": names `.` or `..`",
+      msg: "fs.removeTree " + path + ": names `/`, `.` or `..`",
     }
   }
-  return writeResult("removeTree", path, __fs_rmtree__(encodeUtf8(path)))
+  return writeResult("removeTree", path, __fs_rmtree__(encodeUtf8(root)))
 }
 
-// Whether the last part of `path`, past any trailing `/`, is `.` or `..`.
+// Whether the last part of `path`, which ends in no `/`, is `.` or `..`.
 function endsInDots(path: string): boolean {
-  let end = path.length
-  while end > 1 && path.slice(end - 1, end) == "/" { end = end - 1 }
-  let start = end
+  let start = path.length
   while start > 0 && path.slice(start - 1, start) != "/" { start = start - 1 }
-  const last = path.slice(start, end)
+  const last = path.slice(start, path.length)
   return last == "." || last == ".."
 }
