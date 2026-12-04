@@ -8,7 +8,9 @@
 // fell prints and passes, and the PR that earned it runs `--write-baseline`. With no flag it
 // prints the counts. Run from the checkout root: paths resolve against the working directory.
 // The refusal-template count runs `scripts/emit-refusal-sites.vl` through `$VL_BIN`, else the
-// checkout's host.
+// checkout's host. The `compiler-lines` rows may rise only with a line in
+// `scripts/compiler-lines-ledger.txt`, whose last line must name the baseline's total;
+// `legacy-emit-lines` may only fall, with no ledger (new semantics belong in `ir_*.vl`).
 
 import { IoError, listDir, readTextFile, writeTextFile } from "std:fs"
 import { programArgs } from "std:args"
@@ -22,6 +24,8 @@ import { sortStrings } from "./lib/corpus"
 import { concat } from "std:array"
 
 const BASELINE = "scripts/arch-ratchets-baseline.txt"
+const LEDGER = "scripts/compiler-lines-ledger.txt"
+const LINES = "compiler-lines"
 const USAGE = "usage: vl run scripts/arch-ratchets.vl [-- --check | --write-baseline]"
 
 // The prefixes of the operand-staging helpers lane 5 (STACK) deletes.
@@ -29,6 +33,18 @@ const STAGING = ["irBStage", "ifBelowLead", "takeThenSpill"]
 
 // The files whose arms review P1 freezes; their function counts may only fall.
 const FROZEN = ["check_fn_tag.vl", "emit_elab.vl", "emit_mono.vl"]
+
+// The files whose code lines are counted one by one beside the total.
+const LINED = [
+  "check_fn_tag.vl",
+  "emit_elab.vl",
+  "emit_mono.vl",
+  "check_calls.vl",
+  "check_operators.vl",
+  "wasmEmit.vl",
+  "ir_build.vl",
+  "ir_lower.vl",
+]
 
 type Count = { name: string, n: i32, what: string }
 
@@ -81,6 +97,79 @@ function identCount(text: string, prefix: string, whole: boolean): i32 {
     at = findFrom(text, prefix, end)
   }
   return n
+}
+
+// The legacy emitter is `wasmEmit.vl` and every `emit_*.vl` but these, which the IR path owns: the
+// plan layer both emitters read, the canonical instance key INST adopts, and the `--dts` writer.
+const IR_OWNED_PREFIX = "emit_plan_"
+const IR_OWNED = ["emit_inst_key.vl", "emit_dts.vl"]
+
+// The legacy emitter's files, sorted.
+function legacyEmitFiles(): string[] {
+  const out = ["compiler/wasmEmit.vl"]
+  for f in compilerFiles("emit_") {
+    const name = f.slice(9, f.length)
+    if startsWith(name, IR_OWNED_PREFIX) { continue }
+    let owned = false
+    for o in IR_OWNED {
+      if o == name { owned = true }
+    }
+    if !owned { out.push(f) }
+  }
+  return out
+}
+
+// Lines of `text` that are neither blank nor a `//` comment.
+function codeLines(text: string): i32 {
+  let n = 0
+  for ln in split(text, "\n") {
+    const t = trim(ln)
+    if t != "" && !startsWith(t, "//") { n = n + 1 }
+  }
+  return n
+}
+
+// Code lines in all of `compiler/*.vl`, then in each `LINED` file.
+function lineCounts(): Count[] {
+  let total = 0
+  for f in compilerFiles("") { total = total + codeLines(readText(f)) }
+  const out: Count[] = [
+    {
+      name: LINES,
+      n: total,
+      what: "code lines in compiler/*.vl (rises need a ledger line)",
+    },
+  ]
+  let legacy = 0
+  for f in legacyEmitFiles() { legacy = legacy + codeLines(readText(f)) }
+  out.push(
+    {
+      name: "legacy-emit-lines",
+      n: legacy,
+      what: "code lines in wasmEmit.vl and the legacy emit_*.vl (may only fall; no ledger)",
+    },
+  )
+  for f in LINED {
+    out.push(
+      {
+        name: LINES + ":" + f,
+        n: codeLines(readText("compiler/" + f)),
+        what: "code lines in compiler/\{f}",
+      },
+    )
+  }
+  return out
+}
+
+// The total the ledger's last line names (its first column), or -1 with no line.
+function ledgerTotal(): i32 {
+  let last = -1
+  for ln in split(readText(LEDGER), "\n") {
+    if ln == "" || startsWith(ln, "#") { continue }
+    const v = parseI32(split(ln, "\t")[0])
+    if v is i32 { last = v } else { fail("\{LEDGER}: bad total in `\{ln}`") }
+  }
+  return last
 }
 
 // Functions declared in `text` (a line starting `function ` or `export function `) whose name
@@ -251,9 +340,9 @@ function counts(): Count[] {
       n: stagingRefs(),
       what: "irBStage*/ifBelowLead*/takeThenSpill references",
     },
-  ].concat(
-    frozenCounts(),
-  )
+  ]
+    .concat(frozenCounts())
+    .concat(lineCounts())
 }
 
 // P1's frozen places, the late tag rows and I1a's three type producers, read outside the one
@@ -336,10 +425,29 @@ function main(args: string[]): i32 {
   const cs = counts()
   if mode == "--write-baseline" {
     let text = "# architecture ratchets, may only fall: vl run scripts/arch-ratchets.vl -- --write-baseline\n"
-    for c in cs { text = text + c.name + "\t" + toString(c.n) + "\n" }
+    const old = baseline()
+    for c in cs {
+      let n = c.n
+      // The legacy emitter has no escape: a rise is never written, so --check stays red.
+      const was = old[c.name] ?? -1
+      if c.name == "legacy-emit-lines" && was >= 0 && n > was {
+        print(
+          "arch-ratchets: legacy-emit-lines rose \{toString(was)} -> \{toString(n)}; it may only fall, so the baseline keeps \{toString(was)}",
+        )
+        n = was
+      }
+      text = text + c.name + "\t" + toString(n) + "\n"
+    }
     const e = writeTextFile(BASELINE, text)
     if e != null { return fail("cannot write \{BASELINE}") }
     print("arch-ratchets: wrote \{BASELINE}")
+    for c in cs {
+      if c.name == LINES && c.n != ledgerTotal() {
+        print(
+          "arch-ratchets: now add the last line of \{LEDGER}: \{toString(c.n)}<TAB>#<PR><TAB><plan step><TAB>+<added>/-<deleted><TAB><what it retires>",
+        )
+      }
+    }
     return 0
   }
   let base: {[string]: i32} = Map()
@@ -354,12 +462,25 @@ function main(args: string[]): i32 {
         rose = rose + 1
       } else if c.n > b {
         note = "  ROSE from \{toString(b)}"
+        if startsWith(c.name, LINES) {
+          note = note + ": accept with --write-baseline and a line in \{LEDGER}"
+        }
         rose = rose + 1
       } else if c.n < b {
         note = "  fell from \{toString(b)}; run --write-baseline"
       }
     }
     print("\{c.name}\t\{toString(c.n)}\t\{c.what}\{note}")
+  }
+  if mode == "--check" {
+    const named = ledgerTotal()
+    const b = base[LINES] ?? -1
+    if b != named {
+      print(
+        "arch-ratchets: \{BASELINE} holds \{LINES} \{toString(b)}, but the last line of \{LEDGER} names \{toString(named)}: a baseline rewrite carries one ledger line (total, PR, plan step, lines added and deleted, what it retires)",
+      )
+      rose = rose + 1
+    }
   }
   if rose > 0 {
     print(

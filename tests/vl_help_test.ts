@@ -15,7 +15,7 @@
 //   * `vl run p.vl --help` keeps its exit-2 diagnostic: after the source file,
 //     tokens belong to the PROGRAM, and the diagnostic explains `--`.
 //
-// GATING: same as tests/vl_check_args_test.ts — env-gated (`SELFHOST_NATIVE_ALIGN=1`)
+// GATING: env-gated (`SELFHOST_NATIVE_ALIGN=1`)
 // AND requires the built binary + seed wasm.
 //
 // @test-timing native

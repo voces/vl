@@ -1,0 +1,407 @@
+// Two lint ratchets, each validated against a control it must fire on, since a ratchet at zero
+// is silent on a healthy tree and a silent detector proves nothing about itself.
+//
+// The dead-export ratchet (`scripts/dead-exports.vl`, `vl check --budget
+// scripts/export-budget-baseline.json`) runs on a miniature tree under `--root`: the export
+// nothing references is reported and reds the budget, the imported one is not, a reference from
+// `tests/` clears it, and a self-calling pair named only in a comment and an import list is
+// reported until a top-level call reaches it. Its baseline stays at zero.
+//
+// The sentinel-index rule has two implementations, `compiler/lint.vl` per module and
+// `scripts/sentinel-census.vl` over the tree; both grade the fixtures in
+// `tests/fixtures/sentinel-index/` (`.src`, written as `compiler/<name>.vl` in scratch) and must
+// agree on every hit's line and column, and each fixture's own hits are pinned so two agreeing
+// zeros cannot pass. The fixtures pin the false positives the rule designs out and the filed
+// defects it exists for (docs/internals/sentinel-index-lint.md).
+
+import { fail, it } from "std:test"
+import { IoError, ensureDir, readTextFile, writeTextFile } from "std:fs"
+import { Json, JsonError, parseJson } from "std:json"
+import { sort } from "std:array"
+import { endsWith, join, split, trim } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, runIn, scratchDir, vlIn } from "./support/harness"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+function text(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError { fail("could not read " + path) }
+  return t
+}
+
+function put(path: string, body: string) {
+  if writeTextFile(path, body) is IoError { fail("could not write " + path) }
+}
+
+function mkdir(path: string) {
+  if ensureDir(path) is IoError { fail("could not make " + path) }
+}
+
+type Out = { code: i32, out: string }
+
+// `argv` from `cwd`, stdout then stderr.
+function sh(cwd: string, argv: string[]): Out {
+  const r = runIn(cwd, argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+// `script` built once into the scratch dir `into`, from the checkout root.
+function built(script: string, into: string): string {
+  const out = scratchDir(into) + "/script.wasm"
+  const r = vlIn(
+    root(),
+    ["build", script, "-o", out, "--compiler", env("VL_COMPILER_WASM")],
+  )
+  if r.code != 0 {
+    fail("vl build " + script + ": rc \{r.code}\n" + decodeUtf8Lossy(r.stderr))
+  }
+  return out
+}
+
+function nonEmptyLines(s: string): string[] {
+  const out: string[] = []
+  for l in split(trim(s), "\n") {
+    if l != "" { out.push(l) }
+  }
+  return out
+}
+
+const BASELINE = "scripts/export-budget-baseline.json"
+
+// The miniature tree: `compiler/` is the declaration side the ratchet owns, `tests/` one of
+// the other trees a reference may live in. `use` is not exported, so one row is owed.
+const MOD = "export function orphan(): i32 { return 1 }\n"
+  + "export function imported(): i32 { return 2 }\n"
+  + "export let table: i32[] = []\n"
+const USER = "import { imported } from \"./mod\"\n\n"
+  + "function use(): i32 { imported() + table.length }\n"
+  + "print(use())\n"
+const PAIR = "export function ping(n: i32): i32 { return if n > 0 { pong(n - 1) } else { 0 } }\n"
+  + "export function pong(n: i32): i32 { return ping(n) }\n"
+const NAMER = "import { ping, pong } from \"./pair\"\n\n"
+  + "// ping and pong are named here only in this comment.\n"
+  + "print(1)\n"
+
+it(
+  "dead-export ratchet: fires on the unreferenced export, not on the imported one",
+  () => {
+    const wasm = built("scripts/dead-exports.vl", "lint-ratchets-dead-bin")
+    const dir = scratchDir("lint-ratchets-dead")
+    mkdir(dir + "/compiler")
+    mkdir(dir + "/tests")
+    put(dir + "/compiler/mod.vl", MOD)
+    put(dir + "/compiler/user.vl", USER)
+    const run = (args: string[]): string => {
+      const argv = [env("VL_BIN"), "run", wasm, "--"]
+      for a in args { argv.push(a) }
+      const r = sh(root(), argv)
+      if r.code != 0 {
+        fail(
+          "dead-exports.vl " + join(args, " ") + " exited \{r.code}: " + r.out,
+        )
+      }
+      return r.out
+    }
+
+    // `table` is referenced from a sibling module and `imported` is imported by name; `orphan`
+    // is named nowhere else, so exactly one row is owed.
+    const first = join(nonEmptyLines(run(["--root", dir, "--list"])), "\n")
+    const want = "compiler/mod.vl:1  function orphan"
+    if first != want {
+      fail(
+        "the control the detector must fire on: want ["
+          + want
+          + "], got ["
+          + first
+          + "]",
+      )
+    }
+
+    // The report reds the zero baseline on that file, and `--budget-why` names the declaration.
+    const report = dir + "/dead.json"
+    run(["--root", dir, "--out", report])
+    const budget = (flag: string): Out => sh(
+      root(),
+      [
+        env("VL_BIN"),
+        "check",
+        flag,
+        root() + "/" + BASELINE,
+        "--findings",
+        report,
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+      ],
+    )
+    const red = budget("--budget")
+    if (
+      red.code != 1
+      || !red.out.includes("compiler/mod.vl  dead-export: 1 (baseline 0)")
+    ) {
+      fail(
+        "the control's report must red compiler/mod.vl, got \{red.code}:\n"
+          + red.out,
+      )
+    }
+    const why = budget("--budget-why")
+    if (
+      !why.out.includes(
+        "compiler/mod.vl: export function orphan(): i32 { return 1 }",
+      )
+    ) {
+      fail(
+        "--budget-why must name the declaration, got \{why.code}:\n" + why.out,
+      )
+    }
+
+    // A reference from `tests/` is a reference: the same tree with one line added goes quiet.
+    put(
+      dir + "/tests/uses_orphan_test.ts",
+      "// names orphan once, from outside compiler/\n",
+    )
+    const second = trim(run(["--root", dir, "--list"]))
+    if second != "" {
+      fail("a reference from tests/ must clear the row, got [" + second + "]")
+    }
+
+    // The reachability arm fires on a cluster the word count calls live ...
+    put(dir + "/compiler/pair.vl", PAIR)
+    put(dir + "/compiler/namer.vl", NAMER)
+    const third = join(nonEmptyLines(run(["--root", dir, "--list"])), "\n")
+    const wantPair = "compiler/pair.vl:1  function ping\ncompiler/pair.vl:2  function pong"
+    if third != wantPair {
+      fail(
+        "a cluster reached only from a comment and an import list: want ["
+          + wantPair
+          + "], got ["
+          + third
+          + "]",
+      )
+    }
+    // ... and a top-level call clears it.
+    put(dir + "/compiler/namer.vl", NAMER + "print(ping(2))\n")
+    const fourth = trim(run(["--root", dir, "--list"]))
+    if fourth != "" {
+      fail("a top-level call must clear the cluster, got [" + fourth + "]")
+    }
+  },
+)
+
+function obj(j: Json | JsonError, what: string): { [string]: Json } {
+  if j is { [string]: Json } { return j }
+  fail(what + ": not a JSON object")
+}
+
+function json(path: string): { [string]: Json } {
+  const j = parseJson(text(path))
+  if j is { [string]: Json } { return j }
+  fail(path + ": not a JSON object")
+}
+
+it("dead-export ratchet: the committed baseline is at zero", () => {
+  const base = json(root() + "/" + BASELINE)
+  const files = base.get("files")
+  if !(files is { [string]: Json }) { fail(BASELINE + ": no `files` object") }
+  let total = 0.0
+  let count = 0
+  for k in files.keys() {
+    count = count + 1
+    const row = obj(files.get(k) ?? null, k)
+    const n = row.get("dead-export")
+    if n is f64 { total = total + n }
+  }
+  if total != 0.0 || count != 0 {
+    fail(
+      "the dead-export baseline must stay at zero, got total \{total} over \{count} file(s). "
+        + "It is the one ratchet whose tree reached zero in the PR that added it; a non-zero "
+        + "entry means an export was banked rather than deleted or un-exported.",
+    )
+  }
+})
+
+const UNGUARDED = "sentinel-index-unguarded"
+const STRICT = "sentinel-index-strict-untested"
+const CODES = [UNGUARDED, STRICT]
+
+function num(j: Json | null): string {
+  if j is f64 { return "\{j as! i32}" }
+  return "?"
+}
+
+function sorted(xs: string[]): string {
+  sort(xs, (a: string, b: string) => a < b)
+  return join(xs, ",")
+}
+
+// The census's hits for `path`: per code, the sorted `line:col` list.
+function census(wasm: string, path: string): Map<string, string> {
+  const r = runIn(root(), [env("VL_BIN"), "run", wasm, "--", "--grade", path])
+  if r.code != 0 {
+    fail(
+      "sentinel-census.vl --grade "
+        + path
+        + " exited \{r.code}: "
+        + decodeUtf8Lossy(r.stdout)
+        + decodeUtf8Lossy(r.stderr),
+    )
+  }
+  const raw = parseJson(decodeUtf8Lossy(r.stdout))
+  const o = obj(raw, "the census's --grade output")
+  const at: Map<string, string> = Map()
+  for c in CODES {
+    const rows = o.get(c)
+    const hits: string[] = []
+    if rows is Json[] {
+      for row in rows {
+        if row is Json[] { hits.push(num(row[0]) + ":" + num(row[1])) }
+      }
+    }
+    at.set(c, sorted(hits))
+  }
+  return at
+}
+
+type Lint = { at: Map<string, string>, msgs: Map<string, string[]> }
+
+// `vl check compiler/<file> --json` from `dir`: per code, the sorted `line:col` list and the
+// messages. The rule grades `compiler/` alone, so the fixture sits there.
+function lint(dir: string, file: string): Lint {
+  const path = "compiler/" + file
+  const r = runIn(
+    dir,
+    [
+      env("VL_BIN"),
+      "check",
+      path,
+      "--severity",
+      "info",
+      "--json",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  if r.code > 1 {
+    fail("vl check " + path + " exited \{r.code}: " + decodeUtf8Lossy(r.stderr))
+  }
+  const all = parseJson(decodeUtf8Lossy(r.stdout))
+  const at: Map<string, string> = Map()
+  const msgs: Map<string, string[]> = Map()
+  for c in CODES {
+    const hits: string[] = []
+    const said: string[] = []
+    if all is Json[] {
+      for d in all {
+        const o = obj(d, "a diagnostic")
+        const f = o.get("file")
+        if !(f is string) || !(endsWith(f, "/" + path) || f == path) {
+          continue
+        }
+        const code = o.get("code")
+        if !(code is string) || code != c { continue }
+        hits.push(num(o.get("line")) + ":" + num(o.get("col")))
+        const m = o.get("message")
+        if m is string { said.push(m) }
+      }
+    }
+    at.set(c, sorted(hits))
+    msgs.set(c, said)
+  }
+  return { at: at, msgs: msgs }
+}
+
+it("sentinel-index: the lint and the ratchet script agree, both codes", () => {
+  const wasm = built("scripts/sentinel-census.vl", "lint-ratchets-census-bin")
+  const fix = root() + "/tests/fixtures/sentinel-index/"
+  const dir = scratchDir("lint-ratchets-sentinel")
+  mkdir(dir + "/compiler")
+  for line in split(text(fix + "manifest.tsv"), "\n") {
+    if line == "" { continue }
+    // name, deps, unguarded hits, strict hits, the code a message is pinned for, its text.
+    const f = split(line, "\t")
+    const name = f[0]
+    const stem = (n: string): string => n.slice(0, n.length - 3)
+    if f[1] != "" {
+      for d in split(f[1], ",") {
+        put(dir + "/compiler/" + d, text(fix + stem(d) + ".src"))
+      }
+    }
+    const path = dir + "/compiler/" + name
+    put(path, text(fix + stem(name) + ".src"))
+    const s = census(wasm, path)
+    const l = lint(dir, name)
+    for c in CODES {
+      const a = s.get(c) ?? ""
+      const b = l.at.get(c) ?? ""
+      if a != b {
+        fail(
+          name
+            + ": "
+            + c
+            + " disagrees: sentinel-census.vl wants ["
+            + a
+            + "], compiler/lint.vl got ["
+            + b
+            + "]. The two carry the same table definition, the same hole-field and map "
+            + "derivations and the same guard model; whichever moved has to move back, or "
+            + "both together.",
+        )
+      }
+    }
+    // The fixture's own arithmetic, so an agreeing pair of zeros cannot pass.
+    const want: Map<string, string> = Map()
+    want.set(UNGUARDED, sorted(split(f[2], ",")))
+    want.set(STRICT, sorted(split(f[3], ",")))
+    for c in CODES {
+      let w = want.get(c) ?? ""
+      if w == "," || w == "" { w = "" }
+      const got = s.get(c) ?? ""
+      if got != w {
+        fail(name + ": want " + c + " at [" + w + "], got [" + got + "]")
+      }
+    }
+    if f[4] != "" {
+      const got = l.msgs.get(f[4]) ?? []
+      if got.length != 1 || !got[0].includes(f[5]) {
+        fail(
+          name
+            + ": the "
+            + f[4]
+            + " message must name the producer: want one message containing \""
+            + f[5]
+            + "\", got ["
+            + join(got, " | ")
+            + "]",
+        )
+      }
+    }
+  }
+})
+
+// The ratchet is a committed file; its totals are derived from the rows, so a stored one
+// could only drift from them.
+it(
+  "sentinel-index: the committed baseline names its codes and stores no total",
+  () => {
+    const base = json(root() + "/scripts/sentinel-budget-baseline.json")
+    const bad: string[] = []
+    if base.has("total") { bad.push("stores a `total`") }
+    const codes = base.get("codes")
+    for c in CODES {
+      let named = false
+      if codes is Json[] {
+        for x in codes {
+          if x is string && x == c { named = true }
+        }
+      }
+      if !named { bad.push("names no code " + c) }
+    }
+    if bad.length > 0 { fail("the sentinel baseline:\n  " + join(bad, "\n  ")) }
+  },
+)

@@ -406,6 +406,10 @@ on separate runners, a stale shard table. Fix these first, because they cost no 
   nightly on master, red on failure; a PR off that surface cannot change their outcome.
   `vl_seed_recovery` (123 CPU-s, two self-compiles) is trimmed on the way: both bad seeds are
   checked for the remedy line and the restore runs once, from the corrupt seed.
+  `seed_sidecar_dir` and `seed_compile_lock` join it as `tests/vl-seed/seed_cache.test.vl`: the
+  four concurrent cold runs are the test's own `bash -c '… & … & wait'`, each child's output in
+  files of its own inside the scratch dir, and every directory either test makes is in that
+  scratch dir (coordinator ruled).
 
 A gate that pushes either past budget is what needs rethinking, not the budget.
 

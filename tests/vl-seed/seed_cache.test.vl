@@ -1,0 +1,266 @@
+// The seed's compiled form lives only in the private seed cache (`$VL_SEED_CACHE_DIR`), read
+// and written only when that directory passes the module cache's check; and concurrent cold
+// runs compile the seed once, under the cache's `seed-compile.lock` (#11489).
+//
+// Every directory here is inside the harness's scratch dir, and the four concurrent runs are
+// the test's own `bash -c '… & … & wait'`, each child writing its output to files of its own
+// there. Evidence is the `VL_CACHE_TRACE=1` line, never timing.
+//
+// The group-writable case was once filed as failing when run as root (refactor note
+// 2026-11-14-slot-store-stage-2a); the host's `private_cache_dir` refuses mode `go+w` for every
+// uid, and the case passes as root.
+
+import { fail, it } from "std:test"
+import { IoError, listDir, readFile, readTextFile, writeFile } from "std:fs"
+import { sort } from "std:array"
+import {
+  endsWith,
+  indexOfFrom,
+  join,
+  lastIndexOf,
+  split,
+  startsWith,
+  trim,
+} from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, runIn, scratchDir, writeIn } from "../vl/support/harness"
+
+type Ran = { code: i32, out: string, err: string }
+
+function sh(dir: string, argv: string[]): Ran {
+  const r = runIn(dir, argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function must(dir: string, argv: string[]) {
+  const r = sh(dir, argv)
+  if r.code != 0 { fail(join(argv, " ") + ": rc \{r.code}\n" + r.err) }
+}
+
+function text(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError { fail("could not read " + path) }
+  return t
+}
+
+function ls(dir: string): string {
+  const names = listDir(dir)
+  if names is IoError { fail("could not list " + dir) }
+  const out: string[] = []
+  for n in names { out.push(n) }
+  sort(out, (a: string, b: string) => a < b)
+  return join(out, ", ")
+}
+
+// `vl run --compiler <seed> <main>` with `vars` (`NAME=value`) set and no module cache.
+function vlRun(dir: string, vars: string[], seed: string, main: string): Ran {
+  const argv = ["env", "VL_NO_CACHE=1", "VL_NO_COMPILE_CACHE=1"]
+  for v in vars { argv.push(v) }
+  argv.push(env("VL_BIN"))
+  argv.push("run")
+  argv.push("--compiler")
+  argv.push(seed)
+  argv.push(main)
+  return sh(dir, argv)
+}
+
+function want(cond: boolean, what: string, r: Ran) {
+  if !cond { fail(what + "; got rc \{r.code} \"" + r.out + "\"\n" + r.err) }
+}
+
+const WARN = "not caching the compiler in"
+
+it(
+  "seed cache: used when private, ignored when group-writable, never beside the seed",
+  () => {
+    const dir = scratchDir("seed-cache-sidecar")
+    const seedDir = dir + "/checkout"
+    const cache = dir + "/cache"
+    must(dir, ["mkdir", "-m", "700", seedDir, cache])
+    const seed = readFile(env("VL_COMPILER_WASM"))
+    if seed is IoError { fail("could not read the seed under test") }
+    if writeFile(seedDir + "/seed.wasm", seed) is IoError {
+      fail("could not copy the seed")
+    }
+    writeIn(seedDir, "main.vl", "print(\"sidecar\")\n")
+    // The user cache's compiled forms of this seed, linked in, so case 1 compiles nothing.
+    const listed = sh(
+      dir,
+      [
+        env("VL_BIN"),
+        "seed",
+        "--cache-files",
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+      ],
+    )
+    const paths: string[] = []
+    for l in split(listed.out, "\n") {
+      if trim(l) != "" { paths.push(trim(l)) }
+    }
+    if paths.length == 0 {
+      fail(
+        "no seed cache entry for "
+          + env("VL_COMPILER_WASM")
+          + ": run the seed once first",
+      )
+    }
+    const planted: string[] = []
+    for path in paths {
+      const name = path.slice(lastIndexOf(path, "/") + 1, path.length)
+      must(dir, ["ln", "-s", path, cache + "/" + name])
+      // `seed-<key>-<tag>.cwasm`, planted beside the seed under the old sidecar name.
+      if !startsWith(name, "seed-") || !endsWith(name, ".cwasm") {
+        fail("unexpected seed cache entry " + name)
+      }
+      const dash = indexOfFrom(name, "-", 5)
+      const key = name.slice(5, dash)
+      const tag = name.slice(dash + 1, name.length - 6)
+      const old = "seed.wasm." + key + "." + tag + ".cwasm"
+      planted.push(old)
+      writeIn(seedDir, old, "planted")
+    }
+    const cached = ls(cache)
+    const beside = ls(seedDir)
+    const main = seedDir + "/main.vl"
+    const seedPath = seedDir + "/seed.wasm"
+
+    const priv = vlRun(seedDir, ["VL_SEED_CACHE_DIR=" + cache], seedPath, main)
+    want(
+      priv.code == 0 && priv.out == "sidecar\n" && !priv.err.includes(WARN),
+      "1: want rc 0, \"sidecar\", no warning",
+      priv,
+    )
+    want(
+      ls(cache) == cached,
+      "1: a hit writes nothing new to the seed cache (" + ls(cache) + ")",
+      priv,
+    )
+
+    must(dir, ["chmod", "775", cache])
+    const open = vlRun(seedDir, ["VL_SEED_CACHE_DIR=" + cache], seedPath, main)
+    want(
+      open.code == 0 && open.out == "sidecar\n" && open.err.includes(WARN),
+      "2: want rc 0, \"sidecar\", the warning",
+      open,
+    )
+    want(
+      ls(cache) == cached,
+      "2: nothing is written to a group-writable seed cache",
+      open,
+    )
+    must(dir, ["chmod", "700", cache])
+
+    const after: string[] = []
+    for n in split(ls(seedDir), ", ") {
+      if !endsWith(n, ".key") { after.push(n) }
+    }
+    if join(after, ", ") != beside {
+      fail(
+        "no run writes beside the seed: want "
+          + beside
+          + ", got "
+          + join(after, ", "),
+      )
+    }
+    for name in planted {
+      if text(seedDir + "/" + name) != "planted" {
+        fail(name + " beside the seed was rewritten")
+      }
+    }
+  },
+)
+
+const COMPILE = "vl: seed cache compile:"
+const WAIT = "vl: waiting for another vl to finish compiling the compiler"
+const N = 4
+
+type Counted = { compiles: i32, waits: i32 }
+
+function count(err: string): Counted {
+  let c = 0
+  let w = 0
+  for l in split(err, "\n") {
+    if startsWith(l, COMPILE) { c = c + 1 }
+    if l == WAIT { w = w + 1 }
+  }
+  return { compiles: c, waits: w }
+}
+
+it("seed cache: concurrent cold runs compile the seed once", () => {
+  const dir = scratchDir("seed-cache-lock")
+  const cache = dir + "/cache"
+  must(dir, ["mkdir", "-m", "700", cache])
+  writeIn(dir, "main.vl", "print(\"locked\")\n")
+  // Four runs started together, each child's stdout, stderr and exit code in files of its own.
+  const one = "env VL_NO_CACHE=1 VL_NO_COMPILE_CACHE=1 VL_CACHE_TRACE=1 VL_SEED_CACHE_DIR=\"$1\" "
+    + "\"$2\" run --compiler \"$3\" \"$4/main.vl\""
+  const script = "for i in 0 1 2 3; do ( "
+    + one
+    + " > \"$4/out$i\" 2> \"$4/err$i\"; echo $? > \"$4/rc$i\" ) & done; wait"
+  must(
+    dir,
+    [
+      "bash",
+      "-c",
+      script,
+      "bash",
+      cache,
+      env("VL_BIN"),
+      env("VL_COMPILER_WASM"),
+      dir,
+    ],
+  )
+  const lines: string[] = []
+  let compiles = 0
+  let bad = false
+  let i = 0
+  while i < N {
+    const rc = trim(text(dir + "/rc\{i}"))
+    const out = text(dir + "/out\{i}")
+    const err = text(dir + "/err\{i}")
+    const c = count(err)
+    compiles = compiles + c.compiles
+    if rc != "0" || out != "locked\n" || c.waits > 1 { bad = true }
+    lines.push(
+      "run \{i}: rc "
+        + rc
+        + " \""
+        + out
+        + "\" compiles \{c.compiles} waits \{c.waits}\n"
+        + err,
+    )
+    i = i + 1
+  }
+  const report = join(lines, "\n")
+  if bad { fail("1: want rc 0, \"locked\", at most one wait line\n" + report) }
+  if compiles != 1 {
+    fail("1: want the seed compiled once, got \{compiles}\n" + report)
+  }
+
+  const names = listDir(cache)
+  if names is IoError { fail("could not list " + cache) }
+  const entries: string[] = []
+  for n in names {
+    if endsWith(n, ".cwasm") { entries.push(n) }
+  }
+  if entries.length != 1 {
+    fail("2: want one cache entry, got " + join(entries, ", "))
+  }
+  const warm = vlRun(
+    dir,
+    ["VL_CACHE_TRACE=1", "VL_SEED_CACHE_DIR=" + cache],
+    env("VL_COMPILER_WASM"),
+    dir + "/main.vl",
+  )
+  const w = count(warm.err)
+  want(
+    warm.code == 0 && warm.out == "locked\n" && w.compiles == 0 && w.waits == 0,
+    "2: want a warm run to compile nothing",
+    warm,
+  )
+})
