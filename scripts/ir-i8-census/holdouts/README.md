@@ -9,8 +9,7 @@ checkout-relative path or, for a program a test writes inline, `tests/<file>.ts#
 is the program with every byte outside `[A-Za-z0-9._-]` replaced by `_`
 (`tests/node/meta/ir_holdouts.ts` holds a file's name to its program).
 
-The whole table, as one TSV, is `cat scripts/ir-i8-census/holdouts/*.tsv`; the boards
-(`holdouts-board.sh`, `convert-board.sh`) read that.
+The whole table, as one TSV, is `cat scripts/ir-i8-census/holdouts/*.tsv`.
 
 A holdout that is no longer refused reds until its file is deleted. A file may be added only for a
 program the same PR adds, a discovered gap; a program on master that stops running is a regression

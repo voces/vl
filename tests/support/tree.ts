@@ -16,8 +16,8 @@ export const ROOT = filePath(new URL("../../", import.meta.url)).replace(
   /[\\/]$/,
   "",
 );
-/** The vl CLI every native test spawns: `$VL_HARNESS_BIN` when set (the I8 census's recording
- * wrapper, scripts/ir-i8-census/harness-pop.sh, which runs the real binary unchanged), else the
+/** The vl CLI every native test spawns: `$VL_HARNESS_BIN` when set (a recording
+ * wrapper that runs the real binary unchanged), else the
  * checkout's release build. */
 export const VL = Deno.env.get("VL_HARNESS_BIN") ||
   `${ROOT}/scripts/vl-host/target/release/vl${
