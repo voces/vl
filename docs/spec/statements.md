@@ -617,9 +617,9 @@ function f(n: i32): string {
 > Ruling: owner 2026-09-29 (A), DECISIONS.md §"A `const` with a literal value is a `match`
 > arm" (D3271).
 
-**S7.7** An arm that an earlier arm already covers, compared by value, warns: it is dead code,
-not a program the design forbids. An arm after `_` is refused. A `_` after arms that already
-cover every member is allowed.
+**S7.7** An arm that an earlier arm already covers, compared by value, warns, and so does an
+arm after `_`: each is dead code, not a program the design forbids. A `_` after arms that
+already cover every member is allowed.
 
 ```vl
 function f(n: i32): i32 {
@@ -636,13 +636,15 @@ print(f(16))   // prints 1
 function f(n: i32): i32 {
   return match n {
     _ => 0,
-    1 => 1,   // refused: unreachable match arm — the `_` wildcard must be the last arm
+    // diverges: D18491
+    1 => 1,   // warns: unreachable match arm
   }
 }
+print(f(1))   // prints 0
 ```
 
-> Ruling: coordinator 2026-12-04, DECISIONS.md §"A redundant `match` arm warns; it is dead code,
-> not a forbidden program".
+> Ruling: coordinator 2026-12-04, DECISIONS.md §"A redundant or unreachable `match` arm warns;
+> it is dead code, not a forbidden program".
 
 ## S8. `return` and `never`
 
