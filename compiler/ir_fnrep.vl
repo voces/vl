@@ -500,6 +500,9 @@ export function irFnrepReset() {
   valueDecls = Map()
   flipUnits = []
   flipArms = Map()
+  singleUnit = Map()
+  singletonCalls = 0
+  singletonArmsDisagree = 0
   crMember = []
   crCapturing = []
   vcPlace = []
@@ -2907,8 +2910,68 @@ export function irFnrepDecide(): i32 {
     decKind.push(kind)
     decMembers.push(ms)
   }
+  singletonUnitsBuild()
   decFrozen = true
   return decKind.length
+}
+
+// Each value call through a `direct` class (one declared member, no capture, nothing external),
+// by `flipCallKey`: the one unit every creation in the class takes at the call's signature.
+let singleUnit: {[i64]: i32} = Map()
+export let singletonCalls = 0
+
+function singletonUnitsBuild() {
+  const crs: {[i32]: i32[]} = Map()
+  let c = 0
+  while c < crPlace.length {
+    const r = find(crPlace[c])
+    const i = decRoot[r] ?? -1
+    if i >= 0 && decKind[i] == "direct" {
+      const l = crs[r] ?? []
+      l.push(c)
+      crs[r] = l
+    }
+    c = c + 1
+  }
+  let v = 0
+  while v < vcPlace.length {
+    const r = find(vcPlace[v])
+    const u = singleUnitAt(crs[r] ?? [], vcSig[v])
+    const want = if u >= 0 { unitArity[u] ?? -1 } else { -1 }
+    const arityOk = !vcArgsKnown[v] || want < 0 || want == vcArgs[v].length
+    if u >= 0 && vcAt[v] >= 0 && arityOk {
+      singleUnit[flipCallKey(v)] = u
+      singletonCalls = singletonCalls + 1
+    }
+    v = v + 1
+  }
+  return 0
+}
+
+// Under the shadow: singleton calls whose flipped arms are not that one unit.
+export let singletonArmsDisagree = 0
+
+function singletonArmsCheck() {
+  for k, u in singleUnit {
+    const arms = flipArms[k] ?? []
+    if arms.length > 0 && (arms.length != 2 || arms[1] != u) {
+      singletonArmsDisagree = singletonArmsDisagree + 1
+    }
+  }
+  return 0
+}
+
+// The unit creations `cs` all take at signature `sg`, or -1 when any names no declaration or two
+// take different units.
+function singleUnitAt(cs: i32[], sg: i32): i32 {
+  let u = -1
+  for c in cs {
+    if crDecl[c] < 0 || crCapturing[c] { return -1 }
+    const cu = creationUnitAt(c, sg)
+    if cu < 0 || (u >= 0 && cu != u) { return -1 }
+    u = cu
+  }
+  return u
 }
 
 // The override's switch and its test fault live in `emit_state` (`fnrepFlipOn`, `fnrepFault`),
@@ -3677,6 +3740,7 @@ export function irFnrepRetype(): i32 {
   readsByDecl = Map()
   readsWalked = Map()
   lostGuard()
+  if gFnrepShadow == 1 { singletonArmsCheck() }
   return decRetyped
 }
 
@@ -3862,6 +3926,12 @@ function flipCallKey(v: i32): i64 {
   const vp = vcPlace[v]
   const u = if vp >= 0 && vp < placeUnit.length { placeUnit[vp] } else { -2 }
   return keyNN("x", u, vcAt[v])
+}
+
+// The one unit value call `call` in unit `fnPos` reaches whatever its callee's storage, when its
+// class holds one declared function capturing nothing and nothing external; -1 otherwise.
+export function irFnrepSingletonUnit(fnPos: i32, call: i32): i32 {
+  return singleUnit[keyNN("x", fnPos, call)] ?? -1
 }
 
 // The arms the IR dispatches a flipped class's call `call` over, in unit `fnPos` (a start body at
