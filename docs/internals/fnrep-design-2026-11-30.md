@@ -606,6 +606,7 @@ units that only direct calls reach, which the decision holds apart:
 | `held-result-call` | a direct call's node, in its caller's frame, that does not read as the class's storage (`resultsAgree`) |
 | `held-result-return` | a unit returning anything but a name or a function literal: a value `if`'s arms and an assignment lower at their own storage ([D18390](inventory/D18390.md), D18388) |
 | `held-result-callee` | a unit with a direct call that is another call's callee: the one-member flip dispatch drops its callee as a statement no position orders ([D18391](inventory/D18391.md)) |
+| `held-result-hole` | a class with a hole member that also holds a parameter its unit annotates: a hole member has no closure core at the declared signature ([D18402](inventory/D18402.md)); released by building that core |
 
 The planned R4a-1, which made each return-expression kind deliver at the result's rep, was
 dropped as a separate change; its hazard is `held-result-return` (coordinator rulings,
