@@ -1,6 +1,7 @@
 # Destringify types — program plan
 
-Status: **IN PROGRESS.** Started 2026-07-24. Supersedes the ad-hoc "rep adoption" slices
+Status: **CLOSED** (CHANGELOG.md, "Destringify types — the programme is CLOSED"); "How to
+verify" below is its standing check. Started 2026-07-24. Supersedes the ad-hoc "rep adoption" slices
 (#1009–#1077), which destringified type *resolution*; this program destringifies type
 *representation*.
 
