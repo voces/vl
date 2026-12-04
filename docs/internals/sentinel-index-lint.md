@@ -2,7 +2,7 @@
 
 **Landed 2026-09-03.** Rule in `compiler/lint.vl`, tree-wide census in
 `scripts/sentinel-census.vl`, ratchet `vl check --budget scripts/sentinel-budget-baseline.json`, agreement pinned by
-`tests/vl/lint_ratchets.test.vl`.
+`tests/vl-scripts/lint_ratchets.test.vl`.
 
 ## Why
 
@@ -253,7 +253,7 @@ nothing measured) but it is a hardening, not a fix, and no hit here needs it.
 ## The false positives the rule had to design out
 
 Each was a real over-report during the build, and each is pinned as a fixture in
-`tests/vl/lint_ratchets.test.vl`:
+`tests/vl-scripts/lint_ratchets.test.vl`:
 
 * **`while tbl.length <= k { tbl.push(-1) }` then `tbl[k]`.** The grow loop IS the bound.
   Eleven of these were reported until `siBoundAt` stopped letting the path reader eat the
