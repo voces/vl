@@ -149,7 +149,12 @@ The parts:
 * **Architecture ratchets are gated:** `vl run scripts/arch-ratchets.vl -- --check` against
   `scripts/arch-ratchets-baseline.txt`: `hole*` functions, `inferQuiet` references, IR decline
   templates, names `ir_build.vl` imports from legacy, staging-helper references. Each may only
-  fall; the PR that lowers one runs `--write-baseline`.
+  fall; the PR that lowers one runs `--write-baseline`. The same run counts **code lines in
+  `compiler/*.vl`** (non-blank, non-`//`), in total and for the eight largest legacy files: a rise
+  lands only with `--write-baseline` and a new last line in `scripts/compiler-lines-ledger.txt`
+  (total, PR, plan step, lines added/deleted, what it retires); a baseline the ledger's last line
+  does not name reds. `legacy-emit-lines` (`wasmEmit.vl` and the `emit_*.vl` the IR does not own)
+  may only fall, with no ledger: new semantics go in `ir_*.vl` (coordinator rulings, 2026-12-04).
 * **Late demands are gated:** `vl run scripts/late-demands.vl -- --check` against
   `scripts/late-demands-baseline.txt`. A rise fails; a fall passes and is named, and the PR that
   earned it runs `--write-baseline`, **written from a FIXPOINT seed** (refresh until a second
@@ -225,7 +230,7 @@ Why: [evidence](docs/internals/working-rules-evidence.md#capability-gap).
   when you find a gap; each ZERO row in `--sites` needs a hand-written probe.
 * Count refusal sites with `scripts/emit-refusal-sites.vl`, never a grep. Count MESSAGE LITERALS,
   never grep-matched lines. `scripts/capability-probes/live-sites.json` is the honest live count
-  (`capability-probes.vl --live-sites`; `tests/vl/live_sites.test.vl` refuses a row with no probe).
+  (`capability-probes.vl --live-sites`; `tests/vl-scripts/live_sites.test.vl` refuses a row with no probe).
 * When the scoreboard's phrase list matters, re-derive it from the tree (`grep -hoE
   '"[^"]{12,}"' compiler/*.vl` against the current regex). Do NOT widen it to bare `unsupported` or
   `are not supported`; a phrase earns a place only if it admits the refused program was legal.

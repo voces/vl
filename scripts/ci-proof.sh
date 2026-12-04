@@ -31,6 +31,7 @@ ROWS=(
   "node tests"
   "node meta tests"
   "vl tests"
+  "vl scripts tests"
   "vl opt tests"
   "vl instruments tests"
   "vl seed tests"

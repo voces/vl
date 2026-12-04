@@ -40,7 +40,7 @@ same PR as the trim that earned it, `vl check compiler --severity info` names th
 and `--budget-why` names the blocks that LEFT since the baseline's commit — so a fall can be attributed to the trim that
 earned it rather than read as a detector going quiet. `scripts/lint-self.sh`
 holds a code out of its `info` gate only while the committed baseline still owes it, so
-the exemption deletes itself at zero. `tests/vl/comment_budget.test.vl` pins the lint's hit lines
+the exemption deletes itself at zero. `tests/vl-scripts/comment_budget.test.vl` pins the lint's hit lines
 fixture by fixture. The baseline schema and those commands are `compiler/cli_budget.vl`.
 
 **A comment-only change must produce a byte-identical seed** — `scripts/refresh-compiler.sh`,

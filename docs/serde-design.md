@@ -1217,6 +1217,123 @@ Staged, sized honestly:
   messaging), CBOR rendering (foreign self-describing interop), generated `flat`
   accessors (ROADMAP already holds this).
 
+## Stage 3 design: text → `T` in one pass (measured 2026-12-04; PARKED)
+
+> **Status: DESIGN ONLY, PARKED by the coordinator on 2026-12-04.** It is new functionality, and
+> features wait for spare bandwidth behind the IR work. Nothing here is built. The spelling (§3)
+> is an **OPEN QUESTION** under OQ-1, for whoever rules on it. OQ-1's "no builtin, ideally" is an
+> owner ruling (§"OQ-1 — surface spelling", 2026-09-01), so any exception to it is the owner's
+> call. Written from issue #11294 (`parseJson` 4x slower than `JSON.parse`, the tree walk ~10x).
+
+**Why it exists.** Some readers can name the shape they want. For them, the `Json` tree is an
+intermediate that costs more than the read itself. Every value is boxed into the six-arm union,
+every object is a hash map, and reading a field is a string-keyed probe plus a narrowing. On the
+issue's document (17 KB, an array of 200 objects of 7 fields), reading two fields of every
+object costs 5.7 µs from the tree against 0.6 µs in JS. A typed target closes that gap by either
+route. Only a ONE-PASS decoder, text straight to `T` with no tree, also beats the tree on parse.
+
+### 1. Measured (master b343c1a0 plus #11805; V8 = `node --single-threaded`, bun = the issue's `bench.ts`)
+
+| route | parse V8 | parse bun | walk V8 | walk bun |
+| --- | --- | --- | --- | --- |
+| `parseJson` → `Json` tree (#11805) | 132 µs | ~290 µs | 5.7 µs | 5.5 µs |
+| `parseJson`, then deep `is Rec[]` (today's two-phase read) | 205 µs | ~470 µs | 0.8 µs | 0.5 µs |
+| one pass, text → `Rec[]` (hand-written, shaped like a derive's output) | 97 µs | ~165 µs | 0.5 µs | 0.5 µs |
+| JS `JSON.parse` on the same box | ~65 µs | 70–115 µs | 0.6 µs | 0.6 µs |
+
+`type Rec = { id: string, kind: string, n: f64, x: f64, done: boolean, tags: string[], note:
+string | null }`. V8 figures are the medians of 9 batches. The bun figures are 5 interleaved
+runs on a box with VM-level noise, so read the bun ratios, not its absolutes. Two-phase is
+SLOWER to parse than the tree alone: it builds every box and map only to read them once and
+drop them.
+
+### 2. Mechanism: the deep-`is` generator, pointed at text
+
+Reuse what PR-DEEPIS built (§"WHAT WAS BUILT"): the checker records the site, and
+`check_pins` generates VL source per distinct target, parses it onto the same arena and
+re-checks. No emitter path learns a rep. The difference is the INPUT. The generated functions
+read the text through a cursor and never see a `Json`.
+
+- **One decoder function per shape reachable from `T`.** That covers structs, lists,
+  `{[string]: T}` maps, `T | null`, literal unions and unions decidable by first token or
+  required key set (OQ-7 as amended by C). Each is a named function, so a RECURSIVE target is
+  ordinary recursion; the generator does not inline levels.
+- **A struct decoder keeps one local per field and a `seen` bitmask.** A set bit on arrival is
+  a duplicate key (decision A). A clear non-nullable bit at `}` is a missing field. A clear
+  `T | null` bit reads as `null` (S3, as ruled). An unknown key is an error (decision A). It
+  builds the struct once, at `}`.
+- **Key match without hashing.** The decoder guesses that the next key is the field after the
+  last one matched (declared order) and compares raw bytes against that name; on a miss it scans
+  the target's field names. That is the same bet as #11805's per-depth name cache, without a
+  cache, because the names are known statically. A key with an escape decodes first and then
+  compares.
+- **Leaves decode at their rep.** An `f64` field never boxes. An `i32`/`i64` field accepts an
+  integral, in-range number and nothing else (S2, the exact-or-fail `as?` rule). A string is a
+  slice of the input unless it has an escape. `boolean` and `null` are literals.
+- **Errors are `JsonError`** with kind `"shape"` (already reserved in `std:json`'s header) and
+  the RFC 6901 path of the offending value. Syntax errors keep `std:json`'s kinds, `at` and
+  messages, so a document fails the same way through either route.
+
+The prototype that produced the third table row is about 150 lines of ordinary VL: a cursor
+struct `{ s: string, i: i32, bad: boolean }`, `ws`/`eat`/`str`/`num`/`lit` helpers, and one
+function each for `Rec`, `string[]` and `Rec[]`. It omits escapes and the slow number path.
+Those would call the shared runtime below, so they do not change the measured fast path.
+
+### 3. OPEN QUESTION: the spelling
+
+OQ-1 ruled out ambient builtins and left the sub-choice open, with (b), std-shimmed
+intrinsics reached by an ordinary import, recommended. The candidates for the TEXT source:
+
+- **(i) Fusion.** `parseJson(text) as Cfg` / `is Cfg` (the S4 trio), where the compiler fuses
+  parse plus shape into the one-pass decoder whenever the tree has no other use. No new name.
+  *Against:* the fusion keys on one std function, which makes it a json-specific compiler fast
+  path. The two-phase meaning would have to stay observably identical (errors, `at`, paths),
+  and a reader cannot tell from the source which route ran.
+- **(ii) A string receiver.** `text as Cfg` / `text is Cfg` meaning "decode this JSON text".
+  *Against:* it makes `as` a format conversion on `string`, and nothing else in the language
+  reads a string's contents through `as`. Not recommended.
+- **(iii) OQ-1 (b) applied to JSON:** `import { decodeJson } from "std:json"`, with
+  `decodeJson<T>(self: string): T | JsonError` and the checker deriving `T`'s decoder at the call
+  site, the same way OQ-1 (b) sketches `deserialize<T>` for the binary source.
+  *For:* it uses the mechanism OQ-1 recommends (a compiler-known std symbol, like the template
+  renderer's binding), so it needs no exception to the ruling if (b) is the sub-choice adopted.
+  *Against:* OQ-1's own half-truth objection: the std declaration cannot have a real body.
+
+**Lane recommendation: (iii)**, with the deep `is`/`as` over an existing `Json` kept for code
+that already holds a tree. Each route then does one thing (text → `T` in one pass, `Json` → `T`
+in one walk), and (i)'s fusion is never needed.
+
+### 4. The shared runtime: two options
+
+The generated decoders need a lexer: whitespace, string scan with escapes and surrogate pairs,
+the RFC 8259 number grammar with `parseF64` behind the exact fast path, literals, and `at`/path
+bookkeeping.
+
+- **(a) `std:json` exports a small cursor API** (about 8 functions: open, skip whitespace, peek,
+  expect a byte, read a string, read a number, read a literal, fail with a path). That is new
+  std surface, so it goes to `std-api-reviewer`. It also serves hand-written streaming readers
+  that `T` cannot describe.
+- **(b) The generator writes a private lexer into each program.** No std surface, but every
+  using program carries its own copy, and two lexers have to keep agreeing with `parseJson`
+  about every grammar edge.
+
+**Lane recommendation: (a).** One lexer, already graded by `tests/vl_std_json_test.ts`'s
+oracle.
+
+### 5. Costs and prerequisites
+
+The checker predicate exists (`jsonShapeBad`). The new work is a decoder-body generator beside
+`pinDeepIs`, the cursor API and its review, and a position matrix for the call site (binding,
+return, argument, `?` propagation) under the D965 rule. That puts it in the same class as the
+deep-`is` build.
+
+D1197 (a narrowed nullable delivered through `.push`) forced deep `is` into its two-function
+shape, and D1198 (recursive targets) followed from that shape. Both are CLOSED (2026-09-03), and
+a one-pass decoder returns its value directly, so neither constrains this design. The
+remaining tree-side costs belong to the compiler, not to this stage. They are routed under
+#11294: a union scalar is two allocations, and a small map is seven. A typed target avoids
+both by construction; the `Json` tree cannot.
+
 ## Print, templates, and color ride the same renderer (owner direction, 2026-09-01)
 
 Three surfaces, one widening chain. Template holes and `print` both bind to the CANONICAL

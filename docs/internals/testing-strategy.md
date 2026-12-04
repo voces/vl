@@ -393,6 +393,11 @@ on separate runners, a stale shard table. Fix these first, because they cost no 
   split triggers, not caps: past one (or a standalone wall past ~60 s on the 4-core box) the
   root splits by subject into another root and `checks` step, in a PR of its own
   (`docs/internals/deno-deprecation.md`, "VL first").
+* **The repo's own scripts and ratchets are `tests/vl-scripts` (coordinator ruled, 2026-12-04).**
+  `tests/vl` passed its 55 CPU-s line on a quiet reading, so it split by subject: the suites of
+  `scripts/` tools and ratchets (the Python ports, the lint and phase-state ratchets, the queue,
+  land-check and seed tooling, `vl build`/`check` argument parsing) are a root, a `checks` step
+  and a `gate.sh` row of their own; language, std and compiler behaviour stay in `tests/vl`.
 * **The instruments' suites are a root of their own (coordinator ruled, 2026-12-04).**
   `tests/vl-instruments` holds the suites that re-run an instrument over the tree
   (`check_filed_witnesses`, `emitter_state_audit`), a `checks` step and a `gate.sh` row of its
