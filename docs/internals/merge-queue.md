@@ -23,10 +23,6 @@ The sha is the head the lane proved. A READY with no PR number, or a short sha, 
 a master merge the lane sends a new READY with the new sha, and says whether the resolution was
 mechanical (lists, imports) and so proved by `scripts/gate.sh --fast` alone.
 
-A compiler PR's body opens with `lines +A/-D net N; retires: <what>`. An inventory row is an
-acceptance set for a plan step by default; a standalone fix is only for a clause-1 row with no
-step within reach (coordinator ruling, 2026-12-04, "the compiler shrinks"; CLAUDE.md §Gates).
-
 ## Who may merge on what
 
 - **IR PRs** need the IR reviewer's OK on the head being merged. A non-mechanical change after

@@ -21,6 +21,16 @@ loads them (coordinator process ruling, 2026-12-04):
 * before instrumenting the compiler, writing an emit probe, or reading wasm:
   [`docs/internals/rules-debugging.md`](docs/internals/rules-debugging.md).
 
+## Direction
+
+* (coordinator ruling, 2026-12-04, from the owner's stated goals) The goals are soundness by
+  construction, a performant compiler and generated code, quality inference, and high velocity.
+  (1) **Families, not rows**: a compiler PR names the family it makes correct by construction and
+  the one mechanism; rows are acceptance sets; a single-row fix only for clause 1 with no step in
+  reach, and that PR files the family. (2) **Generalise first**: no per-spelling arms, no parallel
+  rewrite of a pass. (3) **Lines are a signal, not a gate**: report +A/-D and what is superseded.
+  (4) **Perf is a goal**, general and measured. (5) **Velocity**: no new gate.
+
 ## Rulings — nothing waits on the owner
 
 * **The coordinator rules** on every process and design question: gates, baselines, open
@@ -124,12 +134,6 @@ The parts:
 * The census, the corpus files and named sets: [`rules-census.md`](docs/internals/rules-census.md).
   The seed-size, generated-code, self-compile fuel, architecture and late-demand ratchets:
   [`rules-ratchets.md`](docs/internals/rules-ratchets.md).
-* **The compiler shrinks** (coordinator ruling, 2026-12-04). (1) A compiler PR is net ≤ 0 in
-  `compiler-lines`, or its ledger line names the plan step AND the PR that deletes what it
-  supersedes, and that deletion is the lane's next PR. (2) A pure addition needs a measured payoff:
-  a clause-1 fix, an owed capability no general step covers, or ≥ 1% self-compile fuel or paired
-  wall, measured before coding. (3) Generalise before adding: show why an existing mechanism
-  cannot carry it; a parallel rewrite is refused. Rows and the PR-body line: `merge-queue.md` §READY.
 
 Why: [evidence](docs/internals/working-rules-evidence.md#gates).
 
