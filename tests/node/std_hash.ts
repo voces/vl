@@ -11,12 +11,15 @@
 //
 // @test-timing native
 
-import { makeTempDir } from "./support/filePath.ts";
-import { COMPILER, ROOT, VL, exists } from "./support/tree.ts";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { commandAsync, COMPILER, exists, ROOT, VL } from "./support/tree.ts";
 
 const STD = `${ROOT}/std`;
 
-const GATED = Deno.env.get("SELFHOST_NATIVE_ALIGN") === "1";
+const GATED = process.env.SELFHOST_NATIVE_ALIGN === "1";
 const ENABLED = GATED && exists(VL) && exists(COMPILER);
 if (GATED && !ENABLED) {
   console.warn("[vl-std-hash] skipped — missing vl binary or seed wasm.");
@@ -117,17 +120,15 @@ const ascii = (s: string): Uint8Array => new TextEncoder().encode(s);
 const fill = (v: number, n: number): Uint8Array => new Uint8Array(n).fill(v);
 
 const run = async (cases: string[]): Promise<string[]> => {
-  const dir = await makeTempDir({ prefix: "vl_hash_" });
+  const dir = mkdtempSync(join(tmpdir(), "vl_hash_"));
   try {
     const entry = `${dir}/probe.vl`;
-    await Deno.writeTextFile(entry, PROBE_SRC(dir));
-    await Deno.writeTextFile(`${dir}/cases.txt`, cases.join("\n") + "\n");
-    const { code, stdout, stderr } = await new Deno.Command(VL, {
+    writeFileSync(entry, PROBE_SRC(dir));
+    writeFileSync(`${dir}/cases.txt`, cases.join("\n") + "\n");
+    const { code, stdout, stderr } = await commandAsync(VL, {
       args: ["run", entry, "--compiler", COMPILER],
-      stdout: "piped",
-      stderr: "piped",
       env: { RUST_BACKTRACE: "0", NO_COLOR: "1", VL_STD: STD },
-    }).output();
+    });
     const dec = new TextDecoder();
     const out = dec.decode(stdout);
     if (code !== 0) {
@@ -139,7 +140,7 @@ const run = async (cases: string[]): Promise<string[]> => {
     }
     return lines;
   } finally {
-    await Deno.remove(dir, { recursive: true });
+    rmSync(dir, { recursive: true, force: true });
   }
 };
 
@@ -232,21 +233,21 @@ const XXH64_VECTORS: [string, bigint][] = [
   ["Nobody inspects the spammish repetition", 0xFBCEA83C8A378BF1n],
 ];
 
-Deno.test({
-  // The BigInt oracle is only an oracle once it reproduces the published digests.
-  name: "std:hash: the XXH64 oracle reproduces the published vectors",
-  fn: () => {
+// The BigInt oracle is only an oracle once it reproduces the published digests.
+test(
+  "std:hash: the XXH64 oracle reproduces the published vectors",
+  () => {
     for (const [s, want] of XXH64_VECTORS) {
       const got = xxh64(ascii(s));
       if (got !== want) throw new Error(`xxh64(${JSON.stringify(s)}) want=${want.toString(16)} got=${got.toString(16)}`);
     }
   },
-});
+);
 
-Deno.test({
-  name: "std:hash: published vectors — NIST SHA-256, RFC 4231 HMAC-SHA-256, XXH64",
-  ignore: !ENABLED,
-  fn: async () => {
+test(
+  "std:hash: published vectors — NIST SHA-256, RFC 4231 HMAC-SHA-256, XXH64",
+  { skip: !ENABLED },
+  async () => {
     const sha: [Uint8Array, string][] = [
       [ascii(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"],
       [ascii("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"],
@@ -298,14 +299,14 @@ Deno.test({
     const gotCut = got.map((g, i) => g.slice(0, want[i].length));
     expectAll("vector", gotCut, want);
   },
-});
+);
 
-Deno.test({
-  // Every length 0..140 (all padding shapes around the 55/56/64 boundaries) plus long
-  // inputs, against WebCrypto for SHA-256 and HMAC, and the oracle for XXH64.
-  name: "std:hash: sha256, hmacSha256 and xxh64 agree with independent implementations",
-  ignore: !ENABLED,
-  fn: async () => {
+// Every length 0..140 (all padding shapes around the 55/56/64 boundaries) plus long
+// inputs, against WebCrypto for SHA-256 and HMAC, and the oracle for XXH64.
+test(
+  "std:hash: sha256, hmacSha256 and xxh64 agree with independent implementations",
+  { skip: !ENABLED },
+  async () => {
     const inputs = randomInputs();
     const next = rng(0x1234567);
     const keys = inputs.map((_, i) => {
@@ -329,14 +330,14 @@ Deno.test({
     }
     expectAll("random", await run(cases), want);
   },
-});
+);
 
-Deno.test({
-  // Any split of the input gives the one-shot digest, and asking for `digest` between
-  // pieces does not disturb the state.
-  name: "std:hash: Sha256 fed in pieces equals sha256 of the whole",
-  ignore: !ENABLED,
-  fn: async () => {
+// Any split of the input gives the one-shot digest, and asking for `digest` between
+// pieces does not disturb the state.
+test(
+  "std:hash: Sha256 fed in pieces equals sha256 of the whole",
+  { skip: !ENABLED },
+  async () => {
     const next = rng(77);
     const m = new Uint8Array(300);
     for (let i = 0; i < m.length; i++) m[i] = next() & 255;
@@ -345,12 +346,12 @@ Deno.test({
     const got = await run(chunks.map((n) => `I ${field(m)} - ${n}`));
     expectAll("incremental", got, chunks.map(() => whole));
   },
-});
+);
 
-Deno.test({
-  name: "std:hash: constantTimeEquals",
-  ignore: !ENABLED,
-  fn: async () => {
+test(
+  "std:hash: constantTimeEquals",
+  { skip: !ENABLED },
+  async () => {
     const rows: [string, string, string][] = [
       ["-", "-", "true"],
       ["00", "00", "true"],
@@ -363,4 +364,4 @@ Deno.test({
     const got = await run(rows.map(([a, b]) => `E ${a} ${b} 0`));
     expectAll("equals", got, rows.map(([, , w]) => w));
   },
-});
+);
