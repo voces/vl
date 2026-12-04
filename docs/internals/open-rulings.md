@@ -9,8 +9,10 @@ already answered — several *in the same file as the filing*, one 350 lines fur
 stale in a single day for the same reason.
 
 **So: a doc may FILE a question, but the status of that question lives HERE.** When a ruling is
-made, record it here and in `DECISIONS.md`, and edit the filing to point at the answer rather than
-leaving it phrased as open.
+made, record a design ruling in `DECISIONS.md` and a process ruling where the rule lives, with who
+ruled (CLAUDE.md §Rulings); reduce the entry here to its heading, marked RULED, and one line saying
+where the ruling is; and edit the filing to point at the answer rather than leaving it phrased as
+open. A resolved entry's full text stays in git history.
 
 **Re-derive before quoting.** Every entry below was verified against the tree, not against the
 sentence that produced it, and several filings were found to overstate their own blocked population
@@ -128,48 +130,7 @@ Work is parked on these, but nothing currently misbehaves.
 
 ### f64-as-i32-out-of-range — RULED 2026-09-02: none of the three; an inexact integer cast FAILS under the trio
 
-**Ruling (owner, 2026-09-02, via `json-design.md` §6 q2 — DECISIONS.md §"Numeric `as` to an
-INTEGER target is exact-or-fail under the trio").** The three-way fork below is dissolved
-rather than picked: `f64 as i32` succeeds iff the value is integral and in range, and
-otherwise fails the way every other `as` fails — bare `as` propagates `null` (the return
-must carry `| null`), `as?` yields `null`, `as!` traps. `i64 as i32` stops wrapping under the
-same rule; float targets round and never fail; truncation is spelled `trunc(d) as! i32`
-(peepholed to the one instruction). Wrapping did not disappear, it got its own spelling:
-`x as% i32` keeps the low bits and never fails (owner, 2026-09-04, DECISIONS.md §"`as%` is
-the wrap cast, the fourth member of the `as` family"). Nothing ships in std. Not yet BUILT — the suffix is
-accepted and ignored on a numeric cast today (D1041), and the build item with its
-migrate-`as!`-first sequencing is in ROADMAP §Next. The filing below is kept as it was
-verified; the diagnostic half of the ask (a source-located trap message for `as!`) still
-stands as part of the build.
-
-**STATUS 2026-09-06: `as%` IS BUILT — re-run on the current seed.** `x as% i32` over an
-integer source wraps (`(4294967296 + 5) as% i32` prints `5`); over a float source it is a
-loud checker refusal (`` `as%` wraps between integer widths, and f64 is a float — use the
-exact family ``), not a silent ignore. Closed by #2542 (2026-09-04, "`x as% T` — the wrap
-cast, the fourth member of the `as` family"), which predates this sweep's own PR range but
-was caught re-running this entry's own claim. The diagnostic half (a source-located `as!`
-trap message) was not re-verified here.
-
-**Out-of-range `f64 as i32` — trap, saturate, or wrap** (as filed)  
-`/workspace/ROADMAP.md:748-754`
-
-**The question.** Accurate, with two small corrections. (1) The filing's own example does not compile: `1e30` is `undeclared identifier 'e30'` (verified) — scientific notation does not lex, which ROADMAP already notes as a separate small gap, so any diagnostic work here must use a plain-decimal witness. (2) The backtrace is no longer bare: the trapping frame now symbolizes as `vl!go` and the trap reason prints as `wasm trap: integer overflow`. It still carries no source location, so the diagnostic half of the ask stands, but it is a missing span rather than an unreadable `<wasm function 5>`.
-
-**Options.** (a) Keep the trap (`i32.trunc_f64_s`) — defensible under the 'traps are for bugs' model, but must gain a source-located diagnostic instead of a bare `wasm backtrace: vl!<wasm function 5>`. (b) Saturate (`i32.trunc_sat_f64_s`, Rust's answer, `2147483647`) — total function, no trap, silently clamps a bug. (c) Wrap (JS's answer, `1215752192`) — matches JS-origin ports, silently wrong for everyone else. All three are one opcode/lowering choice; the neighbours genuinely diverge, so no measurement decides it.
-
-**Blocked while unruled.** Nothing is compiled-blocked — the behaviour ships today by accident. What is blocked is documenting the cast semantics at all, the missing diagnostic, and any consumer (e.g. webcraft's determinism-critical numeric code) reasoning about the edge.
-
-**Reversible?** Semi-reversible and asymmetric: trap→saturate later silently changes the results of already-shipped programs; saturate→trap later turns running programs into traps. Cheapest to rule before it is documented and depended on.
-
-**Cost if taken.** Stated as one opcode/lowering choice (`i32.trunc_f64_s` → `i32.trunc_sat_f64_s` at emit_bytes.vl:465, plus the i64 twin at :475). The diagnostic half is unpriced. No line count is given anywhere for the source-located-diagnostic work, which is the larger of the two.
-
-**Cost of waiting.** Nothing is compiled-blocked — the trap ships today. What degrades: the cast's semantics stay undocumented in DECISIONS.md while programs are being written against them, so the trap→saturate direction gets more expensive with every consumer (the filing's own asymmetry argument). Concretely blocked: writing the semantics down at all, the source-located diagnostic, and webcraft's determinism-critical numeric code reasoning about the edge.
-
-<details><summary>verification</summary>
-
-Repro: `const d: f64 = 100000000000.0; const i = d as i32` → `vl run` rc 1, `Error: error while executing at wasm backtrace: 0: 0xc0 - vl!go / 1: 0xca - vl!<wasm function 6>` / `Caused by: wasm trap: integer overflow`. Emitter confirmed trapping-only: `compiler/emit_bytes.vl:463-465` emits `OP_I32_TRUNC_F64_S` with the comment "truncate toward zero (trapping)", :473-475 the i64 twin; the only `trunc_sat` mention in the whole compiler is `wasmEmit.vl:8781`, a comment about opcode-space numbering, not an emission. No ruling in DECISIONS.md. ROADMAP.md:748-754 still reads "REMAINING is a SEMANTICS + DIAGNOSTIC item" with the three-way fork open.
-
-</details>
+Recorded in DECISIONS.md §"Numeric; DECISIONS.md §"`as%`. Full entry: [open-rulings.md at `0136e6f99b47`, line 129](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L129).
 
 ### O-default-build-optimizes
 
@@ -321,35 +282,7 @@ Open, and the underlying rep decision is real rather than aspirational. `docs/gu
 
 ### buffer-scalar-arg-accessors — CLOSED 2026-08-24: SHIPPED
 
-**Ruled by the consumer asking for it.** webcraft's A1 (2026-08-24) names this function by name as
-their highest-priority ask, and the fork this entry poses — "std surface now, or wait for B6b's LICM
-to make the plain view spelling fast" — has only one arm left: B6b's LICM was **refuted as a measured
-negative** on 2026-08-16, three weeks after this entry was filed. Two of the costs priced below are
-also wrong on re-measurement: the +162-byte size tax is **zero** (only imported names are emitted),
-and the "immutable `struct.get`" framing is false (every field is emitted mutable, and an
-immutability A/B moves nothing). See the ruling block further down for the full accounting and the
-numbers on the consumer's own kernel. Everything below is the filing as it stood.
-
-**Per-width scalar-argument accessors (`getF32At(base, length, i)`) — widen `std:buffer`'s public surface, or leave the 3.0x to hand-written loops**  
-`docs/internals/buffer-design.md:2120 (section §M4, heading :2071); indexed at ROADMAP.md:424`
-
-**The question.** Accurate as filed. One refinement worth handing over: the measurement now separates the two costs, so the ruling is not 'is the fence too expensive' — §M4 prices six bounds compares at 0.140 ns/element (11%) and the seven descriptor field reloads at 1.095 ns (89%). The accessor would sell the HOISTING, not the fence removal, and the same hoisting is what ROADMAP B6b (backing-pointer LICM) would deliver in the compiler instead — so the honest fork is 'std surface now, or wait for B6b's LICM to make the plain view spelling fast'.
-
-**Options.** Ship it — one function per width, ZERO compiler lines, and it puts the measured fast shape behind the std surface: 3.0x on the fenced two-view kernel, with the bounds fence costing only ~0.023 ns per compare (the field RE-READ, not the check, is 89% of the view spelling's excess). Don't ship it — the same win is reachable today by hand (hoist `byteAddrF32(0)` and `.length`, then bare `__load_f32__`/`__store_f32__`: 0.296–0.500 ns/element at all three optimizer rungs), and `std:buffer` avoids four more public names plus the §L6a size tax. The doc is explicit that this fixes nothing — it is pure surface.
-
-**Blocked while unruled.** Nothing. It is additive, and the measured win is available by hand today; the doc and ROADMAP both file it as "NOT shipped" pending the ruling rather than as a blocked defect.
-
-**Reversible?** Asymmetric. Not adding it is fully reversible. Adding it is close to one-way: a public `std:buffer` name is consumer-visible surface, and removing it later breaks callers.
-
-**Cost if taken.** Priced by the doc and consistent with the code: one function per width, ZERO compiler lines (`getF32At(base, length, i)` + three siblings). Ongoing cost is §L6a's measured size tax — +162 bytes per width family on EVERY program importing `std:buffer`, used or not (bisected: 1076 → 1336 → 1498 bytes), which goes to zero at `-O3 --closed-world` (394 bytes either way). Win: 3.0x on the fenced two-view kernel.
-
-**Cost of waiting.** Nothing degrades. The same 3.0x is reachable by hand today (hoist `byteAddrF32(0)` and `.length`, then bare `__load_f32__`/`__store_f32__`: 0.296–0.500 ns/element at all three rungs), and the shape is already documented for the consumer at webcraft-requirements.md:596-618. Not adding it is fully reversible; adding it is public surface that cannot be withdrawn — the asymmetry argues for leaving it open until a consumer actually asks.
-
-<details><summary>verification</summary>
-
-Unshipped, freshly filed, and not covered by any earlier buffer ruling. `grep -n "export function" std/buffer.vl` → 25 exports (Buffer, bufferMark/Release, load*/store*/store8/store16, fill, copyFrom, f32view/i32view, getF32/setF32/getI32/setI32, the four `"[]"`/`"[]="` operator functions, byteAddrF32/byteAddrI32) — no `getF32At` or any scalar-argument accessor. `grep -rn getF32At std/ compiler/` → zero; the identifier exists only in docs (buffer-design.md:2120, ROADMAP.md:424, webcraft-requirements.md:610). The filing is one day old: `git show --stat 18598d15` → 'docs(vl): webcraft P1.4 … (#1338)', 2026-08-03, and its diff to buffer-design.md is what added §M4's ruling paragraph. Buffer's own owner-question section §D (O1–O7, doc lines 404-570) is fully RULED and shipped in S5 (§J) and does not cover this; no §M5/M6/M7 heading rules it either.
-
-</details>
+Full entry: [open-rulings.md at `0136e6f99b47`, line 322](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L322).
 
 ### collections-list-array-naming
 
@@ -530,7 +463,7 @@ distinct implementations. Filed from lane SMALL item S-m (`code-quality-2026-10.
 
 ---
 
-## D. Pending owner rulings raised 2026-09-05/07 (vl-c3, dogfooding) — each has a witness and a recommendation
+## D. Questions raised 2026-09-05/07 (vl-c3, dogfooding) — each has a witness and a recommendation
 
 Every item here is a question an agent measured up to and then stopped at, because the answer
 changes which program is legal rather than how a legal one compiles. None blocks a merge. The
@@ -539,458 +472,93 @@ recommendation is the coordinator's; the witness is the row's own `Repro:`, re-r
 the exception that proves the shape: they are std API asks rather than defects, so their
 witness is a script in this tree that cannot be ported, cited by line.
 
-### cw-unknown-write-default — one column, two readers, opposite defaults on UNKNOWN — raised 2026-09-07
+### cw-unknown-write-default — one column, two readers, opposite defaults on UNKNOWN — RULED (a), coordinator 2026-12-04
 
-`covarValueWriteState` answers a covariant list's write state as **0** (nothing writes it),
-**1** (something does) or **2** (unknown). Two callers read that one column and disagree about
-what `2` means.
-
-`covarWriteThrough` — the soundness gate on a covariant list assignment — gates on
-`covarValueWriteState(root, rootFr) != 1`, so an UNKNOWN answer falls through as "nothing
-writes it" and the assignment is **admitted**. Its sibling, the converting-copy licence in
-`objShapeAdapterless`, states the opposite convention in its own comment: *"An unknown write
-state (2) keeps the refusal."*
-
-The asymmetry is live, not theoretical. [D1799](inventory/D1799.md) is the witness: a write
-through a mutable generic list parameter at a monomorphization pin is `vl check`-clean and the
-write is silently lost (prints `1`, no trap), while the non-generic twin refuses `push: cannot
-add Shape to Circle[]`. An instrumented checker shows the closure answering honestly —
-`cwGrowCall` declines the UFCS callee, so the set never grows into the callee and the answer is
-`ans=2` — and `covarWriteThrough` then reading that `2` as a licence.
-
-**Options.**
-(a) **Both refuse on `2`.** Sound by default, and it closes every unknown-shaped hole at once
-    rather than one witness at a time. The cost is real and must be read before it is taken:
-    every covariant list assignment whose write state the closure cannot settle would begin to
-    refuse, and some of those run today. The corpus's check-reject columns are the instrument —
-    every new refusal listed by cell — and the number is not yet measured.
-(b) **Both admit on `2`.** Matches the permissive path already shipping and costs nothing today,
-    but it keeps D1799's hole open unless rungs 1 and 2 of that row close it on their own, and it
-    makes "unknown" mean "safe" in a soundness gate, which is the shape that produced D1799.
-(c) **Leave the asymmetry and document it** — the two callers genuinely want different defaults,
-    the licence being an optimisation (where `0` must be certain) and the gate a refusal (where
-    `1` must be certain). Cheapest, and it leaves a reader of the column unable to know which
-    convention applies without reading both callers.
-
-**Recommendation: (a), after D1799's rungs 1 and 2 land**, graded by the corpus's check-reject
-columns. Rungs 1+2 shrink the unknown population first — the closure stops declining the UFCS
-edge, so fewer values answer `2` at all — which is what makes (a)'s price affordable and
-measurable rather than a guess. Taking (a) first would refuse programs that rung 1 would have
-answered precisely.
+Ruled by the coordinator (the owner may overrule): UNKNOWN pins, the answer that cannot be wrong; consistent with ISSUES-7's L2 PR1 ruling ("unknown → pin"), whose DECISIONS entry lands with that PR. Full entry: [open-rulings.md at `0136e6f99b47`, line 542](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L542).
 
 ### trap-frame-path-spelling — how is a file spelled in a trap frame? — RULED (coordinator) 2026-09-07
 
-A trap frame now carries `name@file:line`, and the file needs one spelling. **(a)** relative to
-the cwd, as `vl check`'s diagnostics print it — but a name section is baked in at BUILD time
-while cwd is a RUN-time fact, so a module built in one directory and run from another prints a
-path relative to the wrong root. **(b)** relative to the ENTRY module's directory, the key the
-merged module graph already uses. **(c)** the path as written in the `import`.
-
-**Ruling (coordinator, 2026-09-07): (b)**, so a backtrace, a `vl check` diagnostic for an
-imported module and find-references all spell one file one way; the entry is its own bare file
-name. Measured stable across three working directories. **The owner can override it** — a
-spelling that appears in every backtrace is theirs to change, and only the renderer
-(`srcmapPathOf`) moves if they do.
-
-**The `vl-src` section shares that renderer** (ROADMAP row 22). Its file table is built by
-calling `srcmapPathOf` per module, so the per-instruction line the host prints and the
-declaration line the name section carries cannot spell one file two ways — the frame reads
-`vl!boom$m1@lib.vl:3` over `at lib.vl:6:3`, one path, two positions. Measured on a two-file
-program: the entry is its own bare file name and the import is `lib.vl`, with no directory
-prefix from either the cwd or the entry's own path.
+Full entry: [open-rulings.md at `0136e6f99b47`, line 581](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L581).
 
 ### B6a-map-in-union-box — may a MAP be a union member, or does the box need a struct column? — RULED 2026-09-26
 
-**Ruling (owner, 2026-09-26, Q5 (a)):** lift the refusal. An `i32`- or `i64`-keyed `Map`/`Set`
-(and `{[i32]: V}`, `{[i64]: V}`) is a union member at every position, the same as the
-string-keyed twin. D2519 closes.
+Full entry: [open-rulings.md at `0136e6f99b47`, line 602](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L602).
 
-**Built as a tag per map STRUCT, not a struct column.** Measuring the box showed the question
-below was narrower than it reads: a map arm's tag was already keyed on its interned value slot,
-and a slot carries its key rep, so every typed-value map (`{[i32]: string}`, `{[i64]: Rec}`)
-already had its own tag and struct. Only the three MONO structs (an i32-cell value: `i32`,
-`boolean`, a literal union, a `Set`) shared one tag, `mapSlotTag(-1)`, and the narrowed unbox
-fell to the string-keyed mono struct for all three. The i32- and i64-keyed mono maps now tag at
-value-atom codes 15 and 16, above the band `uAtomBandTop` lifts only in a module whose collect
-pass saw such an arm (`mIntMonoArmUsed`), the pattern #3187 used for the vector's code 14; the
-unbox and `is` resolve a mono arm to its key's struct. Cost: a program with no integer-keyed
-mono map arm is byte-identical (270 of 270 fixture programs, including every one spelling a map
-in a union), and the seed grew 0.06%. Option (b) below changes the box's own type, so every
-module that builds a union would move. Two maps that share one struct, `{[K]: i32} |
-{[K]: boolean}`, shared a tag at first (D2493); they now take a tag per member TYPE from a
-band sized at collect the same way, so `is`, a `match` arm and `as` tell them apart at every key
-rep and inside a generic instance. A `Set<K>` beside such a map takes a tag of its own as well
-(D2673, closed 2026-12-01): the twin registry compares arena types, which keep the set flag.
+### B8-for-struct — may a `for` loop iterate a STRUCT's fields? — RULED (a), coordinator 2026-12-04
 
-`const u: {[i32]: i32} | i32 = m` refuses with `an i32-keyed Map/Set is supported as … not
-inside '{[i32]:i32}|i32'`, and it is the ONE container position left after B6a opened the other
-three (a nested array element, an array of map-returning closures, a map value). The refusal was
-argued from the rep and is now MEASURED: opening the arm made
-`tests/cases/maps/i32-keyed-position-union-member.vl` (then an error fixture) — an `is {[i32]: i32}` narrowed read
-through the box — `vl check` rc 0 and then invalid wasm, `type mismatch: expected (ref null
-$type), found (ref $type)`. So the position is a clause-1 miscompile away from legal, not a peel
-away.
+Ruled by the coordinator (the owner may overrule): the refusal stays, a design refusal since a record's fields are heterogeneous. Owed: a sentence fix naming the contract and suggesting a map (a compiler message change, assigned by the coordinator). Full entry: [open-rulings.md at `0136e6f99b47`, line 679](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L679).
 
-The mechanism is the box's shape. A union member lowers into `{tag, value}` with an `anyref`
-payload, and the tag records the MEMBER, not the map STRUCT — while a map's struct is per (key
-rep, value rep). The unbox at an `is`-narrowed read therefore casts to whichever struct the
-member NAME scan claimed, which is right only when the program has exactly one map struct.
-**The STRING-keyed twin runs today** — `{[string]: i32} | i32` is accepted — which is not
-evidence the position is sound: it is evidence that one map struct is the common case and the
-cast happens to hit it.
+### B8-for-float-range — may a `for` range count in floats? — RULED (a), coordinator 2026-12-04
 
-**Options.**
-(a) **Keep refusing, with the sentence naming the fix** — as it does now: bind the map on its
-own and pass it where you need it, or wrap it in a one-field struct arm (`{m: {[i32]: i32}} |
-i32`, which runs today because a FIELD row carries the key). Costs nothing; the refusal is
-already loud and already names both spellings.
-(b) **Give the box a struct column** — a second immediate beside the tag, recording which map
-struct the payload holds, read by the unbox. Correct for every member kind, and the widest
-change: the box is the union rep's shared currency, so every producer and consumer of it moves,
-and the `{tag, anyref}` pair the whole union family is built on becomes `{tag, structIdx,
-anyref}`.
-(c) **Give a map member its own NICHE, not the box** — a union of exactly one map and one scalar
-could rep as a nullable map ref, the way `boolean | null` reps as an i32 sentinel and `S | null`
-as a nullable struct ref. Cheapest of the two builds and narrowest: it answers only for unions
-whose non-map members are all niche-able, and the general `{[i32]: V} | {[string]: V} | i32`
-still needs (b).
-
-**Peers.** TypeScript erases to one runtime `Map`, so the question does not arise. Rust's
-`enum` carries the variant's full type in its own payload — the equivalent of (b), paid for by
-every enum. Go's interface value is a (type pointer, data pointer) pair, which is exactly (b)'s
-struct column, and Go pays it everywhere. Swift's existential box is (b) as well, with a witness
-table. So every statically-typed peer that admits this either pays (b) globally or does not have
-a shared box at all.
-
-**A witness was raised against this entry on 2026-09-07 and then WITHDRAWN.**
-[D1866](inventory/D1866.md)'s nine cells were briefly filed as this ruling witnessed at the
-string-keyed spelling; re-measuring the same day showed they are a NARROWING defect — a
-map-valued union member re-read inside its own narrowing, which runs as soon as the read is
-bound once — and not this position at all. A map IS a usable union member from a binding, from
-a list element, and from a map value bound once. This entry's own justification and its
-i32-keyed refusal are unchanged, and it remains open on (a)/(b)/(c) as written above.
-
-**Recommendation: (a) for now, (c) when a program needs it.** Nothing in the tree or the corpus
-spells a map union member, the refusal is loud and names two working spellings, and (b) is a
-change to the union rep's shared currency for one member kind. (c) is the honest middle and can
-be built the day a witness asks for it, without touching the box. What (a) must NOT do is stay
-UNDOCUMENTED: the position is the only one the message now excludes, so it is named there.
-
-### B8-for-struct — may a `for` loop iterate a STRUCT's fields? — raised 2026-09-07
-
-`const p: P = { a: 1, b: 2 }; for k in p { print(k) }` refuses with
-`for-in expects an array or map, got P`, and has since the form existed. ROADMAP row 18 lists it
-as one of B8's four `for` gaps, which reads as a capability owed; it is a language question
-first. A struct is a NOMINAL record whose fields have DIFFERENT types, so a loop variable over
-one has no single type to bind, and the operation an author actually wants — read the field the
-key names — needs a dynamic field read that VL has no rep for at any spelling.
-
-**Options.**
-(a) **Keep refusing, and name the fix in the sentence** — "a `for` loop iterates an array, a map
-or a string; a struct's fields are not a sequence — use a map (`{[string]: i32}`) for keyed
-iteration, or read the fields by name". `for k in p` stays a check error; nothing else moves.
-(b) **Bind the field NAMES, as `string`** — `for k in p` binds `k: string` over `"a"`, `"b"`.
-The loop then hands the author a key that no operation accepts: `p[k]` is
-`cannot index non-array P` today, so the useful half of the feature is a second, larger build
-(a dynamic field read, over a heterogeneous record, whose result type is a union of the field
-types).
-(c) **Allow it only for a HOMOGENEOUS struct, binding VALUES** — `type P = { a: i32, b: i32 }`
-would iterate `1`, `2` as `i32`, while `{ a: i32, b: string }` would keep refusing. Legality
-then depends on a coincidence between field types, and ADDING a field of a different type
-silently turns a working loop into a check error at a distance.
-
-**Peers.** No statically-typed peer iterates a struct with its `for`: Rust and Go have no such
-form (Go's `range` covers arrays, slices, maps, strings and channels; a struct needs `reflect`),
-Swift needs `Mirror`, and Kotlin needs a data-class `copy`/reflection. The dynamically-typed
-peers do — JS `for (const k in obj)` yields own+inherited enumerable string keys, and its modern
-replacement is `Object.entries(obj)`, a function that produces a SEQUENCE rather than a loop
-form that knows about objects. Python iterates a dict, not an object; `vars(o)` produces the
-dict first.
-
-**Recommendation: (a).** The refusal is right and only the sentence is wrong — it names two
-types the author may not have and no fix. (b) is the JS answer without the JS runtime: it costs
-a dynamic field read whose result is a union of every field type, which is a rep decision far
-larger than the loop. (c) makes a type's iterability depend on its field types agreeing, which
-is the kind of rule that breaks at a distance the day someone adds a `name: string`. If (a)
-lands, the whole deliverable is the sentence, and `for k in <map>` — which already works — is
-what it points at.
-
-### B8-for-float-range — may a `for` range count in floats? — raised 2026-09-07
-
-`for x in 0.0 to 1.0 { print(x) }` refuses with `for-range bounds must be i32, got f64 and f64`,
-and `for x in 0 to 10 step 0.5` with `for-range step must be i32, got f64`. ROADMAP row 18 lists
-the float bound as a gap. The refusal hides a question the language has not answered: **what is
-a float range's step, and what is its iteration COUNT?**
-
-A `for` range's step defaults to `+1`. Over `0.0 to 1.0` that default runs the body ONCE, at
-`x = 0.0` — a loop that looks like a bug at the call site and would be legal. With an explicit
-`step 0.1` the count depends on the lowering: accumulating `x = x + step` gives 11 iterations
-for some bounds and 10 for others, because `0.1` is not representable and the error accumulates;
-computing `x = from + k * step` off an integer counter gives a count that is exact and a last
-value that may overshoot `to`. Those are different languages, and the current i32-only rule is
-what has kept the question from being asked.
-
-**Options.**
-(a) **Keep refusing, and name the fix** — "a `for` range counts in i32; for a float sequence,
-count with an integer and scale: `for i in 0 to 10 { const x = i / 10.0 … }`". Both bounds and
-the step keep their refusals; only the sentences change.
-(b) **Allow it with a REQUIRED explicit step, lowered off an integer counter** —
-`for x in 0.0 to 1.0 step 0.1` binds `x = from + k * step` for `k` in `[0, n]` with
-`n = floor((to - from) / step)`, so the count is decided before the loop runs and no error
-accumulates. `for x in 0.0 to 1.0` with no step stays refused, because the `+1` default is not
-meaningful over floats.
-(c) **Allow it with accumulation** — `x = x + step`, the direct translation of the i32 lowering.
-Cheapest to build and the only one whose iteration count is a property of IEEE rounding rather
-than of the program.
-
-**Peers.** Rust refuses: `Range<f64>` deliberately does not implement `Iterator`, so
-`for x in 0.0..1.0` is a compile error, and the documented answer is to count integers and
-scale. Kotlin is the same — a `ClosedFloatingPointRange` is not iterable. Python's `range` is
-integers only; floats go through `numpy.arange` (accumulating, and documented as producing an
-inconsistent count) or `linspace` (count-first, which is (b)). Swift is the one peer that
-supports it, through the NAMED function `stride(from:to:by:)` rather than the range operator —
-i.e. it agrees the range operator is the wrong place for it.
-
-**Recommendation: (a), with (b) as the answer if the owner wants the feature.** (a) costs two
-sentences and no program: nothing in the tree or the corpus writes a float range, because it has
-never been legal. (b) is the only version whose count is predictable and it is a small lowering
-on top of the dynamic-step work — but it must REQUIRE the step, because the inherited `+1`
-default is what makes `for x in 0.0 to 1.0` a one-iteration loop nobody meant to write. (c) is
-the trap: it looks like the i32 loop and its count is not a property of the source.
+Ruled by the coordinator (the owner may overrule): refused. Owed: a sentence naming why (float step accumulation) and the integer-range spelling (a compiler message change, assigned by the coordinator). Full entry: [open-rulings.md at `0136e6f99b47`, line 718](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L718).
 
 ### write-narrowed-dead-test — is a test a write made impossible an error? — RULED (owner) 2026-11-12: a warning; errors only for declared types
 
-`let x: i32 | string = 1; x = "s"; if x is i32 { … }` reads `x` as `string` under the flow-reads
-ruling, so the test can never match. **The owner's rule:** a test is an ERROR only when the
-DECLARED types can never overlap, and a WARNING when the impossibility comes only from flow (an
-earlier write, an enclosing guard's narrowing, or `match` arms already covered). Other languages
-draw the same line: Java, Go, Kotlin and TypeScript refuse an incompatible declared type, while
-flow-proved dead tests are a warning or nothing in Kotlin, Rust, Swift, Scala and C#. A `const`
-literal is declared, so `const MODE = "debug"; if MODE == "release"` stays an error (D2198), and
-the fix is to declare the union: `const MODE: "debug" | "release" = "debug"`. This replaces the
-coordinator's error ruling and returns the 11 programs it refused. Recorded in DECISIONS.md.
+Full entry: [open-rulings.md at `0136e6f99b47`, line 761](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L761).
 
 ### width-view-implicit-or-spelled — does a storage that holds two record layouts become a view silently, or must the source spell it? — RULED (owner) 2026-11-12: implicit
 
-Width subtyping option B ([note](refactor-notes/2026-11-12-w315-width-b-view-rep.md), #7592) lets one
-`Pos` storage hold existing records of two wider layouts through a view rep. Today the one-layout
-contract refuses it. The witness, re-run on `16dd6059` (`vl check` rc 1, both deliveries refused
-with "`p` is given records of two layouts"):
-
-```vl
-type Pos = { x: i32, y: i32 }
-type A = { x: i32, y: i32, a: i32 }
-type B = { b: string, x: i32, y: i32 }
-const a: A = { x: 1, y: 2, a: 3 }
-const b: B = { b: "s", x: 4, y: 5 }
-let p: Pos = a
-print(p.x)
-p = b
-print(p.x)
-```
-
-**Ruled implicit:** the delivery flow makes `p` a view and the program runs as written. Only
-storage that actually receives two layouts becomes a view, so programs that never mix layouts
-pay nothing. The rejected options were a spelled `view Pos` and leaving B out of scope.
+Full entry: [open-rulings.md at `0136e6f99b47`, line 773](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L773).
 
 ### width-view-is-narrowing — may `is` narrow a view back to its concrete record? — RULED (owner) 2026-11-12: allowed
 
-`if p is A { print(p.a) }` on a view tests the view's shape tag, as `is` does on a union, and
-narrows `p` to `A` inside the branch; a write there reaches the original record. A `Pos` is
-therefore not sealed: code holding one can discover its concrete record. (An entry here earlier
-the same day recorded "out of scope"; that was a dismissed prompt, not a ruling.)
+Full entry: [open-rulings.md at `0136e6f99b47`, line 796](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L796).
 
 ### width-view-equality — what does `==` mean on two views? — RULED (owner) 2026-11-12: same concrete type, then every field
 
-`==` is structural in VL (DECISIONS A15). Two views are equal when the same concrete record type
-is underneath and all of its fields are equal, Go's rule for interface values. So a `Pos` view of
-an `A` never equals a `Pos` view of a `B`, whatever `x` and `y` hold. This is what Go, Java's
-`getClass()` idiom, Kotlin and Scala converge on: comparing only the narrow type's fields makes
-equality depend on the static type, which an implicit view hides. **Backlog, deep:** an operator
-(or a modified `==`) that compares a view only through the supertype's fields. Identity is
-`===` (identity-design §0), which is unbuilt: D15975.
+Full entry: [open-rulings.md at `0136e6f99b47`, line 803](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L803).
 
 ### union-twins-one-type — are two separately declared but identical unions one type? — not an owner question; withdrawn 2026-11-12
 
-VL's types are structural: `type U = i32 | string` and `type V = i32 | string` are already
-interchangeable at every position (a `V` passed to a `U` parameter, a `U[]` stored as `V[]`, and
-the same for twin records), re-run on `16dd6059`. #7425's "one type under `tySame`" only decides
-whether the compiler keeps one representation row or two, which changes no program's behaviour.
+Full entry: [open-rulings.md at `0136e6f99b47`, line 813](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L813).
 
 ### generic-seeded-let-concrete-write — may a concrete write follow a `let` seeded by a generic function? — RULED (owner) 2026-10-10, option C; reaffirmed 2026-11-12
 
-D3960. The owner chose TypeScript's rule on 2026-10-10: a `let` whose un-annotated initializer is a
-generic function keeps the generic type, and a concrete function written to it is refused at the
-write with a fix that annotates the binding. The function-set narrowing that would let it run
-(D15956, D15957) is clause 2 and is scheduled after step 7.
+Full entry: [open-rulings.md at `0136e6f99b47`, line 820](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L820).
 
 ### flat-sub-word-field-value — what does a sub-word field of a `flat` record hold? — RULED (owner) 2026-11-12: storage semantics (a)
 
-D15978. `u8`/`i8`/`u16`/`i16` are storage types: legal as an array element and as a `flat` field,
-never as a value. A `flat` record built as a value disagreed with itself, re-run on `40a5f783`:
-
-```vl
-flat type Q = { a: u8, c: i32 }
-function f(n: i32): Q { return { a: n, c: 1 } }
-print(f(300).a)                 // 300, where a `u8[]` element stores 44
-flat type P = { a: i16, c: i32 }
-const p: P = { a: -3, c: 7 }    // refused as "does not fit a `u8` element"
-```
-
-**Ruled (a):** a sub-word field narrows on store exactly as an array element of its width does, and
-a visibly out-of-range literal is refused at the field's own width. Rejected: (b) the width is
-layout only and the field holds any `i32`; (c) a `flat` record with a sub-word field cannot be a
-value. Recorded in DECISIONS.md. Built after step 7.
+Full entry: [open-rulings.md at `0136e6f99b47`, line 827](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L827).
 
 ### D1832 — should `[null]` infer `null[]`, or is a list of only `null` an error? — RULED 2026-10-12
 
-**Ruling (owner, 2026-10-12, spec Q3): (a) for now, (c) as the later target.** A null-only
-list literal with no destination that names its element type is a check error: "a list of only
-`null` has no element type; annotate it, e.g. `const e: (i32 | null)[] = [null]`". Every typed
-destination (annotated binding, typed parameter, annotated return, record field, nested
-`[[null]]` under one) is unaffected, as is `[null, 42]`. Built; D1832 closed as a check reject.
-(c), inferring the element from the first non-null use, is on ROADMAP.md and not built.
-
-
-`const e = [null]` infers **`null[]`** — pinned by forcing it into a diagnostic, which reads
-`cannot assign null[] to 'bad' of type i32` — and every use of one refuses at the LITERAL with
-`emitProgram: bare null needs a struct-typed context`, including `e.length`, before any element
-is read. The boundary is sharp: `[null, 42]` and `[42, null]` both run (D1830), so it is the
-ABSENCE of a non-null member and not the position of the `null`. The annotated spelling
-`const e: (i32 | null)[] = [null]` runs, and **every one of the 53 files in the tree that
-spells a null-only literal annotates its destination** — `const c: (K | null)[][] = [[null]]`
-and friends — as does every corpus cell (`d591t_let_nul_null`, `d341_sound_root_write`). No
-program in the tree or the corpus relies on an un-annotated `null[]`.
-
-**Options.**
-(a) **Refuse the literal** with a sentence that names the fix — "a list of only `null` has no
-element type; annotate it, e.g. `const e: (i32 | null)[] = [null]`". `const e = [null]` becomes
-a check error; `const e: (P | null)[] = [null]` is unaffected, which is every use in the tree.
-(b) **Let `null[]` exist and give it a rep** — a list whose every element is null: one wrapper,
-no element box, every read yields `null`, and `e.length` works. `const e = [null]; print(e.length)`
-would print `1`, and `e[0]` would be the `null` type.
-(c) **Infer from the first non-null USE** — `const e = [null]; e.push(42)` would pin the element
-to `i32 | null`, the way A-infer-null pins a scalar `let x = null`. VL's inference does this for
-a scalar binding but not for a literal's element, so this is new machinery in the checker. That
-push is a CHECK error today, `push: cannot add i32 to null[]`, which is worth noting twice over:
-it is the one place the type already reaches a user BY NAME, and it is the exact site (c) would
-have to turn into a pin.
-
-**Peers.** TypeScript under `strictNullChecks` infers `null[]` and allows it — legal but
-useless, and the same trap: `[null].push(1)` is an error there too. Kotlin infers
-`List<Nothing?>`, which is likewise assignable nowhere useful. Rust refuses to infer at all
-(`let v = vec![None];` needs a type annotation, `cannot infer type`), which is (a) with a
-different sentence. So (a) is the strictest peer and the one whose failure is at the literal
-rather than at a later use.
-
-**Recommendation: (a).** The type exists today and is worth nothing: every use refuses, at the
-literal, with a message about struct context that names neither the list nor the missing
-element type. Nothing in the tree or the corpus depends on it, so the cost of refusing is a
-message change and no program. (b) buys a rep for a type whose only inhabitant is a list of
-nulls, and would have to answer what `e.push(42)` does. (c) is the most useful answer and the
-most expensive: it needs an element hole a later use fills, which is A-infer-null's rule one
-level down and touches the literal's own inference, not just its registration. If (a) lands,
-the sentence is the whole deliverable and D1832 closes as a check reject.
+Full entry: [open-rulings.md at `0136e6f99b47`, line 845](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L845).
 
 ### backtick-strings-second-form — do backticks earn their place beside `"…"`? — RULED 2026-09-06
 
-**Ruling (owner, 2026-09-06):** fold (Rust's rule): an ordinary `"…"` string may span lines and keeps the newline; a `\` before a newline joins the next line and strips its leading whitespace; backticks are removed. The formatter preserves interior newlines; an unterminated string is reported at its opening quote.
-
-**Measured 2026-09-05:** interpolation (`\{x}`) works in ordinary `"…"` strings; the ONLY
-thing a backtick literal adds is a literal newline inside the string. There is no raw-string
-semantics difference and no escape difference. The owner's stated preference: one variant.
-**Options.** (a) Fold: allow a newline inside `"…"` and retire backticks (one lexical form;
-a multi-line `"…"` reads oddly beside every other language, and the formatter must then
-preserve interior newlines it currently never sees). (b) Keep backticks as the *multiline-only*
-form and say so in the docs (two forms, one reason). (c) Retire backticks with no replacement
-(multi-line text is built with `+ "\n" +` or `std:fmt`).
-**Recommendation: (b)**, documented as "backticks exist for one reason: a newline in the
-literal". (a) costs the formatter a new invariant for a form almost nobody writes; (c) makes
-the one honest use case worse. Grading: `tests/cases/strings/*` and `vl fmt --check` over the
-tree, both of which exercise every current backtick.
+Full entry: [open-rulings.md at `0136e6f99b47`, line 895](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L895).
 
 ### D1680 / D1665 — is a nullable MAP a type the design admits everywhere? — RULED 2026-09-06
 
-**Ruling (owner, 2026-09-06):** yes, everywhere — a map is a reference like a struct. D1680 and D1665 are capability rows.
-
-A nullable map already RUNS as a local (`const m: {[string]: i32} | null`) and as an
-ANNOTATED struct field (D1665's control); it refuses under a standalone `?.` (D1680) and in an
-INFERRED field (D1665). If the answer is "yes, everywhere", both are capability rows and need
-no ruling — D1665 is on a fix lane now. **Recommendation: yes** — the alternative (a map is
-never nullable; use an empty map) is a rule the checker does not state and two running
-spellings already contradict.
+Full entry: [open-rulings.md at `0136e6f99b47`, line 912](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L912).
 
 ### D1712 — is `A | i32` the same type as `i32 | A`? — RULED 2026-09-06
 
-**Ruling (owner, 2026-09-06):** (a) — a union is a SET; order never matters. The registry keys a canonical member order and box tags are positional in that order. D1712 closes as a capability row once the keying lands.
-
-The `??` join keys its registry row on the OPERAND's member order, so the same union declared
-the other way round is a different key and check-clean invalid wasm. The standing ABI note
-(`vl-union-member-set-abi`) says a member set is never deduped and never reordered because box
-TAGS are positional — a statement about the ABI, not about type identity. Two readings:
-(a) identity is by SET, the registry keys a canonical member order (declaration order of the
-first declaration, or a total order over canon spellings) and tags are positional in THAT
-order; (b) identity is by SEQUENCE, `A | i32` and `i32 | A` are distinct types and assigning
-one to the other is a type error the checker owes today (it currently accepts it).
-**Recommendation: (a)**, because the checker already treats them as assignable and every user
-expects it; the cost is one canonicalisation at registration and a rule that a box tag is the
-member's index in the CANONICAL sequence. D1737/D1738/D1733's closes (#2754, #2760) were built
-so they invent no order and are neutral to this ruling.
+Full entry: [open-rulings.md at `0136e6f99b47`, line 923](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L923).
 
 ### D1730 — may a `const` NAME key a narrowed place? — RULED 2026-09-06
 
-**Ruling (owner, 2026-09-06):** (a) — yes for a `const` index, never for `let`, and ONLY where the subscript is the built-in list or map index: index dispatch is user-definable (`"[]"` free functions, B13/B14) and a user `"[]"` is a call, never narrowed. The message is corrected regardless.
-
-`if xs[i] is A { print(xs[i].r) }` with `const i = 0` accepts the `is` test and refuses the
-read it narrowed, telling the author to do the thing they did (the MESSAGE is wrong either way
-and is not part of the ruling). For: a `const` binding of an integer literal is as stable an
-address as the literal, and `retireNarrowForIndexCells` already retires on a write. Against:
-a name-derived key needs a definite-assignment argument the narrowing stack does not make, and
-`let i` must be excluded by a rule that does not exist. **Recommendation: yes, for `const`
-bindings only** (a `let` index keeps the refusal, with a message that says why).
+Full entry: [open-rulings.md at `0136e6f99b47`, line 940](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L940).
 
 ### D1736 — does an `is T` pin survive a `while` loop's re-execution barrier? — RULED 2026-09-06, REOPENED the same day, BUILT 2026-09-06 night
 
-**BUILT 2026-09-06 (PR "narrowing applies to READS: a write is checked against the declared type and re-narrows the binding, so an `is` pin narrows a `while` body too").** The re-ruling as written: the assignment gate asks `writeStorageTy` unconditionally, `retireNarrowingsForWrite` puts the declared type back in place and shadows the written member in the current block, and the member is banked at the assignment node so the emitter selects it out of the declared set. `checkWhileStmtNode`'s null-strip filter and `narrowStripNullOnly` are both gone; `narrowBareIdentOnly` held the loop body, mirroring the checker's `isPathKey` test, so a loop still declined a property path — the limit filed as D1845 and closed the next day. The rule's one cost is the POST-GUARD RESIDUAL, which an arm's write can now falsify — both halves drop it for a clobbered name (`pgResidualVoidOf`), so `if x is string { return 0 } else { x = "clobbered" }` is legal and the read below the chain is at the declaration. `runs -> not-runs` 0, `-> silent` 0, byte-identical in 2,580 of 2,580 buildable modules. The contract fixture named below is now `tests/cases/loops/while-body-is-guard-narrows.vl` and asserts the narrowing; the two `soundness/*-narrowed-write-reject.vl` files are `soundness/guard-else-write-voids-residual.vl` and `soundness/elseif-chain-write-voids-residual.vl`. D1736 closes as a built capability row.
-
-**Reopened (2026-09-06, #2821):** built as ruled, the pin refuses the write that terminates a loop over a union — `while (x is i64) { … x = true }` (`tests/cases/unions/paren-is-narrow.vl`) became `cannot assign boolean to i64`, a `runs → not-runs` on a corpus program, and `tests/cases/loops/while-body-is-guard-not-narrowed.vl` is a standing contract that predicted it. The same rule holds in an `if` today (`if x is i64 { x = true }` is refused): a narrowed binding's type is also what it ACCEPTS. The question is about writes, not loops. **Options.** (a) narrowing applies to READS only; a write is checked against the declared type and re-narrows the binding to what was written — TypeScript's and Kotlin's rule; `if` and `while` then both narrow and the loop is legal; it changes what an `if` branch accepts today. (b) keep "the narrowed type is what it accepts"; `while` bodies stay un-narrowed by `is`; D1736 closes as DESIGN with the contract fixture as its witness. **Recommendation: (a).**
-
-**Ruling (owner, 2026-09-06):** (a) — yes; an `is` pin at a loop head is the null strip's twin, retired by a write to the receiver exactly as `!= null` is. D1736 is a capability row.
-
-**Re-ruling (owner, 2026-09-06 night):** (a) — narrowing applies to READS only. Inside a narrowed region a read sees the narrowed type; a WRITE is checked against the binding's DECLARED type and re-narrows the binding to what was written, so `if x is i64 { x = true }` and `while x is i64 { …; x = true }` are both legal and a read after the write sees `boolean`. TypeScript's and Kotlin's rule; the null strip already behaves this way and the `is` pin joins it. `tests/cases/loops/while-body-is-guard-not-narrowed.vl` is retired as a contract by this ruling and becomes the loop's positive fixture. D1736 stays a capability row until the build lands.
-
-`while v != null { … }` narrows the body; `while v is A { … }` refuses. The code's stated
-reason ("only a null strip re-narrows, never an `is T` pin; the body is re-tested every
-iteration") does not separate the two: both are re-tested at the top of each iteration, and
-the write-retire machinery covers a body that assigns. **Recommendation: yes** — an `is` pin
-is a null strip's twin at the loop head, with the same retirement on a write to the receiver.
-If the answer is no, the row closes as DESIGN with a message that names the loop, not the `is`.
+Full entry: [open-rulings.md at `0136e6f99b47`, line 952](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L952).
 
 ### variadics-then-spread — how does a list reach a call as many arguments? — RULED 2026-09-06 night, BUILT
 
-**Ruling (owner, 2026-09-06 night):** (A) — variadics land as ONE rule, and spread falls out of it. **BUILT**; the design, the refusal sentences and what is deliberately not built are `docs/internals/variadics-design.md`. A rest parameter `function f(...xs: T[])` packs its trailing arguments into a list; a call-site `f(...ys)` unpacks a list ONLY into a rest parameter; a spread into a fixed-arity function is refused with a sentence (VL has no tuple type, so a list's length is never statically known — TypeScript's own condition for allowing it). `push` becomes variadic so `xs.push(...ys)` follows with no special case, and `[...a, ...b]` in a list literal is the same operator. (B), a named bulk append `extend` in `std:array`, ships first as the immediate value (60 hand-written append loops measured in the tree); (C), `push(...ys)` as a one-off, was declined because it would fix `...`'s meaning before the general rule exists.
-
-Today no `...` token exists, no function is variadic, and `push` takes exactly one argument. ROADMAP row 21 (H4.6 / B6) sequenced spread behind variadics; the spread lane measured that premise on 2026-09-06 and confirmed it. **Options.** (A) variadics first, spread falls out; (B) a named bulk append, no new syntax; (C) `push(...ys)` alone. **Recommendation: (B) now, (A) when scheduled — never (C).**
+Full entry: [open-rulings.md at `0136e6f99b47`, line 969](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L969).
 
 ### match-empty-clause — is `Stop{}` a legal arm pattern? — RULED 2026-09-06 night
 
-**BUILT 2026-09-07 (PR "the empty payload clause `Stop{}` is refused").** The parser refuses an empty clause at the top level with the ruled sentence, anchored at the `{`, and `format.vl` cannot print one back; the nested refusal is unchanged.
-
-**Ruling (owner, 2026-09-06 night):** (a) — BANNED. `Stop{}` is refused with the nested clause's sentence ("`Stop{}` binds nothing — write `Stop`"); one spelling per meaning. The owner also wants parameter and `let`/`const` destructuring EVENTUALLY, with the payload clause's grammar (pun, rename, nest) — ROADMAP rows 31/32.
-
-Today `Stop{}` is legal and means exactly `Stop` (a variant arm binding nothing), while the same shape NESTED (`Wrap{p: {}}`) is refused as binding nothing. **Options.** (a) refuse `Stop{}` with the nested clause's sentence ("`Stop{}` binds nothing — write `Stop`"), one spelling per meaning and nothing for `vl fmt` to choose between; (b) allow both levels (Rust allows `Stop {}`), and lift the nested refusal for consistency. **Recommendation: (a).**
+Full entry: [open-rulings.md at `0136e6f99b47`, line 975](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L975).
 
 ### dead-null-test — is a null test on a provably non-null value an ERROR or a LINT? — RULED (a) 2026-09-26
 
-**Ruling (owner, 2026-09-26):** (a), following TypeScript's split. A null test (`==`/`!=`
-`null`) on a value proved non-null is a WARNING and folds to its constant; an impossible
-`match` arm, `is` member or literal comparison stays an ERROR (D2198 stands). BUILT in #3184,
-which also closes [D1848](inventory/D1848.md); DECISIONS.md, the D2390 section.
+Full entry: [open-rulings.md at `0136e6f99b47`, line 983](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L983).
 
+### bare-block-as-expression — does `{ … }` yield its tail value, and in which positions? — PARKED, coordinator 2026-12-04
 
-Raised by [D1848](inventory/D1848.md), whose build is measured and reverted rather than shipped. The assignment narrowing has no PATH arm: `o.v = 5` over a nullable field does not strip `null`, while `x = 5` over a nullable binding does. The path arm is a dozen lines and every probe row lands — but it costs **three shipped fixtures**, all one shape: write a non-null value into a nullable place, bind the read, then null-test the binding (`s.f = "bb"; const t4 = s.f; if t4 != null { … }` becomes `cannot compare string with null`). **The refusal is consistent, which is what makes it a ruling rather than a bug**: master already refuses the bare-name spelling of that exact shape, because `isAsgNarrowedName` exempts the narrowed NAME itself and not a binding read out of it. **Options.** (a) a null test on a value the checker proved non-null is a LINT, as a dead `??` default already is through `recordDeadCoalesce` — D1848 then closes free, the bare-name asymmetry closes with it, and the three fixtures keep running; (b) it stays an ERROR — D1848's close is those three fixtures' price, and the question becomes whether the design owes those programs; (c) D1848 closes as DESIGN and the path keeps no assignment narrowing at all, which leaves `o.v = 5; o.v + 1` refusing for a reason no sentence states. **Recommendation: (a)** — the value is proved, not asserted, so the test is dead code rather than a type error, and every other dead-code finding in the checker is a lint.
-
-### bare-block-as-expression — does `{ … }` yield its tail value, and in which positions? — ASKED 2026-09-07
+Parked by the coordinator (language surface, new semantics; features wait for spare bandwidth); a language decision the owner may take. The recommendation below stands.
 
 Raised by [D1902](inventory/D1902.md) and pinned by [D1903](inventory/D1903.md). **The tree
 answers this question three ways at once today, and the disagreement is measured, not argued.**
@@ -1021,259 +589,39 @@ one place instead of choosing.
 
 ### artifact-rulings-page — a hosted page for the rulings write-up — DEFERRED 2026-09-06 night
 
-Offered as a private web page mirroring this file's section D with the owner's answers; the owner deferred it. Nothing to build; this file is the record.
+Full entry: [open-rulings.md at `0136e6f99b47`, line 1022](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1022).
 
 ### D1686 / D1687 — what does the design owe a covariant list the closure cannot follow? — RULED 2026-09-06
 
-**BUILT 2026-09-06 (PR "a read-only list view: `readonly T[]` is covariant, mutable lists stay invariant").** `readonly T[]` is a spelling wherever a type is written; `TyArray` grew an `aRead` flag and `repCanonId` ignores it, so a view is the list's own value at the list's own rep (2,545 of 2,545 buildable `tests/cases` modules byte-identical). `push`/`pop`/`clear`/index assignment refuse on a view receiver; `readonly T[]` never converts to `T[]`; element-field writes through a view are allowed (shallow). The covariant-write closure ends at a read-only parameter, which is what closes D1686/D1687 — both rows keep their filed refusal at the MUTABLE spelling and close as DESIGN, with the refusal naming `readonly` as the spelling that runs.
-
-**Addendum (owner, 2026-09-06):** type-level readable/writable semantics were in the original plan as ROADMAP A9 ("Readable/Writable variance", unstarted; `modules-design.md` §exports depends on it). Priority is the coordinator's call: A9 is BACKLOGGED and the list view is built alone for now, spelled so A9 can subsume it.
-
-**Ruling (owner, 2026-09-06):** (a) — a read-only list view that is covariant; mutable lists stay invariant. The view is SHALLOW: it forbids writes to the list's shape (`push`/`pop`/`clear`/index assignment/`"[]="`) and says nothing about an element's own fields, as Kotlin's `List` and C#'s `IReadOnlyList` do. The keyword's spelling (`readonly T[]` proposed) and whether a parameter defaults to read-only are the build's questions, not this ruling's. D1686/D1687 close as DESIGN today and reopen as the view's grading list.
-
-The covariant-write analysis licenses a read-only copy of a `Circle[]` delivered as `Shape[]`
-only where it can see every write; it declines a container reached through an unnamed call
-result or an intermediate (D1686), and a callee whose parameter list the program does not
-spell — a function-typed parameter, a re-pointed binding (D1687). What would close them is
-either a whole-program flow analysis this pass is not, or **a way to SAY a parameter is
-read-only in the type** (a `readonly Shape[]` parameter, or a distinct read-only list type).
-**Recommendation: file the read-only marker as a language item and leave both rows DESIGN
-until it exists**; the refusal today names a contract ("delivered to a callee whose body this
-program can point at, and to no other") and is honest.
+Full entry: [open-rulings.md at `0136e6f99b47`, line 1026](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1026).
 
 ### fmt-fill-style-scalar-lists — how does `vl fmt` lay out a long scalar list? — RULED 2026-09-06
 
-**Ruling (owner, 2026-09-06):** (a), fill scalar-literal lists, with one deterministic intent rule: if the author's literal already has two or more rows and every row holds the same number of elements, the rows are kept (a 2-D table written as 1-D); otherwise fill. No opt-out comment.
-
-Today a list literal that does not fit on one line goes one element per line, so a 200-entry
-`u8[]` table is 200 lines. **Options.** (a) fill-style (as many elements per line as fit,
-wrapped at the column) for lists whose elements are ALL scalar literals; (b) one-per-line
-always. **Recommendation: (a)**, scalar literals only — anything with a struct, closure or
-nested list element keeps one-per-line, so the rule is decidable from the element kinds alone.
+Full entry: [open-rulings.md at `0136e6f99b47`, line 1044](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1044).
 
 ### D1773 — a negation type in a many-values-per-slot position: refused, by design or by gap? — RULED 2026-09-06
 
-**Ruling (owner, 2026-09-06):** a WRITTEN negation type (`!T` in any annotation — binding, alias, parameter, element, field, map value, return) is refused by the checker with one sentence; `x !is T` narrowing over a union stays, since there the "not T" is subtracted from a known set and is never written. A negation as an INTERSECTION operand (`(0 | 1 | 2) & !2`) is the type-level subtraction from a known set and stays legal — the `&` fold subtracts it and the annotation's own type is the positive remainder; a stored `!T` (`A & (B | !C)`) is refused with the rest (#2818 measured six shipping fixtures on this line). Full negation tracking waits for A4/A12. D1773, D1775, D1784, D1785 and D1800 close as DESIGN — the last three were filed on PRs closed unmerged and are re-filed by the refusal lane; #2790's alias-transparency rungs are removed by the refusal lane; #2807 and #2813 were closed unmerged.
-
-`type N = !string` is a checker-only refinement with no rep of its own, so a BINDING takes its
-initializer's rep and now runs (D1775, #2790; D1773's nine owed cells, #2807). The ten cells
-left refusing are positions that hold ONE rep for MANY values: a parameter (`p: !string` called
-with `5` and `1.5`), an array element (`[1, 1.5]` in one `(!string)[]`), a struct field and a
-map value. The witnesses are mixed-value programs `vl check` accepts, and no single slot rep
-exists to choose. **Options.** (a) rule it DESIGN: a negation type is legal only where one
-value's rep is in hand, and the checker refuses a negation annotation on a parameter, element,
-field or map value with a sentence that says so (today the refusal is the emitter's); (b) rule
-it CAPABILITY: those positions box the value (a negation over `string` is `anything-but-string`
-and would need the value-union box with every non-string rep as an arm), which is D1721's box
-one step wider and costs a heap type per negation. **Recommendation: (a)** — a negation is a
-constraint on a type, not a type with a runtime shape, and (b) buys a boxed `i32` for a feature
-almost nothing uses. If (a), the checker owes the sentence and D1773 closes as DESIGN.
+Full entry: [open-rulings.md at `0136e6f99b47`, line 1054](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1054).
 
 ### one-literal-union-rep — should a literal union's TYPE carry its REP? — RULED 2026-10-13
 
-**Ruling (owner, 2026-10-13): (c) for strings.** Every STRING literal union reps as the interned
-i32 atom whatever its spelling, `type K = "a" | "b"` and inline `("a" | "b")` alike, because a
-string compare is expensive and an atom compare is one `i32.eq`. A NUMERIC literal union
-(`1 | 2`) keeps its base scalar. The rep is a function of the TYPE, never of alias-ness. A mixed
-union (`"a" | string`, `"a" | 1`) is not ruled and keeps today's rep.
-
-**Applied 2026-10-13.** The rep layer and the `$fnsig` producers ask the structural
-`tyIsLitUnion`; the checker's copy-provenance table, which existed only so a narrowed copy of
-an alias could be recognised as one, is retired. No module under `tests/` or in the corpus moved
-a byte: an annotated inline spelling was already an atom through the D2150 hidden-alias
-registration. The one inline union nothing registered, the inferred join of two different
-literal unions, was D4039's invalid wasm and now runs. Three `inline-litunion-*` position
-matrices grade every position in both faces. One narrower predicate stays registry-gated, `tyIsLitUnionAlias`, for node consumers
-whose producer can still deliver a string ref (a generic instance whose pin softened a single
-literal to `string`, D2827).
-
-Raised 2026-09-06 by the "one rep per node" campaign
-(`docs/internals/rep-descriptor-campaign.md`), whose first converted classifier measured the
-cost. **Nothing is broken while this waits** — every spelling below compiles today; what it
-decides is whether the rep descriptor can ever be total over literal unions, and therefore
-whether every classifier family after the second one pays this same carve-out again.
-
-**Measured 2026-09-06.** A literal union's rep is decided by ALIAS-NESS, not by its type:
-`repOfTyFlat`'s `TyUnion` arm covers a declared `type K = "a" | "b"` (the interned i32 atom)
-and DECLINES an inline `("a" | "b")`, because canon softens the inline spelling to `string`;
-and it declines a NUMERIC literal union (`type N = 1 | 2`) in both spellings, because that one
-reps as its base scalar and the collapse is checker metadata rather than structure. Over
-`tests/cases` the ladder-vs-descriptor oracle at the very first converted site
-(`tyKindOf`) reports **2,448 queries where the ladder answers and the descriptor declines,
-1,503 of them (48 modules) this exact collapse** — the single largest residue at the seam.
-The standing memory note is `vl-litunion-rep-cliff`: a literal union's TYPE does not carry
-its REP.
-
-**Options.**
-(a) **The type carries the rep.** A literal union's arena row records which of the three reps
-it takes (interned i32 atom / softened `string` / collapsed base scalar) at MINT time, so the
-descriptor answers structurally and no consumer re-derives it from alias-ness. Cost: canon
-must stop softening an inline member set to `string` at the positions where the atom rep is
-what is emitted, or record the softening as provenance rather than as a rewrite (the
-`tyLitUnionAliasIx` provenance stamp is half of this already).
-(b) **Alias-ness stays the deciding input, and it is written down as a rule** rather than
-inferred per site: an aliased literal union is the atom, an inline one is the softened base,
-a numeric one is its base scalar — one predicate, asked by every consumer, with the
-descriptor declining by design and the campaign's carve-outs kept forever.
-(c) **One rep for all three**: every literal union is the interned i32 atom, inline and
-numeric included. Simplest to state, and it changes what a program emits — an inline
-`("a"|"b")[]` becomes an atom list where it is a string list today.
-
-**THE PRICE IS NOW MEASURED AT THREE SITES, AND IT GREW AT EACH.** (1) `tyKindOf`: the
-ladder-vs-descriptor oracle reports **2,448 queries where the ladder answers and the descriptor
-declines, 1,503 of them (48 modules) the numeric literal-union base collapse**. (2)
-`vtKindOfType`: after its five missing nullable-scalar-list arms landed, **the only surviving
-contradiction in the whole ladder is this question** — `str -> i32`, 178 queries in
-`tests/cases/literal-unions/narrowed-litunion-param-atom-rep.vl` and
-`narrowed-litunion-fn-value-arg.vl`. It cannot be closed where that ladder lives: its domain is
-an annotation node the checker recorded no type on, and at such a node the softened spelling is
-all there is, so atom-ness is not recoverable. (3) **The field-code ladders, and this one is
-priced in running programs.** Letting the descriptor answer where `fieldCodeOfTy` declines
-costs **eight `tests/cases` modules `rc=0 → rc=1`**, and six of the eight name a NULLABLE field
-while four name a LITERAL UNION — `structs/nullable-litunion-field`,
-`unions/variant-nullable-litunion-field`, `maps/map-value-nullable-litunion-field`,
-`literal-unions/quoted-separator-in-litunion-member` among them. Every family the campaign
-converts after this one inherits the same carve-out, which is what makes (a) or (c) the
-difference between a bounded residue and a permanent one.
-
-**Recommendation: (a).** The descriptor's whole thesis is that a rep is a function of a type;
-(b) writes the exception down honestly but keeps a permanent second producer at every one of
-the six conversion families, and the campaign's own measurement is that this residue is the
-largest one. (c) is the cleanest rule and the only one that moves emitted bytes, so it wants
-its own corpus grading before it is chosen, not a ruling on the strength of tidiness.
-
-Peers: TypeScript's string-literal types are erased entirely, so it has no rep question;
-Rust's `&'static str` constants and its enums are two different things and it never merges
-them; Kotlin's `enum class` is the atom rep with no inline spelling at all. VL is unusual in
-offering both spellings of one type, which is where the two reps came from.
-
-Grading: `tests/cases/literal-unions/*` (121 modules), plus the oracle's LEFT-ONLY bucket at
-`tyKindOf` and at `vtKindOfType`, which must fall to 0 under (a) or (c) and is permanent
-under (b).
+Full entry: [open-rulings.md at `0136e6f99b47`, line 1072](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1072).
 
 ### nullable-rep-rule-stated-once — can niche-vs-box be one rule instead of eleven arms? — RULED 2026-10-13: (b)
 
-Raised 2026-09-06 by the same campaign. **Nothing is broken while this waits**; the eleven
-arms are individually correct, and the per-rep audit's own finding is that a ladder naming
-three of them has named a quarter of the family.
+Full entry: [open-rulings.md at `0136e6f99b47`, line 1154](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1154).
 
-`VKind` carries **eleven** nullable members — `nulstruct`, `nulstr`, `nullist`, `nulbool`,
-`nulmap`, `nulreflist`, `nulclosure`, `nulvariant`, `nulu8list`, and the four distinct-backing
-scalar lists (`nulstrlist`, `nulf64list`, `nuli64list`, `nulf32list`) — and `RepDesc.rdNul`
-records four distinct null DISCIPLINES (ref niche, boolean/litunion i32 sentinel, boxed atom
-tag, none). `repOfNullable` decides between them by testing the inner variant arm by arm.
-Every arm is right; the question is whether the rule they collectively implement can be
-stated once, as a function of the inner rep's reference-ness and (for a union) its member
-count — so that a twelfth nullable shape gets its arm by construction rather than by
-somebody remembering.
+### code-quality survey rows 19 and 20 — re-grade before ruling — CLOSED as stale, coordinator 2026-12-04
 
-**Options.**
-(a) **State it once**: `rdNul` is derived from the inner descriptor — a reference rep takes the
-`(ref null …)` niche, an i32-repped one takes its spare-value sentinel, a value union takes
-the box tag — and `repOfNullable`'s arms become the derivation's inputs rather than its
-answer. A new nullable shape then needs no arm.
-(b) **Keep the arms and gate them**: add the missing-arm compile error instead of the rule, by
-making `repOfNullable` a `_`-less `match` over the inner variant (the language's own
-exhaustiveness check), so a twelfth shape breaks the self-compile rather than falling
-through. Cheaper, and it buys the same *safety* without the same *simplicity*.
-(c) Leave it. The eleven arms are correct and the audit that found them is the standing
-instrument.
-
-**Ruling (owner, 2026-10-13): (b).** `repOfNullable` becomes a `_`-less `match` over the inner variant, so a twelfth nullable shape breaks the self-compile rather than falling through. (a) stays the better end state and is not ruled out for later.
-
-**Recommendation: (b) now, (a) as the campaign reaches step 5 of its order.** The measured
-hazard is a MISSING arm, not a wrong one — `nulvariant` had no rung (#2400) and
-`captureValKind` had two arms for a three-member set (D1370) — and (b) closes exactly that
-with the surface the repo already dogfoods. (a) is the better end state and is worth taking
-when the valtype ladders convert, because `fbValtypeNullable`/`fbRefNullForKind` are the same
-rule written a third and fourth time and should move with it, not before it.
-
-Peers: Kotlin's `T?` is one rule (a nullable reference) because every `T` is a reference;
-Rust's niche optimisation IS rule (a), computed structurally per type with no per-shape arm;
-C#'s split between `Nullable<T>` for values and plain null for references is rule (b) with two
-arms and a hard boundary. VL has four disciplines because it has four rep families, so (a) is
-Rust's answer and is reachable.
-
-Grading: the nullable half of `tests/cases/types/` and `tests/cases/unions/`, the 11
-`tests/cases/arrays/nullable-*` modules, and the rep-fuzz baseline, which is where a missing nullable arm has historically surfaced.
-
-### code-quality survey rows 19 and 20 — re-grade before ruling
-
-Row 19 (the seed anchors on the CWD, std on the EXE's tree) predates std shipping INSIDE the
-binary (`b6eb19b9`) and `vl --version` naming the std hash (#2655); row 20 ("VL has no default
-parameter values") is contradicted by `function ld(self: {v: i32}, k: i32 = 5)` in
-`tests/cases/objects/ufcs-shadowed-callee-no-default-fill.vl`. Both should be re-measured
-against the tree and closed or re-worded before they are put to the owner.
+Closed by the coordinator: its source files (the 2026-09 survey's pass-2 pages) are deleted. Full entry: [open-rulings.md at `0136e6f99b47`, line 1200](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1200).
 
 ### fmt-fixed-precision — RULED 2026-10-03: (a), `toFixed(self: f64, digits: i32): string` in `std:fmt`
 
-**Ruling (owner, 2026-10-03, (a); sunpa SP-015, D3565).** `toFixed` is the export, with JS
-`Number.prototype.toFixed`'s contract string for string: it rounds the EXACT binary value half
-away from zero (`1.005.toFixed(2)` is `"1.00"`), renders non-finite values and |x| >= 1e21 as
-`toString` does, signs a negative value that rounds to zero (`"-0.00"`) but not `-0`, and is
-locale-free machine text — always `.`, never grouped. Locale-aware display formatting is a
-separate, later `std:intl`. `digits` outside 0..=100 TRAPS (JS throws `RangeError`): a count
-outside the range is a caller bug, the error model's channel for a bug is a trap, and a clamp
-would hand back a string the caller did not ask for. The rationale and the 21M-call agreement
-sweep against V8 are `std-notes.md` §`std:fmt`; `scripts/seed-size.vl`'s `pctStr` now calls it.
-The filing below is kept as it was raised.
+Full entry: [open-rulings.md at `0136e6f99b47`, line 1208](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1208).
 
-#### As raised, 2026-09-07 — how does a VL program render a float to N decimal places?
+### script-self-location — how does a VL program know where it is, or where it was run from? — PARKED, coordinator 2026-12-04
 
-**It cannot.** `std:fmt` exports `toString(self: i32 | i64 | boolean | f64)` and nothing else
-that renders a number, and `toString` is full precision: `toString(100.0 / 3.0)` prints
-`33.333333333333336`, `toString(2.6)` prints `2.6`. There is no width, no precision, no sign
-flag. `padLeft(self: string, width: i32, fill: string)` pads an already-rendered string, which
-is a column, not a precision.
-
-**The witness is the first script the dogfooding lane ported, and it is now a standing one.**
-The Python's two `+.1f` holes — `f"seed size {size} bytes, baseline {base} ({pct:+.1f}%)"` and
-`f"({MAX_GROWTH_PCT:+.1f}%) by {size - limit}"` — were the ONLY part of that script a VL port
-could not reproduce with a std call; everything else in it (`os.path.getsize`,
-`json.load`/`json.dumps`, `git rev-parse`, the exit codes) had a std answer already. The port
-therefore carries `pctStr` in `scripts/seed-size.vl`, eleven hand-written lines that render a
-signed one-decimal percentage out of integer tenths, with a comment naming this ruling. It is
-not merely verbose: it rounds half away from zero on the exact ratio where the Python rounds
-the nearest DOUBLE half to even, and `tests/vl_seed_size_port_test.ts` pins the one input where
-they disagree (2003 bytes against a 2000-byte baseline is exactly 0.15%, whose nearest double
-is 0.1499999999999999944, so the Python printed `+0.1%` and the port prints `+0.2%`). Every
-later port that prints a percentage, a duration or a ratio meets the same wall and will write
-the same eleven lines.
-
-**Options.**
-(a) **`toFixed(self: f64, digits: i32): string`** — JS's name and JS's contract, `self`-first so
-`x.toFixed(1)` reads as a method under UFCS. Rounds half away from zero, `digits` clamped to
-`[0, 100]` or refused. One export, one edge case (a negative or absurd `digits`), no parser
-work. It does NOT give a `+` sign, so `seed-size.vl` still writes `if pct >= 0 { "+" }` by hand
-— which is what the Python's `+` flag is doing, so this is a two-line difference at the call
-site, not a missing capability.
-(b) **A format-spec sibling of `toString`** — `format(self: f64, spec: string)` taking a
-mini-language (`"+.1f"`), the way Python and Rust do. One export covers precision, sign, width
-and fill forever, and the spec string is the same one every reader already knows. Against: the
-spec is parsed at RUNTIME from a string VL cannot check, so a typo is a wrong number rather
-than a compile error — in a language whose whole posture is that a refusal is loud, that is the
-wrong trade for a formatting call.
-(c) **Interpolation-level precision** — `"\{x:.1f}"`, checked at compile time. The strongest
-answer and the most expensive: it puts a second grammar inside the interpolation hole, which
-the parser, the formatter and the LSP all have to carry, and it is unreachable from a value
-already in a variable unless (a) exists underneath it anyway.
-
-**Peers.** Python `f"{x:+.1f}"` and `format(x, '+.1f')` (spec mini-language, runtime-parsed).
-Rust `format!("{:+.1}", x)` (spec, but COMPILE-time checked by the macro). JS
-`x.toFixed(1)` (method, no sign or width) plus `Intl.NumberFormat` for the rest. Go
-`fmt.Sprintf("%+.1f", x)` (runtime spec). So the split is: the two languages with a macro or a
-checker put the spec in the literal; the one without a macro exposes a method.
-
-**Recommendation: (a), `toFixed`.** VL has no macro, so (b) buys the spec's expressiveness at
-the price of moving a formatting mistake from compile time to runtime, which no other decision
-in std has been willing to do. (c) is the right END state and (a) is a strict subset of it —
-`"\{x:.1f}"` would desugar to `toFixed(x, 1)` — so building (a) now costs nothing that (c)
-would have to undo, and it unblocks the port lane immediately. The one thing (a) must decide
-before it is permanent is what `toFixed(x, 1)` does for a non-finite `x`: `"NaN"` / `"Infinity"`
-matching `toString`, not an error, because a formatter that can fail gives every call site a
-second error channel.
-
-### script-self-location — how does a VL program know where it is, or where it was run from? — raised 2026-09-07
+Parked by the coordinator (a std feature); the recommendation below stands.
 
 **It cannot do either.** `std:args`'s `programArgs()` is documented as "Index 0 is the FIRST
 user argument — the program name is not in the list", so argv[0] is unreachable by design.
@@ -1334,7 +682,9 @@ question it does not actually answer. (d) is the honest interim and should be WR
 the ported script's header either way — a ruling for (c) does not make (d) wrong, it makes it
 temporary.
 
-### script-stderr — how does a VL program say something that is not its output? — raised 2026-09-07
+### script-stderr — how does a VL program say something that is not its output? — PARKED, coordinator 2026-12-04
+
+Parked by the coordinator (a std feature); the recommendation below stands.
 
 **It cannot.** `print` is the whole output surface and it goes to stdout: the seven
 `__print_*__` imports are the only sinks the emitter declares, and all three hosts route them
@@ -1382,107 +732,17 @@ any module. (b) buys a smaller table with ambient state, which is the trade this
 refused everywhere else. (d) is what the port does today by printing to stdout, and the reason
 this entry exists.
 
-### fs-directory-mutation — may a VL program make, empty or remove a directory? — raised 2026-09-07
+### fs-directory-mutation — may a VL program make, empty or remove a directory? — CLOSED as shipped, coordinator 2026-12-04
 
-**It cannot do any of the three.** `std:fs` reads directories (`listDir`) and reads and writes
-files, and that is the whole surface: there is no `mkdir`, no `remove`, no `rename`, and no
-temp-directory primitive. Writing into a directory that does not exist is `ENOENT` — measured,
-`writeTextFile("/tmp/vl-probe-dir-xyz/a.vl", …)` answers
-`fs.writeFile …: ENOENT (no such file or directory)` — so a program cannot create the place it
-would write to.
+Closed by the coordinator: shipped as `std:fs` `ensureDir` and `removeTree`. Full entry: [open-rulings.md at `0136e6f99b47`, line 1385](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1385).
 
-**The witness is the second script the dogfooding lane ports, and this one BLOCKS it.**
-`scripts/check-filed-witnesses.vl` grades every inventory row by writing its `Repro:` block to
-a **fresh temp directory** and running `vl` there. **Eight rows across the two inventories carry
-a multi-file witness** — D1120, D1191, D1519, D1571, D1585, D1598, D1651 and D1654, the
-`// file: <name>.vl` form, added because a merge-time registry collision between two modules
-cannot be spelled in one file — and each needs its own private directory, because the imports
-inside the witness are relative (`import { x } from "./a"`) and the file therefore has to be
-named `a.vl` beside the entry. The names are the WITNESS's,
-not the grader's, so they cannot be prefixed to avoid collision without editing the program
-the script exists to run verbatim.
+### text-pattern-matching — does VL get a pattern language, or is character scanning the answer? — RULED (a), coordinator 2026-12-04
 
-The flat route-around is unsound under this repo's own rules. Writing every witness into one
-directory that already exists (`/tmp`) works for a single sequential run — measured, the write
-and the read-back both succeed — and breaks the moment two graders overlap, because both want
-`a.vl` at the same path. CLAUDE.md allows **six concurrent worktree agents**, each of which may
-run `gate.sh`, and `filed witnesses` is one of its rows.
+Ruled by the coordinator (the owner may overrule): character scanning, the intended shape; `std:str`'s header already says "No regex and no pattern arguments". Full entry: [open-rulings.md at `0136e6f99b47`, line 1442](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1442).
 
-**Options.**
-(a) **`makeDir(path): IoResult` and `removeDir(path): IoResult`** (plus `removeFile`), a host
-import each, landing in all three hosts the way the process floor did. Smallest surface that
-unblocks the port. Leaves the caller to invent a unique name, which it cannot do — see (c).
-(b) **A temp-directory primitive** — `makeTempDir(prefix): string | IoError`, the host doing
-what `mkdtemp(3)` does, plus `removeDirAll`. One export answers the uniqueness question and the
-cleanup question together, and it is what every peer's stdlib offers for exactly this job.
-Against: it is a narrower promise than (a) and a program that wants a NAMED directory still
-cannot make one.
-(c) **Both**, with (b) written in terms of (a) plus a source of uniqueness. VL has none today:
-there is no pid, no clock in std (`nowMillis` is a user `extern`, not std), and no random. So
-(a) alone does not actually unblock the port — the caller cannot name a directory no other
-process will pick.
-(d) **Nothing: the grader keeps its eight multi-file rows in Python.** Then the port cannot be
-switched over, which is the state this ruling exists to end.
+### process-run-timeout — can a VL program bound how long a child runs? — PARKED, coordinator 2026-12-04
 
-**Peers.** Python `os.mkdir` / `tempfile.mkdtemp` / `shutil.rmtree`. Rust `fs::create_dir_all`
-/ `fs::remove_dir_all` (and `tempfile` as a crate, not std). Go `os.MkdirTemp` / `os.RemoveAll`.
-Deno `Deno.mkdir` / `Deno.makeTempDir` / `Deno.remove`. Every one has both halves, and three of
-the four put the temp-directory maker in the standard library rather than leaving it to be
-composed — because composing it needs a uniqueness source the language must also supply.
-
-**Recommendation: (b) first, then (a).** `makeTempDir` is the one the scheduled port needs, it
-answers uniqueness and cleanup in a single export, and its host implementation is one syscall
-that already exists on every platform. `makeDir`/`removeDir`/`removeFile` are the general
-answer and should follow, but they do not unblock anything on their own. Both are `std:fs`
-additions and host imports, so both take the `std-api-reviewer` pass and land in
-`scripts/vl-host/src/main.rs` and a refusal in
-`tests/support/runWasm.ts` — a `string` result crosses as a `u8[]`, the same V8 wall the rest
-of the floor meets.
-
-### text-pattern-matching — does VL get a pattern language, or is character scanning the answer? — raised 2026-09-07
-
-**There is none.** No regex literal, no `std:regex`, and nothing in `std:str` above
-`startsWith` / `endsWith` / `indexOf` / `lastIndexOf` / `split` / `replace` / `trim` /
-`padStart` / `padEnd`. A VL program that recognises a shape in text writes the scan by hand.
-
-**The witness is the same script, and here the finding is that this is NOT a blocker.**
-`scripts/check-filed-witnesses.vl` spells seven patterns with `re` — the row heading and its
-id suffix grammar (`D661A`, `D804b`, `D1009-N`), the row-shaped-heading population counter,
-the any-heading row terminator, the `// file:` marker, the inventory-split source marker, and
-the parse-error status phrase. **All of them are hand-writable, and the hard one was
-measured**: a VL row parser with no regex reads `docs/internals/inventory/D1865.md` and agrees
-with the Python on the id, the status line, the repro's line count and its first line. The
-heading scanner is fifteen lines of character walking where `re` is one line.
-
-So this ruling is about COST and about what the next twenty ports pay, not about whether the
-lane can proceed. The seven patterns are perhaps 120 lines of VL that `re` writes in seven,
-and every one of them is a place a future author can get the scan subtly wrong where a regex
-would have been reviewable at a glance.
-
-**Options.**
-(a) **Nothing — character scanning is the answer**, and `std:str` grows the specific helpers
-ports actually reach for (a `contains`, a `splitOnce`, a `stripPrefix`). Cheapest, honest, and
-it keeps the language small; the cost is paid once per pattern, forever.
-(b) **`std:regex` over a restricted syntax** — literals, classes, anchors, `*`/`+`/`?`,
-alternation, one capture group form. A real subsystem: a parser, a matcher, and a decision
-about backtracking. It is the answer every peer has, and it is also the largest single std
-module anyone has proposed here.
-(c) **A pattern LITERAL in the language**, checked at compile time, so a malformed pattern is a
-compile error rather than a runtime one — the direction VL's posture (a refusal should be loud
-and early) actually points. Much the most expensive: it puts a second grammar in the lexer.
-
-**Peers.** Python `re`, Rust `regex` (a crate, not std — deliberately), Go `regexp`, JS
-literals in the language. Rust is the interesting one: it kept regex OUT of std precisely
-because the engine is a subsystem with its own release cadence, and VL has no package
-ecosystem to put it in instead.
-
-**Recommendation: (a) for now, and say so out loud in `std:str`'s header** so a port author
-knows the scan is the intended shape rather than a gap they should wait out. Revisit (b) when
-a port needs a pattern that is not a fixed prefix, suffix or separator — none of the seven in
-this script is. (c) is not worth a lexer change for a capability (a) covers at the cost of
-lines rather than of expressiveness.
-
-### process-run-timeout — can a VL program bound how long a child runs? — raised 2026-09-07
+Parked by the coordinator (a std feature); the recommendation below stands.
 
 **It cannot.** `runProgram(cmd, args)` waits for the child to finish and there is no third
 argument, no `kill`, and no way to interrupt it. A child that loops runs forever and takes the
@@ -1526,27 +786,13 @@ channel `std:process` already uses, so a caller branches on `code` exactly as it
 missing binary. (c) is what the port would have to do in the meantime and should be written
 into its header if it ships before this is ruled.
 
-### property-access — should VL have getters, and how does SIMD read a lane? — raised 2026-09-22
+### property-access — should VL have getters, and how does SIMD read a lane? — CLOSED as built, coordinator 2026-12-04
 
-SIMD S3 (#3015) shipped neither O3 lane-read spelling. `f32x4(…).x` gives `member access '.x' on
-non-object F32x4`, and a std `laneF32x4(v, i)` cannot pass a literal `i` on to the intrinsic.
-The full write-up is `docs/internals/property-access-design.md`, with nine questions (F1–F9).
-The two that decide the rest:
+Closed by the coordinator: built, as the `std/simd.vl` getters (`property-access-design.md`). Full entry: [open-rulings.md at `0136e6f99b47`, line 1529](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1529).
 
-- **F1, getters at all.** *Recommend* declared, nominal-only, read-only getters
-  (`get x(self: F32x4): f32`), resolved only through the receiver type's own module. The body
-  is CHECKED: loop-free, allocation-free and effect-free, calling only intrinsics and other
-  getters, and using only types whose rep never boxes (F8, F9; relaxed later by
-  `docs/internals/function-effects-design.md`). Reject implicit parenless calls, because they would settle the `c.area` bound-value question
-  (`ROADMAP.md`, B14) as a side effect.
-- **F2, structural participation.** *Recommend* never. In VL `{ x: f32 }` is a WasmGC layout,
-  it permits writes and it is a narrowing place, and a getter is none of the three.
+### scope-exit-cleanup — how does a VL block run code on every exit? — PARKED, coordinator 2026-12-04
 
-**Nothing waits on the ruling.** A `lane(self, i: 0 | 1 | 2 | 3)` literal-union ladder in std
-needs no compiler change. It is range-checked at compile time and folds to one
-`f32x4.extract_lane` at `-O`/`-O3` (doc §A7).
-
-### scope-exit-cleanup — how does a VL block run code on every exit? — raised 2026-09-23
+Parked by the coordinator until someone writes a design doc.
 
 **A language build item, filed by owner ruling.** `docs/internals/fs-streaming-design.md` §6
 Q1 was RULED (owner, 2026-09-23): `std:fs` gets **no file handle until VL has scope-exit
@@ -1581,43 +827,7 @@ additive syntax.
 
 ### boolean-into-i32 — should a `boolean` value keep flowing into an `i32` slot as `1`/`0`? — raised 2026-09-29 — **RULED (c), 2026-09-29**
 
-**Ruled (c) by the owner on 2026-09-29, and landed:** the A7 coercion is retired at every
-position, and `as` converts a `boolean` to every numeric target (`i32`, `u8`, `i64`, `f32`,
-`f64`) as 1 or 0, exactly, so no `as` mode can fail. The refusal names the conversion. The
-rationale, the choice of targets and the measured price (194 corpus cells on the landing's
-master) are DECISIONS.md §"A `boolean` is never a number; `as` converts it"; D3218 and D2628
-are closed by it. The question as it was put:
-
-**A language ruling, not a defect.** D3218 was filed as a soundness hole: `const aa: boolean =
-true` then `f(aa)` into `f(x: i32)` checks clean and prints `2`. That is the A7 coercion
-(`2ac5805a2`, #152): a `boolean`-typed VALUE is accepted wherever the destination is exactly
-`i32` (binding, argument, return, field, element, push, store), as `1`/`0`, and a bare
-`true`/`false` literal is refused. The `u8` element slot takes a `boolean` value the same way.
-It is pinned by six fixtures (`tests/cases/types/boolean-to-i32*.vl`,
-`tests/cases/arrays/joined-element-adopts-the-annotated-list.vl`, and three
-`tests/cases/generics/*-at-pin-keeps.vl`), and DECISIONS.md cites it three times as a rule the
-generic pins must keep. The checker is doing what the design says.
-
-**The price of retiring it**, measured by deleting the arm on master `94670f728` (lane BI):
-156 distilled-corpus cells go `runs` → `loud check reject`, every one in a grid built to
-exercise A7 (`d591` 54, `d581` 28, `d551` 24, `d572` 16, `d591t` 16, `d532x` 8, `d581o` 4,
-`d582s` 4, `d572o` 2), and every refusal names `boolean` against `i32`. The six fixtures above
-flip. No line of `compiler/`, `std/`, `scripts/`, or plumb's 507 units (`out/vl-hd`, `src`,
-`tools`) relies on it, and the compiler self-compiles unchanged without it.
-
-**Options.**
-(a) **Keep it** (today). The one crossing between the two scalar families; it costs nothing
-at runtime and saves `if b { 1 } else { 0 }` when counting.
-(b) **Retire it**, refusing in the literal's words (`argument 1: expected i32, got boolean`),
-and retire the `u8` element's `boolean` arm with it. `b as i32` is refused today (`as`
-supports numeric conversions only), so the only spelling left would be the `if`.
-(c) **Retire it and let `as` convert** `boolean` to `i32`/`u8`, so the conversion is written
-where it happens.
-
-**Recommendation: (c).** Implicit crossings are what VL avoids everywhere else (a lossless
-`i32` into `f32` is refused because it can round), a `boolean` that silently becomes a count
-is the confusion a type exists to catch, and nothing outside A7's own grids and fixtures uses
-it. (b) without (c) leaves no short explicit spelling.
+Recorded in DECISIONS.md §"A `boolean` is never a number; `as` converts it". Full entry: [open-rulings.md at `0136e6f99b47`, line 1582](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1582).
 
 ### set-call-before-later-lambda — is a call through a function set typed by members written after it? — raised 2026-12-03
 
@@ -1810,108 +1020,23 @@ Kept so the same 22 are not re-swept. `ALREADY-RULED` = the answer exists elsewh
 
 ### `optimizer-location` (refactor plan L10) — RULED 2026-10-13: (A), the optimizer is a VL pass
 
-**Ruling (owner, 2026-10-13, (A)).** `-O` becomes a VL compiler pass for every host, so the
-Deno and playground hosts gain it. The Rust optimizer retires after a byte-identical,
-rung-by-rung port. The plan is `docs/internals/optimizer-in-vl.md`.
+Full entry: [open-rulings.md at `0136e6f99b47`, line 1811](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1811).
 
 ### `-O`/`-O3` without `wasm-opt` — RULED 2026-08-03, shipped as #1339
 
-**Ruling: it is a HARD ERROR.** `vl build -O3` used to print a note, write the UNOPTIMIZED module and
-exit 0. That is reversed: `-O`/`-O3` are never implied, so reaching the optimizer means the caller
-typed the flag, and silently handing back an unoptimized module makes every downstream check believe
-it got an optimized one. The failed build also removes the output file, so a caller that ignores the
-exit status cannot find a misleading artifact either.
-
-**The distinction that makes it safe:** a DEFAULT build never invokes `wasm-opt`, so a toolchain
-without binaryen still builds everything that did not ask to be optimized. That inverted control is
-now its own test.
-
-This supersedes the "a missing `wasm-opt` stays a soft no-op" clause of webcraft P1.3. The deciding
-evidence was that the workaround already existed in TWO places (`bench/run.sh` and the six
-`selfhost_native_opt` tests both hand-guard against it) — a default needing to be guarded in two
-independent places is the wrong default. It had already produced published `-O3` timings that were
-re-runs of the `-O0` module.
+Full entry: [open-rulings.md at `0136e6f99b47`, line 1817](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1817).
 
 ### `getF32At(base, length, i)` — SHIPPED 2026-08-24; the standing recommendation against it rested on a premise that had since been refuted
 
-~~Not ruled, but the orchestrator's recommendation is on record so it is not re-analysed from
-scratch: **decline it, and fix the reload instead.**~~ **That recommendation is withdrawn, and the
-reason is a date.** It was written 2026-08-03 and its load-bearing sentence was *"the principled fix
-is ROADMAP B6b's backing-pointer LICM"*. B6b's LICM closed as a **measured negative — REFUTED** on
-2026-08-16 (`ffded4e5`, workboard C2; `ROADMAP.md` says so directly). So the alternative the
-recommendation deferred to no longer exists, and "wait for the compiler fix" became "wait forever".
-
-Two further claims in it were also checked and are false:
-
-- *"binaryen will not hoist immutable `struct.get`s"* — **the fields are not immutable.**
-  `compiler/emit_sections.vl` writes `wU8(1) // mutable` for every field of every declared struct,
-  unconditionally; the disassembly of a view module reads
-  `(struct (field (mut i32)) (field (mut i32)))`. And making them immutable by hand changes nothing:
-  a mutable-vs-immutable A/B at `--closed-world -O3 --gufa -O3` leaves the identical reload count.
-  Mutability was never the blocker.
-- *"§L6a's measured size tax — +162 bytes per width family on EVERY program importing
-  `std:buffer`"* — **measured zero.** Only imported names are emitted; a program importing
-  `Buffer` + `f32view` + `getF32` builds to 1609 bytes against both the old and the new `std/`.
-
-What remains of the recommendation is its real objection — "a second, uglier spelling every kernel
-author must learn" — and that one stands, is not dismissed, and is answered by scope rather than by
-argument: `v[i]` is still the default, these are the opt-in for a measured hot loop, and
-`std/buffer.vl`'s header says so in those words along with both things the tier gives up (the
-same-width pair can still be mismatched; `view4Base`'s construction check does not transfer).
-
-**What decided it:** the consumer asked. webcraft's A1 names the descriptor reload as "the only row
-that changes whether the port is worth doing", spells this exact function, and states no preference
-between it and the compiler fix that no longer exists. Measured on their own six-column kernel:
-24 `struct.get` per element → **0**, 6.345 → 1.964 ns/element, **3.23x with every bounds trap
-intact** — better than their own hand-hoisted twin, which dropped the fence to get 2.40x.
-
-Shipped with a brand the original filing did not consider: `f32base(v)` / `i32base(v)` mint a
-width-branded `F32Base` / `I32Base`, so `getF32At(i32base(iv), …)` is a named reject rather than a
-silent reinterpretation of four integer bytes as a float. Zero-cost (a newtype is erased before
-emit). `docs/internals/buffer-design.md` §M8.
+Full entry: [open-rulings.md at `0136e6f99b47`, line 1835](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1835).
 
 ### `O-release-rung-default` — RULED 2026-08-18: `-O3` stays
 
-**Ruling: keep `-O3` as the named release profile. Close the ask by PUBLISHING the split, not by
-flipping the rung.** `RELEASE_PASSES` is untouched.
+Full entry: [open-rulings.md at `0136e6f99b47`, line 1873](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1873).
 
-The three-rung sweep decides it once the rows are read at a materiality floor instead of counted.
-Computed from `bench/findings/three-rung-sweep.tsv` (46 rows, columns none / `-O` / `-O3`):
+### The binaryen inline budget (C3's second knob) — OPEN — re-opened 2026-10-11; coordinator ruling 2026-12-04: measure before adopting
 
-| | rows | extremes |
-|---|---|---|
-| `-O3` materially better (>5%) | **12** | `lambda-hot` **2.23x**, `dispatch-table` 1.43x, `mandelbrot` 1.28x |
-| `-O3` materially worse (>5%) | **4** | `sort-heap` **1.37x**, then 1.06x / 1.06x / 1.05x |
-| inside ±5% | 30 | — |
-
-The nominal 23/23 win/loss split that the filing leans on is noise: `-O3` wins materially three
-times as often as it loses, its largest win exceeds its largest loss, and three of its four losses
-are ~5%. One row, `sort-heap`, carries the entire case against, so it is documented as the named
-exception rather than being allowed to set the default.
-
-This satisfies ROADMAP `:353`'s standing instruction — *"Do not answer this ask with a single
-recommended flag until the per-program split is either fixed or documented as the answer"* — by
-taking the second branch. Remaining work is documentation, not code: add the `-O` column to
-`bench/results/summary.md` (still absent, `grep -c 'vl -O |'` → 0, so every `-O3` multiple in
-perf-landscape §3/§4 still reads as *versus unoptimised*), and record `sort-heap`'s shape in
-`cli-design.md`.
-
-**Direction, recorded because it changes how later perf work is graded:** optimization should
-eventually be internalized so it can be applied selectively — keeping wins where they are, avoiding
-regressions where they are not. That work is gated on whether it meaningfully improves **overall
-self-compile time**; per-function wins do not qualify. See the P9 note below, which is the first
-item this criterion decides.
-
-**Consequence for P9, which this ruling was blocking.** The filing parks P9 as un-schedulable
-because it is "worth ~5.6% at the default rung and exactly zero at `-O` and above". That framing
-assumed the compiler is an optimized artifact. It is not: `build/vl-compiler.wasm` is **1,224,039 B**,
-and the same module measures 918,258 B at `-O` / 919,547 B at `-O3` — the shipped seed is
-UNOPTIMISED, so the compiler runs at exactly the rung where P9 is worth 5.6%. P9 is therefore the
-first concrete instance of the internalization direction above, and 5.6% of self-compile is the
-number to judge against the "meaningfully" bar. Schedule it or drop it on that number; do not leave
-it parked.
-
-### The binaryen inline budget (C3's second knob) — RULED 2026-08-18: a flag, never a default
+PERF-4 measures `--flexible-inline-max-function-size 40` in RELEASE_PASSES after its same-module IR inliner PR (guest fuel, seed size, plumb-shape-cost); the coordinator rules on that measurement. If the IR inliner subsumes it, the knob is dropped.
 
 **Ruling: expose the inline budget as a build flag; do not put it in `RELEASE_PASSES`.**
 
@@ -1942,129 +1067,8 @@ never been built.
 
 ### `N5-variance-defaults-and-surface` (workboard C8) — RULED 2026-08-18: inferred, no surface
 
-**Ruling: the A8/A9 defaults are as the owner already wrote them; the surface is NONE in v1; there
-is nothing to migrate.** Parameters Inexact by default and values Exact (A8); `Readable`/`Writable`
-applied automatically during parameter inference (A9), with no spelling an author writes — i.e.
-`docs/guide/language-todo.md:15-20` is promoted from a TODO note to the decision.
-
-**The filing's framing is STALE and is corrected here.** It says the choice "decides which programs
-that type-check TODAY start failing". Measured at HEAD (2026-08-18), that population is empty of
-*working* programs — there is no spelling in which a subtype container reaches a supertype parameter
-and the program runs:
-
-| shape | at HEAD |
-|---|---|
-| `Cat[]` → `Animal[]`, writing body | loud reject (#1456's width gate) |
-| `Cat[]` → `Animal[]`, read-only body | loud reject — same gate |
-| same, un-annotated source | loud reject — same gate |
-| `i32[]` → `(i32\|null)[]`, writing body | `vl check` **rc 0**, then invalid wasm |
-| `i32[]` → `(i32\|null)[]`, read-only body | `vl check` **rc 0**, then invalid wasm |
-| `K[]` → `string[]` | `vl check` rc 0, then invalid wasm |
-
-So the feature splits, and only one half was ever this ruling's business:
-
-* **The Writable half is a free win.** `poke(xs)` pushing `null` into an `i32[]` is check-clean
-  invalid wasm today; Writable inference makes it a loud reject. Cells move UP a column, nothing
-  that works breaks.
-* **The Readable half is not blocked on this ruling at all** — it is blocked on REPRESENTATION.
-  `peek(xs)` reading an `i32[]` as `(i32|null)[]` is sound and the checker already agrees ("type-valid
-  … but not yet supported by codegen"); the emitter cannot express it, because the two are different
-  WasmGC array types with no conversion. Readable inference would accept more programs than the
-  emitter can build.
-
-**Why an annotation is wanted later, recorded so the reason survives the deferral:** with inference
-alone, variance becomes a property of a function's BODY, so adding a `.push` to a body silently
-breaks every caller and the error lands at the call site rather than at the change. That is an
-API-stability argument that only bites once there are cross-module consumers, and the annotation is
-additive — so it waits rather than being designed now.
-
-Unchanged by this ruling: the 55 residual cells (43 depth, 10 field-nested width) stay check-clean
-invalid wasm on purpose. Re-verified at HEAD — a field-nested width case with an annotated source
-emits an invalid module while the identical program with an un-annotated literal source **prints
-`c`**, so rejecting them would reject working code. That is a representation question, not a
-variance one.
+Full entry: [open-rulings.md at `0136e6f99b47`, line 1943](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1943).
 
 ### `function g() { return voidCall() }` — RULED 2026-08-18: allowed; `void` becomes a unit type
 
-**Ruling: allow it, as one of four consequences of making `void` a real type in the lattice.** Full
-rationale in `DECISIONS.md` (Types & semantics). In brief: keep the `void` spelling, treat it as a
-unit type, and therefore (a) `return <void expr>` in a void function lowers to `expr; return`;
-(b) function values are covariant in a void return, so `() => i32` is assignable to `() => void`;
-(c) a type parameter may instantiate at void and the monomorphizer emits an empty result;
-(d) void stays non-storable — no `void[]`, no `void | i32`, no void map value.
-
-**This was NOT purely a design-change request, which is why it is ruled rather than declined.**
-Probing it turned up a live check-clean-invalid-wasm cell with no pin and no doc mention:
-
-```vl
-function side() { print("hi") }
-function call<T>(f: () => T): T { return f() }
-call(side)          // vl check: clean
-                    // vl run:  Invalid input WebAssembly code at offset 305:
-                    //          type mismatch: current function requires result type [i32]
-                    //          but callee returns []
-```
-
-The `T = i32` control runs fine. So "keep rejecting" was never the free option: it would still
-require a check-time rejection at instantiation, which costs the ability to use any generic
-combinator with a void callback. Consequence (c) is the fix, and it is the same lowering (a) needs.
-
-Two things the ruling deliberately does NOT do. It does not unify `void` with `null` — `T | null` is
-the absence idiom in the errors-as-values design, so a void function returning `null` would make
-`if writeFile(p) == null` read as a failure check that is unconditionally true; no such
-void≡null decision was ever recorded, so this is a fresh call, not a reversal. And it does not
-weaken #1435's `void | i32` join gate: (d) keeps it, and re-justifies it as "unit has no
-representation" rather than an ad-hoc refusal.
-
-**Bonus closed by (b): the `done()` wart.** `beforeEach(() => { hits = hits + 1 })` fails today with
-`argument 1: expected () => void, got () => i32`, and `std:test` ships a void no-op `done()` purely
-as the documented workaround (`vl-test-design.md:166`, filed as a follow-up at `ROADMAP.md:746`).
-Void-return covariance retires both, without disturbing the assignment-is-an-expression rule that
-produces the `i32`.
-
-- **D14803, an argument only a union of type parameters admits.** RULED (owner) 2026-11-14: it
-  binds every candidate parameter to the argument's type (`F(5)` against `F<A, B>(v: A | B)` reads
-  as `F<i32, i32>(5)`), not refused as ambiguous. DECISIONS "A parameter a call leaves open is
-  `never`…" carries it.
-
-- **D16006(a), the dead arm of a covering test.** RULED (owner) 2026-11-14: the dead arm narrows
-  its operand to `never`, a true bottom (uses allowed), and the arm gets a warning; any-use-is-an-
-  error was not taken. DECISIONS "A dead arm narrows its operand to `never`…" carries it.
-
-
-- **D16047, an element type nothing writes.** RULED (owner) 2026-11-14 (a1): a collection whose
-  element no write fixes satisfies every `is T[]`; a write through a narrowing pins the element like
-  any write (a second element type is refused, as for direct writes). Read-only narrowing (a2) and first-test settling (c) were not
-  taken. DECISIONS "A collection whose element nothing writes fits every `is T[]`…" carries it.
-  Refined 2026-11-14: a write through a narrowing follows direct-write rules (a second type is
-  refused); an `is` that can never match is a **warning** whose branch reads the operand as `never`.
-  DECISIONS "An `is` that can never match is a warning…" carries it.
-
-- **D3431, a nested record that drops a field.** RULED (owner) 2026-11-16 (b): D4054 extends to
-  depth; an existing record is taken at its own type at any depth, no copy, and a write through the
-  annotated name must fit the real layout. (a), keeping depth under D2996 as a refusal, was not taken.
-  DECISIONS "Width subtyping reaches nested fields…" carries it.
-
-- **D16342, D16447, an annotated empty list through a parameter or a container.** RULED (owner)
-  2026-11-16 (a): the annotation fixes the element type wherever the value goes, so `is` answers by
-  type; an unfixed empty list still fits every `is T[]`. (b), emptiness once the value leaves its
-  binding, was not taken. Interim: a parameter reached by both a fixed and an open empty list is
-  refused until L2 S3. DECISIONS "An annotation fixes an empty list's element type…" carries it.
-
-- **D16494, a radix literal tree under `as% i64`.** DECIDED 2026-11-16 (a), under the owner's
-  delegation ("pick something sensible, aiming for consistency"): the tree folds exactly and `as%`
-  applies to the exact value. The 32-bit-pattern reading (b) was not taken. The narrower targets
-  follow the same rule, chosen under the same delegation: `as% i32`/`u8` wrap the exact value
-  (#8553). DECISIONS "A radix literal tree under `as%` is its exact value" carries it.
-
-- **D16801, D16747, slot-store precision and partial split sets.** DECIDED 2026-11-16 under the
-  owner's delegation: the slot store stays context-insensitive (a non-generic function's returned
-  container is unioned across callers; D16801 pins the one same-output mover), and a partial set
-  whose members split at a call is tagged by STORE class 2 rather than re-keyed after settle; #8640's
-  refusal covers it until then. DECISIONS "The slot store is context-insensitive…" carries it.
-
-- **D16689, an empty list literal under an explicit type argument.** DECIDED 2026-11-16 (a), under
-  the owner's delegation, following D16342: `g<i32>([])` fixes the literal's element at `i32`, so
-  `v is f64[]` is false. (b), emptiness because the literal itself carries no annotation, was not
-  taken. A literal whose element only another argument's binding settles keeps the emptiness
-  answer. DECISIONS "An explicit type argument fixes an empty list literal's element…" carries it.
+Recorded in DECISIONS "A dead arm narrows its operand to `never`…"; DECISIONS "A collection whose element nothing writes fits every `is T[]`…". Full entry: [open-rulings.md at `0136e6f99b47`, line 1987](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1987).
