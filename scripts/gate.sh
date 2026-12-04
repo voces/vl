@@ -162,9 +162,7 @@ row_mem() {
     "lint-self + fmt") echo 3600 ;;
     "distilled corpus") echo 4800 ;;
     "rep-fuzz") echo 1600 ;;
-    "fnval generator") echo 1200 ;;
     "oracle adoptions") echo 1200 ;;
-    "inst generator") echo 1200 ;;
     "typed generator") echo 1200 ;;
     "deno task test") echo 4300 ;;
     "plumb-shape cost") echo 1400 ;;
@@ -382,22 +380,15 @@ run "vl instruments tests"     bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-in
 # surface (scripts/seed-surface.sh), as ci.yml's `vl-seed` job runs them.
 run "vl seed tests"            bash -c 'bash scripts/seed-surface.sh || { echo "no seed surface change"; exit 0; }; bash scripts/vl-test.sh "$0" "$1" tests/vl-seed' "$VL" "$SEED"
 run "rep-fuzz"                 bash scripts/rep-fuzz-check.sh
-# THE FUNCTION-VALUE GENERATOR (review 2026-11-30 §4.5): `vl check` accepts ⇒ it builds and prints
-# what the oracle prints, over gen_fnval.ts's pairwise set of function-holding places (~2 CPU-s).
-# rep-fuzz's contract by axis tuple: only an emit refusal is baselined; a wrong value is filed and
-# listed in scripts/oracle/known/.
-run "fnval generator"          bash scripts/oracle/fnval-check.sh --gate
 # The oracle's two checker-sourced facts, whether a literal binding's adoption stood (D2996) and
 # the type a function with an unwritten parameter or result checked at: scripts/oracle/adoptions.txt
 # and fntys.txt against the compiler, over the @run cases that read them.
 run "oracle adoptions"         node scripts/oracle/oracle.ts cases --check-adoptions
-# Its twin over generic instances and union delivery (gen_inst.ts), against its own baseline; the
-# pairwise set reaches each census group substitution cannot express (A1, C2, C5, C6, C7).
-run "inst generator"           bash scripts/oracle/fnval-check.sh --gen inst --gate
-# The recursive, type-directed generator (gen_typed.ts) that replaces the two above: 600 pinned
-# programs whose function values and generic instances reach every holder by recursion, by the
-# same contract against scripts/oracle/typed-baseline.txt (~18 CPU-s).
-run "typed generator"          bash scripts/oracle/fnval-check.sh --gen typed --gate
+# THE TYPED GENERATOR (review 2026-11-30 §4.5): `vl check` accepts ⇒ it builds and prints what the
+# oracle prints, over gen_typed.ts's 600 pinned programs, whose function values and generic instances
+# reach every holder by recursion (~18 CPU-s). rep-fuzz's contract by cell: only an emit refusal is
+# baselined (scripts/oracle/typed-baseline.txt); a wrong value is filed and listed in known/.
+run "typed generator"          bash scripts/oracle/typed-check.sh --gate
 # FNREP R1's shadow gate, fast subset (fnrep-r1-plan §7): the three controls, then `lost` = 0 at
 # calls over a fixed 40-program sample covering every place kind. It builds the shadow compiler
 # (compiler/entry_tooling.vl, D18226), so it runs only when the diff from origin/master touches the

@@ -1,7 +1,7 @@
-// How often gen_typed's pinned set reaches each axis value of the generators it replaces
-// (gen_fnval.ts, gen_inst.ts). An axis value is reached by a program when its predicate over the
-// program's productions (gen_typed's tags) or its text holds. The retirement of those generators
-// waits on every value being reached at least 5 times (coordinator ruling, 2026-12-04).
+// How often gen_typed's pinned set reaches each axis value of the generators it replaced (the
+// retired gen_fnval.ts and gen_inst.ts; their axes are the tables below, every value kept). A value
+// is reached by a program when its predicate over the program's productions (gen_typed's tags) or
+// its text holds. Every value stays reached at least 5 times (coordinator ruling, 2026-12-04).
 //
 //   node scripts/oracle/typed_coverage.ts [--seeds "1 2 3"] [--count 200] [--check]
 // `--check` exits 1 while any value is under 5. A value with no predicate is one gen_typed has no
@@ -9,8 +9,6 @@
 
 import process from "node:process";
 import { generate, renderProgram } from "./gen_typed.ts";
-import * as fnval from "./gen_fnval.ts";
-import * as inst from "./gen_inst.ts";
 
 type Cell = { tags: Set<string>; src: string };
 type Pred = ((c: Cell) => boolean) | null;
@@ -77,11 +75,11 @@ for (const s of seeds) for (let k = 0; k < count; k++) {
 }
 
 let short = 0, values = 0;
-for (const [gen, axes, own] of [["gen_fnval", FNVAL, fnval.AXES], ["gen_inst", INST, inst.AXES]] as const) {
+for (const [gen, axes] of [["gen_fnval", FNVAL], ["gen_inst", INST]] as const) {
   console.log(`${gen} (${cells.length} gen_typed cells, seeds ${seeds.join(" ")})`);
-  for (const [axis, vs] of Object.entries(own)) {
-    const row = (vs as readonly string[]).map((v) => {
-      const p = (axes as Record<string, Record<string, Pred>>)[axis]?.[v];
+  for (const [axis, vs] of Object.entries(axes)) {
+    const row = Object.keys(vs).map((v) => {
+      const p = vs[v];
       const n = p ? cells.filter(p).length : 0;
       values++;
       if (n < 5) short++;

@@ -82,7 +82,6 @@ oracle_new_cells() {
       case "$cell" in
         ar_*) gen="node scripts/oracle/gen.ts /tmp/oc --seed $seed --count $COUNT" ;;
         da_*) gen="node scripts/oracle/gen_data.ts /tmp/oc --seed $seed --count $COUNT" ;;
-        ho_*) gen="node scripts/oracle/gen_hof.ts /tmp/oc --seed $seed --count $COUNT" ;;
         *) gen="scripts/oracle/fuzz.sh --seeds $seed --count $COUNT --gen rep --keep /tmp/oc"; path="/tmp/oc/cases/$cell.vl" ;;
       esac
       echo "✗ $verdict $cell"

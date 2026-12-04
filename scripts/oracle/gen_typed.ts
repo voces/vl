@@ -12,7 +12,21 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { Rng } from "./gen_hof.ts";
+
+// Mulberry32: a seed reproduces every draw, so a seed and an index reproduce a program.
+export class Rng {
+  private s: number;
+  constructor(s: number) { this.s = s; }
+  next(): number {
+    this.s = (this.s + 0x6d2b79f5) | 0;
+    let t = Math.imul(this.s ^ (this.s >>> 15), 1 | this.s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+  int(n: number): number { return Math.floor(this.next() * n); }
+  pick<X>(xs: X[]): X { return xs[this.int(xs.length)]; }
+  chance(p: number): boolean { return this.next() < p; }
+}
 
 // ---- types ----------------------------------------------------------------------------------
 

@@ -447,7 +447,7 @@ and on the corpus.
 
 ### 3.4 Grading against the generator
 
-The generator (lane 8's `scripts/oracle/gen_fnval.ts`, design
+The generator (lane 8's `scripts/oracle/gen_fnval.ts`, retired 2026-12-04 and replaced by `scripts/oracle/gen_typed.ts`; design
 [`refactor-notes/2026-11-30-fnval-generator-design.md`](refactor-notes/2026-11-30-fnval-generator-design.md)) is the acceptance set
 for R1 and R2 (#11060). For R1, run the shadow over the full filtered product (20,979 tuples,
 about 187 CPU-s per #11060) and join each tuple's oracle verdict with its classes' lines:
