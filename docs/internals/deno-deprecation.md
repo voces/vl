@@ -397,7 +397,7 @@ with the TS host). Split by subject:
   `pin-guard-census.ts`, `probe-rollback-census.ts`, `shared-instance-diff.ts`; the fuzz sweep
   runs `oracle/gen.ts`, `gen_data.ts`, `gen_hof.ts`. The rest (`render-parse-origins.ts`,
   `oracle/fnval_report.ts`, `radix-float-grid.ts`, `syntax.ts`, `t25.ts`,
-  `std-math/run-v8.ts`) are referenced by no gate or test. `arm-set-census.ts`, `fn-coverage.ts`,
+  `std-math/run-v8.ts`, `fn-coverage.ts`) are referenced by no gate or test. `arm-set-census.ts`,
   `inst-attrib.ts`, `shared-instance-probe.ts` and `perf/{lsp-keystroke,oracle-abi-probe}.ts`
   were deleted in #11801 (in git history).
 - RETIRED already: `build-binary.ts`→native `build-binary.sh`; `smoke-binary.ts`, `perf*.ts`,

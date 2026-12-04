@@ -123,9 +123,9 @@ source of truth, this is a copy of it.
 | `deno-test-overhead.sh` | The fixed cost of a `Deno.test` case, and of a `deno test` process. | |
 | `guest-profile.sh` | Guest-profiles a compile and ranks by SELF time, building the `--names` seed once and reusing it. | |
 | `host-load-costs.sh` | What each host pays to get the seed executable, and the deep-`is` gate's own witness. | |
-| `lsp-keystroke.ts` (removed in #11801; in git history) | One LSP keystroke in two views (RAW push vs CHECKER incremental); read the ratios, not the wall times. | |
+| `lsp-keystroke.ts` | One LSP keystroke in two views (RAW push vs CHECKER incremental); read the ratios, not the wall times. | |
 | `module-graph-check.sh` | The cost of ONE module-graph check — what the LSP pays per keystroke (`check` then `lint`). | |
-| `oracle-abi-probe.ts` (removed in #11801; in git history) | Where the corpus oracle's seconds go, split by cost centre (intake, `checkSrc`, `lintSrc`, `compileSrc`, read-back, V8 run). | |
+| `oracle-abi-probe.ts` | Where the corpus oracle's seconds go, split by cost centre (intake, `checkSrc`, `lintSrc`, `compileSrc`, read-back, V8 run). | |
 | `oracle-shard-spike.sh` | Spikes sharding the corpus oracle's one test file across concurrent processes, to size what splitting it would buy. | |
 | `parallel-jit-storm.sh` | Whether the ci-native step pays N concurrent seed JITs at its start. | |
 | `per-file-time.sh` | Per-FILE cost of the ci-native suites, one `deno test` process at a time (serial, so contention doesn't inflate it). | |
@@ -135,20 +135,20 @@ source of truth, this is a copy of it.
 | `profile-callers.vl` | Charges every sample whose leaf is a `__` runtime helper to its first non-helper ancestor, with a column per helper, to find who pays for `__str_eq__` and the map probes. | |
 | `profile-phases.vl` | Attributes a `VL_PROFILE_GUEST` profile to the module pipeline's PHASES rather than its functions. | |
 | `seed-jit-cost.sh` | COLD vs WARM: what a `vl` process pays to get the seed executable (Cranelift JIT vs `.cwasm` deserialize). | |
-| `seed-sections.sh` (removed in #11801; in git history) | Section sizes of the seed, and its growth over the last N days of master. | |
+| `seed-sections.sh` | Section sizes of the seed, and its growth over the last N days of master. | |
 | `string-build-bench.sh` | What `s = s + piece` in a loop costs today against std's code-point builder; doubling N reads the complexity class. | |
 | `string-concat-sites.vl` | Counts the two O(n²) string-concatenation shapes in `compiler/*.vl` + `std/*.vl`. | |
 | `vl-fixed-cost.sh` | The FIXED cost of one `vl` process: argv-only, a warm `.cwasm` deserialize, and a cold JIT of the seed. | |
 
-## Which functions a corpus never runs: `scripts/fn-coverage.ts` (removed in #11801; in git history)
+## Which functions a corpus never runs: `scripts/fn-coverage.ts`
 
 Exact, not sampled. It instruments a `--names` seed with binaryen's `--log-execution`, drives
 `compileSrc` over each program from Deno with the module graph loaded, and lists the functions no
 logged id fired in, by module:
 
     vl build compiler/entry.vl --names -o /tmp/names.wasm
-    deno run -A scripts/fn-coverage.ts (removed in #11801) --names /tmp/names.wasm --jobs 4 --out /tmp/never.json
-    deno run -A scripts/fn-coverage.ts (removed in #11801) --names /tmp/names.wasm --matrix --jobs 4
+    deno run -A scripts/fn-coverage.ts --names /tmp/names.wasm --jobs 4 --out /tmp/never.json
+    deno run -A scripts/fn-coverage.ts --names /tmp/names.wasm --matrix --jobs 4
 
 `--matrix` adds the capability-matrix templates' cell programs, generated with
 `capability-matrix.vl --generate` (written, not graded); the tree holds those only as templates.
