@@ -128,6 +128,7 @@ import {
   holeChoiceArmCstrsIn,
   holeDeclCstrsAt,
   holeDeclCstrsBind,
+  holeFnArgOpenRow,
   holeFnArgUnionRetTy,
   holeLambdaDefers,
   holeLambdaSeedTy,
@@ -1580,6 +1581,49 @@ function adoptLambdaRetBindAt(
   return 0
 }
 
+// Un-annotated lambda `a`, checked at closed `at`, handed to hole `holeTy` that the callee hands on
+// to a generic's open function parameter (`holeFnArgOpenRow`): typed at that parameter bound from
+// its returns (`adoptLambdaRetBindAt`), or left at `at` when the binding does not close it.
+function holeHandOnAdopt(calleeFn: i32, holeTy: i32, a: i32, at: i32): i32 {
+  const lx = parenPeelIx(a)
+  const ln = if lx >= 0 && lx < P.nodes.length { nodeAt(lx) } else { null }
+  if !(ln is FuncDecl) || ln.fnTyParams.length > 0 || ln.fnRet >= 0 {
+    return at
+  }
+  if at < 0 || at >= T.tys.length || !(tyAt(at) is TyFunc) || tyHasTyVar(at) {
+    return at
+  }
+  const ci = holeFnArgOpenRow(calleeFn, holeTy)
+  if ci < 0 { return at }
+  const r = bndAt(BND_ARG, ci)
+  const gd = fnDeclIx[r.s] ?? -1
+  const g = if gd >= 0 && gd < P.nodes.length { nodeAt(gd) } else { null }
+  if !(g is FuncDecl) || g.fnTyParams.length == 0 { return at }
+  if r.a < 0 || r.a >= T.tys.length { return at }
+  const lf = tyAt(at)
+  const pf = tyAt(r.a)
+  if (
+    !(lf is TyFunc)
+    || !(pf is TyFunc)
+    || lf.fnParamTypes.length != pf.fnParamTypes.length
+  ) {
+    return at
+  }
+  let i = 0
+  while i < lf.fnParamTypes.length {
+    if !tySame(lf.fnParamTypes[i], pf.fnParamTypes[i]) { return at }
+    i = i + 1
+  }
+  nodeTySet(a, r.a)
+  adoptLambdaRetBindAt(a, r.a, g.fnTyParams, [], [])
+  const nt = nodeTyOf(a)
+  if nt < 0 || nt >= T.tys.length || tyHasTyVar(nt) {
+    nodeTySet(a, at)
+    return at
+  }
+  return nt
+}
+
 // Substitutes `names` by `tys` in the type of every node under lambda `ix`, which adopted an
 // expected type open in them: a literal stamped at `T | boolean` is built at the bound union.
 function lamSubstTys(ix: i32, names: string[], tys: i32[], top: boolean) {
@@ -2450,6 +2494,11 @@ function callFtyCheckArg(
       curFnDeclIx,
       parenPeelIx(args[i]),
     )
+  }
+  // A lambda at a hole the callee hands on to a generic's open function parameter takes that
+  // parameter as its expected type, as at a direct call (D18326).
+  if !inferQuiet && tyIsHole(params[i]) && cfn is Ident {
+    at = holeHandOnAdopt(fnDeclIx[cfn.identName] ?? -1, params[i], args[i], at)
   }
   // A function value at a hole the callee hands on to a generic's union-result function
   // parameter is delivered at that parameter's bound type (D10210).

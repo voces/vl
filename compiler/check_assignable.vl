@@ -3116,6 +3116,54 @@ function holeFnArgRetTy(
   return got
 }
 
+// The argument row by which `calleeFn` hands hole `holeTy` on, as its parameter's one use, to a
+// generic's function parameter whose result alone is open; every such row must give one type.
+// -1 for none, for rows that disagree, or for a parameter used anywhere else (D18326).
+export function holeFnArgOpenRow(calleeFn: i32, holeTy: i32): i32 {
+  const fn = if calleeFn >= 0 && calleeFn < P.nodes.length { nodeAt(calleeFn) } else { null }
+  if !(fn is FuncDecl) || holeTy < 0 || !tyIsHole(holeTy) { return -1 }
+  const hv = tyAt(holeTy)
+  if !(hv is TyVar) { return -1 }
+  let got = -1
+  let ci = 0
+  while ci < bndCount(BND_ARG) {
+    const r = bndAt(BND_ARG, ci)
+    if r.c == ACF_PLAIN && r.fn == calleeFn && tyVarNamed(r.on, hv.tvName) {
+      if !holeOpenFnRet(r.a) { return -1 }
+      if got >= 0 && !tySame(bndAt(BND_ARG, got).a, r.a) { return -1 }
+      got = ci
+    }
+    ci = ci + 1
+  }
+  if got < 0 { return -1 }
+  let pi = 0
+  while pi < fn.fnParams.length {
+    if paramHoleName(fn.fnName, calleeFn, pi) == hv.tvName {
+      return if holeParamUses(fn.fnBody, fn.fnParams[pi]) == 1 { got } else { -1 }
+    }
+    pi = pi + 1
+  }
+  return -1
+}
+
+// Whether `t` is a function type with closed parameters and an open result.
+function holeOpenFnRet(t: i32): boolean {
+  const f = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if !(f is TyFunc) || f.fnRet < 0 || !tyHasTyVar(f.fnRet) { return false }
+  for q in f.fnParamTypes {
+    if tyHasTyVar(q) { return false }
+  }
+  return true
+}
+
+// How many reads of declaration `d` sit under node `ix`.
+function holeParamUses(ix: i32, d: i32): i32 {
+  if ix < 0 || ix >= P.nodes.length { return 0 }
+  let n = if nodeAt(ix) is Ident && identDeclOf(ix) == d { 1 } else { 0 }
+  for c in nodeChildren(ix) { n = n + holeParamUses(c, d) }
+  return n
+}
+
 // Whether the callee's body hands the lambda at hole `holeTy` on through a hole this call bound
 // to another hole, so the function type it takes is the enclosing function's pin to decide.
 export function holeLambdaDefers(
