@@ -1,0 +1,99 @@
+// INST's shadow keeps per-slot tables (compiler/inst_shadow.vl) that `instShadowReset` empties at
+// each prebuild through a hook the checker-state ratchet's walk cannot follow; the opt-out file
+// names this test as the proof the reset runs. On one compiler instance, a program's shadow rows
+// must not depend on the program compiled before it. The shadow compiler comes from
+// `$VL_SHADOW_COMPILER` (sweep's fnrep-shadow job builds it); without it the test is skipped.
+
+import { fail, it, itSkip } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { getEnv } from "std:env"
+import { indexOfFrom, isAsciiDigit, join, split, startsWith } from "std:str"
+import { sort } from "std:array"
+import { env, runIn } from "../vl/support/harness"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+// A holds many hole slots; B holds a slot whose own build declines, so its rows read the slot's
+// recorded rows without B writing them, and A's would show through a reset that did not run.
+const A = root() + "/tests/cases/functions/hole-fn-use-order-permutations.vl"
+const B = root()
+  + "/tests/cases/closures/error-record-if-joined-with-records-handed-to-hole-param-one-type.vl"
+
+function shadow(): string {
+  const v = getEnv("VL_SHADOW_COMPILER")
+  if v is string { return v }
+  return ""
+}
+
+// `rest` is `<digits>\t...`, the shape of an `[ir]` row's tail.
+function rowTail(rest: string): boolean {
+  let i = 0
+  while i < rest.length && isAsciiDigit(rest[i]) { i = i + 1 }
+  return i > 0 && i < rest.length && rest[i] == 9
+}
+
+// Each file's `inst hole` shadow rows, from one `vl check --batch --codegen` run over `files`.
+function rows(files: string[]): { [string]: string[] } {
+  const args = [
+    "env",
+    "VL_INST_SHADOW=2",
+    "VL_IR_SHADOW=1",
+    "VL_NO_COMPILE_CACHE=1",
+    env("VL_BIN"),
+  ]
+  for a in ["check", "--batch", "--json", "--codegen"] { args.push(a) }
+  for f in files { args.push(f) }
+  args.push("--compiler")
+  args.push(shadow())
+  const out: { [string]: string[] } = Map()
+  for f in files { out.set(f, []) }
+  const run = runIn(root(), args)
+  for line in split(decodeUtf8Lossy(run.stderr), "\n") {
+    if startsWith(line, "[ir] ") {
+      const body = line.slice(5, line.length)
+      const at = indexOfFrom(body, ": ", 0)
+      if at >= 0 {
+        const file = body.slice(0, at)
+        const rest = body.slice(at + 2, body.length)
+        const have = out.get(file)
+        if have is string[] && rowTail(rest) && rest.includes("inst hole") {
+          have.push(rest)
+        }
+      }
+    }
+  }
+  for f in files {
+    const v = out.get(f)
+    if v is string[] { sort(v, (a: string, b: string) => a < b) }
+  }
+  return out
+}
+
+const NAME = "inst shadow: a program's rows are the same after another program on one instance"
+
+function body() {
+  const alone: { [string]: string } = Map()
+  for f in [A, B] {
+    const r = rows([f]).get(f)
+    if !(r is string[]) || r.length == 0 {
+      fail(f + ": want inst hole rows (a shadow compiler), got none")
+    }
+    alone.set(f, join(r, "\n"))
+  }
+  for order in [[A, B], [B, A]] {
+    const got = rows(order)
+    const second = order[1]
+    const want = alone.get(second)
+    const have = got.get(second)
+    if want is string && have is string[] && join(have, "\n") != want {
+      fail(
+        "\{second} after \{order[0]}: want its rows alone\n\{want}\ngot\n\{join(have, "\n")}",
+      )
+    }
+  }
+}
+
+if shadow() == "" { itSkip(NAME, body) } else { it(NAME, body) }

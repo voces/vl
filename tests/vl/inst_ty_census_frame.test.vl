@@ -1,0 +1,110 @@
+// The type census reads a mono frame where emission does: the control for `inst_ty_census.vl`'s
+// frame reads. In `run<T>` of the fixture, the lambda's alias `g` is a node the three instances
+// share, and each instance's frame records it at its own signature; a census reading a frame at
+// the wrong id answers the column at all three. The census is the tooling compiler's
+// (`$VL_TOOLING_COMPILER`, which `scripts/tooling-surface.sh --run inst-census` passes); without it
+// that test is skipped, and the refusal test runs on the default seed.
+
+import { fail, it, itSkip } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { getEnv } from "std:env"
+import { includes, sort } from "std:array"
+import { join, split, startsWith } from "std:str"
+import { env, runIn } from "./support/harness"
+
+const FIXTURE = "tests/cases/closures/hole-fn-list-alias-in-generic-at-instance-type.vl"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+function tooling(): string {
+  const v = getEnv("VL_TOOLING_COMPILER")
+  if v is string { return v }
+  return ""
+}
+
+// `vl build FIXTURE --compiler <seed> -o /dev/null` from the checkout root with the census on.
+function census(seed: string): { code: i32, err: string } {
+  const r = runIn(
+    root(),
+    [
+      "env",
+      "VL_TY_CENSUS=1",
+      env("VL_BIN"),
+      "build",
+      FIXTURE,
+      "--compiler",
+      seed,
+      "-o",
+      "/dev/null",
+    ],
+  )
+  return { code: r.code, err: decodeUtf8Lossy(r.stderr) }
+}
+
+it(
+  "type census: the default seed refuses $VL_TY_CENSUS, naming the tooling compiler",
+  () => {
+    const r = census(env("VL_COMPILER_WASM"))
+    if r.code == 0 || !r.err.includes("needs the tooling compiler") {
+      fail(
+        "want a non-zero exit naming the tooling compiler, got \{r.code}\n"
+          + r.err,
+      )
+    }
+  },
+)
+
+// `frameown	n<node>	k<key>	live=<type>	column=<type>`: a shared node its frame records apart
+// from the template's column.
+function frameRead() {
+  const r = census(tooling())
+  if r.code != 0 { fail("want exit 0, got \{r.code}\n" + r.err) }
+  const nodes: string[] = []
+  const types: { [string]: string[] } = Map()
+  for line in split(r.err, "\n") {
+    const parts = split(line, ": ")
+    if parts.length >= 2 {
+      const f = split(join(parts.slice(1, parts.length), ": "), "\t")
+      if f.length >= 5 && f[0] == "frameown" {
+        let s = types.get(f[1])
+        if !(s is string[]) {
+          s = []
+          nodes.push(f[1])
+          types.set(f[1], s)
+        }
+        if s is string[] {
+          let col = f[4]
+          if startsWith(col, "column=") {
+            col = "live=" + col.slice(7, col.length)
+          }
+          if !includes(s, f[3]) { s.push(f[3]) }
+          if !includes(s, col) { s.push(col) }
+        }
+      }
+    }
+  }
+  const want = join(
+    [
+      "live=(boolean) => boolean", "live=(i32) => i32",
+      "live=(string) => string",
+    ],
+    " | ",
+  )
+  const got: string[] = []
+  for n in nodes {
+    const s = types.get(n)
+    if s is string[] {
+      sort(s, (a: string, b: string) => a < b)
+      got.push(join(s, " | "))
+    }
+  }
+  if !includes(got, want) {
+    fail("want a shared node read as " + want + "\n  got:\n" + join(got, "\n"))
+  }
+}
+
+const NAME = "type census: a shared node's frame read differs per instance"
+if tooling() == "" { itSkip(NAME, frameRead) } else { it(NAME, frameRead) }
