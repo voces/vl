@@ -92,6 +92,38 @@ filed the loop faces D18210 and D18213, D18211 (a null read at a wider number) a
 nullable record into a narrower nullable record, since closed). As in 2026-09, most ZERO rows are floors:
 a ZERO count says no corpus cell reaches the literal, not that the literal is live.
 
+## The 2026-12-04 audit: the 19 ZERO rows, each with a committed probe
+
+`goal-scoreboard.vl -- --sites` listed 19 ZERO literals on master `2533cc933` (lane ISSUES-8). Each
+got the plainest program its sentence forbids, one row per member of any list the sentence names.
+This time every covered site keeps its witness as a running probe, so the next audit re-grades
+it instead of re-deriving it.
+
+| site | probe | verdict |
+| --- | --- | --- |
+| `check_ty_relate.vl:778` `==` … has no lowering | `eq-list-of-records-non-flat-field.vl` | **LIVE**: D18415, a list of records with a nullable, list-of-lists or no field; the bare record compares |
+| `check_ty_relate.vl:806` `==` across element stores | `eq-nested-nullable-string-lists.vl` | **LIVE**: D18416, `(string \| null)[][]` against `string[][]`; one level down runs |
+| `check_leaf_steps.vl:2722` `print` of a union | `zero-print-boxed-scalar-union.vl` | RUNS |
+| `check_fit_rules.vl:9255` width-subtyping drop | `zero-record-width-subtyping-drop.vl` | RUNS |
+| `check_store_rep.vl:591`, `:701` `??` defaults in a literal | `zero-coalesce-default-in-literal-slot.vl` | RUNS |
+| `check_fit_rules.vl:2469` converting copy, nested field | `zero-converting-copy-nested-width.vl` | RUNS |
+| `check_fit_rules.vl:5804` a container's built row handed on | `zero-container-built-row-handed-on.vl` | RUNS |
+| `check_bind_adopt.vl:1051` fresh call record into a list | `zero-fresh-maker-record-in-list-literal.vl` | RUNS |
+| `check_relate_core.vl:7977` a choice whose results differ | `zero-hole-choice-results-differ.vl` | RUNS |
+| `check_relate_core.vl:1015` join read before the fill | `zero-if-join-filled-after.vl` | RUNS |
+| `wasmEmit.vl:23232` SIMD operand shape | `zero-simd-lane-ops.vl` | RUNS (a drift guard) |
+| `wasmEmit.vl:2456` numeric intrinsic as a capture | `zero-numeric-intrinsic-in-lambda.vl` | RUNS |
+| `wasmEmit.vl:2120` function-value signature | `zero-function-value-signatures.vl` | RUNS |
+| `ir_build.vl:3112` record field holding a fresh `Map()` of functions | `zero-record-field-fresh-map-of-functions.vl` | RUNS |
+| `wasmEmit.vl:33238` `__array_new__` fill | `zero-array-new-fill-kinds.vl` | RUNS |
+| `wasmEmit.vl:3963` internal null-test arm | `zero-null-test-kinds.vl` | RUNS (a drift guard) |
+| `emit_sections.vl:9154` "cannot yet lower" + reason | the `ir-*` probes | LIVE, already in `live-sites.json` |
+| `emit_sections.vl:9151` "cannot yet lower this code" | — | not reached by any plain program found: it needs an IR decline with an empty reason |
+
+Two neighbours refused at sites the audit did not list, both function storage (FNREP): `[inc,
+str]` read and called by index (`convert i32 -> str`), and a choice of a record field and a
+function (`no one signature`).
+
 ## The position matrix — `capability-matrix.vl`, one template, every position, both faces
 
 A capability is enforced in ONE place and served in MANY, so a fix is graded at every

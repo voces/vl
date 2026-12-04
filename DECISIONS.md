@@ -12549,6 +12549,48 @@ empty list answers per call.
 by both a fixed and an open empty list at one un-annotated parameter is refused loudly, naming the
 two calls; the refusal lifts with L2.
 
+## An empty list proven fixed answers `is` by a mark it carries (2026-12-04, coordinator ruled) — D18178, follows owner ruling (a) of 2026-11-16
+
+**The rule.** An empty list literal whose element type a write or an annotation provably fixes,
+under the program-wide write rule (D16047), is built with the fixed mark: length 0, capacity -1. An
+`is K[]` with no static answer that reaches an empty list fits it unless it carries the mark. One
+function handed both a list a later write fixes and a literal nothing writes then answers each call
+by its own list, the per-value answer owner ruling (a) ("An annotation fixes an empty list's element
+type wherever the value goes") asks for.
+
+```vl
+function t(a) { if a is f64[] { print(10) } else { print(0) } }
+function w(a) { a.push(true) }
+const xs = []
+t(xs)        // 0: a later write fixes xs at boolean
+w(xs)
+t([])        // 10: nothing writes this list
+```
+
+**The proof.** The mark is proven, never guessed: a literal is fixed when its binding carries an
+annotation naming no type parameter, or when a write (`push`, `add`, `set`, an element store)
+goes through its binding, an alias of it (`const ys = xs`) or a direct callee's parameter it is
+handed to, none of them ever reassigned. A write under `if xs is K[]` is at `K`, not at the
+binding's type, so it fixes nothing ([D4995](docs/internals/inventory/D4995.md) writes at the arm's own `K`;
+[D18428](docs/internals/inventory/D18428.md) is the price). Any other path proves nothing (a record field, a returned value,
+a list element, [D18423](docs/internals/inventory/D18423.md)), and an unproven list answers as before.
+
+**Why a fixed mark, not an open one.** Marking the lists nothing writes was built first and
+rejected: deciding "nothing writes" takes an analysis that must over-approximate, and an
+over-approximate one marks an open list written through a function another caller fixes
+(`idL(u) { return u }` with `const v: i32[] = idL(y)` elsewhere), so the open list's true answer
+turns false. A new wrong value, which the capability matrix showed in 23 cells. Marking only what is
+proven fixed costs a doubt the fix, never a new wrong value.
+
+**Why the capacity.** A module global's constant initializer writes the capacity anyway, where it
+cannot read a synthetic global: no global and no allocation per site. A push grows any list whose
+length reaches its capacity or passes it, and the grow treats a capacity at or below 0 as none, so
+a marked list grows as an unmarked one does.
+
+**The interim refusal stays.** Owner ruling (a)'s refusal of a parameter reached by both a fixed and
+an open empty list stands. Lifting it where the fixed partner is provable is a later change with its
+own ruling.
+
 ## A radix literal tree under `as%` is its exact value (2026-11-16, coordinator ruling) — D16494, follows "Exact constant arithmetic" (D3053)
 
 **The rule.** A tree of radix literals folds exactly, as every literal tree does under ruling A, and

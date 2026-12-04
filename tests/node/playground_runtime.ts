@@ -1,7 +1,7 @@
 // THE PLAYGROUND'S RUNTIME — `playground/src/runtime.ts`, the browser half of the playground's
 // Run path, over the shared JS imports (`compiler/vlHostImports.ts`). The two externs a browser
 // must answer for itself are pinned here: `std:random`'s entropy and `std:time`'s two clocks. The
-// same programs run on wasmtime and on `vl run --engine=node` in `tests/vl_std_random_test.ts`
+// same programs run on wasmtime and on `vl run --engine=node` in `tests/node/std_random.ts`
 // and `tests/vl_std_time_test.ts`; this file is the third host, the one a reader of the
 // playground gets.
 //
@@ -14,7 +14,7 @@ import { test } from "node:test";
 import { runWasmBytes } from "../../playground/src/runtime.ts";
 import { build, SKIP } from "./support/vl.ts";
 
-// `tests/vl_std_random_test.ts`'s BYTES_SRC: two 4,099-byte draws, their lengths, how often they
+// `tests/node/std_random.ts`'s BYTES_SRC: two 4,099-byte draws, their lengths, how often they
 // agree, and how many bits are set.
 const BYTES_SRC = `import { randomBytes } from "std:random"
 import { toString } from "std:fmt"

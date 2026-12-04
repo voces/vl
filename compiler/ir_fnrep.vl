@@ -2352,8 +2352,8 @@ export function irFnrepUnit(fnPos: i32, f: IrFn, declVar: {[i32]: i32}) {
   if gFnrepShadow == 1 {
     for kd, kv in declVar { unitDeclVar[srcNodeOf(kd)] = kv }
   }
-  // A tag dispatch's id temp is a function value whatever type it carries; marked before the
-  // walk, so the move that fills it joins.
+  // A tag dispatch's id temp and a closure's id are function values whatever type they carry;
+  // marked before the walk, so the moves through them join.
   tagIdVars = Map()
   for n in f.irNodes {
     if n is SLet && n.lRhs is RTagStash && n.lRhs.tgsV is OVar {
@@ -2362,6 +2362,7 @@ export function irFnrepUnit(fnPos: i32, f: IrFn, declVar: {[i32]: i32}) {
     if n is SEffect && n.efRhs is RTagStash && n.efRhs.tgsV is OVar {
       tagIdVars[n.efRhs.tgsV.ov] = true
     }
+    if n is SLet && n.lRhs is RCloTag { tagIdVars[n.lDst] = true }
   }
   if fnPos >= 0 && fnPos < fnStmts.length {
     const t = monoLamTplOf(fnStmts[fnPos])
@@ -2670,6 +2671,25 @@ export function declName(d: i32): string {
 // creation's place along the edges, to a fixpoint.
 export let reachKeys: string[] = []
 
+// Whether value calls `calls` are all at one signature.
+function oneCallSig(calls: i32[]): boolean {
+  for v in calls {
+    if vcSig[v] != vcSig[calls[0]] { return false }
+  }
+  return true
+}
+
+// Whether class places `ps` hold a field and every place with a storage today is a tag id.
+function tagFieldClass(ps: i32[]): boolean {
+  let field = false
+  for q in ps {
+    if placeKind[q] == "f" { field = true }
+    const t = todayOf(q)
+    if t != "" && t != "tag" { return false }
+  }
+  return field
+}
+
 // Whether place `q`'s storage today differs from class rep `rep` over members `msKeys`: a closure
 // against an id, or a tagged set other than the class's members (its indices would move).
 export function placeDiffers(q: i32, rep: string, msKeys: string[]): boolean {
@@ -2803,6 +2823,7 @@ let flipStarts: {[i32]: boolean} = Map()
 let flipStartsAll = false
 export let decHeldShape = 0
 export let decHeldKeyed = 0
+export let decServedField = 0
 export let decHeldReader = 0
 export let decHeldSharedSet = 0
 export let decHeldResult = 0
@@ -2864,6 +2885,7 @@ export function irFnrepRetype(): i32 {
   readsWalked = Map()
   decHeldShape = 0
   decHeldKeyed = 0
+  decServedField = 0
   decHeldReader = 0
   decHeldSharedSet = 0
   decHeldResult = 0
@@ -3053,6 +3075,29 @@ export function irFnrepRetype(): i32 {
     for q in ps {
       const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
       if u >= 0 && elabKeyAtPos(u) >= 0 { keyed = true }
+    }
+    // A keyed field class that is a tag id today and stays one keeps the key's reps: its calls,
+    // at one signature, dispatch over the class's members (`flipArms`), so a member written into
+    // the field is called. Calls at two signatures would convert an arm's result between them.
+    if (
+      keyed
+      && kind == "tag"
+      && !called
+      && tagFieldClass(ps)
+      && oneCallSig(calls)
+    ) {
+      decServedField = decServedField + 1
+      decWhy[r] = "served-field"
+      let ci = 0
+      while ci < callArms.length {
+        flipArms[flipCallKey(calls[ci])] = callArms[ci]
+        ci = ci + 1
+      }
+      for q in ps {
+        const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
+        if u >= 0 { units[u] = true }
+      }
+      continue
     }
     if keyed {
       decHeldKeyed = decHeldKeyed + 1
@@ -3631,6 +3676,20 @@ function flipCallKey(v: i32): i64 {
 // its negative position): member and unit pairs, flattened; [] for any other call.
 export function irFnrepFlipArms(fnPos: i32, call: i32): i32[] {
   return flipArms[keyNN("x", fnPos, call)] ?? []
+}
+
+// The members value call `v` dispatches over when its class is served (`served-field`), else [].
+export function servedCallMembers(v: i32): i32[] {
+  const r = find(vcPlace[v])
+  if (decWhy[r] ?? "") != "served-field" { return [] }
+  const arms = flipArms[flipCallKey(v)] ?? []
+  const ms: i32[] = []
+  let i = 0
+  while i < arms.length {
+    ms.push(arms[i])
+    i = i + 2
+  }
+  return ms
 }
 
 // Whether each typed node of `nodes` (node, frame pairs) reads, through the builder's reader, as

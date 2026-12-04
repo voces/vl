@@ -3370,7 +3370,7 @@ fn stage_program(
     //   4. … `lsp/src/wasmChecker.ts` (VS Code LSP + browser playground)
     // 3 and 4 were two hand-maintained copies until they lost the `export {` arm
     // #2182 added here; they are one module now. 1 and 2 cannot import it, so
-    // they stay MIRRORED — `tests/module_gate_agreement_test.ts` is the guard:
+    // they stay MIRRORED — `tests/node/meta/module_gate_agreement.ts` is the guard:
     // it extracts this gate's arm set from THIS SOURCE and fails when it drifts.
     let has_imports = source.lines().any(|l| {
         let t = l.trim_start();
@@ -5014,7 +5014,7 @@ fn report_program_fuel(store: &Store<()>) {
 
 /// The WASI preview1 errnos this host can answer, and the only place it states their
 /// numbers: every handler below names one of these, never a literal.
-/// `tests/vl_errno_agreement_test.ts` holds this block, `std/fs.vl` and the WASI
+/// `tests/vl/host_agreement.test.vl` holds this block, `std/fs.vl` and the WASI
 /// numbering in agreement, so a code added here or there without the other fails there.
 mod wasi {
     pub const EACCES: i32 = 2;
@@ -6300,6 +6300,8 @@ fn rmtree_refuses(
         || cwd.and_then(resolved).is_some_and(|w| w != real && w.starts_with(real))
 }
 
+/// `rmtree_root`'s refusals, one row per spelling a caller can pass (extra slashes, `.`, `..`, a
+/// link), with `home` and the cwd standing in as directories under a fresh temp dir.
 #[cfg(test)]
 mod rmtree_root_tests {
     use super::{rmtree_root, wasi};
