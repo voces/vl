@@ -578,11 +578,7 @@ function callSig(fnPos: i32, args: Opnd[], dst: i32, at: i32, never: boolean) {
   }
   let i = 0
   while i < ps.length {
-    if (
-      opRep(args[i]) != ps[i]
-      && !repNullRefFits(opRep(args[i]), ps[i])
-      && !vfStoresAs(ps[i], opRep(args[i]))
-    ) {
+    if !moveFits(opRep(args[i]), ps[i]) {
       return fail(
         6,
         at,
@@ -593,12 +589,7 @@ function callSig(fnPos: i32, args: Opnd[], dst: i32, at: i32, never: boolean) {
   }
   // A callee that never returns has no result: its call takes its consumer's rep.
   const noRet = never && repIsNoValue(vf.irSigRet[si])
-  if (
-    dst >= 0
-    && dst != vf.irSigRet[si]
-    && !vfStoresAs(dst, vf.irSigRet[si])
-    && !noRet
-  ) {
+  if dst >= 0 && !moveFits(vf.irSigRet[si], dst) && !noRet {
     return fail(6, at, "the result rep is not the callee's")
   }
   return 0
@@ -608,6 +599,36 @@ function kidAt(r: i32, i: i32): i32 {
   const ks = repNodeKids(r)
   if i < 0 || i >= ks.length { return -1 }
   return ks[i]
+}
+
+// The one relation a move obeys (rule 2): a value of rep `src` stands where rep `dst` is asked when
+// they are one rep, the bottom ref meets a nullable reference, both store at one valtype, or `dst`
+// is a ref niche whose inner takes `src`.
+function moveFits(src: i32, dst: i32): boolean {
+  return src == dst
+    || repNullRefFits(src, dst)
+    || vfStoresAs(dst, src)
+    || vfNicheTakes(dst, src)
+}
+
+// The rep right-hand side `r` leaves, fixed by its operands or its callee's signature, which its
+// destination must take (`moveFits`); -1 for one built at its destination's rep, or whose own arm
+// in `rhsCheck` relates the two.
+function rhsResultRep(r: Rhs): i32 {
+  return match r {
+    RCallRef => callRefResult(r)
+    RCallRefHead => opRep(r.chFn)
+    RCopy => opRep(r.cpV)
+    RAfterEffects | RArmUnbox | RAsHit | RAsTail | RAsUnion | RAsgParked | RAsgUnwiden | RAtomEq | RAtomSole | RAtomStr | RAtomWide | RAtomic | RBoxField | RBoxNarrow | RBundlePick | RCall | RCallHost | RCast | RCellGet | RCellNew | RCloTag | RClosureEq | RCoalAtomStr | RCoalStr | RCoerce | RDeadNever | RDeadNullTest | REnvDrop | REnvGet | REqHelp | RFieldNull | RFnId | RGetField | RGlobalGet | RHandPick | RHolderPick | RHoleOptBox | RIdentityEq | RInitProgress | RIsStaged | RJoinNull | RListCat | RListClear | RListCopy | RListEmpty | RListEmptyArms | RListEq | RListFitIs | RListFresh | RListGet | RListIsAcross | RListLen | RListNew | RListNewDefault | RListPop | RListPush | RListPushMany | RListSlice | RListStage | RLitArms | RMaFoldInit | RMakeClo | RMakeList | RMakeRec | RMapClear | RMapDelete | RMapEq | RMapFilter | RMapGet | RMapGetOr | RMapHas | RMapIter | RMapNew | RMapOp | RMapSet | RMemAccess | RMemOp | RNicheRead | RNulNicheEq | RNulNoneBox | RNulTest | RNullOf | RNumCast | RNumIntr | RNumIs | RNumUnionBin | RNumUnionConvert | RNumWiden | ROptRead | RPrimOp | RPrint | RPrintOpen | RRawOp | RRecCopyPure | RRecDown | RRecMember | RRecordFitIs | RRecover | RRel | RResultPick | RRetNull | RRetag | RSharedFieldSet | RSharedRead | RSimd | RSpread | RStage | RStashSet | RStrOp | RStrToAtom | RStrToAtomStaged | RStructEq | RTagClo | RTagIs | RTagOf | RTagStash | RTest | RToBox | RTruncSat | RUnionConcreteEq | RUnionEq | RUnionNumCrossEq | RUnionStage | RUnionStagedEq | RUnionVariantEq | RVariantChain | RVariantDiscrim => -1
+  }
+}
+
+// A closure call's result rep, its closure's; -1 for one that leaves none.
+function callRefResult(r: RCallRef): i32 {
+  if r.crVoid || r.crNever || r.crDrop { return -1 }
+  const cn = repNodeAt(opRep(r.crFn))
+  if !(cn is RClosure) || repNodeAt(cn.rcRet) is RUnsup { return -1 }
+  return cn.rcRet
 }
 
 // Rule 2: `r`'s operands and its result rep against destination rep `dst` (-1 for an effect).
@@ -681,8 +702,31 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       if r.crHead && !headRead(r.crFn, at) { return 0 }
       use(r.crFn, at)
       uses(r.crArgs, at)
-      if !(repNodeAt(opRep(r.crFn)) is RClosure) {
-        return fail(2, at, "call_ref of a non-closure")
+      const cn = repNodeAt(opRep(r.crFn))
+      if !(cn is RClosure) { return fail(2, at, "call_ref of a non-closure") }
+      if cn.rcParams.length != r.crArgs.length {
+        return fail(
+          6,
+          at,
+          "a call_ref's arguments are not its closure's parameters",
+        )
+      }
+      // An open parameter (`RUnsup`, a hole's `(?)->?`) is its call signature's (`crSig`), not a rep.
+      let i = 0
+      while i < r.crArgs.length {
+        if (
+          !(repNodeAt(cn.rcParams[i]) is RUnsup)
+          && !moveFits(opRep(r.crArgs[i]), cn.rcParams[i])
+        ) {
+          return fail(
+            6,
+            at,
+            "call_ref argument "
+              + i32ToStr(i)
+              + "'s rep is not its closure's parameter's",
+          )
+        }
+        i = i + 1
       }
       0
     }
@@ -690,9 +734,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       use(r.chFn, at)
       if !(repNodeAt(opRep(r.chFn)) is RClosure) {
         return fail(2, at, "call_ref head of a non-closure")
-      }
-      if dst != opRep(r.chFn) {
-        return fail(2, at, "a call_ref head is at its closure's rep")
       }
       0
     }
@@ -1463,13 +1504,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       0
     }
-    RCopy => {
-      use(r.cpV, at)
-      if opRep(r.cpV) != dst {
-        return fail(2, at, "a copy's rep is not its destination's")
-      }
-      0
-    }
+    RCopy => use(r.cpV, at)
     RToBox => {
       use(r.bxV, at)
       // A box planned at a union lands at a box.
@@ -3045,6 +3080,10 @@ function stmt(id: i32, prev: i32) {
         return fail(4, id, "defines no variable")
       }
       rhsCheck(n.lRhs, vf.irVars[d].vRep, id)
+      const rr = rhsResultRep(n.lRhs)
+      if rr >= 0 && !moveFits(rr, vf.irVars[d].vRep) {
+        return fail(2, id, "a result rep is not its destination's")
+      }
       const r = n.lRhs
       if r is RRawOp && r.rwOp == "push" {
         vfPushed.push(d)
@@ -3116,12 +3155,7 @@ function stmt(id: i32, prev: i32) {
       if g < 0 { return fail(2, id, "writes a global with no recorded rep") }
       // A source that stores as the cell's valtype (`vfStoresAs`) needs no coercion, nor does a
       // reference stored into its own ref niche (`vfNicheTakes`).
-      if (
-        opRep(n.gsSrc) != g
-        && !repNullRefFits(opRep(n.gsSrc), g)
-        && !vfStoresAs(g, opRep(n.gsSrc))
-        && !vfNicheTakes(g, opRep(n.gsSrc))
-      ) {
+      if !moveFits(opRep(n.gsSrc), g) {
         return fail(2, id, "a global store needs a coercion")
       }
       0
@@ -3264,13 +3298,7 @@ function stmt(id: i32, prev: i32) {
       }
       if n.rtHas {
         use(n.rtV, id)
-        if (
-          opRep(n.rtV) != vf.irRetRep
-          && !vfOpenTakes(vf.irRetTy, vf.irRetRep, opRep(n.rtV))
-          && !vfStoresAs(vf.irRetRep, opRep(n.rtV))
-          && !repNullRefFits(opRep(n.rtV), vf.irRetRep)
-          && !vfNicheTakes(vf.irRetRep, opRep(n.rtV))
-        ) {
+        if !moveFits(opRep(n.rtV), vf.irRetRep) {
           return fail(2, id, "a return's rep is not the result's")
         }
       }

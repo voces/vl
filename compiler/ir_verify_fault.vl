@@ -1,0 +1,92 @@
+// The verifier's fault-injection control (`$VL_TEST_FAULT=verify-move=<k>`, tests only): before a
+// built function is verified, one move of class `k` is made wrong in each function that has one,
+// so rule 2 must refuse it. 1 swaps a closure call's argument, 2 moves a closure call's result to
+// another rep and type, 3 swaps a returned value, 4 a direct call's argument, 5 a global store's
+// source; each swap takes a variable of another rep, so only the move is wrong.
+import {
+  IrFn,
+  OVar,
+  Opnd,
+  RCall,
+  RCallRef,
+  SGlobalSet,
+  SLet,
+  SReturn,
+} from "./ir"
+
+// Makes the first move of class `k` in `f` wrong, where `f` has one and a variable of another rep.
+export function irVerifyFault(f: IrFn, k: i32) {
+  let i = 0
+  while i < f.irNodes.length {
+    if faultAt(f, i, k) { return 0 }
+    i = i + 1
+  }
+  return 0
+}
+
+// Whether node `i` holds a move of class `k`, now made wrong.
+function faultAt(f: IrFn, i: i32, k: i32): boolean {
+  const n = f.irNodes[i]
+  if n is SLet {
+    const r = n.lRhs
+    if k == 1 && r is RCallRef { return swapFirst(f, r.crArgs) }
+    if k == 2 && r is RCallRef && !r.crVoid { return moveDst(f, i, n.lDst) }
+    if k == 4 && r is RCall { return swapFirst(f, r.caArgs) }
+    return false
+  }
+  if k == 3 && n is SReturn && n.rtHas {
+    const w = otherVar(f, n.rtV)
+    if w < 0 { return false }
+    const nr: SReturn = { rtHas: true, rtV: { ov: w } }
+    f.irNodes[i] = nr
+    return true
+  }
+  if k == 5 && n is SGlobalSet {
+    const w = otherVar(f, n.gsSrc)
+    if w < 0 { return false }
+    const ng: SGlobalSet = { gsSym: n.gsSym, gsSrc: { ov: w } }
+    f.irNodes[i] = ng
+    return true
+  }
+  return false
+}
+
+// Swaps the first of operands `os` a variable of another rep can replace.
+function swapFirst(f: IrFn, os: Opnd[]): boolean {
+  let j = 0
+  while j < os.length {
+    const w = otherVar(f, os[j])
+    if w >= 0 {
+      const o: Opnd = { ov: w }
+      os[j] = o
+      return true
+    }
+    j = j + 1
+  }
+  return false
+}
+
+// Moves temp `d`, defined at node `i`, to another variable's rep and type, so rule 3 still holds.
+function moveDst(f: IrFn, i: i32, d: i32): boolean {
+  if d < 0 || d >= f.irVars.length { return false }
+  const w = otherVar(f, { ov: d })
+  if w < 0 { return false }
+  f.irVars[d].vRep = f.irVars[w].vRep
+  f.irVars[d].vTy = f.irVars[w].vTy
+  f.irNodeRep[i] = f.irVars[w].vRep
+  f.irNodeTy[i] = f.irVars[w].vTy
+  return true
+}
+
+// A parameter or local of another rep than variable operand `o`'s, else -1.
+function otherVar(f: IrFn, o: Opnd): i32 {
+  if !(o is OVar) || o.ov < 0 || o.ov >= f.irVars.length { return -1 }
+  const r = f.irVars[o.ov].vRep
+  let v = 0
+  while v < f.irVars.length {
+    const x = f.irVars[v]
+    if x.vKind != "temp" && x.vRep != r { return v }
+    v = v + 1
+  }
+  return -1
+}
