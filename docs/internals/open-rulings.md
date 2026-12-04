@@ -1034,7 +1034,9 @@ Full entry: [open-rulings.md at `0136e6f99b47`, line 1835](https://github.com/vo
 
 Full entry: [open-rulings.md at `0136e6f99b47`, line 1873](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1873).
 
-### The binaryen inline budget (C3's second knob) — RULED 2026-08-18: a flag, never a default
+### The binaryen inline budget (C3's second knob) — OPEN — re-opened 2026-10-11; coordinator ruling 2026-12-04: measure before adopting
+
+PERF-4 measures `--flexible-inline-max-function-size 40` in RELEASE_PASSES after its same-module IR inliner PR (guest fuel, seed size, plumb-shape-cost); the coordinator rules on that measurement. If the IR inliner subsumes it, the knob is dropped.
 
 **Ruling: expose the inline budget as a build flag; do not put it in `RELEASE_PASSES`.**
 
