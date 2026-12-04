@@ -201,6 +201,7 @@ import { fvaIsMaker } from "./check_assignable"
 import { monoGenericAliasFe } from "./emit_mono"
 import {
   elabFnSetTyMint,
+  fnTagCallSetOf,
   fnTagMarkSwap,
   fnTagMembers,
   fnTagSetIsTagged,
@@ -216,6 +217,7 @@ import {
   nodeTySetGrow,
 } from "./check_node_tys"
 import { unwrapParen } from "./emit_base"
+import { emitFailAt } from "./emit_bytes"
 import { gckDrop } from "./emit_nullable_rets"
 import { structRowOfRecordTy } from "./emit_shape_rows"
 import { irTyOpen } from "./ir_verify"
@@ -313,7 +315,7 @@ let placeKey: {[i64]: i32} = Map()
 // or both ways for an alias). `lost` reads what reaches a place along them (plan §5, stage (e)).
 export let eFrom: i32[] = []
 export let eTo: i32[] = []
-// Under the shadow, the edges two merged classes' slots, or a layout's field slots, meeting make
+// The edges two merged classes' slots, or a layout's field slots, meeting make
 // (`eKidMerge`), and the slot accesses (`axEdge`) with the container place and slot name at each
 // end (-1 and "" at a plain place), so reach can key a slot by the literal that made its container
 // (design §4).
@@ -323,7 +325,7 @@ export let axEdge: i32[] = []
 // crosses one is the record that call made (`reachSites`' clones).
 let retEdge: i32[] = []
 let retCall: i32[] = []
-// The joins the walk made outside a slot merge, under the shadow: the classes the site reach keys
+// The joins the walk made outside a slot merge: the classes the site reach keys
 // a siteless container's slot by, a layout's or a merged class's slot join not among them.
 let joinA: i32[] = []
 let joinB: i32[] = []
@@ -336,7 +338,8 @@ let axTwoC: {[i32]: i32} = Map()
 let axTwoK: {[i32]: i32} = Map()
 let kidNames: string[] = []
 let kidNameIx: {[string]: i32} = Map()
-// A read access's slot rep and type, where its type is known: what the read stores it as.
+// A read access's slot rep and type, where its type is known: what the read stores it as;
+// the shadow reads it, so it is recorded under the shadow only.
 let axReadRep: {[i32]: i32} = Map()
 let axReadTy: {[i32]: i32} = Map()
 // The container places a literal or copy creates: R2's allocation sites.
@@ -411,7 +414,8 @@ export let crDecl: i32[] = []
 // The `fnStmts` slot each creation makes a closure of, -1 for a tagged id or a function id.
 export let crSlot: i32[] = []
 // Container slots at a rep that is not a closure (a tagged id's bare `i32`): every list, map or
-// field of that rep shares them, so a class holding one may merge sets of unrelated lists.
+// field of that rep shares them, so a class holding one may merge sets of unrelated lists; the
+// shadow reads it, so it is recorded under the shadow only.
 export let sharedSlot: {[i32]: boolean} = Map()
 // Each instance slot's template slot (mono's registry, inverted once per compile).
 let instOrigOf: {[i32]: i32} = Map()
@@ -451,6 +455,8 @@ let parkPlace = -1
 
 export function irFnrepReset() {
   placeKey = Map()
+  setKids = []
+  setFieldWrite = false
   decWhy = Map()
   globalReaders = Map()
   ufParent = []
@@ -605,7 +611,7 @@ export function find(p: i32): i32 {
 // Merges the classes of `a` and `b`, the smaller under the larger, and then their pointees.
 function join(a: i32, b: i32) {
   if a < 0 || b < 0 { return 0 }
-  if gFnrepShadow == 1 && !kidMerging {
+  if !kidMerging {
     joinA.push(a)
     joinB.push(b)
   }
@@ -661,7 +667,7 @@ function join(a: i32, b: i32) {
 
 function edge(s: i32, d: i32) {
   if s >= 0 && d >= 0 && s != d {
-    if gFnrepShadow == 1 { tagEdge(s, d) }
+    tagEdge(s, d)
     eFrom.push(s)
     eTo.push(d)
   }
@@ -689,7 +695,7 @@ function tagEdge(s: i32, d: i32) {
     return axPush(axCtr[a], axKid[a], 2)
   }
   if b >= 0 { return axPush(axCtr[b], axKid[b], 1) }
-  if axTy[a] >= 0 {
+  if gFnrepShadow == 1 && axTy[a] >= 0 {
     axReadRep[axEdge.length] = axRep[a]
     axReadTy[axEdge.length] = axTy[a]
   }
@@ -740,10 +746,9 @@ function axAt(p: i32): i32 {
   return -1
 }
 
-// Opens an access of slot `k` (place `kp`, at rep `r` and type `ty`) through container place `c`,
-// under the shadow.
+// Opens an access of slot `k` (place `kp`, at rep `r` and type `ty`) through container place `c`.
 function axOpen(kp: i32, c: i32, k: string, r: i32, ty: i32) {
-  if gFnrepShadow != 1 || c < 0 || kp < 0 { return 0 }
+  if c < 0 || kp < 0 { return 0 }
   if axN >= axSlot.length { return 0 }
   axSlot[axN] = kp
   axCtr[axN] = c
@@ -759,9 +764,9 @@ function axClose() {
   return 0
 }
 
-// Container place `dP` is made here: an allocation site, under the shadow.
+// Container place `dP` is made here: an allocation site.
 function site(dP: i32) {
-  if gFnrepShadow == 1 && dP >= 0 { sitePlace.push(dP) }
+  if dP >= 0 { sitePlace.push(dP) }
   return 0
 }
 
@@ -912,6 +917,7 @@ function readKid(
 ) {
   if inert(dRep, dP) || !kidHolds(r, ty, dP) { return 0 }
   const kp = kidPlace(c, k, key)
+  if setFieldWrite { setKids.push(kp) }
   noteShape(kp, r, ty)
   if gFnrepShadow == 1 && !(repNodeAt(strip(r)) is RClosure) {
     sharedSlot[kp] = true
@@ -935,6 +941,7 @@ function writeKid(
   const sP = opPlace(fnPos, f, o)
   if !kidHolds(r, ty, sP) && !isTaggedId(o) { return 0 }
   const kp = kidPlace(c, k, key)
+  if setFieldWrite { setKids.push(kp) }
   noteShape(kp, r, ty)
   if gFnrepShadow == 1 && !(repNodeAt(strip(r)) is RClosure) {
     sharedSlot[kp] = true
@@ -962,7 +969,7 @@ function ctrMove(fnPos: i32, f: IrFn, o: Opnd, dRep: i32, dP: i32) {
 // the shadow's reach reads as a move from each source site's slot to each destination site's.
 function ctrCopy(fnPos: i32, f: IrFn, o: Opnd, dRep: i32, dP: i32, k: string) {
   const sP = ctrOf(fnPos, f, o)
-  if gFnrepShadow == 1 && sP >= 0 && dP >= 0 {
+  if sP >= 0 && dP >= 0 {
     copyFrom = sP
     copyTo = dP
     copyKid = k
@@ -2269,6 +2276,7 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
     SEffect => rhs(fnPos, f, id, -1, n.efRhs)
     SAssign => flowVO(fnPos, f, n.asDst, n.asSrc)
     SSetField => {
+      setFieldWrite = true
       const rec = strip(opRep(f, n.sfV))
       if repNodeAt(rec) is RRecord {
         fieldWrite(
@@ -2291,6 +2299,7 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
           "SSetField",
         )
       }
+      setFieldWrite = false
       if n.sfPark { park(fnPos, f, n.sfSrc) }
     }
     SListSet => {
@@ -3587,7 +3596,80 @@ export function irFnrepRetype(): i32 {
   }
   readsByDecl = Map()
   readsWalked = Map()
+  lostGuard()
   return decRetyped
+}
+
+// Field places a statement assigns after the record is built (`SSetField`), for `lostGuard`.
+let setKids: i32[] = []
+let setFieldWrite = false
+
+const LOST_FIELD_MSG = "emitProgram: a function written into this record field cannot yet be dispatched at this call, which would run a function the record held before (D18427)"
+
+// A tag call through a class holding a field some statement assigns, which the decision neither
+// re-typed nor served, dispatches over its type's set. The class test is a prefilter; a hit is
+// judged by the members reaching the call's callee place (`reachSets`, `reachSites`), and one
+// outside that set would run another function, so the program is refused here.
+function lostGuard() {
+  const fieldRoot: {[i32]: boolean} = Map()
+  for kp in setKids { fieldRoot[find(kp)] = true }
+  const decided: {[i32]: boolean} = Map()
+  for r0, w in decWhy {
+    if w == "retyped" || w == "served-field" { decided[find(r0)] = true }
+  }
+  const msOf: {[i32]: string[]} = Map()
+  let c = 0
+  while c < crPlace.length {
+    if crDecl[c] >= 0 {
+      const r = find(crPlace[c])
+      if fieldRoot[r] ?? false {
+        const l = msOf[r] ?? []
+        const k = srcKey(crDecl[c])
+        if !strListHas(l, k) { l.push(k) }
+        msOf[r] = l
+      }
+    }
+    c = c + 1
+  }
+  const cand: i32[] = []
+  const todays: string[][] = []
+  let v = 0
+  while v < vcPlace.length {
+    const r = find(vcPlace[v])
+    const s = if vcToday[v] == "tag" && !(decided[r] ?? false) { fnTagCallSetOf(vcAt[v]) } else { -1 }
+    if s >= 0 && (fieldRoot[r] ?? false) {
+      const today: string[] = []
+      for t in fnTagMembers(s) { today.push(srcKey(t)) }
+      let miss = false
+      for m in msOf[r] ?? [] {
+        if !strListHas(today, m) { miss = true }
+      }
+      if miss {
+        cand.push(v)
+        todays.push(today)
+      }
+    }
+    v = v + 1
+  }
+  if cand.length == 0 { return 0 }
+  const gate = reachSets(true)
+  const sts: {[i32]: i32[]} = Map()
+  const slotIx: {[string]: i32} = Map()
+  const all = reachSites(sts, slotIx)
+  let i = 0
+  while i < cand.length {
+    const p = vcPlace[cand[i]]
+    for ms in [gate[p] ?? [], all[p] ?? []] {
+      for m in ms {
+        if m < reachKeys.length && !strListHas(todays[i], reachKeys[m]) {
+          emitFailAt(LOST_FIELD_MSG, vcAt[cand[i]])
+          return 0
+        }
+      }
+    }
+    i = i + 1
+  }
+  return 0
 }
 
 // Marks each start body class places `ps` reach as touched: one holding a place, reading a
