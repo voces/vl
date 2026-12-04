@@ -275,6 +275,11 @@ This track is secondary to the architecture refactor. Shrink the TS over time.
   - The repo-meta checks (`tests/node/meta/`) move to `.vl` after `vl test` CI wiring: a CI step
     that runs `*.test.vl`, with a seed in the seedless `ci` job and the docs-only path
     (coordinator ruling 2026-12-03).
+  - Named VL gaps a port is waiting on (`docs/internals/deno-deprecation.md`, "VL first"):
+    - a seedless way for the docs-only path to run a `vl test` file (a fetched release binary
+      and seed, say): `tests/node/meta/doc_script_paths.ts` moves to `.vl` then;
+    - in-process access to the host-only `args` entry from VL: std has no wasm embedding, so
+      `tests/node/cli_args_entry.ts` (the record and `--extern` defines) stays until one exists.
 - **J3.** `gen-std` is ported to VL (`scripts/gen-std.vl`). The other `scripts/*.ts` remain (the
   full list is in `docs/internals/deno-deprecation.md` J3). Port each to VL or delete it, e.g.:
   - shared-instance-probe;
