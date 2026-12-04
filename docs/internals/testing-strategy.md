@@ -393,6 +393,13 @@ on separate runners, a stale shard table. Fix these first, because they cost no 
   split triggers, not caps: past one (or a standalone wall past ~60 s on the 4-core box) the
   root splits by subject into another root and `checks` step, in a PR of its own
   (`docs/internals/deno-deprecation.md`, "VL first").
+* **The seed group runs on its surface (coordinator ruled, 2026-12-04).** `tests/vl-seed` holds the
+  seed-cache and recovery files. It runs per PR only when `scripts/seed-surface.sh` finds a change
+  to what they execute or read (the host, the seed scripts and what they source, `hostAbi()`'s
+  two entries, the suite, its harness and std, the workflow), under the `sweep` label, and
+  nightly on master, red on failure; a PR off that surface cannot change their outcome.
+  `vl_seed_recovery` (123 CPU-s, two self-compiles) is trimmed on the way: both bad seeds are
+  checked for the remedy line and the restore runs once, from the corrupt seed.
 
 A gate that pushes either past budget is what needs rethinking, not the budget.
 

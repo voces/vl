@@ -785,6 +785,73 @@ jobs:
           exit "$(cat /tmp/lint-self.rc)"
 
   # ---------------------------------------------------------------------------
+  # vl-seed — tests/vl-seed: the host's seed cache and seed recovery, each a seed compile or a
+  # self-compile. Path-triggered (scripts/seed-surface.sh names everything they execute or read),
+  # plus every run under the `sweep` label and the nightly run on master, which fails red
+  # (coordinator ruling, 2026-12-04). A PR off that surface cannot change their outcome.
+  # ---------------------------------------------------------------------------
+  vl-seed:
+    needs: seed
+    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Seed cache location
+        run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha }}
+          fetch-depth: 0
+
+      - name: Seed surface
+        id: surface
+        env:
+          EVENT: ${{ github.event_name }}
+          SWEEP: ${{ contains(github.event.pull_request.labels.*.name, 'sweep') }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT" != pull_request ] || [ "$SWEEP" = true ] \
+             || SEED_SURFACE_BASE="$BASE" bash scripts/seed-surface.sh; then
+            echo "run=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "## vl-seed: skipped (no seed surface change)" >> "$GITHUB_STEP_SUMMARY"
+            echo "run=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore vl-host binary
+        if: steps.surface.outputs.run == '1'
+        uses: actions/cache/restore@v5
+        with:
+          path: scripts/vl-host/target/release/vl
+          key: ${{ needs.seed.outputs.bin_key }}
+          fail-on-cache-miss: true
+
+      - name: Restore the proven seed
+        if: steps.surface.outputs.run == '1'
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            build/vl-compiler.wasm
+            build/vl-compiler.wasm.src
+            build/vl-compiler.wasm.optimized
+            build/vl-compiler.fixpoint.wasm
+            ${{ runner.temp }}/vl-seed-cache
+          key: ${{ needs.seed.outputs.seed_key }}
+          fail-on-cache-miss: true
+
+      - name: Native binaryen
+        if: steps.surface.outputs.run == '1'
+        run: |
+          d=$(bash scripts/fetch-binaryen.sh)
+          echo "VL_BINARYEN=$d" >> "$GITHUB_ENV"
+
+      - name: vl test suite (tests/vl-seed)
+        if: steps.surface.outputs.run == '1'
+        env:
+          VL_WASM_TOOLS: ""
+        run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-seed
+
+  # ---------------------------------------------------------------------------
   # checks-suites — the corpus oracle, the seed-backed Deno suite that is not native. A job of
   # its own so it runs beside `checks`'s ratchets rather than after them.
   # ---------------------------------------------------------------------------

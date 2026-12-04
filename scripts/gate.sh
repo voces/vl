@@ -373,6 +373,9 @@ run "node meta tests"          npm run test:meta
 run "vl tests"                 bash scripts/vl-test.sh "$VL" "$SEED"
 # tests/vl-opt/*.test.vl: the -O builds and costly per-PR files (ci.yml's tests/vl-opt step).
 run "vl opt tests"             bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-opt
+# tests/vl-seed/*.test.vl: the seed cache and seed recovery, only when the change touches the seed
+# surface (scripts/seed-surface.sh), as ci.yml's `vl-seed` job runs them.
+run "vl seed tests"            bash -c 'bash scripts/seed-surface.sh || { echo "no seed surface change"; exit 0; }; bash scripts/vl-test.sh "$0" "$1" tests/vl-seed' "$VL" "$SEED"
 run "rep-fuzz"                 bash scripts/rep-fuzz-check.sh
 # THE FUNCTION-VALUE GENERATOR (review 2026-11-30 §4.5): `vl check` accepts ⇒ it builds and prints
 # what the oracle prints, over gen_fnval.ts's pairwise set of function-holding places (~2 CPU-s).
