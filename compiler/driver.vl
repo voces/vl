@@ -1559,6 +1559,100 @@ const ilGlobSrc: {[string]: string} = Map()
 const ilGlobMaps: {[string]: {[string]: i32}} = Map()
 const ilGlobFns: {[string]: {[string]: i32}} = Map()
 
+// Fills module `to`'s map-global and top-level-function sets, from the per-source cache when
+// its source is unchanged.
+function ilScanMod(
+  to: i32,
+  globals: {[string]: i32}[],
+  fns: {[string]: i32}[],
+  scanned: boolean[],
+) {
+  if scanned[to] { return 0 }
+  const key = modKeys[to]
+  const keptMaps = ilGlobMaps[key]
+  const keptFns = ilGlobFns[key]
+  if (
+    keptMaps != null
+    && keptFns != null
+    && (ilGlobSrc[key] ?? "") == modSrcs[to]
+  ) {
+    globals[to] = keptMaps
+    fns[to] = keptFns
+  } else {
+    globals[to] = lintMapGlobalsOf(modSrcs[to])
+    fns[to] = lintFnGlobalsOf(modSrcs[to])
+    ilGlobSrc[key] = modSrcs[to]
+    ilGlobMaps[key] = globals[to]
+    ilGlobFns[key] = fns[to]
+  }
+  scanned[to] = true
+  return 0
+}
+
+// Adds to a re-exporting module's function set each public name of an `export { a as b } from`
+// whose source binds a top-level function, through chains of re-exports. The cached sets are
+// copied before they grow, since the answer depends on the target module's source too.
+function ilReExportFns(
+  globals: {[string]: i32}[],
+  fns: {[string]: i32}[],
+  scanned: boolean[],
+) {
+  const copied: boolean[] = []
+  let m = 0
+  while m < fns.length {
+    copied.push(false)
+    m = m + 1
+  }
+  let grew = true
+  while grew {
+    grew = false
+    let j = 0
+    while (
+      j < reExpMod.length
+      && j < reExpPublic.length
+      && j < reExpLocal.length
+    ) {
+      const r = reExpMod[j]
+      let k = 0
+      while (
+        r >= 0
+        && r < fns.length
+        && k < impMod.length
+        && k < impKey.length
+        && k < impName.length
+        && k < impLocal.length
+      ) {
+        const to = modKeyIx[impKey[k]] ?? -1
+        if (
+          impMod[k] == r
+          && impLocal[k] == reExpLocal[j]
+          && to >= 0
+          && to < fns.length
+        ) {
+          ilScanMod(to, globals, fns, scanned)
+          ilScanMod(r, globals, fns, scanned)
+          if (
+            (fns[to][impName[k]] ?? 0) == 1
+            && (fns[r][reExpPublic[j]] ?? 0) != 1
+          ) {
+            if !copied[r] {
+              const own: {[string]: i32} = Map()
+              for nm in fns[r].keys() { own[nm] = fns[r][nm] ?? 0 }
+              fns[r] = own
+              copied[r] = true
+            }
+            fns[r][reExpPublic[j]] = 1
+            grew = true
+          }
+        }
+        k = k + 1
+      }
+      j = j + 1
+    }
+  }
+  return 0
+}
+
 function importedNamesBuild(only: i32): i32 {
   ilMaps = []
   ilFns = []
@@ -1582,6 +1676,7 @@ function importedNamesBuild(only: i32): i32 {
     ilFns.push(Map())
     m = m + 1
   }
+  ilReExportFns(globals, fns, scanned)
   let k = 0
   while (
     k < impMod.length
@@ -1599,26 +1694,7 @@ function importedNamesBuild(only: i32): i32 {
       && to >= 0
       && to < globals.length
     ) {
-      if !scanned[to] {
-        const key = modKeys[to]
-        const keptMaps = ilGlobMaps[key]
-        const keptFns = ilGlobFns[key]
-        if (
-          keptMaps != null
-          && keptFns != null
-          && (ilGlobSrc[key] ?? "") == modSrcs[to]
-        ) {
-          globals[to] = keptMaps
-          fns[to] = keptFns
-        } else {
-          globals[to] = lintMapGlobalsOf(modSrcs[to])
-          fns[to] = lintFnGlobalsOf(modSrcs[to])
-          ilGlobSrc[key] = modSrcs[to]
-          ilGlobMaps[key] = globals[to]
-          ilGlobFns[key] = fns[to]
-        }
-        scanned[to] = true
-      }
+      ilScanMod(to, globals, fns, scanned)
       if (globals[to][impName[k]] ?? 0) == 1 { ilMaps[from][impLocal[k]] = 1 }
       if (fns[to][impName[k]] ?? 0) == 1 { ilFns[from][impLocal[k]] = 1 }
     }
