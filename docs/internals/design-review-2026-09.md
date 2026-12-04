@@ -350,33 +350,33 @@ its 519 call sites, deserves a deliberate look once the campaign's reconciliatio
 
 ## Per-lens summaries
 
-**Rust / memory-safety** (full review: [`rust-memory-safety.md`](design-review-2026-09/rust-memory-safety.md)).
+**Rust / memory-safety** (full review: [`rust-memory-safety.md`](https://github.com/voces/vl/blob/182434809de3f58d6d28a78001a822c46a06ea2e/docs/internals/design-review-2026-09/rust-memory-safety.md)).
 Sharpest findings: `Buf` is forgeable from two bare integers with no cast and no `unsafe`
 marker (row 35), and `bufferRelease`'s LIFO reclamation creates a true, silent, unprevented
 dangling reference — a `Buf` held across a release reads a since-reused region's bytes with
 "no trap," pinned as expected behavior by the repo's own fixture. Both are real costs of a
 tier the project is otherwise unusually honest about in its own design docs.
 
-**Swift / ergonomics** (full review: [`swift-ergonomics.md`](design-review-2026-09/swift-ergonomics.md)).
+**Swift / ergonomics** (full review: [`swift-ergonomics.md`](https://github.com/voces/vl/blob/182434809de3f58d6d28a78001a822c46a06ea2e/docs/internals/design-review-2026-09/swift-ergonomics.md)).
 Sharpest findings: UFCS forces enumerating every method name into an import list, which is
 already the worst possible fit for `std:buffer` (44 exports) and would be worse for SIMD's
 proposed ~60 (now being addressed by #3001, not yet shipped); and VL's diagnostics have no
 general "did you mean," which compounds the first finding and is filed narrower above (row 38).
 
-**C# / evolvability** (full review: [`csharp-evolvability.md`](design-review-2026-09/csharp-evolvability.md)).
+**C# / evolvability** (full review: [`csharp-evolvability.md`](https://github.com/voces/vl/blob/182434809de3f58d6d28a78001a822c46a06ea2e/docs/internals/design-review-2026-09/csharp-evolvability.md)).
 Sharpest findings: std's total absence of a deprecation mechanism is already turning into a
 standing conservatism tax (two named cases in `DECISIONS.md` of a useful API declined *because*
 it can't be taken back) rather than merely a risk; and `flat`'s "subtracts nothing" founding
 invariant already broke once for sub-word fields, with no checker-visible way for a future
 consumer to ask which side of the split a given `flat` type is on.
 
-**Lua / minimalism** (full review: [`lua-minimalism.md`](design-review-2026-09/lua-minimalism.md)).
+**Lua / minimalism** (full review: [`lua-minimalism.md`](https://github.com/voces/vl/blob/182434809de3f58d6d28a78001a822c46a06ea2e/docs/internals/design-review-2026-09/lua-minimalism.md)).
 Sharpest findings: two memory models where a minimalist ships one (convergence #5), and the
 soundness contract's own document contradicts its headline claim two sections later
 (convergence #1) — both argued from "what does this let you delete elsewhere," the harshest
 and most literal reading of the assignment's brief.
 
-**Game programmer / determinism** (full review: [`game-determinism.md`](design-review-2026-09/game-determinism.md)).
+**Game programmer / determinism** (full review: [`game-determinism.md`](https://github.com/voces/vl/blob/182434809de3f58d6d28a78001a822c46a06ea2e/docs/internals/design-review-2026-09/game-determinism.md)).
 Sharpest findings: zero SIMD today means a scalar VL loop is realistically ~16x behind a
 16-wide AVX-512 kernel, not "4x behind" as the motivating estimate frames it; and VL's memory
 story forces a choice no shipping engine should have to make — arbitrary entity lifetime on an
@@ -390,7 +390,7 @@ materialized per-node representation) — both argued from what a serious compil
 usually looks like (rustc's THIR→MIR, Swift's SIL, GHC's Core), and both correctly conceded to
 be hard, not obviously wrong, choices.
 
-**Numerics / ML** (full review: [`numerics-ml.md`](design-review-2026-09/numerics-ml.md)).
+**Numerics / ML** (full review: [`numerics-ml.md`](https://github.com/voces/vl/blob/182434809de3f58d6d28a78001a822c46a06ea2e/docs/internals/design-review-2026-09/numerics-ml.md)).
 Sharpest findings: `std:math` is completely absent — `exp`/`sin`/`pow`/`atan2` are all
 `undeclared identifier`, which disqualifies softmax, sigmoid, or any activation past ReLU
 outright, not merely "harder than it should be" (now DESIGNED, #3002); and the exact-or-fail

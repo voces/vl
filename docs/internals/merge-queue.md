@@ -344,7 +344,7 @@ For the queue:
 - **Q64.** A claimed build that fails to validate ships legacy's bytes with a note, and one whose claim meets a legacy helper's refusal declines that unit (G3 and its ruling (a), DECISIONS.md, #9845, #9888). Every gate, harness and CI run sets `VL_IR_STRICT=1`, so a fallback is rc 70 there; `vl check --codegen` stays strict and is never covered by the fallback (coordinator rulings, 2026-11-24).
 - **Q65.** A short pass after a change to inventory rows, tests or `scripts/inventory/` runs ci-native's inventory tests (`tests/vl_inventory_rows_test.ts`, `tests/vl_inventory_refs_test.ts`), not `gate.sh --fast` alone: a fast-only short pass left master red on a row's wording (queue ruling, 2026-11-24; fixed by #9861). Before squashing a PR that adds a row, the queue checks master for a stale `unfiled: D<id>` marker naming it (#9897, after #9882 landed D17108 under #9878's marker).
 - **Q66.** Every program a Q58 sweep or a witness reads is committed in the PR, never only in a scratchpad (queue ruling, 2026-11-24, BROADCAST #25).
-- **Q67.** A census or legacy A/B builds each arm in a tree at its own commit with that tree's own fixpoint seed: `scripts/ir-only-census.vl` builds from the working tree's `compiler/`, so a file-swapped base arm measures the wrong compiler. `scripts/ir-only-census-ab.sh` does this (queue ruling, 2026-11-24, BROADCAST #26).
+- **Q67.** A census or legacy A/B builds each arm in a tree at its own commit with that tree's own fixpoint seed: `scripts/ir-only-census.vl` (removed in #11809) builds from the working tree's `compiler/`, so a file-swapped base arm measures the wrong compiler. `scripts/ir-only-census-ab.sh` does this (queue ruling, 2026-11-24, BROADCAST #26).
 - **Q68.** (Amended when `ci-ir-identity` retired, 2026-11-27: `ir-parity.vl` is deleted; the host rule stands for every other tool.) A verifier grades on a host whose `scripts/vl-host` matches the train's own tree and quotes its sha256; `scripts/ir-parity.vl` runs `$VL`, so check it. A host built before `c0cbdab7` lacks the claims-off fallback, and one built before `6bf25409` (#9888) lacks the soft-refusal note; a train containing either commit is graded on a host built from a tree containing it, a train that lacks it on its own tree's host (queue rulings, 2026-11-24, BROADCASTS #27 and #30).
 - **Q69.** (Retired with `ci-ir-identity`, 2026-11-27: no claimless face is left) A reading of a claimless face names the claimless compiler's sha256 and the commit of the tree it was built in, with `git status --short compiler` clean: a claimless compiler built on a fix branch, read as master's, opened a false G3 express (coordinator ruling, 2026-11-24, BROADCAST #29).
 - **Q70.** Each active lane files new inventory rows only from its own reserved range (`docs/internals/inventory/reserved/`, 20 ids each, ids 17140 to 17479, #9893) and asks the queue for another when it runs out: ids raced four times in ten minutes before the ranges (coordinator directive, 2026-11-24, BROADCAST #28).
@@ -488,7 +488,10 @@ and the PR that earns it rewrites the baseline with a ledger line of its own.
 
 **`legacy-emit-lines` may only fall, with no ledger** (coordinator ruled, 2026-12-04): the code
 lines of `wasmEmit.vl` and every `emit_*.vl` but the ones the IR path owns (the `emit_plan_*`
-layer both emitters read, `emit_inst_key.vl`, `emit_dts.vl`). New semantics belong in `ir_*.vl`.
+layer both emitters read, `emit_inst_key.vl`, `emit_dts.vl`, and `emit_rep.vl`, the type-to-rep
+reader, moved by a coordinator ruling on 2026-12-04 as a reclassification, not a deletion). New
+semantics belong in `ir_*.vl`. `ir-build-legacy-imports` counts only names from `wasmEmit.vl` and
+the legacy `emit_*.vl`, so an import from an `IR_OWNED` file is not a legacy import.
 `--write-baseline` never writes a rise of this row. Both sets are explicit lists in the script
 (`LEGACY_EMIT`, `IR_OWNED`): a `compiler/emit_*.vl` in neither fails the run until it is
 classified, and moving a file between them needs a coordinator ruling named in the PR body.

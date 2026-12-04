@@ -1,0 +1,125 @@
+// scripts/sweep-supersede.sh decides which of a PR's live Sweep runs sweep.yml `supersede`
+// cancels; the workflow only makes the calls. Each case feeds it synthetic `<id>:<sha>` rows and
+// reads the `cancel <id>` lines, so no run is ever cancelled here. The first case is the
+// 2026-12-04 witness (#11817): a labeled run queued on an old head started after the current
+// head's run and cancelled it.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { join, split, trim } from "std:str"
+import { env, runIn, scratchDir } from "../vl/support/harness"
+
+const OLD = "d40c4004"
+const NEW = "cdd20f98"
+
+function script(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4) + "/scripts/sweep-supersede.sh"
+}
+
+// The ids the script would cancel, in order; `rows` is one `<id>:<sha>` per line.
+function decide(
+  current: string,
+  head: string,
+  run: string,
+  action: string,
+  label: string,
+  rows: string[],
+): string {
+  const dir = scratchDir("sweep-supersede")
+  const cmd = "printf '"
+    + join(rows, "\\n")
+    + "\\n' | CURRENT="
+    + current
+    + " HEAD="
+    + head
+    + " RUN="
+    + run
+    + " ACTION="
+    + action
+    + " LABEL="
+    + label
+    + " bash '"
+    + script()
+    + "'"
+  const r = runIn(dir, ["sh", "-c", cmd])
+  if r.code != 0 {
+    fail("sweep-supersede.sh exited \{r.code}: " + decodeUtf8Lossy(r.stderr))
+  }
+  const ids: string[] = []
+  for line in split(trim(decodeUtf8Lossy(r.stdout)), "\n") {
+    if line != "" { ids.push(line.slice(7, line.length)) }
+  }
+  return join(ids, ",")
+}
+
+function expect(got: string, want: string, what: string) {
+  if got != want {
+    fail(what + "\n  want [" + want + "]\n  got  [" + got + "]")
+  }
+}
+
+it(
+  "sweep supersede: a run queued on an old head cancels itself, not the current head's run",
+  () => {
+    expect(
+      decide(NEW, OLD, "190", "labeled", "sweep", ["326:" + NEW]),
+      "190",
+      "the stale labeled run",
+    )
+  },
+)
+
+it(
+  "sweep supersede: the current head's run cancels the runs on older heads only",
+  () => {
+    expect(
+      decide(
+        NEW,
+        NEW,
+        "326",
+        "synchronize",
+        "",
+        ["190:" + OLD, "327:" + NEW, "100:" + OLD],
+      ),
+      "190,100",
+      "the current run",
+    )
+  },
+)
+
+it(
+  "sweep supersede: a matrix-full label on the current head also replaces its runs on that head",
+  () => {
+    expect(
+      decide(
+        NEW,
+        NEW,
+        "400",
+        "labeled",
+        "matrix-full",
+        ["326:" + NEW, "190:" + OLD],
+      ),
+      "326,190",
+      "matrix-full",
+    )
+  },
+)
+
+it(
+  "sweep supersede: removing the sweep label cancels every other run, whatever its head",
+  () => {
+    expect(
+      decide(NEW, OLD, "500", "unlabeled", "sweep", ["326:" + NEW, "190:" + OLD]),
+      "326,190",
+      "unlabeled sweep",
+    )
+  },
+)
+
+it(
+  "sweep supersede: with no other live run the current head's run cancels nothing",
+  () => {
+    expect(decide(NEW, NEW, "326", "synchronize", "", [""]), "", "no rows")
+  },
+)
