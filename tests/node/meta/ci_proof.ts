@@ -100,6 +100,11 @@ const CI_RUNS: Record<string, string[]> = {
     "- name: vl test suite (tests/vl-opt)",
     "run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-opt",
   ],
+  "vl seed tests": [
+    "- name: vl test suite (tests/vl-seed)",
+    "run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-seed",
+    "bash scripts/seed-surface.sh",
+  ],
   "inventory refs": [],
   "capability probes": [
     "-- --live-sites --compiler build/vl-compiler.wasm",

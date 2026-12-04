@@ -32,6 +32,7 @@ ROWS=(
   "node meta tests"
   "vl tests"
   "vl opt tests"
+  "vl seed tests"
   "inventory refs"
   "capability probes"
   "conflict markers"

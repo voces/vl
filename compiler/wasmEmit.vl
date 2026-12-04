@@ -418,6 +418,9 @@ import {
   LBK_REF,
   LBK_STR_LIST,
   LBK_U8_LIST,
+  LIST_OPEN_CAP,
+  LIST_OPEN_DEBUG,
+  LIST_OPEN_TEST,
   ListKind,
   PK_I16,
   PK_U16,
@@ -1376,6 +1379,7 @@ import {
   declOrigOf,
   identDeclOf,
   identFrom,
+  listIsOpenOnly,
   memberDeclOf,
   memberMethodOf,
   nodeSrcOf,
@@ -4624,9 +4628,32 @@ export type EmptyFitPlan = {
   efKind: ListKind,
   efSlot: i32,
   efRepWhy: string,
+  // Whether a test the instance's type answers false reads the open mark instead, as a depth-1
+  // list of kind `efKind` (ref row `efSlot`) (`neverOpenPlanOf`).
+  efOpen: boolean,
 }
 
 export function emptyFitPlanOf(isIx: i32, fnIx: i32): EmptyFitPlan {
+  const p = emptyFitPlanGo(isIx, fnIx)
+  const depth1 = p.efArm == "decline"
+    || p.efArm == "loop" && p.efSlots.length == 0
+  if !depth1 { return p }
+  const o = neverOpenPlanOf(isIx, fnIx)
+  if !o.noOk { return p }
+  const q: EmptyFitPlan = {
+    efArm: p.efArm,
+    efRecvTy: p.efRecvTy,
+    efDepth: p.efDepth,
+    efSlots: p.efSlots,
+    efKind: if p.efArm == "loop" { p.efKind } else { o.noKind },
+    efSlot: if p.efArm == "loop" { p.efSlot } else { o.noSlot },
+    efRepWhy: p.efRepWhy,
+    efOpen: p.efRepWhy == "",
+  }
+  return q
+}
+
+function emptyFitPlanGo(isIx: i32, fnIx: i32): EmptyFitPlan {
   const no: EmptyFitPlan = {
     efArm: "decline",
     efRecvTy: -1,
@@ -4635,6 +4662,7 @@ export function emptyFitPlanOf(isIx: i32, fnIx: i32): EmptyFitPlan {
     efKind: "list",
     efSlot: 0,
     efRepWhy: "",
+    efOpen: false,
   }
   const nd = nodeAt(isIx)
   if !(nd is IsExpr) || isTestsNull(isIx) { return no }
@@ -4654,6 +4682,7 @@ export function emptyFitPlanOf(isIx: i32, fnIx: i32): EmptyFitPlan {
       efKind: "list",
       efSlot: 0,
       efRepWhy: "",
+      efOpen: false,
     }
     return p0
   }
@@ -4710,6 +4739,7 @@ export function emptyFitPlanOf(isIx: i32, fnIx: i32): EmptyFitPlan {
     efKind: kind,
     efSlot: slot,
     efRepWhy: why,
+    efOpen: false,
   }
   return p
 }
@@ -5512,6 +5542,53 @@ function narrowReadDisjointUnder(
 function listFixedTestable(kind: ListKind, slot: i32): boolean {
   if kind == "u8list" || kind == "reflist" && refViewMay(slot) { return false }
   return spreadWrapIdx(kind, slot) >= 0
+}
+
+// How `is` test `isIx` in `fnIx`, which the instance's type answers false, reads the open mark
+// instead: the receiver's depth-1 list kind and ref row, for a test the checker left to the open
+// mark (`listIsOpenOnly`) whose receiver carries its capacity, when some empty literal in the
+// program is proven open (`listLitIsOpen`); `noOk` false otherwise.
+export type NeverOpenPlan = { noOk: boolean, noKind: ListKind, noSlot: i32 }
+
+export function neverOpenPlanOf(isIx: i32, fnIx: i32): NeverOpenPlan {
+  const no: NeverOpenPlan = { noOk: false, noKind: "list", noSlot: 0 }
+  const nd = nodeAt(isIx)
+  if !(nd is IsExpr) || isTestsNull(isIx) || !lwoListVariant(nd.isVariant) {
+    return no
+  }
+  if (
+    !i32ListHas(listIsOpenOnly, isIx)
+    && !i32ListHas(listIsOpenOnly, nodeSrcOr(isIx))
+  ) {
+    return no
+  }
+  if exprUnion(nd.isObj, fnIx) || nodeTyIsNullable(nd.isObj) { return no }
+  if !lwoAnyOpen() { return no }
+  let kind: ListKind = "list"
+  let slot = 0
+  if exprRefArray(nd.isObj, fnIx) {
+    kind = "reflist"
+    slot = refListSlotOfExpr(nd.isObj, fnIx)
+    if slot < 0 || slot >= rlWrapIdx.length { return no }
+  } else if exprStringArray(nd.isObj, fnIx) {
+    kind = "strlist"
+  } else {
+    const lek = scalarListElemKind(nd.isObj, fnIx)
+    if lek == null { return no }
+    kind = listIdxKindOf(lek)
+  }
+  if !listFixedTestable(kind, slot) { return no }
+  const p: NeverOpenPlan = { noOk: true, noKind: kind, noSlot: slot }
+  return p
+}
+
+// Whether the list on the stack, of frame kind `kind` (ref-list row `slot`), holds the open mark,
+// leaving 1 or 0. An open list is never written, so its length is 0.
+export function emitListOpenTest(kind: ListKind, slot: i32) {
+  fbStructGet(spreadWrapIdx(kind, slot), 2)
+  fbI32Const(LIST_OPEN_CAP)
+  fbI32Bin(70) // 0x46 i32.eq
+  return 0
 }
 
 // Whether every list at nesting `at` and below of the list on the stack is empty, leaving 1 or
@@ -11570,7 +11647,7 @@ const LIST_FIXED_TEST = 0
 
 function arrLitLenCap(n: i32, wrap: i32): i32 {
   fbI32Const(n) // len
-  fbI32Const(if n == 0 && arrLitFixedNow { LIST_FIXED_CAP } else { n }) // cap
+  fbI32Const(if n == 0 && arrLitMarkNow != 0 { arrLitMarkNow } else { n }) // cap
   fbStructNew(wrap)
   return 0
 }
@@ -14049,12 +14126,24 @@ function arrLitDataZero(form: i32, out: u8[]): i32 {
   return w
 }
 
-// Whether the empty literal being written is proven fixed (`listLitIsFixed`): its capacity is the
-// fixed mark `LIST_FIXED_CAP`, which an `is K[]` with no static answer reads.
-let arrLitFixedNow = false
-export function arrLitFixedSet(fixed: boolean) {
-  arrLitFixedNow = fixed
+// The capacity mark of the empty literal being written: 0 for none, `LIST_FIXED_CAP` for one
+// proven fixed, `LIST_OPEN_CAP` for one proven open.
+let arrLitMarkNow = 0
+export function arrLitMarkSet(mark: i32) {
+  arrLitMarkNow = mark
   return 0
+}
+
+// The capacity mark empty literal `lit` is built with. The two proofs are disjoint by
+// construction: a fixed literal is written or annotated, and an open one is neither.
+export function arrLitMarkOf(lit: i32): i32 {
+  const fixed = listLitIsFixed(lit)
+  const open = listLitIsOpen(lit)
+  if LIST_OPEN_DEBUG == 1 && fixed && open {
+    emitFail("list literal proven both fixed and open")
+  }
+  if LIST_OPEN_TEST == 1 && !fixed { return LIST_OPEN_CAP }
+  return if fixed { LIST_FIXED_CAP } else if open { LIST_OPEN_CAP } else { 0 }
 }
 
 // A fresh backing array of type `ty` from the `n` elements on the stack. An empty one reads the
@@ -14277,6 +14366,253 @@ function lwfIdentChar(c: i32): boolean {
     || c >= 65 && c <= 90
     || c >= 97 && c <= 122
     || c == 95
+}
+
+// Whether empty literal `lit` is proven open: every place its value reaches only reads it (`is`,
+// `.length`, an element read), through un-annotated bindings, direct callees' parameters and
+// returns. Any other place, a write under a narrowing included, proves nothing. Only a program
+// with a test left to the open mark (`listIsOpenOnly`) builds it.
+export function listLitIsOpen(lit: i32): boolean {
+  if listIsOpenOnly.length == 0 { return false }
+  if !lwoDone { lwoBuild() }
+  const l = nodeSrcOr(lit)
+  return (lwoParent[l] ?? -1) >= 0 && lwoSafe(l)
+}
+
+let lwoDone = false
+// Each node's parent; each binding's reads by name; each function's direct calls; and the
+// functions named other than as a direct callee.
+let lwoParent: {[i32]: i32} = Map()
+let lwoUses: {[i32]: i32[]} = Map()
+let lwoCalls: {[i32]: i32[]} = Map()
+let lwoEscapes: {[i32]: boolean} = Map()
+// Functions in the program's own tree, whose annotations are the source's, and the `fnStmts` slot
+// of each function a call or a value names.
+let lwoTree: {[i32]: boolean} = Map()
+let lwoSlot: {[i32]: i32} = Map()
+// The functions the walk visited, and each call's direct callee as the walk resolved it: a
+// function made later has no recorded reads, so it proves nothing.
+let lwoWalked: {[i32]: boolean} = Map()
+let lwoCallee: {[i32]: i32} = Map()
+// 1 safe, 0 not or still being decided: a cycle proves nothing.
+let lwoMemo: {[i32]: i32} = Map()
+// The program's empty literals, and whether any is proven open (-1 not yet asked).
+let lwoLits: i32[] = []
+let lwoAny = -1
+
+function lwoAnyOpen(): boolean {
+  if !lwoDone { lwoBuild() }
+  if lwoAny < 0 {
+    lwoAny = 0
+    for l in lwoLits {
+      if lwoAny == 0 && lwoSafe(l) { lwoAny = 1 }
+    }
+  }
+  return lwoAny == 1
+}
+
+function lwoBuild() {
+  lwoDone = true
+  lwoParent = Map()
+  lwoUses = Map()
+  lwoCalls = Map()
+  lwoEscapes = Map()
+  lwoMemo = Map()
+  lwoLits = []
+  lwoAny = -1
+  lwoTree = Map()
+  lwoSlot = Map()
+  lwoWalked = Map()
+  lwoCallee = Map()
+  // Only the program's own tree: an instance's body is a copy of its original's, so the
+  // original's reads and calls stand for every instance's.
+  const seen: {[i32]: boolean} = Map()
+  lwoWalk(emitRootIx, seen)
+  for k in seen.keys() { lwoTree[k] = true }
+  // Callees and escapes as the original functions they stand for, once the tree is known.
+  for c in lwoCallee.keys() {
+    const f = lwoCallee[c] ?? -1
+    const sf = if f >= 0 { lwoSrcFn(f) } else { -1 }
+    lwoCallee[c] = sf
+    if sf >= 0 { lwoPush(lwoCalls, sf, c) }
+  }
+  for f in lwoEscapes.keys() {
+    const sf = lwoSrcFn(f)
+    if sf >= 0 { lwoEscapes[sf] = true }
+  }
+  return 0
+}
+
+// The declaration that holds function `f`'s source annotations: itself in the program's tree,
+// an instance's original (`monoOrigNode`), or -1 when neither is known.
+function lwoSrcFn(f: i32): i32 {
+  if lwoTree[f] ?? false { return f }
+  let s = lwoSlot[f] ?? -1
+  let guard = 0
+  while (
+    s >= 0
+    && s < fnInstOrigin.length
+    && fnInstOrigin[s] >= 0
+    && guard < fnStmts.length
+  ) {
+    s = fnInstOrigin[s]
+    guard = guard + 1
+  }
+  if s < 0 || s >= monoOrigNode.length { return -1 }
+  const o = monoOrigNode[s]
+  return if o >= 0 && o < P.nodes.length && nodeAt(o) is FuncDecl { o } else { -1 }
+}
+
+// Whether function `f`'s source leaves parameter `i` and, for `ret`, its return un-annotated.
+function lwoUnannotated(f: i32, i: i32, ret: boolean): boolean {
+  const src = lwoSrcFn(f)
+  const sd = (if src >= 0 { nodeAt(src) } else { null })
+  if !(sd is FuncDecl) { return false }
+  if ret { return sd.fnRet < 0 }
+  if i >= sd.fnParams.length { return false }
+  const pr = sd.fnParams[i]
+  const pn = (if pr >= 0 && pr < P.nodes.length { nodeAt(pr) } else { null })
+  return pn is Param && pn.parType < 0
+}
+
+function lwoPush(m: {[i32]: i32[]}, k: i32, v: i32) {
+  const xs = m[k] ?? []
+  xs.push(v)
+  m[k] = xs
+  return 0
+}
+
+// Records node `ix`'s parent links, reads and calls, then walks its children.
+function lwoWalk(ix: i32, seen: {[i32]: boolean}) {
+  if ix < 0 || ix >= P.nodes.length { return 0 }
+  const n = nodeAt(ix)
+  if n is FuncDecl {
+    seen[ix] = true
+    lwoWalked[ix] = true
+  }
+  if n is ArrayLit && n.arrElems.length == 0 { lwoLits.push(ix) }
+  if n is Ident {
+    const d = identDeclOf(ix)
+    if d >= 0 {
+      lwoPush(lwoUses, d, ix)
+    } else {
+      const pa = lwoParent[ix] ?? -1
+      const pn = (if pa >= 0 { nodeAt(pa) } else { null })
+      if !(pn is Call && pn.callFn == ix) {
+        const fe = fnIndexOfNode(ix)
+        if fe >= 0 && fe < fnStmts.length {
+          lwoEscapes[fnStmts[fe]] = true
+          lwoSlot[fnStmts[fe]] = fe
+        }
+      }
+    }
+  } else if n is Call {
+    lwoCallee[ix] = lwfCallee(n)
+    const cf = lwfUnwrap(n.callFn)
+    if cf >= 0 && nodeAt(cf) is Ident && identDeclOf(cf) < 0 {
+      const fe = fnIndexOfNode(cf)
+      if fe >= 0 && fe < fnStmts.length { lwoSlot[fnStmts[fe]] = fe }
+    }
+  }
+  for k in nodeChildren(ix) {
+    if k >= 0 { lwoParent[k] = ix }
+    lwoWalk(k, seen)
+  }
+  return 0
+}
+
+function lwoListVariant(v: string): boolean {
+  const k = v.length
+  return k > 2 && v.charCodeAt(k - 2) == 91 && v.charCodeAt(k - 1) == 93
+}
+
+// Whether the list expression `x` evaluates to is only ever read, wherever it flows.
+function lwoSafe(x: i32): boolean {
+  const m = lwoMemo[x] ?? -1
+  if m >= 0 { return m == 1 }
+  lwoMemo[x] = 0
+  const ok = lwoSafeAt(x)
+  lwoMemo[x] = if ok { 1 } else { 0 }
+  return ok
+}
+
+function lwoSafeAt(x: i32): boolean {
+  const p = lwoParent[x] ?? -1
+  if p < 0 { return false }
+  const n = nodeAt(p)
+  if n is Paren { return lwoSafe(p) }
+  if n is IsExpr { return n.isObj == x }
+  if n is Member {
+    const pp = lwoParent[p] ?? -1
+    const ppn = (if pp >= 0 { nodeAt(pp) } else { null })
+    return n.memObj == x
+      && n.memProp == "length"
+      && !(ppn is Call && ppn.callFn == p)
+  }
+  if n is Index {
+    const pp = lwoParent[p] ?? -1
+    const ppn = (if pp >= 0 { nodeAt(pp) } else { null })
+    return n.idxArr == x
+      && !(ppn is BinExpr && ppn.binOp == "=" && ppn.binLeft == p)
+  }
+  if n is LetDecl {
+    if n.letInit != x || n.letType >= 0 { return false }
+    return lwoAllSafe(lwoUses[p] ?? [])
+  }
+  if n is Call { return lwoArgSafe(n, p, x) }
+  if n is RetStmt { return n.retArg == x && lwoReturnSafe(p) }
+  return lwoOtherPlace()
+}
+
+// Any other place may write the list or hand it on unseen: a method call's receiver, a store, a
+// field or element, a spread, a loop, an operator, a value-position `if` or block.
+function lwoOtherPlace(): boolean { return false }
+
+function lwoAllSafe(xs: i32[]): boolean {
+  for u in xs {
+    if !lwoSafe(u) { return false }
+  }
+  return true
+}
+
+// Argument `x` of call `c`: handed to a direct callee's un-annotated, non-rest parameter that is
+// only read.
+function lwoArgSafe(c: Call, cIx: i32, x: i32): boolean {
+  for nm in c.callArgNames {
+    if nm != "" { return false }
+  }
+  const fe = lwoCallee[cIx] ?? -1
+  if !(lwoWalked[fe] ?? false) { return false }
+  const fd = (if fe >= 0 { nodeAt(fe) } else { null })
+  if !(fd is FuncDecl) { return false }
+  let i = 0
+  while i < c.callArgs.length {
+    if c.callArgs[i] == x {
+      if i >= fd.fnParams.length { return false }
+      const pr = fd.fnParams[i]
+      const pn = (if pr >= 0 && pr < P.nodes.length { nodeAt(pr) } else { null })
+      if !(pn is Param) || pn.parRest == 1 || !lwoUnannotated(fe, i, false) {
+        return false
+      }
+      return lwoAllSafe(lwoUses[pr] ?? [])
+    }
+    i = i + 1
+  }
+  return false
+}
+
+// A `return` at `r`: its function is named, has no return annotation, is never taken as a value,
+// and every call of it is only read.
+function lwoReturnSafe(r: i32): boolean {
+  let f = lwoParent[r] ?? -1
+  while f >= 0 && !(nodeAt(f) is FuncDecl) { f = lwoParent[f] ?? -1 }
+  const fd = (if f >= 0 { nodeAt(f) } else { null })
+  if !(fd is FuncDecl) || fd.fnName == "" || !lwoUnannotated(f, 0, true) {
+    return false
+  }
+  if !(lwoWalked[f] ?? false) { return false }
+  if lwoEscapes[f] ?? false { return false }
+  return lwoAllSafe(lwoCalls[f] ?? [])
 }
 
 // The list literals that are a `for` walk's own iterable (`unwrapParen(fiIter)`), scanned from the
@@ -28448,6 +28784,14 @@ function pushGrowInline(
   capIdx: i32,
   backIdx: i32,
 ) {
+  if LIST_OPEN_DEBUG == 1 {
+    pushListCap(lIdx, lTy)
+    fbI32Const(LIST_OPEN_CAP)
+    fbI32Bin(70) // 0x46 i32.eq
+    fbIf(64)
+    fbUnreachable()
+    fbEnd()
+  }
   pushListCap(lIdx, lTy)
   fbI32Const(0)
   fbI32Bin(76) // 0x4c i32.le_s
@@ -31088,6 +31432,18 @@ export function wasmEmitStateReset() {
   forIterLits = Map()
   forIterScanned = 0
   lwfDone = false
+  lwoDone = false
+  lwoParent = Map()
+  lwoUses = Map()
+  lwoCalls = Map()
+  lwoEscapes = Map()
+  lwoMemo = Map()
+  lwoLits = []
+  lwoAny = -1
+  lwoTree = Map()
+  lwoSlot = Map()
+  lwoWalked = Map()
+  lwoCallee = Map()
   lwfLitDecl = Map()
   lwfWritten = Map()
   lwfReassigned = Map()
