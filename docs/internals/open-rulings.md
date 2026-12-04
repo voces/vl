@@ -472,44 +472,9 @@ recommendation is the coordinator's; the witness is the row's own `Repro:`, re-r
 the exception that proves the shape: they are std API asks rather than defects, so their
 witness is a script in this tree that cannot be ported, cited by line.
 
-### cw-unknown-write-default — one column, two readers, opposite defaults on UNKNOWN — raised 2026-09-07
+### cw-unknown-write-default — one column, two readers, opposite defaults on UNKNOWN — RULED (a), coordinator 2026-12-04
 
-`covarValueWriteState` answers a covariant list's write state as **0** (nothing writes it),
-**1** (something does) or **2** (unknown). Two callers read that one column and disagree about
-what `2` means.
-
-`covarWriteThrough` — the soundness gate on a covariant list assignment — gates on
-`covarValueWriteState(root, rootFr) != 1`, so an UNKNOWN answer falls through as "nothing
-writes it" and the assignment is **admitted**. Its sibling, the converting-copy licence in
-`objShapeAdapterless`, states the opposite convention in its own comment: *"An unknown write
-state (2) keeps the refusal."*
-
-The asymmetry is live, not theoretical. [D1799](inventory/D1799.md) is the witness: a write
-through a mutable generic list parameter at a monomorphization pin is `vl check`-clean and the
-write is silently lost (prints `1`, no trap), while the non-generic twin refuses `push: cannot
-add Shape to Circle[]`. An instrumented checker shows the closure answering honestly —
-`cwGrowCall` declines the UFCS callee, so the set never grows into the callee and the answer is
-`ans=2` — and `covarWriteThrough` then reading that `2` as a licence.
-
-**Options.**
-(a) **Both refuse on `2`.** Sound by default, and it closes every unknown-shaped hole at once
-    rather than one witness at a time. The cost is real and must be read before it is taken:
-    every covariant list assignment whose write state the closure cannot settle would begin to
-    refuse, and some of those run today. The corpus's check-reject columns are the instrument —
-    every new refusal listed by cell — and the number is not yet measured.
-(b) **Both admit on `2`.** Matches the permissive path already shipping and costs nothing today,
-    but it keeps D1799's hole open unless rungs 1 and 2 of that row close it on their own, and it
-    makes "unknown" mean "safe" in a soundness gate, which is the shape that produced D1799.
-(c) **Leave the asymmetry and document it** — the two callers genuinely want different defaults,
-    the licence being an optimisation (where `0` must be certain) and the gate a refusal (where
-    `1` must be certain). Cheapest, and it leaves a reader of the column unable to know which
-    convention applies without reading both callers.
-
-**Recommendation: (a), after D1799's rungs 1 and 2 land**, graded by the corpus's check-reject
-columns. Rungs 1+2 shrink the unknown population first — the closure stops declining the UFCS
-edge, so fewer values answer `2` at all — which is what makes (a)'s price affordable and
-measurable rather than a guess. Taking (a) first would refuse programs that rung 1 would have
-answered precisely.
+Ruled by the coordinator (the owner may overrule): UNKNOWN pins, the answer that cannot be wrong; consistent with ISSUES-7's L2 PR1 ruling ("unknown → pin"), whose DECISIONS entry lands with that PR. Full entry: [open-rulings.md at `0136e6f99b47`, line 542](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L542).
 
 ### trap-frame-path-spelling — how is a file spelled in a trap frame? — RULED (coordinator) 2026-09-07
 
@@ -519,87 +484,13 @@ Full entry: [open-rulings.md at `0136e6f99b47`, line 581](https://github.com/voc
 
 Full entry: [open-rulings.md at `0136e6f99b47`, line 602](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L602).
 
-### B8-for-struct — may a `for` loop iterate a STRUCT's fields? — raised 2026-09-07
+### B8-for-struct — may a `for` loop iterate a STRUCT's fields? — RULED (a), coordinator 2026-12-04
 
-`const p: P = { a: 1, b: 2 }; for k in p { print(k) }` refuses with
-`for-in expects an array or map, got P`, and has since the form existed. ROADMAP row 18 lists it
-as one of B8's four `for` gaps, which reads as a capability owed; it is a language question
-first. A struct is a NOMINAL record whose fields have DIFFERENT types, so a loop variable over
-one has no single type to bind, and the operation an author actually wants — read the field the
-key names — needs a dynamic field read that VL has no rep for at any spelling.
+Ruled by the coordinator (the owner may overrule): the refusal stays, a design refusal since a record's fields are heterogeneous. Owed: a sentence fix naming the contract and suggesting a map (a compiler message change, assigned by the coordinator). Full entry: [open-rulings.md at `0136e6f99b47`, line 679](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L679).
 
-**Options.**
-(a) **Keep refusing, and name the fix in the sentence** — "a `for` loop iterates an array, a map
-or a string; a struct's fields are not a sequence — use a map (`{[string]: i32}`) for keyed
-iteration, or read the fields by name". `for k in p` stays a check error; nothing else moves.
-(b) **Bind the field NAMES, as `string`** — `for k in p` binds `k: string` over `"a"`, `"b"`.
-The loop then hands the author a key that no operation accepts: `p[k]` is
-`cannot index non-array P` today, so the useful half of the feature is a second, larger build
-(a dynamic field read, over a heterogeneous record, whose result type is a union of the field
-types).
-(c) **Allow it only for a HOMOGENEOUS struct, binding VALUES** — `type P = { a: i32, b: i32 }`
-would iterate `1`, `2` as `i32`, while `{ a: i32, b: string }` would keep refusing. Legality
-then depends on a coincidence between field types, and ADDING a field of a different type
-silently turns a working loop into a check error at a distance.
+### B8-for-float-range — may a `for` range count in floats? — RULED (a), coordinator 2026-12-04
 
-**Peers.** No statically-typed peer iterates a struct with its `for`: Rust and Go have no such
-form (Go's `range` covers arrays, slices, maps, strings and channels; a struct needs `reflect`),
-Swift needs `Mirror`, and Kotlin needs a data-class `copy`/reflection. The dynamically-typed
-peers do — JS `for (const k in obj)` yields own+inherited enumerable string keys, and its modern
-replacement is `Object.entries(obj)`, a function that produces a SEQUENCE rather than a loop
-form that knows about objects. Python iterates a dict, not an object; `vars(o)` produces the
-dict first.
-
-**Recommendation: (a).** The refusal is right and only the sentence is wrong — it names two
-types the author may not have and no fix. (b) is the JS answer without the JS runtime: it costs
-a dynamic field read whose result is a union of every field type, which is a rep decision far
-larger than the loop. (c) makes a type's iterability depend on its field types agreeing, which
-is the kind of rule that breaks at a distance the day someone adds a `name: string`. If (a)
-lands, the whole deliverable is the sentence, and `for k in <map>` — which already works — is
-what it points at.
-
-### B8-for-float-range — may a `for` range count in floats? — raised 2026-09-07
-
-`for x in 0.0 to 1.0 { print(x) }` refuses with `for-range bounds must be i32, got f64 and f64`,
-and `for x in 0 to 10 step 0.5` with `for-range step must be i32, got f64`. ROADMAP row 18 lists
-the float bound as a gap. The refusal hides a question the language has not answered: **what is
-a float range's step, and what is its iteration COUNT?**
-
-A `for` range's step defaults to `+1`. Over `0.0 to 1.0` that default runs the body ONCE, at
-`x = 0.0` — a loop that looks like a bug at the call site and would be legal. With an explicit
-`step 0.1` the count depends on the lowering: accumulating `x = x + step` gives 11 iterations
-for some bounds and 10 for others, because `0.1` is not representable and the error accumulates;
-computing `x = from + k * step` off an integer counter gives a count that is exact and a last
-value that may overshoot `to`. Those are different languages, and the current i32-only rule is
-what has kept the question from being asked.
-
-**Options.**
-(a) **Keep refusing, and name the fix** — "a `for` range counts in i32; for a float sequence,
-count with an integer and scale: `for i in 0 to 10 { const x = i / 10.0 … }`". Both bounds and
-the step keep their refusals; only the sentences change.
-(b) **Allow it with a REQUIRED explicit step, lowered off an integer counter** —
-`for x in 0.0 to 1.0 step 0.1` binds `x = from + k * step` for `k` in `[0, n]` with
-`n = floor((to - from) / step)`, so the count is decided before the loop runs and no error
-accumulates. `for x in 0.0 to 1.0` with no step stays refused, because the `+1` default is not
-meaningful over floats.
-(c) **Allow it with accumulation** — `x = x + step`, the direct translation of the i32 lowering.
-Cheapest to build and the only one whose iteration count is a property of IEEE rounding rather
-than of the program.
-
-**Peers.** Rust refuses: `Range<f64>` deliberately does not implement `Iterator`, so
-`for x in 0.0..1.0` is a compile error, and the documented answer is to count integers and
-scale. Kotlin is the same — a `ClosedFloatingPointRange` is not iterable. Python's `range` is
-integers only; floats go through `numpy.arange` (accumulating, and documented as producing an
-inconsistent count) or `linspace` (count-first, which is (b)). Swift is the one peer that
-supports it, through the NAMED function `stride(from:to:by:)` rather than the range operator —
-i.e. it agrees the range operator is the wrong place for it.
-
-**Recommendation: (a), with (b) as the answer if the owner wants the feature.** (a) costs two
-sentences and no program: nothing in the tree or the corpus writes a float range, because it has
-never been legal. (b) is the only version whose count is predictable and it is a small lowering
-on top of the dynamic-step work — but it must REQUIRE the step, because the inherited `+1`
-default is what makes `for x in 0.0 to 1.0` a one-iteration loop nobody meant to write. (c) is
-the trap: it looks like the i32 loop and its count is not a property of the source.
+Ruled by the coordinator (the owner may overrule): refused. Owed: a sentence naming why (float step accumulation) and the integer-range spelling (a compiler message change, assigned by the coordinator). Full entry: [open-rulings.md at `0136e6f99b47`, line 718](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L718).
 
 ### write-narrowed-dead-test — is a test a write made impossible an error? — RULED (owner) 2026-11-12: a warning; errors only for declared types
 
@@ -665,7 +556,9 @@ Full entry: [open-rulings.md at `0136e6f99b47`, line 975](https://github.com/voc
 
 Full entry: [open-rulings.md at `0136e6f99b47`, line 983](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L983).
 
-### bare-block-as-expression — does `{ … }` yield its tail value, and in which positions? — ASKED 2026-09-07
+### bare-block-as-expression — does `{ … }` yield its tail value, and in which positions? — PARKED, coordinator 2026-12-04
+
+Parked by the coordinator (language surface, new semantics; features wait for spare bandwidth); a language decision the owner may take. The recommendation below stands.
 
 Raised by [D1902](inventory/D1902.md) and pinned by [D1903](inventory/D1903.md). **The tree
 answers this question three ways at once today, and the disagreement is measured, not argued.**
@@ -718,19 +611,17 @@ Full entry: [open-rulings.md at `0136e6f99b47`, line 1072](https://github.com/vo
 
 Full entry: [open-rulings.md at `0136e6f99b47`, line 1154](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1154).
 
-### code-quality survey rows 19 and 20 — re-grade before ruling
+### code-quality survey rows 19 and 20 — re-grade before ruling — CLOSED as stale, coordinator 2026-12-04
 
-Row 19 (the seed anchors on the CWD, std on the EXE's tree) predates std shipping INSIDE the
-binary (`b6eb19b9`) and `vl --version` naming the std hash (#2655); row 20 ("VL has no default
-parameter values") is contradicted by `function ld(self: {v: i32}, k: i32 = 5)` in
-`tests/cases/objects/ufcs-shadowed-callee-no-default-fill.vl`. Both should be re-measured
-against the tree and closed or re-worded before they are put to the owner.
+Closed by the coordinator: its source files (the 2026-09 survey's pass-2 pages) are deleted. Full entry: [open-rulings.md at `0136e6f99b47`, line 1200](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1200).
 
 ### fmt-fixed-precision — RULED 2026-10-03: (a), `toFixed(self: f64, digits: i32): string` in `std:fmt`
 
 Full entry: [open-rulings.md at `0136e6f99b47`, line 1208](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1208).
 
-### script-self-location — how does a VL program know where it is, or where it was run from? — raised 2026-09-07
+### script-self-location — how does a VL program know where it is, or where it was run from? — PARKED, coordinator 2026-12-04
+
+Parked by the coordinator (a std feature); the recommendation below stands.
 
 **It cannot do either.** `std:args`'s `programArgs()` is documented as "Index 0 is the FIRST
 user argument — the program name is not in the list", so argv[0] is unreachable by design.
@@ -791,7 +682,9 @@ question it does not actually answer. (d) is the honest interim and should be WR
 the ported script's header either way — a ruling for (c) does not make (d) wrong, it makes it
 temporary.
 
-### script-stderr — how does a VL program say something that is not its output? — raised 2026-09-07
+### script-stderr — how does a VL program say something that is not its output? — PARKED, coordinator 2026-12-04
+
+Parked by the coordinator (a std feature); the recommendation below stands.
 
 **It cannot.** `print` is the whole output surface and it goes to stdout: the seven
 `__print_*__` imports are the only sinks the emitter declares, and all three hosts route them
@@ -839,107 +732,17 @@ any module. (b) buys a smaller table with ambient state, which is the trade this
 refused everywhere else. (d) is what the port does today by printing to stdout, and the reason
 this entry exists.
 
-### fs-directory-mutation — may a VL program make, empty or remove a directory? — raised 2026-09-07
+### fs-directory-mutation — may a VL program make, empty or remove a directory? — CLOSED as shipped, coordinator 2026-12-04
 
-**It cannot do any of the three.** `std:fs` reads directories (`listDir`) and reads and writes
-files, and that is the whole surface: there is no `mkdir`, no `remove`, no `rename`, and no
-temp-directory primitive. Writing into a directory that does not exist is `ENOENT` — measured,
-`writeTextFile("/tmp/vl-probe-dir-xyz/a.vl", …)` answers
-`fs.writeFile …: ENOENT (no such file or directory)` — so a program cannot create the place it
-would write to.
+Closed by the coordinator: shipped as `std:fs` `ensureDir` and `removeTree`. Full entry: [open-rulings.md at `0136e6f99b47`, line 1385](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1385).
 
-**The witness is the second script the dogfooding lane ports, and this one BLOCKS it.**
-`scripts/check-filed-witnesses.vl` grades every inventory row by writing its `Repro:` block to
-a **fresh temp directory** and running `vl` there. **Eight rows across the two inventories carry
-a multi-file witness** — D1120, D1191, D1519, D1571, D1585, D1598, D1651 and D1654, the
-`// file: <name>.vl` form, added because a merge-time registry collision between two modules
-cannot be spelled in one file — and each needs its own private directory, because the imports
-inside the witness are relative (`import { x } from "./a"`) and the file therefore has to be
-named `a.vl` beside the entry. The names are the WITNESS's,
-not the grader's, so they cannot be prefixed to avoid collision without editing the program
-the script exists to run verbatim.
+### text-pattern-matching — does VL get a pattern language, or is character scanning the answer? — RULED (a), coordinator 2026-12-04
 
-The flat route-around is unsound under this repo's own rules. Writing every witness into one
-directory that already exists (`/tmp`) works for a single sequential run — measured, the write
-and the read-back both succeed — and breaks the moment two graders overlap, because both want
-`a.vl` at the same path. CLAUDE.md allows **six concurrent worktree agents**, each of which may
-run `gate.sh`, and `filed witnesses` is one of its rows.
+Ruled by the coordinator (the owner may overrule): character scanning, the intended shape; `std:str`'s header already says "No regex and no pattern arguments". Full entry: [open-rulings.md at `0136e6f99b47`, line 1442](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1442).
 
-**Options.**
-(a) **`makeDir(path): IoResult` and `removeDir(path): IoResult`** (plus `removeFile`), a host
-import each, landing in all three hosts the way the process floor did. Smallest surface that
-unblocks the port. Leaves the caller to invent a unique name, which it cannot do — see (c).
-(b) **A temp-directory primitive** — `makeTempDir(prefix): string | IoError`, the host doing
-what `mkdtemp(3)` does, plus `removeDirAll`. One export answers the uniqueness question and the
-cleanup question together, and it is what every peer's stdlib offers for exactly this job.
-Against: it is a narrower promise than (a) and a program that wants a NAMED directory still
-cannot make one.
-(c) **Both**, with (b) written in terms of (a) plus a source of uniqueness. VL has none today:
-there is no pid, no clock in std (`nowMillis` is a user `extern`, not std), and no random. So
-(a) alone does not actually unblock the port — the caller cannot name a directory no other
-process will pick.
-(d) **Nothing: the grader keeps its eight multi-file rows in Python.** Then the port cannot be
-switched over, which is the state this ruling exists to end.
+### process-run-timeout — can a VL program bound how long a child runs? — PARKED, coordinator 2026-12-04
 
-**Peers.** Python `os.mkdir` / `tempfile.mkdtemp` / `shutil.rmtree`. Rust `fs::create_dir_all`
-/ `fs::remove_dir_all` (and `tempfile` as a crate, not std). Go `os.MkdirTemp` / `os.RemoveAll`.
-Deno `Deno.mkdir` / `Deno.makeTempDir` / `Deno.remove`. Every one has both halves, and three of
-the four put the temp-directory maker in the standard library rather than leaving it to be
-composed — because composing it needs a uniqueness source the language must also supply.
-
-**Recommendation: (b) first, then (a).** `makeTempDir` is the one the scheduled port needs, it
-answers uniqueness and cleanup in a single export, and its host implementation is one syscall
-that already exists on every platform. `makeDir`/`removeDir`/`removeFile` are the general
-answer and should follow, but they do not unblock anything on their own. Both are `std:fs`
-additions and host imports, so both take the `std-api-reviewer` pass and land in
-`scripts/vl-host/src/main.rs` and a refusal in
-`tests/support/runWasm.ts` — a `string` result crosses as a `u8[]`, the same V8 wall the rest
-of the floor meets.
-
-### text-pattern-matching — does VL get a pattern language, or is character scanning the answer? — raised 2026-09-07
-
-**There is none.** No regex literal, no `std:regex`, and nothing in `std:str` above
-`startsWith` / `endsWith` / `indexOf` / `lastIndexOf` / `split` / `replace` / `trim` /
-`padStart` / `padEnd`. A VL program that recognises a shape in text writes the scan by hand.
-
-**The witness is the same script, and here the finding is that this is NOT a blocker.**
-`scripts/check-filed-witnesses.vl` spells seven patterns with `re` — the row heading and its
-id suffix grammar (`D661A`, `D804b`, `D1009-N`), the row-shaped-heading population counter,
-the any-heading row terminator, the `// file:` marker, the inventory-split source marker, and
-the parse-error status phrase. **All of them are hand-writable, and the hard one was
-measured**: a VL row parser with no regex reads `docs/internals/inventory/D1865.md` and agrees
-with the Python on the id, the status line, the repro's line count and its first line. The
-heading scanner is fifteen lines of character walking where `re` is one line.
-
-So this ruling is about COST and about what the next twenty ports pay, not about whether the
-lane can proceed. The seven patterns are perhaps 120 lines of VL that `re` writes in seven,
-and every one of them is a place a future author can get the scan subtly wrong where a regex
-would have been reviewable at a glance.
-
-**Options.**
-(a) **Nothing — character scanning is the answer**, and `std:str` grows the specific helpers
-ports actually reach for (a `contains`, a `splitOnce`, a `stripPrefix`). Cheapest, honest, and
-it keeps the language small; the cost is paid once per pattern, forever.
-(b) **`std:regex` over a restricted syntax** — literals, classes, anchors, `*`/`+`/`?`,
-alternation, one capture group form. A real subsystem: a parser, a matcher, and a decision
-about backtracking. It is the answer every peer has, and it is also the largest single std
-module anyone has proposed here.
-(c) **A pattern LITERAL in the language**, checked at compile time, so a malformed pattern is a
-compile error rather than a runtime one — the direction VL's posture (a refusal should be loud
-and early) actually points. Much the most expensive: it puts a second grammar in the lexer.
-
-**Peers.** Python `re`, Rust `regex` (a crate, not std — deliberately), Go `regexp`, JS
-literals in the language. Rust is the interesting one: it kept regex OUT of std precisely
-because the engine is a subsystem with its own release cadence, and VL has no package
-ecosystem to put it in instead.
-
-**Recommendation: (a) for now, and say so out loud in `std:str`'s header** so a port author
-knows the scan is the intended shape rather than a gap they should wait out. Revisit (b) when
-a port needs a pattern that is not a fixed prefix, suffix or separator — none of the seven in
-this script is. (c) is not worth a lexer change for a capability (a) covers at the cost of
-lines rather than of expressiveness.
-
-### process-run-timeout — can a VL program bound how long a child runs? — raised 2026-09-07
+Parked by the coordinator (a std feature); the recommendation below stands.
 
 **It cannot.** `runProgram(cmd, args)` waits for the child to finish and there is no third
 argument, no `kill`, and no way to interrupt it. A child that loops runs forever and takes the
@@ -983,27 +786,13 @@ channel `std:process` already uses, so a caller branches on `code` exactly as it
 missing binary. (c) is what the port would have to do in the meantime and should be written
 into its header if it ships before this is ruled.
 
-### property-access — should VL have getters, and how does SIMD read a lane? — raised 2026-09-22
+### property-access — should VL have getters, and how does SIMD read a lane? — CLOSED as built, coordinator 2026-12-04
 
-SIMD S3 (#3015) shipped neither O3 lane-read spelling. `f32x4(…).x` gives `member access '.x' on
-non-object F32x4`, and a std `laneF32x4(v, i)` cannot pass a literal `i` on to the intrinsic.
-The full write-up is `docs/internals/property-access-design.md`, with nine questions (F1–F9).
-The two that decide the rest:
+Closed by the coordinator: built, as the `std/simd.vl` getters (`property-access-design.md`). Full entry: [open-rulings.md at `0136e6f99b47`, line 1529](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1529).
 
-- **F1, getters at all.** *Recommend* declared, nominal-only, read-only getters
-  (`get x(self: F32x4): f32`), resolved only through the receiver type's own module. The body
-  is CHECKED: loop-free, allocation-free and effect-free, calling only intrinsics and other
-  getters, and using only types whose rep never boxes (F8, F9; relaxed later by
-  `docs/internals/function-effects-design.md`). Reject implicit parenless calls, because they would settle the `c.area` bound-value question
-  (`ROADMAP.md`, B14) as a side effect.
-- **F2, structural participation.** *Recommend* never. In VL `{ x: f32 }` is a WasmGC layout,
-  it permits writes and it is a narrowing place, and a getter is none of the three.
+### scope-exit-cleanup — how does a VL block run code on every exit? — PARKED, coordinator 2026-12-04
 
-**Nothing waits on the ruling.** A `lane(self, i: 0 | 1 | 2 | 3)` literal-union ladder in std
-needs no compiler change. It is range-checked at compile time and folds to one
-`f32x4.extract_lane` at `-O`/`-O3` (doc §A7).
-
-### scope-exit-cleanup — how does a VL block run code on every exit? — raised 2026-09-23
+Parked by the coordinator until someone writes a design doc.
 
 **A language build item, filed by owner ruling.** `docs/internals/fs-streaming-design.md` §6
 Q1 was RULED (owner, 2026-09-23): `std:fs` gets **no file handle until VL has scope-exit
