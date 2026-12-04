@@ -319,6 +319,15 @@ export let eTo: i32[] = []
 // (design §4).
 export let eKidMerge: i32[] = []
 export let axEdge: i32[] = []
+// The edges a direct call's result takes to its destination, and each one's call: a site that
+// crosses one is the record that call made (`reachSites`' clones).
+let retEdge: i32[] = []
+let retCall: i32[] = []
+// The joins the walk made outside a slot merge, under the shadow: the classes the site reach keys
+// a siteless container's slot by, a layout's or a merged class's slot join not among them.
+let joinA: i32[] = []
+let joinB: i32[] = []
+let reachRoot: i32[] = []
 // Each access's container place at its slot end, and its slot name's id (`kidNames`) times 4 plus
 // the slot's end: 0 the edge's source, 1 its destination, 2 both (`axTwo*` the destination's).
 let axC: i32[] = []
@@ -503,6 +512,11 @@ export function irFnrepReset() {
   eTo = []
   eKidMerge = []
   axEdge = []
+  retEdge = []
+  retCall = []
+  joinA = []
+  joinB = []
+  reachRoot = []
   axC = []
   axNK = []
   axTwoC = Map()
@@ -591,6 +605,10 @@ export function find(p: i32): i32 {
 // Merges the classes of `a` and `b`, the smaller under the larger, and then their pointees.
 function join(a: i32, b: i32) {
   if a < 0 || b < 0 { return 0 }
+  if gFnrepShadow == 1 && !kidMerging {
+    joinA.push(a)
+    joinB.push(b)
+  }
   // Pairs still to merge, in order: a merge of two pointed classes queues their pointees.
   const ws: i32[] = [a, b]
   let i = 0
@@ -963,6 +981,11 @@ let copyKid = ""
 export function irFnrepSitesDone() {
   eKidMerge = []
   axEdge = []
+  retEdge = []
+  retCall = []
+  joinA = []
+  joinB = []
+  reachRoot = []
   axC = []
   axNK = []
   axTwoC = Map()
@@ -1775,7 +1798,14 @@ function directCall(fnPos: i32, f: IrFn, id: i32, dst: i32, r: RCall) {
     }
   }
   const dp = varPlace(fnPos, f, dst)
-  if dp >= 0 { move(placeOf(keyN("r", r.caCallee)), dp) }
+  if dp >= 0 {
+    const e0 = eFrom.length
+    move(placeOf(keyN("r", r.caCallee)), dp)
+    if eFrom.length > e0 {
+      retEdge.push(e0)
+      retCall.push(dcCallee.length)
+    }
+  }
   noteCaller(r.caCallee, fnPos)
   dcCallee.push(r.caCallee)
   dcArity.push(ops.length)
@@ -4211,21 +4241,54 @@ export function reachSites(
   const adj: {[i32]: i32[]} = Map()
   const adjSeen: {[i64]: boolean} = Map()
   // Both lists hold edge indices in push order, so one pass skips them.
+  const retOf: {[i32]: i32} = Map()
+  let ri = 0
+  while ri < retEdge.length {
+    retOf[retEdge[ri]] = retCall[ri]
+    ri = ri + 1
+  }
+  // A direct call's result edge carries a site as that call's own record (a clone), so two calls
+  // of one maker do not share a slot; the plain adjacency leaves those edges out.
+  const retAdj: {[i32]: i32[]} = Map()
+  // Every edge but a result edge or a layout merge: what a site reaches inside the scope that
+  // makes it, for `escaped`.
+  const inAdj: {[i32]: i32[]} = Map()
   let km = 0
   let ka = 0
   let e = 0
   while e < eFrom.length {
     while km < eKidMerge.length && eKidMerge[km] < e { km = km + 1 }
     while ka < axEdge.length && axEdge[ka] < e { ka = ka + 1 }
-    const skipped = (km < eKidMerge.length && eKidMerge[km] == e)
-      || (ka < axEdge.length && axEdge[ka] == e)
-    if !skipped {
-      const a = adj[eFrom[e]] ?? []
-      a.push(eTo[e])
-      adj[eFrom[e]] = a
+    const merge = km < eKidMerge.length && eKidMerge[km] == e
+    const access = ka < axEdge.length && axEdge[ka] == e
+    const call = retOf[e] ?? -1
+    if call >= 0 && !merge {
+      const ra = retAdj[eFrom[e]] ?? []
+      ra.push(eTo[e])
+      ra.push(call)
+      retAdj[eFrom[e]] = ra
+    } else if !merge {
+      const ia = inAdj[eFrom[e]] ?? []
+      ia.push(eTo[e])
+      inAdj[eFrom[e]] = ia
+      if !access {
+        const a = adj[eFrom[e]] ?? []
+        a.push(eTo[e])
+        adj[eFrom[e]] = a
+      }
     }
     e = e + 1
   }
+  reachRootsBuild()
+  const escaped = sitesEscaping(inAdj)
+  sitesEscaped = 0
+  for _k, ev in escaped {
+    if ev { sitesEscaped = sitesEscaped + 1 }
+  }
+  cloneBaseOf = Map()
+  siteClones = 0
+  const cloneIx: {[string]: i32} = Map()
+  let nextSite = sitePlace.length
   const axOf: {[i32]: i32[]} = Map()
   let i = 0
   while i < axEdge.length {
@@ -4407,6 +4470,39 @@ export function reachSites(
         if g2 { sts[q] = ts }
         if g1 || g2 { work.push(q) }
       }
+      const ra = retAdj[p] ?? []
+      let rj = 0
+      while rj < ra.length {
+        const q = ra[rj]
+        const call = ra[rj + 1]
+        const tp = pts[q] ?? []
+        const ts = sts[q] ?? []
+        const g1 = addAll(tp, pts[p] ?? [])
+        let g2 = false
+        for st in sts[p] ?? [] {
+          const base = cloneBaseOf[st] ?? st
+          let t = st
+          if !(escaped[base] ?? true) {
+            const ck = i32ToStr(base) + "|" + i32ToStr(call)
+            t = cloneIx[ck] ?? -1
+            if t < 0 {
+              t = nextSite
+              nextSite = nextSite + 1
+              siteClones = siteClones + 1
+              cloneIx[ck] = t
+              cloneBaseOf[t] = base
+            }
+          }
+          if !i32ListHas(ts, t) {
+            ts.push(t)
+            g2 = true
+          }
+        }
+        if g1 { pts[q] = tp }
+        if g2 { sts[q] = ts }
+        if g1 || g2 { work.push(q) }
+        rj = rj + 2
+      }
     }
     // Accesses through a container that holds no site take their class's slot, as R1 did.
     let grew = false
@@ -4442,7 +4538,7 @@ export function reachSites(
         const tk = if tl { endKp(x, false) } else { -1 }
         if fk >= 0 {
           looseSlot(
-            find(fk),
+            rroot(fk),
             axKidAt(x, true),
             fk,
             slotKp,
@@ -4455,7 +4551,7 @@ export function reachSites(
         }
         if tk >= 0 {
           looseSlot(
-            find(tk),
+            rroot(tk),
             axKidAt(x, false),
             tk,
             slotKp,
@@ -4603,12 +4699,92 @@ export function slotNode(
   slotIx[key] = j
   slotKp.push(kp)
   slotK.push(k)
-  const lk = if kp < 0 { -1 } else { looseKp[i32ToStr(find(kp)) + "|" + k] ?? -1 }
+  const lk = if kp < 0 { -1 } else { looseKp[i32ToStr(rroot(kp)) + "|" + k] ?? -1 }
   if lk >= 0 {
     adjAdd(adj, seen, lk, n0 + j)
     adjAdd(adj, seen, n0 + j, lk)
   }
+  // A clone's slot holds what its maker wrote before returning: the base site's slot flows in.
+  const base = cloneBaseOf[st] ?? -1
+  if base >= 0 {
+    const bq = slotNode(
+      base,
+      k,
+      kp,
+      slotIx,
+      slotKp,
+      slotK,
+      looseKp,
+      n0,
+      adj,
+      seen,
+    )
+    adjAdd(adj, seen, bq, n0 + j)
+  }
   return n0 + j
+}
+
+// Place `p`'s class under the site reach: its joins without the slot merges (`joinA`).
+function rroot(p: i32): i32 {
+  if p < 0 || p >= reachRoot.length { return find(p) }
+  let r = p
+  while reachRoot[r] != r { r = reachRoot[r] }
+  return r
+}
+
+function reachRootsBuild() {
+  reachRoot = []
+  let p = 0
+  while p < ufParent.length {
+    reachRoot.push(p)
+    p = p + 1
+  }
+  let i = 0
+  while i < joinA.length {
+    const ra = rroot(joinA[i])
+    const rb = rroot(joinB[i])
+    if ra != rb && ra >= 0 && rb >= 0 { reachRoot[ra] = rb }
+    i = i + 1
+  }
+  return 0
+}
+
+// Each call's own copy of a site, by clone id: its base site (`reachSites`).
+let cloneBaseOf: {[i32]: i32} = Map()
+// The last site reach's clones and the sites it kept whole because they escape their maker.
+export let siteClones = 0
+export let sitesEscaped = 0
+
+// Whether each site, along every edge but a call's result edge, reaches a place other than a
+// variable, parameter, result or tag place: stored in a slot or a global, so a caller's copy may be
+// the stored object, and the site is not cloned.
+function sitesEscaping(inAdj: {[i32]: i32[]}): {[i32]: boolean} {
+  const out: {[i32]: boolean} = Map()
+  let si = 0
+  while si < sitePlace.length {
+    const seen: {[i32]: boolean} = Map()
+    const work: i32[] = [sitePlace[si]]
+    let esc = false
+    while work.length > 0 && !esc {
+      const p = work.pop() ?? -1
+      if p < 0 || (seen[p] ?? false) { continue }
+      seen[p] = true
+      const kd = if p < placeKind.length { placeKind[p] } else { "" }
+      if (
+        kd != "v"
+        && kd != "p"
+        && kd != "r"
+        && kd != "t"
+        && p != sitePlace[si]
+      ) {
+        esc = true
+      }
+      for q in inAdj[p] ?? [] { work.push(q) }
+    }
+    out[si] = esc
+    si = si + 1
+  }
+  return out
 }
 
 // Class slot `kp` (slot `k` of class `root`) takes the accesses of a container holding no site:
@@ -4629,7 +4805,7 @@ export function looseSlot(
   looseKp[key] = kp
   let j = 0
   while j < slotKp.length {
-    if slotK[j] == k && slotKp[j] >= 0 && find(slotKp[j]) == root {
+    if slotK[j] == k && slotKp[j] >= 0 && rroot(slotKp[j]) == root {
       adjAdd(adj, seen, kp, n0 + j)
       adjAdd(adj, seen, n0 + j, kp)
     }
