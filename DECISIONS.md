@@ -12549,6 +12549,48 @@ empty list answers per call.
 by both a fixed and an open empty list at one un-annotated parameter is refused loudly, naming the
 two calls; the refusal lifts with L2.
 
+## A never-written empty list answers `is` by a mark it carries (2026-12-04, coordinator ruled) — D18178, D18002, implements owner ruling (a) of 2026-11-16
+
+**The rule.** An empty list literal that no write can reach, under the program-wide write rule
+(D16047), is built with the open mark: length 0, capacity -1. An `is K[]` that has no static answer
+and reaches an empty list answers `true` only for a list that carries the mark. So the answer comes
+per value: one function handed both a fixed empty list and an open one answers each call by its
+own list. This is the per-call answer owner ruling (a) ("An annotation fixes an empty list's
+element type wherever the value goes") asks for. It ends that ruling's interim: a function reached
+by both a fixed and an open empty list at one un-annotated parameter is no longer refused.
+
+```vl
+function t(a) { if a is f64[] { print(10) } else { print(0) } }
+function w(a) { a.push(true) }
+const xs = []
+t(xs)        // 0: a later write fixes xs at boolean
+w(xs)
+t([])        // 10: nothing writes this list
+```
+
+**The analysis.** Whether a literal is never written is a flow fact, not a type fact: a shared
+non-generic parameter joins the two lists' types. One walk of the program, and of every function
+instance, records where each value goes. Edges run from an argument to the direct callee's
+parameter, from an initializer to its binding, from a binding to each use, and from a returned
+value to the function's direct calls. `??`, `||` and `&&` pass an operand on, a record literal
+passes its fields, and a container-typed field read passes its receiver. A write seeds the
+"written" mark: a mutating method, a field or element store, an unmodelled holder, an indirect
+call, a callee the walk never entered, or a return of a lambda or of a function also read as a
+value. The mark spreads back along the edges. Anything the walk does not model counts as written,
+so a doubt costs only the open answer.
+
+**Why a capacity mark.** A per-type open backing array was tried first. A module global's constant
+initializer cannot read a synthetic global, so globals lost the mark. The capacity is a field the
+constant initializer writes anyway: no global and no allocation per site. A push grows any list
+whose length reaches its capacity or exceeds it, and the grow treats a capacity at or below 0 as
+none. So a mark set wrongly would only give the `is` answer an empty list gave before the mark
+existed, never a trap or a lost element.
+
+**Not taken.** Waiting for L2 S3's per-call binding facts: the per-value mark gives the same answer
+now, and it covers values that reach a function through a holder or a return, not only those
+handed straight to a parameter. Refusing the mixed call, the interim: it rejects programs the
+design permits.
+
 ## A radix literal tree under `as%` is its exact value (2026-11-16, coordinator ruling) — D16494, follows "Exact constant arithmetic" (D3053)
 
 **The rule.** A tree of radix literals folds exactly, as every literal tree does under ruling A, and
