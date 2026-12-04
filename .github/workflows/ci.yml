@@ -356,14 +356,14 @@ jobs:
       # self-compile; a stale seed climbs two or three rungs. Whatever rung proves out is
       # what the cache entry above saves, so every downstream job runs the proven fixpoint.
       # The two FUEL sidecars stay out of that entry (every downstream job restores it) and
-      # get their own `vl-fuel-` cache, which `ci-cost` and the native shard whose files read
-      # `$VL_FUEL` restore. Where `ci-cost` runs they are warmed HERE, in the background of
+      # get their own `vl-fuel-` cache, which `ci-cost`, `checks` and the native shard whose files
+      # read `$VL_FUEL` restore. On every event they are warmed HERE, in the background of
       # the ladder's single-threaded compiles (`--fuel-stash`): a job of their own sat in
       # series between `seed` and `ci-cost`, and a warm AFTER the ladder would delay every
       # downstream job instead.
       - name: Cache the fuel sidecars
         id: fuelcache
-        if: steps.verdict.outputs.heavy == 'true' && github.event_name != 'pull_request'
+        if: steps.verdict.outputs.heavy == 'true'
         uses: actions/cache@v5
         with:
           path: build/fuel-sidecars
@@ -591,13 +591,21 @@ jobs:
           key: ${{ needs.seed.outputs.seed_key }}
           fail-on-cache-miss: true
 
+      # Restore-only, as `ci-cost` does: tests/vl has files that spawn `vl` under `$VL_FUEL`, and
+      # without the fuel sidecars the first of them JITs the whole seed inside the suite.
+      - name: Restore the fuel sidecars
+        uses: actions/cache/restore@v5
+        with:
+          path: build/fuel-sidecars
+          key: vl-fuel-${{ needs.seed.outputs.seed_key }}
+
       # `$VL_ISA` makes the cached sidecars load on any runner, so this is near-instant; it
       # stays as the net for a runner that refuses the pinned level, where every test worker
       # would otherwise JIT the seed at once.
       - name: Warm the seed's sidecars
         run: |
           grep -m1 'model name' /proc/cpuinfo
-          bash scripts/warm-seed.sh
+          bash scripts/warm-seed.sh --fuel --stash build/fuel-sidecars
 
       # The extern link tests in tests/vl/ merge units with binaryen; the native release, cached
       # on the script that pins it, is the only binaryen this job has. A missing tool fails them.
@@ -1104,7 +1112,8 @@ jobs:
         if: env.RUN == 'true' && (matrix.part == '2')
         uses: actions/cache@v5
         with:
-          path: ~/.cache/vl/base-fuel
+          # Where scripts/self-compile-time.sh's base_fuel keeps its readings.
+          path: ~/.cache/vl/base-fuel-seed
           key: vl-base-fuel-${{ github.run_id }}
           restore-keys: vl-base-fuel-
 
