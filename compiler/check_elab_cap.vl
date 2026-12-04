@@ -30,6 +30,7 @@ import {
   CW_UP_LETINIT,
   CW_UP_OBJ,
   cwBindingOf,
+  cwBindingOnlyRead,
   cwCalleeDeclOf,
   cwDeclAssigned,
   cwDeclFnWrites,
@@ -879,8 +880,8 @@ function elabHandsBackParam(fnIx: i32, path: i32[], expect: i32): i32 {
     rets.push(x)
   }
   if cwDeclAssigned(fn.fnParams[at]) { return -1 }
-  // Any other read can neither store nor re-point the value: a read-only use, or an argument of a
-  // returned hand-back call whose parameter there hands it back or only reads it.
+  // Any other read can neither store nor re-point the value: a read-only use, a binding only read,
+  // or an argument whose parameter hands it back from a returned call or is only read.
   const todo: i32[] = [fn.fnBody]
   while todo.length > 0 {
     const x = todo.pop() ?? -1
@@ -890,7 +891,8 @@ function elabHandsBackParam(fnIx: i32, path: i32[], expect: i32): i32 {
         && identDeclOf(x) == fn.fnParams[at]
         && !i32ListHas(rets, x)
         && !elabOwnReadOnly(x, fnIx)
-        && !elabHandBackArgReadOnly(x, calls, walk)
+        && !elabBoundReadOnly(x, fnIx)
+        && !elabArgReadOnly(x, fnIx, calls, walk)
       ) {
         return -1
       }
@@ -905,12 +907,49 @@ function elabOwnReadOnly(u: i32, fnIx: i32): boolean {
   return cwUseOnlyReads(u) && cwEnclosingFnOf(u) == fnIx
 }
 
-// Whether `u` is an argument of one of the returned hand-back `calls` at a position whose callee
-// parameter is un-annotated, never re-pointed, and handed back or used only by read-only uses.
-function elabHandBackArgReadOnly(u: i32, calls: i32[], walk: i32[]): boolean {
+// Whether `u` initialises an un-annotated `let` in `fnIx`'s own body that every use only reads,
+// none of them inside a closure.
+function elabBoundReadOnly(u: i32, fnIx: i32): boolean {
+  const b = if u >= 0 && u < cwIxParent.length { cwIxParent[u] } else { -1 }
+  const bn = if b >= 0 && b < P.nodes.length { nodeAt(b) } else { null }
+  if !(bn is LetDecl) || bn.letInit != u || bn.letType >= 0 { return false }
+  if cwEnclosingFnOf(u) != fnIx || !cwBindingOnlyRead(b) { return false }
+  return elabUsesOwn(b, fnIx)
+}
+
+// Whether every read of declaration `d` sits in `fnIx`'s own body, outside any closure it builds.
+function elabUsesOwn(d: i32, fnIx: i32): boolean {
+  const fn = nodeAt(fnIx)
+  if !(fn is FuncDecl) { return false }
+  const todo: i32[] = [fn.fnBody]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < P.nodes.length {
+      if (
+        nodeAt(x) is Ident
+        && identDeclOf(x) == d
+        && cwEnclosingFnOf(x) != fnIx
+      ) {
+        return false
+      }
+      for c in nodeChildren(x) { todo.push(c) }
+    }
+  }
+  return true
+}
+
+// Whether `u` is a direct argument, in `fnIx`'s own body, of a call to a declared function whose
+// un-annotated, never re-pointed parameter there is only read, or, on a returned hand-back call
+// among `calls`, hands it back under `walk`.
+function elabArgReadOnly(
+  u: i32,
+  fnIx: i32,
+  calls: i32[],
+  walk: i32[],
+): boolean {
   const c = if u >= 0 && u < cwIxParent.length { cwIxParent[u] } else { -1 }
   const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
-  if !(cn is Call) || !i32ListHas(calls, c) { return false }
+  if !(cn is Call) || cwEnclosingFnOf(u) != fnIx { return false }
   const q = i32ListIndexOf(cn.callArgs, u)
   const g = identFnDeclOf(parenPeelIx(cn.callFn))
   const gn = if g >= 0 && g < P.nodes.length { nodeAt(g) } else { null }
@@ -921,7 +960,7 @@ function elabHandBackArgReadOnly(u: i32, calls: i32[], walk: i32[]): boolean {
   if !(p is Param) || p.parType >= 0 || cwDeclAssigned(gn.fnParams[q]) {
     return false
   }
-  if elabHandsBackParam(g, walk, q) == q { return true }
+  if i32ListHas(calls, c) && elabHandsBackParam(g, walk, q) == q { return true }
   const todo: i32[] = [gn.fnBody]
   while todo.length > 0 {
     const x = todo.pop() ?? -1
