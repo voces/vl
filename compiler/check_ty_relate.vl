@@ -472,27 +472,83 @@ export function eqRecElemCompares(ty: i32): boolean {
 }
 
 // Whether `ty` is a list, or a nullable list, whose element is open at some depth (`_[]`, `_[][]`).
-function eqTyListElemOpen(ty: i32): boolean {
-  let t = ty
-  let depth = 0
-  while t >= 0 && depth < 16 {
-    const a = tyAt(t)
-    if a is TyNullable {
-      t = a.nInner
-    } else if a is TyArray {
-      t = tyElemOf(a)
-      if t < 0 { return true }
-    } else {
+// `seen` holds the types walked.
+function eqTyListElemOpen(ty: i32, seen: i32[]): boolean {
+  if ty < 0 || ty >= T.tys.length || i32ListHas(seen, ty) { return false }
+  seen.push(ty)
+  const a = tyAt(ty)
+  match a {
+    TyNullable => {
+      return eqTyListElemOpen(a.nInner, seen)
+    }
+    TyArray => {
+      return tyElemOf(a) < 0 || eqTyListElemOpen(tyElemOf(a), seen)
+    }
+    // not a list
+    TyErr | TyFunc | TyMap | TyVar | TyLit | TyNeg | TyPrim | TyUnion | TyObj => {
       return false
     }
-    depth = depth + 1
+  }
+}
+
+// Whether `ty` holds a list of records with an open list field. A generic or hole instance is
+// built at its argument's own type, where nothing settles that element, so its `==` has no
+// lowering there (D18432). `seen` holds the types walked.
+function eqHoldsOpenFieldRecList(ty: i32, seen: i32[]): boolean {
+  if ty < 0 || ty >= T.tys.length || i32ListHas(seen, ty) { return false }
+  seen.push(ty)
+  const t = tyAt(ty)
+  match t {
+    TyArray => {
+      const e = tyElemOf(t)
+      if e >= 0 && tyAt(e) is TyObj && eqRecHasOpenListField(e) { return true }
+      return eqHoldsOpenFieldRecList(e, seen)
+    }
+    TyNullable => {
+      return eqHoldsOpenFieldRecList(t.nInner, seen)
+    }
+    TyObj => {
+      for f in t.objFieldTypes {
+        if eqHoldsOpenFieldRecList(f, seen) { return true }
+      }
+      return false
+    }
+    TyUnion => {
+      for m in t.uMembers {
+        if eqHoldsOpenFieldRecList(m, seen) { return true }
+      }
+      return false
+    }
+    // no list of records inside: a map is not equatable, and the rest hold no element
+    TyErr | TyFunc | TyMap | TyVar | TyLit | TyNeg | TyPrim => {
+      return false
+    }
+  }
+}
+
+// Whether record `ty`, or a record it holds as a field, has a list field with an open element.
+function eqRecHasOpenListField(ty: i32): boolean {
+  const work: i32[] = [ty]
+  const seen: i32[] = []
+  while work.length > 0 {
+    const r = work.pop()
+    if r >= 0 && !i32ListHas(seen, r) && tyAt(r) is TyObj {
+      seen.push(r)
+      const t = tyAt(r)
+      if t is TyObj {
+        for f in t.objFieldTypes {
+          const fSeen: i32[] = []
+          if eqTyListElemOpen(f, fSeen) { return true }
+          if f >= 0 && tyAt(f) is TyObj { work.push(f) }
+        }
+      }
+    }
   }
   return false
 }
 
 // Whether every field of record `ty`, and of each record it holds, has a compare core. A record
-// met again on the path compares through its minted core. At a pin an open list field has none:
-// the instance is built at the argument's own type, where no sibling settles it.
+// met again on the path compares through its minted core.
 function eqRecFieldsLower(ty: i32): boolean {
   if i32ListHas(eqFlatPath, ty) { return true }
   if eqFlatPath.length > 16 { return false }
@@ -503,7 +559,7 @@ function eqRecFieldsLower(ty: i32): boolean {
   let i = 0
   while i < t.objFieldTypes.length && ok {
     const f = t.objFieldTypes[i]
-    if f < 0 || tyHasHole(f) || eqAtPin && eqTyListElemOpen(f) { ok = false }
+    if f < 0 || tyHasHole(f) { ok = false }
     else if tyAt(f) is TyObj { ok = eqRecFieldsLower(f) }
     else if eqCmpKindOfTy(f) == "none" { ok = false }
     i = i + 1
@@ -750,32 +806,16 @@ export function eqCoreKindOfTyToken(k: EqCmpKind): EqCore {
   }
 }
 
-// Set while `eqRefusalsAtPin` runs.
-let eqAtPin = false
-
-// `eqRefusals` for a generic or hole instance's `==`, whose operands are the arguments' own types.
-export function eqRefusalsAtPin(
-  op: string,
-  lt: i32,
-  rt: i32,
-  msgs: string[],
-  unsup: i32[],
-) {
-  eqAtPin = true
-  eqRefusals(op, lt, rt, true, msgs, unsup)
-  eqAtPin = false
-  return 0
-}
-
 // —— the one home for "may these two operands be `==`/`!=`, and if not, what do we say" ——
 // Two gates, in order: the structural soundness gate (`isEquatable`) and the
-// emitter-capability gate (`eqCmpKindOfTy`); both refusals are appended. A function, not two
-// inline gates, since `binOpDefinedFor`/`binRule` ask the same question at the call site (D35).
+// emitter-capability gate (`eqCmpKindOfTy`); both refusals are appended. `atPin` is a generic or
+// hole instance's re-check, whose operands are its arguments' own types (D35).
 export function eqRefusals(
   op: string,
   lt: i32,
   rt: i32,
   structural: boolean,
+  atPin: boolean,
   msgs: string[],
   unsup: i32[],
 ) {
@@ -829,8 +869,11 @@ export function eqRefusals(
   // A null test is exempt — it is not a value compare, and `emitNulIsNullTest` owns it for
   // every rep.
   if !isNullTy(lt) && !isNullTy(rt) {
-    const eqLk = eqCmpKindOfTy(lt)
-    const eqRk = eqCmpKindOfTy(rt)
+    // At a generic or hole instance (`atPin`) an open list field of a record element has no core.
+    const lSeen: i32[] = []
+    const rSeen: i32[] = []
+    const eqLk = if atPin && eqHoldsOpenFieldRecList(lt, lSeen) { "none" } else { eqCmpKindOfTy(lt) }
+    const eqRk = if atPin && eqHoldsOpenFieldRecList(rt, rSeen) { "none" } else { eqCmpKindOfTy(rt) }
     if eqLk == "none" || eqRk == "none" {
       let eqBad = lt
       if eqLk != "none" { eqBad = rt }
