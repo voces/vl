@@ -4,7 +4,7 @@
 #   bash scripts/vl-test.sh [<vl> [<seed> [<root>]]]   (defaults: the dev tree's binary and seed,
 #                                                        root tests/vl)
 #
-# tests/vl-opt holds the `-O`/`-O3` files, a step of its own in the checks job. tests/vl-heavy holds
+# tests/vl-opt holds the costly per-PR files, a step of its own in the checks job. tests/vl-heavy holds
 # the files too costly for that job; sweep.yml's fnrep-shadow job runs it, and nothing else walks it.
 #
 # Each test file reads `$VL_BIN` (the binary, for the files that spawn it), `$VL_COMPILER_WASM`

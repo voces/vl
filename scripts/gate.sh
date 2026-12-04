@@ -371,7 +371,7 @@ run "node tests"               env SELFHOST_NATIVE_ALIGN=1 npm run test:node
 run "node meta tests"          npm run test:meta
 # The `vl test` suite, tests/vl/*.test.vl (ci.yml's "vl test suite" step in `checks`).
 run "vl tests"                 bash scripts/vl-test.sh "$VL" "$SEED"
-# tests/vl-opt/*.test.vl, the `-O`/`-O3` files (ci.yml's "vl test suite (tests/vl-opt)" step).
+# tests/vl-opt/*.test.vl, the costly per-PR files (ci.yml's "vl test suite (tests/vl-opt)" step).
 run "vl opt tests"             env VL_WASM_TOOLS= bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-opt
 run "rep-fuzz"                 bash scripts/rep-fuzz-check.sh
 # THE FUNCTION-VALUE GENERATOR (review 2026-11-30 §4.5): `vl check` accepts ⇒ it builds and prints
