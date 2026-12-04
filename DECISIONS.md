@@ -12614,11 +12614,11 @@ declaration's. A literal proven fixed is never open; debug builds refuse one pro
 
 **Why under-approximating, at both ends.** A wrong open mark turns an answer master gets right into
 a wrong one, so the mark and the checker's gate each fall back to today's constant when unsure. The
-gate follows bindings and wrappers too ([D18433](docs/internals/inventory/D18433.md)); the spellings
-still short of it are [D18437](docs/internals/inventory/D18437.md) to
-[D18441](docs/internals/inventory/D18441.md), the shadow arm carrying the mark since
-[D18440](docs/internals/inventory/D18440.md); receivers
-with no readable capacity are [D18434](docs/internals/inventory/D18434.md); an `&&` operand is
+gate follows bindings and wrappers too ([D18433](docs/internals/inventory/D18433.md)), and a test whose
+region reads the tested name takes the mark on its shadow arm
+([D18440](docs/internals/inventory/D18440.md)). The spellings still short of it are
+[D18437](docs/internals/inventory/D18437.md) to [D18439](docs/internals/inventory/D18439.md) and
+[D18441](docs/internals/inventory/D18441.md); receivers with no readable capacity are [D18434](docs/internals/inventory/D18434.md); an `&&` operand is
 [D18435](docs/internals/inventory/D18435.md).
 
 **Evidence.** A debug build traps on any grow of an open-marked list. Over the distilled corpus it
