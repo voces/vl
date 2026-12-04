@@ -181,7 +181,14 @@ import { refViewDstTys, refViewSrcTys } from "./check_ref_list_view"
 import { lbiArenaReset, lbiKeptDeclUnread } from "./check_num_lit_state"
 import {
   T,
+  TyArray,
+  TyFunc,
   TyLit,
+  TyMap,
+  TyNeg,
+  TyNullable,
+  TyObj,
+  TyUnion,
   tyHasHole,
   tyHasInferHole,
   tyIsLitUnionOrLit,
@@ -3580,12 +3587,15 @@ function collectStrPool() {
   gStrFillOff = []
   gStrFillSeg = -1
   const isLexes: string[] = []
+  const tyLits: {[i32]: boolean} = Map()
+  const tySeen: {[i32]: boolean} = Map()
   let i = 0
   while i < P.nodes.length {
     if reachFirstDeadAt(i) {
       i = i + 1
       continue
     }
+    strPoolTyLits(nodeTyIxOf(i), tySeen, tyLits)
     const nd = nodeAt(i)
     if nd is StrLit { strLitCollect(nd.strText) }
     if nd is IsExpr && strPoolIsTest(nd, i) {
@@ -3603,10 +3613,45 @@ function collectStrPool() {
     strPoolAdd(isLexes[j])
     j = j + 1
   }
-  for t in T.tys {
-    if t is TyLit && t.litKind == "str" { strPoolAdd(quoteLex(t.litText)) }
+  // A string literal type a live node's type reaches, in arena order; one only dead code names
+  // pools nothing (D18407).
+  let ti = 0
+  while ti < T.tys.length {
+    const t = T.tys[ti]
+    if t is TyLit && t.litKind == "str" && tyLits.has(ti) {
+      strPoolAdd(quoteLex(t.litText))
+    }
+    ti = ti + 1
   }
   strFillPlan()
+}
+
+// Marks in `out` every string literal type that type `ty` holds, through unions, nullables,
+// lists, maps, records and functions; `seen` keeps a shared or cyclic type to one visit.
+function strPoolTyLits(ty: i32, seen: {[i32]: boolean}, out: {[i32]: boolean}) {
+  if ty < 0 || ty >= T.tys.length || seen.has(ty) { return 0 }
+  seen[ty] = true
+  const t = T.tys[ty]
+  if t is TyLit {
+    if t.litKind == "str" { out[ty] = true }
+  } else if t is TyUnion {
+    for m in t.uMembers { strPoolTyLits(m, seen, out) }
+  } else if t is TyNullable {
+    strPoolTyLits(t.nInner, seen, out)
+  } else if t is TyArray {
+    strPoolTyLits(t.aElem, seen, out)
+  } else if t is TyMap {
+    strPoolTyLits(t.mKey, seen, out)
+    strPoolTyLits(t.mVal, seen, out)
+  } else if t is TyObj {
+    for f in t.objFieldTypes { strPoolTyLits(f, seen, out) }
+  } else if t is TyFunc {
+    for p in t.fnParamTypes { strPoolTyLits(p, seen, out) }
+    strPoolTyLits(t.fnRet, seen, out)
+  } else if t is TyNeg {
+    strPoolTyLits(t.negTy, seen, out)
+  }
+  return 0
 }
 
 // Bytes a module pays to fill pool entries from a segment at all: `__str_fill__`'s type and

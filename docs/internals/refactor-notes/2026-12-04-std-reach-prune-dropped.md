@@ -20,3 +20,59 @@ It also failed two correctness bars:
 
 The compiler imports no std, so L2 was untouched. A re-proposal needs a ceiling measured on the
 cold suite, not per-file fuel.
+
+## `vl test` per-file cost: closed by measurement (coordinator ruling, 2026-12-04)
+
+Taken on the master seed with `VL_FUEL=1`, `VL_PROFILE_GUEST` plus `VL_PROFILE_GUEST_FUEL=1`,
+`scripts/perf/profile-phases.vl` and `VL_CHECK_COST=1`; `VL_COMPILE_CACHE_VERIFY` unset, because
+its sampling re-runs one warm hit in four cold.
+
+**The cold suite.** Cold `tests/vl` is about 48–52 CPU-s and warm about 12. So compiles, all
+cache hits when warm, are about 75% of the cold suite.
+
+**One std module's compile cost** above `print(1)`, which is 1.79M fuel; each figure includes
+the module's imports:
+
+| module | fuel | module | fuel | module | fuel |
+| --- | ---: | --- | ---: | --- | ---: |
+| `str` | 32M | `utf8` | 113M | `fs` | 190M |
+| `fmt` | 102M | `args` | 115M | `json` | 194M |
+| `test` | 136M | `env` | 192M | `process` | 205M |
+
+**Where a compile goes.** Phase shares of compile fuel over 8 `tests/vl` files that spawn
+nothing (2,055 fuel-weighted samples):
+
+| phase | share |
+| --- | ---: |
+| `checkProgram` | 40.9% |
+| `buildCodePayload` | 20.5% |
+| emit passes | 14.2% |
+| `elabPrepare` | 10.4% |
+| `emitModule` | 3.0% |
+| unattributed | 3.5% |
+| parse | 2.8% |
+| host fetch | 2.5% |
+| rename | 1.3% |
+| lex | 0.2% |
+
+A file that imports `std:test` and uses nothing:
+- costs 138.5M to build and 125.0M to check, in one check pass;
+- spends 57% of its build in `checkProgram`.
+
+**Ceilings, all against the 10% bar on the cold suite:**
+
+| candidate | ceiling |
+| --- | --- |
+| a cross-file cache of std's front end (parse, rename, iface) | about 5% (6.8% × 0.75), and 0% in CI, where the gates compile cold |
+| pruning unreached std declarations | −4.7%, measured (above) |
+| inlining tiny leaf functions in the CI seed form (`-O -aimfs 4 -fimfs 0 -ocimfs 0` against `--no-inline=*`) | 0%: cold suite 47.2 against 47.2 CPU-s, fuel −0.5%, though it compiles the compiler back byte for byte |
+
+**Why no single checker change qualifies.** `checkProgram` (about 31% of the suite) and
+`buildCodePayload` (about 15%) are the only phases above the bar, and both profiles are flat:
+- `nodeAt` 8.7% self;
+- `__grow` 5%;
+- the `tyHasTyVar` family about 4.5% inclusive;
+- map operations 2–3% each.
+
+The CI seed form, binaryen `-O` without inlining, is already about 6% faster on the cold suite
+than the plain seed the local loop runs.
