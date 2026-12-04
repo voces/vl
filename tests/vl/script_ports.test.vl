@@ -4,6 +4,10 @@
 // purpose (usage errors on stdout, since VL has no stderr sink; a VL script name in a hint), the
 // difference is in the pinned output. Inputs and pins are under `tests/fixtures/<tool>/`; each
 // script is built once and its module run per case.
+//
+// `scripts/codemods/label-at.vl`, graded byte-identical to its Python before that was deleted,
+// migrates the retired label spelling `B: {` to `@B` and only it (D3374): each case is a source
+// before and after, the cases are one tree migrated twice, and the second run changes nothing.
 
 import { fail, it } from "std:test"
 import {
@@ -291,3 +295,158 @@ it("grade: every outcome column and the csv over a fixed sweep", () => {
 function writeText(path: string, t: string) {
   if writeTextFile(path, t) is IoError { fail("could not write " + path) }
 }
+
+const LABEL_CASES: string[][] = [
+  [
+    "jumps and loop labels",
+    "outer: while true {\n  L: for x in xs {\n    if x { continue :L }\n    break :outer\n  }\n}\n",
+    "@outer while true {\n  @L for x in xs {\n    if x { continue @L }\n    break @outer\n  }\n}\n",
+  ],
+  [
+    "a block no jump names, mid-block and first in a body",
+    "function f() {\n  B: { let x = 1 }\n  n = 2\n  C: {\n    n = 3\n  }\n}\n",
+    "function f() {\n  @B { let x = 1 }\n  n = 2\n  @C {\n    n = 3\n  }\n}\n",
+  ],
+  [
+    "a value, and a block that is a break's value",
+    "const v = C: { o }\nwhile true { break B: { 1 } }\nconst w = D: { if c { break :D 1 }; 2 }\n",
+    "const v = @C { o }\nwhile true { break (@B { 1 }) }\nconst w = @D { if c { break @D 1 }; 2 }\n",
+  ],
+  [
+    "nested labelled blocks first in a body",
+    "function f() {\n  A: {\n    B: {\n      C: { n = 1 }\n    }\n  }\n}\n",
+    "function f() {\n  @A {\n    @B {\n      @C { n = 1 }\n    }\n  }\n}\n",
+  ],
+  [
+    "objects and types are left alone",
+    "function g(b: i32) { a: { b } }\nfunction h() { a: { type: 1 } }\nfunction k(r: { type: string }) { r.type }\ntype T = {\n  a: i32\n  b: { c: i32 }\n}\nconst o = {\n  a: 1,\n  b: { c: 2 },\n}\nconst m: {[string]: i32} = Map()\n",
+    "function g(b: i32) { a: { b } }\nfunction h() { a: { type: 1 } }\nfunction k(r: { type: string }) { r.type }\ntype T = {\n  a: i32\n  b: { c: i32 }\n}\nconst o = {\n  a: 1,\n  b: { c: 2 },\n}\nconst m: {[string]: i32} = Map()\n",
+  ],
+  [
+    "a body opening with a shorthand field is an object, as the parser reads it (D3475)",
+    "function f(id: i32) { id, p: { x } }\nconst l = (id: i32) => {\n  id,\n  q: { y },\n}\nfunction g(b: boolean) { if b { id, p: { x } } else { id, } }\n",
+    "function f(id: i32) { id, p: { x } }\nconst l = (id: i32) => {\n  id,\n  q: { y },\n}\nfunction g(b: boolean) { if b { id, p: { x } } else { id, } }\n",
+  ],
+  [
+    "a field whose value is a loop is left alone (the #3326 review)",
+    "function f() { return { f: while true { break 4 } } }\nfunction g(): i32 { const o = { f: for i in 0 until 3 { if i == 2 { break i } } }\n  return o.f ?? -1 }\nconst xs = [{ f: while true { break 1 } }]\nprint(k({ f: while true { break 8 } }))\nconst w = { f: while true { break 4 } }\nconst u = { g: 1, f: for i in 0 until 3 { break i } }\n",
+    "function f() { return { f: while true { break 4 } } }\nfunction g(): i32 { const o = { f: for i in 0 until 3 { if i == 2 { break i } } }\n  return o.f ?? -1 }\nconst xs = [{ f: while true { break 1 } }]\nprint(k({ f: while true { break 8 } }))\nconst w = { f: while true { break 4 } }\nconst u = { g: 1, f: for i in 0 until 3 { break i } }\n",
+  ],
+  [
+    "a body's loop label, an empty labelled block, and a lambda body's loop label",
+    "function f() {\n  L: while true { break }\n}\nfunction g(): i32 {\n  X: { }\n  return 2\n}\nconst h = (k: i32) => { r: while true { break k } }\n",
+    "function f() {\n  @L while true { break }\n}\nfunction g(): i32 {\n  @X { }\n  return 2\n}\nconst h = (k: i32) => { @r while true { break k } }\n",
+  ],
+  [
+    "a block that reads like an object with a statement after it (D3273)",
+    "function h() {\nC: {}\nn = 5\n}\nfunction k() {\n  C: { n }\n  n = 5\n}\nfunction obj() { a: { b }\n}\n",
+    "function h() {\n@C {}\nn = 5\n}\nfunction k() {\n  @C { n }\n  n = 5\n}\nfunction obj() { a: { b }\n}\n",
+  ],
+  [
+    "a named argument whose object opens with a shorthand field is left alone",
+    "function g(id: i32, n: i32) { show(r: { id, n }) }\n",
+    "function g(id: i32, n: i32) { show(r: { id, n }) }\n",
+  ],
+  [
+    "comments and strings are left alone, holes are code",
+    "// B: { break :B }\nconst s = \"L: while { break :L }\"\nprint(\"\\{X: { 1 }}\")\n",
+    "// B: { break :B }\nconst s = \"L: while { break :L }\"\nprint(\"\\{@X { 1 }}\")\n",
+  ],
+]
+
+type Migrated = { once: string[], twice: string[] }
+
+let labelRuns: Migrated = { once: [], twice: [] }
+
+// The codemod built once and run twice over one tree holding every case; each file after each run.
+function migrated(): Migrated {
+  if labelRuns.once.length > 0 { return labelRuns }
+  const dir = scratchDir("script-ports-label-at")
+  const files: string[] = []
+  let i = 0
+  for c in LABEL_CASES {
+    const f = dir + "/m\{i}.vl"
+    if writeTextFile(f, c[1]) is IoError { fail("could not write " + f) }
+    files.push(f)
+    i = i + 1
+  }
+  const wasm = built(
+    root(),
+    "scripts/codemods/label-at.vl",
+    scratchDir("script-ports-label-at-bin"),
+  )
+  const pass = (): string[] => {
+    const r = run(dir, wasm, files)
+    if r.code != 0 && r.code != 1 {
+      fail("label-at rc \{r.code}: " + r.out + r.err)
+    }
+    const out: string[] = []
+    for f in files { out.push(text(f)) }
+    return out
+  }
+  const once = pass()
+  labelRuns = { once: once, twice: pass() }
+  return labelRuns
+}
+
+function labelCase(k: i32) {
+  const m = migrated()
+  const want = LABEL_CASES[k][2]
+  if m.once[k] != want { fail("want:\n" + want + "\n---\ngot:\n" + m.once[k]) }
+  if m.twice[k] != want { fail("a second run changed it:\n" + m.twice[k]) }
+}
+
+it("label-at codemod: jumps and loop labels", () => {
+  labelCase(0)
+})
+it(
+  "label-at codemod: a block no jump names, mid-block and first in a body",
+  () => {
+    labelCase(1)
+  },
+)
+it("label-at codemod: a value, and a block that is a break's value", () => {
+  labelCase(2)
+})
+it("label-at codemod: nested labelled blocks first in a body", () => {
+  labelCase(3)
+})
+it("label-at codemod: objects and types are left alone", () => {
+  labelCase(4)
+})
+it(
+  "label-at codemod: a body opening with a shorthand field is an object, as the parser reads it (D3475)",
+  () => {
+    labelCase(5)
+  },
+)
+it(
+  "label-at codemod: a field whose value is a loop is left alone (the #3326 review)",
+  () => {
+    labelCase(6)
+  },
+)
+it(
+  "label-at codemod: a body's loop label, an empty labelled block, and a lambda body's loop label",
+  () => {
+    labelCase(7)
+  },
+)
+it(
+  "label-at codemod: a block that reads like an object with a statement after it (D3273)",
+  () => {
+    labelCase(8)
+  },
+)
+it(
+  "label-at codemod: a named argument whose object opens with a shorthand field is left alone",
+  () => {
+    labelCase(9)
+  },
+)
+it(
+  "label-at codemod: comments and strings are left alone, holes are code",
+  () => {
+    labelCase(10)
+  },
+)
