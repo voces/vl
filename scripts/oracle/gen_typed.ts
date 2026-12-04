@@ -321,7 +321,12 @@ export class Gen {
       case "i32": case "f64": case "str": case "bool": return this.lit(t);
       case "var": if (v.length) return v[0].name; throw new NoGen();
       case "union":
-        if (expect) return this.leafStr(sc, t.ts[0], true);
+        // An empty list into a union holding two lists has no type (coordinator ruling 2026-12-04),
+        // so a list member is filled with one element there.
+        if (expect) {
+          const m = t.ts[0];
+          return m.k === "list" && t.ts.filter((x) => x.k === "list").length > 1 ? `[${this.leafStr(sc, m.e, false)}]` : this.leafStr(sc, m, true);
+        }
         if (v.length) return v[0].name;
         throw new NoGen();
       case "list":
@@ -402,7 +407,9 @@ export class Gen {
         this.tag("deliver:union");
         const m = this.r.pick(t.ts);
         const held = sc.vars.filter((v) => tyEq(v.ty, m));
-        const inner = held.length && this.r.chance(0.4) ? ex(m, [this.r.pick(held).name], null) : this.expr(sc, m, fuel - 1, true);
+        // Two list members: the member's own type is not stated by the union, so no empty literal.
+        const listy = m.k === "list" && t.ts.filter((x) => x.k === "list").length > 1;
+        const inner = held.length && this.r.chance(0.4) ? ex(m, [this.r.pick(held).name], null) : this.expr(sc, m, fuel - 1, !listy);
         // A value already bound at its own type, delivered into the union (gen_inst's redeliver).
         if (/^[a-z]\d+$/.test(render(inner))) this.tag("deliver:union-redeliver");
         return ex(t, [inner], lf);
