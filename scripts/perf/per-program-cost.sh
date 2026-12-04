@@ -4,6 +4,7 @@
 # The point of the matrix is the ms/LINE column: a program that imports std pays
 # for std's lines too, and this is what shows it.
 #   scripts/perf/per-program-cost.sh [reps]
+# Kind: spike
 set -u
 cd "$(dirname "$0")/../.."
 export VL_STD="$PWD/std"

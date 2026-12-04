@@ -2,6 +2,7 @@
 # into its awk program): the class's line in owners.tsv, else its mechanism family's owner
 # (coordinator, 2026-11-26). A class is looked up with any `: detail` dropped. Load the registry
 # first with `famLoad(<owners.tsv>)`.
+# Kind: lib
 function famLoad(path,   line, f) {
   while ((getline line < path) > 0) {
     if (line ~ /^#/) continue

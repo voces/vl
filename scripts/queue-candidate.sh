@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds a merge-queue candidate: merges each PR branch onto <base> in order, one merge commit
 # each, and prints the candidate sha and every hunk it resolved.
+# Kind: ci
 #
 #     scripts/queue-candidate.sh <base> <pr-branch>...
 #

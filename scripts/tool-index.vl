@@ -1,0 +1,213 @@
+// The index of every tool under scripts/: its purpose (the header's first sentence) and its Kind,
+// from one closed vocabulary, so a lane searches before it builds a second copy of a tool.
+// Kind: report
+//
+//     vl run scripts/tool-index.vl                       # every tool, grouped by kind
+//     vl run scripts/tool-index.vl -- --kind generator   # one kind
+//     vl run scripts/tool-index.vl -- --grep oracle      # path or purpose contains the word
+//     vl run scripts/tool-index.vl -- --check            # gate: every tool has a purpose and a Kind
+//
+// A tool is a tracked `.vl`, `.ts`, `.sh`, `.jq` or `.awk` file under scripts/ outside DATA. Its
+// header is the first comment block; a `Kind:` line in it names the kind. Run from the checkout root.
+
+import { IoError, readTextFile } from "std:fs"
+import { exit, runProgram } from "std:process"
+import { programArgs } from "std:args"
+import { toString } from "std:fmt"
+import { decodeUtf8Lossy } from "std:utf8"
+import { endsWith, join, padEnd, split, startsWith, toLowerAscii, trim } from "std:str"
+import { includes, sort } from "std:array"
+import { Utf8Error } from "std:utf8"
+
+// The closed vocabulary. A new kind is a reviewed edit of this list and of KIND_DOC.
+const KINDS = [
+  "generator", "fuzzer", "oracle", "grader", "census", "ratchet", "harness", "report",
+  "instrument", "codemod", "reducer", "seed", "ci", "lib", "spike",
+]
+const KIND_DOC = [
+  "writes programs, cells or fixtures for a test or a grid",
+  "generates random programs and grades them in one loop",
+  "an independent reference for what a program should do",
+  "runs programs under a seed and names each outcome",
+  "measures a population once, for discovery; gates nothing",
+  "a count that may only fall, checked against a baseline",
+  "runs a suite or population as a gate row or CI step",
+  "formats or summarises results another tool wrote",
+  "patches a module or the compiler so a run measures something",
+  "rewrites source in place",
+  "shrinks a failing program to a minimal witness",
+  "builds, fetches, warms or records the seed",
+  "CI, merge-queue and landing plumbing",
+  "shared code other tools import",
+  "a one-off measurement; carries an `Expires:` date",
+]
+
+// Paths under scripts/ that hold programs or data a tool reads, not tools.
+const DATA = [
+  "scripts/silent-sweep/distilled/cells/", "scripts/silent-sweep/distilled/named/",
+  "scripts/capability-probes/", "scripts/vl-host/", "scripts/fnrep-shadow/controls/",
+  "scripts/row-fit-controls/", "scripts/oracle/known/", "scripts/kill-matrix/mutants/",
+]
+const EXTS = [".vl", ".ts", ".sh", ".jq", ".awk"]
+
+type Tool = { path: string, kind: string, purpose: string }
+
+function git(args: readonly string[]): string[] {
+  const r = runProgram("git", args)
+  if r is IoError || r.code != 0 {
+    print("tool-index: `git " + args[0] + "` failed")
+    exit(2)
+    return []
+  }
+  return split(decodeUtf8Lossy(r.stdout), "\n")
+}
+
+function isTool(p: string) {
+  if !startsWith(p, "scripts/") { return false }
+  for d in DATA { if startsWith(p, d) { return false } }
+  for e in EXTS { if endsWith(p, e) { return true } }
+  return false
+}
+
+// The comment text of `line`, or null when it is not a comment line.
+function commentText(line: string, hash: boolean): string | null {
+  const t = trim(line)
+  if hash && startsWith(t, "#") && !startsWith(t, "#!") { return trim(t.slice(1, t.length)) }
+  if !hash && startsWith(t, "//") { return trim(t.slice(2, t.length)) }
+  return null
+}
+
+// The first comment block: leading blank lines, a shebang and `set -` lines may precede it.
+function header(text: string, hash: boolean) {
+  const out: string[] = []
+  for line in split(text, "\n") {
+    const c = commentText(line, hash)
+    if c is string {
+      out.push(c)
+      continue
+    }
+    const t = trim(line)
+    if out.length > 0 { break }
+    if t == "" || startsWith(t, "#!") || startsWith(t, "set -") { continue }
+    break
+  }
+  return out
+}
+
+// The header's first sentence: its text up to the first ". " or the first blank line.
+function purposeOf(h: string[]) {
+  const words: string[] = []
+  for l in h {
+    if l == "" { break }
+    if startsWith(l, "Kind:") { continue }
+    words.push(l)
+  }
+  const s = join(words, " ")
+  const dot = s.indexOf(". ")
+  if dot >= 0 { return s.slice(0, dot + 1) }
+  return s
+}
+
+function kindOf(h: string[]) {
+  for l in h {
+    if startsWith(l, "Kind:") { return trim(l.slice(5, l.length)) }
+  }
+  return ""
+}
+
+function load(p: string): Tool {
+  const t = readTextFile(p)
+  const text = if t is IoError { "" } else { t }
+  const hash = endsWith(p, ".sh") || endsWith(p, ".awk") || endsWith(p, ".jq")
+  const h = header(text, hash)
+  return { path: p, kind: kindOf(h), purpose: purposeOf(h) }
+}
+
+function cut(s: string, n: i32): string {
+  if s.length <= n { return s }
+  return s.slice(0, n - 1) + "…"
+}
+
+function show(t: Tool) {
+  print(padEnd(t.kind, 11, " ") + padEnd(t.path.slice(8, t.path.length), 46, " ") + cut(t.purpose, 120))
+}
+
+function main() {
+  const got = programArgs()
+  const args: string[] = if got is Utf8Error { [] } else { got }
+  let want = ""
+  let grep = ""
+  let check = false
+  let i = 0
+  while i < args.length {
+    const a = args[i]
+    if a == "--check" {
+      check = true
+    } else if a == "--kind" && i + 1 < args.length {
+      want = args[i + 1]
+      i = i + 1
+    } else if a == "--grep" && i + 1 < args.length {
+      grep = toLowerAscii(args[i + 1])
+      i = i + 1
+    } else if a == "--kinds" {
+      let k = 0
+      while k < KINDS.length {
+        print(padEnd(KINDS[k], 11, " ") + KIND_DOC[k])
+        k = k + 1
+      }
+      return
+    } else {
+      print("usage: tool-index.vl -- [--kind K | --grep WORD | --kinds | --check]")
+      exit(2)
+      return
+    }
+    i = i + 1
+  }
+  const paths: string[] = []
+  for p in git(["ls-files", "--", "scripts"]) {
+    if isTool(p) { paths.push(p) }
+  }
+  sort(paths, (a: string, b: string) => a < b)
+  const tools: Tool[] = []
+  for p in paths { tools.push(load(p)) }
+  if check {
+    let bad = 0
+    for t in tools {
+      if t.purpose.length < 12 {
+        print("tool-index: " + t.path + " has no purpose sentence in its first comment block")
+        bad = bad + 1
+      }
+      if t.kind == "" {
+        print("tool-index: " + t.path + " has no `Kind:` line in its header (kinds: --kinds)")
+        bad = bad + 1
+      } else if !includes(KINDS, t.kind) {
+        print("tool-index: " + t.path + " names kind `" + t.kind + "`, not in the vocabulary (--kinds)")
+        bad = bad + 1
+      }
+    }
+    if bad > 0 {
+      print("tool-index: " + toString(bad) + " finding(s) over " + toString(tools.length) + " tools")
+      exit(1)
+      return
+    }
+    print("tool-index: clean, " + toString(tools.length) + " tools")
+    return
+  }
+  for k in KINDS {
+    if want != "" && k != want { continue }
+    for t in tools {
+      if t.kind != k { continue }
+      if grep != "" && toLowerAscii(t.path + " " + t.purpose).indexOf(grep) < 0 { continue }
+      show(t)
+    }
+  }
+  if want == "" {
+    for t in tools {
+      if includes(KINDS, t.kind) { continue }
+      if grep != "" && toLowerAscii(t.path + " " + t.purpose).indexOf(grep) < 0 { continue }
+      show(t)
+    }
+  }
+}
+
+main()

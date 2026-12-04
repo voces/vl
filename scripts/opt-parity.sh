@@ -4,6 +4,7 @@
 # per SIDE, and the two builds must agree on exit status, on the argv of every
 # `wasm-opt` run (captured by a shim), and byte for byte on the module written. A
 # build that times out on either side is UNCOMPARED, never counted as agreeing.
+# Kind: harness
 #
 #   scripts/opt-parity.sh [--compiler <seed>] [--jobs N] [--timeout S] [--rung -O3]
 #       [--flag <build flag> ...] SIDE_A SIDE_B [path ...]

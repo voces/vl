@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Which IR decline templates (`irLMiss`, `irBMiss`, `missRhs`) a program reaches today.
+# Kind: census
 #
 #     scripts/ir-decline-reach/run.sh [--seed S] [--out DIR] [--no-self] [LIST...]
 #

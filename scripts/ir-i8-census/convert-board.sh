@@ -5,6 +5,7 @@
 # one it wants (`irBOpRep(v) != rep`, found by scanning compiler/ir_build*.vl at run time) counts as a
 # local compare not yet routed through irConvert, as does a class convert-shaped.txt names. Both
 # shrink as the converter grows.
+# Kind: report
 #
 #     scripts/ir-i8-census/convert-board.sh <red.tsv | holdouts.tsv> [<prev>]
 #

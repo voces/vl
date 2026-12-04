@@ -5,6 +5,7 @@
 # refused as their program expects (`fnr`, apart from the headline), the first misses ranked by the
 # distinct functions they keep, and every `claim fell back` row. `read of
 # <name>` is one arm (`identRead`: a name neither local, global nor a function), so it is one class.
+# Kind: report
 #
 #     scripts/ir-i8-census/summary.sh <out-dir> [top]
 set -euo pipefail

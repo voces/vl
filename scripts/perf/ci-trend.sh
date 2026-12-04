@@ -3,6 +3,7 @@
 # "it used to be a lot less" is a number rather than a memory. Also prints the
 # ci-native STEP breakdown for the oldest and newest sample.
 #   scripts/perf/ci-trend.sh [dates...]   (default: six weekly Mondays)
+# Kind: spike
 set -u
 R=$(gh repo view --json nameWithOwner -q .nameWithOwner)
 DATES=("$@")

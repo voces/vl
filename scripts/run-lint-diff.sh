@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run the standalone VL lint pass over a single .vl file and print its
 # diagnostics in the stable differential format (CODE | LINE:COL | SEV | MSG).
+# Kind: harness
 #
 # Assembles: lexer (Tok/Diag/advance renamed, like every compiler assembly) +
 # ast + parser + lint + the lint harness, with the harness's LINT_SOURCE token

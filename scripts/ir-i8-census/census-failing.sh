@@ -3,6 +3,7 @@
 # input: one `pop\tprogram\t-` line per program with an unclaimed function or start body, or a
 # fallback of its own (the raw row a unit's refusal also leaves is not one). A program that meets
 # the refusal it expects (`fnr`) fails by design and is left out. In failing.tsv's shape, for red.sh.
+# Kind: census
 #
 #     scripts/ir-i8-census/census-failing.sh <census-out> > <dir>/failing.tsv
 set -euo pipefail

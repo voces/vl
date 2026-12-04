@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The I8 census (ir-design-2026-11.md §10.3): every function of every I8 population, claimed or
 # not as shipped ($VL_IR_SHADOW=5), and the first miss that keeps each unclaimed one.
+# Kind: census
 #
 #     scripts/ir-i8-census/census.sh <seed> <out-dir> [--tree <dir>]
 #

@@ -4,6 +4,7 @@
 # an idle box and read the RATIO — process start (~5 ms) is subtracted out by
 # the doubling, and box load multiplies every arm alike.
 #   scripts/perf/check-scaling.sh [reps]
+# Kind: spike
 set -u
 cd "$(dirname "$0")/../.."
 export VL_STD="$PWD/std"

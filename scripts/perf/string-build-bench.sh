@@ -5,6 +5,7 @@
 # concat is O(len) per step, so the RATIO column is the complexity class — box
 # load multiplies both arms and cancels. Run it on a quiet box anyway.
 #   scripts/perf/string-build-bench.sh [outdir]
+# Kind: spike
 set -u
 cd "$(dirname "$0")/../.."
 export VL_STD="$PWD/std"

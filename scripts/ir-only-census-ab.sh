@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # The forced IR-only census at two compilers, and which functions changed class between them.
+# Kind: census
 #
 #     scripts/ir-only-census-ab.sh <base-commit> <base-seed> <head-seed> <out-dir>
 #

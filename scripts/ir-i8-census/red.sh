@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The I8 red list: every program `ir-i8-sweep.sh` finds newly failing, one row per unit the census
 # leaves unclaimed in it, with that unit's class and its owner from the registry (owners.tsv).
+# Kind: report
 #
 #     scripts/ir-i8-census/red.sh <census-out> <sweep-out> [--sha <sha>] [--prev <red.tsv>] > red.tsv
 #

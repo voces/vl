@@ -1,6 +1,7 @@
 // Which compiler functions a corpus never runs. Instruments a `--names` seed with binaryen's
 // `--log-execution` (a call at every function entry, loop and return), drives `compileSrc` over
 // each program on the instrumented module, and lists the functions no id of theirs fired in.
+// Kind: census
 //
 //   vl build compiler/entry.vl --names -o /tmp/names.wasm
 //   deno run -A scripts/fn-coverage.ts --names /tmp/names.wasm [--list <file>] [--matrix]

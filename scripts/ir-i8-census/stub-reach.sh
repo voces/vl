@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # What I8 deletes, read statically: the compiler/ functions no root reaches once legacy's
 # expression emitter is gone (ir-design-2026-11.md §10.3; the I8 cutover plan).
+# Kind: census
 #
 #     scripts/ir-i8-census/stub-reach.sh [out-dir]
 #

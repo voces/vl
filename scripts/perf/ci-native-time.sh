@@ -3,6 +3,7 @@
 # keep each step's raw output for per-test parsing. Reports user+sys CPU beside
 # wall: the box is shared, so wall is noise and CPU is the workload.
 #   scripts/perf/ci-native-time.sh <outdir>
+# Kind: spike
 set -u
 cd "$(dirname "$0")/../.."
 OUT="${1:?usage: ci-native-time.sh <outdir>}"; mkdir -p "$OUT"

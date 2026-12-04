@@ -9,6 +9,7 @@
 # conflict stops the script (exit 1) with the cherry-pick in progress. Exit 2: apply or rebaseline
 # failed. It pushes nothing: the draft's head is updated by `git merge -s ours <old head>` (the tree
 # stays this run's), then a plain push. Run from the checkout root of a clean worktree.
+# Kind: census
 set -uo pipefail
 DRAFT=${1:-origin/infra-i8-draft}
 T=$(mktemp -d)

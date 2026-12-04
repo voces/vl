@@ -7,6 +7,7 @@
 # sanity `vl run` made, so the `vl check` engine tag is cold at step start —
 # which is the `post-refresh` arm here. `warm` pre-creates both tags.
 #   scripts/perf/parallel-jit-storm.sh <outdir>
+# Kind: spike
 set -u
 cd "$(dirname "$0")/../.."
 OUT="${1:?usage: parallel-jit-storm.sh <outdir>}"; mkdir -p "$OUT"

@@ -3,6 +3,7 @@
 # a per-STEP breakdown for the newest run. This is the only measurement of the
 # job that is not contaminated by this box's load.
 #   scripts/perf/ci-history.sh [n-runs]
+# Kind: spike
 set -u
 N="${1:-40}"
 R=$(gh repo view --json nameWithOwner -q .nameWithOwner)

@@ -4,6 +4,7 @@
 # per-case harness cost is milliseconds the step is mostly harness, not compiler.
 # Three generated files: 0, 2786 empty cases, 2786 cases doing trivial work.
 #   scripts/perf/deno-test-overhead.sh [n]
+# Kind: spike
 set -u
 cd "$(dirname "$0")/../.."
 N="${1:-2786}"

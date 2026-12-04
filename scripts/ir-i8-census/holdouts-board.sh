@@ -4,6 +4,7 @@
 # earlier list when one is given, and with --red, the red list's programs no holdout names (each
 # one a CI red after the cutover; this must read 0) and the file holdouts it no longer names. A red row's witness `wit/<inv>/D<id>/w.vl` is
 # its holdout's `docs/internals/inventory/D<id>.md`.
+# Kind: report
 #
 #     scripts/ir-i8-census/holdouts-board.sh <holdouts.tsv> [<prev>] [--red <red.tsv> [--measured <census programs.txt>]]
 set -euo pipefail

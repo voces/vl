@@ -3,6 +3,7 @@
 # deserialize, and a cold JIT of the 1.8 MB seed. Every ci-native test case
 # spawns at least one of these, so this is the job's per-case floor.
 #   scripts/perf/vl-fixed-cost.sh [reps]
+# Kind: spike
 set -u
 cd "$(dirname "$0")/../.."
 export VL_STD="$PWD/std"

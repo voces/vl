@@ -7,6 +7,7 @@
 # which drives the same `checkSrc`.
 # A/B: the same file with and without one deep `is`, N lines of scenery.
 #   scripts/perf/deep-is-second-pass.sh [lines]
+# Kind: spike
 set -u
 cd "$(dirname "$0")/../.."
 export VL_STD="$PWD/std"

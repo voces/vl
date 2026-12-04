@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The gate.sh rows a pull request's CI already runs with the same command on the same seed, one
 # per line, so a lane does not run them again (docs/internals/lane-brief.md):
+# Kind: ci
 #
 #   scripts/ci-proof.sh rows
 #

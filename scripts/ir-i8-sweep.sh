@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # The I8 cutover as one re-runnable command (ir-i8-cutover-2026-11.md §5), in a throwaway tree:
+# Kind: harness
 #
 #     scripts/ir-i8-sweep.sh <keep-list> [--grow] [--pops self,distilled,cases,probes,witnesses]
 #                            [--out <dir>] [--max-iter N] [--check | --write-baseline]

@@ -4,6 +4,7 @@
 # Reports MIN and MEDIAN of (user+sys) CPU MILLISECONDS, which is far less
 # contention-sensitive than wall clock on this shared box, plus min wall.
 # Asserts every module's stdout is identical before timing.
+# Kind: spike
 #
 # CPU time is the load-bearing choice, not an incidental one. `bench/README.md`
 # records this box swinging up to 2.5x under contention even with `taskset`, so a

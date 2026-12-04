@@ -4,6 +4,7 @@
 # `wasmChecker.lint` (a SECOND parse of the file) on every change.
 # Three graph sizes: no imports, std-importing, and the compiler's own 26 modules.
 #   scripts/perf/module-graph-check.sh [reps]
+# Kind: spike
 set -u
 cd "$(dirname "$0")/../.."
 export VL_STD="$PWD/std"

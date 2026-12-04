@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Decide how much of ci.yml this run has to repeat. Prints one `mode=` line (to
 # $GITHUB_OUTPUT when set) and the reason. Every refusal below answers `full`.
+# Kind: ci
 #
 #   full     run everything.
 #   inherit  a same-repository pull_request `synchronize` whose new head is a CLEAN merge of

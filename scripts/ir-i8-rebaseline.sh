@@ -6,6 +6,7 @@
 # with the deletion and are written unconditionally; the fuel ledger line is the author's.
 #   scripts/ir-i8-rebaseline.sh            refresh to a fixpoint, then rebaseline
 # Run from the checkout root after `ir-i8-sweep.sh <keep> --apply`. $VL names the host.
+# Kind: ci
 set -uo pipefail
 VL=${VL:-$PWD/scripts/vl-host/target/release/vl}
 SEED=build/vl-compiler.wasm

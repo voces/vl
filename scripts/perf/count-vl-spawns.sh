@@ -5,6 +5,7 @@
 # WORKTREE's symlink with a real dir whose `release/vl` logs and execs the shared
 # binary, then restores it. The shared binary is never written.
 #   scripts/perf/count-vl-spawns.sh <outdir>
+# Kind: spike
 set -u
 cd "$(dirname "$0")/../.."
 OUT="${1:?usage: count-vl-spawns.sh <outdir>}"; mkdir -p "$OUT"

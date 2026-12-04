@@ -2,6 +2,7 @@
 // which members reach it, how it is rewritten, where it is read and at how many signatures. Each
 // program is one tuple of those axes; the file name carries the tuple, so a verdict groups by it.
 // Like gen_hof.ts the programs carry no expectation; the oracle supplies it.
+// Kind: generator
 //
 //   node scripts/oracle/gen_fnval.ts <out-dir> [--set pairwise|all|none] [--seed S]
 //                                           [--compose N] [--list]

@@ -4,6 +4,7 @@
 # suites with `$VL_HARNESS_BIN` pointed at a recording wrapper, which logs each `.vl` argument and
 # copies it, then execs the real binary with the same arguments and environment, so no outcome
 # changes. Outcomes are not graded here.
+# Kind: census
 #
 #     scripts/ir-i8-census/harness-pop.sh <out-dir> [<census-out>]
 #

@@ -4,6 +4,7 @@
 # NATIVE pipeline (`vl check` / `vl run` against the self-hosted compiler seed),
 # stdout diffed against the file's ordered `// @log` directives. Buckets land in
 # /tmp/sweep-{pass,checkfail,runfail,logdiff}.txt for triage.
+# Kind: harness
 #
 # PARALLEL: files fan out over `JOBS` workers (default: every core) via xargs;
 # each worker classifies one file and appends a single `BUCKET\tfile` line to a

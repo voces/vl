@@ -4,6 +4,7 @@
 # `Module::deserialize_file` of the 16 MB sidecar. The same program is compiled
 # in both arms, so the difference is the seed, not the input.
 #   scripts/perf/seed-jit-cost.sh [program.vl ...]
+# Kind: spike
 set -u
 cd "$(dirname "$0")/../.."
 export VL_STD="$PWD/std"

@@ -3,6 +3,7 @@
 # lines, sampled weekly off master. Counted from the git tree, so it needs no
 # build and cannot be contaminated by box load.
 #   scripts/perf/corpus-growth.sh [dates...]
+# Kind: spike
 set -u
 cd "$(dirname "$0")/../.."
 DATES=("$@")

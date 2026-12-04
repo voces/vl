@@ -2,6 +2,7 @@
 # The function-value generator's run: scripts/oracle/gen_fnval.ts writes its set, `vl run --batch`
 # compiles and runs it, the oracle grades it, and fnval_report.ts groups what does not agree by axis
 # tuple.
+# Kind: harness
 #
 #   scripts/oracle/fnval-check.sh [--gen fnval|inst] [--set pairwise|all|none] [--compose N]
 #                                 [--seed S] [--keep DIR] [--gate] [--write-baseline] [--nightly]

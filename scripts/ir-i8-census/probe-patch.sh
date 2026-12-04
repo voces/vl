@@ -4,6 +4,7 @@
 # met, and `fnu <name> | <miss>` otherwise, with the `is rung`,
 # rep-miss and call classes split by rung, node kind and sub-reason. census.sh and ir-i8-sweep.sh
 # build their probe compilers from it. Exits 1 when an anchor in ir_build.vl is not found.
+# Kind: instrument
 set -euo pipefail
 D=${1:?usage: probe-patch.sh <compiler-dir>}
 awk '

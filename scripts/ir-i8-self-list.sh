@@ -6,6 +6,7 @@
 # only: the census modes that compare against legacy would reach its stubs. Exit 0 when every
 # unit is claimed, 1 when one is not (its rows printed), 2 when a build fails.
 #   scripts/ir-i8-self-list.sh                 the seed is build/vl-compiler.wasm
+# Kind: census
 set -euo pipefail
 VL=${VL:-$PWD/scripts/vl-host/target/release/vl}
 SEED=${SEED:-build/vl-compiler.wasm}

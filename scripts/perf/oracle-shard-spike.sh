@@ -5,6 +5,7 @@
 # the shards concurrently: the whole then costs the slowest shard plus one seed
 # load, and that gap is what splitting the file into N files would buy.
 #   scripts/perf/oracle-shard-spike.sh
+# Kind: spike
 set -u
 cd "$(dirname "$0")/../.."
 T=$(mktemp -d "${TMPDIR:-/tmp}/b7z-shard.XXXXXX"); trap 'rm -rf "$T"' EXIT

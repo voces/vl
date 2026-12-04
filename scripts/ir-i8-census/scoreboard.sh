@@ -2,6 +2,7 @@
 # The I8 fleet scoreboard: units and classes per owner in a red list (red.sh), as a markdown table,
 # with each owner's delta against an earlier red list when one is given. An owner absent from one
 # side counts 0 there. A unit is a program's unclaimed function or start body; a class drops `: detail`.
+# Kind: report
 #
 #     scripts/ir-i8-census/scoreboard.sh <red.tsv> [<prev red.tsv>]
 set -euo pipefail

@@ -3,6 +3,7 @@
 # gate's own witness. The Rust host deserializes a 16 MB `.cwasm`; the Deno/JS
 # host has no sidecar and hands V8 the 1.8 MB wasm on every process.
 #   scripts/perf/host-load-costs.sh
+# Kind: spike
 set -u
 cd "$(dirname "$0")/../.."
 export VL_STD="$PWD/std"
