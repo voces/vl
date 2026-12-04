@@ -14789,3 +14789,16 @@ right) rep pair. A child pair calls its own `$eq`, so a recursive record termina
   net about −6,000 lines.
 
 **Ruled by** the coordinator (2026-12-04), on ISSUES-8's design. The owner may overrule.
+
+## A union is equatable when every member is (owner ruling, 2026-12-04) — ISSUES-8
+
+`isEquatable`'s union arm changes from "only a literal union's one cell" to "equatable when every
+member is", so a union of records compares. The equality generator compares two union values tag
+first (different tags are unequal), then recurses on the matching arm pair; a union against a
+concrete value is a tag test, then the payload. Maps stay refused until their own ruling.
+
+- Lands with the generator's union step (step 3 of the entry above), graded by a capability-matrix
+  template over union-of-records shapes: same members, overlapping members, union against a
+  concrete value, nested, recursive. The template is checked against the oracle.
+
+**Ruled by** the owner (2026-12-04), relayed by the coordinator.
