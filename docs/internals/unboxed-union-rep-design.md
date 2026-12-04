@@ -1252,7 +1252,7 @@ standing rule says not to do, so it is escalated rather than attempted.
 ### 13.4 What the limit costs, per rung
 
 The two spellings of one program, 100 M trips, interleaved A/B, **CPU milliseconds**
-(`scripts/p7-time.sh`, min and median of 7, load 3.4–4.4). `A` is the two-statement
+(`scripts/p7-time.sh` (removed in #11798), min and median of 7, load 3.4–4.4). `A` is the two-statement
 spelling, `B` the if-expression binding spelling. The optimizer's having run is asserted
 structurally in each timed artifact per §10.7: `A` 4/4/4 allocation sites, `B` 3/2/2.
 

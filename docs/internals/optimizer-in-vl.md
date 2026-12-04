@@ -91,7 +91,7 @@ value is reported as differing, which is the harness's control.
 
 The Rust scan, its selector and `SSA_SPLIT_MAX_SETS` are gone from the host; `rung_scan` (since R2, `rung_argv`) then
 only stages the module and reads `optOut`, and a seed without `optInReset` refuses `-O` by
-name. The oracle is `scripts/opt-parity.sh <vl before> <vl after>`, both on one seed, where
+name. The oracle is `scripts/opt-parity.sh <vl before> <vl after>` (removed in #11798), both on one seed, where
 the first host is the one built at the port's head (Rust the default). Every build `-O`
 unless noted:
 

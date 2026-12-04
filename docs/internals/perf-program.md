@@ -2796,7 +2796,7 @@ field loads, priced by rows 2 and 3 of the same ladder at 0.15 + 0.14 = **0.29 n
 ladder's own arithmetic caps the follow-on at ~1.26x, and 10.6x is the same saving counted
 a second time.
 
-Measured rather than left as arithmetic. Three constructed witnesses, `scripts/p7-time.sh`
+Measured rather than left as arithmetic. Three constructed witnesses, `scripts/p7-time.sh` (removed in #11798)
 (interleaved, min+median of user+sys CPU ms, `taskset -c 2-5`), stdout asserted equal
 across every module before timing, and a **byte-identical copy of the A module timed as its
 own configuration** so the floor is per-witness rather than per-rig.
@@ -3717,7 +3717,7 @@ more often than it inserts them.
 Same shape as `perf-landscape.md` §4.6's sweep: 100k-entry `{[string]: i32}`, a 2N
 probe array (N hit, N miss) built as **distinct objects**, `r = 120` differenced
 against `r = 20` so construction and the map build subtract out — **20M lookups
-per cell**. Min-of-7 CPU ms, `scripts/p7-time.sh`, default rung.
+per cell**. Min-of-7 CPU ms, `scripts/p7-time.sh` (removed in #11798), default rung.
 
 | ~key length | miss-only (hash + one index read) | hit+miss |
 | --- | ---: | ---: |
