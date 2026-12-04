@@ -64,7 +64,7 @@ export function wnWrite(
     const end = c.pos + size
     if id != 0 || !isNameSection(wcNew(b, c.pos, end)) {
       out.push(id)
-      wnPutLeb(out, size)
+      putUleb(out, size)
       copyBytes(out, b, c.pos, size)
     }
     c.pos = end
@@ -79,16 +79,16 @@ export function wnWrite(
   copyBytes(section, w.other, 0, split)
   if count > 0 {
     const sub: u8[] = []
-    wnPutLeb(sub, count)
+    putUleb(sub, count)
     copyBytes(sub, entries, 0, entries.length)
     section.push(1)
-    wnPutLeb(section, sub.length)
+    putUleb(section, sub.length)
     copyBytes(section, sub, 0, sub.length)
   }
   copyBytes(section, w.other, split, w.other.length - split)
   if section.length > 5 {
     out.push(0)
-    wnPutLeb(out, section.length)
+    putUleb(out, section.length)
     copyBytes(out, section, 0, section.length)
   }
   return out
@@ -96,19 +96,55 @@ export function wnWrite(
 
 // Appends one function-name entry: the index `f`, then the name `src[at, at + len)`.
 export function wnEntry(out: u8[], f: i32, src: u8[], at: i32, len: i32) {
-  wnPutLeb(out, f)
-  wnPutLeb(out, len)
+  putUleb(out, f)
+  putUleb(out, len)
   copyBytes(out, src, at, len)
 }
 
-// Appends a non-negative `v` as a minimal unsigned LEB128.
-export function wnPutLeb(out: u8[], v: i32) {
+// Appends `v` as an unsigned LEB128, read as a u32: a negative `v` takes five bytes.
+export function putUleb(out: u8[], v: i32) {
   let x = v
-  while x >= 0x80 {
+  while (x >>> 7) != 0 {
     out.push((x & 0x7f) | 0x80)
+    x = x >>> 7
+  }
+  out.push(x)
+}
+
+// The bytes `putUleb` appends for `v`.
+export function ulebWidth(v: i32): i32 {
+  let n = 1
+  let x = v >>> 7
+  while x != 0 {
+    n = n + 1
+    x = x >>> 7
+  }
+  return n
+}
+
+// Appends `v` as a signed LEB128.
+export function putSleb(out: u8[], v: i32) {
+  let x = v
+  let more = true
+  while more {
+    const byte = x & 0x7f
+    x = x >> 7
+    more = !(x == 0 && (byte & 0x40) == 0 || x == -1 && (byte & 0x40) != 0)
+    out.push(if more { byte | 0x80 } else { byte })
+  }
+}
+
+// The bytes `putSleb` appends for `v`.
+export function slebWidth(v: i32): i32 {
+  let n = 1
+  let b = v
+  let x = v >> 7
+  while !(x == 0 && (b & 0x40) == 0 || x == -1 && (b & 0x40) != 0) {
+    n = n + 1
+    b = x
     x = x >> 7
   }
-  return out.push(x)
+  return n
 }
 
 // Appends a non-negative `v` in decimal.
