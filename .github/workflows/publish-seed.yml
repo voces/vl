@@ -31,8 +31,10 @@ on:
     branches: [master]
   workflow_dispatch:
 
+# `actions: read` downloads the triggering CI run's proven seed (the reuse step).
 permissions:
   contents: write
+  actions: read
 
 env:
   # Mirror fetch-seed.sh: the producer and the consumer must agree on where the
@@ -104,6 +106,18 @@ jobs:
         run: cargo build --release
         working-directory: scripts/vl-host
 
+      # The bytes the triggering CI run proved: its ladder's fixpoint and the published form its
+      # suites graded (ci.yml `seed`, scripts/ci-published-seed.sh). The fixpoint is unique and
+      # optimize-seed.sh is deterministic, so the full path below would rebuild these same bytes;
+      # when the artifact is missing, is not that run's, or fails its manifest, it runs instead.
+      # The lineage link still rebuilds compiler/ from the outgoing seed and compares the fixpoint.
+      - name: Reuse the seed CI proved on this commit
+        id: reuse
+        run: ./scripts/ci-published-seed.sh fetch "${{ github.event.workflow_run.id }}" "published-seed-$PUBLISH_SHA"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_DIR: ${{ runner.temp }}/publish
+
       # Warm path: restore the seed built by the previous master push. An exact
       # hit means the seed already matches THIS source; a restore-keys hit hands
       # refresh-compiler.sh an older seed to self-compile current source with.
@@ -163,6 +177,7 @@ jobs:
       #
       # The path list matches `ci.yml`'s so the two write interchangeable archives.
       - name: Cache seed compiler wasm
+        if: steps.reuse.outputs.reused != 'true'
         uses: actions/cache@v5
         with:
           path: |
@@ -179,6 +194,7 @@ jobs:
       # seed is compiled by the previously published seed (self-perpetuation). A
       # present seed (cache hit) is left untouched by fetch-seed.sh.
       - name: Fetch prior seed (cold cache)
+        if: steps.reuse.outputs.reused != 'true'
         run: ./scripts/fetch-seed.sh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -188,27 +204,31 @@ jobs:
       # head changes the compiler's own codegen, and every later step reads build/vl-compiler.wasm
       # as the fixpoint (the suites, optimize-seed.sh's byte check, the lineage link, the fingerprint).
       - name: Refresh seed compiler wasm (self-compile to the fixpoint)
+        if: steps.reuse.outputs.reused != 'true'
         run: ./scripts/refresh-compiler.sh --allow-refetch --prove-fixpoint
 
       # The GATE: fail loudly if stage3 != stage4. `seed-latest` is only
       # re-pointed when this holds.
       - name: Native fixpoint (stage3 == stage4)
+        if: steps.reuse.outputs.reused != 'true'
         run: ./scripts/native-fixpoint.sh
 
       # The corpus oracle and the native suites on this seed are CI's (checks-suites,
-      # ci-native), which passed on this commit before this run started. The fixpoint is unique, so
-      # CI's seed is this one byte for byte. The published seed below is a different artifact, so
-      # its oracle runs here.
+      # ci-native), which passed on this commit before this run started. CI's suites run the
+      # working seed, which is this published form; this path re-grades it only when the reuse
+      # step above could not take CI's bytes.
       - id: setup-deno-pubseed-1
+        if: steps.reuse.outputs.reused != 'true'
         continue-on-error: true
         uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
       # github.com release downloads 504 intermittently; npm carries deno too.
-      - if: steps.setup-deno-pubseed-1.outcome == 'failure'
+      - if: steps.reuse.outputs.reused != 'true' && steps.setup-deno-pubseed-1.outcome == 'failure'
         run: npm i -g deno@2 && deno --version
 
       - name: Cache Deno modules
+        if: steps.reuse.outputs.reused != 'true'
         uses: actions/cache@v5
         with:
           path: ~/.cache/deno
@@ -230,6 +250,7 @@ jobs:
       # it compiles the compiler back to that fixpoint byte for byte. Only the release asset takes
       # this form; build/ (and so the seed cache this job shares with ci.yml) keeps the fixpoint.
       - name: Optimize the published seed
+        if: steps.reuse.outputs.reused != 'true'
         run: ./scripts/optimize-seed.sh build/vl-compiler.wasm "$RUNNER_TEMP/publish/vl-compiler.wasm"
 
       # The corpus oracle runs the seed under V8, the engine the playground runs the published
@@ -238,6 +259,7 @@ jobs:
       # The oracle reads build/vl-compiler.wasm, so the optimized seed stands there for this step
       # and the fixpoint is put back on any exit, before the cache saves build/.
       - name: Corpus oracle on the published seed
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           keep="$RUNNER_TEMP/fixpoint-build"
           mkdir -p "$keep" && cp -a build/. "$keep/"
@@ -264,6 +286,7 @@ jobs:
       # `fixpoint-sha256` is the unoptimized fixpoint the published seed compiles the compiler to.
       # Only the proven seed's compiled forms go into the seed cache entry, not every rung's.
       - name: Trim the seed cache to the proven seed
+        if: steps.reuse.outputs.reused != 'true'
         run: ./scripts/seed-cache-trim.sh
 
       - name: Assemble release assets

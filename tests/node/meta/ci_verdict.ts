@@ -166,7 +166,6 @@ function runJobs(over: Record<string, string> = {}): string {
     "ci-engine (bun)",
     "ci-witnesses (1)",
     "ci-witnesses (2)",
-    "ci-i8-sweep",
     "vl-seed",
   ];
   return JSON.stringify({
@@ -250,7 +249,7 @@ test("ci-verdict: inherit, tree and every refusal", { skip: !hasJq }, () => {
       // The jobs an inherited run must have passed: every top-level job.
       writeFileSync(
         `${dir}/ci.yml`,
-        "on: push\njobs:\n  ci:\n    runs-on: x\n  seed:\n    runs-on: x\n  ci-i8-sweep:\n    runs-on: x\n",
+        "on: push\njobs:\n  ci:\n    runs-on: x\n  seed:\n    runs-on: x\n  vl-seed:\n    runs-on: x\n",
       );
       const pr = (head: string) => ({
         EVENT: "pull_request",
@@ -287,7 +286,7 @@ test("ci-verdict: inherit, tree and every refusal", { skip: !hasJq }, () => {
               "jobs-99",
               JSON.stringify({
                 jobs: JSON.parse(runJobs()).jobs.filter((j: { name: string }) =>
-                  !j.name.startsWith("ci-i8-sweep")
+                  !j.name.startsWith("vl-seed")
                 ),
               }),
             ),
@@ -300,7 +299,7 @@ test("ci-verdict: inherit, tree and every refusal", { skip: !hasJq }, () => {
             write(
               "jobs-99",
               runJobs({
-                "ci-i8-sweep": "skipped",
+                "vl-seed": "skipped",
               }),
             ),
         ],
@@ -407,7 +406,6 @@ test("ci-verdict: inherit, tree and every refusal", { skip: !hasJq }, () => {
                 "ci-engine (bun)": "skipped",
                 "ci-witnesses (1)": "skipped",
                 "ci-witnesses (2)": "skipped",
-                "ci-i8-sweep": "skipped",
               }),
             ),
         ],
