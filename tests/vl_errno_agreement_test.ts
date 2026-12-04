@@ -33,8 +33,8 @@ const WASI = new Map(WASI_ORDER.map((n, i) => [`E${n}`, i]));
 
 // Codes the host answers that std reports by number ("errno N"), as its header says.
 const HOST_ONLY = new Set(
-  `EAGAIN EBADF EBUSY EDQUOT EEXIST EFBIG EINTR ELOOP EMFILE EMLINK ENAMETOOLONG ENFILE
-  ENOMEM ENOSYS ENOTEMPTY ENOTSUP EROFS ESPIPE EXDEV`.split(/\s+/),
+  `EAGAIN EBADF EBUSY EDQUOT EFBIG EINTR ELOOP EMFILE EMLINK ENAMETOOLONG ENFILE
+  ENOMEM ENOSYS ENOTSUP EROFS ESPIPE EXDEV`.split(/\s+/),
 );
 
 // Codes std names that the native host never answers, each with why that is allowed.
