@@ -33,9 +33,9 @@ retires the narrowing after the open statement, so later reads see the declared 
 unresolved callee keeps the refusal rather than guessing.
 
 **Deliveries of a narrowed value.** A value narrowed by `is` fits its narrowed type only by its
-current contents, so delivering it at that type is refused when a later write through its wider
-type could break the delivered value (`compiler/check_narrow_flow.vl:narListDeliveryErr` and its
-record twin). This is where write-reachability is asked today, and asked too coarsely.
+current contents, so delivering it at that type is refused only when a later write through its
+wider type can reach the delivered value (`compiler/check_narrow_flow.vl:narListDeliveryErr` and
+its record twin), asked of the same write summaries.
 
 **Other summaries.** The per-instance effect summary of the getter contract and hover
 (`compiler/check_program.vl:esRowFor`) records first write, allocation, host calls and a step

@@ -94,8 +94,8 @@ invariant.
 - A storage that would hold records of two layouts (a slot fed two shapes, a join, a map value, a
   capture) is refused until a view rep exists.
 - A wider record in a list element or map value position is not lifted into a union arm.
-- A fresh record adopted at a destination row is built at a type stamped beside its checked type,
-  so some readers see the checked row ([rep](../rep/README.md)).
+- Legacy: a fresh record adopted at a destination row is built at a type stamped beside its checked
+  type, so some readers see the checked row ([rep](../rep/README.md)); removed by B1b.
 
 ## Detail
 

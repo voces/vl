@@ -42,29 +42,13 @@ conversion, no per-position delivery arm. The two conversions that remain are at
 boundary: projecting a Closure class onto an extern's parameter, and injecting into a union with
 several function arms, where the arm is picked per member.
 
-**The legacy path.** Today the check's tag decision and the late redecide still decide part of
-storage. The checker decides which function sets are tagged over the AST, before instances exist;
-after the elaboration, a redecide re-runs that decision in rounds until the elaboration mints no
-new fact. The whole-program decision owns only classes whose every place is of a kind it already
-covers (variables, parameters, results, tag callees, record fields and module globals). It writes
-its answer back through the tag decision's own channels, so legacy readers agree. Every other class
-is **held** and keeps the legacy storage, and the type still carries storage, read by the tag
-query.
-
 ## Interface
 
 - **Producers** (write the fact):
   - `compiler/ir_fnrep.vl:irFnrepDecide`: the class decision, over the walk's union-find.
-  - `compiler/ir_fnrep.vl:irFnrepRetype`: writes each decided class's rep through the legacy tag
-    channels.
   - `compiler/fnrep_state.vl:fnrepResultSet`: the decided storage of a function's result.
-  - Legacy: `compiler/check_fn_tag.vl:fnTagDecide` (check time), `compiler/check_fn_tag.vl:fnTagRedecide`
-    (after the elaboration, looped by `compiler/emit_sections.vl:elabPrepare`), and the
-    elaboration's bundle signatures (`compiler/emit_elab.vl:bundleRecordTyOf`).
 - **Readers** (consume it):
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain.
-  - `compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`: the legacy query, read across check, emit
-    and the rep layer.
   - `compiler/wasmEmit.vl:tagDispatchArms` and `compiler/emit_bundle.vl:bundleFieldOfCall`: Tag
     dispatch and Bundle component choice at a call.
 
@@ -74,11 +58,6 @@ query.
   the start bodies it touched so they build again.
 - `compiler/ir_fnrep.vl:irFnrepUnit`: records one unit's places, moves and creations.
 - `compiler/ir_fnrep.vl:irFnrepDecide`: unifies places into classes and decides each class's rep.
-- `compiler/ir_fnrep.vl:irFnrepRetype`: makes legacy readers agree with the decision.
-- `compiler/check_fn_tag.vl:fnTagDecide`: the legacy check-time tag decision.
-- `compiler/check_fn_tag.vl:fnTagRedecide`: the legacy late decision after the elaboration.
-- `compiler/emit_state.vl:fnrepSwitchOn`: whether the whole-program decision overrides legacy
-  storage in this build.
 - `compiler/fnrep_shadow.vl:setFnrepShadow`: arms the report-only shadow rows (tooling builds).
 
 ## How it is checked
@@ -93,8 +72,7 @@ query.
   any difference outside `scripts/fnrep-shadow/flip-allow.txt`.
 - `scripts/fnrep-shadow.vl` (`--holds-compare`, with `tests/vl-heavy/fnrep_holds.test.vl`)
   ratchets held classes by reason; `scripts/late-demands.vl` ratchets late tag rows; and
-  `scripts/arch-ratchets.vl` holds the frozen files' function counts so the legacy path may only
-  shrink.
+  `scripts/arch-ratchets.vl` holds the frozen files' function counts so they may only shrink.
 
 ## Prevents by construction
 
@@ -102,17 +80,21 @@ Two places a function value moves between disagreeing on its storage.
 
 ## Status and gaps
 
-Partial: the decision runs over whole-program IR, but the check's tag decision and the late
-redecide still decide storage for every held class.
-- A class with any place in a list element, map value or captured cell is held on legacy storage.
-- A class called at several signatures is not decided as a Bundle; the elaboration's bundle record
-  still decides it.
+Partial: the decision runs over whole-program IR, but owns only the classes it covers.
+- Legacy: the check-time tag decision decides storage for every held class
+  (`compiler/check_fn_tag.vl:fnTagDecide`); removed by FNREP R2.
+- Legacy: the late redecide re-runs that decision after the elaboration
+  (`compiler/check_fn_tag.vl:fnTagRedecide`, looped by `compiler/emit_sections.vl:elabPrepare`); removed by FNREP R3.
+- Legacy: the decision is written back through the tag channels so the tag query agrees
+  (`compiler/ir_fnrep.vl:irFnrepRetype`, switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4.
+- Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`); removed by FNREP R4.
+- Legacy: the elaboration's bundle record decides a class called at several signatures
+  (`compiler/emit_elab.vl:bundleRecordTyOf`); removed by FNREP R2.
+- Legacy: mono's callback bake and the builder's constant-lambda call path choose Direct from the
+  AST; removed by FNREP R2a.
+- A class with any place in a list element, map value or captured cell is held.
 - A class with a member that has no instance at one of its call signatures is held, because
   instances are not yet demanded for the class's signatures.
-- Storage is still a fact of the type (`fnTagTyIsTagged`), so a reader that asks the type gets the
-  legacy answer.
-- Direct is also decided outside the class: mono's callback bake and the builder's constant-lambda
-  call path choose a direct call from the AST.
 - No trap stub exists for a member and signature pair the checker never validated.
 - The checker's set judges refuse from check-time set facts that no class analysis feeds; whether
   the class analysis also runs at check is unruled.

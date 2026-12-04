@@ -53,7 +53,7 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
     bounds in body order.
   - `compiler/check_calls.vl:callFtyPinCstrs`: validates a call's pins against the callee's
     bounds and answers the substituted return.
-  - The elaboration and mono, which key instances by the solved instantiation.
+  - The [`inst`](../inst/README.md) mechanism, which keys instances by the solved instantiation.
 
 ## Entry points
 
@@ -64,15 +64,12 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   bounds.
 - `compiler/check_iface.vl:bndPush`: the one writer of a bound.
 - `compiler/check_assignable.vl:ifaceSolveAt`: solves a callee's bounds at a call.
-- `compiler/check_fn_decl.vl:solveUnannotParams`: the legacy body probe that solves a top-level
-  hole from its first concrete destination.
 - `compiler/elab_stub.vl:elabStubArgsPrime`: keys uncalled hole-function arguments at the stub.
 
 ## How it is checked
 
-Not checked mechanically yet as an invariant. `scripts/arch-ratchets.vl` holds the legacy
-deciders it replaces to a may-only-fall baseline (`scripts/arch-ratchets-baseline.txt`): the
-`hole*` judge functions and the reads of the quiet-mode flag the re-check probes run under.
+`scripts/arch-ratchets.vl` holds the `hole*` judge functions and the reads of the quiet-mode flag
+to a may-only-fall baseline (`scripts/arch-ratchets-baseline.txt`).
 
 ## Prevents by construction
 
@@ -81,14 +78,17 @@ re-check.
 
 ## Status and gaps
 
-Partial: the scheme, the callee-first order and the one solver walk exist, but per-position judges
-and quiet re-checks still decide part of a hole's type.
-- Per-position `hole*` judges in the relate and fit rules still accept, refuse or pin a delivery
-  that meets a hole, beside the scheme.
+Partial: the scheme, the callee-first order and the one solver walk exist, but other deciders
+still answer part of a hole's type.
+- Legacy: per-position `hole*` judges in the relate and fit rules accept, refuse or pin a delivery
+  that meets a hole, beside the scheme; removed by L2 S5.
+- Legacy: a quiet body probe solves a top-level hole from its first concrete destination
+  (`compiler/check_fn_decl.vl:solveUnannotParams`); removed by L2 S7.
+- Legacy: an instance's re-check solves what the template left open again at its own bindings;
+  removed by INST I3.
+- The invariant is not checked mechanically.
 - The call keeps fixed pin steps around the solver walk, so part of the solve is a replay in a
   fixed order rather than the bounds' body order.
-- A quiet body probe still solves a top-level hole from its first concrete destination, and an
-  instance's re-check solves what the template left open again at its own bindings.
 - The substitution context the solver runs under is ambient module state, so a rule's answer can
   depend on its caller's mode.
 - A never-filled hole is a nullable of the sentinel `-1` rather than a type index

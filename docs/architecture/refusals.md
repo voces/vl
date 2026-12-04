@@ -36,7 +36,7 @@ that compiles.
 
 **Errors do not cascade.** A failed judgement types its node as the error type (`TyErr`),
 assignable to and from anything, so the check continues without reporting the same failure at
-every consumer. The origin of that error is not recorded on it.
+every consumer. The error type carries its origin, so a diagnosed error is never reported again.
 
 **Speculative checks.** A quiet probe's diagnostics are rolled back with its other tables, so a
 refusal is raised only by the check that keeps its result.

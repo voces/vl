@@ -32,7 +32,7 @@ build is keyed on the std bytes it actually saw.
 
 **Other hosts pin their own root the same way.** The Deno test runners resolve `std:` relative
 to the checkout. The LSP and the playground resolve it from `std/embedded.ts` through one reader
-wrapper in `lsp/src/editorText.ts`. Each host still serves one root for a whole compilation.
+wrapper in `lsp/src/editorText.ts`. Each host serves one root for a whole compilation.
 
 **The embedded copies are generated.** `scripts/gen-std.vl` walks `std/` once and writes the
 binary's table (`scripts/vl-host/src/std_embedded.rs`), the LSP's and playground's

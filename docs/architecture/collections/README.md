@@ -48,7 +48,7 @@ every growth.
    gets maps with none of this.
 4. **Walk semantics.** A map walk keeps a cursor into the entry lists and re-reads the count each
    step, so an entry inserted in the body is visited. With the delete family on, the walk skips a
-   dead entry and saves the current entry's sequence (`emitForInTombstoneSkip`); after the body,
+   dead entry and saves the current entry's sequence; after the body,
    if a compaction moved the entry, `__map_resync__` (`irMapResyncFnCode`) moves the cursor to just
    before the first entry with a later sequence, where JS `Map` iteration goes next.
 5. A `keys()` or `values()` head walks its own copy. A held map read at another value slot walks
@@ -63,8 +63,7 @@ every growth.
 - **Readers** (consume it): the runtime helpers in `compiler/ir_helper.vl`
   (`compiler/ir_helper.vl:irMapGetFnCode`, `compiler/ir_helper.vl:irMapCompactFnCode`,
   `compiler/ir_helper.vl:irMapResyncFnCode`, `compiler/ir_helper.vl:irListGrowFnCode`), and the
-  map walk's writers in `compiler/wasmEmit.vl` (`compiler/wasmEmit.vl:emitForInTombstoneSkip`,
-  `compiler/wasmEmit.vl:emitForInMapResync`), which the IR lowering calls.
+  IR lowering of the map walk.
 
 ## Entry points
 
@@ -75,7 +74,6 @@ every growth.
 - `compiler/emit_state.vl:mapDeleteMerge`: switches the delete family on for the whole program.
 - `compiler/ir_helper.vl:irMapCompactFnCode`: insert-time compaction of dead entries.
 - `compiler/ir_helper.vl:irMapResyncFnCode`: the cursor resync after a compaction.
-- `compiler/wasmEmit.vl:emitForInTombstoneSkip`: the walk's dead-entry skip and sequence save.
 
 ## How it is checked
 
@@ -105,7 +103,9 @@ operation's name, so its JS `Map` semantics have a known hole.
   resync and the walk skips entries inserted after it.
 - Whether a list allocation is ever written is approximated per site (the open mark and its
   read and escape whitelists), not decided once over the program's list flows.
-- The map walk is still written by legacy writers the IR lowering calls, not lowered from IR ops.
+- Legacy: the map walk's skip and resync are written by legacy writers the IR lowering calls
+  (`compiler/wasmEmit.vl:emitForInTombstoneSkip`, `compiler/wasmEmit.vl:emitForInMapResync`);
+  removed by the TOTAL ratchets.
 
 ## Detail
 

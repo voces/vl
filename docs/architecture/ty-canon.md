@@ -89,8 +89,8 @@ not an identity.
   caller choosing the right equality notion.
 - The rep-key string render keeps spelling order where the interned id sorts, so a reader of
   the string sees two keys for one type.
-- A tagged function set rides on the type index and neither `tySame` nor `repCanonId` compares
-  it, so a row decision must compare the sets beside the id.
+- Legacy: a tagged function set rides on the type index and neither `tySame` nor `repCanonId`
+  compares it, so a row decision must compare the sets beside the id; removed by FNREP R4.
 - A few emitter sites still parse a rendered spelling back, each a carried floor where no closed
   type exists to read.
 

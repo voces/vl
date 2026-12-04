@@ -46,9 +46,8 @@ order:
 
 **Exhaustiveness.** The lowering dispatches on the op with a `match` that names every variant
 (`kind-ladder-incomplete` refuses a `_` arm or an unnamed fall-through), so a new op breaks the
-self-compile at every dispatch rather than falling through. The rep half of the product is where
-the invariant is open: per-rep work inside an arm is still largely `is` tests and calls into
-legacy writers, and the lowering keeps a miss channel of its own (`compiler/ir_lower.vl:irLMiss`).
+self-compile at every dispatch rather than falling through. Per-rep work inside an arm is a match
+over the rep kind in the same form, so a new rep breaks the self-compile the same way.
 
 ## Interface
 
@@ -75,8 +74,6 @@ legacy writers, and the lowering keeps a miss channel of its own (`compiler/ir_l
 - The closure, as ratchets that may only fall (`scripts/arch-ratchets.vl`, gate row "arch
   ratchets"): the names `ir_build.vl` imports from the legacy emitter, the distinct IR decline
   templates, and the operand-staging helper references.
-- The work list of legacy writers the lowering still calls is derived, not hand-kept
-  (`docs/internals/ir-legacy-tails.md`).
 
 ## Prevents by construction
 
@@ -87,10 +84,12 @@ different case, or surfacing as a capability refusal after `vl check` accepted t
 
 Partial: every unit goes through the IR, but the builder is not yet a closed language and the
 lowering is exhaustive over ops only.
-- The builder still imports legacy rep classifiers and planners from `wasmEmit.vl` and `emit_*.vl`.
-- Lowering is not a match over rep kind; per-rep cases are `is` tests and legacy writers.
-- Both the builder and the lowering keep a decline channel, so an unhandled combination is a
-  refusal rather than an unrepresentable state.
+- Legacy: the builder imports rep classifiers and planners from `wasmEmit.vl` and `emit_*.vl`;
+  removed by the TOTAL ratchets.
+- Legacy: per-rep cases in the lowering are `is` tests and calls into legacy writers (work list
+  derived in `docs/internals/ir-legacy-tails.md`); removed by the TOTAL ratchets.
+- Both the builder and the lowering keep a decline channel (`compiler/ir_lower.vl:irLMiss`), so an
+  unhandled combination is a refusal rather than an unrepresentable state.
 - Many ops carry an AST index the lowering re-reads instead of operands alone.
 - The IR is not strict ANF: some operands stay on the wasm stack and each construct proves its
   own order (the planned [`stackify`](../proposals/stackify.md)).

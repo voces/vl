@@ -48,10 +48,7 @@ monomorphization. No reader re-derives it from a spelling.
    value sets overlap (a literal set beside `string`) cannot be told apart by one tag, so that
    test adds a membership compare on the payload.
 
-The rung an `is`, a boxing site or a narrowed read takes is still chosen per node by the plan
-ladders in `emit_plan_union.vl` (`isArmOf`, `holeBoxPlanOf`), which both the IR builder and the
-legacy writers ask. That is why the status is partial: the layout is a function of the type, but
-the choice of how to read it is not yet a function of the rep alone.
+The rung an `is`, a boxing site or a narrowed read takes is a function of the union's rep alone.
 
 ## Interface
 
@@ -62,8 +59,7 @@ the choice of how to read it is not yet a function of the rep alone.
   (atom tags), `compiler/emit_union_atoms.vl:buildVariantTwins` (same-layout arms onto one heap).
 - **Readers** (consume it): `compiler/emit_rep.vl:boxTagOfTy` (the tag a value boxes under),
   `compiler/wasmEmit.vl:armSelfBoxed` (whether an arm is its own box),
-  `compiler/emit_plan_union.vl:isArmOf` (the `is` rung), `compiler/emit_plan_union.vl:holeBoxPlanOf`
-  (the arm a boxed value takes), `compiler/ir.vl:RTest` (the IR's tag compare).
+  `compiler/ir.vl:RTest` (the IR's tag compare).
 
 ## Entry points
 
@@ -72,7 +68,6 @@ the choice of how to read it is not yet a function of the rep alone.
 - `compiler/emit_collect.vl:assignTags`: the module-wide tag of every record variant.
 - `compiler/emit_rep.vl:scalarTagOfKind`: the one home of the atom-kind to tag table.
 - `compiler/wasmEmit.vl:armSelfBoxed`: the layout test for a record arm that is its own box.
-- `compiler/emit_plan_union.vl:isArmOf`: the rung an `is` test takes.
 - `compiler/ir.vl:RTest`: the IR node that compares a box's tag.
 
 ## How it is checked
@@ -94,13 +89,14 @@ carries.
 
 ## Status and gaps
 
-Partial: the layout is a function of the type, but how a site reads it is still chosen per node,
-and several conversions between disciplines are missing.
+Partial: the layout is a function of the type, but how a site reads it is not yet a function of
+the rep, and several conversions between disciplines are missing.
 
-- The `is` rung, the boxing arm and the narrowed read are chosen per node by plan ladders, not
-  read off the rep.
-- The union registry still mints a row beside a name key; the type key is checked before minting
-  but is not yet the only identity.
+- Legacy: plan ladders choose the `is` rung, the boxing arm and the narrowed read per node, asked by
+  the IR builder and the legacy writers (`compiler/emit_plan_union.vl:isArmOf`,
+  `compiler/emit_plan_union.vl:holeBoxPlanOf`); removed by the unboxing design's U5–U9.
+- Legacy: the union registry mints a row beside a name key, so the type key is not the only
+  identity; removed by the registry-by-type step that deletes the name-keyed readers.
 - Arms whose value sets overlap need a payload membership test, which each rung must carry for
   itself.
 - Distinct arm types that resolve to one heap type collide inside one box.

@@ -16,10 +16,8 @@ wasm engine names no function, while a broken IR rule names the unit, the node a
 or lowered (`compiler/ir_build.vl:verifyIce`, through the builder's own wrapper for every unit
 kind). A runtime helper's failure is raised when its claim scope closes and fails the compile.
 
-**What it reads.** Only the `IrFn` and facts recorded on it. Facts only a legacy planner knows (the
-valtype a rep pair is stored at, whether an open variable's open parts are held functions) are
-noted on the unit by node before the walk (`compiler/ir_verify_facts.vl:irNoteVerifyFacts`), so
-the verifier itself asks the emitter nothing.
+**What it reads.** Only the `IrFn` and the reps on it. Every valtype it compares is a function of
+the rep ([`rep`](rep/README.md)), so the verifier asks the emitter nothing.
 
 **The rules**, one linear walk (`compiler/ir_verify.vl:irVerify`), answering the first broken rule:
 - **Closed reps.** Every variable and node has a rep, and every variable's type is closed unless
@@ -48,14 +46,13 @@ the verifier itself asks the emitter nothing.
 verifier rule N (…)". It is never a fallback to another lowering and never reported through the
 emitter's failure channel ([`refusals`](refusals.md)).
 
-**Declared slots.** Where the IR builds a fragment inside a frame whose wasm locals legacy
-declared, each local variable's rep is held to its slot's declared valtype
-(`compiler/ir_lower.vl:irSlotRunAgrees`); a disagreement declines the fragment.
+**Declared slots.** Every local variable's declared slot is held to its rep's valtype, so a slot
+declared at one valtype and written at another is a broken rule at the unit.
 
 ## Interface
 
 - **Producers** (write the facts checked): `compiler/ir_build.vl:irPrebuildFn` (reps on every
-  variable and node), `compiler/ir_verify_facts.vl:irNoteVerifyFacts` (stored-as facts).
+  variable and node).
 - **Readers** (consume the verdict): `compiler/ir_build.vl:verifyIce` turns a broken rule into
   the unit's refusal; the claim and keep paths read that refusal.
 
@@ -64,7 +61,6 @@ declared, each local variable's rep is held to its slot's declared valtype
 - `compiler/ir_verify.vl:irVerify`: the rule walk over one unit.
 - `compiler/ir_verify.vl:IrVerdict`: the first broken rule, its node and why.
 - `compiler/ir_verify_bounds.vl:irBoundsRule`: the bounds rule.
-- `compiler/ir_verify_facts.vl:irNoteVerifyFacts`: notes legacy-only facts on the unit.
 - `compiler/ir_verify.vl:irVerifyFlips`: the storage-flip dispatch rule.
 - `compiler/ir_build.vl:verifyIce`: verdict to internal error at the unit.
 
@@ -90,11 +86,15 @@ Partial: the rules above run on every unit, but which moves they check is a subs
   stored valtype matches, so a heap-type mismatch at the same valtype passes.
 - Struct-row fit (a value built at one row delivered at another) is checked at lowering, and only
   under the shadow mode, not by the verifier.
-- A declared slot is checked against its rep only for fragments built inside a legacy frame.
-- Bytes written by legacy writers the lowering calls are not verified; the byte builder keeps no
-  typed operand stack.
+- Legacy: facts only a legacy planner knows (a rep pair's stored-at valtype, held open parts) are
+  noted on the unit and trusted, not re-derived from the type
+  (`compiler/ir_verify_facts.vl:irNoteVerifyFacts`); removed by B1b.
+- Legacy: a declared slot is checked against its rep only for fragments built inside a frame whose
+  locals legacy declared (`compiler/ir_lower.vl:irSlotRunAgrees`); removed by B1b.
+- Legacy: bytes written by legacy writers the lowering calls are not verified; removed by the TOTAL
+  ratchets.
+- The byte builder keeps no typed operand stack.
 - The unit is verified once after all passes, so a pass that breaks a rule is not named.
-- Facts noted from legacy planners are trusted, not re-derived from the type.
 
 ## Detail
 
