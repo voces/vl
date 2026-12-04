@@ -361,6 +361,9 @@ with the TS host). Split by subject:
   into another root and `checks` step, in a PR of its own. Each heavy file (emitter_state_audit,
   check_filed_witnesses, the seed_* group) gets a one-paragraph shape with its cost before it is
   ported (`testing-strategy.md` §5).
+  - `check_filed_witnesses` and `emitter_state_audit` are `tests/vl-instruments` (coordinator
+    ruling, 2026-12-04). The grader's fixture rows are stored as `.row` / `.txt`, so a change to
+    one is never read as docs-only, and written into scratch as the `.md` the grader reads.
 
 ### J3 — build/dev scripts
 - **`gen-std` — DONE (2026-12-03):** `scripts/gen-std.vl` replaces `scripts/gen-std.ts` (ported

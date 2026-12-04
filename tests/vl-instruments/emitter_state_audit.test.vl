@@ -1,0 +1,281 @@
+// `scripts/emitter-state-audit.vl` asks which `fnUses` frame field one builder clears and the
+// other does not, the shape of D1006/D1007, reaching the start-fn side through `FRAME_ROOTS`.
+// An anchor pinned to one refactor is how it went quiet once (D1595 moved the resets and the
+// audit named the function they had left), so the asymmetric set is pinned to the open rows.
+// A root declared nowhere already exits the audit 2; the floor of two roots is held here.
+// When D1006 or D1007 closes, its flag leaves `OPEN` and `OPEN_LEAKS` in
+// tests/node/instance_state_leak.ts loses its entry in the same PR.
+//
+// `--check` on the tree is CI's own `checks` step; here each invariant's must-red control
+// shows the detector still counts: a reset's clears ignored, or one reverted in a copy of
+// compiler/, must name the variable it leaves uncleared.
+
+import { fail, it } from "std:test"
+import {
+  IoError,
+  ensureDir,
+  listDir,
+  readFile,
+  readTextFile,
+  writeFile,
+  writeTextFile,
+} from "std:fs"
+import {
+  endsWith,
+  indexOfFrom,
+  join,
+  replace,
+  split,
+  startsWith,
+} from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, runIn, scratchDir, vlIn } from "../vl/support/harness"
+
+const SCRIPT = "scripts/emitter-state-audit.vl"
+
+// The rows whose flag is genuinely never reset on the start-fn side, sorted.
+const OPEN: string[] = []
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+function text(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError { fail("could not read " + path) }
+  return t
+}
+
+let auditWasm = ""
+
+// The audit, built once from the checkout root.
+function auditor(): string {
+  if auditWasm != "" { return auditWasm }
+  const out = scratchDir("esa-bin") + "/audit.wasm"
+  const r = vlIn(
+    root(),
+    ["build", SCRIPT, "-o", out, "--compiler", env("VL_COMPILER_WASM")],
+  )
+  if r.code != 0 {
+    fail("vl build " + SCRIPT + ": rc \{r.code}\n" + decodeUtf8Lossy(r.stderr))
+  }
+  auditWasm = out
+  return out
+}
+
+type Out = { code: i32, out: string }
+
+function audit(args: string[]): Out {
+  const argv = [env("VL_BIN"), "run", auditor(), "--"]
+  for a in args { argv.push(a) }
+  const r = runIn(root(), argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+// The quoted names in `const FRAME_ROOTS = [...]`, read from the script's own source.
+function roots(): string[] {
+  const src = text(root() + "/" + SCRIPT)
+  const head = "\nconst FRAME_ROOTS = ["
+  const at = indexOfFrom(src, head, 0)
+  if at < 0 {
+    fail("no FRAME_ROOTS list in " + SCRIPT + ": did the audit's anchors move?")
+  }
+  const end = indexOfFrom(src, "]", at + head.length)
+  const list = src.slice(at + head.length, end)
+  const names: string[] = []
+  const parts = split(list, "\"")
+  let i = 1
+  while i < parts.length {
+    names.push(parts[i])
+    i = i + 2
+  }
+  return names
+}
+
+// `--check` plus `args` must exit 1 with `banner` and a row starting with each of `rows`.
+function mustRed(
+  label: string,
+  args: string[],
+  banner: string,
+  rows: string[],
+) {
+  const argv = ["--check"]
+  for a in args { argv.push(a) }
+  const r = audit(argv)
+  const missing: string[] = []
+  for n in rows {
+    if !r.out.includes("\n  " + n) { missing.push(n) }
+  }
+  if r.code != 1 || !r.out.includes(banner) || missing.length > 0 {
+    fail(
+      label
+        + ": want exit 1, `"
+        + banner
+        + "` and the rows "
+        + join(rows, ", ")
+        + "; got \{r.code}, missing "
+        + join(missing, ", ")
+        + "\n"
+        + r.out,
+    )
+  }
+}
+
+// A copy of compiler/*.vl in a scratch dir, with `file` edited by `edit`; the copy's path.
+function compilerWith(
+  name: string,
+  file: string,
+  edit: (string) => string,
+): string {
+  const dir = scratchDir(name) + "/compiler"
+  if ensureDir(dir) is IoError { fail("could not make " + dir) }
+  const from = root() + "/compiler"
+  const names = listDir(from)
+  if names is IoError { fail("could not list " + from) }
+  for n in names {
+    if !endsWith(n, ".vl") { continue }
+    const b = readFile(from + "/" + n)
+    if b is IoError { fail("could not read compiler/" + n) }
+    if writeFile(dir + "/" + n, b) is IoError { fail("could not write " + n) }
+  }
+  const src = text(dir + "/" + file)
+  const edited = edit(src)
+  if edited == src {
+    fail("the control's anchor moved: no edit applied to " + file)
+  }
+  if writeTextFile(dir + "/" + file, edited) is IoError {
+    fail("could not write " + file)
+  }
+  return dir
+}
+
+it(
+  "emitter-state-audit: the asymmetric flags are exactly the open rows",
+  () => {
+    const rs = roots()
+    if rs.length < 2 {
+      fail(
+        "FRAME_ROOTS names \{rs.length} builder(s), want the two: "
+          + join(rs, ", "),
+      )
+    }
+    const r = audit([])
+    if r.code != 0 {
+      fail("emitter-state-audit.vl exited \{r.code}:\n" + r.out)
+    }
+    let line = ""
+    for l in split(r.out, "\n") {
+      const at = indexOfFrom(l, " asymmetric: ", 0)
+      if at > 0 && l.includes(" of ") { line = l.slice(at + 13, l.length) }
+    }
+    if line == "" {
+      fail("no \"N of M asymmetric\" summary line in:\n" + r.out)
+    }
+    let got = ""
+    if line != "none" { got = line }
+    const want = join(OPEN, ", ")
+    if got != want {
+      fail(
+        "frame-flag asymmetries: want exactly the open rows ["
+          + want
+          + "], got ["
+          + got
+          + "].\nA NEW name means a flag one builder clears and the other does not: file it, it "
+          + "leaks into the next program's start function. A MISSING name means either the row "
+          + "closed (drop it here and from OPEN_LEAKS in tests/node/instance_state_leak.ts) or "
+          + "the audit stopped seeing the side that resets it.\n"
+          + r.out,
+      )
+    }
+  },
+)
+
+it(
+  "emitter-state-audit: --check reds when one reset's clears are ignored",
+  () => {
+    mustRed(
+      "--without-reset classifyStateReset",
+      ["--without-reset", "classifyStateReset"],
+      "emitter state invariant BROKEN",
+      ["capFrame ", "gckDepth ", "irkDepth ", "bcDepth "],
+    )
+  },
+)
+
+it(
+  "emitter-state-audit: --check reds on an index register whose per-program reset is gone",
+  () => {
+    // D11770's shape: a register an inner function also clears is no never-cleared row once
+    // the reset's clear is ignored, so only the index rule can name it.
+    mustRed(
+      "--without-reset wasmEmitStateReset",
+      ["--without-reset", "wasmEmitStateReset"],
+      "unguarded inner index registers",
+      ["asgParkedSlot "],
+    )
+  },
+)
+
+it(
+  "emitter-state-audit: --check reds when the const containers' clear is ignored",
+  () => {
+    // ast.vl's brace tables are `const` lists that only `dgLosslessReset` empties.
+    mustRed(
+      "--without-reset dgLosslessReset",
+      ["--without-reset", "dgLosslessReset"],
+      "never-cleared const containers",
+      ["stmtBraceNodes ", "stmtBraceTails ", "braceNameStmts "],
+    )
+  },
+)
+
+it(
+  "emitter-state-audit: --check names #6759's lpExits when its reset is reverted",
+  () => {
+    // The leak #6759 fixed, rebuilt in a copy of compiler/: a module `const` map nothing resets.
+    const dir = compilerWith(
+      "esa-lpexits",
+      "check_if_value.vl",
+      (src: string): string => {
+        const c = replace(src, "\nlet lpExits", "\nconst lpExits")
+        if c == src { return src }
+        return replace(c, "\n  lpExits = Map()\n", "\n")
+      },
+    )
+    mustRed(
+      "--check on the reverted tree",
+      ["--dir", dir],
+      "never-cleared",
+      ["lpExits check_if_value.vl:"],
+    )
+  },
+)
+
+it(
+  "emitter-state-audit: the let half reads the checker and reds when a checker reset is dropped",
+  () => {
+    // `initChecker` is the checker's per-program reset; ignoring it must leave its lets uncleared.
+    mustRed(
+      "--without-reset initChecker",
+      ["--without-reset", "initChecker"],
+      "never-cleared module state",
+      ["TY_I32 check_types.vl:"],
+    )
+    // A checker `let` whose one clear is in `crReset`, rebuilt in a copy of compiler/ without it.
+    const dir = compilerWith(
+      "esa-crcap",
+      "check_capture_rows.vl",
+      (src: string): string => replace(src, "\n  crCapLossAny = false\n", "\n"),
+    )
+    mustRed(
+      "--check with crCapLossAny's reset dropped",
+      ["--dir", dir],
+      "never-cleared",
+      ["crCapLossAny check_capture_rows.vl:"],
+    )
+  },
+)

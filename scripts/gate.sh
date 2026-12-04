@@ -318,8 +318,8 @@ run "arch ratchets"            env VL_BIN="$VL" "$VL" run scripts/arch-ratchets.
 # No Python anywhere in the tree: a tracked .py file or a python invocation in a script fails.
 run "no-python"                "$VL" run scripts/no-python.vl
 # No `emitter state` row: lane L7's invariant (`emitter-state-audit.vl --check`, 0 never-cleared)
-# is held by tests/vl_emitter_state_audit_test.ts, which `ci-native` runs - it asserts --check
-# exits 0 on the tree and reds when one reset's clears are ignored.
+# is held by ci.yml's `checks` step running --check on the tree, and by
+# tests/vl-instruments/emitter_state_audit.test.vl, which reds when one reset's clears are ignored.
 # THE COST OF GENERATED CODE: guest fuel and peak RSS of one `-O` build of each of two 2 MB
 # plumb-shaped units (a median one, and a one-function tail one), against a committed
 # baseline, plus two exact facts about the rung input. Fuel, RSS and the facts come from one
@@ -373,6 +373,8 @@ run "node meta tests"          npm run test:meta
 run "vl tests"                 bash scripts/vl-test.sh "$VL" "$SEED"
 # tests/vl-opt/*.test.vl: the -O builds and costly per-PR files (ci.yml's tests/vl-opt step).
 run "vl opt tests"             bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-opt
+# tests/vl-instruments/*.test.vl: the instruments' own suites (ci.yml's tests/vl-instruments step).
+run "vl instruments tests"     bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-instruments
 run "rep-fuzz"                 bash scripts/rep-fuzz-check.sh
 # THE FUNCTION-VALUE GENERATOR (review 2026-11-30 §4.5): `vl check` accepts ⇒ it builds and prints
 # what the oracle prints, over gen_fnval.ts's pairwise set of function-holding places (~2 CPU-s).
@@ -425,7 +427,7 @@ fi
 #
 # `--self-test` first: the grader's outcome vocabulary and its `Want:` output rule are each
 # seen to fire on specimens before the rows are graded by them. The grader is the VL port;
-# the Python stays beside it, and tests/vl_check_filed_witnesses_test.ts holds them equal.
+# tests/vl-instruments/check_filed_witnesses.test.vl pins its report.
 run "filed witnesses"          bash -c "\"$VL\" run scripts/check-filed-witnesses.vl --compiler \"$SEED\" -- --self-test >/dev/null && \"$VL\" run scripts/check-filed-witnesses.vl --compiler \"$SEED\" -- --strict --gate docs/internals/inventory docs/internals/inventory-2"
 # THE OTHER HALF: a row that stopped EXISTING. #2405 resolved a conflict in the inventory's
 # tail and deleted a ROW, with its citations left standing, and every gate was green —
