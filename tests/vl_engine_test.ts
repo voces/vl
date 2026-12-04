@@ -132,6 +132,7 @@ exit(3)
 // The directory rows and a spawn in a directory: each prints a code or a fact, never a path, so
 // every engine's stdout is wasmtime's byte for byte. The link test is removeTree's contract: a
 // link inside the tree, or at its root, never reaches the directory it points to.
+// No row names `/` or any path outside the scratch dir: a regressed guard would remove it.
 const DIRS_PROGRAM = `
 import { ensureDir, removeTree, writeTextFile, pathExists, IoError } from "std:fs"
 import { runProgram, runProgramWith, ProcessOutput } from "std:process"
@@ -155,7 +156,6 @@ if a is string[] {
   runProgram("ln", ["-s", d + "/out", d + "/rootlink"])
   print(code(removeTree(d + "/rootlink")))
   print(code(removeTree(d + "/rootlink/")))
-  print(code(removeTree("/")))
   print(code(removeTree(d + "/f.txt")))
   print(code(removeTree(d + "/nope")))
   print(code(removeTree(d + "/t/.")))
@@ -180,7 +180,7 @@ if a is string[] {
 }
 `;
 
-const DIRS_WANT = "0\n0\n20\n54\n54\n54\n28\n54\n44\n28\n0\ntrue\ntrue\ntrue\nin-out\n\ntrue\n" +
+const DIRS_WANT = "0\n0\n20\n54\n54\n54\n54\n44\n28\n0\ntrue\ntrue\ntrue\nin-out\n\ntrue\n" +
   "44\ntrue\n54\ntrue\n44\nfalse\n0\n";
 
 Deno.test({
