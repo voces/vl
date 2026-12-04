@@ -11,22 +11,14 @@
 // parameter (decided per pinned instance, and "anything" when unbound), a module `let` read
 // against a module `const` table read, and a literal that holds a parameter's object (a write
 // through it is a write). Seed-gated like the other wasm suites.
-//   deno test -A --no-check tests/vl_effects_summary_test.ts
+//   node --test tests/node/effects_summary.ts
 
-import { filePath } from "./support/filePath.ts";
-import { loadWasmChecker } from "../lsp/src/wasmCheckerNode.ts";
-import { withEffects } from "../lsp/src/typeFeatures.ts";
+import { test } from "node:test";
+import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
+import { withEffects } from "../../lsp/src/typeFeatures.ts";
+import { COMPILER as SEED, SEED_SKIP } from "./support/vl.ts";
 
-const SEED = filePath(new URL("../build/vl-compiler.wasm", import.meta.url));
-const seedExists = (() => {
-  try {
-    Deno.statSync(SEED);
-    return true;
-  } catch {
-    return false;
-  }
-})();
-const ignore = !seedExists;
+const skip = SEED_SKIP;
 const noSiblings = () => undefined;
 
 const SRC = [
@@ -140,7 +132,7 @@ const WANT = [
   "addPrintFirst: writes: unknown (`+` over an unbound type parameter at line 68) · reads: unknown (`+` over an unbound type parameter at line 68) · allocates: unknown (`+` over an unbound type parameter at line 68) · cost: unbounded (it calls the host function `print`) · I/O: `print`",
 ];
 
-Deno.test({ name: "effects summary: the dump pins every fact", ignore }, async () => {
+test("effects summary: the dump pins every fact", { skip }, async () => {
   const checker = loadWasmChecker(SEED, () => {})!;
   const got = (await checker.effectsDump!(SRC, "/tmp/effects.vl", noSiblings))
     .split("\n").filter((l) => l !== "");
@@ -158,7 +150,7 @@ Deno.test({ name: "effects summary: the dump pins every fact", ignore }, async (
   }
 });
 
-Deno.test({ name: "effects summary: hover shows the callee's line", ignore }, async () => {
+test("effects summary: hover shows the callee's line", { skip }, async () => {
   const checker = loadWasmChecker(SEED, () => {})!;
   const at = (line: number, col: number) =>
     checker.effectsAt!(SRC, "/tmp/effects.vl", noSiblings, line, col);
@@ -175,7 +167,7 @@ Deno.test({ name: "effects summary: hover shows the callee's line", ignore }, as
   }
 });
 
-Deno.test("effects summary: the hover body puts the line under the type", () => {
+test("effects summary: the hover body puts the line under the type", () => {
   const body = "```vital\nf: (x: i32) => i32\n```";
   const line = "writes: none · reads: none · allocates: no · cost: 0 steps · I/O: none";
   const want = `${body}\n\n${line}`;
