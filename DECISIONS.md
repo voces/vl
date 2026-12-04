@@ -14809,3 +14809,11 @@ concrete value is a tag test, then the payload.
   size check, then a lookup per key, recursing on the value pair); otherwise they wait.
 
 **Ruled by** the owner (2026-12-04), both rulings, relayed by the coordinator.
+
+## A redundant `match` arm warns; it is dead code, not a forbidden program (2026-12-04, coordinator ruling)
+
+An arm that an earlier arm already covers, compared by value (`16` then `0x10`), is reported as
+a warning, "redundant match arm: … is already covered, so this arm never runs", and the program
+builds. Refusing it would be a refusal with no contract behind it: the program is legal and
+means exactly what it says, its extra arm never running. docs/spec/statements.md S7.7 states it.
+

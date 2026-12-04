@@ -6,7 +6,8 @@
 //                      `// prints a, b (one per line)` is several lines);
 //   `// refused: M`    `vl check` refuses it with an error whose message contains M (`…` in M
 //                      stands for any text);
-//   `// traps`         it checks clean and traps when run, after printing any `// prints` lines.
+//   `// traps`         it checks clean and traps when run, after printing any `// prints` lines;
+//   `// warns: M`      `vl check` reports a warning whose message contains M.
 //
 // A `// file: <path>` line starts a file of a multi-file example; the last file is the entry.
 // An example the compiler does not yet agree with carries a `// diverges: <row or ruling>` line,
@@ -24,13 +25,14 @@ import { COMPILER, exec, ROOT, SKIP, VL } from "./support/vl.ts";
 
 // The number of `// diverges:` marks in docs/spec. It may only fall: lower it with the PR that
 // removes a mark.
-const MAX_DIVERGES = 7;
+const MAX_DIVERGES = 1;
 
 type Example = {
   where: string;
   files: [string, string][];
   prints: string[];
   refused: string[];
+  warns: string[];
   traps: boolean;
   diverges: boolean;
 };
@@ -45,6 +47,7 @@ function examples(): Example[] {
       const line = text.slice(0, m.index).split("\n").length + 1;
       const prints: string[] = [];
       const refused: string[] = [];
+      const warns: string[] = [];
       let traps = false;
       let diverges = false;
       for (const l of src.split("\n")) {
@@ -57,6 +60,8 @@ function examples(): Example[] {
         }
         const r = /\/\/\s*refused:?\s*(.*)$/.exec(l);
         if (r) refused.push(r[1].trim());
+        const w = /\/\/\s*warns:\s*(.*)$/.exec(l);
+        if (w) warns.push(w[1].trim());
         if (/\/\/.*\btraps\b/.test(l)) traps = true;
         if (/^\s*\/\/\s*diverges:/.test(l)) diverges = true;
       }
@@ -68,7 +73,7 @@ function examples(): Example[] {
       } else {
         files.push([`${f.slice(0, -3)}_${line}.vl`, src]);
       }
-      out.push({ where: `${f}:${line}`, files, prints, refused, traps, diverges });
+      out.push({ where: `${f}:${line}`, files, prints, refused, warns, traps, diverges });
     }
   }
   return out;
@@ -86,7 +91,7 @@ function says(want: string, got: string): boolean {
   return true;
 }
 
-type Check = { exit: number; errors: string[] };
+type Check = { exit: number; errors: string[]; warnings: string[] };
 type Run = { out: string; trapped: boolean };
 
 test("spec: every docs/spec example does what it says on the native vl", { skip: SKIP }, () => {
@@ -110,7 +115,9 @@ test("spec: every docs/spec example does what it says on the native vl", { skip:
       const j = JSON.parse(l);
       const errors = (j.diagnostics ?? []).filter((d: { severity: string }) => d.severity === "error")
         .map((d: { message: string }) => d.message);
-      checks.set(j.file, { exit: j.exit, errors });
+      const warnings = (j.diagnostics ?? []).filter((d: { severity: string }) => d.severity === "warning")
+        .map((d: { message: string }) => d.message);
+      checks.set(j.file, { exit: j.exit, errors, warnings });
     }
     // One batch run of the clean single-file entries (unique basenames); a program that calls
     // `exit` ends the batch, so whatever it left unrun, and every multi-file entry, runs alone.
@@ -138,7 +145,9 @@ test("spec: every docs/spec example does what it says on the native vl", { skip:
       const ck = checks.get(e);
       const run = runs.get(e);
       let why = "";
+      const unwarned = ck ? ex.warns.filter((w) => w && !ck.warnings.some((m) => says(w, m))) : [];
       if (!ck) why = "vl check gave no answer";
+      else if (unwarned.length) why = `want a warning with ${JSON.stringify(unwarned[0])}, got ${JSON.stringify(ck.warnings)}`;
       else if (ex.refused.length) {
         const missing = ex.refused.filter((r) => r && !ck.errors.some((m) => says(r, m)));
         if (ck.exit === 0) why = `want refused (${JSON.stringify(ex.refused[0])}), got a clean check`;

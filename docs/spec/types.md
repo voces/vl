@@ -143,7 +143,7 @@ print(x)   // prints 0.10000000149011612
 ```
 
 ```vl
-const x: f32 = 16777217   // refused: i32 doesn't fit in f32 — the conversion is lossy
+const x: f32 = 16777217   // refused: constant 16777217 is not exact at f32 — write it as a float literal to round it
 ```
 
 > Ruling: DECISIONS.md §"Types & semantics", "A literal in an f32 context is admitted when
@@ -215,8 +215,8 @@ const k: i32 = c   // refused: constant 2.5 is not a whole number, so i32 cannot
 **T2.5** A `let` bound to a literal takes the type of its deliveries and stores: a typed
 parameter, binding, field, element or return it is passed to, and every `x = e` or
 `x += e`. Operands do not retype it. A use widens it only within its kind. A cross-kind
-use converts at that use and leaves the binding's type alone. A store of the other kind is
-refused.
+use converts at that use and leaves the binding's type alone. A store joins its type into
+the binding's, so storing a float into a binding of an integer literal makes it a float.
 
 ```vl
 let n = 1
@@ -226,7 +226,8 @@ print(g(n))   // prints 0.5
 
 ```vl
 let n = 1
-n = 2.5   // refused: cannot assign f64 to i32 — `n` on line 1 has no annotation, so its literal defaulted to `i32`
+n = 2.5
+print(n)   // prints 2.5
 ```
 
 > Ruling: owner 2026-09-29 (B′ + C), same section as T2.4. The owner called this ruling
@@ -399,6 +400,7 @@ print(f(false, 1, 2.5))   // prints 3.5
 ```vl
 function f(c: boolean, a: i64, b: f64): f64 {
   const v = if c { a } else { b }
+  // diverges: D18489
   return v   // refused: expected f64, got i64 | f64 — a member does not convert to f64 exactly; write `x as f64`
 }
 ```
@@ -589,7 +591,7 @@ print(x)   // refused: `x` is used before it is assigned
 
 **T6.1** `T[]` is a growable list of `T`. `xs[i]` with `i` out of range traps. A list
 literal takes its element type from its elements or its context. An empty literal with
-neither is refused.
+neither has an open element type: nothing written to it fixes one, and it fits every `is T[]`.
 
 ```vl
 const xs = [1, 2]
@@ -598,8 +600,13 @@ print(xs.length)   // prints 3
 ```
 
 ```vl
-const xs = []   // refused: cannot infer a type for 'xs' — an empty array literal has no element type
+const xs = []
+print(xs.length)   // prints 0
 ```
+
+> Ruling: DECISIONS.md §"A collection whose element nothing writes fits every `is T[]`"
+> (D16047) and §"An empty list nothing writes answers `is` by an open mark" (coordinator,
+> 2026-12-04, D18397).
 
 > `[null]` with no destination that names its element type is a check error: "a list of only
 > `null` has no element type; annotate it" (D1832, ruled 2026-10-12, open-rulings.md §D1832).
