@@ -75,8 +75,9 @@ function is void and its bindings take neither sink.
 **The anchors are walked, not named.** A pinned name went stale once already — D1595 moved
 fifteen resets into `startFnDetectFrames` and the script, still naming the function it had
 left, reported 19 asymmetries where 2 were real. `FRAME_ROOTS` now names the two builders and
-the callee walk finds their helpers; `tests/vl_emitter_state_audit_test.ts` reds if a root
-stops resolving or the survivor set stops being exactly these two rows.
+the callee walk finds their helpers; `tests/vl-instruments/emitter_state_audit.test.vl` reds if
+fewer than two roots are named or the survivor set stops being the open rows, and the audit
+exits 2 on a root declared nowhere.
 
 ## The 95 that are cleared nowhere
 
