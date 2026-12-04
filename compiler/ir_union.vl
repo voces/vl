@@ -2,23 +2,37 @@
 // boxed under. Imported by the IR builder; it reads reps, types and the union registry, never an
 // AST node, so one answer serves every delivery position.
 import { recHeapOf } from "./ir"
-import { repNodeAt, RRecord } from "./emit_rep"
+import { RRecord, repNodeAt, repTyOf } from "./emit_rep"
 import { repStructRowOfTy } from "./emit_shape_rows"
-import { deepestArmOfRow, ruledArmOfRow, unionArmRowsOfTy } from "./emit_plan_union"
-import { uTags, uVarTyIx, unVarCount, unVarStart, variantHeap, variantRowOf } from "./emit_state"
-import { recArmOf } from "./check_union_arm"
+import {
+  HoleBox,
+  deepestArmOfRow,
+  misarmedBoxFail,
+  ruledArmOfRow,
+  unionArmRowsOfTy,
+} from "./emit_plan_union"
+import {
+  uTags,
+  uVarTyIx,
+  unVarCount,
+  unVarStart,
+  variantHeap,
+  variantRowOf,
+} from "./emit_state"
+import { recArmDeliveredTy, recArmOf } from "./check_union_arm"
+import { unwrapParen } from "./emit_base"
 import { TyObj, tyAt, tySame } from "./check_types"
 import { recAdLanding } from "./check_ty_relate"
 import { nonNulTyOf } from "./tyquery"
-import { structIdxConvertsToVariantIdx, structIdxMatchesVariantIdx } from "./emit_obj_lit_fits"
+import {
+  structIdxConvertsToVariantIdx,
+  structIdxMatchesVariantIdx,
+} from "./emit_obj_lit_fits"
 import { unRowOfTyKey } from "./emit_union_tykey_text"
-import { repTyOf } from "./emit_rep"
 
-// The variant of union `uTy` a record of rep `r`, delivered at static type `st`, is boxed under
-// as itself: the arm stored at the record's own heap, else for a record built here at row `builtRow`
-// (-1 for any other value) the arm of that row or the one it extends, else the arm the union's rule assigns where the row extends it.
-// -2 where the row extends another arm instead (D18089); -1 where no arm takes the record as it
-// is, so a copy builds the ruled arm.
+// The arm of `uTy` a record of rep `r` at static type `st` is boxed under as itself: its own
+// heap's, its type's, its built row's (`builtRow`, -1 unless built here), else the union's rule.
+// -2 where the row extends another arm than the rule's (D18089); -1 where a copy is owed.
 export function injectRecArm(r: i32, st: i32, uTy: i32, builtRow: i32): i32 {
   if !(repNodeAt(r) is RRecord) || uTy < 0 { return -1 }
   const h = recHeapOf(r)
@@ -34,13 +48,17 @@ export function injectRecArm(r: i32, st: i32, uTy: i32, builtRow: i32): i32 {
   if on.length > 1 {
     const arm = recArmOf(st, uTy)
     for t in on {
-      if t < uVarTyIx.length && arm >= 0 && tySame(uVarTyIx[t], arm) { return t }
+      if t < uVarTyIx.length && arm >= 0 && tySame(uVarTyIx[t], arm) {
+        return t
+      }
     }
     return on[0]
   }
   // A record whose static type is an arm is that arm (tier 1).
   for t in arms {
-    if t >= 0 && t < uVarTyIx.length && st >= 0 && tySame(uVarTyIx[t], st) { return t }
+    if t >= 0 && t < uVarTyIx.length && st >= 0 && tySame(uVarTyIx[t], st) {
+      return t
+    }
   }
   if builtRow >= 0 {
     for t in arms {
@@ -81,6 +99,31 @@ export function injectRecCopyArm(row: i32, st: i32, uTy: i32): i32 {
 }
 
 // The row a record of rep `r` is stored at.
-export function injectRecRow(r: i32): i32 {
-  return repStructRowOfTy(repTyOf(r))
+function injectRecRow(r: i32): i32 { return repStructRowOfTy(repTyOf(r)) }
+
+// The box plan of record `r`, of IR type `vt`, delivered at node `ix` into `uTy`: under the arm it
+// is boxed as itself, else the arm it is copied onto, else the ladder. The rule reads the type
+// the checker delivers the node at (tier 2, `recArmDeliveredTy`).
+export function injectRecPlan(
+  r: i32,
+  vt: i32,
+  ix: i32,
+  uTy: i32,
+  builtRow: i32,
+): HoleBox {
+  const ladder: HoleBox = { hbArm: "ladder", hbKind: -1, hbSrc: -1 }
+  const st = if ix >= 0 { recArmDeliveredTy(unwrapParen(ix), vt) } else { vt }
+  const a = injectRecArm(r, st, uTy, builtRow)
+  if a >= 0 {
+    const rp: HoleBox = { hbArm: "rec", hbKind: a, hbSrc: -1 }
+    return rp
+  }
+  if a == -2 {
+    misarmedBoxFail(st, injectRecRow(r), uTy, ix)
+    return ladder
+  }
+  const c = injectRecCopyArm(injectRecRow(r), st, uTy)
+  if c < 0 { return ladder }
+  const cp: HoleBox = { hbArm: "recCopy", hbKind: c, hbSrc: -1 }
+  return cp
 }
