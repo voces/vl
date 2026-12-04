@@ -69,17 +69,25 @@ jobs:
     permissions:
       actions: write
     steps:
+      # The decision is scripts/sweep-supersede.sh's, against the PR's head NOW: a run queued on an
+      # older head cancels itself, never the current head's run.
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: scripts/sweep-supersede.sh
+          sparse-checkout-cone-mode: false
+
       - name: Cancel this PR's stale sweeps
         run: |
-          for row in $(gh api "repos/$REPO/actions/workflows/sweep.yml/runs?event=pull_request&per_page=100" \
-              --jq ".workflow_runs[] | select(.status != \"completed\" and .id != $RUN and ([.pull_requests[].number] | index($PR))) | \"\(.id):\(.head_sha)\""); do
-            id=${row%%:*}; sha=${row#*:}
-            if [ "$sha" != "$HEAD" ] || { [ "$ACTION" = unlabeled ] && [ "$LABEL" = sweep ]; } \
-              || { [ "$ACTION" = labeled ] && [ "$LABEL" = matrix-full ]; }; then
-              echo "cancel run $id (head $sha)"
-              gh api -X POST "repos/$REPO/actions/runs/$id/cancel" || echo "could not cancel $id"
-            fi
-          done
+          CURRENT=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha) || CURRENT=""
+          if [ -z "$CURRENT" ]; then echo "::warning::could not read the PR's head; using this run's"; CURRENT=$HEAD; fi
+          echo "this run's head $HEAD, the PR's head $CURRENT"
+          gh api "repos/$REPO/actions/workflows/sweep.yml/runs?event=pull_request&per_page=100" \
+              --jq ".workflow_runs[] | select(.status != \"completed\" and .id != $RUN and ([.pull_requests[].number] | index($PR))) | \"\(.id):\(.head_sha)\"" \
+            | CURRENT=$CURRENT bash scripts/sweep-supersede.sh \
+            | while read -r _ id; do
+                echo "cancel run $id"
+                gh api -X POST "repos/$REPO/actions/runs/$id/cancel" || echo "could not cancel $id"
+              done
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
