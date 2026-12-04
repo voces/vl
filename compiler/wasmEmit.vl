@@ -14368,11 +14368,10 @@ function lwfIdentChar(c: i32): boolean {
     || c == 95
 }
 
-// Whether empty literal `lit` is proven open: every place its value reaches only reads it (an
-// `is` test, `.length`, an element read), through bindings nothing annotates, direct callees'
-// un-annotated parameters and un-annotated returns to calls that read only. Any other place, a
-// write under a narrowing included, proves nothing. Built only for a program with a test the
-// checker left to the open mark (`listIsOpenOnly`).
+// Whether empty literal `lit` is proven open: every place its value reaches only reads it (`is`,
+// `.length`, an element read), through un-annotated bindings, direct callees' parameters and
+// returns. Any other place, a write under a narrowing included, proves nothing. Only a program
+// with a test left to the open mark (`listIsOpenOnly`) builds it.
 export function listLitIsOpen(lit: i32): boolean {
   if listIsOpenOnly.length == 0 { return false }
   if !lwoDone { lwoBuild() }
@@ -14387,8 +14386,8 @@ let lwoParent: {[i32]: i32} = Map()
 let lwoUses: {[i32]: i32[]} = Map()
 let lwoCalls: {[i32]: i32[]} = Map()
 let lwoEscapes: {[i32]: boolean} = Map()
-// Functions in the program's own tree, whose annotations are the source's, and each function
-// node's `fnStmts` slot.
+// Functions in the program's own tree, whose annotations are the source's, and the `fnStmts` slot
+// of each function a call or a value names.
 let lwoTree: {[i32]: boolean} = Map()
 let lwoSlot: {[i32]: i32} = Map()
 // The functions the walk visited, and each call's direct callee as the walk resolved it: a
@@ -14425,11 +14424,6 @@ function lwoBuild() {
   lwoSlot = Map()
   lwoWalked = Map()
   lwoCallee = Map()
-  let i = 0
-  while i < fnStmts.length {
-    lwoSlot[fnStmts[i]] = i
-    i = i + 1
-  }
   // Only the program's own tree: an instance's body is a copy of its original's, so the
   // original's reads and calls stand for every instance's.
   const seen: {[i32]: boolean} = Map()
@@ -14449,7 +14443,7 @@ function lwoBuild() {
   return 0
 }
 
-// The declaration whose annotations function `f` was written with: itself in the program's tree,
+// The declaration that holds function `f`'s source annotations: itself in the program's tree,
 // an instance's original (`monoOrigNode`), or -1 when neither is known.
 function lwoSrcFn(f: i32): i32 {
   if lwoTree[f] ?? false { return f }
@@ -14469,7 +14463,7 @@ function lwoSrcFn(f: i32): i32 {
   return if o >= 0 && o < P.nodes.length && nodeAt(o) is FuncDecl { o } else { -1 }
 }
 
-// Whether function `f`'s parameter `i` and, for `ret`, its return were written un-annotated.
+// Whether function `f`'s source leaves parameter `i` and, for `ret`, its return un-annotated.
 function lwoUnannotated(f: i32, i: i32, ret: boolean): boolean {
   const src = lwoSrcFn(f)
   const sd = (if src >= 0 { nodeAt(src) } else { null })
@@ -14506,11 +14500,19 @@ function lwoWalk(ix: i32, seen: {[i32]: boolean}) {
       const pn = (if pa >= 0 { nodeAt(pa) } else { null })
       if !(pn is Call && pn.callFn == ix) {
         const fe = fnIndexOfNode(ix)
-        if fe >= 0 && fe < fnStmts.length { lwoEscapes[fnStmts[fe]] = true }
+        if fe >= 0 && fe < fnStmts.length {
+          lwoEscapes[fnStmts[fe]] = true
+          lwoSlot[fnStmts[fe]] = fe
+        }
       }
     }
   } else if n is Call {
     lwoCallee[ix] = lwfCallee(n)
+    const cf = lwfUnwrap(n.callFn)
+    if cf >= 0 && nodeAt(cf) is Ident && identDeclOf(cf) < 0 {
+      const fe = fnIndexOfNode(cf)
+      if fe >= 0 && fe < fnStmts.length { lwoSlot[fnStmts[fe]] = fe }
+    }
   }
   for k in nodeChildren(ix) {
     if k >= 0 { lwoParent[k] = ix }
@@ -14559,8 +14561,12 @@ function lwoSafeAt(x: i32): boolean {
   }
   if n is Call { return lwoArgSafe(n, p, x) }
   if n is RetStmt { return n.retArg == x && lwoReturnSafe(p) }
-  return false
+  return lwoOtherPlace()
 }
+
+// Any other place may write the list or hand it on unseen: a method call's receiver, a store, a
+// field or element, a spread, a loop, an operator, a value-position `if` or block.
+function lwoOtherPlace(): boolean { return false }
 
 function lwoAllSafe(xs: i32[]): boolean {
   for u in xs {
