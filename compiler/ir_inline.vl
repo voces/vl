@@ -72,10 +72,10 @@ import {
 const IL_MAX_NODES = 12
 
 // The most statements, nested ones counted, a body copied by the general rule may hold.
-const INL_BUDGET = 8
+const INL_BUDGET = 16
 
-// The callees the general rule claimed so far, by `fnStmts` slot, each read only.
-let ilGen: {[i32]: IrFn} = Map()
+// `ilRoot`'s mark for a callee the general rule claimed: it has no single ending node.
+const IL_GEN = -2
 
 // The leaves claimed so far, by `fnStmts` slot, each read only, with the node ending each, and
 // how many there are.
@@ -89,14 +89,13 @@ export function irInlineReset() {
   ilLeaf = Map()
   ilRoot = Map()
   ilReads = Map()
-  ilGen = Map()
   ilCount = 0
   return 0
 }
 
 // Whether `fnStmts` slot `pos` is a leaf claimed so far.
 export function irIsLeaf(pos: i32): boolean {
-  return ilCount > 0 && (ilLeaf.has(pos) || ilGen.has(pos))
+  return ilCount > 0 && ilLeaf.has(pos)
 }
 
 // Whether the inliner runs: in a build no `-O` follows, which has no binaryen pass to inline a
@@ -109,7 +108,8 @@ export function irLeafNote(pos: i32, f: IrFn) {
   const r = leafRoot(f)
   if r < 0 {
     if genCost(f) >= 0 {
-      ilGen[pos] = f
+      ilLeaf[pos] = f
+      ilRoot[pos] = IL_GEN
       ilCount = ilCount + 1
     }
     return 0
@@ -407,10 +407,11 @@ function inlineBody(f: IrFn, b: i32[], open: boolean): i32 {
   let i = 0
   while i < b.length {
     const c = stmtCall(f.irNodes[b[i]])
-    if c != null && ilLeaf.has(c.caCallee) {
+    const gen = c != null && (ilRoot[c.caCallee] ?? -1) == IL_GEN
+    if c != null && !gen && ilLeaf.has(c.caCallee) {
       if bd == null { bd = bodyOf(f, b) }
       if bd != null && inlineAt(f, bd, i) { n = n + 1 }
-    } else if open && c != null && ilGen.has(c.caCallee) {
+    } else if open && c != null && gen {
       if bd == null { bd = bodyOf(f, b) }
       if bd != null && !heldAcross(f, bd, i, c) && genAt(f, bd, i) { n = n + 1 }
     }
@@ -1033,7 +1034,7 @@ function genAt(f: IrFn, bd: IlBody, i: i32): boolean {
   const cn = f.irNodes[callId]
   const c = stmtCall(cn)
   if c == null { return false }
-  const g = ilGen[c.caCallee] ?? null
+  const g = if (ilRoot[c.caCallee] ?? -1) == IL_GEN { ilLeaf[c.caCallee] ?? null } else { null }
   if g == null { return false }
   if c.caEnv || c.caNever || c.caCaps.length > 0 || c.caWb.length > 0 {
     return false
