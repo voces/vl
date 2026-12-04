@@ -1,7 +1,7 @@
 // CROSS-PROGRAM ISOLATION — compiling a program must not depend on what was compiled
 // before it in the same instance.
 //
-// WHY THIS EXISTS. The corpus sweep (`scripts/native-corpus-sweep.sh`) runs one `vl`
+// WHY THIS EXISTS. The corpus sweep (`scripts/native-corpus-sweep.sh` (removed in #11798; in git history)) runs one `vl`
 // PROCESS per file, so no program ever observes another program's state, and it is
 // therefore structurally blind to every module-level column, memo, interner or counter
 // that survives `initChecker` — at any corpus size. That blindness is not theoretical:

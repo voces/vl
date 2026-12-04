@@ -475,6 +475,8 @@ export function irFnrepReset() {
   ccCallee = []
   ccCaller = []
   unitsWalked = 0
+  instAtWalk = -1
+  resolvedLate = 0
   startsWalked = 0
   holdsFnMemo = Map()
   recordMintMemo = Map()
@@ -2382,6 +2384,7 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
 export function irFnrepUnit(fnPos: i32, f: IrFn, declVar: {[i32]: i32}) {
   // The decision is frozen once made: a unit built again after it adds nothing (ruling 1).
   if decFrozen { return 0 }
+  if instAtWalk < 0 { instAtWalk = monoInstFe.length }
   unitsWalked = unitsWalked + 1
   // By source declaration: an instance's binding copies its template's.
   unitDeclVar = Map()
@@ -2608,6 +2611,7 @@ export function closeOverMembers(): i32[] {
   let atOpen = 0
   let openSig = 0
   let foreign = 0
+  let foreignAtSig = 0
   let tagArm = 0
   let grew = true
   while grew {
@@ -2629,7 +2633,9 @@ export function closeOverMembers(): i32[] {
         if !(done[k] ?? false) {
           done[k] = true
           grew = true
-          const u = instOf(crDecl[c2], vcSig[v], crSlot[c2])
+          const u0 = instOf(crDecl[c2], vcSig[v], crSlot[c2])
+          const u = if u0 == -6 { creationUnitAt(c2, vcSig[v]) } else { u0 }
+          if u0 == -6 && u >= 0 { foreignAtSig = foreignAtSig + 1 }
           if u < 0 { noInstCall.push(vcPlace[v]) }
           // A tag call's units are its dispatch's arms, walked as direct calls; it joins nothing.
           if vcToday[v] == "tag" && (u == -1 || u == -2 || u == -4) {
@@ -2685,8 +2691,46 @@ export function closeOverMembers(): i32[] {
     openSig,
     foreign,
     tagArm,
+    foreignAtSig,
+    resolvedLateAtDecide,
+    instGrewByDecide,
   ]
 }
+
+// Whether creation `c` names a declared function that captures nothing: a value whose unit at
+// any signature is the declaration's own instance there.
+function plainMember(c: i32): boolean {
+  const d = crDecl[c]
+  if d < 0 || crCapturing[c] || !(nodeAt(d) is FuncDecl) { return false }
+  return declName(d).slice(0, 2) != "__"
+}
+
+// Creation `c`'s unit at signature `sg`: its own slot where that slot's key takes `sg`, else, for
+// a declared function capturing nothing, the declaration's instance at `sg`; a call through a
+// record carries the member, not the instance that made it. -6 when no instance takes `sg`.
+function creationUnitAt(c: i32, sg: i32): i32 {
+  const u = instOf(crDecl[c], sg, crSlot[c])
+  if u != -6 || !plainMember(c) { return u }
+  const at = instOf(crDecl[c], sg, -1)
+  if at < 0 { return -6 }
+  if gFnrepShadow == 1 {
+    let q = 0
+    while q < monoInstFe.length && monoInstFe[q] != at { q = q + 1 }
+    if q >= instAtWalk && q < monoInstFe.length {
+      resolvedLate = resolvedLate + 1
+    }
+  }
+  return at
+}
+
+// Under the shadow: resolutions to an instance registered after the walk began, and, at the
+// decision, those and the instances registered since the walk began.
+export let resolvedLate = 0
+let resolvedLateAtDecide = 0
+let instGrewByDecide = 0
+
+// The instance registry's size as the walk's first unit begins (`closeOverMembers`' shadow row).
+let instAtWalk = -1
 
 // Today's storage of place `p` (plan §5): `tag` where its type carries a tagged set or its rep is
 // a scalar of a function type, `closure` where its rep is a closure, else "".
@@ -2714,6 +2758,40 @@ export let reachKeys: string[] = []
 function oneCallSig(calls: i32[]): boolean {
   for v in calls {
     if vcSig[v] != vcSig[calls[0]] { return false }
+  }
+  return true
+}
+
+// Whether each call of `calls` has arms (`callArms`, member and unit pairs) whose units' keys take
+// that call's parameter types and give its result type: each call dispatches at its own signature,
+// so no arm's result converts between two of them.
+function armsTakeCalls(calls: i32[], callArms: i32[][]): boolean {
+  let ci = 0
+  while ci < calls.length {
+    const sg = vcSig[calls[ci]]
+    if sg < 0 || sg >= sigTys.length { return false }
+    const tys = sigTys[sg]
+    const ps: i32[] = []
+    let i = 0
+    while i + 1 < tys.length {
+      ps.push(tys[i])
+      i = i + 1
+    }
+    const res = tys[tys.length - 1]
+    const arms = callArms[ci]
+    if arms.length == 0 { return false }
+    let j = 1
+    while j < arms.length {
+      const kh = elabKeyAtPos(arms[j])
+      const ks = if kh >= 0 { elabKeySig(kh) } else { -1 }
+      if ks < 0 || !sigTakes(ks, ps) { return false }
+      const ft = tyAt(ks)
+      if !(ft is TyFunc) || !tySameSealed(widenLitTy(ft.fnRet), res) {
+        return false
+      }
+      j = j + 2
+    }
+    ci = ci + 1
   }
   return true
 }
@@ -2768,6 +2846,8 @@ export function irFnrepDecide(): i32 {
   decKind = []
   decMembers = []
   closeOverMembers()
+  resolvedLateAtDecide = resolvedLate
+  instGrewByDecide = monoInstFe.length - instAtWalk
   const flip: {[i32]: boolean} = Map()
   let p = 0
   while p < ufParent.length {
@@ -3115,15 +3195,15 @@ export function irFnrepRetype(): i32 {
       const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
       if u >= 0 && elabKeyAtPos(u) >= 0 { keyed = true }
     }
-    // A keyed field class that is a tag id today and stays one keeps the key's reps: its calls,
-    // at one signature, dispatch over the class's members (`flipArms`), so a member written into
-    // the field is called. Calls at two signatures would convert an arm's result between them.
+    // A keyed field class that is a tag id today and stays one keeps the key's reps: each call
+    // dispatches over the class's members (`flipArms`) at its own signature, so a member written
+    // into the field is called; arms at another call's signature would convert a result.
     if (
       keyed
       && kind == "tag"
       && !called
       && tagFieldClass(ps)
-      && oneCallSig(calls)
+      && (oneCallSig(calls) || armsTakeCalls(calls, callArms))
     ) {
       decServedField = decServedField + 1
       decWhy[r] = "served-field"
@@ -3770,7 +3850,7 @@ function flipArmsOf(v: i32, crs: i32[]): i32[] {
       i = i + 2
     }
     if seen { continue }
-    const fe = instOf(d, vcSig[v], crSlot[c])
+    const fe = creationUnitAt(c, vcSig[v])
     if fe < 0 { return [] }
     arms.push(d)
     arms.push(fe)
