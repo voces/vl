@@ -3,16 +3,18 @@
 // The oracle is a TypeScript `padStart(2, "0")` rendering and BigInt, not a second decoder.
 //
 // GATING: env-gated (`SELFHOST_NATIVE_ALIGN=1`) AND requires the built binary + seed
-// wasm, so it self-ignores on a fresh clone and runs in `ci-native` (the `vl_` prefix).
+// wasm, so it self-ignores on a fresh clone; `npm run test:node` runs it with both.
 //
 // @test-timing native
 
-import { makeTempDir } from "./support/filePath.ts";
-import { COMPILER, ROOT, VL, exists } from "./support/tree.ts";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { test } from "node:test";
+import { COMPILER, command, exists, ROOT, VL } from "./support/tree.ts";
 
 const STD = `${ROOT}/std`;
 
-const GATED = Deno.env.get("SELFHOST_NATIVE_ALIGN") === "1";
+const GATED = process.env.SELFHOST_NATIVE_ALIGN === "1";
 const ENABLED = GATED && exists(VL) && exists(COMPILER);
 if (GATED && !ENABLED) {
   console.warn("[vl-std-bytes-hex] skipped — missing vl binary or seed wasm.");
@@ -55,18 +57,16 @@ if txt is IoError {
 }
 `;
 
-const run = async (cases: string[]): Promise<string[]> => {
-  const dir = await makeTempDir({ prefix: "vl_hex_" });
+const run = (cases: string[]): string[] => {
+  const dir = mkdtempSync(`${tmpdir()}/vl_hex_`);
   try {
     const entry = `${dir}/probe.vl`;
-    await Deno.writeTextFile(entry, PROBE_SRC(dir));
-    await Deno.writeTextFile(`${dir}/cases.txt`, cases.join("\n") + "\n");
-    const { code, stdout, stderr } = await new Deno.Command(VL, {
+    writeFileSync(entry, PROBE_SRC(dir));
+    writeFileSync(`${dir}/cases.txt`, cases.join("\n") + "\n");
+    const { code, stdout, stderr } = command(VL, {
       args: ["run", entry, "--compiler", COMPILER],
-      stdout: "piped",
-      stderr: "piped",
       env: { RUST_BACKTRACE: "0", NO_COLOR: "1", VL_STD: STD },
-    }).output();
+    });
     const dec = new TextDecoder();
     const out = dec.decode(stdout);
     if (code !== 0) {
@@ -78,7 +78,7 @@ const run = async (cases: string[]): Promise<string[]> => {
     }
     return lines;
   } finally {
-    await Deno.remove(dir, { recursive: true });
+    rmSync(dir, { recursive: true, force: true });
   }
 };
 
@@ -94,10 +94,7 @@ const expectAll = (what: string, got: string[], want: string[]) => {
 
 const hex = (b: number[]) => b.map((x) => x.toString(16).padStart(2, "0")).join("");
 
-Deno.test({
-  name: "std:bytes: encodeHex and decodeHex round-trip every byte and a spread of lengths",
-  ignore: !ENABLED,
-  fn: async () => {
+test("std:bytes: encodeHex and decodeHex round-trip every byte and a spread of lengths", { skip: !ENABLED }, () => {
     const cases: number[][] = [[]];
     for (let b = 0; b < 256; b++) cases.push([b]);
     let s = 0x2545f491;
@@ -113,25 +110,17 @@ Deno.test({
       for (let i = 0; i < n; i++) a.push(next() & 255);
       cases.push(a);
     }
-    const got = await run(cases.map((c) => `E ${hex(c)}`));
+    const got = run(cases.map((c) => `E ${hex(c)}`));
     expectAll("roundtrip", got, cases.map((c) => `${hex(c)} ${hex(c)} ${c.length}`));
-  },
 });
 
-Deno.test({
-  name: "std:bytes: encodeHexI64 writes the 64-bit pattern, 16 digits",
-  ignore: !ENABLED,
-  fn: async () => {
+test("std:bytes: encodeHexI64 writes the 64-bit pattern, 16 digits", { skip: !ENABLED }, () => {
     const xs = [0n, 1n, 255n, -1n, -(1n << 63n), (1n << 63n) - 1n, 0x0123456789abcdefn, -2n];
-    const got = await run(xs.map((x) => `I ${x}`));
+    const got = run(xs.map((x) => `I ${x}`));
     expectAll("i64", got, xs.map((x) => BigInt.asUintN(64, x).toString(16).padStart(16, "0")));
-  },
 });
 
-Deno.test({
-  name: "std:bytes: decodeHex refuses an odd length and any non-digit, at its offset",
-  ignore: !ENABLED,
-  fn: async () => {
+test("std:bytes: decodeHex refuses an odd length and any non-digit, at its offset", { skip: !ENABLED }, () => {
     const rows: [string, string][] = [
       ["D 0x12", "character 1"],
       ["D abc", "length 3"],
@@ -142,7 +131,6 @@ Deno.test({
       ["D 0g1", "character 1"],
       ["D DEADbeef", "deadbeef"],
     ];
-    const got = await run(rows.map(([c]) => c));
+    const got = run(rows.map(([c]) => c));
     expectAll("refuse", got, rows.map(([, w]) => w));
-  },
 });
