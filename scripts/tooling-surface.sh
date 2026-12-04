@@ -31,11 +31,12 @@ family="${1:-}"
 # Every family's surface holds the tooling entry and this script.
 common='compiler/entry_tooling\.vl|scripts/tooling-surface\.sh'
 case "$family" in
-  # The FNREP files, the shadow's own, and the frozen function-storage files (recFreshConvert* is in
-  # ir_build.vl), per CLAUDE.md's function-storage freeze (D18226).
+  # The FNREP files, the shadow's own and the libraries it imports, its vl-heavy test and that
+  # test's runner, and the frozen function-storage files (recFreshConvert* is in ir_build.vl), per
+  # CLAUDE.md's function-storage freeze (D18226).
   fnrep)
     [ "${FNREP_SHADOW:-0}" = 1 ] && exit 0
-    files='compiler/ir_fnrep[^/]*\.vl|compiler/fnrep_shadow\.vl|compiler/inst_shadow\.vl|compiler/check_fn_tag\.vl|compiler/emit_elab\.vl|compiler/emit_mono\.vl|compiler/ir_build\.vl|scripts/fnrep-shadow[^/]*' ;;
+    files='compiler/ir_fnrep[^/]*\.vl|compiler/fnrep_shadow\.vl|compiler/inst_shadow\.vl|compiler/check_fn_tag\.vl|compiler/emit_elab\.vl|compiler/emit_mono\.vl|compiler/ir_build\.vl|scripts/fnrep-shadow[^/]*|scripts/fnrep-shadow/.*|scripts/lib/(common|corpus)\.vl|scripts/vl-test\.sh|tests/vl-heavy/.*|tests/vl/support/harness\.vl' ;;
   # The parse: what writes the arenas a parse image prints, the driver's parse loop, and the image.
   parse-image)
     files='compiler/(lexer|parser|ast|parse_bank|parse_image|parse_image_hook|driver)\.vl|compiler/parse_[^/]*\.vl|tests/node/parse_image_stable\.ts' ;;

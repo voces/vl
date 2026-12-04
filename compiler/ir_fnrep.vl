@@ -178,6 +178,8 @@ import {
   P,
   Param,
   Paren,
+  RetStmt,
+  fnNameIsLambda,
   i32ToStr,
   nodeAt,
   nodeChildren,
@@ -190,6 +192,7 @@ import {
   nodeSrcOf,
 } from "./symbols"
 import { monoLamTplOf, monoLamTplSlots } from "./emit_lam_tpl"
+import { fvaIsMaker } from "./check_assignable"
 import { monoGenericAliasFe } from "./emit_mono"
 import {
   elabFnSetTyMint,
@@ -404,6 +407,10 @@ let tagIdVars: {[i32]: boolean} = Map()
 let cloneSlots: {[i32]: i32[]} = Map()
 export let dcCallee: i32[] = []
 export let dcArity: i32[] = []
+// Each direct call's node and its caller unit, beside `dcCallee`.
+let dcAtIx: i32[] = []
+let dcFrom: i32[] = []
+let dcFn: IrFn[] = []
 export let unitArity: {[i32]: i32} = Map()
 export let dvDecl: i32[] = []
 // Each devirtualized call's binding place, its one callee slot and its source call node: `lost`
@@ -519,6 +526,12 @@ export function irFnrepReset() {
   cloneSlots = Map()
   dcCallee = []
   dcArity = []
+  dcAtIx = []
+  dcFrom = []
+  dcByCallee = Map()
+  dcByCalleeBuilt = false
+  dcFn = []
+  resStore = []
   unitArity = Map()
   dvDecl = []
   dvPlace = []
@@ -1763,6 +1776,11 @@ function directCall(fnPos: i32, f: IrFn, id: i32, dst: i32, r: RCall) {
   noteCaller(r.caCallee, fnPos)
   dcCallee.push(r.caCallee)
   dcArity.push(ops.length)
+  dcAtIx.push(
+    if id >= 0 && id < f.irNodeAt.length { f.irNodeAt[id] } else { -1 },
+  )
+  dcFrom.push(fnPos)
+  dcFn.push(f)
   if gFnrepShadow == 1 { fnrepDevirtFn(fnPos, f, id, r.caCallee) }
   return 0
 }
@@ -2810,6 +2828,36 @@ let eqPlaces: i32[] = []
 // The source declarations some creation makes a value of.
 let valueDecls: {[i32]: boolean} = Map()
 export let decRetyped = 0
+export let decRetypedResult = 0
+export let decHeldResultMaker = 0
+export let decHeldResultDeclinedCaller = 0
+export let decHeldResultCall = 0
+export let decHeldResultReturn = 0
+export let decHeldResultCallee = 0
+export let decHeldResultHole = 0
+// R4's single source for a decided result place: each unit's result storage type, by `fnStmts`
+// slot. A unit with no entry keeps today's chain (the boundary rule), deleted once holds reach 0.
+let resStore: i32[] = []
+
+// The storage type of `fnStmts` slot `pos`'s result as the decision fixed it, or -1.
+export function fnrepResultTyOf(pos: i32): i32 {
+  if pos < 0 || pos >= resStore.length { return -1 }
+  return resStore[pos]
+}
+
+// Records `t` as slot `u`'s decided result storage (-1 for none).
+function resStoreSet(u: i32, t: i32) {
+  while resStore.length <= u { resStore.push(-1) }
+  resStore[u] = t
+  return 0
+}
+
+// Whether that decided result is a tag (1), a closure (0), or undecided (-1).
+export function fnrepResultTagged(pos: i32): i32 {
+  const t = fnrepResultTyOf(pos)
+  if t < 0 { return -1 }
+  return if fnTagSetOfTy(t) >= 0 { 1 } else { 0 }
+}
 
 export function irFnrepRebuildUnits(): i32[] {
   if fnrepFault() == 4 && flipUnits.length > 0 {
@@ -2826,6 +2874,15 @@ export function irFnrepCallers(): {[i32]: i32[]} { return callersByCallee() }
 // remove those readers. A class whose places this cannot re-type keeps today's storage.
 export function irFnrepRetype(): i32 {
   flipUnits = []
+  resStore = []
+  decRetypedResult = 0
+  decHeldResultMaker = 0
+  decHeldResultDeclinedCaller = 0
+  decHeldResultCall = 0
+  decHeldResultReturn = 0
+  decHeldResultCallee = 0
+  decHeldResultHole = 0
+  dcByCalleeBuilt = false
   flipStarts = Map()
   flipStartsAll = false
   readsByDecl = Map()
@@ -2953,6 +3010,7 @@ export function irFnrepRetype(): i32 {
   const rtPrior: i32[][] = []
   const rtCalls: i32[][] = []
   const rtArms: i32[][][] = []
+  const rtResU: i32[][] = []
   let undone = 0
   for r, i in decRoot {
     const ps = placesOf[r] ?? []
@@ -3100,17 +3158,84 @@ export function irFnrepRetype(): i32 {
       decWhy[r] = "held-shared-node"
       continue
     }
-    // A function's result is typed by its signature, and through a value call by the callee
-    // value's, a type nested in another that no re-type of the class's own nodes reaches.
+    // A value call types its result by the callee value's function type, which this class's
+    // decision does not reach (D18378): a result of a unit that is a value or a lambda is held.
+    // Any other unit's result takes the class's storage from `resStore`.
     let resultByValue = false
+    const resU: i32[] = []
+    const resQ: i32[] = []
     for q in ps {
       if placeKind[q] != "r" { continue }
       const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
-      if u >= 0 { resultByValue = true }
+      if u < 0 { continue }
+      if !resultUnitDirect(u) {
+        resultByValue = true
+      } else if !i32ListHas(resU, u) {
+        resU.push(u)
+        resQ.push(q)
+      }
     }
     if resultByValue {
       decHeldResult = decHeldResult + 1
       decWhy[r] = "held-result"
+      continue
+    }
+    // A maker's instances are built at its result before this decision (`emit_mono`'s maker
+    // readers), so a class holding a maker's result keeps today's storage.
+    let maker = false
+    for u2 in resU {
+      if fvaIsMaker(srcDecl(memberOfSlot(u2))) { maker = true }
+    }
+    if maker {
+      decHeldResultMaker = decHeldResultMaker + 1
+      decWhy[r] = "held-result-maker"
+      continue
+    }
+    // A hole member has no closure core at a declared parameter's signature, so a class holding
+    // one and an annotated parameter keeps today's storage: its tag cannot be delivered there.
+    let holeMember = false
+    if resU.length > 0 && annotatedParamIn(ps, r) {
+      for m in ms {
+        if memberIsHole(m) { holeMember = true }
+      }
+    }
+    if holeMember {
+      decHeldResultHole = decHeldResultHole + 1
+      decWhy[r] = "held-result-hole"
+      continue
+    }
+    // A caller legacy emits types the call by its own checked types, not by the decision.
+    let declinedCaller = false
+    for u3 in resU {
+      for cu in callers[u3] ?? [] {
+        if declinedUnit[cu] ?? false { declinedCaller = true }
+      }
+    }
+    if declinedCaller {
+      decHeldResultDeclinedCaller = decHeldResultDeclinedCaller + 1
+      decWhy[r] = "held-result-declined-caller"
+      continue
+    }
+    // A return lowers its value at the value's own storage unless it is a name or a function
+    // literal, which the class's decision types (`if` arms, assignments: D18388).
+    let retOther = false
+    for u4 in resU {
+      if !returnsPlain(fnStmts[u4]) { retOther = true }
+    }
+    if retOther {
+      decHeldResultReturn = decHeldResultReturn + 1
+      decWhy[r] = "held-result-return"
+      continue
+    }
+    // A call of the unit that is itself called is dispatched with its callee read for its effects
+    // apart, a statement the lowering cannot order inside every position.
+    let calledCall = false
+    for u5 in resU {
+      if resultCalledAt(u5) { calledCall = true }
+    }
+    if calledCall {
+      decHeldResultCallee = decHeldResultCallee + 1
+      decWhy[r] = "held-result-callee"
       continue
     }
     // A function whose parameter changes storage and that is itself a value elsewhere is called
@@ -3273,6 +3398,17 @@ export function irFnrepRetype(): i32 {
       }
       r2 = r2 + 2
     }
+    let ru = 0
+    while ru < resU.length {
+      const qt = placeTy[resQ[ru]]
+      if qt >= 0 && qt < T.tys.length && tyAt(qt) is TyFunc {
+        resStoreSet(
+          resU[ru],
+          if s >= 0 { elabFnSetTyMint(qt, sorted) } else { untaggedCopy(qt) },
+        )
+      }
+      ru = ru + 1
+    }
     const leaves: i32[] = []
     const ids: i32[] = []
     if s >= 0 {
@@ -3298,12 +3434,17 @@ export function irFnrepRetype(): i32 {
     // Every reader the builder types a place by must now read the class's storage; where one
     // reads past the node's type (an elaboration's recorded type, a pin), the re-type is undone
     // and the class keeps today's storage.
-    if rowless || !readersAgree(nodes, s) {
+    const readers = !rowless && readersAgree(nodes, s)
+    if rowless || !readers || !resultsAgree(resU, s) {
+      for u0 in resU { resStoreSet(u0, -1) }
       undoRetype(nodes, olds, recN, recOlds, s, leaves, prior)
       undone = undone + 1
       if rowless {
         decHeldRecordRow = decHeldRecordRow + 1
         decWhy[r] = "held-record-row"
+      } else if readers {
+        decHeldResultCall = decHeldResultCall + 1
+        decWhy[r] = "held-result-call"
       } else {
         decHeldReader = decHeldReader + 1
         decWhy[r] = "held-reader"
@@ -3324,6 +3465,8 @@ export function irFnrepRetype(): i32 {
     rtPrior.push(prior)
     rtCalls.push(calls)
     rtArms.push(callArms)
+    rtResU.push(resU)
+    decRetypedResult = decRetypedResult + resU.length
   }
   // A container some of whose field classes are held keeps today's record: every class with a
   // field in it is held too, and so, in turn, every container such a class reaches.
@@ -3364,6 +3507,8 @@ export function irFnrepRetype(): i32 {
       )
       decRetyped = decRetyped - 1
       if rtRecN[k2].length > 0 { decRetypedRecord = decRetypedRecord - 1 }
+      for u1 in rtResU[k2] { resStoreSet(u1, -1) }
+      decRetypedResult = decRetypedResult - rtResU[k2].length
       decHeldContainer = decHeldContainer + 1
       decWhy[rtRoot[k2]] = "held-container"
       undone = undone + 1
@@ -3550,6 +3695,133 @@ function readersAgree(nodes: i32[], s: i32): boolean {
     if s < 0 && !(repNodeAt(rr) is RClosure) { return false }
   }
   return true
+}
+
+// Whether each result unit of `units` reads as a value of set `s` (or, for -1, a closure): its
+// decided storage, which `resultTy` reads first, and each direct call's node in its caller's frame.
+function resultsAgree(units: i32[], s: i32): boolean {
+  if units.length > 0 { dcIndex() }
+  for u in units {
+    if !tyHolds(fnrepResultTyOf(u), s) { return false }
+    for i in dcByCallee[u] ?? [] {
+      if dcAtIx[i] < 0 { continue }
+      const fx = if dcFrom[i] >= 0 && dcFrom[i] < fnStmts.length { fnStmts[dcFrom[i]] } else { -1 }
+      const was = nodeTyInstEnter(fx)
+      const ct = if fx >= 0 { scopeTyAt(dcAtIx[i], fx) } else { nodeTyAt(dcAtIx[i], -1) }
+      nodeTyInstEnter(was)
+      if ct >= 0 && !tyHolds(ct, s) { return false }
+    }
+  }
+  return true
+}
+// Whether class `r`, of places `ps`, holds a parameter its unit declares with a type.
+function annotatedParamIn(ps: i32[], r: i32): boolean {
+  for q in ps {
+    if placeKind[q] != "p" { continue }
+    const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
+    if u < 0 || u >= fnStmts.length { continue }
+    const f = nodeAt(fnStmts[u])
+    if !(f is FuncDecl) { continue }
+    let i = 0
+    while i < f.fnParams.length {
+      const pn = nodeAt(f.fnParams[i])
+      const pq = placeKey[keyNN("p", u, i)] ?? -1
+      if pn is Param && pn.parType >= 0 && pq >= 0 && find(pq) == r {
+        return true
+      }
+      i = i + 1
+    }
+  }
+  return false
+}
+
+// Whether member declaration `m` is a hole: generic, or with a parameter written without a type.
+function memberIsHole(m: i32): boolean {
+  const f = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
+  if !(f is FuncDecl) { return false }
+  if f.fnTyParams.length > 0 { return true }
+  for p in f.fnParams {
+    const pn = nodeAt(p)
+    if pn is Param && pn.parType < 0 { return true }
+  }
+  return false
+}
+
+// Whether every value function `fn` returns, outside a nested function, is a name or a function
+// literal.
+function returnsPlain(fn: i32): boolean {
+  const f = if fn >= 0 && fn < P.nodes.length { nodeAt(fn) } else { null }
+  if !(f is FuncDecl) { return false }
+  const stack = [f.fnBody]
+  while stack.length > 0 {
+    const x = stack.pop()
+    if x < 0 || x >= P.nodes.length { continue }
+    const nx = nodeAt(x)
+    if nx is FuncDecl { continue }
+    if nx is RetStmt && nx.retArg >= 0 {
+      const na = nodeAt(unwrapParen(nx.retArg))
+      if !(na is Ident || na is FuncDecl) { return false }
+    }
+    for c in nodeChildren(x) { stack.push(c) }
+  }
+  return true
+}
+
+// Whether a direct call of unit `u` is the callee of another call among the source nodes of
+// its caller's IR (`irNodeAt`).
+function resultCalledAt(u: i32): boolean {
+  dcIndex()
+  for i in dcByCallee[u] ?? [] {
+    const at = dcAtIx[i]
+    if at < 0 { continue }
+    for x in dcFn[i].irNodeAt {
+      if x < 0 || x >= P.nodes.length { continue }
+      const nx = nodeAt(x)
+      if nx is Call && nx.callFn >= 0 && unwrapParen(nx.callFn) == at {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+// The direct calls by callee, built once per decision from `dcCallee`.
+let dcByCallee: {[i32]: i32[]} = Map()
+let dcByCalleeBuilt = false
+
+function dcIndex() {
+  if dcByCalleeBuilt { return 0 }
+  dcByCallee = Map()
+  let k = 0
+  while k < dcCallee.length {
+    const cs = dcByCallee[dcCallee[k]] ?? []
+    cs.push(k)
+    dcByCallee[dcCallee[k]] = cs
+    k = k + 1
+  }
+  dcByCalleeBuilt = true
+  return 0
+}
+
+// Whether type `t` is a value of set `s`, or for `s` -1 a closure.
+function tyHolds(t: i32, s: i32): boolean {
+  if t < 0 { return false }
+  const rs = fnTagSetOfTy(t)
+  if s >= 0 && rs != s { return false }
+  if s < 0 && rs >= 0 { return false }
+  const rr = strip(repNodeOfTy(t))
+  if s >= 0 { return repNodeAt(rr) is RPrim }
+  return repNodeAt(rr) is RClosure
+}
+
+// Whether unit `u` is reached only by direct calls: not a value some creation makes, and not a
+// lambda, which a value call always reaches.
+function resultUnitDirect(u: i32): boolean {
+  if u >= fnStmts.length { return false }
+  const d = srcDecl(memberOfSlot(u))
+  if valueDecls[d] ?? false { return false }
+  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  return dn is FuncDecl && !fnNameIsLambda(dn.fnName)
 }
 
 // A field place is typed by its record: the nodes of each container holding it, as
