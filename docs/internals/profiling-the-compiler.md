@@ -792,12 +792,12 @@ Four, and they fire at different moments. Profiling is what you do AFTER one of 
   - The generated-code rows are in `scripts/bench-fuel.vl`, at +5% per benchmark, the same as its fuel.
 - **Fuel does not count allocation.** It is blind to allocation, zero-fill, collection and cache, so the allocation rows stand beside it rather than inside it.
 - **Paired wall runs decide whether an allocation optimisation is kept.** Use interleaved base and candidate runs, reporting each pair's sign. The same applies to any other change whose case is time.
-- **There is no blended fuel-plus-allocation number.** One calibration did not predict held-out wall deltas (`refactor-notes/2026-11-29-alloc-charged-fuel.md`), so the inputs stay as separate rows.
+- **There is no blended fuel-plus-allocation number.** One calibration did not predict held-out wall deltas ([`refactor-notes/2026-11-29-alloc-charged-fuel.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-29-alloc-charged-fuel.md)), so the inputs stay as separate rows.
 - **Wall time is never a per-PR gate.** Its spread is about ±10% on the self-compile.
 - **On the bench rows, a fall past a bar reds until the PR that earns it writes the baseline** (`--write-baseline`, from a fixpoint seed; coordinator ruling 2026-11-29). A fall left unrecorded leaves room under the bar for a later rise of the same size to pass green: struct-field's −44% did. The self-compile rows keep their ledger rule.
 - **A PR that grows the seed more than +0.5% writes the seed baseline in the same PR** (`vl run scripts/seed-size.vl -- --write-baseline`, from a fixpoint seed; coordinator ruling 2026-11-29). Growth under the +3% bar is otherwise unrecorded, and the next modest PR reds for drift it did not cause.
 
-A wall-time claim under 10% must be paired and interleaved (base then candidate each round, on one seed pair), reporting each pair's sign and the median paired delta (coordinator ruling 2026-11-29). The self-compile's wall spread at one setting is 4.2–5.4 s on about 50 s, so a single run or a comparison of medians cannot read a smaller effect (`refactor-notes/2026-11-29-allocation-wall-ceiling.md`).
+A wall-time claim under 10% must be paired and interleaved (base then candidate each round, on one seed pair), reporting each pair's sign and the median paired delta (coordinator ruling 2026-11-29). The self-compile's wall spread at one setting is 4.2–5.4 s on about 50 s, so a single run or a comparison of medians cannot read a smaller effect ([`refactor-notes/2026-11-29-allocation-wall-ceiling.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-29-allocation-wall-ceiling.md)).
 
 A map `.delete` anywhere in compiler/*.vl reserves the map delete family for every map program-wide (emit_sections.vl's reservation), about +0.5% fuel; prefer a stack or a tombstone.
 
@@ -884,7 +884,7 @@ A map `.delete` anywhere in compiler/*.vl reserves the map delete family for eve
     and tail 317.3–317.8 MB, the same collection count each time, the same fuel as with it on.
     The gate therefore prices the compiler's memory, not the grow policy: RSS under the
     shipped policy is not graded here
-    (`docs/internals/refactor-notes/2026-11-11-ci-cost-rss-gc-growth.md`).
+    ([`docs/internals/refactor-notes/2026-11-11-ci-cost-rss-gc-growth.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-11-ci-cost-rss-gc-growth.md)).
   * **Live at compile end, +5%.** Under `VL_GC_STATS=1`, `vl build` forces one collection of
     the compiler's store once the compile returns and prints the live set it left (`live at
     compile end`). That is the compile's retained memory at a fixed point, so it does not move
