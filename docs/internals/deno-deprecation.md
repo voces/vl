@@ -320,6 +320,13 @@ with the TS host). Split by subject:
   into `checks` and moved the extern units to files under `tests/fixtures/extern-units/` that
   `tests/node/extern.ts` reads too. `tests/vl/support/` holds the harness (spawning `$VL_BIN`,
   scratch directories, `@log` lines, binaryen) and a wasm-section reader.
+- **The `tests/vl` CPU cap.** `tests/vl` stays under **60 CPU-s**, cold (`VL_NO_COMPILE_CACHE=1`).
+  Files that cost more go to a root of their own: `tests/vl-opt` (the `-O`/`-O3` files, a
+  `checks` step of its own) or `tests/vl-heavy` (sweep.yml's fnrep-shadow job).
+  - Ruling (coordinator, 2026-12-04): the cap is judged by a standalone cold run of
+    `scripts/vl-test.sh` on a quiet box, never by gate.sh's `vl tests` row, which shares the CPU
+    with the rows beside it (59.6 CPU-s there against 48.7 alone, same tree). Every PR that adds
+    to `tests/vl` reports that standalone figure; at 55 CPU-s the lane stops adding and asks.
 
 ### J3 — build/dev scripts
 - **`gen-std` — DONE (2026-12-03):** `scripts/gen-std.vl` replaces `scripts/gen-std.ts` (ported
