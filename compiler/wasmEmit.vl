@@ -385,6 +385,7 @@ import {
   unionEqOperandOk,
   unwrapParen,
 } from "./emit_base"
+import { listFitShadowKey, listFitShadowRootOf } from "./check_narrow_flow"
 import {
   blockHasContinueFor,
   constFoldOfLet,
@@ -4929,8 +4930,8 @@ export function listFitShadowSet(
   }
   const nd = nodeAt(isIx)
   if !(nd is IsExpr) { return emitFailAt(LIST_FIT_SHADOW_MSG, isIx) }
-  const r = nodeAt(unwrapParen(nd.isObj))
-  if !(r is Ident) { return emitFailAt(LIST_FIT_SHADOW_MSG, isIx) }
+  const key = listFitShadowKey(unwrapParen(nd.isObj))
+  if key == "" { return emitFailAt(LIST_FIT_SHADOW_MSG, isIx) }
   const kTy = isVarTyIxOf(isIx)
   if kTy < 0 || kTy >= T.tys.length {
     return emitFailAt(LIST_FIT_SHADOW_MSG, isIx)
@@ -4942,12 +4943,12 @@ export function listFitShadowSet(
   const slot = heaps[0]
   const back = heaps[1]
   const wrap = heaps[2]
-  const recvLoc = localIndexOf(fnIx, unwrapParen(nd.isObj))
+  const recvLoc = localIndexOf(fnIx, listFitShadowRootOf(unwrapParen(nd.isObj)))
   const grow = listFitGrowRow(unwrapParen(nd.isObj), kTy, fnIx)
   let loc = listFitShadowLocalOf(isIx, fnIx)
   if loc < 0 {
     loc = if grow >= 0 { fitGrowLocal[grow] } else { listFitSlot(kind, slot, 11) }
-    fitShName.push(r.identName)
+    fitShName.push(key)
     fitShTy.push(kTy)
     fitShLocal.push(loc)
     fitShRecv.push(recvLoc)
@@ -4982,7 +4983,9 @@ export function listFitShadowPlanOf(
 ): i32 {
   const nd = nodeAt(isIx)
   if !(nd is IsExpr) || fnIx < 0 { return -1 }
-  const r = nodeAt(unwrapParen(nd.isObj))
+  // A field chain over a local (`w.f.g`) is planned as its root name is (D18175).
+  const ri = if listFitShadowKey(unwrapParen(nd.isObj)) != "" { listFitShadowRootOf(unwrapParen(nd.isObj)) } else { -1 }
+  const r = if ri >= 0 && ri < P.nodes.length { nodeAt(ri) } else { nd }
   const fn = nodeAt(fnIx)
   if !(r is Ident) || !(fn is FuncDecl) || depth != 1 { return -1 }
   const kTy = isVarTyIxOf(isIx)
@@ -5005,7 +5008,7 @@ export function listFitShadowPlanOf(
   ) {
     return -1
   }
-  if localIndexOf(fnIx, unwrapParen(nd.isObj)) < 0 { return -1 }
+  if localIndexOf(fnIx, ri) < 0 { return -1 }
   return if listFitGrowRow(unwrapParen(nd.isObj), kTy, fnIx) >= 0 { 2 } else { 1 }
 }
 
@@ -5037,15 +5040,15 @@ export function listFitShadowHolds(loc: i32): boolean {
 export function listFitShadowLocalOf(isIx: i32, fnIx: i32): i32 {
   const nd = nodeAt(isIx)
   if !(nd is IsExpr) { return -1 }
-  const r = nodeAt(unwrapParen(nd.isObj))
-  if !(r is Ident) { return -1 }
+  const key = listFitShadowKey(unwrapParen(nd.isObj))
+  if key == "" { return -1 }
   const kTy = isVarTyIxOf(isIx)
-  const recvLoc = localIndexOf(fnIx, unwrapParen(nd.isObj))
+  const recvLoc = localIndexOf(fnIx, listFitShadowRootOf(unwrapParen(nd.isObj)))
   let loc = -1
   let i = 0
   while i < fitShName.length {
     if (
-      fitShName[i] == r.identName
+      fitShName[i] == key
       && tySame(fitShTy[i], kTy)
       && fitShRecv[i] == recvLoc
     ) {
