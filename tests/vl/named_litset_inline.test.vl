@@ -1,0 +1,109 @@
+// A named string-literal set compares inline, as its spelled-out twin does (D15253). `x is K`
+// with `type K = "a" | "b"` over a `string` and `x is "a" | "b"` are one test; whether the
+// emitter stages the string scratch frame the inline compare needs is read from the pattern's
+// type (`isPatTyIx`), so both spellings inline it. Both print the same either way, so this grades
+// the lowering; a control comparing two runtime strings keeps its `__str_eq__` call.
+
+import { fail, it } from "std:test"
+import { join, split, startsWith } from "std:str"
+import {
+  binaryen,
+  build,
+  mustRun,
+  scratchDir,
+  writeIn,
+} from "./support/harness"
+
+type Fn = { name: string, body: string }
+
+// Each function in a `wasm-dis` listing: its `$name` and its body text.
+function functionsOf(wat: string): Fn[] {
+  const out: Fn[] = []
+  let name = ""
+  let body: string[] = []
+  for line in split(wat, "\n") {
+    if startsWith(line, " (") {
+      if name != "" { out.push({ name: name, body: join(body, "\n") }) }
+      name = ""
+      if startsWith(line, " (func $") {
+        const rest = line.slice(8, line.length)
+        name = split(rest, " ")[0]
+      }
+      body = [line]
+    } else if name != "" {
+      body.push(line)
+    }
+  }
+  if name != "" { out.push({ name: name, body: join(body, "\n") }) }
+  return out
+}
+
+// The body of the one function whose name starts with `prefix@`.
+function bodyOf(fns: Fn[], prefix: string): string {
+  const hits: Fn[] = []
+  const names: string[] = []
+  for f in fns {
+    names.push(f.name)
+    if startsWith(f.name, prefix + "@") { hits.push(f) }
+  }
+  if hits.length != 1 {
+    fail(
+      "want one function "
+        + prefix
+        + "@…, got \{hits.length} of "
+        + join(names, " "),
+    )
+  }
+  return hits[0].body
+}
+
+const STR_EQ_CALL = "(call $__str_eq__"
+
+function count(body: string, op: string): i32 {
+  return split(body, op).length - 1
+}
+
+const PROGRAM = join(
+  [
+    "type K = \"a\" | \"b\"",
+    "function named(x: string): i32 {",
+    "  if x is K { return 1 }",
+    "  return 0",
+    "}",
+    "function spelled(x: string): i32 {",
+    "  if x is \"a\" | \"b\" { return 1 }",
+    "  return 0",
+    "}",
+    "function runtime(a: string, b: string): i32 {",
+    "  if a == b { return 1 }",
+    "  return 0",
+    "}",
+    "print(named(\"a\"))",
+    "print(spelled(\"zz\"))",
+    "print(runtime(\"a\", \"b\"))",
+  ],
+  "\n",
+)
+
+it(
+  "named-litset-inline: `x is K` over a string compares inline, as `x is \"a\" | \"b\"` does",
+  () => {
+    const dir = scratchDir("named-litset-inline")
+    const src = writeIn(dir, "p.vl", PROGRAM)
+    const wasm = build(src, dir + "/p.wasm", ["--names"])
+    const fns = functionsOf(mustRun(binaryen("wasm-dis"), [wasm]))
+    for fname in ["named", "spelled"] {
+      const got = count(bodyOf(fns, fname), STR_EQ_CALL)
+      if got != 0 {
+        fail(
+          fname + ": want 0 calls to __str_eq__ (an inline compare), got \{got}",
+        )
+      }
+    }
+    // The control: two runtime strings compare through the helper.
+    const ctl = count(bodyOf(fns, "runtime"), STR_EQ_CALL)
+    if ctl < 1 {
+      fail("runtime: want a call to __str_eq__ (the control), got \{ctl}")
+    }
+  },
+)
