@@ -450,9 +450,12 @@ const exists = (path: string): boolean => {
   }
 };
 
-const cases: Case[] = [...walk(CASES_DIR)];
+// Measurement only (TESTDUP scan): $VL_CASES_ONLY names a file of case names to keep.
+const ONLY = Deno.env.get("VL_CASES_ONLY");
+const ONLY_SET = ONLY ? new Set(Deno.readTextFileSync(ONLY).split("\n").filter((x) => x)) : null;
 const caseName = (c: Case): string =>
   (c.kind === "single" ? c.url.href : c.dir.href).slice(CASES_DIR.href.length);
+const cases: Case[] = [...walk(CASES_DIR)].filter((c) => ONLY_SET === null || ONLY_SET.has(caseName(c)));
 cases.sort((a, b) => caseName(a).localeCompare(caseName(b)));
 
 /**

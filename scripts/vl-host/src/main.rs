@@ -2120,7 +2120,8 @@ fn instantiate_compiler(
     let mut store = Store::new(engine, ());
     arm_seed_store(&mut store);
     arm_guest_fuel(&mut store)?;
-    let linker = Linker::new(engine);
+    let mut linker = Linker::new(engine);
+    cover_link(&mut linker)?;
     let inst = from_compiler(linker.instantiate(&mut store, module))?;
     check_seed_abi(&mut store, &inst, source)?;
     // `$VL_TEST_COMPILER_TRAP=1`: the compiler traps at the first record type it collects (tests
@@ -2140,6 +2141,15 @@ fn instantiate_compiler(
 /// The seed's module for `engine`, loaded once per process: the command-line parse loads it
 /// first, and the command it starts compiles with the same one.
 fn seed_module(engine: &Engine, source: &CompilerSource) -> Result<Module> {
+    // `$VL_SEED_SWAP` (measurement build only): load that seed whatever was asked for.
+    let swapped;
+    let source = match std::env::var("VL_SEED_SWAP") {
+        Ok(p) if !p.is_empty() => {
+            swapped = CompilerSource::Path(p);
+            &swapped
+        }
+        _ => source,
+    };
     static LOADED: Mutex<Vec<(Engine, String, Module)>> = Mutex::new(Vec::new());
     let id = match source {
         CompilerSource::Path(p) => p.clone(),
@@ -7018,7 +7028,9 @@ fn run_batch(cl: &CommandLine) -> Result<()> {
     }
     let module = seed_module(&compile_engine, &compiler)?;
     // Pre-link once; `instantiate_pre` re-checks nothing per case.
-    let pre = from_compiler(Linker::new(&compile_engine).instantiate_pre(&module))?;
+    let mut cover_linker = Linker::new(&compile_engine);
+    cover_link(&mut cover_linker)?;
+    let pre = from_compiler(cover_linker.instantiate_pre(&module))?;
     // `run_batch` is the ONE loader that bypasses `load_compiler` (it holds the
     // Module engine-level and instantiates per case for isolation), so the ABI
     // check — and, under `$VL_PROFILE_GUEST`, the sampler's start and every store's
@@ -11184,5 +11196,36 @@ fn build_cmd(o: &BuildOpts) -> Result<()> {
             ));
         }
     }
+    Ok(())
+}
+
+// ── `$VL_COVER_DIR`: per-process compiler coverage (measurement build only) ────────────
+// A seed instrumented with binaryen's `--log-execution` imports `env.log_execution(id)`.
+// Under `$VL_COVER_DIR` the host defines it, records each id fired, and at exit writes the
+// bitset to `<dir>/<pid>.bin`. Unset, nothing is defined and a plain seed links as before.
+static COVER_BITS: [std::sync::atomic::AtomicU8; 1 << 17] =
+    [const { std::sync::atomic::AtomicU8::new(0) }; 1 << 17];
+static COVER_ARMED: std::sync::Once = std::sync::Once::new();
+
+extern "C" fn cover_dump() {
+    let Some(dir) = std::env::var_os("VL_COVER_DIR") else { return };
+    let bytes: Vec<u8> = COVER_BITS.iter().map(|b| b.load(std::sync::atomic::Ordering::Relaxed)).collect();
+    let path = std::path::Path::new(&dir).join(format!("{}.bin", std::process::id()));
+    let _ = std::fs::write(path, bytes);
+}
+
+fn cover_link(linker: &mut Linker<()>) -> Result<()> {
+    if std::env::var_os("VL_COVER_DIR").is_none() {
+        return Ok(());
+    }
+    COVER_ARMED.call_once(|| unsafe {
+        libc::atexit(cover_dump);
+    });
+    linker.func_wrap("env", "log_execution", |id: i32| {
+        let i = id as u32 as usize;
+        if i < (1 << 20) {
+            COVER_BITS[i >> 3].fetch_or(1 << (i & 7), std::sync::atomic::Ordering::Relaxed);
+        }
+    })?;
     Ok(())
 }
