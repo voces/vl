@@ -156,10 +156,6 @@ vl_alloc_census_sites_test.ts 0.6
 vl_extern_test.ts 0.6
 selfhost_native_release_test.ts 0.5
 vl_addr2line_test.ts 0.4
-vl_effects_summary_test.ts 0.4
-vl_literal_byte_write_test.ts 0.4
-vl_cli_args_entry_test.ts 0.2
-vl_diag_span_test.ts 0.2
 '
 
 usage() { echo "usage: ci-shard.sh <native|release> <k> <n> | --check <native|release> <n>" >&2; exit 2; }
