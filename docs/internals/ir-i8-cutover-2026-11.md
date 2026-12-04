@@ -3,7 +3,7 @@
 I8 deletes legacy's expression emitter. ir-design §7 sized it at −36,000 to −45,000 lines, never
 prototyped. §10.3 sets its precondition: zero misses on every population. This note plans the
 cutover from measurement:
-- the I8 census over all five populations (`refactor-notes/2026-11-20-ir-i8-census.md`);
+- the I8 census over all five populations ([`refactor-notes/2026-11-20-ir-i8-census.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-20-ir-i8-census.md));
 - the driver census widened to the same programs;
 - a static reach of the tree with the emitter emptied (`scripts/ir-i8-census/stub-reach.sh` (removed in #11809));
 - a throwaway build with legacy's entry points stubbed, run over every population.
