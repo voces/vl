@@ -29,6 +29,7 @@ import {
   CW_UP_ELEM,
   CW_UP_LETINIT,
   CW_UP_OBJ,
+  CW_UP_TAIL,
   cwBindingOf,
   cwBindingOnlyRead,
   cwCalleeDeclOf,
@@ -939,8 +940,9 @@ function elabUsesOwn(d: i32, fnIx: i32): boolean {
 }
 
 // Whether `u` is a direct argument, in `fnIx`'s own body, of a call to a declared function whose
-// un-annotated, never re-pointed parameter there is only read, or, on a returned hand-back call
-// among `calls`, hands it back under `walk`.
+// un-annotated, never re-pointed parameter there is only read or passed on to such a parameter, or
+// that hands it back on a returned call among `calls` or a discarded one. A parameter the walk
+// already assumes read-only (index `-3 - q`) is taken as read-only.
 function elabArgReadOnly(
   u: i32,
   fnIx: i32,
@@ -960,7 +962,21 @@ function elabArgReadOnly(
   if !(p is Param) || p.parType >= 0 || cwDeclAssigned(gn.fnParams[q]) {
     return false
   }
-  if i32ListHas(calls, c) && elabHandsBackParam(g, walk, q) == q { return true }
+  const ro = 0 - 3 - q
+  let k = 0
+  while k + 1 < walk.length {
+    if walk[k] == g && walk[k + 1] == ro { return true }
+    k = k + 2
+  }
+  if (
+    (i32ListHas(calls, c) || elabCallDiscarded(c))
+    && elabHandsBackParam(g, walk, q) == q
+  ) {
+    return true
+  }
+  const under = walk.slice(0)
+  under.push(g)
+  under.push(ro)
   const todo: i32[] = [gn.fnBody]
   while todo.length > 0 {
     const x = todo.pop() ?? -1
@@ -969,6 +985,7 @@ function elabArgReadOnly(
         nodeAt(x) is Ident
         && identDeclOf(x) == gn.fnParams[q]
         && !elabOwnReadOnly(x, g)
+        && !elabArgReadOnly(x, g, [], under)
       ) {
         return false
       }
@@ -976,6 +993,14 @@ function elabArgReadOnly(
     }
   }
   return true
+}
+
+// Whether call `c` is a statement of a block whose value is dropped.
+function elabCallDiscarded(c: i32): boolean {
+  const b = if c >= 0 && c < cwIxParent.length { cwIxParent[c] } else { -1 }
+  const bn = if b >= 0 && b < P.nodes.length { nodeAt(b) } else { null }
+  if !(bn is Block) || !i32ListHas(bn.blkStmts, c) { return false }
+  return c < cwIxUpKind.length && cwIxUpKind[c] != CW_UP_TAIL
 }
 
 // The node returned value `v` of declaration `fnIx` hands back once each returned hole call is
