@@ -6,7 +6,7 @@
 // the checker resets them (`covarWriteReset`) and reports through `tErr`.
 // This module imports `./ast`, `./check_node_tys`, `./check_ty_relate`, `./check_types` and
 // `./check_write_scan`.
-import { cwIxBuild, cwIxCovers } from "./check_write_scan"
+import { cwIxBuild, cwIxCovers, cwIxReadCovered } from "./check_write_scan"
 import {
   ArrayLit,
   BinExpr,
@@ -47,12 +47,10 @@ import {
   CW_OCC_BIND,
   CW_OCC_USE,
   CW_UP_ARG,
-  CW_UP_ARM,
   CW_UP_ASG_LHS,
   CW_UP_ASG_RHS,
   CW_UP_CALLEE,
   CW_UP_CMP,
-  CW_UP_COAL,
   CW_UP_ELEM,
   CW_UP_FIELD,
   CW_UP_IS,
@@ -481,34 +479,38 @@ export function covarValueWriteState(key: i32): i32 {
     if cwRootKeys[m] == key { return cwAnswers[m] }
     m = m + 1
   }
-  let ans = 0
+  const set: i32[] = [key]
+  const ans = covarSetWriteState(set)
   let split = 0
-  let wAt = -1
-  if cwProgramHasWrite() {
-    const set: i32[] = [key]
-    ans = cwGrow(set)
-    // The write pass runs before the claim pass (D852): a write to a member of the closed
-    // set is a positive fact about this value, which the claim pass's `2` had been
-    // discarding wherever both fired. The reorder can only move a `2` to a `1`, and only
-    // where a definite write exists — such a program is already an invalid module today.
-    const wowners: i32[] = []
-    const wflds: string[] = []
-    cwEscapedFields(set, wowners, wflds)
-    if ans == 0 {
-      ans = cwWrites(set, wowners, wflds)
-      wAt = cwLastWriteAt
-    }
-    if ans == 0 {
-      if !cwClaimed(set) { ans = 2 }
-    }
-    if ans != 2 {
-      if cwSplitStorage(set) { split = 1 }
-    }
-  }
+  if ans != 2 && cwProgramHasWrite() && cwSplitStorage(set) { split = 1 }
   cwRootKeys.push(key)
   cwAnswers.push(ans)
   cwSplits.push(split)
-  cwWriteAts.push(wAt)
+  cwWriteAts.push(csWriteAt)
+  return ans
+}
+
+// The write `covarSetWriteState` last decided on, or -1.
+let csWriteAt = -1
+
+// The predicate over alias set `set`, grown in place, unmemoised and on the index as built.
+function covarSetWriteState(set: i32[]): i32 {
+  csWriteAt = -1
+  if !cwProgramHasWrite() { return 0 }
+  let ans = cwGrow(set)
+  // The write pass runs before the claim pass (D852): a write to a member of the closed set is a
+  // positive fact about this value, which the claim pass's `2` had been discarding wherever both
+  // fired. The reorder can only move a `2` to a `1`, and only where a definite write exists.
+  const wowners: i32[] = []
+  const wflds: string[] = []
+  cwEscapedFields(set, wowners, wflds)
+  if ans == 0 {
+    ans = cwWrites(set, wowners, wflds)
+    csWriteAt = cwLastWriteAt
+  }
+  if ans == 0 {
+    if !cwClaimed(set) { ans = 2 }
+  }
   return ans
 }
 
@@ -528,7 +530,7 @@ export function covarValueWriteAt(key: i32): i32 {
 // unknown. A consumer that keeps the value at `row` is another of `xs`, or a slot of that type;
 // one that hands it to a binding or parameter of another type asks that binding's closure.
 export function covarRowWriteState(xs: i32[], row: i32): i32 {
-  cwArenaSync()
+  if xs.length == 0 { return 0 }
   cwIxBuild()
   const on: {[i32]: boolean} = Map()
   for x in xs { on[x] = true }
@@ -562,7 +564,7 @@ function covarRowBinding(d: i32, row: i32, on: {[i32]: boolean}): i32 {
 
 // What the consumer of expression `p` does with its value of type `row`.
 function covarRowUse(p: i32, row: i32, on: {[i32]: boolean}): i32 {
-  if !cwIxCovers(p) { return 2 }
+  if !cwIxReadCovered(p) { return 2 }
   const k = cwIxUpKind[p]
   const up = cwIxUp[p]
   // An assignment's own value, where nothing consumes it, is discarded.
@@ -573,13 +575,13 @@ function covarRowUse(p: i32, row: i32, on: {[i32]: boolean}): i32 {
   if up < 0 || up >= P.nodes.length { return 2 }
   if k == CW_UP_OBJ { return cwRecvUse(up) }
   if on[up] ?? false { return 0 }
-  if k == CW_UP_LETINIT { return covarValueWriteState(cwKeyOfDecl(up)) }
+  if k == CW_UP_LETINIT { return covarKeyWriteState(cwKeyOfDecl(up)) }
   if k == CW_UP_ASG_RHS {
     const an = nodeAt(up)
     if an is BinExpr {
       const l = cwPeel(an.binLeft)
       if (on[l] ?? false) || covarPlaceHolds(l, row) { return 0 }
-      return covarValueWriteState(cwKeyOfRoot(an.binLeft))
+      return covarKeyWriteState(cwKeyOfRoot(an.binLeft))
     }
     return 2
   }
@@ -616,7 +618,7 @@ function covarSlotIs(c: i32, fld: string, row: i32): i32 {
 // into a list or map that holds `row`.
 function covarRowArg(p: i32, c: i32, row: i32): i32 {
   const pk = cwArgParamKey(p)
-  if pk != -1 { return covarValueWriteState(pk) }
+  if pk != -1 { return covarKeyWriteState(pk) }
   const cn = nodeAt(c)
   if cn is Call {
     const cf = nodeAt(cwPeel(cn.callFn))
@@ -635,6 +637,13 @@ function covarPlaceHolds(l: i32, row: i32): boolean {
   const n = nodeAt(l)
   if n is Index { return covarSlotIs(cwPeel(n.idxArr), CW_ELEM_FLD, row) == 0 }
   return false
+}
+
+// `covarValueWriteState` for a check-time reader: the index as the checker built it, no memo.
+function covarKeyWriteState(key: i32): i32 {
+  if key == -1 { return 2 }
+  const set: i32[] = [key]
+  return covarSetWriteState(set)
 }
 
 // Whether the list `ix` delivers is a `const` bound once to a list literal, the one provenance
