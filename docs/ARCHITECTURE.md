@@ -19,7 +19,7 @@ compiler is itself written in VL and compiled by its previous build (the **seed*
 seed, gives it files, and runs the module it produces. Emitted modules also run in JavaScript:
 the browser playground (`playground/src/runtime.ts`, over the import table
 `compiler/vlHostImports.ts`) and `vl run --engine=node|bun|deno`
-(`scripts/vl-host/src/engine_shim.mjs`) ([§2.5](#25-optimisation-and-the-hosts)).
+(`scripts/vl-host/src/engine_shim.mjs`) ([§2.6](#26-optimisation-and-the-hosts)).
 
 The standing goal has two clauses, and every architectural decision below is in service of them:
 
@@ -37,16 +37,17 @@ refusal. Progress is counted in programs that **run**, by the instruments named 
 ## 2. The pipeline
 
 ```
-source ─► lexer ─► parser ─► node arena ─► checker ─────────────────► emitter ─────────► module bytes ─► host
-          tokens   AST                     (solve loops, canon)       (pass table:            (-O: opt_pipe
-                                           types, diagnostics         47 ordered rows,         + wasm-opt)
-                                                                      mono among them;
-                                                                      then sections)
+source ─► lexer ─► parser ─► node arena ─► checker ──────────► emitter front half ─► IR ─────────────► lowering ─► module bytes ─► host
+          tokens   AST                     (solve loops,       (pass table, mono     (build, passes,    (one code     (-O: opt_pipe
+                                           canon; then the     among its rows;       verify, for every  entry per     + wasm-opt)
+                                           elaboration)        then sections)        function first)    function)
 ```
 
 The driver (`compiler/driver.vl`) sequences the phases. `compileSrc` and `checkSrc` are its two
 entry points; both reset the module state, initialise the checker, load and parse (one module or a
-module graph), and check. `compileSrc` then emits. Return codes: 0 success, 1 lex or parse
+module graph), and check. `compileSrc` then runs the elaboration (`elabPrepare`,
+`emit_sections.vl`) as the last step of check, emits (`emitProgram`), and appends the `vl-src`
+section. Return codes: 0 success, 1 lex or parse
 error, 2 type error, 3 emit refusal. `compiler/entry.vl` is the seed's export surface: it
 re-exports the host ABI from the driver, checker queries, emitter section control, lint and CLI
 modules.
@@ -86,8 +87,9 @@ Detail: `docs/internals/modules-design.md`, `docs/internals/parser-notes.md`.
 
 ### 2.3 Checker
 
-`compiler/typecheck.vl` (with `check_state.vl`, `check_query.vl`, `check_pins.vl`,
-`check_unconsumed.vl`, `check_places.vl`, `check_match_hoist.vl`, `check_width.vl`, `check_definite.vl`, `check_suggest.vl`, `check_narrow_ends.vl`, `check_capture_loss.vl`, `check_capture_walks.vl`, `check_write_scan.vl`, `check_intrinsics.vl`, `check_record_writes.vl`, `check_types.vl`, `check_relate_core.vl`, `check_annot_resolve.vl`, `check_fit_rules.vl`, `check_ret_name_shapes.vl`, `check_narrow_flow.vl`, `check_node_rules.vl`, `check_demands.vl`, `const_exact.vl`, `tyname.vl`), `checkProgram(root)`.
+`checkProgram(root)` in `compiler/check_pins.vl`. One pass is `checkProgramPass`
+(`check_program.vl`); the node visitor `checkNode` is `typecheck.vl`; the per-kind checkers and
+the type arena are the other `check_*.vl` files, with `const_exact.vl` and `tyname.vl`.
 
 - **In:** the arena. **Out:** a type for every expression node (in the type arena, [§3.2](#32-the-type-arena)),
   symbol tables, constraint tables, and all type diagnostics. It may also **write annotations back
@@ -143,7 +145,7 @@ Detail: `docs/internals/check-reject-audit-2026-09.md`, `docs/internals/open-rul
 `emitProgram` (`emit_sections.vl`) is the emitter's driver. It runs a **declared pass table**,
 then `emitModule`:
 
-1. **The pass table** is a dependency-ordered list of 47 `PassRow` records, each a pass and the
+1. **The pass table** (`emitPassTable`) is a dependency-ordered list of `PassRow` records, each a pass and the
    passes it needs, both members of the closed `EmitPass` union.
    The loop in `emitProgram` reads each row, refuses to run one whose
    prerequisites have not all run (`passNeedsMet`, an `emitFail` naming the reordered pass),
@@ -163,24 +165,62 @@ then `emitModule`:
    table row runs them; they memoise against `emitPassGen` and their own generation keys.
 3. **`emitModule`** writes the sections in wasm order: type (`emitTypeSection`), import,
    function, table, memory, global, export, start, element, data count, code, data, and the
-   name section (`emitNameSection`, only when names are requested). The code payload (one body
-   per function, built through the function builder in `emit_base.vl`/`emit_bytes.vl`) is built
+   name section (`emitNameSection`, only when names are requested). The code payload
+   (`buildCodePayload`, one body per function, [§2.5](#25-the-ir)) is built
    before the global and element sections are framed, because lowering a body is what adds
    globals and marks the functions whose address is taken (`frameGlobalSection`). The driver
    appends the `vl-src` custom section (`emitSrcSection`, `driver.vl`), which maps code offsets
    to source lines for trap frames.
 
-Expression and statement lowering is `wasmEmit.vl`. Module-level emitter state is in
-`emit_state.vl`.
+Function bodies are built as IR and lowered from it ([§2.5](#25-the-ir)); `wasmEmit.vl` no
+longer lowers expressions or statements. Module-level emitter state is in `emit_state.vl`.
 
 Detail: `docs/internals/emit-sections-notes.md`, `docs/internals/emitter-module-state.md`,
 `docs/internals/rep-descriptor-campaign.md`. `docs/internals/codegen-architecture.md` is
 **historical**: a pre-landing design for the function builder that still places `emitProgram`
 in `wasmEmit.vl`. Read it for the builder's rationale, not as a map of the current emitter.
 
-### 2.5 Optimisation and the hosts
+### 2.5 The IR
 
-Three hosts run emitted modules:
+`compiler/ir_*.vl`. The builder is `ir_build.vl` (with `ir_build_ref.vl`), the lowering
+`ir_lower.vl` (with `ir_lower_ref.vl`), the verifier `ir_verify.vl` (with `ir_verify_bounds.vl`,
+`ir_verify_facts.vl`). Design: `docs/internals/ir-design-2026-11.md`.
+
+- **In:** the final arena (after the pass table's last row, `arenaFinal`) and the checker's and
+  elaboration's tables. **Out:** one wasm code entry per function, or a refusal for that unit.
+- **Contract:** every function's IR is built, passed and verified before any body is written
+  (`prebuildFns`). A unit is a function, the start body, a thunk, an `__eq_` helper, a constant
+  cell or a runtime helper (`ir_helper.vl`). Each IR value carries the rep it has ([§3.4](#34-reps-and-rep-classifiers));
+  a change of rep is an explicit coercion node.
+- **Must not:** decide legality, or re-derive a type. A construct the builder does not cover is a
+  named miss for that unit; legacy lowering does not take it over.
+
+`buildCodePayload` (`emit_sections.vl`) runs, in order:
+
+1. **Dead-function elimination** (`dfeArm`): a function no live code reaches gets no body.
+2. **Prebuild** (`prebuildFns` → `irPrebuildFn`, `ir_build.vl`), per function: build the IR from
+   the checked AST, then the IR-to-IR passes in a fixed order: inlining of small leaf callees
+   (`irInlineCalls`, `ir_inline.vl`), address folding (`irMemFoldAdds`: an
+   address's immediate terms move into the memory access's offset), scalar replacement
+   of local records (`irRecSroa`, `ir_rec_sroa.vl`), dead-code elimination (`irDce`, `ir_dce.vl`,
+   over `ir_effect.vl`'s effect classes) and bounds-check elimination (`irBce`, `ir_bce.vl`).
+   Partial unrolling is decided inside the build (`ir_unroll.vl`). The unit is then verified
+   ([§4.8](#48-built-ir-verifies)) and kept.
+3. **The function-rep decision** (`irFnrepDecideOnce`, `ir_fnrep.vl`) over every kept unit, and,
+   when its override is on (`fnrepFlipOn`) and re-types a unit, a second build of the affected
+   units (`prebuildAgain`).
+4. **Lowering**, per slot: `emitFuncCode` claims the kept unit (`irClaimFn` → `irLowerClaim`,
+   `ir_lower.vl`), which writes the code entry. Thunks, `__eq_` helpers and constant cells are
+   built and lowered at their claim (`irClaimThunk`, `irClaimEqHelp`, `irClaimConstCell`).
+
+A unit the IR does not claim is not lowered at all: `emitUnclaimed` records "the compiler cannot
+yet lower …" and the compile fails. Every such refusal is a clause-2 defect. Whole-program
+analyses read the call graph (`ir_callgraph.vl`) and def-use (`ir_defuse.vl`) built over the
+kept units.
+
+### 2.6 Optimisation and the hosts
+
+Two hosts run emitted modules:
 
 | host | where | imports it provides | `-O` |
 | --- | --- | --- | --- |
@@ -336,7 +376,15 @@ Two rows have no closed type to be found by:
   and each instance's by its closed type. A body the checker does not instantiate is emitted once,
   its type parameters open, and builds at the open row, whose field layout comes from its code.
 
-Detail: `docs/internals/rep-descriptor-campaign.md`, `docs/internals/litunion-compact-rep-design.md`,
+**Reps as the IR reads them.** The IR stores a rep id, never a `TyId`: a node of the closed
+`RepNode` set (`emit_rep.vl`: primitive, atom, list, map, box, closure, record, nullable,
+no-value, raw, and `RUnsup` for a type with no rep), hash-consed so one structure is one id. A
+variable's rep is decided once, at its definition, from its instance type (`repOf`) or, for a
+place that holds a function, from the slot's storage; it never changes, and a change of rep is
+an `RCoerce` into a new variable. `never` and `void` are `RNoValue`, a rep with its own lowering
+arm. `RRaw` is a heap type no VL type names, held only by a runtime helper's IR.
+
+Detail: `docs/internals/ir-design-2026-11.md` §1.3, `docs/internals/rep-descriptor-campaign.md`, `docs/internals/litunion-compact-rep-design.md`,
 `docs/internals/unboxed-union-rep-design.md`, `docs/internals/per-rep-ladder-audit.md`.
 
 ### 3.5 Monomorphization instances
@@ -451,6 +499,18 @@ memo whose key includes what it depends on. A memo keyed on table lengths is bli
 fill; key it on a generation counter. A compilation must produce the same bytes whether it runs
 alone or after another compilation in the same instance (the LSP, `vl test`).
 
+### 4.8 Built IR verifies
+
+Every unit's IR is verified after its last IR-to-IR pass and before it is kept or lowered
+(`verifyIce`, `ir_build.vl`; the rules are `ir_verify.vl` and `ir_verify_bounds.vl`). The rules
+cover closed reps, rep agreement on every definition and assignment, reps against types,
+definitions before uses, control and joins, call signatures and switch coverage, and a bounds
+check before every element access. A unit the builder finished that breaks a rule is an
+**internal compiler error at that unit**, "the IR built for … breaks verifier rule N", never a
+fallback: it becomes the unit's refusal, and a helper's fails the compile. The verifier checks
+only facts the builder recorded on the unit (`irNoteVerifyFacts`, `ir_verify_facts.vl`); it asks
+the emitter's planners nothing (DECISIONS.md, D17049).
+
 ## 5. Bootstrap and the seed
 
 The compiler is the VL program rooted at `compiler/entry.vl`. `build/vl-compiler.wasm` is that
@@ -507,7 +567,7 @@ Rules:
 - **Exit codes are one named table** shared by the CLI and the host. 0 is success and 70
   (`EX_SOFTWARE`) is an internal compiler trap or an invalid emitted module, so a user can tell a
   compiler bug from an error in their program.
-- **The host does not know VL.** Its `-O` passes are wasm transforms ([§2.5](#25-optimisation-and-the-hosts)).
+- **The host does not know VL.** Its `-O` passes are wasm transforms ([§2.6](#26-optimisation-and-the-hosts)).
 - **Mirrors are tested against their original.** `compiler/moduleGate.ts` answers "does this
   source need the module fetch loop" for the TS hosts; the same predicate is written in
   `cli_util.vl` (`cliNeedsModules`) and in the native host, and

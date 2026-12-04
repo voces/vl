@@ -615,7 +615,7 @@ files import `nativeRelease.ts`.
 
 The consequence is not only duplication. **54 files spawn the native binary; 35 of them pin
 neither `VL_STD` nor import the shared helper.** `VL_STD` is exported by exactly two files in
-the tree — `scripts/gate.sh:28` and `scripts/native-corpus-sweep.sh:34` — so a bare
+the tree — `scripts/gate.sh:28` and `scripts/native-corpus-sweep.sh:34` (removed in #11798; in git history) — so a bare
 `deno test -A tests/vl_check_dir_test.ts` from an agent worktree spawns a binary whose
 `std_source()` resolves `/home/verit/vl/std` (§3.1), and grades the wrong std silently. CI is
 unaffected only because there the EXE's dev tree *is* the checkout.

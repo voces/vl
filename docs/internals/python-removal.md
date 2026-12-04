@@ -44,7 +44,7 @@ the oracle of its `tests/vl_*_port_test.ts` and goes with that test's oracle hal
 Rows 1-5 are done and `ratchet.py` is deleted. The four inline python heredocs in shell are
 done (T3): `mono-tyaram-grid.sh` generates its cells with `scripts/mono-tyaram-cells.vl` (the 261
 cells are byte-identical to the Python's), `scripts/perf/seed-sections.sh` (removed in #11801; in git history) calls
-`scripts/perf/seed-sections.vl` (removed in #11801; in git history), `scripts/run-lint-diff.sh` splices the source with `sed -z`, and
+`scripts/perf/seed-sections.vl` (removed in #11801; in git history), `scripts/run-lint-diff.sh` (removed in #11798; in git history) splices the source with `sed -z`, and
 `bench/run.sh` reads each `meta.json` with `bench/meta.vl` and writes its report with
 `bench/report.vl`. The bench harness also lost its Python column (the `main.py` rows above are
 now unreferenced by it), so `results.json` and `summary.md` have no `python` members from the next
