@@ -1,0 +1,207 @@
+// The node field list `arena-write-after-lower` (compiler/lint.vl) reads must stay ast.vl's. The
+// rule counts writes into existing nodes by field name, because lint sees no types; its list
+// `awFields` is every field of ast.vl's `Node` variants minus the names another record type in
+// compiler/ also declares. A field added to a variant and not to the list would leave its writes
+// uncounted; this names the difference instead. Pure file reads.
+
+import { fail, it } from "std:test"
+import { IoError, listDir, readTextFile } from "std:fs"
+import { endsWith, indexOfFrom, join, split, startsWith, trim } from "std:str"
+import { includes, sort } from "std:array"
+import { env } from "./support/harness"
+
+type Rec = { name: string, fields: string[] }
+
+function read(rel: string): string {
+  const s = env("VL_STD")
+  const path = s.slice(0, s.length - 4) + "/" + rel
+  const t = readTextFile(path)
+  if t is IoError { fail("could not read " + path) }
+  return t
+}
+
+function isWord(c: i32): boolean {
+  return (c >= 65 && c <= 90)
+    || (c >= 97 && c <= 122)
+    || (c >= 48 && c <= 57)
+    || c == 95
+}
+
+function isSpace(c: i32): boolean {
+  return c == 32 || c == 9 || c == 10 || c == 13
+}
+
+// The text with every `//` comment cut to its line's end.
+function stripComments(s: string): string {
+  const out: string[] = []
+  for line in split(s, "\n") {
+    const at = indexOfFrom(line, "//", 0)
+    if at >= 0 { out.push(line.slice(0, at)) } else { out.push(line) }
+  }
+  return join(out, "\n")
+}
+
+// The name a field segment declares: its first word, when a `:` follows it.
+function fieldName(seg: string): string {
+  let i = 0
+  while i < seg.length && isSpace(seg[i]) { i = i + 1 }
+  const s = i
+  while i < seg.length && isWord(seg[i]) { i = i + 1 }
+  if i == s { return "" }
+  const name = seg.slice(s, i)
+  while i < seg.length && isSpace(seg[i]) { i = i + 1 }
+  if i < seg.length && seg[i] == 58 { return name }
+  return ""
+}
+
+// The top-level field names of a `{ … }` body, one line or many.
+function fieldsOf(body: string): string[] {
+  const out: string[] = []
+  let depth = 0
+  let start = 0
+  let i = 0
+  while i <= body.length {
+    let c = 0
+    if i < body.length { c = body[i] }
+    if c == 123 || c == 91 || c == 40 {
+      depth = depth + 1
+    } else if c == 125 || c == 93 || c == 41 {
+      depth = depth - 1
+    } else if (c == 44 && depth == 0) || i == body.length {
+      const f = fieldName(body.slice(start, i))
+      if f != "" { out.push(f) }
+      start = i + 1
+    }
+    i = i + 1
+  }
+  return out
+}
+
+// Each record type's field names over compiler/*.vl: `type <Name> = {` at a line's start.
+function recordFields(): Rec[] {
+  const s = env("VL_STD")
+  const dir = s.slice(0, s.length - 4) + "/compiler"
+  const names = listDir(dir)
+  if names is IoError { fail("could not list " + dir) }
+  const out: Rec[] = []
+  for n in names {
+    if endsWith(n, ".vl") {
+      const src = read("compiler/" + n)
+      let pos = 0
+      for line in split(src, "\n") {
+        let rest = line
+        if startsWith(rest, "export ") { rest = rest.slice(7, rest.length) }
+        if startsWith(rest, "type ") {
+          let j = 5
+          while j < rest.length && isWord(rest[j]) { j = j + 1 }
+          const tname = rest.slice(5, j)
+          if j > 5 && startsWith(rest.slice(j, rest.length), " = {") {
+            const open = pos + (line.length - rest.length) + j + 3
+            let depth = 0
+            let k = open
+            while k < src.length {
+              if src[k] == 123 { depth = depth + 1 }
+              if src[k] == 125 {
+                depth = depth - 1
+                if depth == 0 { break }
+              }
+              k = k + 1
+            }
+            out.push(
+              {
+                name: tname,
+                fields: fieldsOf(stripComments(src.slice(open + 1, k))),
+              },
+            )
+          }
+        }
+        pos = pos + line.length + 1
+      }
+    }
+  }
+  return out
+}
+
+// The space-separated words of the quoted pieces of `const <name> = " … " + " … "`, up to the
+// first blank line.
+function vlWords(src: string, name: string): string[] {
+  const head = "const " + name + " = "
+  let at = -1
+  if startsWith(src, head) {
+    at = 0
+  } else {
+    const nl = indexOfFrom(src, "\n" + head, 0)
+    if nl >= 0 { at = nl + 1 }
+  }
+  if at < 0 { fail("compiler/lint.vl has no `const " + name + " = \"…\"`") }
+  let end = indexOfFrom(src, "\n\n", at)
+  if end < 0 { end = src.length }
+  const text = src.slice(at + head.length, end)
+  const parts = split(text, "\"")
+  const out: string[] = []
+  let k = 1
+  while k < parts.length {
+    for w in split(parts[k], " ") {
+      if w != "" { out.push(w) }
+    }
+    k = k + 2
+  }
+  return out
+}
+
+it(
+  "arena-write: awFields is every Node variant field no other record declares",
+  () => {
+    const ast = read("compiler/ast.vl")
+    const at = indexOfFrom(ast, "export type Node =", 0)
+    if at < 0 { fail("compiler/ast.vl has no `export type Node =`") }
+    let end = indexOfFrom(ast, "\n\n", at)
+    if end < 0 { end = ast.length }
+    const members: string[] = []
+    for m in split(ast.slice(at + 18, end), "|") { members.push(trim(m)) }
+    const recs = recordFields()
+    const nodeFields: string[] = []
+    for r in recs {
+      if includes(members, r.name) {
+        for f in r.fields {
+          if !includes(nodeFields, f) { nodeFields.push(f) }
+        }
+      }
+    }
+    if nodeFields.length == 0 {
+      fail("read no Node variant field: the reader is blind")
+    }
+    const shared: string[] = []
+    for r in recs {
+      if !includes(members, r.name) {
+        for f in r.fields {
+          if includes(nodeFields, f) && !includes(shared, f) { shared.push(f) }
+        }
+      }
+    }
+    const want: string[] = []
+    for f in nodeFields {
+      if !includes(shared, f) { want.push(f) }
+    }
+    const got = vlWords(read("compiler/lint.vl"), "awFields")
+    const missing: string[] = []
+    for f in want {
+      if !includes(got, f) { missing.push(f) }
+    }
+    const extra: string[] = []
+    for f in got {
+      if !includes(want, f) { extra.push(f) }
+    }
+    sort(missing, (a: string, b: string) => a < b)
+    sort(extra, (a: string, b: string) => a < b)
+    if missing.length != 0 || extra.length != 0 {
+      fail(
+        "want awFields to match ast.vl's Node fields; missing ["
+          + join(missing, ", ")
+          + "], extra ["
+          + join(extra, ", ")
+          + "]",
+      )
+    }
+  },
+)
