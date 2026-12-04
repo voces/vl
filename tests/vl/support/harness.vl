@@ -3,8 +3,15 @@
 
 import { fail } from "std:test"
 import { getEnv } from "std:env"
-import { ProcessOutput, runProgram } from "std:process"
-import { IoError, readTextFile, writeTextFile } from "std:fs"
+import { ProcessOutput, runProgram, runProgramWith } from "std:process"
+import {
+  ENOENT,
+  IoError,
+  ensureDir,
+  readTextFile,
+  removeTree,
+  writeTextFile,
+} from "std:fs"
 import { decodeUtf8Lossy } from "std:utf8"
 import { indexOfFrom, split, startsWith } from "std:str"
 import { Json, parseJson } from "std:json"
@@ -28,9 +35,12 @@ export function vl(args: string[]): ProcessOutput {
 // parallel, so each test names a directory of its own.
 export function scratchDir(name: string): string {
   const dir = env("VL_TEST_TMP") + "/" + name
-  const r = runProgram("sh", ["-c", "rm -rf \"$0\" && mkdir -p \"$0\"", dir])
-  if r is IoError { fail("could not start sh: " + r.msg) }
-  if r.code != 0 { fail("could not make " + dir) }
+  const gone = removeTree(dir)
+  if gone is IoError && gone.code != ENOENT {
+    fail("could not empty " + dir + ": " + gone.msg)
+  }
+  const made = ensureDir(dir)
+  if made is IoError { fail("could not make " + dir + ": " + made.msg) }
   return dir
 }
 
@@ -108,14 +118,12 @@ export function mustRun(cmd: string, args: string[]): string {
   return decodeUtf8Lossy(r.stdout)
 }
 
-// Run `argv` (a program and its arguments) from inside `dir`, since runProgram takes no
-// working directory; fails the test when the shell cannot start.
+// Run `argv` (a program and its arguments) from inside `dir`; fails the test when it cannot
+// start.
 export function runIn(dir: string, argv: string[]): ProcessOutput {
-  const all = ["-c", "cd \"$0\" && shift && exec \"$@\"", dir, "x"]
-  for a in argv { all.push(a) }
-  const r = runProgram("sh", all)
+  const r = runProgramWith(argv[0], argv.slice(1, argv.length), { cwd: dir })
   if r is ProcessOutput { return r }
-  fail("could not start sh: " + r.msg)
+  fail("could not start " + argv[0] + " in " + dir + ": " + r.msg)
 }
 
 // Run the binary under test with `args` from inside `dir`.
