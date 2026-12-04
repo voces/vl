@@ -511,7 +511,7 @@ Rules:
 - **Mirrors are tested against their original.** `compiler/moduleGate.ts` answers "does this
   source need the module fetch loop" for the TS hosts; the same predicate is written in
   `cli_util.vl` (`cliNeedsModules`) and in the native host, and
-  `tests/module_gate_agreement_test.ts` requires the copies to agree. `compiler/vlSrcSection.ts`
+  `tests/node/module_gate_agreement.ts` requires the copies to agree. `compiler/vlSrcSection.ts`
   reads the `vl-src` section for the JS hosts, and the native host reads it in `main.rs`.
 
 **The LSP.** `lsp/src/server.ts` speaks the protocol and owns editor state; every question about

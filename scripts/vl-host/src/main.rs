@@ -3370,7 +3370,7 @@ fn stage_program(
     //   4. … `lsp/src/wasmChecker.ts` (VS Code LSP + browser playground)
     // 3 and 4 were two hand-maintained copies until they lost the `export {` arm
     // #2182 added here; they are one module now. 1 and 2 cannot import it, so
-    // they stay MIRRORED — `tests/module_gate_agreement_test.ts` is the guard:
+    // they stay MIRRORED — `tests/node/module_gate_agreement.ts` is the guard:
     // it extracts this gate's arm set from THIS SOURCE and fails when it drifts.
     let has_imports = source.lines().any(|l| {
         let t = l.trim_start();
