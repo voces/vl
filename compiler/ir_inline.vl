@@ -1346,48 +1346,82 @@ function genCopyNode(f: IrFn, cp: GenCopy, id: i32): i32 {
   const g = cp.gcF
   const n = g.irNodes[id]
   const at = genOrigin(g, id)
-  let out: IrNode = n
-  if n is SLet {
-    const r = genRhs(cp, n.lRhs)
-    const t = genVar(f, cp, n.lDst)
-    out = { lDst: t, lRhs: r }
-    f.irInlTemp[t] = at
-  } else if n is SEffect {
-    out = { efRhs: genRhs(cp, n.efRhs) }
-  } else if n is SAssign {
-    const src = genOpnd(cp, n.asSrc)
-    out = { asDst: genVar(f, cp, n.asDst), asSrc: src }
-  } else if n is SDrop {
-    out = { dpV: genOpnd(cp, n.dpV) }
-  } else if n is SBoundsCheck {
-    out = { bcV: genOpnd(cp, n.bcV), bcIx: genOpnd(cp, n.bcIx) }
-  } else if n is STrap {
-    out = { tpWhy: n.tpWhy }
-  } else if n is SIf {
-    const c = genOpnd(cp, n.siCond)
-    const th: i32[] = []
-    for x in n.siThen { th.push(genCopyNode(f, cp, x)) }
-    const el: i32[] = []
-    for x in n.siElse { el.push(genCopyNode(f, cp, x)) }
-    out = {
-      siCond: c,
-      siThen: th,
-      siElse: el,
-      siOut: -1,
-      siElseKw: n.siElseKw,
-      siJoin: n.siJoin,
-      siJoinNul: n.siJoinNul,
-      siAtDst: false,
+  const out: IrNode = match n {
+    SLet => {
+      const r = genRhs(cp, n.lRhs)
+      const t = genVar(f, cp, n.lDst)
+      f.irInlTemp[t] = at
+      const l: IrNode = { lDst: t, lRhs: r }
+      l
     }
-  } else if !(n is SReturn) {
-    emitFail(
-      "emitProgram: internal: the inliner copied a statement `genNodeCost` refuses: SArmSite, SArmWrite, SBlock, SBr, SCellSet, SCoalBox, SForIn, SGlobalSet, SIntSwitch, SListSet, SLoop, SRawOp, SSetField or SSwitch",
-    )
+    SEffect => {
+      const e: IrNode = { efRhs: genRhs(cp, n.efRhs) }
+      e
+    }
+    SAssign => {
+      const src = genOpnd(cp, n.asSrc)
+      const asg: IrNode = { asDst: genVar(f, cp, n.asDst), asSrc: src }
+      asg
+    }
+    SDrop => {
+      const d: IrNode = { dpV: genOpnd(cp, n.dpV) }
+      d
+    }
+    SBoundsCheck => {
+      const bc: IrNode = { bcV: genOpnd(cp, n.bcV), bcIx: genOpnd(cp, n.bcIx) }
+      bc
+    }
+    STrap => {
+      const tp: IrNode = { tpWhy: n.tpWhy }
+      tp
+    }
+    SIf => genCopyIf(f, cp, n)
+    // The body's last `return` is never copied: the call's own node takes its value.
+    SReturn => n
+    SArmSite |
+      SArmWrite |
+      SBlock |
+      SBr |
+      SCellSet |
+      SCoalBox |
+      SForIn |
+      SGlobalSet |
+      SIntSwitch |
+      SListSet |
+      SLoop |
+      SRawOp |
+      SSetField |
+      SSwitch => {
+      emitFail(
+        "emitProgram: internal: the inliner copied a statement `genNodeCost` refuses",
+      )
+      n
+    }
   }
   const nid = irNodeNew(f, out, g.irNodeTy[id], g.irNodeRep[id], g.irNodeAt[id])
   f.irInlStmt[nid] = at
   if n is SEffect { f.irInlEff[nid] = at }
   return nid
+}
+
+// A statement `if` of the callee copied into `f`, both arms included.
+function genCopyIf(f: IrFn, cp: GenCopy, n: SIf): IrNode {
+  const c = genOpnd(cp, n.siCond)
+  const th: i32[] = []
+  for x in n.siThen { th.push(genCopyNode(f, cp, x)) }
+  const el: i32[] = []
+  for x in n.siElse { el.push(genCopyNode(f, cp, x)) }
+  const o: IrNode = {
+    siCond: c,
+    siThen: th,
+    siElse: el,
+    siOut: -1,
+    siElseKw: n.siElseKw,
+    siJoin: n.siJoin,
+    siJoinNul: n.siJoinNul,
+    siAtDst: false,
+  }
+  return o
 }
 
 // Right side `r` of the callee with each operand read as its copy's, for the kinds `genRhsOk`
