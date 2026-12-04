@@ -5,7 +5,7 @@ prototyped. §10.3 sets its precondition: zero misses on every population. This 
 cutover from measurement:
 - the I8 census over all five populations ([`refactor-notes/2026-11-20-ir-i8-census.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-20-ir-i8-census.md));
 - the driver census widened to the same programs;
-- a static reach of the tree with the emitter emptied (`scripts/ir-i8-census/stub-reach.sh`);
+- a static reach of the tree with the emitter emptied (`scripts/ir-i8-census/stub-reach.sh` (removed in #11809));
 - a throwaway build with legacy's entry points stubbed, run over every population.
 
 All readings are on fixpoint seeds of master, 6851d881 (dynamic) and f44a504b (static).
@@ -124,7 +124,7 @@ Run the sweep after coverage is complete and the prerequisites have landed, in o
 4. Build, refresh to a fixpoint, and run the full gate. A refusal anywhere in the five populations
    means coverage was not complete, and the cutover waits.
 
-`scripts/ir-i8-sweep.sh scripts/ir-i8-census/keep` runs steps 1 to 3 and step 4's build,
+`scripts/ir-i8-sweep.sh scripts/ir-i8-census/keep` (removed in #11809) runs steps 1 to 3 and step 4's build,
 self-compile fixpoint and populations in a throwaway tree. It reports each newly failing program by
 the first stub it hits, and each claim that falls back on a stub as an IR need (`--grow` adds those
 to the keep-list). The keep-list holds the legacy tails the IR still calls, each with its reason.
@@ -149,7 +149,7 @@ builders. They are reached, just not by these programs.
 A rehearsal of §5 ran on master 7eddff27. It emptied the 14 entry points, grew stage B, then built
 and ran every program of the five populations with both the seed and the stubbed compiler. The
 method and every reading are in `refactor-notes/2026-11-25-ir-i8-rehearsal.md`; the programs behind each re-entry are
-`scripts/ir-i8-census/failing.tsv`.
+`scripts/ir-i8-census/failing.tsv` (removed in #11809).
 
 **Stage B as `stub-reach.sh` grows it breaks the IR.** Its name-level fixpoint also empties shared
 tails that the claim path calls, so claims fall back and the self-compile fails. A keep set, grown
@@ -177,15 +177,15 @@ only when the start body is unclaimed. Nothing reaches legacy through the door.
 
 | step | what | owner |
 |---|---|---|
-| keep | the 113 shared tails stay (`scripts/ir-i8-census/keep/`, one file per function: the rehearsal's 109 plus 4 that COV-UNION's #10051 drew in); a later no-behaviour PR may move them to their own module | INFRA (the list), CENSUS (its growth) |
+| keep | the 113 shared tails stay (`scripts/ir-i8-census/keep/` (removed in #11809), one file per function: the rehearsal's 109 plus 4 that COV-UNION's #10051 drew in); a later no-behaviour PR may move them to their own module | INFRA (the list), CENSUS (its growth) |
 | port | `emitStrValue` (47 programs, blocks the self-compile; first), `emitChainRead` (50), `rcReadSource` (309) | COV-CALL |
 | port | `arrLitDataElemEmit` (150), `emitListGetIdx` (58), `emitListGetRecv` (17), `pushMapRecvRef` (2), `emitIdxIndex` (1) | COV-CLOS |
 | port | `emitArmSiteAt` (22), `emitDelivered` (7), `emitCoerceAtomPayload` (3) | COV-IS |
 | const | `emitConstCellInit`'s remaining `emitExpr` arm (8 programs) | COV-START |
 | latent | the 16 stubbed writers a kept tail calls that no population reaches: a probe or a static check each | INFRA |
-| gate | `scripts/ir-i8-sweep.sh` in CI (`ci-i8-sweep`): no new cause of "newly failing and not unclaimed", and no new static edge into stage B | INFRA |
+| gate | `scripts/ir-i8-sweep.sh` (removed in #11809) in CI (`ci-i8-sweep`): no new cause of "newly failing and not unclaimed", and no new static edge into stage B | INFRA |
 | coverage | the census tail to zero unclaimed functions and start bodies | the COV lanes |
-| I8 | one PR: `ir-i8-sweep.sh scripts/ir-i8-census/keep --apply` (empties the 14 entry points and B minus the keep set, deletes what `dead-exports.vl` lists), the hand deletions its stub and code lists name, `scripts/ir-i8-rebaseline.sh`, then the full gate | INFRA |
+| I8 | one PR: `ir-i8-sweep.sh scripts/ir-i8-census/keep --apply` (removed in #11809) (empties the 14 entry points and B minus the keep set, deletes what `dead-exports.vl` lists), the hand deletions its stub and code lists name, `scripts/ir-i8-rebaseline.sh`, then the full gate | INFRA |
 
 The gate ratchets the set of causes, not the count: coverage moves a program from explained to
 unexplained when it claims the last unclaimed function beside a re-entry (coordinator ruling, 2026-11-25).
@@ -225,7 +225,7 @@ start body.
 DRESS REHEARSAL" holds the I8 PR built on fresh master: `--apply`, the driver arms as
 `emitUnclaimed`, the hand fixes, `ir-i8-rebaseline.sh`. INFRA regenerates it every few hours and
 posts the red list there; this table is the latest, by owner. One regeneration is
-`scripts/ir-i8-regen.sh`: it replays the draft's hand commits onto `--apply` on fresh master, so a
+`scripts/ir-i8-regen.sh` (removed in #11809): it replays the draft's hand commits onto `--apply` on fresh master, so a
 hand fix is a commit on the draft and is never redone by hand.
 
 | as of | what fails | count | owner |
@@ -273,7 +273,7 @@ in one pass, in this order. Each step is one commit, and each commit is one mech
    - unclaimed units in the self-compile (`ir-i8-self-list.sh`);
    - unproven edges (`edges/` minus `edges-proven.txt`);
    - tools that are themselves programs and miss.
-2. **The sweep.** Run `ir-i8-sweep.sh scripts/ir-i8-census/keep --apply`. It empties the 14 entry
+2. **The sweep.** Run `ir-i8-sweep.sh scripts/ir-i8-census/keep --apply` (removed in #11809). It empties the 14 entry
    points and stage B minus the keep set, and deletes what `dead-exports.vl` lists.
 3. **The driver arms.** In `emit_sections.vl`, the arms that call `emitFuncBody`, `emitStmt` and the
    start-body writers become `emitUnclaimed`. Each then refuses with a sentence that names the unit.
@@ -287,7 +287,7 @@ in one pass, in this order. Each step is one commit, and each commit is one mech
    choose. The `$VL_IR_SHADOW` modes the host passes through go with the compiler's shadow, along
    with `agent-setup.sh`'s mode-6 and fallback probes. The shared host binary is rebuilt as a
    coordinator step after the merge.
-7. **The rebaseline.** Run `scripts/ir-i8-rebaseline.sh` from a fixpoint seed, then add the fuel ledger
+7. **The rebaseline.** Run `scripts/ir-i8-rebaseline.sh` (removed in #11809) from a fixpoint seed, then add the fuel ledger
    line.
 8. **The rules and the docs.** Update every rule that names a retired check:
    - CLAUDE.md: `gate.sh --fast` runs the IR shadow test; "Each proof runs once" names
