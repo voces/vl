@@ -148,6 +148,10 @@ program compiled by the previous seed.
 - **Proposals.** A planned mechanism is a page in [`proposals/`](proposals/README.md). On
   acceptance it becomes a level-1 page and a row above; on rejection it is deleted, with the
   reason in `DECISIONS.md`.
+- **Review.** A change that names a mechanism, or edits a page here, gets a pass from the
+  `architecture-reviewer` agent (`.claude/agents/architecture-reviewer.md`): invariant stated,
+  producers and readers named, the prevented class named, no per-spelling arms, the page edited
+  in place.
 - **Rows.** An inventory row's `Mechanism:` line names one id from the table above (or proposes
   one), so `vl run scripts/inventory/ls.vl -- --status open --by-mechanism` counts the open defects against each
   mechanism. Owners and order are in `ROADMAP.md`.
