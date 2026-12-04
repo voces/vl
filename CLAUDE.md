@@ -234,7 +234,7 @@ Why: [evidence](docs/internals/working-rules-evidence.md#capability-gap).
 * When the scoreboard's phrase list matters, re-derive it from the tree (`grep -hoE
   '"[^"]{12,}"' compiler/*.vl` against the current regex). Do NOT widen it to bare `unsupported` or
   `are not supported`; a phrase earns a place only if it admits the refused program was legal.
-* The corpus holds no emit reject and no clause-1 cell, so `regress.vl` only reports losses; open
+* The corpus holds no clause-1 cell (regress.vl refuses one in its baseline); its loud emit-reject cells each name an open row. `regress.vl` reports losses; open
   work is `scripts/inventory/ls.vl -- --status open` and the capability probes. A lane briefed off a
   corpus family count re-runs `regress.vl` first. A rising `runs` is not the whole answer.
 * **Read a gate by its exit code or its summary line, never by `tail -1`** (`lint-self.sh` passes
