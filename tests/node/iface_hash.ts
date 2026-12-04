@@ -83,7 +83,15 @@ const instance = (): Exports => {
   return exp;
 };
 
-type Hash = { own: number; deep: number; span: number };
+// `own`/`deep`: the check key; `emitOwn`/`emitDeep`: the emit key, which adds the bodies a
+// dependent's code may hold a copy of (the IR inliner's cross-module copies).
+type Hash = {
+  own: number;
+  deep: number;
+  span: number;
+  emitOwn: number;
+  emitDeep: number;
+};
 type Result = {
   rc: number;
   hash: Map<string, Hash>;
@@ -190,6 +198,8 @@ const hashesOf = (exp: Exports, name: (key: string) => string) => {
       own: exp.ifaceHashOf(i, 0),
       deep: exp.ifaceHashOf(i, 1),
       span: exp.ifaceHashOf(i, 2),
+      emitOwn: exp.ifaceHashOf(i, 9),
+      emitDeep: exp.ifaceHashOf(i, 10),
     });
   }
   return { hash, keyOf };
@@ -258,6 +268,8 @@ type Case = {
   mods: Record<string, string>;
   // The module edited (default lib.vl) and the one replacement made in it.
   at?: string;
+  // What the edit must do to the emit key, when the case grades it (default: not graded).
+  emitWant?: Want;
   from: string;
   to: string;
 };
@@ -286,6 +298,24 @@ export function bump(): void {
   quiet()
 }
 export function use(): void {
+  const p0 = 1 + 0
+  const p1 = 1 + 1
+  const p2 = 1 + 2
+  const p3 = 1 + 3
+  const p4 = 1 + 4
+  const p5 = 1 + 5
+  const p6 = 1 + 6
+  const p7 = 1 + 7
+  const p8 = 1 + 8
+  const p9 = 1 + 9
+  const p10 = 1 + 10
+  const p11 = 1 + 11
+  const p12 = 1 + 12
+  const p13 = 1 + 13
+  const p14 = 1 + 14
+  const p15 = 1 + 15
+  const p16 = 1 + 16
+  const p17 = 1 + 17
   sink(5)
   print(s)
 }
@@ -384,7 +414,26 @@ export function twice(x): i32 {
   const y = x
   return 2
 }
-export function half(n: i32) { return n }
+export function half(n: i32) {
+  const p0 = n + 0
+  const p1 = n + 1
+  const p2 = n + 2
+  const p3 = n + 3
+  const p4 = n + 4
+  const p5 = n + 5
+  const p6 = n + 6
+  const p7 = n + 7
+  const p8 = n + 8
+  const p9 = n + 9
+  const p10 = n + 10
+  const p11 = n + 11
+  const p12 = n + 12
+  const p13 = n + 13
+  const p14 = n + 14
+  const p15 = n + 15
+  const p16 = n + 16
+  const p17 = n + 17
+  return n }
 `;
 const body = (name: string, want: Want, from: string, to: string): Case => ({
   name,
@@ -484,6 +533,41 @@ const one = (
 });
 
 const CASES: Case[] = [
+  // The emit key: a body small enough for the IR inliner to copy into a dependent is part of
+  // the dependent's code, so editing it re-keys emit (the check key, which no copy reaches, holds).
+  {
+    ...one(
+      "inline: eligible exported body edit",
+      "hit",
+      `export function f(x: i32): i32 { return x + 1 }\n`,
+      "function g(n: i32): i32 { return f(n) * 2 }\nprint(g(3))",
+      "return x + 1",
+      "return x + 2",
+    ),
+    emitWant: "miss",
+  },
+  {
+    ...one(
+      "inline: over-budget exported body edit",
+      "hit",
+      `export function f(x: i32): i32 {\n  const a0 = x + 0\n  const a1 = x + 1\n  const a2 = x + 2\n  const a3 = x + 3\n  const a4 = x + 4\n  const a5 = x + 5\n  const a6 = x + 6\n  const a7 = x + 7\n  const a8 = x + 8\n  const a9 = x + 9\n  const a10 = x + 10\n  const a11 = x + 11\n  const a12 = x + 12\n  const a13 = x + 13\n  return a13\n}\n`,
+      "function g(n: i32): i32 { return f(n) * 2 }\nprint(g(3))",
+      "const a13 = x + 13",
+      "const a13 = x + 14",
+    ),
+    emitWant: "hit",
+  },
+  {
+    ...one(
+      "inline: private body edit",
+      "hit",
+      `function h(x: i32): i32 { return x * 3 }\nexport function f(x: i32): i32 { return x + 1 }\nexport function big(x: i32): i32 {\n  const p0 = x + 0\n  const p1 = x + 1\n  const p2 = x + 2\n  const p3 = x + 3\n  const p4 = x + 4\n  const p5 = x + 5\n  const p6 = x + 6\n  const p7 = x + 7\n  const p8 = x + 8\n  const p9 = x + 9\n  const p10 = x + 10\n  const p11 = x + 11\n  const p12 = x + 12\n  const p13 = x + 13\n  const p14 = x + 14\n  const p15 = x + 15\n  const p16 = x + 16\n  const p17 = x + 17\n  return h(x)\n}\n`,
+      "function g(n: i32): i32 { return f(n) * 2 }\nprint(g(3))",
+      "return x * 3",
+      "return x * 4",
+    ),
+    emitWant: "hit",
+  },
   one(
     "rep: value union through an annotated local",
     "hit",
@@ -631,7 +715,12 @@ const CASES: Case[] = [
     "{ return { x: 1 } }",
     "{ const r = { x: 1 }\n  return r }",
   ),
-  inf("inferred: literal string return", "hit", '{ return "a" }', '{ return "b" }'),
+  inf(
+    "inferred: literal string return",
+    "hit",
+    '{ return "a" }',
+    '{ return "b" }',
+  ),
   inf(
     "inferred: nullable return order",
     "hit",
@@ -660,7 +749,9 @@ const CASES: Case[] = [
   one(
     "inferred: a type elided past its render depth",
     "miss",
-    `export function f() { return ${"{ a: ".repeat(DEEP)}1${" }".repeat(DEEP)} }\n`,
+    `export function f() { return ${"{ a: ".repeat(DEEP)}1${
+      " }".repeat(DEEP)
+    } }\n`,
     `const r = f()\nprint(r${".a".repeat(DEEP)} / 2)`,
     "{ a: 1 }",
     "{ a: 1.5 }",
@@ -747,14 +838,24 @@ const CASES: Case[] = [
     "area(n: i32): i32",
     "area(n: i32): i64",
   ),
-  lib("inferred-return body edit", "miss", "{ return n / 2 }", "{ return n / 2.0 }"),
+  lib(
+    "inferred-return body edit",
+    "miss",
+    "{ return n / 2 }",
+    "{ return n / 2.0 }",
+  ),
   lib(
     "generic body edit",
     "miss",
     "b: T): T { return a }",
     "b: T): T { return b }",
   ),
-  lib("untyped-param body edit", "miss", "{ return x * 2 }", "{ return x * 2 + 1 }"),
+  lib(
+    "untyped-param body edit",
+    "miss",
+    "{ return x * 2 }",
+    "{ return x * 2 + 1 }",
+  ),
   lib("type decl edit", "miss", "h: i32 }", "h: i32, d: i32 }"),
   lib("global initialiser edit", "miss", "let counter = 0", "let counter = 5"),
   lib(
@@ -826,8 +927,8 @@ const CASES: Case[] = [
   body(
     "inferred-return body edit, a new return type",
     "miss",
-    "{ return n }",
-    "{ return n > 0 }",
+    "  return n }",
+    "  return n > 0 }",
   ),
   // Through a module whose own hash stays.
   reexp(
@@ -883,7 +984,15 @@ const normLines = (ds: string[]) =>
   ds.map((d) => d.replace(/line \d+/g, "line N").replace(/\.vl:\d+/g, ".vl:N"));
 
 // How module `k` differs across the edit, or [] when it does not.
-const differs = (k: string, a: Result, b: Result, exact: boolean): string[] => {
+// What differs in module `k` between the two sides: its diagnostics, which the check key keys,
+// and with `code`, its wasm functions, which the emit key keys.
+const differs = (
+  k: string,
+  a: Result,
+  b: Result,
+  exact: boolean,
+  code: boolean,
+): string[] => {
   const out: string[] = [];
   const da = a.diags.get(k) ?? [];
   const db = b.diags.get(k) ?? [];
@@ -892,7 +1001,7 @@ const differs = (k: string, a: Result, b: Result, exact: boolean): string[] => {
   if (sa.join("\n") !== sb.join("\n")) {
     out.push(`${k} diagnostics: [${da.join(" | ")}] → [${db.join(" | ")}]`);
   }
-  if (a.rc === 0 && b.rc === 0) {
+  if (code && a.rc === 0 && b.rc === 0) {
     const fa = a.fns.get(k) ?? [];
     const fb = b.fns.get(k) ?? [];
     if (fa.join("\n") !== fb.join("\n")) {
@@ -910,7 +1019,12 @@ const differs = (k: string, a: Result, b: Result, exact: boolean): string[] => {
   return out;
 };
 
-type Verdict = { hit: boolean; unsound: string[]; compared: number };
+type Verdict = {
+  hit: boolean;
+  emitHit: boolean;
+  unsound: string[];
+  compared: number;
+};
 
 // The base side of a fixture is shared by its cases, so it is built once per dropped mask.
 const baseRuns = new Map<string, Result>();
@@ -948,31 +1062,39 @@ const grade = (exp: Exports, mask: number, c: Case): Verdict => {
     const exact = deps.every((d) =>
       a.hash.get(d)?.span === b.hash.get(d)?.span
     );
+    const code = deps.every((d) =>
+      a.hash.get(d)?.emitDeep === b.hash.get(d)?.emitDeep
+    );
     compared++;
-    unsound.push(...differs(k, a, b, exact));
+    unsound.push(...differs(k, a, b, exact, code));
   }
-  return { hit: ha.own === hb.own, unsound, compared };
+  return {
+    hit: ha.own === hb.own,
+    emitHit: ha.emitOwn === hb.emitOwn,
+    unsound,
+    compared,
+  };
 };
 
 const PROBE = process.env.VL_IFACE_HASH_PROBE;
 test("iface-hash: PROBE", { skip: !ENABLED || PROBE === undefined }, () => {
-    const exp = instance();
-    const mask = Number(PROBE);
-    const only = process.env.VL_IFACE_HASH_ONLY ?? "";
-    exp.ifaceHashDrop(mask);
-    for (const c of CASES) {
-      if (only !== "" && !c.name.includes(only)) continue;
-      const v = grade(exp, mask, c);
-      console.log(
-        `[probe ${mask}] ${c.name}: ${
-          v.hit ? "HIT" : "miss"
-        } (${c.want}) cmp ${v.compared}${
-          v.unsound.length > 0 ? "\n  UNSOUND " + v.unsound.join("\n  ") : ""
-        }`,
-      );
-    }
-    exp.ifaceHashDrop(0);
-  });
+  const exp = instance();
+  const mask = Number(PROBE);
+  const only = process.env.VL_IFACE_HASH_ONLY ?? "";
+  exp.ifaceHashDrop(mask);
+  for (const c of CASES) {
+    if (only !== "" && !c.name.includes(only)) continue;
+    const v = grade(exp, mask, c);
+    console.log(
+      `[probe ${mask}] ${c.name}: ${
+        v.hit ? "HIT" : "miss"
+      } (${c.want}) cmp ${v.compared}${
+        v.unsound.length > 0 ? "\n  UNSOUND " + v.unsound.join("\n  ") : ""
+      }`,
+    );
+  }
+  exp.ifaceHashDrop(0);
+});
 
 const gradeAll = (exp: Exports, mask: number) => {
   exp.ifaceHashDrop(mask);
@@ -983,7 +1105,10 @@ const gradeAll = (exp: Exports, mask: number) => {
   }
 };
 
-test("iface-hash: an unchanged interface hash leaves every dependent unchanged", { skip: !ENABLED }, () => {
+test(
+  "iface-hash: an unchanged interface hash leaves every dependent unchanged",
+  { skip: !ENABLED },
+  () => {
     const exp = instance();
     const fails: string[] = [];
     const [g0] = edited(CASES[0]);
@@ -1007,13 +1132,20 @@ test("iface-hash: an unchanged interface hash leaves every dependent unchanged",
       if (c.want === "miss" && v.hit) {
         fails.push(`CONTROL — ${c.name}: want a miss`);
       }
+      if (c.emitWant === "hit" && !v.emitHit) {
+        fails.push(`CONTROL — ${c.name}: want an emit-key hit`);
+      }
+      if (c.emitWant === "miss" && v.emitHit) {
+        fails.push(`CONTROL — ${c.name}: want an emit-key miss`);
+      }
       if (v.hit && v.compared === 0) {
         fails.push(`CONTROL — ${c.name}: compared nothing`);
       }
     }
     if (fails.length > 0) throw new Error(fails.join("\n"));
     console.log(`[iface-hash] ${CASES.length} edits, ${hits} hits, 0 unsound`);
-  });
+  },
+);
 
 // Each ingredient is load-bearing: dropping it turns its witness case unsound, and the witness
 // is sound with nothing dropped. Top-level lets as exposed (1024) has no witness here: each
@@ -1024,6 +1156,11 @@ const INGREDIENTS: {
   mask: number;
   witness: string;
 }[] = [
+  {
+    what: "inline-eligible bodies in the emit key",
+    mask: 134217728,
+    witness: "inline: eligible exported body edit",
+  },
   {
     what: "explicit generic bodies",
     mask: 1,
@@ -1085,21 +1222,23 @@ const gradeOne = (exp: Exports, mask: number, c: Case): Verdict => {
   }
 };
 
-test("iface-hash: dropping any one ingredient makes its witness edit unsound", { skip: !ENABLED }, () => {
-    const exp = instance();
-    const fails: string[] = [];
-    for (const { what, mask, witness } of INGREDIENTS) {
-      const c = CASES.find((k) => k.name === witness);
-      if (!c) throw new Error(`no case ${witness}`);
-      if (gradeOne(exp, 0, c).unsound.length > 0) {
-        fails.push(`CONTROL — ${witness} is unsound before ${what} is dropped`);
-      }
-      if (gradeOne(exp, mask, c).unsound.length === 0) {
-        fails.push(`MUTANT SURVIVED — without ${what}, ${witness} stays sound`);
-      }
+test("iface-hash: dropping any one ingredient makes its witness edit unsound", {
+  skip: !ENABLED,
+}, () => {
+  const exp = instance();
+  const fails: string[] = [];
+  for (const { what, mask, witness } of INGREDIENTS) {
+    const c = CASES.find((k) => k.name === witness);
+    if (!c) throw new Error(`no case ${witness}`);
+    if (gradeOne(exp, 0, c).unsound.length > 0) {
+      fails.push(`CONTROL — ${witness} is unsound before ${what} is dropped`);
     }
-    if (fails.length > 0) throw new Error(fails.join("\n"));
-  });
+    if (gradeOne(exp, mask, c).unsound.length === 0) {
+      fails.push(`MUTANT SURVIVED — without ${what}, ${witness} stays sound`);
+    }
+  }
+  if (fails.length > 0) throw new Error(fails.join("\n"));
+});
 
 // ── the hit rate over a program's own history ───────────────────────────────────────────────
 //
@@ -1284,7 +1423,10 @@ const historyEdits = (n: number): Map<string, Edit[]> => {
   return byRev;
 };
 
-test("iface-hash: the hit rate over single-function edits from a program's history", { skip: !ENABLED || RATE <= 0 }, () => {
+test(
+  "iface-hash: the hit rate over single-function edits from a program's history",
+  { skip: !ENABLED || RATE <= 0 },
+  () => {
     const exp = instance();
     exp.ifaceHashDrop(0);
     const rel = (k: string) =>
@@ -1379,7 +1521,7 @@ test("iface-hash: the hit rate over single-function edits from a program's histo
               continue;
             }
             unsound[i].push(
-              ...differs(k, a, b, false).map((d) => `${e.fn}: ${d}`),
+              ...differs(k, a, b, false, false).map((d) => `${e.fn}: ${d}`),
             );
           }
           return `${name} hit`;
@@ -1408,4 +1550,5 @@ test("iface-hash: the hit rate over single-function edits from a program's histo
       throw new Error(`UNSOUND —\n  ${unsound[0].join("\n  ")}`);
     }
     if (edits === 0) throw new Error("CONTROL — no edit checked");
-  });
+  },
+);

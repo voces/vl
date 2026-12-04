@@ -5,7 +5,8 @@
 // name an exposed declaration's tokens or checked type spell. An exposed declaration gives its
 // tokens, with every body cut that no caller checks, and its checked type; a function reached
 // only by a call from a cut body gives just the names its body mentions and how. Armed only by
-// a test or a probe; the build never reads it.
+// a test or a probe; the build never reads it. That is the CHECK key; the EMIT key adds the bodies
+// a dependent's code may hold a copy of (`inlineShapeOk`), and any reuse of emitted code keys on it.
 import { inferRetWritten } from "./check_infer_ret"
 import { declTyOf } from "./check_nar_store"
 import {
@@ -100,6 +101,9 @@ const IH_ST_TYPE = 3
 let ihKeys: string[] = []
 let ihOwn: i32[] = []
 let ihDeepOf: i32[] = []
+// The emit key's own part, the bodies a dependent may copy, and that part over the imports.
+let ihInlOwn: i32[] = []
+let ihInlDeep: i32[] = []
 let ihSpan: i32[] = []
 let ihCut: i32[] = []
 let ihFns: i32[] = []
@@ -271,6 +275,8 @@ export function ihBegin(keys: string[]): i32 {
   ihKeys = keys
   ihOwn = []
   ihDeepOf = []
+  ihInlOwn = []
+  ihInlDeep = []
   ihSpan = []
   ihCut = []
   ihFns = []
@@ -322,6 +328,8 @@ export function ihBegin(keys: string[]): i32 {
   while i < keys.length {
     ihOwn.push(IH_SEED)
     ihDeepOf.push(IH_SEED)
+    ihInlOwn.push(IH_SEED)
+    ihInlDeep.push(IH_SEED)
     ihSpan.push(IH_SEED)
     ihCut.push(0)
     ihFns.push(0)
@@ -2201,6 +2209,7 @@ export function ihFinish(): i32 {
   let d = 0
   while d < ihOwn.length {
     ihOwn[d] = IH_SEED
+    ihInlOwn[d] = IH_SEED
     ihSpan[d] = IH_SEED
     ihExposedFns[d] = 0
     men.push(0)
@@ -2229,7 +2238,7 @@ export function ihFinish(): i32 {
       men[m] = men[m] + ihMixInt(ihMixStr(IH_SEED, ihStMerged[s]), ihStMen[s])
     }
     if inl[s] && ihStInl[s] && !ihOn(IH_NO_INLINE_BODIES) {
-      ihOwn[m] = ihMixInt(ihOwn[m], ihStInlBody[s])
+      ihInlOwn[m] = ihMixInt(ihInlOwn[m], ihStInlBody[s])
     }
     s = s + 1
   }
@@ -2247,7 +2256,31 @@ export function ihFinish(): i32 {
     ihDeepVisit(m, done)
     m = m + 1
   }
+  const inlDone: boolean[] = []
+  for _k in ihOwn { inlDone.push(false) }
+  m = 0
+  while m < ihOwn.length {
+    ihInlDeepVisit(m, inlDone)
+    m = m + 1
+  }
   return 0
+}
+
+// The inline-body part of module `m`'s emit key over its imports, as `ihDeepVisit` folds the check
+// key's.
+function ihInlDeepVisit(m: i32, done: boolean[]): i32 {
+  if done[m] { return ihInlDeep[m] }
+  done[m] = true
+  let sum = 0
+  let e = 0
+  while e < ihEdgeFrom.length {
+    if ihEdgeFrom[e] == m && ihEdgeTo[e] != m {
+      sum = sum + ihMixInt(IH_SEED, ihInlDeepVisit(ihEdgeTo[e], done))
+    }
+    e = e + 1
+  }
+  ihInlDeep[m] = ihMixInt(ihInlOwn[m], sum)
+  return ihInlDeep[m]
 }
 
 function ihDeepVisit(m: i32, done: boolean[]): i32 {
@@ -2878,6 +2911,9 @@ export function ifaceHashOf(i: i32, which: i32): i32 {
   if which == 6 { return ihAmb[i] }
   if which == 7 { return ihDecor[i] }
   if which == 8 { return ihImpMap[i] }
+  // The emit key: the check key with the bodies a dependent may copy.
+  if which == 9 { return ihMixInt(ihOwn[i], ihInlOwn[i]) }
+  if which == 10 { return ihMixInt(ihDeepOf[i], ihInlDeep[i]) }
   return 0
 }
 
