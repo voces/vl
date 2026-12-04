@@ -611,24 +611,15 @@ function moveFits(src: i32, dst: i32): boolean {
     || vfNicheTakes(dst, src)
 }
 
-// The rep right-hand side `r` leaves, fixed by its operands or its callee's signature, which its
+// The rep right-hand side `r` leaves, fixed by its operands, which its
 // destination must take (`moveFits`); -1 for one built at its destination's rep, or whose own arm
 // in `rhsCheck` relates the two.
 function rhsResultRep(r: Rhs): i32 {
   return match r {
-    RCallRef => callRefResult(r)
     RCallRefHead => opRep(r.chFn)
     RCopy => opRep(r.cpV)
-    RAfterEffects | RArmUnbox | RAsHit | RAsTail | RAsUnion | RAsgParked | RAsgUnwiden | RAtomEq | RAtomSole | RAtomStr | RAtomWide | RAtomic | RBoxField | RBoxNarrow | RBundlePick | RCall | RCallHost | RCast | RCellGet | RCellNew | RCloTag | RClosureEq | RCoalAtomStr | RCoalStr | RCoerce | RDeadNever | RDeadNullTest | REnvDrop | REnvGet | REqHelp | RFieldNull | RFnId | RGetField | RGlobalGet | RHandPick | RHolderPick | RHoleOptBox | RIdentityEq | RInitProgress | RIsStaged | RJoinNull | RListCat | RListClear | RListCopy | RListEmpty | RListEmptyArms | RListEq | RListFitIs | RListFresh | RListGet | RListIsAcross | RListLen | RListNew | RListNewDefault | RListPop | RListPush | RListPushMany | RListSlice | RListStage | RLitArms | RMaFoldInit | RMakeClo | RMakeList | RMakeRec | RMapClear | RMapDelete | RMapEq | RMapFilter | RMapGet | RMapGetOr | RMapHas | RMapIter | RMapNew | RMapOp | RMapSet | RMemAccess | RMemOp | RNicheRead | RNulNicheEq | RNulNoneBox | RNulTest | RNullOf | RNumCast | RNumIntr | RNumIs | RNumUnionBin | RNumUnionConvert | RNumWiden | ROptRead | RPrimOp | RPrint | RPrintOpen | RRawOp | RRecCopyPure | RRecDown | RRecMember | RRecordFitIs | RRecover | RRel | RResultPick | RRetNull | RRetag | RSharedFieldSet | RSharedRead | RSimd | RSpread | RStage | RStashSet | RStrOp | RStrToAtom | RStrToAtomStaged | RStructEq | RTagClo | RTagIs | RTagOf | RTagStash | RTest | RToBox | RTruncSat | RUnionConcreteEq | RUnionEq | RUnionNumCrossEq | RUnionStage | RUnionStagedEq | RUnionVariantEq | RVariantChain | RVariantDiscrim => -1
+    RAfterEffects | RArmUnbox | RAsHit | RAsTail | RAsUnion | RAsgParked | RAsgUnwiden | RAtomEq | RAtomSole | RAtomStr | RAtomWide | RAtomic | RBoxField | RBoxNarrow | RBundlePick | RCall | RCallHost | RCallRef | RCast | RCellGet | RCellNew | RCloTag | RClosureEq | RCoalAtomStr | RCoalStr | RCoerce | RDeadNever | RDeadNullTest | REnvDrop | REnvGet | REqHelp | RFieldNull | RFnId | RGetField | RGlobalGet | RHandPick | RHolderPick | RHoleOptBox | RIdentityEq | RInitProgress | RIsStaged | RJoinNull | RListCat | RListClear | RListCopy | RListEmpty | RListEmptyArms | RListEq | RListFitIs | RListFresh | RListGet | RListIsAcross | RListLen | RListNew | RListNewDefault | RListPop | RListPush | RListPushMany | RListSlice | RListStage | RLitArms | RMaFoldInit | RMakeClo | RMakeList | RMakeRec | RMapClear | RMapDelete | RMapEq | RMapFilter | RMapGet | RMapGetOr | RMapHas | RMapIter | RMapNew | RMapOp | RMapSet | RMemAccess | RMemOp | RNicheRead | RNulNicheEq | RNulNoneBox | RNulTest | RNullOf | RNumCast | RNumIntr | RNumIs | RNumUnionBin | RNumUnionConvert | RNumWiden | ROptRead | RPrimOp | RPrint | RPrintOpen | RRawOp | RRecCopyPure | RRecDown | RRecMember | RRecordFitIs | RRecover | RRel | RResultPick | RRetNull | RRetag | RSharedFieldSet | RSharedRead | RSimd | RSpread | RStage | RStashSet | RStrOp | RStrToAtom | RStrToAtomStaged | RStructEq | RTagClo | RTagIs | RTagOf | RTagStash | RTest | RToBox | RTruncSat | RUnionConcreteEq | RUnionEq | RUnionNumCrossEq | RUnionStage | RUnionStagedEq | RUnionVariantEq | RVariantChain | RVariantDiscrim => -1
   }
-}
-
-// A closure call's result rep, its closure's; -1 for one that leaves none.
-function callRefResult(r: RCallRef): i32 {
-  if r.crVoid || r.crNever || r.crDrop { return -1 }
-  const cn = repNodeAt(opRep(r.crFn))
-  if !(cn is RClosure) || repNodeAt(cn.rcRet) is RUnsup { return -1 }
-  return cn.rcRet
 }
 
 // Rule 2: `r`'s operands and its result rep against destination rep `dst` (-1 for an effect).
@@ -702,31 +693,8 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       if r.crHead && !headRead(r.crFn, at) { return 0 }
       use(r.crFn, at)
       uses(r.crArgs, at)
-      const cn = repNodeAt(opRep(r.crFn))
-      if !(cn is RClosure) { return fail(2, at, "call_ref of a non-closure") }
-      if cn.rcParams.length != r.crArgs.length {
-        return fail(
-          6,
-          at,
-          "a call_ref's arguments are not its closure's parameters",
-        )
-      }
-      // An open parameter (`RUnsup`, a hole's `(?)->?`) is its call signature's (`crSig`), not a rep.
-      let i = 0
-      while i < r.crArgs.length {
-        if (
-          !(repNodeAt(cn.rcParams[i]) is RUnsup)
-          && !moveFits(opRep(r.crArgs[i]), cn.rcParams[i])
-        ) {
-          return fail(
-            6,
-            at,
-            "call_ref argument "
-              + i32ToStr(i)
-              + "'s rep is not its closure's parameter's",
-          )
-        }
-        i = i + 1
+      if !(repNodeAt(opRep(r.crFn)) is RClosure) {
+        return fail(2, at, "call_ref of a non-closure")
       }
       0
     }
