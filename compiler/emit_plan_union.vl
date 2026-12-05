@@ -68,6 +68,7 @@ import {
   memberTySame,
   numLitUnionBaseName,
   numLitUnionBaseTy,
+  objFieldIndexOf,
   oneListUnionRender,
   softenLitTy,
   tyArrayElemIx,
@@ -90,6 +91,7 @@ import {
   tyToStr,
   unionAliasDeclNameOfTy,
 } from "./check_types"
+import { fieldStorageEq } from "./check_ty_relate"
 import { numUnionMinted } from "./check_union_mint"
 import { nodeHasWideStrLit, nodeWideStrLitText } from "./check_wide_lits"
 import {
@@ -2691,10 +2693,41 @@ export function wideRetagPairsOfTy(
       if w >= 0 && w < uTags.length {
         fromTags.push(uTags[vi])
         toTags.push(uTags[w])
+      } else if w == -1 && vi < uVarTyIx.length {
+        armLeadOwedFail(uVarTyIx[vi], recArmOf(uVarTyIx[vi], unionTy))
       }
     }
   }
   return 0
+}
+
+// Refuses a box of record arm `w` retagged at the narrower arm `a` it holds every field of, stored
+// alike, but does not extend by row: only a row that leads with `a`'s fields reads as `a`, and a
+// tag moved alone would be read as a heap the record is not (proposal `arm-lead`).
+function armLeadOwedFail(w: i32, a: i32) {
+  if a < 0 || !armWidensStoredAlike(w, a) { return 0 }
+  return emitFail(
+    "emitProgram: a union box holding a "
+      + tyToStr(w)
+      + " is delivered where the union holds it only as "
+      + tyToStr(a)
+      + ", and its record row does not begin with that arm's fields, so the box cannot be read as it",
+  )
+}
+
+// Whether record type `w` holds every field of record type `a`, each stored alike.
+function armWidensStoredAlike(w: i32, a: i32): boolean {
+  const x = if w >= 0 { tyAt(w) } else { null }
+  const y = if a >= 0 { tyAt(a) } else { null }
+  if !(x is TyObj) || !(y is TyObj) { return false }
+  let i = 0
+  while i < y.objFieldNames.length && i < y.objFieldTypes.length {
+    const j = objFieldIndexOf(x, y.objFieldNames[i])
+    if j < 0 || j >= x.objFieldTypes.length { return false }
+    if !fieldStorageEq(x.objFieldTypes[j], y.objFieldTypes[i]) { return false }
+    i = i + 1
+  }
+  return true
 }
 
 // `armRowsOfUnionTy` of union type `unionTy`, else the rows its arms' spellings name, read off
