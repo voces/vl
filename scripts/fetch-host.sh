@@ -2,6 +2,8 @@
 # Install the native host `scripts/vl-host/target/release/vl`: the prebuilt one publish-seed put on
 # `seed-latest` when it was built from these exact host sources, else a local `cargo build`.
 # Kind: seed
+# Siblings: scripts/fetch-seed.sh fetches the compiler seed (wasm) from the same release; this one fetches
+# the native host binary, whose freshness is a source hash, not a fixpoint.
 #
 #     scripts/fetch-host.sh            install (download when the source hash matches, else build)
 #     scripts/fetch-host.sh --hash     print the host source hash publish-seed publishes
