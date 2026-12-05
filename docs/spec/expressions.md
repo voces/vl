@@ -553,7 +553,10 @@ annotated `const` is one value of its annotation.
 
 <a id="e10-1"></a>**E10.1** Operands, arguments, list elements, map entries and object-literal fields are
 evaluated left to right, in the order they are written. This holds whatever order the
-values are stored in.
+values are stored in. A method call's receiver is its first operand: in `x.f(a)`, `x` is evaluated,
+and a variable `x` is read, before `a`. This holds for the storage operations the compiler
+provides (`push`, `set`, …) as for a declared method, so an argument that reassigns the receiver's
+variable does not change which value the call acts on.
 
 ```vl
 function t(s: string): i32 { print(s); return 1 }
@@ -563,8 +566,30 @@ print(t("x") + t("y") * t("w") + r.a)
 // prints z, a, x, y, w, 3 (one per line)
 ```
 
+```vl
+type P = { v: i32 }
+function show(self: P, n: i32): i32 { return self.v * 10 + n }
+let xs: i32[] = [1]
+const old = xs
+let p: P = { v: 1 }
+function f(): i32 {
+  xs = [7]
+  return 2
+}
+function g(): i32 {
+  p = { v: 5 }
+  return 3
+}
+xs.push(f())
+print(old.length)  // prints 2
+print(xs.length)   // prints 1
+print(p.show(g())) // prints 13
+```
+
 > Ruling: [DECISIONS.md §"Evaluation order is SOURCE order, for every expression list in
 > the language"](../../DECISIONS.md#evaluation-order-is-source-order-for-every-expression-list-in-the-language-2026-09-03--d1510-built) (2026-09-03, D1510).
+> The receiver as the first operand: coordinator ruling, 2026-12-05 (STACK S2c),
+> DECISIONS.md, "A method call's receiver is its first operand".
 
 <a id="e10-2"></a>**E10.2** A trap is not an observable effect for this rule. When two operands without side
 effects can both trap, either one may be the one that traps.
