@@ -765,6 +765,7 @@ lines read `-O hit`, `-O miss`, …. On by default; off under `VL_COMPILE_CACHE=
 | `VL_NO_COMPILE_CACHE=1` | no lookup and no store, even when enabled |
 | `VL_COMPILE_CACHE_MAX_MB=<n>` | prune target, default 4096 |
 | `VL_COMPILE_CACHE_TRACE=1` | one stderr line per lookup: `hit`, `miss`, `stored`, `verified`, `off (<why>)`, `rejected (corrupt result)` before the miss a damaged entry becomes |
+| `VL_COMPILE_CACHE_TRACE=log` | the same lines, each after its Unix second, appended to `<cache dir>/compile/trace.log` (stops at 16 MiB) instead of stderr, plus `MISMATCH result <key>` before a verify mismatch exits 71; `scripts/compile-cache-stats.sh` counts them per kind |
 | `VL_COMPILE_CACHE_VERIFY=1` | every hit also compiles cold; a difference exits **71** |
 | `VL_COMPILE_CACHE_VERIFY=sample:N` | 1 hit in N, chosen by the result key and the UTC day (`sample:N@<day>` fixes the day) |
 
