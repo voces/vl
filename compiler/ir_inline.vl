@@ -45,6 +45,7 @@ import {
   STrap,
   irFnBuiltOnce,
   irNodeNew,
+  irOutVarOf,
   irPushBodies,
   irRhsOpnds,
   irRowRepOf,
@@ -345,6 +346,7 @@ export function irInlineCalls(f: IrFn): i32 {
   if f.irAt < 0 || !f.irCallsLeaf { return 0 }
   ilDu = null
   ilSiteFn = -1
+  ilOutsFn = -1
   let n = 0
   const bodies: i32[][] = [f.irBody]
   // Whether the general rule may copy into each body: no value an arm yields, at any depth.
@@ -624,8 +626,8 @@ function oneModule(callAt: i32, callee: i32): boolean {
 }
 
 // Copies the call at `b[i]` of a leaf that reads a parameter twice, out of order or not at all,
-// where no `-O` follows: only when every argument is a parameter, a local or a constant, which
-// the copy may read as often as it likes; an argument temp may be staged, so the call stays.
+// where no `-O` follows: only when every argument is one the copy may read as often as it likes
+// (`freeRead`); a temp or a statement's value may be staged, so the call stays.
 function copyUnordered(
   f: IrFn,
   bd: IlBody,
@@ -637,11 +639,7 @@ function copyUnordered(
   // The inliner runs only where no `-O` follows or under the low-memory promise (`inlineOn`).
   if memLowFoldFits(0) { return false }
   for a in c.caArgs {
-    if a is OVar {
-      if a.ov < 0 || a.ov >= f.irVars.length || f.irVars[a.ov].vKind == "temp" {
-        return false
-      }
-    }
+    if !freeRead(f, a) { return false }
   }
   const list = bd.ibBefore[i] ?? []
   for v in ilReads[c.caCallee] ?? [] {
@@ -1220,10 +1218,26 @@ let ilSiteAt = -1
 // immediate, a string, or a parameter or local.
 function freeRead(f: IrFn, a: Opnd): boolean {
   if a is OVar {
-    return a.ov >= 0 && a.ov < f.irVars.length && f.irVars[a.ov].vKind != "temp"
+    if a.ov < 0 || a.ov >= f.irVars.length || f.irVars[a.ov].vKind == "temp" {
+      return false
+    }
+    // A statement's out-variable is its value on the stack, read once like a temp.
+    if ilOutsFn != f.irAt {
+      ilOutsFn = f.irAt
+      ilOuts = Map()
+      for n in f.irNodes {
+        const o = irOutVarOf(n)
+        if o >= 0 { ilOuts[o] = true }
+      }
+    }
+    return !(ilOuts[a.ov] ?? false)
   }
   return true
 }
+
+// The out-variables of the function `freeRead` last indexed.
+let ilOutsFn = -1
+let ilOuts: {[i32]: boolean} = Map()
 
 // Whether every field read among statements `b` of `g` finds its row once copied, marking in
 // `spill` each parameter whose argument's variable has no row of its own.
