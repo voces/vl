@@ -2671,7 +2671,8 @@ function memberBoxPasses(exprIx: i32, unionTy: i32, fnIx: i32): boolean {
 }
 
 // The tags of a box of union `sty` whose arm is wider than an arm of `unionTy` into `fromTags`,
-// and the arm of `unionTy` the rule assigns each into `toTags`.
+// and the arm of `unionTy` the rule assigns each into `toTags`. -1 where an arm holds its ruled
+// arm's fields alike but its row does not begin with them (proposal `arm-lead` step 5), else 0.
 export function wideRetagPairsOfTy(
   sty: i32,
   unionTy: i32,
@@ -2687,32 +2688,19 @@ export function wideRetagPairsOfTy(
   }
   const ta: i32[] = []
   unionArmRowsOfTy(unionTy, ta)
+  let refused = 0
   for vi in fa {
     if vi >= 0 && vi < uTags.length && !armsHoldHeap(ta, variantHeap(vi)) {
       const w = ruledRetagArmOf(vi, ta, unionTy)
       if w >= 0 && w < uTags.length {
         fromTags.push(uTags[vi])
         toTags.push(uTags[w])
-      } else if w == -1 && vi < uVarTyIx.length {
-        armLeadOwedFail(uVarTyIx[vi], recArmOf(uVarTyIx[vi], unionTy))
+      } else if w == -4 {
+        refused = -1
       }
     }
   }
-  return 0
-}
-
-// Refuses a box of record arm `w` retagged at the narrower arm `a` it holds every field of, stored
-// alike, but does not extend by row: only a row that leads with `a`'s fields reads as `a`, and a
-// tag moved alone would be read as a heap the record is not (proposal `arm-lead`).
-function armLeadOwedFail(w: i32, a: i32) {
-  if a < 0 || !armWidensStoredAlike(w, a) { return 0 }
-  return emitFail(
-    "emitProgram: a union box holding a "
-      + tyToStr(w)
-      + " is delivered where the union holds it only as "
-      + tyToStr(a)
-      + ", and its record row does not begin with that arm's fields, so the box cannot be read as it",
-  )
+  return refused
 }
 
 // Whether record type `w` holds every field of record type `a`, each stored alike.
@@ -4161,13 +4149,15 @@ function ruledRetagArmOf(vi: i32, ta: i32[], unionTy: i32): i32 {
   const st = if row >= 0 && row < sTyIx.length { sTyIx[row] } else { -1 }
   const w = ruledArmOfRow(row, st, ta, unionTy)
   if w == -2 { emitFail("emitProgram: " + misarmedText(st, row, unionTy)) }
+  // The ruled arm's fields all held alike but not as a row prefix: the delivery refuses it.
+  if w == -3 && armWidensStoredAlike(st, recArmOf(st, unionTy)) { return -4 }
   return w
 }
 
 // The arm among `arms` of `unionTy` a record of static type `st`, held at struct row `row`, is
 // boxed under: the arm the union's rule assigns `st` (`recArmOf`) where `row` extends that arm's
 // row; -2 where `row` extends another arm instead, so the box would answer by layout (D18089);
-// -1 where it extends none, so a copy builds the ruled arm, or where no arm takes it.
+// -3 where the ruled arm is among `arms` and `row` extends none; -1 where no arm takes it.
 export function ruledArmOfRow(
   row: i32,
   st: i32,
@@ -4180,7 +4170,7 @@ export function ruledArmOfRow(
   for t in arms {
     if t >= 0 && t < uTags.length && variantHeap(t) == h {
       if rowExtendsVariant(row, t) { return t }
-      return if deepestArmOfRow(row, arms) >= 0 { -2 } else { -1 }
+      return if deepestArmOfRow(row, arms) >= 0 { -2 } else { -3 }
     }
   }
   return -1
