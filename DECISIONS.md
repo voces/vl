@@ -15120,8 +15120,8 @@ complete-type pin), so the only joins are widening within a numeric kind and `nu
   of different types are refused (an `i32` then an `i64`, as `let x = a; x = b` is today); `null`
   joins in, per A-infer-null (`let x; if c { x = null } else { x = 1 }` is `i32 | null`). An integer
   and a float, or `i32` and `string`, are refused; a record follows the same rule. Why: one rule for
-  a binding's type wherever its first value comes from, and the reversible choice, since a cross-
-  kind union can be admitted later. The owner's (a) settled definite assignment against implicit
+  a binding's type wherever its first value comes from, and the reversible choice, since a
+  cross-kind union can be admitted later. The owner's (a) settled definite assignment against implicit
   `null`; the cross-kind detail is the coordinator's.
 - There is no implicit nullable: `null` is written, `let x = null` or `let x: T | null`.
 - A closure that captures `x` before `x` is definitely assigned is refused: the closure would read
