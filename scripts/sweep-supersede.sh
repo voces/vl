@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Which of a pull request's live Sweep runs to cancel (sweep.yml `supersede`). Pure: it reads the
 # rows and prints the decision, and the workflow makes the cancel calls.
+# Kind: ci
 #
 #   CURRENT=<the PR's head now> HEAD=<this run's head> RUN=<this run's id> \
 #   ACTION=<event action> LABEL=<event label> scripts/sweep-supersede.sh < rows
