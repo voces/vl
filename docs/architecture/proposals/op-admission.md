@@ -32,9 +32,11 @@ is DECISIONS.md, "Operator admission: the ten spec cells". Equality stays with
   union to `string` for member, index and walk; `strLitRecvAt` (`compiler/check_builtin_methods.vl`)
   also stamps the read so the emitter decodes the atom there; `strLitMethodRecvAt` does so for a
   built-in method only, a `self`-function taking the literal itself.
-- **The emitter's receiver read type:** `compiler/emit_ty_canon.vl:readContainerTyAt`, which maps a
-  literal or a literal union to its base through `litUnionBaseTy`; the IR builds such a receiver at
-  its string through `compiler/ir_build.vl:strPartAt`.
+- **The emitter's receiver read type:** `compiler/emit_ty_canon.vl:readContainerTyAt`, for the walk,
+  which maps a literal or a literal union to its base through `litUnionBaseTy`; index, built-in
+  method, order and template operands ask `compiler/emit_classify.vl:exprStrOperand`, a string or a
+  literal union's atom. The IR builds such a receiver at its string through
+  `compiler/ir_build.vl:strPartAt`.
 - **Readers so far:** the index arm and its pin floor (`indexFloorMsg`), the index operators'
   dispatch (`opIdxDeadRecv` and the three operator sites), and the `for` arm, both bindings.
 
@@ -65,8 +67,8 @@ Partial. Co-producers the mechanism has not yet absorbed, each with the step tha
 
 - Member reads over a union keep their own per-member arm (`checkMemberUnionTy`, "not on every
   member"): removed when member access joins `SOp`.
-- The emitter's other literal-atom readers (`exprIsLitAtom` callers outside `strPartAt`) decide
-  the atom's read for themselves: removed as each moves onto `readContainerTyAt`.
+- `exprStrOperand` and the other `exprIsLitAtom` callers outside `strPartAt` decide the atom's
+  read from its rep: removed as each moves onto `readContainerTyAt`.
 - Render, order, equality and key admission have their own predicates: removed as each joins `SOp`.
 
 ## Open questions
