@@ -13,6 +13,13 @@ import { mapShapeOfTyPeeled } from "./emit_union_atoms"
 // shape it cannot lower is a named miss, never a guess. It writes through the plain byte writers
 // into its own buffer and leaves the emitter's state as found.
 import { irEffectPure, irRhsEffect } from "./ir_effect"
+import {
+  STK_AT_USE,
+  STK_LOCAL,
+  STK_NONE,
+  STK_STACK,
+  stackifyShadow,
+} from "./ir_stackify"
 import { fnEnvIdxOf, readNarrowedBoxToNull } from "./emit_capture_frames"
 import {
   heapFits,
@@ -1193,6 +1200,7 @@ export function irLPlanRetry(why: string) {
 // changes anything (`retryPending`), the compiler faults with `fault`.
 function retryOrFault(fault: string) {
   if lwMiss != "" { return 0 }
+  lwRetryWhy = fault
   lwMiss = "stack-order retry"
   localRun()
   if !retryPending() {
@@ -1327,6 +1335,19 @@ function lwRowCheck(sub: i32, sup: i32, who: string) {
     lwRowFits.push("row fit: " + who)
   }
   return 0
+}
+
+// Where each temp of `f` waited in the lowering just done (`stackifyMarks`' marks).
+function lwTempMarks(f: IrFn): i32[] {
+  const out: i32[] = []
+  let v = 0
+  while v < f.irVars.length {
+    out.push(
+      if f.irVars[v].vKind != "temp" { STK_NONE } else if tempSlotOf(v) >= 0 { STK_LOCAL } else if v < lwStackVal.length && lwStackVal[v] { STK_STACK } else { STK_AT_USE },
+    )
+    v = v + 1
+  }
+  return out
 }
 
 // The `row fit` rows lowering has noted since the last take: a row a plan chose that the IR rep
@@ -1927,6 +1948,22 @@ function escalateRun() {
 
 // Whether a try left temps a legacy tail re-derived that no earlier try kept; each is marked kept
 // for the next try. The kept set only grows, so the tries end.
+// The order miss that asked for the try being lowered again, for `$VL_IR_SHADOW`.
+let lwRetryWhy = ""
+
+// `tempsRetry`, noting in `why` under `$VL_IR_SHADOW` what each retry moves.
+function tempsRetryWhy(why: string[]): boolean {
+  const tail = lwTempSkipped.length > 0
+  const order = lwFullFresh
+  const go = tempsRetry()
+  if go && gIrShadow == 1 {
+    if order { why.push("order: " + lwRetryWhy) }
+    if tail { why.push("a legacy tail re-reads a temp") }
+  }
+  lwRetryWhy = ""
+  return go
+}
+
 function tempsRetry(): boolean {
   let fresh = false
   for v in lwTempSkipped {
@@ -9622,13 +9659,20 @@ export function irLowerClaim(
   lwMarked = false
   lwFullFresh = false
   let got = entry(f, ctx)
-  while tempsRetry() {
+  let tries = 1
+  const why: string[] = []
+  while tempsRetryWhy(why) {
     if lwMarked { markStackStmts(f) }
     while dfeCallee.length > callees0 { dfeCallee.pop() }
     fbResetLazyFrame()
     got = entry(f, ctx)
+    tries = tries + 1
   }
   lwTempKept = []
+  if gIrShadow == 1 && lwMiss == "" {
+    for r in stackifyShadow(f, lwTempMarks(f), tries) { lwRowFits.push(r) }
+    for w in why { lwRowFits.push("stackify retry: " + w) }
+  }
   if gTestClaimRefusal == 2 {
     emitFail("emitProgram: test claim refusal after the body")
   }
