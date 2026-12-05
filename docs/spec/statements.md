@@ -77,13 +77,14 @@ const x   // refused: 'x' needs a type annotation or initializer
 every path before it is read.
 
 **[planned]** So may a `let` with no annotation. Its type comes from its assignments by the rule a
-reassignment follows ([S2.4](#s2-4)): each must fit the type the others give, widening only within a
-numeric kind (integer or float, as [types.md §T2.5](types.md#t2-5) uses it), with `null` joining in.
-Assignments of an integer and a float, or of `i32` and `string`, are refused. It is nullable only
-when `null` is assigned: a `let` is never implicitly `null`. A closure that captures it before it is
-definitely assigned is refused, since the closure would read it before its type is known; an
-annotated `let` keeps today's rule. It exists so that a value chosen by branches needs no annotation
-written ahead of it. The door is one-way: reversing it would refuse the example below.
+reassignment follows ([S2.4](#s2-4)): a literal adapts, widening as a literal-born `let` does
+([types.md §T2.5](types.md#t2-5)); a typed value pins the type; and `null` joins in. A literal
+integer and a literal float, two typed values of different types (an `i32` then an `i64`), or `i32`
+and `string`, are refused. It is nullable only when `null` is assigned: a `let` is never implicitly
+`null`. A closure that captures it before it is definitely assigned is refused, since the closure
+would read it before its type is known; an annotated `let` keeps today's rule. It exists so that a
+value chosen by branches needs no annotation written ahead of it. The door is one-way: reversing it
+would refuse the example below.
 
 ```vl
 function f(c: boolean): i32 {
@@ -422,8 +423,8 @@ for c in "ab".codePoints() {
 }
 ```
 
-> Ruling: owner 2026-10-04 (`docs/guide/strings-design.md`, "Code points: by iteration,
-> explicitly"), reaffirmed by the owner 2026-12-05, [DECISIONS.md §"`for c in s` over a string
+> Ruling: the strings design (`docs/guide/strings-design.md`, "Code points: by iteration,
+> explicitly"; owner 2026-10-04 on `s.codePoints()`), reaffirmed by the owner 2026-12-05, [DECISIONS.md §"`for c in s` over a string
 > stays"](../../DECISIONS.md#for-c-in-s-over-a-string-stays-owner-ruling-2026-12-05--s57) ("K, let's keep the functionality").
 
 <a id="s5-8"></a>**S5.8** A loop variable, and a binding declared in a loop body, is a new binding in each

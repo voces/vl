@@ -15114,14 +15114,15 @@ complete-type pin), so the only joins are widening within a numeric kind and `nu
 - An unannotated `let x` with no initialiser is allowed.
 - Reading `x` before every path has assigned it is a compile error.
 - `x`'s type is the join of its assignments.
-- **The reassignment rule (coordinator ruling, 2026-12-05).** Every assignment must fit the type
-  the others give, as a reassignment must (S2.4, the complete-type pin), widening only within a
-  numeric kind (integer or float, as T2.5 uses "kind"); `null` joins in, per A-infer-null, so
-  `let x; if c { x = null } else { x = 1 }` is `i32 | null`. An integer and a float, or `i32` and
-  `string`, are refused, as `let x = 0; x = 2.5` is; a record follows the reassignment rule too. Why: one rule for
-  a binding's type wherever its first value comes from, and the reversible choice, since a
-  cross-kind union can be admitted later. The owner's (a) settled definite assignment against
-  implicit `null`; the cross-kind detail is the coordinator's.
+- **The reassignment rule (coordinator rulings, 2026-12-05).** The assignments follow exactly
+  today's reassignment rule (S2.4, the complete-type pin): a literal adapts, widening within its
+  numeric kind as a literal-born `let` does (T2.5); a typed value pins the type, so two typed values
+  of different types are refused (an `i32` then an `i64`, as `let x = a; x = b` is today); `null`
+  joins in, per A-infer-null (`let x; if c { x = null } else { x = 1 }` is `i32 | null`). An integer
+  and a float, or `i32` and `string`, are refused; a record follows the same rule. Why: one rule for
+  a binding's type wherever its first value comes from, and the reversible choice, since a cross-
+  kind union can be admitted later. The owner's (a) settled definite assignment against implicit
+  `null`; the cross-kind detail is the coordinator's.
 - There is no implicit nullable: `null` is written, `let x = null` or `let x: T | null`.
 - A closure that captures `x` before `x` is definitely assigned is refused: the closure would read
   `x` before its type, the join of its assignments, is known. (An annotated `let x: T` keeps
@@ -15131,8 +15132,9 @@ Not built (D18524); it builds after the hole-inference generalisation.
 
 ## `for c in s` over a string stays (owner ruling, 2026-12-05) — S5.7
 
-**Ruled by the owner 2026-12-05**, reaffirming their 2026-10-04 design (`for cp in s` is the
-canonical loop; `docs/guide/strings-design.md`): "K, let's keep the functionality". Refusing the
+**Ruled by the owner 2026-12-05**, reaffirming the strings design (`for cp in s` is the canonical
+loop, `docs/guide/strings-design.md`; the owner ruled `s.codePoints()` the same walk on
+2026-10-04): "K, let's keep the functionality". Refusing the
 loop was considered the same day (D18525, withdrawn) and dropped: Go has the same split (`range`
 yields code points, `s[i]` a byte), removing the loop breaks existing programs, std included, and
 a future character type can fix the bare-`i32` element without touching the loop.
