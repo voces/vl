@@ -1,7 +1,15 @@
 import { testFault } from "./test_fault"
 import { irVerifyFault } from "./ir_verify_fault"
 import { irDce } from "./ir_dce"
-import { injectLitArm, injectRecArm, injectRecPlan } from "./ir_union"
+import {
+  injectLitArm,
+  injectRecArm,
+  injectRecPlan,
+  retagShadowBox,
+  retagShadowDelivery,
+  retagShadowHook,
+  retagShadowIsOn,
+} from "./ir_union"
 import { fnrepResultTyOf } from "./fnrep_state"
 import { fnPosHeader, fnPosHeaderOn, gInstShadow } from "./inst_src"
 import {
@@ -12859,6 +12867,31 @@ function coalDefaultHoldsAt(n: BinExpr, dst: i32): boolean {
 
 // legacy's own literal writers, which the IR does not share yet, so each is a named miss.
 function deliver(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
+  const o = deliverAt(b, ix, dst, dstTy)
+  if retagShadowIsOn() && ibMiss == "" && dst >= 0 && heldAsBox(irBOpRep(o)) {
+    retagShadowDelivery(
+      retagKey(o),
+      retagOpTy(o),
+      ix,
+      ibFnIx,
+      if dstTy >= 0 { dstTy } else { repTyOf(dst) },
+    )
+  }
+  return o
+}
+
+// The retag shadow's name for value `v` within this instance, or "" for no variable.
+function retagKey(v: Opnd): string {
+  return if v is OVar { i32ToStr(ibFnIx) + ":" + i32ToStr(v.ov) } else { "" }
+}
+
+// The IR type of value `v`, or -1 for no variable.
+function retagOpTy(v: Opnd): i32 {
+  return if v is OVar && v.ov >= 0 && v.ov < ib.irVars.length { ib.irVars[v.ov].vTy } else { -1 }
+}
+
+// `deliver`'s value, before the retag shadow compares it.
+function deliverAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   // A tagged set's value delivered into a union of function types is boxed per member (D17864).
   const boxTy = if dstTy >= 0 { dstTy } else if dst >= 0 { repTyOf(dst) } else { -1 }
   if tagBoxReady(ix, dst, boxTy) { return tagBoxDispatch(b, ix, dst, boxTy) }
@@ -13716,6 +13749,9 @@ function boxTempIn(
     return repTemp(b, { nnV: v, nnPay: false, nnAt: ix }, ix, dst)
   }
   let p = recRepPlan(b, holeBoxPlanOf(ix, uTy, ibFnIx), v, ix, uTy, at)
+  if retagShadowIsOn() && heldAsBox(irBOpRep(v)) {
+    retagShadowBox(p, retagKey(v), retagOpTy(v), ix, ibFnIx, uTy)
+  }
   // A call that never returns has no value to box: its temp takes the box's rep, its consumer's,
   // as legacy writes the call alone (`callIsNever`).
   if neverCallTempIn(b, v) {
@@ -18353,7 +18389,11 @@ function coerced(b: i32[], ix: i32, cell: boolean): Opnd {
   ) {
     return irBMiss("pre-path coercion retag rep")
   }
-  return irBLetTempTy(b, { cvV: v, cvAt: ix }, ix, rep, ty)
+  const o = irBLetTempTy(b, { cvV: v, cvAt: ix }, ix, rep, ty)
+  if ck == "mapRetag" && retagShadowIsOn() {
+    retagShadowHook(retagKey(o), retagOpTy(v), ix, ibFnIx)
+  }
+  return o
 }
 
 // The type coercion `ck` at `ix` delivers: a list copy's destination, a union of maps' one map

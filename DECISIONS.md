@@ -14955,3 +14955,34 @@ empty. The refusal names the union and asks for a binding annotated with the mem
   takes the first. It is the same question, and is left to a ruling of its own.
 
 **Ruled by** the coordinator (2026-12-04). The owner may overrule.
+
+## A union box's retag is decided by the delivery's two types, not by its rep (coordinator ruled, 2026-12-05) — UNION lane 6, U6c
+
+**The rule.** When a union value is delivered into another union type, the retag it owes is
+`unionRetagOf(source type, destination type)` in `compiler/ir_union.vl`. That covers:
+- each scalar member the destination holds only widened or narrowed;
+- each map member it holds only as another map;
+- each record arm it holds only under the rule's wider arm.
+
+The IR applies that one answer wherever it delivers. It replaces the checker's per-node retag rows
+(`recordWidenRetag`, `recordMapRetag`, applied by the `mapRetag` coercion) and the box plan's
+`retag`, `wideRetag`, `numRebox` and `narrowBox` arms.
+
+**Why types, not reps.** One box rep serves every union: `string | i32` and `string | i64` share it.
+So the IR's conversion step sees source rep equal to destination rep at exactly the deliveries
+that owe a retag, and a rep-keyed injection cannot decide it. Measured on master `2662876316`:
+- **Hook coverage.** The per-node rows fired at 60 nodes, 15 of which never reach the box plan.
+- **Box-plan rule.** At 28 of the 45 nodes that do reach it, the box plan's type rule
+  (`boxRetagArmsOfTys`) missed the retag the rows made: 18 map members and 10 literal-union members.
+
+Two owners with partial coverage each left a gap the other filled. One function of the type pair
+has no gap to fill.
+
+**Not taken.** Carrying member types in the box rep would make the retag rep-keyed. It is larger and
+crosses the rep work of another lane.
+
+**Order.** A report-only shadow first: it compares `unionRetagOf` with today's emitted pairs at every
+union delivery. The switch PR then applies the type-pair retag and deletes the per-node rows' coercion,
+the four box-plan arms and `deliveryRetagHas` with its readers.
+
+**Ruled by** the coordinator (2026-12-05). The owner may overrule.
