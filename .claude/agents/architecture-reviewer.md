@@ -37,7 +37,9 @@ command you ran and its output.
    - a fallback chain;
    - a reader that decides for itself what the producer already decided.
 
-   Grep the diff for new readers of the fact and check that each reads the producer.
+   Grep the diff for new readers of the fact and check that each reads the producer. Grade only
+   what the diff adds: a co-producer that already existed and that the change neither adds nor
+   extends is a page gap, not a FAIL here.
 3. **The prevented class is named.** The page's "Prevents by construction" names a class of
    defect, not a row. The change's own rows are evidence of the class, not the class itself.
 4. **No per-spelling arms.** The change adds no new case keyed on a syntactic spelling, a
@@ -99,11 +101,21 @@ List your findings, most severe first. Each finding:
 - quotes the evidence;
 - proposes the concrete fix (the sentence for the page, the arm to delete, the producer to read).
 
+Then a **PREDICTION** (required): where you expect the next defect row against this mechanism to
+come from. Name concrete spellings, positions or readers that the change leaves open, the
+neighbours of what it fixed. This line was the most predictive part of the review in calibration,
+so make it specific enough to write a probe from. The PR body quotes it; the author probes each
+neighbour and either shows it runs or files it.
+
 End with exactly one verdict:
 - **BY CONSTRUCTION**: every item passes.
-- **BY CONSTRUCTION WITH NOTED DEVIATIONS**: list each deviation and whether the page records it.
-- **PER-ROW**: the change fixes rows without making the invariant hold. Name the smallest change
-  that would make it hold.
+- **BY CONSTRUCTION WITH NOTED DEVIATIONS**: items 2 and 4 pass, and the only failures are in items
+  1, 3, 5 or 6 (naming, the class line, the page edit, the page contract). List each, with the
+  page edit owed. A staged migration that only moves readers onto the producer, or deletes arms or
+  producers and adds none, lands here when the page lists the co-producers it leaves and the step
+  that removes each.
+- **PER-ROW**: item 2 or item 4 fails. The diff adds a producer, a per-spelling arm, or a whitelist
+  entry. Name the smallest change that would make the invariant hold.
 
 If you find nothing, say what you checked. A review that reports silence without coverage cannot
 be told apart from one that did not look.
