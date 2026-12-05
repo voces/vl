@@ -9,8 +9,8 @@ section. Roadmap items reference these by their tag (e.g. A15, B14).
 _(Consolidated from ROADMAP.md, 2026-06-05.)_
 
 **Owner direction, standing (2026-12-05):** "Generally we can bias towards the non-trap door
-decisions easiest." Read as: when options are close, prefer the decision that is cheapest to
-reverse later.
+decisions easiest." The coordinator's reading: when options are close, prefer the decision that
+is cheapest to reverse later.
 
 ## Types & semantics
 
@@ -15054,11 +15054,12 @@ free function `lastIndexOf` takes `self: string`".
   built from"), extended to width.
 - Narrowing removes every arm assignable to `A`. After `if v is A { … } else { … }` over `A | B`,
   where `B` is `A` with more fields, the else branch has neither arm.
-- An arm made unreachable by an earlier, wider test draws a new hint, `is-arm-unreachable`: "this
-  arm is unreachable because an earlier `is` test removed every member it could match". So a
-  program tests the specific type first. `contained-arm-is-test` keeps its meaning, a test of a
-  type contained in another arm (coordinator ruling, 2026-12-05: one code, one meaning; a code
-  whose message changes meaning is the normalised-message trap).
+- An arm made unreachable by an earlier, wider test draws the owner's `dead-test` warning
+  (2026-11-12, §"AN IMPOSSIBLE TEST IS AN ERROR ONLY BY ITS DECLARED TYPES": a test impossible
+  only by flow), so a program tests the specific type first. `contained-arm-is-test` keeps its
+  meaning, a test of a type contained in another arm (coordinator, 2026-12-05: one code, one
+  meaning). (The coordinator first ruled a new hint code; spec review found `dead-test` already
+  covers the case at warning severity, and an owner ruling outranks a new code.)
 
 Why (the recommendation the owner took): every value that enters `A | B` then answers at least
 one test, so the fall-through is sound. Under (b), exact field sets, a `C = { x, z }` delivered to
@@ -15072,10 +15073,11 @@ Not built: today `is` answers by the arm a value entered at (D18523).
 majorities of a five-panelist debate the coordinator ran, and two premises of the entry
 "Single-instruction numeric operations are compiler intrinsics, spelled as bare free functions,
 and shadowable" (§"Memory, runtime & object model") that do not bind this plan. "A std function
-needs a body": once the intrinsics live in a module, std re-exports them with no body (today an
+needs a body": once the intrinsics live in a module, std re-exports or forwards to them (today an
 `export { sqrt }` with no `from` is refused). "VL has no overload resolution": still true for a
 plain call, since O1 chooses between same-named functions only at `x.f(…)`, but a re-export keeps
-the intrinsic's own width rule, so none is needed. (The premises' wording was corrected in spec
+the intrinsic's own width rule (a forwarding function keeps it through an open parameter), so
+none is needed. (The premises' wording was corrected in spec
 review, 2026-12-05.)
 
 1. **`print` stays ambient for now**, as the bootstrap output. **Owner direction (2026-12-05),
@@ -15092,7 +15094,8 @@ review, 2026-12-05.)
    in `vl:intrinsics` under its `__x__` name, the numeric ones that are plain-named today
    included; there is no second, plain-named intrinsics module. `std:math` gives the plain name
    by a renaming re-export if the language has one when the move lands, and otherwise by a
-   one-line forwarding function, which the inliner removes. Why: two homes for one floor double
+   one-line forwarding function, which `-O` inlines. (Spec review note: VL has a renaming
+   re-export today, `export { inc as plus } from "./a"`, modules.md M4.) Why: two homes for one floor double
    the surface the std-only restriction later has to close.
 4. **`Map` and `Set` stay ambient**, as type constructors. **`fromCodePoint` and
    `fromCodePoints` move to `std:str`.**
@@ -15102,12 +15105,37 @@ home-module build.
 
 ## An unannotated `let` with no initialiser is typed by definite assignment (owner ruling, 2026-12-05) — S2.3 (a), D18524
 
-**Ruled by the owner 2026-12-05: (a).** The owner's words: "We can def. just do a for now".
+**Ruled by the owner 2026-12-05: (a).** The owner's words: "We can def. just do a for now". It
+builds on A-definite-assign (§"Types & semantics": an uninitialised `let x` is non-null and
+definite-assignment-checked) and departs from A-infer-null's pin for this one form: an
+initialised `let` keeps its initialiser's type and a later store may not widen it, while a `let`
+with neither annotation nor initialiser takes the join of all its assignments.
 - An unannotated `let x` with no initialiser is allowed.
 - Reading `x` before every path has assigned it is a compile error.
 - `x`'s type is the join of its assignments.
 - There is no implicit nullable: `null` is written, `let x = null` or `let x: T | null`.
-- A closure that captures `x` before `x` is definitely assigned is refused.
+- A closure that captures `x` before `x` is definitely assigned is refused: the closure would read
+  `x` before its type, the join of its assignments, is known. (An annotated `let x: T` keeps
+  today's rule: the capture checks, and a read through it before assignment traps.)
 
 Not built (D18524); it builds after the hole-inference generalisation.
+
+## `for c in s` over a string is refused (coordinator ruling, 2026-12-05) — S5.7 (b), D18525
+
+**Ruled by the coordinator 2026-12-05: (b).** The owner, asked, replied "Up to you". `for c in s`
+over a `string` is refused, with a message naming `s.codePoints()` and `s.bytes()`.
+
+Why:
+- The loop picks an encoding silently: bytes, code units, code points or graphemes.
+- It disagrees with `s[i]`, which reads a byte, so on any non-ASCII string the two walk different
+  sequences.
+- The element is a bare `i32`.
+- The explicit spelling costs nothing once home modules make `s.codePoints()` work with no import.
+- It follows the owner's direction to bias towards the decision cheapest to reverse: refusing now
+  and admitting later breaks nothing, and the reverse breaks programs.
+
+Not built (D18525), low priority and parked behind the IR plan. The row lists the build
+preconditions: `for c in s.codePoints()` allocates no list, `s.bytes()` exists in `std:str`
+(reviewed by the `std-api-reviewer`), and every `for c in <string>` site in std, the compiler and
+scripts is migrated in the PR that adds the refusal.
 

@@ -437,9 +437,10 @@ print(f("ab")) // prints 2
 
 **[planned]** `x is A` holds of any record value assignable to `A`, extra fields included. Narrowing
 removes every arm assignable to `A`, so a union of `{ x }` and `{ x, y }` is told apart by testing
-the record with more fields first. An arm an earlier test already covers is never reached, and
-draws the `is-arm-unreachable` hint. It exists so that every value entering a union
-answers at least one test. The door is one-way: reversing it would change what `g(a1)` returns.
+the record with more fields first. An arm an earlier test already covers is never reached, and draws
+the `dead-test` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1)). It exists so that every value
+entering a union answers at least one test. The door is one-way: reversing it would change what
+`g(a1)` returns.
 
 ```vl
 // diverges: D18523
@@ -457,7 +458,7 @@ print(g(a1)) // prints 1
 > Ruling: owner 2026-12-05, OPEN-QUESTIONS Q2 (a), [DECISIONS.md §"`is A` holds of a record with
 > more fields than `A`"](../../DECISIONS.md#is-a-holds-of-a-record-with-more-fields-than-a-owner-ruling-2026-12-05--open-questions-q2-a-d18523).
 
-> Status: not built (D18523), and `is-arm-unreachable` does not exist yet. `is` answers by the arm a value entered at, so `g(a1)` prints `2`
+> Status: not built (D18523). `is` answers by the arm a value entered at, so `g(a1)` prints `2`
 > today: `a1` is `b`, which entered at the `B` arm.
 
 <a id="t3-5"></a>**T3.5** `A & B` is the type of a value that is both. `!T` is a negation type and may be

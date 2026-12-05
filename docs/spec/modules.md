@@ -373,7 +373,7 @@ supported way to reach what they do.
 **[planned]** The ambient set shrinks:
 - The float and integer intrinsics and the bit casts, 24 names, leave it when the `std:math`
   home-module redesign lands. `std:math` then gives each plain name over its `vl:intrinsics`
-  intrinsic, by a renaming re-export or a one-line forwarding function.
+  intrinsic, by a renaming re-export ([M4](#m4)) or a one-line forwarding function.
 - The compiler intrinsics move to a reserved module, `vl:intrinsics`, with the same `__name__`
   spelling; it is the one home of every intrinsic, the numeric ones included. Any module may import it, with no stability promise, until std offers trap or panic, raw
   memory and call-site operations; then only std may. `__callsite__` stays ambient, as a language

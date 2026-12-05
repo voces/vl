@@ -91,6 +91,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `unused-import` | warning | an imported name never used |
 | `duplicate-import` | warning | a name imported twice from one module |
 | `unreachable-code` | warning | a statement after `return`, `break` or a diverging branch |
+| `dead-test` | warning | an `is` test, `==` or `match` arm that flow alone makes impossible: an earlier test's or a write's narrowing, or an arm already covered |
 | `constant-condition` | warning | an `if` or `while` whose condition is a literal boolean that makes a branch dead |
 | `divide-by-zero` | warning | an integer `/` or `%` by a literal `0` (today, D18501; also beside the error when the dividend is constant, [D2.3](#d2-3)); a float `/` or `%` by a zero literal ([D6.3](#d6-3)) |
 | `range-inclusive-length` | warning | `0 to xs.length`, one step past the last index |
@@ -111,9 +112,6 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `float-list-as-vector` | hint | a 2-to-4-element float list used only at fixed indexes |
 | `shift-mask-is-logical-shift` | hint | `(x >> k) & mask` that is exactly `x >>> k` |
 | `inferred-export-param` | hint | an uncalled export's parameter type inferred from its body |
-
-**[planned]** `is-arm-unreachable` (hint): an `is` test or `match` arm that an earlier `is` test
-has left with no member it could match ([types.md §T3.4](types.md#t3-4), D18523).
 
 The set of findings may grow. A new finding is never an error, so it never refuses a
 program that was legal.

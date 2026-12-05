@@ -66,20 +66,24 @@ print(f(4)) // prints 8
 ```
 
 <a id="s2-2"></a>**S2.2** A binding's type is its annotation when it has one, and otherwise its initialiser's
-type. A binding with neither is refused.
+type. A `const` with neither is refused; a `let` with neither is typed by its assignments
+(**[planned]**, [S2.3](#s2-3)).
 
 ```vl
-let x
-x = 3   // refused: 'x' needs a type annotation or initializer
+const x   // refused: 'x' needs a type annotation or initializer
 ```
 
 <a id="s2-3"></a>**S2.3** A `let` with an annotation may omit its initialiser. It must then be assigned on
 every path before it is read.
 
-**[planned]** So may a `let` with no annotation. Its type is the join of its assignments, and it
-is nullable only when `null` is assigned: a `let` is never implicitly `null`. A closure that
-captures it before it is definitely assigned is refused. It exists so that a value chosen by
-branches needs no annotation written ahead of it.
+**[planned]** So may a `let` with no annotation. Its type is the join of all its assignments,
+unlike an initialised `let`, which a later store may not widen ([S2.4](#s2-4)). It is nullable
+only when `null` is assigned: a `let` is never implicitly `null`. A closure that captures it
+before it is definitely assigned is refused, since the closure would read it before its type is
+known; an annotated `let` keeps today's rule. It exists so that a value chosen by branches needs
+no annotation written ahead of it. The door is one-way: reversing it would refuse the example
+below. Whether a join across numeric kinds (`x = 0`, then `x = 2.5`) is refused, as [S2.4](#s2-4)'s store
+is, is not ruled.
 
 ```vl
 function f(c: boolean): i32 {
@@ -109,7 +113,8 @@ print(g(true)) // prints 1
 ```
 
 > Ruling: owner 2026-12-05 (a), [DECISIONS.md §"An unannotated `let` with no initialiser is typed
-> by definite assignment"](../../DECISIONS.md#an-unannotated-let-with-no-initialiser-is-typed-by-definite-assignment-owner-ruling-2026-12-05--s23-a-d18524) ("We can def. just do a for now").
+> by definite assignment"](../../DECISIONS.md#an-unannotated-let-with-no-initialiser-is-typed-by-definite-assignment-owner-ruling-2026-12-05--s23-a-d18524) ("We can def. just do a for now"); it builds on A-definite-assign and
+> departs from A-infer-null's pin for this form ([DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics)).
 
 > Status: an unannotated `let` with no initialiser is refused today, "'x' needs a type
 > annotation or initializer" (D18524).
@@ -399,13 +404,22 @@ print(m.length) // prints 0
 > Ruling: owner 2026-09-24 (a), [DECISIONS.md §"Deleting from a map while walking it is
 > defined, and behaves like JS `Map`"](../../DECISIONS.md#deleting-from-a-map-while-walking-it-is-defined-and-behaves-like-js-map-owner-ruling-2026-09-24--d2315) (D2315).
 
-<a id="s5-7"></a>**S5.7** `for c in s` over a `string` walks its code points, each an `i32`.
+<a id="s5-7"></a>**S5.7** **[planned]** `for c in s` over a `string` is refused, with a message naming
+`s.codePoints()` and `s.bytes()`. A string has no one element sequence: bytes, code units, code
+points and graphemes all differ, and `s[i]` reads a byte. The loop names the one it walks.
 
 ```vl
-for c in "ab" {
-  print(c) // prints 97, 98
+// diverges: D18525
+for c in "ab" { // refused: a string has no single element encoding
+  print(c)
 }
 ```
+
+> Ruling: coordinator 2026-12-05, (b), [DECISIONS.md §"`for c in s` over a string is refused"](../../DECISIONS.md#for-c-in-s-over-a-string-is-refused-coordinator-ruling-2026-12-05--s57-b-d18525);
+> the owner, asked, answered "Up to you".
+
+> Status: not built (D18525). Today `for c in s` walks code points, each an `i32`: `for c in "ab"`
+> prints `97` then `98`.
 
 <a id="s5-8"></a>**S5.8** A loop variable, and a binding declared in a loop body, is a new binding in each
 iteration. A closure created in one iteration keeps that iteration's value.
