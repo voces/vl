@@ -1168,18 +1168,18 @@ print(x!)   // refused: VL has no postfix `!` (non-null assertion)
 <a id="e17-1"></a>**E17.1** A function named by a quoted operator declares that operator for its
 receiver type: `function "+"(self: T, other: U): R`. The operators that can be declared are
 `[]` and `[]=` (index read and store) and `+`, `-`, `*`, `/`, `%`, `^`, `<`, `<=`, `>` and `>=`.
-Each takes `self` and one more parameter; `[]=` takes `self`, the index and the value. `self`
-is annotated with a `new` type whose base has no arithmetic of its own, a record or `v128`
-([types.md §T10.2](types.md#t10-2)), so that the type has one declaring module. A use `a + b`, `a[i]` or `a[i] = v` whose left operand has that
-type calls the declaration. Several declarations may share an operator, one per receiver type.
-An operator is found through its receiver's type, never by name, so a use needs no import of
-it. The door is one-way: withdrawing a declared operator would refuse every use of it.
+Each takes an annotated `self` and one more parameter; `[]=` takes `self`, the index and the
+value. A number's, a string's and a list's operators are the language's own, so a declaration
+for one is refused. Several declarations may share an operator, one per receiver type.
 
-Open question: whether a `new` type over a number may declare operators, and whether `other`
-may be another nominal type ([OPEN-QUESTIONS.md Q17](OPEN-QUESTIONS.md#q17)). Today a `new` type
-over a number keeps its base's arithmetic within the brand, a declaration on it is refused, and
-a declaration whose `other` is another nominal type checks clean but no use reaches it, since
-an operator does not mix two nominal types ([types.md §T10.2](types.md#t10-2)).
+A use `a + b`, `a[i]` or `a[i] = v` finds its declaration the way the method call `a.f(…)`
+finds `f` ([modules.md §M5.4](modules.md#m5-4)): among the declarations in scope, or those
+exported by the module that declares the named type `a`'s type was written through
+([types.md §T10.1](types.md#t10-1)). A value typed only structurally finds only the declarations
+in scope, and two in scope that both accept it are refused at the use as ambiguous. Inside a
+generic body, an operator on a type parameter is checked at each call's own type
+([types.md §T9.1](types.md#t9-1)). The door is one-way: withdrawing a declared operator would
+refuse every use of it.
 
 It exists so that a type can carry its own arithmetic, comparison or indexing, such as a vector's
 `+` or a view's `[]`.
@@ -1197,10 +1197,17 @@ print(a[10])         // prints 15
 ```
 
 ```vl
+type P = { x: i32 }
+function "+"(self: P, o: P): i32 { return self.x + o.x }
+const r = { x: 5 }
+print(r + r) // prints 10
+```
+
+```vl
 // file: money.vl
 export type Money = new { cents: i32 }
 export function mkMoney(c: i32): Money { const m: Money = { cents: c }; return m }
-function "+"(self: Money, other: Money): Money { return mkMoney(self.cents + other.cents) }
+export function "+"(self: Money, other: Money): Money { return mkMoney(self.cents + other.cents) }
 // file: main.vl
 import { mkMoney } from "./money"
 print((mkMoney(10) + mkMoney(20)).cents) // prints 30
@@ -1214,6 +1221,33 @@ print((a + a).x) // prints 3
 ```
 
 ```vl
+// file: a.vl
+export type P = { x: i32 }
+export function "+"(self: P, o: P): i32 { return 1 }
+export function pa(): P { return { x: 1 } }
+// file: b.vl
+export type Q = { x: i32 }
+export function "+"(self: Q, o: Q): i32 { return 2 }
+export function qb(): Q { return { x: 1 } }
+// file: main.vl
+import { pa } from "./a"
+import { qb } from "./b"
+print(pa() + pa()) // prints 1
+print(qb() + qb()) // prints 2
+// diverges: D18615
+```
+
+```vl
+type P = { x: i32 }
+type Q = { x: i32 }
+function "+"(self: P, o: P): i32 { return 1 }
+function "+"(self: Q, o: Q): i32 { return 2 }
+const r = { x: 5 }
+print(r + r)   // refused: ambiguous
+// diverges: D18615
+```
+
+```vl
 type V = new { x: i32 }
 function "&"(self: V, o: V): V { return o }   // refused: a quoted function name must be an operator
 ```
@@ -1223,28 +1257,28 @@ function "+"(self: i32, o: i32): i32 { return 0 }   // refused: operator `+` can
 print(1 + 2)
 ```
 
-> Why: The receiver type is an operator's dispatch key, so one symbol is declared once per type
-> and two newtypes over one structure can carry different operators. A structural record has no
-> single declaring module, since two modules may declare one shape under two names; refusing a
-> second declaration for one shape would need a whole-program check, so importing an unrelated
-> module could break a program that typed alone ([modules.md §M7.1](modules.md#m7-1)). A `new`
-> type gives the orphan rule one declaring module by construction. A declared operator is a direct call, not an indirect call through a function
-> stored in each value. The set is the arithmetic and ordering operators and indexing; `&`, `|`,
-> `~` and the shifts are integer bit operations ([E6.1](#e6-1)), which a record does not have.
+> Why: An operator is a method spelled as a symbol, so it is found by the one lookup methods use,
+> and a type needs no nominal identity to carry one. The named type a value was written through
+> picks the module to search, so two modules' operators for one shape never compete by import
+> order. A declared operator is a direct call, not an indirect call through a function stored in
+> each value.
 
-> Status: a structural record `self` is accepted, and two modules' declarations for one record
-> shape are chosen by import order (D18615). An un-annotated `self` is accepted and its receiver
-> inferred from the calls (D18611). The refusals name dispatch ("can never dispatch") rather than
-> the contract.
+> Status: a declared operator is visible to the whole program whether or not it is exported or
+> in scope, and two declarations for one record shape are chosen by declaration order, so the
+> D18615 examples above print 1 and run (D18615). An un-annotated `self` is accepted and its
+> receiver inferred from the calls (D18611). The refusals name dispatch ("can never dispatch")
+> rather than the contract.
 
-<a id="e17-2"></a>**E17.2** Only the module that declares a type declares its operators. An operator
-declaration whose `self` type is declared in another module is refused.
+Open question: whether a `new` type over a number keeps its base's arithmetic
+([OPEN-QUESTIONS.md Q17](OPEN-QUESTIONS.md#q17)). Today it does, within the brand, and an operator
+declared for it is refused.
 
-> Why: An operator needs no import, so it must have exactly one place to be declared. A `new`
-> type has one declaring module, so two modules can never declare one operator for one type, and
-> a reader finds a type's operators beside the type.
+<a id="e17-2"></a>**E17.2** An operator declared in a module other than the one declaring its receiver's
+type is reached only where it is in scope, as a method is ([modules.md §M5.4](modules.md#m5-4)): a
+module that neither declares nor imports it never calls it.
 
-> Status: an operator declared in another module is accepted and dispatches (D18610).
+> Why: It is [M5.4](modules.md#m5-4)'s rule, so an operator has exactly the reach a method of the same receiver
+> has, and a reader finds a type's operators beside the type or in the file's imports.
 
 <a id="e17-3"></a>**E17.3** `==` and `!=` cannot be declared. Every type compares by
 [E3.1](#e3-1).

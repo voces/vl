@@ -19,36 +19,33 @@ once programs use them ([std.md §STD2.3](std.md#std2-3)), so they are cheapest 
 comes after that, and lexical spelling last. A **blocked row** is an open inventory row
 whose fix takes a different shape under different options.
 
-### <a id="q17"></a>Q17. Operators on a `new` type over a number
+### <a id="q17"></a>Q17. Does a `new` type over a number keep its base's arithmetic?
 
 Raised by [expressions.md §E17.1](expressions.md#e17-1).
 
-**Today.** A brand `type T = new i64` inherits its base's arithmetic within the brand, so
-`Instant + Instant` is accepted and means nothing, and a declaration `function "+"(self: Instant,
-…)` is refused ("can never dispatch"). A declaration on a record `new` type whose `other` is
-another nominal type checks clean, and no use reaches it ("operator '+' mixes …").
+**Today.** A brand `type T = new i64` keeps its base's arithmetic within the brand, so
+`Instant + Instant` is accepted and means nothing, and an operator declared for it is refused
+("can never dispatch").
 
 ```vl
 type Instant = new i64
-type Duration = new i64
 const a = 1000 as Instant
 const b = 2000 as Instant
 print((a + b) as i64) // prints 3000
 ```
 
 **Options.**
-(a) A brand inherits no operators; arithmetic goes through functions or `as`. It breaks every
-brand that adds today (index and handle brands).
-(b) Opt-in declarations on a brand, with `other` free to be another brand:
-`function "+"(self: Instant, d: Duration): Instant`. A declared operator replaces the inherited
-one for that pair, and once a brand declares any `"+"`, an undeclared pair is refused.
-(c) Today's behaviour, with each module documenting its brand's gap.
+(a) A brand over a number keeps no arithmetic; a module that wants it declares the operators it
+means (E17), `function "+"(self: Instant, d: Duration): Instant`, and an undeclared pair is
+refused. It breaks every brand that adds today (index and handle brands) until they declare.
+(b) A brand keeps its base's arithmetic, and a declared operator replaces the inherited one for
+its pair; once a brand declares any `"+"`, an undeclared pair is refused.
+(c) Today's behaviour: a brand keeps its base's arithmetic and declares nothing.
 
-**Recommendation: (b).** It reuses the operator declarations E17 already has, so it needs no new
-syntax. It is additive, since a brand that declares nothing keeps today's behaviour, and it lets
-`std:date` spell `t + d` and `b - a` and refuse `a + b`. A design owes the interaction with
-compound assignment (`+=`), with the numeric intrinsics (`abs`, `min`, `max`), and how a
-cross-brand operator is found when neither operand's module is imported.
+**Recommendation: (b).** It is additive, since a brand that declares nothing keeps today's
+behaviour, and it lets `std:date` spell `t + d` and `b - a` and refuse `a + b`. A design owes
+the interaction with compound assignment (`+=`) and with the numeric intrinsics (`abs`, `min`,
+`max`).
 
 ## <a id="notes"></a>Notes
 
