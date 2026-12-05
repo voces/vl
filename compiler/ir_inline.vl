@@ -344,6 +344,7 @@ type IlCopy = {
 export function irInlineCalls(f: IrFn): i32 {
   if f.irAt < 0 || !f.irCallsLeaf { return 0 }
   ilDu = null
+  ilSiteFn = -1
   let n = 0
   const bodies: i32[][] = [f.irBody]
   // Whether the general rule may copy into each body: no value an arm yields, at any depth.
@@ -386,6 +387,9 @@ type IlBody = {
   ibDef: {[i32]: i32},
   ibBefore: {[i32]: i32[]},
   ibGone: {[i32]: boolean},
+  // By position, whether a temp defined before it is read after it (`heldAcross`), once indexed.
+  ibHeld: boolean[],
+  ibHeldOn: boolean,
 }
 
 // The body record of `b` of `f`, its lets indexed once.
@@ -397,7 +401,14 @@ function bodyOf(f: IrFn, b: i32[]): IlBody {
     if n is SLet { d[n.lDst] = j }
     j = j + 1
   }
-  return { ibB: b, ibDef: d, ibBefore: Map(), ibGone: Map() }
+  return {
+    ibB: b,
+    ibDef: d,
+    ibBefore: Map(),
+    ibGone: Map(),
+    ibHeld: [],
+    ibHeldOn: false,
+  }
 }
 
 // Copies the leaf calls of body `b` of `f` in place; answers how many. `open`: the general rule
@@ -415,7 +426,7 @@ function inlineBody(f: IrFn, b: i32[], open: boolean): i32 {
       if bd != null && inlineAt(f, bd, i) { n = n + 1 }
     } else if open && c != null && gen {
       if bd == null { bd = bodyOf(f, b) }
-      if bd != null && !heldAcross(f, bd, i, c) && genAt(f, bd, i) { n = n + 1 }
+      if bd != null && !heldAcross(f, bd, i) && genAt(f, bd, i) { n = n + 1 }
     }
     i = i + 1
   }
@@ -1118,38 +1129,69 @@ function genAt(f: IrFn, bd: IlBody, i: i32): boolean {
   return true
 }
 
-// Whether a temp defined before `b[i]` and not the call's argument is read at or after `b[i]`: a
-// value the lowering may hold on the stack across the call, which copied statements would bury.
-function heldAcross(f: IrFn, bd: IlBody, i: i32, c: RCall): boolean {
+// Whether a temp defined before `b[i]` is read after `b[i]`: a value the lowering may hold on the
+// stack across the call, which copied statements would bury.
+function heldAcross(f: IrFn, bd: IlBody, i: i32): boolean {
+  if !bd.ibHeldOn { heldIndex(f, bd) }
+  return i < bd.ibHeld.length && bd.ibHeld[i]
+}
+
+// Indexes `bd.ibHeld` in one pass: each let's temp is held from its definition to the body position
+// of its last read, and a position strictly inside such a span holds it. A call's own argument is
+// read at the call's position, so it never holds across that call.
+function heldIndex(f: IrFn, bd: IlBody) {
+  bd.ibHeldOn = true
+  const n = bd.ibB.length
+  // Spans open at a position and close past it, as counts per position.
+  const opens: i32[] = []
+  const closes: i32[] = []
+  let k = 0
+  while k <= n {
+    opens.push(0)
+    closes.push(0)
+    k = k + 1
+  }
   if ilDu == null { ilDu = irDuOf(f) }
   const du = ilDu
-  if du == null { return true }
-  const args: {[i32]: boolean} = Map()
-  for a in c.caArgs {
-    if a is OVar { args[a.ov] = true }
+  if du == null {
+    // No def-use: every position may hold a value.
+    while bd.ibHeld.length < n { bd.ibHeld.push(true) }
+    return 0
   }
   const at: {[i32]: i32} = Map()
   let j = 0
-  while j < bd.ibB.length {
+  while j < n {
     at[bd.ibB[j]] = j
     j = j + 1
   }
   j = 0
-  while j < i {
-    const n = f.irNodes[bd.ibB[j]]
-    if n is SLet {
-      if !(args[n.lDst] ?? false) {
-        for u in irDuUses(du, n.lDst) {
-          // The statement of this body the read sits in.
-          let top = u
-          while top >= 0 && !at.has(top) { top = irDuParent(du, top) }
-          if top < 0 || (at[top] ?? -1) >= i { return true }
-        }
+  while j < n {
+    const nd = f.irNodes[bd.ibB[j]]
+    if nd is SLet {
+      let last = j
+      for u in irDuUses(du, nd.lDst) {
+        // The statement of this body the read sits in; a read found nowhere holds to the end.
+        let top = u
+        while top >= 0 && !at.has(top) { top = irDuParent(du, top) }
+        const p = if top < 0 { n } else { at[top] ?? n }
+        if p > last { last = p }
+      }
+      if last > j + 1 {
+        opens[j + 1] = opens[j + 1] + 1
+        closes[last] = closes[last] + 1
       }
     }
     j = j + 1
   }
-  return false
+  // Position `i` is held when a span opened at or before it has not closed by it.
+  let live = 0
+  j = 0
+  while j < n {
+    live = live + opens[j] - closes[j]
+    bd.ibHeld.push(live > 0)
+    j = j + 1
+  }
+  return 0
 }
 
 // A source node of call `callId`'s module: its own, or, for a call the parse did not write (an
@@ -1157,11 +1199,22 @@ function heldAcross(f: IrFn, bd: IlBody, i: i32, c: RCall): boolean {
 function callSiteAt(f: IrFn, callId: i32): i32 {
   const at = f.irNodeAt[callId]
   if ufcsModOfNode(at) >= 0 { return at }
-  for k in f.irNodeAt {
-    if ufcsModOfNode(k) >= 0 { return k }
+  if ilSiteFn != f.irAt {
+    ilSiteFn = f.irAt
+    ilSiteAt = at
+    for k in f.irNodeAt {
+      if ufcsModOfNode(k) >= 0 {
+        ilSiteAt = k
+        break
+      }
+    }
   }
-  return at
+  return ilSiteAt
 }
+
+// `callSiteAt`'s answer for the function it last searched, so a search runs once per function.
+let ilSiteFn = -1
+let ilSiteAt = -1
 
 // Whether caller operand `a` of `f` reads the same value however often a copy reads it: an
 // immediate, a string, or a parameter or local.
