@@ -3,8 +3,9 @@
 Decisions where the **rationale isn't recoverable from the code**.
 Implementation detail lives in the code, git history, and `docs/`; this file is
 the "why we chose X over Y." Keep entries terse (≈2–4 lines) — the decision and
-rationale, not a code walkthrough. Append new entries under the relevant
-section. Roadmap items reference these by their tag (e.g. A15, B14).
+rationale, not a code walkthrough. A new entry goes in its own
+`decisions.d/<slug>.md`, never here; the orchestrator folds it in (`decisions.d/README.md`;
+coordinator ruling, 2026-12-05). Roadmap items reference these by their tag (e.g. A15, B14).
 
 _(Consolidated from ROADMAP.md, 2026-06-05.)_
 

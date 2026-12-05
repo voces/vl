@@ -23,6 +23,9 @@ d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 mkdir -p "$d/host"
 cp "$vl" "$d/host/vl"
 cp "$seed" "$d/host/seed.wasm"
+# A copied host has no checkout to find its command-line seed in; `--compiler` does not reach it
+# (D18409), so name it here.
+export VL_COMPILER_WASM="$d/host/seed.wasm"
 # GitHub answers `unknown` for a minute or two after master moves: ask again, 15 s apart.
 for try in 1 2 3 4 5 6; do
   read -r sha state < <(gh api "repos/voces/vl/pulls/$pr" -q '.head.sha + " " + .mergeable_state')
