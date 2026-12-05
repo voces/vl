@@ -140,7 +140,13 @@ export function rewrite(file: string, text: string, ids: Map<string, Set<string>
   }).join("\n");
   return mapProse(text, (prose) => {
     // DECISIONS citations first: their titles hold code spans.
-    prose = prose.replace(new RegExp(`${LINK}|${DEC}`, "g"), (m, title) => {
+    // A DECISIONS link already written is re-pointed when its heading's slug has moved.
+    const linked = String.raw`\[(${DEC})\]\(\.\./\.\./DECISIONS\.md#[^)]*\)`;
+    prose = prose.replace(new RegExp(`${linked}|${LINK}|${DEC}`, "g"), (m, cite, linkedTitle, title) => {
+      if (cite) {
+        const slug = decisionsSlug(heads, linkedTitle);
+        return slug ? `[${cite}](${DECISIONS}#${slug})` : m;
+      }
       if (!title) return m;
       const slug = decisionsSlug(heads, title);
       return slug ? `[${m}](${DECISIONS}#${slug})` : m;
