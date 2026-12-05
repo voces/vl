@@ -277,7 +277,7 @@ consumer filed the need (sunpa asked for `log` by name), so `logF64`/`logF32` ar
 bounded version first, stated explicitly in the doc comment** (matching `std:fmt`'s "no radix
 but ten" precedent for an honestly-scoped v1), since none of the three filed consumer needs
 require unbounded-magnitude trig arguments — a full reduction is a clean additive follow-up,
-never a breaking one, if a fourth consumer needs it. **Superseded by the build (D3476):** full range shipped, so there is no bounded v1.
+never a breaking one, if a fourth consumer needs it. The full range shipped (D3476); there is no bounded v1.
 
 **O4 — Should `TAU` (`2π`) ship alongside `PI`?** sunsuz's own bearing code divides by `TAU`
 (`~/sunsuz/src/world/coast.ts`: `Math.atan2(-y, x) / TAU + 0.5`). → **Recommend deferring** —

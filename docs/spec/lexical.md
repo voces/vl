@@ -17,12 +17,10 @@ const café = 1   // refused: Unexpected character 'é'
 <a id="l2-1"></a>**L2.1** `//` starts a comment that runs to the end of the line. `///` starts a doc comment,
 which attaches to the declaration that follows it (`docs/guide/doc-comments.md`).
 
-```vl
+```vl layout
 /// adds one
-function inc(x: i32): i32 {
-  return x + 1 // trailing comment
-}
-print(inc(1)) // prints 2
+function inc(x: i32): i32 { return x + 1 }   // trailing comment
+print(inc(1))                         // prints 2
 ```
 
 <a id="l2-2"></a>**L2.2** There are no block comments: VL has one comment form. `/*` is refused, with a message
@@ -35,7 +33,8 @@ saying to start each line with `//`.
 /* block */   // refused: VL has no block comments; start each line with `//`
 ```
 
-> Ruling: coordinator 2026-12-05 ([DECISIONS.md §"OPEN-QUESTIONS batch 2: four spec questions"](../../DECISIONS.md#open-questions-batch-2-four-spec-questions-coordinator-rulings-2026-12-05), Q1 (a)).
+> Why: One comment form keeps `vl fmt`, `///` doc comments and the comment lints simple, and every
+> line tokenises out of context, as in Zig.
 
 ## 3. Identifiers and keywords
 
@@ -78,46 +77,71 @@ print(r.readonly) // prints 3
 
 ## 4. Statement separation
 
-<a id="l4-1"></a>**L4.1** A statement ends at a newline or at `;`. The two are equivalent.
+<a id="l4-1"></a>**L4.1** A `;` always ends a statement. A newline ends one unless the next line continues it
+([L4.2](#l4-2), [L4.3](#l4-3)). Neither is required: a statement also ends where the next token cannot
+continue it, so statements may abut on one line. Most languages need a `;` between two statements
+on one line (Swift, Kotlin, JavaScript, Rust, Zig); VL does not. Allowing abutment is one-way:
+requiring a separator later would refuse `let a = 1 let b = 2`.
 
-```vl
-let a = 1 // prints 3
-let b = 2; print(a + b)
+```vl layout
+let a = 1; let b = 2; print(a + b)   // prints 3
 ```
+
+```vl layout
+let a = 1 let b = 2
+print(a + b) // prints 3
+```
+
+A token that can continue the statement does: `-2` after `1` is a subtraction, not a new statement.
+
+```vl layout
+const a = 1 -2
+print(a) // prints -1
+```
+
+> Why: a newline carries meaning only where leaving it out would be ambiguous, so the author
+> never has to separate statements that cannot be read as one.
 
 <a id="l4-2"></a>**L4.2** A newline does not end an expression when the next line begins with a token that
 cannot begin an expression: a binary operator other than `-`, `.`, or `?.`. The line
 continues the previous expression.
 
-```vl
-const a = 1 + 2
-const s = "abc".length
-print(a + s) // prints 6
+```vl layout
+const a = 1
+  + 2
+const s = "abc"
+  .length
+print(a + s)   // prints 6
 ```
 
-> Ruling: owner 2026-09-02, [DECISIONS.md §"A leading `.` on a new line continues the chain"](../../DECISIONS.md#a-leading--on-a-new-line-continues-the-chain-owner-2026-09-02);
-> owner 2026-09-04 ("B"), §"A line beginning with a token that cannot start an expression
-> continues the previous expression".
+> Why: The continuing tokens are exactly those that can never begin an expression, so every line
+> they join was a parse error before and no program changes meaning, while a long chain or condition
+> can break across lines. `!`, `(`, `[`, `{`, an identifier and a literal can each begin a
+> statement, so a line starting with one does not continue.
 
 <a id="l4-3"></a>**L4.3** A line beginning with `-` continues the previous expression only when whitespace
 follows the `-`. A `-` touching its operand starts a new statement.
 
-```vl
+```vl layout
 function f(): i32 {
-  const a = 10 - 2 // binary: a is 8
-  return -a        // a new statement
+  const a = 10
+    - 2          // binary: a is 8
+  return -a             // a new statement, the block's value
 }
-print(f()) // prints -8
+print(f())       // prints -8
 ```
 
-> Ruling: owner 2026-10-05 (sunpa SP-040), [DECISIONS.md §"A line-leading `-` continues only
-> when whitespace follows it"](../../DECISIONS.md#a-line-leading---continues-only-when-whitespace-follows-it-d3698-2026-10-05) (D3698).
+> Why: A `-x` line is a legal statement, and a block's last statement is its value, so continuing on
+> every leading `-` would silently turn `f()` then `-x` into a subtraction. Spacing tells the two
+> apart: nobody writes a negation as `- x`, and nobody writes a broken subtraction as `-x`, and
+> Swift and Scala 3 decide the same way.
 
 <a id="l4-4"></a>**L4.4** Inside an open `(`, `[` or object-literal `{`, a newline before a binary operator
 is whitespace.
 
-> Ruling: [DECISIONS.md §"Newlines inside brackets are whitespace before a binary operator"](../../DECISIONS.md#newlines-inside-brackets-are-whitespace-before-a-binary-operator-d1581-2026-09-04)
-> (D1581).
+> Why: Inside an open bracket no statement can end and a newline never separates elements, so
+> reading a newline before a binary operator as whitespace reinterprets no legal program. A `{ }`
+> block inside the bracket holds statements again, so the rule stops there.
 
 ## 5. Numeric literals
 
@@ -173,6 +197,9 @@ const t = "joined \
 print(t) // prints joined here
 ```
 
+> Why: The line-continuation rule is Rust's: a long literal can be laid out with the code that holds
+> it without the layout becoming part of the string.
+
 <a id="l7-2"></a>**L7.2** The escapes are `\n \t \r \\ \" \' \0 \b \f \v`, `\xHH`, `\uHHHH` and `\u{H…}`
 (one to six hex digits, at most `0x10FFFF`). Any other character after `\` is refused.
 
@@ -189,7 +216,9 @@ print("a\{x}b")        // prints a3b
 print("${x} costs $5") // prints ${x} costs $5
 ```
 
-> Ruling: owner 2026-09-01, [DECISIONS.md §"ONE hole syntax, `\{expr}`"](../../DECISIONS.md#one-hole-syntax-expr-in-both-quoted-forms--the-trigger-lives-in-the-escape-namespace-owner-2026-09-01-ok-do-).
+> Why: The hole trigger lives in the escape namespace, as Swift's does: `\{` is otherwise an invalid
+> escape, so holes change the meaning of no other string, and `{` and `$` stay ordinary characters
+> that no JSON or format literal has to escape.
 
 <a id="l7-3a"></a>**L7.3a** A hole renders a `string` as itself, and every numeric primitive (`i32`, `i64`,
 `f32`, `f64`) and `boolean` through `std:fmt`, whatever the file imports or declares. A hole over a declared record, newtype or
@@ -207,10 +236,10 @@ const x: f32 = 2.5
 print("x=\{x}") // prints x=2.5
 ```
 
-> Ruling: coordinator 2026-12-05, every numeric primitive renders in a hole, `f32` included.
-
-> Ruling: coordinator 2026-12-03, [DECISIONS.md §"An interpolation hole over a user type calls
-> the type's home renderer"](../../DECISIONS.md#an-interpolation-hole-over-a-user-type-calls-the-types-home-renderer-coordinator-ruled-2026-12-03).
+> Why: A literal's meaning must not depend on the file's imports, so a hole is not resolved like a
+> call: a primitive renders through `std:fmt`, and a user type through the renderer in its declaring
+> module, which is unique program-wide. A `toString(self: T)` elsewhere serves that file's method
+> calls, never a hole, so an import or a local function cannot change a message.
 
 <a id="l7-3b"></a>**L7.3b** A float renders, in a hole or through `print`, as the shortest decimal that reads back
 as the same value at its own width: an `f32` at `f32`, an `f64` at `f64`. Rendered text is
@@ -220,12 +249,14 @@ observable output, so this rule is one-way.
 print(0.1 as f32) // prints 0.1
 ```
 
-> Ruling: coordinator 2026-12-05, after the owner's `print(0.1 as f32)`.
+> Why: Rendering an `f32` at `f64` width would print `0.10000000149011612` for a value written
+> `0.1`. The shortest decimal that reads back at the value's own width is the text the author wrote,
+> and it still round-trips.
 
 <a id="l7-4"></a>**L7.4** A backtick is not a string delimiter and is refused.
 
-> Ruling: owner 2026-09-06, open-rulings.md §backtick-strings-second-form. VL has one string
-> form, which may span lines.
+> Why: A backtick literal added nothing but a literal newline, which `"…"` holds, so VL has one
+> string form and one string grammar.
 
 ## 8. Labels
 
@@ -241,8 +272,9 @@ let n = 0
 print(n) // prints 3
 ```
 
-> Ruling: owner 2026-09-30, [DECISIONS.md §"A label is `@name`, and `{ name: … }` is always an
-> object"](../../DECISIONS.md#a-label-is-name-and--name---is-always-an-object-owner-ruling-2026-09-30--d3374) (D3374).
+> Why: With `name:` as a label, `{ a: { b } }` needs a rule to tell a label from an object field,
+> and every such rule misreads some program. `@` is otherwise unused (`'` is VL's character quote),
+> so a label is lexically distinct and `{ name: … }` is always an object literal.
 
 ## 9. Operators and punctuation
 
@@ -265,7 +297,8 @@ with a space between is refused, as `= =` is.
 const f = (x: i32): i32 = > x + 1   // refused: expected an expression but found `>`
 ```
 
-> Ruling: coordinator 2026-12-05 ([DECISIONS.md §"OPEN-QUESTIONS batch 2: four spec questions"](../../DECISIONS.md#open-questions-batch-2-four-spec-questions-coordinator-rulings-2026-12-05), Q6 (a)).
+> Why: Every other multi-character operator is one token, so `=>` is one too, and a space inside it
+> is refused as it is inside `==`.
 
 <a id="l9-2"></a>**L9.2** `===` and `!==` are reference identity ([expressions.md §E3.4](expressions.md#e3-4)).
 
@@ -276,5 +309,5 @@ print(a === b) // prints false
 print(a === a) // prints true
 ```
 
-> Ruling: owner 2026-09-01, [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "Referential identity is
-> `===`/`!==`"; built 2026-11-14 (D15975).
+> Why: `==` compares values, so asking whether two names hold the same object needs its own
+> operator, and `===` is the spelling JavaScript and Kotlin readers already know.

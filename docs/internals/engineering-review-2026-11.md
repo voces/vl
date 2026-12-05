@@ -290,7 +290,7 @@ then polices what the representation incentivises.
 - std conventions are mostly consistent; `IoResult = IoError | null` inverts the "null is absence"
   reading used everywhere else.
 - The spec is well formed (numbered rules, status markers) but specifies inference only by example,
-  has no grammar, and is tied to no test. `DECISIONS.md` is 11,905 lines under a header asking for
+  has no grammar, and is tied to no test. The decision log is 11,905 lines under a header asking for
   2–4 line entries.
 
 ### 4.7 Tests, tooling and process
@@ -373,8 +373,7 @@ reviewer estimates 15–25k lines). With it, **freeze exports at the module boun
 types and layouts are inferred from its own module alone, which reverses the ruling behind the
 `half()` result in §3.1. No annotation is required of the user; `vl` can print the inferred
 signature. This is the precondition for separate compilation, a query-based LSP and a specifiable
-inference algorithm. It is an owner ruling: **decided 2026-11-15, yes** (DECISIONS.md, "Exports are
-frozen at the module boundary").
+inference algorithm. It is an owner ruling: **decided 2026-11-15, yes**.
 
 **L3. Decide the representation of width subtyping.** Recommended: treat a record-typed parameter as
 row-polymorphic and monomorphize per concrete row (the "wider rows" machinery exists and keeps direct
@@ -428,7 +427,7 @@ seed hash in git and document a replayable chain from `seed-v0`.
 13. **Make the LSP cancellable**: latest-wins queue, a diagnostics debounce, and a latency test over
     the compiler graph.
 14. **Archive the docs**: fold refactor notes monthly, move closed inventory rows out of the working
-    tree, split `DECISIONS.md` into language rulings and implementation notes, and write a short
+    tree, split the decision log into language rulings and implementation notes, and write a short
     human `CONTRIBUTING.md` with a glossary.
 
 ### Small

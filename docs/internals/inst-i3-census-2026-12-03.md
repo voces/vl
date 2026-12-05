@@ -2,7 +2,7 @@
 
 INST-7. Before any I3 code is written, this census names the populations the review's §6 risk row for I3 says to name
 ([soundness review](soundness-architecture-review-2026-11-30.md) §5.1 lane 4, §6). The
-coordinator ruled I3 census-first (DECISIONS.md, "INST I3 starts with a census"). The ruling also set a
+coordinator ruled I3 census-first. The ruling also set a
 stop condition: stop and report if a risk population is larger than about 10 programs, or if any
 instance's type cannot be expressed by the template.
 

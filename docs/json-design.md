@@ -825,7 +825,7 @@ measurements):
 2. ~~**`f64 → i32` off the wire** — (1) ship `asExactI32`/`asExactI64` (`: i32 | null`) in
    `std:fmt` beside `parseI32`: **yes**, with the `std-api-reviewer` pass. (2) What
    `f64 as i32` does out of range — trap (today), **saturate** (Rust; `i32.trunc_sat_f64_s`,
-   NaN → 0), or wrap (JS `|0`). A language ruling for `DECISIONS.md`, on every consumer's
+   NaN → 0), or wrap (JS `|0`). A language ruling, on every consumer's
    path.~~ **RULED 2026-09-02 (owner): NO helper — the language does it.** The owner's
    question was "isn't this just `as?`", and it is: a numeric `as` to an INTEGER target is
    **exact-or-fail under the trio** — `p as? i32` is `i32 | null` (`null` on a fraction,
@@ -833,11 +833,11 @@ measurements):
    target rounds and never fails; truncation is spelled `trunc(p) as! i32`. That dissolves
    (2) — out of range is a FAILURE, not a trap/saturate/wrap choice — and makes (1) a std
    name for something the operator already means. The ignored suffix on a numeric cast is
-   D1041 and the build item is in ROADMAP §Next; DECISIONS.md §"Numeric `as` to an INTEGER
-   target is exact-or-fail under the trio" has the survey and the cost.
+   D1041 and the build item is in ROADMAP §Next; the rule is
+   [spec E8.1](spec/expressions.md#e8-1).
 3. ~~**`string | "err"`** (D1024's question) — **collapse** the subsumed
    literal into its base (TypeScript's rule; a hint says the arm is inert), or keep it as
-   a distinguishable arm. A language ruling for `DECISIONS.md`; nothing in this module
+   a distinguishable arm. A language ruling; nothing in this module
    spells either.~~ **RULED 2026-09-02 (owner): collapse.** A union is a set of values and
    an arm that adds none adds no arm — decided per arm, after flattening, through aliases:
    `string | "err"` is `string`, `Name | "err"` is `Name`, `Json | "err"` is `Json`, and
@@ -845,7 +845,7 @@ measurements):
    `x is "err"` is a value test everywhere. Two non-blocking hints (at the written spelling;
    at an `is <literal>` whose operand collapsed). For this module the consequence is the one
    it already lives by: a `Json` can be `null` and can be `"err"`, so only a STRUCT arm
-   (`JsonError`) can carry a failure. DECISIONS.md §"A subsumed literal arm COLLAPSES";
+   (`JsonError`) can carry a failure. [spec T3.1](spec/types.md#t3-1);
    D1024 closes in canon; the generic-instantiation refusal it shared a table with is D1042.
 
 Everything else the three critiques raised is either taken (§1–§2 above, each marked

@@ -10,7 +10,7 @@ An example's `// warns:`, `// info:` or `// hint:` comment quotes the start of t
 
 A migration note, the tail of a message that names a removed or renamed spelling ("is not a
 builtin any more", "was renamed to"), is not normative: every one is removed at v1, and the spec
-quotes a refusal without it ([DECISIONS.md §"Migration notes are removed at v1"](../../DECISIONS.md#migration-notes-are-removed-at-v1-owner-ruling-2026-12-05)).
+quotes a refusal without it.
 
 ## <a id="d1"></a>D1. Severities
 
@@ -56,6 +56,10 @@ names the earliest stage that failed: `(parse error)` or `(type error)`.
 const a = (1             // refused: expected `)` but found end of input
 ```
 
+> Why: Recovery never guesses, because a second message anchored on a position derived from the
+> first mistake, or a type error about tokens the parser invented or dropped, would describe a
+> program nobody wrote.
+
 <a id="d2-3"></a>**D2.3** A constant expression is computed when the program is checked. One that has no
 value is an error, not a trap.
 
@@ -69,10 +73,9 @@ after `vl check` has accepted the program, at build time, is a compiler defect a
 rule of the language: either the program is legal and must build, or it is illegal and
 `vl check` owed the error.
 
-> Source: `docs/guide/soundness.md`: "if a program type-checks (zero ERROR diagnostics),
-> then no operation will ever see a value of the wrong type at runtime". DECISIONS.md
-> applies the bar's two clauses (soundness, and no capability refusals) without a section
-> of its own, for example §"Array covariance over ALIASING lists".
+> Why: The promise of a check is that a program with no error never sees a value of the wrong
+> type at run time and is never refused for something the compiler cannot yet do. A refusal at
+> build time would break the second half, so it is a defect to fix, not a rule.
 
 > Status: the compiler has known build-time refusals of check-clean programs, each filed
 > as an inventory row. `vl check --codegen` also runs the build and reports these.
@@ -96,7 +99,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `divide-by-zero` | warning | an integer `/` or `%` by a literal `0` (today, D18501; also beside the error when the dividend is constant, [D2.3](#d2-3)); a float `/` or `%` by a zero literal ([D6.3](#d6-3)) |
 | `range-inclusive-length` | warning | `0 to xs.length`, one step past the last index |
 | `unconditional-recursion` | warning | a function every path of which calls itself again |
-| `unused-pure-expression` | warning | a value computed and dropped, not the last statement of its block |
+| `unused-pure-expression` | warning | a value computed and dropped: a statement that is not the last of its block, or the last statement of a block whose value is discarded (an `if` statement's arm, a loop body), recursively (today an `if` or loop that is itself the last statement of its block or program is not walked, D18608) |
 | `discarded-tail-value` | warning | a pure expression left at the tail of a function's block body, its value discarded ([expressions.md §E13.1](expressions.md#e13-1)) |
 | `shadowed-local` | warning | a block-scoped binding hiding one of the same function |
 | `shadowed-function` | warning | a binding hiding a function the same function calls above it |
@@ -112,6 +115,9 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `float-list-as-vector` | hint | a 2-to-4-element float list used only at fixed indexes |
 | `shift-mask-is-logical-shift` | hint | `(x >> k) & mask` that is exactly `x >>> k` |
 | `inferred-export-param` | hint | an uncalled export's parameter type inferred from its body |
+
+> Why: An `is` test that can never match is a warning, not an error, because element types are
+> inferred from writes anywhere, so an error at the test would surface far from its cause.
 
 The set of findings may grow. A new finding is never an error, so it never refuses a
 program that was legal.
@@ -205,8 +211,12 @@ edit that would stop the file building.
 | `vl test` | every selected test passed | some test failed | usage error | |
 | `vl fmt` | already formatted, or formatted | `--check` found a file to format | input that does not parse or cannot be read, or a usage error | 3: the formatter's own output failed to parse |
 
-Every command exits 70 when the compiler itself trapped or emitted a module the engine
-refuses as invalid. Either is a compiler defect.
+Every command exits 70 when the compiler itself trapped, emitted a module the engine
+refuses as invalid, or refused a program after `vl check` accepted it ([D2.4](#d2-4)). Each is a
+compiler defect.
+
+> Status: a refusal after `vl check` accepted the program exits 1 under `vl run`, `vl build` and
+> `vl check --codegen` (D18605).
 
 > Status: `vl build` ignores an unknown flag and exits 0, though it exits 2 with no input
 > file (D4100); `vl check` and `vl run`
@@ -241,8 +251,9 @@ print(f(4, 0)) // traps: integer divide by zero
 Expected absence is a value, not a trap: a lookup that can miss returns `T | null`, and a
 failure with a reason returns a union of the result and the error. A trap is for a bug.
 
-> Ruling: DECISIONS.md §"Integer divide-by-zero stays a trap"; the language principle
-> "results for expected absence, traps for bugs", `docs/guide/collections-design.md`.
+> Why: Integer division by zero traps, as wasm and hardware do, because a division by zero is a
+> bug; a checked division that returns `null` would make every caller handle an absence that a
+> correct program never has.
 
 <a id="d6-2"></a>**D6.2** These operations trap. Each is stated in the chapter named.
 
@@ -263,7 +274,8 @@ or computed divisor never warns, and `std:math`'s `INFINITY` and `NAN` spell the
 print(1.0 / 0.0) // prints Infinity
 ```
 
-> Ruling: owner 2026-11-15 (lane O's spec question 9): the float zero-divisor warning.
+> Why: A literal zero divisor is almost always a mistake, and the values it gives have their own
+> names; a named or computed divisor may be zero on purpose, so it never warns.
 
 <a id="d6-4"></a>**D6.4** An integer `/` or `%` whose divisor is a constant equal to 0 ([types.md §T2.4](types.md#t2-4),
 [expressions.md §E9](expressions.md#e9)) is an error, whatever the dividend, as `step 0` is. A float divisor of `0.0` is not.
@@ -276,7 +288,8 @@ print(1.0 / 0.0) // prints Infinity
 function f(a: i32): i32 { return a / 0 }   // refused: division by zero
 ```
 
-> Ruling: coordinator 2026-12-05 ([DECISIONS.md §"OPEN-QUESTIONS batch 1: five spec questions"](../../DECISIONS.md#open-questions-batch-1-five-spec-questions-coordinator-rulings-2026-12-05), Q13 (a)).
+> Why: The division never yields a value, so it is a bug whatever the dividend; legality must not
+> depend on whether the dividend is constant.
 
 ## <a id="d7"></a>D7. Suppression
 

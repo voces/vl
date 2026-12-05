@@ -5,15 +5,16 @@ Repo-wide RULES only. The measurements and incidents behind each rule are in
 same headings. Subsystem detail lives in `docs/internals/`; `ROADMAP.md` owns the forward plan,
 `CHANGELOG.md` the shipped work.
 
-**A rule's reason lives with the rule** (owner): a language rule's under its `Ruling:` line in
+**A rule's reason lives with the rule** (owner): a language rule's as its `Why:` line in
 `docs/spec/`, a mechanism's in its `docs/architecture/` page, a process rule's in its doc's `Why:`.
 `DECISIONS.md` and `decisions.d/` take no new entries and are being retired. **Docs carry no
 tombstones** (owner): a superseded rule, section or page is deleted, not marked "history",
 "superseded" or "retired"; the PR body says what replaced it, and git keeps the rest.
 
-A refactor note and a `changelog.d/<branch>.md` entry are **optional**; a refactor note goes in the
-PR body. **A PR never edits `CHANGELOG.md` or `ROADMAP.md`**: it adds `changelog.d/<branch>.md`,
-which the coordinator folds (`scripts/changelog-fold.vl`); only the coordinator edits `ROADMAP.md`.
+A refactor note and a `changelog.d/<branch>.md` entry are **optional**, because docs and comments
+are the coordinator's (owner) and no PR has to write prose; a refactor note goes in the PR body.
+**A PR never edits `CHANGELOG.md` or `ROADMAP.md`**: it adds `changelog.d/<branch>.md`, which the
+coordinator folds (`scripts/changelog-fold.vl`); only the coordinator edits `ROADMAP.md`.
 
 **Read on trigger.** These files are binding rules too, kept out of this one so that not every lane
 loads them (coordinator process ruling, 2026-12-04):
@@ -83,13 +84,14 @@ Why: [evidence](docs/internals/working-rules-evidence.md#std-review).
 
 ## Spec rules get a second pass — required (coordinator ruling, 2026-12-05)
 
-* **A PR that adds or changes a spec rule** (a `Ruling:` line, a new construct, or changed
+* **A PR that adds or changes a spec rule** (a rule's text, a new construct, or changed
   semantics in `docs/spec/`) **MUST be reviewed by the `spec-reviewer` agent**, and its verdict is
-  quoted in the PR body. Not required for Status lines, example re-grades, links or typos. Rubric
+  quoted in the PR body. Not required for Status lines, example re-grades, links, typos, or a `Why:` line that
+  moves a reason without changing the rule. Rubric
   and procedure: `.claude/agents/spec-reviewer.md`; languages: `docs/spec/REFERENCE-LANGUAGES.md`.
 * **UNSOUND blocks.** SOUND WITH NOTED DEVIATIONS passes when the PR lists the deviations.
-* Item (a)'s search for earlier rulings on the same construct, and its check that each `Ruling:`
-  line credits who ruled, are mandatory steps.
+* Item (a)'s search for earlier rulings on the same construct, and its check of who set each
+  rule it touches (`git log` on the rule, then the PR bodies), are mandatory steps.
 * Why (coordinator's reasoning): on calibration it found real errors in three rule sets already
   written, including uncited owner rulings, misattributed rulings and cross-chapter contradictions.
 
@@ -192,7 +194,9 @@ Why: [evidence](docs/internals/working-rules-evidence.md#gates).
   answer.* **Every `loud emit reject` is a clause-2 violation by construction.**
 * A silent→loud close is still open unless the refusal is one the design owed. Grade it by whether a
   NEIGHBOURING spelling runs and whether the refusal names a CONTRACT or a MECHANISM
-  (`docs/internals/check-reject-audit-2026-09.md`).
+  (`docs/internals/check-reject-audit-2026-09.md`). A large fix may first close a silent failure to a
+  check refusal, never an emit refusal, since a wrong run of accepted code is worse; the row stays
+  open because the capability is still owed.
 * **Count progress in programs that RUN.** `vl run scripts/goal-scoreboard.vl` is the measurement —
   do not hand-count. It is a lower bound: **`vl run scripts/capability-probes.vl` is the instrument
   and `--sites` the headline; when they disagree the probe is right, and `--sites` reaching zero is

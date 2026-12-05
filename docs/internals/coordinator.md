@@ -32,7 +32,8 @@ Read those two and this page, then the lane table (below), before acting.
 - **A lane is one cloud session that owns one step or one PR family, and is short.** It ends after
   its step's box is ticked or after about eight merged PRs, with a handoff comment on #11060 (what
   landed, what is open, the next PR). No lane carries context across days.
-- Create it with `create_session` on the personal `vl` environment. Its setup script installs
+- Create it with `create_session` on the personal `vl` environment, with
+  `source_url: https://github.com/voces/vl` (without it the session has no checkout). Its setup script installs
   Deno, the npm tools, the prebuilt host (`scripts/fetch-host.sh`), the seed and the compiler. A
   lane that starts shallow runs `git fetch --unshallow origin` first. Use Sonnet for mechanical
   lanes (cleanup, test dedup, splits) and the default model for compiler and design lanes.
@@ -80,9 +81,117 @@ A lane asks; the coordinator answers in one message and records the answer where
 a language ruling as a `Ruling:` line with its reason, a mechanism ruling in its architecture page,
 a process ruling in the doc that holds the rule. Each says who ruled. A rule a lane needs again belongs in that doc, not
 in a reply. A new process rule lands with the script or test that enforces it; otherwise it is an
-observation in `working-rules-evidence.md`.
+observation in `working-rules-evidence.md`. When options are close, the ruling prefers the one
+cheapest to reverse later (owner).
 
 ## Keeping the prime docs evergreen
 
 `CLAUDE.md`, `AGENTS.md`, `lane-brief.md` and this page state the current procedure only. A change of
 procedure edits them in place and deletes what it replaces (no tombstones); the PR body is the record.
+
+## Master CI and the revert discipline
+
+- **No catch-up re-merge.** A READY PR is re-merged with master only when GitHub reports a conflict
+  (`mergeable_state` dirty); master having moved is no reason (re-proving catch-up merges were 22%
+  of runner time, coordinator ruling, 2026-12-05).
+- **Master's push CI checks the merged tree, not every merge.** GitHub keeps one pending run per
+  concurrency group, so under load a red names the span of squashes since the last green run and
+  `ci-bisect` cuts that span to one squash. Master gates, hourly on a fixed schedule and never
+  cancelled, is the backstop.
+- **`master-fast` proves each master push quickly** (`.github/workflows/master-fast.yml`): ci.yml
+  with `fast` (the seed, the `ci` job and the cheap `checks` rows: tests/vl, tests/vl-scripts,
+  architecture ratchets, no-python, self-lint and fmt), posting a `master-fast` status on the commit.
+  Its concurrency group never cancels. To bisect, dispatch it with `sha` on each commit of the range.
+- **Revert, never fix forward.** On a red master push the coordinator reverts the squash `ci-bisect`
+  names at once, as a revert PR merged on CI; the lane re-lands with the fix.
+- **The whole capability matrix and the registration census grade after merge.** A PR's sweep grades
+  the rotating eighth, the templates the PR touches and those `matrix-areas.txt` maps its change to;
+  `matrix-full` is applied only when a READY asks for it with a reason (`scripts/sweep.md`, "Matrix
+  selection"). Master gates grades all eight shards and the census hourly.
+- **The `sweep` label** goes on the PR when the lane is about to send READY, after its last planned
+  push, never when the PR opens.
+
+## Vetoes on an IR PR
+
+The coordinator, or the IR reviewer, refuses an IR PR on any of:
+
+- runs lost (`runs → not-runs` in the distilled corpus or a capability matrix);
+- a new trap;
+- late demands up (`scripts/late-demands.vl -- --check`);
+- an id collision;
+- emit re-deriving a checker fact;
+- a type-spelling classifier;
+- a phase-state rise. Named `TY_*` constants are allowed; for stage-3 moves, distinct checker
+  symbols may not rise. `compiler/arrow_sites.vl` stands at surface 22 after ARROW-3 (coordinator
+  ruling 2026-12-03): the arrow-facts phase product, ARROW-P, after ARROW-4 and before list-held,
+  collapses about 15 of them to one product read; until it lands, any further rise there needs a
+  ruling;
+- a fuel rise past the tier without a ledger line (`scripts/self-compile-time.sh`);
+- a `--names` build that is not the plain build plus custom sections;
+- a parallel predicate mirror, unless legacy consumes it or an agreement check is armed;
+- a new dead export;
+- a pinned output that changes: a corpus oracle `log mismatch` or `@trap` miss, a distilled
+  `runs but wrong value`, a witness `wrong_output`, a probe that stops printing its value;
+- a module that fails validation (rc 70).
+
+## Folds
+
+About every 25 merges the coordinator folds `changelog.d/` (`scripts/changelog-fold.vl`,
+`changelog.d/README.md`) and updates architecture-target's Status from the merged PRs' bodies,
+in one docs PR (refactor notes go in the PR body: coordinator ruling, 2026-12-04).
+
+## Corpus files merge by cell
+
+The distilled baseline, index and sources are one file per cell, so two PRs that touch different
+cells touch different files and GitHub merges them with no driver (the driver never ran on
+GitHub's server-side merge, which is what reports a PR conflicted):
+- `scripts/silent-sweep/distilled/baseline.d/<cell>.json`;
+- `scripts/silent-sweep/distilled/expected.d/<cell>.json`;
+- `scripts/silent-sweep/distilled/named/sources.d/<set>.txt`.
+
+The files below are still written one cell per line:
+- the named-set JSON under `scripts/silent-sweep/census/`.
+
+`.gitattributes` names the `vlcells` merge driver for them, and `scripts/merge-cells.vl` merges them by cell key.
+
+**Setup.** Each clone, and so each lane, turns it on once:
+
+    git config merge.vlcells.driver 'scripts/vl-host/target/release/vl run scripts/merge-cells.vl -- %O %A %B %P'
+
+Without that line, git falls back to a text merge for these files, the old behaviour.
+
+**What the driver does:**
+- **Keys from both sides are kept.** Two lanes adding or changing different cells never conflict.
+- **A cell one side changed takes that side's version**, and a cell one side deleted goes.
+- **A cell both sides changed differently is a conflict.** The driver writes the cells it could merge, then both versions of each conflicting cell between markers at the end of the file. It names them and exits 1, so git reports the file conflicted. It never picks a side.
+- **A `.jsonl` file is read and written by `loadCells`/`dumpCells`**, so its result is sorted by cell.
+- **A `.json` file keeps its header and other lines,** which must agree on every side. Its entries keep their order, or stay sorted if they were. Stray blank or comma-only lines between entries, left by old hand merges, are dropped.
+
+**By hand.** Two cases leave git on its text merge:
+- a branch that predates #11029, because git reads `.gitattributes` from the branch's own tree;
+- a session that may not write `git config`.
+
+When such a merge conflicts in one of these files, run the driver yourself on the three stages, from the checkout root:
+
+    S=<your scratchpad>; P=scripts/silent-sweep/census/<set>.json   # the conflicted path
+    git show :1:$P > $S/base; git show :2:$P > $S/ours; git show :3:$P > $S/theirs
+    scripts/vl-host/target/release/vl run scripts/merge-cells.vl -- $S/base $S/ours $S/theirs $P
+    cp $S/ours $P && git add $P
+
+- **Exit 1:** the driver names the cells changed differently on both sides. Settle those between the markers in `$P` before the `git add`.
+- **A stage that is missing** (`git show` fails because a side added the file):
+  - for a `.jsonl` file, use an empty file for it;
+  - for a `.json` set, the driver refuses an empty side, because the lines around the entries differ. Merge that file by hand.
+- **Afterwards:** run `scripts/silent-sweep/distilled/regress.vl` and read its summary line.
+
+The coordinator ruled the driver on 2026-11-29, after a hand resolution doubled two `baseline.jsonl` rows.
+
+## Filed lists and regenerated baselines
+
+- **The oracle's filed lists are one file per key:** `scripts/oracle/known/D<id>.txt` per row and
+  `scripts/oracle/cases-known/<family>.txt` per family, so two lanes filing different keys never
+  conflict. A branch that still adds to `known.txt` or `cases-known.txt` gets a modify/delete
+  conflict: take master's deletion and put its lines in the row's or family's file.
+- **A baseline a tool writes whole is resolved by regenerating it, never by hand-merging it.** The
+  coordinator ruled both on 2026-11-30. The phase-state census no longer has one: it is graded
+  against the measured base with the architecture ratchets (below).

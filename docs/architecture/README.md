@@ -12,8 +12,9 @@ spec never names a mechanism. A refusal cites the spec rule it enforces.
 
 This directory is normative for the implementation. When the code and a page disagree, one of them
 is a defect: either the code breaks the invariant (the page's status and gaps say so), or the page
-is wrong and changes in the same PR as the code. Why a choice was made is `DECISIONS.md`; the
-order of work is `ROADMAP.md`; defects are rows in `docs/internals/inventory/`.
+is wrong and changes in the same PR as the code. A mechanism's reason lives in its page; a
+language rule's in the spec rule's `Why:` line. The order of work is `ROADMAP.md`; defects are
+rows in `docs/internals/inventory/`.
 
 ## 1. What the compiler guarantees
 
@@ -32,6 +33,13 @@ that fits no mechanism proposes one in [`proposals/`](proposals/README.md). The 
 comes from the language spec first: a defect the spec does not decide gets its rule there before
 the page is widened, and the fix follows the widened page, not the row.
 
+Memory safety comes from the target, not from the compiler. Heap values are WasmGC structs and
+arrays, so the engine's collector manages memory and the wasm validator proves memory safety. There
+is no second, self-managed object model: a linear-memory heap would need a hand-written collector
+and a shadow stack, and would lose the validator as the memory-safety proof. Linear memory is an
+opt-in tier, and byte-level work uses the scoped `Buffer` tier
+([memory-gc-design](../internals/memory-gc-design.md)).
+
 ## 2. The pipeline
 
 ```
@@ -46,7 +54,11 @@ source ─► lexer ─► parser ─► node arena ─► checker ────�
   appends the `vl-src` section. Return codes: 0 success, 1 lex or parse error, 2 type error, 3
   emit refusal. `compiler/entry.vl` is the seed's export surface.
 - **Lexer** (`compiler/lexer.vl`) turns source into tokens. **Parser** (`compiler/parser.vl`)
-  builds the node arena; a node is its index.
+  builds the node arena; a node is its index. One lexical binder walk per module
+  (`compiler/bind.vl`), ahead of checking, writes every identifier's declaration, module bindings
+  first so a forward function resolves; nothing else resolves a name, because resolving through the
+  checker's scope stack as it walks would be a second, late producer of the same fact. An identifier
+  minted after binding takes its declaration from its source, never from its name.
 - **Checker** (`compiler/check*.vl`) types every node, infers un-annotated parameters
   ([`hole-infer`](hole-infer/README.md)), decides instances ([`inst`](inst/README.md)), and owns
   every design refusal ([`refusals`](refusals.md)).
@@ -86,7 +98,9 @@ source ─► lexer ─► parser ─► node arena ─► checker ────�
 ## 5. Mechanisms
 
 Status: **built** (the invariant holds), **partial** (it exists, with known holes or a legacy
-path that still decides part of the fact), **planned** (a proposal).
+path that still decides part of the fact), **planned** (a proposal). The column follows where the
+page lives: a page under `proposals/` is planned however much of it is built; its own Status
+line says how much.
 
 | mechanism | invariant | status |
 |---|---|---|
@@ -96,7 +110,7 @@ path that still decides part of the fact), **planned** (a proposal).
 | [`fnrep`](fnrep/README.md) | every class of function-holding places joined by moves has exactly one representation | partial |
 | [`union-arms`](union-arms/README.md) | a union value's layout is a pure function of its type, and `is` reads its tag | partial |
 | [`rep`](rep/README.md) | a value's wasm type is a function of its rep alone, over an exhaustive match | partial |
-| [`records`](records/README.md) | a record's layout is its name-sorted row; a wider record stands in by prefix subtype or a reader specialised to its row; a delivery never copies | built |
+| [`records`](records/README.md) | a record's layout is its name-sorted row; a wider record stands in by prefix subtype or a reader specialised to its row; a delivery never makes an observable copy | partial |
 | [`collections`](collections/README.md) | lists are a header over a typed backing; maps are insertion-ordered per key kind with JS-Map walks | partial |
 | [`strings`](strings.md) | a string is an immutable UTF-8 slice view; building a string is a lowering, never a spelling | built |
 | [`num-lits`](num-lits.md) | a numeric literal or constant tree is evaluated exactly and rounded once, at its use's width | partial |
@@ -108,14 +122,16 @@ path that still decides part of the fact), **planned** (a proposal).
 | [`oracle`](oracle.md) | generated well-typed programs that check must build and match the oracle | built |
 | [`gen-erase`](gen-erase.md) | the typed generator erases an annotation only where inference yields the type it intended | partial |
 | [`built-ty`](proposals/built-ty.md) | every delivery's conversion is a function of the built type and the place type | planned |
-| [`stackify`](proposals/stackify.md) | evaluation order is the order of `let`s; lowering proves no order | partial |
+| [`stackify`](proposals/stackify.md) | evaluation order is the order of `let`s; lowering proves no order | planned |
 | [`eq-plan`](proposals/eq-plan.md) | `==` is decided by one plan per type that checker and emitter both read | planned |
 | [`list-elem-fact`](proposals/list-elem-fact.md) | every class of list allocations is "none yet" or the join of its writes, decided once | planned |
-| [`op-admission`](proposals/op-admission.md) | an operation is admitted by one structural relation over a type's shape | partial |
-| [`place-sig`](proposals/place-sig.md) | each class of function-holding places, per instance, has one member set decided at check | partial |
+| [`op-admission`](proposals/op-admission.md) | an operation is admitted by one structural relation over a type's shape | planned |
+| [`place-sig`](proposals/place-sig.md) | each class of function-holding places, per instance, has one member set decided at check | planned |
 | [`views`](proposals/views.md) | a value stored at one row and read at another goes through a view, never a copy | planned |
 | [`place-solve`](proposals/place-solve.md) | every un-annotated place's type is solved from all its writes before any reader | planned |
 | [`reach-writes`](proposals/reach-writes.md) | a read of a re-pointed binding sees only the writes that reach it | planned |
+| [`arm-lead`](proposals/arm-lead.md) | a record's row leads with every arm it is delivered at, boxed or bare | planned |
+| [`is-width`](proposals/is-width.md) | record `is` holds of every arm assignable to the pattern, one set every reader asks | planned |
 | [`value-join`](proposals/value-join.md) | one join for every joining construct; one contextual rule for a literal against a union | planned |
 
 ## 6. Bootstrap and the seed
@@ -130,7 +146,12 @@ program compiled by the previous seed.
 - **No host imports.** The seed loads with no host imports beyond its ABI, so `compiler/` cannot
   use string interpolation (lint `compiler-no-interpolation`).
 - **Cost and size** are gated (`scripts/self-compile-time.sh`, `scripts/seed-size.vl`). A cost
-  regression appears one bootstrap step late.
+  regression appears one bootstrap step late. A seed is sized only at its fixpoint, since one
+  refresh off a stale seed measures the previous compiler.
+- **Published seed.** The published seed is the fixpoint through `wasm-opt --no-inline=* -O`
+  (`scripts/optimize-seed.sh`), and it ships only when it compiles the compiler back to the
+  fixpoint. Inlining stays off because an inlined seed needs about twice the V8 stack. Every
+  ratchet reads the plain fixpoint (`scripts/fixpoint-seed.sh`), so no baseline moves with the optimizer.
 
 ## 7. How this directory works
 
@@ -146,16 +167,18 @@ program compiled by the previous seed.
   fact), entry points (`path:function`, checked to exist by
   `tests/node/meta/architecture_pages.ts`), how it is checked, the class of defect it prevents by
   construction, and its status. **Never** row ids, counts, owners, dates or history.
-- **No addenda.** A design change edits its page in place. The rationale goes to `DECISIONS.md`;
-  history is git.
-- **Proposals.** A planned mechanism is a page in [`proposals/`](proposals/README.md). On
-  acceptance it becomes a level-1 page and a row above; on rejection it is deleted, with the
-  reason in `DECISIONS.md`.
+- **No addenda.** A design change edits its page in place, reason included; history is git.
+- **Proposals.** A planned mechanism is a page in [`proposals/`](proposals/README.md) and a row
+  above with status planned. On acceptance it becomes a level-1 page; on rejection it is
+  deleted, and the reason goes in the page of the mechanism that stays.
 - **Review.** A change that names a mechanism, or edits a page here, gets a pass from the
   `architecture-reviewer` agent (`.claude/agents/architecture-reviewer.md`): invariant stated,
   producers and readers named, the prevented class named, no per-spelling arms, the page edited
   in place. Its calibration is measured in
   [`docs/internals/review-calibration.md`](../internals/review-calibration.md).
+- **Spec coverage.** [`spec-coverage.md`](spec-coverage.md) maps every spec rule to the mechanism
+  that implements it, and names the mechanism each unowned rule should belong to. It is an index
+  page, not a mechanism page, so the list of what a page holds does not apply to it.
 - **Rows.** An inventory row's `Mechanism:` line names one id from the table above (or proposes
   one), so `vl run scripts/inventory/ls.vl -- --status open --by-mechanism` counts the open defects against each
   mechanism. Owners and order are in `ROADMAP.md`.

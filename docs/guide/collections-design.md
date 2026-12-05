@@ -76,8 +76,8 @@ m["b"] = "x"         // refused: …inferred as i32 from its first use, at 2:1;
 ```
 
 **Every collection counts with `.length`, and other languages' spellings are refused with
-the VL one named** (owner ruling Q9, 2026-09-25; DECISIONS.md §"Every collection counts with
-`.length`"). A list, a map, a `Set` and a string all answer `.length`; there is no second name.
+the VL one named** (owner ruling Q9, 2026-09-25;
+[spec T7.4](../spec/types.md#t7-4)). A list, a map, a `Set` and a string all answer `.length`; there is no second name.
 What you might reach for from elsewhere, and what the checker says:
 
 | you wrote | the checker says |
@@ -98,8 +98,8 @@ The names stay free for your own use: a record field called `size`, a `self`-fun
 type of your own called `Array` or `Record` all work, and the redirects above fire only when
 nothing in scope has the name. `in` is a keyword only in a `for` head (`for x in xs`); in an
 expression it parses at a comparison's precedence purely so that `if x in xs && y` is one
-diagnostic rather than a parse cascade (ruling Q10; DECISIONS.md §"`in` is a for-loop keyword,
-not an operator").
+diagnostic rather than a parse cascade (ruling Q10;
+[spec E16.1](../spec/expressions.md#e16-1)).
 
 **Explicit type arguments on any generic call.** The same `<…>` works on a call of your own
 generic function, TypeScript's way: `id<f64>(3)`, `make<string>()`. The written types bind
@@ -307,7 +307,7 @@ grown, it lowers that value to a header-less fixed array (raw-array speed, no
 collection rather than leaving it as the default literal, and reuses it as the
 cheap inferred representation underneath.
 
-**Decided this review round** (recorded here; the `DECISIONS.md` entry lands with
+**Decided this review round** (recorded here; the spec rule lands with
 implementation, not before): the user-facing collection is **spelled `T[]`** with
 **`[...]` its literal** (the scripting-feel default — Python/JS/Ruby/Swift) — the
 *name* `List` (and a fixed-form `Array`) is **uncommitted** design vocabulary, not
@@ -367,7 +367,7 @@ Recommendation in one screen:
    B13 `"[]"`/`"[]="` index traps (assumed to land in parallel) — though a
    **type-level native-indexing flag** (§VL.6) lets `List`'s `[]`/`[]=`/`.length`
    lower straight to `array.get`/`array.set`/`array.len`, bypassing the dispatch.
-   `.length` is the O(1) uniform-access property (read-only, per DECISIONS B6);
+   `.length` is the O(1) uniform-access property (read-only, [spec T7.4](../spec/types.md#t7-4));
    `.capacity` is the sibling O(1) property. **Indexing traps on out-of-bounds**:
    `l[i]` yields **`T`** and **traps** when `i` is out of range — an out-of-bounds
    index is an unrecoverable *bug*, surfaced loudly (this is what `a[i]` already
@@ -500,7 +500,7 @@ is opt-in (`shrink_to_fit`, `trimToSize`). The sane default is **grow-only**.
   (`first<T>(xs: T[])` pins `T` from the element type).
 - **Dispatch hooks (B13/B14).** `"[]"`/`"[]="` index traps and `self`-method
   UFCS are typed-method contracts resolved statically — no runtime proxy.
-- **Size members (DECISIONS B6).** `length` is a contract member via property
+- **Size members ([spec T7.4](../spec/types.md#t7-4)).** `length` is a contract member via property
   syntax dispatched to a native lowering, O(1), read-only. Property syntax (no
   parens) is reserved for O(1) members (`length`/`count`/`capacity`); computing
   ops are methods (parens).
@@ -688,7 +688,7 @@ thing `[...]` ever means. (Reminder per the naming caveat: `List`/`Array` below 
 
   We do **not** *also* offer an element-seeding `List(0, 1, 2)`. VL now has variadics
   (a rest parameter, see the shipped spellings above), but it still has **no ad-hoc
-  overloading** (one binding per name per scope — DECISIONS B16), so an element-seeding
+  overloading** (one binding per name per scope — [spec M5.1](../spec/modules.md#m5-1)), so an element-seeding
   `List(...)` would need a second `List` binding overloading the capacity constructor. Seeded construction is the **`[...]`
   literal** instead, which is exactly why the literal *is* the collection literal.
   The construction surface is therefore: **`[...]`** (seed), and the empty/capacity
@@ -752,20 +752,20 @@ thing `[...]` ever means. (Reminder per the naming caveat: `List`/`Array` below 
   elides the redundant bounds check, recovering a bare `array.get` — but this is now
   a pure optimization, because the trapping `l[i]` is *already* a bare `array.get`
   on the happy path (no `T | null` to unwrap, no tag).
-- **Size members** (O(1), property syntax, read-only — DECISIONS B6):
+- **Size members** (O(1), property syntax, read-only — [spec T7.4](../spec/types.md#t7-4)):
   - `l.length` → `struct.get $len` (O(1), the logical size; mirrors arrays'
     `.length` but reads the field instead of `array.len`).
   - `l.capacity` → `struct.get $cap` (O(1), the allocated slots; the sibling
-    O(1) property DECISIONS B6 explicitly reserved property syntax for).
+    O(1) property [spec T7.4](../spec/types.md#t7-4) reserves property syntax for).
 
 This ties into every existing feature (B13 index traps, B14 self-methods,
-DECISIONS B6 uniform-access size members, A10 monomorphization) without adding a
+uniform-access size members ([spec T7.4](../spec/types.md#t7-4)), A10 monomorphization) without adding a
 new dispatch mechanism; `[...]` is now the collection literal (type `T[]`), so there
 is no fixed-array literal to fight.
 
 ### VL.5 — Interaction with `length` and the index traps
 
-- `length` keeps its DECISIONS-B6 contract: O(1), read-only, property syntax. For
+- `length` keeps its [spec T7.4](../spec/types.md#t7-4) contract: O(1), read-only, property syntax. For
   the growable-`List` representation it lowers to `struct.get $len`; for the
   inferred fixed-array representation (and the raw-array substrate) it lowers to
   `array.len`. Same surface, two native lowerings — the uniform-access principle the
@@ -777,7 +777,7 @@ is no fixed-array literal to fight.
   Go/Rust *bound* (you index `len`, capacity is invisible to `[]`) *and* the Rust
   trap-on-OOB behavior (`Vec[i]` panics); the safe `.get(i): T | null` is the form
   that returns the missing case as a value.
-- `length`/`count`/`capacity` stay distinct per DECISIONS B6: a dense list uses
+- `length`/`count`/`capacity` stay distinct per [spec T7.4](../spec/types.md#t7-4): a dense list uses
   `length` (= live element count = `len`) and `capacity` (= `cap`). A future
   sparse collection would use `count`/`extent`; a list never overloads `length`
   to mean capacity.
@@ -1075,13 +1075,13 @@ inference (or even single-representation-first) and tighten later.
 > chosen to fix came from `Set` being spelled `{[T]: boolean}`, which C2.2's own `Set<T>` now
 > fixes (ruling Q2, built). "Any mapping" is a bound. The rationale is
 > `docs/internals/collections-representation-design.md` §5 and §11 (branch
-> `design-collections-representation`), and the record is DECISIONS.md, "`{[K]: V}` and `T[]`
-> are concrete types". The section below is kept as the decision history; C2.2 (`Set<T>`) and
+> `design-collections-representation`), and the rule is
+> [spec T7.1](../spec/types.md#t7-1). The section below is kept as the decision history; C2.2 (`Set<T>`) and
 > C2.3/C2.4 still describe the shipped surface.
 
 > Status (original): **design / research only.** This records a decision the owner made this
 > round ("C2") about *what an index-signature type means* and *how the concrete
-> collections relate to it*. As with the rest of this doc, the `DECISIONS.md` entry
+> collections relate to it*. As with the rest of this doc, the spec rule
 > lands **with implementation, not before** — this section is the mental model and the
 > rationale, not the committed decision record. (The provisional names `List`/`Array`
 > carry their §VL naming caveat here too; the new interface names **`Mapping`** /
@@ -1214,7 +1214,7 @@ membership as a map-to-bool, and it should never have been observable.
 or string is refused with a redirect to `.length` (see "What you write TODAY").
 
 **Decision.** Drop `.size` for `Map`/`Set`; use **`.length`** uniformly across
-`List`, `Map`, and `Set`. This is the **DECISIONS B6** member: O(1), read-only,
+`List`, `Map`, and `Set`. This is the **[spec T7.4](../spec/types.md#t7-4)** member: O(1), read-only,
 property syntax (no parens), uniform-access. It is precisely the "align the method
 names with arrays/lists" the reviewer asked for — and it is *what enables a single
 `Iterable`/`Sequence` surface* (C2.5): if `List`/`Map`/`Set` all expose `.length`
@@ -1346,7 +1346,7 @@ is the same information **A9** needs, so the two should be co-designed.
   `f(self: Map<K,V>)`, the resolver must prefer the most specific applicable `self`
   type (the concrete subtype when the receiver is concrete) — the standard
   most-specific-overload question, but VL has **no ad-hoc overloading** (one binding
-  per name per scope, DECISIONS B16), so two self-functions named `f` on different
+  per name per scope, [spec M5.1](../spec/modules.md#m5-1)), so two self-functions named `f` on different
   `self` types is *itself* something the binding model has to permit (self-functions
   are dispatched by receiver type, not overloaded by name in a scope) — flag, don't
   decide here.
@@ -1363,7 +1363,7 @@ is the same information **A9** needs, so the two should be co-designed.
   *checker/resolver work* — structural subtyping for the index-sig, the two-layer
   self-function dispatch, the `Mapping`/`Sequence` interface plumbing — is **new open
   compiler work**, co-designed with variance (A9), and lands with implementation. The
-  `DECISIONS.md` entry follows the code, not this doc.
+  spec rule follows the code, not this doc.
 
 ---
 
@@ -1413,8 +1413,8 @@ here** — this is the plan the design commits to.
    + alias-unioned) and lower them to the header-less fixed-array representation;
    conservative default to growable `List` when unproven. Shippable as a later pass
    — the core `List` above is correct without it.
-9. **Docs.** Flip `ROADMAP` B6 to a one-line done marker; add a terse
-   DECISIONS entry (one user-facing collection **spelled `T[]`** + `[...]` literal,
+9. **Docs.** Flip `ROADMAP` B6 to a one-line done marker; add the
+   spec rules (one user-facing collection **spelled `T[]`** + `[...]` literal,
    the *names* `List`/`Array` **uncommitted** + 2× growth + monomorphized-not-boxed +
    grow-only + **trap-on-OOB indexing with `.get(i): T | null`** (and
    `Map[k]: V | null`) + native-indexing flag + **fixed-array as inferred
@@ -1519,7 +1519,7 @@ same bucket. LS.4 records the now-**decided** `[...]`/`T[]` syntax call and the
 reasoning behind it. (Per the naming caveat, `List` below is the uncommitted name for
 the std collection/representation.)
 These are forward-looking; the lang-vs-std / primitive-surface choices are not yet
-in `DECISIONS.md` (they land with implementation).
+in the spec (they land with implementation).
 
 The throughline is VL's **self-hosting goal** (ROADMAP Track H — H2 "make VL
 expressive enough to write a compiler", H3 "port the compiler to VL"). Every

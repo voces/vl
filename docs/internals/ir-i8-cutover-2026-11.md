@@ -292,7 +292,6 @@ in one pass, in this order. Each step is one commit, and each commit is one mech
 8. **The rules and the docs.** Update every rule that names a retired check:
    - CLAUDE.md: `gate.sh --fast` runs the IR shadow test; "Each proof runs once" names
      `ir-identity.sh --cases`;
-   - merge-queue.md: Q8, Q14, Q45 and R3, plus the `--claimless` run in the queue procedure;
    - testing-strategy.md and the kill matrix.
    Each retired check's intent is folded into the check that survives it.
 9. **The full gate.** Then READY.
