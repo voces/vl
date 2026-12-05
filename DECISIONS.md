@@ -15370,6 +15370,13 @@ crosses the rep work of another lane.
 union delivery. The switch PR then applies the type-pair retag and deletes the per-node rows' coercion,
 the four box-plan arms and `deliveryRetagHas` with its readers.
 
+**Built (U6c switch, 2026-12-05).** The source type is the delivered node's checked type, not the
+IR temp's: union boxes share one rep, so a temp made by rep alone is typed at that rep's own union
+(`repTyOf`), which can name a type the box does not hold (`dead-coalesce-widens-member-at-delivery.vl`
+read a `1 | "s"` box typed `i64 | string`). The retag is idempotent, so applying it at
+`irConvert`, `boxTempIn` and `deliver` cannot move a tag twice. The map half takes the first
+destination map stored as the source member, which closes D18550.
+
 ## The typed generator exercises inference by erasing annotations, class by class (`gen-erase`) — ORACLE-1
 
 The typed generator (`scripts/oracle/gen_typed.ts`) writes each program at the types it intends and
