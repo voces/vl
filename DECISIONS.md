@@ -14951,7 +14951,9 @@ field", with per-field `readonly`, e.g. `{readonly foo: i32 | string}` accepting
 5. It subsumes D2060's reads-only rule as an annotation: the promise lives in the type, so a later
    write in a body is refused at that write.
 
-**Status.** Lists only today. Fields, the record sugar, maps and sets are not built; they wait on
-the representation, since a read across different storage must not copy (D2162). D18505 tracks
-the parse errors. Spec: types.md T4.9.
+**Status.** Lists only today. Fields, the record sugar, maps and sets are not built, and not
+scheduled. The owner (2026-12-05): "the readonly is just spec work; we don't need to implement it
+anytime soon (until someone asks, basically; or if we run out of things to do)". When built, they
+wait on the representation, since a read across different storage must not copy (D2162). D18505
+records the parse errors and is in no lane's queue. Spec: types.md T4.9.
 

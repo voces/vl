@@ -724,9 +724,8 @@ when an `S` converts to a `T`, and never the reverse. A writable field stays inv
 The promise is in the type, so a write through a read-only field is refused at the write; this
 carries [T4.5](#t4-5)'s same-storage reads-only tier in the type.
 
-> Status: not built. Only lists take `readonly` today; a read-only field and `readonly R` are
-> parse errors (D18505). They wait on the representation: a read across different storage must
-> not copy.
+> Status: not scheduled: built when a consumer asks (owner, 2026-12-05). Lists only today; a
+> read-only field and `readonly R` are parse errors (D18505).
 
 ```vl
 // diverges: D18505
