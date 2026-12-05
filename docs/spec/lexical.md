@@ -76,9 +76,11 @@ print(r.readonly) // prints 3
 
 ## 4. Statement separation
 
-<a id="l4-1"></a>**L4.1** A statement ends at a newline, at `;`, or where the next token cannot continue
-it. A newline and `;` are equivalent, and neither is required: statements may abut on one line.
-A newline matters only where the next line could continue the expression ([L4.2](#l4-2), [L4.3](#l4-3)).
+<a id="l4-1"></a>**L4.1** A `;` always ends a statement. A newline ends one unless the next line continues it
+([L4.2](#l4-2), [L4.3](#l4-3)). Neither is required: a statement also ends where the next token cannot
+continue it, so statements may abut on one line. Most languages need a `;` between two statements
+on one line (Swift, Kotlin, JavaScript, Rust, Zig); VL does not. Allowing abutment is one-way:
+requiring a separator later would refuse `let a = 1 let b = 2`.
 
 ```vl layout
 let a = 1; let b = 2; print(a + b)   // prints 3
@@ -89,7 +91,15 @@ let a = 1 let b = 2
 print(a + b) // prints 3
 ```
 
-> Ruling: owner 2026-06-07 (G8, "newlines are SOFT statement boundaries"), [DECISIONS.md §"Parser, distribution & bootstrapping"](../../DECISIONS.md#parser-distribution--bootstrapping).
+A token that can continue the statement does: `-2` after `1` is a subtraction, not a new statement.
+
+```vl layout
+const a = 1 -2
+print(a) // prints -1
+```
+
+> Why: a newline carries meaning only where leaving it out would be ambiguous, so the author
+> never has to separate statements that cannot be read as one.
 
 <a id="l4-2"></a>**L4.2** A newline does not end an expression when the next line begins with a token that
 cannot begin an expression: a binary operator other than `-`, `.`, or `?.`. The line

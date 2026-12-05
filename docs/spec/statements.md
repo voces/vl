@@ -67,11 +67,17 @@ print(f(4)) // prints 8
 
 <a id="s2-2"></a>**S2.2** A binding's type is its annotation when it has one, and otherwise its initialiser's
 type. A `const` with neither is refused; a `let` with neither is typed by its assignments
-(**[planned]**, [S2.3](#s2-3)).
+(**[planned]**, [S2.3](#s2-3)). An unannotated binding's type does not depend on the order of its
+declaration's uses: a binding whose type comes from what it is given (an empty list, a `Map()`, a
+`let` bound to `null`) takes the one type all its writes and deliveries agree on, wherever they
+stand (**[planned]**).
 
 ```vl
 const x   // refused: 'x' needs a type annotation or initializer
 ```
+
+> Status: such a binding takes the type of its first write or delivery: `xs.push(1)` before
+> `g(xs)` with `g(xs: f64[])` is refused, while the other order runs (D18607).
 
 <a id="s2-3"></a>**S2.3** A `let` with an annotation may omit its initialiser. It must then be assigned on
 every path before it is read.
@@ -307,7 +313,7 @@ const n: i64 = 3
 for i in 0 to n { print(i) }   // refused: for-range end: expected i32, got i64
 ```
 
-<a id="s5-3"></a>**S5.3** A range whose bounds and step are all constants, and whose direction contradicts
+<a id="s5-3"></a>**S5.3** A range whose bounds and step are all constants ([expressions.md §E9.1](expressions.md#e9-1)), and whose direction contradicts
 its step, is refused, and so is a constant step of 0. Nothing else about a range's emptiness is refused:
 `a to a` runs once, and an empty constant range such as `a until a` runs zero times. A range
 computed at run time that cannot run runs zero times. Accepting an empty constant range is
@@ -334,6 +340,9 @@ print("done") // prints done
 
 > Status: only literal bounds and steps are checked: a bound or step that is a named constant is
 > not, so `const hi = 0` then `for i in 3 to hi` runs zero times (D18601).
+
+> Why: a constant is one value wherever it is written, so `3 to hi` with `const hi = 0` is the
+> same range as `3 to 0` and gets the same answer.
 
 <a id="s5-4"></a>**S5.4** A range's variable is a fresh binding for each iteration. The body may assign it,
 and the next iteration steps from the assigned value.
@@ -387,6 +396,11 @@ m.set("b", 2)
 for k in m { m.delete(k) }
 print(m.length) // prints 0
 ```
+
+A `for` over `m.keys()` or `m.values()` is the same walk: an entry inserted during it is visited.
+
+> Status: a `keys()` or `values()` head walks a copy taken before the first iteration, so an
+> entry inserted during the walk is not visited (D18602).
 
 > Ruling: owner 2026-09-24 (a), [DECISIONS.md §"Deleting from a map while walking it is
 > defined, and behaves like JS `Map`"](../../DECISIONS.md#deleting-from-a-map-while-walking-it-is-defined-and-behaves-like-js-map-owner-ruling-2026-09-24--d2315) (D2315).

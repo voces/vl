@@ -96,7 +96,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `divide-by-zero` | warning | an integer `/` or `%` by a literal `0` (today, D18501; also beside the error when the dividend is constant, [D2.3](#d2-3)); a float `/` or `%` by a zero literal ([D6.3](#d6-3)) |
 | `range-inclusive-length` | warning | `0 to xs.length`, one step past the last index |
 | `unconditional-recursion` | warning | a function every path of which calls itself again |
-| `unused-pure-expression` | warning | a value computed and dropped: a statement that is not the last of its block, or the last statement of a block whose value is discarded (an `if` statement's arm, a loop body), recursively (coordinator ruling 2026-11-28, [DECISIONS.md §"A pure final statement of a discarded block has no effect"](../../DECISIONS.md#a-pure-final-statement-of-a-discarded-block-has-no-effect-coordinator-ruling-2026-11-28--d17877)) |
+| `unused-pure-expression` | warning | a value computed and dropped: a statement that is not the last of its block, or the last statement of a block whose value is discarded (an `if` statement's arm, a loop body), recursively (today an `if` or loop that is itself the last statement of its block or program is not walked, D18608) |
 | `discarded-tail-value` | warning | a pure expression left at the tail of a function's block body, its value discarded ([expressions.md §E13.1](expressions.md#e13-1)) |
 | `shadowed-local` | warning | a block-scoped binding hiding one of the same function |
 | `shadowed-function` | warning | a binding hiding a function the same function calls above it |
@@ -205,8 +205,11 @@ edit that would stop the file building.
 | `vl test` | every selected test passed | some test failed | usage error | |
 | `vl fmt` | already formatted, or formatted | `--check` found a file to format | input that does not parse or cannot be read, or a usage error | 3: the formatter's own output failed to parse |
 
-Every command exits 70 when the compiler itself trapped or emitted a module the engine
-refuses as invalid. Either is a compiler defect.
+Every command exits 70 when the compiler itself trapped, emitted a module the engine
+refuses as invalid, or refused a program after `vl check` accepted it ([D2.4](#d2-4)). Each is a
+compiler defect.
+
+> Status: a refusal after `vl check` accepted the program, at build time, exits 1 (D18605).
 
 > Status: `vl build` ignores an unknown flag and exits 0, though it exits 2 with no input
 > file (D4100); `vl check` and `vl run`
