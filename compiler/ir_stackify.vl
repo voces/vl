@@ -143,6 +143,7 @@ type SkStack = {
   ksRoots: i32[][],
   ksAfterOut: i32[],
   ksAfter: boolean[],
+  ksKeep: boolean[],
 }
 
 // Walks body `b0` and every body it holds.
@@ -155,6 +156,7 @@ function skWalk(w: SkWalk, b0: i32[]) {
     ksRoots: [],
     ksAfterOut: [],
     ksAfter: [],
+    ksKeep: [],
   }
   skPushBody(st, b0, -1)
   while st.ksBody.length > 0 {
@@ -169,6 +171,8 @@ function skWalk(w: SkWalk, b0: i32[]) {
       for r in roots { pending.push(r) }
       skOut(w, out, pending)
     } else if i >= b.length {
+      // A body's end reads none of what is still pending, unless its value is its holder's.
+      if !st.ksKeep[top] { skConsume(w, [], pending) }
       skPop(st)
     } else {
       st.ksAt[top] = i + 1
@@ -181,6 +185,11 @@ function skWalk(w: SkWalk, b0: i32[]) {
 
 // Queues body `b`, a fresh run of pending values, whose last node writes `out`.
 function skPushBody(st: SkStack, b: i32[], out: i32) {
+  return skPushRun(st, b, out, false)
+}
+
+// `skPushBody`, `keep` when what the body leaves pending is its holder's operand (a `??`'s left).
+function skPushRun(st: SkStack, b: i32[], out: i32, keep: boolean) {
   const pend: i32[] = []
   st.ksBody.push(b)
   st.ksAt.push(0)
@@ -189,6 +198,7 @@ function skPushBody(st: SkStack, b: i32[], out: i32) {
   st.ksRoots.push([])
   st.ksAfterOut.push(-1)
   st.ksAfter.push(false)
+  st.ksKeep.push(keep)
   return 0
 }
 
@@ -202,6 +212,7 @@ function skAfter(st: SkStack, pending: i32[], roots: i32[], out: i32) {
   st.ksRoots.push(roots)
   st.ksAfterOut.push(out)
   st.ksAfter.push(true)
+  st.ksKeep.push(false)
   return 0
 }
 
@@ -213,6 +224,7 @@ function skPop(st: SkStack) {
   st.ksRoots.pop()
   st.ksAfterOut.pop()
   st.ksAfter.pop()
+  st.ksKeep.pop()
   return 0
 }
 
@@ -287,7 +299,7 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
       skConsume(w, cs, pending)
       skAfter(st, pending, roots, n.cbOut)
       skPushBody(st, n.cbNull, n.cbOut)
-      skPushBody(st, n.cbLB, -1)
+      skPushRun(st, n.cbLB, -1, true)
     }
     SArmSite => {
       const roots = skStage(w, id, n.saOps, pending)
@@ -333,7 +345,8 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
       )
     }
     SSwitch => {
-      skClear(pending)
+      const on: Opnd = { ov: n.swOn }
+      skConsume(w, [on], pending)
       skBodies(w, st, id, n.swOut)
     }
     // A bounds check writes nothing; the values pending before it wait for the next node.
@@ -358,8 +371,16 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
       skTakeOrder(w, [n.rtV])
       skConsume(w, [n.rtV], pending)
     }
-    SArmWrite | SBlock | SForIn | SLoop | STrap => {
-      skClear(pending)
+    SArmWrite => {
+      skConsume(w, [n.awV], pending)
+      skBodies(w, st, id, -1)
+    }
+    SForIn => {
+      skConsume(w, [n.xfList], pending)
+      skBodies(w, st, id, -1)
+    }
+    SBlock | SLoop | STrap => {
+      skConsume(w, [], pending)
       skBodies(w, st, id, -1)
     }
   }
