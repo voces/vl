@@ -37,7 +37,6 @@ list in the same change.
 | `scope` | every name use resolves to exactly one binding, decided once by the resolver from the scope chain, the module's imports and the ambient set; method and getter lookup are that resolution |
 | `capture` | a binding a closure captures is one cell that every reader and writer shares, and a binding declared in a loop body gets a fresh cell per iteration |
 | `modules` | each exported name has one binding, owned by its declaring module, and every import, re-export and std alias reads that binding |
-| `narrow` | a narrowing is a fact about a place, produced by a test or a write and merged at joins, and every read of the place reads it; its end is the [`effects`](effects.md) kill and the [`reach-writes`](proposals/reach-writes.md) reach, and `match` coverage reads the same facts |
 | `call-bind` | a call's binding of arguments to parameters (count, positional, named, default, rest) is decided once at check, and the emitter reads it |
 | `findings` | every warning, info and hint is produced by one findings pass, and taking its advice never changes what a program means |
 | `exit-codes` | a command's exit code is a function of its diagnostics, its gate and the program's own `exit`, decided in one place |
@@ -65,7 +64,7 @@ under [Rules](#rules).
 | [`is-width`](proposals/is-width.md) | [S7.4](../spec/statements.md#s7-4), [N2.2](../spec/narrowing.md#n2-2), [N2.4](../spec/narrowing.md#n2-4) |
 | [`list-elem-fact`](proposals/list-elem-fact.md) | [E15.2](../spec/expressions.md#e15-2) |
 | `modules` ([to propose](#to-propose)) | [M1.1](../spec/modules.md#m1-1), [M1.2](../spec/modules.md#m1-2), [M2.1](../spec/modules.md#m2-1), [M2.2](../spec/modules.md#m2-2), [M2.3](../spec/modules.md#m2-3), [M2.4](../spec/modules.md#m2-4), [M2.5](../spec/modules.md#m2-5), [M3.1](../spec/modules.md#m3-1), [M3.2](../spec/modules.md#m3-2), [M3.4](../spec/modules.md#m3-4), [M3.5](../spec/modules.md#m3-5), [M4.1](../spec/modules.md#m4-1), [M4.2](../spec/modules.md#m4-2), [M4.3](../spec/modules.md#m4-3), [M4.4](../spec/modules.md#m4-4), [M4.5](../spec/modules.md#m4-5), [M6.1](../spec/modules.md#m6-1), [M6.2](../spec/modules.md#m6-2), [M7.1](../spec/modules.md#m7-1), [STD3.2](../spec/std.md#std3-2) |
-| `narrow` ([to propose](#to-propose)) | [S7.2](../spec/statements.md#s7-2), [S7.3](../spec/statements.md#s7-3), [S7.5](../spec/statements.md#s7-5), [S7.6](../spec/statements.md#s7-6), [S7.7](../spec/statements.md#s7-7), [S8.2](../spec/statements.md#s8-2), [N1.1](../spec/narrowing.md#n1-1), [N1.2](../spec/narrowing.md#n1-2), [N2.1](../spec/narrowing.md#n2-1), [N2.3](../spec/narrowing.md#n2-3), [N2.5](../spec/narrowing.md#n2-5), [N2.6](../spec/narrowing.md#n2-6), [N3.1](../spec/narrowing.md#n3-1), [N3.2](../spec/narrowing.md#n3-2), [N3.3](../spec/narrowing.md#n3-3), [N3.4](../spec/narrowing.md#n3-4), [N3.5](../spec/narrowing.md#n3-5), [N4.1](../spec/narrowing.md#n4-1), [N4.2](../spec/narrowing.md#n4-2) |
+| [`narrow`](proposals/narrow.md) | [S7.2](../spec/statements.md#s7-2), [S7.3](../spec/statements.md#s7-3), [S7.5](../spec/statements.md#s7-5), [S7.6](../spec/statements.md#s7-6), [S7.7](../spec/statements.md#s7-7), [S8.2](../spec/statements.md#s8-2), [N1.1](../spec/narrowing.md#n1-1), [N1.2](../spec/narrowing.md#n1-2), [N2.1](../spec/narrowing.md#n2-1), [N2.3](../spec/narrowing.md#n2-3), [N2.5](../spec/narrowing.md#n2-5), [N2.6](../spec/narrowing.md#n2-6), [N3.1](../spec/narrowing.md#n3-1), [N3.2](../spec/narrowing.md#n3-2), [N3.3](../spec/narrowing.md#n3-3), [N3.4](../spec/narrowing.md#n3-4), [N3.5](../spec/narrowing.md#n3-5), [N4.1](../spec/narrowing.md#n4-1), [N4.2](../spec/narrowing.md#n4-2) |
 | [`num-lits`](num-lits.md) | [L5.4](../spec/lexical.md#l5-4), [T2.1](../spec/types.md#t2-1), [T2.2](../spec/types.md#t2-2), [T2.3](../spec/types.md#t2-3), [T2.4](../spec/types.md#t2-4), [T2.5](../spec/types.md#t2-5), [T2.6](../spec/types.md#t2-6), [E2.2](../spec/expressions.md#e2-2), [E6.2](../spec/expressions.md#e6-2), [E9.1](../spec/expressions.md#e9-1), [S2.4](../spec/statements.md#s2-4), [S5.3](../spec/statements.md#s5-3), [D2.3](../spec/diagnostics.md#d2-3), [D6.4](../spec/diagnostics.md#d6-4) |
 | [`op-admission`](proposals/op-admission.md) | [L7.3a](../spec/lexical.md#l7-3a), [T1.6](../spec/types.md#t1-6), [T3.7](../spec/types.md#t3-7), [E2.1](../spec/expressions.md#e2-1), [E2.5](../spec/expressions.md#e2-5), [E2.7](../spec/expressions.md#e2-7), [E3.2](../spec/expressions.md#e3-2), [E3.3](../spec/expressions.md#e3-3), [E4.1](../spec/expressions.md#e4-1), [E6.1](../spec/expressions.md#e6-1), [E7.2](../spec/expressions.md#e7-2), [E7.3](../spec/expressions.md#e7-3), [E8.1](../spec/expressions.md#e8-1), [E8.2](../spec/expressions.md#e8-2), [E8.3](../spec/expressions.md#e8-3), [E8.4](../spec/expressions.md#e8-4), [E8.5](../spec/expressions.md#e8-5), [E8.7](../spec/expressions.md#e8-7) |
 | [`place-sig`](proposals/place-sig.md) | [T9.3](../spec/types.md#t9-3), [S2.5](../spec/statements.md#s2-5) |
@@ -245,32 +244,32 @@ By rule, in spec order.
 | [S6.3](../spec/statements.md#s6-3) | [`ir-closed`](ir-closed/README.md) | partial |
 | [S6.4](../spec/statements.md#s6-4) | [`value-join`](proposals/value-join.md) | planned |
 | [S7.1](../spec/statements.md#s7-1) | [`ir-closed`](ir-closed/README.md) | partial |
-| [S7.2](../spec/statements.md#s7-2) | `narrow` ([to propose](#to-propose)) | unowned |
-| [S7.3](../spec/statements.md#s7-3) | `narrow` ([to propose](#to-propose)) | unowned |
+| [S7.2](../spec/statements.md#s7-2) | [`narrow`](proposals/narrow.md) | planned |
+| [S7.3](../spec/statements.md#s7-3) | [`narrow`](proposals/narrow.md) | planned |
 | [S7.4](../spec/statements.md#s7-4) | [`is-width`](proposals/is-width.md) | planned |
-| [S7.5](../spec/statements.md#s7-5) | `narrow` ([to propose](#to-propose)) | unowned |
-| [S7.6](../spec/statements.md#s7-6) | `narrow` ([to propose](#to-propose)) | unowned |
-| [S7.7](../spec/statements.md#s7-7) | `narrow` ([to propose](#to-propose)) | unowned |
+| [S7.5](../spec/statements.md#s7-5) | [`narrow`](proposals/narrow.md) | planned |
+| [S7.6](../spec/statements.md#s7-6) | [`narrow`](proposals/narrow.md) | planned |
+| [S7.7](../spec/statements.md#s7-7) | [`narrow`](proposals/narrow.md) | planned |
 | [S8.1](../spec/statements.md#s8-1) | [`ir-closed`](ir-closed/README.md) | partial |
-| [S8.2](../spec/statements.md#s8-2) | `narrow` ([to propose](#to-propose)) | unowned |
+| [S8.2](../spec/statements.md#s8-2) | [`narrow`](proposals/narrow.md) | planned |
 | [S9.1](../spec/statements.md#s9-1) | `scope` ([to propose](#to-propose)) | unowned |
 | [S9.2](../spec/statements.md#s9-2) | `scope` ([to propose](#to-propose)) | unowned |
-| [N1.1](../spec/narrowing.md#n1-1) | `narrow` ([to propose](#to-propose)) | unowned |
-| [N1.2](../spec/narrowing.md#n1-2) | `narrow` ([to propose](#to-propose)) | unowned |
-| [N2.1](../spec/narrowing.md#n2-1) | `narrow` ([to propose](#to-propose)) | unowned |
+| [N1.1](../spec/narrowing.md#n1-1) | [`narrow`](proposals/narrow.md) | planned |
+| [N1.2](../spec/narrowing.md#n1-2) | [`narrow`](proposals/narrow.md) | planned |
+| [N2.1](../spec/narrowing.md#n2-1) | [`narrow`](proposals/narrow.md) | planned |
 | [N2.2](../spec/narrowing.md#n2-2) | [`is-width`](proposals/is-width.md) | planned |
-| [N2.3](../spec/narrowing.md#n2-3) | `narrow` ([to propose](#to-propose)) | unowned |
+| [N2.3](../spec/narrowing.md#n2-3) | [`narrow`](proposals/narrow.md) | planned |
 | [N2.4](../spec/narrowing.md#n2-4) | [`is-width`](proposals/is-width.md) | planned |
-| [N2.5](../spec/narrowing.md#n2-5) | `narrow` ([to propose](#to-propose)) | unowned |
-| [N2.6](../spec/narrowing.md#n2-6) | `narrow` ([to propose](#to-propose)) | unowned |
+| [N2.5](../spec/narrowing.md#n2-5) | [`narrow`](proposals/narrow.md) | planned |
+| [N2.6](../spec/narrowing.md#n2-6) | [`narrow`](proposals/narrow.md) | planned |
 | [N2.7](../spec/narrowing.md#n2-7) | [`inst`](inst/README.md) | owned |
-| [N3.1](../spec/narrowing.md#n3-1) | `narrow` ([to propose](#to-propose)) | unowned |
-| [N3.2](../spec/narrowing.md#n3-2) | `narrow` ([to propose](#to-propose)) | unowned |
-| [N3.3](../spec/narrowing.md#n3-3) | `narrow` ([to propose](#to-propose)) | unowned |
-| [N3.4](../spec/narrowing.md#n3-4) | `narrow` ([to propose](#to-propose)) | unowned |
-| [N3.5](../spec/narrowing.md#n3-5) | `narrow` ([to propose](#to-propose)) | unowned |
-| [N4.1](../spec/narrowing.md#n4-1) | `narrow` ([to propose](#to-propose)) | unowned |
-| [N4.2](../spec/narrowing.md#n4-2) | `narrow` ([to propose](#to-propose)) | unowned |
+| [N3.1](../spec/narrowing.md#n3-1) | [`narrow`](proposals/narrow.md) | planned |
+| [N3.2](../spec/narrowing.md#n3-2) | [`narrow`](proposals/narrow.md) | planned |
+| [N3.3](../spec/narrowing.md#n3-3) | [`narrow`](proposals/narrow.md) | planned |
+| [N3.4](../spec/narrowing.md#n3-4) | [`narrow`](proposals/narrow.md) | planned |
+| [N3.5](../spec/narrowing.md#n3-5) | [`narrow`](proposals/narrow.md) | planned |
+| [N4.1](../spec/narrowing.md#n4-1) | [`narrow`](proposals/narrow.md) | planned |
+| [N4.2](../spec/narrowing.md#n4-2) | [`narrow`](proposals/narrow.md) | planned |
 | [N5.1](../spec/narrowing.md#n5-1) | [`effects`](effects.md) | owned |
 | [N5.2](../spec/narrowing.md#n5-2) | [`reach-writes`](proposals/reach-writes.md) | planned |
 | [N5.3](../spec/narrowing.md#n5-3) | [`effects`](effects.md) | partial |

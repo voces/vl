@@ -5,12 +5,13 @@ entry (CLAUDE.md §Rulings); none waits on the owner, who may overrule. It exist
 alternative failed measurably: a sweep of every design doc on 2026-08-03 turned up **54 candidate
 "pending owner rulings", of which only 14 were real**. The other 22 (after de-duplication) were
 already answered — several *in the same file as the filing*, one 350 lines further down, one in
-`DECISIONS.md`, and one already SHIPPED in the Rust host. Three separate ROADMAP rows were found
+the decision log, and one already SHIPPED in the Rust host. Three separate ROADMAP rows were found
 stale in a single day for the same reason.
 
 **So: a doc may FILE a question, but the status of that question lives HERE.** When a ruling is
-made, record a design ruling in `DECISIONS.md` and a process ruling where the rule lives, with who
-ruled (CLAUDE.md §Rulings); reduce the entry here to its heading, marked RULED, and one line saying
+made, record it where the rule lives — a language rule's reason in the spec rule's `Why:` line, a
+mechanism's in its architecture page, a process rule's where that rule lives — with who ruled
+(CLAUDE.md §Rulings); reduce the entry here to its heading, marked RULED, and one line saying
 where the ruling is; and edit the filing to point at the answer rather than leaving it phrased as
 open. A resolved entry's full text stays in git history.
 
@@ -49,8 +50,8 @@ unsupported: nothing here is demonstrated to be BROKEN while these wait, and the
 paragraphs below quote defect counts from the same stale source.** Re-derive the grid before briefing
 either A16 ruling — the cheapest honest brief is the grid re-run, not this text.
 
-**And the F3 shape is now the RULE, not a fixed accident (owner, 2026-09-02, DECISIONS.md §"A
-subsumed literal arm COLLAPSES"):** `K | string` collapses to `string` because `K`'s values are
+**And the F3 shape is now the RULE, not a fixed accident (owner, 2026-09-02,
+[spec T3.1](../spec/types.md#t3-1)):** `K | string` collapses to `string` because `K`'s values are
 all strings, and `x is K` is a value test ("is `x` one of `aa`/`bb`") — which is exactly what the
 witness above prints today (re-run on 8a7820e2: `ok: not K`, and `"a"` under `Kind | string` is
 `Kind`). Any future A16 tag-scheme work has to preserve that fold, not tag around it.
@@ -95,7 +96,7 @@ litunion work should re-derive both `A16-*` entries below before scheduling eith
 
 <details><summary>verification</summary>
 
-No ruling exists anywhere. `grep -n "RULED\|SHIPPED\|owner" docs/internals/litunion-compact-rep-design.md` → the only SHIPPED/ruled blocks are :476 (§7.3 → slice C #1306), :530 (slice A #1307) and :645; §7.1 at :446 carries no ruling. `git log --oneline -- docs/internals/litunion-compact-rep-design.md` → 1f7b4fc7 (#1305 filing), b7566067 (#1306), 8970dea6 (#1307) — nothing after touches §7. `grep -n "A16" DECISIONS.md` → only :26 and :65, both type-level literal-union entries, no tag-band decision. `git log --oneline -60 | grep -i 'owner\|ruling'` → the last recorded owner ruling in this area is 369c5a6d (#1300 preserve, 2026-07-29), which PRE-dates the filing. The newest doc in the family re-affirms it is live: unboxed-union-rep-design.md:522-525 (shipped #1320) says its phase 3 "re-opens the type-index questions `litunion-compact-rep-design.md` §7.1 hands to the owner". The defects it gates are live at HEAD: F2 witness (`type K = "aa"|"bb"; const x: K|f64 = "aa"; if x is K { const y: K = x }`) → `vl check` rc 0, `vl build` rc 1 `type mismatch: expected i32, found (ref $type) (at offset 0x117)`; F3 witness (`const x: K|string = "zz"; x is K`) → runs rc 0 and prints `K`. Cost claim verified: `grep -rn "refArrSlotTag(\|mapSlotTag(" compiler/*.vl` → exactly 5 + 3 real call sites (wasmEmit.vl:1842,1846,2585,2620,2729,2746,2769,2816) plus the two definitions at emit_classify.vl:14042/14055 — the doc's "two constants, 5 and 3 call sites" is accurate.
+No ruling exists anywhere. `grep -n "RULED\|SHIPPED\|owner" docs/internals/litunion-compact-rep-design.md` → the only SHIPPED/ruled blocks are :476 (§7.3 → slice C #1306), :530 (slice A #1307) and :645; §7.1 at :446 carries no ruling. `git log --oneline -- docs/internals/litunion-compact-rep-design.md` → 1f7b4fc7 (#1305 filing), b7566067 (#1306), 8970dea6 (#1307) — nothing after touches §7. the decision log's A16 hits → only two, both type-level literal-union entries, no tag-band decision. `git log --oneline -60 | grep -i 'owner\|ruling'` → the last recorded owner ruling in this area is 369c5a6d (#1300 preserve, 2026-07-29), which PRE-dates the filing. The newest doc in the family re-affirms it is live: unboxed-union-rep-design.md:522-525 (shipped #1320) says its phase 3 "re-opens the type-index questions `litunion-compact-rep-design.md` §7.1 hands to the owner". The defects it gates are live at HEAD: F2 witness (`type K = "aa"|"bb"; const x: K|f64 = "aa"; if x is K { const y: K = x }`) → `vl check` rc 0, `vl build` rc 1 `type mismatch: expected i32, found (ref $type) (at offset 0x117)`; F3 witness (`const x: K|string = "zz"; x is K`) → runs rc 0 and prints `K`. Cost claim verified: `grep -rn "refArrSlotTag(\|mapSlotTag(" compiler/*.vl` → exactly 5 + 3 real call sites (wasmEmit.vl:1842,1846,2585,2620,2729,2746,2769,2816) plus the two definitions at emit_classify.vl:14042/14055 — the doc's "two constants, 5 and 3 call sites" is accurate.
 
 </details>
 
@@ -124,13 +125,13 @@ Work is parked on these, but nothing currently misbehaves.
 
 <details><summary>verification</summary>
 
-`grep -rn 'i31' /workspace/compiler/*.vl` → zero hits (rc 1), so the vocabulary claim still holds exactly. No ruling in DECISIONS.md or CHANGELOG.md. BUT a LATER design doc the filing does not cite has since surveyed the same instruction family: `docs/internals/unboxed-union-rep-design.md` (#1320, commit 210055bc, master `0ab94642`) evaluates `ref.i31` as candidate (a) and concludes at :528 "**Not recommended at any phase: `ref.i31` (a)** … (a) does not melt", with :254 adding "31 bits cannot hold VL's full-range `i32`" and :453 noting no `fbI31New`/`fbI31Get` builder exists beside `fbStructNew`/`fbStructGet`/`fbRefCast` (emit_bytes.vl:574,580,639). That refusal does not transfer on its merits — A16's i31 would carry an interned ATOM ID (a small dense int), not a full i32 payload — but it is a second, later, measured position by the same project against the same family, and #1320 §6 explicitly re-points at `litunion-compact-rep-design.md` §7.1 as still owner-held, which independently confirms §7.1/§7.2 are unruled.
+`grep -rn 'i31' /workspace/compiler/*.vl` → zero hits (rc 1), so the vocabulary claim still holds exactly. No ruling in the decision log or CHANGELOG.md. BUT a LATER design doc the filing does not cite has since surveyed the same instruction family: `docs/internals/unboxed-union-rep-design.md` (#1320, commit 210055bc, master `0ab94642`) evaluates `ref.i31` as candidate (a) and concludes at :528 "**Not recommended at any phase: `ref.i31` (a)** … (a) does not melt", with :254 adding "31 bits cannot hold VL's full-range `i32`" and :453 noting no `fbI31New`/`fbI31Get` builder exists beside `fbStructNew`/`fbStructGet`/`fbRefCast` (emit_bytes.vl:574,580,639). That refusal does not transfer on its merits — A16's i31 would carry an interned ATOM ID (a small dense int), not a full i32 payload — but it is a second, later, measured position by the same project against the same family, and #1320 §6 explicitly re-points at `litunion-compact-rep-design.md` §7.1 as still owner-held, which independently confirms §7.1/§7.2 are unruled.
 
 </details>
 
 ### f64-as-i32-out-of-range — RULED 2026-09-02: none of the three; an inexact integer cast FAILS under the trio
 
-Recorded in DECISIONS.md §"Numeric; DECISIONS.md §"`as%`. Full entry: [open-rulings.md at `0136e6f99b47`, line 129](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L129).
+Recorded in [spec E8.1](../spec/expressions.md#e8-1) and [E8.4](../spec/expressions.md#e8-4). Full entry: [open-rulings.md at `0136e6f99b47`, line 129](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L129).
 
 ### O-default-build-optimizes
 
@@ -153,7 +154,7 @@ Recorded in DECISIONS.md §"Numeric; DECISIONS.md §"`as%`. Full entry: [open-ru
 
 <details><summary>verification</summary>
 
-(1) Live at HEAD, scratchpad: `vl build t.vl` -> 189 bytes; `VL_WASM_OPT=... vl build t.vl -O` -> 92 bytes; `-O3` -> 91 bytes. The default path does not optimize. (2) `sed -n '2399,2404p' scripts/vl-host/src/main.rs` -> `if args.iter().any(|a| a == "-O3") { optimize_in_place(..., RELEASE_PASSES) } else if ... "-O" ...` — nothing else. `grep -n 'fn run_cmd' -A 25` (:1627-1651) -> the run arg loop matches only `--compiler`, `-e`, `--batch`; no rung flag. NOTE the filing's cite `main.rs:1355-1372` is stale — that range is `run_batch`'s output sink. (3) No ruling: `grep -n -i 'release profile|wasm-opt|optimiz' DECISIONS.md` -> H4/H4.1/H4.5 rule wasm-opt is an OPTIONAL external optimizer and B-validwasm exists so it can be SKIPPED; that constrains toward (a)/(d) but decides nothing about the default. `git log -S'optimize_in_place' -- scripts/vl-host/src/main.rs` -> #282, #430, #1318 only; none flips the default. (4) THE FILING'S PRICING IS HALF DEAD. Against bench/results/summary.md (sweep of 2026-08-03, post P1/P2/P3/P4a/P5): recursion/mutual 829.0 vs -O3 827.2 (was 1560.3/1269.9 = 1.23x — GONE, P1 return_call); algorithms/map-filter-reduce 642.1/575.1 = 1.12x and now a WIN vs deno (was 1.80x); algorithms/lambda-hot O3-GAP-3.01x (was 11.81x, P2); only collections/struct-field holds at O3-GAP-2.92x (was 2.90x). (5) Build-cost claim confirmed: summary.md compile-time table, `vl build` 7.4-14.0 ms vs `vl build -O3` 231-406 ms.
+(1) Live at HEAD, scratchpad: `vl build t.vl` -> 189 bytes; `VL_WASM_OPT=... vl build t.vl -O` -> 92 bytes; `-O3` -> 91 bytes. The default path does not optimize. (2) `sed -n '2399,2404p' scripts/vl-host/src/main.rs` -> `if args.iter().any(|a| a == "-O3") { optimize_in_place(..., RELEASE_PASSES) } else if ... "-O" ...` — nothing else. `grep -n 'fn run_cmd' -A 25` (:1627-1651) -> the run arg loop matches only `--compiler`, `-e`, `--batch`; no rung flag. NOTE the filing's cite `main.rs:1355-1372` is stale — that range is `run_batch`'s output sink. (3) No ruling: in the decision log, H4/H4.1/H4.5 rule wasm-opt is an OPTIONAL external optimizer and B-validwasm exists so it can be SKIPPED; that constrains toward (a)/(d) but decides nothing about the default. `git log -S'optimize_in_place' -- scripts/vl-host/src/main.rs` -> #282, #430, #1318 only; none flips the default. (4) THE FILING'S PRICING IS HALF DEAD. Against bench/results/summary.md (sweep of 2026-08-03, post P1/P2/P3/P4a/P5): recursion/mutual 829.0 vs -O3 827.2 (was 1560.3/1269.9 = 1.23x — GONE, P1 return_call); algorithms/map-filter-reduce 642.1/575.1 = 1.12x and now a WIN vs deno (was 1.80x); algorithms/lambda-hot O3-GAP-3.01x (was 11.81x, P2); only collections/struct-field holds at O3-GAP-2.92x (was 2.90x). (5) Build-cost claim confirmed: summary.md compile-time table, `vl build` 7.4-14.0 ms vs `vl build -O3` 231-406 ms.
 
 </details>
 
@@ -182,7 +183,7 @@ Recorded in DECISIONS.md §"Numeric; DECISIONS.md §"`as%`. Full entry: [open-ru
 
 <details><summary>verification</summary>
 
-Open at this commit. `grep -rn '"bytes"\|"cpAt"\|"cpLen"\|"backwards"\|"isCharBoundary"\|"compact"' compiler/*.vl` → **zero hits**: none of §Codepoints'/§Byte view's methods exists yet, so N2 and N3 are genuinely ahead of the code rather than describing shipped behaviour. The core string surface today is four members — `slice`, `indexOf`, `includes`, `charCodeAt` (`compiler/check_query.vl:516-519`). `fromCodePoints`'s signature `(i32[]) => string` at `compiler/driver.vl:1123`. No ruling elsewhere: `grep -n -i 'fromCodePoints\|non-scalar\|surrogate' DECISIONS.md ROADMAP.md` finds no unit or substitution ruling; `strings-design.md` §Validity rules the *decode* direction (Go-lean, U+FFFD) and is silent on the *construction* direction, and §Byte view's immutability argument is quoted in full in the audit and does not reach N2. The three measurements above (verbatim non-scalar storage, `print` dropping, `encodeUtf8`'s result being mutable and growable) were run on this build with `scripts/vl-host/target/release/vl run … --compiler build/vl-compiler.wasm`; the `print` row is a `hexdump -C` of the process's stdout, not a terminal reading.
+Open at this commit. `grep -rn '"bytes"\|"cpAt"\|"cpLen"\|"backwards"\|"isCharBoundary"\|"compact"' compiler/*.vl` → **zero hits**: none of §Codepoints'/§Byte view's methods exists yet, so N2 and N3 are genuinely ahead of the code rather than describing shipped behaviour. The core string surface today is four members — `slice`, `indexOf`, `includes`, `charCodeAt` (`compiler/check_query.vl:516-519`). `fromCodePoints`'s signature `(i32[]) => string` at `compiler/driver.vl:1123`. No ruling elsewhere: `grep -n -i 'fromCodePoints\|non-scalar\|surrogate'` over ROADMAP.md and the decision log finds no unit or substitution ruling; `strings-design.md` §Validity rules the *decode* direction (Go-lean, U+FFFD) and is silent on the *construction* direction, and §Byte view's immutability argument is quoted in full in the audit and does not reach N2. The three measurements above (verbatim non-scalar storage, `print` dropping, `encodeUtf8`'s result being mutable and growable) were run on this build with `scripts/vl-host/target/release/vl run … --compiler build/vl-compiler.wasm`; the `print` row is a `hexdump -C` of the process's stdout, not a terminal reading.
 
 </details>
 
@@ -213,7 +214,7 @@ Genuine decisions, none of them urgent. Several will be forced by a later slice 
 
 <details><summary>verification</summary>
 
-Open, and the filing's own OBE caveats check out. docs/guide/strings-design.md:915-937 carries the question with recommendations and no ruling. `grep -rn "StringBuilder\|interpolation" ROADMAP.md CHANGELOG.md DECISIONS.md` → exactly one hit, DECISIONS.md:314 — 'A builder type + interpolation sugar remain OQ-A's open ergonomic halves. (B7b)' — which re-states the question as open rather than answering it. Perf half DONE, verified: DECISIONS.md:300-314 records B7b, and `ls tests/cases/strings/ | grep accum` → 8 fixtures (accum-basic, accum-empty, accum-adv-reads-s, accum-adv-reset, accum-adv-other-read, accum-seed-chain, accum-serializer, accum-tostring). Method placement verified at the exact cited lines: `grep -n "export function" std/fmt.vl` → toStr:46, repeat:59, padLeft:72, join:86, split:101 — so split/join/repeat ARE placed; `grep -rn "trim\|replace" std/*.vl` → no trim/replace anywhere, and `slice`/`indexOf` are core builtins per DECISIONS.md:316-320. There is no `format(...)` in std/fmt.vl.
+Open, and the filing's own OBE caveats check out. docs/guide/strings-design.md:915-937 carries the question with recommendations and no ruling. `grep -rn "StringBuilder\|interpolation"` over ROADMAP.md, CHANGELOG.md and the decision log → exactly one hit, in the decision log — 'A builder type + interpolation sugar remain OQ-A's open ergonomic halves. (B7b)' — which re-states the question as open rather than answering it. Perf half DONE, verified: the decision log records B7b, and `ls tests/cases/strings/ | grep accum` → 8 fixtures (accum-basic, accum-empty, accum-adv-reads-s, accum-adv-reset, accum-adv-other-read, accum-seed-chain, accum-serializer, accum-tostring). Method placement verified at the exact cited lines: `grep -n "export function" std/fmt.vl` → toStr:46, repeat:59, padLeft:72, join:86, split:101 — so split/join/repeat ARE placed; `grep -rn "trim\|replace" std/*.vl` → no trim/replace anywhere, and `slice`/`indexOf` are core builtins per the decision log. There is no `format(...)` in std/fmt.vl.
 
 </details>
 
@@ -222,7 +223,7 @@ Open, and the filing's own OBE caveats check out. docs/guide/strings-design.md:9
 **Strings OQ-B — is the `s[i]`-is-an-i32 papercut worth a dedicated `char` type?**  
 `/workspace/docs/guide/strings-design.md:941 (the decision sentence at :952)`
 
-**The question.** Restated with the option costs corrected: the filing calls (b) "additive sugar and reversible", and it is not. There is no range/slice-index syntax in VL at all — `grep -rn 'RangeExpr|DotDot|\"\\.\\.\"' compiler/*.vl` finds only path-segment handling in driver.vl:1745 — so `s[0..1]` mints a new expression form, i.e. (b) is a GRAMMAR change just as (c) is a type change, and only (a) is free. And (a) is not merely "keep i32": the string→one-char route already exists as `s.slice(0,1)` (DECISIONS A7, typecheck.vl:12211), so the accurate question is whether the papercut justifies new SYNTAX (b) or a new PRIMITIVE (c) when a method spelling already covers it.
+**The question.** Restated with the option costs corrected: the filing calls (b) "additive sugar and reversible", and it is not. There is no range/slice-index syntax in VL at all — `grep -rn 'RangeExpr|DotDot|\"\\.\\.\"' compiler/*.vl` finds only path-segment handling in driver.vl:1745 — so `s[0..1]` mints a new expression form, i.e. (b) is a GRAMMAR change just as (c) is a type change, and only (a) is free. And (a) is not merely "keep i32": the string→one-char route already exists as `s.slice(0,1)` ([spec T1.7](../spec/types.md#t1-7), typecheck.vl:12211), so the accurate question is whether the papercut justifies new SYNTAX (b) or a new PRIMITIVE (c) when a method spelling already covers it.
 
 **Options.** (a) Keep `i32`, use the existing `fromCodePoint(c)` idiom — consistent with the already-DECIDED char-literal model, no new type; the papercut stays (`"x" + s[0]` does integer arithmetic, not concatenation). (b) Keep `i32` and add one-char-slice sugar `s[0..1]` yielding a string — the doc's recommendation; small, additive, leaves the decided model intact. (c) A `char`-as-1-char-string type (Swift `Character` flavour) that concatenates directly — the largest change; the doc notes UTF-8 storage tilts against it, since over UTF-8 the element is a decoded code point for which a bare `i32` is the more honest fit.
 
@@ -230,13 +231,13 @@ Open, and the filing's own OBE caveats check out. docs/guide/strings-design.md:9
 
 **Reversible?** (b) is additive sugar and reversible. (c) mints a new primitive type in the surface language and is effectively permanent — and it would sit against the already-decided "`'a'`, `s[i]` and a decoded element are all `i32` code points" model, so it is the choice that has to be made deliberately rather than drifted into.
 
-**Cost if taken.** Unpriced. Neither strings-design.md nor DECISIONS.md nor ROADMAP.md carries a line/file estimate for any of the three options; my own reading is that (b) needs lexer + parser + checker + emitter work for a range form that has no other user in the language, but that is my estimate, not a measured one in the tree.
+**Cost if taken.** Unpriced. Neither strings-design.md nor the decision log nor ROADMAP.md carries a line/file estimate for any of the three options; my own reading is that (b) needs lexer + parser + checker + emitter work for a range form that has no other user in the language, but that is my estimate, not a measured one in the tree.
 
-**Cost of waiting.** Nothing is blocked; the papercut is live and unchanged — `"x" + s[0]` does integer arithmetic on a code point rather than concatenating, with `fromCodePoint(s[0])` and `s.slice(0,1)` as the working idioms. One thing does drift: strings-design.md's whole storage story (UTF-8 + ASCII flag) is unimplemented — DECISIONS.md:306 says storage is still `array i32` of code points, "frozen until self-hosting" — so if the storage decision ever executes, the `char` question should be re-derived against UTF-8 rather than against today's i32-array, which is the tilt 1b374374 already recorded.
+**Cost of waiting.** Nothing is blocked; the papercut is live and unchanged — `"x" + s[0]` does integer arithmetic on a code point rather than concatenating, with `fromCodePoint(s[0])` and `s.slice(0,1)` as the working idioms. One thing does drift: strings-design.md's whole storage story (UTF-8 + ASCII flag) is unimplemented — the decision log says storage is still `array i32` of code points, "frozen until self-hosting" — so if the storage decision ever executes, the `char` question should be re-derived against UTF-8 rather than against today's i32-array, which is the tilt 1b374374 already recorded.
 
 <details><summary>verification</summary>
 
-The premise holds in today's tree and no ruling exists. `sed -n '1,30p' tests/cases/strings/basics.vl` → `print(s[0])` with the pinned expectation `// @log 104`, i.e. `s[i]` is an i32 code point (the header says "a `string` is a WasmGC i32-array of char codes… `s[i]` (array.get → char code)"). `grep -n '\"char\"' compiler/*.vl` → nothing: there is no `char` type. The already-decided char-literal model is not just decided but load-bearing in the compiler's own source — compiler/lexer.vl:365 `if e == '\''` and :593 `if quote == '\''` compare char literals as i32. `fromCodePoint` exists (typecheck.vl:12591, tests/cases/strings/from-code-point.vl). No later ruling: `grep -n 'OQ-B|char type' DECISIONS.md ROADMAP.md` → nothing; strings-design.md's only later edit anywhere near this is 1b374374 "tilt OQ-B to i32", which is a recommendation, not a ruling.
+The premise holds in today's tree and no ruling exists. `sed -n '1,30p' tests/cases/strings/basics.vl` → `print(s[0])` with the pinned expectation `// @log 104`, i.e. `s[i]` is an i32 code point (the header says "a `string` is a WasmGC i32-array of char codes… `s[i]` (array.get → char code)"). `grep -n '\"char\"' compiler/*.vl` → nothing: there is no `char` type. The already-decided char-literal model is not just decided but load-bearing in the compiler's own source — compiler/lexer.vl:365 `if e == '\''` and :593 `if quote == '\''` compare char literals as i32. `fromCodePoint` exists (typecheck.vl:12591, tests/cases/strings/from-code-point.vl). No later ruling: `grep -n 'OQ-B|char type'` over ROADMAP.md and the decision log → nothing; strings-design.md's only later edit anywhere near this is 1b374374 "tilt OQ-B to i32", which is a recommendation, not a ruling.
 
 </details>
 
@@ -276,7 +277,7 @@ The premise holds in today's tree and no ruling exists. `sed -n '1,30p' tests/ca
 
 <details><summary>verification</summary>
 
-Open, and the underlying rep decision is real rather than aspirational. `docs/guide/strings-design.md` §API/§Storage are marked DECIDED with Step 2 in the migration list; `docs/internals/str-byte-semantics.md` is the audit filing these three and carries the per-function table, the differential property check (73,800 exhaustive + 200,000 randomized two-domain trials, zero disagreements) and the survey measurements. No ruling exists elsewhere: `grep -n "padStart\|padEnd" DECISIONS.md ROADMAP.md` finds no unit ruling, and OQ-3 in strings-design.md (RESOLVED — the 15 names stay in `std:str`) explicitly defers this, noting *"`padStart(s, 3)` must decide bytes-or-characters, and that ruling wants to be cheap."* Importer census re-derived: `grep -rl 'std:str' --include='*.vl' .` → `std/fmt.vl`, `std/str.vl`, and eight `tests/cases/std/str-*.vl` files, nothing else.
+Open, and the underlying rep decision is real rather than aspirational. `docs/guide/strings-design.md` §API/§Storage are marked DECIDED with Step 2 in the migration list; `docs/internals/str-byte-semantics.md` is the audit filing these three and carries the per-function table, the differential property check (73,800 exhaustive + 200,000 randomized two-domain trials, zero disagreements) and the survey measurements. No ruling exists elsewhere: `grep -n "padStart\|padEnd"` over ROADMAP.md and the decision log finds no unit ruling, and OQ-3 in strings-design.md (RESOLVED — the 15 names stay in `std:str`) explicitly defers this, noting *"`padStart(s, 3)` must decide bytes-or-characters, and that ruling wants to be cheap."* Importer census re-derived: `grep -rl 'std:str' --include='*.vl' .` → `std/fmt.vl`, `std/str.vl`, and eight `tests/cases/std/str-*.vl` files, nothing else.
 
 </details>
 
@@ -326,7 +327,7 @@ Genuinely unruled and the cost of option (b) is verifiable: `type List = { a: i3
 
 <details><summary>verification</summary>
 
-The v1 default is confirmed in code by behavior: `const a = [1,2,3]; const b = a; b[0] = 99; print(a[0])` → prints `99`, rc 0 — mutation through an alias is visible, i.e. reference semantics. Filed consistently in both places with no contradiction: `collections-design.md:1121-1128` ("**Value vs reference — language-wide (default reference).**" … "Do not bolt COW onto `List` alone.") and `ROADMAP.md:954` ("**Language-wide, still open** — value-vs-reference (default reference), error model"). No later ruling: `grep -n "copy-on-write|COW" DECISIONS.md` finds no entry. Note the sibling clause on that ROADMAP line — "error model" — HAS since been ruled (error-handling-design.md O1, "RULED (2026-07-26, owner): BLESSED"), so that ROADMAP line is half stale, but the value-vs-reference half is not.
+The v1 default is confirmed in code by behavior: `const a = [1,2,3]; const b = a; b[0] = 99; print(a[0])` → prints `99`, rc 0 — mutation through an alias is visible, i.e. reference semantics. Filed consistently in both places with no contradiction: `collections-design.md:1121-1128` ("**Value vs reference — language-wide (default reference).**" … "Do not bolt COW onto `List` alone.") and `ROADMAP.md:954` ("**Language-wide, still open** — value-vs-reference (default reference), error model"). No later ruling: the decision log has no copy-on-write entry. Note the sibling clause on that ROADMAP line — "error model" — HAS since been ruled (error-handling-design.md O1, "RULED (2026-07-26, owner): BLESSED"), so that ROADMAP line is half stale, but the value-vs-reference half is not.
 
 </details>
 
@@ -360,8 +361,7 @@ Genuinely unruled, and its own trigger has not fired. docs/error-handling-design
 
 **Resolution half ruled (coordinator, 2026-12-03).** A type-attached protocol resolves by the
 type's declaring module, and `T as string`, if user casts are chartered, is `T`'s home renderer
-or refused: DECISIONS.md, "An interpolation hole over a user type calls the type's home
-renderer". Chartering stays open.
+or refused: [spec L7.3a](../spec/lexical.md#l7-3a). Chartering stays open.
 
 **The question.** Accurate as filed, with the sequencing made explicit: O6(b) composes with union-`as` propagation, and that propagation is RULED and BUILT (error-handling-design.md §Trio, shipped 2026-08-24; re-verified 2026-11-14: `p(s) as i32` over `i32 | {msg: string}` propagates the record). So a ruling here would be exercised at once, by a user cast whose union result feeds the propagating `as`. The substantive content is the part the doc says is unchanged: overload/resolution rules and the ambiguity with builtin numeric casts (`s as i32` when a user cast and a numeric conversion both apply).
 
@@ -371,7 +371,7 @@ renderer". Chartering stays open.
 
 **Reversible?** Yes, the feature is additive. The overload-resolution rule inside it is not: once user casts exist, changing how `s as i32` resolves silently changes which function a program calls.
 
-**Cost if taken.** Unpriced. The feature itself is additive; the expensive part named by the doc is the resolution rule, and the tree gives one relevant datum: VL has no ad-hoc overloading (DECISIONS 'One binding per name per scope'), so `as` overloads would be the second dispatch-by-receiver-type mechanism after `self`-functions and the `"[]"`/`"[]="` operator functions already in std/buffer.vl:463-469.
+**Cost if taken.** Unpriced. The feature itself is additive; the expensive part named by the doc is the resolution rule, and the tree gives one relevant datum: VL has no ad-hoc overloading ([spec M5.1](../spec/modules.md#m5-1): one binding per name per scope), so `as` overloads would be the second dispatch-by-receiver-type mechanism after `self`-functions and the `"[]"`/`"[]="` operator functions already in std/buffer.vl:463-469.
 
 **Cost of waiting.** Nothing — it is on no critical path. Its composition partner, the propagating union `as`, is built. The only forward-dated cost is the one the filing names: once user casts exist, changing how `s as i32` resolves silently changes which function a program calls, so the resolution rule (not the feature) is the part that must not be decided twice.
 
@@ -474,7 +474,7 @@ witness is a script in this tree that cannot be ported, cited by line.
 
 ### cw-unknown-write-default — one column, two readers, opposite defaults on UNKNOWN — RULED (a), coordinator 2026-12-04
 
-Ruled by the coordinator (the owner may overrule): UNKNOWN pins, the answer that cannot be wrong; consistent with ISSUES-7's L2 PR1 ruling ("unknown → pin"), whose DECISIONS entry lands with that PR. Full entry: [open-rulings.md at `0136e6f99b47`, line 542](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L542).
+Ruled by the coordinator (the owner may overrule): UNKNOWN pins, the answer that cannot be wrong; consistent with ISSUES-7's L2 PR1 ruling ("unknown → pin"), whose spec rule lands with that PR. Full entry: [open-rulings.md at `0136e6f99b47`, line 542](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L542).
 
 ### trap-frame-path-spelling — how is a file spelled in a trap frame? — RULED (coordinator) 2026-09-07
 
@@ -827,7 +827,7 @@ additive syntax.
 
 ### boolean-into-i32 — should a `boolean` value keep flowing into an `i32` slot as `1`/`0`? — raised 2026-09-29 — **RULED (c), 2026-09-29**
 
-Recorded in DECISIONS.md §"A `boolean` is never a number; `as` converts it". Full entry: [open-rulings.md at `0136e6f99b47`, line 1582](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1582).
+Recorded in [spec T1.6](../spec/types.md#t1-6). Full entry: [open-rulings.md at `0136e6f99b47`, line 1582](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1582).
 
 ### set-call-before-later-lambda — is a call through a function set typed by members written after it? — raised 2026-12-03
 
@@ -935,21 +935,21 @@ a recommendation. The spec's own questions are in `docs/spec/OPEN-QUESTIONS.md`.
 - **A13, a `"+"`-named struct field.** Is such a field spellable? Today it is a parse error.
 - **D12131 / D2721, polymorphic recursion.** RULED (owner) 2026-11-14: refused for now (a); a
   uniform boxed representation for the generics the growth test flags (b) is backlogged in ROADMAP.md.
-  A depth cap was not taken. DECISIONS "Polymorphic recursion is refused for now…" carries it.
+  A depth cap was not taken. [spec T9.1](../spec/types.md#t9-1) carries it.
 - **H4.1, a `u8` value type.** Brief: `docs/internals/selfhost-gaps.md` §H4.1.
 - **A-destructure.** Object, array and parameter destructuring (`const { x, y } = p`,
   `function f({ x, y }: Pt)`). List destructuring is bounded by the no-tuples ruling.
 - **A15, reference identity and equality.** RECONFIRMED (owner) 2026-11-13: `===`/`!==` are built as
-  ruled 2026-09-01 (DECISIONS.md), after step 7; `string` stays a check error pointing at `==`.
+  ruled 2026-09-01 ([spec E3.4](../spec/expressions.md#e3-4)), after step 7; `string` stays a check error pointing at `==`.
   Design and matrices: D15975 (#7857). RULED (owner) 2026-11-14: `==` on two functions is a check
   error pointing at `===`, landing with `===`; refused exactly when both operands can hold a
   function in the same position (union arm, nullable inner, record field, list element), so
-  `u == 5` and `cb == null` stay legal (DECISIONS A15).
+  `u == 5` and `cb == null` stay legal (A15).
 
 **Json**
 
 - **S4.** Does `j as T` propagate `JsonError { kind: "shape", path }`? The runtime half exists, and
-  this is its only blocker. Briefs: `docs/json-design.md` and DECISIONS.md.
+  this is its only blocker. Brief: `docs/json-design.md`.
 - **serde OQ-2, OQ-3 and OQ-4.** These cover union-arm wire-index order, NaN in VLB and a canonical
   sorted-map mode. Full briefs with recommendations are in `docs/serde-design.md`.
 
@@ -983,7 +983,7 @@ a recommendation. The spec's own questions are in `docs/spec/OPEN-QUESTIONS.md`.
 - **`--strip-locations` for release builds.** It was recommended on 2026-09-01 and never ruled.
 - **The seed sidecar's trust (engineering review 2026-11, Small 1) — RULED 2026-11-14, option
   C.** The seed's `.cwasm` lives only in the private seed cache, never beside the seed in a
-  checkout. DECISIONS.md, "The seed sidecar lives only in the user's private cache".
+  checkout. [`cli-design.md` §The seed cache](cli-design.md#the-seed-cache-host).
 
 ## Dismissed — filed as owner rulings, verified NOT open
 
@@ -992,7 +992,7 @@ Kept so the same 22 are not re-swept. `ALREADY-RULED` = the answer exists elsewh
 | id | status | why |
 |---|---|---|
 | `strings-core-vs-std-line` | **STALE-PREMISE** | The doc's load-bearing claim — `split` "a very common operation with no home yet" (strings-design.md:938-941) — is false. `grep -rn "function split\|function join\|function repeat" std/*.vl` → `std/fmt.vl:101 export function split(s |
-| `std-OD1-release-packaging` | **SUPERSEDED** | Option (a) — a `std/` copied beside the binary — shipped and then FAILED in the field: it is how a released `vl` paired a master seed with a checkout 37 commits behind, silently (D1573). The ruling now is that std is BAKED IN and the sibling directory is ignored: DECISIONS.md §"std ships inside the binary; a pin is one file; development overrides are explicit and announced", `docs/internals/cli-design.md` §"Where a `vl` binary finds std and its seed" |
+| `std-OD1-release-packaging` | **SUPERSEDED** | Option (a) — a `std/` copied beside the binary — shipped and then FAILED in the field: it is how a released `vl` paired a master seed with a checkout 37 commits behind, silently (D1573). The ruling now is that std is BAKED IN and the sibling directory is ignored: [spec STD2.2](../spec/std.md#std2-2), `docs/internals/cli-design.md` §"Where a `vl` binary finds std and its seed" |
 | `param-skip-syntax` | **STALE-PREMISE** | Two load-bearing premises of the doc are measurably false at b232a357. (1) `docs/guide/lambda-param-skip-design.md:8` — "Status: **design only, not yet buildable**" — and :20-22 "Self-host lambdas / closures + HOFs don't exist yet |
 | `collections-map-filter-return-type` | **STALE-PREMISE** | The surface answer already ships. Verified at b232a357: `const ys = xs.map((x: i32) => x * 2); ys.push(99); print(ys.length); print(ys[3])` → `4` then `99`, rc 0; and `const ys = xs.filter((x: i32) => x > 2); ys.push(99); print(ys |
 | `J2-js-side-test-runner` | **NOT-AN-OWNER-CALL** | The doc self-gates on a precondition that is measurably unmet, so nothing is decidable today either way: `docs/internals/deno-deprecation.md:79` — "Pick once `vl test` has absorbed the behavioral corpus and the residual TS test co |
@@ -1006,12 +1006,12 @@ Kept so the same 22 are not re-swept. `ALREADY-RULED` = the answer exists elsewh
 | `O-union-box-per-rep-phase3` | **NOT-AN-OWNER-CALL** | (1) Not shipped, as filed: `grep -rc uBoxIdx compiler/*.vl` -> wasmEmit.vl 65, emit_bytes.vl 10, emit_state.vl 10, ... — one module-wide box. (2) But the doc's own gate on it is a MEASUREMENT, and it has not been taken: unboxed-un |
 | `litunion-ref-i31` | **ALREADY-RULED** | The filing's premise verifies: `grep -rn "i31" compiler/ > /tmp/i31.txt; echo rc=$?; wc -l < /tmp/i31.txt` → rc=1, 0 lines — the emitter still has zero i31. But the question was answered elsewhere, one day before this verification |
 | `buffer-scalar-arg-accessors` | **NOT-AN-OWNER-CALL** | Not shipped, verified: `grep -rn "getF32At\|getF64At\|getI32At\|getI64At" std/ compiler/ tests/ bench/` → a single hit, and it is a COMMENT (bench/buffer-view-bounds/axpy-fencedhoist.vl:14, "…which is what a `getF32At(base, length, i |
-| `modules-cross-module-let-init-order` | **ALREADY-RULED** | A ruling exists in the repo's canonical decision record, and the behavior SHIPS. DECISIONS.md:490-494, in the H0 modules entry: '(b) modules merge in dependency-first (import topological) order so a dependency's top-level initiali |
+| `modules-cross-module-let-init-order` | **ALREADY-RULED** | A ruling exists in the repo's canonical decision record, and the behavior SHIPS. The H0 modules ruling ([spec M6.1](../spec/modules.md#m6-1)): '(b) modules merge in dependency-first (import topological) order so a dependency's top-level initiali |
 | `litunion-ref-i31-vocabulary` | **ALREADY-RULED** | A later, measured doc rules on exactly this instruction family: `docs/internals/unboxed-union-rep-design.md` §6 is headed '## 6. THE RULING' and states 'Not recommended at any phase: `ref.i31` (a), multi-value (b), local scalariza |
 | `buffer-O8-dead-declarations` | **STALE-PREMISE** | Both declarations are still there — `compiler/typecheck.vl:2388-2389` `declare("__store_string__", …)` / `declare("__log_string__", …)`, and both still listed by `nameIsUnimplementedIntrinsic` (`:2581-2582`) — so neither option wa |
 | `lambda-param-skip-syntax` | **STALE-PREMISE** | Two premises are dead at HEAD. (1) There is no later parameter to skip TO: `xs.map((v: i32, i: i32) => v + i)` → `[ERROR]: map callback expects 1 parameter, got 2`, and `xs.filter((v: i32, i: i32) => v > i)` → the same for filter; |
 | `collections-naming-and-forcing-surface` | **ALREADY-RULED** | The ruling is 'stay uncommitted', recorded in two places in the words of a decision, not a question: `collections-design.md:1118` — '**Open sub-point (deliberately uncommitted):** the *names* `List` / `Array` and any *forcing* ann |
-| `std-OD1-release-packaging` | **SUPERSEDED** | Option (a) — a `std/` copied beside the binary — shipped and then FAILED in the field: it is how a released `vl` paired a master seed with a checkout 37 commits behind, silently (D1573). std is BAKED IN now and the sibling directory is ignored (with a note): DECISIONS.md §"std ships inside the binary; a pin is one file; development overrides are explicit and announced" |
+| `std-OD1-release-packaging` | **SUPERSEDED** | Option (a) — a `std/` copied beside the binary — shipped and then FAILED in the field: it is how a released `vl` paired a master seed with a checkout 37 commits behind, silently (D1573). std is BAKED IN now and the sibling directory is ignored (with a note): [spec STD2.2](../spec/std.md#std2-2) |
 | `j2-js-test-runner-choice` | **ALREADY-RULED** | `node --test` is the plan of record in both documents, stated four times, and only the trailing summary line calls it open. ROADMAP J2 bullet (:1447-1451): 'TS-infra tests … move to a **Node** test runner (`node --test`) when thei |
 
 ---
@@ -1054,7 +1054,7 @@ all three rungs — so the flag is a convenience over an existing route, not the
 
 **Filing note.** This had been ruled in conversation before and never written down, which is the
 exact failure mode this index exists to catch; it resurfaced as an open blocker on the workboard.
-Recorded here and in `DECISIONS.md`.
+Recorded here.
 
 **RE-OPENED FOR THE OWNER 2026-10-11 (lane PF, diderven DV-1000/DV-1001).** New evidence:
 V8 scales its own wasm inlining budget by the module's share of small functions, so after
@@ -1071,4 +1071,4 @@ Full entry: [open-rulings.md at `0136e6f99b47`, line 1943](https://github.com/vo
 
 ### `function g() { return voidCall() }` — RULED 2026-08-18: allowed; `void` becomes a unit type
 
-Recorded in DECISIONS "A dead arm narrows its operand to `never`…"; DECISIONS "A collection whose element nothing writes fits every `is T[]`…". Full entry: [open-rulings.md at `0136e6f99b47`, line 1987](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1987).
+Recorded in [spec N2.2](../spec/narrowing.md#n2-2) and [spec T6.1](../spec/types.md#t6-1). Full entry: [open-rulings.md at `0136e6f99b47`, line 1987](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1987).

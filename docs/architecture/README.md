@@ -12,8 +12,9 @@ spec never names a mechanism. A refusal cites the spec rule it enforces.
 
 This directory is normative for the implementation. When the code and a page disagree, one of them
 is a defect: either the code breaks the invariant (the page's status and gaps say so), or the page
-is wrong and changes in the same PR as the code. Why a choice was made is `DECISIONS.md`; the
-order of work is `ROADMAP.md`; defects are rows in `docs/internals/inventory/`.
+is wrong and changes in the same PR as the code. A mechanism's reason lives in its page; a
+language rule's in the spec rule's `Why:` line. The order of work is `ROADMAP.md`; defects are
+rows in `docs/internals/inventory/`.
 
 ## 1. What the compiler guarantees
 
@@ -129,7 +130,11 @@ line says how much.
 | [`views`](proposals/views.md) | a value stored at one row and read at another goes through a view, never a copy | planned |
 | [`place-solve`](proposals/place-solve.md) | every un-annotated place's type is solved from all its writes before any reader | planned |
 | [`reach-writes`](proposals/reach-writes.md) | a read of a re-pointed binding sees only the writes that reach it | planned |
+<<<<<<< HEAD
 | [`assign`](proposals/assign.md) | whether a value may be delivered to a place is one check-time relation over the type pair and freshness | planned |
+=======
+| [`narrow`](proposals/narrow.md) | every read of a place reads the one narrowing fact a test or a write produced; coverage reads it too | planned |
+>>>>>>> origin/master
 | [`arm-lead`](proposals/arm-lead.md) | a record's row leads with every arm it is delivered at, boxed or bare | planned |
 | [`is-width`](proposals/is-width.md) | record `is` holds of every arm assignable to the pattern, one set every reader asks | planned |
 | [`value-join`](proposals/value-join.md) | one join for every joining construct; one contextual rule for a literal against a union | planned |
@@ -167,11 +172,10 @@ program compiled by the previous seed.
   fact), entry points (`path:function`, checked to exist by
   `tests/node/meta/architecture_pages.ts`), how it is checked, the class of defect it prevents by
   construction, and its status. **Never** row ids, counts, owners, dates or history.
-- **No addenda.** A design change edits its page in place. The rationale goes to `DECISIONS.md`;
-  history is git.
+- **No addenda.** A design change edits its page in place, reason included; history is git.
 - **Proposals.** A planned mechanism is a page in [`proposals/`](proposals/README.md) and a row
   above with status planned. On acceptance it becomes a level-1 page; on rejection it is
-  deleted, with the reason in `DECISIONS.md`.
+  deleted, and the reason goes in the page of the mechanism that stays.
 - **Review.** A change that names a mechanism, or edits a page here, gets a pass from the
   `architecture-reviewer` agent (`.claude/agents/architecture-reviewer.md`): invariant stated,
   producers and readers named, the prevented class named, no per-spelling arms, the page edited

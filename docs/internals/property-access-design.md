@@ -2,7 +2,7 @@
 
 > **Ruled and built (2026-09-22).** The owner took every recommendation in §F; F5 and F6 are
 > ruled and not built. Getters v1 (§D3a) is shipped: `docs/guide/getters.md` is the user's
-> page, `DECISIONS.md` §"Getters: declared, nominal-only, read-only, with a checked body" records
+> page, [spec E11.5](../spec/expressions.md#e11-5) records
 > what the build decided. The text below is the design as it was put to the owner.
 >
 > Status: design, for an owner ruling. No compiler or std source is touched by the change that
@@ -99,7 +99,7 @@ about speed.
 Three facts about how members resolve today bound the design:
 
 - **A field beats a method of the same name.** With a field `x` and a `function x(self: V)`, `v.x`
-  reads the field and `v.x()` is `called value is not a function (f32)`. This is B14 (`DECISIONS.md:1590`):
+  reads the field and `v.x()` is `called value is not a function (f32)`. This is B14:
   "a callable *field* wins, else a free `self`-function".
 - **A method is not readable without parentheses.** `v.x` with only `function x(self: V)` in scope
   gives `no field 'x' on V`.
@@ -120,7 +120,7 @@ Three facts about how members resolve today bound the design:
 
 ### A4. The one property syntax VL already has is compiler-owned, and so is its read-only rule
 
-`xs.length` and `s.length` are compiler-known members. B6 (`DECISIONS.md:1629`) rules this
+`xs.length` and `s.length` are compiler-known members. B6 ([spec T7.4](../spec/types.md#t7-4)) rules this
 already, and it is the nearest existing ruling to the question here:
 
 > Size members follow the uniform-access principle. `length` is a contract member via property
@@ -166,7 +166,7 @@ field" as the next constructor). §E keeps the two questions apart.
 ### A6. What a bound means by a field
 
 - `<T: { x: f32 }>` is satisfied **by a field only**. A newtype with `function x(self: V): f32` in
-  scope is refused: `V does not satisfy {x:f32}: no x`. This matches `DECISIONS.md:1218`: "a
+  scope is refused: `V does not satisfy {x:f32}: no x`. This matches the bound ruling: "a
   UFCS-satisfied value does not satisfy a field bound: the directionality falls out of the
   representation".
 - `<T: { x(): f32 }>` is satisfied by that method, and a plain `x: f32` field does **not** satisfy it.
@@ -307,7 +307,7 @@ What the survey says, stated as findings:
    a name (`x`) or a property path (`o.v`, `x.y`)". A property path narrows because two reads of
    a field with no write between them agree.
 4. **It is satisfied by stored fields only.** A method does not satisfy a field bound
-   (`DECISIONS.md:1218`, probe 11).
+   (the bound ruling, probe 11).
 
 ### C2. If the answer is YES (getters participate structurally)
 
@@ -337,13 +337,13 @@ What the survey says, stated as findings:
   answer "field in one instance, function in another".
 - **Checker cost.** `checkMemberNode` (`typecheck.vl:35201`) would gain a getter arm for every
   receiver kind (struct, newtype, hole, bounded type parameter), and bound satisfaction
-  (`DECISIONS.md:1218`) would gain a second judgement. **Judgement:** this is weeks of work,
+  would gain a second judgement. **Judgement:** this is weeks of work,
   and the kind that produces the position-dependent rows this tree spends most of its effort on.
 
 ### C3. If the answer is NO (getters are nominal members only)
 
 - `{ x: f32 }` keeps all four meanings in C1. No existing ruling moves, and
-  `DECISIONS.md:1218`'s directionality ("a UFCS-satisfied value does not satisfy a field bound")
+  the bound ruling's directionality ("a UFCS-satisfied value does not satisfy a field bound")
   extends unchanged to getters.
 - A getter-backed value cannot be passed where `{ x: f32 }` is expected. **That is the Go and
   Rust answer.** A program that wants "anything with a readable `x`" writes a method bound
@@ -942,5 +942,5 @@ inventory ids. Each should be filed from `TEMPLATE.md` under the coordinator's n
 - **G3. A field bound's refusal offers a fix that does not work.** `<T: { x: f32 }>` with a
   `function x(self: V): f32` in scope says "the bound needs a field of that type or a
   `x(self: V, …)` function in scope". The function is in scope and the call is still refused,
-  which is correct per `DECISIONS.md:1218`. The message should offer only the field, or point
+  which is correct per the bound ruling. The message should offer only the field, or point
   at the method-bound spelling `{ x(): f32 }`. Closed as D2093: it now does the latter.

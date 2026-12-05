@@ -20,7 +20,11 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`place-solve`](place-solve.md) | every un-annotated place is solved from all its writes before any reader |
 | [`reach-writes`](reach-writes.md) | a read of a re-pointed binding sees only the writes that reach it |
 | [`value-join`](value-join.md) | one covariant join for `??`, `if` and `match`; one rule for a literal against a union |
+<<<<<<< HEAD
 | [`assign`](assign.md) | whether a value may be delivered to a place is one relation over the type pair and freshness |
+=======
+| [`narrow`](narrow.md) | every read of a place reads the one narrowing fact a test or a write produced |
+>>>>>>> origin/master
 | [`is-width`](is-width.md) | record `is` holds of every arm assignable to the pattern, one set every reader asks |
 | [`arm-lead`](arm-lead.md) | a record's row leads with every arm it is delivered at, boxed or bare |
 
@@ -29,8 +33,9 @@ with status `planned`, saying what it would replace in "How it would be built", 
 - **On acceptance** a proposal becomes a level-1 page (`docs/architecture/<id>/README.md` or
   `docs/architecture/<id>.md`) and gains a row in the architecture README; its file here is
   removed in the same change. Its status then moves to `partial` or `built` as the code lands.
-- **On rejection** the proposal is deleted, and the reason is recorded in `DECISIONS.md` with who
-  ruled.
+- **On rejection** the proposal is deleted. A mechanism's reason lives in its page, so the reason
+  goes in the page of the mechanism that stays; a language rule's goes in the spec rule's `Why:`
+  line.
 
 ## Convention
 
