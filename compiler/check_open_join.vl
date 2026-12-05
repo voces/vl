@@ -24,6 +24,7 @@ let ojTests: {[i32]: i32[]} = Map()
 let ojMemNodes: {[i32]: i32[]} = Map()
 let ojTagNodes: {[i32]: boolean} = Map()
 let ojTagTests: {[i32]: boolean} = Map()
+let ojSolo: i32[] = []
 
 // Clears every join row and settled answer (called from the checker's reset surface).
 export function openJoinReset() {
@@ -35,6 +36,7 @@ export function openJoinReset() {
   ojMemNodes = Map()
   ojTagNodes = Map()
   ojTagTests = Map()
+  ojSolo = []
   return 0
 }
 
@@ -118,9 +120,9 @@ export function openJoinCount(): i32 { return ojRow.length }
 export function openJoinRowAt(i: i32): i32 { return ojRow[i] }
 export function openJoinNodesAt(i: i32): i32[] { return ojNodes[i] }
 
-// Notes that `is` test `ix` reads an operand of join row `t`.
+// Notes that `is` test `ix` reads an operand of join row or open list row `t`.
 export function openJoinTestNote(ix: i32, t: i32) {
-  if !openJoinIs(t) { return 0 }
+  if !openJoinIs(t) && ojMembersOf(t).length == 0 { return 0 }
   const ts = ojTests[t]
   if ts == null { ojTests[t] = [ix] } else { ts.push(ix) }
   return 0
@@ -150,6 +152,42 @@ export function openJoinSettle(i: i32, written: boolean) {
   }
   return 0
 }
+
+// Notes empty literal row `t`, still open and in no join, as a solo row: settled alone by the same
+// write predicate, its nodes tagged when no write reaches it, its element left to the flush.
+export function openSoloNote(t: i32) {
+  if t < 0 || t >= T.tys.length || ojMemNodes[t] != null { return 0 }
+  const a = tyAt(t)
+  if a is TyArray {
+    if a.aRead == 0 && tyElemOpen(a) {
+      ojSolo.push(t)
+      ojMemNodes[t] = []
+    }
+  }
+  return 0
+}
+
+// How many solo rows exist; row `i`'s type and the nodes of that type.
+export function openSoloCount(): i32 { return ojSolo.length }
+export function openSoloRowAt(i: i32): i32 { return ojSolo[i] }
+export function openSoloNodesAt(i: i32): i32[] {
+  return ojMemNodes[ojSolo[i]] ?? []
+}
+
+// Tags solo row `i`'s nodes and tests as open when its element is still open, so no join settled it.
+export function openSoloTag(i: i32) {
+  const a = tyAt(ojSolo[i])
+  if a is TyArray {
+    if tyElemOpen(a) {
+      for x in ojMemNodes[ojSolo[i]] ?? [] { ojTagNodes[x] = true }
+      for ix in ojTests[ojSolo[i]] ?? [] { ojTagTests[ix] = true }
+    }
+  }
+  return 0
+}
+
+// Whether some list test reads an open list row, so a lone empty literal's tag has a reader.
+export function openSoloWanted(): boolean { return ojTests.length > 0 }
 
 // Whether node `x` is of an open member's type that no write reached: a literal of it carries the
 // open tag.
