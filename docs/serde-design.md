@@ -1145,7 +1145,7 @@ Staged, sized honestly:
   gap is no longer "an f32 cannot be rendered", it is "an f32 is rendered as the f64 it
   became", which is correct-but-ugly and round-trips. That is a v1-shippable state for
   stage 1's JSON; it is not a v1-shippable state for a `toJson<f32>` that claims fidelity.
-  **Render half closed 2026-12-05** (unfiled: D18496): `std:fmt`'s `toString` has an `f32` arm with
+  **Render half closed 2026-12-05** (D18496): `std:fmt`'s `toString` has an `f32` arm with
   the 24-bit Burger–Dybvig boundaries, so an `f32 = 0.1` renders `0.1`; the parse half is open.
   ~~Fix the lexer's inability to read scientific notation~~ **LANDED 2026-09-01**
   (#2173) — `1e3`/`1.5e-7`/`2E+10` end to end, correctly rounded, so VL's own float

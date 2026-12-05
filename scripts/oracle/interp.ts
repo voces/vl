@@ -488,7 +488,7 @@ const BUILTIN_TY = new Set([...NUMERIC, "boolean", "string", "void", "never", "a
 const WIDENS: Record<string, string[]> = { i32: ["i64", "f64"], f32: ["f64"] };
 const ANY: Ty = { k: "name", name: "any", args: [] };
 
-// An f32 renders at its own width (lexical.md L7.3a; unfiled: D18496): its exact decimal rounded
+// An f32 renders at its own width (lexical.md L7.3a; D18496): its exact decimal rounded
 // half-even to the fewest digits whose f32 rounding is the value, then a neighbour where the
 // rounded one falls in the narrower gap below a power of two. Independent of the hosts' test.
 const f32dv = new DataView(new ArrayBuffer(8));

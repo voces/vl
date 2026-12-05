@@ -597,7 +597,7 @@ Each now says so, in the shape the `concat`-vs-`+` bullet uses.
 - **A string identity arm is deliberately absent.** An arm that does nothing invites the
   name to grow into the universal renderer VL has no overloading or traits to deliver; the
   derived `show<T>` is that future (serde stage 2).
-- **An `f32` has its own arm** (unfiled: D18496, coordinator ruling 2026-12-05: a float renders at its
+- **An `f32` has its own arm** (D18496, coordinator ruling 2026-12-05: a float renders at its
   own width). `renderF32` shares the exact Burger–Dybvig core `shortestDigitsOf` with the f64
   arm through `shortestDigits32`, which reads the f32's significand and exponent off its exact
   f64 widening, so the boundaries are f32's; an exact tie takes the even digit, as the hosts'
@@ -831,7 +831,7 @@ Each now says so, in the shape the `concat`-vs-`+` bullet uses.
   this module would be a large private copy of fmt's, so independence is kept for integers
   and locations only. The cost is the std:fmt/std:str link in every test file: measured as
   no change in user CPU over diderven's 102-file suite. An f32 operand still reads
-  `<value>` in `toEqual`; fmt's `toString` now renders one at its own width (unfiled: D18496), so it
+  `<value>` in `toEqual`; fmt's `toString` now renders one at its own width (D18496), so it
   could, as a follow-up. `toBeCloseTo` widens deliberately, since its
   comparison is in f64.
 - **`toBeTrue` stays generic on purpose.** Tightening it to `Expectation<boolean>` would turn

@@ -108,7 +108,7 @@ while i < xs.length {
     }
 });
 
-// An f32 renders at its own width (unfiled: D18496): the native `print`, a template hole (std:fmt's
+// An f32 renders at its own width (D18496): the native `print`, a template hole (std:fmt's
 // `toString`) and the JS hosts' `renderF32` agree on every f32 power of two, the subnormal and
 // normal boundaries and a seeded random sample, each at both signs; and `renderF32`'s exact
 // test agrees with the oracle's independent one (`showF32`) on every one of them.

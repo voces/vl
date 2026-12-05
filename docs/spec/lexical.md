@@ -182,27 +182,36 @@ print("${x} costs $5") // prints ${x} costs $5
 
 > Ruling: owner 2026-09-01, DECISIONS.md §"ONE hole syntax, `\{expr}`".
 
-**L7.3a** A hole renders a `string` as itself, and `i32`, `i64`, `boolean`, `f64` and `f32`
-through `std:fmt`, whatever the file imports or declares; a float at its own width. A hole
-over a declared record, newtype or union calls that type's home renderer: the
-`toString(self: T)` declared in the module that declares `T`, with `self` its one parameter.
-It needs no import or export. A union with no renderer of its own renders by the member the
-value is. Any other hole is refused, a nullable one included.
+**L7.3a** A hole renders a `string` as itself, and every numeric primitive (`i32`, `i64`,
+`f32`, `f64`) and `boolean` through `std:fmt`, whatever the file imports or declares. A hole over a declared record, newtype or
+union calls that type's home renderer: the `toString(self: T)` declared in the module that
+declares `T`, with `self` its one parameter. It needs no import or export. A union with no
+renderer of its own renders by the member the value is. Any other hole is refused, a nullable
+one included.
 
 ```vl
 type P = { x: i32 }
 function toString(self: P): string { return "P" }
 const p: P = { x: 1 }
 print("p=\{p}")   // prints p=P
+const x: f32 = 2.5
+print("x=\{x}")   // prints x=2.5
 ```
 
-```vl
-const y: f32 = 0.1
-print("y=\{y}")   // prints y=0.1
-```
+> Ruling: coordinator 2026-12-05, every numeric primitive renders in a hole, `f32` included.
 
 > Ruling: coordinator 2026-12-03, DECISIONS.md §"An interpolation hole over a user type calls
 > the type's home renderer".
+
+**L7.3b** A float renders, in a hole or through `print`, as the shortest decimal that reads back
+as the same value at its own width: an `f32` at `f32`, an `f64` at `f64`. Rendered text is
+observable output, so this rule is one-way.
+
+```vl
+print(0.1 as f32)   // prints 0.1
+```
+
+> Ruling: coordinator 2026-12-05, after the owner's `print(0.1 as f32)`.
 
 **L7.4** A backtick is not a string delimiter and is refused.
 
@@ -232,7 +241,7 @@ print(n)   // prints 3
 
     +  -  *  /  %  ^  =  !  >  <  (  )  {  }  [  ]  ,  ;  .  :  |  &  ?  ~
     ++  --  +=  -=  *=  /=  %=  &=  |=  ^=  <<  >>  &&  ||  ?.  ??  ==  !=  >=  <=
-    <<=  >>=  >>>  ...  >>>=
+    <<=  >>=  >>>  ...  >>>=  ===  !==
 
 Where several tokens could match, the lexer takes the longest. The lone `?` is used only
 for an optional parameter (`b?: i32`). Their meanings are given in expressions.md.
@@ -247,8 +256,14 @@ print(f(1))   // prints 2
 
 > Open question (Q6): should `=>` be one token, so that `= >` is refused?
 
-**L9.2** `===` and `!==` are not tokens yet.
+**L9.2** `===` and `!==` are reference identity (expressions.md §E3.4).
 
-> Status: not built. Reference identity `===`/`!==` is ruled (owner 2026-09-01,
-> DECISIONS.md §"Referential identity is `===`/`!==`"). Today, `a === b` is a parse error
-> (ROADMAP A15, item 1).
+```vl
+const a = [1]
+const b = [1]
+print(a === b)   // prints false
+print(a === a)   // prints true
+```
+
+> Ruling: owner 2026-09-01, DECISIONS.md §"Types & semantics", "Referential identity is
+> `===`/`!==`"; built 2026-11-14 (D15975).
