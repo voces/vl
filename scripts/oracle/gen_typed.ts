@@ -641,7 +641,7 @@ export class Gen {
       const pt = subst(p, s);
       const loose = f.hole || f.vars.length > 0 || !!f.bare?.[i];
       // An unwritten `[]` handed where the parameter states no element: the instance's open list.
-      // Its element reads at the read-only default (DECISIONS.md, D16272), so only an `i32[]` slot.
+      // Its element reads at the read-only default (spec T6.1, D16272), so only an `i32[]` slot.
       const held = f.bare?.[i] ? this.holeValueAt(sc, pt) : null;
       const arg = held ?? (loose && pt.k === "list" && pt.e.k === "i32" && this.r.chance(0.5) ? (this.tag("empty:arg"), ex(pt, ["[]"], "[]")) : this.expr(sc, pt, fuel - 1, !loose));
       args.push(...(i ? [", "] : []), arg);
