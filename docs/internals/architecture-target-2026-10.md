@@ -1,4 +1,4 @@
-> Superseded by [`docs/architecture/`](../architecture/README.md) (2026-12-04); kept as history.
+> The current spec is [`docs/architecture/`](../architecture/README.md); this page is the review it came from, and the spec wins on a conflict.
 
 # VL compiler: architectural assessment and decided target
 
