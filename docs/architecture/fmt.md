@@ -16,9 +16,12 @@ the invariant, and each is checked over every case and spec example (below).
    layout chooses (a line break, `;`, `,`) and the import block, which is hoisted and sorted (each
    declaration's names too). Every other token keeps its kind, its text and its order, so the
    program means what it meant ([L4.1](../spec/lexical.md#l4-1): a line break and `;` are the same
-   separator).
+   separator). The printer adds and drops no parenthesis: a source parenthesis is a node
+   and prints itself, and an operand prints bare where the parser bound it bare.
 2. **Comment anchors.** A comment's anchor is its position in that token stream, with whether it
-   trails code on its line. A trailing comment stays on the line of the token it follows; an
+   trails code on its line. An own-line comment belongs to the node that starts below it; a
+   trailing comment belongs to the token it follows, and so to the outermost statement that ends
+   at that token (the statement that owns its line). A trailing comment stays on the line of the token it follows; an
    own-line comment stays an own-line comment between the same two tokens. So a comment after `}`
    or after the last statement on a line stays after it. A comment after a construct never changes
    its layout: the construct takes the layout it takes without the comment. A comment inside a
