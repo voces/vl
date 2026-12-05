@@ -50,10 +50,15 @@ re-merges master whenever it has moved.
 - **No catch-up re-merge.** A READY PR is re-merged with master only when GitHub reports a
   conflict (`mergeable_state` dirty). Master having moved is not a reason. A lane does not re-merge
   or re-push to freshen a branch.
-- **Master's push CI checks the merged tree**, with `ci-bisect` when a red covers several merges.
-  It runs per merge, so a red names one squash.
-- **Revert, never fix forward.** When master's push CI reds on a PR's squash, the coordinator
-  reverts that squash at once, as a revert PR merged on CI. The lane re-lands with the fix.
+- **Master's push CI checks the merged tree, but not every merge.** GitHub keeps one pending run
+  per concurrency group, so a merge that lands while a master run waits replaces it. Under a
+  saturated queue most merges get no run of their own: a red names the span of squashes since the
+  last green run, and `ci-bisect` cuts that span to one squash. The hourly master-gates schedule is
+  the backstop. A light per-merge job that cannot be replaced is approved in principle and comes
+  with trains (coordinator ruling, 2026-12-05, on PERF-6's measurement: about one master merge
+  in ten got a CI run on 2026-12-05 between 01:30Z and 03:30Z).
+- **Revert, never fix forward.** When master's push CI reds, the coordinator reverts the squash
+  `ci-bisect` names at once, as a revert PR merged on CI. The lane re-lands with the fix.
 - **Measured for 24 hours after the ruling:** master reds per day and time to green, before and
   after. Past two reds a day, batching (step 2) is designed.
 - **The whole capability matrix and the registration census grade after merge** (coordinator
