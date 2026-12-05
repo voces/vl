@@ -14647,7 +14647,7 @@ Conditions:
    fnrep-design §2.7 R2a arm whose hold count is already 0, in §2.7 order. Then R2b, R2c, R2d,
    then R3, then R4. R3 waits until no class it decides is held (after R2d); fnrep-design §4 is
    corrected to say so.
-3. `$VL_TEST_FNREP_FAULT=6` (the off switch) and `scripts/fnrep-flip-check.sh` stay until R3: while
+3. `$VL_TEST_FNREP_FAULT=6` (the off switch; `$VL_TEST_FAULT=fnrep=6` since V1a) and `scripts/fnrep-flip-check.sh` stay until R3: while
    R2b–R2d delete arms, the on/off A/B is the bisect tool. The R3 PR deletes them.
 4. The 19 late tag rows the re-type marks (`fnTagMarkSwap`, a decision the override makes late by
    design) join the price. They are counted only by the `fnrep` re-type ratchet (baseline 19, may
