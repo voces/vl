@@ -161,7 +161,7 @@ it (scoped by module path — the `std:` key, or a target rooted at `std/` — t
    either, because it sits in the same file a caller reads.
 4. **Anything true about the COMPILER rather than the API leaves std entirely.** Why a shape
    was chosen, what a defect did, which row graded it, what a refused candidate cost: it
-   goes to `docs/internals/std-notes.md`, one section per module. **std does not link
+   goes to `docs/internals/std-notes.d/<module>.md`, one file per module. **std does not link
    there** — the pointer goes one way, so a caller never lands in the internals.
 5. **A contract is an API fact and STAYS** — as one or two consumer-facing lines on the
    declaration it belongs to, never as a paragraph. `array.reverse` is not in place;

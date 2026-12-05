@@ -1,5 +1,8 @@
 # Orchestration reset, 2026-11-25
 
+> **History.** The live procedure is [`lane-brief.md`](lane-brief.md) (lanes) and
+> [`coordinator.md`](coordinator.md) (the coordinator); this page is kept for its reasoning.
+
 A new coordinator took over the IR migration at master `7eddff27`. This note records what the
 coordinator read, what it changed, and why. The rulings are the coordinator's (2026-11-25); the
 owner may overrule any of them.

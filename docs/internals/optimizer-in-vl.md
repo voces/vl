@@ -27,6 +27,52 @@ everything VL does to the module around it.
 | the rung's argv | the compiler's `optRungArgv` (`compiler/opt_scan.vl`), which the pipeline's last answer carries | in order: `--no-inline=<name>` for each hot callee of run-once code (lane L8); `--low-memory-unused` at a `--low-memory-unused` of 1,024 bytes or more; `-g` under `--names`; `OPT_PASSES` (`--always-inline-max-function-size 16 -O`) or `RELEASE_PASSES` (`--closed-world -O3 --gufa -O3`); and `--skip-pass=ssa-nomerge` when a body has more than 8,192 `local.set`/`local.tee` |
 | the rung | `optimize_in_place` | one `wasm-opt` run over the sink with the passes above |
 
+The multi-value step is sound because a record type that no write anywhere in the module can reach
+cannot change after it is made, a value that reaches only field reads has no observable identity,
+and a producer's result is non-null, so reading the fields at the call and returning them as
+multiple values changes nothing observable. A write is charged to the written type's subtyping
+component because a subtype's value stands where its supertype is expected. A result takes at most
+eight fields: past the return registers each field goes through a return area, which still beats the
+allocation up to there. A record argument may be taken apart up to 64 fields, because an argument's
+fields are ordinary parameters with no return area; past 64 the gain over the allocation falls off.
+An `if` whose arms each choose a never-written record is a merge whose arms leave fields, sound for
+the same reason: nothing writes the type.
+
+The escape step exists because binaryen's heap2local removes a struct allocation only when it never
+leaves its function, and a call is a way out, so a per-call struct handed to small helpers stays on
+the heap unless exactly those helpers are inlined. The step forces them inline within size bounds,
+never in a call cycle (binaryen would unroll it) and never into run-once code. It renames functions
+and passes one `--no-inline` pattern because binaryen runs each pattern as its own pass over every
+function. It runs only under `-O`, since `wasm-opt` is optional and machine-dependent and the
+default build must not depend on it.
+
+Run-once code gets its hot callees marked no-inline because V8 runs a wasm function on its baseline
+tier until its next call, with no on-stack replacement, so code that runs once (the start function,
+a once-called `main`) never leaves the baseline tier. Inlining a callee that is hot in such code's
+loop would pin its body there; marked no-inline, those callees tier up as separate functions. A tiny
+loop-free leaf is exempt: inlining it costs next to nothing on the baseline tier and lets a small
+producer's allocation melt.
+
+`OPT_PASSES` raises the always-inline size because at `-O` binaryen inlines a function with several
+callers only up to size 2, so translated code's few-instruction register and memory helpers stay
+calls, and V8 does not inline them inside a large function either. A larger size at `-O` reaches
+`-O3`'s call count and speed for a fraction of its build cost; run-once no-inline marks still win
+over the size. The size is 16 so that a helper whose fast path branches to an out-of-line slow call
+(an x86-exact float operation) is inlined while the slow path stays a call; binaryen's partial
+inlining cannot do this, since it splits only a body that starts with the `if`. `-O3` keeps its own
+rule, under which a function that makes a call is never inlined as lightweight.
+
+`ssa-nomerge` is skipped for a body with more than 8,192 sets because it gives every `local.set` a
+local of its own, and past binaryen's 8,192-local limit `coalesce-locals` falls back to a quadratic
+hash-map interference matrix, which dominated the build of translated units with huge functions. The
+set count bounds the locals the pass can make, so a module under the bar keeps exactly its pass list
+and only modules that would pay change.
+
+Each `wasm-opt` run gets at most four worker threads unless `$BINARYEN_CORES` is set. Binaryen
+defaults to one worker per core, and the extra workers mostly spin: four keep most of the wall-clock
+gain for about the CPU and memory of one, and the output is identical at every count, which is what
+a build of many units side by side pays for.
+
 ## Rungs, in order, each with its oracle
 
 Each rung lands as a VL export the host calls, behind a selector variable with three values:

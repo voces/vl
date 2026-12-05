@@ -20,12 +20,16 @@ Operands evaluated in a different order from the source, or a lowering that cann
   each temp and each valued statement's out one mark: written at its one use; staged on the stack
   below the statement that opens before its use; written at its `let` into a local; or staged and
   then set into a local (a spill). It also gives, per staging node, the values that node leaves
-  beneath itself.
+  beneath itself. A value staged below a statement and read out of stack order is spilled where it
+  stages, because the temps pending before it are written later.
 - **Producer inputs:** the nodes an equality write could not read in order (`forced`), and, per
   variable, which locals the lowering cannot give (`noLocal`, from
   `compiler/ir_lower.vl:lwMarksOf`): a temp a legacy tail re-reads or a `return` writes as a tail
-  call is never written at its `let`, and `compiler/ir_lower.vl:tempLocalVeto` holds none at all.
-  No mark asks for a local the lowering would refuse.
+  call is never written at its `let`; `compiler/ir_lower.vl:tempLocalVeto` holds none at all, nor
+  does a temp of a runtime helper `compiler/ir_lower.vl:irLowerHelper` lowers or of a constant
+  expression.
+  No mark asks for a local the lowering would refuse. The lowering's no-local cases are the
+  producer's input so that the lowering never overrides a mark as a second decider.
 - **Rules the producer applies:** a node that consumes the pending run reads every value in it,
   or the one it does not read takes a local (`compiler/ir_stackify.vl:skConsume`, a body's end
   included); a reader takes the values staged for it in their stack order, so one it takes after
@@ -53,7 +57,7 @@ Each gap is a second producer of a reader's operand write order, or a check the 
 makes, and names the step that deletes it.
 
 - **Equality writes retry.** `compiler/ir_lower.vl:structEq` and
-  `compiler/ir_lower_ref.vl:lowerListEq` write their operands in an order the marks do not model;
+  `compiler/ir_lower_ref.vl:lowerValEq` write their operands in an order the marks do not model;
   a miss there lowers the function again with the node forced (`compiler/ir_lower.vl:irLRetry`).
   Deleted when equality is one IR op whose operands are a call's arguments.
 - **Legacy tails re-read temps.** A legacy writer that re-derives a temp from its definition
@@ -73,10 +77,6 @@ makes, and names the step that deletes it.
   `let`.
 - **The helper `br_if` shape.** `compiler/ir_stackify.vl:skNode` copies the lowering's
   `if c { br L }` peephole for helper bodies. Deleted by strict ANF.
-- **Helpers and constant expressions hold no temp locals.** `compiler/ir_lower.vl:markLocal`
-  ignores a local mark while a runtime helper is lowered or a constant expression is emitted,
-  instead of passing that to the producer as an input. Deleted when `compiler/ir_lower.vl:lwMarksOf`
-  passes it as `noLocal`.
 - **Builder staging.** The builder still stages leads per construct (`compiler/ir_build.vl:irBStageLeads`,
   `compiler/ir_build.vl:ifBelowLead`). Deleted by strict ANF.
 

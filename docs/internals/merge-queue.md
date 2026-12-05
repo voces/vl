@@ -1,5 +1,8 @@
 # Merge queue — how a PR gets from READY to master
 
+> **History.** The live procedure is [`lane-brief.md`](lane-brief.md) (lanes) and
+> [`coordinator.md`](coordinator.md) (the coordinator); this page is kept for its reasoning.
+
 The procedure the coordinator runs as the merge queue, and what a lane must send it. CLAUDE.md
 holds the rules ("Gates", "Agent concurrency"); this page holds the steps. Who proves what is
 CLAUDE.md's "Each proof runs once" bullet: the lane proves its change once, the queue proves the
@@ -451,10 +454,14 @@ why (Q4).
 
 ## Corpus files merge by cell
 
-The generated corpus files are written one cell per line:
-- `scripts/silent-sweep/distilled/baseline.jsonl`;
-- `scripts/silent-sweep/distilled/expected.jsonl`;
-- `distilled/named/sources.json`;
+The distilled baseline, index and sources are one file per cell, so two PRs that touch different
+cells touch different files and GitHub merges them with no driver (the driver never ran on
+GitHub's server-side merge, which is what reports a PR conflicted):
+- `scripts/silent-sweep/distilled/baseline.d/<cell>.json`;
+- `scripts/silent-sweep/distilled/expected.d/<cell>.json`;
+- `scripts/silent-sweep/distilled/named/sources.d/<set>.txt`.
+
+The files below are still written one cell per line:
 - the named-set JSON under `scripts/silent-sweep/census/`.
 
 `.gitattributes` names the `vlcells` merge driver for them, and `scripts/merge-cells.vl` merges them by cell key.
@@ -478,7 +485,7 @@ Without that line, git falls back to a text merge for these files, the old behav
 
 When such a merge conflicts in one of these files, run the driver yourself on the three stages, from the checkout root:
 
-    S=<your scratchpad>; P=scripts/silent-sweep/distilled/baseline.jsonl   # the conflicted path
+    S=<your scratchpad>; P=scripts/silent-sweep/census/<set>.json   # the conflicted path
     git show :1:$P > $S/base; git show :2:$P > $S/ours; git show :3:$P > $S/theirs
     scripts/vl-host/target/release/vl run scripts/merge-cells.vl -- $S/base $S/ours $S/theirs $P
     cp $S/ours $P && git add $P
