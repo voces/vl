@@ -474,7 +474,9 @@ print(z is 0) // prints true
 > with distinct integer and float members.
 
 <a id="t3-4"></a>**T3.4** `x is T` is true when the value of `x` fits `T`. It tests the value, not the
-declaration the value was built from. When `T` is a literal type, `is` is a value test.
+declaration the value was built from. When `T` is a literal type, `is` is a value test, and
+over a type with integer and float members a numeric literal selects the member of its own kind
+first ([T3.3](#t3-3)); `==` with a literal does the same ([narrowing.md §N2.3](narrowing.md#n2-3)).
 After a true test, `x` has the narrowed type ([narrowing.md](narrowing.md)). `x !is T` is the negation.
 
 ```vl
@@ -1209,6 +1211,14 @@ spelling.
 > Status: a literal-holding list binding takes its literal's type, so a delivery to a wider list
 > type is refused as an existing list's (D18612).
 
+```vl
+const xs = [1, 2]
+const ys: i64[] = xs
+ys.push(5000000000)
+print(ys.length) // prints 3
+// diverges: D18612
+```
+
 When a list fits more than one list member of a destination union, it lands in the member its
 element would land in ([T3.1](#t3-1)).
 
@@ -1510,24 +1520,17 @@ print(get(p))   // refused: P does not satisfy `{n:i32}`: no field `n: i32`
 ```
 
 A bound with a method member is not a type: it constrains a type parameter and has no values.
-A call that hands one generic's type parameter to another's bounded one is checked when it is
-written: the caller's bound must grant what the callee's demands.
+A type parameter handed to another generic's bounded parameter takes that bound as a
+requirement ([T9.7](#t9-7)).
 
 ```vl
 type Showable = { show(): string }
 const s: Showable = { show: () => "x" }   // refused: `Showable` is a BOUND, not a type
 ```
 
-```vl
-type Showable = { show(): string }
-function describe<T: Showable>(x: T): string { return x.show() }
-function twice<U>(x: U): string { return describe(x) }   // refused: `describe` needs `T: Showable`, which demands `show()` — but `U` is unbounded
-```
-
 > Why: A method bound means `x.m(a)` type-checks, so satisfaction is the existing call resolution
 > and cannot disagree with it. A value of a bound type would need dynamic dispatch, which a
-> language that compiles one instance per type does not build. Deciding a relayed bound at the
-> declaration puts the error on the declaration that is wrong.
+> language that compiles one instance per type does not build.
 
 <a id="t9-3"></a>**T9.3** A `let` initialised with a generic function keeps the generic type. Another
 generic function of a compatible type may be stored in it. A concrete function may not.
@@ -1558,6 +1561,15 @@ print(p("s")) // prints s
 > Status: a generic value handed back inside a closure and called at two types checks clean and
 > fails to build, "a generic function taken as a value reaches no call that fixes its type"
 > (D16934).
+
+```vl
+function a<T>(x: T): T { return x }
+function wrap<F>(f: F) { return () => f }
+const w = wrap(a)
+print(w()(3))   // prints 3
+print(w()("s")) // prints s
+// diverges: D16934
+```
 
 <a id="t9-4"></a>**T9.4** A type alias may take type parameters.
 
@@ -1678,14 +1690,24 @@ element type from that call's uses.
 > Status: the un-annotated maker's list has one element type for every call, so the second
 > call's `push("s")` is refused (D18098).
 
+```vl
+function mk() { return [] }
+const p = mk()
+p.push(0.5)
+const q = mk()
+q.push("s")
+print(p.length + q.length) // prints 2
+// diverges: D18098
+```
+
 > Why: Binding at the first use would make two declarations that differ only in parameter order
 > accept different programs, and the widening edges are ones every numeric context already takes.
 > A type parameter's binding comes from the facts at the call, never from a guess, and the minimal
 > binding for an open parameter is `never`, which no value needs.
 
 <a id="t9-7"></a>**T9.7** A type parameter carries the requirements its body places on it: the operators,
-fields and joins the body uses. A call is checked against them, and a call inside a generic body
-is typed by them.
+fields and joins the body uses, and the bound of any generic parameter the body hands it to. A
+call is checked against them, and a call inside a generic body is typed by them.
 
 ```vl
 function add<U>(a: U, b: f64) { return a + b }
@@ -1693,6 +1715,20 @@ print(add(1, 2.5)) // prints 3.5
 function getValue<U>(v: U) { return v.value }
 print(getValue({ value: 7 })) // prints 7
 ```
+
+```vl
+type Showable = { show(): string }
+function describe<T: Showable>(x: T): string { return x.show() }
+function twice<U>(x: U): string { return describe(x) }
+type P = { n: i32 }
+function show(self: P): string { return "P" }
+const p: P = { n: 1 }
+print(twice(p)) // prints P
+// diverges: D18617
+```
+
+> Status: a type parameter handed to a bounded parameter is refused unless its own bound grants
+> the callee's, "`describe` needs `T: Showable` … but `U` is unbounded" (D18617).
 
 > Why: A parameter forced to one concrete type would refuse callers the body serves; its
 > requirements are exactly what a call must meet.

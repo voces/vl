@@ -109,6 +109,20 @@ after an exiting guard, and `!=` reversed, and composes under `&&`, `||` and `!`
 `is` does. As with `is`, a later compare or `match` arm naming a member narrowed away is
 refused (D4059).
 
+Over a type with integer and float members, `x == 2` selects the member of the literal's kind
+and then compares the value, as `x is 2` does ([types.md §T3.3](types.md#t3-3)), so a float
+holding `2.0` is not equal to `2`.
+
+```vl
+const y: i32 | f64 = 2.0
+print(y == 2) // prints false
+print(y is 2) // prints false
+// diverges: D18618
+```
+
+> Status: `==` compares the float member with the literal converted to it, so `y == 2` prints
+> `true` (D18618).
+
 > Why: `x is L` reads as `x == L` with narrowing, and one spelling that narrows beside one that
 > does not would be a trap.
 
