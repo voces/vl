@@ -2,13 +2,13 @@ name: CI
 
 on:
   pull_request:
-  # Master is graded hourly ("23 * * * *", the master grade), not per push: on the then-current
-  # sha, never cancelled, skipped when that sha already has a green run; ci-bisect.yml names the
-  # culprit of a red hour. master-fast.yml proves every push with the cheap rows (coordinator
-  # ruling, 2026-12-05: 26 of 44 push runs were cancelled waiting, so the batch was already there).
-  # Nightly ("17 3 * * *"): a full run, `ci-cost` included, on a tree nobody pushed.
+  # Master is graded about hourly, not per push: master-grade.yml dispatches this workflow with
+  # `grade` (titled `CI master grade`) on master's then-current sha, never cancelled, skipped when
+  # that sha already has a green run; ci-bisect.yml names the culprit of a red grade. master-fast.yml
+  # proves every push with the cheap rows (coordinator ruling, 2026-12-05: 26 of 44 push runs were
+  # cancelled waiting, so the batch was already there).
+  # Nightly: a full run, `ci-cost` included, on a tree nobody pushed.
   schedule:
-    - cron: "23 * * * *"
     - cron: "17 3 * * *"
   # A manual run, or ci-bisect.yml's: `sha` runs this workflow on that master commit instead of
   # master's head (every checkout takes it), and `bisect` names the red master push it bisects.
@@ -41,10 +41,15 @@ on:
         description: the red master push this run bisects (set by ci-bisect.yml)
         required: false
         default: ""
+      grade:
+        description: the master grade (set by master-grade.yml)
+        type: boolean
+        required: false
+        default: false
 
 # A bisect run's title names its commit and its red push; ci-bisect.yml reads it back. An hourly
 # master grade is titled `CI master grade`, which publish-seed.yml reads.
-run-name: ${{ inputs.sha && format('CI bisect {0} for {1}', inputs.sha, inputs.bisect) || github.event.schedule == '23 * * * *' && 'CI master grade' || '' }}
+run-name: ${{ inputs.sha && format('CI bisect {0} for {1}', inputs.sha, inputs.bisect) || inputs.grade && 'CI master grade' || '' }}
 
 # Compile the seed for a FIXED x86 feature level, not the runner's CPU: a `.cwasm` sidecar's
 # tag then names the level, so one cached on any runner loads on every other instead of each
@@ -63,7 +68,7 @@ env:
 # displaced. A cancelled previous head reads `cancelled` to scripts/ci-verdict.sh, so the new run
 # takes `full`, never `inherit`.
 concurrency:
-  group: ci-${{ inputs.fast && format('fast-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event.schedule == '23 * * * *' && 'master' || format('run-{0}', github.run_id) }}
+  group: ci-${{ inputs.fast && format('fast-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || inputs.grade && 'master' || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -470,7 +475,7 @@ jobs:
       # publish its full path, never the proof.
       - name: Pack the proven seed for publish-seed
         id: packpub
-        if: steps.verdict.outputs.heavy == 'true' && github.event_name == 'schedule' && inputs.fast != true
+        if: steps.verdict.outputs.heavy == 'true' && inputs.grade
         run: ./scripts/ci-published-seed.sh pack
 
       - name: Upload the proven seed for publish-seed
@@ -1320,7 +1325,7 @@ jobs:
           SELF_COMPILE_BASE_TRUST_CACHE: "1"
 
       - name: Save this commit's L2 readings for the pull requests based on it
-        if: env.RUN == 'true' && (matrix.part == '2') && github.event.schedule == '23 * * * *'
+        if: env.RUN == 'true' && (matrix.part == '2') && inputs.grade
         uses: actions/cache/save@v5
         with:
           path: ~/.cache/vl/base-fuel-seed
@@ -1594,7 +1599,7 @@ jobs:
       - name: Does this change reach the distribution build
         id: host
         run: |
-          ev="${{ github.event_name }}"; [ "${{ github.event.schedule }}" = "23 * * * *" ] && ev=grade
+          ev="${{ github.event_name }}"; [ "${{ inputs.grade }}" = true ] && ev=grade
           case "$ev" in
             pull_request) range="${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" ;;
             grade) range="${{ steps.docs_check.outputs.base }}..HEAD"
@@ -1612,7 +1617,7 @@ jobs:
       - name: Does this change reach the release link
         id: floor
         run: |
-          ev="${{ github.event_name }}"; [ "${{ github.event.schedule }}" = "23 * * * *" ] && ev=grade
+          ev="${{ github.event_name }}"; [ "${{ inputs.grade }}" = true ] && ev=grade
           case "$ev" in
             pull_request) range="${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" ;;
             grade) range="${{ steps.docs_check.outputs.base }}..HEAD"

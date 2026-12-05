@@ -95,10 +95,12 @@ procedure edits them in place and deletes what it replaces (no tombstones); the 
   (`mergeable_state` dirty); master having moved is no reason (re-proving catch-up merges were 22%
   of runner time, coordinator ruling, 2026-12-05).
 - **ci.yml grades master hourly, not per push** (coordinator ruling, 2026-12-05: 26 of 44 push
-  runs were cancelled waiting, so the batch already existed, unpredictably). The `CI master grade`
-  run takes master's then-current sha at :23, is never cancelled, and skips when that sha already
-  has a green run. A red names the span of squashes since the last green grade, and `ci-bisect`
-  cuts that span to one squash and its PR. Dispatch ci.yml by hand (`sha`) for an off-hour grade.
+  runs were cancelled waiting, so the batch already existed, unpredictably). `master-grade.yml`
+  dispatches the `CI master grade` run on master's head when a Master fast run completes and no
+  grade began in the last 55 minutes (GitHub drops this repository's crons under load; an hourly
+  cron is its backstop). It is never cancelled, and skips when that sha already has a green run.
+  A red names the span of squashes since the last green grade, and `ci-bisect`
+  cuts that span to one squash and its PR. Dispatch master-grade.yml by hand for an off-hour grade.
   Master gates, hourly on its own schedule and never cancelled, grades the matrix and the census.
 - **`master-fast` proves each master push quickly** (`.github/workflows/master-fast.yml`): ci.yml
   with `fast` (the seed, the `ci` job and the cheap `checks` rows: tests/vl, tests/vl-scripts,

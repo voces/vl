@@ -37,14 +37,19 @@ case "$event" in
     [ "$concl" = failure ] || { say "push run $run_id is $concl: nothing to bisect"; exit 0; }
     bad=$head ;;
   schedule)
-    # Both grade master hourly: a scheduled run is a master grade like a push run was (ci.yml's
-    # nightly run, which is not titled `CI master grade`, is not bisected).
-    [ "$wf" = master-gates.yml ] || [ "$title" = "CI master grade" ] || { say "schedule run of $wf: nothing to bisect"; exit 0; }
+    # master-gates.yml grades hourly: its scheduled run is a master grade (ci.yml's nightly run
+    # is not bisected).
+    [ "$wf" = master-gates.yml ] || { say "schedule run of $wf: nothing to bisect"; exit 0; }
     [ "$concl" = failure ] || { say "schedule run $run_id is $concl: nothing to bisect"; exit 0; }
     bad=$head ;;
   workflow_dispatch)
-    [[ "$title" =~ ^CI\ bisect\ ([0-9a-f]{40})\ for\ ([0-9a-f]{40})$ ]] || { say "dispatch run $run_id is not a bisect"; exit 0; }
-    bad=${BASH_REMATCH[2]} ;;
+    if [ "$title" = "CI master grade" ]; then
+      [ "$concl" = failure ] || { say "master grade $run_id is $concl: nothing to bisect"; exit 0; }
+      bad=$head
+    else
+      [[ "$title" =~ ^CI\ bisect\ ([0-9a-f]{40})\ for\ ([0-9a-f]{40})$ ]] || { say "dispatch run $run_id is not a bisect"; exit 0; }
+      bad=${BASH_REMATCH[2]}
+    fi ;;
   *) say "$event run: nothing to bisect"; exit 0 ;;
 esac
 
@@ -57,9 +62,9 @@ runs() { # <query> <jq filter>: three pages, newest first (a master run per push
   for p in 1 2 3; do gh api "repos/$REPO/actions/workflows/$wf/runs?$1&per_page=100&page=$p" --jq "$2" || return; done
 }
 # master-gates.yml's scheduled runs grade master too.
-# Scheduled master grades of both count (ci.yml's: the hourly one, titled `CI master grade`), with
-# the push runs from before ci.yml moved to the hourly schedule.
-push_runs=$(runs "branch=master" '.workflow_runs[] | select(.event == "push" or (.event == "schedule" and ((.path | endswith("master-gates.yml")) or .display_title == "CI master grade"))) | "\(.head_sha)\t\(.status)\t\(.conclusion)"')
+# Master grades: master-gates.yml's scheduled runs, ci.yml's `CI master grade` dispatches, and the
+# push runs from before ci.yml moved to them.
+push_runs=$(runs "branch=master" '.workflow_runs[] | select(.event == "push" or (.event == "schedule" and (.path | endswith("master-gates.yml"))) or .display_title == "CI master grade") | "\(.head_sha)\t\(.status)\t\(.conclusion)"')
 bisect_runs=$(gh api "repos/$REPO/actions/workflows/$wf/runs?event=workflow_dispatch&per_page=100" \
   --jq '.workflow_runs[] | select(.display_title | startswith("CI bisect ")) | "\(.display_title | split(" ")[2])\t\(.status)\t\(.conclusion)"')
 
