@@ -82,6 +82,7 @@ import {
   mkNull,
   mkUnary,
   nodeAt,
+  nodeChildren,
   valueIfAdd,
 } from "./ast"
 import {
@@ -3522,6 +3523,147 @@ function isPinnedDecl(d: i32): boolean {
   }
 }
 
+// Whether an argument the function enclosing list test `ix` is handed at the tested parameter,
+// other than a literal itself, may be an empty list literal a call's return hands back (`lroYieldsEmpty`,
+// D18397, D18433).
+function listTestReturnOpen(ix: i32, lc: LroCalls): boolean {
+  const o = i32ListIndexOf(listIsOwnNode, ix)
+  if o < 0 { return false }
+  const d = listIsOwnDecl[o]
+  const pos = listIsOwnPos[o]
+  if d < 0 { return false }
+  const seen: i32[] = []
+  let c = 0
+  while c < listCallDecl.length {
+    if (
+      listCallDecl[c] == d
+      && (pos < 0 || listCallPos[c] == pos || listCallPos[c] < 0)
+    ) {
+      const a = parenPeelIx(listCallArg[c])
+      if a >= 0 && !(nodeAt(a) is ArrayLit) && lroYieldsEmpty(a, seen, lc) {
+        return true
+      }
+    }
+    c = c + 1
+  }
+  return false
+}
+
+// The calls of each function in the program under `lcRoot`, gathered on the first ask, for one
+// `settleListIsPins`.
+// `lcParamFn` and `lcParamAt` name each parameter's function and position.
+type LroCalls = {
+  lcCalls: {[i32]: i32[]},
+  lcParamFn: {[i32]: i32},
+  lcParamAt: {[i32]: i32},
+  lcDone: boolean,
+  lcRoot: i32,
+}
+
+// Whether expression `x` may be an empty list literal: one itself, a direct call whose function
+// returns one, an un-annotated binding initialized with one, or a parameter some call hands one;
+// `seen` holds the functions and bindings already asked.
+function lroYieldsEmpty(x: i32, seen: i32[], lc: LroCalls): boolean {
+  const e = parenPeelIx(x)
+  if e < 0 || e >= P.nodes.length { return false }
+  const n = nodeAt(e)
+  if n is ArrayLit { return n.arrElems.length == 0 }
+  if n is Ident { return lroBindingYieldsEmpty(identDeclOf(e), seen, lc) }
+  if !(n is Call) { return false }
+  const f = identFnDeclOf(n.callFn)
+  if f < 0 || i32ListHas(seen, f) { return false }
+  seen.push(f)
+  const fd = nodeAt(f)
+  if !(fd is FuncDecl) { return false }
+  const rets: i32[] = []
+  lroReturns(fd.fnBody, rets)
+  for r in rets {
+    if lroYieldsEmpty(r, seen, lc) { return true }
+    const rv = parenPeelIx(r)
+    const k = if rv >= 0 && nodeAt(rv) is Ident { i32ListIndexOf(fd.fnParams, identDeclOf(rv)) } else { -1 }
+    if k >= 0 && lroArgsYieldEmpty(f, k, seen, lc) { return true }
+  }
+  return false
+}
+
+// Whether binding `d` may hold an empty list literal: an un-annotated `let` initialized with one, or
+// a parameter some call of its function hands one.
+function lroBindingYieldsEmpty(d: i32, seen: i32[], lc: LroCalls): boolean {
+  if d < 0 || d >= P.nodes.length || i32ListHas(seen, d) { return false }
+  seen.push(d)
+  lroCallsOf(-1, lc)
+  const dn = nodeAt(d)
+  if dn is LetDecl {
+    return dn.letType < 0
+      && dn.letInit >= 0
+      && lroYieldsEmpty(dn.letInit, seen, lc)
+  }
+  const f = lc.lcParamFn[d] ?? -1
+  return dn is Param
+    && f >= 0
+    && lroArgsYieldEmpty(f, lc.lcParamAt[d] ?? -1, seen, lc)
+}
+
+// Whether some call of function `f` hands an empty list literal at argument `k`.
+function lroArgsYieldEmpty(f: i32, k: i32, seen: i32[], lc: LroCalls): boolean {
+  if k < 0 { return false }
+  for call in lroCallsOf(f, lc) {
+    const cn = nodeAt(call)
+    if (
+      cn is Call
+      && k < cn.callArgs.length
+      && lroYieldsEmpty(cn.callArgs[k], seen, lc)
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+// The values the `return`s under `ix` give, outside any nested function.
+function lroReturns(ix: i32, out: i32[]) {
+  if ix < 0 || ix >= P.nodes.length { return 0 }
+  const n = nodeAt(ix)
+  if n is FuncDecl { return 0 }
+  if n is RetStmt && n.retArg >= 0 { out.push(n.retArg) }
+  for k in nodeChildren(ix) { lroReturns(k, out) }
+  return 0
+}
+
+// The calls of function `f` in the program.
+function lroCallsOf(f: i32, lc: LroCalls): i32[] {
+  if !lc.lcDone {
+    lc.lcDone = true
+    lroCollect(lc.lcRoot, lc)
+  }
+  return lc.lcCalls[f] ?? []
+}
+
+function lroCollect(ix: i32, lc: LroCalls) {
+  if ix < 0 || ix >= P.nodes.length { return 0 }
+  const n = nodeAt(ix)
+  if n is Call {
+    const f = identFnDeclOf(n.callFn)
+    if f >= 0 {
+      const xs = lc.lcCalls[f] ?? []
+      xs.push(ix)
+      lc.lcCalls[f] = xs
+    }
+  } else if n is FuncDecl {
+    let i = 0
+    while i < n.fnParams.length {
+      lc.lcParamFn[n.fnParams[i]] = ix
+      lc.lcParamAt[n.fnParams[i]] = i
+      i = i + 1
+    }
+  }
+  for k in nodeChildren(ix) { lroCollect(k, lc) }
+  return 0
+}
+
+// A call argument the function enclosing `is` test `ix` is handed that no annotation or write
+// fixed: an empty literal, or a list the unbound default settled; -1 for none. Where the test
+
 // A call argument the function enclosing `is` test `ix` is handed that no annotation or write
 // fixed: an empty literal, or a list the unbound default settled; -1 for none. Where the test
 // reads a parameter, only an argument at that parameter's position counts. With `apartOnly`, an
@@ -3651,7 +3793,15 @@ let listIsPinDone = false
 // meeting the tested element is tested as `never`, as the annotated spelling is; any other a fixed
 // list reaches answers per instance (`listIsFixedReached`). One an empty literal also reaches is
 // refused at the fixed call, naming the literal.
-export function settleListIsPins() {
+export function settleListIsPins(rootIx: i32) {
+  // Master's statement-return coverage, kept until list-elem-fact's emit-side fact replaces it.
+  const lc: LroCalls = {
+    lcCalls: Map(),
+    lcParamFn: Map(),
+    lcParamAt: Map(),
+    lcDone: false,
+    lcRoot: rootIx,
+  }
   listIsPinDone = true
   // A disjoint pin whose list the unbound default settled is an open list after all.
   let q = 0
@@ -3701,7 +3851,10 @@ export function settleListIsPins() {
     if listIsPinFixed[k] > 0 && (noOpen || litAt < 0) {
       listIsFixedReachSet.push(ix)
     }
-    // A test a join row's open tag answers stays a runtime one (`check_open_join.vl`).
+    // A test a join row's open tag answers, or one an empty literal may reach through a call's
+    // return, stays a runtime one, which only a list carrying the open mark passes.
+    const viaReturn = listTestReturnOpen(ix, lc)
+    if viaReturn && !i32ListHas(listIsOpenOnly, ix) { listIsOpenOnly.push(ix) }
     if allApart && noOpen && !i32ListHas(listIsOpenOnly, ix) {
       listIsNeverSet.push(ix)
       settleIsNever(ix)
