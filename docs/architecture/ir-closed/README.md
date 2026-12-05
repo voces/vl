@@ -99,8 +99,9 @@ lowering is exhaustive over ops only.
   `irInlEff` by effect, `irInlStmt` by node) with a fallback between them; removed by folding the
   first two into `irInlStmt`, read by node everywhere.
 - The inliner admits right-hand-side kinds by list (the leaf's, a copy, a field read at a row),
-  not every kind; a field read off a record parameter reads the frame, so a callee that reads
-  one stays a call until parameters carry their row.
+  not every kind; a field read off a record parameter with no noted row reads the frame
+  (`irRecvRow` answers -1), so a callee that reads one stays a call until parameters carry their
+  row.
 
 ## Detail
 

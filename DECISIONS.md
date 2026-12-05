@@ -14944,8 +14944,10 @@ holds at most `INL_BUDGET = 16` statements.
 - Why a budget, not a size model: the copy is lowered by the same exhaustive lowering as the
   callee, so its cost is its statement count; binaryen's own inliner still runs under `-O`.
 - Why 16: it takes the small kernels the pass was written for (spectralnorm −8.5% guest fuel, two
-  view kernels −74% and −35%) at +0.57% self-compile fuel and +0.12% seed. A larger budget buys
-  bigger copies the measured kernels did not need, at more compile cost.
+  view kernels −74% and −35%) at +0.57% self-compile fuel and +0.12% seed, measured under #11835's
+  admission. After the narrowing to `irRecvRow` rows, spectralnorm's fuel and self-compile fuel
+  are unchanged; the view kernels were not re-measured. A larger budget buys bigger copies the
+  measured kernels did not need, at more compile cost.
 - A field read is copied only where the callee's own lowering reads it at a row (`irRecvRow`), so
   the copy and the callee read the same row from one producer (architecture review of #11835).
 
