@@ -17,7 +17,8 @@ rule cites the spec clause it implements. A run ends in output, a trap the spec 
 fault (a value reached a place its type forbids, so the checker accepted an unsound program), or
 "outside the subset", which yields no verdict. It reads exactly two facts from the checker,
 because they are inference rather than semantics: whether a literal binding's adoption stood, and
-the type an un-annotated function was checked at (`adoptions.txt`, `fntys.txt`).
+the type an un-annotated function was checked at (`adoptions.txt`, `fntys.txt`). Being an external
+tool, independent of the compiler it checks, it adds nothing to the `vl` binary.
 
 **The generators.** Each writes well-typed programs that carry no expectation; the oracle
 supplies it.
