@@ -4,6 +4,7 @@
 # of wall, so the parallel log cannot attribute anything. Here each file gets its
 # own process and its own user CPU, which contention does not inflate.
 #   scripts/perf/per-file-time.sh <outdir> [glob...]
+# Kind: report
 set -u
 cd "$(dirname "$0")/../.."
 OUT="${1:?usage: per-file-time.sh <outdir> [files...]}"; shift; mkdir -p "$OUT"

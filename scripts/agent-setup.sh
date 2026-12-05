@@ -4,6 +4,7 @@
 # builds the seed compiler, then checks the host. Run from the WORKTREE root.
 #   scripts/agent-setup.sh               set up, then check the host
 #   scripts/agent-setup.sh --host-check  only check (and repair) the host
+# Kind: ci
 set -e
 # The MAIN checkout, derived rather than hardcoded: in a worktree
 # `--git-common-dir` is the main repo's `.git`, so its parent is that checkout;
