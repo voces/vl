@@ -4526,10 +4526,9 @@ function tyTestMemberFitGo(m: i32, chk: i32): i32 {
     }
     return best
   }
-  if tyTestIsMember(m, chk) || recContainedIn(m, chk) { return TT_COVERED }
+  if tyTestIsMember(m, chk) { return TT_COVERED }
+  if tyAt(m) is TyObj && tyAt(chk) is TyObj { return isArmSetFit(chk, m) }
   if tyAt(m) is TyVar { return TT_PARTLY }
-  // A record whose fields share values with `chk`'s: some of its values fit (D4056, D17074).
-  if recArmFitKind(chk, m) == 2 { return TT_PARTLY }
   if (
     assignable(chk, m)
     && !isWidenNotVariant(chk, m)
@@ -4539,6 +4538,26 @@ function tyTestMemberFitGo(m: i32, chk: i32): i32 {
     return TT_PARTLY
   }
   return TT_NONE
+}
+
+// Where record arm `m` sits in `is chk`'s arm set (is-width): covered when each field of `chk` is
+// a field of `m` whose every value fits, extra fields included; partly when each field only meets
+// `chk`'s, so a field test on the value answers; else none. `tyTestMemberFit` caches it per pair.
+export function isArmSetFit(chk: i32, m: i32): i32 {
+  const ct = tyAt(chk)
+  const mt = tyAt(m)
+  if !(ct is TyObj) || !(mt is TyObj) { return TT_NONE }
+  let all = true
+  let i = 0
+  while i < ct.objFieldNames.length {
+    const fm = objFieldType(mt, ct.objFieldNames[i])
+    if fm < 0 { return TT_NONE }
+    const k = tyFitKind(fm, ct.objFieldTypes[i])
+    if k == 0 { return TT_NONE }
+    if k == 2 { all = false }
+    i = i + 1
+  }
+  return if all { TT_COVERED } else { TT_PARTLY }
 }
 
 // Whether lists `m` and `chk` store elements no value of which fits the other's: a list's
@@ -4602,20 +4621,6 @@ export function tyTestNamesMembers(obj: i32, chk: i32): boolean {
     if !hit { return false }
   }
   return true
-}
-
-// Whether every value of record `a` fits record `b` and not the reverse, the two declaring the
-// same field names. A record with fields the other lacks is no containment D3885 settles.
-export function recContainedIn(a: i32, b: i32): boolean {
-  if a < 0 || b < 0 { return false }
-  const at = tyAt(a)
-  const bt = tyAt(b)
-  if !(at is TyObj) || !(bt is TyObj) { return false }
-  if at.objFieldNames.length != bt.objFieldNames.length { return false }
-  for f in at.objFieldNames {
-    if strListIndexOf(bt.objFieldNames, f) < 0 { return false }
-  }
-  return assignable(a, b) && !assignable(b, a)
 }
 
 // —— the annotation union's member list, shared by both annotation routes ——
@@ -5125,25 +5130,11 @@ function nameObjTy(name: string): i32 {
   return mkObjTy(fnames, ftys)
 }
 
-// How a value of record arm `y` fits record arm `x` when both carry the same field names: 0
-// when some field's types share no value, 1 when every field of `y` is assignable to `x`'s,
-// 2 when a field overlaps without containment, so only the stored value can answer (D4056).
-export function recArmFitKind(x: i32, y: i32): i32 {
-  if x < 0 || y < 0 { return 0 }
-  const tx = tyAt(x)
-  const ty = tyAt(y)
-  if !(tx is TyObj) || !(ty is TyObj) { return 0 }
-  if !objSigSame(tx, ty) || !objSigSame(ty, tx) { return 0 }
-  let all = true
-  let i = 0
-  while i < ty.objFieldNames.length {
-    const fy = ty.objFieldTypes[i]
-    const k = tyFitKind(fy, objFieldType(tx, ty.objFieldNames[i]))
-    if k == 0 { return 0 }
-    if k == 2 { all = false }
-    i = i + 1
-  }
-  return if all { 1 } else { 2 }
+// Whether `a` and `b` are records declaring one set of field names.
+function recSameNames(a: i32, b: i32): boolean {
+  const at = tyAt(a)
+  const bt = tyAt(b)
+  return at is TyObj && bt is TyObj && objSigSame(at, bt)
 }
 
 // How a value of type `src` fits `dst`: 1 always (assignable), 0 never (no shared value), 2
@@ -5155,7 +5146,7 @@ export function tyFitKind(src: i32, dst: i32): i32 {
 }
 
 // Can one value inhabit both `a` and `b`? Member-wise: a pair where either side is assignable to
-// the other, or two same-shape records whose arms fit (`recArmFitKind`).
+// the other, or two records of one field-name set, one in the other's arm set (`isArmSetFit`).
 function tysShareValue(a: i32, b: i32): boolean {
   if a < 0 || b < 0 { return false }
   const ams: i32[] = []
@@ -5166,7 +5157,9 @@ function tysShareValue(a: i32, b: i32): boolean {
     for mb in bms {
       if ma >= 0 && mb >= 0 && !numericRepsApart(ma, mb) {
         if assignable(ma, mb) || assignable(mb, ma) { return true }
-        if recArmFitKind(ma, mb) != 0 { return true }
+        if recSameNames(ma, mb) && isArmSetFit(ma, mb) != TT_NONE {
+          return true
+        }
       }
     }
   }

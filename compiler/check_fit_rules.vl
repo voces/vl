@@ -416,6 +416,7 @@ import {
   bindGenWalk,
   constrainEmpty,
   constrainEmptyAmb,
+  isArmSetFit,
   joinArmFits,
   joinArmLit,
   joinArmTail,
@@ -423,8 +424,6 @@ import {
   joinRetTys,
   joinTys,
   keepListStorage,
-  recArmFitKind,
-  recContainedIn,
   sameVariantTy,
   substTyDeep,
   tErr,
@@ -524,7 +523,6 @@ import {
   recFnValueLeaves,
   recFnValueOrigins,
   recHasLitLeaf,
-  recNeverFits,
   shapeAdaptDstTy,
   shapeAdaptDstTySet,
   shapeAdaptElemPair,
@@ -1514,16 +1512,10 @@ function inferRegisterNominalTwins(ty: i32) {
   return 0
 }
 
-// Whether record arm `x` holds every value of arm `y` but not the reverse: field by field for
-// arms of one field-name set, where a narrower number is not contained in a wider one, else by
-// assignability.
+// Whether record arm `x` holds every value of arm `y` but not the reverse: `y` is in `x`'s arm
+// set and `x` is not in `y`'s (`isArmSetFit`).
 function recArmContains(x: i32, y: i32): boolean {
-  const tx = tyAt(x)
-  const ty = tyAt(y)
-  if tx is TyObj && ty is TyObj && objSigSame(tx, ty) && objSigSame(ty, tx) {
-    return recArmFitKind(x, y) == 1 && recArmFitKind(y, x) != 1
-  }
-  return assignable(y, x) && !assignable(x, y)
+  return isArmSetFit(x, y) == TT_COVERED && isArmSetFit(y, x) != TT_COVERED
 }
 
 // Whether list arm `a` is a record list stored apart from record list `chk` whose records may
@@ -1567,9 +1559,25 @@ export function recIsFitsAcrossTags(cur: i32, chk: i32): boolean {
   if records < 2 { return false }
   const self = recArmOfChk(ms, chk)
   for m in ms {
-    if m >= 0 && m != self && !tySame(m, chk) {
-      if recArmsTagApart(chk, m) && recArmFitKind(chk, m) != 0 { return true }
+    if (
+      m >= 0
+      && m != self
+      && !tySame(m, chk)
+      && isArmSetFit(chk, m) != TT_NONE
+    ) {
+      if recArmsTagApart(chk, m) || recWiderThan(m, chk) { return true }
     }
+  }
+  return false
+}
+
+// Whether record `m` declares a field record `chk` lacks, so the two are stored under two tags.
+function recWiderThan(m: i32, chk: i32): boolean {
+  const mt = tyAt(m)
+  const ct = tyAt(chk)
+  if !(mt is TyObj) || !(ct is TyObj) { return false }
+  for f in mt.objFieldNames {
+    if objFieldType(ct, f) < 0 { return true }
   }
   return false
 }
@@ -11929,22 +11937,20 @@ export function litPrimMeetTy(obj: i32, chk: i32): i32 {
   return mkUnionTy(keep)
 }
 
-// What a test of record `chk` over `obj` tests where `chk` is no member but contains some and
-// no other can fit: those members, so `b is A` over `B | D` with every `B` and `D` an `A` tests
-// `B | D` (D4062, D4085). -1 otherwise.
+// What a test of record `chk` over `obj` tests where every member is in or out of `chk`'s arm set
+// (`isArmSetFit`): the members in it, so `b is A` over `A | B | D` with every `B` an `A` tests
+// `A | B` (D4062, D4085, D18523). -1 where some member only partly fits, or `chk` alone is in.
 export function tyTestMeet(obj: i32, chk: i32): i32 {
-  const ct = if chk >= 0 { tyAt(chk) } else { null }
-  if !(ct is TyObj) { return -1 }
+  if chk < 0 || !(tyAt(chk) is TyObj) { return -1 }
   const keep: i32[] = []
+  let self = false
   for m in tyTestMembers(obj) {
     const f = tyTestMemberFit(m, chk)
-    if f == TT_PARTLY || tyTestIsMember(m, chk) || tySame(m, chk) { return -1 }
-    // A record answered none must be one no value of which fits, not one wider in fields.
-    const mo = tyAt(m)
-    if f == TT_NONE && mo is TyObj && !recNeverFits(m, ct) { return -1 }
+    if f == TT_PARTLY { return -1 }
     if f == TT_COVERED { keep.push(m) }
+    if tyTestIsMember(m, chk) || tySame(m, chk) { self = true }
   }
-  if keep.length == 0 { return -1 }
+  if keep.length == 0 || (self && keep.length == 1) { return -1 }
   if keep.length == 1 { return keep[0] }
   return mkUnionTy(keep)
 }
@@ -11982,7 +11988,9 @@ export function recFitNarrowedFields(
   if ot is TyNullable { base = ot.nInner }
   if base < 0 { return -1 }
   const bt = tyAt(base)
-  if !(bt is TyObj) || !recContainedIn(chk, base) { return -1 }
+  if !(bt is TyObj) || !objSigSame(ct, bt) || !recArmContains(base, chk) {
+    return -1
+  }
   let shape = 1
   let i = 0
   while i < ct.objFieldNames.length {

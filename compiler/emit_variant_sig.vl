@@ -51,7 +51,12 @@ import {
 import { uFieldElemKeyKindAt } from "./emit_struct_order"
 import { strListHas } from "./listutil"
 import { memoKeyClear, memoKeyNew, memoMoved3, uFieldReLays } from "./memo"
-import { recArmFitKind, tyFitKind } from "./check_relate_core"
+import {
+  TT_COVERED,
+  TT_NONE,
+  isArmSetFit,
+  tyFitKind,
+} from "./check_relate_core"
 import { fieldStorageEq } from "./check_ty_relate"
 import { flattenVariantsInto, litSetBaseTy, tyHasTyVar } from "./tyquery"
 
@@ -286,7 +291,8 @@ export function variantFieldSetFlag(v: i32, name: string): i32 {
 }
 
 // The variant rows laid out under a tag other than row `vi`'s that still hold values fitting
-// record `xTy`, one row per tag, with each row's `recArmFitKind` in `kinds` (D4056). Only rows
+// record `xTy`, one row per tag, each in `xTy`'s arm set, with 1 (covered) or 2 (by value) in
+// `kinds` (`isArmSetFit`, D4056). Only rows
 // whose values the receiver node `recvIx`'s type can hold count; a receiver with no known type,
 // or one typed at a type parameter, counts every row.
 export function crossTagFitRows(
@@ -306,7 +312,7 @@ export function crossTagFitRows(
   for j in peers {
     const yTy = if j < uVarTyIx.length { uVarTyIx[j] } else { -1 }
     const k = if j != vi { variantTagKey(j) } else { keys[0] }
-    const kind = if yTy >= 0 && !strListHas(keys, k) && tyIsRecord(yTy) { recArmFitKind(xTy, yTy) } else { 0 }
+    const kind = if yTy >= 0 && !strListHas(keys, k) && tyIsRecord(yTy) { armSetKind(xTy, yTy) } else { 0 }
     if kind != 0 {
       if !holdsRead {
         holds = recvRecordMembers(recvIx, fnIx)
@@ -320,6 +326,12 @@ export function crossTagFitRows(
     }
   }
   return 0
+}
+
+// Where row type `yTy` sits in record `xTy`'s arm set: 0 out, 1 covered, 2 by its fields' values.
+function armSetKind(xTy: i32, yTy: i32): i32 {
+  const f = isArmSetFit(xTy, yTy)
+  return if f == TT_NONE { 0 } else if f == TT_COVERED { 1 } else { 2 }
 }
 
 // Whether an `is` of variant row `vi` (tested type `ity`) answers from the value because
@@ -360,7 +372,9 @@ function recvRecordMembers(ix: i32, fnIx: i32): i32[] {
 function recvCanHold(holds: i32[], yTy: i32): boolean {
   for m in holds {
     if m < 0 { return true }
-    if recArmFitKind(m, yTy) == 1 && fieldStorageEq(yTy, m) { return true }
+    if isArmSetFit(m, yTy) == TT_COVERED && fieldStorageEq(yTy, m) {
+      return true
+    }
   }
   return false
 }
