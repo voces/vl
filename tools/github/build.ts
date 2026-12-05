@@ -1,8 +1,10 @@
-// Bundles the userscript into dist/vl-github.user.js: one IIFE behind the metadata block that
-// Tampermonkey and Violentmonkey read. Run via `npm run github:build`; the Pages workflow
-// publishes the result beside the playground so the @updateURL below serves updates.
+// Bundles dist/vl-github.user.js, one IIFE behind the metadata block Tampermonkey and
+// Violentmonkey read (the Pages workflow publishes it so the @updateURL below serves updates), and
+// dist/extension/, the unpacked extension one manifest serves to Chromium and Firefox. Run via
+// `npm run github:build`.
 
 import * as esbuild from "esbuild";
+import { copyFile, mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 const HERE = new URL(".", import.meta.url);
@@ -31,5 +33,22 @@ await esbuild.build({
   platform: "browser",
   target: "es2022",
   banner: { js: header },
+  logLevel: "info",
+});
+
+const EXT = new URL("dist/extension/", HERE);
+await mkdir(EXT, { recursive: true });
+await copyFile(new URL("extension/manifest.json", HERE), new URL("manifest.json", EXT));
+await esbuild.build({
+  entryPoints: ["background", "content"].map((name) => ({
+    in: fileURLToPath(new URL(`extension/${name}.ts`, HERE)),
+    out: name,
+  })),
+  outdir: fileURLToPath(EXT),
+  bundle: true,
+  format: "iife",
+  platform: "browser",
+  target: "es2022",
+  external: ["node:*"],
   logLevel: "info",
 });

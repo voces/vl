@@ -66,3 +66,12 @@ export const VL_EXT = ".vl";
 
 /** The deployed playground (.github/workflows/pages.yml); a `#v1:` hash carries the source. */
 export const PLAYGROUND_URL = "https://voces.github.io/vl/";
+
+/** The repository whose rolling release carries the compiler seed, and whose std/ a fence reads. */
+export const VL_REPO = { owner: "voces", repo: "vl" };
+
+/** The rolling seed release (.github/workflows/publish-seed.yml): bytes, checksum, source commit. */
+export const SEED_URL = "https://github.com/voces/vl/releases/download/seed-latest/";
+
+/** The repository path of the module a `std:` key names. */
+export const stdPath = (key: string): string => "std/" + key.slice("std:".length) + ".vl";
