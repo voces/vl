@@ -7,8 +7,9 @@ same headings. Subsystem detail lives in `docs/internals/`; `ROADMAP.md` owns th
 
 A refactor note and a `changelog.d/<branch>.md` entry are **optional** (DECISIONS.md, "Docs and
 comments are not part of the job"). A refactor note, when written, goes in the PR body (coordinator
-ruling, 2026-12-04). **A PR never edits `CHANGELOG.md`**; the orchestrator folds whatever
-`changelog.d/` entries exist (`scripts/changelog-fold.vl`), so lanes never conflict on a shared line.
+ruling, 2026-12-04). **A PR never edits `CHANGELOG.md`, `DECISIONS.md` or `ROADMAP.md`**: it adds
+`changelog.d/<branch>.md` or `decisions.d/<slug>.md`, which the orchestrator folds
+(`scripts/changelog-fold.vl`); only the coordinator edits `ROADMAP.md` (coordinator ruling, 2026-12-05).
 
 **Read on trigger.** These files are binding rules too, kept out of this one so that not every lane
 loads them (coordinator process ruling, 2026-12-04):
@@ -44,7 +45,7 @@ loads them (coordinator process ruling, 2026-12-04):
 
 * **The coordinator rules** on every process and design question: gates, baselines, open
   questions, `open-rulings.md` entries. A doc that says something waits on the owner means it
-  waits on the coordinator. Record a design ruling in `DECISIONS.md` and a process ruling where the
+  waits on the coordinator. Record a design ruling in `decisions.d/` and a process ruling where the
   rule lives, with the reasoning and **who ruled**.
 * **Never record a ruling as the owner's** (or "under the owner's delegation") unless the owner
   made it. The owner may overrule any ruling.

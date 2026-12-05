@@ -53,9 +53,9 @@ re-merges master whenever it has moved.
 - **Master's push CI checks the merged tree, but not every merge.** GitHub keeps one pending run
   per concurrency group, so a merge that lands while a master run waits replaces it. Under a
   saturated queue most merges get no run of their own: a red names the span of squashes since the
-  last green run, and `ci-bisect` cuts that span to one squash. The hourly master-gates schedule is
-  the backstop (coordinator ruling, 2026-12-05, on PERF-6's measurement: about one master merge
-  in ten got a CI run on 2026-12-05 between 01:30Z and 03:30Z).
+  last green run, and `ci-bisect` cuts that span to one squash. Master gates, hourly on a fixed
+  schedule and never cancelled, is the backstop (coordinator ruling, 2026-12-05, on PERF-6's
+  measurement: about one master merge in ten got a CI run on 2026-12-05 between 01:30Z and 03:30Z).
 - **`master-fast` proves each master push quickly** (`.github/workflows/master-fast.yml`):
   - What it runs: ci.yml with `fast`, meaning the seed, the `ci` job, and the cheap `checks`
     rows (tests/vl, tests/vl-scripts, architecture ratchets, no-python, self-lint and fmt).

@@ -65,7 +65,8 @@ const HARNESS: &[&str] = &["VL_BIN", "VL_BINARYEN", "VL_TEST_TMP"];
 /// computes during the compile, so it is one too, as is `VL_CHECK_STATS` (read off the
 /// instances after a check). `VL_CHECK_KEEP_MODULES` writes files a hit would not write, and
 /// `VL_LATE_DEMANDS` prints the elaboration work the compile asked for after the run,
-/// `VL_INST_KEYS` the instance-key shadow (STORE A0), `VL_TY_CENSUS` the substitution census
+/// `VL_INST_KEYS` the instance-key shadow (STORE A0), `VL_PLACE_SIG` the place-class audit,
+/// `VL_TY_CENSUS` the substitution census
 /// (INST P4), `VL_TOUCH_SET` each function's touch set, and
 /// `VL_ID_SHADOW` prints the identity shadow's rows (its mode 2 also moves the output),
 /// `VL_CHECK_COST` the checker's passes and arena size,
@@ -86,6 +87,7 @@ fn is_bypass(k: &str) -> bool {
             | "VL_CHECK_KEEP_MODULES"
             | "VL_LATE_DEMANDS"
             | "VL_INST_KEYS"
+            | "VL_PLACE_SIG"
             | "VL_TY_CENSUS"
             | "VL_TOUCH_SET"
             | "VL_ID_SHADOW"
