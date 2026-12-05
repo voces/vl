@@ -14983,7 +14983,8 @@ field", with per-field `readonly`, e.g. `{readonly foo: i32 | string}` accepting
    differently (D2996, "Record covariance: only a fresh value widens"); within one storage,
    D2060's reads-only rule applies.
 5. It gives D2060's reads-only rule a spelling: the promise lives in the type, so a later write in
-   a body is refused at that write. D2060's rule stays, and A9 stays open.
+   a body is refused at that write. D2060's rule stays. A9 stays open for what remains: read-only
+   parameters inferred from a body's writes (D-Q4 (c)), with no spelling.
 6. Once built, the permitted deliveries, the shallowness and "not a freeze" are one-way: a deep
    or freezing read-only would be a new spelling, not a change to this one. It extends "Variance
    and exactness: inferred, with no annotation surface in v1", as `readonly T[]` did for lists.

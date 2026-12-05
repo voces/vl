@@ -860,10 +860,14 @@ type W = { foo: i32 }
 function g(r: { readonly foo: i32 }) { const w: W = r }   // refused: a read-only `foo` cannot be delivered where `foo` is writable
 ```
 
+> The last example's refusal reads today "it reaches the call to `ks[…]`, a function value this
+> check cannot see the body of" (D2101); after the build it names the contract.
+
 ```vl
+// diverges: D2101
 const q = { x: 1 }
 const ks = [(p: { x: i32 | string }) => { if p.x is i32 { print(p.x) } }]
-ks[0](q)   // refused: a {x: i32} cannot be delivered as {x: i32 | string} here: it reaches the call to `ks[…]`
+ks[0](q)   // refused: a function value held in a list cannot be specialised for a record stored differently
 print(q.x + 1)
 ```
 
@@ -970,10 +974,10 @@ xs.push("a")   // refused: push: cannot add string to i32[]
 > `[null]` with no destination that names its element type is a check error: "a list of only
 > `null` has no element type; annotate it" (D1832, ruled 2026-10-12, open-rulings.md §D1832).
 
-<a id="t6-2"></a>**T6.2** A list is a shared reference. `S[]` is not a `T[]` when an `S` is stored differently
-from a `T`, because a write through the `T[]` could store a `T` that is not an `S`. A list of
-records delivered as a list of a narrower record ([T4.6](#t4-6)) is shared, and a write that would
-store another layout is refused (below).
+<a id="t6-2"></a>**T6.2** A list is a shared reference. A mutable `S[]` is not a `T[]` for any `S` other than `T`,
+whether or not the element's storage changes, because a write through the `T[]` could store a `T`
+that is not an `S`. The one exception is a list of records delivered as a list of a narrower
+record ([T4.6](#t4-6)): it is shared, and a write that would store another layout is refused (below).
 `readonly T[]` is a read-only view of a list. It exists so a function that only reads a list can
 accept lists of every element type that converts to its own, and its caller knows the list is not
 written. A `readonly` list is covariant: an `S[]` may
