@@ -187,8 +187,9 @@ A pull request's sweep also grades capability-matrix templates (`matrix` jobs,
   cancels that head's partial run. The label grades only the head it was added on: a later push
   grades the selection below, and the coordinator removes and re-adds the label when a new
   READY asks for the whole matrix again.
-* **Otherwise one rotating eighth** (by UTC day), plus every shard the PR's last finished sweep
-  failed (so a fix is graded on the shard that caught it), plus the templates the PR touches, plus
+* **Otherwise one rotating eighth** (by UTC day), plus every shard that failed in the PR's newest
+  earlier sweep to grade the matrix, even one a push cancelled (so a fix is graded on the shard
+  that caught it), plus the templates the PR touches, plus
   every template `scripts/capability-probes/matrix-areas.txt` maps its change to. A rule there names
   a changed-path regex, a regex over the added and removed lines of its `compiler/*.vl` changes, and
   a template stem glob; either trigger adds the templates. The first rule maps the function-storage
