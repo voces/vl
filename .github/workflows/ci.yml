@@ -216,6 +216,9 @@ jobs:
       bin_key: ${{ steps.keys.outputs.bin }}
       rustc: ${{ steps.keys.outputs.rustc }}
       cost: ${{ steps.ir.outputs.cost }}
+      l2: ${{ steps.ir.outputs.l2 }}
+      engine: ${{ steps.ir.outputs.engine }}
+      release: ${{ steps.ir.outputs.release }}
     steps:
       # The seed's compiled forms live in a private cache outside the checkout (DECISIONS.md,
       # "The seed sidecar lives only in the user's private cache"); the seed cache steps save it.
@@ -265,7 +268,11 @@ jobs:
       - name: Does this change reach ci-cost part 1
         id: ir
         run: |
-          if [ "${{ github.event_name }}" != pull_request ]; then echo "cost=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "${{ github.event_name }}" != pull_request ]; then printf 'cost=true\nl2=true\nengine=true\nrelease=true\n' >> "$GITHUB_OUTPUT"; exit 0; fi
+          # ci-cost part 2, ci-engine and the release suites: each job's NEEDED list is
+          # scripts/ci-needs.sh; a job it does not reach skips its steps and stays green.
+          changed=$(git diff --no-renames --name-only "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" || true)
+          for j in l2 engine release; do echo "$j=$(printf '%s' "$changed" | bash scripts/ci-needs.sh "$j")" >> "$GITHUB_OUTPUT"; done
           # ci-cost part 1's plumb-shape and scaling ratchets read the compiler, std and their own inputs.
           re='^(compiler/|std/|scripts/vl-host/|scripts/plumb-shape|tests/vl_scaling_shape_test\.ts$|\.github/workflows/ci\.yml$)'
           hit=$(git diff --no-renames --name-only "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" | grep -E -m1 "$re" || true)
@@ -721,9 +728,14 @@ jobs:
       - name: Phase state (ratchet)
         run: scripts/vl-host/target/release/vl run scripts/phase-state-census.vl --compiler build/vl-compiler.wasm -- --check
 
-      # The architecture RATCHETS (review P2): five counts of code the lanes retire. A rise fails.
+      # The architecture RATCHETS (review P2): counts of code the lanes retire, against the same
+      # counts at the base; a rise fails unless an entry the change adds under
+      # scripts/ratchet-ledger.d/ names it. A pull request's base is its merge-base; a push grades
+      # its own first parent, so a rise two merged PRs make together reds the commit that made it.
       - name: Architecture ratchets
-        run: scripts/vl-host/target/release/vl run scripts/arch-ratchets.vl --compiler build/vl-compiler.wasm -- --check
+        run: |
+          if [ "${{ github.event_name }}" != pull_request ]; then export RATCHET_BASE=HEAD^1; fi
+          scripts/arch-ratchets-check.sh --compiler build/vl-compiler.wasm
 
       # No Python: a tracked .py file or a python invocation in a script fails.
       - name: No Python
@@ -1061,7 +1073,9 @@ jobs:
           grep -m1 'model name' /proc/cpuinfo
           bash scripts/warm-seed.sh
 
+      # Only when the pull request reaches the release suites (`release`, scripts/ci-needs.sh).
       - name: Release-profile suites (-O3 / wasm-opt / wasm-dis / wasm-tools shape)
+        if: needs.seed.outputs.release == 'true'
         run: |
           files=$(bash scripts/ci-shard.sh release ${{ matrix.shard }} 1)
           [ -n "$files" ] || { echo "release shard ${{ matrix.shard }} of 1 is empty" >&2; exit 1; }
@@ -1118,10 +1132,11 @@ jobs:
       fail-fast: false
       matrix:
         part: ["1", "2"]
-    # Part 1 (plumb-shape, the first scaling shard) runs its steps only when the seed job says a
-    # pull request reaches them; part 2 (the L2 tripwire) always does. Skipped steps stay green.
+    # Each part runs its steps only when the seed job says a pull request reaches them: part 1
+    # (plumb-shape, the first scaling shard) by `cost`, part 2 (the L2 tripwire) by `l2`
+    # (scripts/ci-needs.sh). Skipped steps stay green.
     env:
-      RUN: ${{ matrix.part != '1' || needs.seed.outputs.cost == 'true' }}
+      RUN: ${{ (matrix.part == '1' && needs.seed.outputs.cost == 'true') || (matrix.part == '2' && needs.seed.outputs.l2 == 'true') }}
     steps:
       - name: Seed cache location
         run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
@@ -1205,16 +1220,12 @@ jobs:
           SELFHOST_NATIVE_ALIGN: "1"
           VL_SCALING_SHARD: ${{ matrix.part }}/2
 
-      # The base master the L2 tripwire grades against: the merge-base with origin/master, so the
-      # shallow checkout is deepened first, its own commit only (a bare `--deepen` fetched every
-      # branch: 83 s against 2.5 s, the same merge-base).
+      # The base master the L2 tripwire grades against: the merge-base with origin/master, from the
+      # one helper (scripts/ci-merge-base.sh deepens the shallow checkout narrowly first).
       - name: The base master for the L2 tripwire
         id: l2base
         if: env.RUN == 'true' && (matrix.part == '2')
-        run: |
-          git fetch --no-tags --depth=100 origin master:refs/remotes/origin/master || true
-          git fetch --no-tags --deepen=100 origin "+$(git rev-parse HEAD):refs/remotes/ci/head" || true
-          echo "sha=$(git merge-base HEAD origin/master 2>/dev/null || true)" >> "$GITHUB_OUTPUT"
+        run: echo "sha=$(scripts/ci-merge-base.sh)" >> "$GITHUB_OUTPUT"
 
       # That base's readings and fixpoint, as the master push of that very commit recorded them
       # (scripts/self-compile-time.sh, "the tree is its own base"). Only master pushes save, under
@@ -1316,6 +1327,10 @@ jobs:
     if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Its steps run only when the pull request reaches them (`engine`, scripts/ci-needs.sh); the job
+    # stays green either way.
+    env:
+      RUN: ${{ needs.seed.outputs.engine }}
     steps:
       - name: Seed cache location
         run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
@@ -1325,14 +1340,17 @@ jobs:
           ref: ${{ inputs.sha }}
 
       - uses: actions/setup-node@v5
+        if: env.RUN == 'true'
         with:
           node-version: 22
 
       - uses: oven-sh/setup-bun@v2
+        if: env.RUN == 'true'
         with:
           bun-version: 1.4.4
 
       - name: Restore vl-host binary
+        if: env.RUN == 'true'
         uses: actions/cache/restore@v5
         with:
           path: scripts/vl-host/target/release/vl
@@ -1340,6 +1358,7 @@ jobs:
           fail-on-cache-miss: true
 
       - name: Restore the proven seed
+        if: env.RUN == 'true'
         uses: actions/cache/restore@v5
         with:
           path: |
@@ -1352,18 +1371,21 @@ jobs:
           fail-on-cache-miss: true
 
       - name: Warm the seed's sidecars
+        if: env.RUN == 'true'
         run: bash scripts/warm-seed.sh
 
       # vl_engine_test.ts runs in ci-native, which has no bun, so its bun rows run here.
       - id: setup-deno-engine
+        if: env.RUN == 'true'
         continue-on-error: true
         uses: denoland/setup-deno@v2
         with:
           deno-version-file: .dvmrc
-      - if: steps.setup-deno-engine.outcome == 'failure'
+      - if: env.RUN == 'true' && steps.setup-deno-engine.outcome == 'failure'
         run: npm i -g deno@$(tr -d ' \r\nv' < .dvmrc) && deno --version
 
       - name: The engine suite's bun rows
+        if: env.RUN == 'true'
         run: deno test --preload tests/support/signal_guard.ts -A --no-check tests/vl_engine_test.ts
         env:
           SELFHOST_NATIVE_ALIGN: "1"
@@ -1372,6 +1394,7 @@ jobs:
       # One job for both engines: each case compiles once and wasmtime runs it once, where a job
       # per engine compiled every case twice and ran wasmtime twice.
       - name: Engine parity (every @run case, wasmtime against node and bun)
+        if: env.RUN == 'true'
         run: scripts/vl-host/target/release/vl run scripts/engine-parity.vl --compiler build/vl-compiler.wasm -- --engine=node,bun --require
         env:
           VL_JOBS: "4"
