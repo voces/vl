@@ -17,8 +17,11 @@ another.
 
 - **Shared module** (`compiler/place_class.vl`): one union-find of places, generic over the member
   kind, shared with [`list-elem-fact`](list-elem-fact.md) and [`fnrep`](../fnrep/README.md). Its
-  state is a value, so the check and emit instances coexist. It offers `placeOf`, `join`, `find`,
-  `memberAdd`, `freeze`, and then `members(root, kind)` and `membersByKind(kind)`.
+  state is a value (`PlaceClasses`), so the check and emit instances coexist. Its union-find is
+  `pcNewPlace`, `pcKeyed`/`pcKeySet` (key interning), `compiler/place_class.vl:pcJoin` (which reports
+  each slot and pointee pair it merges, for the caller's edges) and `pcFind`; each analysis keeps its
+  own key tags. Member tables (`memberAdd`, `freeze`, `members(root, kind)`, `membersByKind(kind)`)
+  arrive with the check walker.
 - **Producer:** the only one. A check walker over the module adds bindings, parameters, results
   and holder paths as places; initialiser, assignment, argument, return, field, element, map value
   and capture as moves; declarations and lambdas as members. A boundary place (exported or
@@ -32,16 +35,15 @@ another.
 
 ## How it would be built
 
-1. Move `compiler/ir_fnrep.vl`'s union-find into the shared module, with no change in behaviour.
-2. Add the check walker, `setOf`, the boundary seeding and the order control.
-3. Switch the readers. This deletes the co-producers and the arms that replace a set:
+1. Add the check walker, its member tables, `setOf`, the boundary seeding and the order control.
+2. Switch the readers. This deletes the co-producers and the arms that replace a set:
    - the co-producers `compiler/check_callee.vl:callFnValueDecls` and its target walks, the set
      half of `compiler/check_fn_tag.vl:fnTagDecide`, and `compiler/check_elab_cap.vl:elabFnSetOf`
      and its readers in the emitter and instance keys;
    - the `holeSlot*` lifts and judges, `compiler/check_relate_core.vl:holeLetJudge`'s capture
      deferral, and `compiler/check_write_scan.vl:cwFvAddValue`'s value-shape whitelist;
    - the "must return one type" refusal (`compiler/check_relate_core.vl:holeLetDisagreeMsg`).
-4. Target: emit FNREP seeds its IR classes from the check's, by source place, so that only
+3. Target: emit FNREP seeds its IR classes from the check's, by source place, so that only
    per-instance refinement and storage remain emit work.
 
 **Acceptance:** the `tests/cases/closures/place-sig-*.vl` programs keep running with their output
