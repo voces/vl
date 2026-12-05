@@ -128,8 +128,12 @@ import {
   TypeRef,
   annTsOf,
   declExported,
+  fnDeclIsNamedPlainAt,
   fnDeclIsOpen,
   i32ToStr,
+  mapGetRecvOf,
+  memberObjAt,
+  memberPropAt,
   nodeAt,
   nodeChildren,
   tailPushBlockTail,
@@ -169,6 +173,7 @@ import {
   fvaListCopyReset,
 } from "./check_fn_tag_facts"
 export { fnTagTyIsTagged } from "./check_fn_tag_facts"
+export { fnDeclNameIs } from "./ast"
 
 // Whether an elaboration is recording, and the quiet depth it records at.
 export let elabCapOn = false
@@ -3700,10 +3705,10 @@ function fnFieldCopyPrefix(c: i32, bd: i32): string[] {
   if !(cn is LetDecl) { return rev }
   let x = parenPeelIx(cn.letInit)
   while x >= 0 && x < P.nodes.length {
-    const pr = fnMemberPropOf(x)
+    const pr = memberPropAt(x)
     if pr == "" { break }
     rev.push(pr)
-    x = parenPeelIx(fnMemberObjOf(x))
+    x = parenPeelIx(memberObjAt(x))
   }
   const out: string[] = []
   if x < 0 || x >= P.nodes.length || identDeclOf(x) != bd { return out }
@@ -3713,18 +3718,6 @@ function fnFieldCopyPrefix(c: i32, bd: i32): string[] {
     i = i - 1
   }
   return out
-}
-
-// The field name member read `x` reads; "" for any other node.
-function fnMemberPropOf(x: i32): string {
-  const n = nodeAt(x)
-  return if n is Member { n.memProp } else { "" }
-}
-
-// The object member read `x` reads; -1 for any other node.
-function fnMemberObjOf(x: i32): i32 {
-  const n = nodeAt(x)
-  return if n is Member { n.memObj } else { -1 }
 }
 
 // Whether `path` begins with the steps of `pre`.
@@ -5303,10 +5296,10 @@ function fnTagPlaceRep(v: i32): i32 {
     } else if cwSliceRecv(x) >= 0 {
       // A slice holds its receiver's own elements.
       x = parenPeelIx(cwSliceRecv(x))
-    } else if fnTagGetRecv(x) >= 0 {
+    } else if mapGetRecvOf(x) >= 0 {
       // A `get` reads one slot, `| null`.
       steps.push("?")
-      x = parenPeelIx(fnTagGetRecv(x))
+      x = parenPeelIx(mapGetRecvOf(x))
     } else if xn is Call && cwCalleeDeclOf(xn.callFn) >= 0 {
       // A named function's result is the literal it returns, read down to its stamp.
       t = fnTagRetPlaceRep(cwCalleeDeclOf(xn.callFn), steps)
@@ -5406,14 +5399,6 @@ function fnTagLitFieldValue(o: ObjLit, name: string): i32 {
     if fi is FieldInit && fi.fiName == name { return parenPeelIx(fi.fiValue) }
   }
   return -1
-}
-
-// The receiver of `x` when it is a one-argument `get` call, or -1.
-function fnTagGetRecv(x: i32): i32 {
-  const n = nodeAt(x)
-  if !(n is Call) || n.callArgs.length != 1 || n.callFn < 0 { return -1 }
-  const f = nodeAt(parenPeelIx(n.callFn))
-  return if f is Member && f.memProp == "get" { f.memObj } else { -1 }
 }
 
 // Whether record type `t` has a field of a tagged set itself, not a list of one.
@@ -5727,13 +5712,6 @@ export function fnTagBindReadSet(e: i32): i32 {
   if b < 0 || b >= P.nodes.length || !(nodeAt(b) is LetDecl) { return -1 }
   const s = fnTagBind[b] ?? -1
   return if fnSetRep(s) == "id" { s } else { -1 }
-}
-
-// Whether `d` is a function declared under the name `name`.
-export function fnDeclNameIs(d: i32, name: string): boolean {
-  if d < 0 || d >= P.nodes.length { return false }
-  const n = nodeAt(d)
-  return n is FuncDecl && n.fnName == name
 }
 
 // The member declaration dispatch arm callee `ix`, or a copy of one, is bound to; -1 for any other
@@ -6705,7 +6683,7 @@ export function elabRetRecTy(x: i32, t: i32): i32 {
         }
       }
       for m in ms {
-        if !elabFnIsNamedPlain(m) { return t }
+        if !fnDeclIsNamedPlainAt(m) { return t }
       }
       // Every leaf takes one index, so two leaves of one set read one type too.
       const u = fnSetIntern(fnSetSorted(ms))
@@ -6741,12 +6719,6 @@ export function elabRetRecTy(x: i32, t: i32): i32 {
   if !changed { return t }
   const rec = mkObjTy(names, tys)
   return if listRec { mkArrayTy(rec) } else { rec }
-}
-
-// Whether declaration `m` is a named function declaring no type parameters.
-function elabFnIsNamedPlain(m: i32): boolean {
-  const d = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
-  return d is FuncDecl && d.fnName != "" && d.fnTyParams.length == 0
 }
 
 // Whether record `to` has a list-of-functions field.
