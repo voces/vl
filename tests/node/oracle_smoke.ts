@@ -19,7 +19,7 @@ function examples(): Example[] {
   for (const f of [...readdirSync("docs/spec", { withFileTypes: true })].map((e) => e.name).filter((n) => n.endsWith(".md")).sort()) {
     const text = readFileSync(`docs/spec/${f}`, "utf8");
     let n = 0;
-    for (const m of text.matchAll(/```vl\n([\s\S]*?)```/g)) {
+    for (const m of text.matchAll(/```vl(?: layout)?\n([\s\S]*?)```/g)) {
       n++;
       const src = m[1];
       if (/refused|\btraps\b|warns|hint|parse error|@|import /.test(src)) continue;
