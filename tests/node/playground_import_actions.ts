@@ -10,7 +10,7 @@
 //
 // These drive the pure adapter exports (no Monaco) against the real seed, so
 // they self-ignore when it isn't built. The checker is created with the SAME
-// std-resolving reader wrapper the browser uses (`wasmCheckerBrowser.ts`'s
+// std-resolving reader wrapper the browser passes (`main.ts` hands `loadBrowserChecker` its
 // `wrapReader`), because a UFCS import fix needs `import "std:test"` to resolve.
 
 import { readFileSync } from "node:fs";

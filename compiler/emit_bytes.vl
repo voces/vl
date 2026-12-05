@@ -112,10 +112,6 @@ import {
   fbLastArg,
   fbLastEnd,
   fbLastGen,
-  fbLastHeap,
-  fbLastHeapAt,
-  fbLastHeapBack,
-  fbLastHeapGen,
   fbLastOp,
   fbNnElideEnd,
   fbNnElideGen,
@@ -204,6 +200,7 @@ import {
   variantHeap,
   variantRowOf,
 } from "./emit_state"
+import { putSleb, putUleb, ulebWidth } from "./wasm_names"
 
 // ── wasm opcode / type-byte constants ─────────────────────────────────────────
 // Named constants for the raw wasm bytes this encoder emits — instruction opcodes,
@@ -434,42 +431,14 @@ function wI32Bytes(vs: i32[]) {
   }
   return 0
 }
-// Streaming unsigned-LEB: append straight to the current buffer (used for
-// section-length framing and operand encoding). A direct 7-bit shift loop —
-// one LEB is written per wasm operand, so this path must not allocate.
-export function wULEB(value: i32) {
-  let v = value
-  let more = true
-  while more {
-    const byte = v & 0x7f
-    v = v >>> 7
-    if v == 0 {
-      curBuf.push(byte)
-      more = false
-    } else {
-      curBuf.push(byte | 0x80)
-    }
-  }
+// `v` as an unsigned LEB128 (read as a u32) on the current buffer.
+export function wULEB(v: i32) {
+  putUleb(curBuf, v)
   return 0
 }
-// Streaming signed-LEB: append straight to the current buffer. Same shift loop
-// with the SLEB termination rule: stop once the remaining value is all-0 with
-// the sign bit clear, or all-1 with the sign bit set.
-export function wSLEB(value: i32) {
-  let v = value
-  let more = true
-  while more {
-    const byte = v & 0x7f
-    v = v >> 7
-    let signBit = 0
-    if (byte & 0x40) != 0 { signBit = 1 }
-    if (v == 0 && signBit == 0) || (v == -1 && signBit == 1) {
-      curBuf.push(byte)
-      more = false
-    } else {
-      curBuf.push(byte | 0x80)
-    }
-  }
+// `v` as a signed LEB128 on the current buffer.
+export function wSLEB(v: i32) {
+  putSleb(curBuf, v)
   return 0
 }
 // Writes a name: ULEB(byte length) followed by the name's UTF-8 encoding. Only correct
@@ -597,9 +566,9 @@ export function fbLocalGet(i: i32) {
   // the two encodings are the same length, so no recorded position moves.
   if (
     fbLastIs(OP_LOCAL_SET, i)
-    && curBuf[fbLastEnd - ulebLen(i) - 1] == OP_LOCAL_SET
+    && curBuf[fbLastEnd - ulebWidth(i) - 1] == OP_LOCAL_SET
   ) {
-    curBuf[fbLastEnd - ulebLen(i) - 1] = OP_LOCAL_TEE
+    curBuf[fbLastEnd - ulebWidth(i) - 1] = OP_LOCAL_TEE
     fbLastEnd = -1
     if fbLocalIsUnsetRef(i - fbFrameParams) { fbRefAsNonNull() }
     return 0
@@ -617,14 +586,14 @@ export function fbLocalGet(i: i32) {
 export function fbTakeLocalGet(): i32 {
   const i = fbLastArg
   if !fbLastIs(OP_LOCAL_GET, i) { return -1 }
-  const at = fbLastEnd - ulebLen(i) - 1
+  const at = fbLastEnd - ulebWidth(i) - 1
   if curBuf[at] != OP_LOCAL_GET || fbPosGen == curBufGen && fbPosEnd > at {
     emitFail(
       "emitProgram: internal: a kept offset points into a `local.get` an index stash unwrites",
     )
     return -1
   }
-  wDropBack(ulebLen(i) + 1)
+  wDropBack(ulebWidth(i) + 1)
   return i
 }
 export function fbLocalSet(i: i32) {
@@ -675,16 +644,6 @@ function fbLastIs(op: i32, arg: i32): boolean {
     && fbLastEnd == curBuf.length
     && fbLastGen == curBufGen
     && fbLastEnd > 0
-}
-// The number of bytes `wULEB(v)` writes for a non-negative `v`.
-function ulebLen(v: i32): i32 {
-  let n = 1
-  let x = v >> 7
-  while x != 0 {
-    n = n + 1
-    x = x >> 7
-  }
-  return n
 }
 // `local.tee i` — store the stack top into local `i` and LEAVE it on the stack, i.e.
 // `local.set` + `local.get` in one opcode. For a value that is both consumed here and
@@ -1049,57 +1008,12 @@ export function fbIf(blockType: i32) {
 export function fbOpenIf() {
   wU8(OP_IF) // 0x04 if
   ctrlDepth = ctrlDepth + 1
-  noteFrameType()
   return 0
 }
 export function fbOpenBlock() {
   wU8(OP_BLOCK) // 0x02 block
   ctrlDepth = ctrlDepth + 1
-  noteFrameType()
   return 0
-}
-// By open frame depth, where its blocktype starts and that buffer's generation (`fbEnd` reads a
-// concrete ref result off it for `fbLastHeapHere`).
-let fbFrameTyAt: i32[] = []
-let fbFrameTyGen: i32[] = []
-// Empties the frame blocktype positions, per program.
-export function fbFrameTypesReset() {
-  fbFrameTyAt = []
-  fbFrameTyGen = []
-  return 0
-}
-function noteFrameType() {
-  const d = ctrlDepth - 1
-  if d < 0 { return 0 }
-  while fbFrameTyAt.length <= d {
-    fbFrameTyAt.push(-1)
-    fbFrameTyGen.push(-1)
-  }
-  fbFrameTyAt[d] = curBuf.length
-  fbFrameTyGen[d] = curBufGen
-  return 0
-}
-// The concrete heap type the frame at depth `d` results in, read off its blocktype bytes; else -1.
-function frameResultHeap(d: i32): i32 {
-  if d < 0 || d >= fbFrameTyAt.length || fbFrameTyGen[d] != curBufGen {
-    return -1
-  }
-  const at = fbFrameTyAt[d]
-  if at < 0 || at + 1 >= curBuf.length { return -1 }
-  const b = curBuf[at]
-  if b != RT_REF && b != RT_REF_NULL { return -1 }
-  // The heap type's signed LEB128, a non-negative index.
-  let h = 0
-  let shift = 0
-  let i = at + 1
-  while i < curBuf.length && shift < 28 {
-    const x = curBuf[i] as i32
-    h = h | (x & 127) << shift
-    shift = shift + 7
-    i = i + 1
-    if (x & 128) == 0 { return if (x & 64) == 0 { h } else { -1 } }
-  }
-  return -1
 }
 export function fbElse() {
   wU8(OP_ELSE) // 0x05 else
@@ -1140,7 +1054,6 @@ export function fbBlock(blockType: i32) {
 export function fbLoop(blockType: i32) {
   wU8(OP_LOOP) // 0x03 loop
   ctrlDepth = ctrlDepth + 1
-  noteFrameType()
   wU8(blockType)
   return 0
 }
@@ -1177,10 +1090,8 @@ export function fbBrOnNonNull(depth: i32) {
 }
 // end: 0x0b, closing the innermost frame (or a function body, whose depth resets per function).
 export function fbEnd() {
-  const h = frameResultHeap(ctrlDepth - 1)
   wU8(OP_END) // 0x0b end
   ctrlDepth = ctrlDepth - 1
-  if h >= 0 { noteLastHeap(h) }
   return 0
 }
 export function fbDrop() {
@@ -1681,7 +1592,6 @@ export function fbStructNew(heapIdx: i32) {
   wU8(GC_PREFIX) // 0xfb GC prefix
   wU8(GC_STRUCT_NEW) // struct.new
   wULEB(heapIdx)
-  noteLastHeap(heapIdx)
   // Leave the return sink's cursor on a UNION-box construction (see `uBoxNewEnd`): the
   // rewrite is legal only while this instruction is still the last one written.
   if uDeclared && heapIdx == uBoxPIdx { uBoxNewEnd = wPos() }
@@ -1822,8 +1732,6 @@ export function fbArrayGet(heapIdx: i32) {
   wU8(GC_PREFIX) // 0xfb GC prefix
   wU8(GC_ARRAY_GET) // 0x0b array.get
   wULEB(heapIdx)
-  noteLastHeap(heapIdx)
-  fbLastHeapBack = true
   return 0
 }
 export function fbArraySet(heapIdx: i32) {
@@ -1850,7 +1758,6 @@ export function fbRefCastNull(heapIdx: i32) {
   wU8(GC_PREFIX)
   wU8(23) // 0x17 ref.cast null
   wSLEB(heapIdx)
-  noteLastHeap(heapIdx)
   return 0
 }
 export function fbRefCast(heapIdx: i32) {
@@ -1861,37 +1768,7 @@ export function fbRefCast(heapIdx: i32) {
   // signed-LEB128 — an unsigned write would decode a concrete index >= 64 as a negative
   // abstract heaptype. `wSLEB` is neutral below 64 (the compiler's own max is 59).
   wSLEB(heapIdx)
-  noteLastHeap(heapIdx)
   return 0
-}
-// Notes concrete heap type `h` as the last one an instruction ending here wrote (`fbLastHeap`).
-export function noteLastHeap(h: i32) {
-  fbLastHeapBack = false
-  fbLastHeap = h
-  fbLastHeapAt = curBuf.length
-  fbLastHeapGen = curBufGen
-  return 0
-}
-// The heap type the last instruction written leaves where that instruction is a `struct.new`,
-// `ref.cast` or a frame's `end` and nothing follows it in this buffer; else -1.
-export function fbLastHeapHere(): i32 {
-  if (
-    fbLastHeap < 0
-    || fbLastHeapGen != curBufGen
-    || fbLastHeapAt != curBuf.length
-  ) {
-    return -1
-  }
-  if !fbLastHeapBack { return fbLastHeap }
-  // An element read off a ref list's backing array leaves that list's element heap.
-  let s = 0
-  while s < rlBackIdx.length {
-    if rlBackIdx[s] == fbLastHeap {
-      return if s < rlElemHeap.length { rlElemHeap[s] } else { -1 }
-    }
-    s = s + 1
-  }
-  return -1
 }
 // `call_indirect <typeidx> <tableidx>` (0x11): calls through the function-index i32
 // popped off the stack, after the env and args. `typeidx` is the `$fnsig` functype,
@@ -1933,10 +1810,7 @@ export function fbRefNull(heapIdx: i32) {
 }
 // `ref.as_non_null` (0xd4) — recover the non-null ref a nullable slot holds.
 export function fbRefAsNonNull() {
-  const kept = fbLastHeapGen == curBufGen && fbLastHeapAt == curBuf.length
   wU8(OP_REF_AS_NON_NULL) // 0xd4 ref.as_non_null
-  // The recover keeps the heap type of the value under it.
-  if kept { fbLastHeapAt = curBuf.length }
   return 0
 }
 // `ref.is_null` (0xd1): `[ref] -> [i32]`, 1 when the ref is null.

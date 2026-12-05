@@ -22,6 +22,7 @@ import {
 } from "./wasm_read"
 import { strLess } from "./listutil"
 import { ihMixByte } from "./iface_hash"
+import { putSleb, putUleb, slebWidth, ulebWidth } from "./wasm_names"
 
 // A recorded edit is a type index (u32), a heap or block type index (s33), or a size.
 const EK_IDX = 0
@@ -794,27 +795,6 @@ function toPlaceSupersFirst(want: i32[], sup: i32[]): i32[] {
 
 // ── writing ─────────────────────────────────────────────────────────────────
 
-function ulebLen(v: i32): i32 {
-  let n = 1
-  let x = v >>> 7
-  while x != 0 {
-    n = n + 1
-    x = x >>> 7
-  }
-  return n
-}
-
-// The width of `v >= 0` as a signed LEB.
-function slebLen(v: i32): i32 {
-  let n = 1
-  let x = v
-  while x >= 64 {
-    n = n + 1
-    x = x >> 7
-  }
-  return n
-}
-
 // The first edit at or after `from` whose bytes end past `at`.
 function firstEndingPast(at: i32, from: i32): i32 {
   let lo = from
@@ -845,10 +825,10 @@ function toWrite(b: u8[], order: i32[], toNew: i32[]): u8[] {
     if eKind[k] == EK_SIZE {
       const j = firstEndingPast(ePos[k] + eLen[k] + v, k + 1)
       v = v + suf[k + 1] - suf[j]
-      w = ulebLen(v)
+      w = ulebWidth(v)
     } else {
       if v >= 0 && v < toNew.length { v = toNew[v] }
-      if eKind[k] == EK_IDX { w = ulebLen(v) } else { w = slebLen(v) }
+      if eKind[k] == EK_IDX { w = ulebWidth(v) } else { w = slebWidth(v) }
     }
     nv[k] = v
     suf[k] = suf[k + 1] + w - eLen[k]
@@ -896,7 +876,7 @@ function copyEdited(out: u8[], b: u8[], nv: i32[], at: i32[], to: i32) {
       out.push(b[cur])
       cur = cur + 1
     }
-    if eKind[k] == EK_HEAP { putS33(out, nv[k]) } else { putU32(out, nv[k]) }
+    if eKind[k] == EK_HEAP { putSleb(out, nv[k]) } else { putUleb(out, nv[k]) }
     cur = ePos[k] + eLen[k]
     k = k + 1
   }
@@ -906,26 +886,5 @@ function copyEdited(out: u8[], b: u8[], nv: i32[], at: i32[], to: i32) {
   }
   at[0] = cur
   at[1] = k
-  return 0
-}
-
-function putU32(out: u8[], v: i32) {
-  let x = v
-  while (x >>> 7) != 0 {
-    out.push((x & 0x7f) | 0x80)
-    x = x >>> 7
-  }
-  out.push(x)
-  return 0
-}
-
-// A signed LEB of `v >= 0`.
-function putS33(out: u8[], v: i32) {
-  let x = v
-  while x >= 64 {
-    out.push((x & 0x7f) | 0x80)
-    x = x >> 7
-  }
-  out.push(x)
   return 0
 }

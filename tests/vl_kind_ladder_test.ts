@@ -424,6 +424,48 @@ print(viaImport("x") + viaAlias("x") + stillHoled("x"))
     incomplete: [17],
     split: [],
   },
+  {
+    // A function reached through a re-export (`export { a as b } from`, the shape a merged
+    // twin leaves behind) is a delegation too, through a chain of two; a re-exported table
+    // read is still no call, so the second ladder fires.
+    name: "reexported.vl",
+    deps: [
+      {
+        name: "reexported_owner.vl",
+        src: `export function owner(k: string): i32 { return k.length }
+export const table: i32[] = [1]
+`,
+      },
+      {
+        name: "reexported_mid.vl",
+        src: `export { owner as midOwner, table as midTable } from "./reexported_owner"
+`,
+      },
+      {
+        name: "reexported_top.vl",
+        src: `export { midOwner as handOff, midTable } from "./reexported_mid"
+`,
+      },
+    ],
+    src: `import { handOff, midTable } from "./reexported_top"
+
+function viaReExport(k: string): i32 {
+  if k == "nulbool" { return 1 }
+  if k == "f64list" { return 2 }
+  handOff(k)
+}
+
+function stillHoled(k: string): i32 {
+  if k == "strlist" { return 1 }
+  if k == "reflist" { return 2 }
+  midTable[0]
+}
+
+print(viaReExport("x") + stillHoled("x"))
+`,
+    incomplete: [10],
+    split: [],
+  },
 ];
 
 type Hits = { lines: Record<string, number[]>; msgs: Record<string, string[]> };
