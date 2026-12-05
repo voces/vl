@@ -8,6 +8,7 @@
 #   scripts/sweep-train.sh outcome <green|red> <pr:sha>...
 #   scripts/sweep-train.sh interaction <whole> <left half> <right half> <pr:sha>...
 #   WHOLE=<pr:sha>... scripts/sweep-train.sh half <green|red> <green|red|pending> <pr:sha>...
+#   scripts/sweep-train.sh basecheck <green|red> <train failed jobs> <probe failed jobs> <pr:sha>...
 #
 # `admit` rows are `<pr> <head sha> <ci> <needed> <solo>`, one per open PR carrying `sweep`:
 # `ci` is `success` when the PR's own CI is green on that head, `needed` is ci-needs.sh's sweep
@@ -100,8 +101,35 @@ half() {
   esac
 }
 
+# A red train's base probe: the same Sweep on the train's base alone. When the probe is red on
+# every job the train failed, the red is the base's and no member caused it: each prints
+# `base-red`, gets no proof and re-queues. Otherwise the train splits as `outcome red` does.
+# The job lists are comma-separated job names.
+basecheck() {
+  local probe=$1 trainjobs=$2 probejobs=$3; shift 3
+  local j m covered=true
+  case "$probe" in
+    red)
+      [ -n "$trainjobs" ] || covered=false
+      local IFS=,
+      for j in $trainjobs; do
+        case ",$probejobs," in *",$j,"*) ;; *) covered=false ;; esac
+      done
+      unset IFS
+      ;;
+    green) covered=false ;;
+    *) echo "basecheck: probe must be green or red, not $probe" >&2; exit 2 ;;
+  esac
+  if [ "$covered" = true ]; then
+    for m in "$@"; do echo "base-red ${m%%:*} ${m#*:} base fails $trainjobs too"; done
+  else
+    outcome red "$@"
+  fi
+}
+
 case "${1:-}" in
   admit) admit ;;
+  basecheck) [ $# -ge 5 ] || { echo "usage: basecheck <green|red> <train jobs> <probe jobs> <pr:sha>..." >&2; exit 2; }; shift; basecheck "$@" ;;
   half) [ $# -ge 4 ] || { echo "usage: WHOLE=<pr:sha>... half <mine> <sibling> <pr:sha>..." >&2; exit 2; }; shift; half "$@" ;;
   outcome) [ $# -ge 3 ] || { echo "usage: outcome <green|red> <pr:sha>..." >&2; exit 2; }; shift; outcome "$@" ;;
   interaction) [ $# -ge 5 ] || { echo "usage: interaction <whole> <left> <right> <pr:sha>..." >&2; exit 2; }; shift; interaction "$@" ;;
