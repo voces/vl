@@ -2,6 +2,13 @@
 // parameters, its body and its return.
 
 import { recInferRetPend } from "./check_rec_rows"
+import {
+  explainMismatch,
+  mismatchData,
+  mismatchErrAt,
+  posDefault,
+  posReturn,
+} from "./check_mismatch"
 import { isBlockBody, stmtStartTok } from "./block_body"
 import { CODE_MISSING_RETURN } from "./check_messages"
 import { parenPeelIx } from "./check_places"
@@ -209,11 +216,6 @@ import {
   spineAtSet,
   tyIsCallerLoc,
 } from "./check_leaf_steps"
-import {
-  boolForNumberNote,
-  litMemberNote,
-  storageListNote,
-} from "./check_mismatch_notes"
 import { declTyOf, narFnEpoch } from "./check_nar_store"
 import {
   crCaptureWiden,
@@ -335,7 +337,6 @@ import {
   tyToStr,
 } from "./check_types"
 import { blockHasBareReturn, fnResultUnconsumed } from "./check_unconsumed"
-import { numUnionLossNote } from "./check_union_mint"
 import { wsBodyErr } from "./check_width"
 import { fnDeclIx } from "./check_write_scan"
 import { bindLateDeclOf } from "./bind"
@@ -566,14 +567,10 @@ function checkParamDefaults(n: FuncDecl, params: i32[], paramTys: i32[]) {
           const dt = checkNodeHook(dIx)
           // Delivered like an argument, so a literal takes the parameter's type (`x: f32 = 0.1`).
           if pt >= 0 && !assignableExpr(dIx, dt, pt) {
-            tErr(
-              "parameter `"
-                + p.parName
-                + "` default: expected "
-                + tyToStr(pt)
-                + ", got "
-                + tyToStr(dt),
+            mismatchErrAt(
+              explainMismatch(posDefault(p.parName), dIx, dt, pt, ""),
               dIx,
+              pt,
             )
           }
         }
@@ -599,16 +596,10 @@ export function checkTailArmsAgainst(ix: i32, ret: i32) {
       if !isStmtNode(lf) && !stmtAlwaysExits(lf) {
         if !assignableExpr(lf, lt, ret) {
           tErrWant(
-            "expected "
-              + tyToStr(ret)
-              + ", got "
-              + tyToStr(lt)
-              + boolForNumberNote(lt, ret)
-              + numUnionLossNote(lt, ret)
-              + storageListNote(lf, lt, ret)
-              + litMemberNote(lf, ret, 8),
+            explainMismatch(posReturn(), lf, lt, ret, ""),
             lf,
             ret,
+            mismatchData(ret),
           )
         } else {
           noteRetCstr(coalPinTy(lf, lt), ret, lf)
@@ -1671,16 +1662,10 @@ function fnTailGradeAgainstRet(tail: i32, stTy: i32, ret: i32) {
     if !isVoidTy(ret) && ret != TY_NEVER {
       if !assignableExpr(tail, stTy, ret) {
         tErrWant(
-          "expected "
-            + tyToStr(ret)
-            + ", got "
-            + tyToStr(stTy)
-            + boolForNumberNote(stTy, ret)
-            + numUnionLossNote(stTy, ret)
-            + storageListNote(tail, stTy, ret)
-            + litMemberNote(tail, ret, 8),
+          explainMismatch(posReturn(), tail, stTy, ret, ""),
           tail,
           ret,
+          mismatchData(ret),
         )
       } else {
         // The check above is vacuous whenever a side is a hole, exactly as the explicit
@@ -2303,6 +2288,34 @@ function blockTailIsValue(tl: i32): boolean {
   return !isStmtNode(tl)
 }
 
+// The signature of a binding whose initializer is a lambda with every parameter and its result
+// written, or -1: a body reads it without checking that lambda's body, as a hoisted declaration's
+// signature is read, so lambdas that call each other (or themselves) bind as a letrec (D18505).
+function lateLambdaSig(ln: LetDecl): i32 {
+  if ln.letInit < 0 || ln.letInit >= P.nodes.length { return -1 }
+  const f = nodeAt(ln.letInit)
+  if (
+    !(f is FuncDecl)
+    || f.fnName != ""
+    || f.fnRet < 0
+    || f.fnTyParams.length > 0
+  ) {
+    return -1
+  }
+  for p in f.fnParams {
+    const pn = nodeAt(p)
+    if !(pn is Param) || pn.parType < 0 || pn.parDefault >= 0 { return -1 }
+    if pn.parOpt != 0 || pn.parRest != 0 { return -1 }
+  }
+  const ret = hoistRetTy(f, ln.letInit)
+  if ret < 0 { return -1 }
+  const ps = hoistParamTys(f, ln.letInit)
+  for t in ps {
+    if t == TY_ERR { return -1 }
+  }
+  return mkFuncTy(ps, ret)
+}
+
 // The type of a `let` a function body reads before the statement declaring it has run (the body
 // runs when called), for a read nothing else names (`bindLateDeclOf`), which now resolves to it:
 // its annotation, else its initializer's type checked quietly here. -1 when there is none.
@@ -2319,6 +2332,8 @@ export function lateLetTy(ix: i32): i32 {
     return -1
   }
   if ln.letInit < 0 { return -1 }
+  const sig = lateLambdaSig(ln)
+  if sig >= 0 { return sig }
   const run = quietRunOpen()
   const t = checkNodeHook(ln.letInit)
   quietRunEnd(run)

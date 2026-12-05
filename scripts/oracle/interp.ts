@@ -1927,6 +1927,13 @@ export class Interp {
         if (at.length === 1) return this.convert(v, at[0], env, depth + 1);
       }
     }
+    // With one function arm (a `F | null`) there is nothing to decide: the unwritten parameters
+    // take that arm's types, so an empty literal handed through it takes them too.
+    if (r.k === "union" && v instanceof Fn && v.decl.params.some((p) => !p.ty) && !mentionsParam(r, env)) {
+      let arms: Ty[] = [];
+      try { arms = this.unionArms(r, env).filter((a) => a.k === "fn"); } catch { /* none */ }
+      if (arms.length === 1) return this.convert(v, arms[0], env, depth + 1);
+    }
     if (r.k === "union" && v instanceof Fn && v.decl.params.some((p) => !p.ty)) return v;
     if (r.k === "union" && v instanceof Fn && !mentionsParam(r, env)) {
       let arms: Ty[] = [];
@@ -2150,7 +2157,7 @@ export class Interp {
       // its body, run by the same rules as the program's.
       const m = this.stdModule(s.from);
       if (m) mergeOperators(m, env);
-      // A name may be a type and a function at once (`IdTable`): the import binds each it is.
+      // A name may be a type and a function at once (`Rng`): the import binds each it is.
       if (!m || !(m.fns.has(n.name) || m.vars.has(n.name) || m.types.has(n.name))) throw new Unsupported(`import ${n.name} from ${s.from}`);
       if (m.fns.has(n.name)) env.fns.set(n.as, [...(env.fns.get(n.as) ?? []), ...m.fns.get(n.name)!]);
       else if (m.vars.has(n.name)) env.vars.set(n.as, m.vars.get(n.name)!);
@@ -4597,7 +4604,7 @@ function topEnv(e: Env): Env {
 // The std module a table entry was imported from.
 const stdBiFrom = new WeakMap<Bi, string>();
 // The std modules read off their source, in the coordinator's coverage order (cases-known README).
-const STD_SOURCE = new Set(["std:array", "std:str", "std:math", "std:buffer", "std:fmt", "std:json", "std:utf8", "std:utf16", "std:bytes", "std:idtable", "std:test"]);
+const STD_SOURCE = new Set(["std:array", "std:str", "std:math", "std:buffer", "std:fmt", "std:json", "std:utf8", "std:utf16", "std:bytes", "std:test"]);
 const STD_METHOD = new Set(["reverse", "concat", "insert", "indexOf", "includes", "lastIndexOf", "toString", "filled"]);
 
 function mentionsParam(t: Ty, env: Env): boolean {

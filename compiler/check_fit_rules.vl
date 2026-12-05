@@ -1,3 +1,4 @@
+import { explainMismatch, posPlace } from "./check_mismatch"
 import { ubNoteEscape } from "./check_mismatch_notes"
 import { UM_ATOM_SRC_HELD, undoSetNodeBool } from "./check_map_undo"
 
@@ -414,6 +415,7 @@ import {
   assignable,
   bindGenWalk,
   constrainEmpty,
+  constrainEmptyAmb,
   joinArmFits,
   joinArmLit,
   joinArmTail,
@@ -727,7 +729,17 @@ export function constrainEmptyExpr(srcExpr: i32, srcTy: i32, dstTy: i32) {
   const src = if tyReachesEmptyHole(dstTy) || nhOpen(dstTy) { nullReadHoleTy(srcExpr, srcTy) } else { srcTy }
   noteNullHoleDelivery(src, dstTy, srcExpr)
   holeLinkSiteSet(srcExpr, src, dstTy)
-  constrainEmpty(src, dstTy)
+  const amb: i32[] = []
+  constrainEmptyAmb(src, dstTy, amb)
+  // Unions are sets, so a list no member is named for has no type (coordinator ruled; DECISIONS.md).
+  if amb.length > 0 {
+    tErr(
+      "an empty list delivered to `"
+        + tyToStrUser(amb[0])
+        + "` has no type, since the union has more than one list member: bind it to a variable annotated with the member it is",
+      srcExpr,
+    )
+  }
   return holeLinkSiteSet(-1, -1, -1)
 }
 
@@ -5231,28 +5243,19 @@ export function recStoreMismatchMsg(u: i32, d: i32, dst: i32): string {
     && an.binRight == u
     && nodeAt(an.binLeft) is Index
   ) {
-    return "cannot assign "
-      + tyToStr(dst)
-      + " to "
-      + tyToStr(nodeTyIxOf(u))
-      + note
+    return explainMismatch(posPlace(an.binLeft), -1, dst, nodeTyIxOf(u), note)
   }
   if !(an is Call) || an.callFn < 0 { return "" }
   const f = nodeAt(an.callFn)
   if !(f is Member) { return "" }
   if f.memProp == "set" && an.callArgs.length == 2 && an.callArgs[1] == u {
-    return "set: expected "
-      + tyToStr(nodeTyIxOf(u))
-      + ", got "
-      + tyToStr(dst)
-      + note
+    return explainMismatch("set", -1, dst, nodeTyIxOf(u), note)
   }
   if f.memProp == "push" && an.callArgs.length == 1 && an.callArgs[0] == u {
-    return "push: cannot add "
-      + tyToStr(dst)
-      + " to "
-      + tyToStr(nodeTyIxOf(f.memObj))
-      + note
+    const lt = nodeTyIxOf(f.memObj)
+    const l = if lt >= 0 && lt < T.tys.length { tyAt(lt) } else { null }
+    const el = if l is TyArray { tyElemOf(l) } else { nodeTyIxOf(u) }
+    return explainMismatch("push", -1, dst, el, note)
   }
   return ""
 }

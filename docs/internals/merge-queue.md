@@ -54,9 +54,21 @@ re-merges master whenever it has moved.
   per concurrency group, so a merge that lands while a master run waits replaces it. Under a
   saturated queue most merges get no run of their own: a red names the span of squashes since the
   last green run, and `ci-bisect` cuts that span to one squash. The hourly master-gates schedule is
-  the backstop. A light per-merge job that cannot be replaced is approved in principle and comes
-  with trains (coordinator ruling, 2026-12-05, on PERF-6's measurement: about one master merge
+  the backstop (coordinator ruling, 2026-12-05, on PERF-6's measurement: about one master merge
   in ten got a CI run on 2026-12-05 between 01:30Z and 03:30Z).
+- **`master-fast` proves each master push quickly** (`.github/workflows/master-fast.yml`):
+  - What it runs: ci.yml with `fast`, meaning the seed, the `ci` job, and the cheap `checks`
+    rows (tests/vl, tests/vl-scripts, architecture ratchets, no-python, self-lint and fmt).
+  - What it posts: a `master-fast` commit status on the commit it tested.
+  - Concurrency: one group that never cancels. A running proof always finishes and only the
+    newest pending one waits, so a red covers the 1 to 3 squashes since the last green.
+  - Bisect: dispatch `master-fast.yml` with `sha` on each commit of the range, then revert the
+    one squash it names.
+  - Revisit: if ranges routinely pass 3, per-commit runs come back.
+  - Trains do not change it. Coordinator ruled, 2026-12-05: every master red that day (fmt
+    drift twice, repo-meta, tests/vl-scripts) was in these rows, and none was in the heavy
+    suites. A per-commit group was declined because about 130 extra runs a day would queue with
+    the PR runs.
 - **Revert, never fix forward.** When master's push CI reds, the coordinator reverts the squash
   `ci-bisect` names at once, as a revert PR merged on CI. The lane re-lands with the fix.
 - **Measured for 24 hours after the ruling:** master reds per day and time to green, before and
@@ -563,6 +575,16 @@ accepted with its reason or sent back to its lane to cut. The line names that at
 current reference is the 103.94G line (#9283), a coordinator ruling at +3.18% on the 100.73G
 reference (#9194). A ledger line names the owner only for a ruling the owner made. Existing ledger
 lines are not edited.
+
+**Each master commit's fuel is recorded after merge** (coordinator ruling, 2026-12-05, after the
+drift between #11583 and #11786 was found partly unsplittable): `master-fast`'s `fuel-record` job
+(`scripts/fuel-record.sh`) measures the commit's self-compile at its plain fixpoint and posts commit
+status `self-compile-fuel` with the reading and its delta on the nearest recorded first-parent
+ancestor, plus a run-summary line. A coalesced range that rose past 0.3% is bisected, each midpoint
+measured and posted, so a merge race or a pull request whose ci-cost had no base master can no
+longer hide a share. It never reds: the per-PR tier above stays the only grade, and the statuses
+are what a refresh's attribution reads first (`scripts/fuel-series.sh <from> [to]` prints them as
+ledger rows).
 
 ## Coordinator PRs and goals
 
