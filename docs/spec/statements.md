@@ -269,9 +269,9 @@ closing brace, on the same line or the next.
 ```vl
 const n = 2
 if n == 1 {
-  print("a") // prints b
+  print("a")
 } else if n == 2 {
-  print("b")
+  print("b") // prints b
 } else {
   print("c")
 }

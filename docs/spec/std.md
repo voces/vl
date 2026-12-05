@@ -164,9 +164,9 @@ import { IoError, getEnv } from "std:env"
 
 const v = getEnv("VL_SPEC_UNSET_NAME")
 if v is IoError {
-  print(v.code) // prints unset
+  print(v.code)
 } else if v == null {
-  print("unset")
+  print("unset") // prints unset
 } else {
   print(v)
 }
