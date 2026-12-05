@@ -13,7 +13,10 @@ by step 2 below, the emit-side fact. A join member's element is solved when its 
 (`compiler/check_types.vl:tyMintElem`) and reads open to a pin guard until the settle, which closes
 every mint; the state is the checker's only. Known gaps: the rows' write test asks a binding rather
 than each value it held, reads a binary operand or a callee's narrowing at the joined element, and
-does not see a compound store (`+=`) as a write.
+does not see a compound store (`+=`) as a write. A narrowing `is` on a joined binding answers from the checker's never/apart path
+(`compiler/check_narrow_flow.vl:collectThenNarrowsRaw`) and never reads the join rows. An unwritten settle
+reads a member another unwritten row already tagged as tagged (`compiler/check_open_join.vl:openJoinSettle`),
+so a value joined twice answers alike through each row.
 
 **Invariant.** Every class of list allocations joined by moves has one element fact, "none yet"
 or the join of its writes, decided once at emit over whole-program IR by FNREP's class analysis.

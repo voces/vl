@@ -4,7 +4,7 @@
 # cached, or $SELF_COMPILE_BASE_FUEL), past the committed baseline's factor (1.5x), and when the
 # live set nears the heap's cap. The rise on the ledgered baseline is printed as the cumulative
 # line and reds only at the factor; past +3% it is reported for the coordinator's next drift
-# refresh, which attributes it by measurement (docs/internals/merge-queue.md, Fuel drift). A rise a
+# refresh, which attributes it by measurement (docs/internals/rules-ratchets.md, Fuel drift). A rise a
 # PR owns is accepted by `--write-baseline` in that PR with a line in
 # scripts/self-compile-ledger.txt naming the PR and the mechanism; the check refuses a baseline
 # whose fuel the ledger's last line does not name.
@@ -198,7 +198,7 @@ awk -v c="$FUEL" -v l="$LIMIT" 'BEGIN{exit !(c > l)}' && {
 DRIFT="${DRIFT:-0.03}"
 awk -v c="$FUEL" -v b="$BASE" -v d="$DRIFT" 'BEGIN{exit !(c > b * (1 + d))}' && {
   echo "  CUMULATIVE DRIFT past +$(awk -v d="$DRIFT" 'BEGIN{printf "%g", 100 * d}')% on the ledgered baseline: reported, not graded. The coordinator's next"
-  echo "  drift refresh attributes the rise by measurement first (merge-queue.md, Fuel drift)."
+  echo "  drift refresh attributes the rise by measurement first (rules-ratchets.md, Fuel drift)."
 }
 
 # PER-PR: against the base master this tree was built on (coordinator ruling, 2026-11-21), so a

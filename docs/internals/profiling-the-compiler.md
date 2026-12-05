@@ -42,9 +42,11 @@ collector from a 256 MiB first heap; `VL_COMPILE_GC=null` and `=copying` are the
 `VL_COMPILE_GC_HEAP` sets the first heap, and `VL_GC_STATS=1` prints the collection count and
 the peak live set. The self-compile scripts pin copying from a 2 GiB first heap
 (`scripts/self-compile-gc.sh`): CPU level with null, 45% less memory, and a cap on the live set
-rather than on total allocation, which null's self-compile had grown to 85% of. Measurements
-and the options declined: DECISIONS.md, "The compiler's collector is copying by default" and
-"The self-compile runs under copying from a 2 GiB heap".
+rather than on total allocation, which null's self-compile had grown to 85% of. Copying is the
+compile default at every size because null holds every byte a compile allocates (2.4 GB for a
+260 KB entry over a 2 MB graph) and, with a warm seed sidecar, copying is no slower; an entry-file
+threshold could not see the import graph. The first heap is 256 MiB because one just above twice the
+live set re-collects over and over, and each distinct value costs another seed sidecar.
 
 Notes, each of which cost something to learn:
 
@@ -77,7 +79,10 @@ where the sample shares move by a point or more with box load. `scripts/self-com
 prints this split on every gate run (the pair's stage 4 is profiled this way) and under
 `--phases`. It prints, never grades: the 1% tier stays on the total. A host that predates the flag
 writes time weights; `--weighted` sees their total miss the fuel and falls back to sample shares,
-and says so.
+and says so. Under `$VL_FUEL` the root and compile pools are off and every root checks in one instance (one
+predicate, `compile_pool_allowed`, gates both), because a pooled check serves roots from a worker's
+memo depending on scheduling, so the total would count the schedule rather than the work. An
+unpooled reading is therefore not comparable with a pooled baseline.
 
 **CHECKER COST: `VL_CHECK_COST=1`.** Each compile prints `[check-cost] <path>:` rows: `passes N`, one
 `pass <cause> N` per cause of a full check pass (`first`, `pin:<phase>`, `settle:<phase>`,

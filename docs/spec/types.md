@@ -4,7 +4,8 @@ VL is statically and structurally typed. Every value has one type that `vl check
 knows, and there is no `dynamic` type. Annotations are never required where inference
 can decide.
 
-> Ruling: [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "Fully typed, no `dynamic`".
+> Why: Inference hides types without leaving any open: an unannotated place's type is a hole that
+> resolves to a concrete type, and there is no untyped escape hatch.
 
 ## <a id="t1"></a>T1. Primitive types
 
@@ -25,14 +26,20 @@ can decide.
 | `v128` | a 128-bit SIMD vector, built through `std:simd` |
 
 > Status: the owner ruled that VL gets the unsigned value types `u32` and `u64` (2026-10-03,
-> U1 = A, [DECISIONS.md §"`u32` and `u64` are value types"](../../DECISIONS.md#u32-and-u64-are-value-types-owner-rulings-u1u4-2026-10-03-and-2026-10-04)). They are not built:
+> U1 = A). They are not built:
 > `const a: u32 = 3` is refused with "unknown type 'u32'".
+
+> Why: Consumers built unsigned arithmetic by hand, and a type that picks the unsigned operation
+> removes that class of bug. Only lossless conversions are implicit and mixed signed and unsigned
+> operands are refused, as in Rust, Go and Zig, since `i32` and `u32` have no lossless edge.
 
 <a id="t1-2"></a>**T1.2** Integer arithmetic wraps on overflow. `MIN / -1` and division by zero trap. The
 operators are specified in [expressions.md](expressions.md).
 
-> Ruling: owner 2026-09-07, [DECISIONS.md §"Integer overflow wraps by default; `MIN / -1`
-> still traps"](../../DECISIONS.md#integer-overflow-wraps-by-default-min---1-still-traps-owner-2026-09-07).
+> Why: Wrapping matches the wasm instructions VL emits, which have no trapping form, and
+> systems-language convention. `MIN / -1` traps because its quotient does not fit the width and
+> wasm's signed division has no wrapping form; detecting or clamping overflow is a library helper,
+> not a change to the default.
 
 <a id="t1-3"></a>**T1.3** `u8`, `i8`, `u16` and `i16` are storage types. Each may be a list element (`u8[]`)
 or a field of a `flat` record. None may be the type of a local, parameter, return, ordinary field,
@@ -70,10 +77,10 @@ print(a[0]) // prints 56
 print(b[0]) // prints 4664
 ```
 
-> Ruling: owner 2026-09-04, [DECISIONS.md §"`x as u8` is the i64 → i32 narrowing with a
-> byte-sized domain"](../../DECISIONS.md#x-as-u8-is-the-i64--i32-narrowing-with-a-byte-sized-domain-owner-2026-09-04); owner 2026-11-12 (a),
-> [DECISIONS.md §"A sub-word field of a `flat` record has storage semantics"](../../DECISIONS.md#a-sub-word-field-of-a-flat-record-has-storage-semantics-owner-ruling-a-2026-11-12--d15978) (D15978), for `i8`,
-> `u16` and `i16`.
+> Why: A literal the compiler can see is out of a storage type's range is a mistake it can name,
+> so it is refused; a computed value keeps its low bits at the store, since a run-time range check
+> on every store is not payable. A sub-word width means the same wherever it appears, so a `flat`
+> field and a list element of one width store and read back the same value.
 
 <a id="t1-4"></a>**T1.4** `void` is a unit type, not `null`. A void call is a statement. Its result cannot
 be bound. A function value returning any type is assignable where a function returning
@@ -90,11 +97,10 @@ function f() { }
 const v = f()   // refused: cannot bind the void result of 'v'
 ```
 
-> Ruling: [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "`void` is a real type in the lattice".
-
-> Status: `vl check` refuses a `void` field but accepts `void[]`, `Map<K, void>` and
-> `void | T` written in an annotation. The first two then fail at build time, and the
-> union is refused only when it is read (D4052; the inferred face, D1993, is refused at the binding).
+> Why: `void` is a unit type rather than a missing type, so a type parameter can be `void` and
+> moving an inline lambda into a named function never breaks a call. It is not `null`,
+> because `T | null` is the absence idiom, and it has no storage, so it is never a field, element or union
+> member.
 
 <a id="t1-5"></a>**T1.5** `never` has no values. It may be written only as a result: a function's or an
 `extern function`'s declared return type, or the result of a function type
@@ -112,8 +118,10 @@ print(f(true)) // prints 1
 function f(x: never) { }   // refused: `never` has no values, so it is legal only as a function's declared return type
 ```
 
-> Ruling: owner 2026-09-22, [DECISIONS.md §"A call that never returns ends a path, through a
-> `never` type — and only a declared one"](../../DECISIONS.md#a-call-that-never-returns-ends-a-path-through-a-never-type--and-only-a-declared-one-owner-2026-09-22--d1972-plumb-pl-007-follow-up) (D1972).
+> Why: `never` is written only as a declared result and never inferred, so a function's return
+> type, which is API surface, does not change because its body happens to trap today. A
+> never-returning call ends its path for narrowing, definite assignment, reachability and lowering
+> alike, because all of them read one path-ending rule.
 
 <a id="t1-6"></a>**T1.6** `boolean` is not a number. No operator converts it implicitly. `b as i32` gives
 `0` or `1`.
@@ -128,8 +136,9 @@ const b = true
 print(b + 1)   // refused: operator '+' is not defined for boolean and i32
 ```
 
-> Ruling: owner 2026-09-29 (C), [DECISIONS.md §"A `boolean` is never a number; `as`
-> converts it"](../../DECISIONS.md#a-boolean-is-never-a-number-as-converts-it-owner-ruling-c-2026-09-29--d3218) (D3218).
+> Why: A boolean that silently becomes a count is the confusion a type exists to catch, so no
+> position converts one implicitly. `as` gives 1 or 0 at every numeric target, and a number has no
+> `as` to `boolean`, because which numbers are true has more than one answer.
 
 <a id="t1-7"></a>**T1.7** A `string` is UTF-8 text whose bytes a program cannot change: an index assignment is
 refused. `s.length` is its length in bytes, `s[i]` is the byte at index `i` as an `i32` (out of
@@ -157,8 +166,9 @@ print(s[5]) // traps
 
 Cost: `s.slice(a, b)` shares the string's bytes and copies none; `s.bytes()` copies them.
 
-> Ruling: [DECISIONS.md §"Memory, runtime & object model"](../../DECISIONS.md#memory-runtime--object-model), "A `string` is UTF-8 BYTES behind a
-> slice header, and the surface is BYTE-INDEXED"; coordinator 2026-12-05 (stated in the spec).
+> Why: Strings are byte-indexed because programs read strings sequentially or relative to their
+> length, almost never by character position; code-point indexing would cost an ASCII fast path
+> and make an indexed loop over non-ASCII text quadratic.
 
 ## <a id="t2"></a>T2. Literals and inference
 
@@ -175,7 +185,8 @@ print(big) // prints 3000000000
 print(9223372036854775808)   // refused: integer literal … overflows i64
 ```
 
-> Ruling: [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "Bare literals default to their base type".
+> Why: An unannotated literal has its base type, not its literal type, so a literal type comes
+> only from an annotation such as `let x: 0 | 1`.
 
 <a id="t2-2"></a>**T2.2** A literal with a fraction or an exponent is `f64` with no context. It is admitted
 in an `f32` context when `f32` holds the nearest representable value. An integer literal is
@@ -198,9 +209,9 @@ const x: f32 = 1.000000178813934326171874999
 print(x as f64) // prints 1.0000001192092896
 ```
 
-> Ruling: [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "A literal in an f32 context is admitted when
-> f32 holds the best…", reconfirmed by the owner 2026-12-05 ("we should hold the intention
-> regardless").
+> Why: A float literal at `f32` is the nearest `f32` to its decimal value, since requiring
+> exactness would refuse `0.1`. An integer literal states an exact value, so one `f32` cannot hold
+> is refused rather than silently rounded. Either way the escape is one token: a `.0` or `as f32`.
 
 <a id="t2-3"></a>**T2.3** A hex, binary or octal literal is a bit pattern. In an `i32` context, a pattern
 of 32 bits or fewer is the `i32` with those bits. In an `i64` context it is the
@@ -230,10 +241,10 @@ const b: f32 = 0xFFFFFFFF   // refused: constant 4294967295 is not exact at f32
 const k: i32 = 3000000000   // refused: constant 3000000000 overflows i32 — write 0xb2d05e00 for its bit pattern
 ```
 
-> Ruling: owner 2026-09-04, [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics) (first bullet, the hex
-> bit-pattern rule). Owner 2026-11-15 (lane O's spec questions 1 and 2): a float context reads
-> the digits' value, exactly except under `as`; a tree at `f64` computes at 64 bits, which
-> reverses D14990's `f64` clause.
+> Why: A radix literal is where a programmer writes bits, so it is read as a pattern at its
+> destination's width, as in Java, and `const k: i32 = 0xb81a1aaa` needs no cast; a decimal
+> literal states a value and must fit the range. Hex is used for integer bits, not float
+> arithmetic, so a float context reads the value its digits spell, as C, Go and JavaScript do.
 
 > Status: where the float does not hold the digits' value exactly, the compiler reads the
 > pattern at `as f32` and `as f64` (`0xFFFFFFFF as f32` prints -1). The acceptance grid is
@@ -273,12 +284,9 @@ const c = 2.5
 const k: i32 = c   // refused: `c` is a float
 ```
 
-> Ruling: owner 2026-09-29 (C), [DECISIONS.md §"A literal binding takes its type from its
-> uses"](../../DECISIONS.md#a-literal-binding-takes-its-type-from-its-uses-owner-rulings-b-then-b--c-for-now-2026-09-29-a-binding-keeps-its-kind-owner-ruling-2026-12-05--d3246-plumb-pl-054pl-056) (D3246); owner 2026-09-30 (A), §"Exact constant arithmetic";
-> coordinator 2026-12-05, [DECISIONS.md §"OPEN-QUESTIONS batch 1: five spec questions"](../../DECISIONS.md#open-questions-batch-1-five-spec-questions-coordinator-rulings-2026-12-05), Q7 (b),
-> extending the owner's 2026-12-05 kind rule from bindings to constants; this reverses ruling
-> A's whole-number clause, and the owner may overrule. It follows Rust; Go and Zig accept a whole
-> float constant at an integer type.
+> Why: A constant is its literal written in place at every read, so it takes whatever type the use
+> asks for. Its kind still comes from its spelling, as a binding's does ([T2.5](#t2-5)), so one
+> rule covers both with no exception that depends on the value, as in Rust.
 
 <a id="t2-5"></a>**T2.5** A `let` bound to a literal takes the type of its deliveries and stores: a typed
 parameter, binding, field, element or return it is passed to, and every `x = e` or
@@ -315,12 +323,10 @@ print(sum([1.5, 2.5]))   // refused: `t` is an integer (from `0`); write `let t 
 > Status: the compiler joins a float store into the binding: `let n = 1; n = 2.5` prints `2.5`,
 > and `sum([1.5, 2.5])` prints `4` (D18493).
 
-> Ruling: owner 2026-12-05, refining B′: a binding keeps its kind ([DECISIONS.md §"A literal
-> binding takes its type from its uses"](../../DECISIONS.md#a-literal-binding-takes-its-type-from-its-uses-owner-rulings-b-then-b--c-for-now-2026-09-29-a-binding-keeps-its-kind-owner-ruling-2026-12-05--d3246-plumb-pl-054pl-056), "A binding keeps its kind": "Kind comes from spelling,
-> width from uses. A binding never changes kind"); applied to generic pins by the coordinator,
-> 2026-12-05 (D16293's cross-kind case), which the owner may overrule. Owner 2026-09-29 (B′ +
-> C), same section as [T2.4](#t2-4). The owner had called the 2026-09-29 ruling
-> provisional ("for now"); the 2026-12-05 ruling settles it for `let`.
+> Why: Only deliveries and stores choose a literal binding's type, never operands, because an
+> operand retyping its binding gives surprises such as `b / 3` turning into float division. Kind
+> comes from the spelling and width from the uses, one rule everywhere, so a binding's kind never
+> depends on a later store or on a generic caller's pin.
 
 <a id="t2-6"></a>**T2.6** No implicit conversion loses information. Three numeric conversions happen
 implicitly, at every delivery and in mixed arithmetic: `i32` to `i64`, `i32` to `f64`, and
@@ -355,8 +361,10 @@ const y: i32 | R = x
 print(y is i32) // prints true
 ```
 
-> Ruling: owner 2026-09-06, open-rulings.md §D1712 (a union is a set); owner 2026-09-02,
-> [DECISIONS.md §"A subsumed literal arm COLLAPSES"](../../DECISIONS.md#a-subsumed-literal-arm-collapses-string--err-is-string-through-aliases-and-through-a-unions-arms-x-is-literal-is-a-value-test-everywhere-owner-2026-09-02).
+> Why: A union is a set of values, so an arm that adds no value adds no arm. Keeping a subsumed
+> literal arm distinguishable would give a value an identity by the arm it flowed through and make
+> `is` disagree with `==`; refusing the spelling would fail at instantiations such as `T | "err"`
+> at `T = string` that the author never wrote.
 
 <a id="t3-2"></a>**T3.2** A string literal, an integer literal (a negated one included), `true` and `false`
 are also types, each with the one value it spells. A union of literal types is VL's enumeration. There is no separate `enum`.
@@ -372,8 +380,6 @@ type Dir = "n" | "s"
 function go(d: Dir) { }
 go("e")   // refused: argument 1: expected Dir ("n" | "s"), got "e"
 ```
-
-> Ruling: [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "Literal unions are the enum idiom".
 
 A `true`/`false` field discriminates a union of records, as a literal field does
 ([narrowing.md §N2.4](narrowing.md#n2-4)), and `match` takes `true` and `false` as patterns, exhaustive over
@@ -394,7 +400,8 @@ print(s)                       // prints -1
 print(f({ ok: true, v: 3 }))   // prints 3
 ```
 
-> Ruling: coordinator 2026-12-05 ([DECISIONS.md §"OPEN-QUESTIONS batch 1: five spec questions"](../../DECISIONS.md#open-questions-batch-1-five-spec-questions-coordinator-rulings-2026-12-05), Q5 (b)), as the design.
+> Why: `{ ok: true, … } | { ok: false, … }` is the common shape of a result record and needs a
+> boolean literal discriminant, and a negative literal is already one constant everywhere else.
 
 <a id="t3-3"></a>**T3.3** A float literal is not a type. An integer literal type does not admit a float.
 
@@ -402,8 +409,10 @@ print(f({ ok: true, v: 3 }))   // prints 3
 type X = 1.5   // refused: a float literal cannot be a type
 ```
 
-> Ruling: owner 2026-09-23, [DECISIONS.md §"A float literal is not a type; an integer
-> literal type stays distinct from a float"](../../DECISIONS.md#a-float-literal-is-not-a-type-an-integer-literal-type-stays-distinct-from-a-float-owner-2026-09-23--d2221) (D2221).
+> Why: A literal type is a set whose membership is decided by equality, and float equality is not
+> an equivalence on spellings: `-0.0 == 0.0`, NaN equals nothing, and `1e0` and `1.0` are one
+> value. No `is` or `==` could test such a set honestly, which is also why Python's `Literal`
+> excludes floats.
 
 <a id="t3-4"></a>**T3.4** `x is T` is true when the value of `x` fits `T`. It tests the value, not the
 declaration the value was built from. When `T` is a literal type, `is` is a value test.
@@ -418,18 +427,10 @@ print(f(1))    // prints 2
 print(f("ab")) // prints 2
 ```
 
-> Ruling: owner 2026-10-10 (A), D3885 (`is` is structural).
-
-> Ruling: owner 2026-10-12 (Q4 (c)), [DECISIONS.md §"Record arms that share a field name form
-> a legal union"](../../DECISIONS.md#record-arms-that-share-a-field-name-form-a-legal-union-q4-c-owner-ruling-2026-10-12--d4056). `u is A` tests whether the value fits `A`, field by field.
-
-> Status: built (D4056). Open gaps, each refused loudly: a true `is` over overlapping arms
-> (`{ v: i32 | string } | { v: string }`) does not narrow `x` (D4262); arms whose shared field
-> is a `Set` in one and a map in the other (D4263); a field that is a box with a member only some
-> of whose values fit (D4265); and a nested-record field only some of whose values fit
-> (D4267). One gap is not loud: a read of a field that every arm stores as a nullable integer
-> (`{ v: i32 | null } | { v: 1 | null }`) builds an invalid module (D4268). Which arm an inline
-> literal fitting several arms builds is an open question (D4056).
+> Why: Records are structural, so `is` tests whether the value fits `T`, field by field, and never
+> asks which declaration the value was built under; that would be nominal typing by the back door.
+> For the same reason record arms that share a field name still form a legal union, and a tag test
+> may serve only as a fast path where it gives the structural answer.
 
 **[planned]** `x is A` holds of any record value assignable to `A`, extra fields included. Narrowing
 removes every arm assignable to `A`, so a union of `{ x }` and `{ x, y }` is told apart by testing
@@ -451,9 +452,6 @@ const a1: A = b
 print(g(a1)) // prints 1
 ```
 
-> Ruling: owner 2026-12-05, OPEN-QUESTIONS Q2 (a), [DECISIONS.md §"`is A` holds of a record with
-> more fields than `A`"](../../DECISIONS.md#is-a-holds-of-a-record-with-more-fields-than-a-owner-ruling-2026-12-05--open-questions-q2-a-d18523).
-
 > Status: not built (D18523). `is` answers by the arm a value entered at, so `g(a1)` prints `2`
 > today: `a1` is `b`, which entered at the `B` arm.
 
@@ -471,8 +469,10 @@ print(s) // prints 1
 type N = !string   // refused: `!string` is a NEGATION, which says what a value is not
 ```
 
-> Ruling: owner 2026-09-06, open-rulings.md §D1773; [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics),
-> "Type negation is `!A`, not `not A`".
+> Why: VL negates with one token everywhere: values (`!b`), types (`!A`) and type tests
+> (`x !is T`, after Kotlin). A negation constrains a type and has no run-time shape, so it is legal only
+> where it is subtracted from a known set; a slot holding many values would need a box with every
+> other representation as an arm.
 
 <a id="t3-6"></a>**T3.6** Two numeric values of different types that meet at a join (`if` arms, `match`
 arms, `??`, list literal elements) have the union of their types. A numeric literal joined
@@ -523,9 +523,11 @@ function f(c: boolean, a: i64, b: f64): f64 {
 }
 ```
 
-> Ruling: owner 2026-09-30, [DECISIONS.md §"Runtime numbers of different types join as a
-> union, and operators dispatch per member"](../../DECISIONS.md#runtime-numbers-of-different-types-join-as-a-union-and-operators-dispatch-per-member-owner-ruling-2026-09-30--d3345-d3363-d3449-d3450) (D3345, D3363). Owner 2026-11-15 (lane O's spec
-> question 3): one literal-adoption rule for every join form.
+> Why: No annotation should ever be required, and a join that silently widened `i32` into `f64`
+> would lose the one fact an annotation keeps: which type the value is. Operators compute at each
+> member's own type, as Julia dispatches, so `i64 | f64` stays exact and `is` still answers after
+> arithmetic. Every join form follows one rule, so rewriting `??` or a list literal as the `if` it
+> spells never changes what a program prints.
 
 > The acceptance grid is `scripts/oracle/join-grid.ts` (4 literals × 4 types × 4 join forms).
 
@@ -548,9 +550,9 @@ const k: K = "a"
 print(k == "z")   // refused: cannot compare K with "z" — not a member of the union
 ```
 
-> Ruling: coordinator 2026-12-05; the exception for string literals is the owner's, DECISIONS.md
-> §"A `const` literal is never compared with a literal it cannot equal" (D2198), extended to
-> numeric literal types by the coordinator, 2026-12-05.
+> Why: A literal type's values are known, so a compare against a literal it cannot hold has a
+> known answer and is almost always a typo or a stale branch; TypeScript refuses it for the same
+> reason.
 
 ## <a id="t4"></a>T4. Records
 
@@ -568,9 +570,9 @@ const b: B = a
 print(b.x) // prints 1
 ```
 
-> Ruling: owner 2026-10-08 (C), D3870; [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "Structural
-> identity ignores FIELD ORDER — except for flat types" (owner 2026-08-19; a flat type is its
-> own type, [T4.8](#t4-8)).
+> Why: A union member is a type, not a name, so two records of one shape are one type, and a
+> shared literal field already tells apart the members a program needs to distinguish. A flat
+> type's layout is part of its meaning, so it alone is identified by its declaration.
 
 <a id="t4-2"></a>**T4.2** A record is a shared reference. Binding or passing it does not copy it, and a
 write through one name is seen through every other.
@@ -593,8 +595,8 @@ const b: P = { x: 1 }
 print(a == b) // prints true
 ```
 
-> Ruling: [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "`==`/`!=` are structural (by value), and
-> DATA-ONLY".
+> Why: `==` compares values, as it does for numbers and strings; reference identity is a different
+> question with its own operator.
 
 <a id="t4-4"></a>**T4.4** An object literal must give every field whose type does not admit `null`. A field
 whose type admits `null` may be left out and reads `null`. A key may appear only once.
@@ -614,8 +616,9 @@ const o: O = {}   // refused: `{}` leaves out `a`, a required field of O
 const o = { a: 1, a: 2 }   // refused: key `a` is given twice in this object literal
 ```
 
-> Ruling: owner 2026-09-23, [DECISIONS.md §"`{}` completes an all-nullable record"](../../DECISIONS.md#-completes-an-all-nullable-record-a--statement-is-an-empty-block-and-refused-owner-2026-09-23);
-> owner 2026-10-03 (A), duplicate keys.
+> Why: `{}` is the limit case of the omission rule: refusing it would single out the one literal
+> that leaves out every field while one leaving out all but one is legal. A key given twice would
+> let one value silently discard the other.
 
 <a id="t4-5"></a>**T4.5** A FRESH record, meaning an object literal at the delivery or a binding that holds
 only one, may be delivered to a record type whose fields are wider (an `i32` field into an
@@ -662,8 +665,10 @@ bump(l)   // refused: a L cannot be delivered as B here: the assignment on line 
 A read-only field ([T4.9](#t4-9)) states this promise in the type. The tier permits, so it is one-way:
 reversing it would break every shared same-storage delivery, such as `show(l)` above.
 
-> Ruling: owner A9 (reads-only), [DECISIONS.md §"Record depth covariance: the reads-only rule,
-> field by field"](../../DECISIONS.md#record-depth-covariance-the-reads-only-rule-field-by-field-d2060-2026-09-22) (D2060), as limited since 2026-09-29 to deliveries that share a storage.
+> Why: Records alias as lists do: the callee receives the caller's record, so a store of a wider
+> value through the wider type would break the source's own type. A record has no converting copy
+> to fall back on, so a delivery is legal only where nothing it reaches writes a widened field,
+> and a handle the check cannot follow is refused.
 
 > Status: an existing record with more fields than the destination is accepted, and takes its own
 > type, so `w.x` below is the `i32` `1` (D18498).
@@ -676,8 +681,10 @@ const b: B = { x: 1, y: 2 }
 const w: W = b   // refused: B is not W
 ```
 
-> Ruling: owner 2026-09-29 ("A, with C eventually"), [DECISIONS.md §"Record covariance:
-> only a fresh value widens"](../../DECISIONS.md#record-covariance-only-a-fresh-value-widens-owner-ruling-a-with-c-eventually-2026-09-29--d2996) (D2996); owner 2026-09-30 (A), D3339.
+> Why: Copying the record at the delivery would silently change aliasing, so only a record nothing
+> else holds may widen, and a binding that holds one takes the destination type at every read, as
+> its annotated twin does. The test is whether the two records store a field differently, not
+> whether their types differ, so same-storage deliveries stay shared.
 
 <a id="t4-6"></a>**T4.6** A record with more fields may be delivered where a record with a subset of its
 fields is expected (width subtyping). The value keeps its extra fields. They are not
@@ -712,10 +719,9 @@ j = w
 print(j.b) // prints 2
 ```
 
-> Ruling: owner 2026-11-12 (A), [DECISIONS.md §"Width subtyping of an existing record: specialize
-> per concrete record"](../../DECISIONS.md#width-subtyping-of-an-existing-record-specialize-per-concrete-record-owner-ruling-a-b-later-2026-11-12--d4054) (D4054), and option B, "implicit" (owner 2026-11-12, open-rulings.md
-> §width-view-implicit-or-spelled); owner 2026-11-16 (b), §"Width subtyping reaches nested fields"
-> (D3431).
+> Why: Specialising per concrete record keeps every write through the narrower name on the one
+> record, which a copy would split, at any depth. Only a storage that actually receives two
+> layouts becomes a view, so programs that never mix layouts pay nothing.
 
 > Status: a top-level binding that narrows a record inside a nullable passes `vl check` and
 > fails to build (D18497).
@@ -812,13 +818,8 @@ type R = Q
 print(R.x) // prints 4
 ```
 
-> Source: `docs/internals/flat-records-design.md` §2 (no implicit padding) and §5 (`P.size`,
-> `P.f`).
-
-> Ruling: owner 2026-08-19, [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "Structural identity ignores
-> FIELD ORDER — except for flat types": a permuted flat twin "must not dedup"; coordinator
-> 2026-12-05: a flat type is identified by its declaration, so neither a flat twin (in any field
-> order) nor a plain record is delivered to it, and an alias carries the layout.
+> Why: No byte is inserted, so a flat record's bytes are exactly its declared fields, the layout
+> an outside format or buffer expects.
 
 <a id="t4-9"></a>**T4.9** A record field may be marked read-only: `{ readonly foo: T }`. A read-only field is never
 written through that type. It is not a freeze: another type that holds the same record may still
@@ -888,12 +889,9 @@ ks[0](q)   // refused: a function value held in a list cannot be specialised for
 print(q.x + 1)
 ```
 
-> Ruling: owner 2026-09-22, `docs/internals/property-access-design.md` F5 (review D-Q4 (c)):
-> `{ readonly x: T }` as a bound, satisfied by fields and getters, specialised per type with no
-> adaptors; owner 2026-12-05 ("readonly on the record would be sugar for applying to every
-> field"); coordinator 2026-12-05 (the per-field primitive, shallowness, one rule for every
-> container, the variance);
-> [DECISIONS.md §"Read-only record fields"](../../DECISIONS.md#read-only-record-fields-readonly-r-is-sugar-for-every-field-owner-ruling-and-coordinator-rulings-2026-12-05--d2101).
+> Why: Specialising each read per delivered type keeps it as fast as a read at the record's own
+> type, with no adaptor and no run-time view. `readonly R` is sugar for marking every field, and
+> one shallow rule for every container keeps `readonly` meaning the same thing wherever it stands.
 
 ## <a id="t5"></a>T5. Nullability
 
@@ -937,7 +935,8 @@ type P = { name: string }
 function n(p: P | i32): string { return p?.name ?? "none" }   // refused: member access '?.name' on non-object P | i32
 ```
 
-> Ruling: [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "`?.` is null-only".
+> Why: A `null` from `?.` always means the receiver was `null`, never that it was another union
+> member; a non-null member is told apart with `is`.
 
 <a id="t5-3"></a>**T5.3** `let x = null` declares a binding whose type is `T | null`, where `T` comes from
 its later stores. `let x: T` with no initialiser is not nullable. It must be assigned on
@@ -954,9 +953,10 @@ let x: i32
 print(x)   // refused: `x` is used before it is assigned
 ```
 
-> Ruling: [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "`let x = null` is a nullable hole, not the
-> `null` type" and "Uninitialized `let x` / `let x: T` is non-null +
-> definite-assignment-checked".
+> Why: `null` alone leaves the binding's other type open, so later writes choose it and
+> `let x = null; if c { x = f() }` needs no annotation. A `let` declared without a value is not implicitly
+> `null`: that would add `| null` to every declare-then-assign binding, while a required
+> initialiser would let a dummy value hide a missed assignment.
 
 ## <a id="t6"></a>T6. Lists
 
@@ -983,13 +983,12 @@ xs.push(1)
 xs.push("a")   // refused: push: expected i32, got "a"; the list's element type was inferred as i32 from its first use
 ```
 
-> Ruling: owner 2026-11-18, [DECISIONS.md §"No default type: an empty container's element is
-> inferred from its uses"](../../DECISIONS.md#no-default-type-an-empty-containers-element-is-inferred-from-its-uses-2026-11-18--d4961-d4964-d4551) (D4961); [DECISIONS.md §"A collection whose element nothing writes fits every `is T[]`"](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)
-> (D16047) and §"An empty list nothing writes answers `is` by an open mark" (coordinator,
-> 2026-12-04, D18397).
+> Why: No storage type is guessed for an empty container, so nothing later contradicts a guess:
+> its element is whatever its uses make it. It shows as `never[]` because it holds no value and
+> `never` fits every element type, so its `is T[]` answer can never be observed wrong.
 
 > `[null]` with no destination that names its element type is a check error: "a list of only
-> `null` has no element type; annotate it" (D1832, ruled 2026-10-12, open-rulings.md §D1832).
+> `null` has no element type; annotate it" (D1832).
 
 <a id="t6-2"></a>**T6.2** A list is a shared reference. A mutable `S[]` is not a `T[]` for any `S` other than `T`,
 whether or not the element's storage changes, because a write through the `T[]` could store a `T`
@@ -1056,8 +1055,11 @@ function f(xs: readonly L): i32 { return xs[0] }
 print(f([1]))   // prints 1
 ```
 
-> Ruling: owner 2026-09-23, [DECISIONS.md §"No implicit container widening"](../../DECISIONS.md#no-implicit-container-widening-owner-ruling-2026-09-23);
-> open-rulings.md §D1686/D1687 (the readonly view).
+> Why: Lists alias, so an implicit converting copy would silently cut a callee's writes off from
+> the caller's list, and an implicit view would let a write store a wider element into the
+> narrower list. A `readonly` list needs neither a copy nor a write check, which is why it alone
+> is covariant, and it converts one way only, or one binding could launder every write the marker
+> forbids.
 
 A mutable list of records delivered as a list of a narrower record is shared, not copied, so a
 write through it that would store a record of another layout is refused.
@@ -1073,8 +1075,9 @@ animals.push({ a: "dog" })   // refused: an existing list keeps its elements' ow
 <a id="t6-3"></a>**T6.3** There are no tuples and no destructuring. `(1, 2)` is a parse error. A function
 returns several values as a record.
 
-> Ruling: owner 2026-09-29 (B), [DECISIONS.md §"`-O` inlines a small record's producer"](../../DECISIONS.md#-o-inlines-a-small-records-producer-2026-09-29--plumb-pl-057058-owner-ruling-b):
-> "No tuple syntax".
+> Why: A small record returned from a call and not kept by the caller is the compiler's to lower
+> without an allocation, so returning a record costs what a tuple would, and a second spelling for
+> several results would add syntax without saving anything.
 
 <a id="t6-4"></a>**T6.4** There is no fixed-length array type. `i32[3]` is a parse error.
 
@@ -1099,9 +1102,10 @@ for k, v in m {
 }
 ```
 
-> Ruling: owner 2026-09-25 (Q1), [DECISIONS.md §"`{[K]: V}` and `T[]` are concrete types;
-> `Set<T>` is a distinct type"](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25); owner 2026-09-24, [DECISIONS.md §"Deleting from a map while
-> walking it is defined, and behaves like JS `Map`"](../../DECISIONS.md#deleting-from-a-map-while-walking-it-is-defined-and-behaves-like-js-map-owner-ruling-2026-09-24--d2315).
+> Why: A record is a fixed set of named fields, and a program pays for hashing only where it uses
+> a map. A map walks in insertion order so a program's output is deterministic. `Set<T>` is its
+> own type rather than `{[T]: boolean}` because a set spelled as a boolean map invites the bugs a
+> distinct type rules out.
 
 <a id="t7-2"></a>**T7.2** `Set<T>` is a distinct type with `add`, `has` and `delete`. It is not a map to
 `boolean`, and it has no index. `==` on two sets compares their members, whatever the order
@@ -1149,11 +1153,11 @@ const m = Map<u8, i32>()   // refused: `u8` is a storage type, not a value type
 > "A boolean-keyed Map isn't supported yet" or the same sentence for its type (ROADMAP A15,
 > item 2).
 
-> Ruling: [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "Keys: `Map`/`Set` keys are STRUCTURAL, and
-> key-eligible = `==`-comparable", with its `-0.0` and mutated-key consequences; coordinator
-> 2026-12-02, [DECISIONS.md §"`Map`/`Set` keys of type `f64` compare by SameValueZero"](../../DECISIONS.md#mapset-keys-of-type-f64-compare-by-samevaluezero-coordinator-ruling-2026-12-02--11302) (#11302);
-> coordinator 2026-12-05 (`T | null`, `boolean`, record and set keys; `u8` is not a key; the key
-> relation covers `f32` and is compositional for every composite key).
+> Why: A key is anything `==` compares, and keys compare by that relation, so a map has no second
+> notion of equality; a key mutated after insertion is lost rather than re-hashed, as in Java.
+> Float keys compare by SameValueZero, as a JS `Map` does: JSON numbers are `f64`, so a document's
+> id can key a map, while `===` would make a NaN key unreachable and `Object.is` would split `0`
+> from `-0`.
 
 <a id="t7-4"></a>**T7.4** `.length` is an `i32`: a list's element count, a map's entry count, and a set's
 member count. Writing an existing key or adding an existing member does not change it.
@@ -1170,8 +1174,8 @@ s.add(4)
 print(s.length) // prints 1
 ```
 
-> Ruling: owner 2026-11-15 (lane O's spec question 6): a map's `.length` is its entry count,
-> and the one name covers lists, maps and sets.
+> Why: One name for a count across lists, maps and sets is one spelling for a reader to learn.
+> `length` takes no parentheses because it is O(1) and read-only.
 
 ## <a id="t8"></a>T8. Functions
 
@@ -1190,8 +1194,8 @@ const f = (n: i32) => n
 f(n: 2)   // refused: named arguments work only on declared functions, not on a function value
 ```
 
-> Ruling: owner 2026-09-29 (A1), [DECISIONS.md §"Parameter names in a function type are
-> documentation"](../../DECISIONS.md#parameter-names-in-a-function-type-are-documentation-owner-ruling-a1-2026-09-29--plumb-pl-060) (plumb PL-060).
+> Why: Names as part of a function type's identity would put a name on every lambda and inferred
+> function type, and make two otherwise equal closures unassignable over a spelling.
 
 <a id="t8-2"></a>**T8.2** A parameter may be optional (`b?: T`, type `T | null`) or have a default
 (`b: T = e`). A default is the declaration's expression, evaluated at each call that leaves
@@ -1207,14 +1211,17 @@ print(sum(1, 2, 3))   // prints 3
 print(sum(...[4, 5])) // prints 2
 ```
 
-> Ruling: owner 2026-09-01, [DECISIONS.md §"Default arguments v1"](../../DECISIONS.md#default-arguments-v1-the-expression-is-the-declarations-the-evaluation-position-is-the-calls-owner-2026-09-01); open-rulings.md
-> §variadics-then-spread.
+> Why: A default's names resolve at the declaration, so a library's default means what its author
+> wrote, and it is evaluated at each call, so a default can depend on the call. A list unpacks
+> into arguments only through a rest parameter, since VL has no tuple type and a list's length is
+> not known statically.
 
 <a id="t8-3"></a>**T8.3** A function value is delivered to another function type when its parameters and
 result convert. A closure captures its enclosing bindings by reference.
 
-> Ruling: [DECISIONS.md §"A function value at another function type is adapted where it is
-> delivered"](../../DECISIONS.md#a-function-value-at-another-function-type-is-adapted-where-it-is-delivered-2026-09-30--d3073-d3112) (D3073, D3112).
+> Why: The delivery is adapted as a lambda calling the value at the destination's type would be,
+> so each argument and the result convert through deliveries that already exist, and a conversion
+> the language refuses is refused as a hand-written wrapper would be.
 
 <a id="t8-4"></a>**T8.4** `==` is not defined on functions. It is refused exactly when both operands can hold a
 function in the same position: the values themselves, a union arm, a nullable's inner type, a
@@ -1241,9 +1248,9 @@ print(a == null) // prints false
 print(f === f)   // prints true
 ```
 
-> Ruling: owner 2026-09-01, extended 2026-11-14 to every position (D15975), DECISIONS.md
-> §"Types & semantics", "Referential identity is `===`/`!==`"; a map's value, coordinator
-> 2026-12-05, since maps now have `==` ([expressions.md §E3.1](expressions.md#e3-1)).
+> Why: `==` compares values, and a function has none to compare: equality of behaviour is
+> undecidable, and comparing captures would be a third relation. So any position where both sides
+> may hold a function is refused, and the message points at `===`.
 
 ## <a id="t9"></a>T9. Generics
 
@@ -1263,8 +1270,10 @@ function f<T>(x: T | null): i32 { if x == null { return 0 } return x + 1 }
 print(f("s"))   // refused: operator '+' is not defined for string and i32 (the body of `f`, used at 1:68)
 ```
 
-> Ruling: owner 2026-09-03, [DECISIONS.md §"An unbounded `<T>` is an ENTIRELY OPEN HOLE"](../../DECISIONS.md#an-unbounded-t-is-an-entirely-open-hole-and-its-refusal-is-the-holes-sentence-owner-2026-09-03--d1431-built);
-> owner 2026-09-29 (A), the gradual-union ruling (D2906): `T | X` is checked like `T`.
+> Why: An explicit `<T>` with no bound is an open hole, exactly as an unannotated parameter is, so
+> two spellings of one generic get one verdict; a union containing `T` is checked the same way, at
+> each call's own type. The refusal is the one the argument earns at the call, stating expected
+> and got, so it reports the disagreement found rather than teaching the feature.
 
 <a id="t9-2"></a>**T9.2** A bound `<T: { n: i32 }>` admits only a type with a stored field `n: i32`.
 
@@ -1278,6 +1287,9 @@ function sum<T: { n: i32 }>(xs: T[]): i32 { return xs.length }
 print(sum([1, 2]))   // refused: i32 does not satisfy `{n:i32}`: no field `n: i32`
 ```
 
+> Why: A bound member is satisfied exactly when the matching field read checks on that type, so
+> satisfaction is not a second rule that could disagree with field access.
+
 <a id="t9-3"></a>**T9.3** A `let` initialised with a generic function keeps the generic type. Another
 generic function of a compatible type may be stored in it. A concrete function may not.
 
@@ -1287,7 +1299,10 @@ let g = id
 g = (x: i32) => x + 1   // refused: cannot assign (i32) => i32 to `g`: it keeps the generic type of its initializer
 ```
 
-> Ruling: owner 2026-10-10 (C), D3960.
+> Why: A concrete function written into a binding that holds a generic one would let later calls
+> through it check at any type while the binding holds a function of one, so the write is refused,
+> as TypeScript does. Writing another generic of compatible type keeps every call through the
+> binding sound.
 
 <a id="t9-4"></a>**T9.4** A type alias may take type parameters.
 
@@ -1296,6 +1311,9 @@ type Pair<A, B> = { a: A, b: B }
 const p: Pair<i32, string> = { a: 1, b: "s" }
 print(p.b) // prints s
 ```
+
+> Why: A generic alias is substitution: `Pair<i32, string>` is its body with each parameter
+> replaced, the same type as that expansion and not a new nominal type.
 
 <a id="t9-5"></a>**T9.5** A parameter with no annotation is an open hole, as an unbounded `<T>` is. Each call
 instances the function at its own argument types, including a call through a record field or
@@ -1321,9 +1339,9 @@ function tag(a) { return a + "!" }
 print(tag(1))   // refused: operator '+' is not defined for i32 and string
 ```
 
-> Ruling: owner 2026-09-03, [DECISIONS.md §"An unbounded `<T>` is an ENTIRELY OPEN HOLE"](../../DECISIONS.md#an-unbounded-t-is-an-entirely-open-hole-and-its-refusal-is-the-holes-sentence-owner-2026-09-03--d1431-built);
-> coordinator 2026-11-17, [DECISIONS.md §"An un-instantiated
-> function's hole parameters close at check to the hole default"](../../DECISIONS.md#an-un-instantiated-functions-hole-parameters-close-at-check-to-the-hole-default-2026-11-17-coordinator-ruling--d16898) (D16898).
+> Why: An unannotated parameter and an unbounded `<T>` are one hole, so deleting `<T>` never
+> changes what a program means. A function no call instances still builds because an unconstrained
+> hole has one default, and it applies here as it does everywhere else.
 
 > Status: check leaves the uninstanced function's type open and the default is applied in
 > emit (D16898). A body that does not check at the default is built with no body (D16927).
@@ -1347,9 +1365,10 @@ print(b) // prints 3
 type Point   // refused: A type alias requires a body
 ```
 
-> Ruling: [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "A declared alias and its inline spelling
-> are the SAME TYPE"; owner 2026-09-02, [DECISIONS.md §"A `type` declared in a function
-> body is legal and lexically scoped"](../../DECISIONS.md#a-type-declared-in-a-function-body-is-legal-and-lexically-scoped-may-name-the-enclosing-functions-type-parameters-and-is-refused-loudly-until-built-owner-2026-09-02).
+> Why: An alias is another name for its type, so the two are interchangeable everywhere, and a
+> message still names the spelling written at that position. A nested named `function` is legal in
+> a body, so a `type` is too, scoped as a binding is; a bodyless `type` is refused rather than
+> read as an alias of itself.
 
 <a id="t10-2"></a>**T10.2** `type N = new B` makes a nominal type with `B`'s representation. A value crosses
 between `N` and `B`, or between two nominal types, only through `as`. An operator does not
@@ -1372,8 +1391,9 @@ const f: Feet = 2.0
 print(m + f)   // refused: operator '+' mixes Meters and Feet
 ```
 
-> Ruling: [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "A nominal type is `type N = new B`, and it is
-> ERASED".
+> Why: A nominal type is a check-time brand with no run-time trace: it shares its base's
+> representation, so declaring one costs no wasm type. A literal needs no `as` because it has no
+> earlier identity to confuse.
 
 > Status: a variable delivered across a brand without `as` is refused, as the rule
 > requires, but the message calls the conversion lossy (D4053).
