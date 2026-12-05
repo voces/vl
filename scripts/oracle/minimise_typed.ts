@@ -3,6 +3,7 @@
 // only while the failure's class AND its message hold, and the oracle still runs the program.
 // The ablation changes one ingredient of the witness at a time; the ingredients whose change makes
 // the failure vanish are the family (CLAUDE.md: group by ablation, never by message).
+// Kind: reducer
 //
 //   node scripts/oracle/minimise_typed.ts --seed S --index K [--json OUT]
 //   node scripts/oracle/minimise_typed.ts --report <verdicts.jsonl> [--all] [--out report.md] [--json OUT]

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Write the PUBLISHED form of a proven seed: binaryen 130 `-O` with inlining off.
+# Kind: seed
 #
 #   scripts/optimize-seed.sh [<fixpoint>] [<out>]    # defaults the checkout's fixpoint (scripts/fixpoint-seed.sh), build/publish/vl-compiler.wasm
 #

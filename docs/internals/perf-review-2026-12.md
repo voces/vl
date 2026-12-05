@@ -20,7 +20,7 @@ It supersedes the string, number-printing, JSON and map sections of `perf-landsc
 | 4 | f64 digits straight into bytes | 162k `i32[]` digit lists per 10k-value run of `f64-format` | every fraction printed | next quick win |
 | 5 | a fresh string as one object (§1.4 e) | −3.4 ns per fresh string, +0.5 ns per byte read, +1.7 ns per length or hash read: a net loss | every string op | **recommend no**; owner rules |
 | 6 | engine allocation / codegen (§5) | wasmtime is 2× V8 on the same module | every program | not a host-config lever |
-| 7 | lists: the self-compile's 80% (§6) | 122.4M headers + 70.4M backings in the self-compile | every list producer | own lane, after union and string items |
+| 7 | lists: the self-compile's 80% (§6) | −7.3% allocations bought −0.15% fuel, no measurable wall | every list producer | growth landed (#11816); scalar replacement **parked** on its measurement |
 | 8 | map walk without the copy (§3) | +0.006% self-compile; one O(n) copy per loop entry | 144 compiler loops, 152 case loops | low rank, assigned |
 
 ## 1. Strings: what is exposed versus what is represented
@@ -201,6 +201,24 @@ The 2× is Cranelift's codegen and wasmtime's allocation sequence. **It is not a
 lever.** On the VL side the lever is the number of objects per operation — §1.3 and §1.4 — which
 every engine charges for.
 
+### Bench gaps that are the engine's, not the lowering's (PERF-5, 2026-12-04)
+
+Read before filing one of these as a lowering defect. Ratios from `bench/results/summary.md` (the
+2026-11-29 sweep, `eebe27fc8`); `V8←VL` runs VL's own module under deno, so a gap it shares is not
+VL's code.
+
+| bench | vl / deno | V8←VL / deno | what the module does |
+| --- | ---: | ---: | --- |
+| `arrays/reverse-inplace` | 3.65 | 3.28 | backing hoisted out of the loop, `ir_bce` removed VL's bounds checks; only wasm's own `array.get`/`array.set` checks remain |
+| `arrays/matmul` | 2.68 | 2.03 | the same loop shape |
+| `arrays/struct-soa` | 2.29 | 1.46 | the same loop shape |
+| `arrays/fill-sum` | 2.25 | 1.94 | the same loop shape |
+| `arith/i32-accum` (IDIOM-GAP 3.65× to `opt.vl`) | 1.55 | 1.66 | one accumulator; `opt.vl` unrolls into four, the instruction-level parallelism rustc gets by vectorizing; Cranelift does not vectorize |
+
+These are Liftoff-tier and WasmGC array access on V8 and Cranelift codegen on wasmtime. A lowering
+change would not move them; an IR-level unroll for `i32-accum` would be an optimizer feature, not a
+fix.
+
 ## 6. Lists — the self-compile's allocation load
 
 The self-compile's census is dominated by lists, not strings: 122,406,343 list headers and
@@ -215,12 +233,52 @@ headers share or never fill a backing), which points at empty and short-lived li
 | all 52 benches | 247,797 | 281,536 | 4,346,828 |
 | `strings/f64-format` | 162,079 | 185,061 | 441,141 |
 
-Ranked candidate, not yet measured: find which list sites the self-compile allocates most
-(`alloc-census.ts --self --sites`), and price per site an empty list that shares one static empty
-backing; a list built to a known final length allocating its backing once; and short-lived scratch
-lists hoisted to reused module buffers (as `renderI64`'s `digitBuf` is). `f64-format`'s 162k lists are
-`fastDigits`'s digit list, item 4 of §0. This section gets its own lane once the union and string
-items land (coordinator, 2026-12-01).
+### Measured 2026-12-04 (PERF-5), and parked
+
+Master `b343c1a0`'s seed, `alloc-census.ts --self --sites --by-fn`: 266,015,399 allocations, of which
+137,411,572 list headers and 77,399,034 backings. **60,012,538 headers (22.6% of all allocations)
+have no backing allocated in their function**: empty `[]` literals, which already share the
+module's zero-length backing. They are scratch lists pushed only on a rare path (`narFitElemsOf`
+12.05M, `elabLitKids`, `initJoinsWiderRecord`), read-only fallbacks (`m.get(k) ?? []`,
+`nodeTyIxIn` 3.55M) and module-global resets (`g = []` per function).
+
+- **Landed:** growth is max(4, 2·cap) (#11816), so `[x]` then a push skips the 2-slot backing:
+  fuel −0.04%, allocations −0.60%.
+- **Shared:** `ir_rec_sroa.vl`'s escape analysis is one walk (`aliasClass`, #11829) a list predicate
+  can reuse. A split list cannot ride the record rewrite itself: list ops are their own IR nodes
+  lowered through legacy's per-kind plans and the header has no record rep (coordinator, 2026-12-04).
+- **Reach of list scalar replacement:** 938 of ~12.4K list literals split (747 `i32` lists); 866 are
+  written, 72 read-only literals, **0** unwritten empty literals (those all escape through a return
+  or a call). The functions holding one allocate 36.3M headers (upper bound); the top three, by
+  hand, at least 19.4M.
+
+**The payoff, measured as an upper bound** (the top three sites hand-split in a scratch build, fixpoint
+seeds both sides, each compiling its own tree):
+
+| row | master | hand-split | Δ |
+| --- | ---: | ---: | ---: |
+| allocations (`alloc-census.ts --self`) | 264,439,455 | 245,063,055 | −19.38M (−7.3%) |
+| guest fuel | 131,651,098,143 | 131,459,209,815 | −0.146% |
+| collections at 2 GiB / peak live | 21 / 1,469,144 KiB | 21 / 1,467,058 KiB | 0 / −0.14% |
+
+Paired wall, eight interleaved pairs, copying collector from a 2 GiB heap:
+
+| pair | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | median |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| wall Δ | −3.49% | +0.65% | +1.17% | −4.49% | +2.18% | −2.59% | +1.71% | −0.13% | +0.26% |
+| user CPU Δ | −3.41% | +0.88% | +0.86% | −3.95% | +2.09% | −2.86% | +1.73% | −0.04% | +0.41% |
+
+No measurable wall change: four pairs of eight fall. Short-lived headers bump-allocate inline and die
+young, so neither the collection count nor the peak moves. **Caveat for any paired self-compile
+timing:** set `VL_COMPILE_CACHE=0` and `VL_NO_CACHE=1`. With either on, a seed that compiled its own
+tree before is answered from the cache in 0.1 s, and the pair is meaningless.
+
+**Parked (coordinator, 2026-12-04):** list scalar replacement (B′), on this measurement: −7.3% of
+allocations for −0.15% fuel and no measurable wall, against about +320 compiler lines. The empty-map
+lever (3.29M of 4.6M maps never inserted into, −9.86M allocations at most) is the same class: the
+map literal and set-body port out of `wasmEmit.vl` is worth doing as legacy retirement, never on its
+perf. The self-compile's allocation count is not where its wall goes; the lane's next ranking is by
+fuel, over the self-compile and user code together.
 
 ## 7. Dead-function elimination's cost (#11214), measured and not landed
 

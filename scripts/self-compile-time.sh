@@ -8,6 +8,7 @@
 # PR owns is accepted by `--write-baseline` in that PR with a line in
 # scripts/self-compile-ledger.txt naming the PR and the mechanism; the check refuses a baseline
 # whose fuel the ledger's last line does not name.
+# Kind: ratchet
 #
 # MEMORY, beside fuel, on the same base: the PEAK LIVE SET after a collection fails past +3% of the
 # base's, and the COLLECTIONS at the pinned 2 GiB first heap past the base's + 2 (one collection is
