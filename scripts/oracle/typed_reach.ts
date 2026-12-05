@@ -3,6 +3,8 @@
 // numbers erased). A key is necessary, not sufficient: one shared by several rows, or one with no
 // message (a wrong value, a bare `emit error`), is coarse and counted apart from the specific ones.
 // Kind: report
+// Siblings: scripts/oracle/typed_report.ts (one run's cells) and scripts/oracle/typed_coverage.ts (its axes); neither reads the open rows
+// Run by hand: after typed-check.sh --keep runs, to measure a generator change's reach over the open F1/F2 rows (proposal gen-erase).
 //
 //   node scripts/oracle/typed_reach.ts <keep-dir>... [--rows FILE]
 // Each <keep-dir> is a `typed-check.sh --keep` directory. The witnesses are the `Repro:` blocks of
