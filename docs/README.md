@@ -41,7 +41,6 @@ Compiler internals, self-hosting, contributor and agent process.
 - [`internals/match-design.md`](internals/match-design.md) — `match` exhaustive value/variant dispatch.
 - [`internals/modules-design.md`](internals/modules-design.md) — module system (`import`/`export`).
 - [`internals/native-modules-design.md`](internals/native-modules-design.md) — module resolution in the native build.
-- [`internals/incremental-build-design.md`](internals/incremental-build-design.md) — build caching.
 - [`internals/std-design.md`](internals/std-design.md) — embedded `.vl` std and the `std:` scheme.
 - [`internals/test-runner-design.md`](internals/test-runner-design.md) — `vl test` design.
 - [`internals/binaryen-transition.md`](internals/binaryen-transition.md) — binaryen's role off V8.
@@ -60,6 +59,5 @@ Compiler internals, self-hosting, contributor and agent process.
 - [`internals/emit-sections-notes.md`](internals/emit-sections-notes.md) — long-form emitter-section rationale, moved out of `compiler/emit_sections.vl`.
 - [`internals/rep-fuzz-findings.md`](internals/rep-fuzz-findings.md) — rep-composition fuzzer findings.
 - [`internals/vl-tech-debt.md`](internals/vl-tech-debt.md) — remaining cleanups and limitations.
-- [`internals/agent-playbook.md`](internals/agent-playbook.md) — agent operating playbook.
 - [`internals/agent-pr-watch.md`](internals/agent-pr-watch.md) — PR-watch runbook.
 - [`internals/merge-queue.md`](internals/merge-queue.md) — the merge queue's procedure: READY, batching, vetoes, folds.
