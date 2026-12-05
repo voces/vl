@@ -8,6 +8,7 @@
 // under the adopted type, which an interpreter cannot decide. 2: the type a function with an
 // unwritten parameter or result checks at (`fnTys`), which is inference; it is read only to pick
 // such a function's arm in a union of function types. Every other type it reads is its own.
+// Kind: lib
 
 import { readFileSync } from "node:fs";
 import { type Expr, type FnDecl, lex, parse, Parser, type Stmt, type Ty, Unsupported } from "./syntax.ts";
