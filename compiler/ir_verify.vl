@@ -1,3 +1,4 @@
+import { unionRetagQuads } from "./ir_union"
 import { i32ListHas } from "./listutil"
 // The IR verifier (ir-design-2026-11.md §2): one linear walk over an `IrFn` that checks rules
 // 1-7: closed reps, rep agreement, types against reps, definitions before uses, control, calls
@@ -3162,6 +3163,13 @@ function stmt(id: i32, prev: i32) {
         return fail(4, id, "defines no variable")
       }
       rhsCheck(n.lRhs, vf.irVars[d].vRep, id)
+      if !boxLabelHolds(n.lRhs, vf.irVars[d].vTy, vf.irVars[d].vRep) {
+        return fail(
+          2,
+          id,
+          "a union box is typed at a union whose tags it does not hold",
+        )
+      }
       const rr = rhsResultRep(n.lRhs)
       if rr >= 0 && !moveFits(rr, vf.irVars[d].vRep) {
         return fail(2, id, "a result rep is not its destination's")
@@ -4525,4 +4533,23 @@ function flipChain(at: i32, ms: i32[], us: i32[]) {
     at,
     "last arm",
   )
+}
+
+// Whether `r`, a definition at type `ty` and rep `dst`, keeps a union box's type the one its tags
+// are: a box moved as it stands (a retag, a stage, a passed box) is retagged by exactly what its
+// own type owes at `ty` (`unionRetagOf`), so no union box is typed at tags it does not hold.
+function boxLabelHolds(r: Rhs, ty: i32, dst: i32): boolean {
+  if !repIsBoxShaped(dst) || ty < 0 { return true }
+  const v = if r is RRetag { r.rgV } else if r is RStage { r.sgV } else if r is RToBox && (r.bxPlan.hbArm == "pass" || r.bxPlan.hbArm == "memberBox") { r.bxV } else { null }
+  if !(v is OVar) || v.ov < 0 || v.ov >= vf.irVars.length { return true }
+  if !repIsBoxShaped(vf.irVars[v.ov].vRep) { return true }
+  const owed = unionRetagQuads(vf.irVars[v.ov].vTy, ty)
+  const carried = if r is RToBox { r.bxRetag } else { [] }
+  if owed.length != carried.length { return false }
+  let i = 0
+  while i < owed.length {
+    if owed[i] != carried[i] { return false }
+    i = i + 1
+  }
+  return true
 }
