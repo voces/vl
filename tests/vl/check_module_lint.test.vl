@@ -1,5 +1,5 @@
-// A single-file `vl check` lints the whole import graph with per-file attribution, a
-// directory run reports each file once, a repeated import specifier warns
+// A single-file `vl check` lints the whole import graph with per-file attribution and labels an
+// imported module's type error against that module, a directory run reports each file once, a repeated import specifier warns
 // `duplicate-import` while two sources of one name stay an error, and two rules on one
 // token keep rule order.
 
@@ -12,6 +12,8 @@ const HELPER = "export function add(a: i32, b: i32): i32 { return a + b }\nexpor
 const MAIN = "import { Pair, add, missingUse } from \"./helper\"\nexport function total(p: Pair): i32 { return add(p.l, p.r) }\n"
 const DUP_MAIN = "import { Pair, add } from \"./helper\"\nimport { add } from \"./helper\"\nexport function total(p: Pair): i32 { return add(p.l, p.r) }\n"
 const AMBIG_MAIN = "import { add } from \"./helper\"\nimport { add } from \"./other\"\nexport function total(): i32 { return add(1, 2) }\n"
+const TYPE_HELPER = "export function add(a: i32, b: i32): i32 { return a + b }\nexport const wrong: string = 42\n"
+const TYPE_MAIN = "import { add } from \"./helper\"\n\nprint(add(1, 2))\n"
 const TIE = "function f(n: i32) {\n  let k = 0\n  while n > 0 {\n    return 0\n    let u: string | i32[] = \"a\"\n    u = [1]\n    k = k + 1\n  }\n  return k\n}\nprint(f(1))\n"
 
 type Run = { code: i32, out: string }
@@ -139,6 +141,34 @@ it(
         "same-position tie order changed: union-let-no-melt now precedes unreachable-code:\n"
           + out,
       )
+    }
+  },
+)
+
+it(
+  "vl-check-module-lint: an imported module's type error is labelled against THAT file, by its source name",
+  () => {
+    const d = scratchDir("cml-type")
+    writeIn(d, "helper.vl", TYPE_HELPER)
+    writeIn(d, "main.vl", TYPE_MAIN)
+    const r = check("main.vl", d)
+    if !hasNumbered(r.out, "helper.vl: error [2:", "] ") {
+      fail("expected `helper.vl: error [2:...]`, got:\n" + r.out)
+    }
+    if r.out.includes("main.vl: error") || hasNumbered(r.out, "main.vl:", ":") {
+      fail(
+        "the imported-module error was labelled against the entry main.vl:\n"
+          + r.out,
+      )
+    }
+    if !r.out.includes("`wrong`") {
+      fail("expected the source name `wrong` in the message, got:\n" + r.out)
+    }
+    if hasNumbered(r.out, "$m", "") {
+      fail("a module-merge mangle ($mN) leaked into the message:\n" + r.out)
+    }
+    if r.code == 0 {
+      fail("expected a non-zero exit (type error), got 0:\n" + r.out)
     }
   },
 )
