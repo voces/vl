@@ -56,6 +56,11 @@ re-merges master whenever it has moved.
   reverts that squash at once, as a revert PR merged on CI. The lane re-lands with the fix.
 - **Measured for 24 hours after the ruling:** master reds per day and time to green, before and
   after. Past two reds a day, batching (step 2) is designed.
+- **The whole capability matrix and the registration census grade after merge** (coordinator
+  ruling, 2026-12-05). Before merge, a PR's sweep grades the rotating eighth, the templates the PR
+  touches and those `matrix-areas.txt` maps its change to; `matrix-full` is applied only when a
+  lane's READY asks for it with a reason. Master-gates grades all eight shards and the census
+  hourly, under the revert rule above (`scripts/sweep.md`, "Matrix selection").
 
 ## The steps
 
