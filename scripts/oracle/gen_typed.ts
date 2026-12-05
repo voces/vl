@@ -13,13 +13,27 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { Rng } from "./gen_hof.ts";
+
+// Mulberry32: a seed reproduces every draw, so a seed and an index reproduce a program.
+export class Rng {
+  private s: number;
+  constructor(s: number) { this.s = s; }
+  next(): number {
+    this.s = (this.s + 0x6d2b79f5) | 0;
+    let t = Math.imul(this.s ^ (this.s >>> 15), 1 | this.s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+  int(n: number): number { return Math.floor(this.next() * n); }
+  pick<X>(xs: X[]): X { return xs[this.int(xs.length)]; }
+  chance(p: number): boolean { return this.next() < p; }
+}
 
 // ---- types ----------------------------------------------------------------------------------
 
 export type Ty =
   | { k: "i32" } | { k: "f64" } | { k: "str" } | { k: "bool" }
-  | { k: "list"; e: Ty } | { k: "map"; v: Ty } | { k: "rec"; name: string | null; fs: [string, Ty][] }
+  | { k: "list"; e: Ty } | { k: "map"; v: Ty } | { k: "rec"; name: string | null; fs: [string, Ty][]; nom?: boolean }
   | { k: "fn"; ps: Ty[]; r: Ty } | { k: "opt"; t: Ty } | { k: "var"; n: string } | { k: "union"; ts: Ty[] };
 
 const I32: Ty = { k: "i32" }, F64: Ty = { k: "f64" }, STR: Ty = { k: "str" }, BOOL: Ty = { k: "bool" };
@@ -34,6 +48,8 @@ export function tyEq(a: Ty, b: Ty): boolean {
     case "var": return a.n === (b as typeof a).n;
     case "union": return a.ts.length === (b as typeof a).ts.length && a.ts.every((t, i) => tyEq(t, (b as typeof a).ts[i]));
     case "rec": {
+      // A nominal record (`type N = new { … }`) is its name; any other is its fields.
+      if (a.nom || (b as typeof a).nom) return a.name === (b as typeof a).name;
       const fs = (b as typeof a).fs;
       return a.fs.length === fs.length && a.fs.every(([n, t], i) => fs[i][0] === n && tyEq(t, fs[i][1]));
     }
@@ -42,6 +58,13 @@ export function tyEq(a: Ty, b: Ty): boolean {
       return a.ps.length === o.ps.length && a.ps.every((p, i) => tyEq(p, o.ps[i])) && tyEq(a.r, o.r);
     }
   }
+}
+
+// Whether a value of record `from` may be delivered where `to` is stated: width conformance, every
+// field `to` names present at its type (never for a nominal record).
+export function wider(from: Ty, to: Ty): boolean {
+  if (from.k !== "rec" || to.k !== "rec" || from.nom || to.nom || from.fs.length <= to.fs.length) return false;
+  return to.fs.every(([n, t]) => from.fs.some(([m, u]) => m === n && tyEq(t, u)));
 }
 
 export function hasVar(t: Ty): boolean {
@@ -87,6 +110,7 @@ export function tyStr(t: Ty): string {
 }
 
 function subst(t: Ty, s: Map<string, Ty>): Ty {
+  if (!hasVar(t)) return t;
   switch (t.k) {
     case "i32": case "f64": case "str": case "bool": return t;
     case "var": return s.get(t.n) ?? t;
@@ -160,9 +184,10 @@ interface Var { name: string; ty: Ty; mut: boolean }
 // never called where a loop or a closure could be walking that list.
 // `num`: a hole function whose one type variable stands for i32, f64 or string, the types `+`
 // takes; it has no declared spelling.
-interface TopFn { name: string; vars: string[]; ps: Ty[]; r: Ty; hole: boolean; pushy: boolean; num?: boolean }
+interface TopFn { name: string; vars: string[]; ps: Ty[]; r: Ty; hole: boolean; pushy: boolean; num?: Ty[] }
 const NUM: Ty[] = [I32, F64, STR];
-const numOk = (f: TopFn, s: Map<string, Ty>) => !f.num || f.vars.every((v) => !s.has(v) || NUM.some((n) => tyEq(n, s.get(v)!)));
+const ARITH: Ty[] = [I32, F64];
+const numOk = (f: TopFn, s: Map<string, Ty>) => !f.num || f.vars.every((v) => !s.has(v) || f.num!.some((n) => tyEq(n, s.get(v)!)));
 interface Scope {
   vars: Var[];
   fns: TopFn[];
@@ -179,8 +204,15 @@ interface Scope {
   owned: Set<string>;
   // The parameters of the top-level function being written, and whether it has grown one.
   fnCtx: { params: Set<string>; pushy: boolean } | null;
-  // Type variables `+` applies to (a numeric hole function's body).
+  // Type variables `+` applies to (a numeric hole function's body); `arith` also allows literals
+  // and negation (the variable is i32 or f64 only).
   numVars?: Set<string>;
+  arith?: boolean;
+  // How many effect closures enclose this scope, and the innermost one's id.
+  closures?: number;
+  closureId?: string;
+  // The frame's final print reads these bindings; a value bound in a nested block is never read.
+  nested?: boolean;
 }
 const child = (s: Scope, over: Partial<Scope> = {}): Scope => ({ ...s, vars: [...s.vars], ...over });
 
@@ -194,6 +226,9 @@ export class Gen {
   n = 0;
   tags = new Set<string>();
   recs: { name: string; ty: Ty }[] = [];
+  // The width family `P` < `W` < `C` (each adds a field) and the nominal `N`, when the program
+  // declares them.
+  fam: { P: Ty; W: Ty; C: Ty; N: Ty } | null = null;
   constructor(seed: number) { this.r = new Rng(seed); }
   fresh(p: string): string { return `${p}${this.n++}`; }
   tag(t: string) { this.tags.add(t); }
@@ -201,13 +236,22 @@ export class Gen {
   // A random type of depth at most `d`, over the scope's type variables.
   ty(sc: Scope, d: number, base = true): Ty {
     const leaves: Ty[] = [I32, I32, STR, F64, BOOL, ...sc.tvars.map((n) => ({ k: "var", n }) as Ty)];
+    if (this.fam) leaves.push(this.fam.P, this.fam.W, this.fam.C, this.fam.N);
     if (d <= 0 || (base && this.r.chance(0.4))) return this.r.pick(leaves);
     switch (this.r.int(7)) {
       case 6: {
+        if (this.fam && this.r.chance(0.4)) {
+          // A width union (`P | W`, which a `C` reaches by its first conforming arm) or a nominal one.
+          if (this.r.chance(0.6)) { this.tag("union:width"); return { k: "union", ts: [this.fam.P, this.fam.W] }; }
+          this.tag("union:nominal");
+          return { k: "union", ts: [this.fam.N, STR] };
+        }
         const pool: Ty[] = [I32, STR, F64, BOOL, { k: "list", e: I32 }, { k: "list", e: STR }];
         const a = this.r.int(pool.length);
         const b = (a + 1 + this.r.int(pool.length - 1)) % pool.length;
-        return { k: "union", ts: [pool[a], pool[b]] };
+        const ts = [pool[a], pool[b]];
+        if (this.r.chance(0.3)) ts.push(pool.find((x) => !ts.includes(x))!);
+        return { k: "union", ts };
       }
       case 0: return { k: "list", e: this.ty(sc, d - 1) };
       case 1: return { k: "map", v: this.ty(sc, d - 1) };
@@ -248,7 +292,7 @@ export class Gen {
     switch (this.r.int(6)) {
       case 0: return { k: "list", e: f };
       case 1: return { k: "map", v: f };
-      case 2: return { k: "rec", name: null, fs: [["a", f], ["b", this.ty(sc, 0)]] };
+      case 2: return { k: "rec", name: null, fs: [["a", f], ["b", this.r.chance(0.5) ? f : this.ty(sc, 0)]] };
       case 3: return { k: "opt", t: f };
       default: return f;
     }
@@ -273,7 +317,7 @@ export class Gen {
       try {
         const roll = this.r.next();
         if (fuel <= 0 || roll < 0.15) return this.leaf(sc, t, expect);
-        if (roll < 0.5) return this.path(sc, t, fuel);
+        if (roll < 0.5) return this.path(sc, t, fuel, expect);
         if (roll < 0.7) return this.intro(sc, t, fuel, expect);
         if (roll < 0.88) return this.call(sc, t, fuel);
         return this.join(sc, t, fuel, expect);
@@ -292,7 +336,12 @@ export class Gen {
       case "i32": case "f64": case "str": case "bool": return this.lit(t);
       case "var": if (v.length) return v[0].name; throw new NoGen();
       case "union":
-        if (expect) return this.leafStr(sc, t.ts[0], true);
+        // An empty list into a union holding two lists has no type (coordinator ruling 2026-12-04),
+        // so a list member is filled with one element there.
+        if (expect) {
+          const m = t.ts[0];
+          return m.k === "list" && t.ts.filter((x) => x.k === "list").length > 1 ? `[${this.leafStr(sc, m.e, false)}]` : this.leafStr(sc, m, true);
+        }
         if (v.length) return v[0].name;
         throw new NoGen();
       case "list":
@@ -307,9 +356,12 @@ export class Gen {
         if (expect) return "null";
         if (v.length) return v[0].name;
         throw new NoGen();
-      case "rec":
+      case "rec": {
+        if (t.nom) { this.tag("itype:nom"); return v.length && this.r.chance(0.5) ? v[0].name : `mkN(${this.lit(I32)})`; }
         if (v.length && !expect) return v[0].name;
+        // A literal is built at the shape it flows into, so only a binding is ever wider (path).
         return `{ ${t.fs.map(([n, f]) => `${n}: ${this.leafStr(sc, f, expect)}`).join(", ")} }`;
+      }
       case "fn": {
         if (v.length) return v[0].name;
         if (t.ps.some(hasVar)) throw new NoGen();
@@ -352,13 +404,30 @@ export class Gen {
         }
         return ex(t, ["(", this.expr(sc, I32, fuel - 1, false), this.r.pick([" > ", " == "]), this.expr(sc, I32, fuel - 1, false), ")"], lf);
       }
-      case "var":
+      case "var": {
         if (!sc.numVars?.has(t.n)) throw new NoGen();
-        return ex(t, ["(", this.expr(sc, t, fuel - 1, false), " + ", this.expr(sc, t, fuel - 1, false), ")"], lf);
+        const a = this.expr(sc, t, fuel - 1, false);
+        if (sc.arith) {
+          // A literal beside the variable: the type it takes is the instance's (gen_inst's glitw).
+          switch (this.r.int(4)) {
+            case 0: this.tag("num:literal-list"); return ex(t, ["[", a, ", 7][0]"], lf);
+            case 1: this.tag("num:negated-list"); return ex(t, ["-[", a, ", 7][0]"], lf);
+            case 2: return ex(t, ["(", a, " + 1)"], lf);
+          }
+        }
+        return ex(t, ["(", a, " + ", this.expr(sc, t, fuel - 1, false), ")"], lf);
+      }
       case "union": {
         if (!expect) throw new NoGen();
         this.tag("deliver:union");
-        return ex(t, [this.expr(sc, this.r.pick(t.ts), fuel - 1, true)], lf);
+        const m = this.r.pick(t.ts);
+        const held = sc.vars.filter((v) => tyEq(v.ty, m));
+        // Two list members: the member's own type is not stated by the union, so no empty literal.
+        const listy = m.k === "list" && t.ts.filter((x) => x.k === "list").length > 1;
+        const inner = held.length && this.r.chance(0.4) ? ex(m, [this.r.pick(held).name], null) : this.expr(sc, m, fuel - 1, !listy);
+        // A value already bound at its own type, delivered into the union (gen_inst's redeliver).
+        if (/^[a-z]\d+$/.test(render(inner))) this.tag("deliver:union-redeliver");
+        return ex(t, [inner], lf);
       }
       case "list": {
         if (expect && this.r.chance(0.2)) { this.tag("empty:list"); return ex(t, ["[]"], "[]"); }
@@ -376,6 +445,7 @@ export class Gen {
         if (hasFn(t.t)) this.tag("holder:opt");
         return ex(t, [this.expr(sc, t.t, fuel - 1, expect)], lf);
       case "rec": {
+        if (t.nom) { this.tag("itype:nom"); return ex(t, ["mkN(", this.expr(sc, I32, fuel - 1, false), ")"], lf); }
         const parts: Node[] = ["{ "];
         t.fs.forEach(([n, f], i) => parts.push(...(i ? [", "] : []), `${n}: `, this.expr(sc, f, fuel - 1, expect)));
         if (t.fs.some(([, f]) => hasFn(f))) this.tag("holder:field");
@@ -408,14 +478,16 @@ export class Gen {
 
   // An elimination path to `t` from a value in scope, of one to three steps: a field, a guarded
   // element, a map entry with its fallback, a call, or a null fallback.
-  path(sc: Scope, t: Ty, fuel: number): Ex {
+  path(sc: Scope, t: Ty, fuel: number, sub = false): Ex {
+    // `sub`: the slot states its type, so a wider record of it may fill it.
+    const fits = (u: Ty) => tyEq(u, t) || (sub && wider(u, t));
     type P = { parts: Node[]; ty: Ty; pure: boolean; steps: string[]; mut: boolean; hole?: boolean };
     let frontier: P[] = sc.vars.map((v) => ({ parts: [v.name], ty: v.ty, pure: true, steps: [], mut: v.mut }));
     for (const f of this.callable(sc)) if (f.vars.length === 0) frontier.push({ parts: [f.name], ty: { k: "fn", ps: f.ps, r: f.r }, pure: true, steps: ["named"], mut: false, hole: f.hole });
-    const hits: P[] = frontier.filter((p) => tyEq(p.ty, t) && p.parts.length === 1 && !p.steps.length);
+    const hits: P[] = frontier.filter((p) => fits(p.ty) && p.parts.length === 1 && !p.steps.length);
     // A generic function named as a value, instanced at the slot's function type.
     if (t.k === "fn" && !hasVar(t)) {
-      for (const f of sc.fns.filter((x) => x.vars.length)) {
+      for (const f of sc.fns.filter((x) => x.vars.length && !this.calling.has(x.name))) {
         const s = new Map<string, Ty>();
         if (unify({ k: "fn", ps: f.ps, r: f.r }, t, new Set(f.vars), s) && f.vars.every((v) => s.has(v)) && numOk(f, s)) {
           hits.push({ parts: [f.name], ty: t, pure: true, steps: [f.hole ? "hole-generic-value" : "generic-value"], mut: false });
@@ -434,7 +506,7 @@ export class Gen {
         if (at.k === "fn" && !at.ps.some(hasVar) && callable) next.push({ parts: ["_CALL_"], ty: at.r, pure: false, steps: [...p.steps, "call"], ...{ src: p } } as P);
       }
       frontier = next;
-      hits.push(...next.filter((p) => tyEq(p.ty, t)));
+      hits.push(...next.filter((p) => fits(p.ty)));
     }
     if (!hits.length) throw new NoGen();
     const pick = this.r.pick(hits);
@@ -465,6 +537,14 @@ export class Gen {
       return [...core, ...rest];
     };
     for (const s of pick.steps) this.tag(`delivery:${s}`);
+    if (!tyEq(pick.ty, t)) this.tag((pick.ty as { fs: unknown[] }).fs.length === 3 ? "itype:wider" : "itype:wide");
+    // The binding the path starts from: a parameter called through is a handed holder's call.
+    let root: P = pick;
+    while ((root as P & { src?: P }).src) root = (root as P & { src?: P }).src!;
+    const rootName = typeof root.parts[0] === "string" ? root.parts[0] : "";
+    if (pick.steps.includes("call") && sc.fnCtx?.params.has(rootName)) this.tag("delivery:hcall");
+    const fieldCalls = pick.steps.filter((x, i) => x === "field" && pick.steps[i + 1] === "call").length;
+    if (fieldCalls && sc.vars.some((v) => v.name === rootName && v.ty.k === "rec" && v.ty.fs.filter(([, f]) => f.k === "fn").length >= 2)) this.tag("delivery:fields2");
     const head = pick.parts[0];
     if (typeof head === "string" && sc.fnCtx && sc.fns.some((f) => f.pushy && f.name === head)) sc.fnCtx.pushy = true;
     return ex(t, build(pick), lf);
@@ -472,7 +552,19 @@ export class Gen {
 
   // A type to instance `f`'s variable at.
   inst(f: TopFn, sc: Scope): Ty {
-    return f.num ? this.r.pick(NUM) : this.ty({ ...sc, tvars: [] }, 1);
+    return f.num ? this.r.pick(f.num) : this.ty({ ...sc, tvars: [] }, 1);
+  }
+
+  // A named function that is a value of `t`: a closed one at its own signature, a generic at an
+  // instance of its own. Null when none is.
+  named(sc: Scope, t: Ty): string | null {
+    if (t.k !== "fn" || hasVar(t)) return null;
+    const ns = this.callable(sc).filter((f) => !this.calling.has(f.name)).filter((f) => {
+      if (!f.vars.length) return tyEq({ k: "fn", ps: f.ps, r: f.r }, t);
+      const m = new Map<string, Ty>();
+      return unify({ k: "fn", ps: f.ps, r: f.r }, t, new Set(f.vars), m) && f.vars.every((v) => m.has(v)) && numOk(f, m);
+    });
+    return ns.length ? this.r.pick(ns).name : null;
   }
 
   // The top-level functions callable here: a pushy one only outside loops and closures, and a call
@@ -491,6 +583,9 @@ export class Gen {
     unify(f.r, t, new Set(f.vars), s);
     for (const v of f.vars) if (!s.has(v)) s.set(v, f.num ? this.inst(f, sc) : this.ty(sc, 1));
     const args: Node[] = [];
+    const had = this.calling.has(f.name);
+    if (f.vars.length) this.calling.add(f.name);
+    try {
     f.ps.forEach((p, i) => {
       const pt = subst(p, s);
       const loose = f.hole || f.vars.length > 0;
@@ -499,16 +594,27 @@ export class Gen {
       const arg = loose && pt.k === "list" && pt.e.k === "i32" && this.r.chance(0.5) ? (this.tag("empty:arg"), ex(pt, ["[]"], "[]")) : this.expr(sc, pt, fuel - 1, !loose);
       args.push(...(i ? [", "] : []), arg);
     });
+    } finally {
+      if (!had) this.calling.delete(f.name);
+    }
     this.tag(f.vars.length ? (f.hole ? "call:hole-generic" : "call:generic") : (f.hole ? "call:hole" : "call:closed"));
     if (f.vars.length) this.instances.push(`${f.name}:${f.vars.map((v) => tyStr(s.get(v)!)).join(",")}`);
     return ex(t, [`${f.name}(`, ...args, ")"], this.leafOr(sc, t));
   }
   instances: string[] = [];
+  lastInst: Ty | null = null;
+  // The generics whose arguments are being written: none of them is named as a value there (a
+  // generic handed to itself binds its variable to a type built from itself).
+  calling = new Set<string>();
+  // The effect closures each binding is written from (two of them make a `twoclos` write).
+  closureWrites = new Map<string, Set<string>>();
 
   // A valued `if` joining two expressions of `t`.
   join(sc: Scope, t: Ty, fuel: number, expect: boolean): Ex {
     const c = this.expr(sc, BOOL, fuel - 1, false);
-    const a = this.expr(sc, t, fuel - 1, expect), b = this.expr(sc, t, fuel - 1, expect);
+    // A join of function values often holds named ones beside a lambda (members of several kinds).
+    const nm = (): Ex | null => { const n = this.r.chance(0.5) ? this.named(sc, t) : null; return n ? ex(t, [n], n) : null; };
+    const a = nm() ?? this.expr(sc, t, fuel - 1, expect), b = nm() ?? this.expr(sc, t, fuel - 1, expect);
     this.tag("join:if");
     return ex(t, ["(if ", c, " { ", a, " } else { ", b, " })"], this.leafOr(sc, t));
   }
@@ -523,6 +629,13 @@ export class Gen {
       case "var": return [];
       case "union": {
         const u = this.fresh("u");
+        if (this.r.chance(0.5)) {
+          // A `match` over every member, each arm a block (no `_` arm: the members are the union).
+          this.tag("test:match");
+          const arms: Node[] = t.ts.flatMap((m) => [`  ${tyStr(m)} => `, { kind: "b", stmts: this.show(sc, u, m, d + 1) } as Blk, "\n"]);
+          // An annotated `let`, so the scrutinee keeps the union (a `const` narrows to its value).
+          return [st(`let ${u}: ${tyStr(t)} = ${x}`), { kind: "s", parts: [`match ${u} {\n`, ...arms.map((a) => a), "}"], tag: "match" }];
+        }
         const arms = t.ts.map((m, i) => [`${i ? " else " : ""}if ${u} is ${tyStr(m)} `, { kind: "b", stmts: this.show(sc, u, m, d + 1) } as Blk]).flat();
         return [st(`const ${u} = ${x}`), st(...arms, ` else { print("none") }`)];
       }
@@ -556,14 +669,23 @@ export class Gen {
   }
 
   decl(sc: Scope, fuel: number): St[] {
-    const t = this.r.chance(0.55) ? this.fnTy(sc, 2) : this.ty(sc, 2);
-    const ann = !hasVar(t) && this.r.chance(0.5);
+    // With the width family declared, a binding of a wider member, so a narrower slot can take it.
+    const t = this.fam && this.r.chance(0.15) && sc.vars.some((v) => v.ty.k === "rec" && !v.ty.nom && (wider(v.ty, this.fam!.P)))
+      ? { k: "union", ts: [this.fam.P, this.fam.W] } as Ty
+      : this.fam && this.r.chance(0.3) ? this.r.pick([this.fam.W, this.fam.C, this.fam.P, this.fam.P]) : this.r.chance(0.55) ? this.fnTy(sc, 2) : this.ty(sc, 2);
+    const ann = !hasVar(t) && (t.k === "union" || this.r.chance(0.5));
     const mut = this.r.chance(0.5);
     const name = this.fresh("v");
-    const e = this.expr(sc, t, fuel, ann);
+    // A union binding is often filled from a binding of one member's type (gen_inst's redeliver).
+    // A record wider than every arm (a `C` into `P | W`) takes its first conforming arm.
+    const held = t.k === "union" && ann ? sc.vars.filter((v) => t.ts.some((m) => tyEq(m, v.ty) || wider(v.ty, m))) : [];
+    const hv = held.length && this.r.chance(0.5) ? this.r.pick(held) : null;
+    if (hv && t.k === "union" && !t.ts.some((m) => tyEq(m, hv.ty))) this.tag("union:width-wider");
+    const e = hv ? (this.tag("deliver:union-redeliver"), ex(t, [hv.name], null)) : this.expr(sc, t, fuel, ann);
     sc.vars.push({ name, ty: t, mut });
     sc.owned.add(name);
     if (hasFn(t)) this.tag(sc.frame === "top" ? "holder:modlet" : "holder:local");
+    if (hasFn(t) && sc.nested) this.tag("consumer:inert");
     if (!ann) this.tag("bind:inferred");
     const d = st(`${mut ? "let" : "const"} ${name}`, ann ? `: ${tyStr(t)}` : "", " = ", e);
     if (!hasVar(t)) d.ann = `: ${tyStr(t)}`;
@@ -583,17 +705,33 @@ export class Gen {
     return out;
   }
 
-  stmt(sc: Scope, fuel: number): St[] {
-    const roll = this.r.int(10);
+  stmt(sc: Scope, fuel: number, force = -1): St[] {
+    const roll = force >= 0 ? force : this.r.int(12);
     const pl = this.places(sc);
     if (roll < 3 || !pl.length) return this.decl(sc, fuel);
     if (roll === 3) {
       const ls = sc.vars.filter((v) => v.mut && !hasVar(v.ty));
       const vs = sc.vars.filter((v) => v.mut);
-      const v = vs.length ? this.r.pick(this.r.chance(0.7) && ls.length ? ls : vs) : null;
+      // A binding another effect closure writes, when there is one (two closures, one cell).
+      const shared = sc.closureId ? vs.filter((x) => [...(this.closureWrites.get(x.name) ?? [])].some((c) => c !== sc.closureId)) : [];
+      const v = shared.length && this.r.chance(0.7) ? this.r.pick(shared) : vs.length ? this.r.pick(this.r.chance(0.7) && ls.length ? ls : vs) : null;
       if (!v) return this.decl(sc, fuel);
       this.tag(sc.frame === "lambda" ? "write:closure" : "write:reassign");
-      return [st(`${v.name} = `, this.expr(sc, v.ty, fuel, true))];
+      if ((sc.closures ?? 0) >= 2) this.tag("write:nested");
+      if (sc.closureId) {
+        const ws = this.closureWrites.get(v.name) ?? new Set<string>();
+        ws.add(sc.closureId);
+        this.closureWrites.set(v.name, ws);
+        if (ws.size >= 2) this.tag("write:twoclos");
+      }
+      // An accumulation: the binding plus a call's result (gen_fnval's accum).
+      let rhs: Ex | null = null;
+      if ((v.ty.k === "i32" || v.ty.k === "f64" || v.ty.k === "str") && this.r.chance(0.6)) {
+        try { rhs = ex(v.ty, [`(${v.name} + `, this.call(sc, v.ty, fuel), ")"], null); } catch (e) { if (!(e instanceof NoGen)) throw e; }
+      }
+      rhs ??= this.expr(sc, v.ty, fuel, true);
+      if (/^\(\w+ [+*-] .*\(/.test(render(rhs)) && render(rhs).startsWith(`(${v.name} `)) this.tag("delivery:accum");
+      return [st(`${v.name} = `, rhs)];
     }
     if (roll === 4) {
       // A list this frame made, or one its caller handed it (the caller's view of a handed holder).
@@ -602,13 +740,22 @@ export class Gen {
       const p = this.r.pick(ls);
       this.tag(hasFn(p.ty) ? "write:push-fn" : "write:push");
       if (!sc.owned.has(p.root) && sc.fnCtx) { sc.fnCtx.pushy = true; this.tag("write:push-handed"); }
-      return [st(`${p.x}.push(`, this.expr(sc, (p.ty as { e: Ty }).e, fuel, true), ")")];
+      const el = (p.ty as { e: Ty }).e;
+      const nm = this.r.chance(0.4) ? this.named(sc, el) : null;
+      const arg = nm ? ex(el, [nm], nm) : this.expr(sc, el, fuel, true);
+      const at = render(arg);
+      if (hasFn(p.ty)) {
+        if (/^[fgh]\d+$/.test(at)) this.tag("write:push-named");
+        else if (at.includes("=>")) this.tag(sc.vars.some((x) => new RegExp(`\\b${x.name}\\b`).test(at)) ? "write:push-capture" : "write:push-literal");
+      }
+      return [st(`${p.x}.push(`, arg, ")")];
     }
     if (roll === 5) {
       const ms = pl.filter((p) => p.ty.k === "map");
       if (!ms.length) return this.decl(sc, fuel);
       const p = this.r.pick(ms);
       this.tag(hasFn(p.ty) ? "write:mapset-fn" : "write:mapset");
+      if (sc.fnCtx?.params.has(p.root)) this.tag("delivery:hset");
       return [st(`${p.x}["${this.r.pick(KEYS)}"] = `, this.expr(sc, (p.ty as { v: Ty }).v, fuel, true))];
     }
     if (roll === 6) {
@@ -616,6 +763,7 @@ export class Gen {
       if (!fs.length) return this.decl(sc, fuel);
       const p = this.r.pick(fs);
       this.tag(hasFn(p.ty) ? "write:field-fn" : "write:field");
+      if (sc.fnCtx?.params.has(p.root)) this.tag("delivery:hfield");
       return [st(`${p.x} = `, this.expr(sc, p.ty, fuel, true))];
     }
     if (roll === 7) {
@@ -623,16 +771,47 @@ export class Gen {
       if (!ls.length) return this.decl(sc, fuel);
       const p = this.r.pick(ls);
       const e = this.fresh("x");
-      const inner = child(sc, { inLoop: true });
+      const inner = child(sc, { inLoop: true, nested: true });
       inner.vars.push({ name: e, ty: (p.ty as { e: Ty }).e, mut: false });
       this.tag("delivery:forin");
       return [st(`for ${e} in ${p.x} `, this.block(inner, 1 + this.r.int(2), fuel - 1))];
     }
+    if (roll === 10) {
+      // An element written in place, guarded so the index is in range.
+      const ls = pl.filter((p) => p.ty.k === "list");
+      if (!ls.length) return this.decl(sc, fuel);
+      const p = this.r.pick(ls);
+      if (hasFn(p.ty)) this.tag("write:index-fn");
+      return [st(`if ${p.x}.length > 0 `, { kind: "b", stmts: [st(`${p.x}[0] = `, this.expr(sc, (p.ty as { e: Ty }).e, fuel, true))] })];
+    }
+    if (roll === 11) {
+      // A map walked by key and value.
+      const ms = pl.filter((p) => p.ty.k === "map");
+      if (!ms.length) return this.decl(sc, fuel);
+      const p = this.r.pick(ms);
+      const k = this.fresh("k"), v = this.fresh("y");
+      const inner = child(sc, { inLoop: true, nested: true });
+      inner.vars.push({ name: k, ty: STR, mut: false }, { name: v, ty: (p.ty as { v: Ty }).v, mut: false });
+      this.tag(sc.fnCtx?.params.has(p.root) ? "delivery:hsetd" : "delivery:forin-map");
+      const body = this.block(inner, 1, fuel - 1);
+      body.stmts.unshift(...this.show(inner, v, (p.ty as { v: Ty }).v, 1));
+      return [st(`for ${k}, ${v} in ${p.x} `, body)];
+    }
     if (roll === 8 && !sc.inLoop && fuel > 1) {
       // An effect closure: written now, called later, so a write it makes is read after the call.
       const name = this.fresh("w");
-      const inner = child(sc, { frame: "lambda", inLoop: false, inLambda: true, owned: new Set() });
-      const body = this.block(inner, 1 + this.r.int(2), fuel - 1);
+      const inner = child(sc, { frame: "lambda", inLoop: false, inLambda: true, owned: new Set(), closures: (sc.closures ?? 0) + 1, closureId: name, nested: true });
+      // Its first statement often writes a binding it captures (a closure write; two of them on one
+      // binding are gen_fnval's twoclos).
+      const body: Blk = { kind: "b", stmts: [] };
+      if (this.r.chance(0.6)) {
+        try { body.stmts.push(...this.stmt(inner, fuel - 1, 3)); } catch (e) { if (!(e instanceof NoGen)) throw e; }
+      }
+      body.stmts.push(...this.block(inner, 1 + this.r.int(2), fuel - 1).stmts);
+      // A closure inside the closure, writing what the outer one sees (gen_fnval's nested write).
+      if (fuel > 2 && this.r.chance(0.35)) {
+        try { body.stmts.push(...this.stmt({ ...inner, vars: [...inner.vars] }, 2, 8)); } catch (e) { if (!(e instanceof NoGen)) throw e; }
+      }
       sc.vars.push({ name, ty: { k: "fn", ps: [], r: I32 }, mut: false });
       body.stmts.push({ kind: "s", parts: ["return 0"], tag: "return" });
       this.tag("fn:effect-closure");
@@ -642,7 +821,7 @@ export class Gen {
     this.tag("stmt:if");
     // Each arm prints its mark, so a test that answers wrongly is seen.
     const mark = this.fresh("");
-    const a = this.block(child(sc), 1, fuel - 1), b = this.block(child(sc), 1, fuel - 1);
+    const a = this.block(child(sc, { nested: true }), 1, fuel - 1), b = this.block(child(sc, { nested: true }), 1, fuel - 1);
     a.stmts.unshift(st(`print("t${mark}")`));
     b.stmts.unshift(st(`print("e${mark}")`));
     return [st("if ", c, " ", a, " else ", b)];
@@ -682,10 +861,19 @@ export class Gen {
       ]));
     }
     if (vars.length > 1 && !ps.some((p) => JSON.stringify(p).includes('"B"'))) ps.push({ k: "var", n: "B" });
+    // A list of the variable beside a `string[]`, joined in the body (gen_inst's gjoin, census C6).
+    const gjoin = this.r.chance(0.25);
+    if (gjoin) ps.push({ k: "list", e: A }, { k: "list", e: STR });
     const pn = ps.map((p) => { const n = this.fresh("x"); inner.vars.push({ name: n, ty: p, mut: false }); return n; });
     inner.fnCtx = { params: new Set(pn), pushy: false };
     const r: Ty = this.r.pick<Ty>([A, { k: "list", e: A }, { k: "rec", name: null, fs: [["a", A], ["b", I32]] }, { k: "opt", t: A }, ps[ps.length - 1]]);
     const body = this.block(inner, this.r.int(3), 2);
+    if (gjoin) {
+      const j = this.fresh("j");
+      const [xs, ys] = pn.slice(-2);
+      this.tag("gen:gjoin");
+      body.stmts.push(st(`const ${j} = `, ex({ k: "list", e: A }, ["(if ", this.expr(inner, BOOL, 1, false), ` { ${xs} } else { ${ys} })`], null)), st(`print(${j}.length)`));
+    }
     body.stmts.push(ret(this.expr(inner, r, 2, false)));
     const hole = this.r.chance(0.5);
     sc.fns.push({ name, vars, ps, r, hole, pushy: inner.fnCtx!.pushy });
@@ -700,7 +888,8 @@ export class Gen {
   numeric(sc: Scope): St {
     const name = this.fresh("h");
     const N: Ty = { k: "var", n: "N" };
-    const inner: Scope = child(sc, { tvars: ["N"], frame: "fn", owned: new Set(), numVars: new Set(["N"]) });
+    const arith = this.r.chance(0.5);
+    const inner: Scope = child(sc, { tvars: ["N"], frame: "fn", owned: new Set(), numVars: new Set(["N"]), arith });
     const ps: Ty[] = this.r.chance(0.6) ? [N] : [N, N];
     const pn = ps.map((p) => { const n = this.fresh("x"); inner.vars.push({ name: n, ty: p, mut: false }); return n; });
     inner.fnCtx = { params: new Set(pn), pushy: false };
@@ -712,7 +901,7 @@ export class Gen {
     }
     // The result always applies `+`, so the body is legal only at the types `+` takes.
     body.stmts.push(ret(this.intro(inner, N, 2, false)));
-    sc.fns.push({ name, vars: ["N"], ps, r: N, hole: true, pushy: false, num: true });
+    sc.fns.push({ name, vars: ["N"], ps, r: N, hole: true, pushy: false, num: arith ? ARITH : NUM });
     this.tag("fn:hole-numeric");
     const holed: Node[] = [`function ${name}(${pn.join(", ")}) `, body];
     return { kind: "s", parts: holed, tag: "numeric" };
@@ -740,6 +929,14 @@ export class Gen {
 
   program(): Blk {
     const sc: Scope = { vars: [], fns: [], tvars: [], inLoop: false, frame: "top", inLambda: false, owned: new Set(), fnCtx: null };
+    if (this.r.chance(0.35)) {
+      const P: Ty = { k: "rec", name: "P", fs: [["a", I32]] };
+      const W: Ty = { k: "rec", name: "W", fs: [["a", I32], ["b", STR]] };
+      const C: Ty = { k: "rec", name: "C", fs: [["a", I32], ["b", STR], ["c", I32]] };
+      const N: Ty = { k: "rec", name: "N", fs: [["a", I32]], nom: true };
+      this.fam = { P, W, C, N };
+      this.recs.push({ name: "P", ty: P }, { name: "W", ty: W }, { name: "C", ty: C }, { name: "N", ty: N });
+    }
     const fns: St[] = [];
     const nf = 1 + this.r.int(3);
     for (let i = 0; i < nf; i++) {
@@ -748,13 +945,16 @@ export class Gen {
         if (!(e instanceof NoGen)) throw e;
       }
     }
-    const frame = this.r.pick(["top", "fn", "fn"]);
+    const frame = this.r.pick(["top", "fn", "fn", "fn2"]);
     const main: Scope = child(sc, { frame: frame === "top" ? "top" : "fn", owned: new Set(), fnCtx: null });
     const body = this.block(main, 3 + this.r.int(4), 3);
     // Every generic is instanced at least twice, at two types where it can be.
     for (const f of sc.fns.filter((x) => x.vars.length)) {
       for (let i = 0; i < 2; i++) {
-        const t = subst(f.r, new Map(f.vars.map((v) => [v, f.num ? this.inst(f, main) : this.ty(main, 1)])));
+        // The second instance at the first's types, now and then: one function, one key, two calls.
+        const prev = i === 1 && this.r.chance(0.2) ? this.lastInst : null;
+        const t = prev ?? subst(f.r, new Map(f.vars.map((v) => [v, f.num ? this.inst(f, main) : this.ty(main, 1)])));
+        this.lastInst = t;
         const name = this.fresh("v");
         try { body.stmts.push(st(`const ${name} = `, this.call({ ...main, fns: [f] }, t, 2))); } catch (e) {
           if (!(e instanceof NoGen)) throw e;
@@ -768,9 +968,15 @@ export class Gen {
     const insts = new Map<string, Set<string>>();
     for (const i of this.instances) { const [f, ts] = i.split(":"); insts.set(f, (insts.get(f) ?? new Set()).add(ts)); }
     for (const [, s] of insts) this.tag(`instances:${Math.min(s.size, 3)}`);
-    const types = this.recs.map((r) => st(`type ${r.name} = ${tyStr({ ...r.ty, name: null } as Ty)}`));
+    const seen = new Set<string>();
+    for (const i of this.instances) { if (seen.has(i)) this.tag("instances:same"); seen.add(i); }
+    const types = this.recs.map((r) => st(`type ${r.name} = ${(r.ty as { nom?: boolean }).nom ? "new " : ""}${tyStr({ ...r.ty, name: null } as Ty)}`));
+    // A nominal record is built only at its own name.
+    if (this.fam) types.push(st("function mkN(a: i32): N {\n  const n: N = { a: a }\n  return n\n}"));
     const out: Blk = { kind: "b", stmts: [...types, ...fns] };
     if (frame === "top") out.stmts.push(...body.stmts);
+    // `fn2`: the frame is a hole function called at two types, so everything in it has two instances.
+    else if (frame === "fn2") out.stmts.push({ kind: "s", parts: ["function run(k) ", body], tag: "frame" }, { kind: "s", parts: ['run(1)\nrun("k")'], tag: "return" });
     else out.stmts.push({ kind: "s", parts: ["function run() ", body], tag: "frame" }, { kind: "s", parts: ["run()"], tag: "return" });
     return out;
   }
