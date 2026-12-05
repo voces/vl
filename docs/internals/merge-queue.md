@@ -576,6 +576,15 @@ current reference is the 103.94G line (#9283), a coordinator ruling at +3.18% on
 reference (#9194). A ledger line names the owner only for a ruling the owner made. Existing ledger
 lines are not edited.
 
+**Each master commit's fuel is recorded after merge** (coordinator ruling, 2026-12-05, after the
+drift between #11583 and #11786 was found partly unsplittable): `master-fast`'s `fuel-record` job
+(`scripts/fuel-record.sh`) measures the commit's self-compile at its plain fixpoint and posts commit
+status `self-compile-fuel` with the reading and its delta on the nearest recorded first-parent
+ancestor, plus a run-summary line. A coalesced range that rose past 0.3% is bisected, each midpoint
+measured and posted, so a merge race or a pull request whose ci-cost had no base master can no
+longer hide a share. It never reds: the per-PR tier above stays the only grade, and the statuses
+are what a refresh's attribution reads first.
+
 ## Coordinator PRs and goals
 
 - A coordinator PR (a fold, a baseline refresh, a docs change) is committed on a detached worktree
