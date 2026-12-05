@@ -1611,7 +1611,6 @@ import {
   arrLitVariantSlot,
   atomEqPlanOf,
   boxAtomRetagKind,
-  boxRetagArmsOfTys,
   captureSlotOf,
   coerceTakesAtomAsStr,
   eqAtomOperandOk,
@@ -1663,7 +1662,6 @@ import {
   variantNeedsDiscrim,
   variantNestedRow,
   variantRefListFieldSlot,
-  wideRetagPairs,
   widenPlanOf,
 } from "./emit_plan_union"
 import {
@@ -8319,7 +8317,7 @@ export function boxPlanSelf(p: HoleBox, exprIx: i32, fnIx: i32): boolean {
       const si = boxPayloadRowOf(exprIx, fnIx)
       si >= 0 && si < sHeapIdx.length && armSelfAtHeap(p.hbKind, sHeapIdx[si])
     }
-    "null" | "pass" | "memberBox" | "atom" | "atomList" | "lit" | "atomStr" | "atomAsStr" | "nulNiche" | "nulBool" | "numRebox" | "narrowBox" | "refList" | "armLit" | "mapScalar" | "mapBox" | "map" | "nulMap" | "clo" | "retag" | "wideRetag" | "recRep" | "ladder" => false
+    "null" | "pass" | "memberBox" | "atom" | "atomList" | "lit" | "atomStr" | "atomAsStr" | "nulNiche" | "nulBool" | "refList" | "armLit" | "mapScalar" | "mapBox" | "map" | "nulMap" | "clo" | "recRep" | "ladder" => false
   }
 }
 
@@ -8458,7 +8456,7 @@ export function holeBoxHead(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
     "null" => 0
     "atom" | "atomAsStr" => fbI32Const(scalarTagOfKind(p.hbKind))
     "atomList" => fbI32Const(atomListArmTag())
-    "rec" | "obj" | "recCopy" | "narrowBox" => boxHead(p.hbKind, boxPlanSelf(p, exprIx, fnIx))
+    "rec" | "obj" | "recCopy" => boxHead(p.hbKind, boxPlanSelf(p, exprIx, fnIx))
     "refList" | "armLit" => fbI32Const(p.hbKind)
     "map" => mapArmBoxHead(p.hbKind, p.hbSrc, exprIx, fnIx)
     "nulMap" => nulMapArmBoxHead(mapBoxTagOf(mapShapeAt(exprIx, fnIx), p.hbKind, exprIx, fnIx))
@@ -8470,7 +8468,7 @@ export function holeBoxHead(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
     // The niche's stash slot is taken ahead of its value, as legacy's rung takes it.
     "nulNiche" => if nulNicheBoxSlot() < 0 { -1 } else { 0 }
     "nulBool" => if nulBoolBoxSlot() < 0 { -1 } else { 0 }
-    "pass" | "memberBox" | "atomStr" | "mapScalar" | "mapBox" | "retag" | "wideRetag" | "numRebox" => 0
+    "pass" | "memberBox" | "atomStr" | "mapScalar" | "mapBox" => 0
     "ladder" | "recRep" => emitFail("emitProgram: a box plan with no arm was written")
   }
 }
@@ -8481,30 +8479,13 @@ export function holeBoxTail(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
     "rec" | "obj" | "recCopy" => recBoxNew(p.hbKind, boxPlanSelf(p, exprIx, fnIx))
     "null" => boxNullNew()
     "refList" | "armLit" | "map" | "clo" | "atomAsStr" => boxNewDirect()
-    "narrowBox" => {
-      boxPayload(BOX_ARM_ANY)
-      boxNew(false)
-    }
     "atom" | "atomList" | "lit" => atomBoxTail(p.hbKind)
     "atomStr" => atomNulStrTail(nulAtomWidenTexts(exprIx, fnIx))
     "nulNiche" => nulNicheBoxTail(nulNicheBoxTagOf(p.hbKind, exprIx, fnIx))
     "nulBool" => nulBoolBoxTail()
-    "retag" => boxRetagTail(p.hbKind, exprIx, fnIx)
-    "mapBox" | "wideRetag" => mapBoxTail(p.hbKind, exprIx, fnIx)
     "nulMap" => nulMapArmBoxTail()
-    "pass" | "memberBox" | "mapScalar" | "numRebox" | "ladder" | "recRep" => 0
+    "pass" | "memberBox" | "mapScalar" | "mapBox" | "ladder" | "recRep" => 0
   }
-}
-
-// The box of `exprIx` on the stack rebuilt at `unionTy` where its members' tags owe it
-// (`emitBoxAtomRetagMembers`); nothing where they owe none.
-export function boxRetagTail(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
-  const ft: i32[] = []
-  const tt: i32[] = []
-  if !boxRetagArmsOfTys(unionBoxTyIxOfExpr(exprIx, fnIx), unionTy, ft, tt) {
-    return 0
-  }
-  return emitBoxAtomRetagMembers(ft, tt, exprIx)
 }
 
 // Whether `emitUnionBoxArg` into `unionTy` under hole box plan `hp` takes no value by the plan and
@@ -8518,8 +8499,6 @@ function unionBoxArgLadders(
 ): boolean {
   return hp.hbArm == "ladder"
     || hp.hbArm == "recCopy"
-    || hp.hbArm == "numRebox"
-    || hp.hbArm == "narrowBox"
     || hp.hbArm == "mapBox"
     || hp.hbArm == "nulNiche" && nulNicheBoxTagOf(unionTy, exprIx, fnIx) < 0
 }
@@ -8550,45 +8529,6 @@ export function unionBoxArgReadsMapBox(
     exprIx,
     fnIx,
   )
-}
-
-// After a union-valued map read's box (`mapBox`), what `emitUnionBoxArg` writes past that rung
-// into `unionTy`: the wide arms' retag chain, then the members' retag where the box owes it.
-function mapBoxTail(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
-  const from: i32[] = []
-  const to: i32[] = []
-  wideRetagPairs(exprIx, fnIx, unionTy, from, to)
-  if from.length > 0 { emitRuleRetagChain(from, to) }
-  if !exprUnion(exprIx, fnIx) || deliveryRetagHas(exprIx) { return 0 }
-  return boxRetagTail(unionTy, exprIx, fnIx)
-}
-
-// The box on the stack, re-boxed under `toTags[i]`, the arm the union's rule assigns, where its
-// tag is `fromTags[i]`; the variant-id layout, which makes widening an identity, retires it.
-function emitRuleRetagChain(fromTags: i32[], toTags: i32[]) {
-  const slot = unionAsBoxSlot()
-  fbLocalSet(slot)
-  let i = 0
-  while i < fromTags.length {
-    fbLocalGet(slot)
-    fbStructGet(uBoxIdx, 0)
-    fbI32Const(fromTags[i])
-    fbI32Bin(70) // i32.eq
-    fbIfRefNul(uBoxIdx, false)
-    fbI32Const(toTags[i])
-    fbLocalGet(slot)
-    boxPayload(BOX_ARM_ANY)
-    boxNew(false)
-    fbElse()
-    i = i + 1
-  }
-  fbLocalGet(slot)
-  fbRefAsNonNull()
-  while i > 0 {
-    fbEnd()
-    i = i - 1
-  }
-  return 0
 }
 
 // ── the narrowed-arm delivery unbox (D1031) ──────────────────────────────────
@@ -20684,56 +20624,31 @@ function emitMapUnionPayloadTail(exprIx: i32, dstTy: i32) {
   return 0
 }
 
-// A union box `exprIx`, just emitted, delivered into a union lacking one of its map members
-// (D2690): a box tagged with such a member takes the tag of the destination member it is
-// assignable to, so `is`, `match` and `as` read the member it holds there. A scalar member the
-// destination holds only widened is rebuilt with the widened payload.
-function emitMapRetagTail(exprIx: i32, fnIx: i32) {
-  const k = if fnIx >= 0 { elabKeyAt(fnIx) } else { -1 }
-  const from: i32[] = []
-  const to: i32[] = []
-  const wFrom: i32[] = []
-  const wTo: i32[] = []
-  if (
-    mapRetagRowsAt(exprIx, k, from, to) < 0
-    || widenRetagRowsAt(exprIx, k, wFrom, wTo) < 0
-  ) {
-    return emitFailAt(
-      "emitProgram: an instance reads retag rows its re-check never recorded for this delivery (D18185)",
-      exprIx,
+// One arm of a widened list element's retag chain (D2999) for a scalar member `fromTy` the
+// destination holds widened as `toTy`: under `fromTy`'s tag, the box in `unionAsBoxSlot` is rebuilt
+// under `toTy`'s with its payload converted; the arm is left open on its `else`.
+function emitWidenRetagArm(fromTy: i32, toTy: i32) {
+  const fk = boxTagOfTy(fromTy)
+  const tk = boxTagOfTy(toTy)
+  const conv = widenConvOpOfKinds(fk, tk)
+  const vb = vbHeapIdxOfKind(tk)
+  if conv < 0 || vb < 0 {
+    return emitFail(
+      "emitProgram: a union delivered widened has no box for its widened member",
     )
   }
-  const fromTags: i32[] = []
-  const toTags: i32[] = []
-  mapRetagTagPairs(from, to, fromTags, toTags)
-  const arms = fromTags.length + wFrom.length
-  if arms == 0 { return 0 }
-  fbLocalSet(unionAsBoxSlot())
-  let w = 0
-  while w < wFrom.length {
-    if emitWidenRetagArm(wFrom[w], wTo[w]) < 0 { return -1 }
-    w = w + 1
-  }
-  let i = 0
-  while i < fromTags.length {
-    fbLocalGet(unionAsBoxSlot())
-    fbStructGet(uBoxIdx, 0)
-    fbI32Const(fromTags[i])
-    fbI32Bin(70) // i32.eq
-    fbIfRefNul(uBoxIdx, false)
-    fbI32Const(toTags[i])
-    fbLocalGet(unionAsBoxSlot())
-    boxPayload(BOX_ARM_ANY)
-    boxNew(false)
-    fbElse()
-    i = i + 1
-  }
   fbLocalGet(unionAsBoxSlot())
-  let e = 0
-  while e < arms {
-    fbEnd()
-    e = e + 1
-  }
+  fbStructGet(uBoxIdx, 0)
+  fbI32Const(scalarTagOfKind(fk))
+  fbI32Bin(70) // i32.eq
+  fbIfRefNul(uBoxIdx, false)
+  fbI32Const(scalarTagOfKind(tk))
+  fbLocalGet(unionAsBoxSlot())
+  if emitUnionUnboxTail(fk) < 0 { return -1 }
+  wU8(conv)
+  fbStructNew(vb)
+  boxNew(false)
+  fbElse()
   return 0
 }
 
@@ -20788,34 +20703,6 @@ function emitBoxAmbiguousFail(memIx: i32) {
       + "binding with the wider record's type, or build a second literal",
     memIx,
   )
-}
-
-// One arm of `emitMapRetag`'s chain for a scalar member `fromTy` the destination holds widened
-// as `toTy`: under `fromTy`'s tag, the box in `unionAsBoxSlot` is rebuilt under `toTy`'s with its
-// payload converted; the arm is left open on its `else`.
-function emitWidenRetagArm(fromTy: i32, toTy: i32) {
-  const fk = boxTagOfTy(fromTy)
-  const tk = boxTagOfTy(toTy)
-  const conv = widenConvOpOfKinds(fk, tk)
-  const vb = vbHeapIdxOfKind(tk)
-  if conv < 0 || vb < 0 {
-    return emitFail(
-      "emitProgram: a union delivered widened has no box for its widened member",
-    )
-  }
-  fbLocalGet(unionAsBoxSlot())
-  fbStructGet(uBoxIdx, 0)
-  fbI32Const(scalarTagOfKind(fk))
-  fbI32Bin(70) // i32.eq
-  fbIfRefNul(uBoxIdx, false)
-  fbI32Const(scalarTagOfKind(tk))
-  fbLocalGet(unionAsBoxSlot())
-  if emitUnionUnboxTail(fk) < 0 { return -1 }
-  wU8(conv)
-  fbStructNew(vb)
-  boxNew(false)
-  fbElse()
-  return 0
 }
 
 // `emitBoxAtomRetagMembers` from union type `fromTy` to `toTy`, over their canonical members, for
@@ -27570,15 +27457,13 @@ function emitDelivered(ix: i32, _fnIx: i32): i32 {
   return r
 }
 
-// What a node-keyed coercion at `exprIx` writes after its value: a list copy's convert, or a
-// retagged union box's retag (a value that is no box is delivered as built). Legacy and the IR
-// share it.
+// What a node-keyed coercion at `exprIx` writes after its value: a list copy's convert, a union
+// of maps' one map, a function value's closure or a record copy. Legacy and the IR share it.
 export function coerceTail(exprIx: i32, fnIx: i32): i32 {
   const ck: CoerceKind = coerceKindAt(exprIx, fnIx)
   // The seated kinds write their conversion around the value, at their own seat.
   return match ck {
     "listCopy" => emitListCopyTail(exprIx, listCopyArmAt(exprIx, fnIx), fnIx)
-    "mapRetag" => if exprUnion(exprIx, fnIx) { emitMapRetagTail(exprIx, fnIx) } else { 0 }
     "mapUnbox" => mapUnboxTail(exprIx, mapUnboxTailTy(exprIx, fnIx))
     "fnClo" => fnCloTailAt(exprIx, fnIx)
     // Only a copy that reads its value once reaches here (`recCopyReReads`).
@@ -32719,7 +32604,7 @@ function njSlot(code: i32, kind: ListKind, key: i32): i32 {
 
 // Converts the numeric value on the stack from kind `from` to kind `to`: the exact widenings a
 // pair or a box read performs, the conversions an infallible `as` names, and `as%`'s wrap.
-function njConvert(from: i32, to: i32) {
+export function njConvert(from: i32, to: i32) {
   if from == to { return 0 }
   if to == 4 {
     if from == 0 { return fbF64ConvertI32S() }
@@ -33007,48 +32892,6 @@ function njConvertArm(ms: i32[], i: i32, bs: i32, to: i32) {
   fbElse()
   if njConvertArm(ms, i + 1, bs, to) < 0 { return -1 }
   fbEnd()
-  return 0
-}
-
-// After numeric union `ix`'s box is stashed in slot `bs`: its re-box into union `unionTy`
-// (`emitNumUnionRebox`'s dispatch).
-export function numUnionReboxTail(
-  ix: i32,
-  unionTy: i32,
-  fnIx: i32,
-  bs: i32,
-): i32 {
-  const dk: i32[] = []
-  msMemberValKindsOf(msSetOfTyAny(unionTy), dk)
-  return njReboxArm(njMembersOf(ix, fnIx), 0, bs, dk)
-}
-
-// The re-box dispatch from member `i` on; the last member is the bare `else`.
-function njReboxArm(ms: i32[], i: i32, bs: i32, dk: i32[]) {
-  const mk = njKindOfTy(ms[i])
-  const sk = njStoreKind(mk, dk)
-  const last = i == ms.length - 1
-  if !last {
-    njTagTest(bs, mk)
-    fbOpenIf()
-    fbValtype("union", -1)
-  }
-  if sk == mk {
-    fbLocalGet(bs)
-    fbRefAsNonNull()
-  } else {
-    fbI32Const(scalarTagOfKind(sk))
-    fbLocalGet(bs)
-    if emitUnionUnboxTail(mk) < 0 { return -1 }
-    if njConvert(mk, sk) < 0 { return -1 }
-    fbStructNew(vbHeapIdxOfKind(sk))
-    boxNew(false)
-  }
-  if !last {
-    fbElse()
-    if njReboxArm(ms, i + 1, bs, dk) < 0 { return -1 }
-    fbEnd()
-  }
   return 0
 }
 

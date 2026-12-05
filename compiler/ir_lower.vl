@@ -1,7 +1,8 @@
-import { irOnceRefSlotAt } from "./emit_union_casts"
+import { irOnceRefSlotAt, unionAsBoxSlot } from "./emit_union_casts"
 import {
   condFoldsTrue,
   emitStructEqApart,
+  njConvert,
   structEqApartNulOpen,
   structEqApartRowOf,
   structEqApartTakes,
@@ -115,6 +116,7 @@ import {
   RRecord,
   RpPrim,
   repNodeAt,
+  vbHeapIdxOfKind,
 } from "./emit_rep"
 import {
   ArrayLit,
@@ -704,7 +706,6 @@ import {
   numUnionConvertTail,
   numUnionIsUnionSide,
   numUnionNegTail,
-  numUnionReboxTail,
   numUnionSideKindOf,
   numUnionSideLit,
   numUnionStashEnter,
@@ -6675,13 +6676,52 @@ function nulNicheEq(r: RNulNicheEq) {
 // follows the value. A `null` or a literal leaves its immediate unread.
 function boxOp(r: RToBox) {
   const p = r.bxPlan
-  if p.hbArm != "rec" && p.hbArm != "obj" { return boxOpIn(r, p) }
   const built: HoleBox = {
     hbArm: p.hbArm,
     hbKind: p.hbKind,
-    hbSrc: payloadBuiltHeap(r.bxV),
+    hbSrc: if p.hbArm == "rec" || p.hbArm == "obj" { payloadBuiltHeap(r.bxV) } else { p.hbSrc },
   }
-  return boxOpIn(r, built)
+  if boxOpIn(r, built) < 0 || lwMiss != "" { return -1 }
+  return if r.bxRetag.length > 0 { unionRetagChain(r.bxRetag) } else { 0 }
+}
+
+// The box on the stack retagged by quads `q` (`RToBox`'s `bxRetag`): a box under a from tag is
+// rebuilt under its to tag, a scalar's payload unboxed and converted, any other member's payload
+// moved as it is; a box under no from tag is itself.
+function unionRetagChain(q: i32[]) {
+  const slot = unionAsBoxSlot()
+  fbLocalSet(slot)
+  let open = 0
+  let i = 0
+  while i + 3 < q.length {
+    fbLocalGet(slot)
+    fbStructGet(uBoxIdx, 0)
+    fbI32Const(q[i])
+    fbI32Bin(70) // i32.eq
+    fbIfRefNul(uBoxIdx, false)
+    open = open + 1
+    fbI32Const(q[i + 1])
+    fbLocalGet(slot)
+    if q[i + 2] >= 0 && q[i + 3] >= 0 {
+      const vb = vbHeapIdxOfKind(q[i + 3])
+      if vb < 0 { return irLMiss("union retag to a scalar with no value box") }
+      if emitUnionUnboxTail(q[i + 2]) < 0 || njConvert(q[i + 2], q[i + 3]) < 0 {
+        return -1
+      }
+      fbStructNew(vb)
+    } else {
+      boxPayload(BOX_ARM_ANY)
+    }
+    boxNew(false)
+    fbElse()
+    i = i + 4
+  }
+  fbLocalGet(slot)
+  while open > 0 {
+    fbEnd()
+    open = open - 1
+  }
+  return 0
 }
 
 // The heap a record literal payload `o` is built at, from the `RMakeRec` that defines it; -1 for
@@ -6701,15 +6741,6 @@ function payloadBuiltHeap(o: Opnd): i32 {
 function boxOpIn(r: RToBox, p: HoleBox) {
   const fnIx = lw.irAt
   if p.hbArm == "ladder" { return irLMiss("box plan") }
-  // A numeric union re-boxed member by member: its box stashed, then legacy's dispatch.
-  if p.hbArm == "numRebox" {
-    irLOpnd(r.bxV)
-    if lwMiss != "" { return -1 }
-    const key = numUnionStashEnter()
-    const bs = numUnionStashTail(true, -1, key)
-    numUnionStashLeave()
-    return numUnionReboxTail(r.bxAt, p.hbKind, fnIx, bs)
-  }
   const reads = p.hbArm != "null" && p.hbArm != "lit"
   // A payload already on the stack (a join's or a dispatch's out) is held while the head is written;
   // any other is written after the head, as a constant initializer's must be.
@@ -6740,7 +6771,6 @@ function boxOpIn(r: RToBox, p: HoleBox) {
   // A record arm that is its own box is the value just written; no tag or box goes round it.
   if boxPlanSelf(p, r.bxAt, fnIx) { return holeBoxTail(p, r.bxAt, fnIx) }
   if p.hbArm == "atom" || p.hbArm == "atomList" { atomPayloadTail(p.hbKind) }
-  if p.hbArm == "narrowBox" { boxPayload(BOX_ARM_ANY) }
   const any: u8[] = [VT_ANYREF]
   const s = irOnceSlot(any)
   fbLocalSet(s)
@@ -6986,11 +7016,11 @@ function retagOf(o: Opnd): i32 {
   return if tempRhs(o.ov) is RRetag { o.ov } else { passBoxOf(o.ov) }
 }
 
-// Temp `t` when it holds a box passed as it stands, which writes nothing around its value, so a
-// call in it is a tail call too; else -1.
+// Temp `t` when it holds a box passed as it stands, which writes nothing around its value (no
+// retag), so a call in it is a tail call too; else -1.
 function passBoxOf(t: i32): i32 {
   const r = tempRhs(t)
-  if !(r is RToBox) { return -1 }
+  if !(r is RToBox) || r.bxRetag.length > 0 { return -1 }
   const p = r.bxPlan
   return if p.hbArm == "pass" || p.hbArm == "memberBox" { t } else { -1 }
 }

@@ -5,10 +5,7 @@ import {
   injectLitArm,
   injectRecArm,
   injectRecPlan,
-  retagShadowBox,
-  retagShadowDelivery,
-  retagShadowHook,
-  retagShadowIsOn,
+  unionRetagQuads,
 } from "./ir_union"
 import { fnrepResultTyOf } from "./fnrep_state"
 import { fnPosHeader, fnPosHeaderOn, gInstShadow } from "./inst_src"
@@ -12868,21 +12865,38 @@ function coalDefaultHoldsAt(n: BinExpr, dst: i32): boolean {
 // legacy's own literal writers, which the IR does not share yet, so each is a named miss.
 function deliver(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   const o = deliverAt(b, ix, dst, dstTy)
-  if retagShadowIsOn() && ibMiss == "" && dst >= 0 && heldAsBox(irBOpRep(o)) {
-    retagShadowDelivery(
-      retagKey(o),
-      retagOpTy(o),
-      ix,
-      ibFnIx,
-      if dstTy >= 0 { dstTy } else { repTyOf(dst) },
-    )
-  }
-  return o
+  if ibMiss != "" || dst < 0 || irBOpRep(o) != dst { return o }
+  return unionRetagged(b, o, retagOpTy(o), dst, if dstTy >= 0 { dstTy } else { repTyOf(dst) }, ix)
 }
 
-// The retag shadow's name for value `v` within this instance, or "" for no variable.
-function retagKey(v: Opnd): string {
-  return if v is OVar { i32ToStr(ibFnIx) + ":" + i32ToStr(v.ov) } else { "" }
+// Union box `v`, of type `src` and rep `dst`, delivered at union type `dt`: retagged by the two
+// types (`unionRetagOf`), or itself where they owe none or `v` is no box.
+function unionRetagged(
+  b: i32[],
+  v: Opnd,
+  src: i32,
+  dst: i32,
+  dt: i32,
+  at: i32,
+): Opnd {
+  if !heldAsBox(irBOpRep(v)) { return v }
+  const lt = repLabelTy(dt, dst)
+  const q = unionRetagQuads(src, lt)
+  if q.length == 0 { return v }
+  const p: HoleBox = { hbArm: "pass", hbKind: -1, hbSrc: -1 }
+  return repTempTy(
+    b,
+    { bxV: v, bxAt: at, bxTy: lt, bxFree: false, bxPlan: p, bxRetag: q },
+    at,
+    dst,
+    lt,
+  )
+}
+
+// The type a temp of rep `dst` asked for at type `ty` is labelled with (`repTempTy`): `ty` where
+// its rep is `dst`, else the type that minted `dst`.
+function repLabelTy(ty: i32, dst: i32): i32 {
+  return if ty >= 0 && repNodeOfTy(ty) == dst { ty } else { repTyOf(dst) }
 }
 
 // The IR type of value `v`, or -1 for no variable.
@@ -12890,7 +12904,7 @@ function retagOpTy(v: Opnd): i32 {
   return if v is OVar && v.ov >= 0 && v.ov < ib.irVars.length { ib.irVars[v.ov].vTy } else { -1 }
 }
 
-// `deliver`'s value, before the retag shadow compares it.
+// `deliver`'s value, before its retag.
 function deliverAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   // A tagged set's value delivered into a union of function types is boxed per member (D17864).
   const boxTy = if dstTy >= 0 { dstTy } else if dst >= 0 { repTyOf(dst) } else { -1 }
@@ -13373,16 +13387,7 @@ function deliverAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
       ib.irUnbankedRead = unwrapParen(ix)
     }
   }
-  // A box narrowed to an arm the plan re-boxes under a wider one (`narrowBox`) is read as the box
-  // it is stored as, whose payload the box takes, as legacy reads it (`emitUnionWideArmBox`).
-  const nbox = dst >= 0
-    && heldAsBox(dst)
-    && nodeAt(unwrapParen(ix)) is Ident
-    && holeBoxPlanOf(ix, holeBoxTyAt(ix, ibFnIx), ibFnIx).hbArm
-    == "narrowBox"
-  const mark = if nbox { storageReadEnter(unwrapParen(ix)) } else { storageReadEnter(-1) }
   const v0 = exprAt(b, ix, true)
-  storageReadLeave(mark)
   const v = widenTo(b, v0, ix, dst, dstTy)
   ib.irUnbankedRead = outer
   // A `null`-typed value is the bottom ref, which a nullable reference holds as it stands (D1567).
@@ -13749,9 +13754,6 @@ function boxTempIn(
     return repTemp(b, { nnV: v, nnPay: false, nnAt: ix }, ix, dst)
   }
   let p = recRepPlan(b, holeBoxPlanOf(ix, uTy, ibFnIx), v, ix, uTy, at)
-  if retagShadowIsOn() && heldAsBox(irBOpRep(v)) {
-    retagShadowBox(p, retagKey(v), retagOpTy(v), ix, ibFnIx, uTy)
-  }
   // A call that never returns has no value to box: its temp takes the box's rep, its consumer's,
   // as legacy writes the call alone (`callIsNever`).
   if neverCallTempIn(b, v) {
@@ -13813,8 +13815,10 @@ function boxTempIn(
   if p.hbArm == "pass" {
     const pb = parkedBoxOf(b, v)
     if pb != null {
-      // The parked box is the hole's box under its own union's rep: the same box (`RStage`).
-      return if irBOpRep(pb) == dst { pb } else { irBLetTempTy(b, { sgV: pb }, ix, dst, repTyOf(dst)) }
+      // The parked box is the hole's box under its own union's rep: the same box (`RStage`),
+      // retagged where its type owes it at `uTy`.
+      const sp = if irBOpRep(pb) == dst { pb } else { irBLetTempTy(b, { sgV: pb }, ix, dst, repTyOf(dst)) }
+      return unionRetagged(b, sp, retagOpTy(pb), dst, uTy, ix)
     }
   }
   // A valued `if` built as a box that passes as `uTy`'s is that box (`ifJoinBoxPasses`).
@@ -13824,7 +13828,8 @@ function boxTempIn(
     && heldAsBox(dst)
     && ifJoinBoxPasses(ix, uTy, ibFnIx)
   ) {
-    return if irBOpRep(v) == dst { v } else { irBLetTempTy(b, { sgV: v }, ix, dst, repTyOf(dst)) }
+    const sv = if irBOpRep(v) == dst { v } else { irBLetTempTy(b, { sgV: v }, ix, dst, repTyOf(dst)) }
+    return unionRetagged(b, sv, retagOpTy(v), dst, uTy, ix)
   }
   // A value the node's plan does not take (a `??`'s operand past its null, say) is boxed by its
   // own rep under the union member it is (`boxPlanOfRep`).
@@ -13856,7 +13861,11 @@ function boxTempIn(
   if p.hbArm == "nulNiche" && nulNicheBoxTagOf(p.hbKind, ix, ibFnIx) < 0 {
     return irBMiss("box niche with no arm")
   }
-  return repTemp(
+  // A union box boxed at another union type takes the retag the two types owe (`unionRetagOf`),
+  // to the type its temp is labelled with, so a box's bits always match its type.
+  const tt = repLabelTy(uTy, dst)
+  const q = if heldAsBox(irBOpRep(wv)) { unionRetagQuads(retagOpTy(wv), tt) } else { [] }
+  return repTempTy(
     b,
     {
       bxV: wv,
@@ -13864,9 +13873,11 @@ function boxTempIn(
       bxTy: uTy,
       bxFree: boxSrcFree(ix) || asg,
       bxPlan: p,
+      bxRetag: q,
     },
     ix,
     dst,
+    tt,
   )
 }
 
@@ -13910,7 +13921,7 @@ function boxPlanWhy(p: HoleBox, v: Opnd, ix: i32): string {
   const ok = match p.hbArm {
     "null" => v is OImm && r == ibNoValue
     "lit" => v is OImm
-    "pass" | "memberBox" | "retag" | "wideRetag" | "numRebox" | "narrowBox" => repNodeAt(r) is RBox || boxedNullable(r)
+    "pass" | "memberBox" => repNodeAt(r) is RBox || boxedNullable(r)
     "atomStr" => atomNullable(r)
     "atomAsStr" => repNodeAt(r) is RAtom
     "nulNiche" => refNullable(r) || strNullable(r)
@@ -13979,7 +13990,7 @@ function calleeResultTyAt(pos: i32, sr: i32): i32 {
 // `repTemp` at type `ty`, the delivery's own type whose rep is `dst`: a rep node hash-consed or
 // minted inside a recursive cycle can name another type first (`repTyOf`), one of another rep.
 function repTempTy(b: i32[], r: Rhs, ix: i32, dst: i32, ty0: i32): Opnd {
-  const ty = if ty0 >= 0 && repNodeOfTy(ty0) == dst { ty0 } else { repTyOf(dst) }
+  const ty = repLabelTy(ty0, dst)
   const t = irVarNew(ib, dst, ty, "temp", -1)
   irBNode(b, { lDst: t, lRhs: r }, ty, dst, ix)
   const o: Opnd = { ov: t }
@@ -18370,7 +18381,7 @@ function exprAt(b: i32[], ix: i32, cell: boolean): Opnd {
 function coerced(b: i32[], ix: i32, cell: boolean): Opnd {
   const ck = coerceKindAt(ix, ibFnIx)
   if ck == "recCopy" { return recCopied(b, ix, cell) }
-  if ck != "listCopy" && ck != "mapRetag" && ck != "mapUnbox" && ck != "fnClo" {
+  if ck != "listCopy" && ck != "mapUnbox" && ck != "fnClo" {
     return irBMiss("pre-path coercion " + ck)
   }
   if ck == "fnClo" && fnCloFeOf(ix) < 0 {
@@ -18389,11 +18400,7 @@ function coerced(b: i32[], ix: i32, cell: boolean): Opnd {
   ) {
     return irBMiss("pre-path coercion retag rep")
   }
-  const o = irBLetTempTy(b, { cvV: v, cvAt: ix }, ix, rep, ty)
-  if retagShadowIsOn() {
-    retagShadowHook(retagKey(o), retagOpTy(v), ix, ibFnIx)
-  }
-  return o
+  return irBLetTempTy(b, { cvV: v, cvAt: ix }, ix, rep, ty)
 }
 
 // The type coercion `ck` at `ix` delivers: a list copy's destination, a union of maps' one map
@@ -19174,7 +19181,9 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
         }
         // A result legacy stores as the destination's valtype (`repStoresAs`: a held closure, a
         // ref-element list) is left as it stands, as at an argument or a global.
-        if repStoresAs(rep, sr) { return irBLetTemp(b, rhs, ix, rep) }
+        // A union box is built at its callee's, whose type its tags are, and retagged where it is
+        // delivered (`unionRetagOf`).
+        if repStoresAs(rep, sr) && !heldAsBox(rep) { return irBLetTemp(b, rhs, ix, rep) }
         // Any other call is built at the callee's rep: legacy's direct call writes the value the
         // callee returns as it stands, and the call's consumer meets that rep.
         return irBLetTempTy(b, rhs, ix, sr, calleeResultTyAt(rhs.caCallee, sr))
@@ -19896,16 +19905,12 @@ function memberBoxTagOf(kr: i32, vr: i32): i32 {
       "obj" |
       "recCopy" |
       "recRep" |
-      "numRebox" |
-      "narrowBox" |
       "armLit" |
       "mapScalar" |
       "mapBox" |
       "map" |
       "nulMap" |
       "clo" |
-      "retag" |
-      "wideRetag" |
       "ladder" => -1
   }
 }
@@ -24317,8 +24322,11 @@ export function irConvert(
 ): Opnd {
   if ibMiss != "" { return v }
   const k = convertKindOf(v, dst, dstTy, at)
-  if k == CONVERT_AS_IS { return v }
-  if k == CONVERT_RETAG { return repTempTy(b, { rgV: v }, at, dst, dstTy) }
+  if k == CONVERT_AS_IS { return unionRetagged(b, v, retagOpTy(v), dst, dstTy, at) }
+  if k == CONVERT_RETAG {
+    const rv = repTempTy(b, { rgV: v }, at, dst, dstTy)
+    return unionRetagged(b, rv, retagOpTy(v), dst, dstTy, at)
+  }
   if k == CONVERT_NICHE { return nicheInto(b, v, dst, at) }
   if k == CONVERT_BOX { return boxTempIn(b, v, at, dst, -1, dstTy) }
   if k == CONVERT_ATOMSTR { return atomToStr(b, v, at, dst) }
@@ -24809,13 +24817,7 @@ function convertRetag(
     || recValRetagNoted(v, dst)
     || recNullFieldsNoted(src, dst)
     || nullRecRetagAt(src, dst, at)
-  return ok && (exprPrePathWhy(at, ibFnIx) == "" || boxTwinRetag(src, dst, at))
-}
-
-// Whether a box at node `at` whose coercion is a map twin's retag is the box at `dst` as it
-// stands: layout-twin maps share one tag (`mapSlotTag`), so the coercion moves no bits.
-function boxTwinRetag(src: i32, dst: i32, at: i32): boolean {
-  return boxRetag(src, dst) && coerceKindAt(at, ibFnIx) == "mapRetag"
+  return ok && exprPrePathWhy(at, ibFnIx) == ""
 }
 
 // Whether rep `src` is `dst` as it stands, a list (`listRetagHole`) or, with `clo`, any value
