@@ -14924,3 +14924,23 @@ check's freshness question all read it; storage stays FNREP's emit-time decision
 
 **Ruled by** the coordinator (2026-12-04, amended 2026-12-05 on the architecture review). The
 owner may overrule.
+
+## A keyed instance holds a function class only through its signature or its own writes (coordinator ruling, 2026-12-05) — FNREP-9
+
+FNREP holds a function place class at today's storage (`held-keyed`) when the class takes its reps
+from an elaboration key's signature. The hold covers two cases:
+- the class holds a keyed instance's parameter or result place;
+- a keyed instance wrote one of the class's slots.
+
+Any other place in a keyed unit, such as a local or a value passing through, no longer holds its
+class.
+
+- Why: the key fixes the reps of the instance's signature and of the slots the instance writes; no
+  re-type reaches either. A local inside the instance has no rep the key fixes. Holding it froze
+  every class that merely passed through a keyed unit.
+- Why the write clause: the first cut kept only the parameter and result places. The shadow then
+  reported a slot losing a member (`lost-slot`) in three programs. In each, a keyed instance wrote
+  the slot and plain code read it.
+- Adds no holder or delivery arm. The test is the one held reason, narrowed.
+
+**Ruled by** the coordinator (2026-12-05, on FNREP-9's measured prototype). The owner may overrule.

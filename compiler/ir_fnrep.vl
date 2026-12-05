@@ -359,6 +359,8 @@ let axReadRep: {[i32]: i32} = Map()
 let axReadTy: {[i32]: i32} = Map()
 // The container places a literal or copy creates: R2's allocation sites.
 export let sitePlace: i32[] = []
+// The slot places a keyed instance writes.
+let keyedWrite: i32[] = []
 let kidMerging = false
 // The slot accesses being walked, `axN` of them (two for a slot-to-slot move): slot place,
 // container, slot name, rep and type.
@@ -539,6 +541,7 @@ export function irFnrepReset() {
   axTwoK = Map()
   kidNames = []
   kidNameIx = Map()
+  keyedWrite = []
   sitePlace = []
   kidMerging = false
   copyFrom = -1
@@ -904,6 +907,7 @@ function writeKid(
   const sP = opPlace(fnPos, f, o)
   if !kidHolds(r, ty, sP) && !isTaggedId(o) { return 0 }
   const kp = kidPlace(c, k, key)
+  if fnPos >= 0 && elabKeyAtPos(fnPos) >= 0 { keyedWrite.push(kp) }
   if setFieldWrite { setKids.push(kp) }
   noteShape(kp, r, ty)
   if gFnrepShadow == 1 && !(repNodeAt(strip(r)) is RClosure) {
@@ -2993,6 +2997,9 @@ export function irFnrepRetype(): i32 {
   }
   const eqRoots: {[i32]: boolean} = Map()
   for e in eqPlaces { eqRoots[find(e)] = true }
+  // Classes a keyed instance wrote a slot of.
+  const keyedWriteRoots: {[i32]: boolean} = Map()
+  for kw in keyedWrite { keyedWriteRoots[find(kw)] = true }
   valueDecls = Map()
   for d in crDecl {
     if d >= 0 { valueDecls[d] = true }
@@ -3148,11 +3155,12 @@ export function irFnrepRetype(): i32 {
     }
     const nodes = retypeNodes(ps)
     // A keyed instance's parameters and result take their reps from its key's signature, which no
-    // re-type reaches; such a class keeps today's storage.
-    let keyed = false
+    // re-type reaches, and so does a slot that instance writes; such a class keeps today's storage.
+    let keyed = keyedWriteRoots[r] ?? false
     for q in ps {
       const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
-      if u >= 0 && elabKeyAtPos(u) >= 0 { keyed = true }
+      const kd = placeKind[q]
+      if u >= 0 && elabKeyAtPos(u) >= 0 && (kd == "p" || kd == "r") { keyed = true }
     }
     // A keyed field class that is a tag id today and stays one keeps the key's reps: each call
     // dispatches over the class's members (`flipArms`) at its own signature, so a member written

@@ -95,6 +95,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: mono's callback bake and the builder's constant-lambda call path choose Direct from the
   AST; removed by FNREP R2a.
 - A class with any place in a list element, map value or captured cell is held.
+- A class holding a keyed instance's parameter or result place, or a slot that instance writes,
+  is held, because the key fixes those reps; removed by FNREP R4, when keys read the decision.
 - A class with a member that has no instance at one of its call signatures is held, because
   instances are not yet demanded for the class's signatures.
 - No trap stub exists for a member and signature pair the checker never validated.

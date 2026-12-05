@@ -608,6 +608,10 @@ units that only direct calls reach, which the decision holds apart:
 | `held-result-callee` (retired) | was: a unit with a direct call that is another call's callee. The one-member flip dispatch now drops its callee after the arm's value ([D18391](inventory/D18391.md)) |
 | `held-result-hole` | a class with a hole member that also holds a parameter its unit annotates, or an annotated result some `return` builds from an expression: a hole member has no closure core at the declared signature ([D18402](inventory/D18402.md)); released by building that core |
 
+**R4d-3, narrowing `held-keyed` to a keyed unit's parameter or result place or its own slot
+writes: parked; closes with INST's shared-node step (B2/I3-1); lands together** (coordinator
+ruling, 2026-12-05). Alone it moves the classes to `held-shared-node` and decides none.
+
 The planned R4a-1, which made each return-expression kind deliver at the result's rep, was
 dropped as a separate change; its hazard is `held-result-return` (coordinator rulings,
 2026-12-03). The matrix found both last holds' cells (`census/r4a-result-holds.json`).
