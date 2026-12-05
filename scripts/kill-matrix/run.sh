@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The kill matrix: build broken compilers and record which gate checks catch each one.
 # docs/internals/testing-strategy.md is what it is for and how to read it.
+# Kind: harness
 #
 #   scripts/kill-matrix/run.sh [--out DIR] [--first-red] [MUTANT...]
 #

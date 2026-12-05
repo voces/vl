@@ -2,6 +2,7 @@
 # The function-value generator's run: scripts/oracle/gen_fnval.ts writes its set, `vl run --batch`
 # compiles and runs it, the oracle grades it, and fnval_report.ts groups what does not agree by axis
 # tuple.
+# Kind: harness
 #
 #   scripts/oracle/fnval-check.sh [--gen fnval|inst] [--set pairwise|all|none] [--compose N]
 #                                 [--seed S] [--keep DIR] [--gate] [--write-baseline] [--nightly]
@@ -10,7 +11,7 @@
 # gen_fnval.ts (function values), against its own baseline, scripts/oracle/inst-baseline.txt; it
 # has no `--compose`. `--gen typed` runs scripts/oracle/gen_typed.ts (the recursive, type-directed
 # generator): its pinned set is `--count` cells of each seed in TYPED_SEEDS (default "1 2 3",
-# 50 each); with `--seed S` it writes `--count` cells of that seed alone. A failing typed cell
+# 200 each); with `--seed S` it writes `--count` cells of that seed alone. A failing typed cell
 # reduces with scripts/oracle/minimise_typed.ts.
 #
 # Without `--gate` it reports and exits 0. `--gate` is the gate.sh row, rep-fuzz-check.sh's
@@ -38,7 +39,7 @@ GEN=fnval
 COMPOSE=0
 GSEED=1
 GSEED_SET=0
-COUNT=50
+COUNT=200
 while [ $# -gt 0 ]; do
   case "$1" in
     --set) SET="$2"; shift 2 ;;

@@ -4,6 +4,7 @@
 // delivery's node), how many writes, in how many programs, and one program that shows it.
 // `--control` also counts writes outside a delivery question, which must be non-empty: it proves
 // the hook fires.
+// Kind: census
 //
 //   deno run -A scripts/pin-guard-census.ts [--control] [--seed S] [--shard k/n] [--json] ROOT...
 
