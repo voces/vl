@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Hand a green master CI run's proven seed to publish-seed.yml, so the publish does not rebuild,
 # re-optimize and re-grade bytes that CI already proved and graded on the same commit.
+# Kind: ci
 #
 #   scripts/ci-published-seed.sh pack                    (ci.yml `seed`, master push, after the ladder)
 #   scripts/ci-published-seed.sh fetch <run id> <name>   (publish-seed.yml, the run that triggered it)

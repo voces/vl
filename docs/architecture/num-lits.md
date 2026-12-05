@@ -1,0 +1,104 @@
+# Numeric literals and constants (`num-lits`)
+
+[Architecture](README.md) › `num-lits`
+
+**Status:** partial
+
+**Invariant.** A numeric literal or constant tree is evaluated exactly and rounded once, at the
+width of its use, and the three lossless widenings (`i32`→`i64`, `i32`→`f64`, `f32`→`f64`) are
+the only implicit numeric conversions.
+
+## How it works
+
+Three facts are decided at check time, in this order, and the emitter only renders their result.
+
+**1. A literal binding's type.** An un-annotated `let` or `const` bound to a literal takes its
+type from its uses (spec T2.4–T2.5). The checker records one candidate row per such binding and
+one constraint per typed use: a delivery into a typed parameter, field, element, return or store,
+and edges between bindings that flow into one another. `lbiSolveOne` picks the type from the
+rows through the literal-binding lattice in `check_num_lits.vl` (`lbiChoose`: the join of the
+typed uses, else the meet of the destinations, else the narrowest type the rows need).
+`lbiApplyPins` writes each solved type back as the declaration's annotation, and the program is
+checked again as if the author had written it.
+
+**2. A constant tree's value.** A literal, or an operator tree whose leaves are literals or
+folded constants, is evaluated in exact arithmetic (`const_exact.vl`): integers as arbitrary
+precision limbs, floats as the exact fraction each double is, each float operation rounded as
+IEEE-754 rounds it. `cexTryFold` rewrites a foldable tree in place into the literal of its value,
+or reports the check error the value carries (overflow, division by zero, a non-whole value at
+an integer). A tree the fold cannot decide without a width (radix bit patterns, `~`, a
+width-dependent shift, a float past the double range) is kept whole (`cexKeepWhole`) and computed
+at the width it is read at.
+
+**3. Admission at the destination.** `cexDeliver` asks whether the destination type holds the
+constant exactly: an integer that does not fit, or a float constant at an integer, is refused
+naming the value; a whole float constant delivered to an integer becomes that integer. For
+`f32`, a decimal-point literal is typed `f32` from birth and rounded once at 24 bits; an integer
+literal is admitted only when `f32` holds it exactly (`isF32AdoptingLitExpr`,
+`intLexemeIsExactF32`), so `16777217` is refused rather than silently changed. A float tree
+whose destination is `f32` is re-evaluated in `f32` arithmetic where it stands, not folded as a
+double and rounded again.
+
+**Implicit conversion.** Between non-literal values, `numWidensName` is the lattice: the three
+lossless edges plus identity. Mixed arithmetic widens the narrower operand to the wider
+(`mixesNumeric`); every other numeric conversion is an explicit `as`. The emitter inserts the
+convert at the boundary the checker typed and writes float bit patterns through `ieeeBytes`
+from the folded literal's text, so no second rounding happens in codegen.
+
+## Interface
+
+- **Producers** (write the fact): `compiler/check_num_lit_state.vl:lbiSolveOne` and
+  `compiler/check_num_lit_state.vl:lbiApplyPins` (a binding's type),
+  `compiler/check_fit_rules.vl:cexTryFold` (a tree's folded value),
+  `compiler/check_fit_rules.vl:cexDeliver` (admission at a width).
+- **Readers** (consume it): the assignability and call checks through
+  `compiler/check_ty_relate.vl:numWidens`; the emitter's literal writers in
+  `compiler/emit_bignum.vl`; the oracle, which reads the solved adoptions as a checker-sourced
+  fact (see [`oracle`](oracle.md)).
+
+## Entry points
+
+- `compiler/const_exact.vl:cexOfLexeme`: the exact value of one literal lexeme.
+- `compiler/check_num_lit_state.vl:cexEvalAt`: the exact value of a constant tree.
+- `compiler/check_fit_rules.vl:cexTryFold`: fold a tree in place, or report its error.
+- `compiler/check_fit_rules.vl:cexDeliver`: refuse or convert a constant at its destination type.
+- `compiler/check_num_lits.vl:lbiChoose`: the lattice rule that types a literal binding from its rows.
+- `compiler/check_num_lits.vl:isF32AdoptingLitExpr`: the one predicate every `f32` literal grant asks.
+- `compiler/check_ty_relate.vl:numWidensName`: the implicit widening lattice.
+- `compiler/emit_bignum.vl:intLexemeIsExactF32`: whether `f32` holds an integer lexeme exactly.
+
+## How it is checked
+
+- `scripts/oracle/gen.ts` generates well-typed programs over arithmetic, mixed widths, casts and
+  constant folding; `scripts/oracle/fuzz.sh --gen arith` grades them against the oracle's
+  definitional arithmetic.
+- `scripts/oracle/radix-float-grid.ts` is the acceptance grid for a radix literal in a float
+  context, one program per literal and position.
+- `node scripts/oracle/oracle.ts cases --check-adoptions` (a `scripts/gate.sh` row) checks the
+  literal-binding adoptions the oracle reads against the compiler.
+- `tests/cases/numerics/` pins exact constant arithmetic, overflow refusals and `f32` literal
+  positions.
+
+## Prevents by construction
+
+A constant whose printed value depends on the order the compiler folded, rounded and widened it.
+
+## Status and gaps
+
+Partial: literals and literal-spelled trees meet the invariant; two paths still round a tree at
+the wrong width.
+
+- A named constant's tree is folded as a double and rounded again at `f32`: the `f32`
+  re-evaluation covers literal-spelled trees only, not a tree reached through a `const` name.
+- A radix tree's width is fixed when a generic template is checked rather than per instance, so
+  an instance at another width reads the template's bit pattern (where `num-lits` meets
+  [`inst`](inst/README.md)).
+- The record- and list-copy fit rule (`compiler/check_fit_rules.vl:recNumWidens`) keeps its own
+  widening edge list instead of reading `numWidensName`, so the lattice has two producers.
+
+## Detail
+
+Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
+- f32 literals: from `docs/internals/contextual-f32-literals-design.md`
+- determinism: from `docs/internals/numeric-determinism-rulings.md`
+- numeric types: from `docs/internals/selfhost-numeric-types-design.md`
