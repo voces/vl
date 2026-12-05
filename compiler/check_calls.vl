@@ -1,5 +1,11 @@
 import { demangleName } from "./check_suggest"
-import { argMismatchErr } from "./check_mismatch"
+import {
+  KIND_LIST,
+  argMismatchErr,
+  argMismatchErrAt,
+  explainKind,
+  posArg,
+} from "./check_mismatch"
 import { paramSolveProbe } from "./check_exp_obs"
 import { tpArmWriteClash, tpArmWriteTy } from "./check_tp_arm_writes"
 import { nodeLineOf } from "./check_capture_loss"
@@ -197,7 +203,6 @@ import {
   stampsHeld,
   stampsHeldSet,
 } from "./check_elab_cap"
-import { strLitRecvTy } from "./check_builtin_methods"
 import { builtinMethodNamesOf } from "./check_callee"
 import {
   coalDefHole,
@@ -586,6 +591,7 @@ import {
   nestParentOf,
   nomNameOfTy,
   objFieldType,
+  strLitRecvTy,
   tvSlotBound,
   tyArrayElemIx,
   tyAt,
@@ -937,7 +943,7 @@ function bitcastCallTy(name: string, n: Call, ix: i32) {
   } else {
     const got = checkNodeHook(args[0])
     if !assignableExpr(args[0], got, want) {
-      tErr(name + " expects " + tyToStr(want) + ", got " + tyToStr(got), ix)
+      argMismatchErrAt(1, args[0], got, want, ix)
     }
   }
   return bitcastRetTy(name)
@@ -998,10 +1004,7 @@ function numIntrCallTy(name: string, n: Call, ix: i32) {
   let j = 0
   while j < liveIxs.length {
     if !assignableExpr(liveIxs[j], argTys[j], width) {
-      tErr(
-        name + " expects " + tyToStr(width) + ", got " + tyToStr(argTys[j]),
-        ix,
-      )
+      argMismatchErrAt(j + 1, liveIxs[j], argTys[j], width, ix)
     }
     j = j + 1
   }
@@ -1100,7 +1103,7 @@ function checkBuiltinIdentCall(n: Call, ix: i32, cfn: Ident): i32 {
     } else {
       const f0 = checkNodeHook(fargs[0])
       if !assignable(f0, TY_I32) {
-        tErr("fromCodePoint expects an i32, got " + tyToStr(f0), ix)
+        argMismatchErrAt(1, fargs[0], f0, TY_I32, ix)
       }
     }
     return TY_STR
@@ -1128,7 +1131,7 @@ function checkBuiltinIdentCall(n: Call, ix: i32, cfn: Ident): i32 {
     }
     const anLen = checkNodeHook(anArgs[0])
     if !assignable(anLen, TY_I32) {
-      tErr("__array_new__ expects an i32 length, got " + tyToStr(anLen), ix)
+      argMismatchErrAt(1, anArgs[0], anLen, TY_I32, ix)
     }
     const anFill = checkNodeHook(anArgs[1])
     // A scalar, string or `null` fill is built at the union or nullable element its destination
@@ -1153,10 +1156,7 @@ function checkBuiltinIdentCall(n: Call, ix: i32, cfn: Ident): i32 {
     } else if n.callArgs.length == 1 {
       const trapMsgTy = checkNodeHook(n.callArgs[0])
       if !assignable(trapMsgTy, TY_STR) {
-        tErr(
-          "__trap__ takes an optional string message, got " + tyToStr(trapMsgTy),
-          ix,
-        )
+        argMismatchErrAt(1, n.callArgs[0], trapMsgTy, TY_STR, ix)
       }
     }
     return TY_NEVER
@@ -1245,7 +1245,7 @@ function checkFromCodePointsCall(n: Call, ix: i32): i32 {
       }
       if p0t is TyErr { pOk = true }
     }
-    if !pOk { tErr("fromCodePoints expects an i32[], got " + tyToStr(p0), ix) }
+    if !pOk { argMismatchErrAt(1, pargs[0], p0, mkArrayTy(TY_I32), ix) }
   }
   return TY_STR
 }
@@ -1264,13 +1264,13 @@ function checkStrFromBytesCall(n: Call, ix: i32): i32 {
   }
   const sbSrc = checkNodeHook(sbArgs[0])
   if !assignable(sbSrc, mkArrayTy(TY_U8)) {
-    tErr("__str_from_bytes__ expects a u8[] source, got " + tyToStr(sbSrc), ix)
+    argMismatchErrAt(1, sbArgs[0], sbSrc, mkArrayTy(TY_U8), ix)
   }
   let sbI = 1
   while sbI < 3 {
     const sbT = checkNodeHook(sbArgs[sbI])
     if !assignable(sbT, TY_I32) {
-      tErr("__str_from_bytes__ expects an i32 bound, got " + tyToStr(sbT), ix)
+      argMismatchErrAt(sbI + 1, sbArgs[sbI], sbT, TY_I32, ix)
     }
     sbI = sbI + 1
   }
@@ -1291,10 +1291,7 @@ function checkArrayNewDefaultCall(n: Call, ix: i32): i32 {
   } else {
     const adLen = checkNodeHook(adArgs[0])
     if !assignable(adLen, TY_I32) {
-      tErr(
-        "__array_new_default__ expects an i32 length, got " + tyToStr(adLen),
-        ix,
-      )
+      argMismatchErrAt(1, adArgs[0], adLen, TY_I32, ix)
     }
   }
   const adTy = mkArrayTy(TY_OPEN)
@@ -1327,10 +1324,12 @@ function checkArrayCopyCall(n: Call, ix: i32): i32 {
         if acTy is TyArray { acOk = true }
         if acTy is TyErr { acOk = true }
       }
-      if !acOk { tErr("__array_copy__ expects a T[], got " + tyToStr(acT), ix) }
+      if !acOk {
+        tErr(explainKind(posArg(acI + 1), acArgs[acI], acT, KIND_LIST, ""), ix)
+      }
     } else {
       if !assignable(acT, TY_I32) {
-        tErr("__array_copy__ expects an i32, got " + tyToStr(acT), ix)
+        argMismatchErrAt(acI + 1, acArgs[acI], acT, TY_I32, ix)
       }
     }
     acI = acI + 1
