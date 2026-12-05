@@ -1,5 +1,8 @@
 # Orchestration reset, 2026-12-05
 
+> **History.** The live procedure is [`lane-brief.md`](lane-brief.md) (lanes) and
+> [`coordinator.md`](coordinator.md) (the coordinator); this page is kept for its reasoning.
+
 A new coordinator took over at master `19279bfe` with 14 PRs open and no lane running. This page is
 the retro on 2026-12-02 to 12-05 and the proposals that follow from it.
 

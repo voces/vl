@@ -28,7 +28,9 @@ two clauses:
 
 Each mechanism below holds part of that goal as an invariant. **Every defect is a hole in a
 mechanism's invariant; its inventory row names the primary one** (its `Mechanism:` line). A defect
-that fits no mechanism proposes one in [`proposals/`](proposals/README.md).
+that fits no mechanism proposes one in [`proposals/`](proposals/README.md). The right behaviour
+comes from the language spec first: a defect the spec does not decide gets its rule there before
+the page is widened, and the fix follows the widened page, not the row.
 
 ## 2. The pipeline
 
