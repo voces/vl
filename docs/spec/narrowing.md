@@ -3,9 +3,9 @@
 A test such as `x != null` or `x is T` gives `x` a narrower type in the code that runs only
 when the test held, and in the code that runs only when it failed. This chapter says which
 tests narrow, where the narrower type holds, and what ends it. The `is` operator itself is
-in [types.md](types.md) §T3.4, and the `match` arm types in [statements.md](statements.md)
-§S7.4. A `match` narrows its scrutinee in each arm as that section says. VL has no `?:`
-conditional operator; an `if` with an `else` is an expression and narrows as N3.1 says.
+in [types.md](types.md) [§T3.4](types.md#t3-4), and the `match` arm types in [statements.md](statements.md)
+[§S7.4](statements.md#s7-4). A `match` narrows its scrutinee in each arm as that section says. VL has no `?:`
+conditional operator; an `if` with an `else` is an expression and narrows as [N3.1](#n3-1) says.
 
 ```vl
 function f(x: i32 | null): i32 {
@@ -14,9 +14,9 @@ function f(x: i32 | null): i32 {
 print(f(5))   // prints 5
 ```
 
-## N1. Places
+## <a id="n1"></a>N1. Places
 
-**N1.1** A narrowing is a fact about a place. A place is a binding's name, a field path
+<a id="n1-1"></a>**N1.1** A narrowing is a fact about a place. A place is a binding's name, a field path
 built on one (`o.v`, `a.b.c`), or a list element at a literal index (`xs[0]`). An element
 at a computed index, `xs[i]`, is not a place and does not narrow.
 
@@ -36,12 +36,12 @@ function f(xs: (i32 | null)[], i: i32): i32 {
 }
 ```
 
-**N1.2** A narrowing changes the type a place READS at. It never changes what the place
-accepts: a write is checked against the declared type (N4.1).
+<a id="n1-2"></a>**N1.2** A narrowing changes the type a place READS at. It never changes what the place
+accepts: a write is checked against the declared type ([N4.1](#n4-1)).
 
-## N2. Tests that narrow
+## <a id="n2"></a>N2. Tests that narrow
 
-**N2.1** `x != null` narrows `x` to its type without `null` where the test holds, and to
+<a id="n2-1"></a>**N2.1** `x != null` narrows `x` to its type without `null` where the test holds, and to
 `null` where it fails. `x == null` is the same test reversed.
 
 ```vl
@@ -52,7 +52,7 @@ function len(s: string | null): i32 {
 print(len("abc"))   // prints 3
 ```
 
-**N2.2** `x is T` narrows `x` to the members of its type that fit `T` where the test holds,
+<a id="n2-2"></a>**N2.2** `x is T` narrows `x` to the members of its type that fit `T` where the test holds,
 and to the members left over where it fails. `x !is T` is the same test reversed.
 
 ```vl
@@ -75,7 +75,7 @@ const a: A = { x: 1 }
 print(f(a))   // prints B
 ```
 
-> Ruling: owner 2026-10-10 (A), DECISIONS.md §"`is` tests whether the value fits the type"
+> Ruling: owner 2026-10-10 (A), [DECISIONS.md §"`is` tests whether the value fits the type"](../../DECISIONS.md#is-tests-whether-the-value-fits-the-type-owner-ruling-a-2026-10-10--d3885)
 > (D3885).
 
 > Status: when `x`'s declared type is a single record type `A`, or `A | null`, and `T` is
@@ -83,7 +83,7 @@ print(f(a))   // prints B
 > reads `x.x` at `1 | 2` while it holds `7` (D4058). When `T` contains `x`'s declared
 > type, so that the test always holds, it is refused as one that "can never match" (D4062).
 
-**N2.3** `x is L`, for a literal or a union of literals `L`, narrows a literal union the same
+<a id="n2-3"></a>**N2.3** `x is L`, for a literal or a union of literals `L`, narrows a literal union the same
 way. A compare `x == L` against one literal narrows exactly as `x is L` does, and `x != L` as
 its negation.
 
@@ -97,13 +97,13 @@ function f(k: K): string {
 print(f("c"))   // prints c
 ```
 
-> Ruling: owner 2026-10-12 (Q10 (a)), DECISIONS.md §"`x == L` narrows a literal union as
-> `x is L` does". The narrowing covers the then-branch, the else-branch, the fall-through
+> Ruling: owner 2026-10-12 (Q10 (a)), [DECISIONS.md §"`x == L` narrows a literal union as
+> `x is L` does"](../../DECISIONS.md#x--l-narrows-a-literal-union-as-x-is-l-does-q10-a-owner-ruling-2026-10-12--d4059). The narrowing covers the then-branch, the else-branch, the fall-through
 > after an exiting guard, and `!=` reversed, and composes under `&&`, `||` and `!` wherever
 > `is` does. As with `is`, a later compare or `match` arm naming a member narrowed away is
 > refused (D4059).
 
-**N2.4** A compare of a record's literal-typed field with a literal, `c.kind == "m"`, narrows
+<a id="n2-4"></a>**N2.4** A compare of a record's literal-typed field with a literal, `c.kind == "m"`, narrows
 `c` to the members of its union whose field can hold that literal.
 
 ```vl
@@ -116,7 +116,7 @@ function f(c: M | Q): i32 {
 print(f({ kind: "m", x: 6 }))   // prints 6
 ```
 
-**N2.5** `!` swaps where a test's facts hold. `a && b` checks and runs `b` with `a`'s facts,
+<a id="n2-5"></a>**N2.5** `!` swaps where a test's facts hold. `a && b` checks and runs `b` with `a`'s facts,
 and holds the facts of both where it is true. `a || b` checks and runs `b` with the facts of
 `a` failing, and holds the facts of both failing where it is false.
 
@@ -137,7 +137,7 @@ function f(a: i32 | null, b: i32 | null): i32 {
 print(f(2, 3))   // prints 5
 ```
 
-**N2.6** `x?.y is T` narrows `x` to non-null and `x.y` to `T` where it holds. `x?.y != null`
+<a id="n2-6"></a>**N2.6** `x?.y is T` narrows `x` to non-null and `x.y` to `T` where it holds. `x?.y != null`
 narrows `x` to non-null and `x.y` to its type without `null`.
 
 ```vl
@@ -158,7 +158,7 @@ function f(x: I | null): i32 {
 print(f({ y: 4 }))   // prints 5
 ```
 
-**N2.7** Inside a generic function, `y is T` tests against the type `T` is instantiated at.
+<a id="n2-7"></a>**N2.7** Inside a generic function, `y is T` tests against the type `T` is instantiated at.
 
 ```vl
 function pick<T>(x: T, y: T | null): T {
@@ -169,14 +169,14 @@ print(pick(1, null))   // prints 1
 print(pick(1, 5))      // prints 5
 ```
 
-## N3. Where a fact holds
+## <a id="n3"></a>N3. Where a fact holds
 
-**N3.1** A test's facts hold in the branch that runs when the test held, and its reversed
+<a id="n3-1"></a>**N3.1** A test's facts hold in the branch that runs when the test held, and its reversed
 facts in the `else` branch. The test of an `else if` starts from the facts of the tests
 before it failing.
 
-**N3.2** When a branch always exits, by `return`, `break`, `continue` or a call that never
-returns (statements.md §S8.2), the facts of the other branch hold after the `if`, to the end
+<a id="n3-2"></a>**N3.2** When a branch always exits, by `return`, `break`, `continue` or a call that never
+returns ([statements.md §S8.2](statements.md#s8-2)), the facts of the other branch hold after the `if`, to the end
 of the enclosing block. Successive guards add up.
 
 ```vl
@@ -201,7 +201,7 @@ for x in xs {
 print(t)   // prints 4
 ```
 
-**N3.3** A `while` condition's facts hold in its body, and are tested again before every
+<a id="n3-3"></a>**N3.3** A `while` condition's facts hold in its body, and are tested again before every
 iteration.
 
 ```vl
@@ -214,7 +214,7 @@ print(y)
 // prints 4, true
 ```
 
-**N3.4** A chain of `if` and `else if` whose tests leave the tested place no member has no
+<a id="n3-4"></a>**N3.4** A chain of `if` and `else if` whose tests leave the tested place no member has no
 path past its last branch. A function may end in such a chain without a final value.
 
 ```vl
@@ -226,7 +226,7 @@ function f(u: A | B): i32 {
 print(f({ kind: "a", n: 3 }))   // prints 3
 ```
 
-**N3.5** Inside `if k.length > 0` or `while k.length > 0` (also `!= 0`, `>= 1` and
+<a id="n3-5"></a>**N3.5** Inside `if k.length > 0` or `while k.length > 0` (also `!= 0`, `>= 1` and
 `0 < k.length`), the first `k.pop()` has the element type, not `T | null`. A second pop, or
 any call that may change `k`, ends that fact.
 
@@ -238,12 +238,12 @@ function f(k: i32[]): i32 {
 print(f([4]))   // prints 5
 ```
 
-> Ruling: owner on sunpa SP-008 (A), DECISIONS.md §"Flow narrowing: per-path facts meet at
-> joins", "A `.length` test proves the next pop" (D3558).
+> Ruling: owner on sunpa SP-008 (A), [DECISIONS.md §"Flow narrowing: per-path facts meet at
+> joins"](../../DECISIONS.md#flow-narrowing-per-path-facts-meet-at-joins-owner-ruling-2026-09-29--plumb-pl-064-d3285), "A `.length` test proves the next pop" (D3558).
 
-## N4. Writes
+## <a id="n4"></a>N4. Writes
 
-**N4.1** A write to a narrowed place is checked against the place's declared type. It then
+<a id="n4-1"></a>**N4.1** A write to a narrowed place is checked against the place's declared type. It then
 narrows the place to the type of the value written, for the reads after it. A write of a
 value the declared type does not admit is refused, and the message names the declared type.
 
@@ -264,7 +264,7 @@ if x is i64 {
 }
 ```
 
-**N4.2** After an `if`, a place reads at the join of the types each path through the `if`
+<a id="n4-2"></a>**N4.2** After an `if`, a place reads at the join of the types each path through the `if`
 left it at. A path that always exits contributes nothing. An `if` with no `else` has a path
 that skips its branch, and that path keeps the place as it was before the `if`.
 
@@ -288,13 +288,13 @@ function f(c: boolean): boolean {
 }
 ```
 
-> Ruling: owner 2026-09-29, DECISIONS.md §"Flow narrowing: per-path facts meet at joins"
+> Ruling: owner 2026-09-29, [DECISIONS.md §"Flow narrowing: per-path facts meet at joins"](../../DECISIONS.md#flow-narrowing-per-path-facts-meet-at-joins-owner-ruling-2026-09-29--plumb-pl-064-d3285)
 > (plumb PL-064, D3285). Joins at `match`, `&&`, `||` and loops are later slices of the
 > same ruling.
 
-## N5. What ends a fact
+## <a id="n5"></a>N5. What ends a fact
 
-**N5.1** A call ends a fact about a place when a function that writes the place may run
+<a id="n5-1"></a>**N5.1** A call ends a fact about a place when a function that writes the place may run
 during it. Such a function is a closure that assigns the place, a function that calls one,
 or, for a module binding or a field, any function that writes it. A call that cannot reach
 such a function keeps the fact. Code after the call reads the place at its declared type
@@ -359,10 +359,10 @@ print(f())   // prints 2
 
 A read later in the same statement as such a call is refused.
 
-> Ruling: owner 2026-09-25 (a), DECISIONS.md §"A call that may reassign a narrowed binding
-> ends the narrowing" (D2390).
+> Ruling: owner 2026-09-25 (a), [DECISIONS.md §"A call that may reassign a narrowed binding
+> ends the narrowing"](../../DECISIONS.md#a-call-that-may-reassign-a-narrowed-binding-ends-the-narrowing-owner-ruling-2026-09-25--d2390) (D2390).
 
-**N5.2** Inside a loop, a fact from outside the loop that a write in the loop may falsify is
+<a id="n5-2"></a>**N5.2** Inside a loop, a fact from outside the loop that a write in the loop may falsify is
 refused at its reads, since a read before the write runs again after it. A test inside the
 loop narrows each iteration.
 
@@ -381,7 +381,7 @@ function f(x: i32 | null): i32 {
 }
 ```
 
-**N5.3** A closure keeps the facts it captured only while it is used locally by name. A
+<a id="n5-3"></a>**N5.3** A closure keeps the facts it captured only while it is used locally by name. A
 closure that escapes, by being returned, stored, or passed to a function, loses every
 captured fact about a field path, and every captured fact about a name assigned anywhere.
 
@@ -407,8 +407,8 @@ function f(o: O): () => i32 {
 }
 ```
 
-> Ruling: owner 2026-09-25 (a), DECISIONS.md §"A call that may reassign a narrowed binding
-> ends the narrowing", "An escaping closure loses what it captured" (D2407).
+> Ruling: owner 2026-09-25 (a), [DECISIONS.md §"A call that may reassign a narrowed binding
+> ends the narrowing"](../../DECISIONS.md#a-call-that-may-reassign-a-narrowed-binding-ends-the-narrowing-owner-ruling-2026-09-25--d2390), "An escaping closure loses what it captured" (D2407).
 
 > Status: without the `: i32` annotation, the escaping lambda above is reported with two
 > more errors, which name `<error>` and `''` (D4060).
