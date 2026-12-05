@@ -1,18 +1,20 @@
-// The distilled corpus's files: the one-object-per-line cellmaps (`baseline.jsonl`,
-// `expected.jsonl`), the index that gives every cell on disk a row, and the text,
+// The distilled corpus's files: the per-cell cellmap directories (`baseline.d/`, `expected.d/`,
+// one `<cell>.json` each), the index that gives every cell on disk a row, and the text,
 // process and JSON helpers the corpus tools read and write them with.
 // Kind: lib
 //
 //     import { audit, complaint, dumpCells, loadCells } from "../../lib/corpus"
 //
 // Paths resolve against the working directory, so a caller runs from the checkout root.
-// A cellmap is written sorted by cell with `cell` first, so one changed cell is one line.
+// A cellmap is a directory (a path ending `.d`, one `<cell>.json` per cell, so two PRs that touch
+// different cells touch different files) or one object per line in a file, sorted by cell with
+// `cell` first.
 
-import { IoError, listDir, readFile, writeTextFile } from "std:fs"
+import { IoError, ensureDir, listDir, readFile, writeTextFile } from "std:fs"
 import { runProgram } from "std:process"
 import { decodeUtf8Lossy } from "std:utf8"
 import { toString } from "std:fmt"
-import { join, split, startsWith } from "std:str"
+import { endsWith, join, split, startsWith } from "std:str"
 import { Json, JsonError, parseJson } from "std:json"
 import {
   JsonMap,
@@ -32,7 +34,7 @@ const HERE = "scripts/silent-sweep/distilled"
 const INDEX_VL = "vl run scripts/silent-sweep/distilled/index.vl --"
 const REDISTIL_VL = "vl run scripts/silent-sweep/distilled/redistil.vl"
 
-// One `expected.jsonl` row: the census block and how many census cells it stands for.
+// One `expected.d` row: the census block and how many census cells it stands for.
 export type Idx = { block: string, represents: i32 }
 
 // ── text helpers: the parts of Python's `str` this file reads with ──────────────────
@@ -232,38 +234,105 @@ export function dumpJson(v: Json): string {
   return "[" + join(items, ", ") + "]"
 }
 
-// A cellmap file read back: every non-blank line one object, keyed by its `cell`.
+// Whether `path` names a per-cell directory rather than a one-line-per-cell file.
+function isCellDir(path: string): boolean { return endsWith(path, ".d") }
+
+// One cell's row as a JSON object on one line: `cell` first, the other keys sorted.
+function cellLine(c: string, rec: JsonMap): string {
+  const keys: string[] = []
+  for k in rec.keys() {
+    if k != "cell" { keys.push(k) }
+  }
+  const parts = ["\"cell\": " + jsonStr(c)]
+  for k in sortStrings(keys) {
+    parts.push(jsonStr(k) + ": " + dumpJson(rec[k] ?? null))
+  }
+  return "{" + join(parts, ", ") + "}\n"
+}
+
+// The `<cell>.json` names of cellmap directory `dir`, in cell order.
+export function cellFileNames(dir: string): string[] {
+  const names = listDir(dir)
+  if names is IoError {
+    die("corpus: cannot list \{dir} (\{names.msg})", 1)
+    return []
+  }
+  const out: string[] = []
+  for n in names {
+    if n.length > 5 && !startsWith(n, ".") && endsWith(n, ".json") {
+      out.push(n.slice(0, n.length - 5))
+    }
+  }
+  const sorted: string[] = []
+  for c in sortStrings(out) { sorted.push(c + ".json") }
+  return sorted
+}
+
+// A cellmap read back: every object keyed by its `cell`, from each line of a file or each
+// `<cell>.json` of a directory.
 export function loadCells(path: string): Map<string, JsonMap> {
   const out: Map<string, JsonMap> = Map()
-  for line in readText(path).split("\n") {
-    if stripWs(line) == "" { continue }
-    const rec = parseOrDie(line, path)
-    if rec is JsonMap {
-      out[strField(rec, "cell")] = rec
-    } else {
-      die("corpus: a line of \{path} is not an object", 1)
+  const dir = isCellDir(path)
+  const srcs: string[] = []
+  if dir {
+    for n in cellFileNames(path) { srcs.push(path + "/" + n) }
+  } else {
+    srcs.push(path)
+  }
+  for src in srcs {
+    for line in readText(src).split("\n") {
+      if stripWs(line) == "" { continue }
+      const rec = parseOrDie(line, src)
+      if rec is JsonMap {
+        out[strField(rec, "cell")] = rec
+      } else {
+        die("corpus: a line of \{src} is not an object", 1)
+      }
     }
   }
   return out
 }
 
-// A cellmap file written: sorted by cell, `cell` first and the other keys sorted.
+function removeFiles(files: string[]) {
+  const args = ["-f"]
+  for f in files { args.push(f) }
+  spawn("rm", args)
+}
+
+// A cellmap written: a file sorted by cell, or a directory with one `<cell>.json` per cell,
+// rewritten only where its text changed and with a stale file removed.
 export function dumpCells(path: string, cells: Map<string, JsonMap>) {
-  const lines: string[] = []
-  for c in sortStrings(cells.keys()) {
+  if !isCellDir(path) {
+    const lines: string[] = []
+    for c in sortStrings(cells.keys()) {
+      const rec = cells[c]
+      if rec == null { continue }
+      lines.push(cellLine(c, rec))
+    }
+    writeText(path, join(lines, ""))
+    return
+  }
+  const mk = ensureDir(path)
+  if mk != null { die("corpus: cannot create \{path} (\{mk.msg})", 1) }
+  const want: Map<string, boolean> = Map()
+  for c in cells.keys() {
     const rec = cells[c]
     if rec == null { continue }
-    const keys: string[] = []
-    for k in rec.keys() {
-      if k != "cell" { keys.push(k) }
-    }
-    const parts = ["\"cell\": " + jsonStr(c)]
-    for k in sortStrings(keys) {
-      parts.push(jsonStr(k) + ": " + dumpJson(rec[k] ?? null))
-    }
-    lines.push("{" + join(parts, ", ") + "}\n")
+    const f = path + "/" + c + ".json"
+    want[c + ".json"] = true
+    const line = cellLine(c, rec)
+    if exists(f) && readText(f) == line { continue }
+    writeText(f, line)
   }
-  writeText(path, join(lines, ""))
+  let stale: string[] = []
+  for n in cellFileNames(path) {
+    if !want.has(n) { stale.push(path + "/" + n) }
+    if stale.length >= 500 {
+      removeFiles(stale)
+      stale = []
+    }
+  }
+  if stale.length > 0 { removeFiles(stale) }
 }
 
 export function idxOf(rec: JsonMap): Idx {
@@ -273,7 +342,7 @@ export function idxOf(rec: JsonMap): Idx {
   }
 }
 
-// ── the corpus index: `expected.jsonl`, one row per cell on disk ─────────────────────
+// ── the corpus index: `expected.d`, one row per cell on disk ─────────────────────
 
 const DERIVED = ["A", "B", "C", "D", "E"]
 
@@ -293,13 +362,17 @@ export type Gaps = {
   unbacked: string[],
 }
 
+// The curated sets with provenance: one `named/sources.d/<set>.txt` each.
 function sourceNames(): Map<string, boolean> {
   const out: Map<string, boolean> = Map()
-  const path = HERE + "/named/sources.json"
-  if !exists(path) { return out }
-  const j = parseOrDie(readText(path), path)
-  if j is JsonMap {
-    for k in j.keys() { out[k] = true }
+  const dir = HERE + "/named/sources.d"
+  if !isDir(dir) { return out }
+  const names = listDir(dir)
+  if names is IoError { return out }
+  for n in names {
+    if n.length > 4 && !startsWith(n, ".") && endsWith(n, ".txt") {
+      out[n.slice(0, n.length - 4)] = true
+    }
   }
   return out
 }
@@ -364,7 +437,7 @@ export function diskCells(): Map<string, boolean> {
 }
 
 export function audit(): Gaps {
-  const idx = loadCells(HERE + "/expected.jsonl")
+  const idx = loadCells(HERE + "/expected.d")
   const disk = diskCells()
   const sources = sourceNames()
   const cg = manifestGaps("cells")
@@ -411,7 +484,7 @@ export function complaint(a: Gaps): string {
     return ""
   }
   const out = [
-    "distilled: THE CORPUS INDEX IS INCOMPLETE — expected.jsonl does not describe the cells this run would grade, and grading anyway means defaulting an answer nobody computed.",
+    "distilled: THE CORPUS INDEX IS INCOMPLETE — expected.d does not describe the cells this run would grade, and grading anyway means defaulting an answer nobody computed.",
   ]
   if a.missing.length > 0 {
     out.push(
@@ -437,7 +510,7 @@ export function complaint(a: Gaps): string {
   }
   if a.unsourced.length > 0 {
     out.push(
-      "  \{toString(a.unsourced.length)} curated block(s) with no `named/sources.json` entry: "
+      "  \{toString(a.unsourced.length)} curated block(s) with no `named/sources.d/<set>.txt` entry: "
         + join(a.unsourced, ", "),
     )
     out.push(
@@ -467,7 +540,7 @@ export function complaint(a: Gaps): string {
 
 // Drop the rows whose `.vl` is gone; returns their cells, sorted.
 export function prune(): string[] {
-  const path = HERE + "/expected.jsonl"
+  const path = HERE + "/expected.d"
   const idx = loadCells(path)
   const disk = diskCells()
   const kept: Map<string, JsonMap> = Map()
@@ -480,11 +553,11 @@ export function prune(): string[] {
 }
 
 // A curated row for each named cell, at `block`; answers how many. Exits 1 on a set with
-// no `named/sources.json` entry, a derived cell, or a cell that is not on disk.
+// no `named/sources.d/<set>.txt` entry, a derived cell, or a cell that is not on disk.
 export function writeSet(block: string, names: string[]): i32 {
   if !sourceNames().has(block) {
     die(
-      "index: `\{block}` has no `named/sources.json` entry. A curated set carries its provenance there — what named it and what it cost — before it carries index rows.",
+      "index: `\{block}` has no `named/sources.d/<set>.txt` entry. A curated set carries its provenance there — what named it and what it cost — before it carries index rows.",
       1,
     )
   }
@@ -513,7 +586,7 @@ export function writeSet(block: string, names: string[]): i32 {
       1,
     )
   }
-  const path = HERE + "/expected.jsonl"
+  const path = HERE + "/expected.d"
   const idx = loadCells(path)
   for n in names {
     const rec: JsonMap = Map()

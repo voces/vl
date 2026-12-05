@@ -9,8 +9,8 @@ each rule is in [`working-rules-evidence.md`](working-rules-evidence.md), under 
 * **The full census (`scripts/silent-sweep/census/`) is a DISCOVERY instrument, not a gate**: ~35
   min at `JOBS=4`, run deliberately and alone. **After any full sweep, re-distil** —
   `scripts/silent-sweep/distilled/redistil.vl`, then `regress.vl -- <seed> --write-baseline`.
-* **Generated corpus files are ONE LINE PER CELL** (`baseline.jsonl`, `expected.jsonl`, named-set
-  coordinate JSON under `census/`). Read and write them through `loadCells`/`dumpCells` in
+* **Generated corpus files are ONE LINE PER CELL** (named-set coordinate JSON under `census/`);
+  the distilled baseline and index are one file per cell (`baseline.d/`, `expected.d/`). Read and write them through `loadCells`/`dumpCells` in
   `scripts/lib/corpus.vl`, never a whole-file JSON parse. Add no field nothing reads.
 * **Refuse a candidate on `runs → not-runs`, not on `loud → silent`.** Veto on: a `runs` cell lost,
   a new compiler trap, or a corpus module that stops building. Loud→silent is measured, named and

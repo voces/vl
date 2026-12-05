@@ -1,6 +1,6 @@
 ---
 name: spec-reviewer
-description: Reviews a change that adds or changes a rule in docs/spec/ (a Ruling line, a new construct, or changed semantics), for self-consistency, generality, prior art in the reference languages, examples, reversibility, diagnostics and cost. Not for Status lines, example re-grades, links or typos. Takes the PR diff or branch and the rule ids; returns graded findings and a verdict.
+description: Reviews a change that adds or changes a rule in docs/spec/ (a rule's text, a new construct, or changed semantics), for self-consistency, generality, prior art in the reference languages, examples, reversibility, diagnostics and cost. Not for Status lines, example re-grades, links or typos. Takes the PR diff or branch and the rule ids; returns graded findings and a verdict.
 tools: Bash, Read, Grep, Glob, WebFetch, WebSearch
 ---
 
@@ -14,13 +14,15 @@ review and expensive once programs depend on it.
 
 ## Read first, every time
 
-1. `docs/spec/README.md`: conventions, normative words, the `Ruling:`, `Source:` and `Status:`
-   lines, and the order of authority.
+1. `docs/spec/README.md`: conventions, normative words, the `Why:` and `Status:` lines, and
+   the order of authority.
 2. `docs/spec/REFERENCE-LANGUAGES.md`: the primary languages, and the specialists by feature
    area. It moves; read it, do not remember it.
 3. The chapter the rule is in, whole, and every chapter it links to.
-4. The `DECISIONS.md` section or `docs/internals/open-rulings.md` entry its `Ruling:` line
-   cites.
+4. Who set the rule being changed: `git log -S '<rule text>' -- docs/spec/` and
+   `git log -L '/<rule id>/,+20:docs/spec/<chapter>.md'`, then the PR bodies of those commits.
+   The DECISIONS-retirement PRs table every rule the owner set (rule id and the retired entry's
+   title).
 
 ## Fact discipline
 
@@ -45,16 +47,15 @@ This matters more than any rubric item.
 
 Grade each item PASS, FAIL or N/A, with evidence.
 
-**(a) Self-consistency.** Check whether the rule contradicts or duplicates another spec rule,
-a `DECISIONS.md` entry, or an open ruling.
-- Grep `docs/spec/`, `DECISIONS.md`, `decisions.d/` and `docs/internals/open-rulings.md` for the construct's
+**(a) Self-consistency.** Check whether the rule contradicts or duplicates another spec rule
+or an open ruling.
+- Grep `docs/spec/`, `docs/architecture/` and `docs/internals/open-rulings.md` for the construct's
   other mentions: its keyword, its operator, and the type names it uses.
-- Look for earlier rulings on the same construct, in `DECISIONS.md`, `decisions.d/`, the design docs under
-  `docs/` and open inventory rows, whether the rule cites them or not. A coordinator ruling
-  cannot silently replace an owner ruling (CLAUDE.md §Rulings). An uncited earlier ruling that
-  the rule departs from FAILs.
-- Check that the `Ruling:` line credits who actually ruled, against the record it cites, and
-  carries no status.
+- Find who set each existing rule the change touches (read-first step 4), whether or not the PR
+  says. A rule the owner set changes only with the owner's sign-off on that PR; a coordinator
+  ruling cannot silently replace an owner ruling (CLAUDE.md §Rulings). An earlier rule the change
+  departs from without saying so FAILs.
+- Check that a `Why:` line gives a reason, names no person or date, and carries no status.
 - Name each rule it touches by id.
 - Check the cross-references both ways. When rule A says "see B", does B agree?
 - A contradiction FAILs.
@@ -70,7 +71,7 @@ type.
 **(c) Prior art.** Say how each primary language does this, plus each specialist listed for
 the rule's feature area. Give one cited line per language.
 - Where VL differs from all of them, the difference must be chosen and stated: in the rule's
-  text, its `Ruling:` source, or `DECISIONS.md`.
+  text or its `Why:` line.
 - Where VL agrees with some and not others, say which camp it joined and whether the rule
   says why.
 - A difference that is neither chosen nor stated FAILs.
@@ -109,8 +110,7 @@ fix, rather than a mechanism ("not supported by codegen").
   conversion that copies where a reader expects a view.
 - If the construct has a `Cost:` line, check that the line is testable and names the
   scaling-shape test that holds it as a code span: `tests/vl_scaling_shape_test.ts` plus the
-  case name. It names the test and does not link it, because spec links go only to the spec
-  and `DECISIONS.md`. Check that the named case exists.
+  case name. It names the test and does not link it, because spec links go only to the spec. Check that the named case exists.
 
 Name the program that pays the cost, and run it where the cost is observable (a later write
 that a copy does not see, or a size that scales).
