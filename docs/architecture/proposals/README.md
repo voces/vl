@@ -21,6 +21,7 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`reach-writes`](reach-writes.md) | a read of a re-pointed binding sees only the writes that reach it |
 | [`value-join`](value-join.md) | one covariant join for `??`, `if` and `match`; one rule for a literal against a union |
 | [`is-width`](is-width.md) | record `is` holds of every arm assignable to the pattern, one set every reader asks |
+| [`arm-lead`](arm-lead.md) | a record's row leads with every arm it is delivered at, boxed or bare |
 
 ## Lifecycle
 

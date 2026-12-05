@@ -1,0 +1,106 @@
+## `std:buffer`
+
+- The design record is `docs/internals/buffer-design.md`; the module implements §C's
+  sequencing item S5, with O1 = (c) — `Buffer` is std VL, not a compiler-known type.
+- **Bounds: none, by design (§A4) — with two exceptions, both for one reason.** An access
+  past the end of the MEMORY traps in the engine, and that trap is the memory-safety proof;
+  a VL-level check would only make it quieter. Past the end of a `Buf` but still inside the
+  memory is where that proof does not reach, and that is what both exceptions check. The
+  typed views check at construction (§J3 is why, rather than per access); the `u8[]` bulk
+  pair checks per call. `bulk-copy-design.md` §E3 proposed that the pair NOT check and treat
+  a short `src` as fewer bytes; the owner overrode it, because an over-long range hands
+  `writeFile` or a decoder a `u8[]` whose tail is a neighbouring buffer's bytes with nothing
+  to tell it apart.
+- **`memory.grow` detaches every host view of `exports.memory.buffer`** (O5 = lazy
+  growth, no epoch export). A stale view is detectable by `view.byteLength === 0`. This
+  is what Emscripten's `updateMemoryViews()`, wasm-bindgen's `byteLength === 0` probe
+  and Go's `wasm_exec.js` buffer-identity check all do; none exports a growth counter,
+  and neither does this module.
+- **`ensureCapacity`'s `-1` branch is defensive, not routine.** `Buffer`'s i32 overflow
+  guard caps `end` at 2^31 — at most 32768 pages — and wasm32's own ceiling is 65536, so
+  the SPEC limit is unreachable from here and only host resource exhaustion produces the
+  -1. Both hosts grow a 2 GiB request without complaint (wasmtime 47 and V8 alike,
+  measured), which is why no corpus fixture pins that line.
+- **The heap window is the build's, not the module's.** `__heap_base__()` and
+  `__heap_limit__()` each lower to a `global.get` of an immutable global the emitter appends
+  only when a program reads one, set by `vl build --heap-base=/--heap-limit=` (defaults 1024
+  and 2^31-8). The allocator counts `bumpOff` from the base, so its global keeps a constant
+  initialiser and the module needs no start function.
+- **`Buffer`'s window check is one comparison, and that is load-bearing.** `byteLength >
+  limit - base` cannot overflow (the window lies in `[0, 2^31)`) and, because both ends are
+  multiples of 8, a length that passes still fits once rounded up — so it REPLACES the old
+  `next < base` overflow check instead of joining it. Adding it as a second check pushed
+  `Buffer` past the always-inline size `tests/vl/view_descriptor_melt.test.vl` prices (§M4), and
+  the `Buf` stopped melting; a lazy "0 means unstarted" bump pointer did the same.
+- **`ALIGN` is a performance choice, not a correctness one.** Wasm's alignment immediate
+  is a hint and every load/store here is legal at any address; the unaligned cases in
+  `tests/cases/memory/` pin it.
+- **`fill`'s guard is policy, and it is std's job (O1 = (c)).** Both bulk instructions
+  take an UNSIGNED byte count and VL has no unsigned i32, so a negative `len` is ~4 GiB
+  and traps in the engine (`tests/cases/memory/bulk-negative-length-traps.vl`). The byte
+  loops these bodies replaced treated a non-positive `len` as "write nothing", and that
+  behaviour is pinned by `tests/cases/std/buffer-bulk.vl`.
+- **`fill` nests rather than returning early** because a BARE `return` in a void function
+  type-checks and then fails at emit with `emitProgram: bare return is not supported`.
+  `std:array`'s `sort` has the same shape for the same reason.
+- **`store8` must stay one instruction.** A read-modify-write over the containing word is
+  unobservable from VL (no threads, no shared memory) but not from the host, and
+  `tests/node/exported_memory.ts` reads the untouched neighbours through the exported
+  memory. `store16` was two byte-wide read-modify-writes because a halfword at an address
+  congruent to 3 mod 4 straddles two words; the instruction has no such difficulty.
+- **The views are `new` because VL is STRUCTURALLY typed** (`newtype-design.md`): spelled
+  plainly, `F32View` and `I32View` would be ONE type and `iv.getF32(0)` would silently
+  reinterpret integer bytes as a float. Erasure makes the brand free; §M has the rulings.
+- **`F32Base` is a separate MINTER, not `byteAddrF32`'s return type.** Branding that one
+  was tried and is wrong: it exists for raw address ARITHMETIC, and a brand makes
+  `a + (i << 2)` a type error (`operator '+' mixes F32Base and i32`) at every use in this
+  tree.
+- **The hoisted accessors are a LIBRARY answer to a measured cost.** The view accessors
+  take the view, so each access re-reads `base` and `length` and nothing hoists those out
+  of a loop; the compiler-side repairs were measured and REFUTED (§M8).
+- **`getF32At`'s leading `base` is nominal `self`-first only.** An `F32Base` is an i32
+  newtype and an i32 is not a UFCS receiver — `pb.getF32At(n, i)` is
+  `member access '.getF32At' on non-object F32Base`. It keeps the leading slot for
+  uniformity with `bufferMark()` / `bufferRelease(mark)`.
+- **The bracket forward is a real frame at the unoptimized rung.** `x[i]` emits a call to
+  the `"[]"` function, which then calls `getF32`, where `x.getF32(i)` emits one call. Both
+  `-O` and `-O3` inline it away; §M2 has the number. `wasm-opt -O` does NOT inline the
+  plain accessor wrappers; `-O3 --closed-world` does (§O1).
+
+- **The byte-wide views (`u8view`/`u16view`, #9675) copy the i32 contract exactly**: an
+  extent check per view, `0 <= i < length` per access, and an out-of-range WRITE traps as
+  `setI32` does, because a silent write corrupts the neighbouring column. A write keeps the
+  low bits like `store8`/`store16`, so storing 300 into a u8 is not checked. A u16 view
+  needs no even `off`: the halfword instructions are legal at any address. There is no
+  `i8`/`i16` view because no consumer column is signed: they would add ~11 exports per
+  width on speculation, and a signed column reads through `loadI8`/`loadI16` meanwhile.
+  `viewNarrowBase` is separate from `view4Base` so the i32/f32 views' bodies, and so every
+  existing program's bytes, stay as they were.
+
+- **`window` is a view, not a copy, and CHECKS its range** — the one `Buf`-returning
+  function besides `Buffer`. It traps rather than answering an error, which is this
+  module's convention for every range check (`storeBytes`, `loadBytes`, the views), and is
+  why `std:fs` can take a window without a second error channel. Named by the std review
+  (`fs-streaming-design.md` §5): `u8view` would promise the `[]` indexing the typed views
+  have, `view` drops the width, `slice` copies on arrays. Not re-exported from `std:fs`.
+
+- **`type Buffer = Buf` is an alias, not a rename** (diderven DV-1212). `import { Buffer }`
+  could call the constructor but not write the type, unlike `IdTable`, whose one name is both.
+  `Buf` stays the name std's own signatures and diagnostics use, because every consumer
+  importing `std:buffer` already writes it; std has no deprecation path to retire it.
+
+## `std:buffer` over a shared memory (2026-09-24)
+
+- The shared allocator is inline in `Buffer`, `bufferMark` and `bufferRelease` under
+  `if __memory_shared__() { … }`, which the compiler folds per build (`foldMemShared`). It is
+  inline, and the header size is a literal `8`, because the compiler emits every private
+  function and every top-level `const` of an imported module whether or not a build uses it:
+  a helper or a `const` used only by the shared path would change every default build's bytes.
+- `bumpOff` means two things: bytes handed out from the heap base in an unshared build, and
+  where this instance's latest `Buf` ended (from heap base + 8) in a shared one.
+- `memory.grow(0)` rather than `memory.size` after a refused grow, and before believing the
+  header's page is absent: V8's per-instance `memory.size` can lag another instance's growth.
+- The shared `bufferRelease` returns, not traps, on a mark past the pointer: another instance's
+  release can legitimately rewind below it.
+- Protocol and rationale: DECISIONS.md §"std:buffer's allocator over a shared memory";
+  layout: `buffer-design.md` §N.

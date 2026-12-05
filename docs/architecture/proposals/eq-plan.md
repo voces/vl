@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `eq-plan`
 
-**Status:** planned
+**Status:** partial
 
 **Invariant.** Whether `==` is defined on a type, and how it is computed, is decided by
 `eqPlan(ty)`, one memoized walk with no depth bound that both the checker and the emitter read.
@@ -20,6 +20,27 @@ The checker and the emitter disagreeing on whether, or how, two values compare.
   (`compiler/check_ty_relate.vl:eqRefusals`). Operand types come from [`built-ty`](built-ty.md).
 - **IR and lowering:** one equality op per `==`/`!=` that is not a `null` test; lowering mints one
   helper per interned (left, right) rep pair, reserved before its body so recursion self-calls.
+
+## Built (step 1)
+
+- **Producer:** `compiler/ir_eq.vl:eqRepClaimed`, a pure recursion on the two operands' `RepNode`s
+  (two lists whose element pair is numbers at one kind or a lossless widening, strings, or lists
+  whose own pair is claimed), and `compiler/ir_eq.vl:helpEqRepFn`, one `$eq` per interned rep pair,
+  reserved before its body.
+- **Readers:** `compiler/ir_lower_ref.vl:lowerValEqWrite` lowers `RValEq`;
+  `compiler/ir_helper.vl:irEqRepFnCode` writes each `$eq` body by recursion on the element reps.
+- Legacy's list storage compares reach the same `$eq` through `compiler/ir_eq.vl:eqRepOfStorage`.
+
+## Gaps
+
+- `compiler/wasmEmit.vl:emitListEqGCore`, `compiler/wasmEmit.vl:listEqTail` and
+  `compiler/wasmEmit.vl:listEqXTail` still compare the pairs `$eq` does not claim (lists of records,
+  union boxes or `u8`): steps 2 and 3 delete them.
+- `compiler/ir_eq.vl:eqRepOfStorage` re-derives a rep from legacy storage `(kind, slot)`, reading
+  an atom list as the `i32[]` it is stored as. It goes when legacy's compare callers do (steps 2
+  and 3).
+- `compiler/check_ty_relate.vl:eqCmpKindOfArrayElem` still gates list equality on capability, so
+  a list of nullable lists is refused: step 5.
 
 ## How it would be built
 
