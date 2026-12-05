@@ -24,6 +24,7 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`narrow`](narrow.md) | every read of a place reads the one narrowing fact a test or a write produced |
 | [`is-width`](is-width.md) | record `is` holds of every arm assignable to the pattern, one set every reader asks |
 | [`arm-lead`](arm-lead.md) | a record's row leads with every arm it is delivered at, boxed or bare |
+| [`thin-host`](thin-host.md) | the seed imports nothing and drives `vl`; the host performs commands and holds no policy |
 
 ## Lifecycle
 

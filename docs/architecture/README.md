@@ -136,6 +136,7 @@ line says how much.
 | [`arm-lead`](proposals/arm-lead.md) | a record's row leads with every arm it is delivered at, boxed or bare | planned |
 | [`is-width`](proposals/is-width.md) | record `is` holds of every arm assignable to the pattern, one set every reader asks | planned |
 | [`value-join`](proposals/value-join.md) | one join for every joining construct; one contextual rule for a literal against a union | planned |
+| [`thin-host`](proposals/thin-host.md) | the seed imports nothing and drives every `vl` command; the native host performs `CMD_*` effects with no policy | planned |
 
 ## 6. Bootstrap and the seed
 
