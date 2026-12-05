@@ -68,7 +68,7 @@ declared at one valtype and written at another is a broken rule at the unit.
 
 The verifier runs on every unit of every build, so the self-compile, the corpus, the distilled
 corpus (`scripts/silent-sweep/distilled/regress.vl`), the rep fuzzer (`scripts/rep-fuzz-check.sh`)
-and the function-value generator (`scripts/oracle/fnval-check.sh`) all exercise it. The flip rule
+and the typed generator (`scripts/oracle/typed-check.sh`) all exercise it. The flip rule
 has its own fixture, `tests/vl/fnrep_flip_verify.test.vl`.
 
 ## Prevents by construction
