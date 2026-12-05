@@ -23,7 +23,7 @@ can decide.
 | `void` | the unit type of a function that returns nothing ([T1.4](#t1-4)) |
 | `null` | the one absence value (T5) |
 | `never` | no values ([T1.5](#t1-5)) |
-| `u8` | a byte; a storage type only ([T1.3](#t1-3)) |
+| `u8`, `i8`, `u16`, `i16` | an 8- or 16-bit integer, unsigned or signed; storage types only ([T1.3](#t1-3)) |
 | `v128` | a 128-bit SIMD vector, built through `std:simd` |
 
 > Status: the owner ruled that VL gets the unsigned value types `u32` and `u64` (2026-10-03,
@@ -36,11 +36,13 @@ operators are specified in [expressions.md](expressions.md).
 > Ruling: owner 2026-09-07, [DECISIONS.md §"Integer overflow wraps by default; `MIN / -1`
 > still traps"](../../DECISIONS.md#integer-overflow-wraps-by-default-min---1-still-traps-owner-2026-09-07).
 
-<a id="t1-3"></a>**T1.3** `u8` is a storage type. It may be a list element (`u8[]`) or a field of a `flat`
-record. It may not be the type of a local, parameter, return, ordinary field, map value or
-generic argument; those are values, and a byte read as a value is `i32`. It exists so a list
-or flat record of bytes takes one byte per element. A literal stored
-to a `u8` element must be in `0..255`. A computed value stores its low 8 bits.
+<a id="t1-3"></a>**T1.3** `u8`, `i8`, `u16` and `i16` are storage types. Each may be a list element (`u8[]`)
+or a field of a `flat` record. None may be the type of a local, parameter, return, ordinary field,
+map value or generic argument; those are values, and an element read as a value is `i32`. A
+literal stored to one must be in its range (`0..255`, `-128..127`, `0..65535`, `-32768..32767`). A
+computed value stores its low 8 or 16 bits, read back zero-extended for `u8` and `u16` and
+sign-extended for `i8` and `i16`. It exists so a list or flat record of small integers takes one
+or two bytes per element.
 
 ```vl
 const bs: u8[] = [255]
@@ -58,8 +60,22 @@ put(bs, 300)
 print(bs[0])   // prints 44
 ```
 
+```vl
+function put(a: i8[], b: u16[], v: i32) {
+  a[0] = v
+  b[0] = v
+}
+const a: i8[] = [0]
+const b: u16[] = [0]
+put(a, b, 70200)
+print(a[0])   // prints 56
+print(b[0])   // prints 4664
+```
+
 > Ruling: owner 2026-09-04, [DECISIONS.md §"`x as u8` is the i64 → i32 narrowing with a
-> byte-sized domain"](../../DECISIONS.md#x-as-u8-is-the-i64--i32-narrowing-with-a-byte-sized-domain-owner-2026-09-04).
+> byte-sized domain"](../../DECISIONS.md#x-as-u8-is-the-i64--i32-narrowing-with-a-byte-sized-domain-owner-2026-09-04); owner 2026-11-12 (a),
+> [DECISIONS.md §"A sub-word field of a `flat` record has storage semantics"](../../DECISIONS.md#a-sub-word-field-of-a-flat-record-has-storage-semantics-owner-ruling-a-2026-11-12--d15978) (D15978), for `i8`,
+> `u16` and `i16`.
 
 <a id="t1-4"></a>**T1.4** `void` is a unit type, not `null`. A void call is a statement. Its result cannot
 be bound. A function value returning any type is assignable where a function returning
@@ -477,7 +493,8 @@ print(b.x)   // prints 1
 ```
 
 > Ruling: owner 2026-10-08 (C), D3870; [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "Structural
-> identity ignores FIELD ORDER — except for flat types".
+> identity ignores FIELD ORDER — except for flat types", whose exception is the layout, not the
+> type: a flat type's offsets follow its field order ([T4.8](#t4-8)).
 
 <a id="t4-2"></a>**T4.2** A record is a shared reference. Binding or passing it does not copy it, and a
 write through one name is seen through every other.
@@ -643,27 +660,32 @@ newtype over one of those, or another flat type. A `boolean`, a reference, a typ
 field named `size` are refused. A flat type may be declared wherever a `type` may.
 
 ```vl
-flat type B = { ok: boolean }   // refused: `boolean` has no declared byte width
+flat type B = { ok: boolean }   // refused: field 'ok' cannot be in a `flat` type: `boolean` has no declared byte width
 ```
 
 Otherwise a flat record is an ordinary record type ([T4.1](#t4-1)): its values are records, shared
-as any record is, and a field-permuted twin is assignable to it. Only the layout constants differ.
+as any record is, and a field-permuted twin is the same type. Only the layout constants differ.
+This is a deliberate choice and a one-way door: making a permuted twin a different type later
+would refuse programs that compile today.
 
 ```vl
 flat type P = { x: i32, y: i32 }
 flat type Q = { y: i32, x: i32 }
 const q: Q = { y: 1, x: 2 }
 const p: P = q
-print(p.x)   // prints 2
-print(P.x)   // prints 0
-print(Q.x)   // prints 4
+function first(v: P): i32 { return v.x }
+print(p.x)        // prints 2
+print(first(q))   // prints 2
+print(P.x)        // prints 0
+print(Q.x)        // prints 4
 ```
 
 > Source: `docs/internals/flat-records-design.md` §2 (no implicit padding), §4 (`flat` adds
-> validation and constants and subtracts nothing) and §5 (`P.size`, `P.f`); and
-> [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), the bullet "Structural identity ignores FIELD ORDER —
-> except for flat types" (owner 2026-08-19), read by the coordinator 2026-12-05 as an
-> exception for the layout, not for type identity.
+> validation and constants and subtracts nothing) and §5 (`P.size`, `P.f`).
+
+> Ruling: owner 2026-08-19, [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "Structural identity ignores
+> FIELD ORDER — except for flat types"; coordinator 2026-12-05, reading that exception as one for
+> the layout, not for type identity (the permuted twin above).
 
 ## <a id="t5"></a>T5. Nullability
 
