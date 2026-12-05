@@ -313,6 +313,30 @@ import { area } from "./a"   // refused: Duplicate binding "area"
 function area(): i32 { 1 }
 ```
 
+`as` gives one of them another name ([M3.2](#m3-2)), and both run:
+
+```vl
+// file: a.vl
+export function area(): i32 { return 6 }
+// file: b.vl
+export function area(): i32 { return 7 }
+// file: main.vl
+import { area } from "./a"
+import { area as areaB } from "./b"
+
+print(area() + areaB()) // prints 13
+```
+
+```vl
+// file: a.vl
+export function area(): i32 { return 6 }
+// file: main.vl
+import { area as areaA } from "./a"
+
+function area(): i32 { return 1 }
+print(area() + areaA()) // prints 7
+```
+
 > Ruling: [DECISIONS.md §"One name may not bind two IMPORTS, and the test is on the
 > resolved DECLARATION"](../../DECISIONS.md#one-name-may-not-bind-two-imports-and-the-test-is-on-the-resolved-declaration-d1120-2026-09-02) (D1120).
 
