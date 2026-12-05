@@ -66,8 +66,9 @@ the `else if` chain, a `;` run, a lambda body, a `match`) asks whether a comment
 construct's own source span (`commentInNodes`). A comment after the construct's last token trails
 it and is placed by its anchor, so it can neither force an expansion nor end up inside the
 expanded body. Whether the author wrote a construct on one line is one test
-(`writtenOnOneLine`), read by the `else if` chain, a multi-statement block body, a lambda's block
-body and a `match`.
+(`writtenOnOneLine`), read by the `else if` chain, an `if` expression, a multi-statement block
+body, a lambda's block body and a `match`. A one-line form fits when it fits from the column the
+construct starts at (`fitsAt`), not from its indent.
 
 ## Interface
 
@@ -79,8 +80,9 @@ body and a `match`.
   externs), `compiler/format.vl:emitImports` (a hoisted import),
   `compiler/format.vl:emitLeadingComments` (a comment after `{`);
   `compiler/format.vl:inlineBlockBody`, `compiler/format.vl:emitIfChain`,
-  `compiler/format.vl:emitStatements`, `compiler/format.vl:functionExpr` and
-  `compiler/format.vl:matchExprFmt` (the collapse and join decisions).
+  `compiler/format.vl:emitStatements`, `compiler/format.vl:ifExpr`,
+  `compiler/format.vl:functionExpr` and `compiler/format.vl:matchExprFmt` (the collapse and join
+  decisions).
 - **Placement:** `compiler/format.vl:emitTrailer` writes the marked line;
   `compiler/format.vl:joinTrailers` folds it.
 
@@ -117,6 +119,11 @@ and a one-liner expanded, or a `;` run split, only because a comment followed it
 - A trailing comment after an opening `(` or `[`, or after a list item's `,`, is kept by the list
   printer reproducing the list's source verbatim rather than through the anchor.
 - Property 5 is checked only by the pinned fixtures; nothing sweeps the width rule.
+- A block arm of a `match` (`1 => { n = 2; 5 }`) renders through the block-expression printer,
+  which expands it even when the `match` was written on one line; the block-expression printer
+  does not yet read `writtenOnOneLine`.
+- `consumeInlineSpan` still finds the comments a verbatim type declaration reproduces by line; it
+  only consumes them, and places none.
 - A string-built printer that renders twice for a fit test consumes a comment in the trial render;
   a render discarded after placing one would drop it. Comment consumption is not transactional
   over a trial render.

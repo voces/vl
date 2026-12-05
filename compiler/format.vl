@@ -1291,8 +1291,6 @@ function recoverType(ix: i32) { return collapseWs(sliceNode(ix)) }
 
 function emitReturn(node: RetStmt, indent: i32) {
   if node.retArg < 0 {
-    let kwLine = 0
-    if node.pos >= 0 { kwLine = lineOf(node.pos) }
     emitMultiline("return", indent)
     return 0
   }
@@ -1361,12 +1359,7 @@ function splitTopLevel(s: string, sep: string) {
 // on the final line. Returns `true` when it wrapped, `false` for a shape with no wrapping
 // rule, so the caller falls back to verbatim. `isRecord` is the parser's own verdict,
 // threaded down: asking the rendered text instead emits a declaration that re-parses wrong.
-function wrapTypeDecl(
-  codeLine: string,
-  indent: i32,
-  suffix: string,
-  isRecord: boolean,
-) {
+function wrapTypeDecl(codeLine: string, indent: i32, isRecord: boolean) {
   let eq = 0
   let found = false
   while eq < codeLine.length && !found {
@@ -1395,7 +1388,7 @@ function wrapTypeDecl(
     // The decl's trailing comment belongs on the closing brace (where it sat,
     // after `}`), not on the last field — and this matches the verbatim re-emit
     // of the now-multi-line decl, keeping the format idempotent.
-    emitLine(indent, "}" + suffix)
+    emitLine(indent, "}")
     return true
   }
   const members = splitTopLevel(body, "|")
@@ -1403,9 +1396,7 @@ function wrapTypeDecl(
   emitLine(indent, head + " " + members[0])
   let m = 1
   while m < members.length {
-    let tail = ""
-    if m == members.length - 1 { tail = suffix }
-    emitLine(indent + 1, "| " + members[m] + tail)
+    emitLine(indent + 1, "| " + members[m])
     m = m + 1
   }
   return true
@@ -1424,26 +1415,21 @@ function emitTypeOrUnionDecl(ix: i32, indent: i32, isRecord: boolean) {
   // those consumed before reading the closing trailer. The parser drops `export`,
   // so recover it from the token stream (like let/function).
   consumeInlineSpan(startLineOf(ix), stopLine)
-  const suffix = ""
   // A single-line declaration whose code overflows the width gets wrapped, one union member
-  // or struct field per line. The width test ignores `suffix`, so a declaration that fits in
-  // code and only overflows via its trailing comment stays on one line. An already
+  // or struct field per line; a trailing comment does not count toward the width. An already
   // multi-line declaration keeps its layout.
   if lines.length == 1 {
     const codeLine = exportPrefix(ix) + trimWsStart(lines[0])
     if indent * 2 + dispWidth(codeLine) > fmtWidth {
-      if wrapTypeDecl(codeLine, indent, suffix, isRecord) { return 0 }
+      if wrapTypeDecl(codeLine, indent, isRecord) { return 0 }
     }
   }
   let i = 0
   while i < lines.length {
-    const last = i == lines.length - 1
-    let tail = ""
-    if last { tail = suffix }
     if i == 0 {
-      emitLine(indent, exportPrefix(ix) + trimWsStart(lines[i]) + tail)
+      emitLine(indent, exportPrefix(ix) + trimWsStart(lines[i]))
     } else {
-      outBuf.push(rstrip(lines[i]) + tail + "\n")
+      outBuf.push(rstrip(lines[i]) + "\n")
     }
     i = i + 1
   }
@@ -1997,10 +1983,10 @@ function expr(ix: i32, indent: i32, column: i32) {
   // printers route every item through here, so the `...` reprints at its own spelling.
   if n is Spread { return "..." + expr(n.spdArg, indent, column + 3) }
   if n is Paren { return parenExpr(ix, n, indent, column) }
-  if n is FuncDecl { return functionExpr(ix, n, indent) }
+  if n is FuncDecl { return functionExpr(ix, n, indent, column) }
   if n is IfStmt { return ifExpr(ix, n, indent) }
   if n is Block { return blockExpr(ix, n, indent) }
-  if n is MatchExpr { return matchExprFmt(ix, n, indent) }
+  if n is MatchExpr { return matchExprFmt(ix, n, indent, column) }
   if n is WhileStmt || n is ForRange || n is ForIn {
     return loopExpr(ix, indent)
   }
@@ -2144,7 +2130,7 @@ function matchBindIsPunned(st: LetDecl): boolean {
 // line — `<pat> [| <pat>]* => <body>` — at `indent + 1`, closed by `}` at `indent`. The arm body
 // renders through `expr` (a bare expression, an `if`-expr, or a `{ … }` block — `blockExpr` inlines
 // a short one). Mirrors `match`'s parse shape so it round-trips idempotently.
-function matchExprFmt(ix: i32, n: MatchExpr, indent: i32) {
+function matchExprFmt(ix: i32, n: MatchExpr, indent: i32, column: i32) {
   const scrut = expr(n.matchScrut, indent, 0)
   const pad = indentStr(indent + 1)
   const closePad = indentStr(indent)
@@ -2152,7 +2138,7 @@ function matchExprFmt(ix: i32, n: MatchExpr, indent: i32) {
   // O(arms²) allocation under the non-freeing GC. Or-pattern lists stay a plain
   // accumulator: an arm holds a handful of patterns.
   if writtenOnOneLine(ix, ix) && !commentInNodes(ix, ix) {
-    const one = matchOneLine(n, scrut, indent)
+    const one = matchOneLine(n, scrut, indent, column)
     if one != "" { return one }
   }
   const out: string[] = []
@@ -2199,8 +2185,21 @@ function matchExprFmt(ix: i32, n: MatchExpr, indent: i32) {
   return joinLines(out)
 }
 
+// Whether `text` fits on one line starting at `column`, or at the indent when the caller passed
+// no column (an inline render whose caller measures the whole line itself).
+function fitsAt(indent: i32, column: i32, text: string) {
+  let at = column
+  if at < indent * 2 { at = indent * 2 }
+  return at + dispWidth(text) <= fmtWidth
+}
+
 // `match s { p => e, … }` on one line, or "" when an arm renders over lines or it does not fit.
-function matchOneLine(n: MatchExpr, scrut: string, indent: i32): string {
+function matchOneLine(
+  n: MatchExpr,
+  scrut: string,
+  indent: i32,
+  column: i32,
+): string {
   let arms = ""
   let k = 0
   while k < n.matchArmStart.length {
@@ -2224,7 +2223,7 @@ function matchOneLine(n: MatchExpr, scrut: string, indent: i32): string {
     k = k + 1
   }
   const one = "match " + scrut + " { " + arms + " }"
-  if hasNewline(scrut) || indent * 2 + dispWidth(one) > fmtWidth { return "" }
+  if hasNewline(scrut) || !fitsAt(indent, column, one) { return "" }
   return one
 }
 
@@ -3168,7 +3167,7 @@ function parenExpr(ix: i32, node: Paren, indent: i32, column: i32) {
 // `(params) => body`; arrow is the sole lambda syntax. Any `fnName` on the node is an
 // internal debug name, stamped from a binding so a trap backtrace reads `foo` rather than
 // `__lambda_N`; the source has no name there, so it is not printed.
-function functionExpr(_ix: i32, node: FuncDecl, indent: i32) {
+function functionExpr(_ix: i32, node: FuncDecl, indent: i32, column: i32) {
   const header = arrowHeader(node, indent * 2 + 6)
   const body = node.fnBody
   if isBracedBlock(body) && body >= 0 {
@@ -3177,7 +3176,7 @@ function functionExpr(_ix: i32, node: FuncDecl, indent: i32) {
       const one = header + " => " + inlineBlockBody(body, indent)
       if (
         dispWidth(one) > dispWidth(header) + 4
-        && indent * 2 + dispWidth(one) <= fmtWidth
+        && fitsAt(indent, column, one)
       ) {
         return one
       }
@@ -3256,9 +3255,7 @@ function ifExpr(ix: i32, node: IfStmt, indent: i32) {
   }
   // A multi-line arm cannot ride the whitespace-collapsing slice: it would join its
   // statements onto one line. Render every arm as a block instead (D1998).
-  if !hasCmt && startLineOf(ix) != stopLineOf(ix) {
-    return ifExprBlocks(node, indent)
-  }
+  if !hasCmt && !writtenOnOneLine(ix, ix) { return ifExprBlocks(node, indent) }
   return sliceFallback(ix)
 }
 
