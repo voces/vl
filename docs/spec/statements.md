@@ -356,9 +356,10 @@ for i in 3 until xs.length { print(i) }
 print("done") // prints done
 ```
 
-> Ruling: [DECISIONS.md §"A CONSTANT range that cannot run is refused; a computed one still
-> runs zero times"](../../DECISIONS.md#a-constant-range-that-cannot-run-is-refused-a-computed-one-still-runs-zero-times-d1588-2026-09-04) (D1588, 2026-09-04);
-> coordinator 2026-12-05 ([DECISIONS.md §"OPEN-QUESTIONS batch 2: four spec questions"](../../DECISIONS.md#open-questions-batch-2-four-spec-questions-coordinator-rulings-2026-12-05), Q9 (b)), `a until a` is accepted.
+> Why: A constant range that cannot run is a mistake whose wrong answer is confident and silent,
+> so it is an error, not a warning `vl run` would never show. A range computed at run time still
+> runs zero times, because that is how an inclusive range spells a possibly empty span, and an
+> empty constant range such as `a until a` is that span written out.
 
 ```vl
 for i in 2 until 2 { print(i) }
