@@ -582,7 +582,7 @@ Point 6(ii): the word must also work as the future type qualifier. Candidates:
 | `@pure` | `@pure function f` | `@pure (i32) => i32` reads badly | D-style attributes | reject. It opens an attribute syntax class that invites D's "attribute soup", and it composes worse in type position |
 | `func` | Nim: `func` = no side effects | — | — | reject. `func` versus `function` is a one-letter semantic difference |
 | `view` | Solidity: reads allowed, no writes | — | — | reject. It names the permissive half, and nobody outside Solidity knows it |
-| `total` | Koka, Idris: terminates | `total (i32) => i32` | termination | reject **for this axis**. VL already uses "totality" for return-path exhaustiveness (`design-review-2026-09/functional-type-theory.md` §1) |
+| `total` | Koka, Idris: terminates | `total (i32) => i32` | termination | reject **for this axis**. VL already uses "totality" for return-path exhaustiveness ([`design-review-2026-09/functional-type-theory.md`](https://github.com/voces/vl/blob/c4252cd9f26b3789a7e1ba30cf081c7e843d00d3/docs/internals/design-review-2026-09/functional-type-theory.md) §1) |
 | `bounded` / `cheap` | a cost promise | — | none standard | a candidate for the **cost** axis if it ever gets a word (§E4), never for effects |
 
 **Should one word promise both effects and cost?** No. The reasons, in order of weight:
@@ -633,7 +633,7 @@ the repo already runs. It is checked, it needs no syntax, and it covers the only
 has. A new predicate appearing or a bound falling (a body getting cheaper) prints and passes.
 
 **When a keyword becomes necessary:** when a second boundary exists whose bodies the compiler
-cannot see. Separately compiled units (`incremental-build-design.md`, and plumb's
+cannot see. Separately compiled units ([`incremental-build-design.md`](https://github.com/voces/vl/blob/c4252cd9f26b3789a7e1ba30cf081c7e843d00d3/docs/internals/incremental-build-design.md), and plumb's
 separate-compilation axis) are that boundary. A getter in one unit that calls an `extern` from
 another unit has no body to grade, and it needs a declared cost promise. The cost word is
 chosen then, with a real consumer (§I4).

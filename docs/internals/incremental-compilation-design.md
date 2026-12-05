@@ -18,7 +18,7 @@ shared state, no cross-file inference coupling and no shared failure. So every f
 below has to be invisible: **a cached or shared result is byte-for-byte what a fresh compile
 of the same inputs would produce**, and the design is graded on how it proves that.
 
-This supersedes `incremental-build-design.md`, which describes the retired TypeScript
+This supersedes [`incremental-build-design.md`](https://github.com/voces/vl/blob/c4252cd9f26b3789a7e1ba30cf081c7e843d00d3/docs/internals/incremental-build-design.md), which describes the retired TypeScript
 pipeline (`compiler/buildCache.ts`, `toWasm`, binaryen.js `optimize()`). Its two durable ideas
 are kept here: a cache keyed on emitted bytes survives compiler churn, and the unit of real
 incrementality inside one module is the function or monomorphic instance, not a linked
@@ -749,7 +749,7 @@ An `-O` build is two actions chained:
 | A2 | unoptimized bytes (with `vl-src` already stripped unless `--source-map`) + optimizing flags + host build id + binaryen id (every `BINARYEN_*` variable; `wasm-opt` path, version and hash, or absent) + `-o` when `--source-map` is set | → final bytes |
 
 - A2's key carries no compiler identity: the bytes are the input. So A2 hits across compiler
-  changes that do not move the emitted code, the same insight `incremental-build-design.md`
+  changes that do not move the emitted code, the same insight [`incremental-build-design.md`](https://github.com/voces/vl/blob/c4252cd9f26b3789a7e1ba30cf081c7e843d00d3/docs/internals/incremental-build-design.md)
   recorded for binaryen.js.
 - It also hits across source edits that change no emitted byte once `vl-src` is stripped, such
   as a comment or formatting edit that moves no line. Which edits qualify is measured by S2's
