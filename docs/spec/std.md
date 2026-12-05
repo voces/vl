@@ -4,13 +4,13 @@ Examples run on master `98a4ed71b`, 2026-10-11.
 
 This chapter says what std is, how a program reaches it, and what kind of promise it makes.
 It does not restate std's API. Each module's own source is the contract for that module
-(STD2.1), and the table in STD3 is only an index of what each module exports.
+([STD2.1](#std2-1)), and the table in STD3 is only an index of what each module exports.
 
-## STD1. What std is
+## <a id="std1"></a>STD1. What std is
 
-**STD1.1** std is a set of VL modules that ship inside the `vl` binary. A program reaches
+<a id="std1-1"></a>**STD1.1** std is a set of VL modules that ship inside the `vl` binary. A program reaches
 one by importing from `std:<name>`. Nothing in std is in scope without an import: there is
-no prelude (modules.md §M5.3). A `std:` name that is not one of the modules in STD3 is
+no prelude ([modules.md §M5.3](modules.md#m5-3)). A `std:` name that is not one of the modules in STD3 is
 refused.
 
 ```vl
@@ -22,13 +22,13 @@ print(join(split("a,b,c", ","), "-"))   // prints a-b-c
 import { x } from "std:nope"   // refused: Cannot resolve import "std:nope"
 ```
 
-> Ruling: owner 2026-06-06, DECISIONS.md §"The module system's eight decided directions"
+> Ruling: owner 2026-06-06, [DECISIONS.md §"The module system's eight decided directions"](../../DECISIONS.md#the-module-systems-eight-decided-directions-owner-review-2026-06-06--modules-design-5)
 > (directions 1 and 3); owner 2026-10-07 (O7), no default or configurable prelude.
 
-**STD1.2** std is ordinary VL. Its functions are called, imported, renamed on import and
-re-exported like any module's (modules.md). An export whose first parameter is `self` is
+<a id="std1-2"></a>**STD1.2** std is ordinary VL. Its functions are called, imported, renamed on import and
+re-exported like any module's ([modules.md](modules.md)). An export whose first parameter is `self` is
 called as a method only where it is imported, because a method call resolves only names in
-scope (expressions.md §E11.4, modules.md §M5.4).
+scope ([expressions.md §E11.4](expressions.md#e11-4), [modules.md §M5.4](modules.md#m5-4)).
 
 ```vl
 print("a,b".split(","))   // refused: 'split' is not imported
@@ -39,10 +39,10 @@ import { split } from "std:str"
 print("x;y".split(";").length)   // prints 2
 ```
 
-> Ruling: owner 2026-09-02, DECISIONS.md §"UFCS is never implicit".
+> Ruling: owner 2026-09-02, [DECISIONS.md §"UFCS is never implicit"](../../DECISIONS.md#ufcs-is-never-implicit-the-compiler-resolves-xf-only-against-names-in-scope-the-lsp-surfaces-the-import-owner-2026-09-02).
 
-**STD1.3** The names that need no import (`print`, `__trap__` and the rest of the ambient
-set, modules.md §M5.3) are not std. Neither are the built-in methods on lists, strings,
+<a id="std1-3"></a>**STD1.3** The names that need no import (`print`, `__trap__` and the rest of the ambient
+set, [modules.md §M5.3](modules.md#m5-3)) are not std. Neither are the built-in methods on lists, strings,
 maps and sets. The ruled set is storage operations only; today's built-in storage set is
 `push`, `pop`, `clear`, `length`, indexing, and the map and set operations. Every other
 operation on a built-in type is a std function and needs its import.
@@ -62,9 +62,9 @@ print(xs.includes(2))   // prints true
 > with no import. The move to std is sequenced behind six prerequisites listed in that
 > document.
 
-## STD2. What std promises
+## <a id="std2"></a>STD2. What std promises
 
-**STD2.1** A module's contract is its source comments: the header at the top of the file,
+<a id="std2-1"></a>**STD2.1** A module's contract is its source comments: the header at the top of the file,
 which says what the module is for, how to import it and what it does not do, and the one
 to four lines directly above each `export`, which say what it does, what its arguments
 mean, what it returns, and the edge case a caller must know. Those comments are written
@@ -75,15 +75,15 @@ not repeat them. `vl std --dump <dir>` writes the sources out; in a VL checkout 
 > Ruling: owner 2026-09-03, recorded in CLAUDE.md §"`std:*` changes get a second pass":
 > a std comment is API surface, written for a consumer of VL.
 
-**STD2.2** std is version-locked to the compiler. Each `vl` binary carries exactly one std,
+<a id="std2-2"></a>**STD2.2** std is version-locked to the compiler. Each `vl` binary carries exactly one std,
 and a program cannot ask for another version of it. `vl std` reports which std a run will
 use, and `vl std --hash` names it.
 
-> Ruling: owner 2026-09-03, DECISIONS.md §"std ships inside the binary; a pin is one file;
-> development overrides are explicit and announced". `$VL_STD` replaces the embedded std
+> Ruling: owner 2026-09-03, [DECISIONS.md §"std ships inside the binary; a pin is one file;
+> development overrides are explicit and announced"](../../DECISIONS.md#std-ships-inside-the-binary-a-pin-is-one-file-development-overrides-are-explicit-and-announced-owner-question-2026-09-03--d1573d1574-built). `$VL_STD` replaces the embedded std
 > for development and is announced on stderr by a released `vl`.
 
-**STD2.3** std has no deprecation mechanism: no annotation marks a name as going away, and
+<a id="std2-3"></a>**STD2.3** std has no deprecation mechanism: no annotation marks a name as going away, and
 no version keeps an old name alive. A std name is expected to stay. When one has been
 removed, the compiler refuses the old spelling with a message that names the replacement.
 
@@ -96,11 +96,11 @@ import { toString } from "std:fmt"
 print(toString(42) + "!")   // prints 42!
 ```
 
-> Ruling: DECISIONS.md §"`toString` is std's name, not the compiler's — the ambient
-> builtin is retired" (owner, 2026-09-01): "std has no deprecation story, so the compiler
+> Ruling: [DECISIONS.md §"`toString` is std's name, not the compiler's — the ambient
+> builtin is retired"](../../DECISIONS.md#tostring-is-stds-name-not-the-compilers--the-ambient-builtin-is-retired-owner-2026-09-01) (owner, 2026-09-01): "std has no deprecation story, so the compiler
 > pays instead".
 
-**STD2.4** A std function never traps on an expected failure. Expected absence is a
+<a id="std2-4"></a>**STD2.4** A std function never traps on an expected failure. Expected absence is a
 `T | null` result, and a failure with a reason is a `T | E` result whose error type `E` the
 caller narrows with `is`. A trap inside std is a bug in the program, for example an index
 out of range, or a bug in std.
@@ -118,9 +118,9 @@ print(parseI32("4x") ?? -1)   // prints -1
 ```
 
 > Ruling: owner 2026-07-26, `docs/error-handling-design.md` (errors as values: `T | null`
-> for absence, `T | E` for a reasoned failure, `__trap__` for bugs); diagnostics.md §D6.1.
+> for absence, `T | E` for a reasoned failure, `__trap__` for bugs); [diagnostics.md §D6.1](diagnostics.md#d6-1).
 
-**STD2.5** A module whose fallible export carries an error type from another std module
+<a id="std2-5"></a>**STD2.5** A module whose fallible export carries an error type from another std module
 also exports that type, so one import is enough to narrow the result. `std:env`,
 `std:process` and `std:args` re-export the error types of their results this way.
 
@@ -134,10 +134,10 @@ if v is IoError { print(v.code) } else if v == null { print("unset") } else { pr
 > caller spell the error arm?"), which every std export passes before it merges. No owner
 > ruling states it.
 
-**STD2.6** Findings that `vl check` reports inside std modules are hidden from a user's
-check, and errors are not (diagnostics.md §D4.2).
+<a id="std2-6"></a>**STD2.6** Findings that `vl check` reports inside std modules are hidden from a user's
+check, and errors are not ([diagnostics.md §D4.2](diagnostics.md#d4-2)).
 
-## STD3. The modules
+## <a id="std3"></a>STD3. The modules
 
 The modules `vl std --list` names, with the exports each declares in its source. A name
 marked *(type)* is a type; *(re)* means the module re-exports it from the module named.
@@ -168,7 +168,7 @@ marked *(type)* is a type; *(re)* means the module re-exports it from the module
 | `std:utf16` | strings as UTF-16 code units, and back | `Utf16Error` *(type)*, `utf16Length`, `encodeUtf16`, `decodeUtf16`, `decodeUtf16Lossy` |
 | `std:utf8` | strings as UTF-8 bytes, and back | `Utf8Error` *(type)*, `utf8Length`, `encodeUtf8`, `decodeUtf8`, `decodeUtf8At`, `decodeUtf8Lossy` |
 
-**STD3.1** Two std modules may export functions of one name when their first parameters are
+<a id="std3-1"></a>**STD3.1** Two std modules may export functions of one name when their first parameters are
 disjoint. A program may import both, and a method call picks by the receiver.
 
 ```vl
@@ -178,10 +178,10 @@ print("abcb".lastIndexOf("b"))   // prints 3
 print([1, 2, 1].lastIndexOf(1))  // prints 2
 ```
 
-> Ruling: owner 2026-10-07 (O1), receiver overloading; modules.md §M5.1.
+> Ruling: owner 2026-10-07 (O1), receiver overloading; [modules.md §M5.1](modules.md#m5-1).
 
-**STD3.2** A re-export is the same function, not a copy. `split` imported from `std:fmt`
-is `std:str`'s `split` (modules.md §M4.5).
+<a id="std3-2"></a>**STD3.2** A re-export is the same function, not a copy. `split` imported from `std:fmt`
+is `std:str`'s `split` ([modules.md §M4.5](modules.md#m4-5)).
 
 ```vl
 import { split } from "std:fmt"

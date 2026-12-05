@@ -43,7 +43,7 @@ recorded. That is a `DECISIONS.md` section, a
 section of `docs/internals/open-rulings.md`, or an inventory row `D<id>`
 (`docs/internals/inventory/D<id>.md`).
 
-> Ruling: owner 2026-09-29 (C), DECISIONS.md §"A `boolean` is never a number".
+> Ruling: owner 2026-09-29 (C), [DECISIONS.md §"A `boolean` is never a number"](../../DECISIONS.md#a-boolean-is-never-a-number-as-converts-it-owner-ruling-c-2026-09-29--d3218).
 
 A rule that rests on a guide, a design document or a std convention rather than a ruling
 carries a `Source:` line instead.
@@ -59,7 +59,7 @@ rule. The status line records the gap and does not relax the rule.
 
 **Open questions.** Where the sources are silent or disagree, the chapter writes
 `Open question:` and states what the compiler does today. The question is collected in
-OPEN-QUESTIONS.md with options and a recommendation. The spec does not answer it.
+[OPEN-QUESTIONS.md](OPEN-QUESTIONS.md) with options and a recommendation. The spec does not answer it.
 
 **Rule ids and links.** A rule's id (`T4.6`) is stable, and so is its anchor
 (`types.md#t4-6`), which every rule and section carries. Every
